@@ -31800,6 +31800,14 @@ MSG_HASH(
    "Remember last content browser tab:"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_TOGGLE_CYCLE,
+   "Toggle hotkey cycle through windows:"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_QUICK_MENU_OPACITY,
+   "Quick Menu windows transparency:"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THEME,
    "Theme:"
    )
@@ -32398,6 +32406,10 @@ MSG_HASH(
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_QT_BIND_DEFAULT,
    "Default"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_QT_RESET_TO_DEFAULT,
+   "Reset to Default"
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_QT_CONTROLS_ANALOG,

@@ -54,6 +54,7 @@ class QMoveEvent;
 class QShowEvent;
 class QVBoxLayout;
 class QDoubleSpinBox;
+class QButtonGroup;
 /* Forward decls kept unconditional so that callers holding bare
  * pointers to these (e.g. ui_qt.h's QPointer<ShaderParamsDialog>
  * member) parse cleanly when HAVE_MENU is not defined. The full
@@ -65,6 +66,7 @@ class ShaderParamsDialog;
  * Settings list and the Shortcuts dock draw them. */
 QIcon qt_monochrome_icon(const QString &path);
 QIcon qt_settings_category_icon(const QString &iconName);
+unsigned qt_bind_key_to_retrok(const QKeyEvent *event);
 
 #ifdef HAVE_MENU
 class QWidget;
@@ -103,10 +105,39 @@ Q_DECLARE_METATYPE(PlaylistEntry)
  * to moc, which the top-level Makefile now does). */
 #ifdef HAVE_MENU
 
+class SettingResetMenu : public QObject
+{
+   Q_OBJECT
+public:
+   SettingResetMenu(QWidget *widget, rarch_setting_t *setting,
+         rarch_setting_t *second = 0, rarch_setting_t *third = 0);
+   SettingResetMenu(QWidget *widget, enum companion_desktop_option option);
+   void watch(QWidget *widget);
+signals:
+   void desktopReset(int option);
+   void settingReset();
+   void integerReset(int value);
+protected:
+   bool eventFilter(QObject *watched, QEvent *event);
+private slots:
+   void reset();
+private:
+   void install();
+   QWidget *m_widget;
+   rarch_setting_t *m_setting;
+   rarch_setting_t *m_second;
+   rarch_setting_t *m_third;
+   int m_desktopOption;
+   QAction *m_action;
+};
+
 class FormLayout : public QFormLayout
 {
 public:
    FormLayout(QWidget *parent = 0);
+   using QFormLayout::addRow;
+   void addRow(const QString &label, QWidget *field);
+   void addRow(const QString &label, QLayout *field);
    void addSizeSpinBox(rarch_setting_t *setting, unsigned scale = 1024 * 1024);
    void addUIntColorButton(const QString &title, msg_hash_enums r, msg_hash_enums g, msg_hash_enums b);
    void addUIntSpinBox(rarch_setting_t *setting);
@@ -357,6 +388,8 @@ class StringLineEdit : public QLineEdit
    Q_OBJECT
 public:
    StringLineEdit(rarch_setting_t *setting, QWidget *parent = 0);
+public slots:
+   void syncValue();
 private slots:
    void onEditingFinished();
    void paintEvent(QPaintEvent *event);
@@ -450,6 +483,7 @@ class SizeSpinBox : public QSpinBox
 public:
    SizeSpinBox(rarch_setting_t *setting, unsigned scale = 1024*1024, QWidget *parent = 0);
    SizeSpinBox(msg_hash_enums enum_idx, unsigned scale = 1024 * 1024, QWidget *parent = 0);
+   void syncValue();
 private slots:
    void onValueChanged(int value);
    void paintEvent(QPaintEvent *event);
@@ -476,8 +510,10 @@ private:
  * action even though both settings reference the same float target. */
 class RefreshRateControl : public QWidget
 {
+   Q_OBJECT
 public:
    RefreshRateControl(rarch_setting_t *setting, QWidget *parent = 0);
+   void resetValue();
 protected:
    void paintEvent(QPaintEvent *event) override;
 private:
@@ -496,6 +532,8 @@ class FloatSpinBox : public QDoubleSpinBox
 public:
    FloatSpinBox(rarch_setting_t *setting, QWidget *parent = 0);
    FloatSpinBox(msg_hash_enums enum_idx, QWidget *parent = 0);
+public slots:
+   void syncValue();
 private slots:
    void onValueChanged(double value);
    void paintEvent(QPaintEvent *event);
@@ -568,6 +606,8 @@ class FloatSlider : public QSlider
    Q_OBJECT
 public:
    FloatSlider(rarch_setting_t *setting, QWidget *parent = 0);
+public slots:
+   void syncValue();
 private slots:
    void onValueChanged(int value);
    void paintEvent(QPaintEvent *event);
@@ -604,15 +644,16 @@ public:
    ~BindButton();
    /* Once a frame: ends the capture under way once the menu has. */
    static void captureIterate(void);
+   static bool captureActive(void) { return s_capture != NULL; }
 public slots:
    void setDefault(void);
    void clear(void);
+   void refresh(void);
 protected:
    bool event(QEvent *event);
 private slots:
    void onClicked(bool checked);
 private:
-   void refresh(void);
    void captureEnd(void);
    rarch_setting_t *m_setting;
    /* the button capturing, frames waited for the menu to start it,
@@ -629,6 +670,8 @@ class ColorButton : public QToolButton
 public:
    ColorButton(rarch_setting_t *red, rarch_setting_t *green, rarch_setting_t *blue, QWidget *parent = 0);
    ColorButton(msg_hash_enums red, msg_hash_enums green, msg_hash_enums blue, QWidget *parent = 0);
+public slots:
+   void syncColor();
 protected slots:
    virtual void onColorChanged(const QColor& color) { (void)(color); }
 protected:
@@ -816,6 +859,7 @@ public:
    ~ControlsDialog();
    /* Once a frame: the capture of a controller button under way. */
    static void detectIterate(void);
+   static bool detectActive(void) { return s_detect != NULL; }
 public slots:
    void reload();
    void onPortChanged(int index);
@@ -981,12 +1025,21 @@ public slots:
 private slots:
    void onThemeComboBoxIndexChanged(int index);
    void onHighlightColorChoose();
+   void onQuickMenuOpacitySliderChanged(int value);
+   void onQuickMenuOpacityChanged(double value);
+#ifdef HAVE_MENU
+   void onToggleCycleChanged(bool checked);
+   void onDesktopSettingReset(int option);
+#endif
 private:
    void showOrHideHighlightColor();
 
    MainWindow *m_mainwindow;
    QCheckBox *m_saveGeometryCheckBox;
    QCheckBox *m_saveLastTabCheckBox;
+   QCheckBox *m_toggleCycleCheckBox;
+   QSlider *m_quickMenuOpacitySlider;
+   QDoubleSpinBox *m_quickMenuOpacitySpinBox;
    QCheckBox *m_saveDockPositionsCheckBox;
    QCheckBox *m_showHiddenFilesCheckBox;
    QComboBox *m_themeComboBox;
@@ -995,6 +1048,7 @@ private:
    QComboBox *m_startupPlaylistComboBox;
    QPushButton *m_highlightColorPushButton;
    QColor m_highlightColor;
+   bool m_highlightColorDefault;
    QLabel *m_highlightColorLabel;
    QString m_customThemePath;
    QCheckBox *m_suggestLoadedCoreFirstCheckBox;
@@ -1515,8 +1569,10 @@ public:
    QWidget *widget();
 private slots:
    void onRadioButtonClicked(int);
+   void onMitmReset();
 private:
    QGroupBox* createMitmServerGroup();
+   QButtonGroup *m_mitmButtons;
 };
 
 /************************************************************

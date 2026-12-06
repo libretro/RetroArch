@@ -73,6 +73,7 @@
 #include "../../msg_hash.h"
 #include "../../version.h"
 #include "../../retroarch.h"
+#include "../../verbosity.h"
 #include "../../gfx/common/win32_common.h"
 #ifdef HAVE_CORE_LOAD_CHECK
 #include "../../core_load_check.h"
@@ -85,6 +86,13 @@
 #include "ui_win32.h"
 
 #include <encodings/utf.h>
+
+#ifndef WS_EX_LAYERED
+#define WS_EX_LAYERED 0x00080000L
+#endif
+#ifndef LWA_ALPHA
+#define LWA_ALPHA 0x00000002
+#endif
 
 /* Text crosses into Windows as UTF-16 through the W entry points, so
  * names in any script show and paths in any script open; Windows does
@@ -809,6 +817,7 @@ typedef struct ui_companion_win32_wimp
    HWND cores_status;  /* its status bar */
    HWND opts_hwnd, opts_list;          /* Core Options (Qt's dialog) */
    HWND shp_hwnd, shp_list, shp_edit;  /* Shader Parameters */
+   float quick_menu_opacity;
    HWND set_hwnd, set_list, set_edit;  /* Options (Qt's View > Options) */
    HWND sc_hwnd, sc_list, sc_edit, sc_help; /* Controller Shortcuts */
    HWND cores_list;
@@ -3787,6 +3796,39 @@ static void cw_window_persist(ui_companion_win32_wimp_t *w, HWND hwnd,
    companion_window_row_format(row, len, &r);
 }
 
+static void cw_quick_menu_opacity(HWND hwnd, float opacity)
+{
+   typedef BOOL (WINAPI *set_alpha_t)(HWND, COLORREF, BYTE, DWORD);
+   HMODULE user32;
+   set_alpha_t set_alpha;
+   LONG style;
+   if (!hwnd)
+      return;
+   style = GetWindowLongA(hwnd, GWL_EXSTYLE);
+   if (opacity >= 1.0f && !(style & WS_EX_LAYERED))
+      return;
+   user32 = GetModuleHandleA("user32.dll");
+   set_alpha = user32 ? (set_alpha_t)GetProcAddress(user32,
+         "SetLayeredWindowAttributes") : NULL;
+   if (!set_alpha)
+   {
+      RARCH_WARN("[Companion] Window opacity is not supported on this Windows version.\n");
+      return;
+   }
+   if (!(style & WS_EX_LAYERED))
+   {
+      SetLastError(0);
+      if (!SetWindowLongA(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED)
+            && GetLastError())
+      {
+         RARCH_WARN("[Companion] Failed to enable window opacity.\n");
+         return;
+      }
+   }
+   if (!set_alpha(hwnd, 0, (BYTE)(opacity * 255.0f + 0.5f), LWA_ALPHA))
+      RARCH_WARN("[Companion] Failed to set window opacity.\n");
+}
+
 static void cw_opts_show(ui_companion_win32_wimp_t *w)
 {
    if (!w->opts_hwnd)
@@ -3817,6 +3859,7 @@ static void cw_opts_show(ui_companion_win32_wimp_t *w)
       cw_window_restore(w, w->opts_hwnd, COMPANION_WINDOW_CORE_OPTIONS);
    }
    cw_opts_fill(w);
+   cw_quick_menu_opacity(w->opts_hwnd, companion_core_quick_menu_opacity());
    ShowWindow(w->opts_hwnd, SW_SHOW);
    SetForegroundWindow(w->opts_hwnd);
 }
@@ -4093,6 +4136,7 @@ static void cw_shp_show(ui_companion_win32_wimp_t *w)
       cw_table_font(w->shp_hwnd);
    }
    cw_shp_fill(w);
+   cw_quick_menu_opacity(w->shp_hwnd, companion_core_quick_menu_opacity());
    ShowWindow(w->shp_hwnd, SW_SHOW);
    SetForegroundWindow(w->shp_hwnd);
 }
@@ -6645,9 +6689,17 @@ static void ui_companion_win32_wimp_toggle(void *data, bool force)
 static void ui_companion_win32_wimp_iterate(void *data)
 {
    ui_companion_win32_wimp_t *w = (ui_companion_win32_wimp_t*)data;
+   float opacity;
    if (!w)
       return;
    companion_core_iterate(w->core, COMPANION_WIN32_ITER_US);
+   opacity = companion_core_quick_menu_opacity();
+   if (w->quick_menu_opacity != opacity)
+   {
+      w->quick_menu_opacity = opacity;
+      cw_quick_menu_opacity(w->opts_hwnd, opacity);
+      cw_quick_menu_opacity(w->shp_hwnd, opacity);
+   }
 
    /* Thumbnails: request what is on screen, install what finished. */
    if (IsWindowVisible(w->hwnd))

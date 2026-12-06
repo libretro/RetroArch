@@ -771,9 +771,47 @@ bool companion_core_playlist_push(companion_core_t *core,
  * the cursor and leave fullscreen so the window can be reached. Every
  * backend's toggle does exactly this. */
 void companion_core_prepare_show_window(companion_core_t *core);
+void companion_core_prepare_show_window_no_fullscreen(companion_core_t *core);
+enum companion_cycle_window
+{
+   COMPANION_CYCLE_INACTIVE = 0,
+   COMPANION_CYCLE_MAIN,
+   COMPANION_CYCLE_CORE_OPTIONS,
+   COMPANION_CYCLE_CONTROLS,
+   COMPANION_CYCLE_SHADERS
+};
+void companion_core_cycle_reset(companion_core_t *core);
+enum companion_cycle_window companion_core_cycle_current(companion_core_t *core);
+enum companion_cycle_window companion_core_cycle_next(companion_core_t *core);
+/* Keep the desktop behind fullscreen video after a manual options close. */
+bool companion_core_cycle_lower_main_on_options_close(companion_core_t *core);
+/* True when a quick-menu close should return focus in cycle mode. */
+bool companion_core_cycle_return_focus_on_close(companion_core_t *core,
+      enum companion_cycle_window window);
+/* Request video focus only if the foreground still belongs to this handoff. */
+void companion_core_cycle_focus_video(uintptr_t main_window, uintptr_t dialog_window);
 /* True when RetroArch started in fullscreen (a companion may prefer to
  * stay behind the video window then). */
 bool companion_core_video_started_fullscreen(companion_core_t *core);
+float companion_core_quick_menu_opacity(void);
+struct rarch_setting;
+bool companion_core_setting_reset(struct rarch_setting *setting);
+enum companion_desktop_option
+{
+   COMPANION_DESKTOP_SAVE_GEOMETRY,
+   COMPANION_DESKTOP_SAVE_DOCK_POSITIONS,
+   COMPANION_DESKTOP_SAVE_LAST_TAB,
+   COMPANION_DESKTOP_TOGGLE_CYCLE,
+   COMPANION_DESKTOP_QUICK_MENU_OPACITY,
+   COMPANION_DESKTOP_SHOW_HIDDEN_FILES,
+   COMPANION_DESKTOP_SUGGEST_CORE,
+   COMPANION_DESKTOP_INITIAL_PLAYLIST,
+   COMPANION_DESKTOP_THUMBNAIL_CACHE,
+   COMPANION_DESKTOP_THUMBNAIL_SIZE,
+   COMPANION_DESKTOP_THEME,
+   COMPANION_DESKTOP_HIGHLIGHT_COLOR
+};
+bool companion_core_desktop_option_reset(enum companion_desktop_option option);
 
 /* --- Dock layout rows ----------------------------------------------- */
 

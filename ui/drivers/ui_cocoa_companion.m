@@ -457,6 +457,7 @@ typedef struct ui_companion_cocoa_wimp ui_companion_cocoa_wimp_t;
 - (void)searchChanged:(id)sender;
 - (void)openDocs:(id)sender;
 - (void)showCoreOptions:(id)sender;
+- (void)updateQuickMenuOpacity;
 - (void)showOptions:(id)sender;
 - (void)showShortcuts:(id)sender;
 - (void)settingActivate:(id)sender;
@@ -4355,6 +4356,7 @@ static const char *cc_thumb_subdir(int t)
       [optsTable setDoubleAction:@selector(optionCycle:)];
    }
    [optsTable reloadData];
+   [optsWindow setAlphaValue:companion_core_quick_menu_opacity()];
    [optsWindow makeKeyAndOrderFront:nil];
 }
 
@@ -4686,7 +4688,17 @@ static const char *cc_thumb_subdir(int t)
       [[shpTable tableColumnWithIdentifier:@"pval"] setEditable:YES];
    }
    [shpTable reloadData];
+   [shpWindow setAlphaValue:companion_core_quick_menu_opacity()];
    [shpWindow makeKeyAndOrderFront:nil];
+}
+
+- (void)updateQuickMenuOpacity
+{
+   CGFloat opacity = companion_core_quick_menu_opacity();
+   if (optsWindow && [optsWindow alphaValue] != opacity)
+      [optsWindow setAlphaValue:opacity];
+   if (shpWindow && [shpWindow alphaValue] != opacity)
+      [shpWindow setAlphaValue:opacity];
 }
 
 - (void)shaderApply:(id)sender
@@ -5233,6 +5245,7 @@ static void ui_companion_cocoa_wimp_iterate(void *data)
    {
       [CC_CTRL(w) iconTick];
       [CC_CTRL(w) infoFollowCore];
+      [CC_CTRL(w) updateQuickMenuOpacity];
    }
 }
 
