@@ -7850,6 +7850,11 @@ static bool config_load_file(const char *path, settings_t *settings)
    if (settings->uints.video_frame_delay > MAXIMUM_FRAME_DELAY)
       settings->uints.video_frame_delay = MAXIMUM_FRAME_DELAY;
 
+   if (settings->uints.confirm_window < MINIMUM_CONFIRM_WINDOW)
+      settings->uints.confirm_window = MINIMUM_CONFIRM_WINDOW;
+   else if (settings->uints.confirm_window > MAXIMUM_CONFIRM_WINDOW)
+      settings->uints.confirm_window = MAXIMUM_CONFIRM_WINDOW;
+
    settings->uints.video_swap_interval = MAX(settings->uints.video_swap_interval, 0);
    settings->uints.video_swap_interval = MIN(settings->uints.video_swap_interval, 4);
 

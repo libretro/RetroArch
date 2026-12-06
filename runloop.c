@@ -387,8 +387,6 @@ static void runloop_game_ai_think_cb(void *userdata,
 
 #define SHADER_FILE_WATCH_DELAY_MSEC 500
 
-#define QUIT_DELAY_USEC 3 * 1000000 /* 3 seconds */
-
 #ifdef HAVE_COMPRESSION
 #define DEFAULT_EXT "zip"
 #else
@@ -8378,6 +8376,7 @@ static enum runloop_state_enum runloop_check_state(
    gfx_display_t            *p_disp    = disp_get_ptr();
    runloop_state_t *runloop_st         = &runloop_state;
    static bool old_focus               = true;
+   static bool old_quit_key            = false;
    struct retro_callbacks *cbs         = &runloop_st->retro_ctx;
    bool is_focused                     = false;
    bool is_alive                       = false;
@@ -8396,6 +8395,7 @@ static enum runloop_state_enum runloop_check_state(
    menu_handle_t *menu                 = menu_st->driver_data;
    bool menu_driver_binding_state      = !!(menu_st->flags & MENU_ST_FLAG_IS_BINDING);
    bool menu_was_alive                 = !!(menu_st->flags & MENU_ST_FLAG_ALIVE);
+   bool quit_dialog_opened             = false;
    bool display_kb                     = menu_input_dialog_get_display_kb();
 #endif
 #if defined(HAVE_GFX_WIDGETS)
@@ -8652,7 +8652,8 @@ static enum runloop_state_enum runloop_check_state(
       {
          static retro_time_t reset_key_time   = 0;
          retro_time_t cur_time                = current_time;
-         trig_reset_key                       = (cur_time - reset_key_time < QUIT_DELAY_USEC);
+         retro_time_t confirm_usec            = (retro_time_t)settings->uints.confirm_window * 1000;
+         trig_reset_key                       = (cur_time - reset_key_time < confirm_usec);
          reset_key_time                       = cur_time;
 
          if (!trig_reset_key)
@@ -8663,7 +8664,7 @@ static enum runloop_state_enum runloop_check_state(
             runloop_environment_cb(
                   RETRO_ENVIRONMENT_GET_TARGET_REFRESH_RATE, &target_hz);
 
-            runloop_msg_queue_push(_msg, strlen(_msg), 1, QUIT_DELAY_USEC * target_hz / 1000000,
+            runloop_msg_queue_push(_msg, strlen(_msg), 1, confirm_usec * target_hz / 1000000,
                   true, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
          }
       }
@@ -8689,7 +8690,8 @@ static enum runloop_state_enum runloop_check_state(
       {
          static retro_time_t close_key_time   = 0;
          retro_time_t cur_time                = current_time;
-         trig_close_key                       = (cur_time - close_key_time < QUIT_DELAY_USEC);
+         retro_time_t confirm_usec            = (retro_time_t)settings->uints.confirm_window * 1000;
+         trig_close_key                       = (cur_time - close_key_time < confirm_usec);
          close_key_time                       = cur_time;
 
          if (!trig_close_key)
@@ -8700,7 +8702,7 @@ static enum runloop_state_enum runloop_check_state(
             runloop_environment_cb(
                   RETRO_ENVIRONMENT_GET_TARGET_REFRESH_RATE, &target_hz);
 
-            runloop_msg_queue_push(_msg, strlen(_msg), 1, QUIT_DELAY_USEC * target_hz / 1000000,
+            runloop_msg_queue_push(_msg, strlen(_msg), 1, confirm_usec * target_hz / 1000000,
                   true, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
          }
       }
@@ -8713,7 +8715,6 @@ static enum runloop_state_enum runloop_check_state(
    if (!(input_st->flags & INP_FLAG_WAIT_INPUT_RELEASE))
    {
       static bool quit_key       = false;
-      static bool old_quit_key   = false;
       static bool runloop_exec   = false;
       bool trig_quit_key;
 
@@ -8726,13 +8727,33 @@ static enum runloop_state_enum runloop_check_state(
        * be the second press that 'confirm_quit' asks for. */
       old_quit_key             = quit_key;
 
+#ifdef HAVE_MENU
+      if (trig_quit_key)
+      {
+         bool menu_alive       = !!(menu_st->flags & MENU_ST_FLAG_ALIVE);
+
+         /* The Quit dialog answers this press */
+         if (     settings->bools.confirm_quit_dialog
+               && menu_alive
+               && menu_st->dialog_st.confirm_cmd == CMD_EVENT_QUIT)
+            trig_quit_key      = false;
+         /* A press that leaves a submenu, or one in a game, is not a quit */
+         else if (settings->bools.quit_menu_top_only
+               && !(   menu_alive
+                    && menu_st->entries.list
+                    && MENU_LIST_GET_STACK_SIZE(menu_st->entries.list, 0) <= 1))
+            trig_quit_key      = false;
+      }
+#endif
+
       /* Check double press if enabled */
       if (     trig_quit_key
             && settings->bools.confirm_quit)
       {
          static retro_time_t quit_key_time   = 0;
          retro_time_t cur_time               = current_time;
-         trig_quit_key                       = (cur_time - quit_key_time < QUIT_DELAY_USEC);
+         retro_time_t confirm_usec           = (retro_time_t)settings->uints.confirm_window * 1000;
+         trig_quit_key                       = (cur_time - quit_key_time < confirm_usec);
          quit_key_time                       = cur_time;
 
          if (!trig_quit_key)
@@ -8743,9 +8764,23 @@ static enum runloop_state_enum runloop_check_state(
             runloop_environment_cb(
                   RETRO_ENVIRONMENT_GET_TARGET_REFRESH_RATE, &target_hz);
 
-            runloop_msg_queue_push(_msg, strlen(_msg), 1, QUIT_DELAY_USEC * target_hz / 1000000,
+            runloop_msg_queue_push(_msg, strlen(_msg), 1, confirm_usec * target_hz / 1000000,
                   true, NULL, MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
          }
+#ifdef HAVE_MENU
+         else if (   settings->bools.confirm_quit_dialog
+                  && menu_st->driver_data
+                  && menu_core_warning_can_open())
+         {
+            trig_quit_key      = false;
+            quit_dialog_opened = true;
+            menu_dialog_confirm_set(menu_st, MSG_QUIT_CONFIRM, CMD_EVENT_QUIT);
+            if (!(menu_st->flags & MENU_ST_FLAG_ALIVE))
+               retroarch_menu_running();
+            /* A held key, such as Escape, would cancel the box once it is up */
+            input_driver_hold_held_input();
+         }
+#endif
       }
 
       if (RUNLOOP_TIME_TO_EXIT(trig_quit_key))
@@ -8825,6 +8860,10 @@ static enum runloop_state_enum runloop_check_state(
          }
       }
    }
+   /* Kept while input waits to be let go: a quit key still down when
+    * the wait ends (Escape that closed a dialog) is not a new press */
+   else
+      old_quit_key = BIT256_GET(current_bits, RARCH_QUIT_KEY);
 
 #ifdef HAVE_MENU
    /* Check menu hotkey */
@@ -8936,6 +8975,9 @@ static enum runloop_state_enum runloop_check_state(
 
       bits_clear_bits(trigger_input.data, old_input.data,
             ARRAY_SIZE(trigger_input.data));
+      /* The press that opened the Quit dialog is not its answer */
+      if (quit_dialog_opened)
+         BIT256_CLEAR_ALL(trigger_input);
 
       /* 'trigger_input' is fully derived at this point, so record
        * the input state now rather than at the end of the block.
