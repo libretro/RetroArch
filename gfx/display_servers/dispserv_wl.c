@@ -723,11 +723,21 @@ static bool wl_display_server_set_resolution(void *data,
    /* KWin answers applied or failed later, through this connection's
     * events; the request is what can be known now */
    if (kwin_outputs_ready(&serv->kwin))
-      return kwin_outputs_set_mode(&serv->kwin, connector,
-            VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), int_hz, hz);
+   {
+      bool ok = kwin_outputs_set_mode(&serv->kwin, connector,
+                                      VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), int_hz, hz);
+      /* The request is only queued; send it now instead of waiting
+       * for whatever next touches this connection */
+      wl_display_server_pump(serv);
+      return ok;
+   }
    if (wlr_outputs_ready(&serv->wlr))
-      return wlr_outputs_set_mode(&serv->wlr, connector,
-            VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), int_hz, hz);
+   {
+      bool ok = wlr_outputs_set_mode(&serv->wlr, connector,
+                                     VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), int_hz, hz);
+      wl_display_server_pump(serv);
+      return ok;
+   }
    return false;
 }
 
