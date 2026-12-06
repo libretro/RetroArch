@@ -601,10 +601,12 @@ enum d3d12_window_fit
  * @dims in @format, the views' own; its buffers and their targets in
  * a heap of its own, whose last is the canvas's, as the main window's,
  * for the views anaglyph and interlaced blend. @drawn: recorded into
- * the frame's list into buffer @index, presented once it executes. */
+ * the frame's list into buffer @index, presented once it executes.
+ * @picks: its last, whose chains the frame's settle wants. */
 struct d3d12_window
 {
    video_window_native_t   native;
+   video_views_picks_t     picks;
    d3d12_texture_t         canvas;
    video_views_target_t    canvas_target;
    d3d12_descriptor_heap_t rtv_heap;
@@ -9927,8 +9929,45 @@ static void d3d12_own_held(d3d12_video_t *d3d12,
 #define VV_OWN_FREE(p, c)               d3d12_own_free(p, c)
 #define VV_OWN_CLONE(p, t)              d3d12_chain_clone(p, t, false)
 #define VV_OWN_HELD(p, t)               d3d12_own_held(p, t)
+#ifdef D3D12_WINDOWS
+#define VV_WINDOWS
+#endif
 #endif
 #include "../video_views_draw.h"
+
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+/* The views of @video_info's map whose screens have a place this frame,
+ * as views_placed (video_views_draw.h) has it */
+static unsigned d3d12_views_placed(const video_frame_info_t *video_info)
+{
+#ifdef D3D12_WINDOWS
+   return d3d12_vv_views_placed(&video_info->views,
+         &video_info->views_layout,
+         video_info->windows ? video_info->windows->window_screens : NULL);
+#else
+   return d3d12_vv_own_placed(&video_info->views_layout, false);
+#endif
+}
+
+/* The views the screen windows' last picks wanted own chains for, as
+ * windows_wanted (video_views_draw.h) has it */
+static unsigned d3d12_views_windows_wanted(const d3d12_video_t *d3d12,
+      const video_frame_info_t *video_info)
+{
+#ifdef D3D12_WINDOWS
+   unsigned w;
+   unsigned wanted[RETRO_VIDEO_VIEWS_MAX];
+   if (!video_info->windows)
+      return 0;
+   for (w = 0; w < RETRO_VIDEO_VIEWS_MAX; w++)
+      wanted[w] = d3d12->windows.win[w].picks.wanted;
+   return d3d12_vv_windows_wanted(&video_info->views,
+         video_info->windows->window_screens, wanted);
+#else
+   return 0;
+#endif
+}
+#endif
 
 /* The format views draw in: the swap chain's, or under HDR output the
  * back buffer's, which the HDR pass encodes into the swap chain */
@@ -12500,7 +12539,6 @@ static bool d3d12_window_record(d3d12_video_t *d3d12,
    D3D12_CPU_DESCRIPTOR_HANDLE rtv;
    d3d12_filter_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
-   video_views_picks_t picks;
    struct d3d12_views_src wsrc;
    bool blend                     = false;
    D3D12GraphicsCommandList cmd   = d3d12->queue.cmd;
@@ -12540,14 +12578,14 @@ static bool d3d12_window_record(d3d12_video_t *d3d12,
    if (!d3d12_vv_pick_chains(d3d12, &d3d12->views.chains,
             &video_info->views, layout, src->stock,
             blend || !layout->offscreen,
-            blend ? layout->canvas_dims : dims, chains, rects, &picks))
+            blend ? layout->canvas_dims : dims, chains, rects, &win->picks))
       return false;
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
-      if (!(picks.stocked & (1u << i)) && main_chains[i] == chains[i])
+      if (!(win->picks.stocked & (1u << i)) && main_chains[i] == chains[i])
          chains[i] = NULL;
    /* Its stock views straight from the frame, as the main window's */
    wsrc        = *src;
-   wsrc.direct = picks.stocked;
+   wsrc.direct = win->picks.stocked;
 #ifdef HAVE_DXGI_HDR
    if (win->hdr_flags & D3D12_WINDOW_HDR_ENCODED)
    {
@@ -12584,7 +12622,7 @@ static bool d3d12_window_record(d3d12_video_t *d3d12,
       cmd->lpVtbl->ClearRenderTargetView(cmd, win->hdr_source.rt_view,
             black, 0, NULL);
       d3d12_views_render(d3d12, video_info, layout, dims, &win->canvas,
-            chains, &picks, rects, win->hdr_source.rt_view, blend, &wsrc);
+            chains, &win->picks, rects, win->hdr_source.rt_view, blend, &wsrc);
       d3d12_window_hdr_encode(d3d12, win, rtv, dims, content,
             video_windows_held_hdr_values(f, &d3d12->windows.held, w));
 #ifdef HAVE_OVERLAY
@@ -12604,7 +12642,7 @@ static bool d3d12_window_record(d3d12_video_t *d3d12,
    /* A flipped buffer comes back undefined */
    cmd->lpVtbl->ClearRenderTargetView(cmd, rtv, black, 0, NULL);
    d3d12_views_render(d3d12, video_info, layout, dims, &win->canvas,
-         chains, &picks, rects, rtv, blend, &wsrc);
+         chains, &win->picks, rects, rtv, blend, &wsrc);
 #ifdef HAVE_OVERLAY
    /* The overlay across the whole window, as its touches are read;
     * encoded for an HDR window's own mode */
@@ -13540,7 +13578,7 @@ recording_resize_deferred:;
    cmd->lpVtbl->IASetVertexBuffers(cmd, 0, 1, &d3d12->frame.vbo_view);
 
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
-   views_placed = d3d12_vv_own_placed(&video_info->views_layout, false);
+   views_placed = d3d12_views_placed(video_info);
    d3d12_vv_own_take(d3d12, &d3d12->views.own, &d3d12->views.chains,
          &video_info->views, views_placed, 0);
 #endif
@@ -13557,7 +13595,9 @@ recording_resize_deferred:;
 #if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
    d3d12_vv_own_settle_templates(d3d12, &d3d12->views.own,
          &d3d12->views.chains, &video_info->views,
-         views ? view_picks.wanted : 0, views_placed, 0, 0);
+         (views ? view_picks.wanted : 0)
+         | d3d12_views_windows_wanted(d3d12, video_info), views_placed,
+         0, 0);
    d3d12_own_luts_record(d3d12);
 #endif
    if (     sw_pending && views_copies && !views_direct
