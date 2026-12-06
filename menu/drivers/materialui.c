@@ -42,6 +42,7 @@
 #include "../../ui/ui_companion_driver.h"
 
 #include "../menu_driver.h"
+#include "../menu_value_color.h"
 #include "../menu_media_browser.h"
 #include "../menu_media_controls.h"
 #include "../menu_screensaver.h"
@@ -5200,6 +5201,7 @@ static void materialui_render_switch_icon(
       float y,
       int x_offset,
       bool on,
+      bool changed,
       math_matrix_4x4 *mymat)
 {
    unsigned switch_texture_index = on ?
@@ -5208,9 +5210,26 @@ static void materialui_render_switch_icon(
          mui->colors.list_switch_on_background : mui->colors.list_switch_off_background;
    float *switch_color           = on ?
          mui->colors.list_switch_on : mui->colors.list_switch_off;
+   float changed_color[16];
    int x                         = x_offset + node->x + node->entry_width -
          (int)mui->landscape_optimization.entry_margin -
          (int)mui->margin - (int)mui->icon_size;
+
+   if (changed)
+   {
+      unsigned i;
+      uint32_t tint = menu_value_changed_color(mui->colors.list_text);
+      for (i = 0; i < 16; i += 4)
+      {
+         float brightness = MAX(switch_color[i], MAX(switch_color[i + 1],
+                  switch_color[i + 2]));
+         changed_color[i]     = ((tint >> 24) & 0xff) * (1.0f / 255.0f) * brightness;
+         changed_color[i + 1] = ((tint >> 16) & 0xff) * (1.0f / 255.0f) * brightness;
+         changed_color[i + 2] = ((tint >>  8) & 0xff) * (1.0f / 255.0f) * brightness;
+         changed_color[i + 3] = switch_color[i + 3];
+      }
+      switch_color = changed_color;
+   }
 
    /* Draw background */
    if (GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_SWITCH_BG]))
@@ -5573,6 +5592,11 @@ static void materialui_render_menu_entry_default(
             if (     string_is_equal(value_buf, "null")
                   || string_is_equal(value_buf, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF)))
                entry_value_color = mui->colors.disabled_text;
+            if (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
+               entry_value_color = (menu_value_changed_color(
+                        (entry_selected || touch_feedback_active)
+                           ? mui->colors.list_text_highlighted : mui->colors.list_text)
+                     & 0xffffff00) | (entry_value_color & 0xff);
 
             /* Draw value string */
             gfx_display_draw_text(mui->font_data.list.font, value_buf,
@@ -5588,6 +5612,7 @@ static void materialui_render_menu_entry_default(
             materialui_render_switch_icon(mui, node, p_disp, userdata,
                   video_dims, value_icon_y, x_offset,
                   true,
+                  (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS) != 0,
                   &mymat);
             entry_value_width = mui->icon_size;
          }
@@ -5597,6 +5622,7 @@ static void materialui_render_menu_entry_default(
             materialui_render_switch_icon(mui, node, p_disp, userdata,
                   video_dims, value_icon_y, x_offset,
                   false,
+                  (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS) != 0,
                   &mymat);
             entry_value_width = mui->icon_size;
          }
@@ -6403,6 +6429,11 @@ static void materialui_render_menu_entry_savestate_list(
             if (     string_is_equal(value_buf, "null")
                   || string_is_equal(value_buf, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF)))
                entry_value_color = mui->colors.disabled_text;
+            if (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
+               entry_value_color = (menu_value_changed_color(
+                        (entry_selected || touch_feedback_active)
+                           ? mui->colors.list_text_highlighted : mui->colors.list_text)
+                     & 0xffffff00) | (entry_value_color & 0xff);
 
             /* Draw value string */
             gfx_display_draw_text(mui->font_data.list.font, value_buf,
@@ -6975,7 +7006,8 @@ MUI_NOINLINE static void materialui_render_menu_list(
       entry.flags    |= MENU_ENTRY_FLAG_LABEL_ENABLED
                       | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
       if (entry_value_enabled)
-         entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
+         entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED
+                      | MENU_ENTRY_FLAG_BASELINE_ENABLED;
       if (entry_sublabel_enabled)
          entry.flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
 

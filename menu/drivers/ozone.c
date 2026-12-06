@@ -39,6 +39,7 @@
 #include "../../gfx/video_thread_wrapper.h"
 #include "../menu_cbs.h"
 #include "../menu_driver.h"
+#include "../menu_value_color.h"
 #include "../menu_media_controls.h"
 #include "../menu_media_browser.h"
 #include "../menu_str.h"
@@ -5279,6 +5280,7 @@ static void ozone_snapshot_visible(ozone_handle_t *ozone,
       MENU_ENTRY_INITIALIZE(e->entry);
       e->entry.flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
                       | MENU_ENTRY_FLAG_LABEL_ENABLED
+                      | MENU_ENTRY_FLAG_BASELINE_ENABLED
                       | MENU_ENTRY_FLAG_VALUE_ENABLED
                       | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
       menu_entry_get(&e->entry, 0, i, (void*)src, true);
@@ -5980,8 +5982,11 @@ OZONE_NOINLINE static void ozone_draw_entry_value(
 {
    bool switch_is_on                 = true;
    bool do_draw_text                 = false;
+   uint32_t value_color              = ozone->theme->text_selected_rgba;
    float scale_factor                = ozone->last_scale_factor;
    gfx_display_ctx_driver_t *dispctx = p_disp->dispctx;
+   if (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
+      value_color = menu_value_changed_color(value_color);
 
    /* Check icon */
    if (entry->flags & MENU_ENTRY_FLAG_CHECKED)
@@ -6057,8 +6062,8 @@ OZONE_NOINLINE static void ozone_draw_entry_value(
             y,
             video_dims,
             (!strcmp(value, "null"))
-                  ? COLOR_TEXT_ALPHA(ozone->theme->text_selected_rgba, alpha_uint32 >> 1)
-                  : COLOR_TEXT_ALPHA(ozone->theme->text_selected_rgba, alpha_uint32),
+                  ? COLOR_TEXT_ALPHA(value_color, alpha_uint32 >> 1)
+                  : COLOR_TEXT_ALPHA(value_color, alpha_uint32),
             TEXT_ALIGN_RIGHT,
             1.0f,
             false,
@@ -6075,8 +6080,8 @@ OZONE_NOINLINE static void ozone_draw_entry_value(
             y,
             video_dims,
             switch_is_on
-                  ? COLOR_TEXT_ALPHA(ozone->theme->text_selected_rgba, alpha_uint32)
-                  : COLOR_TEXT_ALPHA(ozone->theme->text_selected_rgba, alpha_uint32 >> 1),
+                  ? COLOR_TEXT_ALPHA(value_color, alpha_uint32)
+                  : COLOR_TEXT_ALPHA(value_color, alpha_uint32 >> 1),
             TEXT_ALIGN_RIGHT,
             1.0f,
             false,
@@ -6782,6 +6787,7 @@ border_iterate:
       {
          MENU_ENTRY_INITIALIZE((*entry));
          entry->flags |= MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
+                      | MENU_ENTRY_FLAG_BASELINE_ENABLED
                       | MENU_ENTRY_FLAG_LABEL_ENABLED
                       | MENU_ENTRY_FLAG_VALUE_ENABLED
                       | MENU_ENTRY_FLAG_SUBLABEL_ENABLED;

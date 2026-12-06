@@ -42,6 +42,7 @@
 #include "../../frontend/frontend_driver.h"
 
 #include "../menu_driver.h"
+#include "../menu_value_color.h"
 #include "../menu_media_controls.h"
 #include "../menu_media_browser.h"
 #include "../menu_str.h"
@@ -1293,7 +1294,7 @@ static void xmb_draw_icon(
             video_dims);
 }
 
-static void xmb_draw_text(
+static void xmb_draw_text_internal(
       bool shadows_enable,
       xmb_handle_t *xmb,
       const video_frame_info_t *video_info,
@@ -1303,7 +1304,8 @@ static void xmb_draw_text(
       float alpha,
       enum text_alignment text_align,
       unsigned video_dims,
-      font_data_t* font)
+      font_data_t* font,
+      bool changed)
 {
    uint32_t color;
    uint8_t a8;
@@ -1343,12 +1345,30 @@ static void xmb_draw_text(
    color_hp[1] = video_info->menu.font_color_green * (1.0f / 255.0f);
    color_hp[2] = video_info->menu.font_color_blue  * (1.0f / 255.0f);
    color_hp[3] = alpha_hp < 0.0f ? 0.0f : (alpha_hp > 1.0f ? 1.0f : alpha_hp);
+   if (changed)
+   {
+      color = menu_value_changed_color(color);
+      color_hp[0] = ((color >> 24) & 0xff) * (1.0f / 255.0f);
+      color_hp[1] = ((color >> 16) & 0xff) * (1.0f / 255.0f);
+      color_hp[2] = ((color >>  8) & 0xff) * (1.0f / 255.0f);
+   }
 
    gfx_display_draw_text_hp(font, str, x, y,
          video_dims, color, color_hp, text_align, scale_factor,
          shadows_enable,
          xmb->shadow_offset, false);
 }
+
+static void xmb_draw_text(
+      bool shadows_enable, xmb_handle_t *xmb,
+      const video_frame_info_t *video_info, const char *str,
+      float x, float y, float scale_factor, float alpha,
+      enum text_alignment text_align, unsigned video_dims, font_data_t *font)
+{
+   xmb_draw_text_internal(shadows_enable, xmb, video_info, str, x, y,
+         scale_factor, alpha, text_align, video_dims, font, false);
+}
+
 
 /* A confirm box's height on screen with n lines of text and stack_h
  * of stacked buttons; *slice_h gets the slice's, which is taller
@@ -5637,7 +5657,8 @@ XMB_NOINLINE static int xmb_draw_item(
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
                 | MENU_ENTRY_FLAG_LABEL_ENABLED
                 | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED
-                | MENU_ENTRY_FLAG_VALUE_ENABLED;
+                | MENU_ENTRY_FLAG_VALUE_ENABLED
+                | MENU_ENTRY_FLAG_BASELINE_ENABLED;
    if (i == current)
       entry.flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
    menu_entry_get(&entry, 0, i, list, true);
@@ -5926,7 +5947,8 @@ XMB_NOINLINE static int xmb_draw_item(
    }
 
    if (draw_text_value)
-      xmb_draw_text(shadows_enable, xmb, video_info, tmp,
+   {
+      xmb_draw_text_internal(shadows_enable, xmb, video_info, tmp,
             (float)ticker_x_offset
                   + node->x
                   + xmb->margins_screen_left
@@ -5938,7 +5960,9 @@ XMB_NOINLINE static int xmb_draw_item(
                   + node->y
                   + xmb->margins_label_top,
             1, node->label_alpha * xmb->alpha_list, TEXT_ALIGN_LEFT,
-            video_dims, xmb->font);
+            video_dims, xmb->font,
+            (entry.flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS) != 0);
+   }
 
    gfx_display_set_alpha(color, MIN(node->alpha * xmb->alpha_list, xmb->alpha));
 
@@ -6212,11 +6236,27 @@ XMB_NOINLINE static int xmb_draw_item(
          && texture_switch != 0
          && color[3] != 0)
    {
+      float switch_color[16];
       if (texture_switch == GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_SWITCH_OFF]))
          gfx_display_set_alpha(color, MIN(node->alpha / 2, xmb->alpha));
       else
          gfx_display_set_alpha(color, MIN(node->alpha, xmb->alpha));
 
+      memcpy(switch_color, color, sizeof(switch_color));
+      if (entry.flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
+      {
+         unsigned j;
+         uint32_t tint = menu_value_changed_color(FONT_COLOR_RGBA(
+                  video_info->menu.font_color_red,
+                  video_info->menu.font_color_green,
+                  video_info->menu.font_color_blue, 255));
+         for (j = 0; j < 16; j += 4)
+         {
+            switch_color[j]     *= ((tint >> 24) & 0xff) * (1.0f / 255.0f);
+            switch_color[j + 1] *= ((tint >> 16) & 0xff) * (1.0f / 255.0f);
+            switch_color[j + 2] *= ((tint >>  8) & 0xff) * (1.0f / 255.0f);
+         }
+      }
       xmb_draw_icon(
             ctx->userdata,
             ctx->p_disp,
@@ -6236,7 +6276,7 @@ XMB_NOINLINE static int xmb_draw_item(
             node->alpha,
             0,
             1,
-            &color[0],
+            &switch_color[0],
             xmb->shadow_offset,
             ctx->mymat);
    }
