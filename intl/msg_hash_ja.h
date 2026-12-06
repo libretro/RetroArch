@@ -1998,6 +1998,7 @@ static const struct
    char s_b45e4c28[20];
    char s_e9bca139[21];
    char s_59dc5d76[36];
+   char s_5003b375[16];
    char s_a12ce1bf[7];
    char s_5741c1d0[25];
    char s_a1a7717d[25];
@@ -7600,6 +7601,7 @@ static const struct
    "\343\203\217\343\203\274\343\203\211 GPU \345\220\214\346\234\237",
    "\343\203\217\343\203\274\343\203\211 GPU \345\220\214\346\234\237\343\203\225\343\203\254\343"
    "\203\274\343\203\240\346\225\260",
+   "\343\203\207\343\203\225\343\202\251\343\203\253\343\203\210",
    "\346\255\243\347\242\272",
    "\343\203\223\343\203\207\343\202\252\343\203\254\343\202\244\343\202\242\343\202\246\343\203\210",
    "\346\234\200\345\244\247\343\203\225\343\203\254\343\203\274\343\203\240\351\201\205\345\273\266",
@@ -13912,7 +13914,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ja_blob_check[
-      (sizeof(msg_hash_ja_blob) == (198936u
+      (sizeof(msg_hash_ja_blob) == (198952u
 #ifdef ANDROID
        + 484u
 #endif
@@ -16232,6 +16234,7 @@ static const msg_hash_id_t msg_hash_ja_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_GPU_RECORD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC_FRAMES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_ACCURATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MAX_FRAME_LATENCY,

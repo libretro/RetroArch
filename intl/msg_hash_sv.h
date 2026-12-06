@@ -2499,6 +2499,9 @@ static const struct
    char s_e92f8e07[24];
    char s_e9bca139[15];
    char s_59dc5d76[25];
+   char s_5003b375[9];
+   char s_8a697175[10];
+   char s_3def6a45[11];
    char s_78198818[20];
    char s_a12ce1bf[9];
    char s_bfa23080[11];
@@ -7892,6 +7895,9 @@ static const struct
    "Sk\303\244rmdump: Anv\303\244nd GPU",
    "H\303\245rd GPU-synk",
    "H\303\245rd GPU-synk Bildrutor",
+   "Standard",
+   "HDR-L\303\244ge",
+   "Ljusstyrka",
    "F\303\244rgf\303\266rst\303\244rkning",
    "Noggrann",
    "Expanderad",
@@ -11999,7 +12005,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_sv_blob_check[
-      (sizeof(msg_hash_sv_blob) == (251834u
+      (sizeof(msg_hash_sv_blob) == (251864u
 #ifdef ANDROID
        + 361u
 #endif
@@ -15074,6 +15080,9 @@ static const msg_hash_id_t msg_hash_sv_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_GPU_SCREENSHOT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC_FRAMES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_MODE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_ACCURATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_EXPANDED,

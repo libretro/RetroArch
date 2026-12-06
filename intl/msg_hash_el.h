@@ -970,6 +970,7 @@ static const struct
    char s_b45e4c28[58];
    char s_e9bca139[70];
    char s_59dc5d76[79];
+   char s_5003b375[29];
    char s_a12ce1bf[15];
    char s_1fba8831[47];
    char s_ff960910[36];
@@ -3338,6 +3339,8 @@ static const struct
    "\201\316\277\316\275\316\271\317\203\316\274\317\214\317\202 \316\232\316\261\317\201\316\255 "
    "\316\232\316\254\317\201\317\204\316\261\317\202 \316\223\317\201\316\261\317\206\316\271\316"
    "\272\317\216\316\275",
+   "\316\240\317\201\316\277\316\272\316\261\316\270\316\277\317\201\316\271\317\203\316\274\316\255"
+   "\316\275\316\277",
    "\316\221\316\272\317\201\316\271\316\262\316\256\317\202",
    "\316\246\317\214\316\275\317\204\316\277 \316\225\316\271\316\264\316\277\317\200\316\277\316"
    "\271\316\256\317\203\316\265\317\211\316\275 (\316\234\317\200\316\273\316\265)",
@@ -4775,7 +4778,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_el_blob_check[
-      (sizeof(msg_hash_el_blob) == (68635u
+      (sizeof(msg_hash_el_blob) == (68664u
 #ifdef HAVE_LAKKA
        + 35u
 #endif
@@ -5832,6 +5835,7 @@ static const msg_hash_id_t msg_hash_el_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_GPU_RECORD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC_FRAMES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_ACCURATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MESSAGE_BGCOLOR_BLUE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MESSAGE_BGCOLOR_ENABLE,

@@ -2623,6 +2623,9 @@ static const struct
    char s_e92f8e07[36];
    char s_e9bca139[21];
    char s_59dc5d76[33];
+   char s_5003b375[14];
+   char s_8a697175[9];
+   char s_3def6a45[5];
    char s_78198818[13];
    char s_a12ce1bf[7];
    char s_bfa23080[12];
@@ -8305,6 +8308,9 @@ static const struct
    "Sc\303\241ile\303\241n sc\303\241ile\303\241in: \303\232s\303\241id GPU",
    "Sioncr\303\263n\303\272 Crua GPU",
    "Fr\303\241ma\303\255 Sioncr\303\263naithe GPU Crua",
+   "R\303\251amhshocr\303\272",
+   "M\303\263d HDR",
+   "Gile",
    "Borradh Dath",
    "Cruinn",
    "Leathnaithe",
@@ -13134,7 +13140,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ga_blob_check[
-      (sizeof(msg_hash_ga_blob) == (293781u
+      (sizeof(msg_hash_ga_blob) == (293809u
 #ifdef ANDROID
        + 390u
 #endif
@@ -16324,6 +16330,9 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_GPU_SCREENSHOT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC_FRAMES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_MODE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_ACCURATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_EXPANDED,

@@ -1975,6 +1975,9 @@ static const struct
    char s_b45e4c28[24];
    char s_e9bca139[22];
    char s_59dc5d76[40];
+   char s_5003b375[7];
+   char s_8a697175[9];
+   char s_3def6a45[9];
    char s_78198818[17];
    char s_a12ce1bf[7];
    char s_8fc1e4da[15];
@@ -5538,6 +5541,9 @@ static const struct
    "K\303\244yt\303\244 GPU-nauhoitusta",
    "Kova GPU-synkronointi",
    "N\303\244ytonohjaimen kova-synkronoidut kuvat",
+   "Oletus",
+   "HDR-tila",
+   "Kirkkaus",
    "V\303\244rien tehostus",
    "Tarkka",
    "Ei k\303\244yt\303\266ss\303\244",
@@ -7583,7 +7589,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_fi_blob_check[
-      (sizeof(msg_hash_fi_blob) == (123221u
+      (sizeof(msg_hash_fi_blob) == (123246u
 #ifdef HAVE_LAKKA
        + 257u
 #endif
@@ -9883,6 +9889,9 @@ static const msg_hash_id_t msg_hash_fi_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_GPU_RECORD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC_FRAMES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_MODE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_ACCURATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MODE_OFF,

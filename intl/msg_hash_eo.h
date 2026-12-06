@@ -2242,6 +2242,8 @@ static const struct
    char s_e92f8e07[37];
    char s_e9bca139[25];
    char s_59dc5d76[37];
+   char s_5003b375[10];
+   char s_3def6a45[6];
    char s_78198818[17];
    char s_a12ce1bf[8];
    char s_bfa23080[13];
@@ -6647,6 +6649,8 @@ static const struct
    "Ekrankopioj: uzi grafikan procesoron",
    "Rigida sinkronigo de GPU",
    "Filmeroj de rigida sinkronigo de GPU",
+   "Defa\305\255lta",
+   "Brilo",
    "Pliigo de koloro",
    "Preciza",
    "Plivastigita",
@@ -9141,7 +9145,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_eo_blob_check[
-      (sizeof(msg_hash_eo_blob) == (169501u
+      (sizeof(msg_hash_eo_blob) == (169517u
 #ifdef ANDROID
        + 312u
 #endif
@@ -11808,6 +11812,8 @@ static const msg_hash_id_t msg_hash_eo_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_GPU_SCREENSHOT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC_FRAMES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_ACCURATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_EXPANDED,

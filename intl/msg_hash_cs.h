@@ -2020,6 +2020,7 @@ static const struct
    char s_b45e4c28[29];
    char s_e9bca139[27];
    char s_59dc5d76[36];
+   char s_5003b375[10];
    char s_a12ce1bf[9];
    char s_5741c1d0[18];
    char s_a1a7717d[25];
@@ -6096,6 +6097,7 @@ static const struct
    "Pou\305\276\303\255t z\303\241znam pomoc\303\255 GPU",
    "T\304\233\305\276k\303\241 synchronizace GPU",
    "T\304\233\305\276k\303\241 synchronizace sn\303\255mk\305\257 GPU",
+   "V\303\275choz\303\255",
    "P\305\231esn\303\251",
    "Rozlo\305\276en\303\255 videa",
    "Max. zpo\305\276d\304\233n\303\255 sn\303\255mku",
@@ -8794,7 +8796,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_cs_blob_check[
-      (sizeof(msg_hash_cs_blob) == (161136u
+      (sizeof(msg_hash_cs_blob) == (161146u
 #ifdef ANDROID
        + 390u
 #endif
@@ -11160,6 +11162,7 @@ static const msg_hash_id_t msg_hash_cs_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_GPU_RECORD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC_FRAMES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_ACCURATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MAX_FRAME_LATENCY,

@@ -2101,6 +2101,8 @@ static const struct
    char s_b45e4c28[23];
    char s_e9bca139[26];
    char s_59dc5d76[33];
+   char s_5003b375[12];
+   char s_3def6a45[11];
    char s_a12ce1bf[6];
    char s_14ed14d0[11];
    char s_5741c1d0[17];
@@ -6367,6 +6369,8 @@ static const struct
    "Kay\304\261tlarda GPU Kullan",
    "Kat\304\261 GPU Dikey E\305\237itleme",
    "Kat\304\261 GPU Dikey Kare E\305\237itlemesi",
+   "Varsay\304\261lan",
+   "Parlakl\304\261k",
    "Kesin",
    "Parlakl\304\261k",
    "Video D\303\274zenleri",
@@ -9181,7 +9185,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_tr_blob_check[
-      (sizeof(msg_hash_tr_blob) == (168916u
+      (sizeof(msg_hash_tr_blob) == (168939u
 #ifdef ANDROID
        + 340u
 #endif
@@ -11637,6 +11641,8 @@ static const msg_hash_id_t msg_hash_tr_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_GPU_RECORD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC_FRAMES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_ACCURATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_PAPER_WHITE_NITS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_LAYOUT_DIRECTORY,

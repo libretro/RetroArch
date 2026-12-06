@@ -1450,6 +1450,7 @@ static const struct
    char s_b45e4c28[30];
    char s_e9bca139[32];
    char s_59dc5d76[45];
+   char s_5003b375[19];
    char s_a12ce1bf[9];
    char s_1fba8831[48];
    char s_ff960910[26];
@@ -4819,6 +4820,7 @@ static const struct
    "\331\205\330\251",
    "\330\245\330\267\330\247\330\261\330\247\330\252 \331\205\330\262\330\247\331\205\331\206\330"
    "\251 GPU \330\247\331\204\330\265\330\247\330\261\331\205\330\251",
+   "\330\247\331\204\330\247\331\201\330\252\330\261\330\247\330\266\331\212",
    "\330\257\331\202\331\212\331\202",
    "\331\204\331\210\331\206 \330\256\331\204\331\201\331\212\330\251 \330\247\331\204\330\245\330"
    "\264\330\271\330\247\330\261\330\247\330\252 (\330\243\330\262\330\261\331\202)",
@@ -7908,7 +7910,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ar_blob_check[
-      (sizeof(msg_hash_ar_blob) == (106265u
+      (sizeof(msg_hash_ar_blob) == (106284u
 #ifdef HAVE_LAKKA
        + 287u
 #endif
@@ -9557,6 +9559,7 @@ static const msg_hash_id_t msg_hash_ar_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_GPU_RECORD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC_FRAMES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_ACCURATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MESSAGE_BGCOLOR_BLUE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MESSAGE_BGCOLOR_ENABLE,

@@ -1306,6 +1306,7 @@ static const struct
    char s_02688604[33];
    char s_aa01ad12[12];
    char s_ea06344d[37];
+   char s_34c73e3f[23];
    char s_20999a54[30];
    char s_6d77600c[13];
    char s_e22edcd8[16];
@@ -2636,6 +2637,11 @@ static const struct
    char s_e92f8e07[41];
    char s_e9bca139[24];
    char s_59dc5d76[30];
+   char s_5003b375[14];
+   char s_0f4d5a82[17];
+   char s_8a697175[16];
+   char s_3def6a45[12];
+   char s_4a4f1841[14];
    char s_601c8e22[16];
    char s_78198818[26];
    char s_a12ce1bf[12];
@@ -3688,6 +3694,7 @@ static const struct
    char s_c4d2bbf2[86];
    char s_b9b2a0c0[108];
    char s_b328a4bb[119];
+   char s_fde9aead[316];
    char s_60e78302[203];
    char s_b3c6310f[86];
    char s_b1305e15[134];
@@ -4410,6 +4417,10 @@ static const struct
    char s_ef13be35[78];
    char s_f2687ca7[81];
    char s_698d5124[105];
+   char s_d86fcaf0[174];
+   char s_9a1a6523[90];
+   char s_7e3d52f3[110];
+   char s_eb8e32ef[235];
    char s_7e43d750[244];
    char s_87ca7bc6[240];
    char s_cfa51e8c_0[500];
@@ -7493,6 +7504,7 @@ static const struct
    "Tr\303\254nh ph\303\241t \304\221a ph\306\260\306\241ng ti\341\273\207n",
    "Ph\341\273\245 \304\221\341\273\201",
    "\304\220\341\273\231 tr\341\273\205 ph\341\273\245 \304\221\341\273\201 (mili gi\303\242y)",
+   "M\341\273\251c \304\221\341\273\231 chi ti\341\272\277t",
    "\304\220\341\273\231 ph\303\242n gi\341\272\243i n\341\273\231i b\341\273\231",
    "T\341\273\261 \304\221\341\273\231ng",
    "Ph\306\260\306\241ng ti\341\273\207n",
@@ -9056,6 +9068,11 @@ static const struct
    "Ch\341\273\245p \341\272\243nh m\303\240n h\303\254nh: S\341\273\255 d\341\273\245ng GPU",
    "\304\220\341\273\223ng b\341\273\231 GPU c\341\273\251ng",
    "Khung \304\221\341\273\223ng b\341\273\231 GPU c\341\273\251ng",
+   "M\341\272\267c \304\221\341\273\213nh",
+   "\304\220\341\273\231 s\303\241ng Menu",
+   "Ch\341\272\277 \304\221\341\273\231 HDR",
+   "\304\220\341\273\231 s\303\241ng",
+   "M\303\240n h\303\254nh %u",
    "Ch\341\272\277 \304\221\341\273\231 HDR",
    "T\304\203ng c\306\260\341\273\235ng m\303\240u s\341\272\257c",
    "Ch\303\255nh x\303\241c",
@@ -11864,6 +11881,14 @@ static const struct
    "\341\273\203n th\341\273\213 mu\341\273\231n h\306\241n; gi\303\241 tr\341\273\213 \303\242m l"
    "\303\240m ph\341\273\245 \304\221\341\273\201 hi\341\273\203n th\341\273\213 s\341\273\233m h"
    "\306\241n.",
+   "Gi\341\272\243m \304\221\341\273\231 chi ti\341\272\277t c\341\273\247a l\306\260\341\273\233i v"
+   "\303\240 ph\341\273\225 \303\242m thanh trong tr\303\254nh tr\341\273\261c quan h\303\263a nh"
+   "\341\272\241c theo kho\341\272\243ng c\303\241ch. T\341\272\257t \304\221\341\273\203 s\341\273"
+   "\255 d\341\273\245ng \304\221\341\272\247y \304\221\341\273\247 \304\221\341\273\231 chi ti\341"
+   "\272\277t c\341\273\247a l\306\260\341\273\233i v\303\240 ph\341\273\225 \303\242m thanh. \303"
+   "\201p d\341\273\245ng trong khi ph\303\241t nh\341\272\241c; vi\341\273\207c t\341\272\257t thi"
+   "\341\272\277t l\341\272\255p n\303\240y c\303\263 th\341\273\203 l\303\240m t\304\203ng chi ph"
+   "\303\255 k\341\272\277t xu\341\272\245t.",
    "K\303\255ch th\306\260\341\273\233c k\341\272\277t xu\341\272\245t c\341\273\247a tr\303\254nh h"
    "i\341\273\203n th\341\273\213 nh\341\272\241c. 'T\341\273\261 \304\221\341\273\231ng' s\341\272"
    "\275 k\341\272\277t xu\341\272\245t theo k\303\255ch th\306\260\341\273\233c hi\341\273\203n th"
@@ -14114,6 +14139,21 @@ static const struct
    "\304\220\341\272\267t s\341\273\221 khung h\303\254nh m\303\240 CPU c\303\263 th\341\273\203 ch"
    "\341\272\241y tr\306\260\341\273\233c GPU khi s\341\273\255 d\341\273\245ng '\304\220\341\273"
    "\223ng b\341\273\231 GPU c\341\273\251ng'.",
+   "\304\220\341\273\231 s\303\241ng c\341\273\247a tr\303\254nh \304\221\306\241n tr\303\252n m\303"
+   "\240n h\303\254nh n\303\240y khi s\341\273\255 d\341\273\245ng HDR, t\303\255nh b\341\272\261ng "
+   "nit. M\341\272\267c \304\221\341\273\213nh s\341\273\255 d\341\273\245ng thi\341\272\277t l\341"
+   "\272\255p Giao di\341\273\207n ng\306\260\341\273\235i d\303\271ng > Giao di\341\273\207n.",
+   "\304\220\341\272\247u ra HDR tr\303\252n m\303\240n h\303\254nh n\303\240y. M\341\272\267c \304"
+   "\221\341\273\213nh s\341\273\255 d\341\273\245ng thi\341\272\277t l\341\272\255p Video > HDR.",
+   "\304\220\341\273\231 s\303\241ng HDR tr\303\252n m\303\240n h\303\254nh n\303\240y, t\303\255nh "
+   "b\341\272\261ng nit. M\341\272\267c \304\221\341\273\213nh s\341\273\255 d\341\273\245ng thi\341"
+   "\272\277t l\341\272\255p Video > HDR.",
+   "Ch\341\272\277 \304\221\341\273\231 HDR v\303\240 \304\221\341\273\231 s\303\241ng cho m\303\240"
+   "n h\303\254nh n\303\240y. C\303\241c gi\303\241 tr\341\273\213 \304\221\341\273\203 \341\273\237"
+   " M\341\272\267c \304\221\341\273\213nh s\341\272\275 s\341\273\255 d\341\273\245ng thi\341\272"
+   "\277t l\341\272\255p Video > HDR; \304\220\341\273\231 s\303\241ng tr\303\254nh \304\221\306\241"
+   "n s\341\272\275 s\341\273\255 d\341\273\245ng thi\341\272\277t l\341\272\255p Giao di\341\273"
+   "\207n ng\306\260\341\273\235i d\303\271ng > Giao di\341\273\207n.",
    "B\341\272\255t ch\341\272\277 \304\221\341\273\231 xu\341\272\245t HDR n\341\272\277u m\303\240n"
    " h\303\254nh h\341\273\227 tr\341\273\243. L\306\260u \303\275: Khi s\341\273\255 d\341\273\245n"
    "g scRGB, c\303\241c m\341\272\267t n\341\272\241 b\341\273\231 \304\221\341\273\225 b\303\263ng "
@@ -16639,7 +16679,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_vn_blob_check[
-      (sizeof(msg_hash_vn_blob) == (337275u
+      (sizeof(msg_hash_vn_blob) == (338296u
 #ifdef ANDROID
        + 373u
 #endif
@@ -18519,6 +18559,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SUBTITLES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SUBTITLE_DELAY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_LOD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_SETTINGS,
@@ -19848,6 +19889,11 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_GPU_SCREENSHOT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC_FRAMES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_MENU_NITS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_MODE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_ACCURATE,
@@ -20880,6 +20926,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SUBTITLES,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SUBTITLE_DELAY,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_VISUALIZER_LOD,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_VISUALIZER_RESOLUTION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEMORY_SHOW,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEMORY_UPDATE_INTERVAL,
@@ -21589,6 +21636,10 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_GPU_SCREENSHOT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HARD_SYNC,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HARD_SYNC_FRAMES,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_MENU_NITS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_MODE,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_EXPAND_GAMUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_MAX_NITS,

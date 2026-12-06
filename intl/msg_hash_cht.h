@@ -2045,6 +2045,7 @@ static const struct
    char s_b45e4c28[22];
    char s_e9bca139[22];
    char s_59dc5d76[22];
+   char s_5003b375[7];
    char s_601c8e22[22];
    char s_a12ce1bf[7];
    char s_3ddc67cc[22];
@@ -6568,6 +6569,7 @@ static const struct
    "\345\214\205\345\220\253\350\221\227\350\211\262\345\231\250\346\225\210\346\236\234",
    "\345\274\267\345\210\266\350\231\225\347\220\206\345\231\250\345\220\214\346\255\245",
    "\350\231\225\347\220\206\345\231\250\345\220\214\346\255\245\345\271\200\346\225\270",
+   "\351\240\220\350\250\255",
    "\351\253\230\345\213\225\346\205\213\347\257\204\345\234\215 (HDR)",
    "\346\272\226\347\242\272",
    "\351\253\230\345\213\225\346\205\213\347\257\204\345\234\215 (HDR)",
@@ -10452,7 +10454,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_cht_blob_check[
-      (sizeof(msg_hash_cht_blob) == (119961u
+      (sizeof(msg_hash_cht_blob) == (119968u
 #ifdef ANDROID
        + 157u
 #endif
@@ -12797,6 +12799,7 @@ static const msg_hash_id_t msg_hash_cht_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_GPU_RECORD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC_FRAMES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_ACCURATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_SETTINGS,

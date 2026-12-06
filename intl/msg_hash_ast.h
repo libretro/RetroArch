@@ -778,6 +778,7 @@ static const struct
    char s_020e2bc5[25];
    char s_59f183c8[32];
    char s_59f183c9[30];
+   char s_3def6a45[7];
    char s_14ed14d0[7];
    char s_1fba8831[37];
    char s_ff960910[20];
@@ -1863,6 +1864,7 @@ static const struct
    "Llargor de la pantalla completa",
    "Altor de la pantalla completa",
    "Brillu",
+   "Brillu",
    "Color del fondu de los avisos (Azul)",
    "Fondu de los avisos",
    "Color del fondu de los avisos (Verde)",
@@ -2221,7 +2223,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ast_blob_check[
-      (sizeof(msg_hash_ast_blob) == (25867u
+      (sizeof(msg_hash_ast_blob) == (25874u
 #ifdef HAVE_MIST
        + 20u
 #endif
@@ -3073,6 +3075,7 @@ static const msg_hash_id_t msg_hash_ast_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_FULLSCREEN_MODE_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_FULLSCREEN_X,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_FULLSCREEN_Y,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_PAPER_WHITE_NITS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MESSAGE_BGCOLOR_BLUE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_MESSAGE_BGCOLOR_ENABLE,

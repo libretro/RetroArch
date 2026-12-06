@@ -2272,6 +2272,9 @@ static const struct
    char s_e92f8e07[66];
    char s_e9bca139[49];
    char s_59dc5d76[60];
+   char s_5003b375[24];
+   char s_8a697175[15];
+   char s_3def6a45[15];
    char s_78198818[28];
    char s_a12ce1bf[13];
    char s_bfa23080[23];
@@ -9888,6 +9891,9 @@ static const struct
    "\320\232\320\260\320\264\321\200\321\213 \320\266\321\221\321\201\321\202\320\272\320\276\320"
    "\271 \321\201\320\270\320\275\321\205\321\200\320\276\320\275\320\270\320\267\320\260\321\206"
    "\320\270\320\270 \321\201 GPU",
+   "\320\237\320\276 \321\203\320\274\320\276\320\273\321\207\320\260\320\275\320\270\321\216",
+   "\320\240\320\265\320\266\320\270\320\274 HDR",
+   "\320\257\321\200\320\272\320\276\321\201\321\202\321\214",
    "\320\246\320\262\320\265\321\202\320\276\320\262\320\276\320\271 \320\276\321\205\320\262\320"
    "\260\321\202",
    "\320\242\320\276\321\207\320\275\321\213\320\271",
@@ -19129,7 +19135,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ru_blob_check[
-      (sizeof(msg_hash_ru_blob) == (305264u
+      (sizeof(msg_hash_ru_blob) == (305318u
 #ifdef ANDROID
        + 547u
 #endif
@@ -21826,6 +21832,9 @@ static const msg_hash_id_t msg_hash_ru_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_GPU_SCREENSHOT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC_FRAMES,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_MODE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_ACCURATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_EXPANDED,
