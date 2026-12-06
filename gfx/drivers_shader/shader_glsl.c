@@ -234,6 +234,8 @@ typedef struct glsl_shader_data
 #endif
    /* Compiling something that may fail, with the copy to fall back on */
    bool quiet;
+   /* Counted once in the input driver's sensor readers. */
+   bool reads_sensors;
 } glsl_shader_data_t;
 
 /* Select immutable program metadata by borrow, without swapping its arrays
@@ -916,10 +918,14 @@ static void gl_glsl_find_uniforms(glsl_shader_data_t *glsl,
    uni->accelerometer         = gl_glsl_get_uniform(glsl, prog, "Accelerometer");
    uni->accelerometer_rest    = gl_glsl_get_uniform(glsl, prog, "AccelerometerRest");
 
-   if (  uni->gyroscope >= 0
-      || uni->accelerometer >= 0
-      || uni->accelerometer_rest >= 0)
+   if (     !glsl->reads_sensors
+         && (   uni->gyroscope >= 0
+             || uni->accelerometer >= 0
+             || uni->accelerometer_rest >= 0))
+   {
+      glsl->reads_sensors = true;
       input_driver_set_shader_uses_sensors(true);
+   }
 
    for (i = 0; i < glsl->shader->luts; i++)
       uni->lut_texture[i] = glGetUniformLocation(prog, glsl->shader->lut[i].id);
@@ -983,6 +989,12 @@ static void gl_glsl_destroy_resources(glsl_shader_data_t *glsl)
    if (!glsl)
       return;
 
+   if (glsl->reads_sensors)
+   {
+      glsl->reads_sensors = false;
+      input_driver_set_shader_uses_sensors(false);
+   }
+
    glsl->current_idx = 0;
 
    glUseProgram(0);
@@ -1044,7 +1056,6 @@ static void gl_glsl_deinit(void *data)
       return;
 
    gl_glsl_destroy_resources(glsl);
-   input_driver_set_shader_uses_sensors(false);
 
    free(glsl->coord_scratch);
    free(glsl);

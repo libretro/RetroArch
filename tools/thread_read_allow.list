@@ -11,9 +11,9 @@
 # call inside the helper is how it reaches the atomics, not a live
 # state read.
 input_driver_read_sensor_snapshot|input_state_get_ptr
-# Release-store of the atomic shader-demand latch (shader_uses_sensors),
-# read with acquire by the poll's demand check. A latch write, not a
-# state read.
+# Atomic add to the count of shader passes reading sensors
+# (shader_uses_sensors), read with acquire by the poll's demand check.
+# A count write, not a state read.
 input_driver_set_shader_uses_sensors|input_state_get_ptr
 # video_thread_swap_count: a documented cross-thread accessor. The
 # video thread's own writes to swap_count happen under thr->lock in
