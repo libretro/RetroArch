@@ -4459,7 +4459,8 @@ static VIDEO_NOINLINE void video_thread_windows_slot(thread_video_t *thr,
 /* Main thread: the buffer a slot holds that has @src's pixels already
  * - a window into it, or this repeat's earlier copy - with where they
  * start and their pitch; -1 for none */
-static int video_thread_frame_held(thread_video_t *thr, const void *src,
+static VIDEO_NOINLINE int video_thread_frame_held(thread_video_t *thr,
+      const void *src,
       unsigned dims, unsigned pitch, bool repeat, size_t *off,
       unsigned *stride)
 {
