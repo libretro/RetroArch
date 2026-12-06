@@ -52,6 +52,9 @@ static bool test_reflection_init(slang_reflection *r)
    memset(r, 0, sizeof(*r));
    memset(texture_meta, 0, sizeof(texture_meta));
    memset(history_meta, 0, sizeof(history_meta));
+   /* No per-member locations, as slang_reflection_init() leaves them */
+   for (i = 0; i < SLANG_NUM_BASE_SEMANTICS; i++)
+      memset(&r->semantics[i].location, -1, sizeof(r->semantics[i].location));
    for (i = 0; i < SLANG_NUM_TEXTURE_SEMANTICS; i++)
    {
       r->semantic_textures[i].data = &texture_meta[i];
@@ -70,13 +73,22 @@ static bool test_reflection_init(slang_reflection *r)
 }
 static void test_reflection_free(slang_reflection *r)
 { memset(r, 0, sizeof(*r)); }
-/* With sensor_reflect each pass reads Gyroscope */
+/* With sensor_reflect each pass reads Gyroscope; with ubo_reflect its
+ * MVP from a uniform block */
 static bool sensor_reflect;
+static bool ubo_reflect;
 static bool test_reflect(const struct slang_blob *v,
       const struct slang_blob *f, slang_reflection *r)
 {
    r->semantic_textures[SLANG_TEXTURE_SEMANTIC_SOURCE].data[0].texture = true;
    r->semantics[SLANG_SEMANTIC_GYROSCOPE].uniform = sensor_reflect;
+   if (ubo_reflect)
+   {
+      r->ubo_size                               = 64;
+      r->ubo_stage_mask                         = SLANG_STAGE_VERTEX_MASK;
+      r->semantics[SLANG_SEMANTIC_MVP].uniform    = true;
+      r->semantics[SLANG_SEMANTIC_MVP].ubo_offset = 0;
+   }
    if (replay_reflect)
    {
       r->semantic_textures[SLANG_TEXTURE_SEMANTIC_PASS_FEEDBACK].data[0].texture = true;
@@ -160,6 +172,8 @@ static void APIENTRY mock_draw(GLenum mode, GLint first, GLsizei count)
 #define slang_reflection_free test_reflection_free
 #define slang_reflect_pass test_reflect
 #define glslang_num_miplevels test_miplevels
+static void APIENTRY mock_get_integerv(GLenum pname, GLint *v);
+#define glGetIntegerv mock_get_integerv
 #define glGenTextures mock_gen_textures
 #define glDeleteTextures mock_delete_textures
 #define glBindTexture mock_bind_texture
@@ -173,6 +187,7 @@ void test_image_free(struct texture_image *img);
 #define malloc(size) test_malloc(size)
 #define realloc(p, size) test_realloc(p, size)
 #include "../../../gfx/drivers_shader/shader_gl3.c"
+#undef glGetIntegerv
 #undef image_texture_load
 #undef image_texture_free
 #undef calloc
@@ -189,11 +204,8 @@ void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
 static GLuint next_buffer = 1;
 static void APIENTRY mock_gen_buffers(GLsizei n, GLuint *b)
 { GLsizei i; for (i = 0; i < n; i++) b[i] = next_buffer++; live_buffers += n; }
-static void APIENTRY mock_bind_buffer(GLenum t, GLuint b) { (void)t; (void)b; }
 static void APIENTRY mock_buffer_data(GLenum t, GLsizeiptr s,
       const void *d, GLenum u) { (void)t; (void)s; (void)d; (void)u; }
-static void APIENTRY mock_delete_buffers(GLsizei n, const GLuint *b)
-{ (void)b; live_buffers -= n; }
 static void APIENTRY mock_gen_framebuffers(GLsizei n, GLuint *names)
 { GLsizei i; for (i = 0; i < n; i++) names[i] = next_buffer++; live_framebuffers += n; }
 static void APIENTRY mock_delete_framebuffers(GLsizei n, const GLuint *names)
@@ -246,7 +258,111 @@ static void APIENTRY mock_use(GLuint p) { (void)p; }
 static GLint APIENTRY mock_uniform_location(GLuint p, const GLchar *n)
 { (void)p; (void)n; return -1; }
 static GLuint APIENTRY mock_uniform_block_index(GLuint p, const GLchar *n)
-{ (void)p; (void)n; return GL_INVALID_INDEX; }
+{
+   (void)p;
+   return ubo_reflect && !strcmp(n, "RARCH_UBO_VERTEX") ? 0 : GL_INVALID_INDEX;
+}
+
+/* The uniform ring: buffer storage where GL is 4.4, its slots, fences
+ * and what each draw bound */
+#define STORES 8
+static GLint gl_major = 3, gl_minor = 3;
+static GLuint bound_ubo;
+static struct { GLuint name; uint8_t *mem; size_t size; } stores[STORES];
+static unsigned storage_calls, subdata_calls, range_binds, base_binds;
+static unsigned waits_nonzero;
+static int live_fences;
+static uintptr_t fence_seq;
+static bool fences_signalled = true, fence_fail;
+static GLintptr last_range_at;
+static GLuint last_range_buffer;
+static void APIENTRY mock_bind_ubo(GLenum t, GLuint b)
+{ if (t == GL_UNIFORM_BUFFER) bound_ubo = b; }
+static void APIENTRY mock_get_integerv(GLenum pname, GLint *v)
+{
+   *v = pname == GL_MAJOR_VERSION ? gl_major
+      : pname == GL_MINOR_VERSION ? gl_minor
+      : pname == GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT ? 256 : 0;
+}
+static void APIENTRY mock_buffer_storage(GLenum t, GLsizeiptr size,
+      const void *data, GLbitfield flags)
+{
+   unsigned i;
+   (void)t;
+   storage_calls++;
+   CHECK((flags & GL_MAP_PERSISTENT_BIT) && (flags & GL_MAP_COHERENT_BIT),
+         "storage made without persistent coherent mapping");
+   for (i = 0; i < STORES; i++)
+      if (!stores[i].name)
+      {
+         stores[i].name = bound_ubo;
+         stores[i].size = (size_t)size;
+         stores[i].mem  = (uint8_t*)calloc(1, (size_t)size);
+         if (stores[i].mem && data)
+            memcpy(stores[i].mem, data, (size_t)size);
+         return;
+      }
+}
+static void *APIENTRY mock_map_range(GLenum t, GLintptr off, GLsizeiptr len,
+      GLbitfield access)
+{
+   unsigned i;
+   (void)t; (void)len; (void)access;
+   for (i = 0; i < STORES; i++)
+      if (stores[i].name && stores[i].name == bound_ubo)
+         return stores[i].mem + off;
+   return NULL;
+}
+static uint8_t *store_at(GLuint name, GLintptr at)
+{
+   unsigned i;
+   for (i = 0; i < STORES; i++)
+      if (stores[i].name == name)
+         return stores[i].mem + at;
+   return NULL;
+}
+static void APIENTRY mock_delete_ubo_buffers(GLsizei n, const GLuint *b)
+{
+   GLsizei k;
+   unsigned i;
+   for (k = 0; k < n; k++)
+      for (i = 0; i < STORES; i++)
+         if (b[k] && stores[i].name == b[k])
+         {
+            free(stores[i].mem);
+            memset(&stores[i], 0, sizeof(stores[i]));
+         }
+   live_buffers -= n;
+}
+static GLsync APIENTRY mock_fence(GLenum c, GLbitfield f)
+{
+   (void)c; (void)f;
+   if (fence_fail)
+      return NULL;
+   live_fences++;
+   return (GLsync)++fence_seq;
+}
+static GLenum APIENTRY mock_client_wait(GLsync s, GLbitfield f, GLuint64 t)
+{
+   (void)s;
+   if (f || t)
+      waits_nonzero++;
+   return fences_signalled ? GL_ALREADY_SIGNALED : GL_TIMEOUT_EXPIRED;
+}
+static void APIENTRY mock_delete_sync(GLsync s) { if (s) live_fences--; }
+static void APIENTRY mock_bind_range(GLenum t, GLuint i, GLuint b,
+      GLintptr off, GLsizeiptr len)
+{
+   (void)t; (void)i; (void)len;
+   range_binds++;
+   last_range_at     = off;
+   last_range_buffer = b;
+}
+static void APIENTRY mock_bind_base(GLenum t, GLuint i, GLuint b)
+{ (void)t; (void)i; (void)b; base_binds++; }
+static void APIENTRY mock_sub_data(GLenum t, GLintptr off, GLsizeiptr len,
+      const void *d)
+{ (void)t; (void)off; (void)len; (void)d; subdata_calls++; }
 
 #define PASSES 3
 
@@ -625,6 +741,92 @@ static void test_sensor_readers_counted(void)
    check_gl_objects();
 }
 
+/* A pass reading its MVP from a uniform block writes it into a slot of
+ * mapped storage, bound by its range, where GL is 4.4: a slot is lent
+ * again once its last draw's fence has signalled, checked without
+ * waiting; a draw finding it busy, or once a fence could not be made,
+ * uploads into the ring as before. Below 4.4 nothing changes. */
+static void test_ubo_storage(void)
+{
+   struct gl3_filter_chain *chain;
+   unsigned f, sub, ranges;
+   float mvp[16];
+   uint8_t *slot;
+   uint32_t words[] = { 0x07230203u, 0x00010000u };
+   struct slang_blob *vs = stock_blob(words, sizeof(words));
+   struct slang_blob *fs = stock_blob(words, sizeof(words));
+
+   gl3_build_default_matrix(mvp);
+   ubo_reflect   = true;
+   gl_major      = 3;
+   gl_minor      = 3;
+   storage_calls = subdata_calls = range_binds = base_binds = 0;
+   chain         = chain_of(2, vs, fs);
+   CHECK(chain, "ubo: GL 3.3 chain not built");
+   for (f = 0; chain && f < 4; f++)
+      replay_frame(chain, 0x3000 + f, f + 1);
+   CHECK(!storage_calls && subdata_calls == 8 && !range_binds
+         && base_binds == 8,
+         "ubo: below GL 4.4, %u storages, %u uploads, %u ranges, %u bases"
+         " in 8 draws", storage_calls, subdata_calls, range_binds,
+         base_binds);
+   gl3_chain_free(chain);
+
+   gl_major      = 4;
+   gl_minor      = 6;
+   waits_nonzero = 0;
+   storage_calls = subdata_calls = range_binds = base_binds = 0;
+   chain         = chain_of(2, vs, fs);
+   CHECK(chain && storage_calls == 2, "ubo: %u storages for two passes",
+         storage_calls);
+   for (f = 0; chain && f < 20; f++)
+      replay_frame(chain, 0x3100 + f, f + 1);
+   CHECK(!subdata_calls && range_binds == 40 && !base_binds,
+         "ubo: GL 4.6, %u uploads, %u ranges, %u bases in 40 draws",
+         subdata_calls, range_binds, base_binds);
+   slot = store_at(last_range_buffer, last_range_at);
+   CHECK(slot && !(last_range_at % 256) && !memcmp(slot, mvp, sizeof(mvp)),
+         "ubo: the bound slot does not hold the MVP the draw read");
+
+   /* The slot due next is still in flight */
+   fences_signalled = false;
+   sub              = subdata_calls;
+   ranges           = range_binds;
+   if (chain)
+      replay_frame(chain, 0x3200, 21);
+   CHECK(subdata_calls == sub + 2 && range_binds == ranges,
+         "ubo: busy slots, %u uploads, %u ranges",
+         subdata_calls - sub, range_binds - ranges);
+   fences_signalled = true;
+   if (chain)
+      replay_frame(chain, 0x3201, 22);
+   CHECK(range_binds == ranges + 2, "ubo: free slots were not lent again");
+
+   /* A fence that could not be made: no slot is lent after it */
+   fence_fail = true;
+   if (chain)
+      replay_frame(chain, 0x3202, 23);
+   fence_fail = false;
+   sub        = subdata_calls;
+   ranges     = range_binds;
+   if (chain)
+      replay_frame(chain, 0x3203, 24);
+   CHECK(subdata_calls == sub + 2 && range_binds == ranges,
+         "ubo: after a failed fence, %u uploads, %u ranges",
+         subdata_calls - sub, range_binds - ranges);
+   CHECK(!waits_nonzero, "ubo: %u fence checks waited", waits_nonzero);
+
+   gl3_chain_free(chain);
+   CHECK(!live_fences, "ubo: %d fences left", live_fences);
+   ubo_reflect = false;
+   gl_major    = 3;
+   gl_minor    = 3;
+   slang_blob_unref(vs);
+   slang_blob_unref(fs);
+   check_gl_objects();
+}
+
+
 /* A replay of the last frame's final pass, in a later frame and at
  * another size, reads what that pass read: the same textures - the
  * first pass's output, its feedback, the history - with nothing drawn
@@ -797,9 +999,17 @@ int main(void)
    struct gl3_filter_chain *chain;
 
    __rglgen_glGenBuffers    = (RGLSYMGLGENBUFFERSPROC)mock_gen_buffers;
-   __rglgen_glBindBuffer    = (RGLSYMGLBINDBUFFERPROC)mock_bind_buffer;
+   __rglgen_glBindBuffer    = (RGLSYMGLBINDBUFFERPROC)mock_bind_ubo;
    __rglgen_glBufferData    = (RGLSYMGLBUFFERDATAPROC)mock_buffer_data;
-   __rglgen_glDeleteBuffers = (RGLSYMGLDELETEBUFFERSPROC)mock_delete_buffers;
+   __rglgen_glDeleteBuffers = (RGLSYMGLDELETEBUFFERSPROC)mock_delete_ubo_buffers;
+   __rglgen_glBufferStorage   = (RGLSYMGLBUFFERSTORAGEPROC)mock_buffer_storage;
+   __rglgen_glMapBufferRange  = (RGLSYMGLMAPBUFFERRANGEPROC)mock_map_range;
+   __rglgen_glFenceSync       = (RGLSYMGLFENCESYNCPROC)mock_fence;
+   __rglgen_glClientWaitSync  = (RGLSYMGLCLIENTWAITSYNCPROC)mock_client_wait;
+   __rglgen_glDeleteSync      = (RGLSYMGLDELETESYNCPROC)mock_delete_sync;
+   __rglgen_glBindBufferRange = (RGLSYMGLBINDBUFFERRANGEPROC)mock_bind_range;
+   __rglgen_glBindBufferBase  = (RGLSYMGLBINDBUFFERBASEPROC)mock_bind_base;
+   __rglgen_glBufferSubData   = (RGLSYMGLBUFFERSUBDATAPROC)mock_sub_data;
    __rglgen_glCreateShader       = (RGLSYMGLCREATESHADERPROC)mock_create;
    __rglgen_glDeleteShader       = (RGLSYMGLDELETESHADERPROC)mock_delete_shader;
    __rglgen_glShaderSource       = (RGLSYMGLSHADERSOURCEPROC)mock_shader_source;
@@ -856,6 +1066,7 @@ int main(void)
    test_replay();
    test_history_in_place();
    test_sensor_readers_counted();
+   test_ubo_storage();
 
    if (failures)
    {

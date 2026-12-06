@@ -1214,6 +1214,16 @@ struct gl3_ubo_ring
    GLuint buffers[GL3_UBO_RING_SIZE];
    unsigned num_buffers;
    unsigned buffer_index;
+   /* With buffer storage, one buffer mapped for its life, a slot a
+    * draw: a slot is lent once the fence of its last draw has
+    * signalled, else the draw takes the buffers above. */
+   GLsync fences[GL3_UBO_RING_SIZE];
+   uint8_t *mapped;
+   size_t size;
+   size_t stride;
+   GLuint storage;
+   unsigned slot;
+   bool lent;
 };
 
 /* Every resize below follows a clear and every element is written before it
@@ -1237,10 +1247,23 @@ static bool gl3_texture_array_resize(gl3_texture_t **arr, size_t *count,
 
 static void gl3_ubo_ring_free(struct gl3_ubo_ring *ring)
 {
+   unsigned i;
    if (ring->num_buffers)
       glDeleteBuffers((GLsizei)ring->num_buffers, ring->buffers);
    ring->num_buffers  = 0;
    ring->buffer_index = 0;
+   for (i = 0; i < GL3_UBO_RING_SIZE; i++)
+   {
+      if (ring->fences[i])
+         glDeleteSync(ring->fences[i]);
+      ring->fences[i] = NULL;
+   }
+   if (ring->storage)
+      glDeleteBuffers(1, &ring->storage);
+   ring->storage = 0;
+   ring->mapped  = NULL;
+   ring->slot    = 0;
+   ring->lent    = false;
 }
 
 struct gl3_pass
@@ -1850,7 +1873,36 @@ static void gl3_pass_reflect_parameter_array(struct gl3_pass *pass, const char *
    }
 }
 
-static void gl3_ubo_ring_init(struct gl3_ubo_ring *ring, size_t size)
+#if !defined(HAVE_OPENGLES) && defined(GL_MAJOR_VERSION) \
+      && defined(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT)
+#define GL3_UBO_STORAGE
+/* GL 4.4's, which older headers lack */
+#ifndef GL_MAP_PERSISTENT_BIT
+#define GL_MAP_PERSISTENT_BIT 0x0040
+#endif
+#ifndef GL_MAP_COHERENT_BIT
+#define GL_MAP_COHERENT_BIT 0x0080
+#endif
+#endif
+
+#ifdef GL3_UBO_STORAGE
+/* Persistently mapped buffers, GL 4.4's */
+static bool gl3_ubo_storage_supported(void)
+{
+   GLint major = 0, minor = 0;
+   if (     !glBufferStorage || !glMapBufferRange || !glBindBufferRange
+         || !glFenceSync || !glClientWaitSync || !glDeleteSync)
+      return false;
+   glGetIntegerv(GL_MAJOR_VERSION, &major);
+   glGetIntegerv(GL_MINOR_VERSION, &minor);
+   return major > 4 || (major == 4 && minor >= 4);
+}
+#endif
+
+/* @block: the pass reads the ring as a uniform block, which a slot of
+ * mapped storage can be bound as */
+static void gl3_ubo_ring_init(struct gl3_ubo_ring *ring, size_t size,
+      bool block)
 {
    unsigned i;
 
@@ -1858,6 +1910,7 @@ static void gl3_ubo_ring_init(struct gl3_ubo_ring *ring, size_t size)
    gl3_ubo_ring_free(ring);
 
    ring->num_buffers = GL3_UBO_RING_SIZE;
+   ring->size        = size;
    glGenBuffers((GLsizei)ring->num_buffers, ring->buffers);
 
    for (i = 0; i < ring->num_buffers; i++)
@@ -1866,7 +1919,105 @@ static void gl3_ubo_ring_init(struct gl3_ubo_ring *ring, size_t size)
       glBufferData(GL_UNIFORM_BUFFER, size, NULL, GL_STREAM_DRAW);
    }
 
+#ifdef GL3_UBO_STORAGE
+   if (block && size && gl3_ubo_storage_supported())
+   {
+      GLint align   = 0;
+      uint8_t *zero;
+      glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &align);
+      if (align < 16)
+         align = 16;
+      ring->stride  = (size + (size_t)align - 1) / (size_t)align * (size_t)align;
+      /* Zeroed as the staging every slot stands in for */
+      if ((zero = (uint8_t*)calloc(GL3_UBO_RING_SIZE, ring->stride)))
+      {
+         glGenBuffers(1, &ring->storage);
+         glBindBuffer(GL_UNIFORM_BUFFER, ring->storage);
+         glBufferStorage(GL_UNIFORM_BUFFER,
+               (GLsizeiptr)(ring->stride * GL3_UBO_RING_SIZE), zero,
+               GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT);
+         ring->mapped = (uint8_t*)glMapBufferRange(GL_UNIFORM_BUFFER, 0,
+               (GLsizeiptr)(ring->stride * GL3_UBO_RING_SIZE),
+               GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT);
+         free(zero);
+         if (!ring->mapped && ring->storage)
+         {
+            glDeleteBuffers(1, &ring->storage);
+            ring->storage = 0;
+         }
+      }
+   }
+#else
+   (void)block;
+#endif
+
    glBindBuffer(GL_UNIFORM_BUFFER, 0);
+}
+
+/* The slot the next draw's values are written into where they are read,
+ * if its last draw is done; NULL: the draw takes a buffer of the ring.
+ * Never waits. */
+static uint8_t *gl3_ubo_ring_lend(struct gl3_ubo_ring *ring)
+{
+   GLsync fence;
+   if (!ring->mapped)
+      return NULL;
+   if ((fence = ring->fences[ring->slot]))
+   {
+      GLenum ready = glClientWaitSync(fence, 0, 0);
+      if (ready != GL_ALREADY_SIGNALED && ready != GL_CONDITION_SATISFIED)
+         return NULL;
+      glDeleteSync(fence);
+      ring->fences[ring->slot] = NULL;
+   }
+   ring->lent = true;
+   return ring->mapped + ring->slot * ring->stride;
+}
+
+/* The lent slot bound at @vertex and @fragment, or else @data uploaded
+ * into the ring's next buffer and that bound */
+static void gl3_ubo_ring_bind(struct gl3_ubo_ring *ring, const void *data,
+      size_t len, unsigned vertex, unsigned fragment)
+{
+   if (ring->lent)
+   {
+      GLintptr at = (GLintptr)(ring->slot * ring->stride);
+      if (vertex != GL_INVALID_INDEX)
+         glBindBufferRange(GL_UNIFORM_BUFFER, vertex, ring->storage, at,
+               (GLsizeiptr)ring->size);
+      if (fragment != GL_INVALID_INDEX && fragment != vertex)
+         glBindBufferRange(GL_UNIFORM_BUFFER, fragment, ring->storage, at,
+               (GLsizeiptr)ring->size);
+      return;
+   }
+   {
+      GLuint id = ring->buffers[ring->buffer_index];
+      glBindBuffer(GL_UNIFORM_BUFFER, id);
+      glBufferSubData(GL_UNIFORM_BUFFER, 0, len, data);
+      glBindBuffer(GL_UNIFORM_BUFFER, 0);
+      if (vertex != GL_INVALID_INDEX)
+         glBindBufferBase(GL_UNIFORM_BUFFER, vertex, id);
+      if (fragment != GL_INVALID_INDEX && fragment != vertex)
+         glBindBufferBase(GL_UNIFORM_BUFFER, fragment, id);
+      if (++ring->buffer_index >= ring->num_buffers)
+         ring->buffer_index = 0;
+   }
+}
+
+/* The draw that read the lent slot is issued: fenced, and the next slot
+ * lent next. With no fence it is never lent again. */
+static void gl3_ubo_ring_drawn(struct gl3_ubo_ring *ring)
+{
+   if (!ring->lent)
+      return;
+   ring->lent = false;
+   if (!(ring->fences[ring->slot] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)))
+   {
+      ring->mapped = NULL;
+      return;
+   }
+   if (++ring->slot >= GL3_UBO_RING_SIZE)
+      ring->slot = 0;
 }
 
 /* A linked program, shared by every pass that binds the same two
@@ -2060,7 +2211,9 @@ static bool gl3_pass_init_pipeline(struct gl3_pass *pass)
       pass->uniforms_size = pass->reflection.ubo_size;
    }
    if (pass->reflection.ubo_size)
-      gl3_ubo_ring_init(&pass->ubo_ring, pass->reflection.ubo_size);
+      gl3_ubo_ring_init(&pass->ubo_ring, pass->reflection.ubo_size,
+               pass->locations.buffer_index_ubo_vertex   != GL_INVALID_INDEX
+            || pass->locations.buffer_index_ubo_fragment != GL_INVALID_INDEX);
 
    free(pass->push_constant_buffer);
    pass->push_constant_buffer      = NULL;
@@ -2080,7 +2233,7 @@ static bool gl3_pass_init_pipeline(struct gl3_pass *pass)
        * the buffer can never come up short of the block size the driver
        * derives from the SPIR-V offsets. */
       gl3_ubo_ring_init(&pass->push_ring,
-            (pass->reflection.push_constant_size + 15) & ~((size_t)15));
+            (pass->reflection.push_constant_size + 15) & ~((size_t)15), true);
    }
 
    gl3_pass_reflect_parameter(pass, "MVP", &pass->reflection.semantics[SLANG_SEMANTIC_MVP]);
@@ -2922,7 +3075,29 @@ static void gl3_pass_build_commands(struct gl3_pass *pass,
 
    glUseProgram(pass->pipeline);
 
-   gl3_pass_build_semantics(pass, pass->uniforms, mvp, original, source);
+   {
+      /* Written into the slots the draw reads, where they are free */
+      bool ubo_block       =
+            (  pass->locations.buffer_index_ubo_vertex   != GL_INVALID_INDEX
+            || pass->locations.buffer_index_ubo_fragment != GL_INVALID_INDEX)
+         && pass->locations.flat_ubo_vertex   < 0
+         && pass->locations.flat_ubo_fragment < 0;
+      bool push_block      =
+            (  pass->locations.buffer_index_push_vertex   != GL_INVALID_INDEX
+            || pass->locations.buffer_index_push_fragment != GL_INVALID_INDEX)
+         && pass->locations.flat_push_vertex   < 0
+         && pass->locations.flat_push_fragment < 0;
+      uint8_t *ubo         = ubo_block
+         ? gl3_ubo_ring_lend(&pass->ubo_ring) : NULL;
+      uint8_t *push        = push_block
+         ? gl3_ubo_ring_lend(&pass->push_ring) : NULL;
+      uint8_t *staged_push = pass->push_constant_buffer;
+      if (push)
+         pass->push_constant_buffer = push;
+      gl3_pass_build_semantics(pass, ubo ? ubo : pass->uniforms, mvp,
+            original, source);
+      pass->push_constant_buffer = staged_push;
+   }
 
    if (pass->locations.flat_ubo_vertex >= 0)
       glUniform4fv(pass->locations.flat_ubo_vertex,
@@ -2946,52 +3121,19 @@ static void gl3_pass_build_commands(struct gl3_pass *pass,
 
    if (!(      pass->locations.buffer_index_ubo_vertex   == GL_INVALID_INDEX
             && pass->locations.buffer_index_ubo_fragment == GL_INVALID_INDEX))
-   {
-      /* UBO Ring - update and bind */
-      unsigned vertex_binding   = pass->locations.buffer_index_ubo_vertex;
-      unsigned fragment_binding = pass->locations.buffer_index_ubo_fragment;
-      const void *data          = pass->uniforms;
-      size_t _len               = pass->reflection.ubo_size;
-      GLuint id                 = pass->ubo_ring.buffers[pass->ubo_ring.buffer_index];
+      gl3_ubo_ring_bind(&pass->ubo_ring, pass->uniforms,
+            pass->reflection.ubo_size,
+            pass->locations.buffer_index_ubo_vertex,
+            pass->locations.buffer_index_ubo_fragment);
 
-      glBindBuffer(GL_UNIFORM_BUFFER, id);
-      glBufferSubData(GL_UNIFORM_BUFFER, 0, _len, data);
-      glBindBuffer(GL_UNIFORM_BUFFER, 0);
-      if (vertex_binding != GL_INVALID_INDEX)
-         glBindBufferBase(GL_UNIFORM_BUFFER, vertex_binding, id);
-      if (     fragment_binding != GL_INVALID_INDEX
-            && fragment_binding != vertex_binding)
-         glBindBufferBase(GL_UNIFORM_BUFFER, fragment_binding, id);
-
-      pass->ubo_ring.buffer_index++;
-      if (pass->ubo_ring.buffer_index >= pass->ubo_ring.num_buffers)
-         pass->ubo_ring.buffer_index = 0;
-   }
-
+   /* The GL_ARB_gl_spirv path carries the push constant block in a
+    * uniform buffer of its own. */
    if (!(      pass->locations.buffer_index_push_vertex   == GL_INVALID_INDEX
             && pass->locations.buffer_index_push_fragment == GL_INVALID_INDEX))
-   {
-      /* Push constant ring - the GL_ARB_gl_spirv path carries the push
-       * constant block in a uniform buffer of its own. */
-      unsigned vertex_binding   = pass->locations.buffer_index_push_vertex;
-      unsigned fragment_binding = pass->locations.buffer_index_push_fragment;
-      const void *data          = pass->push_constant_buffer;
-      size_t _len               = pass->reflection.push_constant_size;
-      GLuint id                 = pass->push_ring.buffers[pass->push_ring.buffer_index];
-
-      glBindBuffer(GL_UNIFORM_BUFFER, id);
-      glBufferSubData(GL_UNIFORM_BUFFER, 0, _len, data);
-      glBindBuffer(GL_UNIFORM_BUFFER, 0);
-      if (vertex_binding != GL_INVALID_INDEX)
-         glBindBufferBase(GL_UNIFORM_BUFFER, vertex_binding, id);
-      if (     fragment_binding != GL_INVALID_INDEX
-            && fragment_binding != vertex_binding)
-         glBindBufferBase(GL_UNIFORM_BUFFER, fragment_binding, id);
-
-      pass->push_ring.buffer_index++;
-      if (pass->push_ring.buffer_index >= pass->push_ring.num_buffers)
-         pass->push_ring.buffer_index = 0;
-   }
+      gl3_ubo_ring_bind(&pass->push_ring, pass->push_constant_buffer,
+            pass->reflection.push_constant_size,
+            pass->locations.buffer_index_push_vertex,
+            pass->locations.buffer_index_push_fragment);
 
    /* The final pass is always executed inside
     * another render pass since the frontend will
@@ -3094,6 +3236,8 @@ static void gl3_pass_build_commands(struct gl3_pass *pass,
    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float),
                          (void*)(uintptr_t)(2 * sizeof(float)));
    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+   gl3_ubo_ring_drawn(&pass->ubo_ring);
+   gl3_ubo_ring_drawn(&pass->push_ring);
    glBindBuffer(GL_ARRAY_BUFFER, 0);
    glDisableVertexAttribArray(0);
    glDisableVertexAttribArray(1);
