@@ -1313,7 +1313,9 @@ static bool gfx_display_gl2_mesh_draw_static(void *data, unsigned video_dims,
       const gfx_display_mesh_t *mesh, const float *mvp,
       uintptr_t texture, const float *tint)
 {
-   math_matrix_4x4 user, out;
+   /* The caller's MVP, read in place */
+   struct { const float *data; } user;
+   math_matrix_4x4 out;
    gl2_t *gl = (gl2_t*)data;
    GLboolean blend;
    bool drawn;
@@ -1336,7 +1338,7 @@ static bool gfx_display_gl2_mesh_draw_static(void *data, unsigned video_dims,
       ibo = gl->meshes[slot].ibo;
    }
 
-   memcpy(user.data, mvp, sizeof(user.data));
+   user.data = mvp;
    matrix_4x4_multiply(out, gl->mvp_no_rot, user);
 
    /* The whole display, as draw() sets it for a strip at the origin */

@@ -1682,7 +1682,11 @@ static bool vulkan_media_pool_held(const struct vk_texture *texture);
 static void vulkan_media_pool_free(vk_t *vk, struct vk_texture *texture);
 static void vulkan_media_pool_destroy(VkDevice device, struct vk_texture *texture);
 
-static bool vulkan_draw_bind(vk_t *vk, const struct vk_draw_triangles *call)
+/* @lent: the call's uniforms, already written into the UBO chain by
+ * the caller; NULL copies them from call->uniform */
+static bool vulkan_draw_bind_lent(vk_t *vk,
+      const struct vk_draw_triangles *call,
+      const struct vk_buffer_range *lent)
 {
    struct vk_texture *texture = vulkan_media_sample_texture(call->texture);
    if (texture && texture->media_version)
@@ -1739,14 +1743,17 @@ static bool vulkan_draw_bind(vk_t *vk, const struct vk_draw_triangles *call)
    /* Upload descriptors */
    {
       VkDescriptorSet set;
-      /* Upload UBO */
       struct vk_buffer_range range;
 
-      if (!vulkan_buffer_chain_alloc(vk->context, &vk->chain->ubo,
-               call->uniform_size, &range))
-         return false;
-
-      memcpy(range.data, call->uniform, call->uniform_size);
+      if (lent)
+         range = *lent;
+      else
+      {
+         if (!vulkan_buffer_chain_alloc(vk->context, &vk->chain->ubo,
+                  call->uniform_size, &range))
+            return false;
+         memcpy(range.data, call->uniform, call->uniform_size);
+      }
 
       set = vulkan_descriptor_manager_alloc(
             vk->context->device,
@@ -1774,6 +1781,11 @@ static bool vulkan_draw_bind(vk_t *vk, const struct vk_draw_triangles *call)
    }
 
    return true;
+}
+
+static bool vulkan_draw_bind(vk_t *vk, const struct vk_draw_triangles *call)
+{
+   return vulkan_draw_bind_lent(vk, call, NULL);
 }
 
 static void vulkan_draw_triangles(vk_t *vk, const struct vk_draw_triangles *call)
@@ -4060,18 +4072,19 @@ static bool gfx_display_vk_mesh_draw(void *data, unsigned video_dims,
       const gfx_display_mesh_t *mesh, const float *mvp,
       uintptr_t texture, const float *tint)
 {
-   /* The vertex stage's UBO, std140: a mat4, then a vec4 */
-   struct
+   /* The vertex stage's UBO, std140, written into the UBO chain */
+   struct mesh_ubo
    {
       math_matrix_4x4 mvp;
       float tint[4];
       float music[8];
-   } ubo;
+   } *ubo;
    math_matrix_4x4 user;
    struct vk_draw_triangles call;
    VkDeviceSize offset      = 0;
    VkBuffer buffer;
    struct vk_buffer_range range;
+   struct vk_buffer_range ubo_range;
    vk_t *vk                 = (vk_t*)data;
    struct vk_texture *tex   = (struct vk_texture*)texture;
    bool strip;
@@ -4095,6 +4108,10 @@ static bool gfx_display_vk_mesh_draw(void *data, unsigned video_dims,
       vk->meshes[slot].last_frame = vk->mesh_frame;
       buffer = vk->meshes[slot].buffer;
    }
+   if (!vulkan_buffer_chain_alloc(vk->context, &vk->chain->ubo,
+            sizeof(*ubo), &ubo_range))
+      return false;
+   ubo = (struct mesh_ubo*)ubo_range.data;
 
    /* The display's 0..1 space is bottom-up, as draw() bakes it: y
     * becomes w - y, the homogeneous 1 - y, before the display's MVP */
@@ -4104,7 +4121,7 @@ static bool gfx_display_vk_mesh_draw(void *data, unsigned video_dims,
       for (c = 0; c < 4; c++)
          user.data[c * 4 + 1] = mvp[c * 4 + 3] - mvp[c * 4 + 1];
    }
-   matrix_4x4_multiply(ubo.mvp, vk->mvp_no_rot, user);
+   matrix_4x4_multiply(ubo->mvp, vk->mvp_no_rot, user);
 
    /* The whole display, as draw() sets it for a strip at the origin;
     * the viewport a quad before this one left is its own */
@@ -4116,12 +4133,12 @@ static bool gfx_display_vk_mesh_draw(void *data, unsigned video_dims,
    vk->vk_vp.minDepth = 0.0f;
    vk->vk_vp.maxDepth = 1.0f;
    vk->tracker.dirty |= VULKAN_DIRTY_DYNAMIC_BIT;
-   memcpy(ubo.tint, tint, sizeof(ubo.tint));
-   memset(ubo.music, 0, sizeof(ubo.music));
+   memcpy(ubo->tint, tint, sizeof(ubo->tint));
+   memset(ubo->music, 0, sizeof(ubo->music));
    if (mesh->music)
    {
-      memcpy(ubo.music, mesh->music, sizeof(ubo.music));
-      ubo.music[7] = tex->format == VK_FORMAT_B8G8R8A8_UNORM ? 1.0f : 0.0f;
+      memcpy(ubo->music, mesh->music, sizeof(ubo->music));
+      ubo->music[7] = tex->format == VK_FORMAT_B8G8R8A8_UNORM ? 1.0f : 0.0f;
    }
 
    strip             = (mesh->topology == GFX_MESH_TRIANGLE_STRIP);
@@ -4148,11 +4165,11 @@ static bool gfx_display_vk_mesh_draw(void *data, unsigned video_dims,
       : ((tex->flags & VK_TEX_FLAG_DEFAULT_SMOOTH)
       ? vk->samplers.linear
       : vk->samplers.nearest);
-   call.uniform      = &ubo;
-   call.uniform_size = sizeof(ubo);
+   call.uniform      = ubo;
+   call.uniform_size = sizeof(*ubo);
    call.vbo          = NULL;
    call.vertices     = 0;
-   if (!vulkan_draw_bind(vk, &call))
+   if (!vulkan_draw_bind_lent(vk, &call, &ubo_range))
       return true;
 
    vkCmdBindVertexBuffers(vk->cmd, 0, 1, &buffer, &offset);

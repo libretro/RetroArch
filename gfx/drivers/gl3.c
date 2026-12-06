@@ -1718,7 +1718,9 @@ static bool gfx_display_gl3_mesh_draw_static(void *data, unsigned video_dims,
 {
    /* The vertex stage's UBO, flattened: a mat4, then a vec4 */
    float ubo[28];
-   math_matrix_4x4 user, out;
+   /* The caller's MVP read in place, the product written into ubo */
+   struct { const float *data; } user;
+   struct { float *data; } out;
    gl3_t *gl = (gl3_t*)data;
    GLboolean blend;
    int slot = -1, stream_slot = -1;
@@ -1743,9 +1745,9 @@ static bool gfx_display_gl3_mesh_draw_static(void *data, unsigned video_dims,
       ibo = gl->meshes[slot].ibo;
    }
 
-   memcpy(user.data, mvp, sizeof(user.data));
+   user.data = mvp;
+   out.data  = ubo;
    matrix_4x4_multiply(out, gl->mvp_no_rot, user);
-   memcpy(ubo, out.data, sizeof(out.data));
    memcpy(ubo + 16, tint, 4 * sizeof(float));
    if (mesh->music)
    {

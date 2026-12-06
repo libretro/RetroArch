@@ -2252,14 +2252,15 @@ static bool gfx_display_d3d11_mesh_draw_static(void *data, unsigned video_dims,
       const gfx_display_mesh_t *mesh, const float *mvp,
       uintptr_t texture, const float *tint)
 {
-   /* The vertex stage's constant buffer: a float4x4, then a float4 */
-   struct
+   /* The vertex stage's constant buffer, written where it is mapped */
+   struct mesh_ubo
    {
       math_matrix_4x4 mvp;
       float tint[4];
       float music[8];
-   } ubo;
-   math_matrix_4x4 user;
+   } *ubo;
+   /* The caller's MVP, read in place */
+   struct { const float *data; } user;
    D3D11_MAPPED_SUBRESOURCE mapped;
    D3D11BlendState blend    = NULL;
    FLOAT blend_factor[4];
@@ -2293,19 +2294,19 @@ static bool gfx_display_d3d11_mesh_draw_static(void *data, unsigned video_dims,
 
    /* Through the same MVP the quads go through, so the display's 0..1
     * space lands where theirs does */
-   memcpy(user.data, mvp, sizeof(user.data));
-   matrix_4x4_multiply(ubo.mvp, d3d11->ubo_values.mvp, user);
-   memcpy(ubo.tint, tint, sizeof(ubo.tint));
-   memset(ubo.music, 0, sizeof(ubo.music));
+   if (FAILED(ctx->lpVtbl->Map(ctx, (D3D11Resource)d3d11->mesh_ubo, 0,
+               D3D11_MAP_WRITE_DISCARD, 0, &mapped)) || !mapped.pData)
+      return false;
+   ubo = (struct mesh_ubo*)mapped.pData;
+   user.data = mvp;
+   matrix_4x4_multiply(ubo->mvp, d3d11->ubo_values.mvp, user);
+   memcpy(ubo->tint, tint, sizeof(ubo->tint));
+   memset(ubo->music, 0, sizeof(ubo->music));
    if (mesh->music)
    {
-      memcpy(ubo.music, mesh->music, sizeof(ubo.music));
-      ubo.music[7] = tex->desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ? 1.0f : 0.0f;
+      memcpy(ubo->music, mesh->music, sizeof(ubo->music));
+      ubo->music[7] = tex->desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ? 1.0f : 0.0f;
    }
-   if (FAILED(ctx->lpVtbl->Map(ctx, (D3D11Resource)d3d11->mesh_ubo, 0,
-               D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
-      return false;
-   memcpy(mapped.pData, &ubo, sizeof(ubo));
    ctx->lpVtbl->Unmap(ctx, (D3D11Resource)d3d11->mesh_ubo, 0);
 
    /* Meshes are drawn blended, as every driver draws them */

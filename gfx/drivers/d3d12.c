@@ -3099,14 +3099,15 @@ static bool gfx_display_d3d12_mesh_draw_static(void *data, unsigned video_dims,
       const gfx_display_mesh_t *mesh, const float *mvp,
       uintptr_t texture, const float *tint)
 {
-   /* The vertex stage's constant buffer: a float4x4, then a float4 */
-   struct
+   /* The vertex stage's constant buffer, written where it is mapped */
+   struct mesh_ubo
    {
       math_matrix_4x4 mvp;
       float tint[4];
       float music[8];
-   } ubo;
-   math_matrix_4x4 user;
+   } *ubo;
+   /* The caller's MVP, read in place */
+   struct { const float *data; } user;
    D3D12GraphicsCommandList cmd;
    d3d12_video_t *d3d12  = (d3d12_video_t*)data;
    d3d12_texture_t *tex;
@@ -3144,17 +3145,17 @@ static bool gfx_display_d3d12_mesh_draw_static(void *data, unsigned video_dims,
 
    /* Through the same MVP the quads go through, so the display's 0..1
     * space lands where theirs does */
-   memcpy(user.data, mvp, sizeof(user.data));
-   matrix_4x4_multiply(ubo.mvp, d3d12->ubo_values.mvp, user);
-   memcpy(ubo.tint, tint, sizeof(ubo.tint));
-   memset(ubo.music, 0, sizeof(ubo.music));
+   ubo = (struct mesh_ubo*)(d3d12->mesh_cb_mapped
+         + (size_t)cb * D3D12_MESH_CB_SIZE);
+   user.data = mvp;
+   matrix_4x4_multiply(ubo->mvp, d3d12->ubo_values.mvp, user);
+   memcpy(ubo->tint, tint, sizeof(ubo->tint));
+   memset(ubo->music, 0, sizeof(ubo->music));
    if (mesh->music)
    {
-      memcpy(ubo.music, mesh->music, sizeof(ubo.music));
-      ubo.music[7] = tex->desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ? 1.0f : 0.0f;
+      memcpy(ubo->music, mesh->music, sizeof(ubo->music));
+      ubo->music[7] = tex->desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ? 1.0f : 0.0f;
    }
-   memcpy(d3d12->mesh_cb_mapped + (size_t)cb * D3D12_MESH_CB_SIZE,
-         &ubo, sizeof(ubo));
 
    if (tex->dirty)
       d3d12_upload_texture(cmd, tex, d3d12);

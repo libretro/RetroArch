@@ -2030,14 +2030,15 @@ static bool gfx_display_d3d10_mesh_draw_static(void *data, unsigned video_dims,
       const gfx_display_mesh_t *mesh, const float *mvp,
       uintptr_t texture, const float *tint)
 {
-   /* The vertex stage's constant buffer: a float4x4, then a float4 */
-   struct
+   /* The vertex stage's constant buffer, written where it is mapped */
+   struct mesh_ubo
    {
       math_matrix_4x4 mvp;
       float tint[4];
       float music[8];
-   } ubo;
-   math_matrix_4x4 user;
+   } *ubo;
+   /* The caller's MVP, read in place */
+   struct { const float *data; } user;
    void *mapped             = NULL;
    D3D10BlendState blend    = NULL;
    FLOAT blend_factor[4];
@@ -2071,19 +2072,19 @@ static bool gfx_display_d3d10_mesh_draw_static(void *data, unsigned video_dims,
 
    /* Through the same MVP the quads go through, so the display's 0..1
     * space lands where theirs does */
-   memcpy(user.data, mvp, sizeof(user.data));
-   matrix_4x4_multiply(ubo.mvp, d3d10->ubo_values.mvp, user);
-   memcpy(ubo.tint, tint, sizeof(ubo.tint));
-   memset(ubo.music, 0, sizeof(ubo.music));
-   if (mesh->music)
-   {
-      memcpy(ubo.music, mesh->music, sizeof(ubo.music));
-      ubo.music[7] = tex->desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ? 1.0f : 0.0f;
-   }
    if (FAILED(d3d10->mesh_ubo->lpVtbl->Map(d3d10->mesh_ubo,
                D3D10_MAP_WRITE_DISCARD, 0, &mapped)) || !mapped)
       return false;
-   memcpy(mapped, &ubo, sizeof(ubo));
+   ubo = (struct mesh_ubo*)mapped;
+   user.data = mvp;
+   matrix_4x4_multiply(ubo->mvp, d3d10->ubo_values.mvp, user);
+   memcpy(ubo->tint, tint, sizeof(ubo->tint));
+   memset(ubo->music, 0, sizeof(ubo->music));
+   if (mesh->music)
+   {
+      memcpy(ubo->music, mesh->music, sizeof(ubo->music));
+      ubo->music[7] = tex->desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ? 1.0f : 0.0f;
+   }
    d3d10->mesh_ubo->lpVtbl->Unmap(d3d10->mesh_ubo);
 
    /* Meshes are drawn blended, as every driver draws them */
