@@ -8427,6 +8427,9 @@ XMB_NOINLINE static void xmb_draw_bg(
       switch (menu_shader_pipeline)
       {
          case XMB_SHADER_PIPELINE_RIBBON:
+            /* Nothing to draw, nor to glow, at no opacity */
+            if (ribbon_opacity <= 0.0f)
+               break;
             md.effect  = effects[XMB_EFFECT_RIBBON];
             mesh       = ribbon_mesh;
             /* The dust follows the sheet in the mesh */

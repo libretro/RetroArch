@@ -781,6 +781,38 @@ int main(void)
          CHECK(rec_bloom_composites == 1, "nor is one added in without it");
          gfx_display_bloom_prepass(NULL, test_time);
          CHECK(rec_bloom_calls == 3, "a frame without the glow asks for none");
+         {
+            /* XMB's Ribbon Opacity scales the colour's alpha: the
+             * sheet, the dust and the glow dim together, and a
+             * ribbon left out draws nothing and asks for no glow */
+            const gfx_display_effect_t *ribbon_fx = md.effect;
+            float dim[16];
+            unsigned k, calls;
+            for (k = 0; k < 16; k++)
+               dim[k] = ((k & 3) == 3) ? 0.25f : 1.0f;
+            md.color = dim;
+            md.bloom = true;
+            md.time  = test_time;
+            gfx_display_mesh_draw(p_disp, NULL, vd, gfx_display_mesh_fullscreen(), &md);
+            CHECK(TEST_NEAR(gfx_display_ribbon_data(p_disp)[49 * 4 + 2], 0.25f)
+                  && TEST_NEAR(p_disp->bloom_alpha, 0.25f),
+                  "a dimmed ribbon dims its sheet, dust and glow");
+            gfx_display_bloom_prepass(NULL, test_time);
+            CHECK(TEST_NEAR(gfx_display_ribbon_data(p_disp)[49 * 4 + 2], 0.25f),
+                  "and the next frame's glow is drawn dimmed");
+            CHECK(TEST_NEAR(dim[3], 0.25f) && TEST_NEAR(dim[15], 0.25f),
+                  "the menu's colour keeps its alpha");
+            md.effect = NULL;
+            draws     = rec_draws;
+            calls     = rec_bloom_calls;
+            gfx_display_mesh_draw(p_disp, NULL, vd, gfx_display_mesh_fullscreen(), &md);
+            gfx_display_bloom_prepass(NULL, test_time);
+            CHECK(rec_draws == draws && rec_bloom_calls == calls,
+                  "a ribbon left out draws nothing and no glow");
+            md.effect = ribbon_fx;
+            md.color  = white;
+            md.bloom  = false;
+         }
          rec_ctx.bloom_composite = NULL;
       }
       md.bloom = false;

@@ -15549,7 +15549,7 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_MENU_FRAMEBUFFER_OPACITY,                     PARSE_ONLY_FLOAT,  true},
                {MENU_ENUM_LABEL_MENU_HDR_BRIGHTNESS_NITS,                     PARSE_ONLY_FLOAT,  false},
                {MENU_ENUM_LABEL_XMB_RIBBON_ENABLE,                            PARSE_ONLY_UINT,   true},
-               {MENU_ENUM_LABEL_XMB_RIBBON_OPACITY,                           PARSE_ONLY_UINT,   true},
+               {MENU_ENUM_LABEL_XMB_RIBBON_OPACITY,                           PARSE_ONLY_UINT,   false},
                {MENU_ENUM_LABEL_XMB_RIBBON_BLOOM_ENABLE,                      PARSE_ONLY_BOOL,   false},
                {MENU_ENUM_LABEL_XMB_RIBBON_PARTICLES_ENABLE,                  PARSE_ONLY_BOOL,   false},
                {MENU_ENUM_LABEL_XMB_THEME,                                    PARSE_ONLY_UINT,   true},
@@ -15660,6 +15660,7 @@ unsigned menu_displaylist_build_list(
                   case MENU_ENUM_LABEL_MENU_XMB_ANIMATION_OPENING_MAIN_MENU:
                      build_list[i].checked = menu_horizontal_animation;
                      break;
+                  case MENU_ENUM_LABEL_XMB_RIBBON_OPACITY:
                   case MENU_ENUM_LABEL_XMB_RIBBON_BLOOM_ENABLE:
                   case MENU_ENUM_LABEL_XMB_RIBBON_PARTICLES_ENABLE:
                      build_list[i].checked = (xmb_shader_pipeline == XMB_SHADER_PIPELINE_RIBBON);
