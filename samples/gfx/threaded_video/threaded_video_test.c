@@ -4946,6 +4946,112 @@ static void lane_paused_focus(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Lane: a paused alive() never waits                                  */
+/*   Paused, alive() asks the video thread to look at the window and   */
+/*   reads the answer a pass later. With the video thread held up in   */
+/*   the driver, asks keep coming every pass: none may wait for it,    */
+/*   none may queue a packet, and they come to one look once it is     */
+/*   free. A queued ask per pass filled the deferred ring, and the one */
+/*   after it waited out the whole stall.                              */
+/* ------------------------------------------------------------------ */
+
+#define PALIVE_ASKS     300
+#define PALIVE_STALL_MS 2000
+
+static video_driver_t        palive_driver;
+static const video_driver_t *palive_inner;
+static retro_atomic_int_t    palive_hold;
+static retro_atomic_int_t    palive_calls;
+
+static bool palive_alive(void *data)
+{
+   retro_atomic_inc_int(&palive_calls);
+   while (retro_atomic_load_acquire_int(&palive_hold))
+      retro_sleep(1);
+   return palive_inner->alive(data);
+}
+
+static void palive_release(void *data)
+{
+   (void)data;
+   retro_sleep(PALIVE_STALL_MS);
+   retro_atomic_store_release_int(&palive_hold, 0);
+}
+
+static uintptr_t palive_flush(void *data)
+{
+   (void)data;
+   return 0;
+}
+
+static void lane_paused_alive_nowait(void)
+{
+   unsigned had                   = failures;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   runloop_state_t *runloop_st    = runloop_state_get_ptr();
+   thread_video_t *thr;
+   sthread_t *releaser;
+   retro_time_t t0, took;
+   int queued, calls;
+   unsigned i;
+
+   set_threaded_via_setting(true);
+   run_frames(3);
+   expect_wrapper(true, "paused alive lane");
+   thr = (thread_video_t*)video_st->data;
+
+   video_thread_wait_idle();
+   palive_inner        = thr->driver;
+   palive_driver       = *thr->driver;
+   palive_driver.alive = palive_alive;
+   retro_atomic_int_init(&palive_calls, 0);
+   retro_atomic_int_init(&palive_hold, 1);
+   set_driver(thr, &palive_driver);
+
+   runloop_st->flags |= RUNLOOP_FLAG_PAUSED;
+   releaser = sthread_create(palive_release, NULL);
+   CHECK(releaser != NULL, "paused alive lane: no releaser thread");
+
+   /* The video thread held up in the driver's alive() first */
+   (void)video_st->current_video->alive(video_st->data);
+   for (i = 0; i < 1000 && !retro_atomic_load_acquire_int(&palive_calls); i++)
+      retro_sleep(1);
+   CHECK(retro_atomic_load_acquire_int(&palive_calls) == 1,
+         "paused alive lane: the first ask never reached the driver");
+
+   t0 = cpu_features_get_time_usec();
+   for (i = 0; i < PALIVE_ASKS; i++)
+      (void)video_st->current_video->alive(video_st->data);
+   took   = cpu_features_get_time_usec() - t0;
+   queued = retro_atomic_load_acquire_int(&thr->deferred_head)
+      - retro_atomic_load_acquire_int(&thr->deferred_tail);
+
+   CHECK(retro_atomic_load_acquire_int(&palive_hold),
+         "paused alive lane: %u asks took %lld ms, waiting on a video "
+         "thread held for %d ms", PALIVE_ASKS, (long long)(took / 1000),
+         PALIVE_STALL_MS);
+   CHECK(queued == 0, "paused alive lane: the asks queued %d packets",
+         queued);
+
+   if (releaser)
+      sthread_join(releaser);
+   retro_atomic_store_release_int(&palive_hold, 0);
+   video_thread_run_blocking(palive_flush, NULL);
+   calls = retro_atomic_load_acquire_int(&palive_calls);
+   CHECK(calls == 2,
+         "paused alive lane: %u asks made %d looks at the window",
+         PALIVE_ASKS, calls);
+
+   runloop_st->flags &= ~RUNLOOP_FLAG_PAUSED;
+   set_driver(thr, palive_inner);
+   set_threaded_via_setting(false);
+
+   if (failures == had)
+      fprintf(stderr, "[pass] paused alive lane (%u asks in %lld us, "
+            "%d looks)\n", PALIVE_ASKS, (long long)took, calls);
+}
+
+/* ------------------------------------------------------------------ */
 /* Lane: async completions stay on the main thread while the window    */
 /*   thread presents                                                   */
 /*   A cached-frame present issued from the video thread re-enters     */
@@ -16122,6 +16228,7 @@ int main(int argc, char *argv[])
    lane_reentrant_from_frame();
    lane_window_thread_present();
    lane_paused_focus();
+   lane_paused_alive_nowait();
    lane_async_done_main_thread();
    lane_async_compressed_load();
    if (!real_driver())

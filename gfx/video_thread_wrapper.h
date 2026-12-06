@@ -49,6 +49,13 @@ enum video_thread_win_flags
    VIDEO_THREAD_WIN_HAS_WINDOWED = (1 << 3)
 };
 
+/* What the main thread asks the video thread to look at again */
+enum video_thread_win_poll
+{
+   VIDEO_THREAD_POLL_ALIVE       = (1 << 0),
+   VIDEO_THREAD_POLL_PRESENTABLE = (1 << 1)
+};
+
 enum thread_cmd
 {
    CMD_VIDEO_NONE = 0,
@@ -57,7 +64,6 @@ enum thread_cmd
    CMD_SHADER_LOAD_BEGIN,
    CMD_SHADER_LOAD_STEP,
    CMD_FREE,
-   CMD_ALIVE, /* Blocking alive check. Used when paused. */
    CMD_SET_VIEWPORT,
    CMD_SET_ROTATION,
    CMD_READ_VIEWPORT,
@@ -93,7 +99,6 @@ enum thread_cmd
    CMD_POKE_HW_CONTEXT_DESTROYING,
    CMD_POKE_HW_CONTEXT_DESTROYED,
    CMD_POKE_SET_FRAME_FORMAT,
-   CMD_POLL_PRESENTABLE, /* Re-asks the context, deferred: no frame needed. */
 
    CMD_DUMMY = INT_MAX
 };
@@ -1027,6 +1032,9 @@ typedef struct thread_video
     * asking it directly from the runloop would read a swapchain handle
     * while this thread rebuilds it. */
    retro_atomic_int_t win_flags;
+   /* VIDEO_THREAD_POLL_* bits the main thread has asked for and the
+    * video thread's next pass takes: asks coalesce, nothing queues. */
+   retro_atomic_int_t win_poll;
    /* The worker still takes commands: set before it starts, cleared as
     * it handles CMD_FREE. Not 'alive', which is the driver's answer for
     * the window and goes false - on a close or a quit signal - while the

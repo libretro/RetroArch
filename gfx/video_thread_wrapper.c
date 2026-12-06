@@ -1606,50 +1606,6 @@ static bool video_thread_handle_packet(
          video_thread_reply(thr, pkt);
          break;
 
-      case CMD_ALIVE:
-         if (thr->driver_data && thr->driver && thr->driver->alive)
-            pkt->data.b = thr->driver->alive(thr->driver_data);
-         else
-            pkt->data.b = false;
-         /* Published as a frame's would be, so a caller that asked
-          * without waiting has it on its next pass. This thread is the
-          * word's only writer. The focus goes with it: a pause that
-          * presents nothing (after a frame advance, or frames a command
-          * ran) would keep the focus of its last frame, and one drawn
-          * while another window had it left the keyboard ignored, the
-          * pause hotkey with it. */
-         {
-            int f = retro_atomic_load_acquire_int(&thr->win_flags)
-               & ~(VIDEO_THREAD_WIN_ALIVE | VIDEO_THREAD_WIN_FOCUS);
-            if (pkt->data.b)
-               f |= VIDEO_THREAD_WIN_ALIVE;
-            if (     pkt->data.b
-                  && thr->driver->focus
-                  && thr->driver->focus(thr->driver_data))
-               f |= VIDEO_THREAD_WIN_FOCUS;
-            retro_atomic_store_release_int(&thr->win_flags, f);
-         }
-         video_thread_reply(thr, pkt);
-         break;
-
-      case CMD_POLL_PRESENTABLE:
-         /* The runloop read "nothing to present to" and is waiting a
-          * frame on it. That answer was published after the last frame
-          * this thread drew; a swapchain or presenter rebuilt since, or
-          * a window shown again, has not been seen if no frame has come
-          * in between. Asked again here, as a frame's would be, without
-          * waiting for one. This thread is the word's only writer. */
-         {
-            int f = retro_atomic_load_acquire_int(&thr->win_flags)
-               & ~VIDEO_THREAD_WIN_PRESENTABLE;
-            if (     !thr->driver_data
-                  || video_context_driver_presentable_direct())
-               f |= VIDEO_THREAD_WIN_PRESENTABLE;
-            retro_atomic_store_release_int(&thr->win_flags, f);
-         }
-         video_thread_reply(thr, pkt);
-         break;
-
 #ifdef HAVE_OVERLAY
       case CMD_OVERLAY_ENABLE:
          if (thr->driver_data && thr->overlay && thr->overlay->enable)
@@ -3052,6 +3008,47 @@ void video_thread_set_raise_priority(bool raise)
    video_thread_raise_priority = raise;
 }
 
+/* Video thread: the window looked at again where the main thread asked,
+ * as a frame would, without one. Published to the word the frames
+ * publish to; this thread is its only writer. Alive takes focus with
+ * it: a pause drawn while another window had it would otherwise keep
+ * ignoring the keyboard. */
+static void video_thread_win_poll(thread_video_t *thr)
+{
+   int ask, f;
+   if (!retro_atomic_load_acquire_int(&thr->win_poll))
+      return;
+   ask = retro_atomic_exchange_int(&thr->win_poll, 0);
+   f   = retro_atomic_load_acquire_int(&thr->win_flags);
+   if (ask & VIDEO_THREAD_POLL_ALIVE)
+   {
+      f &= ~(VIDEO_THREAD_WIN_ALIVE | VIDEO_THREAD_WIN_FOCUS);
+      if (     thr->driver_data && thr->driver && thr->driver->alive
+            && thr->driver->alive(thr->driver_data))
+      {
+         f |= VIDEO_THREAD_WIN_ALIVE;
+         if (     thr->driver->focus
+               && thr->driver->focus(thr->driver_data))
+            f |= VIDEO_THREAD_WIN_FOCUS;
+      }
+   }
+   if (ask & VIDEO_THREAD_POLL_PRESENTABLE)
+   {
+      f &= ~VIDEO_THREAD_WIN_PRESENTABLE;
+      if (!thr->driver_data || video_context_driver_presentable_direct())
+         f |= VIDEO_THREAD_WIN_PRESENTABLE;
+   }
+   retro_atomic_store_release_int(&thr->win_flags, f);
+}
+
+/* Main thread: ask the video thread's next pass to look again. Only
+ * the ask that finds none pending wakes it. */
+static void video_thread_win_ask(thread_video_t *thr, int what)
+{
+   if (!retro_atomic_fetch_or_int(&thr->win_poll, what))
+      retro_eventcount_notify(&thr->work);
+}
+
 /* Video thread: whether this pass has anything to do. A repeat that has
  * fallen due, or been asked for, counts; repeat_request is taken here
  * with a fetch_and so an ask that lands mid-test is not lost. */
@@ -3062,7 +3059,8 @@ static bool video_thread_work_due(thread_video_t *thr, int st,
          || VIDEO_THREAD_RING_PENDING_OF(st)
          || !mpsc_stack_empty(&thr->async.in)
          || retro_atomic_load_acquire_int(&thr->deferred_head)
-            != retro_atomic_load_acquire_int(&thr->deferred_tail))
+            != retro_atomic_load_acquire_int(&thr->deferred_tail)
+         || retro_atomic_load_acquire_int(&thr->win_poll))
       return true;
    if (thr->present_repeat && thr->present_period > 0)
    {
@@ -3191,6 +3189,7 @@ static void video_thread_loop(void *data)
          pkt = thr->cmd_data;
 
       video_thread_run_deferred(thr);
+      video_thread_win_poll(thr);
 
       /* A readback follows the frame claimed on this pass. */
       if (have_cmd && (!claimed || (pkt.type != CMD_READ_VIEWPORT
@@ -3868,31 +3867,10 @@ static bool video_thread_alive(void *data)
 
    /* Paused, the video thread draws nothing, and what it publishes
     * after a frame is where this answer comes from: without a frame it
-    * would never hear that the window had gone. So it is asked - but
-    * not waited on. The answer lands in the same word the frames
-    * publish to, and is read here on the next pass through, a frame
-    * later than a driver that drew would have said it. Waiting for it
-    * meant a round trip to the video thread for every iteration of a
-    * paused frontend. */
+    * would never hear that the window had gone. So it is asked - never
+    * waited on - and the answer is read here a pass later. */
    if (runloop_flags & RUNLOOP_FLAG_PAUSED)
-   {
-      thread_packet_t fallback;
-      int head, tail;
-      thread_packet_t *pkt = video_thread_defer_begin(thr, &head, &tail);
-      bool queued = pkt != NULL;
-
-      if (!queued)
-         pkt = &fallback;
-      pkt->type = CMD_ALIVE;
-
-      if (queued)
-         video_thread_defer_commit(thr, head, tail);
-      else
-      {
-         video_thread_send_and_wait_user_to_thread(thr, pkt);
-         return pkt->data.b;
-      }
-   }
+      video_thread_win_ask(thr, VIDEO_THREAD_POLL_ALIVE);
 
    return (retro_atomic_load_acquire_int(&thr->win_flags)
          & VIDEO_THREAD_WIN_ALIVE) != 0;
@@ -5134,6 +5112,7 @@ static bool video_thread_init(thread_video_t *thr,
    retro_atomic_int_init(&thr->win_flags, VIDEO_THREAD_WIN_ALIVE
          | VIDEO_THREAD_WIN_FOCUS | VIDEO_THREAD_WIN_PRESENTABLE
          | VIDEO_THREAD_WIN_HAS_WINDOWED);
+   retro_atomic_int_init(&thr->win_poll, 0);
    retro_atomic_int_init(&thr->worker_running, 1);
    retro_atomic_int_init(&thr->frame.hw_handoff, 0);
    retro_atomic_int_init(&thr->deferred_head,  0);
@@ -7104,18 +7083,9 @@ bool video_thread_presentable(void)
     * that and asks again; the video thread is asked to look again in
     * the meantime, so the next answer is the context's own and not the
     * last frame's - a window that came back is seen whether or not a
-    * frame comes. Queued, never waited on, and only on this path: a
-    * presentable window costs the load above and nothing else. A full
-    * queue just leaves it to the next frame's answer. */
-   {
-      int head, tail;
-      thread_packet_t *pkt = video_thread_defer_begin(thr, &head, &tail);
-      if (pkt)
-      {
-         pkt->type = CMD_POLL_PRESENTABLE;
-         video_thread_defer_commit(thr, head, tail);
-      }
-   }
+    * frame comes. Asked, never waited on, and only on this path: a
+    * presentable window costs the load above and nothing else. */
+   video_thread_win_ask(thr, VIDEO_THREAD_POLL_PRESENTABLE);
    return false;
 }
 
