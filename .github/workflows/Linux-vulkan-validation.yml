@@ -962,16 +962,18 @@ jobs:
           ./configure --disable-qt --disable-ffmpeg --disable-webmplayer --disable-imageviewer
           grep -q '^HAVE_D3D11 = 1' config.mk
           grep -q '^HAVE_D3D12 = 1' config.mk
-          make -j"$(nproc)"
+          # GFX_INSTRUMENT counts what the frame paths do, so the
+          # harness lanes hold their budgets on D3D too
+          make -j"$(nproc)" GFX_INSTRUMENT=1
           test -x retroarch.exe
 
       - name: Run the harness on ${{ matrix.driver }}
         shell: msys2 {0}
         run: |
           set -eu
-          samples/gfx/threaded_video/build.sh
+          MAKE_ARGS="GFX_INSTRUMENT=1" samples/gfx/threaded_video/build.sh
           HARNESS_CORE_XRGB8888=${{ matrix.core_xrgb8888 || '' }} \
-            SAN=none DRIVER=${{ matrix.driver }} CYCLES=1 GDB=on-failure make -C samples/gfx/threaded_video check-driver
+            SAN=none GFX_INSTRUMENT=1 DRIVER=${{ matrix.driver }} CYCLES=1 GDB=on-failure make -C samples/gfx/threaded_video check-driver
           make -C samples/gfx/threaded_video clean
 
       - name: Preserve failed Windows driver harness log

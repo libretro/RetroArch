@@ -7010,6 +7010,7 @@ static bool d3d11_sw_direct_upload(d3d11_video_t *d3d11,
          || tex->desc.Height       != height
          || d3d11->sw_direct.format != d3d11->format)
    {
+      GFX_INSTR_INC(GFX_INSTR_FRAME_TEX_CREATE);
       d3d11_release_texture(tex);
       memset(tex, 0, sizeof(*tex));
       tex->desc.Width          = width;
@@ -9312,6 +9313,7 @@ static bool d3d11_gfx_frame_body(
       if (     d3d11->chain.history[0].desc.Width  != width
             || d3d11->chain.history[0].desc.Height != height)
       {
+         GFX_INSTR_INC(GFX_INSTR_FRAME_TEX_CREATE);
          d3d11->upload.src = NULL;
          d3d11->chain.history[0].desc.Width  = width;
          d3d11->chain.history[0].desc.Height = height;
@@ -9431,25 +9433,30 @@ static bool d3d11_gfx_frame_body(
       {
          bool direct = false;
          d3d11->upload.src = NULL;
+         if (video_info->shader_active && d3d11_frame_mem_push(d3d11,
+                  context, frame, width, height, pitch))
+            GFX_INSTR_INC(GFX_INSTR_FRAME_MEM);
          /* Rendered into a lent slot: copied on the GPU, drawn from
           * history[0] like any staged frame */
-         if ((video_info->shader_active && d3d11_frame_mem_push(d3d11,
-                     context, frame, width, height, pitch))
-               || d3d11_sw_lend_push(d3d11, context, sw_lend_slot,
-                     sw_lend_x, sw_lend_y, width, height))
-            ;
+         else if (d3d11_sw_lend_push(d3d11, context, sw_lend_slot,
+                  sw_lend_x, sw_lend_y, width, height))
+            GFX_INSTR_INC(GFX_INSTR_FRAME_LENT_WINDOW);
          else if ((   !(d3d11->chain.shader_preset && video_info->shader_active)
                    || d3d11_preset_reads_in_place(d3d11, NULL,
                       width, height))
                && d3d11_sw_direct_upload(d3d11, context,
                   width, height, pitch, frame))
          {
+            GFX_INSTR_INC(GFX_INSTR_FRAME_COPY_HOST);
             d3d11->hw_direct.view = d3d11->sw_direct.texture.view;
-            direct           = true;
+            direct                = true;
          }
          else
+         {
+            GFX_INSTR_INC(GFX_INSTR_FRAME_COPY_HOST);
             d3d11_update_texture(context, width, height, pitch,
                   d3d11->format, frame, &d3d11->chain.history[0]);
+         }
          if (     !video_driver_thread_wrapper_active()
                && !(  d3d11->chain.shader_preset
                    && d3d11->chain.shader_preset->history_size))
