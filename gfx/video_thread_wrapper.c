@@ -1608,12 +1608,20 @@ static bool video_thread_handle_packet(
             pkt->data.b = false;
          /* Published as a frame's would be, so a caller that asked
           * without waiting has it on its next pass. This thread is the
-          * word's only writer. */
+          * word's only writer. The focus goes with it: a pause that
+          * presents nothing (after a frame advance, or frames a command
+          * ran) would keep the focus of its last frame, and one drawn
+          * while another window had it left the keyboard ignored, the
+          * pause hotkey with it. */
          {
             int f = retro_atomic_load_acquire_int(&thr->win_flags)
-               & ~VIDEO_THREAD_WIN_ALIVE;
+               & ~(VIDEO_THREAD_WIN_ALIVE | VIDEO_THREAD_WIN_FOCUS);
             if (pkt->data.b)
                f |= VIDEO_THREAD_WIN_ALIVE;
+            if (     pkt->data.b
+                  && thr->driver->focus
+                  && thr->driver->focus(thr->driver_data))
+               f |= VIDEO_THREAD_WIN_FOCUS;
             retro_atomic_store_release_int(&thr->win_flags, f);
          }
          video_thread_reply(thr, pkt);

@@ -4868,6 +4868,84 @@ static void lane_window_thread_present(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Lane: focus follows the window while paused                         */
+/*   A pause draws no frames, and the frames are what publish focus.   */
+/*   The alive() the paused runloop asks each pass has to carry it:    */
+/*   a pause entered unfocused otherwise reads unfocused until a frame */
+/*   is drawn, and x11/udev drop the keys that would unpause it.       */
+/* ------------------------------------------------------------------ */
+
+static video_driver_t        pfocus_driver;
+static const video_driver_t *pfocus_inner;
+static retro_atomic_int_t    pfocus_focused;
+
+static bool pfocus_focus(void *data)
+{
+   (void)data;
+   return retro_atomic_load_acquire_int(&pfocus_focused) != 0;
+}
+
+static uintptr_t pfocus_flush(void *data)
+{
+   (void)data;
+   return 0;
+}
+
+/* One paused pass: the alive() query, then a command behind it, which
+ * the video thread takes only after the deferred query has run. */
+static bool pfocus_paused_pass(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   (void)video_st->current_video->alive(video_st->data);
+   video_thread_run_blocking(pfocus_flush, NULL);
+   return video_driver_has_focus();
+}
+
+static void lane_paused_focus(void)
+{
+   unsigned had                   = failures;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   runloop_state_t *runloop_st    = runloop_state_get_ptr();
+   thread_video_t *thr;
+
+   set_threaded_via_setting(true);
+   run_frames(3);
+   expect_wrapper(true, "paused focus lane");
+   thr = (thread_video_t*)video_st->data;
+
+   video_thread_wait_idle();
+   pfocus_inner         = thr->driver;
+   pfocus_driver        = *thr->driver;
+   pfocus_driver.focus  = pfocus_focus;
+   retro_atomic_int_init(&pfocus_focused, 0);
+   set_driver(thr, &pfocus_driver);
+
+   /* The last frames are drawn unfocused */
+   run_frames(2);
+   video_thread_wait_idle();
+   CHECK(!video_driver_has_focus(),
+         "paused focus lane: unfocused frames published focus");
+
+   runloop_st->flags |= RUNLOOP_FLAG_PAUSED;
+
+   retro_atomic_store_release_int(&pfocus_focused, 1);
+   CHECK(pfocus_paused_pass(),
+         "paused focus lane: focus regained while paused was not seen");
+
+   retro_atomic_store_release_int(&pfocus_focused, 0);
+   CHECK(!pfocus_paused_pass(),
+         "paused focus lane: focus lost while paused was not seen");
+
+   runloop_st->flags &= ~RUNLOOP_FLAG_PAUSED;
+
+   set_driver(thr, pfocus_inner);
+   set_threaded_via_setting(false);
+
+   if (failures == had)
+      fprintf(stderr, "[pass] paused focus lane\n");
+}
+
+/* ------------------------------------------------------------------ */
 /* Lane: async completions stay on the main thread while the window    */
 /*   thread presents                                                   */
 /*   A cached-frame present issued from the video thread re-enters     */
@@ -15907,6 +15985,7 @@ int main(int argc, char *argv[])
    lane_geometry_burst();
    lane_reentrant_from_frame();
    lane_window_thread_present();
+   lane_paused_focus();
    lane_async_done_main_thread();
    lane_async_compressed_load();
    if (!real_driver())
