@@ -3767,7 +3767,10 @@ int64_t retro_vfs_file_read_impl(libretro_vfs_implementation_file *stream,
             {
                /* past an error, where it stands is stdio's to say */
                if (ferror(stream->fp))
+               {
                   stream->stdio_pos = -1;
+                  return -1;
+               }
                break;
             }
             p            += _got;
