@@ -3654,6 +3654,82 @@ static void delete_playlists(const char *dir)
    string_list_free(l);
 }
 
+/* A file whose extension a core runs, but whose cores claim no
+ * database the scan holds, is not hashed: every database would pass
+ * it over by the core gate once its CRC was in. One beside it that a
+ * core claims the database for is hashed and matched as before. */
+static void unclaimed_lane(const char *root, const char *pl_dir,
+      const char *db_dir)
+{
+   db_rec_t  recs[2];
+   char     *u_db = (char*)malloc(512);
+   char     *u_in = (char*)malloc(512);
+   char     *p    = (char*)malloc(1024);
+   bool      started;
+
+   if (!u_db || !u_in || !p)
+   {
+      check(0, "unclaimed lane", "out of memory");
+      goto end;
+   }
+
+   sprintf(u_db, "%s/scan_db_unclaimed", root);
+   sprintf(u_in, "%s/scan_unclaimed",    root);
+   path_mkdir(u_db);
+   path_mkdir(u_in);
+
+   memset(recs, 0, sizeof(recs));
+   recs[0].name = "Orphan The Game";
+   recs[0].crc  = 0x0A0A0001u;
+   recs[0].size = 0x1000;
+   recs[1].name = "Claimed The Game";
+   recs[1].crc  = 0x0A0A0002u;
+   recs[1].size = 0x1000;
+
+   sprintf(p, "%s/90_orphan.orp", u_in);
+   if (!write_content(p, recs[0].crc, recs[0].size))
+   { check(0, "fixture", "could not write content"); goto end; }
+   sprintf(p, "%s/91_claimed.orc", u_in);
+   if (!write_content(p, recs[1].crc, recs[1].size))
+   { check(0, "fixture", "could not write content"); goto end; }
+   sprintf(p, "%s/Test Orphan.rdb", u_db);
+   if (!write_db_set(p, recs, ARRAY_SIZE(recs)))
+   { check(0, "fixture", "could not write database"); goto end; }
+   sprintf(p, "%s/Test Orphan.lpl", pl_dir);
+   filestream_delete(p);
+
+   strlcpy(config_get_ptr()->paths.path_content_database, u_db,
+         sizeof(config_get_ptr()->paths.path_content_database));
+   started = run_scan(u_in);
+   strlcpy(config_get_ptr()->paths.path_content_database, db_dir,
+         sizeof(config_get_ptr()->paths.path_content_database));
+   if (!started)
+   {
+      check(0, "unclaimed scan started", "task_push_dbscan refused");
+      goto end;
+   }
+
+   check_result("a file no database's cores claim matches nothing",
+         1, 0, 1, 0, false);
+   {
+      char detail[64];
+      int  wholes = retro_atomic_load_acquire_int(&scan_wholes);
+      sprintf(detail, "%d files hashed", wholes);
+      check(wholes == 1, "a file no database's cores claim is not hashed",
+            detail);
+   }
+   sprintf(p, "%s/Test Orphan.lpl", pl_dir);
+   check(   file_contains(p, "91_claimed.orc")
+         && file_contains(p, "Claimed The Game")
+         && !file_contains(p, "90_orphan.orp"),
+         "the claimed file beside it matches by CRC", "91_claimed.orc");
+
+end:
+   free(u_db);
+   free(u_in);
+   free(p);
+}
+
 /* A scan counts each file by what became of it, across every playlist
  * it writes: an archive is not unmatched for the "??" it prints before
  * it is expanded, and a loose scan adds what matches nothing. */
@@ -15243,6 +15319,34 @@ int main(int argc, char **argv)
             "database = \"Test Vita\"\n");
       fclose(f);
    }
+   sprintf(p, "%s/orphan_libretro.info", info_dir);
+   {
+      FILE *f = fopen(p, "w");
+      if (!f)
+      { check(0, "fixture", "could not write core info"); return 1; }
+      fprintf(f,
+            "display_name = \"Orphan Test\"\n"
+            "corename = \"OrphanTest\"\n"
+            "supported_extensions = \"orp\"\n"
+            "database = \"Test Nowhere\"\n");
+      fclose(f);
+   }
+   sprintf(p, "%s/orphan_libretro.so", core_dir);
+   { FILE *f = fopen(p, "wb"); if (f) { fputs("\177ELF", f); fclose(f); } }
+   sprintf(p, "%s/orc_libretro.info", info_dir);
+   {
+      FILE *f = fopen(p, "w");
+      if (!f)
+      { check(0, "fixture", "could not write core info"); return 1; }
+      fprintf(f,
+            "display_name = \"Orc Test\"\n"
+            "corename = \"OrcTest\"\n"
+            "supported_extensions = \"orc\"\n"
+            "database = \"Test Orphan\"\n");
+      fclose(f);
+   }
+   sprintf(p, "%s/orc_libretro.so", core_dir);
+   { FILE *f = fopen(p, "wb"); if (f) { fputs("\177ELF", f); fclose(f); } }
    sprintf(p, "%s/vita_libretro.so", core_dir);
    { FILE *f = fopen(p, "wb"); if (f) { fputs("\177ELF", f); fclose(f); } }
    sprintf(p, "%s/wiiu_libretro.info", info_dir);
@@ -16210,6 +16314,7 @@ int main(int argc, char **argv)
    xbox_lane(root, pl_dir, db_dir);
    x360_lane(root, pl_dir, db_dir);
    vita_lane(root, pl_dir, db_dir);
+   unclaimed_lane(root, pl_dir, db_dir);
    wiiu_lane(root, pl_dir, db_dir);
    single_lane(root, pl_dir, crc_a, sz_a);
    dotted_names_lane(root, pl_dir, db_dir, crc_a, sz_a);
