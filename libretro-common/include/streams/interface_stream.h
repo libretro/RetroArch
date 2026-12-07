@@ -91,6 +91,20 @@ int64_t intfstream_read(intfstream_internal_t *intf,
 int64_t intfstream_read_at(intfstream_internal_t *intf,
       void *s, uint64_t len, int64_t offset);
 
+/**
+ * intfstream_read_at_direct:
+ *
+ * As intfstream_read_at(), but only where the read costs no seek: a
+ * file read at its offset (pread, an overlapped ReadFile, a mapping)
+ * or a memory stream. Returns -1, having touched nothing, for every
+ * other stream and for a file on a platform or VFS without positional
+ * reads, where intfstream_read_at() would seek there and back. A
+ * reader that jumps about tries this first and, on -1, seeks and reads
+ * itself, at the cost of one seek per jump rather than two.
+ */
+int64_t intfstream_read_at_direct(intfstream_internal_t *intf,
+      void *s, uint64_t len, int64_t offset);
+
 int64_t intfstream_write(intfstream_internal_t *intf,
       const void *s, uint64_t len);
 

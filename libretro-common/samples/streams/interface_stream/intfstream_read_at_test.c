@@ -95,6 +95,33 @@ static void contract(intfstream_t *s, const char *what)
    CHECK(intfstream_read(s, buf, 32) == 32 && same(buf, 116, 32));
 }
 
+/* intfstream_read_at_direct(): where the stream reads at offsets
+ * (@direct), as intfstream_read_at(); elsewhere -1. Either way the
+ * stream is left where it stood. */
+static void direct_contract(intfstream_t *s, int direct)
+{
+   uint8_t buf[9000];
+   int64_t before;
+
+   CHECK(intfstream_seek(s, 200, SEEK_SET) >= 0);
+   before = intfstream_tell(s);
+   if (direct)
+   {
+      CHECK(intfstream_read_at_direct(s, buf, 777, 12345) == 777
+            && same(buf, 12345, 777));
+      CHECK(intfstream_read_at_direct(s, buf, 8500, 100000) == 8500
+            && same(buf, 100000, 8500));
+      CHECK(intfstream_read_at_direct(s, buf, 64, FILE_BYTES - 10) == 10
+            && same(buf, FILE_BYTES - 10, 10));
+      CHECK(intfstream_read_at_direct(s, buf, 64, FILE_BYTES + 5) == 0);
+   }
+   else
+      CHECK(intfstream_read_at_direct(s, buf, 777, 12345) == -1);
+   CHECK(intfstream_read_at_direct(s, buf, 64, -1) == -1);
+   CHECK(intfstream_tell(s) == before);
+   CHECK(intfstream_read(s, buf, 32) == 32 && same(buf, 200, 32));
+}
+
 /* The buffered stream's window survives reads at offsets, and its
  * wide-read and refill paths stay right around them */
 static void buffered_window(intfstream_t *s)
@@ -248,6 +275,7 @@ int main(void)
                RETRO_VFS_FILE_ACCESS_HINT_NONE)))
    {
       contract(s, "file");
+      direct_contract(s, positional);
 #ifdef HAVE_THREADS
       if (positional)
          threads(s, "file");
@@ -261,6 +289,7 @@ int main(void)
    if ((s = intfstream_open_buffered(path, WINDOW)))
    {
       contract(s, "buffered");
+      direct_contract(s, positional);
       buffered_window(s);
 #ifdef HAVE_THREADS
       if (positional)
@@ -276,9 +305,22 @@ int main(void)
                RETRO_VFS_FILE_ACCESS_HINT_NONE, FILE_BYTES)))
    {
       contract(s, "memory");
+      direct_contract(s, 1);
 #ifdef HAVE_THREADS
       threads(s, "memory");
 #endif
+      intfstream_close(s);
+      free(s);
+   }
+   else
+      failures++;
+
+   /* the descriptor path the scanner's readers open */
+   if ((s = intfstream_open_file(path, RETRO_VFS_FILE_ACCESS_READ,
+               RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK)))
+   {
+      contract(s, "descriptor");
+      direct_contract(s, positional);
       intfstream_close(s);
       free(s);
    }
