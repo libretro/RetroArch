@@ -762,6 +762,7 @@ typedef struct materialui_handle
 
    /* Colour theme parameters */
    enum materialui_color_theme color_theme;
+   unsigned changed_setting_color;
 
    enum materialui_landscape_layout_optimization_type
          last_landscape_layout_optimization;
@@ -5218,7 +5219,8 @@ static void materialui_render_switch_icon(
    if (changed)
    {
       unsigned i;
-      uint32_t tint = menu_value_changed_color(mui->colors.list_text);
+      uint32_t tint = menu_value_changed_setting_color(mui->colors.list_text,
+            mui->changed_setting_color);
       for (i = 0; i < 16; i += 4)
       {
          float brightness = MAX(switch_color[i], MAX(switch_color[i + 1],
@@ -5593,9 +5595,10 @@ static void materialui_render_menu_entry_default(
                   || string_is_equal(value_buf, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF)))
                entry_value_color = mui->colors.disabled_text;
             if (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
-               entry_value_color = (menu_value_changed_color(
+               entry_value_color = (menu_value_changed_setting_color(
                         (entry_selected || touch_feedback_active)
-                           ? mui->colors.list_text_highlighted : mui->colors.list_text)
+                           ? mui->colors.list_text_highlighted : mui->colors.list_text,
+                        mui->changed_setting_color)
                      & 0xffffff00) | (entry_value_color & 0xff);
 
             /* Draw value string */
@@ -6430,9 +6433,10 @@ static void materialui_render_menu_entry_savestate_list(
                   || string_is_equal(value_buf, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF)))
                entry_value_color = mui->colors.disabled_text;
             if (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
-               entry_value_color = (menu_value_changed_color(
+               entry_value_color = (menu_value_changed_setting_color(
                         (entry_selected || touch_feedback_active)
-                           ? mui->colors.list_text_highlighted : mui->colors.list_text)
+                           ? mui->colors.list_text_highlighted : mui->colors.list_text,
+                        mui->changed_setting_color)
                      & 0xffffff00) | (entry_value_color & 0xff);
 
             /* Draw value string */
@@ -8813,6 +8817,8 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
 
    if (!mui)
       return;
+
+   mui->changed_setting_color = video_info->menu.changed_setting_color;
 
    /* Snapshot context generation — if materialui_context_destroy()
     * runs on the main thread while we are mid-render on the

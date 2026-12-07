@@ -398,6 +398,7 @@ typedef struct settings
       unsigned menu_font_color_red;
       unsigned menu_font_color_green;
       unsigned menu_font_color_blue;
+      unsigned menu_changed_setting_color;
       unsigned menu_rgui_internal_upscale_level;
       unsigned menu_rgui_aspect_ratio;
       unsigned menu_rgui_aspect_ratio_lock;

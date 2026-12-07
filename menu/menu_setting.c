@@ -1307,6 +1307,25 @@ static size_t setting_get_string_representation_color_rgb(rarch_setting_t *setti
 }
 #endif
 
+#ifdef HAVE_MENU
+static size_t setting_get_string_representation_menu_changed_setting_color(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   unsigned color;
+
+   if (!setting)
+      return 0;
+
+   color = *setting->value.target.unsigned_integer;
+   if (color == MENU_CHANGED_SETTING_COLOR_OFF)
+      return strlcpy(s, "Off", len);
+   if (color >= MENU_CHANGED_SETTING_COLOR_AUTO)
+      return strlcpy(s, "Auto", len);
+
+   return snprintf(s, len, "#%06X", color & 0xFFFFFFu);
+}
+#endif
+
 static size_t setting_get_string_representation_size_in_mb(
       rarch_setting_t *setting, char *s, size_t len)
 {
@@ -1426,6 +1445,38 @@ static int setting_uint_action_right_default(
 
    return 0;
 }
+
+#ifdef HAVE_MENU
+static int setting_uint_action_right_menu_changed_setting_color(
+      rarch_setting_t *setting, size_t idx, bool wraparound)
+{
+   settings_t *settings;
+   unsigned value;
+
+   (void)idx;
+   (void)wraparound;
+
+   if (!setting)
+      return -1;
+
+   value = setting_uint_get(setting);
+   if (value == MENU_CHANGED_SETTING_COLOR_AUTO)
+   {
+      setting_uint_set(setting, MENU_CHANGED_SETTING_COLOR_OFF);
+      return 0;
+   }
+
+   if (value == MENU_CHANGED_SETTING_COLOR_OFF)
+   {
+      settings = config_get_ptr();
+      if (settings && settings->bools.menu_navigation_wraparound_enable)
+         setting_uint_set(setting, (unsigned)setting->min);
+      return 0;
+   }
+
+   return setting_uint_action_right_default(setting, idx, wraparound);
+}
+#endif
 
 static void setting_streaming_mode_adjust(rarch_setting_t *setting, bool forward)
 {
@@ -3500,6 +3551,66 @@ static int setting_action_right_retropad_bind(
 
    return 0;
 }
+
+#ifdef HAVE_MENU
+static void setting_action_ok_menu_changed_setting_color_cb(
+      void *userdata, const char *line)
+{
+   if (line && *line)
+   {
+      struct menu_state *menu_st = menu_state_get_ptr();
+      const char *label          = menu_st->input_dialog_kb_label_setting;
+      rarch_setting_t *setting   = menu_setting_find(label);
+
+      if (setting)
+      {
+         if (string_is_equal_case_insensitive(line, "off"))
+            *setting->value.target.unsigned_integer =
+                  MENU_CHANGED_SETTING_COLOR_OFF;
+         else if (string_is_equal_case_insensitive(line, "auto"))
+            *setting->value.target.unsigned_integer =
+                  MENU_CHANGED_SETTING_COLOR_AUTO;
+         else
+         {
+            unsigned long rgb;
+            char *rgb_end = NULL;
+
+            if (*line == '#')
+               line++;
+
+            rgb = strtoul(line, &rgb_end, 16);
+            if (     !(*rgb_end)
+                  && (rgb_end - line) == STRLEN_CONST("RRGGBB")
+                  && rgb <= 0xFFFFFFu)
+               *setting->value.target.unsigned_integer = (unsigned)rgb;
+         }
+      }
+   }
+
+   menu_input_dialog_end();
+}
+
+static int setting_action_ok_menu_changed_setting_color(
+      rarch_setting_t *setting, size_t idx, bool wraparound)
+{
+   menu_input_ctx_line_t line = {0};
+
+   if (!setting)
+      return -1;
+
+   line.label         = setting->short_description;
+   line.label_setting = setting->name;
+   line.type          = 0;
+   line.idx           = 0;
+   line.text_type     = MENU_INPUT_DIALOG_KB_TYPE_TEXT;
+   line.cb            = setting_action_ok_menu_changed_setting_color_cb;
+
+   if (!menu_input_dialog_start(&line))
+      return -1;
+
+   return 0;
+}
+#endif
 
 #if defined(HAVE_NETWORKING)
 static void setting_action_ok_color_rgb_cb(void *userdata, const char *line)
@@ -22473,4 +22584,3 @@ rarch_setting_t *menu_setting_new(void)
 
    return token;
 }
-

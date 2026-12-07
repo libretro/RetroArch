@@ -406,6 +406,7 @@ typedef struct
    unsigned window_dims;
    unsigned particle_effect;
    unsigned color_theme;
+   unsigned changed_setting_color;
    unsigned menu_aspect_ratio;
    unsigned menu_aspect_ratio_lock;
    unsigned language;
@@ -4371,7 +4372,8 @@ static void rgui_prepare_colors(
       unsigned menu_rgui_color_theme,
       const char *path_rgui_theme_preset,
       bool menu_rgui_transparency,
-      unsigned menu_rgui_aspect_ratio)
+      unsigned menu_rgui_aspect_ratio,
+      unsigned menu_changed_setting_color)
 {
    rgui_theme_t theme_colors;
    uint32_t ss_particle_color_argb32  = 0;
@@ -4380,6 +4382,7 @@ static void rgui_prepare_colors(
    uint32_t changed_color_argb;
 
    rgui->color_theme                  =  menu_rgui_color_theme;
+   rgui->changed_setting_color        =  menu_changed_setting_color;
    rgui->flags                       &= ~RGUI_FLAG_SHOW_WALLPAPER;
    if (menu_rgui_transparency)
       rgui->flags                    |=  RGUI_FLAG_TRANSPARENCY_ENABLE;
@@ -4446,8 +4449,9 @@ static void rgui_prepare_colors(
                ((theme_colors.normal_color ^ theme_colors.shadow_color) & 0x1010101)) >> 1;
    rgui->colors.disabled_color          = argb32_to_pixel_platform_format(
          disabled_color_argb32 | 0xFF000000);
-   changed_color_rgba = menu_value_changed_color(
-         (theme_colors.normal_color << 8) | 0xff);
+   changed_color_rgba = menu_value_changed_setting_color(
+         (theme_colors.normal_color << 8) | 0xff,
+         menu_changed_setting_color);
    changed_color_argb = (changed_color_rgba >> 8) | 0xff000000;
    rgui->colors.changed_color = argb32_to_pixel_platform_format(changed_color_argb);
    disabled_color_argb32 = (changed_color_argb + theme_colors.shadow_color
@@ -8523,7 +8527,8 @@ static void *rgui_init(void **userdata, bool video_is_threaded)
          settings->uints.menu_rgui_color_theme,
          settings->paths.path_rgui_theme_preset,
          settings->bools.menu_rgui_transparency,
-         settings->uints.menu_rgui_aspect_ratio
+         settings->uints.menu_rgui_aspect_ratio,
+         settings->uints.menu_changed_setting_color
          );
 
    menu_st->entries.begin      = start;
@@ -9970,7 +9975,8 @@ static void rgui_frame(void *data, video_frame_info_t *video_info)
          rgui->flags             &= ~RGUI_FLAG_EXTENDED_ASCII_ENABLE;
    }
 
-   if (     (video_info->menu.rgui_color_theme != rgui->color_theme)
+   if (     (video_info->menu.changed_setting_color != rgui->changed_setting_color)
+         || (video_info->menu.rgui_color_theme != rgui->color_theme)
          || (  (rgui->flags & RGUI_FLAG_TRANSPARENCY_SUPPORTED)
             && (((video_info->menu.flags & VIDEO_MENU_FLAG_RGUI_TRANSPARENCY) ? true : false) !=
                ((rgui->flags & RGUI_FLAG_TRANSPARENCY_ENABLE) > 0))))
@@ -9983,7 +9989,8 @@ static void rgui_frame(void *data, video_frame_info_t *video_info)
             video_info->menu.rgui_color_theme,
             video_info->menu.rgui_theme_preset,
             ((video_info->menu.flags & VIDEO_MENU_FLAG_RGUI_TRANSPARENCY) ? true : false),
-            video_info->menu.rgui_aspect_ratio
+            video_info->menu.rgui_aspect_ratio,
+            video_info->menu.changed_setting_color
             );
    }
    else if (video_info->menu.rgui_color_theme == RGUI_THEME_CUSTOM)
@@ -9994,7 +10001,8 @@ static void rgui_frame(void *data, video_frame_info_t *video_info)
                video_info->menu.rgui_color_theme,
                video_info->menu.rgui_theme_preset,
                ((video_info->menu.flags & VIDEO_MENU_FLAG_RGUI_TRANSPARENCY) ? true : false),
-               video_info->menu.rgui_aspect_ratio
+               video_info->menu.rgui_aspect_ratio,
+               video_info->menu.changed_setting_color
                );
    }
    else if (video_info->menu.rgui_color_theme == RGUI_THEME_DYNAMIC)
@@ -10005,7 +10013,8 @@ static void rgui_frame(void *data, video_frame_info_t *video_info)
                video_info->menu.rgui_color_theme,
                video_info->menu.rgui_theme_preset,
                ((video_info->menu.flags & VIDEO_MENU_FLAG_RGUI_TRANSPARENCY) ? true : false),
-               video_info->menu.rgui_aspect_ratio
+               video_info->menu.rgui_aspect_ratio,
+               video_info->menu.changed_setting_color
                );
    }
 
