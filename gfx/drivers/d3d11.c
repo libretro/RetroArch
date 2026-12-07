@@ -8672,7 +8672,13 @@ static void d3d11_window_hdr_pick(d3d11_video_t *d3d11,
       win->hdr_made   = (uint8_t)made;
       win->hdr_flags |= D3D11_WINDOW_HDR_SEND;
    }
-   if (made || (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE))
+   /* Drawn through the HDR pass, but for content that pass would copy
+    * as it is: then the views draw straight into its buffers, with no
+    * source and no pass */
+   if (     (made == 1 && content == D3D11_VIEWS_CONTENT_PQ)
+         || (made == 2 && content == D3D11_VIEWS_CONTENT_LINEAR))
+      win->hdr_flags &= ~D3D11_WINDOW_HDR_ENCODED;
+   else if (made || (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE))
       win->hdr_flags |=  D3D11_WINDOW_HDR_ENCODED;
    else
       win->hdr_flags &= ~D3D11_WINDOW_HDR_ENCODED;
@@ -9224,7 +9230,16 @@ static bool d3d11_window_draw(d3d11_video_t *d3d11,
    d3d11_views_render(d3d11, video_info, layout, dims, &win->canvas,
          chains, rects, win->rtv, blend, src);
 #ifdef HAVE_OVERLAY
-   /* The overlay across the whole window, as its touches are read */
+   /* The overlay across the whole window, as its touches are read;
+    * encoded for an HDR window's own mode */
+#ifdef HAVE_DXGI_HDR
+   if (     f->ui[VIDEO_WINDOW_UI_OVERLAY].window == w
+         && (d3d11->flags & D3D11_ST_FLAG_OVERLAYS_ENABLE)
+         && win->hdr_made)
+      d3d11_window_hdr_overlay(d3d11, win, dims,
+            video_windows_held_hdr_values(f, &d3d11->windows.held, w));
+   else
+#endif
    if (     f->ui[VIDEO_WINDOW_UI_OVERLAY].window == w
          && (d3d11->flags & D3D11_ST_FLAG_OVERLAYS_ENABLE))
    {
