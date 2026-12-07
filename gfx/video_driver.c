@@ -4625,6 +4625,41 @@ static bool video_driver_backdrop_try(char *s, size_t len,
    return path_is_valid(s);
 }
 
+/* root[/sub]/[game].png, else the same with the last bracketed tag
+ * ("(USA)", "[!]") dropped, one at a time down to the bare name */
+static bool video_driver_backdrop_try_game(char *s, size_t len,
+      const char *root, const char *sub, const char *game)
+{
+   char name[NAME_MAX_LENGTH];
+   size_t n;
+
+   strlcpy(name, game, sizeof(name));
+   n = strlen(name);
+   for (;;)
+   {
+      char *open  = strrchr(name, '(');
+      char *close = strrchr(name, '[');
+
+      if (n && video_driver_backdrop_try(s, len, root, sub, name))
+         return true;
+      if (!open || (close && close > open))
+         open = close;
+      if (!open)
+         return false;
+      if ((close = strchr(open, *open == '(' ? ')' : ']')))
+         memmove(open, close + 1, strlen(close + 1) + 1);
+      else
+         *open = '\0';
+      if (open > name && open[-1] == ' ' && (*open == ' ' || !*open))
+         memmove(open - 1, open, strlen(open) + 1);
+      n = strlen(name);
+      while (n && name[n - 1] == ' ')
+         name[--n] = '\0';
+      while (*name == ' ')
+         memmove(name, name + 1, n--);
+   }
+}
+
 /* The Backdrop Image when set; otherwise with Auto-Load the first of
  * [content folder]/[game], [content folder]/backdrop, [core]/[game],
  * [core]/backdrop and backdrop, under the Backdrops directory. */
@@ -4667,7 +4702,8 @@ static VIDEO_NOINLINE void video_driver_backdrop_resolve(
       {
          if (!subs[i] || !*subs[i])
             continue;
-         if (game && video_driver_backdrop_try(s, len, root, subs[i], game))
+         if (game && video_driver_backdrop_try_game(s, len, root, subs[i],
+               game))
             break;
          if (video_driver_backdrop_try(s, len, root, subs[i], "backdrop"))
             break;

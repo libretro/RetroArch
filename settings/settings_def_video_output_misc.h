@@ -33,7 +33,7 @@ S_BOOL(video_backdrop_autoload, VIDEO_BACKDROP_AUTOLOAD,
       "video_backdrop_autoload",
       DEFAULT_VIDEO_BACKDROP_AUTOLOAD, SD_FLAG_NONE, 0, 0,
       "Auto-Load Backdrop",
-      "When no Backdrop Image is set, pick one from the Backdrops directory, first found of: '[content folder]/[game].png', '[content folder]/backdrop.png', '[core]/[game].png', '[core]/backdrop.png', 'backdrop.png'.")
+      "When no Backdrop Image is set, pick one from the Backdrops directory, first found of: '[content folder]/[game].png', '[content folder]/backdrop.png', '[core]/[game].png', '[core]/backdrop.png', 'backdrop.png'. A game name matches with its bracketed tags, then with them dropped one at a time from the end, e.g. 'Game (USA) [!]', 'Game (USA)', 'Game'.")
 S_PATH_DS(path_video_backdrop, VIDEO_BACKDROP,
       "video_backdrop",
       directory_backdrop, SD_FLAG_NONE, 0, "png", NULL, 0,
