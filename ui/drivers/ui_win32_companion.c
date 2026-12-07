@@ -439,6 +439,34 @@ static void cw_theme_button_hot(HWND hwnd, bool hot)
    InvalidateRect(hwnd, NULL, FALSE);
 }
 
+/* Vertical blend, @top to @bottom, as the Qt style sheet's gradients */
+static void cw_theme_gradient(HDC hdc, const RECT *rc, COLORREF top,
+      COLORREF bottom)
+{
+   int y, h = rc->bottom - rc->top;
+   for (y = 0; y < h; y++)
+   {
+      RECT     line;
+      int      t  = h > 1 ? y * 256 / (h - 1) : 0;
+      COLORREF c  = RGB(
+            GetRValue(top) + (GetRValue(bottom) - GetRValue(top)) * t / 256,
+            GetGValue(top) + (GetGValue(bottom) - GetGValue(top)) * t / 256,
+            GetBValue(top) + (GetBValue(bottom) - GetBValue(top)) * t / 256);
+      HBRUSH   hb = CreateSolidBrush(c);
+      line.left = rc->left; line.right = rc->right;
+      line.top  = rc->top + y; line.bottom = line.top + 1;
+      FillRect(hdc, &line, hb);
+      DeleteObject(hb);
+   }
+}
+
+static COLORREF cw_theme_shade(COLORREF c, int delta)
+{
+   int r = GetRValue(c) + delta, g = GetGValue(c) + delta, b = GetBValue(c) + delta;
+   return RGB(r < 0 ? 0 : r > 255 ? 255 : r, g < 0 ? 0 : g > 255 ? 255 : g,
+         b < 0 ? 0 : b > 255 ? 255 : b);
+}
+
 static void cw_theme_text_rect(HDC hdc, const wchar_t *text, RECT *rc,
       UINT flags)
 {
@@ -563,9 +591,10 @@ static void cw_theme_paint_button(HWND hwnd, HDC hdc)
       bool   down = (state & BST_PUSHED) != 0
          || ((style & BS_PUSHLIKE) && (state & BST_CHECKED));
       bool   def  = type == BS_DEFPUSHBUTTON;
-      HBRUSH face = cw_theme_brush(down ? COMPANION_COLOR_BUTTON_DOWN
+      COLORREF face = cw_theme_ref(down ? COMPANION_COLOR_BUTTON_DOWN
             : hot && !off ? COMPANION_COLOR_BUTTON_HOT : COMPANION_COLOR_BUTTON);
-      FillRect(hdc, &rc, face);
+      cw_theme_gradient(hdc, &rc, cw_theme_shade(face, down ? -8 : 14),
+            cw_theme_shade(face, down ? 6 : -12));
       FrameRect(hdc, &rc, cw_theme_brush(def || (state & BST_FOCUS)
                ? COMPANION_COLOR_HIGHLIGHT : COMPANION_COLOR_BORDER));
       r = rc;
@@ -718,6 +747,142 @@ static LRESULT CALLBACK cw_theme_tab_proc(HWND hwnd, UINT msg,
    return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
 }
 
+static void cw_theme_chain(HWND hwnd, UINT msg, WNDPROC *orig)
+{
+   *orig = (WNDPROC)GetPropW(hwnd, CW_PROP_ORIG);
+   if (msg == WM_NCDESTROY && *orig)
+   {
+      RemovePropW(hwnd, CW_PROP_ORIG);
+      SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)*orig);
+   }
+}
+
+/* Drop-down list: the box, the chosen text and an arrow */
+static void cw_theme_paint_combo(HWND hwnd, HDC hdc)
+{
+   RECT    rc, ar;
+   wchar_t text[256];
+   HFONT   font = (HFONT)SendMessageW(hwnd, WM_GETFONT, 0, 0);
+   HFONT   old  = font ? (HFONT)SelectObject(hdc, font) : NULL;
+   bool    off  = !IsWindowEnabled(hwnd);
+   bool    open = SendMessageW(hwnd, CB_GETDROPPEDSTATE, 0, 0) != 0;
+   int     sel  = (int)SendMessageW(hwnd, CB_GETCURSEL, 0, 0);
+   int     bw, cx, cy;
+   POINT   tri[3];
+   HBRUSH  ink;
+   GetClientRect(hwnd, &rc);
+   FillRect(hdc, &rc, cw_theme_brush(COMPANION_COLOR_INPUT));
+   FrameRect(hdc, &rc, cw_theme_brush(open || GetFocus() == hwnd
+            ? COMPANION_COLOR_HIGHLIGHT : COMPANION_COLOR_BORDER));
+   bw = GetSystemMetrics(SM_CXVSCROLL);
+   ar = rc;
+   InflateRect(&ar, -1, -1);
+   ar.left = ar.right - bw;
+   cw_theme_gradient(hdc, &ar, cw_theme_shade(cw_theme_ref(COMPANION_COLOR_BUTTON), 14),
+         cw_theme_shade(cw_theme_ref(COMPANION_COLOR_BUTTON), -12));
+   cx = (ar.left + ar.right) / 2; cy = (ar.top + ar.bottom) / 2;
+   tri[0].x = cx - 4; tri[0].y = cy - 2;
+   tri[1].x = cx + 4; tri[1].y = cy - 2;
+   tri[2].x = cx;     tri[2].y = cy + 2;
+   ink = cw_theme_brush(off ? COMPANION_COLOR_DISABLED : COMPANION_COLOR_TEXT);
+   SelectObject(hdc, ink);
+   SelectObject(hdc, GetStockObject(NULL_PEN));
+   Polygon(hdc, tri, 3);
+   text[0] = 0;
+   if (sel >= 0)
+      SendMessageW(hwnd, CB_GETLBTEXT, (WPARAM)sel, (LPARAM)text);
+   rc.left += 4; rc.right = ar.left - 2;
+   SetBkMode(hdc, TRANSPARENT);
+   SetTextColor(hdc, cw_theme_ref(off ? COMPANION_COLOR_DISABLED
+            : COMPANION_COLOR_TEXT));
+   cw_theme_text_rect(hdc, text, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE
+         | DT_END_ELLIPSIS | DT_NOPREFIX);
+   if (old)
+      SelectObject(hdc, old);
+}
+
+/* Slider: a groove and a thumb */
+static void cw_theme_paint_slider(HWND hwnd, HDC hdc)
+{
+   RECT rc, ch, th;
+   GetClientRect(hwnd, &rc);
+   FillRect(hdc, &rc, cw_theme_brush(COMPANION_COLOR_WINDOW));
+   SendMessageW(hwnd, TBM_GETCHANNELRECT, 0, (LPARAM)&ch);
+   SendMessageW(hwnd, TBM_GETTHUMBRECT, 0, (LPARAM)&th);
+   FillRect(hdc, &ch, cw_theme_brush(COMPANION_COLOR_INPUT));
+   FrameRect(hdc, &ch, cw_theme_brush(COMPANION_COLOR_BORDER));
+   cw_theme_gradient(hdc, &th, cw_theme_shade(cw_theme_ref(COMPANION_COLOR_BUTTON_HOT), 20),
+         cw_theme_ref(COMPANION_COLOR_BUTTON_HOT));
+   FrameRect(hdc, &th, cw_theme_brush(IsWindowEnabled(hwnd)
+            ? COMPANION_COLOR_HIGHLIGHT : COMPANION_COLOR_BORDER));
+}
+
+/* Status bar: its parts' text on the window colour */
+static void cw_theme_paint_status(HWND hwnd, HDC hdc)
+{
+   RECT    rc, r;
+   HFONT   font = (HFONT)SendMessageW(hwnd, WM_GETFONT, 0, 0);
+   HFONT   old  = font ? (HFONT)SelectObject(hdc, font) : NULL;
+   int     i, n = (int)SendMessageW(hwnd, SB_GETPARTS, 0, 0);
+   GetClientRect(hwnd, &rc);
+   FillRect(hdc, &rc, cw_theme_brush(COMPANION_COLOR_WINDOW));
+   SetBkMode(hdc, TRANSPARENT);
+   SetTextColor(hdc, cw_theme_ref(COMPANION_COLOR_TEXT));
+   for (i = 0; i < n; i++)
+   {
+      wchar_t text[512];
+      text[0] = 0;
+      if (!SendMessageW(hwnd, SB_GETRECT, (WPARAM)i, (LPARAM)&r))
+         continue;
+      SendMessageW(hwnd, SB_GETTEXTW, (WPARAM)i, (LPARAM)text);
+      r.left += 3;
+      cw_theme_text_rect(hdc, text, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE
+            | DT_END_ELLIPSIS | DT_NOPREFIX);
+   }
+   if (old)
+      SelectObject(hdc, old);
+}
+
+static LRESULT CALLBACK cw_theme_paint_proc(HWND hwnd, UINT msg,
+      WPARAM wparam, LPARAM lparam)
+{
+   WNDPROC orig;
+   cw_theme_chain(hwnd, msg, &orig);
+   if (!orig)
+      return DefWindowProcW(hwnd, msg, wparam, lparam);
+   if (cw_theme.dark)
+   {
+      if (msg == WM_ERASEBKGND)
+         return 1;
+      if (msg == WM_PAINT || msg == WM_PRINTCLIENT)
+      {
+         PAINTSTRUCT ps;
+         HDC  hdc = msg == WM_PRINTCLIENT ? (HDC)wparam : BeginPaint(hwnd, &ps);
+         char cls[32];
+         GetClassNameA(hwnd, cls, sizeof(cls));
+         if (string_is_equal_case_insensitive(cls, "ComboBox"))
+            cw_theme_paint_combo(hwnd, hdc);
+         else if (string_is_equal_case_insensitive(cls, "msctls_trackbar32"))
+            cw_theme_paint_slider(hwnd, hdc);
+         else
+            cw_theme_paint_status(hwnd, hdc);
+         if (msg == WM_PAINT)
+            EndPaint(hwnd, &ps);
+         return 0;
+      }
+      if (msg == WM_SETTEXT || msg == SB_SETTEXTW || msg == SB_SETTEXTA
+            || msg == CB_SETCURSEL || msg == WM_ENABLE
+            || msg == WM_SETFOCUS || msg == WM_KILLFOCUS
+            || msg == TBM_SETPOS)
+      {
+         LRESULT r = CallWindowProcW(orig, hwnd, msg, wparam, lparam);
+         InvalidateRect(hwnd, NULL, FALSE);
+         return r;
+      }
+   }
+   return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
+}
+
 static void cw_theme_subclass(HWND hwnd, WNDPROC proc)
 {
    WNDPROC prev;
@@ -737,6 +902,12 @@ static void cw_theme_control(HWND hwnd)
       cw_theme_subclass(hwnd, cw_theme_button_proc);
    else if (string_is_equal_case_insensitive(cls, "SysTabControl32"))
       cw_theme_subclass(hwnd, cw_theme_tab_proc);
+   else if (string_is_equal_case_insensitive(cls, "ComboBox")
+         && (GetWindowLongW(hwnd, GWL_STYLE) & 3) == CBS_DROPDOWNLIST)
+      cw_theme_subclass(hwnd, cw_theme_paint_proc);
+   else if (string_is_equal_case_insensitive(cls, "msctls_trackbar32")
+         || string_is_equal_case_insensitive(cls, "msctls_statusbar32"))
+      cw_theme_subclass(hwnd, cw_theme_paint_proc);
    else if (string_is_equal_case_insensitive(cls, "Edit")
          || string_is_equal_case_insensitive(cls, "ComboBox")
          || string_is_equal_case_insensitive(cls, "ComboLBox"))
@@ -752,7 +923,6 @@ static void cw_theme_control(HWND hwnd)
       SendMessageW(hwnd, LVM_SETTEXTCOLOR, 0, (LPARAM)cw_color(COLOR_WINDOWTEXT));
    }
    else if (string_is_equal_case_insensitive(cls, "msctls_updown32")
-         || string_is_equal_case_insensitive(cls, "msctls_trackbar32")
          || string_is_equal_case_insensitive(cls, "ScrollBar"))
       cw_theme_visual_style(hwnd, L"DarkMode_Explorer");
    else if (strncmp(cls, "RetroArchCompanion", 18) == 0)
@@ -973,6 +1143,14 @@ static bool cw_theme_menu_message(HWND hwnd, UINT msg, WPARAM wparam,
 }
 
 /* The glyphs of a dock strip, in the text colour of the theme */
+static void cw_theme_strip(HDC hdc, const RECT *r)
+{
+   RECT edge = *r;
+   cw_theme_gradient(hdc, r, RGB(90, 90, 90), RGB(65, 65, 65));
+   edge.top = edge.bottom - 1;
+   FillRect(hdc, &edge, cw_theme_brush(COMPANION_COLOR_BORDER));
+}
+
 static void cw_theme_glyph(HDC hdc, const RECT *r, bool close)
 {
    int  m = (r->right - r->left) / 4;
@@ -1005,6 +1183,7 @@ static void cw_theme_update(bool force) { (void)force; }
 static void cw_theme_poll(void) { }
 static void cw_theme_new_window(HWND hwnd) { (void)hwnd; }
 static bool cw_is_dark(void) { return false; }
+static void cw_theme_strip(HDC hdc, const RECT *r) { (void)hdc; (void)r; }
 static bool cw_theme_menu_message(HWND hwnd, UINT msg, WPARAM wparam,
       LPARAM lparam, LRESULT *res)
 {
@@ -3073,7 +3252,10 @@ static void cw_paint_docks(ui_companion_win32_wimp_t *w, HDC hdc)
       r.left = VIDEO_POS_X(st->pos); r.top = VIDEO_POS_Y(st->pos);
       r.right  = r.left + (int)VIDEO_SCALE_W(st->dims);
       r.bottom = r.top  + (int)VIDEO_SCALE_H(st->dims);
-      FillRect(hdc, &r, cw_brush(COLOR_BTNFACE));
+      if (cw_is_dark())
+         cw_theme_strip(hdc, &r);
+      else
+         FillRect(hdc, &r, cw_brush(COLOR_BTNFACE));
       SetTextColor(hdc, cw_color(COLOR_BTNTEXT));
       r.left += CW_S(w, 6);
       cw_draw_text(hdc, cw_pane_title((enum companion_dock_id)i), -1, &r,
