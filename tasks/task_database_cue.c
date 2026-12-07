@@ -1489,8 +1489,14 @@ int detect_system(intfstream_t *fd, const char **system_name,
 static intfstream_t *cue_track_stream_open(const char *path,
       int64_t *file_size)
 {
+   /* FREQUENT_ACCESS: the VFS maps the track where it can, so the
+    * serial probe's reads come from the mapping with no read call
+    * each, and the CRC pass hashes the track in place rather than
+    * copying it through a scratch buffer. Where it cannot map, the
+    * VFS serves the file through its descriptor. */
    intfstream_t *fd = intfstream_open_file(path,
-         RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+         RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS);
    if (!fd)
    {
       *file_size = -1;
@@ -2343,14 +2349,17 @@ int task_database_3ds_get_serial(const char *name, char *s, size_t len,
    uint64_t *filesize)
 {
    int rv;
+   /* The descriptor path: one or two header reads at offsets, with no
+    * stdio buffer allocated for them */
    intfstream_t *fd = intfstream_open_file(name,
-         RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+         RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
 
    if (!fd)
       return 0;
 
-   if (filesize && intfstream_seek(fd, 0, SEEK_END) != -1)
-      *filesize = (uint64_t)intfstream_tell(fd);
+   if (filesize)
+      *filesize = (uint64_t)intfstream_get_size(fd);
 
    rv = detect_3ds_game(fd, s, len);
    intfstream_close(fd);
@@ -2362,8 +2371,11 @@ int task_database_pkg_get_serial(const char *name, char *s, size_t len,
    uint64_t *filesize)
 {
    int rv;
+   /* The descriptor path: the header and its info blocks are read at
+    * offsets, with no stdio buffer allocated for them */
    intfstream_t *fd = intfstream_open_file(name,
-         RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+         RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
 
    if (!fd)
       return 0;
@@ -3073,11 +3085,7 @@ intfstream_t *task_database_crc_open(const char *name,
       return NULL;
 
    if (file_size < 0)
-   {
-      if (intfstream_seek(fd, 0, SEEK_END) == -1)
-         goto error;
-      file_size = intfstream_tell(fd);
-   }
+      file_size = intfstream_get_size(fd);
    if (file_size < 0)
       goto error;
    *size = (uint64_t)file_size;
