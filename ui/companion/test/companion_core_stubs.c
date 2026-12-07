@@ -208,6 +208,7 @@ struct video_shader *menu_shader_get(void)
       test_shader.parameters[1].desc[0] = '\0';   /* no desc: id shows */
       test_shader.parameters[1].minimum = 0.0f; test_shader.parameters[1].maximum = 10.0f;
       test_shader.parameters[1].step = 1.0f; test_shader.parameters[1].initial = 2.0f;
+      test_shader.parameters[1].pass = 1;
       video_shader_param_set(&test_shader.parameters[1], 2.0f);
       test_shader.passes = 3;
       strlcpy(test_shader.pass[0].source.path, "a.slang", sizeof(test_shader.pass[0].source.path));
@@ -437,6 +438,11 @@ unsigned menu_displaylist_build_list(file_list_t *list, settings_t *settings,
 /* As in the menu's table: Watch is a value, the Save Game override an
  * action setting */
 static rarch_setting_t stub_watch_setting;
+/* The shader settings of the Shader Options window, in its order:
+ * enable, save reference, watch, remember folder, simulated input
+ * resolution. The test reads the values here. */
+bool stub_shader_flags[5];
+static rarch_setting_t stub_shader_settings[5];
 static rarch_setting_t stub_save_game_setting;
 /* The simulated input resolution's width and height: 16..1920 and
  * 16..1080, 320x240 by default */
@@ -515,6 +521,7 @@ rarch_setting_t *menu_setting_find_enum(enum msg_hash_enums enum_idx)
    if (controls)
       return controls;
    stub_watch_setting.type     = ST_BOOL;
+   stub_watch_setting.value.target.boolean = &stub_shader_flags[2];
    stub_save_game_setting.type = ST_ACTION;
    stub_sim_w_setting.type     = ST_UINT;
    stub_sim_w_setting.min      = 16;
@@ -526,6 +533,25 @@ rarch_setting_t *menu_setting_find_enum(enum msg_hash_enums enum_idx)
    stub_sim_h_setting.default_value.unsigned_integer = 240;
    if (enum_idx == MENU_ENUM_LABEL_SHADER_WATCH_FOR_CHANGES)
       return &stub_watch_setting;
+   {
+      static const enum msg_hash_enums shader_labels[5] = {
+         MENU_ENUM_LABEL_VIDEO_SHADERS_ENABLE,
+         MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_REFERENCE,
+         MENU_ENUM_LABEL_SHADER_WATCH_FOR_CHANGES,
+         MENU_ENUM_LABEL_VIDEO_SHADER_REMEMBER_LAST_DIR,
+         MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES
+      };
+      unsigned k;
+      for (k = 0; k < 5; k++)
+         if (enum_idx == shader_labels[k] && k != 2)
+         {
+            stub_shader_settings[k].type = ST_BOOL;
+            stub_shader_settings[k].short_description = "Shader flag";
+            stub_shader_settings[k].value.target.boolean =
+               &stub_shader_flags[k];
+            return &stub_shader_settings[k];
+         }
+   }
    if (enum_idx == MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_GAME)
       return &stub_save_game_setting;
    if (enum_idx == MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_WIDTH)

@@ -1467,6 +1467,39 @@ static void test_options_and_shader_params(void)
    CHECK(string_is_equal(companion_core_shader_path(c), "/shaders/crt.slangp"),
          "shader path: the preset, not the simple preset's pass (got %s)",
          companion_core_shader_path(c));
+   /* what the Shader Options windows lay out */
+   CHECK(companion_core_shader_param_kind(c, 0) == COMPANION_SHADER_PARAM_FLOAT
+         && companion_core_shader_param_kind(c, 1) == COMPANION_SHADER_PARAM_INT
+         && companion_core_shader_param_kind(c, 2) == COMPANION_SHADER_PARAM_NONE,
+         "parameter kinds");
+   CHECK(companion_core_shader_param_pass(c, 0) == 0
+         && companion_core_shader_param_pass(c, 1) == 1, "the pass declaring each");
+   CHECK(companion_core_shader_param_slider(c, 0) == 50, "slider at the initial value");
+   companion_core_shader_param_set_slider(c, 0, 33);
+   CHECK(fabs(companion_core_shader_param_current(c, 0) - 0.35) < 0.001,
+         "a slider position is held to the step (got %f)",
+         (double)companion_core_shader_param_current(c, 0));
+   companion_core_shader_param_set(c, 1, 7.0f);
+   companion_core_shader_param_reset_pass(c, 0);
+   CHECK(companion_core_shader_param_current(c, 0) == 0.5f
+         && companion_core_shader_param_current(c, 1) == 7.0f,
+         "reset pass resets that pass's parameters only");
+   companion_core_shader_param_reset_pass(c, -1);
+   CHECK(companion_core_shader_param_current(c, 1) == 2.0f, "reset all passes");
+   {
+      char name[64], title[256];
+      uint32_t h = companion_core_shader_structure(c);
+      companion_core_shader_pass_name(c, 1, name, sizeof(name));
+      CHECK(string_is_equal(name, "b"), "a pass is named by its file (got %s)", name);
+      companion_core_shader_title(c, title, sizeof(title));
+      CHECK(strstr(title, "crt.slangp") != NULL, "the title names the preset (got %s)", title);
+      companion_core_shader_param_set(c, 0, 0.9f);
+      CHECK(companion_core_shader_structure(c) == h, "values are not structure");
+      companion_core_shader_pass_move(c, 1, true);
+      CHECK(companion_core_shader_structure(c) != h, "the order of the passes is");
+      companion_core_shader_pass_move(c, 0, false);
+      CHECK(companion_core_shader_structure(c) == h, "and back again");
+   }
    {
       extern int stub_calls_shader_apply;
       int before = stub_calls_shader_apply;

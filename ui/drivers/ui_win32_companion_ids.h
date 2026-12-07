@@ -38,6 +38,23 @@
 #define IDC_CW_CTL_ADC        906
 #define IDC_CW_CTL_LABEL      907  /* text, not a control to use */
 
+/* Shader Options window: the shader settings from IDC_CW_SHP_TOP_FIRST,
+ * the others below, pass n's filter, scale, Up and Down from
+ * IDC_CW_SHP_PASS_FIRST + 4 * n, and parameter n's control, Reset and
+ * value field from IDC_CW_SHP_PARAM_FIRST + 4 * n. */
+#define IDC_CW_SHP_PARAM_FIRST 1000
+#define IDC_CW_SHP_PASS_FIRST  30000
+#define IDC_CW_SHP_TOP_FIRST   910  /* 5 settings */
+#define IDC_CW_SHP_SIM_W       915
+#define IDC_CW_SHP_SIM_H       916
+#define IDC_CW_SHP_SIM_RESET   917
+#define IDC_CW_SHP_SIM_SET     918
+#define IDC_CW_SHP_LOAD        919
+#define IDC_CW_SHP_SAVE        920
+#define IDC_CW_SHP_REMOVE      921
+#define IDC_CW_SHP_APPLY       922
+#define IDC_CW_SHP_LABEL       923  /* text, not a control to use */
+
 enum
 {
    IDC_CW_PLAYLISTS  = 50001,
@@ -83,13 +100,6 @@ enum
    /* an override file in effect, in the order applied: a click opens it */
    IDC_CW_OPTS_LINK_FIRST,
    IDC_CW_OPTS_LINK_LAST = IDC_CW_OPTS_LINK_FIRST + 31,
-   IDC_CW_SHP_LIST,       /* Shader Parameters window */
-   IDC_CW_SHP_EDIT,
-   IDC_CW_SHP_APPLY,
-   IDC_CW_SHP_RESET,
-   IDC_CW_SHP_PRESETS,    /* load, merge, save and remove presets */
-   IDC_CW_SHP_PASSES,     /* filter, scale, order, add and remove passes */
-   IDC_CW_SHP_CLOSE,
    IDC_CW_SET_LIST,       /* Options window */
    IDC_CW_SET_EDIT,
    IDC_CW_SET_APPLY,
@@ -155,12 +165,13 @@ enum
     * default core; keep a wide gap after it. */
    IDM_CW_ASSOC_BASE = 51000,
    IDM_CW_ASSOC_MAX  = 59999,
-   /* pass n's edit k as IDM_CW_PASS_FIRST + n * 16 + k: k < 3 a filter,
-    * then 3 + a scale, then up, down and remove (CW_PASS_*) */
+   /* a pass to remove: IDM_CW_PASS_FIRST + n */
    IDM_CW_PASS_FIRST = 60000,
-   IDM_CW_PASS_LAST  = IDM_CW_PASS_FIRST + 64 * 16 - 1,
+   IDM_CW_PASS_LAST  = IDM_CW_PASS_FIRST + 63,
    IDM_CW_PASS_ADD,
-   IDM_CW_PASS_CLEAR
+   IDM_CW_PASS_CLEAR,
+   IDM_CW_SHP_RESET_PASS,
+   IDM_CW_SHP_RESET_ALL
 };
 
 #endif

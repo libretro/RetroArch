@@ -22,6 +22,7 @@
 #include <retro_common_api.h>
 #include <retro_miscellaneous.h>
 
+#include "../../msg_hash.h"
 #include "../../setting_list.h"
 
 RETRO_BEGIN_DECLS
@@ -109,6 +110,8 @@ void companion_controls_set_device(const companion_controls_t *c,
       unsigned device);
 /* The Analog to Digital Type setting of the shown port. */
 rarch_setting_t *companion_controls_adc_setting(const companion_controls_t *c);
+/* A menu setting by its label (NULL when there is none) */
+rarch_setting_t *companion_msetting_find(enum msg_hash_enums label);
 
 /* The core's name and the controller the port's input comes from. */
 void companion_controls_title(const companion_controls_t *c,

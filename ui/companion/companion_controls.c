@@ -113,6 +113,10 @@ rarch_setting_t *companion_controls_adc_setting(const companion_controls_t *c)
    return menu_setting_find_enum((enum msg_hash_enums)
          (MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_DPAD_MODE + c->user));
 }
+rarch_setting_t *companion_msetting_find(enum msg_hash_enums label)
+{
+   return menu_setting_find_enum(label);
+}
 #else
 size_t companion_controls_device_count(const companion_controls_t *c)
 { (void)c; return 0; }
@@ -125,6 +129,8 @@ void companion_controls_set_device(const companion_controls_t *c,
 { (void)c; (void)device; }
 rarch_setting_t *companion_controls_adc_setting(const companion_controls_t *c)
 { (void)c; return NULL; }
+rarch_setting_t *companion_msetting_find(enum msg_hash_enums label)
+{ (void)label; return NULL; }
 #endif
 
 /* the core's name and the controller the port's input comes from */

@@ -464,13 +464,86 @@ int main(void)
       send_command(hwnd, IDM_CW_SHADER_PARAMS);
       pump(data, 300);
       ow = find_class_window("RetroArchCompanionShaderParams");
-      CHECK(ow && IsWindowVisible(ow), "Shader Parameters window shown");
-      ol = ow ? FindWindowExA(ow, NULL, "SysListView32", NULL) : NULL;
-      CHECK(ol && SendMessageA(ol, LVM_GETITEMCOUNT, 0, 0) == 2, "2 parameters listed");
-      if (ol)
+      CHECK(ow && IsWindowVisible(ow), "Shader Options window shown");
       {
-         lv_text(ol, 0, 2, buf, sizeof(buf));
-         CHECK(string_is_equal(buf, "0 .. 1 (step 0.05)"), "range column (got %s)", buf);
+         extern bool stub_shader_flags[5];
+         companion_shader_pass_t pass;
+         HWND body = ow ? FindWindowExA(ow, NULL, "RetroArchCompanionShaderParamsBody", NULL) : NULL;
+         HWND bar  = body ? GetDlgItem(body, IDC_CW_SHP_PARAM_FIRST) : NULL;
+         HWND edit = body ? GetDlgItem(body, IDC_CW_SHP_PARAM_FIRST + 2) : NULL;
+         HWND c;
+         int i, groups = 0;
+         for (i = 0; body && i < 4; i++)
+            if (GetDlgItem(body, IDC_CW_SHP_PASS_FIRST + 4 * i))
+               groups++;
+         CHECK(groups == 3, "a group for each of the 3 passes (got %d)", groups);
+         CHECK(bar && edit && GetDlgItem(body, IDC_CW_SHP_PARAM_FIRST + 1)
+               && GetDlgItem(body, IDC_CW_SHP_PARAM_FIRST + 4)
+               && !GetDlgItem(body, IDC_CW_SHP_PARAM_FIRST + 8),
+               "a slider, value and Reset for each of the 2 parameters");
+         if (bar && edit)
+         {
+            SendMessageA(bar, TBM_SETPOS, TRUE, 100);
+            SendMessageA(ow, WM_HSCROLL, 0, (LPARAM)bar);
+            GetWindowTextA(edit, buf, sizeof(buf));
+            CHECK(companion_core_shader_param_current(peek->core, 0) == 1.0f
+                  && string_is_equal(buf, "1.00"), "the slider sets the value (got %s)", buf);
+            SendMessageA(ow, WM_COMMAND, MAKEWPARAM(IDC_CW_SHP_PARAM_FIRST + 1, BN_CLICKED),
+                  (LPARAM)GetDlgItem(body, IDC_CW_SHP_PARAM_FIRST + 1));
+            GetWindowTextA(edit, buf, sizeof(buf));
+            CHECK(companion_core_shader_param_current(peek->core, 0) == 0.5f
+                  && SendMessageA(bar, TBM_GETPOS, 0, 0) == 50
+                  && string_is_equal(buf, "0.50"), "Reset puts the initial value back (got %s)", buf);
+            SetWindowTextA(edit, "0.25");
+            CHECK(companion_core_shader_param_current(peek->core, 0) == 0.25f
+                  && SendMessageA(bar, TBM_GETPOS, 0, 0) == 25, "a typed value sets it and moves the slider");
+         }
+         c = body ? GetDlgItem(body, IDC_CW_SHP_PASS_FIRST) : NULL;
+         if (c)
+         {
+            SendMessageA(c, CB_SETCURSEL, 1, 0);
+            SendMessageA(ow, WM_COMMAND, MAKEWPARAM(IDC_CW_SHP_PASS_FIRST, CBN_SELCHANGE), (LPARAM)c);
+            CHECK(companion_core_shader_pass(peek->core, 0, &pass) && pass.filter == 1,
+                  "the filter drop-down sets the pass's filter");
+         }
+         c = body ? GetDlgItem(body, IDC_CW_SHP_PASS_FIRST + 4 + 2) : NULL;
+         if (c)
+         {
+            SendMessageA(ow, WM_COMMAND, MAKEWPARAM(IDC_CW_SHP_PASS_FIRST + 6, BN_CLICKED), (LPARAM)c);
+            pump(data, 300);
+            CHECK(companion_core_shader_pass(peek->core, 0, &pass) && strstr(pass.path, "b.slang"),
+                  "Up moves the pass earlier");
+            body = FindWindowExA(ow, NULL, "RetroArchCompanionShaderParamsBody", NULL);
+            c = body ? GetDlgItem(body, IDC_CW_SHP_PASS_FIRST + 3) : NULL;
+            CHECK(c != NULL, "the groups are laid out again");
+            if (c)
+            {
+               SendMessageA(ow, WM_COMMAND, MAKEWPARAM(IDC_CW_SHP_PASS_FIRST + 3, BN_CLICKED), (LPARAM)c);
+               pump(data, 300);
+               CHECK(companion_core_shader_pass(peek->core, 0, &pass) && strstr(pass.path, "a.slang"),
+                     "Down moves it back");
+            }
+         }
+         body = FindWindowExA(ow, NULL, "RetroArchCompanionShaderParamsBody", NULL);
+         c = body ? GetDlgItem(body, IDC_CW_SHP_TOP_FIRST) : NULL;
+         CHECK(c && GetDlgItem(body, IDC_CW_SHP_SIM_W) && GetDlgItem(body, IDC_CW_SHP_LOAD)
+               && GetDlgItem(body, IDC_CW_SHP_SAVE) && GetDlgItem(body, IDC_CW_SHP_REMOVE)
+               && GetDlgItem(body, IDC_CW_SHP_APPLY), "settings, simulated resolution and the buttons");
+         if (c)
+         {
+            SendMessageA(c, BM_SETCHECK, BST_CHECKED, 0);
+            SendMessageA(ow, WM_COMMAND, MAKEWPARAM(IDC_CW_SHP_TOP_FIRST, BN_CLICKED), (LPARAM)c);
+            CHECK(stub_shader_flags[0], "the enable check box sets the setting");
+            CHECK(IsWindowEnabled(GetDlgItem(body, IDC_CW_SHP_TOP_FIRST + 1)),
+                  "the others follow it");
+         }
+         if (body && GetDlgItem(body, IDC_CW_SHP_APPLY))
+         {
+            int before = stub_calls_shader_apply;
+            SendMessageA(ow, WM_COMMAND, MAKEWPARAM(IDC_CW_SHP_APPLY, BN_CLICKED),
+                  (LPARAM)GetDlgItem(body, IDC_CW_SHP_APPLY));
+            CHECK(stub_calls_shader_apply == before + 1, "Apply applies the shader");
+         }
       }
       if (ow) ShowWindow(ow, SW_HIDE);
       send_command(hwnd, IDM_CW_OPTIONS);
