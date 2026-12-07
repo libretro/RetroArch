@@ -1687,6 +1687,28 @@ private:
    QSharedPointer<QAtomicInt> m_cancel;
 };
 
+WindowCycleFilter::WindowCycleFilter(MainWindow *window) :
+   QObject(window)
+   ,m_window(window)
+{
+}
+
+bool WindowCycleFilter::eventFilter(QObject *obj, QEvent *event)
+{
+   switch (event->type())
+   {
+      case QEvent::KeyPress:
+      case QEvent::KeyRelease:
+      case QEvent::WindowActivate:
+      case QEvent::ApplicationDeactivate:
+      case QEvent::Hide:
+         return m_window->windowCycleEvent(obj, event);
+      default:
+         break;
+   }
+   return false;
+}
+
 MainWindow::MainWindow(QWidget *parent) :
    QMainWindow(parent)
    ,m_loadCoreWindow(new LoadCoreWindow(this))
@@ -1785,6 +1807,7 @@ MainWindow::MainWindow(QWidget *parent) :
    ,m_thumbnailTimer(new QTimer(this))
    ,m_persistTimer(new QTimer(this))
    ,m_cycleFocusTimer(new QTimer(this))
+   ,m_windowCycleFilter(NULL)
    ,m_gridItem(this)
    ,m_currentBrowser(BROWSER_TYPE_PLAYLISTS)
    ,m_searchRegularExpression()
@@ -1869,8 +1892,10 @@ MainWindow::MainWindow(QWidget *parent) :
 
    /* Qt's top-level companion windows receive keyboard input themselves.
     * A QApplication event filter sees those events regardless of which
-    * companion window currently owns focus. */
-   qApp->installEventFilter(this);
+    * companion window currently owns focus; it is its own object so the
+    * per-object filters on docks and shortcut buttons do not run twice. */
+   m_windowCycleFilter = new WindowCycleFilter(this);
+   qApp->installEventFilter(m_windowCycleFilter);
 
    /* Both of these are necessary to get the folder to scroll
     * to the top of the view */
@@ -2471,7 +2496,7 @@ void MainWindow::setupSignalConnections()
 
 MainWindow::~MainWindow()
 {
-   qApp->removeEventFilter(this);
+   qApp->removeEventFilter(m_windowCycleFilter);
 #ifdef HAVE_MENU
    if (m_viewOptionsDialog)
       m_viewOptionsDialog->applyCurrentCategory();
@@ -6381,7 +6406,11 @@ void MainWindow::showEvent(QShowEvent *event)
    schedulePersistSettings();
 }
 
-bool MainWindow::eventFilter(QObject *obj, QEvent *event)
+/* The window cycle's events, from the application-wide filter: only
+ * the event types below reach this, so every other event the application
+ * dispatches costs one switch, and the per-object filter below never sees
+ * an event twice. */
+bool MainWindow::windowCycleEvent(QObject *obj, QEvent *event)
 {
    if (event->type() == QEvent::WindowActivate && obj->isWidgetType()
          && static_cast<QWidget*>(obj)->isWindow())
@@ -6397,6 +6426,7 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event)
    }
 
    if ((event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease)
+         && config_get_ptr()->bools.desktop_menu_toggle_cycle
          && !ControlsDialog::detectActive()
 #ifdef HAVE_MENU
          && !BindButton::captureActive()
@@ -6480,6 +6510,11 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event)
       companion_core_cycle_reset(ui_companion_qt_core());
    }
 
+   return false;
+}
+
+bool MainWindow::eventFilter(QObject *obj, QEvent *event)
+{
    QToolButton *shortcutButton = qobject_cast<QToolButton*>(obj);
    if (shortcutButton && m_shortcutButtons.contains(shortcutButton))
    {
@@ -7842,6 +7877,8 @@ static void ui_companion_qt_toggle(void *data, bool force)
    }
 }
 
+/* Per-frame: advance the companion core's budgeted work (playlist
+ * parses). QApplication itself is pumped via application->process_events. */
 static void ui_companion_qt_iterate(void *data)
 {
    ui_companion_qt_t *handle = (ui_companion_qt_t*)data;

@@ -462,6 +462,19 @@ private:
    QLabel *m_statusLabel;
 };
 
+/* The window cycle's application-wide event filter (see
+ * MainWindow::windowCycleEvent). No signals or slots, so no moc. */
+class MainWindow;
+class WindowCycleFilter : public QObject
+{
+public:
+   WindowCycleFilter(MainWindow *window);
+protected:
+   bool eventFilter(QObject *obj, QEvent *event);
+private:
+   MainWindow *m_window;
+};
+
 class MainWindow : public QMainWindow
 {
    Q_OBJECT
@@ -856,6 +869,7 @@ private:
    QTimer *m_thumbnailTimer;
    QTimer *m_persistTimer;
    QTimer *m_cycleFocusTimer;
+   WindowCycleFilter *m_windowCycleFilter;
    GridItem m_gridItem;
    BrowserType m_currentBrowser;
    QRegularExpression m_searchRegularExpression;
@@ -871,6 +885,8 @@ protected:
    void moveEvent(QMoveEvent *event);
    void showEvent(QShowEvent *event);
    bool eventFilter(QObject *obj, QEvent *event);
+   friend class WindowCycleFilter;
+   bool windowCycleEvent(QObject *obj, QEvent *event);
 };
 
 Q_DECLARE_METATYPE(ThumbnailWidget)
