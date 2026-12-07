@@ -3723,12 +3723,16 @@ static void cw_cycle_activate(ui_companion_win32_wimp_t *w,
       companion_core_cycle_deactivate(w->core);
 }
 
-/* A virtual-key code's RETROK_*, from the table the window procedure's
- * own keyboard uses, looked up once into 256 entries */
-static unsigned cw_vk_to_retrok(WPARAM vk)
+/* A key message's RETROK_*, as RetroArch's own window procedure reads
+ * it (win32_common.c): the scancode in lparam's bits 16-23, 0x80 added
+ * for an extended key, through rarch_key_map_win32 (scancodes, not
+ * virtual keys) looked up once into 256 entries */
+static unsigned cw_key_to_retrok(WPARAM vk, LPARAM lparam)
 {
    static uint16_t lut[256];
    static bool lut_built;
+   unsigned scancode = (unsigned)((lparam >> 16) & 0xff);
+   bool extended     = ((lparam >> 24) & 0x1) ? true : false;
    if (!lut_built)
    {
       size_t i;
@@ -3737,7 +3741,12 @@ static unsigned cw_vk_to_retrok(WPARAM vk)
             lut[rarch_key_map_win32[i].sym] = (uint16_t)rarch_key_map_win32[i].rk;
       lut_built = true;
    }
-   return vk < 256 ? lut[vk] : RETROK_UNKNOWN;
+   /* NumLock vs Pause correction, as there */
+   if (scancode == 0x45 && (vk == VK_NUMLOCK || vk == VK_PAUSE))
+      extended = !extended;
+   if (extended)
+      scancode |= 0x80;
+   return lut[scancode & 0xff];
 }
 
 /* Keys reach whichever control has the focus, in any of the companion's
@@ -3753,7 +3762,7 @@ static LRESULT CALLBACK cw_cycle_keyboard_hook(int code, WPARAM wparam, LPARAM l
       bool down = !(lparam & 0x80000000L);
       /* bit 30: the key was down already, an auto-repeat */
       if (     !(down && (lparam & 0x40000000L))
-            && companion_core_cycle_key(w->core, cw_vk_to_retrok(wparam), down))
+            && companion_core_cycle_key(w->core, cw_key_to_retrok(wparam, lparam), down))
       {
          PostMessageA(w->hwnd, CW_WM_CYCLE, 0, 0);
          return 1;

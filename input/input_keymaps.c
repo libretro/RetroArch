@@ -984,7 +984,9 @@ const struct rarch_key_map rarch_key_map_sdl3[] = {
 };
 #endif
 
-#ifdef HAVE_WIN32INPUT
+/* Also the native Win32 desktop companion's (its window cycle hotkey),
+ * whatever input driver the build has */
+#if defined(HAVE_WIN32INPUT) || (defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__))
 /* The keyboard's scancodes, the extended keys with 0x80 added: what
  * the window procedure makes of a key message, and what DirectInput
  * calls its DIK_ codes. The same keys as rarch_key_map_dinput below,

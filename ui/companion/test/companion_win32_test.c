@@ -63,7 +63,7 @@ void win32_sizemove_abort(HWND h) { (void)h; }
 /* input/input_keymaps.c's table: the window cycle's hotkey lookup */
 #include "../../../input/input_keymaps.h"
 const struct rarch_key_map rarch_key_map_win32[] = {
-   { 0x75, RETROK_F6 },   /* VK_F6 */
+   { 0x40, RETROK_F6 },   /* F6's scancode */
    { 0, RETROK_UNKNOWN }
 };
 
