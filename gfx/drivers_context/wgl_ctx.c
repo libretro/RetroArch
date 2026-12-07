@@ -458,7 +458,7 @@ void create_gl_context(HWND hwnd, bool *quit)
       /* After the flags above: an Off ask's reason reads them */
       {
          unsigned made_mode = win32_backbuffer_is_scrgb() ? 2 : 0;
-         unsigned asked     = video_driver_hdr_main()->mode;
+         unsigned asked     = video_driver_hdr_main_mode();
          video_driver_set_hdr_main_outcome(video_hdr_outcome_table(
                made_mode, asked, 2, 2, video_hdr_outcome_why(asked
                   ? made_mode == 2

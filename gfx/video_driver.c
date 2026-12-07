@@ -86,7 +86,8 @@ static retro_atomic_int_t video_hdr_main_serves;
 /* Written by the driver (the video thread when threaded), and cleared
  * at driver init and deinit; read by the menu */
 static retro_atomic_int_t video_hdr_main_outcome;
-static retro_atomic_int_t video_hdr_window_outcome[RETRO_VIDEO_VIEWS_MAX];
+/* Screen window w's at [w - 1]: window 0 is the main one */
+static retro_atomic_int_t video_hdr_window_outcome[RETRO_VIDEO_VIEWS_MAX - 1];
 /* Written by video_driver_hdr_main_adopt(), read by the menu */
 static retro_atomic_int_t video_hdr_main_held;
 
@@ -2664,7 +2665,7 @@ static void video_driver_hdr_outcomes_clear(void)
 {
    unsigned i;
    retro_atomic_store_release_int(&video_hdr_main_outcome, 0);
-   for (i = 1; i < RETRO_VIDEO_VIEWS_MAX; i++)
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX - 1; i++)
       retro_atomic_store_release_int(&video_hdr_window_outcome[i], 0);
 }
 
@@ -2681,7 +2682,7 @@ unsigned video_driver_hdr_main_outcome(void)
 void video_driver_set_hdr_window_outcome(unsigned window, unsigned word)
 {
    if (window && window < RETRO_VIDEO_VIEWS_MAX)
-      retro_atomic_store_release_int(&video_hdr_window_outcome[window],
+      retro_atomic_store_release_int(&video_hdr_window_outcome[window - 1],
             (int)word);
 }
 
@@ -2690,7 +2691,7 @@ unsigned video_driver_hdr_window_outcome(unsigned window)
    if (!window || window >= RETRO_VIDEO_VIEWS_MAX)
       return 0;
    return (unsigned)retro_atomic_load_acquire_int(
-         &video_hdr_window_outcome[window]);
+         &video_hdr_window_outcome[window - 1]);
 }
 
 bool video_driver_hdr_main_held(void)

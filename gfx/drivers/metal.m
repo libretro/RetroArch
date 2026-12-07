@@ -7085,7 +7085,7 @@ static void metal_views_render(metal_views_t *vs,
                edr_supported ? "YES (HDR10 + scRGB)" : "NO");
          /* An HDR ask publishes from setHDROutputMode below */
          if (_initial_hdr_mode == METAL_HDR_MODE_OFF)
-            metal_hdr_outcome_publish(0, video_driver_hdr_main()->mode,
+            metal_hdr_outcome_publish(0, video_driver_hdr_main_mode(),
                   video_hdr_outcome_why(edr_supported,
                      video_driver_hdr_display()));
       }
