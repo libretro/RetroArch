@@ -496,7 +496,41 @@ struct d3d11_window
    unsigned              dims;
    UINT                  chain_flags;
    UINT                  present_flags;
+   /* Its buffers' format */
+   DXGI_FORMAT           format;
+#ifdef HAVE_DXGI_HDR
+   /* An encoded window's views are drawn into hdr_source, in the
+    * smallest format that holds what they draw, and reach its buffers
+    * through the HDR pass at its display's brightness */
+   d3d11_texture_t       hdr_source;
+   DXGI_COLOR_SPACE_TYPE color_space;
+   /* Its display's peak as Windows reports it, 0 for none */
+   float                 hdr_peak_nits;
+   /* The video_hdr_outcome_table() word published for it */
+   unsigned              hdr_outcome;
+   /* Its swapchain's mode: 0 SDR, 1 HDR10, 2 scRGB */
+   uint8_t               hdr_made;
+   uint8_t               hdr_flags;    /* D3D11_WINDOW_HDR_* */
+#endif
 };
+
+#ifdef HAVE_DXGI_HDR
+enum d3d11_window_hdr_flags
+{
+   /* Its display is in HDR */
+   D3D11_WINDOW_HDR_OUTPUT  = (1 << 0),
+   /* Ask its output again: made, moved, or its settings changed */
+   D3D11_WINDOW_HDR_CHECK   = (1 << 1),
+   /* Drawn through the HDR pass: an HDR swapchain, or an SDR one under
+    * the main window's HDR output */
+   D3D11_WINDOW_HDR_ENCODED = (1 << 2),
+   /* Its colour space and metadata are sent once its buffers are */
+   D3D11_WINDOW_HDR_SEND    = (1 << 3),
+   /* Its swapchain takes a colour space (IDXGISwapChain3), as asked
+    * with its output */
+   D3D11_WINDOW_HDR_COLOUR  = (1 << 4)
+};
+#endif
 #endif
 
 typedef struct
@@ -607,6 +641,12 @@ typedef struct
    {
       struct d3d11_window   win[RETRO_VIDEO_VIEWS_MAX];
       video_windows_held_t  held;
+#ifdef HAVE_DXGI_HDR
+      /* The windows' HDR pass: its values, written before each draw,
+       * and the tonemap to SDR, made the first time one is needed */
+      D3D11Buffer           hdr_ubo;
+      d3d11_shader_t        hdr_to_sdr;
+#endif
    } windows;
 #endif
    /* A software frame for the stock chain is written straight into
@@ -3255,12 +3295,9 @@ static uint32_t d3d11_get_flags(void *data)
    {
       BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_VIEWS);
 #ifdef D3D11_WINDOWS
-      /* Screens in windows of their own, each with its own swapchain;
-       * not under HDR output */
-#ifdef HAVE_DXGI_HDR
-      if (!retro_atomic_load_acquire_int(&d3d11->texture_hdr_enabled))
-#endif
-         BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_WINDOWS);
+      /* Screens in windows of their own, each with its own swapchain
+       * in its display's HDR mode */
+      BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_WINDOWS);
 #endif
    }
    if (d3d11 && retro_atomic_load_acquire_int(&d3d11->views.fallback))
@@ -7612,9 +7649,9 @@ static bool d3d11_views_allowed(const d3d11_video_t *d3d11)
    return !d3d11->views.failed;
 }
 
-/* Screens in windows of their own: not under HDR output, whose views
- * the main window's HDR pass encodes */
-static bool d3d11_views_windowed(const d3d11_video_t *d3d11)
+/* The UI drawn once per eye: not under HDR output, whose UI goes
+ * through the HDR pass whole */
+static bool d3d11_views_ui_per_eye_ok(const d3d11_video_t *d3d11)
 {
 #ifdef HAVE_DXGI_HDR
    return !(d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE);
@@ -8503,6 +8540,10 @@ static void d3d11_window_release(d3d11_video_t *d3d11,
       struct d3d11_window *win)
 {
    d3d11_vv_target_drop(d3d11, &win->canvas_target, &win->canvas);
+#ifdef HAVE_DXGI_HDR
+   d3d11_release_texture(&win->hdr_source);
+   memset(&win->hdr_source, 0, sizeof(win->hdr_source));
+#endif
    Release(win->rtv);
    Release(win->swap_chain);
    win->rtv        = NULL;
@@ -8517,6 +8558,9 @@ static void d3d11_window_retire(d3d11_video_t *d3d11, unsigned w,
 {
    struct d3d11_window *win = &d3d11->windows.win[w];
    d3d11_window_release(d3d11, win);
+#ifdef HAVE_DXGI_HDR
+   video_driver_set_hdr_window_outcome(w, 0);
+#endif
    if (keep)
       win32_video_window_keep(d3d11, &win->native);
    else
@@ -8534,7 +8578,293 @@ static void d3d11_windows_free(d3d11_video_t *d3d11)
       if (d3d11->windows.held.live & (1u << w))
          d3d11_window_retire(d3d11, w, true);
    win32_video_windows_free(d3d11, win32_video_window_destroy);
+#ifdef HAVE_DXGI_HDR
+   Release(d3d11->windows.hdr_ubo);
+   d3d11->windows.hdr_ubo = NULL;
+   d3d11_release_shader(&d3d11->windows.hdr_to_sdr);
+#endif
 }
+
+/* @win's buffers' format: its HDR mode's, else 8-bit SDR */
+static DXGI_FORMAT d3d11_window_format(const struct d3d11_window *win)
+{
+#ifdef HAVE_DXGI_HDR
+   if (win->hdr_made == 2)
+      return DXGI_FORMAT_R16G16B16A16_FLOAT;
+   if (win->hdr_made == 1)
+      return DXGI_FORMAT_R10G10B10A2_UNORM;
+#endif
+   return DXGI_FORMAT_R8G8B8A8_UNORM;
+}
+
+#ifdef HAVE_DXGI_HDR
+/* What the views draw this frame, by the main window's HDR pass: SDR,
+ * PQ-encoded HDR10 or linear scRGB, the same reading that pass makes of
+ * the back buffer, @bb_format */
+enum d3d11_views_content
+{
+   D3D11_VIEWS_CONTENT_SDR = 0,
+   D3D11_VIEWS_CONTENT_PQ,
+   D3D11_VIEWS_CONTENT_LINEAR
+};
+
+static unsigned d3d11_views_content(const d3d11_video_t *d3d11,
+      int shader_hdr_mode, DXGI_FORMAT bb_format)
+{
+   if (!(d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE))
+      return D3D11_VIEWS_CONTENT_SDR;
+   if (d3d11->chain_bit_depth == DXGI_SWAPCHAIN_BIT_DEPTH_16) /* scRGB */
+   {
+      if (shader_hdr_mode == 2)
+         return D3D11_VIEWS_CONTENT_LINEAR;
+      if (shader_hdr_mode == 0)
+         return D3D11_VIEWS_CONTENT_SDR;
+      return (bb_format == DXGI_FORMAT_R10G10B10A2_UNORM)
+         ? D3D11_VIEWS_CONTENT_PQ : D3D11_VIEWS_CONTENT_SDR;
+   }
+   return shader_hdr_mode <= 0
+      ? D3D11_VIEWS_CONTENT_SDR : D3D11_VIEWS_CONTENT_PQ;
+}
+
+/* Window @w's HDR mode for this frame, by its display's setting and
+ * whether that display is in HDR (asked of its output once it is made,
+ * moved or its settings change), and its outcome published where it
+ * changed. Linear content goes out as scRGB, the HDR pass having no
+ * linear to HDR10 encode. */
+static void d3d11_window_hdr_pick(d3d11_video_t *d3d11,
+      const video_windows_frame_t *f, unsigned w, unsigned content)
+{
+   unsigned word, made;
+   struct d3d11_window *win = &d3d11->windows.win[w];
+   unsigned asked           = video_windows_held_hdr_values(f,
+         &d3d11->windows.held, w)->mode;
+   bool colour, output;
+   /* Asked of its swapchain only here, not each frame */
+   if (win->hdr_flags & D3D11_WINDOW_HDR_CHECK)
+   {
+      float peak = 0.0f;
+      if (dxgi_swapchain_has_color_space(win->swap_chain))
+         win->hdr_flags |=  D3D11_WINDOW_HDR_COLOUR;
+      else
+         win->hdr_flags &= ~D3D11_WINDOW_HDR_COLOUR;
+      if (     (win->hdr_flags & D3D11_WINDOW_HDR_COLOUR)
+            && dxgi_swapchain_output_hdr(win->swap_chain, &peak))
+         win->hdr_flags |=  D3D11_WINDOW_HDR_OUTPUT;
+      else
+         win->hdr_flags &= ~D3D11_WINDOW_HDR_OUTPUT;
+      win->hdr_peak_nits  = peak;
+      win->hdr_flags     &= ~D3D11_WINDOW_HDR_CHECK;
+      win->hdr_flags     |=  D3D11_WINDOW_HDR_SEND;
+   }
+   colour = (win->hdr_flags & D3D11_WINDOW_HDR_COLOUR) != 0;
+   output = colour && (win->hdr_flags & D3D11_WINDOW_HDR_OUTPUT);
+   if (asked > 2)
+      asked = 0;
+   made = 0;
+   if (asked && output)
+      made = (content == D3D11_VIEWS_CONTENT_LINEAR) ? 2 : asked;
+   if (made != win->hdr_made)
+   {
+      win->hdr_made   = (uint8_t)made;
+      win->hdr_flags |= D3D11_WINDOW_HDR_SEND;
+   }
+   if (made || (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE))
+      win->hdr_flags |=  D3D11_WINDOW_HDR_ENCODED;
+   else
+      win->hdr_flags &= ~D3D11_WINDOW_HDR_ENCODED;
+   word = video_hdr_outcome_on(video_hdr_outcome_table(made, asked,
+            output ? (content == D3D11_VIEWS_CONTENT_LINEAR ? 2 : 1) : 0,
+            output ? 2 : 0,
+              !colour ? VIDEO_HDR_REASON_NOT_SUPPORTED
+            : !output ? VIDEO_HDR_REASON_DISPLAY_SDR
+            : VIDEO_HDR_REASON_NONE),
+         video_windows_held_ordinal(f, &d3d11->windows.held, w));
+   if (word != win->hdr_outcome)
+   {
+      win->hdr_outcome = word;
+      video_driver_set_hdr_window_outcome(w, word);
+   }
+}
+
+/* @win's colour space and HDR10 metadata, once its buffers are in its
+ * mode's format */
+static void d3d11_window_hdr_send(d3d11_video_t *d3d11,
+      const video_frame_info_t *video_info, struct d3d11_window *win)
+{
+   if (!(win->hdr_flags & D3D11_WINDOW_HDR_SEND))
+      return;
+   win->hdr_flags &= ~D3D11_WINDOW_HDR_SEND;
+   dxgi_swapchain_color_space(win->swap_chain, &win->color_space,
+           (win->hdr_made == 1) ? DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+         : (win->hdr_made == 2) ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
+         : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+   dxgi_set_hdr_metadata(win->swap_chain, win->hdr_made != 0,
+           (win->hdr_made == 1) ? DXGI_SWAPCHAIN_BIT_DEPTH_10
+         : (win->hdr_made == 2) ? DXGI_SWAPCHAIN_BIT_DEPTH_16
+         : DXGI_SWAPCHAIN_BIT_DEPTH_8,
+         win->color_space, d3d11->hdr.max_output_nits,
+         d3d11->hdr.min_output_nits, d3d11->hdr.max_cll,
+         d3d11->hdr.max_fall,
+         (video_info->hdr_use_display_peak && win->hdr_peak_nits > 0.0f)
+         ? win->hdr_peak_nits : video_info->hdr_display_peak);
+}
+
+/* @win's HDR pass source at @dims, in the smallest format that holds
+ * @content: made again as either changes */
+static bool d3d11_window_hdr_source(d3d11_video_t *d3d11,
+      struct d3d11_window *win, unsigned dims, unsigned content)
+{
+   DXGI_FORMAT format =
+        (content == D3D11_VIEWS_CONTENT_LINEAR)
+      ? DXGI_FORMAT_R16G16B16A16_FLOAT
+      : (content == D3D11_VIEWS_CONTENT_PQ)
+      ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+   if (     win->hdr_source.handle
+         && win->hdr_source.desc.Width  == VIDEO_SCALE_W(dims)
+         && win->hdr_source.desc.Height == VIDEO_SCALE_H(dims)
+         && win->hdr_source.desc.Format == format)
+      return true;
+   d3d11_release_texture(&win->hdr_source);
+   memset(&win->hdr_source, 0, sizeof(win->hdr_source));
+   win->hdr_source.desc.Width     = VIDEO_SCALE_W(dims);
+   win->hdr_source.desc.Height    = VIDEO_SCALE_H(dims);
+   win->hdr_source.desc.Format    = format;
+   win->hdr_source.desc.Usage     = D3D11_USAGE_DEFAULT;
+   win->hdr_source.desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+   if (     d3d11_init_texture_ex(d3d11->device, &win->hdr_source, false)
+         && win->hdr_source.view && win->hdr_source.rt_view)
+      return true;
+   d3d11_release_texture(&win->hdr_source);
+   memset(&win->hdr_source, 0, sizeof(win->hdr_source));
+   return false;
+}
+
+/* The windows' HDR pass values and, with @to_sdr, its tonemap to SDR:
+ * made the first time they are needed */
+static bool d3d11_windows_hdr_pass(d3d11_video_t *d3d11, bool to_sdr)
+{
+   if (!d3d11->windows.hdr_ubo)
+   {
+      D3D11_BUFFER_DESC desc;
+      desc.ByteWidth           = sizeof(dxgi_hdr_uniform_t);
+      desc.Usage               = D3D11_USAGE_DYNAMIC;
+      desc.BindFlags           = D3D11_BIND_CONSTANT_BUFFER;
+      desc.CPUAccessFlags      = D3D11_CPU_ACCESS_WRITE;
+      desc.MiscFlags           = 0;
+      desc.StructureByteStride = 0;
+      if (FAILED(d3d11->device->lpVtbl->CreateBuffer(d3d11->device, &desc,
+                  NULL, &d3d11->windows.hdr_ubo)))
+      {
+         d3d11->windows.hdr_ubo = NULL;
+         return false;
+      }
+   }
+   if (to_sdr && !d3d11->windows.hdr_to_sdr.ps)
+   {
+      static const char shader[] =
+"hdr"
+         ;
+      D3D11_INPUT_ELEMENT_DESC desc[] = {
+         { "POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0,
+            offsetof(d3d11_vertex_t, position),
+            D3D11_INPUT_PER_VERTEX_DATA, 0 },
+         { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0,
+            offsetof(d3d11_vertex_t, texcoord),
+            D3D11_INPUT_PER_VERTEX_DATA, 0 },
+         { "COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0,
+            offsetof(d3d11_vertex_t, color),
+            D3D11_INPUT_PER_VERTEX_DATA, 0 },
+      };
+      if (!d3d11_init_shader(d3d11->device, shader, sizeof(shader),
+               NULL, "VSMain", "PSMainToSDR", NULL, desc, countof(desc),
+               &d3d11->windows.hdr_to_sdr,
+               D3D11_FEATURE_LEVEL_HINT_DONTCARE))
+         return false;
+   }
+   return true;
+}
+
+/* An encoded window's HDR pass: hdr_source into its buffer at @dims,
+ * from @content at its display's @values */
+static void d3d11_window_hdr_encode(d3d11_video_t *d3d11,
+      struct d3d11_window *win, unsigned dims, unsigned content,
+      const video_hdr_values_t *values)
+{
+   D3D11_VIEWPORT vp;
+   D3D11_MAPPED_SUBRESOURCE mapped;
+   UINT stride                          = sizeof(d3d11_vertex_t);
+   UINT offset                          = 0;
+   D3D11ShaderResourceView none         = NULL;
+   D3D11DeviceContext ctx               = d3d11->context;
+   const d3d11_shader_t *shader         = (win->hdr_made == 0
+         && content != D3D11_VIEWS_CONTENT_SDR)
+      ? &d3d11->windows.hdr_to_sdr
+      : &d3d11->shaders[VIDEO_SHADER_STOCK_HDR];
+   if (FAILED(ctx->lpVtbl->Map(ctx, (D3D11Resource)d3d11->windows.hdr_ubo,
+               0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+      return;
+   {
+      dxgi_hdr_uniform_t *ubo     = (dxgi_hdr_uniform_t*)mapped.pData;
+      *ubo                        = d3d11->hdr.ubo_values;
+      ubo->mvp                    = d3d11->mvp_no_rot;
+      ubo->source_size.width      = (float)VIDEO_SCALE_W(dims);
+      ubo->source_size.height     = (float)VIDEO_SCALE_H(dims);
+      ubo->output_size.width      = (float)VIDEO_SCALE_W(dims);
+      ubo->output_size.height     = (float)VIDEO_SCALE_H(dims);
+      ubo->paper_white_nits       = values->paper_white_nits;
+      ubo->scanlines              = 0.0f;
+      ubo->inverse_tonemap        = 0.0f;
+      ubo->hdr10                  = 0.0f;
+      ubo->hdr_mode               = 0;
+      if (win->hdr_made == 1)
+      {
+         /* HDR10: SDR encoded, PQ as it is */
+         if (content == D3D11_VIEWS_CONTENT_SDR)
+         {
+            ubo->inverse_tonemap  = 1.0f;
+            ubo->hdr10            = 1.0f;
+         }
+      }
+      else if (win->hdr_made == 2)
+         /* scRGB: SDR and PQ converted, linear as it is */
+         ubo->hdr_mode            =
+              (content == D3D11_VIEWS_CONTENT_SDR) ? 2
+            : (content == D3D11_VIEWS_CONTENT_PQ)  ? 3 : 0;
+      else
+         /* SDR: SDR as it is, HDR tonemapped down (PSMainToSDR) */
+         ubo->hdr_mode            =
+              (content == D3D11_VIEWS_CONTENT_PQ)     ? 1
+            : (content == D3D11_VIEWS_CONTENT_LINEAR) ? 2 : 0;
+   }
+   ctx->lpVtbl->Unmap(ctx, (D3D11Resource)d3d11->windows.hdr_ubo, 0);
+
+   vp.TopLeftX = 0.0f;
+   vp.TopLeftY = 0.0f;
+   vp.Width    = (float)VIDEO_SCALE_W(dims);
+   vp.Height   = (float)VIDEO_SCALE_H(dims);
+   vp.MinDepth = 0.0f;
+   vp.MaxDepth = 1.0f;
+   ctx->lpVtbl->OMSetRenderTargets(ctx, 1, &win->rtv, NULL);
+   ctx->lpVtbl->OMSetBlendState(ctx, d3d11->blend_disable, NULL,
+         D3D11_DEFAULT_SAMPLE_MASK);
+   ctx->lpVtbl->RSSetViewports(ctx, 1, &vp);
+   ctx->lpVtbl->IASetPrimitiveTopology(ctx,
+         D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+   ctx->lpVtbl->IASetVertexBuffers(ctx, 0, 1, &d3d11->frame.vbo,
+         &stride, &offset);
+   ctx->lpVtbl->IASetInputLayout(ctx, shader->layout);
+   ctx->lpVtbl->VSSetShader(ctx, shader->vs, NULL, 0);
+   ctx->lpVtbl->PSSetShader(ctx, shader->ps, NULL, 0);
+   ctx->lpVtbl->GSSetShader(ctx, NULL, NULL, 0);
+   ctx->lpVtbl->VSSetConstantBuffers(ctx, 0, 1, &d3d11->windows.hdr_ubo);
+   ctx->lpVtbl->PSSetConstantBuffers(ctx, 0, 1, &d3d11->windows.hdr_ubo);
+   ctx->lpVtbl->PSSetShaderResources(ctx, 0, 1, &win->hdr_source.view);
+   ctx->lpVtbl->PSSetSamplers(ctx, 0, 1,
+         &d3d11->samplers[RARCH_FILTER_UNSPEC][RARCH_WRAP_DEFAULT]);
+   ctx->lpVtbl->Draw(ctx, 4, 0);
+   ctx->lpVtbl->PSSetShaderResources(ctx, 0, 1, &none);
+}
+#endif
 
 /* The render target on @win's buffer */
 static bool d3d11_window_target(d3d11_video_t *d3d11,
@@ -8573,7 +8903,7 @@ static bool d3d11_window_chain(d3d11_video_t *d3d11,
    desc.BufferDesc.Height                  = VIDEO_SCALE_H(win->native.dims);
    desc.BufferDesc.RefreshRate.Numerator   = 0;
    desc.BufferDesc.RefreshRate.Denominator = 1;
-   desc.BufferDesc.Format                  = DXGI_FORMAT_R8G8B8A8_UNORM;
+   desc.BufferDesc.Format                  = d3d11_window_format(win);
    desc.BufferDesc.ScanlineOrdering        =
       DXGI_MODE_SCANLINE_ORDER_UNSPECIFIED;
    desc.BufferDesc.Scaling                 = DXGI_MODE_SCALING_UNSPECIFIED;
@@ -8613,6 +8943,11 @@ static bool d3d11_window_chain(d3d11_video_t *d3d11,
       return false;
    }
    win->dims          = win->native.dims;
+   win->format        = desc.BufferDesc.Format;
+#ifdef HAVE_DXGI_HDR
+   /* Its output is asked once there is a swapchain to ask */
+   win->hdr_flags    |= D3D11_WINDOW_HDR_CHECK | D3D11_WINDOW_HDR_SEND;
+#endif
    win->chain_flags   = desc.Flags;
    win->present_flags = DXGI_PRESENT_DO_NOT_WAIT
       | (tear ? DXGI_PRESENT_ALLOW_TEARING : 0);
@@ -8623,9 +8958,10 @@ static bool d3d11_window_chain(d3d11_video_t *d3d11,
 static bool d3d11_window_fit(d3d11_video_t *d3d11, struct d3d11_window *win)
 {
    D3D11RenderTargetView none = NULL;
+   DXGI_FORMAT format         = d3d11_window_format(win);
    if (!win->swap_chain)
       return d3d11_window_chain(d3d11, win);
-   if (win->dims == win->native.dims)
+   if (win->dims == win->native.dims && win->format == format)
       return win->rtv != NULL;
    Release(win->rtv);
    win->rtv = NULL;
@@ -8633,10 +8969,14 @@ static bool d3d11_window_fit(d3d11_video_t *d3d11, struct d3d11_window *win)
          NULL);
    if (FAILED(DXGIResizeBuffers(win->swap_chain, 0,
                VIDEO_SCALE_W(win->native.dims),
-               VIDEO_SCALE_H(win->native.dims), DXGI_FORMAT_UNKNOWN,
+               VIDEO_SCALE_H(win->native.dims), format,
                win->chain_flags)))
       return false;
-   win->dims = win->native.dims;
+   win->dims   = win->native.dims;
+   win->format = format;
+#ifdef HAVE_DXGI_HDR
+   win->hdr_flags |= D3D11_WINDOW_HDR_SEND;
+#endif
    return d3d11_window_target(d3d11, win);
 }
 
@@ -8726,7 +9066,8 @@ static bool d3d11_window_make(d3d11_video_t *d3d11,
  * was drawn, which leaves its last image. */
 static bool d3d11_window_draw(d3d11_video_t *d3d11,
       const video_frame_info_t *video_info, unsigned w,
-      d3d11_chain_t *const *main_chains, const struct d3d11_views_src *src)
+      d3d11_chain_t *const *main_chains, const struct d3d11_views_src *src,
+      unsigned content)
 {
    static const float black[4]    = { 0.0f, 0.0f, 0.0f, 1.0f };
    unsigned i;
@@ -8739,12 +9080,13 @@ static bool d3d11_window_draw(d3d11_video_t *d3d11,
    video_views_layout_t *layout;
    unsigned dims                  = win->native.dims;
 
-   /* Not under HDR output: it keeps its last image until let go */
    if (     !f->window_screens[w]
          || !win->native.configured || !win->native.presentable
-         || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims)
-         || !d3d11_views_windowed(d3d11))
+         || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
       return false;
+#ifdef HAVE_DXGI_HDR
+   d3d11_window_hdr_pick(d3d11, f, w, content);
+#endif
    if (!d3d11_window_fit(d3d11, win))
    {
       RARCH_WARN("[D3D11] A screen window can't be drawn. "
@@ -8771,6 +9113,31 @@ static bool d3d11_window_draw(d3d11_video_t *d3d11,
       for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
          if (main_chains[i] == chains[i])
             chains[i] = NULL;
+#ifdef HAVE_DXGI_HDR
+   d3d11_window_hdr_send(d3d11, video_info, win);
+   if (win->hdr_flags & D3D11_WINDOW_HDR_ENCODED)
+   {
+      if (     !d3d11_window_hdr_source(d3d11, win, dims, content)
+            || !d3d11_windows_hdr_pass(d3d11, win->hdr_made == 0
+               && content != D3D11_VIEWS_CONTENT_SDR))
+      {
+         RARCH_WARN("[D3D11] A screen window's HDR pass can't be made. "
+               "What it shows stays in the main window.\n");
+         d3d11_window_attach(d3d11, f, w, false);
+         return false;
+      }
+      /* The views into its source, then its HDR pass over the whole
+       * buffer, which needs no clear */
+      d3d11->context->lpVtbl->ClearRenderTargetView(d3d11->context,
+            win->hdr_source.rt_view, black);
+      d3d11_views_render(d3d11, video_info, layout, dims, &win->canvas,
+            chains, rects, win->hdr_source.rt_view, blend, src);
+      d3d11_window_hdr_encode(d3d11, win, dims, content,
+            video_windows_held_hdr_values(f, &d3d11->windows.held, w));
+   }
+   else
+#endif
+   {
    /* A flipped buffer comes back undefined */
    d3d11->context->lpVtbl->ClearRenderTargetView(d3d11->context, win->rtv,
          black);
@@ -8793,6 +9160,7 @@ static bool d3d11_window_draw(d3d11_video_t *d3d11,
       d3d11->flags &= ~D3D11_ST_FLAG_SPRITES_ENABLE;
    }
 #endif
+   }
    hr = DXGIPresent(win->swap_chain, 0, win->present_flags);
    /* A full queue keeps its last image: no wait for it */
    if (FAILED(hr) && hr != DXGI_ERROR_WAS_STILL_DRAWING)
@@ -8814,7 +9182,8 @@ static bool d3d11_window_draw(d3d11_video_t *d3d11,
  * @views: the main window drew views, of @src, through @main_chains. */
 static VIDEO_NOINLINE void d3d11_windows_draw(d3d11_video_t *d3d11,
       const video_frame_info_t *video_info, bool views,
-      d3d11_chain_t *const *main_chains, const struct d3d11_views_src *src)
+      d3d11_chain_t *const *main_chains, const struct d3d11_views_src *src,
+      unsigned content)
 {
    unsigned w, retire, create;
    unsigned closed                = 0;
@@ -8852,6 +9221,10 @@ static VIDEO_NOINLINE void d3d11_windows_draw(d3d11_video_t *d3d11,
             video_windows_held_saved(&d3d11->windows.held, id,
                   events[i].save_pos, events[i].save_dims,
                   events[i].save_moved);
+#ifdef HAVE_DXGI_HDR
+            /* It may be on another display now */
+            d3d11->windows.win[id].hdr_flags |= D3D11_WINDOW_HDR_CHECK;
+#endif
          }
          else if (     events[i].kind == VIDEO_WINDOW_EVENT_FOCUS_GAIN
                     || events[i].kind == VIDEO_WINDOW_EVENT_FOCUS_LOSS)
@@ -8887,6 +9260,10 @@ static VIDEO_NOINLINE void d3d11_windows_draw(d3d11_video_t *d3d11,
          d3d11_window_request(d3d11, f, w, &request);
          win32_video_window_update(d3d11, &d3d11->windows.win[w].native,
                &request);
+#ifdef HAVE_DXGI_HDR
+         /* An edit can move it to another display */
+         d3d11->windows.win[w].hdr_flags |= D3D11_WINDOW_HDR_CHECK;
+#endif
       }
    /* Views the main window drew whole are not drawn here either; a
     * kept window keeps its last image */
@@ -8895,7 +9272,8 @@ static VIDEO_NOINLINE void d3d11_windows_draw(d3d11_video_t *d3d11,
    for (w = 1; w < RETRO_VIDEO_VIEWS_MAX; w++)
       if (     (d3d11->windows.held.live & (1u << w))
             && !(f->window_keep & (1u << w))
-            && d3d11_window_draw(d3d11, video_info, w, main_chains, src))
+            && d3d11_window_draw(d3d11, video_info, w, main_chains, src,
+               content))
          drawn = true;
    if (drawn)
       d3d11->context->lpVtbl->OMSetRenderTargets(d3d11->context, 0, NULL,
@@ -9782,8 +10160,10 @@ static bool d3d11_gfx_frame_body(
          }
          else /* HDR10 */
          {
-            d3d11->hdr.ubo_values.inverse_tonemap  = 1.0f;
-            d3d11->hdr.ubo_values.hdr10            = 1.0f;
+            /* SDR is encoded; a preset that emits HDR10, which views
+             * now bring through here, goes through as it is */
+            d3d11->hdr.ubo_values.inverse_tonemap  = shader_hdr_mode <= 0 ? 1.0f : 0.0f;
+            d3d11->hdr.ubo_values.hdr10            = shader_hdr_mode <= 0 ? 1.0f : 0.0f;
             d3d11->hdr.ubo_values.hdr_mode         = 0;
          }
 
@@ -9878,7 +10258,7 @@ static bool d3d11_gfx_frame_body(
    /* Under HDR output the UI is drawn whole, through the HDR UI pass */
    views_per_eye = video_views_ui_per_eye(&video_info->views,
          &video_info->views_layout,
-         d3d11_views_allowed(d3d11) && d3d11_views_windowed(d3d11));
+         d3d11_views_allowed(d3d11) && d3d11_views_ui_per_eye_ok(d3d11));
    /* A real frame without it frees the UI layer. */
    if (frame && !views_per_eye)
       d3d11_vv_target_drop(d3d11, &d3d11->views.ui_target,
@@ -10115,7 +10495,13 @@ static bool d3d11_gfx_frame_body(
    if (     (video_info->windows || d3d11->windows.held.live
             || d3d11->windows.held.failed || d3d11->windows.held.closed)
          && !(d3d11->flags & D3D11_ST_FLAG_FRAME_DUPE_LOCK))
-      d3d11_windows_draw(d3d11, video_info, views, view_chains, &views_src);
+      d3d11_windows_draw(d3d11, video_info, views, view_chains, &views_src,
+#ifdef HAVE_DXGI_HDR
+            d3d11_views_content(d3d11, shader_hdr_mode, back_buffer_format)
+#else
+            0
+#endif
+            );
 #endif
 
    /* The backbuffer is undefined after a flip-model present, so the
