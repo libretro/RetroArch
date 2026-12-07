@@ -34,6 +34,16 @@
 #define uint32s_hash_bytes(bytes, len) ((uint32_t)xxh3_64(bytes, len, 0))
 #endif
 
+/* An object's key in the hash map.  rhmap takes key 0 for an empty
+ * slot, so an object hashing to 0 would be stored where no lookup
+ * finds it, and never deduplicated: it takes 1 instead.  The keys are
+ * not written to replays. */
+static uint32_t uint32s_index_key(uint8_t *bytes, size_t len)
+{
+   uint32_t hash = uint32s_hash_bytes(bytes, len);
+   return hash ? hash : 1;
+}
+
 /* Room for one more object in every per-object list, so the pushes
  * that record it cannot fail half way. */
 static bool uint32s_index_reserve(uint32s_index_t *index)
@@ -222,7 +232,7 @@ uint32s_insert_result_t uint32s_index_insert(uint32s_index_t *index, uint32_t *o
    struct uint32s_bucket *bucket;
    uint32s_insert_result_t result;
    size_t size_bytes      = index->object_size * sizeof(uint32_t);
-   uint32_t hash          = uint32s_hash_bytes((uint8_t *)object, size_bytes);
+   uint32_t hash          = uint32s_index_key((uint8_t *)object, size_bytes);
    uint32_t additions_len = (uint32_t)RBUF_LEN(index->additions);
    result.index  = 0;
    result.is_new = false;
@@ -304,7 +314,7 @@ bool uint32s_index_insert_exact(uint32s_index_t *index, uint32_t idx, uint32_t *
          || idx != RBUF_LEN(index->objects) || !uint32s_index_reserve(index))
       return false;
    size_bytes = index->object_size * sizeof(uint32_t);
-   hash = uint32s_hash_bytes((uint8_t *)object, size_bytes);
+   hash = uint32s_index_key((uint8_t *)object, size_bytes);
    additions_len = (uint32_t)RBUF_LEN(index->additions);
    if (RHMAP_HAS(index->index, hash))
    {
