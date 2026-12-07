@@ -52,10 +52,12 @@ void video_windows_plan(const video_views_map_t *map,
    }
 }
 
-/* @d's name, or "Monitor N" by its ordinal for one without; @out holds
- * VIDEO_WINDOW_DISPLAY_NAME_SIZE */
-static void video_windows_display_name(const video_window_display_t *d,
-      char *out)
+/* @d's name, lent; for one without, "Monitor N" by its ordinal, built
+ * in @buf, which holds VIDEO_WINDOW_DISPLAY_NAME_SIZE. A lent name may
+ * fill its array: read it no further than
+ * VIDEO_WINDOW_DISPLAY_NAME_SIZE - 1. */
+static const char *video_windows_display_name(
+      const video_window_display_t *d, char *buf)
 {
    static const char prefix[] = "Monitor ";
    char digits[11];
@@ -63,47 +65,67 @@ static void video_windows_display_name(const video_window_display_t *d,
    size_t n   = 0;
    unsigned v = d->ordinal;
    if (d->name[0])
-   {
-      size_t l = strlen(d->name);
-      if (l > VIDEO_WINDOW_DISPLAY_NAME_SIZE - 1)
-         l = VIDEO_WINDOW_DISPLAY_NAME_SIZE - 1;
-      memcpy(out, d->name, l);
-      out[l] = '\0';
-      return;
-   }
-   memcpy(out, prefix, len);
+      return d->name;
+   memcpy(buf, prefix, len);
    do
    {
       digits[n++] = (char)('0' + v % 10);
       v          /= 10;
    } while (v);
    while (n)
-      out[len++] = digits[--n];
-   out[len] = '\0';
+      buf[len++] = digits[--n];
+   buf[len] = '\0';
+   return buf;
+}
+
+/* @name's length, no further than a display name's */
+static size_t video_windows_display_name_len(const char *name)
+{
+   const char *end = (const char*)memchr(name, '\0',
+         VIDEO_WINDOW_DISPLAY_NAME_SIZE - 1);
+   return end ? (size_t)(end - name) : VIDEO_WINDOW_DISPLAY_NAME_SIZE - 1;
+}
+
+/* Of the displays up to and with @index, those named @name: its key's
+ * number. @buf holds VIDEO_WINDOW_DISPLAY_NAME_SIZE. */
+static unsigned video_windows_display_number(
+      const video_window_display_t *displays, unsigned index,
+      const char *name, char *buf)
+{
+   unsigned j;
+   unsigned n = 1;
+   for (j = 0; j < index; j++)
+      if (!strncmp(video_windows_display_name(&displays[j], buf), name,
+               VIDEO_WINDOW_DISPLAY_NAME_SIZE - 1))
+         n++;
+   return n;
+}
+
+/* How much of a name of @len a key of @size keeps, numbered @n */
+static size_t video_windows_display_key_len(size_t len, unsigned n,
+      size_t size)
+{
+   if (n > 1 && size > 3 && len > size - 3)
+      return size - 3;
+   if (len > size - 1)
+      return size - 1;
+   return len;
 }
 
 void video_windows_display_key(const video_window_display_t *displays,
       unsigned index, char *out, size_t size)
 {
-   unsigned j;
    size_t len;
-   char name[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   unsigned n;
+   const char *name;
+   char buf[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
    char other[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
-   unsigned n = 1;
    if (!size)
       return;
-   video_windows_display_name(&displays[index], name);
-   for (j = 0; j < index; j++)
-   {
-      video_windows_display_name(&displays[j], other);
-      if (!strcmp(other, name))
-         n++;
-   }
-   len = strlen(name);
-   if (n > 1 && size > 3 && len > size - 3)
-      len = size - 3;
-   else if (len > size - 1)
-      len = size - 1;
+   name = video_windows_display_name(&displays[index], buf);
+   n    = video_windows_display_number(displays, index, name, other);
+   len  = video_windows_display_key_len(
+         video_windows_display_name_len(name), n, size);
    memcpy(out, name, len);
    if (n > 1 && n < 10 && len + 2 < size)
    {
@@ -113,22 +135,44 @@ void video_windows_display_key(const video_window_display_t *displays,
    out[len] = '\0';
 }
 
+/* Whether display @index's key is @key, read where its name is, no key
+ * built */
+static bool video_windows_display_key_is(
+      const video_window_display_t *displays, unsigned index,
+      const char *key)
+{
+   size_t len;
+   unsigned n;
+   const char *name;
+   char buf[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   char other[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   name = video_windows_display_name(&displays[index], buf);
+   n    = video_windows_display_number(displays, index, name, other);
+   len  = video_windows_display_key_len(
+         video_windows_display_name_len(name), n,
+         VIDEO_WINDOW_DISPLAY_NAME_SIZE);
+   if (strncmp(key, name, len))
+      return false;
+   key += len;
+   if (n > 1 && n < 10 && len + 2 < VIDEO_WINDOW_DISPLAY_NAME_SIZE)
+      return key[0] == ' ' && key[1] == (char)('0' + n) && !key[2];
+   return !key[0];
+}
+
 /* The display @name names, if a window may go there; 0 for none */
 static unsigned video_windows_named(const video_window_display_t *displays,
       unsigned count, const char *name)
 {
    unsigned i;
-   char key[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
    for (i = 0; i < count && i < VIDEO_WINDOW_DISPLAYS_MAX; i++)
    {
       /* Every key starts with this much of its display's name: only
-       * those that do are built, each in O(count) */
-      size_t len = strlen(displays[i].name);
+       * those that do are compared, each in O(count) */
+      size_t len = video_windows_display_name_len(displays[i].name);
       if (strncmp(name, displays[i].name,
                MIN(len, VIDEO_WINDOW_DISPLAY_NAME_SIZE - 3)))
          continue;
-      video_windows_display_key(displays, i, key, sizeof(key));
-      if (!strcmp(key, name))
+      if (video_windows_display_key_is(displays, i, name))
          return (displays[i].valid && !displays[i].is_private)
             ? displays[i].ordinal : 0;
    }

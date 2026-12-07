@@ -479,6 +479,52 @@ static void test_display_key_unnamed(void)
    CHECK(!strcmp(key, "Monitor 2 2"));
 }
 
+/* A screen's Display finds its display by the key it was saved as, read
+ * in place: duplicates, names that fill their array, names with none */
+static void test_display_key_named(void)
+{
+   video_window_display_t d[7];
+   video_window_settings_t s[RETRO_VIDEO_VIEWS_MAX];
+   static char keys[RETRO_VIDEO_VIEWS_MAX][VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   video_windows_route_t r;
+   unsigned i, j;
+   memset(s, 0, sizeof(s));
+   memset(keys, 0, sizeof(keys));
+   monitor_display(&d[0], 1, "Screen-2", true);
+   monitor_display(&d[1], 2, "Screen-2", false);
+   monitor_display(&d[2], 3, "", false);
+   monitor_display(&d[3], 4, "Monitor 3", false);
+   monitor_display(&d[4], 5, "", false);
+   monitor_display(&d[5], 6, "", false);
+   monitor_display(&d[6], 7, "", false);
+   /* Two that fill the array, the second a duplicate of the first */
+   for (j = 0; j < VIDEO_WINDOW_DISPLAY_NAME_SIZE - 1; j++)
+   {
+      d[4].name[j] = 'a';
+      d[5].name[j] = 'a';
+   }
+   /* A name the first's key would cut to */
+   memcpy(d[6].name, d[4].name, VIDEO_WINDOW_DISPLAY_NAME_SIZE - 3);
+#define NKEYS ((const char (*)[VIDEO_WINDOW_DISPLAY_NAME_SIZE])keys)
+   for (i = 0; i < 7; i++)
+   {
+      video_windows_display_key(d, i, keys[0], sizeof(keys[0]));
+      video_windows_resolve(d, 7, NKEYS, s, &r);
+      CHECK(r.target[0] == i + 1);
+   }
+   /* Near misses name nothing */
+   strcpy(keys[0], "Screen-2 3");
+   video_windows_resolve(d, 7, NKEYS, s, &r);
+   CHECK(r.target[0] == 0);
+   strcpy(keys[0], "Screen-2 2x");
+   video_windows_resolve(d, 7, NKEYS, s, &r);
+   CHECK(r.target[0] == 0);
+   strcpy(keys[0], "Screen-");
+   video_windows_resolve(d, 7, NKEYS, s, &r);
+   CHECK(r.target[0] == 0);
+#undef NKEYS
+}
+
 /* Eight records sit on the display list's JNI frame: a field that
  * grows them is a choice, not an accident. A monitor's desktop place
  * and whether it takes touch, for the overlay's window. */
@@ -3701,6 +3747,7 @@ int main(void)
    test_display_own();
    test_display_key();
    test_display_key_unnamed();
+   test_display_key_named();
    test_display_record();
    test_overlay_window();
    test_display_default();
