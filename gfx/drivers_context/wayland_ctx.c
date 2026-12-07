@@ -677,7 +677,7 @@ static bool gfx_ctx_wl_set_video_mode(void *data,
    {
       /* scRGB only; nothing here says whether the output is in HDR */
       unsigned made  = (wl->color.flags & WL_COLOR_FP16) ? 2 : 0;
-      unsigned asked = video_driver_hdr_main()->mode;
+       unsigned asked = video_driver_hdr_main_mode();
       video_driver_set_hdr_main_outcome(video_hdr_outcome_table(made,
             asked, 2, 2, video_hdr_outcome_why(asked
                ? made == 2

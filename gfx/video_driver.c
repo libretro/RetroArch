@@ -2618,6 +2618,11 @@ const video_hdr_values_t *video_driver_hdr_main(void)
    return &video_driver_st.hdr_main;
 }
 
+unsigned video_driver_hdr_main_mode(void)
+{
+   return video_driver_st.hdr_main.mode;
+}
+
 /* App thread: the remembered display follows the main window's listed
  * one (a settings write and a log line when it changes); returns its
  * video_hdr_display_state: the list's where it knows, else what the

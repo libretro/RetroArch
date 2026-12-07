@@ -45,6 +45,60 @@ static float video_driver_get_hdr_max_nits(void) { return 600.0f; }
 
 #include "provider.inc"
 
+static struct
+{
+   retro_atomic_int_t hdr_main_read;
+   video_hdr_values_t hdr_main;
+} video_driver_st;
+#include "hdr_values.inc"
+
+static unsigned main_outcome;
+static void video_driver_set_hdr_main_outcome(unsigned word)
+{
+   main_outcome = word;
+}
+
+static unsigned video_driver_get_disp_flags(void) { return 0; }
+
+#define VIDEO_FLAG_HDR_SUPPORT 1
+static void report_wayland_sdr(void)
+{
+   struct { struct { unsigned flags; } color; } output = {{0}}, *wl = &output;
+#define WL_COLOR_FP16 1
+#include "wayland_outcome.inc"
+#undef WL_COLOR_FP16
+}
+
+static void report_drm_sdr(void)
+{
+   struct { bool hdr10; bool hdr_capable; } output = {false, false}, *drm = &output;
+#include "drm_outcome.inc"
+}
+
+static void check_reporting_does_not_enable_hdr_restarts(void)
+{
+   bool wayland_read, drm_read;
+   video_driver_st.hdr_main.mode = 1;
+   retro_atomic_store_release_int(&video_driver_st.hdr_main_read, 0);
+   report_wayland_sdr();
+   wayland_read = retro_atomic_load_acquire_int(&video_driver_st.hdr_main_read);
+   CHECK(VIDEO_HDR_OUTCOME_ASKED(main_outcome) == 1);
+   CHECK(VIDEO_HDR_OUTCOME_MADE(main_outcome) == 0);
+   CHECK(VIDEO_HDR_OUTCOME_REASON(main_outcome, 1) == VIDEO_HDR_REASON_NOT_SUPPORTED);
+
+   retro_atomic_store_release_int(&video_driver_st.hdr_main_read, 0);
+   main_outcome = 0;
+   report_drm_sdr();
+   drm_read = retro_atomic_load_acquire_int(&video_driver_st.hdr_main_read);
+   CHECK(VIDEO_HDR_OUTCOME_ASKED(main_outcome) == 1);
+   CHECK(VIDEO_HDR_OUTCOME_MADE(main_outcome) == 0);
+   CHECK(VIDEO_HDR_OUTCOME_REASON(main_outcome, 1) == VIDEO_HDR_REASON_DISPLAY_SDR);
+   CHECK(!wayland_read && !drm_read);
+
+   CHECK(video_driver_hdr_main()->mode == 1);
+   CHECK(retro_atomic_load_acquire_int(&video_driver_st.hdr_main_read));
+}
+
 typedef unsigned UINT;
 typedef unsigned short UINT16;
 typedef int DXGI_COLOR_SPACE_TYPE;
@@ -124,11 +178,6 @@ static int submit(DXGISwapChain chain, unsigned type, unsigned size, const void 
       CHECK(!size && !data);
    return 0;
 }
-static unsigned main_outcome;
-static void video_driver_set_hdr_main_outcome(unsigned word)
-{
-   main_outcome = word;
-}
 #include "dxgi.inc"
 
 /* The word dxgi_hdr_outcome_publish() gives the main window */
@@ -165,6 +214,7 @@ int main(void)
    sthread_t *worker;
    unsigned i;
    int cached_space = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+   check_reporting_does_not_enable_hdr_restarts();
    memset(&a, 0, sizeof(a));
    memset(&b, 0, sizeof(b));
    a.lpVtbl = b.lpVtbl = &table;
