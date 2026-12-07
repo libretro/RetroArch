@@ -3244,8 +3244,9 @@ void MainWindow::onCoreOptionsClicked()
 
    updateQuickMenuOpacity();
    m_coreOptionsDialog->show();
-
-   onGotReloadCoreOptions();
+   /* Every show used to rebuild every row's widgets (each value label
+    * copied into a combo box again); now only when they changed */
+   m_coreOptionsDialog->refresh();
 }
 
 void MainWindow::onGotReloadCoreOptions()

@@ -5126,6 +5126,8 @@ CoreOptionsDialog::CoreOptionsDialog(QWidget *parent) :
    ,m_overrideFile()
    ,m_expanded()
    ,m_serial(0)
+   ,m_buildExtrasHash(0)
+   ,m_layoutBuilt(false)
 {
    setWindowTitle(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CORE_OPTIONS));
    setObjectName("coreOptionsDialog");
@@ -5186,6 +5188,7 @@ void CoreOptionsDialog::paintEvent(QPaintEvent *event)
 void CoreOptionsDialog::clearLayout()
 {
    QWidget *widget = NULL;
+   m_layoutBuilt   = false;
 
    if (m_scrollArea)
    {
@@ -5217,6 +5220,42 @@ void CoreOptionsDialog::reload()
 
 /* RetroArch says the options changed: values move in place, anything
  * else lays the dialog out again */
+/* What buildLayout shows besides the options, hashed (FNV-1a): which of
+ * the two action rows are there, and the override files in effect */
+static uint32_t qt_core_options_extras_hash(companion_core_t *core)
+{
+   size_t i, j, len;
+   const char *layer;
+   uint32_t hash = 2166136261u;
+   hash = (hash ^ (uint32_t)companion_core_actions_build(core,
+            COMPANION_ACTIONS_CORE_OPTIONS)) * 16777619u;
+   hash = (hash ^ (uint32_t)companion_core_actions_build(core,
+            COMPANION_ACTIONS_OVERRIDES)) * 16777619u;
+   for (i = 0; (len = companion_core_override_layer(core, i, &layer)); i++)
+   {
+      for (j = 0; j < len; j++)
+         hash = (hash ^ (uint8_t)layer[j]) * 16777619u;
+      hash = (hash ^ 0xffu) * 16777619u;
+   }
+   return hash;
+}
+
+void CoreOptionsDialog::refresh()
+{
+   companion_core_t *core = ui_companion_qt_core();
+   unsigned serial;
+   companion_core_option_rows(core, &serial);
+   if (     !m_layoutBuilt
+         || serial != m_serial
+         || qt_core_options_extras_hash(core) != m_buildExtrasHash)
+      buildLayout();
+   else
+   {
+      companion_core_option_take_changed(core);
+      syncOptions();
+   }
+}
+
 void CoreOptionsDialog::syncOptions()
 {
    int i;
@@ -5420,6 +5459,8 @@ void CoreOptionsDialog::buildLayout()
    }
 
    m_overrideFile = file;
+   m_buildExtrasHash = qt_core_options_extras_hash(core);
+   m_layoutBuilt     = true;
 
    m_layout->addItem(new QSpacerItem(20, 20,
             QSizePolicy::Minimum, QSizePolicy::Expanding));

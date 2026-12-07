@@ -918,6 +918,10 @@ signals:
 public slots:
    void reload();
    void syncOptions();
+   /* On show: the widgets kept and brought up to date when what they
+    * show is the same (same option layout, same override files);
+    * rebuilt only when it is not */
+   void refresh();
 private slots:
    void clearLayout();
    void buildLayout();
@@ -934,6 +938,10 @@ private:
    QPointer<QLabel> m_overrideFile;
    QStringList m_expanded;
    unsigned m_serial;
+   /* what the last build showed beyond the options: the action rows'
+    * presence and the override files in effect, hashed */
+   uint32_t m_buildExtrasHash;
+   bool m_layoutBuilt;
 protected:
    void closeEvent(QCloseEvent *event);
    void showEvent(QShowEvent *event);
