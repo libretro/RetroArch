@@ -675,6 +675,9 @@ typedef struct
       D3D12PipelineState        anaglyph;
       D3D12PipelineState        interlaced;
       DXGI_FORMAT               format;
+      /* Under HDR output, the back buffer's format this frame, which
+       * views draw in before the HDR pass encodes them */
+      DXGI_FORMAT               hdr_target_format;
       D3D12Resource             cb;
       uint8_t                  *cb_mapped;
       D3D12_GPU_VIRTUAL_ADDRESS cb_va;
@@ -4048,8 +4051,12 @@ static uint32_t d3d12_get_flags(void *data)
    {
       BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_VIEWS);
 #ifdef D3D12_WINDOWS
-      /* Screens in windows of their own, each with its own swapchain */
-      BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_WINDOWS);
+      /* Screens in windows of their own, each with its own swapchain;
+       * not under HDR output */
+#ifdef HAVE_DXGI_HDR
+      if (!retro_atomic_load_acquire_int(&d3d12->texture_hdr_enabled))
+#endif
+         BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_WINDOWS);
 #endif
    }
    if (d3d12 && retro_atomic_load_acquire_int(&d3d12->views.fallback))
@@ -9434,24 +9441,35 @@ static bool d3d12_views_retire(d3d12_video_t *d3d12, d3d12_texture_t *t);
 #define VV_TARGET_RETIRE(drv, t)        d3d12_views_retire(drv, t)
 #include "../video_views_draw.h"
 
-/* The swap chain's format, which views draw in */
+/* The format views draw in: the swap chain's, or under HDR output the
+ * back buffer's, which the HDR pass encodes into the swap chain */
 static DXGI_FORMAT d3d12_views_format(const d3d12_video_t *d3d12)
 {
 #ifdef HAVE_DXGI_HDR
+   if (     (d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE)
+         && d3d12->views.hdr_target_format != DXGI_FORMAT_UNKNOWN)
+      return d3d12->views.hdr_target_format;
    return d3d12->chain.formats[d3d12->chain.bit_depth];
 #else
    return DXGI_FORMAT_R8G8B8A8_UNORM;
 #endif
 }
 
-/* Views: not with HDR output, or without their pipes */
+/* Views: not without their pipes */
 static bool d3d12_views_allowed(const d3d12_video_t *d3d12)
 {
-   return !d3d12->views.failed
+   return !d3d12->views.failed;
+}
+
+/* Screens in windows of their own: not under HDR output, whose views
+ * the main window's HDR pass encodes */
+static bool d3d12_views_windowed(const d3d12_video_t *d3d12)
+{
 #ifdef HAVE_DXGI_HDR
-      && !(d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE)
+   return !(d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE);
+#else
+   return true;
 #endif
-      ;
 }
 
 static void d3d12_views_publish(d3d12_video_t *d3d12)
@@ -11305,9 +11323,11 @@ static bool d3d12_window_record(d3d12_video_t *d3d12,
    video_views_layout_t *layout;
    unsigned dims                  = win->native.dims;
 
+   /* Not under HDR output: it keeps its last image until let go */
    if (     !f->window_screens[w]
          || !win->native.configured || !win->native.presentable
-         || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
+         || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims)
+         || !d3d12_views_windowed(d3d12))
       return false;
    fit = d3d12_window_fit(d3d12, win);
    if (fit == D3D12_WINDOW_FIT_LATER)
@@ -11648,6 +11668,12 @@ static bool d3d12_gfx_frame_body(
          && (   (d3d12->flags & D3D12_ST_FLAG_MENU_ENABLE)
              || (d3d12->flags & D3D12_ST_FLAG_OVERLAYS_ENABLE)))
       use_back_buffer = true;
+   /* Views under HDR output draw into the back buffer, in its format,
+    * and reach the swapchain through the same HDR pass */
+   if (     (d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE)
+         && video_info->views.num_views)
+      use_back_buffer = true;
+   d3d12->views.hdr_target_format = back_buffer_format;
 
    d3d12->chain.current_rt_format = back_buffer_format;
    /* A swapchain this frame rebuilds takes the display's peak from
@@ -12489,6 +12515,10 @@ recording_resize_deferred:;
          || (d3d12->flags & D3D12_ST_FLAG_MENU_ENABLE);
       d3d12_views_render(d3d12, video_info, &video_info->views_layout,
             video_info->dims, &d3d12->views.canvas, view_chains, view_rects,
+#ifdef HAVE_DXGI_HDR
+            ((d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE) && use_back_buffer)
+            ? d3d12->chain.back_buffer.rt_view :
+#endif
             d3d12->chain.desc_handles[d3d12->chain.frame_index], views_blend,
             &views_src);
    }
@@ -12621,8 +12651,10 @@ recording_resize_deferred:;
 
    /* As the main thread laid the UI out, also in a frame drawn whole:
     * it lays out later frames whole once it reads the fallback. */
+   /* Under HDR output the UI is drawn whole, into the HDR UI target */
    views_per_eye = video_views_ui_per_eye(&video_info->views,
-         &video_info->views_layout, d3d12_views_allowed(d3d12));
+         &video_info->views_layout,
+         d3d12_views_allowed(d3d12) && d3d12_views_windowed(d3d12));
    /* A real frame without it frees the UI layer. */
    if (frame && !views_per_eye)
       d3d12_vv_target_drop(d3d12, &d3d12->views.ui_target,
