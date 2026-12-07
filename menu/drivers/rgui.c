@@ -2313,8 +2313,8 @@ static void rgui_init_particle_effect(
 
                particle->a = (float)(rgui_rand() % fb_width);
                particle->b = (float)(rgui_rand() % fb_height);
-               particle->c = (float)(rgui_rand() % 64 - 16) * 0.1f;
-               particle->d = (float)(rgui_rand() % 64 - 48) * 0.1f;
+               particle->c = (float)((int)(rgui_rand() % 64) - 16) * 0.1f;
+               particle->d = (float)((int)(rgui_rand() % 64) - 48) * 0.1f;
             }
          }
          break;
@@ -2461,8 +2461,8 @@ RGUI_NOINLINE static void rgui_render_particle_effect(
                rgui_particle_t *particle = &rgui->particles[i];
 
                /* Update particle 'speed' */
-               particle->c    = particle->c + (float)(rgui_rand() % 16 - 9) * 0.01f;
-               particle->d    = particle->d + (float)(rgui_rand() % 16 - 7) * 0.01f;
+               particle->c    = particle->c + (float)((int)(rgui_rand() % 16) - 9) * 0.01f;
+               particle->d    = particle->d + (float)((int)(rgui_rand() % 16) - 7) * 0.01f;
 
                if (particle->c < -0.4f)
                   particle->c = -0.4f;
