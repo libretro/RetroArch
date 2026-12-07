@@ -139,6 +139,10 @@ size_t menu_setting_keyboard_index_name(unsigned idx, char *s, size_t len);
  * "" for 0. Any thread. */
 size_t menu_setting_video_hdr_outcome(unsigned word, unsigned ask,
       bool held, char *s, size_t len);
+/* The mode menu_setting_video_hdr_outcome() would show as its bare
+ * name, with no reason; -1 where it shows a reason or @word is 0 */
+int menu_setting_video_hdr_outcome_plain(unsigned word, unsigned ask,
+      bool held);
 
 #ifdef HAVE_VIDEO_WINDOWS
 /* Rebuilds the display rows' values: Auto, then each listed display's

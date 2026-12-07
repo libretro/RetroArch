@@ -2226,7 +2226,8 @@ static size_t menu_action_setting_disp_set_label_video_hdr_mode(
    char value[128];
    char outcome[128];
    video_hdr_values_t values;
-   enum msg_hash_enums named;
+   bool held;
+   unsigned named;
 #ifdef HAVE_VIDEO_WINDOWS
    size_t j;
 #endif
@@ -2252,22 +2253,15 @@ static size_t menu_action_setting_disp_set_label_video_hdr_mode(
 #else
    video_driver_hdr_resolve(settings, NULL, &values);
 #endif
-   menu_setting_video_hdr_outcome(word, values.mode,
-         video_driver_hdr_main_held(), outcome, sizeof(outcome));
-   switch (settings->uints.video_hdr_mode)
-   {
-      case 1:
-         named = MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MODE_HDR10;
-         break;
-      case 2:
-         named = MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MODE_SCRGB;
-         break;
-      default:
-         named = MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_SDR;
-         break;
-   }
-   if (string_is_equal(outcome, msg_hash_to_str(named)))
+   /* The output the setting names, the usual case, formats nothing */
+   held  = video_driver_hdr_main_held();
+   named = settings->uints.video_hdr_mode <= 2
+      ? settings->uints.video_hdr_mode : 0;
+   if (menu_setting_video_hdr_outcome_plain(word, values.mode, held)
+         == (int)named)
       return _len;
+   menu_setting_video_hdr_outcome(word, values.mode, held, outcome,
+         sizeof(outcome));
    strlcpy(value, s, sizeof(value));
    return snprintf(s, len,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_AFTER),

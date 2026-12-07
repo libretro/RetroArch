@@ -1285,6 +1285,20 @@ static void hdr_outcome_text_is(unsigned word, unsigned ask, bool held,
    CHECK(string_is_equal(s, want) && _len == strlen(want),
          "word %#x, ask %u%s: got \"%s\" (%u), want \"%s\"",
          word, ask, held ? ", held" : "", s, (unsigned)_len, want);
+   /* The Mode row's shortcut: a bare mode name exactly where the text
+    * is one */
+   {
+      int plain  = menu_setting_video_hdr_outcome_plain(word, ask, held);
+      int bare   = -1;
+      if (string_is_equal(want, "SDR"))
+         bare = 0;
+      else if (string_is_equal(want, "HDR10"))
+         bare = 1;
+      else if (string_is_equal(want, "scRGB"))
+         bare = 2;
+      CHECK(plain == bare, "word %#x, ask %u%s: plain %d, want %d",
+            word, ask, held ? ", held" : "", plain, bare);
+   }
 }
 
 #define T(made, asked, h10, sc, why) video_hdr_outcome_table(made, \

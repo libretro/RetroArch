@@ -3911,53 +3911,74 @@ static const char *setting_video_hdr_output_name(unsigned mode)
    return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_SDR);
 }
 
+/* What outcome @word shows for the resolved @ask: a video_hdr_reason, or
+ * VIDEO_HDR_OUTCOME_SHOWN_KEPT where content holds the mode; @ask
+ * becomes the ask the reason is for. @word is not 0. */
+#define VIDEO_HDR_OUTCOME_SHOWN_KEPT 4u
+static unsigned setting_video_hdr_outcome_reason(unsigned word,
+      unsigned *ask, bool held)
+{
+   unsigned made  = VIDEO_HDR_OUTCOME_MADE(word);
+   unsigned built = VIDEO_HDR_OUTCOME_ASKED(word);
+   if (held && *ask != built && *ask != made)
+      return VIDEO_HDR_OUTCOME_SHOWN_KEPT;
+   /* An ask not served waits for a restart: until then the reason
+    * shown is the one the output was built with. The word has no
+    * fields for a hand-edited ask past 2. */
+   if (*ask > 2 || VIDEO_HDR_OUTCOME_MODE(word, *ask) != made)
+      *ask = built;
+   return VIDEO_HDR_OUTCOME_REASON(word, *ask);
+}
+
+int menu_setting_video_hdr_outcome_plain(unsigned word, unsigned ask,
+      bool held)
+{
+   if (     !word
+         || setting_video_hdr_outcome_reason(word, &ask, held)
+            != VIDEO_HDR_REASON_NONE)
+      return -1;
+   return (int)VIDEO_HDR_OUTCOME_MADE(word);
+}
+
 size_t menu_setting_video_hdr_outcome(unsigned word, unsigned ask,
       bool held, char *s, size_t len)
 {
-   char why[128];
-   unsigned made, built;
+   /* Only "%s not available" is formatted; every other reason is the
+    * message itself, borrowed */
+   char unavailable[128];
+   const char *why;
+   const char *made_name;
    if (!word)
    {
       if (len)
          *s = '\0';
       return 0;
    }
-   made  = VIDEO_HDR_OUTCOME_MADE(word);
-   built = VIDEO_HDR_OUTCOME_ASKED(word);
-   if (held && ask != built && ask != made)
-      strlcpy(why, msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_KEPT), sizeof(why));
-   else
+   made_name = setting_video_hdr_output_name(VIDEO_HDR_OUTCOME_MADE(word));
+   switch (setting_video_hdr_outcome_reason(word, &ask, held))
    {
-      /* An ask not served waits for a restart: until then the reason
-       * shown is the one the output was built with. The word has no
-       * fields for a hand-edited ask past 2. */
-      if (ask > 2 || VIDEO_HDR_OUTCOME_MODE(word, ask) != made)
-         ask = built;
-      switch (VIDEO_HDR_OUTCOME_REASON(word, ask))
-      {
-         case VIDEO_HDR_REASON_NONE:
-            return strlcpy(s, setting_video_hdr_output_name(made), len);
-         case VIDEO_HDR_REASON_NOT_AVAILABLE:
-            snprintf(why, sizeof(why), msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_NOT_AVAILABLE),
-                  setting_video_hdr_output_name(ask));
-            break;
-         case VIDEO_HDR_REASON_DISPLAY_SDR:
-            strlcpy(why, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_DISPLAY_SDR),
-                  sizeof(why));
-            break;
-         default:
-            strlcpy(why, msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_NOT_SUPPORTED),
-                  sizeof(why));
-            break;
-      }
+      case VIDEO_HDR_REASON_NONE:
+         return strlcpy(s, made_name, len);
+      case VIDEO_HDR_OUTCOME_SHOWN_KEPT:
+         why = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_KEPT);
+         break;
+      case VIDEO_HDR_REASON_NOT_AVAILABLE:
+         snprintf(unavailable, sizeof(unavailable), msg_hash_to_str(
+                  MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_NOT_AVAILABLE),
+               setting_video_hdr_output_name(ask));
+         why = unavailable;
+         break;
+      case VIDEO_HDR_REASON_DISPLAY_SDR:
+         why = msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_DISPLAY_SDR);
+         break;
+      default:
+         why = msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_NOT_SUPPORTED);
+         break;
    }
    return snprintf(s, len, msg_hash_to_str(
-            MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_REASON),
-         setting_video_hdr_output_name(made), why);
+            MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_REASON), made_name, why);
 }
 
 static size_t setting_get_string_representation_video_swapchain_bit_depth(
