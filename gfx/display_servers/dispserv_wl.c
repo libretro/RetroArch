@@ -601,21 +601,27 @@ static const wl_dispserv_output_t *wl_display_server_window_output(
    return wl_display_server_first(serv);
 }
 
-/* The connector of the output the window is on, else first's (the
- * output this server bound first), else NULL */
-static const char *wl_display_server_target(const char *first,
+/* The connector of the output the window is on, else that of the
+ * output this server bound first, else NULL. Lent from the output's
+ * own name where this server has it bound too (its code was made from
+ * that name, so they agree); 's' is written only for an output the
+ * window is on that this server has not been told of yet. */
+static const char *wl_display_server_target(const dispserv_wl_t *serv,
       char *s, size_t len)
 {
-   if (wl_connector_name(gfx_ctx_wl_window_connector(), s, len))
-      return s;
-   return (first && *first) ? first : NULL;
-}
-
-/* The name of the output first bound, "" with none */
-static const char *wl_display_server_first_name(const dispserv_wl_t *serv)
-{
-   const wl_dispserv_output_t *o = wl_display_server_first(serv);
-   return o ? o->name : "";
+   unsigned i;
+   const wl_dispserv_output_t *o;
+   unsigned code = gfx_ctx_wl_window_connector();
+   if (code)
+   {
+      for (i = 0; i < WL_DISPSERV_MAX_OUTPUTS; i++)
+         if (serv->outputs[i].output && serv->outputs[i].connector == code)
+            return serv->outputs[i].name;
+      if (wl_connector_name(code, s, len))
+         return s;
+   }
+   o = wl_display_server_first(serv);
+   return (o && o->name[0]) ? o->name : NULL;
 }
 
 #ifdef RARCH_HAVE_MUTTER_DC
@@ -645,7 +651,7 @@ static void *wl_display_server_get_resolution_list(void *data,
    *len = 0;
    if (!serv)
       return NULL;
-   connector = wl_display_server_target(wl_display_server_first_name(serv),
+   connector = wl_display_server_target(serv,
             target, sizeof(target));
 #ifdef RARCH_HAVE_MUTTER_DC
    if (mutter_displayconfig_available())
@@ -678,7 +684,7 @@ static bool wl_display_server_has_refresh_rate(void *data,
 
    if (!serv)
       return false;
-   connector = wl_display_server_target(wl_display_server_first_name(serv),
+   connector = wl_display_server_target(serv,
             target, sizeof(target));
 #ifdef RARCH_HAVE_MUTTER_DC
    if (mutter_displayconfig_available())
@@ -707,7 +713,7 @@ static bool wl_display_server_set_resolution(void *data,
 
    if (!serv)
       return false;
-   connector = wl_display_server_target(wl_display_server_first_name(serv),
+   connector = wl_display_server_target(serv,
             target, sizeof(target));
 #ifdef RARCH_HAVE_MUTTER_DC
    if (mutter_displayconfig_available())
@@ -846,7 +852,7 @@ static int wl_display_server_get_edid(void *data, uint8_t *out, size_t max)
    char target[32];
    dispserv_wl_t *serv = (dispserv_wl_t*)data;
    const char *name    = serv
-      ? wl_display_server_target(wl_display_server_first_name(serv),
+      ? wl_display_server_target(serv,
             target, sizeof(target))
       : NULL;
    int n               = edid_sysfs_read(name, out, max);
