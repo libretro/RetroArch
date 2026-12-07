@@ -607,7 +607,8 @@ const char *companion_core_shortcut_help(companion_core_t *core, bool macro,
 enum { CS_SAVE_GEOMETRY, CS_SAVE_LAST_TAB, CS_THEME, CS_SHOW_HIDDEN,
        CS_HIGHLIGHT, CS_SUGGEST_LOADED, CS_INITIAL_PLAYLIST,
        CS_THUMB_CACHE, CS_THUMB_MAX, CS_CUSTOM_THEME, CS_ALL_LIST_MAX,
-       CS_ALL_GRID_MAX, CS_SCAN_CONFIRM, CS_COUNT };
+       CS_ALL_GRID_MAX, CS_SCAN_CONFIRM, CS_TOGGLE_CYCLE,
+       CS_QUICK_MENU_OPACITY, CS_COUNT };
 
 static const char *cs_theme_choices[] = { "System default", "Dark", "Custom" };
 
@@ -625,6 +626,8 @@ static const struct { const char *label; enum companion_setting_kind kind; } cs_
    { "All Playlists: max entries (list)",  COMPANION_SETTING_UINT },
    { "All Playlists: max entries (grid)",  COMPANION_SETTING_UINT },
    { "Confirm when a scan finishes",       COMPANION_SETTING_BOOL },
+   { "Toggle hotkey cycles windows",       COMPANION_SETTING_BOOL },
+   { "Quick Menu windows opacity (%, 20-100)", COMPANION_SETTING_UINT },
 };
 
 size_t companion_core_setting_count(companion_core_t *core)
@@ -655,6 +658,8 @@ const char *companion_core_setting_sublabel(companion_core_t *core, size_t i)
       MENU_ENUM_SUBLABEL_QT_MENU_VIEW_OPTIONS_ALL_PLAYLISTS_LIST_MAX_COUNT,
       MENU_ENUM_SUBLABEL_QT_MENU_VIEW_OPTIONS_ALL_PLAYLISTS_GRID_MAX_COUNT,
       MENU_ENUM_SUBLABEL_QT_MENU_VIEW_OPTIONS_SCAN_FINISH_CONFIRM,
+      MENU_ENUM_SUBLABEL_DESKTOP_MENU_TOGGLE_CYCLE,
+      MENU_ENUM_SUBLABEL_DESKTOP_MENU_QUICK_MENU_OPACITY,
    };
    (void)core;
    return i < CS_COUNT ? msg_hash_to_str(cs_help[i]) : "";
@@ -700,6 +705,10 @@ const char *companion_core_setting_get(companion_core_t *core, size_t i, char *s
       case CS_ALL_LIST_MAX:     snprintf(s, len, "%u", st->uints.desktop_menu_all_playlists_list_max_count); break;
       case CS_ALL_GRID_MAX:     snprintf(s, len, "%u", st->uints.desktop_menu_all_playlists_grid_max_count); break;
       case CS_SCAN_CONFIRM:     strlcpy(s, st->bools.desktop_menu_scan_finish_confirm ? "1" : "0", len); break;
+      case CS_TOGGLE_CYCLE:     strlcpy(s, st->bools.desktop_menu_toggle_cycle ? "1" : "0", len); break;
+      case CS_QUICK_MENU_OPACITY:
+         snprintf(s, len, "%u", (unsigned)(companion_core_quick_menu_opacity() * 100.0f + 0.5f));
+         break;
       default: break;
    }
    return s;
@@ -767,9 +776,39 @@ bool companion_core_setting_set(companion_core_t *core, size_t i, const char *te
       case CS_ALL_LIST_MAX:     st->uints.desktop_menu_all_playlists_list_max_count = u; break;
       case CS_ALL_GRID_MAX:     st->uints.desktop_menu_all_playlists_grid_max_count = u; break;
       case CS_SCAN_CONFIRM:     st->bools.desktop_menu_scan_finish_confirm = b; break;
+      case CS_TOGGLE_CYCLE:     st->bools.desktop_menu_toggle_cycle = b; break;
+      case CS_QUICK_MENU_OPACITY:
+         if (u < 20 || u > 100)
+            return false;
+         st->floats.desktop_menu_quick_menu_opacity = (float)u / 100.0f;
+         break;
       default: return false;
    }
    return true;
+}
+
+bool companion_core_setting_row_reset(companion_core_t *core, size_t i)
+{
+   static const unsigned char cs_reset[CS_COUNT] = {
+      COMPANION_DESKTOP_SAVE_GEOMETRY,
+      COMPANION_DESKTOP_SAVE_LAST_TAB,
+      COMPANION_DESKTOP_THEME,
+      COMPANION_DESKTOP_SHOW_HIDDEN_FILES,
+      COMPANION_DESKTOP_HIGHLIGHT_COLOR,
+      COMPANION_DESKTOP_SUGGEST_CORE,
+      COMPANION_DESKTOP_INITIAL_PLAYLIST,
+      COMPANION_DESKTOP_THUMBNAIL_CACHE,
+      COMPANION_DESKTOP_THUMBNAIL_SIZE,
+      COMPANION_DESKTOP_CUSTOM_THEME,
+      COMPANION_DESKTOP_ALL_PLAYLISTS_LIST_MAX,
+      COMPANION_DESKTOP_ALL_PLAYLISTS_GRID_MAX,
+      COMPANION_DESKTOP_SCAN_FINISH_CONFIRM,
+      COMPANION_DESKTOP_TOGGLE_CYCLE,
+      COMPANION_DESKTOP_QUICK_MENU_OPACITY
+   };
+   (void)core;
+   return i < CS_COUNT && companion_core_desktop_option_reset(
+         (enum companion_desktop_option)cs_reset[i]);
 }
 
 /* --- Core Options / shader parameters ------------------------------------ */
@@ -4836,6 +4875,18 @@ bool companion_core_desktop_option_reset(enum companion_desktop_option option)
          break;
       case COMPANION_DESKTOP_HIGHLIGHT_COLOR:
          settings->arrays.desktop_menu_highlight_color[0] = '\0';
+         break;
+      case COMPANION_DESKTOP_CUSTOM_THEME:
+         settings->paths.desktop_menu_custom_theme[0] = '\0';
+         break;
+      case COMPANION_DESKTOP_ALL_PLAYLISTS_LIST_MAX:
+         settings->uints.desktop_menu_all_playlists_list_max_count = DEFAULT_DESKTOP_MENU_ALL_PLAYLISTS_LIST_MAX_COUNT;
+         break;
+      case COMPANION_DESKTOP_ALL_PLAYLISTS_GRID_MAX:
+         settings->uints.desktop_menu_all_playlists_grid_max_count = DEFAULT_DESKTOP_MENU_ALL_PLAYLISTS_GRID_MAX_COUNT;
+         break;
+      case COMPANION_DESKTOP_SCAN_FINISH_CONFIRM:
+         settings->bools.desktop_menu_scan_finish_confirm = DEFAULT_DESKTOP_MENU_SCAN_FINISH_CONFIRM;
          break;
       default:
          return false;

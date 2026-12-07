@@ -75,6 +75,7 @@ enum
    IDC_CW_SET_EDIT,
    IDC_CW_SET_APPLY,
    IDC_CW_SET_CLOSE,
+   IDM_CW_SET_RESET,      /* its row menu: Reset to Default */
    IDC_CW_SC_LIST,        /* Controller Shortcuts window */
    IDC_CW_SC_EDIT,
    IDC_CW_SC_HELP,

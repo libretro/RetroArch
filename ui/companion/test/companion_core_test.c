@@ -65,6 +65,7 @@
 #include "../../../gfx/video_driver.h"
 #include "../../../gfx/video_shader_parse.h"
 #include "../../../paths.h"
+#include "../../../config.def.h"
 #include "../companion_core.h"
 
 extern char stub_match_push_path[];
@@ -1808,7 +1809,7 @@ static void test_settings_table(void)
    companion_core_t *c = make_core();
    char buf[64];
    size_t i, n = companion_core_setting_count(c);
-   CHECK(n == 13, "13 rows (got %u)", (unsigned)n);
+   CHECK(n == 15, "15 rows (got %u)", (unsigned)n);
    for (i = 0; i < n; i++)
       CHECK(*companion_core_setting_label(c, i) && *companion_core_setting_get(c, i, buf, sizeof(buf)) != 2, "row %u has a label", (unsigned)i);
    /* Tooltip help: every row has its own message, none shared (the
@@ -1841,6 +1842,24 @@ static void test_settings_table(void)
    CHECK(!companion_core_setting_set(c, 7, "12x"), "bad uint refused");
    CHECK(companion_core_setting_set(c, 4, "#ff8800") && string_is_equal(test_settings.arrays.desktop_menu_highlight_color, "#ff8800"), "string");
    CHECK(string_is_equal(companion_core_setting_get(c, 4, buf, sizeof(buf)), "#ff8800"), "string reads back");
+   /* The window cycle and the quick menu windows' opacity (percent) */
+   CHECK(companion_core_setting_set(c, 13, "1") && test_settings.bools.desktop_menu_toggle_cycle, "cycle on");
+   CHECK(companion_core_setting_set(c, 14, "65")
+         && test_settings.floats.desktop_menu_quick_menu_opacity > 0.649f
+         && test_settings.floats.desktop_menu_quick_menu_opacity < 0.651f, "opacity in percent");
+   CHECK(string_is_equal(companion_core_setting_get(c, 14, buf, sizeof(buf)), "65"), "opacity reads back (got %s)", buf);
+   CHECK(!companion_core_setting_set(c, 14, "10") && !companion_core_setting_set(c, 14, "101"), "opacity outside 20-100 refused");
+   /* Reset to Default, any row */
+   CHECK(companion_core_setting_row_reset(c, 14) && test_settings.floats.desktop_menu_quick_menu_opacity == 1.0f, "opacity reset");
+   CHECK(companion_core_setting_row_reset(c, 13) && !test_settings.bools.desktop_menu_toggle_cycle, "cycle reset");
+   CHECK(companion_core_setting_row_reset(c, 4) && !*test_settings.arrays.desktop_menu_highlight_color, "highlight reset");
+   CHECK(companion_core_setting_row_reset(c, 2) && test_settings.uints.desktop_menu_theme == DEFAULT_DESKTOP_MENU_THEME, "theme reset");
+   test_settings.bools.desktop_menu_scan_finish_confirm = !DEFAULT_DESKTOP_MENU_SCAN_FINISH_CONFIRM;
+   CHECK(companion_core_setting_row_reset(c, 12)
+         && test_settings.bools.desktop_menu_scan_finish_confirm == DEFAULT_DESKTOP_MENU_SCAN_FINISH_CONFIRM, "scan confirm reset");
+   for (i = 0; i < n; i++)
+      CHECK(companion_core_setting_row_reset(c, i), "row %u resets", (unsigned)i);
+   CHECK(!companion_core_setting_row_reset(c, n), "no row past the table");
    companion_core_free(c);
 }
 

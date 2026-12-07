@@ -360,6 +360,21 @@ int main(int argc, char **argv)
       CHECK(![ctrl cycleStep:NO], "cycle off: the plain toggle");
    }
 
+   /* Options: Reset to Default on a row (the window cycle's row) */
+   {
+      NSTableView *table;
+      [ctrl performSelector:@selector(showOptions:) withObject:nil];
+      pump(data, 50);
+      table = [ctrl valueForKey:@"setTable"];
+      CHECK(table && [table menu] && [[table menu] numberOfItems] == 1,
+            "options table has a Reset to Default menu");
+      test_settings.bools.desktop_menu_toggle_cycle = true;
+      [table selectRowIndexes:[NSIndexSet indexSetWithIndex:13] byExtendingSelection:NO];
+      [ctrl performSelector:@selector(settingResetToDefault:) withObject:nil];
+      CHECK(!test_settings.bools.desktop_menu_toggle_cycle, "Reset to Default resets the row");
+      [[ctrl valueForKey:@"setWindow"] orderOut:nil];
+   }
+
    /* Playlist lands through iterate */
    pump(data, 400);
    CHECK(companion_core_playlist_count(peek->core) >= 3, "playlists listed (%u)", (unsigned)companion_core_playlist_count(peek->core));
@@ -751,7 +766,7 @@ int main(int argc, char **argv)
       pump(data, 200);
       ow = [ctrl valueForKey:@"setWindow"]; ot = [ctrl valueForKey:@"setTable"];
       CHECK(ow && [ow isVisible] && ot, "Options window shown");
-      CHECK([ot numberOfRows] == 13, "13 settings listed (%ld)", (long)[ot numberOfRows]);
+      CHECK([ot numberOfRows] == 15, "15 settings listed (%ld)", (long)[ot numberOfRows]);
       ds = [ot dataSource];
       test_settings.bools.desktop_menu_save_geometry = false;
       [ot selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];

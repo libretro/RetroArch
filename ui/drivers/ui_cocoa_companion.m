@@ -481,6 +481,7 @@ typedef struct ui_companion_cocoa_wimp ui_companion_cocoa_wimp_t;
 - (void)showOptions:(id)sender;
 - (void)showShortcuts:(id)sender;
 - (void)settingActivate:(id)sender;
+- (void)settingResetToDefault:(id)sender;
 - (void)applyTheme;
 - (void)optionCycle:(id)sender;
 - (void)optionReset:(id)sender;
@@ -4923,6 +4924,15 @@ static const char *cc_thumb_subdir(int t)
       [[setTable tableColumnWithIdentifier:@"sval"] setEditable:YES];
       [setTable setTarget:self];
       [setTable setDoubleAction:@selector(settingActivate:)];
+      {
+         /* Qt's right-click Reset to Default, on the row clicked */
+         NSMenu *menu     = [[[NSMenu alloc] initWithTitle:@""] autorelease_compat];
+         NSMenuItem *item = [menu addItemWithTitle:BOXSTRING(msg_hash_to_str(
+                  MENU_ENUM_LABEL_VALUE_QT_RESET_TO_DEFAULT))
+            action:@selector(settingResetToDefault:) keyEquivalent:@""];
+         [item setTarget:self];
+         [setTable setMenu:menu];
+      }
    }
    [setTable reloadData];
    [setWindow makeKeyAndOrderFront:nil];
@@ -4948,6 +4958,15 @@ static const char *cc_thumb_subdir(int t)
    }
    [scTable reloadData];
    [scWindow makeKeyAndOrderFront:nil];
+}
+
+- (void)settingResetToDefault:(id)sender
+{
+   NSInteger row = [self actionRowIn:setTable];
+   (void)sender;
+   if (wimp && row >= 0
+         && companion_core_setting_row_reset(wimp->core, (size_t)row))
+      [setTable reloadData];
 }
 
 - (void)settingActivate:(id)sender

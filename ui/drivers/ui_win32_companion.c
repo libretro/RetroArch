@@ -4477,6 +4477,32 @@ static LRESULT CALLBACK cw_set_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
                cw_set_activate(w, sel);
                return 0;
             }
+            if (hdr->code == NM_RCLICK)
+            {
+               /* Qt's right-click Reset to Default, on the row clicked */
+               int sel = ((NMITEMACTIVATE*)lparam)->iItem;
+               POINT pt;
+               HMENU menu;
+               if (sel < 0 || !(menu = CreatePopupMenu()))
+                  return 0;
+               cw_append_menu(menu, MF_STRING, IDM_CW_SET_RESET,
+                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET_TO_DEFAULT));
+               GetCursorPos(&pt);
+               if (     TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_TOPALIGN
+                           | TPM_RIGHTBUTTON | TPM_RETURNCMD,
+                           pt.x, pt.y, 0, hwnd, NULL) == IDM_CW_SET_RESET
+                     && companion_core_setting_row_reset(w->core, (size_t)sel))
+               {
+                  char buf[PATH_MAX_LENGTH];
+                  cw_set_fill(w);
+                  ListView_SetItemState(w->set_list, sel,
+                        LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+                  companion_core_setting_get(w->core, (size_t)sel, buf, sizeof(buf));
+                  cw_set_text(w->set_edit, buf);
+               }
+               DestroyMenu(menu);
+               return 0;
+            }
             if (hdr->code == LVN_ITEMCHANGED)
             {
                NMLISTVIEW *nm = (NMLISTVIEW*)lparam;

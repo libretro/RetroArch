@@ -424,7 +424,7 @@ int main(void)
       ow = find_class_window("RetroArchCompanionOptions");
       CHECK(ow && IsWindowVisible(ow), "Options window shown");
       ol = ow ? FindWindowExA(ow, NULL, "SysListView32", NULL) : NULL;
-      CHECK(ol && SendMessageA(ol, LVM_GETITEMCOUNT, 0, 0) == 13, "13 settings listed");
+      CHECK(ol && SendMessageA(ol, LVM_GETITEMCOUNT, 0, 0) == 15, "15 settings listed");
       if (ow) ShowWindow(ow, SW_HIDE);
       /* Controller Shortcuts: an empty row of each kind; a combination
        * typed on the first and applied is set, and its row follows */

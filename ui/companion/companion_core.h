@@ -548,6 +548,8 @@ const char *companion_core_setting_get(companion_core_t *core, size_t i, char *s
 /* Set from text (a bool takes 0/1/true/false; a choice its label or
  * index); false when the text is not acceptable. */
 bool        companion_core_setting_set(companion_core_t *core, size_t i, const char *text);
+/* Row @i back to its default value (Qt's right-click Reset to Default) */
+bool        companion_core_setting_row_reset(companion_core_t *core, size_t i);
 size_t      companion_core_setting_choice_count(companion_core_t *core, size_t i);
 const char *companion_core_setting_choice(companion_core_t *core, size_t i, size_t c);
 
@@ -832,7 +834,11 @@ enum companion_desktop_option
    COMPANION_DESKTOP_THUMBNAIL_CACHE,
    COMPANION_DESKTOP_THUMBNAIL_SIZE,
    COMPANION_DESKTOP_THEME,
-   COMPANION_DESKTOP_HIGHLIGHT_COLOR
+   COMPANION_DESKTOP_HIGHLIGHT_COLOR,
+   COMPANION_DESKTOP_CUSTOM_THEME,
+   COMPANION_DESKTOP_ALL_PLAYLISTS_LIST_MAX,
+   COMPANION_DESKTOP_ALL_PLAYLISTS_GRID_MAX,
+   COMPANION_DESKTOP_SCAN_FINISH_CONFIRM
 };
 bool companion_core_desktop_option_reset(enum companion_desktop_option option);
 
