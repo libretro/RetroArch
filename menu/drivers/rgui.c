@@ -2294,6 +2294,20 @@ static INLINE bool rgui_draw_particle(
    return (x_end > x_start) && (y_end > y_start);
 }
 
+/* Rain drop lengths, weighted towards short drops (60 entries).
+ * One read-only table for init and respawn, not a stack copy
+ * built on every call. */
+static const uint8_t rgui_rain_drop_lengths[60] = {
+   2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+   3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+   4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+   5, 5, 5, 5, 5, 5, 5, 5,
+   6, 6, 6, 6, 6, 6,
+   7, 7, 7, 7,
+   8, 8, 8,
+   9, 9,
+   10};
+
 static void rgui_init_particle_effect(
       rgui_t *rgui,
       gfx_display_t *p_disp)
@@ -2320,16 +2334,6 @@ static void rgui_init_particle_effect(
          break;
       case RGUI_PARTICLE_EFFECT_RAIN:
          {
-            uint8_t weights[] = { /* 60 entries */
-               2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-               3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-               4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
-               5, 5, 5, 5, 5, 5, 5, 5,
-               6, 6, 6, 6, 6, 6,
-               7, 7, 7, 7,
-               8, 8, 8,
-               9, 9,
-               10};
             unsigned num_drops = (unsigned)(0.85f * ((float)fb_width / (float)RGUI_MAX_FB_WIDTH) * (float)RGUI_NUM_PARTICLES);
             if (num_drops >= RGUI_NUM_PARTICLES)
                num_drops       = RGUI_NUM_PARTICLES;
@@ -2343,7 +2347,7 @@ static void rgui_init_particle_effect(
                /* y pos */
                particle->b = (float)(rgui_rand() % fb_height);
                /* drop length */
-               particle->c = (float)weights[(unsigned)(rgui_rand() % 60)];
+               particle->c = (float)rgui_rain_drop_lengths[(unsigned)(rgui_rand() % 60)];
                /* drop speed (larger drops fall faster) */
                particle->d = (particle->c / 12.0f) * (0.5f + ((float)(rgui_rand() % 150) / 200.0f));
             }
@@ -2510,16 +2514,6 @@ RGUI_NOINLINE static void rgui_render_particle_effect(
          break;
       case RGUI_PARTICLE_EFFECT_RAIN:
          {
-            uint8_t weights[] = { /* 60 entries */
-               2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-               3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-               4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
-               5, 5, 5, 5, 5, 5, 5, 5,
-               6, 6, 6, 6, 6, 6,
-               7, 7, 7, 7,
-               8, 8, 8,
-               9, 9,
-               10};
             bool on_screen     = false;
             unsigned num_drops = (unsigned)(0.85f * ((float)fb_width / (float)RGUI_MAX_FB_WIDTH) * (float)RGUI_NUM_PARTICLES);
             if (num_drops >= RGUI_NUM_PARTICLES)
@@ -2547,7 +2541,7 @@ RGUI_NOINLINE static void rgui_render_particle_effect(
                   /* y pos */
                   particle->b = 0.0f;
                   /* drop length */
-                  particle->c = (float)weights[(unsigned)(rgui_rand() % 60)];
+                  particle->c = (float)rgui_rain_drop_lengths[(unsigned)(rgui_rand() % 60)];
                   /* drop speed (larger drops fall faster) */
                   particle->d = (particle->c / 12.0f) * (0.5f + ((float)(rgui_rand() % 150) / 200.0f));
                }
