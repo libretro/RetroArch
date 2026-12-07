@@ -685,6 +685,39 @@ bool        companion_core_shader_param_range(companion_core_t *core, size_t i,
 float       companion_core_shader_param_current(companion_core_t *core, size_t i);
 void        companion_core_shader_param_set(companion_core_t *core, size_t i, float v);
 void        companion_core_shader_param_reset(companion_core_t *core, size_t i);
+/* How a parameter is edited, and which pass declares it (parameters
+ * are listed in the order of their passes). A slider covers
+ * 0 .. COMPANION_SHADER_SLIDER_MAX over the range; the value it gives
+ * is held to the step. */
+enum companion_shader_param_kind
+{
+   COMPANION_SHADER_PARAM_NONE = 0, /* no such parameter */
+   COMPANION_SHADER_PARAM_HEADING,  /* an empty range: a title */
+   COMPANION_SHADER_PARAM_CHECK,    /* min 0, max the step: on or off */
+   COMPANION_SHADER_PARAM_INT,      /* a whole step */
+   COMPANION_SHADER_PARAM_FLOAT
+};
+#define COMPANION_SHADER_SLIDER_MAX 100
+enum companion_shader_param_kind companion_core_shader_param_kind(
+      companion_core_t *core, size_t i);
+int         companion_core_shader_param_pass(companion_core_t *core, size_t i);
+unsigned    companion_core_shader_param_slider(companion_core_t *core, size_t i);
+void        companion_core_shader_param_set_slider(companion_core_t *core,
+      size_t i, unsigned pos);
+/* Every parameter of pass @pass back to its initial value, or of all
+ * passes for a negative @pass */
+void        companion_core_shader_param_reset_pass(companion_core_t *core,
+      int pass);
+/* A pass's name: its file's, without folder and extension */
+void        companion_core_shader_pass_name(companion_core_t *core, size_t i,
+      char *s, size_t len);
+/* The window's title: the preset in effect, or the shader options */
+void        companion_core_shader_title(companion_core_t *core, char *s,
+      size_t len);
+/* What a layout of the passes and parameters shows, values aside (the
+ * preset, passes and their files, each parameter and its range): a
+ * layout is current while this holds. */
+uint32_t    companion_core_shader_structure(companion_core_t *core);
 /* The preset in effect ("" when none), as the menu names it. */
 const char *companion_core_shader_path(companion_core_t *core);
 void        companion_core_shader_apply(companion_core_t *core);

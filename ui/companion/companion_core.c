@@ -1415,6 +1415,144 @@ void companion_core_shader_param_reset(companion_core_t *core, size_t i)
    companion_core_shader_param_store(s, i, s->parameters[i].initial);
 }
 
+enum companion_shader_param_kind companion_core_shader_param_kind(
+      companion_core_t *core, size_t i)
+{
+   const struct video_shader_parameter *p;
+   struct video_shader *s = companion_core_shader();
+   (void)core;
+   if (!s || i >= s->num_parameters)
+      return COMPANION_SHADER_PARAM_NONE;
+   p = &s->parameters[i];
+   if (p->minimum == p->maximum)
+      return COMPANION_SHADER_PARAM_HEADING;
+   if (p->minimum == 0.0f && p->maximum == p->minimum + p->step)
+      return COMPANION_SHADER_PARAM_CHECK;
+   if (p->step == (float)(long)p->step)
+      return COMPANION_SHADER_PARAM_INT;
+   return COMPANION_SHADER_PARAM_FLOAT;
+}
+
+int companion_core_shader_param_pass(companion_core_t *core, size_t i)
+{
+   struct video_shader *s = companion_core_shader();
+   (void)core;
+   return (s && i < s->num_parameters) ? s->parameters[i].pass : -1;
+}
+
+unsigned companion_core_shader_param_slider(companion_core_t *core, size_t i)
+{
+   const struct video_shader_parameter *p;
+   struct video_shader *s = companion_core_shader();
+   double pos;
+   (void)core;
+   if (!s || i >= s->num_parameters
+         || s->parameters[i].maximum == s->parameters[i].minimum)
+      return 0;
+   p   = &s->parameters[i];
+   pos = ((double)video_shader_param_get(p) - p->minimum)
+      * COMPANION_SHADER_SLIDER_MAX / ((double)p->maximum - p->minimum);
+   if (pos < 0.0)
+      pos = 0.0;
+   if (pos > COMPANION_SHADER_SLIDER_MAX)
+      pos = COMPANION_SHADER_SLIDER_MAX;
+   return (unsigned)(pos + 0.5);
+}
+
+void companion_core_shader_param_set_slider(companion_core_t *core,
+      size_t i, unsigned pos)
+{
+   const struct video_shader_parameter *p;
+   struct video_shader *s = companion_core_shader();
+   double v;
+   if (!s || i >= s->num_parameters)
+      return;
+   p = &s->parameters[i];
+   v = p->minimum + (double)pos * ((double)p->maximum - p->minimum)
+      / COMPANION_SHADER_SLIDER_MAX;
+   if (p->step > 0.0f)
+   {
+      double n = v / p->step;
+      v = (double)(long)(n < 0.0 ? n - 0.5 : n + 0.5) * p->step;
+   }
+   companion_core_shader_param_set(core, i, (float)v);
+}
+
+void companion_core_shader_param_reset_pass(companion_core_t *core, int pass)
+{
+   size_t i;
+   struct video_shader *s = companion_core_shader();
+   for (i = 0; s && i < s->num_parameters; i++)
+      if (pass < 0 || s->parameters[i].pass == pass)
+         companion_core_shader_param_reset(core, i);
+}
+
+void companion_core_shader_pass_name(companion_core_t *core, size_t i,
+      char *s, size_t len)
+{
+   struct video_shader *shader = companion_core_shader();
+   (void)core;
+   if (!len)
+      return;
+   s[0] = '\0';
+   if (!shader || i >= shader->passes)
+      return;
+   strlcpy(s, path_basename(shader->pass[i].source.path), len);
+   path_remove_extension(s);
+}
+
+void companion_core_shader_title(companion_core_t *core, char *s, size_t len)
+{
+   const char *preset = companion_core_shader_path(core);
+   if (*preset)
+      snprintf(s, len, "%s: %s", msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_FILE_INFO),
+            path_basename_nocompression(preset));
+   else
+      strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SHADER_OPTIONS), len);
+}
+
+static uint32_t companion_fnv(uint32_t hash, const void *data, size_t len)
+{
+   const uint8_t *b = (const uint8_t*)data;
+   size_t i;
+   for (i = 0; i < len; i++)
+      hash = (hash ^ b[i]) * 16777619u;
+   return hash;
+}
+
+static uint32_t companion_fnv_str(uint32_t hash, const char *s)
+{
+   if (s)
+      hash = companion_fnv(hash, s, strlen(s));
+   return (hash ^ 0xffu) * 16777619u;
+}
+
+uint32_t companion_core_shader_structure(companion_core_t *core)
+{
+   size_t i;
+   uint32_t hash          = 2166136261u;
+   struct video_shader *s = companion_core_shader();
+   hash = companion_fnv_str(hash, companion_core_shader_path(core));
+   if (!s)
+      return hash;
+   hash = companion_fnv(hash, &s->passes, sizeof(s->passes));
+   for (i = 0; i < s->passes; i++)
+      hash = companion_fnv_str(hash, s->pass[i].source.path);
+   hash = companion_fnv(hash, &s->num_parameters, sizeof(s->num_parameters));
+   for (i = 0; i < s->num_parameters; i++)
+   {
+      const struct video_shader_parameter *p = &s->parameters[i];
+      hash = companion_fnv_str(hash, p->id);
+      hash = companion_fnv_str(hash, p->desc);
+      hash = companion_fnv(hash, &p->pass, sizeof(p->pass));
+      hash = companion_fnv(hash, &p->minimum, sizeof(p->minimum));
+      hash = companion_fnv(hash, &p->maximum, sizeof(p->maximum));
+      hash = companion_fnv(hash, &p->step, sizeof(p->step));
+   }
+   return hash;
+}
+
 const char *companion_core_shader_path(companion_core_t *core)
 {
 #ifdef COMPANION_HAVE_SHADERS

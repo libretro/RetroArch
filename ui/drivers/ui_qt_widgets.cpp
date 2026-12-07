@@ -5447,15 +5447,8 @@ void ShaderParamsDialog::onShaderPassMoveUpClicked()
 
 void ShaderParamsDialog::onShaderResetPass(int pass)
 {
-   unsigned i;
-   companion_core_t *core      = ui_companion_qt_core();
-   struct video_shader *shader = menu_shader_get();
-
    /* pass < 0: every pass */
-   for (i = 0; shader && i < shader->num_parameters; i++)
-      if (pass < 0 || shader->parameters[i].pass == pass)
-         companion_core_shader_param_reset(core, i);
-
+   companion_core_shader_param_reset_pass(ui_companion_qt_core(), pass);
    reload();
 }
 
@@ -5576,47 +5569,20 @@ static uint32_t qt_fnv_bytes(uint32_t hash, const void *data, size_t len)
    return hash;
 }
 
-static uint32_t qt_fnv_str(uint32_t hash, const char *s)
-{
-   if (s)
-      hash = qt_fnv_bytes(hash, s, strlen(s));
-   return (hash ^ 0xffu) * 16777619u;
-}
-
-/* What buildLayout lays out, values aside (FNV-1a): the preset, the
- * passes and their files, which parameters each has and their ranges -
- * every widget there is, and of what kind. Values are synced in place
- * (syncValues). */
+/* What buildLayout lays out, values aside: the companion core's
+ * structure, and which shaders it is reading (the driver's live one
+ * can come and go). Values are synced in place (syncValues). */
 uint32_t ShaderParamsDialog::structureHash()
 {
-   unsigned i;
-   uint32_t hash                    = 2166136261u;
-   struct video_shader *menu_shader = NULL;
+   uint32_t hash                     = companion_core_shader_structure(
+         ui_companion_qt_core());
+   struct video_shader *menu_shader  = NULL;
    struct video_shader *video_shader = NULL;
    struct video_shader *avail;
    getShaders(&menu_shader, &video_shader);
    avail = video_shader ? video_shader : menu_shader;
-   hash  = qt_fnv_str(hash, companion_core_shader_path(ui_companion_qt_core()));
    hash  = qt_fnv_bytes(hash, &avail, sizeof(avail));
    hash  = qt_fnv_bytes(hash, &menu_shader, sizeof(menu_shader));
-   for (i = 0; menu_shader && i < menu_shader->passes; i++)
-      hash = qt_fnv_str(hash, menu_shader->pass[i].source.path);
-   if (!avail)
-      return hash;
-   hash = qt_fnv_bytes(hash, &avail->passes, sizeof(avail->passes));
-   for (i = 0; i < avail->passes; i++)
-      hash = qt_fnv_str(hash, avail->pass[i].source.path);
-   hash = qt_fnv_bytes(hash, &avail->num_parameters, sizeof(avail->num_parameters));
-   for (i = 0; i < avail->num_parameters; i++)
-   {
-      const struct video_shader_parameter *param = &avail->parameters[i];
-      hash = qt_fnv_str(hash, param->id);
-      hash = qt_fnv_str(hash, param->desc);
-      hash = qt_fnv_bytes(hash, &param->pass, sizeof(param->pass));
-      hash = qt_fnv_bytes(hash, &param->minimum, sizeof(param->minimum));
-      hash = qt_fnv_bytes(hash, &param->maximum, sizeof(param->maximum));
-      hash = qt_fnv_bytes(hash, &param->step, sizeof(param->step));
-   }
    return hash;
 }
 
@@ -5651,7 +5617,9 @@ void ShaderParamsDialog::syncValues()
             continue;
          value   = video_shader_param_get(param);
          blocked = slider->blockSignals(true);
-         slider->setValue(lerp(param->minimum, param->maximum, 0, 100, value));
+         slider->setValue((int)companion_core_shader_param_slider(
+                  ui_companion_qt_core(),
+                  (size_t)qt_shader_param_index(id)));
          slider->blockSignals(blocked);
          if ((spin = slider->property("spinBox").value<QSpinBox*>()))
          {
@@ -6141,10 +6109,9 @@ void ShaderParamsDialog::addShaderParam(struct video_shader_parameter *param, QF
    connect(resetButton, SIGNAL(clicked()),
          this, SLOT(onShaderParamResetClicked()));
 
-   if ((param->minimum == 0.0)
-         && (param->maximum
-            == (param->minimum
-               + param->step)))
+   if (companion_core_shader_param_kind(ui_companion_qt_core(),
+            (size_t)qt_shader_param_index(parameter))
+         == COMPANION_SHADER_PARAM_CHECK)
    {
       /* option is basically a bool, so use a checkbox */
       QHBoxLayout *box    = new QHBoxLayout();
@@ -6166,12 +6133,13 @@ void ShaderParamsDialog::addShaderParam(struct video_shader_parameter *param, QF
       QSpinBox *spinBox             = NULL;
       QHBoxLayout *box              = new QHBoxLayout();
       QSlider *slider               = new QSlider(Qt::Horizontal, this);
-      double value                  = lerp(
-            param->minimum, param->maximum, 0, 100, video_shader_param_get(param));
-      double intpart                = 0;
-      bool stepIsFractional         = modf(param->step, &intpart);
+      int value                     = (int)companion_core_shader_param_slider(
+            ui_companion_qt_core(), (size_t)qt_shader_param_index(parameter));
+      bool stepIsFractional         = companion_core_shader_param_kind(
+            ui_companion_qt_core(), (size_t)qt_shader_param_index(parameter))
+         == COMPANION_SHADER_PARAM_FLOAT;
 
-      slider->setRange(0, 100);
+      slider->setRange(0, COMPANION_SHADER_SLIDER_MAX);
       slider->setSingleStep(1);
       slider->setValue(value);
       slider->setProperty("param", parameter);
@@ -6263,7 +6231,8 @@ void ShaderParamsDialog::onShaderParamResetClicked()
    else if ((slider = button->property("slider").value<QSlider*>()))
    {
       slider->blockSignals(true);
-      slider->setValue((int)lerp(min, max, 0, 100, value));
+      slider->setValue((int)companion_core_shader_param_slider(core,
+               (size_t)idx));
       slider->blockSignals(false);
       if ((spinBox = slider->property("spinBox").value<QSpinBox*>()))
       {
@@ -6296,7 +6265,6 @@ void ShaderParamsDialog::onShaderParamCheckBoxClicked()
 
 void ShaderParamsDialog::onShaderParamSliderValueChanged(int)
 {
-   float min, max, step;
    double value;
    companion_core_t *core = ui_companion_qt_core();
    QSlider *slider        = qobject_cast<QSlider*>(sender());
@@ -6305,13 +6273,10 @@ void ShaderParamsDialog::onShaderParamSliderValueChanged(int)
    QSpinBox *spinBox;
    QDoubleSpinBox *doubleSpinBox;
 
-   if (idx < 0 || !companion_core_shader_param_range(core, (size_t)idx,
-            &min, &max, &step, NULL))
+   if (idx < 0)
       return;
-   value = lerp(0, 100, min, max, slider->value());
-   if (step > 0.0f)
-      value = round(value / step) * step;
-   companion_core_shader_param_set(core, (size_t)idx, (float)value);
+   companion_core_shader_param_set_slider(core, (size_t)idx,
+         (unsigned)slider->value());
    value = companion_core_shader_param_current(core, (size_t)idx);
 
    if ((spinBox = slider->property("spinBox").value<QSpinBox*>()))
@@ -6343,8 +6308,8 @@ static void qt_shader_param_from_spin(QWidget *spin, double value)
       return;
    companion_core_shader_param_set(core, (size_t)idx, (float)value);
    slider->blockSignals(true);
-   slider->setValue((int)lerp(min, max, 0, 100,
-            companion_core_shader_param_current(core, (size_t)idx)));
+   slider->setValue((int)companion_core_shader_param_slider(core,
+            (size_t)idx));
    slider->blockSignals(false);
 }
 
