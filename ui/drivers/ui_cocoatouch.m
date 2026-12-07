@@ -839,11 +839,21 @@ static CGFloat cocoa_margin_points(float percent, CGFloat extent, CGFloat scale)
 - (void)layoutRenderView
 {
    CGRect bounds;
+   UIEdgeInsets safe;
    CGFloat scale, left, right, top, bottom;
    settings_t *settings = config_get_ptr();
+   CocoaView *cv        = [CocoaView get];
    if (!_renderView || !settings)
       return;
-   bounds = [CocoaView get].view.bounds;
+   /* The root view fills the window; the render view keeps clear of
+    * the notch / Dynamic Island, and the screen margins are taken
+    * from what is left */
+   bounds = cv.view.bounds;
+   safe   = [cv renderViewSafeAreaInsets];
+   bounds.origin.x    += safe.left;
+   bounds.origin.y    += safe.top;
+   bounds.size.width  -= safe.left + safe.right;
+   bounds.size.height -= safe.top  + safe.bottom;
    if (bounds.size.width <= 0 || bounds.size.height <= 0)
       return;
    scale  = [_renderView contentScaleFactor];

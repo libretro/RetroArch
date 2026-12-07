@@ -99,6 +99,9 @@
 #if TARGET_OS_IOS
 @property(readwrite) BOOL shouldLockCurrentInterfaceOrientation;
 @property(readwrite) UIInterfaceOrientation lockInterfaceOrientation;
+/* What the render view keeps clear of (notch, Dynamic Island), in
+ * points; main thread */
+-(UIEdgeInsets)renderViewSafeAreaInsets;
 #endif
 
 @property(nonatomic,readwrite,retain) CADisplayLink *displayLink;

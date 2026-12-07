@@ -801,60 +801,48 @@ retro_time_t cocoa_last_vblank_time(void)
     if (apple_runtime_available(0, APPLE_RUNTIME_VER(11, 0, 0), 0))
     {
         [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext>  _Nonnull context) {
-            [self adjustViewFrameForSafeArea];
+            /* Moves the render view inside the animation */
+            [self.view setNeedsLayout];
+            [self.view layoutIfNeeded];
         } completion:^(id<UIViewControllerTransitionCoordinatorContext>  _Nonnull context) {
         }];
     }
 }
 
--(void)adjustViewFrameForSafeArea
+/* The part of this view the render view keeps clear of: the notch or
+ * Dynamic Island and the corners, in points. UIKit owns this view's
+ * frame (it is the window's root view and always fills the window), so
+ * it is never resized; -[RetroArch_iOS layoutRenderView] insets the
+ * render view inside it instead. Main thread, from the layout pass. */
+-(UIEdgeInsets)renderViewSafeAreaInsets
 {
-   /* This is for adjusting the view frame to account for
-    * the notch in iPhone X phones. In multitasking mode,
-    * we should only adjust within the current view bounds,
-    * not force full screen dimensions. */
+   UIEdgeInsets clear = { 0, 0, 0, 0 };
    if (apple_runtime_available(0, APPLE_RUNTIME_VER(11, 0, 0), 0))
    {
-      /* Early return if core systems aren't initialized yet */
       settings_t *settings = config_get_ptr();
-      if (!settings)
-         return;
+      UIWindow *window;
+      if (!settings || settings->bools.video_notch_write_over_enable)
+         return clear;
 
-      /* Check if we're in multitasking mode (Split View or Slide Over)
-       * by comparing our window size to the full screen size */
-      RAScreen *screen     = (BRIDGE RAScreen*)cocoa_screen_get_chosen();
-      if (!screen)
-         return;
-
-      UIWindow *window     = self.view.window;
+      window               = self.view.window;
       if (!window)
          window = [[UIApplication sharedApplication] delegate].window;
-
-      CGRect screenBounds  = [screen bounds];
-      CGRect screenSize    = window ? window.bounds : screenBounds;
+      if (!window)
+         return clear;
 
       if (ios_running_on_ipad())
       {
          /* Split View, Slide Over and Stage Manager make the window
           * smaller than the screen; the view always fills its window,
-          * so it is the window that has to be compared. */
-         bool isMultitasking  = (screenSize.size.width  < screenBounds.size.width ||
-                                 screenSize.size.height < screenBounds.size.height);
-
-         /* In multitasking mode, don't override the frame - let iOS handle it */
-         if (isMultitasking)
-            return;
+          * so it is the window that has to be compared. iOS places
+          * those windows itself, so nothing is kept clear there. */
+         RAScreen *screen     = (BRIDGE RAScreen*)cocoa_screen_get_chosen();
+         CGRect screenBounds  = screen ? [screen bounds] : window.bounds;
+         CGRect windowBounds  = window.bounds;
+         if (     windowBounds.size.width  < screenBounds.size.width
+               || windowBounds.size.height < screenBounds.size.height)
+            return clear;
       }
-
-      if (settings->bools.video_notch_write_over_enable)
-      {
-         self.view.frame = screenSize;
-         return;
-      }
-
-      /* Only apply safe area adjustments when in full screen mode */
-      if (!window)
-         return;
 
       /* -[UIView safeAreaInsets] (iOS 11); the struct is returned in
        * memory everywhere but arm64 */
@@ -900,35 +888,33 @@ retro_time_t cocoa_last_vblank_time(void)
       switch (orientation)
       {
          case UIInterfaceOrientationPortrait:
-            self.view.frame = CGRectMake(screenSize.origin.x,
-                  screenSize.origin.y + inset.top,
-                  screenSize.size.width,
-                  screenSize.size.height - inset.top);
+            clear.top   = inset.top;
             break;
+         /* Kept symmetric, so the picture stays centred on the screen */
          case UIInterfaceOrientationLandscapeLeft:
-            self.view.frame = CGRectMake(screenSize.origin.x + inset.right,
-                  screenSize.origin.y,
-                  screenSize.size.width - inset.right * 2,
-                  screenSize.size.height);
+            clear.left  = inset.right;
+            clear.right = inset.right;
             break;
          case UIInterfaceOrientationLandscapeRight:
-            self.view.frame = CGRectMake(screenSize.origin.x + inset.left,
-                  screenSize.origin.y,
-                  screenSize.size.width - inset.left * 2,
-                  screenSize.size.height);
+            clear.left  = inset.left;
+            clear.right = inset.left;
             break;
          default:
-            self.view.frame = screenSize;
             break;
       }
    }
+   return clear;
 }
 
-- (void)viewWillLayoutSubviews
+#if defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 110000
+/* The window's safe area can arrive after the first layout (the scene
+ * attaches to a window made before it); lay the render view out again */
+- (void)viewSafeAreaInsetsDidChange API_AVAILABLE(ios(11.0))
 {
-   [super viewWillLayoutSubviews];
-   [self adjustViewFrameForSafeArea];
+   [super viewSafeAreaInsetsDidChange];
+   [self.view setNeedsLayout];
 }
+#endif
 
 - (void)viewDidLayoutSubviews
 {
