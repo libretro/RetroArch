@@ -748,6 +748,9 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
       ret = false;
       goto exit;
    }
+   /* An update still decodes a statestream checkpoint: later ones name
+    * the blocks it adds, so the indexes must keep in step with the
+    * file.  A raw checkpoint adds none, and is skipped. */
    if (       checkpoint_behavior == REPLAY_CPBEHAVIOR_SKIP
          || ((checkpoint_behavior == REPLAY_CPBEHAVIOR_UPDATE)
          &&    encoding == REPLAY_CHECKPOINT2_ENCODING_RAW))
@@ -768,6 +771,8 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
          && checkpoint_behavior == REPLAY_CPBEHAVIOR_DESERIALIZE
          && bsv_movie_lend_checkpoint(handle, size))
    {
+      /* The core takes the state from the stream: cur_save is left as
+       * it was, and so is cur_save_valid. */
       handle->checkpoint_ready = true;
       goto exit;
    }
@@ -818,7 +823,6 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
    {
       case REPLAY_CHECKPOINT2_COMPRESSION_NONE:
          encoded_data = compressed_data;
-         compressed_data = NULL;
          break;
 #ifdef HAVE_ZLIB
       case REPLAY_CHECKPOINT2_COMPRESSION_ZLIB:
@@ -844,12 +848,6 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
       case REPLAY_CHECKPOINT2_COMPRESSION_ZSTD:
          {
             size_t uncompressed_size_big;
-            /* TODO: figure out how to support in-place decompression to
-               avoid allocating a second buffer; would need to allocate
-               the compressed_data buffer to be decompressed size +
-               margin.  but, how could the margin be known without
-               calling the function that takes the compressed frames as
-               an input?  */
             /* A raw state decodes straight into cur_save */
             encoded_data = (encoding == REPLAY_CHECKPOINT2_ENCODING_RAW)
                   ? handle->cur_save
@@ -905,9 +903,10 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
       goto exit;
    handle->checkpoint_ready = true;
  exit:
-   /* Every buffer here is cur_save or a scratch buffer, which the
-    * handle keeps. A checkpoint that failed part way may have been
-    * decoding into cur_save: it no longer holds a state. */
+   /* Nothing here is freed: cur_save and the scratch buffers are the
+    * handle's, and bytes lent by the stream are the stream's, read
+    * only.  A checkpoint that failed part way may have been decoding
+    * into cur_save: it no longer holds a state. */
    if (!ret)
       handle->cur_save_valid = false;
    return ret;
