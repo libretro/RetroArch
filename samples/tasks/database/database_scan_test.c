@@ -2853,13 +2853,41 @@ static int write_vpk(const char *path, const char *title_id, uint32_t *crc,
    return write_bytes(path, out, at);
 }
 
+/* A PSN package of content type @type whose content ID names
+ * @title_id.  @crc and @size get the file's. */
+static int write_pkg(const char *path, const char *title_id, uint32_t type,
+      uint32_t *crc, uint32_t *size)
+{
+   uint8_t out[0x100];
+
+   memset(out, 0, sizeof(out));
+   memcpy(out, "\177PKG", 4);
+   xbox_put_be32(out + 0x08, 0xC0);
+   xbox_put_be32(out + 0x0C, 2);
+   memcpy(out + 0x30, "UP0000-", 7);
+   memcpy(out + 0x37, title_id, 9);
+   memcpy(out + 0x40, "_00-TESTTESTTEST0000", 20);
+   /* a block to step over, then the content type */
+   xbox_put_be32(out + 0xC0, 1);
+   xbox_put_be32(out + 0xC4, 4);
+   xbox_put_be32(out + 0xCC, 2);
+   xbox_put_be32(out + 0xD0, 4);
+   xbox_put_be32(out + 0xD4, type);
+
+   *crc  = encoding_crc32(0, out, sizeof(out));
+   *size = (uint32_t)sizeof(out);
+   return write_bytes(path, out, sizeof(out));
+}
+
 /* A Vita package takes the serial lookup by the title ID its
  * param.sfo names, whatever the package's own CRC; one whose title no
- * database has, or that names none, still matches by CRC. */
+ * database has, or that names none, still matches by CRC.  A PSN
+ * package does by its content ID when it is the game: add-on content
+ * names its game there, and matches as itself by CRC. */
 static void vita_lane(const char *root, const char *pl_dir,
       const char *db_dir)
 {
-   db_rec_t  recs[3];
+   db_rec_t  recs[5];
    uint32_t  crc  = 0;
    uint32_t  size = 0;
    char     *v_db = (char*)malloc(512);
@@ -2887,6 +2915,12 @@ static void vita_lane(const char *root, const char *pl_dir,
    recs[1].serial = "PCSE-00301";
    recs[2].name   = "No Sfo The Game";
    recs[2].serial = "PCSE-00302";
+   recs[3].name   = "Pkg The Game";
+   recs[3].serial = "PCSE-00303";
+   recs[3].crc    = 0x3B370002u;
+   recs[3].size   = 0x1000;
+   recs[4].name   = "Costume The Pack";
+   recs[4].serial = "PCSE-00304";
 
    sprintf(p, "%s/80_game.vpk", v_in);
    if (!write_vpk(p, "PCSE00300", &crc, &size))
@@ -2896,6 +2930,12 @@ static void vita_lane(const char *root, const char *pl_dir,
    { check(0, "fixture", "could not write package"); goto end; }
    sprintf(p, "%s/82_nosfo.vpk", v_in);
    if (!write_vpk(p, NULL, &recs[2].crc, &recs[2].size))
+   { check(0, "fixture", "could not write package"); goto end; }
+   sprintf(p, "%s/83_game.pkg", v_in);
+   if (!write_pkg(p, "PCSE00303", 0x15, &crc, &size))
+   { check(0, "fixture", "could not write package"); goto end; }
+   sprintf(p, "%s/84_dlc.pkg", v_in);
+   if (!write_pkg(p, "PCSE00303", 0x16, &recs[4].crc, &recs[4].size))
    { check(0, "fixture", "could not write package"); goto end; }
    sprintf(p, "%s/Test Vita.rdb", v_db);
    if (!write_db_set(p, recs, ARRAY_SIZE(recs)))
@@ -2926,6 +2966,14 @@ static void vita_lane(const char *root, const char *pl_dir,
    check(   file_contains(p, "82_nosfo.vpk")
          && file_contains(p, "No Sfo The Game"),
          "VPK without a param.sfo matches by CRC", "82_nosfo.vpk");
+   check(   crc != recs[3].crc
+         && file_contains(p, "83_game.pkg")
+         && file_contains(p, "Pkg The Game")
+         && file_contains(p, "PCSE-00303|serial"),
+         "PKG of a game matches by its content ID", "83_game.pkg");
+   check(   file_contains(p, "84_dlc.pkg")
+         && file_contains(p, "Costume The Pack"),
+         "PKG of add-on content matches as itself", "84_dlc.pkg");
 
 end:
    free(v_db);
@@ -15130,7 +15178,7 @@ int main(int argc, char **argv)
       fprintf(f,
             "display_name = \"Vita Test\"\n"
             "corename = \"VitaTest\"\n"
-            "supported_extensions = \"vpk\"\n"
+            "supported_extensions = \"vpk|pkg\"\n"
             "database = \"Test Vita\"\n");
       fclose(f);
    }

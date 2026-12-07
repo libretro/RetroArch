@@ -760,6 +760,89 @@ int detect_pbp_game(intfstream_t *fd, char *s, size_t len,
 #undef PBP_SFO_MAX
 }
 
+static uint32_t pkg_read_be32(const uint8_t *p)
+{
+   return  ((uint32_t)p[0] << 24)
+         | ((uint32_t)p[1] << 16)
+         | ((uint32_t)p[2] << 8)
+         |  (uint32_t)p[3];
+}
+
+/* detect_pkg_game:
+ *
+ * A PSN package is encrypted past its header, which names the title
+ * in its content ID ("UP1024-PCSE00300_00-..."). Add-on content, a
+ * theme or an avatar carries its game's title there, so only a
+ * package whose content type says it is the game takes the serial.
+ *
+ * Header layout (big-endian):
+ *   0x00 u32 magic = 0x7F504B47 ('\x7F','P','K','G')
+ *   0x08 u32 offset of the info blocks
+ *   0x0C u32 number of info blocks
+ *   0x30 char[0x30] content ID
+ *
+ * Info block: u32 type, u32 size, then size bytes. Type 2 holds the
+ * content type, 0x15 for a PlayStation Vita game.
+ */
+static int detect_pkg_game(intfstream_t *fd, char *s, size_t len)
+{
+#define PKG_INFO_MAX      64
+#define PKG_INFO_SIZE_MAX 0x10000
+#define PKG_CONTENT_VITA_GAME 0x15
+   uint8_t  head[0x60];
+   uint8_t  blk[12];
+   uint32_t off;
+   uint32_t count;
+   uint32_t i;
+   const uint8_t *id = head + 0x37;
+
+   if (     len < 11
+         || intfstream_read_at(fd, head, sizeof(head), 0)
+               != (int64_t)sizeof(head)
+         || pkg_read_be32(head) != 0x7F504B47
+         || head[0x36] != '-')
+      return 0;
+
+   off   = pkg_read_be32(head + 0x08);
+   count = pkg_read_be32(head + 0x0C);
+   if (count > PKG_INFO_MAX)
+      return 0;
+
+   for (i = 0; i < count; i++)
+   {
+      uint32_t size;
+
+      if (intfstream_read_at(fd, blk, sizeof(blk), (int64_t)off)
+            != (int64_t)sizeof(blk))
+         return 0;
+      size = pkg_read_be32(blk + 4);
+      if (pkg_read_be32(blk) == 2)
+      {
+         if (size < 4 || pkg_read_be32(blk + 8) != PKG_CONTENT_VITA_GAME)
+            return 0;
+         break;
+      }
+      if (size > PKG_INFO_SIZE_MAX)
+         return 0;
+      off += 8 + size;
+   }
+   if (i == count)
+      return 0;
+
+   /* "PCSE00300" -> "PCSE-00300" */
+   for (i = 0; i < 9; i++)
+      if (i < 4 ? !ISUPPER(id[i]) : !ISDIGIT(id[i]))
+         return 0;
+   memcpy(s, id, 4);
+   s[4]  = '-';
+   memcpy(s + 5, id + 4, 5);
+   s[10] = '\0';
+   return 1;
+#undef PKG_INFO_MAX
+#undef PKG_INFO_SIZE_MAX
+#undef PKG_CONTENT_VITA_GAME
+}
+
 /* detect_3ds_game:
  *
  * The product code ("CTR-P-AMKE") is at 0x150 of an NCCH header: the
@@ -2230,6 +2313,23 @@ int task_database_3ds_get_serial(const char *name, char *s, size_t len,
       *filesize = (uint64_t)intfstream_tell(fd);
 
    rv = detect_3ds_game(fd, s, len);
+   intfstream_close(fd);
+   free(fd);
+   return rv;
+}
+
+int task_database_pkg_get_serial(const char *name, char *s, size_t len,
+   uint64_t *filesize)
+{
+   int rv;
+   intfstream_t *fd = intfstream_open_file(name,
+         RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+
+   if (!fd)
+      return 0;
+
+   *filesize = (uint64_t)intfstream_get_size(fd);
+   rv        = detect_pkg_game(fd, s, len);
    intfstream_close(fd);
    free(fd);
    return rv;
