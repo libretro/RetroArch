@@ -843,6 +843,29 @@ jobs:
              timeout 300 ./latency_contract_test
           echo "[pass] latency_contract_test (TSan)"
 
+      - name: Build and run openal_static_test (plain, ASan + UBSan, TSan)
+        shell: bash
+        working-directory: samples/audio/openal_static
+        run: |
+          set -eu
+          # The OpenAL driver on static buffers (AL_EXT_STATIC_BUFFER)
+          # against OpenAL Soft's wave backend, which writes what it
+          # mixes to a file: two seconds of writes that are not whole
+          # buffers, many times round the queue, played sample for
+          # sample as written, and fewer allocations in AL per write
+          # than alBufferData() costs. The count runs in the plain
+          # build only: a sanitizer owns the allocator.
+          make clean && make -j$(nproc) all
+          timeout 120 ./openal_static_test
+          make clean && make -j$(nproc) all SANITIZER=address,undefined
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+             timeout 120 ./openal_static_test
+          make clean && make -j$(nproc) all SANITIZER=thread
+          TSAN_OPTIONS=halt_on_error=1:suppressions=$PWD/../latency_contract/tsan.supp \
+             timeout 300 ./openal_static_test
+          make clean
+          echo "[pass] openal_static_test"
+
       - name: Build and run asio_convert_test (ASan + UBSan)
         shell: bash
         working-directory: samples/audio/asio_convert

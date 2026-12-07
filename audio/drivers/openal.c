@@ -88,6 +88,14 @@ typedef int64_t al_clock_int64_t;
 typedef void (ALC_APIENTRY *al_get_integer64v_t)(ALCdevice *device,
       ALCenum pname, ALsizei size, al_clock_int64_t *values);
 
+/* AL_EXT_STATIC_BUFFER: a buffer that plays the application's memory
+ * where it is, instead of a copy AL makes of it. OpenAL Soft has it
+ * from 1.22 on and Apple's framework has long had it; resolved through
+ * alGetProcAddress() like the others, so nothing here refers to a
+ * symbol a library lacks. */
+typedef void (AL_APIENTRY *al_buffer_data_static_t)(const ALuint buffer,
+      ALenum format, ALvoid *data, ALsizei size, ALsizei freq);
+
 /* The unit queued to the source: 1024 bytes for stereo, as it always
  * was, made a multiple of the frame for a wider layout (3072 for six
  * channels), since a buffer's size must be whole frames. */
@@ -120,6 +128,22 @@ typedef struct al
    al_event_callback_t event_callback;
    /* Set while Apple's source notification is registered */
    al_source_remove_notification_t notify_remove;
+   /* AL_EXT_STATIC_BUFFER, where the library has it: every buffer
+    * plays its own slice of static_mem, allocated once at init, in
+    * the order of buffers[], and write() copies into the slice - the
+    * one copy alBufferData() makes - so AL keeps no storage of its
+    * own. alBufferData() in OpenAL Soft allocates a buffer new
+    * storage, zero-filled, copies the old over and frees it, each
+    * time a write's size differs from the buffer's last, which the
+    * short last chunk of every write that is not whole buffers sees.
+    * NULL without the extension: alBufferData().
+    *
+    * Not lent to the frontend: OpenAL is fed a buffer at a time, and
+    * the queueing and source calls per buffer cost a few hundred ns
+    * against the tens the copy of one does - a lend measured no
+    * cheaper. */
+   al_buffer_data_static_t static_data;
+   uint8_t *static_mem;
    size_t res_ptr;
    ALsizei num_buffers;
    int rate;
@@ -216,6 +240,8 @@ static void al_free(void *data)
    if (al->buffers)
       alDeleteBuffers(al->num_buffers, al->buffers);
 
+   /* After the buffers that pointed into it */
+   free(al->static_mem);
    free(al->buffers);
    free(al->res_buf);
    alcMakeContextCurrent(NULL);
@@ -517,6 +543,21 @@ static void *al_init(const char *device, unsigned rate, unsigned latency,
 
    al->res_ptr = al->num_buffers;
 
+   /* Static buffers, where the library has them: their memory is
+    * taken here, once. A library without them, or no memory, keeps
+    * alBufferData(). */
+   if (alIsExtensionPresent("AL_EXT_STATIC_BUFFER"))
+   {
+      union { void *p; al_buffer_data_static_t f; } sd;
+      sd.p = alGetProcAddress("alBufferDataStatic");
+      if (sd.p && (al->static_mem = (uint8_t*)malloc(
+                  (size_t)al->num_buffers * OPENAL_BUFSIZE)))
+         al->static_data = sd.f;
+   }
+   RARCH_LOG("[OpenAL] Buffers: %s.\n", al->static_data
+         ? "static, played in place (AL_EXT_STATIC_BUFFER)"
+         : "copied by the library");
+
    return al;
 
 error:
@@ -665,6 +706,17 @@ static bool al_get_buffer(al_t *al, ALuint *buffer)
    return true;
 }
 
+/* A buffer's slice of static_mem: its place in buffers[], which holds
+ * a latency's worth of names - a handful - so a scan */
+static uint8_t *al_static_slice(al_t *al, ALuint buffer)
+{
+   ALsizei i;
+   for (i = 0; i < al->num_buffers; i++)
+      if (al->buffers[i] == buffer)
+         return al->static_mem + (size_t)i * OPENAL_BUFSIZE;
+   return NULL;
+}
+
 static ssize_t al_write(void *data, const void *s, size_t len)
 {
    al_t           *al = (al_t*)data;
@@ -679,7 +731,16 @@ static ssize_t al_write(void *data, const void *s, size_t len)
       if (!al_get_buffer(al, &buffer))
          break;
 
-      alBufferData(buffer, al->format, buf, (ALsizei)rc, al->rate);
+      if (al->static_data)
+      {
+         /* One copy, into the buffer's own slice: the copy
+          * alBufferData() would make, without its storage */
+         uint8_t *slice = al_static_slice(al, buffer);
+         memcpy(slice, buf, rc);
+         al->static_data(buffer, al->format, slice, (ALsizei)rc, al->rate);
+      }
+      else
+         alBufferData(buffer, al->format, buf, (ALsizei)rc, al->rate);
       alSourceQueueBuffers(al->source, 1, &buffer);
 
       _len           += rc;
