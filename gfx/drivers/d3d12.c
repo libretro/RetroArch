@@ -12615,8 +12615,12 @@ recording_resize_deferred:;
          }
          else /* HDR10 */
          {
-            d3d12->hdr.ubo_values.inverse_tonemap  = shader_hdr_mode == 0 ? 1.0f : 0.0f;
-            d3d12->hdr.ubo_values.hdr10            = shader_hdr_mode == 0 ? 1.0f : 0.0f;
+            /* SDR in the back buffer (no preset, or one that declares
+             * no HDR output, or SDR) is encoded, as the frame drawn
+             * straight to the swapchain is; only a preset that emits
+             * HDR10 goes through as it is */
+            d3d12->hdr.ubo_values.inverse_tonemap  = shader_hdr_mode <= 0 ? 1.0f : 0.0f;
+            d3d12->hdr.ubo_values.hdr10            = shader_hdr_mode <= 0 ? 1.0f : 0.0f;
             d3d12->hdr.ubo_values.hdr_mode         = 0;
          }
 
