@@ -818,6 +818,9 @@ typedef struct ui_companion_win32_wimp
    HWND cores_status;  /* its status bar */
    HWND opts_hwnd, opts_list;          /* Core Options (Qt's dialog) */
    HWND shp_hwnd, shp_list, shp_edit;  /* Shader Parameters */
+   /* Both lists are virtual: the rows they show, 0 for the one line
+    * saying there are none */
+   unsigned opts_rows, shp_rows;
    float quick_menu_opacity;
    HHOOK cycle_hook; /* WH_KEYBOARD, this thread's: the cycle's hotkey */
    HWND set_hwnd, set_list, set_edit;  /* Options (Qt's View > Options) */
@@ -3540,44 +3543,58 @@ static void cw_actions_popup(ui_companion_win32_wimp_t *w, HWND owner,
  * open the menu's lists. Values are written when the core flushes, as
  * the menu's are. */
 
+/* The list is virtual: a new row count and a repaint; the rows' text is
+ * read from the core as they draw (cw_opts_dispinfo), not copied into
+ * the control, so showing the window or changing a value costs nothing
+ * per row. */
 static void cw_opts_fill(ui_companion_win32_wimp_t *w)
 {
-   size_t r, n;
-   companion_option_row_t row;
    if (!w->opts_list)
       return;
-   SendMessageA(w->opts_list, LVM_DELETEALLITEMS, 0, 0);
-   n = companion_core_option_rows(w->core, NULL);
-   for (r = 0; r < n && companion_core_option_row(w->core, r, &row); r++)
+   w->opts_rows = (unsigned)companion_core_option_rows(w->core, NULL);
+   SendMessageA(w->opts_list, LVM_SETITEMCOUNT,
+         (WPARAM)(w->opts_rows ? w->opts_rows : 1), LVSICF_NOSCROLL);
+   InvalidateRect(w->opts_list, NULL, FALSE);
+}
+
+/* LVN_GETDISPINFO: one cell, written straight into the control's buffer
+ * from the core's own strings; only an indented or bracketed name goes
+ * through a stack buffer first. */
+static void cw_opts_dispinfo(ui_companion_win32_wimp_t *w, cw_lvitem_t *it)
+{
+   companion_option_row_t row;
+   if (!(it->mask & LVIF_TEXT) || !it->pszText || it->cchTextMax <= 0)
+      return;
+   if (!w->opts_rows)
+   {
+      cw_t_into(it->pszText, it->cchTextMax, it->iSubItem ? "" : msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_NO_CORE_OPTIONS_AVAILABLE));
+      return;
+   }
+   if (!companion_core_option_row(w->core, (size_t)it->iItem, &row))
+   {
+      cw_t_into(it->pszText, it->cchTextMax, "");
+      return;
+   }
+   if (it->iSubItem == 0)
    {
       char text[NAME_MAX_LENGTH];
-      LVITEMA it;
-      memset(&it, 0, sizeof(it));
-      it.mask    = LVIF_TEXT;
-      it.iItem   = (int)r;
       if (row.kind == COMPANION_OPTION_ROW_CATEGORY)
          snprintf(text, sizeof(text), "[%s]", row.desc);
+      else if (row.heading != (size_t)-1)
+         snprintf(text, sizeof(text), "    %s", row.desc);
       else
-         snprintf(text, sizeof(text), "%s%s",
-               row.heading != (size_t)-1 ? "    " : "", row.desc);
-      it.pszText = text;
-      cw_lv_item(w->opts_list, LVM_INSERTITEMA, 0, &it);
-      if (row.kind == COMPANION_OPTION_ROW_CATEGORY)
-         continue;
-      it.iSubItem = 1;
-      it.pszText  = (LPSTR)companion_core_option_value_label(w->core,
-            row.option, companion_core_option_current(w->core, row.option));
-      cw_lv_item(w->opts_list, LVM_SETITEMTEXTA, (WPARAM)r, &it);
+      {
+         cw_t_into(it->pszText, it->cchTextMax, row.desc);
+         return;
+      }
+      cw_t_into(it->pszText, it->cchTextMax, text);
    }
-   if (!n)
-   {
-      LVITEMA it;
-      memset(&it, 0, sizeof(it));
-      it.mask    = LVIF_TEXT;
-      it.pszText = (LPSTR)msg_hash_to_str(
-            MENU_ENUM_LABEL_VALUE_NO_CORE_OPTIONS_AVAILABLE);
-      cw_lv_item(w->opts_list, LVM_INSERTITEMA, 0, &it);
-   }
+   else
+      cw_t_into(it->pszText, it->cchTextMax,
+            row.kind == COMPANION_OPTION_ROW_CATEGORY ? ""
+            : companion_core_option_value_label(w->core, row.option,
+               companion_core_option_current(w->core, row.option)));
 }
 
 /* The option list row @item shows, or (size_t)-1 */
@@ -3811,6 +3828,11 @@ static LRESULT CALLBACK cw_opts_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
          if (w && ((NMHDR*)lparam)->idFrom == IDC_CW_OPTS_LIST)
          {
             NMHDR *hdr = (NMHDR*)lparam;
+            if (hdr->code == CW_LVN_GETDISPINFO)
+            {
+               cw_opts_dispinfo(w, &((cw_nmlvdispinfo_t*)lparam)->item);
+               return 0;
+            }
             if (hdr->code == CW_LVN_GETINFOTIP)
             {
                cw_nmlvgetinfotip_t *tip = (cw_nmlvgetinfotip_t*)lparam;
@@ -3846,7 +3868,8 @@ static void cw_infotip_wrap(ui_companion_win32_wimp_t *w, HWND list)
 }
 
 static HWND cw_table_window(ui_companion_win32_wimp_t *w, const char *cls,
-      WNDPROC proc, const char *title, int width, HWND *list_out, int list_id)
+      WNDPROC proc, const char *title, int width, HWND *list_out, int list_id,
+      DWORD list_style)
 {
    HINSTANCE inst = GetModuleHandleA(NULL);
    WNDCLASSA wc;
@@ -3868,7 +3891,8 @@ static HWND cw_table_window(ui_companion_win32_wimp_t *w, const char *cls,
    if (!hwnd)
       return NULL;
    *list_out = cw_create(WS_EX_CLIENTEDGE, "SysListView32", "",
-         WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
+         WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS
+         | list_style,
          0, 0, 0, 0, hwnd, (HMENU)(UINT_PTR_COMPAT)list_id, inst, NULL);
    SendMessageA(*list_out, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, LVS_EX_FULLROWSELECT);
    return hwnd;
@@ -3986,7 +4010,7 @@ static void cw_opts_show(ui_companion_win32_wimp_t *w)
    {
       w->opts_hwnd = cw_table_window(w, COMPANION_WIN32_OPTS_CLASS, cw_opts_wndproc,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CORE_OPTIONS), 620,
-            &w->opts_list, IDC_CW_OPTS_LIST);
+            &w->opts_list, IDC_CW_OPTS_LIST, LVS_OWNERDATA);
       if (!w->opts_hwnd)
          return;
       cw_table_column(w, w->opts_list, 0, "Option", 330);
@@ -4022,41 +4046,48 @@ static void cw_opts_show(ui_companion_win32_wimp_t *w)
  * range is a heading and has no value. Presets loads, merges, saves
  * and removes presets as the menu does. */
 
+/* Virtual, as cw_opts_fill: a row count and a repaint */
 static void cw_shp_fill(ui_companion_win32_wimp_t *w)
 {
-   size_t i, n;
    if (!w->shp_list)
       return;
-   SendMessageA(w->shp_list, LVM_DELETEALLITEMS, 0, 0);
-   n = companion_core_shader_param_count(w->core);
-   for (i = 0; i < n; i++)
+   w->shp_rows = (unsigned)companion_core_shader_param_count(w->core);
+   SendMessageA(w->shp_list, LVM_SETITEMCOUNT,
+         (WPARAM)(w->shp_rows ? w->shp_rows : 1), LVSICF_NOSCROLL);
+   InvalidateRect(w->shp_list, NULL, FALSE);
+}
+
+static void cw_shp_dispinfo(ui_companion_win32_wimp_t *w, cw_lvitem_t *it)
+{
+   size_t i = (size_t)it->iItem;
+   float mn = 0, mx = 0, st = 0, ini = 0;
+   char buf[64];
+   if (!(it->mask & LVIF_TEXT) || !it->pszText || it->cchTextMax <= 0)
+      return;
+   if (!w->shp_rows || i >= w->shp_rows)
    {
-      LVITEMA it;
-      char buf[64];
-      float mn = 0, mx = 0, st = 0, ini = 0;
-      memset(&it, 0, sizeof(it));
-      it.mask    = LVIF_TEXT;
-      it.iItem   = (int)i;
-      it.pszText = (LPSTR)companion_core_shader_param_desc(w->core, i);
-      cw_lv_item(w->shp_list, LVM_INSERTITEMA, 0, &it);
-      companion_core_shader_param_range(w->core, i, &mn, &mx, &st, &ini);
-      if (mn == mx)
-         continue;
-      snprintf(buf, sizeof(buf), "%g", (double)companion_core_shader_param_current(w->core, i));
-      it.iSubItem = 1; it.pszText = buf;
-      cw_lv_item(w->shp_list, LVM_SETITEMTEXTA, (WPARAM)i, &it);
-      snprintf(buf, sizeof(buf), "%g .. %g (step %g)", (double)mn, (double)mx, (double)st);
-      it.iSubItem = 2; it.pszText = buf;
-      cw_lv_item(w->shp_list, LVM_SETITEMTEXTA, (WPARAM)i, &it);
+      cw_t_into(it->pszText, it->cchTextMax,
+            (!w->shp_rows && it->iSubItem == 0) ? "No shader parameters" : "");
+      return;
    }
-   if (!n)
+   if (it->iSubItem == 0)
    {
-      LVITEMA it;
-      memset(&it, 0, sizeof(it));
-      it.mask    = LVIF_TEXT;
-      it.pszText = (LPSTR)"No shader parameters";
-      cw_lv_item(w->shp_list, LVM_INSERTITEMA, 0, &it);
+      const char *desc = companion_core_shader_param_desc(w->core, i);
+      cw_t_into(it->pszText, it->cchTextMax, desc ? desc : "");
+      return;
    }
+   companion_core_shader_param_range(w->core, i, &mn, &mx, &st, &ini);
+   buf[0] = '\0';
+   if (mn != mx)
+   {
+      if (it->iSubItem == 1)
+         snprintf(buf, sizeof(buf), "%g",
+               (double)companion_core_shader_param_current(w->core, i));
+      else
+         snprintf(buf, sizeof(buf), "%g .. %g (step %g)",
+               (double)mn, (double)mx, (double)st);
+   }
+   cw_t_into(it->pszText, it->cchTextMax, buf);
 }
 
 /* The edits of a pass in its IDM_CW_PASS_FIRST block, after the
@@ -4255,10 +4286,17 @@ static LRESULT CALLBACK cw_shp_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
          break;
       case WM_NOTIFY:
          if (w && ((NMHDR*)lparam)->idFrom == IDC_CW_SHP_LIST
+               && ((NMHDR*)lparam)->code == CW_LVN_GETDISPINFO)
+         {
+            cw_shp_dispinfo(w, &((cw_nmlvdispinfo_t*)lparam)->item);
+            return 0;
+         }
+         if (w && ((NMHDR*)lparam)->idFrom == IDC_CW_SHP_LIST
                && ((NMHDR*)lparam)->code == LVN_ITEMCHANGED)
          {
             NMLISTVIEW *nm = (NMLISTVIEW*)lparam;
-            if ((nm->uChanged & LVIF_STATE) && (nm->uNewState & LVIS_SELECTED))
+            if (     (nm->uChanged & LVIF_STATE) && (nm->uNewState & LVIS_SELECTED)
+                  && nm->iItem >= 0 && (unsigned)nm->iItem < w->shp_rows)
             {
                char buf[64];
                snprintf(buf, sizeof(buf), "%g", (double)companion_core_shader_param_current(w->core, (size_t)nm->iItem));
@@ -4277,7 +4315,7 @@ static void cw_shp_show(ui_companion_win32_wimp_t *w)
       HINSTANCE inst = GetModuleHandleA(NULL);
       w->shp_hwnd = cw_table_window(w, COMPANION_WIN32_SHP_CLASS, cw_shp_wndproc,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PARAMETERS), 600,
-            &w->shp_list, IDC_CW_SHP_LIST);
+            &w->shp_list, IDC_CW_SHP_LIST, LVS_OWNERDATA);
       if (!w->shp_hwnd)
          return;
       cw_table_column(w, w->shp_list, 0, "Parameter", 280);
@@ -4453,7 +4491,7 @@ static void cw_set_show(ui_companion_win32_wimp_t *w)
       HINSTANCE inst = GetModuleHandleA(NULL);
       w->set_hwnd = cw_table_window(w, COMPANION_WIN32_SET_CLASS, cw_set_wndproc,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS), 620,
-            &w->set_list, IDC_CW_SET_LIST);
+            &w->set_list, IDC_CW_SET_LIST, 0);
       if (!w->set_hwnd)
          return;
       cw_table_column(w, w->set_list, 0, "Setting", 330);
@@ -4599,7 +4637,7 @@ static void cw_sc_show(ui_companion_win32_wimp_t *w)
       HINSTANCE inst = GetModuleHandleA(NULL);
       w->sc_hwnd = cw_table_window(w, COMPANION_WIN32_SC_CLASS, cw_sc_wndproc,
             msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_CONTROLLER_SHORTCUTS),
-            640, &w->sc_list, IDC_CW_SC_LIST);
+            640, &w->sc_list, IDC_CW_SC_LIST, 0);
       if (!w->sc_hwnd)
          return;
       cw_table_column(w, w->sc_list, 0, "Shortcut", 160);
