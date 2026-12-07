@@ -408,6 +408,59 @@ int main(void)
          }
       }
       if (ow) ShowWindow(ow, SW_HIDE);
+      /* Controls: the rows of the pad, then the settings page */
+      {
+         rarch_system_info_t *sys = &runloop_state_get_ptr()->system;
+         unsigned k;
+         for (k = 0; k < RARCH_CUSTOM_BIND_LIST_END; k++)
+            test_settings.uints.input_remap_ids[0][k] = RARCH_UNMAPPED;
+         test_settings.uints.input_libretro_device[0] = RETRO_DEVICE_JOYPAD;
+         test_settings.uints.input_remap_ports[0]     = 0;
+         memset(sys->input_desc_btn, 0, sizeof(sys->input_desc_btn));
+         sys->input_desc_btn[0][RETRO_DEVICE_ID_JOYPAD_B] = "Jump";
+         sys->input_desc_btn[0][RETRO_DEVICE_ID_JOYPAD_A] = "Shoot";
+      }
+      send_command(hwnd, IDM_CW_CONTROLS);
+      pump(data, 300);
+      ow = find_class_window("RetroArchCompanionControls");
+      CHECK(ow && IsWindowVisible(ow), "Controls window shown");
+      {
+         HWND body = ow ? FindWindowExA(ow, NULL, "RetroArchCompanionControlsBody", NULL) : NULL;
+         HWND bind = body ? GetDlgItem(body, IDC_CW_CTL_ROW_FIRST) : NULL;
+         HWND page = body ? GetDlgItem(body, IDC_CW_CTL_PAGE) : NULL;
+         char before[128], after[128];
+         CHECK(bind && GetDlgItem(body, IDC_CW_CTL_ROW_FIRST + 3)
+               && !GetDlgItem(body, IDC_CW_CTL_ROW_FIRST + 6), "a row for each of the 2 inputs");
+         CHECK(body && GetDlgItem(body, IDC_CW_CTL_PORT) && GetDlgItem(body, IDC_CW_CTL_DEVICE),
+               "port and device type drop-downs");
+         if (bind)
+         {
+            GetWindowTextA(bind, before, sizeof(before));
+            SendMessageA(ow, WM_COMMAND, MAKEWPARAM(IDC_CW_CTL_ROW_FIRST + 2, BN_CLICKED),
+                  (LPARAM)GetDlgItem(body, IDC_CW_CTL_ROW_FIRST + 2));
+            GetWindowTextA(bind, after, sizeof(after));
+            CHECK(!string_is_equal(before, after) && string_starts_with(after, "Btn"),
+                  "Default maps the pad's input (%s -> %s)", before, after);
+            SendMessageA(ow, WM_COMMAND, MAKEWPARAM(IDC_CW_CTL_ROW_FIRST + 1, BN_CLICKED),
+                  (LPARAM)GetDlgItem(body, IDC_CW_CTL_ROW_FIRST + 1));
+            GetWindowTextA(bind, after, sizeof(after));
+            CHECK(string_is_equal(before, after), "Clear unmaps it (%s)", after);
+            SendMessageA(ow, WM_COMMAND, MAKEWPARAM(IDC_CW_CTL_ROW_FIRST, BN_CLICKED), (LPARAM)bind);
+            GetWindowTextA(bind, after, sizeof(after));
+            CHECK(!string_is_equal(before, after), "a click waits for a button (%s)", after);
+         }
+         if (page)
+         {
+            SendMessageA(ow, WM_COMMAND, MAKEWPARAM(IDC_CW_CTL_PAGE, BN_CLICKED), (LPARAM)page);
+            pump(data, 300);
+            body = FindWindowExA(ow, NULL, "RetroArchCompanionControlsBody", NULL);
+            CHECK(body && GetDlgItem(body, IDC_CW_CTL_ROW_FIRST)
+                  && !GetDlgItem(body, IDC_CW_CTL_ROW_FIRST + 3 * 4 + 12),
+                  "the settings page replaces the rows");
+            CHECK(body && GetDlgItem(body, IDC_CW_CTL_ROW_FIRST + 1), "each setting has a Reset");
+         }
+      }
+      if (ow) ShowWindow(ow, SW_HIDE);
       send_command(hwnd, IDM_CW_SHADER_PARAMS);
       pump(data, 300);
       ow = find_class_window("RetroArchCompanionShaderParams");

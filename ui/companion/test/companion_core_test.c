@@ -65,8 +65,10 @@
 #include "../../../gfx/video_driver.h"
 #include "../../../gfx/video_shader_parse.h"
 #include "../../../paths.h"
+#include "../../../menu/menu_input.h"
 #include "../../../config.def.h"
 #include "../companion_core.h"
+#include "../companion_controls.h"
 
 extern char stub_match_push_path[];
 extern unsigned stub_match_pushes;
@@ -2512,6 +2514,117 @@ static int dock_slot_of(const companion_dock_layout_t *l, enum companion_dock_id
    return companion_dock_find(l, p, &side, &idx) ? idx : -1;
 }
 
+extern uint32_t stub_held;
+extern int stub_setting_changes;
+
+static void test_controls(void)
+{
+   companion_controls_t c;
+   companion_controls_row_t row;
+   rarch_system_info_t *sys = &runloop_state_get_ptr()->system;
+   rarch_setting_t *list[COMPANION_CONTROLS_SETTINGS_MAX];
+   unsigned i, value, decimals;
+   double min, max, step;
+   char text[64], core[64], title[128];
+   bool current;
+
+   memset(&test_settings.uints.input_remap_ids, 0,
+         sizeof(test_settings.uints.input_remap_ids));
+   for (i = 0; i < RARCH_CUSTOM_BIND_LIST_END; i++)
+      test_settings.uints.input_remap_ids[0][i] = RARCH_UNMAPPED;
+   test_settings.uints.input_libretro_device[0] = RETRO_DEVICE_JOYPAD;
+   test_settings.uints.input_remap_ports[0]     = 0;
+   memset(sys->input_desc_btn, 0, sizeof(sys->input_desc_btn));
+   sys->input_desc_btn[0][RETRO_DEVICE_ID_JOYPAD_B] = "Jump";
+   sys->input_desc_btn[0][RETRO_DEVICE_ID_JOYPAD_A] = "Shoot";
+   companion_controls_init(&c);
+
+   CHECK(companion_controls_mapped_port(&c) == 0, "mapped port");
+   CHECK(companion_controls_kind(&c) == COMPANION_CONTROLS_JOYPAD, "kind");
+   CHECK(companion_controls_row_count(&c) == 2, "two rows, got %u",
+         (unsigned)companion_controls_row_count(&c));
+   CHECK(companion_controls_row(&c, 0, &row)
+         && !strcmp(row.label, "Jump") && row.has_default
+         && !strcmp(row.mapped, RARCH_NO_BIND), "row 0 unmapped: %s", row.mapped);
+
+   /* Default maps the pad's own input; Clear takes it away */
+   companion_controls_set_default(&c, RETRO_DEVICE_ID_JOYPAD_B);
+   companion_controls_row(&c, 0, &row);
+   CHECK(!strcmp(row.mapped, "Btn0"), "default maps Btn0: %s", row.mapped);
+   companion_controls_clear(&c, RETRO_DEVICE_ID_JOYPAD_B, false);
+   companion_controls_row(&c, 0, &row);
+   CHECK(!strcmp(row.mapped, RARCH_NO_BIND), "clear unmaps: %s", row.mapped);
+
+   /* Detect: everything let go, a button held, let go again */
+   stub_held = 1U << RETRO_DEVICE_ID_JOYPAD_START;
+   companion_controls_detect_start(&c, RETRO_DEVICE_ID_JOYPAD_A, false);
+   CHECK(!companion_controls_detect_iterate(&c), "held at start does nothing");
+   stub_held = 0;
+   companion_controls_detect_iterate(&c);
+   stub_held = 1U << RETRO_DEVICE_ID_JOYPAD_START;
+   companion_controls_detect_iterate(&c);
+   CHECK(c.detecting && test_settings.uints.input_remap_ids[0]
+         [RETRO_DEVICE_ID_JOYPAD_START] == RARCH_UNMAPPED, "set on release");
+   stub_held = 0;
+   CHECK(companion_controls_detect_iterate(&c) && !c.detecting
+         && test_settings.uints.input_remap_ids[0]
+         [RETRO_DEVICE_ID_JOYPAD_START] == RETRO_DEVICE_ID_JOYPAD_A,
+         "set once let go");
+
+   /* A keyboard device lists keys */
+   strlcpy(key_descriptors[0].desc, "Space", sizeof(key_descriptors[0].desc));
+   key_descriptors[0].key = RETROK_SPACE;
+   test_settings.uints.input_libretro_device[0] = RETRO_DEVICE_KEYBOARD;
+   CHECK(companion_controls_kind(&c) == COMPANION_CONTROLS_KEYBOARD, "keyboard");
+   CHECK(companion_controls_row_count(&c) == 1, "one key row");
+   test_settings.uints.input_keymapper_ids[0][RETRO_DEVICE_ID_JOYPAD_A]
+      = RETROK_SPACE;
+   companion_controls_clear(&c, RETROK_SPACE, true);
+   CHECK(test_settings.uints.input_keymapper_ids[0][RETRO_DEVICE_ID_JOYPAD_A]
+         == RETROK_FIRST, "key cleared");
+
+   /* The rows are stale when the device changes, not before */
+   test_settings.uints.input_libretro_device[0] = RETRO_DEVICE_JOYPAD;
+   companion_controls_mark_built(&c);
+   CHECK(!companion_controls_stale(&c), "fresh");
+   test_settings.uints.input_libretro_device[0] = RETRO_DEVICE_ANALOG;
+   CHECK(companion_controls_stale(&c), "device changed");
+
+   /* The device list and the title */
+   CHECK(companion_controls_device_count(&c) == 3, "three device types");
+   CHECK(companion_controls_device(&c, 2, &value, text, sizeof(text), &current)
+         && current && value == RETRO_DEVICE_ANALOG, "analog is current");
+   companion_controls_set_device(&c, RETRO_DEVICE_JOYPAD);
+   CHECK(test_settings.uints.input_libretro_device[0] == RETRO_DEVICE_JOYPAD,
+         "device set");
+   companion_controls_title(&c, core, sizeof(core), title, sizeof(title));
+   CHECK(title[0], "title for the port");
+
+   /* The settings page: how each entry is edited */
+   CHECK(companion_controls_settings(COMPANION_CONTROLS_GROUP_TURBO, list,
+            COMPANION_CONTROLS_SETTINGS_MAX) == 2, "two turbo entries");
+   CHECK(companion_msetting_kind(list[0]) == COMPANION_MSETTING_CHECK
+         && companion_msetting_kind(list[1]) == COMPANION_MSETTING_SPIN,
+         "turbo kinds");
+   CHECK(companion_controls_settings(COMPANION_CONTROLS_GROUP_ANALOG, list,
+            COMPANION_CONTROLS_SETTINGS_MAX) == 1, "analog is filtered");
+   CHECK(companion_msetting_kind(list[0]) == COMPANION_MSETTING_SLIDER, "slider");
+   companion_msetting_range(list[0], &min, &max, &step, &decimals);
+   CHECK(min == 0.0 && max == 1.0 && decimals == 2, "float range %g %g %u",
+         min, max, decimals);
+   stub_setting_changes = 0;
+   companion_msetting_set(list[0], 0.5);
+   CHECK(companion_msetting_get(list[0]) == 0.5 && stub_setting_changes == 1,
+         "float set");
+   companion_msetting_reset(list[0]);
+   CHECK(companion_msetting_get(list[0]) == 0.0, "float reset");
+   companion_controls_settings(COMPANION_CONTROLS_GROUP_HAPTIC, list,
+         COMPANION_CONTROLS_SETTINGS_MAX);
+   CHECK(companion_msetting_choice_count(list[0]) == 5, "five choices");
+   CHECK(companion_msetting_choice(list[0], 2, &value, text, sizeof(text))
+         && value == 50 && !strcmp(text, "50%"), "choice 2: %s", text);
+}
+
 static void test_dock_model(void)
 {
    companion_dock_layout_t l, back;
@@ -3117,6 +3230,7 @@ int main(void)
    test_dock_rows();
    test_place_window();
    test_dock_model();
+   test_controls();
    teardown();
    if (fails)
    {

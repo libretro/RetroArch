@@ -84,6 +84,7 @@
 #include "../ui_companion_driver.h"
 #include "../companion/companion_core.h"
 #include "../companion/companion_thumbs.h"
+#include "../companion/companion_controls.h"
 #include "ui_win32.h"
 
 #include <encodings/utf.h>
@@ -659,8 +660,13 @@ static int cw_file_icon(const char *path, DWORD attrs, UINT flags)
 #define COMPANION_WIN32_CORES_MIN_H 400
 #define COMPANION_WIN32_OPTS_CLASS  "RetroArchCompanionCoreOptions"
 #define COMPANION_WIN32_OPTS_BODY_CLASS "RetroArchCompanionCoreOptionsBody"
+#define COMPANION_WIN32_CTL_CLASS  "RetroArchCompanionControls"
+#define COMPANION_WIN32_CTL_BODY_CLASS "RetroArchCompanionControlsBody"
 /* Most option rows its window lays out */
 #define CW_OPTS_ROW_MAX            16000
+/* Controls: the most input rows, and settings of the settings page */
+#define CW_CTL_ROW_MAX             4000
+#define CW_CTL_SETTINGS_MAX        (3 * COMPANION_CONTROLS_SETTINGS_MAX)
 #define COMPANION_WIN32_SHP_CLASS   "RetroArchCompanionShaderParams"
 #define COMPANION_WIN32_SET_CLASS   "RetroArchCompanionOptions"
 #define COMPANION_WIN32_SC_CLASS    "RetroArchCompanionShortcuts"
@@ -825,6 +831,16 @@ typedef struct ui_companion_win32_wimp
    unsigned opts_serial;               /* the option layout it shows */
    int opts_scroll, opts_height;       /* body offset and height, px */
    bool opts_built;
+   /* Controls (Qt's Controls dialog): the shared state, and the window's */
+   HWND ctl_hwnd, ctl_body, ctl_tips;
+   companion_controls_t ctl;
+   HFONT ctl_bold;
+   int ctl_scroll, ctl_height;         /* body offset and height, px */
+   int ctl_detect_id;                  /* the bind button waiting for a press */
+   bool ctl_built, ctl_syncing;
+   rarch_setting_t *ctl_adc;           /* the Analog to Digital Type setting */
+   rarch_setting_t *ctl_settings[CW_CTL_SETTINGS_MAX];
+   size_t ctl_nsettings;
    HWND shp_hwnd, shp_list, shp_edit;  /* Shader Parameters */
    /* The list is virtual: the rows it shows, 0 for the one line
     * saying there are none */
@@ -3046,6 +3062,9 @@ static void cw_info_toggle(ui_companion_win32_wimp_t *w)
  * handed back once a quick menu window is gone (lparam: that window). */
 #define CW_WM_CYCLE        (WM_APP + 0x0513)
 #define CW_WM_CYCLE_FOCUS  (WM_APP + 0x0514)
+/* The Controls window lays itself out again, from outside the
+ * notification of the control that asked */
+#define CW_WM_CONTROLS     (WM_APP + 0x0515)
 
 /* Run loop thread only: put one line into the edit. */
 static void cw_log_commit(ui_companion_win32_wimp_t *w, const char *line)
@@ -3553,17 +3572,26 @@ static void cw_actions_popup(ui_companion_win32_wimp_t *w, HWND owner,
  * are open and when the layout is stale come from the companion. Values
  * are written when the core flushes, as the menu's are. */
 
-static HWND cw_opts_ctl(ui_companion_win32_wimp_t *w, const char *cls,
+/* A control of a scrolled body, in the GUI font */
+static HWND cw_body_ctl(HWND body, const char *cls,
       const char *text, DWORD style, DWORD ex_style, int id,
       int x, int y, int cx, int cy)
 {
    HWND h = cw_create(ex_style, cls, text, WS_CHILD | WS_VISIBLE | style,
-         x, y, cx, cy, w->opts_body, (HMENU)(UINT_PTR_COMPAT)id,
+         x, y, cx, cy, body, (HMENU)(UINT_PTR_COMPAT)id,
          GetModuleHandleA(NULL), NULL);
    if (h)
       SendMessageA(h, WM_SETFONT,
             (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
    return h;
+}
+
+static HWND cw_opts_ctl(ui_companion_win32_wimp_t *w, const char *cls,
+      const char *text, DWORD style, DWORD ex_style, int id,
+      int x, int y, int cx, int cy)
+{
+   return cw_body_ctl(w->opts_body, cls, text, style, ex_style, id,
+         x, y, cx, cy);
 }
 
 /* "<label>: <file>" for the file in use by action list @which */
@@ -3587,12 +3615,11 @@ static bool cw_opts_file(ui_companion_win32_wimp_t *w,
 }
 
 /* The option's own description, on hover */
-static void cw_opts_tip(ui_companion_win32_wimp_t *w, HWND ctl,
-      const char *info)
+static void cw_body_tip(HWND tips, HWND body, HWND ctl, const char *info)
 {
    CW_AW(TOOLINFOA, TOOLINFOW) ti;
    cw_tchar *t;
-   if (!w->opts_tips || !ctl || !info || !*info)
+   if (!tips || !ctl || !info || !*info)
       return;
    t = cw_t(info);
    memset(&ti, 0, sizeof(ti));
@@ -3603,40 +3630,81 @@ static void cw_opts_tip(ui_companion_win32_wimp_t *w, HWND ctl,
    ti.cbSize   = sizeof(ti);
 #endif
    ti.uFlags   = TTF_IDISHWND | TTF_SUBCLASS;
-   ti.hwnd     = w->opts_body;
+   ti.hwnd     = body;
    ti.uId      = (UINT_PTR_COMPAT)ctl;
    ti.lpszText = t;
-   SendMessageA(w->opts_tips, CW_AW(TTM_ADDTOOLA, TTM_ADDTOOLW), 0,
+   SendMessageA(tips, CW_AW(TTM_ADDTOOLA, TTM_ADDTOOLW), 0,
          (LPARAM)&ti);
    free(t);
 }
 
+static void cw_opts_tip(ui_companion_win32_wimp_t *w, HWND ctl,
+      const char *info)
+{
+   cw_body_tip(w->opts_tips, w->opts_body, ctl, info);
+}
+
 /* Moves the body to @pos pixels down its content, within what there is,
  * and sets the frame's scroll bar to match */
-static void cw_opts_scroll_to(ui_companion_win32_wimp_t *w, int pos)
+static int cw_body_scroll_to(HWND frame, HWND body, int content, int pos)
 {
    RECT rc;
    SCROLLINFO si;
    int max, height;
-   GetClientRect(w->opts_hwnd, &rc);
-   max = w->opts_height - rc.bottom;
+   GetClientRect(frame, &rc);
+   max = content - rc.bottom;
    if (max < 0)
       max = 0;
    if (pos > max)
       pos = max;
    if (pos < 0)
       pos = 0;
-   w->opts_scroll = pos;
-   height = w->opts_height > rc.bottom ? w->opts_height : rc.bottom;
-   SetWindowPos(w->opts_body, NULL, 0, -pos, rc.right, height,
+   height = content > rc.bottom ? content : rc.bottom;
+   SetWindowPos(body, NULL, 0, -pos, rc.right, height,
          SWP_NOZORDER | SWP_NOACTIVATE);
    memset(&si, 0, sizeof(si));
    si.cbSize = sizeof(si);
    si.fMask  = SIF_RANGE | SIF_PAGE | SIF_POS | SIF_DISABLENOSCROLL;
-   si.nMax   = w->opts_height > 0 ? w->opts_height - 1 : 0;
+   si.nMax   = content > 0 ? content - 1 : 0;
    si.nPage  = (UINT)rc.bottom;
    si.nPos   = pos;
-   SetScrollInfo(w->opts_hwnd, SB_VERT, &si, TRUE);
+   SetScrollInfo(frame, SB_VERT, &si, TRUE);
+   return pos;
+}
+
+/* A scroll bar or wheel message of the frame: where the body goes */
+static int cw_body_scroll_msg(ui_companion_win32_wimp_t *w, HWND frame,
+      int content, int pos, UINT msg, WPARAM wparam)
+{
+   int line = CW_S(w, 30);
+   if (msg == WM_MOUSEWHEEL)
+      return pos - (int)((short)HIWORD(wparam)) * 3 * line / WHEEL_DELTA;
+   {
+      SCROLLINFO si;
+      memset(&si, 0, sizeof(si));
+      si.cbSize = sizeof(si);
+      si.fMask  = SIF_ALL;
+      GetScrollInfo(frame, SB_VERT, &si);
+      switch (LOWORD(wparam))
+      {
+         case SB_LINEUP:        return pos - line;
+         case SB_LINEDOWN:      return pos + line;
+         case SB_PAGEUP:        return pos - (int)si.nPage;
+         case SB_PAGEDOWN:      return pos + (int)si.nPage;
+         case SB_THUMBTRACK:
+         case SB_THUMBPOSITION: return si.nTrackPos;
+         case SB_TOP:           return 0;
+         case SB_BOTTOM:        return content;
+         default:               break;
+      }
+   }
+   return pos;
+}
+
+static void cw_opts_scroll_to(ui_companion_win32_wimp_t *w, int pos)
+{
+   w->opts_scroll = cw_body_scroll_to(w->opts_hwnd, w->opts_body,
+         w->opts_height, pos);
 }
 
 /* A drop-down that is not open leaves the wheel to the window, or
@@ -3645,9 +3713,10 @@ static LRESULT CALLBACK cw_opts_combo_proc(HWND hwnd, UINT msg, WPARAM wparam,
       LPARAM lparam)
 {
    ui_companion_win32_wimp_t *w = g_win32_wimp;
-   if (     w && w->opts_hwnd && msg == WM_MOUSEWHEEL
+   if (     w && msg == WM_MOUSEWHEEL
          && !SendMessageA(hwnd, CB_GETDROPPEDSTATE, 0, 0))
-      return SendMessageA(w->opts_hwnd, WM_MOUSEWHEEL, wparam, lparam);
+      return SendMessageA(GetParent(GetParent(hwnd)), WM_MOUSEWHEEL,
+            wparam, lparam);
    return CwCallWindowProc(w && w->opts_combo_proc
          ? w->opts_combo_proc : CwDefWindowProc, hwnd, msg, wparam, lparam);
 }
@@ -3860,6 +3929,7 @@ static void cw_window_persist(ui_companion_win32_wimp_t *w, HWND hwnd,
 /* --- Window cycle (companion_core_cycle_*) --------------------------- */
 
 static void cw_opts_show(ui_companion_win32_wimp_t *w);
+static void cw_ctl_show(ui_companion_win32_wimp_t *w);
 static void cw_shp_show(ui_companion_win32_wimp_t *w);
 
 static enum companion_cycle_window cw_cycle_window_of(
@@ -3871,6 +3941,8 @@ static enum companion_cycle_window cw_cycle_window_of(
       return COMPANION_CYCLE_MAIN;
    if (hwnd == w->opts_hwnd)
       return COMPANION_CYCLE_CORE_OPTIONS;
+   if (hwnd == w->ctl_hwnd)
+      return COMPANION_CYCLE_CONTROLS;
    if (hwnd == w->shp_hwnd)
       return COMPANION_CYCLE_SHADERS;
    return COMPANION_CYCLE_INACTIVE;
@@ -3883,6 +3955,7 @@ static HWND cw_cycle_hwnd(const ui_companion_win32_wimp_t *w,
    {
       case COMPANION_CYCLE_MAIN:         return w->hwnd;
       case COMPANION_CYCLE_CORE_OPTIONS: return w->opts_hwnd;
+      case COMPANION_CYCLE_CONTROLS:     return w->ctl_hwnd;
       case COMPANION_CYCLE_SHADERS:      return w->shp_hwnd;
       default:                           break;
    }
@@ -3901,16 +3974,20 @@ static bool cw_cycle_step(ui_companion_win32_wimp_t *w, bool from_retroarch)
 {
    enum companion_cycle_window show, hide;
    HWND old;
-   /* No Controls window here: the cycle passes over it */
    if (!companion_core_cycle_step(w->core, from_retroarch,
             COMPANION_CYCLE_MASK(COMPANION_CYCLE_MAIN)
           | COMPANION_CYCLE_MASK(COMPANION_CYCLE_CORE_OPTIONS)
+          | COMPANION_CYCLE_MASK(COMPANION_CYCLE_CONTROLS)
           | COMPANION_CYCLE_MASK(COMPANION_CYCLE_SHADERS), &show, &hide))
       return false;
    switch (show)
    {
       case COMPANION_CYCLE_CORE_OPTIONS:
          cw_opts_show(w);
+         cw_cycle_lower(w->hwnd);
+         break;
+      case COMPANION_CYCLE_CONTROLS:
+         cw_ctl_show(w);
          cw_cycle_lower(w->hwnd);
          break;
       case COMPANION_CYCLE_SHADERS:
@@ -3989,6 +4066,7 @@ static LRESULT CALLBACK cw_cycle_keyboard_hook(int code, WPARAM wparam, LPARAM l
    ui_companion_win32_wimp_t *w = g_win32_wimp;
    if (     code == HC_ACTION
          && w
+         && !w->ctl.detecting
          && cw_cycle_window_of(w, GetForegroundWindow()) != COMPANION_CYCLE_INACTIVE)
    {
       bool down = !(lparam & 0x80000000L);
@@ -4118,34 +4196,10 @@ static LRESULT CALLBACK cw_opts_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
          }
          return 0;
       case WM_VSCROLL:
-         if (w && w->opts_body)
-         {
-            SCROLLINFO si;
-            int pos  = w->opts_scroll;
-            int line = CW_S(w, 30);
-            memset(&si, 0, sizeof(si));
-            si.cbSize = sizeof(si);
-            si.fMask  = SIF_ALL;
-            GetScrollInfo(hwnd, SB_VERT, &si);
-            switch (LOWORD(wparam))
-            {
-               case SB_LINEUP:        pos -= line;              break;
-               case SB_LINEDOWN:      pos += line;              break;
-               case SB_PAGEUP:        pos -= (int)si.nPage;     break;
-               case SB_PAGEDOWN:      pos += (int)si.nPage;     break;
-               case SB_THUMBTRACK:
-               case SB_THUMBPOSITION: pos = si.nTrackPos;       break;
-               case SB_TOP:           pos = 0;                  break;
-               case SB_BOTTOM:        pos = w->opts_height;     break;
-               default:               return 0;
-            }
-            cw_opts_scroll_to(w, pos);
-         }
-         return 0;
       case WM_MOUSEWHEEL:
          if (w && w->opts_body)
-            cw_opts_scroll_to(w, w->opts_scroll
-                  - (int)((short)HIWORD(wparam)) * 3 * CW_S(w, 30) / WHEEL_DELTA);
+            cw_opts_scroll_to(w, cw_body_scroll_msg(w, hwnd, w->opts_height,
+                     w->opts_scroll, msg, wparam));
          return 0;
       case WM_CTLCOLORSTATIC:
          {
@@ -4356,6 +4410,810 @@ static void cw_opts_show(ui_companion_win32_wimp_t *w)
    cw_quick_menu_opacity(w->opts_hwnd, companion_core_quick_menu_opacity());
    ShowWindow(w->opts_hwnd, SW_SHOW);
    SetForegroundWindow(w->opts_hwnd);
+}
+
+/* --- Controls window (Qt's Controls dialog) ---------------------------
+ * The port, its device type and the core's inputs, each with the
+ * controller button that gives it; the settings page has the turbo,
+ * haptic and analog entries. The state and what a click does are
+ * companion_controls.c; this draws it in a scrolled body. */
+
+#define CW_CTL_ID_STEP 4 /* ids per setting: control, Reset, edit, spin */
+
+static HWND cw_ctl_ctl(ui_companion_win32_wimp_t *w, const char *cls,
+      const char *text, DWORD style, DWORD ex_style, int id,
+      int x, int y, int cx, int cy)
+{
+   return cw_body_ctl(w->ctl_body, cls, text, style, ex_style, id,
+         x, y, cx, cy);
+}
+
+static void cw_ctl_scroll_to(ui_companion_win32_wimp_t *w, int pos)
+{
+   w->ctl_scroll = cw_body_scroll_to(w->ctl_hwnd, w->ctl_body,
+         w->ctl_height, pos);
+}
+
+static void cw_ctl_post_build(ui_companion_win32_wimp_t *w)
+{
+   w->ctl_built = false;
+   if (w->ctl_hwnd)
+      PostMessageA(w->ctl_hwnd, CW_WM_CONTROLS, 0, 0);
+}
+
+/* A drop-down that passes the wheel on to the scrolled body */
+static HWND cw_ctl_combo(ui_companion_win32_wimp_t *w, int id,
+      int x, int y, int cx, int h)
+{
+   HWND combo = cw_ctl_ctl(w, "COMBOBOX", "", WS_TABSTOP | WS_VSCROLL
+         | CBS_DROPDOWNLIST, 0, id, x, y, cx, h + CW_S(w, 200));
+   if (combo)
+   {
+      WNDPROC prev = (WNDPROC)CwSetWindowLongPtr(combo, GWLP_WNDPROC,
+            (LONG_PTR)cw_opts_combo_proc);
+      if (!w->opts_combo_proc)
+         w->opts_combo_proc = prev;
+   }
+   return combo;
+}
+
+static void cw_ctl_add_item(HWND combo, const char *text, unsigned value,
+      bool current)
+{
+   LRESULT i = cw_send_text(combo, CB_ADDSTRING, 0, text);
+   SendMessageA(combo, CB_SETITEMDATA, (WPARAM)i, (LPARAM)value);
+   if (current)
+      SendMessageA(combo, CB_SETCURSEL, (WPARAM)i, 0);
+}
+
+/* The choices of a setting, its value the one selected */
+static void cw_ctl_fill_choices(HWND combo, rarch_setting_t *setting)
+{
+   size_t i, n   = companion_msetting_choice_count(setting);
+   double now    = companion_msetting_get(setting);
+   for (i = 0; i < n; i++)
+   {
+      unsigned value;
+      char text[NAME_MAX_LENGTH];
+      if (!companion_msetting_choice(setting, i, &value, text, sizeof(text)))
+         break;
+      cw_ctl_add_item(combo, text, value, (double)value == now);
+   }
+}
+
+/* The text of an input's button */
+static void cw_ctl_bind_text(const ui_companion_win32_wimp_t *w,
+      const companion_controls_row_t *row, char *s, size_t len)
+{
+   if (     w->ctl.detecting
+         && w->ctl.detect_descriptor == row->descriptor
+         && w->ctl.detect_keyboard   == row->keyboard)
+      strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CONTROLS_DETECT), len);
+   else
+      strlcpy(s, row->mapped, len);
+}
+
+static void cw_ctl_number_text(const rarch_setting_t *setting, double value,
+      char *s, size_t len)
+{
+   double min, max, step;
+   unsigned decimals;
+   companion_msetting_range(setting, &min, &max, &step, &decimals);
+   snprintf(s, len, "%.*f", (int)decimals, value);
+}
+
+static int cw_ctl_slider_steps(const rarch_setting_t *setting)
+{
+   double min, max, step, n;
+   unsigned decimals;
+   companion_msetting_range(setting, &min, &max, &step, &decimals);
+   n = step > 0.0 ? (max - min) / step : 100.0;
+   if (n < 1.0)
+      n = 1.0;
+   if (n > 10000.0)
+      n = 10000.0;
+   return (int)(n + 0.5);
+}
+
+static void cw_ctl_set_slider(HWND body, int id, const rarch_setting_t *setting,
+      double value)
+{
+   double min, max, step;
+   unsigned decimals;
+   int steps = cw_ctl_slider_steps(setting);
+   HWND bar  = GetDlgItem(body, id);
+   companion_msetting_range(setting, &min, &max, &step, &decimals);
+   if (bar && max > min)
+      SendMessageA(bar, TBM_SETPOS, TRUE,
+            (LPARAM)(int)((value - min) * steps / (max - min) + 0.5));
+}
+
+/* The value of settings entry si in its controls, without a layout */
+static void cw_ctl_sync_setting(ui_companion_win32_wimp_t *w, size_t si)
+{
+   rarch_setting_t *setting = w->ctl_settings[si];
+   int id    = IDC_CW_CTL_ROW_FIRST + CW_CTL_ID_STEP * (int)si;
+   double v  = companion_msetting_get(setting);
+   HWND c    = GetDlgItem(w->ctl_body, id);
+   char text[64];
+   w->ctl_syncing = true;
+   switch (companion_msetting_kind(setting))
+   {
+      case COMPANION_MSETTING_CHECK:
+         if (c)
+            SendMessageA(c, BM_SETCHECK, v != 0.0 ? BST_CHECKED
+                  : BST_UNCHECKED, 0);
+         break;
+      case COMPANION_MSETTING_COMBO:
+         if (c)
+         {
+            int i, n = (int)SendMessageA(c, CB_GETCOUNT, 0, 0);
+            for (i = 0; i < n; i++)
+               if ((double)SendMessageA(c, CB_GETITEMDATA, (WPARAM)i, 0) == v)
+               {
+                  SendMessageA(c, CB_SETCURSEL, (WPARAM)i, 0);
+                  break;
+               }
+         }
+         break;
+      case COMPANION_MSETTING_SLIDER:
+         cw_ctl_set_slider(w->ctl_body, id, setting, v);
+         if ((c = GetDlgItem(w->ctl_body, id + 2)))
+         {
+            cw_ctl_number_text(setting, v, text, sizeof(text));
+            cw_set_text(c, text);
+         }
+         break;
+      case COMPANION_MSETTING_SPIN:
+      case COMPANION_MSETTING_FLOAT:
+         if (c)
+         {
+            cw_ctl_number_text(setting, v, text, sizeof(text));
+            cw_set_text(c, text);
+         }
+         break;
+      default:
+         break;
+   }
+   w->ctl_syncing = false;
+}
+
+/* The text of the bind buttons as it is now */
+static void cw_ctl_sync(ui_companion_win32_wimp_t *w)
+{
+   size_t r, n, s;
+   char text[COMPANION_CONTROLS_BIND_LEN];
+   HWND c;
+   if (!w->ctl_body)
+      return;
+   if (w->ctl.settings_page)
+   {
+      for (s = 0; s < w->ctl_nsettings; s++)
+         cw_ctl_sync_setting(w, s);
+      return;
+   }
+   n = companion_controls_row_count(&w->ctl);
+   if (n > CW_CTL_ROW_MAX)
+      n = CW_CTL_ROW_MAX;
+   for (r = 0; r < n; r++)
+   {
+      companion_controls_row_t row;
+      if (!companion_controls_row(&w->ctl, r, &row))
+         break;
+      if (!(c = GetDlgItem(w->ctl_body, IDC_CW_CTL_ROW_FIRST + 3 * (int)r)))
+         continue;
+      cw_ctl_bind_text(w, &row, text, sizeof(text));
+      cw_set_text(c, text);
+   }
+   if (     (c = GetDlgItem(w->ctl_body, IDC_CW_CTL_FILE))
+         && cw_opts_file(w, COMPANION_ACTIONS_REMAPS, text, sizeof(text)))
+      cw_set_text(c, text);
+}
+
+static void cw_ctl_build_ports(ui_companion_win32_wimp_t *w, int *y, int width)
+{
+   HWND c;
+   unsigned i;
+   size_t n, types = companion_controls_device_count(&w->ctl);
+   unsigned mapped = companion_controls_mapped_port(&w->ctl);
+   unsigned remap  = companion_controls_remap_port(&w->ctl);
+   char text[NAME_MAX_LENGTH];
+   int m  = CW_S(w, 8);
+   int h  = CW_S(w, 24);
+   int x  = m;
+   int cw = CW_S(w, 90);
+   int lw = CW_S(w, 100);
+   int gap = CW_S(w, 6);
+
+   (void)width;
+   c = cw_ctl_combo(w, IDC_CW_CTL_PORT, x, *y, cw, h);
+   for (i = 0; c && i < MAX_USERS; i++)
+   {
+      companion_controls_port_label(i, text, sizeof(text));
+      cw_ctl_add_item(c, text, i, i == w->ctl.user);
+   }
+   x += cw + gap;
+   cw_ctl_ctl(w, "STATIC", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_REMAP_PORT),
+         SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX, 0, IDC_CW_CTL_LABEL,
+         x, *y, lw, h);
+   x += lw;
+   c = cw_ctl_combo(w, IDC_CW_CTL_MAPPED, x, *y, cw, h);
+   if (c)
+   {
+      cw_ctl_add_item(c, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NONE),
+            MAX_USERS, remap == MAX_USERS);
+      for (i = 0; i < MAX_USERS; i++)
+      {
+         companion_controls_port_label(i, text, sizeof(text));
+         cw_ctl_add_item(c, text, i, i == remap);
+      }
+   }
+   x += cw + gap;
+   cw_ctl_ctl(w, "STATIC", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_DEVICE_TYPE),
+         SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX, 0, IDC_CW_CTL_LABEL,
+         x, *y, lw, h);
+   x += lw;
+   c = cw_ctl_combo(w, IDC_CW_CTL_DEVICE, x, *y, CW_S(w, 170), h);
+   if (c)
+   {
+      if (mapped < MAX_USERS)
+         for (n = 0; n < types; n++)
+         {
+            unsigned device;
+            bool current;
+            if (!companion_controls_device(&w->ctl, n, &device, text,
+                     sizeof(text), &current))
+               break;
+            cw_ctl_add_item(c, text, device, current);
+         }
+      else
+      {
+         cw_ctl_add_item(c, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NONE), 0, true);
+         EnableWindow(c, FALSE);
+      }
+   }
+   x += CW_S(w, 170) + gap;
+   if (w->ctl_adc)
+   {
+      cw_ctl_ctl(w, "STATIC", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_ADC_TYPE),
+            SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX, 0, IDC_CW_CTL_LABEL,
+            x, *y, lw + CW_S(w, 20), h);
+      x += lw + CW_S(w, 20);
+      if ((c = cw_ctl_combo(w, IDC_CW_CTL_ADC, x, *y, CW_S(w, 150), h)))
+         cw_ctl_fill_choices(c, w->ctl_adc);
+   }
+   *y += CW_S(w, 34);
+}
+
+static void cw_ctl_build_rows(ui_companion_win32_wimp_t *w, int *y, int width)
+{
+   size_t r, n;
+   char core[NAME_MAX_LENGTH], who[NAME_MAX_LENGTH + 64];
+   char text[COMPANION_CONTROLS_BIND_LEN];
+   HWND c;
+   int m     = CW_S(w, 8);
+   int h     = CW_S(w, 24);
+   int pitch = CW_S(w, 30);
+   int lw    = CW_S(w, 150);
+   int bw    = CW_S(w, 70);
+   int dw    = CW_S(w, 80);
+   int cx    = m + lw + m;
+
+   companion_controls_title(&w->ctl, core, sizeof(core), who, sizeof(who));
+   c = cw_ctl_ctl(w, "STATIC", core, SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX
+         | SS_ENDELLIPSIS, 0, IDC_CW_CTL_LABEL, m, *y, lw, h);
+   if (c && w->ctl_bold)
+      SendMessageA(c, WM_SETFONT, (WPARAM)w->ctl_bold, TRUE);
+   c = cw_ctl_ctl(w, "STATIC", who, SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX
+         | SS_ENDELLIPSIS, 0, IDC_CW_CTL_LABEL, cx, *y,
+         width - cx - m - bw - dw - 2 * m, h);
+   if (c && w->ctl_bold)
+      SendMessageA(c, WM_SETFONT, (WPARAM)w->ctl_bold, TRUE);
+   *y += pitch;
+
+   if (companion_controls_kind(&w->ctl) == COMPANION_CONTROLS_NONE)
+   {
+      cw_ctl_ctl(w, "STATIC",
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CONTROLS_NO_MAPPING),
+            SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX, 0, IDC_CW_CTL_LABEL,
+            m, *y, width - 2 * m, h);
+      *y += pitch;
+      return;
+   }
+   n = companion_controls_row_count(&w->ctl);
+   if (n > CW_CTL_ROW_MAX)
+      n = CW_CTL_ROW_MAX;
+   for (r = 0; r < n; r++)
+   {
+      companion_controls_row_t row;
+      int id = IDC_CW_CTL_ROW_FIRST + 3 * (int)r;
+      if (!companion_controls_row(&w->ctl, r, &row))
+         break;
+      cw_ctl_ctl(w, "STATIC", row.label, SS_LEFT | SS_CENTERIMAGE
+            | SS_NOPREFIX | SS_ENDELLIPSIS, 0, IDC_CW_CTL_LABEL,
+            m, *y, lw, h);
+      cw_ctl_bind_text(w, &row, text, sizeof(text));
+      cw_ctl_ctl(w, "BUTTON", text, WS_TABSTOP | BS_PUSHBUTTON, 0, id,
+            cx, *y, width - cx - m - bw - dw - 2 * m, h);
+      cw_ctl_ctl(w, "BUTTON", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CLEAR_SETTING),
+            WS_TABSTOP | BS_PUSHBUTTON, 0, id + 1,
+            width - m - bw - dw - m, *y, bw, h);
+      if (row.has_default)
+         cw_ctl_ctl(w, "BUTTON",
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_BIND_DEFAULT),
+               WS_TABSTOP | BS_PUSHBUTTON, 0, id + 2,
+               width - m - dw, *y, dw, h);
+      *y += pitch;
+   }
+}
+
+/* One settings entry: its description, an editor for what it is, Reset */
+static void cw_ctl_build_setting(ui_companion_win32_wimp_t *w, size_t si,
+      int *y, int width)
+{
+   rarch_setting_t *setting = w->ctl_settings[si];
+   int id    = IDC_CW_CTL_ROW_FIRST + CW_CTL_ID_STEP * (int)si;
+   int m     = CW_S(w, 8);
+   int h     = CW_S(w, 24);
+   int lw    = CW_S(w, 200);
+   int rw    = CW_S(w, 60);
+   int cx    = m + lw + m;
+   int cwid  = width - cx - m - rw - CW_S(w, 4);
+   double min, max, step;
+   unsigned decimals;
+   HWND c;
+   char text[64];
+
+   companion_msetting_range(setting, &min, &max, &step, &decimals);
+   cw_ctl_ctl(w, "STATIC", setting->short_description ?
+         setting->short_description : "", SS_LEFT | SS_CENTERIMAGE
+         | SS_NOPREFIX | SS_ENDELLIPSIS | SS_NOTIFY, 0, IDC_CW_CTL_LABEL,
+         m, *y, lw, h);
+   switch (companion_msetting_kind(setting))
+   {
+      case COMPANION_MSETTING_CHECK:
+         cw_ctl_ctl(w, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, id,
+               cx, *y, cwid, h);
+         break;
+      case COMPANION_MSETTING_COMBO:
+         if ((c = cw_ctl_combo(w, id, cx, *y, cwid, h)))
+            cw_ctl_fill_choices(c, setting);
+         break;
+      case COMPANION_MSETTING_SLIDER:
+         {
+            int ew = CW_S(w, 70);
+            c = cw_ctl_ctl(w, "msctls_trackbar32", "", WS_TABSTOP
+                  | TBS_HORZ | TBS_NOTICKS, 0, id, cx, *y, cwid - ew - CW_S(w, 4), h);
+            if (c)
+               SendMessageA(c, TBM_SETRANGE, TRUE,
+                     MAKELONG(0, cw_ctl_slider_steps(setting)));
+            cw_ctl_ctl(w, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL | ES_RIGHT,
+                  WS_EX_CLIENTEDGE, id + 2, cx + cwid - ew, *y, ew, h);
+         }
+         break;
+      case COMPANION_MSETTING_SPIN:
+         c = cw_ctl_ctl(w, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL | ES_NUMBER
+               | ES_RIGHT, WS_EX_CLIENTEDGE, id, cx, *y, CW_S(w, 90), h);
+         if (c)
+         {
+            HWND ud = cw_ctl_ctl(w, "msctls_updown32", "", UDS_SETBUDDYINT
+                  | UDS_ARROWKEYS | UDS_ALIGNRIGHT | UDS_NOTHOUSANDS, 0,
+                  id + 3, 0, 0, 0, 0);
+            if (ud)
+            {
+               SendMessageA(ud, UDM_SETBUDDY, (WPARAM)c, 0);
+               SendMessageA(ud, UDM_SETRANGE32, (WPARAM)(int)min,
+                     (LPARAM)(max > 2147483647.0 ? 2147483647 : (int)max));
+            }
+         }
+         break;
+      case COMPANION_MSETTING_FLOAT:
+         cw_ctl_ctl(w, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL | ES_RIGHT,
+               WS_EX_CLIENTEDGE, id, cx, *y, CW_S(w, 90), h);
+         break;
+      default:
+         break;
+   }
+   cw_ctl_ctl(w, "BUTTON", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET),
+         WS_TABSTOP | BS_PUSHBUTTON, 0, id + 1, width - m - rw, *y, rw, h);
+   (void)text;
+   cw_ctl_sync_setting(w, si);
+   *y += CW_S(w, 30);
+}
+
+static void cw_ctl_build_settings(ui_companion_win32_wimp_t *w, int *y,
+      int width)
+{
+   static const enum msg_hash_enums titles[3] = {
+      MENU_ENUM_LABEL_VALUE_INPUT_TURBO_FIRE_SETTINGS,
+      MENU_ENUM_LABEL_VALUE_INPUT_HAPTIC_FEEDBACK_SETTINGS,
+      MENU_ENUM_LABEL_VALUE_QT_CONTROLS_ANALOG
+   };
+   int g;
+   int m = CW_S(w, 8);
+   w->ctl_nsettings = 0;
+   for (g = 0; g < 3; g++)
+   {
+      rarch_setting_t *list[COMPANION_CONTROLS_SETTINGS_MAX];
+      size_t i, n = companion_controls_settings(
+            (enum companion_controls_group)g, list, ARRAY_SIZE(list));
+      HWND c;
+      if (!n)
+         continue;
+      c = cw_ctl_ctl(w, "STATIC", msg_hash_to_str(titles[g]), SS_LEFT
+            | SS_CENTERIMAGE | SS_NOPREFIX, 0, IDC_CW_CTL_LABEL,
+            m, *y, width - 2 * m, CW_S(w, 24));
+      if (c && w->ctl_bold)
+         SendMessageA(c, WM_SETFONT, (WPARAM)w->ctl_bold, TRUE);
+      *y += CW_S(w, 28);
+      for (i = 0; i < n && w->ctl_nsettings < CW_CTL_SETTINGS_MAX; i++)
+      {
+         w->ctl_settings[w->ctl_nsettings] = list[i];
+         cw_ctl_build_setting(w, w->ctl_nsettings++, y, width);
+      }
+      *y += CW_S(w, 8);
+   }
+}
+
+static void cw_ctl_build(ui_companion_win32_wimp_t *w)
+{
+   RECT rc;
+   HWND c;
+   char text[PATH_MAX_LENGTH + NAME_MAX_LENGTH];
+   int width, y;
+   int m  = CW_S(w, 8);
+   int h  = CW_S(w, 24);
+   int bw = CW_S(w, 150);
+
+   if (!w->ctl_body)
+      return;
+   GetClientRect(w->ctl_hwnd, &rc);
+   width = rc.right > CW_S(w, 420) ? rc.right : CW_S(w, 420);
+   SendMessageA(w->ctl_hwnd, WM_SETREDRAW, FALSE, 0);
+   if (w->ctl_tips)
+      DestroyWindow(w->ctl_tips);
+   w->ctl_tips = NULL;
+   while ((c = GetWindow(w->ctl_body, GW_CHILD)))
+      DestroyWindow(c);
+   if (!w->ctl_bold)
+   {
+      LOGFONTA lf;
+      if (GetObjectA(GetStockObject(DEFAULT_GUI_FONT), sizeof(lf), &lf))
+      {
+         lf.lfWeight = FW_BOLD;
+         w->ctl_bold = CreateFontIndirectA(&lf);
+      }
+   }
+   w->ctl_adc = companion_controls_adc_setting(&w->ctl);
+   w->ctl_nsettings = 0;
+   y = m;
+
+   if (w->ctl.settings_page)
+   {
+      cw_ctl_ctl(w, "BUTTON", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK),
+            WS_TABSTOP | BS_PUSHBUTTON, 0, IDC_CW_CTL_PAGE,
+            width - m - bw, y, bw, h);
+      y += CW_S(w, 36);
+      cw_ctl_build_settings(w, &y, width);
+   }
+   else
+   {
+      if (companion_core_actions_build(w->core, COMPANION_ACTIONS_REMAPS))
+      {
+         if (cw_opts_file(w, COMPANION_ACTIONS_REMAPS, text, sizeof(text)))
+            cw_ctl_ctl(w, "STATIC", text, SS_LEFT | SS_CENTERIMAGE
+                  | SS_NOPREFIX | SS_ENDELLIPSIS, 0, IDC_CW_CTL_FILE, m, y,
+                  width - 3 * m - 2 * bw, h);
+         cw_ctl_ctl(w, "BUTTON",
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMAP_FILE_MANAGER_LIST),
+               WS_TABSTOP | BS_PUSHBUTTON, 0, IDC_CW_CTL_MANAGE,
+               width - 2 * m - 2 * bw, y, bw, h);
+      }
+      cw_ctl_ctl(w, "BUTTON", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SETTINGS_TAB),
+            WS_TABSTOP | BS_PUSHBUTTON, 0, IDC_CW_CTL_PAGE,
+            width - m - bw, y, bw, h);
+      y += CW_S(w, 36);
+      cw_ctl_build_ports(w, &y, width);
+      cw_ctl_build_rows(w, &y, width);
+   }
+
+   w->ctl_height = y + m;
+   w->ctl_built  = true;
+   companion_controls_mark_built(&w->ctl);
+   cw_ctl_scroll_to(w, w->ctl_scroll);
+   SendMessageA(w->ctl_hwnd, WM_SETREDRAW, TRUE, 0);
+   RedrawWindow(w->ctl_hwnd, NULL, NULL,
+         RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+}
+
+/* The window is shown or activated: the same rows move in place, others
+ * lay it out again */
+static void cw_ctl_refresh(ui_companion_win32_wimp_t *w)
+{
+   if (!w->ctl_body)
+      return;
+   if (!w->ctl_built || (!w->ctl.settings_page && companion_controls_stale(&w->ctl)))
+      cw_ctl_build(w);
+   else
+      cw_ctl_sync(w);
+}
+
+static void cw_ctl_set_number(ui_companion_win32_wimp_t *w, size_t si, HWND ctl,
+      bool slider)
+{
+   rarch_setting_t *setting = w->ctl_settings[si];
+   double min, max, step, v;
+   unsigned decimals;
+   char text[64];
+   int id = IDC_CW_CTL_ROW_FIRST + CW_CTL_ID_STEP * (int)si;
+   if (w->ctl_syncing)
+      return;
+   text[0] = '\0';
+   GetWindowTextA(ctl, text, sizeof(text));
+   if (!text[0])
+      return;
+   companion_msetting_range(setting, &min, &max, &step, &decimals);
+   v = atof(text);
+   if (v < min)
+      v = min;
+   if (v > max)
+      v = max;
+   companion_msetting_set(setting, v);
+   if (slider)
+   {
+      w->ctl_syncing = true;
+      cw_ctl_set_slider(w->ctl_body, id, setting, v);
+      w->ctl_syncing = false;
+   }
+}
+
+static void cw_ctl_command(ui_companion_win32_wimp_t *w, int id, int code,
+      HWND ctl)
+{
+   if (id == IDC_CW_CTL_MANAGE)
+   {
+      cw_actions_popup(w, w->ctl_hwnd, ctl, COMPANION_ACTIONS_REMAPS, NULL);
+      cw_ctl_post_build(w);
+      return;
+   }
+   if (id == IDC_CW_CTL_PAGE)
+   {
+      companion_controls_detect_stop(&w->ctl);
+      w->ctl.settings_page = !w->ctl.settings_page;
+      w->ctl_scroll        = 0;
+      cw_ctl_post_build(w);
+      return;
+   }
+   if (id == IDC_CW_CTL_PORT || id == IDC_CW_CTL_MAPPED
+         || id == IDC_CW_CTL_DEVICE || id == IDC_CW_CTL_ADC)
+   {
+      LRESULT sel;
+      unsigned value;
+      if (code != CBN_SELCHANGE
+            || (sel = SendMessageA(ctl, CB_GETCURSEL, 0, 0)) < 0)
+         return;
+      value = (unsigned)SendMessageA(ctl, CB_GETITEMDATA, (WPARAM)sel, 0);
+      companion_controls_detect_stop(&w->ctl);
+      if (id == IDC_CW_CTL_PORT)
+         w->ctl.user = value;
+      else if (id == IDC_CW_CTL_MAPPED)
+         companion_controls_set_remap_port(&w->ctl, value);
+      else if (id == IDC_CW_CTL_DEVICE)
+         companion_controls_set_device(&w->ctl, value);
+      else if (w->ctl_adc)
+         companion_msetting_set(w->ctl_adc, (double)value);
+      cw_ctl_post_build(w);
+      return;
+   }
+   if (id < IDC_CW_CTL_ROW_FIRST)
+      return;
+   if (!w->ctl.settings_page)
+   {
+      companion_controls_row_t row;
+      size_t r = (size_t)(id - IDC_CW_CTL_ROW_FIRST) / 3;
+      if (code != BN_CLICKED || !companion_controls_row(&w->ctl, r, &row))
+         return;
+      switch ((id - IDC_CW_CTL_ROW_FIRST) % 3)
+      {
+         case 0:
+            companion_controls_detect_start(&w->ctl, row.descriptor,
+                  row.keyboard);
+            break;
+         case 1:
+            companion_controls_detect_stop(&w->ctl);
+            companion_controls_clear(&w->ctl, row.descriptor, row.keyboard);
+            break;
+         default:
+            companion_controls_detect_stop(&w->ctl);
+            companion_controls_set_default(&w->ctl, row.descriptor);
+            break;
+      }
+      cw_ctl_refresh(w);
+      return;
+   }
+   {
+      size_t si = (size_t)(id - IDC_CW_CTL_ROW_FIRST) / CW_CTL_ID_STEP;
+      int part  = (id - IDC_CW_CTL_ROW_FIRST) % CW_CTL_ID_STEP;
+      rarch_setting_t *setting;
+      if (si >= w->ctl_nsettings || w->ctl_syncing)
+         return;
+      setting = w->ctl_settings[si];
+      if (part == 1)
+      {
+         if (code == BN_CLICKED)
+         {
+            companion_msetting_reset(setting);
+            cw_ctl_sync_setting(w, si);
+         }
+         return;
+      }
+      switch (companion_msetting_kind(setting))
+      {
+         case COMPANION_MSETTING_CHECK:
+            if (code == BN_CLICKED)
+               companion_msetting_set(setting,
+                     SendMessageA(ctl, BM_GETCHECK, 0, 0) == BST_CHECKED
+                     ? 1.0 : 0.0);
+            break;
+         case COMPANION_MSETTING_COMBO:
+            if (code == CBN_SELCHANGE)
+            {
+               LRESULT sel = SendMessageA(ctl, CB_GETCURSEL, 0, 0);
+               if (sel >= 0)
+                  companion_msetting_set(setting, (double)(unsigned)
+                        SendMessageA(ctl, CB_GETITEMDATA, (WPARAM)sel, 0));
+            }
+            break;
+         case COMPANION_MSETTING_SLIDER:
+            if (code == EN_CHANGE && part == 2)
+               cw_ctl_set_number(w, si, ctl, true);
+            break;
+         default:
+            if (code == EN_CHANGE && part == 0)
+               cw_ctl_set_number(w, si, ctl, false);
+            break;
+      }
+   }
+}
+
+/* A slider moved */
+static void cw_ctl_slide(ui_companion_win32_wimp_t *w, HWND bar)
+{
+   int id = GetDlgCtrlID(bar) - IDC_CW_CTL_ROW_FIRST;
+   size_t si = (size_t)id / CW_CTL_ID_STEP;
+   rarch_setting_t *setting;
+   double min, max, step, v;
+   unsigned decimals;
+   char text[64];
+   HWND edit;
+   if (     w->ctl_syncing || id < 0 || id % CW_CTL_ID_STEP
+         || si >= w->ctl_nsettings)
+      return;
+   setting = w->ctl_settings[si];
+   companion_msetting_range(setting, &min, &max, &step, &decimals);
+   v = min + (double)SendMessageA(bar, TBM_GETPOS, 0, 0) * (max - min)
+      / cw_ctl_slider_steps(setting);
+   companion_msetting_set(setting, v);
+   if ((edit = GetDlgItem(w->ctl_body, GetDlgCtrlID(bar) + 2)))
+   {
+      cw_ctl_number_text(setting, v, text, sizeof(text));
+      w->ctl_syncing = true;
+      cw_set_text(edit, text);
+      w->ctl_syncing = false;
+   }
+}
+
+/* The body the controls sit in: what they report goes on to the window */
+static LRESULT CALLBACK cw_ctl_body_proc(HWND hwnd, UINT msg, WPARAM wparam,
+      LPARAM lparam)
+{
+   ui_companion_win32_wimp_t *w = g_win32_wimp;
+   switch (msg)
+   {
+      case WM_COMMAND:
+      case WM_HSCROLL:
+         if (w && w->ctl_hwnd)
+            return SendMessageA(w->ctl_hwnd, msg, wparam, lparam);
+         break;
+      default:
+         break;
+   }
+   return CwDefWindowProc(hwnd, msg, wparam, lparam);
+}
+
+static LRESULT CALLBACK cw_ctl_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
+      LPARAM lparam)
+{
+   ui_companion_win32_wimp_t *w = g_win32_wimp;
+   switch (msg)
+   {
+      case WM_SHOWWINDOW:
+         if (!wparam)
+         {
+            if (w)
+               companion_controls_detect_stop(&w->ctl);
+            cw_cycle_hidden(w, hwnd);
+         }
+         break;
+      case WM_ACTIVATE:
+         cw_cycle_activate(w, wparam, lparam);
+         if (w && LOWORD(wparam) != WA_INACTIVE && !w->ctl.detecting)
+            cw_ctl_refresh(w);
+         break;
+      case WM_EXITSIZEMOVE:
+         cw_window_persist(w, hwnd, COMPANION_WINDOW_CONTROLS);
+         break;
+      case WM_SIZE:
+         if (w && w->ctl_body && wparam != SIZE_MINIMIZED)
+         {
+            w->ctl_built = false;
+            cw_ctl_refresh(w);
+         }
+         return 0;
+      case CW_WM_CONTROLS:
+         if (w)
+            cw_ctl_refresh(w);
+         return 0;
+      case WM_VSCROLL:
+      case WM_MOUSEWHEEL:
+         if (w && w->ctl_body)
+            cw_ctl_scroll_to(w, cw_body_scroll_msg(w, hwnd, w->ctl_height,
+                     w->ctl_scroll, msg, wparam));
+         return 0;
+      case WM_HSCROLL:
+         if (w && lparam)
+            cw_ctl_slide(w, (HWND)lparam);
+         return 0;
+      case WM_CLOSE:
+         ShowWindow(hwnd, SW_HIDE);
+         return 0;
+      case WM_COMMAND:
+         if (!w)
+            break;
+         if (LOWORD(wparam) == IDCANCEL)
+         {
+            ShowWindow(hwnd, SW_HIDE);
+            return 0;
+         }
+         cw_ctl_command(w, LOWORD(wparam), HIWORD(wparam), (HWND)lparam);
+         return 0;
+   }
+   return CwDefWindowProc(hwnd, msg, wparam, lparam);
+}
+
+static void cw_ctl_show(ui_companion_win32_wimp_t *w)
+{
+   if (!w->ctl_hwnd)
+   {
+      HINSTANCE inst = GetModuleHandleA(NULL);
+      WNDCLASSA wc;
+      memset(&wc, 0, sizeof(wc));
+      wc.lpfnWndProc   = cw_ctl_wndproc;
+      wc.hInstance     = inst;
+      wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
+      wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+      wc.lpszClassName = COMPANION_WIN32_CTL_CLASS;
+      cw_register_class(&wc);
+      wc.lpfnWndProc   = cw_ctl_body_proc;
+      wc.lpszClassName = COMPANION_WIN32_CTL_BODY_CLASS;
+      cw_register_class(&wc);
+      w->ctl_hwnd = cw_create(WS_EX_TOOLWINDOW, COMPANION_WIN32_CTL_CLASS,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INPUT_REMAPPING_OPTIONS),
+            WS_OVERLAPPEDWINDOW | WS_VSCROLL, CW_USEDEFAULT, CW_USEDEFAULT,
+            CW_S(w, 760), CW_S(w, 520), w->hwnd, NULL, inst, NULL);
+      if (!w->ctl_hwnd)
+         return;
+      w->ctl_body = cw_create(0, COMPANION_WIN32_CTL_BODY_CLASS, "",
+            WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 0, 0,
+            w->ctl_hwnd, NULL, inst, NULL);
+      companion_controls_init(&w->ctl);
+      cw_window_restore(w, w->ctl_hwnd, COMPANION_WINDOW_CONTROLS);
+      w->ctl_built = false;
+   }
+   cw_ctl_refresh(w);
+   cw_quick_menu_opacity(w->ctl_hwnd, companion_core_quick_menu_opacity());
+   ShowWindow(w->ctl_hwnd, SW_SHOW);
+   SetForegroundWindow(w->ctl_hwnd);
 }
 
 /* --- Shader Parameters window (Qt's Shader Parameters dialog) ---------
@@ -6065,6 +6923,9 @@ static LRESULT CALLBACK cw_wndproc(HWND hwnd, UINT msg,
             case IDM_CW_CORE_OPTIONS:
                cw_opts_show(w);
                return 0;
+            case IDM_CW_CONTROLS:
+               cw_ctl_show(w);
+               return 0;
             case IDM_CW_SHADER_PARAMS:
                cw_shp_show(w);
                return 0;
@@ -6481,6 +7342,8 @@ static HMENU cw_build_menu(ui_companion_win32_wimp_t *w)
    cw_append_menu(view, MF_SEPARATOR, 0, NULL);
    cw_append_menu(view, MF_STRING, IDM_CW_CORE_OPTIONS,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CORE_OPTIONS));
+   cw_append_menu(view, MF_STRING, IDM_CW_CONTROLS,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INPUT_REMAPPING_OPTIONS));
    cw_append_menu(view, MF_STRING, IDM_CW_SHADER_PARAMS,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PARAMETERS));
    cw_append_menu(view, MF_STRING, IDM_CW_OPTIONS,
@@ -6538,14 +7401,11 @@ static BOOL CALLBACK cw_setfont_cb(HWND h, LPARAM lp)
  * an icon button per utility window and per dock, a dock's button only
  * while that dock is closed; right-click removes a button or adds a
  * removed one back. Order and removals are the shared rows, so a
- * layout made in one companion holds in the other. There is no
- * Controls window here, so no button for it. */
+ * layout made in one companion holds in the other. */
 
 static bool cw_scut_offered(size_t i)
 {
-   const companion_shortcut_t *sc = companion_shortcut_get(i);
-   return sc && !(sc->kind == COMPANION_SHORTCUT_WINDOW
-         && sc->target == COMPANION_WINDOW_CONTROLS);
+   return companion_shortcut_get(i) != NULL;
 }
 
 /* The asset tinted to the button text colour over the button face (the
@@ -6717,6 +7577,8 @@ static bool cw_scut_command(ui_companion_win32_wimp_t *w, int id)
          cw_dock_show_pane(w, (enum companion_dock_id)sc->target, true);
       else if (sc->target == COMPANION_WINDOW_CORE_OPTIONS)
          cw_opts_show(w);
+      else if (sc->target == COMPANION_WINDOW_CONTROLS)
+         cw_ctl_show(w);
       else if (sc->target == COMPANION_WINDOW_SHADER_PARAMS)
          cw_shp_show(w);
       return true;
@@ -7183,6 +8045,10 @@ static void ui_companion_win32_wimp_deinit(void *data)
       DestroyWindow(w->cores_hwnd);
    if (w->opts_hwnd)
       DestroyWindow(w->opts_hwnd);
+   if (w->ctl_hwnd)
+      DestroyWindow(w->ctl_hwnd);
+   if (w->ctl_bold)
+      DeleteObject(w->ctl_bold);
    if (w->shp_hwnd)
       DestroyWindow(w->shp_hwnd);
    if (w->set_hwnd)
@@ -7262,8 +8128,12 @@ static void ui_companion_win32_wimp_iterate(void *data)
    {
       w->quick_menu_opacity = opacity;
       cw_quick_menu_opacity(w->opts_hwnd, opacity);
+      cw_quick_menu_opacity(w->ctl_hwnd, opacity);
       cw_quick_menu_opacity(w->shp_hwnd, opacity);
    }
+   if (w->ctl_hwnd && w->ctl.detecting
+         && companion_controls_detect_iterate(&w->ctl))
+      cw_ctl_refresh(w);
 
    /* Thumbnails: request what is on screen, install what finished. */
    if (IsWindowVisible(w->hwnd))

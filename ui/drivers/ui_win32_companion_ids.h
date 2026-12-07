@@ -25,6 +25,18 @@
  * drop-down is IDC_CW_OPTS_ROW_FIRST + 2 * r, its Reset one more. Below
  * the other ids, in a window of their own, so they are free. */
 #define IDC_CW_OPTS_ROW_FIRST 1000
+/* Controls window: input row r has its button at IDC_CW_CTL_ROW_FIRST +
+ * 3 * r, Clear and Default after it; a settings entry has 4 ids. */
+#define IDC_CW_CTL_ROW_FIRST  1000
+/* and the others of that window, below the rows */
+#define IDC_CW_CTL_FILE       900  /* the remap file in use */
+#define IDC_CW_CTL_MANAGE     901  /* its Manage Remap Files list */
+#define IDC_CW_CTL_PAGE       902  /* Settings / Back */
+#define IDC_CW_CTL_PORT       903
+#define IDC_CW_CTL_MAPPED     904
+#define IDC_CW_CTL_DEVICE     905
+#define IDC_CW_CTL_ADC        906
+#define IDC_CW_CTL_LABEL      907  /* text, not a control to use */
 
 enum
 {
@@ -119,6 +131,7 @@ enum
    IDM_CW_HELP_DOCS,
    IDM_CW_HELP_ABOUT,
    IDM_CW_CORE_OPTIONS,
+   IDM_CW_CONTROLS,
    IDM_CW_SHADER_PARAMS,
    IDM_CW_OPTIONS,
    IDM_CW_SHORTCUTS,

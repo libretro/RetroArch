@@ -35,6 +35,7 @@ extern "C" {
 #include "../../gfx/video_shader_parse.h"
 #include "../../configuration.h"
 #include "../companion/companion_core.h"
+#include "../companion/companion_controls.h"
 
 #ifndef CXX_BUILD
 }
@@ -873,7 +874,6 @@ public slots:
    void onDetectClicked();
    void onClearClicked();
    void onDefaultClicked();
-   void onKeyClearClicked();
    void onSettingsClicked();
    void onActionsAboutToShow();
    void onActionTriggered(QAction *action);
@@ -890,25 +890,12 @@ private:
    void stopDetection();
    static ControlsDialog *s_detect;
    QScrollArea *m_scrollArea;
-   /* the active remap file's line; what the rows were built for: the
-    * core, the port's mapped port and that port's device type */
+   /* the shared logic's state: the port, the page, the input being
+    * set and what the rows were built for */
+   companion_controls_t m_controls;
+   /* the active remap file's line, and the button waiting for a press */
    QPointer<QLabel> m_remapLabel;
-   const char *m_builtCore;
-   unsigned m_builtPort;
-   unsigned m_builtDevice;
-   /* the core's button descriptions for that port, hashed */
-   uint32_t m_builtDescriptors;
-   /* the input being set (a core input, or a keyboard device's key),
-    * by whose button, from which user; the button found and whether
-    * all had been let go first */
    QPointer<QPushButton> m_detectButton;
-   unsigned m_selectedUser;
-   unsigned m_detectDescriptor;
-   unsigned m_detectUser;
-   int m_detectFound;
-   bool m_settingsPage;
-   bool m_detectReleased;
-   bool m_detectKeyboard;
    /* sized to what it shows once, the first time it is opened */
    bool m_sized;
 };

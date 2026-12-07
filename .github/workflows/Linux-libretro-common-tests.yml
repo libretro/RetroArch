@@ -434,6 +434,7 @@ jobs:
           tools/mingw_syntax_check.sh ui/drivers/ui_win32_companion.c \
              ui/companion/companion_core.c ui/companion/companion_thumbs.c \
              ui/companion/companion_dock.c \
+             ui/companion/companion_controls.c \
              gfx/gfx_anim_preview.c
 
       - name: Cocoa companion regression harness (GNUstep AppKit, headless)
