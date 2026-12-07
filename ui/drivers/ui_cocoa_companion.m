@@ -55,12 +55,16 @@
 #ifdef GNUSTEP
 #define COMPANION_EVT_LEFT_DOWN     NSLeftMouseDown
 #define COMPANION_EVT_LEFT_UP       NSLeftMouseUp
+#define COMPANION_EVT_KEY_DOWN      NSKeyDown
+#define COMPANION_EVT_KEY_UP        NSKeyUp
 #define COMPANION_MASK_LEFT_DRAGGED NSLeftMouseDraggedMask
 #define COMPANION_MASK_LEFT_UP      NSLeftMouseUpMask
 #define COMPANION_BEZEL_ROUNDED     NSRoundedBezelStyle
 #else
 #define COMPANION_EVT_LEFT_DOWN     NSEventTypeLeftMouseDown
 #define COMPANION_EVT_LEFT_UP       NSEventTypeLeftMouseUp
+#define COMPANION_EVT_KEY_DOWN      NSEventTypeKeyDown
+#define COMPANION_EVT_KEY_UP        NSEventTypeKeyUp
 #define COMPANION_MASK_LEFT_DRAGGED NSEventMaskLeftMouseDragged
 #define COMPANION_MASK_LEFT_UP      NSEventMaskLeftMouseUp
 #define COMPANION_BEZEL_ROUNDED     NSBezelStyleRounded
@@ -248,6 +252,15 @@ typedef struct ui_companion_cocoa_wimp ui_companion_cocoa_wimp_t;
 @public
    RARCH_UNSAFE_UNRETAINED RACompanionController *owner;
    int pane;
+}
+@end
+
+/* The main window and the table windows: their keys go past the window
+ * cycle first (the toggle hotkey), as Qt's application event filter. */
+@interface RACompanionCycleWindow : NSWindow
+{
+@public
+   RARCH_UNSAFE_UNRETAINED RACompanionController *owner;
 }
 @end
 
@@ -459,6 +472,12 @@ typedef struct ui_companion_cocoa_wimp ui_companion_cocoa_wimp_t;
 - (void)openDocs:(id)sender;
 - (void)showCoreOptions:(id)sender;
 - (void)updateQuickMenuOpacity;
+- (BOOL)cycleStep:(BOOL)fromRetroArch;
+- (BOOL)cycleKeyEvent:(NSEvent*)event;
+- (void)cycleWindowHidden:(NSWindow*)win;
+- (void)cycleCheckKey:(id)unused;
+- (void)cycleFocusVideo:(id)closed;
+- (void)focusHostWindow;
 - (void)showOptions:(id)sender;
 - (void)showShortcuts:(id)sender;
 - (void)settingActivate:(id)sender;
@@ -652,6 +671,17 @@ static const companion_callbacks_t cc_callbacks = {
 {
    if (owner)
       [owner dockMouseUp:[self convertPoint:[e locationInWindow] fromView:nil]];
+}
+@end
+
+@implementation RACompanionCycleWindow
+- (void)sendEvent:(NSEvent*)e
+{
+   if (     owner
+         && ([e type] == COMPANION_EVT_KEY_DOWN || [e type] == COMPANION_EVT_KEY_UP)
+         && [owner cycleKeyEvent:e])
+      return;
+   [super sendEvent:e];
 }
 @end
 
@@ -1419,12 +1449,13 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
    NSMenuItem *item   = nil;
    NSTabViewItem *tab = nil;
 
-   window = [[NSWindow alloc] initWithContentRect:frame
+   window = [[RACompanionCycleWindow alloc] initWithContentRect:frame
       styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
             | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable)
       backing:NSBackingStoreBuffered defer:NO];
    if (!window)
       return NO;
+   ((RACompanionCycleWindow*)window)->owner = self;
 
    [window setTitle:@"RetroArch"];
    [window setDelegate:self];
@@ -3030,11 +3061,17 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
  * the next run-loop pass, to win over that arbitration. */
 - (void)focusRetroArchDeferred:(id)unused
 {
-   NSWindow *host = nil;
-   id rv          = nil;
    (void)unused;
    if ([window isVisible])
       return;                     /* re-shown meanwhile: leave it */
+   [self focusHostWindow];
+}
+
+/* RetroArch's window key again, its render view first responder */
+- (void)focusHostWindow
+{
+   NSWindow *host = nil;
+   id rv          = nil;
    if ([(id)apple_platform respondsToSelector:@selector(hostWindow)])
       host = [(id)apple_platform hostWindow];
    if ([(id)apple_platform respondsToSelector:@selector(renderView)])
@@ -3068,6 +3105,12 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
       [self coresDismiss];
       return;
    }
+   if (     (optsWindow && [note object] == optsWindow)
+         || (shpWindow && [note object] == shpWindow))
+   {
+      [self cycleWindowHidden:(NSWindow*)[note object]];
+      return;
+   }
    if ([note object] != window)
       return;
    [self focusRetroArchDeferred:nil];
@@ -3081,6 +3124,12 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
  * the window under it) but key events go nowhere. */
 - (void)windowDidResignKey:(NSNotification*)note
 {
+   /* The cycle starts over once the key window is none of its own;
+    * which one AppKit picks is known on the next pass */
+   if (     [note object] == window
+         || (optsWindow && [note object] == optsWindow)
+         || (shpWindow && [note object] == shpWindow))
+      [self performSelector:@selector(cycleCheckKey:) withObject:nil afterDelay:0];
    if ([note object] != window || [window isVisible])
       return;
    [self scheduleFocusHandback];
@@ -4097,13 +4146,14 @@ static const char *cc_thumb_subdir(int t)
       buttons:(NSArray*)buttonTitles actions:(NSArray*)actions
 {
    NSRect fr = NSMakeRect(0, 0, 600, 420);
-   NSWindow *win = [[NSWindow alloc] initWithContentRect:fr
+   NSWindow *win = [[RACompanionCycleWindow alloc] initWithContentRect:fr
       styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable)
       backing:NSBackingStoreBuffered defer:NO];
    NSScrollView *sv = [[[NSScrollView alloc] initWithFrame:NSMakeRect(0, 40, 600, 380)] autorelease_compat];
    NSTableView *tv  = [[[NSTableView alloc] initWithFrame:[[sv contentView] bounds]] autorelease_compat];
    NSUInteger i;
    CGFloat x = 8;
+   ((RACompanionCycleWindow*)win)->owner = self;
    [win setTitle:BOXSTRING(title)];
    [win setReleasedWhenClosed:NO];
    for (i = 0; i < [titles count]; i++)
@@ -4693,6 +4743,114 @@ static const char *cc_thumb_subdir(int t)
    [shpWindow makeKeyAndOrderFront:nil];
 }
 
+/* --- Window cycle (companion_core_cycle_*) --- */
+
+- (enum companion_cycle_window)cycleWindowOf:(NSWindow*)win
+{
+   if (!win)
+      return COMPANION_CYCLE_INACTIVE;
+   if (win == window)
+      return COMPANION_CYCLE_MAIN;
+   if (win == optsWindow)
+      return COMPANION_CYCLE_CORE_OPTIONS;
+   if (win == shpWindow)
+      return COMPANION_CYCLE_SHADERS;
+   return COMPANION_CYCLE_INACTIVE;
+}
+
+- (NSWindow*)cycleNSWindow:(enum companion_cycle_window)which
+{
+   switch (which)
+   {
+      case COMPANION_CYCLE_MAIN:         return window;
+      case COMPANION_CYCLE_CORE_OPTIONS: return optsWindow;
+      case COMPANION_CYCLE_SHADERS:      return shpWindow;
+      default:                           break;
+   }
+   return nil;
+}
+
+/* A toggle press; NO with the cycle off (the plain toggle then). No
+ * Controls window here: the cycle passes over it. */
+- (BOOL)cycleStep:(BOOL)fromRetroArch
+{
+   enum companion_cycle_window show, hide;
+   NSWindow *old;
+   if (!wimp || !companion_core_cycle_step(wimp->core, fromRetroArch ? true : false,
+            COMPANION_CYCLE_MASK(COMPANION_CYCLE_MAIN)
+          | COMPANION_CYCLE_MASK(COMPANION_CYCLE_CORE_OPTIONS)
+          | COMPANION_CYCLE_MASK(COMPANION_CYCLE_SHADERS), &show, &hide))
+      return NO;
+   switch (show)
+   {
+      case COMPANION_CYCLE_CORE_OPTIONS:
+         [self showCoreOptions:nil];
+         if ([window isVisible])
+            [window orderBack:nil]; /* orderBack: would show it */
+         break;
+      case COMPANION_CYCLE_SHADERS:
+         [self showShaderParams:nil];
+         if ([window isVisible])
+            [window orderBack:nil]; /* orderBack: would show it */
+         break;
+      default:
+         [window makeKeyAndOrderFront:nil];
+         break;
+   }
+   /* Out after the next is up, so the main window never shows between
+    * two quick menu windows */
+   if ((old = [self cycleNSWindow:hide]))
+      [old orderOut:nil];
+   companion_core_cycle_step_done(wimp->core);
+   return YES;
+}
+
+- (BOOL)cycleKeyEvent:(NSEvent*)event
+{
+   if (!wimp || [event isARepeat])
+      return NO;
+   if (!companion_core_cycle_key(wimp->core,
+            apple_input_keycode_to_retrok([event keyCode]),
+            [event type] == COMPANION_EVT_KEY_DOWN))
+      return NO;
+   [self cycleStep:NO];
+   return YES;
+}
+
+/* A quick menu window closed by hand */
+- (void)cycleWindowHidden:(NSWindow*)win
+{
+   unsigned todo;
+   if (!wimp)
+      return;
+   todo = companion_core_cycle_window_hidden(wimp->core,
+         [self cycleWindowOf:win], [win isKeyWindow] ? true : false);
+   if ((todo & COMPANION_CYCLE_LOWER_MAIN) && [window isVisible])
+      [window orderBack:nil];
+   if (todo & COMPANION_CYCLE_RETURN_FOCUS)
+      [self performSelector:@selector(cycleFocusVideo:) withObject:win afterDelay:0];
+}
+
+/* Once AppKit's close has run: the video's window gets the keyboard,
+ * unless the user went to another of ours meanwhile */
+- (void)cycleFocusVideo:(id)closed
+{
+   NSWindow *key = [NSApp keyWindow];
+   if ([(NSWindow*)closed isVisible])
+      return;
+   if (key && key != (NSWindow*)closed
+         && [self cycleWindowOf:key] != COMPANION_CYCLE_INACTIVE)
+      return;
+   [self focusHostWindow];
+}
+
+- (void)cycleCheckKey:(id)unused
+{
+   (void)unused;
+   if (wimp && [self cycleWindowOf:[NSApp keyWindow]] == COMPANION_CYCLE_INACTIVE)
+      companion_core_cycle_deactivate(wimp->core);
+}
+
 /* Once a frame: one float compare, the windows touched only on a change */
 - (void)updateQuickMenuOpacity
 {
@@ -5229,8 +5387,11 @@ static void ui_companion_cocoa_wimp_toggle(void *data, bool force)
    if (!(settings->bools.ui_companion_toggle || force))
       return;
 
-   companion_core_prepare_show_window(w->core);
-   [[CC_CTRL(w) window] makeKeyAndOrderFront:nil];
+   if (![CC_CTRL(w) cycleStep:YES])
+   {
+      companion_core_prepare_show_window(w->core);
+      [[CC_CTRL(w) window] makeKeyAndOrderFront:nil];
+   }
    /* The keys that opened us (a hotkey, Enter in the menu) will be
     * released into this window, not RetroArch's: forget them there, or
     * the menu waits for a release that never comes and the keyboard is
