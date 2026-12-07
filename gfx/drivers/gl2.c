@@ -2132,9 +2132,87 @@ static void gl2_set_viewport(gl2_t *gl,
    }
 }
 
+/* Draws the backdrop under the game screen, into the whole target.
+ * Leaves the stock blend shader in use and the viewport on gl->vp. */
+static void gl2_render_backdrop(gl2_t *gl,
+      const video_frame_info_t *video_info,
+      unsigned width, unsigned height)
+{
+   GLfloat vertex[8];
+   GLfloat tex[8];
+   GLfloat color[16];
+   float coords[VIDEO_BACKDROP_QUADS_MAX * 8];
+   unsigned i, n;
+   GLint wrap     = GL_CLAMP_TO_EDGE;
+   unsigned vp_h  = VIDEO_SCALE_H(gl->vp.dims);
+   float alpha    = MIN(video_info->backdrop_opacity, 1.0f);
+
+   n = video_driver_backdrop_coords(video_info, width, height,
+         VIDEO_POS_X(gl->vp.pos),
+         (int)height - VIDEO_POS_Y(gl->vp.pos) - (int)vp_h,
+         VIDEO_SCALE_W(gl->vp.dims), vp_h, coords);
+   if (video_info->backdrop_wrap == VIDEO_BACKDROP_WRAP_REPEAT)
+      wrap = GL_REPEAT;
+   else if (video_info->backdrop_wrap == VIDEO_BACKDROP_WRAP_MIRROR)
+      wrap = GL_MIRRORED_REPEAT;
+   for (i = 0; i < 16; i += 4)
+   {
+      color[i + 0] = 1.0f;
+      color[i + 1] = 1.0f;
+      color[i + 2] = 1.0f;
+      color[i + 3] = alpha;
+   }
+
+   glEnable(GL_BLEND);
+   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+   glViewport(0, 0, width, height);
+   gl->shader->use(gl, gl->shader_data, VIDEO_SHADER_STOCK_BLEND, true);
+   gl->shader->set_mvp(gl->shader_data, &gl->mvp_no_rot);
+   glBindTexture(GL_TEXTURE_2D,
+         gl2_media_resolve(gl, (GLuint)video_info->backdrop_texture));
+   if (wrap != GL_CLAMP_TO_EDGE)
+   {
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap);
+   }
+
+   gl->coords.vertex    = vertex;
+   gl->coords.tex_coord = tex;
+   gl->coords.color     = color;
+   gl->coords.vertices  = 4;
+   for (i = 0; i < n; i++)
+   {
+      const float *c = coords + i * 8;
+      /* GL's y goes up */
+      vertex[0] = c[0];        vertex[1] = 1.0f - c[1];
+      vertex[2] = c[0] + c[2]; vertex[3] = 1.0f - c[1];
+      vertex[4] = c[0];        vertex[5] = 1.0f - c[1] - c[3];
+      vertex[6] = c[0] + c[2]; vertex[7] = 1.0f - c[1] - c[3];
+      tex[0]    = c[4];        tex[1]    = c[5];
+      tex[2]    = c[4] + c[6]; tex[3]    = c[5];
+      tex[4]    = c[4];        tex[5]    = c[5] + c[7];
+      tex[6]    = c[4] + c[6]; tex[7]    = c[5] + c[7];
+      gl->shader->set_coords(gl->shader_data, &gl->coords);
+      glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+   }
+
+   if (wrap != GL_CLAMP_TO_EDGE)
+   {
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+   }
+   glDisable(GL_BLEND);
+   gl->coords.vertex    = gl->vertex_ptr;
+   gl->coords.tex_coord = gl->tex_info.coord;
+   gl->coords.color     = gl->white_color_ptr;
+   glViewport(VIDEO_POS_X(gl->vp.pos), VIDEO_POS_Y(gl->vp.pos),
+         VIDEO_SCALE_W(gl->vp.dims), VIDEO_SCALE_H(gl->vp.dims));
+}
+
 static void gl2_renderchain_render(
       gl2_t *gl,
       gl2_renderchain_data_t *chain,
+      const video_frame_info_t *video_info,
       uint64_t frame_count,
       const struct video_tex_info *tex_info,
       const struct video_tex_info *feedback_info,
@@ -2272,6 +2350,13 @@ static void gl2_renderchain_render(
 
    glClear(GL_COLOR_BUFFER_BIT);
    gl2_set_viewport(gl, VIDEO_SCALE_PACK(width, height), false, true);
+   if (video_info->backdrop_texture && video_info->backdrop_opacity > 0.0f)
+   {
+      gl2_render_backdrop(gl, video_info, width, height);
+      gl->coords.tex_coord = fbo_tex_coords;
+      gl->shader->use(gl, gl->shader_data, chain->fbo_pass + 1, true);
+      glBindTexture(GL_TEXTURE_2D, chain->fbo_texture[chain->fbo_pass - 1]);
+   }
 
    params.vp_dims       = gl->out_vp_dims;
    params.dims          = prev_rect->img_dims;
@@ -8075,6 +8160,14 @@ static bool gl2_frame(void *data, const void *frame,
 #endif
    {
    glClear(GL_COLOR_BUFFER_BIT);
+   if (     !(gl->flags & GL2_FLAG_FBO_INITED)
+         && video_info->backdrop_texture
+         && video_info->backdrop_opacity > 0.0f)
+   {
+      gl2_render_backdrop(gl, video_info, width, height);
+      gl->shader->use(gl, gl->shader_data, 1, true);
+      glBindTexture(GL_TEXTURE_2D, gl->tex_info.tex);
+   }
 
    params.vp_dims          = gl->out_vp_dims;
    params.dims             = dims;
@@ -8103,7 +8196,7 @@ static bool gl2_frame(void *data, const void *frame,
 
    if (gl->flags & GL2_FLAG_FBO_INITED)
       gl2_renderchain_render(gl,
-            chain,
+            chain, video_info,
             frame_count, &gl->tex_info, &feedback_info,
             video_scale_integer);
    }

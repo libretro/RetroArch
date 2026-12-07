@@ -2232,6 +2232,7 @@ static struct config_path_setting *populate_settings_path(
    SETTING_PATH("video_xess_directory",          settings->paths.directory_xess, true, NULL, true);
 #endif
    SETTING_PATH("video_filter",                  settings->paths.path_softfilter_plugin, false, NULL, true);
+   SETTING_PATH("video_backdrop",                settings->paths.path_video_backdrop, false, NULL, true);
    SETTING_PATH("video_font_path",               settings->paths.path_font, false, NULL, true);
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER
    SETTING_PATH("video_vulkan_driver_path",      settings->paths.path_vulkan_driver, false, NULL, true);
@@ -2290,6 +2291,7 @@ static struct config_path_setting *populate_settings_path(
    SETTING_PATH("overlay_directory",             settings->paths.directory_overlay, true, NULL, true);
    SETTING_PATH("osk_overlay_directory",         settings->paths.directory_osk_overlay, true, NULL, true);
 #endif
+   SETTING_PATH("backdrop_directory",            settings->paths.directory_backdrop, true, NULL, true);
 
 #ifdef HAVE_NETWORKING
    SETTING_PATH("netplay_ip_address",                     settings->paths.netplay_server, false, NULL, true);
@@ -6444,6 +6446,7 @@ void config_set_defaults(settings_t *target)
    *settings->paths.path_libretro_info = '\0';
    *settings->paths.directory_libretro = '\0';
    *settings->paths.directory_screenshot = '\0';
+   *settings->paths.directory_backdrop = '\0';
    *settings->paths.directory_system = '\0';
    *settings->paths.directory_cache = '\0';
    *settings->paths.directory_input_remapping = '\0';
@@ -6493,6 +6496,7 @@ void config_set_defaults(settings_t *target)
    *settings->paths.path_cheat_database    = '\0';
    *settings->paths.path_cheat_user        = '\0';
    *settings->paths.path_menu_wallpaper    = '\0';
+   *settings->paths.path_video_backdrop    = '\0';
    *settings->paths.path_rgui_theme_preset = '\0';
    *settings->paths.path_content_database  = '\0';
    *settings->paths.path_overlay           = '\0';
@@ -8099,6 +8103,8 @@ static bool config_load_file(const char *path, settings_t *settings)
    if (string_is_equal(settings->paths.directory_osk_overlay, "default"))
       *settings->paths.directory_osk_overlay = '\0';
 #endif
+   if (string_is_equal(settings->paths.directory_backdrop, "default"))
+      *settings->paths.directory_backdrop = '\0';
    if (string_is_equal(settings->paths.directory_system, "default"))
       *settings->paths.directory_system = '\0';
 

@@ -597,9 +597,12 @@ typedef struct video_frame_info
    void *userdata;
    void *widgets_userdata;
    void *disp_userdata;
+   /* Drawn under the game screen when non-zero; a load_texture handle */
+   uintptr_t backdrop_texture;
 
    int custom_vp_x;
    int custom_vp_y;
+   unsigned backdrop_dims;
    int crt_switch_center_adjust;
    int crt_switch_porch_adjust;
    int crt_switch_vert_adjust;
@@ -652,6 +655,12 @@ typedef struct video_frame_info
    float hdr_display_peak;
    float menu_wallpaper_opacity;
    float menu_framebuffer_opacity;
+   float backdrop_opacity;
+   float backdrop_zoom;
+   float backdrop_offset_x;
+   float backdrop_offset_y;
+   float backdrop_split_center;
+   float backdrop_split_repeat;
    float refresh_rate;
    float font_size;
    float font_msg_pos_x;
@@ -706,6 +715,9 @@ typedef struct video_frame_info
    bool video_wiiu_prefer_drc;
 #endif
    bool widgets_active;
+   uint8_t backdrop_scale;
+   uint8_t backdrop_align;
+   uint8_t backdrop_wrap;
    /* The widgets are off and their pass draws only the camera's
     * picture-in-picture (widgets_active is set for it) */
    bool camera_pip_only;
@@ -1822,6 +1834,17 @@ bool video_driver_get_vr_controller_poses(
       struct retro_vr_controller_poses *out);
 bool video_driver_get_vr_frame_state(struct retro_vr_frame_state *out);
 #endif
+
+#define VIDEO_BACKDROP_QUADS_MAX 16
+
+/* Where the backdrop goes in a @width x @height target whose game
+ * screen is @vp_x, @vp_y, @vp_w, @vp_h, all from the top left. Returns
+ * how many quads @coords (VIDEO_BACKDROP_QUADS_MAX * 8 floats) gets,
+ * each as x, y, w, h in [0, 1] of the target, then the part of the
+ * image on it the same way; past [0, 1] is where the image repeats. */
+unsigned video_driver_backdrop_coords(const video_frame_info_t *video_info,
+      unsigned width, unsigned height, int vp_x, int vp_y,
+      unsigned vp_w, unsigned vp_h, float *coords);
 
 /* A window's bounds as the user left them, for its screen's settings */
 typedef struct video_window_bounds
