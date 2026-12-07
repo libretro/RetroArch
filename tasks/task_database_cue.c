@@ -2437,18 +2437,32 @@ int task_database_chd_get_serial(const char *name, char *serial,
 #define SCAN_CISO_PROBE_SIZE 0x440
 
 /* An image read for a reader that does no I/O of its own: each range
- * goes straight to where the reader asks, and the file is only sought
- * when a range does not start where the last one ended. */
+ * goes straight to where the reader asks. A file is read at the
+ * offset (pread and the like), so a reader's jumps cost no seek; a
+ * stream without such reads (a CHD track, a platform or VFS without
+ * them) is sought only when a range does not start where the last one
+ * ended. pos is where the stream stands, kept for the second way. */
 typedef struct
 {
    intfstream_t *fd;
    uint64_t      pos;
+   /* 1 until a read at an offset is refused: then 0, for the stream */
+   uint8_t       src_read_at;
 } task_database_src_t;
 
 static size_t task_database_pull(task_database_src_t *src,
       uint64_t offset, uint8_t *dst, size_t length)
 {
    int64_t got;
+   if (src->src_read_at)
+   {
+      if ((got = intfstream_read_at_direct(src->fd, dst, length,
+                  (int64_t)offset)) >= 0)
+         return (size_t)got;
+      /* refused, or a failed read: the stream's own way from now on,
+       * from wherever the stream stands */
+      src->src_read_at = 0;
+   }
    if (     src->pos != offset
          && intfstream_seek(src->fd, (int64_t)offset, SEEK_SET) < 0)
       return 0;
@@ -2552,6 +2566,7 @@ int task_database_ciso_get_serial(const char *name, char *s, size_t len,
    *filesize = (uint64_t)intfstream_get_size(fd);
    src.fd    = fd;
    src.pos   = 0;
+   src.src_read_at = 1;
 
    if (     !(c    = ciso_new())
          || !(head = (uint8_t*)malloc(SCAN_CISO_PROBE_SIZE)))
@@ -2650,6 +2665,7 @@ static size_t detect_xbox_game(intfstream_t *fd, uint64_t pos, bool disc,
       return 0;
    src.fd     = fd;
    src.pos    = pos;
+   src.src_read_at = 1;
    exe.offset = 0;
    exe.size   = size > 0xFFFFFFFF ? 0xFFFFFFFFu : (uint32_t)size;
    if (disc)
@@ -2735,6 +2751,7 @@ int task_database_zar_get_serial(const char *name, char *s, size_t len,
    *filesize  = (uint64_t)size;
    zs.src.fd  = fd;
    zs.src.pos = 0;
+   zs.src.src_read_at = 1;
    if (size <= 0 || !(z = zar_new((uint64_t)size)))
       goto end;
    zs.z = z;
@@ -2816,6 +2833,7 @@ int task_database_wiiu_get_serial(const char *name, char *s, size_t len,
    *filesize = (uint64_t)size;
    src.fd    = fd;
    src.pos   = 0;
+   src.src_read_at = 1;
    if (size < WIIU_HEAD)
       goto end;
    for (got = 0; got < WIIU_HEAD; )
@@ -2908,6 +2926,7 @@ int task_database_wua_get_serial(const char *name, char *s, size_t len,
    *filesize  = (uint64_t)size;
    zs.src.fd  = fd;
    zs.src.pos = 0;
+   zs.src.src_read_at = 1;
    if (size <= 0 || !(z = zar_new((uint64_t)size)))
       goto end;
    zs.z = z;

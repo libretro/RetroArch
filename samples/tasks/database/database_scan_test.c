@@ -650,6 +650,25 @@ static retro_atomic_int_t hold_late;
 static uintptr_t          main_tid;
 #endif
 
+/* Linked with --wrap: every seventh read at an offset the scanner's
+ * image readers ask for is refused, as on a platform or VFS without
+ * them, so that a reader falls back to seek and read partway through a
+ * file, from wherever the stream stands, and must read the same. */
+static retro_atomic_int_t direct_asked;
+static retro_atomic_int_t direct_refused;
+int64_t __real_intfstream_read_at_direct(intfstream_internal_t *intf,
+      void *s, uint64_t len, int64_t offset);
+int64_t __wrap_intfstream_read_at_direct(intfstream_internal_t *intf,
+      void *s, uint64_t len, int64_t offset)
+{
+   if (retro_atomic_fetch_add_int(&direct_asked, 1) % 7 == 6)
+   {
+      retro_atomic_fetch_add_int(&direct_refused, 1);
+      return -1;
+   }
+   return __real_intfstream_read_at_direct(intf, s, len, offset);
+}
+
 int64_t __real_intfstream_crc_step(intfstream_internal_t *intf,
       uint32_t *accumulator, size_t max_bytes);
 int64_t __wrap_intfstream_crc_step(intfstream_internal_t *intf,
@@ -16476,6 +16495,16 @@ int main(int argc, char **argv)
    }
 
 done:
+   {
+      char detail[64];
+      sprintf(detail, "%d of %d refused",
+            retro_atomic_load_acquire_int(&direct_refused),
+            retro_atomic_load_acquire_int(&direct_asked));
+      check(   retro_atomic_load_acquire_int(&direct_refused) > 0
+            && retro_atomic_load_acquire_int(&direct_asked)
+               > retro_atomic_load_acquire_int(&direct_refused),
+            "image readers read at offsets and fall back partway", detail);
+   }
    printf("\n%d checks, %d failures\n", checks, failures);
    return failures ? 1 : 0;
 }
