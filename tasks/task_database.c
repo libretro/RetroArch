@@ -1376,6 +1376,8 @@ static enum msg_file_type extension_to_file_type(const char *ext)
       return FILE_TYPE_3DS;
    if (string_is_equal(ext_lower, "vpk"))
       return FILE_TYPE_VPK;
+   if (string_is_equal(ext_lower, "pkg"))
+      return FILE_TYPE_PKG;
    return FILE_TYPE_NONE;
 }
 
@@ -2583,6 +2585,19 @@ static int task_database_iterate_playlist(
             db->type         = DATABASE_TYPE_CRC_LOOKUP;
             db_state->serial[0] = '\0';
             RARCH_DBG("[Scanner] VPK file serial not detected, fallback to crc.\n");
+            return task_database_crc_begin(db_state, name,
+                  TASK_DATABASE_CRC_FILE, DB_CRC_DEST_FILE, DB_CRC_FAIL_ERROR);
+         }
+         break;
+      case FILE_TYPE_PKG:
+         db_state->serial[0] = '\0';
+         if (task_database_pkg_get_serial(name, db_state->serial, sizeof(db_state->serial),&db_state->size))
+            db->type         = DATABASE_TYPE_SERIAL_LOOKUP;
+         else
+         {
+            db->type         = DATABASE_TYPE_CRC_LOOKUP;
+            db_state->serial[0] = '\0';
+            RARCH_DBG("[Scanner] PKG file serial not detected, fallback to crc.\n");
             return task_database_crc_begin(db_state, name,
                   TASK_DATABASE_CRC_FILE, DB_CRC_DEST_FILE, DB_CRC_FAIL_ERROR);
          }
@@ -4122,7 +4137,9 @@ static int task_database_iterate_serial_lookup(
       /* A 3DS file or Vita package the serial pass left unmatched goes
        * to the crc lookup, reusing any crc the serial check computed. */
       if (   db_state->list
-          && (ft == FILE_TYPE_3DS || ft == FILE_TYPE_VPK))
+          && (   ft == FILE_TYPE_3DS
+              || ft == FILE_TYPE_VPK
+              || ft == FILE_TYPE_PKG))
       {
          db_state->serial[0]   = '\0';
          db_state->list_index  = 0;
