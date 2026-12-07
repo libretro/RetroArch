@@ -69,7 +69,7 @@
     "gfx/drivers/d3d_sm4_shaders/effects/simple_snow_sm4.hlsl.h": "17112ab63a0062e508f9e1da2505d940090f23863cb5c0ebf24db17e0cb88a25",
     "gfx/drivers/d3d_sm4_shaders/effects/snowflake_sm4.hlsl.h": "9b2a8ee419cb738ea69c387c63b5d48e10fffc786ff43ab47ccacc5ae9362eb4",
     "gfx/drivers/d3d_sm4_shaders/effects/snow_sm4.hlsl.h": "64fa4c5a3b9864f9c0c23ceaec375c740630b6565b3589e15f6bcd7e86fb9368",
-    "gfx/drivers/d3d_sm5_shaders/hdr_sm5.hlsl.h": "ac600e8c74324daa747eabad2c2e9f9b0ec50e1194490e4bf720173b17658165",
+    "gfx/drivers/d3d_sm5_shaders/hdr_sm5.hlsl.h": "2490e8e28f1f5981c84194fd3b6e792c0bbaf6a3621bf674cb0ab58e0a17859a",
     "gfx/drivers/d3d_sm5_shaders/mesh_sm5.hlsl.h": "5dbf374e8d6b63b5508e36620877e371ee778439d1acaf6d0c6ac055ab597f01",
     "gfx/drivers/d3d_sm5_shaders/mipmapgen_sm5.h": "cb11e3786911198247c89cc254cfa863938dd7e991374845473527624e390d19",
     "gfx/drivers/d3d_sm5_shaders/nv12_d3d12.hlsl.h": "5a8b512dc025a6c9299fa02aa5a1999a4eb6d192b237652b716414fe11ef109a",
@@ -393,11 +393,11 @@
       "entry": "PSMain",
       "profile": "ps_5_0",
       "file": "precompiled/hdr.PSMain.dxbc",
-      "bytes": 13644,
-      "sha256": "ca2f689fa8e78c4173d843f0f488ae69d378436caf3857115e4fe624bb1ac4a8",
-      "source_fingerprint": "094e28687575431a",
-      "source_bytes": 15974,
-      "source_sha256": "9858d007aacfd6c2bb9133bee0c34737b858d205791bbdd399c3c9bcb5f00d9f",
+      "bytes": 14272,
+      "sha256": "04423c85ccbaee6f50824511934eead92091fbe64941fd2f328cb943d6562c7b",
+      "source_fingerprint": "84abc7f574f4b893",
+      "source_bytes": 16193,
+      "source_sha256": "3942e6af860be9f8c05b39ccf82a4baf1eb0c9e1ff96da3479e7a1e7a48443ca",
       "raster_fallback": false
     },
     {
@@ -407,9 +407,9 @@
       "file": "precompiled/hdr.PSMainToSDR.dxbc",
       "bytes": 1348,
       "sha256": "938c0ef1bace880932d0ea5bfd5fc65d3956a5cf12fb33952a3f27e1886ad4b0",
-      "source_fingerprint": "094e28687575431a",
-      "source_bytes": 15974,
-      "source_sha256": "9858d007aacfd6c2bb9133bee0c34737b858d205791bbdd399c3c9bcb5f00d9f",
+      "source_fingerprint": "84abc7f574f4b893",
+      "source_bytes": 16193,
+      "source_sha256": "3942e6af860be9f8c05b39ccf82a4baf1eb0c9e1ff96da3479e7a1e7a48443ca",
       "raster_fallback": false
     },
     {
@@ -419,9 +419,9 @@
       "file": "precompiled/hdr.VSMain.dxbc",
       "bytes": 588,
       "sha256": "8303f60107aef7debb3a87ed866e78e8e3c23c37a52c0e8309bc411e8639ce32",
-      "source_fingerprint": "094e28687575431a",
-      "source_bytes": 15974,
-      "source_sha256": "9858d007aacfd6c2bb9133bee0c34737b858d205791bbdd399c3c9bcb5f00d9f",
+      "source_fingerprint": "84abc7f574f4b893",
+      "source_bytes": 16193,
+      "source_sha256": "3942e6af860be9f8c05b39ccf82a4baf1eb0c9e1ff96da3479e7a1e7a48443ca",
       "raster_fallback": false
     },
     {

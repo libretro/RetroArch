@@ -8633,8 +8633,7 @@ static unsigned d3d11_views_content(const d3d11_video_t *d3d11,
 /* Window @w's HDR mode for this frame, by its display's setting and
  * whether that display is in HDR (asked of its output once it is made,
  * moved or its settings change), and its outcome published where it
- * changed. Linear content goes out as scRGB, the HDR pass having no
- * linear to HDR10 encode. */
+ * changed. */
 static void d3d11_window_hdr_pick(d3d11_video_t *d3d11,
       const video_windows_frame_t *f, unsigned w, unsigned content)
 {
@@ -8666,7 +8665,7 @@ static void d3d11_window_hdr_pick(d3d11_video_t *d3d11,
       asked = 0;
    made = 0;
    if (asked && output)
-      made = (content == D3D11_VIEWS_CONTENT_LINEAR) ? 2 : asked;
+      made = asked;
    if (made != win->hdr_made)
    {
       win->hdr_made   = (uint8_t)made;
@@ -8683,7 +8682,7 @@ static void d3d11_window_hdr_pick(d3d11_video_t *d3d11,
    else
       win->hdr_flags &= ~D3D11_WINDOW_HDR_ENCODED;
    word = video_hdr_outcome_on(video_hdr_outcome_table(made, asked,
-            output ? (content == D3D11_VIEWS_CONTENT_LINEAR ? 2 : 1) : 0,
+            output ? 1 : 0,
             output ? 2 : 0,
               !colour ? VIDEO_HDR_REASON_NOT_SUPPORTED
             : !output ? VIDEO_HDR_REASON_DISPLAY_SDR
@@ -8828,12 +8827,14 @@ static void d3d11_window_hdr_encode(d3d11_video_t *d3d11,
       ubo->hdr_mode               = 0;
       if (win->hdr_made == 1)
       {
-         /* HDR10: SDR encoded, PQ as it is */
+         /* HDR10: SDR and linear encoded, PQ as it is */
          if (content == D3D11_VIEWS_CONTENT_SDR)
          {
             ubo->inverse_tonemap  = 1.0f;
             ubo->hdr10            = 1.0f;
          }
+         else if (content == D3D11_VIEWS_CONTENT_LINEAR)
+            ubo->hdr_mode         = 4;
       }
       else if (win->hdr_made == 2)
          /* scRGB: SDR and PQ converted, linear as it is */

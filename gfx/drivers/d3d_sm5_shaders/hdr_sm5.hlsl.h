@@ -12,7 +12,7 @@ SRC(
    uint  expand_gamut;       /* 0        */
    float inverse_tonemap;
    float hdr10;
-   uint  hdr_mode;          /* 0 = off, 1 = HDR10, 2 = scRGB, 3 = PQ->scRGB */
+   uint  hdr_mode;          /* 0 = off, 1 = HDR10, 2 = scRGB, 3 = PQ->scRGB, 4 = scRGB->PQ */
 };
 uniform UBO global;
 
@@ -502,7 +502,17 @@ float3 Scanlines(float2 texcoord)
 
 float4 PSMain(PSInput input) : SV_TARGET
 {
-   if(global.hdr_mode == 3)
+   if(global.hdr_mode == 4)
+   {
+      /* Linear scRGB to HDR10: Rec.709 to Rec.2020, 1.0 = 80 nits put
+       * on the PQ curve's 10000, encoded. Its brightness is the
+       * content's own, as an scRGB swapchain would show it. */
+      float4 lin = t0.Sample(s0, input.texcoord);
+      float3 lin_2020 = mul(k709to2020, lin.rgb);
+      return float4(LinearToST2084(max(lin_2020
+            * (kscRGBWhiteNits / kMaxNitsFor2084), 0.0f)), lin.a);
+   }
+   else if(global.hdr_mode == 3)
    {
       /* PQ HDR10 to scRGB conversion.
        * Source is PQ-encoded Rec.2020 from the shader's output.
