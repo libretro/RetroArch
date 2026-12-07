@@ -7,8 +7,8 @@
  * Checked here:
  *
  * - init makes no window; the first poll does, on
- *   the polling thread, and marks that thread as one whose pump leaves
- *   raw input alone; every poll makes one bulk read;
+ *   the polling thread, and marks that thread as one whose raw input
+ *   the poll reads; every poll makes one bulk read;
  * - an arrival or removal waiting for the window is taken within eight
  *   polls, the window's messages being looked for every eighth;
  * - destroy on the polling thread takes the window down at once;

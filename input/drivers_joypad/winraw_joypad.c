@@ -2539,9 +2539,9 @@ static int16_t winraw_joypad_joypad_state(
  * is parsed. With another input driver this is the only reader.
  *
  * Arrivals and removals stay messages. They come through the raw
- * input queue, which a range without WM_INPUT in it does not look at,
- * so the thread's pump - which leaves raw input alone - does not see
- * them, and they are taken here, every eighth poll. The range also
+ * input queue, which a range without WM_INPUT in it does not look at;
+ * the thread's pump takes them when it runs, and they are also looked
+ * for here, every eighth poll, for a thread no pump reaches. The range also
  * lets through a report that arrived since the read; the window
  * procedure takes that. */
 static bool winraw_joypad_poll_window_up(void)

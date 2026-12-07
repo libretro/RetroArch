@@ -55,11 +55,12 @@ extern "C" {
  * ---------------
  * The keyboard and mouse window is made by the first winraw_poll(), on
  * the thread that polls, and every poll starts with one bulk read
- * (GetRawInputBuffer()) of what is waiting for it. That thread's pump
- * leaves raw input in the queue for the read (winraw_poll_owns_thread());
- * a report some other pump comes across - a modal loop Windows runs for
- * a menu or a dragged window - is taken by winraw_callback(), which then
- * reads the rest in bulk. A report's handler cannot read its own report
+ * (GetRawInputBuffer()) of what is waiting for it. A report a pump
+ * comes across first - that thread's own, which takes every message,
+ * or a modal loop Windows runs for a menu or a dragged window - is
+ * taken by winraw_callback(), which then reads the rest in bulk. The
+ * pump does not leave raw input out with message ranges: Windows then
+ * showed the main window as not responding (ui_win32.c). A report's handler cannot read its own report
  * in bulk: it has already left the queue with its message.
  *
  * A bulk read takes every report waiting on the thread, whichever
@@ -1776,8 +1777,7 @@ void winraw_queue_read(void)
 }
 
 /* A window on the calling thread is to have its raw input read by the
- * poll, or no longer: the thread's pump leaves raw input in the queue
- * while any is (winraw_poll_owns_thread()). */
+ * poll, or no longer (winraw_poll_owns_thread()). */
 void winraw_queue_claim_thread(bool claim)
 {
    if (claim)
@@ -1789,10 +1789,9 @@ void winraw_queue_claim_thread(bool claim)
       retro_atomic_fetch_add_int(&winraw_drain_claims, -1);
 }
 
-/* For a thread's pump (ui_application_win32_process_events()): true
- * on the thread whose raw input the poll reads in bulk. The pump then
- * leaves raw input where it is - in the queue, for the poll - instead
- * of taking it out one message at a time. */
+/* For the paused loop's wait on the queue
+ * (win32_display_server_idle_wait()): true on the thread whose raw
+ * input the poll reads in bulk, whose wait is not ended by raw input. */
 bool winraw_poll_owns_thread(void)
 {
    return retro_atomic_load_relaxed_int(&winraw_drain_claims) > 0

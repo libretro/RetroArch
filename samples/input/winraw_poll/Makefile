@@ -19,10 +19,22 @@ LDLIBS  += -lhid -lsetupapi -luser32 -lgdi32
 
 all: $(TARGET)
 
-$(TARGET): winraw_poll_test.c $(REPO_ROOT)/input/drivers/winraw_input.c \
+# The frontend's pump as it ships: what ui_win32.c has between its
+# dispatch and the end of ui_application_win32_next_message(),
+# declarations and all.
+ui_next_message.c: $(REPO_ROOT)/ui/drivers/ui_win32.c
+	awk '/^static void ui_application_win32_dispatch\(MSG \*msg\)$$/ { d = 1 } \
+	     on { print } \
+	     on && n && /^}$$/ { exit } \
+	     on && /^static bool ui_application_win32_next_message\(void\)$$/ { n = 1 } \
+	     d && /^}$$/ { d = 0; on = 1 }' $< > $@
+	grep -q 'ui_application_win32_next_message' $@
+	grep -q 'PeekMessage' $@
+
+$(TARGET): winraw_poll_test.c ui_next_message.c $(REPO_ROOT)/input/drivers/winraw_input.c \
 	$(REPO_ROOT)/input/drivers/winraw_mouse_pending.h \
 	$(REPO_ROOT)/input/drivers/winraw_mouse_buttons.h
-	$(CC) $(CFLAGS) -o $@ winraw_poll_test.c \
+	$(CC) $(CFLAGS) -I. -o $@ winraw_poll_test.c \
 		$(REPO_ROOT)/libretro-common/compat/compat_strl.c $(LDLIBS)
 
 # wine goes by several names; the first one found is used
@@ -35,6 +47,6 @@ check: all
 	WINEDEBUG=-all $(XVFB) $(WINE) ./$(TARGET)
 
 clean:
-	rm -f $(TARGET)
+	rm -f $(TARGET) ui_next_message.c
 
 .PHONY: all check clean

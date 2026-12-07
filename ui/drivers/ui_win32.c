@@ -132,34 +132,16 @@ static void ui_application_win32_dispatch(MSG *msg)
    }
 }
 
-/* Raw input is Windows XP's: a build for anything older has no driver
- * for it and, with the SDKs of that time, no WM_INPUT either, so what
- * names it below is compiled only where the driver is. */
-#if defined(HAVE_WINRAWINPUT) && !defined(_XBOX) && _WIN32_WINNT >= 0x0501 && !defined(__WINRT__)
-extern bool winraw_poll_owns_thread(void);
-#define WIN32_RAW_INPUT_PUMP
-#endif
-
+/* Every message, raw input included. On the thread whose raw input the
+ * poll reads, a report met here goes to winraw_callback(), which takes
+ * it and reads whatever is behind it in bulk. Leaving the reports out
+ * with message ranges, as Microsoft's buffered-read sample does, had
+ * Windows show the window as not responding within seconds of a key
+ * held in another application, with video not threaded and the main
+ * window pumped here. */
 static bool ui_application_win32_next_message(void)
 {
    MSG msg;
-#ifdef WIN32_RAW_INPUT_PUMP
-   if (winraw_poll_owns_thread())
-   {
-      bool any = false;
-      if (PeekMessage(&msg, 0, 0, WM_INPUT - 1, PM_REMOVE))
-      {
-         ui_application_win32_dispatch(&msg);
-         any = true;
-      }
-      if (PeekMessage(&msg, 0, WM_INPUT + 1, 0xFFFFFFFF, PM_REMOVE))
-      {
-         ui_application_win32_dispatch(&msg);
-         any = true;
-      }
-      return any;
-   }
-#endif
    if (!PeekMessage(&msg, 0, 0, 0, PM_REMOVE))
       return false;
    ui_application_win32_dispatch(&msg);

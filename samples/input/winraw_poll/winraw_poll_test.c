@@ -24,9 +24,12 @@
  * - a wait on the queue for any input ends at once with a report
  *   waiting, and a wait that leaves raw input out does not, which is
  *   the wait the paused loop makes on this thread;
- * - a pump that asks for the messages below WM_INPUT and above it, as
- *   the frontend's does on this thread, leaves the reports in the
- *   queue, and the next poll reads them all in one;
+ * - the frontend's pump (ui_win32.c's, as it ships) asks for every
+ *   message, with no range: a window pumped only with ranges was shown
+ *   as not responding within seconds of a key held in another
+ *   application. It takes the first report as a message and the
+ *   callback reads the rest in bulk; their keys come out of the poll,
+ *   which then has nothing to read;
  * - a controller's report in a bulk read is passed to the controller
  *   driver;
  * - which modifier keys are held is read from the key table, and only
@@ -47,6 +50,20 @@
 #include <stdlib.h>
 
 #include <retro_atomic.h>
+#include <windows.h>
+
+/* Every peek, and those that left messages out with a range: Windows
+ * showed a window pumped only with ranges as not responding. */
+static unsigned long test_peeks, test_ranged_peeks;
+static BOOL WINAPI test_peek_message(LPMSG msg, HWND wnd, UINT first,
+      UINT last, UINT remove)
+{
+   test_peeks++;
+   if (first || last)
+      test_ranged_peeks++;
+   return PeekMessageA(msg, wnd, first, last, remove);
+}
+#define PeekMessageA test_peek_message
 
 #include "input/drivers/winraw_input.c"
 #include "gfx/common/win32_foreground.h"
@@ -384,27 +401,19 @@ static void key(WORD scan, bool down)
    SendInput(1, &in, sizeof(in));
 }
 
-/* ui_application_win32_process_events() on a thread whose raw input
- * the poll reads: everything but WM_INPUT. */
-static void pump_leaving_raw_input(void)
+/* The frontend's pump, ui_application_win32_next_message() as it ships
+ * (lifted from ui/drivers/ui_win32.c by the Makefile), dispatching as
+ * the frontend does without the main window's accelerators. */
+static void ui_application_win32_dispatch(MSG *msg)
 {
-   MSG msg;
-   for (;;)
-   {
-      bool any = false;
-      if (PeekMessageA(&msg, 0, 0, WM_INPUT - 1, PM_REMOVE))
-      {
-         DispatchMessageA(&msg);
-         any = true;
-      }
-      if (PeekMessageA(&msg, 0, WM_INPUT + 1, 0xFFFFFFFF, PM_REMOVE))
-      {
-         DispatchMessageA(&msg);
-         any = true;
-      }
-      if (!any)
-         break;
-   }
+   TranslateMessage(msg);
+   DispatchMessageA(msg);
+}
+#include "ui_next_message.c"
+
+static void frontend_pump(void)
+{
+   while (ui_application_win32_next_message()) { }
 }
 
 static unsigned wm_input_waiting(void)
@@ -630,7 +639,6 @@ int main(void)
             unsigned long reads0;
             CHECK(winraw_poll_owns_thread(), "the polling thread is not known as the one that is polled");
             wr->drained = wr->by_message = 0;
-            reads0      = wr->drain_reads;
             key(0x10, true);
             key(0x10, false);
             key(0x11, true);
@@ -641,25 +649,31 @@ int main(void)
              * dispatches those */
             PostMessageA(raw_window, WM_APP, 0, 0);
             Sleep(150);
-            pump_leaving_raw_input();
+            test_peeks = test_ranged_peeks = 0;
+            frontend_pump();
+            CHECK(test_peeks && !test_ranged_peeks,
+                  "the pump left messages out with a range in %lu of %lu peeks,"
+                  " which had Windows show the window as not responding",
+                  test_ranged_peeks, test_peeks);
             {
                MSG probe;
                CHECK(!PeekMessageA(&probe, raw_window, WM_APP, WM_APP, PM_NOREMOVE),
                      "the pump left an ordinary message behind");
             }
-            CHECK(wr->by_message == 0 && wr->drained == 0 && !wr->kb_keys[0x12],
-                  "the pump took raw input: %lu as messages, %lu in bulk",
-                  wr->by_message, wr->drained);
+            CHECK(wm_input_waiting() == 0, "the pump left raw input in the queue");
+            CHECK(wr->by_message == 1 && wr->drained == 5 && seen_n == 0,
+                  "the pump took %lu as messages, %lu in bulk, %u key events out early",
+                  wr->by_message, wr->drained, seen_n);
+            reads0 = wr->drain_reads;
             winraw_poll(wr);
-            CHECK(wr->drained == 6 && wr->by_message == 0
-                  && wr->drain_reads - reads0 == 1,
-                  "after that pump the poll read %lu reports in %lu reads; wanted 6 in 1",
-                  wr->drained, wr->drain_reads - reads0);
+            CHECK(wr->drain_reads == reads0,
+                  "the poll after the pump found %lu reports to read",
+                  wr->drain_reads - reads0);
             CHECK(seen_n == 6 && seen[0].code == 0x10 && seen[2].code == 0x11
                   && seen[4].code == 0x12 && !seen[5].down,
                   "the six did not come out of the poll in order (%u events)", seen_n);
             seen_n = 0;
-            printf("   ok   the frontend's pump on this thread: ordinary messages dispatched, six reports left for one bulk read\n");
+            printf("   ok   the frontend's pump on this thread: every message, no range; one report as a message, five in bulk, keys out of the poll\n");
          }
       }
       else
@@ -1013,7 +1027,7 @@ int main(void)
       {
          SetForegroundWindow(top);
          SetFocus(top);
-         pump_leaving_raw_input();
+         frontend_pump();
          winraw_poll(wr);
          CHECK(wr->window && GetWindowThreadProcessId(wr->window, NULL) == main_tid,
                "the window is not this thread's");
@@ -1022,16 +1036,21 @@ int main(void)
          key(0x1E, false);
          PostMessageA(top, WM_APP, 0, 0);
          Sleep(150);
-         pump_leaving_raw_input();
-         CHECK(wr->by_message == 0 && wr->drained == 0,
-               "the pump took raw input on the one thread");
+         test_peeks = test_ranged_peeks = 0;
+         frontend_pump();
+         CHECK(test_peeks && !test_ranged_peeks,
+               "with the main window on the polling thread the pump left messages"
+               " out with a range in %lu of %lu peeks", test_ranged_peeks, test_peeks);
+         CHECK(wr->by_message == 1 && wr->drained == 1 && seen_n == 0,
+               "on the one thread the pump took %lu as messages, %lu in bulk",
+               wr->by_message, wr->drained);
          winraw_poll(wr);
-         CHECK(wr->drained == 2 && wr->by_message == 0 && seen_n == 2
+         CHECK(wr->drained == 1 && wr->by_message == 1 && seen_n == 2
                && seen[0].down && seen[0].code == 0x1E && !seen[1].down,
                "on the one thread: %lu read in bulk, %lu as messages, %u events",
                wr->drained, wr->by_message, seen_n);
          seen_n = 0;
-         printf("   ok   video not threaded: window, pump and poll on one thread, reports read in bulk\n");
+         printf("   ok   video not threaded: window, pump and poll on one thread, the pump takes every message\n");
       }
       if (wr)
          winraw_free(wr);
