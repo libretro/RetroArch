@@ -1350,6 +1350,35 @@ static int64_t vfs_open_size(libretro_vfs_implementation_file *stream)
    return -1;
 }
 
+#if defined(_WIN32) && !defined(_XBOX)
+/* Windows CRT _fseeki64() on a pipe or character device can report
+ * success without seeking, so skip the end-seek probe for non-disk handles. */
+static bool vfs_open_nonseekable(
+      const libretro_vfs_implementation_file *stream)
+{
+   HANDLE h = INVALID_HANDLE_VALUE;
+   if (stream->scheme != VFS_SCHEME_NONE)
+      return false;
+#ifdef VFS_NATIVE
+   if (stream->hints & RFILE_HINT_WIN32_NATIVE)
+      h = stream->fh;
+   else
+#endif
+   if (stream->hints & RFILE_HINT_UNBUFFERED)
+   {
+      if (stream->fd >= 0)
+         h = (HANDLE)_get_osfhandle(stream->fd);
+   }
+   else if (stream->fp)
+   {
+      int fd = _fileno(stream->fp);
+      if (fd >= 0)
+         h = (HANDLE)_get_osfhandle(fd);
+   }
+   return h != INVALID_HANDLE_VALUE && GetFileType(h) != FILE_TYPE_DISK;
+}
+#endif
+
 /* Where a descriptor's size can be asked of the file in one call, a
  * descriptor write needn't track it by asking the position first */
 #if defined(VFS_OPEN_FSTAT) || (defined(_WIN32) && !defined(_XBOX))
@@ -2178,13 +2207,17 @@ static libretro_vfs_implementation_file *vfs_file_open(
          : vfs_open_size(stream);
       if (known >= 0)
          stream->size = known;
+#if defined(_WIN32) && !defined(_XBOX)
+      else if (vfs_open_nonseekable(stream))
+         stream->size = -1;
+#endif
+      else if (retro_vfs_file_seek_internal(stream, 0, SEEK_END) != 0)
+         stream->size = -1; /* Nonseekable streams can still be read. */
       else
       {
-         retro_vfs_file_seek_internal(stream, 0, SEEK_END);
-
          stream->size = retro_vfs_file_tell_impl(stream);
-
-         retro_vfs_file_seek_internal(stream, 0, SEEK_SET);
+         if (retro_vfs_file_seek_internal(stream, 0, SEEK_SET) != 0)
+            goto error;
       }
    }
 #if defined(_WIN32) && !defined(_XBOX) && !defined(HAVE_MMAP) && defined(HAVE_ZIP_ASSETS)
