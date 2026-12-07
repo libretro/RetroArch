@@ -29,9 +29,7 @@
 #                               once and is restarted neither by the
 #                               toggle nor by closing the content; the
 #                               keyboard still works after both
-#                               (Escape quits);
-#                               reports were read in bulk, none taken
-#                               by the thread's pump as messages.
+#                               (Escape quits).
 #   RETROARCH_INPUT_KEEP=0      the input driver is restarted with the
 #                               video driver, and works after it.
 #   video not threaded          as the first, with the window, the pump
@@ -327,12 +325,13 @@ count() { sed 's/\x1b\[[0-9;]*m//g' "$1" | tr -d '\r' | grep -ac "$2"; }
 
 failures=0
 # $1 name, $2 threaded, $3 want input driver starts by the poll,
-# $4 want joypad driver starts, $5 "nomsg" if no report may come as a
-# message, $6 input driver, $7 joypad driver; environment for RetroArch
-# passes through
+# $4 want joypad driver starts, $5 input driver, $6 joypad driver;
+# environment for RetroArch passes through. Reports may come as messages:
+# the thread's pump takes every message, and a report it meets is taken
+# with the rest read in bulk behind it.
 scenario() {
-   local name=$1 threaded=$2 want_bulk=$3 want_joy=$4 nomsg=$5
-   local log="$work/$name.log" try rc video bulk joy msg ok b_down b_up j_seq win off byname deferred kbd menus
+   local name=$1 threaded=$2 want_bulk=$3 want_joy=$4
+   local log="$work/$name.log" try rc video bulk joy ok b_down b_up j_seq win off byname deferred kbd menus
    local want_video=${WANT_VIDEO:-3}
    if [ -n "${ONLY:-}" ]; then
       case "$name" in
@@ -342,7 +341,7 @@ scenario() {
    fi
    turn=$((turn + 1))
    [ $(( (turn - 1) % lanes )) = "$lane" ] || return
-   write_cfg "$threaded" "${6:-raw}" "${7:-winraw_joypad}"
+   write_cfg "$threaded" "${5:-raw}" "${6:-winraw_joypad}"
    # key delivery on a virtual display with no window manager is not
    # exact: a scenario gets a second go before it counts as failed
    for try in 1 2; do
@@ -356,9 +355,6 @@ scenario() {
       j_seq=$(sed 's/\x1b\[[0-9;]*m//g' "$log" | tr -d '\r' \
             | grep -ao 'smoke core\] key event: [a-z]* keycode 106' \
             | awk '{printf "%s ", $5}')
-      msg=$(sed 's/\x1b\[[0-9;]*m//g' "$log" | tr -d '\r' \
-            | grep -a 'Read by the poll: [0-9]* keyboard' \
-            | grep -avc ', 0 as messages')
       ok=yes
       [ "$rc" = 0 ] || ok=no
       [ "$video" = "$want_video" ] || ok=no
@@ -391,7 +387,6 @@ scenario() {
       else
          [ "$deferred" = 0 ] || ok=no
       fi
-      [ "$nomsg" != nomsg ] || [ "$msg" = 0 ] || ok=no
       win="$(count "$log" 'window is left up') $(count "$log" 'Took the window left up') $(count "$log" 'not one this driver takes')"
       [ "$win" = "${WANT_WINDOW:-2 2 0}" ] || ok=no
       [ "$ok" = yes ] && break
@@ -410,8 +405,7 @@ scenario() {
            "keyboards named by the raw input driver: $kbd (want at least 1 with raw input)," \
            "menu bars built: $menus (want ${WANT_MENUS:-any})," \
            "log line asked for: ${WANT_LOG:-none}," \
-           "joypad restarts left to the poll: $deferred (want $([ "$threaded" = true ] && echo 1 || echo 0))" \
-           "$([ "$nomsg" = nomsg ] && echo ", driver instances with reports taken as messages: $msg (want 0)")"
+           "joypad restarts left to the poll: $deferred (want $([ "$threaded" = true ] && echo 1 || echo 0))"
       sed 's/\x1b\[[0-9;]*m//g' "$log" | tr -d '\r' | grep -av "ALSA lib\|Playlist\]" | tail -25
       failures=$((failures + 1))
    fi
@@ -419,15 +413,15 @@ scenario() {
 
 # (joypad driver starts: what the restarts make, and one for the
 # controller plugged in)
-scenario "read by the poll, kept" true 1 2 nomsg
-RETROARCH_INPUT_KEEP=0 scenario "RETROARCH_INPUT_KEEP=0" true 3 4 nomsg
-scenario "video not threaded" false 1 2 any
-scenario "DirectInput" true 0 4 any dinput dinput
-WANT_WINDOW="0 0 0" RETROARCH_WINDOW_KEEP=0 scenario "RETROARCH_WINDOW_KEEP=0" true 1 2 nomsg
-WANT_WINDOW="2 0 2" RETROARCH_WINDOW_KEEP=2 scenario "window left up and not taken" true 1 2 nomsg
+scenario "read by the poll, kept" true 1 2
+RETROARCH_INPUT_KEEP=0 scenario "RETROARCH_INPUT_KEEP=0" true 3 4
+scenario "video not threaded" false 1 2
+scenario "DirectInput" true 0 4 dinput dinput
+WANT_WINDOW="0 0 0" RETROARCH_WINDOW_KEEP=0 scenario "RETROARCH_WINDOW_KEEP=0" true 1 2
+WANT_WINDOW="2 0 2" RETROARCH_WINDOW_KEEP=2 scenario "window left up and not taken" true 1 2
 EXTRA_CFG='input_player1_keyboard_index = "1"' \
    WANT_LOG='keyboards named by\|Found keyboard #1' \
-   scenario "the first port given a keyboard" true 1 2 nomsg
+   scenario "the first port given a keyboard" true 1 2
 # A port's keyboard is kept by what the keyboard is. Here the first
 # port is pinned to one that is not plugged in. No other port has a
 # keyboard of its own, so the port reads every keyboard - the core
@@ -435,44 +429,44 @@ EXTRA_CFG='input_player1_keyboard_index = "1"' \
 EXTRA_CFG='input_player1_keyboard_index = "1"
 input_player1_keyboard_device = "dead:beef"' \
    WANT_LOG="Port 1's keyboard \"dead:beef\" is not there: the port reads every keyboard" \
-   scenario "the first port pinned to a keyboard that is away" true 1 2 nomsg
+   scenario "the first port pinned to a keyboard that is away" true 1 2
 # The same for the port's mouse: pinned to one that is not plugged in,
 # with no other port having a mouse of its own, the port reads the
 # mouse its Mouse Index names, and the log says so.
 EXTRA_CFG='input_player1_mouse_device = "dead:beef"' \
    WANT_LOG="Port 1's mouse \"dead:beef\" is not there: the port reads the mouse its Mouse Index names" \
-   scenario "the first port pinned to a mouse that is away" true 1 2 nomsg
+   scenario "the first port pinned to a mouse that is away" true 1 2
 # "XInput for Xbox Controllers" on: XInput is loaded and asked for its
 # pads when the joypad driver starts. With none there, nothing changes.
 EXTRA_CFG='input_winraw_xinput_enable = "true"' \
-   scenario "XInput for Xbox controllers on" true 1 2 nomsg
+   scenario "XInput for Xbox controllers on" true 1 2
 # "Assign Ports on First Button Press" on: the first key gives the
 # first user its core port, and the core still sees both presses.
 EXTRA_CFG='input_assign_ports_on_button_press = "true"' \
    WANT_LOG='Keyboard assigned to core port 1' \
-   scenario "ports assigned on first press" true 1 2 nomsg
+   scenario "ports assigned on first press" true 1 2
 # SOCD cleaning on: a single key at a time goes through unchanged.
 EXTRA_CFG='input_socd_horizontal = "2"
 input_socd_vertical = "4"' \
-   scenario "SOCD cleaning on" true 1 2 nomsg
+   scenario "SOCD cleaning on" true 1 2
 # Input rotation on: buttons that are not directions are unchanged.
 EXTRA_CFG='input_rotation = "1"' \
-   scenario "input rotation on" true 1 2 nomsg
+   scenario "input rotation on" true 1 2
 # Automatic Mouse Grab: the pointer is captured, for that reason, when
 # the window gains focus; everything else as before.
 EXTRA_CFG='input_auto_mouse_grab = "true"
 frontend_log_level = "0"' WANT_LOG='Grab mouse state => ON (reasons 0x02)' \
-   scenario "automatic mouse grab" true 1 2 nomsg
+   scenario "automatic mouse grab" true 1 2
 # Background Keyboard Input on: the keyboard is registered as a sink;
 # with the window active the keys work as before.
 EXTRA_CFG='input_keyboard_background = "true"' \
-   scenario "background keyboard input on" true 1 2 nomsg
+   scenario "background keyboard input on" true 1 2
 VIDEO_DRIVER=gl VIDEO_STARTED='Found GL context' WANT_VIDEO=2 WANT_WINDOW="1 1 0" \
    WANT_MENUS=1 EXTRA_CFG='ui_menubar_enable = "true"' \
-   scenario "OpenGL" true 1 2 nomsg
+   scenario "OpenGL" true 1 2
 VIDEO_DRIVER=gl VIDEO_STARTED='Found GL context' WANT_VIDEO=3 WANT_WINDOW="2 2 0" \
    WANT_MENUS=1 EXTRA_CFG='ui_menubar_enable = "true"' \
-   RETROARCH_FULLSCREEN_IN_PLACE=0 scenario "OpenGL, toggle by restart" true 1 2 nomsg
+   RETROARCH_FULLSCREEN_IN_PLACE=0 scenario "OpenGL, toggle by restart" true 1 2
 
 # A key held when the window loses the focus: the core sees it let go
 # then. The key is released only after RetroArch has been closed from
