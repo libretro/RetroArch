@@ -226,6 +226,58 @@ static HWND find_class_window(const char *cls)
    return FindWindowA(cls, NULL);
 }
 
+static COLORREF class_brush_color(HWND hwnd)
+{
+   LOGBRUSH lb;
+   HBRUSH   hb = (HBRUSH)GetClassLongPtrA(hwnd, GCLP_HBRBACKGROUND);
+   if ((ULONG_PTR)hb < 32)
+      return GetSysColor((int)(ULONG_PTR)hb - 1);
+   return GetObject(hb, sizeof(lb), &lb) ? lb.lbColor : (COLORREF)-1;
+}
+
+static COLORREF reply_brush_color(HWND parent, UINT msg, HWND ctl, COLORREF *text)
+{
+   LOGBRUSH lb;
+   HDC      dc = GetDC(NULL);
+   HBRUSH   hb = (HBRUSH)SendMessageA(parent, msg, (WPARAM)dc, (LPARAM)ctl);
+   *text       = GetTextColor(dc);
+   ReleaseDC(NULL, dc);
+   return GetObject(hb, sizeof(lb), &lb) ? lb.lbColor : (COLORREF)-1;
+}
+
+typedef struct { HWND found; } find_button_t;
+static BOOL CALLBACK find_check_cb(HWND h, LPARAM lp)
+{
+   char cls[32];
+   GetClassNameA(h, cls, sizeof(cls));
+   if (!strcmp(cls, "Button") && (GetWindowLongA(h, GWL_STYLE) & BS_TYPEMASK) == BS_AUTOCHECKBOX)
+   {
+      ((find_button_t*)lp)->found = h;
+      return FALSE;
+   }
+   return TRUE;
+}
+
+/* The pixel of a button, as it paints itself, at its right edge:
+ * what is behind a check box's text */
+static COLORREF button_back_pixel(HWND btn)
+{
+   RECT    rc;
+   HDC     dc  = GetDC(NULL);
+   HDC     mem = CreateCompatibleDC(dc);
+   HBITMAP bmp;
+   COLORREF px;
+   GetClientRect(btn, &rc);
+   bmp = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
+   SelectObject(mem, bmp);
+   SendMessageA(btn, WM_PRINTCLIENT, (WPARAM)mem, PRF_CLIENT);
+   px = GetPixel(mem, rc.right - 2, 2);
+   DeleteDC(mem);
+   DeleteObject(bmp);
+   ReleaseDC(NULL, dc);
+   return px;
+}
+
 int main(void)
 {
    char root[512];
@@ -1052,6 +1104,65 @@ int main(void)
                (unsigned)companion_core_entry_count(p3->core), (unsigned)before);
          SetCurrentDirectoryA(cwd);
          ui_companion_wimp_win32.deinit(d3);
+      }
+   }
+
+   /* The dark theme: what the setting calls for, on the windows and the
+    * controls, and back to the system's when it is switched off */
+   {
+      void *d4;
+      struct wimp_peek *p4;
+      HWND h4, st, ed, so, chk;
+      COLORREF text;
+      find_button_t fb;
+      const COLORREF WIN = RGB(0x35, 0x35, 0x35), INPUT = RGB(0x19, 0x19, 0x19);
+
+      test_settings.uints.desktop_menu_theme = 1;
+      d4 = ui_companion_wimp_win32.init();
+      CHECK(d4 != NULL, "driver init with the dark theme");
+      if (d4)
+      {
+         p4 = (struct wimp_peek*)d4;
+         h4 = p4->hwnd;
+         ui_companion_wimp_win32.toggle(d4, true);
+         pump(d4, 300);
+         CHECK(class_brush_color(h4) == WIN, "dark: window background (%06lx)", (unsigned long)class_brush_color(h4));
+         st = CreateWindowA("STATIC", "x", WS_CHILD, 0, 0, 10, 10, h4, NULL, NULL, NULL);
+         ed = CreateWindowA("EDIT", "x", WS_CHILD, 0, 0, 10, 10, h4, NULL, NULL, NULL);
+         CHECK(reply_brush_color(h4, WM_CTLCOLORSTATIC, st, &text) == WIN
+               && text == RGB(255, 255, 255), "dark: static text on the window colour");
+         CHECK(reply_brush_color(h4, WM_CTLCOLOREDIT, ed, &text) == INPUT
+               && text == RGB(255, 255, 255), "dark: edit box on the input colour");
+         EnableWindow(st, FALSE);
+         reply_brush_color(h4, WM_CTLCOLORSTATIC, st, &text);
+         CHECK(text == RGB(0x7f, 0x7f, 0x7f), "dark: disabled text");
+         DestroyWindow(st);
+         DestroyWindow(ed);
+
+         /* a check box of the Shader Options window paints in it */
+         send_command(h4, IDM_CW_SHADER_PARAMS);
+         pump(d4, 300);
+         so = find_class_window("RetroArchCompanionShaderParams");
+         fb.found = NULL;
+         if (so)
+            EnumChildWindows(so, find_check_cb, (LPARAM)&fb);
+         chk = fb.found;
+         CHECK(chk != NULL, "shader window has a check box");
+         if (chk)
+            CHECK(button_back_pixel(chk) == WIN, "dark: check box painted on the window colour (%06lx)",
+                  (unsigned long)button_back_pixel(chk));
+
+         test_settings.uints.desktop_menu_theme = 0;
+         pump(d4, 900);
+         CHECK(class_brush_color(h4) == GetSysColor(COLOR_BTNFACE), "back to the system's colours (%06lx)", (unsigned long)class_brush_color(h4));
+         if (chk)
+            CHECK(button_back_pixel(chk) != WIN, "check box is the system's again");
+
+         test_settings.uints.desktop_menu_theme = 1;
+         pump(d4, 900);
+         CHECK(class_brush_color(h4) == WIN, "and dark again");
+         test_settings.uints.desktop_menu_theme = 0;
+         ui_companion_wimp_win32.deinit(d4);
       }
    }
 

@@ -110,7 +110,11 @@ typedef wchar_t cw_tchar;
 #define CW_AW(a, w) w
 #endif
 
-#define CwDefWindowProc    CW_AW(DefWindowProcA, DefWindowProcW)
+/* DefWindowProc, with the dark theme's colours for the controls */
+static LRESULT CALLBACK cw_def_window_proc(HWND hwnd, UINT msg,
+      WPARAM wparam, LPARAM lparam);
+static void cw_theme_new_window(HWND hwnd);
+#define CwDefWindowProc    cw_def_window_proc
 #define CwCallWindowProc   CW_AW(CallWindowProcA, CallWindowProcW)
 #define CwSetWindowLongPtr CW_AW(SetWindowLongPtrA, SetWindowLongPtrW)
 #define CwSendMessage      CW_AW(SendMessageA, SendMessageW)
@@ -233,6 +237,7 @@ static HWND cw_create(DWORD ex_style, const char *cls, const char *text,
          x, y, width, height, parent, menu, inst, param);
    free(c);
    free(t);
+   cw_theme_new_window(hwnd);
    return hwnd;
 }
 
@@ -267,6 +272,762 @@ static BOOL cw_unregister_class(const char *cls, HINSTANCE inst)
    ok = CW_AW(UnregisterClassA, UnregisterClassW)(c, inst);
    free(c);
    return ok;
+}
+
+/* --- Dark theme ---------------------------------------------------------
+ * Which theme, and its colours, are the shared ones
+ * (companion_theme_*, the setting the Qt frontend writes too). Windows
+ * has no dark common controls to switch on, so this draws them: the
+ * buttons, check boxes, radio buttons, group boxes and tabs are
+ * painted here (a subclass that leaves them to the system when the
+ * theme is light), the rest take colours (WM_CTLCOLOR*, the list view
+ * colours) and the dark variants of the system's visual styles, which
+ * Windows 10 has and older ones ignore. The title bar and the menus
+ * follow where the system allows. Nothing here is done on a legacy
+ * build, nor with a light theme. */
+#ifndef LEGACY_WIN32
+
+#define CW_UAH_DRAWMENU     0x0091
+#define CW_UAH_DRAWMENUITEM 0x0092
+
+typedef struct
+{
+   HMENU hmenu;
+   HDC   hdc;
+   DWORD flags;
+} cw_uahmenu_t;
+
+typedef struct
+{
+   DRAWITEMSTRUCT dis;
+   cw_uahmenu_t   um;
+   int            position;
+} cw_uahdrawmenuitem_t;
+
+typedef BOOL    (WINAPI *cw_set_window_theme_t)(HWND, LPCWSTR, LPCWSTR);
+typedef HRESULT (WINAPI *cw_dwm_set_attribute_t)(HWND, DWORD, LPCVOID, DWORD);
+typedef int     (WINAPI *cw_set_preferred_app_mode_t)(int);
+typedef void    (WINAPI *cw_flush_menu_themes_t)(void);
+
+static struct
+{
+   bool          dark;
+   uint32_t      rgb[COMPANION_COLOR_COUNT]; /* 0xRRGGBB */
+   uint32_t      highlight;                  /* what the system has */
+   HBRUSH        brush[COMPANION_COLOR_COUNT];
+   DWORD         tick;
+   bool          loaded;
+   cw_set_window_theme_t        set_window_theme;
+   cw_dwm_set_attribute_t       dwm_set_attribute;
+   cw_set_preferred_app_mode_t  set_app_mode;
+   cw_flush_menu_themes_t       flush_menu_themes;
+} cw_theme;
+
+#define CW_PROP_ORIG  L"RetroArchCompanionDarkProc"
+#define CW_PROP_HOT   L"RetroArchCompanionDarkHot"
+
+static COLORREF cw_theme_ref(enum companion_color c)
+{
+   uint32_t v = cw_theme.rgb[c];
+   return RGB((v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff);
+}
+
+static HBRUSH cw_theme_brush(enum companion_color c)
+{
+   return cw_theme.brush[c];
+}
+
+/* What a system colour is in the current theme */
+static enum companion_color cw_theme_role(int index)
+{
+   switch (index)
+   {
+      case COLOR_BTNFACE:      return COMPANION_COLOR_WINDOW;
+      case COLOR_WINDOW:       return COMPANION_COLOR_PANEL;
+      case COLOR_BTNTEXT:
+      case COLOR_WINDOWTEXT:   return COMPANION_COLOR_TEXT;
+      case COLOR_BTNSHADOW:    return COMPANION_COLOR_BORDER;
+      case COLOR_GRAYTEXT:     return COMPANION_COLOR_DISABLED;
+      case COLOR_HIGHLIGHT:    return COMPANION_COLOR_HIGHLIGHT;
+      case COLOR_HIGHLIGHTTEXT: return COMPANION_COLOR_HIGHLIGHT_TEXT;
+      default:                 break;
+   }
+   return COMPANION_COLOR_COUNT;
+}
+
+static COLORREF cw_color(int index)
+{
+   enum companion_color role;
+   if (!cw_theme.dark || (role = cw_theme_role(index)) == COMPANION_COLOR_COUNT)
+      return GetSysColor(index);
+   return cw_theme_ref(role);
+}
+
+static HBRUSH cw_brush(int index)
+{
+   enum companion_color role;
+   if (!cw_theme.dark || (role = cw_theme_role(index)) == COMPANION_COLOR_COUNT)
+      return GetSysColorBrush(index);
+   return cw_theme.brush[role];
+}
+
+static bool cw_is_dark(void) { return cw_theme.dark; }
+
+static bool cw_theme_is_class(HWND hwnd, const char *cls)
+{
+   char name[64];
+   if (!GetClassNameA(hwnd, name, sizeof(name)))
+      return false;
+   return string_is_equal_case_insensitive(name, cls);
+}
+
+static void cw_theme_load(void)
+{
+   HMODULE ux, dwm;
+   if (cw_theme.loaded)
+      return;
+   cw_theme.loaded = true;
+   ux  = LoadLibraryA("uxtheme.dll");
+   dwm = LoadLibraryA("dwmapi.dll");
+   if (ux)
+   {
+      cw_theme.set_window_theme = (cw_set_window_theme_t)
+         GetProcAddress(ux, "SetWindowTheme");
+      /* Windows 10 1903's preferred app mode and menu theme flush,
+       * only exported by ordinal */
+      cw_theme.set_app_mode = (cw_set_preferred_app_mode_t)
+         GetProcAddress(ux, MAKEINTRESOURCEA(135));
+      cw_theme.flush_menu_themes = (cw_flush_menu_themes_t)
+         GetProcAddress(ux, MAKEINTRESOURCEA(136));
+   }
+   if (dwm)
+      cw_theme.dwm_set_attribute = (cw_dwm_set_attribute_t)
+         GetProcAddress(dwm, "DwmSetWindowAttribute");
+}
+
+static void cw_theme_visual_style(HWND hwnd, const wchar_t *dark_name)
+{
+   if (cw_theme.set_window_theme)
+      cw_theme.set_window_theme(hwnd, cw_theme.dark ? dark_name : NULL, NULL);
+}
+
+/* The Windows setting for apps */
+static bool cw_theme_system_dark(void)
+{
+   HKEY  key;
+   DWORD value = 1, size = sizeof(value), type = 0;
+   bool  dark  = false;
+   if (RegOpenKeyExW(HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+            0, KEY_READ, &key) != ERROR_SUCCESS)
+      return false;
+   if (RegQueryValueExW(key, L"AppsUseLightTheme", NULL, &type,
+            (LPBYTE)&value, &size) == ERROR_SUCCESS && type == REG_DWORD)
+      dark = value == 0;
+   RegCloseKey(key);
+   return dark;
+}
+
+static void cw_theme_button_hot(HWND hwnd, bool hot)
+{
+   if (hot == (GetPropW(hwnd, CW_PROP_HOT) != NULL))
+      return;
+   if (hot)
+      SetPropW(hwnd, CW_PROP_HOT, (HANDLE)1);
+   else
+      RemovePropW(hwnd, CW_PROP_HOT);
+   InvalidateRect(hwnd, NULL, FALSE);
+}
+
+static void cw_theme_text_rect(HDC hdc, const wchar_t *text, RECT *rc,
+      UINT flags)
+{
+   if (text && *text)
+      DrawTextW(hdc, text, -1, rc, flags);
+}
+
+/* A button's own look: push button, check box, radio button, group box */
+static void cw_theme_paint_button(HWND hwnd, HDC hdc)
+{
+   RECT     rc, r;
+   wchar_t  text[256];
+   HFONT    font  = (HFONT)SendMessageW(hwnd, WM_GETFONT, 0, 0);
+   HFONT    old   = font ? (HFONT)SelectObject(hdc, font) : NULL;
+   LONG     style = GetWindowLongW(hwnd, GWL_STYLE);
+   LRESULT  state = SendMessageW(hwnd, BM_GETSTATE, 0, 0);
+   unsigned type  = (unsigned)(style & BS_TYPEMASK);
+   bool     off   = !IsWindowEnabled(hwnd);
+   bool     hot   = GetPropW(hwnd, CW_PROP_HOT) != NULL;
+   bool     check = (type == BS_CHECKBOX || type == BS_AUTOCHECKBOX
+         || type == BS_3STATE || type == BS_AUTO3STATE
+         || type == BS_RADIOBUTTON || type == BS_AUTORADIOBUTTON)
+      && !(style & BS_PUSHLIKE);
+   HBRUSH   back  = (HBRUSH)SendMessageW(GetParent(hwnd), WM_CTLCOLORBTN,
+         (WPARAM)hdc, (LPARAM)hwnd);
+   COLORREF ink   = cw_theme_ref(off ? COMPANION_COLOR_DISABLED
+         : COMPANION_COLOR_TEXT);
+   int      dpi   = GetDeviceCaps(hdc, LOGPIXELSX);
+   UINT     align;
+
+   GetClientRect(hwnd, &rc);
+   GetWindowTextW(hwnd, text, sizeof(text) / sizeof(text[0]));
+   SetBkMode(hdc, TRANSPARENT);
+   SetTextColor(hdc, ink);
+
+   if (type == BS_GROUPBOX)
+   {
+      TEXTMETRICW tm;
+      SIZE        sz;
+      HBRUSH      edge = cw_theme_brush(COMPANION_COLOR_BORDER);
+      int         pad  = MulDiv(8, dpi, 96);
+      GetTextMetricsW(hdc, &tm);
+      r        = rc;
+      r.top    = tm.tmHeight / 2;
+      FrameRect(hdc, &r, edge);
+      if (text[0])
+      {
+         GetTextExtentPoint32W(hdc, text, (int)wcslen(text), &sz);
+         r.left   = pad;
+         r.top    = 0;
+         r.right  = pad + sz.cx + MulDiv(6, dpi, 96);
+         r.bottom = tm.tmHeight;
+         FillRect(hdc, &r, back ? back : cw_theme_brush(COMPANION_COLOR_WINDOW));
+         r.left  += MulDiv(3, dpi, 96);
+         cw_theme_text_rect(hdc, text, &r, DT_LEFT | DT_SINGLELINE | DT_NOCLIP);
+      }
+   }
+   else if (check)
+   {
+      int  box   = MulDiv(13, dpi, 96);
+      bool right = (style & BS_RIGHTBUTTON) != 0;
+      bool radio = type == BS_RADIOBUTTON || type == BS_AUTORADIOBUTTON;
+      bool on    = (state & BST_CHECKED) != 0;
+      bool mixed = (state & BST_INDETERMINATE) != 0;
+      HBRUSH fill, edge;
+      FillRect(hdc, &rc, back ? back : cw_theme_brush(COMPANION_COLOR_WINDOW));
+      r.left   = right ? rc.right - box : rc.left;
+      r.right  = r.left + box;
+      r.top    = (rc.top + rc.bottom - box) / 2;
+      r.bottom = r.top + box;
+      fill = cw_theme_brush(COMPANION_COLOR_INPUT);
+      edge = cw_theme_brush(hot && !off ? COMPANION_COLOR_HIGHLIGHT
+            : COMPANION_COLOR_BORDER);
+      if (radio)
+      {
+         SelectObject(hdc, GetStockObject(DC_PEN));
+         SetDCPenColor(hdc, cw_theme_ref(hot && !off ? COMPANION_COLOR_HIGHLIGHT
+               : COMPANION_COLOR_BORDER));
+         SelectObject(hdc, fill);
+         Ellipse(hdc, r.left, r.top, r.right, r.bottom);
+      }
+      else
+      {
+         FillRect(hdc, &r, fill);
+         FrameRect(hdc, &r, edge);
+      }
+      if (on || mixed)
+      {
+         int  in  = box / 4 + 1;
+         RECT dot = r;
+         dot.left += in; dot.top += in; dot.right -= in; dot.bottom -= in;
+         if (radio)
+         {
+            HBRUSH hb = cw_theme_brush(off ? COMPANION_COLOR_DISABLED
+                  : mixed ? COMPANION_COLOR_BORDER : COMPANION_COLOR_HIGHLIGHT);
+            SelectObject(hdc, hb);
+            SelectObject(hdc, GetStockObject(NULL_PEN));
+            Ellipse(hdc, dot.left, dot.top, dot.right + 1, dot.bottom + 1);
+         }
+         else
+            FillRect(hdc, &dot, cw_theme_brush(off ? COMPANION_COLOR_DISABLED
+                     : mixed ? COMPANION_COLOR_BORDER : COMPANION_COLOR_HIGHLIGHT));
+      }
+      r        = rc;
+      if (right)
+         r.right -= box + MulDiv(4, dpi, 96);
+      else
+         r.left  += box + MulDiv(4, dpi, 96);
+      align = (style & BS_MULTILINE) ? DT_WORDBREAK : DT_SINGLELINE;
+      align |= DT_VCENTER | ((style & BS_RIGHT) ? DT_RIGHT : DT_LEFT);
+      cw_theme_text_rect(hdc, text, &r, align);
+      if (state & BST_FOCUS)
+      {
+         RECT fr = r;
+         fr.left -= 1; fr.right += 1;
+         InflateRect(&fr, 0, -1);
+         DrawFocusRect(hdc, &fr);
+      }
+   }
+   else
+   {
+      bool   down = (state & BST_PUSHED) != 0
+         || ((style & BS_PUSHLIKE) && (state & BST_CHECKED));
+      bool   def  = type == BS_DEFPUSHBUTTON;
+      HBRUSH face = cw_theme_brush(down ? COMPANION_COLOR_BUTTON_DOWN
+            : hot && !off ? COMPANION_COLOR_BUTTON_HOT : COMPANION_COLOR_BUTTON);
+      FillRect(hdc, &rc, face);
+      FrameRect(hdc, &rc, cw_theme_brush(def || (state & BST_FOCUS)
+               ? COMPANION_COLOR_HIGHLIGHT : COMPANION_COLOR_BORDER));
+      r = rc;
+      if (down)
+         OffsetRect(&r, 1, 1);
+      cw_theme_text_rect(hdc, text, &r, DT_CENTER | DT_VCENTER
+            | DT_SINGLELINE | DT_END_ELLIPSIS);
+   }
+   if (old)
+      SelectObject(hdc, old);
+}
+
+static LRESULT CALLBACK cw_theme_button_proc(HWND hwnd, UINT msg,
+      WPARAM wparam, LPARAM lparam)
+{
+   WNDPROC orig = (WNDPROC)GetPropW(hwnd, CW_PROP_ORIG);
+   LONG    type = GetWindowLongW(hwnd, GWL_STYLE);
+   LRESULT res;
+
+   if (!orig)
+      return DefWindowProcW(hwnd, msg, wparam, lparam);
+   if (msg == WM_NCDESTROY)
+   {
+      RemovePropW(hwnd, CW_PROP_ORIG);
+      RemovePropW(hwnd, CW_PROP_HOT);
+      SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)orig);
+      return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
+   }
+   /* Left to the system: not dark, or not drawn by the button class
+    * itself (images, owner-drawn, split and command links) */
+   if (!cw_theme.dark || (type & (BS_ICON | BS_BITMAP))
+         || (type & BS_TYPEMASK) == BS_OWNERDRAW
+         || (type & BS_TYPEMASK) > BS_AUTORADIOBUTTON)
+      return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
+
+   switch (msg)
+   {
+      case WM_ERASEBKGND:
+         return 1;
+      case WM_PAINT:
+      case WM_PRINTCLIENT:
+         {
+            PAINTSTRUCT ps;
+            HDC hdc = msg == WM_PRINTCLIENT ? (HDC)wparam
+               : BeginPaint(hwnd, &ps);
+            cw_theme_paint_button(hwnd, hdc);
+            if (msg == WM_PAINT)
+               EndPaint(hwnd, &ps);
+         }
+         return 0;
+      case WM_MOUSEMOVE:
+         if (!GetPropW(hwnd, CW_PROP_HOT))
+         {
+            TRACKMOUSEEVENT t;
+            t.cbSize      = sizeof(t);
+            t.dwFlags     = TME_LEAVE;
+            t.hwndTrack   = hwnd;
+            t.dwHoverTime = 0;
+            TrackMouseEvent(&t);
+            cw_theme_button_hot(hwnd, true);
+         }
+         break;
+      case WM_MOUSELEAVE:
+         cw_theme_button_hot(hwnd, false);
+         break;
+      default:
+         break;
+   }
+   res = CallWindowProcW(orig, hwnd, msg, wparam, lparam);
+   /* The class draws these changes itself, in its own colours */
+   switch (msg)
+   {
+      case BM_SETCHECK:
+      case BM_SETSTATE:
+      case WM_ENABLE:
+      case WM_SETTEXT:
+      case WM_SETFOCUS:
+      case WM_KILLFOCUS:
+      case WM_LBUTTONDOWN:
+      case WM_LBUTTONUP:
+      case WM_KEYUP:
+      case WM_CAPTURECHANGED:
+         RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW);
+         break;
+      default:
+         break;
+   }
+   return res;
+}
+
+/* Tab strip: the tabs as buttons, the selected one as the panel */
+static void cw_theme_paint_tabs(HWND hwnd, HDC hdc)
+{
+   RECT    rc, r;
+   HFONT   font = (HFONT)SendMessageW(hwnd, WM_GETFONT, 0, 0);
+   HFONT   old  = font ? (HFONT)SelectObject(hdc, font) : NULL;
+   int     i, n = (int)SendMessageW(hwnd, TCM_GETITEMCOUNT, 0, 0);
+   int     sel  = (int)SendMessageW(hwnd, TCM_GETCURSEL, 0, 0);
+   GetClientRect(hwnd, &rc);
+   FillRect(hdc, &rc, cw_theme_brush(COMPANION_COLOR_WINDOW));
+   SetBkMode(hdc, TRANSPARENT);
+   for (i = 0; i < n; i++)
+   {
+      wchar_t  text[128];
+      TCITEMW  item;
+      memset(&item, 0, sizeof(item));
+      text[0]       = 0;
+      item.mask     = TCIF_TEXT;
+      item.pszText  = text;
+      item.cchTextMax = sizeof(text) / sizeof(text[0]);
+      if (!SendMessageW(hwnd, TCM_GETITEMRECT, (WPARAM)i, (LPARAM)&r))
+         continue;
+      SendMessageW(hwnd, TCM_GETITEMW, (WPARAM)i, (LPARAM)&item);
+      FillRect(hdc, &r, cw_theme_brush(i == sel ? COMPANION_COLOR_PANEL
+               : COMPANION_COLOR_BUTTON));
+      FrameRect(hdc, &r, cw_theme_brush(COMPANION_COLOR_BORDER));
+      SetTextColor(hdc, cw_theme_ref(COMPANION_COLOR_TEXT));
+      cw_theme_text_rect(hdc, text, &r, DT_CENTER | DT_VCENTER
+            | DT_SINGLELINE | DT_END_ELLIPSIS);
+   }
+   if (old)
+      SelectObject(hdc, old);
+}
+
+static LRESULT CALLBACK cw_theme_tab_proc(HWND hwnd, UINT msg,
+      WPARAM wparam, LPARAM lparam)
+{
+   WNDPROC orig = (WNDPROC)GetPropW(hwnd, CW_PROP_ORIG);
+   if (!orig)
+      return DefWindowProcW(hwnd, msg, wparam, lparam);
+   if (msg == WM_NCDESTROY)
+   {
+      RemovePropW(hwnd, CW_PROP_ORIG);
+      SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)orig);
+   }
+   else if (cw_theme.dark)
+   {
+      if (msg == WM_ERASEBKGND)
+         return 1;
+      if (msg == WM_PAINT || msg == WM_PRINTCLIENT)
+      {
+         PAINTSTRUCT ps;
+         HDC hdc = msg == WM_PRINTCLIENT ? (HDC)wparam : BeginPaint(hwnd, &ps);
+         cw_theme_paint_tabs(hwnd, hdc);
+         if (msg == WM_PAINT)
+            EndPaint(hwnd, &ps);
+         return 0;
+      }
+   }
+   return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
+}
+
+static void cw_theme_subclass(HWND hwnd, WNDPROC proc)
+{
+   WNDPROC prev;
+   if (GetPropW(hwnd, CW_PROP_ORIG))
+      return;
+   prev = (WNDPROC)SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)proc);
+   SetPropW(hwnd, CW_PROP_ORIG, (HANDLE)prev);
+}
+
+/* One control (or one of our own windows' children) to the theme */
+static void cw_theme_control(HWND hwnd)
+{
+   char cls[64];
+   if (!GetClassNameA(hwnd, cls, sizeof(cls)))
+      return;
+   if (string_is_equal_case_insensitive(cls, "Button"))
+      cw_theme_subclass(hwnd, cw_theme_button_proc);
+   else if (string_is_equal_case_insensitive(cls, "SysTabControl32"))
+      cw_theme_subclass(hwnd, cw_theme_tab_proc);
+   else if (string_is_equal_case_insensitive(cls, "Edit")
+         || string_is_equal_case_insensitive(cls, "ComboBox")
+         || string_is_equal_case_insensitive(cls, "ComboLBox"))
+      cw_theme_visual_style(hwnd, L"DarkMode_CFD");
+   else if (string_is_equal_case_insensitive(cls, "SysListView32"))
+   {
+      HWND header = (HWND)SendMessageW(hwnd, LVM_GETHEADER, 0, 0);
+      cw_theme_visual_style(hwnd, L"DarkMode_Explorer");
+      if (header)
+         cw_theme_visual_style(header, L"DarkMode_ItemsView");
+      SendMessageW(hwnd, LVM_SETBKCOLOR, 0, (LPARAM)cw_color(COLOR_WINDOW));
+      SendMessageW(hwnd, LVM_SETTEXTBKCOLOR, 0, (LPARAM)cw_color(COLOR_WINDOW));
+      SendMessageW(hwnd, LVM_SETTEXTCOLOR, 0, (LPARAM)cw_color(COLOR_WINDOWTEXT));
+   }
+   else if (string_is_equal_case_insensitive(cls, "msctls_updown32")
+         || string_is_equal_case_insensitive(cls, "msctls_trackbar32")
+         || string_is_equal_case_insensitive(cls, "ScrollBar"))
+      cw_theme_visual_style(hwnd, L"DarkMode_Explorer");
+   else if (strncmp(cls, "RetroArchCompanion", 18) == 0)
+   {
+      /* ours: the background and the scroll bars of the scrolled ones */
+      SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, (LONG_PTR)cw_brush(COLOR_BTNFACE));
+      if (GetWindowLongW(hwnd, GWL_STYLE) & (WS_VSCROLL | WS_HSCROLL))
+         cw_theme_visual_style(hwnd, L"DarkMode_Explorer");
+   }
+   InvalidateRect(hwnd, NULL, TRUE);
+}
+
+static BOOL CALLBACK cw_theme_child_cb(HWND hwnd, LPARAM lparam)
+{
+   (void)lparam;
+   cw_theme_control(hwnd);
+   return TRUE;
+}
+
+static void cw_theme_top(HWND hwnd)
+{
+   BOOL dark = cw_theme.dark ? TRUE : FALSE;
+   cw_theme_load();
+   if (cw_theme.dwm_set_attribute)
+   {
+      /* 20 from Windows 10 2004, 19 before */
+      if (cw_theme.dwm_set_attribute(hwnd, 20, &dark, sizeof(dark)) != S_OK)
+         cw_theme.dwm_set_attribute(hwnd, 19, &dark, sizeof(dark));
+   }
+   cw_theme_control(hwnd);
+   EnumChildWindows(hwnd, cw_theme_child_cb, 0);
+   if (GetMenu(hwnd))
+      DrawMenuBar(hwnd);
+   RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME
+         | RDW_ALLCHILDREN);
+}
+
+static BOOL CALLBACK cw_theme_top_cb(HWND hwnd, LPARAM lparam)
+{
+   (void)lparam;
+   cw_theme_top(hwnd);
+   return TRUE;
+}
+
+/* The theme the settings call for, applied to every window when it is
+ * not what the windows have. @force: whether or not it changed. */
+static void cw_theme_update(bool force)
+{
+   settings_t *settings = config_get_ptr();
+   bool        dark;
+   uint32_t    highlight;
+   int         i;
+   DWORD       c;
+   HBRUSH      old[COMPANION_COLOR_COUNT];
+
+   cw_theme_load();
+   dark = companion_theme_is_dark(
+         settings ? settings->uints.desktop_menu_theme : 0,
+         cw_theme_system_dark());
+   c         = GetSysColor(COLOR_HIGHLIGHT);
+   highlight = ((c & 0xff) << 16) | (c & 0xff00) | ((c >> 16) & 0xff);
+   if (cw_theme.rgb[COMPANION_COLOR_HIGHLIGHT]
+         == companion_theme_color(COMPANION_COLOR_HIGHLIGHT, highlight)
+         && dark == cw_theme.dark && cw_theme.brush[0] && !force)
+      return;
+
+   cw_theme.dark      = dark;
+   cw_theme.highlight = highlight;
+   for (i = 0; i < COMPANION_COLOR_COUNT; i++)
+   {
+      old[i]            = cw_theme.brush[i];
+      cw_theme.rgb[i]   = companion_theme_color((enum companion_color)i, highlight);
+      cw_theme.brush[i] = CreateSolidBrush(cw_theme_ref((enum companion_color)i));
+   }
+   if (cw_theme.set_app_mode)
+      cw_theme.set_app_mode(dark ? 2 : 0); /* ForceDark, Default */
+   if (cw_theme.flush_menu_themes)
+      cw_theme.flush_menu_themes();
+   EnumThreadWindows(GetCurrentThreadId(), cw_theme_top_cb, 0);
+   /* The windows have the new brushes: the old can go */
+   for (i = 0; i < COMPANION_COLOR_COUNT; i++)
+      if (old[i])
+         DeleteObject(old[i]);
+}
+
+/* Per frame: a change of the setting or of Windows' is picked up
+ * within half a second */
+static void cw_theme_poll(void)
+{
+   DWORD now = GetTickCount();
+   if (cw_theme.brush[0] && now - cw_theme.tick < 500)
+      return;
+   cw_theme.tick = now;
+   cw_theme_update(false);
+}
+
+/* Every window and control, as it is made */
+static void cw_theme_new_window(HWND hwnd)
+{
+   if (!cw_theme.dark || !hwnd)
+      return;
+   if (GetParent(hwnd))
+      cw_theme_control(hwnd);
+   else
+      cw_theme_top(hwnd);
+}
+
+/* WM_CTLCOLOR* for what the controls ask their parent about */
+static bool cw_theme_ctlcolor(UINT msg, WPARAM wparam, LPARAM lparam,
+      LRESULT *res)
+{
+   HDC  hdc = (HDC)wparam;
+   HWND ctl = (HWND)lparam;
+   bool box = msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX
+      || (msg == WM_CTLCOLORSTATIC && cw_theme_is_class(ctl, "Edit"));
+   if (!cw_theme.dark)
+      return false;
+   switch (msg)
+   {
+      case WM_CTLCOLOREDIT:
+      case WM_CTLCOLORLISTBOX:
+      case WM_CTLCOLORSTATIC:
+      case WM_CTLCOLORBTN:
+         break;
+      default:
+         return false;
+   }
+   SetTextColor(hdc, cw_theme_ref(IsWindowEnabled(ctl)
+            ? COMPANION_COLOR_TEXT : COMPANION_COLOR_DISABLED));
+   SetBkColor(hdc, cw_theme_ref(box ? COMPANION_COLOR_INPUT
+            : COMPANION_COLOR_WINDOW));
+   *res = (LRESULT)cw_theme_brush(box ? COMPANION_COLOR_INPUT
+         : COMPANION_COLOR_WINDOW);
+   return true;
+}
+
+/* The menu bar the system draws in light colours: painted over, the
+ * way the messages Windows 10 sends for it allow. */
+static void cw_theme_menu_line(HWND hwnd)
+{
+   MENUBARINFO mbi;
+   RECT        client, window, line;
+   HDC         hdc;
+   memset(&mbi, 0, sizeof(mbi));
+   mbi.cbSize = sizeof(mbi);
+   if (!GetMenuBarInfo(hwnd, OBJID_MENU, 0, &mbi))
+      return;
+   GetClientRect(hwnd, &client);
+   MapWindowPoints(hwnd, NULL, (POINT*)&client, 2);
+   GetWindowRect(hwnd, &window);
+   OffsetRect(&client, -window.left, -window.top);
+   line        = client;
+   line.bottom = client.top;
+   line.top--;
+   if ((hdc = GetWindowDC(hwnd)))
+   {
+      FillRect(hdc, &line, cw_theme_brush(COMPANION_COLOR_WINDOW));
+      ReleaseDC(hwnd, hdc);
+   }
+}
+
+static bool cw_theme_menu_message(HWND hwnd, UINT msg, WPARAM wparam,
+      LPARAM lparam, LRESULT *res)
+{
+   if (!cw_theme.dark)
+      return false;
+   switch (msg)
+   {
+      case CW_UAH_DRAWMENU:
+         {
+            cw_uahmenu_t *um = (cw_uahmenu_t*)lparam;
+            MENUBARINFO   mbi;
+            RECT          bar, window;
+            memset(&mbi, 0, sizeof(mbi));
+            mbi.cbSize = sizeof(mbi);
+            if (!um || !GetMenuBarInfo(hwnd, OBJID_MENU, 0, &mbi))
+               return false;
+            GetWindowRect(hwnd, &window);
+            bar = mbi.rcBar;
+            OffsetRect(&bar, -window.left, -window.top);
+            FillRect(um->hdc, &bar, cw_theme_brush(COMPANION_COLOR_WINDOW));
+            *res = 1;
+            return true;
+         }
+      case CW_UAH_DRAWMENUITEM:
+         {
+            cw_uahdrawmenuitem_t *it = (cw_uahdrawmenuitem_t*)lparam;
+            wchar_t  text[128];
+            DWORD    flags = DT_CENTER | DT_SINGLELINE | DT_VCENTER;
+            enum companion_color face = COMPANION_COLOR_WINDOW;
+            if (!it)
+               return false;
+            text[0] = 0;
+            GetMenuStringW(it->um.hmenu, (UINT)it->position, text,
+                  sizeof(text) / sizeof(text[0]), MF_BYPOSITION);
+            if (it->dis.itemState & (ODS_HOTLIGHT | ODS_SELECTED))
+               face = COMPANION_COLOR_BUTTON_HOT;
+            if (it->dis.itemState & ODS_NOACCEL)
+               flags |= DT_HIDEPREFIX;
+            FillRect(it->dis.hDC, &it->dis.rcItem, cw_theme_brush(face));
+            SetBkMode(it->dis.hDC, TRANSPARENT);
+            SetTextColor(it->dis.hDC, cw_theme_ref(
+                     (it->dis.itemState & (ODS_GRAYED | ODS_DISABLED))
+                     ? COMPANION_COLOR_DISABLED : COMPANION_COLOR_TEXT));
+            DrawTextW(it->dis.hDC, text, -1, &it->dis.rcItem, flags);
+            *res = 1;
+            return true;
+         }
+      case WM_NCPAINT:
+      case WM_NCACTIVATE:
+         *res = DefWindowProcW(hwnd, msg, wparam, lparam);
+         cw_theme_menu_line(hwnd);
+         return true;
+      default:
+         break;
+   }
+   return false;
+}
+
+/* The glyphs of a dock strip, in the text colour of the theme */
+static void cw_theme_glyph(HDC hdc, const RECT *r, bool close)
+{
+   int  m = (r->right - r->left) / 4;
+   RECT g;
+   HPEN pen = CreatePen(PS_SOLID, 1, cw_theme_ref(COMPANION_COLOR_TEXT));
+   HPEN old = (HPEN)SelectObject(hdc, pen);
+   g.left = r->left + m; g.top = r->top + m;
+   g.right = r->right - m; g.bottom = r->bottom - m;
+   if (close)
+   {
+      MoveToEx(hdc, g.left, g.top, NULL);
+      LineTo(hdc, g.right, g.bottom);
+      MoveToEx(hdc, g.left, g.bottom - 1, NULL);
+      LineTo(hdc, g.right, g.top - 1);
+   }
+   else
+   {
+      SelectObject(hdc, GetStockObject(NULL_BRUSH));
+      Rectangle(hdc, g.left, g.top, g.right, g.bottom);
+   }
+   SelectObject(hdc, old);
+   DeleteObject(pen);
+}
+
+#else /* LEGACY_WIN32 */
+
+#define cw_color(index) GetSysColor(index)
+#define cw_brush(index) GetSysColorBrush(index)
+static void cw_theme_update(bool force) { (void)force; }
+static void cw_theme_poll(void) { }
+static void cw_theme_new_window(HWND hwnd) { (void)hwnd; }
+static bool cw_is_dark(void) { return false; }
+static bool cw_theme_menu_message(HWND hwnd, UINT msg, WPARAM wparam,
+      LPARAM lparam, LRESULT *res)
+{
+   (void)hwnd; (void)msg; (void)wparam; (void)lparam; (void)res;
+   return false;
+}
+static void cw_theme_glyph(HDC hdc, const RECT *r, bool close)
+{
+   (void)hdc; (void)r; (void)close;
+}
+
+#endif
+
+static LRESULT CALLBACK cw_def_window_proc(HWND hwnd, UINT msg,
+      WPARAM wparam, LPARAM lparam)
+{
+#ifndef LEGACY_WIN32
+   LRESULT res;
+   if (msg >= WM_CTLCOLORMSGBOX && msg <= WM_CTLCOLORSTATIC
+         && cw_theme_ctlcolor(msg, wparam, lparam, &res))
+      return res;
+#endif
+   return CW_AW(DefWindowProcA, DefWindowProcW)(hwnd, msg, wparam, lparam);
 }
 
 static void cw_set_text(HWND hwnd, const char *utf8)
@@ -1061,7 +1822,7 @@ static void cw_cell_invalidate(ui_companion_win32_wimp_t *w, size_t row)
 
 static uint32_t cw_sys_color_argb(int index)
 {
-   DWORD c = GetSysColor(index); /* 0x00BBGGRR */
+   DWORD c = cw_color(index); /* 0x00BBGGRR */
    return 0xff000000u | ((c & 0xff) << 16) | (c & 0xff00) | ((c >> 16) & 0xff);
 }
 
@@ -1551,8 +2312,8 @@ static HIMAGELIST cw_header_arrows(ui_companion_win32_wimp_t *w)
          if (hdc)
          {
             HGDIOBJ old   = SelectObject(hdc, bmp);
-            HBRUSH br     = CreateSolidBrush(GetSysColor(COLOR_BTNSHADOW));
-            HPEN pen      = CreatePen(PS_SOLID, 1, GetSysColor(COLOR_BTNSHADOW));
+            HBRUSH br     = CreateSolidBrush(cw_color(COLOR_BTNSHADOW));
+            HPEN pen      = CreatePen(PS_SOLID, 1, cw_color(COLOR_BTNSHADOW));
             HGDIOBJ obr   = SelectObject(hdc, br);
             HGDIOBJ open  = SelectObject(hdc, pen);
             POINT tri[3];
@@ -2312,14 +3073,22 @@ static void cw_paint_docks(ui_companion_win32_wimp_t *w, HDC hdc)
       r.left = VIDEO_POS_X(st->pos); r.top = VIDEO_POS_Y(st->pos);
       r.right  = r.left + (int)VIDEO_SCALE_W(st->dims);
       r.bottom = r.top  + (int)VIDEO_SCALE_H(st->dims);
-      FillRect(hdc, &r, (HBRUSH)(COLOR_BTNFACE + 1));
-      SetTextColor(hdc, GetSysColor(COLOR_BTNTEXT));
+      FillRect(hdc, &r, cw_brush(COLOR_BTNFACE));
+      SetTextColor(hdc, cw_color(COLOR_BTNTEXT));
       r.left += CW_S(w, 6);
       cw_draw_text(hdc, cw_pane_title((enum companion_dock_id)i), -1, &r,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
       cw_strip_glyphs(w, st, &fl, &cl);
-      DrawFrameControl(hdc, &fl, DFC_CAPTION, DFCS_CAPTIONRESTORE | DFCS_FLAT);
-      DrawFrameControl(hdc, &cl, DFC_CAPTION, DFCS_CAPTIONCLOSE | DFCS_FLAT);
+      if (cw_is_dark())
+      {
+         cw_theme_glyph(hdc, &fl, false);
+         cw_theme_glyph(hdc, &cl, true);
+      }
+      else
+      {
+         DrawFrameControl(hdc, &fl, DFC_CAPTION, DFCS_CAPTIONRESTORE | DFCS_FLAT);
+         DrawFrameControl(hdc, &cl, DFC_CAPTION, DFCS_CAPTIONCLOSE | DFCS_FLAT);
+      }
       /* The tab bar of a group: one tab per shown member, the raised
        * one in the window colour, the rest as buttons. */
       if (VIDEO_SCALE_H(w->geom.tabbar[i].dims) > 0)
@@ -2351,11 +3120,22 @@ static void cw_paint_docks(ui_companion_win32_wimp_t *w, HDC hdc)
             r.bottom = r.top + bar_h;
             if (m == i)
             {
-               FillRect(hdc, &r, (HBRUSH)(COLOR_WINDOW + 1));
-               DrawEdge(hdc, &r, EDGE_ETCHED, BF_LEFT | BF_RIGHT | BF_BOTTOM);
+               FillRect(hdc, &r, cw_brush(COLOR_WINDOW));
+               if (cw_is_dark())
+                  FrameRect(hdc, &r, cw_brush(COLOR_BTNSHADOW));
+               else
+                  DrawEdge(hdc, &r, EDGE_ETCHED, BF_LEFT | BF_RIGHT | BF_BOTTOM);
             }
             else
-               DrawFrameControl(hdc, &r, DFC_BUTTON, DFCS_BUTTONPUSH);
+            {
+               if (cw_is_dark())
+               {
+                  FillRect(hdc, &r, cw_brush(COLOR_BTNFACE));
+                  FrameRect(hdc, &r, cw_brush(COLOR_BTNSHADOW));
+               }
+               else
+                  DrawFrameControl(hdc, &r, DFC_BUTTON, DFCS_BUTTONPUSH);
+            }
             r.left += CW_S(w, 4); r.right -= CW_S(w, 4);
             cw_draw_text(hdc, cw_pane_title((enum companion_dock_id)m), -1, &r,
                   DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -2369,7 +3149,7 @@ static void cw_paint_docks(ui_companion_win32_wimp_t *w, HDC hdc)
    if (w->drag_pane >= 0 && w->drop_valid && w->drop.kind != COMPANION_DOCK_DROP_FLOAT)
    {
       RECT r;
-      HBRUSH hb = CreateHatchBrush(HS_DIAGCROSS, GetSysColor(COLOR_HIGHLIGHT));
+      HBRUSH hb = CreateHatchBrush(HS_DIAGCROSS, cw_color(COLOR_HIGHLIGHT));
       r.left   = VIDEO_POS_X(w->drop.indicator.pos);
       r.top    = VIDEO_POS_Y(w->drop.indicator.pos);
       r.right  = r.left + (int)VIDEO_SCALE_W(w->drop.indicator.dims);
@@ -4184,9 +4964,10 @@ static LRESULT CALLBACK cw_opts_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             int id = GetDlgCtrlID((HWND)lparam);
             if (id >= IDC_CW_OPTS_LINK_FIRST && id <= IDC_CW_OPTS_LINK_LAST)
             {
-               SetTextColor((HDC)wparam, RGB(0, 0, 255));
+               SetTextColor((HDC)wparam, cw_is_dark()
+                     ? cw_color(COLOR_HIGHLIGHT) : RGB(0, 0, 255));
                SetBkMode((HDC)wparam, TRANSPARENT);
-               return (LRESULT)GetSysColorBrush(COLOR_BTNFACE);
+               return (LRESULT)cw_brush(COLOR_BTNFACE);
             }
          }
          break;
@@ -7256,6 +8037,10 @@ static LRESULT CALLBACK cw_wndproc(HWND hwnd, UINT msg,
       WPARAM wparam, LPARAM lparam)
 {
    ui_companion_win32_wimp_t *w = g_win32_wimp;
+   LRESULT themed;
+
+   if (cw_theme_menu_message(hwnd, msg, wparam, lparam, &themed))
+      return themed;
 
    switch (msg)
    {
@@ -8182,6 +8967,7 @@ static bool cw_create_window(ui_companion_win32_wimp_t *w)
    HINSTANCE inst = GetModuleHandleA(NULL);
 
    InitCommonControls();
+   cw_theme_update(true);
 
    /* DPI and the system message font at that DPI, before any control is
     * created. lfMessageFont scales with the display; DEFAULT_GUI_FONT
@@ -8691,6 +9477,7 @@ static void ui_companion_win32_wimp_iterate(void *data)
    if (!w)
       return;
    companion_core_iterate(w->core, COMPANION_WIN32_ITER_US);
+   cw_theme_poll();
    opacity = companion_core_quick_menu_opacity();
    if (w->quick_menu_opacity != opacity)
    {
