@@ -5524,6 +5524,65 @@ bool companion_window_row_parse(const char *s, companion_rect_t *r)
    return true;
 }
 
+bool companion_theme_is_dark(unsigned theme, bool system_dark)
+{
+   return theme == COMPANION_THEME_DARK
+      || (theme == COMPANION_THEME_SYSTEM && system_dark);
+}
+
+bool companion_theme_parse_color(const char *s, uint32_t *rgb)
+{
+   uint32_t v = 0;
+   size_t   n = 0;
+   if (!s)
+      return false;
+   if (*s == '#')
+      s++;
+   for (; s[n]; n++)
+   {
+      if (!isxdigit((unsigned char)s[n]))
+         return false;
+      v = (v << 4) | (uint32_t)(s[n] <= '9' ? s[n] - '0' : (s[n] | 0x20) - 'a' + 10);
+   }
+   if (n == 3)
+      v = ((v >> 8) & 0xf) * 0x110000 + ((v >> 4) & 0xf) * 0x1100 + (v & 0xf) * 0x11;
+   else if (n != 6)
+      return false;
+   *rgb = v;
+   return true;
+}
+
+uint32_t companion_theme_color(enum companion_color color,
+      uint32_t highlight_fallback)
+{
+   /* The values of the dark style sheet of the Qt frontend */
+   switch (color)
+   {
+      case COMPANION_COLOR_WINDOW:         return 0x353535;
+      case COMPANION_COLOR_PANEL:          return 0x424242;
+      case COMPANION_COLOR_INPUT:          return 0x191919;
+      case COMPANION_COLOR_TEXT:           return 0xffffff;
+      case COMPANION_COLOR_DISABLED:       return 0x7f7f7f;
+      case COMPANION_COLOR_BORDER:         return 0x505050;
+      case COMPANION_COLOR_BUTTON:         return 0x464646;
+      case COMPANION_COLOR_BUTTON_HOT:     return 0x5a5a5a;
+      case COMPANION_COLOR_BUTTON_DOWN:    return 0x2d2d2d;
+      case COMPANION_COLOR_HIGHLIGHT_TEXT: return 0xffffff;
+      case COMPANION_COLOR_HIGHLIGHT:
+         {
+            uint32_t rgb;
+            settings_t *settings = config_get_ptr();
+            if (settings && companion_theme_parse_color(
+                     settings->arrays.desktop_menu_highlight_color, &rgb))
+               return rgb;
+         }
+         return highlight_fallback;
+      default:
+         break;
+   }
+   return 0;
+}
+
 void companion_core_notify_refresh(companion_core_t *core)
 {
    if (core && core->cb.on_notify_refresh)

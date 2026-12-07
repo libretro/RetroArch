@@ -1410,6 +1410,27 @@ static void test_thumbnail_path_bounds(void)
 /* Core options and shader parameters as the dialogs see them: from a
  * real core_option_manager built from v2 definitions, and the stub
  * menu shader. */
+static void test_theme(void)
+{
+   uint32_t rgb = 0;
+   CHECK(!companion_theme_is_dark(COMPANION_THEME_SYSTEM, false), "system light");
+   CHECK(companion_theme_is_dark(COMPANION_THEME_SYSTEM, true), "system dark");
+   CHECK(companion_theme_is_dark(COMPANION_THEME_DARK, false), "dark is dark");
+   CHECK(!companion_theme_is_dark(COMPANION_THEME_CUSTOM, true), "custom is a style sheet: not dark");
+   CHECK(companion_theme_parse_color("#ff8800", &rgb) && rgb == 0xff8800, "#rrggbb");
+   CHECK(companion_theme_parse_color("f80", &rgb) && rgb == 0xff8800, "rgb, no #");
+   CHECK(!companion_theme_parse_color("", &rgb) && !companion_theme_parse_color("#12345", &rgb)
+         && !companion_theme_parse_color("#gg0000", &rgb) && !companion_theme_parse_color(NULL, &rgb),
+         "not colours");
+   test_settings.arrays.desktop_menu_highlight_color[0] = '\0';
+   CHECK(companion_theme_color(COMPANION_COLOR_HIGHLIGHT, 0x123456) == 0x123456, "highlight: the fallback");
+   strlcpy(test_settings.arrays.desktop_menu_highlight_color, "#00ff00",
+         sizeof(test_settings.arrays.desktop_menu_highlight_color));
+   CHECK(companion_theme_color(COMPANION_COLOR_HIGHLIGHT, 0x123456) == 0x00ff00, "highlight: the chosen one");
+   test_settings.arrays.desktop_menu_highlight_color[0] = '\0';
+   CHECK(companion_theme_color(COMPANION_COLOR_WINDOW, 0) == 0x353535, "window colour");
+}
+
 static void test_options_and_shader_params(void)
 {
    companion_core_t *c = make_core();
@@ -3245,6 +3266,7 @@ int main(void)
    test_install_names();
    test_thumbnail_path_bounds();
    test_options_and_shader_params();
+   test_theme();
    test_option_rows();
    test_action_lists();
    test_shader_sim_res();

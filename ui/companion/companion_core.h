@@ -1071,6 +1071,47 @@ size_t companion_window_row_format(char *s, size_t len,
 /* False when empty, malformed or zero-sized. */
 bool companion_window_row_parse(const char *s, companion_rect_t *r);
 
+/* --- Theme ----------------------------------------------------------- */
+
+/* desktop_menu_theme: what the setting holds. Custom is a Qt style
+ * sheet; the other frontends have no use for one and draw it as the
+ * system default. */
+enum companion_theme
+{
+   COMPANION_THEME_SYSTEM = 0,
+   COMPANION_THEME_DARK,
+   COMPANION_THEME_CUSTOM
+};
+
+/* The colours of the dark theme, as 0xRRGGBB. The light theme is the
+ * system's own and has none. */
+enum companion_color
+{
+   COMPANION_COLOR_WINDOW = 0,   /* dialogs, controls' surroundings */
+   COMPANION_COLOR_PANEL,        /* lists, the central area */
+   COMPANION_COLOR_INPUT,        /* edit boxes, combo boxes */
+   COMPANION_COLOR_TEXT,
+   COMPANION_COLOR_DISABLED,     /* text of what is disabled */
+   COMPANION_COLOR_BORDER,
+   COMPANION_COLOR_BUTTON,
+   COMPANION_COLOR_BUTTON_HOT,
+   COMPANION_COLOR_BUTTON_DOWN,
+   COMPANION_COLOR_HIGHLIGHT,    /* the chosen highlight or @fallback */
+   COMPANION_COLOR_HIGHLIGHT_TEXT,
+   COMPANION_COLOR_COUNT
+};
+
+/* Whether @theme (a desktop_menu_theme value) is dark, given whether
+ * the system's own is: the default follows it. */
+bool companion_theme_is_dark(unsigned theme, bool system_dark);
+/* "#rrggbb" or "#rgb" (the leading # optional) to 0xRRGGBB. */
+bool companion_theme_parse_color(const char *s, uint32_t *rgb);
+/* The dark theme's colour. The highlight is desktop_menu_highlight_color
+ * when it holds a colour, @highlight_fallback (0xRRGGBB, the system's)
+ * when not. */
+uint32_t companion_theme_color(enum companion_color color,
+      uint32_t highlight_fallback);
+
 /* --- Inbound notifications from RetroArch (called by the driver glue) */
 
 void companion_core_status_message(companion_core_t *core,
