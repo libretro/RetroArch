@@ -60,6 +60,12 @@ void win32_sizemove_enter(HWND h) { (void)h; }
 void win32_sizemove_exit(HWND h) { (void)h; }
 bool win32_message_paint(HWND h) { (void)h; return false; }
 void win32_sizemove_abort(HWND h) { (void)h; }
+/* input/input_keymaps.c's table: the window cycle's hotkey lookup */
+#include "../../../input/input_keymaps.h"
+const struct rarch_key_map rarch_key_map_win32[] = {
+   { 0x75, RETROK_F6 },   /* VK_F6 */
+   { 0, RETROK_UNKNOWN }
+};
 
 extern settings_t test_settings;
 extern runloop_state_t test_runloop;

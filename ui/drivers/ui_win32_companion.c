@@ -74,6 +74,7 @@
 #include "../../version.h"
 #include "../../retroarch.h"
 #include "../../verbosity.h"
+#include "../../input/input_keymaps.h"
 #include "../../gfx/common/win32_common.h"
 #ifdef HAVE_CORE_LOAD_CHECK
 #include "../../core_load_check.h"
@@ -818,6 +819,7 @@ typedef struct ui_companion_win32_wimp
    HWND opts_hwnd, opts_list;          /* Core Options (Qt's dialog) */
    HWND shp_hwnd, shp_list, shp_edit;  /* Shader Parameters */
    float quick_menu_opacity;
+   HHOOK cycle_hook; /* WH_KEYBOARD, this thread's: the cycle's hotkey */
    HWND set_hwnd, set_list, set_edit;  /* Options (Qt's View > Options) */
    HWND sc_hwnd, sc_list, sc_edit, sc_help; /* Controller Shortcuts */
    HWND cores_list;
@@ -3028,6 +3030,11 @@ static void cw_info_toggle(ui_companion_win32_wimp_t *w)
 /* The core's options changed (ui_companion_driver_notify_core_options,
  * any thread): one posted wake for any number of changes. */
 #define CW_WM_CORE_OPTIONS (WM_APP + 0x0512)
+/* The window cycle: the toggle hotkey seen in a companion window (from
+ * the keyboard hook, which must not do the work itself), and the focus
+ * handed back once a quick menu window is gone (lparam: that window). */
+#define CW_WM_CYCLE        (WM_APP + 0x0513)
+#define CW_WM_CYCLE_FOCUS  (WM_APP + 0x0514)
 
 /* Run loop thread only: put one line into the edit. */
 static void cw_log_commit(ui_companion_win32_wimp_t *w, const char *line)
@@ -3601,11 +3608,155 @@ static void cw_opts_cycle(ui_companion_win32_wimp_t *w, int item)
 static void cw_window_persist(ui_companion_win32_wimp_t *w, HWND hwnd,
       enum companion_window id);
 
+/* --- Window cycle (companion_core_cycle_*) --------------------------- */
+
+static void cw_opts_show(ui_companion_win32_wimp_t *w);
+static void cw_shp_show(ui_companion_win32_wimp_t *w);
+
+static enum companion_cycle_window cw_cycle_window_of(
+      const ui_companion_win32_wimp_t *w, HWND hwnd)
+{
+   if (!w || !hwnd)
+      return COMPANION_CYCLE_INACTIVE;
+   if (hwnd == w->hwnd)
+      return COMPANION_CYCLE_MAIN;
+   if (hwnd == w->opts_hwnd)
+      return COMPANION_CYCLE_CORE_OPTIONS;
+   if (hwnd == w->shp_hwnd)
+      return COMPANION_CYCLE_SHADERS;
+   return COMPANION_CYCLE_INACTIVE;
+}
+
+static HWND cw_cycle_hwnd(const ui_companion_win32_wimp_t *w,
+      enum companion_cycle_window window)
+{
+   switch (window)
+   {
+      case COMPANION_CYCLE_MAIN:         return w->hwnd;
+      case COMPANION_CYCLE_CORE_OPTIONS: return w->opts_hwnd;
+      case COMPANION_CYCLE_SHADERS:      return w->shp_hwnd;
+      default:                           break;
+   }
+   return NULL;
+}
+
+/* Behind every other window, the video's among them */
+static void cw_cycle_lower(HWND hwnd)
+{
+   SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0,
+         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}
+
+/* A toggle press; false with the cycle off (the plain toggle then) */
+static bool cw_cycle_step(ui_companion_win32_wimp_t *w, bool from_retroarch)
+{
+   enum companion_cycle_window show, hide;
+   HWND old;
+   /* No Controls window here: the cycle passes over it */
+   if (!companion_core_cycle_step(w->core, from_retroarch,
+            COMPANION_CYCLE_MASK(COMPANION_CYCLE_MAIN)
+          | COMPANION_CYCLE_MASK(COMPANION_CYCLE_CORE_OPTIONS)
+          | COMPANION_CYCLE_MASK(COMPANION_CYCLE_SHADERS), &show, &hide))
+      return false;
+   switch (show)
+   {
+      case COMPANION_CYCLE_CORE_OPTIONS:
+         cw_opts_show(w);
+         cw_cycle_lower(w->hwnd);
+         break;
+      case COMPANION_CYCLE_SHADERS:
+         cw_shp_show(w);
+         cw_cycle_lower(w->hwnd);
+         break;
+      default:
+         ShowWindow(w->hwnd, SW_SHOW);
+         SetForegroundWindow(w->hwnd);
+         break;
+   }
+   /* Hidden after the next is up, so the main window never shows
+    * between two quick menu windows */
+   if ((old = cw_cycle_hwnd(w, hide)))
+      ShowWindow(old, SW_HIDE);
+   companion_core_cycle_step_done(w->core);
+   return true;
+}
+
+/* WM_SHOWWINDOW of a quick menu window: hidden, by any of its ways out */
+static void cw_cycle_hidden(ui_companion_win32_wimp_t *w, HWND hwnd)
+{
+   unsigned todo;
+   if (!w)
+      return;
+   todo = companion_core_cycle_window_hidden(w->core,
+         cw_cycle_window_of(w, hwnd), GetForegroundWindow() == hwnd);
+   if (todo & COMPANION_CYCLE_LOWER_MAIN)
+      cw_cycle_lower(w->hwnd);
+   if (todo & COMPANION_CYCLE_RETURN_FOCUS)
+      PostMessageA(w->hwnd, CW_WM_CYCLE_FOCUS, 0, (LPARAM)hwnd);
+}
+
+/* WM_ACTIVATE of a cycle window: focus gone to a window that is not one
+ * of the cycle's (the video's, another program's) starts it over */
+static void cw_cycle_activate(ui_companion_win32_wimp_t *w,
+      WPARAM wparam, LPARAM lparam)
+{
+   if (     w
+         && LOWORD(wparam) == WA_INACTIVE
+         && cw_cycle_window_of(w, (HWND)lparam) == COMPANION_CYCLE_INACTIVE)
+      companion_core_cycle_deactivate(w->core);
+}
+
+/* A virtual-key code's RETROK_*, from the table the window procedure's
+ * own keyboard uses, looked up once into 256 entries */
+static unsigned cw_vk_to_retrok(WPARAM vk)
+{
+   static uint16_t lut[256];
+   static bool lut_built;
+   if (!lut_built)
+   {
+      size_t i;
+      for (i = 0; rarch_key_map_win32[i].rk != RETROK_UNKNOWN; i++)
+         if (rarch_key_map_win32[i].sym < 256 && !lut[rarch_key_map_win32[i].sym])
+            lut[rarch_key_map_win32[i].sym] = (uint16_t)rarch_key_map_win32[i].rk;
+      lut_built = true;
+   }
+   return vk < 256 ? lut[vk] : RETROK_UNKNOWN;
+}
+
+/* Keys reach whichever control has the focus, in any of the companion's
+ * windows; a thread hook sees them all, as Qt's application event filter
+ * does. Only key messages of this thread come here. */
+static LRESULT CALLBACK cw_cycle_keyboard_hook(int code, WPARAM wparam, LPARAM lparam)
+{
+   ui_companion_win32_wimp_t *w = g_win32_wimp;
+   if (     code == HC_ACTION
+         && w
+         && cw_cycle_window_of(w, GetForegroundWindow()) != COMPANION_CYCLE_INACTIVE)
+   {
+      bool down = !(lparam & 0x80000000L);
+      /* bit 30: the key was down already, an auto-repeat */
+      if (     !(down && (lparam & 0x40000000L))
+            && companion_core_cycle_key(w->core, cw_vk_to_retrok(wparam), down))
+      {
+         PostMessageA(w->hwnd, CW_WM_CYCLE, 0, 0);
+         return 1;
+      }
+   }
+   return CallNextHookEx(NULL, code, wparam, lparam);
+}
+
 static LRESULT CALLBACK cw_opts_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
    ui_companion_win32_wimp_t *w = g_win32_wimp;
    switch (msg)
    {
+      case WM_SHOWWINDOW:
+         if (!wparam)
+            cw_cycle_hidden(w, hwnd);
+         break;
+      case WM_ACTIVATE:
+         cw_cycle_activate(w, wparam, lparam);
+         break;
       case WM_EXITSIZEMOVE:
          cw_window_persist(w, hwnd, COMPANION_WINDOW_CORE_OPTIONS);
          break;
@@ -4024,6 +4175,13 @@ static LRESULT CALLBACK cw_shp_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
    ui_companion_win32_wimp_t *w = g_win32_wimp;
    switch (msg)
    {
+      case WM_SHOWWINDOW:
+         if (!wparam)
+            cw_cycle_hidden(w, hwnd);
+         break;
+      case WM_ACTIVATE:
+         cw_cycle_activate(w, wparam, lparam);
+         break;
       case WM_EXITSIZEMOVE:
          cw_window_persist(w, hwnd, COMPANION_WINDOW_SHADER_PARAMS);
          break;
@@ -5302,6 +5460,18 @@ static LRESULT CALLBACK cw_wndproc(HWND hwnd, UINT msg,
          cw_status_set(w, (const char*)lparam);
          free((char*)lparam);
          return 0;
+      case CW_WM_CYCLE:
+         if (w)
+            cw_cycle_step(w, false);
+         return 0;
+      case CW_WM_CYCLE_FOCUS:
+         if (w && !IsWindowVisible((HWND)lparam))
+            companion_core_cycle_focus_video((uintptr_t)w->hwnd,
+                  (uintptr_t)lparam);
+         return 0;
+      case WM_ACTIVATE:
+         cw_cycle_activate(w, wparam, lparam);
+         break;
       case CW_WM_CORE_OPTIONS:
          if (w)
          {
@@ -6592,6 +6762,10 @@ static void *ui_companion_win32_wimp_init(void)
    cw_dock_load(w);
    cw_layout(w);
 
+   /* Thread-local: key messages of this thread's windows only */
+   w->cycle_hook = SetWindowsHookExA(WH_KEYBOARD, cw_cycle_keyboard_hook,
+         NULL, GetCurrentThreadId());
+
    companion_core_refresh_playlists(w->core);
    return w;
 }
@@ -6601,6 +6775,11 @@ static void ui_companion_win32_wimp_deinit(void *data)
    ui_companion_win32_wimp_t *w = (ui_companion_win32_wimp_t*)data;
    if (!w)
       return;
+   if (w->cycle_hook)
+   {
+      UnhookWindowsHookEx(w->cycle_hook);
+      w->cycle_hook = NULL;
+   }
    /* Stop decoding before anything it could touch goes away. */
    if (w->thumbs_engine)
    {
@@ -6681,6 +6860,8 @@ static void ui_companion_win32_wimp_toggle(void *data, bool force)
    if (!(settings->bools.ui_companion_toggle || force))
       return;
 
+   if (cw_cycle_step(w, true))
+      return;
    companion_core_prepare_show_window(w->core);
    ShowWindow(w->hwnd, SW_SHOW);
    SetForegroundWindow(w->hwnd);
