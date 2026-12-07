@@ -353,6 +353,7 @@ typedef struct ui_companion_cocoa_wimp ui_companion_cocoa_wimp_t;
    NSWindow *optsWindow;  NSTableView *optsTable;   /* View > Core Options */
    int actionList;        /* the menu action list a popup shows */
    NSWindow *shpWindow;   NSTableView *shpTable;    /* View > Shader Parameters */
+   float quickMenuOpacity; /* as last applied to the two above, 0 none yet */
    NSWindow *setWindow;   NSTableView *setTable;    /* View > Options */
    NSWindow *scWindow;    NSTableView *scTable;     /* View > Controller Shortcuts */
    NSTabView *browserTabs;            /* Playlists | File Browser */
@@ -4692,12 +4693,16 @@ static const char *cc_thumb_subdir(int t)
    [shpWindow makeKeyAndOrderFront:nil];
 }
 
+/* Once a frame: one float compare, the windows touched only on a change */
 - (void)updateQuickMenuOpacity
 {
-   CGFloat opacity = companion_core_quick_menu_opacity();
-   if (optsWindow && [optsWindow alphaValue] != opacity)
+   float opacity = companion_core_quick_menu_opacity();
+   if (opacity == quickMenuOpacity)
+      return;
+   quickMenuOpacity = opacity;
+   if (optsWindow)
       [optsWindow setAlphaValue:opacity];
-   if (shpWindow && [shpWindow alphaValue] != opacity)
+   if (shpWindow)
       [shpWindow setAlphaValue:opacity];
 }
 
