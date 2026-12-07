@@ -41,6 +41,11 @@ S_BOOL_H(video_backdrop_autoload, VIDEO_BACKDROP_AUTOLOAD,
       DEFAULT_VIDEO_BACKDROP_AUTOLOAD, SD_FLAG_NONE, 0, 0,
       "Auto-Load Backdrop",
       "When no Backdrop Image is set, pick one from the Backdrops directory, first found of: '[content folder]/[game].png', '[content folder]/backdrop.png', '[core]/[game].png', '[core]/backdrop.png', 'backdrop.png'. A game name matches with its bracketed tags, then with them dropped one at a time from the end, e.g. 'Game (USA) [!]', 'Game (USA)', 'Game'.")
+S_BOOL(video_backdrop_download, VIDEO_BACKDROP_DOWNLOAD,
+      "video_backdrop_download",
+      DEFAULT_VIDEO_BACKDROP_DOWNLOAD, SD_FLAG_NONE, 0, 0,
+      "Download Missing Backdrop",
+      "When Auto-Load finds no image for the game, identify it as the content scanner does and download its box art from the thumbnail server into '[content folder]/[game].png' in the Backdrops directory.")
 S_PATH_DS(path_video_backdrop, VIDEO_BACKDROP,
       "video_backdrop",
       directory_backdrop, SD_FLAG_NONE, 0, "png", NULL, 0,

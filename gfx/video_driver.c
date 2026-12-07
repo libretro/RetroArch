@@ -229,6 +229,10 @@ static unsigned video_driver_read_vp_rotation(bool include_core_request);
 #include "../verbosity.h"
 #include "../command.h"
 #include "../configuration.h"
+#ifdef HAVE_NETWORKING
+#include "../core_info.h"
+#include "../tasks/tasks_internal.h"
+#endif
 #include "video_shader_parse.h"
 #include <compat/strl.h>
 #include <queues/task_queue.h>
@@ -915,6 +919,10 @@ static video_driver_state_t video_driver_st;
 static gfx_surface_t *video_driver_backdrop = NULL;
 static char video_driver_backdrop_path[PATH_MAX_LENGTH];
 static uint32_t video_driver_backdrop_key = 0;
+#ifdef HAVE_NETWORKING
+/* The content whose box art was last looked for */
+static char video_driver_backdrop_fetched[PATH_MAX_LENGTH];
+#endif
 static gfx_media_display_owner_t video_media_refresh_owner;
 static retro_atomic_int_t video_media_refresh_output_changed = RETRO_ATOMIC_INT_INITIALIZER(0);
 #if defined(HAVE_X11) && defined(HAVE_XRANDR)
@@ -4660,6 +4668,43 @@ static bool video_driver_backdrop_try_game(char *s, size_t len,
    }
 }
 
+#ifdef HAVE_NETWORKING
+static void cb_video_driver_backdrop_download(retro_task_t *task,
+      void *task_data, void *user_data, const char *err)
+{
+   /* Chosen again, now finding the file */
+   if (!(err && *err))
+      video_driver_backdrop_key = 0;
+}
+
+/* Looks for the running content's box art, once per content, as
+ * [content folder]/[game].png under @root */
+static VIDEO_NOINLINE void video_driver_backdrop_download(
+      const settings_t *settings, const char *root, const char *folder,
+      const char *game)
+{
+   char out[PATH_MAX_LENGTH];
+   core_info_t *core_info = NULL;
+   const char *content    = path_get(RARCH_PATH_CONTENT);
+
+   if (     !content || !*content
+         || string_is_equal(content, video_driver_backdrop_fetched))
+      return;
+   strlcpy(video_driver_backdrop_fetched, content,
+         sizeof(video_driver_backdrop_fetched));
+   if (     !core_info_get_current_core(&core_info)
+         || !core_info
+         || !core_info->databases_list)
+      return;
+   fill_pathname_join_special(out, root, folder, sizeof(out));
+   fill_pathname_join_special(out, out, game, sizeof(out));
+   strlcat(out, ".png", sizeof(out));
+   task_push_backdrop_download(content, out,
+         settings->paths.path_content_database, core_info->databases_list,
+         cb_video_driver_backdrop_download);
+}
+#endif
+
 /* The Backdrop Image when set; otherwise with Auto-Load the first of
  * [content folder]/[game], [content folder]/backdrop, [core]/[game],
  * [core]/backdrop and backdrop, under the Backdrops directory. */
@@ -4672,6 +4717,7 @@ static VIDEO_NOINLINE void video_driver_backdrop_resolve(
    const char *game = NULL;
    char *s          = video_driver_backdrop_path;
    size_t len       = sizeof(video_driver_backdrop_path);
+   bool own         = false;
    int i;
 
    *s = '\0';
@@ -4704,12 +4750,20 @@ static VIDEO_NOINLINE void video_driver_backdrop_resolve(
             continue;
          if (game && video_driver_backdrop_try_game(s, len, root, subs[i],
                game))
+         {
+            own = true;
             break;
+         }
          if (video_driver_backdrop_try(s, len, root, subs[i], "backdrop"))
             break;
       }
       if (i == 2 && !video_driver_backdrop_try(s, len, root, NULL, "backdrop"))
          *s = '\0';
+#ifdef HAVE_NETWORKING
+      if (     !own && game && *folder
+            && settings->bools.video_backdrop_download)
+         video_driver_backdrop_download(settings, root, folder, game);
+#endif
    }
 
    if (*s)

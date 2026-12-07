@@ -770,6 +770,7 @@ typedef struct settings
       bool video_scale_integer;
       bool video_backdrop_enable;
       bool video_backdrop_autoload;
+      bool video_backdrop_download;
       bool video_shader_enable;
       bool video_shader_simulated_input_resolution;
       bool video_shader_deferred_loading;

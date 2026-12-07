@@ -219,6 +219,13 @@ bool task_push_pl_entry_thumbnail_download(
       bool overwrite,
       bool mute);
 
+/* Identifies @content in the databases of @systems as the scanner
+ * does and downloads its box art to @out; @cb gets no error once the
+ * file is in place. */
+bool task_push_backdrop_download(const char *content, const char *out,
+      const char *rdb_dir, const struct string_list *systems,
+      retro_task_callback_t cb);
+
 #ifdef HAVE_MENU
 bool task_push_pl_thumbnail_download(
       const char *system,

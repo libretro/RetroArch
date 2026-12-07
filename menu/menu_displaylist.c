@@ -14216,6 +14216,7 @@ unsigned menu_displaylist_build_list(
          {
             static const menu_displaylist_settings_row_t backdrop_rows[] = {
                { MENU_ENUM_LABEL_VIDEO_BACKDROP_AUTOLOAD, PARSE_ONLY_BOOL, false },
+               { MENU_ENUM_LABEL_VIDEO_BACKDROP_DOWNLOAD, PARSE_ONLY_BOOL, false },
                { MENU_ENUM_LABEL_VIDEO_BACKDROP, PARSE_ONLY_PATH, false },
                { MENU_ENUM_LABEL_VIDEO_BACKDROP_SCALE, PARSE_ONLY_UINT, false },
             };
