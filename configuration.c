@@ -983,6 +983,7 @@ struct config_array_setting
    const char *def;
    char *ptr;
    enum rarch_override_setting override;
+   unsigned array_len; /* bytes at ptr */
    uint8_t flags;
 };
 
@@ -1130,8 +1131,12 @@ static unsigned config_##kind##_rows_add( \
 #define SETTING_PATH(key, configval, default_enable, default_setting, handle_setting) \
    GENERAL_SETTING(key, configval, default_enable, default_setting, struct config_path_setting, handle_setting)
 
+/* Records the field's size, which most are far below PATH_MAX_LENGTH;
+ * only when the row went in, so a full list leaves the last row be */
 #define SETTING_ARRAY(key, configval, default_enable, default_setting, handle_setting) \
-   GENERAL_SETTING(key, configval, default_enable, default_setting, struct config_array_setting, handle_setting)
+   GENERAL_SETTING(key, configval, default_enable, default_setting, struct config_array_setting, handle_setting) \
+   if (count && tmp[count - 1].ptr == (configval)) \
+      tmp[count - 1].array_len = (unsigned)sizeof(configval);
 
 #define SETTING_OVERRIDE(override_setting) \
    tmp[count-1].override = override_setting
@@ -2319,8 +2324,8 @@ static struct config_path_setting *populate_settings_path(
    SETTING_PATH("test_input_file_general",       settings->paths.test_input_file_general, false, NULL, true);
 #endif
 
-   SETTING_ARRAY("log_dir",                      settings->paths.log_dir, true, NULL, true);
-   SETTING_ARRAY("app_icon",                     settings->paths.app_icon, true, NULL, true);
+   SETTING_PATH("log_dir",                       settings->paths.log_dir, true, NULL, true);
+   SETTING_PATH("app_icon",                      settings->paths.app_icon, true, NULL, true);
 
    *size = count;
 
@@ -8693,7 +8698,7 @@ static bool config_load_file(const char *path, settings_t *settings)
    {
       if (array_settings[i].flags & CFG_BOOL_FLG_HANDLE)
          config_get_array(conf, array_settings[i].ident,
-               array_settings[i].ptr, PATH_MAX_LENGTH);
+               array_settings[i].ptr, array_settings[i].array_len);
    }
 
    /* Path settings  */
@@ -10592,7 +10597,7 @@ unsigned config_keychain_reapply(void)
          if ((arrays[i].flags & CFG_BOOL_FLG_SENSITIVE)
                && config_get_entry(conf, arrays[i].ident)
                && config_get_array(conf, arrays[i].ident,
-                     arrays[i].ptr, PATH_MAX_LENGTH))
+                     arrays[i].ptr, arrays[i].array_len))
             applied++;
       free(arrays);
    }
