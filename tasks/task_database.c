@@ -1374,6 +1374,8 @@ static enum msg_file_type extension_to_file_type(const char *ext)
          || string_is_equal(ext_lower, "cxi")
       )
       return FILE_TYPE_3DS;
+   if (string_is_equal(ext_lower, "vpk"))
+      return FILE_TYPE_VPK;
    return FILE_TYPE_NONE;
 }
 
@@ -2568,6 +2570,19 @@ static int task_database_iterate_playlist(
             db->type         = DATABASE_TYPE_CRC_LOOKUP;
             db_state->serial[0] = '\0';
             RARCH_DBG("[Scanner] 3DS file serial not detected, fallback to crc.\n");
+            return task_database_crc_begin(db_state, name,
+                  TASK_DATABASE_CRC_FILE, DB_CRC_DEST_FILE, DB_CRC_FAIL_ERROR);
+         }
+         break;
+      case FILE_TYPE_VPK:
+         db_state->serial[0] = '\0';
+         if (task_database_vpk_get_serial(name, db_state->serial, sizeof(db_state->serial),&db_state->size))
+            db->type         = DATABASE_TYPE_SERIAL_LOOKUP;
+         else
+         {
+            db->type         = DATABASE_TYPE_CRC_LOOKUP;
+            db_state->serial[0] = '\0';
+            RARCH_DBG("[Scanner] VPK file serial not detected, fallback to crc.\n");
             return task_database_crc_begin(db_state, name,
                   TASK_DATABASE_CRC_FILE, DB_CRC_DEST_FILE, DB_CRC_FAIL_ERROR);
          }
@@ -4102,10 +4117,12 @@ static int task_database_iterate_serial_lookup(
          && db_state->flags[0] & DB_STATE_FLAG_MATCHED)
       )
    {
-      /* A 3DS file the serial pass left unmatched goes to the crc
-       * lookup, reusing any crc the serial check computed. */
+      enum msg_file_type ft =
+         extension_to_file_type(path_get_extension(name));
+      /* A 3DS file or Vita package the serial pass left unmatched goes
+       * to the crc lookup, reusing any crc the serial check computed. */
       if (   db_state->list
-          && extension_to_file_type(path_get_extension(name)) == FILE_TYPE_3DS)
+          && (ft == FILE_TYPE_3DS || ft == FILE_TYPE_VPK))
       {
          db_state->serial[0]   = '\0';
          db_state->list_index  = 0;

@@ -56,20 +56,20 @@ struct rzip_archive
    uint32_t       num_entries;
 };
 
-static uint32_t rd16(const uint8_t *p)
+static uint32_t rzip_rd16(const uint8_t *p)
 {
    return (uint32_t)p[0] | ((uint32_t)p[1] << 8);
 }
 
-static uint32_t rd32(const uint8_t *p)
+static uint32_t rzip_rd32(const uint8_t *p)
 {
    return (uint32_t)p[0] | ((uint32_t)p[1] << 8)
         | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-static uint64_t rd64(const uint8_t *p)
+static uint64_t rzip_rd64(const uint8_t *p)
 {
-   return (uint64_t)rd32(p) | ((uint64_t)rd32(p + 4) << 32);
+   return (uint64_t)rzip_rd32(p) | ((uint64_t)rzip_rd32(p + 4) << 32);
 }
 
 /* [off, off + n) of the archive: in place from memory, or read into
@@ -115,16 +115,16 @@ static int rzip_find_directory(rzip_archive_t *a, uint64_t *cd_off,
       const uint8_t *e = tail + i;
       uint64_t       eocd_off;
 
-      if (rd32(e) != SIG_EOCD)
+      if (rzip_rd32(e) != SIG_EOCD)
          continue;
       /* the comment must fit between the record and the end */
-      if (rd16(e + 20) > tail_len - EOCD_LEN - i)
+      if (rzip_rd16(e + 20) > tail_len - EOCD_LEN - i)
          continue;
 
       eocd_off  = tail_off + i;
-      *cd_count = rd16(e + 10);
-      *cd_size  = rd32(e + 12);
-      *cd_off   = rd32(e + 16);
+      *cd_count = rzip_rd16(e + 10);
+      *cd_size  = rzip_rd32(e + 12);
+      *cd_off   = rzip_rd32(e + 16);
 
       if ((*cd_count == 0xffff || *cd_size == 0xffffffffu
                || *cd_off == 0xffffffffu) && eocd_off >= 20)
@@ -135,14 +135,14 @@ static int rzip_find_directory(rzip_archive_t *a, uint64_t *cd_off,
          const uint8_t *rec;
 
          if (!(loc = rzip_bytes(a, eocd_off - 20, 20, loc_buf))
-               || rd32(loc) != SIG_EOCD64_LOC)
+               || rzip_rd32(loc) != SIG_EOCD64_LOC)
             break;
-         if (!(rec = rzip_bytes(a, rd64(loc + 8), 56, rec_buf))
-               || rd32(rec) != SIG_EOCD64)
+         if (!(rec = rzip_bytes(a, rzip_rd64(loc + 8), 56, rec_buf))
+               || rzip_rd32(rec) != SIG_EOCD64)
             break;
-         *cd_count = rd64(rec + 32);
-         *cd_size  = rd64(rec + 40);
-         *cd_off   = rd64(rec + 48);
+         *cd_count = rzip_rd64(rec + 32);
+         *cd_size  = rzip_rd64(rec + 40);
+         *cd_off   = rzip_rd64(rec + 48);
       }
       res = RZIP_OK;
       break;
@@ -159,27 +159,27 @@ static void rzip_parse_zip64(const uint8_t *extra, size_t extra_len,
 {
    while (extra_len >= 4)
    {
-      size_t flen = rd16(extra + 2);
+      size_t flen = rzip_rd16(extra + 2);
 
       if (flen > extra_len - 4)
          return;
-      if (rd16(extra) == EXTRA_ZIP64)
+      if (rzip_rd16(extra) == EXTRA_ZIP64)
       {
          const uint8_t *q   = extra + 4;
          const uint8_t *end = q + flen;
 
          if (*size == 0xffffffffu && end - q >= 8)
          {
-            *size = rd64(q);
+            *size = rzip_rd64(q);
             q    += 8;
          }
          if (*csize == 0xffffffffu && end - q >= 8)
          {
-            *csize = rd64(q);
+            *csize = rzip_rd64(q);
             q     += 8;
          }
          if (*local == 0xffffffffu && end - q >= 8)
-            *local = rd64(q);
+            *local = rzip_rd64(q);
          return;
       }
       extra     += 4 + flen;
@@ -197,8 +197,8 @@ static void rzip_locate(rzip_archive_t *a, rzip_entry_t *e, uint64_t local)
    const uint8_t *hdr = rzip_bytes(a, local, LOCAL_LEN, hdr_buf);
 
    e->data_off = a->len;
-   if (hdr && rd32(hdr) == SIG_LOCAL)
-      e->data_off = local + LOCAL_LEN + rd16(hdr + 26) + rd16(hdr + 28);
+   if (hdr && rzip_rd32(hdr) == SIG_LOCAL)
+      e->data_off = local + LOCAL_LEN + rzip_rd16(hdr + 26) + rzip_rd16(hdr + 28);
 }
 
 int rzip_archive_open(rzip_archive_t **out, const uint8_t *data,
@@ -248,12 +248,12 @@ int rzip_archive_open(rzip_archive_t **out, const uint8_t *data,
    {
       size_t vlen;
 
-      if (rd32(p) != SIG_CENTRAL)
+      if (rzip_rd32(p) != SIG_CENTRAL)
          break;
-      vlen = rd16(p + 28) + rd16(p + 30) + rd16(p + 32);
+      vlen = rzip_rd16(p + 28) + rzip_rd16(p + 30) + rzip_rd16(p + 32);
       if ((size_t)(p - cd) + CENTRAL_LEN + vlen > (size_t)cd_size)
          break;
-      name_bytes += rd16(p + 28) + 1;
+      name_bytes += rzip_rd16(p + 28) + 1;
       p          += CENTRAL_LEN + vlen;
    }
 
@@ -268,11 +268,11 @@ int rzip_archive_open(rzip_archive_t **out, const uint8_t *data,
    for (i = 0, p = cd; i < n; i++)
    {
       rzip_entry_t *e         = &a->entries[i];
-      size_t        name_len  = rd16(p + 28);
-      size_t        extra_len = rd16(p + 30);
-      uint64_t      size      = rd32(p + 24);
-      uint64_t      csize     = rd32(p + 20);
-      uint64_t      local     = rd32(p + 42);
+      size_t        name_len  = rzip_rd16(p + 28);
+      size_t        extra_len = rzip_rd16(p + 30);
+      uint64_t      size      = rzip_rd32(p + 24);
+      uint64_t      csize     = rzip_rd32(p + 20);
+      uint64_t      local     = rzip_rd32(p + 42);
 
       memcpy(name_out, p + CENTRAL_LEN, name_len);
       name_out[name_len] = '\0';
@@ -284,8 +284,8 @@ int rzip_archive_open(rzip_archive_t **out, const uint8_t *data,
 
       e->size   = size;
       e->csize  = csize;
-      e->crc    = rd32(p + 16);
-      e->method = rd16(p + 10);
+      e->crc    = rzip_rd32(p + 16);
+      e->method = rzip_rd16(p + 10);
       e->is_dir = name_len > 0
          && (e->name[name_len - 1] == '/' || e->name[name_len - 1] == '\\');
       if (e->is_dir)
@@ -293,7 +293,7 @@ int rzip_archive_open(rzip_archive_t **out, const uint8_t *data,
       else
          rzip_locate(a, e, local);
 
-      p += CENTRAL_LEN + name_len + extra_len + rd16(p + 32);
+      p += CENTRAL_LEN + name_len + extra_len + rzip_rd16(p + 32);
    }
 
    free(cd_buf);

@@ -31,6 +31,7 @@
 #include <formats/xdvdfs.h>
 #include <formats/zar.h>
 #include <formats/wux.h>
+#include <zip/rzip_archive.h>
 #include <string/stdstring.h>
 #include "task_database_cue.h"
 
@@ -608,86 +609,19 @@ static uint32_t pbp_read_u32(const uint8_t *p)
          | ((uint32_t)p[3] << 24);
 }
 
-/* detect_pbp_game:
- *
- * PSP and PS1-Classic content is distributed as EBOOT.PBP. The disc
- * image inside DATA.PSAR is encrypted (PGD/AMCTRL) on official titles,
- * so the on-disc license string and serial cannot be located by the
- * raw linear scan used for CUE/CHD/ISO. The plaintext PARAM.SFO at the
- * head of the PBP, however, carries the serial in its DISC_ID key
- * (PS1-Classics) or TITLE_ID key (PSP), so we parse that instead.
- *
- * PBP header layout (little-endian):
- *   0x00 u32 magic = 0x50425000 ('\0','P','B','P')
- *   0x04 u32 version
- *   0x08 u32 offset of PARAM.SFO
- *   0x0C u32 offset of ICON0.PNG  (== PARAM.SFO end)
- *   ... five further sub-file offsets ...
- *
- * PARAM.SFO layout (little-endian):
- *   0x00 u32 magic = 0x46535000 ('\0','P','S','F')
- *   0x08 u32 key_table_start   (relative to SFO start)
- *   0x0C u32 data_table_start  (relative to SFO start)
- *   0x10 u32 num_entries
- *   0x14 .. index entries, 16 bytes each:
- *        u16 key_offset (relative to key_table_start)
- *        u16 data_fmt
- *        u32 data_len
- *        u32 data_max_len
- *        u32 data_offset (relative to data_table_start)
- *
- * The DISC_ID/TITLE_ID value is stored without a separator
- * (e.g. "SCUS94900"); we re-insert the hyphen after the 4-letter
- * prefix to produce the "SCUS-94900" form the RDB is keyed on.
- */
-int detect_pbp_game(intfstream_t *fd, char *s, size_t len,
-   const char *filename)
+/* The product code a PARAM.SFO of @sfo_size bytes names, as the RDB
+ * keys it ("SCUS-94900"), into @s; 0 when it names none. */
+static int sfo_get_serial(const uint8_t *sfo, uint32_t sfo_size, char *s)
 {
-#define PBP_SFO_MAX 65536
-   uint8_t pbp_header[0x28];
-   uint8_t *sfo       = NULL;
-   uint32_t sfo_off   = 0;
-   uint32_t sfo_end   = 0;
-   uint32_t sfo_size  = 0;
-   uint32_t key_tbl   = 0;
-   uint32_t data_tbl  = 0;
-   uint32_t entries   = 0;
+   uint32_t key_tbl;
+   uint32_t data_tbl;
+   uint32_t entries;
    uint32_t i;
    char raw_id[16];
-   int      found     = 0;
-
-   if (intfstream_read_at(fd, pbp_header, sizeof(pbp_header), 0)
-         != (int64_t)sizeof(pbp_header))
-      return 0;
-
-   /* Verify '\0PBP' magic. */
-   if (pbp_read_u32(pbp_header) != 0x50425000)
-      return 0;
-
-   sfo_off = pbp_read_u32(pbp_header + 0x08);
-   sfo_end = pbp_read_u32(pbp_header + 0x0C);
-   if (sfo_end <= sfo_off)
-      return 0;
-   sfo_size = sfo_end - sfo_off;
-   if (sfo_size < 0x14 || sfo_size > PBP_SFO_MAX)
-      return 0;
-
-   sfo = (uint8_t*)malloc(sfo_size);
-   if (!sfo)
-      return 0;
-   if (intfstream_read_at(fd, sfo, sfo_size, (int64_t)sfo_off)
-         != (int64_t)sfo_size)
-   {
-      free(sfo);
-      return 0;
-   }
 
    /* Verify '\0PSF' magic. */
-   if (pbp_read_u32(sfo) != 0x46535000)
-   {
-      free(sfo);
+   if (sfo_size < 0x14 || pbp_read_u32(sfo) != 0x46535000)
       return 0;
-   }
 
    key_tbl  = pbp_read_u32(sfo + 0x08);
    data_tbl = pbp_read_u32(sfo + 0x0C);
@@ -696,15 +630,12 @@ int detect_pbp_game(intfstream_t *fd, char *s, size_t len,
          || data_tbl >= sfo_size
          || entries == 0
          || entries  > 1024)
-   {
-      free(sfo);
       return 0;
-   }
 
    /* First pass prefers DISC_ID (PS1-Classics), second pass falls
-    * back to TITLE_ID (PSP). DISC_ID matches the RDB serial form
-    * directly; TITLE_ID is the PSP product code, also RDB-keyed. */
-   for (i = 0; i < entries && !found; i++)
+    * back to TITLE_ID (PSP, Vita). DISC_ID matches the RDB serial form
+    * directly; TITLE_ID is the product code, also RDB-keyed. */
+   for (i = 0; i < entries; i++)
    {
       uint32_t idx = 0x14 + i * 0x10;
       uint16_t koff;
@@ -746,9 +677,83 @@ int detect_pbp_game(intfstream_t *fd, char *s, size_t len,
       raw_id[10] = '\0';
 
       string_remove_all_whitespace(s, raw_id);
-      cue_append_multi_disc_suffix(s, len, filename);
-      found = 1;
+      return 1;
    }
+
+   return 0;
+}
+
+/* detect_pbp_game:
+ *
+ * PSP and PS1-Classic content is distributed as EBOOT.PBP. The disc
+ * image inside DATA.PSAR is encrypted (PGD/AMCTRL) on official titles,
+ * so the on-disc license string and serial cannot be located by the
+ * raw linear scan used for CUE/CHD/ISO. The plaintext PARAM.SFO at the
+ * head of the PBP, however, carries the serial in its DISC_ID key
+ * (PS1-Classics) or TITLE_ID key (PSP), so we parse that instead.
+ *
+ * PBP header layout (little-endian):
+ *   0x00 u32 magic = 0x50425000 ('\0','P','B','P')
+ *   0x04 u32 version
+ *   0x08 u32 offset of PARAM.SFO
+ *   0x0C u32 offset of ICON0.PNG  (== PARAM.SFO end)
+ *   ... five further sub-file offsets ...
+ *
+ * PARAM.SFO layout (little-endian):
+ *   0x00 u32 magic = 0x46535000 ('\0','P','S','F')
+ *   0x08 u32 key_table_start   (relative to SFO start)
+ *   0x0C u32 data_table_start  (relative to SFO start)
+ *   0x10 u32 num_entries
+ *   0x14 .. index entries, 16 bytes each:
+ *        u16 key_offset (relative to key_table_start)
+ *        u16 data_fmt
+ *        u32 data_len
+ *        u32 data_max_len
+ *        u32 data_offset (relative to data_table_start)
+ *
+ * The DISC_ID/TITLE_ID value is stored without a separator
+ * (e.g. "SCUS94900"); we re-insert the hyphen after the 4-letter
+ * prefix to produce the "SCUS-94900" form the RDB is keyed on.
+ */
+int detect_pbp_game(intfstream_t *fd, char *s, size_t len,
+   const char *filename)
+{
+#define PBP_SFO_MAX 65536
+   uint8_t pbp_header[0x28];
+   uint8_t *sfo       = NULL;
+   uint32_t sfo_off   = 0;
+   uint32_t sfo_end   = 0;
+   uint32_t sfo_size  = 0;
+   int      found     = 0;
+
+   if (intfstream_read_at(fd, pbp_header, sizeof(pbp_header), 0)
+         != (int64_t)sizeof(pbp_header))
+      return 0;
+
+   /* Verify '\0PBP' magic. */
+   if (pbp_read_u32(pbp_header) != 0x50425000)
+      return 0;
+
+   sfo_off = pbp_read_u32(pbp_header + 0x08);
+   sfo_end = pbp_read_u32(pbp_header + 0x0C);
+   if (sfo_end <= sfo_off)
+      return 0;
+   sfo_size = sfo_end - sfo_off;
+   if (sfo_size < 0x14 || sfo_size > PBP_SFO_MAX)
+      return 0;
+
+   sfo = (uint8_t*)malloc(sfo_size);
+   if (!sfo)
+      return 0;
+   if (intfstream_read_at(fd, sfo, sfo_size, (int64_t)sfo_off)
+         != (int64_t)sfo_size)
+   {
+      free(sfo);
+      return 0;
+   }
+
+   if ((found = sfo_get_serial(sfo, sfo_size, s)))
+      cue_append_multi_disc_suffix(s, len, filename);
 
    free(sfo);
    return found;
@@ -2315,6 +2320,63 @@ static size_t task_database_pull(task_database_src_t *src,
    }
    src->pos += (uint64_t)got;
    return (size_t)got;
+}
+
+static int64_t task_database_vpk_read(void *ud, uint64_t off, void *dst,
+      size_t len)
+{
+   return (int64_t)task_database_pull((task_database_src_t*)ud, off,
+         (uint8_t*)dst, len);
+}
+
+/* A PARAM.SFO is a few hundred bytes */
+#define VPK_SFO_MAX 65536
+
+int task_database_vpk_get_serial(const char *name, char *s, size_t len,
+   uint64_t *filesize)
+{
+   task_database_src_t src;
+   size_t          got  = 0;
+   int             rv   = 0;
+   int             idx;
+   int64_t         size;
+   const rzip_entry_t *e;
+   rzip_archive_t *a    = NULL;
+   uint8_t        *sfo  = NULL;
+   /* The descriptor path: the directory and the one member land where
+    * the reader asks. */
+   intfstream_t   *fd   = intfstream_open_file(name,
+         RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+
+   if (!fd)
+      return 0;
+   size      = intfstream_get_size(fd);
+   *filesize = (uint64_t)size;
+   src.fd    = fd;
+   src.pos   = 0;
+
+   if (     size > 0
+         && len > 10
+         && rzip_archive_open(&a, NULL, (uint64_t)size,
+               task_database_vpk_read, &src) == RZIP_OK
+         && (idx = rzip_archive_find(a, "sce_sys/param.sfo")) >= 0
+         && (e   = rzip_archive_entry(a, (uint32_t)idx))
+         && e->size <= VPK_SFO_MAX
+         && (sfo = (uint8_t*)malloc((size_t)e->size + 1))
+         && rzip_archive_extract_into(a, (uint32_t)idx, sfo,
+               (size_t)e->size, &got) == RZIP_OK)
+   {
+      /* a key or value the file does not end is ended here */
+      sfo[got] = '\0';
+      rv       = sfo_get_serial(sfo, (uint32_t)got, s);
+   }
+
+   free(sfo);
+   rzip_archive_close(a);
+   intfstream_close(fd);
+   free(fd);
+   return rv;
 }
 
 int task_database_ciso_get_serial(const char *name, char *s, size_t len,

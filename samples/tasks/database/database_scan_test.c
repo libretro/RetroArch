@@ -58,6 +58,7 @@
 #include <string/stdstring.h>
 #include <retro_atomic.h>
 #include <features/features_cpu.h>
+#include <encodings/crc32.h>
 #include <streams/interface_stream.h>
 #include <file/archive_file.h>
 #ifdef HAVE_THREADS
@@ -2772,6 +2773,164 @@ end:
    free(x_in);
    free(p);
    free(d);
+}
+
+/* A Vita package: a zip of stored members, eboot.bin and, with
+ * @title_id, a sce_sys/param.sfo naming it.  @crc and @size get the
+ * file's. */
+static int write_vpk(const char *path, const char *title_id, uint32_t *crc,
+      uint32_t *size)
+{
+   static const char *const names[] = { "eboot.bin", "sce_sys/param.sfo" };
+   uint8_t  sfo[0x3C];
+   uint8_t  out[512];
+   uint32_t offs[2];
+   uint32_t crcs[2];
+   uint32_t lens[2];
+   size_t   at    = 0;
+   size_t   cd;
+   unsigned count = title_id ? 2 : 1;
+   unsigned i;
+
+   memset(sfo, 0, sizeof(sfo));
+   memset(out, 0, sizeof(out));
+   memcpy(sfo, "\0PSF", 4);
+   xbox_put32(sfo + 0x08, 0x24);
+   xbox_put32(sfo + 0x0C, 0x30);
+   xbox_put32(sfo + 0x10, 1);
+   sfo[0x16] = 0x04;
+   sfo[0x17] = 0x02;
+   xbox_put32(sfo + 0x18, 10);
+   xbox_put32(sfo + 0x1C, 12);
+   memcpy(sfo + 0x24, "TITLE_ID", 8);
+   if (title_id)
+      memcpy(sfo + 0x30, title_id, 9);
+
+   for (i = 0; i < count; i++)
+   {
+      const uint8_t *d  = i ? sfo : (const uint8_t*)"vitaboot";
+      uint32_t       n  = i ? (uint32_t)sizeof(sfo) : 8;
+      uint32_t       nl = (uint32_t)strlen(names[i]);
+
+      offs[i] = (uint32_t)at;
+      crcs[i] = encoding_crc32(0, d, n);
+      lens[i] = n;
+      xbox_put32(out + at, 0x04034b50u);
+      out[at + 4] = 20;
+      xbox_put32(out + at + 14, crcs[i]);
+      xbox_put32(out + at + 18, n);
+      xbox_put32(out + at + 22, n);
+      out[at + 26] = (uint8_t)nl;
+      memcpy(out + at + 30, names[i], nl);
+      memcpy(out + at + 30 + nl, d, n);
+      at += 30 + nl + n;
+   }
+   cd = at;
+   for (i = 0; i < count; i++)
+   {
+      uint32_t nl = (uint32_t)strlen(names[i]);
+
+      xbox_put32(out + at, 0x02014b50u);
+      out[at + 4] = 20;
+      out[at + 6] = 20;
+      xbox_put32(out + at + 16, crcs[i]);
+      xbox_put32(out + at + 20, lens[i]);
+      xbox_put32(out + at + 24, lens[i]);
+      out[at + 28] = (uint8_t)nl;
+      xbox_put32(out + at + 42, offs[i]);
+      memcpy(out + at + 46, names[i], nl);
+      at += 46 + nl;
+   }
+   xbox_put32(out + at, 0x06054b50u);
+   out[at + 8]  = (uint8_t)count;
+   out[at + 10] = (uint8_t)count;
+   xbox_put32(out + at + 12, (uint32_t)(at - cd));
+   xbox_put32(out + at + 16, (uint32_t)cd);
+   at += 22;
+
+   *crc  = encoding_crc32(0, out, at);
+   *size = (uint32_t)at;
+   return write_bytes(path, out, at);
+}
+
+/* A Vita package takes the serial lookup by the title ID its
+ * param.sfo names, whatever the package's own CRC; one whose title no
+ * database has, or that names none, still matches by CRC. */
+static void vita_lane(const char *root, const char *pl_dir,
+      const char *db_dir)
+{
+   db_rec_t  recs[3];
+   uint32_t  crc  = 0;
+   uint32_t  size = 0;
+   char     *v_db = (char*)malloc(512);
+   char     *v_in = (char*)malloc(512);
+   char     *p    = (char*)malloc(1024);
+   bool      started;
+
+   if (!v_db || !v_in || !p)
+   {
+      check(0, "vita lane", "out of memory");
+      goto end;
+   }
+
+   sprintf(v_db, "%s/scan_db_vita", root);
+   sprintf(v_in, "%s/scan_vita",    root);
+   path_mkdir(v_db);
+   path_mkdir(v_in);
+
+   memset(recs, 0, sizeof(recs));
+   recs[0].name   = "Vita The Game";
+   recs[0].serial = "PCSE-00300";
+   recs[0].crc    = 0x3B370001u;
+   recs[0].size   = 0x1000;
+   recs[1].name   = "Unlisted Title The Game";
+   recs[1].serial = "PCSE-00301";
+   recs[2].name   = "No Sfo The Game";
+   recs[2].serial = "PCSE-00302";
+
+   sprintf(p, "%s/80_game.vpk", v_in);
+   if (!write_vpk(p, "PCSE00300", &crc, &size))
+   { check(0, "fixture", "could not write package"); goto end; }
+   sprintf(p, "%s/81_unlisted.vpk", v_in);
+   if (!write_vpk(p, "PCSE00999", &recs[1].crc, &recs[1].size))
+   { check(0, "fixture", "could not write package"); goto end; }
+   sprintf(p, "%s/82_nosfo.vpk", v_in);
+   if (!write_vpk(p, NULL, &recs[2].crc, &recs[2].size))
+   { check(0, "fixture", "could not write package"); goto end; }
+   sprintf(p, "%s/Test Vita.rdb", v_db);
+   if (!write_db_set(p, recs, ARRAY_SIZE(recs)))
+   { check(0, "fixture", "could not write database"); goto end; }
+
+   strlcpy(config_get_ptr()->paths.path_content_database, v_db,
+         sizeof(config_get_ptr()->paths.path_content_database));
+   started = run_scan(v_in);
+   strlcpy(config_get_ptr()->paths.path_content_database, db_dir,
+         sizeof(config_get_ptr()->paths.path_content_database));
+   if (!started)
+   {
+      check(0, "vita scan started", "task_push_dbscan refused");
+      goto end;
+   }
+
+   check(scan_completed, "vita scan completed",
+         scan_completed ? "callback fired" : "timed out");
+   sprintf(p, "%s/Test Vita.lpl", pl_dir);
+   check(   crc != recs[0].crc
+         && file_contains(p, "80_game.vpk")
+         && file_contains(p, "Vita The Game")
+         && file_contains(p, "PCSE-00300|serial"),
+         "VPK matches by its title ID", "80_game.vpk");
+   check(   file_contains(p, "81_unlisted.vpk")
+         && file_contains(p, "Unlisted Title The Game"),
+         "VPK of an unlisted title matches by CRC", "81_unlisted.vpk");
+   check(   file_contains(p, "82_nosfo.vpk")
+         && file_contains(p, "No Sfo The Game"),
+         "VPK without a param.sfo matches by CRC", "82_nosfo.vpk");
+
+end:
+   free(v_db);
+   free(v_in);
+   free(p);
 }
 
 /* A Wii U disc of @sectors 32 KiB sectors whose header says @code;
@@ -14963,6 +15122,20 @@ int main(int argc, char **argv)
    }
    sprintf(p, "%s/x360_libretro.so", core_dir);
    { FILE *f = fopen(p, "wb"); if (f) { fputs("\177ELF", f); fclose(f); } }
+   sprintf(p, "%s/vita_libretro.info", info_dir);
+   {
+      FILE *f = fopen(p, "w");
+      if (!f)
+      { check(0, "fixture", "could not write core info"); return 1; }
+      fprintf(f,
+            "display_name = \"Vita Test\"\n"
+            "corename = \"VitaTest\"\n"
+            "supported_extensions = \"vpk\"\n"
+            "database = \"Test Vita\"\n");
+      fclose(f);
+   }
+   sprintf(p, "%s/vita_libretro.so", core_dir);
+   { FILE *f = fopen(p, "wb"); if (f) { fputs("\177ELF", f); fclose(f); } }
    sprintf(p, "%s/wiiu_libretro.info", info_dir);
    {
       FILE *f = fopen(p, "w");
@@ -15927,6 +16100,7 @@ int main(int argc, char **argv)
    ciso_lane(root, pl_dir, db_dir);
    xbox_lane(root, pl_dir, db_dir);
    x360_lane(root, pl_dir, db_dir);
+   vita_lane(root, pl_dir, db_dir);
    wiiu_lane(root, pl_dir, db_dir);
    single_lane(root, pl_dir, crc_a, sz_a);
    dotted_names_lane(root, pl_dir, db_dir, crc_a, sz_a);
