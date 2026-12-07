@@ -2436,6 +2436,7 @@ bool bsv_movie_read_deduped_state(bsv_movie_t *movie, uint8_t *encoded, size_t e
             {
                size_t j;
                uint32_t *sb;
+               uint32_t *prev_sb       = NULL;
                uint32_t superblock_idx = v.dst[i];
                /* if this superblock is the same as last time, no need to scan the blocks. */
                if (movie->cur_save_valid && movie->cur_save && superblock_idx == movie->superblock_seq[i])
@@ -2452,6 +2453,13 @@ bool bsv_movie_read_deduped_state(bsv_movie_t *movie, uint8_t *encoded, size_t e
                      uint32s_index_bump_count(movie->blocks, sb[j]);
                   continue;
                }
+               /* The superblock cur_save holds here: a block it has in
+                * the same place is in cur_save already.  Block indexes
+                * are only reused after the indexes are cut back, which
+                * clears cur_save_valid. */
+               if (movie->cur_save_valid)
+                  prev_sb = uint32s_index_get(movie->superblocks,
+                        movie->superblock_seq[i]);
                movie->superblock_seq[i] = superblock_idx;
                sb = uint32s_index_get(movie->superblocks, superblock_idx);
                if (!sb)
@@ -2476,7 +2484,8 @@ bool bsv_movie_read_deduped_state(bsv_movie_t *movie, uint8_t *encoded, size_t e
                      goto exit;
                   }
                   uint32s_index_bump_count(movie->blocks, block_idx);
-                  memcpy(movie->cur_save+block_start, (uint8_t*)block, block_end-block_start);
+                  if (!prev_sb || prev_sb[j] != block_idx)
+                     memcpy(movie->cur_save+block_start, (uint8_t*)block, block_end-block_start);
                }
             }
             /* Superblocks a short sequence leaves out are the zero one */

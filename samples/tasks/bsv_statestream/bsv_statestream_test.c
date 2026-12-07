@@ -773,8 +773,9 @@ static void lane_new_blocks(void)
 #endif
 
 /* Playback copies only what a checkpoint changes.  A superblock the
- * next sequence repeats is left in cur_save as it is, so a mark put in
- * one survives the next load; a changed superblock is written over.
+ * next sequence repeats is left in cur_save as it is, and so is a block
+ * a changed superblock keeps in its place: a mark put in either
+ * survives the next load, while the changed block is written over.
  * A raw state decoded into cur_save in between is no longer what the
  * sequence describes, and the checkpoint after it is rebuilt whole. */
 static void lane_playback_reuse(void)
@@ -784,6 +785,7 @@ static void lane_playback_reuse(void)
    size_t sb_bytes     = BLOCK_BYTES * SUPERBLOCK_LEN;
    size_t keep         = 5 * sb_bytes;
    size_t change       = 3 * sb_bytes;
+   size_t keep_block   = change + BLOCK_BYTES;
    size_t bound        = rzstd_compress_bound(STATE_SIZE);
    size_t packed       = 0;
    uint32_t sizes[3];
@@ -801,14 +803,24 @@ static void lane_playback_reuse(void)
    core_state[change] ^= 0xFF;
    n  = record(w, stream_buf);
    if (ok)
-      r->cur_save[keep] ^= 0x5A;
+   {
+      r->cur_save[keep]       ^= 0x5A;
+      r->cur_save[keep_block] ^= 0x5A;
+   }
    ok = n > 12 && load(r, stream_buf, n);
    CHECK(ok && r->cur_save[change] == core_state[change],
          "reuse: the changed superblock was not decoded");
    CHECK(ok && r->cur_save[keep] == (uint8_t)(core_state[keep] ^ 0x5A),
          "reuse: an unchanged superblock was copied again");
+   CHECK(ok && r->cur_save[keep_block]
+            == (uint8_t)(core_state[keep_block] ^ 0x5A),
+         "reuse: an unchanged block of a changed superblock was copied "
+         "again");
    if (ok)
-      r->cur_save[keep] ^= 0x5A;
+   {
+      r->cur_save[keep]       ^= 0x5A;
+      r->cur_save[keep_block] ^= 0x5A;
+   }
    CHECK(ok && !memcmp(r->cur_save, core_state, STATE_SIZE),
          "reuse: second checkpoint decodes");
 
