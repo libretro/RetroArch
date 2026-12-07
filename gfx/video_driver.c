@@ -1220,7 +1220,8 @@ static VIDEO_NOINLINE void video_driver_windows_log_list(
       for (j = 0; j < sizeof(d->model) && d->model[j]; j++)
          h = (h ^ (unsigned char)d->model[j]) * 16777619u;
       h = (h ^ 0x100u) * 16777619u;
-      if (d->refused)
+      /* The default display was never tried. */
+      if (d->refused && !d->is_default)
          refused |= VIDEO_WINDOWS_ORDINAL_BIT(d->ordinal);
    }
    if (!h)
@@ -1256,7 +1257,7 @@ static VIDEO_NOINLINE void video_driver_windows_log_list(
       }
    }
    for (i = 0; i < count; i++)
-      if (     list[i].refused
+      if (     (refused & VIDEO_WINDOWS_ORDINAL_BIT(list[i].ordinal))
             && !(video_st->windows_refused_logged
                & VIDEO_WINDOWS_ORDINAL_BIT(list[i].ordinal)))
       {

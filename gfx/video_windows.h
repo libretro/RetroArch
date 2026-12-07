@@ -346,7 +346,7 @@ typedef struct video_window_display
    bool is_private;
    /* A real panel or monitor: false for casts, and where unknown */
    bool physical;
-   /* A Presentation failed on it since the list last changed */
+   /* Cannot take a Presentation, or one failed since the list changed */
    bool refused;
    /* The platform's default display: Android's DEFAULT_DISPLAY */
    bool is_default;
