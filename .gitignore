@@ -419,6 +419,8 @@ samples/gfx/window_fit/window_fit_driver.h
 samples/input/wayland_locked_motion/locked_motion_driver.h
 samples/input/wayland_read_pipe/read_pipe_driver.h
 samples/tasks/core_load_check/core_path_driver.h
+samples/tasks/bsv_replay_init/core_key_event.inc
+samples/tasks/bsv_replay_init/netplay_bsv_*.inc
 
 # os/wiiu/slang host tool
 /os/wiiu/slang/slang-cafe
