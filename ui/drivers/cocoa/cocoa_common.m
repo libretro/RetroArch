@@ -848,60 +848,13 @@ retro_time_t cocoa_last_vblank_time(void)
        * memory everywhere but arm64 */
       UIEdgeInsets inset   = apple_rt_get_large_struct(UIEdgeInsets, window,
             sel_registerName("safeAreaInsets"));
-      /* UIWindowScene.effectiveGeometry is an iOS 16 API that older
-       * SDKs do not declare, so it is resolved entirely at runtime via
-       * objc_msgSend - same cost as a compiled property access.
-       * Capability is checked once per process (-1 = not yet checked). */
-      static SEL sel_window_scene        = NULL;
-      static SEL sel_effective_geometry  = NULL;
-      static SEL sel_iface_orientation   = NULL;
-      static int has_scene_geometry      = -1;
-      UIInterfaceOrientation orientation = (UIInterfaceOrientation)0;
-      if (has_scene_geometry == -1)
-      {
-         Class cls              = NSClassFromString(@"UIWindowScene");
-         sel_window_scene       = sel_registerName("windowScene");
-         sel_effective_geometry = sel_registerName("effectiveGeometry");
-         sel_iface_orientation  = sel_registerName("interfaceOrientation");
-         has_scene_geometry     = (cls && [cls instancesRespondToSelector:
-               sel_effective_geometry]) ? 1 : 0;
-      }
-      if (has_scene_geometry)
-      {
-         id scene = ((id (*)(id, SEL))objc_msgSend)(window, sel_window_scene);
-         if (scene)
-         {
-            id geometry = ((id (*)(id, SEL))objc_msgSend)(scene,
-                  sel_effective_geometry);
-            if (geometry)
-               orientation = (UIInterfaceOrientation)
-                     ((NSInteger (*)(id, SEL))objc_msgSend)(geometry,
-                           sel_iface_orientation);
-         }
-      }
-      /* 0 == unknown */
-      if (orientation == (UIInterfaceOrientation)0)
-         orientation = (UIInterfaceOrientation)apple_rt_get_long(
-               [UIApplication sharedApplication],
-               sel_registerName("statusBarOrientation"));
-
-      switch (orientation)
-      {
-         case UIInterfaceOrientationPortrait:
-            clear.top   = inset.top;
-            break;
-         /* Kept symmetric, so the picture stays centred on the screen */
-         case UIInterfaceOrientationLandscapeLeft:
-            clear.left  = inset.right;
-            clear.right = inset.right;
-            break;
-         case UIInterfaceOrientationLandscapeRight:
-            clear.left  = inset.left;
-            clear.right = inset.left;
-            break;
-         default:
-            break;
-      }
+      /* The insets already follow the interface orientation, and on
+       * screens whose cutout is not at the top in portrait (the outer
+       * screen of the iPhone Duo) only they say which side to keep
+       * clear. The bottom is the home indicator, which is auto-hidden. */
+      clear.top   = inset.top;
+      clear.left  = inset.left;
+      clear.right = inset.right;
    }
    return clear;
 }
