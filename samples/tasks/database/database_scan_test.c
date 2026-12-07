@@ -2775,6 +2775,47 @@ end:
    free(d);
 }
 
+/* A PARAM.SFO of 0x3C bytes into @sfo, its one entry TITLE_ID naming
+ * @title_id; with @wrap, the value's offset is one that wraps a 32-bit
+ * sum back inside the file. */
+static void write_sfo(uint8_t *sfo, const char *title_id, int wrap)
+{
+   memset(sfo, 0, 0x3C);
+   memcpy(sfo, "\0PSF", 4);
+   xbox_put32(sfo + 0x08, 0x24);
+   xbox_put32(sfo + 0x0C, 0x30);
+   xbox_put32(sfo + 0x10, 1);
+   sfo[0x16] = 0x04;
+   sfo[0x17] = 0x02;
+   xbox_put32(sfo + 0x18, 10);
+   xbox_put32(sfo + 0x1C, 12);
+   memcpy(sfo + 0x24, "TITLE_ID", 8);
+   if (wrap)
+      xbox_put32(sfo + 0x20, 0xFFFFFFE0u);
+   memcpy(sfo + 0x30, title_id, strlen(title_id) < 9 ? strlen(title_id) : 9);
+}
+
+/* An EBOOT.PBP whose PARAM.SFO, naming @title_id, starts at @sfo_off
+ * (0x28 right after the header, or further on with zeroes between) */
+static int write_pbp(const char *path, const char *title_id,
+      uint32_t sfo_off)
+{
+   uint8_t  out[0x1000];
+   uint32_t i;
+
+   if (sfo_off + 0x3C + 0x10 > sizeof(out))
+      return 0;
+   memset(out, 0, sizeof(out));
+   memcpy(out, "\0PBP", 4);
+   xbox_put32(out + 0x04, 0x10000);
+   xbox_put32(out + 0x08, sfo_off);
+   /* every later section starts, empty, where the SFO ends */
+   for (i = 0x0C; i < 0x28; i += 4)
+      xbox_put32(out + i, sfo_off + 0x3C);
+   write_sfo(out + sfo_off, title_id, 0);
+   return write_bytes(path, out, sfo_off + 0x3C + 0x10);
+}
+
 /* A Vita package: a zip of stored members, eboot.bin and, with
  * @title_id, a sce_sys/param.sfo naming it; with @wrap, the TITLE_ID
  * value's offset is one that wraps a 32-bit sum back inside the file.
@@ -2793,21 +2834,8 @@ static int write_vpk(const char *path, const char *title_id, int wrap,
    unsigned count = title_id ? 2 : 1;
    unsigned i;
 
-   memset(sfo, 0, sizeof(sfo));
    memset(out, 0, sizeof(out));
-   memcpy(sfo, "\0PSF", 4);
-   xbox_put32(sfo + 0x08, 0x24);
-   xbox_put32(sfo + 0x0C, 0x30);
-   xbox_put32(sfo + 0x10, 1);
-   sfo[0x16] = 0x04;
-   sfo[0x17] = 0x02;
-   xbox_put32(sfo + 0x18, 10);
-   xbox_put32(sfo + 0x1C, 12);
-   memcpy(sfo + 0x24, "TITLE_ID", 8);
-   if (wrap)
-      xbox_put32(sfo + 0x20, 0xFFFFFFE0u);
-   if (title_id)
-      memcpy(sfo + 0x30, title_id, 9);
+   write_sfo(sfo, title_id ? title_id : "", wrap);
 
    for (i = 0; i < count; i++)
    {
@@ -2890,7 +2918,7 @@ static int write_pkg(const char *path, const char *title_id, uint32_t type,
 static void vita_lane(const char *root, const char *pl_dir,
       const char *db_dir)
 {
-   db_rec_t  recs[6];
+   db_rec_t  recs[8];
    uint32_t  crc  = 0;
    uint32_t  size = 0;
    char     *v_db = (char*)malloc(512);
@@ -2926,6 +2954,10 @@ static void vita_lane(const char *root, const char *pl_dir,
    recs[4].serial = "PCSE-00304";
    recs[5].name   = "Wrapped Sfo The Game";
    recs[5].serial = "PCSE-00305";
+   recs[6].name   = "Pbp Inline The Game";
+   recs[6].serial = "NPUZ-00306";
+   recs[7].name   = "Pbp Far The Game";
+   recs[7].serial = "NPUZ-00307";
 
    sprintf(p, "%s/80_game.vpk", v_in);
    if (!write_vpk(p, "PCSE00300", 0, &crc, &size))
@@ -2936,6 +2968,12 @@ static void vita_lane(const char *root, const char *pl_dir,
    sprintf(p, "%s/82_nosfo.vpk", v_in);
    if (!write_vpk(p, NULL, 0, &recs[2].crc, &recs[2].size))
    { check(0, "fixture", "could not write package"); goto end; }
+   sprintf(p, "%s/86_inline.pbp", v_in);
+   if (!write_pbp(p, "NPUZ00306", 0x28))
+   { check(0, "fixture", "could not write eboot"); goto end; }
+   sprintf(p, "%s/87_far.pbp", v_in);
+   if (!write_pbp(p, "NPUZ00307", 0xC00))
+   { check(0, "fixture", "could not write eboot"); goto end; }
    sprintf(p, "%s/85_wrapped.vpk", v_in);
    if (!write_vpk(p, "PCSE00305", 1, &recs[5].crc, &recs[5].size))
    { check(0, "fixture", "could not write package"); goto end; }
@@ -2987,6 +3025,16 @@ static void vita_lane(const char *root, const char *pl_dir,
          && !file_contains(p, "PCSE-00305|serial"),
          "VPK whose param.sfo offset wraps matches by CRC",
          "85_wrapped.vpk");
+   check(   file_contains(p, "86_inline.pbp")
+         && file_contains(p, "Pbp Inline The Game")
+         && file_contains(p, "NPUZ-00306|serial"),
+         "PBP with its PARAM.SFO in the first read matches by serial",
+         "86_inline.pbp");
+   check(   file_contains(p, "87_far.pbp")
+         && file_contains(p, "Pbp Far The Game")
+         && file_contains(p, "NPUZ-00307|serial"),
+         "PBP with its PARAM.SFO past the first read matches by serial",
+         "87_far.pbp");
 
 end:
    free(v_db);
@@ -15191,7 +15239,7 @@ int main(int argc, char **argv)
       fprintf(f,
             "display_name = \"Vita Test\"\n"
             "corename = \"VitaTest\"\n"
-            "supported_extensions = \"vpk|pkg\"\n"
+            "supported_extensions = \"vpk|pkg|pbp\"\n"
             "database = \"Test Vita\"\n");
       fclose(f);
    }

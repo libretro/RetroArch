@@ -621,10 +621,9 @@ static int sfo_get_serial(const uint8_t *sfo, uint32_t sfo_size,
    uint32_t sfo_data_tbl;
    uint32_t sfo_entries;
    uint32_t i;
-   char     raw_id[11];
 
    /* Verify '\0PSF' magic. */
-   if (     len < sizeof(raw_id)
+   if (     len < 11
          || sfo_size < 0x14
          || pbp_read_u32(sfo) != 0x46535000)
       return 0;
@@ -680,14 +679,25 @@ static int sfo_get_serial(const uint8_t *sfo, uint32_t sfo_size,
          continue;
 
       /* The 9-char product code (4 alpha + 5 digit), the separator put
-       * back: "SCUS94900" -> "SCUS-94900". */
-      val        = sfo + sfo_data_tbl + doff;
-      memcpy(raw_id,     val,     4);
-      raw_id[4]  = '-';
-      memcpy(raw_id + 5, val + 4, 5);
-      raw_id[10] = '\0';
+       * back: "SCUS94900" -> "SCUS-94900". Written straight into @s,
+       * whitespace dropped and a NUL ending it early, as the copy
+       * through string_remove_all_whitespace() did. */
+      {
+         size_t sfo_out = 0;
+         int    sfo_c;
 
-      string_remove_all_whitespace(s, raw_id);
+         val = sfo + sfo_data_tbl + doff;
+         for (sfo_c = 0; sfo_c < 10; sfo_c++)
+         {
+            char ch = sfo_c < 4 ? (char)val[sfo_c]
+                    : sfo_c == 4 ? '-' : (char)val[sfo_c - 1];
+            if (!ch)
+               break;
+            if (!ISSPACE((unsigned char)ch))
+               s[sfo_out++] = ch;
+         }
+         s[sfo_out] = '\0';
+      }
       return 1;
    }
 
@@ -729,45 +739,56 @@ static int sfo_get_serial(const uint8_t *sfo, uint32_t sfo_size,
 int detect_pbp_game(intfstream_t *fd, char *s, size_t len,
    const char *filename)
 {
-#define PBP_SFO_MAX 65536
-   uint8_t pbp_header[0x28];
-   uint8_t *sfo       = NULL;
+#define PBP_SFO_MAX  65536
+/* The PARAM.SFO follows the 0x28-byte header at once and runs to a few
+ * hundred bytes: one read of this much serves both in place. */
+#define PBP_READ_MAX 2048
+   uint8_t  pbp_buf[PBP_READ_MAX];
+   uint8_t *pbp_heap  = NULL;
+   const uint8_t *sfo;
+   int64_t  pbp_got;
    uint32_t sfo_off   = 0;
    uint32_t sfo_end   = 0;
    uint32_t sfo_size  = 0;
    int      found     = 0;
 
-   if (intfstream_read_at(fd, pbp_header, sizeof(pbp_header), 0)
-         != (int64_t)sizeof(pbp_header))
+   if ((pbp_got = intfstream_read_at(fd, pbp_buf, sizeof(pbp_buf), 0))
+         < 0x28)
       return 0;
 
    /* Verify '\0PBP' magic. */
-   if (pbp_read_u32(pbp_header) != 0x50425000)
+   if (pbp_read_u32(pbp_buf) != 0x50425000)
       return 0;
 
-   sfo_off = pbp_read_u32(pbp_header + 0x08);
-   sfo_end = pbp_read_u32(pbp_header + 0x0C);
+   sfo_off = pbp_read_u32(pbp_buf + 0x08);
+   sfo_end = pbp_read_u32(pbp_buf + 0x0C);
    if (sfo_end <= sfo_off)
       return 0;
    sfo_size = sfo_end - sfo_off;
    if (sfo_size < 0x14 || sfo_size > PBP_SFO_MAX)
       return 0;
 
-   sfo = (uint8_t*)malloc(sfo_size);
-   if (!sfo)
-      return 0;
-   if (intfstream_read_at(fd, sfo, sfo_size, (int64_t)sfo_off)
-         != (int64_t)sfo_size)
+   if ((uint64_t)sfo_end <= (uint64_t)pbp_got)
+      sfo = pbp_buf + sfo_off;
+   else
    {
-      free(sfo);
-      return 0;
+      if (!(pbp_heap = (uint8_t*)malloc(sfo_size)))
+         return 0;
+      if (intfstream_read_at(fd, pbp_heap, sfo_size, (int64_t)sfo_off)
+            != (int64_t)sfo_size)
+      {
+         free(pbp_heap);
+         return 0;
+      }
+      sfo = pbp_heap;
    }
 
    if ((found = sfo_get_serial(sfo, sfo_size, s, len)))
       cue_append_multi_disc_suffix(s, len, filename);
 
-   free(sfo);
+   free(pbp_heap);
    return found;
+#undef PBP_READ_MAX
 #undef PBP_SFO_MAX
 }
 
@@ -2300,26 +2321,17 @@ int task_database_pbp_get_serial(const char *name, char *s, size_t len,
    uint64_t *filesize)
 {
    int rv;
-   int64_t file_size = -1;
+   /* The descriptor path: the one or two positioned reads the detector
+    * makes land where it asks, with no stdio buffer filled between */
    intfstream_t *fd  = intfstream_open_file(name,
-         RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+         RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
 
    if (!fd)
       return 0;
 
-   if (intfstream_seek(fd, 0, SEEK_END) != -1)
-   {
-      file_size = intfstream_tell(fd);
-      if (filesize)
-         *filesize = (uint64_t)file_size;
-   }
-
-   if (intfstream_seek(fd, 0, SEEK_SET) == -1)
-   {
-      intfstream_close(fd);
-      free(fd);
-      return 0;
-   }
+   if (filesize)
+      *filesize = (uint64_t)intfstream_get_size(fd);
 
    rv = detect_pbp_game(fd, s, len, name);
    intfstream_close(fd);
@@ -2450,20 +2462,36 @@ static size_t task_database_pull(task_database_src_t *src,
    return (size_t)got;
 }
 
+/* Positioned reads of the package: the zip reader jumps from the
+ * tail to the directory to one member, so a read at an offset (pread
+ * on the descriptor path) saves the seek each jump costs. A short read
+ * is asked again, as the reader wants the whole range. */
 static int64_t task_database_vpk_read(void *ud, uint64_t off, void *dst,
       size_t len)
 {
-   return (int64_t)task_database_pull((task_database_src_t*)ud, off,
-         (uint8_t*)dst, len);
+   intfstream_t *fd   = (intfstream_t*)ud;
+   size_t        done = 0;
+
+   while (done < len)
+   {
+      int64_t got = intfstream_read_at(fd, (uint8_t*)dst + done,
+            len - done, (int64_t)(off + done));
+      if (got <= 0)
+         break;
+      done += (size_t)got;
+   }
+   return (int64_t)done;
 }
 
-/* A PARAM.SFO is a few hundred bytes */
-#define VPK_SFO_MAX 65536
+/* A PARAM.SFO is a few hundred bytes: read into the stack buffer, the
+ * heap only for a larger one */
+#define VPK_SFO_MAX   65536
+#define VPK_SFO_STACK 2048
 
 int task_database_vpk_get_serial(const char *name, char *s, size_t len,
    uint64_t *filesize)
 {
-   task_database_src_t src;
+   uint8_t         vpk_sfo_buf[VPK_SFO_STACK];
    size_t          got  = 0;
    int             rv   = 0;
    int             idx;
@@ -2481,21 +2509,21 @@ int task_database_vpk_get_serial(const char *name, char *s, size_t len,
       return 0;
    size      = intfstream_get_size(fd);
    *filesize = (uint64_t)size;
-   src.fd    = fd;
-   src.pos   = 0;
 
    if (     size > 0
          && rzip_archive_open(&a, NULL, (uint64_t)size,
-               task_database_vpk_read, &src) == RZIP_OK
+               task_database_vpk_read, fd) == RZIP_OK
          && (idx = rzip_archive_find(a, "sce_sys/param.sfo")) >= 0
          && (e   = rzip_archive_entry(a, (uint32_t)idx))
          && e->size <= VPK_SFO_MAX
-         && (sfo = (uint8_t*)malloc((size_t)e->size))
+         && (sfo = e->size <= sizeof(vpk_sfo_buf)
+               ? vpk_sfo_buf : (uint8_t*)malloc((size_t)e->size))
          && rzip_archive_extract_into(a, (uint32_t)idx, sfo,
                (size_t)e->size, &got) == RZIP_OK)
       rv = sfo_get_serial(sfo, (uint32_t)got, s, len);
 
-   free(sfo);
+   if (sfo != vpk_sfo_buf)
+      free(sfo);
    rzip_archive_close(a);
    intfstream_close(fd);
    free(fd);
