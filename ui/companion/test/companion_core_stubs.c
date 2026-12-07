@@ -171,10 +171,17 @@ const char *msg_hash_to_str(enum msg_hash_enums msg)
    }
 }
 
-/* The binds input_config_bind() reads; the cycle test sets the toggle
- * and enable hotkeys. */
+/* The binds input_config_bind() reads. This file stands in for
+ * input/input_driver.c, so it owns the array; the test writes a bind
+ * through input_config_bind_edit() like everything else. */
 static struct retro_keybind stub_user_binds[RARCH_BIND_LIST_END];
 struct retro_keybind *input_config_binds[MAX_USERS] = { stub_user_binds };
+
+struct retro_keybind *input_config_bind_edit(unsigned user, unsigned id)
+{
+   (void)user;
+   return &stub_user_binds[id];
+}
 
 /* retroarch_ctl (core_option_manager asks whether a core is running). */
 bool retroarch_ctl(enum rarch_ctl_state state, void *data)

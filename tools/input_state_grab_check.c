@@ -180,6 +180,13 @@ static const char *const frontend[] = {
    "input/input_driver_choice.c"
 };
 
+/* The files that own the bind arrays: the frontend input file and its
+ * header, and a test fixture standing in for input_driver.c. */
+static const char *const bind_array_owners[] = {
+   "input/input_driver.c", "input/input_driver.h",
+   "ui/companion/test/companion_core_stubs.c"
+};
+
 struct allowance
 {
    const char *rel;
@@ -291,8 +298,8 @@ static unsigned file_mask(const char *rel)
       mask |= 1u << C_COMMAND;
    if (ext4 && !in_input && !foreign)
       mask |= 1u << C_DRIVER_CALL;
-   if (ext5 && !foreign && strcmp(rel, "input/input_driver.c")
-         && strcmp(rel, "input/input_driver.h"))
+   if (ext5 && !foreign && !in_list(bind_array_owners,
+            COUNT(bind_array_owners), rel, strlen(rel)))
       mask |= 1u << C_BIND_ARRAY;
    if (ext5 && ck_starts_with(rel, "input/drivers/")
          && !strchr(rel + strlen("input/drivers/"), '/'))

@@ -1970,15 +1970,15 @@ static void test_window_cycle_key(void)
 {
    companion_core_t *c = make_core();
    bool saved_cycle = test_settings.bools.desktop_menu_toggle_cycle;
-   struct retro_keybind saved_toggle = input_config_binds[0][RARCH_UI_COMPANION_TOGGLE];
-   struct retro_keybind saved_enable = input_config_binds[0][RARCH_ENABLE_HOTKEY];
+   struct retro_keybind saved_toggle = *input_config_bind(0, RARCH_UI_COMPANION_TOGGLE);
+   struct retro_keybind saved_enable = *input_config_bind(0, RARCH_ENABLE_HOTKEY);
    test_settings.bools.desktop_menu_toggle_cycle = true;
-   input_config_binds[0][RARCH_UI_COMPANION_TOGGLE].attr = RETRO_KEYBIND_ATTR(RETROK_F6, RETRO_KEYBIND_MBUTTON_NONE, true);
-   input_config_binds[0][RARCH_ENABLE_HOTKEY].attr = RETRO_KEYBIND_ATTR(RETROK_UNKNOWN, RETRO_KEYBIND_MBUTTON_NONE, false);
+   input_config_bind_edit(0, RARCH_UI_COMPANION_TOGGLE)->attr = RETRO_KEYBIND_ATTR(RETROK_F6, RETRO_KEYBIND_MBUTTON_NONE, true);
+   input_config_bind_edit(0, RARCH_ENABLE_HOTKEY)->attr = RETRO_KEYBIND_ATTR(RETROK_UNKNOWN, RETRO_KEYBIND_MBUTTON_NONE, false);
    CHECK(companion_core_cycle_key(c, RETROK_F6, true), "toggle key steps");
    CHECK(!companion_core_cycle_key(c, RETROK_F6, false), "its release does not");
    CHECK(!companion_core_cycle_key(c, RETROK_F5, true), "another key does not");
-   input_config_binds[0][RARCH_ENABLE_HOTKEY].attr = RETRO_KEYBIND_ATTR(RETROK_RCTRL, RETRO_KEYBIND_MBUTTON_NONE, true);
+   input_config_bind_edit(0, RARCH_ENABLE_HOTKEY)->attr = RETRO_KEYBIND_ATTR(RETROK_RCTRL, RETRO_KEYBIND_MBUTTON_NONE, true);
    CHECK(!companion_core_cycle_key(c, RETROK_F6, true), "enable hotkey not held");
    companion_core_cycle_key(c, RETROK_RCTRL, true);
    CHECK(companion_core_cycle_key(c, RETROK_F6, true), "enable hotkey held");
@@ -1987,8 +1987,8 @@ static void test_window_cycle_key(void)
    test_settings.bools.desktop_menu_toggle_cycle = false;
    companion_core_cycle_key(c, RETROK_RCTRL, true);
    CHECK(!companion_core_cycle_key(c, RETROK_F6, true), "cycle off: no step");
-   input_config_binds[0][RARCH_UI_COMPANION_TOGGLE] = saved_toggle;
-   input_config_binds[0][RARCH_ENABLE_HOTKEY] = saved_enable;
+   *input_config_bind_edit(0, RARCH_UI_COMPANION_TOGGLE) = saved_toggle;
+   *input_config_bind_edit(0, RARCH_ENABLE_HOTKEY) = saved_enable;
    test_settings.bools.desktop_menu_toggle_cycle = saved_cycle;
    companion_core_free(c);
 }
