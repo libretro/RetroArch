@@ -6238,16 +6238,19 @@ XMB_NOINLINE static int xmb_draw_item(
          && texture_switch != 0
          && color[3] != 0)
    {
-      float switch_color[16];
+      float tinted_switch_color[16];
+      float *switch_color = &color[0];
       if (texture_switch == GFX_SURFACE_HANDLE(xmb->textures.list[XMB_TEXTURE_SWITCH_OFF]))
          gfx_display_set_alpha(color, MIN(node->alpha / 2, xmb->alpha));
       else
          gfx_display_set_alpha(color, MIN(node->alpha, xmb->alpha));
 
-      memcpy(switch_color, color, sizeof(switch_color));
+      /* Copied only to be tinted */
       if (entry.flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
       {
          unsigned j;
+         memcpy(tinted_switch_color, color, sizeof(tinted_switch_color));
+         switch_color = tinted_switch_color;
          uint32_t tint = menu_value_changed_setting_color(FONT_COLOR_RGBA(
                   video_info->menu.font_color_red,
                   video_info->menu.font_color_green,
@@ -6279,7 +6282,7 @@ XMB_NOINLINE static int xmb_draw_item(
             node->alpha,
             0,
             1,
-            &switch_color[0],
+            switch_color,
             xmb->shadow_offset,
             ctx->mymat);
    }

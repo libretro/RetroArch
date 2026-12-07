@@ -7143,27 +7143,31 @@ static void config_baseline_add_string(config_baseline_t *baseline,
       config_file_t *conf, bool is_path)
 {
    size_t len;
-   char value[PATH_MAX_LENGTH];
    struct config_baseline_string *str;
+   /* Read, normalised and kept in place at the end of the pool, which
+    * only counts it once it is known to fit */
+   char *value = baseline->pool + baseline->pool_used;
+   size_t room = CONFIG_BASELINE_POOL_SIZE - baseline->pool_used;
 
-   if (baseline->str_count >= CONFIG_BASELINE_STRING_MAX)
+   if (room > PATH_MAX_LENGTH)
+      room = PATH_MAX_LENGTH;
+   if (!room || baseline->str_count >= CONFIG_BASELINE_STRING_MAX)
       return;
-   strlcpy(value, field, sizeof(value));
+   strlcpy(value, field, room);
    if (is_path)
-      config_get_path(conf, key, value, sizeof(value));
+      config_get_path(conf, key, value, room);
    else
-      config_get_array(conf, key, value, sizeof(value));
-   if (!config_baseline_string_normalize(key, value, sizeof(value)))
+      config_get_array(conf, key, value, room);
+   if (!config_baseline_string_normalize(key, value, room))
       return;
    len = strlen(value) + 1;
-   /* A pool this size holds any sane configuration; past it a value
-    * goes untinted rather than compared against something cut short */
-   if (len > CONFIG_BASELINE_POOL_SIZE - baseline->pool_used)
+   /* Filling what is left of the pool may have cut it short: a value
+    * then goes untinted rather than compared against that */
+   if (len == room && room < PATH_MAX_LENGTH)
       return;
    str                   = &baseline->strs[baseline->str_count++];
    str->str_field_offset = (uint32_t)((uintptr_t)field - (uintptr_t)scratch);
    str->str_pool_offset  = baseline->pool_used;
-   memcpy(baseline->pool + baseline->pool_used, value, len);
    baseline->pool_used  += (uint32_t)len;
 }
 
@@ -7297,8 +7301,12 @@ static bool config_baseline_build(config_baseline_t *baseline,
    struct config_float_setting *floats = NULL;
    struct config_array_setting *arrays = NULL;
    struct config_path_setting *paths   = NULL;
-   /* The loader's working copy; only the tables outlive the build */
-   settings_t *scratch          = (settings_t*)malloc(sizeof(*scratch));
+   /* The loader's working copy; only the tables outlive the build.
+    * Over the defaults it starts from nothing: they write every field
+    * the build reads, and the row lists only take addresses. */
+   settings_t *scratch          = defaults
+         ? (settings_t*)calloc(1, sizeof(*scratch))
+         : (settings_t*)malloc(sizeof(*scratch));
 
    baseline->num_count  = 0;
    baseline->size_count = 0;
@@ -7308,7 +7316,8 @@ static bool config_baseline_build(config_baseline_t *baseline,
 
    if (!scratch)
       return false;
-   memcpy(scratch, config_st, sizeof(*scratch));
+   if (!defaults)
+      memcpy(scratch, config_st, sizeof(*scratch));
    bools  = populate_settings_bool(scratch, &bool_count);
    ints   = populate_settings_int(scratch, &int_count);
    uints  = populate_settings_uint(scratch, &uint_count);
@@ -8805,16 +8814,19 @@ static bool config_load_file(const char *path, settings_t *settings)
    {
       if (!(path_settings[i].flags & CFG_BOOL_FLG_HANDLE))
          continue;
-      if (config_get_path(conf, path_settings[i].ident, tmp_str, sizeof(tmp_str)))
-         strlcpy(path_settings[i].ptr, tmp_str, path_settings[i].path_len);
+      /* Expansion only ever cuts the result short, so straight into
+       * the field is what a full-size copy cut to it would be */
+      config_get_path(conf, path_settings[i].ident,
+            path_settings[i].ptr, path_settings[i].path_len);
    }
    if (path_is_empty(RARCH_PATH_CONFIG_OVERRIDE) || without_overrides)
       config_load_cheat_user_path(conf, settings);
 
 #if !TARGET_OS_IPHONE
-   if (config_get_path(conf, "libretro_directory", tmp_str, sizeof(tmp_str)))
-      configuration_set_string(settings,
-            settings->paths.directory_libretro, tmp_str);
+   if (config_get_path(conf, "libretro_directory",
+            settings->paths.directory_libretro,
+            sizeof(settings->paths.directory_libretro)))
+      settings->flags |= SETTINGS_FLG_MODIFIED;
 #endif
 
    /* Post-settings load */
@@ -10694,7 +10706,6 @@ unsigned config_keychain_reapply(void)
    {
       for (i = 0; i < arrays_size; i++)
          if ((arrays[i].flags & CFG_BOOL_FLG_SENSITIVE)
-               && config_get_entry(conf, arrays[i].ident)
                && config_get_array(conf, arrays[i].ident,
                      arrays[i].ptr, arrays[i].array_len))
             applied++;
@@ -10704,14 +10715,10 @@ unsigned config_keychain_reapply(void)
    {
       for (i = 0; i < paths_size; i++)
       {
-         char tmp[PATH_MAX_LENGTH];
          if ((paths[i].flags & CFG_BOOL_FLG_SENSITIVE)
-               && config_get_entry(conf, paths[i].ident)
-               && config_get_path(conf, paths[i].ident, tmp, sizeof(tmp)))
-         {
-            strlcpy(paths[i].ptr, tmp, paths[i].path_len);
+               && config_get_path(conf, paths[i].ident,
+                     paths[i].ptr, paths[i].path_len))
             applied++;
-         }
       }
       free(paths);
    }

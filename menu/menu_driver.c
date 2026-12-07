@@ -659,8 +659,12 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
 #ifdef HAVE_CONFIGFILE
    if ((entry_flags & MENU_ENTRY_FLAG_BASELINE_ENABLED) && cbs && cbs->setting)
    {
-      bool differs = false;
-      if (config_baseline_compare_setting(config_get_ptr(),
+      settings_t *settings = config_get_ptr();
+      bool differs         = false;
+      /* Nothing to tint with the highlight off: no comparison either */
+      if (     settings->uints.menu_changed_setting_color
+                  != MENU_CHANGED_SETTING_COLOR_OFF
+            && config_baseline_compare_setting(settings,
                cbs->setting, &differs) && differs)
          entry->flags |= MENU_ENTRY_FLAG_BASELINE_DIFFERS;
    }
