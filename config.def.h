@@ -864,6 +864,7 @@
  * defaults name have to be visible without the menu too. */
 #include "menu/menu_defines.h"
 #ifdef HAVE_MENU
+#define DEFAULT_MENU_CHANGED_SETTING_COLOR MENU_CHANGED_SETTING_COLOR_AUTO
 
 #ifdef HAVE_LIBNX
 #define DEFAULT_MENU_USE_PREFERRED_SYSTEM_COLOR_THEME true

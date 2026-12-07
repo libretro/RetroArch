@@ -9,11 +9,15 @@
 #ifndef RARCH_MENU_VALUE_COLOR_H
 #define RARCH_MENU_VALUE_COLOR_H
 
+#include <boolean.h>
 #include <stdint.h>
 #include <retro_inline.h>
 
+#include "menu_defines.h"
+
 /* Input and output use the menu font's RGBA byte order. */
-static INLINE uint32_t menu_value_changed_color(uint32_t normal)
+static INLINE uint32_t menu_value_changed_setting_color(
+      uint32_t normal, unsigned color_setting)
 {
    static const uint32_t light[] = {
       0xffc44d00, 0x55dfffff, 0xff78d800
@@ -30,6 +34,13 @@ static INLINE uint32_t menu_value_changed_color(uint32_t normal)
    unsigned best = 0;
    unsigned i;
 
+   if (color_setting == MENU_CHANGED_SETTING_COLOR_OFF)
+      return normal;
+
+   if (color_setting != MENU_CHANGED_SETTING_COLOR_AUTO
+         && color_setting <= 0xffffffu)
+      return ((color_setting & 0xffffffu) << 8) | (normal & 0xff);
+
    palette = luminance >= 128000 ? light : dark;
    for (i = 0; i < 3; i++)
    {
@@ -44,6 +55,12 @@ static INLINE uint32_t menu_value_changed_color(uint32_t normal)
       }
    }
    return (palette[best] & 0xffffff00) | (normal & 0xff);
+}
+
+static INLINE uint32_t menu_value_changed_color(uint32_t normal)
+{
+   return menu_value_changed_setting_color(
+         normal, MENU_CHANGED_SETTING_COLOR_AUTO);
 }
 
 #endif

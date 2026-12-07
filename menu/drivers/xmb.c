@@ -363,6 +363,7 @@ typedef struct xmb_handle
     * via a MENU_ACTION_LEFT/MENU_ACTION_RIGHT event */
    retro_time_t last_tab_switch_time; /* uint64_t alignment */
    retro_time_t draw_entry_hold_until;
+   unsigned changed_setting_color;
    /* Deadline (us) until which xmb_render() retries
     * xmb_set_title() after a context reset left an
     * async-loaded sidebar / db-node icon unresolved; zero
@@ -1347,7 +1348,8 @@ static void xmb_draw_text_internal(
    color_hp[3] = alpha_hp < 0.0f ? 0.0f : (alpha_hp > 1.0f ? 1.0f : alpha_hp);
    if (changed)
    {
-      color = menu_value_changed_color(color);
+      color = menu_value_changed_setting_color(color,
+            xmb->changed_setting_color);
       color_hp[0] = ((color >> 24) & 0xff) * (1.0f / 255.0f);
       color_hp[1] = ((color >> 16) & 0xff) * (1.0f / 255.0f);
       color_hp[2] = ((color >>  8) & 0xff) * (1.0f / 255.0f);
@@ -6246,10 +6248,11 @@ XMB_NOINLINE static int xmb_draw_item(
       if (entry.flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
       {
          unsigned j;
-         uint32_t tint = menu_value_changed_color(FONT_COLOR_RGBA(
+         uint32_t tint = menu_value_changed_setting_color(FONT_COLOR_RGBA(
                   video_info->menu.font_color_red,
                   video_info->menu.font_color_green,
-                  video_info->menu.font_color_blue, 255));
+                  video_info->menu.font_color_blue, 255),
+               xmb->changed_setting_color);
          for (j = 0; j < 16; j += 4)
          {
             switch_color[j]     *= ((tint >> 24) & 0xff) * (1.0f / 255.0f);
@@ -9082,6 +9085,8 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
 
    if (!xmb)
       return;
+
+   xmb->changed_setting_color = video_info->menu.changed_setting_color;
 
    /* Cache the per-frame size on the handle so non-render paths
     * can read it without locking video_st. */

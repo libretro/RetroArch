@@ -7,6 +7,15 @@
 /* The configuration row lives under defined(HAVE_MENU); other passes are
  * unaffected. */
 #if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU))
+S_UINT_EX(menu_changed_setting_color, MENU_CHANGED_SETTING_COLOR,
+      "menu_changed_setting_color",
+      DEFAULT_MENU_CHANGED_SETTING_COLOR, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, MENU_CHANGED_SETTING_COLOR_OFF, 1, 0, setting_action_ok_menu_changed_setting_color, setting_get_string_representation_menu_changed_setting_color, NULL, setting_action_ok_menu_changed_setting_color, NULL, setting_uint_action_right_menu_changed_setting_color, 0,
+      "Changed Setting Highlight Color",
+      "Set the tint for menu values that differ from the global configuration. Off uses the regular text color. Auto chooses a contrasting color; otherwise enter a color as #RRGGBB.")
+#endif
+/* The configuration row lives under defined(HAVE_MENU); other passes are
+ * unaffected. */
+#if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU))
 S_BOOL(menu_texture_mipmapping, MENU_TEXTURE_MIPMAPPING,
       "menu_texture_mipmapping",
       DEFAULT_MENU_TEXTURE_MIPMAPPING, SD_FLAG_CMD_APPLY_AUTO, 0, CMD_EVENT_REINIT,

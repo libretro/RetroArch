@@ -553,6 +553,7 @@ struct ozone_handle
    ozone_theme_t *theme;
    ozone_theme_t *default_theme;
    const char *pending_color_theme;
+   unsigned changed_setting_color;
    ozone_old_entry_t *entries_old;                 /* ptr alignment */
    size_t entries_old_size;
    file_list_t horizontal_list; /* console tabs */ /* ptr alignment */
@@ -5986,7 +5987,8 @@ OZONE_NOINLINE static void ozone_draw_entry_value(
    float scale_factor                = ozone->last_scale_factor;
    gfx_display_ctx_driver_t *dispctx = p_disp->dispctx;
    if (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
-      value_color = menu_value_changed_color(value_color);
+      value_color = menu_value_changed_setting_color(
+            value_color, ozone->changed_setting_color);
 
    /* Check icon */
    if (entry->flags & MENU_ENTRY_FLAG_CHECKED)
@@ -13699,6 +13701,8 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
 
    if (!ozone)
       return;
+
+   ozone->changed_setting_color = video_info->menu.changed_setting_color;
 
    /* Snapshot context generation — if ozone_context_destroy()
     * runs on the main thread while we are mid-render on the
