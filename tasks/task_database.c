@@ -4119,6 +4119,14 @@ static int task_database_iterate_serial_lookup(
    /* The serial index the size walk builds: taken below, or freed
     * where a gate passes the database over. */
    database_info_serial_index_t *si = NULL;
+   /* 3DS images and Vita packages are files, not discs: an unmatched
+    * one goes on to the crc lookup, and each keeps its core gate */
+   enum msg_file_type serial_ft     =
+      extension_to_file_type(path_get_extension(name));
+   bool serial_is_file              =
+         serial_ft == FILE_TYPE_3DS
+      || serial_ft == FILE_TYPE_VPK
+      || serial_ft == FILE_TYPE_PKG;
 #ifdef DEBUG
    RARCH_DBG("[Scanner] Serial check, list_idx %d/%d, entry_idx %d.\n",
          db_state->list_index, db_state->list->size, db_state->entry_index);
@@ -4132,14 +4140,9 @@ static int task_database_iterate_serial_lookup(
          && db_state->flags[0] & DB_STATE_FLAG_MATCHED)
       )
    {
-      enum msg_file_type ft =
-         extension_to_file_type(path_get_extension(name));
       /* A 3DS file or Vita package the serial pass left unmatched goes
        * to the crc lookup, reusing any crc the serial check computed. */
-      if (   db_state->list
-          && (   ft == FILE_TYPE_3DS
-              || ft == FILE_TYPE_VPK
-              || ft == FILE_TYPE_PKG))
+      if (db_state->list && serial_is_file)
       {
          db_state->serial[0]   = '\0';
          db_state->list_index  = 0;
@@ -4156,9 +4159,12 @@ static int task_database_iterate_serial_lookup(
             path_contains_compressed_file);
    }
 
-   /* 3DS images, unlike discs, keep the crc lookup's core gate. */
+   /* 3DS images and Vita packages, unlike discs, keep the crc
+    * lookup's core gate: a database no installed core claims the
+    * file's extension for is passed over before its serial index is
+    * built. */
    if (   !(_db->flags & DB_HANDLE_FLAG_SCAN_WITHOUT_CORE_MATCH)
-       && extension_to_file_type(path_get_extension(name)) == FILE_TYPE_3DS
+       && serial_is_file
        && task_database_skip_unclaimed(db_state, name, NULL,
             path_contains_compressed_file))
       return SCAN_VERDICT_CONTINUE;

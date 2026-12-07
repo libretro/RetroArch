@@ -2776,10 +2776,11 @@ end:
 }
 
 /* A Vita package: a zip of stored members, eboot.bin and, with
- * @title_id, a sce_sys/param.sfo naming it.  @crc and @size get the
- * file's. */
-static int write_vpk(const char *path, const char *title_id, uint32_t *crc,
-      uint32_t *size)
+ * @title_id, a sce_sys/param.sfo naming it; with @wrap, the TITLE_ID
+ * value's offset is one that wraps a 32-bit sum back inside the file.
+ * @crc and @size get the file's. */
+static int write_vpk(const char *path, const char *title_id, int wrap,
+      uint32_t *crc, uint32_t *size)
 {
    static const char *const names[] = { "eboot.bin", "sce_sys/param.sfo" };
    uint8_t  sfo[0x3C];
@@ -2803,6 +2804,8 @@ static int write_vpk(const char *path, const char *title_id, uint32_t *crc,
    xbox_put32(sfo + 0x18, 10);
    xbox_put32(sfo + 0x1C, 12);
    memcpy(sfo + 0x24, "TITLE_ID", 8);
+   if (wrap)
+      xbox_put32(sfo + 0x20, 0xFFFFFFE0u);
    if (title_id)
       memcpy(sfo + 0x30, title_id, 9);
 
@@ -2887,7 +2890,7 @@ static int write_pkg(const char *path, const char *title_id, uint32_t type,
 static void vita_lane(const char *root, const char *pl_dir,
       const char *db_dir)
 {
-   db_rec_t  recs[5];
+   db_rec_t  recs[6];
    uint32_t  crc  = 0;
    uint32_t  size = 0;
    char     *v_db = (char*)malloc(512);
@@ -2921,15 +2924,20 @@ static void vita_lane(const char *root, const char *pl_dir,
    recs[3].size   = 0x1000;
    recs[4].name   = "Costume The Pack";
    recs[4].serial = "PCSE-00304";
+   recs[5].name   = "Wrapped Sfo The Game";
+   recs[5].serial = "PCSE-00305";
 
    sprintf(p, "%s/80_game.vpk", v_in);
-   if (!write_vpk(p, "PCSE00300", &crc, &size))
+   if (!write_vpk(p, "PCSE00300", 0, &crc, &size))
    { check(0, "fixture", "could not write package"); goto end; }
    sprintf(p, "%s/81_unlisted.vpk", v_in);
-   if (!write_vpk(p, "PCSE00999", &recs[1].crc, &recs[1].size))
+   if (!write_vpk(p, "PCSE00999", 0, &recs[1].crc, &recs[1].size))
    { check(0, "fixture", "could not write package"); goto end; }
    sprintf(p, "%s/82_nosfo.vpk", v_in);
-   if (!write_vpk(p, NULL, &recs[2].crc, &recs[2].size))
+   if (!write_vpk(p, NULL, 0, &recs[2].crc, &recs[2].size))
+   { check(0, "fixture", "could not write package"); goto end; }
+   sprintf(p, "%s/85_wrapped.vpk", v_in);
+   if (!write_vpk(p, "PCSE00305", 1, &recs[5].crc, &recs[5].size))
    { check(0, "fixture", "could not write package"); goto end; }
    sprintf(p, "%s/83_game.pkg", v_in);
    if (!write_pkg(p, "PCSE00303", 0x15, &crc, &size))
@@ -2974,6 +2982,11 @@ static void vita_lane(const char *root, const char *pl_dir,
    check(   file_contains(p, "84_dlc.pkg")
          && file_contains(p, "Costume The Pack"),
          "PKG of add-on content matches as itself", "84_dlc.pkg");
+   check(   file_contains(p, "85_wrapped.vpk")
+         && file_contains(p, "Wrapped Sfo The Game")
+         && !file_contains(p, "PCSE-00305|serial"),
+         "VPK whose param.sfo offset wraps matches by CRC",
+         "85_wrapped.vpk");
 
 end:
    free(v_db);

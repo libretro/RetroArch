@@ -610,70 +610,81 @@ static uint32_t pbp_read_u32(const uint8_t *p)
 }
 
 /* The product code a PARAM.SFO of @sfo_size bytes names, as the RDB
- * keys it ("SCUS-94900"), into @s; 0 when it names none. */
-static int sfo_get_serial(const uint8_t *sfo, uint32_t sfo_size, char *s)
+ * keys it ("SCUS-94900"), into @s of @len bytes; 0 when it names none.
+ * Every offset the file gives is checked against @sfo_size before it
+ * is used, and nothing past @sfo_size is read: the buffer need not be
+ * NUL-terminated. */
+static int sfo_get_serial(const uint8_t *sfo, uint32_t sfo_size,
+      char *s, size_t len)
 {
-   uint32_t key_tbl;
-   uint32_t data_tbl;
-   uint32_t entries;
+   uint32_t sfo_key_tbl;
+   uint32_t sfo_data_tbl;
+   uint32_t sfo_entries;
    uint32_t i;
-   char raw_id[16];
+   char     raw_id[11];
 
    /* Verify '\0PSF' magic. */
-   if (sfo_size < 0x14 || pbp_read_u32(sfo) != 0x46535000)
+   if (     len < sizeof(raw_id)
+         || sfo_size < 0x14
+         || pbp_read_u32(sfo) != 0x46535000)
       return 0;
 
-   key_tbl  = pbp_read_u32(sfo + 0x08);
-   data_tbl = pbp_read_u32(sfo + 0x0C);
-   entries  = pbp_read_u32(sfo + 0x10);
-   if (     key_tbl  >= sfo_size
-         || data_tbl >= sfo_size
-         || entries == 0
-         || entries  > 1024)
+   sfo_key_tbl  = pbp_read_u32(sfo + 0x08);
+   sfo_data_tbl = pbp_read_u32(sfo + 0x0C);
+   sfo_entries  = pbp_read_u32(sfo + 0x10);
+   if (     sfo_key_tbl  >= sfo_size
+         || sfo_data_tbl >= sfo_size
+         || sfo_entries == 0
+         || sfo_entries  > 1024)
       return 0;
 
-   /* First pass prefers DISC_ID (PS1-Classics), second pass falls
-    * back to TITLE_ID (PSP, Vita). DISC_ID matches the RDB serial form
-    * directly; TITLE_ID is the product code, also RDB-keyed. */
-   for (i = 0; i < entries; i++)
+   /* The key table is sorted, so DISC_ID (PS1-Classics) is met before
+    * TITLE_ID (PSP, Vita); either is the product code the RDB keys. */
+   for (i = 0; i < sfo_entries; i++)
    {
       uint32_t idx = 0x14 + i * 0x10;
-      uint16_t koff;
+      uint32_t koff;
       uint32_t dlen;
       uint32_t doff;
-      const char *key;
-      const char *val;
+      uint32_t key_room;
+      const uint8_t *key;
+      const uint8_t *val;
 
       if (idx + 0x10 > sfo_size)
          break;
 
-      koff = (uint16_t)(sfo[idx] | (sfo[idx + 1] << 8));
+      koff = (uint32_t)sfo[idx] | ((uint32_t)sfo[idx + 1] << 8);
       dlen = pbp_read_u32(sfo + idx + 0x04);
       doff = pbp_read_u32(sfo + idx + 0x0C);
 
-      if (     (uint32_t)key_tbl  + koff >= sfo_size
-            || (uint32_t)data_tbl + doff >= sfo_size)
+      /* In subtractions, so that no offset the file gives can wrap
+       * past the end and back in */
+      if (     koff >= sfo_size - sfo_key_tbl
+            || doff >= sfo_size - sfo_data_tbl
+            || dlen >  sfo_size - sfo_data_tbl - doff)
          continue;
 
-      key = (const char*)(sfo + key_tbl + koff);
-      val = (const char*)(sfo + data_tbl + doff);
+      key      = sfo + sfo_key_tbl + koff;
+      key_room = sfo_size - sfo_key_tbl - koff;
 
-      if (     strcmp(key, "DISC_ID") != 0
-            && strcmp(key, "TITLE_ID") != 0)
+      /* The key with its NUL, compared no further than the buffer */
+      if (     !(key_room >= sizeof("DISC_ID")
+                  && !memcmp(key, "DISC_ID", sizeof("DISC_ID")))
+            && !(key_room >= sizeof("TITLE_ID")
+                  && !memcmp(key, "TITLE_ID", sizeof("TITLE_ID"))))
          continue;
 
       /* dlen counts the trailing NUL for UTF8 SFO strings; require a
        * sane product-code length (e.g. "SCUS94900" -> 9 + NUL). */
-      if (dlen < 9 || (uint32_t)data_tbl + doff + dlen > sfo_size)
+      if (dlen < 9)
          continue;
 
-      /* Copy the 9-char product code (4 alpha + 5 digit). */
-      strlcpy(raw_id, val, sizeof(raw_id));
-      raw_id[9]  = '\0';
-
-      /* Re-insert the separator: "SCUS94900" -> "SCUS-94900". */
-      memmove(raw_id + 5, raw_id + 4, 5);
+      /* The 9-char product code (4 alpha + 5 digit), the separator put
+       * back: "SCUS94900" -> "SCUS-94900". */
+      val        = sfo + sfo_data_tbl + doff;
+      memcpy(raw_id,     val,     4);
       raw_id[4]  = '-';
+      memcpy(raw_id + 5, val + 4, 5);
       raw_id[10] = '\0';
 
       string_remove_all_whitespace(s, raw_id);
@@ -752,7 +763,7 @@ int detect_pbp_game(intfstream_t *fd, char *s, size_t len,
       return 0;
    }
 
-   if ((found = sfo_get_serial(sfo, sfo_size, s)))
+   if ((found = sfo_get_serial(sfo, sfo_size, s, len)))
       cue_append_multi_disc_suffix(s, len, filename);
 
    free(sfo);
@@ -783,38 +794,52 @@ static uint32_t pkg_read_be32(const uint8_t *p)
  *
  * Info block: u32 type, u32 size, then size bytes. Type 2 holds the
  * content type, 0x15 for a PlayStation Vita game.
+ *
+ * The info blocks follow the header closely (0xC0 in the packages
+ * seen), so one read of the file's start serves the header and every
+ * block that lies inside it; a block past it is read on its own.
  */
 static int detect_pkg_game(intfstream_t *fd, char *s, size_t len)
 {
-#define PKG_INFO_MAX      64
-#define PKG_INFO_SIZE_MAX 0x10000
+#define PKG_HEAD_SIZE         0x60
+#define PKG_READ_SIZE         0x400
+#define PKG_INFO_MAX          64
+#define PKG_INFO_SIZE_MAX     0x10000
 #define PKG_CONTENT_VITA_GAME 0x15
-   uint8_t  head[0x60];
-   uint8_t  blk[12];
+   uint8_t  pkg_buf[PKG_READ_SIZE];
+   uint8_t  pkg_blk[12];
+   int64_t  pkg_got;
    uint32_t off;
    uint32_t count;
    uint32_t i;
-   const uint8_t *id = head + 0x37;
+   const uint8_t *id = pkg_buf + 0x37;
 
    if (     len < 11
-         || intfstream_read_at(fd, head, sizeof(head), 0)
-               != (int64_t)sizeof(head)
-         || pkg_read_be32(head) != 0x7F504B47
-         || head[0x36] != '-')
+         || (pkg_got = intfstream_read_at(fd, pkg_buf, sizeof(pkg_buf), 0))
+               < PKG_HEAD_SIZE
+         || pkg_read_be32(pkg_buf) != 0x7F504B47
+         || pkg_buf[0x36] != '-')
       return 0;
 
-   off   = pkg_read_be32(head + 0x08);
-   count = pkg_read_be32(head + 0x0C);
+   off   = pkg_read_be32(pkg_buf + 0x08);
+   count = pkg_read_be32(pkg_buf + 0x0C);
    if (count > PKG_INFO_MAX)
       return 0;
 
    for (i = 0; i < count; i++)
    {
+      const uint8_t *blk;
       uint32_t size;
 
-      if (intfstream_read_at(fd, blk, sizeof(blk), (int64_t)off)
-            != (int64_t)sizeof(blk))
+      if (     off <= (uint64_t)pkg_got
+            && (uint64_t)pkg_got - off >= sizeof(pkg_blk))
+         blk = pkg_buf + off;
+      else if (intfstream_read_at(fd, pkg_blk, sizeof(pkg_blk),
+               (int64_t)off) == (int64_t)sizeof(pkg_blk))
+         blk = pkg_blk;
+      else
          return 0;
+
       size = pkg_read_be32(blk + 4);
       if (pkg_read_be32(blk) == 2)
       {
@@ -822,7 +847,8 @@ static int detect_pkg_game(intfstream_t *fd, char *s, size_t len)
             return 0;
          break;
       }
-      if (size > PKG_INFO_SIZE_MAX)
+      if (     size > PKG_INFO_SIZE_MAX
+            || off  > 0xFFFFFFFFu - 8 - size)
          return 0;
       off += 8 + size;
    }
@@ -838,6 +864,8 @@ static int detect_pkg_game(intfstream_t *fd, char *s, size_t len)
    memcpy(s + 5, id + 4, 5);
    s[10] = '\0';
    return 1;
+#undef PKG_HEAD_SIZE
+#undef PKG_READ_SIZE
 #undef PKG_INFO_MAX
 #undef PKG_INFO_SIZE_MAX
 #undef PKG_CONTENT_VITA_GAME
@@ -2457,20 +2485,15 @@ int task_database_vpk_get_serial(const char *name, char *s, size_t len,
    src.pos   = 0;
 
    if (     size > 0
-         && len > 10
          && rzip_archive_open(&a, NULL, (uint64_t)size,
                task_database_vpk_read, &src) == RZIP_OK
          && (idx = rzip_archive_find(a, "sce_sys/param.sfo")) >= 0
          && (e   = rzip_archive_entry(a, (uint32_t)idx))
          && e->size <= VPK_SFO_MAX
-         && (sfo = (uint8_t*)malloc((size_t)e->size + 1))
+         && (sfo = (uint8_t*)malloc((size_t)e->size))
          && rzip_archive_extract_into(a, (uint32_t)idx, sfo,
                (size_t)e->size, &got) == RZIP_OK)
-   {
-      /* a key or value the file does not end is ended here */
-      sfo[got] = '\0';
-      rv       = sfo_get_serial(sfo, (uint32_t)got, s);
-   }
+      rv = sfo_get_serial(sfo, (uint32_t)got, s, len);
 
    free(sfo);
    rzip_archive_close(a);
