@@ -278,6 +278,8 @@ enum msg_file_type
 
    FILE_TYPE_3DS,
 
+   FILE_TYPE_VPK,
+
    FILE_TYPE_VULKAN_DRIVER_SYSTEM,
 
    FILE_TYPE_LAST

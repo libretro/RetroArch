@@ -70,6 +70,10 @@ int task_database_pbp_get_serial(const char *name, char *s, size_t len,
       uint64_t *filesize);
 int task_database_3ds_get_serial(const char *name, char *s, size_t len,
       uint64_t *filesize);
+/* The title ID a PlayStation Vita package (.vpk) names in its
+ * sce_sys/param.sfo */
+int task_database_vpk_get_serial(const char *name, char *s, size_t len,
+      uint64_t *filesize);
 int task_database_ciso_get_serial(const char *name, char *s, size_t len,
       uint64_t *filesize);
 /* An Xbox or Xbox 360 serial for @name: with @disc that of the disc
