@@ -862,6 +862,9 @@ public:
    static bool detectActive(void) { return s_detect != NULL; }
 public slots:
    void reload();
+   /* On show: the rows kept and their binds brought up to date when the
+    * core, port, device and descriptions are as built; rebuilt if not */
+   void refresh();
    void onPortChanged(int index);
    void onMappedPortChanged(int index);
    void onDeviceChanged(int index);
@@ -891,6 +894,8 @@ private:
    const char *m_builtCore;
    unsigned m_builtPort;
    unsigned m_builtDevice;
+   /* the core's button descriptions for that port, hashed */
+   uint32_t m_builtDescriptors;
    /* the input being set (a core input, or a keyboard device's key),
     * by whose button, from which user; the button found and whether
     * all had been let go first */
@@ -974,6 +979,9 @@ signals:
    void resized(QSize size);
 public slots:
    void reload();
+   /* On show: the widgets kept and their values brought up to date when
+    * the shader's structure is as built; rebuilt only when it is not */
+   void refresh();
 private slots:
    void onShaderParamCheckBoxClicked();
    void onShaderParamSliderValueChanged(int value);
@@ -1010,6 +1018,11 @@ private:
    QPointer<QSpinBox> m_simResWidth;
    QPointer<QSpinBox> m_simResHeight;
    bool m_reloadDue;
+   bool m_layoutBuilt;
+   /* the structure the widgets show (see structureHash) */
+   uint32_t m_builtStructure;
+   uint32_t structureHash();
+   void syncValues();
 protected:
    void closeEvent(QCloseEvent *event);
    void showEvent(QShowEvent *event);

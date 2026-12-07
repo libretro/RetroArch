@@ -3093,7 +3093,7 @@ void MainWindow::onShaderParamsClicked()
       return;
    updateQuickMenuOpacity();
    m_shaderParamsDialog->show();
-   onGotReloadShaderParams();
+   m_shaderParamsDialog->refresh();
 #endif
 #endif
 }
@@ -3234,7 +3234,7 @@ void MainWindow::onControlsClicked()
 
    updateQuickMenuOpacity();
    m_controlsDialog->show();
-   m_controlsDialog->reload();
+   m_controlsDialog->refresh();
 }
 
 void MainWindow::onCoreOptionsClicked()

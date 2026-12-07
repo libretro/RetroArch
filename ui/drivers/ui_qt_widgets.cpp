@@ -4391,6 +4391,7 @@ ControlsDialog::ControlsDialog(QWidget *parent) :
    ,m_builtCore(NULL)
    ,m_builtPort(MAX_USERS)
    ,m_builtDevice(RETRO_DEVICE_NONE)
+   ,m_builtDescriptors(0)
    ,m_detectButton()
    ,m_selectedUser(0)
    ,m_detectDescriptor(RARCH_UNMAPPED)
@@ -4992,6 +4993,8 @@ static void controls_keyboard_rows(ControlsDialog *dialog,
 }
 #endif
 
+static uint32_t controls_descriptors_hash(unsigned port);
+
 void ControlsDialog::buildLayout()
 {
    QWidget *contents           = new QWidget();
@@ -5038,8 +5041,9 @@ void ControlsDialog::buildLayout()
 
       controls_port_row(this, outer, contents, user, mapped_port);
 
-      m_builtCore   = runloop_st->system.info.library_name;
-      m_builtPort   = mapped_port;
+      m_builtCore        = runloop_st->system.info.library_name;
+      m_builtDescriptors = controls_descriptors_hash(mapped_port);
+      m_builtPort        = mapped_port;
       m_builtDevice = (mapped_port < MAX_USERS)
          ? settings->uints.input_libretro_device[mapped_port]
          : RETRO_DEVICE_NONE;
@@ -5078,6 +5082,37 @@ void ControlsDialog::buildLayout()
 /* The rows' controller inputs and the active remap file as they are
  * now, without building the rows again; built again only for another
  * core, mapped port or device type. */
+/* The core's button descriptions for @port, hashed (FNV-1a): the rows
+ * the joypad page has. A new core or new content can name them anew
+ * without the core's name changing. */
+static uint32_t controls_descriptors_hash(unsigned port)
+{
+   unsigned d;
+   uint32_t hash            = 2166136261u;
+   rarch_system_info_t *sys = &runloop_state_get_ptr()->system;
+   if (port >= MAX_USERS)
+      return hash;
+   for (d = 0; d < RARCH_FIRST_META_KEY; d++)
+   {
+      const char *desc = sys->input_desc_btn[port][d];
+      if (desc)
+         for (; *desc; desc++)
+            hash = (hash ^ (uint8_t)*desc) * 16777619u;
+      hash = (hash ^ 0xffu) * 16777619u;
+   }
+   return hash;
+}
+
+/* On show: the first time sized to fit (reload), after that the rows
+ * kept when they are still the same rows */
+void ControlsDialog::refresh()
+{
+   if (!m_sized || !m_scrollArea->widget())
+      reload();
+   else
+      refreshRows();
+}
+
 void ControlsDialog::refreshRows()
 {
 #ifdef HAVE_MENU
@@ -5094,7 +5129,8 @@ void ControlsDialog::refreshRows()
          || !m_scrollArea->widget()
          || m_builtCore   != runloop_st->system.info.library_name
          || m_builtPort   != mapped_port
-         || m_builtDevice != device)
+         || m_builtDevice != device
+         || m_builtDescriptors != controls_descriptors_hash(mapped_port))
    {
       buildLayout();
       return;
@@ -5491,6 +5527,8 @@ ShaderParamsDialog::ShaderParamsDialog(QWidget *parent) :
    ,m_simResWidth()
    ,m_simResHeight()
    ,m_reloadDue(false)
+   ,m_layoutBuilt(false)
+   ,m_builtStructure(0)
 {
    setWindowTitle(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SHADER_OPTIONS));
    setObjectName("shaderParamsDialog");
@@ -5553,6 +5591,7 @@ void ShaderParamsDialog::paintEvent(QPaintEvent *event)
 void ShaderParamsDialog::clearLayout()
 {
    QWidget *widget = NULL;
+   m_layoutBuilt   = false;
 
    if (m_scrollArea)
    {
@@ -5786,6 +5825,167 @@ void ShaderParamsDialog::reload()
    QTimer::singleShot(0, this, SLOT(onReloadDue()));
 }
 
+static uint32_t qt_fnv_bytes(uint32_t hash, const void *data, size_t len)
+{
+   const uint8_t *b = (const uint8_t*)data;
+   size_t i;
+   for (i = 0; i < len; i++)
+      hash = (hash ^ b[i]) * 16777619u;
+   return hash;
+}
+
+static uint32_t qt_fnv_str(uint32_t hash, const char *s)
+{
+   if (s)
+      hash = qt_fnv_bytes(hash, s, strlen(s));
+   return (hash ^ 0xffu) * 16777619u;
+}
+
+/* What buildLayout lays out, values aside (FNV-1a): the preset, the
+ * passes and their files, which parameters each has and their ranges -
+ * every widget there is, and of what kind. Values are synced in place
+ * (syncValues). */
+uint32_t ShaderParamsDialog::structureHash()
+{
+   unsigned i;
+   uint32_t hash                    = 2166136261u;
+   struct video_shader *menu_shader = NULL;
+   struct video_shader *video_shader = NULL;
+   struct video_shader *avail;
+   getShaders(&menu_shader, &video_shader);
+   avail = video_shader ? video_shader : menu_shader;
+   hash  = qt_fnv_str(hash, companion_core_shader_path(ui_companion_qt_core()));
+   hash  = qt_fnv_bytes(hash, &avail, sizeof(avail));
+   hash  = qt_fnv_bytes(hash, &menu_shader, sizeof(menu_shader));
+   for (i = 0; menu_shader && i < menu_shader->passes; i++)
+      hash = qt_fnv_str(hash, menu_shader->pass[i].source.path);
+   if (!avail)
+      return hash;
+   hash = qt_fnv_bytes(hash, &avail->passes, sizeof(avail->passes));
+   for (i = 0; i < avail->passes; i++)
+      hash = qt_fnv_str(hash, avail->pass[i].source.path);
+   hash = qt_fnv_bytes(hash, &avail->num_parameters, sizeof(avail->num_parameters));
+   for (i = 0; i < avail->num_parameters; i++)
+   {
+      const struct video_shader_parameter *param = &avail->parameters[i];
+      hash = qt_fnv_str(hash, param->id);
+      hash = qt_fnv_str(hash, param->desc);
+      hash = qt_fnv_bytes(hash, &param->pass, sizeof(param->pass));
+      hash = qt_fnv_bytes(hash, &param->minimum, sizeof(param->minimum));
+      hash = qt_fnv_bytes(hash, &param->maximum, sizeof(param->maximum));
+      hash = qt_fnv_bytes(hash, &param->step, sizeof(param->step));
+   }
+   return hash;
+}
+
+/* The values buildLayout would set, set on the widgets there are */
+void ShaderParamsDialog::syncValues()
+{
+   int i;
+   unsigned j;
+   QList<QSlider*> sliders;
+   QList<QCheckBox*> checks;
+   QList<QComboBox*> combos;
+   struct video_shader *menu_shader  = NULL;
+   struct video_shader *video_shader = NULL;
+   struct video_shader *avail;
+   getShaders(&menu_shader, &video_shader);
+   if (!(avail = video_shader ? video_shader : menu_shader))
+      return;
+
+   sliders = findChildren<QSlider*>();
+   for (i = 0; i < sliders.size(); i++)
+   {
+      QSlider *slider = sliders.at(i);
+      QByteArray id   = slider->property("param").toByteArray();
+      for (j = 0; !id.isEmpty() && j < avail->num_parameters; j++)
+      {
+         struct video_shader_parameter *param = &avail->parameters[j];
+         QSpinBox *spin;
+         QDoubleSpinBox *dspin;
+         float value;
+         bool blocked;
+         if (!string_is_equal(param->id, id.constData()))
+            continue;
+         value   = video_shader_param_get(param);
+         blocked = slider->blockSignals(true);
+         slider->setValue(lerp(param->minimum, param->maximum, 0, 100, value));
+         slider->blockSignals(blocked);
+         if ((spin = slider->property("spinBox").value<QSpinBox*>()))
+         {
+            blocked = spin->blockSignals(true);
+            spin->setValue(value);
+            spin->blockSignals(blocked);
+         }
+         if ((dspin = slider->property("doubleSpinBox").value<QDoubleSpinBox*>()))
+         {
+            blocked = dspin->blockSignals(true);
+            dspin->setValue(value);
+            dspin->blockSignals(blocked);
+         }
+         break;
+      }
+   }
+
+   checks = findChildren<QCheckBox*>();
+   for (i = 0; i < checks.size(); i++)
+   {
+      QCheckBox *check = checks.at(i);
+      QByteArray id    = check->property("param").toByteArray();
+      for (j = 0; !id.isEmpty() && j < avail->num_parameters; j++)
+      {
+         struct video_shader_parameter *param = &avail->parameters[j];
+         bool blocked;
+         if (!string_is_equal(param->id, id.constData()))
+            continue;
+         blocked = check->blockSignals(true);
+         check->setChecked(video_shader_param_get(param) == param->maximum);
+         check->blockSignals(blocked);
+         break;
+      }
+   }
+
+   combos = findChildren<QComboBox*>();
+   for (i = 0; i < combos.size(); i++)
+   {
+      QComboBox *combo = combos.at(i);
+      unsigned pass    = combo->property("pass").toUInt();
+      int index        = -1;
+      bool blocked;
+      if (!combo->property("pass").isValid() || pass >= avail->passes)
+         continue;
+      if (combo->objectName() == QLatin1String("shaderFilterComboBox"))
+         index = (int)avail->pass[pass].filter;
+      else if (combo->objectName() == QLatin1String("shaderScaleComboBox"))
+         index = (int)avail->pass[pass].fbo.scale_x;
+      if (index < 0 || index == combo->currentIndex())
+         continue;
+      blocked = combo->blockSignals(true);
+      combo->setCurrentIndex(index);
+      combo->blockSignals(blocked);
+   }
+
+#if defined(HAVE_SLANG)
+   if (m_simResWidth && m_simResHeight)
+   {
+      unsigned dims = companion_core_shader_sim_res(ui_companion_qt_core(),
+            COMPANION_SIM_RES_CURRENT);
+      m_simResWidth->setValue(VIDEO_SCALE_W(dims));
+      m_simResHeight->setValue(VIDEO_SCALE_H(dims));
+   }
+#endif
+}
+
+void ShaderParamsDialog::refresh()
+{
+   if (m_reloadDue)
+      return;                     /* a rebuild is on its way already */
+   if (m_layoutBuilt && structureHash() == m_builtStructure)
+      syncValues();
+   else
+      reload();
+}
+
 void ShaderParamsDialog::onReloadDue()
 {
    m_reloadDue = false;
@@ -6014,6 +6214,8 @@ void ShaderParamsDialog::buildLayout()
 
       hasPasses                          = true;
 
+      filterComboBox->setObjectName("shaderFilterComboBox");
+      scaleComboBox->setObjectName("shaderScaleComboBox");
       filterComboBox->setProperty("pass", i);
       scaleComboBox->setProperty("pass", i);
 
@@ -6108,6 +6310,9 @@ void ShaderParamsDialog::buildLayout()
    }
 
    m_layout->addItem(new QSpacerItem(20, 20, QSizePolicy::Minimum, QSizePolicy::Expanding));
+
+   m_builtStructure = structureHash();
+   m_layoutBuilt    = true;
 
    /* Why is this required?? The layout is corrupt without both resizes. */
    resize(width() + 1, height());
