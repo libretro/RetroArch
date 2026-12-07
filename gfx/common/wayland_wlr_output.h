@@ -36,9 +36,10 @@ RETRO_BEGIN_DECLS
 typedef struct wlr_output_mode_info
 {
    struct zwlr_output_mode_v1 *mode;
-   int32_t width;
-   int32_t height;
-   int32_t refresh_mhz;
+   /* Width and height packed (VIDEO_SCALE_PACK) as the size event gives
+    * them; 0 until it does, or when either axis is not positive */
+   uint32_t dims;
+   int32_t  refresh_mhz;
 } wlr_output_mode_info_t;
 
 #define WLR_HEAD_ENABLED (1u << 0)

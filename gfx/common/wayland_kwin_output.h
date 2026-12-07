@@ -36,9 +36,10 @@ RETRO_BEGIN_DECLS
 typedef struct kwin_output_mode
 {
    struct kde_output_device_mode_v2 *mode;
-   int32_t width;
-   int32_t height;
-   int32_t refresh_mhz;
+   /* Width and height packed (VIDEO_SCALE_PACK) as the size event gives
+    * them; 0 until it does, or when either axis is not positive */
+   uint32_t dims;
+   int32_t  refresh_mhz;
 } kwin_output_mode_t;
 
 #define KWIN_DEVICE_DONE    (1u << 0)

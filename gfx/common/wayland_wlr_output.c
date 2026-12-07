@@ -73,10 +73,8 @@ static void wlr_output_mode_size(void *data, struct zwlr_output_mode_v1 *obj,
 {
    wlr_output_mode_info_t *m = wlr_mode_of((wlr_output_head_info_t*)data, obj);
    if (m)
-   {
-      m->width  = width;
-      m->height = height;
-   }
+      m->dims = (width > 0 && height > 0)
+         ? VIDEO_SCALE_PACK(width, height) : 0;
 }
 
 static void wlr_output_mode_refresh(void *data,
@@ -349,9 +347,9 @@ static bool wlr_mode_desc(void *ctx, unsigned index,
 {
    const wlr_output_head_info_t *h = (const wlr_output_head_info_t*)ctx;
    const wlr_output_mode_info_t *m = &h->modes[index];
-   if (m->width <= 0 || m->height <= 0 || m->refresh_mhz <= 0)
+   if (!m->dims || m->refresh_mhz <= 0)
       return false;
-   out->dims       = VIDEO_SCALE_PACK(m->width, m->height);
+   out->dims       = m->dims;
    out->refresh    = (float)m->refresh_mhz / 1000.0f;
    out->interlaced = false;
    out->current    = (m->mode == h->current);
@@ -374,9 +372,9 @@ video_display_config_t *wlr_outputs_resolution_list(wlr_outputs_t *wo,
    for (i = 0; i < h->nmodes; i++)
    {
       const wlr_output_mode_info_t *m = &h->modes[i];
-      if (m->width <= 0 || m->height <= 0 || m->refresh_mhz <= 0)
+      if (!m->dims || m->refresh_mhz <= 0)
          continue;
-      list[n].dims              = VIDEO_SCALE_PACK(m->width, m->height);
+      list[n].dims              = m->dims;
       list[n].bpp               = 32;
       list[n].refreshrate_float = (float)m->refresh_mhz / 1000.0f;
       list[n].refreshrate       = (unsigned)((m->refresh_mhz + 500) / 1000);
@@ -399,9 +397,9 @@ bool wlr_outputs_has_rate(wlr_outputs_t *wo, const char *connector,
    for (i = 0; i < h->nmodes; i++)
    {
       const wlr_output_mode_info_t *m = &h->modes[i];
-      if (m->width <= 0 || m->height <= 0 || m->refresh_mhz <= 0)
+      if (!m->dims || m->refresh_mhz <= 0)
          continue;
-      if (     VIDEO_SCALE_PACK(m->width, m->height) == dims
+      if (     m->dims == dims
             && VIDEO_MODE_RATE_MATCHES((m->refresh_mhz + 500) / 1000,
                   (float)m->refresh_mhz / 1000.0f, hz))
          return true;
@@ -414,27 +412,26 @@ bool wlr_outputs_set_mode(wlr_outputs_t *wo, const char *connector,
 {
    unsigned i;
    int pick;
+   uint32_t dims;
    struct zwlr_output_configuration_v1 *config;
    const wlr_output_mode_info_t *best = NULL;
    wlr_output_head_info_t *target     = NULL;
 
    if (!wlr_outputs_ready(wo) || !(target = wlr_pick(wo, connector)))
       return false;
+   dims = VIDEO_SCALE_PACK(width, height);
    if (!width || !height)
       for (i = 0; i < target->nmodes; i++)
          if (target->modes[i].mode == target->current)
-         {
-            if (!width)
-               width  = (unsigned)target->modes[i].width;
-            if (!height)
-               height = (unsigned)target->modes[i].height;
-         }
+            dims = VIDEO_SCALE_PACK(
+                  width  ? width  : VIDEO_SCALE_W(target->modes[i].dims),
+                  height ? height : VIDEO_SCALE_H(target->modes[i].dims));
    if ((pick = video_mode_find_nearest(target, wlr_mode_desc,
-               target->nmodes, VIDEO_SCALE_PACK(width, height),
-               int_hz, hz)) < 0)
+               target->nmodes, dims, int_hz, hz)) < 0)
    {
       RARCH_WARN("[Wayland] The compositor lists no %ux%u mode on %s.\n",
-            width, height, target->name[0] ? target->name : "its output");
+            VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims),
+            target->name[0] ? target->name : "its output");
       return false;
    }
    best = &target->modes[pick];
@@ -469,8 +466,9 @@ bool wlr_outputs_set_mode(wlr_outputs_t *wo, const char *connector,
          zwlr_output_configuration_v1_disable_head(config, h->head);
    }
    zwlr_output_configuration_v1_apply(config);
-   RARCH_LOG("[Wayland] Asked the compositor for %dx%d at %.3f Hz on %s.\n",
-         best->width, best->height, (float)best->refresh_mhz / 1000.0f,
+   RARCH_LOG("[Wayland] Asked the compositor for %ux%u at %.3f Hz on %s.\n",
+         VIDEO_SCALE_W(best->dims), VIDEO_SCALE_H(best->dims),
+         (float)best->refresh_mhz / 1000.0f,
          target->name[0] ? target->name : "its output");
    return true;
 }
