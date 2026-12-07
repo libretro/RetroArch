@@ -14,6 +14,9 @@
  *   allocations AL makes on a write are counted, against the same
  *   writes through alBufferData() (OpenAL Soft reallocates a buffer's
  *   storage, zero-filled, whenever its size changes);
+ * - frames_consumed() counts what each buffer held, the short last
+ *   chunk of a write included, not a full buffer for every one: once
+ *   played out it is exactly the frames written;
  * - a library without the extension keeps alBufferData(), which
  *   openal_notify_test covers.
  *
@@ -135,6 +138,11 @@ int main(void)
          alGetSourcei(al->source, AL_BUFFERS_QUEUED, &q);
       }
    }
+
+   CHECK(al_frames_consumed(al) == (size_t)WRITES * (WRITE / al->frame_size),
+         "played out, frames consumed is the frames written: %u of %u",
+         (unsigned)al_frames_consumed(al),
+         (unsigned)(WRITES * (WRITE / al->frame_size)));
 
    /* The same writes through alBufferData(), for the count */
    {

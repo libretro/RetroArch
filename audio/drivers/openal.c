@@ -186,6 +186,15 @@ typedef struct al
    /* Frames the source has finished playing, for the sink rate
     * estimate; see al_frames_consumed(). */
    retro_atomic_size_t consumed;
+   /* The frames in each buffer on the source, oldest first: a ring of
+    * num_buffers counts, pushed as write() queues a buffer and popped
+    * as al_unqueue_buffers() takes it back, which the source does in
+    * the order they were queued. What a buffer played is what went
+    * into it - the short last chunk of a write included - not a full
+    * buffer's worth. The writer's thread alone touches it. */
+   uint32_t *queued_frames;
+   size_t    queued_head;
+   size_t    queued_count;
    /* Times the source was found STOPPED with a write to make: it had
     * played its queue out and the device went quiet for want of
     * audio. INITIAL is the first write, which has not started it. */
@@ -244,6 +253,7 @@ static void al_free(void *data)
    free(al->static_mem);
    free(al->buffers);
    free(al->res_buf);
+   free(al->queued_frames);
    alcMakeContextCurrent(NULL);
 
    if (al->ctx)
@@ -529,7 +539,8 @@ static void *al_init(const char *device, unsigned rate, unsigned latency,
 
    al->buffers = (ALuint*)calloc(al->num_buffers, sizeof(ALuint));
    al->res_buf = (ALuint*)calloc(al->num_buffers, sizeof(ALuint));
-   if (!al->buffers || !al->res_buf)
+   al->queued_frames = (uint32_t*)calloc(al->num_buffers, sizeof(uint32_t));
+   if (!al->buffers || !al->res_buf || !al->queued_frames)
       goto error;
 
    alGenSources(1, &al->source);
@@ -600,9 +611,17 @@ static bool al_unqueue_buffers(al_t *al)
    al->res_ptr += val;
    /* Buffers the source has finished with are frames the device has
     * played. Counted here, where they are collected, rather than from
-    * a callback OpenAL does not offer. */
-   retro_atomic_fetch_add_size(&al->consumed,
-         (size_t)val * (OPENAL_BUFSIZE / al->frame_size));
+    * a callback OpenAL does not offer - as many frames as each held. */
+   {
+      size_t frames = 0;
+      while (val-- > 0 && al->queued_count)
+      {
+         frames          += al->queued_frames[al->queued_head];
+         al->queued_head  = (al->queued_head + 1) % (size_t)al->num_buffers;
+         al->queued_count--;
+      }
+      retro_atomic_fetch_add_size(&al->consumed, frames);
+   }
    return true;
 }
 
@@ -742,6 +761,9 @@ static ssize_t al_write(void *data, const void *s, size_t len)
       else
          alBufferData(buffer, al->format, buf, (ALsizei)rc, al->rate);
       alSourceQueueBuffers(al->source, 1, &buffer);
+      if (al->queued_count < (size_t)al->num_buffers)
+         al->queued_frames[(al->queued_head + al->queued_count++)
+               % (size_t)al->num_buffers] = (uint32_t)(rc / al->frame_size);
 
       _len           += rc;
       buf            += rc;
