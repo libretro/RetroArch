@@ -89,6 +89,12 @@ def write_cfg(d, driver, mode, windows):
         'video_stereo_mode': '0',
         'video_screen_layout': '0',
         'video_windows_enable': windows,
+        # Screen 2's window in the lower right, clear of most of the main
+        # window, at a size the points read on it fit in
+        'video_screen2_window_x': '600',
+        'video_screen2_window_y': '300',
+        'video_screen2_window_width': '320',
+        'video_screen2_window_height': '220',
         'video_hdr_mode': mode,
         'video_threaded': 'false',
         'audio_enable': 'false',
@@ -138,9 +144,10 @@ def shares(shot):
     return n['green'] / total, n['yellow'] / total
 
 
-def window_yellow(display):
+def window_yellow(display, shot):
     """The share of a grid of points on screen 2's window that read
-    yellow, at any depth; None without the window"""
+    yellow in the screen grab @shot, where the window is; None without
+    the window"""
     x11 = E2E.x11_lib()
     dpy = x11.XOpenDisplay(display.encode())
     if not dpy:
@@ -149,27 +156,22 @@ def window_yellow(display):
         win = E2E.screen2_window(x11, dpy)
         if win is None:
             return None
-        yellow, points = 0, 0
-        for y in range(16, 112, 16):
-            for x in range(16, 144, 16):
-                img = x11.XGetImage(dpy, win, x, y, 1, 1,
-                                    ctypes.c_ulong(-1).value, 2)
-                if not img:
-                    continue
-                px = x11.XGetPixel(img, 0, 0)
-                masks = (img.contents.red_mask, img.contents.green_mask,
-                         img.contents.blue_mask)
-                x11.XDestroyImage(img)
-                if not all(masks):
-                    continue
-                rgb = [((px & m) // (m & -m)) * 255 // (m // (m & -m))
-                       for m in masks]
-                points += 1
-                if hue(*rgb) == 'yellow':
-                    yellow += 1
-        return yellow / float(points) if points else None
+        x, y, child = ctypes.c_int(), ctypes.c_int(), ctypes.c_ulong()
+        x11.XTranslateCoordinates(dpy, win, x11.XDefaultRootWindow(dpy), 0,
+                                  0, ctypes.byref(x), ctypes.byref(y),
+                                  ctypes.byref(child))
     finally:
         x11.XCloseDisplay(dpy)
+    yellow, points = 0, 0
+    for py in range(y.value + 16, y.value + 112, 16):
+        for px in range(x.value + 16, x.value + 144, 16):
+            if not (0 <= px < W and 0 <= py < H):
+                continue
+            i = (py * W + px) * 3
+            points += 1
+            if hue(shot[i], shot[i + 1], shot[i + 2]) == 'yellow':
+                yellow += 1
+    return yellow / float(points) if points else None
 
 
 def run_case(exe, out_dir, driver, mode_name, mode, layout, windows):
@@ -204,7 +206,7 @@ def run_case(exe, out_dir, driver, mode_name, mode, layout, windows):
             if cur is None:
                 continue
             if windows == 'true':
-                window = window_yellow(display)
+                window = window_yellow(display, cur)
                 if window is None:
                     last = None
                     continue
@@ -247,7 +249,7 @@ def run_case(exe, out_dir, driver, mode_name, mode, layout, windows):
         if yellow < MAIN_SHARE:
             errors.append('screen 2 does not show yellow in the main window '
                           '(%.1f%% of it)' % (yellow * 100))
-    elif window < WINDOW_SHARE:
+    elif window is None or window < WINDOW_SHARE:
         errors.append("screen 2's window does not show yellow (%.0f%% of "
                       'its points)' % (window * 100))
     return errors
