@@ -1083,15 +1083,28 @@ void osx_show_file_sheet(void)
 void *cocoa_screen_get_chosen(void)
 {
     unsigned monitor_index;
+    NSArray *screens;
     settings_t *settings = config_get_ptr();
-    NSArray *screens     = [RAScreen screens];
-    if (!screens || !settings)
+    if (!settings)
         return NULL;
 
     monitor_index        = settings->uints.video_monitor_index;
-
+#if TARGET_OS_IPHONE
+    /* +[UIScreen screens] always starts with the main screen; index 0
+     * is borrowed straight from UIKit, with no array built for it.
+     * (On macOS +[NSScreen mainScreen] is the key window's screen, not
+     * the first in the list, so the list is always read there.) */
+    if (monitor_index == 0)
+        return (BRIDGE void*)[RAScreen mainScreen];
+#endif
+    screens              = [RAScreen screens];
+    if (!screens || ![screens count])
+        return NULL;
+    /* An index past the end (a config saved with another display
+     * attached) falls back to the first screen. Returning the array
+     * itself, as before, sent screen messages to an NSArray. */
     if (monitor_index >= [screens count])
-        return (BRIDGE void*)screens;
+        monitor_index = 0;
     return ((BRIDGE void*)[screens objectAtIndex:monitor_index]);
 }
 
