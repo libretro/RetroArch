@@ -312,6 +312,7 @@ struct bsv_movie
    uint8_t *ckpt_scratch[3];
    size_t ckpt_scratch_cap[3];
 
+   /* cur_save matches the statestream superblock sequence */
    bool cur_save_valid;
    bool ckpt_lent;
 };
