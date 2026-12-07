@@ -55,7 +55,8 @@ It is designed to be very portable and features a gamepad-centric and touchscree
 It also has a full-featured command-line interface.
 
 In some areas, RetroArch goes beyond and emphasizes on not-so-common technical features such as multi-pass shader support,
-real-time rewind (Braid-style), video recording (using FFmpeg), run-ahead input latency removal, etc.
+real-time rewind (Braid-style), video recording (using FFmpeg), run-ahead input latency removal,
+backdrop images behind the game screen, etc.
 
 RetroArch also emphasizes being easy to integrate into various launcher frontends.
 

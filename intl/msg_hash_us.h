@@ -6879,6 +6879,10 @@ MSG_HASH(MENU_ENUM_LABEL_VALUE_##T, us)
 #undef S_UINT_AT_EX_NS_H
 #undef SETTINGS_DEF_STRINGS_PASS
 MSG_HASH(
+   MENU_ENUM_LABEL_HELP_VIDEO_BACKDROP_AUTOLOAD,
+   "The first image found in the Backdrops directory is used:\n1. [content folder]/[game].png\n2. [content folder]/backdrop.png\n3. [core]/[game].png\n4. [core]/backdrop.png\n5. backdrop.png\n[content folder] is the name of the folder holding the content, [core] the core's name and [game] the content's file name without its extension. [game] is tried in full first, then with its bracketed tags dropped one at a time from the end: 'Game (USA) [!].png', 'Game (USA).png', 'Game.png'.\nA Backdrop Image set by hand is used instead of all of these."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER_SCALING_UNDERSCALE,
    "Underscale"
    )

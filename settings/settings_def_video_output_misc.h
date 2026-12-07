@@ -4,6 +4,13 @@
  * matches SDESC_<kind>_ROW; row order is menu display order;
  * h2json.py parses these rows for the Crowdin source upload. */
 
+/* Rows marked _H reserve a MENU_ENUM_LABEL_HELP_ enum member;
+ * outside the enum pass they behave exactly like the base row. */
+#ifndef SETTINGS_DEF_ENUM_PASS
+#ifndef S_BOOL_H
+#define S_BOOL_H S_BOOL
+#endif
+#endif
 S_BOOL_EX(video_scale_integer, VIDEO_SCALE_INTEGER,
       "video_scale_integer",
       DEFAULT_SCALE_INTEGER, SD_FLAG_NONE, 0, CMD_EVENT_VIDEO_APPLY_STATE_CHANGES, setting_bool_action_left_with_refresh, NULL, NULL, NULL, setting_bool_action_left_with_refresh, setting_bool_action_right_with_refresh, 0,
@@ -29,7 +36,7 @@ S_BOOL_EX(video_backdrop_enable, VIDEO_BACKDROP_ENABLE,
       DEFAULT_VIDEO_BACKDROP_ENABLE, SD_FLAG_NONE, 0, 0, setting_bool_action_left_with_refresh, NULL, NULL, NULL, setting_bool_action_left_with_refresh, setting_bool_action_right_with_refresh, 0,
       "Enable Backdrop",
       "Draw an image behind the game screen. The shader chain applies to the game only, not to the backdrop.")
-S_BOOL(video_backdrop_autoload, VIDEO_BACKDROP_AUTOLOAD,
+S_BOOL_H(video_backdrop_autoload, VIDEO_BACKDROP_AUTOLOAD,
       "video_backdrop_autoload",
       DEFAULT_VIDEO_BACKDROP_AUTOLOAD, SD_FLAG_NONE, 0, 0,
       "Auto-Load Backdrop",
