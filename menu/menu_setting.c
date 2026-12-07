@@ -1318,9 +1318,9 @@ static size_t setting_get_string_representation_menu_changed_setting_color(
 
    color = *setting->value.target.unsigned_integer;
    if (color == MENU_CHANGED_SETTING_COLOR_OFF)
-      return strlcpy(s, "Off", len);
+      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
    if (color >= MENU_CHANGED_SETTING_COLOR_AUTO)
-      return strlcpy(s, "Auto", len);
+      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO), len);
 
    return snprintf(s, len, "#%06X", color & 0xFFFFFFu);
 }

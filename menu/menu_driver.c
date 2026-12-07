@@ -660,8 +660,8 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
    if ((entry_flags & MENU_ENTRY_FLAG_BASELINE_ENABLED) && cbs && cbs->setting)
    {
       bool differs = false;
-      if (config_baseline_compare_setting(config_baseline_get(),
-               config_get_ptr(), cbs->setting, &differs) && differs)
+      if (config_baseline_compare_setting(config_get_ptr(),
+               cbs->setting, &differs) && differs)
          entry->flags |= MENU_ENTRY_FLAG_BASELINE_DIFFERS;
    }
 #endif
@@ -7479,10 +7479,6 @@ void menu_driver_toggle(
       menu_pause_libretro             = settings->bools.menu_pause_libretro;
 #endif
 #endif
-#ifdef HAVE_CONFIGFILE
-      if (settings)
-         config_baseline_menu_open();
-#endif
 #ifdef HAVE_OVERLAY
       input_overlay_hide_in_menu      = settings->bools.input_overlay_hide_in_menu;
       input_overlay_enable            = settings->bools.input_overlay_enable;
@@ -7495,6 +7491,10 @@ void menu_driver_toggle(
 
    if (on)
    {
+#ifdef HAVE_CONFIGFILE
+      /* Opening only: closing must not cost the resumed game a read */
+      config_baseline_menu_open();
+#endif
 #ifdef HAVE_LAKKA
       set_cpu_scaling_signal(CPUSCALING_EVENT_FOCUS_MENU);
 #endif

@@ -57,10 +57,4 @@ static INLINE uint32_t menu_value_changed_setting_color(
    return (palette[best] & 0xffffff00) | (normal & 0xff);
 }
 
-static INLINE uint32_t menu_value_changed_color(uint32_t normal)
-{
-   return menu_value_changed_setting_color(
-         normal, MENU_CHANGED_SETTING_COLOR_AUTO);
-}
-
 #endif
