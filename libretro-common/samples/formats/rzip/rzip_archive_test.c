@@ -28,6 +28,7 @@
 #include <string.h>
 #include <stdint.h>
 
+#include <encodings/crc32.h>
 #include <zip/rzip_archive.h>
 
 #define A_LEN 3000
@@ -1245,6 +1246,154 @@ static void check_archive(const uint8_t *data, size_t len, const char *what,
    }
 }
 
+
+static void rzip_test_put16(uint8_t *p, uint32_t v)
+{
+   p[0] = (uint8_t)v;
+   p[1] = (uint8_t)(v >> 8);
+}
+
+static void rzip_test_put32(uint8_t *p, uint32_t v)
+{
+   rzip_test_put16(p, v);
+   rzip_test_put16(p + 2, v >> 16);
+}
+
+#define MANY_MEMBERS 300
+
+/* An archive of MANY_MEMBERS stored members "m000".."m299", each of 8
+ * bytes naming its index, into @out; returns its length. */
+static size_t build_many(uint8_t *out)
+{
+   uint32_t offs[MANY_MEMBERS];
+   uint32_t crcs[MANY_MEMBERS];
+   size_t   at = 0;
+   size_t   cd;
+   unsigned i;
+
+   for (i = 0; i < MANY_MEMBERS; i++)
+   {
+      char name[5];
+      char data[9];
+
+      sprintf(name, "m%03u", i);
+      sprintf(data, "data%04u", i);
+      offs[i] = (uint32_t)at;
+      crcs[i] = encoding_crc32(0, (const uint8_t*)data, 8);
+      memset(out + at, 0, 30);
+      rzip_test_put32(out + at, 0x04034b50u);
+      out[at + 4] = 20;
+      rzip_test_put32(out + at + 14, crcs[i]);
+      rzip_test_put32(out + at + 18, 8);
+      rzip_test_put32(out + at + 22, 8);
+      rzip_test_put16(out + at + 26, 4);
+      memcpy(out + at + 30, name, 4);
+      memcpy(out + at + 34, data, 8);
+      at += 42;
+   }
+   cd = at;
+   for (i = 0; i < MANY_MEMBERS; i++)
+   {
+      char name[5];
+
+      sprintf(name, "m%03u", i);
+      memset(out + at, 0, 46);
+      rzip_test_put32(out + at, 0x02014b50u);
+      out[at + 4] = 20;
+      out[at + 6] = 20;
+      rzip_test_put32(out + at + 16, crcs[i]);
+      rzip_test_put32(out + at + 20, 8);
+      rzip_test_put32(out + at + 24, 8);
+      rzip_test_put16(out + at + 28, 4);
+      rzip_test_put32(out + at + 42, offs[i]);
+      memcpy(out + at + 46, name, 4);
+      at += 50;
+   }
+   memset(out + at, 0, 22);
+   rzip_test_put32(out + at, 0x06054b50u);
+   rzip_test_put16(out + at + 8,  MANY_MEMBERS);
+   rzip_test_put16(out + at + 10, MANY_MEMBERS);
+   rzip_test_put32(out + at + 12, (uint32_t)(at - cd));
+   rzip_test_put32(out + at + 16, (uint32_t)cd);
+   return at + 22;
+}
+
+/* Reaching one member of a large archive through the callback reads
+ * the tail, the directory, that member's local header and its data:
+ * not a local header per member. Its location is the one the whole
+ * archive in memory gives. */
+static void check_lazy_locate(void)
+{
+   static uint8_t  many[MANY_MEMBERS * (42 + 50) + 22];
+   size_t          len = build_many(many);
+   rzip_archive_t *a   = NULL;
+   rzip_archive_t *m   = NULL;
+   source_t        src;
+   uint8_t         got[8];
+   size_t          got_len = 0;
+   int             idx;
+
+   printf("one member of %u, through reads\n", MANY_MEMBERS);
+   src.data  = many;
+   src.len   = len;
+   src.reads = 0;
+   check(rzip_archive_open(&a, NULL, len, read_cb, &src) == RZIP_OK && a,
+         "open through reads");
+   check(rzip_archive_open(&m, many, len, NULL, NULL) == RZIP_OK && m,
+         "open in memory");
+   if (!a || !m)
+      goto end;
+   check(src.reads <= 2, "open reads the tail and the directory only");
+   idx = rzip_archive_find(a, "m150");
+   check(idx == 150, "found by name");
+   check(src.reads <= 2, "finding a name reads nothing");
+   if (idx < 0)
+      goto end;
+   check(rzip_archive_entry(a, (uint32_t)idx)->data_off
+         == rzip_archive_entry(m, (uint32_t)idx)->data_off,
+         "located where the memory archive locates it");
+   check(rzip_archive_extract_into(a, (uint32_t)idx, got, sizeof(got),
+            &got_len) == RZIP_OK
+         && got_len == 8 && !memcmp(got, "data0150", 8),
+         "extracted");
+   check(src.reads <= 4, "four reads in all");
+end:
+   rzip_archive_close(a);
+   rzip_archive_close(m);
+}
+
+/* A comment longer than the probe: the record is found in the whole
+ * tail, read on the second try. */
+static void check_long_comment(void)
+{
+   static uint8_t buf[sizeof(stored_zip) + 2000];
+   rzip_archive_t *a = NULL;
+   source_t        src;
+   size_t          len = sizeof(stored_zip) + 2000;
+
+   printf("comment longer than the probe\n");
+   memcpy(buf, stored_zip, sizeof(stored_zip));
+   memset(buf + sizeof(stored_zip), 'c', 2000);
+   rzip_test_put16(buf + sizeof(stored_zip) - 2, 2000);
+
+   check(rzip_archive_open(&a, buf, len, NULL, NULL) == RZIP_OK && a,
+         "open in memory");
+   rzip_archive_close(a);
+   a         = NULL;
+   src.data  = buf;
+   src.len   = len;
+   src.reads = 0;
+   check(rzip_archive_open(&a, NULL, len, read_cb, &src) == RZIP_OK && a,
+         "open through reads");
+   if (a)
+   {
+      int idx = rzip_archive_find(a, "a.bin");
+      check(idx >= 0 && rzip_archive_entry(a, (uint32_t)idx)->size == A_LEN,
+            "its member is there");
+   }
+   rzip_archive_close(a);
+}
+
 int main(void)
 {
    static uint8_t a_want[A_LEN];
@@ -1265,6 +1414,9 @@ int main(void)
          NULL, a_want, b_want);
    check_archive(commented_zip, sizeof(commented_zip), "archive comment",
          NULL, a_want, b_want);
+
+   check_lazy_locate();
+   check_long_comment();
 
    /* not an archive, and one cut short of its directory */
    check(rzip_archive_open(&a, a_want, A_LEN, NULL, NULL) != RZIP_OK && !a,

@@ -36,14 +36,26 @@
 
 #define EOCD_LEN         22
 #define EOCD_MAX_TAIL    (EOCD_LEN + 0xffff)   /* a comment may follow */
+/* Read first through the callback, on the stack: an archive with no
+ * comment, or a short one, ends its record within it, and only a
+ * longer comment costs the read of the whole possible tail. */
+#define EOCD_PROBE_TAIL  1024
 #define CENTRAL_LEN      46
 #define LOCAL_LEN        30
 #define EXTRA_ZIP64      0x0001
+/* In data_off of a member of an archive read through the callback
+ * whose local header has not been read yet: data_off then holds the
+ * local header's offset. Every way out to a caller locates the member
+ * first, so no caller sees it. */
+#define RZIP_UNLOCATED   ((uint64_t)1 << 63)
 
 /* Compressed input is pulled in pieces of this size when the archive is
  * read through the callback; it is the inflater's window, not a limit
  * on member size. */
 #define READ_CHUNK       (64 * 1024)
+/* A member compressed to no more than this is inflated from the stack
+ * when read through the callback, in one read */
+#define READ_CHUNK_STACK 2048
 
 struct rzip_archive
 {
@@ -86,29 +98,17 @@ static const uint8_t *rzip_bytes(const rzip_archive_t *a, uint64_t off,
    return buf;
 }
 
-/* Finds the end-of-central-directory record, honouring the zip64
- * record when the 32-bit one defers to it. */
-static int rzip_find_directory(rzip_archive_t *a, uint64_t *cd_off,
-      uint64_t *cd_size, uint64_t *cd_count)
+/* Looks for the end-of-central-directory record in @tail, the last
+ * @tail_len bytes of the archive, honouring the zip64 record when the
+ * 32-bit one defers to it. RZIP_ERROR_DATA when @tail holds none. The
+ * scan runs from the end, so a shorter tail finds the record a longer
+ * one would, when it holds it. */
+static int rzip_scan_tail(rzip_archive_t *a, const uint8_t *tail,
+      size_t tail_len, uint64_t *cd_off, uint64_t *cd_size,
+      uint64_t *cd_count)
 {
-   uint8_t       *tail_buf = NULL;
-   const uint8_t *tail;
-   uint64_t       tail_off;
-   size_t         tail_len, i;
-   int            res = RZIP_ERROR_DATA;
-
-   if (a->len < EOCD_LEN)
-      return RZIP_ERROR_DATA;
-   tail_len = a->len < EOCD_MAX_TAIL ? (size_t)a->len : EOCD_MAX_TAIL;
-   tail_off = a->len - tail_len;
-
-   if (!a->data && !(tail_buf = (uint8_t*)malloc(tail_len)))
-      return RZIP_ERROR_MEM;
-   if (!(tail = rzip_bytes(a, tail_off, tail_len, tail_buf)))
-   {
-      free(tail_buf);
-      return RZIP_ERROR_IO;
-   }
+   uint64_t tail_off = a->len - tail_len;
+   size_t   i;
 
    for (i = tail_len - EOCD_LEN + 1; i-- > 0; )
    {
@@ -136,19 +136,59 @@ static int rzip_find_directory(rzip_archive_t *a, uint64_t *cd_off,
 
          if (!(loc = rzip_bytes(a, eocd_off - 20, 20, loc_buf))
                || rzip_rd32(loc) != SIG_EOCD64_LOC)
-            break;
+            return RZIP_OK;
          if (!(rec = rzip_bytes(a, rzip_rd64(loc + 8), 56, rec_buf))
                || rzip_rd32(rec) != SIG_EOCD64)
-            break;
+            return RZIP_OK;
          *cd_count = rzip_rd64(rec + 32);
          *cd_size  = rzip_rd64(rec + 40);
          *cd_off   = rzip_rd64(rec + 48);
       }
-      res = RZIP_OK;
-      break;
+      return RZIP_OK;
    }
+   return RZIP_ERROR_DATA;
+}
 
-   free(tail_buf);
+/* Finds the end-of-central-directory record. In memory the whole
+ * possible tail is scanned in place; through the callback a short
+ * probe is read first, and the whole tail only when it falls short. */
+static int rzip_find_directory(rzip_archive_t *a, uint64_t *cd_off,
+      uint64_t *cd_size, uint64_t *cd_count)
+{
+   uint8_t        probe_buf[EOCD_PROBE_TAIL];
+   uint8_t       *tail_buf = NULL;
+   const uint8_t *tail;
+   size_t         tail_len;
+   int            res;
+
+   if (a->len < EOCD_LEN)
+      return RZIP_ERROR_DATA;
+   tail_len = a->len < EOCD_MAX_TAIL ? (size_t)a->len : EOCD_MAX_TAIL;
+
+   if (a->data)
+      return rzip_scan_tail(a, a->data + (size_t)(a->len - tail_len),
+            tail_len, cd_off, cd_size, cd_count);
+
+   if (tail_len > EOCD_PROBE_TAIL)
+   {
+      if (!(tail = rzip_bytes(a, a->len - EOCD_PROBE_TAIL,
+                  EOCD_PROBE_TAIL, probe_buf)))
+         return RZIP_ERROR_IO;
+      if ((res = rzip_scan_tail(a, tail, EOCD_PROBE_TAIL,
+                  cd_off, cd_size, cd_count)) == RZIP_OK)
+         return RZIP_OK;
+   }
+   else
+      tail_buf = probe_buf;
+
+   if (!tail_buf && !(tail_buf = (uint8_t*)malloc(tail_len)))
+      return RZIP_ERROR_MEM;
+   if (!(tail = rzip_bytes(a, a->len - tail_len, tail_len, tail_buf)))
+      res = RZIP_ERROR_IO;
+   else
+      res = rzip_scan_tail(a, tail, tail_len, cd_off, cd_size, cd_count);
+   if (tail_buf != probe_buf)
+      free(tail_buf);
    return res;
 }
 
@@ -199,6 +239,19 @@ static void rzip_locate(rzip_archive_t *a, rzip_entry_t *e, uint64_t local)
    e->data_off = a->len;
    if (hdr && rzip_rd32(hdr) == SIG_LOCAL)
       e->data_off = local + LOCAL_LEN + rzip_rd16(hdr + 26) + rzip_rd16(hdr + 28);
+}
+
+/* Member @index, located. Through the callback a member's local header
+ * is read the first time the member is asked for rather than at open,
+ * so opening an archive of thousands of members to reach one reads the
+ * directory and that one header, not a header per member. */
+static rzip_entry_t *rzip_entry_at(const rzip_archive_t *a, uint32_t index)
+{
+   /* The table is the archive's own, allocated by it */
+   rzip_entry_t *e = (rzip_entry_t*)&a->entries[index];
+   if (e->data_off & RZIP_UNLOCATED)
+      rzip_locate((rzip_archive_t*)a, e, e->data_off & ~RZIP_UNLOCATED);
+   return e;
 }
 
 int rzip_archive_open(rzip_archive_t **out, const uint8_t *data,
@@ -288,10 +341,12 @@ int rzip_archive_open(rzip_archive_t **out, const uint8_t *data,
       e->method = rzip_rd16(p + 10);
       e->is_dir = name_len > 0
          && (e->name[name_len - 1] == '/' || e->name[name_len - 1] == '\\');
-      if (e->is_dir)
+      if (e->is_dir || local >= RZIP_UNLOCATED)
          e->data_off = a->len;
-      else
+      else if (a->data)
          rzip_locate(a, e, local);
+      else
+         e->data_off = local | RZIP_UNLOCATED;
 
       p += CENTRAL_LEN + name_len + extra_len + rzip_rd16(p + 32);
    }
@@ -325,7 +380,7 @@ const rzip_entry_t *rzip_archive_entry(const rzip_archive_t *a,
 {
    if (!a || index >= a->num_entries)
       return NULL;
-   return &a->entries[index];
+   return rzip_entry_at(a, index);
 }
 
 int rzip_archive_find(const rzip_archive_t *a, const char *name)
@@ -353,7 +408,7 @@ const uint8_t *rzip_archive_entry_view(const rzip_archive_t *a,
 
    if (!a || !a->data || index >= a->num_entries)
       return NULL;
-   e = &a->entries[index];
+   e = rzip_entry_at(a, index);
    if (e->is_dir || e->method != RZIP_METHOD_STORED
          || e->size > (uint64_t)((size_t)-1) || !rzip_entry_in_range(a, e))
       return NULL;
@@ -367,19 +422,28 @@ const uint8_t *rzip_archive_entry_view(const rzip_archive_t *a,
 static int rzip_inflate(rzip_archive_t *a, const rzip_entry_t *e,
       uint8_t *out)
 {
+   uint8_t  chunk_stack[READ_CHUNK_STACK];
    void    *inf;
-   uint8_t *chunk   = NULL;
-   uint64_t in_off  = e->data_off;
-   uint64_t in_left = e->csize;
-   size_t   out_pos = 0;
-   int      res     = RZIP_ERROR_DATA;
+   uint8_t *chunk     = NULL;
+   uint64_t in_off    = e->data_off;
+   uint64_t in_left   = e->csize;
+   /* No bigger than the member: a small one is read whole, from the
+    * stack, and a large one in READ_CHUNK pieces */
+   size_t   chunk_len = e->csize < READ_CHUNK ? (size_t)e->csize : READ_CHUNK;
+   size_t   out_pos   = 0;
+   int      res       = RZIP_ERROR_DATA;
 
    if (!(inf = rinflate_new(-15)))
       return RZIP_ERROR_MEM;
-   if (!a->data && !(chunk = (uint8_t*)malloc(READ_CHUNK)))
+   if (!a->data)
    {
-      rinflate_free(inf);
-      return RZIP_ERROR_MEM;
+      if (chunk_len <= sizeof(chunk_stack))
+         chunk = chunk_stack;
+      else if (!(chunk = (uint8_t*)malloc(chunk_len)))
+      {
+         rinflate_free(inf);
+         return RZIP_ERROR_MEM;
+      }
    }
 
    rinflate_set_out(inf, out, (size_t)e->size);
@@ -395,7 +459,7 @@ static int rzip_inflate(rzip_archive_t *a, const rzip_entry_t *e,
       }
       else
       {
-         take = in_left < READ_CHUNK ? (size_t)in_left : READ_CHUNK;
+         take = in_left < chunk_len ? (size_t)in_left : chunk_len;
          if (take && a->read_cb(a->ud, in_off, chunk, take) != (int64_t)take)
          {
             res = RZIP_ERROR_IO;
@@ -420,7 +484,8 @@ static int rzip_inflate(rzip_archive_t *a, const rzip_entry_t *e,
          break;
    }
 
-   free(chunk);
+   if (chunk != chunk_stack)
+      free(chunk);
    rinflate_free(inf);
    return res;
 }
@@ -433,7 +498,7 @@ int rzip_archive_extract_into(rzip_archive_t *a, uint32_t index,
 
    if (!a || !dst || !out_len || index >= a->num_entries)
       return RZIP_ERROR_PARAM;
-   e        = &a->entries[index];
+   e        = rzip_entry_at(a, index);
    *out_len = 0;
 
    if (e->is_dir)
@@ -478,7 +543,7 @@ int rzip_archive_extract(rzip_archive_t *a, uint32_t index,
 
    if (!a || !out || !out_len || index >= a->num_entries)
       return RZIP_ERROR_PARAM;
-   e        = &a->entries[index];
+   e        = rzip_entry_at(a, index);
    *out     = NULL;
    *out_len = 0;
 
@@ -565,7 +630,7 @@ rzip_seek_t *rzip_seek_new(rzip_archive_t *a, uint32_t index, uint32_t span)
 
    if (!a || index >= a->num_entries)
       return NULL;
-   e = &a->entries[index];
+   e = rzip_entry_at(a, index);
    if (     e->is_dir || e->method != RZIP_METHOD_DEFLATE
          || !rzip_entry_in_range(a, e))
       return NULL;
