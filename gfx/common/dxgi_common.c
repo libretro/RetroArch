@@ -2849,6 +2849,71 @@ bool dxgi_check_display_hdr_support(DXGIFactory1 factory, HWND hwnd)
    return supported;
 }
 
+/* Whether the output @chain_handle presents to is in HDR, with its
+ * peak in *@peak_nits (0 where it reports none). Nothing else is read or
+ * changed: a screen window asks this of its own swapchain. */
+bool dxgi_swapchain_output_hdr(DXGISwapChain chain_handle, float *peak_nits)
+{
+   DXGIOutput output   = NULL;
+   DXGIOutput6 output6 = NULL;
+   bool hdr            = false;
+   *peak_nits          = 0.0f;
+#ifndef __WINRT__
+   /* As dxgi_check_display_hdr_support() takes it */
+   {
+      const char *want = getenv("RETROARCH_DXGI_HDR");
+      if (want && want[0] == '1')
+         return true;
+   }
+#endif
+   if (!chain_handle)
+      return false;
+#ifdef __cplusplus
+   if (FAILED(chain_handle->GetContainingOutput(&output)) || !output)
+      return false;
+   if (SUCCEEDED(output->QueryInterface(libretro_IID_IDXGIOutput6,
+               (void**)&output6)))
+   {
+      DXGI_OUTPUT_DESC1 desc1;
+      if (SUCCEEDED(output6->GetDesc1(&desc1)))
+      {
+         hdr        = desc1.ColorSpace
+            == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+         *peak_nits = hdr ? desc1.MaxLuminance : 0.0f;
+      }
+      output6->Release();
+   }
+   output->Release();
+#else
+   if (     FAILED(chain_handle->lpVtbl->GetContainingOutput(chain_handle,
+               &output))
+         || !output)
+      return false;
+   if (SUCCEEDED(output->lpVtbl->QueryInterface(output,
+               &libretro_IID_IDXGIOutput6, (void**)&output6)))
+   {
+      DXGI_OUTPUT_DESC1 desc1;
+      if (SUCCEEDED(output6->lpVtbl->GetDesc1(output6, &desc1)))
+      {
+         hdr        = desc1.ColorSpace
+            == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+         *peak_nits = hdr ? desc1.MaxLuminance : 0.0f;
+      }
+      Release(output6);
+   }
+   Release(output);
+#endif
+   return hdr;
+}
+
+/* Whether @chain_handle can be given a colour space (IDXGISwapChain3) */
+bool dxgi_swapchain_has_color_space(DXGISwapChain chain_handle)
+{
+   return chain_handle
+      && dxgi_swapchain_implements(chain_handle,
+            &libretro_IID_IDXGISwapChain3);
+}
+
 void dxgi_swapchain_color_space(
       DXGISwapChain chain_handle,
       DXGI_COLOR_SPACE_TYPE *chain_color_space,
