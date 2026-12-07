@@ -46,6 +46,25 @@
  * period instead - see sdl3_microphone_wait_ms(). */
 #define SDL3_AUDIO_STALL_TIMEOUT_MS 256
 
+/* SDL 3.4 takes a buffer into a stream by reference and says when it
+ * is done with it, which is what the write_begin/write_end lend needs:
+ * the frontend produces into a ring of this driver's, and the ring's
+ * span goes into the stream as it is, where SDL_PutAudioStreamData()
+ * would copy it into a chunk of its own. */
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+#define SDL3_AUDIO_HAVE_LEND 1
+/* A lent span costs SDL a track of its own - taken from its pool,
+ * linked, released through the callback - where a copied write
+ * appends into the 4 KiB chunks its queue already has. Below three of
+ * those chunks the copy measured as cheap as the lend or cheaper,
+ * 5-15% at the 3-8 KiB a video frame's stereo audio comes to; above
+ * them the copy spans chunks, SDL copies again to read them back, and
+ * the lend measured 5-13% cheaper at 12.5 KiB, 20% at 16 KiB and half
+ * the cost at 24 KiB. So a span is lent only past this, and copied in
+ * write() otherwise: never more than the copy costs. */
+#define SDL3_AUDIO_LEND_MIN_BYTES (3 * 4096)
+#endif
+
 /* Context for an audio device. Covered by three different states:
  * 1. Output Driver, used for playback
  * 2. Input Driver, used for recording, like from a microphone
@@ -109,6 +128,28 @@ typedef struct sdl3_audio
     * silence played - an upper bound at the edge, on the same
     * estimate standing as consumed_frames. */
    retro_atomic_size_t underruns;
+#ifdef SDL3_AUDIO_HAVE_LEND
+   /* The lend ring. Spans are lent at lend_pos, in order, and handed
+    * to the stream by reference; SDL's release callback counts them
+    * back in lend_done once the stream will not read them again, in
+    * the order they went in. That is when its reading moves on into
+    * the next span, so the span it read last is held even when played
+    * out - and read from once more on release, for the resampler's
+    * history. lend_pos and lend_put are the writer's alone; lend_done
+    * is the only field another thread touches. Allocated once, at
+    * init: twice the queue cap, a whole number of frames, so the
+    * queue and the span SDL still holds behind it both fit, and no
+    * frame is split at the wrap. NULL where the allocation failed,
+    * which leaves the copy in write(). */
+   uint8_t *lend_ring_buf;
+   size_t lend_ring_cap;
+   size_t lend_pos;
+   size_t lend_put;
+   /* Spans this size or smaller are not lent: see
+    * SDL3_AUDIO_LEND_MIN_BYTES. */
+   size_t lend_min_bytes;
+   retro_atomic_size_t lend_done;
+#endif
 } sdl3_audio_t;
 
 /**
@@ -461,7 +502,12 @@ static void sdl3_audio_free(void *data)
 
    if (sdl)
    {
+      /* The stream goes first: destroying it releases every lent
+       * span still queued, through the callback, which reads sdl */
       sdl3_audio_destroy_context(sdl);
+#ifdef SDL3_AUDIO_HAVE_LEND
+      free(sdl->lend_ring_buf);
+#endif
       SDL_QuitSubSystem(SDL_INIT_AUDIO);
    }
    free(sdl);
@@ -605,6 +651,15 @@ static void *sdl3_audio_init(const char *device,
 
    /* Since init, not since the stream: a reopen keeps the count. */
    retro_atomic_size_init(&sdl->underruns, 0);
+
+#ifdef SDL3_AUDIO_HAVE_LEND
+   /* Up front, never during play; the cap is fixed for the driver's
+    * life, a reopen included. */
+   sdl->lend_ring_cap = sdl->buffer_size * 2;
+   sdl->lend_ring_buf = (uint8_t*)malloc(sdl->lend_ring_cap);
+   sdl->lend_min_bytes = SDL3_AUDIO_LEND_MIN_BYTES;
+   retro_atomic_size_init(&sdl->lend_done, 0);
+#endif
 
    /* Publish the device id and register the watch before priming
     * so an unplug during setup is caught. */
@@ -977,6 +1032,86 @@ static ssize_t sdl3_audio_write_raw(void *data, const int16_t *samples,
    return size / (ssize_t)frame_size;
 }
 
+#ifdef SDL3_AUDIO_HAVE_LEND
+/* SDL is done with a lent span: the stream played it, or was cleared
+ * or destroyed with it queued. Runs on SDL's device thread, or on the
+ * writer's inside a clear or a destroy; either way only a count. */
+static void SDLCALL sdl3_audio_lend_release(void *userdata,
+      const void *buf, int buflen)
+{
+   sdl3_audio_t *sdl = (sdl3_audio_t*)userdata;
+   (void)buf;
+   if (buflen > 0)
+      retro_atomic_fetch_add_size(&sdl->lend_done, (size_t)buflen);
+}
+
+/* The lend pair: the ring's next span, up to its wrap, within what
+ * the stream's queue cap and the ring's own released room allow, and
+ * only a span past lend_min_bytes - smaller ones are cheaper copied.
+ * Never on the write_raw path - its stream input is the core's
+ * format, not the device's - and never for a lost device, whose
+ * reopen belongs to write(), which the frontend falls back to. */
+static size_t sdl3_audio_write_begin(void *data, size_t len, void **region)
+{
+   sdl3_audio_t *sdl = (sdl3_audio_t*)data;
+   size_t fb, span, room, held;
+
+   *region = NULL;
+   if (     !sdl || !sdl->lend_ring_buf || sdl->raw_rate
+         || len <= sdl->lend_min_bytes
+         || SDL_GetAtomicInt(&sdl->device_removed)
+         || SDL_GetAtomicInt(&sdl->defunct))
+      return 0;
+   if (!(fb = SDL_AUDIO_FRAMESIZE(sdl->spec)))
+      return 0;
+
+   held = sdl->lend_put - retro_atomic_load_acquire_size(&sdl->lend_done);
+   span = sdl->lend_ring_cap - sdl->lend_pos;
+   if (span > sdl->lend_ring_cap - held)
+      span = sdl->lend_ring_cap - held;
+   room = sdl3_audio_write_avail(sdl);
+   if (span > room)
+      span = room;
+   if (span > len)
+      span = len;
+   if (span > INT_MAX)
+      span = INT_MAX;
+   span -= span % fb;
+   if (span <= sdl->lend_min_bytes)
+      return 0;
+   *region = sdl->lend_ring_buf + sdl->lend_pos;
+   return span;
+}
+
+static ssize_t sdl3_audio_write_end(void *data, size_t len)
+{
+   sdl3_audio_t *sdl = (sdl3_audio_t*)data;
+   size_t fb         = SDL_AUDIO_FRAMESIZE(sdl->spec);
+
+   if (fb)
+      len -= len % fb;
+   if (!len)
+      return 0;
+   /* A put that fails takes nothing and releases nothing: the ring
+    * stays as it was, and the span is lent again next time. */
+   if (!SDL_PutAudioStreamDataNoCopy(sdl->stream,
+            sdl->lend_ring_buf + sdl->lend_pos, (int)len,
+            sdl3_audio_lend_release, sdl))
+   {
+      sdl3_audio_write_error(sdl, "lend to audio stream");
+      return -1;
+   }
+   /* The release may already have run on the device's thread; only
+    * this thread reads the two together, after both are in. */
+   sdl->lend_put += len;
+   sdl->lend_pos += len;
+   if (sdl->lend_pos == sdl->lend_ring_cap)
+      sdl->lend_pos = 0;
+   retro_atomic_fetch_add_size(&sdl->consumed_frames, len / fb);
+   return (ssize_t)len;
+}
+#endif
+
 static bool sdl3_audio_stop(void *data)
 {
    sdl3_audio_t *sdl = (sdl3_audio_t*)data;
@@ -1071,7 +1206,17 @@ audio_driver_t audio_sdl3 = {
    sdl3_audio_wait_writable,
    sdl3_audio_frames_consumed,
    sdl3_audio_underruns,
-   sdl3_audio_layout
+   sdl3_audio_layout,
+   NULL, /* frames_consumed_fallback */
+   NULL, /* device_clock_ppm */
+   NULL, /* thread_grant */
+#ifdef SDL3_AUDIO_HAVE_LEND
+   sdl3_audio_write_begin,
+   sdl3_audio_write_end
+#else
+   NULL, /* write_begin */
+   NULL  /* write_end */
+#endif
 };
 
 #ifdef HAVE_MICROPHONE
