@@ -7545,7 +7545,7 @@ static bool config_baseline_build(config_baseline_t *baseline,
       const struct retro_keybind *bind_defaults[MAX_USERS];
       for (i = 0; i < MAX_USERS; i++)
          bind_defaults[i] = defaults
-               ? defaults->binds[i] : input_config_binds[i];
+               ? defaults->binds[i] : input_config_bind(i, 0);
       config_baseline_read_binds(baseline, conf, bind_defaults);
    }
    ret = true;
