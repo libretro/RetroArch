@@ -851,10 +851,12 @@ retro_time_t cocoa_last_vblank_time(void)
       /* The insets already follow the interface orientation, and on
        * screens whose cutout is not at the top in portrait (the outer
        * screen of the iPhone Duo) only they say which side to keep
-       * clear. The bottom is the home indicator, which is auto-hidden. */
+       * clear. The bottom is the home indicator, which is auto-hidden.
+       * The larger side goes on both sides, so the picture stays
+       * centred on the screen. */
       clear.top   = inset.top;
-      clear.left  = inset.left;
-      clear.right = inset.right;
+      clear.left  = (inset.left > inset.right) ? inset.left : inset.right;
+      clear.right = clear.left;
    }
    return clear;
 }
