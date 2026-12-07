@@ -992,6 +992,7 @@ struct config_path_setting
    const char *ident;
    char *ptr;
    char *def;
+   unsigned path_len; /* bytes at ptr */
    uint8_t flags;
 };
 
@@ -1128,8 +1129,15 @@ static unsigned config_##kind##_rows_add( \
 #define SETTING_SIZE(key, configval, default_enable, default_setting, handle_setting) \
    GENERAL_SETTING(key, configval, default_enable, default_setting, struct config_size_setting, handle_setting)
 
+/* As SETTING_ARRAY, for a field whose size the row cannot take from
+ * sizeof() because @configval is a pointer to it */
+#define SETTING_PATH_LEN(key, configval, len, default_enable, default_setting, handle_setting) \
+   GENERAL_SETTING(key, configval, default_enable, default_setting, struct config_path_setting, handle_setting) \
+   if (count && tmp[count - 1].ptr == (configval)) \
+      tmp[count - 1].path_len = (unsigned)(len);
+
 #define SETTING_PATH(key, configval, default_enable, default_setting, handle_setting) \
-   GENERAL_SETTING(key, configval, default_enable, default_setting, struct config_path_setting, handle_setting)
+   SETTING_PATH_LEN(key, configval, sizeof(configval), default_enable, default_setting, handle_setting)
 
 /* Records the field's size, which most are far below PATH_MAX_LENGTH;
  * only when the row went in, so a full list leaves the last row be */
@@ -2262,8 +2270,8 @@ static struct config_path_setting *populate_settings_path(
    SETTING_PATH("thumbnails_directory",          settings->paths.directory_thumbnails, true, NULL, true);
    SETTING_PATH("runtime_log_directory",         settings->paths.directory_runtime_log, true, NULL, true);
    SETTING_PATH("joypad_autoconfig_dir",         settings->paths.directory_autoconfig, false, NULL, true);
-   SETTING_PATH("savefile_directory",            dir_get_ptr(RARCH_DIR_SAVEFILE), true, NULL, false);
-   SETTING_PATH("savestate_directory",           dir_get_ptr(RARCH_DIR_SAVESTATE), true, NULL, false);
+   SETTING_PATH_LEN("savefile_directory",        dir_get_ptr(RARCH_DIR_SAVEFILE), DIR_MAX_LENGTH, true, NULL, false);
+   SETTING_PATH_LEN("savestate_directory",       dir_get_ptr(RARCH_DIR_SAVESTATE), DIR_MAX_LENGTH, true, NULL, false);
    SETTING_PATH("screenshot_directory",          settings->paths.directory_screenshot, true, NULL, true);
    SETTING_PATH("recording_output_directory",    recording_st->output_dir, false, NULL, true);
    SETTING_PATH("recording_config_directory",    recording_st->config_dir, false, NULL, true);
@@ -8707,7 +8715,7 @@ static bool config_load_file(const char *path, settings_t *settings)
       if (!(path_settings[i].flags & CFG_BOOL_FLG_HANDLE))
          continue;
       if (config_get_path(conf, path_settings[i].ident, tmp_str, sizeof(tmp_str)))
-         strlcpy(path_settings[i].ptr, tmp_str, PATH_MAX_LENGTH);
+         strlcpy(path_settings[i].ptr, tmp_str, path_settings[i].path_len);
    }
    if (path_is_empty(RARCH_PATH_CONFIG_OVERRIDE) || without_overrides)
       config_load_cheat_user_path(conf, settings);
@@ -10610,7 +10618,7 @@ unsigned config_keychain_reapply(void)
                && config_get_entry(conf, paths[i].ident)
                && config_get_path(conf, paths[i].ident, tmp, sizeof(tmp)))
          {
-            strlcpy(paths[i].ptr, tmp, PATH_MAX_LENGTH);
+            strlcpy(paths[i].ptr, tmp, paths[i].path_len);
             applied++;
          }
       }
