@@ -836,7 +836,9 @@ retro_time_t cocoa_last_vblank_time(void)
           * smaller than the screen; the view always fills its window,
           * so it is the window that has to be compared. iOS places
           * those windows itself, so nothing is kept clear there. */
-         RAScreen *screen     = (BRIDGE RAScreen*)cocoa_screen_get_chosen();
+         /* The window's own screen, borrowed: it is the one the
+          * window sits on, and no screen list is built per layout */
+         UIScreen *screen     = [window screen];
          CGRect screenBounds  = screen ? [screen bounds] : window.bounds;
          CGRect windowBounds  = window.bounds;
          if (     windowBounds.size.width  < screenBounds.size.width
@@ -846,8 +848,12 @@ retro_time_t cocoa_last_vblank_time(void)
 
       /* -[UIView safeAreaInsets] (iOS 11); the struct is returned in
        * memory everywhere but arm64 */
-      UIEdgeInsets inset   = apple_rt_get_large_struct(UIEdgeInsets, window,
-            sel_registerName("safeAreaInsets"));
+      static SEL sel_safe_area_insets = NULL;
+      UIEdgeInsets inset;
+      if (!sel_safe_area_insets)
+         sel_safe_area_insets = sel_registerName("safeAreaInsets");
+      inset                = apple_rt_get_large_struct(UIEdgeInsets, window,
+            sel_safe_area_insets);
       /* The insets already follow the interface orientation, and on
        * screens whose cutout is not at the top in portrait (the outer
        * screen of the iPhone Duo) only they say which side to keep
