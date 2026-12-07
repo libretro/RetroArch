@@ -8509,10 +8509,7 @@ static enum runloop_state_enum runloop_check_state(
    if (     video_driver_hdr_main_poll()
          && !runloop_is_content_switching()
          && !recording_gpu_reinit_pending())
-   {
-      int reinit_flags = DRIVER_VIDEO_AND_INPUT_MASK;
-      command_event(CMD_EVENT_REINIT, &reinit_flags);
-   }
+      runloop_reinit_when_present(DRIVER_VIDEO_AND_INPUT_MASK);
 
 #ifdef HAVE_MENU
    if (menu_driver_binding_state)

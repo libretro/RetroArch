@@ -25,7 +25,8 @@
  *   5. A resume that arrives after such a timeout stays in effect.
  *   6. A driver reinit asked for while there is no window (between
  *      TERM_WINDOW and INIT_WINDOW) runs only once the window is back,
- *      also when RESUME ends the pause before INIT_WINDOW arrives.
+ *      also when RESUME ends the pause before INIT_WINDOW arrives, and
+ *      runs once when it is asked for on every iteration away.
  *
  * Sabotage modes reproduce the bugs the lanes exist for and are
  * asserted to be caught: acknowledging before the save (the previous
@@ -554,9 +555,42 @@ static int lane_reinit_resume_first(void)
    return failures - before;
 }
 
+/* 6: the HDR poll, which asks on every iteration until a reinit is
+ * made, with the display's HDR changed while the app is away */
+static int lane_reinit_every_iteration(void)
+{
+   int i;
+   int before = failures;
+
+   start_window_lane();
+   deliver(CMD_PAUSE);
+   deliver(CMD_LOST_FOCUS);
+   deliver(CMD_TERM_WINDOW);
+   deliver(CMD_STOP);
+   for (i = 0; i < 3; i++)
+   {
+      reinit_when_present(REINIT_FLAGS);
+      iterate();
+   }
+   deliver(CMD_START);
+   reinit_when_present(REINIT_FLAGS);
+   deliver(CMD_RESUME);
+   reinit_when_present(REINIT_FLAGS);
+   expect("every iteration: held until the window is back", reinits, 0);
+   deliver(CMD_INIT_WINDOW);
+   deliver(CMD_GAINED_FOCUS);
+   expect("every iteration: runs once the window is back", reinits, 1);
+   expect("every iteration: none without a window",
+         reinits_without_window, 0);
+
+   android_lifecycle_free(&lc);
+   return failures - before;
+}
+
 static int lanes_reinit(void)
 {
-   return lane_reinit_away() + lane_reinit_resume_first();
+   return lane_reinit_away() + lane_reinit_resume_first()
+        + lane_reinit_every_iteration();
 }
 
 int main(void)
