@@ -554,6 +554,7 @@ struct ozone_handle
    ozone_theme_t *default_theme;
    const char *pending_color_theme;
    unsigned changed_setting_color;
+   struct menu_value_tint_cache changed_tint;
    ozone_old_entry_t *entries_old;                 /* ptr alignment */
    size_t entries_old_size;
    file_list_t horizontal_list; /* console tabs */ /* ptr alignment */
@@ -5987,7 +5988,7 @@ OZONE_NOINLINE static void ozone_draw_entry_value(
    float scale_factor                = ozone->last_scale_factor;
    gfx_display_ctx_driver_t *dispctx = p_disp->dispctx;
    if (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
-      value_color = menu_value_changed_setting_color(
+      value_color = menu_value_changed_tint(&ozone->changed_tint,
             value_color, ozone->changed_setting_color);
 
    /* Check icon */

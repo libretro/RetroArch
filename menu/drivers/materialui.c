@@ -763,6 +763,8 @@ typedef struct materialui_handle
    /* Colour theme parameters */
    enum materialui_color_theme color_theme;
    unsigned changed_setting_color;
+   /* Unselected, then selected or touched */
+   struct menu_value_tint_cache changed_tint[2];
 
    enum materialui_landscape_layout_optimization_type
          last_landscape_layout_optimization;
@@ -5219,8 +5221,8 @@ static void materialui_render_switch_icon(
    if (changed)
    {
       unsigned i;
-      uint32_t tint = menu_value_changed_setting_color(mui->colors.list_text,
-            mui->changed_setting_color);
+      uint32_t tint = menu_value_changed_tint(&mui->changed_tint[0],
+            mui->colors.list_text, mui->changed_setting_color);
       for (i = 0; i < 16; i += 4)
       {
          float brightness = MAX(switch_color[i], MAX(switch_color[i + 1],
@@ -5595,11 +5597,15 @@ static void materialui_render_menu_entry_default(
                   || string_is_equal(value_buf, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF)))
                entry_value_color = mui->colors.disabled_text;
             if (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
-               entry_value_color = (menu_value_changed_setting_color(
-                        (entry_selected || touch_feedback_active)
-                           ? mui->colors.list_text_highlighted : mui->colors.list_text,
+            {
+               bool on = entry_selected || touch_feedback_active;
+               entry_value_color = (menu_value_changed_tint(
+                        &mui->changed_tint[on ? 1 : 0],
+                        on ? mui->colors.list_text_highlighted
+                           : mui->colors.list_text,
                         mui->changed_setting_color)
                      & 0xffffff00) | (entry_value_color & 0xff);
+            }
 
             /* Draw value string */
             gfx_display_draw_text(mui->font_data.list.font, value_buf,
@@ -6433,11 +6439,15 @@ static void materialui_render_menu_entry_savestate_list(
                   || string_is_equal(value_buf, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF)))
                entry_value_color = mui->colors.disabled_text;
             if (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
-               entry_value_color = (menu_value_changed_setting_color(
-                        (entry_selected || touch_feedback_active)
-                           ? mui->colors.list_text_highlighted : mui->colors.list_text,
+            {
+               bool on = entry_selected || touch_feedback_active;
+               entry_value_color = (menu_value_changed_tint(
+                        &mui->changed_tint[on ? 1 : 0],
+                        on ? mui->colors.list_text_highlighted
+                           : mui->colors.list_text,
                         mui->changed_setting_color)
                      & 0xffffff00) | (entry_value_color & 0xff);
+            }
 
             /* Draw value string */
             gfx_display_draw_text(mui->font_data.list.font, value_buf,

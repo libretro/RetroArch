@@ -57,4 +57,29 @@ static INLINE uint32_t menu_value_changed_setting_color(
    return (palette[best] & 0xffffff00) | (normal & 0xff);
 }
 
+/* One remembered answer: the tint depends only on the colour's RGB
+ * and the setting, which change with the theme, not per entry. A
+ * zeroed cache matches nothing, as its input always has alpha set. */
+struct menu_value_tint_cache
+{
+   uint32_t tint_in;
+   uint32_t tint_out;
+   unsigned tint_setting;
+};
+
+static INLINE uint32_t menu_value_changed_tint(
+      struct menu_value_tint_cache *cache, uint32_t normal,
+      unsigned color_setting)
+{
+   uint32_t rgb = normal | 0xff;
+   if (rgb != cache->tint_in || color_setting != cache->tint_setting)
+   {
+      cache->tint_in      = rgb;
+      cache->tint_setting = color_setting;
+      cache->tint_out     = menu_value_changed_setting_color(
+            rgb, color_setting) & 0xffffff00;
+   }
+   return cache->tint_out | (normal & 0xff);
+}
+
 #endif
