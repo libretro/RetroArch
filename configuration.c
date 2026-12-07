@@ -6965,15 +6965,19 @@ enum config_baseline_type
       + 5 * MAX_USERS + MAX_LEDS + 3)
 #define CONFIG_BASELINE_STRING_MAX (SETTINGS_ARRAY_COUNT_MAX \
       + SETTINGS_PATH_COUNT_MAX)
-#define CONFIG_BASELINE_POOL_SIZE    0x10000
+/* A typical configuration fills about a kilobyte of this */
+#define CONFIG_BASELINE_POOL_SIZE    0x4000
 #define CONFIG_BASELINE_EXTERNAL_MAX 5
+/* The live pair, then the defaults */
+#define CONFIG_BASELINE_SLOT_DEFAULTS 2
 
+/* One word: a size_t value sits in size_values, and baseline_uint
+ * holds its index there */
 union config_baseline_value
 {
    bool baseline_bool;
    int baseline_int;
    unsigned baseline_uint;
-   size_t baseline_size;
    float baseline_float;
 };
 
@@ -6995,20 +6999,22 @@ typedef struct config_baseline
 {
    uint32_t num_keys[CONFIG_BASELINE_NUMERIC_MAX];
    union config_baseline_value num_values[CONFIG_BASELINE_NUMERIC_MAX];
+   size_t size_values[SETTINGS_SIZE_COUNT_MAX];
    struct config_baseline_string strs[CONFIG_BASELINE_STRING_MAX];
    struct config_baseline_external exts[CONFIG_BASELINE_EXTERNAL_MAX];
    retro_keybind_set binds[MAX_USERS];
    uint32_t num_count;
+   uint32_t size_count;
    uint32_t str_count;
    uint32_t ext_count;
    uint32_t pool_used;
    char pool[CONFIG_BASELINE_POOL_SIZE];
 } config_baseline_t;
 
-/* Main thread only, but for config_baseline_live */
+/* Main thread only, but for config_baseline_live. Three slots: the
+ * two live ones, then the defaults, taken in the same compact form
+ * before the configuration file is loaded over them. */
 static config_baseline_t *config_baseline_slots;
-static settings_t *config_baseline_defaults;
-static retro_keybind_set *config_baseline_default_binds;
 static int64_t config_baseline_mtime;
 static bool config_baseline_stale = true;
 /* 0: no baseline; otherwise the live slot plus one */
@@ -7162,7 +7168,7 @@ static void config_baseline_add_string(config_baseline_t *baseline,
 }
 
 static void config_baseline_read_binds(config_baseline_t *baseline,
-      config_file_t *conf)
+      config_file_t *conf, const struct retro_keybind *const *defaults)
 {
    unsigned user;
    for (user = 0; user < MAX_USERS; user++)
@@ -7177,7 +7183,7 @@ static void config_baseline_read_binds(config_baseline_t *baseline,
          char prefix[16];
          char key[NAME_MAX_LENGTH];
 
-         *bind = config_baseline_default_binds[user][i];
+         *bind = defaults[user][i];
          if (!RETRO_KEYBIND_VALID(bind) || !input_config_bind_map_get_valid(i))
             continue;
          map = (const struct input_bind_map*)INPUT_CONFIG_BIND_MAP_GET(i);
@@ -7206,9 +7212,74 @@ static void config_baseline_read_binds(config_baseline_t *baseline,
    }
 }
 
-/* Fills @baseline from @conf over the captured defaults */
+static int config_baseline_search(const uint32_t *keys, size_t stride,
+      uint32_t count, uint32_t key);
+
+/* Writes every value @defaults registered back into @scratch.  Strings
+ * go in at the size each row recorded for its field. */
+static void config_baseline_apply_defaults(
+      const config_baseline_t *defaults, settings_t *scratch,
+      const struct config_array_setting *arrays, int array_count,
+      const struct config_path_setting *paths, int path_count)
+{
+   int i;
+   uint32_t j;
+   for (j = 0; j < defaults->num_count; j++)
+   {
+      char *field = (char*)scratch + (defaults->num_keys[j] >> 4);
+      const union config_baseline_value *in = &defaults->num_values[j];
+      switch ((enum config_baseline_type)(defaults->num_keys[j] & 0xf))
+      {
+         case CONFIG_BASELINE_BOOL:
+            *(bool*)field     = in->baseline_bool;
+            break;
+         case CONFIG_BASELINE_INT:
+         case CONFIG_BASELINE_INT_HI:
+         case CONFIG_BASELINE_INT_LO:
+            *(int*)field      = in->baseline_int;
+            break;
+         case CONFIG_BASELINE_UINT:
+         case CONFIG_BASELINE_UINT_HI:
+         case CONFIG_BASELINE_UINT_LO:
+            *(unsigned*)field = in->baseline_uint;
+            break;
+         case CONFIG_BASELINE_SIZE:
+            *(size_t*)field   = defaults->size_values[in->baseline_uint];
+            break;
+         case CONFIG_BASELINE_FLOAT:
+            *(float*)field    = in->baseline_float;
+            break;
+      }
+   }
+   for (i = 0; i < array_count; i++)
+   {
+      int idx = config_baseline_search(&defaults->strs[0].str_field_offset,
+            sizeof(defaults->strs[0]), defaults->str_count,
+            (uint32_t)((uintptr_t)arrays[i].ptr - (uintptr_t)scratch));
+      if (idx >= 0)
+         strlcpy(arrays[i].ptr, defaults->pool
+               + defaults->strs[idx].str_pool_offset, arrays[i].array_len);
+   }
+   for (i = 0; i < path_count; i++)
+   {
+      int idx;
+      if (     (uintptr_t)paths[i].ptr <  (uintptr_t)scratch
+            || (uintptr_t)paths[i].ptr >= (uintptr_t)(scratch + 1))
+         continue;
+      idx = config_baseline_search(&defaults->strs[0].str_field_offset,
+            sizeof(defaults->strs[0]), defaults->str_count,
+            (uint32_t)((uintptr_t)paths[i].ptr - (uintptr_t)scratch));
+      if (idx >= 0)
+         strlcpy(paths[i].ptr, defaults->pool
+               + defaults->strs[idx].str_pool_offset, paths[i].path_len);
+   }
+}
+
+/* Fills @baseline from @conf over @defaults, or over the live settings
+ * when @defaults is NULL - which is how the defaults themselves are
+ * taken, from an empty configuration, before any file is loaded */
 static bool config_baseline_build(config_baseline_t *baseline,
-      config_file_t *conf)
+      config_file_t *conf, const config_baseline_t *defaults)
 {
    unsigned i;
    bool ret                     = false;
@@ -7229,14 +7300,15 @@ static bool config_baseline_build(config_baseline_t *baseline,
    /* The loader's working copy; only the tables outlive the build */
    settings_t *scratch          = (settings_t*)malloc(sizeof(*scratch));
 
-   baseline->num_count = 0;
-   baseline->str_count = 0;
+   baseline->num_count  = 0;
+   baseline->size_count = 0;
+   baseline->str_count  = 0;
    baseline->ext_count = 0;
    baseline->pool_used = 0;
 
    if (!scratch)
       return false;
-   memcpy(scratch, config_baseline_defaults, sizeof(*scratch));
+   memcpy(scratch, config_st, sizeof(*scratch));
    bools  = populate_settings_bool(scratch, &bool_count);
    ints   = populate_settings_int(scratch, &int_count);
    uints  = populate_settings_uint(scratch, &uint_count);
@@ -7246,6 +7318,9 @@ static bool config_baseline_build(config_baseline_t *baseline,
    paths  = populate_settings_path(scratch, &path_count);
    if (!bools || !ints || !uints || !sizes || !floats || !arrays || !paths)
       goto end;
+   if (defaults)
+      config_baseline_apply_defaults(defaults, scratch,
+            arrays, array_count, paths, path_count);
 
    for (i = 0; i < (unsigned)bool_count; i++)
    {
@@ -7427,7 +7502,14 @@ static bool config_baseline_build(config_baseline_t *baseline,
             out->baseline_uint  = *(const unsigned*)field;
             break;
          case CONFIG_BASELINE_SIZE:
-            out->baseline_size  = *(const size_t*)field;
+            if (baseline->size_count < SETTINGS_SIZE_COUNT_MAX)
+            {
+               out->baseline_uint = baseline->size_count;
+               baseline->size_values[baseline->size_count++] =
+                     *(const size_t*)field;
+            }
+            else /* never matched: compares as unsupported */
+               out->baseline_uint = (unsigned)-1;
             break;
          case CONFIG_BASELINE_FLOAT:
             out->baseline_float = *(const float*)field;
@@ -7450,7 +7532,13 @@ static bool config_baseline_build(config_baseline_t *baseline,
    qsort(baseline->strs, baseline->str_count, sizeof(baseline->strs[0]),
          config_baseline_string_cmp);
 
-   config_baseline_read_binds(baseline, conf);
+   {
+      const struct retro_keybind *bind_defaults[MAX_USERS];
+      for (i = 0; i < MAX_USERS; i++)
+         bind_defaults[i] = defaults
+               ? defaults->binds[i] : input_config_binds[i];
+      config_baseline_read_binds(baseline, conf, bind_defaults);
+   }
    ret = true;
 
 end:
@@ -7476,15 +7564,9 @@ static void config_baseline_update(config_file_t *conf)
    config_baseline_stale = false;
    if (!path_get_mtime(path, &config_baseline_mtime))
       config_baseline_mtime = -1;
-   if (!config_baseline_defaults || !config_baseline_default_binds)
-      return;
+   /* No defaults taken: config_load() has not run */
    if (!config_baseline_slots)
-   {
-      config_baseline_slots = (config_baseline_t*)
-            calloc(2, sizeof(*config_baseline_slots));
-      if (!config_baseline_slots)
-         return;
-   }
+      return;
    if (!conf)
    {
       if (!string_is_empty(path))
@@ -7499,7 +7581,8 @@ static void config_baseline_update(config_file_t *conf)
    live = retro_atomic_load_acquire_int(&config_baseline_live);
    slot = &config_baseline_slots[(live == 1) ? 1 : 0];
    retro_atomic_store_release_int(&config_baseline_live,
-         config_baseline_build(slot, conf)
+         config_baseline_build(slot, conf,
+               &config_baseline_slots[CONFIG_BASELINE_SLOT_DEFAULTS])
          ? (int)(slot - config_baseline_slots) + 1 : 0);
    if (own)
       config_file_free(own);
@@ -7529,23 +7612,32 @@ void config_baseline_menu_open(void)
    config_baseline_update(NULL);
 }
 
+/* Main thread, from config_load() with the defaults in place */
 static void config_baseline_capture_defaults(void)
 {
-   unsigned user;
-   if (!config_baseline_defaults)
-      config_baseline_defaults = (settings_t*)
-            malloc(sizeof(*config_baseline_defaults));
-   if (!config_baseline_default_binds)
-      config_baseline_default_binds = (retro_keybind_set*)
-            malloc(sizeof(retro_keybind_set) * MAX_USERS);
-   if (!config_baseline_defaults || !config_baseline_default_binds)
-      return;
-   memcpy(config_baseline_defaults, config_st,
-         sizeof(*config_baseline_defaults));
-   for (user = 0; user < MAX_USERS; user++)
-      memcpy(config_baseline_default_binds[user], input_config_binds[user],
-            sizeof(retro_keybind_set));
+   config_file_t *empty;
    config_baseline_stale = true;
+   /* Before any slot goes live, so nothing draws from them yet; a
+    * reload with the menu up would retire the live slot first */
+   retro_atomic_store_release_int(&config_baseline_live, 0);
+   if (!config_baseline_slots)
+   {
+      config_baseline_slots = (config_baseline_t*)
+            calloc(CONFIG_BASELINE_SLOT_DEFAULTS + 1,
+               sizeof(*config_baseline_slots));
+      if (!config_baseline_slots)
+         return;
+   }
+   if (!(empty = config_file_new_alloc()))
+      return;
+   if (!config_baseline_build(
+            &config_baseline_slots[CONFIG_BASELINE_SLOT_DEFAULTS],
+            empty, NULL))
+   {
+      free(config_baseline_slots);
+      config_baseline_slots = NULL;
+   }
+   config_file_free(empty);
 }
 
 /* After the drivers, so no thread can still be drawing the menu */
@@ -7553,12 +7645,8 @@ static void config_baseline_deinit(void)
 {
    retro_atomic_store_release_int(&config_baseline_live, 0);
    free(config_baseline_slots);
-   free(config_baseline_defaults);
-   free(config_baseline_default_binds);
-   config_baseline_slots         = NULL;
-   config_baseline_defaults      = NULL;
-   config_baseline_default_binds = NULL;
-   config_baseline_stale         = true;
+   config_baseline_slots = NULL;
+   config_baseline_stale = true;
 }
 
 static int config_baseline_search(const uint32_t *keys, size_t stride,
@@ -7744,7 +7832,10 @@ bool config_baseline_compare_setting(const struct settings *current,
                != VIDEO_SCALE_H(saved->baseline_uint);
          break;
       case CONFIG_BASELINE_SIZE:
-         *differs = *(const size_t*)value != saved->baseline_size;
+         if (saved->baseline_uint >= baseline->size_count)
+            return false;
+         *differs = *(const size_t*)value
+               != baseline->size_values[saved->baseline_uint];
          break;
       case CONFIG_BASELINE_FLOAT:
          *differs = *(const float*)value != saved->baseline_float;
