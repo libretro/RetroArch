@@ -184,7 +184,14 @@ static void cocoa_vk_gfx_ctx_get_video_size_ts(void *data,
       unsigned *dims)
 {
    if (sthread_is_main_thread())
-      cocoa_vk_gfx_ctx_publish_size();
+   {
+      /* Measured here: published for the worker and handed back as
+       * is, not read back out of the atomic */
+      cocoa_vk_live_video_size(dims);
+      retro_atomic_store_release_size(&cocoa_vk_backing_size,
+            (size_t)*dims);
+      return;
+   }
    /* The published word is already width in the high half, height in
     * the low - VIDEO_SCALE_PACK's layout - so it comes out whole. */
    *dims = (unsigned)retro_atomic_load_acquire_size(&cocoa_vk_backing_size);
