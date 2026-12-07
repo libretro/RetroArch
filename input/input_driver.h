@@ -312,10 +312,12 @@ struct bsv_movie
    uint8_t *ckpt_scratch[3];
    size_t ckpt_scratch_cap[3];
 
-   /* superblock_seq describes the state held in cur_save while playing
-    * back, or in last_save while recording: unchanged superblocks are
-    * then reused without rescanning or comparing their blocks. */
+   /* superblock_seq describes the state held in cur_save (playback
+    * decodes into it) or in last_save (recording compares against
+    * it): unchanged superblocks are then reused without copying,
+    * rescanning or comparing their blocks. */
    bool cur_save_valid;
+   bool last_save_valid;
    bool ckpt_lent;
 };
 

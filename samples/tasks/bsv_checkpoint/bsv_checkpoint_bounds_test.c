@@ -306,8 +306,10 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
       ret = false;
       goto exit;
    }
-   /* Bytes past the state cur_save held are not that state's */
-   if (size > handle->cur_save_size)
+   /* Bytes past the state cur_save held are not that state's, and a
+    * raw state replaces all of them */
+   if (     size > handle->cur_save_size
+         || encoding == REPLAY_CHECKPOINT2_ENCODING_RAW)
       handle->cur_save_valid = false;
    handle->cur_save_size = size;
    if (  compression == REPLAY_CHECKPOINT2_COMPRESSION_NONE

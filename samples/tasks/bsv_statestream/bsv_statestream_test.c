@@ -307,6 +307,18 @@ static void fill_state(unsigned seed)
       core_state[i] = (uint8_t)((i % 97 == 0) ? seed + i : 0);
 }
 
+/* A state of blocks no checkpoint before it held. */
+static void fill_new_state(unsigned seed)
+{
+   size_t i;
+   uint32_t x = 0x9e3779b9u * (seed + 1);
+   for (i = 0; i < STATE_SIZE; i++)
+   {
+      x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+      core_state[i] = (uint8_t)x;
+   }
+}
+
 /* Records the current core state as a checkpoint on 'w' and returns
  * the bytes written. */
 static size_t record(bsv_movie_t *w, uint8_t *buf)
@@ -714,18 +726,6 @@ static void lane_decoder_allocs(void)
          "with no allocation)\n");
 }
 
-/* A state of blocks no checkpoint before it held. */
-static void fill_new_state(unsigned seed)
-{
-   size_t i;
-   uint32_t x = 0x9e3779b9u * (seed + 1);
-   for (i = 0; i < STATE_SIZE; i++)
-   {
-      x ^= x << 13; x ^= x >> 17; x ^= x << 5;
-      core_state[i] = (uint8_t)x;
-   }
-}
-
 static void lane_new_blocks(void)
 {
    bsv_movie_t *w = movie_new(BLOCK_BYTES, SUPERBLOCK_LEN);
@@ -771,6 +771,73 @@ static void lane_new_blocks(void)
 }
 
 #endif
+
+/* Playback copies only what a checkpoint changes.  A superblock the
+ * next sequence repeats is left in cur_save as it is, so a mark put in
+ * one survives the next load; a changed superblock is written over.
+ * A raw state decoded into cur_save in between is no longer what the
+ * sequence describes, and the checkpoint after it is rebuilt whole. */
+static void lane_playback_reuse(void)
+{
+   bsv_movie_t *w      = movie_new(BLOCK_BYTES, SUPERBLOCK_LEN);
+   bsv_movie_t *r      = movie_new(BLOCK_BYTES, SUPERBLOCK_LEN);
+   size_t sb_bytes     = BLOCK_BYTES * SUPERBLOCK_LEN;
+   size_t keep         = 5 * sb_bytes;
+   size_t change       = 3 * sb_bytes;
+   size_t bound        = rzstd_compress_bound(STATE_SIZE);
+   size_t packed       = 0;
+   uint32_t sizes[3];
+   size_t n;
+   bool ok;
+
+   fill_new_state(1);
+   n  = record(w, stream_buf);
+   ok = n > 12 && load(r, stream_buf, n);
+   CHECK(ok && !memcmp(r->cur_save, core_state, STATE_SIZE),
+         "reuse: first checkpoint decodes");
+   CHECK(r->cur_save_valid,
+         "reuse: a decoded checkpoint is not marked as its sequence's");
+
+   core_state[change] ^= 0xFF;
+   n  = record(w, stream_buf);
+   if (ok)
+      r->cur_save[keep] ^= 0x5A;
+   ok = n > 12 && load(r, stream_buf, n);
+   CHECK(ok && r->cur_save[change] == core_state[change],
+         "reuse: the changed superblock was not decoded");
+   CHECK(ok && r->cur_save[keep] == (uint8_t)(core_state[keep] ^ 0x5A),
+         "reuse: an unchanged superblock was copied again");
+   if (ok)
+      r->cur_save[keep] ^= 0x5A;
+   CHECK(ok && !memcmp(r->cur_save, core_state, STATE_SIZE),
+         "reuse: second checkpoint decodes");
+
+   /* A raw state, Zstandard-packed so it is decoded into cur_save
+    * rather than lent from the stream. */
+   fill_new_state(2);
+   CHECK(12 + bound <= sizeof(ckpt) && rzstd_encode(ckpt + 12, bound,
+            core_state, STATE_SIZE, 3, &packed) == RZSTD_PROCESS_END,
+         "reuse: raw fixture");
+   sizes[0] = STATE_SIZE;
+   sizes[1] = STATE_SIZE;
+   sizes[2] = (uint32_t)packed;
+   memcpy(ckpt, sizes, sizeof(sizes));
+   movie_set_stream(r, ckpt, 12 + packed);
+   ok = bsv_movie_load_checkpoint(r, REPLAY_CHECKPOINT2_COMPRESSION_ZSTD,
+         REPLAY_CHECKPOINT2_ENCODING_RAW, REPLAY_CPBEHAVIOR_DESERIALIZE);
+   CHECK(ok && !memcmp(r->cur_save, core_state, STATE_SIZE),
+         "reuse: raw checkpoint decodes");
+
+   fill_new_state(1);
+   core_state[change] ^= 0x0F;
+   n  = record(w, stream_buf);
+   ok = n > 12 && load(r, stream_buf, n);
+   CHECK(ok && !memcmp(r->cur_save, core_state, STATE_SIZE),
+         "reuse: checkpoint after a raw state decodes whole");
+   movie_free(w);
+   movie_free(r);
+   puts("[ok] playback_reuse");
+}
 
 static void lane_slots(void)
 {
@@ -855,6 +922,8 @@ int main(int argc, char **argv)
    if (!only || !strcmp(only, "new_blocks"))
       lane_new_blocks();
 #endif
+   if (!only || !strcmp(only, "playback_reuse"))
+      lane_playback_reuse();
    if (!only || !strcmp(only, "slots"))
       lane_slots();
    if (n_fail)
