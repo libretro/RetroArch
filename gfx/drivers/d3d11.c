@@ -3255,8 +3255,12 @@ static uint32_t d3d11_get_flags(void *data)
    {
       BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_VIEWS);
 #ifdef D3D11_WINDOWS
-      /* Screens in windows of their own, each with its own swapchain */
-      BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_WINDOWS);
+      /* Screens in windows of their own, each with its own swapchain;
+       * not under HDR output */
+#ifdef HAVE_DXGI_HDR
+      if (!retro_atomic_load_acquire_int(&d3d11->texture_hdr_enabled))
+#endif
+         BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_WINDOWS);
 #endif
    }
    if (d3d11 && retro_atomic_load_acquire_int(&d3d11->views.fallback))
@@ -7601,14 +7605,22 @@ static bool d3d11_views_retire(d3d11_video_t *d3d11, d3d11_texture_t *t);
 #define VV_TARGET_RETIRE(drv, t)        d3d11_views_retire(drv, t)
 #include "../video_views_draw.h"
 
-/* Views: not with HDR output, or without their shaders */
+/* Views: not without their shaders. Under HDR output they draw into
+ * the back buffer, which the HDR pass encodes into the swapchain. */
 static bool d3d11_views_allowed(const d3d11_video_t *d3d11)
 {
-   return !d3d11->views.failed
+   return !d3d11->views.failed;
+}
+
+/* Screens in windows of their own: not under HDR output, whose views
+ * the main window's HDR pass encodes */
+static bool d3d11_views_windowed(const d3d11_video_t *d3d11)
+{
 #ifdef HAVE_DXGI_HDR
-      && !(d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
+   return !(d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE);
+#else
+   return true;
 #endif
-      ;
 }
 
 static void d3d11_views_publish(d3d11_video_t *d3d11)
@@ -8727,9 +8739,11 @@ static bool d3d11_window_draw(d3d11_video_t *d3d11,
    video_views_layout_t *layout;
    unsigned dims                  = win->native.dims;
 
+   /* Not under HDR output: it keeps its last image until let go */
    if (     !f->window_screens[w]
          || !win->native.configured || !win->native.presentable
-         || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
+         || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims)
+         || !d3d11_views_windowed(d3d11))
       return false;
    if (!d3d11_window_fit(d3d11, win))
    {
@@ -9009,10 +9023,14 @@ static bool d3d11_gfx_frame_body(
     * writing to a 10-bit HDR10 swapchain) is just a precision downsize
     * that the hardware handles â€” no hidden HDR pass needed. */
    DXGI_FORMAT swapchain_format   = d3d11->chain_formats[d3d11->chain_bit_depth];
+   /* Views under HDR output draw into the back buffer and reach the
+    * swapchain through the HDR pass */
    bool use_back_buffer           = shader_hdr_mode == 0
       || (back_buffer_format != swapchain_format
          && !(back_buffer_format == DXGI_FORMAT_R16G16B16A16_FLOAT
-            && swapchain_format == DXGI_FORMAT_R10G10B10A2_UNORM));
+            && swapchain_format == DXGI_FORMAT_R10G10B10A2_UNORM))
+      || ((d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
+            && video_info->views.num_views);
 #endif
 
 #ifdef HAVE_RECORD_PYROWAVE_D3D11
@@ -9708,6 +9726,10 @@ static bool d3d11_gfx_frame_body(
          || (d3d11->flags & D3D11_ST_FLAG_MENU_ENABLE);
       d3d11_views_render(d3d11, video_info, &video_info->views_layout,
             video_info->dims, &d3d11->views.canvas, view_chains, view_rects,
+#ifdef HAVE_DXGI_HDR
+            ((d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE) && use_back_buffer)
+            ? d3d11->back_buffer.rt_view :
+#endif
             rtv, views_blend, &views_src);
    }
    else
@@ -9853,8 +9875,10 @@ static bool d3d11_gfx_frame_body(
 
    /* As the main thread laid the UI out, also in a frame drawn whole:
     * it lays out later frames whole once it reads the fallback. */
+   /* Under HDR output the UI is drawn whole, through the HDR UI pass */
    views_per_eye = video_views_ui_per_eye(&video_info->views,
-         &video_info->views_layout, d3d11_views_allowed(d3d11));
+         &video_info->views_layout,
+         d3d11_views_allowed(d3d11) && d3d11_views_windowed(d3d11));
    /* A real frame without it frees the UI layer. */
    if (frame && !views_per_eye)
       d3d11_vv_target_drop(d3d11, &d3d11->views.ui_target,
