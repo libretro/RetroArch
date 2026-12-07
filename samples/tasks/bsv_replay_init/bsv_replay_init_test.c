@@ -669,7 +669,9 @@ static void checkpoint_rebind(bsv_movie_t *h, uint8_t *buf, size_t len)
 }
 
 /* A checkpoint whose stored data is @raw_len zero bytes, packed with
- * Zstandard, under the sizes @size and @encoded_size. */
+ * Zstandard, under the sizes @size and @encoded_size.  NULL if the
+ * fixture cannot be built: CHECK does not stop the test, so nothing
+ * may be copied into @buf then. */
 static bsv_movie_t *zstd_checkpoint_handle(uint8_t *buf, size_t buf_len,
       uint32_t size, uint32_t encoded_size, size_t raw_len)
 {
@@ -678,9 +680,14 @@ static bsv_movie_t *zstd_checkpoint_handle(uint8_t *buf, size_t buf_len,
    size_t packed = 0;
    size_t bound  = rzstd_compress_bound(raw_len);
    uint8_t *pack = (uint8_t*)malloc(bound);
-   CHECK(raw_len <= sizeof(zeros) && pack
+   if (!(raw_len <= sizeof(zeros) && pack
          && rzstd_encode(pack, bound, zeros, raw_len, 3, &packed)
-            == RZSTD_PROCESS_END && packed <= buf_len - 12, "zstd fixture");
+            == RZSTD_PROCESS_END && packed <= buf_len - 12))
+   {
+      CHECK(0, "zstd fixture");
+      free(pack);
+      return NULL;
+   }
    memcpy(buf + 12, pack, packed);
    free(pack);
    /* Writes the size words only; the packed bytes follow them. */
@@ -722,24 +729,28 @@ static void lane_checkpoint(void)
     * The sizes agree, so only the decoder's bound on cur_save stops it:
     * Zstandard, so the decoded copy into cur_save is not in place. */
    input_st.bsv_movie_state.flags = 0;
-   h   = zstd_checkpoint_handle(buf, sizeof(buf), 16, 16, 4096);
-   ret = bsv_movie_load_checkpoint(h, REPLAY_CHECKPOINT2_COMPRESSION_ZSTD,
-         REPLAY_CHECKPOINT2_ENCODING_RAW, REPLAY_CPBEHAVIOR_DESERIALIZE);
-   CHECK(!ret, "checkpoint decoding past its state loaded");
-   CHECK(!h->checkpoint_ready, "over-long checkpoint marked ready");
-   CHECK(h->cur_save_size <= 16, "cur_save_size %u for a 16-byte buffer",
-         (unsigned)h->cur_save_size);
-   bsv_movie_free(h);
+   if ((h = zstd_checkpoint_handle(buf, sizeof(buf), 16, 16, 4096)))
+   {
+      ret = bsv_movie_load_checkpoint(h, REPLAY_CHECKPOINT2_COMPRESSION_ZSTD,
+            REPLAY_CHECKPOINT2_ENCODING_RAW, REPLAY_CPBEHAVIOR_DESERIALIZE);
+      CHECK(!ret, "checkpoint decoding past its state loaded");
+      CHECK(!h->checkpoint_ready, "over-long checkpoint marked ready");
+      CHECK(h->cur_save_size <= 16, "cur_save_size %u for a 16-byte buffer",
+            (unsigned)h->cur_save_size);
+      bsv_movie_free(h);
+   }
 
    /* A 4096-byte state whose stored data decodes to 64: the rest
     * would be restored as whatever the decode buffer held. */
    input_st.bsv_movie_state.flags = 0;
-   h   = zstd_checkpoint_handle(buf, sizeof(buf), 4096, 4096, 64);
-   ret = bsv_movie_load_checkpoint(h, REPLAY_CHECKPOINT2_COMPRESSION_ZSTD,
-         REPLAY_CHECKPOINT2_ENCODING_RAW, REPLAY_CPBEHAVIOR_DESERIALIZE);
-   CHECK(!ret, "checkpoint decoding short of its state loaded");
-   CHECK(!h->checkpoint_ready, "short-decoding checkpoint marked ready");
-   bsv_movie_free(h);
+   if ((h = zstd_checkpoint_handle(buf, sizeof(buf), 4096, 4096, 64)))
+   {
+      ret = bsv_movie_load_checkpoint(h, REPLAY_CHECKPOINT2_COMPRESSION_ZSTD,
+            REPLAY_CHECKPOINT2_ENCODING_RAW, REPLAY_CPBEHAVIOR_DESERIALIZE);
+      CHECK(!ret, "checkpoint decoding short of its state loaded");
+      CHECK(!h->checkpoint_ready, "short-decoding checkpoint marked ready");
+      bsv_movie_free(h);
+   }
 
    /* Skipping a checkpoint allocates nothing, so the 16-byte buffer
     * must not come out claiming the skipped one's 4096. */
