@@ -780,14 +780,37 @@ enum companion_cycle_window
    COMPANION_CYCLE_CONTROLS,
    COMPANION_CYCLE_SHADERS
 };
+#define COMPANION_CYCLE_MASK(window) (1u << (window))
+/* The toggle hotkey's window cycle (desktop_menu_toggle_cycle), the same
+ * in every backend: main window, Core Options, Controls, Shaders, main
+ * window again. */
 void companion_core_cycle_reset(companion_core_t *core);
 enum companion_cycle_window companion_core_cycle_current(companion_core_t *core);
 enum companion_cycle_window companion_core_cycle_next(companion_core_t *core);
-/* Keep the desktop behind fullscreen video after a manual options close. */
-bool companion_core_cycle_lower_main_on_options_close(companion_core_t *core);
-/* True when a quick-menu close should return focus in cycle mode. */
-bool companion_core_cycle_return_focus_on_close(companion_core_t *core,
-      enum companion_cycle_window window);
+/* A toggle press: from_retroarch when the video window had it, windows
+ * the COMPANION_CYCLE_MASKs of the windows this backend has. False with
+ * the cycle off (the backend shows its window as it always has); else
+ * *show is the window to bring forward and *hide the quick menu window
+ * to close once it is up (COMPANION_CYCLE_INACTIVE: none). Leaving
+ * fullscreen is not done: from RetroArch the video stays as it is. The
+ * backend calls companion_core_cycle_step_done once both are done. */
+bool companion_core_cycle_step(companion_core_t *core, bool from_retroarch,
+      unsigned windows, enum companion_cycle_window *show,
+      enum companion_cycle_window *hide);
+void companion_core_cycle_step_done(companion_core_t *core);
+/* A key pressed or let go in a companion window (auto-repeats left out),
+ * as a RETROK_*: true when it is the toggle hotkey (with the enable
+ * hotkey held, where one is bound) and the cycle is on. */
+bool companion_core_cycle_key(companion_core_t *core, unsigned key, bool down);
+/* The application lost the focus: the cycle starts over. */
+void companion_core_cycle_deactivate(companion_core_t *core);
+#define COMPANION_CYCLE_RETURN_FOCUS (1u << 0) /* to the video window */
+#define COMPANION_CYCLE_LOWER_MAIN   (1u << 1) /* main window behind video */
+/* A quick menu window was hidden or closed (was_active: it had the
+ * focus): what the backend does next, COMPANION_CYCLE_* flags. The
+ * cycle starts over. Nothing while a step is under way. */
+unsigned companion_core_cycle_window_hidden(companion_core_t *core,
+      enum companion_cycle_window window, bool was_active);
 /* Request video focus only if the foreground still belongs to this handoff. */
 void companion_core_cycle_focus_video(uintptr_t main_window, uintptr_t dialog_window);
 /* True when RetroArch started in fullscreen (a companion may prefer to

@@ -171,6 +171,11 @@ const char *msg_hash_to_str(enum msg_hash_enums msg)
    }
 }
 
+/* The binds input_config_bind() reads; the cycle test sets the toggle
+ * and enable hotkeys. */
+static struct retro_keybind stub_user_binds[RARCH_BIND_LIST_END];
+struct retro_keybind *input_config_binds[MAX_USERS] = { stub_user_binds };
+
 /* retroarch_ctl (core_option_manager asks whether a core is running). */
 bool retroarch_ctl(enum rarch_ctl_state state, void *data)
 {

@@ -106,6 +106,10 @@ struct companion_core
    companion_callbacks_t cb;
    void *ud;
    enum companion_cycle_window cycle_window;
+   /* a step under way (its windows still showing and hiding), the
+    * enable hotkey held in a companion window */
+   bool cycle_stepping;
+   bool cycle_hotkey_held;
 
    /* Controller shortcuts as last read: each row's number, combinations
     * first; 0 is an empty row's, which adds the lowest number free */
@@ -4608,25 +4612,131 @@ enum companion_cycle_window companion_core_cycle_next(companion_core_t *core)
    return core->cycle_window;
 }
 
-bool companion_core_cycle_lower_main_on_options_close(companion_core_t *core)
-{
-   settings_t *settings           = config_get_ptr();
-   video_driver_state_t *video_st = video_state_get_ptr();
-   return core && settings && video_st
-      && settings->bools.desktop_menu_toggle_cycle
-      && core->cycle_window == COMPANION_CYCLE_CORE_OPTIONS
-      && (settings->bools.video_fullscreen
-         || ((uint32_t)retro_atomic_load_relaxed_int(&video_st->flags)
-            & VIDEO_FLAG_FORCE_FULLSCREEN));
-}
-
-bool companion_core_cycle_return_focus_on_close(companion_core_t *core,
-      enum companion_cycle_window window)
+static bool companion_cycle_enabled(void)
 {
    settings_t *settings = config_get_ptr();
-   return core && settings && settings->bools.desktop_menu_toggle_cycle
-      && window >= COMPANION_CYCLE_CORE_OPTIONS
-      && window <= COMPANION_CYCLE_SHADERS;
+   return settings && settings->bools.desktop_menu_toggle_cycle;
+}
+
+static bool companion_cycle_is_quick(enum companion_cycle_window window)
+{
+   return window >= COMPANION_CYCLE_CORE_OPTIONS
+       && window <= COMPANION_CYCLE_SHADERS;
+}
+
+/* Whether a window the backend has can be shown now: Controls are a
+ * running core's (Qt's View > Controls is greyed out without one). */
+static bool companion_cycle_available(enum companion_cycle_window window)
+{
+   if (window == COMPANION_CYCLE_CONTROLS)
+   {
+      const char *core_path = path_get(RARCH_PATH_CORE);
+      return core_path && *core_path
+         && retroarch_ctl(RARCH_CTL_IS_CORE_LOADED, (void*)core_path);
+   }
+   return true;
+}
+
+bool companion_core_cycle_step(companion_core_t *core, bool from_retroarch,
+      unsigned windows, enum companion_cycle_window *show,
+      enum companion_cycle_window *hide)
+{
+   enum companion_cycle_window previous, next;
+   *show = COMPANION_CYCLE_INACTIVE;
+   *hide = COMPANION_CYCLE_INACTIVE;
+   if (!core)
+      return false;
+   if (!companion_cycle_enabled())
+   {
+      core->cycle_window = COMPANION_CYCLE_INACTIVE;
+      return false;
+   }
+   core->cycle_stepping = true;
+   previous             = core->cycle_window;
+   if (from_retroarch)
+      core->cycle_window = COMPANION_CYCLE_INACTIVE;
+   else if (companion_cycle_is_quick(previous))
+      *hide = previous;
+   /* Ends within a round: the main window is always there */
+   for (;;)
+   {
+      next = companion_core_cycle_next(core);
+      if (next == COMPANION_CYCLE_MAIN)
+         break;
+      if (     (windows & COMPANION_CYCLE_MASK(next))
+            && companion_cycle_available(next))
+         break;
+   }
+   /* From RetroArch the video stays as it is: fullscreen stays */
+   if (next == COMPANION_CYCLE_MAIN && from_retroarch)
+      companion_core_prepare_show_window_no_fullscreen(core);
+   if (*hide == next)
+      *hide = COMPANION_CYCLE_INACTIVE;
+   *show = next;
+   return true;
+}
+
+void companion_core_cycle_step_done(companion_core_t *core)
+{
+   if (core)
+      core->cycle_stepping = false;
+}
+
+bool companion_core_cycle_key(companion_core_t *core, unsigned key, bool down)
+{
+   const struct retro_keybind *toggle_bind, *enable_bind;
+   unsigned toggle_key, enable_key;
+   if (!core || key == RETROK_UNKNOWN || !companion_cycle_enabled())
+      return false;
+   toggle_bind = input_config_bind(0, RARCH_UI_COMPANION_TOGGLE);
+   enable_bind = input_config_bind(0, RARCH_ENABLE_HOTKEY);
+   toggle_key  = toggle_bind ? RETRO_KEYBIND_KEY(toggle_bind) : RETROK_UNKNOWN;
+   enable_key  = enable_bind ? RETRO_KEYBIND_KEY(enable_bind) : RETROK_UNKNOWN;
+   if (enable_key != RETROK_UNKNOWN && key == enable_key)
+      core->cycle_hotkey_held = down;
+   return down
+      && toggle_key != RETROK_UNKNOWN
+      && key == toggle_key
+      && (     !enable_bind
+            || !RETRO_KEYBIND_VALID(enable_bind)
+            || enable_key == RETROK_UNKNOWN
+            || enable_key == toggle_key
+            || core->cycle_hotkey_held);
+}
+
+void companion_core_cycle_deactivate(companion_core_t *core)
+{
+   if (!core)
+      return;
+   core->cycle_hotkey_held = false;
+   if (!core->cycle_stepping)
+      core->cycle_window = COMPANION_CYCLE_INACTIVE;
+}
+
+unsigned companion_core_cycle_window_hidden(companion_core_t *core,
+      enum companion_cycle_window window, bool was_active)
+{
+   unsigned flags = 0;
+   if (!core || core->cycle_stepping)
+      return 0;
+   if (companion_cycle_enabled())
+   {
+      video_driver_state_t *video_st = video_state_get_ptr();
+      settings_t *settings           = config_get_ptr();
+      if (was_active && companion_cycle_is_quick(window))
+         flags |= COMPANION_CYCLE_RETURN_FOCUS;
+      /* Core Options closed by hand over fullscreen video: the main
+       * window goes back behind it */
+      if (     window == COMPANION_CYCLE_CORE_OPTIONS
+            && core->cycle_window == COMPANION_CYCLE_CORE_OPTIONS
+            && video_st
+            && (settings->bools.video_fullscreen
+               || ((uint32_t)retro_atomic_load_relaxed_int(&video_st->flags)
+                  & VIDEO_FLAG_FORCE_FULLSCREEN)))
+         flags |= COMPANION_CYCLE_LOWER_MAIN;
+   }
+   core->cycle_window = COMPANION_CYCLE_INACTIVE;
+   return flags;
 }
 
 void companion_core_cycle_focus_video(uintptr_t main_window, uintptr_t dialog_window)

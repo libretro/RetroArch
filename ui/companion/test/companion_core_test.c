@@ -1851,40 +1851,126 @@ static void test_window_cycle(void)
    int saved_flags = retro_atomic_load_relaxed_int(&video_st->flags);
    bool saved_cycle = test_settings.bools.desktop_menu_toggle_cycle;
    bool saved_fullscreen = test_settings.bools.video_fullscreen;
+   unsigned all = COMPANION_CYCLE_MASK(COMPANION_CYCLE_MAIN)
+      | COMPANION_CYCLE_MASK(COMPANION_CYCLE_CORE_OPTIONS)
+      | COMPANION_CYCLE_MASK(COMPANION_CYCLE_CONTROLS)
+      | COMPANION_CYCLE_MASK(COMPANION_CYCLE_SHADERS);
+   enum companion_cycle_window show, hide;
    retro_atomic_store_release_int(&video_st->flags, 0);
-   test_settings.bools.desktop_menu_toggle_cycle = true;
+   test_settings.bools.desktop_menu_toggle_cycle = false;
    test_settings.bools.video_fullscreen = true;
+
+   CHECK(!companion_core_cycle_step(c, true, all, &show, &hide),
+         "cycle off: the backend's own toggle");
+   test_settings.bools.desktop_menu_toggle_cycle = true;
    CHECK(companion_core_cycle_current(c) == COMPANION_CYCLE_INACTIVE,
          "cycle starts inactive");
-   CHECK(companion_core_cycle_next(c) == COMPANION_CYCLE_MAIN, "cycle opens main");
-   CHECK(!companion_core_cycle_return_focus_on_close(c, COMPANION_CYCLE_MAIN), "main is not a quick menu window");
-   CHECK(companion_core_cycle_return_focus_on_close(c, COMPANION_CYCLE_CORE_OPTIONS), "manually opened options return focus");
-   CHECK(!companion_core_cycle_lower_main_on_options_close(c), "main is not an options close");
-   CHECK(companion_core_cycle_next(c) == COMPANION_CYCLE_CORE_OPTIONS, "cycle opens core options");
-   CHECK(companion_core_cycle_return_focus_on_close(c, COMPANION_CYCLE_CORE_OPTIONS), "options close returns focus");
-   CHECK(companion_core_cycle_lower_main_on_options_close(c), "fullscreen options close lowers main");
-   test_settings.bools.video_fullscreen = false;
-   CHECK(companion_core_cycle_return_focus_on_close(c, COMPANION_CYCLE_CORE_OPTIONS), "windowed options close returns focus");
-   CHECK(!companion_core_cycle_lower_main_on_options_close(c), "windowed options close keeps main");
-   retro_atomic_store_release_int(&video_st->flags, VIDEO_FLAG_FORCE_FULLSCREEN);
-   CHECK(companion_core_cycle_lower_main_on_options_close(c), "forced fullscreen options close lowers main");
-   test_settings.bools.desktop_menu_toggle_cycle = false;
-   CHECK(!companion_core_cycle_return_focus_on_close(c, COMPANION_CYCLE_CORE_OPTIONS), "disabled cycle does not return focus");
-   CHECK(!companion_core_cycle_lower_main_on_options_close(c), "disabled cycle keeps main");
-   test_settings.bools.desktop_menu_toggle_cycle = true;
-   CHECK(companion_core_cycle_next(c) == COMPANION_CYCLE_CONTROLS, "cycle opens controls");
-   CHECK(companion_core_cycle_return_focus_on_close(c, COMPANION_CYCLE_CONTROLS), "controls close returns focus");
-   CHECK(!companion_core_cycle_lower_main_on_options_close(c), "controls close keeps main");
-   CHECK(companion_core_cycle_next(c) == COMPANION_CYCLE_SHADERS, "cycle opens shaders");
-   CHECK(companion_core_cycle_return_focus_on_close(c, COMPANION_CYCLE_SHADERS), "shaders close returns focus");
-   CHECK(companion_core_cycle_next(c) == COMPANION_CYCLE_MAIN, "cycle returns to main");
-   CHECK(companion_core_cycle_next(c) == COMPANION_CYCLE_CORE_OPTIONS, "cycle repeats");
+
+   /* From RetroArch: the main window, nothing to hide */
+   CHECK(companion_core_cycle_step(c, true, all, &show, &hide)
+         && show == COMPANION_CYCLE_MAIN && hide == COMPANION_CYCLE_INACTIVE,
+         "first press opens main");
+   CHECK(companion_core_cycle_window_hidden(c, COMPANION_CYCLE_CORE_OPTIONS, true) == 0,
+         "nothing reported while a step is under way");
+   companion_core_cycle_step_done(c);
+   /* Next: Core Options. Controls need a running core (none here), so
+    * the press after goes on to Shaders, hiding Core Options. */
+   CHECK(companion_core_cycle_step(c, false, all, &show, &hide)
+         && show == COMPANION_CYCLE_CORE_OPTIONS && hide == COMPANION_CYCLE_INACTIVE,
+         "second press opens core options");
+   companion_core_cycle_step_done(c);
+   CHECK(companion_core_cycle_step(c, false, all, &show, &hide)
+         && show == COMPANION_CYCLE_SHADERS && hide == COMPANION_CYCLE_CORE_OPTIONS,
+         "controls without a core are skipped");
+   companion_core_cycle_step_done(c);
+   CHECK(companion_core_cycle_step(c, false, all, &show, &hide)
+         && show == COMPANION_CYCLE_MAIN && hide == COMPANION_CYCLE_SHADERS,
+         "cycle returns to main");
+   companion_core_cycle_step_done(c);
+
+   /* A backend without Core Options or Shaders: main only */
+   CHECK(companion_core_cycle_step(c, false,
+            COMPANION_CYCLE_MASK(COMPANION_CYCLE_MAIN), &show, &hide)
+         && show == COMPANION_CYCLE_MAIN,
+         "windows a backend lacks are skipped");
+   companion_core_cycle_step_done(c);
+
+   /* Closing Core Options by hand over fullscreen video */
    companion_core_cycle_reset(c);
-   CHECK(companion_core_cycle_return_focus_on_close(c, COMPANION_CYCLE_SHADERS), "manually opened shaders return focus after reset");
-   CHECK(companion_core_cycle_next(c) == COMPANION_CYCLE_MAIN, "reset starts at main");
+   companion_core_cycle_step(c, true, all, &show, &hide);
+   companion_core_cycle_step_done(c);
+   companion_core_cycle_step(c, false, all, &show, &hide);
+   companion_core_cycle_step_done(c);
+   CHECK(companion_core_cycle_window_hidden(c, COMPANION_CYCLE_CORE_OPTIONS, true)
+         == (COMPANION_CYCLE_RETURN_FOCUS | COMPANION_CYCLE_LOWER_MAIN),
+         "fullscreen options close returns focus and lowers main");
+   CHECK(companion_core_cycle_current(c) == COMPANION_CYCLE_INACTIVE,
+         "a close starts the cycle over");
+   test_settings.bools.video_fullscreen = false;
+   companion_core_cycle_step(c, true, all, &show, &hide);
+   companion_core_cycle_step_done(c);
+   companion_core_cycle_step(c, false, all, &show, &hide);
+   companion_core_cycle_step_done(c);
+   CHECK(companion_core_cycle_window_hidden(c, COMPANION_CYCLE_CORE_OPTIONS, true)
+         == COMPANION_CYCLE_RETURN_FOCUS, "windowed options close keeps main");
+   retro_atomic_store_release_int(&video_st->flags, VIDEO_FLAG_FORCE_FULLSCREEN);
+   companion_core_cycle_step(c, true, all, &show, &hide);
+   companion_core_cycle_step_done(c);
+   companion_core_cycle_step(c, false, all, &show, &hide);
+   companion_core_cycle_step_done(c);
+   CHECK(companion_core_cycle_window_hidden(c, COMPANION_CYCLE_CORE_OPTIONS, false)
+         == COMPANION_CYCLE_LOWER_MAIN, "forced fullscreen lowers main, not focused: no focus");
+   CHECK(companion_core_cycle_window_hidden(c, COMPANION_CYCLE_SHADERS, true)
+         == COMPANION_CYCLE_RETURN_FOCUS, "a manually opened window returns focus");
+   CHECK(companion_core_cycle_window_hidden(c, COMPANION_CYCLE_MAIN, true) == 0,
+         "main is not a quick menu window");
+   test_settings.bools.desktop_menu_toggle_cycle = false;
+   CHECK(companion_core_cycle_window_hidden(c, COMPANION_CYCLE_SHADERS, true) == 0,
+         "cycle off: nothing to do on a close");
+   test_settings.bools.desktop_menu_toggle_cycle = true;
+
+   /* Losing the focus starts over, except mid-step */
+   companion_core_cycle_step(c, true, all, &show, &hide);
+   companion_core_cycle_deactivate(c);
+   CHECK(companion_core_cycle_current(c) == COMPANION_CYCLE_MAIN,
+         "deactivation mid-step keeps the cycle");
+   companion_core_cycle_step_done(c);
+   companion_core_cycle_deactivate(c);
+   CHECK(companion_core_cycle_current(c) == COMPANION_CYCLE_INACTIVE,
+         "deactivation starts over");
+
    test_settings.bools.desktop_menu_toggle_cycle = saved_cycle;
    test_settings.bools.video_fullscreen = saved_fullscreen;
    retro_atomic_store_release_int(&video_st->flags, saved_flags);
+   companion_core_free(c);
+}
+
+/* The toggle hotkey seen in a companion window: alone, or with the
+ * enable hotkey held where one is bound. */
+static void test_window_cycle_key(void)
+{
+   companion_core_t *c = make_core();
+   bool saved_cycle = test_settings.bools.desktop_menu_toggle_cycle;
+   struct retro_keybind saved_toggle = input_config_binds[0][RARCH_UI_COMPANION_TOGGLE];
+   struct retro_keybind saved_enable = input_config_binds[0][RARCH_ENABLE_HOTKEY];
+   test_settings.bools.desktop_menu_toggle_cycle = true;
+   input_config_binds[0][RARCH_UI_COMPANION_TOGGLE].attr = RETRO_KEYBIND_ATTR(RETROK_F6, RETRO_KEYBIND_MBUTTON_NONE, true);
+   input_config_binds[0][RARCH_ENABLE_HOTKEY].attr = RETRO_KEYBIND_ATTR(RETROK_UNKNOWN, RETRO_KEYBIND_MBUTTON_NONE, false);
+   CHECK(companion_core_cycle_key(c, RETROK_F6, true), "toggle key steps");
+   CHECK(!companion_core_cycle_key(c, RETROK_F6, false), "its release does not");
+   CHECK(!companion_core_cycle_key(c, RETROK_F5, true), "another key does not");
+   input_config_binds[0][RARCH_ENABLE_HOTKEY].attr = RETRO_KEYBIND_ATTR(RETROK_RCTRL, RETRO_KEYBIND_MBUTTON_NONE, true);
+   CHECK(!companion_core_cycle_key(c, RETROK_F6, true), "enable hotkey not held");
+   companion_core_cycle_key(c, RETROK_RCTRL, true);
+   CHECK(companion_core_cycle_key(c, RETROK_F6, true), "enable hotkey held");
+   companion_core_cycle_deactivate(c);
+   CHECK(!companion_core_cycle_key(c, RETROK_F6, true), "focus loss lets go of the enable hotkey");
+   test_settings.bools.desktop_menu_toggle_cycle = false;
+   companion_core_cycle_key(c, RETROK_RCTRL, true);
+   CHECK(!companion_core_cycle_key(c, RETROK_F6, true), "cycle off: no step");
+   input_config_binds[0][RARCH_UI_COMPANION_TOGGLE] = saved_toggle;
+   input_config_binds[0][RARCH_ENABLE_HOTKEY] = saved_enable;
+   test_settings.bools.desktop_menu_toggle_cycle = saved_cycle;
    companion_core_free(c);
 }
 
@@ -2991,6 +3077,7 @@ int main(void)
    test_shader_passes();
    test_settings_table();
    test_window_cycle();
+   test_window_cycle_key();
    test_quick_menu_opacity();
    test_desktop_setting_reset();
    test_shortcuts();

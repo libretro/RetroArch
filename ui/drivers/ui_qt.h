@@ -858,8 +858,6 @@ private:
    unsigned m_failedThumbnails;
    bool m_playlistThumbnailDownloadWasCanceled;
    bool m_hasBeenShown;
-   bool m_windowCycleClosing;
-   bool m_windowCycleHotkeyHeld;
    float m_quickMenuOpacity;
    QPointer<QWidget> m_windowCycleActiveQuickWindow;
    QPointer<QWidget> m_windowCycleClosedWindow;
@@ -887,6 +885,8 @@ protected:
    bool eventFilter(QObject *obj, QEvent *event);
    friend class WindowCycleFilter;
    bool windowCycleEvent(QObject *obj, QEvent *event);
+   QWidget *cycleWidget(enum companion_cycle_window window);
+   enum companion_cycle_window cycleWindowOf(const QObject *obj);
 };
 
 Q_DECLARE_METATYPE(ThumbnailWidget)

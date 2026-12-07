@@ -1797,8 +1797,6 @@ MainWindow::MainWindow(QWidget *parent) :
    ,m_failedThumbnails(0)
    ,m_playlistThumbnailDownloadWasCanceled(false)
    ,m_hasBeenShown(false)
-   ,m_windowCycleClosing(false)
-   ,m_windowCycleHotkeyHeld(false)
    ,m_quickMenuOpacity(-1.0f)
    ,m_windowCycleActiveQuickWindow(NULL)
    ,m_windowCycleClosedWindow(NULL)
@@ -3110,17 +3108,60 @@ void MainWindow::onGotReloadShaderParams()
 #endif
 }
 
+/* The cycle's window, and back; NULL / INACTIVE for any other */
+QWidget *MainWindow::cycleWidget(enum companion_cycle_window window)
+{
+   switch (window)
+   {
+      case COMPANION_CYCLE_MAIN:
+         return this;
+      case COMPANION_CYCLE_CORE_OPTIONS:
+         return m_coreOptionsDialog;
+      case COMPANION_CYCLE_CONTROLS:
+         return m_controlsDialog;
+      case COMPANION_CYCLE_SHADERS:
+#if defined(HAVE_MENU) && (defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL))
+         return m_shaderParamsDialog;
+#endif
+      default:
+         break;
+   }
+   return NULL;
+}
+
+enum companion_cycle_window MainWindow::cycleWindowOf(const QObject *obj)
+{
+   unsigned i;
+   if (!obj)
+      return COMPANION_CYCLE_INACTIVE;
+   for (i = COMPANION_CYCLE_MAIN; i <= COMPANION_CYCLE_SHADERS; i++)
+      if (obj == cycleWidget((enum companion_cycle_window)i))
+         return (enum companion_cycle_window)i;
+   return COMPANION_CYCLE_INACTIVE;
+}
+
+/* The toggle hotkey: the shared cycle picks the window (see
+ * companion_core_cycle_step), this shows it */
 void MainWindow::toggleWindowCycle(bool fromRetroArch)
 {
    companion_core_t *core = ui_companion_qt_core();
-   enum companion_cycle_window previous;
-   enum companion_cycle_window next;
-   QWidget *oldWindow = NULL;
+   enum companion_cycle_window showWindow, hideWindow;
+   unsigned windows = COMPANION_CYCLE_MASK(COMPANION_CYCLE_MAIN);
+   QWidget *target;
+   QWidget *oldWindow;
    m_cycleFocusTimer->stop();
 
-   if (!config_get_ptr()->bools.desktop_menu_toggle_cycle)
+   if (m_coreOptionsDialog)
+      windows |= COMPANION_CYCLE_MASK(COMPANION_CYCLE_CORE_OPTIONS);
+   if (m_controlsDialog)
+      windows |= COMPANION_CYCLE_MASK(COMPANION_CYCLE_CONTROLS);
+#if defined(HAVE_MENU) && (defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL))
+   if (m_shaderParamsDialog)
+      windows |= COMPANION_CYCLE_MASK(COMPANION_CYCLE_SHADERS);
+#endif
+
+   if (!companion_core_cycle_step(core, fromRetroArch, windows, &showWindow, &hideWindow))
    {
-      companion_core_cycle_reset(core);
       companion_core_prepare_show_window(core);
       activateWindow();
       raise();
@@ -3130,65 +3171,35 @@ void MainWindow::toggleWindowCycle(bool fromRetroArch)
       return;
    }
 
-   m_windowCycleClosing = true;
-   previous = companion_core_cycle_current(core);
-   if (fromRetroArch)
-      companion_core_cycle_reset(core);
-   else
+   switch (showWindow)
    {
-      if (previous == COMPANION_CYCLE_CORE_OPTIONS && m_coreOptionsDialog)
-         oldWindow = m_coreOptionsDialog;
-      else if (previous == COMPANION_CYCLE_CONTROLS && m_controlsDialog)
-         oldWindow = m_controlsDialog;
-#if defined(HAVE_MENU) && (defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL))
-      else if (previous == COMPANION_CYCLE_SHADERS && m_shaderParamsDialog)
-         oldWindow = m_shaderParamsDialog;
-#endif
-   }
-
-   do
-   {
-      QWidget *target = NULL;
-      next = companion_core_cycle_next(core);
-      switch (next)
-      {
-      case COMPANION_CYCLE_MAIN:
-         if (fromRetroArch)
-            companion_core_prepare_show_window_no_fullscreen(core);
-         target = this;
-         break;
       case COMPANION_CYCLE_CORE_OPTIONS:
          onCoreOptionsClicked();
-         target = m_coreOptionsDialog;
          break;
       case COMPANION_CYCLE_CONTROLS:
          onControlsClicked();
-         target = m_controlsDialog;
          break;
       case COMPANION_CYCLE_SHADERS:
-#if defined(HAVE_MENU) && (defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL))
          onShaderParamsClicked();
-         target = m_shaderParamsDialog;
-#endif
          break;
       default:
          break;
-      }
-
-      if (target && (target == this || target->isVisible()))
-      {
-         target->show();
-         if (target != this)
-            lower();
-         target->raise();
-         target->activateWindow();
-         /* Closing the focused dialog first can raise the main window. */
-         if (oldWindow && oldWindow != target)
-            oldWindow->close();
-         break;
-      }
-   } while (next != COMPANION_CYCLE_INACTIVE);
-   m_windowCycleClosing = false;
+   }
+   target    = cycleWidget(showWindow);
+   oldWindow = cycleWidget(hideWindow);
+   if (target)
+   {
+      target->show();
+      if (target != this)
+         lower();
+      target->raise();
+      target->activateWindow();
+   }
+   /* Closed after the next is up: closing the focused dialog first can
+    * raise the main window. */
+   if (oldWindow && oldWindow != target)
+      oldWindow->close();
+   companion_core_cycle_step_done(core);
 }
 
 void MainWindow::onCycleReturnFocus()
@@ -6412,104 +6423,69 @@ void MainWindow::showEvent(QShowEvent *event)
  * an event twice. */
 bool MainWindow::windowCycleEvent(QObject *obj, QEvent *event)
 {
-   if (event->type() == QEvent::WindowActivate && obj->isWidgetType()
-         && static_cast<QWidget*>(obj)->isWindow())
+   companion_core_t *core = ui_companion_qt_core();
+   switch (event->type())
    {
-      if (obj == m_coreOptionsDialog || obj == m_controlsDialog
-#if defined(HAVE_MENU) && (defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL))
-            || obj == m_shaderParamsDialog
-#endif
-            )
-         m_windowCycleActiveQuickWindow = static_cast<QWidget*>(obj);
-      else
-         m_windowCycleActiveQuickWindow = NULL;
-   }
-
-   if ((event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease)
-         && config_get_ptr()->bools.desktop_menu_toggle_cycle
-         && !ControlsDialog::detectActive()
-#ifdef HAVE_MENU
-         && !BindButton::captureActive()
-#endif
-         )
-   {
-      QKeyEvent *keyEvent = static_cast<QKeyEvent*>(event);
-      if (!keyEvent->isAutoRepeat())
+      case QEvent::WindowActivate:
+         if (obj->isWidgetType() && static_cast<QWidget*>(obj)->isWindow())
+         {
+            enum companion_cycle_window window = cycleWindowOf(obj);
+            m_windowCycleActiveQuickWindow = (window > COMPANION_CYCLE_MAIN)
+               ? static_cast<QWidget*>(obj) : NULL;
+         }
+         break;
+      case QEvent::KeyPress:
+      case QEvent::KeyRelease:
       {
-         const struct retro_keybind *toggleBind = input_config_bind(0, RARCH_UI_COMPANION_TOGGLE);
-         const struct retro_keybind *enableBind = input_config_bind(0, RARCH_ENABLE_HOTKEY);
-         unsigned key = qt_bind_key_to_retrok(keyEvent);
-         bool down = (event->type() == QEvent::KeyPress);
-         unsigned toggleKey = toggleBind ? RETRO_KEYBIND_KEY(toggleBind) : RETROK_UNKNOWN;
-         unsigned enableKey = enableBind ? RETRO_KEYBIND_KEY(enableBind) : RETROK_UNKNOWN;
-
-         if (enableKey != RETROK_UNKNOWN && key == enableKey)
-            m_windowCycleHotkeyHeld = down;
-
-         QWidget *activeWindow = QApplication::activeWindow();
-         bool cycleWindowActive = activeWindow == this
-            || activeWindow == m_coreOptionsDialog
-            || activeWindow == m_controlsDialog;
-#if defined(HAVE_MENU) && (defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL))
-         cycleWindowActive = cycleWindowActive || activeWindow == m_shaderParamsDialog;
+         QKeyEvent *keyEvent = static_cast<QKeyEvent*>(event);
+         if (     !config_get_ptr()->bools.desktop_menu_toggle_cycle
+               || keyEvent->isAutoRepeat()
+               || ControlsDialog::detectActive()
+#ifdef HAVE_MENU
+               || BindButton::captureActive()
 #endif
-
-         if (down && key == toggleKey && toggleKey != RETROK_UNKNOWN
-               && (!enableBind || !RETRO_KEYBIND_VALID(enableBind)
-                  || enableKey == RETROK_UNKNOWN
-                  || m_windowCycleHotkeyHeld || enableKey == toggleKey)
-               && config_get_ptr()->bools.desktop_menu_toggle_cycle
-               && cycleWindowActive)
+               )
+            break;
+         if (     companion_core_cycle_key(core, qt_bind_key_to_retrok(keyEvent),
+                     event->type() == QEvent::KeyPress)
+               && cycleWindowOf(QApplication::activeWindow()) != COMPANION_CYCLE_INACTIVE)
          {
             toggleWindowCycle(false);
             keyEvent->accept();
             return true;
          }
+         break;
       }
-   }
-
-   if (event->type() == QEvent::ApplicationDeactivate)
-   {
-      m_windowCycleHotkeyHeld = false;
-      m_windowCycleActiveQuickWindow = NULL;
-      if (!m_windowCycleClosing)
-         companion_core_cycle_reset(ui_companion_qt_core());
-   }
-
-   /* Escape hides a QDialog without a Close event; an ignored Close
-    * should not reset the cycle before the dialog actually hides. */
-   if (event->type() == QEvent::Hide
-         && !m_windowCycleClosing
-         && (obj == m_coreOptionsDialog || obj == m_controlsDialog
-#if defined(HAVE_MENU) && (defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL))
-            || obj == m_shaderParamsDialog
-#endif
-            ))
-   {
-      enum companion_cycle_window closed = COMPANION_CYCLE_INACTIVE;
-      if (obj == m_coreOptionsDialog)
-         closed = COMPANION_CYCLE_CORE_OPTIONS;
-      else if (obj == m_controlsDialog)
-         closed = COMPANION_CYCLE_CONTROLS;
-#if defined(HAVE_MENU) && (defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL))
-      else if (obj == m_shaderParamsDialog)
-         closed = COMPANION_CYCLE_SHADERS;
-#endif
-      if (obj == m_windowCycleActiveQuickWindow
-            && companion_core_cycle_return_focus_on_close(ui_companion_qt_core(), closed))
-      {
-         m_windowCycleClosedWindow = static_cast<QWidget*>(obj);
-         /* Let the window manager process the hide before requesting focus. */
-         m_cycleFocusTimer->start(0);
-      }
-      if (obj == m_windowCycleActiveQuickWindow)
+      case QEvent::ApplicationDeactivate:
          m_windowCycleActiveQuickWindow = NULL;
-      if (obj == m_coreOptionsDialog
-            && companion_core_cycle_lower_main_on_options_close(ui_companion_qt_core()))
-         lower();
-      companion_core_cycle_reset(ui_companion_qt_core());
+         companion_core_cycle_deactivate(core);
+         break;
+      case QEvent::Hide:
+      {
+         /* Escape hides a QDialog without a Close event; an ignored
+          * Close should not reset the cycle before the dialog hides. */
+         enum companion_cycle_window window = cycleWindowOf(obj);
+         unsigned todo;
+         bool wasActive;
+         if (window <= COMPANION_CYCLE_MAIN)
+            break;
+         wasActive = (obj == m_windowCycleActiveQuickWindow);
+         todo      = companion_core_cycle_window_hidden(core, window, wasActive);
+         if (wasActive)
+            m_windowCycleActiveQuickWindow = NULL;
+         if (todo & COMPANION_CYCLE_RETURN_FOCUS)
+         {
+            m_windowCycleClosedWindow = static_cast<QWidget*>(obj);
+            /* Let the window manager process the hide first */
+            m_cycleFocusTimer->start(0);
+         }
+         if (todo & COMPANION_CYCLE_LOWER_MAIN)
+            lower();
+         break;
+      }
+      default:
+         break;
    }
-
    return false;
 }
 
