@@ -54,8 +54,7 @@
 #endif
 
 #ifdef HAVE_X11
-#include <X11/Xlib.h>
-#include <X11/Xatom.h>
+#include "../../gfx/common/x11_common.h"
 #endif
 
 #include "../../configuration.h"
@@ -4654,48 +4653,7 @@ void companion_core_cycle_focus_video(uintptr_t main_window, uintptr_t dialog_wi
 #ifdef HAVE_X11
    if (video_st->display_type == RARCH_DISPLAY_X11)
    {
-      Display *display = XOpenDisplay(NULL);
-      if (display)
-      {
-         Atom actual, active = XInternAtom(display, "_NET_ACTIVE_WINDOW", False);
-         int format;
-         unsigned long count, remaining;
-         unsigned char *data = NULL;
-         Window foreground = None;
-         int result = XGetWindowProperty(display, DefaultRootWindow(display),
-               active, 0, 1, False, XA_WINDOW, &actual, &format, &count,
-               &remaining, &data);
-         if (result == Success && actual == XA_WINDOW && format == 32 && count == 1)
-            foreground = *(Window*)data;
-         if (data)
-            XFree(data);
-         if (foreground == (Window)main_window
-               || foreground == (Window)dialog_window
-               || foreground == (Window)video_st->window)
-         {
-            XEvent event;
-            Status sent;
-            memset(&event, 0, sizeof(event));
-            event.xclient.type         = ClientMessage;
-            event.xclient.window       = (Window)video_st->window;
-            event.xclient.message_type = active;
-            event.xclient.format       = 32;
-            event.xclient.data.l[0]    = 1;
-            event.xclient.data.l[1]    = CurrentTime;
-            event.xclient.data.l[2]    = (long)foreground;
-            sent = XSendEvent(display, DefaultRootWindow(display), False,
-                  SubstructureRedirectMask | SubstructureNotifyMask, &event);
-            XCloseDisplay(display);
-            if (!sent)
-               RARCH_WARN("[Companion] Could not request video window focus.\n");
-            return;
-         }
-         XCloseDisplay(display);
-         if (result != Success || actual != XA_WINDOW || format != 32 || count != 1)
-            RARCH_WARN("[Companion] Cannot determine the active X11 window for focus handoff.\n");
-         return;
-      }
-      RARCH_WARN("[Companion] Cannot open the X11 display for focus handoff.\n");
+      x11_video_refocus_from(main_window, dialog_window);
       return;
    }
 #endif

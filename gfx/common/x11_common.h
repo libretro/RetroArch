@@ -86,6 +86,10 @@ void x11_get_video_size(void *data, unsigned *dims);
 
 bool x11_has_focus(void *data);
 
+/* Focus back to the video window while the active window is still one of
+ * the two given (a companion window that just closed, its parent) */
+bool x11_video_refocus_from(uintptr_t first, uintptr_t second);
+
 bool x11_has_focus_internal(void *data);
 
 /* False while the window is unmapped; see gfx_ctx_driver_t::presentable. */
