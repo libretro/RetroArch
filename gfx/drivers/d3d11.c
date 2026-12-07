@@ -646,6 +646,8 @@ typedef struct
        * and the tonemap to SDR, made the first time one is needed */
       D3D11Buffer           hdr_ubo;
       d3d11_shader_t        hdr_to_sdr;
+      /* The HDR sprite values for the overlay on an encoded window */
+      D3D11Buffer           hdr_sprite_cb;
 #endif
    } windows;
 #endif
@@ -8581,6 +8583,8 @@ static void d3d11_windows_free(d3d11_video_t *d3d11)
 #ifdef HAVE_DXGI_HDR
    Release(d3d11->windows.hdr_ubo);
    d3d11->windows.hdr_ubo = NULL;
+   Release(d3d11->windows.hdr_sprite_cb);
+   d3d11->windows.hdr_sprite_cb = NULL;
    d3d11_release_shader(&d3d11->windows.hdr_to_sdr);
 #endif
 }
@@ -8864,6 +8868,75 @@ static void d3d11_window_hdr_encode(d3d11_video_t *d3d11,
    ctx->lpVtbl->Draw(ctx, 4, 0);
    ctx->lpVtbl->PSSetShaderResources(ctx, 0, 1, &none);
 }
+
+#ifdef HAVE_OVERLAY
+/* The overlay across an encoded window, over its HDR pass: the HDR
+ * sprite entries, encoding for its mode at its display's menu
+ * brightness, or the plain ones for an SDR window; the main window's
+ * sprite values put back after */
+static void d3d11_window_hdr_overlay(d3d11_video_t *d3d11,
+      struct d3d11_window *win, unsigned dims,
+      const video_hdr_values_t *values)
+{
+   D3D11_VIEWPORT vp;
+   D3D11DeviceContext ctx       = d3d11->context;
+   const d3d11_shader_t *shader = win->hdr_made
+      ? &d3d11->sprites.shader_hdr : &d3d11->sprites.shader;
+   if (win->hdr_made)
+   {
+      D3D11_MAPPED_SUBRESOURCE mapped;
+      if (!d3d11->windows.hdr_sprite_cb)
+      {
+         D3D11_BUFFER_DESC desc;
+         desc.ByteWidth           = 4 * sizeof(float);
+         desc.Usage               = D3D11_USAGE_DYNAMIC;
+         desc.BindFlags           = D3D11_BIND_CONSTANT_BUFFER;
+         desc.CPUAccessFlags      = D3D11_CPU_ACCESS_WRITE;
+         desc.MiscFlags           = 0;
+         desc.StructureByteStride = 0;
+         if (FAILED(d3d11->device->lpVtbl->CreateBuffer(d3d11->device,
+                     &desc, NULL, &d3d11->windows.hdr_sprite_cb)))
+         {
+            d3d11->windows.hdr_sprite_cb = NULL;
+            return;
+         }
+      }
+      if (FAILED(ctx->lpVtbl->Map(ctx,
+                  (D3D11Resource)d3d11->windows.hdr_sprite_cb, 0,
+                  D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+         return;
+      /* As the main window's sprites take them: encode (1 HDR10, 2
+       * scRGB), the nits, the gamut */
+      ((float*)mapped.pData)[0] = (float)win->hdr_made;
+      ((float*)mapped.pData)[1] = values->menu_nits;
+      ((float*)mapped.pData)[2] =
+         (float)d3d11->hdr.ubo_values.expand_gamut;
+      ((float*)mapped.pData)[3] = 0.0f;
+      ctx->lpVtbl->Unmap(ctx, (D3D11Resource)d3d11->windows.hdr_sprite_cb,
+            0);
+   }
+   vp.TopLeftX = 0.0f;
+   vp.TopLeftY = 0.0f;
+   vp.Width    = (float)VIDEO_SCALE_W(dims);
+   vp.Height   = (float)VIDEO_SCALE_H(dims);
+   vp.MinDepth = 0.0f;
+   vp.MaxDepth = 1.0f;
+   ctx->lpVtbl->OMSetRenderTargets(ctx, 1, &win->rtv, NULL);
+   d3d11_sprites_begin(d3d11);
+   /* The entries for this window's mode, not the main window's */
+   ctx->lpVtbl->IASetInputLayout(ctx, shader->layout);
+   ctx->lpVtbl->VSSetShader(ctx, shader->vs, NULL, 0);
+   ctx->lpVtbl->PSSetShader(ctx, shader->ps, NULL, 0);
+   ctx->lpVtbl->GSSetShader(ctx, shader->gs, NULL, 0);
+   if (win->hdr_made)
+      ctx->lpVtbl->PSSetConstantBuffers(ctx, 1, 1,
+            &d3d11->windows.hdr_sprite_cb);
+   d3d11_render_overlay(d3d11, &vp);
+   d3d11->flags &= ~D3D11_ST_FLAG_SPRITES_ENABLE;
+   if (win->hdr_made && d3d11->sprites.hdr_cb)
+      ctx->lpVtbl->PSSetConstantBuffers(ctx, 1, 1, &d3d11->sprites.hdr_cb);
+}
+#endif
 #endif
 
 /* The render target on @win's buffer */
@@ -9134,6 +9207,13 @@ static bool d3d11_window_draw(d3d11_video_t *d3d11,
             chains, rects, win->hdr_source.rt_view, blend, src);
       d3d11_window_hdr_encode(d3d11, win, dims, content,
             video_windows_held_hdr_values(f, &d3d11->windows.held, w));
+#ifdef HAVE_OVERLAY
+      /* The overlay across the whole window, as its touches are read */
+      if (     f->ui[VIDEO_WINDOW_UI_OVERLAY].window == w
+            && (d3d11->flags & D3D11_ST_FLAG_OVERLAYS_ENABLE))
+         d3d11_window_hdr_overlay(d3d11, win, dims,
+               video_windows_held_hdr_values(f, &d3d11->windows.held, w));
+#endif
    }
    else
 #endif

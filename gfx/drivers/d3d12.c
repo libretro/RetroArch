@@ -9438,9 +9438,10 @@ typedef struct
    float clamp[4];
 } d3d12_views_ubo_t;
 /* The main window's placements and blend, then the screen windows'
- * from the same frame's part, and their HDR passes' */
+ * from the same frame's part, and their HDR passes', and the overlay's
+ * values on the one window that shows it */
 #define D3D12_VIEWS_CB_SLOTS (VIDEO_VIEWS_MAX_PLACEMENTS * 2 + 3 \
-      + RETRO_VIDEO_VIEWS_MAX * 2)
+      + RETRO_VIDEO_VIEWS_MAX * 2 + 1)
 
 /* What a frame's placement draws read */
 struct d3d12_views_draw
@@ -10196,19 +10197,18 @@ static D3D12_GPU_VIRTUAL_ADDRESS d3d12_views_cb(d3d12_video_t *d3d12,
 }
 
 #if defined(D3D12_WINDOWS) && defined(HAVE_DXGI_HDR)
-/* The next constants slot as HDR pass values, written in place, with
- * its address in *@va; NULL when the frame has used them all */
-static dxgi_hdr_uniform_t *d3d12_views_cb_hdr(d3d12_video_t *d3d12,
+/* The next constants slot, for @size bytes written in place, with its
+ * address in *@va; NULL when the frame has used them all */
+static void *d3d12_views_cb_take(d3d12_video_t *d3d12, size_t size,
       D3D12_GPU_VIRTUAL_ADDRESS *va)
 {
    unsigned slot = d3d12->views.cb_next;
-   if (     sizeof(dxgi_hdr_uniform_t) > D3D12_MESH_CB_SIZE
+   if (     size > D3D12_MESH_CB_SIZE
          || slot >= (d3d12->queue.slot + 1) * D3D12_VIEWS_CB_SLOTS)
       return NULL;
    d3d12->views.cb_next = slot + 1;
    *va = d3d12->views.cb_va + slot * D3D12_MESH_CB_SIZE;
-   return (dxgi_hdr_uniform_t*)(d3d12->views.cb_mapped
-         + slot * D3D12_MESH_CB_SIZE);
+   return d3d12->views.cb_mapped + slot * D3D12_MESH_CB_SIZE;
 }
 #endif
 
@@ -11388,7 +11388,8 @@ static void d3d12_window_hdr_encode(d3d12_video_t *d3d12,
    D3D12_RECT sc;
    D3D12_GPU_VIRTUAL_ADDRESS va;
    D3D12GraphicsCommandList cmd = d3d12->queue.cmd;
-   dxgi_hdr_uniform_t *ubo      = d3d12_views_cb_hdr(d3d12, &va);
+   dxgi_hdr_uniform_t *ubo      = (dxgi_hdr_uniform_t*)
+      d3d12_views_cb_take(d3d12, sizeof(*ubo), &va);
    unsigned made                = win->hdr_made;
    if (!ubo)
       return;
@@ -11454,6 +11455,59 @@ static void d3d12_window_hdr_encode(d3d12_video_t *d3d12,
          D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
          D3D12_RESOURCE_STATE_RENDER_TARGET);
 }
+
+#ifdef HAVE_OVERLAY
+/* The overlay across an encoded window, over its HDR pass, into @rtv:
+ * the sprite pipes made for its buffers' format, which encode for its
+ * mode at its display's menu brightness, or draw SDR as they are. Not
+ * drawn where no set is made for that format: HDR10 beside a main
+ * window in scRGB. */
+static void d3d12_window_hdr_overlay(d3d12_video_t *d3d12,
+      struct d3d12_window *win, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
+      unsigned dims, const video_hdr_values_t *values)
+{
+   D3D12_VIEWPORT vp;
+   D3D12_RECT sc;
+   D3D12_GPU_VIRTUAL_ADDRESS va;
+   float *sprite_values;
+   D3D12GraphicsCommandList cmd = d3d12->queue.cmd;
+   DXGI_FORMAT rt_format        = d3d12->chain.current_rt_format;
+   if (     win->format == DXGI_FORMAT_R10G10B10A2_UNORM
+         && d3d12->chain.hdr_pipe_format != DXGI_FORMAT_R10G10B10A2_UNORM)
+      return;
+   if (     win->format == DXGI_FORMAT_R16G16B16A16_FLOAT
+         && !d3d12->sprites.pipe_blend_f16
+         && d3d12->chain.hdr_pipe_format != DXGI_FORMAT_R16G16B16A16_FLOAT)
+      return;
+   if (!(sprite_values = (float*)d3d12_views_cb_take(d3d12,
+               4 * sizeof(float), &va)))
+      return;
+   /* As the main window's sprites take them: encode (1 HDR10, 2
+    * scRGB) or pass through, the nits, the gamut */
+   sprite_values[0] = (float)win->hdr_made;
+   sprite_values[1] = values->menu_nits;
+   sprite_values[2] = (float)d3d12->hdr.ubo_values.expand_gamut;
+   sprite_values[3] = 0.0f;
+   vp.TopLeftX      = 0.0f;
+   vp.TopLeftY      = 0.0f;
+   vp.Width         = (float)VIDEO_SCALE_W(dims);
+   vp.Height        = (float)VIDEO_SCALE_H(dims);
+   vp.MinDepth      = 0.0f;
+   vp.MaxDepth      = 1.0f;
+   sc.left          = 0;
+   sc.top           = 0;
+   sc.right         = (LONG)VIDEO_SCALE_W(dims);
+   sc.bottom        = (LONG)VIDEO_SCALE_H(dims);
+   cmd->lpVtbl->OMSetRenderTargets(cmd, 1, &rtv, FALSE, NULL);
+   /* The sprite pipes are picked by the target's format */
+   d3d12->chain.current_rt_format = win->format;
+   d3d12_sprites_begin(d3d12);
+   cmd->lpVtbl->SetGraphicsRootConstantBufferView(cmd, ROOT_ID_PC, va);
+   d3d12_render_overlay(d3d12, &vp, &sc);
+   d3d12->flags &= ~D3D12_ST_FLAG_SPRITES_ENABLE;
+   d3d12->chain.current_rt_format = rt_format;
+}
+#endif
 #endif
 
 /* @win's buffers, and their targets in its heap */
@@ -11741,6 +11795,13 @@ static bool d3d12_window_record(d3d12_video_t *d3d12,
             chains, rects, win->hdr_source.rt_view, blend, src);
       d3d12_window_hdr_encode(d3d12, win, rtv, dims, content,
             video_windows_held_hdr_values(f, &d3d12->windows.held, w));
+#ifdef HAVE_OVERLAY
+      /* The overlay across the whole window, as its touches are read */
+      if (     f->ui[VIDEO_WINDOW_UI_OVERLAY].window == w
+            && (d3d12->flags & D3D12_ST_FLAG_OVERLAYS_ENABLE))
+         d3d12_window_hdr_overlay(d3d12, win, rtv, dims,
+               video_windows_held_hdr_values(f, &d3d12->windows.held, w));
+#endif
       D3D12_RESOURCE_TRANSITION(cmd, win->buffers[win->index],
             D3D12_RESOURCE_STATE_RENDER_TARGET,
             D3D12_RESOURCE_STATE_PRESENT);
