@@ -36,6 +36,7 @@ on:
       - 'samples/settings/video_screens/**'
       - 'samples/cores/video_views/**'
       - 'samples/gfx/d3d_hdr_menu/**'
+      - 'samples/gfx/d3d_hdr_views/**'
       - 'record/*pyrowave*'
       - 'record/drivers/record_pyrowave.*'
       - 'record/record_gpu_queue.*'
@@ -70,6 +71,7 @@ on:
       - 'samples/settings/video_screens/**'
       - 'samples/cores/video_views/**'
       - 'samples/gfx/d3d_hdr_menu/**'
+      - 'samples/gfx/d3d_hdr_views/**'
       - 'record/*pyrowave*'
       - 'record/drivers/record_pyrowave.*'
       - 'record/record_gpu_queue.*'
@@ -259,6 +261,18 @@ jobs:
           python3 samples/gfx/d3d_hdr_menu/sdr_display.py ./retroarch.exe \
             "$RUNNER_TEMP/d3d-hdr-sdr"
 
+      - name: Views and screen windows under HDR on D3D11 and D3D12 (Wine, Xvfb, lavapipe)
+        shell: bash
+        run: |
+          set -eu
+          trap 'wineserver -k >/dev/null 2>&1 || true' EXIT
+          export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
+          # The DS map's screens drawn as views under HDR10 and scRGB, in
+          # the main window, and screen 2 in a window of its own through
+          # its own HDR pass, each in its own colour
+          python3 samples/gfx/d3d_hdr_views/run.py ./retroarch.exe \
+            "$RUNNER_TEMP/d3d-hdr-views"
+
       - name: Preserve views logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -268,6 +282,7 @@ jobs:
             ${{ runner.temp }}/views-e2e/**/*.log
             ${{ runner.temp }}/d3d-hdr-menu/*
             ${{ runner.temp }}/d3d-hdr-sdr/*
+            ${{ runner.temp }}/d3d-hdr-views/*
           if-no-files-found: ignore
 
       - name: Save ccache

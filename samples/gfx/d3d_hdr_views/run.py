@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""Views and screen windows under HDR output on D3D11 and D3D12, end to
+end.
+
+Under HDR output both drivers draw a core's views into their back
+buffer, which the HDR pass encodes into the swapchain, and give each
+screen window its own display's HDR mode: an HDR swapchain of its own,
+reached through the window's own HDR pass. Views used to be switched
+off under HDR, and screen windows with them.
+
+retroarch.exe runs under Wine (vkd3d, lavapipe) on an Xvfb screen of its
+own, with the display taken as HDR-capable (RETROARCH_DXGI_HDR=1), on
+samples/cores/video_views' DS map: screen 1 green, screen 2 yellow. For
+each driver, with HDR10 and with scRGB out:
+
+- main: both screens in the main window. The driver must log that it
+  drew the views, and both screens must show in their colours.
+- window: screen 2 in a window of its own. The main window must show
+  screen 1, the window screen 2, each in its colour.
+
+Colours are judged by hue, not by value: what Wine shows of an HDR
+swapchain is its codes (PQ for HDR10, clamped linear for scRGB), and
+both keep green green and yellow yellow. Neither may log a window that
+can't be drawn or made, or an HDR pass that can't be made.
+
+Usage: run.py <retroarch.exe> <output dir> [driver ...]
+       (drivers: d3d11 d3d12, both by default)
+
+Needs wine, Xvfb, ImageMagick, the core built as a DLL
+(samples/cores/video_views, as Windows-wine-views.yml builds it) and a
+D3DCompiler_47.dll Wine can load next to retroarch.exe.
+"""
+
+import ctypes
+import importlib.util
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+_spec = importlib.util.spec_from_file_location(
+    'views_e2e', os.path.join(HERE, '..', '..', 'cores', 'video_views',
+                              'e2e', 'run.py'))
+E2E = importlib.util.module_from_spec(_spec)
+os.environ['RA_E2E_WINE'] = '1'
+_spec.loader.exec_module(E2E)
+
+W, H = 960, 540
+MODES = (('hdr10', '1'), ('scrgb', '2'))
+LAYOUTS = (('main', 'false'), ('window', 'true'))
+# Lines no case may log
+ABSENT = ("A screen window can't be drawn", "A screen window can't be made",
+          "A screen window's HDR pass can't be made", "Views can't")
+# Shares of the main window's pixels each screen must take at least
+MAIN_SHARE = 0.05
+# Of the points read on screen 2's window, the share that must be yellow
+WINDOW_SHARE = 0.75
+
+
+def winpath(v):
+    return 'Z:' + v.replace('/', '\\') if v.startswith('/') else v
+
+
+def hue(r, g, b):
+    """'green', 'yellow' or None"""
+    if g > r + 12 and g > b + 12:
+        return 'green'
+    if min(r, g) > b + 24 and abs(r - g) < 32:
+        return 'yellow'
+    return None
+
+
+def write_cfg(d, driver, mode, windows):
+    cfg = {
+        'video_driver': driver,
+        'video_context_driver': '',
+        'input_driver': 'dinput',
+        'input_joypad_driver': 'null',
+        'input_autodetect_enable': 'false',
+        'menu_driver': 'rgui',
+        'menu_enable_widgets': 'false',
+        'ui_menubar_enable': 'false',
+        'video_fullscreen': 'true',
+        'video_windowed_fullscreen': 'true',
+        'video_font_enable': 'false',
+        'video_stereo_mode': '0',
+        'video_screen_layout': '0',
+        'video_windows_enable': windows,
+        'video_hdr_mode': mode,
+        'video_threaded': 'false',
+        'audio_enable': 'false',
+        'audio_driver': 'null',
+        'microphone_enable': 'false',
+        'microphone_driver': 'null',
+        'pause_nonactive': 'false',
+        'confirm_quit': 'false',
+        'config_save_on_exit': 'false',
+        'rgui_show_start_screen': 'false',
+        'cheevos_enable': 'false',
+        'history_list_enable': 'false',
+        'global_core_options': 'true',
+        'core_options_path': winpath(os.path.join(d, 'opts.cfg')),
+        'log_dir': winpath(d),
+        'log_to_file': 'true',
+        'savefile_directory': winpath(d),
+        'savestate_directory': winpath(d),
+        'system_directory': winpath(d),
+        'cache_directory': winpath(d),
+        'playlist_directory': winpath(d),
+    }
+    with open(os.path.join(d, 'retroarch.cfg'), 'w') as f:
+        for k in sorted(cfg):
+            f.write('%s = "%s"\n' % (k, cfg[k]))
+    with open(os.path.join(d, 'opts.cfg'), 'w') as f:
+        f.write('video_views_test_map = "ds"\n'
+                'video_views_test_hw = "off"\n')
+
+
+def grab(display):
+    """The screen as rows of (r, g, b) bytes, or None"""
+    p = subprocess.run(['import', '-display', display, '-window', 'root',
+                        '-depth', '8', 'rgb:-'], stdout=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL)
+    if p.returncode or len(p.stdout) != W * H * 3:
+        return None
+    return p.stdout
+
+
+def shares(shot):
+    """The shares of green and yellow pixels in a root grab"""
+    n = {'green': 0, 'yellow': 0, None: 0}
+    for i in range(0, len(shot), 3 * 7):
+        n[hue(shot[i], shot[i + 1], shot[i + 2])] += 1
+    total = float(sum(n.values()))
+    return n['green'] / total, n['yellow'] / total
+
+
+def window_yellow(display):
+    """The share of a grid of points on screen 2's window that read
+    yellow, at any depth; None without the window"""
+    x11 = E2E.x11_lib()
+    dpy = x11.XOpenDisplay(display.encode())
+    if not dpy:
+        return None
+    try:
+        win = E2E.screen2_window(x11, dpy)
+        if win is None:
+            return None
+        yellow, points = 0, 0
+        for y in range(16, 112, 16):
+            for x in range(16, 144, 16):
+                img = x11.XGetImage(dpy, win, x, y, 1, 1,
+                                    ctypes.c_ulong(-1).value, 2)
+                if not img:
+                    continue
+                px = x11.XGetPixel(img, 0, 0)
+                masks = (img.contents.red_mask, img.contents.green_mask,
+                         img.contents.blue_mask)
+                x11.XDestroyImage(img)
+                if not all(masks):
+                    continue
+                rgb = [((px & m) // (m & -m)) * 255 // (m // (m & -m))
+                       for m in masks]
+                points += 1
+                if hue(*rgb) == 'yellow':
+                    yellow += 1
+        return yellow / float(points) if points else None
+    finally:
+        x11.XCloseDisplay(dpy)
+
+
+def run_case(exe, out_dir, driver, mode_name, mode, layout, windows):
+    """A case's errors"""
+    name = '%s-%s-%s' % (driver, mode_name, layout)
+    d = tempfile.mkdtemp(prefix='ra-hdr-views-')
+    write_cfg(d, driver, mode, windows)
+    display = ':%d' % (90 + os.getpid() % 50)
+    xvfb = subprocess.Popen(['Xvfb', display, '-screen', '0',
+                             '%dx%dx24' % (W, H)],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+    env = dict(os.environ, DISPLAY=display, WINEDEBUG='-all',
+               WINEDLLOVERRIDES='d3dcompiler_47=n', RETROARCH_DXGI_HDR='1')
+    run_log = open(os.path.join(out_dir, name + '.run.log'), 'w')
+    ra, shot, window = None, None, None
+    errors = []
+    try:
+        time.sleep(1)
+        ra = subprocess.Popen(['wine', exe, '--config',
+                               winpath(os.path.join(d, 'retroarch.cfg')),
+                               '-L', winpath(E2E.CORE), '--verbose'],
+                              cwd=os.path.dirname(exe), env=env,
+                              stdout=run_log, stderr=subprocess.STDOUT)
+        # Settled: the same screen twice, two seconds apart, with screen
+        # 2's window up where one is wanted
+        deadline = time.monotonic() + 90
+        last = None
+        while time.monotonic() < deadline and ra.poll() is None:
+            time.sleep(2)
+            cur = grab(display)
+            if cur is None:
+                continue
+            if windows == 'true':
+                window = window_yellow(display)
+                if window is None:
+                    last = None
+                    continue
+            if cur == last:
+                shot = cur
+                break
+            last = cur
+    finally:
+        if ra and ra.poll() is None:
+            ra.kill()
+        subprocess.run(['wineserver', '-k'], env=env,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        xvfb.kill()
+        xvfb.wait()
+        run_log.close()
+    text = ''
+    for f in sorted(os.listdir(d)):
+        if f.endswith('.log'):
+            shutil.copy(os.path.join(d, f),
+                        os.path.join(out_dir, '%s.%s' % (name, f)))
+            with open(os.path.join(d, f), errors='replace') as fh:
+                text += fh.read()
+    shutil.rmtree(d, ignore_errors=True)
+    errors += ['"%s" in the log' % line for line in ABSENT if line in text]
+    if shot is None:
+        return errors + ['no settled screen'
+                         + (" with screen 2's window" if windows == 'true'
+                            else '')]
+    subprocess.run(['convert', '-size', '%dx%d' % (W, H), '-depth', '8',
+                    'rgb:-', os.path.join(out_dir, name + '.png')],
+                   input=shot)
+    green, yellow = shares(shot)
+    if green < MAIN_SHARE:
+        errors.append('screen 1 does not show green in the main window '
+                      '(%.1f%% of it)' % (green * 100))
+    if windows == 'false':
+        if 'Views drawn straight from the frame.' not in text:
+            errors.append('no views drawn: "Views drawn straight from the '
+                          'frame." not in the log')
+        if yellow < MAIN_SHARE:
+            errors.append('screen 2 does not show yellow in the main window '
+                          '(%.1f%% of it)' % (yellow * 100))
+    elif window < WINDOW_SHARE:
+        errors.append("screen 2's window does not show yellow (%.0f%% of "
+                      'its points)' % (window * 100))
+    return errors
+
+
+def main():
+    if len(sys.argv) < 3:
+        print(__doc__)
+        return 2
+    exe = os.path.abspath(sys.argv[1])
+    out_dir = os.path.abspath(sys.argv[2])
+    drivers = sys.argv[3:] or ['d3d11', 'd3d12']
+    os.makedirs(out_dir, exist_ok=True)
+    fails = 0
+    for driver in drivers:
+        for mode_name, mode in MODES:
+            for layout, windows in LAYOUTS:
+                errors = run_case(exe, out_dir, driver, mode_name, mode,
+                                  layout, windows)
+                what = '%s %s %s' % (driver, mode_name, layout)
+                if errors:
+                    fails += 1
+                    print('FAIL %s' % what)
+                    for e in errors:
+                        print('    ' + e)
+                else:
+                    print('PASS %s' % what)
+    print('d3d_hdr_views: %s' % ('%d case(s) failed' % fails if fails
+                                  else 'all cases passed'))
+    return 1 if fails else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
