@@ -1303,6 +1303,7 @@ static const struct
    char s_02688604[14];
    char s_aa01ad12[10];
    char s_ea06344d[32];
+   char s_34c73e3f[22];
    char s_20999a54[17];
    char s_6d77600c[14];
    char s_e22edcd8[7];
@@ -2624,8 +2625,10 @@ static const struct
    char s_e9bca139[21];
    char s_59dc5d76[33];
    char s_5003b375[14];
+   char s_0f4d5a82[20];
    char s_8a697175[9];
    char s_3def6a45[5];
+   char s_4a4f1841[14];
    char s_78198818[13];
    char s_a12ce1bf[7];
    char s_bfa23080[12];
@@ -3663,6 +3666,7 @@ static const struct
    char s_c4d2bbf2[80];
    char s_b9b2a0c0[114];
    char s_b328a4bb[112];
+   char s_fde9aead[270];
    char s_60e78302[233];
    char s_b3c6310f[89];
    char s_b1305e15[92];
@@ -4376,6 +4380,10 @@ static const struct
    char s_ef13be35[57];
    char s_f2687ca7[90];
    char s_698d5124[108];
+   char s_d86fcaf0[135];
+   char s_9a1a6523[96];
+   char s_7e3d52f3[100];
+   char s_eb8e32ef[181];
    char s_7e43d750[245];
    char s_87ca7bc6[212];
    char s_cfa51e8c_0[500];
@@ -6960,6 +6968,7 @@ static const struct
    "Imreoir Me\303\241n",
    "Fotheidil",
    "Moill Fotheidil (Millisicind\303\255)",
+   "Leibh\303\251al Mionsonra\303\255",
    "R\303\272n Inmhe\303\241nach",
    "Uathoibr\303\255och",
    "Me\303\241in",
@@ -8309,8 +8318,10 @@ static const struct
    "Sioncr\303\263n\303\272 Crua GPU",
    "Fr\303\241ma\303\255 Sioncr\303\263naithe GPU Crua",
    "R\303\251amhshocr\303\272",
+   "Gile an Roghchl\303\241ir",
    "M\303\263d HDR",
    "Gile",
+   "Taispe\303\241in %u",
    "Borradh Dath",
    "Cruinn",
    "Leathnaithe",
@@ -10119,6 +10130,10 @@ static const struct
    "air leis an scann\303\241n at\303\241 \303\241 imirt.",
    "Taispe\303\241nann luachanna dearfacha fotheidil n\303\255os d\303\251ana\303\255; taispe\303"
    "\241nann luachanna di\303\272ltacha iad n\303\255os luaithe.",
+   "Laghdaigh mogalra an l\303\251irshamhlaitheora ceoil agus mionsonra\303\255 speictrim de r\303"
+   "\251ir mar a th\303\251ann s\303\251 i bhfad. D\303\255chumasaigh chun an mogalra ioml\303\241n "
+   "agus mionsonra\303\255 speictrim a \303\272s\303\241id. Baineann s\303\251 seo le himirt; is f"
+   "\303\251idir le d\303\255chumas\303\272 costas rindre\303\241la a mh\303\251ad\303\272.",
    "An m\303\251id a \303\272s\303\241idtear chun an l\303\251irshamhl\303\263ir ceoil a rindre\303"
    "\241il. Roghna\303\255onn 'Auto' m\303\251id at\303\241 comhionann leis an m\303\251id a \303"
    "\272s\303\241idtear chun an roghchl\303\241r a tharraingt, ach \303\251 sc\303\241laithe s\303"
@@ -11545,6 +11560,15 @@ static const struct
    "dhm\303\255ochta.",
    "Socraigh c\303\251 mh\303\251ad fr\303\241ma is f\303\251idir leis an LAP a rith roimh an GPU ag"
    "us 'Sincron\303\272 GPU Crua' in \303\272s\303\241id.",
+   "Gile an roghchl\303\241ir ar an taispe\303\241int seo faoi HDR, i nits. Leanann an socr\303\272 "
+   "r\303\251amhshocraithe an rogha Comh\303\251adan \303\232s\303\241ideora > Cuma.",
+   "Aschur HDR ar an taispe\303\241int seo. Leanann an socr\303\272 r\303\251amhshocraithe an cos"
+   "\303\241n: F\303\255se\303\241n > HDR.",
+   "Gile HDR ar an taispe\303\241int seo, i nits. Leanann an socr\303\272 r\303\251amhshocraithe an "
+   "rogha F\303\255se\303\241n > HDR.",
+   "M\303\263d HDR agus Gile don taispe\303\241int seo. Leanann luachanna a f\303\241gadh mar r\303"
+   "\251amhshocr\303\272 an socr\303\272 F\303\255se\303\241n > HDR; leanann gile an roghchl\303\241"
+   "ir an socr\303\272 Comh\303\251adan \303\232s\303\241ideora > Cuma.",
    "Socraigh m\303\263d aschuir HDR m\303\241 thaca\303\255onn an taispe\303\241int leis. Tabhair fa"
    "oi deara: f\303\251adfaidh scRGB maisc sc\303\241thaithe CRT dochta a mhaol\303\272 toisc go n-a"
    "thra\303\255onn comhdh\303\251anamh an ch\303\263rais oibri\303\272ch\303\241in go HDR10 tar "
@@ -13140,7 +13164,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ga_blob_check[
-      (sizeof(msg_hash_ga_blob) == (293809u
+      (sizeof(msg_hash_ga_blob) == (294647u
 #ifdef ANDROID
        + 390u
 #endif
@@ -15011,6 +15035,7 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SUBTITLES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SUBTITLE_DELAY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_LOD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION_AUTO,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_SETTINGS,
@@ -16331,8 +16356,10 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC_FRAMES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_MENU_NITS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_ACCURATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_EXPANDED,
@@ -17357,6 +17384,7 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SUBTITLES,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SUBTITLE_DELAY,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_VISUALIZER_LOD,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_VISUALIZER_RESOLUTION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEMORY_SHOW,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEMORY_UPDATE_INTERVAL,
@@ -18065,6 +18093,10 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_GPU_SCREENSHOT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HARD_SYNC,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HARD_SYNC_FRAMES,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_MENU_NITS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_MODE,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_EXPAND_GAMUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_MAX_NITS,
