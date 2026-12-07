@@ -45,6 +45,17 @@ gl3_code += source_block(gl3, "static bool gl3_supports_texture_format(")
 with tempfile.TemporaryDirectory(prefix="retroarch-hdr-query-") as directory:
     directory = Path(directory)
     (directory / "provider.inc").write_text(source[start:end], encoding="utf-8")
+    hdr_values = source.index("const video_hdr_values_t *video_driver_hdr_main(")
+    hdr_values_end = source.index("/* App thread: the remembered display", hdr_values)
+    (directory / "hdr_values.inc").write_text(
+        source[hdr_values:hdr_values_end], encoding="utf-8")
+    for context in ("wayland", "drm"):
+        path = root / "gfx/drivers_context" / (context + "_ctx.c")
+        code = path.read_text(encoding="utf-8")
+        publish = code.index("   video_driver_set_hdr_output_mode(")
+        end_publish = code.index("\n   return true;", publish)
+        (directory / (context + "_outcome.inc")).write_text(
+            code[publish:end_publish] + "\n", encoding="utf-8")
     (directory / "fp16.inc").write_text(source_block(source,
             "static bool video_driver_fp16_source_in(")
         + source_block(source, "bool video_driver_supports_fp16_source("),

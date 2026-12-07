@@ -3366,6 +3366,9 @@ int video_driver_hdr_display_slot(settings_t *settings, const char *key,
  * running driver has an HDR path */
 const video_hdr_values_t *video_driver_hdr_main(void);
 
+/* Report the latched mode without registering an HDR path. */
+unsigned video_driver_hdr_main_mode(void);
+
 /* App thread: the main window's values, as a driver init takes them */
 void video_driver_hdr_main_adopt(void);
 
