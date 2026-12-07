@@ -943,7 +943,6 @@ private:
    QPointer<QScrollArea> m_scrollArea;
    QPointer<QLabel> m_optionsFile;
    QPointer<QLabel> m_overrideFile;
-   QStringList m_expanded;
    unsigned m_serial;
    /* what the last build showed beyond the options: the action rows'
     * presence and the override files in effect, hashed */

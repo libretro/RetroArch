@@ -1551,6 +1551,16 @@ static void test_option_rows(void)
    test_runloop.core_options = NULL;
    CHECK(companion_core_option_rows(c, NULL) == 0, "no core, no rows");
 
+   CHECK(!companion_core_option_category_open(c, "t_vid"), "categories start closed");
+   companion_core_option_category_set_open(c, "t_vid", true);
+   companion_core_option_category_set_open(c, "t_aud", true);
+   companion_core_option_category_set_open(c, "t_vid", true);
+   CHECK(companion_core_option_category_open(c, "t_vid")
+         && companion_core_option_category_open(c, "t_aud"), "opened categories are remembered");
+   companion_core_option_category_set_open(c, "t_vid", false);
+   CHECK(!companion_core_option_category_open(c, "t_vid")
+         && companion_core_option_category_open(c, "t_aud"), "closing one leaves the other");
+
    CHECK(companion_core_option_mark_changed(c), "first mark posts a wake");
    CHECK(!companion_core_option_mark_changed(c), "later marks ride on it");
    companion_core_option_take_changed(c);

@@ -21,6 +21,11 @@
 #ifndef __UI_WIN32_COMPANION_IDS_H
 #define __UI_WIN32_COMPANION_IDS_H
 
+/* Option row r of the Core Options window: its category button or
+ * drop-down is IDC_CW_OPTS_ROW_FIRST + 2 * r, its Reset one more. Below
+ * the other ids, in a window of their own, so they are free. */
+#define IDC_CW_OPTS_ROW_FIRST 1000
+
 enum
 {
    IDC_CW_PLAYLISTS  = 50001,
@@ -58,12 +63,14 @@ enum
    IDC_CW_CORES,      /* Load Core window: list view */
    IDC_CW_CORES_CUSTOM, /* its "Load Custom Core..." button */
    IDC_CW_CORES_STATUS, /* its status bar: "<version> - <core>" */
-   IDC_CW_OPTS_LIST,      /* Core Options window */
-   IDC_CW_OPTS_RESET,
-   IDC_CW_OPTS_MANAGE,    /* the menu's Manage Core Options list */
+   IDC_CW_OPTS_MANAGE,    /* Core Options window: the menu's Manage Core Options list */
    IDC_CW_OPTS_OVERRIDES, /* and its Overrides list */
-   IDC_CW_OPTS_REMAPS,    /* and Manage Remap Files */
-   IDC_CW_OPTS_CLOSE,
+   IDC_CW_OPTS_FILE,      /* the options file in use */
+   IDC_CW_OPTS_OVR_FILE,  /* the override file in use */
+   IDC_CW_OPTS_LABEL,     /* an option's description, and what is not a control to use */
+   /* an override file in effect, in the order applied: a click opens it */
+   IDC_CW_OPTS_LINK_FIRST,
+   IDC_CW_OPTS_LINK_LAST = IDC_CW_OPTS_LINK_FIRST + 31,
    IDC_CW_SHP_LIST,       /* Shader Parameters window */
    IDC_CW_SHP_EDIT,
    IDC_CW_SHP_APPLY,

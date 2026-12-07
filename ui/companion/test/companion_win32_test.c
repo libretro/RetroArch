@@ -390,21 +390,22 @@ int main(void)
       pump(data, 300);
       ow = find_class_window("RetroArchCompanionCoreOptions");
       CHECK(ow && IsWindowVisible(ow), "Core Options window shown");
-      ol = ow ? GetDlgItem(ow, 50101 + 0) : NULL; /* not a dialog id: find the list by class */
-      (void)ol;
-      ol = ow ? FindWindowExA(ow, NULL, "SysListView32", NULL) : NULL;
-      CHECK(ol && SendMessageA(ol, LVM_GETITEMCOUNT, 0, 0) == 2, "2 options listed");
-      if (ol)
       {
-         lv_text(ol, 0, 1, buf, sizeof(buf));
-         CHECK(string_is_equal(buf, "Fast"), "value label (got %s)", buf);
-         ListView_SetItemState(ol, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+         HWND body  = ow ? FindWindowExA(ow, NULL, "RetroArchCompanionCoreOptionsBody", NULL) : NULL;
+         HWND combo = body ? GetDlgItem(body, IDC_CW_OPTS_ROW_FIRST) : NULL;
+         HWND reset = body ? GetDlgItem(body, IDC_CW_OPTS_ROW_FIRST + 1) : NULL;
+         CHECK(combo && GetDlgItem(body, IDC_CW_OPTS_ROW_FIRST + 2), "a drop-down for each of the 2 options");
+         if (combo && reset)
          {
-            NMHDR nm; nm.hwndFrom = ol; nm.idFrom = GetDlgCtrlID(ol); nm.code = NM_DBLCLK;
-            SendMessageA(ow, WM_NOTIFY, nm.idFrom, (LPARAM)&nm);
+            CHECK(SendMessageA(combo, CB_GETCOUNT, 0, 0) == 2, "the option's 2 values listed");
+            CHECK(SendMessageA(combo, CB_GETCURSEL, 0, 0) == 1, "the default selected");
+            SendMessageA(combo, CB_SETCURSEL, 0, 0);
+            SendMessageA(ow, WM_COMMAND, MAKEWPARAM(IDC_CW_OPTS_ROW_FIRST, CBN_SELCHANGE), (LPARAM)combo);
+            CHECK(companion_core_option_current(peek->core, 0) == 0, "choosing a value sets the option");
+            SendMessageA(ow, WM_COMMAND, MAKEWPARAM(IDC_CW_OPTS_ROW_FIRST + 1, BN_CLICKED), (LPARAM)reset);
+            CHECK(companion_core_option_current(peek->core, 0) == 1
+                  && SendMessageA(combo, CB_GETCURSEL, 0, 0) == 1, "Reset puts the default back");
          }
-         lv_text(ol, 0, 1, buf, sizeof(buf));
-         CHECK(string_is_equal(buf, "Slow"), "double-click cycles (got %s)", buf);
       }
       if (ow) ShowWindow(ow, SW_HIDE);
       send_command(hwnd, IDM_CW_SHADER_PARAMS);

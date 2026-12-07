@@ -205,6 +205,9 @@ struct companion_core
    } *opt_rows;
    size_t opt_rows_count;
    size_t opt_rows_cap;
+   /* Keys of the categories shown open, NUL-separated end to end */
+   char *opt_open;
+   size_t opt_open_len;
 #ifdef HAVE_MENU
    /* The menu action list last built, and which of its entries show */
    file_list_t *actions;
@@ -473,6 +476,7 @@ void companion_core_free(companion_core_t *core)
    if (core->delete_done)
       string_list_free(core->delete_done);
    free(core->opt_rows);
+   free(core->opt_open);
 #ifdef HAVE_MENU
    file_list_free(core->actions);
 #endif
@@ -903,6 +907,72 @@ size_t companion_core_option_rows(companion_core_t *core, unsigned *serial)
    if (serial)
       *serial = core->opt_serial;
    return core->opt_rows_count;
+}
+
+/* The offset of @key in the open list, or (size_t)-1 */
+static size_t companion_core_opt_open_find(const companion_core_t *core,
+      const char *key)
+{
+   size_t i = 0;
+   while (i < core->opt_open_len)
+   {
+      if (string_is_equal(core->opt_open + i, key))
+         return i;
+      i += strlen(core->opt_open + i) + 1;
+   }
+   return (size_t)-1;
+}
+
+bool companion_core_option_category_open(companion_core_t *core,
+      const char *key)
+{
+   return core && key && companion_core_opt_open_find(core, key) != (size_t)-1;
+}
+
+void companion_core_option_category_set_open(companion_core_t *core,
+      const char *key, bool open)
+{
+   size_t at, len;
+   if (!core || !key || !*key)
+      return;
+   at = companion_core_opt_open_find(core, key);
+   if (!open)
+   {
+      if (at == (size_t)-1)
+         return;
+      len = strlen(core->opt_open + at) + 1;
+      memmove(core->opt_open + at, core->opt_open + at + len,
+            core->opt_open_len - at - len);
+      core->opt_open_len -= len;
+   }
+   else if (at == (size_t)-1)
+   {
+      char *buf;
+      len = strlen(key) + 1;
+      if (!(buf = (char*)realloc(core->opt_open, core->opt_open_len + len)))
+         return;
+      memcpy(buf + core->opt_open_len, key, len);
+      core->opt_open     = buf;
+      core->opt_open_len += len;
+   }
+}
+
+uint32_t companion_core_option_extras_hash(companion_core_t *core)
+{
+   size_t i, j, len;
+   const char *layer;
+   uint32_t hash = 2166136261u;
+   hash = (hash ^ (uint32_t)companion_core_actions_build(core,
+            COMPANION_ACTIONS_CORE_OPTIONS)) * 16777619u;
+   hash = (hash ^ (uint32_t)companion_core_actions_build(core,
+            COMPANION_ACTIONS_OVERRIDES)) * 16777619u;
+   for (i = 0; (len = companion_core_override_layer(core, i, &layer)); i++)
+   {
+      for (j = 0; j < len; j++)
+         hash = (hash ^ (uint8_t)layer[j]) * 16777619u;
+      hash = (hash ^ 0xffu) * 16777619u;
+   }
+   return hash;
 }
 
 bool companion_core_option_row(companion_core_t *core, size_t r,

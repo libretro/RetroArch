@@ -31,6 +31,7 @@
 #define __UI_COMPANION_CORE_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include <boolean.h>
 #include <retro_common_api.h>
@@ -610,6 +611,16 @@ size_t      companion_core_option_current(companion_core_t *core, size_t i);   /
  * the menu does); reset to its default. */
 void        companion_core_option_set(companion_core_t *core, size_t i, size_t v);
 void        companion_core_option_reset(companion_core_t *core, size_t i);
+/* Whether category @key is shown open; the state lives here so every
+ * frontend's window keeps it across its own layouts. */
+bool        companion_core_option_category_open(companion_core_t *core,
+      const char *key);
+void        companion_core_option_category_set_open(companion_core_t *core,
+      const char *key, bool open);
+/* What a Core Options window shows besides the options, hashed (FNV-1a):
+ * which of the Manage and Overrides lists are there and the override
+ * files in effect. A change means the window is laid out again. */
+uint32_t    companion_core_option_extras_hash(companion_core_t *core);
 /* ui_companion_driver_notify_core_options() glue, from any thread:
  * true when this is the first mark since the last take, so the
  * frontend posts itself one wake for any number of changes. */
