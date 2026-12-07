@@ -14,15 +14,38 @@
 #define VFS_FRONTEND
 
 #include <retro_posix_source.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
 
+enum size_probe_fault
+{
+   SIZE_PROBE_NONE = 0,
+   SIZE_PROBE_END,
+   SIZE_PROBE_TELL,
+   SIZE_PROBE_REWIND
+};
+
+static enum size_probe_fault size_probe_fault;
+static unsigned size_probe_seeks;
+static FILE *next_stream;
+
 #if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
 #include <windows.h>
 BOOL WINAPI test_flush_file_buffers(HANDLE h);
 BOOL WINAPI test_move_file_ex_w(LPCWSTR from, LPCWSTR to, DWORD flags);
+static HANDLE WINAPI test_create_file_w(LPCWSTR name, DWORD access,
+      DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD create, DWORD flags,
+      HANDLE template_file);
+static int test_size_seek(FILE *fp, int64_t offset, int whence);
+static int64_t test_size_tell(FILE *fp);
+#define CreateFileW      test_create_file_w
+#define _fseeki64        test_size_seek
+#define _ftelli64        test_size_tell
 #define FlushFileBuffers test_flush_file_buffers
 #define MoveFileExW      test_move_file_ex_w
 #else
@@ -30,6 +53,12 @@ BOOL WINAPI test_move_file_ex_w(LPCWSTR from, LPCWSTR to, DWORD flags);
 #include <fcntl.h>
 #include <sys/stat.h>
 int test_fsync(int fd);
+static int test_size_fstat(int fd, struct stat *st);
+static int test_size_seek(FILE *fp, off_t offset, int whence);
+static off_t test_size_tell(FILE *fp);
+#define fstat     test_size_fstat
+#define fseeko    test_size_seek
+#define ftello    test_size_tell
 #define fsync     test_fsync
 #define fdatasync test_fsync
 #if defined(F_BARRIERFSYNC)
@@ -45,6 +74,12 @@ void *test_fopen_utf8(const char *filename, const char *mode);
 #define fopen_utf8 test_fopen_utf8
 #include "../../../vfs/vfs_implementation.c"
 #undef fopen_utf8
+#undef CreateFileW
+#undef _fseeki64
+#undef _ftelli64
+#undef fstat
+#undef fseeko
+#undef ftello
 #undef FlushFileBuffers
 #undef MoveFileExW
 #undef fsync
@@ -61,6 +96,12 @@ static unsigned eexist_left;     /* opens still to fail with EEXIST */
 
 void *test_fopen_utf8(const char *filename, const char *mode)
 {
+   if (next_stream)
+   {
+      FILE *fp   = next_stream;
+      next_stream = NULL;
+      return fp;
+   }
    if (eexist_left)
    {
       eexist_left--;
@@ -71,6 +112,68 @@ void *test_fopen_utf8(const char *filename, const char *mode)
    return fopen_utf8(filename, mode);
 #else
    return fopen(filename, mode);
+#endif
+}
+
+#ifdef _WIN32
+static HANDLE WINAPI test_create_file_w(LPCWSTR name, DWORD access,
+      DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD create, DWORD flags,
+      HANDLE template_file)
+{
+   if (size_probe_fault != SIZE_PROBE_NONE || next_stream)
+   {
+      /* A stale "not found" would fail the open instead of falling
+       * back to the C runtime. */
+      SetLastError(ERROR_ACCESS_DENIED);
+      return INVALID_HANDLE_VALUE;
+   }
+   return CreateFileW(name, access, share, sa, create, flags, template_file);
+}
+
+static int test_size_seek(FILE *fp, int64_t offset, int whence)
+#else
+static int test_size_fstat(int fd, struct stat *st)
+{
+   if (size_probe_fault != SIZE_PROBE_NONE)
+   {
+      errno = EIO;
+      return -1;
+   }
+   return fstat(fd, st);
+}
+
+static int test_size_seek(FILE *fp, off_t offset, int whence)
+#endif
+{
+   size_probe_seeks++;
+   if (     (whence == SEEK_END && size_probe_fault == SIZE_PROBE_END)
+         || (whence == SEEK_SET && size_probe_fault == SIZE_PROBE_REWIND))
+   {
+      errno = EIO;
+      return -1;
+   }
+#ifdef _WIN32
+   return _fseeki64(fp, offset, whence);
+#else
+   return fseeko(fp, offset, whence);
+#endif
+}
+
+#ifdef _WIN32
+static int64_t test_size_tell(FILE *fp)
+#else
+static off_t test_size_tell(FILE *fp)
+#endif
+{
+   if (size_probe_fault == SIZE_PROBE_TELL || size_probe_fault == SIZE_PROBE_REWIND)
+   {
+      errno = EIO;
+      return -1;
+   }
+#ifdef _WIN32
+   return _ftelli64(fp);
+#else
+   return ftello(fp);
 #endif
 }
 
@@ -738,8 +841,79 @@ static void lane_atomic_suffix(void)
    printf("[atomic_suffix] done\n");
 }
 
+static void lane_open_size(void)
+{
+   RFILE *f;
+   char buf[3];
+   unsigned i;
+   int fds[2];
+
+   put(TARGET, "old");
+   size_probe_seeks = 0;
+   f = filestream_open(TARGET, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   CHECK(f && filestream_get_size(f) == 3, "regular open knows the size");
+#if defined(VFS_OPEN_FSTAT) || defined(VFS_NATIVE)
+   CHECK(size_probe_seeks == 0, "known size needs no seeks on open");
+#endif
+   if (f)
+      filestream_close(f);
+
+   for (i = SIZE_PROBE_END; i <= SIZE_PROBE_REWIND; i++)
+   {
+      size_probe_fault = (enum size_probe_fault)i;
+      f = filestream_open(TARGET, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      size_probe_fault = SIZE_PROBE_NONE;
+      if (i == SIZE_PROBE_REWIND)
+         CHECK(!f, "open must fail if an end seek cannot be rewound");
+      else
+         CHECK(f && filestream_get_size(f) == -1
+               && filestream_read(f, buf, sizeof(buf)) == sizeof(buf)
+               && !memcmp(buf, "old", sizeof(buf)),
+               i == SIZE_PROBE_END ? "failed end seek leaves a readable unknown size"
+                  : "failed tell after a successful rewind leaves a readable unknown size");
+      if (f)
+         filestream_close(f);
+   }
+   clean();
+
+#ifdef _WIN32
+   if (_pipe(fds, 512, _O_BINARY) == 0)
+#else
+   if (pipe(fds) == 0)
+#endif
+   {
+      CHECK(write(fds[1], "old", 3) == 3, "wrote the pipe fixture");
+      close(fds[1]);
+      next_stream = fdopen(fds[0], "rb");
+      if (!next_stream)
+         close(fds[0]);
+      CHECK(next_stream != NULL, "opened the pipe fixture");
+      size_probe_seeks = 0;
+      f = next_stream ? filestream_open(TARGET, RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE) : NULL;
+      CHECK(f && filestream_get_size(f) == -1
+            && filestream_read(f, buf, sizeof(buf)) == sizeof(buf)
+            && !memcmp(buf, "old", sizeof(buf)),
+            "nonseekable open keeps its bytes and has no size");
+#if defined(_WIN32) && !defined(_XBOX)
+      CHECK(size_probe_seeks == 0,
+            "non-disk Windows open does not seek-probe the pipe");
+#endif
+      if (f)
+         filestream_close(f);
+      if (next_stream)
+         fclose(next_stream);
+      next_stream = NULL;
+   }
+   else
+      CHECK(false, "created the pipe fixture");
+}
+
 int main(void)
 {
+   lane_open_size();
    lane_rename_cb_keeps_dest();
    lane_rename_cb_put_back_fails();
    lane_rename_cb_aside_name();
