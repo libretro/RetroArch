@@ -4622,15 +4622,40 @@ static uint32_t video_driver_backdrop_hash(uint32_t h, const char *s)
    return (h * 33) ^ 0xFF;
 }
 
-/* Builds root[/sub]/name.png into @s; whether that file is there */
+/* Builds root[/sub]/name.<ext> into @s for each image type the
+ * loader decodes; whether one of those files is there */
 static bool video_driver_backdrop_try(char *s, size_t len,
       const char *root, const char *sub, const char *name)
 {
+   static const char *const exts[] = {
+      ".png",
+#ifdef HAVE_RJPEG
+      ".jpg", ".jpeg",
+#endif
+#ifdef HAVE_RWEBP
+      ".webp",
+#endif
+#ifdef HAVE_RBMP
+      ".bmp",
+#endif
+#ifdef HAVE_RTGA
+      ".tga",
+#endif
+   };
+   size_t _len, i;
+
    fill_pathname_join_special(s, root, sub ? sub : name, len);
    if (sub)
       fill_pathname_join_special(s, s, name, len);
-   strlcat(s, ".png", len);
-   return path_is_valid(s);
+   _len = strlen(s);
+   for (i = 0; i < ARRAY_SIZE(exts); i++)
+   {
+      s[_len] = '\0';
+      strlcat(s, exts[i], len);
+      if (path_is_valid(s))
+         return true;
+   }
+   return false;
 }
 
 /* root[/sub]/[game].png, else the same with the last bracketed tag
