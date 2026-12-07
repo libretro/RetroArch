@@ -701,6 +701,7 @@ static bool wl_display_server_set_resolution(void *data,
 {
    char target[32];
    const char *connector;
+   bool ok             = false;
    dispserv_wl_t *serv = (dispserv_wl_t*)data;
    wl_display_server_pump((dispserv_wl_t*)data);
 
@@ -720,23 +721,22 @@ static bool wl_display_server_set_resolution(void *data,
          == MUTTER_DC_OK;
    }
 #endif
-   /* KWin answers applied or failed later, through this connection's
-    * events; the request is what can be known now */
+   /* KWin and wlroots answer applied or failed later, through this
+    * connection's events; the request is what can be known now */
    if (kwin_outputs_ready(&serv->kwin))
-   {
-      bool ok = kwin_outputs_set_mode(&serv->kwin, connector,
+      ok = kwin_outputs_set_mode(&serv->kwin, connector,
             VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), int_hz, hz);
-      wl_display_flush(serv->dpy);
-      return ok;
-   }
-   if (wlr_outputs_ready(&serv->wlr))
-   {
-      bool ok = wlr_outputs_set_mode(&serv->wlr, connector,
+   else if (wlr_outputs_ready(&serv->wlr))
+      ok = wlr_outputs_set_mode(&serv->wlr, connector,
             VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), int_hz, hz);
-      wl_display_flush(serv->dpy);
-      return ok;
-   }
-   return false;
+   else
+      return false;
+   /* The request is only queued: send it now, not whenever this
+    * connection is next pumped. That may be never - the restore made
+    * on quit is followed by a disconnect, which does not flush. A full
+    * socket leaves the rest queued for the next pump; nothing waits. */
+   wl_display_flush(serv->dpy);
+   return ok;
 }
 
 static uint32_t wl_display_server_get_flags(void *data)
