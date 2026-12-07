@@ -495,24 +495,34 @@ static bool video_windows_place_targets(const video_windows_place_in_t *in,
    return true;
 }
 
-/* A list change moves no menu: it stays on display @id, else goes with
- * RetroArch, so a display plugged back in does not take it. False while
- * @id is off: the menu goes back to it once it is on. */
-static bool video_windows_place_hold_menu(const video_windows_place_in_t *in,
-      int id, video_windows_route_t *r)
+/* The id of the display at @ordinal, else @id */
+static int video_windows_place_menu_id(const video_windows_place_in_t *in,
+      unsigned ordinal, int id)
 {
    unsigned i;
-   r->menu = r->own;
    for (i = 0; i < in->count; i++)
-      if (     in->displays[i].id == id
+      if (in->displays[i].ordinal == ordinal)
+         return in->displays[i].id;
+   return id;
+}
+
+/* A list change moves no menu: it stays on display *@id, else goes with
+ * RetroArch, so a display plugged back in does not take it. While *@id
+ * is off the menu goes with RetroArch and *@id is kept: it goes back
+ * once that display is on. */
+static void video_windows_place_hold_menu(const video_windows_place_in_t *in,
+      int *id, video_windows_route_t *r)
+{
+   unsigned i;
+   for (i = 0; i < in->count; i++)
+      if (     in->displays[i].id == *id
             && in->displays[i].valid && !in->displays[i].is_private)
       {
-         if (!in->displays[i].on)
-            return false;
-         r->menu = in->displays[i].ordinal;
-         break;
+         r->menu = in->displays[i].on ? in->displays[i].ordinal : r->own;
+         return;
       }
-   return true;
+   r->menu = r->own;
+   *id     = video_windows_place_menu_id(in, r->own, *id);
 }
 
 /* A display the Presentation may go on, the main window being on @host */
@@ -658,7 +668,7 @@ static unsigned video_windows_refusals(const video_windows_place_in_t *in)
  * menu's; else the lowest shown screen's; else the menu's */
 static unsigned video_windows_place_decide(
       const video_windows_place_in_t *in, const video_windows_route_t *r,
-      unsigned refused, unsigned *reason)
+      unsigned refused, uint8_t *reason)
 {
    unsigned s;
    if (in->num_screens && in->mapless)
@@ -764,7 +774,7 @@ static void video_windows_placed_keep(video_windows_host_t *host,
 bool video_windows_place(video_windows_host_t *host,
       const video_windows_place_in_t *in, video_windows_route_t *out)
 {
-   unsigned i, names, settings, refused;
+   unsigned names, settings, refused;
    unsigned move = 0;
    bool event    = false;
    if (video_windows_placed_same(host, in))
@@ -820,10 +830,11 @@ bool video_windows_place(video_windows_host_t *host,
       host->mapless     = in->mapless;
       host->switching   = in->switching;
    }
-   if (!host->listed || video_windows_place_hold_menu(in, host->menu_id, out))
-      for (i = 0; i < in->count; i++)
-         if (in->displays[i].ordinal == out->menu)
-            host->menu_id = in->displays[i].id;
+   if (host->listed)
+      video_windows_place_hold_menu(in, &host->menu_id, out);
+   else
+      host->menu_id = video_windows_place_menu_id(in, out->menu,
+            host->menu_id);
    if (refused & ~host->refused)
       event             = true;
    host->refused       |= refused;
