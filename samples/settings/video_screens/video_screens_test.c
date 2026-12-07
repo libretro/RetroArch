@@ -1928,8 +1928,9 @@ static void window_test_display(video_window_display_t *d,
    d->valid      = true;
    d->on         = true;
    d->physical   = true;
-   /* Listed first, as Android lists its default display */
+   /* Android's default display is listed first and takes no Presentation. */
    d->is_default = ordinal == 1;
+   d->refused    = d->is_default;
    strlcpy(d->name, name, sizeof(d->name));
 }
 

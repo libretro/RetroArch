@@ -487,7 +487,8 @@ static void test_display_record(void)
    CHECK(sizeof(video_window_display_t) == 128);
 }
 
-/* Auto falls back on the display marked default */
+/* Auto falls back on the default display, which can take a Presentation
+ * unless the platform marks it as refusing */
 static void test_display_default(void)
 {
    video_window_display_t d[2];
@@ -503,10 +504,16 @@ static void test_display_default(void)
    in.displays  = d;
    in.count     = 2;
    in.menu_open = true;
+   in.fixed     = true;
    video_windows_host_reset(&host);
    video_windows_place(&host, &in, &r);
-   CHECK(r.menu == 2);
+   CHECK(r.menu == 2 && r.display == 2);
+   CHECK(!host.refused);
+   d[1].refused = true;
+   video_windows_place(&host, &in, &r);
+   CHECK(r.menu == 2 && !r.display);
    d[1].is_default = false;
+   d[1].refused    = false;
    video_windows_host_reset(&host);
    video_windows_place(&host, &in, &r);
    CHECK(r.menu == 1);
@@ -530,6 +537,7 @@ static void place_reset(unsigned own, unsigned count)
 {
    test_thor(place_d, own);
    place_d[0].is_default = true;
+   place_d[0].refused    = true;
    memset(place_screen, 0, sizeof(place_screen));
    place_menu[0] = '\0';
    memset(&place_in, 0, sizeof(place_in));
@@ -626,6 +634,7 @@ static void place_reset_monitor(unsigned own, bool plugged)
    place_d[0].type       = VIDEO_WINDOW_TYPE_INTERNAL;
    place_d[1].type       = VIDEO_WINDOW_TYPE_EXTERNAL;
    place_d[0].is_default = true;
+   place_d[0].refused    = true;
 }
 
 /* Where the screens, the menu and the notifications go, with RetroArch
@@ -738,6 +747,7 @@ static void test_place_where(void)
    /* No default display listed: RetroArch's own stands in */
    place_reset(2, 3);
    place_d[0].is_default = false;
+   place_d[0].refused    = false;
    place_game(2, false);
    place_at(0);
    CHECK(place_r.target[0] == 2 && place_r.target[1] == 1);
@@ -1082,6 +1092,7 @@ static void test_place_moves(void)
    strcpy(place_screen[0], "Screen-2");
    strcpy(place_screen[1], "DP Screen");
    place_in.fixed = true;
+   place_d[0].refused = false;
    place_game(2, false);
    place_at(0);
    place_d[2].refused = true;
@@ -1094,6 +1105,7 @@ static void test_place_moves(void)
    place_reset(1, 3);
    strcpy(place_screen[0], "Screen-2");
    place_in.fixed = true;
+   place_d[0].refused = false;
    place_game(1, false);
    place_at(0);
    CHECK(!place_r.move && place_r.own == 1);
@@ -2185,6 +2197,7 @@ static void test_place_list_held(void)
    place_in.fixed        = true;
    place_in.menu_follows = 1;
    place_d[1].id         = 0;
+   place_d[0].refused    = false;
    place_at(0);
    CHECK(placed(2, 0u, 0u, PLACE_MENU | PLACE_NOTE, 0));
    place_d[1].on = false;
@@ -3601,6 +3614,7 @@ static void test_place_both(void)
    /* The 3DS: Game Screen 1 on the bottom screen and the top one */
    place_reset(1, 2);
    place_in.fixed = true;
+   place_d[0].refused = false;
    strcpy(place_screen[0], VIDEO_WINDOW_DISPLAY_BOTH);
    place_game(1, false);
    place_at(0);
@@ -3617,6 +3631,7 @@ static void test_place_both(void)
    /* Game Screen 2 Both, the bottom screen off: the main window only */
    place_reset(1, 2);
    place_in.fixed = true;
+   place_d[0].refused = false;
    strcpy(place_screen[1], VIDEO_WINDOW_DISPLAY_BOTH);
    place_d[1].on = false;
    place_game(2, false);
