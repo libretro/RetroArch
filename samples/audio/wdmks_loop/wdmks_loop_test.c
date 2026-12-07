@@ -1135,10 +1135,6 @@ static void run_lend(void)
          w.packets[i].data = NULL;
    }
    w.stream.looped = true;
-   w.rt_thread = NULL;
-   check(!wdmks_write_begin(&w, 64, &region),
-         "a loop without its refill thread refuses");
-   w.rt_thread = (sthread_t*)(uintptr_t)1;
    retro_atomic_int_init(&w.dead, 1);
    check(!wdmks_write_begin(&w, 64, &region), "a dead pin refuses");
    retro_atomic_int_init(&w.dead, 0);
@@ -1157,10 +1153,80 @@ static void run_lend(void)
    loop_teardown(&w);
 }
 
+/* ------------------------------------------------------------------ */
+/* The lend pair on a looped pin with no refill thread: the loop       */
+/* itself is lent at the write cursor, up to its wrap, and what is     */
+/* published moves the cursor and the count exactly as the copy in     */
+/* wdmks_rt_write() would. An integer pin keeps the copy.              */
+/* ------------------------------------------------------------------ */
+
+static void run_lend_loop(void)
+{
+   static unsigned char tone[4096];
+   wdmks_t  w;
+   void    *region = NULL;
+   size_t   got, at;
+   uint64_t written;
+
+   printf("-- lend pair, no refill thread --\n");
+   loop_setup(&w);
+
+   fill_tone(tone, sizeof(tone), 11);
+   got = wdmks_write_begin(&w, sizeof(tone), &region);
+   at  = w.rt_write;
+   check(region == (void*)(w.rt_buf + at),
+         "the loop is lent at the write cursor");
+   check(got && got <= sizeof(tone) && got % FRAME == 0
+         && got <= w.rt_size - at,
+         "a frame-aligned span, inside what was asked and the wrap");
+   written = w.rt_written_bytes;
+   memcpy(region, tone, got);
+   check(wdmks_write_end(&w, got) == (ssize_t)got, "and publishes it");
+   check(w.rt_write == (at + got) % w.rt_size
+         && w.rt_written_bytes == written + got && w.rt_fed,
+         "the cursor and the count move as the copy moves them");
+   check(!memcmp(w.rt_buf + at, tone, got), "the audio is in the loop");
+
+   at  = w.rt_write;
+   got = wdmks_write_begin(&w, 64, &region);
+   check(got == 64 && region == (void*)(w.rt_buf + at), "a second lend");
+   check(wdmks_write_end(&w, 0) == 0 && w.rt_write == at,
+         "abandoned, the cursor stays");
+
+   /* Two frames before the wrap: the span ends there, and the frames
+    * past it come from the next lend at the top of the loop. */
+   w.rt_write = w.rt_size - 2 * FRAME;
+   got = wdmks_write_begin(&w, 64 * FRAME, &region);
+   check(got == 2 * FRAME
+         && region == (void*)(w.rt_buf + w.rt_size - 2 * FRAME),
+         "a span stops at the wrap");
+   wdmks_write_end(&w, got);
+   check(w.rt_write == 0, "and the cursor wraps with it");
+   got = wdmks_write_begin(&w, 64, &region);
+   check(region == (void*)w.rt_buf, "the next lend is the loop's top");
+   wdmks_write_end(&w, 0);
+
+   /* The loop must never hold float the hardware could play */
+   w.cvt = (unsigned char*)malloc(16);
+   check(!wdmks_write_begin(&w, 64, &region) && !region,
+         "an integer pin refuses, and keeps the copy");
+   free(w.cvt);
+   w.cvt = NULL;
+
+   /* Full: room as the copy would see it, none */
+   while (wdmks_write(&w, tone, sizeof(tone)) > 0) { }
+   check(!wdmks_write_begin(&w, 64, &region) && !region,
+         "a full loop refuses");
+   check(!w.rt_lend_loop, "and leaves no lend open");
+
+   loop_teardown(&w);
+}
+
 int main(void)
 {
    run_fragment_wait();
    run_lend();
+   run_lend_loop();
    run_ranges();
    run_wide_pcm_pin();
    run_wide_register();

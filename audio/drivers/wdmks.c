@@ -1689,6 +1689,9 @@ typedef struct
    wdmks_packet_t  packets[WDMKS_PACKETS];
    size_t          packet_bytes;
    unsigned char  *lend_packet;   /* the packet write_begin lent */
+   /* write_begin lent the mapped loop itself, at rt_write: the looped
+    * pin with no refill thread, where this thread owns the cursor */
+   bool            rt_lend_loop;
    unsigned        next;         /* the packet a write fills */
    unsigned        frame_bytes;
    unsigned        rate;
@@ -3942,6 +3945,35 @@ static size_t wdmks_write_begin(void *data, size_t len, void **region)
       *region        = p->data;
       return span;
    }
+   /* A looped pin the refill thread is not feeding (it could not be
+    * started, or there are no threads): wdmks_rt_write() would copy
+    * into the mapped loop at rt_write, on this thread, against room
+    * this thread samples - so the loop is lent there instead, up to
+    * its wrap. Not where the pin needs float made s32: the convert
+    * runs over the span at write_end, and until it has, the loop the
+    * hardware is playing would hold float bits; the copy puts only
+    * finished samples there. */
+   if (     w && w->stream.looped && !w->ac3 && !w->cvt && w->rt_buf
+         && w->stream.handle != INVALID_HANDLE_VALUE
+#ifdef HAVE_THREADS
+         && !w->rt_thread
+#endif
+         && !retro_atomic_load_acquire_int(&w->dead))
+   {
+      /* Sampling the register first: it may resync rt_write */
+      size_t room = wdmks_rt_free(w);
+      size_t span = w->rt_size - w->rt_write;
+      if (span > room)
+         span = room;
+      if (span > len)
+         span = len;
+      span -= span % w->frame_bytes;
+      if (!span)
+         return 0;
+      w->rt_lend_loop = true;
+      *region         = w->rt_buf + w->rt_write;
+      return span;
+   }
 #ifdef HAVE_THREADS
    if (     !w || !w->running || !w->stream.looped || !w->rt_thread
          || w->ac3 || retro_atomic_load_acquire_int(&w->dead))
@@ -3987,6 +4019,21 @@ static ssize_t wdmks_write_end(void *data, size_t len)
       if (!wdmks_packet_submit(w, &w->packets[w->next], len))
          return -1;
       w->next = (w->next + 1) % WDMKS_PACKETS;
+      return (ssize_t)len;
+   }
+   if (w->rt_lend_loop)
+   {
+      /* What wdmks_rt_write() does after its copy, the bytes already
+       * in place: visible to the hardware before the cursor moves */
+      w->rt_lend_loop = false;
+      len            -= len % w->frame_bytes;
+      if (!len)
+         return 0;
+      if (w->rt_barrier)
+         MemoryBarrier();
+      w->rt_write          = (w->rt_write + len) % w->rt_size;
+      w->rt_written_bytes += len;
+      w->rt_fed            = true;
       return (ssize_t)len;
    }
 #ifdef HAVE_THREADS
