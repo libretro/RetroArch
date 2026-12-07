@@ -21,6 +21,27 @@ static QAction *resetAction;
 static bool resetMenuSeen;
 static bool resetEditMenuSeen;
 
+/* The Reset to Default action is made as its menu opens: armed here,
+ * found and triggered on the menu's Show below */
+static bool resetArmed;
+
+/* A widget's setting name, asked of its reset menu object (the widgets
+ * keep no name of their own) */
+static QString setting_name(QWidget *widget)
+{
+   QString name;
+   QObjectList kids = widget->children();
+   int i;
+   for (i = 0; i < kids.size(); i++)
+      if (qstrcmp(kids[i]->metaObject()->className(), "SettingResetMenu") == 0)
+      {
+         QMetaObject::invokeMethod(kids[i], "settingName",
+               Q_RETURN_ARG(QString, name));
+         break;
+      }
+   return name;
+}
+
 static bool exercise_reset(QWidget *widget, bool edit)
 {
    QWidget *target = widget;
@@ -28,20 +49,19 @@ static bool exercise_reset(QWidget *widget, bool edit)
    bool result;
    if (!widget)
       return false;
-   resetAction = widget->findChild<QAction*>("resetToDefaultAction");
-   if (!resetAction)
-      return false;
    if (edit && !qobject_cast<QLineEdit*>(widget))
       target = widget->findChild<QLineEdit*>();
    if (!target)
       return false;
    resetMenuSeen = false;
    resetEditMenuSeen = false;
+   resetArmed = true;
    event = new QContextMenuEvent(QContextMenuEvent::Mouse, QPoint(1, 1),
          target->mapToGlobal(QPoint(1, 1)));
    QApplication::sendEvent(target, event);
    delete event;
    result = resetMenuSeen && (!edit || resetEditMenuSeen);
+   resetArmed = false;
    resetAction = NULL;
    return result;
 }
@@ -53,11 +73,12 @@ bool QApplication::notify(QObject *receiver, QEvent *event)
          dlsym(RTLD_NEXT, "_ZN12QApplication6notifyEP7QObjectP6QEvent"));
    const char *path = getenv("RETROARCH_QT_CYCLE_TEST_EVENTS");
 
-   if (resetAction && event->type() == QEvent::Show)
+   if (resetArmed && event->type() == QEvent::Show)
    {
       QMenu *menu = qobject_cast<QMenu*>(receiver);
-      if (menu && menu->actions().contains(resetAction))
+      if (menu && (resetAction = menu->findChild<QAction*>("resetToDefaultAction")))
       {
+         resetArmed    = false;
          resetMenuSeen = true;
          resetEditMenuSeen = menu->actions().size() > 2;
          QTimer::singleShot(0, resetAction, SLOT(trigger()));
@@ -87,7 +108,7 @@ bool QApplication::notify(QObject *receiver, QEvent *event)
          bool directoryOk = false, driverOk = false, bindOk = false;
          for (i = 0; i < widgets.size(); i++)
          {
-            QString name = widgets[i]->property("retroarchSetting").toString();
+            QString name = setting_name(widgets[i]);
             if (name == "menu_scroll_quick" && qobject_cast<QCheckBox*>(widgets[i]))
                check = qobject_cast<QCheckBox*>(widgets[i]);
             else if (name == "audio_volume" && qobject_cast<QDoubleSpinBox*>(widgets[i]))

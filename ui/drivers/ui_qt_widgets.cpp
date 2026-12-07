@@ -158,46 +158,41 @@ static void qt_set_playlist_hidden(const QString &path, bool hidden)
 static const QRegularExpression decimalsRegex("%.(\\d)f");
 static int qt_spinbox_shown(const QSpinBox *box, double value);
 
+/* One per settings widget, and all it keeps is what to reset: the
+ * Reset to Default action is made when a menu opens, not per widget
+ * (hundreds of them in the settings window), and goes with the menu. */
 SettingResetMenu::SettingResetMenu(QWidget *widget, rarch_setting_t *setting,
       rarch_setting_t *second, rarch_setting_t *third) :
    QObject(widget)
-   ,m_widget(widget)
    ,m_setting(setting)
    ,m_second(second)
    ,m_third(third)
    ,m_desktopOption(-1)
-   ,m_action(new QAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET_TO_DEFAULT), this))
 {
-   if (setting && setting->name)
-      widget->setProperty("retroarchSetting", setting->name);
-   m_action->setObjectName("resetToDefaultAction");
-   install();
+   watch(widget);
 }
 
 SettingResetMenu::SettingResetMenu(QWidget *widget,
       enum companion_desktop_option option) :
    QObject(widget)
-   ,m_widget(widget)
    ,m_setting(NULL)
    ,m_second(NULL)
    ,m_third(NULL)
    ,m_desktopOption((int)option)
-   ,m_action(new QAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET_TO_DEFAULT), this))
 {
-   m_action->setObjectName("resetToDefaultAction");
-   install();
+   watch(widget);
 }
 
-void SettingResetMenu::install()
+QString SettingResetMenu::settingName() const
 {
-   connect(m_action, SIGNAL(triggered()), this, SLOT(reset()));
-   watch(m_widget);
+   return (m_setting && m_setting->name)
+      ? QString::fromUtf8(m_setting->name) : QString();
 }
 
-void SettingResetMenu::watch(QWidget *widget)
+void SettingResetMenu::watch(QWidget *target)
 {
-   QAbstractSpinBox *spin = qobject_cast<QAbstractSpinBox*>(widget);
-   widget->installEventFilter(this);
+   QAbstractSpinBox *spin = qobject_cast<QAbstractSpinBox*>(target);
+   target->installEventFilter(this);
    if (spin)
    {
       QLineEdit *edit = spin->findChild<QLineEdit*>();
@@ -211,16 +206,20 @@ bool SettingResetMenu::eventFilter(QObject *watched, QEvent *event)
    QContextMenuEvent *context;
    QLineEdit *edit;
    QMenu *menu;
+   QAction *action;
    if (event->type() != QEvent::ContextMenu)
       return QObject::eventFilter(watched, event);
    context = static_cast<QContextMenuEvent*>(event);
    edit = qobject_cast<QLineEdit*>(watched);
-   menu = edit ? edit->createStandardContextMenu() : new QMenu(m_widget);
+   menu = edit ? edit->createStandardContextMenu() : new QMenu(widget());
    if (!edit)
-      menu->addActions(m_widget->actions());
+      menu->addActions(widget()->actions());
    if (!menu->actions().isEmpty())
       menu->addSeparator();
-   menu->addAction(m_action);
+   /* the menu's child: deleted with it */
+   action = menu->addAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET_TO_DEFAULT));
+   action->setObjectName("resetToDefaultAction");
+   connect(action, SIGNAL(triggered()), this, SLOT(reset()));
    menu->exec(context->globalPos());
    delete menu;
    return true;
@@ -228,8 +227,8 @@ bool SettingResetMenu::eventFilter(QObject *watched, QEvent *event)
 
 void SettingResetMenu::reset()
 {
-   QLineEdit *edit = qobject_cast<QLineEdit*>(m_widget);
-   QAbstractSpinBox *spin = qobject_cast<QAbstractSpinBox*>(m_widget);
+   QLineEdit *edit = qobject_cast<QLineEdit*>(widget());
+   QAbstractSpinBox *spin = qobject_cast<QAbstractSpinBox*>(widget());
    bool ok;
    if (m_desktopOption >= 0)
    {
@@ -258,18 +257,18 @@ void SettingResetMenu::reset()
    if (edit)
       edit->setModified(false);
    {
-      bool blocked = m_widget->blockSignals(true);
-      if (QAbstractButton *button = qobject_cast<QAbstractButton*>(m_widget))
+      bool blocked = widget()->blockSignals(true);
+      if (QAbstractButton *button = qobject_cast<QAbstractButton*>(widget()))
       {
          if (m_setting->type == ST_BOOL)
             button->setChecked(*m_setting->value.target.boolean);
       }
-      if (QGroupBox *group = qobject_cast<QGroupBox*>(m_widget))
+      if (QGroupBox *group = qobject_cast<QGroupBox*>(widget()))
       {
          if (m_setting->type == ST_BOOL && group->isCheckable())
             group->setChecked(*m_setting->value.target.boolean);
       }
-      if (QSpinBox *box = qobject_cast<QSpinBox*>(m_widget))
+      if (QSpinBox *box = qobject_cast<QSpinBox*>(widget()))
       {
          if (SizeSpinBox *size = qobject_cast<SizeSpinBox*>(box))
             size->syncValue();
@@ -278,11 +277,11 @@ void SettingResetMenu::reset()
          else if (m_setting->type == ST_INT)
             box->setValue(qt_spinbox_shown(box, setting_int_get(m_setting)));
       }
-      if (FloatSpinBox *box = qobject_cast<FloatSpinBox*>(m_widget))
+      if (FloatSpinBox *box = qobject_cast<FloatSpinBox*>(widget()))
          box->syncValue();
-      if (FloatSlider *slider = qobject_cast<FloatSlider*>(m_widget))
+      if (FloatSlider *slider = qobject_cast<FloatSlider*>(widget()))
          slider->syncValue();
-      if (QComboBox *combo = qobject_cast<QComboBox*>(m_widget))
+      if (QComboBox *combo = qobject_cast<QComboBox*>(widget()))
       {
          int index = -1;
          if (m_setting->type == ST_UINT)
@@ -292,7 +291,7 @@ void SettingResetMenu::reset()
          if (index >= 0)
             combo->setCurrentIndex(index);
       }
-      m_widget->blockSignals(blocked);
+      widget()->blockSignals(blocked);
    }
    if (m_setting->type == ST_STRING || m_setting->type == ST_STRING_OPTIONS
          || m_setting->type == ST_PATH || m_setting->type == ST_DIR)
@@ -300,19 +299,19 @@ void SettingResetMenu::reset()
       if (edit)
          edit->setText(QString::fromUtf8(m_setting->value.target.string));
    }
-   if (BindButton *bind = qobject_cast<BindButton*>(m_widget))
+   if (BindButton *bind = qobject_cast<BindButton*>(widget()))
       bind->refresh();
-   if (RefreshRateControl *rate = qobject_cast<RefreshRateControl*>(m_widget))
+   if (RefreshRateControl *rate = qobject_cast<RefreshRateControl*>(widget()))
       rate->resetValue();
-   if (UIntRadioButtons *radios = qobject_cast<UIntRadioButtons*>(m_widget))
+   if (UIntRadioButtons *radios = qobject_cast<UIntRadioButtons*>(widget()))
    {
       QButtonGroup *group = radios->findChild<QButtonGroup*>();
       if (group && group->button((int)setting_uint_get(m_setting)))
          group->button((int)setting_uint_get(m_setting))->setChecked(true);
    }
-   if (m_widget->property("packedSettingColor").toBool())
+   if (widget()->property("packedSettingColor").toBool())
    {
-      QPushButton *button = qobject_cast<QPushButton*>(m_widget);
+      QPushButton *button = qobject_cast<QPushButton*>(widget());
       unsigned color = setting_uint_get(m_setting) & 0xFFFFFF;
       if (button)
       {
@@ -325,7 +324,7 @@ void SettingResetMenu::reset()
    else if (m_setting->type == ST_INT)
       emit integerReset(setting_int_get(m_setting));
    emit settingReset();
-   m_widget->update();
+   widget()->update();
 }
 
 /* Qt shows a plain-text tooltip on one line however long it is - a

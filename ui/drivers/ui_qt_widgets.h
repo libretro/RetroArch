@@ -113,6 +113,9 @@ public:
          rarch_setting_t *second = 0, rarch_setting_t *third = 0);
    SettingResetMenu(QWidget *widget, enum companion_desktop_option option);
    void watch(QWidget *widget);
+   /* The setting's name, made only when asked (the tests find widgets
+    * by it); nothing is kept per widget */
+   Q_INVOKABLE QString settingName() const;
 signals:
    void desktopReset(int option);
    void settingReset();
@@ -122,13 +125,12 @@ protected:
 private slots:
    void reset();
 private:
-   void install();
-   QWidget *m_widget;
+   /* the widget is the parent: not kept twice */
+   QWidget *widget() const { return static_cast<QWidget*>(parent()); }
    rarch_setting_t *m_setting;
    rarch_setting_t *m_second;
    rarch_setting_t *m_third;
    int m_desktopOption;
-   QAction *m_action;
 };
 
 class FormLayout : public QFormLayout
