@@ -40,6 +40,20 @@ typedef struct
    wl_present_t present;
 } gfx_ctx_wayland_data_t;
 
+/* dispserv_wl.c's outputs: what wl_display_server_target() reads */
+#define WL_DISPSERV_MAX_OUTPUTS 8
+typedef struct
+{
+   struct wl_output *output;
+   uint32_t seq;
+   unsigned connector;
+   char     name[32];
+} wl_dispserv_output_t;
+typedef struct
+{
+   wl_dispserv_output_t outputs[WL_DISPSERV_MAX_OUTPUTS];
+} dispserv_wl_t;
+
 typedef struct { unsigned connector; } output_info_t;
 static output_info_t *wl_window_output;
 
@@ -135,17 +149,43 @@ int main(void)
     * switches and the EDID go there, not to the first output ---- */
    {
       char buf[32];
-      gfx_ctx_wl_window_connector_set(CODE(11, 2));
-      assert(!strcmp(wl_display_server_target("DP-1", buf, sizeof(buf)),
-               "HDMI-A-2"));
-      assert(!strcmp(wl_display_server_target("", buf, sizeof(buf)),
-               "HDMI-A-2"));
-      /* the window's output unnamed or unknown: the first one's */
+      struct wl_output dp, hdmi;
+      dispserv_wl_t serv;
+      memset(&serv, 0, sizeof(serv));
+      /* none bound, the window's output unknown: none */
       gfx_ctx_wl_window_connector_set(0);
-      assert(!strcmp(wl_display_server_target("DP-1", buf, sizeof(buf)),
-               "DP-1"));
-      assert(!wl_display_server_target("", buf, sizeof(buf)));
-      assert(!wl_display_server_target(NULL, buf, sizeof(buf)));
+      assert(!wl_display_server_target(&serv, buf, sizeof(buf)));
+      /* DP-1 bound first, in a later slot; HDMI-A-2 after it */
+      serv.outputs[3].output    = &dp;
+      serv.outputs[3].seq       = 1;
+      serv.outputs[3].connector = CODE(10, 1);
+      strcpy(serv.outputs[3].name, "DP-1");
+      serv.outputs[1].output    = &hdmi;
+      serv.outputs[1].seq       = 2;
+      serv.outputs[1].connector = CODE(11, 2);
+      strcpy(serv.outputs[1].name, "HDMI-A-2");
+      /* the window's output bound here: its own name, lent */
+      gfx_ctx_wl_window_connector_set(CODE(11, 2));
+      memset(buf, 'x', sizeof(buf));
+      assert(wl_display_server_target(&serv, buf, sizeof(buf))
+            == serv.outputs[1].name);
+      assert(buf[0] == 'x');
+      /* the window's output not bound here yet: named into the buffer */
+      gfx_ctx_wl_window_connector_set(CODE(14, 1));
+      assert(wl_display_server_target(&serv, buf, sizeof(buf)) == buf);
+      assert(!strcmp(buf, "eDP-1"));
+      /* the window's output unnamed: the one bound first, by order of
+       * binding and not by slot */
+      gfx_ctx_wl_window_connector_set(0);
+      assert(wl_display_server_target(&serv, buf, sizeof(buf))
+            == serv.outputs[3].name);
+      /* a slot let go of is not one */
+      serv.outputs[3].output = NULL;
+      assert(wl_display_server_target(&serv, buf, sizeof(buf))
+            == serv.outputs[1].name);
+      /* bound but not yet named: none */
+      serv.outputs[1].name[0] = '\0';
+      assert(!wl_display_server_target(&serv, buf, sizeof(buf)));
    }
 
    /* ---- named after the window is on it: told then ---- */

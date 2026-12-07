@@ -61,6 +61,7 @@ with tempfile.TemporaryDirectory(prefix='wl-vblank-') as tmp:
         block(serv, 'static bool wl_connector_name('),
         block(serv, 'void gfx_ctx_wl_window_connector_set(unsigned code)\n{'),
         block(serv, 'unsigned gfx_ctx_wl_window_connector(void)\n{'),
+        block(serv, 'static const wl_dispserv_output_t *wl_display_server_first('),
         block(serv, 'static const char *wl_display_server_target('),
         block(common, 'bool gfx_ctx_wl_present_immediate_common('),
         block(present, 'static void wl_present_feedback_presented('),
