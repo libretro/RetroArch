@@ -386,17 +386,28 @@ build-retroarch-webos-armv7a:
     - . /developer/arm-webos-linux-gnueabi_sdk-buildroot/environment-setup
   artifacts:
     paths:
-    - retroarch
+    - pkg/webos/com.retroarch.webos_*_arm.ipk
+    - pkg/webos/*.manifest.json
     - ${MEDIA_PATH}
     expire_in: 10 min
   dependencies: []
   script:
-    - make -f Makefile.webos retroarch -j$NUMPROC
-    - arm-webos-linux-gnueabi-strip --strip-unneeded retroarch
+    - export RARCH_VERSION=$(grep -Po '(?<=#define PACKAGE_VERSION ")[^"]+' version.all)
+    - export PACKAGE_NAME=com.retroarch.webos
+    - >-
+      make -f Makefile.webos ipk -j$NUMPROC
+      ADD_SDL2_LIB=1 SDL2_PREBUILT_ARCHIVE="file:///developer/libraries/SDL2-2.30.12-webos-abi.tar.gz"
+      HAVE_XKBCOMMON=1 HAVE_USERLAND=1 HAVE_EGL=1 HAVE_WAYLAND=1
+      HAVE_OPENGLES3=1 HAVE_OPENGLES3_1=1 HAVE_OPENGLES3_2=1
     - mkdir -p ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/audio
     - mkdir -p ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/video
     - cp -f libretro-common/audio/dsp_filters/*.dsp ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/audio
     - cp -f gfx/video_filters/*.filt ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/video
+    - >-
+      webosbrew-gen-manifest -o pkg/webos/${PACKAGE_NAME}.manifest.json
+      -p pkg/webos/${PACKAGE_NAME}_${RARCH_VERSION}_arm.ipk
+      -i https://github.com/libretro/RetroArch/raw/master/pkg/webos/icon160.png
+      -l https://github.com/webosbrew/RetroArch
 
 # 64-bit webOS, the same feature set as the aarch64 build in
 # .github/workflows/webOS.yml. Allowed to fail: needs:project in the
@@ -413,23 +424,32 @@ build-retroarch-webos-aarch64:
     - . /developer/aarch64-webos-linux-gnu_sdk-buildroot/environment-setup
   artifacts:
     paths:
-    - retroarch
+    - pkg/webos/com.retroarch.webos_*_aarch64.ipk
+    - pkg/webos/*.manifest.json
     - ${MEDIA_PATH}
     expire_in: 10 min
   dependencies: []
   script:
-    - bash gfx/common/wayland/generate_wayland_protos.sh
+    - export PACKAGE_NAME=com.retroarch.webos
+    - export RARCH_VERSION=$(grep -Po '(?<=#define PACKAGE_VERSION ")[^"]+' version.all)
     - >-
-      make -f Makefile.webos retroarch -j$NUMPROC
+      make -f Makefile.webos ipk -j$NUMPROC
       HAVE_SDL2=0 HAVE_SDL3=1
-      HAVE_XKBCOMMON=1 HAVE_USERLAND=1 HAVE_EGL=1 HAVE_WAYLAND=1
+      HAVE_XKBCOMMON=1 HAVE_USERLAND=0 HAVE_EGL=1 HAVE_WAYLAND=1 HAVE_UDEV=1
       HAVE_OPENGLES3=1 HAVE_OPENGLES3_1=1 HAVE_OPENGLES3_2=1
-      HAVE_WAYLAND_BACKPORT=0 HAVE_64TO32BIT_BRIDGE=1 SET_ELF_INTERPRETER=1 HAVE_UDEV=1
-    - aarch64-webos-linux-gnu-strip --strip-unneeded retroarch
+      HAVE_WAYLAND_BACKPORT=0 HAVE_64TO32BIT_BRIDGE=1 SET_ELF_INTERPRETER=1
+      ARES_PACKAGE_ARGS="-A arm"
+    - mv pkg/webos/com.retroarch.webos_${RARCH_VERSION}_arm.ipk
+         pkg/webos/com.retroarch.webos_${RARCH_VERSION}_aarch64.ipk
     - mkdir -p ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/audio
     - mkdir -p ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/video
     - cp -f libretro-common/audio/dsp_filters/*.dsp ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/audio
     - cp -f gfx/video_filters/*.filt ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/video
+    - >-
+      webosbrew-gen-manifest -o pkg/webos/${PACKAGE_NAME}.manifest.json
+      -p pkg/webos/${PACKAGE_NAME}_${RARCH_VERSION}_aarch64.ipk
+      -i https://github.com/libretro/RetroArch/raw/master/pkg/webos/icon160.png
+      -l https://github.com/webosbrew/RetroArch
 
 .build-retroarch-macos-xcode:
   # Metal/Universal x86_64 arm64 is default
