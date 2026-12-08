@@ -557,6 +557,80 @@ def lane_explicit_save_copy_fails(args, n):
     return r, failures
 
 
+def lane_explicit_save_blob_absent_rtc(args, n):
+    """Explicit SAVE_FILES with autosave off on a dirty single BLOB
+    claiming SAVE_RAM only (RTC unclaimed and absent) replies OK and
+    writes the exact primary before unload. A real BLOB save failure
+    still replies in-memory, and a legacy SRAM-only core with absent
+    RTC also replies OK."""
+    r = Run(args.run_dir, 'explicit_save_blob_absent_rtc-%d' % n)
+    failures = []
+    blob_path = r.saves / 'game.blob'
+    rtc_path = r.saves / 'game.rtc'
+
+    port = free_port()
+    cfg = r.config(autosave_interval='0', network_cmd_enable='true',
+                   network_cmd_port=str(port))
+    r.start(args, cfg, 20000, r.env(SAVE_E2E_SRAM=0, SAVE_E2E_BLOB=80,
+                                    SAVE_E2E_TOUCH_FRAME=10, SAVE_E2E_SEED=92,
+                                    SAVE_E2E_FRAME_MS=10))
+    c = Commands(r, port)
+    check(failures, c.ready(), 'run 0: no network commands')
+    check(failures, r.wait_for(r.dir / 'touched'), 'run 0: no touch')
+    reply = c.ask(b'SAVE_FILES').strip()
+    check(failures, reply == 'OK', 'run 0: SAVE_FILES reply %r' % reply)
+    check(failures, blob_path.exists()
+          and blob_path.read_bytes() == pattern(92, 80),
+          'run 0: blob primary missing or wrong before unload')
+    check(failures, not rtc_path.exists(), 'run 0: unexpected .rtc file')
+    rc = c.quit()
+    check(failures, rc == 0, 'run 0: retroarch exit %s' % rc)
+
+    if blob_path.exists():
+        blob_path.unlink()
+    if (r.dir / 'touched').exists():
+        (r.dir / 'touched').unlink()
+    port = free_port()
+    cfg = r.config(autosave_interval='0', network_cmd_enable='true',
+                   network_cmd_port=str(port))
+    r.start(args, cfg, 20000, r.env(SAVE_E2E_SRAM=0, SAVE_E2E_BLOB=80,
+                                    SAVE_E2E_BLOB_FAIL=1,
+                                    SAVE_E2E_TOUCH_FRAME=10, SAVE_E2E_SEED=93,
+                                    SAVE_E2E_FRAME_MS=10))
+    c = Commands(r, port)
+    check(failures, c.ready(), 'run 1: no network commands')
+    check(failures, r.wait_for(r.dir / 'touched'), 'run 1: no touch')
+    reply = c.ask(b'SAVE_FILES').strip()
+    check(failures, reply == "SAVE_FILES ERROR couldn't save a save "
+          "file; progress kept in memory only",
+          'run 1: SAVE_FILES reply %r' % reply)
+    check(failures, not blob_path.exists(),
+          'run 1: failed BLOB wrote primary')
+    rc = c.quit()
+    check(failures, rc == 0, 'run 1: retroarch exit %s' % rc)
+
+    if (r.dir / 'touched').exists():
+        (r.dir / 'touched').unlink()
+    port = free_port()
+    cfg = r.config(autosave_interval='0', network_cmd_enable='true',
+                   network_cmd_port=str(port))
+    r.start(args, cfg, 20000, r.env(SAVE_E2E_SRAM=128,
+                                    SAVE_E2E_TOUCH_FRAME=10, SAVE_E2E_SEED=94,
+                                    SAVE_E2E_FRAME_MS=10))
+    c = Commands(r, port)
+    check(failures, c.ready(), 'run 2: no network commands')
+    check(failures, r.wait_for(r.dir / 'touched'), 'run 2: no touch')
+    reply = c.ask(b'SAVE_FILES').strip()
+    check(failures, reply == 'OK', 'run 2: SAVE_FILES reply %r' % reply)
+    check(failures, r.srm.exists()
+          and r.srm.read_bytes() == pattern(94, 128),
+          'run 2: .srm missing or wrong before unload')
+    check(failures, not rtc_path.exists(), 'run 2: unexpected .rtc file')
+    rc = c.quit()
+    check(failures, rc == 0, 'run 2: retroarch exit %s' % rc)
+    return r, failures
+
+
 def lane_explicit_save_hold_fails(args, n):
     """The network command's SAVE_FILES when neither the copy the save
     owes nor a recovery file can be made (files where their folders
@@ -1077,10 +1151,12 @@ class Commands:
     def ask(self, cmd):
         """@cmd's reply, past any left by an ask that timed out."""
         self.send(cmd)
+        head = cmd.split()[0].decode()
         try:
             while True:
                 reply = self.sock.recv(4096).decode(errors='replace')
-                if reply.startswith(cmd.split()[0].decode()):
+                if reply.startswith(head) or (head != 'GET_STATUS'
+                        and reply.strip() == 'OK'):
                     return reply
         except socket.timeout:
             return ''
@@ -2251,6 +2327,7 @@ LANES = {
     'noload_save_backed_up': lane_noload_save_backed_up,
     'explicit_save_copies': lane_explicit_save_copies,
     'explicit_save_copy_fails': lane_explicit_save_copy_fails,
+    'explicit_save_blob_absent_rtc': lane_explicit_save_blob_absent_rtc,
     'explicit_save_hold_fails': lane_explicit_save_hold_fails,
     'explicit_save_held_and_memory': lane_explicit_save_held_and_memory,
     'cut_copy_old_core': lane_cut_copy_old_core,
