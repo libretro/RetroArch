@@ -2,8 +2,19 @@
 #include <assert.h>
 #include <stdio.h>
 #define rmp4_get_track timing_track
+#define rh264_video_hw_frame timing_hardware_frame
 #include "../../../libretro-common/formats/mp4/rmp4_video.c"
 #undef rmp4_get_track
+#undef rh264_video_hw_frame
+
+int timing_hardware_frame(const rh264_video *video, video_hw_frame_t *frame)
+{
+   assert(video);
+   memset(frame, 0, sizeof(*frame));
+   frame->width = 128; frame->height = 72;
+   frame->image = 17;
+   return 0;
+}
 
 static rmp4_video_stream_t stream, saved;
 static rmp4_track track;
@@ -62,6 +73,13 @@ int main(void)
    assert(rmp4_video_stream_next_end_time_ns(&stream) == 16000000);
    stream.ts_count = 1;
    assert(rmp4_video_stream_next_end_time_ns(&stream) == -1);
-   puts("MP4 future presentation interval: PASS");
+   stream.width = 192; stream.height = 108;
+   stream.h264 = (rh264_video *)&track;
+   assert(rmp4_video_hwf_take(&stream) == 0);
+   assert(stream.hwf.width == 128 && stream.hwf.height == 72
+         && stream.hwf.image == 17);
+   rmp4_video_hwf_drop(&stream);
+   stream.h264 = NULL;
+   puts("MP4 future presentation interval and changed seek dimensions: PASS");
    return 0;
 }

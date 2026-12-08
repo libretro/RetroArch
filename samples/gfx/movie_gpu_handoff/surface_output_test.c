@@ -724,6 +724,18 @@ int main(void)
    gsp.threaded = false;
    CHECK(gfx_surface_player_present_hw(&gsp, &surface, &frame) == VIDEO_PLAYER_PRESENT_BUSY);
    CHECK(shown == 8);
+   result = GFX_SURFACE_SUBMIT_DONE;
+   hw.width = 16; hw.height = 8;
+   surface.inflight = 1;
+   CHECK(gfx_surface_player_present_hw(&gsp, &surface, &frame) == VIDEO_PLAYER_PRESENT_BUSY);
+   CHECK(surface.dims == VIDEO_SCALE_PACK(32, 16));
+   surface.inflight = 0;
+   CHECK(gfx_surface_player_present_hw(&gsp, &surface, &frame) == VIDEO_PLAYER_PRESENT_DONE);
+   CHECK(surface.dims == VIDEO_SCALE_PACK(16, 8) && captured.dims == surface.dims);
+   CHECK(captured.image == hw.image && captured.owner == hw.owner);
+   hw.width = 32; hw.height = 16;
+   CHECK(gfx_surface_player_present_hw(&gsp, &surface, &frame) == VIDEO_PLAYER_PRESENT_DONE);
+   CHECK(surface.dims == VIDEO_SCALE_PACK(32, 16));
    retry_ownership();
    policy_snapshot();
    planar_start();

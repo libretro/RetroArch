@@ -1916,7 +1916,19 @@ static enum video_player_present gfx_surface_player_present_hw(
    imp.done_value = hw->done_value;
    imp.pixfmt     = pixfmt;
    imp.output_pixfmt = gsp->hw_output_pixfmt;
+   if (!VIDEO_SCALE_FITS(hw->width, hw->height))
+      return VIDEO_PLAYER_PRESENT_FAILED;
    imp.dims       = VIDEO_SCALE_PACK(hw->width, hw->height);
+   if (imp.dims != s->dims)
+   {
+      /* Retire the previous import only after its asynchronous consumer
+       * releases it. The decoder keeps lending this frame for retry. */
+      if (s->inflight)
+         return VIDEO_PLAYER_PRESENT_BUSY;
+      s = gsp->cb.surface(gsp->cb.user, imp.dims, 0, IMAGE_PIXFMT_NV12);
+      if (!s || !s->imported)
+         return VIDEO_PLAYER_PRESENT_FAILED;
+   }
    imp.layout     = hw->layout;
    imp.yuv        = hw->yuv;
    imp.color      = hw->color;

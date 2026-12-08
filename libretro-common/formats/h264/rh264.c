@@ -10891,8 +10891,8 @@ static int rh264_hw_slice(rh264_video *v, const uint8_t *nal, size_t len,
    return 0;
 }
 
-/* A parameter set on a stream on the backend: the same geometry or
- * the stream is given up. */
+/* Active prediction chains keep their geometry; a reset seek may open
+ * a session for a different in-band sequence. */
 static int rh264_hw_take_ps(rh264_video *v, const uint8_t *nal, size_t len)
 {
    rh264_hw *hw = v->hw;
@@ -10910,7 +10910,27 @@ static int rh264_hw_take_ps(rh264_video *v, const uint8_t *nal, size_t len)
          || sps.max_num_ref_frames != hw->sps.max_num_ref_frames
          || sps.width  != hw->sps.width  || sps.height != hw->sps.height
          || sps.crop_x != hw->sps.crop_x || sps.crop_y != hw->sps.crop_y)
-      return -1;
+   {
+      /* A seek starts with an empty prediction/output chain. In-band
+       * parameter sets may describe a different section than avcC. Open
+       * its session before retiring the old one; outstanding exported
+       * frames keep their backend owner through their existing leases. */
+      if (v->dpb_len || hw->out_len || hw->pic_open || hw->have_shown)
+         return -1;
+      v->hw = NULL;
+      if (!rh264_video_set_hw(v, 1))
+      {
+         v->hw = hw;
+         return -1;
+      }
+      {
+         rh264_hw *replacement = v->hw;
+         v->hw = hw;
+         rh264_hw_free(v);
+         v->hw = replacement;
+      }
+      return 0;
+   }
    if (     memcmp(&sps, &hw->sps, sizeof(sps))
          || memcmp(&pps, &hw->pps, sizeof(pps)))
    {

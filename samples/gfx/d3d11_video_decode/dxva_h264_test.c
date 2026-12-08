@@ -342,10 +342,14 @@ static void test_qmatrix(void)
 
 static uint8_t got_qm[DXVA_H264_QM_SIZE];
 static int got_pics, got_scaling;
+static unsigned cap_width, cap_height, cap_opens, cap_closes;
+static int cap_refuse;
 
 static void *cap_open(void *user, const rh264_hw_sps_t *s, unsigned slots)
 {
-   (void)user; (void)s; (void)slots;
+   (void)user; (void)slots;
+   if (cap_refuse) return NULL;
+   cap_width = s->width; cap_height = s->height; cap_opens++;
    return &got_pics;
 }
 
@@ -367,12 +371,13 @@ static int cap_output(void *dec, unsigned slot, video_hw_frame_t *out)
    (void)dec;
    memset(out, 0, sizeof(*out));
    out->image = slot + 1;
+   out->width = cap_width; out->height = cap_height;
    return 0;
 }
 
 static void cap_close(void *dec)
 {
-   (void)dec;
+   (void)dec; cap_closes++;
 }
 
 static rh264_hw_ops_t cap_ops = { NULL, cap_open, cap_decode, cap_output,
@@ -405,6 +410,82 @@ static int capture(const unsigned char *mp4, size_t len)
    rh264_video_close(v);
    rmp4_close(m);
    return hw && got_pics;
+}
+
+/* Feed avcC parameter sets as the in-band AVCC NALs found at a seek. */
+static int seek_parameters(rh264_video *v, const rmp4_track *track)
+{
+   const uint8_t *avcc = track->codec_private;
+   size_t size = track->codec_private_size, offset = 6;
+   unsigned group, n, count;
+   uint8_t packet[256];
+   if (size < 7) return -1;
+   count = avcc[5] & 31;
+   for (group = 0; group < 2; group++)
+   {
+      for (n = 0; n < count; n++)
+      {
+         size_t length;
+         if (offset + 2 > size) return -1;
+         length = ((unsigned)avcc[offset] << 8) | avcc[offset + 1];
+         offset += 2;
+         if (length > sizeof(packet) - 4 || offset + length > size) return -1;
+         packet[0] = packet[1] = 0;
+         packet[2] = (uint8_t)(length >> 8); packet[3] = (uint8_t)length;
+         memcpy(packet + 4, avcc + offset, length);
+         if (rh264_video_decode(v, packet, length + 4) < 0) return -1;
+         offset += length;
+      }
+      if (!group)
+      {
+         if (offset >= size) return -1;
+         count = avcc[offset++];
+      }
+   }
+   return 0;
+}
+
+static void test_seek_resolution(void)
+{
+   rmp4_t *base = rmp4_open_memory(stream_baseline, sizeof(stream_baseline));
+   rmp4_t *crop = rmp4_open_memory(stream_cropped, sizeof(stream_cropped));
+   rh264_video *v = rh264_video_open();
+   unsigned opens, closes;
+   rmp4_packet packet;
+   video_hw_frame_t frame;
+   check("resolution seek fixtures open", base && crop && v);
+   if (!base || !crop || !v) goto done;
+   rh264_set_hw_backend(&cap_ops);
+   rh264_video_set_extradata(v, rmp4_get_track(base, 0)->codec_private,
+         rmp4_get_track(base, 0)->codec_private_size);
+   check("initial hardware dimensions", rh264_video_set_hw(v, 1)
+         && cap_width == 176 && cap_height == 144);
+   check("seek resets hardware prediction chain", rh264_video_restart_hw(&v));
+   opens = cap_opens; closes = cap_closes;
+   check("in-band seek dimensions recreate hardware session",
+         seek_parameters(v, rmp4_get_track(crop, 0)) == 0
+         && rh264_video_is_hw(v) && cap_width == 170 && cap_height == 122
+         && cap_opens == opens + 1 && cap_closes == closes + 1);
+   check("new resolution resumes hardware decoding",
+         rmp4_read_packet(crop, &packet) == 1
+         && rh264_video_decode(v, packet.data, packet.size) >= 0
+         && got_pics > 0
+         && rh264_video_hw_frame(v, &frame) == 0
+         && frame.width == 170 && frame.height == 122);
+   check("backward seek resets hardware prediction chain", rh264_video_restart_hw(&v));
+   check("backward seek restores initial dimensions",
+         seek_parameters(v, rmp4_get_track(base, 0)) == 0
+         && cap_width == 176 && cap_height == 144);
+   closes = cap_closes;
+   cap_refuse = 1;
+   check("refused replacement keeps old session owned",
+         seek_parameters(v, rmp4_get_track(crop, 0)) < 0
+         && rh264_video_is_hw(v) && cap_closes == closes);
+   cap_refuse = 0;
+done:
+   rh264_video_close(v);
+   rmp4_close(base); rmp4_close(crop);
+   rh264_set_hw_backend(NULL);
 }
 
 static int has_values(const uint8_t *o, const char *csv, unsigned n)
@@ -466,6 +547,7 @@ int main(void)
    test_pic_params();
    test_qmatrix();
    test_streams();
+   test_seek_resolution();
    printf("dxva_h264_test: %s (%d failure%s)\n", fails ? "FAIL" : "PASS",
          fails, fails == 1 ? "" : "s");
    return fails ? 1 : 0;

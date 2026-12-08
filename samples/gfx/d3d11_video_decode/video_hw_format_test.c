@@ -112,6 +112,8 @@ int main(void)
    memset(&surface, 0, sizeof(surface));
    memset(&hw, 0, sizeof(hw));
    memset(&frame, 0, sizeof(frame));
+   surface.dims = VIDEO_SCALE_PACK(64, 64);
+   surface.imported = true;
    player.cb.shown = did_show;
    frame.hw = &hw;
    hw.image = 1; hw.width = hw.height = 64;

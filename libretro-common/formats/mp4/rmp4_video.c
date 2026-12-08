@@ -896,14 +896,18 @@ static int rmp4_video_hwf_take(rmp4_video_stream_t *s)
          : rh264_video_hw_frame(s->h264, &f)) != 0)
       return -1;
    rmp4_video_hwf_drop(s);
-   /* the track's size is the frame's: a picture smaller cannot be one */
-   if (f.width < s->width || f.height < s->height)
+   /* H.264 in-band SPS may change dimensions after a seek. The exported
+    * frame already carries its visible rectangle and owns that surface. */
+   if (!s->h264 && (f.width < s->width || f.height < s->height))
    {
       video_hw_frame_abandon(&f);
       return -1;
    }
-   f.width  = s->width;
-   f.height = s->height;
+   if (!s->h264)
+   {
+      f.width  = s->width;
+      f.height = s->height;
+   }
    if (     s->matrix == 1
          || (s->matrix != 5 && s->matrix != 6 && s->height >= 720))
       yuv |= IMAGE_YUV_FLAG_BT709;
