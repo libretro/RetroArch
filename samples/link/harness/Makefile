@@ -40,7 +40,8 @@
 # render=vulkan one built with HAVE_VULKAN=1. While a switch is off, its
 # scenario in unbuilt/ must exit 2 as those in bad/ do. HAVE_THREADS=1, the
 # default, builds the scheduler that refuses a link call from another
-# thread. No object is built again when a switch, CC or SANITIZER changes:
+# thread, and a test core that can run its emulation on a thread of its
+# own. No object is built again when a switch, CC or SANITIZER changes:
 # each set of them takes a BUILD_DIR of its own.
 #
 # check-gl, which check ends with when HAVE_EGL is 1, makes the six runs of
@@ -74,6 +75,13 @@
 # console's start. Under a sanitizer a GPU run's leak check passes over
 # lsan.supp's line, lavapipe's one-time init, which LeakSanitizer cannot
 # name once the loader has unloaded the driver.
+#
+# check-thread, which check ends with when HAVE_THREADS is 1, makes the six
+# runs of each scenario in thread/, whose consoles run their emulation on a
+# thread of its own. Its first line names a twin as a GPU scenario's does,
+# and its first run's trace, messages and checkpoint pictures must be the
+# twin's first run's. Each scenario in thread/fail/ must exit 1 as those in
+# fail/ do.
 #
 # proof makes the runs PROOF_RUNS names, all six unless it is given, of one
 # scenario that binds real cores, PROOF (an absolute path), into
@@ -130,6 +138,8 @@ HARNESS := $(BUILD_DIR)/link_harness$(EXE)
 CORE    := $(BUILD_DIR)/link_test_libretro$(SO)
 OBJ_DIR := $(BUILD_DIR)/obj
 obj = $(addprefix $(OBJ_DIR)/,$(subst ../,__/,$(1:.c=.o)))
+CORE_OBJ_DIR := $(BUILD_DIR)/core_obj
+core_obj = $(addprefix $(CORE_OBJ_DIR)/,$(subst ../,__/,$(1:.c=.o)))
 
 HARNESS_SOURCES := link_harness.c link_scenario.c link_console.c
 LINK_SOURCES    := $(LRC)/link/link_bus.c $(LRC)/link/link_sched.c
@@ -182,11 +192,23 @@ BAD_SCENARIOS   += ../scenarios/unbuilt/vulkan.scn
 endif
 THREAD_DEFINES  :=
 THREAD_LIBS     :=
+# The test core's own libretro-common objects, for link_test_thread: the
+# harness's are not position-independent
+CORE_LRC_SOURCES :=
 ifeq ($(HAVE_THREADS),1)
 LRC_SOURCES     += $(LRC)/rthreads/rthreads.c
+CORE_LRC_SOURCES := \
+	$(LRC)/rthreads/rthreads.c \
+	$(LRC)/rthreads/retro_eventcount.c \
+	$(LRC)/queues/retro_spsc.c \
+	$(LRC)/features/features_cpu.c \
+	$(LRC)/compat/compat_strl.c
 THREAD_DEFINES  := -DHAVE_THREADS
 ifeq ($(findstring mingw,$(TRIPLE)),)
 THREAD_LIBS     := -lpthread
+else
+# features_cpu.c's retro_sleep_until_us takes retro_sleep_us from it there
+CORE_LRC_SOURCES += $(LRC)/time/rtime.c
 endif
 endif
 FAIL_SCENARIOS  := $(sort $(wildcard ../scenarios/fail/*.scn))
@@ -382,34 +404,43 @@ for name in $(1); do \
 	done
 endef
 
+# The scenario in $$scn, of ../scenarios/$(1)/, with $(2) among each run's
+# arguments and $(3) in front of each: its first line names a twin in
+# ../scenarios/, and its first run's trace, messages and checkpoint
+# pictures must be the twin's first run's. It leaves $$first naming the
+# folder of that first run and $$what the scenario.
+define TWIN_CHECK
+twin=`sed -n '1s/^# twin: //p' "$$scn"`; \
+	[ -n "$$twin" ] && [ -f "../scenarios/$$twin.scn" ] \
+	   || { echo "$@: $$scn names no twin on its first line"; exit 1; }; \
+	$(call RUNS,$(BUILD_DIR)/out/$(1),--path test=$(CORE) $(2),$(ALL_RUNS),$(3)); \
+	first="$$out/first"; what="$(1)/$$name"; twin_first="$(BUILD_DIR)/out/$$twin/first"; \
+	if [ ! -e "$$twin_first/trace.txt" ]; then \
+	   scn="../scenarios/$$twin.scn"; $(call RUNS,$(BUILD_DIR)/out,--path test=$(CORE),first); \
+	fi; \
+	for f in trace.txt messages.log; do \
+	   cmp -s "$$twin_first/$$f" "$$first/$$f" \
+	      || { echo "$@: $$what: $$f differs from $$twin's"; exit 1; }; \
+	done; \
+	n=0; \
+	for png in "$$twin_first"/*/c*.png; do \
+	   [ -e "$$png" ] || continue; \
+	   n=$$((n + 1)); at="$${png#$$twin_first/}"; \
+	   cmp -s "$$png" "$$first/$$at" \
+	      || { echo "$@: $$what: $$at differs from $$twin's"; exit 1; }; \
+	done; \
+	m=`ls "$$first"/*/c*.png 2>/dev/null | wc -l`; \
+	[ "$$n" -gt 0 ] && [ "$$m" -eq "$$n" ] \
+	   || { echo "$@: $$what: $$m checkpoint pictures to $$twin's $$n"; exit 1; }
+endef
+
 # The scenarios of ../scenarios/$(1)/, which have GPU consoles, with $(2)
 # among each run's arguments; those of $(3) must be PARKED
 define GPU_CHECK
 	@for scn in $(sort $(wildcard ../scenarios/$(1)/*.scn)); do \
-	   twin=`sed -n '1s/^# twin: //p' "$$scn"`; \
-	   [ -n "$$twin" ] && [ -f "../scenarios/$$twin.scn" ] \
-	      || { echo "$@: $$scn names no twin on its first line"; exit 1; }; \
-	   $(call RUNS,$(BUILD_DIR)/out/$(1),--path test=$(CORE) $(2),$(ALL_RUNS),$(GPU_WATCH) $(GPU_ENV)); \
-	   gpu="$$out/first"; what="$(1)/$$name"; soft="$(BUILD_DIR)/out/$$twin/first"; \
-	   if [ ! -e "$$soft/trace.txt" ]; then \
-	      scn="../scenarios/$$twin.scn"; $(call RUNS,$(BUILD_DIR)/out,--path test=$(CORE),first); \
-	   fi; \
-	   for f in trace.txt messages.log; do \
-	      cmp -s "$$soft/$$f" "$$gpu/$$f" \
-	         || { echo "$@: $$what: $$f differs from $$twin's"; exit 1; }; \
-	   done; \
-	   n=0; \
-	   for png in "$$soft"/*/c*.png; do \
-	      [ -e "$$png" ] || continue; \
-	      n=$$((n + 1)); at="$${png#$$soft/}"; \
-	      cmp -s "$$png" "$$gpu/$$at" \
-	         || { echo "$@: $$what: $$at differs from $$twin's"; exit 1; }; \
-	   done; \
-	   m=`ls "$$gpu"/*/c*.png 2>/dev/null | wc -l`; \
-	   [ "$$n" -gt 0 ] && [ "$$m" -eq "$$n" ] \
-	      || { echo "$@: $$what: $$m checkpoint pictures to $$twin's $$n"; exit 1; }; \
+	   $(call TWIN_CHECK,$(1),$(2),$(GPU_WATCH) $(GPU_ENV)); \
 	   [ "$(GPU_DRIVER)" = software ] || continue; \
-	   for txt in "$$gpu"/c*/gpu.txt; do \
+	   for txt in "$$first"/c*/gpu.txt; do \
 	      grep -q llvmpipe "$$txt" 2>/dev/null \
 	         || { echo "$@: $$what: $$txt does not name llvmpipe"; exit 1; }; \
 	   done; \
@@ -480,6 +511,15 @@ define GL_CHECK
 	   || { echo "$@: gl/gles2 es20: not an OpenGL ES 2.0 context: `cat "$$out/es20/c0/gpu.txt"`"; exit 1; }
 endef
 
+# The scenarios of ../scenarios/thread/, whose consoles run their emulation
+# on a thread of its own, each against its twin
+define THREAD_CHECK
+	@for scn in $(sort $(wildcard ../scenarios/thread/*.scn)); do \
+	   $(call TWIN_CHECK,thread,,); \
+	done
+	@$(call MUST_FAIL,$(sort $(wildcard ../scenarios/thread/fail/*.scn)))
+endef
+
 BASE_CFLAGS  := -O2 -g1 -I$(LRC)/include
 OWN_CFLAGS   := $(BASE_CFLAGS) -std=c89 -pedantic -Wall -Wextra -Werror \
                 -Wdeclaration-after-statement -Wframe-larger-than=4096
@@ -494,12 +534,13 @@ VK_CFLAGS    := $(filter-out -I$(LRC)/include,$(OWN_CFLAGS)) -DVK_NO_PROTOTYPES 
                 -isystem ../../../gfx/include -isystem $(LRC)/include
 
 $(call obj,$(HARNESS_SOURCES)): FLAGS := $(OWN_CFLAGS) -DHAVE_DYNAMIC $(HARNESS_DEFINES)
-$(call obj,$(CORE_SOURCES)):    FLAGS := $(OWN_CFLAGS) $(PIC)
+$(call obj,$(CORE_SOURCES)):    FLAGS := $(OWN_CFLAGS) $(PIC) $(THREAD_DEFINES)
 $(call obj,../core/link_test_vk.c): FLAGS := $(VK_CFLAGS) $(PIC)
 $(call obj,link_vk.c):          FLAGS := $(VK_CFLAGS) -DHAVE_DYNAMIC $(HARNESS_DEFINES)
 $(call obj,$(LINK_SOURCES)):    FLAGS := $(LINK_CFLAGS)
 $(call obj,$(LIBCO_SOURCES)):   FLAGS := $(LIBCO_CFLAGS)
 $(call obj,$(LRC_SOURCES)):     FLAGS := $(LRC_CFLAGS)
+$(call core_obj,$(CORE_LRC_SOURCES)): FLAGS := $(LRC_CFLAGS) $(PIC) $(THREAD_DEFINES)
 $(call obj,$(HARNESS_SOURCES)): $(HARNESS_HEADERS)
 $(call obj,$(CORE_SOURCES)):    ../core/link_test_render.h
 
@@ -517,11 +558,15 @@ $(OBJ_DIR)/%.o: $$(subst __/,../,$$*).c
 	@mkdir -p $(@D)
 	$(CC) -c -o $@ $< $(FLAGS) $(SAN_FLAGS) $(CFLAGS)
 
+$(CORE_OBJ_DIR)/%.o: $$(subst __/,../,$$*).c
+	@mkdir -p $(@D)
+	$(CC) -c -o $@ $< $(FLAGS) $(SAN_FLAGS) $(CFLAGS)
+
 $(HARNESS): $(call obj,$(HARNESS_SOURCES) $(LINK_SOURCES) $(LIBCO_SOURCES) $(LRC_SOURCES))
 	$(CC) -o $@ $^ $(LDFLAGS) $(DL_LIBS) $(GPU_LIBS) $(THREAD_LIBS)
 
-$(CORE): $(call obj,$(CORE_SOURCES))
-	$(CC) $(SHARED) -o $@ $^ $(LDFLAGS)
+$(CORE): $(call obj,$(CORE_SOURCES)) $(call core_obj,$(CORE_LRC_SOURCES))
+	$(CC) $(SHARED) -o $@ $^ $(LDFLAGS) $(THREAD_LIBS)
 
 check: all
 	@for scn in $(SCENARIOS); do \
@@ -649,6 +694,9 @@ ifeq ($(HAVE_VULKAN)$(findstring mingw,$(TRIPLE)),1)
 	$(VK_READY)$(call GPU_CHECK,vulkan,--vk-validate $(GPU_ARGS),vulkan/spans vulkan/mixed)
 	$(VK_CHECK)
 endif
+ifeq ($(HAVE_THREADS),1)
+	$(THREAD_CHECK)
+endif
 
 check-gl: all
 	$(call GPU_CHECK,gl,$(GPU_ARGS),gl/spans gl/mixed)
@@ -657,6 +705,9 @@ check-gl: all
 check-vulkan: all
 	$(VK_READY)$(call GPU_CHECK,vulkan,--vk-validate $(GPU_ARGS),vulkan/spans vulkan/mixed)
 	$(VK_CHECK)
+
+check-thread: all
+	$(THREAD_CHECK)
 
 proof: $(HARNESS)
 	@$(PROOF_VK_READY)scn='$(PROOF)'; [ -n "$$scn" ] || { echo "proof: PROOF names no scenario"; exit 2; }; \
@@ -670,4 +721,4 @@ proof: $(HARNESS)
 clean:
 	build='$(BUILD_DIR)'; rm -rf -- "$${build:?}"
 
-.PHONY: all check check-gl check-vulkan clean proof
+.PHONY: all check check-gl check-thread check-vulkan clean proof

@@ -5,8 +5,8 @@ frame, and checks that every run of the scenario gives the same result. Each
 console loads its own copy of a core. The test core is a small deterministic
 machine on the link interface: core options set its ports, clocks, promises
 and sends, and it logs an error whenever the bus breaks a promise the header
-makes to it. No games, BIOS, display or sound are needed, and nothing reads a
-clock: a run goes as fast as it can.
+makes to it. No games, BIOS, display or sound are needed, and no result
+depends on a clock: a run goes as fast as it can.
 
 From the repository root, with GCC and GNU Make:
 
@@ -729,6 +729,35 @@ What is not served or not checked:
 - No check runs a Vulkan 1.0 loader, where an application info that asks
   for 1.0 is kept as it is.
 
+## Threaded consoles
+
+With `link_test_thread` on, the test core runs its emulation on a worker
+thread, as a dual-core emulator does, and still makes every link call on
+the thread that called `retro_run`. `retro_run` makes the frame-start
+advance, lends the worker the frame, serves the worker's calls until the
+worker says the frame is done, then makes the frame-end publish. The worker
+hands each call over, an advance and the messages it then takes as one, and
+waits for the answer, so the bus sees a plain console's calls in a plain
+console's order. Each side waits on an eventcount of its own while its ring
+is empty: no lock, sleep or spin. `retro_run`'s wait is the core's frame
+time. The core never sets `RETRO_LINK_SAVE_IN_ADVANCE` then, so it is
+saved and loaded only at frame edges, where the worker is idle.
+`retro_unload_game` logs the round trips, timed on the CPU's counter, at
+`RETRO_LOG_INFO`, which the harness drops. The core has the mode when
+built with `HAVE_THREADS=1`, the default; `on` without it, with a mode
+other than `conform` or with `link_test_save_in_advance` on is a logged
+error.
+
+`check-thread`, which `check` ends with when `HAVE_THREADS` is 1, makes
+the six runs of every scenario in `scenarios/thread/`. Its first line,
+`# twin: <name>`, names the scenario in `scenarios/` that it differs from
+only in its `link_test_thread` lines, and its first run's trace, messages
+and checkpoint pictures must be the twin's first run's: `four_one_bus` with
+four threaded consoles, `two_spans` with its console 1, which parks most,
+threaded beside a plain one, and `save_frame` with a reset, an uncable and
+a recable around two idle workers. Each scenario in `scenarios/thread/fail/`
+must exit 1 as those in `scenarios/fail/` do.
+
 ## Output
 
 - `trace.txt`, for each step a line for each frame a console finished in it,
@@ -801,6 +830,7 @@ The test core is built as `link_test_libretro.so`, or `.dll` on Windows.
 | `link_test_restart_ticks` | off, on | off |
 | `link_test_extra_flags` | off, on: every undefined bit set in its port and core flags | off |
 | `link_test_save_in_advance` | off, on | off |
+| `link_test_thread` | off, on: its emulation on a thread of its own ("Threaded consoles" above) | off |
 | `link_test_mode` | conform, nonconform, never_advance, no_progress, stale_load, stale_save, stale_send, stale_release, release_error, unload_error, cold_load, host_stamp | conform |
 | `link_test_bad_frame` | the first frame of the mode | 0 |
 | `link_test_render` | off, soft, gl, vulkan: the picture in two parts, and what draws it | off |
