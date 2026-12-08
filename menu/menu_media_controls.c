@@ -369,6 +369,9 @@ bool menu_media_controls_action(
       menu_media_controls_t *media, enum menu_action action, int64_t now)
 {
    enum gfx_media_action command;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   bool file_navigation = media->fullscreen && menu_st->scroll.steps
+      && (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN);
    bool image_navigation = (!media->controls.target.user
          || media->controls.target.image)
       && (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN
@@ -376,8 +379,17 @@ bool menu_media_controls_action(
    /* Browsing pictures keeps an already unobstructed view unobstructed.
     * A still image need not have a transport/shader toolbar target. */
    if (action != MENU_ACTION_NOOP
-         && !(image_navigation && media->controls.statusbars_hidden))
+         && !((image_navigation || file_navigation) && media->controls.statusbars_hidden))
       media->statusbars_activity = now;
+   if (file_navigation && !menu_input_dialog_get_display_kb())
+   {
+      /* Held directions and wheel notches browse the list, including pictures
+       * beside movies. Keep each repeat to one item rather than skipping
+       * files with the list's accelerated scrolling. */
+      menu_st->scroll.steps = 1;
+      media->controls.row_focus = false;
+      return false;
+   }
    if (!media->controls.target.user || menu_input_dialog_get_display_kb())
       return false;
    /* Still images keep the viewer's directional file navigation. */

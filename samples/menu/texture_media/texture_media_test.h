@@ -133,6 +133,7 @@ static void render_subtitles(struct menu_state *menu_st)
 #include "statusbars_test.h"
 #include "wallpaper_pick_test.h"
 #include "history_image_test.h"
+#include "mixed_navigation_test.h"
 #ifdef _WIN32
 static bool test_current_visible(struct menu_state *menu_st)
 {
@@ -585,6 +586,13 @@ int main(int argc,char **argv)
    else CHECK("real movie pixels reach texture boundary",uploads&&uploaded_pixels);
    CHECK("browser media controls are reachable",viewer->media.controls.target.user==test_thumbnail(viewer));
    CHECK("fullscreen statusbar modes", media_statusbars_check(menu_st, &viewer->media, render));
+   if (getenv("MEDIA_TEST_MIXED_NAVIGATION"))
+   {
+      CHECK("mixed media browsing", media_mixed_navigation_check(menu_st,
+            argv[1], &viewer->media, test_folder_shown, test_history_ready,
+            test_history_image, render));
+      goto media_test_done;
+   }
    if (getenv("MEDIA_TEST_CADENCE_HZ"))
    {
       CHECK("movie timestamps supply stable source cadence",

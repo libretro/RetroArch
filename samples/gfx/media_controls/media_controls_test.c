@@ -1574,6 +1574,50 @@ static void shader_toolbar(void)
    CHECK(controls.layout.button_count == 4 && controls.focus == 0);
 }
 
+static void held_file_navigation(void)
+{
+   menu_media_controls_t *m = (menu_media_controls_t*)calloc(1, sizeof(*m));
+   gfx_media_target_t target;
+   fake_player_t player;
+   unsigned direction, kind;
+   static const enum menu_action actions[] = { MENU_ACTION_UP, MENU_ACTION_DOWN };
+   CHECK(m != NULL); if (!m) return;
+   memset(&target, 0, sizeof(target)); memset(&player, 0, sizeof(player));
+   player.available = player.state.seekable = true;
+   target.user = &player; target.identity = &player;
+   target.state = fake_state; target.pause = fake_pause; target.seek = fake_seek;
+   m->fullscreen = true;
+   for (kind = 0; kind < 3; kind++)
+   {
+      target.image = kind == 1;
+      menu_media_controls_update(m, kind == 2 ? NULL : &target, 640, 480, NULL, 1000);
+      for (direction = 0; direction < 2; direction++)
+      {
+         test_menu.scroll.steps = 7;
+         m->controls.row_focus = true;
+         m->controls.statusbars_hidden = true;
+         m->statusbars_activity = 100;
+         CHECK(!menu_media_controls_action(m, actions[direction], 2000));
+         CHECK(test_menu.scroll.steps == 1);
+         CHECK(!m->controls.row_focus);
+         CHECK(m->statusbars_activity == 100);
+         CHECK(!player.seeks && !player.pauses);
+      }
+   }
+   test_menu.scroll.steps = 0;
+   menu_media_controls_update(m, &target, 640, 480, NULL, 3000);
+   CHECK(menu_media_controls_action(m, MENU_ACTION_DOWN, 3001));
+   CHECK(m->controls.row_focus);
+   CHECK(menu_media_controls_action(m, MENU_ACTION_UP, 3002));
+   CHECK(!m->controls.row_focus);
+   m->fullscreen = false;
+   test_menu.scroll.steps = 1;
+   CHECK(menu_media_controls_action(m, MENU_ACTION_DOWN, 3003));
+   CHECK(m->controls.row_focus);
+   test_menu.scroll.steps = 0;
+   menu_media_controls_cancel(m); free(m);
+}
+
 static void image_navigation(void)
 {
    menu_media_controls_t *media = (menu_media_controls_t*)calloc(1, sizeof(*media));
@@ -1791,6 +1835,7 @@ int main(void)
    settings_button();
    shader_toolbar();
    image_navigation();
+   held_file_navigation();
    context_resume();
 #ifdef HAVE_THREADS
    mailbox_races();

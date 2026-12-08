@@ -1,7 +1,7 @@
 /*  RetroArch - A frontend for libretro.
  *  Copyright (C) 2011-2021 - Daniel De Matteis
- *  Copyright (C) 2014-2017 - Jean-André Santoni
- *  Copyright (C) 2016-2019 - Andrés Suárez
+ *  Copyright (C) 2014-2017 - Jean-AndrÃ© Santoni
+ *  Copyright (C) 2016-2019 - AndrÃ©s SuÃ¡rez
  *  Copyright (C) 2016-2019 - Brad Parker
  *
  *  RetroArch is free software: you can redistribute it and/or modify it under the terms
@@ -7241,8 +7241,12 @@ MENU_NOINLINE static int menu_input_post_iterate(
          if (!menu_input_wheel_scroll(menu_st, -1))
          {
             size_t selection = menu_st->selection_ptr;
+            unsigned previous_steps = menu_st->scroll.steps;
+            /* A wheel notch is one file/list step, not toolbar focus. */
+            menu_st->scroll.steps = 1;
             ret              = menu_entry_action(
                   &entry, selection, MENU_ACTION_UP);
+            menu_st->scroll.steps = previous_steps;
          }
       }
 
@@ -7252,8 +7256,12 @@ MENU_NOINLINE static int menu_input_post_iterate(
          if (!menu_input_wheel_scroll(menu_st, 1))
          {
             size_t selection = menu_st->selection_ptr;
+            unsigned previous_steps = menu_st->scroll.steps;
+            /* A wheel notch is one file/list step, not toolbar focus. */
+            menu_st->scroll.steps = 1;
             ret              = menu_entry_action(
                   &entry, selection, MENU_ACTION_DOWN);
+            menu_st->scroll.steps = previous_steps;
          }
       }
 

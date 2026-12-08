@@ -203,6 +203,7 @@ static bool media_capture_settled(struct menu_state *menu_st, int ordinal)
 #include "../texture_media/folder_playback_test.h"
 #include "../texture_media/media_cadence_test.h"
 #include "../texture_media/history_image_test.h"
+#include "../texture_media/mixed_navigation_test.h"
 #ifdef _WIN32
 static bool media_current_visible(struct menu_state *menu_st)
 {
@@ -561,6 +562,13 @@ int main(int argc, char **argv)
       goto cleanup;
    }
 
+   if (getenv("MEDIA_TEST_MIXED_NAVIGATION"))
+   {
+      MEDIA_CHECK("mixed media browsing", media_mixed_navigation_check(menu_st,
+            argv[1], &rgui->media, media_folder_shown, media_history_ready,
+            media_history_image, media_render));
+      goto cleanup;
+   }
    if (getenv("MEDIA_TEST_CADENCE_HZ"))
    {
       MEDIA_CHECK("movie timestamps supply stable source cadence",
