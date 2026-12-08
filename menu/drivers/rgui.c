@@ -3433,7 +3433,8 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
    memset(&target, 0, sizeof(target));
    if (!wanted || !string_is_equal(rgui->media_requested_path, rgui->media_path))
    {
-      rgui_media_close(rgui, wanted && rgui->media.context_reset);
+      if (*rgui->media_path || rgui->media.resume_path)
+         rgui_media_close(rgui, wanted && rgui->media.context_reset);
       if (wanted)
       {
          gfx_anim_preview_t *session;
@@ -3562,6 +3563,9 @@ RGUI_NOINLINE static void rgui_media_update(rgui_t *rgui, unsigned dims)
    rgui->media.settings_user = rgui;
    rgui->media.settings_hide = rgui_media_settings_hide;
    rgui->media.settings_show = rgui_media_settings_show;
+   rgui->media.fullscreen = (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
+      && !(rgui->flags & RGUI_FLAG_SHOW_SCREENSAVER)
+      && !menu_input_dialog_get_display_kb();
    if (menu_media_controls_update(&rgui->media, &target, VIDEO_SCALE_W(dims),
             VIDEO_SCALE_H(dims), &rgui->media_pointer, now))
       rgui->flags |= RGUI_FLAG_FORCE_REDRAW;
@@ -7095,8 +7099,9 @@ static void rgui_render(void *data, unsigned dims,
       rgui_media_draw(rgui, p_disp->framebuf_dims);
 
       /* Get thumbnail title */
-      if (     gfx_thumbnail_get_label(menu_st->thumbnail_path_data, &thumbnail_title)
-            || is_state_slot)
+      if (!rgui->media.view.statusbars_hidden
+            && (gfx_thumbnail_get_label(menu_st->thumbnail_path_data, &thumbnail_title)
+               || is_state_slot))
       {
          /* State slot title */
          if (is_state_slot)

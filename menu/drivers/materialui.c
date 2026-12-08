@@ -8480,8 +8480,9 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
             userdata,
             video_dims,
             0,
-            header_height,
-            VIDEO_SCALE_PACK((unsigned)view_width, (unsigned)view_height),
+            mui->media.view.statusbars_hidden ? 0 : header_height,
+            mui->media.view.statusbars_hidden ? video_dims
+               : VIDEO_SCALE_PACK((unsigned)view_width, (unsigned)view_height),
             video_dims,
             mui->colors.screen_fade,
             NULL);
@@ -8869,6 +8870,8 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
       video_st->current_video->set_viewport(
             video_st->data, video_info->dims, true, false);
 
+   menu_media_controls_frame(&mui->media);
+
    /* Guard: bail if context was destroyed after we started */
    if (ctx_gen != mui->context_generation)
       goto ctx_destroyed;
@@ -9031,13 +9034,16 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    }
 
    /* Draw title + system bar */
-   materialui_render_header(mui, tex_list, menu_st, menu_list,
-         video_info, p_disp, userdata,
-         video_info->dims, &mymat);
+   if (!mui->media.view.statusbars_hidden)
+   {
+      materialui_render_header(mui, tex_list, menu_st, menu_list,
+            video_info, p_disp, userdata,
+            video_info->dims, &mymat);
 
-   /* Draw navigation bar */
-   materialui_render_nav_bar(mui, tex_list, p_disp, userdata,
-         video_info->dims, &mymat);
+      /* Draw navigation bar */
+      materialui_render_nav_bar(mui, tex_list, p_disp, userdata,
+            video_info->dims, &mymat);
+   }
 
    /* Flush second layer of text
     * > Title + system bar only use title and hint fonts */

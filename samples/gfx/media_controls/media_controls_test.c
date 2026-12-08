@@ -482,6 +482,7 @@ static void menu_transport(void)
    menu_media_controls_update(m, &target, 640, 480, &pointer, 1012);
    quads = captions = 0;
    drawing = true;
+   menu_media_controls_frame(m);
    menu_media_controls_draw(m, NULL, NULL, VIDEO_SCALE_PACK(640,480), &font);
    drawing = false;
    CHECK(quads >= 9 && captions == 8);
@@ -489,6 +490,7 @@ static void menu_transport(void)
    menu_media_controls_cancel(m);
    CHECK(!menu_media_controls_release(m, (unsigned)x, (unsigned)y, 1013));
    drawing = true;
+   menu_media_controls_frame(m);
    menu_media_controls_draw(m, NULL, NULL, VIDEO_SCALE_PACK(640,480), &font);
    drawing = false;
    CHECK(quads == old_quads);
@@ -655,6 +657,7 @@ static void menu_preferences(void)
    CHECK(menu_media_controls_action(m, MENU_ACTION_RIGHT, 2));
    CHECK(f.last_seek == 12000000);
    drawing = true;
+   menu_media_controls_frame(m);
    menu_media_controls_draw(m, NULL, NULL, VIDEO_SCALE_PACK(640, 480), &font);
    drawing = false;
    CHECK(seek_captions == 3);
@@ -1236,6 +1239,7 @@ static void audio_toolbar(bool shaders)
       memset(&font, 0, sizeof(font));
       font.size = 20.0f;
       drawing = true;
+      menu_media_controls_frame(menu);
       menu_media_controls_draw(menu, NULL, NULL, VIDEO_SCALE_PACK(640, 480), &font);
       drawing = false;
       CHECK(audio_captions == 3);
@@ -1436,12 +1440,14 @@ static void subtitles_without_transport(void)
    gfx_media_subtitle_publish(&media->subtitle_mailbox, &view);
    before = captions;
    drawing = true;
+   menu_media_controls_frame(media);
    menu_media_controls_draw(media, NULL, NULL, VIDEO_SCALE_PACK(640, 480), &font);
    drawing = false;
    CHECK(!media->view.visible && captions == before + 2);
    gfx_media_subtitle_publish(&media->subtitle_mailbox, NULL);
    before = captions;
    drawing = true;
+   menu_media_controls_frame(media);
    menu_media_controls_draw(media, NULL, NULL, VIDEO_SCALE_PACK(640, 480), &font);
    drawing = false;
    CHECK(captions == before);
@@ -1655,8 +1661,85 @@ cleanup:
    free(media);
 }
 
+static void statusbars(void)
+{
+   menu_media_controls_t *m = (menu_media_controls_t*)calloc(1, sizeof(*m));
+   menu_input_pointer_t pointer;
+   gfx_media_target_t target;
+   fake_player_t player;
+   unsigned kind;
+   CHECK(m != NULL);
+   if (!m) return;
+   memset(&pointer, 0, sizeof(pointer));
+   memset(&target, 0, sizeof(target));
+   /* A still picture has no transport target, but does have status bars. */
+   m->fullscreen = true;
+   test_settings.uints.media_player_statusbars = 0;
+   menu_media_controls_update(m, &target, 640, 480, NULL, 100);
+   CHECK(!m->controls.statusbars_hidden);
+   CHECK(!menu_media_controls_update(m, &target, 640, 480, NULL, 3000099));
+   CHECK(menu_media_controls_update(m, &target, 640, 480, NULL, 3000100));
+   menu_media_controls_frame(m);
+   CHECK(m->view.statusbars_hidden && !m->view.visible);
+   /* Navigation wakes bars even without a transport, preserving image keys. */
+   CHECK(!menu_media_controls_action(m, MENU_ACTION_RIGHT, 4000000));
+   CHECK(menu_media_controls_update(m, &target, 640, 480, NULL, 4000000));
+   CHECK(!m->controls.statusbars_hidden);
+   menu_media_controls_update(m, &target, 640, 480, NULL, 7000000);
+   CHECK(m->controls.statusbars_hidden);
+   test_settings.uints.media_player_statusbars = 1;
+   menu_media_controls_update(m, &target, 640, 480, NULL, 8000000);
+   CHECK(!m->controls.statusbars_hidden);
+   menu_media_controls_update(m, &target, 640, 480, NULL, 80000000);
+   CHECK(!m->controls.statusbars_hidden);
+   test_settings.uints.media_player_statusbars = 2;
+   menu_media_controls_update(m, &target, 640, 480, NULL, 80000001);
+   CHECK(m->controls.statusbars_hidden);
+   menu_media_controls_action(m, MENU_ACTION_UP, 80000002);
+   menu_media_controls_update(m, &target, 640, 480, NULL, 80000002);
+   CHECK(m->controls.statusbars_hidden);
+   m->fullscreen = false;
+   menu_media_controls_update(m, &target, 640, 480, NULL, 80000003);
+   CHECK(!m->controls.statusbars_hidden);
+   test_settings.uints.media_player_statusbars = 0;
+   m->fullscreen = true;
+   pointer.type = MENU_POINTER_MOUSE;
+   pointer.pos = VIDEO_POS_PACK(100, 100);
+   menu_media_controls_update(m, &target, 640, 480, &pointer, 90000000);
+   menu_media_controls_update(m, &target, 640, 480, &pointer, 93000000);
+   CHECK(m->controls.statusbars_hidden); /* stationary mouse is idle */
+   pointer.pos = VIDEO_POS_PACK(101, 100);
+   menu_media_controls_update(m, &target, 640, 480, &pointer, 93000001);
+   CHECK(!m->controls.statusbars_hidden);
+   menu_media_controls_cancel(m);
+   CHECK(!m->statusbars_active);
+   /* Movies and music use the same policy even while paused. */
+   for (kind = 0; kind < 2; kind++)
+   {
+      memset(&player, 0, sizeof(player));
+      player.available = player.state.seekable = player.state.paused = true;
+      player.state.duration_us = 60000000;
+      target.user = &player;
+      target.identity = &player;
+      target.state = fake_state;
+      target.pause = fake_pause;
+      target.seek = fake_seek;
+      target.source_path = kind ? "music.flac" : "movie.mp4";
+      m->fullscreen = true;
+      menu_media_controls_update(m, &target, 640, 480, NULL, 100000000);
+      CHECK(!m->controls.statusbars_hidden);
+      menu_media_controls_update(m, &target, 640, 480, NULL, 103000000);
+      CHECK(m->controls.statusbars_hidden && m->controls.visible);
+      menu_media_controls_frame(m);
+      CHECK(m->view.statusbars_hidden && m->view.playback.paused);
+      menu_media_controls_cancel(m);
+   }
+   free(m);
+}
+
 int main(void)
 {
+   statusbars();
    still_thumbnail_navigation();
    test_settings.uints.media_player_seek_seconds = 5;
    test_settings.uints.media_player_controls_timeout = 3;

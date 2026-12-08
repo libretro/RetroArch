@@ -126,6 +126,7 @@ static bool menu_media_controls_open_settings(void *user, bool shaders)
    media->settings_selection = menu_st->selection_ptr;
    media->settings_parent = (uintptr_t)stack->list[stack->size - 1].path;
    media->settings_open = true;
+   media->statusbars_active = false;
    if (generic_action_ok_displaylist_push(NULL, NULL,
             shaders ? msg_hash_to_str(MENU_ENUM_LABEL_SHADER_OPTIONS) : "", 0,
             menu_st->selection_ptr, 0, shaders ? ACTION_OK_DL_PUSH_DEFAULT
@@ -210,6 +211,32 @@ void menu_media_controls_resume(menu_media_controls_t *media,
    media->resume_path = NULL;
 }
 
+/* Independent of transport visibility: paused media and still pictures also
+ * auto-hide their bars. Use the menu clock, never query a clock here. */
+static bool menu_media_statusbars_update(menu_media_controls_t *media,
+      const gfx_media_target_t *target, const menu_input_pointer_t *pointer,
+      int64_t now)
+{
+   bool active = media->fullscreen || (target && target->user);
+   bool valid = pointer && pointer->type != MENU_POINTER_DISABLED
+      && !(pointer->flags & MENU_INP_PTR_FLG_RESET);
+   bool hidden;
+   unsigned mode = config_get_ptr()->uints.media_player_statusbars;
+   if (!active || !media->statusbars_active || now < media->statusbars_activity
+         || (valid && (!media->statusbars_pointer_valid
+               || pointer->pos != media->statusbars_pointer
+               || (pointer->flags & MENU_INP_PTR_FLG_PRESSED))))
+      media->statusbars_activity = now;
+   media->statusbars_active = active;
+   media->statusbars_pointer_valid = valid;
+   if (valid) media->statusbars_pointer = pointer->pos;
+   hidden = active && !media->settings_open && (mode == 2
+      || (mode != 1 && now - media->statusbars_activity >= 3000000));
+   if (hidden == media->controls.statusbars_hidden) return false;
+   media->controls.statusbars_hidden = hidden;
+   return true;
+}
+
 bool menu_media_controls_update(menu_media_controls_t *media,
       const gfx_media_target_t *target, unsigned width, unsigned height,
       const menu_input_pointer_t *pointer, int64_t now)
@@ -217,6 +244,7 @@ bool menu_media_controls_update(menu_media_controls_t *media,
    settings_t *settings = config_get_ptr();
    gfx_media_target_t active;
    bool subtitle_changed = false;
+   bool bars_hidden = media->controls.statusbars_hidden;
    menu_media_controls_resume(media, target, now);
    if (media->settings_open) return false;
    memset(&active, 0, sizeof(active));
@@ -284,6 +312,9 @@ bool menu_media_controls_update(menu_media_controls_t *media,
          media->settings_returning = false;
       }
    }
+   media->controls.statusbars_hidden = bars_hidden;
+   subtitle_changed = menu_media_statusbars_update(media, target, pointer, now)
+      || subtitle_changed;
    gfx_media_controls_publish(&media->controls, &media->mailbox);
    menu_media_display_publish(media, false);
    return subtitle_changed;
@@ -306,6 +337,7 @@ void menu_media_controls_thumbnail(menu_media_controls_t *media,
       menu_media_controls_resume(media, &target, now);
    }
    if (media->settings_open) return;
+   media->fullscreen = shown;
    once = menu_media_controls_continuous(media, shown);
    completed = gfx_thumbnail_take_completed(primary);
    completed = gfx_thumbnail_take_completed(secondary) || completed;
@@ -337,6 +369,8 @@ bool menu_media_controls_action(
       menu_media_controls_t *media, enum menu_action action, int64_t now)
 {
    enum gfx_media_action command;
+   if (action != MENU_ACTION_NOOP)
+      media->statusbars_activity = now;
    if (!media->controls.target.user || menu_input_dialog_get_display_kb())
       return false;
    /* Still images keep the viewer's directional file navigation. */
@@ -429,6 +463,8 @@ void menu_media_controls_cancel(menu_media_controls_t *media)
    media->subtitle = NULL;
    media->context_reset = false;
    media->settings_open = media->settings_returning = false;
+   media->fullscreen = media->statusbars_active = false;
+   media->statusbars_pointer_valid = false;
    media->subtitle_seeking = false;
    gfx_media_subtitle_publish(&media->subtitle_mailbox, NULL);
    gfx_media_controls_reset(&media->controls);
@@ -523,6 +559,11 @@ static void menu_media_subtitle_draw(menu_media_controls_t *media,
    }
 }
 
+void menu_media_controls_frame(menu_media_controls_t *media)
+{
+   gfx_media_controls_consume(&media->mailbox, &media->view);
+}
+
 void menu_media_controls_draw(menu_media_controls_t *media,
       gfx_display_t *display, void *userdata, unsigned dims,
       const font_data_t *font)
@@ -535,7 +576,6 @@ void menu_media_controls_draw(menu_media_controls_t *media,
    unsigned i;
    int64_t position;
    float scale;
-   gfx_media_controls_consume(&media->mailbox, &media->view);
    view = &media->view;
    menu_media_subtitle_draw(media, display, userdata, dims, font);
    if (!view->visible || !view->layout.unit) return;

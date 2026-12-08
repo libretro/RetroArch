@@ -9417,6 +9417,17 @@ static size_t setting_get_string_representation_uint_audio_output_layout(
    return 0;
 }
 
+static size_t setting_get_string_representation_uint_media_player_statusbars(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   unsigned value;
+   if (!setting) return 0;
+   value = *setting->value.target.unsigned_integer;
+   return strlcpy(s, msg_hash_to_str(value == 1 ? MENU_ENUM_LABEL_VALUE_ON
+         : value == 2 ? MENU_ENUM_LABEL_VALUE_OFF
+         : MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_STATUSBARS_AUTO_HIDE), len);
+}
+
 static size_t setting_get_string_representation_uint_media_player_visualizer_resolution(
       rarch_setting_t *setting, char *s, size_t len)
 {

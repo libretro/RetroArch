@@ -504,7 +504,7 @@ static void test_display_key_named(void)
       d[5].name[j] = 'a';
    }
    /* A name the first's key would cut to */
-   memcpy(d[6].name, d[4].name, VIDEO_WINDOW_DISPLAY_NAME_SIZE - 3);
+   memmove(d[6].name, d[4].name, VIDEO_WINDOW_DISPLAY_NAME_SIZE - 3);
 #define NKEYS ((const char (*)[VIDEO_WINDOW_DISPLAY_NAME_SIZE])keys)
    for (i = 0; i < 7; i++)
    {

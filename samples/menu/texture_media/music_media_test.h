@@ -214,7 +214,8 @@ static void media_music_pump(struct menu_state *menu_st,
 
 static bool media_test_music(struct menu_state *menu_st, const char *path,
       void (*draw)(struct menu_state*),
-      bool (*target_at)(struct menu_state*, gfx_media_target_t*))
+      bool (*target_at)(struct menu_state*, gfx_media_target_t*),
+      menu_media_controls_t *media)
 {
    unsigned i, changed;
    int feeds;
@@ -279,6 +280,7 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
       puts("PASS: active HDR swapchain and GPU deformation without CPU geometry/raster fallback");
    }
    MUSIC_REQUIRE(i < 4000);
+   MUSIC_REQUIRE(media_statusbars_check(menu_st, media, draw));
    MUSIC_REQUIRE(runloop_state_get_ptr()->current_core_type == core);
    /* Auto draws at the menu's size; a picked size applies while playing. */
    printf("music visualizer %ux%u, menu %ux%u\n", VIDEO_SCALE_W(MUSIC_DIMS()),

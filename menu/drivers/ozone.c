@@ -9096,34 +9096,39 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
             userdata,
             video_dims,
             0,
-            ozone->dimensions.header_height + ozone->dimensions.spacer_1px,
-            VIDEO_SCALE_PACK(view_width, (unsigned)view_height),
+            ozone->media.view.statusbars_hidden ? 0
+               : ozone->dimensions.header_height + ozone->dimensions.spacer_1px,
+            ozone->media.view.statusbars_hidden ? video_dims
+               : VIDEO_SCALE_PACK(view_width, (unsigned)view_height),
             video_dims,
             background_color,
             NULL);
 
       /* Draw full-width separators */
-      gfx_display_draw_quad(
-            p_disp,
-            userdata,
-            video_dims,
-            0,
-            ozone->dimensions.header_height,
-            VIDEO_SCALE_PACK(view_width, ozone->dimensions.spacer_1px),
-            video_dims,
-            separator_color,
-            NULL);
+      if (!ozone->media.view.statusbars_hidden)
+      {
+         gfx_display_draw_quad(
+               p_disp,
+               userdata,
+               video_dims,
+               0,
+               ozone->dimensions.header_height,
+               VIDEO_SCALE_PACK(view_width, ozone->dimensions.spacer_1px),
+               video_dims,
+               separator_color,
+               NULL);
 
-      gfx_display_draw_quad(
-            p_disp,
-            userdata,
-            video_dims,
-            0,
-            video_height - ozone->dimensions.footer_height,
-            VIDEO_SCALE_PACK(view_width, ozone->dimensions.spacer_1px),
-            video_dims,
-            separator_color,
-            NULL);
+         gfx_display_draw_quad(
+               p_disp,
+               userdata,
+               video_dims,
+               0,
+               video_height - ozone->dimensions.footer_height,
+               VIDEO_SCALE_PACK(view_width, ozone->dimensions.spacer_1px),
+               video_dims,
+               separator_color,
+               NULL);
+      }
 
       /* Draw thumbnails */
 
@@ -13826,6 +13831,8 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
       video_st->current_video->set_viewport(
             video_st->data, video_info->dims, true, false);
 
+   menu_media_controls_frame(&ozone->media);
+
    /* Guard: bail if context was destroyed after we started */
    if (ctx_gen != ozone->context_generation)
       goto ctx_destroyed;
@@ -13911,27 +13918,30 @@ static void ozone_frame(void *data, video_frame_info_t *video_info)
    }
 
    /* Header, footer */
-   ozone_draw_header(ozone,
-         icons_tex,
-         ozone_tex,
-         p_disp,
-         p_anim,
-         video_info,
-         userdata,
-         VIDEO_SCALE_PACK(video_width, video_height),
-         battery_level_enable,
-         timedate_enable,
-         &mymat);
+   if (!ozone->media.view.statusbars_hidden)
+   {
+      ozone_draw_header(ozone,
+            icons_tex,
+            ozone_tex,
+            p_disp,
+            p_anim,
+            video_info,
+            userdata,
+            VIDEO_SCALE_PACK(video_width, video_height),
+            battery_level_enable,
+            timedate_enable,
+            &mymat);
 
-   ozone_draw_footer(ozone,
-         icons_tex,
-         menu_st,
-         p_disp,
-         p_anim,
-         userdata,
-         VIDEO_SCALE_PACK(video_width, video_height),
-         video_info,
-         &mymat);
+      ozone_draw_footer(ozone,
+            icons_tex,
+            menu_st,
+            p_disp,
+            p_anim,
+            userdata,
+            VIDEO_SCALE_PACK(video_width, video_height),
+            video_info,
+            &mymat);
+   }
 
    /* Sidebar */
    if (ozone->flags & OZONE_FLAG_DRAW_SIDEBAR)

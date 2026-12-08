@@ -115,6 +115,7 @@ static void render_subtitles(struct menu_state *menu_st)
    if (!native_gpu)
    {
       test_viewer_t *viewer = (test_viewer_t*)menu_st->userdata;
+      menu_media_controls_frame(&viewer->media);
       menu_media_controls_draw(&viewer->media, disp_get_ptr(), NULL,
             VIDEO_SCALE_PACK(640, 480), NULL);
    }
@@ -129,6 +130,7 @@ static void render_subtitles(struct menu_state *menu_st)
 #include "folder_playback_test.h"
 #include "external_settings_test.h"
 #include "media_cadence_test.h"
+#include "statusbars_test.h"
 #include "wallpaper_pick_test.h"
 #include "history_image_test.h"
 #ifdef _WIN32
@@ -332,7 +334,7 @@ int main(int argc,char **argv)
    if (getenv("MEDIA_TEST_MUSIC"))
    {
       CHECK("music visualizer uses existing menu audio", media_test_music(menu_st,
-               argv[1], render, test_current_target));
+               argv[1], render, test_current_target, &viewer->media));
       goto media_test_done;
    }
 #endif
@@ -419,6 +421,7 @@ int main(int argc,char **argv)
          retro_sleep(1);
       }
       CHECK("opened file reaches internal fullscreen view", tick < 4000);
+      CHECK("fullscreen statusbar modes", media_statusbars_check(menu_st, &viewer->media, render));
       CHECK("fullscreen viewer title is the active filename",
             string_is_equal(viewer->fullscreen_thumbnail_label, path_basename(argv[1])));
       if (first_frame)
@@ -581,6 +584,7 @@ int main(int argc,char **argv)
    }
    else CHECK("real movie pixels reach texture boundary",uploads&&uploaded_pixels);
    CHECK("browser media controls are reachable",viewer->media.controls.target.user==test_thumbnail(viewer));
+   CHECK("fullscreen statusbar modes", media_statusbars_check(menu_st, &viewer->media, render));
    if (getenv("MEDIA_TEST_CADENCE_HZ"))
    {
       CHECK("movie timestamps supply stable source cadence",

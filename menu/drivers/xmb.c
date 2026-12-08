@@ -8856,7 +8856,7 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
             NULL);
 
       /* Draw header */
-      if (show_header)
+      if (show_header && !xmb->media.view.statusbars_hidden)
       {
          /* Background */
          gfx_display_draw_quad(
@@ -9171,6 +9171,8 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
    }
    else
       thumbnail_shadow.type                = GFX_THUMBNAIL_SHADOW_NONE;
+
+   menu_media_controls_frame(&xmb->media);
 
    /* Guard: bail if context was destroyed after we started */
    if (ctx_gen != xmb->context_generation)
@@ -9884,25 +9886,98 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
    /* Draw thumbnails: END   */
    /**************************/
 
-   /* Battery */
-   gfx_display_set_alpha(xmb_item_color, MIN(xmb->alpha, 1.00f));
-
-   if (battery_level_enable)
+   if (!xmb->media.view.statusbars_hidden)
    {
-      gfx_display_ctx_powerstate_t powerstate;
-      char msg[12];
-      msg[0] = '\0';
+      /* Battery */
+      gfx_display_set_alpha(xmb_item_color, MIN(xmb->alpha, 1.00f));
 
-      menu_display_powerstate(&powerstate, msg, sizeof(msg));
-
-      if (powerstate.battery_enabled)
+      if (battery_level_enable)
       {
+         gfx_display_ctx_powerstate_t powerstate;
+         char msg[12];
+         msg[0] = '\0';
+
+         menu_display_powerstate(&powerstate, msg, sizeof(msg));
+
+         if (powerstate.battery_enabled)
+         {
+            float scale_factor = xmb->scale_cap;
+            float icon_size    = (!xmb->assets_missing) ? xmb->icon_size * 0.90f : 0;
+            size_t x_pos       = (float)(icon_size / 4 * scale_factor);
+
+            if (!show_title_icons)
+               icon_size = x_pos = 0;
+
+            if (!xmb->assets_missing && show_title_icons)
+            {
+               float margin_offset = -(icon_size / 2) - (7 * xmb->last_scale_factor);
+
+               gfx_display_blend_begin(dispctx, userdata);
+               xmb_draw_icon(
+                     userdata,
+                     p_disp,
+                     dispctx,
+                     video_info->dims,
+                     shadows_enable,
+                     plastic_enable,
+                     icon_size,
+                     icon_size,
+                     tex_list[
+                     powerstate.charging       ? XMB_TEXTURE_BATTERY_CHARGING   :
+                     (powerstate.percent > 80) ? XMB_TEXTURE_BATTERY_FULL :
+                     (powerstate.percent > 60) ? XMB_TEXTURE_BATTERY_80   :
+                     (powerstate.percent > 40) ? XMB_TEXTURE_BATTERY_60   :
+                     (powerstate.percent > 20) ? XMB_TEXTURE_BATTERY_40   :
+                     XMB_TEXTURE_BATTERY_20
+                     ],
+                     video_width - xmb->margins_title_left + margin_offset,
+                     icon_size + xmb->margins_title_top + margin_offset,
+                     xmb->alpha,
+                     0,
+                     scale_factor,
+                     &xmb_item_color[0],
+                     xmb->shadow_offset,
+                     &mymat);
+               gfx_display_blend_end(dispctx, userdata);
+            }
+
+            percent_width = (unsigned)
+               font_driver_get_message_width(
+                     xmb->font, msg, strlen(msg), 1.0f);
+
+            title_header_max_width = x_pos;
+
+            xmb_draw_text(shadows_enable, xmb, video_info, msg,
+                  video_width - xmb->margins_title_left - x_pos,
+                  xmb->margins_title_top, 1, 1, TEXT_ALIGN_RIGHT,
+                  video_info->dims, xmb->font);
+         }
+      }
+
+      /* Clock */
+      if (timedate_enable)
+      {
+         const char *timedate;
+         size_t _len        = 0;
+         size_t x_pos       = 0;
+         unsigned gen       = 0;
          float scale_factor = xmb->scale_cap;
          float icon_size    = (!xmb->assets_missing) ? xmb->icon_size * 0.90f : 0;
-         size_t x_pos       = (float)(icon_size / 4 * scale_factor);
 
          if (!show_title_icons)
-            icon_size = x_pos = 0;
+            icon_size = 0;
+
+         /* Offset for battery if visible */
+         if (percent_width)
+         {
+            x_pos += percent_width;
+
+            /* Use font size based padding with missing assets instead of icon size */
+            if (!icon_size)
+               x_pos += font_driver_get_message_width(xmb->font, "00", 2, 1.0f);
+            else
+               x_pos += (float)(icon_size / 2 * scale_factor);
+         }
 
          if (!xmb->assets_missing && show_title_icons)
          {
@@ -9918,15 +9993,8 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
                   plastic_enable,
                   icon_size,
                   icon_size,
-                  tex_list[
-                  powerstate.charging       ? XMB_TEXTURE_BATTERY_CHARGING   :
-                  (powerstate.percent > 80) ? XMB_TEXTURE_BATTERY_FULL :
-                  (powerstate.percent > 60) ? XMB_TEXTURE_BATTERY_80   :
-                  (powerstate.percent > 40) ? XMB_TEXTURE_BATTERY_60   :
-                  (powerstate.percent > 20) ? XMB_TEXTURE_BATTERY_40   :
-                  XMB_TEXTURE_BATTERY_20
-                  ],
-                  video_width - xmb->margins_title_left + margin_offset,
+                  tex_list[XMB_TEXTURE_CLOCK],
+                  video_width - xmb->margins_title_left + margin_offset - x_pos,
                   icon_size + xmb->margins_title_top + margin_offset,
                   xmb->alpha,
                   0,
@@ -9937,193 +10005,130 @@ static void xmb_frame(void *data, video_frame_info_t *video_info)
             gfx_display_blend_end(dispctx, userdata);
          }
 
-         percent_width = (unsigned)
-            font_driver_get_message_width(
-                  xmb->font, msg, strlen(msg), 1.0f);
+         timedate = menu_display_timedate(video_info->menu.timedate_style,
+               video_info->menu.timedate_date_separator, &_len, &gen);
 
-         title_header_max_width = x_pos;
+         /* Measured again only when the text or the font changes */
+         if (     gen                 != xmb->timedate_gen
+               || (const void*)xmb->font != xmb->timedate_font
+               || xmb->font_size      != xmb->timedate_font_size)
+         {
+            xmb->timedate_width     = font_driver_get_message_width(
+                  xmb->font, timedate, _len, 1.0f);
+            xmb->timedate_gen       = gen;
+            xmb->timedate_font      = xmb->font;
+            xmb->timedate_font_size = xmb->font_size;
+         }
+         title_header_max_width = x_pos + xmb->timedate_width;
 
-         xmb_draw_text(shadows_enable, xmb, video_info, msg,
+         if (show_title_icons)
+            x_pos += (float)(icon_size / 4 * scale_factor);
+
+         xmb_draw_text(shadows_enable, xmb, video_info, timedate,
                video_width - xmb->margins_title_left - x_pos,
                xmb->margins_title_top, 1, 1, TEXT_ALIGN_RIGHT,
                video_info->dims, xmb->font);
       }
-   }
 
-   /* Clock */
-   if (timedate_enable)
-   {
-      const char *timedate;
-      size_t _len        = 0;
-      size_t x_pos       = 0;
-      unsigned gen       = 0;
-      float scale_factor = xmb->scale_cap;
-      float icon_size    = (!xmb->assets_missing) ? xmb->icon_size * 0.90f : 0;
+      /* Use alternative title if available */
+      strlcpy(title_truncated,
+             *xmb->title_name_alt
+            ? xmb->title_name_alt
+            : xmb->title_name,
+            sizeof(title_truncated));
 
-      if (!show_title_icons)
-         icon_size = 0;
-
-      /* Offset for battery if visible */
-      if (percent_width)
+      if (!vertical_fade_factor && selection > 1)
       {
-         x_pos += percent_width;
+         /* skip 25 UTF8 multi-byte chars */
+         char *end = (char*)utf8skip(title_truncated, 25);
+         *end = '\0';
+      }
 
-         /* Use font size based padding with missing assets instead of icon size */
-         if (!icon_size)
-            x_pos += font_driver_get_message_width(xmb->font, "00", 2, 1.0f);
+      /* Title text */
+      if (show_title_header)
+      {
+         gfx_animation_ctx_ticker_t ticker;
+         gfx_animation_ctx_ticker_smooth_t ticker_smooth;
+         char tmp[NAME_MAX_LENGTH];
+         size_t icon_len                =
+               (  !xmb->assets_missing
+               && video_info->menu.xmb_current_menu_icon == XMB_CURRENT_MENU_ICON_TITLE)
+                     ? xmb->icon_size / 2.5f : 0;
+         size_t tmp_len                 = (video_width
+                                        - xmb->margins_title_left
+                                        - xmb->icon_size
+                                        - icon_len
+                                        - title_header_max_width);
+         unsigned ticker_x_offset       = 0;
+         bool use_smooth_ticker         = ((video_info->menu.flags & VIDEO_MENU_FLAG_TICKER_SMOOTH) ? true : false);
+         enum gfx_animation_ticker_type menu_ticker_type
+                                        = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
+
+         tmp[0] = '\0';
+
+         /* Initial ticker configuration */
+         if (use_smooth_ticker)
+         {
+            ticker_smooth.idx           = p_anim->ticker_pixel_idx;
+            ticker_smooth.font          = xmb->font;
+            ticker_smooth.font_scale    = 1.0f;
+            ticker_smooth.type_enum     = menu_ticker_type;
+            ticker_smooth.spacer        = NULL;
+            ticker_smooth.selected      = true;
+            ticker_smooth.x_offset      = &ticker_x_offset;
+            ticker_smooth.dst_str_width = NULL;
+         }
          else
-            x_pos += (float)(icon_size / 2 * scale_factor);
+         {
+            ticker.idx                  = p_anim->ticker_idx;
+            ticker.type_enum            = menu_ticker_type;
+            ticker.spacer               = NULL;
+            ticker.selected             = true;
+         }
+
+         if (use_smooth_ticker)
+         {
+            ticker_smooth.field_width = (unsigned)tmp_len;
+            ticker_smooth.src_str     = title_truncated;
+            ticker_smooth.dst_str     = tmp;
+            ticker_smooth.dst_str_len = sizeof(tmp);
+
+            if (ticker_smooth.src_str)
+               gfx_animation_ticker_smooth(&ticker_smooth);
+         }
+         else
+         {
+            unsigned font_width = (unsigned)
+               font_driver_get_message_width(
+                     xmb->font, "a", 1, 1.0f);
+
+            ticker.str                = title_truncated;
+            ticker.s                  = tmp;
+            ticker.s_len              = sizeof(tmp);
+            ticker.len                = (tmp_len * xmb->last_scale_factor) / font_width;
+
+            if (ticker.str)
+               gfx_animation_ticker(&ticker);
+         }
+
+         xmb_draw_text(shadows_enable, xmb, video_info,
+               tmp,
+               (float)ticker_x_offset + xmb->margins_title_left + icon_len,
+               xmb->margins_title_top,
+               1, 1, TEXT_ALIGN_LEFT,
+               video_info->dims, xmb->font);
       }
 
-      if (!xmb->assets_missing && show_title_icons)
+      if (menu_core_enable)
       {
-         float margin_offset = -(icon_size / 2) - (7 * xmb->last_scale_factor);
-
-         gfx_display_blend_begin(dispctx, userdata);
-         xmb_draw_icon(
-               userdata,
-               p_disp,
-               dispctx,
-               video_info->dims,
-               shadows_enable,
-               plastic_enable,
-               icon_size,
-               icon_size,
-               tex_list[XMB_TEXTURE_CLOCK],
-               video_width - xmb->margins_title_left + margin_offset - x_pos,
-               icon_size + xmb->margins_title_top + margin_offset,
-               xmb->alpha,
-               0,
-               scale_factor,
-               &xmb_item_color[0],
-               xmb->shadow_offset,
-               &mymat);
-         gfx_display_blend_end(dispctx, userdata);
+         menu_entries_get_core_title(title_msg, sizeof(title_msg));
+         xmb_draw_text(shadows_enable, xmb, video_info,
+               title_msg,
+               xmb->margins_title_left,
+               video_height - xmb->margins_title_bottom,
+               1, 1, TEXT_ALIGN_LEFT,
+               video_info->dims, xmb->font);
       }
-
-      timedate = menu_display_timedate(video_info->menu.timedate_style,
-            video_info->menu.timedate_date_separator, &_len, &gen);
-
-      /* Measured again only when the text or the font changes */
-      if (     gen                 != xmb->timedate_gen
-            || (const void*)xmb->font != xmb->timedate_font
-            || xmb->font_size      != xmb->timedate_font_size)
-      {
-         xmb->timedate_width     = font_driver_get_message_width(
-               xmb->font, timedate, _len, 1.0f);
-         xmb->timedate_gen       = gen;
-         xmb->timedate_font      = xmb->font;
-         xmb->timedate_font_size = xmb->font_size;
-      }
-      title_header_max_width = x_pos + xmb->timedate_width;
-
-      if (show_title_icons)
-         x_pos += (float)(icon_size / 4 * scale_factor);
-
-      xmb_draw_text(shadows_enable, xmb, video_info, timedate,
-            video_width - xmb->margins_title_left - x_pos,
-            xmb->margins_title_top, 1, 1, TEXT_ALIGN_RIGHT,
-            video_info->dims, xmb->font);
-   }
-
-   /* Use alternative title if available */
-   strlcpy(title_truncated,
-          *xmb->title_name_alt
-         ? xmb->title_name_alt
-         : xmb->title_name,
-         sizeof(title_truncated));
-
-   if (!vertical_fade_factor && selection > 1)
-   {
-      /* skip 25 UTF8 multi-byte chars */
-      char *end = (char*)utf8skip(title_truncated, 25);
-      *end = '\0';
-   }
-
-   /* Title text */
-   if (show_title_header)
-   {
-      gfx_animation_ctx_ticker_t ticker;
-      gfx_animation_ctx_ticker_smooth_t ticker_smooth;
-      char tmp[NAME_MAX_LENGTH];
-      size_t icon_len                =
-            (  !xmb->assets_missing
-            && video_info->menu.xmb_current_menu_icon == XMB_CURRENT_MENU_ICON_TITLE)
-                  ? xmb->icon_size / 2.5f : 0;
-      size_t tmp_len                 = (video_width
-                                     - xmb->margins_title_left
-                                     - xmb->icon_size
-                                     - icon_len
-                                     - title_header_max_width);
-      unsigned ticker_x_offset       = 0;
-      bool use_smooth_ticker         = ((video_info->menu.flags & VIDEO_MENU_FLAG_TICKER_SMOOTH) ? true : false);
-      enum gfx_animation_ticker_type menu_ticker_type
-                                     = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
-
-      tmp[0] = '\0';
-
-      /* Initial ticker configuration */
-      if (use_smooth_ticker)
-      {
-         ticker_smooth.idx           = p_anim->ticker_pixel_idx;
-         ticker_smooth.font          = xmb->font;
-         ticker_smooth.font_scale    = 1.0f;
-         ticker_smooth.type_enum     = menu_ticker_type;
-         ticker_smooth.spacer        = NULL;
-         ticker_smooth.selected      = true;
-         ticker_smooth.x_offset      = &ticker_x_offset;
-         ticker_smooth.dst_str_width = NULL;
-      }
-      else
-      {
-         ticker.idx                  = p_anim->ticker_idx;
-         ticker.type_enum            = menu_ticker_type;
-         ticker.spacer               = NULL;
-         ticker.selected             = true;
-      }
-
-      if (use_smooth_ticker)
-      {
-         ticker_smooth.field_width = (unsigned)tmp_len;
-         ticker_smooth.src_str     = title_truncated;
-         ticker_smooth.dst_str     = tmp;
-         ticker_smooth.dst_str_len = sizeof(tmp);
-
-         if (ticker_smooth.src_str)
-            gfx_animation_ticker_smooth(&ticker_smooth);
-      }
-      else
-      {
-         unsigned font_width = (unsigned)
-            font_driver_get_message_width(
-                  xmb->font, "a", 1, 1.0f);
-
-         ticker.str                = title_truncated;
-         ticker.s                  = tmp;
-         ticker.s_len              = sizeof(tmp);
-         ticker.len                = (tmp_len * xmb->last_scale_factor) / font_width;
-
-         if (ticker.str)
-            gfx_animation_ticker(&ticker);
-      }
-
-      xmb_draw_text(shadows_enable, xmb, video_info,
-            tmp,
-            (float)ticker_x_offset + xmb->margins_title_left + icon_len,
-            xmb->margins_title_top,
-            1, 1, TEXT_ALIGN_LEFT,
-            video_info->dims, xmb->font);
-   }
-
-   if (menu_core_enable)
-   {
-      menu_entries_get_core_title(title_msg, sizeof(title_msg));
-      xmb_draw_text(shadows_enable, xmb, video_info,
-            title_msg,
-            xmb->margins_title_left,
-            video_height - xmb->margins_title_bottom,
-            1, 1, TEXT_ALIGN_LEFT,
-            video_info->dims, xmb->font);
    }
 
    /* Guard: bail if context was destroyed during the draw pass */

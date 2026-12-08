@@ -245,6 +245,7 @@ static const char *media_history_image(void *data)
    return menu_state_get_ptr()->thumbnail_path_data->content_path;
 }
 
+#include "../texture_media/statusbars_test.h"
 #include "../texture_media/music_media_test.h"
 
 int main(int argc, char **argv)
@@ -318,7 +319,7 @@ int main(int argc, char **argv)
    if (getenv("MEDIA_TEST_MUSIC"))
    {
       MEDIA_CHECK("music visualizer uses existing menu audio", media_test_music(menu_st,
-               argv[1], media_render, media_current_target));
+               argv[1], media_render, media_current_target, &rgui->media));
       goto cleanup;
    }
 #endif
@@ -396,6 +397,7 @@ int main(int argc, char **argv)
          MEDIA_CHECK("every loading frame can be captured", startup_readback);
          MEDIA_CHECK("loading frames do not expose the browser", !startup_nonblack);
       }
+      MEDIA_CHECK("fullscreen statusbar modes", media_statusbars_check(menu_st, &rgui->media, media_render));
       MEDIA_CHECK("external viewer never queues a content-core load", startup_core_untouched);
       MEDIA_CHECK("opened file does not launch a content core",
             runloop_state_get_ptr()->current_core_type == CORE_TYPE_DUMMY
@@ -673,6 +675,7 @@ int main(int argc, char **argv)
       }
       MEDIA_CHECK("video reinit preserves the paused movie position", restored);
    }
+   MEDIA_CHECK("fullscreen statusbar modes", media_statusbars_check(menu_st, &rgui->media, media_render));
    MEDIA_CHECK("Stop is consumed by the RGUI transport",
          rgui_parse_menu_entry_action(rgui, entry, MENU_ACTION_START) == MENU_ACTION_NOOP);
    seeking = true;

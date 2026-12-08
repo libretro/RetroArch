@@ -59,7 +59,7 @@ typedef struct gfx_media_controls
    unsigned focus;
    unsigned seek_seconds, hide_seconds;
    bool configured, subtitle_requested;
-   bool settings_preview;
+   bool settings_preview, statusbars_hidden;
    bool visible, row_focus, held, dragging, release_inhibit;
 } gfx_media_controls_t;
 
@@ -77,7 +77,7 @@ typedef struct gfx_media_view
    unsigned audio_track_number;
    int hover;
    bool visible, row_focus, dragging, subtitle_tracks;
-   bool settings_preview, audio_tracks, shaders, image;
+   bool settings_preview, audio_tracks, shaders, image, statusbars_hidden;
    char audio_language[64];
 } gfx_media_view_t;
 typedef struct gfx_media_mailbox

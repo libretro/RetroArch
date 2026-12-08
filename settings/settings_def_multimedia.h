@@ -57,6 +57,13 @@ S_UINT(media_player_controls_timeout, MEDIA_PLAYER_CONTROLS_TIMEOUT,
       "Controls Auto-Hide Delay (Seconds)",
       "Hide idle fullscreen playback controls after this delay. Zero keeps controls visible. Controls remain visible while paused, seeking or in use.")
 
+S_UINT(media_player_statusbars, MEDIA_PLAYER_STATUSBARS,
+      "media_player_statusbars",
+      0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, CMD_EVENT_NONE, 0, 2, 1, 0,
+      setting_action_ok_uint, setting_get_string_representation_uint_media_player_statusbars,
+      "Statusbars",
+      "Show the top and bottom bars while viewing movies, pictures and music. Auto-hide hides them after three seconds without input.")
+
 S_BOOL(media_player_subtitles, MEDIA_PLAYER_SUBTITLES,
       "media_player_subtitles",
       true, SD_FLAG_NONE, 0, CMD_EVENT_NONE,
