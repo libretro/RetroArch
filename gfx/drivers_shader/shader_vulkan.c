@@ -860,6 +860,9 @@ struct slang_pass_parameter
 };
 
 #define SLANG_PASS_TARGETS 4
+/* Draws of a final pass after its first in one frame: an image screen
+ * in both stereo areas of the main window and of its own */
+#define SLANG_PASS_AGAIN 3
 
 struct slang_pass
 {
@@ -914,6 +917,15 @@ struct slang_pass
    VkRenderPass target_passes[SLANG_PASS_TARGETS];
    VkPipeline target_pipelines[SLANG_PASS_TARGETS];
    VkPipeline draw_pipeline;
+   /* A final pass drawn again in a frame with a size in its UBO:
+    * SLANG_PASS_AGAIN sets and UBO ranges a sync index, made on first
+    * use, again_used of them taken this frame */
+   VkDescriptorPool again_pool;
+   VkDescriptorSet *again_sets;
+   struct slang_buffer again_ubo;
+   size_t again_stride;
+   unsigned again_used;
+   bool again_failed;
 
    /* Plain C struct: explicitly zero-initialized by slang_pass_new()'s
     * calloc, since the first build() and a teardown before any build()
@@ -988,7 +1000,11 @@ static void slang_pass_end_frame(struct slang_pass *pass);
 static void slang_pass_allocate_buffers(struct slang_pass *pass);
 
 static INLINE void slang_pass_notify_sync_index(struct slang_pass *pass,
-      unsigned index) { pass->sync_index = index; }
+      unsigned index)
+{
+   pass->sync_index = index;
+   pass->again_used = 0;
+}
 static INLINE void slang_pass_set_frame_count(struct slang_pass *pass,
       uint64_t count) { pass->frame_count = count; }
 static INLINE void slang_pass_set_frame_count_period(
@@ -1144,6 +1160,7 @@ static bool slang_chain_update_swapchain_info(
       const vulkan_filter_chain_swapchain_info info);
 
 static bool slang_pass_init_pipeline_layout(struct slang_pass *pass);
+static void slang_pass_free_again(struct slang_pass *pass);
 static bool slang_chain_init_ubo(struct vulkan_filter_chain *chain);
 
 static void slang_chain_notify_sync_index(struct vulkan_filter_chain *chain,
@@ -1949,6 +1966,7 @@ static bool slang_chain_update_swapchain_info(struct vulkan_filter_chain *chain,
                struct slang_pass *pass = chain->passes[i];
                vkDestroyDescriptorPool(pass->device, pass->pool, NULL);
                pass->pool = VK_NULL_HANDLE;
+               slang_pass_free_again(pass);
                pass->num_sync_indices = info.num_indices;
                if (!slang_pass_init_pipeline_layout(pass))
                   goto rebuild;
@@ -2376,6 +2394,11 @@ static void slang_chain_build_viewport_pass(struct vulkan_filter_chain *chain,
       source.filter     = chain->passes[chain->pass_count - 1]->pass_info.source_filter;
       source.mip_filter = chain->passes[chain->pass_count - 1]->pass_info.mip_filter;
       source.address    = chain->passes[chain->pass_count - 1]->pass_info.address;
+   }
+   else if (again)
+   {
+      /* The first draw's feedback swap moved the framebuffer it read */
+      source = chain->common.pass_outputs[chain->pass_count - 2];
    }
    else
    {
@@ -3632,8 +3655,20 @@ static void slang_pass_free_targets(struct slang_pass *pass)
    pass->draw_pipeline = VK_NULL_HANDLE;
 }
 
+static void slang_pass_free_again(struct slang_pass *pass)
+{
+   if (pass->again_pool != VK_NULL_HANDLE)
+      vkDestroyDescriptorPool(pass->device, pass->again_pool, NULL);
+   free(pass->again_sets);
+   slang_buffer_free(&pass->again_ubo);
+   pass->again_pool   = VK_NULL_HANDLE;
+   pass->again_sets   = NULL;
+   pass->again_failed = false;
+}
+
 static void slang_pass_clear_vk(struct slang_pass *pass)
 {
+   slang_pass_free_again(pass);
    if (pass->pool != VK_NULL_HANDLE)
       vkDestroyDescriptorPool(pass->device, pass->pool, NULL);
    if (pass->pipeline != VK_NULL_HANDLE)
@@ -4899,6 +4934,91 @@ static void slang_pass_build_semantics(struct slang_pass *pass,
    vulkan_flush_descriptor_writes(pass->device, batch_writes, &batch_count);
 }
 
+/* The final pass's sets and UBO ranges for draws again in a frame */
+static bool slang_pass_make_again(struct slang_pass *pass)
+{
+   unsigned i;
+   VkDescriptorPoolSize sizes[2];
+   VkDescriptorPoolCreateInfo pool_info;
+   VkDescriptorSetAllocateInfo alloc_info;
+   uint32_t textures = 0;
+   unsigned count    = pass->num_sync_indices * SLANG_PASS_AGAIN;
+   size_t align      = pass->common->ubo_alignment;
+
+   for (i = 0; i < SLANG_NUM_TEXTURE_SEMANTICS; i++)
+   {
+      size_t ti;
+      const slang_texture_semantic_array *semantic =
+         &pass->reflection.semantic_textures[i];
+      for (ti = 0; ti < semantic->size; ti++)
+         if (semantic->data[ti].texture)
+            textures++;
+   }
+
+   sizes[0].type            = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+   sizes[0].descriptorCount = count;
+   sizes[1].type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+   sizes[1].descriptorCount = textures * count;
+   pool_info.sType          = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+   pool_info.pNext          = NULL;
+   pool_info.flags          = 0;
+   pool_info.maxSets        = count;
+   pool_info.poolSizeCount  = textures ? 2 : 1;
+   pool_info.pPoolSizes     = sizes;
+   if (vkCreateDescriptorPool(pass->device, &pool_info, NULL,
+            &pass->again_pool) != VK_SUCCESS)
+   {
+      pass->again_pool = VK_NULL_HANDLE;
+      return false;
+   }
+
+   if (!(pass->again_sets = (VkDescriptorSet*)
+            calloc(count, sizeof(*pass->again_sets))))
+      return false;
+   alloc_info.sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+   alloc_info.pNext              = NULL;
+   alloc_info.descriptorPool     = pass->again_pool;
+   alloc_info.descriptorSetCount = 1;
+   alloc_info.pSetLayouts        = &pass->set_layout;
+   for (i = 0; i < count; i++)
+      if (vkAllocateDescriptorSets(pass->device, &alloc_info,
+               &pass->again_sets[i]) != VK_SUCCESS)
+         return false;
+
+   pass->again_stride = (pass->reflection.ubo_size + align - 1)
+      & ~(align - 1);
+   return slang_buffer_init(&pass->again_ubo, pass->device,
+         pass->memory_properties, pass->again_stride * count,
+         VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)
+      && slang_buffer_map(&pass->again_ubo) != NULL;
+}
+
+/* A set of its own, *@ubo its UBO range, for the final pass drawn again
+ * this frame with a size in its UBO; VK_NULL_HANDLE once none is left */
+static VkDescriptorSet slang_pass_again_set(struct slang_pass *pass,
+      uint8_t **ubo)
+{
+   size_t slot;
+   if (     pass->again_used >= SLANG_PASS_AGAIN
+         || pass->again_failed
+         || (   !pass->reflection.semantics[SLANG_SEMANTIC_OUTPUT].uniform
+             && !pass->reflection.semantics[
+                SLANG_SEMANTIC_FINAL_VIEWPORT].uniform))
+      return VK_NULL_HANDLE;
+   if (!pass->again_sets && !slang_pass_make_again(pass))
+   {
+      slang_pass_free_again(pass);
+      pass->again_failed = true;
+      return VK_NULL_HANDLE;
+   }
+   slot = pass->sync_index * SLANG_PASS_AGAIN + pass->again_used++;
+   *ubo = (uint8_t*)pass->again_ubo.mapped + slot * pass->again_stride;
+   VULKAN_SET_UNIFORM_BUFFER(pass->device, pass->again_sets[slot],
+         pass->reflection.ubo_binding, pass->again_ubo.buffer,
+         slot * pass->again_stride, pass->reflection.ubo_size);
+   return pass->again_sets[slot];
+}
+
 static void slang_pass_build_commands(struct slang_pass *pass,
       
       struct deferred_disposes *disposer,
@@ -4909,7 +5029,8 @@ static void slang_pass_build_commands(struct slang_pass *pass,
       const float *mvp,
       bool again)
 {
-   uint8_t *u       = NULL;
+   uint8_t *u          = NULL;
+   VkDescriptorSet set = VK_NULL_HANDLE;
    VkRect2D sci;
    VkViewport fb_vp;
    unsigned size_dims;
@@ -4933,12 +5054,19 @@ static void slang_pass_build_commands(struct slang_pass *pass,
 
    pass->current_framebuffer_size_dims = size_dims;
 
-   /* Drawn again this frame, the pass keeps its first draw's set and
-    * uniforms: updating a set the command buffer has bound invalidates
-    * the command buffer. Push constants are recorded with the draw, so
-    * the sizes there take this target's. */
+   /* Drawn again this frame, the pass takes a set of its own while one
+    * is left: updating a set the command buffer has bound invalidates
+    * the command buffer. Without one it keeps its first draw's set and
+    * uniforms, and only the sizes in push constants, recorded with the
+    * draw, take this target's. */
    if (again)
+      set = slang_pass_again_set(pass, &u);
+
+   if (set != VK_NULL_HANDLE)
+      slang_pass_build_semantics(pass, set, u, mvp, original, source);
+   else if (again)
    {
+      set = pass->sets[pass->sync_index];
       slang_pass_build_semantic_vec4(pass, NULL, SLANG_SEMANTIC_OUTPUT,
             VIDEO_SCALE_W(size_dims), VIDEO_SCALE_H(size_dims));
       slang_pass_build_semantic_vec4(pass, NULL,
@@ -4948,16 +5076,17 @@ static void slang_pass_build_commands(struct slang_pass *pass,
    }
    else
    {
+      set = pass->sets[pass->sync_index];
       if (pass->reflection.ubo_stage_mask && pass->common->ubo_mapped)
          u = pass->common->ubo_mapped + pass->ubo_offset +
             pass->sync_index * pass->common->ubo_sync_index_stride;
 
-      slang_pass_build_semantics(pass, pass->sets[pass->sync_index], u, mvp, original, source);
+      slang_pass_build_semantics(pass, set, u, mvp, original, source);
 
       if (pass->reflection.ubo_stage_mask)
       {
          VULKAN_SET_UNIFORM_BUFFER(pass->device,
-               pass->sets[pass->sync_index],
+               set,
                pass->reflection.ubo_binding,
                pass->common->ubo.buffer,
                pass->ubo_offset + pass->sync_index * pass->common->ubo_sync_index_stride,
@@ -5049,7 +5178,7 @@ static void slang_pass_build_commands(struct slang_pass *pass,
          pass->draw_pipeline ? pass->draw_pipeline : pass->pipeline);
    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
          pass->pipeline_layout,
-         0, 1, &pass->sets[pass->sync_index], 0, NULL);
+         0, 1, &set, 0, NULL);
 
    if (pass->push.stages != 0)
    {

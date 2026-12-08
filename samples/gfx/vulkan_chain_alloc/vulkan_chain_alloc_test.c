@@ -69,6 +69,17 @@ static int      live_objects;
 
 static unsigned fence_waits, submits, lut_copies, lut_reads;
 
+static VkDescriptorSet again_bound[8];
+static unsigned again_num_bound, again_rewrites, again_pools;
+static struct { VkDescriptorSet set; VkBuffer buffer; VkDeviceSize offset; }
+   again_ubo_writes[32];
+static unsigned again_num_ubo_writes;
+static struct { VkBuffer buffer; uint8_t *memory; } again_memory[8];
+static unsigned again_num_memory;
+static struct { VkDescriptorSet set; uint32_t binding; VkImageView view; }
+   again_views[64];
+static unsigned again_num_views;
+
 MOCK_CREATE(mock_create_buffer,  VkBufferCreateInfo,  VkBuffer)
 MOCK_DESTROY(mock_destroy_buffer, VkBuffer)
 MOCK_CREATE(mock_create_sampler, VkSamplerCreateInfo, VkSampler)
@@ -1010,6 +1021,534 @@ static void test_lent_create_failed(
          "objects", live_objects - objects);
 }
 
+/* The final pass drawn again in a frame, as an image screen is in both
+ * stereo areas of the main window and of its own: with its sizes in its
+ * UBO each draw binds a set of its own holding its sizes, never writing
+ * a set bound earlier in the frame, until none is left and it binds the
+ * first draw's; the next frame's sets are not this one's, and a second
+ * first draw in a frame hands none out again. With the
+ * sizes in push constants, or the sets not made, it binds the first
+ * draw's and makes nothing more. Teardown frees what was made. */
+static void VKAPI_CALL mock_again_update(VkDevice d, uint32_t n,
+      const VkWriteDescriptorSet *w, uint32_t cn, const VkCopyDescriptorSet *c)
+{
+   uint32_t i, j;
+   (void)d; (void)cn; (void)c;
+   for (i = 0; i < n; i++)
+   {
+      for (j = 0; j < again_num_bound; j++)
+         if (again_bound[j] == w[i].dstSet)
+            again_rewrites++;
+      if (w[i].pBufferInfo && again_num_ubo_writes < 32)
+      {
+         again_ubo_writes[again_num_ubo_writes].set    = w[i].dstSet;
+         again_ubo_writes[again_num_ubo_writes].buffer = w[i].pBufferInfo[0].buffer;
+         again_ubo_writes[again_num_ubo_writes++].offset = w[i].pBufferInfo[0].offset;
+      }
+      if (w[i].pImageInfo && again_num_views < 64)
+      {
+         again_views[again_num_views].set       = w[i].dstSet;
+         again_views[again_num_views].binding   = w[i].dstBinding;
+         again_views[again_num_views++].view    = w[i].pImageInfo[0].imageView;
+      }
+   }
+}
+
+static void VKAPI_CALL mock_again_bind(VkCommandBuffer c,
+      VkPipelineBindPoint p, VkPipelineLayout l, uint32_t first, uint32_t n,
+      const VkDescriptorSet *s, uint32_t dn, const uint32_t *dyn)
+{
+   (void)c; (void)p; (void)l; (void)first; (void)n; (void)dn; (void)dyn;
+   if (again_num_bound < 8)
+      again_bound[again_num_bound++] = s[0];
+}
+
+static VkResult VKAPI_CALL mock_again_pool(VkDevice d,
+      const VkDescriptorPoolCreateInfo *i, const VkAllocationCallbacks *a,
+      VkDescriptorPool *out)
+{
+   (void)d; (void)i; (void)a;
+   *out = (VkDescriptorPool)(uintptr_t)next_handle++;
+   live_objects++;
+   again_pools++;
+   return VK_SUCCESS;
+}
+MOCK_DESTROY(mock_again_destroy_pool, VkDescriptorPool)
+
+static VkResult VKAPI_CALL mock_again_sets(VkDevice d,
+      const VkDescriptorSetAllocateInfo *i, VkDescriptorSet *out)
+{
+   (void)d; (void)i;
+   *out = (VkDescriptorSet)(uintptr_t)next_handle++;
+   return VK_SUCCESS;
+}
+
+static VkResult VKAPI_CALL mock_again_bind_memory(VkDevice d, VkBuffer b,
+      VkDeviceMemory m, VkDeviceSize off)
+{
+   (void)d; (void)off;
+   if (again_num_memory < 8)
+   {
+      again_memory[again_num_memory].buffer   = b;
+      again_memory[again_num_memory++].memory = (uint8_t*)(uintptr_t)m;
+   }
+   return VK_SUCCESS;
+}
+
+/* Float @at of the UBO range @set was last given; -1 for none */
+static float again_ubo_float(VkDescriptorSet set, unsigned at)
+{
+   unsigned i, j;
+   for (i = again_num_ubo_writes; i-- > 0; )
+      if (again_ubo_writes[i].set == set)
+      {
+         for (j = again_num_memory; j-- > 0; )
+            if (again_memory[j].buffer == again_ubo_writes[i].buffer)
+               return ((float*)(again_memory[j].memory
+                        + again_ubo_writes[i].offset))[at];
+         break;
+      }
+   return -1.0f;
+}
+
+/* The view @set's @binding was last given; VK_NULL_HANDLE for none */
+static VkImageView again_view(VkDescriptorSet set, uint32_t binding)
+{
+   unsigned i;
+   for (i = again_num_views; i-- > 0; )
+      if (again_views[i].set == set && again_views[i].binding == binding)
+         return again_views[i].view;
+   return VK_NULL_HANDLE;
+}
+
+static void again_draw(struct slang_pass *pass, const Texture *t,
+      float width, bool again)
+{
+   VkViewport vp;
+   float mvp[16];
+   memset(&vp, 0, sizeof(vp));
+   vp.width  = width;
+   vp.height = 40.0f;
+   build_identity_matrix(mvp);
+   slang_pass_build_commands(pass, NULL, VK_NULL_HANDLE, t, t, &vp, mvp,
+         again);
+}
+
+/* @chain's final pass made to draw with its sizes in its UBO, or in push
+ * constants without @ubo_sizes, reading no texture */
+static void again_setup(struct vulkan_filter_chain *chain,
+      slang_texture_semantic_meta *unread, VkDescriptorSet *sets,
+      uint8_t *ubo, uint32_t *push, bool ubo_sizes)
+{
+   unsigned i;
+   struct slang_pass *last = chain->passes[PASSES - 1];
+   memset(unread, 0, SLANG_NUM_TEXTURE_SEMANTICS * sizeof(*unread));
+   for (i = 0; i < SLANG_NUM_TEXTURE_SEMANTICS; i++)
+   {
+      last->reflection.semantic_textures[i].data = &unread[i];
+      last->reflection.semantic_textures[i].size = 1;
+   }
+   last->reflection.ubo_stage_mask = SLANG_STAGE_FRAGMENT_MASK;
+   last->reflection.ubo_size       = 32;
+   last->reflection.semantics[SLANG_SEMANTIC_FINAL_VIEWPORT].uniform       =
+      ubo_sizes;
+   last->reflection.semantics[SLANG_SEMANTIC_OUTPUT].uniform               =
+      ubo_sizes;
+   last->reflection.semantics[SLANG_SEMANTIC_OUTPUT].ubo_offset            = 16;
+   last->reflection.semantics[SLANG_SEMANTIC_FINAL_VIEWPORT].push_constant =
+      !ubo_sizes;
+   last->pass_info.scale_type_x = GLSLANG_FILTER_CHAIN_SCALE_VIEWPORT;
+   last->pass_info.scale_type_y = GLSLANG_FILTER_CHAIN_SCALE_VIEWPORT;
+   last->pass_info.scale_x      = 1.0f;
+   last->pass_info.scale_y      = 1.0f;
+   for (i = 0; i < INDICES; i++)
+      sets[i] = (VkDescriptorSet)(uintptr_t)(0x510 + i);
+   last->sets        = sets;
+   last->set_layout  = (VkDescriptorSetLayout)(uintptr_t)0x5A0;
+   last->push.buffer = push;
+   last->push.stages = 0;
+   last->final_pass  = true;
+   last->framebuffer = NULL;
+   last->ubo_offset  = 0;
+   chain->common.ubo_mapped            = ubo;
+   chain->common.ubo_sync_index_stride = 256;
+   chain->common.ubo_alignment         = 256;
+   chain->common.ubo.buffer            = (VkBuffer)(uintptr_t)0xE00;
+   again_memory[0].buffer = chain->common.ubo.buffer;
+   again_memory[0].memory = ubo;
+   again_num_memory       = 1;
+   again_num_ubo_writes   = 0;
+   again_pools            = 0;
+}
+
+/* What again_setup lent @chain taken back, and @chain freed */
+static void again_free(struct vulkan_filter_chain *chain)
+{
+   struct slang_pass *last = chain->passes[PASSES - 1];
+   memset(&last->reflection, 0, sizeof(last->reflection));
+   last->sets                 = NULL;
+   last->set_layout           = VK_NULL_HANDLE;
+   last->push.buffer          = NULL;
+   chain->common.ubo_mapped   = NULL;
+   chain->common.ubo.buffer   = VK_NULL_HANDLE;
+   slang_chain_free(chain);
+}
+
+MOCK_CREATE(mock_create_set_layout, VkDescriptorSetLayoutCreateInfo,
+      VkDescriptorSetLayout)
+MOCK_DESTROY(mock_destroy_set_layout, VkDescriptorSetLayout)
+MOCK_CREATE(mock_create_pipeline_layout, VkPipelineLayoutCreateInfo,
+      VkPipelineLayout)
+MOCK_DESTROY(mock_destroy_pipeline_layout, VkPipelineLayout)
+
+static void VKAPI_CALL mock_gpu_properties(VkPhysicalDevice gpu,
+      VkPhysicalDeviceProperties *p)
+{
+   (void)gpu;
+   memset(p, 0, sizeof(*p));
+   p->limits.minUniformBufferOffsetAlignment = 256;
+}
+
+/* The swapchain's image count grown with the chain kept: the final
+ * pass's sets go with its pool and are made again at the new count,
+ * and nothing made is left */
+static void again_grown(const struct vulkan_filter_chain_create_info *info)
+{
+   unsigned i;
+   int live;
+   Texture tex;
+   VkDescriptorSet sets[INDICES];
+   slang_texture_semantic_meta unread[SLANG_NUM_TEXTURE_SEMANTICS];
+   uint8_t ubo[INDICES * 256];
+   uint32_t push[8];
+   struct vulkan_filter_chain_swapchain_info grown;
+   struct vulkan_filter_chain *chain;
+   struct slang_pass *last;
+   PFN_vkCreateDescriptorSetLayout   create_set_layout;
+   PFN_vkDestroyDescriptorSetLayout  destroy_set_layout;
+   PFN_vkCreatePipelineLayout        create_pipeline_layout;
+   PFN_vkDestroyPipelineLayout       destroy_pipeline_layout;
+   PFN_vkGetPhysicalDeviceProperties gpu_properties;
+
+   memset(&tex, 0, sizeof(tex));
+   tex.texture.dims = VIDEO_SCALE_PACK(64, 32);
+   memset(ubo, 0, sizeof(ubo));
+   memset(push, 0, sizeof(push));
+
+   live  = live_objects;
+   chain = slang_chain_new(info);
+   CHECK(chain != NULL, "again grown: a chain");
+   if (!chain)
+      return;
+   create_set_layout             = vkCreateDescriptorSetLayout;
+   destroy_set_layout            = vkDestroyDescriptorSetLayout;
+   create_pipeline_layout        = vkCreatePipelineLayout;
+   destroy_pipeline_layout       = vkDestroyPipelineLayout;
+   gpu_properties                = vkGetPhysicalDeviceProperties;
+   vkCreateDescriptorSetLayout   = mock_create_set_layout;
+   vkDestroyDescriptorSetLayout  = mock_destroy_set_layout;
+   vkCreatePipelineLayout        = mock_create_pipeline_layout;
+   vkDestroyPipelineLayout       = mock_destroy_pipeline_layout;
+   vkGetPhysicalDeviceProperties = mock_gpu_properties;
+   last = chain->passes[PASSES - 1];
+   again_setup(chain, unread, sets, ubo, push, true);
+   slang_chain_notify_sync_index(chain, INDICES - 1);
+   again_draw(last, &tex, 80.0f, false);
+   again_draw(last, &tex, 100.0f, true);
+   CHECK(again_pools == 1, "again grown: %u pools made, want 1",
+         again_pools);
+
+   /* Kept: every pass built, against the same pass and format; the
+    * pass's sets and the chain's UBO made by the growth */
+   for (i = 0; i < PASSES; i++)
+      chain->passes[i]->pipeline = (VkPipeline)(uintptr_t)(0x700 + i);
+   chain->alias_initialized = true;
+   last->sets               = NULL;
+   chain->common.ubo.buffer = VK_NULL_HANDLE;
+   chain->common.ubo_mapped = NULL;
+   grown                    = chain->swapchain_info;
+   grown.num_indices        = INDICES + 1;
+   CHECK(   slang_chain_update_swapchain_info(chain, grown)
+         && last->num_sync_indices == INDICES + 1 && !last->again_sets,
+         "again grown: kept at %u sync indices, its sets %p",
+         last->num_sync_indices, (void*)last->again_sets);
+
+   slang_chain_notify_sync_index(chain, INDICES);
+   again_num_bound = 0;
+   again_rewrites  = 0;
+   again_draw(last, &tex, 80.0f, false);
+   again_draw(last, &tex, 120.0f, true);
+   CHECK(   again_num_bound == 2 && again_bound[1] != again_bound[0]
+         && again_ubo_float(again_bound[1], 0) == 120.0f
+         && again_rewrites == 0,
+         "again grown: the new index's again draw bound %p at %g",
+         (void*)(uintptr_t)again_bound[1],
+         again_ubo_float(again_bound[1], 0));
+   CHECK(again_pools == PASSES + 2, "again grown: %u pools made, want %u",
+         again_pools, PASSES + 2);
+
+   for (i = 0; i < PASSES; i++)
+      chain->passes[i]->pipeline = VK_NULL_HANDLE;
+   memset(&last->reflection, 0, sizeof(last->reflection));
+   last->set_layout  = VK_NULL_HANDLE;
+   last->push.buffer = NULL;
+   slang_chain_free(chain);
+   vkCreateDescriptorSetLayout   = create_set_layout;
+   vkDestroyDescriptorSetLayout  = destroy_set_layout;
+   vkCreatePipelineLayout        = create_pipeline_layout;
+   vkDestroyPipelineLayout       = destroy_pipeline_layout;
+   vkGetPhysicalDeviceProperties = gpu_properties;
+   CHECK(live_objects == live, "again grown: %d Vulkan objects left",
+         live_objects - live);
+}
+
+/* Drawn again after the first draw swapped the feedback, the final pass
+ * reads what the first draw read: the previous pass's output as the
+ * frame left it, not the framebuffer the swap gave that pass */
+static void again_reads(const struct vulkan_filter_chain_create_info *info)
+{
+   static const struct
+   {
+      enum slang_texture_semantic semantic;
+      unsigned index;
+      const char *name;
+   } read[] = {
+      { SLANG_TEXTURE_SEMANTIC_SOURCE,           0,          "Source" },
+      { SLANG_TEXTURE_SEMANTIC_ORIGINAL,         0,          "Original" },
+      { SLANG_TEXTURE_SEMANTIC_ORIGINAL_HISTORY, 1,          "OriginalHistory1" },
+      { SLANG_TEXTURE_SEMANTIC_PASS_OUTPUT,      PASSES - 2, "PassOutput" },
+      { SLANG_TEXTURE_SEMANTIC_PASS_FEEDBACK,    PASSES - 2, "PassFeedback" },
+      { SLANG_TEXTURE_SEMANTIC_USER,             0,          "User0" }
+   };
+   unsigned i;
+   int live;
+   VkViewport vp;
+   float mvp[16];
+   VkDescriptorSet sets[INDICES];
+   slang_texture_semantic_meta unread[SLANG_NUM_TEXTURE_SEMANTICS];
+   slang_texture_semantic_meta meta[6][PASSES];
+   uint8_t ubo[INDICES * 256];
+   uint32_t push[8];
+   struct slang_framebuffer out, feedback;
+   struct slang_static_texture lut;
+   struct vulkan_filter_chain *chain;
+   struct slang_pass *last, *prev;
+
+   live  = live_objects;
+   chain = slang_chain_new(info);
+   CHECK(chain != NULL, "again reads: a chain");
+   if (!chain)
+      return;
+   last = chain->passes[PASSES - 1];
+   prev = chain->passes[PASSES - 2];
+   memset(ubo, 0, sizeof(ubo));
+   memset(push, 0, sizeof(push));
+   again_setup(chain, unread, sets, ubo, push, true);
+   memset(meta, 0, sizeof(meta));
+   for (i = 0; i < 6; i++)
+   {
+      meta[i][read[i].index].texture = true;
+      meta[i][read[i].index].binding = i;
+      last->reflection.semantic_textures[read[i].semantic].data = meta[i];
+      last->reflection.semantic_textures[read[i].semantic].size = PASSES;
+   }
+
+   /* The second pass renders into out and has its last frame in
+    * feedback, as the offscreen passes left them */
+   memset(&out, 0, sizeof(out));
+   memset(&feedback, 0, sizeof(feedback));
+   out.view           = (VkImageView)(uintptr_t)0xA2;
+   out.size_dims      = VIDEO_SCALE_PACK(64, 32);
+   feedback.view      = (VkImageView)(uintptr_t)0xB2;
+   feedback.size_dims = VIDEO_SCALE_PACK(64, 32);
+   prev->framebuffer  = &out;
+   prev->fb_feedback  = &feedback;
+   texture_array_resize(&chain->common.pass_outputs,
+         &chain->common.num_pass_outputs, PASSES);
+   texture_array_resize(&chain->common.fb_feedback,
+         &chain->common.num_fb_feedback, PASSES - 1);
+   texture_array_resize(&chain->common.original_history,
+         &chain->common.num_original_history, 1);
+   chain->common.pass_outputs[PASSES - 2].texture.view = out.view;
+   chain->common.pass_outputs[PASSES - 2].texture.dims = out.size_dims;
+   chain->common.fb_feedback[PASSES - 2].texture.view  = feedback.view;
+   chain->common.fb_feedback[PASSES - 2].texture.dims  = feedback.size_dims;
+   chain->common.original_history[0].texture.view      = (VkImageView)(uintptr_t)0xC2;
+   chain->common.original_history[0].texture.dims      = VIDEO_SCALE_PACK(64, 32);
+   memset(&lut, 0, sizeof(lut));
+   lut.texture.texture.view = (VkImageView)(uintptr_t)0xE2;
+   lut.texture.texture.dims = VIDEO_SCALE_PACK(4, 4);
+   chain->common.luts       = &lut;
+   chain->common.num_luts   = 1;
+   chain->input_texture.view = (VkImageView)(uintptr_t)0xD2;
+   chain->input_texture.dims = VIDEO_SCALE_PACK(64, 32);
+
+   slang_chain_notify_sync_index(chain, 1);
+   again_num_bound = 0;
+   again_num_views = 0;
+   memset(&vp, 0, sizeof(vp));
+   vp.width  = 80.0f;
+   vp.height = 40.0f;
+   build_identity_matrix(mvp);
+   slang_chain_build_viewport_pass(chain, VK_NULL_HANDLE, vp, mvp, false);
+   vp.width  = 100.0f;
+   slang_chain_build_viewport_pass(chain, VK_NULL_HANDLE, vp, mvp, true);
+   CHECK(again_num_bound == 2 && again_bound[1] != sets[1],
+         "again reads: the again draw bound %p",
+         (void*)(uintptr_t)again_bound[1]);
+   CHECK(again_view(sets[1], 0) == out.view,
+         "again reads: the first draw's Source %p",
+         (void*)(uintptr_t)again_view(sets[1], 0));
+   for (i = 0; i < 6; i++)
+      CHECK(   again_view(sets[1], i) != VK_NULL_HANDLE
+            && again_view(again_bound[1], i) == again_view(sets[1], i),
+            "again draw's %s: view %p, the first draw's %p", read[i].name,
+            (void*)(uintptr_t)again_view(again_bound[1], i),
+            (void*)(uintptr_t)again_view(sets[1], i));
+
+   prev->framebuffer      = NULL;
+   prev->fb_feedback      = NULL;
+   chain->common.luts     = NULL;
+   chain->common.num_luts = 0;
+   again_free(chain);
+   CHECK(live_objects == live, "again reads: %d Vulkan objects left",
+         live_objects - live);
+}
+
+static void test_again(const struct vulkan_filter_chain_create_info *info)
+{
+   unsigned i, j;
+   int live;
+   Texture tex;
+   VkDescriptorSet sets[INDICES], first[4];
+   slang_texture_semantic_meta unread[SLANG_NUM_TEXTURE_SEMANTICS];
+   uint8_t ubo[INDICES * 256];
+   uint32_t push[8];
+   struct vulkan_filter_chain *chain;
+   struct slang_pass *last;
+
+   vkUpdateDescriptorSets   = mock_again_update;
+   vkCmdBindDescriptorSets  = mock_again_bind;
+   vkCreateDescriptorPool   = mock_again_pool;
+   vkDestroyDescriptorPool  = mock_again_destroy_pool;
+   vkAllocateDescriptorSets = mock_again_sets;
+   vkCmdBindPipeline        = (PFN_vkCmdBindPipeline)mock_cmd_nop;
+   vkCmdBindVertexBuffers   = (PFN_vkCmdBindVertexBuffers)mock_cmd_nop;
+   vkCmdSetViewport         = (PFN_vkCmdSetViewport)mock_cmd_nop;
+   vkCmdSetScissor          = (PFN_vkCmdSetScissor)mock_cmd_nop;
+   vkCmdDraw                = (PFN_vkCmdDraw)mock_cmd_nop;
+   memset(&tex, 0, sizeof(tex));
+   tex.texture.dims = VIDEO_SCALE_PACK(64, 32);
+   memset(ubo, 0, sizeof(ubo));
+   memset(push, 0, sizeof(push));
+
+   live  = live_objects;
+   chain = slang_chain_new(info);
+   CHECK(chain != NULL, "again: a chain");
+   if (!chain)
+      return;
+   last = chain->passes[PASSES - 1];
+   vkBindBufferMemory = mock_again_bind_memory;
+
+   /* Sizes in push constants: nothing to make */
+   again_setup(chain, unread, sets, ubo, push, false);
+   slang_chain_notify_sync_index(chain, 0);
+   again_num_bound  = 0;
+   again_draw(last, &tex, 80.0f, false);
+   again_draw(last, &tex, 100.0f, true);
+   CHECK(again_bound[1] == sets[0] && again_pools == 0,
+         "again with push-constant sizes: bound %p, %u pools made",
+         (void*)(uintptr_t)again_bound[1], again_pools);
+
+   again_setup(chain, unread, sets, ubo, push, true);
+   slang_chain_notify_sync_index(chain, 1);
+   again_num_bound  = 0;
+   again_rewrites   = 0;
+   again_draw(last, &tex, 80.0f, false);
+   for (i = 1; i <= 3; i++)
+   {
+      again_draw(last, &tex, 90.0f + 10.0f * i, true);
+      CHECK(again_bound[i] != sets[1],
+            "again draw %u bound the first draw's set", i);
+      for (j = 1; j < i; j++)
+         CHECK(again_bound[i] != again_bound[j],
+               "again draws %u and %u bound one set", j, i);
+      CHECK(   again_ubo_float(again_bound[i], 0) == 90.0f + 10.0f * i
+            && again_ubo_float(again_bound[i], 4) == 90.0f + 10.0f * i,
+            "again draw %u drew at FinalViewportSize %g, OutputSize %g", i,
+            again_ubo_float(again_bound[i], 0),
+            again_ubo_float(again_bound[i], 4));
+      first[i] = again_bound[i];
+   }
+   again_draw(last, &tex, 200.0f, true);
+   CHECK(again_bound[4] == sets[1], "with no set left, bound %p",
+         (void*)(uintptr_t)again_bound[4]);
+   CHECK(again_ubo_float(sets[1], 0) == 80.0f
+         && again_ubo_float(sets[1], 4) == 80.0f,
+         "the first draw's UBO holds %g", again_ubo_float(sets[1], 0));
+   CHECK(again_rewrites == 0, "%u writes to a set bound this frame",
+         again_rewrites);
+
+   /* The next frame, at another sync index */
+   slang_chain_notify_sync_index(chain, 2);
+   again_num_bound  = 0;
+   again_draw(last, &tex, 80.0f, false);
+   again_draw(last, &tex, 130.0f, true);
+   for (j = 1; j <= 3; j++)
+      CHECK(again_bound[1] != first[j],
+            "the next frame bound the last frame's again set %u", j);
+   CHECK(again_bound[1] != sets[2]
+         && again_ubo_float(again_bound[1], 0) == 130.0f,
+         "the next frame's again draw bound %p at %g",
+         (void*)(uintptr_t)again_bound[1],
+         again_ubo_float(again_bound[1], 0));
+
+   /* A frame that draws the pass first twice, again draws after each */
+   slang_chain_notify_sync_index(chain, 0);
+   again_num_bound = 0;
+   again_draw(last, &tex, 80.0f, false);
+   again_draw(last, &tex, 100.0f, true);
+   again_draw(last, &tex, 80.0f, false);
+   again_draw(last, &tex, 120.0f, true);
+   CHECK(   again_bound[3] != again_bound[1]
+         && again_ubo_float(again_bound[1], 0) == 100.0f,
+         "a second first draw handed out again set %p twice, at %g",
+         (void*)(uintptr_t)again_bound[1],
+         again_ubo_float(again_bound[1], 0));
+   CHECK(again_pools == 1, "%u pools made, want 1", again_pools);
+   again_free(chain);
+   CHECK(live_objects == live, "again: %d Vulkan objects left after free",
+         live_objects - live);
+
+   /* The sets not made: the first draw's, and no second try */
+   chain = slang_chain_new(info);
+   CHECK(chain != NULL, "again: a second chain");
+   if (!chain)
+      return;
+   last = chain->passes[PASSES - 1];
+   again_setup(chain, unread, sets, ubo, push, true);
+   slang_chain_notify_sync_index(chain, 0);
+   again_num_bound  = 0;
+   again_draw(last, &tex, 80.0f, false);
+   alloc_calls = 0;
+   fail_at     = 1;
+   again_draw(last, &tex, 100.0f, true);
+   fail_at     = 0;
+   j           = again_pools;
+   again_draw(last, &tex, 110.0f, true);
+   CHECK(again_bound[1] == sets[0] && again_bound[2] == sets[0]
+         && again_pools == j,
+         "sets not made: bound %p, %p, %u pools made then %u",
+         (void*)(uintptr_t)again_bound[1], (void*)(uintptr_t)again_bound[2],
+         j, again_pools);
+   again_free(chain);
+   CHECK(live_objects == live, "again failed: %d Vulkan objects left",
+         live_objects - live);
+   again_grown(info);
+   again_reads(info);
+   vkBindBufferMemory = mock_bind_buffer_memory;
+}
+
 int main(void)
 {
    VkPhysicalDeviceMemoryProperties props;
@@ -1090,6 +1629,7 @@ int main(void)
    }
    test_lent_luts(&info);
    test_lent_create_failed(&info);
+   test_again(&info);
    /* No pass here reads sensors: none counted, none borrowed */
    CHECK(!test_sensor_readers && !test_sensor_borrows,
          "sensors: %d readers left, %u borrows", test_sensor_readers,
