@@ -8284,6 +8284,8 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
    unsigned video_width  = VIDEO_SCALE_W(video_dims);
    unsigned video_height = VIDEO_SCALE_H(video_dims);
    int startup_token = menu_driver_media_startup_token();
+   unsigned margin = mui->media.view.statusbars_hidden ? 0 : mui->margin;
+   if (mui->media.view.statusbars_hidden) header_height = 0;
    if (startup_token
          && (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
          && mui->fullscreen_thumbnail_alpha >= 0.9999f
@@ -8317,8 +8319,10 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
       float secondary_thumbnail_draw_height = 0.0f;
 
       /* Get dimensions of list view */
-      view_width  = (int)video_width  - (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims);
-      view_height = (int)video_height - (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - (int)header_height;
+      view_width  = (int)video_width - (mui->media.view.statusbars_hidden
+            ? 0 : (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims));
+      view_height = (int)video_height - (mui->media.view.statusbars_hidden
+            ? 0 : (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims)) - (int)header_height;
 
       /* Sanity check: Return immediately if this is a view
        * mode without thumbnails
@@ -8358,48 +8362,48 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
       if (mui->flags & MUI_FLAG_IS_PORTRAIT)
       {
          /* Thumbnail bounding box width is fixed */
-         thumbnail_box_width = view_width - (int)(mui->margin * 4);
+         thumbnail_box_width = view_width - (int)(margin * 4);
 
          /* Thumbnail x position is fixed */
-         primary_thumbnail_x   = (int)(mui->margin * 2);
+         primary_thumbnail_x   = (int)(margin * 2);
          secondary_thumbnail_x = primary_thumbnail_x;
 
          /* Thumbnail bounding box height and y position
           * depend upon number of active thumbnails */
          if (num_thumbnails == 2)
          {
-            thumbnail_box_height  = (view_height - (int)(mui->margin * 4)) >> 1;
-            primary_thumbnail_y   = (int)header_height + (int)(mui->margin);
-            secondary_thumbnail_y = primary_thumbnail_y + thumbnail_box_height + (int)(mui->margin);
+            thumbnail_box_height  = (view_height - (int)(margin * 4)) >> 1;
+            primary_thumbnail_y   = (int)header_height + (int)(margin);
+            secondary_thumbnail_y = primary_thumbnail_y + thumbnail_box_height + (int)(margin);
          }
          else
          {
-            thumbnail_box_height  = view_height - (int)(mui->margin * 4);
-            primary_thumbnail_y   = (int)header_height + (int)(mui->margin * 2);
+            thumbnail_box_height  = view_height - (int)(margin * 4);
+            primary_thumbnail_y   = (int)header_height + (int)(margin * 2);
             secondary_thumbnail_y = primary_thumbnail_y;
          }
       }
       else
       {
          /* Thumbnail bounding box height is fixed */
-         thumbnail_box_height = view_height - (int)(mui->margin * 2);
+         thumbnail_box_height = view_height - (int)(margin * 2);
 
          /* Thumbnail y position is fixed */
-         primary_thumbnail_y   = (int)header_height + (int)(mui->margin * 1);
+         primary_thumbnail_y   = (int)header_height + (int)(margin * 1);
          secondary_thumbnail_y = primary_thumbnail_y;
 
          /* Thumbnail bounding box width and x position
           * depend upon number of active thumbnails */
          if (num_thumbnails == 2)
          {
-            thumbnail_box_width   = (view_width - (int)(mui->margin * 4)) >> 1;
-            primary_thumbnail_x   = (int)(mui->margin);
-            secondary_thumbnail_x = primary_thumbnail_x + thumbnail_box_width + (int)(mui->margin * 2);
+            thumbnail_box_width   = (view_width - (int)(margin * 4)) >> 1;
+            primary_thumbnail_x   = (int)(margin);
+            secondary_thumbnail_x = primary_thumbnail_x + thumbnail_box_width + (int)(margin * 2);
          }
          else
          {
-            thumbnail_box_width   = view_width - (int)(mui->margin * 4);
-            primary_thumbnail_x   = (int)(mui->margin);
+            thumbnail_box_width   = view_width - (int)(margin * 4);
+            primary_thumbnail_x   = (int)(margin);
             secondary_thumbnail_x = primary_thumbnail_x;
          }
       }
@@ -8492,22 +8496,23 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
       if (show_primary_thumbnail)
       {
          /* Background */
-         gfx_display_draw_quad(
-               p_disp,
-               userdata,
-               video_dims,
-               primary_thumbnail_x - (int)(mui->margin >> 2) +
-                     ((thumbnail_box_width - (int)primary_thumbnail_draw_width) >> 1),
-               primary_thumbnail_y - (int)(mui->margin >> 2) +
-                     ((thumbnail_box_height - (int)primary_thumbnail_draw_height) >> 1),
-               VIDEO_SCALE_PACK(
-                  (unsigned)primary_thumbnail_draw_width
-                     + (int)(mui->margin >> 1),
-                  (unsigned)primary_thumbnail_draw_height
-                     + (int)(mui->margin >> 1)),
-               video_dims,
-               mui->colors.surface_background,
-               NULL);
+         if (!mui->media.view.statusbars_hidden)
+            gfx_display_draw_quad(
+                  p_disp,
+                  userdata,
+                  video_dims,
+                  primary_thumbnail_x - (int)(margin >> 2) +
+                        ((thumbnail_box_width - (int)primary_thumbnail_draw_width) >> 1),
+                  primary_thumbnail_y - (int)(margin >> 2) +
+                        ((thumbnail_box_height - (int)primary_thumbnail_draw_height) >> 1),
+                  VIDEO_SCALE_PACK(
+                     (unsigned)primary_thumbnail_draw_width
+                        + (int)(margin >> 1),
+                     (unsigned)primary_thumbnail_draw_height
+                        + (int)(margin >> 1)),
+                  video_dims,
+                  mui->colors.surface_background,
+                  NULL);
 
          /* Thumbnail */
          gfx_thumbnail_draw_shader(
@@ -8528,22 +8533,23 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
       if (show_secondary_thumbnail)
       {
          /* Background */
-         gfx_display_draw_quad(
-               p_disp,
-               userdata,
-               video_dims,
-               secondary_thumbnail_x - (int)(mui->margin >> 2) +
-                     ((thumbnail_box_width - (int)secondary_thumbnail_draw_width) >> 1),
-               secondary_thumbnail_y - (int)(mui->margin >> 2) +
-                     ((thumbnail_box_height - (int)secondary_thumbnail_draw_height) >> 1),
-               VIDEO_SCALE_PACK(
-                  (unsigned)secondary_thumbnail_draw_width
-                     + (int)(mui->margin >> 1),
-                  (unsigned)secondary_thumbnail_draw_height
-                     + (int)(mui->margin >> 1)),
-               video_dims,
-               mui->colors.surface_background,
-               NULL);
+         if (!mui->media.view.statusbars_hidden)
+            gfx_display_draw_quad(
+                  p_disp,
+                  userdata,
+                  video_dims,
+                  secondary_thumbnail_x - (int)(margin >> 2) +
+                        ((thumbnail_box_width - (int)secondary_thumbnail_draw_width) >> 1),
+                  secondary_thumbnail_y - (int)(margin >> 2) +
+                        ((thumbnail_box_height - (int)secondary_thumbnail_draw_height) >> 1),
+                  VIDEO_SCALE_PACK(
+                     (unsigned)secondary_thumbnail_draw_width
+                        + (int)(margin >> 1),
+                     (unsigned)secondary_thumbnail_draw_height
+                        + (int)(margin >> 1)),
+                  video_dims,
+                  mui->colors.surface_background,
+                  NULL);
 
          /* Thumbnail */
          gfx_thumbnail_draw_shader(

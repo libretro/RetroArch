@@ -5,6 +5,7 @@
 static bool media_statusbars_state(menu_media_controls_t *media, bool hidden)
 {
    if (media->controls.statusbars_hidden != hidden) return false;
+   if (native_gpu && !media_native_statusbars_edges(hidden)) return false;
    /* Only null video lacks a render consumer. Never read or consume a
     * native threaded video's snapshot on the main thread. */
    if (!native_gpu)

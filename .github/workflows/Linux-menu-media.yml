@@ -189,6 +189,14 @@ jobs:
               done
             done
           done
+      - name: Hidden status bars fill the viewport without an outline
+        run: |
+          set -eu
+          for driver in rgui materialui xmb ozone; do
+            for threaded in '' --threaded; do
+              MEDIA_TEST_STATUSBARS_EDGES=1 xvfb-run -a python3 samples/menu/rgui_media/run.py --c89 --external --first-frame --video-driver gl --driver "$driver" $threaded samples/menu/rgui_media/startup.png
+            done
+          done
       - name: Fullscreen window transitions retain movie pixels and seeking
         run: |
           for driver in rgui materialui xmb ozone; do

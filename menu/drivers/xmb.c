@@ -8666,8 +8666,8 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
       gfx_thumbnail_t *left_thumbnail   = &xmb->thumbnails.right;
       int view_width                    = (int)video_width;
       int view_height                   = (int)video_height;
-      int thumbnail_margin              = (int)xmb->icon_size / 2;
-      int frame_width                   = (int)xmb->shadow_offset * 2;
+      int thumbnail_margin              = xmb->media.view.statusbars_hidden ? 0 : (int)xmb->icon_size / 2;
+      int frame_width                   = xmb->media.view.statusbars_hidden ? 0 : (int)xmb->shadow_offset * 2;
       uint32_t title_color              = 0xFFFFFF00;
       uint8_t num_thumbnails            = 0;
       float right_thumbnail_draw_width  = 0.0f;
@@ -8697,7 +8697,8 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
       bool menu_ticker_smooth           = ((video_info->menu.flags & VIDEO_MENU_FLAG_TICKER_SMOOTH) ? true : false);
       enum gfx_animation_ticker_type menu_ticker_type
                                         = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
-      bool show_header                  = *xmb->fullscreen_thumbnail_label;
+      bool show_header                  = !xmb->media.view.statusbars_hidden
+         && *xmb->fullscreen_thumbnail_label;
       bool show_right_thumbnail         = false;
       bool show_left_thumbnail          = false;
 
@@ -8859,16 +8860,17 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
       if (show_header && !xmb->media.view.statusbars_hidden)
       {
          /* Background */
-         gfx_display_draw_quad(
-               p_disp,
-               userdata,
-               video_dims,
-               0,
-               0,
-               VIDEO_SCALE_PACK((unsigned)view_width, (unsigned)header_height),
-               VIDEO_SCALE_PACK((unsigned)view_width, (unsigned)view_height),
-               header_color,
-               NULL);
+         if (!xmb->media.view.statusbars_hidden)
+            gfx_display_draw_quad(
+                  p_disp,
+                  userdata,
+                  video_dims,
+                  0,
+                  0,
+                  VIDEO_SCALE_PACK((unsigned)view_width, (unsigned)header_height),
+                  VIDEO_SCALE_PACK((unsigned)view_width, (unsigned)view_height),
+                  header_color,
+                  NULL);
 
          /* Title text */
          if (menu_ticker_smooth)
@@ -8939,22 +8941,23 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
       if (show_right_thumbnail)
       {
          /* Background */
-         gfx_display_draw_quad(
-               p_disp,
-               userdata,
-               video_dims,
-                 right_thumbnail_x
-               - frame_width
-               + ((thumbnail_box_width - (int)right_thumbnail_draw_width) >> 1),
-                 thumbnail_y
-               - frame_width
-               + ((thumbnail_box_height - (int)right_thumbnail_draw_height) >> 1),
-               VIDEO_SCALE_PACK(
-                  (unsigned)right_thumbnail_draw_width + (frame_width << 1),
-                  (unsigned)right_thumbnail_draw_height + (frame_width << 1)),
-               VIDEO_SCALE_PACK((unsigned)view_width, (unsigned)view_height),
-               frame_color,
-               NULL);
+         if (!xmb->media.view.statusbars_hidden)
+            gfx_display_draw_quad(
+                  p_disp,
+                  userdata,
+                  video_dims,
+                    right_thumbnail_x
+                  - frame_width
+                  + ((thumbnail_box_width - (int)right_thumbnail_draw_width) >> 1),
+                    thumbnail_y
+                  - frame_width
+                  + ((thumbnail_box_height - (int)right_thumbnail_draw_height) >> 1),
+                  VIDEO_SCALE_PACK(
+                     (unsigned)right_thumbnail_draw_width + (frame_width << 1),
+                     (unsigned)right_thumbnail_draw_height + (frame_width << 1)),
+                  VIDEO_SCALE_PACK((unsigned)view_width, (unsigned)view_height),
+                  frame_color,
+                  NULL);
 
          /* Thumbnail */
          gfx_thumbnail_draw_shader(
@@ -8975,22 +8978,23 @@ XMB_NOINLINE static void xmb_draw_fullscreen_thumbnails(
       if (show_left_thumbnail)
       {
          /* Background */
-         gfx_display_draw_quad(
-               p_disp,
-               userdata,
-               video_dims,
-                 left_thumbnail_x
-               - frame_width
-               + ((thumbnail_box_width - (int)left_thumbnail_draw_width) >> 1),
-                 thumbnail_y
-               - frame_width
-               + ((thumbnail_box_height - (int)left_thumbnail_draw_height) >> 1),
-               VIDEO_SCALE_PACK(
-                  (unsigned)left_thumbnail_draw_width + (frame_width << 1),
-                  (unsigned)left_thumbnail_draw_height + (frame_width << 1)),
-               VIDEO_SCALE_PACK((unsigned)view_width, (unsigned)view_height),
-               frame_color,
-               NULL);
+         if (!xmb->media.view.statusbars_hidden)
+            gfx_display_draw_quad(
+                  p_disp,
+                  userdata,
+                  video_dims,
+                    left_thumbnail_x
+                  - frame_width
+                  + ((thumbnail_box_width - (int)left_thumbnail_draw_width) >> 1),
+                    thumbnail_y
+                  - frame_width
+                  + ((thumbnail_box_height - (int)left_thumbnail_draw_height) >> 1),
+                  VIDEO_SCALE_PACK(
+                     (unsigned)left_thumbnail_draw_width + (frame_width << 1),
+                     (unsigned)left_thumbnail_draw_height + (frame_width << 1)),
+                  VIDEO_SCALE_PACK((unsigned)view_width, (unsigned)view_height),
+                  frame_color,
+                  NULL);
 
          /* Thumbnail */
          gfx_thumbnail_draw_shader(

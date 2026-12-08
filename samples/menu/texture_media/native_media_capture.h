@@ -8,6 +8,46 @@ static bool media_native_video_driver_ready(void)
          expected ? expected : "(unspecified)", actual ? actual : "(none)");
    return !expected || (actual && !strcmp(expected, actual));
 }
+/* A square orange fixture fits a landscape viewport from top to bottom.
+ * Hidden chrome must leave orange pixels right at both viewport edges. */
+static bool media_native_statusbars_edges(bool hidden)
+{
+   video_driver_state_t *video;
+   struct video_viewport vp;
+   uint8_t *pixels;
+   unsigned w, h, bpp, y;
+   bool ok, bottom_up = true, orange = true;
+   if (!getenv("MEDIA_TEST_STATUSBARS_EDGES")) return true;
+   video = video_state_get_ptr();
+   memset(&vp, 0, sizeof(vp));
+   video_driver_get_viewport_info(&vp);
+   w = VIDEO_SCALE_W(vp.dims); h = VIDEO_SCALE_H(vp.dims);
+   if (!w || h < 4 || w <= h) return false;
+   bpp = video->current_video->read_viewport_bgrx ? 4 : 3;
+   pixels = (uint8_t*)malloc((size_t)w * h * bpp);
+   if (!pixels) return false;
+   ok = bpp == 4 ? video->current_video->read_viewport_bgrx(video->data,
+         pixels, false, &bottom_up) : video->current_video->read_viewport
+      && video->current_video->read_viewport(video->data, pixels, false);
+   for (y = 0; ok && y < 4; y++)
+   {
+      size_t row = y < 2 ? y : h - 4 + y;
+      const uint8_t *p = pixels + (row * w + w / 2) * bpp;
+      /* A shader's border filtering may dim the outer texel. Require
+       * the image's hue, rather than a particular edge brightness. */
+      bool sample_orange = p[2] > 64 && p[1] > 40 && p[0] < 35
+         && p[1] * 10 > p[2] * 4 && p[1] * 10 < p[2] * 8;
+      orange = orange && sample_orange;
+      if (hidden && !sample_orange)
+         printf("statusbar edge y=%u RGB=%u,%u,%u viewport=%ux%u\n",
+               (unsigned)row, p[2], p[1], p[0], w, h);
+   }
+   free(pixels);
+   printf("statusbar viewport edges: hidden=%u orange=%u readback=%u\n",
+         hidden, orange, ok);
+   return ok && orange == hidden;
+}
+
 /* Native acceptance only: readback never enters a production frame path. */
 static bool media_native_capture_region(uint32_t *hash,int ordinal, bool movie_only)
 {

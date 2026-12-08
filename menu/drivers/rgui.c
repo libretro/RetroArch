@@ -3795,6 +3795,38 @@ RGUI_NOINLINE static void rgui_render_fs_thumbnail(
       uint16_t *dst                = NULL;
       uint8_t border_width         = 1;
 
+      if (rgui->media.controls.statusbars_hidden && fs_thumbnail_width
+            && fs_thumbnail_height && fb_width && fb_height)
+      {
+         unsigned draw_w = fb_width, draw_h = fb_height;
+         if (fs_thumbnail_width * fb_height > fs_thumbnail_height * fb_width)
+            draw_h = fs_thumbnail_height * fb_width / fs_thumbnail_width;
+         else
+            draw_w = fs_thumbnail_width * fb_height / fs_thumbnail_height;
+         if (!draw_w) draw_w = 1;
+         if (!draw_h) draw_h = 1;
+         if (draw_w != fs_thumbnail_width || draw_h != fs_thumbnail_height)
+         {
+            uint32_t step_x = (fs_thumbnail_width << 16) / draw_w;
+            uint32_t step_y = (fs_thumbnail_height << 16) / draw_h;
+            uint32_t sy = 0;
+            unsigned left = (fb_width - draw_w) >> 1;
+            unsigned top = (fb_height - draw_h) >> 1;
+            /* Sample the retained image directly into the menu's frame;
+             * no resized image or intermediate buffer is needed. */
+            for (y = 0; y < draw_h; y++, sy += step_y)
+            {
+               uint32_t sx = 0;
+               unsigned x;
+               src = fs_thumbnail_data + (sy >> 16) * fs_thumbnail_width;
+               dst = frame_buf_data + (top + y) * rgui->frame_buf.stride + left;
+               for (x = 0; x < draw_w; x++, sx += step_x)
+                  dst[x] = src[sx >> 16];
+            }
+            return;
+         }
+      }
+
       /* Ensure that thumbnail is centred
        * > Have to perform some stupid tests here because we
        *   cannot assume fb_width and fb_height are constant and
@@ -3833,6 +3865,9 @@ RGUI_NOINLINE static void rgui_render_fs_thumbnail(
 
          memcpy(dst, src, width * sizeof(uint16_t));
       }
+
+      if (rgui->media.controls.statusbars_hidden)
+         return;
 
       /* Draw border */
       /* Top */

@@ -8930,11 +8930,12 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
       float frame_color[16];
       float separator_color[16];
       int view_width                    = (int)video_width;
-      int view_height                   = (int)video_height
-            - ozone->dimensions.header_height
-            - ozone->dimensions.footer_height
-            - ozone->dimensions.spacer_1px;
-      int thumbnail_padding             = ozone->dimensions.fullscreen_thumbnail_padding;
+      int view_top                      = ozone->media.view.statusbars_hidden ? 0
+            : ozone->dimensions.header_height + ozone->dimensions.spacer_1px;
+      int view_height                   = (int)video_height - view_top
+            - (ozone->media.view.statusbars_hidden ? 0 : ozone->dimensions.footer_height);
+      int thumbnail_padding             = ozone->media.view.statusbars_hidden ? 0
+            : ozone->dimensions.fullscreen_thumbnail_padding;
       int frame_width                   = (int)((float)thumbnail_padding / 4.0f);
       int thumbnail_box_width           = 0;
       int thumbnail_box_height          = 0;
@@ -8977,8 +8978,7 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
       /* > Thumbnail bounding box height + y position
        *   are fixed */
       thumbnail_box_height = view_height - (thumbnail_padding * 2);
-      thumbnail_y          = ozone->dimensions.header_height + thumbnail_padding
-                           + ozone->dimensions.spacer_1px;
+      thumbnail_y          = view_top + thumbnail_padding;
 
       /* Thumbnail bounding box width and x position
        * depend upon number of active thumbnails */
@@ -9136,22 +9136,23 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
       if (show_right_thumbnail)
       {
          /* Background */
-         gfx_display_draw_quad(
-               p_disp,
-               userdata,
-               video_dims,
-               right_thumbnail_x
-                     - frame_width
-                     + ((thumbnail_box_width  - (int)right_thumbnail_draw_width)  >> 1),
-               thumbnail_y
-                     - frame_width
-                     + ((thumbnail_box_height - (int)right_thumbnail_draw_height) >> 1),
-               VIDEO_SCALE_PACK(
-                  (unsigned)right_thumbnail_draw_width + (frame_width << 1),
-                  (unsigned)right_thumbnail_draw_height + (frame_width << 1)),
-               video_dims,
-               frame_color,
-               NULL);
+         if (!ozone->media.view.statusbars_hidden)
+            gfx_display_draw_quad(
+                  p_disp,
+                  userdata,
+                  video_dims,
+                  right_thumbnail_x
+                        - frame_width
+                        + ((thumbnail_box_width  - (int)right_thumbnail_draw_width)  >> 1),
+                  thumbnail_y
+                        - frame_width
+                        + ((thumbnail_box_height - (int)right_thumbnail_draw_height) >> 1),
+                  VIDEO_SCALE_PACK(
+                     (unsigned)right_thumbnail_draw_width + (frame_width << 1),
+                     (unsigned)right_thumbnail_draw_height + (frame_width << 1)),
+                  video_dims,
+                  frame_color,
+                  NULL);
 
          /* Thumbnail */
          gfx_thumbnail_draw_shader(
@@ -9172,22 +9173,23 @@ OZONE_NOINLINE static void ozone_draw_fullscreen_thumbnails(
       if (show_left_thumbnail)
       {
          /* Background */
-         gfx_display_draw_quad(
-               p_disp,
-               userdata,
-               video_dims,
-               left_thumbnail_x
-                     - frame_width
-                     + ((thumbnail_box_width  - (int)left_thumbnail_draw_width)  >> 1),
-               thumbnail_y
-                     - frame_width
-                     + ((thumbnail_box_height - (int)left_thumbnail_draw_height) >> 1),
-               VIDEO_SCALE_PACK(
-                  (unsigned)left_thumbnail_draw_width + (frame_width << 1),
-                  (unsigned)left_thumbnail_draw_height + (frame_width << 1)),
-               video_dims,
-               frame_color,
-               NULL);
+         if (!ozone->media.view.statusbars_hidden)
+            gfx_display_draw_quad(
+                  p_disp,
+                  userdata,
+                  video_dims,
+                  left_thumbnail_x
+                        - frame_width
+                        + ((thumbnail_box_width  - (int)left_thumbnail_draw_width)  >> 1),
+                  thumbnail_y
+                        - frame_width
+                        + ((thumbnail_box_height - (int)left_thumbnail_draw_height) >> 1),
+                  VIDEO_SCALE_PACK(
+                     (unsigned)left_thumbnail_draw_width + (frame_width << 1),
+                     (unsigned)left_thumbnail_draw_height + (frame_width << 1)),
+                  video_dims,
+                  frame_color,
+                  NULL);
 
          /* Thumbnail */
          gfx_thumbnail_draw_shader(
