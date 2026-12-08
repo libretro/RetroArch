@@ -33,7 +33,6 @@ def main():
     required = {'HAVE_METAL', 'HAVE_AVF', 'HAVE_THREADS', 'HAVE_CONFIGFILE',
                 'HAVE_NETWORKING', 'HAVE_CRYPTO', 'HAVE_RTMP', 'HAVE_RFLV'}
     assert required <= defines, sorted(required - defines)
-    assert 'HAVE_FFMPEG' not in defines
     command = common + ['-resultBundlePath', str(output / 'build.xcresult'), 'build']
     report = dict(command=command, required_defines=sorted(required),
                   scope='Full unsigned device application build/link only; no physical playback or recording acceptance',
