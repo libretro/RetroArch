@@ -9403,6 +9403,10 @@ static void ozone_auto_select_onscreen_entry(
       enum ozone_onscreen_entry_position_type target_entry)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
+   /* The list is covered by the viewer; its cached on-screen rows must
+    * not replace the file currently being viewed before a wheel step. */
+   if (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
+      return;
    /* Update selection index */
    switch (target_entry)
    {

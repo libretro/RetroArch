@@ -83,4 +83,48 @@ static bool media_mixed_navigation_check(struct menu_state *menu_st,
    return ok;
 }
 
+static bool media_startup_wheel_check(struct menu_state *menu_st,
+      bool (*showing)(void *), const char *(*path)(void *),
+      void (*draw)(struct menu_state *))
+{
+   bool ok = true;
+   unsigned direction;
+   size_t initial = menu_st->selection_ptr;
+   for (direction = 0; direction < 3; direction++)
+   {
+      int tick;
+      bool arrived = false;
+      const char *name;
+      file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+      size_t expected = initial + 1 - direction;
+      if (expected >= list->size) return false;
+      name = list->list[expected].path;
+      menu_st->input_state.pointer.type = MENU_POINTER_MOUSE;
+      menu_st->input_pointer_hw_state.pos = VIDEO_POS_PACK(480, 360);
+      menu_st->input_state.pointer.pos = menu_st->input_pointer_hw_state.pos;
+      menu_st->input_state.pointer.flags = MENU_INP_PTR_FLG_ACTIVE;
+      menu_st->input_pointer_hw_state.flags = MENU_INP_PTR_FLG_ACTIVE | (direction
+         ? MENU_INP_PTR_FLG_PRESS_UP : MENU_INP_PTR_FLG_PRESS_DOWN);
+      media_history_pump(menu_st, draw, MENU_ACTION_NOOP, 1);
+      menu_st->input_pointer_hw_state.flags = 0;
+      menu_st->input_state.pointer.type = MENU_POINTER_DISABLED;
+      for (tick = 0; tick < 2000; tick++)
+      {
+         media_history_pump(menu_st, draw, MENU_ACTION_NOOP, 1);
+         if (showing(menu_st->userdata) && menu_st->selection_ptr == expected
+               && string_is_equal(path_basename(path(menu_st->userdata)), name))
+         { arrived = true; break; }
+         retro_sleep(1);
+      }
+      if (!arrived)
+         printf("startup wheel: initial=%lu expected=%lu actual=%lu name=%s path=%s shown=%d\n",
+            (unsigned long)initial, (unsigned long)expected,
+            (unsigned long)menu_st->selection_ptr, name, path(menu_st->userdata),
+            showing(menu_st->userdata));
+      if (arrived) printf("startup wheel selected: %s\n", name);
+      MIXED_CHECK("image startup wheel selects and displays adjacent file", arrived);
+   }
+   return ok;
+}
+
 #undef MIXED_CHECK

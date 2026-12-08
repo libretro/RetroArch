@@ -4138,6 +4138,9 @@ static size_t materialui_auto_select_onscreen_entry(
    struct menu_state *menu_st = menu_state_get_ptr();
    size_t selection           = menu_st->selection_ptr;
 
+   /* Navigation in the viewer follows its file, not the covered list. */
+   if (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+      return selection;
    /* Check whether selected item is already on screen */
    if (materialui_entry_onscreen(mui, selection))
       return selection;

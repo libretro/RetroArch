@@ -202,6 +202,18 @@ jobs:
               MEDIA_TEST_STATUSBARS_EDGES=1 xvfb-run -a python3 samples/menu/rgui_media/run.py --c89 --external --first-frame --video-driver gl --driver "$driver" $threaded samples/menu/rgui_media/startup.png
             done
           done
+      - name: Active mouse wheel follows the image opened in a window
+        run: |
+          set -eu
+          mkdir -p samples/menu/rgui_media/wheel-startup
+          for number in 01 02 03; do
+            cp samples/menu/rgui_media/startup.png "samples/menu/rgui_media/wheel-startup/$number.png"
+          done
+          for driver in rgui materialui xmb ozone; do
+            MEDIA_TEST_STARTUP_WHEEL=1 xvfb-run -a python3 samples/menu/rgui_media/run.py --c89 --external --first-frame --video-driver gl --driver "$driver" samples/menu/rgui_media/wheel-startup/02.png
+            MEDIA_TEST_STARTUP_WHEEL=1 xvfb-run -a python3 samples/menu/rgui_media/run.py --c89 --browser-image --video-driver gl --driver "$driver" samples/menu/rgui_media/wheel-startup/02.png
+          done
+
       - name: Fullscreen window transitions retain movie pixels and seeking
         run: |
           for driver in rgui materialui xmb ozone; do

@@ -485,6 +485,12 @@ int main(int argc,char **argv)
                !IsZoomed(win32_get_window()) && test_showing(viewer));
       }
 #endif
+      if (image && getenv("MEDIA_TEST_STARTUP_WHEEL"))
+      {
+         CHECK("wheel navigation after image startup", media_startup_wheel_check(
+               menu_st, test_folder_shown, test_history_image, render));
+         goto media_test_done;
+      }
       if (image)
       {
          menu_ctx_pointer_t point;

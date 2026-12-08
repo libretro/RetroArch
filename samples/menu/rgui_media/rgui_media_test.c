@@ -432,6 +432,12 @@ int main(int argc, char **argv)
                !IsZoomed(win32_get_window()) && ((rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL) != 0));
       }
 #endif
+      if (image && getenv("MEDIA_TEST_STARTUP_WHEEL"))
+      {
+         MEDIA_CHECK("wheel navigation after image startup", media_startup_wheel_check(
+               menu_st, media_folder_shown, media_history_image, media_render));
+         goto cleanup;
+      }
       if (image)
       {
          menu_ctx_pointer_t point;
