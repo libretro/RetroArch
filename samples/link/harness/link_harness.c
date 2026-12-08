@@ -94,7 +94,8 @@ struct link_harness
 };
 
 static const char *const link_harness_kind[] = {
-   "cable", "uncable", "hold", "unhold", "reset", "save", "checkpoint", "expect", "end"
+   "cable", "uncable", "hold", "unhold", "reset", "save", "checkpoint", "expect", "device",
+   "end"
 };
 
 static int link_harness_usage(const char *why)
@@ -894,6 +895,14 @@ static void link_harness_edge(struct link_harness *h, unsigned long frame, size_
             break;
          case LINK_SCENARIO_EXPECT:
             link_harness_expect(h, e);
+            break;
+         case LINK_SCENARIO_DEVICE:
+            if (!link_console_device(&h->consoles[e->console], e->port, e->device))
+            {
+               fprintf(stderr, "link_harness: %s:%u: console %u is inside a frame\n",
+                     h->scn.path, e->line, e->console);
+               h->failed = true;
+            }
             break;
          default:
             break;

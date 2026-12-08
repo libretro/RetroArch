@@ -45,6 +45,8 @@
 #define LT_RAM_TOPOLOGY   0x18
 #define LT_RAM_DETACHED   0x19
 #define LT_RAM_STAMP      0x20 /* host_stamp: 8 bytes */
+#define LT_RAM_DEVICE     0x28 /* 4 bytes a port, ports 0-3 */
+#define LT_DEVICE_PORTS   4
 
 enum lt_advance_kind
 {
@@ -1314,8 +1316,14 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
 
 void retro_set_controller_port_device(unsigned port, unsigned device)
 {
-   (void)port;
-   (void)device;
+   unsigned char *s;
+   if (port >= LT_DEVICE_PORTS)
+      return;
+   s    = &lt_state.sysram[LT_RAM_DEVICE + 4 * port];
+   s[0] = (unsigned char)device;
+   s[1] = (unsigned char)(device >> 8);
+   s[2] = (unsigned char)(device >> 16);
+   s[3] = (unsigned char)(device >> 24);
 }
 
 void retro_reset(void)

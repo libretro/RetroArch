@@ -237,6 +237,7 @@ console <n> core=<name> [rom=<name>] [save=<name>] [stack=<bytes>]
             [render=gl|vulkan] [warm=1]
 option <n> <key> <value>            a core option of console n
 input <n> <port> <file>             an input script for an input port of console n
+device <c> <port> <id>              a device for a controller port of console c
 expect-count <counter> <value>      a bus count the run ends with
 expect-stuck <frame>                the run ends in a release in this frame
 compare-fresh <fields>              the trace fields compared before a load
@@ -249,6 +250,7 @@ compare-fresh <fields>              the trace fields compared before a load
 <frame> checkpoint <name>           writes <name>/
 <frame> expect <c> save|rtc|system|video <offset> <byte>
 <frame> expect <c> addr <address> <byte>
+<frame> device <c> <port> <id>
 <frame> end
 ```
 
@@ -274,6 +276,11 @@ with the cables and holds of the save. A frame has at most one `save` line.
 With `expect-stuck F`, no line but `end` comes after frame F, where the run
 ends.
 
+A `device` line calls console c's `retro_set_controller_port_device` with
+the port, at most 255, and the id, both decimal. A header `device` line is
+called after `retro_load_game`, in file order, in every run, before frame 0
+and before any state is loaded; a frame line, at its frame's edge.
+
 `warm=1` is for a core that builds its machine in its first `retro_run` and
 loads no state before it. In a `--from` run, each console with it runs one
 frame before the load: its frame 0, with the buttons its input scripts hold
@@ -297,7 +304,7 @@ console. Without the line all three are compared, as they always are from a
 
 At an edge where a console is inside a frame, a `save` line fails the run
 unless that console's core set `RETRO_LINK_SAVE_IN_ADVANCE`, and a `reset`
-line fails it, as does an `expect` line that reads `save`, `rtc`,
+or `device` line fails it, as does an `expect` line that reads `save`, `rtc`,
 `system` or `video`: the harness calls no entry point of a core inside a
 frame but `retro_serialize_size` and `retro_serialize`. An `expect ... addr`
 line reads the copy of the memory map and is allowed. A checkpoint's
@@ -355,6 +362,8 @@ The scenarios here:
   `rewound` run must not show at the checkpoint after its load.
 - `memory_map`: bytes read at addresses through the test core's memory
   map, and one of them by region as well.
+- `device`: device lines before frame 0 and at a frame, read back from the
+  test core's system RAM.
 - `corners`: the interface's corners at 60000/1001 frames a second: empty
   and largest payloads, every undefined flag bit set, radios that join no
   bus, and a cable pulled after the save, plugged back and pulled again.
@@ -410,8 +419,8 @@ The scenarios here:
   is unloaded, a count the bus does not reach, an `expect` line that does
   not hold, a release the scenario does not expect, two dupes in a row
   before a checkpoint, addresses the memory map does not map, a frame rate
-  that makes a port's frame no whole number of ticks, a `save`, a `reset`
-  and an `expect` line with a console inside a frame, values of
+  that makes a port's frame no whole number of ticks, a `save`, a `reset`,
+  a `device` and an `expect` line with a console inside a frame, values of
   `link_test_render`, `link_test_grow` and `link_test_gl_context` the test
   core does not know, an option of the OpenGL picture and one of the
   Vulkan picture on a console that draws in software, and a core that asks
@@ -948,7 +957,8 @@ attached; 0x09-0x0B each port's peer count; 0x0C-0x0E each port's index, 255
 when it is cabled to nothing; 0x0F the errors it logged; 0x10-0x13 the
 messages received and 0x14-0x17 those sent, little-endian; 0x18 and 0x19 the
 topology and detached reports it was given; 0x20-0x27, in mode
-`host_stamp`, the digest of the save directory's path.
+`host_stamp`, the digest of the save directory's path; 0x28-0x37 the device
+`retro_set_controller_port_device` gave each of ports 0-3, little-endian.
 
 Its memory map, for `expect ... addr` lines, gives five views of that RAM:
 0x10000000-0x1000003F maps all of it; every address from 0x20000000 to

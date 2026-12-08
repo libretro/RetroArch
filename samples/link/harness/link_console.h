@@ -41,6 +41,7 @@ struct link_console_api
    bool (*unserialize)(const void *, size_t);
    void (*reset)(void);
    void (*get_system_av_info)(struct retro_system_av_info *);
+   void (*set_controller_port_device)(unsigned port, unsigned device);
 };
 
 struct link_console_variable     /* declared with SET_VARIABLES */
@@ -124,8 +125,9 @@ void link_console_done(void *user);
 /* Copies the core into out/c<n>/ and loads the copy */
 bool link_console_open(link_console_t *c, unsigned index, const char *out);
 /* retro_init and retro_load_game, the context the core asked for and its
- * context_reset, then save RAM from a copy of the save. A console with a
- * context names its driver in out/c<n>/gpu.txt. */
+ * context_reset, then save RAM from a copy of the save, then the scenario's
+ * device lines for it. A console with a context names its driver in
+ * out/c<n>/gpu.txt. */
 bool link_console_start(link_console_t *c);
 /* link_sched_resume_t: the console's own context, if it has one, current
  * before its code runs */
@@ -145,6 +147,9 @@ bool link_console_resume(link_console_t *c, const unsigned char *audio, size_t c
  * dupe of the frame before the hold */
 void link_console_held(link_console_t *c);
 void link_console_reset(link_console_t *c);
+/* retro_set_controller_port_device; false, calling nothing, while the
+ * console is inside a frame */
+bool link_console_device(link_console_t *c, unsigned port, unsigned device);
 /* A byte of a RETRO_MEMORY_* region; false when the core has no such byte */
 bool link_console_byte(link_console_t *c, unsigned memory, unsigned long offset,
       unsigned *value);

@@ -27,7 +27,7 @@
 #include "link_vk.h"
 #endif
 
-#define LINK_CONSOLE_SYMBOLS 19
+#define LINK_CONSOLE_SYMBOLS 20
 #define LINK_CONSOLE_GPU_LINE 256
 
 static struct
@@ -761,7 +761,7 @@ static bool link_console_symbols(link_console_t *c)
       "retro_init", "retro_deinit", "retro_get_system_info", "retro_run",
       "retro_serialize_size", "retro_serialize", "retro_load_game", "retro_unload_game",
       "retro_get_memory_data", "retro_get_memory_size", "retro_unserialize", "retro_reset",
-      "retro_get_system_av_info"
+      "retro_get_system_av_info", "retro_set_controller_port_device"
    };
    function_t f[LINK_CONSOLE_SYMBOLS];
    unsigned i;
@@ -790,6 +790,7 @@ static bool link_console_symbols(link_console_t *c)
    c->api.unserialize            = (bool (*)(const void *, size_t))f[16];
    c->api.reset                  = (void (*)(void))f[17];
    c->api.get_system_av_info     = (void (*)(struct retro_system_av_info *))f[18];
+   c->api.set_controller_port_device = (void (*)(unsigned, unsigned))f[19];
    return true;
 }
 
@@ -928,6 +929,7 @@ bool link_console_start(link_console_t *c)
    const struct link_scenario_console *k = &link_console_now.scn->consoles[c->index];
    struct retro_system_info info;
    struct retro_game_info game;
+   size_t i;
    bool ok = true;
 
    link_sched_enter(link_console_now.sched, c->index);
@@ -968,6 +970,12 @@ bool link_console_start(link_console_t *c)
    if (ok && c->loaded && k->save)
       ok = link_console_fill_save(c, k->save);
    link_sched_leave(link_console_now.sched);
+   for (i = 0; ok && c->loaded && i < link_console_now.scn->device_count; i++)
+   {
+      const struct link_scenario_device *d = &link_console_now.scn->devices[i];
+      if (d->console == c->index)
+         ok = link_console_device(c, d->port, d->device);
+   }
    return ok && c->loaded;
 }
 
@@ -1084,6 +1092,16 @@ void link_console_reset(link_console_t *c)
    link_sched_enter(link_console_now.sched, c->index);
    c->api.reset();
    link_sched_leave(link_console_now.sched);
+}
+
+bool link_console_device(link_console_t *c, unsigned port, unsigned device)
+{
+   if (link_sched_in_frame(link_console_now.sched, c->index))
+      return false;
+   link_sched_enter(link_console_now.sched, c->index);
+   c->api.set_controller_port_device(port, device);
+   link_sched_leave(link_console_now.sched);
+   return true;
 }
 
 bool link_console_byte(link_console_t *c, unsigned memory, unsigned long offset,
