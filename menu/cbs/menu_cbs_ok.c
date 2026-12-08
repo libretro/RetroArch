@@ -5877,28 +5877,39 @@ static void cb_net_generic(retro_task_t *task,
    file_transfer_t *state         = (file_transfer_t*)user_data;
    struct menu_state *menu_st     = menu_state_get_ptr();
    menu_handle_t *menu            = menu_st->driver_data;
+   char **buf                     = NULL;
+   size_t *buf_len                = NULL;
 
    if (!menu)
       goto finish;
 
-   if (menu->core_buf)
-      free(menu->core_buf);
+   if (state && state->enum_idx == MENU_ENUM_LABEL_CB_CORE_CONTENT_DIRS_LIST)
+   {
+      buf     = &menu->core_dirs_buf;
+      buf_len = &menu->core_dirs_len;
+   }
+   else
+   {
+      buf     = &menu->core_buf;
+      buf_len = &menu->core_len;
+   }
 
-   menu->core_buf = NULL;
-   menu->core_len = 0;
+   if (*buf)
+      free(*buf);
+
+   *buf     = NULL;
+   *buf_len = 0;
 
    if (!data || err || !data->data)
       goto finish;
 
-   menu->core_buf = (char*)malloc((data->len+1) * sizeof(char));
-
-   if (!menu->core_buf)
+   if (!(*buf = (char*)malloc((data->len+1) * sizeof(char))))
       goto finish;
 
    if (data->data && *data->data)
-      memcpy(menu->core_buf, data->data, data->len * sizeof(char));
-   menu->core_buf[data->len] = '\0';
-   menu->core_len            = data->len;
+      memcpy(*buf, data->data, data->len * sizeof(char));
+   (*buf)[data->len] = '\0';
+   *buf_len          = data->len;
 
 finish:
    menu_st->flags &= ~MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH;
@@ -5992,6 +6003,7 @@ static int generic_action_ok_network(const char *path,
     * better than crashing mid-menu-navigation. */
    if (transf)
    {
+      transf->enum_idx = enum_idx;
       strlcpy(transf->path, url_path, sizeof(transf->path));
 
       net_http_urlencode_full(url_path_encoded, url_path, sizeof(url_path_encoded));
@@ -6010,18 +6022,25 @@ DEFAULT_ACTION_OK_LIST_NON_STATIC(action_ok_core_content_dirs_list, MENU_ENUM_LA
 DEFAULT_ACTION_OK_LIST(action_ok_core_system_files_list, MENU_ENUM_LABEL_CB_CORE_SYSTEM_FILES_LIST)
 DEFAULT_ACTION_OK_LIST(action_ok_lakka_list, MENU_ENUM_LABEL_CB_LAKKA_LIST)
 
-static void cb_generic_dir_download(retro_task_t *task,
-      void *task_data,
-      void *user_data, const char *err)
+/* A Content Downloader category: '<assets>/cores/<path>', pushed
+ * here with the entry's index so going back returns to it. */
+static int action_ok_core_content_category(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
-   file_transfer_t *transf = (file_transfer_t*)user_data;
-   if (transf)
-   {
-      generic_action_ok_network(transf->path, transf->path, 0, 0, 0,
-            MENU_ENUM_LABEL_CB_CORE_CONTENT_LIST);
+   size_t _len;
+   char url[PATH_MAX_LENGTH];
+   const char *assets_url =
+      config_get_ptr()->paths.network_buildbot_assets_url;
 
-      free(transf);
-   }
+   if (!assets_url || !*assets_url || !path || !*path)
+      return -1;
+
+   fill_pathname_join_special(url, assets_url, "cores", sizeof(url));
+   _len = fill_pathname_slash(url, sizeof(url));
+   strlcpy(url + _len, path, sizeof(url) - _len);
+
+   return generic_action_ok_network(url, url, 0, idx, entry_idx,
+         MENU_ENUM_LABEL_CB_CORE_CONTENT_LIST);
 }
 
 /* Directory a transfer of this kind lands in, resolved from the
@@ -6398,18 +6417,6 @@ static int action_ok_download_generic(const char *path,
 
    switch (enum_idx)
    {
-      case MENU_ENUM_LABEL_CB_DOWNLOAD_URL:
-         /* A Content Downloader category: '<assets>/cores/<path>'.
-          * The base is built here rather than stored in every
-          * entry's label when the list is built. */
-         suppress_msg  = true;
-         frontend_base = false;
-         fill_pathname_join_special(s, network_buildbot_assets_url,
-               "cores", sizeof(s));
-         fill_pathname_join_special(s, s, path, sizeof(s));
-         path = s;
-         cb   = cb_generic_dir_download;
-         break;
       case MENU_ENUM_LABEL_CB_CORE_CONTENT_DOWNLOAD:
          {
             const char *end = strchr(menu_label, ';');
@@ -6683,7 +6690,6 @@ int action_ok_download_bundle(enum msg_hash_enums enum_idx)
 }
 
 DEFAULT_ACTION_OK_DOWNLOAD(action_ok_core_system_files_download, MENU_ENUM_LABEL_CB_CORE_SYSTEM_FILES_DOWNLOAD)
-DEFAULT_ACTION_OK_DOWNLOAD(action_ok_download_url, MENU_ENUM_LABEL_CB_DOWNLOAD_URL)
 #ifdef HAVE_LAKKA
 DEFAULT_ACTION_OK_DOWNLOAD(action_ok_lakka_download, MENU_ENUM_LABEL_CB_LAKKA_DOWNLOAD)
 #endif
@@ -11170,7 +11176,7 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
             break;
          case FILE_TYPE_DOWNLOAD_URL:
 #ifdef HAVE_NETWORKING
-            BIND_ACTION_OK(cbs, action_ok_download_url);
+            BIND_ACTION_OK(cbs, action_ok_core_content_category);
 #endif
             break;
          case FILE_TYPE_DOWNLOAD_THUMBNAIL:
