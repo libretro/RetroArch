@@ -329,7 +329,7 @@ int main(int argc, char **argv)
       MEDIA_CHECK("Images entry opens in the viewer and Back returns to the list",
             media_history_image_check(menu_st, argv[1], directory,
                media_folder_shown, media_history_ready, media_history_image,
-               NULL, media_render));
+               NULL, media_render, &rgui->media));
       goto cleanup;
    }
    if (getenv("MEDIA_TEST_EXTERNAL") || getenv("MEDIA_TEST_BROWSER_IMAGE"))

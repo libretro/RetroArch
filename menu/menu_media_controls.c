@@ -369,14 +369,19 @@ bool menu_media_controls_action(
       menu_media_controls_t *media, enum menu_action action, int64_t now)
 {
    enum gfx_media_action command;
-   if (action != MENU_ACTION_NOOP)
+   bool image_navigation = (!media->controls.target.user
+         || media->controls.target.image)
+      && (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN
+         || action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT);
+   /* Browsing pictures keeps an already unobstructed view unobstructed.
+    * A still image need not have a transport/shader toolbar target. */
+   if (action != MENU_ACTION_NOOP
+         && !(image_navigation && media->controls.statusbars_hidden))
       media->statusbars_activity = now;
    if (!media->controls.target.user || menu_input_dialog_get_display_kb())
       return false;
    /* Still images keep the viewer's directional file navigation. */
-   if (media->controls.target.image && (action == MENU_ACTION_UP
-         || action == MENU_ACTION_DOWN || action == MENU_ACTION_LEFT
-         || action == MENU_ACTION_RIGHT))
+   if (image_navigation)
       return false;
    switch (action)
    {

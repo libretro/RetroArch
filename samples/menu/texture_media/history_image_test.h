@@ -62,7 +62,7 @@ static bool media_history_image_check(struct menu_state *menu_st,
       const char *fixture, const char *scratch,
       bool (*showing)(void *), bool (*ready)(void *),
       const char *(*image)(void *), bool (*open_tab)(void *),
-      void (*draw)(struct menu_state *))
+      void (*draw)(struct menu_state *), menu_media_controls_t *media)
 {
    static char second[PATH_MAX_LENGTH];
    static char first[PATH_MAX_LENGTH];
@@ -73,6 +73,8 @@ static bool media_history_image_check(struct menu_state *menu_st,
    bool ok           = true;
    bool tab          = false;
    int tick, rows    = -1;
+   unsigned mode;
+   unsigned saved_bars = config_get_ptr()->uints.media_player_statusbars;
 
    /* A --menu start runs no content load, which loads the histories */
    if (!g_defaults.image_history)
@@ -154,6 +156,41 @@ static bool media_history_image_check(struct menu_state *menu_st,
          showing(menu_st->userdata)
          && MENU_LIST_GET(menu_st->entries.list, 0)->size == depth);
 
+   /* Exercise actual image replacement, including the loading frames. */
+   for (mode = 0; mode <= 2; mode += 2)
+   {
+      unsigned direction;
+      config_get_ptr()->uints.media_player_statusbars = mode;
+      media->statusbars_activity = menu_st->current_time_us - 3000000;
+      draw(menu_st);
+      HISTORY_CHECK("image status bars start hidden", media->controls.statusbars_hidden);
+      for (direction = 0; direction < 2; direction++)
+      {
+         const char *expected = direction ? first : second;
+         bool stayed_hidden = true;
+         media_history_pump(menu_st, draw,
+               direction ? MENU_ACTION_DOWN : MENU_ACTION_UP, 1);
+         for (tick = 0; tick < 2000; tick++)
+         {
+            stayed_hidden = stayed_hidden && media->controls.statusbars_hidden;
+            if (showing(menu_st->userdata) && ready(menu_st->userdata)
+                  && string_is_equal(image(menu_st->userdata), expected)) break;
+            media_history_pump(menu_st, draw, MENU_ACTION_NOOP, 1);
+            retro_sleep(1);
+         }
+         /* Keep checking after the image/title becomes available too. */
+         for (tick = 0; tick < 8; tick++)
+         {
+            media_history_pump(menu_st, draw, MENU_ACTION_NOOP, 1);
+            stayed_hidden = stayed_hidden && media->controls.statusbars_hidden;
+         }
+         HISTORY_CHECK("image navigation reaches the next picture",
+               string_is_equal(image(menu_st->userdata), expected));
+         HISTORY_CHECK("image navigation never reveals hidden status bars",
+               stayed_hidden);
+      }
+   }
+   config_get_ptr()->uints.media_player_statusbars = saved_bars;
    media_history_pump(menu_st, draw, MENU_ACTION_CANCEL, 8);
    HISTORY_CHECK("Back closes the viewer", !showing(menu_st->userdata));
    HISTORY_CHECK("Back returns to the Images list",

@@ -345,7 +345,7 @@ int main(int argc,char **argv)
             media_history_image_check(menu_st, argv[1], directory,
                test_folder_shown, test_history_ready, test_history_image,
                test_history_tab,
-               render));
+               render, &viewer->media));
       video->poke = old_poke;
       main_exit(NULL);
       printf("history image: %u failure(s)\n", failures);

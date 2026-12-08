@@ -1681,8 +1681,26 @@ static void statusbars(void)
    CHECK(menu_media_controls_update(m, &target, 640, 480, NULL, 3000100));
    menu_media_controls_frame(m);
    CHECK(m->view.statusbars_hidden && !m->view.visible);
-   /* Navigation wakes bars even without a transport, preserving image keys. */
-   CHECK(!menu_media_controls_action(m, MENU_ACTION_RIGHT, 4000000));
+   /* Image navigation must not wake hidden bars, with or without a
+    * shader toolbar target. These keys still belong to file navigation. */
+   for (kind = 0; kind < 2; kind++)
+   {
+      static const enum menu_action directions[] = {
+         MENU_ACTION_UP, MENU_ACTION_DOWN, MENU_ACTION_LEFT, MENU_ACTION_RIGHT
+      };
+      unsigned dir;
+      for (dir = 0; dir < sizeof(directions) / sizeof(directions[0]); dir++)
+      {
+         m->controls.target.user = kind ? m : NULL;
+         m->controls.target.image = kind != 0;
+         CHECK(!menu_media_controls_action(m, directions[dir], 4000000));
+         menu_media_controls_update(m, &target, 640, 480, NULL, 4000000);
+         CHECK(m->controls.statusbars_hidden);
+         CHECK(m->statusbars_activity == 100);
+      }
+   }
+   /* Other input still wakes the bars. */
+   menu_media_controls_action(m, MENU_ACTION_INFO, 4000000);
    CHECK(menu_media_controls_update(m, &target, 640, 480, NULL, 4000000));
    CHECK(!m->controls.statusbars_hidden);
    menu_media_controls_update(m, &target, 640, 480, NULL, 7000000);
@@ -1732,6 +1750,10 @@ static void statusbars(void)
       CHECK(m->controls.statusbars_hidden && m->controls.visible);
       menu_media_controls_frame(m);
       CHECK(m->view.statusbars_hidden && m->view.playback.paused);
+      /* Movie/music transport navigation keeps its normal wake behavior. */
+      menu_media_controls_action(m, MENU_ACTION_RIGHT, 103000001);
+      menu_media_controls_update(m, &target, 640, 480, NULL, 103000001);
+      CHECK(!m->controls.statusbars_hidden);
       menu_media_controls_cancel(m);
    }
    free(m);
