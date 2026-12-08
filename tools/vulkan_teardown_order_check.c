@@ -18,6 +18,9 @@
  *
  *   1. In each teardown function, whichever of vulkan_deinit_*() it
  *      calls appear in the order above.
+ *      Media stream command buffers must also be freed before static
+ *      resources destroy their staging command pool. Shader chains may
+ *      retain stream textures, so their final release precedes both.
  *   2. No vkFreeDescriptorSets: vkDestroyDescriptorPool releases every
  *      set allocated from the pool, and the per-set pass over the same
  *      bookkeeping is what the destroy then repeats.
@@ -43,6 +46,8 @@ static const char *const files[] = { "gfx/drivers/vulkan.c" };
 static const char *const order[] = {
    "vulkan_deinit_command_buffers",
    "vulkan_deinit_descriptor_pool",
+   "vulkan_stream_states_flush",
+   "vulkan_deinit_static_resources",
    "vulkan_deinit_pipelines"
 };
 
@@ -288,6 +293,8 @@ static const char good_src[] =
    "   {\n"
    "      vulkan_deinit_command_buffers(vk);\n"
    "      vulkan_deinit_descriptor_pool(vk);\n"
+   "      vulkan_stream_states_flush(vk);\n"
+   "      vulkan_deinit_static_resources(vk);\n"
    "      vulkan_deinit_pipelines(vk);\n"
    "   }\n"
    "}\n"
@@ -319,6 +326,24 @@ static const char bad_src[] =
    "   pool_info.flags = " FREE_FLAG ";\n"
    "}\n";
 
+/* The reported movie-exit crash: static teardown destroys staging_pool,
+ * then the stream flush tries to free its command buffers from that pool. */
+static const char bad_staging_src[] =
+   "static void vulkan_free(void *data)\n"
+   "{\n"
+   "   vulkan_deinit_command_buffers(vk);\n"
+   "   vulkan_deinit_descriptor_pool(vk);\n"
+   "   vulkan_deinit_static_resources(vk);\n"
+   "   vulkan_stream_states_flush(vk);\n"
+   "   vulkan_deinit_pipelines(vk);\n"
+   "}\n"
+   "static void vulkan_check_swapchain(vk_t *vk)\n"
+   "{\n"
+   "   vulkan_deinit_command_buffers(vk);\n"
+   "   vulkan_deinit_descriptor_pool(vk);\n"
+   "   vulkan_deinit_pipelines(vk);\n"
+   "}\n";
+
 static void quiet(const char *msg, void *ud)
 {
    (void)msg;
@@ -329,7 +354,7 @@ static int selftest(void)
 {
    int reports = 0;
    int t;
-   for (t = 0; t < 2; t++)
+   for (t = 0; t < 3; t++)
    {
       char *root = ck_tmpdir();
       struct ck_sb p = {0};
@@ -337,22 +362,23 @@ static int selftest(void)
       ck_sb_puts(&p, root);
       ck_sb_puts(&p, "/gfx/drivers/vulkan.c");
       ck_mkdirs_for(p.p);
-      ck_write_file(p.p, t ? bad_src : good_src);
+      ck_write_file(p.p, t == 2 ? bad_staging_src : t ? bad_src : good_src);
       got = check(root, quiet, &reports);
       ck_rmtree(root);
       free(root);
       ck_sb_free(&p);
-      if (got != t)
+      if (got != (t != 0))
       {
          fprintf(stderr, "selftest: %s tree returned %d, wanted %d\n",
-               t ? "bad" : "good", got, t);
+               t == 2 ? "bad staging pool" : t ? "bad" : "good", got, t != 0);
          return 1;
       }
    }
-   /* The bad tree has to fail for both reasons, not just one. */
-   if (reports != 3)
+   /* The original bad tree reports both reasons; the staging tree
+    * independently reports the pool-lifetime ordering violation. */
+   if (reports != 5)
    {
-      fprintf(stderr, "selftest: expected 3 findings, got %d\n", reports);
+      fprintf(stderr, "selftest: expected 5 findings, got %d\n", reports);
       return 1;
    }
    fprintf(stderr, "selftest: ok\n");

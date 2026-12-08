@@ -8644,7 +8644,6 @@ static void vulkan_free(void *data)
       /* No need to init this since textures are create on-demand. */
       vulkan_deinit_menu(vk);
 
-      vulkan_deinit_static_resources(vk);
 #ifdef HAVE_OVERLAY
       vulkan_overlay_free(vk);
 #endif
@@ -8675,6 +8674,9 @@ static void vulkan_free(void *data)
       vulkan_vaapi_renderer_flush(vk);
 #endif
       vulkan_stream_states_flush(vk);
+      /* Static teardown destroys staging_pool. Keep it alive until the
+       * chains and stream states have freed their command buffers. */
+      vulkan_deinit_static_resources(vk);
       vulkan_deinit_pipelines(vk);
 
       /* Whatever the context, not only with HDR: the retained image is
