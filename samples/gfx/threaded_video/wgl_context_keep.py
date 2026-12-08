@@ -104,6 +104,7 @@ static unsigned video_driver_get_disp_flags(void) { return disp_flags; }
 static HWND win32_get_window(void) { return NULL; }
 static bool win32_display_hdr_active(HWND w) { (void)w; return display_hdr; }
 static const video_hdr_values_t *video_driver_hdr_main(void) { return &hdr_main; }
+static unsigned video_driver_hdr_main_mode(void) { return hdr_main.mode; }
 static unsigned video_driver_hdr_display(void) { return hdr_display; }
 static bool win32_backbuffer_is_scrgb(void) { return scrgb_made; }
 static void video_driver_set_hdr_main_outcome(unsigned word) { main_outcome = word; }
