@@ -372,14 +372,24 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
    MUSIC_REQUIRE(retro_atomic_load_acquire_int(&music_feeds) > feeds);
    if (state.seekable)
    {
-      MUSIC_REQUIRE(target.seek(target.user, 2000000, menu_st->current_time_us));
+      /* The harness's ALSA null device keeps no time: the audio thread
+       * mixes as fast as it can, and the track runs on by however much
+       * it mixed before the state is read, a frame or less of the
+       * menu's but no fixed length of audio. Seek to half the track
+       * and allow a quarter of it: an ignored seek leaves playback
+       * near the start, well short of the target. */
+      int64_t seek_us;
+      MUSIC_REQUIRE(state.duration_us >= 8000000);
+      seek_us = state.duration_us / 2;
+      MUSIC_REQUIRE(target.seek(target.user, seek_us, menu_st->current_time_us));
       for (i = 0; i < 4000; i++)
       {
          media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
          if (target.state(target.user, menu_st->current_time_us, &state) && !state.seeking) break;
       }
       MUSIC_REQUIRE(i < 4000 && !state.seek_failed && !state.paused
-            && state.position_us >= 1999900 && state.position_us < 2500000);
+            && state.position_us >= seek_us - 100
+            && state.position_us < seek_us + state.duration_us / 4);
       puts("PASS: FLAC playing seek resumes at requested time");
    }
    /* Closing during preparation must retire both transports. */
