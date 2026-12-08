@@ -4518,7 +4518,8 @@ static HWND cw_body_ctl(HWND body, const char *cls,
       const char *text, DWORD style, DWORD ex_style, int id,
       int x, int y, int cx, int cy)
 {
-   HWND h = cw_create(ex_style, cls, text, WS_CHILD | WS_VISIBLE | style,
+   HWND h = cw_create(ex_style, cls, text,
+         WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | style,
          x, y, cx, cy, body, (HMENU)(UINT_PTR_COMPAT)id,
          GetModuleHandleA(NULL), NULL);
    if (h)
@@ -4610,6 +4611,8 @@ static int cw_body_scroll_to(HWND frame, HWND body, int content, int pos)
    si.nPage  = (UINT)rc.bottom;
    si.nPos   = pos;
    SetScrollInfo(frame, SB_VERT, &si, TRUE);
+   RedrawWindow(body, NULL, NULL, RDW_INVALIDATE | RDW_ERASE
+         | RDW_ALLCHILDREN | RDW_UPDATENOW);
    return pos;
 }
 
@@ -4681,7 +4684,7 @@ static void cw_opts_build(ui_companion_win32_wimp_t *w)
       return;
    GetClientRect(w->opts_hwnd, &rc);
    width = rc.right > CW_S(w, 240) ? rc.right : CW_S(w, 240);
-   SendMessageA(w->opts_hwnd, WM_SETREDRAW, FALSE, 0);
+   SendMessageA(w->opts_body, WM_SETREDRAW, FALSE, 0);
    if (w->opts_tips)
       DestroyWindow(w->opts_tips);
    while ((c = GetWindow(w->opts_body, GW_CHILD)))
@@ -4809,8 +4812,8 @@ static void cw_opts_build(ui_companion_win32_wimp_t *w)
    w->opts_extras = companion_core_option_extras_hash(w->core);
    w->opts_built  = true;
    cw_opts_scroll_to(w, w->opts_scroll);
-   SendMessageA(w->opts_hwnd, WM_SETREDRAW, TRUE, 0);
-   RedrawWindow(w->opts_hwnd, NULL, NULL,
+   SendMessageA(w->opts_body, WM_SETREDRAW, TRUE, 0);
+   RedrawWindow(w->opts_body, NULL, NULL,
          RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
 
@@ -5810,7 +5813,7 @@ static void cw_ctl_build(ui_companion_win32_wimp_t *w)
       return;
    GetClientRect(w->ctl_hwnd, &rc);
    width = rc.right > CW_S(w, 420) ? rc.right : CW_S(w, 420);
-   SendMessageA(w->ctl_hwnd, WM_SETREDRAW, FALSE, 0);
+   SendMessageA(w->ctl_body, WM_SETREDRAW, FALSE, 0);
    if (w->ctl_tips)
       DestroyWindow(w->ctl_tips);
    w->ctl_tips = NULL;
@@ -5862,8 +5865,8 @@ static void cw_ctl_build(ui_companion_win32_wimp_t *w)
    w->ctl_built  = true;
    companion_controls_mark_built(&w->ctl);
    cw_ctl_scroll_to(w, w->ctl_scroll);
-   SendMessageA(w->ctl_hwnd, WM_SETREDRAW, TRUE, 0);
-   RedrawWindow(w->ctl_hwnd, NULL, NULL,
+   SendMessageA(w->ctl_body, WM_SETREDRAW, TRUE, 0);
+   RedrawWindow(w->ctl_body, NULL, NULL,
          RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
 
@@ -6545,7 +6548,7 @@ static void cw_shp_build(ui_companion_win32_wimp_t *w)
       return;
    GetClientRect(w->shp_hwnd, &rc);
    width = rc.right > CW_S(w, 420) ? rc.right : CW_S(w, 420);
-   SendMessageA(w->shp_hwnd, WM_SETREDRAW, FALSE, 0);
+   SendMessageA(w->shp_body, WM_SETREDRAW, FALSE, 0);
    while ((c = GetWindow(w->shp_body, GW_CHILD)))
       DestroyWindow(c);
    if (!w->shp_bold)
@@ -6598,8 +6601,8 @@ static void cw_shp_build(ui_companion_win32_wimp_t *w)
    w->shp_structure = companion_core_shader_structure(w->core);
    cw_shp_sync_top(w);
    cw_shp_scroll_to(w, w->shp_scroll);
-   SendMessageA(w->shp_hwnd, WM_SETREDRAW, TRUE, 0);
-   RedrawWindow(w->shp_hwnd, NULL, NULL,
+   SendMessageA(w->shp_body, WM_SETREDRAW, TRUE, 0);
+   RedrawWindow(w->shp_body, NULL, NULL,
          RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
 
