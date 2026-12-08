@@ -64,6 +64,7 @@ typedef struct pass_data
    struct { float TopLeftX, TopLeftY, Width, Height, MinDepth, MaxDepth; } viewport;
    struct { unsigned left, top, right, bottom; } scissorRect;
    int sampler;
+   unsigned rt_owner; /* the earlier pass whose target this one borrows */
 } d3d11_pass_t;
 typedef d3d11_pass_t d3d12_pass_t;
 typedef struct chain
@@ -71,6 +72,7 @@ typedef struct chain
    struct video_shader *shader_preset;
    d3d11_pass_t pass[3];
    int mvp_last_pass;
+   bool rt_shared;
 } d3d11_chain_t;
 typedef d3d11_chain_t d3d12_filter_chain_t;
 struct video_viewport { unsigned dims, pos; };
@@ -154,6 +156,37 @@ static void d3d12_generate_mipmaps(struct context *cmd,
    (void)video;
    CHECK(texture->handle->state == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
+
+/* Render target sharing, which samples/gfx/d3d11_share_targets and
+ * d3d12_share_targets test, needs three or more offscreen passes;
+ * every chain here has fewer, so no pass borrows a target and each
+ * makes its own. */
+typedef struct { unsigned num_offscreen; } d3d11_share_plan_t;
+typedef d3d11_share_plan_t d3d12_share_plan_t;
+static void share_plan_reads(const d3d11_chain_t *c, d3d11_share_plan_t *plan)
+{
+   plan->num_offscreen = c->shader_preset->passes ? c->shader_preset->passes - 1 : 0;
+   CHECK(plan->num_offscreen < 3);
+}
+static bool share_borrow_target(d3d11_chain_t *c, unsigned i,
+      d3d11_share_plan_t *plan)
+{
+   (void)c;
+   (void)i;
+   (void)plan;
+   return false;
+}
+static void share_release_rt(d3d11_pass_t *pass)
+{
+   CHECK(!pass->rt_owner);
+   release_texture(&pass->rt);
+}
+#define d3d11_chain_plan_reads share_plan_reads
+#define d3d12_chain_plan_reads share_plan_reads
+#define d3d11_chain_borrow_target share_borrow_target
+#define d3d12_chain_borrow_target share_borrow_target
+#define d3d11_pass_release_rt share_release_rt
+#define d3d12_pass_release_rt(d, p) share_release_rt(p)
 
 #include "driver_code.inc"
 

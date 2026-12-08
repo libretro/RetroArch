@@ -164,6 +164,15 @@ struct rgui_tag
    frame_buf_t background_buf;
    frame_buf_t upscale_buf;
    thumbnail_t fs_thumbnail;
+   /* The media player's controls: their status bars shown, so the
+    * fullscreen thumbnail keeps its border */
+   struct
+   {
+      struct
+      {
+         bool statusbars_hidden;
+      } controls;
+   } media;
    struct
    {
       bitmapfont_lut_t *regular;
