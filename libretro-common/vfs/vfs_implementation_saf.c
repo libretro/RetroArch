@@ -523,9 +523,12 @@ static int vfs_saf_open_internal(const char *tree, const char *path,
    if (!path_object)
       goto error;
 
+   /* vfs_implementation.c opens an UPDATE_EXISTING stream "r+b" over
+    * this descriptor, so it must allow reads too ("rw"). */
    result = (*env)->CallStaticIntMethod(env, vfs_saf_vfs_implementation_saf_class,
          vfs_saf_open_saf_file_method, vfs_saf_content_resolver_object,
-         tree_object, path_object, !!(mode & RETRO_VFS_FILE_ACCESS_READ),
+         tree_object, path_object,
+         !!(mode & (RETRO_VFS_FILE_ACCESS_READ | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING)),
          !!(mode & RETRO_VFS_FILE_ACCESS_WRITE),
          !(mode & RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING));
    if ((*env)->ExceptionCheck(env))

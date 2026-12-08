@@ -8,6 +8,7 @@ import android.provider.DocumentsContract.Document;
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.lang.reflect.Field;
@@ -43,7 +44,7 @@ final class FakeProvider implements ContentResolver.Provider
    /* With a directory here, files are real files in it and opens hand out real descriptors,
     * as ExternalStorageProvider's do */
    File backing;
-   private final List<RandomAccessFile> lent = new ArrayList<RandomAccessFile>();
+   private final List<Object> lent = new ArrayList<Object>();
 
    File backingFile(String id)
    {
@@ -52,16 +53,15 @@ final class FakeProvider implements ContentResolver.Provider
 
    /* The descriptor number, owned by the caller from now on: the Java side forgets it and the
     * stream is kept reachable so nothing ever closes it behind the caller's back */
-   private int lend(RandomAccessFile file) throws IOException
+   private int lendFd(FileDescriptor fd, Object owner) throws IOException
    {
       try
       {
-         final FileDescriptor fd = file.getFD();
          final Field field = FileDescriptor.class.getDeclaredField("fd");
          field.setAccessible(true);
          final int n = field.getInt(fd);
          field.setInt(fd, -1);
-         lent.add(file);
+         lent.add(owner);
          return n;
       }
       catch (ReflectiveOperationException e)
@@ -197,10 +197,15 @@ final class FakeProvider implements ContentResolver.Provider
          return new ParcelFileDescriptor(nextFd++);
       try
       {
+         if (mode.indexOf('w') >= 0 && mode.indexOf('r') < 0)
+         {
+            final FileOutputStream out = new FileOutputStream(backingFile(id), mode.indexOf('a') >= 0);
+            return new ParcelFileDescriptor(lendFd(out.getFD(), out));
+         }
          final RandomAccessFile file = new RandomAccessFile(backingFile(id), mode.indexOf('w') >= 0 ? "rw" : "r");
          if (mode.indexOf('t') >= 0)
             file.setLength(0);
-         return new ParcelFileDescriptor(lend(file));
+         return new ParcelFileDescriptor(lendFd(file.getFD(), file));
       }
       catch (IOException e)
       {
