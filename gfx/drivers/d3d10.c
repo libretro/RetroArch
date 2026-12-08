@@ -44,6 +44,7 @@
 #include "../../verbosity.h"
 #include "../../configuration.h"
 #include "../../retroarch.h"
+#include "../video_backdrop.h"
 #ifdef HAVE_REWIND
 #include "../../state_manager.h"
 #endif
@@ -4498,6 +4499,95 @@ static void d3d10_chain_bind_pass(d3d10_video_t *d3d10, d3d10_chain_t *c,
  * one's; NULL when the last pass draws into the target bound after, its
  * state left bound for that draw. @rolling: the frame's info, when a
  * rolling scanline cuts each pass to this sub-frame's rows. */
+/* The backdrop, as sprites over the whole bound target. Leaves the
+ * frame's strip topology, vertex buffer and blend state bound. */
+static void d3d10_render_backdrop(d3d10_video_t *d3d10,
+      const video_frame_info_t *video_info)
+{
+   float coords[VIDEO_BACKDROP_QUADS_MAX * 8];
+   void *mapped_vbo         = NULL;
+   D3D10Device context      = d3d10->device;
+   d3d10_texture_t *texture = (d3d10_texture_t*)video_info->backdrop_texture;
+   const D3D10_VIEWPORT *vp = &d3d10->frame.viewport;
+   enum gfx_wrap_type wrap  = RARCH_WRAP_EDGE;
+   D3D10_MAP map_type       = D3D10_MAP_WRITE_NO_OVERWRITE;
+   UINT stride              = sizeof(d3d10_sprite_t);
+   UINT offset              = 0;
+   UINT32 color;
+   unsigned i, n;
+
+   if (!d3d10->sprites.vbo)
+      return;
+   n = video_driver_backdrop_coords(video_info,
+         d3d10->viewport.Width, d3d10->viewport.Height,
+         vp->TopLeftX, vp->TopLeftY, vp->Width, vp->Height, coords);
+   if (d3d10->sprites.offset + n > (unsigned)d3d10->sprites.capacity)
+      d3d10->sprites.offset = 0;
+   if (d3d10->sprites.offset == 0)
+      map_type = D3D10_MAP_WRITE_DISCARD;
+   d3d10->sprites.vbo->lpVtbl->Map(d3d10->sprites.vbo, map_type, 0,
+         (void**)&mapped_vbo);
+   if (!mapped_vbo)
+   {
+      d3d10->sprites.vbo->lpVtbl->Unmap(d3d10->sprites.vbo);
+      return;
+   }
+   color = DXGI_COLOR_RGBA(0xFF, 0xFF, 0xFF,
+         VIDEO_ALPHA_BYTE(MIN(video_info->backdrop_opacity, 1.0f)));
+   for (i = 0; i < n; i++)
+   {
+      const float *c         = coords + i * 8;
+      d3d10_sprite_t *sprite = (d3d10_sprite_t*)mapped_vbo
+         + d3d10->sprites.offset + i;
+      sprite->pos.x           = c[0];
+      sprite->pos.y           = c[1];
+      sprite->pos.w           = c[2];
+      sprite->pos.h           = c[3];
+      sprite->coords.u        = c[4];
+      sprite->coords.v        = c[5];
+      sprite->coords.w        = c[6];
+      sprite->coords.h        = c[7];
+      sprite->params.scaling  = 1.0f;
+      sprite->params.rotation = 0.0f;
+      sprite->colors[0]       = color;
+      sprite->colors[1]       = color;
+      sprite->colors[2]       = color;
+      sprite->colors[3]       = color;
+   }
+   d3d10->sprites.vbo->lpVtbl->Unmap(d3d10->sprites.vbo);
+
+   if (video_info->backdrop_wrap == VIDEO_BACKDROP_WRAP_REPEAT)
+      wrap = RARCH_WRAP_REPEAT;
+   else if (video_info->backdrop_wrap == VIDEO_BACKDROP_WRAP_MIRROR)
+      wrap = RARCH_WRAP_MIRRORED_REPEAT;
+
+   context->lpVtbl->RSSetViewports(context, 1, &d3d10->viewport);
+   d3d10_set_shader(context, &d3d10->sprites.shader);
+   context->lpVtbl->IASetPrimitiveTopology(context,
+         D3D10_PRIMITIVE_TOPOLOGY_POINTLIST);
+   context->lpVtbl->VSSetConstantBuffers(context, 0, 1,
+         (ID3D10Buffer** const)&d3d10->ubo);
+   context->lpVtbl->PSSetConstantBuffers(context, 0, 1,
+         (ID3D10Buffer** const)&d3d10->ubo);
+   context->lpVtbl->IASetVertexBuffers(context, 0, 1,
+         (D3D10Buffer* const)&d3d10->sprites.vbo, &stride, &offset);
+   context->lpVtbl->OMSetBlendState(context, d3d10->blend_enable, NULL,
+         D3D10_DEFAULT_SAMPLE_MASK);
+   context->lpVtbl->PSSetShaderResources(context, 0, 1, &texture->view);
+   context->lpVtbl->PSSetSamplers(context, 0, 1,
+         &d3d10->samplers[RARCH_FILTER_LINEAR][wrap]);
+   context->lpVtbl->Draw(context, n, d3d10->sprites.offset);
+   d3d10->sprites.offset += n;
+
+   stride = sizeof(d3d10_vertex_t);
+   context->lpVtbl->IASetPrimitiveTopology(context,
+         D3D10_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+   context->lpVtbl->IASetVertexBuffers(context, 0, 1,
+         (D3D10Buffer* const)&d3d10->frame.vbo, &stride, &offset);
+   context->lpVtbl->OMSetBlendState(context, d3d10->blend_disable, NULL,
+         D3D10_DEFAULT_SAMPLE_MASK);
+}
+
 static d3d10_texture_t *d3d10_chain_render(d3d10_video_t *d3d10,
       d3d10_chain_t *c, const video_frame_info_t *rolling)
 {
@@ -5518,8 +5608,39 @@ static bool d3d10_gfx_frame(
             &d3d10->frame.ubo);
    }
 
-   context->lpVtbl->ClearRenderTargetView(context, d3d10->renderTargetView,
-         d3d10->clearcolor);
+   if (!views && video_info->backdrop_texture
+         && video_info->backdrop_opacity > 0.0f)
+   {
+      context->lpVtbl->ClearRenderTargetView(context,
+            d3d10->renderTargetView, d3d10->clearcolor);
+      d3d10_render_backdrop(d3d10, video_info);
+      if (texture)
+      {
+         d3d10_set_shader(context,
+               &d3d10->shaders[VIDEO_SHADER_STOCK_BLEND]);
+         if (d3d10->sw_direct.active && texture == d3d10->chain.history)
+            context->lpVtbl->PSSetShaderResources(context, 0, 1,
+                  &d3d10->sw_direct.texture.view);
+         else
+            context->lpVtbl->PSSetShaderResources(context, 0, 1,
+                  &texture->view);
+         context->lpVtbl->PSSetSamplers(context, 0, 1,
+               &d3d10->samplers[RARCH_FILTER_UNSPEC][RARCH_WRAP_DEFAULT]);
+         context->lpVtbl->VSSetConstantBuffers(context, 0, 1,
+               &d3d10->frame.ubo);
+      }
+      /* No texture: the chain's last pass, bound, draws to the target */
+      else if (d3d10->chain.shader_preset)
+      {
+         d3d10_chain_bind_pass(d3d10, &d3d10->chain,
+               d3d10->chain.shader_preset->passes - 1);
+         context->lpVtbl->OMSetRenderTargets(context, 1,
+               &d3d10->renderTargetView, NULL);
+      }
+   }
+   else
+      context->lpVtbl->ClearRenderTargetView(context,
+            d3d10->renderTargetView, d3d10->clearcolor);
    context->lpVtbl->RSSetViewports(context, 1, &d3d10->frame.viewport);
 
 #ifdef D3D10_ROLLING_SCANLINE_SIMULATION

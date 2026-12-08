@@ -6879,6 +6879,10 @@ MSG_HASH(MENU_ENUM_LABEL_VALUE_##T, us)
 #undef S_UINT_AT_EX_NS_H
 #undef SETTINGS_DEF_STRINGS_PASS
 MSG_HASH(
+   MENU_ENUM_LABEL_HELP_VIDEO_BACKDROP_AUTOLOAD,
+   "First found in the Backdrops directory:\n1. [content folder]/[game]\n2. [content folder]/backdrop\n3. [core]/[game]\n4. [core]/backdrop\n5. backdrop\nEach as .png, .jpg, .jpeg, .webp, .bmp or .tga. [game] is the content's file name, tried whole, then with its bracketed tags dropped one at a time from the end: 'Game (USA) [!]', 'Game (USA)', 'Game'.\nA Backdrop Image set by hand comes first.\nThese settings are saved as backdrop presets, at the end of this menu, not with the configuration."
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER_SCALING_UNDERSCALE,
    "Underscale"
    )
@@ -6889,6 +6893,42 @@ MSG_HASH(
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_VIDEO_SCALE_INTEGER_SCALING_SMART,
    "Smart"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_BACKDROP_SCALE_STRETCH,
+   "Stretch"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_BACKDROP_SCALE_FIT,
+   "Fit"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_BACKDROP_SCALE_FILL,
+   "Fill"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_BACKDROP_SCALE_MANUAL,
+   "Manual"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_BACKDROP_SCALE_SPLIT,
+   "Split"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_BACKDROP_ALIGN_WINDOW,
+   "Window"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_BACKDROP_ALIGN_SCREEN,
+   "Game Screen"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_BACKDROP_WRAP_REPEAT,
+   "Repeat"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_BACKDROP_WRAP_MIRROR,
+   "Mirror"
    )
 /* GENERATED REGION: aspect ratio group (see settings_def_aspect_ratio.h). */
 #define SETTINGS_DEF_STRINGS_PASS
@@ -33926,6 +33966,22 @@ MSG_HASH(
 MSG_HASH(
    MSG_OVERRIDES_REMOVED_SUCCESSFULLY,
    "Overrides removed successfully."
+   )
+MSG_HASH(
+   MSG_BACKDROP_PRESET_SAVED,
+   "Backdrop preset saved."
+   )
+MSG_HASH(
+   MSG_BACKDROP_PRESET_REMOVED,
+   "Backdrop preset removed."
+   )
+MSG_HASH(
+   MSG_BACKDROP_PRESET_ERROR_SAVING,
+   "Error saving backdrop preset."
+   )
+MSG_HASH(
+   MSG_BACKDROP_PRESET_ERROR_REMOVING,
+   "Error removing backdrop preset."
    )
 MSG_HASH(
    MSG_OVERRIDES_UNLOADED_SUCCESSFULLY,

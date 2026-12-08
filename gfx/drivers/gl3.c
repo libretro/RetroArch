@@ -51,6 +51,7 @@
 #endif
 
 #include "../../retroarch.h"
+#include "../video_backdrop.h"
 #include "../../verbosity.h"
 
 /* The hardware ring's per-slot sync, handed from the core's thread to
@@ -1113,7 +1114,6 @@ static int gl3_mesh_slot(gl3_t *gl, const gfx_display_mesh_t *mesh)
 }
 #endif
 
-#if defined(HAVE_SLANG) || defined(HAVE_OVERLAY)
 static void gl3_bind_scratch_vbo(gl3_t *gl, const void *data, size_t len)
 {
    if (!gl->scratch_vbos[gl->scratch_vbo_index])
@@ -1124,7 +1124,6 @@ static void gl3_bind_scratch_vbo(gl3_t *gl, const void *data, size_t len)
    if (gl->scratch_vbo_index >= GL_CORE_NUM_VBOS)
       gl->scratch_vbo_index = 0;
 }
-#endif
 
 
 /**
@@ -2700,6 +2699,108 @@ static void gl3_render_overlay(gl3_t *gl,
       glViewport(VIDEO_POS_X(gl->vp.pos), VIDEO_POS_Y(gl->vp.pos), VIDEO_SCALE_W(gl->vp.dims), VIDEO_SCALE_H(gl->vp.dims));
 }
 #endif
+
+/* The backdrop over the whole window, into the target the game's last
+ * pass draws to next; that pass sets its own viewport. */
+static void gl3_render_backdrop(gl3_t *gl,
+      const video_frame_info_t *video_info,
+      unsigned width, unsigned height)
+{
+   GLfloat vertex[8];
+   GLfloat tex[8];
+   float coords[VIDEO_BACKDROP_QUADS_MAX * 8];
+   uint16_t color[16];
+   uint16_t alpha;
+   unsigned i, n;
+   GLuint texture;
+   GLint wrap = GL_CLAMP_TO_EDGE;
+   unsigned vp_h = VIDEO_SCALE_H(gl->filter_chain_vp.dims);
+
+   if (!video_info->backdrop_texture || video_info->backdrop_opacity <= 0.0f)
+      return;
+
+   n = video_driver_backdrop_coords(video_info, width, height,
+         VIDEO_POS_X(gl->filter_chain_vp.pos),
+         (int)height - VIDEO_POS_Y(gl->filter_chain_vp.pos) - (int)vp_h,
+         VIDEO_SCALE_W(gl->filter_chain_vp.dims), vp_h, coords);
+   if (video_info->backdrop_wrap == VIDEO_BACKDROP_WRAP_REPEAT)
+      wrap = GL_REPEAT;
+   else if (video_info->backdrop_wrap == VIDEO_BACKDROP_WRAP_MIRROR)
+      wrap = GL_MIRRORED_REPEAT;
+
+   alpha = (uint16_t)(MIN(video_info->backdrop_opacity, 1.0f) * 65535.0f);
+   for (i = 0; i < 16; i += 4)
+   {
+      color[i + 0] = 0xFFFF;
+      color[i + 1] = 0xFFFF;
+      color[i + 2] = 0xFFFF;
+      color[i + 3] = alpha;
+   }
+
+   glEnable(GL_BLEND);
+   glDisable(GL_CULL_FACE);
+   glDisable(GL_DEPTH_TEST);
+   gl3_blend_alpha(gl);
+   glBlendEquation(GL_FUNC_ADD);
+   glViewport(0, 0, width, height);
+
+#ifdef HAVE_SLANG
+   glUseProgram(gl->pipelines.alpha_blend);
+   if (gl->pipelines.alpha_blend_loc.flat_ubo_vertex >= 0)
+      glUniform4fv(gl->pipelines.alpha_blend_loc.flat_ubo_vertex, 4, gl->mvp_no_rot.data);
+#endif
+
+   glEnableVertexAttribArray(0);
+   glEnableVertexAttribArray(1);
+   glEnableVertexAttribArray(2);
+
+   glActiveTexture(GL_TEXTURE1);
+   texture = gl3_media_resolve(gl, (GLuint)video_info->backdrop_texture);
+   glBindTexture(GL_TEXTURE_2D, texture);
+   if (glBindSampler)
+      glBindSampler(1, 0);
+   if (wrap != GL_CLAMP_TO_EDGE)
+   {
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap);
+   }
+   for (i = 0; i < n; i++)
+   {
+      const float *c = coords + i * 8;
+      /* GL's y goes up */
+      vertex[0] = c[0];        vertex[1] = 1.0f - c[1];
+      vertex[2] = c[0] + c[2]; vertex[3] = 1.0f - c[1];
+      vertex[4] = c[0];        vertex[5] = 1.0f - c[1] - c[3];
+      vertex[6] = c[0] + c[2]; vertex[7] = 1.0f - c[1] - c[3];
+      tex[0]    = c[4];        tex[1]    = c[5];
+      tex[2]    = c[4] + c[6]; tex[3]    = c[5];
+      tex[4]    = c[4];        tex[5]    = c[5] + c[7];
+      tex[6]    = c[4] + c[6]; tex[7]    = c[5] + c[7];
+      gl3_bind_scratch_vbo(gl, vertex, sizeof(vertex));
+      glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE,
+            2 * sizeof(float), (void *)(uintptr_t)0);
+      gl3_bind_scratch_vbo(gl, tex, sizeof(tex));
+      glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE,
+            2 * sizeof(float), (void *)(uintptr_t)0);
+      gl3_bind_scratch_vbo(gl, color, sizeof(color));
+      glVertexAttribPointer(2, 4, GL_UNSIGNED_SHORT, GL_TRUE,
+            4 * sizeof(uint16_t), (void *)(uintptr_t)0);
+      glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+   }
+   if (wrap != GL_CLAMP_TO_EDGE)
+   {
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+   }
+
+   glDisableVertexAttribArray(0);
+   glDisableVertexAttribArray(1);
+   glDisableVertexAttribArray(2);
+
+   glDisable(GL_BLEND);
+   glBindTexture(GL_TEXTURE_2D, 0);
+   glActiveTexture(GL_TEXTURE0);
+}
 
 static void gl3_deinit_hw_render(gl3_t *gl)
 {
@@ -8808,6 +8909,7 @@ static bool gl3_frame(void *data, const void *frame,
                gl3_frame_target_fbo(gl, video_info->dims));
          glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
          glClear(GL_COLOR_BUFFER_BIT);
+         gl3_render_backdrop(gl, video_info, width, height);
          gl3_stock_rect_draw(gl, &texture, &whole,
                (gl->flags & GL3_FLAG_HW_RENDER_ENABLE)
                && (gl->flags & GL3_FLAG_HW_RENDER_BOTTOM_LEFT),
@@ -8827,6 +8929,7 @@ static bool gl3_frame(void *data, const void *frame,
                gl3_frame_target_fbo(gl, video_info->dims));
          glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
          glClear(GL_COLOR_BUFFER_BIT);
+         gl3_render_backdrop(gl, video_info, width, height);
          gl3_filter_chain_build_viewport_pass(filter_chain,
                &gl->filter_chain_vp,
                (gl->flags & GL3_FLAG_HW_RENDER_BOTTOM_LEFT)

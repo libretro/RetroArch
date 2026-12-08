@@ -7872,6 +7872,32 @@ void command_event_remove_current_config(enum override_type type)
          break;
    }
 }
+
+void command_event_backdrop_preset(enum event_command cmd)
+{
+   static const enum override_type types[] = {
+      OVERRIDE_NONE, OVERRIDE_CORE, OVERRIDE_CONTENT_DIR, OVERRIDE_GAME
+   };
+   unsigned i     = (unsigned)(cmd - CMD_EVENT_BACKDROP_PRESET_SAVE_GLOBAL);
+   bool remove    = i >= ARRAY_SIZE(types);
+   bool ok        = config_save_backdrop_preset(types[i % ARRAY_SIZE(types)],
+         runloop_state_get_ptr()->system.info.library_name, remove);
+   const char *msg = msg_hash_to_str(remove
+         ? (ok ? MSG_BACKDROP_PRESET_REMOVED : MSG_BACKDROP_PRESET_ERROR_REMOVING)
+         : (ok ? MSG_BACKDROP_PRESET_SAVED   : MSG_BACKDROP_PRESET_ERROR_SAVING));
+
+   if (ok)
+      RARCH_LOG("[Backdrop] %s\n", msg);
+   else
+      RARCH_ERR("[Backdrop] %s\n", msg);
+   runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, ok
+         ? MESSAGE_QUEUE_CATEGORY_SUCCESS : MESSAGE_QUEUE_CATEGORY_ERROR);
+#ifdef HAVE_MENU
+   menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                               |  MENU_ST_FLAG_PREVENT_POPULATE;
+#endif
+}
 #endif
 
 bool command_event_main_state(unsigned cmd)

@@ -69,6 +69,7 @@
 #include "../../record/record_pyrowave_receiver.h"
 #endif
 #include "../../retroarch.h"
+#include "../video_backdrop.h"
 #include "../common/menu_bloom.h"
 #include "../font_driver.h"
 #include "../gfx_instrument.h"
@@ -11199,6 +11200,87 @@ static void d3d12_sprites_begin(d3d12_video_t *d3d12)
    d3d12->flags |= D3D12_ST_FLAG_SPRITES_ENABLE;
 }
 
+/* The backdrop, as sprites over the whole bound target. Leaves the
+ * frame's strip topology and vertex buffer bound. */
+static void d3d12_render_backdrop(d3d12_video_t *d3d12,
+      const video_frame_info_t *video_info)
+{
+   D3D12_RANGE range;
+   float coords[VIDEO_BACKDROP_QUADS_MAX * 8];
+   d3d12_sprite_t *sprite       = NULL;
+   D3D12GraphicsCommandList cmd = d3d12->queue.cmd;
+   d3d12_texture_t *texture     = (d3d12_texture_t*)video_info->backdrop_texture;
+   const D3D12_VIEWPORT *vp     = &d3d12->frame.viewport;
+   enum gfx_wrap_type wrap      = RARCH_WRAP_EDGE;
+   UINT32 color;
+   unsigned i, n;
+
+   n = video_driver_backdrop_coords(video_info,
+         (unsigned)d3d12->chain.viewport.Width,
+         (unsigned)d3d12->chain.viewport.Height,
+         (int)vp->TopLeftX, (int)vp->TopLeftY,
+         (unsigned)vp->Width, (unsigned)vp->Height, coords);
+   if (d3d12->sprites.offset + (int)n > D3D12_SPRITES_END(d3d12))
+      d3d12->sprites.offset = D3D12_SPRITES_BASE(d3d12);
+   range.Begin = 0;
+   range.End   = 0;
+   if (     FAILED(D3D12Map(d3d12->sprites.vbo, 0, &range, (void**)&sprite))
+         || !sprite)
+      return;
+   sprite += d3d12->sprites.offset;
+   color   = DXGI_COLOR_RGBA(0xFF, 0xFF, 0xFF,
+         VIDEO_ALPHA_BYTE(MIN(video_info->backdrop_opacity, 1.0f)));
+   for (i = 0; i < n; i++)
+   {
+      const float *c            = coords + i * 8;
+      sprite[i].pos.x           = c[0];
+      sprite[i].pos.y           = c[1];
+      sprite[i].pos.w           = c[2];
+      sprite[i].pos.h           = c[3];
+      sprite[i].coords.u        = c[4];
+      sprite[i].coords.v        = c[5];
+      sprite[i].coords.w        = c[6];
+      sprite[i].coords.h        = c[7];
+      sprite[i].params.scaling  = 1.0f;
+      sprite[i].params.rotation = 0.0f;
+      sprite[i].colors[0]       = color;
+      sprite[i].colors[1]       = color;
+      sprite[i].colors[2]       = color;
+      sprite[i].colors[3]       = color;
+   }
+   range.Begin = d3d12->sprites.offset * sizeof(*sprite);
+   range.End   = (d3d12->sprites.offset + n) * sizeof(*sprite);
+   D3D12Unmap(d3d12->sprites.vbo, 0, &range);
+
+   if (video_info->backdrop_wrap == VIDEO_BACKDROP_WRAP_REPEAT)
+      wrap = RARCH_WRAP_REPEAT;
+   else if (video_info->backdrop_wrap == VIDEO_BACKDROP_WRAP_MIRROR)
+      wrap = RARCH_WRAP_MIRRORED_REPEAT;
+
+   d3d12_sprites_begin(d3d12);
+   if (texture->dirty)
+      d3d12_upload_texture(cmd, texture, d3d12);
+   d3d12_media_read_texture(d3d12, texture);
+#ifdef HAVE_DXGI_HDR
+   cmd->lpVtbl->SetPipelineState(cmd, d3d12_rt_pipe(d3d12,
+         d3d12->sprites.pipe_blend, d3d12->sprites.pipe_blend_hdr,
+         d3d12->sprites.pipe_blend_f16));
+#else
+   cmd->lpVtbl->SetPipelineState(cmd, d3d12->sprites.pipe_blend);
+#endif
+   cmd->lpVtbl->SetGraphicsRootDescriptorTable(cmd, ROOT_ID_TEXTURE_T,
+         texture->gpu_descriptor[0]);
+   cmd->lpVtbl->SetGraphicsRootDescriptorTable(cmd, ROOT_ID_SAMPLER_T,
+         d3d12->samplers[RARCH_FILTER_LINEAR][wrap]);
+   cmd->lpVtbl->DrawInstanced(cmd, n, 1, d3d12->sprites.offset, 0);
+   d3d12->sprites.offset += n;
+
+   d3d12->flags &= ~D3D12_ST_FLAG_SPRITES_ENABLE;
+   cmd->lpVtbl->IASetPrimitiveTopology(cmd,
+         D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+   cmd->lpVtbl->IASetVertexBuffers(cmd, 0, 1, &d3d12->frame.vbo_view);
+}
+
 #ifdef HAVE_MENU
 static void d3d12_menu_texture_draw(d3d12_video_t *d3d12)
 {
@@ -12278,6 +12360,7 @@ static bool d3d12_gfx_frame_body(
    int shader_hdr_mode = video_info->shader_active
       ? video_shader_get_hdr_mode(d3d12->filter.shader_preset) : -1;
    bool video_hdr_enable          = video_info->hdr_mode > 0;
+   bool backdrop                  = false;
    DXGI_FORMAT back_buffer_format = d3d12->filter.shader_preset && d3d12->filter.shader_preset->passes ? glslang_format_to_dxgi(d3d12->filter.pass[d3d12->filter.shader_preset->passes - 1].semantics.format) : d3d12->chain.formats[d3d12->chain.bit_depth];
    /* Only use a back buffer when the shader's final pass format has LOWER
     * precision than the swapchain. Higher precision (e.g. RGBA16F shader
@@ -12940,6 +13023,44 @@ recording_resize_deferred:;
          (video_info->views.num_views && !views) ? 1 : 0);
    d3d12_views_publish(d3d12);
 
+   /* The backdrop goes in before the chain: the target is bound and
+    * cleared here, so the state the chain leaves for its last pass's
+    * draw into the target stays bound */
+   backdrop = !views && video_info->backdrop_texture
+      && video_info->backdrop_opacity > 0.0f;
+   if (backdrop)
+   {
+      d3d12->chain.frame_index = DXGIGetCurrentBackBufferIndex(
+            d3d12->chain.handle);
+#ifdef HAVE_DXGI_HDR
+      if ((d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE) && use_back_buffer)
+      {
+         d3d12->chain.current_rt_format = d3d12->chain.back_buffer.desc.Format;
+         cmd->lpVtbl->OMSetRenderTargets(cmd, 1,
+               &d3d12->chain.back_buffer.rt_view, FALSE, NULL);
+         cmd->lpVtbl->ClearRenderTargetView(cmd,
+               d3d12->chain.back_buffer.rt_view,
+               d3d12->chain.clearcolor, 0, NULL);
+      }
+      else
+#endif
+      {
+         d3d12->chain.current_rt_format =
+            d3d12->chain.formats[d3d12->chain.bit_depth];
+         D3D12_RESOURCE_TRANSITION(cmd,
+               d3d12->chain.renderTargets[d3d12->chain.frame_index],
+               D3D12_RESOURCE_STATE_PRESENT,
+               D3D12_RESOURCE_STATE_RENDER_TARGET);
+         cmd->lpVtbl->OMSetRenderTargets(cmd, 1,
+               &d3d12->chain.desc_handles[d3d12->chain.frame_index],
+               FALSE, NULL);
+         cmd->lpVtbl->ClearRenderTargetView(cmd,
+               d3d12->chain.desc_handles[d3d12->chain.frame_index],
+               d3d12->chain.clearcolor, 0, NULL);
+      }
+      d3d12_render_backdrop(d3d12, video_info);
+   }
+
    texture = d3d12->filter.history;
 
    if (d3d12->filter.shader_preset && video_info->shader_active && !views)
@@ -13074,32 +13195,35 @@ recording_resize_deferred:;
             cmd, 1,
             &d3d12->chain.back_buffer.rt_view,
             FALSE, NULL);
-      cmd->lpVtbl->ClearRenderTargetView(
-            cmd,
-            d3d12->chain.back_buffer.rt_view,
-            d3d12->chain.clearcolor,
-            0, NULL);
+      if (!backdrop)
+         cmd->lpVtbl->ClearRenderTargetView(
+               cmd,
+               d3d12->chain.back_buffer.rt_view,
+               d3d12->chain.clearcolor,
+               0, NULL);
    }
    else
 #endif
    {
       d3d12->chain.current_rt_format = d3d12->chain.formats[d3d12->chain.bit_depth];
 
-      D3D12_RESOURCE_TRANSITION(
-            cmd,
-            d3d12->chain.renderTargets[d3d12->chain.frame_index],
-            D3D12_RESOURCE_STATE_PRESENT,
-            D3D12_RESOURCE_STATE_RENDER_TARGET);
+      if (!backdrop)
+         D3D12_RESOURCE_TRANSITION(
+               cmd,
+               d3d12->chain.renderTargets[d3d12->chain.frame_index],
+               D3D12_RESOURCE_STATE_PRESENT,
+               D3D12_RESOURCE_STATE_RENDER_TARGET);
 
       cmd->lpVtbl->OMSetRenderTargets(
             cmd, 1,
             &d3d12->chain.desc_handles[d3d12->chain.frame_index],
             FALSE, NULL);
-      cmd->lpVtbl->ClearRenderTargetView(
-            cmd,
-            d3d12->chain.desc_handles[d3d12->chain.frame_index],
-            d3d12->chain.clearcolor,
-            0, NULL);
+      if (!backdrop)
+         cmd->lpVtbl->ClearRenderTargetView(
+               cmd,
+               d3d12->chain.desc_handles[d3d12->chain.frame_index],
+               d3d12->chain.clearcolor,
+               0, NULL);
    }
 
    cmd->lpVtbl->RSSetViewports(cmd, 1, &d3d12->frame.viewport);

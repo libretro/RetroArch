@@ -7169,6 +7169,7 @@ bool runloop_event_init_core(
 #ifdef HAVE_CONFIGFILE
    if (auto_overrides_enable)
       config_load_override(&runloop_st->system);
+   config_load_backdrop_preset(runloop_st->system.info.library_name);
 #endif
 
    /* Cannot access these settings-related parameters

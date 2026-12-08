@@ -27,6 +27,7 @@
 #include <retro_miscellaneous.h>
 #include <string/stdstring.h>
 #include <file/file_path.h>
+#include <streams/file_stream.h>
 #include <retro_math.h>
 #include <memalign.h>
 #include <retro_timers.h>
@@ -194,6 +195,7 @@ static unsigned video_driver_read_vp_rotation(bool include_core_request);
 
 #include "gfx_animation.h"
 #include "gfx_display.h"
+#include "gfx_surface.h"
 #if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
 #include "gfx_music_gpu.h"
 #endif
@@ -231,10 +233,15 @@ static unsigned video_driver_read_vp_rotation(bool include_core_request);
 #include "../list_special.h"
 #include "../performance_counters.h"
 #include "../retroarch.h"
+#include "../paths.h"
 #include "../core_instance.h"
 #include "../verbosity.h"
 #include "../command.h"
 #include "../configuration.h"
+#ifdef HAVE_NETWORKING
+#include "../core_info.h"
+#include "../tasks/tasks_internal.h"
+#endif
 #include "video_shader_parse.h"
 #include <compat/strl.h>
 #include <queues/task_queue.h>
@@ -916,6 +923,15 @@ const video_driver_t *video_drivers[] = {
 };
 
 static video_driver_state_t video_driver_st;
+/* The backdrop, the path it comes from and a hash of what that path
+ * was chosen from; app thread */
+static gfx_surface_t *video_driver_backdrop = NULL;
+static char video_driver_backdrop_path[PATH_MAX_LENGTH];
+static uint32_t video_driver_backdrop_key = 0;
+#ifdef HAVE_NETWORKING
+/* The content whose box art was last looked for */
+static char video_driver_backdrop_fetched[PATH_MAX_LENGTH];
+#endif
 static gfx_media_display_owner_t video_media_refresh_owner;
 static retro_atomic_int_t video_media_refresh_output_changed = RETRO_ATOMIC_INT_INITIALIZER(0);
 #if defined(HAVE_X11) && defined(HAVE_XRANDR)
@@ -4751,6 +4767,268 @@ void video_driver_hw_request_restore(const struct video_hw_request *req)
          (int)req->cb.context_type);
 }
 
+static uint32_t video_driver_backdrop_hash(uint32_t h, const char *s)
+{
+   if (s)
+      while (*s)
+         h = (h * 33) ^ (uint8_t)*s++;
+   return (h * 33) ^ 0xFF;
+}
+
+/* Whether the image file at @path is there and not plainly broken:
+ * a PNG must be whole up to its IEND chunk, a JPEG start as one, and
+ * anything else hold more than a header's worth */
+static bool video_driver_backdrop_image_ok(const char *path)
+{
+   static const uint8_t png[8] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n' };
+   uint8_t head[8];
+   uint8_t tail[12];
+   int64_t size;
+   bool ok       = false;
+   RFILE *f      = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   const char *ext;
+
+   if (!f)
+      return false;
+   ext  = path_get_extension(path);
+   size = filestream_get_size(f);
+   if (size >= (int64_t)(sizeof(head) + sizeof(tail))
+         && filestream_read(f, head, sizeof(head)) == sizeof(head))
+   {
+      if (string_is_equal_noncase(ext, "png"))
+         ok =     !memcmp(head, png, sizeof(png))
+               && filestream_seek(f, size - (int64_t)sizeof(tail),
+                     RETRO_VFS_SEEK_POSITION_START) == 0
+               && filestream_read(f, tail, sizeof(tail)) == sizeof(tail)
+               && !memcmp(tail + 4, "IEND", 4);
+      else if (string_is_equal_noncase(ext, "jpg")
+            || string_is_equal_noncase(ext, "jpeg"))
+         ok = head[0] == 0xFF && head[1] == 0xD8;
+      else
+         ok = true;
+   }
+   filestream_close(f);
+   if (!ok)
+      RARCH_WARN("[Video] Backdrop \"%s\" is not a whole image, skipped.\n",
+            path);
+   return ok;
+}
+
+/* Builds root[/sub]/name.<ext> into @s for each image type the
+ * loader decodes; whether one of those files is there and readable */
+static bool video_driver_backdrop_try(char *s, size_t len,
+      const char *root, const char *sub, const char *name)
+{
+   static const char *const exts[] = {
+      ".png",
+#ifdef HAVE_RJPEG
+      ".jpg", ".jpeg",
+#endif
+#ifdef HAVE_RWEBP
+      ".webp",
+#endif
+#ifdef HAVE_RBMP
+      ".bmp",
+#endif
+#ifdef HAVE_RTGA
+      ".tga",
+#endif
+   };
+   size_t _len, i;
+
+   fill_pathname_join_special(s, root, sub ? sub : name, len);
+   if (sub)
+      fill_pathname_join_special(s, s, name, len);
+   _len = strlen(s);
+   for (i = 0; i < ARRAY_SIZE(exts); i++)
+   {
+      s[_len] = '\0';
+      strlcat(s, exts[i], len);
+      if (path_is_valid(s) && video_driver_backdrop_image_ok(s))
+         return true;
+   }
+   return false;
+}
+
+/* root[/sub]/[game].png, else the same with the last bracketed tag
+ * ("(USA)", "[!]") dropped, one at a time down to the bare name */
+static bool video_driver_backdrop_try_game(char *s, size_t len,
+      const char *root, const char *sub, const char *game)
+{
+   char name[NAME_MAX_LENGTH];
+   size_t n;
+
+   strlcpy(name, game, sizeof(name));
+   n = strlen(name);
+   for (;;)
+   {
+      char *open  = strrchr(name, '(');
+      char *close = strrchr(name, '[');
+
+      if (n && video_driver_backdrop_try(s, len, root, sub, name))
+         return true;
+      if (!open || (close && close > open))
+         open = close;
+      if (!open)
+         return false;
+      if ((close = strchr(open, *open == '(' ? ')' : ']')))
+         memmove(open, close + 1, strlen(close + 1) + 1);
+      else
+         *open = '\0';
+      if (open > name && open[-1] == ' ' && (*open == ' ' || !*open))
+         memmove(open - 1, open, strlen(open) + 1);
+      n = strlen(name);
+      while (n && name[n - 1] == ' ')
+         name[--n] = '\0';
+      while (*name == ' ')
+         memmove(name, name + 1, n--);
+   }
+}
+
+#ifdef HAVE_NETWORKING
+static void cb_video_driver_backdrop_download(retro_task_t *task,
+      void *task_data, void *user_data, const char *err)
+{
+   /* Chosen again, now finding the file */
+   if (!(err && *err))
+      video_driver_backdrop_key = 0;
+}
+
+/* Looks for the running content's box art, once per content, as
+ * [content folder]/[game].png under @root */
+static VIDEO_NOINLINE void video_driver_backdrop_download(
+      const settings_t *settings, const char *root, const char *folder,
+      const char *game)
+{
+   char out[PATH_MAX_LENGTH];
+   core_info_t *core_info = NULL;
+   const char *content    = path_get(RARCH_PATH_CONTENT);
+
+   if (     !content || !*content
+         || string_is_equal(content, video_driver_backdrop_fetched))
+      return;
+   strlcpy(video_driver_backdrop_fetched, content,
+         sizeof(video_driver_backdrop_fetched));
+   if (     !core_info_get_current_core(&core_info)
+         || !core_info
+         || !core_info->databases_list)
+      return;
+   fill_pathname_join_special(out, root, folder, sizeof(out));
+   fill_pathname_join_special(out, out, game, sizeof(out));
+   strlcat(out, ".png", sizeof(out));
+   task_push_backdrop_download(content, out,
+         settings->paths.path_content_database, core_info->databases_list,
+         cb_video_driver_backdrop_download);
+}
+#endif
+
+/* The Backdrop Image when set; otherwise with Auto-Load the first of
+ * [content folder]/[game], [content folder]/backdrop, [core]/[game],
+ * [core]/backdrop and backdrop, under the Backdrops directory. */
+static VIDEO_NOINLINE void video_driver_backdrop_resolve(
+      const settings_t *settings, const char *content, const char *core)
+{
+   char root[DIR_MAX_LENGTH];
+   char folder[NAME_MAX_LENGTH];
+   const char *subs[2];
+   const char *game = NULL;
+   char *s          = video_driver_backdrop_path;
+   size_t len       = sizeof(video_driver_backdrop_path);
+   bool own         = false;
+   int i;
+
+   *s = '\0';
+   if (*settings->paths.path_video_backdrop)
+      strlcpy(s, settings->paths.path_video_backdrop, len);
+   else if (settings->bools.video_backdrop_autoload)
+   {
+      if (*settings->paths.directory_backdrop)
+         strlcpy(root, settings->paths.directory_backdrop, sizeof(root));
+      else if (*settings->paths.directory_overlay)
+      {
+         fill_pathname_parent_dir(root, settings->paths.directory_overlay,
+               sizeof(root));
+         fill_pathname_join_special(root, root, "backdrops", sizeof(root));
+      }
+      else
+         return;
+
+      *folder = '\0';
+      if (content && *content)
+      {
+         game = path_basename_nocompression(content);
+         fill_pathname_parent_dir_name(folder, content, sizeof(folder));
+      }
+      subs[0] = folder;
+      subs[1] = core;
+      for (i = 0; i < 2; i++)
+      {
+         if (!subs[i] || !*subs[i])
+            continue;
+         if (game && video_driver_backdrop_try_game(s, len, root, subs[i],
+               game))
+         {
+            own = true;
+            break;
+         }
+         if (video_driver_backdrop_try(s, len, root, subs[i], "backdrop"))
+            break;
+      }
+      if (i == 2 && !video_driver_backdrop_try(s, len, root, NULL, "backdrop"))
+         *s = '\0';
+#ifdef HAVE_NETWORKING
+      if (     !own && game && *folder
+            && settings->bools.video_backdrop_download)
+         video_driver_backdrop_download(settings, root, folder, game);
+#endif
+   }
+
+   if (*s)
+      RARCH_LOG("[Video] Backdrop: \"%s\".\n", s);
+}
+
+/* The backdrop's texture, 0 while it loads or when off. The path is
+ * chosen again only when what it is chosen from changes; a file that
+ * fails is not tried again until then or the driver changes. */
+static VIDEO_NOINLINE uintptr_t video_driver_backdrop_texture(
+      const settings_t *settings)
+{
+   uint32_t key;
+   const char *content = path_get(RARCH_PATH_BASENAME);
+   const char *core    = runloop_state_get_ptr()->system.info.library_name;
+
+   if (!settings->bools.video_backdrop_enable)
+      return 0;
+
+   key = video_driver_backdrop_hash(5381, settings->paths.path_video_backdrop);
+   key = video_driver_backdrop_hash(key, settings->paths.directory_backdrop);
+   key = video_driver_backdrop_hash(key, settings->paths.directory_overlay);
+   key = video_driver_backdrop_hash(key, content);
+   key = video_driver_backdrop_hash(key, core);
+   key = (key ^ (settings->bools.video_backdrop_autoload ? 1 : 0)) | 2;
+
+   if (key != video_driver_backdrop_key)
+   {
+      video_driver_backdrop_key = key;
+      gfx_surface_free(video_driver_backdrop);
+      video_driver_backdrop = NULL;
+      video_driver_backdrop_resolve(settings, content, core);
+   }
+
+   if (!*video_driver_backdrop_path)
+      return 0;
+   if (!video_driver_backdrop)
+   {
+      if (!(video_driver_backdrop = gfx_surface_new_still(
+                  TEXTURE_FILTER_MIPMAP_LINEAR)))
+         return 0;
+      gfx_surface_submit_path(video_driver_backdrop,
+            video_driver_backdrop_path, gfx_surface_wants_rgba());
+   }
+   return GFX_SURFACE_HANDLE(video_driver_backdrop);
+}
+
 #if defined(HAVE_VIDEO_WINDOWS) && defined(HAVE_GFX_WIDGETS)
 /* The idle logo, loaded the first frame it is wanted; app thread */
 static gfx_surface_t *video_driver_windows_logo = NULL;
@@ -4840,6 +5118,9 @@ void video_driver_free_internal(void)
             || d->state == SHADER_LOAD_COMPILING)
          video_driver_shader_deferred_cancel("The video driver went away.");
    }
+
+   gfx_surface_free(video_driver_backdrop);
+   video_driver_backdrop = NULL;
 
 #if defined(HAVE_VIDEO_WINDOWS) && defined(HAVE_GFX_WIDGETS)
    /* Its texture is this driver's */
@@ -9430,6 +9711,18 @@ void video_driver_build_info(video_frame_info_t *video_info)
 
    video_info->libretro_running            = false;
    video_info->msg_bgcolor_enable          = settings->bools.video_msg_bgcolor_enable;
+   video_info->backdrop_texture            = video_driver_backdrop_texture(settings);
+   video_info->backdrop_dims               = video_driver_backdrop
+      ? video_driver_backdrop->dims : 0;
+   video_info->backdrop_opacity            = settings->floats.video_backdrop_opacity;
+   video_info->backdrop_zoom               = settings->floats.video_backdrop_zoom;
+   video_info->backdrop_offset_x           = settings->floats.video_backdrop_offset_x;
+   video_info->backdrop_offset_y           = settings->floats.video_backdrop_offset_y;
+   video_info->backdrop_split_center       = settings->floats.video_backdrop_split_center;
+   video_info->backdrop_split_repeat       = settings->floats.video_backdrop_split_repeat;
+   video_info->backdrop_scale              = (uint8_t)settings->uints.video_backdrop_scale;
+   video_info->backdrop_align              = (uint8_t)settings->uints.video_backdrop_align;
+   video_info->backdrop_wrap               = (uint8_t)settings->uints.video_backdrop_wrap;
 
    video_info->fps_update_interval         = settings->uints.fps_update_interval;
    video_info->memory_update_interval      = settings->uints.memory_update_interval;

@@ -1877,6 +1877,7 @@ NETPLAY
 #endif
 #include "../tasks/task_netplay_find_content.c"
 #include "../tasks/task_pl_thumbnail_download.c"
+#include "../tasks/task_backdrop_download.c"
 #endif
 
 /*============================================================

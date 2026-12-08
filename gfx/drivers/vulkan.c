@@ -53,6 +53,7 @@
 #include "../common/menu_bloom.h"
 #include "../font_driver.h"
 #include "../video_driver.h"
+#include "../video_backdrop.h"
 #include "../gfx_instrument.h"
 #ifdef HAVE_THREADS
 #include "../video_thread_wrapper.h"
@@ -984,6 +985,8 @@ typedef struct vk
       VkSampler nearest;
       VkSampler mipmap_nearest;
       VkSampler mipmap_linear;
+      VkSampler repeat;
+      VkSampler mirror;
    } samplers;
 
    struct
@@ -6891,6 +6894,18 @@ static void vulkan_init_samplers(vk_t *vk)
    info.mipmapMode              = VK_SAMPLER_MIPMAP_MODE_LINEAR;
    vkCreateSampler(vk->context->device,
          &info, NULL, &vk->samplers.mipmap_linear);
+
+   info.addressModeU            = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+   info.addressModeV            = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+   info.addressModeW            = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+   vkCreateSampler(vk->context->device,
+         &info, NULL, &vk->samplers.repeat);
+
+   info.addressModeU            = VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
+   info.addressModeV            = VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
+   info.addressModeW            = VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
+   vkCreateSampler(vk->context->device,
+         &info, NULL, &vk->samplers.mirror);
 }
 
 static void vulkan_destroy_buffer(VkDevice device, struct vk_buffer *buffer)
@@ -7003,6 +7018,8 @@ static void vulkan_deinit_textures(vk_t *vk)
    vkDestroySampler(vk->context->device, vk->samplers.linear,         NULL);
    vkDestroySampler(vk->context->device, vk->samplers.mipmap_nearest, NULL);
    vkDestroySampler(vk->context->device, vk->samplers.mipmap_linear,  NULL);
+   vkDestroySampler(vk->context->device, vk->samplers.repeat,         NULL);
+   vkDestroySampler(vk->context->device, vk->samplers.mirror,         NULL);
 
    for (i = 0; i < (int) vk->num_frame_resources; i++)
    {
@@ -11114,7 +11131,10 @@ static void vulkan_inject_black_frame(vk_t *vk, video_frame_info_t *video_info)
 }
 
 /* VBO will be written to here. */
-static void vulkan_draw_quad(vk_t *vk, const struct vk_draw_quad *quad)
+/* @rect: the quad as x, y, w, h, then its texture coordinates the same
+ * way */
+static void vulkan_draw_quad_rect(vk_t *vk, const struct vk_draw_quad *quad,
+      const float *rect)
 {
    if (quad->texture && quad->texture->image)
       vulkan_transition_texture(vk, vk->cmd, quad->texture);
@@ -11219,7 +11239,8 @@ static void vulkan_draw_quad(vk_t *vk, const struct vk_draw_quad *quad)
       {
          struct vk_vertex *pv = (struct vk_vertex*)range.data;
 
-         VULKAN_WRITE_QUAD_VBO(pv, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, quad->color);
+         VULKAN_WRITE_QUAD_VBO(pv, rect[0], rect[1], rect[2], rect[3],
+               rect[4], rect[5], rect[6], rect[7], quad->color);
       }
 
       vkCmdBindVertexBuffers(vk->cmd, 0, 1,
@@ -11236,6 +11257,12 @@ static void vulkan_draw_quad(vk_t *vk, const struct vk_draw_quad *quad)
    }
    else
       vkCmdDraw(vk->cmd, 4, 1, 0, 0);
+}
+
+static void vulkan_draw_quad(vk_t *vk, const struct vk_draw_quad *quad)
+{
+   static const float whole[8] = { 0, 0, 1, 1, 0, 0, 1, 1 };
+   vulkan_draw_quad_rect(vk, quad, whole);
 }
 
 static void vulkan_init_render_target(struct vk_image* image, unsigned dims,
@@ -15250,6 +15277,76 @@ static VkResult vulkan_record_submit(vk_t *vk, const VkSubmitInfo *submit,
 }
 #endif
 
+/* The backdrop over the whole swapchain, before the game's last pass.
+ * That pass binds its own state, so the tracker is reset after. */
+static void vulkan_render_backdrop(vk_t *vk,
+      const video_frame_info_t *video_info)
+{
+   struct vk_draw_quad quad;
+   VkViewport vk_vp;
+   VkRect2D scissor;
+   float coords[VIDEO_BACKDROP_QUADS_MAX * 8];
+   unsigned i, n;
+   bool use_scissor;
+   unsigned dims          = vk->context->swapchain_dims;
+   struct vk_texture *tex = (struct vk_texture*)video_info->backdrop_texture;
+
+   if (!tex || video_info->backdrop_opacity <= 0.0f)
+      return;
+
+   n = video_driver_backdrop_coords(video_info,
+         VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims),
+         (int)vk->video_vp.x, (int)vk->video_vp.y,
+         (unsigned)vk->video_vp.width, (unsigned)vk->video_vp.height, coords);
+
+   vk_vp       = vk->vk_vp;
+   scissor     = vk->tracker.scissor;
+   use_scissor = (vk->flags & VK_FLAG_TRACKER_USE_SCISSOR) != 0;
+
+   vk->vk_vp.x                       = 0.0f;
+   vk->vk_vp.y                       = 0.0f;
+   vk->vk_vp.width                   = (float)VIDEO_SCALE_W(dims);
+   vk->vk_vp.height                  = (float)VIDEO_SCALE_H(dims);
+   vk->vk_vp.minDepth                = 0.0f;
+   vk->vk_vp.maxDepth                = 1.0f;
+   vk->tracker.scissor.offset.x      = 0;
+   vk->tracker.scissor.offset.y      = 0;
+   vk->tracker.scissor.extent.width  = VIDEO_SCALE_W(dims);
+   vk->tracker.scissor.extent.height = VIDEO_SCALE_H(dims);
+   vk->flags                        |= VK_FLAG_TRACKER_USE_SCISSOR;
+   vk->tracker.dirty                |= VULKAN_DIRTY_DYNAMIC_BIT;
+
+#ifdef VULKAN_HDR_SWAPCHAIN
+   quad.pipeline = (vk->flags & VK_FLAG_SDR_PIPELINE)
+      ? vk->pipelines.alpha_blend_sdr
+      : vk->pipelines.alpha_blend;
+#else
+   quad.pipeline = vk->pipelines.alpha_blend;
+#endif
+   quad.texture  = tex;
+   if (video_info->backdrop_wrap == VIDEO_BACKDROP_WRAP_REPEAT)
+      quad.sampler = vk->samplers.repeat;
+   else if (video_info->backdrop_wrap == VIDEO_BACKDROP_WRAP_MIRROR)
+      quad.sampler = vk->samplers.mirror;
+   else
+      quad.sampler = (tex->flags & VK_TEX_FLAG_MIPMAP)
+         ? vk->samplers.mipmap_linear : vk->samplers.linear;
+   quad.mvp      = &vk->mvp_no_rot;
+   quad.color    = rgba16_white(MIN(video_info->backdrop_opacity, 1.0f));
+   for (i = 0; i < n; i++)
+      vulkan_draw_quad_rect(vk, &quad, coords + i * 8);
+
+   vk->vk_vp           = vk_vp;
+   vk->tracker.scissor = scissor;
+   if (!use_scissor)
+      vk->flags       &= ~VK_FLAG_TRACKER_USE_SCISSOR;
+   vk->tracker.dirty  |= VULKAN_DIRTY_DYNAMIC_BIT;
+   vk->tracker.pipeline = VK_NULL_HANDLE;
+   vk->tracker.view     = VK_NULL_HANDLE;
+   vk->tracker.sampler  = VK_NULL_HANDLE;
+   memset(vk->tracker.mvp.data, 0, sizeof(vk->tracker.mvp.data));
+}
+
 #if defined(HAVE_MENU)
 /* The menu, and the texture of a menu driver that draws into one, in a
  * target laid out at @dims */
@@ -16660,9 +16757,12 @@ static bool vulkan_frame(void *data, const void *frame,
                !video_info->views_layout.offscreen,
                vk->context->swapchain_dims, views_direct_tex);
       else
+      {
+         vulkan_render_backdrop(vk, video_info);
          vulkan_filter_chain_build_viewport_pass(
                (vulkan_filter_chain_t*)filter_chain, vk->cmd,
                &vk->video_vp, vk->mvp.data);
+      }
 #ifdef VULKAN_HDR_SWAPCHAIN
       vk->views.hdr_stock = 0;
 #endif

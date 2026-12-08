@@ -950,6 +950,10 @@ MSG_HASH(
    "deferred_latency_settings_list"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_DEFERRED_BACKDROP_SETTINGS_LIST,
+   "deferred_backdrop_settings_list"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_DEFERRED_AI_SERVICE_SETTINGS_LIST,
    "deferred_ai_service_settings_list"
    )

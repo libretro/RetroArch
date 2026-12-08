@@ -10108,6 +10108,60 @@ static size_t setting_get_string_representation_uint_video_scale_integer_scaling
    return 0;
 }
 
+static size_t setting_get_string_representation_uint_video_backdrop_scale(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   if (setting)
+   {
+      switch (*setting->value.target.unsigned_integer)
+      {
+         case VIDEO_BACKDROP_SCALE_FIT:
+            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_BACKDROP_SCALE_FIT), len);
+         case VIDEO_BACKDROP_SCALE_FILL:
+            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_BACKDROP_SCALE_FILL), len);
+         case VIDEO_BACKDROP_SCALE_MANUAL:
+            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_BACKDROP_SCALE_MANUAL), len);
+         case VIDEO_BACKDROP_SCALE_SPLIT:
+            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_BACKDROP_SCALE_SPLIT), len);
+         case VIDEO_BACKDROP_SCALE_STRETCH:
+         default:
+            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_BACKDROP_SCALE_STRETCH), len);
+      }
+   }
+   return 0;
+}
+
+static size_t setting_get_string_representation_uint_video_backdrop_align(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   if (setting)
+   {
+      if (*setting->value.target.unsigned_integer == VIDEO_BACKDROP_ALIGN_SCREEN)
+         return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_BACKDROP_ALIGN_SCREEN), len);
+      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_BACKDROP_ALIGN_WINDOW), len);
+   }
+   return 0;
+}
+
+static size_t setting_get_string_representation_uint_video_backdrop_wrap(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   if (setting)
+   {
+      switch (*setting->value.target.unsigned_integer)
+      {
+         case VIDEO_BACKDROP_WRAP_REPEAT:
+            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_BACKDROP_WRAP_REPEAT), len);
+         case VIDEO_BACKDROP_WRAP_MIRROR:
+            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_BACKDROP_WRAP_MIRROR), len);
+         case VIDEO_BACKDROP_WRAP_NONE:
+         default:
+            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
+      }
+   }
+   return 0;
+}
+
 /* The History settings (pl_desc_2) are built where they are shown */
 #if defined(HAVE_OZONE) || defined(HAVE_XMB) || defined(RETROARCH_VALIDATION_DUMPS)
 static size_t setting_get_string_representation_uint_playlist_show_history_icons(

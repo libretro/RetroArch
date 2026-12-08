@@ -5357,6 +5357,13 @@ static int menu_displaylist_parse_load_content_settings(
                count++;
          }
 
+         if (menu_entries_append(list,
+                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BACKDROP_SETTINGS),
+                  MENU_ENUM_LABEL_BACKDROP_SETTINGS_STR,
+                  MENU_ENUM_LABEL_BACKDROP_SETTINGS,
+                  MENU_SETTING_ACTION, 0, 0, NULL))
+            count++;
+
          if (settings->bools.menu_show_latency)
          {
             if (menu_entries_append(list,
@@ -14208,6 +14215,89 @@ unsigned menu_displaylist_build_list(
          }
          break;
 #endif
+      case DISPLAYLIST_BACKDROP_SETTINGS_LIST:
+         if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
+                  MENU_ENUM_LABEL_VIDEO_BACKDROP_ENABLE,
+                  PARSE_ONLY_BOOL, false) == 0)
+            count++;
+         if (settings->bools.video_backdrop_enable)
+         {
+            static const menu_displaylist_settings_row_t backdrop_rows[] = {
+               { MENU_ENUM_LABEL_VIDEO_BACKDROP_AUTOLOAD, PARSE_ONLY_BOOL, false },
+               { MENU_ENUM_LABEL_VIDEO_BACKDROP_DOWNLOAD, PARSE_ONLY_BOOL, false },
+               { MENU_ENUM_LABEL_VIDEO_BACKDROP, PARSE_ONLY_PATH, false },
+               { MENU_ENUM_LABEL_VIDEO_BACKDROP_SCALE, PARSE_ONLY_UINT, false },
+            };
+            static const menu_displaylist_settings_row_t backdrop_place_rows[] = {
+               { MENU_ENUM_LABEL_VIDEO_BACKDROP_ALIGN, PARSE_ONLY_UINT, false },
+               { MENU_ENUM_LABEL_VIDEO_BACKDROP_OFFSET_X, PARSE_ONLY_FLOAT, false },
+               { MENU_ENUM_LABEL_VIDEO_BACKDROP_OFFSET_Y, PARSE_ONLY_FLOAT, false },
+               { MENU_ENUM_LABEL_VIDEO_BACKDROP_WRAP, PARSE_ONLY_UINT, false },
+               { MENU_ENUM_LABEL_VIDEO_BACKDROP_OPACITY, PARSE_ONLY_FLOAT, false },
+            };
+            count += menu_displaylist_parse_settings_rows(list, settings,
+                  backdrop_rows, (unsigned)ARRAY_SIZE(backdrop_rows));
+            if (     settings->uints.video_backdrop_scale
+                  == VIDEO_BACKDROP_SCALE_MANUAL
+                  && MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
+                     MENU_ENUM_LABEL_VIDEO_BACKDROP_ZOOM,
+                     PARSE_ONLY_FLOAT, false) == 0)
+               count++;
+            if (     settings->uints.video_backdrop_scale
+                  == VIDEO_BACKDROP_SCALE_SPLIT)
+            {
+               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
+                        MENU_ENUM_LABEL_VIDEO_BACKDROP_SPLIT_CENTER,
+                        PARSE_ONLY_FLOAT, false) == 0)
+                  count++;
+               if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
+                        MENU_ENUM_LABEL_VIDEO_BACKDROP_SPLIT_REPEAT,
+                        PARSE_ONLY_FLOAT, false) == 0)
+                  count++;
+            }
+            count += menu_displaylist_parse_settings_rows(list, settings,
+                  backdrop_place_rows, (unsigned)ARRAY_SIZE(backdrop_place_rows));
+#ifdef HAVE_CONFIGFILE
+            if (!settings->bools.kiosk_mode_enable)
+            {
+               static const enum override_type types[] = {
+                  OVERRIDE_NONE, OVERRIDE_CORE, OVERRIDE_CONTENT_DIR,
+                  OVERRIDE_GAME
+               };
+               static const enum msg_hash_enums saves[] = {
+                  MENU_ENUM_LABEL_VIDEO_BACKDROP_PRESET_SAVE_GLOBAL,
+                  MENU_ENUM_LABEL_VIDEO_BACKDROP_PRESET_SAVE_CORE,
+                  MENU_ENUM_LABEL_VIDEO_BACKDROP_PRESET_SAVE_CONTENT_DIR,
+                  MENU_ENUM_LABEL_VIDEO_BACKDROP_PRESET_SAVE_GAME
+               };
+               static const enum msg_hash_enums removes[] = {
+                  MENU_ENUM_LABEL_VIDEO_BACKDROP_PRESET_REMOVE_GLOBAL,
+                  MENU_ENUM_LABEL_VIDEO_BACKDROP_PRESET_REMOVE_CORE,
+                  MENU_ENUM_LABEL_VIDEO_BACKDROP_PRESET_REMOVE_CONTENT_DIR,
+                  MENU_ENUM_LABEL_VIDEO_BACKDROP_PRESET_REMOVE_GAME
+               };
+               const char *core_name =
+                  runloop_state_get_ptr()->system.info.library_name;
+               char preset[PATH_MAX_LENGTH];
+               size_t i;
+
+               for (i = 0; i < ARRAY_SIZE(types); i++)
+               {
+                  if (!config_backdrop_preset_path(preset, sizeof(preset),
+                           types[i], core_name))
+                     continue;
+                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list, saves[i],
+                           PARSE_ACTION, false) == 0)
+                     count++;
+                  if (     path_is_valid(preset)
+                        && MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
+                           removes[i], PARSE_ACTION, false) == 0)
+                     count++;
+               }
+            }
+#endif
+         }
+         break;
       case DISPLAYLIST_LATENCY_SETTINGS_LIST:
          {
             bool video_vsync              = settings->bools.video_vsync;
@@ -15321,6 +15411,7 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_RECORDING_CONFIG_DIRECTORY,      PARSE_ONLY_DIR},
                {MENU_ENUM_LABEL_OVERLAY_DIRECTORY,               PARSE_ONLY_DIR},
                {MENU_ENUM_LABEL_OSK_OVERLAY_DIRECTORY,           PARSE_ONLY_DIR},
+               {MENU_ENUM_LABEL_BACKDROP_DIRECTORY,              PARSE_ONLY_DIR},
 #ifdef HAVE_SCREENSHOTS
                {MENU_ENUM_LABEL_SCREENSHOT_DIRECTORY,            PARSE_ONLY_DIR},
 #endif
@@ -18722,6 +18813,7 @@ static bool menu_displaylist_ctl_internal(
          case DISPLAYLIST_ONSCREEN_NOTIFICATIONS_SETTINGS_LIST:
          case DISPLAYLIST_ONSCREEN_NOTIFICATIONS_VIEWS_SETTINGS_LIST:
          case DISPLAYLIST_LATENCY_SETTINGS_LIST:
+         case DISPLAYLIST_BACKDROP_SETTINGS_LIST:
 #if defined(HAVE_OVERLAY)
          case DISPLAYLIST_ONSCREEN_OVERLAY_SETTINGS_LIST:
          case DISPLAYLIST_OSK_OVERLAY_SETTINGS_LIST:
