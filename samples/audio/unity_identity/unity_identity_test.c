@@ -35,10 +35,19 @@ void __wrap_convert_s16_to_float(float *out, const int16_t *in,
    s16_to_float_calls++;
    __real_convert_s16_to_float(out, in, samples, gain);
 }
+/* Where each narrowing read from: the frontend's float buffer, or the
+ * input where it lies */
+static const float *f2s_last_in;
+static bool         f2s_from_own;
 void __wrap_convert_float_to_s16(int16_t *out, const float *in,
       size_t samples)
 {
+   const float *own = audio_driver_st.output_samples_buf;
    float_to_s16_calls++;
+   f2s_last_in = in;
+   /* what is narrowed from there starts at its head */
+   if (own && in == own)
+      f2s_from_own = true;
    __real_convert_float_to_s16(out, in, samples);
 }
 
@@ -79,6 +88,8 @@ static void counters_reset(void)
    captured_samples   = 0;
    s16_to_float_calls = 0;
    float_to_s16_calls = 0;
+   f2s_last_in        = NULL;
+   f2s_from_own       = false;
    memset(captured_i, 0, sizeof(captured_i));
    memset(captured_f, 0, sizeof(captured_f));
 }
@@ -276,6 +287,84 @@ static void synth_case(bool fastpath_s16, bool core_float, bool silent)
    test_synth_on = test_synth_silent = false;
 }
 
+/* A lending int16 device: the span is the capture itself */
+static size_t test_begin(void *data, size_t len, void **region)
+{
+   size_t room = (CAPTURE * 2 - captured_samples) * sizeof(int16_t);
+   (void)data;
+   if (len > room)
+      len = room;
+   *region = captured_i + captured_samples;
+   return len;
+}
+static ssize_t test_end(void *data, size_t len)
+{
+   (void)data;
+   captured_samples += len / sizeof(int16_t);
+   return (ssize_t)len;
+}
+
+/* A float core at a pinned 1.0 on an int16 device: with nothing after
+ * the bypass to change it - no mixer, no clamp, no ramp - the input is
+ * narrowed where it lies, not copied into the frontend's float buffer
+ * first. Inline, threaded, and into a driver's lent span; the output is
+ * the source narrowed, bit for bit. With the resume ramp the copy stays:
+ * the ramp needs a buffer to write. */
+static void float_core_s16_case(bool threaded, bool lend, bool fade)
+{
+   audio_driver_state_t *st = &audio_driver_st;
+   static int16_t expect[FRAMES * 2];
+   const char *what = fade ? "float core, s16 device, resume ramp"
+         : lend ? "float core, s16 device, lent span"
+         : threaded ? "float core, s16 device, threaded"
+         : "float core, s16 device";
+   unsigned m = 0, passes = 0;
+   size_t i;
+
+   if (lend)
+   {
+      audio_null.write_begin = test_begin;
+      audio_null.write_end   = test_end;
+   }
+   setup(false, threaded, false, false, 1.0f);
+   audio_driver_set_core_float(true);
+   st->fade_in_frames = fade ? AUDIO_PAUSE_TAIL_FRAMES : 0;
+   audio_driver_sample_batch_float(source_f, FRAMES);
+   if (threaded)
+      while (retro_spsc_read_avail(&st->pipe_ring))
+      {
+         if (++passes > FRAMES)
+            abort();
+         audio_driver_pipeline_consume(st);
+      }
+   __real_convert_float_to_s16(expect, source_f, FRAMES * 2);
+   for (i = fade ? AUDIO_PAUSE_TAIL_FRAMES * 2 : 0; i < FRAMES * 2; i++)
+      m += captured_i[i] != expect[i];
+
+   if (     captured_samples != FRAMES * 2 || m || !float_to_s16_calls
+         || !st->resampler_bypassed
+         || (!fade && f2s_from_own)
+         || (!fade && !threaded && f2s_last_in != source_f)
+         || (fade && !f2s_from_own)
+         || (fade && captured_i[2] == expect[2] && expect[2]))
+   {
+      printf("FAIL %s: frames=%u mismatches=%u f->s16=%u bypassed=%d "
+            "from_own=%d from_source=%d\n", what,
+            (unsigned)(captured_samples / 2), m, float_to_s16_calls,
+            (int)st->resampler_bypassed, (int)f2s_from_own,
+            (int)(f2s_last_in == source_f));
+      failures++;
+   }
+   else
+      printf("%s: %s\n", what, fade
+            ? "copied, for the ramp to write"
+            : "narrowed from the input where it lies");
+   audio_driver_deinit();
+   audio_driver_set_core_float(false);
+   audio_null.write_begin = NULL;
+   audio_null.write_end   = NULL;
+}
+
 static void staged_case(const char *what, bool rate_control, float volume,
       unsigned fade_frames, bool expect_bypassed)
 {
@@ -344,6 +433,10 @@ int main(void)
    synth_case(false, true,  false);
    synth_case(true,  false, true);
    synth_case(false, false, true);
+   float_core_s16_case(false, false, false);
+   float_core_s16_case(true,  false, false);
+   float_core_s16_case(false, true,  false);
+   float_core_s16_case(false, false, true);
    staged_case("resume ramp",  false, 1.0f, 8, true);
    staged_case("rate control", true,  1.0f, 0, false);
    if (failures)

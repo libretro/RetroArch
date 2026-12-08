@@ -4737,11 +4737,19 @@ static void audio_driver_write_identity_s16(audio_driver_state_t *audio_st,
 
 /* One run of the flush's output stage: @in_now frames of the input from
  * @in_off, through the bypass's copy or the resampler, into @out_f. The
- * frames produced, which may be fewer than the bound. */
+ * frames produced, which may be fewer than the bound.
+ *
+ * @view, where the caller narrows for an int16 device: the bypass's
+ * float input is left where it lies and *view pointed at it, rather
+ * than copied into @out_f, when nothing after the produce would change
+ * the copy - no mixer to mix into it, no clamp (the narrowing
+ * saturates), no resume ramp or pause mute for audio_driver_pause_track()
+ * to write - so the narrowing reads the input itself. Untouched
+ * otherwise. */
 static size_t audio_driver_flush_produce(audio_driver_state_t *audio_st,
       struct resampler_data *src_data, const void *in_all,
       const int16_t *s16_in, size_t in_off, size_t in_now, float *out_f,
-      bool bypass, uint32_t aflags, bool *sanitized)
+      bool bypass, uint32_t aflags, bool *sanitized, const float **view)
 {
    src_data->data_in      = (const float*)in_all + in_off * 2;
    src_data->input_frames = in_now;
@@ -4765,6 +4773,14 @@ static size_t audio_driver_flush_produce(audio_driver_state_t *audio_st,
          audio_driver_copy_clamp(out_f, src_data->data_in, (unsigned)in_now * 2);
          *sanitized = true;
       }
+      else if (view
+            && !(aflags & AUDIO_FLAG_USE_FLOAT)
+#ifdef HAVE_AUDIOMIXER
+            && !(aflags & AUDIO_FLAG_MIXER_ACTIVE)
+#endif
+            && !audio_st->fade_in_frames
+            && !audio_st->pause_mute_frames)
+         *view = src_data->data_in;
       else
          memcpy(out_f, src_data->data_in, in_now * 2 * sizeof(float));
       src_data->output_frames = in_now;
@@ -5793,26 +5809,34 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
              * the frontend's buffer behind it, through the staged write.
              * An int16 device narrows into its spans on the way. */
             ssize_t w;
+            /* What is written: the frontend's buffer, or - an int16
+             * device's bypass with nothing to change the input - the
+             * input itself, narrowed where it lies */
+            const float *mix = own;
             out = carry;
             if (rest)
             {
+               const float *made = own + carry * 2;
                out += audio_driver_flush_produce(audio_st, &src_data, in_all,
                      s16_in, in_done, rest, own + carry * 2, bypass, aflags,
-                     &sanitized);
-               audio_driver_flush_finish(audio_st, own + carry * 2,
+                     &sanitized, (!dev_float && !carry) ? &made : NULL);
+               /* finish only reads a view: see the produce */
+               audio_driver_flush_finish(audio_st, (float*)made,
                      out - carry, sanitized, aflags);
+               if (made != own + carry * 2)
+                  mix = made;
                in_done = in_total;
             }
             carry = 0;
             narrow_late = !dev_float && lendable;
             if (!dev_float && !narrow_late)
             {
-               convert_float_to_s16(audio_st->output_samples_int16, own, out * 2);
+               convert_float_to_s16(audio_st->output_samples_int16, mix, out * 2);
                w = audio_driver_write_frames(audio_st, audio,
                      audio_st->output_samples_int16, out, false, true);
             }
             else
-               w = audio_driver_write_frames(audio_st, audio, own, out,
+               w = audio_driver_write_frames(audio_st, audio, mix, out,
                      true, true);
             /* a tail narrowed late is in output_samples_int16, where the
              * whole would have been */
@@ -5854,10 +5878,14 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
          {
             /* An int16 device with the whole flush's room: produced in
              * the float buffer, narrowed into the span */
+            const float *mix = own;
             out = audio_driver_flush_produce(audio_st, &src_data, in_all,
-                  s16_in, in_done, rest, own, bypass, aflags, &sanitized);
-            audio_driver_flush_finish(audio_st, own, out, sanitized, aflags);
-            convert_float_to_s16((int16_t*)lend, own, out * 2);
+                  s16_in, in_done, rest, own, bypass, aflags, &sanitized,
+                  &mix);
+            /* finish only reads a view: see the produce */
+            audio_driver_flush_finish(audio_st, (float*)mix, out, sanitized,
+                  aflags);
+            convert_float_to_s16((int16_t*)lend, mix, out * 2);
             in_done = in_total;
             filled  = out;
          }
@@ -5866,7 +5894,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
             /* Straight into the span, as much input as is sure to fit */
             out = audio_driver_flush_produce(audio_st, &src_data, in_all,
                   s16_in, in_done, fits, (float*)lend + filled * 2, bypass,
-                  aflags, &sanitized);
+                  aflags, &sanitized, NULL);
             audio_driver_flush_finish(audio_st, (float*)lend + filled * 2,
                   out, sanitized, aflags);
             in_done += fits;
@@ -5883,7 +5911,7 @@ static void audio_driver_flush(audio_driver_state_t *audio_st,
             if (in_now > rest)
                in_now = rest;
             out = audio_driver_flush_produce(audio_st, &src_data, in_all,
-                  s16_in, in_done, in_now, own, bypass, aflags, &sanitized);
+                  s16_in, in_done, in_now, own, bypass, aflags, &sanitized, NULL);
             audio_driver_flush_finish(audio_st, own, out, sanitized, aflags);
             in_done += in_now;
             take = out < cap ? out : cap;
