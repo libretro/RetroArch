@@ -58,6 +58,7 @@ static int stub_menu_loop_calls;
 LRESULT win32_menu_loop(HWND hwnd, WPARAM wparam) { (void)hwnd; (void)wparam; stub_menu_loop_calls++; return 0; }
 void win32_sizemove_enter(HWND h) { (void)h; }
 void win32_sizemove_exit(HWND h) { (void)h; }
+bool win32_message_idle(HWND h) { (void)h; return false; }
 bool win32_message_paint(HWND h) { (void)h; return false; }
 void win32_sizemove_abort(HWND h) { (void)h; }
 /* input/input_keymaps.c's table: the window cycle's hotkey lookup */

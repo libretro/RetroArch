@@ -1076,6 +1076,11 @@ bool win32_message_dispatching(void)
    return win32_pump_dispatching(&win32_messages);
 }
 
+bool win32_message_idle(HWND hwnd)
+{
+   return win32_pump_idle(&win32_messages, hwnd);
+}
+
 bool win32_message_paint(HWND hwnd)
 {
    return win32_pump_paint(&win32_messages, hwnd);
@@ -1937,6 +1942,9 @@ LRESULT CALLBACK win32_window_proc(HWND hwnd, UINT message,
       return 0;
    }
 
+   if (message == WM_ENTERIDLE && win32_pump_idle(&win32_messages, hwnd))
+      return 0;
+
    if (message == WM_PAINT && win32_pump_paint(&win32_messages, hwnd))
       return 0;
 
@@ -2591,6 +2599,10 @@ static LRESULT CALLBACK win32_video_window_proc(HWND hwnd, UINT message,
          if (state->sizemove)
             state->sizemove--;
          win32_sizemove_exit(hwnd);
+         break;
+      case WM_ENTERIDLE:
+         if (win32_message_idle(hwnd))
+            return 0;
          break;
       case WM_PAINT:
          if (win32_message_paint(hwnd))
