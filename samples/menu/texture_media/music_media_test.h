@@ -212,6 +212,41 @@ static void media_music_pump(struct menu_state *menu_st,
 #define MUSIC_REQUIRE(condition) do { if (!(condition)) { \
    printf("music viewer failure at line %u\n", __LINE__); return false; } } while (0)
 
+static bool media_music_button(struct menu_state *menu_st,
+      void (*draw)(struct menu_state*),
+      bool (*target_at)(struct menu_state*, gfx_media_target_t*),
+      menu_media_controls_t *media, unsigned button, const char *path)
+{
+   gfx_media_target_t target;
+   gfx_media_playback_state_t state;
+   gfx_media_rect_t rect;
+   unsigned i;
+   int64_t started = menu_st->current_time_us;
+   bool ready = false;
+   int x, y;
+   MUSIC_REQUIRE(media->controls.layout.button_count > button);
+   MUSIC_REQUIRE(media->controls.target.directions & (button == 4 ? 1 : 2));
+   rect = media->controls.layout.buttons[button];
+   x = rect.x + rect.w / 2; y = rect.y + rect.h / 2;
+   gfx_media_controls_pointer(&media->controls, x, y, false, true, menu_st->current_time_us);
+   gfx_media_controls_pointer(&media->controls, x, y, true, true, menu_st->current_time_us);
+   MUSIC_REQUIRE(menu_media_controls_release(media, (unsigned)x, (unsigned)y, menu_st->current_time_us));
+   for (i = 0; i < 4000 && menu_st->current_time_us - started < 10000000; i++)
+   {
+      media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+      if (target_at(menu_st, &target) && target.source_path
+            && string_is_equal(target.source_path, path)
+            && target.state(target.user, menu_st->current_time_us, &state)
+            && state.position_us > 0) { ready = true; break; }
+   }
+   if (!ready)
+      printf("music navigation: wanted=%s actual=%s\n", path,
+            target_at(menu_st, &target) && target.source_path ? target.source_path : "(none)");
+   MUSIC_REQUIRE(ready);
+   printf("PASS: music %s button starts %s\n", button == 4 ? "previous" : "next", path);
+   return true;
+}
+
 static bool media_test_music(struct menu_state *menu_st, const char *path,
       void (*draw)(struct menu_state*),
       bool (*target_at)(struct menu_state*, gfx_media_target_t*),
@@ -391,6 +426,17 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
             && state.position_us >= seek_us - 100
             && state.position_us < seek_us + state.duration_us / 4);
       puts("PASS: FLAC playing seek resumes at requested time");
+   }
+   if (getenv("MEDIA_TEST_MUSIC_PREVIOUS") && getenv("MEDIA_TEST_MUSIC_NEXT"))
+   {
+      MUSIC_REQUIRE(media_music_button(menu_st, draw, target_at, media, 5,
+               getenv("MEDIA_TEST_MUSIC_NEXT")));
+      MUSIC_REQUIRE(media_music_button(menu_st, draw, target_at, media, 4, path));
+      MUSIC_REQUIRE(media_music_button(menu_st, draw, target_at, media, 4,
+               getenv("MEDIA_TEST_MUSIC_PREVIOUS")));
+      MUSIC_REQUIRE(media_music_button(menu_st, draw, target_at, media, 5, path));
+      MUSIC_REQUIRE(target_at(menu_st, &target)
+            && target.state(target.user, menu_st->current_time_us, &state));
    }
    /* Closing during preparation must retire both transports. */
    if (state.seekable)

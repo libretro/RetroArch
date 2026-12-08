@@ -9,6 +9,10 @@
 #include "../../../menu/menu_media_browser.h"
 #include "../../../gfx/video_defines.h"
 #include "../../../configuration.h"
+#include "../../../paths.h"
+#include "../../../gfx/gfx_music_player.h"
+#include "../../../playlist.h"
+#include "../../../defaults.h"
 #include "../../../tasks/task_subtitle.h"
 
 static struct menu_state test_menu;
@@ -202,6 +206,35 @@ enum image_type_enum image_texture_get_type(const char *path)
    return IMAGE_TYPE_PNG;
 }
 
+#ifdef HAVE_AUDIOMIXER
+struct defaults g_defaults;
+bool path_is_valid(const char *path) { (void)path; abort(); return false; }
+const char *gfx_music_player_path(const gfx_music_player_t *p) { (void)p; abort(); return NULL; }
+playlist_t *playlist_get_cached(void) { return NULL; }
+char *playlist_get_conf_path(playlist_t *playlist) { (void)playlist; abort(); return NULL; }
+void playlist_get_index(playlist_t *playlist, size_t index, const struct playlist_entry **entry)
+{ (void)playlist; (void)index; (void)entry; abort(); }
+const char *path_basename(const char *path) { (void)path; abort(); return NULL; }
+size_t fill_pathname_basedir(char *out, const char *path, size_t size)
+{ (void)out; (void)path; (void)size; abort(); return 0; }
+const char *path_get_archive_delim(const char *path) { (void)path; abort(); return NULL; }
+const char *path_get_extension(const char *path)
+{
+   const char *dot = strrchr(path, '.');
+   return dot ? dot + 1 : "";
+}
+enum rarch_content_type path_is_media_type(const char *path)
+{
+   const char *ext = path_get_extension(path);
+   return !strcmp(ext, "flac") || !strcmp(ext, "wav") || !strcmp(ext, "mp3")
+      || !strcmp(ext, "aac") ? RARCH_CONTENT_MUSIC : RARCH_CONTENT_NONE;
+}
+bool audio_driver_mixer_extension_supported(const char *ext)
+{ return !strcmp(ext, "flac") || !strcmp(ext, "wav") || !strcmp(ext, "mp3"); }
+bool gfx_thumbnail_request_music_file(const char *path, gfx_thumbnail_t *t)
+{ (void)path; (void)t; if (!viewer_opening) abort(); viewer_requests++; return true; }
+#endif
+
 static unsigned navigations;
 static void navigated(void *user, bool scroll)
 {
@@ -254,6 +287,48 @@ static void folder_queue(void)
    test_menu.entries.list = NULL;
    test_menu.driver_ctx = NULL;
 }
+
+#ifdef HAVE_AUDIOMIXER
+static void music_folder_queue(void)
+{
+   menu_list_t lists;
+   file_list_t *selection[1], *stack[1];
+   menu_media_queue_t *queue;
+   memset(&lists, 0, sizeof(lists));
+   selection[0] = (file_list_t*)calloc(1, sizeof(file_list_t));
+   stack[0] = (file_list_t*)calloc(1, sizeof(file_list_t));
+   CHECK(selection[0] && stack[0]);
+   lists.selection_buf = selection; lists.selection_buf_size = 1;
+   lists.menu_stack = stack; lists.menu_stack_size = 1;
+   test_menu.entries.list = &lists;
+   test_settings.bools.multimedia_builtin_mediaplayer_enable = true;
+   CHECK(file_list_append(stack[0], "/album", "", FILE_TYPE_DIRECTORY, 0, 0));
+   CHECK(file_list_append(selection[0], "track10.flac", "", FILE_TYPE_MUSIC, 0, 0));
+   CHECK(file_list_append(selection[0], "track2.wav", "", FILE_TYPE_MUSIC, 0, 0));
+   CHECK(file_list_append(selection[0], "track1.mp3", "", FILE_TYPE_MUSIC, 0, 0));
+   CHECK(file_list_append(selection[0], "track3.mp4", "", FILE_TYPE_MOVIE, 0, 0));
+   CHECK(file_list_append(selection[0], "track4.flac", "", FILE_TYPE_DIRECTORY, 0, 0));
+   CHECK(file_list_append(selection[0], "track5.aac", "", FILE_TYPE_MUSIC, 0, 0));
+   test_menu.selection_ptr = 1;
+   queue = menu_media_queue_new(&test_menu);
+   CHECK(queue && menu_media_queue_directions(queue) == 3);
+   if (queue)
+   {
+      CHECK(menu_media_queue_step(queue, &test_menu, 1) && test_menu.selection_ptr == 0);
+      CHECK(menu_media_queue_directions(queue) == 1);
+      CHECK(!menu_media_queue_step(queue, &test_menu, 1));
+      CHECK(menu_media_queue_step(queue, &test_menu, -1) && test_menu.selection_ptr == 1);
+      CHECK(menu_media_queue_step(queue, &test_menu, -1) && test_menu.selection_ptr == 2);
+      CHECK(menu_media_queue_directions(queue) == 2);
+      CHECK(!menu_media_queue_step(queue, &test_menu, -1));
+      menu_media_queue_free(queue);
+   }
+   test_settings.bools.multimedia_builtin_mediaplayer_enable = false;
+   CHECK(!menu_media_queue_new(&test_menu));
+   file_list_free(selection[0]); file_list_free(stack[0]);
+   test_menu.entries.list = NULL;
+}
+#endif
 
 /* The viewer's title follows the file shown.  Ozone's viewer opened with
  * OK refreshed its title only when the fullscreen view had been asked for
@@ -1917,6 +1992,9 @@ int main(void)
    display_races();
 #endif
    folder_queue();
+#ifdef HAVE_AUDIOMIXER
+   music_folder_queue();
+#endif
    viewer_title();
    audio_toolbar(false);
    audio_toolbar(true);

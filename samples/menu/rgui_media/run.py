@@ -55,6 +55,15 @@ if a.cold_reset:build_env['MEDIA_TEST_COLD_RESET']='1'
 subprocess.run(cmd,cwd=r,env=build_env,check=True)
 with tempfile.TemporaryDirectory(prefix='rgui-media-') as temp:
  fixture=Path(a.fixture).resolve()
+ music_previous=music_next=None
+ if os.environ.get('MEDIA_TEST_MUSIC'):
+  for number in (1,2,10):
+   target=Path(temp)/('track'+str(number)+fixture.suffix)
+   try:os.link(fixture,target)
+   except OSError:shutil.copyfile(fixture,target)
+  music_previous=Path(temp)/('track1'+fixture.suffix)
+  music_next=Path(temp)/('track10'+fixture.suffix)
+  fixture=Path(temp)/('track2'+fixture.suffix)
  if a.continuous:
   if fixture.suffix.lower() not in ('.mp4','.webm','.mkv'):p.error('--continuous needs an MP4, WebM or Matroska fixture')
   for episode in ((1,2,10,11) if a.continuous_error else (1,2,10)):
@@ -103,6 +112,9 @@ with tempfile.TemporaryDirectory(prefix='rgui-media-') as temp:
  native_cmd=cmd
  if os.name=='nt' and os.environ.get('GDB')=='1':cmd=['gdb','--batch','-return-child-result','-ex','run','-ex','thread apply all bt','--args']+cmd
  env=os.environ.copy();env['MEDIA_TEST_VIDEO_DRIVER']=a.video_driver
+ if music_previous:
+  env['MEDIA_TEST_MUSIC_PREVIOUS']=str(music_previous)
+  env['MEDIA_TEST_MUSIC_NEXT']=str(music_next)
  if a.shader_preset:
   env['MEDIA_TEST_SHADER_PRESET']=str(Path(a.shader_preset).resolve())
   env['MEDIA_TEST_SHADER_RELOAD']=str(Path(a.shader_reload).resolve())
