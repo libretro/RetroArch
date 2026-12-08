@@ -377,7 +377,9 @@ jobs:
           # the tracks are long enough not to end during the test
           ffmpeg -v error -y -f lavfi -i sine=frequency=750:sample_rate=48000 -t 120 -ac 2 -c:a pcm_s16le "$RUNNER_TEMP/music.wav"
           ffmpeg -v error -y -f lavfi -i sine=frequency=750:sample_rate=96000 -t 120 -ac 2 -c:a flac -sample_fmt s32 "$RUNNER_TEMP/music.flac"
+          ffmpeg -v error -y -f lavfi -i color=c=red:s=64x64 -frames:v 1 -threads 1 "$RUNNER_TEMP/cover.png"
+          ffmpeg -v error -y -i "$RUNNER_TEMP/music.flac" -i "$RUNNER_TEMP/cover.png" -map 0:a -map 1:v -c copy -disposition:v attached_pic "$RUNNER_TEMP/music-art.flac"
           for driver in rgui ozone materialui xmb; do
             MEDIA_TEST_MUSIC=1 python3 samples/menu/rgui_media/run.py --driver "$driver" "$RUNNER_TEMP/music.wav"
-            MEDIA_TEST_MUSIC=1 python3 samples/menu/rgui_media/run.py --driver "$driver" "$RUNNER_TEMP/music.flac"
+            MEDIA_TEST_MUSIC=1 MEDIA_TEST_MUSIC_ART=1 python3 samples/menu/rgui_media/run.py --driver "$driver" "$RUNNER_TEMP/music-art.flac"
           done

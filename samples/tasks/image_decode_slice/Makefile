@@ -85,3 +85,5 @@ clean:
 	rm -f $(TARGET) $(OBJS)
 
 .PHONY: clean
+
+$(call sample_objs,$(REPO_ROOT)/tasks/task_image.o) image_decode_slice_test.o: $(REPO_ROOT)/tasks/task_image_art.h

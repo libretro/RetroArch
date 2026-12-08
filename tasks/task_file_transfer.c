@@ -141,7 +141,9 @@ static int task_file_transfer_iterate_transfer(nbio_handle_t *nbio)
        * tick's remaining time. */
       size_t bytes = (     nbio->type == NBIO_TYPE_WEBM
                         || nbio->type == NBIO_TYPE_MP4
-                        || nbio->type == NBIO_TYPE_WEBP)
+                        || nbio->type == NBIO_TYPE_WEBP
+                        || (nbio->type == NBIO_TYPE_FLAC
+                           && BIT32_GET(nbio->status_flags, NBIO_FLAG_IMAGE_TASK)))
          ? (size_t)NBIO_XFER_TICK_BYTES : 0;
 
       task_nbio_slice_open(&b);
@@ -337,9 +339,10 @@ do_transfer:
             if (!task_image_load_handler(task))
                task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
             break;
+         case NBIO_TYPE_FLAC:
          case NBIO_TYPE_WEBM:
-            /* A video thumbnail and a .weba/.mka sound both read WebM;
-             * the image task marks its own handle. */
+            /* FLAC artwork and WebM video share their formats with
+             * sounds; the image task marks its own handle. */
             if (BIT32_GET(nbio->status_flags, NBIO_FLAG_IMAGE_TASK))
             {
                if (!task_image_load_handler(task))
@@ -355,7 +358,6 @@ do_transfer:
 #endif
             break;
          case NBIO_TYPE_MP3:
-         case NBIO_TYPE_FLAC:
          case NBIO_TYPE_OGG:
          case NBIO_TYPE_MOD:
          case NBIO_TYPE_WAV:

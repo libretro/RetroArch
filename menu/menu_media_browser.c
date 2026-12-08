@@ -325,9 +325,11 @@ bool menu_media_open_selected_file(struct menu_state *menu_st,
 #endif
    if (!music && (type == IMAGE_TYPE_NONE || type == IMAGE_TYPE_DDS)) return false;
    if (!gfx_thumbnail_set_content_image(paths, directory, name)) return false;
-   if (gfx_thumbnail_has_file(primary, paths->content_path))
+   if ((!music || primary->music_player)
+         && gfx_thumbnail_has_file(primary, paths->content_path))
       gfx_thumbnail_reset(secondary);
-   else if (gfx_thumbnail_has_file(secondary, paths->content_path))
+   else if ((!music || secondary->music_player)
+         && gfx_thumbnail_has_file(secondary, paths->content_path))
       gfx_thumbnail_reset(primary);
    else
    {

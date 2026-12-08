@@ -4610,6 +4610,7 @@ static void materialui_browser_update(materialui_handle_t *mui,
    const char *directory = NULL, *name = NULL;
    char history_dir[DIR_MAX_LENGTH];
    gfx_media_playback_state_t state;
+   bool music_view;
    if (menu_media_controls_settings_active(&mui->media))
    {
       gfx_thumbnail_animate(&mui->browser_thumbnail, menu_driver_get_current_time());
@@ -4622,8 +4623,7 @@ static void materialui_browser_update(materialui_handle_t *mui,
       enum image_type_enum type = image_texture_get_type(item->path);
       if (item->type == FILE_TYPE_IMAGE || item->type == FILE_TYPE_IMAGEVIEWER
             || type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM
-            || ((open_history || (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS))
-               && menu_media_music_supported(item->path)))
+            || menu_media_music_supported(item->path))
       {
          directory = stack->list[stack->size - 1].path;
          name = item->path;
@@ -4648,9 +4648,12 @@ static void materialui_browser_update(materialui_handle_t *mui,
       mui->browser_path[0] = mui->browser_directory[0] = mui->browser_name[0] = '\0';
       return;
    }
+   music_view = (open_history || (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS))
+      && menu_media_music_supported(name);
    if (!string_is_equal(directory, mui->browser_directory)
          || !string_is_equal(name, mui->browser_name)
-         || mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN)
+         || mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN
+         || music_view != (mui->browser_thumbnail.music_player != NULL))
    {
       gfx_thumbnail_reset(&mui->browser_thumbnail);
       mui->browser_suspended = false;
@@ -4658,7 +4661,7 @@ static void materialui_browser_update(materialui_handle_t *mui,
       strlcpy(mui->browser_name, name, sizeof(mui->browser_name));
       fill_pathname_join_special(mui->browser_path, directory, name, sizeof(mui->browser_path));
 #ifdef HAVE_AUDIOMIXER
-      if (menu_media_music_supported(mui->browser_path))
+      if (music_view)
          gfx_thumbnail_request_music_file(mui->browser_path, &mui->browser_thumbnail);
       else
 #endif

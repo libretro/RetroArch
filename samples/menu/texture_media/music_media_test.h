@@ -247,10 +247,70 @@ static bool media_music_button(struct menu_state *menu_st,
    return true;
 }
 
+static bool media_music_browser_art(struct menu_state *menu_st, const char *path,
+      void (*draw)(struct menu_state*), bool (*ready)(struct menu_state*))
+{
+   char *directory = strdup(path);
+   file_list_t *list;
+   unsigned tick;
+   size_t row;
+   bool selected = false;
+   int64_t started = cpu_features_get_time_usec();
+   MUSIC_REQUIRE(directory && ready);
+   config_get_ptr()->uints.gfx_thumbnails = 3;
+   config_get_ptr()->bools.menu_rgui_inline_thumbnails = true;
+   path_basedir(directory);
+   MUSIC_REQUIRE(generic_action_ok_displaylist_push(NULL, directory,
+            MENU_ENUM_LABEL_FAVORITES_STR, FILE_TYPE_DIRECTORY, 0, 0,
+            ACTION_OK_DL_CONTENT_LIST) == 0);
+   free(directory);
+   for (tick = 0; tick < 4000 && menu_st->current_time_us - started < 10000000; tick++)
+   {
+      media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+      if (menu_dirwalk_pending() || MENU_ENTRIES_NEEDS_REFRESH(menu_st)) continue;
+      if (!selected)
+      {
+         file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+         if (stack && stack->size && menu_st->driver_ctx->populate_entries)
+         {
+            struct item_file *entry = &stack->list[stack->size - 1];
+            menu_st->flags &= ~MENU_ST_FLAG_PREVENT_POPULATE;
+            menu_st->driver_ctx->populate_entries(menu_st->userdata,
+                  entry->path, entry->label, entry->type);
+         }
+         list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+         for (row = 0; list && row < list->size; row++)
+            if (string_is_equal(list->list[row].path, path_basename(path))) break;
+         if (!list || row == list->size) continue;
+         menu_st->selection_ptr = row;
+         if (menu_st->driver_ctx->navigation_set)
+            menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
+         selected = true;
+      }
+      if (ready(menu_st)) break;
+   }
+   if (!ready(menu_st))
+      printf("artwork browser: selected=%u content=%s core=%s right=%s\n", selected,
+            menu_st->thumbnail_path_data->content_path, menu_st->thumbnail_path_data->content_core_name,
+            menu_st->thumbnail_path_data->right_path);
+   MUSIC_REQUIRE(ready(menu_st));
+   for (tick = 0; tick < 30; tick++) media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+   MUSIC_REQUIRE(ready(menu_st) && !retro_atomic_load_acquire_int(&music_news)
+         && !retro_atomic_load_acquire_int(&music_feeds)
+         && !retro_atomic_load_acquire_int(&music_observers));
+   if (getenv("MEDIA_TEST_GPU") && getenv("MEDIA_TEST_CAPTURE_DIR"))
+   {
+      unsigned nonblack = 0;
+      MUSIC_REQUIRE(media_native_startup_black(&nonblack));
+   }
+   puts("PASS: file browser shows embedded cover without a player, PCM decoding or visualizer");
+   return true;
+}
+
 static bool media_test_music(struct menu_state *menu_st, const char *path,
       void (*draw)(struct menu_state*),
       bool (*target_at)(struct menu_state*, gfx_media_target_t*),
-      menu_media_controls_t *media)
+      menu_media_controls_t *media, bool (*art_ready)(struct menu_state*))
 {
    unsigned i, changed;
    int feeds;
@@ -269,6 +329,8 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
    retro_atomic_int_init(&music_frees, 0);
    retro_atomic_int_init(&music_news, 0);
    retro_atomic_int_init(&music_bad_owner, 0);
+   if (getenv("MEDIA_TEST_MUSIC_ART"))
+      MUSIC_REQUIRE(media_music_browser_art(menu_st, path, draw, art_ready));
    MUSIC_REQUIRE(task_push_audio_mixer_load_and_play(path, NULL, NULL, false,
             AUDIO_MIXER_SLOT_SELECTION_MANUAL, 0));
    for (i = 0; i < 100; i++) media_music_pump(menu_st, draw, MENU_ACTION_NOOP);

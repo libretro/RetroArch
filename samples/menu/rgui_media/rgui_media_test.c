@@ -247,6 +247,14 @@ static const char *media_history_image(void *data)
 }
 
 #include "../texture_media/statusbars_test.h"
+#ifdef MEDIA_TEST_MUSIC
+static bool media_music_art_ready(struct menu_state *menu_st)
+{
+   rgui_t *rgui = (rgui_t*)menu_st->userdata;
+   return !(rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
+      && rgui->mini_thumbnail.is_valid;
+}
+#endif
 #include "../texture_media/music_media_test.h"
 
 int main(int argc, char **argv)
@@ -320,7 +328,7 @@ int main(int argc, char **argv)
    if (getenv("MEDIA_TEST_MUSIC"))
    {
       MEDIA_CHECK("music visualizer uses existing menu audio", media_test_music(menu_st,
-               argv[1], media_render, media_current_target, &rgui->media));
+               argv[1], media_render, media_current_target, &rgui->media, media_music_art_ready));
       goto cleanup;
    }
 #endif

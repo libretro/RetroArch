@@ -93,7 +93,8 @@ static void render(struct menu_state *menu_st)
    unsigned dims=native_gpu?video_driver_get_ui_dims():VIDEO_SCALE_PACK(640,480);
    if(native_gpu)menu_st->current_time_us=cpu_features_get_time_usec();
    else menu_st->current_time_us+=1000;
-   if(native_gpu)gfx_animation_update(menu_st->current_time_us,false,1.0f,dims);
+   if(native_gpu || getenv("MEDIA_TEST_MUSIC_ART"))
+      gfx_animation_update(menu_st->current_time_us,false,1.0f,dims);
    menu_st->driver_ctx->render(menu_st->userdata,dims,false);
    if(native_gpu)
    {
@@ -159,6 +160,19 @@ static bool test_current_target(struct menu_state *menu_st,
    return target->user && target->state;
 }
 
+#ifdef MEDIA_TEST_MUSIC
+static bool test_music_art_ready(struct menu_state *menu_st)
+{
+   test_viewer_t *v = (test_viewer_t*)menu_st->userdata;
+   gfx_thumbnail_t *t = test_thumbnail(v);
+#if !defined(TEST_MATERIALUI) && !defined(TEST_XMB)
+   /* Null video has no frame callback to publish bar visibility. */
+   if (!native_gpu)
+      v->show_thumbnail_bar = (v->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR) != 0;
+#endif
+   return !test_showing(v) && t->texture && !t->music_player && !t->anim_sess;
+}
+#endif
 #include "music_media_test.h"
 
 static int test_folder_stage(void *data)
@@ -335,7 +349,7 @@ int main(int argc,char **argv)
    if (getenv("MEDIA_TEST_MUSIC"))
    {
       CHECK("music visualizer uses existing menu audio", media_test_music(menu_st,
-               argv[1], render, test_current_target, &viewer->media));
+               argv[1], render, test_current_target, &viewer->media, test_music_art_ready));
       goto media_test_done;
    }
 #endif

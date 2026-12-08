@@ -89,6 +89,8 @@
 #include "../../../gfx/gfx_display.h"
 #include "../../../gfx/gfx_surface.h"
 #include "../../../tasks/tasks_internal.h"
+#include "../../../tasks/task_file_transfer.h"
+#include "../../../tasks/task_image_art.h"
 
 /* ---- deterministic clock ----------------------------------------- */
 
@@ -323,6 +325,7 @@ static int test_fails;
 
 static int cb_done;
 static int cb_bad_image;
+static size_t art_read, art_total;
 
 /* An 8-bit PNG says so in every format field: a driver reads a stray
  * fp16 or pix10 as half floats or packed 10-bit and sizes the texture
@@ -342,7 +345,8 @@ static void image_loaded_cb(retro_task_t *task,
 {
    struct texture_image *img = (struct texture_image*)task_data;
    (void)task;
-   (void)user_data;
+   if (user_data)
+      nbio_xfer_progress((nbio_handle_t*)task->state, &art_read, &art_total);
    if (error || !img || img->width != FIX_W || img->height != FIX_H
          || !img->pixels || !image_format_fields_clear(img))
       cb_bad_image++;
@@ -442,6 +446,80 @@ static retro_time_t pump_and_measure(int expect, int skip,
    return worst;
 }
 
+static bool write_flac_art(void)
+{
+   uint8_t header[42], picture[36], copy[512];
+   FILE *png = fopen("slice_fixture.png", "rb");
+   FILE *flac;
+   long size;
+   size_t n;
+   if (!png) return false;
+   fseek(png, 0, SEEK_END); size = ftell(png); rewind(png);
+   flac = fopen("slice_art.flac", "wb");
+   if (!flac) { fclose(png); return false; }
+   memset(header, 0, sizeof(header));
+   memcpy(header, "fLaC", 4); header[7] = 34;
+   fwrite(header, 1, sizeof(header), flac);
+   memset(picture, 0, sizeof(picture));
+   picture[0] = 0x86;
+   picture[1] = (uint8_t)((size + 32) >> 16);
+   picture[2] = (uint8_t)((size + 32) >> 8);
+   picture[3] = (uint8_t)(size + 32);
+   put_be32(picture + 4, 3);
+   put_be32(picture + 32, (uint32_t)size);
+   fwrite(picture, 1, sizeof(picture), flac);
+   while ((n = fread(copy, 1, sizeof(copy), png)) != 0)
+      fwrite(copy, 1, n, flac);
+   fclose(png);
+   /* The decoder must finish from metadata, without touching this tail. */
+   fseek(flac, 8 * 1024 * 1024, SEEK_CUR); fputc(0, flac);
+   fclose(flac);
+   flac = fopen("slice_no_art.flac", "wb");
+   if (!flac) return false;
+   header[4] = 0x80;
+   fwrite(header, 1, sizeof(header), flac); fclose(flac);
+   return true;
+}
+
+static void flac_art_parser(void)
+{
+   uint8_t data[128];
+   task_image_art_t art;
+   size_t avail;
+   int result;
+   bool frontier = true;
+   memset(data, 0, sizeof(data));
+   memcpy(data, "fLaC", 4); data[7] = 34;
+   data[42] = 6; data[45] = 40;
+   put_be32(data + 46, 4); put_be32(data + 74, 8);
+   memcpy(data + 78, "\x89PNG\r\n\x1a\n", 8);
+   data[86] = 0x86; data[89] = 35;
+   put_be32(data + 90, 3); put_be32(data + 118, 3);
+   data[122] = 255; data[123] = 216; data[124] = 255;
+   memset(&art, 0, sizeof(art));
+   for (avail = 0; avail <= 125; avail++)
+   {
+      do { result = task_image_art_scan(&art, data, 125, avail); }
+      while (result == 2);
+      if (avail < 125 && result != 0) frontier = false;
+   }
+   CHECK(frontier, "artwork waits at the available byte frontier");
+   CHECK(result == 1 && art.offset == 122 && art.size == 3
+         && art.type == IMAGE_TYPE_JPEG, "front cover wins over an earlier picture without copying");
+   memset(&art, 0, sizeof(art));
+   data[42] = 0x86;
+   do { result = task_image_art_scan(&art, data, 86, 86); } while (result == 2);
+   CHECK(result == 1 && art.offset == 78 && art.size == 8,
+         "non-front artwork is a fallback");
+   memset(&art, 0, sizeof(art)); put_be32(data + 50, 0xffffffffu);
+   do { result = task_image_art_scan(&art, data, 86, 86); } while (result == 2);
+   CHECK(result == -1, "malformed picture lengths are rejected");
+   memset(&art, 0, sizeof(art));
+   CHECK(task_image_art_scan(&art, data, 3, 3) == -1, "truncated FLAC is rejected");
+   CHECK(task_image_art_path("album.FLAC") && !task_image_art_path("album.flac.png"),
+         "artwork suffix detection is case independent and exact");
+}
+
 int main(void)
 {
    if (!write_fixture_png("slice_fixture.png"))
@@ -450,6 +528,8 @@ int main(void)
       return 1;
    }
 
+   flac_art_parser();
+   CHECK(write_flac_art(), "embedded artwork fixtures created");
    task_queue_init(false, NULL);   /* the regular gather is the unit */
 
    /* ---- eight concurrent decodes: bounded, not multiplied ---- */
@@ -526,8 +606,27 @@ int main(void)
       CHECK(!task_image_set_tag(NULL, &tag), "a set tag is only a set's");
    }
 
+   cb_done = cb_bad_image = 0;
+   CHECK(!task_push_image_load("slice_audio.wav", false, 0, 0, image_loaded_cb, NULL),
+         "unsupported artwork does not queue an audio-file read");
+   CHECK(task_push_image_load("slice_art.flac", false, 0, 0, image_loaded_cb, (void*)1),
+         "embedded artwork load queued");
+   pump_and_measure(1, 0, NULL);
+   CHECK(cb_done == 1 && cb_bad_image == 0, "single artwork task decodes the embedded PNG");
+   CHECK(art_read < art_total / 2, "artwork load never reads the audio tail");
+   {
+      const char *paths[4] = { "slice_art.flac", "slice_no_art.flac",
+         "slice_art.flac", "no_such_file.flac" };
+      set_seen = set_good = set_null = set_probe_still = 0;
+      CHECK(task_push_image_load_set(paths, NULL, 4, 0, 0, 0, set_item_cb, 88),
+            "embedded artwork set queued");
+      set_pump();
+      CHECK(set_seen == 4 && set_good == 2 && set_null == 2,
+            "batched artwork decodes; missing artwork stays empty");
+   }
    task_queue_deinit();
    remove("slice_fixture.png");
+   remove("slice_art.flac"); remove("slice_no_art.flac");
 
    if (test_fails)
    {
