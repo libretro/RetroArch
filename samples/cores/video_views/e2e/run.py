@@ -1806,6 +1806,8 @@ SCREEN_HISTORY_BUILT_RE = re.compile(r'shader preset built: screen_history\.')
 SCREEN_ASPECT_BUILT_RE = re.compile(r'shader preset built: screen_aspect\.')
 SCREEN_ONCE_BUILT_RE = re.compile(r'shader preset built: screen_once\.')
 SCREEN_SIZE_BUILT_RE = re.compile(r'shader preset built: screen_size\.')
+SCREEN_SIZE_UBO_BUILT_RE = re.compile(
+    r'shader preset built: screen_size_ubo\.')
 # noshader_restart's restart, then screen_a built by the new driver
 SCREEN_A_RESTARTED_RE = re.compile(SCREENS_RESTARTED_RE.pattern + r'[\s\S]*'
                                    + SCREEN_A_BUILT_RE.pattern)
@@ -2204,6 +2206,15 @@ SCREEN_IMAGE_SHADER_CASES = [
       'files': {CORE_FILE: 'video_screen3_shader = "{screen_size}"\n'
                            'video_screen3_display = "both"\n'},
       'until': SCREEN_SIZE_BUILT_RE}),
+    # The same with the sizes in the UBO
+    ('screens-shader-image-both-size-ubo', 'image',
+     [(680, 480, GREEN)] + image_centres(SCREENS_IMAGE_BESIDE, (GREEN,) * 4),
+     {'preset': True, 'window': (GREEN,) * 4, 'window_wait': True,
+      'drivers': ('glcore', 'vulkan', 'd3d11'),
+      'settings': {'video_windows_enable': 'true'},
+      'files': {CORE_FILE: 'video_screen3_shader = "{screen_size_ubo}"\n'
+                           'video_screen3_display = "both"\n'},
+      'until': SCREEN_SIZE_UBO_BUILT_RE}),
 ]
 # On SCREEN_OWN_FILTER_DRIVERS: screen_b sets no filter, so SHARP's
 # Bottom samples it nearest beside Top's main preset, Bilinear Filtering
@@ -4745,6 +4756,7 @@ def screen_own_paths(driver):
     there, {screen_lut}, {screen_feedback}, which reads its own feedback,
     {screen_once}, green where it ran a frame before, else red,
     {screen_size}, green where it draws at its OutputSize,
+    {screen_size_ubo}, screen_size with the sizes in its UBO,
     {screen_subframe}, which reads its sub-frames, {screen_history}, which keeps history, {screen_history_unspec}, gl's
     screen_history with no filter set, {screen_aspect}, which shows
     OriginalAspect, {screen_alias}, whose passes
@@ -4767,6 +4779,7 @@ def screen_own_paths(driver):
             'screen_feedback': os.path.join(HERE, 'screen_feedback' + ext),
             'screen_once': os.path.join(HERE, 'screen_once.slangp'),
             'screen_size': os.path.join(HERE, 'screen_size.slangp'),
+            'screen_size_ubo': os.path.join(HERE, 'screen_size_ubo.slangp'),
             'screen_subframe': os.path.join(HERE, 'screen_subframe.slangp'),
             'screen_history': os.path.join(HERE, 'screen_history' + ext),
             'screen_history_unspec': os.path.join(
