@@ -193,7 +193,7 @@ jobs:
     name: Desktop headset output with the in-tree loader
     runs-on: ubuntu-latest
     env:
-      APT_PKGS: build-essential pkg-config libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev libx11-dev libx11-xcb-dev libxext-dev libxcursor-dev libxi-dev libxfixes-dev libxrender-dev libxss-dev libxtst-dev libxrandr-dev libxinerama-dev libxxf86vm-dev libxv-dev libxkbcommon-dev libwayland-dev wayland-protocols libdrm-dev libgbm-dev libasound2-dev libpulse-dev libudev-dev libusb-1.0-0-dev libvulkan-dev libdbus-1-dev zlib1g-dev cmake ninja-build xvfb xauth openbox weston mesa-vulkan-drivers
+      APT_PKGS: build-essential pkg-config libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev libx11-dev libx11-xcb-dev libxext-dev libxcursor-dev libxi-dev libxfixes-dev libxrender-dev libxss-dev libxtst-dev libxrandr-dev libxinerama-dev libxxf86vm-dev libxv-dev libxkbcommon-dev libwayland-dev wayland-protocols libdrm-dev libgbm-dev libasound2-dev libpulse-dev libudev-dev libusb-1.0-0-dev libvulkan-dev libdbus-1-dev dbus zlib1g-dev cmake ninja-build xvfb xauth openbox weston mesa-vulkan-drivers
     timeout-minutes: 30
 
     steps:
@@ -280,7 +280,10 @@ jobs:
              LSAN_OPTIONS=suppressions=../../gfx/display_servers_sdl3_live/lsan.supp \
              timeout 120 ./sdl3_lend_test
           make clean all SANITIZER=thread
-          TSAN_OPTIONS=halt_on_error=1 timeout 120 ./sdl3_lend_test
+          # Under a session bus, as SDL finds one on most desktops
+          dbus-run-session -- env \
+             TSAN_OPTIONS=halt_on_error=1:suppressions=$PWD/tsan.supp \
+             timeout 120 ./sdl3_lend_test
           make clean
           echo "[pass] sdl3_lend_test"
 
