@@ -1841,6 +1841,15 @@ unsigned config_keychain_reapply(void);
 int8_t config_save_overrides(enum override_type type,
       void *data, bool remove, const char *path);
 
+/* Backdrop presets hold the backdrop image and placement: OVERRIDE_NONE
+ * is the global one. The most specific found is loaded at content
+ * start, over the defaults. */
+bool config_backdrop_preset_path(char *s, size_t len,
+      enum override_type type, const char *core_name);
+void config_load_backdrop_preset(const char *core_name);
+bool config_save_backdrop_preset(enum override_type type,
+      const char *core_name, bool remove);
+
 /* Replaces currently loaded configuration file with
  * another one. Will load a dummy core to flush state
  * properly. */

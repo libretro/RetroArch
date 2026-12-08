@@ -46,6 +46,9 @@ S_BOOL(video_backdrop_download, VIDEO_BACKDROP_DOWNLOAD,
       DEFAULT_VIDEO_BACKDROP_DOWNLOAD, SD_FLAG_NONE, 0, 0,
       "Download Missing Backdrop",
       "When Auto-Load finds no image for the game, identify it as the content scanner does and download its box art from the thumbnail server into '[content folder]/[game].png' in the Backdrops directory.")
+/* The image and placement are kept in backdrop presets, not in the
+ * main configuration. */
+#ifndef SETTINGS_DEF_CONFIG_PASS
 S_PATH_DS(path_video_backdrop, VIDEO_BACKDROP,
       "video_backdrop",
       directory_backdrop, SD_FLAG_NONE, 0, "png", NULL, 0,
@@ -96,6 +99,39 @@ S_FLOAT_EX(video_backdrop_opacity, VIDEO_BACKDROP_OPACITY,
       DEFAULT_VIDEO_BACKDROP_OPACITY, "%.3f", SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0.0, 1.0, 0.010, setting_action_ok_uint, NULL, NULL, NULL, NULL, NULL, 0,
       "Backdrop Opacity",
       "Modify the opacity level of the backdrop image.")
+#endif
+S_ACTION_EX(VIDEO_BACKDROP_PRESET_SAVE_GLOBAL,
+      "video_backdrop_preset_save_global", SD_FLAG_NONE, NULL, NULL, CMD_EVENT_BACKDROP_PRESET_SAVE_GLOBAL,
+      "Save Global Backdrop Preset",
+      "Save the backdrop image and placement for all content without a core, content directory or game preset.")
+S_ACTION_EX(VIDEO_BACKDROP_PRESET_SAVE_CORE,
+      "video_backdrop_preset_save_core", SD_FLAG_NONE, NULL, NULL, CMD_EVENT_BACKDROP_PRESET_SAVE_CORE,
+      "Save Core Backdrop Preset",
+      "Save the backdrop image and placement for all content run with this core.")
+S_ACTION_EX(VIDEO_BACKDROP_PRESET_SAVE_CONTENT_DIR,
+      "video_backdrop_preset_save_content_dir", SD_FLAG_NONE, NULL, NULL, CMD_EVENT_BACKDROP_PRESET_SAVE_CONTENT_DIR,
+      "Save Content Directory Backdrop Preset",
+      "Save the backdrop image and placement for all content in the same directory as the current file.")
+S_ACTION_EX(VIDEO_BACKDROP_PRESET_SAVE_GAME,
+      "video_backdrop_preset_save_game", SD_FLAG_NONE, NULL, NULL, CMD_EVENT_BACKDROP_PRESET_SAVE_GAME,
+      "Save Game Backdrop Preset",
+      "Save the backdrop image and placement for the current content only.")
+S_ACTION_EX(VIDEO_BACKDROP_PRESET_REMOVE_GLOBAL,
+      "video_backdrop_preset_remove_global", SD_FLAG_NONE, NULL, NULL, CMD_EVENT_BACKDROP_PRESET_REMOVE_GLOBAL,
+      "Remove Global Backdrop Preset",
+      "Delete the global backdrop preset.")
+S_ACTION_EX(VIDEO_BACKDROP_PRESET_REMOVE_CORE,
+      "video_backdrop_preset_remove_core", SD_FLAG_NONE, NULL, NULL, CMD_EVENT_BACKDROP_PRESET_REMOVE_CORE,
+      "Remove Core Backdrop Preset",
+      "Delete the backdrop preset for this core.")
+S_ACTION_EX(VIDEO_BACKDROP_PRESET_REMOVE_CONTENT_DIR,
+      "video_backdrop_preset_remove_content_dir", SD_FLAG_NONE, NULL, NULL, CMD_EVENT_BACKDROP_PRESET_REMOVE_CONTENT_DIR,
+      "Remove Content Directory Backdrop Preset",
+      "Delete the backdrop preset for the current content directory.")
+S_ACTION_EX(VIDEO_BACKDROP_PRESET_REMOVE_GAME,
+      "video_backdrop_preset_remove_game", SD_FLAG_NONE, NULL, NULL, CMD_EVENT_BACKDROP_PRESET_REMOVE_GAME,
+      "Remove Game Backdrop Preset",
+      "Delete the backdrop preset for the current content.")
 S_ACTION_EX(BACKDROP_SETTINGS,
       "backdrop_settings", SD_FLAG_NONE, NULL, NULL, 0,
       "Backdrop",

@@ -1036,6 +1036,46 @@ CFG_ROW_STRUCT(float, float)
 CFG_ROW_STRUCT(uint, unsigned)
 CFG_ROW_STRUCT(int, int)
 
+/* The backdrop's placement, kept in backdrop presets rather than in
+ * the main configuration; the image path is handled with them. */
+enum config_backdrop_kind
+{
+   CFG_BACKDROP_UINT = 0,
+   CFG_BACKDROP_FLOAT
+};
+
+static const struct config_backdrop_row
+{
+   const char *key;
+   size_t offset;
+   float def;
+   uint8_t kind;
+} config_backdrop_rows[] = {
+   { "video_backdrop_scale", offsetof(settings_t, uints.video_backdrop_scale),
+      DEFAULT_VIDEO_BACKDROP_SCALE, CFG_BACKDROP_UINT },
+   { "video_backdrop_zoom", offsetof(settings_t, floats.video_backdrop_zoom),
+      DEFAULT_VIDEO_BACKDROP_ZOOM, CFG_BACKDROP_FLOAT },
+   { "video_backdrop_split_center",
+      offsetof(settings_t, floats.video_backdrop_split_center),
+      DEFAULT_VIDEO_BACKDROP_SPLIT_CENTER, CFG_BACKDROP_FLOAT },
+   { "video_backdrop_split_repeat",
+      offsetof(settings_t, floats.video_backdrop_split_repeat),
+      DEFAULT_VIDEO_BACKDROP_SPLIT_REPEAT, CFG_BACKDROP_FLOAT },
+   { "video_backdrop_align", offsetof(settings_t, uints.video_backdrop_align),
+      DEFAULT_VIDEO_BACKDROP_ALIGN, CFG_BACKDROP_UINT },
+   { "video_backdrop_offset_x",
+      offsetof(settings_t, floats.video_backdrop_offset_x),
+      DEFAULT_VIDEO_BACKDROP_OFFSET_X, CFG_BACKDROP_FLOAT },
+   { "video_backdrop_offset_y",
+      offsetof(settings_t, floats.video_backdrop_offset_y),
+      DEFAULT_VIDEO_BACKDROP_OFFSET_Y, CFG_BACKDROP_FLOAT },
+   { "video_backdrop_wrap", offsetof(settings_t, uints.video_backdrop_wrap),
+      DEFAULT_VIDEO_BACKDROP_WRAP, CFG_BACKDROP_UINT },
+   { "video_backdrop_opacity",
+      offsetof(settings_t, floats.video_backdrop_opacity),
+      DEFAULT_VIDEO_BACKDROP_OPACITY, CFG_BACKDROP_FLOAT }
+};
+
 /* The tables end in an empty row, so that none is empty. */
 #define CONFIG_ROWS_ADD(kind, type) \
 static unsigned config_##kind##_rows_add( \
@@ -2232,7 +2272,6 @@ static struct config_path_setting *populate_settings_path(
    SETTING_PATH("video_xess_directory",          settings->paths.directory_xess, true, NULL, true);
 #endif
    SETTING_PATH("video_filter",                  settings->paths.path_softfilter_plugin, false, NULL, true);
-   SETTING_PATH("video_backdrop",                settings->paths.path_video_backdrop, false, NULL, true);
    SETTING_PATH("video_font_path",               settings->paths.path_font, false, NULL, true);
 #ifdef HAVE_VULKAN_CUSTOM_DRIVER
    SETTING_PATH("video_vulkan_driver_path",      settings->paths.path_vulkan_driver, false, NULL, true);
@@ -6058,6 +6097,21 @@ void config_set_video_menu_xr(const video_screen_xr_t *values)
  *
  * Set 'default' configuration values.
  **/
+static void config_backdrop_defaults(settings_t *settings)
+{
+   size_t i;
+   *settings->paths.path_video_backdrop = '\0';
+   for (i = 0; i < ARRAY_SIZE(config_backdrop_rows); i++)
+   {
+      const struct config_backdrop_row *r = &config_backdrop_rows[i];
+      void *p = (uint8_t*)settings + r->offset;
+      if (r->kind == CFG_BACKDROP_UINT)
+         *(unsigned*)p = (unsigned)r->def;
+      else
+         *(float*)p    = r->def;
+   }
+}
+
 void config_set_defaults(settings_t *target)
 {
    size_t i;
@@ -6496,7 +6550,7 @@ void config_set_defaults(settings_t *target)
    *settings->paths.path_cheat_database    = '\0';
    *settings->paths.path_cheat_user        = '\0';
    *settings->paths.path_menu_wallpaper    = '\0';
-   *settings->paths.path_video_backdrop    = '\0';
+   config_backdrop_defaults(settings);
    *settings->paths.path_rgui_theme_preset = '\0';
    *settings->paths.path_content_database  = '\0';
    *settings->paths.path_overlay           = '\0';
@@ -8694,6 +8748,110 @@ bool config_load_override_file(const char *config_path)
  *
  * Returns: false if there was an error.
  */
+bool config_backdrop_preset_path(char *s, size_t len,
+      enum override_type type, const char *core_name)
+{
+   char dir[DIR_MAX_LENGTH];
+   char name[NAME_MAX_LENGTH];
+   const char *content = path_get(RARCH_PATH_BASENAME);
+
+   fill_pathname_application_special(dir, sizeof(dir),
+         APPLICATION_SPECIAL_DIRECTORY_CONFIG);
+   if (type == OVERRIDE_NONE)
+   {
+      fill_pathname_join_special(s, dir,
+            "global" FILE_PATH_BACKDROP_EXTENSION, len);
+      return true;
+   }
+   if (!core_name || !*core_name)
+      return false;
+   if (type == OVERRIDE_CORE)
+      strlcpy(name, core_name, sizeof(name));
+   else if (!content || !*content)
+      return false;
+   else if (type == OVERRIDE_CONTENT_DIR)
+      fill_pathname_parent_dir_name(name, content, sizeof(name));
+   else
+      strlcpy(name, path_basename_nocompression(content), sizeof(name));
+   if (!*name)
+      return false;
+   fill_pathname_join_special_ext(s, dir, core_name, name,
+         FILE_PATH_BACKDROP_EXTENSION, len);
+   return true;
+}
+
+void config_load_backdrop_preset(const char *core_name)
+{
+   static const enum override_type types[] = {
+      OVERRIDE_GAME, OVERRIDE_CONTENT_DIR, OVERRIDE_CORE, OVERRIDE_NONE
+   };
+   char path[PATH_MAX_LENGTH];
+   settings_t *settings = config_st;
+   config_file_t *conf  = NULL;
+   size_t i;
+
+   config_backdrop_defaults(settings);
+   for (i = 0; i < ARRAY_SIZE(types); i++)
+      if (     config_backdrop_preset_path(path, sizeof(path), types[i],
+                  core_name)
+            && path_is_valid(path))
+         break;
+   if (     i == ARRAY_SIZE(types)
+         || !(conf = config_file_new_from_path_to_string(path)))
+      return;
+
+   RARCH_LOG("[Backdrop] Preset \"%s\".\n", path);
+   config_get_path(conf, "video_backdrop",
+         settings->paths.path_video_backdrop,
+         sizeof(settings->paths.path_video_backdrop));
+   for (i = 0; i < ARRAY_SIZE(config_backdrop_rows); i++)
+   {
+      const struct config_backdrop_row *r = &config_backdrop_rows[i];
+      void *p = (uint8_t*)settings + r->offset;
+      if (r->kind == CFG_BACKDROP_UINT)
+         config_get_uint(conf, r->key, (unsigned*)p);
+      else
+         config_get_float(conf, r->key, (float*)p);
+   }
+   config_file_free(conf);
+}
+
+bool config_save_backdrop_preset(enum override_type type,
+      const char *core_name, bool remove)
+{
+   char path[PATH_MAX_LENGTH];
+   char dir[DIR_MAX_LENGTH];
+   settings_t *settings = config_st;
+   config_file_t *conf  = NULL;
+   bool ret;
+   size_t i;
+
+   if (!config_backdrop_preset_path(path, sizeof(path), type, core_name))
+      return false;
+   if (remove)
+      return filestream_delete(path) == 0;
+
+   fill_pathname_basedir(dir, path, sizeof(dir));
+   if (!path_is_directory(dir) && !path_mkdir(dir))
+      return false;
+   if (!(conf = config_file_new_alloc()))
+      return false;
+   config_set_path(conf, "video_backdrop",
+         settings->paths.path_video_backdrop);
+   for (i = 0; i < ARRAY_SIZE(config_backdrop_rows); i++)
+   {
+      const struct config_backdrop_row *r = &config_backdrop_rows[i];
+      const void *p = (const uint8_t*)settings + r->offset;
+      if (r->kind == CFG_BACKDROP_UINT)
+         config_set_uint(conf, r->key, *(const unsigned*)p);
+      else
+         config_set_float(conf, r->key, *(const float*)p);
+   }
+   ret = config_file_write(conf, path, true);
+   config_file_free(conf);
+   return ret;
+}
+
 bool config_unload_override(void)
 {
    bool loaded;

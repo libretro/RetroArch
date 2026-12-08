@@ -27,6 +27,7 @@
 #include <net/net_http.h>
 #include <queues/task_queue.h>
 #include <retro_atomic.h>
+#include <streams/file_stream.h>
 #include <streams/interface_stream.h>
 #include <string/stdstring.h>
 
@@ -46,6 +47,8 @@
 #define BACKDROP_DL_SYSTEMS   8
 /* libretro's server, then its GitHub mirror of the same art */
 #define BACKDROP_DL_HOSTS     2
+/* Repository symlinks followed for one name */
+#define BACKDROP_DL_LINKS     4
 
 enum backdrop_dl_status
 {
@@ -66,14 +69,18 @@ typedef struct backdrop_dl
    unsigned system_count;
    unsigned cur;      /* system looked up, or fetched from */
    unsigned host;
+   unsigned links;    /* symlinks followed for this name */
    int matched;       /* system the database named the game in, or -1 */
    enum backdrop_dl_status status;
    char systems[BACKDROP_DL_SYSTEMS][NAME_MAX_LENGTH];
    char content[PATH_MAX_LENGTH];
    char stem[NAME_MAX_LENGTH];
    char out[PATH_MAX_LENGTH];
+   char part[PATH_MAX_LENGTH]; /* the download, until it is checked */
    char rdb_dir[DIR_MAX_LENGTH];
    char name[NAME_MAX_LENGTH];
+   char link[NAME_MAX_LENGTH]; /* a symlink's target, while followed */
+   char file[NAME_MAX_LENGTH]; /* the file name last asked for */
    char serial[256];
    char path[PATH_MAX_LENGTH];
    char url[2048];
@@ -186,14 +193,14 @@ static bool backdrop_dl_lookup(backdrop_dl_t *dl, const char *system)
 static bool backdrop_dl_url(backdrop_dl_t *dl, const char *system,
       const char *name)
 {
-   char file[NAME_MAX_LENGTH];
+   char *file = dl->file;
    char repo[NAME_MAX_LENGTH];
    char *p;
    int n;
 
    /* The server's names follow the thumbnail convention: these
     * characters become underscores (gfx_thumbnail_get_img_name) */
-   strlcpy(file, name, sizeof(file));
+   strlcpy(file, name, sizeof(dl->file));
    while ((p = strpbrk(file, "&*/:`\"<>?\\|")))
       *p = '_';
 
@@ -217,6 +224,73 @@ static bool backdrop_dl_url(backdrop_dl_t *dl, const char *system,
    return *dl->url != '\0';
 }
 
+/* 1 when the download is a whole PNG; 2 when it is a repository
+ * symlink, as the GitHub mirror serves one: its target's name, now in
+ * dl->link; 0 for anything else, such as a cut file or a link to
+ * itself */
+static int backdrop_dl_check(backdrop_dl_t *dl)
+{
+   static const uint8_t sig[8] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n' };
+   void *buf   = NULL;
+   int64_t len = 0;
+   int ret     = 0;
+   const uint8_t *b;
+
+   if (!filestream_read_file(dl->part, &buf, &len) || !buf)
+      return 0;
+   b = (const uint8_t*)buf;
+   if (len >= 8 && !memcmp(b, sig, sizeof(sig)))
+   {
+      /* IHDR first, then chunks that fit the file up to IEND */
+      size_t pos = 8;
+      while (pos + 12 <= (size_t)len)
+      {
+         uint32_t n = ((uint32_t)b[pos]     << 24)
+                    | ((uint32_t)b[pos + 1] << 16)
+                    | ((uint32_t)b[pos + 2] <<  8)
+                    |  (uint32_t)b[pos + 3];
+         if (n > (size_t)len - pos - 12)
+            break;
+         if (pos == 8 && memcmp(b + pos + 4, "IHDR", 4))
+            break;
+         if (!memcmp(b + pos + 4, "IEND", 4))
+         {
+            ret = 1;
+            break;
+         }
+         pos += 12 + n;
+      }
+   }
+   else if (len > 4 && (size_t)len < sizeof(dl->link))
+   {
+      char target[NAME_MAX_LENGTH];
+      const char *base;
+      char *end;
+      size_t i;
+
+      strlcpy(target, (const char*)b, sizeof(target));
+      string_trim_whitespace_right(target);
+      for (i = 0; target[i]; i++)
+         if ((unsigned char)target[i] < 0x20)
+            break;
+      base = path_basename(target);
+      if (     !target[i]
+            && (end = (char*)strrchr(base, '.'))
+            && string_is_equal_noncase(end, ".png")
+            && end > base)
+      {
+         *end = '\0';
+         if (!string_is_equal(base, dl->file))
+         {
+            strlcpy(dl->link, base, sizeof(dl->link));
+            ret = 2;
+         }
+      }
+   }
+   free(buf);
+   return ret;
+}
+
 static void cb_http_backdrop_dl(retro_task_t *task, void *task_data,
       void *user_data, const char *err)
 {
@@ -238,6 +312,8 @@ static void cb_http_backdrop_dl(retro_task_t *task, void *task_data,
  * host, or without one the file's own name in each system */
 static bool backdrop_dl_next(backdrop_dl_t *dl)
 {
+   dl->links   = 0;
+   *dl->link   = '\0';
    if (++dl->host < BACKDROP_DL_HOSTS)
       return true;
    dl->host = 0;
@@ -250,7 +326,8 @@ static void backdrop_dl_fetch(retro_task_t *task, backdrop_dl_t *dl)
 {
    const char *system = dl->systems[dl->matched >= 0
       ? (unsigned)dl->matched : dl->cur];
-   const char *name   = dl->matched >= 0 ? dl->name : dl->stem;
+   const char *name   = *dl->link   ? dl->link
+                      : dl->matched >= 0 ? dl->name : dl->stem;
 
    if (!backdrop_dl_url(dl, system, name))
    {
@@ -261,7 +338,7 @@ static void backdrop_dl_fetch(retro_task_t *task, backdrop_dl_t *dl)
    retro_atomic_store_release_int(&dl->http_done, 0);
    retro_atomic_store_release_int(&dl->http_ok, 0);
    if (!(dl->http_task = (retro_task_t*)task_push_http_download_file(
-         dl->url, dl->out, true, NULL, cb_http_backdrop_dl, dl)))
+         dl->url, dl->part, true, NULL, cb_http_backdrop_dl, dl)))
       retro_atomic_store_release_int(&dl->http_done, 1);
    dl->status = BACKDROP_DL_WAIT;
 }
@@ -335,9 +412,31 @@ static void task_backdrop_dl_handler(retro_task_t *task)
             return;
          if (retro_atomic_load_acquire_int(&dl->http_ok))
          {
-            RARCH_LOG("[Backdrop] Downloaded \"%s\".\n", dl->out);
-            ok = true;
-            break;
+            switch (backdrop_dl_check(dl))
+            {
+               case 1:
+                  /* Over a broken one Auto-Load passed by */
+                  filestream_delete(dl->out);
+                  if (filestream_rename(dl->part, dl->out) == 0)
+                  {
+                     RARCH_LOG("[Backdrop] Downloaded \"%s\".\n", dl->out);
+                     ok = true;
+                  }
+                  break;
+               case 2:
+                  if (dl->links++ < BACKDROP_DL_LINKS)
+                  {
+                     dl->status = BACKDROP_DL_FETCH;
+                     return;
+                  }
+                  break;
+               default:
+                  RARCH_WARN("[Backdrop] \"%s\" is not a PNG image.\n",
+                        dl->url);
+                  break;
+            }
+            if (ok)
+               break;
          }
          dl->status = backdrop_dl_next(dl)
             ? BACKDROP_DL_FETCH : BACKDROP_DL_END;
@@ -351,6 +450,8 @@ static void task_backdrop_dl_handler(retro_task_t *task)
 finished:
    if (!ok)
       task_set_error(task, strdup("No box art found."));
+   if (dl && path_is_valid(dl->part))
+      filestream_delete(dl->part);
    free(dl);
    task->state = NULL;
    task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
@@ -378,6 +479,8 @@ bool task_push_backdrop_download(const char *content, const char *out,
 
    strlcpy(dl->content, content, sizeof(dl->content));
    strlcpy(dl->out, out, sizeof(dl->out));
+   strlcpy(dl->part, out, sizeof(dl->part));
+   strlcat(dl->part, ".part", sizeof(dl->part));
    if (rdb_dir)
       strlcpy(dl->rdb_dir, rdb_dir, sizeof(dl->rdb_dir));
    fill_pathname_base(dl->stem, out, sizeof(dl->stem));

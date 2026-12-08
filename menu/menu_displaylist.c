@@ -14249,6 +14249,45 @@ unsigned menu_displaylist_build_list(
             }
             count += menu_displaylist_parse_settings_rows(list, settings,
                   backdrop_place_rows, (unsigned)ARRAY_SIZE(backdrop_place_rows));
+#ifdef HAVE_CONFIGFILE
+            if (!settings->bools.kiosk_mode_enable)
+            {
+               static const enum override_type types[] = {
+                  OVERRIDE_NONE, OVERRIDE_CORE, OVERRIDE_CONTENT_DIR,
+                  OVERRIDE_GAME
+               };
+               static const enum msg_hash_enums saves[] = {
+                  MENU_ENUM_LABEL_VIDEO_BACKDROP_PRESET_SAVE_GLOBAL,
+                  MENU_ENUM_LABEL_VIDEO_BACKDROP_PRESET_SAVE_CORE,
+                  MENU_ENUM_LABEL_VIDEO_BACKDROP_PRESET_SAVE_CONTENT_DIR,
+                  MENU_ENUM_LABEL_VIDEO_BACKDROP_PRESET_SAVE_GAME
+               };
+               static const enum msg_hash_enums removes[] = {
+                  MENU_ENUM_LABEL_VIDEO_BACKDROP_PRESET_REMOVE_GLOBAL,
+                  MENU_ENUM_LABEL_VIDEO_BACKDROP_PRESET_REMOVE_CORE,
+                  MENU_ENUM_LABEL_VIDEO_BACKDROP_PRESET_REMOVE_CONTENT_DIR,
+                  MENU_ENUM_LABEL_VIDEO_BACKDROP_PRESET_REMOVE_GAME
+               };
+               const char *core_name =
+                  runloop_state_get_ptr()->system.info.library_name;
+               char preset[PATH_MAX_LENGTH];
+               size_t i;
+
+               for (i = 0; i < ARRAY_SIZE(types); i++)
+               {
+                  if (!config_backdrop_preset_path(preset, sizeof(preset),
+                           types[i], core_name))
+                     continue;
+                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list, saves[i],
+                           PARSE_ACTION, false) == 0)
+                     count++;
+                  if (     path_is_valid(preset)
+                        && MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
+                           removes[i], PARSE_ACTION, false) == 0)
+                     count++;
+               }
+            }
+#endif
          }
          break;
       case DISPLAYLIST_LATENCY_SETTINGS_LIST:

@@ -27,6 +27,7 @@
 #include <retro_miscellaneous.h>
 #include <string/stdstring.h>
 #include <file/file_path.h>
+#include <streams/file_stream.h>
 #include <retro_math.h>
 #include <memalign.h>
 #include <retro_timers.h>
@@ -4622,8 +4623,48 @@ static uint32_t video_driver_backdrop_hash(uint32_t h, const char *s)
    return (h * 33) ^ 0xFF;
 }
 
+/* Whether the image file at @path is there and not plainly broken:
+ * a PNG must be whole up to its IEND chunk, a JPEG start as one, and
+ * anything else hold more than a header's worth */
+static bool video_driver_backdrop_image_ok(const char *path)
+{
+   static const uint8_t png[8] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n' };
+   uint8_t head[8];
+   uint8_t tail[12];
+   int64_t size;
+   bool ok       = false;
+   RFILE *f      = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   const char *ext;
+
+   if (!f)
+      return false;
+   ext  = path_get_extension(path);
+   size = filestream_get_size(f);
+   if (size >= (int64_t)(sizeof(head) + sizeof(tail))
+         && filestream_read(f, head, sizeof(head)) == sizeof(head))
+   {
+      if (string_is_equal_noncase(ext, "png"))
+         ok =     !memcmp(head, png, sizeof(png))
+               && filestream_seek(f, size - (int64_t)sizeof(tail),
+                     RETRO_VFS_SEEK_POSITION_START) == 0
+               && filestream_read(f, tail, sizeof(tail)) == sizeof(tail)
+               && !memcmp(tail + 4, "IEND", 4);
+      else if (string_is_equal_noncase(ext, "jpg")
+            || string_is_equal_noncase(ext, "jpeg"))
+         ok = head[0] == 0xFF && head[1] == 0xD8;
+      else
+         ok = true;
+   }
+   filestream_close(f);
+   if (!ok)
+      RARCH_WARN("[Video] Backdrop \"%s\" is not a whole image, skipped.\n",
+            path);
+   return ok;
+}
+
 /* Builds root[/sub]/name.<ext> into @s for each image type the
- * loader decodes; whether one of those files is there */
+ * loader decodes; whether one of those files is there and readable */
 static bool video_driver_backdrop_try(char *s, size_t len,
       const char *root, const char *sub, const char *name)
 {
@@ -4652,7 +4693,7 @@ static bool video_driver_backdrop_try(char *s, size_t len,
    {
       s[_len] = '\0';
       strlcat(s, exts[i], len);
-      if (path_is_valid(s))
+      if (path_is_valid(s) && video_driver_backdrop_image_ok(s))
          return true;
    }
    return false;

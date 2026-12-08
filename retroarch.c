@@ -5843,6 +5843,18 @@ bool command_event(enum event_command cmd, void *data)
          command_event_remove_current_config(OVERRIDE_GAME);
 #endif
          break;
+      case CMD_EVENT_BACKDROP_PRESET_SAVE_GLOBAL:
+      case CMD_EVENT_BACKDROP_PRESET_SAVE_CORE:
+      case CMD_EVENT_BACKDROP_PRESET_SAVE_CONTENT_DIR:
+      case CMD_EVENT_BACKDROP_PRESET_SAVE_GAME:
+      case CMD_EVENT_BACKDROP_PRESET_REMOVE_GLOBAL:
+      case CMD_EVENT_BACKDROP_PRESET_REMOVE_CORE:
+      case CMD_EVENT_BACKDROP_PRESET_REMOVE_CONTENT_DIR:
+      case CMD_EVENT_BACKDROP_PRESET_REMOVE_GAME:
+#ifdef HAVE_CONFIGFILE
+         command_event_backdrop_preset(cmd);
+#endif
+         break;
       case CMD_EVENT_MENU_SAVE_CONFIG:
 #ifdef HAVE_CONFIGFILE
          if (!command_event_save_core_config(
