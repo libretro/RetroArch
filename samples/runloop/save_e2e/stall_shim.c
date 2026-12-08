@@ -3,6 +3,10 @@
  * puts half its bytes on disk, creates SAVE_E2E_STALL_MARK and stalls,
  * so run.py can kill the process in the middle of that write.  With
  * SAVE_E2E_STALL_RELEASE set, the write goes on once that file exists.
+ * SAVE_E2E_RENAME_STALL holds an exact temporary path before rename, or
+ * after a successful rename if SAVE_E2E_RENAME_LANDED is set.
+ * SAVE_E2E_RENAME_TARGET optionally requires an exact destination.
+ * SAVE_E2E_JOIN_MARK marks a join of the thread held at that rename.
  * A stat of a path starting with SAVE_E2E_STAT_STALL sleeps
  * SAVE_E2E_STAT_STALL_MS; the first creates SAVE_E2E_STAT_STALL_MARK.
  * A dlmopen sleeps SAVE_E2E_DLMOPEN_STALL_MS; the first creates
@@ -10,18 +14,32 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
 
+#include <retro_atomic.h>
+
+enum rename_gate
+{
+   RENAME_UNCLAIMED,
+   RENAME_CLAIMED,
+   RENAME_HELD,
+   RENAME_RELEASED
+};
+
 static FILE *stalled_fp;
 static int   stalled_fd = -1;
 static int   done;
+static pthread_t rename_thread;
+static retro_atomic_int_t rename_state;
 
 static int matches(const char *path)
 {
@@ -30,19 +48,87 @@ static int matches(const char *path)
       && !strncmp(path, prefix, strlen(prefix));
 }
 
-static void stall(void)
+static void wait_for_release(void)
 {
-   const char *mark    = getenv("SAVE_E2E_STALL_MARK");
    const char *release = getenv("SAVE_E2E_STALL_RELEASE");
    struct timespec ts;
-   int fd;
-   done = 1;
-   if (mark && (fd = open(mark, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0)
-      close(fd);
    ts.tv_sec  = 0;
    ts.tv_nsec = 10000000;
    while (!release || !*release || access(release, F_OK) != 0)
       nanosleep(&ts, NULL);
+}
+
+static void stall(void)
+{
+   const char *mark = getenv("SAVE_E2E_STALL_MARK");
+   int fd;
+   done = 1;
+   if (mark && (fd = open(mark, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0)
+      close(fd);
+   wait_for_release();
+}
+
+int rename(const char *from, const char *to)
+{
+   int (*real)(const char*, const char*) =
+      (int (*)(const char*, const char*))dlsym(RTLD_NEXT, "rename");
+   const char *path = getenv("SAVE_E2E_RENAME_STALL");
+   const char *target = getenv("SAVE_E2E_RENAME_TARGET");
+   if (path && !strcmp(from, path) && (!target || !strcmp(to, target)))
+   {
+      const char *mark = getenv("SAVE_E2E_STALL_MARK");
+      const char *join_mark = getenv("SAVE_E2E_JOIN_MARK");
+      int landed = getenv("SAVE_E2E_RENAME_LANDED") != NULL;
+      int fd;
+      if (join_mark)
+      {
+         if (!retro_atomic_cas_int(&rename_state, RENAME_UNCLAIMED, RENAME_CLAIMED))
+            return real(from, to);
+      }
+      if (landed)
+      {
+         int result = real(from, to);
+         if (result != 0)
+         {
+            if (join_mark)
+               retro_atomic_store_release_int(&rename_state, RENAME_UNCLAIMED);
+            return result;
+         }
+      }
+      if (join_mark)
+      {
+         /* Publish the thread before the held marker becomes visible. */
+         rename_thread = pthread_self();
+         retro_atomic_store_release_int(&rename_state, RENAME_HELD);
+      }
+      fd = mark ? open(mark, O_WRONLY | O_CREAT | O_EXCL, 0644) : -1;
+      if (fd >= 0)
+      {
+         close(fd);
+         wait_for_release();
+      }
+      if (join_mark)
+         retro_atomic_store_release_int(&rename_state, RENAME_RELEASED);
+      if (landed)
+         return 0;
+   }
+   return real(from, to);
+}
+
+int pthread_join(pthread_t thread, void **result)
+{
+   int (*real)(pthread_t, void **) =
+      (int (*)(pthread_t, void **))dlsym(RTLD_NEXT, "pthread_join");
+   const char *mark = getenv("SAVE_E2E_JOIN_MARK");
+   if (mark && syscall(SYS_gettid) == getpid()
+         && retro_atomic_load_acquire_int(&rename_state) == RENAME_HELD
+         && pthread_equal(thread, rename_thread))
+   {
+      int fd = open(mark, O_WRONLY | O_CREAT | O_EXCL, 0644);
+      if (fd >= 0)
+         close(fd);
+   }
+   return real(thread, result);
 }
 
 static FILE *open_stream(const char *sym, const char *path, const char *mode)

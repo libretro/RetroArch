@@ -60,7 +60,7 @@ class Run:
         self.content.write_bytes(b'')
         self.log = self.dir / 'retroarch.log'
 
-    def config(self, **extra):
+    def config(self, *, path_format=str, **extra):
         d = self.dir
         values = {
             'savefile_directory': d / 'saves',
@@ -94,7 +94,8 @@ class Run:
         }
         values.update(extra)
         cfg = d / 'retroarch.cfg'
-        cfg.write_text(''.join('%s = "%s"\n' % (k, v)
+        cfg.write_text(''.join('%s = "%s"\n' %
+                               (k, path_format(v) if isinstance(v, Path) else v)
                                for k, v in values.items()))
         return cfg
 
