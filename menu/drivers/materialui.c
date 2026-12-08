@@ -4854,11 +4854,10 @@ static void materialui_render(void *data,
       mui->media.settings_user = mui;
       mui->media.settings_hide = materialui_media_settings_hide;
       mui->media.settings_show = materialui_media_settings_show;
+      mui->media.statusbar_width = VIDEO_SCALE_W(mui->nav_bar_layout_dims);
+      mui->media.statusbar_height = VIDEO_SCALE_H(mui->nav_bar_layout_dims);
       menu_media_controls_thumbnail(&mui->media, primary, secondary, shown,
-            dims_w > VIDEO_SCALE_W(mui->nav_bar_layout_dims)
-               ? dims_w - VIDEO_SCALE_W(mui->nav_bar_layout_dims) : 0,
-            dims_h > VIDEO_SCALE_H(mui->nav_bar_layout_dims)
-               ? dims_h - VIDEO_SCALE_H(mui->nav_bar_layout_dims) : 0,
+            dims_w, dims_h,
             &mui->pointer, menu_driver_get_current_time());
    }
 

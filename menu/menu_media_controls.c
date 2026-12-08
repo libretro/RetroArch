@@ -247,9 +247,16 @@ bool menu_media_controls_update(menu_media_controls_t *media,
    settings_t *settings = config_get_ptr();
    gfx_media_target_t active;
    bool subtitle_changed = false;
-   bool bars_hidden = media->controls.statusbars_hidden;
+   bool bars_hidden, bars_changed;
    menu_media_controls_resume(media, target, now);
    if (media->settings_open) return false;
+   bars_changed = menu_media_statusbars_update(media, target, pointer, now);
+   bars_hidden = media->controls.statusbars_hidden;
+   if (!bars_hidden)
+   {
+      width = width > media->statusbar_width ? width - media->statusbar_width : 0;
+      height = height > media->statusbar_height ? height - media->statusbar_height : 0;
+   }
    memset(&active, 0, sizeof(active));
    if (target)
    {
@@ -316,11 +323,9 @@ bool menu_media_controls_update(menu_media_controls_t *media,
       }
    }
    media->controls.statusbars_hidden = bars_hidden;
-   subtitle_changed = menu_media_statusbars_update(media, target, pointer, now)
-      || subtitle_changed;
    gfx_media_controls_publish(&media->controls, &media->mailbox);
    menu_media_display_publish(media, false);
-   return subtitle_changed;
+   return bars_changed || subtitle_changed;
 }
 
 void menu_media_controls_thumbnail(menu_media_controls_t *media,

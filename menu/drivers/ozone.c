@@ -11884,14 +11884,14 @@ static void ozone_render(void *data,
    ozone->media.settings_user = ozone;
    ozone->media.settings_hide = ozone_media_settings_hide;
    ozone->media.settings_show = ozone_media_settings_show;
+   ozone->media.statusbar_height = ozone->dimensions.footer_height;
    menu_media_controls_thumbnail(&ozone->media, &ozone->thumbnails.left,
          &ozone->thumbnails.right,
          (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)
             && !(ozone->flags & OZONE_FLAG_SHOW_SCREENSAVER)
             && !menu_input_dialog_get_display_kb(),
          VIDEO_SCALE_W(dims),
-         VIDEO_SCALE_H(dims) > (unsigned)ozone->dimensions.footer_height
-            ? VIDEO_SCALE_H(dims) - ozone->dimensions.footer_height : 0,
+         VIDEO_SCALE_H(dims),
          &ozone->pointer, menu_driver_get_current_time());
 
    /* y_accel is measured per frame; normalise it to px per

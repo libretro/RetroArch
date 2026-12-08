@@ -5,6 +5,15 @@
 static bool media_statusbars_state(menu_media_controls_t *media, bool hidden)
 {
    if (media->controls.statusbars_hidden != hidden) return false;
+   if (hidden && media->controls.layout.unit)
+   {
+      unsigned dims = string_is_equal(menu_state_get_ptr()->driver_ctx->ident, "rgui")
+         ? disp_get_ptr()->framebuf_dims
+         : native_gpu ? video_driver_get_ui_dims() : VIDEO_SCALE_PACK(640, 480);
+      const gfx_media_rect_t *panel = &media->controls.layout.panel;
+      if (panel->x != 0 || panel->w != (int)VIDEO_SCALE_W(dims)
+            || panel->y + panel->h != (int)VIDEO_SCALE_H(dims)) return false;
+   }
    if (native_gpu && !media_native_statusbars_edges(hidden)) return false;
    /* Only null video lacks a render consumer. Never read or consume a
     * native threaded video's snapshot on the main thread. */

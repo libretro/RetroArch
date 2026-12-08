@@ -1574,6 +1574,64 @@ static void shader_toolbar(void)
    CHECK(controls.layout.button_count == 4 && controls.focus == 0);
 }
 
+static void media_panel_fill(void)
+{
+   menu_media_controls_t *m = (menu_media_controls_t*)calloc(1, sizeof(*m));
+   gfx_media_target_t target;
+   fake_player_t player;
+   unsigned mode;
+   int right;
+   CHECK(m != NULL); if (!m) return;
+   memset(&target, 0, sizeof(target)); memset(&player, 0, sizeof(player));
+   player.available = player.state.seekable = player.state.paused = true;
+   player.state.duration_us = 100000000;
+   target.user = &player; target.identity = &player;
+   target.state = fake_state; target.pause = fake_pause; target.seek = fake_seek;
+   m->fullscreen = true;
+   m->statusbar_width = 24; m->statusbar_height = 40;
+   for (mode = 1; mode <= 2; mode++)
+   {
+      const gfx_media_layout_t *layout = &m->controls.layout;
+      test_settings.uints.media_player_statusbars = mode;
+      menu_media_controls_update(m, &target, 640, 480, NULL, 1000);
+      if (mode == 1)
+      {
+         CHECK(layout->panel.x > 0);
+         CHECK(layout->panel.x + layout->panel.w < 640 - 24);
+         CHECK(layout->panel.y + layout->panel.h < 480 - 40);
+      }
+      else
+      {
+         CHECK(layout->panel.x == 0 && layout->panel.w == 640);
+         CHECK(layout->panel.y + layout->panel.h == 480);
+         CHECK(layout->timeline.x == 2 * (layout->unit / 3));
+         CHECK(layout->timeline.w == 640 - 2 * layout->timeline.x);
+         CHECK(layout->buttons[0].x > 0);
+         CHECK(layout->buttons[0].w <= 3 * layout->unit);
+         CHECK(layout->buttons[layout->button_count - 1].x
+               + layout->buttons[layout->button_count - 1].w < 640);
+      }
+   }
+   target.identity = m;
+   menu_media_controls_update(m, &target, 640, 480, NULL, 1001);
+   CHECK(m->controls.layout.panel.y + m->controls.layout.panel.h == 480);
+   CHECK(m->controls.layout.panel.x == 0 && m->controls.layout.panel.w == 640);
+   right = m->controls.layout.timeline.x + m->controls.layout.timeline.w - 1;
+   gfx_media_controls_pointer(&m->controls, right, m->controls.layout.timeline.y + 1,
+         false, true, 1002);
+   right = m->controls.layout.timeline.x + m->controls.layout.timeline.w - 1;
+   gfx_media_controls_pointer(&m->controls, right, m->controls.layout.timeline.y + 1,
+         true, true, 1003);
+   CHECK(m->controls.dragging);
+   CHECK(menu_media_controls_release(m, right, m->controls.layout.timeline.y + 1, 1004));
+   CHECK(player.seeks == 1 && player.last_seek > 99000000);
+   test_settings.uints.media_player_statusbars = 1;
+   menu_media_controls_update(m, &target, 640, 480, NULL, 1005);
+   CHECK(m->controls.layout.panel.y + m->controls.layout.panel.h < 440);
+   test_settings.uints.media_player_statusbars = 0;
+   menu_media_controls_cancel(m); free(m);
+}
+
 static void windowed_statusbars(void)
 {
    menu_media_controls_t *m = (menu_media_controls_t*)calloc(1, sizeof(*m));
@@ -1878,6 +1936,7 @@ int main(void)
    image_navigation();
    held_file_navigation();
    windowed_statusbars();
+   media_panel_fill();
    context_resume();
 #ifdef HAVE_THREADS
    mailbox_races();

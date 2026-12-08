@@ -385,8 +385,10 @@ static int64_t gfx_media_drag_position(const gfx_media_controls_t *c, int x)
 bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t *target,
       unsigned width, unsigned height, int64_t now)
 {
-   int unit, gap, bw, i, left, count;
+   int unit, gap, outer, bw, i, left, count;
+   bool bars_hidden;
    if (!c) return false;
+   bars_hidden = c->statusbars_hidden;
    if (!target || !target->user || !target->state || (!target->image && (!target->pause || !target->seek))
          || width < 96 || height < 96 || width > 65535 || height > 65535)
    {
@@ -399,6 +401,7 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
       unsigned seek_seconds = c->configured ? c->seek_seconds : 5;
       unsigned hide_seconds = c->configured ? c->hide_seconds : 3;
       gfx_media_controls_reset(c);
+      c->statusbars_hidden = bars_hidden;
       gfx_media_controls_configure(c, seek_seconds, hide_seconds);
       c->target = *target;
       c->release_inhibit = true;
@@ -415,12 +418,13 @@ bool gfx_media_controls_update(gfx_media_controls_t *c, const gfx_media_target_t
    if (unit < 16) unit = 16;
    if (unit > 72) unit = 72;
    gap = unit / 3;
+   outer = bars_hidden ? 0 : gap;
    c->layout.unit = unit;
-   c->layout.panel.x = gap;
-   c->layout.panel.w = (int)width - 2 * gap;
+   c->layout.panel.x = outer;
+   c->layout.panel.w = (int)width - 2 * outer;
    c->layout.panel.h = target->image ? unit + 2 * gap
       : (target->subtitle_tracks ? 4 : 3) * unit + 3 * gap;
-   c->layout.panel.y = (int)height - c->layout.panel.h - gap;
+   c->layout.panel.y = (int)height - c->layout.panel.h - outer;
    c->layout.timeline.x = 2 * gap;
    c->layout.timeline.y = c->layout.panel.y + unit + gap;
    c->layout.timeline.w = (int)width - 4 * gap;
