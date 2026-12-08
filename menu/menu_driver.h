@@ -474,6 +474,10 @@ typedef struct
 
    char *core_buf;
    size_t core_len;
+   /* The Content Downloader's directory index, kept apart from core_buf
+    * so backing out of a category rebuilds it without a new fetch. */
+   char *core_dirs_buf;
+   size_t core_dirs_len;
 
    /* This is used for storing intermediary variables
     * that get used later on during menu actions -
@@ -524,9 +528,6 @@ typedef struct
    char db_playlist_file[PATH_MAX_LENGTH];
    char filebrowser_label[NAME_MAX_LENGTH];
    char detect_content_path[PATH_MAX_LENGTH];
-
-   /* The Content Downloader directory the user last stepped into. */
-   char core_content_dir[NAME_MAX_LENGTH];
 
    /* A playlist entry was run from its Load State list: the content
     * load starts at state_slot_run (-1 for Auto). Consumed by the
