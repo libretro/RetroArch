@@ -217,11 +217,12 @@ static bool menu_media_statusbars_update(menu_media_controls_t *media,
       const gfx_media_target_t *target, const menu_input_pointer_t *pointer,
       int64_t now)
 {
+   settings_t *settings = config_get_ptr();
    bool active = media->fullscreen || (target && target->user);
    bool valid = pointer && pointer->type != MENU_POINTER_DISABLED
       && !(pointer->flags & MENU_INP_PTR_FLG_RESET);
    bool hidden;
-   unsigned mode = config_get_ptr()->uints.media_player_statusbars;
+   unsigned mode = settings->uints.media_player_statusbars;
    if (!active || !media->statusbars_active || now < media->statusbars_activity
          || (valid && (!media->statusbars_pointer_valid
                || pointer->pos != media->statusbars_pointer
@@ -231,7 +232,9 @@ static bool menu_media_statusbars_update(menu_media_controls_t *media,
    media->statusbars_pointer_valid = valid;
    if (valid) media->statusbars_pointer = pointer->pos;
    hidden = active && !media->settings_open && (mode == 2
-      || (mode != 1 && now - media->statusbars_activity >= 3000000));
+      || (mode != 1 && (now - media->statusbars_activity >= 3000000
+            || (settings->bools.media_player_statusbars_windowed_hide
+               && !settings->bools.video_fullscreen))));
    if (hidden == media->controls.statusbars_hidden) return false;
    media->controls.statusbars_hidden = hidden;
    return true;

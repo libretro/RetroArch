@@ -13946,16 +13946,22 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_MEDIA_PLAYER_SEEK_SECONDS, PARSE_ONLY_UINT},
                {MENU_ENUM_LABEL_MEDIA_PLAYER_CONTROLS_TIMEOUT, PARSE_ONLY_UINT},
                {MENU_ENUM_LABEL_MEDIA_PLAYER_STATUSBARS, PARSE_ONLY_UINT},
+               {MENU_ENUM_LABEL_MEDIA_PLAYER_STATUSBARS_WINDOWED_HIDE, PARSE_ONLY_BOOL},
                {MENU_ENUM_LABEL_MEDIA_PLAYER_SUBTITLES, PARSE_ONLY_BOOL},
                {MENU_ENUM_LABEL_MEDIA_PLAYER_SUBTITLE_DELAY, PARSE_ONLY_INT},
                {MENU_ENUM_LABEL_MEDIA_PLAYER_VISUALIZER_RESOLUTION, PARSE_ONLY_UINT},
                {MENU_ENUM_LABEL_MEDIA_PLAYER_VISUALIZER_LOD, PARSE_ONLY_BOOL},
             };
             for (i = 0; i < ARRAY_SIZE(build_list); i++)
+            {
+               if (build_list[i].enum_idx == MENU_ENUM_LABEL_MEDIA_PLAYER_STATUSBARS_WINDOWED_HIDE
+                     && settings->uints.media_player_statusbars != 0)
+                  continue;
                if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
                         build_list[i].enum_idx, build_list[i].parse_type,
                         false) == 0)
                   count++;
+            }
          }
          break;
       case DISPLAYLIST_MENU_FILE_BROWSER_SETTINGS_LIST:

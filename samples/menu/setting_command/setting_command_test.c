@@ -2224,6 +2224,30 @@ static void scratch_remove(const char *dir)
    rmdir(dir);
 }
 
+static void lane_media_statusbar_settings(void)
+{
+   settings_t *settings = config_get_ptr();
+   unsigned saved = settings->uints.media_player_statusbars, mode;
+   file_list_t list;
+   CHECK(settings->bools.media_player_statusbars_windowed_hide,
+         "windowed status bars default to hidden");
+   for (mode = 0; mode < 3; mode++)
+   {
+      size_t parent, child;
+      memset(&list, 0, sizeof(list));
+      settings->uints.media_player_statusbars = mode;
+      menu_displaylist_build_list(&list, settings,
+            DISPLAYLIST_MEDIA_PLAYER_SETTINGS_LIST, false);
+      parent = hdr_list_find(&list, MENU_ENUM_LABEL_MEDIA_PLAYER_STATUSBARS);
+      child = hdr_list_find(&list, MENU_ENUM_LABEL_MEDIA_PLAYER_STATUSBARS_WINDOWED_HIDE);
+      CHECK(parent < list.size, "status bars row is present");
+      CHECK(mode ? child == list.size : child == parent + 1,
+            "windowed status bars row is below Auto-hide only");
+      menu_entries_clear(&list); free(list.list);
+   }
+   settings->uints.media_player_statusbars = saved;
+}
+
 int main(int argc, char *argv[])
 {
    char dir[512];
@@ -2318,6 +2342,7 @@ int main(int argc, char *argv[])
    lane_hdr_list_over_latch();
    lane_hdr_display_page_mode();
 #endif
+   lane_media_statusbar_settings();
    lane_hdr_latch_capability();
    lane_hdr_no_hdr_path();
    lane_hdr_mode_kept();

@@ -1175,6 +1175,7 @@ typedef struct settings
       bool media_player_continuous;
       bool media_player_crt_switch;
       bool media_player_refresh_rate;
+      bool media_player_statusbars_windowed_hide;
       bool media_player_subtitles;
       bool media_player_visualizer_lod;
 

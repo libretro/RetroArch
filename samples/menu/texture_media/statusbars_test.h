@@ -22,7 +22,9 @@ static bool media_statusbars_check(struct menu_state *menu_st,
       menu_media_controls_t *media, void (*draw)(struct menu_state*))
 {
    unsigned saved = config_get_ptr()->uints.media_player_statusbars;
+   bool windowed_hide = config_get_ptr()->bools.media_player_statusbars_windowed_hide;
    bool ok = true;
+   config_get_ptr()->bools.media_player_statusbars_windowed_hide = false;
    config_get_ptr()->uints.media_player_statusbars = 1;
    draw(menu_st);
    ok = media_statusbars_state(media, false) && media->statusbars_active;
@@ -37,6 +39,13 @@ static bool media_statusbars_check(struct menu_state *menu_st,
    menu_media_controls_action(media, MENU_ACTION_INFO, menu_st->current_time_us);
    draw(menu_st);
    ok = media_statusbars_state(media, false) && ok;
+   config_get_ptr()->bools.media_player_statusbars_windowed_hide = true;
+   draw(menu_st);
+   ok = media_statusbars_state(media, !config_get_ptr()->bools.video_fullscreen) && ok;
+   menu_media_controls_action(media, MENU_ACTION_INFO, menu_st->current_time_us);
+   draw(menu_st);
+   ok = media_statusbars_state(media, !config_get_ptr()->bools.video_fullscreen) && ok;
+   config_get_ptr()->bools.media_player_statusbars_windowed_hide = windowed_hide;
    config_get_ptr()->uints.media_player_statusbars = saved;
    draw(menu_st);
    printf("statusbars: %s\n", ok ? "passed" : "FAILED");

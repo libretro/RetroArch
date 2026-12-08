@@ -74,6 +74,7 @@ static bool media_history_image_check(struct menu_state *menu_st,
    bool tab          = false;
    int tick, rows    = -1;
    unsigned mode;
+   bool windowed_hide = config_get_ptr()->bools.media_player_statusbars_windowed_hide;
    unsigned saved_bars = config_get_ptr()->uints.media_player_statusbars;
 
    /* A --menu start runs no content load, which loads the histories */
@@ -157,6 +158,7 @@ static bool media_history_image_check(struct menu_state *menu_st,
          && MENU_LIST_GET(menu_st->entries.list, 0)->size == depth);
 
    /* Exercise actual image replacement, including the loading frames. */
+   config_get_ptr()->bools.media_player_statusbars_windowed_hide = false;
    for (mode = 0; mode <= 2; mode += 2)
    {
       unsigned direction;
@@ -190,6 +192,7 @@ static bool media_history_image_check(struct menu_state *menu_st,
                stayed_hidden);
       }
    }
+   config_get_ptr()->bools.media_player_statusbars_windowed_hide = windowed_hide;
    config_get_ptr()->uints.media_player_statusbars = saved_bars;
    media_history_pump(menu_st, draw, MENU_ACTION_CANCEL, 8);
    HISTORY_CHECK("Back closes the viewer", !showing(menu_st->userdata));

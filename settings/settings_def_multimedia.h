@@ -59,10 +59,16 @@ S_UINT(media_player_controls_timeout, MEDIA_PLAYER_CONTROLS_TIMEOUT,
 
 S_UINT(media_player_statusbars, MEDIA_PLAYER_STATUSBARS,
       "media_player_statusbars",
-      0, SD_FLAG_NONE, SDESC_RANGE_MINMAX, CMD_EVENT_NONE, 0, 2, 1, 0,
+      0, SD_FLAG_NONE, SDESC_RANGE_MINMAX | SDESC_FLG_REFRESH, CMD_EVENT_NONE, 0, 2, 1, 0,
       setting_action_ok_uint, setting_get_string_representation_uint_media_player_statusbars,
       "Statusbars",
       "Show the top and bottom bars while viewing movies, pictures and music. Auto-hide hides them after three seconds without input.")
+
+S_BOOL(media_player_statusbars_windowed_hide, MEDIA_PLAYER_STATUSBARS_WINDOWED_HIDE,
+      "media_player_statusbars_windowed_hide",
+      true, SD_FLAG_NONE, 0, CMD_EVENT_NONE,
+      "Windowed Mode - Never Show Statusbars",
+      "Keep status bars hidden in windowed media viewers when Statusbars is set to Auto-hide. Fullscreen viewers retain the normal auto-hide behavior.")
 
 S_BOOL(media_player_subtitles, MEDIA_PLAYER_SUBTITLES,
       "media_player_subtitles",

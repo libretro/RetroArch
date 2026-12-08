@@ -1574,6 +1574,47 @@ static void shader_toolbar(void)
    CHECK(controls.layout.button_count == 4 && controls.focus == 0);
 }
 
+static void windowed_statusbars(void)
+{
+   menu_media_controls_t *m = (menu_media_controls_t*)calloc(1, sizeof(*m));
+   gfx_media_target_t target;
+   fake_player_t player;
+   unsigned mode, kind;
+   CHECK(m != NULL); if (!m) return;
+   memset(&target, 0, sizeof(target)); memset(&player, 0, sizeof(player));
+   player.available = true;
+   target.user = &player; target.identity = &player; target.state = fake_state;
+   test_settings.bools.media_player_statusbars_windowed_hide = true;
+   m->fullscreen = true;
+   for (kind = 0; kind < 3; kind++)
+   {
+      target.image = kind == 1;
+      for (mode = 0; mode < 3; mode++)
+      {
+         test_settings.uints.media_player_statusbars = mode;
+         test_settings.bools.video_fullscreen = false;
+         m->statusbars_activity = 1000;
+         menu_media_controls_update(m, kind == 2 ? NULL : &target, 640, 480, NULL, 1000);
+         CHECK(m->controls.statusbars_hidden == (mode != 1));
+         menu_media_controls_action(m, MENU_ACTION_INFO, 2000);
+         menu_media_controls_update(m, kind == 2 ? NULL : &target, 640, 480, NULL, 2000);
+         CHECK(m->controls.statusbars_hidden == (mode != 1));
+         test_settings.bools.video_fullscreen = true;
+         menu_media_controls_update(m, kind == 2 ? NULL : &target, 640, 480, NULL, 2001);
+         CHECK(m->controls.statusbars_hidden == (mode == 2));
+      }
+   }
+   test_settings.uints.media_player_statusbars = 0;
+   test_settings.bools.video_fullscreen = false;
+   test_settings.bools.media_player_statusbars_windowed_hide = false;
+   m->statusbars_activity = 3000;
+   menu_media_controls_update(m, NULL, 640, 480, NULL, 3000);
+   CHECK(!m->controls.statusbars_hidden);
+   menu_media_controls_update(m, NULL, 640, 480, NULL, 3003000);
+   CHECK(m->controls.statusbars_hidden);
+   menu_media_controls_cancel(m); free(m);
+}
+
 static void held_file_navigation(void)
 {
    menu_media_controls_t *m = (menu_media_controls_t*)calloc(1, sizeof(*m));
@@ -1836,6 +1877,7 @@ int main(void)
    shader_toolbar();
    image_navigation();
    held_file_navigation();
+   windowed_statusbars();
    context_resume();
 #ifdef HAVE_THREADS
    mailbox_races();
