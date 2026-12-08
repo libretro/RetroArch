@@ -81,16 +81,20 @@ static struct core_session_bus_port *core_session_bus_port_find(
    return NULL;
 }
 
-/* A port attached is noted for the cabling */
+/* A port attached is noted for the cabling. A refused attach, from
+ * another thread perhaps, reads nothing more. */
 static retro_link_port_t *RETRO_CALLCONV core_session_bus_attach(
       unsigned port, const char *protocol_id, uint64_t clock_rate)
 {
    retro_link_port_t *h = core_session_bus_sched_attach(port, protocol_id,
          clock_rate);
-   int k                = link_sched_console(core_session_bus_scheduler);
    struct core_session_bus_port *p;
+   int k;
 
-   if (     h && k >= 0
+   if (!h)
+      return NULL;
+   k = link_sched_console(core_session_bus_scheduler);
+   if (     k >= 0
          && (p = core_session_bus_port_find((unsigned)k, port))
          && !p->attached)
    {
@@ -257,14 +261,17 @@ void core_session_bus_gone(unsigned console)
 void core_session_bus_run(void)
 {
    struct link_sched_stuck stuck;
+   enum link_sched_frame result;
    unsigned k;
+   int foreign = -1;
 
    link_bus_journal_reset(core_session_bus_link);
    for (k = 0; k < core_session_bus_consoles; k++)
       core_session_bus_targets[k] =
          link_sched_frames(core_session_bus_scheduler, k) + 1;
-   if (     link_sched_run(core_session_bus_scheduler, core_session_bus_targets)
-         == LINK_SCHED_FRAME_WAITING)
+   result = link_sched_run(core_session_bus_scheduler,
+         core_session_bus_targets);
+   if (result == LINK_SCHED_FRAME_WAITING)
    {
       /* Equal spans never wait. Released, no console can park, so the
        * second run ends every frame at its target: its result is DONE. */
@@ -281,7 +288,13 @@ void core_session_bus_run(void)
          || !link_bus_released(core_session_bus_link))
       return;
    core_session_bus_release_noted = true;
-   if (core_session_bus_waited)
+   /* Read only after the scheduler's own release: one the session makes
+    * after a wait leaves the last refused call's console standing */
+   if (result == LINK_SCHED_FRAME_RELEASED)
+      foreign = link_sched_foreign_console(core_session_bus_scheduler);
+   if (foreign >= 0)
+      core_session_bus_news = (unsigned)foreign + 1;
+   else if (core_session_bus_waited)
       core_session_bus_news = core_session_bus_waited;
    else if (link_sched_stuck_report(core_session_bus_scheduler, &stuck, 1))
       core_session_bus_news = stuck.console + 1;

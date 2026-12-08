@@ -16245,6 +16245,116 @@ static void lane_link_release(void)
 #endif
 }
 
+/* The thread case's message once the bus has released: it names the
+ * console whose code ran last when a link call came from another thread */
+static char lane_link_thread_text[256];
+
+/* One iteration, then the thread case's messages counted */
+static void lane_link_thread_step(unsigned *seen)
+{
+   const char *want    = lane_link_thread_text;
+   link_sched_t *sched = core_session_bus_sched();
+   uint64_t was        = link_sched_frames(sched, 0);
+
+   runloop_iterate();
+   task_queue_check();
+   if ((sched = core_session_bus_sched()))
+      lane_link_frame += (unsigned)(link_sched_frames(sched, 0) - was);
+   if (     !lane_link_thread_text[0]
+         && link_bus_released(core_session_bus_get())
+         && link_sched_foreign_console(sched) >= 0)
+      snprintf(lane_link_thread_text, sizeof(lane_link_thread_text),
+            msg_hash_to_str(MSG_SESSION_LINK_RELEASED),
+            (unsigned)(link_sched_foreign_console(sched) + 1), "link test");
+   lane_link_queued(&want, 1, seen);
+}
+
+static void lane_link_thread_to(unsigned frame, unsigned *seen)
+{
+   unsigned i;
+   for (i = 0; i < 1000 && lane_link_frame < frame; i++)
+      lane_link_thread_step(seen);
+}
+
+/* The thread case, a b, each core's emulation on a thread of its own
+ * that makes its link calls itself from frame 20: the scheduler refuses
+ * them and the bus releases there, with one message naming console 1,
+ * whose code ran last. Play goes on unlinked; a state saved before the
+ * release links the consoles again until the next refused call, which
+ * is told once more. */
+static void lane_link_thread(void)
+{
+   struct link_sched_stats stats;
+   uint64_t f0[2];
+   unsigned had  = failures;
+   unsigned seen = 0;
+   unsigned i;
+   unsigned k;
+   bool every    = true;
+
+   if (!lane_link_wait_up() || !core_session_bus_sched())
+   {
+      CHECK(0, "link thread: no bus once the consoles were up");
+      return;
+   }
+   lane_link_thread_text[0] = '\0';
+   lane_link_frame = (unsigned)link_sched_frames(core_session_bus_sched(), 0);
+   CHECK(lane_link_frame < 10,
+         "link thread: the consoles came up past frame 10");
+   lane_link_thread_to(10, &seen);
+   CHECK(   lane_link_frame == 10
+         && command_event(CMD_EVENT_SAVE_STATE_TO_RAM, NULL),
+         "link thread: no state at frame 10");
+   task_queue_check();
+   lane_link_thread_to(25, &seen);
+   memset(&stats, 0, sizeof(stats));
+   link_sched_get_stats(core_session_bus_sched(), &stats);
+   CHECK(link_bus_released(core_session_bus_get()),
+         "link thread: no release at frame 20");
+   CHECK(link_sched_foreign_console(core_session_bus_sched()) == 0,
+         "link thread: the release did not name console 1");
+   CHECK(stats.foreign_calls > 0, "link thread: no call refused");
+   CHECK(seen == 1, "link thread: not one message");
+
+   for (k = 0; k < 2; k++)
+      f0[k] = link_sched_frames(core_session_bus_sched(), k);
+   for (i = 0; i < 30; i++)
+      lane_link_thread_step(&seen);
+   for (k = 0; k < 2; k++)
+      if (link_sched_frames(core_session_bus_sched(), k) - f0[k] != 30)
+         every = false;
+   CHECK(seen == 1 && core_session_up() && every,
+         "link thread: a message each frame, or play stopped");
+   if (!core_session_up())
+      return;
+
+   CHECK(command_event(CMD_EVENT_LOAD_STATE_FROM_RAM, NULL),
+         "link thread: the state at frame 10 was not loaded");
+   task_queue_check();
+   lane_link_frame = 10;
+   CHECK(!link_bus_released(core_session_bus_get()),
+         "link thread: a load did not end the release");
+   lane_link_thread_to(25, &seen);
+   CHECK(link_bus_released(core_session_bus_get()) && seen == 2,
+         "link thread: the message was not armed again");
+
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   lane_session_close_out();
+#ifdef HARNESS_LEAK_CHECK
+   CHECK(!__lsan_do_recoverable_leak_check(),
+         "link thread: the close leaked");
+#else
+   printf("[skip] link thread: the leak part needs ASan\n");
+#endif
+   CHECK(!core_session_bus_get() && !core_session_bus_sched(),
+         "link thread: the link outlived the close");
+   if (failures == had)
+      printf("[pass] link thread: \"%s\" once at frame 20 for calls from"
+            " another thread, play going on unlinked; a load to before it"
+            " linked the consoles again and armed one more message; closed,"
+            " the link freed\n", lane_link_thread_text);
+}
+
 /* HARNESS_SESSION=link runs the case HARNESS_LINK names: its consoles'
  * ROMs, a letter each, the test core's options as key and value
  * without "link_test_", and its lanes */
@@ -16294,7 +16404,11 @@ static const struct lane_link_case lane_link_cases[] = {
    { "release", "ab",
       { "mode", "no_progress", "bad_frame", "20", "send_0", "broadcast",
         NULL },
-      lane_link_release }
+      lane_link_release },
+   { "thread", "ab",
+      { "thread", "broken", "bad_frame", "20", "send_0", "broadcast",
+        "lookahead_0", "64", NULL },
+      lane_link_thread }
 };
 #endif
 
