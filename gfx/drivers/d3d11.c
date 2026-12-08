@@ -67,6 +67,7 @@
 #include "../../verbosity.h"
 #include "../../configuration.h"
 #include "../../retroarch.h"
+#include "../video_backdrop.h"
 #include "../../performance_counters.h"
 #include "../../menu/menu_driver.h"
 #ifdef HAVE_REWIND
@@ -1120,7 +1121,8 @@ static bool d3d11_hdr_borrow_final(const d3d11_video_t *d3d11,
    unsigned height = VIDEO_SCALE_H(info->dims);
    if (!(d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
          || !info->shader_active || !preset || !preset->passes
-         || info->views.num_views || info->shader_subframes > 1
+         || info->views.num_views || info->backdrop_texture
+         || info->shader_subframes > 1
          || d3d11->hdr.ubo_values.scanlines != 0.0f)
       return false;
    return texture == &d3d11->chain.pass[preset->passes - 1].rt
@@ -10165,6 +10167,115 @@ static void d3d11_sprites_begin(d3d11_video_t *d3d11)
    d3d11->flags          |= D3D11_ST_FLAG_SPRITES_ENABLE;
 }
 
+#ifdef HAVE_DXGI_HDR
+/* @mode: 0 passes sprites through, 1 encodes HDR10, 2 scRGB */
+static void d3d11_sprites_hdr_mode(d3d11_video_t *d3d11, float mode)
+{
+   D3D11_MAPPED_SUBRESOURCE cb_map;
+   ID3D11DeviceContext *context = d3d11->context;
+   float vals[4];
+
+   vals[0] = mode;
+   vals[1] = d3d11->hdr.menu_nits;
+   vals[2] = (float)d3d11->hdr.ubo_values.expand_gamut;
+   vals[3] = 0.0f;
+
+   if (SUCCEEDED(context->lpVtbl->Map(context,
+               (D3D11Resource)d3d11->sprites.hdr_cb, 0,
+               D3D11_MAP_WRITE_DISCARD, 0, &cb_map)))
+   {
+      memcpy(cb_map.pData, vals, sizeof(vals));
+      context->lpVtbl->Unmap(context,
+            (D3D11Resource)d3d11->sprites.hdr_cb, 0);
+   }
+   context->lpVtbl->PSSetConstantBuffers(context, 1, 1,
+         &d3d11->sprites.hdr_cb);
+}
+#endif
+
+/* The backdrop under the game screen, as sprites over the whole target.
+ * Leaves the frame's strip topology, vertex buffer and blend state. */
+static void d3d11_render_backdrop(d3d11_video_t *d3d11,
+      const video_frame_info_t *video_info)
+{
+   D3D11_MAPPED_SUBRESOURCE mapped_vbo;
+   float coords[VIDEO_BACKDROP_QUADS_MAX * 8];
+   ID3D11DeviceContext *context = d3d11->context;
+   d3d11_texture_t *texture     = (d3d11_texture_t*)video_info->backdrop_texture;
+   D3D11_MAP map_type           = D3D11_MAP_WRITE_NO_OVERWRITE;
+   const D3D11_VIEWPORT *vp     = &d3d11->frame.viewport;
+   enum gfx_wrap_type wrap      = RARCH_WRAP_EDGE;
+   UINT32 color;
+   unsigned i, n;
+
+   if (     !texture || video_info->backdrop_opacity <= 0.0f
+         || !d3d11->sprites.vbo)
+      return;
+
+   n = video_driver_backdrop_coords(video_info,
+         (unsigned)d3d11->viewport.Width, (unsigned)d3d11->viewport.Height,
+         (int)vp->TopLeftX, (int)vp->TopLeftY,
+         (unsigned)vp->Width, (unsigned)vp->Height, coords);
+   if (d3d11->sprites.offset + n > (unsigned)d3d11->sprites.capacity)
+   {
+      d3d11->sprites.offset = 0;
+      map_type              = D3D11_MAP_WRITE_DISCARD;
+   }
+   if (FAILED(context->lpVtbl->Map(context,
+               (D3D11Resource)d3d11->sprites.vbo, 0, map_type, 0,
+               &mapped_vbo)))
+      return;
+   color = DXGI_COLOR_RGBA(0xFF, 0xFF, 0xFF,
+         VIDEO_ALPHA_BYTE(MIN(video_info->backdrop_opacity, 1.0f)));
+   for (i = 0; i < n; i++)
+   {
+      const float *c         = coords + i * 8;
+      d3d11_sprite_t *sprite = (d3d11_sprite_t*)mapped_vbo.pData
+         + d3d11->sprites.offset + i;
+      sprite->pos.x           = c[0];
+      sprite->pos.y           = c[1];
+      sprite->pos.w           = c[2];
+      sprite->pos.h           = c[3];
+      sprite->coords.u        = c[4];
+      sprite->coords.v        = c[5];
+      sprite->coords.w        = c[6];
+      sprite->coords.h        = c[7];
+      sprite->params.scaling  = 1.0f;
+      sprite->params.rotation = 0.0f;
+      sprite->colors[0]       = color;
+      sprite->colors[1]       = color;
+      sprite->colors[2]       = color;
+      sprite->colors[3]       = color;
+   }
+   context->lpVtbl->Unmap(context, (D3D11Resource)d3d11->sprites.vbo, 0);
+
+   if (video_info->backdrop_wrap == VIDEO_BACKDROP_WRAP_REPEAT)
+      wrap = RARCH_WRAP_REPEAT;
+   else if (video_info->backdrop_wrap == VIDEO_BACKDROP_WRAP_MIRROR)
+      wrap = RARCH_WRAP_MIRRORED_REPEAT;
+
+   d3d11_sprites_begin(d3d11);
+   context->lpVtbl->OMSetBlendState(context, d3d11->blend_enable,
+         NULL, D3D11_DEFAULT_SAMPLE_MASK);
+   context->lpVtbl->PSSetShaderResources(context, 0, 1, &texture->view);
+   context->lpVtbl->PSSetSamplers(context, 0, 1,
+         &d3d11->samplers[RARCH_FILTER_LINEAR][wrap]);
+   context->lpVtbl->Draw(context, n, d3d11->sprites.offset);
+   d3d11->sprites.offset += n;
+
+   d3d11->flags &= ~D3D11_ST_FLAG_SPRITES_ENABLE;
+   context->lpVtbl->OMSetBlendState(context, d3d11->blend_disable,
+         NULL, D3D11_DEFAULT_SAMPLE_MASK);
+   context->lpVtbl->IASetPrimitiveTopology(context,
+         D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+   {
+      UINT stride = sizeof(d3d11_vertex_t);
+      UINT offset = 0;
+      context->lpVtbl->IASetVertexBuffers(context, 0, 1,
+            &d3d11->frame.vbo, &stride, &offset);
+   }
+}
+
 #ifdef HAVE_MENU
 static void d3d11_menu_texture_draw(d3d11_video_t *d3d11)
 {
@@ -12024,6 +12135,31 @@ pick_views:
       context->lpVtbl->ClearRenderTargetView(context, rtv, d3d11->clearcolor);
    }
 
+   if (!views && video_info->backdrop_texture)
+   {
+#ifdef HAVE_DXGI_HDR
+      /* The content composite encodes what is in the back buffer */
+      if (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
+         d3d11_sprites_hdr_mode(d3d11, use_back_buffer ? 0.0f
+               : (swapchain_format == DXGI_FORMAT_R16G16B16A16_FLOAT)
+               ? 2.0f : 1.0f);
+#endif
+      d3d11_render_backdrop(d3d11, video_info);
+      /* No texture: the chain's last pass, bound, draws to the target */
+      if (!texture && d3d11->chain.shader_preset)
+      {
+         D3D11RenderTargetView target = rtv;
+#ifdef HAVE_DXGI_HDR
+         if ((d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE) && use_back_buffer)
+            target = d3d11->back_buffer.rt_view;
+#endif
+         d3d11_chain_bind_pass(d3d11, &d3d11->chain,
+               d3d11->chain.shader_preset->passes - 1,
+               d3d11->hw_direct.view);
+         context->lpVtbl->OMSetRenderTargets(context, 1, &target, NULL);
+      }
+   }
+
    context->lpVtbl->RSSetViewports(context, 1, &d3d11->frame.viewport);
 
    if (texture && !views)
@@ -12222,28 +12358,11 @@ pick_views:
     * driver. */
    if (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
    {
-      D3D11_MAPPED_SUBRESOURCE cb_map;
-      float vals[4];
-
-      vals[0] = 0.0f;
-      vals[1] = d3d11->hdr.menu_nits;
-      vals[2] = (float)d3d11->hdr.ubo_values.expand_gamut;
-      vals[3] = 0.0f;
-
+      float mode = 0.0f;
       if (!(d3d11->flags & D3D11_ST_FLAG_MENU_ENABLE))
-         vals[0] = (swapchain_format == DXGI_FORMAT_R16G16B16A16_FLOAT)
+         mode = (swapchain_format == DXGI_FORMAT_R16G16B16A16_FLOAT)
                ? 2.0f : 1.0f;
-
-      if (SUCCEEDED(context->lpVtbl->Map(context,
-                  (D3D11Resource)d3d11->sprites.hdr_cb, 0,
-                  D3D11_MAP_WRITE_DISCARD, 0, &cb_map)))
-      {
-         memcpy(cb_map.pData, vals, sizeof(vals));
-         context->lpVtbl->Unmap(context,
-               (D3D11Resource)d3d11->sprites.hdr_cb, 0);
-      }
-      context->lpVtbl->PSSetConstantBuffers(context, 1, 1,
-            &d3d11->sprites.hdr_cb);
+      d3d11_sprites_hdr_mode(d3d11, mode);
    }
 #endif
 

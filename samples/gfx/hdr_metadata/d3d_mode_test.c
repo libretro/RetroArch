@@ -44,6 +44,7 @@ typedef struct
    struct { unsigned num_views; } views;
    unsigned dims;
    unsigned shader_subframes;
+   uintptr_t backdrop_texture;
 } video_frame_info_t;
 
 typedef struct
@@ -863,7 +864,7 @@ static void run_borrow_matrix(void)
       g_failures++;
       return;
    }
-   for (lane = 0; lane < 25; lane++)
+   for (lane = 0; lane < 26; lane++)
    {
       d3d11_video_t d11;
       d3d12_video_t d12;
@@ -926,6 +927,7 @@ static void run_borrow_matrix(void)
             d11.frame.viewport.Width = d12.frame.viewport.Width = 639;
             d11.frame.viewport.TopLeftX = d12.frame.viewport.TopLeftX = 0.5f;
             break;
+         case 25: info.backdrop_texture = 1; break;
       }
       check_uint("d3d11", "borrow final shader output",
             run_d3d11_borrow(&d11, t11, &info, use_back_buffer), expected);

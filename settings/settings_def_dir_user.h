@@ -30,6 +30,11 @@ S_DIR(directory_osk_overlay, OSK_OVERLAY_DIRECTORY,
       "Keyboard Overlays are stored in this directory.")
 #endif
 #endif
+S_DIR(directory_backdrop, BACKDROP_DIRECTORY,
+      "backdrop_directory",
+      "", DIRECTORY_DEFAULT, SD_FLAG_NONE, 0, directory_action_start_generic,
+      "Backdrops",
+      "Backdrops are stored in this directory. When unset, a 'backdrops' folder next to the Overlays directory is used.")
 /* config key "screenshot_directory" differs from the label string; the
  * configuration.c row stays literal for this setting. */
 #ifndef SETTINGS_DEF_CONFIG_PASS

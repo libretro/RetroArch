@@ -415,8 +415,8 @@ int main(void)
       float ribbon[200] = {1.0f};
       dxgi_hdr_uniform_t game, post, other;
       assert(D3D12_HDR_GAME_OFFSET == 1024 && D3D12_HDR_POST_OFFSET == 1280);
-      assert(D3D12_HDR_SPRITE_OFFSET == 1536 && D3D12_MVP_OFFSET == 1792);
-      assert(D3D12_SLOT_BYTES == 2048);
+      assert(D3D12_HDR_SPRITE_OFFSET == 1536 && D3D12_MVP_OFFSET == 2048);
+      assert(D3D12_SLOT_BYTES == 2304);
       d3d12.frame.mvp_stale = 3u;
       d3d12.mvp.data[0] = 2.0f;
       assert(d3d12_frame_mvp(&d3d12) == 0x10000 + slot * D3D12_SLOT_BYTES + D3D12_MVP_OFFSET);
@@ -452,7 +452,7 @@ int main(void)
       assert(!memcmp(&next->params, &current->params, sizeof(next->params)));
       assert(current->mvp.data[0] == 2.0f && next->mvp.data[0] == 2.0f);
       assert(next->ribbon[0][0] == 3.0f);
-      assert(d3d12_cb_slot(&d3d12.ubo_view, 1) == 0x10000 + 2048);
+      assert(d3d12_cb_slot(&d3d12.ubo_view, 1) == 0x10000 + 2304);
       d3d12_frame_mvp(&d3d12);
       assert(!d3d12.frame.mvp_stale);
       assert(!memcmp((uint8_t*)next + D3D12_MVP_OFFSET, &d3d12.mvp, sizeof(d3d12.mvp)));

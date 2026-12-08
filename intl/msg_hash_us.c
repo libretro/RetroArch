@@ -425,6 +425,9 @@ int msg_hash_get_help_us_enum(enum msg_hash_enums msg, char *s, size_t len)
           case MENU_ENUM_LABEL_VIDEO_FRAME_DELAY_AUTO:
              strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_HELP_VIDEO_FRAME_DELAY_AUTO), len);
              break;
+          case MENU_ENUM_LABEL_VIDEO_BACKDROP_AUTOLOAD:
+             strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_HELP_VIDEO_BACKDROP_AUTOLOAD), len);
+             break;
           case MENU_ENUM_LABEL_VIDEO_HARD_SYNC_FRAMES:
              strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_HELP_VIDEO_HARD_SYNC_FRAMES), len);
              break;
