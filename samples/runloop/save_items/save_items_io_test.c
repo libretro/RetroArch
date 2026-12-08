@@ -53,6 +53,20 @@ static void *io_test_items_realloc(void *ptr, size_t len)
 #ifdef HAVE_THREADS
 #include <rthreads/rthreads.h>
 #include <retro_atomic.h>
+#include <rthreads/retro_eventcount.h>
+/* A flush notification can let the worker finish before its caller resumes. */
+static retro_atomic_int_t notify_after_armed = RETRO_ATOMIC_INT_INITIALIZER(0);
+static retro_eventcount_t *notify_watch;
+static void (*notify_after)(void);
+static void io_test_notify(retro_eventcount_t *ec)
+{
+   retro_eventcount_notify(ec);
+   if (     retro_atomic_load_acquire_int(&notify_after_armed)
+         && ec == notify_watch
+         && retro_atomic_cas_int(&notify_after_armed, 1, 0))
+      notify_after();
+}
+#define retro_eventcount_notify io_test_notify
 
 /* While set, the next thread save.c starts waits to run until it is
  * cleared: a copy job held before it takes its image. */
@@ -119,7 +133,6 @@ static void io_test_sthread_join(sthread_t *t)
 #define filestream_write_file_atomic_synced test_write_atomic_synced
 #define filestream_write_file_atomic test_write_atomic
 #ifdef HAVE_THREADS
-#include <rthreads/retro_eventcount.h>
 void test_commit_wait(retro_eventcount_t *ec, int key);
 bool test_commit_wait_timeout(retro_eventcount_t *ec, int key,
       int64_t timeout_us);
@@ -171,6 +184,7 @@ bool filestream_write_file_atomic(const char *path, const void *data,
 #undef filestream_write_file_atomic_synced
 #undef retro_eventcount_commit_wait
 #undef retro_eventcount_commit_wait_timeout
+#undef retro_eventcount_notify
 #undef cpu_features_get_time_usec
 #ifdef HAVE_THREADS
 bool retro_eventcount_commit_wait_timeout(retro_eventcount_t *ec, int key,
@@ -1029,6 +1043,78 @@ static unsigned holding(const char *dir, const void *data, size_t len)
       dir_listing_free(list);
    return n;
 }
+
+static const char departing_blob[] = "departing B!";
+static const char successor_buffer[] = "successor C!";
+
+/* Copy @name's is of the save at @path */
+static bool save_backups_copy_of(const char *name, const char *path)
+{
+   struct save_backup_name parsed;
+   const char *base = path_basename(path);
+   const char *ext  = strrchr(base, '.');
+   return ext && save_backups_parse(name, &parsed)
+      && parsed.game_len == (size_t)(ext - base)
+      && !memcmp(name, base, parsed.game_len)
+      && string_is_equal(name + parsed.ext_off, ext);
+}
+
+#ifdef HAVE_THREADS
+static const char periodic_sync_image[] = "sync image D";
+static const char *periodic_takeover_image;
+static unsigned periodic_takeover_puts;
+static unsigned periodic_takeover_early;
+
+static unsigned periodic_takeover_protected(const char *dir,
+      enum save_backup_reason reason, const void *data, size_t len)
+{
+   size_t i;
+   unsigned n = 0;
+   struct dir_listing *list = dir_paths_new(dir, NULL, false, true,
+         false, false);
+   for (i = 0; list && i < list->size; i++)
+   {
+      struct save_backup_name name;
+      const char *path = list->entries[i].name;
+      const char *base = path_basename(path);
+      if (     save_backups_parse(base, &name)
+            && name.reason == reason
+            && save_backups_copy_of(base, srm_path)
+            && holds(path, data, len))
+         n++;
+   }
+   if (list)
+      dir_listing_free(list);
+   return n;
+}
+
+static unsigned periodic_takeover_copies(void)
+{
+   char dir[PATH_MAX_LENGTH];
+   enum save_backups_place place;
+   size_t len = sizeof(departing_blob) - 1;
+   unsigned n = 0;
+
+   if (save_backups_dir(dir, sizeof(dir), srm_path))
+   {
+      n += periodic_takeover_protected(dir, SAVE_BACKUP_CORE_CHANGED,
+            departing_blob, len);
+      n += periodic_takeover_protected(dir, SAVE_BACKUP_UNSAVED,
+            departing_blob, len);
+   }
+   for (place = SAVE_BACKUPS_PLACE_CONFIG; place <= SAVE_BACKUPS_PLACE_APP_DATA;
+         place++)
+   {
+      if (save_backups_place_dir(dir, sizeof(dir), srm_path, place, true))
+         n += periodic_takeover_protected(dir, SAVE_BACKUP_CORE_CHANGED,
+               departing_blob, len);
+      if (save_backups_place_dir(dir, sizeof(dir), srm_path, place, false))
+         n += periodic_takeover_protected(dir, SAVE_BACKUP_UNSAVED,
+               departing_blob, len);
+   }
+   return n;
+}
+#endif
 
 /* Writes of @path that reached the disk */
 static unsigned saved(const char *path)
@@ -4768,6 +4854,7 @@ static void test_orphan_lands_after_given_back(void)
 #ifdef HAVE_THREADS
 static autosave_t *start_autosave(bool compress);
 static void capture(autosave_t *h);
+static void wait_requested(autosave_t *h);
 static bool serve_until_requested(autosave_t *h);
 static bool wait_holds(const char *path, const void *data, size_t len);
 static void close_items(void);
@@ -8412,6 +8499,16 @@ static retro_atomic_int_t open_held =
 /* Opens of recovery files to sync them in place, while open_hooked */
 static retro_atomic_int_t recovery_syncs =
    RETRO_ATOMIC_INT_INITIALIZER(0);
+#ifdef HAVE_THREADS
+static bool refuse_recovery_sync;
+static retro_atomic_int_t refused_image_writes =
+   RETRO_ATOMIC_INT_INITIALIZER(0);
+static bool periodic_refuse_cut;
+static bool periodic_refuse_recovery;
+static unsigned periodic_cut_refusals;
+static unsigned periodic_recovery_refusals;
+static retro_atomic_int_t periodic_write_opens = RETRO_ATOMIC_INT_INITIALIZER(0);
+#endif
 /* While set, recovery files removed, and those removed before srm_path
  * held these 12 bytes from a synced write since remove_syncs */
 static const unsigned char *remove_watch;
@@ -8422,14 +8519,39 @@ static struct retro_vfs_interface rename_iface;
 /* Run once, on the main thread, before its next rename over srm_path */
 static void (*main_rename_during)(void);
 
+static bool blob_order_hooked;
+static bool blob_order_deny_recovery;
+static retro_atomic_int_t blob_order_fail = RETRO_ATOMIC_INT_INITIALIZER(0);
+static retro_atomic_int_t blob_order_recovery_places =
+   RETRO_ATOMIC_INT_INITIALIZER(0);
+static retro_atomic_int_t blob_order_protected = RETRO_ATOMIC_INT_INITIALIZER(0);
+static retro_atomic_int_t blob_order_published_early =
+   RETRO_ATOMIC_INT_INITIALIZER(0);
+
+static bool blob_order_copy(const char *path, struct save_backup_name *name)
+{
+   return save_backups_parse(path_basename(path), name)
+      && save_backups_copy_of(path_basename(path), srm_path);
+}
+
 static struct retro_vfs_file_handle *RETRO_CALLCONV holding_open(
       const char *path, unsigned mode, unsigned hints)
 {
    int hold = retro_atomic_load_acquire_int(&open_hold_mode);
+#ifdef HAVE_THREADS
+   if (periodic_takeover_image && (mode & RETRO_VFS_FILE_ACCESS_WRITE))
+      retro_atomic_fetch_add_int(&periodic_write_opens, 1);
+#endif
    if (     mode == (RETRO_VFS_FILE_ACCESS_WRITE
                | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING)
          && strstr(path, "recovery"))
+   {
       retro_atomic_fetch_add_int(&recovery_syncs, 1);
+#ifdef HAVE_THREADS
+      if (refuse_recovery_sync)
+         return NULL;
+#endif
+   }
    /* Mode 3: only the first of the opens of recovery files is held */
    if (     hold == 3
          && !(   (mode & RETRO_VFS_FILE_ACCESS_WRITE)
@@ -8490,9 +8612,41 @@ static int RETRO_CALLCONV holding_stat_64(const char *path, int64_t *size)
 static int64_t RETRO_CALLCONV cutting_write(
       struct retro_vfs_file_handle *h, const void *s, uint64_t len)
 {
+   if (blob_order_hooked)
+   {
+      struct save_backup_name name;
+      char filename[NAME_MAX_LENGTH];
+      const char *path = retro_vfs_file_get_path_impl(h);
+      const char *base = path_basename(path);
+      size_t size      = strlcpy(filename, base, sizeof(filename));
+      bool departing   = len == sizeof(departing_blob) - 1
+         && !memcmp(s, departing_blob, (size_t)len);
+      if (size < sizeof(filename) && string_ends_with(filename, ".tmp"))
+      {
+         filename[size - 4] = '\0';
+         if (blob_order_copy(filename, &name))
+         {
+            if (     departing && name.reason == SAVE_BACKUP_CORE_CHANGED
+                  && retro_atomic_cas_int(&blob_order_fail, 1, 0))
+               return -1;
+            if (blob_order_deny_recovery && name.reason == SAVE_BACKUP_UNSAVED)
+            {
+               if (departing)
+                  retro_atomic_fetch_or_int(&blob_order_recovery_places,
+                        1 << save_backups_place_of(path));
+               return -1;
+            }
+         }
+      }
+   }
    if (     failing_bytes && len >= strlen(failing_bytes)
          && !memcmp(s, failing_bytes, strlen(failing_bytes)))
+   {
+#ifdef HAVE_THREADS
+      retro_atomic_fetch_add_int(&refused_image_writes, 1);
+#endif
       return -1;
+   }
    if (     room_hooked && len == 12
          && retro_atomic_fetch_sub_int(&disk_room, 1) <= 0)
    {
@@ -8512,6 +8666,14 @@ static int RETRO_CALLCONV refusing_rename(const char *old_path,
       const char *new_path)
 {
    int ret;
+   bool departing = false;
+   bool successor = false;
+   bool early     = false;
+   const char *watched = successor_buffer;
+#ifdef HAVE_THREADS
+   if (periodic_takeover_image)
+      watched = periodic_takeover_image;
+#endif
    if (     retro_atomic_load_acquire_int(&renames_counted)
          && string_is_equal(old_path, worker_temp))
       retro_atomic_fetch_add_int(&worker_renames, 1);
@@ -8568,11 +8730,66 @@ static int RETRO_CALLCONV refusing_rename(const char *old_path,
    if (     retro_atomic_load_acquire_int(&copy_renames_fail)
          && strstr(new_path, backups_dir))
       return -1;
+#ifdef HAVE_THREADS
+   if (periodic_refuse_cut || periodic_refuse_recovery)
+   {
+      struct save_backup_name name;
+      if (save_backups_parse(path_basename(new_path), &name))
+      {
+         if (periodic_refuse_cut && name.reason == SAVE_BACKUP_CUT)
+         {
+            periodic_cut_refusals++;
+            return -1;
+         }
+         if (periodic_refuse_recovery && name.reason == SAVE_BACKUP_UNSAVED)
+         {
+            periodic_recovery_refusals++;
+            return -1;
+         }
+      }
+   }
+#endif
+   if (blob_order_hooked)
+   {
+      struct save_backup_name name;
+      departing = blob_order_copy(new_path, &name)
+         && (   name.reason == SAVE_BACKUP_CORE_CHANGED
+             || name.reason == SAVE_BACKUP_UNSAVED)
+         && holds(old_path, departing_blob, sizeof(departing_blob) - 1);
+   }
+   if (blob_order_hooked
+#ifdef HAVE_THREADS
+         || periodic_takeover_image
+#endif
+      )
+      successor = string_is_equal(new_path, srm_path)
+         && holds(old_path, watched, strlen(watched));
+   if (blob_order_hooked && successor)
+      early = !retro_atomic_load_acquire_int(&blob_order_protected);
+#ifdef HAVE_THREADS
+   if (periodic_takeover_image && successor)
+      early = !periodic_takeover_copies();
+#endif
    ret = retro_vfs_file_rename_impl(old_path, new_path);
-   if (!ret && string_is_equal(old_path, worker_temp))
-      retro_atomic_fetch_add_int(&worker_puts, 1);
+   if (!ret)
+   {
       if (room_hooked && string_is_equal(new_path, srm_path))
          retro_atomic_fetch_add_int(&disk_room, 1);
+      if (departing)
+         retro_atomic_store_release_int(&blob_order_protected, 1);
+      if (blob_order_hooked && early)
+         retro_atomic_store_release_int(&blob_order_published_early, 1);
+#ifdef HAVE_THREADS
+      if (periodic_takeover_image && successor)
+      {
+         periodic_takeover_puts++;
+         if (early)
+            periodic_takeover_early++;
+      }
+#endif
+      if (string_is_equal(old_path, worker_temp))
+         retro_atomic_fetch_add_int(&worker_puts, 1);
+   }
    return ret;
 }
 
@@ -8612,6 +8829,10 @@ static void rename_vfs(void)
    info.required_interface_version = METADATA_REQUIRED_VFS_VERSION;
    info.iface = *refused_temp || *worker_temp || copy_hooked || open_hooked
       || write_hooked || stat_hooked || failing_bytes || remove_watch
+      || blob_order_hooked
+#ifdef HAVE_THREADS
+      || periodic_takeover_image
+#endif
       ? &rename_iface : NULL;
    filestream_vfs_init(&info);
    path_vfs_init(&info);
@@ -8744,9 +8965,13 @@ static void unhook_vfs(void)
    open_hooked     = false;
    write_hooked    = false;
    stat_hooked     = false;
+   blob_order_hooked = false;
    failing_bytes   = NULL;
    room_hooked     = false;
+#ifdef HAVE_THREADS
    main_rename_during   = NULL;
+   refuse_recovery_sync = false;
+#endif
    remove_watch    = NULL;
    removed         = 0;
    removed_early   = 0;
@@ -8761,6 +8986,207 @@ static void fail_writes_of(const char *bytes)
 {
    failing_bytes = bytes;
    rename_vfs();
+}
+
+/* A copy of the old file cannot stand in for the departing BLOB. */
+static void test_departing_blob_order(void)
+{
+   enum { RECOVERY, SYNC, FINAL, JOB, PERIODIC_SYNC, PERIODIC_FINAL,
+      PERIODIC_RETRY, PERIODIC_RECOVERY };
+   const int recovery_places = (1 << SAVE_BACKUPS_PLACE_COPIES)
+      | (1 << SAVE_BACKUPS_PLACE_CONFIG) | (1 << SAVE_BACKUPS_PLACE_APP_DATA);
+   static const char primary[] = "old disk A!!";
+   struct retro_save_item items[2];
+   unsigned pass;
+   unsigned last = FINAL;
+#ifdef HAVE_THREADS
+   last = PERIODIC_RECOVERY;
+#endif
+   for (pass = RECOVERY; pass <= last; pass++)
+   {
+      bool allow_recovery = pass == RECOVERY || pass == PERIODIC_RECOVERY;
+      int before = failures;
+#ifdef HAVE_THREADS
+      autosave_t *periodic = NULL;
+#endif
+      start();
+      items[0] = blob_item("blob", srm_path);
+      items[1] = card_item("card", card_path);
+      register_items(items, 2);
+      event_load_save_files(false);
+      blob_len = sizeof(primary) - 1;
+      memcpy(blob_state, primary, blob_len);
+      CHECK(save_files() && holds(srm_path, primary, blob_len),
+            "blob_order: bootstrap did not write A");
+      memcpy(blob_state, departing_blob, blob_len);
+      items[0] = buffer_item("buffer", srm_path);
+      register_items(items, 2);
+      event_save_items_fill(false);
+      CHECK(!memcmp(image(), departing_blob, blob_len),
+            "blob_order: BUFFER was not filled from B");
+      memcpy(wram, successor_buffer, sizeof(wram));
+      memcpy(iram, successor_buffer + sizeof(wram), sizeof(iram));
+      if (pass < PERIODIC_SYNC)
+         memcpy(card, "other!", sizeof(card));
+
+      clear_dir("cfg/blob-order-app/recovery");
+      save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg",
+            "cfg/blob-order-app", "as_core");
+      blob_order_hooked = true;
+      blob_order_deny_recovery = !allow_recovery;
+      retro_atomic_store_release_int(&blob_order_protected, 0);
+      retro_atomic_store_release_int(&blob_order_published_early, 0);
+      retro_atomic_store_release_int(&blob_order_fail, 1);
+      retro_atomic_store_release_int(&blob_order_recovery_places, 0);
+      rename_vfs();
+#ifdef HAVE_THREADS
+      if (pass >= PERIODIC_SYNC)
+      {
+         periodic = start_autosave(false);
+         if (periodic)
+         {
+            autosave_t *sibling = save_item_files.files[1].autosave;
+            CHECK(sibling, "blob_order: no sibling worker");
+            if (sibling)
+            {
+               wait_requested(sibling);
+               sibling->interval = 0;
+            }
+            memcpy(card, "other!", sizeof(card));
+            capture(periodic);
+            if (sibling)
+               wait_requested(sibling);
+         }
+         CHECK(periodic && !retro_atomic_load_acquire_int(&blob_order_fail),
+               "blob_order: periodic worker did not attempt B");
+         if (!allow_recovery)
+         {
+            CHECK(retro_atomic_load_acquire_int(&blob_order_recovery_places)
+                     == recovery_places
+                  && !periodic_takeover_copies()
+                  && holds(srm_path, primary, blob_len),
+                  "blob_order: periodic fault did not leave A and unprotected B");
+            if (pass == PERIODIC_SYNC)
+            {
+               autosave_deinit();
+               periodic = NULL;
+            }
+            /* The next boundary still cannot protect B. */
+            retro_atomic_store_release_int(&blob_order_fail, 1);
+            retro_atomic_store_release_int(&blob_order_recovery_places, 0);
+         }
+      }
+      if (pass == JOB)
+      {
+         autosave_t *job;
+         held_start_fn = NULL;
+         retro_atomic_store_release_int(&thread_start_hold, 1);
+         event_save_files(true, false, false, true, NULL, NULL);
+         job = save_file_writer(srm_path);
+         CHECK(job && job->job
+               && (retro_atomic_load_acquire_int(&job->final_state)
+                   & (AUTOSAVE_FLUSH_COPY_ONLY | AUTOSAVE_FLUSH_FULL))
+                  == (AUTOSAVE_FLUSH_COPY_ONLY | AUTOSAVE_FLUSH_FULL),
+               "blob_order: dedicated job did not take B and C");
+         retro_atomic_store_release_int(&thread_start_hold, 0);
+         jobs_done();
+      }
+      else
+#endif
+      if (pass == FINAL || pass == PERIODIC_FINAL)
+      {
+         event_save_items_unloading(true, false);
+         event_save_items_final(true, false, false);
+      }
+      else if (pass == SYNC || pass == RECOVERY || pass == PERIODIC_SYNC)
+         save_files();
+      else if (pass == PERIODIC_RETRY)
+      {
+#ifdef HAVE_THREADS
+         if (periodic)
+            capture(periodic);
+#endif
+      }
+      CHECK(!retro_atomic_load_acquire_int(&blob_order_fail),
+            "blob_order: B did not hit the one-shot write fault");
+      CHECK(holds(card_path, "other!", sizeof(card)),
+            "blob_order: an unrelated file did not publish");
+      CHECK(!retro_atomic_load_acquire_int(&blob_order_published_early),
+            "blob_order: C renamed before B was durable");
+      if (!allow_recovery)
+      {
+         CHECK(     retro_atomic_load_acquire_int(&blob_order_recovery_places)
+                       == recovery_places
+                 && !retro_atomic_load_acquire_int(&blob_order_protected)
+                 && holds(srm_path, primary, blob_len)
+                 && !copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0)
+                 && !recovered()
+                 && !copies("cfg/blob-order-app/recovery",
+                       SAVE_BACKUP_REASON_LAST, NULL, 0),
+               "blob_order: A changed while B had no durable recovery");
+         blob_order_deny_recovery = false;
+#ifdef HAVE_THREADS
+         if (pass == JOB)
+         {
+            held_start_fn = NULL;
+            retro_atomic_store_release_int(&thread_start_hold, 1);
+            event_save_files(true, false, false, true, NULL, NULL);
+            retro_atomic_store_release_int(&thread_start_hold, 0);
+            jobs_done();
+            CHECK(holds(srm_path, successor_buffer, blob_len),
+                  "blob_order: the retry job did not publish C");
+         }
+         if (pass == PERIODIC_RETRY && periodic)
+         {
+            capture(periodic);
+            CHECK(holds(srm_path, successor_buffer, blob_len)
+                  && periodic_takeover_copies() == 1,
+                  "blob_order: live retry did not publish C after exact B");
+            autosave_deinit();
+         }
+#endif
+         save_files();
+         CHECK(     copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+                 && holding(BACKUPS, departing_blob, blob_len) == 1
+                 && !holding(BACKUPS, primary, blob_len)
+                 && !recovered(),
+               "blob_order: retry did not write B's undo alone");
+      }
+      else
+         CHECK(     copies(BACKUPS, SAVE_BACKUP_CORE_CHANGED, NULL, 0) == 1
+                 && holding(BACKUPS, primary, blob_len) == 1
+                 && copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0) == 1
+                 && holding(BACKUPS, departing_blob, blob_len) == 1,
+               "blob_order: durable fallback did not permit a copy of A");
+      CHECK(     retro_atomic_load_acquire_int(&blob_order_protected)
+              && !retro_atomic_load_acquire_int(&blob_order_published_early)
+              && holds(srm_path, successor_buffer, blob_len),
+            "blob_order: C did not publish after B was made durable");
+#ifdef HAVE_THREADS
+      if (pass == PERIODIC_RECOVERY)
+      {
+         autosave_deinit();
+         save_files();
+      }
+#endif
+#ifdef HAVE_THREADS
+      if (pass == PERIODIC_RETRY)
+      {
+         memcpy(wram, periodic_sync_image, sizeof(wram));
+         memcpy(iram, periodic_sync_image + sizeof(wram), sizeof(iram));
+         CHECK(save_files() && holds(srm_path, periodic_sync_image, blob_len)
+               && periodic_takeover_copies() == 1
+               && !holding(BACKUPS, successor_buffer, blob_len),
+               "blob_order: acknowledged B left a debt after the orphan drain");
+      }
+      autosave_deinit();
+#endif
+      blob_order_hooked = false;
+      rename_vfs();
+      save_backups_set_roots(NULL, NULL, NULL, NULL, "cfg", NULL, "as_core");
+      if (failures != before)
+         fprintf(stderr, "blob_order: failed pass %u\n", pass);
+   }
 }
 
 /* An image already in the newest recovery file: a synced save syncs
@@ -17288,6 +17714,556 @@ static void test_type_changes_after_owing(void)
    CHECK(!errors(), "type_after_owing: an error");
 }
 
+static void periodic_takeover_start(bool cut)
+{
+   static const char primary[] = "old disk A!!";
+   struct retro_save_item item;
+
+   start();
+   item = blob_item("blob", srm_path);
+   register_items(&item, 1);
+   event_load_save_files(false);
+   blob_len = sizeof(primary) - 1;
+   memcpy(blob_state, primary, blob_len);
+   CHECK(save_files() && holds(srm_path, primary, blob_len),
+         "periodic_takeover: bootstrap A did not land");
+   memcpy(blob_state, departing_blob, blob_len);
+   item = buffer_item("buffer", srm_path);
+   if (cut)
+   {
+      item.flags        = RETRO_SAVE_FLAG_EXACT_SIZE;
+      item.num_segments = 1;
+   }
+   register_items(&item, 1);
+   event_save_items_fill(false);
+   if (cut)
+   {
+      const save_item_t *it = &save_items_state_get_ptr()->current->items[0];
+      CHECK(!memcmp(wram, departing_blob, sizeof(wram))
+            && it->tail_size == sizeof(iram)
+            && !memcmp(it->tail, departing_blob + sizeof(wram),
+                  sizeof(iram)), "periodic_takeover: BUFFER did not retain B's tail");
+   }
+   else
+      CHECK(!memcmp(image(), departing_blob, blob_len),
+            "periodic_takeover: BUFFER did not fill from exact B");
+   CHECK(holds(srm_path, primary, blob_len) && !periodic_takeover_copies(),
+         "periodic_takeover: primary or protection changed before autosave");
+   memcpy(wram, successor_buffer, sizeof(wram));
+   memcpy(iram, successor_buffer + sizeof(wram), sizeof(iram));
+}
+
+static void test_periodic_takeover_inventory(void)
+{
+   char rec[PATH_MAX_LENGTH];
+   size_t len = sizeof(departing_blob) - 1;
+
+   start();
+   CHECK(save_backups_copy_image(sav_path, SAVE_BACKUP_CORE_CHANGED,
+            departing_blob, len, true, NULL) == SAVE_BACKUP_MADE,
+         "periodic_inventory: could not seed another save's copy");
+   CHECK(!periodic_takeover_copies(),
+         "periodic_inventory: credited another save's copy");
+   clear_dir(BACKUPS);
+   if (save_backups_recover(rec, sizeof(rec), srm_path, departing_blob,
+            len, true))
+   {
+      CHECK(holding(BACKUPS, departing_blob, len) == 1
+            && periodic_takeover_copies() == 1,
+            "periodic_inventory: missed recovery beside the primary");
+      CHECK(filestream_delete(rec) == 0,
+            "periodic_inventory: could not remove final recovery");
+      strlcat(rec, ".tmp", sizeof(rec));
+      put(rec, departing_blob, len);
+      CHECK(!periodic_takeover_copies(),
+            "periodic_inventory: credited an unpublished temporary");
+   }
+   else
+      CHECK(0, "periodic_inventory: could not seed beside recovery");
+   CHECK(save_backups_recover_away(rec, sizeof(rec), srm_path,
+            departing_blob, len, true) && periodic_takeover_copies() == 1,
+         "periodic_inventory: missed config recovery");
+}
+
+static void test_type_change_periodic_takeover(void)
+{
+   autosave_t *h;
+   unsigned attempt;
+
+   periodic_takeover_start(false);
+   periodic_takeover_puts  = 0;
+   periodic_takeover_early = 0;
+   periodic_takeover_image = successor_buffer;
+   rename_vfs();
+   if ((h = start_autosave(false)))
+   {
+      for (attempt = 0; attempt < 4 && !periodic_takeover_puts; attempt++)
+         capture(h);
+      CHECK(!periodic_takeover_early,
+            "periodic_takeover: C replaced A before exact B was durable");
+      CHECK(periodic_takeover_puts && holds(srm_path, successor_buffer, 12),
+            "periodic_takeover: C did not land autonomously");
+      CHECK(periodic_takeover_copies() == 1,
+            "periodic_takeover: expected exactly one durable B");
+   }
+   autosave_deinit();
+   periodic_takeover_image = NULL;
+   rename_vfs();
+}
+
+static char periodic_sync_tail_image[sizeof(periodic_sync_image) - 1];
+static const char *periodic_sync_primary;
+static size_t periodic_sync_primary_len;
+static bool periodic_sync_wrong_tail;
+
+static void periodic_sync_publish(void)
+{
+   copy_rename(false);
+   wait_worker_done(save_item_files.files[0].autosave);
+   CHECK(holds(srm_path, periodic_sync_primary, periodic_sync_primary_len),
+         "periodic_sync: worker did not publish D before the receipt");
+   if (periodic_sync_wrong_tail)
+   {
+      periodic_sync_tail_image[sizeof(periodic_sync_tail_image) - 1] ^= 1;
+      put(srm_path, periodic_sync_tail_image, sizeof(periodic_sync_tail_image));
+   }
+}
+
+/* A synced save must have a file while the periodic worker still
+ * holds the exact predecessor's rename. */
+static void test_type_change_periodic_sync(void)
+{
+   enum { NEW_RECOVERY, NO_RECOVERY, REUSE_RECOVERY, REFUSE_REUSE, PRIMARY,
+      CUT_PRIMARY, RETAINED_PRIMARY, WRONG_TAIL };
+   const char *synced = periodic_sync_image;
+   size_t len = sizeof(periodic_sync_image) - 1;
+   char rec[PATH_MAX_LENGTH];
+   unsigned pass;
+
+   for (pass = NEW_RECOVERY; pass <= WRONG_TAIL; pass++)
+   {
+      autosave_t *h;
+      bool ok;
+      bool cut = pass >= CUT_PRIMARY;
+      periodic_takeover_start(cut);
+      periodic_refuse_cut        = pass >= RETAINED_PRIMARY;
+      periodic_refuse_recovery   = cut;
+      periodic_cut_refusals      = 0;
+      periodic_recovery_refusals = 0;
+      if (pass == REUSE_RECOVERY || pass == REFUSE_REUSE)
+         CHECK(save_backups_recover_away(rec, sizeof(rec), srm_path,
+                  synced, len, false) && holds(rec, synced, len),
+               "periodic_sync: could not seed exact unsynced recovery");
+      if (pass == NO_RECOVERY || pass == REFUSE_REUSE)
+         fail_writes_of(synced);
+      refuse_recovery_sync = pass == REFUSE_REUSE;
+      retro_atomic_store_release_int(&recovery_syncs, 0);
+      retro_atomic_store_release_int(&refused_image_writes, 0);
+      copy_rename(true);
+      if (!(h = start_autosave(false)))
+      {
+         copy_rename(false);
+         autosave_deinit();
+         periodic_refuse_cut = periodic_refuse_recovery = false;
+         return;
+      }
+      autosave_lock();
+      autosave_unlock();
+      wait_copy_held();
+      CHECK(retro_atomic_load_acquire_int(&h->copy_pending)
+            && !periodic_takeover_copies(),
+            "periodic_sync: predecessor's copy is not pending");
+      memcpy(wram, synced, sizeof(wram));
+      memcpy(iram, synced + sizeof(wram), sizeof(iram));
+      if (pass >= PRIMARY)
+      {
+         memcpy(periodic_sync_tail_image, synced, sizeof(wram));
+         memcpy(periodic_sync_tail_image + sizeof(wram),
+               departing_blob + sizeof(wram), sizeof(iram));
+         periodic_sync_primary = pass >= RETAINED_PRIMARY
+               ? periodic_sync_tail_image : synced;
+         periodic_sync_primary_len = pass == CUT_PRIMARY ? sizeof(wram) : len;
+         periodic_sync_wrong_tail   = pass == WRONG_TAIL;
+         notify_watch = &h->ec;
+         notify_after = periodic_sync_publish;
+         retro_atomic_store_release_int(&notify_after_armed, 1);
+      }
+      ok = save_files();
+      if (pass >= PRIMARY)
+      {
+         CHECK(!retro_atomic_load_acquire_int(&notify_after_armed)
+               && holds(srm_path, periodic_sync_primary,
+                     periodic_sync_primary_len)
+               && !recovered(),
+               "periodic_sync: primary receipt interleave not reached");
+         retro_atomic_store_release_int(&notify_after_armed, 0);
+         if (cut)
+         {
+            CHECK(periodic_takeover_copies() == 1,
+                  "periodic_sync: B was not protected before the cut write");
+            if (pass >= RETAINED_PRIMARY)
+               CHECK(periodic_cut_refusals && !copies(BACKUPS, SAVE_BACKUP_CUT, NULL, 0),
+                     "periodic_sync: CUT was not refused");
+            else
+               CHECK(copies(BACKUPS, SAVE_BACKUP_CUT, NULL, 0) == 1,
+                     "periodic_sync: the tail was dropped without a CUT copy");
+         }
+         if (pass == WRONG_TAIL)
+            CHECK(!ok && event_save_files_in_memory() && periodic_recovery_refusals,
+                  "periodic_sync: credited a primary with the wrong tail");
+         else if (pass == RETAINED_PRIMARY)
+            CHECK(ok && !event_save_files_in_memory() && !event_save_files_held(),
+                  "periodic_sync: committed retained-tail primary reported missing");
+         else
+            CHECK(ok && !event_save_files_in_memory() && !event_save_files_held(),
+                  "periodic_sync: committed primary reported missing");
+      }
+      else
+         CHECK(holds(srm_path, "old disk A!!", 12),
+            "periodic_sync: primary changed before the predecessor's copy");
+      if (pass == NEW_RECOVERY || pass == REUSE_RECOVERY)
+         CHECK(ok && periodic_takeover_protected("cfg/recovery",
+                  SAVE_BACKUP_UNSAVED, synced, len) == 1,
+               "periodic_sync: synced success without a file holding D");
+      if (pass == NO_RECOVERY)
+         CHECK(!ok && event_save_files_in_memory(),
+               "periodic_sync: an image only in memory reported success");
+      if (pass == REUSE_RECOVERY || pass == REFUSE_REUSE)
+         CHECK(retro_atomic_load_acquire_int(&recovery_syncs) > 0
+               && holds(rec, synced, len) && recovered() == 1,
+               "periodic_sync: existing recovery was not used for sync");
+      if (pass == REFUSE_REUSE)
+      {
+         CHECK(retro_atomic_load_acquire_int(&refused_image_writes) > 0,
+               "periodic_sync: replacement creation was not refused");
+         CHECK(!ok && event_save_files_in_memory() && !event_save_files_held(),
+               "periodic_sync: refused recovery sync and replacement reported success");
+      }
+      copy_rename(false);
+      autosave_deinit();
+      periodic_refuse_cut = periodic_refuse_recovery = false;
+   }
+}
+
+static autosave_t *retired_sync_writer;
+
+static void retired_sync_publish(void)
+{
+   copy_rename(false);
+   wait_exited(retired_sync_writer);
+}
+
+static void test_periodic_retired_sync(void)
+{
+   enum { NO_FILE, RECOVERY, PRIMARY };
+   unsigned pass;
+   size_t len = sizeof(periodic_sync_image) - 1;
+   for (pass = NO_FILE; pass <= PRIMARY; pass++)
+   {
+      struct retro_save_item item;
+      autosave_t *h;
+      bool ok;
+
+      periodic_takeover_start(false);
+      copy_rename(true);
+      h = start_autosave(false);
+      if (!h)
+      {
+         copy_rename(false);
+         return;
+      }
+      autosave_lock();
+      autosave_unlock();
+      wait_copy_held();
+      item       = buffer_item("buffer", srm_path);
+      item.flags = RETRO_SAVE_FLAG_RAW_ONLY;
+      register_items(&item, 1);
+      event_save_items_fill(false);
+      CHECK(save_file_writer(srm_path) == h && autosave_quitting(h)
+            && save_item_files.num_orphans == 1
+            && save_item_files.orphans[0].job == h
+            && retro_atomic_load_acquire_int(&h->copy_pending),
+            "retired_sync: expected the active loan on the retired writer");
+      memcpy(wram, periodic_sync_image, sizeof(wram));
+      memcpy(iram, periodic_sync_image + sizeof(wram), sizeof(iram));
+      if (pass == NO_FILE)
+         fail_writes_of(periodic_sync_image);
+      if (pass == PRIMARY)
+      {
+         periodic_refuse_recovery = true;
+         retired_sync_writer = h;
+         notify_watch = &h->ec;
+         notify_after = retired_sync_publish;
+         retro_atomic_store_release_int(&notify_after_armed, 1);
+      }
+      ok = save_files();
+      if (pass == PRIMARY)
+      {
+         CHECK(!retro_atomic_load_acquire_int(&notify_after_armed)
+               && holds(srm_path, periodic_sync_image, len)
+               && !recovered()
+               && !holding(BACKUPS, periodic_sync_image, len)
+               && periodic_takeover_copies() == 1,
+               "retired_sync: final primary receipt interleave not reached");
+         CHECK(ok && !event_save_files_in_memory(),
+               "retired_sync: committed final primary reported missing");
+         retro_atomic_store_release_int(&notify_after_armed, 0);
+      }
+      else
+      {
+         int w = retro_atomic_load_acquire_int(&h->final_state);
+         unsigned files = periodic_takeover_protected("cfg/recovery",
+                  SAVE_BACKUP_UNSAVED, periodic_sync_image, len)
+            + holding(BACKUPS, periodic_sync_image, len);
+         CHECK((w & (AUTOSAVE_FLUSH_FULL | AUTOSAVE_FLUSH_COPY_ONLY))
+                  == (AUTOSAVE_FLUSH_FULL | AUTOSAVE_FLUSH_COPY_ONLY)
+               && holds(srm_path, "old disk A!!", len)
+               && !periodic_takeover_copies(),
+               "retired_sync: D was not handed behind the open B loan");
+         if (pass == NO_FILE)
+            CHECK(!ok && event_save_files_in_memory() && !files,
+                  "retired_sync: acknowledged D with no durable file");
+         else
+            CHECK(ok && files,
+                  "retired_sync: synced D recovery was not credited");
+      }
+      copy_rename(false);
+      autosave_deinit();
+      periodic_refuse_recovery = false;
+      fail_writes_of(NULL);
+   }
+}
+
+static void test_periodic_closed_predecessor(void)
+{
+   enum { SYNC_RECOVERY, SYNC_NO_FILE, ASYNC_RECOVERY,
+      UNCHANGED, UNCHANGED_NO_RECOVERY, REWRITE };
+   static const char primary[] = "old disk A!!";
+   size_t len = sizeof(departing_blob) - 1;
+   unsigned pass;
+
+   for (pass = SYNC_RECOVERY; pass <= REWRITE; pass++)
+   {
+      const char *requested = pass >= UNCHANGED ? primary : periodic_sync_image;
+      struct retro_save_item item;
+      autosave_t *h;
+      unsigned recovery;
+      bool ok;
+
+      periodic_takeover_start(false);
+      memcpy(wram, departing_blob, sizeof(wram));
+      memcpy(iram, departing_blob + sizeof(wram), sizeof(iram));
+      fail_writes_of(departing_blob);
+      if (!(h = start_autosave(false)))
+         return;
+      capture(h);
+      CHECK(h->copy_lent && h->copy_result == AUTOSAVE_COPY_UNATTEMPTED
+            && holds(srm_path, primary, len) && !periodic_takeover_copies(),
+            "closed_predecessor: failed identical write did not leave A and loaned B");
+      item       = buffer_item("buffer", srm_path);
+      item.flags = RETRO_SAVE_FLAG_RAW_ONLY;
+      register_items(&item, 1);
+      wait_exited(h);
+      event_save_items_fill(false);
+      CHECK(save_file_writer(srm_path) == h
+            && retro_atomic_load_acquire_int(&h->exited)
+            && retro_atomic_load_acquire_int(&h->final_state)
+                  == AUTOSAVE_FLUSH_CLOSED
+            && retro_atomic_load_acquire_int(&h->copy_pending)
+            && save_item_files.num_orphans == 1
+            && save_item_files.orphans[0].job == h
+            && save_item_files.orphans[0].len == len
+            && !memcmp(save_item_files.orphans[0].data, departing_blob, len),
+            "closed_predecessor: expected a closed writer with exact B still loaned");
+      memcpy(wram, requested, sizeof(wram));
+      memcpy(iram, requested + sizeof(wram), sizeof(iram));
+      CHECK(!save_files_unsynced
+            && !(item.flags & RETRO_SAVE_FLAG_EXACT_SIZE),
+            "closed_predecessor: unexpected pending rewrite or cut");
+      if (pass == REWRITE)
+         save_files_unsynced = true;
+      periodic_takeover_image    = requested;
+      periodic_takeover_puts     = 0;
+      periodic_takeover_early    = 0;
+      periodic_refuse_recovery   = pass == SYNC_NO_FILE
+         || pass == UNCHANGED_NO_RECOVERY || pass == REWRITE;
+      periodic_recovery_refusals = 0;
+      retro_atomic_store_release_int(&periodic_write_opens, 0);
+      rename_vfs();
+      ok = event_save_files(true, false, pass != ASYNC_RECOVERY, true,
+            NULL, NULL);
+      CHECK(save_file_writer(srm_path) == h
+            && retro_atomic_load_acquire_int(&h->final_state)
+                  == AUTOSAVE_FLUSH_CLOSED
+            && save_item_files.num_orphans == 1
+            && save_item_files.orphans[0].job == h
+            && save_item_files.orphans[0].len == len
+            && !memcmp(save_item_files.orphans[0].data, departing_blob, len),
+            "closed_predecessor: first save changed the closed slot or reaped the loan");
+      CHECK(holds(srm_path, primary, len) && !periodic_takeover_puts
+            && !periodic_takeover_copies()
+            && periodic_takeover_protected(BACKUPS, SAVE_BACKUP_CORE_CHANGED,
+                  primary, len) == 1,
+            "closed_predecessor: primary changed while unreaped B was unprotected");
+      recovery = periodic_takeover_protected("cfg/recovery",
+                  SAVE_BACKUP_UNSAVED, requested, len)
+         + periodic_takeover_protected(BACKUPS, SAVE_BACKUP_UNSAVED,
+                  requested, len);
+      if (pass == UNCHANGED || pass == UNCHANGED_NO_RECOVERY)
+      {
+         CHECK(ok && !event_save_files_in_memory() && !event_save_files_held(),
+               "closed_predecessor: exact primary did not satisfy save");
+         CHECK(!retro_atomic_load_acquire_int(&periodic_write_opens)
+               && !periodic_recovery_refusals && !recovery
+               && !copies(BACKUPS, SAVE_BACKUP_UNSAVED, NULL, 0)
+               && !recovered(),
+               "closed_predecessor: exact primary attempted a redundant write");
+      }
+      else if (pass == REWRITE)
+         CHECK(!ok && event_save_files_in_memory()
+               && periodic_recovery_refusals && !recovery && save_files_unsynced,
+               "closed_predecessor: pending rewrite was treated as unchanged");
+      else if (pass == SYNC_NO_FILE)
+         CHECK(!ok && event_save_files_in_memory()
+               && periodic_recovery_refusals && !recovery,
+               "closed_predecessor: acknowledged D without a durable file");
+      else
+         CHECK(ok && !event_save_files_in_memory() && recovery == 1,
+               "closed_predecessor: D had no recovery receipt");
+      periodic_refuse_recovery = false;
+      fail_writes_of(NULL);
+      autosave_check();
+      CHECK(!save_file_writer(srm_path) && save_item_files.num_orphans == 1
+            && !save_item_files.orphans[0].job,
+            "closed_predecessor: normal check did not return the loan");
+      memcpy(wram, periodic_sync_image, sizeof(wram));
+      memcpy(iram, periodic_sync_image + sizeof(wram), sizeof(iram));
+      periodic_takeover_image = periodic_sync_image;
+      CHECK(save_files() && holds(srm_path, periodic_sync_image, len)
+            && periodic_takeover_protected(BACKUPS, SAVE_BACKUP_CORE_CHANGED,
+                  departing_blob, len) == 1
+            && periodic_takeover_puts == 1 && !periodic_takeover_early,
+            "closed_predecessor: retry did not protect B before publishing D");
+      autosave_deinit();
+      periodic_takeover_image = NULL;
+      rename_vfs();
+   }
+}
+
+static void test_periodic_two_predecessors(void)
+{
+   unsigned pass;
+   size_t len = sizeof(departing_blob) - 1;
+   for (pass = 0; pass < 2; pass++)
+   {
+      struct retro_save_item item;
+      struct save_file *f;
+
+      periodic_takeover_start(false);
+      /* Give the first BUFFER a format while preserving its storage. */
+      item        = buffer_item("buffer", srm_path);
+      item.format = "core:first";
+      register_items(&item, 1);
+      event_save_items_fill(false);
+      memcpy(wram, successor_buffer, sizeof(wram));
+      memcpy(iram, successor_buffer + sizeof(wram), sizeof(iram));
+      item.format = "core:second";
+      item.flags  = RETRO_SAVE_FLAG_RAW_ONLY;
+      register_items(&item, 1);
+      event_save_items_fill(false);
+      f = save_item_files.files[0].file;
+      CHECK(f && save_item_files.num_orphans == 2
+            && save_item_files.orphans[0].copy_only
+            && save_item_files.orphans[1].copy_only
+            && !save_item_files.orphans[0].owe_after
+            && !save_item_files.orphans[1].owe_after
+            && !memcmp(save_item_files.orphans[0].data, departing_blob, len)
+            && !memcmp(save_item_files.orphans[1].data, successor_buffer, len),
+            "two_predecessors: expected exact B and C without seeded debt");
+      memcpy(wram, periodic_sync_image, sizeof(wram));
+      memcpy(iram, periodic_sync_image + sizeof(wram), sizeof(iram));
+      blob_order_hooked = true;
+      blob_order_deny_recovery = false;
+      retro_atomic_store_release_int(&blob_order_fail, 1);
+      rename_vfs();
+      if (pass)
+      {
+         autosave_t *h = start_autosave(false);
+         if (h)
+         {
+            capture(h);
+            CHECK(holds(srm_path, "old disk A!!", len)
+                  && periodic_takeover_copies() == 1
+                  && !holding(BACKUPS, successor_buffer, len),
+                  "two_predecessors: expected only B protected after first loan");
+            capture(h);
+         }
+      }
+      else
+         save_files();
+      CHECK(!retro_atomic_load_acquire_int(&blob_order_fail)
+            && holds(srm_path, periodic_sync_image, len)
+            && periodic_takeover_protected(BACKUPS, SAVE_BACKUP_UNSAVED,
+                  departing_blob, len) == 1
+            && periodic_takeover_protected(BACKUPS, SAVE_BACKUP_CORE_CHANGED,
+                  successor_buffer, len) == 1,
+            "two_predecessors: B recovery, C undo, or D publication missing");
+      CHECK(periodic_takeover_protected(BACKUPS, SAVE_BACKUP_CORE_CHANGED,
+                  "old disk A!!", len) == 1,
+            "two_predecessors: C's undo erased A's ordinary copy");
+      autosave_deinit();
+      blob_order_hooked = false;
+      rename_vfs();
+   }
+}
+
+static void test_periodic_cancelled_claim_final(void)
+{
+   struct retro_save_item item;
+   autosave_t *h;
+   size_t len = sizeof(departing_blob) - 1;
+
+   start();
+   item        = buffer_item("buffer", srm_path);
+   item.format = "core:first";
+   register_items(&item, 1);
+   event_load_save_files(false);
+   memcpy(wram, "old disk A!!", sizeof(wram));
+   memcpy(iram, " A!!", sizeof(iram));
+   CHECK(save_files() && holds(srm_path, "old disk A!!", len),
+         "cancelled_claim: bootstrap A did not land");
+   memcpy(wram, departing_blob, sizeof(wram));
+   memcpy(iram, departing_blob + sizeof(wram), sizeof(iram));
+   item.format = "core:second";
+   item.flags  = RETRO_SAVE_FLAG_RAW_ONLY;
+   register_items(&item, 1);
+   event_save_items_fill(false);
+   if (!(h = start_autosave(false)))
+      return;
+   capture(h);
+   CHECK(h->copy_lent && h->copy_result == AUTOSAVE_COPY_UNATTEMPTED
+         && holds(srm_path, departing_blob, len)
+         && !periodic_takeover_copies(),
+         "cancelled_claim: identical publication did not leave an unattempted loan");
+   item.format = "core:first";
+   register_items(&item, 1);
+   event_save_items_fill(false);
+   CHECK(save_item_files.files[0].autosave == h && !h->file->type_owed
+         && (retro_atomic_load_acquire_int(&h->final_state)
+               & AUTOSAVE_FLUSH_COPY_ONLY),
+         "cancelled_claim: return to held type did not retain the loan");
+   memcpy(wram, successor_buffer, sizeof(wram));
+   memcpy(iram, successor_buffer + sizeof(wram), sizeof(iram));
+   register_items(NULL, 0);
+   CHECK(autosave_state.num_retired == 1 && autosave_state.retired[0] == h,
+         "cancelled_claim: writer did not retire");
+   wait_exited(h);
+   CHECK(holds(srm_path, successor_buffer, len)
+         && periodic_takeover_copies() == 1 && !recovered(),
+         "cancelled_claim: final publication lost the unattempted B loan");
+   autosave_deinit();
+}
+
 /* test_type_change_copy_named with a worker: the copy it makes is
  * named once, at the check after it (0), at its reap once the item
  * leaves (1), or at the close (2). */
@@ -25237,6 +26213,43 @@ static void test_refused_hand_suspended(void)
    autosave_deinit();
 }
 
+/* The same when memory is back to what the file holds, as the writer
+ * puts another image over that next */
+static void test_refused_hand_same(void)
+{
+   unsigned char file[12], last[12];
+   struct retro_save_item items[1];
+
+   start();
+   memcpy(file, image(), sizeof(file));
+   put(srm_path, file, sizeof(file));
+   items[0] = buffer_item("srm", srm_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   if (!start_autosave(false))
+      return;
+   worker_rename(srm_path, 2);
+   wram[0] ^= 1;
+   memcpy(last, image(), sizeof(last));
+   register_items(NULL, 0);
+   wait_rename_held();
+   register_items(items, 1);
+   event_save_items_fill(false);
+   wram[0] ^= 1;
+   CHECK(     !save_files() && event_save_files_in_memory()
+         && holding("cfg/recovery", file, 12) == 1,
+         "refused_same: the suspend's image is in no file but the one the "
+         "writer replaces");
+   retired_release();
+   CHECK(     holds(srm_path, last, 12)
+         && holding("cfg/recovery", file, 12) == 1,
+         "refused_same: the aside went with an older image's write");
+   CHECK(     save_files() && holds(srm_path, file, 12)
+         && !holding("cfg/recovery", file, 12),
+         "refused_same: not written after, or its aside kept");
+   autosave_deinit();
+}
+
 /* Two type changes, the second while the first's job still waits to
  * copy: the second's old image waits for that job, the job writes the
  * newest image, and the next save's job copies the second's image.
@@ -26873,6 +27886,58 @@ static void test_close_worker_aside_told(void)
    }
 }
 
+/* A menu or pause flush is no close or suspend: what it hands to the
+ * file's copy job (pass 0), or to its worker behind a predecessor's
+ * copy (pass 1), is not set aside; the writer writes it. */
+static void test_menu_flush_not_set_aside(void)
+{
+   unsigned pass;
+   for (pass = 0; pass < 2; pass++)
+   {
+      unsigned char file[12];
+      bool main = false;
+      autosave_t *h;
+
+      if (!pass)
+      {
+         start();
+         blanked_item(srm_path, file, sizeof(file));
+         copy_rename(true);
+         CHECK(save_files_copy_held(&main) && !main && one_job(),
+               "menu_not_aside: no job");
+         wait_copy_held();
+      }
+      else
+      {
+         periodic_takeover_start(false);
+         copy_rename(true);
+         if (!(h = start_autosave(false)))
+         {
+            copy_rename(false);
+            return;
+         }
+         autosave_lock();
+         autosave_unlock();
+         wait_copy_held();
+         CHECK(retro_atomic_load_acquire_int(&h->copy_pending),
+               "menu_not_aside: no predecessor's copy under way");
+      }
+      wram[0] = 0x51;
+      event_flush_kept_save_files(true, false);
+      CHECK(     !save_item_files.files[0].aside_handed
+            && !save_item_files.files[0].handed_rec
+            && holding("cfg/recovery", image(), 12) == (pass ? 0u : 1u),
+            pass ? "menu_not_aside: set aside behind the worker's copy"
+                 : "menu_not_aside: set aside beside the job");
+      copy_rename(false);
+      if (!pass)
+         jobs_done();
+      autosave_deinit();
+      CHECK(holds(srm_path, image(), 12), "menu_not_aside: not written");
+      event_save_items_deinit();
+   }
+}
+
 /* A save a copy job refuses while it writes its image, not a state
  * load's (that waits in the job's later slot), is kept as the item's
  * stopped image, only in memory: the close while the game is saving
@@ -27444,6 +28509,7 @@ int main(void)
    test_type_change_untouched();
    test_waiting_untouched_larger();
    test_type_change_nowhere();
+   test_departing_blob_order();
    test_two_types_one_notice();
    test_type_change_nowhere_gone();
    test_type_change_empty_between();
@@ -27638,6 +28704,13 @@ int main(void)
    test_cut_owed_inside_copy();
    test_refused_image_keeps_type_debt();
    test_type_changes_after_owing();
+   test_periodic_takeover_inventory();
+   test_type_change_periodic_takeover();
+   test_type_change_periodic_sync();
+   test_periodic_retired_sync();
+   test_periodic_closed_predecessor();
+   test_periodic_two_predecessors();
+   test_periodic_cancelled_claim_final();
    test_type_change_copy_named_worker();
    test_type_change_waiting_worker();
    test_type_change_left_again();
@@ -27779,6 +28852,7 @@ int main(void)
    test_type_change_while_job_runs();
    test_orphan_while_job_runs();
    test_refused_hand_suspended();
+   test_refused_hand_same();
    test_type_changes_each_told();
    test_state_load_job_later();
    test_replay_job_later();
@@ -27806,6 +28880,7 @@ int main(void)
    test_close_join_copies();
    test_close_job_aside_told();
    test_close_worker_aside_told();
+   test_menu_flush_not_set_aside();
    test_close_job_refused();
    test_close_orphan_and_record_owe_copy();
    test_given_back_close();
