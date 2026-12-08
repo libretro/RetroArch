@@ -1,0 +1,7 @@
+l-benign threads 0 0 0 0
+l-benign nothreads 0 0 0 0
+f-thread-worker-buffer threads 0 0 0 0
+f-worker-image-alloc threads 0 0 0 0
+f-worker-handle-alloc threads 0 0 0 0
+f-worker-list-alloc threads 0 0 0 0
+f-worker-waits-alloc threads 0 0 0 0

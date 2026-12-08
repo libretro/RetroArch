@@ -24,8 +24,8 @@ $(DLL): save_e2e_core.c
 $(ITEM_CORE) $(ITEM_DLL): ../save_ordering/save_core.c
 	$(CC) $(CFLAGS) -shared ../save_ordering/save_core.c -o $@
 
-$(SHIM): stall_shim.c
-	$(CC) $(CFLAGS) -shared stall_shim.c -o $@ -ldl
+$(SHIM): stall_shim.c $(ROOT)/libretro-common/include/retro_atomic.h
+	$(CC) $(CFLAGS) -shared stall_shim.c -o $@ -ldl -pthread
 
 clean:
 	rm -f $(CORE) $(SHIM) $(DLL) $(ITEM_CORE) $(ITEM_DLL)
