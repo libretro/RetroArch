@@ -675,6 +675,169 @@ static void test_final_targets(struct vulkan_filter_chain *chain)
    last->pipeline = VK_NULL_HANDLE;
 }
 
+/* Which framebuffer each offscreen pass draws into
+ * (slang_chain_share_targets()): a pass draws into an earlier pass's
+ * image once nothing reads that image again this frame, matching in
+ * size, format, levels and load op, and gives its own back; a pass read
+ * through PassFeedback, or a frame drawn in scanline bands, keeps its
+ * own. */
+#define SHARE_PASSES 5
+struct share_rig
+{
+   struct vulkan_filter_chain chain;
+   struct slang_pass         *passes[SHARE_PASSES];
+   struct slang_pass          pass[SHARE_PASSES];
+   struct slang_framebuffer   fb[SHARE_PASSES];
+   struct slang_framebuffer   feedback;
+   slang_texture_semantic_meta outputs[SHARE_PASSES][SHARE_PASSES];
+   struct deferred_disposes   disposer;
+};
+
+static void share_rig_init(struct share_rig *r)
+{
+   unsigned i;
+   memset(r, 0, sizeof(*r));
+   r->chain.passes              = r->passes;
+   r->chain.pass_count          = SHARE_PASSES;
+   r->chain.input_texture.dims  = VIDEO_SCALE_PACK(320, 240);
+   for (i = 0; i < SHARE_PASSES; i++)
+   {
+      struct slang_pass *pass        = &r->pass[i];
+      r->passes[i]                   = pass;
+      pass->common                   = &r->chain.common;
+      pass->pass_info.scale_type_x   = GLSLANG_FILTER_CHAIN_SCALE_SOURCE;
+      pass->pass_info.scale_type_y   = GLSLANG_FILTER_CHAIN_SCALE_SOURCE;
+      pass->pass_info.scale_x        = 1.0f;
+      pass->pass_info.scale_y        = 1.0f;
+      pass->reflection.semantic_textures[SLANG_TEXTURE_SEMANTIC_PASS_OUTPUT]
+         .data = r->outputs[i];
+      pass->reflection.semantic_textures[SLANG_TEXTURE_SEMANTIC_PASS_OUTPUT]
+         .size = SHARE_PASSES;
+      if (i == SHARE_PASSES - 1)
+      {
+         pass->final_pass = true;
+         continue;
+      }
+      r->fb[i].device     = (VkDevice)(uintptr_t)0x1000;
+      r->fb[i].image      = (VkImage)(uintptr_t)(0x7000 + i);
+      r->fb[i].view       = (VkImageView)(uintptr_t)(0x7100 + i);
+      r->fb[i].format     = VK_FORMAT_R8G8B8A8_UNORM;
+      r->fb[i].max_levels = 1;
+      r->fb[i].levels     = 1;
+      r->fb[i].size_dims  = VIDEO_SCALE_PACK(320, 240);
+      pass->framebuffer   = &r->fb[i];
+      pass->fb_target     = &r->fb[i];
+   }
+}
+
+/* Each offscreen pass's target as an index into the rig's framebuffers */
+static void share_rig_check(struct share_rig *r, const char *what,
+      const int *want, unsigned released)
+{
+   unsigned i;
+   VkViewport vp;
+   memset(&vp, 0, sizeof(vp));
+   vp.width  = 640.0f;
+   vp.height = 480.0f;
+   slang_chain_share_targets(&r->chain, &r->disposer, &vp);
+   for (i = 0; i < SHARE_PASSES - 1; i++)
+   {
+      int got = (int)(r->pass[i].fb_target - r->fb);
+      CHECK(got == want[i], "%s: pass %u draws into %d, want %d",
+            what, i, got, want[i]);
+      CHECK((want[i] == (int)i) == (r->fb[i].image != VK_NULL_HANDLE),
+            "%s: pass %u %s its own image", what, i,
+            r->fb[i].image ? "kept" : "gave up");
+   }
+   CHECK(r->disposer.size == released, "%s: %u images given up, want %u",
+         what, (unsigned)r->disposer.size, released);
+   for (i = 0; i < r->disposer.size; i++)
+      CHECK(r->disposer.calls[i].pool == NULL
+            && r->disposer.calls[i].render_pass == VK_NULL_HANDLE,
+            "%s: a given-up image went to the resize pool or took its "
+            "render pass", what);
+   free(r->disposer.calls);
+   r->disposer.calls = NULL;
+   r->disposer.size  = r->disposer.cap = 0;
+}
+
+static void test_share_targets(void)
+{
+   struct share_rig *r = (struct share_rig*)calloc(1, sizeof(*r));
+   static const int ping_pong[]  = { 0, 1, 0, 1 };
+   static const int read_late[]  = { 0, 1, 2, 1 };
+   static const int pinned[]     = { 0, 1, 2, 1 };
+   static const int resized[]    = { 0, 1, 2, 3 };
+   static const int formats[]    = { 0, 1, 2, 0 };
+   static const int own[]        = { 0, 1, 2, 3 };
+   static const int mipped[]     = { 0, 1, 0, 3 };
+   if (!r)
+      return;
+
+   share_rig_init(r);
+   share_rig_check(r, "same sizes", ping_pong, 2);
+   /* Steady: the next frame gives nothing up again */
+   share_rig_check(r, "next frame", ping_pong, 0);
+
+   /* The last pass reading pass 0's output keeps it until then */
+   share_rig_init(r);
+   r->outputs[3][0].texture = true;
+   share_rig_check(r, "PassOutput0 read by pass 3", read_late, 1);
+
+   /* A read of its own or a later pass's output reads the frame's
+    * input: no read of that image */
+   share_rig_init(r);
+   r->outputs[1][3].texture = true;
+   r->outputs[2][2].texture = true;
+   share_rig_check(r, "forward and self reads", ping_pong, 2);
+
+   /* Read through PassFeedback next frame: pass 0 keeps its own */
+   share_rig_init(r);
+   r->pass[0].fb_feedback = &r->feedback;
+   share_rig_check(r, "PassFeedback0", pinned, 1);
+
+   /* Pass 2 renders at twice the size: pass 3 has nothing to share */
+   share_rig_init(r);
+   r->pass[2].pass_info.scale_x = 2.0f;
+   share_rig_check(r, "a pass at another size", resized, 0);
+
+   /* Another format, level count or load op is another kind of image */
+   share_rig_init(r);
+   r->fb[2].format = VK_FORMAT_R16G16B16A16_SFLOAT;
+   r->fb[3].clear  = false;
+   r->fb[1].clear  = true;
+   share_rig_check(r, "formats and load ops", formats, 1);
+   share_rig_init(r);
+   r->fb[1].max_levels = 4;
+   r->fb[3].max_levels = 4;
+   share_rig_check(r, "levels alike", ping_pong, 2);
+   share_rig_init(r);
+   r->fb[3].max_levels = 4;
+   share_rig_check(r, "levels apart", mipped, 1);
+
+   /* Bands keep what earlier subframes drew */
+   share_rig_init(r);
+   r->chain.common.simulate_scanline = true;
+   share_rig_check(r, "scanline bands", own, 0);
+
+   /* Too short a chain to share */
+   share_rig_init(r);
+   r->chain.pass_count = 3;
+   r->pass[2].final_pass = true;
+   r->pass[2].framebuffer = NULL;
+   {
+      unsigned i;
+      VkViewport vp;
+      memset(&vp, 0, sizeof(vp));
+      slang_chain_share_targets(&r->chain, &r->disposer, &vp);
+      for (i = 0; i < 2; i++)
+         CHECK(r->pass[i].fb_target == &r->fb[i],
+               "two offscreen passes: pass %u shared", i);
+      CHECK(r->disposer.size == 0, "two offscreen passes gave up images");
+   }
+   free(r);
+}
+
 int main(void)
 {
    VkPhysicalDeviceMemoryProperties props;
@@ -741,6 +904,7 @@ int main(void)
    info.frame_planar = false;
 
    test_discard_clears();
+   test_share_targets();
    chain = slang_chain_new(&info);
    CHECK(chain != NULL, "a chain");
    if (chain)

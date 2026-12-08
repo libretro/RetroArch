@@ -1325,7 +1325,9 @@ jobs:
           # with every pass and every deferred-disposal queue, or not
           # at all, and nothing is left behind. A replay of the last
           # frame's final pass reads what that pass read, and a chain
-          # made to replay keeps one history image more.
+          # made to replay keeps one history image more. An offscreen
+          # pass draws into an earlier pass's image once nothing reads
+          # that image again this frame, and gives its own back.
           make clean SANITIZER=address,undefined && make -j$(nproc) all SANITIZER=address,undefined
           ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
              timeout 60 ./vulkan_chain_alloc_test

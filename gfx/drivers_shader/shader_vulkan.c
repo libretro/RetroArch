@@ -19,6 +19,7 @@
 #include "../common/media_history.h"
 #include "../common/media_history_ring.h"
 #include "glslang_util.h"
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -725,6 +726,8 @@ static struct slang_framebuffer *slang_framebuffer_new(VkDevice device,
       FramebufferMemoryPool *mem_pool);
 /* Frees *fb if set and nulls it. */
 static void slang_framebuffer_delete(struct slang_framebuffer **fb);
+static void slang_framebuffer_release(struct slang_framebuffer *fb,
+      struct deferred_disposes *disposer);
 
 /* Fresh zeroed array of new_count Textures (the vector resize sites all
  * follow a clear(), and every element is rewritten before it is read). */
@@ -891,6 +894,11 @@ struct slang_pass
 
    struct slang_framebuffer *framebuffer;
    struct slang_framebuffer *fb_feedback;
+   /* What the pass draws into this frame: its own framebuffer, or the
+    * framebuffer of an earlier pass whose output no pass reads any more
+    * by the time this one draws (slang_chain_share_targets()). A pass
+    * that draws into another's keeps no image of its own. */
+   struct slang_framebuffer *fb_target;
    VkRenderPass swapchain_render_pass;
    /* A final pass's pipelines against other targets' render passes,
     * made on first use; draw_pipeline, the one this draw binds, or
@@ -943,6 +951,8 @@ static struct slang_pass *slang_pass_new(VkDevice device,
 
 static void slang_pass_free(struct slang_pass *pass);
 static void slang_pass_clear_vk(struct slang_pass *pass);
+static unsigned slang_pass_get_output_size(struct slang_pass *pass,
+      unsigned original_dims, unsigned source_dims);
 
 static unsigned slang_pass_set_pass_info(struct slang_pass *pass,
       unsigned max_original_dims, unsigned max_source_dims,
@@ -1945,6 +1955,118 @@ static void slang_chain_update_feedback_info(struct vulkan_filter_chain *chain)
    }
 }
 
+/* The most offscreen passes slang_chain_share_targets() plans for on
+ * the stack; a longer chain draws every pass into its own target. */
+#define SLANG_SHARE_MAX_PASSES (GFX_MAX_SHADERS + 1)
+
+/* Which framebuffer each offscreen pass draws into this frame.
+ *
+ * A pass's output is read by the passes after it up to the last one
+ * that samples it (as Source, or as PassOutputN); after that its image
+ * holds nothing anyone reads again this frame. A later pass that
+ * renders at the same size, format, level count and load op can draw
+ * into that image instead of one of its own, the way a long chain
+ * ping-pongs between a few targets, and its own image is given back.
+ *
+ * What stays a target of its own:
+ * - a pass read through PassFeedback, whose output is read next frame;
+ * - every pass while scanline simulation draws a frame in bands, each
+ *   band keeping what the earlier subframes left in the image.
+ * A pass that samples PassOutputN of itself or of a later pass reads
+ * the frame's input (slang_chain_build_offscreen_passes() seeds those),
+ * so that is no read of N's image. The final pass reads its sources at
+ * the end of the frame, and a replay reads them again in a later frame
+ * with nothing drawn in between: both are inside the lifetimes worked
+ * out here.
+ *
+ * Worked out every frame from this frame's sizes: a few compares a
+ * pass. Images change hands only when the sizes change; a pass that
+ * starts drawing into its own again rebuilds it then, as any resize
+ * does. */
+static void slang_chain_share_targets(struct vulkan_filter_chain *chain,
+      struct deferred_disposes *disposer, const VkViewport *vp)
+{
+   unsigned i, k;
+   unsigned share_dims[SLANG_SHARE_MAX_PASSES];
+   unsigned share_last[SLANG_SHARE_MAX_PASSES];
+   unsigned share_busy[SLANG_SHARE_MAX_PASSES];
+   unsigned share_owner[SLANG_SHARE_MAX_PASSES];
+   unsigned num_offscreen = (unsigned)chain->pass_count - 1;
+   unsigned src_dims      = chain->input_texture.dims;
+   bool can_share         = num_offscreen >= 3
+      && num_offscreen <= SLANG_SHARE_MAX_PASSES;
+
+#ifdef VULKAN_ROLLING_SCANLINE_SIMULATION
+   if (chain->common.simulate_scanline)
+      can_share = false;
+#endif
+
+   for (i = 0; can_share && i < num_offscreen; i++)
+      if (!chain->passes[i]->framebuffer)
+         can_share = false;
+
+   if (!can_share)
+   {
+      for (i = 0; i < num_offscreen; i++)
+         chain->passes[i]->fb_target = chain->passes[i]->framebuffer;
+      return;
+   }
+
+   /* This frame's sizes, as slang_pass_build_commands() will work them
+    * out, and the last pass that reads each output. */
+   for (i = 0; i < num_offscreen; i++)
+   {
+      struct slang_pass *pass = chain->passes[i];
+      pass->curr_vp           = *vp;
+      share_dims[i]           = slang_pass_get_output_size(pass,
+            chain->input_texture.dims, src_dims);
+      src_dims                = share_dims[i];
+      share_last[i]           = i + 1;
+   }
+   for (k = 0; k < (unsigned)chain->pass_count; k++)
+   {
+      const slang_texture_semantic_array *outputs =
+         &chain->passes[k]->reflection.semantic_textures[
+         SLANG_TEXTURE_SEMANTIC_PASS_OUTPUT];
+      unsigned num_outputs = (unsigned)MIN(outputs->size, (size_t)k);
+      for (i = 0; i < num_outputs; i++)
+         if (outputs->data[i].texture && k > share_last[i])
+            share_last[i] = k;
+   }
+
+   for (i = 0; i < num_offscreen; i++)
+   {
+      struct slang_pass *pass       = chain->passes[i];
+      const struct slang_framebuffer *own = pass->framebuffer;
+      bool pinned                   = pass->fb_feedback != NULL;
+      share_owner[i]                = i;
+      if (!pinned)
+      {
+         unsigned j;
+         for (j = 0; j < i; j++)
+         {
+            const struct slang_framebuffer *other =
+               chain->passes[j]->framebuffer;
+            if (     share_owner[j] == j
+                  && share_busy[j]  <  i
+                  && share_dims[j]  == share_dims[i]
+                  && other->format     == own->format
+                  && other->max_levels == own->max_levels
+                  && other->clear      == own->clear)
+            {
+               share_owner[i] = j;
+               break;
+            }
+         }
+      }
+      share_busy[share_owner[i]] = pinned ? UINT_MAX : share_last[i];
+      pass->fb_target = chain->passes[share_owner[i]]->framebuffer;
+      if (     share_owner[i] != i
+            && pass->framebuffer->image != VK_NULL_HANDLE)
+         slang_framebuffer_release(pass->framebuffer, disposer);
+   }
+}
+
 static void slang_chain_build_offscreen_passes(struct vulkan_filter_chain *chain,
       VkCommandBuffer cmd,
       const VkViewport vp)
@@ -1987,13 +2109,15 @@ static void slang_chain_build_offscreen_passes(struct vulkan_filter_chain *chain
    for (i = 0; i < chain->common.num_pass_outputs; i++)
       chain->common.pass_outputs[i] = original;
 
+   slang_chain_share_targets(chain, disposer, &vp);
+
    for (i = 0; i < chain->pass_count - 1; i++)
    {
       const struct slang_framebuffer *fb;
       slang_pass_build_commands(chain->passes[i], disposer, cmd,
             &original, &source, &vp, NULL, false);
 
-      fb = chain->passes[i]->framebuffer;
+      fb = chain->passes[i]->fb_target;
 
       source.texture.image    = fb->image;
       source.texture.view     = fb->view;
@@ -2145,7 +2269,9 @@ static void slang_chain_build_viewport_pass(struct vulkan_filter_chain *chain,
    }
    else
    {
-      const struct slang_framebuffer *fb = chain->passes[chain->pass_count - 2]->framebuffer;
+      const struct slang_pass *prev      = chain->passes[chain->pass_count - 2];
+      const struct slang_framebuffer *fb = prev->fb_target
+         ? prev->fb_target : prev->framebuffer;
       source.texture.image   = fb->image;
       source.texture.view    = fb->view;
       source.texture.layout  = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -3955,6 +4081,7 @@ static void slang_pass_end_frame(struct slang_pass *pass)
       struct slang_framebuffer *tmp = pass->framebuffer;
       pass->framebuffer                   = pass->fb_feedback;
       pass->fb_feedback                   = tmp;
+      pass->fb_target                     = pass->framebuffer;
    }
 }
 
@@ -4124,6 +4251,7 @@ static bool slang_pass_build_layout(struct slang_pass *pass)
    }
 
    slang_framebuffer_delete(&pass->framebuffer);
+   pass->fb_target = NULL;
 
    if (!pass->final_pass)
    {
@@ -4134,6 +4262,7 @@ static bool slang_pass_build_layout(struct slang_pass *pass)
                spirv_can_discard(pass->fragment_shader, pass->num_fragment_shader),
                &pass->common->framebuffer_pool)))
          return false;
+      pass->fb_target = pass->framebuffer;
    }
 
    for (i = 0; i < pass->num_parameters; i++)
@@ -4665,18 +4794,20 @@ static void slang_pass_build_commands(struct slang_pass *pass,
    VkRect2D sci;
    VkViewport fb_vp;
    unsigned size_dims;
+   struct slang_framebuffer *fb = pass->fb_target
+      ? pass->fb_target : pass->framebuffer;
 
    pass->curr_vp          = *vp;
    size_dims              = slang_pass_get_output_size(pass,
          original->texture.dims, source->texture.dims);
 
-   if (     pass->framebuffer
-         && size_dims != pass->framebuffer->size_dims)
+   if (     fb
+         && size_dims != fb->size_dims)
    {
-      if (!slang_framebuffer_set_size(pass->framebuffer, disposer,
+      if (!slang_framebuffer_set_size(fb, disposer,
                size_dims, VK_FORMAT_UNDEFINED))
       {
-         RARCH_ERR("[Vulkan] Failed to resize shader pass->framebuffer.\n");
+         RARCH_ERR("[Vulkan] Failed to resize shader pass framebuffer.\n");
          return;
       }
    }
@@ -4729,13 +4860,13 @@ static void slang_pass_build_commands(struct slang_pass *pass,
                * (float)(pass->common->current_subframe - 1));
          area.extent.height = (uint32_t)((float)(VIDEO_SCALE_H(size_dims))
                / (float)(pass->common->total_subframes));
-         if (!pass->framebuffer->defined)
+         if (!fb->defined)
          {
-            vulkan_framebuffer_clear(pass->framebuffer->image, cmd);
-            pass->framebuffer->defined = true;
+            vulkan_framebuffer_clear(fb->image, cmd);
+            fb->defined = true;
          }
          VULKAN_IMAGE_LAYOUT_TRANSITION_LEVELS(cmd,
-               pass->framebuffer->image, 1,
+               fb->image, 1,
                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                VK_ACCESS_SHADER_READ_BIT,
@@ -4751,11 +4882,13 @@ static void slang_pass_build_commands(struct slang_pass *pass,
       /* Render.  The image transitions from UNDEFINED (contents
        * discarded), so nothing written before needs to be made
        * visible; but the passes that sampled it in the last frame,
-       * which can still be in flight, must be done reading before it
+       * which can still be in flight, and the readers of an earlier
+       * pass of this frame whose image this pass shares
+       * (slang_chain_share_targets()) must be done reading before it
        * is overwritten: an execution dependency on the fragment stage
        * (and the stages before it), where every reader samples. */
       VULKAN_IMAGE_LAYOUT_TRANSITION_LEVELS(cmd,
-            pass->framebuffer->image, 1,
+            fb->image, 1,
             VK_IMAGE_LAYOUT_UNDEFINED,
             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             0,
@@ -4768,12 +4901,12 @@ static void slang_pass_build_commands(struct slang_pass *pass,
 
       rp_info.sType                    = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
       rp_info.pNext                    = NULL;
-      rp_info.renderPass               = pass->framebuffer->render_pass;
-      rp_info.framebuffer              = pass->framebuffer->framebuffer;
+      rp_info.renderPass               = fb->render_pass;
+      rp_info.framebuffer              = fb->framebuffer;
       rp_info.renderArea               = area;
       rp_info.clearValueCount          = 0;
       rp_info.pClearValues             = NULL;
-      if (pass->framebuffer->clear)
+      if (fb->clear)
       {
          static const VkClearValue black = { { { 0.0f, 0.0f, 0.0f, 0.0f } } };
          rp_info.clearValueCount       = 1;
@@ -4879,20 +5012,20 @@ static void slang_pass_build_commands(struct slang_pass *pass,
    {
       vkCmdEndRenderPass(cmd);
 
-      if (pass->framebuffer->levels > 1)
+      if (fb->levels > 1)
          vulkan_framebuffer_generate_mips(
-               pass->framebuffer->framebuffer,
-               pass->framebuffer->image,
-               VIDEO_SCALE_W(pass->framebuffer->size_dims),
-               VIDEO_SCALE_H(pass->framebuffer->size_dims),
+               fb->framebuffer,
+               fb->image,
+               VIDEO_SCALE_W(fb->size_dims),
+               VIDEO_SCALE_H(fb->size_dims),
                cmd,
-               pass->framebuffer->levels);
+               fb->levels);
       else
       {
          /* Barrier to sync with next pass. */
          VULKAN_IMAGE_LAYOUT_TRANSITION_LEVELS(
                cmd,
-               pass->framebuffer->image,
+               fb->image,
                VK_REMAINING_MIP_LEVELS,
                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -4903,7 +5036,7 @@ static void slang_pass_build_commands(struct slang_pass *pass,
                VK_QUEUE_FAMILY_IGNORED,
                VK_QUEUE_FAMILY_IGNORED);
       }
-      pass->framebuffer->defined = true;
+      fb->defined = true;
    }
 }
 
@@ -5179,6 +5312,44 @@ static bool slang_framebuffer_set_size(struct slang_framebuffer *fb,
    }
 
    return true;
+}
+
+/* Gives up the target's image and memory, keeping its render pass,
+ * format and level count: a pass that draws into another pass's
+ * framebuffer holds nothing of its own. size_dims 0 makes its next
+ * draw into it build it again (slang_framebuffer_set_size()). The
+ * memory is freed, not pooled: what was given up is to come back as
+ * VRAM, not to sit in the resize pool. */
+static void slang_framebuffer_release(struct slang_framebuffer *fb,
+      struct deferred_disposes *disposer)
+{
+   struct deferred_fb_dispose call;
+   call.device      = fb->device;
+   call.pool        = NULL;
+   call.framebuffer = fb->framebuffer;
+   call.view        = fb->view;
+   call.fb_view     = fb->fb_view;
+   call.image       = fb->image;
+   call.memory      = fb->memory.memory;
+   call.memory_size = fb->memory.size;
+   call.memory_type = fb->memory.type;
+   call.render_pass = VK_NULL_HANDLE;
+   if (!deferred_disposes_push(disposer, &call))
+   {
+      /* Still referenced by a frame in flight: keep it rather than
+       * free what the GPU may be reading. */
+      RARCH_ERR("[Vulkan] Failed to defer shader pass framebuffer release.\n");
+      return;
+   }
+   fb->framebuffer   = VK_NULL_HANDLE;
+   fb->view          = VK_NULL_HANDLE;
+   fb->fb_view       = VK_NULL_HANDLE;
+   fb->image         = VK_NULL_HANDLE;
+   fb->memory.memory = VK_NULL_HANDLE;
+   fb->memory.size   = 0;
+   fb->levels        = 0;
+   fb->size_dims     = 0;
+   fb->defined       = false;
 }
 
 static void slang_framebuffer_free(struct slang_framebuffer *fb)
