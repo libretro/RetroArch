@@ -24,6 +24,18 @@ parts = []
 chains = {'d3d11': 'd3d11_chain_t', 'd3d12': 'd3d12_filter_chain_t'}
 for driver in ('d3d11', 'd3d12'):
     source = (root / 'gfx' / 'drivers' / (driver + '.c')).read_text()
+    # The render-target sharing the allocation loop plans and borrows
+    # through, as shipped
+    for name in ('static void ' + driver + '_pass_release_rt(',
+                 'static bool ' + driver + '_semantics_read(',
+                 'static void ' + driver + '_chain_plan_reads(',
+                 'static bool ' + driver + '_chain_borrow_target('):
+        parts.append(block(source, source.index(name)))
+        if name.endswith('_semantics_read('):
+            start = source.index('typedef struct', source.index(name))
+            end = source.index('} ' + driver + '_share_plan_t;', start)
+            parts.append(source[start:end] + '} ' + driver
+                         + '_share_plan_t;')
     start = source.index('static void ' + driver + '_chain_init_render_targets(')
     parts.append(block(source, start))
     match = re.search(

@@ -26,6 +26,7 @@ enum { false = 0, true = 1 };
 #define VIDEO_POS_X(p) ((p) & 65535)
 #define VIDEO_POS_Y(p) ((p) >> 16)
 #define RARCH_DBG(a, b, c) ((void)0)
+#define GFX_MAX_SHADERS 64
 
 static unsigned failures;
 #define CHECK(x) do { if (!(x)) { \
@@ -41,6 +42,7 @@ typedef struct texture
 {
    struct descriptor desc;
    struct resource *handle, *rt_view;
+   void *view;     /* the shader resource view a semantic binds */
    void *srv_heap;
    struct { float x, y, z, w; } size_data;
 } d3d11_texture_t;
@@ -57,10 +59,19 @@ struct video_shader_pass
    int feedback, mipmap, filter, wrap;
 };
 struct video_shader { unsigned passes; struct video_shader_pass pass[3]; };
+typedef struct resource *D3D12_CPU_DESCRIPTOR_HANDLE;
+typedef struct { unsigned stage_mask; const void *texture_data; } texture_sem_t;
+typedef struct
+{
+   unsigned format;
+   texture_sem_t *textures;
+} pass_semantics_t;
 typedef struct pass_data
 {
    d3d11_texture_t rt, feedback;
-   struct { unsigned format; } semantics;
+   D3D12_CPU_DESCRIPTOR_HANDLE rt_view_own;
+   unsigned rt_owner;
+   pass_semantics_t semantics, viewer_semantics;
    struct { float TopLeftX, TopLeftY, Width, Height, MinDepth, MaxDepth; } viewport;
    struct { unsigned left, top, right, bottom; } scissorRect;
    int sampler;
@@ -71,6 +82,7 @@ typedef struct chain
    struct video_shader *shader_preset;
    d3d11_pass_t pass[3];
    int mvp_last_pass;
+   bool rt_banded, rt_shared;
 } d3d11_chain_t;
 typedef d3d11_chain_t d3d12_filter_chain_t;
 struct video_viewport { unsigned dims, pos; };
@@ -143,7 +155,7 @@ static void release_texture(d3d11_texture_t *t)
 #define d3d12_init_texture init_texture
 #define d3d11_release_texture release_texture
 /* D3D12's takes the driver too, to wait for frames in flight */
-#define d3d12_release_texture(d, t) release_texture(t)
+#define d3d12_release_texture(d, t) ((void)(d), release_texture(t))
 static unsigned glslang_format_to_dxgi(unsigned format) { return format; }
 static int video_driver_get_rotation_snapshot(void) { return 0; }
 
