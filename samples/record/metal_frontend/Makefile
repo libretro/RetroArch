@@ -39,9 +39,9 @@ init_test$(EXE): init_test.c init_fragment.c $(filter-out profile_test.c,$(PROFI
 menu_fragment.c: menu_fragments.py $(RA)/record/record_driver.c $(RA)/menu/menu_displaylist.c $(RA)/menu/menu_setting.c
 	$(PYTHON) menu_fragments.py
 menu_test$(EXE): menu_test.c menu_fragment.c $(RA)/record/record_driver.h $(RA)/menu/menu_displaylist.h
-	$(CC) $(CFLAGS) -DHAVE_MENU -Wno-unused-parameter $< -o $@ $(LDFLAGS)
+	$(CC) $(CFLAGS) -DHAVE_MENU -Wno-unused-parameter -Wno-unused-function $< -o $@ $(LDFLAGS)
 menu_tls_test$(EXE): menu_test.c menu_fragment.c $(RA)/record/record_driver.h $(RA)/menu/menu_displaylist.h
-	$(CC) $(CFLAGS) -DHAVE_MENU -DHAVE_SSL -Wno-unused-parameter $< -o $@ $(LDFLAGS)
+	$(CC) $(CFLAGS) -DHAVE_MENU -DHAVE_SSL -Wno-unused-parameter -Wno-unused-function $< -o $@ $(LDFLAGS)
 check: all
 	$(RUNNER) ./capture_test$(EXE)
 	$(RUNNER) ./profile_test$(EXE)
