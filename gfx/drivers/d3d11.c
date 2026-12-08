@@ -401,6 +401,9 @@ typedef struct d3d11_pass
    D3D11Buffer                buffers[SLANG_CBUFFER_MAX];
    d3d11_texture_t            rt;
    d3d11_texture_t            feedback;
+   /* rt is another pass's (d3d11_chain_borrow_target()): 1 + that
+    * pass, 0 when rt is the pass's own */
+   unsigned                   rt_owner;
    D3D11_VIEWPORT             viewport;
    pass_semantics_t           semantics;
    uint32_t                   frame_count;
@@ -475,6 +478,10 @@ typedef struct d3d11_chain
    } frame_rect;
    /* The frame its passes read sensors for */
    uint64_t             sensor_frame;
+   /* A pass draws into another's render target; rt_banded: rolling
+    * scanline subframes are on, which keep every target to itself */
+   bool                 rt_shared;
+   bool                 rt_banded;
 } d3d11_chain_t;
 
 
@@ -1067,6 +1074,19 @@ static INLINE void d3d11_release_texture(d3d11_texture_t* texture)
    free(texture->upload_data);
    texture->upload_data = NULL;
    texture->upload_size = 0;
+}
+
+/* Pass @pass's render target let go: its own released, one it borrows
+ * from an earlier pass (d3d11_chain_borrow_target()) only forgotten. */
+static void d3d11_pass_release_rt(d3d11_pass_t *pass)
+{
+   if (pass->rt_owner)
+   {
+      memset(&pass->rt, 0, sizeof(pass->rt));
+      pass->rt_owner = 0;
+      return;
+   }
+   d3d11_release_texture(&pass->rt);
 }
 
 static bool d3d11_init_shader(
@@ -3851,7 +3871,7 @@ static void d3d11_chain_free(d3d11_chain_t *c, bool shared)
       d3d11_release_shader(&c->pass[i].shader);
       d3d11_release_shader(&c->pass[i].viewer_shader);
       d3d11_semantics_free(&c->pass[i].viewer_semantics);
-      d3d11_release_texture(&c->pass[i].rt);
+      d3d11_pass_release_rt(&c->pass[i]);
       d3d11_release_texture(&c->pass[i].feedback);
       for (j = 0; j < SLANG_CBUFFER_MAX; j++)
       {
@@ -6302,6 +6322,118 @@ static void d3d11_chain_init_history(d3d11_video_t *d3d11, d3d11_chain_t *c,
 }
 
 /* @c's render targets for a frame of width x height drawn over vp_dims */
+/* Whether @sem samples @rt: as Source, as PassOutputN, or as
+ * whatever else names it. A texture semantic points at the view it
+ * binds (the semantics map's), not at the texture. */
+static bool d3d11_semantics_read(const pass_semantics_t *sem,
+      const d3d11_texture_t *rt)
+{
+   const texture_sem_t *t = sem->textures;
+   if (!t)
+      return false;
+   for (; t->stage_mask; t++)
+      if (t->texture_data == (const void*)&rt->view)
+         return true;
+   return false;
+}
+
+/* Which render target each offscreen pass of @c draws into
+ * (d3d11_chain_init_render_targets()).
+ *
+ * A pass's output is read by the passes after it up to the last one
+ * that samples it (as Source, or as PassOutputN); after that its
+ * texture holds nothing anyone reads again this frame. A later pass of
+ * the same size, format and mip generation draws into that texture
+ * instead of making one of its own, the way a long chain ping-pongs
+ * between a few targets: it borrows the owner's d3d11_texture_t
+ * (rt_owner), its handle, views and size.
+ *
+ * What keeps a target of its own:
+ * - the last pass, whose output the frame is drawn from;
+ * - a pass read through PassFeedback;
+ * - a pass whose output is read by itself or an earlier pass, which
+ *   reads the last frame's;
+ * - every pass while rolling scanline subframes are on, each subframe
+ *   drawing a band over what the earlier ones left;
+ * - every pass of a chain with fewer than three offscreen passes. */
+typedef struct
+{
+   unsigned last[GFX_MAX_SHADERS];   /* the last pass reading each */
+   unsigned busy[GFX_MAX_SHADERS];   /* an owner's: its last reader */
+   bool     pinned[GFX_MAX_SHADERS];
+   unsigned num_offscreen;           /* 0: nothing shares */
+} d3d11_share_plan_t;
+
+/* Who reads each offscreen pass's output, before any target is made */
+static void d3d11_chain_plan_reads(const d3d11_chain_t *c,
+      d3d11_share_plan_t *plan)
+{
+   unsigned i, k;
+   unsigned passes     = c->shader_preset->passes;
+   plan->num_offscreen = passes ? passes - 1 : 0;
+   if (c->rt_banded || plan->num_offscreen < 3 || passes > GFX_MAX_SHADERS)
+   {
+      plan->num_offscreen = 0;
+      return;
+   }
+   for (i = 0; i < plan->num_offscreen; i++)
+   {
+      plan->last[i]   = i + 1;
+      plan->pinned[i] = c->shader_preset->pass[i].feedback;
+   }
+   for (k = 0; k < passes; k++)
+   {
+      for (i = 0; i < plan->num_offscreen; i++)
+      {
+         if (     !d3d11_semantics_read(&c->pass[k].semantics,
+                     &c->pass[i].rt)
+               && !d3d11_semantics_read(&c->pass[k].viewer_semantics,
+                     &c->pass[i].rt))
+            continue;
+         if (i >= k)
+            plan->pinned[i] = true;
+         else if (k > plan->last[i])
+            plan->last[i]   = k;
+      }
+   }
+}
+
+/* Pass @i, its target described, borrows an earlier pass's whose
+ * output no pass reads any more by the time it draws: true, the
+ * borrowed one taken, when it does; false, nothing taken, when the
+ * pass makes its own. */
+static bool d3d11_chain_borrow_target(d3d11_chain_t *c,
+      unsigned i, d3d11_share_plan_t *plan)
+{
+   unsigned j;
+   d3d11_pass_t *pass = &c->pass[i];
+   if (i >= plan->num_offscreen)
+      return false;
+   plan->busy[i] = plan->last[i];
+   if (plan->pinned[i])
+      return false;
+   for (j = 0; j < i; j++)
+   {
+      const d3d11_pass_t *owner = &c->pass[j];
+      if (     !owner->rt_owner
+            && !plan->pinned[j]
+            && owner->rt.handle
+            && plan->busy[j]          <  i
+            && owner->rt.desc.Width     == pass->rt.desc.Width
+            && owner->rt.desc.Height    == pass->rt.desc.Height
+            && owner->rt.desc.Format    == pass->rt.desc.Format
+            && owner->rt.desc.MiscFlags == pass->rt.desc.MiscFlags)
+      {
+         plan->busy[j]  = plan->last[i];
+         pass->rt       = owner->rt;
+         pass->rt_owner = j + 1;
+         c->rt_shared   = true;
+         return true;
+      }
+   }
+   return false;
+}
+
 static void d3d11_chain_init_render_targets(d3d11_video_t *d3d11,
       d3d11_chain_t *c, unsigned width, unsigned height, unsigned vp_dims)
 {
@@ -6310,8 +6442,17 @@ static void d3d11_chain_init_render_targets(d3d11_video_t *d3d11,
    bool last_pass;
    unsigned orig_width  = width;  /* frame size before any pass rescales it */
    unsigned orig_height = height;
+   d3d11_share_plan_t share_plan;
    c->mvp_last_pass = d3d11->ubo_values.mvp;
    rot                  = video_driver_get_rotation_snapshot();
+
+   /* Each pass's target made or borrowed in turn: a borrowed one let
+    * go first, the plan worked out before any is made. */
+   for (i = 0; i < c->shader_preset->passes; i++)
+      if (c->pass[i].rt_owner)
+         d3d11_pass_release_rt(&c->pass[i]);
+   c->rt_shared = false;
+   d3d11_chain_plan_reads(c, &share_plan);
 
    for (i = 0; i < c->shader_preset->passes; i++)
    {
@@ -6405,7 +6546,8 @@ static void d3d11_chain_init_render_targets(d3d11_video_t *d3d11,
 		 }
 
          d3d11_release_texture(&c->pass[i].rt);
-         d3d11_init_texture(d3d11->device, &c->pass[i].rt);
+         if (!d3d11_chain_borrow_target(c, (unsigned)i, &share_plan))
+            d3d11_init_texture(d3d11->device, &c->pass[i].rt);
 
          if (pass->feedback)
          {
@@ -9810,12 +9952,28 @@ static bool d3d11_gfx_frame_body(
                || (d3d11->chain.history[0].desc.Height != height))
             d3d11->flags |= D3D11_ST_FLAG_RESIZE_RTS;
 
+#ifdef D3D11_ROLLING_SCANLINE_SIMULATION
+         /* Rolling scanline subframes draw each pass in bands over
+          * what the earlier subframes left: every pass keeps its own
+          * target while they are on (d3d11_chain_borrow_target()). */
+         {
+            bool banded = video_info->shader_subframes > 1
+               && video_info->scan_subframes;
+            if (banded != d3d11->chain.rt_banded)
+            {
+               d3d11->chain.rt_banded = banded;
+               if (!banded || d3d11->chain.rt_shared)
+                  d3d11->flags |= D3D11_ST_FLAG_RESIZE_RTS;
+            }
+         }
+#endif
+
          if (d3d11->flags & D3D11_ST_FLAG_RESIZE_RTS)
          {
             /* Release all Render Targets (RT) first to avoid memory fragmentation */
             for (i = 0; i < d3d11->chain.shader_preset->passes; i++)
             {
-               d3d11_release_texture(&d3d11->chain.pass[i].rt);
+               d3d11_pass_release_rt(&d3d11->chain.pass[i]);
                d3d11_release_texture(&d3d11->chain.pass[i].feedback);
                memset(&d3d11->chain.pass[i].rt, 0, sizeof(d3d11->chain.pass[i].rt));
                memset(&d3d11->chain.pass[i].feedback, 0, sizeof(d3d11->chain.pass[i].feedback));
