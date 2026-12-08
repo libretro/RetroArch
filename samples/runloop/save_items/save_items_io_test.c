@@ -2418,7 +2418,9 @@ static void test_blob_load_drops(void)
             && holds(flash_path, "abcdef", 6), "load_drops: saved");
       if (pass)
          CHECK(!memcmp(card, "abcdef", 6), "load_drops: not filled");
-      CHECK(save_files() && holds(flash_path, "abcdef", 6),
+      CHECK(     save_files() == (pass != 0)
+            && !event_save_files_held() && !event_save_files_in_memory()
+            && holds(flash_path, "abcdef", 6),
             "load_drops: written");
       if (pass)
       {
@@ -3949,7 +3951,9 @@ static void test_orphans(void)
    wram[0] = 5;
    register_items(NULL, 0);
    CHECK(!save_item_files.num_orphans, "orphans: an unfilled item kept");
-   CHECK(save_files() && !exists(a_sav), "orphans: an unfilled item written");
+   CHECK(     !save_files()
+         && !event_save_files_held() && !event_save_files_in_memory()
+         && !exists(a_sav), "orphans: an unfilled item written");
 }
 
 /* A card whose folder a core folder item now selects: the card's last
@@ -3989,7 +3993,9 @@ static void test_orphan_core_folder(void)
          && logged('W', "") == w,
          "orphan_core_folder: the last image not in the core's file");
    put(file, "CORE!!!", 7);
-   CHECK(save_files() && holds(file, "CORE!!!", 7) && notice_num == 0,
+   CHECK(     !save_files()
+         && !event_save_files_held() && !event_save_files_in_memory()
+         && holds(file, "CORE!!!", 7) && notice_num == 0,
          "orphan_core_folder: written over the core's file");
    fill_pathname_join(file, dir, "backups", sizeof(file));
    clear_dir(file);
@@ -4252,7 +4258,9 @@ static void test_orphan_no_memory(void)
          && holding(BACKUPS, image(), 12) == 1
          && notices(MSG_SAVE_WRITE_RECOVERED) == 1,
          "orphan_no_memory: not recovered");
-   CHECK(save_files() && !exists(srm_path) && !errors(),
+   CHECK(     !save_files()
+         && !event_save_files_held() && !event_save_files_in_memory()
+         && !exists(srm_path) && !errors(),
          "orphan_no_memory: written later, or an error");
 }
 
@@ -14374,7 +14382,9 @@ static void test_item_writer_retired_at_set(void)
    CHECK(     autosave_state.num_retired == 1
          && !save_item_files.num_orphans,
          "retired_at_set: the last image not given to its writer");
-   CHECK(save_files() && !exists(srm_path),
+   CHECK(     !save_files()
+         && !event_save_files_held() && !event_save_files_in_memory()
+         && !exists(srm_path),
          "retired_at_set: written beside its writer");
    retro_atomic_store_release_int(&worker_rename_mode, 0);
    CHECK(wait_puts(2) && holds(srm_path, newer, 12),
@@ -19795,7 +19805,9 @@ static void test_tail_written_back_worker(void)
    CHECK(     holds(srm_path, want, 16)
          && !save_item_files.num_orphans,
          "tail_back_worker: the last image dropped the end");
-   CHECK(     save_files() && holds(srm_path, want, 16)
+   CHECK(     !save_files()
+         && !event_save_files_held() && !event_save_files_in_memory()
+         && holds(srm_path, want, 16)
          && !copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0)
          && !errors(), "tail_back_worker: a copy or an error");
    autosave_deinit();
@@ -20111,7 +20123,9 @@ static void test_blob_leaves_worker(void)
       if (pass)
       {
          wait_rename_held();
-         CHECK(save_files() && holds(flash_path, "abcdef", 6),
+         CHECK(     !save_files()
+               && !event_save_files_held() && !event_save_files_in_memory()
+               && holds(flash_path, "abcdef", 6),
                "blob_leaves_worker: written beside its writer");
          retired_release();
       }
@@ -20119,7 +20133,9 @@ static void test_blob_leaves_worker(void)
          retired_gone();
       CHECK(holds(flash_path, "zbcdef", 6),
             "blob_leaves_worker: the last image not written");
-      CHECK(     save_files() && holds(flash_path, "zbcdef", 6)
+      CHECK(     !save_files()
+            && !event_save_files_held() && !event_save_files_in_memory()
+            && holds(flash_path, "zbcdef", 6)
             && !copies(BACKUPS, SAVE_BACKUP_REASON_LAST, NULL, 0)
             && !errors(), "blob_leaves_worker: a copy or an error");
       autosave_deinit();
@@ -25987,9 +26003,9 @@ static void test_compression_entries(void)
       switch (pass)
       {
          case 0:
-            /* False: the RTC slot has no memory here */
-            event_save_files(true, RETRO_SAVE_COMPRESSION_CORE, true, true,
-                  NULL, NULL);
+            CHECK(event_save_files(true, RETRO_SAVE_COMPRESSION_CORE, true,
+                     true, NULL, NULL),
+                  "entries: save failed with absent RTC");
             break;
          case 1:
             event_flush_save_files(true, RETRO_SAVE_COMPRESSION_CORE, 0);
@@ -27505,7 +27521,8 @@ static void test_type_change_job_borrow(void)
             && (pass == 2 ? recovered() : holding(dir, want, 12)) == 1,
             "type_job_borrow: kept once copied or recovered");
       if (pass == 1)
-         CHECK(save_files_now() && !event_save_files_in_memory(),
+         CHECK(     !save_files_now()
+               && !event_save_files_held() && !event_save_files_in_memory(),
                "type_job_borrow: only in memory once copied");
    }
 }
@@ -29906,7 +29923,7 @@ static void test_restart_untouched(void)
          settle_cap_rounds(h, 2);
       if (kind == 4)
       {
-         save_files();
+         CHECK(save_files(), what);
          settle_cap_rounds(h, 3);
       }
       if (kind == 3)
@@ -31506,6 +31523,189 @@ static void test_job_file_owned(void)
 
 #endif
 
+/* Explicit SAVE_FILES with an unclaimed absent conventional slot (RTC)
+ * succeeds when a registered BLOB or legacy save RAM saves, and still
+ * fails on real save failures, an all-empty request, core-only items,
+ * and failed zero-size erases. */
+static void test_save_files_absent_rtc_receipt(void)
+{
+   static char blk_rtc[PATH_MAX_LENGTH];
+   unsigned char file[16], other[20];
+   struct retro_save_item items[1];
+
+   /* 1. Dirty single BLOB claiming SAVE_RAM only, RTC unclaimed and absent */
+   start();
+   no_ram = true;
+   path_init_savefile_rtc(srm_path);
+   fill_bytes(blob_state, 16, 0x11);
+   blob_len               = 16;
+   items[0]               = blob_item("flash", flash_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   fill_bytes(blob_state, 16, 0x22);
+   CHECK(     save_files_now()
+         && !event_save_files_held() && !event_save_files_in_memory()
+         && holds(flash_path, blob_state, 16),
+         "absent_rtc: dirty BLOB claiming SAVE_RAM failed");
+
+   /* 2. Dirty single BLOB claiming no legacy memory, SRAM and RTC absent */
+   start();
+   no_ram = true;
+   path_init_savefile_rtc(srm_path);
+   fill_bytes(blob_state, 16, 0x33);
+   blob_len = 16;
+   items[0] = blob_item("flash", flash_path);
+   register_items(items, 1);
+   event_load_save_files(false);
+   fill_bytes(blob_state, 16, 0x44);
+   CHECK(     save_files_now()
+         && !event_save_files_held() && !event_save_files_in_memory()
+         && holds(flash_path, blob_state, 16),
+         "absent_rtc: dirty BLOB claiming neither failed");
+
+   /* 3. Real BLOB save failure still fails and reports in-memory */
+   start();
+   no_ram = true;
+   path_init_savefile_rtc(srm_path);
+   fill_bytes(blob_state, 16, 0x55);
+   blob_len               = 16;
+   items[0]               = blob_item("flash", flash_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   fill_bytes(blob_state, 16, 0x66);
+   blob_fail_save         = true;
+   CHECK(     !save_files_now()
+         && !event_save_files_held() && event_save_files_in_memory()
+         && !exists(flash_path),
+         "absent_rtc: failed BLOB did not fail in-memory");
+   blob_fail_save         = false;
+
+   /* 4. Present RTC backup failure fails even when BLOB succeeds */
+   start();
+   path_mkdir(BLK);
+   no_ram = true;
+   fill_pathname(blk_rtc, blk_srm, ".rtc", sizeof(blk_rtc));
+   fill_bytes(file, sizeof(file), 0x71);
+   fill_bytes(other, sizeof(other), 0x72);
+   put(blk_rtc, file, 8);
+   path_init_savefile_rtc(blk_srm);
+   fill_bytes(blob_state, 16, 0x73);
+   blob_len               = 16;
+   items[0]               = blob_item("flash", flash_path);
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   late_rtc               = true;
+   event_load_save_files(false);
+   put(blk_rtc, other, 12);
+   block_copies(true);
+   fill_bytes(blob_state, 16, 0x74);
+   rtc_ram[0] ^= 0xff;
+   CHECK(     !save_files_now()
+         && event_save_files_held()
+         && holds(flash_path, blob_state, 16)
+         && holds(blk_rtc, other, 12),
+         "absent_rtc: failed present RTC did not fail");
+   block_copies(false);
+
+   /* 5. All-empty request returns false with no held/in-memory flags */
+   start();
+   no_ram = true;
+   path_init_savefile_rtc(srm_path);
+   event_load_save_files(false);
+   CHECK(     !save_files_now()
+         && !event_save_files_held() && !event_save_files_in_memory(),
+         "absent_rtc: all-empty request returned true");
+
+   /* 6. Core-written item only (no frontend-owned item, no legacy RAM) */
+   start();
+   no_ram = true;
+   path_init_savefile_rtc(srm_path);
+   memset(&items[0], 0, sizeof(items[0]));
+   items[0].id            = "core";
+   items[0].label         = "Core";
+   items[0].storage       = RETRO_SAVE_STORAGE_CORE_FILE;
+   items[0].root          = RETRO_SAVE_ROOT_ABSOLUTE;
+   items[0].path          = core_path;
+   items[0].legacy_memory = RETRO_MEMORY_SAVE_RAM;
+   register_items(items, 1);
+   event_load_save_files(false);
+   CHECK(     !save_files_now()
+         && !event_save_files_held() && !event_save_files_in_memory(),
+         "absent_rtc: core-owned only request returned true");
+
+   /* 7. Legacy SAVE_RAM only with absent RTC returns true */
+   start();
+   path_init_savefile_rtc(srm_path);
+   event_load_save_files(false);
+   fill_bytes(legacy_ram, sizeof(legacy_ram), 0x81);
+   CHECK(     save_files_now()
+         && !event_save_files_held() && !event_save_files_in_memory()
+         && holds(srm_path, legacy_ram, sizeof(legacy_ram)),
+         "absent_rtc: legacy SAVE_RAM only failed");
+
+   /* 8a. Zero-size erase after having a size empties the file and returns true */
+   legacy_size = 0;
+   CHECK(     save_files_now()
+         && !event_save_files_held() && !event_save_files_in_memory()
+         && exists(srm_path) && path_get_size(srm_path) == 0,
+         "absent_rtc: zero-size erase did not succeed");
+
+   /* 8b. Zero-size erase with blocked owed backup fails and keeps file */
+   start();
+   path_mkdir(BLK);
+   fill_bytes(file, sizeof(file), 0x91);
+   fill_bytes(other, sizeof(other), 0x92);
+   put(blk_srm, file, sizeof(file));
+   path_init_savefile_rtc(blk_srm);
+   event_load_save_files(false);
+   put(blk_srm, other, sizeof(other));
+   block_copies(true);
+   legacy_size = 0;
+   CHECK(     !save_files_now()
+         && !event_save_files_held() && event_save_files_in_memory()
+         && holds(blk_srm, other, sizeof(other)),
+         "absent_rtc: blocked zero-size erase did not fail");
+   block_copies(false);
+
+   /* 8c. Zero-size never sized this session does not erase and returns false */
+   start();
+   fill_bytes(file, sizeof(file), 0xa1);
+   put(srm_path, file, sizeof(file));
+   legacy_size = 0;
+   path_init_savefile_rtc(srm_path);
+   event_load_save_files(false);
+   CHECK(     !save_files_now()
+         && !event_save_files_held() && !event_save_files_in_memory()
+         && holds(srm_path, file, sizeof(file)),
+         "absent_rtc: unsized zero-byte slot erased or returned true");
+
+   /* 9a. Empty task_save_files (e.g. subsystem with no memory slots) and no items */
+   start();
+   no_ram = true;
+   event_load_save_files(false);
+   CHECK(     !save_files_now()
+         && !event_save_files_held() && !event_save_files_in_memory(),
+         "absent_rtc: empty subsystem slot list returned true");
+
+   /* 9b. Empty task_save_files with core-owned item only */
+   start();
+   no_ram = true;
+   memset(&items[0], 0, sizeof(items[0]));
+   items[0].id            = "core";
+   items[0].label         = "Core";
+   items[0].storage       = RETRO_SAVE_STORAGE_CORE_FILE;
+   items[0].root          = RETRO_SAVE_ROOT_ABSOLUTE;
+   items[0].path          = core_path;
+   items[0].legacy_memory = RETRO_SAVE_NO_LEGACY_MEMORY;
+   register_items(items, 1);
+   event_load_save_files(false);
+   CHECK(     !save_files_now()
+         && !event_save_files_held() && !event_save_files_in_memory(),
+         "absent_rtc: empty subsystem core-owned only returned true");
+}
+
 /* @name made a link to @to; false, said, where there are none */
 static bool link_make(const char *to, const char *name)
 {
@@ -31978,6 +32178,69 @@ static void slot_kept_end(void)
    path_basedir(link);
    strlcat(link, "cfg/link", sizeof(link));
    filestream_delete(link);
+}
+
+/* What the game changed in that memory (@played) goes to one recovery
+ * file at the close, told once; saves, suspends and state loads leave and
+ * tell nothing, and so does the close of memory it left alone */
+static void slot_kept(bool rtc, bool linked, unsigned when, bool played,
+      bool autosave)
+{
+   char path[PATH_MAX_LENGTH];
+   unsigned char now[12];
+   unsigned step;
+#ifdef HAVE_THREADS
+   unsigned i;
+#endif
+   size_t len         = rtc ? sizeof(rtc_ram) : 12;
+   unsigned char *mem = slot_kept_start(rtc, linked, when, path);
+   if (!mem)
+      return;
+#ifdef HAVE_THREADS
+   if (autosave)
+      autosave_start(false, 1);
+#endif
+   for (step = 0; step < 3; step++)
+   {
+      wram[0]    = (uint8_t)(0x51 + step);
+      if (played)
+         mem[0]  = (unsigned char)(0x61 + step);
+      event_flush_kept_save_files(true, false);
+      event_flush_save_files(true, false, 1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+#ifdef HAVE_THREADS
+      /* Windows refuses the save while the item's worker has the file */
+      for (i = 0; i < 5000 && autosave_items_writing(); i++)
+         retro_sleep(1);
+#endif
+      CHECK(save_files() == (linked && !played),
+            "slot_kept: said saved, or not");
+      CHECK(!unsaved() && !notice_num,
+            "slot_kept: a recovery file or notice before the close");
+   }
+   memcpy(now, mem, len);
+   close_content(NULL, NULL, 0);
+   CHECK(     unsaved() == (played ? 1 : 0)
+         && holding(BACKUPS, now, len)
+            + holding("cfg/recovery", now, len) == (played ? 1 : 0),
+         "slot_kept: not one recovery file of what was played");
+   CHECK(     notice_num == (played ? 1 : 0)
+         && notices(MSG_SAVE_WRITE_RECOVERED) == (played ? 1 : 0),
+         "slot_kept: not told once");
+   CHECK(holds(path, image(), 12), "slot_kept: not the item's file");
+   slot_kept_end();
+}
+
+static void test_slot_kept(void)
+{
+   unsigned i, when;
+   for (i = 0; i < 8; i++)
+      for (when = 0; when < ((i & 1) ? 4 : 2); when++)
+      {
+         slot_kept((i & 2) != 0, (i & 1) != 0, when, (i & 4) != 0, false);
+#ifdef HAVE_THREADS
+         slot_kept((i & 2) != 0, (i & 1) != 0, when, (i & 4) != 0, true);
+#endif
+      }
 }
 
 /* The core writes the memory's bytes to the file itself as it unloads:
@@ -33184,12 +33447,14 @@ int main(void)
    test_job_file_owned();
    test_enable_unwritten();
 #endif
+   test_save_files_absent_rtc_receipt();
    test_taken_by_link(false);
    test_taken_by_link(true);
    test_link_unwritten();
    test_link_core_folder();
    test_core_takes_by_link();
    test_slot_linked();
+   test_slot_kept();
    test_slot_kept_core_writes();
    test_slot_kept_core_adds();
    test_slot_kept_same_bytes();

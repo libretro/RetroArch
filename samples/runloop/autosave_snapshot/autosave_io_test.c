@@ -803,6 +803,19 @@ static void clear_dir(const char *dir)
       dir_listing_free(list);
 }
 
+/* The save's copies refused: a file where their folder goes. */
+static void refuse_copies(bool refuse)
+{
+   if (refuse)
+   {
+      clear_dir("backups");
+      path_rmdir("backups");
+      put("backups", "x", 1);
+   }
+   else
+      filestream_delete("backups");
+}
+
 /* The lanes' save from here on: a name of @name_len bytes, or SAVE
  * with 0. False where no such name can be made. */
 static bool long_save(size_t name_len)
@@ -4509,19 +4522,6 @@ static void lane_main_write_no_rest(void)
    flush_lane_end();
 }
 
-/* The save's copies refused: a file where their folder goes. */
-static void refuse_copies(bool refuse)
-{
-   if (refuse)
-   {
-      clear_dir("backups");
-      path_rmdir("backups");
-      put("backups", "x", 1);
-   }
-   else
-      filestream_delete("backups");
-}
-
 /* A state load's image whose copy the main thread could not make: that
  * write leaves the file, its memory kept in a recovery file, and the
  * image is written and backed up from the file before the memory
@@ -5991,6 +5991,86 @@ static void lane_unreadable_backed_up(void)
          "unreadable: the copy is not the file's bytes");
    CHECK(holds(SAVE, ram, BIG), "unreadable: not written after the copy");
    CHECK(notices(MSG_SAVE_FILE_UNREADABLE) == 1, "unreadable: notices");
+   path_deinit_savefile();
+   clean();
+}
+
+/* A save that is there and cannot be read is not lost to the game that
+ * started without it: each is copied, and one that can't be stays, the
+ * game's own in a recovery file, until it can. */
+static void lane_unreadable_save(void)
+{
+   static unsigned char cut[BIG * 2], ram[BIG];
+   char newest[PATH_MAX_LENGTH];
+   unsigned i;
+   int64_t cut_len = 0;
+
+   clean();
+   core_data = ram;
+   core_size = BIG;
+   path_init_savefile_new();
+   path_init_savefile_rtc(SAVE);
+   /* None there is a first run: nothing to say or keep */
+   CHECK(!event_load_save_files(false) && !notice_num,
+         "unreadable_save: no save, told");
+   path_deinit_savefile();
+
+   for (i = 0; i < 2; i++)
+   {
+      fill(ram, BIG, 0x61 + i);
+      put_cut_rzip(SAVE, ram, BIG, cut, &cut_len);
+      memset(ram, 0, BIG);
+      path_init_savefile_new();
+      path_init_savefile_rtc(SAVE);
+      CHECK(!event_load_save_files(false)
+            && notices(MSG_SAVE_FILE_UNREADABLE) == i + 1
+            && notice_num == i + 1, "unreadable_save: not told once");
+      CHECK(holds(SAVE, cut, (size_t)cut_len),
+            "unreadable_save: not left under its name");
+      CHECK(event_save_files(true, false, true, true, NULL, NULL)
+            && holds(SAVE, ram, BIG), "unreadable_save: not written");
+      CHECK(copies("backups", SAVE_BACKUP_UNREADABLE, newest,
+               sizeof(newest)) == i + 1
+            && holds(newest, cut, (size_t)cut_len),
+            "unreadable_save: a save that could not be read was lost");
+      path_deinit_savefile();
+   }
+
+   /* Not copied either */
+   refuse_copies(true);
+   fill(ram, BIG, 0x63);
+   put_cut_rzip(SAVE, ram, BIG, cut, &cut_len);
+   path_init_savefile_new();
+   path_init_savefile_rtc(SAVE);
+   CHECK(!event_load_save_files(false), "unreadable_save: loaded");
+#ifdef HAVE_THREADS
+   start(ram, BIG, false);
+   ram[0] ^= 0x5A;
+   capture_and_wait();
+   stop();
+#endif
+   ram[1] ^= 0x5A;
+   CHECK(!event_save_files(true, false, true, true, NULL, NULL)
+         && holds(SAVE, cut, (size_t)cut_len),
+         "unreadable_save: written over with no copy");
+   CHECK(copies("cfg/recovery", SAVE_BACKUP_UNSAVED, newest,
+            sizeof(newest)) == 1 && holds(newest, ram, BIG),
+         "unreadable_save: the game's own is lost");
+   /* Copied by then, and the save made */
+   refuse_copies(false);
+   CHECK(event_save_files(true, false, true, true, NULL, NULL)
+         && holds(SAVE, ram, BIG)
+         && copies("backups", SAVE_BACKUP_UNREADABLE, newest,
+            sizeof(newest)) == 1 && holds(newest, cut, (size_t)cut_len),
+         "unreadable_save: not saved once it could be copied");
+
+   /* Loaded again and read: an ordinary save from then on */
+   CHECK(event_load_save_files(false), "unreadable_save: not read again");
+   ram[2] ^= 0x5A;
+   CHECK(event_save_files(true, false, true, true, NULL, NULL)
+         && holds(SAVE, ram, BIG)
+         && copies("backups", SAVE_BACKUP_REASON_LAST, NULL, 0) == 1,
+         "unreadable_save: copied once it was read");
    path_deinit_savefile();
    clean();
 }
@@ -7515,6 +7595,125 @@ static void lane_explicit_request(void)
    clean();
 }
 
+/* A save longer than the memory it was loaded into, raw or rzip. Until
+ * the memory changes, no autosave, flush or close writes it, and nothing
+ * is copied or told; the first write then copies it whole. What the
+ * session wrote is its own: written as any other from there on. */
+static void larger_save(unsigned way, bool compress)
+{
+   static unsigned char disk[BIG], ram[BIG];
+   char newest[PATH_MAX_LENGTH];
+   unsigned i;
+   void *raw   = NULL;
+   int64_t len = 0;
+
+   clean();
+   fill(disk, BIG, 71);
+   if (compress)
+      rzipstream_write_file(SAVE, disk, BIG);
+   else
+      put(SAVE, disk, BIG);
+   filestream_read_file(SAVE, &raw, &len);
+   memset(ram, 0, BIG);
+   core_data = ram;
+   core_size = 2048;
+   path_init_savefile_new();
+   path_init_savefile_rtc(SAVE);
+   CHECK(event_load_save_files(false) && !memcmp(ram, disk, 2048),
+         "larger: no partial load");
+#ifdef HAVE_THREADS
+   if (way >= 3)
+   {
+      /* As autosave turned on, or restarted, in the session */
+      slots[0] = autosave_new(SAVE, ram, 2048, 0, compress,
+            RETRO_MEMORY_SAVE_RAM, true, save_file_get(0));
+      CHECK(slots[0] != NULL, "larger: autosave_new failed");
+      autosave_state.list = slots;
+      autosave_state.num  = 1;
+      wait_requested();
+   }
+#endif
+   for (i = 0; i < 3; i++)
+   {
+      if (i == 2)
+         ram[2047] ^= 0x5A;
+      switch (way)
+      {
+         case 0:
+            event_save_files(true, compress, true, true, NULL, NULL);
+            break;
+         case 1:
+            event_flush_kept_save_files(true, compress);
+            break;
+         case 2:
+            event_flush_save_files(true, compress,
+                  1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+            break;
+#ifdef HAVE_THREADS
+         case 3:
+            capture_and_wait();
+            break;
+         case 4:
+            event_flush_kept_save_files(true, compress);
+            wait_flushed();
+            break;
+         case 5:
+            event_flush_save_files(true, compress,
+                  1 << SAVE_BACKUP_BEFORE_STATE_LOAD);
+            wait_flushed();
+            break;
+#endif
+      }
+      if (i == 2)
+         break;
+      CHECK(holds(SAVE, raw, (size_t)len), "larger: cut, not changed");
+      CHECK(!copies("backups", SAVE_BACKUP_REASON_LAST, NULL, 0)
+            && !copies("cfg/recovery", SAVE_BACKUP_REASON_LAST, NULL, 0)
+            && !notice_num, "larger: a copy or notice, not changed");
+   }
+#ifdef HAVE_THREADS
+   if (way >= 3)
+      stop();
+#endif
+   /* The copy a state load asks for serves as the cut's */
+   CHECK(copies("backups", SAVE_BACKUP_REASON_LAST, newest,
+            sizeof(newest)) == 1 && holds(newest, raw, (size_t)len),
+         "larger: not one copy of the whole save");
+   event_save_files(true, compress, true, true, NULL, NULL);
+   CHECK(save_file_matches(SAVE, ram, 2048), "larger: a change not written");
+   CHECK(notices(MSG_SAVE_RAM_CUT_COPIED) == 1 && notice_num == 1,
+         "larger: not told once");
+   ram[2047] ^= 0x5A;
+   event_save_files(true, compress, true, true, NULL, NULL);
+   core_size  = 1024;
+   event_save_files(true, compress, true, true, NULL, NULL);
+   CHECK(save_file_matches(SAVE, disk, 1024),
+         "larger: the session's own save not shortened");
+   CHECK(copies("backups", SAVE_BACKUP_REASON_LAST, NULL, 0)
+            == (way == 2 || way == 5 ? 2u : 1u) && notice_num == 1,
+         "larger: another copy or notice");
+   path_deinit_savefile();
+   free(raw);
+   clean();
+}
+
+static void lane_larger_save(void)
+{
+   unsigned way;
+#ifdef HAVE_THREADS
+   const unsigned ways = 6;
+#else
+   const unsigned ways = 3;
+#endif
+   for (way = 0; way < ways; way++)
+   {
+      larger_save(way, false);
+#if defined(HAVE_COMPRESSION)
+      larger_save(way, true);
+#endif
+   }
+}
+
 /* A write shorter than the save as loaded (an old core's partial
  * load, an erase to 0 bytes) copies the save first, once a session. */
 static void lane_cut_copy_old_core(void)
@@ -8013,6 +8212,7 @@ int main(int argc, char **argv)
    LANE(lane_save_file_case);
    LANE(lane_late_core);
    LANE(lane_unreadable_backed_up);
+   LANE(lane_unreadable_save);
    LANE(lane_empty_file_at_load);
    LANE(lane_erased_reload);
    LANE(lane_blanked_backed_up);
@@ -8040,6 +8240,7 @@ int main(int argc, char **argv)
    LANE(lane_noload_save);
    LANE(lane_explicit_request);
    LANE(lane_cut_copy_old_core);
+   LANE(lane_larger_save);
    LANE(lane_erase_copy_fails);
    LANE(lane_rewrite_after_failed_copy);
    LANE(lane_explicit_copy_fails);

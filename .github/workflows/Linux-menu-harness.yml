@@ -863,6 +863,7 @@ jobs:
              --lane late_core_autosaved \
              --lane noload_save_backed_up --lane explicit_save_copies \
              --lane explicit_save_copy_fails \
+             --lane explicit_save_blob_absent_rtc \
              --lane explicit_save_hold_fails \
              --lane explicit_save_held_and_memory \
              --lane cut_copy_old_core --lane recovery_announced \
