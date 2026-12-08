@@ -507,6 +507,17 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
    for (i = 0; i < 4000 && retro_atomic_load_acquire_int(&music_frees) != retro_atomic_load_acquire_int(&music_news); i++)
       media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
    MUSIC_REQUIRE(retro_atomic_load_acquire_int(&music_frees) == retro_atomic_load_acquire_int(&music_news));
+   if (getenv("MEDIA_TEST_MUSIC_ART"))
+   {
+      int64_t started = menu_st->current_time_us;
+      for (i = 0; i < 4000 && menu_st->current_time_us - started < 10000000; i++)
+      {
+         media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+         if (art_ready(menu_st)) break;
+      }
+      MUSIC_REQUIRE(art_ready(menu_st));
+      puts("PASS: closing music restores the browser cover without moving selection");
+   }
    feeds = retro_atomic_load_acquire_int(&music_feeds);
    frees = (size_t)retro_atomic_load_acquire_int(&music_frees);
    canceled = gfx_music_player_new(path);

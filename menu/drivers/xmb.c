@@ -6486,8 +6486,11 @@ static void xmb_hide_fullscreen_thumbnails(
    uintptr_t alpha_tag                = (uintptr_t)&xmb->fullscreen_thumbnail_alpha;
 
 #ifdef HAVE_AUDIOMIXER
+   bool restore_cover = false;
    if (xmb->show_fullscreen_thumbnails && !menu_media_controls_settings_active(&xmb->media))
    {
+      restore_cover = xmb->thumbnails.left.music_player
+            || xmb->thumbnails.right.music_player;
       if (xmb->thumbnails.left.music_player) gfx_thumbnail_reset(&xmb->thumbnails.left);
       if (xmb->thumbnails.right.music_player) gfx_thumbnail_reset(&xmb->thumbnails.right);
    }
@@ -6521,6 +6524,12 @@ static void xmb_hide_fullscreen_thumbnails(
    xmb->show_fullscreen_thumbnails = false;
    xmb->want_fullscreen_thumbnails = false;
    xmb_set_thumbnail_delay(true);
+#ifdef HAVE_AUDIOMIXER
+   /* The player replaces the browser thumbnail. Reload its cover
+    * even when the selection has not changed. */
+   if (restore_cover)
+      xmb_update_thumbnail_image(xmb);
+#endif
 }
 
 /* Enables (and triggers a fade in of) the fullscreen

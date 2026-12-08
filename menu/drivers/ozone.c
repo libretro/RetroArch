@@ -8773,14 +8773,19 @@ static void ozone_set_thumbnail_delay(ozone_handle_t *ozone, bool on)
    }
 }
 
+static void ozone_update_thumbnail_image(void *data);
+
 static void ozone_hide_fullscreen_thumbnails(ozone_handle_t *ozone, bool animate)
 {
    uintptr_t alpha_tag                = (uintptr_t)
          &ozone->animations.fullscreen_thumbnail_alpha;
 
 #ifdef HAVE_AUDIOMIXER
+   bool restore_cover = false;
    if (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS && !menu_media_controls_settings_active(&ozone->media))
    {
+      restore_cover = ozone->thumbnails.left.music_player
+            || ozone->thumbnails.right.music_player;
       if (ozone->thumbnails.left.music_player) gfx_thumbnail_reset(&ozone->thumbnails.left);
       if (ozone->thumbnails.right.music_player) gfx_thumbnail_reset(&ozone->thumbnails.right);
    }
@@ -8813,6 +8818,12 @@ static void ozone_hide_fullscreen_thumbnails(ozone_handle_t *ozone, bool animate
    /* Disable fullscreen thumbnails */
    ozone->flags2 &= ~OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS;
    ozone_set_thumbnail_delay(ozone, true);
+#ifdef HAVE_AUDIOMIXER
+   /* The player replaces the browser thumbnail. Reload its cover
+    * even when the selection has not changed. */
+   if (restore_cover)
+      ozone_update_thumbnail_image(ozone);
+#endif
 }
 
 static void ozone_show_fullscreen_thumbnails(ozone_handle_t *ozone);
