@@ -1187,6 +1187,24 @@ static void gl3_framebuffer_build(struct gl3_framebuffer *fb)
    glBindTexture(GL_TEXTURE_2D, 0);
 }
 
+/* Gives up the target's texture, keeping its framebuffer name,
+ * format and level cap: a pass that draws into another pass's
+ * framebuffer holds no texture of its own. Incomplete, its next draw
+ * into it builds it again. */
+static void gl3_framebuffer_release(struct gl3_framebuffer *fb)
+{
+   if (fb->image == 0)
+      return;
+   glBindFramebuffer(GL_FRAMEBUFFER, fb->framebuffer);
+   glFramebufferTexture2D(GL_FRAMEBUFFER,
+         GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+   glBindFramebuffer(GL_FRAMEBUFFER, 0);
+   glDeleteTextures(1, &fb->image);
+   fb->image    = 0;
+   fb->levels   = 0;
+   fb->complete = false;
+}
+
 static void gl3_framebuffer_delete(struct gl3_framebuffer *fb)
 {
    if (!fb)
@@ -1296,6 +1314,11 @@ struct gl3_pass
    char *fragment_text;
    struct gl3_framebuffer *framebuffer;
    struct gl3_framebuffer *framebuffer_feedback;
+   /* What the pass draws into this frame: its own framebuffer, or the
+    * framebuffer of an earlier pass whose output no pass reads any more
+    * by the time this one draws (gl3_chain_share_targets()). A pass
+    * that draws into another's keeps no texture of its own. */
+   struct gl3_framebuffer *fb_target;
 
    /* Plain C struct: must be explicitly zero-initialized, since the
        * first build() and a teardown before any build() both run
@@ -1443,8 +1466,8 @@ static struct gl3_pass *gl3_pass_new(bool final_pass)
 
 static const struct gl3_framebuffer * gl3_pass_get_framebuffer(struct gl3_pass *pass)
 {
-      return pass->framebuffer;
-   }
+   return pass->fb_target ? pass->fb_target : pass->framebuffer;
+}
 
 static struct gl3_framebuffer * gl3_pass_get_feedback_framebuffer(struct gl3_pass *pass)
 {
@@ -1676,6 +1699,7 @@ static bool gl3_pass_build(struct gl3_pass *pass)
 
    gl3_framebuffer_delete(pass->framebuffer);
    pass->framebuffer          = NULL;
+   pass->fb_target            = NULL;
    gl3_framebuffer_delete(pass->framebuffer_feedback);
    pass->framebuffer_feedback = NULL;
 
@@ -1684,6 +1708,7 @@ static bool gl3_pass_build(struct gl3_pass *pass)
       if (!(pass->framebuffer = gl3_framebuffer_new(
                   pass->pass_info.rt_format, pass->pass_info.max_levels)))
          return false;
+      pass->fb_target = pass->framebuffer;
    }
 
    for (i = 0; i < pass->num_parameters; i++)
@@ -2385,6 +2410,7 @@ static void gl3_pass_end_frame(struct gl3_pass *pass)
    struct gl3_framebuffer *tmp = pass->framebuffer;
    pass->framebuffer                 = pass->framebuffer_feedback;
    pass->framebuffer_feedback        = tmp;
+   pass->fb_target                   = pass->framebuffer;
 }
 
 static void gl3_pass_build_semantic_vec4(struct gl3_pass *pass, uint8_t *data, enum slang_semantic semantic,
@@ -3054,6 +3080,8 @@ static void gl3_pass_build_commands(struct gl3_pass *pass,
       const float *mvp)
 {
    unsigned size_dims;
+   struct gl3_framebuffer *fb = pass->fb_target
+      ? pass->fb_target : pass->framebuffer;
 
    pass->curr_vp    = *vp;
    size_dims        = gl3_pass_get_output_size(pass,
@@ -3061,16 +3089,16 @@ static void gl3_pass_build_commands(struct gl3_pass *pass,
 
    /* gl3_framebuffer_new() only reserves the name; nothing is attached
     * until a set_size. Build an unbuilt one even at the 1x1 seed size. */
-   if (     pass->framebuffer
-         && (  !pass->framebuffer->complete
-            || size_dims != pass->framebuffer->size_dims))
-      gl3_framebuffer_set_size(pass->framebuffer, size_dims, 0);
+   if (     fb
+         && (  !fb->complete
+            || size_dims != fb->size_dims))
+      gl3_framebuffer_set_size(fb, size_dims, 0);
 
    pass->current_framebuffer_size_dims = size_dims;
 
    /* With no target of its own the draw below would land on the
     * backbuffer, which every pass leaves bound when it finishes. */
-   if (!pass->final_pass && !(pass->framebuffer && pass->framebuffer->complete))
+   if (!pass->final_pass && !(fb && fb->complete))
       return;
 
    glUseProgram(pass->pipeline);
@@ -3139,9 +3167,9 @@ static void gl3_pass_build_commands(struct gl3_pass *pass,
     * another render pass since the frontend will
     * want to overlay various things on top for
     * the passes that end up on-screen. */
-   if (!pass->final_pass && pass->framebuffer->complete)
+   if (!pass->final_pass && fb->complete)
    {
-      glBindFramebuffer(GL_FRAMEBUFFER, pass->framebuffer->framebuffer);
+      glBindFramebuffer(GL_FRAMEBUFFER, fb->framebuffer);
       glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
       glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
       glClear(GL_COLOR_BUFFER_BIT);
@@ -3218,7 +3246,7 @@ static void gl3_pass_build_commands(struct gl3_pass *pass,
    }
 
 #if !defined(HAVE_OPENGLES)
-   if (pass->framebuffer && pass->framebuffer->format == GL_SRGB8_ALPHA8)
+   if (fb && fb->format == GL_SRGB8_ALPHA8)
       glEnable(GL_FRAMEBUFFER_SRGB);
    else
       glDisable(GL_FRAMEBUFFER_SRGB);
@@ -3257,10 +3285,10 @@ static void gl3_pass_build_commands(struct gl3_pass *pass,
    glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
    if (!pass->final_pass)
-      if (pass->framebuffer->levels > 1)
+      if (fb->levels > 1)
       {
          glBindFramebuffer(GL_FRAMEBUFFER, 0);
-         glBindTexture(GL_TEXTURE_2D, pass->framebuffer->image);
+         glBindTexture(GL_TEXTURE_2D, fb->image);
          glGenerateMipmap(GL_TEXTURE_2D);
          glBindTexture(GL_TEXTURE_2D, 0);
       }
@@ -3596,6 +3624,124 @@ static void gl3_chain_update_feedback_info(struct gl3_filter_chain *chain)
    }
 }
 
+/* The most offscreen passes gl3_chain_share_targets() plans for on
+ * the stack; a longer chain draws every pass into its own target. */
+#define GL3_SHARE_MAX_PASSES (GFX_MAX_SHADERS + 1)
+
+/* Which framebuffer each offscreen pass draws into this frame.
+ *
+ * A pass's output is read by the passes after it up to the last one
+ * that samples it (as Source, or as PassOutputN); after that its
+ * texture holds nothing anyone reads again this frame. A later pass
+ * that renders at the same size, format and level cap can draw into
+ * that texture instead of one of its own, the way a long chain
+ * ping-pongs between a few targets, and its own texture is given back.
+ *
+ * What keeps a target of its own:
+ * - a pass read through PassFeedback, whose output is read next frame;
+ * - a pass whose PassOutputN is read by itself or an earlier pass,
+ *   which reads what it drew in the last frame;
+ * - every pass while scanline simulation draws a frame in bands.
+ * The final pass reads its sources at the end of the frame, and a
+ * replay reads them again in a later frame with nothing drawn in
+ * between: both are inside the lifetimes worked out here.
+ *
+ * Worked out every frame from this frame's sizes: a few compares a
+ * pass. Textures change hands only when the sizes change; a pass that
+ * starts drawing into its own again builds it then, as any resize
+ * does. */
+static void gl3_chain_share_targets(struct gl3_filter_chain *chain,
+      const gl3_viewport *vp)
+{
+   unsigned i, k;
+   unsigned share_dims[GL3_SHARE_MAX_PASSES];
+   unsigned share_last[GL3_SHARE_MAX_PASSES];
+   unsigned share_busy[GL3_SHARE_MAX_PASSES];
+   unsigned share_owner[GL3_SHARE_MAX_PASSES];
+   bool     share_pinned[GL3_SHARE_MAX_PASSES];
+   unsigned num_offscreen = (unsigned)chain->num_passes - 1;
+   unsigned src_dims      = chain->input_texture.dims;
+   bool can_share         = num_offscreen >= 3
+      && num_offscreen <= GL3_SHARE_MAX_PASSES;
+
+   for (i = 0; can_share && i < num_offscreen; i++)
+   {
+      if (!chain->passes[i]->framebuffer)
+         can_share = false;
+#ifdef GL3_ROLLING_SCANLINE_SIMULATION
+      else if (chain->passes[i]->simulate_scanline)
+         can_share = false;
+#endif
+   }
+
+   if (!can_share)
+   {
+      for (i = 0; i < num_offscreen; i++)
+         chain->passes[i]->fb_target = chain->passes[i]->framebuffer;
+      return;
+   }
+
+   /* This frame's sizes, as gl3_pass_build_commands() will work them
+    * out, and the last pass that reads each output. */
+   for (i = 0; i < num_offscreen; i++)
+   {
+      struct gl3_pass *pass = chain->passes[i];
+      pass->curr_vp         = *vp;
+      share_dims[i]         = gl3_pass_get_output_size(pass,
+            chain->input_texture.dims, src_dims);
+      src_dims              = share_dims[i];
+      share_last[i]         = i + 1;
+      share_pinned[i]       = pass->framebuffer_feedback != NULL;
+   }
+   for (k = 0; k < chain->num_passes; k++)
+   {
+      const slang_texture_semantic_array *outputs =
+         &chain->passes[k]->reflection.semantic_textures[
+         SLANG_TEXTURE_SEMANTIC_PASS_OUTPUT];
+      unsigned num_outputs = (unsigned)MIN(outputs->size,
+            (size_t)num_offscreen);
+      for (i = 0; i < num_outputs; i++)
+      {
+         if (!outputs->data[i].texture)
+            continue;
+         if (i >= k)
+            share_pinned[i] = true;
+         else if (k > share_last[i])
+            share_last[i]   = k;
+      }
+   }
+
+   for (i = 0; i < num_offscreen; i++)
+   {
+      struct gl3_pass *pass             = chain->passes[i];
+      const struct gl3_framebuffer *own = pass->framebuffer;
+      share_owner[i]                    = i;
+      if (!share_pinned[i])
+      {
+         unsigned j;
+         for (j = 0; j < i; j++)
+         {
+            const struct gl3_framebuffer *other =
+               chain->passes[j]->framebuffer;
+            if (     share_owner[j]  == j
+                  && !share_pinned[j]
+                  && share_busy[j]   <  i
+                  && share_dims[j]   == share_dims[i]
+                  && other->format     == own->format
+                  && other->max_levels == own->max_levels)
+            {
+               share_owner[i] = j;
+               break;
+            }
+         }
+      }
+      share_busy[share_owner[i]] = share_last[i];
+      pass->fb_target = chain->passes[share_owner[i]]->framebuffer;
+      if (share_owner[i] != i)
+         gl3_framebuffer_release(pass->framebuffer);
+   }
+}
+
 static void gl3_chain_build_offscreen_passes(struct gl3_filter_chain *chain, const gl3_viewport vp)
 {
    unsigned i;
@@ -3620,6 +3766,8 @@ static void gl3_chain_build_offscreen_passes(struct gl3_filter_chain *chain, con
    original.mip_filter = gl3_pass_get_mip_filter(chain->passes[0]);
    original.address    = gl3_pass_get_address_mode(chain->passes[0]);
    source              = original;
+
+   gl3_chain_share_targets(chain, &vp);
 
    for (i = 0; i < chain->num_passes - 1; i++)
    {

@@ -1343,7 +1343,9 @@ jobs:
           # table pointed at mocks: shader status checks, the chain's
           # allocations failed in turn, and a replay of the last frame's
           # final pass reading the textures, at the generations, that
-          # pass read, the history keeping a spare.
+          # pass read, the history keeping a spare. An offscreen pass
+          # draws into an earlier pass's texture once nothing reads it
+          # again this frame, and keeps no texture of its own.
           make clean SANITIZER=address,undefined && make -j$(nproc) all SANITIZER=address,undefined
           ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
              timeout 60 make check SANITIZER=address,undefined

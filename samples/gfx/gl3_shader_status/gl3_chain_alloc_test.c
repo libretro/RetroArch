@@ -993,6 +993,151 @@ static void test_history_in_place(void)
    check_gl_objects();
 }
 
+/* Which framebuffer each offscreen pass draws into
+ * (gl3_chain_share_targets()): a pass draws into an earlier pass's
+ * texture once nothing reads that texture again this frame, matching
+ * in size, format and level cap, and gives its own back; a pass read
+ * through PassFeedback, a pass whose output is read by itself or an
+ * earlier pass (last frame's), or a frame drawn in scanline bands
+ * keeps its own. */
+#define SHARE_PASSES 5
+struct share_rig
+{
+   struct gl3_filter_chain    chain;
+   struct gl3_pass           *passes[SHARE_PASSES];
+   struct gl3_pass            pass[SHARE_PASSES];
+   struct gl3_framebuffer     fb[SHARE_PASSES];
+   struct gl3_framebuffer     feedback;
+   slang_texture_semantic_meta outputs[SHARE_PASSES][SHARE_PASSES];
+};
+
+static void share_rig_init(struct share_rig *r)
+{
+   unsigned i;
+   memset(r, 0, sizeof(*r));
+   r->chain.passes             = r->passes;
+   r->chain.num_passes         = SHARE_PASSES;
+   r->chain.input_texture.dims = VIDEO_SCALE_PACK(320, 240);
+   for (i = 0; i < SHARE_PASSES; i++)
+   {
+      struct gl3_pass *pass        = &r->pass[i];
+      r->passes[i]                 = pass;
+      pass->pass_info.scale_type_x = GLSLANG_FILTER_CHAIN_SCALE_SOURCE;
+      pass->pass_info.scale_type_y = GLSLANG_FILTER_CHAIN_SCALE_SOURCE;
+      pass->pass_info.scale_x      = 1.0f;
+      pass->pass_info.scale_y      = 1.0f;
+      pass->reflection.semantic_textures[SLANG_TEXTURE_SEMANTIC_PASS_OUTPUT]
+         .data = r->outputs[i];
+      pass->reflection.semantic_textures[SLANG_TEXTURE_SEMANTIC_PASS_OUTPUT]
+         .size = SHARE_PASSES;
+      if (i == SHARE_PASSES - 1)
+      {
+         pass->final_pass = true;
+         continue;
+      }
+      r->fb[i].image       = 0x700 + i;
+      r->fb[i].framebuffer = 0x800 + i;
+      r->fb[i].format      = GL_RGBA8;
+      r->fb[i].max_levels  = 1;
+      r->fb[i].levels      = 1;
+      r->fb[i].complete    = true;
+      r->fb[i].size_dims   = VIDEO_SCALE_PACK(320, 240);
+      pass->framebuffer    = &r->fb[i];
+      pass->fb_target      = &r->fb[i];
+   }
+}
+
+static void share_rig_check(struct share_rig *r, const char *what,
+      const int *want)
+{
+   unsigned i;
+   gl3_viewport vp;
+   vp.pos  = 0;
+   vp.dims = VIDEO_SCALE_PACK(640, 480);
+   gl3_chain_share_targets(&r->chain, &vp);
+   for (i = 0; i < SHARE_PASSES - 1; i++)
+   {
+      int got = (int)(r->pass[i].fb_target - r->fb);
+      CHECK(got == want[i], "%s: pass %u draws into %d, want %d",
+            what, i, got, want[i]);
+      CHECK((want[i] == (int)i) == (r->fb[i].image != 0),
+            "%s: pass %u %s its own texture", what, i,
+            r->fb[i].image ? "kept" : "gave up");
+   }
+}
+
+static void test_share_targets(void)
+{
+   struct share_rig *r = (struct share_rig*)calloc(1, sizeof(*r));
+   static const int ping_pong[] = { 0, 1, 0, 1 };
+   static const int read_late[] = { 0, 1, 2, 1 };
+   static const int pinned[]    = { 0, 1, 2, 1 };
+   static const int resized[]   = { 0, 1, 2, 3 };
+   static const int formats[]   = { 0, 1, 2, 0 };
+   static const int mipped[]    = { 0, 1, 0, 3 };
+   static const int own[]       = { 0, 1, 2, 3 };
+   int textures                 = live_textures;
+   if (!r)
+      return;
+
+   share_rig_init(r);
+   share_rig_check(r, "same sizes", ping_pong);
+   CHECK(live_textures == textures - 2, "same sizes: %d textures freed",
+         textures - live_textures);
+   share_rig_check(r, "next frame", ping_pong);
+   CHECK(live_textures == textures - 2, "next frame freed more");
+   live_textures = textures;
+
+   /* The last pass reading pass 0's output keeps it until then */
+   share_rig_init(r);
+   r->outputs[3][0].texture = true;
+   share_rig_check(r, "PassOutput0 read by pass 3", read_late);
+
+   /* Pass 1 reads pass 3's output of the last frame, pass 2 its own:
+    * both keep their textures to the next frame */
+   share_rig_init(r);
+   r->outputs[1][3].texture = true;
+   r->outputs[2][2].texture = true;
+   share_rig_check(r, "last frame's outputs read", own);
+
+   /* Read through PassFeedback next frame: pass 0 keeps its own */
+   share_rig_init(r);
+   r->pass[0].framebuffer_feedback = &r->feedback;
+   share_rig_check(r, "PassFeedback0", pinned);
+
+   share_rig_init(r);
+   r->pass[2].pass_info.scale_x = 2.0f;
+   share_rig_check(r, "a pass at another size", resized);
+
+   share_rig_init(r);
+   r->fb[2].format = GL_RGBA16F;
+   share_rig_check(r, "another format", formats);
+
+   share_rig_init(r);
+   r->fb[3].max_levels = 4;
+   share_rig_check(r, "another level cap", mipped);
+
+   share_rig_init(r);
+   r->pass[1].simulate_scanline = true;
+   share_rig_check(r, "scanline bands", own);
+
+   share_rig_init(r);
+   r->chain.num_passes    = 3;
+   r->pass[2].final_pass  = true;
+   r->pass[2].framebuffer = NULL;
+   {
+      gl3_viewport vp;
+      vp.pos  = 0;
+      vp.dims = VIDEO_SCALE_PACK(640, 480);
+      gl3_chain_share_targets(&r->chain, &vp);
+      CHECK(r->pass[0].fb_target == &r->fb[0]
+            && r->pass[1].fb_target == &r->fb[1],
+            "two offscreen passes shared");
+   }
+   live_textures = textures;
+   free(r);
+}
+
 int main(void)
 {
    unsigned allocs, k;
@@ -1065,6 +1210,7 @@ int main(void)
    test_unread_luts();
    test_replay();
    test_history_in_place();
+   test_share_targets();
    test_sensor_readers_counted();
    test_ubo_storage();
 
