@@ -441,6 +441,11 @@ typedef struct d3d12_pass
    D3D12_CONSTANT_BUFFER_VIEW_DESC buffer_view[SLANG_CBUFFER_MAX];
    d3d12_texture_t                 rt;
    d3d12_texture_t                 feedback;
+   /* rt is another pass's (d3d12_chain_borrow_target()): 1 + that
+    * pass, 0 when rt is the pass's own; rt_view_own, the pass's own
+    * render target view slot while it borrows */
+   unsigned                        rt_owner;
+   D3D12_CPU_DESCRIPTOR_HANDLE     rt_view_own;
    D3D12_VIEWPORT                  viewport;
    D3D12_RECT                      scissorRect;
    pass_semantics_t                semantics;
@@ -533,6 +538,10 @@ typedef struct d3d12_filter_chain
    d3d12_texture_t            *final;
    /* The frame its passes read sensors for */
    uint64_t                    sensor_frame;
+   /* A pass draws into another's render target; rt_banded: rolling
+    * scanline subframes are on, which keep every target to itself */
+   bool                        rt_shared;
+   bool                        rt_banded;
 } d3d12_filter_chain_t;
 
 
@@ -1873,6 +1882,21 @@ static void d3d12_release_texture(d3d12_video_t *d3d12,
    texture->lend_mapped[1] = NULL;
    texture->lent           = 0;
    texture->pending        = 0;
+}
+
+/* Pass @i's render target let go: its own released, one it borrows
+ * from an earlier pass (d3d12_chain_borrow_target()) only forgotten,
+ * its own render target view slot given back. */
+static void d3d12_pass_release_rt(d3d12_video_t *d3d12, d3d12_pass_t *pass)
+{
+   if (pass->rt_owner)
+   {
+      memset(&pass->rt, 0, sizeof(pass->rt));
+      pass->rt.rt_view = pass->rt_view_own;
+      pass->rt_owner   = 0;
+      return;
+   }
+   d3d12_release_texture(d3d12, &pass->rt);
 }
 
 static void d3d12_media_version_release(d3d12_video_t *video,
@@ -4665,7 +4689,7 @@ static void d3d12_chain_free(d3d12_filter_chain_t *c, bool shared)
             Release(c->pass[i].desc_cache[k].srv_resource[j]);
       free(c->pass[i].semantics.textures);
       /* Every caller has drained, or the chain is retired */
-      d3d12_release_texture(NULL, &c->pass[i].rt);
+      d3d12_pass_release_rt(NULL, &c->pass[i]);
       d3d12_release_texture(NULL, &c->pass[i].feedback);
       for (j = 0; j < SLANG_CBUFFER_MAX; j++)
       {
@@ -8112,6 +8136,122 @@ static void d3d12_chain_init_history(d3d12_video_t *d3d12,
    d3d12->flags              &= ~D3D12_ST_FLAG_INIT_HISTORY;
 }
 
+/* Whether pass @k of @c samples @rt through @sem: as Source, as
+ * PassOutputN, or as whatever else names it */
+static bool d3d12_semantics_read(const pass_semantics_t *sem,
+      const d3d12_texture_t *rt)
+{
+   const texture_sem_t *t = sem->textures;
+   if (!t)
+      return false;
+   for (; t->stage_mask; t++)
+      if (t->texture_data == (const void*)rt)
+         return true;
+   return false;
+}
+
+/* Which render target each offscreen pass of @c draws into
+ * (d3d12_chain_init_render_targets()).
+ *
+ * A pass's output is read by the passes after it up to the last one
+ * that samples it (as Source, or as PassOutputN); after that its
+ * texture holds nothing anyone reads again this frame. A later pass of
+ * the same size, format and mip levels draws into that texture instead
+ * of making one of its own, the way a long chain ping-pongs between a
+ * few targets: it borrows the owner's d3d12_texture_t (rt_owner),
+ * handle, views and size, while its own render target view slot waits
+ * in rt_view_own. Every pass's barriers take a target from
+ * PIXEL_SHADER_RESOURCE to RENDER_TARGET and back, so a borrowed one
+ * is where its owner left it.
+ *
+ * What keeps a target of its own:
+ * - the last pass, whose output the frame is drawn from;
+ * - a pass read through PassFeedback;
+ * - a pass whose output is read by itself or an earlier pass, which
+ *   reads the last frame's;
+ * - every pass while rolling scanline subframes are on, each subframe
+ *   drawing a band over what the earlier ones left;
+ * - every pass of a chain with fewer than three offscreen passes. */
+typedef struct
+{
+   unsigned last[GFX_MAX_SHADERS];   /* the last pass reading each */
+   unsigned busy[GFX_MAX_SHADERS];   /* an owner's: its last reader */
+   bool     pinned[GFX_MAX_SHADERS];
+   unsigned num_offscreen;           /* 0: nothing shares */
+} d3d12_share_plan_t;
+
+/* Who reads each offscreen pass's output, before any target is made */
+static void d3d12_chain_plan_reads(const d3d12_filter_chain_t *c,
+      d3d12_share_plan_t *plan)
+{
+   unsigned i, k;
+   unsigned passes     = c->shader_preset->passes;
+   plan->num_offscreen = passes ? passes - 1 : 0;
+   if (c->rt_banded || plan->num_offscreen < 3 || passes > GFX_MAX_SHADERS)
+   {
+      plan->num_offscreen = 0;
+      return;
+   }
+   for (i = 0; i < plan->num_offscreen; i++)
+   {
+      plan->last[i]   = i + 1;
+      plan->pinned[i] = c->shader_preset->pass[i].feedback;
+   }
+   for (k = 0; k < passes; k++)
+   {
+      for (i = 0; i < plan->num_offscreen; i++)
+      {
+         if (     !d3d12_semantics_read(&c->pass[k].semantics,
+                     &c->pass[i].rt)
+               && !d3d12_semantics_read(&c->pass[k].viewer_semantics,
+                     &c->pass[i].rt))
+            continue;
+         if (i >= k)
+            plan->pinned[i] = true;
+         else if (k > plan->last[i])
+            plan->last[i]   = k;
+      }
+   }
+}
+
+/* Pass @i, its target described, borrows an earlier pass's whose
+ * output no pass reads any more by the time it draws: true, the
+ * borrowed one taken, when it does; false, nothing taken, when the
+ * pass makes its own. */
+static bool d3d12_chain_borrow_target(d3d12_filter_chain_t *c,
+      unsigned i, d3d12_share_plan_t *plan)
+{
+   unsigned j;
+   d3d12_pass_t *pass = &c->pass[i];
+   if (i >= plan->num_offscreen)
+      return false;
+   plan->busy[i] = plan->last[i];
+   if (plan->pinned[i])
+      return false;
+   for (j = 0; j < i; j++)
+   {
+      const d3d12_pass_t *owner = &c->pass[j];
+      if (     !owner->rt_owner
+            && !plan->pinned[j]
+            && owner->rt.handle
+            && plan->busy[j]          <  i
+            && owner->rt.desc.Width     == pass->rt.desc.Width
+            && owner->rt.desc.Height    == pass->rt.desc.Height
+            && owner->rt.desc.Format    == pass->rt.desc.Format
+            && owner->rt.desc.MipLevels == pass->rt.desc.MipLevels)
+      {
+         D3D12_CPU_DESCRIPTOR_HANDLE own = pass->rt.rt_view;
+         plan->busy[j]     = plan->last[i];
+         pass->rt          = owner->rt;
+         pass->rt_view_own = own;
+         pass->rt_owner    = j + 1;
+         c->rt_shared      = true;
+         return true;
+      }
+   }
+   return false;
+}
+
 /* @c's render targets for a frame of width x height drawn over @vp, the
  * last pass's drawn there when it can be, and settled as the pass loop
  * expects them: shader resources, a feedback's cleared */
@@ -8126,6 +8266,7 @@ static void d3d12_chain_init_render_targets(d3d12_video_t *d3d12,
    D3D12GraphicsCommandList cmd = d3d12->queue.cmd;
    unsigned orig_width  = width;  /* frame size before any pass rescales it */
    unsigned orig_height = height;
+   d3d12_share_plan_t share_plan;
 
 #ifdef HAVE_DXGI_HDR
    media_target = c == d3d12->media_shader_chain
@@ -8133,6 +8274,14 @@ static void d3d12_chain_init_render_targets(d3d12_video_t *d3d12,
 #endif
    if (!c->shader_preset)
       return;
+
+   /* Each pass sized and made on its own first; which share is worked
+    * out once all are, below. */
+   for (i = 0; i < c->shader_preset->passes; i++)
+      if (c->pass[i].rt_owner)
+         d3d12_pass_release_rt(d3d12, &c->pass[i]);
+   c->rt_shared = false;
+   d3d12_chain_plan_reads(c, &share_plan);
 
    for (i = 0; i < c->shader_preset->passes; i++)
    {
@@ -8243,7 +8392,8 @@ static void d3d12_chain_init_render_targets(d3d12_video_t *d3d12,
             i + 1 < c->shader_preset->passes
                && c->shader_preset->pass[i + 1].mipmap
             ? UINT16_MAX : 1;
-         d3d12_init_texture(d3d12->device, &c->pass[i].rt);
+         if (!d3d12_chain_borrow_target(c, (unsigned)i, &share_plan))
+            d3d12_init_texture(d3d12->device, &c->pass[i].rt);
 
          if (pass->feedback)
          {
@@ -8271,10 +8421,11 @@ static void d3d12_chain_init_render_targets(d3d12_video_t *d3d12,
     * D3D12_RESOURCE_STATE_RENDER_TARGET.  The shader pass loop
     * expects them in PIXEL_SHADER_RESOURCE (their "resting"
     * state) and will transition to RT before each use.
-    * Transition them now so the first frame is consistent. */
+    * Transition them now so the first frame is consistent.  A
+    * borrowed one is its owner's, transitioned with it. */
    for (k = 0; k < c->shader_preset->passes; k++)
    {
-      if (c->pass[k].rt.handle)
+      if (c->pass[k].rt.handle && !c->pass[k].rt_owner)
       {
          if (c->shader_preset->pass[k].feedback)
          {
@@ -12513,12 +12664,28 @@ recording_resize_deferred:;
                || (d3d12->filter.history[0].desc.Height != height))
             d3d12->flags |= D3D12_ST_FLAG_RESIZE_RTS;
 
+#ifdef D3D12_ROLLING_SCANLINE_SIMULATION
+         /* Rolling scanline subframes draw each pass in bands over
+          * what the earlier subframes left: every pass keeps its own
+          * target while they are on (d3d12_chain_borrow_target()). */
+         {
+            bool banded = video_info->shader_subframes > 1
+               && video_info->scan_subframes;
+            if (banded != d3d12->filter.rt_banded)
+            {
+               d3d12->filter.rt_banded = banded;
+               if (!banded || d3d12->filter.rt_shared)
+                  d3d12->flags |= D3D12_ST_FLAG_RESIZE_RTS;
+            }
+         }
+#endif
+
          if (d3d12->flags & D3D12_ST_FLAG_RESIZE_RTS)
          {
             /* Release all Render Targets (RT) first to avoid memory fragmentation */
             for (i = 0; i < d3d12->filter.shader_preset->passes; i++)
             {
-               d3d12_release_texture(d3d12, &d3d12->filter.pass[i].rt);
+               d3d12_pass_release_rt(d3d12, &d3d12->filter.pass[i]);
                d3d12->filter.pass[i].rt.handle = NULL;
                d3d12_release_texture(d3d12, &d3d12->filter.pass[i].feedback);
                d3d12->filter.pass[i].feedback.handle = NULL;
