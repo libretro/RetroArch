@@ -4749,8 +4749,11 @@ static void slang_pass_build_commands(struct slang_pass *pass,
       else
 #endif /* VULKAN_ROLLING_SCANLINE_SIMULATION */
       /* Render.  The image transitions from UNDEFINED (contents
-       * discarded), so no prior work needs to complete — use
-       * TOP_OF_PIPE_BIT as the source stage. */
+       * discarded), so nothing written before needs to be made
+       * visible; but the passes that sampled it in the last frame,
+       * which can still be in flight, must be done reading before it
+       * is overwritten: an execution dependency on the fragment stage
+       * (and the stages before it), where every reader samples. */
       VULKAN_IMAGE_LAYOUT_TRANSITION_LEVELS(cmd,
             pass->framebuffer->image, 1,
             VK_IMAGE_LAYOUT_UNDEFINED,
@@ -4758,7 +4761,7 @@ static void slang_pass_build_commands(struct slang_pass *pass,
             0,
             VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
             VK_QUEUE_FAMILY_IGNORED,
             VK_QUEUE_FAMILY_IGNORED);
