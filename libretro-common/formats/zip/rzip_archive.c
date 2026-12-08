@@ -54,8 +54,10 @@
  * on member size. */
 #define READ_CHUNK       (64 * 1024)
 /* A member compressed to no more than this is inflated from the stack
- * when read through the callback, in one read */
-#define READ_CHUNK_STACK 2048
+ * when read through the callback, in one read. rzip_inflate() is
+ * reached from task threads, which have 8 KiB of stack on PSP and GX:
+ * its frame stays under tools/stack_budget.py's 2048 bytes. */
+#define READ_CHUNK_STACK 1536
 
 struct rzip_archive
 {
