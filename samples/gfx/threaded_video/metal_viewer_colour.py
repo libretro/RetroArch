@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the shipping Metal clone, the sampler an own chain's last render
-target is placed with, and the own-preset template hook, with
+target is placed with, the own-preset template hook and an own clone's
+count of its passes reading sensors, with
 Objective-C object operations stood in for; the build and hold are
 video_views_draw.h's, bound in."""
 import os
@@ -32,6 +33,10 @@ assert "setFragmentSamplerState:metal_views_final_sampler(vs, d, c)" in placed, 
     "a chain's last render target is placed without metal_views_final_sampler"
 final_sampler = method("static id<MTLSamplerState> metal_views_final_sampler(metal_views_t *vs,\n      const struct metal_views_draw *d, const metal_view_chain_t *c)\n{")
 final_sampler = final_sampler.replace("id<MTLSamplerState>", "object *")
+sensors = method("static void metal_sensor_readers_sync(const engine_t *e, unsigned *counted)\n{")
+own_clone = method("static metal_view_chain_t *metal_own_clone(metal_views_t *vs,\n      metal_view_chain_t *tpl)\n{")
+own_clone, n = re.subn(r"\[vs->frameView makeViewChainOf:tpl\]", "((void)vs, clone(&tpl->engine, false))", own_clone)
+assert n == 1
 own_make = method("static metal_view_chain_t *metal_own_make(metal_views_t *vs,\n      const struct video_shader *preset, bool *drawable)\n{")
 own_make, n = re.subn(r"\[vs->frameView makeTemplate:preset\]", "make_template(vs, preset)", own_make)
 assert n == 1
@@ -59,7 +64,7 @@ typedef struct object { unsigned refs,length; bool owned; } object;
 typedef struct { void *data; unsigned size; } uniform_sem_t;
 typedef struct { void *texture_data; } texture_sem_t;
 typedef struct { uniform_sem_t *uniforms; int uniform_count; } cbuffer_sem_t;
-typedef struct { texture_sem_t *textures; int texture_count; cbuffer_sem_t cbuffers[2]; } pass_semantics_t;
+typedef struct { texture_sem_t *textures; int texture_count; cbuffer_sem_t cbuffers[2]; bool reads_sensors; } pass_semantics_t;
 typedef struct { object *view; float size_data; } texture_t;
 typedef struct { unsigned passes,luts,history_size; } preset;
 typedef struct { int history_size; float simulated_size[1][4]; } slang_lent_t;
@@ -78,11 +83,15 @@ typedef struct {
    slang_lent_t *lent;
    unsigned unspec;
 } engine_t;
-typedef struct { engine_t engine;texture_t src16;gfx_media_history_ring_t history_ring; } metal_view_chain_t;
+typedef struct metal_view_chain { engine_t engine;texture_t src16;gfx_media_history_ring_t history_ring;
+   struct metal_view_chain *tpl;unsigned refs,sensor_readers; } metal_view_chain_t;
 typedef struct { engine_t engine; } FrameView;
 typedef struct { object *nearest,*linear; } metal_views_t;
 struct metal_views_draw { object *sampler; };
 static unsigned buffers,creates,fail_create;
+static int sensor_readers;
+static void input_driver_shader_sensors_sync(unsigned *counted,unsigned n)
+{ sensor_readers+=(int)n-(int)*counted;*counted=n; }
 static void drop(object *o) { if(o && !--o->refs && o->owned) { buffers--;free(o); } }
 static void assign(object **dst,object *src)
 { if(src)src->refs++;drop(*dst);*dst=src; }
@@ -97,6 +106,7 @@ ENGINE_HISTORY
 RELEASE
 CLONE
 FINAL_SAMPLER
+SENSOR_COUNT
 int main(void)
 {
    FrameView self;
@@ -163,6 +173,19 @@ int main(void)
       assert(buffers==1);
       free_chain(c);assert(!buffers);
       for(i=0;i<4;i++) assert(objects[i].refs==1);
+      {
+         /* An own chain's clone holds its template and counts its pass
+          * reading sensors while it lives */
+         metal_views_t vs;
+         metal_view_chain_t holder;
+         memset(&vs,0,sizeof(vs));memset(&holder,0,sizeof(holder));
+         tpl.pass[0].semantics.reads_sensors=true;
+         holder.engine=tpl;holder.refs=1;
+         c=metal_own_clone(&vs,&holder);
+         assert(c && c->tpl==&holder && c->refs==1 && holder.refs==2);
+         assert(sensor_readers==1);
+         free_chain(c);assert(!buffers && !sensor_readers);
+      }
    }
    {
       /* A last render target placed: an own chain's in its view's
@@ -184,7 +207,7 @@ int main(void)
    puts("PASS Metal viewer: borrowed pipeline, rebased uniforms/LUTs, failed buffer allocations released, template clones, last target's sampler");
    return 0;
 }
-'''.replace("ENGINE_HISTORY", history).replace("RELEASE", release).replace("CLONE", clone).replace("FINAL_SAMPLER", final_sampler)
+'''.replace("ENGINE_HISTORY", history).replace("RELEASE", release).replace("CLONE", clone).replace("FINAL_SAMPLER", final_sampler).replace("SENSOR_COUNT", sensors + own_clone)
 trigger = r'''
 #include <assert.h>
 #include <stdbool.h>
