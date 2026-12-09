@@ -478,6 +478,10 @@ typedef struct
     * so backing out of a category rebuilds it without a new fetch. */
    char *core_dirs_buf;
    size_t core_dirs_len;
+   /* The newest fetch into each of the two: an older one that lands
+    * after it is dropped rather than overwriting the newer list. */
+   const void *core_buf_transfer;
+   const void *core_dirs_buf_transfer;
 
    /* This is used for storing intermediary variables
     * that get used later on during menu actions -

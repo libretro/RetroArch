@@ -5870,6 +5870,24 @@ static int action_ok_core_updater_list(const char *path,
          ACTION_OK_DL_CORE_UPDATER_LIST);
 }
 
+/* The buffer a network list of this kind is fetched into, its
+ * length and its newest transfer.  The Content Downloader's directory
+ * index has a buffer of its own so that backing out of a category
+ * rebuilds it without a new fetch. */
+static char **menu_net_list_buf(menu_handle_t *menu,
+      enum msg_hash_enums enum_idx, size_t **len, const void ***transfer)
+{
+   if (enum_idx == MENU_ENUM_LABEL_CB_CORE_CONTENT_DIRS_LIST)
+   {
+      *len      = &menu->core_dirs_len;
+      *transfer = &menu->core_dirs_buf_transfer;
+      return &menu->core_dirs_buf;
+   }
+   *len      = &menu->core_len;
+   *transfer = &menu->core_buf_transfer;
+   return &menu->core_buf;
+}
+
 static void cb_net_generic(retro_task_t *task,
       void *task_data, void *user_data, const char *err)
 {
@@ -5879,24 +5897,24 @@ static void cb_net_generic(retro_task_t *task,
    menu_handle_t *menu            = menu_st->driver_data;
    char **buf                     = NULL;
    size_t *buf_len                = NULL;
+   const void **transfer          = NULL;
 
-   if (!menu)
+   if (!menu || !state)
       goto finish;
 
-   if (state && state->enum_idx == MENU_ENUM_LABEL_CB_CORE_CONTENT_DIRS_LIST)
-   {
-      buf     = &menu->core_dirs_buf;
-      buf_len = &menu->core_dirs_len;
-   }
-   else
-   {
-      buf     = &menu->core_buf;
-      buf_len = &menu->core_len;
-   }
+   buf = menu_net_list_buf(menu, state->enum_idx, &buf_len, &transfer);
+
+   /* Superseded: leaving a category and entering another before the
+    * first index arrived.  The newer fetch fills the list and ends
+    * the nonblocking refresh, not this one. */
+   if (*transfer != state)
+      goto finish;
+
+   *transfer = NULL;
+   menu_st->flags &= ~MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH;
 
    if (*buf)
       free(*buf);
-
    *buf     = NULL;
    *buf_len = 0;
 
@@ -5906,14 +5924,12 @@ static void cb_net_generic(retro_task_t *task,
    if (!(*buf = (char*)malloc((data->len+1) * sizeof(char))))
       goto finish;
 
-   if (data->data && *data->data)
+   if (*data->data)
       memcpy(*buf, data->data, data->len * sizeof(char));
    (*buf)[data->len] = '\0';
    *buf_len          = data->len;
 
 finish:
-   menu_st->flags &= ~MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH;
-
    if (state)
       free(state);
 }
@@ -5931,6 +5947,8 @@ static int generic_action_ok_network(const char *path,
    bool suppress_msg                       = false;
    settings_t *settings                    = config_get_ptr();
    struct menu_state *menu_st              = menu_state_get_ptr();
+   menu_handle_t *menu                     = menu_st->driver_data;
+   const void **pending                    = NULL;
    const char *network_buildbot_assets_url =
       settings->paths.network_buildbot_assets_url;
 
@@ -5990,24 +6008,63 @@ static int generic_action_ok_network(const char *path,
          break;
    }
 
-   menu_st->flags |= MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH;
-
    generic_action_ok_command(CMD_EVENT_NETWORK_INIT);
 
-   transf           = (file_transfer_t*)calloc(1, sizeof(*transf));
-   /* NULL-check transf: strlcpy(transf->path, ...) on the next
-    * line NULL-derefs on OOM.  Skip the HTTP transfer entirely -
-    * the displaylist push below still runs but will show an
-    * empty content list until the user retries.  Degrading to
-    * 'no network content available this session' is strictly
-    * better than crashing mid-menu-navigation. */
-   if (transf)
+   /* The list is pushed before its index arrives: drop the previous
+    * one so the push shows no entries rather than another list's
+    * (category A's files under B, downloading into B's folder). */
+   if (callback == cb_net_generic && menu)
    {
+      size_t *buf_len;
+      char **buf = menu_net_list_buf(menu, enum_idx, &buf_len, &pending);
+      if (*buf)
+         free(*buf);
+      *buf     = NULL;
+      *buf_len = 0;
+   }
+
+   /* On OOM, or a transfer that could not be queued, the displaylist
+    * push below still runs and shows an empty list until the user
+    * retries.  The nonblocking refresh is only left raised for a
+    * transfer that will end it: no callback would ever clear it
+    * otherwise, holding back every later menu refresh. */
+   if ((transf = (file_transfer_t*)calloc(1, sizeof(*transf))))
+   {
+      const file_transfer_t *prev = pending
+         ? (const file_transfer_t*)*pending : NULL;
+
       transf->enum_idx = enum_idx;
       strlcpy(transf->path, url_path, sizeof(transf->path));
 
       net_http_urlencode_full(url_path_encoded, url_path, sizeof(url_path_encoded));
-      task_push_http_transfer_file(url_path_encoded, suppress_msg, url_label, callback, transf);
+
+      if (pending)
+         *pending     = transf;
+      menu_st->flags |= MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH;
+
+      if (!task_push_http_transfer_file(url_path_encoded, suppress_msg,
+               url_label, callback, transf))
+      {
+         free(transf);
+         /* Refused as a duplicate: backing out of a list and entering
+          * it again before its index arrived.  The fetch still in
+          * flight is the same one, so it fills the list. */
+         if (prev && string_is_equal(prev->path, url_path))
+            *pending      = prev;
+         else
+         {
+            if (pending)
+               *pending   = NULL;
+            menu_st->flags &= ~MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH;
+         }
+      }
+   }
+   else
+   {
+      /* A fetch this one supersedes no longer ends the refresh */
+      if (pending)
+         *pending     = NULL;
+      menu_st->flags &= ~MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH;
    }
 
    return generic_action_ok_displaylist_push(
