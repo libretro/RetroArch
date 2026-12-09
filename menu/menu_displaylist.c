@@ -26,6 +26,7 @@
 #include <array/rbuf.h>
 #include <lists/file_list.h>
 #include <lists/dir_list.h>
+#include <retro_dirent.h>
 #include <file/file_path.h>
 #include <file/archive_file.h>
 #include <playlists/label_sanitization.h>
@@ -16000,6 +16001,52 @@ static unsigned menu_displaylist_build_shader_parameter(
 }
 
 #ifdef HAVE_NETWORKING
+#ifdef HAVE_NETWORKING
+/* The order file_list_sort_on_alt() leaves a list in */
+static int menu_displaylist_downloaded_cmp(const void *key, const void *elem)
+{
+   const struct item_file *e = (const struct item_file*)elem;
+   return strcasecmp((const char*)key, e->alt ? e->alt : e->path);
+}
+
+/* Marks with "[#]" each of the first @count entries of the sorted
+ * @list that names a file already in @dir.  One read of the folder
+ * rather than a stat() of every entry: a category lists hundreds of
+ * files and most folders hold none of them, or do not exist at all,
+ * and on Android a stat through SAF is a round trip each. */
+static void menu_displaylist_mark_downloaded(file_list_t *list,
+      size_t count, const char *dir)
+{
+   struct RDIR *rdir;
+
+   if (!count || !(rdir = retro_opendir_include_hidden(dir, true)))
+      return;
+
+   while (retro_readdir(rdir) > 0)
+   {
+      const struct item_file *hit;
+      size_t i;
+      const char *name = retro_dirent_get_name(rdir);
+
+      if (!name || !*name || !(hit = (const struct item_file*)bsearch(
+               name, list->list, count, sizeof(list->list[0]),
+               menu_displaylist_downloaded_cmp)))
+         continue;
+
+      /* The sort ignores case; the name has to match exactly, and
+       * may sit anywhere in a run of names equal but for case */
+      i = (size_t)(hit - list->list);
+      while (i > 0 && !menu_displaylist_downloaded_cmp(name, &list->list[i - 1]))
+         i--;
+      for (; i < count && !menu_displaylist_downloaded_cmp(name, &list->list[i]); i++)
+         if (list->list[i].path && string_is_equal(list->list[i].path, name))
+            file_list_set_label_at_offset(list, i, "[#]");
+   }
+
+   retro_closedir(rdir);
+}
+#endif
+
 static size_t print_buf_lines(file_list_t *list, const char *label,
       char *s, size_t len, enum msg_file_type type, bool append)
 {
@@ -17416,9 +17463,6 @@ static bool menu_displaylist_ctl_internal(
                /* Mark entries with "[#]" if the file already exists in the
                 * download directory (core assets folder + category sub-folder). */
                {
-                  /* '<core assets>/<category>/' is written once and each
-                   * entry's file name after it, in place */
-                  char chk_path[PATH_MAX_LENGTH];
                   const char *core_assets = settings->paths.directory_core_assets;
                   const char *category    = NULL;
 
@@ -17427,20 +17471,11 @@ static bool menu_displaylist_ctl_internal(
 
                   if (category && *category)
                   {
-                     size_t i;
-                     size_t _len;
+                     char chk_path[PATH_MAX_LENGTH];
                      fill_pathname_join_special(chk_path, core_assets,
                            category, sizeof(chk_path));
-                     _len = fill_pathname_slash(chk_path, sizeof(chk_path));
-                     for (i = 0; i < count; i++)
-                     {
-                        const char *fname = info->list->list[i].path;
-                        if (!fname || !*fname)
-                           continue;
-                        strlcpy(chk_path + _len, fname, sizeof(chk_path) - _len);
-                        if (path_is_valid(chk_path))
-                           file_list_set_label_at_offset(info->list, i, "[#]");
-                     }
+                     menu_displaylist_mark_downloaded(info->list, count,
+                           chk_path);
                   }
                }
 
