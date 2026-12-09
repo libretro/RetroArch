@@ -8065,6 +8065,8 @@ struct metal_view_chain
     * its slot and its clones, which read its lent state */
    struct metal_view_chain *tpl;
    unsigned refs;
+   /* An own chain's clone's passes reading sensors, counted as readers */
+   unsigned sensor_readers;
 };
 
 /* The sampler chain @c's last render target is placed with: an own
@@ -8093,7 +8095,8 @@ static void metal_own_unref(metal_views_t *vs, metal_view_chain_t *c)
    metal_own_unref(vs, tpl);
 }
 
-/* A view's chain cloned from template @tpl, which it holds */
+/* A view's chain cloned from template @tpl, which it holds, counting
+ * its passes reading sensors */
 static metal_view_chain_t *metal_own_clone(metal_views_t *vs,
       metal_view_chain_t *tpl)
 {
@@ -8103,6 +8106,7 @@ static metal_view_chain_t *metal_own_clone(metal_views_t *vs,
       c->refs = 1;
       c->tpl  = tpl;
       tpl->refs++;
+      metal_sensor_readers_sync(&c->engine, &c->sensor_readers);
    }
    return c;
 }
@@ -9541,6 +9545,7 @@ error:
    int i, j;
    if (!c)
       return;
+   input_driver_shader_sensors_sync(&c->sensor_readers, 0);
    for (i = 0; i < GFX_MAX_SHADERS; i++)
    {
       RARCH_STRUCT_ASSIGN(c->engine.pass[i].rt.view, nil);
