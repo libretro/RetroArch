@@ -12922,6 +12922,21 @@ static void lane_session_start(void)
                runloop_st->consoles[1].content->game_info[0].data)[15] == 'b',
          "session start: console 1's ROM did not take the core's content"
          " override");
+   {
+      /* a ROM console 0 holds unpatched is borrowed, not read again */
+      const content_file_list_t *held0 = content_state_get_ptr()->content_list;
+      const content_file_list_t *held1 = runloop_st->consoles[1].content;
+      const content_file_list_t *held2 = runloop_st->consoles[2].content;
+      CHECK(   held0 && held0->size && held0->entries[0].data
+            && held2 && held2->entries[0].data_borrowed
+            && held2->entries[0].data == held0->entries[0].data
+            && held2->game_info[0].data == held0->entries[0].data
+            && held2->game_info[0].size == held0->entries[0].data_size,
+            "session start: console 2 read again the ROM console 0 holds");
+      CHECK(   held1 && !held1->entries[0].data_borrowed
+            && held1->entries[0].data != held0->entries[0].data,
+            "session start: console 1 borrowed another ROM");
+   }
 
    CHECK(!core_session_request(two, 1, false, &why)
          && why == MSG_SESSION_ROM_COUNT, "session start: one ROM accepted");

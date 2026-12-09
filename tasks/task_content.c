@@ -330,7 +330,8 @@ static void content_file_list_free_transient_data(
       content_file_info_t *file_info = &file_list->entries[i];
 
       if (file_info->data &&
-          !file_info->persistent_data)
+          !file_info->persistent_data &&
+          !file_info->data_borrowed)
       {
          free((void*)file_info->data);
 
@@ -388,15 +389,14 @@ static void content_file_list_free_entry(
       file_info->meta = NULL;
    }
 
-   if (file_info->data)
-   {
+   if (file_info->data && !file_info->data_borrowed)
       free((void*)file_info->data);
-      file_info->data = NULL;
-   }
+   file_info->data            = NULL;
    file_info->data_size       = 0;
 
    file_info->file_in_archive = false;
    file_info->persistent_data = false;
+   file_info->data_borrowed   = false;
 }
 
 static void content_file_list_free(
@@ -1183,6 +1183,8 @@ static size_t content_file_load_into_memory(
       {
          content_size = (int64_t)patched_len;
          streamed     = true;
+         if (idx == 0)
+            p_content->flags |= CONTENT_ST_FLAG_FIRST_PATCHED;
 
          if (config_get_ptr()->bools.notification_show_patch_applied)
          {
@@ -1217,8 +1219,8 @@ static size_t content_file_load_into_memory(
          /* Attempt to apply a patch, unless one was already streamed
           * alongside the load above. */
          if (     !streamed
-               && !(content_ctx->flags & CONTENT_INFO_FLAG_PATCH_IS_BLOCKED))
-            patch_content(
+               && !(content_ctx->flags & CONTENT_INFO_FLAG_PATCH_IS_BLOCKED)
+               && patch_content(
                   content_ctx->flags & CONTENT_INFO_FLAG_IS_IPS_PREF,
                   content_ctx->flags & CONTENT_INFO_FLAG_IS_BPS_PREF,
                   content_ctx->flags & CONTENT_INFO_FLAG_IS_UPS_PREF,
@@ -1228,7 +1230,8 @@ static size_t content_file_load_into_memory(
                   content_ctx->name_ups,
                   content_ctx->name_xdelta,
                   (uint8_t**)&content_data,
-                  (void*)&content_size);
+                  (void*)&content_size))
+            p_content->flags |= CONTENT_ST_FLAG_FIRST_PATCHED;
 #endif
       }
    }
@@ -1502,6 +1505,8 @@ static bool content_file_list_build(
       const struct retro_subsystem_info *special,
       enum rarch_content_type *first_type,
       bool patch,
+      const content_file_info_t *const *lends,
+      unsigned num_lends,
       bool *vfs_copy)
 {
    size_t i;
@@ -1512,6 +1517,10 @@ static bool content_file_list_build(
 
    *first_type = RARCH_CONTENT_NONE;
    *vfs_copy   = false;
+   /* console 0's build: whether its first file gets patched is found
+    * out as it is read */
+   if (patch)
+      p_content->flags &= ~CONTENT_ST_FLAG_FIRST_PATCHED;
    if (!patch)
    {
       unpatched        = *content_ctx;
@@ -1528,6 +1537,7 @@ static bool content_file_list_build(
             ? special->roms[i].valid_extensions
             : content_ctx->valid_extensions;
       bool content_compressed  = false;
+      bool borrowed            = false;
 
       /* Get content path */
       content_file_get_path(content, i, valid_exts,
@@ -1561,8 +1571,19 @@ static bool content_file_list_build(
          /* Doesn't need fullpath? */
          if (!((content->elems[i].attr.i & BLCK_NEED_FULLPATH) != 0))
          {
+            unsigned j;
             content_data = NULL;
-            if ((content_size = content_file_load_into_memory(
+            /* the same file another list holds, unpatched and kept
+             * until that list is freed: read where it lies */
+            for (j = 0; j < num_lends && !borrowed; j++)
+               if (string_is_equal(lends[j]->full_path, content_path))
+               {
+                  content_data = (uint8_t*)lends[j]->data;
+                  content_size = lends[j]->data_size;
+                  borrowed     = true;
+               }
+            if (     !borrowed
+                  && (content_size = content_file_load_into_memory(
                   content_ctx, p_content, content_path,
                   content_compressed, i, *first_type,
                   &content_data)) == 0)
@@ -1768,11 +1789,12 @@ static bool content_file_list_build(
             ((content->elems[i].attr.i & BLCK_PERSISTENT) != 0), i))
       {
          RARCH_LOG("[Content] Failed to process content file: \"%s\".\n", content_path);
-         if (content_data)
+         if (content_data && !borrowed)
             free((void*)content_data);
          *error_enum = MSG_FAILED_TO_LOAD_CONTENT;
          return false;
       }
+      file_list->entries[i].data_borrowed = borrowed;
    }
 
    return true;
@@ -1792,7 +1814,7 @@ static bool content_file_load(
 
    if (!content_file_list_build(p_content, p_content->content_list, content,
             content_ctx, error_enum, err_string, special, &first_type, true,
-            &vfs_copy))
+            NULL, 0, &vfs_copy))
       return false;
 
    /* Load content into core */
@@ -2013,6 +2035,26 @@ static bool content_file_init(
                enum rarch_content_type first_type;
                bool vfs_copy;
                union string_list_elem_attr attr;
+               const content_file_info_t *lends[CORE_SESSION_MAX];
+               unsigned num_lends         = 0;
+               unsigned j;
+
+               /* Consoles below k unload after it: a ROM one of them
+                * holds is borrowed, not read again. Console 0's only
+                * if no patch went on it. */
+               for (j = 0; j < k; j++)
+               {
+                  const content_file_list_t *held = j
+                     ? runloop_st->consoles[j].content
+                     : p_content->content_list;
+                  const content_file_info_t *e    =
+                        (held && held->size) ? &held->entries[0] : NULL;
+                  if (     e && e->data && e->persistent_data
+                        && e->full_path
+                        && (j || !(p_content->flags
+                              & CONTENT_ST_FLAG_FIRST_PATCHED)))
+                     lends[num_lends++] = e;
+               }
 
                attr.i = BLCK_REQUIRED | BLCK_PERSISTENT;
                if (content_ctx->flags & CONTENT_INFO_FLAG_BLOCK_EXTRACT)
@@ -2026,7 +2068,7 @@ static bool content_file_init(
                      && string_list_append(list, core_session_rom(k), attr)
                      && content_file_list_build(p_content, files, list,
                         content_ctx, &why, &why_string, NULL, &first_type,
-                        false, &vfs_copy))
+                        false, lends, num_lends, &vfs_copy))
                {
                   rec->content = files;
                   files        = NULL;
