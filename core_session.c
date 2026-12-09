@@ -297,6 +297,7 @@ static bool core_session_ports(runloop_state_t *runloop_st)
       runloop_st->consoles[k].port_count = count[k];
       base                              += count[k];
    }
+   runloop_session_input_state();
    for (k = 1; k < core_session_count; k++)
       for (p = 0; p < count[k]; p++)
       {
@@ -850,6 +851,7 @@ void core_session_unload(void)
    audio_driver_session_end();
    runloop_st->consoles[0].port_base  = 0;
    runloop_st->consoles[0].port_count = 0;
+   runloop_session_input_state();
    /* a failure no close showed: console 0's game refused to load once
     * its SET_HW_RENDER was */
    if (core_session_hw_render)

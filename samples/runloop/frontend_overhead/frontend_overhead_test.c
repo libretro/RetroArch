@@ -13108,6 +13108,9 @@ static void lane_session_ports(void)
    long device_calls  = 0;
    long device_in_run = 0;
    unsigned had       = failures;
+   const retro_input_state_t *state0 = (const retro_input_state_t*)
+      lane_session_sym(0, "harness_state_cb");
+
    unsigned saved_remap;
    unsigned calls0;
    unsigned calls1;
@@ -13121,6 +13124,11 @@ static void lane_session_ports(void)
             " joypad driver");
       return;
    }
+   /* the session's callback only while the ports are laid out: a
+    * normal launch's queries test nothing for sessions */
+   CHECK(   state0 && *state0 == core_input_state_console[0]
+         && runloop_st->retro_ctx.state_cb == core_input_state_console[0],
+         "session ports: console 0 does not have the session's input_state");
    for (k = 0; k < 3; k++)
    {
       b[k]         = (const int16_t*)lane_session_sym(k, "harness_last_b");
@@ -14473,6 +14481,9 @@ static void lane_session_close(void)
 
    command_event(CMD_EVENT_UNLOAD_CORE, NULL);
    lane_session_close_out();
+   CHECK(runloop_state_get_ptr()->retro_ctx.state_cb
+         != core_input_state_console[0],
+         "session close: console 0 kept the session's input_state");
 
    CHECK(   file_holds("b.srm", 1, runs[1])
          && file_holds("a (P3).srm", 2, runs[2])

@@ -7297,10 +7297,7 @@ static int16_t core_input_state_inst(unsigned slot, unsigned port,
 {
    struct retro_core_t *core;
    CORE_INSTANCE_PROBE("input_state", NULL, slot);
-#ifdef CORE_INSTANCE_HAVE_CONSOLES
-   if (runloop_state.consoles[0].port_count)
-      return core_input_session_state(port, device, idx, id, slot);
-#endif
+   /* a session's console 0 is given core_input_state_cb_console0 */
    core = slot ? core_instance_of_slot(slot) : &runloop_state.current_core;
    if (     !(core->flags & RETRO_CORE_FLAG_INPUT_POLLED)
          && core_poll_type_current() == POLL_TYPE_LATE)
@@ -7343,13 +7340,29 @@ static void core_input_state_poll_maybe_console##k(void) \
 { \
    core_input_poll_inst(CORE_INSTANCE_CONSOLE_SLOT(k)); \
 }
+CORE_INPUT_STATE_CB_CONSOLE(0)
 CORE_INSTANCE_FOR_CONSOLES(CORE_INPUT_STATE_CB_CONSOLE)
 CORE_INSTANCE_FOR_CONSOLES(CORE_INPUT_STATE_POLL_MAYBE_CONSOLE)
 
 const retro_input_state_t core_input_state_console[RUNLOOP_CONSOLES] = {
-   core_input_state_cb,
+   core_input_state_cb_console0,
    CORE_INSTANCE_CONSOLE_FNS(core_input_state_cb)
 };
+
+/* Console 0's input_state, by whether its ports are laid out */
+static retro_input_state_t core_input_state_main(void)
+{
+   return runloop_state.consoles[0].port_count
+      ? core_input_state_cb_console0 : core_input_state_cb;
+}
+
+void runloop_session_input_state(void)
+{
+   retro_input_state_t state_cb    = core_input_state_main();
+   runloop_state.retro_ctx.state_cb = state_cb;
+   if (runloop_state.current_core.retro_set_input_state)
+      runloop_state.current_core.retro_set_input_state(state_cb);
+}
 const retro_input_poll_t core_input_poll_console[RUNLOOP_CONSOLES] = {
    core_input_state_poll_maybe,
    CORE_INSTANCE_CONSOLE_FNS(core_input_state_poll_maybe)
@@ -11790,7 +11803,11 @@ void runloop_set_current_core_type(
 bool core_set_default_callbacks(void *data)
 {
    struct retro_callbacks *cbs  = (struct retro_callbacks*)data;
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   retro_input_state_t state_cb = core_input_state_main();
+#else
    retro_input_state_t state_cb = core_input_state_cb;
+#endif
 
    cbs->frame_cb                = video_driver_frame;
    cbs->sample_cb               = audio_driver_sample;

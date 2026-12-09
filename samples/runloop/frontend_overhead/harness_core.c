@@ -556,10 +556,13 @@ void retro_set_input_poll(retro_input_poll_t cb)
    log_entry(HARNESS_ENTRY_set_input_poll);
    poll_cb = cb;
 }
+/* what the frontend gave, for the session lanes */
+retro_input_state_t harness_state_cb;
 void retro_set_input_state(retro_input_state_t cb)
 {
    log_entry(HARNESS_ENTRY_set_input_state);
-   state_cb = cb;
+   state_cb         = cb;
+   harness_state_cb = cb;
 }
 void retro_init(void)
 {
