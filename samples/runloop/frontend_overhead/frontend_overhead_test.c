@@ -13348,6 +13348,28 @@ static void lane_session_threads(void)
    /* the run's samples, as console 0's, and its thread's 4 */
    CHECK(audio_state_get_ptr()->session_cursor[1] == 4,
          "session threads: console 2's thread audio is not at its cursor");
+   {
+      /* a float batch is mixed in as the int16 one is, not left out */
+      static const float half[4 * 2] = {
+         0.5f, -0.5f, 0.5f, -0.5f, 0.5f, -0.5f, 0.5f, -0.5f };
+      audio_driver_state_t *audio_st = audio_state_get_ptr();
+      int16_t before[4 * 2];
+      size_t at     = audio_st->session_cursor[2];
+      bool mixed    = at + 4 <= audio_st->session_mix_frames
+         && !(audio_st->session_left_out & (1u << 2));
+      if (mixed)
+      {
+         memcpy(before, audio_st->session_mix + at * 2, sizeof(before));
+         audio_driver_sample_batch_float_slot[CORE_INSTANCE_CONSOLE_SLOT(2)](
+               half, 4);
+         for (i = 0; mixed && i < 4 * 2; i++)
+            mixed = audio_st->session_mix[at * 2 + i]
+               == (int16_t)(before[i] + ((i & 1) ? -16384 : 16384));
+      }
+      CHECK(   mixed && audio_st->session_cursor[2] == at + 4
+            && !(audio_st->session_left_out & (1u << 2)),
+            "session threads: console 3's float audio is not in the mix");
+   }
    CHECK(*thread_b1 == 1,
          "session threads: input not read from global port 1");
 #ifdef HAVE_MCP

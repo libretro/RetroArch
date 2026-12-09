@@ -215,14 +215,11 @@ static void test_session_mix(void)
 
    audio_driver_sample_batch_float_slot[CORE_INSTANCE_CONSOLE_SLOT(1)](
          source_f, 800);
-   audio_driver_sample_batch_slot[CORE_INSTANCE_CONSOLE_SLOT(1)](c1000, 800);
-   ok = true;
-   for (i = 0; i < st->session_mix_frames * 2; i++)
-      if (st->session_mix[i])
+   ok = !(st->session_left_out & 2u) && st->session_cursor[1] == 800;
+   for (i = 0; i < 800 * 2; i++)
+      if (st->session_mix[i] != source_i[i])
          ok = false;
-   expect("session mix: a float console is left out, its frames counted",
-            (st->session_left_out & 2u)
-         && st->session_cursor[1] == MIX_FRAMES && ok);
+   expect("session mix: a float console is mixed as an int16 one", ok);
 
    expect("session mix: two frames of console 1's timing",
          st->session_mix_frames == MIX_FRAMES);
@@ -230,7 +227,7 @@ static void test_session_mix(void)
    expect("session mix: the end frees the mix",
          !st->session_mix && !st->session_mix_frames && !st->session_consoles);
 
-   /* console 1 sends float: left out, its count still goes out */
+   /* console 1 sends float: heard, with console 2 once it sends */
    audio_driver_session_begin(2);
    ok = true;
    for (k = 0; k < 2; k++)
@@ -246,12 +243,12 @@ static void test_session_mix(void)
       if (mix_frames != 800 || write_calls == before)
          ok = false;
       for (i = 0; i < 800 * 2; i++)
-         if (mix_out[i] != (k ? 1000 : 0))
+         if (mix_out[i] != source_i[i] + (k ? 1000 : 0))
             ok = false;
    }
-   expect("session mix: a float console 1 still sends its count, each"
-         " iteration, silent but for console 2",
-         ok && (st->session_left_out & 1u));
+   expect("session mix: a float console 1 is heard, each iteration, with"
+         " console 2 once it sends",
+         ok && !(st->session_left_out & 1u));
    audio_driver_session_end();
    record_st->driver = was;
 }

@@ -10423,6 +10423,39 @@ static size_t audio_driver_session_add(audio_driver_state_t *audio_st,
    return frames;
 }
 
+/* As audio_driver_session_add, from a float batch: each sample
+ * converted as the float path's own converter rounds, then summed. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#elif defined(_MSC_VER)
+__declspec(noinline)
+#endif
+static size_t audio_driver_session_add_float(audio_driver_state_t *audio_st,
+      unsigned console, const float *data, size_t frames)
+{
+   size_t cursor = audio_st->session_cursor[console];
+   size_t n      = audio_st->session_mix_frames - cursor;
+   int16_t *mix;
+   size_t i;
+
+   if (audio_st->session_left_out & (1u << console))
+      return audio_driver_session_skip(audio_st, console, frames);
+   if (n > frames)
+      n = frames;
+   if (!n)
+      return frames;
+   mix = audio_st->session_mix + cursor * 2;
+   for (i = 0; i < n * 2; i++)
+   {
+      int32_t v = (int32_t)mix[i] + audio_float_to_s16_sat(data[i]);
+      if      (v >  32767) v =  32767;
+      else if (v < -32768) v = -32768;
+      mix[i] = (int16_t)v;
+   }
+   audio_st->session_cursor[console] = cursor + n;
+   return frames;
+}
+
 /* Out of line: the pair's buffer would put a stack guard on every
  * sample of a normal launch. */
 #if defined(__GNUC__)
@@ -11213,8 +11246,8 @@ static size_t audio_driver_sample_batch_float_inst(unsigned slot,
    CORE_INSTANCE_PROBE("audio_float", NULL, slot);
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
    if (AUDIO_DRIVER_SESSION(audio_st))
-      return audio_driver_session_skip(audio_st,
-            CORE_INSTANCE_SLOT_CONSOLE(slot), frames);
+      return audio_driver_session_add_float(audio_st,
+            CORE_INSTANCE_SLOT_CONSOLE(slot), data, frames);
 #endif
 
    if ((aflags & AUDIO_FLAG_SUSPENDED) || (frames < 1))
