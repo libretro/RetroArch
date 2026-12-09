@@ -12841,6 +12841,7 @@ static void video_driver_session_alloc_fallback(
    unsigned dims = video_st->session_frame_dims;
 
    video_driver_session_free_fallback(video_st);
+   video_st->session_fallback_held  = 0;
    video_st->session_fallback_pitch = VIDEO_SCALE_W(dims)
          * video_driver_session_bpp(video_st->pix_fmt);
    if (dims)
@@ -12866,6 +12867,7 @@ void video_driver_session_end(void)
 
    video_driver_session_free_fallback(video_st);
    video_st->session_fallback_pitch = 0;
+   video_st->session_fallback_held  = 0;
    video_st->session_consoles       = 0;
    video_st->session_cell_dims      = 0;
    video_st->session_frame_dims     = 0;
@@ -12982,9 +12984,11 @@ static void *video_driver_session_lend(video_driver_state_t *video_st,
 }
 
 /* Each console's last frame into its cell, clipped to it; the rest of
- * the frame zeroed, as a lend holds anything */
+ * the frame zeroed, as a lend holds anything. The fallback (own) keeps
+ * what was packed into it: its gaps stay zero from the allocation and
+ * a cell in @keep already holds its console's frame. */
 static void video_driver_session_pack(const video_driver_state_t *video_st,
-      uint8_t *dst, size_t pitch, unsigned bpp)
+      uint8_t *dst, size_t pitch, unsigned bpp, bool own, unsigned keep)
 {
    unsigned frame_w = VIDEO_SCALE_W(video_st->session_frame_dims);
    unsigned frame_h = VIDEO_SCALE_H(video_st->session_frame_dims);
@@ -13005,7 +13009,13 @@ static void video_driver_session_pack(const video_driver_state_t *video_st,
          unsigned w   = 0;
          if (row >= cell_h)
             continue;
-         memset(dst + x * bpp, 0, (ox - x) * bpp);
+         if (keep & (1u << k))
+         {
+            x = ox + cell_w;
+            continue;
+         }
+         if (!own)
+            memset(dst + x * bpp, 0, (ox - x) * bpp);
          if (frame->data && row < frame->height)
          {
             w = MIN(frame->width, cell_w);
@@ -13016,7 +13026,8 @@ static void video_driver_session_pack(const video_driver_state_t *video_st,
          memset(dst + (ox + w) * bpp, 0, (cell_w - w) * bpp);
          x = ox + cell_w;
       }
-      memset(dst + x * bpp, 0, (frame_w - x) * bpp);
+      if (!own)
+         memset(dst + x * bpp, 0, (frame_w - x) * bpp);
    }
 }
 
@@ -13055,6 +13066,7 @@ void video_driver_session_present(void)
          video_st->pix_fmt);
    unsigned pitch                 = video_st->session_fallback_pitch;
    uint8_t *target                = NULL;
+   bool own;
 
    if (video_st->session_fresh)
    {
@@ -13077,7 +13089,17 @@ void video_driver_session_present(void)
             cached_dims == dims ? cached_pitch : pitch);
       return;
    }
-   video_driver_session_pack(video_st, target, pitch, bpp);
+   own = target == (uint8_t*)video_st->session_fallback;
+   video_driver_session_pack(video_st, target, pitch, bpp, own,
+         own ? video_st->session_fallback_held & ~video_st->session_fresh
+             : 0);
+   /* packed there, every console's cell holds its frame; a fresh one
+    * that went to a lend leaves its fallback cell behind */
+   if (own)
+      video_st->session_fallback_held =
+            (1u << video_st->session_consoles) - 1;
+   else
+      video_st->session_fallback_held &= ~video_st->session_fresh;
    if (video_st->session_map_dirty)
       video_driver_session_merge(video_st);
    video_driver_frame_present(target, VIDEO_SCALE_W(dims),
@@ -13159,8 +13181,9 @@ void video_driver_session_drop(unsigned console)
          sizeof(video_st->session_frames[console]));
    memset(&video_st->session_maps[console], 0,
          sizeof(video_st->session_maps[console]));
-   video_st->session_fresh    &= ~(1u << console);
-   video_st->session_map_dirty = true;
+   video_st->session_fresh         &= ~(1u << console);
+   video_st->session_fallback_held &= ~(1u << console);
+   video_st->session_map_dirty      = true;
 }
 
 void video_driver_session_retire(unsigned console)
@@ -13172,8 +13195,9 @@ void video_driver_session_retire(unsigned console)
       return;
    memset(&video_st->session_frames[console], 0,
          sizeof(video_st->session_frames[console]));
-   video_st->session_fresh    &= ~(1u << console);
-   video_st->session_map_dirty = true;
+   video_st->session_fresh         &= ~(1u << console);
+   video_st->session_fallback_held &= ~(1u << console);
+   video_st->session_map_dirty      = true;
 }
 
 void video_driver_frame(const void *data, unsigned width,

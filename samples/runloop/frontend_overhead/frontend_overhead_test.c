@@ -13368,6 +13368,27 @@ static void lane_session_threads(void)
             thread_frame1 + i * 64, 64 * sizeof(uint16_t));
    CHECK(in_cell,
          "session threads: console 2's thread frame is not in its cell");
+   if (in_cell)
+   {
+      /* the fallback keeps a duplicate's cell: console 2 is not packed
+       * again while only console 1 sent a frame, and is once its cell
+       * no longer holds it */
+      uint16_t *cell1 = (uint16_t*)((uint8_t*)video_st->session_fallback
+            + 322 * sizeof(uint16_t));
+      video_driver_state_t *vst = video_state_get_ptr();
+      bool kept;
+      cell1[0]           = 0xABCD;
+      vst->session_fresh = 1u;
+      video_driver_session_present();
+      kept               = cell1[0] == 0xABCD;
+      vst->session_fallback_held &= ~2u;
+      vst->session_fresh = 1u;
+      video_driver_session_present();
+      CHECK(   kept && cell1[0] == thread_frame1[0]
+            && (vst->session_fallback_held & 2u),
+            "session threads: the fallback packed a duplicate's cell again,"
+            " or not once it stopped holding it");
+   }
    /* the run's samples, as console 0's, and its thread's 4 */
    CHECK(audio_state_get_ptr()->session_cursor[1] == 4,
          "session threads: console 2's thread audio is not at its cursor");

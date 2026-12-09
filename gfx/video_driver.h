@@ -2001,6 +2001,9 @@ typedef struct
     * format, zeroed at begin */
    void *session_fallback;
    unsigned session_fallback_pitch;
+   /* Bit k: console k's cell of the fallback holds its current frame,
+    * so a duplicate packs nothing there */
+   unsigned session_fallback_held;
    bool session_map_dirty;
 #ifdef HAVE_VIDEO_FILTER
    rarch_softfilter_t *state_filter;
