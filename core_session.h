@@ -25,7 +25,7 @@
 
 RETRO_BEGIN_DECLS
 
-#define CORE_SESSION_MAX 4
+#define CORE_SESSION_MAX RUNLOOP_CONSOLES
 
 /* Keeps one ROM per console for the content load; false with the
  * reason in *refusal. Builds without sessions refuse every request. */

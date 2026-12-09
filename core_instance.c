@@ -22,7 +22,7 @@ static core_instance_probe_t core_instance_probe_cb = NULL;
 #endif
 
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
-/* Console k's record (k 1..7); NULL for any other address. */
+/* Console k's record (k 1..3); NULL for any other address. */
 static runloop_console_t *core_instance_record(runloop_state_t *runloop_st,
       const struct retro_core_t *inst)
 {

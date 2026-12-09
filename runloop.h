@@ -181,7 +181,7 @@ typedef struct core_options_callbacks
 /* Records for a session's consoles. Record 0 holds only what every
  * console has; console 0's other state is runloop_state's own. A zeroed
  * record is an unloaded console. */
-#define RUNLOOP_CONSOLES 8
+#define RUNLOOP_CONSOLES 4
 
 struct save_console;
 

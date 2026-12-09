@@ -122,7 +122,7 @@ typedef struct audio_binaural
 #define AUDIO_PAUSE_HIST_FRAMES         2048
 
 /* A session's consoles, RUNLOOP_CONSOLES */
-#define AUDIO_SESSION_CONSOLES 8
+#define AUDIO_SESSION_CONSOLES 4
 
 RETRO_BEGIN_DECLS
 

@@ -65,7 +65,7 @@
 static struct string_list *task_save_files = NULL;
 
 /* As runloop.h */
-#define RUNLOOP_CONSOLES 8
+#define RUNLOOP_CONSOLES 4
 
 /* Stand in for save.c's accessor: a session's consoles 1+ each hold a
  * list of their own, and none has a record outside a session. */

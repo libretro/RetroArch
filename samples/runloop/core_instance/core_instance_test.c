@@ -120,13 +120,13 @@ static void test_accessors(void)
    pass("accessors");
 }
 
-/* Consoles 1..7, wherever the shadow builds: slots 2..8, each its own
+/* Consoles 1..3, wherever the shadow builds: slots 2..4, each its own
  * record. */
 static void test_consoles(void)
 {
 #ifdef CORE_INSTANCE_HAVE_SHADOW
    unsigned k;
-   CHECK(CORE_INSTANCE_SLOTS == 9);
+   CHECK(CORE_INSTANCE_SLOTS == 5);
    CHECK(CORE_INSTANCE_CONSOLE_SLOT(0) == CORE_INSTANCE_MAIN_SLOT);
    CHECK(CORE_INSTANCE_SLOT_CONSOLE(CORE_INSTANCE_MAIN_SLOT) == 0);
    CHECK(CORE_INSTANCE_SLOT_CONSOLE(CORE_INSTANCE_SHADOW_SLOT) == 0);

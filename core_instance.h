@@ -36,7 +36,7 @@
  * function keeps the callback's own name. */
 #define CORE_INSTANCE_MAIN_SLOT   0
 #ifdef CORE_INSTANCE_HAVE_SHADOW
-/* Session consoles: console 0 is instance 0, console k (1..7) slot 1+k. */
+/* Session consoles: console 0 is instance 0, console k (1..3) slot 1+k. */
 #define CORE_INSTANCE_HAVE_CONSOLES
 #define CORE_INSTANCE_SHADOW_SLOT 1
 #define CORE_INSTANCE_SLOTS       (1 + RUNLOOP_CONSOLES)
@@ -45,12 +45,11 @@
 /* The shadow's is console 0. */
 #define CORE_INSTANCE_SLOT_CONSOLE(slot) \
    ((slot) > CORE_INSTANCE_SHADOW_SLOT ? (slot) - 1 : 0)
-/* C89 has no variadic macros: m(k) is applied to each console 1..7. */
-#define CORE_INSTANCE_FOR_CONSOLES(m) m(1) m(2) m(3) m(4) m(5) m(6) m(7)
-typedef char core_instance_consoles_checked[RUNLOOP_CONSOLES == 8 ? 1 : -1];
+/* C89 has no variadic macros: m(k) is applied to each console 1..3. */
+#define CORE_INSTANCE_FOR_CONSOLES(m) m(1) m(2) m(3)
+typedef char core_instance_consoles_checked[RUNLOOP_CONSOLES == 4 ? 1 : -1];
 #define CORE_INSTANCE_CONSOLE_FNS(fn) \
-   fn##_console1, fn##_console2, fn##_console3, fn##_console4, \
-   fn##_console5, fn##_console6, fn##_console7
+   fn##_console1, fn##_console2, fn##_console3
 #define CORE_INSTANCE_SLOT_TABLE(main_fn, shadow_fn) \
    { main_fn, shadow_fn, CORE_INSTANCE_CONSOLE_FNS(main_fn) }
 #else

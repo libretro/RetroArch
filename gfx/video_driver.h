@@ -1948,7 +1948,7 @@ typedef struct video_windows_routes
 
 /* A session's consoles: each hands its frame to the iteration's one
  * present */
-#define VIDEO_SESSION_CONSOLES 8
+#define VIDEO_SESSION_CONSOLES 4
 
 typedef struct video_session_frame
 {
