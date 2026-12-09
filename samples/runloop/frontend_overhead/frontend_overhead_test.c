@@ -14972,7 +14972,8 @@ int main(int argc, char *argv[])
     * b.bin's max past a.bin's, a link packet sent from another thread;
     * nosave: a.bin b.bin with --sram-mode load-nosave; shutdown: a.bin
     * b.bin a.bin, console 2 asks for SHUTDOWN; savedir: a.bin b.bin,
-    * console 2's save folder cannot be made */
+    * console 2's save folder cannot be made; saveclash: a.bin
+    * "a (P3).bin" a.bin, console 3's suffixed save name taken */
    static const char *const rom_name[4] = {
       "a.bin", "b.bin", "c.bin", "fail.bin" };
    const char *session_env   = getenv("HARNESS_SESSION");
@@ -14993,6 +14994,8 @@ int main(int argc, char *argv[])
          && !strcmp(session_env, "shutdown");
    bool        session_savedir = session_mode
          && !strcmp(session_env, "savedir");
+   bool        session_saveclash = session_mode
+         && !strcmp(session_env, "saveclash");
    /* HARNESS_LOAD_POLL=early|normal|late: the poll mode the core is
     * loaded with. The state callback used to be chosen then. */
    static const char *const load_poll_name[3] = { "early", "normal", "late" };
@@ -15011,10 +15014,10 @@ int main(int argc, char *argv[])
    {
       if (     !session_run && !session_fail && !session_early
             && !session_gpu && !session_guard && !session_nosave
-            && !session_shutdown && !session_savedir)
+            && !session_shutdown && !session_savedir && !session_saveclash)
       {
          fprintf(stderr, "HARNESS_SESSION: run, fail, early, gpu, guard,"
-               " nosave, shutdown or savedir\n");
+               " nosave, shutdown, savedir or saveclash\n");
          return 1;
       }
 #if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || defined(_WIN32)
@@ -15023,7 +15026,7 @@ int main(int argc, char *argv[])
 #else
       instance_probe_start();
       setenv("HARNESS_CORE_SESSION", "1", 1);
-      if (session_fail || session_savedir)
+      if (session_fail || session_savedir || session_saveclash)
          setenv("HARNESS_CORE_SRAM", "1", 1);
       if (session_gpu)
          setenv("HARNESS_CORE_HW_RENDER", "1", 1);
@@ -15064,7 +15067,7 @@ int main(int argc, char *argv[])
          unsigned char bytes[16];
          FILE *f;
          snprintf(rom_path[r], sizeof(rom_path[r]), "%s/%s", dir,
-               rom_name[r]);
+               (r == 3 && session_saveclash) ? "a (P3).bin" : rom_name[r]);
          memset(bytes, 'a' + r, sizeof(bytes));
          if ((f = fopen(rom_path[r], "wb")))
          {
@@ -15089,7 +15092,8 @@ int main(int argc, char *argv[])
             fclose(f);
          }
       }
-      if (session_fail || session_run || session_nosave || session_savedir)
+      if (     session_fail || session_run || session_nosave
+            || session_savedir || session_saveclash)
       {
          char saves[512];
          FILE *f;
@@ -15148,7 +15152,8 @@ int main(int argc, char *argv[])
          fprintf(cfg, "sort_savestates_by_content_enable = \"false\"\n");
          fprintf(cfg, "rewind_granularity = \"2\"\n");
       }
-      if (session_fail || session_run || session_nosave || session_savedir)
+      if (     session_fail || session_run || session_nosave
+            || session_savedir || session_saveclash)
       {
          /* autosave on, its files where the lanes look */
          fprintf(cfg, "autosave_interval = \"1\"\n");
@@ -15273,10 +15278,11 @@ int main(int argc, char *argv[])
       }
       rarch_argv[rarch_argc++] = (char*)"--session";
       rarch_argv[rarch_argc++] = rom_path[0];
-      rarch_argv[rarch_argc++] = rom_path[1];
+      rarch_argv[rarch_argc++] = rom_path[session_saveclash ? 3 : 1];
       if (session_fail)
          rarch_argv[rarch_argc++] = rom_path[3];
-      else if (session_run || session_guard || session_shutdown)
+      else if (   session_run || session_guard || session_shutdown
+               || session_saveclash)
          rarch_argv[rarch_argc++] = rom_path[0];
       /* the gpu run's load fails: to the dummy core, not out */
       if (session_gpu)
@@ -15305,6 +15311,8 @@ int main(int argc, char *argv[])
       lane_session_fail(3);
    else if (session_savedir)
       lane_session_fail(2);
+   else if (session_saveclash)
+      lane_session_fail(3);
    else if (session_gpu)
       lane_session_gpu();
    else if (session_shutdown)
