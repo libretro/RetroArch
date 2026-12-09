@@ -5912,16 +5912,20 @@ static void cb_net_generic(retro_task_t *task,
    *buf     = NULL;
    *buf_len = 0;
 
-   if (!data || err || !data->data)
+   if (!data || err || !data->data || !data->len)
       goto finish;
 
-   if (!(*buf = (char*)malloc((data->len+1) * sizeof(char))))
-      goto finish;
-
-   if (*data->data)
-      memcpy(*buf, data->data, data->len * sizeof(char));
-   (*buf)[data->len] = '\0';
-   *buf_len          = data->len;
+   /* The body is taken rather than copied: the task frees only what
+    * is still left in data->data.  print_buf_lines() is bounded by the
+    * length, so no terminator is needed.  The receive buffer is 64 KiB
+    * or more and an index a few hundred bytes, so it is trimmed to the
+    * body: a shrinking realloc stays in place, no copy either. */
+   {
+      char *trimmed = (char*)realloc(data->data, data->len);
+      *buf          = trimmed ? trimmed : data->data;
+      *buf_len      = data->len;
+      data->data    = NULL;
+   }
 
 finish:
    if (state)
