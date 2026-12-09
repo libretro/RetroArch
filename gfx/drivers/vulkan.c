@@ -16119,8 +16119,14 @@ static void vulkan_xr_draw_screen(vk_t *vk, unsigned s,
                   ? vk->samplers.nearest : vk->samplers.linear);
          }
          else if (!new_frame && vulkan_filter_chain_replay_ready(ic))
-            vulkan_filter_chain_build_viewport_pass_replay(ic, vk->cmd,
-                  &ivp, vk->xr.mvp.data);
+         {
+            if (l && set->insets[i].view[0] == set->insets[i].view[l])
+               vulkan_filter_chain_build_viewport_pass_replay_again(ic,
+                     vk->cmd, &ivp, vk->xr.mvp.data);
+            else
+               vulkan_filter_chain_build_viewport_pass_replay(ic, vk->cmd,
+                     &ivp, vk->xr.mvp.data);
+         }
          else if (l && set->insets[i].view[0] == set->insets[i].view[l])
             vulkan_filter_chain_build_viewport_pass_again(ic, vk->cmd,
                   &ivp, vk->xr.mvp.data);

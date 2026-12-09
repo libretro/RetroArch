@@ -1021,14 +1021,6 @@ static void test_lent_create_failed(
          "objects", live_objects - objects);
 }
 
-/* The final pass drawn again in a frame, as an image screen is in both
- * stereo areas of the main window and of its own: with its sizes in its
- * UBO each draw binds a set of its own holding its sizes, never writing
- * a set bound earlier in the frame, until none is left and it binds the
- * first draw's; the next frame's sets are not this one's, and a second
- * first draw in a frame hands none out again. With the
- * sizes in push constants, or the sets not made, it binds the first
- * draw's and makes nothing more. Teardown frees what was made. */
 static void VKAPI_CALL mock_again_update(VkDevice d, uint32_t n,
       const VkWriteDescriptorSet *w, uint32_t cn, const VkCopyDescriptorSet *c)
 {
@@ -1415,6 +1407,117 @@ static void again_reads(const struct vulkan_filter_chain_create_info *info)
          live_objects - live);
 }
 
+/* A replay drawn again in its frame, as a view over a stereo base is in
+ * the second eye: with its sizes in its UBO the second takes a set of
+ * its own holding them and reads what the replay read, the last
+ * frame's; in push constants it binds the replay's set. Neither writes
+ * a set bound earlier in the frame. */
+static void again_replay(const struct vulkan_filter_chain_create_info *info)
+{
+   int live;
+   VkViewport vp;
+   float mvp[16];
+   VkDescriptorSet sets[INDICES];
+   slang_texture_semantic_meta unread[SLANG_NUM_TEXTURE_SEMANTICS];
+   slang_texture_semantic_meta source_meta[1];
+   uint8_t ubo[INDICES * 256];
+   uint32_t push[8];
+   struct slang_framebuffer swapped;
+   struct vulkan_filter_chain *chain;
+   struct slang_pass *last, *prev;
+
+   live  = live_objects;
+   chain = slang_chain_new(info);
+   CHECK(chain != NULL, "replay again: a chain");
+   if (!chain)
+      return;
+   last = chain->passes[PASSES - 1];
+   prev = chain->passes[PASSES - 2];
+   memset(ubo, 0, sizeof(ubo));
+   memset(push, 0, sizeof(push));
+   again_setup(chain, unread, sets, ubo, push, true);
+   memset(source_meta, 0, sizeof(source_meta));
+   source_meta[0].texture = true;
+   last->reflection.semantic_textures[SLANG_TEXTURE_SEMANTIC_SOURCE].data =
+      source_meta;
+   last->reflection.semantics[SLANG_SEMANTIC_FRAME_COUNT].push_constant = true;
+
+   /* As the last frame left the chain: the second pass's output was
+    * 0xA3, the feedback swap gave it the other framebuffer */
+   memset(&swapped, 0, sizeof(swapped));
+   swapped.view      = (VkImageView)(uintptr_t)0xB3;
+   swapped.size_dims = VIDEO_SCALE_PACK(64, 32);
+   prev->framebuffer = &swapped;
+   texture_array_resize(&chain->common.pass_outputs,
+         &chain->common.num_pass_outputs, PASSES);
+   chain->common.pass_outputs[PASSES - 2].texture.view =
+      (VkImageView)(uintptr_t)0xA3;
+   chain->common.pass_outputs[PASSES - 2].texture.dims =
+      VIDEO_SCALE_PACK(64, 32);
+   chain->input_texture.view = (VkImageView)(uintptr_t)0xD3;
+   chain->input_texture.dims = VIDEO_SCALE_PACK(64, 32);
+   chain->drawn              = true;
+   chain->drawn_frame_count  = 7;
+   last->frame_count         = 9;
+
+   slang_chain_notify_sync_index(chain, 1);
+   again_num_bound = 0;
+   again_rewrites  = 0;
+   again_num_views = 0;
+   memset(&vp, 0, sizeof(vp));
+   vp.width  = 80.0f;
+   vp.height = 40.0f;
+   build_identity_matrix(mvp);
+   vulkan_filter_chain_build_viewport_pass_replay(chain, VK_NULL_HANDLE,
+         &vp, mvp);
+   vp.width  = 90.0f;
+   vulkan_filter_chain_build_viewport_pass_replay_again(chain,
+         VK_NULL_HANDLE, &vp, mvp);
+   CHECK(   again_num_bound == 2 && again_bound[1] != sets[1]
+         && again_rewrites == 0,
+         "replay again: bound %p after %p, %u writes to a set bound this "
+         "frame", (void*)(uintptr_t)again_bound[1],
+         (void*)(uintptr_t)again_bound[0], again_rewrites);
+   CHECK(   again_ubo_float(again_bound[1], 0) == 90.0f
+         && again_ubo_float(sets[1], 0) == 80.0f,
+         "replay again: drew at %g, the replay's set holds %g",
+         again_ubo_float(again_bound[1], 0), again_ubo_float(sets[1], 0));
+   CHECK(again_view(again_bound[1], 0) == (VkImageView)(uintptr_t)0xA3,
+         "replay again Source: view %p, want the frame's output",
+         (void*)(uintptr_t)again_view(again_bound[1], 0));
+   CHECK(push[0] == 7 && last->frame_count == 9,
+         "replay again drew with count %u and left %u", push[0],
+         (unsigned)last->frame_count);
+   CHECK(prev->framebuffer == &swapped, "replay again swapped feedback");
+
+   again_setup(chain, unread, sets, ubo, push, false);
+   slang_chain_notify_sync_index(chain, 2);
+   again_num_bound = 0;
+   again_rewrites  = 0;
+   vulkan_filter_chain_build_viewport_pass_replay(chain, VK_NULL_HANDLE,
+         &vp, mvp);
+   vulkan_filter_chain_build_viewport_pass_replay_again(chain,
+         VK_NULL_HANDLE, &vp, mvp);
+   CHECK(   again_bound[1] == sets[2] && again_rewrites == 0
+         && again_pools == 0,
+         "replay again with push-constant sizes: bound %p, %u writes to a "
+         "set bound this frame, %u pools made",
+         (void*)(uintptr_t)again_bound[1], again_rewrites, again_pools);
+
+   prev->framebuffer = NULL;
+   again_free(chain);
+   CHECK(live_objects == live, "replay again: %d Vulkan objects left",
+         live_objects - live);
+}
+
+/* The final pass drawn again in a frame, as an image screen is in both
+ * stereo areas of the main window and of its own: with its sizes in its
+ * UBO each draw binds a set of its own holding its sizes, never writing
+ * a set bound earlier in the frame, until none is left and it binds the
+ * first draw's; the next frame's sets are not this one's, and a second
+ * first draw in a frame hands none out again. With the
+ * sizes in push constants, or the sets not made, it binds the first
+ * draw's and makes nothing more. Teardown frees what was made. */
 static void test_again(const struct vulkan_filter_chain_create_info *info)
 {
    unsigned i, j;
@@ -1546,6 +1649,7 @@ static void test_again(const struct vulkan_filter_chain_create_info *info)
          live_objects - live);
    again_grown(info);
    again_reads(info);
+   again_replay(info);
    vkBindBufferMemory = mock_bind_buffer_memory;
 }
 

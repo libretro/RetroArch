@@ -2433,7 +2433,7 @@ static void slang_chain_build_viewport_pass(struct vulkan_filter_chain *chain,
  * count. Nothing else runs; feedback does not swap, history stays. */
 static void slang_chain_replay_viewport_pass(
       struct vulkan_filter_chain *chain, VkCommandBuffer cmd,
-      const VkViewport vp, const float *mvp)
+      const VkViewport vp, const float *mvp, bool again)
 {
    Texture source;
    Texture original;
@@ -2457,7 +2457,7 @@ static void slang_chain_replay_viewport_pass(
    count             = pass->frame_count;
    pass->frame_count = chain->drawn_frame_count;
    slang_pass_build_commands(pass, disposer, cmd, &original, &source,
-         &vp, mvp, false);
+         &vp, mvp, again);
    pass->frame_count = count;
 }
 
@@ -6702,7 +6702,14 @@ void vulkan_filter_chain_build_viewport_pass_replay(
       vulkan_filter_chain_t *chain,
       VkCommandBuffer cmd, const VkViewport *vp, const float *mvp)
 {
-   slang_chain_replay_viewport_pass(chain, cmd, *vp, mvp);
+   slang_chain_replay_viewport_pass(chain, cmd, *vp, mvp, false);
+}
+
+void vulkan_filter_chain_build_viewport_pass_replay_again(
+      vulkan_filter_chain_t *chain,
+      VkCommandBuffer cmd, const VkViewport *vp, const float *mvp)
+{
+   slang_chain_replay_viewport_pass(chain, cmd, *vp, mvp, true);
 }
 
 void vulkan_filter_chain_end_frame(

@@ -606,10 +606,11 @@ static void vulkan_openxr_slot_forget(vulkan_openxr_t *xr, unsigned slot)
 
 
 /* What reached the runtime's images: offscreen runs and the last one's
- * viewport, final passes, replays of the last frame's, the size of the
- * last, the render passes into a swapchain framebuffer, and frames the
- * chains ended. */
+ * viewport, final passes, replays of the last frame's and those again,
+ * the size of the last, the render passes into a swapchain framebuffer,
+ * and frames the chains ended. */
 static unsigned offscreen_passes, viewport_passes, replays, agains;
+static unsigned replay_agains;
 static VkViewport last_offscreen;
 static unsigned last_pass_w, last_pass_h, last_pass_x, last_pass_y;
 static unsigned fills;
@@ -644,6 +645,20 @@ static void vulkan_filter_chain_build_viewport_pass_replay(
    (void)cmd;
    (void)mvp;
    replays++;
+   last_pass_w = (unsigned)vp->width;
+   last_pass_h = (unsigned)vp->height;
+   last_pass_x = (unsigned)vp->x;
+   last_pass_y = (unsigned)vp->y;
+}
+
+static void vulkan_filter_chain_build_viewport_pass_replay_again(
+      vulkan_filter_chain_t *chain, VkCommandBuffer cmd,
+      const VkViewport *vp, const float *mvp)
+{
+   (void)chain;
+   (void)cmd;
+   (void)mvp;
+   replay_agains++;
    last_pass_w = (unsigned)vp->width;
    last_pass_h = (unsigned)vp->height;
    last_pass_x = (unsigned)vp->x;
@@ -1217,6 +1232,7 @@ static void init(vk_t *vk, test_context_t *context, test_chain_t *chain)
    vk->chain = chain;
    allocations = destructions = warnings = fail_allocation = 0;
    offscreen_passes = viewport_passes = replays = agains = 0;
+   replay_agains = 0;
    memset(&last_offscreen, 0, sizeof(last_offscreen));
    last_pass_w = last_pass_h = last_pass_x = last_pass_y = 0;
    render_passes = frames_ended = fills = 0;
@@ -3060,6 +3076,43 @@ static void test_xr_draw_inset_repeat(void)
    CHECK(last_pass_w == 20 && last_pass_h == 10);
 }
 
+/* A repeat of a stereo base replays its view over it for the first eye
+ * and replays that again for the second, which must not write what the
+ * first bound. */
+static void test_xr_draw_inset_stereo_repeat(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   vulkan_filter_chain_t *chains[RETRO_VIDEO_VIEWS_MAX];
+   unsigned dims    = VIDEO_SCALE_PACK(64, 32);
+   unsigned changed = VIDEO_SCALE_PACK(80, 40);
+   memset(chains, 0, sizeof(chains));
+   chains[0] = chains[1] = chains[2] = XR_FRAME_CHAIN;
+   init(&vk, &context, &chain);
+   acquire_fails = 0;
+   xr_plan(dims, 1);
+   planned.slots[0].layers  = 2;
+   planned.slots[0].view[0] = 0;
+   planned.slots[0].view[1] = 1;
+   xr_plan_inset(2);
+   xr_draw_views(&vk, dims, true, chains);
+   xr_release(&vk);
+   offscreen_passes = viewport_passes = render_passes = frames_ended = 0;
+   agains = 0;
+   xr_plan(changed, 1);
+   planned.slots[0].layers  = 2;
+   planned.slots[0].view[0] = 0;
+   planned.slots[0].view[1] = 1;
+   xr_plan_inset(2);
+   xr_draw_views(&vk, dims, false, chains);
+   CHECK(replays == 3 && replay_agains == 1 && render_passes == 3);
+   CHECK(offscreen_passes == 0 && viewport_passes == 0 && agains == 0);
+   CHECK(frames_ended == 0);
+   CHECK(last_pass_x == 60 && last_pass_y == 30);
+   CHECK(last_pass_w == 20 && last_pass_h == 10);
+}
+
 /* A repeat draws a slot again where its plan changed since it was last
  * drawn - the screen or an inset gone blank - and nowhere else. */
 static void test_xr_draw_repeat_changed(void)
@@ -3822,6 +3875,7 @@ int main(void)
    test_xr_draw_inset();
    test_xr_draw_inset_stereo();
    test_xr_draw_inset_repeat();
+   test_xr_draw_inset_stereo_repeat();
    test_xr_draw_repeat_changed();
    test_xr_draw_repeat_choice();
    test_xr_draw_repeat_no_map();
