@@ -346,6 +346,53 @@ static char setting_video_hdr_display_key[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
 static unsigned setting_video_hdr_display_values[3];
 #endif
 
+/* The Display rows step a copy of what RetroArch uses for each screen;
+ * _seen is what each last read: a value that differs is a candidate */
+static char setting_video_screen_display_value[RETRO_VIDEO_VIEWS_MAX]
+      [VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+static char setting_video_screen_display_seen[RETRO_VIDEO_VIEWS_MAX]
+      [VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+/* The values as the main thread last left them, and the model and size
+ * of the display each names, for a row drawn on any thread; a dropdown
+ * writes its candidates into the values themselves */
+typedef struct setting_video_screen_display_row
+{
+   char value[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   char suffix[VIDEO_WINDOW_DISPLAY_MODEL_SIZE + 32];
+} setting_video_screen_display_row_t;
+typedef struct setting_video_screen_display_box
+{
+   retro_atomic_int_t seq;
+   retro_atomic_int_t words[2 * RETRO_SEQLATCH_WORDS(
+         sizeof(setting_video_screen_display_row_t))];
+} setting_video_screen_display_box_t;
+static setting_video_screen_display_box_t
+      setting_video_screen_display_box[RETRO_VIDEO_VIEWS_MAX];
+
+/* The Corner, Size and Opacity rows step these, read before each
+ * action from what RetroArch uses for each screen */
+static unsigned setting_video_screen_inset_value[3][RETRO_VIDEO_VIEWS_MAX];
+
+/* The Shader, Filter and Integer Scale rows step these, read before
+ * each action from what RetroArch uses for each screen */
+static unsigned setting_video_screen_draw_value[3][RETRO_VIDEO_VIEWS_MAX];
+
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
+static bool setting_video_screen_fullscreen_value[RETRO_VIDEO_VIEWS_MAX];
+#endif
+
+/* The stamp of each screen's published values its rows last took */
+static int setting_video_screen_shown_stamp[RETRO_VIDEO_VIEWS_MAX];
+#ifdef HAVE_VIDEO_WINDOWS
+/* The display lists taken when the Display rows last named theirs */
+static unsigned setting_video_screen_displays_taken;
+#endif
+
+/* The selected screen's headset rows step a copy of its values */
+static video_screen_xr_t setting_video_screen_xr_value;
+/* The screens they offer, as the main thread last found them */
+static unsigned setting_video_screen_xr_mask;
+
 static const setting_actions_t *settings_actions_intern(
       const setting_actions_t *t)
 {
@@ -4335,28 +4382,6 @@ static char setting_video_menu_display_list[
 static char setting_video_screen_display_list[RETRO_VIDEO_VIEWS_MAX][
       SETTING_VIDEO_SCREEN_OVERS_SIZE + sizeof("|" VIDEO_WINDOW_DISPLAY_OFF)];
 #endif
-/* The Display rows step a copy of what RetroArch uses for each screen;
- * _seen is what each last read: a value that differs is a candidate */
-static char setting_video_screen_display_value[RETRO_VIDEO_VIEWS_MAX]
-      [VIDEO_WINDOW_DISPLAY_NAME_SIZE];
-static char setting_video_screen_display_seen[RETRO_VIDEO_VIEWS_MAX]
-      [VIDEO_WINDOW_DISPLAY_NAME_SIZE];
-/* The values as the main thread last left them, and the model and size
- * of the display each names, for a row drawn on any thread; a dropdown
- * writes its candidates into the values themselves */
-typedef struct setting_video_screen_display_row
-{
-   char value[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
-   char suffix[VIDEO_WINDOW_DISPLAY_MODEL_SIZE + 32];
-} setting_video_screen_display_row_t;
-typedef struct setting_video_screen_display_box
-{
-   retro_atomic_int_t seq;
-   retro_atomic_int_t words[2 * RETRO_SEQLATCH_WORDS(
-         sizeof(setting_video_screen_display_row_t))];
-} setting_video_screen_display_box_t;
-static setting_video_screen_display_box_t
-      setting_video_screen_display_box[RETRO_VIDEO_VIEWS_MAX];
 
 /* Main thread: screen @s's row drawn on any thread holds @value */
 static void setting_video_screen_display_put(unsigned s, const char *value)
@@ -4864,10 +4889,6 @@ static int setting_string_action_start_video_screen_display(
    return 0;
 }
 
-/* The Corner, Size and Opacity rows step these, read before each
- * action from what RetroArch uses for each screen */
-static unsigned setting_video_screen_inset_value[3][RETRO_VIDEO_VIEWS_MAX];
-
 static unsigned setting_video_screen_inset_pref(
       const rarch_setting_t *setting)
 {
@@ -5063,10 +5084,6 @@ static size_t setting_get_string_representation_video_screen_inset(
    return setting_video_screen_inset_text(setting, &shown, value,
          value ? 0 : setting_video_screen_inset_default(setting), s, len);
 }
-
-/* The Shader, Filter and Integer Scale rows step these, read before
- * each action from what RetroArch uses for each screen */
-static unsigned setting_video_screen_draw_value[3][RETRO_VIDEO_VIEWS_MAX];
 
 static unsigned setting_video_screen_draw_pref(
       const rarch_setting_t *setting)
@@ -5290,7 +5307,6 @@ size_t menu_setting_video_screen_row_repr(rarch_setting_t *setting,
  * word. Read again on each use: a moved window changes only those. */
 static int setting_video_screen_window_xy[RETRO_VIDEO_VIEWS_MAX][2];
 static unsigned setting_video_screen_window_wh[RETRO_VIDEO_VIEWS_MAX][2];
-static bool setting_video_screen_fullscreen_value[RETRO_VIDEO_VIEWS_MAX];
 
 static void setting_video_screen_window_take(unsigned s,
       const video_screen_values_t *values)
@@ -5467,13 +5483,6 @@ static size_t setting_get_string_representation_video_screen_window_pos(
          ? VIDEO_POS_Y(shown.values.window_pos)
          : VIDEO_POS_X(shown.values.window_pos));
 }
-#endif
-
-/* The stamp of each screen's published values its rows last took */
-static int setting_video_screen_shown_stamp[RETRO_VIDEO_VIEWS_MAX];
-#ifdef HAVE_VIDEO_WINDOWS
-/* The display lists taken when the Display rows last named theirs */
-static unsigned setting_video_screen_displays_taken;
 #endif
 
 static bool setting_video_screen_xr_take(unsigned moved);
@@ -12320,11 +12329,6 @@ static unsigned setting_video_screen_mask(void)
 #endif
    return mask;
 }
-
-/* The selected screen's headset rows step a copy of its values */
-static video_screen_xr_t setting_video_screen_xr_value;
-/* The screens they offer, as the main thread last found them */
-static unsigned setting_video_screen_xr_mask;
 
 /* @xr's member for a headset row, and its setting in @pref */
 static void *setting_video_screen_xr_member(enum msg_hash_enums row,
