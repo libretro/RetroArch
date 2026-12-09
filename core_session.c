@@ -61,6 +61,8 @@ static unsigned core_session_ports_needed;
 static char core_session_core_name[256];
 /* a console's max outgrew the cell */
 static bool core_session_repack;
+/* a console's AV info changed since the rates were checked */
+static bool core_session_rates_moved;
 /* By console, the main thread's calls into it under way, for the link */
 static retro_atomic_int_t core_session_inside_count[RUNLOOP_CONSOLES];
 /* The consoles whose left-out sound has been told */
@@ -694,6 +696,21 @@ void core_session_game_loaded(void)
 #endif
 }
 
+#ifdef CORE_SESSION_STARTS
+/* The mix has no resampler of its own: a console off console 0's rate
+ * is left out */
+static void core_session_rates(runloop_state_t *runloop_st)
+{
+   unsigned k;
+
+   core_session_rates_moved = false;
+   for (k = 1; k < core_session_count; k++)
+      if (     runloop_st->consoles[k].av_info.timing.sample_rate
+            != runloop_st->consoles[0].av_info.timing.sample_rate)
+         audio_driver_session_leave_out(k);
+}
+#endif
+
 void core_session_av_changed(unsigned console)
 {
 #ifdef CORE_SESSION_STARTS
@@ -705,6 +722,9 @@ void core_session_av_changed(unsigned console)
    if (     geom->max_width  > VIDEO_SCALE_W(cell)
          || geom->max_height > VIDEO_SCALE_H(cell))
       core_session_repack = true;
+   /* checked between iterations: a shared core option moves every
+    * console's rate in one */
+   core_session_rates_moved = true;
 #else
    (void)console;
 #endif
@@ -755,6 +775,8 @@ bool core_session_poll(void)
          /* between the consoles' calls, never inside one */
          if (core_session_repack)
             core_session_resize(runloop_st);
+         if (core_session_rates_moved)
+            core_session_rates(runloop_st);
          if (core_session_is_linked && !core_session_linked_told)
             core_session_link_began();
          core_session_sound_check();
@@ -797,11 +819,7 @@ bool core_session_poll(void)
    if (runloop_st->flags & RUNLOOP_FLAG_USE_SRAM)
       command_event(CMD_EVENT_AUTOSAVE_INIT, NULL);
    audio_driver_session_begin(core_session_count);
-   /* the mix has no resampler of its own */
-   for (k = 1; k < core_session_count; k++)
-      if (     runloop_st->consoles[k].av_info.timing.sample_rate
-            != video_state_get_ptr()->av_info.timing.sample_rate)
-         audio_driver_session_leave_out(k);
+   core_session_rates(runloop_st);
    core_session_sound_check();
    core_session_link_start(runloop_st);
    return true;
@@ -872,6 +890,7 @@ void core_session_unload(void)
    core_session_closing   = false;
    core_session_is_up     = false;
    core_session_repack    = false;
+   core_session_rates_moved  = false;
    core_session_sound_told   = 0;
    core_session_status_given = false;
    *core_session_core_name = '\0';
