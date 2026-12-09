@@ -120,10 +120,11 @@ static uint32_t harness_seq_all;
 static uint32_t harness_seq_expect[2][HARNESS_LINK_IDS];
 static uint8_t  harness_big[80 * 1024];
 /* set by the harness: the next retro_run sends SET_SYSTEM_AV_INFO with
- * base and max at grow, or SET_GEOMETRY with base at geom, and clears
- * them */
+ * base and max at grow (W x H when only grow_rate is set) at grow_rate
+ * Hz (else 44100), or SET_GEOMETRY with base at geom, and clears them */
 unsigned harness_grow_w;
 unsigned harness_grow_h;
+unsigned harness_grow_rate;
 unsigned harness_geom_w;
 unsigned harness_geom_h;
 /* HARNESS_CORE_SRAM: save RAM that each retro_run changes, for autosave */
@@ -878,19 +879,21 @@ void retro_run(void)
       if (led.set_led_state)
          led.set_led_state(0, 0);
    }
-   if (session_mode && harness_grow_w)
+   if (session_mode && (harness_grow_w || harness_grow_rate))
    {
       struct retro_system_av_info grow;
       memset(&grow, 0, sizeof(grow));
       grow.timing.fps            = 60.0;
-      grow.timing.sample_rate    = 44100.0;
-      grow.geometry.base_width   = harness_grow_w;
-      grow.geometry.base_height  = harness_grow_h;
-      grow.geometry.max_width    = harness_grow_w;
-      grow.geometry.max_height   = harness_grow_h;
+      grow.timing.sample_rate    = harness_grow_rate
+         ? (double)harness_grow_rate : 44100.0;
+      grow.geometry.base_width   = harness_grow_w ? harness_grow_w : W;
+      grow.geometry.base_height  = harness_grow_w ? harness_grow_h : H;
+      grow.geometry.max_width    = grow.geometry.base_width;
+      grow.geometry.max_height   = grow.geometry.base_height;
       grow.geometry.aspect_ratio = 4.0f / 3.0f;
       harness_grow_w             = 0;
       harness_grow_h             = 0;
+      harness_grow_rate          = 0;
       environ_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &grow);
    }
    if (session_mode && harness_geom_w)

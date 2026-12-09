@@ -14075,10 +14075,15 @@ static void lane_session_geometry(void)
    unsigned *geom_h = (unsigned*)lane_session_sym(1, "harness_geom_h");
    unsigned *grow_w = (unsigned*)lane_session_sym(2, "harness_grow_w");
    unsigned *grow_h = (unsigned*)lane_session_sym(2, "harness_grow_h");
+   unsigned *grow_rate = (unsigned*)lane_session_sym(2, "harness_grow_rate");
+   unsigned *rate0  = (unsigned*)lane_session_sym(0, "harness_grow_rate");
+   unsigned *rate1  = (unsigned*)lane_session_sym(1, "harness_grow_rate");
    unsigned had     = failures;
+   unsigned left;
    unsigned i;
 
-   if (!core_session_up() || !geom_w || !geom_h || !grow_w || !grow_h)
+   if (     !core_session_up() || !geom_w || !geom_h || !grow_w || !grow_h
+         || !grow_rate || !rate0 || !rate1)
    {
       CHECK(0, "session geometry: the consoles are not up or a console's"
             " harness globals not found");
@@ -14125,10 +14130,32 @@ static void lane_session_geometry(void)
 #else
    printf("[skip] session geometry: the re-pack count needs DEBUG\n");
 #endif
+
+   /* a shared core option moves every console to 48 kHz in one
+    * iteration: none leaves the mix, which has no resampler of its own;
+    * console 3 alone moving on to 32 kHz does */
+   left       = audio_state_get_ptr()->session_left_out;
+   *grow_w    = 400;
+   *grow_h    = 300;
+   *grow_rate = 48000;
+   *rate0     = 48000;
+   *rate1     = 48000;
+   for (i = 9; i < 11; i++)
+      lane_session_geometry_step(i);
+   CHECK(audio_state_get_ptr()->session_left_out == left,
+         "session geometry: a rate every console moved to left one out");
+   *grow_w    = 400;
+   *grow_h    = 300;
+   *grow_rate = 32000;
+   for (i = 11; i < 13; i++)
+      lane_session_geometry_step(i);
+   CHECK(audio_state_get_ptr()->session_left_out & (1u << 2),
+         "session geometry: console 3 stayed in the mix at another rate");
    if (failures == had)
       printf("[pass] session geometry: three 320x240 consoles in a 642x482"
             " frame, 200x150 kept it, 400x300 re-packed it once to"
-            " 802x602\n");
+            " 802x602, 48 kHz on every console kept them in the mix, 32 kHz"
+            " on console 3 alone left it out\n");
 #endif
 }
 
