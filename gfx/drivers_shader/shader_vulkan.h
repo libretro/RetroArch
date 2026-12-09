@@ -286,6 +286,11 @@ bool vulkan_filter_chain_replay_ready(const vulkan_filter_chain_t *chain);
 void vulkan_filter_chain_build_viewport_pass_replay(
       vulkan_filter_chain_t *chain,
       VkCommandBuffer cmd, const VkViewport *vp, const float *mvp);
+/* The replay again, into another viewport in the same frame, as
+ * build_viewport_pass_again is the frame's final pass again. */
+void vulkan_filter_chain_build_viewport_pass_replay_again(
+      vulkan_filter_chain_t *chain,
+      VkCommandBuffer cmd, const VkViewport *vp, const float *mvp);
 void vulkan_filter_chain_end_frame(vulkan_filter_chain_t *chain,
       VkCommandBuffer cmd);
 

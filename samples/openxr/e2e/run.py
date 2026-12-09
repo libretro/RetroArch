@@ -1812,6 +1812,50 @@ def check_menu_resize(res):
     return errors
 
 
+# The 3ds map's bottom screen OVER the top one's bottom right corner at a
+# quarter of its height: the top's image from 0.8 across and 0.75 down.
+INSET_3DS_IN = ((0.82, 0.875), (0.9, 0.77), (0.9, 0.875))
+INSET_3DS_OUT = ((0.5, 0.5), (0.78, 0.875), (0.9, 0.73))
+INSET_RESIZE = ([('wait', 6), ('script', 'busy new'), ('send', 'MENU_TOGGLE'),
+                 ('wait', 3)] + DISTANCE_NAV
+                + [('mark', 'step')] + STEP_RIGHT
+                + [('mark', 'closed'), ('send', 'MENU_TOGGLE'), ('wait', 3)])
+
+
+def check_menu_resize_inset(res):
+    """Screen Distance stepped while the menu holds the core: the top
+    screen's slot is made again and drawn from the last frame, its mono
+    inset in both eyes."""
+    if 'step' not in res.marks or 'closed' not in res.marks:
+        return ['the run did not step Screen Distance']
+    made, resized = {}, False
+    for slot, size in SLOT_MADE.findall(res.log):
+        resized = resized or (slot == '0' and made.get(slot, size) != size)
+        made[slot] = size
+    errors = [] if resized else ['the top screen\'s slot was not made again']
+    held = [f for f in res.frames if f['snap']
+            and res.marks['step'] * 1e6 < f['t_us'] < res.marks['closed'] * 1e6
+            and any(x['eye'] == 'left' and abs(x['pose'][2] + 1.9) <= POS
+                    for x in quads(f))]
+    if not held:
+        return errors + ['no frame showed the top screen at 1.9 m before '
+                         'the menu closed']
+    fr = held[-1]
+    for eye, around in (('left', RED), ('right', BLUE)):
+        q = [x for x in quads(fr) if x['eye'] == eye]
+        if len(q) != 1:
+            errors.append('n=%d: %d %s-eye quads' % (fr['n'], len(q), eye))
+            continue
+        path = image(res, fr, q[0])
+        for points, want in ((INSET_3DS_OUT, around), (INSET_3DS_IN, YELLOW)):
+            for fx, fy in points:
+                c, _ = colour(path, fx, fy)
+                if not near(c, want):
+                    errors.append('n=%d: the %s eye at %g,%g shows %s, want '
+                                  '%s' % (fr['n'], eye, fx, fy, c, want))
+    return errors
+
+
 def check_recenter(res):
     shown = [f for f in res.frames if quads(f)]
     if not shown:
@@ -8164,6 +8208,12 @@ CASES = [
      'settings': {'menu_driver': 'rgui', 'menu_pause_libretro': 'false'},
      'env': {'RA_XR_LAYER_SNAP_EVERY': '1'}, 'steps': MENU_RESIZE,
      'check': check_menu_resize},
+    # A repeat frame draws a mono inset over a stereo screen in both eyes.
+    {'name': 'menu-resize-inset', 'map': '3ds',
+     'options': {'video_views_test_screens': 'over'},
+     'settings': {'menu_driver': 'rgui'},
+     'env': {'RA_XR_LAYER_SNAP_EVERY': '1'}, 'steps': INSET_RESIZE,
+     'check': check_menu_resize_inset},
     {'name': 'recenter', 'map': '3ds',
      'steps': [('wait', 6), ('script', 'head 0.5 0.2 0.3 90'), ('wait', 1),
                ('send', 'HEADSET_RECENTER'), ('wait', 3)],
