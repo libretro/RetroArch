@@ -357,6 +357,18 @@ static unsigned retargets;
 /* The waiting free, and the one that leaves the submissions be */
 static unsigned chains_waited, chains_freed;
 
+/* What reached the runtime's images: offscreen runs and the last one's
+ * viewport, final passes, replays of the last frame's and those again,
+ * the size of the last, the render passes into a swapchain framebuffer,
+ * and frames the chains ended. */
+static unsigned offscreen_passes, viewport_passes, replays, agains;
+static unsigned replay_agains;
+static VkViewport last_offscreen;
+static unsigned last_pass_w, last_pass_h, last_pass_x, last_pass_y;
+static unsigned fills;
+static video_views_rect_t last_fill;
+static unsigned render_passes, frames_ended;
+
 struct vulkan_filter_chain_texture
 {
    VkImage image;
@@ -605,17 +617,6 @@ static void vulkan_openxr_slot_forget(vulkan_openxr_t *xr, unsigned slot)
 }
 
 
-/* What reached the runtime's images: offscreen runs and the last one's
- * viewport, final passes, replays of the last frame's and those again,
- * the size of the last, the render passes into a swapchain framebuffer,
- * and frames the chains ended. */
-static unsigned offscreen_passes, viewport_passes, replays, agains;
-static unsigned replay_agains;
-static VkViewport last_offscreen;
-static unsigned last_pass_w, last_pass_h, last_pass_x, last_pass_y;
-static unsigned fills;
-static video_views_rect_t last_fill;
-static unsigned render_passes, frames_ended;
 static bool chain_drawn = true;
 /* The pass the last one began, and how many began another before it */
 static VkRenderPass began_pass;
