@@ -79,6 +79,7 @@ void recording_start_frame(void) {}
 void audio_driver_publish_runloop(void) {}
 void RARCH_LOG(const char *fmt, ...) { (void)fmt; }
 void RARCH_DBG(const char *fmt, ...) { (void)fmt; }
+void RARCH_ERR(const char *fmt, ...) { (void)fmt; }
 bool verbosity_is_enabled(void) { return false; }
 bool core_info_current_supports_savestate(void) { return true; }
 

@@ -12603,13 +12603,25 @@ static bool runloop_console_save_clash(const char *a, const char *b)
    return clash;
 }
 
+/* Whether @path is console 0's save file or a lower console's */
+static bool runloop_console_save_taken(const runloop_state_t *runloop_st,
+      unsigned console, const char *path)
+{
+   unsigned k;
+
+   if (runloop_console_save_clash(path, runloop_st->name.savefile))
+      return true;
+   for (k = 1; k < console; k++)
+      if (runloop_console_save_clash(path, runloop_st->consoles[k].savefile))
+         return true;
+   return false;
+}
+
 bool runloop_path_console_save(unsigned console, const char *content_path,
       const char *save_root, bool sort_by_content, bool sort_by_core,
       runloop_console_save_t *out)
 {
-   unsigned k;
    size_t _len;
-   bool taken;
    char name[NAME_MAX_LENGTH];
    char content_dir_name[NAME_MAX_LENGTH];
    char player[24];
@@ -12644,15 +12656,19 @@ bool runloop_path_console_save(unsigned console, const char *content_path,
    _len = strlen(out->savefile);
    strlcpy(out->savefile + _len, FILE_PATH_SRM_EXTENSION,
          sizeof(out->savefile) - _len);
-   taken = runloop_console_save_clash(out->savefile,
-         runloop_st->name.savefile);
-   for (k = 1; !taken && k < console; k++)
-      taken = runloop_console_save_clash(out->savefile,
-            runloop_st->consoles[k].savefile);
-   if (taken)
+   if (runloop_console_save_taken(runloop_st, console, out->savefile))
+   {
       snprintf(out->savefile + _len, sizeof(out->savefile) - _len,
             FILE_PATH_CONSOLE_SAVE_SUFFIX FILE_PATH_SRM_EXTENSION,
             console + 1);
+      /* a ROM can be named as the suffix makes it */
+      if (runloop_console_save_taken(runloop_st, console, out->savefile))
+      {
+         RARCH_ERR("[Session] Console %u's save file \"%s\" is another"
+               " console's.\n", console + 1, out->savefile);
+         return false;
+      }
+   }
 
    snprintf(player, sizeof(player), FILE_PATH_CONSOLE_SAVE_DIR, console + 1);
    fill_pathname_join(out->savefile_dir, out->savefile_dir, player,
