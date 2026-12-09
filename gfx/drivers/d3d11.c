@@ -499,6 +499,8 @@ typedef struct d3d11_chain
    } frame_rect;
    /* The frame its passes read sensors for */
    uint64_t             sensor_frame;
+   /* An own chain's clone's passes reading sensors, counted as readers */
+   unsigned             sensor_readers;
    /* A pass draws into another's render target; rt_banded: rolling
     * scanline subframes are on, which keep every target to itself */
    bool                 rt_shared;
@@ -3902,6 +3904,7 @@ static void d3d11_chain_free(d3d11_chain_t *c, bool shared)
 {
    unsigned i;
 
+   input_driver_shader_sensors_sync(&c->sensor_readers, 0);
    if (!c->shader_preset)
       return;
 
@@ -3982,15 +3985,16 @@ static d3d11_chain_t *d3d11_own_template(const struct video_shader *preset)
 
 static void d3d11_views_free_chains(d3d11_video_t *d3d11, unsigned first);
 
-/* The chain's passes reading sensors, counted as readers */
-static void d3d11_sensor_readers_sync(d3d11_video_t *d3d11)
+/* @c's passes reading sensors, counted as readers in *@counted */
+static void d3d11_sensor_readers_sync(const d3d11_chain_t *c,
+      unsigned *counted)
 {
    unsigned i, n = 0;
-   if (d3d11->chain.shader_preset)
-      for (i = 0; i < d3d11->chain.shader_preset->passes; i++)
-         if (d3d11->chain.pass[i].semantics.reads_sensors)
+   if (c->shader_preset)
+      for (i = 0; i < c->shader_preset->passes; i++)
+         if (c->pass[i].semantics.reads_sensors)
             n++;
-   input_driver_shader_sensors_sync(&d3d11->sensor_readers, n);
+   input_driver_shader_sensors_sync(counted, n);
 }
 
 /* Image screens' chains copied from the main chain: they go with its
@@ -4023,7 +4027,7 @@ static void d3d11_free_shader_preset(d3d11_video_t* d3d11)
    d3d11->views.chains.preset_failed = false;
    d3d11_chain_free(&d3d11->chain, false);
    d3d11->flags &= ~(D3D11_ST_FLAG_INIT_HISTORY | D3D11_ST_FLAG_RESIZE_RTS);
-   d3d11_sensor_readers_sync(d3d11);
+   d3d11_sensor_readers_sync(&d3d11->chain, &d3d11->sensor_readers);
 }
 
 /* ---- Deferred (per-frame) shader loading for D3D11 ---- */
@@ -4701,7 +4705,7 @@ static bool d3d11_shader_load_step(void *data,
    ds->shader_preset    = NULL;
 
    d3d11_deferred_install(ds, &d3d11->chain, deferred->total_passes);
-   d3d11_sensor_readers_sync(d3d11);
+   d3d11_sensor_readers_sync(&d3d11->chain, &d3d11->sensor_readers);
 
    /* The LUTs the installed passes read */
    if (!d3d11_load_luts(d3d11))
@@ -5131,7 +5135,7 @@ static bool d3d11_gfx_set_shader(void* data, enum rarch_shader_type type, const 
    for (i = 0; i < d3d11->chain.shader_preset->passes; i++)
       if (!d3d11_pass_build(d3d11, i, shader_model, feat_level_hint))
          goto error;
-   d3d11_sensor_readers_sync(d3d11);
+   d3d11_sensor_readers_sync(&d3d11->chain, &d3d11->sensor_readers);
 
 #ifdef HAVE_DXGI_HDR
    if (d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
@@ -8560,11 +8564,12 @@ static d3d11_chain_t *d3d11_chain_clone(d3d11_video_t *d3d11,
 #undef D3D11_REBASE
    c->refs = 1;
    /* An own chain's clone holds its template, whose lent state its
-    * passes read */
+    * passes read, and counts its passes reading sensors */
    if (src->lent)
    {
       c->tpl = src;
       src->refs++;
+      d3d11_sensor_readers_sync(c, &c->sensor_readers);
    }
    return c;
 

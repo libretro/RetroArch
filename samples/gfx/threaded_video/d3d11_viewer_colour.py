@@ -37,7 +37,7 @@ typedef struct { object *handle,*staging,*view,*rt_view; } texture;
 typedef struct { void *data; unsigned size; } uniform_sem_t;
 typedef struct { void *texture_data; } texture_sem_t;
 typedef struct { uniform_sem_t *uniforms; int uniform_count; } cbuffer_sem_t;
-typedef struct { texture_sem_t *textures; int texture_count; cbuffer_sem_t cbuffers[2]; } pass_semantics_t;
+typedef struct { texture_sem_t *textures; int texture_count; cbuffer_sem_t cbuffers[2]; bool reads_sensors; } pass_semantics_t;
 typedef struct {
    shader shader,viewer_shader;
    pass_semantics_t semantics,viewer_semantics;
@@ -54,8 +54,13 @@ typedef struct d3d11_chain {
    float frame_rect,mvp_last_pass;
    texture luts[1];
    d3d11_pass_t pass[1];
+   unsigned sensor_readers;
 } d3d11_chain_t;
 static unsigned buffers,creates,fail_create;
+static int sensor_readers;
+static void input_driver_shader_sensors_sync(unsigned *counted,unsigned n)
+{ sensor_readers+=(int)n-(int)*counted;*counted=n; }
+SENSORS_SYNC
 static void d3d11_add_ref(object *o) { if (o) o->refs++; }
 static void release(object *o)
 {
@@ -81,6 +86,7 @@ static void d3d11_chain_free(d3d11_chain_t *c,bool shared)
 {
    unsigned i;
    (void)shared;
+   input_driver_shader_sensors_sync(&c->sensor_readers,0);
    for(i=0;i<c->shader_preset->luts;i++)
    {
       release(c->luts[i].handle);release(c->luts[i].staging);
@@ -136,14 +142,16 @@ int main(void)
       for(i=0;i<8;i++) assert(objects[i].refs==1);
    }
    {
-      /* a clone of a screen preset's template holds it */
+      /* a clone of a screen preset's template holds it, and counts its
+       * pass reading sensors while it lives */
       slang_lent_t lent;
       d3d11_chain_t *c;
-      src.lent=&lent;src.refs=1;
+      src.lent=&lent;src.refs=1;src.pass[0].semantics.reads_sensors=true;
       c=d3d11_chain_clone(&video,&src,false);
       assert(c && c->lent==&lent && c->tpl==&src && c->refs==1 && src.refs==2);
-      d3d11_chain_free(c,true);free(c);assert(!buffers);
-      src.lent=NULL;src.refs=0;
+      assert(sensor_readers==1);
+      d3d11_chain_free(c,true);free(c);assert(!buffers && !sensor_readers);
+      src.lent=NULL;src.refs=0;src.pass[0].semantics.reads_sensors=false;
    }
    for(mode=1;mode<=2;mode++)
    {
@@ -172,7 +180,8 @@ int main(void)
 }
 '''.replace("FUNCTION", source[start:end]).replace(
     "SEMANTICS_FREE", function("d3d11_semantics_free")).replace(
-    "RELEASE_PROGRAMS", function("d3d11_pass_release_programs"))
+    "RELEASE_PROGRAMS", function("d3d11_pass_release_programs")).replace(
+    "SENSORS_SYNC", function("d3d11_sensor_readers_sync"))
 cc = shlex.split(os.environ.get("CC", "cc"))
 with tempfile.TemporaryDirectory(prefix="d3d11-viewer-colour-") as directory:
     unit = Path(directory) / "test.c"
