@@ -1982,8 +1982,9 @@ typedef struct
     * reported present times (true) or the frame loop (false). Stats. */
    bool frame_time_from_display;
    uint8_t *record_gpu_buffer;
-   /* By console, the frame it last handed over: a borrow of its memory
-    * until the present; main thread */
+   /* By console, the frame it last handed over: a borrow of its core's
+    * memory until it hands over another, resets or unloads (a duplicate
+    * reads it again); main thread */
    video_session_frame_t session_frames[VIDEO_SESSION_CONSOLES];
    /* From video_driver_session_begin(); 0 outside a session */
    unsigned session_consoles;
