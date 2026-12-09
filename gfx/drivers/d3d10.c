@@ -271,6 +271,8 @@ typedef struct d3d10_chain
    DXGI_FORMAT          frame_format;
    /* The frame its passes read sensors for */
    uint64_t             sensor_frame;
+   /* An own chain's clone's passes reading sensors, counted as readers */
+   unsigned             sensor_readers;
 } d3d10_chain_t;
 
 typedef struct
@@ -3044,6 +3046,7 @@ static void d3d10_chain_free(d3d10_chain_t *c, bool shared)
 {
    unsigned i;
 
+   input_driver_shader_sensors_sync(&c->sensor_readers, 0);
    if (!c->shader_preset)
       return;
 
@@ -3127,15 +3130,16 @@ static bool d3d10_views_whole(const d3d10_video_t *d3d10, bool rolling);
 static void d3d10_record_free(d3d10_video_t *d3d10);
 static void d3d10_record_capture(d3d10_video_t *d3d10);
 
-/* The chain's passes reading sensors, counted as readers */
-static void d3d10_sensor_readers_sync(d3d10_video_t *d3d10)
+/* @c's passes reading sensors, counted as readers in *@counted */
+static void d3d10_sensor_readers_sync(const d3d10_chain_t *c,
+      unsigned *counted)
 {
    unsigned i, n = 0;
-   if (d3d10->chain.shader_preset)
-      for (i = 0; i < d3d10->chain.shader_preset->passes; i++)
-         if (d3d10->chain.pass[i].semantics.reads_sensors)
+   if (c->shader_preset)
+      for (i = 0; i < c->shader_preset->passes; i++)
+         if (c->pass[i].semantics.reads_sensors)
             n++;
-   input_driver_shader_sensors_sync(&d3d10->sensor_readers, n);
+   input_driver_shader_sensors_sync(counted, n);
 }
 
 static void d3d10_free_shader_preset(d3d10_video_t* d3d10)
@@ -3145,7 +3149,7 @@ static void d3d10_free_shader_preset(d3d10_video_t* d3d10)
    d3d10->views.chains.preset_failed = false;
    d3d10_chain_free(&d3d10->chain, false);
    d3d10->flags &= ~(D3D10_ST_FLAG_INIT_HISTORY | D3D10_ST_FLAG_RESIZE_RTS);
-   d3d10_sensor_readers_sync(d3d10);
+   d3d10_sensor_readers_sync(&d3d10->chain, &d3d10->sensor_readers);
 }
 
 /* ---- Deferred (per-frame) shader loading for D3D10 ---- */
@@ -3574,7 +3578,7 @@ static bool d3d10_shader_load_step(void *data,
    ds->shader_preset    = NULL;
 
    d3d10_deferred_install(ds, &d3d10->chain, deferred->total_passes);
-   d3d10_sensor_readers_sync(d3d10);
+   d3d10_sensor_readers_sync(&d3d10->chain, &d3d10->sensor_readers);
 
    /* The LUTs the installed passes read */
    if (!d3d10_load_luts(d3d10))
@@ -3742,7 +3746,7 @@ static bool d3d10_gfx_set_shader(void* data,
 
    d3d10->flags                |=  (D3D10_ST_FLAG_INIT_HISTORY
                                 |   D3D10_ST_FLAG_RESIZE_RTS);
-   d3d10_sensor_readers_sync(d3d10);
+   d3d10_sensor_readers_sync(&d3d10->chain, &d3d10->sensor_readers);
 
    return true;
 
@@ -5163,11 +5167,12 @@ static d3d10_chain_t *d3d10_chain_clone(d3d10_video_t *d3d10,
 #undef D3D10_REBASE
    c->refs = 1;
    /* An own chain's clone holds its template, whose lent state its
-    * passes read */
+    * passes read, and counts its passes reading sensors */
    if (src->lent)
    {
       c->tpl = src;
       src->refs++;
+      d3d10_sensor_readers_sync(c, &c->sensor_readers);
    }
    return c;
 

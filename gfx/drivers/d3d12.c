@@ -577,6 +577,8 @@ typedef struct d3d12_filter_chain
    d3d12_texture_t            *final;
    /* The frame its passes read sensors for */
    uint64_t                    sensor_frame;
+   /* An own chain's clone's passes reading sensors, counted as readers */
+   unsigned                    sensor_readers;
    /* A pass draws into another's render target; rt_banded: rolling
     * scanline subframes are on, which keep every target to itself */
    bool                        rt_shared;
@@ -4761,6 +4763,7 @@ static void d3d12_chain_free(d3d12_filter_chain_t *c, bool shared)
 {
    unsigned i, k;
 
+   input_driver_shader_sensors_sync(&c->sensor_readers, 0);
    if (!c->shader_preset)
       return;
 
@@ -4810,15 +4813,16 @@ static void d3d12_chain_free(d3d12_filter_chain_t *c, bool shared)
    c->shader_preset = NULL;
 }
 
-/* The filter chain's passes reading sensors, counted as readers */
-static void d3d12_sensor_readers_sync(d3d12_video_t *d3d12)
+/* @c's passes reading sensors, counted as readers in *@counted */
+static void d3d12_sensor_readers_sync(const d3d12_filter_chain_t *c,
+      unsigned *counted)
 {
    unsigned i, n = 0;
-   if (d3d12->filter.shader_preset)
-      for (i = 0; i < d3d12->filter.shader_preset->passes; i++)
-         if (d3d12->filter.pass[i].semantics.reads_sensors)
+   if (c->shader_preset)
+      for (i = 0; i < c->shader_preset->passes; i++)
+         if (c->pass[i].semantics.reads_sensors)
             n++;
-   input_driver_shader_sensors_sync(&d3d12->sensor_readers, n);
+   input_driver_shader_sensors_sync(counted, n);
 }
 
 /* Own passes' shared sampler table @id (own_samplers index + 1) let go
@@ -4877,7 +4881,7 @@ static void d3d12_free_shader_preset(d3d12_video_t* d3d12)
    d3d12->views.chains.preset_failed = false;
    d3d12_chain_free(&d3d12->filter, false);
    d3d12->flags &= ~(D3D12_ST_FLAG_INIT_HISTORY | D3D12_ST_FLAG_RESIZE_RTS);
-   d3d12_sensor_readers_sync(d3d12);
+   d3d12_sensor_readers_sync(&d3d12->filter, &d3d12->sensor_readers);
 }
 
 static void d3d12_init_pipeline(
@@ -5726,7 +5730,7 @@ static bool d3d12_shader_load_step(void *data,
                + i * SLANG_NUM_BINDINGS * d3d12->desc.srv_heap.stride
             : 0;
       }
-      d3d12_sensor_readers_sync(d3d12);
+      d3d12_sensor_readers_sync(&d3d12->filter, &d3d12->sensor_readers);
    }
 
    /* The LUTs the installed passes read */
@@ -6168,7 +6172,7 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
       goto error;
 
    d3d12->flags |= D3D12_ST_FLAG_INIT_HISTORY | D3D12_ST_FLAG_RESIZE_RTS;
-   d3d12_sensor_readers_sync(d3d12);
+   d3d12_sensor_readers_sync(&d3d12->filter, &d3d12->sensor_readers);
 
    return true;
 
@@ -10886,7 +10890,8 @@ static void d3d12_views_chain_destroy(d3d12_video_t *d3d12,
  * same place in the copy - and constant buffers, descriptor tables,
  * render targets and history of its own. The preset is @src's: its
  * parameters are the ones edited. An own chain's template is held, its
- * sampler tables read. NULL when it can't be made. */
+ * sampler tables read, and its passes reading sensors counted. NULL
+ * when it can't be made. */
 static d3d12_filter_chain_t *d3d12_chain_clone(d3d12_video_t *d3d12,
       d3d12_filter_chain_t *src, bool viewer)
 {
@@ -10996,6 +11001,7 @@ static d3d12_filter_chain_t *d3d12_chain_clone(d3d12_video_t *d3d12,
    {
       c->tpl = src;
       src->refs++;
+      d3d12_sensor_readers_sync(c, &c->sensor_readers);
    }
    return c;
 

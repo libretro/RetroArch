@@ -51,6 +51,7 @@ typedef struct {
    cbuffer_sem_t cbuffers[2];
    bool explicit_format;
    enum glslang_format format;
+   bool reads_sensors;
 } pass_semantics_t;
 typedef struct { handle rt_view; } texture;
 typedef struct {
@@ -75,9 +76,13 @@ typedef struct {
    handle tables;
    unsigned num_tables;
    gfx_media_history_ring_t history_ring;
+   unsigned sensor_readers;
 } d3d12_filter_chain_t;
 typedef struct { void *device; unsigned cpu_write_heap; struct { heap srv_heap; } desc; } d3d12_video_t;
 static unsigned live_buffers,live_heaps,live_tables,creates,fail_create;
+static int sensor_readers;
+static void input_driver_shader_sensors_sync(unsigned *counted,unsigned n)
+{ sensor_readers+=(int)n-(int)*counted;*counted=n; }
 static void addref(object *o) { o->refs++; }
 static struct vtable vt={addref};
 static enum glslang_format glslang_hdr_output_encoding(struct preset *p,enum glslang_format f)
@@ -96,6 +101,7 @@ static void d3d12_cb_create(void *d,unsigned kind,buffer_view *v,unsigned bytes,
 static void d3d12_views_chain_destroy(d3d12_video_t *v,d3d12_filter_chain_t *c)
 {
    unsigned i,j;(void)v;
+   input_driver_shader_sensors_sync(&c->sensor_readers,0);
    for(i=0;i<c->shader_preset->passes;i++)
    {
       if(c->pass[i].pipe) c->pass[i].pipe->refs--;
@@ -111,6 +117,7 @@ static void d3d12_views_chain_destroy(d3d12_video_t *v,d3d12_filter_chain_t *c)
    if(c->tables.ptr) live_tables--;
    free(c);
 }
+SENSORS_SYNC
 CLONE
 OUTPUT_MODE
 int main(void)
@@ -162,12 +169,15 @@ int main(void)
    { d3d12_filter_chain_t *c=d3d12_chain_clone(&v,&src,true);
      assert(c && c->pass[0].pipe==&core && c->pass[0].alpha_pipe==&alpha);
      d3d12_views_chain_destroy(&v,c);assert(alpha.refs==1); }
-   /* A screen's template: its clone holds it and reads its samplers */
+   /* A screen's template: its clone holds it, reads its samplers and
+    * counts its pass reading sensors while it lives */
    { int lent;d3d12_filter_chain_t *c;src.lent=&lent;src.refs=1;
+     src.pass[0].semantics.reads_sensors=true;
      c=d3d12_chain_clone(&v,&src,false);
      assert(c && c->tpl==&src && src.refs==2 && c->lent==&lent);
-     assert(c->pass[0].samplers_valid);
-     d3d12_views_chain_destroy(&v,c);src.lent=NULL; }
+     assert(c->pass[0].samplers_valid && sensor_readers==1);
+     d3d12_views_chain_destroy(&v,c);assert(!sensor_readers);
+     src.lent=NULL;src.pass[0].semantics.reads_sensors=false; }
    src.pass[0].semantics.format=SLANG_FORMAT_R16G16B16A16_SFLOAT;
    assert(d3d12_viewer_output_mode(&src)==0);
    src.pass[0].semantics.explicit_format=true;
@@ -181,7 +191,8 @@ int main(void)
    return 0;
 }
 '''.replace("CLONE", function("static d3d12_filter_chain_t *d3d12_chain_clone(")).replace(
-    "OUTPUT_MODE", function("static unsigned d3d12_viewer_output_mode("))
+    "OUTPUT_MODE", function("static unsigned d3d12_viewer_output_mode(")).replace(
+    "SENSORS_SYNC", function("static void d3d12_sensor_readers_sync("))
 # An own chain retired behind the fence holds its generation: the main
 # thread frees a preset only once no chain of it is left to read it.
 retire = r'''

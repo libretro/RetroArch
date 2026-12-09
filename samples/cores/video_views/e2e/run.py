@@ -1792,6 +1792,7 @@ SCREEN_A_LOAD_RE = re.compile(
 SCREEN_A_BUILT_RE = re.compile(r'shader preset built: screen_a\.')
 SCREEN_B_BUILT_RE = re.compile(r'shader preset built: screen_b\.')
 SCREEN_LUT_BUILT_RE = re.compile(r'shader preset built: screen_lut\.')
+SCREEN_SENSOR_BUILT_RE = re.compile(r'shader preset built: screen_sensor\.')
 SCREEN_LONG_BUILT_RE = re.compile(r'shader preset built: screen_long\.')
 SCREEN_LONG_TWO_BUILT_RE = re.compile(
     r'shader preset built: screen_long_[ab]\.[\s\S]*'
@@ -1848,6 +1849,11 @@ SCREEN_B_LOADS_RE = re.compile(
     r'Deferred: prepared [^\n]*screen_b\.')
 # video_driver_init_internal's line when the wrapper starts
 THREADED_VIDEO_RE = re.compile(r'\[Video\] Starting threaded video driver')
+# The test input's accelerometer at 1 g from frame 2
+SCREEN_SENSOR_INPUT = {
+    'input_driver': 'test',
+    'test_input_file_general': ('Z:' if WINE else '')
+    + os.path.join(HERE, 'screen_sensor.ratst')}
 # A screen's own file, named in the core's file as screen_own_paths()
 # has {screen_a} and the rest. Entries as SCREEN_NONE_CASES', with
 # 'logged' how many "could not be loaded" lines the log must have and
@@ -1907,6 +1913,14 @@ SCREEN_OWN_CASES = [
      {'preset': True, 'settings': SCREEN_SMOOTH,
       'files': {CORE_FILE: 'video_screen1_shader = "{screen_feedback}"\n'},
       'until': SCREEN_FEEDBACK_BUILT_RE}),
+    # Top's own screen_sensor, the one reader of the accelerometer: magenta
+    # at the test input's 1 g, where read as noughts Top stays blue
+    ('screens-shader-own-sensor', 'shown',
+     [(400, 480, MAGENTA), (1200, 480, YELLOW)],
+     {'preset': True, 'drivers': SCREEN_OWN_SLANG_DRIVERS,
+      'settings': dict(SCREEN_SMOOTH, **SCREEN_SENSOR_INPUT),
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_sensor}"\n'},
+      'until': SCREEN_SENSOR_BUILT_RE, 'logged': 0}),
     # Both on screen_feedback, then both SHARP: every target its pass
     # draws into, which take turns as the views' feedback, sampled
     # nearest from then on
@@ -4754,6 +4768,7 @@ def screen_own_paths(driver):
     SCREENS_PRESETS preset, {screen_a} and {screen_b} in its language,
     {screen_a_slang} and {missing}, a file of that language that is not
     there, {screen_lut}, {screen_feedback}, which reads its own feedback,
+    {screen_sensor}, which reads the accelerometer,
     {screen_once}, green where it ran a frame before, else red,
     {screen_size}, green where it draws at its OutputSize,
     {screen_size_ubo}, screen_size with the sizes in its UBO,
@@ -4777,6 +4792,7 @@ def screen_own_paths(driver):
             'screen_a_slang': os.path.join(HERE, 'screen_a.slangp'),
             'screen_lut': os.path.join(HERE, 'screen_lut' + ext),
             'screen_feedback': os.path.join(HERE, 'screen_feedback' + ext),
+            'screen_sensor': os.path.join(HERE, 'screen_sensor.slangp'),
             'screen_once': os.path.join(HERE, 'screen_once.slangp'),
             'screen_size': os.path.join(HERE, 'screen_size.slangp'),
             'screen_size_ubo': os.path.join(HERE, 'screen_size_ubo.slangp'),
