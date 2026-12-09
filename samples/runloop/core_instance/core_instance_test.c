@@ -202,8 +202,8 @@ static void test_probe(void)
 #ifdef CORE_INSTANCE_HAVE_SHADOW
    CORE_INSTANCE_PROBE("video", NULL, CORE_INSTANCE_CONSOLE_SLOT(1));
    CHECK(probe_given == &st.consoles[1].core);
-   CORE_INSTANCE_PROBE("video", NULL, CORE_INSTANCE_CONSOLE_SLOT(7));
-   CHECK(probe_given == &st.consoles[7].core);
+   CORE_INSTANCE_PROBE("video", NULL, CORE_INSTANCE_CONSOLE_SLOT(RUNLOOP_CONSOLES - 1));
+   CHECK(probe_given == &st.consoles[RUNLOOP_CONSOLES - 1].core);
 #endif
    calls = probe_calls;
    core_instance_set_probe(NULL);
