@@ -1317,7 +1317,9 @@ typedef struct
    struct audio_inline_transport *inline_transport;
    /* From audio_driver_session_begin(); 0 outside a session. The mix
     * is s16 stereo; each console adds at its own cursor. */
-   int16_t *session_mix;
+   /* float: a float core is not rounded to 16 bits, nor the sum
+    * converted again on its way to the resampler */
+   float *session_mix;
    size_t session_mix_frames;
    size_t session_cursor[AUDIO_SESSION_CONSOLES];
    unsigned session_consoles;

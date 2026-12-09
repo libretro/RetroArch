@@ -217,7 +217,7 @@ static void test_session_mix(void)
          source_f, 800);
    ok = !(st->session_left_out & 2u) && st->session_cursor[1] == 800;
    for (i = 0; i < 800 * 2; i++)
-      if (st->session_mix[i] != source_i[i])
+      if (st->session_mix[i] != source_f[i])
          ok = false;
    expect("session mix: a float console is mixed as an int16 one", ok);
 

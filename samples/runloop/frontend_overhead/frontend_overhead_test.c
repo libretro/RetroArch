@@ -13376,7 +13376,7 @@ static void lane_session_threads(void)
       static const float half[4 * 2] = {
          0.5f, -0.5f, 0.5f, -0.5f, 0.5f, -0.5f, 0.5f, -0.5f };
       audio_driver_state_t *audio_st = audio_state_get_ptr();
-      int16_t before[4 * 2];
+      float before[4 * 2];
       size_t at     = audio_st->session_cursor[2];
       bool mixed    = at + 4 <= audio_st->session_mix_frames
          && !(audio_st->session_left_out & (1u << 2));
@@ -13387,7 +13387,7 @@ static void lane_session_threads(void)
                half, 4);
          for (i = 0; mixed && i < 4 * 2; i++)
             mixed = audio_st->session_mix[at * 2 + i]
-               == (int16_t)(before[i] + ((i & 1) ? -16384 : 16384));
+               == before[i] + ((i & 1) ? -0.5f : 0.5f);
       }
       CHECK(   mixed && audio_st->session_cursor[2] == at + 4
             && !(audio_st->session_left_out & (1u << 2)),

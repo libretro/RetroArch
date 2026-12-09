@@ -10261,7 +10261,13 @@ static void audio_driver_sample_accum_flush(audio_driver_state_t *audio_st)
 /* The int16 batch's recording and submit, in its chunks. The caller has
  * checked for a suspended frame and an empty batch. Returns the frames
  * it took, counted: the batch callback tail-calls it, and clang keeps a
- * returned argument live across the call instead. */
+ * returned argument live across the call instead. Out of line, as the
+ * budgets measure it, though the batch callback is its one caller. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#elif defined(_MSC_VER)
+__declspec(noinline)
+#endif
 static size_t audio_driver_batch_submit(audio_driver_state_t *audio_st,
       int aflags, const int16_t *data, size_t frames)
 {
@@ -10347,7 +10353,7 @@ void audio_driver_session_begin(unsigned consoles)
    if (timing->fps > 0.0 && timing->sample_rate > 0.0)
       frames = 2 * (size_t)ceil(timing->sample_rate / timing->fps);
    audio_st->session_mix          = frames
-         ? (int16_t*)calloc(frames * 2, sizeof(int16_t)) : NULL;
+         ? (float*)calloc(frames * 2, sizeof(float)) : NULL;
    audio_st->session_mix_frames   = audio_st->session_mix ? frames : 0;
    memset(audio_st->session_cursor, 0, sizeof(audio_st->session_cursor));
    audio_st->session_left_out     = 0;
@@ -10402,7 +10408,7 @@ static size_t audio_driver_session_add(audio_driver_state_t *audio_st,
 {
    size_t cursor = audio_st->session_cursor[console];
    size_t n      = audio_st->session_mix_frames - cursor;
-   int16_t *mix;
+   float *mix;
    size_t i;
 
    if (audio_st->session_left_out & (1u << console))
@@ -10414,17 +10420,16 @@ static size_t audio_driver_session_add(audio_driver_state_t *audio_st,
    mix = audio_st->session_mix + cursor * 2;
    for (i = 0; i < n * 2; i++)
    {
-      int32_t v = (int32_t)mix[i] + data[i];
-      if      (v >  32767) v =  32767;
-      else if (v < -32768) v = -32768;
-      mix[i] = (int16_t)v;
+      float v = mix[i] + data[i] * (1.0f / 32768.0f);
+      if      (v >  1.0f) v =  1.0f;
+      else if (v < -1.0f) v = -1.0f;
+      mix[i] = v;
    }
    audio_st->session_cursor[console] = cursor + n;
    return frames;
 }
 
-/* As audio_driver_session_add, from a float batch: each sample
- * converted as the float path's own converter rounds, then summed. */
+/* As audio_driver_session_add, from a float batch: summed as it is */
 #if defined(__GNUC__)
 __attribute__((noinline))
 #elif defined(_MSC_VER)
@@ -10435,7 +10440,7 @@ static size_t audio_driver_session_add_float(audio_driver_state_t *audio_st,
 {
    size_t cursor = audio_st->session_cursor[console];
    size_t n      = audio_st->session_mix_frames - cursor;
-   int16_t *mix;
+   float *mix;
    size_t i;
 
    if (audio_st->session_left_out & (1u << console))
@@ -10447,10 +10452,10 @@ static size_t audio_driver_session_add_float(audio_driver_state_t *audio_st,
    mix = audio_st->session_mix + cursor * 2;
    for (i = 0; i < n * 2; i++)
    {
-      int32_t v = (int32_t)mix[i] + audio_float_to_s16_sat(data[i]);
-      if      (v >  32767) v =  32767;
-      else if (v < -32768) v = -32768;
-      mix[i] = (int16_t)v;
+      float v = mix[i] + data[i];
+      if      (v >  1.0f) v =  1.0f;
+      else if (v < -1.0f) v = -1.0f;
+      mix[i] = v;
    }
    audio_st->session_cursor[console] = cursor + n;
    return frames;
@@ -10473,14 +10478,14 @@ static void audio_driver_session_sample(audio_driver_state_t *audio_st,
 }
 
 #ifdef HAVE_REWIND
-static void audio_driver_session_reverse(int16_t *mix, size_t frames)
+static void audio_driver_session_reverse(float *mix, size_t frames)
 {
-   int16_t *lo = mix;
-   int16_t *hi = mix + (frames - 1) * 2;
+   float *lo = mix;
+   float *hi = mix + (frames - 1) * 2;
    while (lo < hi)
    {
-      int16_t l = lo[0];
-      int16_t r = lo[1];
+      float l = lo[0];
+      float r = lo[1];
       lo[0]     = hi[0];
       lo[1]     = hi[1];
       hi[0]     = l;
@@ -10490,6 +10495,47 @@ static void audio_driver_session_reverse(int16_t *mix, size_t frames)
    }
 }
 #endif
+
+/* The mix's recording and submit, as audio_driver_batch_submit does an
+ * int16 batch's, but float: the resampler takes it as it is. */
+static void audio_driver_session_submit(audio_driver_state_t *audio_st,
+      int aflags, const float *data, size_t frames)
+{
+   uint32_t runloop_flags         = (uint32_t)retro_atomic_load_acquire_int(
+         &audio_st->runloop_snapshot);
+   recording_state_t *record_st   = recording_state_get_ptr();
+   float slowmotion_ratio         = (runloop_flags & AUDIO_SNAP_SLOWMOTION)
+         ? audio_driver_snapshot_slowmotion(audio_st) : 1.0f;
+   bool flush_audio               = !((runloop_flags & AUDIO_SNAP_PAUSED)
+            ||  audio_driver_core_silenced()
+            || AUDIO_OUTPUT_DOWN(aflags)
+            || !(audio_st->output_samples_buf));
+   bool recording_push_audio      = record_st->data
+           && record_st->driver
+           && record_st->driver->push_audio;
+   size_t chunk                   = frames;
+
+#ifdef HAVE_THREADS
+   /* the ring takes it whole, as one publish */
+   if (!(aflags & AUDIO_FLAG_PIPELINE_THREADED))
+#endif
+      chunk = AUDIO_CHUNK_SIZE_NONBLOCKING >> 1;
+   audio_driver_inline_settle(audio_st);
+   while (frames)
+   {
+      size_t n = frames > chunk ? chunk : frames;
+      if (recording_push_audio)
+         audio_driver_record_push(audio_st, data, n, 2,
+               AUDIO_LAYOUT_STEREO, true);
+      if (flush_audio)
+         audio_driver_submit(audio_st, slowmotion_ratio, data, n << 1, true,
+               (runloop_flags & AUDIO_SNAP_SLOWMOTION) ? true : false,
+               (runloop_flags & AUDIO_SNAP_FASTMOTION) ? true : false,
+               true);
+      frames -= n;
+      data   += n << 1;
+   }
+}
 
 /* Console 0's frame count, through the batch's submit; a console
  * ahead of it keeps its surplus for the next iteration. A rewound frame
@@ -10517,13 +10563,13 @@ static void audio_driver_session_flush(audio_driver_state_t *audio_st)
       if (state_manager_frame_is_reversed())
          audio_driver_session_reverse(audio_st->session_mix, n);
 #endif
-      audio_driver_batch_submit(audio_st, AUDIO_FLAGS_GET(audio_st),
+      audio_driver_session_submit(audio_st, AUDIO_FLAGS_GET(audio_st),
             audio_st->session_mix, n);
    }
    memmove(audio_st->session_mix, audio_st->session_mix + n * 2,
-         (used - n) * 2 * sizeof(int16_t));
+         (used - n) * 2 * sizeof(float));
    memset(audio_st->session_mix + (used - n) * 2, 0,
-         n * 2 * sizeof(int16_t));
+         n * 2 * sizeof(float));
    for (k = 0; k < audio_st->session_consoles; k++)
       audio_st->session_cursor[k] = audio_st->session_cursor[k] > n
             ? audio_st->session_cursor[k] - n : 0;
