@@ -9938,7 +9938,7 @@ static enum runloop_state_enum runloop_check_state(
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
          /* never back past the first packet, though the buffer is
           * dropped only at core_run's poll */
-         if (core_session_linked())
+         if (core_session_pending() && core_session_linked())
             rewind_pressed   = false;
 #endif
 
@@ -10896,7 +10896,8 @@ int runloop_iterate(void)
     * callback is in use by the core */
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
    if (     runloop_st->audio_buffer_status.callback
-         || core_session_buffer_status_wanted())
+         || (     core_session_pending()
+               && core_session_buffer_status_wanted()))
 #else
    if (runloop_st->audio_buffer_status.callback)
 #endif
@@ -10938,8 +10939,9 @@ int runloop_iterate(void)
             runloop_st->audio_buffer_status.callback(
                   audio_buf_active, audio_buf_occupancy, audio_buf_underrun);
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
-         core_session_buffer_status(audio_buf_active, audio_buf_occupancy,
-               audio_buf_underrun);
+         if (core_session_pending())
+            core_session_buffer_status(audio_buf_active, audio_buf_occupancy,
+                  audio_buf_underrun);
 #endif
       }
    }
@@ -10978,7 +10980,8 @@ int runloop_iterate(void)
 
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
    /* before core_run's autosave lock and the menu's own paths */
-   core_session_close_failed();
+   if (core_session_pending())
+      core_session_close_failed();
 #endif
 
    switch ((enum runloop_state_enum)runloop_check_state(

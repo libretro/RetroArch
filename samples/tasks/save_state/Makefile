@@ -62,8 +62,9 @@ SOURCES += $(LIBRETRO_COMM_DIR)/streams/rzip_stream.c \
 CFLAGS  += -DHAVE_COMPRESSION
 endif
 
+# Session consoles, as the shipping build has them
 CFLAGS  += -Wall -std=gnu99 -g1 -O1 \
-           -DHAVE_THREADS \
+           -DHAVE_THREADS -DHAVE_RUNAHEAD -DHAVE_DYNAMIC \
            -I$(REPO_ROOT) \
            -I$(LIBRETRO_COMM_DIR)/include
 

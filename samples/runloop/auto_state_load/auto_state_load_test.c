@@ -242,7 +242,8 @@ const char *msg_hash_to_str(enum msg_hash_enums msg)
 
 /* A session of three, and a save dir configured elsewhere */
 #define T "console_save_paths_tmp"
-static unsigned session_pending;
+/* core_session.h reads the count itself */
+#define session_pending core_session_count
 static const char *session_roms[] = {
    T "/roms/FireRed.gba", T "/roms/pack.zip#LeafGreen.gba", T "/other/b.gba"
 };
@@ -257,7 +258,9 @@ static unsigned console_failures;
    } \
 } while (0)
 
-unsigned core_session_pending(void) { return session_pending; }
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+unsigned core_session_count;
+#endif
 const char *core_session_rom(unsigned console)
 {
    return console < session_pending ? session_roms[console] : NULL;

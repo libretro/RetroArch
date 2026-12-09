@@ -48,7 +48,7 @@ typedef char core_session_audio_consoles_checked[
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
 #define CORE_SESSION_STARTS
 static char core_session_roms[CORE_SESSION_MAX][PATH_MAX_LENGTH];
-static unsigned core_session_count;
+unsigned core_session_count;
 static bool core_session_hw_render;
 static bool core_session_landed[CORE_SESSION_MAX];
 static bool core_session_failed;
@@ -109,15 +109,6 @@ bool core_session_request(const char *const *roms, unsigned count,
    *refusal = MSG_SESSION_UNSUPPORTED;
 #endif
    return false;
-}
-
-unsigned core_session_pending(void)
-{
-#ifdef CORE_SESSION_STARTS
-   return core_session_count;
-#else
-   return 0;
-#endif
 }
 
 void core_session_names(void)

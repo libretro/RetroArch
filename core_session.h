@@ -32,8 +32,14 @@ RETRO_BEGIN_DECLS
 bool core_session_request(const char *const *roms, unsigned count,
       bool subsystem, enum msg_hash_enums *refusal);
 
-/* The ROM count from the request until the session is unloaded. */
-unsigned core_session_pending(void);
+/* The ROM count from the request until the session is unloaded: a
+ * plain read, as the frame asks it each iteration. */
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+extern unsigned core_session_count;
+#define core_session_pending() (core_session_count + 0u)
+#else
+#define core_session_pending() 0u
+#endif
 
 const char *core_session_rom(unsigned console);
 

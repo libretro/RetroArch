@@ -338,7 +338,8 @@ bool core_get_memory_console(unsigned console,
 
 /* Consoles 1 and 2 of a session of session_pending consoles, answered
  * as core_session.c answers them */
-static unsigned      session_pending;
+/* core_session.h reads the count itself */
+#define session_pending core_session_count
 static size_t        session_len[3]        = { 0, 16, 24 };
 static const uint8_t session_fill[3]       = { 0, 0xA1, 0xA2 };
 static unsigned      session_ser[3];
@@ -347,7 +348,12 @@ static unsigned      session_unser[3];
 static uintptr_t     session_ser_at[3];
 static uintptr_t     session_unser_at[3];
 
-unsigned core_session_pending(void) { return session_pending; }
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+unsigned core_session_count;
+#endif
+
+/* runahead.c's: no managed serialization lifetime here */
+bool serialization_lifetime_active(void) { return false; }
 
 size_t core_session_serialize_size(unsigned console)
 {
