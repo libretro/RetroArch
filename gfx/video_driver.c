@@ -12916,6 +12916,9 @@ void video_driver_session_aspect(unsigned console,
    /* 1:1 pixels when the core gives none, as a single game */
    if (aspect <= 0.0f && geom->base_height)
       aspect = (float)geom->base_width / (float)geom->base_height;
+   /* a core can resend it every frame: a duplicate stays one */
+   if (video_st->session_aspects[console] == aspect)
+      return;
    video_st->session_aspects[console] = aspect;
    video_st->session_map_dirty        = true;
 }
@@ -13056,7 +13059,8 @@ static void video_driver_session_merge(video_driver_state_t *video_st)
 
 /* One present of every console's frame in its cell: into memory the
  * driver lends, else into the fallback, which the present body converts
- * or filters once. A duplicate when no console sent a frame. */
+ * or filters once. A duplicate when no console sent a frame and no map
+ * changed. */
 void video_driver_session_present(void)
 {
    video_driver_state_t *video_st = &video_driver_st;
@@ -13067,7 +13071,8 @@ void video_driver_session_present(void)
    uint8_t *target                = NULL;
    bool own;
 
-   if (video_st->session_fresh)
+   /* a changed map packs too: a re-pack moves the cells under it */
+   if (video_st->session_fresh || video_st->session_map_dirty)
    {
       if (!(target = (uint8_t*)video_driver_session_lend(video_st, dims,
                   bpp, &pitch)))

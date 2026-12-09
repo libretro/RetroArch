@@ -14151,11 +14151,42 @@ static void lane_session_geometry(void)
       lane_session_geometry_step(i);
    CHECK(audio_state_get_ptr()->session_left_out & (1u << 2),
          "session geometry: console 3 stayed in the mix at another rate");
+
+   /* a re-pack while every console duplicates: their last frames are
+    * packed into the new fallback and the map merged at that present */
+   {
+      const video_session_frame_t *frame = &video_st->session_frames[1];
+      unsigned gen                       = video_st->views_gen;
+      uint16_t *cell                     = NULL;
+      video_driver_session_size(3, video_st->session_cell_dims);
+      if (video_st->session_fallback)
+      {
+         unsigned origin = video_st->session_origins[1];
+         cell    = (uint16_t*)((uint8_t*)video_st->session_fallback
+               + (unsigned)VIDEO_POS_Y(origin)
+               * video_st->session_fallback_pitch)
+               + (unsigned)VIDEO_POS_X(origin);
+         cell[0] = 0xABCD;
+      }
+      video_st->session_fresh = 0;
+      video_driver_session_present();
+      CHECK(   cell && frame->data && video_st->views_gen != gen
+            && !video_st->session_map_dirty
+            && cell[0] == *(const uint16_t*)frame->data,
+            "session geometry: a re-pack waited for a console's next frame");
+      /* SET_GEOMETRY at the same aspect while duplicating: a duplicate */
+      gen = video_st->views_gen;
+      core_session_av_changed(1);
+      video_driver_session_present();
+      CHECK(video_st->views_gen == gen && !video_st->session_map_dirty,
+            "session geometry: an unchanged aspect packed a duplicate");
+   }
    if (failures == had)
       printf("[pass] session geometry: three 320x240 consoles in a 642x482"
             " frame, 200x150 kept it, 400x300 re-packed it once to"
             " 802x602, 48 kHz on every console kept them in the mix, 32 kHz"
-            " on console 3 alone left it out\n");
+            " on console 3 alone left it out, a re-pack"
+            " with every console duplicating packed and merged\n");
 #endif
 }
 
