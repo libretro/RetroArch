@@ -1303,6 +1303,8 @@ static const struct
    char s_f03bfa6d[47];
    char s_e371b6a9[29];
    char s_02688604[14];
+   char s_a55f4bdf[17];
+   char s_039e7590[26];
    char s_aa01ad12[10];
    char s_ea06344d[32];
    char s_34c73e3f[22];
@@ -1319,6 +1321,7 @@ static const struct
 #ifdef _3DS
    char s_fcde5521[28];
 #endif
+   char s_66994761[35];
    char s_136eaaf4[25];
    char s_8d3a8b68[11];
    char s_68d27147[11];
@@ -2641,6 +2644,10 @@ static const struct
    char s_ec326380[8];
    char s_8a86d1de[11];
    char s_8fc1e4da[3];
+   char s_5dc87369[20];
+   char s_1edeb3df[40];
+   char s_e7de97fc[17];
+   char s_bf9a4881[21];
    char s_14ed14d0[5];
    char s_5c87e95b[11];
    char s_fad361a0[26];
@@ -3672,6 +3679,7 @@ static const struct
    char s_a78b775b[215];
    char s_9ac13397[78];
    char s_c4d2bbf2[80];
+   char s_ab2eb54d[223];
    char s_b9b2a0c0[114];
    char s_b328a4bb[112];
    char s_fde9aead[270];
@@ -3684,6 +3692,7 @@ static const struct
 #ifdef _3DS
    char s_02c2854f[44];
 #endif
+   char s_07d8620f[276];
    char s_193e1462[63];
    char s_6895dfd6[58];
    char s_788364f5[85];
@@ -6977,6 +6986,8 @@ static const struct
    "Meaitse\303\241il R\303\241ta Athnuachana an Taispe\303\241ntais",
    "C\303\251im Chuardaigh (Soicind\303\255)",
    "Imreoir Me\303\241n",
+   "Barra\303\255 st\303\241dais",
+   "Folaigh go huathoibr\303\255och",
    "Fotheidil",
    "Moill Fotheidil (Millisicind\303\255)",
    "Leibh\303\251al Mionsonra\303\255",
@@ -6993,6 +7004,7 @@ static const struct
 #ifdef _3DS
    "Dealramh Bunsc\303\241ile\303\241in 3DS",
 #endif
+   "Dath Aibhsithe Socruithe Athraithe",
    "D\303\255chumasaigh M\303\263d Ciosc",
    "Roghchl\303\241r",
    "M\303\263d Ciosc",
@@ -8343,6 +8355,10 @@ static const struct
    "Leathan",
    "Gile Buaic",
    "As",
+   "taispe\303\241int gan HDR",
+   "coinnithe ar mhaithe le HDR an chluiche",
+   "N\303\255l %s ar f\303\241il",
+   "n\303\255 thaca\303\255tear leis",
    "Gile",
    "Scanl\303\255nte",
    "Seol Luminance an Fhr\303\241ma",
@@ -10147,6 +10163,10 @@ static const struct
    "n\303\263 ar ais.",
    "Athraigh socruithe ionsuite le haghaidh athsheinm me\303\241n i m\303\263d l\303\241nsc\303\241i"
    "le\303\241in.",
+   "Taispe\303\241in na barra\303\255 ag an mbarr agus ag an mbun agus scann\303\241in, picti\303"
+   "\272ir n\303\263 ceol \303\241 bhf\303\251achaint n\303\263 \303\241 n-\303\251isteacht. Fola"
+   "\303\255onn an ghn\303\251 \342\200\230folach uathoibr\303\255och\342\200\231 iad tar \303\251is"
+   " tr\303\255 soicind mura nd\303\251antar aon ghn\303\255omh.",
    "Taispe\303\241in comhad SubRip (.srt) i bhform\303\241id UTF-8 a bhfuil an t-ainm c\303\251anna "
    "air leis an scann\303\241n at\303\241 \303\241 imirt.",
    "Taispe\303\241nann luachanna dearfacha fotheidil n\303\255os d\303\251ana\303\255; taispe\303"
@@ -10176,6 +10196,11 @@ static const struct
 #ifdef _3DS
    "Athraigh socruithe cuma bun an sc\303\241ile\303\241in.",
 #endif
+   "Socraigh an dath do luachanna roghchl\303\241ir at\303\241 difri\303\272il \303\263n gcumra\303"
+   "\255ocht dhomhanda. M\303\241 roghna\303\255tear 'As', \303\272s\303\241idfear an dath t\303\251"
+   "acs gn\303\241th. M\303\241 roghna\303\255tear 'Uathoibr\303\255och', roghn\303\263far dath at"
+   "\303\241 i gcodarsnacht leis; n\303\263 is f\303\251idir dath a chur isteach i bhform\303\241id "
+   "#RRGGBB.",
    "Taispe\303\241in na socruithe uile a bhaineann leis an gcumra\303\255ocht.",
    "Tiom\303\241na\303\255 roghchl\303\241ir le h\303\272s\303\241id. (Atos\303\272 ag teast\303\241"
    "il)",
@@ -13186,7 +13211,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ga_blob_check[
-      (sizeof(msg_hash_ga_blob) == (295366u
+      (sizeof(msg_hash_ga_blob) == (296041u
 #ifdef ANDROID
        + 390u
 #endif
@@ -15057,6 +15082,8 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_REFRESH_RATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SEEK_SECONDS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_STATUSBARS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_STATUSBARS_AUTO_HIDE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SUBTITLES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SUBTITLE_DELAY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_LOD,
@@ -15073,6 +15100,7 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
 #ifdef _3DS
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_BOTTOM_SETTINGS,
 #endif
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_COLOR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_DISABLE_KIOSK_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_DRIVER,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ENABLE_KIOSK_MODE,
@@ -16394,6 +16422,10 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_WIDE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MAX_NITS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MODE_OFF,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_DISPLAY_SDR,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_KEPT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_NOT_AVAILABLE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_NOT_SUPPORTED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_PAPER_WHITE_NITS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_SCANLINES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_SEND_LUMINANCE,
@@ -17412,6 +17444,7 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_REFRESH_RATE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SEEK_SECONDS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_STATUSBARS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SUBTITLES,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SUBTITLE_DELAY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_VISUALIZER_LOD,
@@ -17424,6 +17457,7 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
 #ifdef _3DS
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_BOTTOM_SETTINGS,
 #endif
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_CHANGED_SETTING_COLOR,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_DISABLE_KIOSK_MODE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_DRIVER,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_ENABLE_KIOSK_MODE,
