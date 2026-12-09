@@ -1267,6 +1267,9 @@ jobs:
              UBSAN_OPTIONS=print_stacktrace=1 timeout 600 \
              ./image_decode_slice_test
           echo "[pass] image_decode_slice_test (ASan)"
+          make clean && make -j$(nproc) all EXTRA_CFLAGS="-DHAVE_MMAP -DDT_STRICT"
+          timeout 600 ./image_decode_slice_test
+          echo "[pass] embedded artwork with protected skipped audio pages"
 
       - name: Build and run scan_begin_budget_test (plain, ASan + UBSan, TSan)
         shell: bash

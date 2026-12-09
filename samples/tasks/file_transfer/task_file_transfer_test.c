@@ -224,6 +224,7 @@ static bool is_image_type(enum nbio_type type)
       case NBIO_TYPE_WEBM:
       case NBIO_TYPE_MP4:
       case NBIO_TYPE_GIF:
+      case NBIO_TYPE_IMAGE_ART:
          return true;
       default:
          break;
@@ -508,6 +509,7 @@ int main(int argc, char **argv)
             remove(late); free(late);
          }
       }
+      pump("music artwork image task", small, NBIO_TYPE_IMAGE_ART, 64, NULL);
       puts("-- audio types must reach the mixer arm --");
       pump("MP3",                    small,  NBIO_TYPE_MP3,  64, NULL);
       pump("FLAC",                   small,  NBIO_TYPE_FLAC, 64, NULL);

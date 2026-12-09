@@ -130,7 +130,8 @@ void nbio_xfer_close(nbio_handle_t *nbio)
 
 static int task_file_transfer_iterate_transfer(nbio_handle_t *nbio)
 {
-   if (nbio->is_finished)
+   if (nbio->is_finished
+         || BIT32_GET(nbio->status_flags, NBIO_FLAG_IMAGE_SCAN_READY))
       return 0;
 
    {
@@ -141,11 +142,10 @@ static int task_file_transfer_iterate_transfer(nbio_handle_t *nbio)
        * tick's remaining time. */
       size_t bytes = (     nbio->type == NBIO_TYPE_WEBM
                         || nbio->type == NBIO_TYPE_MP4
-                        || nbio->type == NBIO_TYPE_WEBP
-                        || (nbio->type == NBIO_TYPE_FLAC
-                           && BIT32_GET(nbio->status_flags, NBIO_FLAG_IMAGE_TASK)))
+                        || nbio->type == NBIO_TYPE_WEBP)
          ? (size_t)NBIO_XFER_TICK_BYTES : 0;
 
+      if (nbio->type == NBIO_TYPE_IMAGE_ART) bytes = 65536;
       task_nbio_slice_open(&b);
       data_transfer_iterate_while(nbio->xfer, bytes,
             task_nbio_slice_within_budget, &b);
@@ -336,6 +336,7 @@ do_transfer:
          case NBIO_TYPE_WEBP:
          case NBIO_TYPE_MP4:
          case NBIO_TYPE_GIF:
+         case NBIO_TYPE_IMAGE_ART:
             if (!task_image_load_handler(task))
                task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
             break;

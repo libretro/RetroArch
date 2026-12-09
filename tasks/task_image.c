@@ -122,6 +122,7 @@ static void task_image_cleanup(nbio_handle_t *nbio)
    {
       image_loader_free(image->loader);
       image->loader = NULL;
+      task_image_art_free(&image->art);
    }
    if (nbio->path)
       free(nbio->path);
@@ -170,7 +171,7 @@ static int task_image_thumbnail_setup(nbio_handle_t *nbio, bool partial)
 
    ptr = (void*)nbio_xfer_ptr(nbio, &len);
    avail = len;
-   if (partial)
+   if (partial || image->artwork)
    {
       size_t done = 0, total = 0;
       nbio_xfer_progress(nbio, &done, &total);
@@ -179,10 +180,18 @@ static int task_image_thumbnail_setup(nbio_handle_t *nbio, bool partial)
    if (image->artwork)
    {
       int result = task_image_art_scan(&image->art, (const uint8_t*)ptr, len, avail);
+      if (image->art.skip_to)
+      {
+         data_transfer_prefix_inert(nbio->xfer, image->art.skip_from, image->art.skip_to);
+         image->art.skip_to = 0;
+      }
+      if (result == 2) BIT32_SET(nbio->status_flags, NBIO_FLAG_IMAGE_SCAN_READY);
+      else BIT32_CLEAR(nbio->status_flags, NBIO_FLAG_IMAGE_SCAN_READY);
       if (result == 2 || (result == 0 && partial)) return 1;
       if (result != 1) return -1;
       image->type = image->art.type;
-      ptr = (uint8_t*)ptr + image->art.offset;
+      ptr = (void*)(image->art.payload ? image->art.payload
+            : (const uint8_t*)ptr + image->art.offset);
       len = avail = image->art.size;
    }
 
@@ -465,12 +474,14 @@ static void task_image_set_one(unsigned i, void *ud)
    task_image_set_item_t *item = &set->items[i];
    enum image_type_enum type   = image_texture_get_type(item->path);
    struct data_transfer *dt;
+   task_image_art_t art;
    image_loader_t *l;
    const uint8_t *ptr;
    size_t len = 0;
    bool kept  = false;
    bool artwork = task_image_art_path(item->path);
 
+   memset(&art, 0, sizeof(art));
    item->png_probe = -1;
    if (     (type == IMAGE_TYPE_NONE && !artwork)
          || task_image_set_cancelled(set->task)
@@ -478,14 +489,17 @@ static void task_image_set_one(unsigned i, void *ud)
       return;
    if (artwork)
    {
-      task_image_art_t art;
       int result = 0;
-      memset(&art, 0, sizeof(art));
       do
       {
          if (task_image_set_cancelled(set->task)) break;
          ptr = data_transfer_ptr(dt, &len);
          result = task_image_art_scan(&art, ptr, len, data_transfer_avail(dt));
+         if (art.skip_to)
+         {
+            data_transfer_prefix_inert(dt, art.skip_from, art.skip_to);
+            art.skip_to = 0;
+         }
          if (result == 2) continue;
          if (result != 0 || data_transfer_complete(dt)
                || data_transfer_failed(dt) || data_transfer_capped(dt)) break;
@@ -493,10 +507,11 @@ static void task_image_set_one(unsigned i, void *ud)
       } while (true);
       if (task_image_set_cancelled(set->task) || result != 1)
       {
+         task_image_art_free(&art);
          data_transfer_free(dt);
          return;
       }
-      ptr = data_transfer_ptr(dt, &len) + art.offset;
+      ptr = art.payload ? art.payload : data_transfer_ptr(dt, &len) + art.offset;
       len = art.size;
       type = art.type;
    }
@@ -532,6 +547,7 @@ static void task_image_set_one(unsigned i, void *ud)
       kept = image_loader_source_kept(l);
       image_loader_free(l);
    }
+   task_image_art_free(&art);
    if (!kept)
       data_transfer_free(dt);
 }
@@ -762,7 +778,7 @@ bool task_push_image_load_ex(const char *fullpath, unsigned load_flags,
 
    if (image->artwork)
    {
-      nbio->type = NBIO_TYPE_FLAC;
+      nbio->type = NBIO_TYPE_IMAGE_ART;
       BIT32_SET(nbio->status_flags, NBIO_FLAG_IMAGE_TASK);
    }
    nbio->data          = (struct nbio_image_handle*)image;

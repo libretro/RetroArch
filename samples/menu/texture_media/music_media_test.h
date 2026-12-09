@@ -330,7 +330,10 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
    retro_atomic_int_init(&music_news, 0);
    retro_atomic_int_init(&music_bad_owner, 0);
    if (getenv("MEDIA_TEST_MUSIC_ART"))
+   {
       MUSIC_REQUIRE(media_music_browser_art(menu_st, path, draw, art_ready));
+      if (getenv("MEDIA_TEST_MUSIC_ART_BROWSER")) return true;
+   }
    MUSIC_REQUIRE(task_push_audio_mixer_load_and_play(path, NULL, NULL, false,
             AUDIO_MIXER_SLOT_SELECTION_MANUAL, 0));
    for (i = 0; i < 100; i++) media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
