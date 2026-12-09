@@ -551,10 +551,12 @@ void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb)
    audio_cb            = cb;
    harness_audio_batch = cb;
 }
+retro_input_poll_t harness_poll_cb;
 void retro_set_input_poll(retro_input_poll_t cb)
 {
    log_entry(HARNESS_ENTRY_set_input_poll);
-   poll_cb = cb;
+   poll_cb         = cb;
+   harness_poll_cb = cb;
 }
 /* what the frontend gave, for the session lanes */
 retro_input_state_t harness_state_cb;

@@ -13125,6 +13125,8 @@ static void lane_session_ports(void)
    unsigned had       = failures;
    const retro_input_state_t *state0 = (const retro_input_state_t*)
       lane_session_sym(0, "harness_state_cb");
+   const retro_input_poll_t *poll0   = (const retro_input_poll_t*)
+      lane_session_sym(0, "harness_poll_cb");
 
    unsigned saved_remap;
    unsigned calls0;
@@ -13142,8 +13144,12 @@ static void lane_session_ports(void)
    /* the session's callback only while the ports are laid out: a
     * normal launch's queries test nothing for sessions */
    CHECK(   state0 && *state0 == core_input_state_console[0]
-         && runloop_st->retro_ctx.state_cb == core_input_state_console[0],
-         "session ports: console 0 does not have the session's input_state");
+         && runloop_st->retro_ctx.state_cb == core_input_state_console[0]
+         && poll0 && *poll0 == core_input_poll_console[0]
+         && runloop_st->input_poll_callback_original
+               == core_input_poll_console[0],
+         "session ports: console 0 does not have the session's input"
+         " callbacks");
    for (k = 0; k < 3; k++)
    {
       b[k]         = (const int16_t*)lane_session_sym(k, "harness_last_b");

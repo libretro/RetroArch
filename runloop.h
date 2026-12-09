@@ -1210,8 +1210,9 @@ bool core_get_memory_console(unsigned console,
 extern const retro_input_state_t core_input_state_console[RUNLOOP_CONSOLES];
 extern const retro_input_poll_t core_input_poll_console[RUNLOOP_CONSOLES];
 
-/* Gives console 0 the input_state for its port layout: the session's
- * while consoles[0].port_count is set, else the plain one. */
+/* Gives console 0 the input_state and input_poll for its port layout:
+ * the session's while consoles[0].port_count is set, else the plain
+ * ones. */
 void runloop_session_input_state(void);
 
 /* A console's options, @defs as SET_* command @kind carries them, read

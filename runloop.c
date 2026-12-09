@@ -7208,27 +7208,33 @@ static int16_t core_input_session_point(unsigned k, unsigned port,
 
 #endif
 
+/* A plain callback's poll: no session is up while it is given */
+static INLINE void core_input_poll_plain(struct retro_core_t *core)
+{
+   runloop_driver_pacing_input_sampled();
+   input_driver_poll();
+   core->flags |= RETRO_CORE_FLAG_INPUT_POLLED;
+}
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+/* A session callback's poll: once the ports are laid out, the
+ * iteration's later polls only mark their console */
 static INLINE void core_input_poll_now(struct retro_core_t *core)
 {
-#ifdef CORE_INSTANCE_HAVE_CONSOLES
-   /* a session's later polls only mark their console */
-   if (runloop_state.consoles[0].port_count)
+   if (!runloop_state.consoles[0].port_count)
    {
-      if (!core_session_polled)
-      {
-         runloop_driver_pacing_input_sampled();
-         input_driver_poll();
-         core_session_polled = true;
-      }
+      core_input_poll_plain(core);
+      return;
    }
-   else
-#endif
+   if (!core_session_polled)
    {
       runloop_driver_pacing_input_sampled();
       input_driver_poll();
+      core_session_polled = true;
    }
    core->flags |= RETRO_CORE_FLAG_INPUT_POLLED;
 }
+#endif
 
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
 /* Console k's port p is global port port_base + p; before the layout,
@@ -7301,7 +7307,7 @@ static int16_t core_input_state_inst(unsigned slot, unsigned port,
    core = slot ? core_instance_of_slot(slot) : &runloop_state.current_core;
    if (     !(core->flags & RETRO_CORE_FLAG_INPUT_POLLED)
          && core_poll_type_current() == POLL_TYPE_LATE)
-      core_input_poll_now(core);
+      core_input_poll_plain(core);
 
    return input_driver_state_wrapper(port, device, idx, id);
 }
@@ -7317,9 +7323,20 @@ static void core_input_poll_inst(unsigned slot)
 {
    CORE_INSTANCE_PROBE("input_poll", NULL, slot);
    if (core_poll_type_current() == POLL_TYPE_NORMAL)
+      core_input_poll_plain(slot
+            ? core_instance_of_slot(slot) : &runloop_state.current_core);
+}
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+/* A session console's input_poll: the iteration's first polls */
+static void core_input_session_poll_inst(unsigned slot)
+{
+   CORE_INSTANCE_PROBE("input_poll", NULL, slot);
+   if (core_poll_type_current() == POLL_TYPE_NORMAL)
       core_input_poll_now(slot
             ? core_instance_of_slot(slot) : &runloop_state.current_core);
 }
+#endif
 
 static void core_input_state_poll_maybe(void)
 {
@@ -7338,10 +7355,11 @@ static int16_t core_input_state_cb_console##k(unsigned port, \
 #define CORE_INPUT_STATE_POLL_MAYBE_CONSOLE(k) \
 static void core_input_state_poll_maybe_console##k(void) \
 { \
-   core_input_poll_inst(CORE_INSTANCE_CONSOLE_SLOT(k)); \
+   core_input_session_poll_inst(CORE_INSTANCE_CONSOLE_SLOT(k)); \
 }
 CORE_INPUT_STATE_CB_CONSOLE(0)
 CORE_INSTANCE_FOR_CONSOLES(CORE_INPUT_STATE_CB_CONSOLE)
+CORE_INPUT_STATE_POLL_MAYBE_CONSOLE(0)
 CORE_INSTANCE_FOR_CONSOLES(CORE_INPUT_STATE_POLL_MAYBE_CONSOLE)
 
 const retro_input_state_t core_input_state_console[RUNLOOP_CONSOLES] = {
@@ -7359,12 +7377,17 @@ static retro_input_state_t core_input_state_main(void)
 void runloop_session_input_state(void)
 {
    retro_input_state_t state_cb    = core_input_state_main();
+   retro_input_poll_t poll_cb      = runloop_state.consoles[0].port_count
+      ? core_input_state_poll_maybe_console0 : core_input_state_poll_maybe;
    runloop_state.retro_ctx.state_cb = state_cb;
+   runloop_state.input_poll_callback_original = poll_cb;
    if (runloop_state.current_core.retro_set_input_state)
       runloop_state.current_core.retro_set_input_state(state_cb);
+   if (runloop_state.current_core.retro_set_input_poll)
+      runloop_state.current_core.retro_set_input_poll(poll_cb);
 }
 const retro_input_poll_t core_input_poll_console[RUNLOOP_CONSOLES] = {
-   core_input_state_poll_maybe,
+   core_input_state_poll_maybe_console0,
    CORE_INSTANCE_CONSOLE_FNS(core_input_state_poll_maybe)
 };
 #endif
@@ -12363,7 +12386,14 @@ bool core_run(void)
       core_session_polled = false;
 #endif
    if (early_polling)
-      core_input_poll_now(current_core);
+   {
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+      if (session)
+         core_input_poll_now(current_core);
+      else
+#endif
+         core_input_poll_plain(current_core);
+   }
    else
       current_core->flags &= ~RETRO_CORE_FLAG_INPUT_POLLED;
 
