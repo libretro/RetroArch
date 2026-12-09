@@ -207,9 +207,9 @@ int main(int argc, char **argv)
 
    /* STATE answers as STATE, not as the command it runs */
    reply[0]=0;
-   CHECK(!command_state(&cmd,"lo") && !strcmp(reply,"STATE ERROR one of save|load|checkpoint|rollback|rewind"));
+   CHECK(!command_state(&cmd,"lo") && !strcmp(reply,"STATE ERROR one of save|load|checkpoint|rollback|checkpoints|forget|rewind"));
    reply[0]=0;
-   CHECK(!command_state(&cmd,"loads 1") && !strcmp(reply,"STATE ERROR one of save|load|checkpoint|rollback|rewind"));
+   CHECK(!command_state(&cmd,"loads 1") && !strcmp(reply,"STATE ERROR one of save|load|checkpoint|rollback|checkpoints|forget|rewind"));
    reply[0]=0;
    CHECK(!command_state(&cmd,"load") && !strcmp(reply,"STATE ERROR a slot number, not nothing"));
    strlcpy(loop->name.savestate,"command_frames_test.state",
@@ -293,7 +293,29 @@ int main(int argc, char **argv)
    cmd.error=false;
 #endif
    reply[0]=0;
-   CHECK(!command_state(&cmd,"checkpoint 3") && strstr(reply,"nothing after"));
+   CHECK(!command_state(&cmd,"checkpoint 3") && strstr(reply,"a name of up to"));
+   cmd.error=false;
+   /* a list or a forget asked straight after a checkpoint, before its
+    * task runs, answers after it rather than ahead of it */
+   reply[0]=0;
+   CHECK(command_state(&cmd,"checkpoint mark"));
+   CHECK(command_state(&cmd,"checkpoints"));
+   for (i=0;i<8 && strncmp(reply,"STATE checkpoints",17);i++) task_queue_check();
+   CHECK(!strcmp(reply,"STATE checkpoints mark, unnamed"));
+   reply[0]=0;
+   CHECK(command_state(&cmd,"forget mark"));
+   CHECK(command_state(&cmd,"forget"));
+   for (i=0;i<8 && strcmp(reply,"STATE forget");i++) task_queue_check();
+   CHECK(!strcmp(reply,"STATE forget"));
+   reply[0]=0;
+   CHECK(command_state(&cmd,"checkpoint"));
+   CHECK(command_state(&cmd,"checkpoints"));
+   for (i=0;i<8 && strncmp(reply,"STATE checkpoints",17);i++) task_queue_check();
+   CHECK(!strcmp(reply,"STATE checkpoints unnamed"));
+   reply[0]=0;
+   CHECK(command_state(&cmd,"forget"));
+   for (i=0;i<8 && !reply[0];i++) task_queue_check();
+   CHECK(!strcmp(reply,"STATE forget"));
    cmd.error=false;
    /* a reply longer than any fixed buffer still answers as the tool */
    {
