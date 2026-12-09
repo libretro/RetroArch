@@ -106,6 +106,11 @@ with tempfile.TemporaryDirectory(prefix='rgui-media-') as temp:
  if a.dxgi:values.update(video_dxgi_present='true',log_verbosity='true')
  # Loading suppression must also cover controller/OSD widgets.
  if a.first_frame:values.update(menu_enable_widgets='true',video_window_custom_size_enable='true',video_window_width='1280',video_window_height='720')
+ # The edge check reads the menu's own frame out to the viewport's edges:
+ # a notification on screen, such as the generic message along the
+ # bottom, is drawn over it. The first-frame run without the edge check
+ # keeps widgets on.
+ if os.environ.get('MEDIA_TEST_STATUSBARS_EDGES'):values['menu_enable_widgets']='false'
  if a.assets:values['assets_directory']=str(Path(a.assets).resolve())
  cfg.write_text(''.join(k+' = "'+v.replace('\\','/')+'"\n' for k,v in values.items()),encoding='utf-8')
  cmd=[str(exe),str(fixture),str(cfg)]
