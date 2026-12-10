@@ -11,5 +11,8 @@ END {
       exit 1
    }
    print "/* Generated from input/common/wayland_common.c by extract_locked_motion.awk. */"
+   # wayland-util.h's 24.8 fixed point; the denominator is wp-fractional-scale-v1's
+   print "typedef int wl_fixed_t;"
+   print "#define FRACTIONAL_SCALE_V1_DEN 120"
    printf "%s", body
 }
