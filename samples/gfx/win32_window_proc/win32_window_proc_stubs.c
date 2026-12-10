@@ -85,6 +85,25 @@ void input_keyboard_event(bool down, unsigned code,
          (int)down, code, (unsigned)character, device);
 }
 
+/* One slot is enough: a commit gives it back */
+static uint16_t stub_text[256];
+
+uint16_t *input_keyboard_text_claim(unsigned *slot)
+{
+   *slot = 0;
+   return stub_text;
+}
+
+/* None is the room given back, as before when there was no text */
+void input_keyboard_text_commit(unsigned slot, size_t units)
+{
+   (void)slot;
+   if (!units)
+      return;
+   stub_frontend_calls++;
+   trace("  keyboard_text units=%u\n", (unsigned)units);
+}
+
 unsigned input_keymaps_translate_keysym_to_rk(unsigned sym)
 {
    return 1000 + sym;
