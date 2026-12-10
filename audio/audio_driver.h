@@ -755,6 +755,10 @@ typedef struct
     * means the device played silence since, and what the pipe holds
     * past its target is late audio, discarded. Consumer thread only. */
    size_t   pipe_underruns_seen;
+   /* Until when, after an underrun, the core's catch-up is still late:
+    * see audio_driver_pipe_late_excess(). 0 when none is. Consumer
+    * thread only. */
+   retro_time_t pipe_late_until;
    /* What the driver's set_pass_bytes() last allowed, and whether it
     * was asked for any. Consumer thread only. */
    size_t   pipe_dev_pass_bytes;

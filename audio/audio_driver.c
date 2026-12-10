@@ -6505,6 +6505,7 @@ bool audio_driver_init_internal(void *settings_data, bool audio_cb_inited)
       retro_atomic_store_release_int(&audio_driver_st.pipe_ctrl_avail, -1);
       retro_atomic_store_release_int(&audio_driver_st.pipe_first_publish, 1);
       audio_driver_st.pipe_underruns_seen = 0;
+      audio_driver_st.pipe_late_until     = 0;
       audio_driver_st.pipe_dev_pass_bytes = 0;
       audio_driver_st.pipe_dev_pass_asked = false;
       retro_atomic_int_init(&audio_driver_st.pipe_late_slack_passes, 0);
@@ -8277,6 +8278,53 @@ static size_t audio_driver_pipe_prime_frames(audio_driver_state_t *audio_st)
    target     += device;
    return target > limit ? limit : target;
 }
+
+/* What the pipe holds of a stalled core's catch-up. After an underrun
+ * the core delivers the frames it missed a frame at a time, a
+ * millisecond or two apart, and the pass that saw the silence may have
+ * woken on the first: the rest land after its discard, and kept they
+ * play late for good, rate control pinned against the backlog. So for
+ * a publish's time after the underrun, what the pipe and the device
+ * hold together past the prime and a publish is late too: no more is
+ * held just after an on-time publish. The device is counted: the
+ * pass after a prime writes its share straight into the emptied device,
+ * and the pipe alone then reads under the line with the catch-up still
+ * to come. Consumer thread. */
+static size_t audio_driver_pipe_late_excess(audio_driver_state_t *audio_st,
+      size_t held)
+{
+   const audio_driver_t *audio = audio_st->current_audio;
+   size_t prime, device = 0;
+   if (!audio_st->pipe_late_until)
+      return 0;
+   if (cpu_features_get_time_usec() >= audio_st->pipe_late_until)
+   {
+      audio_st->pipe_late_until = 0;
+      return 0;
+   }
+   prime = audio_driver_pipe_prime_frames(audio_st);
+   if (audio->write_avail && audio_st->buffer_size)
+   {
+      size_t room = audio->write_avail(audio_st->context_audio_data);
+      if (room < audio_st->buffer_size)
+         device = (size_t)((double)(audio_st->buffer_size - room)
+               / audio_driver_dev_frame_bytes(audio_st)
+               / audio_st->src_ratio_orig);
+   }
+   /* and the publish on top: a core on time has just added one */
+   prime += audio_st->pipe_pass_frames;
+   return held + device > prime ? held + device - prime : 0;
+}
+
+/* Opens that window at an underrun: a publish's time. */
+static void audio_driver_pipe_late_open(audio_driver_state_t *audio_st)
+{
+   retro_time_t span = 0;
+   if (audio_st->input > 0.0f)
+      span = (retro_time_t)((double)audio_st->pipe_pass_frames
+            * 1000000.0 / (double)audio_st->input);
+   audio_st->pipe_late_until = cpu_features_get_time_usec() + span + 1;
+}
 #endif
 
 /* The threaded pipe's; samples/audio/extra_capacity drives it on its
@@ -9553,6 +9601,7 @@ static void audio_driver_transport_consume(audio_driver_state_t *st)
          if (!audio_driver_pipeline_transport_discard(held > target ? held - target : 0))
             return;
          st->pipe_underruns_seen = seen;
+         audio_driver_pipe_late_open(st);
          held = retro_spsc_read_avail(&st->pipe_ring) / st->pipe_frame_bytes;
          /* Silence with the pipe short is the core having been late,
           * and the cushion the pipe held ahead of the device is what
@@ -9564,6 +9613,18 @@ static void audio_driver_transport_consume(audio_driver_state_t *st)
           * a full cushion. */
          if (held < target)
             st->pipe_priming = true;
+      }
+      /* The rest of the core's catch-up */
+      else if (!st->pipe_priming)
+      {
+         size_t late = audio_driver_pipe_late_excess(st, held);
+         if (late > held)
+            late = held;
+         if (late)
+         {
+            audio_driver_pipeline_transport_discard(late);
+            return;
+         }
       }
    }
    if (st->pipe_priming)
@@ -9891,6 +9952,7 @@ menu_device_bound:
          target = audio_driver_pipe_prime_frames(audio_st) * audio_st->pipe_frame_bytes;
          held   = retro_spsc_read_avail(&audio_st->pipe_ring);
          audio_st->pipe_underruns_seen = seen;
+         audio_driver_pipe_late_open(audio_st);
          while (held > target)
          {
             size_t take = held - target;
@@ -9922,6 +9984,35 @@ menu_device_bound:
          }
          if (have > held / audio_st->pipe_frame_bytes)
             have = held / audio_st->pipe_frame_bytes;
+      }
+      /* The rest of the core's catch-up */
+      else
+      {
+         size_t held  = retro_spsc_read_avail(&audio_st->pipe_ring);
+         size_t late  = audio_driver_pipe_late_excess(audio_st,
+               held / audio_st->pipe_frame_bytes) * audio_st->pipe_frame_bytes;
+         bool discarded = false;
+         if (late > held)
+            late = held;
+         while (late)
+         {
+            size_t take = late;
+            if (take > audio_st->pipe_pass_frames * audio_st->pipe_frame_bytes)
+               take = audio_st->pipe_pass_frames * audio_st->pipe_frame_bytes;
+            if (!retro_spsc_skip(&audio_st->pipe_ring, take))
+               break;
+            held -= take;
+            late -= take;
+            discarded = true;
+         }
+         if (discarded)
+         {
+            audio_driver_state_lock();
+            audio_driver_reset_resamplers(audio_st);
+            audio_driver_state_unlock();
+            if (have > held / audio_st->pipe_frame_bytes)
+               have = held / audio_st->pipe_frame_bytes;
+         }
       }
    }
 

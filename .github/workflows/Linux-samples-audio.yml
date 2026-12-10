@@ -693,10 +693,11 @@ jobs:
           # ratio at a bound and the pipe overflows behind it. Real time,
           # so a loaded runner can shift the mean; the tolerance is ten
           # times the settled residual.
-          # A core late by 60 ms every 2 s, audio sync off: the silence is
-          # the stalls' own and no more, the late audio is not kept, and
-          # rate control is not pinned against a backlog. And with sync on:
-          # the writer waits, nothing is dropped.
+          # A core late by 60 ms every 2 s, its catch-up 2 ms apart, audio
+          # sync off: the silence is the stalls' own and no more, the late
+          # audio is not kept - not even what lands after the pass that saw
+          # the silence - and rate control is not pinned against a backlog.
+          # And with sync on: the writer waits, nothing is dropped.
           # The 64 ms default buffer, sync off, a steady core and a late one:
           # the consumer's chunks are whole publishes and the pipe's fill
           # swings by one with the phase; nothing is dropped from a steady
