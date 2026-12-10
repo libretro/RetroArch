@@ -344,8 +344,11 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
 
    if (hsz == 12)
    {
+      /* The palette follows the 12-byte header: 14 + 12 bytes in.
+       * Taking 24 off, as stb_image does, lost the last four entries
+       * of every OS/2 palette and made a 2-entry one negative. */
       if (bpp < 24)
-         psize = (offset - 14 - 24) / 3;
+         psize = (offset - 14 - 12) / 3;
    }
    else
    {
@@ -592,7 +595,7 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
       /* Palette mode: pre-convert palette to uint32 in target byte order */
       uint32_t *pal32 = bmp->pal32;
 
-      if (psize == 0 || psize > 256)
+      if (psize <= 0 || psize > 256)
       {
          return false;
       }
@@ -609,6 +612,11 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
          else
             pal32[i] = 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
       }
+
+      /* An index past a short palette reads opaque black, not
+       * whatever the previous image on this handle left there. */
+      for (; i < (1 << bpp) && i < 256; ++i)
+         pal32[i] = 0xFF000000u;
 
       rbmp_skip(s, offset - 14 - hsz - psize * (hsz == 12 ? 3 : 4));
       if (bpp == 1)
@@ -1168,7 +1176,7 @@ static void rbmp_proc_reset(rbmp_t *rbmp)
 {
    /* Unconditional: rbmp_begin() allocates output_image before it
     * sets a phase, and returns false between the two for a palette
-    * header claiming a bpp other than 4 or 8.  Gating the free on
+    * header claiming a bpp other than 1, 4 or 8.  Gating the free on
     * phase != IDLE therefore leaked the surface for any such image,
     * and free(NULL) is a no-op so the guard bought nothing. */
    free(rbmp->output_image);
