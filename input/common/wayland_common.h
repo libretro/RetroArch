@@ -260,8 +260,10 @@ typedef struct input_ctx_wayland_data
       uint32_t last_pos;   /* VIDEO_POS_PACK */
       uint32_t pos;        /* VIDEO_POS_PACK */
       uint32_t delta;      /* VIDEO_POS_PACK */
-      /* Fraction of a buffer pixel left over from locked motion */
-      float locked_frac[2];
+      /* What is left over of a buffer pixel from locked motion, in
+       * 1/(256 * FRACTIONAL_SCALE_V1_DEN) of one (VIDEO_POS_PACK;
+       * each half stays under 30720) */
+      uint32_t locked_rem;
       /* Scroll of the current wl_pointer frame (seat v5+) */
       int axis_120[2];
       int axis_ticks[2];
