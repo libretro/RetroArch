@@ -21,6 +21,7 @@
 #include <string/stdstring.h>
 
 #include "gfx_display.h"
+#include "video_display_server.h"
 #include "common/menu_ribbon.h"
 #if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
 #include "common/win32_common.h"
@@ -128,30 +129,28 @@ static gfx_display_ctx_driver_t *gfx_display_ctx_drivers[] = {
 
 /* The compositor's desktop scale, as the desktop's pixels
  * per logical unit. Where a display server reports one, it
- * is the size people chose, so it stands in for the DPI. */
+ * is the size people chose, so it stands in for the DPI.
+ * Only a display server knows the logical size, so that is
+ * asked for first and straight from it: elsewhere this stops
+ * at one call that fails, with no context driver behind it. */
 static bool gfx_display_get_desktop_scale(float *desktop_scale)
 {
-   static const enum display_metric_types types[4] = {
-      DISPLAY_METRIC_PIXEL_WIDTH,   DISPLAY_METRIC_PIXEL_HEIGHT,
-      DISPLAY_METRIC_LOGICAL_WIDTH, DISPLAY_METRIC_LOGICAL_HEIGHT
-   };
-   float values[4];
-   float pixels;
-   float logical;
-   gfx_ctx_metrics_t metrics;
-   unsigned i;
+   float logical_w, logical_h, pixel_w, pixel_h;
+   float logical, pixels;
 
-   for (i = 0; i < 4; i++)
-   {
-      metrics.type  = types[i];
-      metrics.value = &values[i];
-      if (!video_context_driver_get_metrics(&metrics))
-         return false;
-   }
+   if (     !video_display_server_get_metrics(
+               DISPLAY_METRIC_LOGICAL_WIDTH,  &logical_w)
+         || !video_display_server_get_metrics(
+               DISPLAY_METRIC_LOGICAL_HEIGHT, &logical_h)
+         || !video_display_server_get_metrics(
+               DISPLAY_METRIC_PIXEL_WIDTH,    &pixel_w)
+         || !video_display_server_get_metrics(
+               DISPLAY_METRIC_PIXEL_HEIGHT,   &pixel_h))
+      return false;
 
    /* The longer sides, so a rotated output still matches */
-   pixels  = (values[0] > values[1]) ? values[0] : values[1];
-   logical = (values[2] > values[3]) ? values[2] : values[3];
+   pixels  = (pixel_w   > pixel_h)   ? pixel_w   : pixel_h;
+   logical = (logical_w > logical_h) ? logical_w : logical_h;
    if (pixels < 1.0f || logical < 1.0f)
       return false;
 
@@ -169,6 +168,7 @@ static float gfx_display_get_dpi_scale_internal(unsigned dims)
    static unsigned last_dims   = 0;
    static float scale          = 0.0f;
    static bool scale_cached    = false;
+   float desktop_scale;
    gfx_ctx_metrics_t metrics;
 
    if (scale_cached && dims == last_dims)
@@ -182,19 +182,24 @@ static float gfx_display_get_dpi_scale_internal(unsigned dims)
    /* Get pixel scale relative to baseline 1080p display */
    pixel_scale   = diagonal_pixels / (float)DIAGONAL_PIXELS_1080P;
 
-   /* Attempt to get display DPI */
-   metrics.type  = DISPLAY_METRIC_DPI;
-   metrics.value = &dpi;
+   /* Where the desktop's scale is known, follow it, as X11 does
+    * through 96 DPI; it needs no physical size, so an output
+    * that reports none (0 mm) is still sized by it. Otherwise
+    * attempt to get display DPI */
+   if (gfx_display_get_desktop_scale(&desktop_scale))
+      dpi           = REFERENCE_DPI * desktop_scale;
+   else
+   {
+      metrics.type  = DISPLAY_METRIC_DPI;
+      metrics.value = &dpi;
+      if (!video_context_driver_get_metrics(&metrics))
+         dpi        = 0.0f;
+   }
 
-   if (video_context_driver_get_metrics(&metrics) && (dpi > 0.0f))
+   if (dpi > 0.0f)
    {
       float display_size;
       float dpi_scale;
-      float desktop_scale;
-
-      /* Follow the desktop's scale, as X11 does through 96 DPI */
-      if (gfx_display_get_desktop_scale(&desktop_scale))
-         dpi = REFERENCE_DPI * desktop_scale;
 
 #if defined(ANDROID) || defined(HAVE_COCOATOUCH)
       /* Android/iOS devices tell complete lies when
