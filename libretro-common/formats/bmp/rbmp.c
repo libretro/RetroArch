@@ -553,8 +553,14 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
             unsigned char        any = 0;
             if ((size_t)(end - p) / 4 > (size_t)s->img_x * s->img_y)
                end = p + (size_t)s->img_x * s->img_y * 4;
-            for (p += 3; p < end; p += 4)
-               any |= *p;
+            /* One alpha that is not 0 settles it: stop there, testing
+             * a block of 16 pixels at a time rather than every byte */
+            for (p += 3; !any && end - p >= 64; p += 64)
+               any = p[0]  | p[4]  | p[8]  | p[12] | p[16] | p[20]
+                   | p[24] | p[28] | p[32] | p[36] | p[40] | p[44]
+                   | p[48] | p[52] | p[56] | p[60];
+            for (; !any && p < end; p += 4)
+               any = *p;
             bmp->rows_opaque = !any;
          }
          if (bmp->rows_row_w < s->img_x)
@@ -913,6 +919,13 @@ static void rbmp_raw_rows(rbmp_t *bmp, int nrows)
    int bshift           = bmp->bshift, bcount = bmp->bcount;
    int ashift           = bmp->ashift, acount = bmp->acount;
    unsigned char all_a  = bmp->all_a;
+   /* rbmp_set_rows over BGRA words wanted as ARGB, alpha as it is:
+    * the row the caller is to get, in byte order, is the file's row
+    * byte for byte, so it is lent from the source rather than copied
+    * into rows_row and handed over from there */
+   bool lend            =  bmp->rows && bmp->rows->done
+                        && easy == 2 && !supports_rgba
+                        && !bmp->rows_opaque;
    int j                = bmp->row;
    int last             = j + nrows;
    ptrdiff_t row_bytes  = rbmp_row_bytes(bmp);
@@ -942,6 +955,15 @@ static void rbmp_raw_rows(rbmp_t *bmp, int nrows)
             break;
 
          dst_row = flip_vertically ? (int)(s->img_y - 1 - j) : j;
+
+         if (lend && s->img_buffer_end - s->img_buffer >= row_bytes)
+         {
+            bmp->rows->done(bmp->rows->user, (unsigned)dst_row,
+                  s->img_buffer);
+            s->img_buffer += row_bytes;
+            continue;
+         }
+
          /* size_t, as in the palette path: dst_row * img_x in 32 bits
           * wraps past 4 Gi pixels, which a 64-bit host can allocate. */
          dst     = bmp->rows ? bmp->rows_row
