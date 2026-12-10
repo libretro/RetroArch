@@ -47,18 +47,6 @@
  * NT 4 and 95 do not have it; without it nothing changes. */
 /* win32_common.c is this header's one user; it is a header so that a
  * test can drive the same code (samples/input/win32_ime). */
-/* What an IME commits goes to the line being typed as keyboard events,
- * one per character, since keyboard events are what crosses from the
- * window's thread to the frontend's. A committed character is sent as
- * its code point under this high byte, which input_keyboard_line_event()
- * takes for the end of a composition: a code point is 21 bits, so one
- * past the Basic Multilingual Plane fits as well as any.
- *
- * The string is read whole. A Chinese or Japanese IME commits a word or
- * a phrase at a time; one longer than this is cut short. */
-#define WIN32_IME_RESULT_CP   0x40000000u
-#define WIN32_IME_RESULT_MAX  256
-
 /* The code point at *@p, of UTF-16 that ends at @end, and *@p moved
  * past it: decoded where Windows put it, a character at a time. A
  * surrogate without its other half is U+FFFD (utf16_conv_utf32()). */

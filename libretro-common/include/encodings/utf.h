@@ -169,19 +169,6 @@ static INLINE uint32_t utf8_walk_inline(const char **string)
  **/
 size_t utf8_put(char *s, uint32_t cp);
 
-/* The bytes utf8_put() writes for @cp, without writing them: room for
- * it can be made where it is to go, and it is written there. */
-static INLINE size_t utf8_put_len(uint32_t cp)
-{
-   if (cp < 0x80)
-      return 1;
-   if (cp < 0x800)
-      return 2;
-   if (cp < 0x10000)
-      return (cp >= 0xD800 && cp < 0xE000) ? 0 : 3;
-   return (cp < 0x110000) ? 4 : 0;
-}
-
 /**
  * utf16_to_char_string:
  **/

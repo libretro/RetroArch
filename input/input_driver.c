@@ -49,6 +49,7 @@
 #ifdef HAVE_THREADS
 #include "input_key_lane.h"
 #endif
+#include "input_text_slots.h"
 #include "common/input_device_pins.h"
 #include "common/input_ignore_devices.h"
 #include "common/overlay_contact.h"
@@ -189,8 +190,6 @@ static INLINE void input_core_read_gate_set(input_driver_state_t *st)
 #define IS_COMPOSITION(c)       ( (c & 0x0F000000) ? 1 : 0)
 #define IS_COMPOSITION_KR(c)    ( (c & 0x01000000) ? 1 : 0)
 #define IS_END_COMPOSITION(c)   ( (c & 0xF0000000) ? 1 : 0)
-/* a committed character sent as its code point (win32_ime.h) */
-#define IS_RESULT_CODEPOINT(c)  ( ((c) & 0xFF000000) == 0x40000000 )
 
 #if defined(HAVE_NETWORKING) && defined(HAVE_NETWORKGAMEPAD)
 struct input_remote
@@ -8419,6 +8418,21 @@ static unsigned get_kr_composition(char* pcur, char* padd)
 }
 #endif
 
+#ifdef HAVE_LANGEXTRA
+/* The composition shown in the line - a Korean syllable being made, as
+ * UTF-8 in its low 3 bytes - which what comes next replaces. */
+static uint32_t input_keyboard_composition;
+
+/* How much of the line before the cursor is that composition. */
+static size_t input_keyboard_composition_cut(
+      const input_keyboard_line_t *state)
+{
+   size_t len = strlen((const char*)&input_keyboard_composition);
+   return (     input_keyboard_composition && state->buffer
+             && state->size >= len && state->ptr >= len) ? len : 0;
+}
+#endif
+
 /**
  * input_keyboard_line_event:
  * @state                    : Input keyboard line handle.
@@ -8437,33 +8451,28 @@ static bool input_keyboard_line_event(
    const char            *word = NULL;
    char            c           = (character >= 128) ? '?' : character;
 #ifdef HAVE_LANGEXTRA
-   static uint32_t composition = 0;
    /* reset composition, when edit box is opened. */
    if (state->size == 0 || state->select_all)
-      composition = 0;
+      input_keyboard_composition = 0;
    /* reset composition, when 1 byte(=english) input */
    if (character && character < 0xff)
-      composition = 0;
+      input_keyboard_composition = 0;
    if (IS_COMPOSITION(character) || IS_END_COMPOSITION(character))
    {
-      bool   codepoint = IS_RESULT_CODEPOINT(character);
-      size_t _len      = strlen((char*)&composition);
       /* the composition shown in the line, which what comes now
        * replaces: taken out in the same move as that goes in */
-      size_t cut       = (     composition && state->buffer
-                            && state->size >= _len && state->ptr >= _len)
-                       ? _len : 0;
+      size_t cut = input_keyboard_composition_cut(state);
 
-      if (IS_COMPOSITION_KR(character) && composition)
+      if (IS_COMPOSITION_KR(character) && input_keyboard_composition)
       {
          unsigned new_comp;
          if (cut)
             input_keyboard_line_room(state, cut, 0);
          character   = character & 0xffffff;
-         new_comp    = get_kr_composition((char*)&composition, (char*)&character);
+         new_comp    = get_kr_composition((char*)&input_keyboard_composition, (char*)&character);
          if (new_comp)
             input_keyboard_line_append(state, (char*)&new_comp, 3);
-         composition = character;
+         input_keyboard_composition = character;
          if (character)
             input_keyboard_line_append(state, (char*)&character,
                   strlen((char*)&character));
@@ -8474,20 +8483,12 @@ static bool input_keyboard_line_event(
          size_t n   = 0;
 
          if (IS_END_COMPOSITION(character))
-            composition = 0;
+            input_keyboard_composition = 0;
          else
-            composition = character & 0xffffff;
+            input_keyboard_composition = character & 0xffffff;
          character     &= 0xffffff;
 
-         /* a committed character is written as UTF-8 where it goes */
-         if (codepoint)
-         {
-            if ((n = utf8_put_len(character)))
-               dst = input_keyboard_line_room(state, cut, n);
-            if (dst)
-               utf8_put(dst, character);
-         }
-         else if (character)
+         if (character)
          {
             n = strlen((char*)&character);
             if ((dst = input_keyboard_line_room(state, cut, n)))
@@ -21646,11 +21647,19 @@ void input_keyboard_event(bool down, unsigned code,
 static void input_keyboard_event_now_act(bool down, unsigned code,
       uint32_t character, uint16_t mod, unsigned device);
 
+static void input_keyboard_text_take(uint32_t mark);
+
 /* Every key event is acted on here, on the frontend's thread; the keys
- * it last saw go down are kept for the key lane's releases. */
+ * it last saw go down are kept for the key lane's releases. A text
+ * mark is no key: its text goes to the line. */
 static void input_keyboard_event_now(bool down, unsigned code,
       uint32_t character, uint16_t mod, unsigned device)
 {
+   if (INPUT_TEXT_IS_MARK(character))
+   {
+      input_keyboard_text_take(character);
+      return;
+   }
 #ifdef HAVE_THREADS
    input_key_lane_note(&input_key_lane, down, code, false);
 #else
@@ -21663,6 +21672,123 @@ static void input_keyboard_event_now(bool down, unsigned code,
    }
 #endif
    input_keyboard_event_now_act(down, code, character, mod, device);
+}
+
+/* The text slots: what an IME commits, on its way from the window's
+ * thread (input_text_slots.h). */
+static input_text_slots_t input_text_slots;
+
+/* @units of UTF-16 into the line at the cursor, in place of the
+ * composition shown there: converted to UTF-8 where it goes, room made
+ * for it first, the text after the cursor moved once. */
+static void input_keyboard_line_text(input_driver_state_t *input_st,
+      const uint16_t *text, size_t units)
+{
+   input_keyboard_line_t *line = &input_st->keyboard_line;
+   size_t cut                  = 0;
+   size_t n                    = 0;
+   char *dst                   = NULL;
+
+#ifdef HAVE_LANGEXTRA
+   if (line->size == 0 || line->select_all)
+      input_keyboard_composition = 0;
+   cut                         = input_keyboard_composition_cut(line);
+   input_keyboard_composition  = 0;
+#endif
+
+   utf16_conv_utf8(NULL, &n, text, units);
+   if (n && (dst = input_keyboard_line_room(line, cut, n)))
+   {
+      utf16_conv_utf8((uint8_t*)dst, &n, text, units);
+      if (!line->rtl)
+         line->rtl = input_keyboard_text_rtl(dst, n);
+   }
+   else if (cut)
+      input_keyboard_line_room(line, cut, 0);
+
+   if (line->buffer)
+      osk_update_last_codepoint_of_line(
+            &input_st->osk_last_codepoint,
+            &input_st->osk_last_codepoint_len,
+            line->buffer, line->size);
+}
+
+/* A text mark, on the frontend's thread: its text goes where a typed
+ * character would - the line, if one is open and nothing else has the
+ * keys - and its slot is free again either way. */
+static void input_keyboard_text_take(uint32_t mark)
+{
+   input_driver_state_t *input_st = &input_driver_st;
+   unsigned slot                  = INPUT_TEXT_MARK_SLOT(mark);
+   size_t units                   = INPUT_TEXT_MARK_UNITS(mark);
+#ifdef HAVE_MENU
+   struct menu_state *menu_st     = menu_state_get_ptr();
+
+   /* as a key would: it wakes the screensaver and is not typed */
+   if (menu_st->flags & MENU_ST_FLAG_SCREENSAVER_ACTIVE)
+   {
+      menu_st->flags             &= ~MENU_ST_FLAG_SCREENSAVER_ACTIVE;
+      menu_st->input_last_time_us = menu_st->current_time_us;
+      if (menu_st->driver_ctx->environ_cb)
+         menu_st->driver_ctx->environ_cb(MENU_ENVIRON_DISABLE_SCREENSAVER,
+               NULL, menu_st->userdata);
+      units = 0;
+   }
+   else
+      menu_st->input_last_time_us = menu_st->current_time_us;
+#endif
+
+   if (     units
+         && units <= INPUT_TEXT_SLOT_UNITS
+         && input_st->keyboard_line.enabled
+         && !input_st->keyboard_press_cb
+         && !(input_st->flags & INP_FLAG_DEFERRED_WAIT_KEYS))
+   {
+      if (input_st->keyboard_line.select_all)
+         input_st->osk_textbox_focus = true;
+      input_keyboard_line_text(input_st, input_text_slots.text[slot],
+            units);
+   }
+   input_text_slots_free(&input_text_slots, slot);
+}
+
+uint16_t *input_keyboard_text_claim(unsigned *slot)
+{
+   return input_text_slots_claim(&input_text_slots, slot);
+}
+
+void input_keyboard_text_commit(unsigned slot, size_t units)
+{
+   uint32_t mark;
+
+   if (!units || units > INPUT_TEXT_SLOT_UNITS)
+   {
+      input_text_slots_free(&input_text_slots, slot);
+      return;
+   }
+   mark = INPUT_TEXT_MARK_OF(slot, units);
+
+#ifdef HAVE_THREADS
+   /* On the frontend's thread, behind nothing: now. As
+    * input_key_lane_dispatch(), the keys on their way go first. */
+   if (task_is_on_main_thread())
+   {
+      if (input_key_lane.head != input_key_lane_load(&input_key_lane.tail))
+         input_key_lane_take(&input_key_lane, input_keyboard_event_now);
+      if (input_key_lane.head == input_key_lane_load(&input_key_lane.tail))
+      {
+         input_keyboard_text_take(mark);
+         return;
+      }
+   }
+   /* Through the key lane, among the keys. A down event: a full lane
+    * keeps nothing of it, and the text is dropped with it. */
+   if (!input_key_lane_push(&input_key_lane, true, RETROK_UNKNOWN, mark,
+            0, RETRO_DEVICE_KEYBOARD))
+      input_text_slots_free(&input_text_slots, slot);
+#else
+   input_keyboard_text_take(mark);
+#endif
 }
 
 /* The input driver has gone, and with it the releases of the keys it

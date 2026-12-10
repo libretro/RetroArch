@@ -80,12 +80,11 @@ static void expect_utf8_put(void)
       if (cp >= 0xD800 && cp < 0xE000)
          want = 0;
       n = utf8_put(buf, cp);
-      if (n != want || utf8_put_len(cp) != n)
+      if (n != want)
       {
          if (!wrong)
-            printf("FAIL  utf8_put U+%04lX: %u bytes (utf8_put_len %u),"
-                  " wanted %u\n", (unsigned long)cp, (unsigned)n,
-                  (unsigned)utf8_put_len(cp), (unsigned)want);
+            printf("FAIL  utf8_put U+%04lX: %u bytes, wanted %u\n",
+                  (unsigned long)cp, (unsigned)n, (unsigned)want);
          wrong++;
          continue;
       }
@@ -106,7 +105,7 @@ static void expect_utf8_put(void)
       failures++;
       return;
    }
-   printf("ok    utf8_put, utf8_put_len: every code point, and none for the rest\n");
+   printf("ok    utf8_put: every code point, and none for the rest\n");
 }
 
 int main(void)

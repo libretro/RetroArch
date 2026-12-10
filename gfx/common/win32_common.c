@@ -122,6 +122,7 @@ typedef char win32_dwm_timing_info_size_check[
 #include "win32_common.h"
 #include "win32_msg_route.h"
 #include "win32_ime.h"
+#include "../../input/input_text_slots.h"
 #include "win32_opacity.h"
 #include "win32_foreground.h"
 
@@ -1551,21 +1552,21 @@ static LRESULT win32_wnd_proc_route(HWND hwnd,
 
       if (hIMC)
       {
-         /* what was committed, whole */
+         /* What was committed, whole: written by Windows into a slot
+          * of the frontend's, which puts it in the line from there. */
          if (lparam & GCS_RESULTSTR)
          {
-            wchar_t wstr[WIN32_IME_RESULT_MAX];
-            LONG    bytes = ImmGetCompositionStringW(hIMC,
-                  GCS_RESULTSTR, wstr, sizeof(wstr));
+            unsigned  slot;
+            uint16_t *text = input_keyboard_text_claim(&slot);
 
-            if (bytes > 0 && bytes <= (LONG)sizeof(wstr))
+            if (text)
             {
-               const wchar_t *p   = wstr;
-               const wchar_t *end = wstr + bytes / sizeof(wchar_t);
-               while (p < end)
-                  input_keyboard_event(true, 1,
-                        WIN32_IME_RESULT_CP | win32_ime_next_cp(&p, end),
-                        0, RETRO_DEVICE_KEYBOARD);
+               LONG bytes = ImmGetCompositionStringW(hIMC, GCS_RESULTSTR,
+                     text, INPUT_TEXT_SLOT_UNITS * sizeof(uint16_t));
+               input_keyboard_text_commit(slot,
+                     (bytes > 0 && bytes <= (LONG)(INPUT_TEXT_SLOT_UNITS
+                        * sizeof(uint16_t)))
+                     ? (size_t)bytes / sizeof(uint16_t) : 0);
             }
          }
 
