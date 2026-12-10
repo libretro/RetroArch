@@ -1305,6 +1305,7 @@ static const struct
    char s_02688604[14];
    char s_a55f4bdf[17];
    char s_039e7590[26];
+   char s_8a4b6038[58];
    char s_aa01ad12[10];
    char s_ea06344d[32];
    char s_34c73e3f[22];
@@ -3680,6 +3681,7 @@ static const struct
    char s_9ac13397[78];
    char s_c4d2bbf2[80];
    char s_ab2eb54d[223];
+   char s_830fb226[242];
    char s_b9b2a0c0[114];
    char s_b328a4bb[112];
    char s_fde9aead[270];
@@ -6988,6 +6990,7 @@ static const struct
    "Imreoir Me\303\241n",
    "Barra\303\255 st\303\241dais",
    "Folaigh go huathoibr\303\255och",
+   "M\303\263d Fuinneoige \342\200\223 N\303\241 Taispe\303\241in Barra\303\255 St\303\241dais Riamh",
    "Fotheidil",
    "Moill Fotheidil (Millisicind\303\255)",
    "Leibh\303\251al Mionsonra\303\255",
@@ -10167,6 +10170,10 @@ static const struct
    "\272ir n\303\263 ceol \303\241 bhf\303\251achaint n\303\263 \303\241 n-\303\251isteacht. Fola"
    "\303\255onn an ghn\303\251 \342\200\230folach uathoibr\303\255och\342\200\231 iad tar \303\251is"
    " tr\303\255 soicind mura nd\303\251antar aon ghn\303\255omh.",
+   "Coinnigh barra\303\255 st\303\241dais i bhfolach in amharc\303\263ir\303\255 me\303\241n fuinneo"
+   "ige nuair a bh\303\255onn Barra\303\255 St\303\241dais socraithe go Folaigh go huathoibr\303\255"
+   "och. I gc\303\241s f\303\251achad\303\263ir\303\255 l\303\241nsc\303\241ile\303\241in, leanann a"
+   "n gn\303\241thiompar folaithe uathoibr\303\255och i bhfeidhm.",
    "Taispe\303\241in comhad SubRip (.srt) i bhform\303\241id UTF-8 a bhfuil an t-ainm c\303\251anna "
    "air leis an scann\303\241n at\303\241 \303\241 imirt.",
    "Taispe\303\241nann luachanna dearfacha fotheidil n\303\255os d\303\251ana\303\255; taispe\303"
@@ -13211,7 +13218,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ga_blob_check[
-      (sizeof(msg_hash_ga_blob) == (296041u
+      (sizeof(msg_hash_ga_blob) == (296341u
 #ifdef ANDROID
        + 390u
 #endif
@@ -15084,6 +15091,7 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_STATUSBARS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_STATUSBARS_AUTO_HIDE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_STATUSBARS_WINDOWED_HIDE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SUBTITLES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SUBTITLE_DELAY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_LOD,
@@ -17445,6 +17453,7 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SEEK_SECONDS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_STATUSBARS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_STATUSBARS_WINDOWED_HIDE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SUBTITLES,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SUBTITLE_DELAY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_VISUALIZER_LOD,

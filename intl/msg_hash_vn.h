@@ -1308,6 +1308,7 @@ static const struct
    char s_02688604[33];
    char s_a55f4bdf[20];
    char s_039e7590[18];
+   char s_8a4b6038[75];
    char s_aa01ad12[12];
    char s_ea06344d[37];
    char s_34c73e3f[23];
@@ -3708,6 +3709,7 @@ static const struct
    char s_9ac13397[101];
    char s_c4d2bbf2[86];
    char s_ab2eb54d[172];
+   char s_830fb226[296];
    char s_b9b2a0c0[108];
    char s_b328a4bb[119];
    char s_fde9aead[316];
@@ -7527,6 +7529,8 @@ static const struct
    "Tr\303\254nh ph\303\241t \304\221a ph\306\260\306\241ng ti\341\273\207n",
    "Thanh tr\341\272\241ng th\303\241i",
    "T\341\273\261 \304\221\341\273\231ng \341\272\251n",
+   "Ch\341\272\277 \304\221\341\273\231 c\341\273\255a s\341\273\225 - Kh\303\264ng bao gi\341\273"
+   "\235 hi\341\273\203n th\341\273\213 thanh tr\341\272\241ng th\303\241i",
    "Ph\341\273\245 \304\221\341\273\201",
    "\304\220\341\273\231 tr\341\273\205 ph\341\273\245 \304\221\341\273\201 (mili gi\303\242y)",
    "M\341\273\251c \304\221\341\273\231 chi ti\341\272\277t",
@@ -11929,6 +11933,14 @@ static const struct
    "phim, h\303\254nh \341\272\243nh v\303\240 nghe nh\341\272\241c. T\341\273\261 \304\221\341\273"
    "\231ng \341\272\251n s\341\272\275 \341\272\251n ch\303\272ng sau ba gi\303\242y kh\303\264ng c"
    "\303\263 thao t\303\241c \304\221i\341\273\201u khi\341\273\203n.",
+   "\341\272\250n thanh tr\341\272\241ng th\303\241i trong c\303\241c tr\303\254nh xem n\341\273\231"
+   "i dung \304\221a ph\306\260\306\241ng ti\341\273\207n \341\273\237 ch\341\272\277 \304\221\341"
+   "\273\231 c\341\273\255a s\341\273\225 khi thi\341\272\277t l\341\272\255p Thanh tr\341\272\241ng"
+   " th\303\241i \304\221\306\260\341\273\243c \304\221\341\272\267t th\303\240nh T\341\273\261 \304"
+   "\221\341\273\231ng \341\272\251n. C\303\241c tr\303\254nh xem \341\273\237 ch\341\272\277 \304"
+   "\221\341\273\231 to\303\240n m\303\240n h\303\254nh v\341\272\253n gi\341\273\257 nguy\303\252n "
+   "c\303\241ch t\341\273\261 \304\221\341\273\231ng \341\272\251n th\303\264ng th\306\260\341\273"
+   "\235ng.",
    "Hi\341\273\203n th\341\273\213 t\341\273\207p ph\341\273\245 \304\221\341\273\201 SubRip m\303"
    "\243 h\303\263a UTF-8 (.srt) c\303\263 c\303\271ng t\303\252n c\306\241 s\341\273\237 v\341\273"
    "\233i phim \304\221ang ph\303\241t.",
@@ -16744,7 +16756,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_vn_blob_check[
-      (sizeof(msg_hash_vn_blob) == (339955u
+      (sizeof(msg_hash_vn_blob) == (340326u
 #ifdef ANDROID
        + 373u
 #endif
@@ -18626,6 +18638,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_STATUSBARS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_STATUSBARS_AUTO_HIDE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_STATUSBARS_WINDOWED_HIDE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SUBTITLES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SUBTITLE_DELAY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_LOD,
@@ -21005,6 +21018,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SEEK_SECONDS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_STATUSBARS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_STATUSBARS_WINDOWED_HIDE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SUBTITLES,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SUBTITLE_DELAY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_VISUALIZER_LOD,
