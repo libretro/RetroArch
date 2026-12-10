@@ -803,8 +803,31 @@ static void rbmp_pal_rows(rbmp_t *bmp, int nrows)
                for (i = 0; i < n; ++i)
                   dst[i] = pal32[p[i]];
             else if (bpp == 1)
-               for (i = 0; i < n; ++i)
-                  dst[i] = pal32[(p[i >> 3] >> (7 - (i & 7))) & 1];
+            {
+               /* Both colours in registers and a byte per eight
+                * pixels, rather than a table load and a shift per
+                * pixel. */
+               uint32_t c0 = pal32[0];
+               uint32_t c1 = pal32[1];
+               for (i = 0; i + 8 <= n; i += 8, ++p)
+               {
+                  unsigned b = *p;
+                  dst[i]     = (b & 0x80) ? c1 : c0;
+                  dst[i + 1] = (b & 0x40) ? c1 : c0;
+                  dst[i + 2] = (b & 0x20) ? c1 : c0;
+                  dst[i + 3] = (b & 0x10) ? c1 : c0;
+                  dst[i + 4] = (b & 0x08) ? c1 : c0;
+                  dst[i + 5] = (b & 0x04) ? c1 : c0;
+                  dst[i + 6] = (b & 0x02) ? c1 : c0;
+                  dst[i + 7] = (b & 0x01) ? c1 : c0;
+               }
+               if (i < n)
+               {
+                  unsigned b = *p;
+                  for (; i < n; ++i, b <<= 1)
+                     dst[i] = (b & 0x80) ? c1 : c0;
+               }
+            }
             else
             {
                for (i = 0; i + 1 < n; i += 2, ++p)
