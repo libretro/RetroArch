@@ -331,10 +331,6 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
 
    bpp = rbmp_get16le(s);
 
-   /* BMP 1-bit type not supported? */
-   if (bpp == 1)
-      return false;
-
    /* img_y can legitimately be a negative int (top-down BMP).
     * Pre-patch the code did abs((int)s->img_y) -- if the uint32
     * happened to be 0x80000000, the cast to int is INT_MIN and
@@ -615,7 +611,9 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
       }
 
       rbmp_skip(s, offset - 14 - hsz - psize * (hsz == 12 ? 3 : 4));
-      if (bpp == 4)
+      if (bpp == 1)
+         width = (s->img_x + 7) >> 3;
+      else if (bpp == 4)
          width = (s->img_x + 1) >> 1;
       else if (bpp == 8)
          width = s->img_x;
@@ -804,6 +802,9 @@ static void rbmp_pal_rows(rbmp_t *bmp, int nrows)
             if (bpp == 8)
                for (i = 0; i < n; ++i)
                   dst[i] = pal32[p[i]];
+            else if (bpp == 1)
+               for (i = 0; i < n; ++i)
+                  dst[i] = pal32[(p[i >> 3] >> (7 - (i & 7))) & 1];
             else
             {
                for (i = 0; i + 1 < n; i += 2, ++p)
@@ -815,6 +816,19 @@ static void rbmp_pal_rows(rbmp_t *bmp, int nrows)
                   dst[i] = pal32[*p >> 4];
             }
             s->img_buffer += row_bytes;
+            goto row_done;
+         }
+
+         if (bpp == 1)
+         {
+            int v = 0;
+            for (i = 0; i < (int)s->img_x; ++i)
+            {
+               if ((i & 7) == 0)
+                  v = rbmp_get8(s);
+               dst[col++] = pal32[(v >> (7 - (i & 7))) & 1];
+            }
+            rbmp_skip(s, pad);
             goto row_done;
          }
 

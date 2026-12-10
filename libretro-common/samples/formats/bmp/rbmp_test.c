@@ -176,6 +176,52 @@ static void test_happy_1x1_24bpp(void)
    rbmp_free(rbmp);
 }
 
+static void test_1bpp(void)
+{
+   /* 1-bit paletted, 10x2, bottom-up: rows are 2 bytes of bits (most
+    * significant bit first) padded to 4.  Palette: 0 blue, 1 red. */
+   static const int want[2][10] = {
+      { 1, 0, 1, 0, 1, 1, 0, 0, 1, 1 },  /* top row:    0xAC 0xC0 */
+      { 0, 1, 0, 1, 0, 0, 1, 1, 0, 0 }   /* bottom row: 0x53 0x00 */
+   };
+   uint8_t file[70];
+   rbmp_t *rbmp;
+   uint32_t *out = NULL;
+   unsigned w = 0, h = 0;
+   int rc, x, y, bad = 0;
+   make_bmp_header(file, 10, 2, 1, 0);
+   put32le(file + 10, 62);
+   file[54] = 0xFF; file[55] = 0x00; file[56] = 0x00; file[57] = 0; /* blue */
+   file[58] = 0x00; file[59] = 0x00; file[60] = 0xFF; file[61] = 0; /* red */
+   file[62] = 0x53; file[63] = 0x00; file[64] = 0x00; file[65] = 0x00;
+   file[66] = 0xAC; file[67] = 0xC0; file[68] = 0x00; file[69] = 0x00;
+
+   rbmp = rbmp_alloc();
+   rbmp_set_buf_ptr(rbmp, file);
+   do
+   {
+      rc = rbmp_process_image(rbmp, (void**)&out, sizeof(file),
+            &w, &h, true);
+   } while (rc == IMAGE_PROCESS_NEXT);
+
+   if (rc == IMAGE_PROCESS_END && w == 10 && h == 2 && out)
+      for (y = 0; y < 2; y++)
+         for (x = 0; x < 10; x++)
+            if (out[y * 10 + x] != (want[y][x] ? 0xFF0000FFu : 0xFFFF0000u))
+               bad++;
+
+   if (rc != IMAGE_PROCESS_END || w != 10 || h != 2 || !out || bad)
+   {
+      printf("[ERROR] BMP 1bpp: rc=%d w=%u h=%u wrong pixels=%d\n",
+            rc, w, h, bad);
+      failures++;
+   }
+   else
+      printf("[SUCCESS] BMP 1bpp paletted\n");
+   free(out);
+   rbmp_free(rbmp);
+}
+
 static void test_bitfields_40byte_header(void)
 {
    /* BI_BITFIELDS with a 40-byte header: the three masks follow the
@@ -547,6 +593,7 @@ int main(void)
    test_img_y_int_min();
    test_dimension_overflow();
    test_happy_1x1_24bpp();
+   test_1bpp();
    test_bitfields_40byte_header();
    test_bitfields_v3_header();
    test_bi_rgb_v5_header();
