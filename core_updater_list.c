@@ -89,28 +89,15 @@ static void core_updater_list_free_entry(core_updater_list_entry_t *entry)
    if (!entry)
       return;
 
+   /* The four paths share one allocation, remote_filename's
+    * (core_updater_list_set_paths) */
    if (entry->remote_filename)
    {
       free(entry->remote_filename);
-      entry->remote_filename = NULL;
-   }
-
-   if (entry->remote_core_path)
-   {
-      free(entry->remote_core_path);
+      entry->remote_filename  = NULL;
       entry->remote_core_path = NULL;
-   }
-
-   if (entry->local_core_path)
-   {
-      free(entry->local_core_path);
-      entry->local_core_path = NULL;
-   }
-
-   if (entry->local_info_path)
-   {
-      free(entry->local_info_path);
-      entry->local_info_path = NULL;
+      entry->local_core_path  = NULL;
+      entry->local_info_path  = NULL;
    }
 
    if (entry->display_name)
@@ -612,9 +599,11 @@ static bool core_updater_list_set_crc(
    return true;
 }
 
-/* Parses core filename string and adds all
- * associated paths to the specified core
- * updater list entry */
+/* Parses core filename string and sets all associated paths of a
+ * fresh core updater list entry.  The four strings go in one
+ * allocation, remote_filename first, which is the one freed
+ * (core_updater_list_free_entry): one malloc per core rather than
+ * four. */
 static bool core_updater_list_set_paths(
       core_updater_list_entry_t *entry,
       const char *path_dir_libretro,
@@ -624,8 +613,13 @@ static bool core_updater_list_set_paths(
       enum core_updater_list_type list_type)
 {
    size_t _len;
+   size_t filename_size;
+   size_t remote_core_size;
+   size_t local_core_size;
+   size_t local_info_size;
    bool is_archive;
    bool resolve_symlinks;
+   char *block;
    char remote_core_path[PATH_MAX_LENGTH];
    char local_core_path[PATH_MAX_LENGTH];
    char local_info_path[PATH_MAX_LENGTH];
@@ -644,54 +638,19 @@ static bool core_updater_list_set_paths(
    is_archive       = path_is_compressed_file(filename_str);
    resolve_symlinks = (list_type != CORE_UPDATER_LIST_TYPE_PFD);
 
-   /* remote_filename - reuse buffer if large enough */
-   _len = strlen(filename_str) + 1;
-   if (entry->remote_filename)
-   {
-      char *tmp = (char*)realloc(entry->remote_filename, _len);
-      if (!tmp)
-         return false;
-      entry->remote_filename = tmp;
-   }
-   else
-   {
-      entry->remote_filename = (char*)malloc(_len);
-      if (!entry->remote_filename)
-         return false;
-   }
-   memcpy(entry->remote_filename, filename_str, _len);
-
-   /* remote_core_path */
+   /* remote_core_path: the URL is joined in local_core_path, free
+    * until the local path is built, and encoded from there */
    remote_core_path[0] = '\0';
    if (list_type == CORE_UPDATER_LIST_TYPE_BUILDBOT)
    {
       fill_pathname_join_special(
-            remote_core_path,
+            local_core_path,
             network_buildbot_url,
             filename_str,
-            sizeof(remote_core_path));
-      /* URL-encode in place using local_core_path as temp buffer */
-      strlcpy(local_core_path, remote_core_path, sizeof(local_core_path));
-      remote_core_path[0] = '\0';
+            sizeof(local_core_path));
       net_http_urlencode_full(
             remote_core_path, local_core_path, sizeof(remote_core_path));
    }
-
-   _len = strlen(remote_core_path) + 1;
-   if (entry->remote_core_path)
-   {
-      char *tmp = (char*)realloc(entry->remote_core_path, _len);
-      if (!tmp)
-         return false;
-      entry->remote_core_path = tmp;
-   }
-   else
-   {
-      entry->remote_core_path = (char*)malloc(_len);
-      if (!entry->remote_core_path)
-         return false;
-   }
-   memcpy(entry->remote_core_path, remote_core_path, _len);
 
    /* local_core_path */
    fill_pathname_join_special(
@@ -705,22 +664,6 @@ static bool core_updater_list_set_paths(
 
    path_resolve_realpath(local_core_path, sizeof(local_core_path),
          resolve_symlinks);
-
-   _len = strlen(local_core_path) + 1;
-   if (entry->local_core_path)
-   {
-      char *tmp = (char*)realloc(entry->local_core_path, _len);
-      if (!tmp)
-         return false;
-      entry->local_core_path = tmp;
-   }
-   else
-   {
-      entry->local_core_path = (char*)malloc(_len);
-      if (!entry->local_core_path)
-         return false;
-   }
-   memcpy(entry->local_core_path, local_core_path, _len);
 
    /* local_info_path */
    fill_pathname_join_special(
@@ -745,21 +688,27 @@ static bool core_updater_list_set_paths(
          FILE_PATH_CORE_INFO_EXTENSION,
          sizeof(local_info_path) - _len);
 
-   _len = strlen(local_info_path) + 1;
-   if (entry->local_info_path)
-   {
-      char *tmp = (char*)realloc(entry->local_info_path, _len);
-      if (!tmp)
-         return false;
-      entry->local_info_path = tmp;
-   }
-   else
-   {
-      entry->local_info_path = (char*)malloc(_len);
-      if (!entry->local_info_path)
-         return false;
-   }
-   memcpy(entry->local_info_path, local_info_path, _len);
+   /* One allocation for all four */
+   filename_size    = strlen(filename_str)     + 1;
+   remote_core_size = strlen(remote_core_path) + 1;
+   local_core_size  = strlen(local_core_path)  + 1;
+   local_info_size  = strlen(local_info_path)  + 1;
+
+   if (!(block = (char*)malloc(filename_size + remote_core_size
+               + local_core_size + local_info_size)))
+      return false;
+
+   entry->remote_filename  = block;
+   memcpy(block, filename_str, filename_size);
+   block                  += filename_size;
+   entry->remote_core_path = block;
+   memcpy(block, remote_core_path, remote_core_size);
+   block                  += remote_core_size;
+   entry->local_core_path  = block;
+   memcpy(block, local_core_path, local_core_size);
+   block                  += local_core_size;
+   entry->local_info_path  = block;
+   memcpy(block, local_info_path, local_info_size);
 
    return true;
 }
