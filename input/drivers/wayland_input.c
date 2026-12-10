@@ -93,7 +93,8 @@ static void input_wl_poll(void *data)
 
    if (!wl->mouse.focus)
    {
-      wl->mouse.delta = 0;
+      wl->mouse.delta     = 0;
+      wl->mouse.delta_rem = 0;
    }
 
    if (wl->gfx->locked_pointer && !wl->mouse.window)

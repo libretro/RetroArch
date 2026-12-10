@@ -260,6 +260,9 @@ typedef struct input_ctx_wayland_data
       uint32_t last_pos;   /* VIDEO_POS_PACK */
       uint32_t pos;        /* VIDEO_POS_PACK */
       uint32_t delta;      /* VIDEO_POS_PACK */
+      /* Raw motion not yet a whole pixel, in 1/256 of one, as
+       * wl_fixed_t keeps it (VIDEO_POS_PACK; each half under 256) */
+      uint32_t delta_rem;
       /* What is left over of a buffer pixel from locked motion, in
        * 1/(256 * FRACTIONAL_SCALE_V1_DEN) of one (VIDEO_POS_PACK;
        * each half stays under 30720) */

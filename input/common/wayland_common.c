@@ -711,9 +711,15 @@ static void handle_relative_motion(void *data,
 
    wl_input_event_seen(wl);
    /* added up: several of these come between two polls, and the poll
-    * takes the total */
-   VIDEO_POS_ADD(wl->input.mouse.delta,
-         wl_fixed_to_int(dx_unaccel), wl_fixed_to_int(dy_unaccel));
+    * takes the total. Whole pixels only, as wl_fixed_to_int() gives
+    * them; the fraction stays in delta_rem for the next event, so slow
+    * movement still reaches the core instead of truncating to 0 */
+   {
+      int rx = (int)dx_unaccel + VIDEO_POS_X(wl->input.mouse.delta_rem);
+      int ry = (int)dy_unaccel + VIDEO_POS_Y(wl->input.mouse.delta_rem);
+      wl->input.mouse.delta_rem = VIDEO_POS_PACK(rx % 256, ry % 256);
+      VIDEO_POS_ADD(wl->input.mouse.delta, rx / 256, ry / 256);
+   }
 
    if (wl->locked_pointer)
    {
