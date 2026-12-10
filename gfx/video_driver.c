@@ -10355,21 +10355,14 @@ static void video_driver_window_fit_size(settings_t *settings,
       unsigned *out_width, unsigned *out_height)
 {
    unsigned idx    = settings->uints.video_window_fit_aspect_ratio_idx;
-   unsigned dims   = 0;
-   float logical_w = 0.0f;
-   float logical_h = 0.0f;
    float aspect    = 0.0f;
+   unsigned dims   = video_display_server_metric_pair(
+         DISPLAY_METRIC_LOGICAL_WIDTH, DISPLAY_METRIC_LOGICAL_HEIGHT);
 
-   if (     video_display_server_get_metrics(
-               DISPLAY_METRIC_LOGICAL_WIDTH,  &logical_w)
-         && video_display_server_get_metrics(
-               DISPLAY_METRIC_LOGICAL_HEIGHT, &logical_h)
-         && logical_w >= 1.0f
-         && logical_h >= 1.0f)
-      dims = VIDEO_SCALE_PACK((unsigned)logical_w, (unsigned)logical_h);
-   else if (  !video_display_server_get_video_output_size(&dims, NULL, 0)
+   if (     !dims
+         && (  !video_display_server_get_video_output_size(&dims, NULL, 0)
             || !VIDEO_SCALE_W(dims)
-            || !VIDEO_SCALE_H(dims))
+            || !VIDEO_SCALE_H(dims)))
       dims = VIDEO_SCALE_PACK(
             settings->uints.video_fullscreen_x,
             settings->uints.video_fullscreen_y);
@@ -10486,17 +10479,13 @@ static void video_driver_window_size(settings_t *settings,
             /* Where the compositor scales, windows are sized in its
              * units, not the display's pixels */
             {
-               float logical_w = 0.0f;
-               float logical_h = 0.0f;
-               if (     video_display_server_get_metrics(
-                           DISPLAY_METRIC_LOGICAL_WIDTH,  &logical_w)
-                     && video_display_server_get_metrics(
-                           DISPLAY_METRIC_LOGICAL_HEIGHT, &logical_h)
-                     && logical_w >= 1.0f
-                     && logical_h >= 1.0f)
+               unsigned logical = video_display_server_metric_pair(
+                     DISPLAY_METRIC_LOGICAL_WIDTH,
+                     DISPLAY_METRIC_LOGICAL_HEIGHT);
+               if (logical)
                   max_win_dims = VIDEO_SCALE_PACK(
-                        MIN(VIDEO_SCALE_W(max_win_dims), (unsigned)logical_w),
-                        MIN(VIDEO_SCALE_H(max_win_dims), (unsigned)logical_h));
+                        MIN(VIDEO_SCALE_W(max_win_dims), VIDEO_SCALE_W(logical)),
+                        MIN(VIDEO_SCALE_H(max_win_dims), VIDEO_SCALE_H(logical)));
             }
 
             /* rotated games send unrotated width/height and
