@@ -10432,23 +10432,53 @@ static size_t audio_driver_batch_submit(audio_driver_state_t *audio_st,
    return frames_done;
 }
 
-/* The mix holds two of console 0's frames: room for a console a frame
- * ahead of it. */
+/* Two of console 0's frames: room for a console a frame ahead of it */
+static size_t audio_driver_session_frames(void)
+{
+   const struct retro_system_timing *timing =
+         &video_state_get_ptr()->av_info.timing;
+
+   if (timing->fps > 0.0 && timing->sample_rate > 0.0)
+      return 2 * (size_t)ceil(timing->sample_rate / timing->fps);
+   return 0;
+}
+
 void audio_driver_session_begin(unsigned consoles)
 {
    audio_driver_state_t *audio_st = &audio_driver_st;
-   const struct retro_system_timing *timing =
-         &video_state_get_ptr()->av_info.timing;
-   size_t frames                  = 0;
+   size_t frames                  = audio_driver_session_frames();
 
-   if (timing->fps > 0.0 && timing->sample_rate > 0.0)
-      frames = 2 * (size_t)ceil(timing->sample_rate / timing->fps);
    audio_st->session_mix          = frames
          ? (float*)calloc(frames * 2, sizeof(float)) : NULL;
    audio_st->session_mix_frames   = audio_st->session_mix ? frames : 0;
    memset(audio_st->session_cursor, 0, sizeof(audio_st->session_cursor));
    audio_st->session_left_out     = 0;
    audio_st->session_consoles     = consoles;
+}
+
+/* The queued frames, cursors and left-out consoles are kept; a shrink
+ * drops what lies past the new end, as the mix drops a console that
+ * runs past it. */
+void audio_driver_session_resize(void)
+{
+   audio_driver_state_t *audio_st = &audio_driver_st;
+   size_t frames                  = audio_driver_session_frames();
+   size_t had                     = audio_st->session_mix_frames;
+   float *mix;
+   unsigned k;
+
+   if (!frames || frames == had)
+      return;
+   mix = (float*)realloc(audio_st->session_mix, frames * 2 * sizeof(float));
+   if (!mix)
+      return;
+   if (frames > had)
+      memset(mix + had * 2, 0, (frames - had) * 2 * sizeof(float));
+   for (k = 0; k < audio_st->session_consoles; k++)
+      if (audio_st->session_cursor[k] > frames)
+         audio_st->session_cursor[k] = frames;
+   audio_st->session_mix          = mix;
+   audio_st->session_mix_frames   = frames;
 }
 
 void audio_driver_session_end(void)

@@ -1539,6 +1539,8 @@ void audio_driver_frame_end(void);
 /* While a session of @consoles runs, every console adds to one mix,
  * which audio_driver_frame_end() submits once. */
 void audio_driver_session_begin(unsigned consoles);
+/* Between iterations, after console 0's timing changed */
+void audio_driver_session_resize(void);
 void audio_driver_session_end(void);
 /* @console's sound is not s16 stereo at console 0's rate */
 void audio_driver_session_leave_out(unsigned console);

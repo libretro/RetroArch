@@ -14152,6 +14152,38 @@ static void lane_session_geometry(void)
    CHECK(audio_state_get_ptr()->session_left_out & (1u << 2),
          "session geometry: console 3 stayed in the mix at another rate");
 
+   /* consoles 1 and 2 move to 96 kHz: console 1's 1600 frames an
+    * iteration are past the two 44.1 kHz frames the mix began with;
+    * console 2's queued frames stay through each resize */
+   {
+      static const int16_t silence[1600 * 2];
+      audio_driver_state_t *audio_st = audio_state_get_ptr();
+      size_t queued;
+      *rate0 = 96000;
+      *rate1 = 96000;
+      lane_session_geometry_step(13);
+      audio_driver_sample_batch_slot[CORE_INSTANCE_CONSOLE_SLOT(1)](
+            silence, 100);
+      queued = audio_st->session_cursor[1];
+      lane_session_geometry_step(14);
+      audio_driver_sample_batch(silence, 1600);
+      CHECK(   audio_st->session_cursor[0] == 1600
+            && audio_st->session_cursor[1] == queued,
+            "session geometry: console 1's frames at 96 kHz ran past the"
+            " mix, or console 2's queued frames were lost");
+      *rate0 = 44100;
+      *rate1 = 44100;
+      lane_session_geometry_step(15);
+      audio_driver_sample_batch_slot[CORE_INSTANCE_CONSOLE_SLOT(1)](
+            silence, 100);
+      queued = audio_st->session_cursor[1];
+      lane_session_geometry_step(16);
+      CHECK(   audio_st->session_mix_frames == 1470
+            && audio_st->session_cursor[1] == queued,
+            "session geometry: back at 44.1 kHz the mix kept its size, or"
+            " console 2's queued frames were lost");
+   }
+
    /* a re-pack while every console duplicates: their last frames are
     * packed into the new fallback and the map merged at that present */
    {
@@ -14185,7 +14217,8 @@ static void lane_session_geometry(void)
       printf("[pass] session geometry: three 320x240 consoles in a 642x482"
             " frame, 200x150 kept it, 400x300 re-packed it once to"
             " 802x602, 48 kHz on every console kept them in the mix, 32 kHz"
-            " on console 3 alone left it out, a re-pack"
+            " on console 3 alone left it out, 96 kHz on console 1 lost no"
+            " frames and 44.1 kHz shrank the mix back, a re-pack"
             " with every console duplicating packed and merged\n");
 #endif
 }

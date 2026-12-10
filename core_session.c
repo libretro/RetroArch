@@ -776,7 +776,10 @@ bool core_session_poll(void)
          if (core_session_repack)
             core_session_resize(runloop_st);
          if (core_session_rates_moved)
+         {
+            audio_driver_session_resize();
             core_session_rates(runloop_st);
+         }
          if (core_session_is_linked && !core_session_linked_told)
             core_session_link_began();
          core_session_sound_check();
