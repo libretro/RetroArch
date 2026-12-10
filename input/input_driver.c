@@ -3949,25 +3949,34 @@ static bool input_keyboard_text_rtl(const char *s, size_t len)
    return false;
 }
 
-void input_keyboard_line_append(struct input_keyboard_line *kb_line,
-      const char *word, size_t len)
+/* Room for @len bytes at the cursor, with the @cut bytes before it
+ * taken out in the same move - the text after the cursor is moved
+ * once, by the difference, and not at all when they are the same.
+ * Returns where the @len bytes go, for the caller to write; the line
+ * already counts them. NULL if there is no room: nothing changes. */
+static char *input_keyboard_line_room(struct input_keyboard_line *kb_line,
+      size_t cut, size_t len)
 {
-   /* Need room for current content + inserted text + NUL terminator.
-    * new_size is the string length after insertion (not counting NUL). */
-   size_t new_size     = kb_line->select_all ? len : kb_line->size + len;
+   char  *dst;
+   size_t new_size;
+
+   if (kb_line->select_all)
+      cut      = 0;
+   if (cut > kb_line->ptr)
+      return NULL;
+   new_size    = kb_line->select_all ? len : kb_line->size - cut + len;
 
    /* Overflow guard */
-   if ((!kb_line->select_all && new_size < kb_line->size) || new_size < len)
-      return;
+   if (new_size < len)
+      return NULL;
 
    /* A native keyboard's buffer cannot grow or move under it */
    if (new_size > kb_line->capacity && kb_line->fixed)
-      return;
+      return NULL;
 
    /* Grow buffer with exponential strategy if needed */
    if (new_size > kb_line->capacity)
    {
-
       /* At least double the current capacity, with a minimum of 64 */
       size_t new_cap = kb_line->capacity ? kb_line->capacity * 2 : 64;
       char *newbuf;
@@ -3978,11 +3987,14 @@ void input_keyboard_line_append(struct input_keyboard_line *kb_line,
       /* +1 for NUL terminator */
       newbuf = (char*)realloc(kb_line->buffer, new_cap + 1);
       if (!newbuf)
-         return;
+         return NULL;
 
       kb_line->buffer   = newbuf;
       kb_line->capacity = new_cap;
    }
+
+   if (!kb_line->buffer)
+      return NULL;
 
    if (kb_line->select_all)
    {
@@ -3991,21 +4003,26 @@ void input_keyboard_line_append(struct input_keyboard_line *kb_line,
       kb_line->select_all = false;
       kb_line->rtl        = false;
    }
-   if (!kb_line->rtl)
-      kb_line->rtl        = input_keyboard_text_rtl(word, len);
 
-   /* Shift existing content after insertion point to make room */
-   memmove(
-         kb_line->buffer + kb_line->ptr + len,
-         kb_line->buffer + kb_line->ptr,
-         kb_line->size - kb_line->ptr);
-
-   /* Insert new text at cursor */
-   memcpy(kb_line->buffer + kb_line->ptr, word, len);
-   kb_line->ptr  += len;
+   dst = kb_line->buffer + kb_line->ptr - cut;
+   if (len != cut)
+      memmove(dst + len, kb_line->buffer + kb_line->ptr,
+            kb_line->size - kb_line->ptr);
+   kb_line->ptr   = kb_line->ptr - cut + len;
    kb_line->size  = new_size;
-
    kb_line->buffer[kb_line->size] = '\0';
+   return dst;
+}
+
+void input_keyboard_line_append(struct input_keyboard_line *kb_line,
+      const char *word, size_t len)
+{
+   char *dst = input_keyboard_line_room(kb_line, 0, len);
+   if (!dst)
+      return;
+   if (!kb_line->rtl)
+      kb_line->rtl = input_keyboard_text_rtl(word, len);
+   memcpy(dst, word, len);
 }
 
 void input_keyboard_line_clear(input_driver_state_t *input_st)
@@ -8219,6 +8236,28 @@ void osk_update_last_codepoint(
    }
 }
 
+/* osk_update_last_codepoint() for the whole line: its last character
+ * is found from the end, not by decoding the line from the start each
+ * time a character goes in or comes out. */
+static void osk_update_last_codepoint_of_line(
+      unsigned *last_codepoint,
+      unsigned *last_codepoint_len,
+      const char *line, size_t size)
+{
+   const char *end = line + size;
+   const char *pos = end;
+
+   if (!size)
+   {
+      *last_codepoint     = 0;
+      *last_codepoint_len = 0;
+      return;
+   }
+   while (--pos > line && IS_UTF8_CONTINUATION(*pos));
+   *last_codepoint_len = (unsigned)(end - pos);
+   *last_codepoint     = utf8_walk(&pos);
+}
+
 #ifdef HAVE_LANGEXTRA
 /* combine 3 korean elements. make utf8 character */
 static unsigned get_kr_utf8(int c1, int c2, int c3)
@@ -8407,40 +8446,62 @@ static bool input_keyboard_line_event(
       composition = 0;
    if (IS_COMPOSITION(character) || IS_END_COMPOSITION(character))
    {
-      bool codepoint = IS_RESULT_CODEPOINT(character);
-      size_t _len    = strlen((char*)&composition);
-      if (composition && state->buffer && state->size >= _len && state->ptr >= _len)
-      {
-         memmove(state->buffer + state->ptr - _len, state->buffer + state->ptr, _len + 1);
-         state->ptr  -= _len;
-         state->size -= _len;
-      }
+      bool   codepoint = IS_RESULT_CODEPOINT(character);
+      size_t _len      = strlen((char*)&composition);
+      /* the composition shown in the line, which what comes now
+       * replaces: taken out in the same move as that goes in */
+      size_t cut       = (     composition && state->buffer
+                            && state->size >= _len && state->ptr >= _len)
+                       ? _len : 0;
+
       if (IS_COMPOSITION_KR(character) && composition)
       {
          unsigned new_comp;
+         if (cut)
+            input_keyboard_line_room(state, cut, 0);
          character   = character & 0xffffff;
          new_comp    = get_kr_composition((char*)&composition, (char*)&character);
          if (new_comp)
             input_keyboard_line_append(state, (char*)&new_comp, 3);
          composition = character;
+         if (character)
+            input_keyboard_line_append(state, (char*)&character,
+                  strlen((char*)&character));
       }
       else
       {
+         char  *dst = NULL;
+         size_t n   = 0;
+
          if (IS_END_COMPOSITION(character))
             composition = 0;
          else
             composition = character & 0xffffff;
          character     &= 0xffffff;
+
+         /* a committed character is written as UTF-8 where it goes */
+         if (codepoint)
+         {
+            if ((n = utf8_put_len(character)))
+               dst = input_keyboard_line_room(state, cut, n);
+            if (dst)
+               utf8_put(dst, character);
+         }
+         else if (character)
+         {
+            n = strlen((char*)&character);
+            if ((dst = input_keyboard_line_room(state, cut, n)))
+               memcpy(dst, (char*)&character, n);
+         }
+
+         if (dst)
+         {
+            if (!state->rtl)
+               state->rtl = input_keyboard_text_rtl(dst, n);
+         }
+         else if (cut)
+            input_keyboard_line_room(state, cut, 0);
       }
-      if (codepoint)
-      {
-         char utf8[4];
-         size_t n = utf8_put(utf8, character);
-         if (n)
-            input_keyboard_line_append(state, utf8, n);
-      }
-      else if (character)
-         input_keyboard_line_append(state, (char*)&character, strlen((char*)&character));
       word = state->buffer;
    }
    else
@@ -8503,7 +8564,12 @@ static bool input_keyboard_line_event(
    }
 
    /* OSK - update last character */
-   if (word)
+   if (word && word == state->buffer)
+      osk_update_last_codepoint_of_line(
+            &input_st->osk_last_codepoint,
+            &input_st->osk_last_codepoint_len,
+            state->buffer, state->size);
+   else if (word)
       osk_update_last_codepoint(
             &input_st->osk_last_codepoint,
             &input_st->osk_last_codepoint_len,

@@ -1554,62 +1554,49 @@ static LRESULT win32_wnd_proc_route(HWND hwnd,
          /* what was committed, whole */
          if (lparam & GCS_RESULTSTR)
          {
-            wchar_t  wstr[WIN32_IME_RESULT_MAX];
-            uint32_t cps[WIN32_IME_RESULT_MAX];
-            LONG     bytes = ImmGetCompositionStringW(hIMC,
+            wchar_t wstr[WIN32_IME_RESULT_MAX];
+            LONG    bytes = ImmGetCompositionStringW(hIMC,
                   GCS_RESULTSTR, wstr, sizeof(wstr));
 
             if (bytes > 0 && bytes <= (LONG)sizeof(wstr))
             {
-               size_t i;
-               size_t n = utf16_conv_utf32(cps, WIN32_IME_RESULT_MAX,
-                     (const uint16_t*)wstr,
-                     (size_t)bytes / sizeof(wchar_t));
-               for (i = 0; i < n; i++)
+               const wchar_t *p   = wstr;
+               const wchar_t *end = wstr + bytes / sizeof(wchar_t);
+               while (p < end)
                   input_keyboard_event(true, 1,
-                        WIN32_IME_RESULT_CP | cps[i], 0,
-                        RETRO_DEVICE_KEYBOARD);
+                        WIN32_IME_RESULT_CP | win32_ime_next_cp(&p, end),
+                        0, RETRO_DEVICE_KEYBOARD);
             }
          }
 
-         /* The Korean syllable being made, shown in the line: up to
-          * 3 UTF-8 bytes in the low 24 bits and the composition flag
-          * in the high byte, as the receiver expects. */
+         /* The Korean syllable being made, shown in the line: its
+          * UTF-8 - 3 bytes at most, in the low 24 bits - and above 1
+          * byte the composition flag in the high byte, as the receiver
+          * expects. */
          if (korean && (lparam & GCS_COMPSTR))
          {
-            wchar_t wstr[3] = {0, 0, 0};
-            LONG    bytes   = ImmGetCompositionStringW(
-                  hIMC, GCS_COMPSTR, wstr, 2 * sizeof(wchar_t));
+            wchar_t wstr[2];
+            LONG    bytes = ImmGetCompositionStringW(hIMC,
+                  GCS_COMPSTR, wstr, sizeof(wstr));
 
-            if (bytes > 0 && bytes <= (LONG)(2 * sizeof(wchar_t)))
+            if (bytes > 0 && bytes <= (LONG)sizeof(wstr))
             {
-               int i;
-               int char_count = bytes / (int)sizeof(wchar_t);
-
-               for (i = 0; i < char_count; i++)
+               const wchar_t *p   = wstr;
+               const wchar_t *end = wstr + bytes / sizeof(wchar_t);
+               while (p < end)
                {
-                  wchar_t single[2];
-                  char *utf8;
-                  size_t utf8_len;
                   uint32_t packed = 0;
+                  uint32_t cp     = win32_ime_next_cp(&p, end);
+                  size_t   len    = (cp < 0x10000)
+                     ? utf8_put((char*)&packed, cp) : 0;
 
-                  single[0] = wstr[i];
-                  single[1] = 0;
-
-                  if (!(utf8 = utf16_to_utf8_string_alloc(single)))
+                  if (!len)
                      continue;
-
-                  utf8_len = strlen(utf8);
-                  if (utf8_len >= 1 && utf8_len <= 3)
-                  {
-                     memcpy(&packed, utf8, utf8_len);
-                     if (utf8_len >= 2)
-                        ((unsigned char*)&packed)[3] = (unsigned char)
-                           (GCS_COMPSTR | (GCS_COMPSTR >> 4));
-                     input_keyboard_event(true, 1, (uint32_t)packed, 0,
-                           RETRO_DEVICE_KEYBOARD);
-                  }
-                  free(utf8);
+                  if (len >= 2)
+                     ((unsigned char*)&packed)[3] = (unsigned char)
+                        (GCS_COMPSTR | (GCS_COMPSTR >> 4));
+                  input_keyboard_event(true, 1, packed, 0,
+                        RETRO_DEVICE_KEYBOARD);
                }
             }
          }

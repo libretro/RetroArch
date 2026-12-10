@@ -19,6 +19,7 @@
 #include <boolean.h>
 #include <retro_inline.h>
 #include <retro_atomic.h>
+#include <encodings/utf.h>
 
 /* Text entry and the IME.
  *
@@ -57,6 +58,18 @@
  * a phrase at a time; one longer than this is cut short. */
 #define WIN32_IME_RESULT_CP   0x40000000u
 #define WIN32_IME_RESULT_MAX  256
+
+/* The code point at *@p, of UTF-16 that ends at @end, and *@p moved
+ * past it: decoded where Windows put it, a character at a time. A
+ * surrogate without its other half is U+FFFD (utf16_conv_utf32()). */
+static INLINE uint32_t win32_ime_next_cp(const wchar_t **p,
+      const wchar_t *end)
+{
+   uint32_t cp;
+   utf16_conv_utf32(&cp, 1, (const uint16_t*)*p, (size_t)(end - *p));
+   *p += (cp >= 0x10000) ? 2 : 1;
+   return cp;
+}
 
 /* Korean is put together a syllable at a time, and the syllable being
  * made is shown in the line itself, replaced as it changes
