@@ -957,6 +957,7 @@ static void rbmp_raw_rows(rbmp_t *bmp, int nrows)
             const unsigned char *p = s->img_buffer;
             int n                  = (int)s->img_x;
 
+#ifndef MSB_FIRST
             if (easy == 2 && !supports_rgba)
             {
                /* BMP bytes [B,G,R,A] are uint32 ARGB on LE: a straight
@@ -967,6 +968,19 @@ static void rbmp_raw_rows(rbmp_t *bmp, int nrows)
                if (!all_a)
                   for (i = 0; i < n; ++i)
                      all_a |= p[4 * i + 3];
+            }
+            else
+#endif
+            if (easy == 2 && !supports_rgba)
+            {
+               /* Big-endian: [B,G,R,A] read as a word is BGRA, not
+                * ARGB, so the value is built */
+               for (i = 0; i < n; ++i, p += 4)
+               {
+                  all_a |= p[3];
+                  dst[i] = ((uint32_t)p[3] << 24) | ((uint32_t)p[2] << 16)
+                         | ((uint32_t)p[1] << 8)  |  (uint32_t)p[0];
+               }
             }
             else if (easy == 2)
             {

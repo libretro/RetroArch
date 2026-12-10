@@ -333,6 +333,85 @@ static void test_os2_palette(void)
    rbmp_free(rbmp);
 }
 
+static uint8_t bgra_row[8];
+static bool bgra_rows_size(void *user, unsigned w, unsigned h)
+{
+   (void)user; (void)w; (void)h;
+   return true;
+}
+static void bgra_rows_done(void *user, unsigned y, const uint8_t *px)
+{
+   (void)user; (void)y;
+   memcpy(bgra_row, px, sizeof(bgra_row));
+}
+
+static void test_bgra32_byte_order(void)
+{
+   /* 2x1 32-bit BI_BITFIELDS with the BGRA masks: the surface holds
+    * ARGB (or ABGR) words, and rbmp_set_rows hands its rows over in
+    * little-endian byte order, on any host.  The ARGB case was a
+    * straight memcpy of the file's bytes, right only on LE. */
+   uint8_t file[78];
+   int rgba, rows, bad = 0;
+
+   make_bmp_header(file, 2, 1, 32, 3);
+   put32le(file + 10, 70);
+   put32le(file + 14, 56);
+   put32le(file + 54, 0x00FF0000u);
+   put32le(file + 58, 0x0000FF00u);
+   put32le(file + 62, 0x000000FFu);
+   put32le(file + 66, 0xFF000000u);
+   file[70] = 0x11; file[71] = 0x22; file[72] = 0x33; file[73] = 0x80;
+   file[74] = 0x01; file[75] = 0x02; file[76] = 0x03; file[77] = 0xFF;
+
+   for (rows = 0; rows < 2; rows++)
+      for (rgba = 0; rgba < 2; rgba++)
+      {
+         struct rbmp_rows rr;
+         rbmp_t *rbmp     = rbmp_alloc();
+         uint32_t *out    = NULL;
+         unsigned w = 0, h = 0;
+         int rc;
+         rr.size = bgra_rows_size;
+         rr.done = bgra_rows_done;
+         rr.user = NULL;
+         memset(bgra_row, 0, sizeof(bgra_row));
+         rbmp_set_buf_ptr(rbmp, file);
+         if (rows)
+            rbmp_set_rows(rbmp, &rr);
+         do
+         {
+            rc = rbmp_process_image(rbmp, (void**)&out, sizeof(file),
+                  &w, &h, rgba ? true : false);
+         } while (rc == IMAGE_PROCESS_NEXT);
+         if (rc != IMAGE_PROCESS_END)
+            bad++;
+         else if (rows)
+         {
+            static const uint8_t argb[8] =
+               { 0x11, 0x22, 0x33, 0x80, 0x01, 0x02, 0x03, 0xFF };
+            static const uint8_t abgr[8] =
+               { 0x33, 0x22, 0x11, 0x80, 0x03, 0x02, 0x01, 0xFF };
+            if (memcmp(bgra_row, rgba ? abgr : argb, 8))
+               bad++;
+         }
+         else if (!out
+               || out[0] != (rgba ? 0x80112233u : 0x80332211u)
+               || out[1] != (rgba ? 0xFF010203u : 0xFF030201u))
+            bad++;
+         free(out);
+         rbmp_free(rbmp);
+      }
+
+   if (bad)
+   {
+      printf("[ERROR] BMP 32bpp BGRA byte order: %d of 4 wrong\n", bad);
+      failures++;
+   }
+   else
+      printf("[SUCCESS] BMP 32bpp BGRA: words and lent rows in order\n");
+}
+
 static void test_bitfields_40byte_header(void)
 {
    /* BI_BITFIELDS with a 40-byte header: the three masks follow the
@@ -707,6 +786,7 @@ int main(void)
    test_1bpp();
    test_1bpp_tail_short_palette();
    test_os2_palette();
+   test_bgra32_byte_order();
    test_bitfields_40byte_header();
    test_bitfields_v3_header();
    test_bi_rgb_v5_header();
