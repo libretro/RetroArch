@@ -40,7 +40,9 @@
  * installed-only parse makes instead of a stat per listing line */
 typedef struct
 {
-   char *name;
+   /* In core_list->installed_names; an offset into it while the
+    * walk is still growing that buffer */
+   const char *name;
    int64_t size;
    int64_t mtime;
    bool metadata;
@@ -55,6 +57,9 @@ struct core_updater_list
    /* The libretro directory, walked once per installed-only
     * parse and sorted by name */
    core_updater_installed_t *installed;
+   /* Every walked file's name, NUL-terminated, end to end: one
+    * buffer rather than an allocation per file */
+   char *installed_names;
    size_t parse_len;
    size_t parse_pos;
    size_t num_installed;
@@ -155,6 +160,7 @@ core_updater_list_t *core_updater_list_init(void)
    core_list->entries   = NULL;
    core_list->parse_buf     = NULL;
    core_list->installed     = NULL;
+   core_list->installed_names = NULL;
    core_list->parse_len     = 0;
    core_list->parse_pos     = 0;
    core_list->num_installed = 0;
@@ -166,12 +172,15 @@ core_updater_list_t *core_updater_list_init(void)
 
 /* Filenames compare without regard to ASCII case, as the
  * case-insensitive filesystems most cores live on do; the walk is
- * only a filter, and the scan still checks the exact path. */
-static int core_updater_list_name_cmp(const char *a, const char *b)
+ * only a filter, and the scan still checks the exact path.  @a is
+ * its first @a_len bytes, so a listing's file name is looked up in
+ * place with its archive extension left off, rather than copied. */
+static int core_updater_list_name_cmp(const char *a, size_t a_len,
+      const char *b)
 {
-   for (;; a++, b++)
+   for (;; a++, b++, a_len--)
    {
-      int ca = (unsigned char)*a;
+      int ca = a_len ? (unsigned char)*a : 0;
       int cb = (unsigned char)*b;
       if (ca >= 'A' && ca <= 'Z')
          ca += 'a' - 'A';
@@ -184,22 +193,20 @@ static int core_updater_list_name_cmp(const char *a, const char *b)
 
 static int core_updater_list_installed_qsort_cmp(const void *a, const void *b)
 {
-   return core_updater_list_name_cmp(
-         ((const core_updater_installed_t*)a)->name,
+   const char *name_a = ((const core_updater_installed_t*)a)->name;
+   return core_updater_list_name_cmp(name_a, strlen(name_a),
          ((const core_updater_installed_t*)b)->name);
 }
 
 static void core_updater_list_free_installed(core_updater_list_t *core_list)
 {
-   size_t i;
-
    if (!core_list->installed)
       return;
-   for (i = 0; i < core_list->num_installed; i++)
-      free(core_list->installed[i].name);
+   free(core_list->installed_names);
    free(core_list->installed);
-   core_list->installed     = NULL;
-   core_list->num_installed = 0;
+   core_list->installed_names = NULL;
+   core_list->installed       = NULL;
+   core_list->num_installed   = 0;
 }
 
 /* One walk of @path_dir_libretro, recording each file's name, size
@@ -211,7 +218,11 @@ static void core_updater_list_walk_installed(core_updater_list_t *core_list,
       const char *path_dir_libretro)
 {
    struct RDIR *rdir;
-   size_t cap = 1;
+   size_t i;
+   size_t cap       = 1;
+   size_t names_len = 0;
+   size_t names_cap = 0;
+   char *names      = NULL;
 
    core_list->parse_flags |= CORE_UPDATER_LIST_PARSE_WALKED;
 
@@ -232,6 +243,7 @@ static void core_updater_list_walk_installed(core_updater_list_t *core_list,
    {
       core_updater_installed_t *slot;
       const char *name = retro_dirent_get_name(rdir);
+      size_t name_size;
       int64_t size     = 0;
       int64_t mtime    = 0;
       int st;
@@ -249,9 +261,24 @@ static void core_updater_list_walk_installed(core_updater_list_t *core_list,
          cap                 *= 2;
       }
 
+      name_size = strlen(name) + 1;
+      if (names_len + name_size > names_cap)
+      {
+         size_t new_cap = names_cap ? names_cap * 2 : 4096;
+         char *tmp;
+         while (new_cap < names_len + name_size)
+            new_cap *= 2;
+         if (!(tmp = (char*)realloc(names, new_cap)))
+            break;
+         names     = tmp;
+         names_cap = new_cap;
+      }
+      memcpy(names + names_len, name, name_size);
+
       slot = &core_list->installed[core_list->num_installed];
-      if (!(slot->name = strdup(name)))
-         break;
+      /* An offset until the buffer stops moving */
+      slot->name     = (const char*)(uintptr_t)names_len;
+      names_len     += name_size;
       st             = retro_dirent_stat(rdir, &size, &mtime);
       slot->size     = size;
       slot->mtime    = mtime;
@@ -263,15 +290,21 @@ static void core_updater_list_walk_installed(core_updater_list_t *core_list,
 
    retro_closedir(rdir);
 
+   core_list->installed_names = names;
+   for (i = 0; i < core_list->num_installed; i++)
+      core_list->installed[i].name =
+            names + (size_t)(uintptr_t)core_list->installed[i].name;
+
    if (core_list->num_installed > 1)
       qsort(core_list->installed, core_list->num_installed,
             sizeof(*core_list->installed),
             core_updater_list_installed_qsort_cmp);
 }
 
-/* The walked file called @name, or NULL */
+/* The walked file called the first @name_len bytes of @name, or NULL */
 static const core_updater_installed_t *core_updater_list_find_installed(
-      const core_updater_list_t *core_list, const char *name)
+      const core_updater_list_t *core_list, const char *name,
+      size_t name_len)
 {
    size_t lo = 0;
    size_t hi = core_list->num_installed;
@@ -279,7 +312,7 @@ static const core_updater_installed_t *core_updater_list_find_installed(
    while (lo < hi)
    {
       size_t mid = lo + (hi - lo) / 2;
-      int cmp    = core_updater_list_name_cmp(name,
+      int cmp    = core_updater_list_name_cmp(name, name_len,
             core_list->installed[mid].name);
       if (!cmp)
          return &core_list->installed[mid];
@@ -863,14 +896,16 @@ static bool core_updater_list_add_entry(
     * counts as well-formed either way. */
    if (installed_only && core_list->installed)
    {
-      char local_name[PATH_MAX_LENGTH];
+      /* The installed name is the listing's with any archive
+       * extension left off: looked up in place, not copied */
       const core_updater_installed_t *installed;
+      size_t local_len = strlen(filename_str);
 
-      strlcpy(local_name, filename_str, sizeof(local_name));
-      if (path_is_compressed_file(local_name))
-         path_remove_extension(local_name);
+      if (path_is_compressed_file(filename_str))
+         local_len = (size_t)(path_get_extension(filename_str) - 1
+               - filename_str);
       if (!(installed = core_updater_list_find_installed(
-                  core_list, local_name)))
+                  core_list, filename_str, local_len)))
       {
          well_formed = true;
          goto error;
