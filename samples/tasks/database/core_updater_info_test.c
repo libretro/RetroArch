@@ -1,6 +1,7 @@
 /* core_info_get_core_updater_info() names the system a core runs, for
  * the Core Downloader's entries: "<manufacturer> <systemname>", the
- * system name alone where the manufacturer adds nothing, and nothing
+ * system name alone where the manufacturer adds nothing (N/A, Various,
+ * several makers, or already named in the system name), and nothing
  * where the info file names no system.
  *
  * Run with: make core_updater_info_test SANITIZER=address,undefined
@@ -141,6 +142,20 @@ int main(int argc, char **argv)
          "manufacturer = \"Coleco|VTech\"\n"
          "systemname = \"ColecoVision/CreatiVision\"\n",
          "ColecoVision/CreatiVision");
+   check(dir, "manufacturer various in lower case is left out",
+         "manufacturer = \"various\"\n"
+         "systemname = \"Laserdisc arcade game\"\n",
+         "Laserdisc arcade game");
+   check(dir, "system name starts with the manufacturer mid-word",
+         "manufacturer = \"Coleco\"\nsystemname = \"ColecoVision / ADAM\"\n",
+         "ColecoVision / ADAM");
+   check(dir, "system name names the manufacturer further in",
+         "manufacturer = \"Nintendo\"\n"
+         "systemname = \"Super Nintendo Entertainment System\"\n",
+         "Super Nintendo Entertainment System");
+   check(dir, "system name names the manufacturer in another case",
+         "manufacturer = \"Sega\"\nsystemname = \"SEGA Visual Memory Unit\"\n",
+         "SEGA Visual Memory Unit");
    check(dir, "manufacturer alone names no system",
          "manufacturer = \"Nintendo\"\n",
          NULL);

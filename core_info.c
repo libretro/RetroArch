@@ -18,6 +18,7 @@
 #include <stddef.h>
 
 #include <compat/strl.h>
+#include <compat/strcasestr.h>
 #include <string/stdstring.h>
 #include <file/config_file.h>
 #include <file/file_path.h>
@@ -2910,25 +2911,36 @@ core_updater_info_t *core_info_get_core_updater_info(
          "supported_extensions");
 
    /* > system_name: the manufacturer goes in front unless it says
-    *   nothing ("N/A", "Various"), lists several makers, or the
-    *   system name already starts with it ("Atari Atari 2600") */
+    *   nothing ("N/A", "Various", in any case), lists several makers,
+    *   or the system name already names it anywhere ("Atari 2600",
+    *   "ColecoVision", "Super Nintendo Entertainment System",
+    *   "SEGA Visual Memory Unit").  The join grows the manufacturer's
+    *   own buffer rather than allocating a third string. */
    {
       char *maker  = config_take_string(conf, "manufacturer");
       char *system = config_take_string(conf, "systemname");
 
       if (system && *system)
       {
-         size_t maker_len = maker ? strlen(maker) : 0;
-
-         if (   maker_len
-             && !string_is_equal(maker, "N/A")
-             && !string_is_equal(maker, "Various")
-             && !strchr(maker, '|')
-             && strncmp(system, maker, maker_len))
+         if (      maker
+               && *maker
+               && !string_is_equal_case_insensitive(maker, "N/A")
+               && !string_is_equal_case_insensitive(maker, "Various")
+               && !strchr(maker, '|')
+               && !compat_strcasestr(system, maker))
          {
-            size_t _len = maker_len + 1 + strlen(system) + 1;
-            if ((info->system_name = (char*)malloc(_len)))
-               snprintf(info->system_name, _len, "%s %s", maker, system);
+            size_t maker_len  = strlen(maker);
+            size_t system_len = strlen(system);
+            char *joined      = (char*)realloc(maker,
+                  maker_len + 1 + system_len + 1);
+
+            if (joined)
+            {
+               joined[maker_len] = ' ';
+               memcpy(joined + maker_len + 1, system, system_len + 1);
+               info->system_name = joined;
+               maker             = NULL;
+            }
          }
          else
          {
