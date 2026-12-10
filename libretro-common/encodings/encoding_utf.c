@@ -738,6 +738,39 @@ uint32_t utf8_walk(const char **string)
    return ret;
 }
 
+size_t utf8_put(char *s, uint32_t cp)
+{
+   if (cp < 0x80)
+   {
+      s[0] = (char)cp;
+      return 1;
+   }
+   if (cp < 0x800)
+   {
+      s[0] = (char)(0xC0 | (cp >> 6));
+      s[1] = (char)(0x80 | (cp & 0x3F));
+      return 2;
+   }
+   if (cp < 0x10000)
+   {
+      if (cp >= 0xD800 && cp < 0xE000)
+         return 0;
+      s[0] = (char)(0xE0 | (cp >> 12));
+      s[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+      s[2] = (char)(0x80 | (cp & 0x3F));
+      return 3;
+   }
+   if (cp < 0x110000)
+   {
+      s[0] = (char)(0xF0 | (cp >> 18));
+      s[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+      s[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+      s[3] = (char)(0x80 | (cp & 0x3F));
+      return 4;
+   }
+   return 0;
+}
+
 static bool utf16_to_char(uint8_t **utf_data,
       size_t *dest_len, const uint16_t *in)
 {

@@ -46,6 +46,31 @@
  * NT 4 and 95 do not have it; without it nothing changes. */
 /* win32_common.c is this header's one user; it is a header so that a
  * test can drive the same code (samples/input/win32_ime). */
+/* What an IME commits goes to the line being typed as keyboard events,
+ * one per character, since keyboard events are what crosses from the
+ * window's thread to the frontend's. A committed character is sent as
+ * its code point under this high byte, which input_keyboard_line_event()
+ * takes for the end of a composition: a code point is 21 bits, so one
+ * past the Basic Multilingual Plane fits as well as any.
+ *
+ * The string is read whole. A Chinese or Japanese IME commits a word or
+ * a phrase at a time; one longer than this is cut short. */
+#define WIN32_IME_RESULT_CP   0x40000000u
+#define WIN32_IME_RESULT_MAX  256
+
+/* Korean is put together a syllable at a time, and the syllable being
+ * made is shown in the line itself, replaced as it changes
+ * (input_keyboard_line_event()). Every other IME is left to show what
+ * is being typed in a window of its own: its composition is a run of
+ * keystrokes - pinyin, kana, a reading - that the line has no way to
+ * show or take back. On the thread that owns the window, whose
+ * keyboard layout it is. */
+static INLINE bool win32_ime_korean(void)
+{
+   return PRIMARYLANGID(LOWORD((UINT_PTR)GetKeyboardLayout(0)))
+      == LANG_KOREAN;
+}
+
 #define WIN32_WM_TEXT_ENTRY   (WM_APP + 0x7e)
 #define WIN32_IACE_DEFAULT    0x0010
 

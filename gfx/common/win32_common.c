@@ -1540,68 +1540,90 @@ static LRESULT win32_wnd_proc_route(HWND hwnd,
    if (!route)
       return DefWindowProc(hwnd, message, wparam, lparam);
 
-#ifdef HAVE_DINPUT
+#if defined(HAVE_DINPUT) || !defined(_XBOX)
    if (route & WIN32_ROUTE_IME_END)
       input_keyboard_event(true, 1, 0x80000000, 0, RETRO_DEVICE_KEYBOARD);
 
    if (route & WIN32_ROUTE_IME_TEXT)
    {
-      HIMC    hIMC = ImmGetContext(hwnd);
-      /* Process composition and result strings separately;
-       * ImmGetCompositionStringW expects a single flag per call. */
-      unsigned gcs_flags[2] = { GCS_RESULTSTR, GCS_COMPSTR };
-      int f;
-      for (f = 0; f < 2; f++)
+      HIMC hIMC   = ImmGetContext(hwnd);
+      bool korean = win32_ime_korean();
+
+      if (hIMC)
       {
-         unsigned gcs_flag = gcs_flags[f];
-         if (!(lparam & gcs_flag))
-            continue;
+         /* what was committed, whole */
+         if (lparam & GCS_RESULTSTR)
          {
-            int i;
-            /* Request up to 2 wide chars (4 bytes). Return value is in bytes. */
-            wchar_t wstr[3] = {0, 0, 0};
-            LONG byte_len   = ImmGetCompositionStringW(
-                  hIMC, gcs_flag, wstr, 2 * sizeof(wchar_t));
-            int char_count;
+            wchar_t  wstr[WIN32_IME_RESULT_MAX];
+            uint32_t cps[WIN32_IME_RESULT_MAX];
+            LONG     bytes = ImmGetCompositionStringW(hIMC,
+                  GCS_RESULTSTR, wstr, sizeof(wstr));
 
-            if (byte_len <= 0 || byte_len > (LONG)(2 * sizeof(wchar_t)))
-               continue;
-
-            char_count = byte_len / (int)sizeof(wchar_t);
-
-            for (i = 0; i < char_count; i++)
+            if (bytes > 0 && bytes <= (LONG)sizeof(wstr))
             {
-               wchar_t single[2];
-               char *utf8;
-               size_t utf8_len;
-               uint32_t packed = 0;
-
-               single[0] = wstr[i];
-               single[1] = 0;
-
-               utf8 = utf16_to_utf8_string_alloc(single);
-               if (!utf8)
-                  continue;
-
-               utf8_len = strlen(utf8);
-
-               /* Pack up to 3 UTF-8 bytes into the low 24 bits and
-                * the composition/result flag into the high byte.
-                * This matches what the receiver expects as a uint32. */
-               if (utf8_len >= 1 && utf8_len <= 3)
-               {
-                  memcpy(&packed, utf8, utf8_len);
-                  if (utf8_len >= 2)
-                     ((unsigned char*)&packed)[3] =
-                        (unsigned char)((gcs_flag) | (gcs_flag >> 4));
-                  input_keyboard_event(true, 1, (uint32_t)packed, 0,
+               size_t i;
+               size_t n = utf16_conv_utf32(cps, WIN32_IME_RESULT_MAX,
+                     (const uint16_t*)wstr,
+                     (size_t)bytes / sizeof(wchar_t));
+               for (i = 0; i < n; i++)
+                  input_keyboard_event(true, 1,
+                        WIN32_IME_RESULT_CP | cps[i], 0,
                         RETRO_DEVICE_KEYBOARD);
-               }
-               free(utf8);
             }
          }
+
+         /* The Korean syllable being made, shown in the line: up to
+          * 3 UTF-8 bytes in the low 24 bits and the composition flag
+          * in the high byte, as the receiver expects. */
+         if (korean && (lparam & GCS_COMPSTR))
+         {
+            wchar_t wstr[3] = {0, 0, 0};
+            LONG    bytes   = ImmGetCompositionStringW(
+                  hIMC, GCS_COMPSTR, wstr, 2 * sizeof(wchar_t));
+
+            if (bytes > 0 && bytes <= (LONG)(2 * sizeof(wchar_t)))
+            {
+               int i;
+               int char_count = bytes / (int)sizeof(wchar_t);
+
+               for (i = 0; i < char_count; i++)
+               {
+                  wchar_t single[2];
+                  char *utf8;
+                  size_t utf8_len;
+                  uint32_t packed = 0;
+
+                  single[0] = wstr[i];
+                  single[1] = 0;
+
+                  if (!(utf8 = utf16_to_utf8_string_alloc(single)))
+                     continue;
+
+                  utf8_len = strlen(utf8);
+                  if (utf8_len >= 1 && utf8_len <= 3)
+                  {
+                     memcpy(&packed, utf8, utf8_len);
+                     if (utf8_len >= 2)
+                        ((unsigned char*)&packed)[3] = (unsigned char)
+                           (GCS_COMPSTR | (GCS_COMPSTR >> 4));
+                     input_keyboard_event(true, 1, (uint32_t)packed, 0,
+                           RETRO_DEVICE_KEYBOARD);
+                  }
+                  free(utf8);
+               }
+            }
+         }
+
+         ImmReleaseContext(hwnd, hIMC);
       }
-      ImmReleaseContext(hwnd, hIMC);
+
+      /* Any other IME shows its composition itself. It is handed the
+       * message without the result, which has been taken, so that it
+       * makes no WM_IME_CHAR - and no WM_CHAR - of it as well. */
+      if (!korean)
+         return DefWindowProc(hwnd, message, wparam, lparam
+               & ~(LPARAM)(GCS_RESULTSTR     | GCS_RESULTCLAUSE
+                         | GCS_RESULTREADSTR | GCS_RESULTREADCLAUSE));
       return 0;
    }
 #endif

@@ -189,6 +189,8 @@ static INLINE void input_core_read_gate_set(input_driver_state_t *st)
 #define IS_COMPOSITION(c)       ( (c & 0x0F000000) ? 1 : 0)
 #define IS_COMPOSITION_KR(c)    ( (c & 0x01000000) ? 1 : 0)
 #define IS_END_COMPOSITION(c)   ( (c & 0xF0000000) ? 1 : 0)
+/* a committed character sent as its code point (win32_ime.h) */
+#define IS_RESULT_CODEPOINT(c)  ( ((c) & 0xFF000000) == 0x40000000 )
 
 #if defined(HAVE_NETWORKING) && defined(HAVE_NETWORKGAMEPAD)
 struct input_remote
@@ -8405,7 +8407,8 @@ static bool input_keyboard_line_event(
       composition = 0;
    if (IS_COMPOSITION(character) || IS_END_COMPOSITION(character))
    {
-      size_t _len = strlen((char*)&composition);
+      bool codepoint = IS_RESULT_CODEPOINT(character);
+      size_t _len    = strlen((char*)&composition);
       if (composition && state->buffer && state->size >= _len && state->ptr >= _len)
       {
          memmove(state->buffer + state->ptr - _len, state->buffer + state->ptr, _len + 1);
@@ -8429,7 +8432,14 @@ static bool input_keyboard_line_event(
             composition = character & 0xffffff;
          character     &= 0xffffff;
       }
-      if (character)
+      if (codepoint)
+      {
+         char utf8[4];
+         size_t n = utf8_put(utf8, character);
+         if (n)
+            input_keyboard_line_append(state, utf8, n);
+      }
+      else if (character)
          input_keyboard_line_append(state, (char*)&character, strlen((char*)&character));
       word = state->buffer;
    }

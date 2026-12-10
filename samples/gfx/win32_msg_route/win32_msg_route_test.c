@@ -307,6 +307,13 @@ static void lane_all_messages(void)
                         was = old_common(message, hotplug != 0, xbox != 0, threads != 0);
                         break;
                   }
+                  /* Since: the IME's messages are taken whatever
+                   * the input driver, on the desktop (#20278). */
+                  if (     !xbox
+                        && (   message == WM_IME_ENDCOMPOSITION
+                            || message == WM_IME_COMPOSITION))
+                     was = old_dinput(message, hotplug != 0,
+                           xbox != 0, threads != 0);
                   is = route((enum win32_input_kind)kind, !xbox,
                         threads != 0, message, hotplug != 0);
                   compared++;
