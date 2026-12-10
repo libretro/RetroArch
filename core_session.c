@@ -947,7 +947,11 @@ void core_session_reset(void)
 
    if (!core_session_is_up)
       return;
-   for (k = 1; k < core_session_count; k++)
+   /* core_session_count never passes RUNLOOP_CONSOLES (it is checked
+    * against CORE_SESSION_MAX when set), but it is a global the
+    * compiler cannot follow: the second bound lets GCC 14+ see that
+    * core_session_inside_count[k] stays in range (-Wstringop-overflow) */
+   for (k = 1; k < core_session_count && k < RUNLOOP_CONSOLES; k++)
    {
       core_session_enter(k);
       video_driver_session_retire(k);
