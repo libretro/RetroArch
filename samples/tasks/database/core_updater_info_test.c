@@ -78,7 +78,7 @@ static void check(const char *dir, const char *what, const char *keys,
 {
    char path[1100];
    FILE *f;
-   core_updater_info_t *info;
+   core_updater_info_t info;
    const char *got;
 
    snprintf(path, sizeof(path), "%s/test_libretro.info", dir);
@@ -92,14 +92,14 @@ static void check(const char *dir, const char *what, const char *keys,
    fputs(keys, f);
    fclose(f);
 
-   if (!(info = core_info_get_core_updater_info(path)))
+   if (!core_info_get_core_updater_info(path, &info))
    {
       printf("FAIL %s: info file not read\n", what);
       failures++;
       return;
    }
 
-   got = info->system_name;
+   got = info.system_name;
    if (want ? (got && !strcmp(got, want)) : !got)
       printf("ok   %s\n", what);
    else
@@ -109,7 +109,7 @@ static void check(const char *dir, const char *what, const char *keys,
             got  ? "\"" : "", got  ? got  : "NULL", got  ? "\"" : "");
       failures++;
    }
-   core_info_free_core_updater_info(info);
+   core_info_clear_core_updater_info(&info);
 }
 
 int main(int argc, char **argv)

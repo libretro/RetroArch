@@ -731,106 +731,60 @@ static bool core_updater_list_set_paths(
    return true;
 }
 
-/* Reads info file associated with core and
- * adds relevant information to updater list
- * entry */
+/* Reads the info file associated with a core into a fresh
+ * updater list entry (all info fields NULL).  The info strings are
+ * the config file's own, taken rather than copied, read into a
+ * struct on the stack; a core with no info file, or an info file
+ * with no display name, shows its file name.  A missing description
+ * stays NULL rather than an allocated "": every reader of
+ * entry->description checks for NULL. */
 static bool core_updater_list_set_core_info(
       core_updater_list_entry_t *entry,
       const char *local_info_path,
       const char *filename_str)
 {
-   core_updater_info_t *core_info = NULL;
+   core_updater_info_t core_info;
 
    if (  !entry
        || (!local_info_path || !*local_info_path)
        || (!filename_str || !*filename_str))
       return false;
 
-   /* Clear any existing core info */
-   if (entry->display_name)
+   if (core_info_get_core_updater_info(local_info_path, &core_info))
    {
-      free(entry->display_name);
-      entry->display_name = NULL;
-   }
+      entry->is_experimental = core_info.is_experimental;
 
-   if (entry->description)
-   {
-      free(entry->description);
-      entry->description = NULL;
-   }
-
-   if (entry->licenses)
-   {
-      free(entry->licenses);
-      entry->licenses = NULL;
-   }
-
-   if (entry->supported_extensions)
-   {
-      free(entry->supported_extensions);
-      entry->supported_extensions = NULL;
-   }
-
-   if (entry->system_name)
-   {
-      free(entry->system_name);
-      entry->system_name = NULL;
-   }
-
-   entry->is_experimental = false;
-
-   /* Read core info file
-    * > Note: It's a bit rubbish that we have to
-    *   read the actual core info files here...
-    *   Would be better to cache this globally
-    *   (at present, we only cache info for
-    *    *installed* cores...) */
-   if ((core_info = core_info_get_core_updater_info(local_info_path)))
-   {
-      entry->is_experimental             = core_info->is_experimental;
-
-      /* The info strings are taken over, not copied */
-      if (core_info->display_name && *core_info->display_name)
+      if (core_info.display_name && *core_info.display_name)
       {
-         entry->display_name             = core_info->display_name;
-         core_info->display_name         = NULL;
-      }
-      else
-         entry->display_name             = strdup(filename_str);
-
-      if (core_info->description)
-      {
-         entry->description              = core_info->description;
-         core_info->description          = NULL;
-      }
-      else
-         entry->description              = strldup("", sizeof(""));
-
-      if (core_info->licenses && *core_info->licenses)
-      {
-         entry->licenses                 = core_info->licenses;
-         core_info->licenses             = NULL;
+         entry->display_name    = core_info.display_name;
+         core_info.display_name = NULL;
       }
 
-      if (     core_info->supported_extensions
-            && *core_info->supported_extensions)
+      entry->description        = core_info.description;
+      core_info.description     = NULL;
+
+      if (core_info.licenses && *core_info.licenses)
       {
-         entry->supported_extensions     = core_info->supported_extensions;
-         core_info->supported_extensions = NULL;
+         entry->licenses        = core_info.licenses;
+         core_info.licenses     = NULL;
       }
 
-      /* system_name: taken over like the strings above */
-      entry->system_name                 = core_info->system_name;
-      core_info->system_name             = NULL;
+      if (     core_info.supported_extensions
+            && *core_info.supported_extensions)
+      {
+         entry->supported_extensions     = core_info.supported_extensions;
+         core_info.supported_extensions  = NULL;
+      }
 
-      core_info_free_core_updater_info(core_info);
+      entry->system_name        = core_info.system_name;
+      core_info.system_name     = NULL;
+
+      /* What was not taken: empty strings */
+      core_info_clear_core_updater_info(&core_info);
    }
-   else
-   {
-      /* If info file is missing, use core filename */
+
+   if (!entry->display_name)
       entry->display_name       = strdup(filename_str);
-      entry->description        = strldup("", sizeof(""));
-   }
 
    return true;
 }

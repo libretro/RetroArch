@@ -160,13 +160,13 @@ static retro_atomic_int_t n_info_reads;
 /* 0 none yet, 1 all cores updated, 2 core list failed */
 static retro_atomic_int_t final_status;
 
-core_updater_info_t *__real_core_info_get_core_updater_info(
-      const char *info_path);
-core_updater_info_t *__wrap_core_info_get_core_updater_info(
-      const char *info_path)
+bool __real_core_info_get_core_updater_info(
+      const char *info_path, core_updater_info_t *info);
+bool __wrap_core_info_get_core_updater_info(
+      const char *info_path, core_updater_info_t *info)
 {
    retro_atomic_fetch_add_int(&n_info_reads, 1);
-   return __real_core_info_get_core_updater_info(info_path);
+   return __real_core_info_get_core_updater_info(info_path, info);
 }
 
 const char *__real_msg_hash_to_str(enum msg_hash_enums msg);
