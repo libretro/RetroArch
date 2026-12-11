@@ -10451,6 +10451,7 @@ void audio_driver_session_begin(unsigned consoles)
    audio_st->session_mix          = frames
          ? (float*)calloc(frames * 2, sizeof(float)) : NULL;
    audio_st->session_mix_frames   = audio_st->session_mix ? frames : 0;
+   audio_st->session_mix_capacity = audio_st->session_mix_frames;
    memset(audio_st->session_cursor, 0, sizeof(audio_st->session_cursor));
    audio_st->session_left_out     = 0;
    audio_st->session_consoles     = consoles;
@@ -10458,26 +10459,34 @@ void audio_driver_session_begin(unsigned consoles)
 
 /* The queued frames, cursors and left-out consoles are kept; a shrink
  * drops what lies past the new end, as the mix drops a console that
- * runs past it. */
+ * runs past it. The allocation only grows: a shrink, or a move back to
+ * a size it has held, allocates nothing. */
 void audio_driver_session_resize(void)
 {
    audio_driver_state_t *audio_st = &audio_driver_st;
    size_t frames                  = audio_driver_session_frames();
    size_t had                     = audio_st->session_mix_frames;
-   float *mix;
    unsigned k;
 
-   if (!frames || frames == had)
+   if (!frames || frames == had || !audio_st->session_mix)
       return;
-   mix = (float*)realloc(audio_st->session_mix, frames * 2 * sizeof(float));
-   if (!mix)
-      return;
+   if (frames > audio_st->session_mix_capacity)
+   {
+      float *mix = (float*)realloc(audio_st->session_mix,
+            frames * 2 * sizeof(float));
+      if (!mix)
+         return;
+      audio_st->session_mix          = mix;
+      audio_st->session_mix_capacity = frames;
+   }
+   /* past the end nothing was summed since the last flush, but a shrink
+    * left what lay there: the mix adds into zeros */
    if (frames > had)
-      memset(mix + had * 2, 0, (frames - had) * 2 * sizeof(float));
+      memset(audio_st->session_mix + had * 2, 0,
+            (frames - had) * 2 * sizeof(float));
    for (k = 0; k < audio_st->session_consoles; k++)
       if (audio_st->session_cursor[k] > frames)
          audio_st->session_cursor[k] = frames;
-   audio_st->session_mix          = mix;
    audio_st->session_mix_frames   = frames;
 }
 
@@ -10489,6 +10498,7 @@ void audio_driver_session_end(void)
    free(audio_st->session_mix);
    audio_st->session_mix          = NULL;
    audio_st->session_mix_frames   = 0;
+   audio_st->session_mix_capacity = 0;
    memset(audio_st->session_cursor, 0, sizeof(audio_st->session_cursor));
    audio_st->session_left_out     = 0;
 }
@@ -10519,7 +10529,6 @@ static size_t audio_driver_session_skip(audio_driver_state_t *audio_st,
    size_t room = audio_st->session_mix_frames
          - audio_st->session_cursor[console];
 
-   audio_driver_session_leave_out(console);
    audio_st->session_cursor[console] += frames < room ? frames : room;
    return frames;
 }

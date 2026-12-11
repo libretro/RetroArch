@@ -14184,15 +14184,33 @@ static void lane_session_geometry(void)
             " console 2's queued frames were lost");
    }
 
-   /* console 3 back on console 0's rate is heard again */
+   /* console 3 back on console 0's rate is heard again; every console
+    * back at 96 kHz reuses the mix it grew for */
    {
       audio_driver_state_t *audio_st = audio_state_get_ptr();
+      const float *mix;
       *grow_rate = 44100;
       for (i = 17; i < 19; i++)
          lane_session_geometry_step(i);
       CHECK(!(audio_st->session_left_out & (1u << 2)),
             "session geometry: console 3 back at console 0's rate stayed"
             " out of the mix");
+      mix        = audio_st->session_mix;
+      *rate0     = 96000;
+      *rate1     = 96000;
+      *grow_rate = 96000;
+      for (i = 19; i < 21; i++)
+         lane_session_geometry_step(i);
+      CHECK(   audio_st->session_mix == mix
+            && audio_st->session_mix_frames == 3200
+            && !(audio_st->session_left_out & (1u << 2)),
+            "session geometry: 96 kHz again allocated the mix anew, or"
+            " left console 3 out");
+      *rate0     = 44100;
+      *rate1     = 44100;
+      *grow_rate = 44100;
+      for (i = 21; i < 23; i++)
+         lane_session_geometry_step(i);
    }
 
    /* a re-pack while every console duplicates: their last frames are
@@ -14230,7 +14248,7 @@ static void lane_session_geometry(void)
             " 802x602, 48 kHz on every console kept them in the mix, 32 kHz"
             " on console 3 alone left it out, 96 kHz on console 1 lost no"
             " frames and 44.1 kHz shrank the mix back, console 3 rejoined"
-            " at 44.1 kHz, a re-pack"
+            " at 44.1 kHz, 96 kHz again reused the mix, a re-pack"
             " with every console duplicating packed and merged\n");
 #endif
 }
