@@ -36,6 +36,8 @@ RETRO_BEGIN_DECLS
 /* Offers supported codecs to rh264/rh265/rvp9/rav1 for @ctx's device. Main thread, once the
  * device is up; false when the device has no video queues. */
 bool vulkan_video_decode_init(const vulkan_context_t *ctx);
+bool vulkan_video_decode_init_mode(const vulkan_context_t *ctx, unsigned mode);
+unsigned vulkan_video_decode_available(void);
 
 #if defined(_WIN32) && !defined(__WINRT__) \
    && (defined(HAVE_D3D11) || defined(HAVE_D3D12))

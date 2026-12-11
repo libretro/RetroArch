@@ -9043,6 +9043,36 @@ static size_t setting_get_string_representation_uint_video_fse_negotiation(
    return 0;
 }
 
+static int setting_video_hw_decode_step(rarch_setting_t *setting, bool forward)
+{
+   unsigned value, attempts;
+   if (!setting) return -1;
+   value = setting_uint_get(setting);
+   for (attempts = 0; attempts < VIDEO_HW_DECODE_LAST; attempts++)
+   {
+      value = forward ? (value + 1) % VIDEO_HW_DECODE_LAST
+         : (value + VIDEO_HW_DECODE_LAST - 1) % VIDEO_HW_DECODE_LAST;
+      if (video_driver_hw_decode_offered(value))
+      {
+         setting_uint_set(setting, value);
+         return 0;
+      }
+   }
+   return -1;
+}
+
+static int setting_video_hw_decode_left(rarch_setting_t *setting, size_t idx, bool wraparound)
+{
+   (void)idx; (void)wraparound;
+   return setting_video_hw_decode_step(setting, false);
+}
+
+static int setting_video_hw_decode_right(rarch_setting_t *setting, size_t idx, bool wraparound)
+{
+   (void)idx; (void)wraparound;
+   return setting_video_hw_decode_step(setting, true);
+}
+
 static size_t setting_get_string_representation_uint_video_hw_decode(
       rarch_setting_t *setting, char *s, size_t len)
 {
@@ -9053,6 +9083,16 @@ static size_t setting_get_string_representation_uint_video_hw_decode(
          case VIDEO_HW_DECODE_OFF:
             return strlcpy(s,
                   msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
+         case VIDEO_HW_DECODE_VULKAN:
+            return strlcpy(s, "Vulkan Video", len);
+         case VIDEO_HW_DECODE_D3D11VA:
+            return strlcpy(s, "D3D11VA", len);
+         case VIDEO_HW_DECODE_VIDEOTOOLBOX:
+            return strlcpy(s, "VideoToolbox", len);
+         case VIDEO_HW_DECODE_VAAPI:
+            return strlcpy(s, "VA-API", len);
+         case VIDEO_HW_DECODE_MEDIACODEC:
+            return strlcpy(s, "MediaCodec", len);
          case VIDEO_HW_DECODE_AUTO:
             return strlcpy(s,
                   msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO), len);

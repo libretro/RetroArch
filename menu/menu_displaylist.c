@@ -20600,6 +20600,9 @@ static bool menu_displaylist_ctl_internal(
                               {
                                  char val_s[NAME_MAX_LENGTH];
                                  int val = i;
+                                 if (setting->enum_idx == MENU_ENUM_LABEL_VIDEO_HW_DECODE
+                                       && !video_driver_hw_decode_offered((unsigned)val))
+                                    continue;
                                  /* Mouse Index: the mice there are, and
                                   * the one chosen now whatever it is */
                                  if (     setting->enum_idx >= MENU_ENUM_LABEL_INPUT_MOUSE_INDEX

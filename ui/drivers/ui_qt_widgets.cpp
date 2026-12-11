@@ -65,6 +65,7 @@
 #include "../../version.h"
 #include "../../version_git.h"
 #include "../../gfx/video_display_server.h"
+#include "../../gfx/video_driver.h"
 #include "../../input/input_driver.h"
 #include "../../input/input_remapping.h"
 #include "../../network/netplay/netplay.h"
@@ -937,6 +938,9 @@ void UIntComboBox::populate(double min, double max)
       {
          char val_s[NAME_MAX_LENGTH];
          unsigned val = (unsigned)i;
+         if (m_setting->enum_idx == MENU_ENUM_LABEL_VIDEO_HW_DECODE
+               && !video_driver_hw_decode_offered(val))
+            continue;
 
          setting_uint_set(m_setting, val);
 

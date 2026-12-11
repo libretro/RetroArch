@@ -12095,6 +12095,13 @@ static void d3d11_frame_import_init(d3d11_video_t *d3d11)
    d3d11->video_decode = d3d11_video_decode_init_formats(d3d11->device,
          d3d11->import_formats | (d3d11_planar_array_init(d3d11)
                ? D3D11_VIDEO_DECODE_SHADER_DPB : 0));
+   {
+      const settings_t *decode_settings = config_get_ptr();
+      if (decode_settings && decode_settings->uints.video_hw_decode != VIDEO_HW_DECODE_AUTO
+            && decode_settings->uints.video_hw_decode != VIDEO_HW_DECODE_OFF
+            && decode_settings->uints.video_hw_decode != VIDEO_HW_DECODE_D3D11VA)
+         d3d11_video_decode_disable();
+   }
    RARCH_LOG("[D3D11] Video previews %s.\n", d3d11->video_decode
          ? "decode on the GPU where it can" : "decode on the CPU");
 }
@@ -12127,6 +12134,8 @@ static bool d3d11_get_device(void *data, video_device_info_t *info)
       : info->output_format == DXGI_FORMAT_R10G10B10A2_UNORM ? 10 : 8;
 #endif
 #ifdef D3D11_FRAME_IMPORT
+   if (d3d11->video_decode)
+      info->decode_backends = 1u << VIDEO_HW_DECODE_D3D11VA;
    info->import_formats = d3d11->import_formats;
    /* movie frames in memory, through the planar upload */
    if (d3d11_gfx_supports_texture_format(d3d11, TEXTURE_GPU_FORMAT_YUV420))

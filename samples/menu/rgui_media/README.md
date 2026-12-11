@@ -80,3 +80,14 @@ published and when the next episode opens. Record the original named output
 mode before running and verify restoration afterward. Do not count an OS mode
 refusal as a physical-switch pass. Fractional X11 timing has separate live
 RandR tests; this Windows assertion uses the nominal EnumDisplaySettings rate.
+
+Hardware decoder selection can be checked with `--video-decoder N`:
+0 is Off, 1 Auto, 2 Vulkan Video, 3 D3D11VA, 4 VideoToolbox,
+5 VA-API and 6 MediaCodec. Off and unavailable choices must use software.
+On Windows with Vulkan, `--video-decoder 3 --gpu-surface --hardware-decode`
+requires the D3D11VA packed shared-texture import, rather than native Vulkan
+planes. Add `--threaded` to exercise the video wrapper. Use
+`--video-driver vulkan --video-decoder 2 --decoder-reinit --gpu-surface
+--hardware-decode` to switch to D3D11VA through the real menu setting and
+verify playback after reinitialization. Test with H.264 and HEVC Main/Main10
+fixtures on a device supporting the respective profiles.

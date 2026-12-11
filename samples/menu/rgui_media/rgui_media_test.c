@@ -312,6 +312,16 @@ int main(int argc, char **argv)
    }
 #endif
    retroarch_menu_running();
+   if (getenv("MEDIA_TEST_DECODER_REINIT"))
+   {
+      rarch_setting_t *decoder_setting = menu_setting_find_enum(MENU_ENUM_LABEL_VIDEO_HW_DECODE);
+      MEDIA_CHECK("decoder setting is available", decoder_setting != NULL);
+      if (decoder_setting)
+         menu_action_handle_setting(decoder_setting, 0, MENU_ACTION_RIGHT, false);
+      MEDIA_CHECK("decoder changes through the real menu action",
+            config_get_ptr()->uints.video_hw_decode == VIDEO_HW_DECODE_D3D11VA);
+      if (media_failures) { main_exit(NULL); return 1; }
+   }
    menu_st = menu_state_get_ptr(); display = disp_get_ptr();
    MEDIA_CHECK("actual RGUI initialized", menu_st->driver_ctx
          && !strcmp(menu_st->driver_ctx->ident, "rgui"));
@@ -564,6 +574,24 @@ int main(int argc, char **argv)
             && ((gfx_surface_player_t*)rgui->media_gpu.anim_player)->hw_output_pixfmt
             && rgui->media_gpu.anim_surface
             && ((gfx_surface_t*)rgui->media_gpu.anim_surface)->imported);
+   if (getenv("MEDIA_TEST_DECODER_SELECTION"))
+   {
+      gfx_surface_t *surface = (gfx_surface_t*)rgui->media_gpu.anim_surface;
+      unsigned mode = config_get_ptr()->uints.video_hw_decode;
+      video_device_info_t device;
+      bool offered = video_driver_hw_decode_offered(mode);
+      memset(&device, 0, sizeof(device));
+      MEDIA_CHECK("decoder availability is queried", video_driver_get_device(&device) || !gpu_surface);
+      if (mode == VIDEO_HW_DECODE_OFF || !offered)
+         MEDIA_CHECK("Off or unavailable decoder uses software", !gpu_surface || (surface && !surface->imported));
+      else if (mode == VIDEO_HW_DECODE_D3D11VA && device.api == VIDEO_DEVICE_VULKAN)
+         MEDIA_CHECK("D3D11VA frames are GPU imported into Vulkan", surface && surface->imported
+               && (surface->import.pixfmt == IMAGE_PIXFMT_YUV8_FP16
+                  || surface->import.pixfmt == IMAGE_PIXFMT_YUV10_FP16));
+      else if (mode == VIDEO_HW_DECODE_VULKAN)
+         MEDIA_CHECK("explicit Vulkan Video uses native GPU planes", surface && surface->imported
+               && (surface->import.pixfmt == IMAGE_PIXFMT_NV12 || surface->import.pixfmt == IMAGE_PIXFMT_P010));
+   }
    if (media_failures) goto cleanup;
    if (folder)
    {

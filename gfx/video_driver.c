@@ -8184,6 +8184,15 @@ bool video_driver_get_device(video_device_info_t *info)
       && poke->get_device(video_st->data, info);
 }
 
+bool video_driver_hw_decode_offered(unsigned backend)
+{
+   video_device_info_t info;
+   if (backend == VIDEO_HW_DECODE_AUTO || backend == VIDEO_HW_DECODE_OFF)
+      return true;
+   return backend < VIDEO_HW_DECODE_LAST && video_driver_get_device(&info)
+      && (info.decode_backends & (1u << backend)) != 0;
+}
+
 #ifdef HAVE_GFX_WIDGETS
 bool video_driver_widgets_supported(void)
 {

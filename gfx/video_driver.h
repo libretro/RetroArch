@@ -1145,6 +1145,8 @@ typedef struct video_device_info
    /* image_pixfmt bits import_texture takes; 0 when it takes none. */
    uint32_t import_formats;
    uint32_t recording_caps;
+   /* Bit positions from enum video_hw_decode, frozen at device creation. */
+   uint32_t decode_backends;
 } video_device_info_t;
 
 /* A frame that lives on the driver's device; handles are given as
@@ -3104,6 +3106,7 @@ void *video_driver_get_menu_framebuffer(unsigned dims, bool rgb32,
  * REFUSED under the thread wrapper, which takes imports as nodes
  * (VIDEO_THREAD_ASYNC_IMPORT). Main thread. */
 bool video_driver_get_device(video_device_info_t *info);
+bool video_driver_hw_decode_offered(unsigned backend);
 
 #ifdef HAVE_GFX_WIDGETS
 /* Whether the video driver draws a widget pass, whether or not the

@@ -174,6 +174,7 @@ static struct
    bool av1_intrabc_broken;
 #endif
 #endif
+   unsigned mode, available;
 #ifdef _WIN32
    bool h264_broken;
    bool h264_reference_wrap;
@@ -1752,7 +1753,17 @@ static void vvd_close(void *dec)
    ((vvd.var = (type)vulkan_symbol_wrapper_instance_proc_addr()( \
          vvd.instance, name)) != NULL)
 
+unsigned vulkan_video_decode_available(void)
+{
+   return vvd.up ? vvd.available : 0;
+}
+
 bool vulkan_video_decode_init(const vulkan_context_t *ctx)
+{
+   return vulkan_video_decode_init_mode(ctx, VIDEO_HW_DECODE_AUTO);
+}
+
+bool vulkan_video_decode_init_mode(const vulkan_context_t *ctx, unsigned mode)
 {
    unsigned i;
    if (!ctx || !ctx->video_lanes || !ctx->device
@@ -1844,17 +1855,28 @@ bool vulkan_video_decode_init(const vulkan_context_t *ctx)
    vvd.ops.readback = vvd_readback;
    vvd.ops.api = VIDEO_HW_API_VULKAN;
    vvd.up         = true;
+   vvd.mode       = mode;
+   vvd.available  = 1u << VIDEO_HW_DECODE_VULKAN;
+#ifdef _WIN32
+   if (vvd.h264_broken
+         && !(vvd.codecs & ~VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR))
+      vvd.available = 0;
+#endif
    vvd.hevc.user = NULL;
    vvd.hevc.open = vvd_hevc_open;
    vvd.hevc.close = vvd_hevc_close;
-   if (vvd.codecs & VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR)
+   if ((mode == VIDEO_HW_DECODE_AUTO || mode == VIDEO_HW_DECODE_OFF
+            || mode == VIDEO_HW_DECODE_VULKAN)
+         && (vvd.codecs & VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR))
    {
 #ifdef _WIN32
       if (!vvd.h264_broken)
 #endif
          rh264_set_hw_backend(&vvd.ops);
    }
-   if (vvd.codecs & VK_VIDEO_CODEC_OPERATION_DECODE_H265_BIT_KHR)
+   if ((mode == VIDEO_HW_DECODE_AUTO || mode == VIDEO_HW_DECODE_OFF
+            || mode == VIDEO_HW_DECODE_VULKAN)
+         && (vvd.codecs & VK_VIDEO_CODEC_OPERATION_DECODE_H265_BIT_KHR))
       rh265_set_hw_backend(&vvd.hevc);
 #ifdef HAVE_RVP9
    vvd.vp9.user = NULL; vvd.vp9.open = vvd_vp9_open; vvd.vp9.close = vvd_vp9_close;
@@ -1863,7 +1885,9 @@ bool vulkan_video_decode_init(const vulkan_context_t *ctx)
    vvd.vp9.open_config = NULL;
    vvd.vp9.restart = NULL;
    vvd.vp9.drain = NULL;
-   if (vvd.codecs & VK_VIDEO_CODEC_OPERATION_DECODE_VP9_BIT_KHR)
+   if ((mode == VIDEO_HW_DECODE_AUTO || mode == VIDEO_HW_DECODE_OFF
+            || mode == VIDEO_HW_DECODE_VULKAN)
+         && (vvd.codecs & VK_VIDEO_CODEC_OPERATION_DECODE_VP9_BIT_KHR))
       rvp9_set_hw_backend(&vvd.vp9);
 #endif
 #ifdef HAVE_RAV1
@@ -1873,7 +1897,9 @@ bool vulkan_video_decode_init(const vulkan_context_t *ctx)
    vvd.av1.user = NULL;
    vvd.av1.open = vvd_av1_open;
    vvd.av1.close = vvd_av1_close;
-   if (vvd.codecs & VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR)
+   if ((mode == VIDEO_HW_DECODE_AUTO || mode == VIDEO_HW_DECODE_OFF
+            || mode == VIDEO_HW_DECODE_VULKAN)
+         && (vvd.codecs & VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR))
       rav1_set_hw_backend(&vvd.av1);
 #endif
    return true;
@@ -1908,9 +1934,6 @@ bool vulkan_video_decode_win32_fallback_init(const vulkan_context_t *ctx, unsign
    bool ok = false;
    if (!ctx || !vvd.up || vvd.device != ctx->device
          || vvd.win32_fallback
-#ifndef HAVE_RVP9
-         || !vvd.h264_broken
-#endif
          || !(ctx->flags & VK_CTX_FLAG_TIMELINE_SEMAPHORE) || !formats)
       return false;
    get_properties = (PFN_vkGetPhysicalDeviceProperties2)
@@ -1972,8 +1995,19 @@ bool vulkan_video_decode_win32_fallback_init(const vulkan_context_t *ctx, unsign
          bool match = SUCCEEDED(adapter->lpVtbl->GetDesc1(adapter, &description))
             && !memcmp(&description.AdapterLuid, id.deviceLUID, sizeof(description.AdapterLuid));
          if (match)
-            ok = d3d11_video_decode_init_packed_adapter(adapter, formats,
-                  vvd.h264_broken);
+         {
+            HMODULE library = LoadLibraryA("d3d11.dll");
+            if (library)
+            {
+               vvd.available |= 1u << VIDEO_HW_DECODE_D3D11VA;
+               FreeLibrary(library);
+            }
+            if (vvd.mode == VIDEO_HW_DECODE_D3D11VA)
+               ok = d3d11_video_decode_init_packed_adapter_all(adapter, formats);
+            else if (vvd.mode == VIDEO_HW_DECODE_AUTO || vvd.mode == VIDEO_HW_DECODE_OFF)
+               ok = d3d11_video_decode_init_packed_adapter(adapter, formats,
+                     vvd.h264_broken);
+         }
          adapter->lpVtbl->Release(adapter);
          if (match) break;
       }
