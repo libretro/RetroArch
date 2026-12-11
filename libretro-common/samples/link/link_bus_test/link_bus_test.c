@@ -1761,6 +1761,9 @@ static size_t fx_save(void)
    CHECK(n > 0 && n <= sizeof(fx_blob));
    if (n > sizeof(fx_blob))
       return 0;
+   /* one walk measures as save_size does; a byte short is refused */
+   CHECK(link_bus_save_blob(fx_bus, fx_blob, n - 1) == 0);
+   CHECK(link_bus_save_blob(fx_bus, fx_blob, sizeof(fx_blob)) == n);
    CHECK(link_bus_save(fx_bus, fx_blob, n));
    return n;
 }

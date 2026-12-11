@@ -458,6 +458,7 @@ size_t core_session_bus_state_size(bool rewind)
          : link_bus_save_size(core_session_bus_link));
 }
 
+/* Written in place, measured as it is: one walk of the bus */
 bool core_session_bus_state_save(void *data, size_t len)
 {
    unsigned char *out = (unsigned char*)data;
@@ -465,8 +466,8 @@ bool core_session_bus_state_save(void *data, size_t len)
    unsigned i;
 
    if (     !core_session_bus_link || len < 8
-         || (blob = link_bus_save_size(core_session_bus_link)) > len - 8
-         || !link_bus_save(core_session_bus_link, out + 8, blob))
+         || !(blob = link_bus_save_blob(core_session_bus_link, out + 8,
+               len - 8)))
       return false;
    for (i = 0; i < 8; i++)
       out[i] = (unsigned char)((uint64_t)blob >> (8 * i));

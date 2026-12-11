@@ -2690,31 +2690,43 @@ bool link_bus_released(const link_bus_t *b)
 
 struct link_bus_out   /* a blob being written, measured or hashed */
 {
-   unsigned char *buf; /* NULL: measured only */
+   unsigned char *buf; /* NULL: not written */
    size_t len;
+   size_t cap;         /* buf's size: nothing is written past it */
    uint64_t hash;
+   bool hashing;       /* link_bus_hash alone reads the hash */
 };
 
 /* Appends v as bytes; an absolute anchor or a count is not hashed */
 static void link_bus_put_u(struct link_bus_out *o, uint64_t v, unsigned bytes, bool hashed)
 {
    unsigned i;
-   for (i = 0; i < bytes; i++, v >>= 8)
+   if (o->buf && o->len + bytes <= o->cap)
    {
-      unsigned char c = (unsigned char)(v & 0xFF);
-      if (o->buf)
-         o->buf[o->len] = c;
-      if (hashed)
-         o->hash = (o->hash ^ c) * LINK_BUS_FNV_PRIME;
-      o->len++;
+      uint64_t w = v;
+      for (i = 0; i < bytes; i++, w >>= 8)
+         o->buf[o->len + i] = (unsigned char)(w & 0xFF);
    }
+   if (hashed && o->hashing)
+      for (i = 0; i < bytes; i++, v >>= 8)
+         o->hash = (o->hash ^ (v & 0xFF)) * LINK_BUS_FNV_PRIME;
+   o->len += bytes;
 }
 
+/* A payload or an id: copied whole, hashed a byte at a time only for
+ * link_bus_hash */
 static void link_bus_put_bytes(struct link_bus_out *o, const void *s, size_t n)
 {
-   size_t i;
-   for (i = 0; i < n; i++)
-      link_bus_put_u(o, ((const unsigned char*)s)[i], 1, true);
+   if (o->buf && n && o->len + n <= o->cap)
+      memcpy(o->buf + o->len, s, n);
+   if (o->hashing)
+   {
+      const unsigned char *c = (const unsigned char*)s;
+      size_t i;
+      for (i = 0; i < n; i++)
+         o->hash = (o->hash ^ c[i]) * LINK_BUS_FNV_PRIME;
+   }
+   o->len += n;
 }
 
 /* A walk of a port's messages in an order the interleaving of its senders
@@ -2917,7 +2929,9 @@ size_t link_bus_save_size(const link_bus_t *b)
    struct link_bus_out o;
    if (!b)
       return 0;
-   o.buf = NULL;
+   o.buf     = NULL;
+   o.cap     = 0;
+   o.hashing = false;
    link_bus_walk(b, &o);
    return o.len;
 }
@@ -2932,14 +2946,22 @@ static bool link_bus_savable(const link_bus_t *b)
    return true;
 }
 
-bool link_bus_save(const link_bus_t *b, void *buf, size_t len)
+/* One walk: measured and written together */
+size_t link_bus_save_blob(const link_bus_t *b, void *buf, size_t len)
 {
    struct link_bus_out o;
-   if (!b || !buf || !link_bus_savable(b) || len < link_bus_save_size(b))
-      return false;
-   o.buf = (unsigned char*)buf;
+   if (!b || !buf || !link_bus_savable(b))
+      return 0;
+   o.buf     = (unsigned char*)buf;
+   o.cap     = len;
+   o.hashing = false;
    link_bus_walk(b, &o);
-   return true;
+   return o.len <= len ? o.len : 0;
+}
+
+bool link_bus_save(const link_bus_t *b, void *buf, size_t len)
+{
+   return link_bus_save_blob(b, buf, len) != 0;
 }
 
 uint64_t link_bus_hash(const link_bus_t *b)
@@ -2947,7 +2969,9 @@ uint64_t link_bus_hash(const link_bus_t *b)
    struct link_bus_out o;
    if (!b)
       return 0;
-   o.buf = NULL;
+   o.buf     = NULL;
+   o.cap     = 0;
+   o.hashing = true;
    link_bus_walk(b, &o);
    return o.hash;
 }

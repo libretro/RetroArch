@@ -157,6 +157,9 @@ void link_bus_console_gone(link_bus_t *b, unsigned console); /* after retro_unlo
 void link_bus_release(link_bus_t *b);
 bool link_bus_released(const link_bus_t *b);
 size_t link_bus_save_size(const link_bus_t *b);
+/* As link_bus_save, in one walk: the blob's length, 0 when it cannot be
+ * saved or does not fit in len (buf then holds a part of it) */
+size_t link_bus_save_blob(const link_bus_t *b, void *buf, size_t len);
 bool link_bus_save(const link_bus_t *b, void *buf, size_t len);
 bool link_bus_load(link_bus_t *b, const void *buf, size_t len);
 uint64_t link_bus_hash(const link_bus_t *b);
