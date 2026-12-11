@@ -8967,7 +8967,7 @@ static bool config_load_file(const char *path, settings_t *settings)
                FILE_PATH_CONTENT_IMAGE_HISTORY,
                sizeof(settings->paths.path_content_image_history));
 
-      if (*settings->paths.path_content_music_history)
+      if (!*settings->paths.path_content_music_history)
          strlcpy_lit(settings->paths.directory_content_music_history, "default",
                sizeof(settings->paths.directory_content_music_history));
 
