@@ -38,6 +38,12 @@
 #include <TargetConditionals.h>
 #endif
 
+/* Empty pixels kept around each glyph in its cell. CoreText's glyph
+ * bounds are the exact outline, but antialiasing also covers pixels
+ * just outside it; without this margin those fall off the left and
+ * bottom of the cell and the glyph's curves are cut flat. */
+#define CT_GLYPH_PADDING 2
+
 typedef struct coretext_face
 {
    CTFontRef font_face;
@@ -183,9 +189,13 @@ static bool font_rasterizer_ct_render_glyph(void *data, uint32_t code,
          glyphs, &advance, 1);
 
    glyph->dims          = cell_dims;
-   glyph->draw_offset_x = (int)ceil(bounds.origin.x);
+   /* The glyph is drawn CT_GLYPH_PADDING pixels right of and above the
+    * cell's bottom left corner, in a cell 2 * CT_GLYPH_PADDING larger
+    * than the font size: both offsets move by CT_GLYPH_PADDING so the
+    * glyph lands where it would without the margin. */
+   glyph->draw_offset_x = (int)ceil(bounds.origin.x) - CT_GLYPH_PADDING;
    glyph->draw_offset_y = (int)floor(-bounds.origin.y)
-      - (int)floor(self->cached_ascent) + 1;
+      - (int)floor(self->cached_ascent) + 1 - CT_GLYPH_PADDING;
    /* round() is C99; advances are non-negative so floor(x + 0.5)
     * is equivalent */
    glyph->advance_x     = (int)floor(advance.width + 0.5);
@@ -245,7 +255,9 @@ static bool font_rasterizer_ct_render_glyph(void *data, uint32_t code,
    for (r = 0; r < cell_h; r++)
       memset(dst + (size_t)r * pitch * esz, 0, (size_t)cell_w * esz);
 
-   CGContextSetTextPosition(offscreen, -bounds.origin.x, -bounds.origin.y);
+   CGContextSetTextPosition(offscreen,
+         -bounds.origin.x + CT_GLYPH_PADDING,
+         -bounds.origin.y + CT_GLYPH_PADDING);
    CTLineDraw(line, offscreen);
    CFRelease(line);
    CGContextRelease(offscreen);
@@ -332,6 +344,7 @@ static void *font_rasterizer_ct_init(uint8_t *font_data,
    max_glyph_size = (int)font_size;
    if (max_glyph_size > 127)
       max_glyph_size = 127;
+   max_glyph_size += 2 * CT_GLYPH_PADDING;
    self->cell_dims = VIDEO_SCALE_PACK(max_glyph_size, max_glyph_size);
 
    ascent  = CTFontGetAscent(face);
