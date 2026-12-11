@@ -7,6 +7,7 @@
 #define HAVE_GL_NVDEC
 #include "d3d11_video_decode.h"
 #include "../video_driver.h"
+#include "../../verbosity.h"
 #include <gfx/gl_capabilities.h>
 
 typedef void (*gl_nvdec_proc_t)(void);
@@ -72,10 +73,19 @@ static void gl_nvdec_init(gl_nvdec_t *n, gl_nvdec_get_t get, unsigned mode)
    uint8_t luid[8];
    if (!n || !get || !gl_query_extension("EXT_memory_object_win32")
          || !gl_query_extension("EXT_semaphore_win32"))
-   { if (mode == VIDEO_HW_DECODE_NVDEC) RARCH_WARN("[GL] NVDEC interop extensions unavailable.\n"); return; }
+   {
+      if (mode == VIDEO_HW_DECODE_NVDEC)
+         RARCH_WARN("[GL] NVDEC interop extensions unavailable.\n");
+      return;
+   }
 #define GL_NVD_LOAD(member, type, symbol) \
-   n->member = (type)get(symbol); if (!n->member) { \
-      if (mode == VIDEO_HW_DECODE_NVDEC) RARCH_WARN("[GL] Missing " symbol ".\n"); return; }
+   n->member = (type)get(symbol); \
+   if (!n->member) \
+   { \
+      if (mode == VIDEO_HW_DECODE_NVDEC) \
+         RARCH_WARN("[GL] Missing " symbol ".\n"); \
+      return; \
+   }
    GL_NVD_LOAD(CreateMemory, gl_nvdec_create_memory_t, "glCreateMemoryObjectsEXT")
    GL_NVD_LOAD(DeleteMemory, gl_nvdec_delete_memory_t, "glDeleteMemoryObjectsEXT")
    GL_NVD_LOAD(ImportMemory, gl_nvdec_import_memory_t, "glImportMemoryWin32HandleEXT")
@@ -92,7 +102,11 @@ static void gl_nvdec_init(gl_nvdec_t *n, gl_nvdec_get_t get, unsigned mode)
    memset(luid, 0, sizeof(luid));
    n->GetLuid(0x9599, luid); /* GL_DEVICE_LUID_EXT */
    if (glGetError() != GL_NO_ERROR)
-   { if (mode == VIDEO_HW_DECODE_NVDEC) RARCH_WARN("[GL] NVDEC adapter LUID unavailable.\n"); return; }
+   {
+      if (mode == VIDEO_HW_DECODE_NVDEC)
+         RARCH_WARN("[GL] NVDEC adapter LUID unavailable.\n");
+      return;
+   }
    n->available = d3d11_video_decode_nvdec_luid(luid, false);
    if (n->available && mode == VIDEO_HW_DECODE_NVDEC)
       n->decoder = d3d11_video_decode_nvdec_luid(luid, true);

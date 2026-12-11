@@ -1354,7 +1354,7 @@ static void gl3_fp16_forget_all(void)
    gl3_fp16_cap   = 0;
 }
 
-#if defined(HAVE_SLANG) || defined(HAVE_GLSL)
+#if defined(HAVE_SLANG) || defined(HAVE_GLSL) || defined(HAVE_GL_PLANAR)
 /* Texture metadata belongs to the context; no driver query is needed. */
 static bool gl3_fp16_is(GLuint id)
 {

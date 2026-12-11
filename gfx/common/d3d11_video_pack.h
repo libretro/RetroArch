@@ -42,11 +42,11 @@ static bool d3d11vd_pack_init(d3d11vd_dec_t *d)
       "T<float2> C:register(t1);"
       "RWTexture2D<float4> O:register(u0);"
       "[numthreads(8,8,1)]void main(uint3 p:SV_DispatchThreadID){"
-      "uint w,h;O.GetDimensions(w,h);if(p.x>=w||p.y>=h)return;"
+      "if(p.x>=W||p.y>=H)return;"
       "O[p.xy]=float4(round(float3(Y.Load(YP),"
       "C.Load(CP))*S),1);}";
-   D3D_SHADER_MACRO macros[5];
-   char y_position[80], c_position[80];
+   D3D_SHADER_MACRO macros[7];
+   char y_position[80], c_position[80], width[16], height[16];
    D3D11_TEXTURE2D_DESC desc;
    D3D11_SHADER_RESOURCE_VIEW_DESC view;
    ID3DBlob *code = NULL;
@@ -97,7 +97,15 @@ static bool d3d11vd_pack_init(d3d11vd_dec_t *d)
    macros[2].Definition = d->pack_dpb ? y_position : "int3(p.xy,0)";
    macros[3].Name = "CP";
    macros[3].Definition = d->pack_dpb ? c_position : "int3(p.xy/2,0)";
-   macros[4].Name = macros[4].Definition = NULL;
+   /* The output's size, known here: not every compiler has
+    * GetDimensions on a RWTexture2D (vkd3d's) */
+   snprintf(width, sizeof(width), "%uu", d->visible_w);
+   snprintf(height, sizeof(height), "%uu", d->visible_h);
+   macros[4].Name = "W";
+   macros[4].Definition = width;
+   macros[5].Name = "H";
+   macros[5].Definition = height;
+   macros[6].Name = macros[6].Definition = NULL;
    hr = compile ? compile(source, sizeof(source) - 1, NULL, macros, NULL,
          "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, NULL) : E_FAIL;
    if (SUCCEEDED(hr))
