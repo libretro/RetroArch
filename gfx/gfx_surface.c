@@ -1907,6 +1907,7 @@ static enum video_player_present gfx_surface_player_present_hw(
          && pixfmt != IMAGE_PIXFMT_YUV8_FP16 && pixfmt != IMAGE_PIXFMT_YUV10_FP16)
       return VIDEO_PLAYER_PRESENT_FAILED;
 
+   memset(&imp, 0, sizeof(imp));
    imp.image      = hw->image;
    imp.plane_views[0] = hw->plane_views[0];
    imp.plane_views[1] = hw->plane_views[1];

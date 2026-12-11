@@ -1011,6 +1011,7 @@ typedef struct
    bool movie_importing;
    unsigned                        import_formats;
    bool                            video_decode;
+   bool                            nvdec_decode;
 #endif
    d3d12_uniform_t                 ubo_values;
    D3D12Resource                   ubo;
@@ -14767,6 +14768,7 @@ static int d3d12_import_tex(d3d12_video_t *d3d12, d3d12_import_t *imp,
    D3D12_CPU_DESCRIPTOR_HANDLE c;
    ID3D12Resource *tex = NULL;
    int i, free_i = -1;
+   bool packed = pixfmt == IMAGE_PIXFMT_YUV8_FP16 || pixfmt == IMAGE_PIXFMT_YUV10_FP16;
 
    for (i = 0; i < D3D12_IMPORT_TEXTURES; i++)
    {
@@ -14777,7 +14779,7 @@ static int d3d12_import_tex(d3d12_video_t *d3d12, d3d12_import_t *imp,
             && y <= desc.Height && h <= desc.Height - y
             && slice < desc.DepthOrArraySize && desc.MipLevels == 1
             && !((x | y) & 1)
-            && desc.Format == (pixfmt == IMAGE_PIXFMT_P010
+            && desc.Format == (packed ? DXGI_FORMAT_R16G16B16A16_FLOAT : pixfmt == IMAGE_PIXFMT_P010
                   ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12) ? i : -1;
       }
       if (free_i < 0 && imp->tex_fence[i] <= completed)
@@ -14790,7 +14792,7 @@ static int d3d12_import_tex(d3d12_video_t *d3d12, d3d12_import_t *imp,
                (void**)&tex)))
       return -1;
    d3d12_resource_get_desc(tex, &desc);
-   if (     desc.Format != (pixfmt == IMAGE_PIXFMT_P010
+   if (     desc.Format != (packed ? DXGI_FORMAT_R16G16B16A16_FLOAT : pixfmt == IMAGE_PIXFMT_P010
                ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12)
          || desc.MipLevels != 1 || slice >= desc.DepthOrArraySize
          || x > desc.Width || w > desc.Width - x
@@ -14810,14 +14812,14 @@ static int d3d12_import_tex(d3d12_video_t *d3d12, d3d12_import_t *imp,
    vd.Texture2DArray.ArraySize           = 1;
    vd.Texture2DArray.PlaneSlice          = 0;
    vd.Texture2DArray.ResourceMinLODClamp = 0.0f;
-   vd.Format                  = pixfmt == IMAGE_PIXFMT_P010
+   vd.Format                  = packed ? DXGI_FORMAT_R16G16B16A16_FLOAT : pixfmt == IMAGE_PIXFMT_P010
       ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R8_UNORM;
    c                          = imp->cpu_planes[free_i];
    d3d12->device->lpVtbl->CreateShaderResourceView(d3d12->device, tex, &vd,
          c);
-   vd.Format                  = pixfmt == IMAGE_PIXFMT_P010
+   vd.Format                  = packed ? DXGI_FORMAT_R16G16B16A16_FLOAT : pixfmt == IMAGE_PIXFMT_P010
       ? DXGI_FORMAT_R16G16_UNORM : DXGI_FORMAT_R8G8_UNORM;
-   vd.Texture2DArray.PlaneSlice = 1;
+   vd.Texture2DArray.PlaneSlice = packed ? 0 : 1;
    c.ptr                     += d3d12->desc.srv_heap.stride;
    d3d12->device->lpVtbl->CreateShaderResourceView(d3d12->device, tex, &vd,
          c);
@@ -14875,9 +14877,10 @@ static void d3d12_import_transition(D3D12GraphicsCommandList cmd,
 {
    D3D12_RESOURCE_DESC desc;
    D3D12_RESOURCE_BARRIER barriers[2];
-   unsigned i;
+   unsigned i, planes;
    d3d12_resource_get_desc(tex, &desc);
-   for (i = 0; i < 2; i++)
+   planes = desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ? 1 : 2;
+   for (i = 0; i < planes; i++)
    {
       barriers[i].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
       barriers[i].Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
@@ -14886,7 +14889,7 @@ static void d3d12_import_transition(D3D12GraphicsCommandList cmd,
       barriers[i].Transition.StateAfter = after;
       barriers[i].Transition.Subresource = slice + i * desc.DepthOrArraySize;
    }
-   cmd->lpVtbl->ResourceBarrier(cmd, 2, barriers);
+   cmd->lpVtbl->ResourceBarrier(cmd, planes, barriers);
 }
 
 /* Viewer outputs always return to shader-resource state on this queue.
@@ -14926,8 +14929,8 @@ static enum video_texture_update d3d12_import_texture(void *data,
    int t;
 
    if (     !d3d12 || !id || !f || !d3d12->video_decode
-         || (f->pixfmt != IMAGE_PIXFMT_NV12
-            && f->pixfmt != IMAGE_PIXFMT_P010)
+         || (f->pixfmt != IMAGE_PIXFMT_NV12 && f->pixfmt != IMAGE_PIXFMT_YUV8_FP16
+            && f->pixfmt != IMAGE_PIXFMT_YUV10_FP16 && f->pixfmt != IMAGE_PIXFMT_P010)
          || !(d3d12->import_formats & f->pixfmt) || !f->image)
       return VIDEO_TEXTURE_UPDATE_REFUSED;
    if (f->output_pixfmt && f->output_pixfmt != IMAGE_PIXFMT_8888
@@ -14990,7 +14993,8 @@ static enum video_texture_update d3d12_import_texture(void *data,
    memset(constants, 0, sizeof(constants));
    constants[0] = w;
    constants[1] = h;
-   constants[2] = f->pixfmt == IMAGE_PIXFMT_P010 ? 1 : 0;
+   constants[2] = f->pixfmt == IMAGE_PIXFMT_YUV8_FP16 ? 2
+      : f->pixfmt == IMAGE_PIXFMT_YUV10_FP16 ? 3 : f->pixfmt == IMAGE_PIXFMT_P010 ? 1 : 0;
    constants[3] = (yuv & IMAGE_YUV_FLAG_FULL_RANGE) ? 1 : 0;
    constants[4] = f->crop_x; constants[5] = f->crop_y;
    memcpy(&constants[8], kf, sizeof(kf));
@@ -15176,7 +15180,15 @@ static void d3d12_frame_import_init(d3d12_video_t *d3d12)
          d3d12->import_formats | D3D11_VIDEO_DECODE_SHARED_DPB);
    {
       const settings_t *decode_settings = config_get_ptr();
-      if (decode_settings && decode_settings->uints.video_hw_decode != VIDEO_HW_DECODE_AUTO
+      d3d12->nvdec_decode = d3d12->video_decode && d3d11_video_decode_nvdec_available(d3d12->adapter);
+      if (d3d12->nvdec_decode)
+         d3d12->import_formats |= IMAGE_PIXFMT_YUV8_FP16 | IMAGE_PIXFMT_YUV10_FP16;
+      if (decode_settings && decode_settings->uints.video_hw_decode == VIDEO_HW_DECODE_NVDEC)
+      {
+         if (!d3d12->nvdec_decode || !d3d11_video_decode_select_nvdec())
+            d3d11_video_decode_disable();
+      }
+      else if (decode_settings && decode_settings->uints.video_hw_decode != VIDEO_HW_DECODE_AUTO
             && decode_settings->uints.video_hw_decode != VIDEO_HW_DECODE_OFF
             && decode_settings->uints.video_hw_decode != VIDEO_HW_DECODE_D3D11VA)
          d3d11_video_decode_disable();
@@ -15228,6 +15240,7 @@ static bool d3d12_get_device(void *data, video_device_info_t *info)
 #ifdef D3D12_FRAME_IMPORT
    if (d3d12->video_decode)
       info->decode_backends = 1u << VIDEO_HW_DECODE_D3D11VA;
+   if (d3d12->nvdec_decode) info->decode_backends |= 1u << VIDEO_HW_DECODE_NVDEC;
    info->import_formats = d3d12->video_decode ? d3d12->import_formats : 0;
    /* movie frames in memory, through the planar upload */
    if (d3d12_gfx_supports_texture_format(d3d12, TEXTURE_GPU_FORMAT_YUV420))

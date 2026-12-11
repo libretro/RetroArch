@@ -59,6 +59,9 @@ static void legacy_pool_buffer(GLenum target,GLuint buffer)
 #include <formats/image.h>
 #include <formats/image_yuv_blit.h>
 #define HAVE_GL_PLANAR 1
+#define HAVE_GL_NVDEC 1
+#include "../../../gfx/common/video_import_color.h"
+#include "../d3d_p010_import/fp16_reference.h"
 #define glDrawArrays counted_draw
 #include "planar.inc"
 #undef glDrawArrays
@@ -372,6 +375,53 @@ static rglgen_func_t resolve_gl(const char *name)
    memcpy(&result,&proc,sizeof(result));return result;
 }
 #endif
+static void run_packed(bool core)
+{
+   gl_planar_t planar;
+   video_color_metadata_t color;
+   unsigned depth, flags, transfer, i;
+   GLuint source, target, fbo;
+   GLint previous_fbo;
+   float input[48], expected[3];
+   uint16_t actual[48];
+   memset(&planar, 0, sizeof(planar));
+   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_fbo);
+   target = texture(GL_RGBA16F, NULL);
+   glGenFramebuffers(1, &fbo);
+   for (depth = 0; depth < 2; depth++)
+   for (flags = 0; flags < 4; flags++)
+   for (transfer = 0; transfer < 3; transfer++)
+   {
+      unsigned scale = depth ? 4 : 1;
+      for (i = 0; i < 12; i++)
+      {
+         input[i * 4] = 110.0f * scale;
+         input[i * 4 + 1] = 90.0f * scale;
+         input[i * 4 + 2] = 170.0f * scale;
+         input[i * 4 + 3] = 1.0f;
+      }
+      memset(&color, 0, sizeof(color));
+      color.transfer = transfer ? (transfer == 1 ? 16 : 18) : 0;
+      if (transfer) color.matrix = color.primaries = 9;
+      source = texture(GL_RGBA16F, input);
+      assert(gl_planar_convert_packed(&planar, source, target, fbo, 4, 3,
+            depth ? IMAGE_PIXFMT_YUV10_FP16 : IMAGE_PIXFMT_YUV8_FP16,
+            flags, &color, true, core));
+      glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target, 0);
+      glReadPixels(0, 0, 4, 3, GL_RGBA, GL_HALF_FLOAT, actual);
+      fp16_reference(depth ? 10 : 8, !!(flags & IMAGE_YUV_FLAG_FULL_RANGE),
+            color.transfer, flags, input[0], input[1], input[2], expected);
+      for (i = 0; i < 12; i++) assert(fp16_reference_check(actual + i * 4, expected));
+      assert(glGetError() == GL_NO_ERROR);
+      glDeleteTextures(1, &source);
+   }
+   gl_planar_free(&planar);
+   glDeleteFramebuffers(1, &fbo); glDeleteTextures(1, &target);
+   glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)previous_fbo);
+   puts("Packed YUV GL pixels: 8/10-bit, ranges, SDR/PQ/HLG and scRGB passed");
+}
+
 int main(void)
 {
    const char *vs="#version 120\nattribute vec2 pos,uv;varying vec2 current,previous;uniform float flip;void main(){gl_Position=vec4(pos*2.-1.,0,1);current=uv;previous=vec2(pos.x,mix(pos.y,1.-pos.y,flip));}";
@@ -408,6 +458,7 @@ int main(void)
 #ifdef GL_POOL_LEGACY
    run_pool(GL_RGBA,0);
 #endif
+   run_packed(false);
    run_planar(false,false,false);run_planar(false,true,false);
    run_planar(false,false,true);run_planar(false,true,true);
    {unsigned layout,linear;for(layout=0;layout<3;layout++)for(linear=0;linear<2;linear++)
@@ -415,6 +466,7 @@ int main(void)
    puts("Direct YUV viewer pixels: odd padded planes, NV12/NV21, filtering, crop, HDR storage, lazy RGB and state passed");
    puts("Planar GL GPU pixels: separate/interleaved planes, on-demand RGB, retained history, direct draws after shaders and no snapshots passed");
 #ifndef GL_POOL_LEGACY
+   run_packed(true);
    run_planar(true,false,false);run_planar(true,true,false);
    run_planar(true,false,true);run_planar(true,true,true);
    {unsigned layout,linear;for(layout=0;layout<3;layout++)for(linear=0;linear<2;linear++)

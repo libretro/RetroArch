@@ -719,10 +719,12 @@ int main(void)
       CHECK(captured.output_pixfmt == expected && captured.pixfmt == IMAGE_PIXFMT_P010);
       CHECK(captured.image == 17 && captured.color.transfer == 16);
    }
+   CHECK(!VIDEO_FRAME_IMPORT_IS_CPU(&captured));
    CHECK(shown == 8);
    result = GFX_SURFACE_SUBMIT_DROPPED;
    gsp.threaded = false;
    CHECK(gfx_surface_player_present_hw(&gsp, &surface, &frame) == VIDEO_PLAYER_PRESENT_BUSY);
+   CHECK(!VIDEO_FRAME_IMPORT_IS_CPU(&captured));
    CHECK(shown == 8);
    result = GFX_SURFACE_SUBMIT_DONE;
    hw.width = 16; hw.height = 8;

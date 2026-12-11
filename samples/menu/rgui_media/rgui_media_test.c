@@ -323,6 +323,13 @@ int main(int argc, char **argv)
       if (media_failures) { main_exit(NULL); return 1; }
    }
    menu_st = menu_state_get_ptr(); display = disp_get_ptr();
+   if (getenv("MEDIA_TEST_DECODER_SELECTION"))
+   {
+      video_device_info_t info;
+      if (video_driver_get_device(&info))
+         printf("decoder selection: mode=%u api=%u backends=%x formats=%x\n",
+               config_get_ptr()->uints.video_hw_decode, info.api, info.decode_backends, info.import_formats);
+   }
    MEDIA_CHECK("actual RGUI initialized", menu_st->driver_ctx
          && !strcmp(menu_st->driver_ctx->ident, "rgui"));
    if (media_failures) { main_exit(NULL); return 1; }
@@ -584,8 +591,8 @@ int main(int argc, char **argv)
       MEDIA_CHECK("decoder availability is queried", video_driver_get_device(&device) || !gpu_surface);
       if (mode == VIDEO_HW_DECODE_OFF || !offered)
          MEDIA_CHECK("Off or unavailable decoder uses software", !gpu_surface || (surface && !surface->imported));
-      else if ((mode == VIDEO_HW_DECODE_D3D11VA || mode == VIDEO_HW_DECODE_NVDEC) && device.api == VIDEO_DEVICE_VULKAN)
-         MEDIA_CHECK("selected CUDA/D3D decoder frames are GPU imported into Vulkan", surface && surface->imported
+      else if (mode == VIDEO_HW_DECODE_NVDEC || (mode == VIDEO_HW_DECODE_D3D11VA && device.api == VIDEO_DEVICE_VULKAN))
+         MEDIA_CHECK("selected CUDA/D3D decoder frames stay GPU imported", surface && surface->imported
                && (surface->import.pixfmt == IMAGE_PIXFMT_YUV8_FP16
                   || surface->import.pixfmt == IMAGE_PIXFMT_YUV10_FP16));
       else if (mode == VIDEO_HW_DECODE_VULKAN)

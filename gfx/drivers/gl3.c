@@ -32,6 +32,7 @@
 #include "../common/gl3_defines.h"
 #include "../gfx_instrument.h"
 #include "../common/gl_common.h"
+#include "../common/gl_nvdec.h"
 #include "../common/rgba16_pack.h"
 #include "../common/spirv_shaders.h"
 
@@ -543,6 +544,9 @@ typedef struct gl3
 #endif
 #ifdef HAVE_GL_PLANAR
    gl_planar_t planar;
+#ifdef HAVE_GL_NVDEC
+   gl_nvdec_t nvdec;
+#endif
    /* A movie frame shown in the core frame's place: converted from
     * the media core's planes, drawn until a core frame comes */
    GLuint movie_texture;
@@ -4580,6 +4584,10 @@ static void *gl3_init(const video_info_t *video)
    gl3_xr_start(gl);
 #endif
 
+#ifdef HAVE_GL_NVDEC
+   gl_nvdec_init(&gl->nvdec, gl->ctx_driver->get_proc_address,
+         config_get_ptr()->uints.video_hw_decode);
+#endif
    if (     (gl->flags & GL3_FLAG_USE_SHARED_CONTEXT)
          && !gl3_core_context_is_mains(gl))
       gl->ctx_driver->bind_hw_render(gl->ctx_data, true);
@@ -4828,12 +4836,19 @@ static void gl3_get_overlay_interface(void *data,
 #endif
 
 #ifdef HAVE_GL_PLANAR
+#ifdef HAVE_GL_NVDEC
+static enum video_texture_update gl3_import_texture(void*, uintptr_t*, const video_frame_import_t*, enum texture_filter_type);
+static bool gl3_media_retire(void*, GLuint);
+#endif
 static void gl3_movie_drop(gl3_t *gl)
 {
    if (gl->movie_texture)
    {
       gl_planar_forget(&gl->planar, gl->movie_texture);
-      glDeleteTextures(1, &gl->movie_texture);
+#ifdef HAVE_GL_NVDEC
+      if (!gl_media_pool_forget(&gl->media_pool, gl->movie_texture, gl3_media_retire, gl))
+#endif
+         glDeleteTextures(1, &gl->movie_texture);
    }
    gl->movie_texture = 0;
    gl->movie_dims    = 0;
@@ -4873,6 +4888,16 @@ static enum video_texture_update gl3_import_movie_frame(void *data,
       gl3_movie_drop(gl);
    if (!f)
       return VIDEO_TEXTURE_UPDATE_DONE;
+#ifdef HAVE_GL_NVDEC
+   if (!VIDEO_FRAME_IMPORT_IS_CPU(f))
+   {
+      uintptr_t texture = gl->movie_texture;
+      enum video_texture_update result = gl3_import_texture(gl, &texture, f, TEXTURE_FILTER_LINEAR);
+      if (result == VIDEO_TEXTURE_UPDATE_DONE)
+      { gl->movie_texture = (GLuint)texture; gl->movie_dims = f->dims; gl->movie_pending = true; }
+      return result;
+   }
+#endif
    if (     !VIDEO_FRAME_IMPORT_IS_CPU(f) || !GL_PLANAR_OK(&gl->planar)
          || !VIDEO_SCALE_W(f->dims) || !VIDEO_SCALE_H(f->dims))
       return VIDEO_TEXTURE_UPDATE_REFUSED;
@@ -4923,6 +4948,9 @@ static void gl3_free(void *data)
    gl3_destroy_resources(gl);
 #ifdef HAVE_GL_PLANAR
    gl3_movie_drop(gl);
+#ifdef HAVE_GL_NVDEC
+   gl_nvdec_free(&gl->nvdec);
+#endif
    gl_planar_free(&gl->planar);
 #endif
    gl3_fp16_forget_all();
@@ -8410,10 +8438,10 @@ static bool gl3_frame(void *data, const void *frame,
 #ifdef HAVE_GL_PLANAR
    if (gl->movie_texture)
    {
-      texture.image         = gl->movie_texture;
+      texture.image         = gl_media_pool_resolve(gl->media_pool, gl->movie_texture);
       texture.dims          = gl->movie_dims;
       texture.padded_dims   = gl->movie_dims;
-      texture.format        = GL_RGBA8;
+      texture.format        = gl3_fp16_is(texture.image) ? GL_RGBA16F : GL_RGBA8;
    }
 #endif
 
@@ -10182,6 +10210,14 @@ static bool gl3_get_device(void *data, video_device_info_t *info)
    if (GL_PLANAR_OK(&gl->planar))
       info->import_formats     |= IMAGE_PIXFMT_I420;
 #endif
+#ifdef HAVE_GL_NVDEC
+   if (gl->nvdec.available)
+   {
+      info->api = VIDEO_DEVICE_OPENGL; info->device = gl;
+      info->decode_backends |= 1u << VIDEO_HW_DECODE_NVDEC;
+      info->import_formats |= IMAGE_PIXFMT_YUV8_FP16 | IMAGE_PIXFMT_YUV10_FP16;
+   }
+#endif
    return format || info->import_formats;
 }
 #endif
@@ -10449,6 +10485,96 @@ static void gl3_hw_context_destroying(void *data)
 }
 #endif
 
+#ifdef HAVE_GL_NVDEC
+static enum video_texture_update gl3_import_texture(void *data, uintptr_t *id,
+      const video_frame_import_t *frame, enum texture_filter_type filter)
+{
+   gl3_t *gl = (gl3_t*)data;
+   GLuint destination;
+   GLint previous;
+   bool made = false, fp16;
+   unsigned width, height;
+   if (gl && id && frame && VIDEO_FRAME_IMPORT_IS_CPU(frame))
+   {
+      struct texture_image image;
+      enum video_texture_update result;
+      memset(&image, 0, sizeof(image));
+      image.width = VIDEO_SCALE_W(frame->dims); image.height = VIDEO_SCALE_H(frame->dims);
+      image.planar = &frame->planar;
+      if (*id) result = gl3_update_texture_internal(gl, *id, &image);
+      else
+      {
+         GLuint texture = 0;
+         gl3_texture_load(gl, &image, filter, &texture);
+         *id = texture;
+         result = texture ? VIDEO_TEXTURE_UPDATE_DONE : VIDEO_TEXTURE_UPDATE_REFUSED;
+      }
+      if (result == VIDEO_TEXTURE_UPDATE_DONE && frame->abandon)
+         frame->abandon(frame->owner, frame->done, frame->done_value);
+      return result;
+   }
+   if (!gl || !id || !frame || !gl->nvdec.decoder
+         || (frame->pixfmt != IMAGE_PIXFMT_YUV8_FP16 && frame->pixfmt != IMAGE_PIXFMT_YUV10_FP16))
+      return VIDEO_TEXTURE_UPDATE_REFUSED;
+   width = VIDEO_SCALE_W(frame->dims); height = VIDEO_SCALE_H(frame->dims);
+   fp16 = frame->output_pixfmt == IMAGE_PIXFMT_FP16;
+   if (!width || !height || (frame->output_pixfmt && !fp16 && frame->output_pixfmt != IMAGE_PIXFMT_8888))
+      return VIDEO_TEXTURE_UPDATE_REFUSED;
+   if (!*id)
+   {
+      GLuint texture = 0;
+      glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
+      glGenTextures(1, &texture); glBindTexture(GL_TEXTURE_2D, texture);
+      glTexImage2D(GL_TEXTURE_2D, 0, fp16 ? GL_RGBA16F : GL_RGBA8, width, height,
+            0, GL_RGBA, fp16 ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE, NULL);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+            filter == TEXTURE_FILTER_NEAREST ? GL_NEAREST : GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
+            filter == TEXTURE_FILTER_NEAREST ? GL_NEAREST : GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+      glBindTexture(GL_TEXTURE_2D, previous);
+      if (!texture || glGetError() != GL_NO_ERROR)
+      { if (texture) glDeleteTextures(1, &texture); return VIDEO_TEXTURE_UPDATE_REFUSED; }
+      *id = texture; made = true;
+   }
+   destination = gl_media_pool_prepare_ex(&gl->media_pool, (GLuint)*id, width, height,
+         gl3_media_referenced, gl, GL_MEDIA_POOL_SWIZZLE | GL_MEDIA_POOL_UNPACK | GL_MEDIA_POOL_MUTABLE_MIPS);
+   if (!destination) return VIDEO_TEXTURE_UPDATE_DROPPED;
+#if defined(HAVE_SLANG)
+   if (!gl3_filter_chain_preserve_history(gl->media_shader_chain, destination)) return VIDEO_TEXTURE_UPDATE_REFUSED;
+#endif
+#if defined(HAVE_GLSL)
+   if (!gl3_media_shader_preserve(gl->media_legacy_shader, destination)) return VIDEO_TEXTURE_UPDATE_REFUSED;
+#endif
+   if (fp16 && !gl3_fp16_reserve()) return VIDEO_TEXTURE_UPDATE_REFUSED;
+   if (!gl_nvdec_convert(&gl->nvdec, &gl->planar, frame, destination, true))
+   {
+      if (made)
+      {
+         GLuint texture = (GLuint)*id;
+         if (!gl_media_pool_forget(&gl->media_pool, texture, gl3_media_retire, gl))
+            glDeleteTextures(1, &texture);
+         *id = 0;
+      }
+      return VIDEO_TEXTURE_UPDATE_REFUSED;
+   }
+   if (fp16)
+   {
+      unsigned i;
+      for (i = 0; i < gl3_fp16_count; i++) if (gl3_fp16_tex[i] == destination) break;
+      if (i == gl3_fp16_count)
+      {
+         gl3_fp16_remember(destination);
+      }
+   }
+   gl_media_pool_publish(gl->media_pool, (GLuint)*id, destination);
+   gl3_media_texture_changed(gl, *id, true);
+   return VIDEO_TEXTURE_UPDATE_DONE;
+}
+#endif
+
 static const video_poke_interface_t gl3_poke_interface = {
    gl3_get_flags,
    gl3_load_texture,
@@ -10531,7 +10657,11 @@ static const video_poke_interface_t gl3_poke_interface = {
 #else
    NULL, /* get_device */
 #endif
+#ifdef HAVE_GL_NVDEC
+   gl3_import_texture,
+#else
    NULL, /* import_texture */
+#endif
    NULL, /* get_last_present_sync */
    NULL, /* record_read */
 #ifdef HAVE_GL_PLANAR

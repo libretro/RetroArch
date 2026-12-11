@@ -8349,7 +8349,8 @@ bool video_driver_movie_refresh(void *user, const video_hw_frame_t *hw)
    enum video_texture_update result;
    (void)user;
    if (!hw)
-      return video_driver_movie_ready(IMAGE_PIXFMT_NV12);
+      return video_driver_movie_ready(IMAGE_PIXFMT_NV12 | IMAGE_PIXFMT_P010
+            | IMAGE_PIXFMT_YUV8_FP16 | IMAGE_PIXFMT_YUV10_FP16);
    if (!video_st->data || !poke || !poke->import_movie_frame)
       return false;
    memset(&f, 0, sizeof(f));

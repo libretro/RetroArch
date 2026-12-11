@@ -725,6 +725,7 @@ typedef struct
    bool movie_cpu;      /* movie_texture holds frames from memory */
    unsigned              import_formats;
    bool                  video_decode;
+   bool                  nvdec_decode;
 #endif
    D3D11DeviceContext    context;
    D3D11RasterizerState  scissor_enabled;
@@ -11507,7 +11508,7 @@ static bool d3d11_planar_plane(D3D11Device device, unsigned w, unsigned h,
 static bool d3d11_planar_convert(d3d11_video_t *d3d11,
       D3D11UnorderedAccessView uav, D3D11ShaderResourceView *views,
       unsigned width, unsigned height, unsigned yuv, bool interleaved,
-      bool swap, bool p010, const video_color_metadata_t *color, bool fp16,
+      bool swap, unsigned sample_kind, const video_color_metadata_t *color, bool fp16,
       const unsigned *region)
 {
    D3D11DeviceContext ctx          = d3d11->context;
@@ -11542,7 +11543,7 @@ static bool d3d11_planar_convert(d3d11_video_t *d3d11,
       f[7] = swap ? 1.0f : 0.0f;
       u[0] = width;
       u[1] = height;
-      u[2] = p010 ? 1 : 0;
+      u[2] = sample_kind;
       u[3] = (yuv & IMAGE_YUV_FLAG_FULL_RANGE) ? 1 : 0;
    }
    ctx->lpVtbl->Unmap(ctx, (D3D11Resource)d3d11->planar_cb, 0);
@@ -11734,6 +11735,7 @@ static int d3d11_import_tex(d3d11_video_t *d3d11, d3d11_import_t *imp,
    D3D11_TEXTURE2D_DESC desc;
    ID3D11Texture2D *tex = NULL;
    unsigned i;
+   bool packed = pixfmt == IMAGE_PIXFMT_YUV8_FP16 || pixfmt == IMAGE_PIXFMT_YUV10_FP16;
 
    for (i = 0; i < imp->num_tex; i++)
       if (imp->tex_handle[i] == handle && imp->slice[i] == slice)
@@ -11746,7 +11748,7 @@ static int d3d11_import_tex(d3d11_video_t *d3d11, d3d11_import_t *imp,
                (HANDLE)(uintptr_t)handle, &d3d11_iid_texture2d, (void**)&tex))))
       return -1;
    tex->lpVtbl->GetDesc(tex, &desc);
-   if (desc.Format != (pixfmt == IMAGE_PIXFMT_P010
+   if (desc.Format != (packed ? DXGI_FORMAT_R16G16B16A16_FLOAT : pixfmt == IMAGE_PIXFMT_P010
                ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12)
          || !w || !h || desc.MipLevels != 1 || desc.SampleDesc.Count != 1
          || slice >= desc.ArraySize || crop_x > desc.Width
@@ -11770,7 +11772,7 @@ static int d3d11_import_tex(d3d11_video_t *d3d11, d3d11_import_t *imp,
    }
    else
       vd.Texture2D.MipLevels = 1;
-   vd.Format                    = pixfmt == IMAGE_PIXFMT_P010
+   vd.Format                    = packed ? DXGI_FORMAT_R16G16B16A16_FLOAT : pixfmt == IMAGE_PIXFMT_P010
       ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R8_UNORM;
    if (FAILED(d3d11->device->lpVtbl->CreateShaderResourceView(d3d11->device,
          (D3D11Resource)tex, &vd, &imp->luma[i])))
@@ -11778,8 +11780,8 @@ static int d3d11_import_tex(d3d11_video_t *d3d11, d3d11_import_t *imp,
    vd.Format                    = pixfmt == IMAGE_PIXFMT_P010
       ? DXGI_FORMAT_R16G16_UNORM : DXGI_FORMAT_R8G8_UNORM;
    if (     !imp->luma[i]
-         || FAILED(d3d11->device->lpVtbl->CreateShaderResourceView(
-               d3d11->device, (D3D11Resource)tex, &vd, &imp->chroma[i])))
+         || (!packed && FAILED(d3d11->device->lpVtbl->CreateShaderResourceView(
+               d3d11->device, (D3D11Resource)tex, &vd, &imp->chroma[i]))))
    {
       Release(imp->luma[i]);
       imp->luma[i]   = NULL;
@@ -11874,8 +11876,8 @@ static enum video_texture_update d3d11_import_texture(void *data,
    int t;
 
    if (     !d3d11 || !id || !f || !d3d11->context4
-         || (f->pixfmt != IMAGE_PIXFMT_NV12
-            && f->pixfmt != IMAGE_PIXFMT_P010)
+         || (f->pixfmt != IMAGE_PIXFMT_NV12 && f->pixfmt != IMAGE_PIXFMT_YUV8_FP16
+            && f->pixfmt != IMAGE_PIXFMT_YUV10_FP16 && f->pixfmt != IMAGE_PIXFMT_P010)
          || !(d3d11->import_formats & f->pixfmt) || !f->image
          || !d3d11_planar_init(d3d11))
       return VIDEO_TEXTURE_UPDATE_REFUSED;
@@ -11943,7 +11945,8 @@ static enum video_texture_update d3d11_import_texture(void *data,
    region[0] = f->crop_x; region[1] = f->crop_y;
    region[2] = 0; region[3] = 0;
    ok       = d3d11_planar_convert(d3d11, uav, views, w, h, f->yuv,
-         true, false, f->pixfmt == IMAGE_PIXFMT_P010, &f->color,
+         true, false, f->pixfmt == IMAGE_PIXFMT_YUV8_FP16 ? 2
+            : f->pixfmt == IMAGE_PIXFMT_YUV10_FP16 ? 3 : f->pixfmt == IMAGE_PIXFMT_P010, &f->color,
          p->texture->desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT,
          imp->array[t] ? region : NULL);
    /* read or not, the producer may have it back */
@@ -12097,7 +12100,15 @@ static void d3d11_frame_import_init(d3d11_video_t *d3d11)
                ? D3D11_VIDEO_DECODE_SHADER_DPB : 0));
    {
       const settings_t *decode_settings = config_get_ptr();
-      if (decode_settings && decode_settings->uints.video_hw_decode != VIDEO_HW_DECODE_AUTO
+      d3d11->nvdec_decode = d3d11->video_decode && d3d11_video_decode_nvdec_available(d3d11->adapter);
+      if (d3d11->nvdec_decode)
+         d3d11->import_formats |= IMAGE_PIXFMT_YUV8_FP16 | IMAGE_PIXFMT_YUV10_FP16;
+      if (decode_settings && decode_settings->uints.video_hw_decode == VIDEO_HW_DECODE_NVDEC)
+      {
+         if (!d3d11->nvdec_decode || !d3d11_video_decode_select_nvdec())
+            d3d11_video_decode_disable();
+      }
+      else if (decode_settings && decode_settings->uints.video_hw_decode != VIDEO_HW_DECODE_AUTO
             && decode_settings->uints.video_hw_decode != VIDEO_HW_DECODE_OFF
             && decode_settings->uints.video_hw_decode != VIDEO_HW_DECODE_D3D11VA)
          d3d11_video_decode_disable();
@@ -12136,6 +12147,7 @@ static bool d3d11_get_device(void *data, video_device_info_t *info)
 #ifdef D3D11_FRAME_IMPORT
    if (d3d11->video_decode)
       info->decode_backends = 1u << VIDEO_HW_DECODE_D3D11VA;
+   if (d3d11->nvdec_decode) info->decode_backends |= 1u << VIDEO_HW_DECODE_NVDEC;
    info->import_formats = d3d11->import_formats;
    /* movie frames in memory, through the planar upload */
    if (d3d11_gfx_supports_texture_format(d3d11, TEXTURE_GPU_FORMAT_YUV420))

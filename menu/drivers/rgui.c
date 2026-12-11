@@ -3388,10 +3388,11 @@ static bool rgui_media_gpu_supported(void)
 {
    video_device_info_t info;
    if (!disp_get_ptr()->dispctx || !video_driver_get_device(&info)
-         || !(info.import_formats & IMAGE_PIXFMT_NV12))
+         || !(info.import_formats & (IMAGE_PIXFMT_NV12 | IMAGE_PIXFMT_P010
+               | IMAGE_PIXFMT_YUV8_FP16 | IMAGE_PIXFMT_YUV10_FP16)))
       return false;
    return info.api == VIDEO_DEVICE_VULKAN || info.api == VIDEO_DEVICE_D3D11
-      || info.api == VIDEO_DEVICE_D3D12;
+      || info.api == VIDEO_DEVICE_D3D12 || info.api == VIDEO_DEVICE_OPENGL;
 }
 
 static void rgui_media_settings_show(void *user)

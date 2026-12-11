@@ -632,4 +632,46 @@ bool d3d11_video_decode_select_nvdec(void)
    rh264_set_hw_backend(&nvd.h264); rh265_set_hw_backend(&nvd.hevc);
    return true;
 }
+/* Cold GL admission: enumerate once, never select another GPU as fallback. */
+bool d3d11_video_decode_nvdec_luid(const uint8_t luid[8], bool enable)
+{
+   typedef HRESULT (WINAPI *create_factory_t)(REFIID, void**);
+   static const GUID iid_factory1 = {0x770aae78,0xf26f,0x4dba,{0xa8,0x29,0x25,0x3c,0x83,0xd1,0xb3,0x87}};
+   HMODULE library = LoadLibraryA("dxgi.dll");
+   IDXGIFactory1 *factory = NULL;
+   create_factory_t create;
+   unsigned i;
+   bool ok = false;
+   if (!library || !luid) { if (library) FreeLibrary(library); return false; }
+   create = (create_factory_t)(void (*)(void))GetProcAddress(library, "CreateDXGIFactory1");
+   if (create && SUCCEEDED(create(&iid_factory1, (void**)&factory)))
+   {
+      for (i = 0; i < 32; i++)
+      {
+         IDXGIAdapter1 *adapter = NULL;
+         DXGI_ADAPTER_DESC1 description;
+         bool match;
+         if (factory->lpVtbl->EnumAdapters1(factory, i, &adapter) != S_OK) break;
+         match = SUCCEEDED(adapter->lpVtbl->GetDesc1(adapter, &description))
+            && !memcmp(&description.AdapterLuid, luid, 8);
+         if (match)
+         {
+            ok = d3d11_video_decode_nvdec_available(adapter);
+            if (ok && enable)
+            {
+               ok = d3d11_video_decode_init_packed_adapter_all(adapter,
+                     IMAGE_PIXFMT_YUV8_FP16 | IMAGE_PIXFMT_YUV10_FP16);
+               if (ok && !d3d11_video_decode_select_nvdec())
+               { d3d11_video_decode_deinit(); ok = false; }
+            }
+         }
+         adapter->lpVtbl->Release(adapter);
+         if (match) break;
+      }
+      factory->lpVtbl->Release(factory);
+   }
+   FreeLibrary(library);
+   return ok;
+}
+
 #endif
