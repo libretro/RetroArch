@@ -38,10 +38,11 @@
 #include <TargetConditionals.h>
 #endif
 
-/* Empty pixels kept around each glyph in its cell. CoreText's glyph
- * bounds are the exact outline, but antialiasing also covers pixels
- * just outside it; without this margin those fall off the left and
- * bottom of the cell and the glyph's curves are cut flat. */
+/* Empty pixels kept around each glyph. CoreText's glyph bounds are
+ * the exact outline, but antialiasing also covers pixels just outside
+ * it; without this margin those are cut off and the glyph's curves
+ * come out flat. The cell is 2 * CT_GLYPH_PADDING larger than the
+ * font size to hold it. */
 #define CT_GLYPH_PADDING 2
 
 typedef struct coretext_face
@@ -98,24 +99,37 @@ static unsigned font_rasterizer_ct_glyph_index(void *data, uint32_t code)
    return (unsigned)glyphs[0] + 1;
 }
 
-/* The missing-glyph mark: a rectangle inset into the cell */
+/* The whole cell is cleared, not only the box a glyph is drawn in: a
+ * quad's linear filter also reads the texels just outside its box */
+static void ct_clear_cell(uint8_t *dst, unsigned pitch,
+      unsigned cell_dims, size_t esz)
+{
+   unsigned r;
+   unsigned cell_w = VIDEO_SCALE_W(cell_dims);
+   unsigned cell_h = VIDEO_SCALE_H(cell_dims);
+   for (r = 0; r < cell_h; r++)
+      memset(dst + (size_t)r * pitch * esz, 0, (size_t)cell_w * esz);
+}
+
+/* The missing-glyph mark: a rectangle inset into a font-size box at
+ * the cell's top left, so the padding leaves its size and advance as
+ * they were */
 static void ct_render_missing(ct_face_t *self, uint8_t *dst,
       unsigned pitch, unsigned cell_dims,
       enum font_atlas_format fmt, struct font_glyph *glyph)
 {
    unsigned r, c;
-   unsigned cell_w = VIDEO_SCALE_W(cell_dims);
-   unsigned cell_h = VIDEO_SCALE_H(cell_dims);
+   unsigned mark_w = VIDEO_SCALE_W(cell_dims) - 2 * CT_GLYPH_PADDING;
+   unsigned mark_h = VIDEO_SCALE_H(cell_dims) - 2 * CT_GLYPH_PADDING;
    bool fmt16      = (fmt == FONT_ATLAS_FORMAT_A16);
    size_t esz      = fmt16 ? sizeof(uint16_t) : sizeof(uint8_t);
 
-   for (r = 0; r < cell_h; r++)
-      memset(dst + (size_t)r * pitch * esz, 0, (size_t)cell_w * esz);
+   ct_clear_cell(dst, pitch, cell_dims, esz);
 
-   if (cell_w >= 6 && cell_h >= 6)
+   if (mark_w >= 6 && mark_h >= 6)
    {
-      unsigned max_r = cell_h - 2;
-      unsigned max_c = cell_w - 2;
+      unsigned max_r = mark_h - 2;
+      unsigned max_c = mark_w - 2;
 
       if (fmt16)
       {
@@ -146,10 +160,10 @@ static void ct_render_missing(ct_face_t *self, uint8_t *dst,
       }
    }
 
-   glyph->dims          = cell_dims;
+   glyph->dims          = VIDEO_SCALE_PACK(mark_w, mark_h);
    glyph->draw_offset_x = 0;
    glyph->draw_offset_y = (int)floor(-self->cached_ascent);
-   glyph->advance_x     = cell_w;
+   glyph->advance_x     = mark_w;
    glyph->advance_y     = 0;
 }
 
@@ -166,7 +180,8 @@ static bool font_rasterizer_ct_render_glyph(void *data, uint32_t code,
    CFStringRef glyph_cfstr;
    CFAttributedStringRef attr_string;
    CTLineRef line;
-   unsigned r, cell_w, cell_h;
+   int left, bottom, right, top;
+   unsigned box_w, box_h;
    ct_face_t *self = (ct_face_t*)data;
    bool fmt16      = (fmt == FONT_ATLAS_FORMAT_A16);
    size_t esz      = fmt16 ? sizeof(uint16_t) : sizeof(uint8_t);
@@ -176,8 +191,6 @@ static bool font_rasterizer_ct_render_glyph(void *data, uint32_t code,
       ct_render_missing(self, dst, pitch, cell_dims, fmt, glyph);
       return true;
    }
-   cell_w    = VIDEO_SCALE_W(cell_dims);
-   cell_h    = VIDEO_SCALE_H(cell_dims);
    glyphs[0] = (CGGlyph)(gi - 1);
 
    /* kCTFontDefaultOrientation was renamed kCTFontOrientationDefault
@@ -188,21 +201,49 @@ static bool font_rasterizer_ct_render_glyph(void *data, uint32_t code,
    CTFontGetAdvancesForGlyphs(self->font_face, (CTFontOrientation)0,
          glyphs, &advance, 1);
 
-   glyph->dims          = cell_dims;
-   /* The glyph is drawn CT_GLYPH_PADDING pixels right of and above the
-    * cell's bottom left corner, in a cell 2 * CT_GLYPH_PADDING larger
-    * than the font size: both offsets move by CT_GLYPH_PADDING so the
-    * glyph lands where it would without the margin. */
-   glyph->draw_offset_x = (int)ceil(bounds.origin.x) - CT_GLYPH_PADDING;
-   glyph->draw_offset_y = (int)floor(-bounds.origin.y)
-      - (int)floor(self->cached_ascent) + 1 - CT_GLYPH_PADDING;
    /* round() is C99; advances are non-negative so floor(x + 0.5)
     * is equivalent */
    glyph->advance_x     = (int)floor(advance.width + 0.5);
    glyph->advance_y     = (int)floor(advance.height + 0.5);
 
-   /* Drawn straight into the cell: rows run top first in memory, as
-    * the atlas's do, and a context writes only its own width of each */
+   /* A blank glyph (a space) has nothing to draw: no box, and none of
+    * the allocations below */
+   if (!(bounds.size.width > 0.0 && bounds.size.height > 0.0))
+   {
+      ct_clear_cell(dst, pitch, cell_dims, esz);
+      glyph->dims          = 0;
+      glyph->draw_offset_x = 0;
+      glyph->draw_offset_y = 0;
+      return true;
+   }
+
+   /* The outline's bounds out to whole pixels; y runs up from the
+    * baseline, as CoreGraphics' does */
+   left   = (int)floor(bounds.origin.x);
+   bottom = (int)floor(bounds.origin.y);
+   right  = (int)ceil(bounds.origin.x + bounds.size.width);
+   top    = (int)ceil(bounds.origin.y + bounds.size.height);
+
+   /* The glyph goes in a box at the cell's top left, as tight as its
+    * outline plus the padding, so a quad covers no more than it must.
+    * The pen sits at a whole pixel in the box: the outline keeps its
+    * fraction of a pixel instead of being snapped onto the grid, and
+    * lands exactly where the font puts it. */
+   box_w = (unsigned)(right - left) + 2 * CT_GLYPH_PADDING;
+   box_h = (unsigned)(top - bottom) + 2 * CT_GLYPH_PADDING;
+   if (box_w > VIDEO_SCALE_W(cell_dims))
+      box_w = VIDEO_SCALE_W(cell_dims);
+   if (box_h > VIDEO_SCALE_H(cell_dims))
+      box_h = VIDEO_SCALE_H(cell_dims);
+
+   glyph->dims          = VIDEO_SCALE_PACK(box_w, box_h);
+   /* The box's top left from the pen, y down from the baseline */
+   glyph->draw_offset_x = left - CT_GLYPH_PADDING;
+   glyph->draw_offset_y = CT_GLYPH_PADDING - bottom - (int)box_h;
+
+   /* Drawn straight into the box: rows run top first in memory, as
+    * the atlas's do, and a context writes only its own width of each,
+    * its y = 0 being the box's bottom row */
    if (fmt16)
    {
       /* 16 bits-per-component DeviceGray, host byte order:
@@ -210,14 +251,14 @@ static bool font_rasterizer_ct_render_glyph(void *data, uint32_t code,
       CGColorSpaceRef gray = CGColorSpaceCreateDeviceGray();
       if (!gray)
          return false;
-      offscreen = CGBitmapContextCreate(dst, cell_w, cell_h,
+      offscreen = CGBitmapContextCreate(dst, box_w, box_h,
             16, (size_t)pitch * 2, gray,
             kCGImageAlphaNone | kCGBitmapByteOrder16Host);
       CGColorSpaceRelease(gray);
    }
    else
       /* 8-bit alpha-only coverage */
-      offscreen = CGBitmapContextCreate(dst, cell_w, cell_h,
+      offscreen = CGBitmapContextCreate(dst, box_w, box_h,
             8, pitch, NULL, kCGImageAlphaOnly);
 
    if (!offscreen)
@@ -252,12 +293,11 @@ static bool font_rasterizer_ct_render_glyph(void *data, uint32_t code,
       return false;
    }
 
-   for (r = 0; r < cell_h; r++)
-      memset(dst + (size_t)r * pitch * esz, 0, (size_t)cell_w * esz);
+   ct_clear_cell(dst, pitch, cell_dims, esz);
 
    CGContextSetTextPosition(offscreen,
-         -bounds.origin.x + CT_GLYPH_PADDING,
-         -bounds.origin.y + CT_GLYPH_PADDING);
+         (CGFloat)(CT_GLYPH_PADDING - left),
+         (CGFloat)(CT_GLYPH_PADDING - bottom));
    CTLineDraw(line, offscreen);
    CFRelease(line);
    CGContextRelease(offscreen);

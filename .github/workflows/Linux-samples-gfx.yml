@@ -2645,6 +2645,13 @@ jobs:
           CFLAGS="-O1 -g -std=c89 -Wall -Wextra -Werror=declaration-after-statement -fsanitize=address,undefined -fno-omit-frame-pointer" python3 samples/gfx/font_atlas_upload/run.py
           CC=x86_64-w64-mingw32-gcc RUNNER=wine python3 samples/gfx/font_atlas_upload/run.py
 
+      - name: CoreText glyphs keep their antialiased edges and land where the font puts them (Linux and mingw + Wine)
+        run: |
+          set -eu
+          . "$GITHUB_WORKSPACE/.github/workflows/scripts/wine-server.sh"
+          CFLAGS="-O1 -g -std=c89 -Wall -Wextra -Werror=declaration-after-statement -fsanitize=address,undefined -fno-omit-frame-pointer" python3 samples/gfx/coretext_glyph_place/run.py
+          CC=x86_64-w64-mingw32-gcc RUNNER=wine python3 samples/gfx/coretext_glyph_place/run.py
+
       - name: D3D10 texture loans and source formats (Linux and mingw + Wine)
         run: |
           set -eu

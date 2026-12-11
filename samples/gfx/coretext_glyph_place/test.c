@@ -1,0 +1,337 @@
+/* The CoreText rasterizer (gfx/drivers_font_renderer/coretext.c),
+ * built against the in-tree Apple stub headers with the CoreGraphics
+ * and CoreText calls it makes faked here.
+ *
+ * The fake CTLineDraw covers the glyph's outline box, plus one pixel of
+ * antialiasing past it on every side, with exact area coverage. For
+ * every glyph shape tried, at fractional bounds on both sides of the
+ * pen and at several sizes, in A8 and A16:
+ *  - nothing the antialiasing covers may fall outside the context
+ *    (a cut glyph edge);
+ *  - the outline must land where the font puts it, to the fraction of
+ *    a pixel, using the glyph's dims and offsets the way a font
+ *    renderer does (box top-left at pen + draw_offset);
+ *  - nothing outside the cell is written, and the whole cell outside
+ *    the glyph's box is clear;
+ *  - a blank glyph draws nothing and the missing-glyph mark keeps
+ *    the font size as its box and advance. */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "gfx/drivers_font_renderer/coretext.c"
+
+#define AA_SPILL 1.0
+
+/* CoreFoundation / CoreText / CoreGraphics stand-ins */
+const CFBooleanRef kCFBooleanTrue = (CFBooleanRef)(void*)&kCFBooleanTrue;
+const CFDictionaryKeyCallBacks kCFTypeDictionaryKeyCallBacks     = { 0 };
+const CFDictionaryValueCallBacks kCFTypeDictionaryValueCallBacks = { 0 };
+const CFStringRef kCTFontAttributeName =
+   (CFStringRef)(void*)&kCTFontAttributeName;
+const CFStringRef kCTForegroundColorFromContextAttributeName =
+   (CFStringRef)(void*)&kCTForegroundColorFromContextAttributeName;
+const CGAffineTransform CGAffineTransformIdentity = { 1, 0, 0, 1, 0, 0 };
+
+static int fake_obj;
+static const void *provider_data;
+static CGDataProviderReleaseDataCallback provider_release;
+static CGRect fake_bounds;
+static CGFloat fake_ascent;
+
+struct CGContext
+{
+   uint8_t *data;
+   size_t w, h, bits, pitch;
+   double pen_x, pen_y;
+};
+static struct CGContext ctx_obj;
+static int ctx_live, ctxs_made, draws;
+static double spill_lost;
+static double drawn_x, drawn_top;  /* outline left / top in the box */
+
+void CFRelease(CFTypeRef p)
+{
+   if (p == (CFTypeRef)&provider_release && provider_release)
+   {
+      provider_release(NULL, provider_data, 0);
+      provider_release = NULL;
+   }
+}
+CFTypeRef CFRetain(CFTypeRef p) { return p; }
+CFStringRef CFStringCreateWithCharacters(CFAllocatorRef a,
+      const UniChar *u, CFIndex n)
+{ (void)a; (void)u; (void)n; return (CFStringRef)(void*)&fake_obj; }
+CFDictionaryRef CFDictionaryCreate(CFAllocatorRef a, const void **k,
+      const void **v, CFIndex n, const CFDictionaryKeyCallBacks *kc,
+      const CFDictionaryValueCallBacks *vc)
+{
+   (void)a; (void)k; (void)v; (void)n; (void)kc; (void)vc;
+   return (CFDictionaryRef)(void*)&fake_obj;
+}
+CFAttributedStringRef CFAttributedStringCreate(CFAllocatorRef a,
+      CFStringRef s, CFDictionaryRef d)
+{ (void)a; (void)s; (void)d; return (CFAttributedStringRef)(void*)&fake_obj; }
+
+CGDataProviderRef CGDataProviderCreateWithData(void *info,
+      const void *data, size_t size, CGDataProviderReleaseDataCallback cb)
+{
+   (void)info; (void)size;
+   provider_data    = data;
+   provider_release = cb;
+   return (CGDataProviderRef)(void*)&provider_release;
+}
+CGFontRef CGFontCreateWithDataProvider(CGDataProviderRef p)
+{ (void)p; return (CGFontRef)(void*)&fake_obj; }
+CTFontRef CTFontCreateWithGraphicsFont(CGFontRef f, CGFloat s,
+      const CGAffineTransform *m, void *d)
+{ (void)f; (void)s; (void)m; (void)d; return (CTFontRef)(void*)&fake_obj; }
+bool CTFontGetGlyphsForCharacters(CTFontRef f, const UniChar *u,
+      CGGlyph *g, CFIndex n)
+{ (void)f; (void)n; g[0] = (CGGlyph)u[0]; return true; }
+CGRect CTFontGetBoundingRectsForGlyphs(CTFontRef f, CTFontOrientation o,
+      const CGGlyph *g, CGRect *r, CFIndex n)
+{ (void)f; (void)o; (void)g; (void)n; *r = fake_bounds; return *r; }
+double CTFontGetAdvancesForGlyphs(CTFontRef f, CTFontOrientation o,
+      const CGGlyph *g, CGSize *adv, CFIndex n)
+{
+   (void)f; (void)o; (void)g; (void)n;
+   adv->width  = fake_bounds.size.width + 1.0;
+   adv->height = 0;
+   return adv->width;
+}
+CGFloat CTFontGetAscent(CTFontRef f)  { (void)f; return fake_ascent; }
+CGFloat CTFontGetDescent(CTFontRef f) { (void)f; return fake_ascent / 4; }
+CGFloat CTFontGetLeading(CTFontRef f) { (void)f; return 0; }
+CGColorSpaceRef CGColorSpaceCreateDeviceGray(void)
+{ return (CGColorSpaceRef)(void*)&fake_obj; }
+void CGColorSpaceRelease(CGColorSpaceRef c) { (void)c; }
+
+CGContextRef CGBitmapContextCreate(void *data, size_t w, size_t h,
+      size_t bits, size_t pitch, CGColorSpaceRef cs, uint32_t info)
+{
+   (void)cs; (void)info;
+   if (ctx_live || !w || !h)
+      return NULL;
+   ctx_obj.data  = (uint8_t*)data;
+   ctx_obj.w     = w;
+   ctx_obj.h     = h;
+   ctx_obj.bits  = bits;
+   ctx_obj.pitch = pitch;
+   ctx_obj.pen_x = ctx_obj.pen_y = 0;
+   ctx_live      = 1;
+   ctxs_made++;
+   return &ctx_obj;
+}
+void CGContextRelease(CGContextRef c) { (void)c; ctx_live = 0; }
+void CGContextSetGrayFillColor(CGContextRef c, CGFloat g, CGFloat a)
+{ (void)c; (void)g; (void)a; }
+void CGContextSetTextMatrix(CGContextRef c, CGAffineTransform m)
+{ (void)c; (void)m; }
+void CGContextSetTextPosition(CGContextRef c, CGFloat x, CGFloat y)
+{ c->pen_x = x; c->pen_y = y; }
+CTLineRef CTLineCreateWithAttributedString(CFAttributedStringRef s)
+{ (void)s; return (CTLineRef)(void*)&fake_obj; }
+
+static double overlap(double a0, double a1, double b0, double b1)
+{
+   double lo = a0 > b0 ? a0 : b0;
+   double hi = a1 < b1 ? a1 : b1;
+   return hi > lo ? hi - lo : 0.0;
+}
+
+/* The outline box and its antialiased fringe, in context coordinates
+ * (y up, row 0 of memory the top), clipped to the context as
+ * CoreGraphics clips; what the clip removes is counted. */
+void CTLineDraw(CTLineRef l, CGContextRef c)
+{
+   size_t x, y;
+   double x0    = c->pen_x + fake_bounds.origin.x;
+   double y0    = c->pen_y + fake_bounds.origin.y;
+   double x1    = x0 + fake_bounds.size.width;
+   double y1    = y0 + fake_bounds.size.height;
+   double fx0   = x0 - AA_SPILL, fx1 = x1 + AA_SPILL;
+   double fy0   = y0 - AA_SPILL, fy1 = y1 + AA_SPILL;
+   double total = (fx1 - fx0) * (fy1 - fy0);
+   double kept  = overlap(fx0, fx1, 0, (double)c->w)
+                * overlap(fy0, fy1, 0, (double)c->h);
+   (void)l;
+
+   draws++;
+   drawn_x    = x0;
+   drawn_top  = y1;
+   spill_lost += total - kept;
+
+   for (y = 0; y < c->h; y++)
+   {
+      uint8_t *row = c->data + (c->h - 1 - y) * c->pitch;
+      for (x = 0; x < c->w; x++)
+      {
+         double cov = overlap(fx0, fx1, (double)x, (double)x + 1)
+                    * overlap(fy0, fy1, (double)y, (double)y + 1);
+         if (cov <= 0)
+            continue;
+         if (c->bits == 16)
+            ((uint16_t*)(void*)row)[x] = (uint16_t)(cov * 65535.0 + 0.5);
+         else
+            row[x] = (uint8_t)(cov * 255.0 + 0.5);
+      }
+   }
+}
+
+static int failures;
+#define CHECK(cond, what) do { if (!(cond)) { failures++; \
+   printf("FAIL  size %g bounds (%g,%g %gx%g) fmt %d: %s\n", size, \
+      fake_bounds.origin.x, fake_bounds.origin.y, \
+      fake_bounds.size.width, fake_bounds.size.height, fmt, what); } } while (0)
+
+#define CANARY 0xA5
+#define MARGIN 8
+
+/* @oversize: the glyph cannot fit the cell, so only where it writes is
+ * judged */
+static void run_one(void *face, double size, int fmt, unsigned code,
+      int oversize)
+{
+   struct font_glyph g;
+   unsigned cell   = font_rasterizer_ct_cell_dims(face);
+   unsigned cw     = VIDEO_SCALE_W(cell), ch = VIDEO_SCALE_H(cell);
+   size_t   esz    = fmt == FONT_ATLAS_FORMAT_A16 ? 2 : 1;
+   unsigned pitch  = cw + 2 * MARGIN;      /* in elements */
+   unsigned rows   = ch + 2 * MARGIN;
+   uint8_t *atlas  = (uint8_t*)malloc((size_t)pitch * rows * esz);
+   uint8_t *cellp  = atlas + ((size_t)MARGIN * pitch + MARGIN) * esz;
+   unsigned gi     = code ? font_rasterizer_ct_glyph_index(face, code) : 0;
+   unsigned x, y, bw, bh;
+   int ok;
+
+   memset(atlas, CANARY, (size_t)pitch * rows * esz);
+   memset(&g, 0, sizeof(g));
+   spill_lost = 0;
+   draws      = 0;
+   ctxs_made  = 0;
+
+   ok = font_rasterizer_ct_render_glyph(face, code, gi, cellp, pitch,
+         cell, (enum font_atlas_format)fmt, &g);
+   CHECK(ok, "render failed");
+   CHECK(!ctx_live, "context left open");
+   bw = VIDEO_SCALE_W(g.dims);
+   bh = VIDEO_SCALE_H(g.dims);
+   CHECK(bw <= cw && bh <= ch, "box larger than the cell");
+
+   /* Nothing outside the cell; nothing inside it but the box */
+   for (y = 0; y < rows; y++)
+      for (x = 0; x < pitch; x++)
+      {
+         size_t   at   = ((size_t)y * pitch + x) * esz;
+         int      in_c = y >= MARGIN && y < MARGIN + ch
+                      && x >= MARGIN && x < MARGIN + cw;
+         int      in_b = y >= MARGIN && y < MARGIN + bh
+                      && x >= MARGIN && x < MARGIN + bw;
+         unsigned v    = atlas[at] | (esz == 2 ? atlas[at + 1] : 0);
+         if (!in_c && (atlas[at] != CANARY
+                  || (esz == 2 && atlas[at + 1] != CANARY)))
+         {
+            CHECK(0, "wrote outside the cell");
+            y = rows;
+            break;
+         }
+         if (in_c && !in_b && v)
+         {
+            CHECK(0, "cell not clear outside the glyph's box");
+            y = rows;
+            break;
+         }
+      }
+
+   if (!gi)
+   {
+      unsigned s = (unsigned)(size > 127 ? 127 : size);
+      CHECK(g.dims == VIDEO_SCALE_PACK(s, s), "missing mark box changed");
+      CHECK(g.advance_x == (int)s, "missing mark advance changed");
+      CHECK(g.draw_offset_x == 0
+            && g.draw_offset_y == (int)floor(-(float)fake_ascent),
+            "missing mark moved");
+   }
+   else if (fake_bounds.size.width <= 0 || fake_bounds.size.height <= 0)
+   {
+      CHECK(g.dims == 0, "blank glyph has a box");
+      CHECK(ctxs_made == 0 && draws == 0, "blank glyph was drawn");
+   }
+   else if (!oversize)
+   {
+      double sx, sy;
+      CHECK(draws == 1, "glyph not drawn");
+      CHECK(spill_lost < 1e-9, "antialiased edge cut off");
+      /* The box's top left is at pen + draw_offset; y down from the
+       * baseline. The outline must be where the font put it. */
+      sx = (double)g.draw_offset_x + drawn_x;
+      sy = (double)g.draw_offset_y + ((double)bh - drawn_top);
+      CHECK(fabs(sx - fake_bounds.origin.x) < 1e-9, "outline moved in x");
+      CHECK(fabs(sy + fake_bounds.origin.y + fake_bounds.size.height)
+            < 1e-9, "outline moved in y");
+   }
+   free(atlas);
+}
+
+int main(void)
+{
+   static const double sizes[]   = { 9, 16, 24, 48, 127, 200 };
+   static const double ascents[] = { 0.77, 1.005, 0.93 };
+   static const double origins[] = { -1.37, -0.5, 0, 0.25, 0.6, 1.0, 2.9 };
+   static const double extents[] = { 0.3, 0.55, 0.8, 1.0 };
+   unsigned si, ai, ox, oy, ex, fmt;
+
+   for (si = 0; si < sizeof(sizes) / sizeof(sizes[0]); si++)
+      for (ai = 0; ai < sizeof(ascents) / sizeof(ascents[0]); ai++)
+         for (fmt = 0; fmt < 2; fmt++)
+   {
+      double size = sizes[si];
+      uint8_t *bytes = (uint8_t*)malloc(4);
+      void *face;
+
+      fake_ascent = ascents[ai] * size;
+      face = font_rasterizer_ct_init(bytes, 4, 0, (float)size);
+      if (!face)
+      {
+         failures++;
+         printf("FAIL  init at size %g\n", size);
+         continue;
+      }
+
+      for (ox = 0; ox < sizeof(origins) / sizeof(origins[0]); ox++)
+         for (oy = 0; oy < sizeof(origins) / sizeof(origins[0]); oy++)
+            for (ex = 0; ex < sizeof(extents) / sizeof(extents[0]); ex++)
+            {
+               double s = size > 127 ? 127 : size;
+               fake_bounds.origin.x    = origins[ox] * s / 10;
+               fake_bounds.origin.y    = origins[oy] * s / 10 - s * 0.2;
+               fake_bounds.size.width  = extents[ex] * s * 0.7 + 0.37;
+               fake_bounds.size.height = extents[ex] * s * 0.95 + 0.41;
+               run_one(face, size, (int)fmt, 'o', 0);
+            }
+
+      /* A glyph larger than the cell: clipped, but inside the cell */
+      fake_bounds.origin.x    = -3.3;
+      fake_bounds.origin.y    = -5.1;
+      fake_bounds.size.width  = size * 2;
+      fake_bounds.size.height = size * 2;
+      run_one(face, size, (int)fmt, 'W', 1);
+
+      fake_bounds.origin.x = fake_bounds.origin.y = 0;
+      fake_bounds.size.width = fake_bounds.size.height = 0;
+      run_one(face, size, (int)fmt, ' ', 0);
+      run_one(face, size, (int)fmt, 0, 0);
+
+      font_rasterizer_ct_free(face);
+   }
+
+   if (failures)
+   {
+      printf("%d failures\n", failures);
+      return 1;
+   }
+   printf("ok    CoreText glyph placement, padding and cell bounds\n");
+   return 0;
+}
