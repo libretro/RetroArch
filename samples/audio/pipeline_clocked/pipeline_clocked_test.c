@@ -11,9 +11,11 @@
  * 48 kHz stereo float out, a ring of the latency setting, a HAL IO
  * period of a quarter of that ring, a core publishing one video frame's
  * worth of int16 at a time, Audio Sync on and rate control on. The
- * driver's write, wait_writable and render callback are modelled on
- * coreaudio.c rather than simplified: whole frames only, a semaphore
- * the callback signals, a bounded wait.
+ * driver's write, its lend pair, wait_writable and render callback
+ * are modelled on coreaudio.c rather than simplified: whole frames
+ * only, a semaphore the callback signals, a bounded wait, the flush
+ * writing into the lent ring. NO_LEND=1 takes the staged write()
+ * instead.
  *
  * Sweeping the latency setting is the point. If the underruns fall off
  * a cliff somewhere, that number is the pipeline's real floor and can
@@ -218,13 +220,10 @@ static void *cdev_init(const char *device, unsigned rate, unsigned latency,
    return &handle;
 }
 
-static ssize_t cdev_write(void *data, const void *buf, size_t len)
+/* A delivery to the device, staged or lent: counted, and while
+ * dev_measure is set, the consumer's answer to the frame stamped */
+static void cdev_delivered(void)
 {
-   size_t samples = len / sizeof(float);
-   size_t written = 0;
-   int    laps    = 8;
-   (void)data; (void)buf;
-
    retro_atomic_fetch_add_size(&dev_writes, 1);
    if (retro_atomic_load_acquire_int(&dev_measure))
    {
@@ -236,6 +235,16 @@ static ssize_t cdev_write(void *data, const void *buf, size_t len)
             consumer_worst_ns = late;
       }
    }
+}
+
+static ssize_t cdev_write(void *data, const void *buf, size_t len)
+{
+   size_t samples = len / sizeof(float);
+   size_t written = 0;
+   int    laps    = 8;
+   (void)data; (void)buf;
+
+   cdev_delivered();
 
    while (samples > 0)
    {
@@ -280,6 +289,40 @@ static size_t cdev_wait_writable(void *data, size_t len)
    return 0;
 }
 
+/* The lend pair, as coreaudio.c's: the ring the render drains, handed
+ * out to its wrap in whole frames, so the flush makes the audio where
+ * the device plays it instead of in a buffer write() then takes */
+static size_t cdev_write_begin(void *data, size_t len, void **region)
+{
+   size_t span = dev_capacity - dev_write_ptr;
+   size_t room = dev_rb_write_avail();
+   (void)data;
+   *region = NULL;
+   if (span > room)
+      span = room;
+   if (span > len / sizeof(float))
+      span = len / sizeof(float);
+   span -= span % CHANNELS;
+   if (!span)
+      return 0;
+   *region = dev_ring + dev_write_ptr;
+   return span * sizeof(float);
+}
+
+static ssize_t cdev_write_end(void *data, size_t len)
+{
+   size_t samples = len / sizeof(float);
+   (void)data;
+   samples -= samples % CHANNELS;
+   if (samples)
+   {
+      cdev_delivered();
+      dev_write_ptr = (dev_write_ptr + samples) & (dev_capacity - 1);
+      retro_atomic_fetch_add_size(&dev_filled, samples);
+   }
+   return (ssize_t)(samples * sizeof(float));
+}
+
 static bool   cdev_stop(void *d)                { (void)d; return true; }
 static bool   cdev_start(void *d, bool s)       { (void)d; (void)s; return true; }
 static bool   cdev_alive(void *d)               { (void)d; return true; }
@@ -311,7 +354,10 @@ static audio_driver_t clocked_driver = {
    cdev_init, cdev_write, cdev_stop, cdev_start, cdev_alive,
    cdev_set_nonblock, cdev_free, cdev_use_float, "clocked", NULL, NULL,
    cdev_write_avail, cdev_buffer_size, NULL /* write_raw */,
-   cdev_wait_writable, cdev_frames_consumed, cdev_underruns
+   cdev_wait_writable, cdev_frames_consumed, cdev_underruns,
+   NULL /* layout */, NULL /* frames_consumed_fallback */,
+   NULL /* device_clock_ppm */, NULL /* thread_grant */,
+   cdev_write_begin, cdev_write_end
 };
 
 /* --- threads --------------------------------------------------------- */
@@ -427,6 +473,10 @@ static bool pipeline_up(unsigned latency_ms)
    retro_atomic_size_init(&dev_underruns, 0);
    retro_atomic_size_init(&dev_pulls, 0);
    retro_atomic_size_init(&dev_silent_samples, 0);
+
+   /* coreaudio.c lends its ring; NO_LEND takes the staged write() */
+   clocked_driver.write_begin = getenv("NO_LEND") ? NULL : cdev_write_begin;
+   clocked_driver.write_end   = getenv("NO_LEND") ? NULL : cdev_write_end;
 
    memset(st, 0, sizeof(*st));
    st->current_audio        = &clocked_driver;
