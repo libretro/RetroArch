@@ -15974,6 +15974,60 @@ static void lane_link_rewind(void)
             shrunk);
 }
 
+/* A rewind-sized LINK block zeroes past its blob: all of it under a
+ * length that cannot be one, else only what the last blob wrote past
+ * this one, the rest of the padding left as it is */
+static void lane_link_padding(void)
+{
+   size_t len         = core_session_bus_state_size(true);
+   unsigned char *buf = len ? (unsigned char*)malloc(len) : NULL;
+   unsigned had       = failures;
+   uint64_t blob      = 0;
+   bool zero          = true;
+   bool stale         = true;
+   size_t i;
+
+   if (!buf || !core_session_bus_get())
+   {
+      CHECK(0, "link padding: no bus");
+      free(buf);
+      return;
+   }
+   memset(buf, 0xAB, len);
+   CHECK(core_session_bus_state_save(buf, len),
+         "link padding: the block was not saved");
+   for (i = 8; i-- > 0; )
+      blob = (blob << 8) | buf[i];
+   if (blob + 8 + 101 > len)
+   {
+      printf("[skip] link padding: no room past the blob\n");
+      free(buf);
+      return;
+   }
+   for (i = 8 + (size_t)blob; i < len; i++)
+      if (buf[i])
+         zero = false;
+   CHECK(zero, "link padding: an unknown length left padding unzeroed");
+   /* the last blob 100 bytes longer */
+   memset(buf + 8 + blob, 0xCD, 100);
+   for (i = 0; i < 8; i++)
+      buf[i] = (unsigned char)((blob + 100) >> (8 * i));
+   buf[len - 1] = 0xEE;
+   CHECK(core_session_bus_state_save(buf, len),
+         "link padding: the block was not saved again");
+   for (i = 8 + (size_t)blob; i < 8 + (size_t)blob + 100; i++)
+      if (buf[i])
+         stale = false;
+   CHECK(stale, "link padding: what the last blob wrote past this one"
+         " was left");
+   CHECK(buf[len - 1] == 0xEE,
+         "link padding: the whole padding was zeroed again");
+   free(buf);
+   if (failures == had)
+      printf("[pass] link padding: an unknown length zeroed the padding,"
+            " a longer last blob only its own bytes\n");
+}
+
 static void lane_link_one(void)
 {
    lane_link_up();
@@ -15981,6 +16035,8 @@ static void lane_link_one(void)
    lane_link_iteration();
    lane_link_exchange(LANE_LINK_EXCHANGE_ONE);
    lane_link_states();
+   /* before the rewind lane sets the ceiling down to what it measured */
+   lane_link_padding();
    lane_link_rewind();
 }
 

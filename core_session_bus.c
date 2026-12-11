@@ -467,20 +467,35 @@ size_t core_session_bus_state_size(bool rewind)
          : link_bus_save_size(core_session_bus_link));
 }
 
-/* Written in place, measured as it is: one walk of the bus */
+/* Written in place, measured as it is: one walk of the bus. Past the
+ * blob, rewind's padding is zero. A rewind block starts zeroed and holds
+ * this block at one place, so its last blob's length is still there:
+ * only the bytes that blob wrote past this one are zeroed, not the whole
+ * padding every frame. A length that cannot be one zeroes all of it. */
 bool core_session_bus_state_save(void *data, size_t len)
 {
    unsigned char *out = (unsigned char*)data;
+   uint64_t was       = 0;
+   size_t was_end     = len;
    size_t blob;
    unsigned i;
 
-   if (     !core_session_bus_link || len < 8
-         || !(blob = link_bus_save_blob(core_session_bus_link, out + 8,
-               len - 8)))
+   if (!core_session_bus_link || len < 8)
       return false;
+   for (i = 8; i-- > 0; )
+      was = (was << 8) | out[i];
+   if (was <= len - 8)
+      was_end = 8 + (size_t)was;
+   if (!(blob = link_bus_save_blob(core_session_bus_link, out + 8, len - 8)))
+   {
+      /* a part may lie past the last blob: the next save zeroes it all */
+      memset(out, 0xFF, 8);
+      return false;
+   }
    for (i = 0; i < 8; i++)
       out[i] = (unsigned char)((uint64_t)blob >> (8 * i));
-   memset(out + 8 + blob, 0, len - 8 - blob);
+   if (was_end > 8 + blob)
+      memset(out + 8 + blob, 0, was_end - 8 - blob);
    return true;
 }
 
