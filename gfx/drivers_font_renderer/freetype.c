@@ -96,10 +96,14 @@ static void font_rasterizer_ft_free(void *data)
 }
 
 static void *font_rasterizer_ft_init(uint8_t *font_data,
-      size_t font_data_len, unsigned face_index, float font_size)
+      size_t font_data_len, void *owner, unsigned face_index,
+      float font_size)
 {
    int glyph_w, glyph_h;
    ft_face_t *self = (ft_face_t*)calloc(1, sizeof(*self));
+
+   /* FreeType reads the bytes in place and keeps none past free() */
+   (void)owner;
 
    if (!self)
       return NULL;
@@ -468,6 +472,5 @@ const font_rasterizer_t freetype_font_rasterizer = {
    font_rasterizer_ft_cell_dims,
    font_rasterizer_ft_get_line_metrics,
    font_renderer_ft_get_default_fonts,
-   "font_renderer_ft",
-   true                        /* borrows_font_data */
+   "font_renderer_ft"
 };

@@ -25,6 +25,12 @@
 #include "../../config.h"
 #endif
 
+/* Before TARGET_OS_IPHONE is read: it is defined here, and only an SDK
+ * header that happens to include this first made it so */
+#ifdef __MACH__
+#include <TargetConditionals.h>
+#endif
+
 #if TARGET_OS_IPHONE
 #include <CoreText/CoreText.h>
 #include <CoreGraphics/CoreGraphics.h>
@@ -32,11 +38,7 @@
 #include <ApplicationServices/ApplicationServices.h>
 #endif
 
-
 #include "../font_driver.h"
-#ifdef __MACH__
-#include <TargetConditionals.h>
-#endif
 
 /* Empty pixels kept around each glyph. CoreText's glyph bounds are
  * the exact outline, but antialiasing also covers pixels just outside
@@ -365,7 +367,8 @@ static void ct_font_data_free(void *info, const void *data, size_t size)
 }
 
 static void *font_rasterizer_ct_init(uint8_t *font_data,
-      size_t font_data_len, unsigned face_index, float font_size)
+      size_t font_data_len, void *owner, unsigned face_index,
+      float font_size)
 {
    float ascent, descent;
    int max_glyph_size;
@@ -380,13 +383,13 @@ static void *font_rasterizer_ct_init(uint8_t *font_data,
    if (!self || !font_data || !font_data_len || font_size < 1.0f)
       goto error;
 
-   /* CoreGraphics reads the shared bytes in place (mapped, where the
-    * file is) under a hold of its own, dropped by its release callback
-    * whenever it is done with them. Only when the lend is declined are
-    * they copied. From here on the provider owns the hold or the copy:
-    * releasing it lets go of them. */
+   /* CoreGraphics reads the lent bytes in place (mapped, where the
+    * file is) under a hold of its own on @owner, dropped by its release
+    * callback whenever it is done with them. Only without an owner to
+    * hold are they copied. From here on the provider owns the hold or
+    * the copy: releasing it lets go of them. */
    {
-      void *hold = font_driver_data_hold(font_data);
+      void *hold = font_driver_data_hold(owner);
       if (hold)
       {
          if (!(dataProvider = CGDataProviderCreateWithData(hold,
@@ -496,8 +499,5 @@ const font_rasterizer_t coretext_font_rasterizer = {
    font_rasterizer_ct_cell_dims,
    font_rasterizer_ct_get_line_metrics,
    font_renderer_ct_get_default_fonts,
-   "font_renderer_ct",
-   true                        /* borrows_font_data: CoreGraphics keeps
-                                * the bytes under a hold of its own, see
-                                * font_rasterizer_ct_init() */
+   "font_renderer_ct"
 };

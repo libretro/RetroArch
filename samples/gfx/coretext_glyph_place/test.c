@@ -15,10 +15,10 @@
  *    the glyph's box is clear;
  *  - a blank glyph draws nothing and the missing-glyph mark keeps
  *    the font size as its box and advance;
- *  - the font's bytes are borrowed: CoreGraphics reads the shared
- *    buffer under a hold that its release callback drops, and copies
- *    them only when the lend is declined; init() never frees what it
- *    was lent, failing or not;
+ *  - the font's bytes are borrowed: CoreGraphics reads the lent
+ *    buffer under a hold on its owner that its release callback drops,
+ *    and copies them only with no owner to hold; init() never frees
+ *    what it was lent, failing or not;
  *  - built with CTFontDrawGlyphs (-DTARGET_OS_IPHONE=1), a glyph makes
  *    no string, attributed string or line; either way the gray color
  *    space is made once per face, not per glyph. */
@@ -44,11 +44,11 @@ const CGAffineTransform CGAffineTransformIdentity = { 1, 0, 0, 1, 0, 0 };
 static int fake_obj;
 static int strings_made, spaces_made;
 static int holds, drops, lend_declined;
-static const uint8_t *shared_bytes;
+static int owner_token;
 
-void *font_driver_data_hold(const uint8_t *data)
+void *font_driver_data_hold(void *owner)
 {
-   if (lend_declined || data != shared_bytes)
+   if (owner != (void*)&owner_token)
       return NULL;
    holds++;
    return (void*)&holds;
@@ -331,12 +331,12 @@ int main(void)
       uint8_t *bytes = (uint8_t*)malloc(4);
       void *face;
 
-      /* The lend declined every other face: CoreGraphics gets a copy */
+      /* No owner every other face: CoreGraphics gets a copy */
       lend_declined = (int)((si + ai + fmt) & 1);
-      shared_bytes  = bytes;
       holds = drops = 0;
       fake_ascent = ascents[ai] * size;
-      face = font_rasterizer_ct_init(bytes, 4, 0, (float)size);
+      face = font_rasterizer_ct_init(bytes, 4,
+            lend_declined ? NULL : (void*)&owner_token, 0, (float)size);
       if (!face)
       {
          failures++;
@@ -408,10 +408,10 @@ int main(void)
    {
       uint8_t *bytes = (uint8_t*)malloc(4);
       double   size  = 0.5;
-      shared_bytes   = bytes;
       lend_declined  = 0;
       holds = drops  = 0;
-      if (font_rasterizer_ct_init(bytes, 4, 0, (float)size)
+      if (font_rasterizer_ct_init(bytes, 4, (void*)&owner_token, 0,
+               (float)size)
             || holds != drops)
       {
          failures++;

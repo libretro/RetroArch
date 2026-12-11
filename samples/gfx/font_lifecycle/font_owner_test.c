@@ -16,6 +16,12 @@
  * thread. A font retired on another thread is handed back to its
  * owner, from several threads at once, and freed there exactly once.
  *
+ * A rasterizer whose API lets go of the bytes on its own schedule
+ * (coretext) takes a hold of its own on the reference it was lent
+ * them with: the hold keeps them past the font's reference, a private
+ * copy's as well as the shared entry's, and is dropped from another
+ * thread. Several threads take, hold, let go and drop at once.
+ *
  * font_driver.c is included rather than linked, for the file cache. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -115,6 +121,51 @@ static void *reader(void *unused)
    return NULL;
 }
 
+/* Takes a reference, holds its bytes, lets the reference go and reads
+ * them under the hold alone, then drops it - as a font made by coretext
+ * and freed before CoreGraphics is done with its bytes */
+static void *lender(void *unused)
+{
+   int i;
+   (void)unused;
+   for (i = 0; i < ROUNDS; i++)
+   {
+      font_file_ref_t *ref = font_file_ref_acquire(file_path);
+      font_file_ref_t *hold;
+      if (!ref)
+      {
+         retro_atomic_fetch_add_int(&readers_bad, 1);
+         continue;
+      }
+      hold = (font_file_ref_t*)font_driver_data_hold(ref);
+      font_file_ref_release(ref);
+      if (     hold != ref
+            || hold->data[0] != 0x5A || hold->data[BYTES - 1] != 0xA5)
+         retro_atomic_fetch_add_int(&readers_bad, 1);
+      font_driver_data_drop(hold);
+   }
+   return NULL;
+}
+
+static void *dropper(void *hold)
+{
+   font_driver_data_drop(hold);
+   return NULL;
+}
+
+static void write_file(void)
+{
+   unsigned char *bytes = (unsigned char*)calloc(1, BYTES);
+   FILE *f              = fopen(file_path, "wb");
+   if (!bytes || !f)
+      exit(1);
+   bytes[0]         = 0x5A;
+   bytes[BYTES - 1] = 0xA5;
+   fwrite(bytes, 1, BYTES, f);
+   fclose(f);
+   free(bytes);
+}
+
 /* --- the video thread's phases --- */
 static font_data_t *video_font;
 static int          video_rebuilt;
@@ -195,17 +246,7 @@ int main(void)
    font_driver_bind_video_state(video_state_get_ptr());
 
    /* 1. One file, taken and let go by several threads at once */
-   {
-      unsigned char *bytes = (unsigned char*)calloc(1, BYTES);
-      FILE *f              = fopen(file_path, "wb");
-      if (!bytes || !f)
-         return 1;
-      bytes[0]         = 0x5A;
-      bytes[BYTES - 1] = 0xA5;
-      fwrite(bytes, 1, BYTES, f);
-      fclose(f);
-      free(bytes);
-   }
+   write_file();
    read_real_files = 1;
    for (i = 0; i < READERS; i++)
       pthread_create(&readers[i], NULL, reader, NULL);
@@ -222,6 +263,55 @@ int main(void)
    CHECK(entry && retro_atomic_load_acquire_int(&entry->refs) == 0
          && !entry->data,
          "once every reference is let go the entry holds no bytes");
+
+   /* 1b. A hold on a font's bytes outlives the font's reference */
+   write_file();
+   read_real_files = 1;
+   {
+      pthread_t        t;
+      void            *hold;
+      font_file_ref_t *copy;
+      font_file_ref_t *ref = font_file_ref_acquire(file_path);
+
+      hold = font_driver_data_hold(ref);
+      CHECK(hold && hold == (void*)entry,
+            "the shared bytes are held by their entry");
+      font_file_ref_release(ref);
+      CHECK(entry->data && entry->data[BYTES - 1] == 0xA5
+            && retro_atomic_load_acquire_int(&entry->refs) == 1,
+            "the hold keeps the bytes once the font's reference is gone");
+      pthread_create(&t, NULL, dropper, hold);
+      pthread_join(t, NULL);
+      CHECK(retro_atomic_load_acquire_int(&entry->refs) == 0
+            && !entry->data,
+            "dropping the hold on another thread lets the bytes go");
+
+      CHECK(!font_driver_data_hold(NULL), "no owner, no hold");
+      /* A reader that finds the entry being read in takes a private
+       * copy: held, it outlives its reference too, and the last drop
+       * frees it (a use after free or a leak under ASan otherwise) */
+      retro_atomic_store_release_int(&entry->refs, FONT_REF_LOADING);
+      copy = font_file_ref_acquire(file_path);
+      retro_atomic_store_release_int(&entry->refs, 0);
+      hold = copy ? font_driver_data_hold(copy) : NULL;
+      CHECK(copy && !copy->path && hold == (void*)copy,
+            "a private copy is held as well");
+      font_file_ref_release(copy);
+      CHECK(hold && ((font_file_ref_t*)hold)->data[BYTES - 1] == 0xA5,
+            "the hold keeps a private copy's bytes");
+      pthread_create(&t, NULL, dropper, hold);
+      pthread_join(t, NULL);
+   }
+   for (i = 0; i < READERS; i++)
+      pthread_create(&readers[i], NULL, (i & 1) ? lender : reader, NULL);
+   for (i = 0; i < READERS; i++)
+      pthread_join(readers[i], NULL);
+   read_real_files = 0;
+   remove(file_path);
+   CHECK(!retro_atomic_load_acquire_int(&readers_bad),
+         "a held byte was not the file's, or a hold was refused");
+   CHECK(retro_atomic_load_acquire_int(&entry->refs) == 0 && !entry->data,
+         "once every hold and reference is let go the entry holds no bytes");
 
    /* 2. A font made on the video thread is that thread's */
    main_font = mk("/tmp/san/main.ttf");

@@ -2,7 +2,9 @@
  * whose file is read on a thread of its own the first time any font
  * needs it. Two fonts on two threads ask for the same fallback at once:
  * the file must be read once and handed to both, and every glyph has to
- * arrive. Run under TSan as well as ASan. */
+ * arrive. While the file is read, the stand-in drawn in a glyph's place
+ * advances one em, as the full-width glyphs a fallback face mostly
+ * draws do, not the width of a cell. Run under TSan as well as ASan. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +26,8 @@ static const uint32_t codes[] = { 0x0416, 0x0414, 0x042F, 0x0436 };
 typedef struct
 {
    int got;
+   int standins;
+   int standins_wide;
 } worker_t;
 
 static void *worker(void *arg)
@@ -49,6 +53,12 @@ static void *worker(void *arg)
          {
             w->got++;
             break;
+         }
+         if (g && !g->dims)
+         {
+            w->standins++;
+            if (g->advance_x != 16)
+               w->standins_wide++;
          }
          usleep(1000);
       }
@@ -98,7 +108,10 @@ int main(void)
 
    CHECK(w[0].got == 4, "font 1 drew every fallback glyph");
    CHECK(w[1].got == 4, "font 2 drew every fallback glyph");
-   printf("  fallback glyphs: %d and %d of 4\n", w[0].got, w[1].got);
+   CHECK(!w[0].standins_wide && !w[1].standins_wide,
+         "a stand-in advances one em");
+   printf("  fallback glyphs: %d and %d of 4, %d stand-ins drawn\n",
+         w[0].got, w[1].got, w[0].standins + w[1].standins);
 
    unlink(link_path);
    rmdir(dir);
