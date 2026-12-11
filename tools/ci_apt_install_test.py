@@ -32,7 +32,13 @@ if args[0]=='update':
     if 'APT::Update::Error-Mode=any' not in args:raise SystemExit('partial updates must be errors')
     if (lists/'stale-index').exists():raise SystemExit('mirror change retained stale indexes')
     if case=='update-fails' or (case=='fallback-update-fails' and state['downloads']):rc=100
-    else:(lists/'index').write_text('fresh')
+    else:
+        # A runner with no Ubuntu source fetches Microsoft's lists alone
+        written=Path(os.environ['APT_SOURCES_DIR'])/'ubuntu.sources'
+        if case=='no-sources' and 'archive.ubuntu.com' not in (written.read_text() if written.exists() else ''):
+            (lists/'packages.microsoft.com_ubuntu_26.04_prod_dists_resolute_main_binary-amd64_Packages').write_text('fresh')
+        else:
+            (lists/'archive.ubuntu.com_ubuntu_dists_noble_main_binary-amd64_Packages.lz4').write_text('fresh')
 elif '--no-download' in args:
     rc=0 if case in ('warm','warm-main') else 100
 elif '--download-only' in args:
@@ -54,7 +60,10 @@ def run_case(case, deb822=False):
         (folder / 'system-lists').mkdir()
         (folder / 'sources.d').mkdir()
         source = folder / 'sources.list'
-        if deb822:
+        if case == 'no-sources':
+            source = folder / 'sources.d' / 'ubuntu.sources'
+            source.write_text('')
+        elif deb822:
             source = folder / 'sources.d' / 'ubuntu.sources'
             source.write_text('Types: deb\nURIs: mirror+file:/etc/apt/apt-mirrors.txt\nSuites: noble noble-updates\nComponents: main universe\n')
         else:
@@ -82,13 +91,20 @@ def run_case(case, deb822=False):
             'build-essential', 'libegl-dev'], env=env, capture_output=True, text=True, timeout=20)
         statefile = folder / 'state.json'
         state = json.loads(statefile.read_text()) if statefile.exists() else {'events': [], 'updates': 0, 'downloads': 0}
-        success = case in ('present', 'warm', 'warm-main', 'cold', 'fallback')
+        success = case in ('present', 'warm', 'warm-main', 'cold', 'fallback', 'no-sources')
         assert (process.returncode == 0) == success, (case, process.stdout, process.stderr)
         if case == 'present':
             assert not state['events']
         elif case in ('warm', 'warm-main'):
             assert state['updates'] == state['downloads'] == 0
             if case == 'warm-main': assert 'https://archive.ubuntu.com/ubuntu' in source.read_text()
+        elif case == 'cold':
+            assert state['updates'] == 1, 'a runner with its sources had them written'
+        elif case == 'no-sources':
+            assert state['updates'] == 2
+            written = source.read_text()
+            assert 'URIs: https://archive.ubuntu.com/ubuntu/' in written
+            assert 'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' in written
         elif case == 'fallback':
             assert state['updates'] == state['downloads'] == 2
             assert 'https://archive.ubuntu.com/ubuntu' in source.read_text()
@@ -106,3 +122,4 @@ if __name__ == '__main__':
     for case in ('present', 'warm', 'warm-main', 'cold', 'fallback', 'update-fails', 'fallback-update-fails', 'install-fails'):
         run_case(case)
         run_case(case, deb822=True)
+    run_case('no-sources', deb822=True)
