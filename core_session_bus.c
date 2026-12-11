@@ -435,6 +435,15 @@ void core_session_bus_up(void)
    core_session_bus_ceiling_bytes = link_bus_save_size(core_session_bus_link)
       + ports * CORE_SESSION_BUS_ALLOWANCE
       * (CORE_SESSION_BUS_QUEUED + RETRO_LINK_MAX_PAYLOAD);
+   /* rewind's allowance in flight, and as much again for a load beside
+    * it, each to every other console: play within it allocates nothing.
+    * Past it the bus still grows as it must. */
+   if (     ports && core_session_bus_consoles > 1
+         && !link_bus_reserve_messages(core_session_bus_link,
+               2 * ports * CORE_SESSION_BUS_ALLOWANCE,
+               core_session_bus_consoles - 1))
+      RARCH_WARN("[Session] The link bus could not reserve its messages up"
+            " front.\n");
 }
 
 size_t core_session_bus_ceiling(void)

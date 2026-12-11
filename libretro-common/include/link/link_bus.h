@@ -76,6 +76,10 @@ struct link_bus_sent              /* one receiver's copy of a message */
 };
 
 link_bus_t *link_bus_new(unsigned consoles);
+/* Free room made up front for messages in flight of any size, each to
+ * up to receivers ports: sends and loads within it make no block. A
+ * payload takes the smallest free cell that holds it. */
+bool link_bus_reserve_messages(link_bus_t *b, size_t messages, size_t receivers);
 void link_bus_free(link_bus_t *b);
 
 /* The interface calls, made by the console named */

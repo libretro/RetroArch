@@ -1770,6 +1770,49 @@ static size_t fx_save(void)
 
 /* fx_bus's state, loaded into a new bus with the same ports attached, dumps
  * the same */
+/* Room reserved up front: a message of every size and a load beside
+ * them make no block, a small payload taking a larger cell. Without the
+ * reserve the first send makes one. Journal off, as in RetroArch. */
+static void reserved_room_makes_no_block(void)
+{
+   static unsigned char blob[65536];
+   unsigned char buf[RETRO_LINK_MAX_PAYLOAD];
+   uint64_t blocks;
+   size_t n;
+   unsigned i;
+
+   memset(buf, 0x5A, sizeof(buf));
+   fx_two(61440, 61440);
+   link_bus_set_journal(fx_bus, false);
+   CHECK(link_bus_reserve_messages(fx_bus, 16, 1));
+   blocks = counts().blocks;
+   fx_begin();
+   CHECK(adv(1, fx_h[1][0], 0, 0, 0, NULL, NULL));
+   CHECK(adv(0, fx_h[0][0], 0, 2048, 0, NULL, NULL));
+   CHECK(snd(0, 0, 100, 1, NULL, 0));
+   for (i = 0; i < 7; i++)
+      CHECK(snd(0, 0, 100, 1, buf, (size_t)64 << i));
+   frame();
+   n = link_bus_save_size(fx_bus);
+   CHECK(n > 0 && n <= sizeof(blob));
+   CHECK(link_bus_save_blob(fx_bus, blob, sizeof(blob)) == n);
+   CHECK(link_bus_load(fx_bus, blob, n));
+   CHECK(link_bus_save_blob(fx_bus, blob + n, sizeof(blob) - n) == n
+         && !memcmp(blob, blob + n, n));
+   CHECK(counts().blocks == blocks);
+   fx_free();
+
+   fx_two(61440, 61440);
+   link_bus_set_journal(fx_bus, false);
+   blocks = counts().blocks;
+   fx_begin();
+   CHECK(adv(1, fx_h[1][0], 0, 0, 0, NULL, NULL));
+   CHECK(adv(0, fx_h[0][0], 0, 2048, 0, NULL, NULL));
+   CHECK(snd(0, 0, 100, 1, buf, 4));
+   CHECK(counts().blocks != blocks);
+   fx_free();
+}
+
 static bool fx_reloads(void)
 {
    static char dump_a[4096], dump_b[4096];
@@ -4489,6 +4532,7 @@ static const struct
    void (*run)(void);
 } tests[] = {
    { "attach_handles",                       attach_handles },
+   { "reserved_room_makes_no_block",         reserved_room_makes_no_block },
    { "attach_matches_port_list",             attach_matches_port_list },
    { "unknown_flag_bits_ignored",            unknown_flag_bits_ignored },
    { "null_and_foreign_handles",             null_and_foreign_handles },

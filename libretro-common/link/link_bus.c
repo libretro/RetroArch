@@ -300,6 +300,58 @@ static void link_bus_give(struct link_bus_pool *pool, void *ptr)
    pool->count++;
 }
 
+/* The cell pool for a payload of len bytes */
+static unsigned link_bus_cell_class(size_t len)
+{
+   unsigned cell = 0;
+   while (((size_t)64 << cell) < len)
+      cell++;
+   return cell;
+}
+
+/* The smallest cell pool from cell up with a cell free, or LINK_BUS_CELLS:
+ * a payload takes a larger cell rather than make a block for its own */
+static unsigned link_bus_cell_pick(const link_bus_t *b, unsigned cell)
+{
+   for (; cell < LINK_BUS_CELLS; cell++)
+      if (b->pools[cell].count)
+         return cell;
+   return LINK_BUS_CELLS;
+}
+
+/* Free cells for need[c] payloads of each pool c, a payload taking its
+ * own pool or a larger one: a block is made only for what the free
+ * cells of its pool and those above it cannot hold */
+static bool link_bus_reserve_cells(link_bus_t *b, const size_t *need)
+{
+   size_t wanted = 0, free_above = 0;
+   unsigned c    = LINK_BUS_CELLS;
+   while (c-- > 0)
+   {
+      wanted     += need[c];
+      free_above += b->pools[c].count;
+      if (wanted > free_above)
+      {
+         size_t more = wanted - free_above;
+         if (!link_bus_reserve(b, &b->pools[c], b->pools[c].count + more))
+            return false;
+         free_above += more;
+      }
+   }
+   return true;
+}
+
+bool link_bus_reserve_messages(link_bus_t *b, size_t messages, size_t receivers)
+{
+   if (!b)
+      return false;
+   if (receivers && messages > (size_t)-1 / receivers)
+      return false;
+   return    link_bus_reserve(b, &b->pools[LINK_BUS_CELLS - 1], messages)
+          && link_bus_reserve(b, &b->pools[LINK_BUS_POOL_MSG], messages)
+          && link_bus_reserve(b, &b->pools[LINK_BUS_POOL_ENTRY], messages * receivers);
+}
+
 static bool link_bus_journal_room(link_bus_t *b, size_t n)
 {
    size_t cap = b->journal_cap ? b->journal_cap : 16;
@@ -1925,10 +1977,12 @@ bool link_bus_send(link_bus_t *b, unsigned console, retro_link_port_t *h, uint64
    if (to != RETRO_LINK_BROADCAST && (to > p->seen || to == link_bus_index(b, p)))
       return false;
    n = to == RETRO_LINK_BROADCAST ? p->seen : 1;
-   while (((size_t)64 << cell) < len)
-      cell++;
-   if (     !link_bus_reserve(b, &b->pools[cell], 1)
-         || !link_bus_reserve(b, &b->pools[LINK_BUS_POOL_MSG], 1)
+   cell = link_bus_cell_class(len);
+   if (     link_bus_cell_pick(b, cell) == LINK_BUS_CELLS
+         && !link_bus_reserve(b, &b->pools[cell], 1))
+      return false;
+   cell = link_bus_cell_pick(b, cell);
+   if (     !link_bus_reserve(b, &b->pools[LINK_BUS_POOL_MSG], 1)
          || !link_bus_reserve(b, &b->pools[LINK_BUS_POOL_ENTRY], n)
          || (b->journaling && !link_bus_journal_room(b, n)))
       return false;
@@ -3113,13 +3167,12 @@ static bool link_bus_read_entry(link_bus_t *b, struct link_bus_in *in,
    uint64_t srate  = link_bus_get_u(in, 8);
    size_t len      = (size_t)link_bus_get_u(in, 4);
    const unsigned char *payload = link_bus_get_bytes(in, len);
-   unsigned cell   = 0;
+   unsigned cell;
    if (     in->bad || state > LINK_BUS_REJOIN || seen > 1 || from >= in->recs || rank >= n
          || index >= LINK_BUS_MAX_BUS_PORTS || len > RETRO_LINK_MAX_PAYLOAD
          || (state != LINK_BUS_LANDED && !rate))
       return false;
-   while (((size_t)64 << cell) < len)
-      cell++;
+   cell = link_bus_cell_class(len);
    if (in->pass == LINK_BUS_CHECK)
    {
       in->need[cell]++;
@@ -3131,6 +3184,8 @@ static bool link_bus_read_entry(link_bus_t *b, struct link_bus_in *in,
       struct link_bus_msg *m   = (struct link_bus_msg*)link_bus_take(&b->pools[LINK_BUS_POOL_MSG]);
       struct link_bus_entry *e = (struct link_bus_entry*)link_bus_take(&b->pools[LINK_BUS_POOL_ENTRY]);
       m->from        = link_bus_listed(b, in, from);
+      /* link_bus_reserve_cells left a cell here or above for each */
+      cell           = link_bus_cell_pick(b, cell);
       m->cell        = (unsigned char*)link_bus_take(&b->pools[cell]);
       m->cell_pool   = cell;
       m->len         = len;
@@ -3444,9 +3499,10 @@ bool link_bus_load(link_bus_t *b, const void *buf, size_t len)
    in.pass = LINK_BUS_CHECK;
    if (!link_bus_read(b, &in, buf, len))
       return false;
-   for (i = 0; i < LINK_BUS_POOLS; i++)
-      if (!link_bus_reserve(b, &b->pools[i], in.need[i]))
-         return false;
+   if (     !link_bus_reserve_cells(b, in.need)
+         || !link_bus_reserve(b, &b->pools[LINK_BUS_POOL_MSG], in.need[LINK_BUS_POOL_MSG])
+         || !link_bus_reserve(b, &b->pools[LINK_BUS_POOL_ENTRY], in.need[LINK_BUS_POOL_ENTRY]))
+      return false;
    in.pass = LINK_BUS_MAKE;
    if (!link_bus_read(b, &in, buf, len))
    {
