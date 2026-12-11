@@ -4037,7 +4037,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
                *(const struct retro_system_av_info*)data;
             session_info        = video_state_get_ptr()->av_info;
             session_info.timing = runloop_st->consoles[0].av_info.timing;
-            core_session_av_changed(0);
+            core_session_av_changed(0, true);
             return runloop_set_system_av_info(&session_info);
          }
 #endif
@@ -4252,7 +4252,7 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
             own->base_width   = in_geom->base_width;
             own->base_height  = in_geom->base_height;
             own->aspect_ratio = in_geom->aspect_ratio;
-            core_session_av_changed(0);
+            core_session_av_changed(0, false);
             break;
          }
 #endif

@@ -226,7 +226,7 @@ static bool core_session_bring_up(runloop_state_t *runloop_st, unsigned k)
    if (rec->failed)
       return false;
    core->retro_get_system_av_info(&rec->av_info);
-   core_session_av_changed(k);
+   core_session_av_changed(k, true);
 
    core_set_default_callbacks(&rec->callbacks);
    rec->callbacks.frame_cb        = video_driver_frame_slot[slot];
@@ -698,20 +698,24 @@ void core_session_game_loaded(void)
 
 #ifdef CORE_SESSION_STARTS
 /* The mix has no resampler of its own: a console off console 0's rate
- * is left out */
+ * is left out, and is heard again once it is back on it */
 static void core_session_rates(runloop_state_t *runloop_st)
 {
+   double rate = runloop_st->consoles[0].av_info.timing.sample_rate;
    unsigned k;
 
    core_session_rates_moved = false;
    for (k = 1; k < core_session_count; k++)
-      if (     runloop_st->consoles[k].av_info.timing.sample_rate
-            != runloop_st->consoles[0].av_info.timing.sample_rate)
+   {
+      if (runloop_st->consoles[k].av_info.timing.sample_rate != rate)
          audio_driver_session_leave_out(k);
+      else
+         audio_driver_session_take_in(k);
+   }
 }
 #endif
 
-void core_session_av_changed(unsigned console)
+void core_session_av_changed(unsigned console, bool timing)
 {
 #ifdef CORE_SESSION_STARTS
    const struct retro_game_geometry *geom =
@@ -723,10 +727,13 @@ void core_session_av_changed(unsigned console)
          || geom->max_height > VIDEO_SCALE_H(cell))
       core_session_repack = true;
    /* checked between iterations: a shared core option moves every
-    * console's rate in one */
-   core_session_rates_moved = true;
+    * console's rate in one. SET_GEOMETRY, which a core can send every
+    * frame, moves no rate. */
+   if (timing)
+      core_session_rates_moved = true;
 #else
    (void)console;
+   (void)timing;
 #endif
 }
 
@@ -1040,12 +1047,12 @@ static bool core_session_environment_inst(unsigned console, unsigned cmd,
          rec->av_info.geometry.base_width   = geom->base_width;
          rec->av_info.geometry.base_height  = geom->base_height;
          rec->av_info.geometry.aspect_ratio = geom->aspect_ratio;
-         core_session_av_changed(console);
+         core_session_av_changed(console, false);
          return true;
       }
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO):
          rec->av_info = *(const struct retro_system_av_info*)data;
-         core_session_av_changed(console);
+         core_session_av_changed(console, true);
          return true;
       /* SET_HW_SHARED_CONTEXT is 44 too, with the experimental bit */
       case CORE_SESSION_ENV_BASE(RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS):

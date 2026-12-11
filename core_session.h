@@ -59,8 +59,9 @@ void core_session_game_loaded(void);
 bool core_session_poll(void);
 
 /* After a console's SET_GEOMETRY or SET_SYSTEM_AV_INFO: a max past the
- * cell re-packs the session frame at the next poll. */
-void core_session_av_changed(unsigned console);
+ * cell re-packs the session frame at the next poll; with @timing (its
+ * SET_SYSTEM_AV_INFO) the rates are checked there too. */
+void core_session_av_changed(unsigned console, bool timing);
 
 bool core_session_up(void);
 

@@ -1544,6 +1544,8 @@ void audio_driver_session_resize(void);
 void audio_driver_session_end(void);
 /* @console's sound is not s16 stereo at console 0's rate */
 void audio_driver_session_leave_out(unsigned console);
+/* @console's sound is back at console 0's rate: heard from its cursor */
+void audio_driver_session_take_in(unsigned console);
 
 /**
  * audio_driver_callback:

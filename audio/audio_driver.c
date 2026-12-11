@@ -10499,6 +10499,14 @@ void audio_driver_session_leave_out(unsigned console)
       audio_driver_st.session_left_out |= 1u << console;
 }
 
+/* A left-out console's cursor kept counting its frames, so it adds in
+ * step with the others again */
+void audio_driver_session_take_in(unsigned console)
+{
+   if (console < AUDIO_SESSION_CONSOLES)
+      audio_driver_st.session_left_out &= ~(1u << console);
+}
+
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
 /* Every slot's samples while a session runs */
 #define AUDIO_DRIVER_SESSION(audio_st) ((audio_st)->session_consoles >= 2)

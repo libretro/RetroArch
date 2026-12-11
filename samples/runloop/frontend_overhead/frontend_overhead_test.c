@@ -14184,6 +14184,17 @@ static void lane_session_geometry(void)
             " console 2's queued frames were lost");
    }
 
+   /* console 3 back on console 0's rate is heard again */
+   {
+      audio_driver_state_t *audio_st = audio_state_get_ptr();
+      *grow_rate = 44100;
+      for (i = 17; i < 19; i++)
+         lane_session_geometry_step(i);
+      CHECK(!(audio_st->session_left_out & (1u << 2)),
+            "session geometry: console 3 back at console 0's rate stayed"
+            " out of the mix");
+   }
+
    /* a re-pack while every console duplicates: their last frames are
     * packed into the new fallback and the map merged at that present */
    {
@@ -14208,7 +14219,7 @@ static void lane_session_geometry(void)
             "session geometry: a re-pack waited for a console's next frame");
       /* SET_GEOMETRY at the same aspect while duplicating: a duplicate */
       gen = video_st->views_gen;
-      core_session_av_changed(1);
+      core_session_av_changed(1, false);
       video_driver_session_present();
       CHECK(video_st->views_gen == gen && !video_st->session_map_dirty,
             "session geometry: an unchanged aspect packed a duplicate");
@@ -14218,7 +14229,8 @@ static void lane_session_geometry(void)
             " frame, 200x150 kept it, 400x300 re-packed it once to"
             " 802x602, 48 kHz on every console kept them in the mix, 32 kHz"
             " on console 3 alone left it out, 96 kHz on console 1 lost no"
-            " frames and 44.1 kHz shrank the mix back, a re-pack"
+            " frames and 44.1 kHz shrank the mix back, console 3 rejoined"
+            " at 44.1 kHz, a re-pack"
             " with every console duplicating packed and merged\n");
 #endif
 }
