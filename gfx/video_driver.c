@@ -13069,6 +13069,8 @@ void video_driver_session_present(void)
          video_st->pix_fmt);
    unsigned pitch                 = video_st->session_fallback_pitch;
    uint8_t *target                = NULL;
+   unsigned every                 = (1u << video_st->session_consoles) - 1;
+   unsigned keep;
    bool own;
 
    /* a changed map packs too: a re-pack moves the cells under it */
@@ -13093,15 +13095,17 @@ void video_driver_session_present(void)
             cached_dims == dims ? cached_pitch : pitch);
       return;
    }
-   own = target == (uint8_t*)video_st->session_fallback;
-   video_driver_session_pack(video_st, target, pitch, bpp, own,
-         own ? video_st->session_fallback_held & ~video_st->session_fresh
-             : 0);
+   own  = target == (uint8_t*)video_st->session_fallback;
+   keep = own ? video_st->session_fallback_held & ~video_st->session_fresh
+              : 0;
+   /* a map change alone over a fallback that holds every cell: nothing
+    * to pack */
+   if (keep != every)
+      video_driver_session_pack(video_st, target, pitch, bpp, own, keep);
    /* packed there, every console's cell holds its frame; a fresh one
     * that went to a lend leaves its fallback cell behind */
    if (own)
-      video_st->session_fallback_held =
-            (1u << video_st->session_consoles) - 1;
+      video_st->session_fallback_held = every;
    else
       video_st->session_fallback_held &= ~video_st->session_fresh;
    if (video_st->session_map_dirty)
