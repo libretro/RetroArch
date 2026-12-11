@@ -88,6 +88,9 @@ void core_session_bus_end(void);
  * blob, the empty bus plus an allowance per port that joins a bus */
 void core_session_bus_up(void);
 size_t core_session_bus_ceiling(void);
+/* Off by default: the sends of this bus and every bus made after are
+ * recorded for link_bus_journal while on */
+void core_session_bus_set_journal(bool on);
 #ifdef DEBUG
 void core_session_bus_set_ceiling(size_t bytes);
 #endif

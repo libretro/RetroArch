@@ -64,6 +64,8 @@ static void fx_new(unsigned n, link_sched_run_t run)
    fx_bus   = link_bus_new(n);
    fx_sched = link_sched_new(fx_bus);
    CHECK(fx_bus != NULL && fx_sched != NULL);
+   /* run_frame_resets_journal reads what was sent */
+   link_bus_set_journal(fx_bus, true);
    for (c = 0; c < n; c++)
    {
       fx_c[c].index = c;

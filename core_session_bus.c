@@ -68,6 +68,8 @@ static bool core_session_bus_recable;
 static unsigned core_session_bus_told;
 static retro_link_attach_t core_session_bus_sched_attach;
 static size_t core_session_bus_ceiling_bytes;
+/* each bus made records its sends: for a test that reads them */
+static bool core_session_bus_journaling;
 
 static struct core_session_bus_port *core_session_bus_port_find(
       unsigned console, unsigned number)
@@ -167,9 +169,16 @@ bool core_session_bus_create(unsigned consoles, link_sched_run_t run)
          core_session_bus_end();
          return false;
       }
+   link_bus_set_journal(core_session_bus_link, core_session_bus_journaling);
    core_session_bus_consoles = consoles;
    runloop_state_get_ptr()->consoles_wrapped |= RUNLOOP_CONSOLES_LINK;
    return true;
+}
+
+void core_session_bus_set_journal(bool on)
+{
+   core_session_bus_journaling = on;
+   link_bus_set_journal(core_session_bus_link, on);
 }
 
 bool core_session_bus_ask(unsigned console, void *data)

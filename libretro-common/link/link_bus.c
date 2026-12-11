@@ -241,6 +241,7 @@ struct link_bus
    unsigned console_count;
    bool held_back;       /* link_bus_group made a join wait: step_end forms the buses again */
    bool released;
+   bool journaling;      /* link_bus_set_journal: sends recorded */
 };
 
 /* The counts a blob holds: all but blocks */
@@ -1929,7 +1930,7 @@ bool link_bus_send(link_bus_t *b, unsigned console, retro_link_port_t *h, uint64
    if (     !link_bus_reserve(b, &b->pools[cell], 1)
          || !link_bus_reserve(b, &b->pools[LINK_BUS_POOL_MSG], 1)
          || !link_bus_reserve(b, &b->pools[LINK_BUS_POOL_ENTRY], n)
-         || !link_bus_journal_room(b, n))
+         || (b->journaling && !link_bus_journal_room(b, n)))
       return false;
 
    if (p->promise_valid && tick < p->promise)
@@ -1970,19 +1971,25 @@ bool link_bus_send(link_bus_t *b, unsigned console, retro_link_port_t *h, uint64
       e->msg         = m;
       e->landing     = RETRO_LINK_UNBOUNDED;
       e->seq         = b->sends;
-      e->journal_gen = b->journal_gen;
-      e->journal     = b->journal_len;
       e->seen        = false;
-      j               = &b->journal[b->journal_len++];
-      j->from_console = p->console;
-      j->from_port    = p->port;
-      j->to_console   = q->console;
-      j->to_port      = q->port;
-      j->stamp        = tick;
-      j->landing      = e->landing;
-      j->len          = len;
-      memset(j->head, 0, sizeof(j->head));
-      memcpy(j->head, m->cell, len < sizeof(j->head) ? len : sizeof(j->head));
+      /* unrecorded: a generation the journal never has */
+      e->journal_gen = b->journal_gen - 1;
+      e->journal     = 0;
+      if (b->journaling)
+      {
+         e->journal_gen  = b->journal_gen;
+         e->journal      = b->journal_len;
+         j               = &b->journal[b->journal_len++];
+         j->from_console = p->console;
+         j->from_port    = p->port;
+         j->to_console   = q->console;
+         j->to_port      = q->port;
+         j->stamp        = tick;
+         j->landing      = e->landing;
+         j->len          = len;
+         memset(j->head, 0, sizeof(j->head));
+         memcpy(j->head, m->cell, len < sizeof(j->head) ? len : sizeof(j->head));
+      }
       link_bus_route(b, p, q, e, at, from_at);
    }
    b->sends++;
@@ -2325,6 +2332,15 @@ void link_bus_frame_resume(link_bus_t *b, unsigned console)
 bool link_bus_resume_pending(const link_bus_t *b, unsigned console)
 {
    return b && console < b->console_count && b->consoles[console].resume;
+}
+
+void link_bus_set_journal(link_bus_t *b, bool on)
+{
+   if (!b || b->journaling == on)
+      return;
+   b->journaling  = on;
+   b->journal_len = 0;
+   b->journal_gen++;
 }
 
 void link_bus_journal_reset(link_bus_t *b)

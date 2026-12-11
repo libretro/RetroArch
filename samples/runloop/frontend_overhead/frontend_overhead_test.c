@@ -16331,6 +16331,8 @@ int main(int argc, char *argv[])
       {
          const char *name = getenv("HARNESS_LINK");
          unsigned c;
+         /* lane_link_sent reads the bus's journal */
+         core_session_bus_set_journal(true);
          for (c = 0; c < sizeof(lane_link_cases)
                / sizeof(lane_link_cases[0]); c++)
             if (name && !strcmp(name, lane_link_cases[c].name))

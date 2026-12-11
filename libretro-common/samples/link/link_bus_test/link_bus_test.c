@@ -11,6 +11,15 @@
 
 #include <link/link_bus.h>
 
+/* Every bus here records its sends: the journal's checks read them */
+static link_bus_t *fx_bus_new(unsigned consoles)
+{
+   link_bus_t *b = link_bus_new(consoles);
+   link_bus_set_journal(b, true);
+   return b;
+}
+#define link_bus_new(consoles) fx_bus_new(consoles)
+
 static int failures;
 #define CHECK(cond) do { if (!(cond)) { fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
 
@@ -1128,6 +1137,11 @@ static void send_results(void)
    CHECK(link_bus_recv(fx_bus, 1, fx_h[1][0], NULL, NULL, buf, &len) && len == 0);
    len = sizeof(buf);
    CHECK(!link_bus_recv(fx_bus, 1, fx_h[1][0], NULL, NULL, buf, &len) && len == 0);
+   /* off, a send is made and nothing recorded */
+   link_bus_set_journal(fx_bus, false);
+   CHECK(snd(0, 0, 200, 1, buf, 4));
+   CHECK(link_bus_journal(fx_bus, j, 4) == 0);
+   link_bus_set_journal(fx_bus, true);
    frame();
 
    CHECK(link_bus_uncable(fx_bus, 0, 0));

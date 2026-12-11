@@ -113,6 +113,9 @@ void link_bus_frame_start(link_bus_t *b, unsigned console);
 void link_bus_frame_end(link_bus_t *b, unsigned console);
 void link_bus_step_end(link_bus_t *b);
 void link_bus_journal_reset(link_bus_t *b);
+/* Off from link_bus_new: each send is recorded for link_bus_journal only
+ * while on. Turning it on or off starts the journal over. */
+void link_bus_set_journal(link_bus_t *b, bool on);
 
 /* Saves inside an advance. set_flags keeps a console's core flags, of which
  * RETRO_LINK_SAVE_IN_ADVANCE counts. A load leaves a console saved inside an

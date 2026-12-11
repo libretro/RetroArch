@@ -449,6 +449,8 @@ static bool link_harness_session(struct link_harness *h)
          || !(h->consoles = (link_console_t*)calloc(n, sizeof(*h->consoles)))
          || !(h->targets = (uint64_t*)calloc(2 * (size_t)n, sizeof(*h->targets))))
       return false;
+   /* its scenarios read what was sent */
+   link_bus_set_journal(h->bus, true);
    h->retargets = h->targets + n;
    link_sched_set_pick(h->sched, h->pick, h->seed);
    link_sched_set_done(h->sched, link_console_done);
