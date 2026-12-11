@@ -936,6 +936,10 @@ VIDEO_NOINLINE static const struct font_glyph *font_cache_miss(
       +  (size_t)VIDEO_SCALE_H(slot->glyph.atlas_pos) * c->atlas.width)
       * esz;
 
+   if (rast->atlas_bind)
+      rast->atlas_bind(face, c->atlas.buffer,
+            VIDEO_SCALE_PACK(c->atlas.width, c->atlas.height),
+            c->atlas.format);
    if (!rast->render_glyph(face, code, gi, dst, c->atlas.width,
             c->cell_dims, c->atlas.format, &slot->glyph))
    {

@@ -371,5 +371,6 @@ const font_rasterizer_t stb_font_rasterizer = {
    font_rasterizer_stb_cell_dims,
    font_rasterizer_stb_get_line_metrics,
    font_renderer_stb_get_default_fonts,
-   "font_renderer_stb"
+   "font_renderer_stb",
+   NULL                        /* atlas_bind */
 };

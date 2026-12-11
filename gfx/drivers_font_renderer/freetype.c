@@ -472,5 +472,6 @@ const font_rasterizer_t freetype_font_rasterizer = {
    font_rasterizer_ft_cell_dims,
    font_rasterizer_ft_get_line_metrics,
    font_renderer_ft_get_default_fonts,
-   "font_renderer_ft"
+   "font_renderer_ft",
+   NULL                        /* atlas_bind */
 };

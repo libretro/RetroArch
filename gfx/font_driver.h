@@ -135,6 +135,15 @@ typedef struct font_rasterizer
          unsigned *face_index);
 
    const char *ident;
+
+   /* Optional. Where the atlas is, before each render_glyph(): its
+    * buffer, its size (VIDEO_SCALE_PACK) with rows that many samples
+    * wide, and its format. A rasterizer that draws through an object
+    * made over the samples (a CoreGraphics context) makes one for the
+    * atlas and keeps it until the atlas moves, rather than one per
+    * glyph. */
+   void (*atlas_bind)(void *face, uint8_t *buffer, unsigned dims,
+         enum font_atlas_format fmt);
 } font_rasterizer_t;
 
 /* A hold on the bytes lent to a rasterizer's init(), by the @owner it

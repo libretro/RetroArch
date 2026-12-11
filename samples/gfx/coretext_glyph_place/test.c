@@ -21,7 +21,11 @@
  *    what it was lent, failing or not;
  *  - built with CTFontDrawGlyphs (-DTARGET_OS_IPHONE=1), a glyph makes
  *    no string, attributed string or line; either way the gray color
- *    space is made once per face, not per glyph. */
+ *    space is made once per face, not per glyph;
+ *  - every glyph is drawn twice: into a context of its own, and into
+ *    the one context bound over the whole atlas, clipped to its box.
+ *    The two must come out byte for byte the same, and the bound one
+ *    must make no context. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -69,8 +73,10 @@ struct CGContext
    uint8_t *data;
    size_t w, h, bits, pitch;
    double pen_x, pen_y;
+   /* The clip, in context coordinates; the whole context without one */
+   double clip_x0, clip_y0, clip_x1, clip_y1;
+   int saved;
 };
-static struct CGContext ctx_obj;
 static int ctx_live, ctxs_made, draws;
 static double spill_lost;
 static double drawn_x, drawn_top;  /* outline left / top in the box */
@@ -137,20 +143,39 @@ void CGColorSpaceRelease(CGColorSpaceRef c) { (void)c; }
 CGContextRef CGBitmapContextCreate(void *data, size_t w, size_t h,
       size_t bits, size_t pitch, CGColorSpaceRef cs, uint32_t info)
 {
+   struct CGContext *c;
    (void)cs; (void)info;
-   if (ctx_live || !w || !h)
+   if (!w || !h || !(c = (struct CGContext*)calloc(1, sizeof(*c))))
       return NULL;
-   ctx_obj.data  = (uint8_t*)data;
-   ctx_obj.w     = w;
-   ctx_obj.h     = h;
-   ctx_obj.bits  = bits;
-   ctx_obj.pitch = pitch;
-   ctx_obj.pen_x = ctx_obj.pen_y = 0;
-   ctx_live      = 1;
+   c->data    = (uint8_t*)data;
+   c->w       = w;
+   c->h       = h;
+   c->bits    = bits;
+   c->pitch   = pitch;
+   c->clip_x1 = (double)w;
+   c->clip_y1 = (double)h;
+   ctx_live++;
    ctxs_made++;
-   return &ctx_obj;
+   return c;
 }
-void CGContextRelease(CGContextRef c) { (void)c; ctx_live = 0; }
+void CGContextRelease(CGContextRef c) { ctx_live--; free(c); }
+void CGContextSaveGState(CGContextRef c) { c->saved++; }
+void CGContextRestoreGState(CGContextRef c)
+{
+   c->saved--;
+   c->clip_x0 = c->clip_y0 = 0;
+   c->clip_x1 = (double)c->w;
+   c->clip_y1 = (double)c->h;
+}
+void CGContextClipToRect(CGContextRef c, CGRect r)
+{
+   if (r.origin.x > c->clip_x0) c->clip_x0 = r.origin.x;
+   if (r.origin.y > c->clip_y0) c->clip_y0 = r.origin.y;
+   if (r.origin.x + r.size.width  < c->clip_x1)
+      c->clip_x1 = r.origin.x + r.size.width;
+   if (r.origin.y + r.size.height < c->clip_y1)
+      c->clip_y1 = r.origin.y + r.size.height;
+}
 void CGContextSetGrayFillColor(CGContextRef c, CGFloat g, CGFloat a)
 { (void)c; (void)g; (void)a; }
 void CGContextSetTextMatrix(CGContextRef c, CGAffineTransform m)
@@ -168,20 +193,24 @@ static double overlap(double a0, double a1, double b0, double b1)
 }
 
 /* The outline box and its antialiased fringe, in context coordinates
- * (y up, row 0 of memory the top), clipped to the context as
- * CoreGraphics clips; what the clip removes is counted. */
+ * (y up, row 0 of memory the top), clipped to the clip as CoreGraphics
+ * clips; what the clip removes is counted. Where the outline landed is
+ * kept relative to the clip's bottom left: the glyph's box. */
 static void fake_draw(CGContextRef c)
 {
    size_t x, y;
-   double x0    = c->pen_x + fake_bounds.origin.x;
-   double y0    = c->pen_y + fake_bounds.origin.y;
+   /* Worked relative to the clip's (whole-pixel) corner, so the same
+    * glyph comes out to the same bits wherever its box is */
+   double ox    = c->clip_x0, oy = c->clip_y0;
+   double cw    = c->clip_x1 - ox, ch = c->clip_y1 - oy;
+   double x0    = (c->pen_x - ox) + fake_bounds.origin.x;
+   double y0    = (c->pen_y - oy) + fake_bounds.origin.y;
    double x1    = x0 + fake_bounds.size.width;
    double y1    = y0 + fake_bounds.size.height;
    double fx0   = x0 - AA_SPILL, fx1 = x1 + AA_SPILL;
    double fy0   = y0 - AA_SPILL, fy1 = y1 + AA_SPILL;
    double total = (fx1 - fx0) * (fy1 - fy0);
-   double kept  = overlap(fx0, fx1, 0, (double)c->w)
-                * overlap(fy0, fy1, 0, (double)c->h);
+   double kept  = overlap(fx0, fx1, 0, cw) * overlap(fy0, fy1, 0, ch);
 
    draws++;
    drawn_x    = x0;
@@ -191,10 +220,14 @@ static void fake_draw(CGContextRef c)
    for (y = 0; y < c->h; y++)
    {
       uint8_t *row = c->data + (c->h - 1 - y) * c->pitch;
+      double   ry  = (double)y - oy;
       for (x = 0; x < c->w; x++)
       {
-         double cov = overlap(fx0, fx1, (double)x, (double)x + 1)
-                    * overlap(fy0, fy1, (double)y, (double)y + 1);
+         double rx  = (double)x - ox;
+         double cov = overlap(fx0, fx1, rx, rx + 1)
+                    * overlap(fy0, fy1, ry, ry + 1)
+                    * overlap(0, cw, rx, rx + 1)
+                    * overlap(0, ch, ry, ry + 1);
          if (cov <= 0)
             continue;
          if (c->bits == 16)
@@ -240,13 +273,33 @@ static void run_one(void *face, double size, int fmt, unsigned code,
    size_t   esz    = fmt == FONT_ATLAS_FORMAT_A16 ? 2 : 1;
    unsigned pitch  = cw + 2 * MARGIN;      /* in elements */
    unsigned rows   = ch + 2 * MARGIN;
-   uint8_t *atlas  = (uint8_t*)malloc((size_t)pitch * rows * esz);
+   size_t   bytes  = (size_t)pitch * rows * esz;
+   uint8_t *atlas  = (uint8_t*)malloc(bytes);
+   uint8_t *alone  = (uint8_t*)malloc(bytes);
    uint8_t *cellp  = atlas + ((size_t)MARGIN * pitch + MARGIN) * esz;
    unsigned gi     = code ? font_rasterizer_ct_glyph_index(face, code) : 0;
    unsigned x, y, bw, bh;
-   int ok;
+   struct font_glyph g_alone;
+   int ok, alone_draws;
 
-   memset(atlas, CANARY, (size_t)pitch * rows * esz);
+   /* Into a context of the glyph's own: no atlas bound */
+   font_rasterizer_ct_atlas_bind(face, NULL, 0,
+         (enum font_atlas_format)fmt);
+   memset(atlas, CANARY, bytes);
+   memset(&g_alone, 0, sizeof(g_alone));
+   draws = 0;
+   ok    = font_rasterizer_ct_render_glyph(face, code, gi, cellp, pitch,
+         cell, (enum font_atlas_format)fmt, &g_alone);
+   CHECK(ok, "render into a context of its own failed");
+   CHECK(!ctx_live, "a glyph's own context left open");
+   alone_draws = draws;
+   memcpy(alone, atlas, bytes);
+
+   /* Into the atlas's context */
+   font_rasterizer_ct_atlas_bind(face, atlas,
+         VIDEO_SCALE_PACK(pitch, rows), (enum font_atlas_format)fmt);
+   CHECK(ctx_live == 1, "no context made for the atlas");
+   memset(atlas, CANARY, bytes);
    memset(&g, 0, sizeof(g));
    spill_lost = 0;
    draws      = 0;
@@ -255,7 +308,12 @@ static void run_one(void *face, double size, int fmt, unsigned code,
    ok = font_rasterizer_ct_render_glyph(face, code, gi, cellp, pitch,
          cell, (enum font_atlas_format)fmt, &g);
    CHECK(ok, "render failed");
-   CHECK(!ctx_live, "context left open");
+   CHECK(ctxs_made == 0, "a context made for a glyph with an atlas bound");
+   CHECK(ctx_live == 1, "the atlas's context let go");
+   CHECK(draws == alone_draws, "drawn a different number of times");
+   CHECK(!memcmp(alone, atlas, bytes)
+         && !memcmp(&g, &g_alone, sizeof(g)),
+         "the atlas's context drew differently from the glyph's own");
    bw = VIDEO_SCALE_W(g.dims);
    bh = VIDEO_SCALE_H(g.dims);
    CHECK(bw <= cw && bh <= ch, "box larger than the cell");
@@ -312,6 +370,10 @@ static void run_one(void *face, double size, int fmt, unsigned code,
       CHECK(fabs(sy + fake_bounds.origin.y + fake_bounds.size.height)
             < 1e-9, "outline moved in y");
    }
+   /* Let go of the atlas before its buffer goes */
+   font_rasterizer_ct_atlas_bind(face, NULL, 0,
+         (enum font_atlas_format)fmt);
+   free(alone);
    free(atlas);
 }
 

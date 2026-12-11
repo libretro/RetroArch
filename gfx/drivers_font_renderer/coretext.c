@@ -67,6 +67,13 @@ typedef struct coretext_face
    float cached_ascent;
    /* The cell every glyph is drawn into, packed. */
    unsigned cell_dims;
+   /* One context over the whole atlas, drawn into for every glyph and
+    * made again only when the atlas moves (it grows, or the video
+    * driver places it); the buffer, size and format it was made for */
+   CGContextRef atlas_ctx;
+   uint8_t *atlas_base;
+   unsigned atlas_dims;
+   enum font_atlas_format atlas_fmt;
 } ct_face_t;
 
 static void font_rasterizer_ct_free(void *data)
@@ -81,6 +88,8 @@ static void font_rasterizer_ct_free(void *data)
    if (self->attr_dict)
       CFRelease(self->attr_dict);
 #endif
+   if (self->atlas_ctx)
+      CGContextRelease(self->atlas_ctx);
    if (self->gray)
       CGColorSpaceRelease(self->gray);
    free(self);
@@ -185,6 +194,58 @@ static void ct_render_missing(ct_face_t *self, uint8_t *dst,
    glyph->advance_y     = 0;
 }
 
+/* A context drawing coverage into @w x @h samples at @dst, rows @pitch
+ * samples apart (top first in memory, y = 0 the bottom row), in the
+ * fill color the glyphs are drawn in */
+static CGContextRef ct_context_create(ct_face_t *self, uint8_t *dst,
+      unsigned w, unsigned h, unsigned pitch, enum font_atlas_format fmt)
+{
+   CGContextRef ctx;
+
+   if (fmt == FONT_ATLAS_FORMAT_A16)
+   {
+      /* 16 bits-per-component DeviceGray, host byte order:
+       * white-on-transparent gray is 16-bit coverage */
+      if (!self->gray && !(self->gray = CGColorSpaceCreateDeviceGray()))
+         return NULL;
+      ctx = CGBitmapContextCreate(dst, w, h, 16, (size_t)pitch * 2,
+            self->gray, kCGImageAlphaNone | kCGBitmapByteOrder16Host);
+   }
+   else
+      /* 8-bit alpha-only coverage */
+      ctx = CGBitmapContextCreate(dst, w, h, 8, pitch, NULL,
+            kCGImageAlphaOnly);
+
+   if (!ctx)
+      return NULL;
+   /* Full-white coverage in the gray context, ignored by the
+    * alpha-only one */
+   CGContextSetGrayFillColor(ctx, 1.0f, 1.0f);
+   CGContextSetTextMatrix(ctx, CGAffineTransformIdentity);
+   return ctx;
+}
+
+static void font_rasterizer_ct_atlas_bind(void *data, uint8_t *buffer,
+      unsigned dims, enum font_atlas_format fmt)
+{
+   ct_face_t *self = (ct_face_t*)data;
+
+   if (     self->atlas_ctx
+         && self->atlas_base == buffer
+         && self->atlas_dims == dims
+         && self->atlas_fmt  == fmt)
+      return;
+   if (self->atlas_ctx)
+      CGContextRelease(self->atlas_ctx);
+   /* Without it, each glyph makes a context of its own */
+   self->atlas_ctx  = buffer ? ct_context_create(self, buffer,
+         VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), VIDEO_SCALE_W(dims),
+         fmt) : NULL;
+   self->atlas_base = buffer;
+   self->atlas_dims = dims;
+   self->atlas_fmt  = fmt;
+}
+
 static bool font_rasterizer_ct_render_glyph(void *data, uint32_t code,
       unsigned gi, uint8_t *dst, unsigned pitch, unsigned cell_dims,
       enum font_atlas_format fmt, struct font_glyph *glyph)
@@ -193,6 +254,8 @@ static bool font_rasterizer_ct_render_glyph(void *data, uint32_t code,
    CGRect bounds;
    CGSize advance;
    CGContextRef offscreen;
+   CGRect box;
+   bool own_ctx;
 #ifdef CT_DRAW_GLYPHS
    CGPoint pen;
 #else
@@ -269,72 +332,86 @@ static bool font_rasterizer_ct_render_glyph(void *data, uint32_t code,
    glyph->draw_offset_x = left - CT_GLYPH_PADDING;
    glyph->draw_offset_y = CT_GLYPH_PADDING - bottom - (int)box_h;
 
-   /* Drawn straight into the box: rows run top first in memory, as
-    * the atlas's do, and a context writes only its own width of each,
-    * its y = 0 being the box's bottom row */
-   if (fmt16)
+   /* Drawn straight into the atlas: into the context over all of it,
+    * clipped to the glyph's box, when there is one and the cell is in
+    * it; otherwise into a context of the box's own. Rows run top first
+    * in memory, and CoreGraphics' y = 0 is the bottom row. */
+   own_ctx = true;
+   box.origin.x    = 0;
+   box.origin.y    = 0;
+   box.size.width  = (CGFloat)box_w;
+   box.size.height = (CGFloat)box_h;
+   if (     self->atlas_ctx
+         && self->atlas_fmt == fmt
+         && pitch == VIDEO_SCALE_W(self->atlas_dims)
+         && dst >= self->atlas_base)
    {
-      /* 16 bits-per-component DeviceGray, host byte order:
-       * white-on-transparent gray is 16-bit coverage */
-      if (!self->gray && !(self->gray = CGColorSpaceCreateDeviceGray()))
-         return false;
-      offscreen = CGBitmapContextCreate(dst, box_w, box_h,
-            16, (size_t)pitch * 2, self->gray,
-            kCGImageAlphaNone | kCGBitmapByteOrder16Host);
+      size_t at   = (size_t)(dst - self->atlas_base) / esz;
+      unsigned cx = (unsigned)(at % pitch);
+      unsigned cy = (unsigned)(at / pitch);
+      if (     cx + box_w <= pitch
+            && cy + box_h <= VIDEO_SCALE_H(self->atlas_dims))
+      {
+         own_ctx      = false;
+         box.origin.x = (CGFloat)cx;
+         box.origin.y = (CGFloat)(VIDEO_SCALE_H(self->atlas_dims)
+               - cy - box_h);
+      }
    }
+   if (own_ctx)
+      offscreen = ct_context_create(self, dst, box_w, box_h, pitch, fmt);
    else
-      /* 8-bit alpha-only coverage */
-      offscreen = CGBitmapContextCreate(dst, box_w, box_h,
-            8, pitch, NULL, kCGImageAlphaOnly);
-
+      offscreen = self->atlas_ctx;
    if (!offscreen)
       return false;
 
-   /* The fill color the glyph is drawn in: full-white coverage in the
-    * gray context, ignored by the alpha-only one */
-   CGContextSetGrayFillColor(offscreen, 1.0f, 1.0f);
-   CGContextSetTextMatrix(offscreen, CGAffineTransformIdentity);
-
-#ifdef CT_DRAW_GLYPHS
-   ct_clear_cell(dst, pitch, cell_dims, esz);
-
-   pen.x = (CGFloat)(CT_GLYPH_PADDING - left);
-   pen.y = (CGFloat)(CT_GLYPH_PADDING - bottom);
-   CTFontDrawGlyphs(self->font_face, glyphs, &pen, 1, offscreen);
-#else
-
+#ifndef CT_DRAW_GLYPHS
    /* Each CF/CT allocation is checked: passing NULL onwards or
     * CFRelease(NULL) would crash rather than fail. Nothing is
     * written to the cell until all of them are had. */
-   if (!(glyph_cfstr = CFStringCreateWithCharacters(NULL, utf16, utf16_len)))
+   line = NULL;
+   if ((glyph_cfstr = CFStringCreateWithCharacters(NULL, utf16,
+               utf16_len)))
    {
-      CGContextRelease(offscreen);
-      return false;
+      attr_string = CFAttributedStringCreate(NULL, glyph_cfstr,
+            self->attr_dict);
+      CFRelease(glyph_cfstr);
+      if (attr_string)
+      {
+         line = CTLineCreateWithAttributedString(attr_string);
+         CFRelease(attr_string);
+      }
    }
-   attr_string = CFAttributedStringCreate(NULL, glyph_cfstr, self->attr_dict);
-   CFRelease(glyph_cfstr);
-   if (!attr_string)
-   {
-      CGContextRelease(offscreen);
-      return false;
-   }
-   line = CTLineCreateWithAttributedString(attr_string);
-   CFRelease(attr_string);
    if (!line)
    {
-      CGContextRelease(offscreen);
+      if (own_ctx)
+         CGContextRelease(offscreen);
       return false;
    }
+#endif
 
    ct_clear_cell(dst, pitch, cell_dims, esz);
 
+   if (!own_ctx)
+   {
+      CGContextSaveGState(offscreen);
+      CGContextClipToRect(offscreen, box);
+   }
+#ifdef CT_DRAW_GLYPHS
+   pen.x = box.origin.x + (CGFloat)(CT_GLYPH_PADDING - left);
+   pen.y = box.origin.y + (CGFloat)(CT_GLYPH_PADDING - bottom);
+   CTFontDrawGlyphs(self->font_face, glyphs, &pen, 1, offscreen);
+#else
    CGContextSetTextPosition(offscreen,
-         (CGFloat)(CT_GLYPH_PADDING - left),
-         (CGFloat)(CT_GLYPH_PADDING - bottom));
+         box.origin.x + (CGFloat)(CT_GLYPH_PADDING - left),
+         box.origin.y + (CGFloat)(CT_GLYPH_PADDING - bottom));
    CTLineDraw(line, offscreen);
    CFRelease(line);
 #endif
-   CGContextRelease(offscreen);
+   if (own_ctx)
+      CGContextRelease(offscreen);
+   else
+      CGContextRestoreGState(offscreen);
    return true;
 }
 
@@ -499,5 +576,6 @@ const font_rasterizer_t coretext_font_rasterizer = {
    font_rasterizer_ct_cell_dims,
    font_rasterizer_ct_get_line_metrics,
    font_renderer_ct_get_default_fonts,
-   "font_renderer_ct"
+   "font_renderer_ct",
+   font_rasterizer_ct_atlas_bind
 };
