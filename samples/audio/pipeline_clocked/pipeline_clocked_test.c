@@ -46,6 +46,7 @@
 #include <unistd.h>
 #include <time.h>
 #ifdef __linux__
+#include <fcntl.h>
 #include <sys/syscall.h>
 #endif
 
@@ -324,29 +325,52 @@ static retro_atomic_int_t adj_on = RETRO_ATOMIC_INT_INITIALIZER(0);
 static double             cons_adj_sum;
 static long               cons_adj_n;
 
-/* How long thread @tid has waited, runnable, for a CPU, in ns: what a
- * host busy with other work took from it. 0 where the kernel does not
- * say (not Linux, or no schedstat). */
-static long long thread_cpu_wait_ns(int tid)
+/* Thread @tid's schedstat, opened once for every read of a run: -1
+ * where the kernel does not say (not Linux, no schedstat, no tid) */
+static int thread_cpu_wait_open(int tid)
 {
 #ifdef __linux__
    char path[64];
-   long long run = 0, wait = 0;
-   FILE *f;
+   if (tid <= 0)
+      return -1;
    snprintf(path, sizeof(path), "/proc/self/task/%d/schedstat", tid);
-   if (!(f = fopen(path, "r")))
-      return 0;
-   if (fscanf(f, "%lld %lld", &run, &wait) != 2)
-      wait = 0;
-   fclose(f);
-   return wait;
+   return open(path, O_RDONLY | O_CLOEXEC);
 #else
    (void)tid;
+   return -1;
+#endif
+}
+
+static void thread_cpu_wait_close(int *fd)
+{
+   if (*fd >= 0)
+      close(*fd);
+   *fd = -1;
+}
+
+/* How long the thread behind @fd has waited, runnable, for a CPU, in
+ * ns: what a host busy with other work took from it. One pread from
+ * the start, so the read itself sits as little as it can outside the
+ * window it brackets. 0 for -1. */
+static long long thread_cpu_wait_ns(int fd)
+{
+#ifdef __linux__
+   char      buf[96];
+   long long run = 0, wait = 0;
+   ssize_t   len;
+   if (fd < 0 || (len = pread(fd, buf, sizeof(buf) - 1, 0)) <= 0)
+      return 0;
+   buf[len] = '\0';
+   if (sscanf(buf, "%lld %lld", &run, &wait) != 2)
+      return 0;
+   return wait;
+#else
+   (void)fd;
    return 0;
 #endif
 }
 
-/* The kernel's id of the calling thread, for thread_cpu_wait_ns(); 0
+/* The kernel's id of the calling thread, for thread_cpu_wait_open(); 0
  * where there is none, which that reads as no wait */
 static int thread_id(void)
 {
@@ -357,8 +381,9 @@ static int thread_id(void)
 #endif
 }
 
-/* The consumer's thread id, for thread_cpu_wait_ns() */
-static retro_atomic_int_t consumer_tid;
+/* The consumer's thread id, for thread_cpu_wait_open(); 0 until the
+ * running consumer has set it */
+static retro_atomic_int_t consumer_tid = RETRO_ATOMIC_INT_INITIALIZER(0);
 
 static void *consumer(void *arg)
 {
@@ -1143,21 +1168,14 @@ static void pass_case(double seconds)
  * first frames back the same way. */
 static unsigned ff_exit_failures;
 
-/* What the core and, threaded, the consumer have waited for a CPU */
-static long long fixture_cpu_wait_ns(int core_tid, bool with_consumer)
-{
-   long long ns = thread_cpu_wait_ns(core_tid);
-   if (with_consumer)
-      ns += thread_cpu_wait_ns(retro_atomic_load_acquire_int(&consumer_tid));
-   return ns;
-}
 
 static bool ff_exit_once(bool inline_path, unsigned pace, bool paused,
       unsigned *held, double *worst, double *host)
 {
    audio_driver_state_t *st = &audio_driver_st;
    runloop_state_t      *rs = runloop_state_get_ptr();
-   int       core_tid  = thread_id();
+   int       core_fd   = thread_cpu_wait_open(thread_id());
+   int       cons_fd   = -1;
    pthread_t cons, dev;
    size_t    per_frame = (size_t)(CORE_RATE / FPS);
    long      step_ns   = (long)(1e9 / FPS);
@@ -1171,6 +1189,7 @@ static bool ff_exit_once(bool inline_path, unsigned pace, bool paused,
    {
       printf("ff_exit: fixture failed\n");
       ff_exit_failures++;
+      thread_cpu_wait_close(&core_fd);
       return false;
    }
    config_get_ptr()->bools.audio_pipeline_fill_cap = true;
@@ -1213,11 +1232,15 @@ static bool ff_exit_once(bool inline_path, unsigned pace, bool paused,
          audio_driver_fastforward_end();
          AUDIO_FLAGS_CLEAR(st, AUDIO_FLAG_NONBLOCK);
       }
+      /* Running for two phases, the consumer has set its id */
+      if (phase == 2 && !inline_path)
+         cons_fd = thread_cpu_wait_open(
+               retro_atomic_load_acquire_int(&consumer_tid));
       for (i = 0; i < n; i++)
       {
          struct timespec now, t0, t1;
          double ms;
-         long long waited = 0;
+         long long core_w = 0, cons_w = 0;
          clock_gettime(CLOCK_MONOTONIC, &now);
          if ((now.tv_sec - next.tv_sec) * 1000000000L
                + (now.tv_nsec - next.tv_nsec) > period)
@@ -1227,7 +1250,10 @@ static bool ff_exit_once(bool inline_path, unsigned pace, bool paused,
          next.tv_nsec %= 1000000000L;
          clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
          if (phase == 2)
-            waited = -fixture_cpu_wait_ns(core_tid, !inline_path);
+         {
+            core_w = -thread_cpu_wait_ns(core_fd);
+            cons_w = -thread_cpu_wait_ns(cons_fd);
+         }
          clock_gettime(CLOCK_MONOTONIC, &t0);
          audio_driver_publish_runloop();
          retro_atomic_store_release_int(&st->pipe_first_publish, 1);
@@ -1235,19 +1261,29 @@ static bool ff_exit_once(bool inline_path, unsigned pace, bool paused,
             audio_driver_submit(st, 1.0f, frame_audio, per_frame * 2,
                   false, false, phase == 1, true);
          clock_gettime(CLOCK_MONOTONIC, &t1);
-         /* Time the core or the consumer spent ready to run but without
-          * a CPU, between the two reads around t0 and t1, is the
-          * host's, not the pipe's */
          if (phase == 2)
-            waited += fixture_cpu_wait_ns(core_tid, !inline_path);
+         {
+            cons_w += thread_cpu_wait_ns(cons_fd);
+            core_w += thread_cpu_wait_ns(core_fd);
+         }
          audio_driver_pipeline_signal(st);
          ms = (t1.tv_sec - t0.tv_sec) * 1000.0
             + (t1.tv_nsec - t0.tv_nsec) / 1e6;
          if (phase == 2)
          {
-            if (waited / 1e6 > *host)
-               *host = waited / 1e6;
-            ms -= waited / 1e6;
+            /* Time the core or the consumer spent ready to run but
+             * without a CPU, between the reads around t0 and t1, is
+             * the host's, not the pipe's. Summed, as the core waits on
+             * the consumer and then on a CPU one after the other; where
+             * both wait at once, or the reads catch a tick either side
+             * of the publish, that is more than the publish took, so
+             * never more than the publish itself. */
+            double waited = (core_w + cons_w) / 1e6;
+            if (waited > ms)
+               waited = ms;
+            if (waited > *host)
+               *host = waited;
+            ms -= waited;
             if (ms > 1.0)
                (*held)++;
             if (ms > *worst)
@@ -1263,6 +1299,11 @@ static bool ff_exit_once(bool inline_path, unsigned pace, bool paused,
    if (!inline_path)
       pthread_join(cons, NULL);
    pthread_join(dev, NULL);
+   /* A later run must not read this consumer's id before its own
+    * consumer has set one: the kernel can hand the id on */
+   retro_atomic_store_release_int(&consumer_tid, 0);
+   thread_cpu_wait_close(&cons_fd);
+   thread_cpu_wait_close(&core_fd);
    pipeline_down();
    rs->flags = 0;
    rs->pace  = 0;
