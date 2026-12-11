@@ -6713,7 +6713,11 @@ void config_set_defaults(settings_t *target)
    }
 
    /* Built-in playlist default paths,
-    * needed when creating a new cfg from scratch */
+    * needed when creating a new cfg from scratch.
+    * Only paths are set here: the directory is created once the
+    * config has been loaded (config_load_file()), as the default
+    * playlist directory is usually replaced by the user's own, and
+    * this also runs on scratch copies of the settings. */
    {
       char new_path[PATH_MAX_LENGTH];
 
@@ -6722,10 +6726,6 @@ void config_set_defaults(settings_t *target)
             settings->paths.directory_playlist,
             FILE_PATH_BUILTIN,
             sizeof(new_path));
-
-      if (     !(retroarch_get_flags() & RARCH_FLAGS_USER_DIRS_HELD)
-            && !path_is_directory(new_path))
-         path_mkdir(new_path);
 
       if (!*settings->paths.path_content_favorites)
          strlcpy_lit(settings->paths.directory_content_favorites, "default",
@@ -8390,7 +8390,20 @@ static bool config_load_file(const char *path, settings_t *settings)
    {
       first_load = false;
       if (!path)
+      {
+         /* Running on defaults: create the built-in playlist
+          * directory config_set_defaults() points at */
+         char new_path[PATH_MAX_LENGTH];
+         fill_pathname_join_special(
+               new_path,
+               settings->paths.directory_playlist,
+               FILE_PATH_BUILTIN,
+               sizeof(new_path));
+         if (     !(retroarch_get_flags() & RARCH_FLAGS_USER_DIRS_HELD)
+               && !path_is_directory(new_path))
+            path_mkdir(new_path);
          return true;
+      }
       return false;
    }
 
