@@ -121,22 +121,34 @@ static void test_h264_reference_wrap(void)
             uint16_t expected = (uint16_t)(frame > current
                   ? (int)frame - (1 << bits) : (int)frame);
             CHECK(vulkan_h264_reference_frame_num(frame, current, bits, 2, 66,
-                     false, true) == expected);
+                     false, true, false) == expected);
             CHECK(vulkan_h264_reference_frame_num(frame, current, bits, 2, 66,
-                     true, true) == frame);
+                     true, true, false) == frame);
             CHECK(vulkan_h264_reference_frame_num(frame, current, bits, 2, 66,
-                     false, false) == frame);
+                     false, false, false) == frame);
             CHECK(vulkan_h264_reference_frame_num(frame, current, bits, 2, 77,
-                     false, true) == frame);
+                     false, true, false) == frame);
             CHECK(vulkan_h264_reference_frame_num(frame, current, bits, 2, 100,
-                     false, true) == frame);
+                     false, true, false) == frame);
             CHECK(vulkan_h264_reference_frame_num(frame, current, bits, 0, 66,
-                     false, true) == frame);
+                     false, true, false) == expected);
+            CHECK(vulkan_h264_reference_frame_num(frame, current, bits, 0, 77,
+                     false, true, false) == expected);
+            CHECK(vulkan_h264_reference_frame_num(frame, current, bits, 0, 100,
+                     false, true, false) == expected);
+            CHECK(vulkan_h264_reference_frame_num(frame, current, bits, 0, 77,
+                     false, true, true) == frame);
+            CHECK(vulkan_h264_reference_frame_num(frame, current, bits, 0, 100,
+                     false, true, true) == frame);
+            CHECK(vulkan_h264_reference_frame_num(frame, current, bits, 0, 77,
+                     true, true, false) == frame);
+            CHECK(vulkan_h264_reference_frame_num(frame, current, bits, 0, 77,
+                     false, false, false) == frame);
             CHECK(vulkan_h264_reference_frame_num(frame, current, bits, 1, 66,
-                     false, true) == frame);
+                     false, true, false) == frame);
          }
-   CHECK(vulkan_h264_reference_frame_num(15, 0, 3, 2, 66, false, true) == 15);
-   CHECK(vulkan_h264_reference_frame_num(15, 0, 17, 2, 66, false, true) == 15);
+   CHECK(vulkan_h264_reference_frame_num(15, 0, 3, 2, 66, false, true, false) == 15);
+   CHECK(vulkan_h264_reference_frame_num(15, 0, 17, 2, 66, false, true, false) == 15);
 }
 
 int main(void)

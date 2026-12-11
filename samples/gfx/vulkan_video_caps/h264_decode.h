@@ -15,11 +15,13 @@ static void VKAPI_CALL h264_host_lifetime(VkCommandBuffer command,
    h264_host_picture.pStdPictureInfo = NULL;
 }
 
+static unsigned h264_hash_capacity = 64;
+
 static int h264_hash(rh264_video *v, uint32_t *hash, unsigned *count)
 {
    unsigned plane;
    uint32_t value = UINT32_C(2166136261);
-   if (*count >= 64) return 0;
+   if (*count >= h264_hash_capacity) return 0;
    for (plane = 0; plane < 3; plane++)
    {
       int stride, width, height, x, y;
@@ -80,8 +82,8 @@ static int h264_external_regression(void)
    FILE *file;
    uint8_t *data;
    long length;
-   unsigned cpu_count, gpu_count;
-   uint32_t cpu[64], gpu[64];
+   unsigned cpu_count = 0, gpu_count = 0;
+   uint32_t *cpu, *gpu;
    int ok;
    if (!path) return 1;
    file = fopen(path, "rb");
@@ -93,10 +95,23 @@ static int h264_external_regression(void)
    if (!data) { fclose(file); return 0; }
    ok = fread(data, 1, (size_t)length, file) == (size_t)length;
    fclose(file);
+   cpu = (uint32_t*)calloc(2048, sizeof(*cpu));
+   if (!cpu) { free(data); return 0; }
+   gpu = cpu + 1024;
+   h264_hash_capacity = 1024;
    if (ok)
       ok = h264_decode_fixture(data, (size_t)length, 0, cpu, &cpu_count)
          && h264_decode_fixture(data, (size_t)length, 1, gpu, &gpu_count)
          && cpu_count == gpu_count && !memcmp(cpu, gpu, cpu_count * sizeof(*cpu));
+   if (!ok)
+   {
+      unsigned i;
+      printf("External frames CPU=%u GPU=%u\n", cpu_count, gpu_count);
+      for (i = 0; i < cpu_count && i < gpu_count; i++)
+         if (cpu[i] != gpu[i]) printf("Frame %u differs: %08x %08x\n", i, cpu[i], gpu[i]);
+   }
+   h264_hash_capacity = 64;
+   free(cpu);
    free(data);
    printf("Vulkan H.264 external regression: %s\n", ok ? "PASS" : "FAIL");
    return ok;
@@ -106,7 +121,7 @@ static int h264_regression(void)
 {
    static const struct { const char *name; const uint8_t *data; size_t size; } streams[] = {
 #define STREAM(n) { #n, stream_##n, sizeof(stream_##n) }
-      STREAM(baseline), STREAM(main_bpyr), STREAM(high_slices), STREAM(high_jvt), STREAM(high_cqm), STREAM(cropped), STREAM(frame_wrap), STREAM(main_wrap), STREAM(high_wrap), STREAM(aac_first_bframes), STREAM(legacy_ctts)
+      STREAM(baseline), STREAM(main_bpyr), STREAM(high_slices), STREAM(high_jvt), STREAM(high_cqm), STREAM(cropped), STREAM(frame_wrap), STREAM(main_wrap), STREAM(main_b_wrap), STREAM(high_wrap), STREAM(aac_first_bframes), STREAM(legacy_ctts)
 #undef STREAM
    };
    unsigned i, cpu_count, gpu_count;
@@ -130,6 +145,7 @@ static int h264_regression(void)
                || streams[i].data == stream_high_wrap
                || streams[i].data == stream_aac_first_bframes
                || streams[i].data == stream_legacy_ctts) && cpu_count != 48) pass = 0;
+      if (streams[i].data == stream_main_b_wrap && cpu_count != 60) pass = 0;
       printf("Vulkan H.264 regression %s: %s\n", streams[i].name, pass ? "PASS" : "FAIL");
       if (!pass) ok = 0;
    }

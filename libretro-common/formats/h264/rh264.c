@@ -10363,6 +10363,7 @@ typedef struct rh264_hw
    size_t bs_len, bs_cap;
    uint32_t offs[RH264_MAX_SLICES];
    unsigned nslices;
+   int ref_list_modifications;
    uint64_t pic_tag, shown_tag;
    int pic_open, skip, slot;
    int frame_num, idr_pic_id, idr, ref, intra;
@@ -10720,6 +10721,7 @@ static int rh264_hw_finish(rh264_video *v, int *got_pic)
    pic.num_slices    = hw->nslices;
    pic.slot          = hw->slot;
    pic.frame_num     = hw->frame_num;
+   pic.ref_list_modifications = hw->ref_list_modifications;
    pic.idr_pic_id    = hw->idr_pic_id;
    pic.poc[0]        = hw->poc[0];
    pic.poc[1]        = hw->poc[1];
@@ -10858,6 +10860,7 @@ static int rh264_hw_slice(rh264_video *v, const uint8_t *nal, size_t len,
          return -1;
       hw->bs_len   = 0;
       hw->nslices  = 0;
+      hw->ref_list_modifications = 0;
       hw->pic_tag  = v->tag;
       hw->pic_open = 1;
    }
@@ -10868,6 +10871,7 @@ static int rh264_hw_slice(rh264_video *v, const uint8_t *nal, size_t len,
    else if (sh->slice_type != RH264_SLICE_I)
       hw->intra = 0;
 
+   hw->ref_list_modifications |= sh->nmod != 0 || sh->nmod1 != 0;
    if (hw->nslices >= RH264_MAX_SLICES)
       return -1;
    need = hw->bs_len + 3 + len;
