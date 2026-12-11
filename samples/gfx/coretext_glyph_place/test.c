@@ -14,7 +14,14 @@
  *  - nothing outside the cell is written, and the whole cell outside
  *    the glyph's box is clear;
  *  - a blank glyph draws nothing and the missing-glyph mark keeps
- *    the font size as its box and advance. */
+ *    the font size as its box and advance;
+ *  - the font's bytes are borrowed: CoreGraphics reads the shared
+ *    buffer under a hold that its release callback drops, and copies
+ *    them only when the lend is declined; init() never frees what it
+ *    was lent, failing or not;
+ *  - built with CTFontDrawGlyphs (-DTARGET_OS_IPHONE=1), a glyph makes
+ *    no string, attributed string or line; either way the gray color
+ *    space is made once per face, not per glyph. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,7 +42,24 @@ const CFStringRef kCTForegroundColorFromContextAttributeName =
 const CGAffineTransform CGAffineTransformIdentity = { 1, 0, 0, 1, 0, 0 };
 
 static int fake_obj;
+static int strings_made, spaces_made;
+static int holds, drops, lend_declined;
+static const uint8_t *shared_bytes;
+
+void *font_driver_data_hold(const uint8_t *data)
+{
+   if (lend_declined || data != shared_bytes)
+      return NULL;
+   holds++;
+   return (void*)&holds;
+}
+void font_driver_data_drop(void *hold)
+{
+   if (hold == (void*)&holds)
+      drops++;
+}
 static const void *provider_data;
+static void *provider_info;
 static CGDataProviderReleaseDataCallback provider_release;
 static CGRect fake_bounds;
 static CGFloat fake_ascent;
@@ -55,14 +79,15 @@ void CFRelease(CFTypeRef p)
 {
    if (p == (CFTypeRef)&provider_release && provider_release)
    {
-      provider_release(NULL, provider_data, 0);
+      provider_release(provider_info, provider_data, 0);
       provider_release = NULL;
    }
 }
 CFTypeRef CFRetain(CFTypeRef p) { return p; }
 CFStringRef CFStringCreateWithCharacters(CFAllocatorRef a,
       const UniChar *u, CFIndex n)
-{ (void)a; (void)u; (void)n; return (CFStringRef)(void*)&fake_obj; }
+{ (void)a; (void)u; (void)n; strings_made++;
+  return (CFStringRef)(void*)&fake_obj; }
 CFDictionaryRef CFDictionaryCreate(CFAllocatorRef a, const void **k,
       const void **v, CFIndex n, const CFDictionaryKeyCallBacks *kc,
       const CFDictionaryValueCallBacks *vc)
@@ -77,7 +102,8 @@ CFAttributedStringRef CFAttributedStringCreate(CFAllocatorRef a,
 CGDataProviderRef CGDataProviderCreateWithData(void *info,
       const void *data, size_t size, CGDataProviderReleaseDataCallback cb)
 {
-   (void)info; (void)size;
+   (void)size;
+   provider_info    = info;
    provider_data    = data;
    provider_release = cb;
    return (CGDataProviderRef)(void*)&provider_release;
@@ -105,7 +131,7 @@ CGFloat CTFontGetAscent(CTFontRef f)  { (void)f; return fake_ascent; }
 CGFloat CTFontGetDescent(CTFontRef f) { (void)f; return fake_ascent / 4; }
 CGFloat CTFontGetLeading(CTFontRef f) { (void)f; return 0; }
 CGColorSpaceRef CGColorSpaceCreateDeviceGray(void)
-{ return (CGColorSpaceRef)(void*)&fake_obj; }
+{ spaces_made++; return (CGColorSpaceRef)(void*)&fake_obj; }
 void CGColorSpaceRelease(CGColorSpaceRef c) { (void)c; }
 
 CGContextRef CGBitmapContextCreate(void *data, size_t w, size_t h,
@@ -144,7 +170,7 @@ static double overlap(double a0, double a1, double b0, double b1)
 /* The outline box and its antialiased fringe, in context coordinates
  * (y up, row 0 of memory the top), clipped to the context as
  * CoreGraphics clips; what the clip removes is counted. */
-void CTLineDraw(CTLineRef l, CGContextRef c)
+static void fake_draw(CGContextRef c)
 {
    size_t x, y;
    double x0    = c->pen_x + fake_bounds.origin.x;
@@ -156,7 +182,6 @@ void CTLineDraw(CTLineRef l, CGContextRef c)
    double total = (fx1 - fx0) * (fy1 - fy0);
    double kept  = overlap(fx0, fx1, 0, (double)c->w)
                 * overlap(fy0, fy1, 0, (double)c->h);
-   (void)l;
 
    draws++;
    drawn_x    = x0;
@@ -178,6 +203,21 @@ void CTLineDraw(CTLineRef l, CGContextRef c)
             row[x] = (uint8_t)(cov * 255.0 + 0.5);
       }
    }
+}
+
+void CTLineDraw(CTLineRef l, CGContextRef c)
+{
+   (void)l;
+   fake_draw(c);
+}
+
+void CTFontDrawGlyphs(CTFontRef f, const CGGlyph *g, const CGPoint *pos,
+      size_t n, CGContextRef c)
+{
+   (void)f; (void)g; (void)n;
+   c->pen_x = pos->x;
+   c->pen_y = pos->y;
+   fake_draw(c);
 }
 
 static int failures;
@@ -291,14 +331,27 @@ int main(void)
       uint8_t *bytes = (uint8_t*)malloc(4);
       void *face;
 
+      /* The lend declined every other face: CoreGraphics gets a copy */
+      lend_declined = (int)((si + ai + fmt) & 1);
+      shared_bytes  = bytes;
+      holds = drops = 0;
       fake_ascent = ascents[ai] * size;
       face = font_rasterizer_ct_init(bytes, 4, 0, (float)size);
       if (!face)
       {
          failures++;
          printf("FAIL  init at size %g\n", size);
+         free(bytes);
          continue;
       }
+      if (lend_declined ? (holds != 0 || provider_data == bytes)
+                        : (holds != 1 || provider_data != bytes))
+      {
+         failures++;
+         printf("FAIL  size %g: bytes not %s\n", size,
+               lend_declined ? "copied" : "borrowed");
+      }
+      strings_made = spaces_made = 0;
 
       for (ox = 0; ox < sizeof(origins) / sizeof(origins[0]); ox++)
          for (oy = 0; oy < sizeof(origins) / sizeof(origins[0]); oy++)
@@ -324,7 +377,47 @@ int main(void)
       run_one(face, size, (int)fmt, ' ', 0);
       run_one(face, size, (int)fmt, 0, 0);
 
+#ifdef CT_DRAW_GLYPHS
+      if (strings_made)
+      {
+         failures++;
+         printf("FAIL  size %g: %d strings made for glyphs\n", size,
+               strings_made);
+      }
+#endif
+      if (spaces_made > (fmt ? 1 : 0))
+      {
+         failures++;
+         printf("FAIL  size %g: %d color spaces for one face\n", size,
+               spaces_made);
+      }
+
       font_rasterizer_ct_free(face);
+      /* CoreGraphics' stand-in lets go of the bytes with the provider,
+       * inside init(): the hold has been dropped, once */
+      if (drops != holds)
+      {
+         failures++;
+         printf("FAIL  size %g: %d holds, %d dropped\n", size, holds,
+               drops);
+      }
+      free(bytes);
+   }
+
+   /* init() failing never frees the bytes it was lent */
+   {
+      uint8_t *bytes = (uint8_t*)malloc(4);
+      double   size  = 0.5;
+      shared_bytes   = bytes;
+      lend_declined  = 0;
+      holds = drops  = 0;
+      if (font_rasterizer_ct_init(bytes, 4, 0, (float)size)
+            || holds != drops)
+      {
+         failures++;
+         printf("FAIL  a failed init kept a hold or a face\n");
+      }
+      free(bytes);
    }
 
    if (failures)

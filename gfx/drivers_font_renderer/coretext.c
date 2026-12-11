@@ -45,10 +45,22 @@
  * font size to hold it. */
 #define CT_GLYPH_PADDING 2
 
+/* CTFontDrawGlyphs (macOS 10.7, iOS 3.2) draws a glyph by its index:
+ * no string, attributed string or line is made for it, and the fill
+ * color is the context's. Older macOS draws through a CTLine. */
+#if TARGET_OS_IPHONE || (defined(MAC_OS_X_VERSION_MIN_REQUIRED) \
+      && MAC_OS_X_VERSION_MIN_REQUIRED >= 1070)
+#define CT_DRAW_GLYPHS
+#endif
+
 typedef struct coretext_face
 {
    CTFontRef font_face;
+#ifndef CT_DRAW_GLYPHS
    CFDictionaryRef attr_dict;  /* Reused for every glyph */
+#endif
+   /* The A16 cell's color space, made once rather than per glyph */
+   CGColorSpaceRef gray;
    struct font_line_metrics line_metrics;
    float cached_ascent;
    /* The cell every glyph is drawn into, packed. */
@@ -63,8 +75,12 @@ static void font_rasterizer_ct_free(void *data)
       return;
    if (self->font_face)
       CFRelease(self->font_face);
+#ifndef CT_DRAW_GLYPHS
    if (self->attr_dict)
       CFRelease(self->attr_dict);
+#endif
+   if (self->gray)
+      CGColorSpaceRelease(self->gray);
    free(self);
 }
 
@@ -175,18 +191,28 @@ static bool font_rasterizer_ct_render_glyph(void *data, uint32_t code,
    CGRect bounds;
    CGSize advance;
    CGContextRef offscreen;
+#ifdef CT_DRAW_GLYPHS
+   CGPoint pen;
+#else
    UniChar utf16[2];
    CFIndex utf16_len;
    CFStringRef glyph_cfstr;
    CFAttributedStringRef attr_string;
    CTLineRef line;
+#endif
    int left, bottom, right, top;
    unsigned box_w, box_h;
    ct_face_t *self = (ct_face_t*)data;
    bool fmt16      = (fmt == FONT_ATLAS_FORMAT_A16);
    size_t esz      = fmt16 ? sizeof(uint16_t) : sizeof(uint8_t);
 
+#ifdef CT_DRAW_GLYPHS
+   /* A nonzero index is only had for a valid codepoint */
+   (void)code;
+   if (!gi)
+#else
    if (!gi || !(utf16_len = ct_utf16(code, utf16)))
+#endif
    {
       ct_render_missing(self, dst, pitch, cell_dims, fmt, glyph);
       return true;
@@ -248,13 +274,11 @@ static bool font_rasterizer_ct_render_glyph(void *data, uint32_t code,
    {
       /* 16 bits-per-component DeviceGray, host byte order:
        * white-on-transparent gray is 16-bit coverage */
-      CGColorSpaceRef gray = CGColorSpaceCreateDeviceGray();
-      if (!gray)
+      if (!self->gray && !(self->gray = CGColorSpaceCreateDeviceGray()))
          return false;
       offscreen = CGBitmapContextCreate(dst, box_w, box_h,
-            16, (size_t)pitch * 2, gray,
+            16, (size_t)pitch * 2, self->gray,
             kCGImageAlphaNone | kCGBitmapByteOrder16Host);
-      CGColorSpaceRelease(gray);
    }
    else
       /* 8-bit alpha-only coverage */
@@ -264,11 +288,18 @@ static bool font_rasterizer_ct_render_glyph(void *data, uint32_t code,
    if (!offscreen)
       return false;
 
-   /* Fill color for kCTForegroundColorFromContextAttributeName:
-    * full-white coverage in the gray context, ignored by the
-    * alpha-only one */
+   /* The fill color the glyph is drawn in: full-white coverage in the
+    * gray context, ignored by the alpha-only one */
    CGContextSetGrayFillColor(offscreen, 1.0f, 1.0f);
    CGContextSetTextMatrix(offscreen, CGAffineTransformIdentity);
+
+#ifdef CT_DRAW_GLYPHS
+   ct_clear_cell(dst, pitch, cell_dims, esz);
+
+   pen.x = (CGFloat)(CT_GLYPH_PADDING - left);
+   pen.y = (CGFloat)(CT_GLYPH_PADDING - bottom);
+   CTFontDrawGlyphs(self->font_face, glyphs, &pen, 1, offscreen);
+#else
 
    /* Each CF/CT allocation is checked: passing NULL onwards or
     * CFRelease(NULL) would crash rather than fail. Nothing is
@@ -300,6 +331,7 @@ static bool font_rasterizer_ct_render_glyph(void *data, uint32_t code,
          (CGFloat)(CT_GLYPH_PADDING - bottom));
    CTLineDraw(line, offscreen);
    CFRelease(line);
+#endif
    CGContextRelease(offscreen);
    return true;
 }
@@ -315,9 +347,17 @@ static void font_rasterizer_ct_get_line_metrics(void *data,
    *metrics = ((ct_face_t*)data)->line_metrics;
 }
 
-/* CoreGraphics calls this when it is done with the buffer, which is
- * how ownership of the bytes handed to init() is discharged. */
-static void ct_font_data_release(void *info, const void *data, size_t size)
+/* CoreGraphics calls one of these when it is done with the bytes,
+ * which may be after the face is freed: a hold on the shared buffer
+ * is dropped, or the copy made when the lend was declined is freed. */
+static void ct_font_data_drop(void *hold, const void *data, size_t size)
+{
+   (void)data;
+   (void)size;
+   font_driver_data_drop(hold);
+}
+
+static void ct_font_data_free(void *info, const void *data, size_t size)
 {
    (void)info;
    (void)size;
@@ -338,19 +378,37 @@ static void *font_rasterizer_ct_init(uint8_t *font_data,
    (void)face_index;
 
    if (!self || !font_data || !font_data_len || font_size < 1.0f)
-   {
-      free(font_data);
       goto error;
-   }
 
-   /* The provider takes the bytes, and releases them through
-    * ct_font_data_release() when CoreGraphics is finished - so from
-    * here on they are not freed in this function. */
-   if (!(dataProvider = CGDataProviderCreateWithData(
-               NULL, font_data, font_data_len, ct_font_data_release)))
+   /* CoreGraphics reads the shared bytes in place (mapped, where the
+    * file is) under a hold of its own, dropped by its release callback
+    * whenever it is done with them. Only when the lend is declined are
+    * they copied. From here on the provider owns the hold or the copy:
+    * releasing it lets go of them. */
    {
-      free(font_data);
-      goto error;
+      void *hold = font_driver_data_hold(font_data);
+      if (hold)
+      {
+         if (!(dataProvider = CGDataProviderCreateWithData(hold,
+                     font_data, font_data_len, ct_font_data_drop)))
+         {
+            font_driver_data_drop(hold);
+            goto error;
+         }
+      }
+      else
+      {
+         uint8_t *copy = (uint8_t*)malloc(font_data_len);
+         if (!copy)
+            goto error;
+         memcpy(copy, font_data, font_data_len);
+         if (!(dataProvider = CGDataProviderCreateWithData(NULL,
+                     copy, font_data_len, ct_font_data_free)))
+         {
+            free(copy);
+            goto error;
+         }
+      }
    }
    if (!(theCGFont = CGFontCreateWithDataProvider(dataProvider)))
       goto error;
@@ -361,6 +419,7 @@ static void *font_rasterizer_ct_init(uint8_t *font_data,
    self->font_face = face;
    CFRetain(face);
 
+#ifndef CT_DRAW_GLYPHS
    {
       /* C89: block-scope aggregate initializers must be constant */
       CFTypeRef values[2];
@@ -378,6 +437,7 @@ static void *font_rasterizer_ct_init(uint8_t *font_data,
    }
    if (!self->attr_dict)
       goto error;
+#endif
 
    /* Clamp the cell so the atlas stays within common GPU texture
     * limits; font_size comes from user configuration. */
@@ -437,9 +497,7 @@ const font_rasterizer_t coretext_font_rasterizer = {
    font_rasterizer_ct_get_line_metrics,
    font_renderer_ct_get_default_fonts,
    "font_renderer_ct",
-   false                       /* borrows_font_data: the buffer goes to
-                                * CGDataProviderCreateWithData and is
-                                * released by CoreGraphics on its own
-                                * schedule, so this rasterizer takes a
-                                * private copy and owns it. */
+   true                        /* borrows_font_data: CoreGraphics keeps
+                                * the bytes under a hold of its own, see
+                                * font_rasterizer_ct_init() */
 };

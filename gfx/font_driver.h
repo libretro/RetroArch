@@ -137,6 +137,12 @@ typedef struct font_rasterizer
    bool borrows_font_data;
 } font_rasterizer_t;
 
+/* A borrowing rasterizer's hold on the bytes it was given in init(),
+ * for an API that keeps them past the face's free(): NULL declines the
+ * lend and the rasterizer copies. Dropped from any thread. */
+void *font_driver_data_hold(const uint8_t *data);
+void font_driver_data_drop(void *hold);
+
 /* NOTE: All functions are required to be implemented for font_renderer_driver */
 
 typedef struct font_renderer_driver
@@ -192,10 +198,7 @@ typedef struct font_renderer_driver
     * of a menu face into one.
     *
     * False means the renderer takes the bytes and disposes of them on
-    * a schedule of its own, so it gets a private copy.  coretext is
-    * the case: it hands the buffer to CGDataProviderCreateWithData
-    * and CoreGraphics calls the release callback when it is finished,
-    * which is not necessarily when the font is freed. */
+    * a schedule of its own, so it gets a private copy. */
    bool borrows_font_data;
 } font_renderer_driver_t;
 

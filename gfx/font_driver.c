@@ -55,9 +55,9 @@
  * The bytes of one path are read once and handed to every font built
  * from it, and freed when the last of them is gone.  A rasterizer that
  * only reads what it is given (borrows_font_data) gets the shared
- * buffer; one that disposes of the bytes on its own schedule gets a
- * private copy - coretext, whose buffer is released by CoreGraphics
- * rather than at font teardown.
+ * buffer; one whose API lets go of the bytes on its own schedule
+ * (coretext: CoreGraphics' data provider) takes a hold of its own with
+ * font_driver_data_hold(), and a copy only when that is declined.
  * ------------------------------------------------------------------ */
 
 typedef struct font_file_ref
@@ -287,6 +287,40 @@ static void font_file_ref_release(font_file_ref_t *ref)
          return;
       }
    }
+}
+
+/* A hold on the shared bytes at @data, for a borrowing rasterizer
+ * that hands them to an API which lets go of them on a schedule of its
+ * own (CoreGraphics' data provider) rather than at the font's free().
+ * NULL when @data is not a shared buffer (a private copy, made when
+ * another thread was reading the file in): the lend is declined and
+ * the caller copies. Only valid while the caller's font still holds
+ * its reference, which init() always does. */
+void *font_driver_data_hold(const uint8_t *data)
+{
+   font_file_ref_t *e;
+
+   if (!data)
+      return NULL;
+   for (e = FONT_REFS_HEAD(); e; e = e->next)
+   {
+      int r;
+      if (e->data != data)
+         continue;
+      /* The caller's reference keeps refs positive, so this cannot
+       * race the bytes going */
+      while ((r = retro_atomic_load_acquire_int(&e->refs)) > 0)
+         if (retro_atomic_cas_int(&e->refs, r, r + 1))
+            return e;
+      return NULL;
+   }
+   return NULL;
+}
+
+/* Ends a hold from font_driver_data_hold(); from any thread */
+void font_driver_data_drop(void *hold)
+{
+   font_file_ref_release((font_file_ref_t*)hold);
 }
 
 /* ------------------------------------------------------------------
