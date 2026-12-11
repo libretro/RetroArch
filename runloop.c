@@ -12573,48 +12573,46 @@ static void runloop_savestate_sort_dir(char *s, size_t len,
 }
 
 #ifdef CORE_INSTANCE_HAVE_CONSOLES
-/* Whether save paths @a and @b name one file: resolved, so a ROM given
- * relative and absolute, or through a link, clashes */
-static bool runloop_console_save_clash(const char *a, const char *b)
-{
-   bool clash;
-   char *ra;
-   char *rb;
-
-   if (!b || !*b)
-      return false;
-   ra = (char*)malloc(PATH_MAX_LENGTH);
-   rb = (char*)malloc(PATH_MAX_LENGTH);
-   if (ra && rb)
-   {
-      strlcpy(ra, a, PATH_MAX_LENGTH);
-      strlcpy(rb, b, PATH_MAX_LENGTH);
-      if (     path_resolve_realpath_weak(ra, PATH_MAX_LENGTH)
-            && path_resolve_realpath_weak(rb, PATH_MAX_LENGTH))
-      {
-         a = ra;
-         b = rb;
-      }
-   }
-   /* as content_savefile_is_live compares */
-   clash = string_is_equal_noncase(a, b);
-   free(ra);
-   free(rb);
-   return clash;
-}
-
-/* Whether @path is console 0's save file or a lower console's */
+/* Whether @path is console 0's save file or a lower console's. Save
+ * paths are compared resolved, so a ROM given relative and absolute, or
+ * through a link, clashes; @path is resolved once for every compare. */
 static bool runloop_console_save_taken(const runloop_state_t *runloop_st,
       unsigned console, const char *path)
 {
    unsigned k;
+   bool taken     = false;
+   bool path_real = false;
+   /* @path resolved, then each other path in turn */
+   char *real     = (char*)malloc(2 * PATH_MAX_LENGTH);
+   char *other    = real ? real + PATH_MAX_LENGTH : NULL;
 
-   if (runloop_console_save_clash(path, runloop_st->name.savefile))
-      return true;
-   for (k = 1; k < console; k++)
-      if (runloop_console_save_clash(path, runloop_st->consoles[k].savefile))
-         return true;
-   return false;
+   if (real)
+   {
+      strlcpy(real, path, PATH_MAX_LENGTH);
+      path_real = path_resolve_realpath_weak(real, PATH_MAX_LENGTH) != NULL;
+   }
+   for (k = 0; !taken && k < console; k++)
+   {
+      /* console 0's save is the runloop's own */
+      const char *b = k ? runloop_st->consoles[k].savefile
+                        : runloop_st->name.savefile;
+      const char *a = path;
+      if (!b || !*b)
+         continue;
+      if (path_real)
+      {
+         strlcpy(other, b, PATH_MAX_LENGTH);
+         if (path_resolve_realpath_weak(other, PATH_MAX_LENGTH))
+         {
+            a = real;
+            b = other;
+         }
+      }
+      /* as content_savefile_is_live compares */
+      taken = string_is_equal_noncase(a, b);
+   }
+   free(real);
+   return taken;
 }
 
 bool runloop_path_console_save(unsigned console, const char *content_path,
