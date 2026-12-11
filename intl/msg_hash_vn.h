@@ -5312,6 +5312,19 @@ static const struct
    char s_bff4c02c[25];
    char s_fb888c0b[49];
    char s_11a3a251[19];
+   char s_ed8f4225[77];
+   char s_36049dee[97];
+   char s_a6c1a9ec[93];
+   char s_a58c2845[109];
+   char s_e85ada93[96];
+   char s_e820768b[78];
+   char s_c532ec15[47];
+   char s_cf026a66[86];
+   char s_8626dc64[59];
+   char s_642effc1[84];
+   char s_cf38bfd7[159];
+   char s_1b000dfd[62];
+   char s_a2534f57[58];
    char s_7f693288[29];
    char s_a7cf23bb[42];
    char s_6adfd40f[82];
@@ -16610,6 +16623,39 @@ static const struct
    "\304\220\341\272\267t l\341\272\241i v\341\273\201: %dx%d",
    "sdl2 microphone y\303\252u c\341\272\247u driver \303\242m thanh Sdl2",
    "\304\220ang g\341\273\255i l\341\273\207nh",
+   "Phi\303\252n ch\306\241i \304\221\303\243 \304\221\303\263ng: m\303\241y ch\306\241i game %u kh"
+   "\303\264ng kh\341\273\237i \304\221\341\273\231ng \304\221\306\260\341\273\243c.",
+   "T\341\273\253 ch\341\273\221i phi\303\252n ch\306\241i: h\303\243y c\341\272\255p nh\341\272\255"
+   "t %s (do ch\341\273\251a c\303\241c k\303\275 hi\341\273\207u duy nh\341\272\245t c\341\273\247a"
+   " GNU).",
+   "Phi\303\252n ch\306\241i \304\221\303\243 \304\221\303\263ng: %s s\341\273\255 d\341\273\245ng c"
+   "h\341\273\251c n\304\203ng v\341\272\275 b\341\272\261ng b\341\273\231 x\341\273\255 l\303\275 "
+   "\304\221\341\273\223 h\341\273\215a.",
+   "M\303\241y ch\306\241i game \304\221\303\243 \304\221\306\260\341\273\243c li\303\252n k\341\272"
+   "\277t: ch\341\273\251c n\304\203ng l\306\260u tr\341\272\241ng th\303\241i v\303\240 tua ng\306"
+   "\260\341\273\243c \304\221\303\243 b\341\273\213 t\341\272\257t.",
+   "Phi\303\252n ch\306\241i \304\221\303\243 \304\221\303\263ng: %s g\341\273\255i g\303\263i tin l"
+   "i\303\252n k\341\272\277t ra ngo\303\240i khung h\303\254nh c\341\273\247a ch\303\255nh n\303"
+   "\263.",
+   "Ch\341\272\277 \304\221\341\273\231 ch\306\241i m\341\272\241ng v\303\240 phi\303\252n ch\306"
+   "\241i kh\303\264ng th\341\273\203 ch\341\272\241y \304\221\341\273\223ng th\341\273\235i.",
+   "M\303\241y ch\306\241i game %u ch\306\260a \304\221\306\260\341\273\243c li\303\252n k\341\272"
+   "\277t.",
+   "M\341\273\231t phi\303\252n ch\306\241i c\341\272\247n %u c\341\273\225ng k\341\272\277t n\341"
+   "\273\221i; s\341\273\221 ng\306\260\341\273\235i ch\306\241i t\341\273\221i \304\221a l\303\240 "
+   "%u.",
+   "M\341\273\231t phi\303\252n ch\306\241i c\341\272\247n t\341\273\253 2 \304\221\341\272\277n 4 b"
+   "\341\272\243n tr\303\262 ch\306\241i.",
+   "Phi\303\252n ch\306\241i \304\221\303\243 \304\221\303\263ng: c\303\241c m\303\241y ch\306\241i "
+   "game c\303\263 t\341\273\225ng c\341\273\231ng h\306\241n 8 m\303\240n h\303\254nh.",
+   "\303\202m thanh c\341\273\247a m\303\241y ch\306\241i game %u b\341\273\213 lo\341\272\241i b"
+   "\341\273\217: \304\221\341\273\213nh d\341\272\241ng kh\303\264ng ph\341\272\243i \303\242m than"
+   "h n\341\273\225i 16-bit v\341\273\233i t\341\272\247n s\341\273\221 l\341\272\245y m\341\272\253"
+   "u c\341\273\247a m\303\241y ch\306\241i game 1.",
+   "M\341\273\231t phi\303\252n ch\306\241i kh\303\264ng th\341\273\203 t\341\272\243i m\341\273\231"
+   "t h\341\273\207 th\341\273\221ng con.",
+   "Phi\303\252n ch\306\241i kh\303\264ng kh\341\272\243 d\341\273\245ng trong b\341\272\243n d\341"
+   "\273\261ng n\303\240y.",
    "\304\220ang \304\221\341\272\267t \304\221\304\251a v\303\240o khay",
    "Tr\303\254nh gi\341\272\243 l\341\272\255p \304\221\303\243 \304\221\306\260\341\273\243c \304"
    "\221\341\272\267t: ",
@@ -16756,7 +16802,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_vn_blob_check[
-      (sizeof(msg_hash_vn_blob) == (340326u
+      (sizeof(msg_hash_vn_blob) == (341431u
 #ifdef ANDROID
        + 373u
 #endif
@@ -22593,6 +22639,19 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MSG_SCREEN_RESOLUTION_RESETTING_NO_DESC,
    (msg_hash_id_t)MSG_SDL2_MIC_NEEDS_SDL2_AUDIO,
    (msg_hash_id_t)MSG_SENDING_COMMAND,
+   (msg_hash_id_t)MSG_SESSION_CONSOLE_FAILED,
+   (msg_hash_id_t)MSG_SESSION_GNU_UNIQUE,
+   (msg_hash_id_t)MSG_SESSION_HW_RENDER,
+   (msg_hash_id_t)MSG_SESSION_LINKED,
+   (msg_hash_id_t)MSG_SESSION_LINK_THREAD,
+   (msg_hash_id_t)MSG_SESSION_NETPLAY,
+   (msg_hash_id_t)MSG_SESSION_NOT_LINKED,
+   (msg_hash_id_t)MSG_SESSION_PORTS,
+   (msg_hash_id_t)MSG_SESSION_ROM_COUNT,
+   (msg_hash_id_t)MSG_SESSION_SCREENS,
+   (msg_hash_id_t)MSG_SESSION_SOUND,
+   (msg_hash_id_t)MSG_SESSION_SUBSYSTEM,
+   (msg_hash_id_t)MSG_SESSION_UNSUPPORTED,
    (msg_hash_id_t)MSG_SETTING_DISK_IN_TRAY,
    (msg_hash_id_t)MSG_SET_CORE_ASSOCIATION,
    (msg_hash_id_t)MSG_SEVERAL_PATCHES_ARE_EXPLICITLY_DEFINED,

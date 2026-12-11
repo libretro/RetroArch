@@ -5269,6 +5269,19 @@ static const struct
    char s_bff4c02c[24];
    char s_fb888c0b[49];
    char s_11a3a251[18];
+   char s_ed8f4225[44];
+   char s_36049dee[78];
+   char s_a6c1a9ec[43];
+   char s_a58c2845[90];
+   char s_e85ada93[69];
+   char s_e820768b[77];
+   char s_c532ec15[25];
+   char s_cf026a66[82];
+   char s_8626dc64[29];
+   char s_642effc1[64];
+   char s_cf38bfd7[104];
+   char s_1b000dfd[45];
+   char s_a2534f57[39];
    char s_7f693288[30];
    char s_a7cf23bb[14];
    char s_6adfd40f[82];
@@ -13107,6 +13120,26 @@ static const struct
    "Ag athshocr\303\272 go: %dx%d",
    "\303\211il\303\255onn micreaf\303\263n sdl2 tiom\303\241na\303\255 fuaime sdl2",
    "Ord\303\272 \303\241 sheoladh",
+   "Seisi\303\272n d\303\272nta: n\303\255or thosaigh cons\303\263l %u.",
+   "Di\303\272lta\303\255odh don seisi\303\272n: nuashonraigh %s (t\303\241 siombail\303\255 uath"
+   "\303\272la GNU ann).",
+   "Seisi\303\272n d\303\272nta: %s tarraingt leis an GPU.",
+   "T\303\241 na cons\303\263il nasctha: t\303\241 st\303\241it sh\303\241bh\303\241la agus an fheid"
+   "hm athchasadh d\303\255chumasaithe.",
+   "Seisi\303\272n d\303\272nta: sheol %s paic\303\251ad naisc lasmuigh d\303\241 fhr\303\241ma f"
+   "\303\251in.",
+   "N\303\255 f\303\251idir imirt ar l\303\255ne agus seisi\303\272n a bheith ar si\303\272l ag an a"
+   "m c\303\251anna.",
+   "N\303\255l cons\303\263l %u nasctha.",
+   "Teasta\303\255onn %u port le haghaidh seisi\303\272in; is \303\251 %u an l\303\255on uasta \303"
+   "\272s\303\241ideoir\303\255.",
+   "T\303\263gann seisi\303\272n 2 go 4 ROM.",
+   "Seisi\303\272n d\303\272nta: t\303\241 n\303\255os m\303\263 n\303\241 8 sc\303\241ile\303\241n "
+   "ag na cons\303\263il.",
+   "T\303\241 fuaim an chons\303\263il %u f\303\241gtha ar l\303\241r: n\303\255 steiri\303\263 16 g"
+   "iot\303\241n \303\255 ag an r\303\241ta c\303\251anna le Cons\303\263l 1.",
+   "N\303\255 f\303\251idir le seisi\303\272n foch\303\263ras a lucht\303\272.",
+   "N\303\255l seisi\303\272in ar f\303\241il sa leagan seo.",
    "Ag socr\303\272 diosca sa tr\303\241idire",
    "Tacar cro\303\255: ",
    "Sainmh\303\255n\303\255tear roinnt paist\303\255 go sainr\303\241ite, ag neamhaird a dh\303\251a"
@@ -13218,7 +13251,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ga_blob_check[
-      (sizeof(msg_hash_ga_blob) == (296341u
+      (sizeof(msg_hash_ga_blob) == (297130u
 #ifdef ANDROID
        + 390u
 #endif
@@ -19026,6 +19059,19 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MSG_SCREEN_RESOLUTION_RESETTING_NO_DESC,
    (msg_hash_id_t)MSG_SDL2_MIC_NEEDS_SDL2_AUDIO,
    (msg_hash_id_t)MSG_SENDING_COMMAND,
+   (msg_hash_id_t)MSG_SESSION_CONSOLE_FAILED,
+   (msg_hash_id_t)MSG_SESSION_GNU_UNIQUE,
+   (msg_hash_id_t)MSG_SESSION_HW_RENDER,
+   (msg_hash_id_t)MSG_SESSION_LINKED,
+   (msg_hash_id_t)MSG_SESSION_LINK_THREAD,
+   (msg_hash_id_t)MSG_SESSION_NETPLAY,
+   (msg_hash_id_t)MSG_SESSION_NOT_LINKED,
+   (msg_hash_id_t)MSG_SESSION_PORTS,
+   (msg_hash_id_t)MSG_SESSION_ROM_COUNT,
+   (msg_hash_id_t)MSG_SESSION_SCREENS,
+   (msg_hash_id_t)MSG_SESSION_SOUND,
+   (msg_hash_id_t)MSG_SESSION_SUBSYSTEM,
+   (msg_hash_id_t)MSG_SESSION_UNSUPPORTED,
    (msg_hash_id_t)MSG_SETTING_DISK_IN_TRAY,
    (msg_hash_id_t)MSG_SET_CORE_ASSOCIATION,
    (msg_hash_id_t)MSG_SEVERAL_PATCHES_ARE_EXPLICITLY_DEFINED,
