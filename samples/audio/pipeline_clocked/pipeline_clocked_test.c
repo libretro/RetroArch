@@ -45,6 +45,9 @@
 #include <pthread.h>
 #include <unistd.h>
 #include <time.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 
 #include <boolean.h>
 #include <retro_atomic.h>
@@ -321,9 +324,46 @@ static retro_atomic_int_t adj_on = RETRO_ATOMIC_INT_INITIALIZER(0);
 static double             cons_adj_sum;
 static long               cons_adj_n;
 
+/* How long thread @tid has waited, runnable, for a CPU, in ns: what a
+ * host busy with other work took from it. 0 where the kernel does not
+ * say (not Linux, or no schedstat). */
+static long long thread_cpu_wait_ns(int tid)
+{
+#ifdef __linux__
+   char path[64];
+   long long run = 0, wait = 0;
+   FILE *f;
+   snprintf(path, sizeof(path), "/proc/self/task/%d/schedstat", tid);
+   if (!(f = fopen(path, "r")))
+      return 0;
+   if (fscanf(f, "%lld %lld", &run, &wait) != 2)
+      wait = 0;
+   fclose(f);
+   return wait;
+#else
+   (void)tid;
+   return 0;
+#endif
+}
+
+/* The kernel's id of the calling thread, for thread_cpu_wait_ns(); 0
+ * where there is none, which that reads as no wait */
+static int thread_id(void)
+{
+#ifdef __linux__
+   return (int)syscall(SYS_gettid);
+#else
+   return 0;
+#endif
+}
+
+/* The consumer's thread id, for thread_cpu_wait_ns() */
+static retro_atomic_int_t consumer_tid;
+
 static void *consumer(void *arg)
 {
    (void)arg;
+   retro_atomic_store_release_int(&consumer_tid, thread_id());
    cons_adj_sum = 0.0;
    cons_adj_n   = 0;
    while (retro_atomic_load_acquire_int(&consumer_run))
@@ -1103,11 +1143,21 @@ static void pass_case(double seconds)
  * first frames back the same way. */
 static unsigned ff_exit_failures;
 
+/* What the core and, threaded, the consumer have waited for a CPU */
+static long long fixture_cpu_wait_ns(int core_tid, bool with_consumer)
+{
+   long long ns = thread_cpu_wait_ns(core_tid);
+   if (with_consumer)
+      ns += thread_cpu_wait_ns(retro_atomic_load_acquire_int(&consumer_tid));
+   return ns;
+}
+
 static bool ff_exit_once(bool inline_path, unsigned pace, bool paused,
-      unsigned *held, double *worst)
+      unsigned *held, double *worst, double *host)
 {
    audio_driver_state_t *st = &audio_driver_st;
    runloop_state_t      *rs = runloop_state_get_ptr();
+   int       core_tid  = thread_id();
    pthread_t cons, dev;
    size_t    per_frame = (size_t)(CORE_RATE / FPS);
    long      step_ns   = (long)(1e9 / FPS);
@@ -1116,8 +1166,13 @@ static bool ff_exit_once(bool inline_path, unsigned pace, bool paused,
 
    *held  = 0;
    *worst = 0.0;
+   *host  = 0.0;
    if (!pipeline_up(64))
+   {
+      printf("ff_exit: fixture failed\n");
+      ff_exit_failures++;
       return false;
+   }
    config_get_ptr()->bools.audio_pipeline_fill_cap = true;
    rs->pace = pace;
    if (inline_path)
@@ -1162,6 +1217,7 @@ static bool ff_exit_once(bool inline_path, unsigned pace, bool paused,
       {
          struct timespec now, t0, t1;
          double ms;
+         long long waited = 0;
          clock_gettime(CLOCK_MONOTONIC, &now);
          if ((now.tv_sec - next.tv_sec) * 1000000000L
                + (now.tv_nsec - next.tv_nsec) > period)
@@ -1170,6 +1226,8 @@ static bool ff_exit_once(bool inline_path, unsigned pace, bool paused,
          next.tv_sec  += next.tv_nsec / 1000000000L;
          next.tv_nsec %= 1000000000L;
          clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
+         if (phase == 2)
+            waited = -fixture_cpu_wait_ns(core_tid, !inline_path);
          clock_gettime(CLOCK_MONOTONIC, &t0);
          audio_driver_publish_runloop();
          retro_atomic_store_release_int(&st->pipe_first_publish, 1);
@@ -1177,11 +1235,19 @@ static bool ff_exit_once(bool inline_path, unsigned pace, bool paused,
             audio_driver_submit(st, 1.0f, frame_audio, per_frame * 2,
                   false, false, phase == 1, true);
          clock_gettime(CLOCK_MONOTONIC, &t1);
+         /* Time the core or the consumer spent ready to run but without
+          * a CPU, between the two reads around t0 and t1, is the
+          * host's, not the pipe's */
+         if (phase == 2)
+            waited += fixture_cpu_wait_ns(core_tid, !inline_path);
          audio_driver_pipeline_signal(st);
          ms = (t1.tv_sec - t0.tv_sec) * 1000.0
             + (t1.tv_nsec - t0.tv_nsec) / 1e6;
          if (phase == 2)
          {
+            if (waited / 1e6 > *host)
+               *host = waited / 1e6;
+            ms -= waited / 1e6;
             if (ms > 1.0)
                (*held)++;
             if (ms > *worst)
@@ -1220,24 +1286,25 @@ static void ff_exit_case(unsigned only)
    for (i = 0; i < sizeof(lane) / sizeof(lane[0]); i++)
    {
       unsigned held = 0;
-      double   worst = 0.0;
+      double   worst = 0.0, host = 0.0;
       int      attempt;
       if (only && i + 1 != only)
          continue;
       paced_settings_run++;
-      /* Held: over a millisecond; the longest under a frame. A host
-       * that takes the core off its CPU holds a publish too, so only
-       * a lane that never runs clean fails. */
+      /* Held: over a millisecond, once the time the host kept the core
+       * or the consumer from a CPU is taken off; the longest under a
+       * frame. A host can hold a publish in ways this does not count,
+       * so only a lane that never runs clean fails. */
       for (attempt = 0; attempt < 3; attempt++)
       {
          if (!ff_exit_once(lane[i].inl, lane[i].pace, lane[i].paused,
-                  &held, &worst))
+                  &held, &worst, &host))
             break;
          if (held <= 6 && worst < 16.0)
             break;
       }
-      printf("  %-38s | %2u frames held, longest %6.1f ms\n",
-            lane[i].name, held, worst);
+      printf("  %-38s | %2u frames held, longest %6.1f ms, host %5.1f ms\n",
+            lane[i].name, held, worst, host);
       if (held > 6 || !(worst < 16.0))
       {
          printf("FAIL: %s held the core on its way back\n", lane[i].name);
