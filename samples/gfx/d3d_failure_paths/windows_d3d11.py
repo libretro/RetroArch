@@ -29,6 +29,7 @@ with tempfile.TemporaryDirectory(prefix="retroarch-d3d11-windows-") as directory
         "static void d3d11_window_release(",
         "static void d3d11_window_retire(",
         "static void d3d11_windows_free(",
+        "static DXGI_FORMAT d3d11_window_format(",
         "static bool d3d11_window_target(",
         "static bool d3d11_window_chain(",
         "static bool d3d11_window_fit(",

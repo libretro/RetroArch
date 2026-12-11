@@ -32,6 +32,7 @@ with tempfile.TemporaryDirectory(prefix="retroarch-d3d12-windows-") as directory
         "static void d3d12_window_buffers_drop(",
         "static void d3d12_window_retire(",
         "static void d3d12_windows_free(",
+        "static DXGI_FORMAT d3d12_window_format(",
         "static bool d3d12_window_targets(",
         "static bool d3d12_window_chain(",
         "static enum d3d12_window_fit d3d12_window_fit(",
