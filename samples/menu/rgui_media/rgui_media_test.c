@@ -584,8 +584,8 @@ int main(int argc, char **argv)
       MEDIA_CHECK("decoder availability is queried", video_driver_get_device(&device) || !gpu_surface);
       if (mode == VIDEO_HW_DECODE_OFF || !offered)
          MEDIA_CHECK("Off or unavailable decoder uses software", !gpu_surface || (surface && !surface->imported));
-      else if (mode == VIDEO_HW_DECODE_D3D11VA && device.api == VIDEO_DEVICE_VULKAN)
-         MEDIA_CHECK("D3D11VA frames are GPU imported into Vulkan", surface && surface->imported
+      else if ((mode == VIDEO_HW_DECODE_D3D11VA || mode == VIDEO_HW_DECODE_NVDEC) && device.api == VIDEO_DEVICE_VULKAN)
+         MEDIA_CHECK("selected CUDA/D3D decoder frames are GPU imported into Vulkan", surface && surface->imported
                && (surface->import.pixfmt == IMAGE_PIXFMT_YUV8_FP16
                   || surface->import.pixfmt == IMAGE_PIXFMT_YUV10_FP16));
       else if (mode == VIDEO_HW_DECODE_VULKAN)

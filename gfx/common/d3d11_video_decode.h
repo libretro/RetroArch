@@ -58,6 +58,9 @@ bool d3d11_video_decode_init_adapter_formats(void *adapter, unsigned formats);
 void d3d11_video_decode_deinit(void);
 /* Withdraw codec offers while retaining the adapter capability snapshot. */
 void d3d11_video_decode_disable(void);
+/* Cold probe on the render adapter; NVDEC exports packed shared textures. */
+bool d3d11_video_decode_nvdec_available(void *adapter);
+bool d3d11_video_decode_select_nvdec(void);
 
 /* Main/NV12 and Main10/P010. Automatic selection requires the renderer
  * to offer the matching import format. The adapter must be initialized.

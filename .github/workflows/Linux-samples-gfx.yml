@@ -2583,6 +2583,8 @@ jobs:
           # skips; it runs on a Windows machine with a video decoder.
           make -C samples/gfx/d3d11_video_decode clean check SANITIZER=address,undefined
           make -C samples/gfx/d3d11_video_decode clean check CC=x86_64-w64-mingw32-gcc EXE=.exe RUNNER=wine
+          D3D11_TEST_NVDEC=1 wine samples/gfx/d3d11_video_decode/d3d11_video_decode_test.exe
+          python3 tools/nvdec_pack.py --check
           make -C samples/gfx/d3d11_video_decode clean
 
       - name: Movie GPU handoff (Linux and mingw + Wine)

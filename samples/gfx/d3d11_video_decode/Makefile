@@ -276,3 +276,9 @@ matroska-check: d3d11_video_decode_test$(EXE)
 	python3 ../vulkan_video_caps/check_matroska.py --d3d11-test ./d3d11_video_decode_test$(EXE) --codec $(or $(MATROSKA_CODEC),both)
 
 .PHONY: all check matroska-check clean
+
+# Driver-only ABI headers and the committed GPU packing program.
+d3d11_video_decode_test$(EXE) av1_decode_test$(EXE): $(RA)/gfx/common/nvdec_video_decode.h \
+      $(RA)/gfx/common/nvdec_video_pack.h $(RA)/gfx/common/nvdec_video_pack.ptx \
+      $(RA)/deps/nvdec/dynlink_cuda.h $(RA)/deps/nvdec/dynlink_nvcuvid.h \
+      $(RA)/deps/nvdec/dynlink_cuviddec.h

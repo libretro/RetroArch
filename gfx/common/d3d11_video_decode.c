@@ -133,6 +133,7 @@ typedef struct d3d11vd_dec
    HANDLE dpb_handle;
    bool direct_dpb;
    bool packed_yuv;
+   bool external_writer;
    bool pack_dpb;
    unsigned physical_slots, slot_map[D3D11VD_MAX_SLOTS];
    unsigned out_slot[D3D11VD_OUTS];
@@ -541,7 +542,7 @@ static bool d3d11vd_make_outputs(d3d11vd_dec_t *d)
                &d->out_done_handle[o])) goto end;
       retro_atomic_store_release_int(&d->out_abandoned[o], 0);
    }
-   ok = (!d->packed_yuv || d3d11vd_pack_init(d))
+   ok = (d->external_writer || !d->packed_yuv || d3d11vd_pack_init(d))
       && d3d11vd_shared_fence(dev5, &d->ready, &d->ready_handle);
 end:
    D3D11VD_RELEASE(dev5);
@@ -1299,6 +1300,10 @@ static bool d3d11vd_hevc_open(void *user, const rh265_video *source, const rh265
 
 /* ---- the backend ---- */
 
+#ifndef D3D11VD_NO_NVDEC
+#include "nvdec_video_decode.h"
+#endif
+
 static bool d3d11vd_init_adapter(void *adapter, unsigned formats, bool av1_only)
 {
    IDXGIAdapter *a = (IDXGIAdapter*)adapter;
@@ -1479,6 +1484,9 @@ void d3d11_video_decode_deinit(void)
    if (retro_atomic_load_acquire_int(&d3d11vd.live))
       RARCH_ERR("[D3D11] Video decode: %d decoder(s) still open at teardown.\n",
             retro_atomic_load_acquire_int(&d3d11vd.live));
+#ifndef D3D11VD_NO_NVDEC
+   nvdec_withdraw();
+#endif
    d3d11vd_grave_reap(true);
    D3D11VD_RELEASE(d3d11vd.adapter);
    if (d3d11vd.dll)

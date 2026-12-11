@@ -12,7 +12,7 @@ p.add_argument('--shader-preset', help='invert preset for the red-image shader r
 p.add_argument('--shader-reload', help='blue preset applied through the external shader manager')
 p.add_argument('--audio-sync',choices=['true','false'])
 p.add_argument('--validation',action='store_true',help='enable Vulkan validation and fail on any VUID')
-p.add_argument('--video-decoder',type=int,choices=range(7),help='verify a saved hardware decoder selection (0=Off, 1=Auto, 2=Vulkan, 3=D3D11VA, 4=VideoToolbox, 5=VA-API, 6=MediaCodec)')
+p.add_argument('--video-decoder',type=int,choices=range(8),help='verify a saved hardware decoder selection (0=Off, 1=Auto, 2=Vulkan, 3=D3D11VA, 4=VideoToolbox, 5=VA-API, 6=MediaCodec, 7=NVDEC)')
 p.add_argument('--decoder-reinit',action='store_true',help='switch Vulkan Video to D3D11VA through the real menu action')
 a=p.parse_args()
 if a.decoder_reinit and (a.video_decoder!=2 or a.video_driver!='vulkan'):

@@ -2002,7 +2002,15 @@ bool vulkan_video_decode_win32_fallback_init(const vulkan_context_t *ctx, unsign
                vvd.available |= 1u << VIDEO_HW_DECODE_D3D11VA;
                FreeLibrary(library);
             }
-            if (vvd.mode == VIDEO_HW_DECODE_D3D11VA)
+            if (d3d11_video_decode_nvdec_available(adapter))
+               vvd.available |= 1u << VIDEO_HW_DECODE_NVDEC;
+            if (vvd.mode == VIDEO_HW_DECODE_NVDEC)
+            {
+               ok = d3d11_video_decode_init_packed_adapter_all(adapter, formats);
+               if (ok && !d3d11_video_decode_select_nvdec())
+                  d3d11_video_decode_disable();
+            }
+            else if (vvd.mode == VIDEO_HW_DECODE_D3D11VA)
                ok = d3d11_video_decode_init_packed_adapter_all(adapter, formats);
             else if (vvd.mode == VIDEO_HW_DECODE_AUTO || vvd.mode == VIDEO_HW_DECODE_OFF)
                ok = d3d11_video_decode_init_packed_adapter(adapter, formats,

@@ -9087,6 +9087,8 @@ static size_t setting_get_string_representation_uint_video_hw_decode(
             return strlcpy(s, "Vulkan Video", len);
          case VIDEO_HW_DECODE_D3D11VA:
             return strlcpy(s, "D3D11VA", len);
+         case VIDEO_HW_DECODE_NVDEC:
+            return strlcpy(s, "NVDEC", len);
          case VIDEO_HW_DECODE_VIDEOTOOLBOX:
             return strlcpy(s, "VideoToolbox", len);
          case VIDEO_HW_DECODE_VAAPI:

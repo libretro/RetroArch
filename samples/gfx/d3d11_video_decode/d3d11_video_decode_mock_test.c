@@ -33,6 +33,7 @@
 #include <string.h>
 #include <stddef.h>
 
+#define D3D11VD_NO_NVDEC
 #include "../../../gfx/common/d3d11_video_decode.c"
 #include <mmsystem.h>
 
