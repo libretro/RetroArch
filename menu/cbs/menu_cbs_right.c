@@ -1526,6 +1526,9 @@ static int menu_cbs_init_bind_right_compare_label(menu_file_list_cbs_t *cbs,
             case MENU_ENUM_LABEL_PLAYLIST_MANAGER_LEFT_THUMBNAIL_MODE:
                BIND_ACTION_RIGHT(cbs, playlist_left_thumbnail_mode_right);
                break;
+            case MENU_ENUM_LABEL_PLAYLIST_MANAGER_USE_DATABASE_ICONS:
+               BIND_ACTION_RIGHT(cbs, playlist_toggle_database_icons);
+               break;
             case MENU_ENUM_LABEL_PLAYLIST_MANAGER_SORT_MODE:
                BIND_ACTION_RIGHT(cbs, playlist_sort_mode_right);
                break;

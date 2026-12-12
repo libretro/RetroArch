@@ -575,6 +575,19 @@ static int playlist_left_thumbnail_mode_left(unsigned type, const char *label,
    return 0;
 }
 
+int playlist_toggle_database_icons(unsigned type, const char *label,
+      bool wraparound)
+{
+   playlist_t *playlist = playlist_get_cached();
+   if (!playlist)
+      return -1;
+
+   playlist_set_use_database_icons(playlist,
+         !playlist_get_use_database_icons(playlist));
+   playlist_write_file(playlist);
+   return 0;
+}
+
 static int playlist_sort_mode_left(unsigned type, const char *label,
       bool wraparound)
 {
@@ -1367,6 +1380,9 @@ static int menu_cbs_init_bind_left_compare_label(menu_file_list_cbs_t *cbs,
                break;
             case MENU_ENUM_LABEL_PLAYLIST_MANAGER_LEFT_THUMBNAIL_MODE:
                BIND_ACTION_LEFT(cbs, playlist_left_thumbnail_mode_left);
+               break;
+            case MENU_ENUM_LABEL_PLAYLIST_MANAGER_USE_DATABASE_ICONS:
+               BIND_ACTION_LEFT(cbs, playlist_toggle_database_icons);
                break;
             case MENU_ENUM_LABEL_PLAYLIST_MANAGER_SORT_MODE:
                BIND_ACTION_LEFT(cbs, playlist_sort_mode_left);
