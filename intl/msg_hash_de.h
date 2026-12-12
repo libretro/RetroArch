@@ -4283,7 +4283,6 @@ static const struct
    char s_72e21512[217];
    char s_9f6de46b[376];
    char s_2c7f899a[94];
-   char s_26e66ece[222];
    char s_5f131848[120];
    char s_23227a3e[120];
    char s_87e08991[121];
@@ -10725,9 +10724,6 @@ static const struct
    "\234 wie festgelegt verwendet.",
    "In einem OpenXR-Headset Inhalte anzeigen und deren Bildschirme sowie das Men\303\274 positionier"
    "en.",
-   "Videovorschauen auf der GPU dekodieren, sofern der Videotreiber dies unterst\303\274tzt (H.264 m"
-   "it Vulkan), damit die CPU entlastet wird. Bei \342\200\236Aus\342\200\234 werden sie auf der CPU"
-   " dekodiert. Gilt f\303\274r k\303\274nftig ge\303\266ffnete Vorschauen.",
    "Am unteren Rand des Spiels und Men\303\274s auf iOS Platz als Prozentsatz der Fensterh\303\266he"
    " lassen. 0 f\303\274gt keinen Rand hinzu.",
    "Am linken Rand des Spiels und Men\303\274s auf iOS Platz als Prozentsatz der Fensterbreite lasse"
@@ -12050,7 +12046,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_de_blob_check[
-      (sizeof(msg_hash_de_blob) == (280249u
+      (sizeof(msg_hash_de_blob) == (280027u
 #ifdef ANDROID
        + 358u
 #endif
@@ -16898,7 +16894,6 @@ static const msg_hash_id_t msg_hash_de_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SUBPIXEL_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_USE_DISPLAY_PEAK,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HEADSET_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HW_DECODE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_BOTTOM,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_LEFT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_RIGHT,

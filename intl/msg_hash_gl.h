@@ -4308,7 +4308,6 @@ static const struct
    char s_72e21512[230];
    char s_9f6de46b[305];
    char s_2c7f899a[102];
-   char s_26e66ece[222];
    char s_5f131848[124];
    char s_23227a3e[124];
    char s_87e08991[123];
@@ -10796,9 +10795,6 @@ static const struct
    "sactivado, util\303\255zase o valor configurado en tope de brillo.",
    "Mostra o contido nun casco de realidade virtual OpenXR e permite situar as s\303\272as pantallas"
    " e o men\303\272.",
-   "Decodifica as previsualizaci\303\263ns de v\303\255deo na GPU cando o controlador de v\303\255de"
-   "o o permite (H.264 con Vulkan), liberando a CPU. \302\253Off\302\273 decodif\303\255caas na CPU."
-   " Apl\303\255case \303\241s previsualizaci\303\263ns que se abran a partir de agora.",
    "Deixa espazo no bordo inferior do xogo e do men\303\272, expresado como porcentaxe da xanela en "
    "iOS. 0 non engade ningunha marxe.",
    "Deixa espazo no bordo esquerdo do xogo e do men\303\272, expresado como porcentaxe da xanela en "
@@ -12125,7 +12121,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_gl_blob_check[
-      (sizeof(msg_hash_gl_blob) == (281544u
+      (sizeof(msg_hash_gl_blob) == (281322u
 #ifdef ANDROID
        + 365u
 #endif
@@ -16989,7 +16985,6 @@ static const msg_hash_id_t msg_hash_gl_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SUBPIXEL_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_USE_DISPLAY_PEAK,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HEADSET_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HW_DECODE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_BOTTOM,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_LEFT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_RIGHT,

@@ -2599,6 +2599,7 @@ static const struct
    char s_e9bca139[27];
    char s_59dc5d76[51];
    char s_5003b375[15];
+   char s_0f4d5a82[17];
    char s_8a697175[9];
    char s_3def6a45[7];
    char s_78198818[17];
@@ -2608,6 +2609,7 @@ static const struct
    char s_ec326380[7];
    char s_8a86d1de[15];
    char s_8fc1e4da[11];
+   char s_e7de97fc[17];
    char s_14ed14d0[7];
    char s_5c87e95b[19];
    char s_fad361a0[36];
@@ -4344,7 +4346,6 @@ static const struct
    char s_72e21512[238];
    char s_9f6de46b[348];
    char s_2c7f899a[91];
-   char s_26e66ece[302];
    char s_5f131848[157];
    char s_23227a3e[158];
    char s_87e08991[156];
@@ -8104,6 +8105,7 @@ static const struct
    "Sincron\303\255a estricta de GPU",
    "N.\302\272 de fotogramas para sincron\303\255a estricta de GPU",
    "Predeterminado",
+   "Brillo del men\303\272",
    "Modo HDR",
    "Brillo",
    "Aumento de color",
@@ -8113,6 +8115,7 @@ static const struct
    "Amplio",
    "Tope de brillo",
    "Desactivar",
+   "%s no disponible",
    "Brillo",
    "L\303\255neas de barrido",
    "Transmitir luminancia de fotogramas",
@@ -10924,10 +10927,6 @@ static const struct
    "ntalla. Al desactivar esta opci\303\263n, se utilizar\303\241 el valor establecido en Tope de br"
    "illo.",
    "Muestra los contenidos en unas gafas OpenXR, permitiendo colocar sus pantallas y el men\303\272.",
-   "Descodifica las previsualizaciones de v\303\255deo en la GPU en aquellos casos en los que el con"
-   "trolador de v\303\255deo pueda hacerlo (H.264 con Vulkan) y liberar a la CPU, desactiva esta opc"
-   "i\303\263n para que se descodifiquen en la CPU. Esta opci\303\263n se aplicar\303\241 a toda pre"
-   "visualizaci\303\263n abierta a partir del cambio.",
    "Deja espacio en la parte inferior del juego y del men\303\272, indicado como un porcentaje del t"
    "ama\303\261o de la ventana de iOS. Selecciona 0 para eliminar el margen.",
    "Deja espacio en la parte izquierda del juego y del men\303\272, indicado como un porcentaje del "
@@ -12239,7 +12238,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_es_blob_check[
-      (sizeof(msg_hash_es_blob) == (293089u
+      (sizeof(msg_hash_es_blob) == (292821u
 #ifdef ANDROID
        + 329u
 #endif
@@ -15415,6 +15414,7 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC_FRAMES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_MENU_NITS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT,
@@ -15424,6 +15424,7 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_WIDE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MAX_NITS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MODE_OFF,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_NOT_AVAILABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_PAPER_WHITE_NITS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_SCANLINES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_SEND_LUMINANCE,
@@ -17143,7 +17144,6 @@ static const msg_hash_id_t msg_hash_es_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SUBPIXEL_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_USE_DISPLAY_PEAK,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HEADSET_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HW_DECODE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_BOTTOM,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_LEFT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_RIGHT,

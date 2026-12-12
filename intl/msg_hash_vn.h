@@ -4451,7 +4451,6 @@ static const struct
    char s_72e21512[241];
    char s_9f6de46b[364];
    char s_2c7f899a[130];
-   char s_26e66ece[352];
    char s_5f131848[169];
    char s_23227a3e[170];
    char s_87e08991[171];
@@ -14319,15 +14318,6 @@ static const struct
    "Hi\341\273\203n th\341\273\213 n\341\273\231i dung trong k\303\255nh th\341\273\261c t\341\272"
    "\277 \341\272\243o h\341\273\227 tr\341\273\243 OpenXR v\303\240 b\341\273\221 tr\303\255 c\303"
    "\241c m\303\240n h\303\254nh c\303\271ng Menu b\303\252n trong k\303\255nh.",
-   "Gi\341\272\243i m\303\243 h\303\254nh xem tr\306\260\341\273\233c video b\341\272\261ng b\341"
-   "\273\231 x\341\273\255 l\303\275 \304\221\341\273\223 h\341\273\215a n\341\272\277u tr\303\254nh"
-   " \304\221i\341\273\201u khi\341\273\203n video h\341\273\227 tr\341\273\243 (H.264 v\341\273\233"
-   "i Vulkan), gi\303\272p b\341\273\231 x\341\273\255 l\303\275 trung t\303\242m \304\221\306\260"
-   "\341\273\243c r\341\272\243nh tay; ch\341\273\215n 'T\341\272\257t' \304\221\341\273\203 gi\341"
-   "\272\243i m\303\243 b\341\272\261ng b\341\273\231 x\341\273\255 l\303\275 trung t\303\242m. Ch"
-   "\341\273\211 \303\241p d\341\273\245ng cho nh\341\273\257ng h\303\254nh xem tr\306\260\341\273"
-   "\233c \304\221\306\260\341\273\243c m\341\273\237 t\341\273\253 th\341\273\235i \304\221i\341"
-   "\273\203m n\303\240y tr\341\273\237 \304\221i.",
    "Ch\341\273\253a kho\341\272\243ng tr\341\273\221ng \341\273\237 m\303\251p d\306\260\341\273\233"
    "i c\341\273\247a tr\303\262 ch\306\241i v\303\240 Menu, t\303\255nh theo t\341\273\267 l\341\273"
    "\207 ph\341\272\247n tr\304\203m chi\341\273\201u cao c\341\273\255a s\341\273\225 tr\303\252n i"
@@ -16802,7 +16792,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_vn_blob_check[
-      (sizeof(msg_hash_vn_blob) == (341431u
+      (sizeof(msg_hash_vn_blob) == (341079u
 #ifdef ANDROID
        + 373u
 #endif
@@ -21792,7 +21782,6 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SUBPIXEL_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_USE_DISPLAY_PEAK,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HEADSET_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HW_DECODE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_BOTTOM,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_LEFT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_RIGHT,

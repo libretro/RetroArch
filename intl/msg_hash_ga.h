@@ -4414,7 +4414,6 @@ static const struct
    char s_72e21512[263];
    char s_9f6de46b[305];
    char s_2c7f899a[92];
-   char s_26e66ece[276];
    char s_5f131848[172];
    char s_23227a3e[167];
    char s_87e08991[167];
@@ -11683,11 +11682,6 @@ static const struct
    " at\303\241 socraithe.",
    "Taispe\303\241in \303\241bhar i gcluas\303\241n OpenXR, agus cuir a sc\303\241ile\303\241in agus"
    " a roghchl\303\241r ina n-\303\241it.",
-   "D\303\251an r\303\251amhamhairc f\303\255se a dh\303\255ch\303\263d\303\272 ar an GPU nuair is f"
-   "\303\251idir leis an tiom\303\241na\303\255 f\303\255se \303\251 sin a dh\303\251anamh (H.264 le"
-   " Vulkan), rud a fh\303\241gann an CPU saor; m\303\241 roghna\303\255tear 'Off', d\303\251antar i"
-   "ad a dh\303\255ch\303\263d\303\272 ar an CPU. Baineann s\303\251 seo le r\303\251amhamhairc a os"
-   "cla\303\255tear feasta.",
    "F\303\241g sp\303\241s ag imeall \303\255ochtair an chluiche agus an roghchl\303\241ir, arna shl"
    "oinneadh mar ch\303\251atad\303\241n den fhuinneog ar iOS. M\303\241 shocra\303\255tear \303\251"
    " ar 0, n\303\255 bheidh aon imeall ann.",
@@ -13251,7 +13245,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ga_blob_check[
-      (sizeof(msg_hash_ga_blob) == (297130u
+      (sizeof(msg_hash_ga_blob) == (296854u
 #ifdef ANDROID
        + 390u
 #endif
@@ -18213,7 +18207,6 @@ static const msg_hash_id_t msg_hash_ga_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SUBPIXEL_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_USE_DISPLAY_PEAK,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HEADSET_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HW_DECODE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_BOTTOM,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_LEFT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_RIGHT,

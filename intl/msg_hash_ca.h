@@ -4079,7 +4079,6 @@ static const struct
    char s_82fab47a[39];
    char s_72e21512[204];
    char s_9f6de46b[322];
-   char s_26e66ece[258];
    char s_66f2b57e[57];
    char s_a776daeb[74];
    char s_88095324[74];
@@ -10036,10 +10035,6 @@ static const struct
    " configuraci\303\263 si el monitor envia el valor: aquest valor es transmet als nuclis i ser\303"
    "\240 el s'inclogui en les metadades HDR enviades per la pantalla. Si es desactiva aquesta opci"
    "\303\263, es far\303\240 servir el valor indicat a configuraci\303\263.",
-   "Descodifica les previsualitzacions de v\303\255deo a la GPU sempre que el controlador de v\303"
-   "\255deo ho permeti (H.264 amb Vulkan), alliberant aix\303\255 la CPU; l'opci\303\263 \302\253Des"
-   "activat\302\273 les descodifica a la CPU. S'aplica a les previsualitzacions que s'obrin a partir"
-   " d'ara.",
    "Les disposicions de v\303\255deo es desen en aquest directori.",
    "Avisa al controlador de v\303\255deo que faci servir un mode de b\303\272fer concret.",
    "Avisa al controlador de v\303\255deo que faci servir un mode de b\303\272fer concret.",
@@ -10984,7 +10979,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_ca_blob_check[
-      (sizeof(msg_hash_ca_blob) == (241752u
+      (sizeof(msg_hash_ca_blob) == (241494u
 #ifdef ANDROID
        + 281u
 #endif
@@ -15596,7 +15591,6 @@ static const msg_hash_id_t msg_hash_ca_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SUBPIXEL_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_USE_DISPLAY_PEAK,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HW_DECODE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_LAYOUT_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_MAX_FRAME_LATENCY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_MAX_SWAPCHAIN_IMAGES,
