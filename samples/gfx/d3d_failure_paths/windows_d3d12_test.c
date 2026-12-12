@@ -680,7 +680,7 @@ int main(void)
    CHECK(!d3d12.windows.held.live && !fe.publishes[1]);
 
    /* On the frame queue: flipped, torn, two buffers in the views'
-    * format, the window's own heap for their targets and its canvas */
+    * format, the window's own heap for targets, canvas and HDR source */
    run_frame(true, main_chains, true, false);
    CHECK(d3d12.windows.held.live == (1u << 1) && fe.shown == 1);
    CHECK(dx.made_on == d3d12.queue.handle);
@@ -691,7 +691,7 @@ int main(void)
    CHECK(dx.made.BufferDesc.Width == 320 && dx.made.Windowed == TRUE);
    CHECK(dx.made.OutputWindow == (HWND)(uintptr_t)0x1234);
    CHECK(dx.associations == 1);
-   CHECK(win->rtv_heap.desc.NumDescriptors == D3D12_WINDOW_BUFFERS + 1);
+   CHECK(win->rtv_heap.desc.NumDescriptors == D3D12_WINDOW_BUFFERS + 2);
    /* A target and back around its draw, cleared first; shown only once
     * the list has executed, at interval 0 without waiting */
    CHECK(!strcmp(dx.order, "ctkvp|sg"));
