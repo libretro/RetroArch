@@ -4098,7 +4098,21 @@ static void video_thread_hold_until(thread_video_t *thr,
    }
 }
 
-   /* Display pacing: hold the runloop here so the next core frame
+   /* The content's period for the hold, from its rate: kept with the rate
+ * it came from and divided out again only when that changes, which is
+ * a core's AV info change, not a frame. The same expressions as before,
+ * so the same values. */
+static void video_thread_pace_rate(thread_video_t *thr)
+{
+   double fps = thr->video_st->av_info.timing.fps;
+   if (fps == thr->pace_rate_fps)
+      return;
+   thr->pace_rate_fps = fps;
+   thr->pace_rate_us  = (fps > 1.0) ? (retro_time_t)(1000000.0 / fps) : 0;
+   thr->pace_rate_ns  = (fps > 1.0) ? (int64_t)(1000000000.0 / fps) : 0;
+}
+
+/* Display pacing: hold the runloop here so the next core frame
     * starts as late as its display slot allows. The frame just pushed
     * is due at next_present; the one after it at next_present + period.
     * Reserve the render time the video thread measures, the core time
@@ -4141,6 +4155,8 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
    if (!thr->display_pacing || thr->fast_forward)
       return;
 
+   video_thread_pace_rate(thr);
+
    /* The presenter's period, next vblank and render time, as one
     * snapshot from the video thread's last completion, and nothing
     * else of it */
@@ -4151,14 +4167,13 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
    if (     driver_released
          && !(pace_flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY))
    {
-      double fps = thr->video_st->av_info.timing.fps;
       /* The video thread still judges a queued frame by the content's
        * period. The schedule starts over when the hold holds again,
        * and a drain asked for meanwhile went to a queue the driver
        * keeps. */
-      if (fps > 1.0)
+      if (thr->pace_rate_fps > 1.0)
          retro_atomic_store_release_int(&thr->content_period_us,
-               (int)(1000000.0 / fps));
+               (int)thr->pace_rate_us);
       thr->content_due = 0;
       retro_atomic_fetch_and_int(&thr->drain_pending, 0);
       thr->driver_released++;
@@ -4177,7 +4192,7 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
       retro_time_t target;
       retro_time_t limit;
       bool drained         = false;
-      double fps = thr->video_st->av_info.timing.fps;
+      double fps           = thr->pace_rate_fps;
       if (margin < 500)
          margin = 500;
       /* and what a present that waits has been found to need */
@@ -4201,7 +4216,7 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
        * is where the target is measured from. After a stall the
        * schedule restarts from the presenter's next vblank rather than
        * carrying a backlog. */
-      content = (fps > 1.0) ? (retro_time_t)(1000000.0 / fps) : period;
+      content = (fps > 1.0) ? thr->pace_rate_us : period;
       /* With the core stopped - paused, or under a menu that pauses
        * it - the frames are the menu's or a repeat, not content, and
        * run at the display's rate. A core running under the menu keeps
@@ -4219,7 +4234,7 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
       /* The due time moves by the period exactly, not by its whole
        * microseconds */
       thr->content_period_ns = (fps > 1.0)
-         ? (int64_t)(1000000000.0 / fps) : (int64_t)content * 1000;
+         ? thr->pace_rate_ns : (int64_t)content * 1000;
       /* For the video thread, which judges a queued frame by it */
       retro_atomic_store_release_int(&thr->content_period_us,
             (int)content);
@@ -4282,9 +4297,8 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
        * presenter - and a present that does not wait holds nothing
        * either: a content period from this frame's start, on the
        * clock */
-      double fps           = thr->video_st->av_info.timing.fps;
       retro_time_t content = (thr->core_running || thr->menu_content_rate)
-            && fps > 1.0 ? (retro_time_t)(1000000.0 / fps) : display_period;
+            && thr->pace_rate_fps > 1.0 ? thr->pace_rate_us : display_period;
       if (content > 0 && now - thr->run_start < content)
          video_thread_hold_until(thr, info, now, thr->run_start + content);
    }

@@ -589,6 +589,13 @@ typedef struct thread_video
    /* The period in nanoseconds, and the part under a microsecond the
     * due time has yet to take (runloop_content_step_us). */
    int64_t content_period_ns;
+   /* The content's rate the hold last saw, and its period in
+    * microseconds and nanoseconds (0 at 1 fps or under), worked out
+    * again only when the rate changes rather than divided out every
+    * frame (video_thread_pace_rate). Main thread. */
+   double pace_rate_fps;
+   retro_time_t pace_rate_us;
+   int64_t pace_rate_ns;
    retro_time_t run_start;
    /* The hold on the display's vblank events
     * (video_thread_hold_vblank): its own due time, the display
