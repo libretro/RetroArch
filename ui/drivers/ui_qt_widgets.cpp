@@ -7846,7 +7846,8 @@ QWidget *NetplayPage::widget()
    {
       static const enum msg_hash_enums updaterPathSkip[] = {
          MENU_ENUM_LABEL_CORE_UPDATER_BUILDBOT_URL,
-         MENU_ENUM_LABEL_BUILDBOT_ASSETS_URL
+         MENU_ENUM_LABEL_BUILDBOT_ASSETS_URL,
+         MENU_ENUM_LABEL_THUMBNAILS_SERVER_URL
       };
       qt_settings_group_add_displaylist(updaterGroup,
             DISPLAYLIST_UPDATER_SETTINGS_LIST, updaterPathSkip,
@@ -7855,6 +7856,8 @@ QWidget *NetplayPage::widget()
             MENU_ENUM_LABEL_CORE_UPDATER_BUILDBOT_URL, false);
       qt_settings_group_add_compact_path(updaterGroup,
             MENU_ENUM_LABEL_BUILDBOT_ASSETS_URL, false);
+      qt_settings_group_add_compact_path(updaterGroup,
+            MENU_ENUM_LABEL_THUMBNAILS_SERVER_URL, false);
    }
 
    leftColumn->addWidget(netplayGroup);

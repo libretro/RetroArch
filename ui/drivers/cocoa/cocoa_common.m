@@ -1896,10 +1896,14 @@ static NSString *topshelfCacheFileName(NSString *hash, unsigned shape)
 /* Percent-encode: pre-tvOS-17 NSURL rejects raw spaces in URL strings */
 static NSString *topshelfRemoteURL(const char *db_name, const char *img_name, const char *type)
 {
+   settings_t *settings = config_get_ptr();
+   const char *server = *settings->paths.network_thumbnails_url
+      ? settings->paths.network_thumbnails_url : FILE_PATH_CORE_THUMBNAILS_URL;
    NSCharacterSet *cs = [NSCharacterSet URLPathAllowedCharacterSet];
    NSString *db = [[NSString stringWithUTF8String:db_name] stringByAddingPercentEncodingWithAllowedCharacters:cs];
    NSString *img = [[NSString stringWithUTF8String:img_name] stringByAddingPercentEncodingWithAllowedCharacters:cs];
-   return [NSString stringWithFormat:@"https://thumbnails.libretro.com/%@/%s/%@", db, type, img];
+   return [NSString stringWithFormat:@"%s%s%@/%s/%@", server,
+         string_ends_with(server, "/") ? "" : "/", db, type, img];
 }
 
 static NSURL *topshelfMissFile(NSURL *cacheDir, NSString *hash, NSString *tag)
