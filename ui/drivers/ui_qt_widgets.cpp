@@ -1608,6 +1608,7 @@ void FloatSliderAndSpinBox::onSpinBoxValueChanged(double value)
 
    m_slider->update();
 }
+#endif
 
 /* Qt's keys and RetroArch's, the keypad's apart; shifted symbols go
  * to the key they are on (a US layout's). */
@@ -1794,6 +1795,7 @@ unsigned qt_bind_key_to_retrok(const QKeyEvent *ev)
    return RETROK_UNKNOWN;
 }
 
+#ifdef HAVE_MENU
 BindButton *BindButton::s_capture     = NULL;
 unsigned    BindButton::s_captureWait = 0;
 bool        BindButton::s_captureSeen = false;
