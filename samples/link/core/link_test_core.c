@@ -111,6 +111,7 @@ struct lt_config
    bool extra_flags;
    bool save_in_advance;
    bool thread;
+   bool thread_broken;
 };
 
 struct lt_message      /* received, applied once its landing tick is passed */
@@ -203,7 +204,7 @@ static const struct retro_variable lt_variables[] = {
    { "link_test_restart_ticks", "Ticks restart at a load and move at a reset; off|on" },
    { "link_test_extra_flags", "Every undefined port and core flag bit set; off|on" },
    { "link_test_save_in_advance", "Saves inside an advance; off|on" },
-   { "link_test_thread",      "Emulation on a thread of its own; off|on" },
+   { "link_test_thread",      "Emulation on a thread of its own; off|on|broken" },
    { "link_test_mode",        "Mode; conform|nonconform|never_advance|no_progress|stale_load|"
                               "stale_save|stale_send|stale_release|release_error|"
                               "unload_error|cold_load|host_stamp" },
@@ -730,8 +731,12 @@ static void lt_read_options(void)
    if ((s = lt_option("link_test_thread")) && strcmp(s, "off"))
    {
 #ifdef HAVE_THREADS
-      if (!strcmp(s, "on") && lt_cfg.mode == LT_CONFORM && !lt_cfg.save_in_advance)
-         lt_cfg.thread = true;
+      if (     (!strcmp(s, "on") || !strcmp(s, "broken"))
+            && lt_cfg.mode == LT_CONFORM && !lt_cfg.save_in_advance)
+      {
+         lt_cfg.thread        = true;
+         lt_cfg.thread_broken = !strcmp(s, "broken");
+      }
       else
 #endif
          lt_fail_option("link_test_thread", s);
@@ -1443,11 +1448,12 @@ static void lt_send_call(void *arg)
 }
 
 /* A step's call to the frontend, made on retro_run's thread: handed over
- * by the worker while the emulation has a thread of its own */
+ * by the worker while the emulation has a thread of its own, unless it is
+ * broken */
 static void lt_call(void (*fn)(void *arg), void *arg)
 {
 #ifdef HAVE_THREADS
-   if (lt_cfg.thread)
+   if (lt_cfg.thread && !(lt_cfg.thread_broken && lt_state.frame >= lt_cfg.bad_frame))
    {
       lt_hand_over(fn, arg);
       return;
@@ -1543,6 +1549,9 @@ static void lt_worker(void *data)
       lt_take(&lt_replies, &lt_reply_wake, &at, sizeof(at));
       if (!at)
          break;
+      /* broken: the attach path meets this thread too */
+      if (lt_cfg.thread_broken && lt_state.frame == lt_cfg.bad_frame)
+         lt_link.attach(0, lt_cfg.protocol[0], lt_cfg.rate[0]);
       for (m = 0; m < lt_cfg.steps; m++)
          lt_step(m, at);
       lt_finish(at);

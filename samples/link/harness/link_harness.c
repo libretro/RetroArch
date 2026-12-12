@@ -90,6 +90,7 @@ struct link_harness
                                 consoles take turns */
    bool vk_validate;         /* --vk-validate */
    bool loaded;              /* a state has been loaded: no console is a fresh machine */
+   bool foreign_named;       /* a refused call from another thread has been named */
    bool differed, failed;
 };
 
@@ -1177,6 +1178,22 @@ static bool link_harness_step(struct link_harness *h, unsigned long frame,
    }
 }
 
+/* Fails the run, naming the frame, the first time the scheduler has
+ * refused a link call from another thread */
+static void link_harness_foreign(struct link_harness *h, unsigned long frame)
+{
+   struct link_sched_stats stats;
+   if (h->foreign_named)
+      return;
+   link_sched_get_stats(h->sched, &stats);
+   if (!stats.foreign_calls)
+      return;
+   fprintf(stderr, "link_harness: frame %lu: link calls from another thread were refused\n",
+         frame);
+   h->foreign_named = true;
+   h->failed        = true;
+}
+
 /* Goes on from the state: the lines up to the save line that wrote it are
  * in it already and are skipped, and so are the expected trace's lines
  * before its frame */
@@ -1281,6 +1298,7 @@ static void link_harness_run(struct link_harness *h)
          break;
       link_harness_keep(h, next, frame);
       stepped = link_harness_step(h, frame, &result);
+      link_harness_foreign(h, frame);
       h->frames++;
       link_harness_trace(h, frame);
       link_harness_messages(h, frame);
@@ -1302,6 +1320,7 @@ static void link_harness_run(struct link_harness *h)
          break;
       }
    }
+   link_harness_foreign(h, frame);
    if (s->stuck_line && !stuck)
    {
       fprintf(stderr, "link_harness: %s:%u: no release in frame %lu\n", s->path,

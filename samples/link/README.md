@@ -805,6 +805,10 @@ A run with an OpenGL console prints `link_harness: <n> GL context switches`
 before its pass line: the times a context was made current that was not the
 last one. The number depends on the pick order, and no run compares it.
 
+A run in which the scheduler refused a link call from another thread prints
+`link_harness: frame <F>: link calls from another thread were refused`
+once, for the first frame it finds one in, and fails.
+
 ## Test core options
 
 The test core is built as `link_test_libretro.so`, or `.dll` on Windows.
@@ -830,7 +834,7 @@ The test core is built as `link_test_libretro.so`, or `.dll` on Windows.
 | `link_test_restart_ticks` | off, on | off |
 | `link_test_extra_flags` | off, on: every undefined bit set in its port and core flags | off |
 | `link_test_save_in_advance` | off, on | off |
-| `link_test_thread` | off, on: its emulation on a thread of its own ("Threaded consoles" above) | off |
+| `link_test_thread` | off, on: its emulation on a thread of its own ("Threaded consoles" above); broken: as on, but from `link_test_bad_frame` on the worker makes its link calls itself, and in that frame attaches port 0 again | off |
 | `link_test_mode` | conform, nonconform, never_advance, no_progress, stale_load, stale_save, stale_send, stale_release, release_error, unload_error, cold_load, host_stamp | conform |
 | `link_test_bad_frame` | the first frame of the mode | 0 |
 | `link_test_render` | off, soft, gl, vulkan: the picture in two parts, and what draws it | off |
