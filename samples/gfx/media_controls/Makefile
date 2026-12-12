@@ -1,9 +1,13 @@
 CC ?= cc
 THREADS ?= 1
+MIXER ?= 1
 TARGET := media_controls_test
 CFLAGS += -O2 -g1 -std=c89 -pedantic -Wall -Wextra -Werror -Wno-long-long -Wno-unused-parameter -Wframe-larger-than=4096 -D_GNU_SOURCE -I../../.. -I../../../libretro-common/include
 ifneq ($(findstring clang,$(shell $(CC) --version 2>/dev/null)),)
 CFLAGS += -Wno-c99-extensions -Wno-c11-extensions
+endif
+ifeq ($(MIXER),1)
+CFLAGS += -DHAVE_MENU -DHAVE_AUDIOMIXER
 endif
 LRC := ../../../libretro-common
 # The display and controls pieces of gfx_media.c

@@ -81,7 +81,8 @@ static bool font_rasterizer_stb_init_builtin(stb_face_t *self,
 }
 
 static void *font_rasterizer_stb_init(uint8_t *font_data,
-      size_t font_data_len, unsigned face_index, float font_size)
+      size_t font_data_len, void *owner, unsigned face_index,
+      float font_size)
 {
    int ascent, descent, line_gap, max_glyph_size;
    stb_face_t *self = (stb_face_t*)calloc(1, sizeof(*self));
@@ -89,6 +90,8 @@ static void *font_rasterizer_stb_init(uint8_t *font_data,
    /* stb_truetype has no collection support, so the face index is
     * not applicable here. */
    (void)face_index;
+   /* stb reads the bytes in place and keeps none past free() */
+   (void)owner;
 
    if (!self || font_size < 1.0f)
       goto error;
@@ -369,5 +372,5 @@ const font_rasterizer_t stb_font_rasterizer = {
    font_rasterizer_stb_get_line_metrics,
    font_renderer_stb_get_default_fonts,
    "font_renderer_stb",
-   true                        /* borrows_font_data */
+   NULL                        /* atlas_bind */
 };

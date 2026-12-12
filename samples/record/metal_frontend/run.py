@@ -30,8 +30,12 @@ for codec in ('h264', 'hevc'):
             case = root / f'{codec}-threaded-{threaded}-audio-{audio}'
             case.mkdir()
             config, record, movie = case/'retroarch.cfg', case/'record.cfg', case/'output.mp4'
+            # With the null audio driver nothing else holds threaded video to
+            # the content rate: audio then runs past the encoder and a full
+            # PCM queue ends the recording, as it is meant to.
             config.write_text(f'''video_driver = "metal"
 video_threaded = "{threaded}"
+vrr_runloop_enable = "true"
 video_fullscreen = "false"
 video_scale = "1.0"
 video_vsync = "true"

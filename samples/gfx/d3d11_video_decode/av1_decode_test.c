@@ -142,7 +142,7 @@ static int av1_container_seek_frame(void *stream, enum image_type_enum type,
       video_hw_frame_abandon(&frame);
       return 0;
    }
-   bps = frame.pixfmt == IMAGE_PIXFMT_P010 ? 2 : 1;
+   bps = (frame.pixfmt == IMAGE_PIXFMT_P010 || frame.pixfmt == IMAGE_PIXFMT_YUV10_FP16) ? 2 : 1;
    if (!take_hw(&capture, opened, &frame)) goto done;
    bytes = (size_t)capture.w * capture.h * bps;
    at = (bytes + bytes / 2) * expected;
@@ -190,6 +190,8 @@ int main(int argc, char **argv)
    if (!d3d11_video_decode_init_formats(dev, IMAGE_PIXFMT_NV12 | IMAGE_PIXFMT_P010 |
          (getenv("D3D11_TEST_SHARED_DPB") ? D3D11_VIDEO_DECODE_SHARED_DPB : 0)))
    { puts("UNAVAILABLE shared decoder backend"); result = 77; goto done; }
+   if (getenv("D3D11_TEST_NVDEC") && !d3d11_video_decode_select_nvdec())
+   { puts("UNAVAILABLE NVDEC backend"); result = 77; goto done; }
    data = read_fixture_file(argv[1], &size);
    reference = read_fixture_file(argv[2], &reference_size);
    if (!data || !reference) goto done;
@@ -224,7 +226,7 @@ int main(int argc, char **argv)
             video_hw_frame_t frame;
             if (!image_transfer_anim_stream_hw_frame(stream, type, &frame)) goto done;
             if (!av1_color_matches(&frame)) { video_hw_frame_abandon(&frame); goto done; }
-            bps = frame.pixfmt == IMAGE_PIXFMT_P010 ? 2 : 1;
+            bps = (frame.pixfmt == IMAGE_PIXFMT_P010 || frame.pixfmt == IMAGE_PIXFMT_YUV10_FP16) ? 2 : 1;
             if (!read_av1_frame(&hw, &opened, &frame, displayed))
             { video_hw_frame_abandon(&frame); goto done; }
             displayed++;

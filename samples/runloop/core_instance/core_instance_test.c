@@ -53,6 +53,15 @@ static void sample_shadow(int16_t left, int16_t right)
 }
 #endif
 
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+#define SAMPLE_CB_CONSOLE(k) \
+static void sample_cb_console##k(int16_t left, int16_t right) \
+{ \
+   sample_body(CORE_INSTANCE_CONSOLE_SLOT(k), left, right); \
+}
+CORE_INSTANCE_FOR_CONSOLES(SAMPLE_CB_CONSOLE)
+#endif
+
 static const retro_audio_sample_t sample_slot[CORE_INSTANCE_SLOTS] =
    CORE_INSTANCE_SLOT_TABLE(sample_cb, sample_shadow);
 
@@ -87,6 +96,13 @@ static void test_accessors(void)
          == &st.secondary_key_event);
    CHECK(core_instance_callbacks(&st.secondary_core)
          == &st.secondary_callbacks);
+   CHECK(core_instance_system(&st.secondary_core) == &st.system);
+   CHECK(core_instance_options(&st.secondary_core) == &st.core_options);
+   CHECK(core_instance_frame_time(&st.secondary_core) == &st.frame_time);
+   CHECK(core_instance_audio_buffer_status(&st.secondary_core)
+         == &st.audio_buffer_status);
+   CHECK(core_instance_options_update_display(&st.secondary_core)
+         == &st.core_options_callback);
 #endif
    CHECK(core_instance_parent(&st.current_core) == NULL);
 #ifdef HAVE_DYNAMIC
@@ -94,21 +110,61 @@ static void test_accessors(void)
 #endif
    CHECK(core_instance_key_event(&st.current_core) == &st.key_event);
    CHECK(core_instance_callbacks(&st.current_core) == &st.retro_ctx);
-   CHECK(core_instance_system(&st.secondary_core) == &st.system);
    CHECK(core_instance_system(&st.current_core) == &st.system);
-   CHECK(core_instance_options(&st.secondary_core) == &st.core_options);
    CHECK(core_instance_options(&st.current_core) == &st.core_options);
-   CHECK(core_instance_frame_time(&st.secondary_core) == &st.frame_time);
    CHECK(core_instance_frame_time(&st.current_core) == &st.frame_time);
-   CHECK(core_instance_audio_buffer_status(&st.secondary_core)
-         == &st.audio_buffer_status);
    CHECK(core_instance_audio_buffer_status(&st.current_core)
          == &st.audio_buffer_status);
-   CHECK(core_instance_options_update_display(&st.secondary_core)
-         == &st.core_options_callback);
    CHECK(core_instance_options_update_display(&st.current_core)
          == &st.core_options_callback);
    pass("accessors");
+}
+
+/* Consoles 1..3, wherever the shadow builds: slots 2..4, each its own
+ * record. */
+static void test_consoles(void)
+{
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+   unsigned k;
+   CHECK(CORE_INSTANCE_SLOTS == 5);
+   CHECK(CORE_INSTANCE_CONSOLE_SLOT(0) == CORE_INSTANCE_MAIN_SLOT);
+   CHECK(CORE_INSTANCE_SLOT_CONSOLE(CORE_INSTANCE_MAIN_SLOT) == 0);
+   CHECK(CORE_INSTANCE_SLOT_CONSOLE(CORE_INSTANCE_SHADOW_SLOT) == 0);
+   CHECK(core_instance_of_slot(CORE_INSTANCE_MAIN_SLOT) == &st.current_core);
+   CHECK(core_instance_of_slot(CORE_INSTANCE_SHADOW_SLOT)
+         == &st.secondary_core);
+   CHECK(core_instance_console(&st.current_core) == 0);
+   CHECK(core_instance_console(&st.secondary_core) == 0);
+   CHECK(core_instance_console(&st.consoles[0].core) == 0);
+   for (k = 1; k < RUNLOOP_CONSOLES; k++)
+   {
+      struct retro_core_t *inst = &st.consoles[k].core;
+      sample_slot[CORE_INSTANCE_CONSOLE_SLOT(k)](1, 1);
+      CHECK(body_slot == k + 1);
+      CHECK(CORE_INSTANCE_SLOT_CONSOLE(k + 1) == k);
+      CHECK(core_instance_of_slot(k + 1) == inst);
+      CHECK(core_instance_console(inst) == k);
+      CHECK(!core_instance_parent(inst));
+#ifdef HAVE_DYNAMIC
+      CHECK(core_instance_lib_handle(inst) == &st.consoles[k].lib_handle);
+#endif
+      CHECK(core_instance_key_event(inst) == &st.consoles[k].key_event);
+      CHECK(core_instance_callbacks(inst) == &st.consoles[k].callbacks);
+      CHECK(core_instance_system(inst) == &st.consoles[k].system);
+      CHECK(core_instance_options(inst) == &st.consoles[k].core_options);
+      CHECK(core_instance_options_update_display(inst)
+            == &st.consoles[k].core_options_callback);
+      CHECK(core_instance_frame_time(inst) == &st.consoles[k].frame_time);
+      CHECK(core_instance_audio_buffer_status(inst)
+            == &st.consoles[k].audio_buffer_status);
+   }
+   CHECK(core_instance_system(&st.secondary_core) == &st.system);
+#else
+   CHECK(CORE_INSTANCE_SLOTS == 1);
+   CHECK(core_instance_of_slot(CORE_INSTANCE_MAIN_SLOT) == &st.current_core);
+   CHECK(core_instance_console(&st.current_core) == 0);
+#endif
+   pass("consoles");
 }
 
 #ifdef DEBUG
@@ -128,6 +184,7 @@ static void probe(const char *body, const void *detail,
 
 static void test_probe(void)
 {
+   unsigned calls;
    CORE_INSTANCE_PROBE("video", (void*)1, CORE_INSTANCE_MAIN_SLOT);
    CHECK(probe_calls == 0);
    core_instance_set_probe(probe);
@@ -142,9 +199,16 @@ static void test_probe(void)
 #else
    CHECK(probe_given == &st.current_core);
 #endif
+#ifdef CORE_INSTANCE_HAVE_SHADOW
+   CORE_INSTANCE_PROBE("video", NULL, CORE_INSTANCE_CONSOLE_SLOT(1));
+   CHECK(probe_given == &st.consoles[1].core);
+   CORE_INSTANCE_PROBE("video", NULL, CORE_INSTANCE_CONSOLE_SLOT(RUNLOOP_CONSOLES - 1));
+   CHECK(probe_given == &st.consoles[RUNLOOP_CONSOLES - 1].core);
+#endif
+   calls = probe_calls;
    core_instance_set_probe(NULL);
    CORE_INSTANCE_PROBE("video", (void*)1, CORE_INSTANCE_MAIN_SLOT);
-   CHECK(probe_calls == 2);
+   CHECK(probe_calls == calls);
    pass("probe");
 }
 #endif
@@ -175,6 +239,7 @@ int main(void)
 {
    test_slot_table();
    test_accessors();
+   test_consoles();
 #ifdef DEBUG
    test_probe();
 #endif

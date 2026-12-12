@@ -138,6 +138,14 @@ enum runloop_flags
     * writes of this word would race that read.  Bit left reserved. */
 };
 
+/* runloop_state_t::consoles_wrapped: why calls into a console go through
+ * core_session_console_enter and leave; none on a normal launch */
+enum runloop_consoles_wrapped
+{
+   RUNLOOP_CONSOLES_SESSION = (1 << 0), /* a session pending */
+   RUNLOOP_CONSOLES_LINK    = (1 << 1)  /* its link alive */
+};
+
 /* Whether retroarch_main_init() has completed.  Written on the main
  * thread, readable from any thread. */
 void runloop_is_inited_set(void);
@@ -177,6 +185,47 @@ typedef struct core_options_callbacks
 {
    retro_core_options_update_display_callback_t update_display;
 } core_options_callbacks_t;
+
+/* Records for a session's consoles. Record 0 holds only what every
+ * console has; console 0's other state is runloop_state's own. A zeroed
+ * record is an unloaded console. */
+#define RUNLOOP_CONSOLES 4
+
+struct save_console;
+
+typedef struct runloop_console
+{
+   struct retro_core_t core;                     /* uint64_t alignment */
+   uint64_t serialization_quirks;
+   struct retro_system_av_info av_info;          /* double alignment */
+   struct retro_frame_time_callback frame_time;  /* int64_t alignment */
+   struct retro_callbacks callbacks;             /* ptr alignment */
+   rarch_system_info_t system;                   /* ptr alignment */
+   struct retro_audio_buffer_status_callback audio_buffer_status;
+   struct retro_netpacket_callback netpacket;
+   core_option_manager_t *core_options;
+   core_options_callbacks_t core_options_callback;
+   content_file_list_t *content;
+   struct save_console *save;
+   char *library_path;
+   char *savefile;
+   char *savefile_dir;
+   dylib_t lib_handle;
+   retro_keyboard_event_t key_event;
+   unsigned port_base;
+   unsigned port_count;
+   bool has_netpacket;
+   bool failed;
+} runloop_console_t;
+
+/* A console's .srm, its GET_SAVE_DIRECTORY answer and the root they
+ * were made from */
+typedef struct runloop_console_save
+{
+   char savefile[PATH_MAX_LENGTH];
+   char savefile_dir[DIR_MAX_LENGTH];
+   char save_root[DIR_MAX_LENGTH];
+} runloop_console_save_t;
 
 struct runloop
 {
@@ -258,6 +307,10 @@ struct runloop
    uint64_t runahead_last_frame_count;          /* uint64_t alignment */
 #if defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB)
    struct retro_core_t secondary_core;          /* uint64_t alignment */
+   runloop_console_t consoles[RUNLOOP_CONSOLES]; /* uint64_t alignment */
+   /* What console 0's frame-time callback got this iteration, which the
+    * other consoles get too */
+   retro_usec_t consoles_frame_time;             /* int64_t alignment */
 #endif
    retro_ctx_load_content_info_t *load_content_info;
 #if defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB)
@@ -389,6 +442,11 @@ struct runloop
    bool auto_state_load_asked;
 #ifdef HAVE_RUNAHEAD
    bool runahead_state_owned;
+#if defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB)
+   /* consoles_frame_time is this iteration's */
+   bool consoles_frame_timed;
+   uint8_t consoles_wrapped;
+#endif
 #endif
 
    bool perfcnt_enable;
@@ -1064,6 +1122,9 @@ bool runloop_environment_cb(unsigned cmd, void *data);
 /* For the instance in @slot (core_instance.h); runloop_environment_cb
  * is slot 0's. */
 bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data);
+/* SET_SYSTEM_AV_INFO's body: takes @info into the driver's av_info,
+ * reinitialising what it has to. */
+bool runloop_set_system_av_info(const struct retro_system_av_info *info);
 
 void runloop_msg_queue_push(const char *msg, size_t len,
       unsigned prio, unsigned duration,
@@ -1149,6 +1210,35 @@ void runloop_performance_counter_register(
  * and before its library is closed. */
 void runloop_instance_release(unsigned slot);
 
+/* As core_get_memory, for a session's console */
+bool core_get_memory_console(unsigned console,
+      retro_ctx_memory_info_t *info);
+
+#if defined(HAVE_RUNAHEAD) && (defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB))
+/* Each console's input callbacks, by console. */
+extern const retro_input_state_t core_input_state_console[RUNLOOP_CONSOLES];
+extern const retro_input_poll_t core_input_poll_console[RUNLOOP_CONSOLES];
+
+/* Gives console 0 the input_state and input_poll for its port layout:
+ * the session's while consoles[0].port_count is set, else the plain
+ * ones. */
+void runloop_session_input_state(void);
+
+/* A console's options, @defs as SET_* command @kind carries them, read
+ * from instance 0's option files. Never written: free it with
+ * core_option_manager_free. */
+core_option_manager_t *runloop_core_options_new(const void *defs,
+      unsigned kind);
+
+/* Console @console's save names as a single game of @content_path would
+ * have them from @save_root; a name console 0 or a lower console has
+ * takes the console's suffix. Reads no settings. False when the save
+ * folder cannot be made, or the suffixed name is taken too. */
+bool runloop_path_console_save(unsigned console, const char *content_path,
+      const char *save_root, bool sort_by_content, bool sort_by_core,
+      runloop_console_save_t *out);
+#endif
+
 void runloop_runtime_log_save_state_slot(runloop_state_t *runloop_st,
       settings_t *settings);
 
@@ -1230,6 +1320,19 @@ enum runahead_copy_status
 enum runahead_copy_status secondary_core_ensure_exists(void *data,
       settings_t *settings);
 
+/* A session console's core for slot (2 and up), on the copy task with
+ * a result per slot: the first call pushes the task, PENDING until it
+ * lands. READY hands over the opened library and the copy's path (NULL
+ * for an instance of the core's own file); UNAVAILABLE sets
+ * *gnu_unique when the core was refused for a GNU-unique symbol. */
+enum runahead_copy_status runahead_console_load(unsigned slot,
+      const char *core_path, const char *dir_libretro,
+      function_t primary_run, char **out_path, dylib_t *out_lib,
+      bool *gnu_unique);
+/* Drops slot's result, deleting its copy, and makes one still loading
+ * drop itself */
+void runahead_console_load_cancel(unsigned slot);
+
 void runloop_log_counters(
       struct retro_perf_counter **counters, unsigned num);
 
@@ -1283,6 +1386,9 @@ void runloop_state_free(runloop_state_t *runloop_st);
 void runloop_path_set_redirect(settings_t *settings, const char *a, const char *b);
 
 void runloop_path_set_special(char **argv, unsigned num_content);
+
+void runloop_path_set_session_names(const char *const *roms,
+      unsigned count);
 
 void runloop_path_deinit_subsystem(void);
 

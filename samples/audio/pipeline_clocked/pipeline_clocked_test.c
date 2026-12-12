@@ -11,9 +11,11 @@
  * 48 kHz stereo float out, a ring of the latency setting, a HAL IO
  * period of a quarter of that ring, a core publishing one video frame's
  * worth of int16 at a time, Audio Sync on and rate control on. The
- * driver's write, wait_writable and render callback are modelled on
- * coreaudio.c rather than simplified: whole frames only, a semaphore
- * the callback signals, a bounded wait.
+ * driver's write, its lend pair, wait_writable and render callback
+ * are modelled on coreaudio.c rather than simplified: whole frames
+ * only, a semaphore the callback signals, a bounded wait, the flush
+ * writing into the lent ring. NO_LEND=1 takes the staged write()
+ * instead.
  *
  * Sweeping the latency setting is the point. If the underruns fall off
  * a cliff somewhere, that number is the pipeline's real floor and can
@@ -28,7 +30,8 @@
  * Sync off, display-paced, the pipe deep and shallow; and the second
  * after fast-forward or a pause, which FF_EXIT_ONLY runs alone.
  * PACED_ONLY=1 runs those lanes alone; PACED_ONLY=audio_paced, setpoint,
- * rate_control, sync_off or ff_exit just that one; audio_paced_16, _32
+ * rate_control, sync_off, pass, low_latency, setting or ff_exit just that
+ * one; audio_paced_16, _32
  * or _64, setpoint_16, _32 or _64 and rate_control_32 or _64 one device
  * latency of it, and ff_exit_1 to _5 one of its five transitions, so CI
  * can run every setting at once. A name that matches nothing fails.
@@ -45,6 +48,10 @@
 #include <pthread.h>
 #include <unistd.h>
 #include <time.h>
+#ifdef __linux__
+#include <fcntl.h>
+#include <sys/syscall.h>
+#endif
 
 #include <boolean.h>
 #include <retro_atomic.h>
@@ -214,13 +221,10 @@ static void *cdev_init(const char *device, unsigned rate, unsigned latency,
    return &handle;
 }
 
-static ssize_t cdev_write(void *data, const void *buf, size_t len)
+/* A delivery to the device, staged or lent: counted, and while
+ * dev_measure is set, the consumer's answer to the frame stamped */
+static void cdev_delivered(void)
 {
-   size_t samples = len / sizeof(float);
-   size_t written = 0;
-   int    laps    = 8;
-   (void)data; (void)buf;
-
    retro_atomic_fetch_add_size(&dev_writes, 1);
    if (retro_atomic_load_acquire_int(&dev_measure))
    {
@@ -232,6 +236,16 @@ static ssize_t cdev_write(void *data, const void *buf, size_t len)
             consumer_worst_ns = late;
       }
    }
+}
+
+static ssize_t cdev_write(void *data, const void *buf, size_t len)
+{
+   size_t samples = len / sizeof(float);
+   size_t written = 0;
+   int    laps    = 8;
+   (void)data; (void)buf;
+
+   cdev_delivered();
 
    while (samples > 0)
    {
@@ -276,6 +290,40 @@ static size_t cdev_wait_writable(void *data, size_t len)
    return 0;
 }
 
+/* The lend pair, as coreaudio.c's: the ring the render drains, handed
+ * out to its wrap in whole frames, so the flush makes the audio where
+ * the device plays it instead of in a buffer write() then takes */
+static size_t cdev_write_begin(void *data, size_t len, void **region)
+{
+   size_t span = dev_capacity - dev_write_ptr;
+   size_t room = dev_rb_write_avail();
+   (void)data;
+   *region = NULL;
+   if (span > room)
+      span = room;
+   if (span > len / sizeof(float))
+      span = len / sizeof(float);
+   span -= span % CHANNELS;
+   if (!span)
+      return 0;
+   *region = dev_ring + dev_write_ptr;
+   return span * sizeof(float);
+}
+
+static ssize_t cdev_write_end(void *data, size_t len)
+{
+   size_t samples = len / sizeof(float);
+   (void)data;
+   samples -= samples % CHANNELS;
+   if (samples)
+   {
+      cdev_delivered();
+      dev_write_ptr = (dev_write_ptr + samples) & (dev_capacity - 1);
+      retro_atomic_fetch_add_size(&dev_filled, samples);
+   }
+   return (ssize_t)(samples * sizeof(float));
+}
+
 static bool   cdev_stop(void *d)                { (void)d; return true; }
 static bool   cdev_start(void *d, bool s)       { (void)d; (void)s; return true; }
 static bool   cdev_alive(void *d)               { (void)d; return true; }
@@ -307,7 +355,10 @@ static audio_driver_t clocked_driver = {
    cdev_init, cdev_write, cdev_stop, cdev_start, cdev_alive,
    cdev_set_nonblock, cdev_free, cdev_use_float, "clocked", NULL, NULL,
    cdev_write_avail, cdev_buffer_size, NULL /* write_raw */,
-   cdev_wait_writable, cdev_frames_consumed, cdev_underruns
+   cdev_wait_writable, cdev_frames_consumed, cdev_underruns,
+   NULL /* layout */, NULL /* frames_consumed_fallback */,
+   NULL /* device_clock_ppm */, NULL /* thread_grant */,
+   cdev_write_begin, cdev_write_end
 };
 
 /* --- threads --------------------------------------------------------- */
@@ -321,9 +372,70 @@ static retro_atomic_int_t adj_on = RETRO_ATOMIC_INT_INITIALIZER(0);
 static double             cons_adj_sum;
 static long               cons_adj_n;
 
+/* Thread @tid's schedstat, opened once for every read of a run: -1
+ * where the kernel does not say (not Linux, no schedstat, no tid) */
+static int thread_cpu_wait_open(int tid)
+{
+#ifdef __linux__
+   char path[64];
+   if (tid <= 0)
+      return -1;
+   snprintf(path, sizeof(path), "/proc/self/task/%d/schedstat", tid);
+   return open(path, O_RDONLY | O_CLOEXEC);
+#else
+   (void)tid;
+   return -1;
+#endif
+}
+
+static void thread_cpu_wait_close(int *fd)
+{
+   if (*fd >= 0)
+      close(*fd);
+   *fd = -1;
+}
+
+/* How long the thread behind @fd has waited, runnable, for a CPU, in
+ * ns: what a host busy with other work took from it. One pread from
+ * the start, so the read itself sits as little as it can outside the
+ * window it brackets. 0 for -1. */
+static long long thread_cpu_wait_ns(int fd)
+{
+#ifdef __linux__
+   char      buf[96];
+   long long run = 0, wait = 0;
+   ssize_t   len;
+   if (fd < 0 || (len = pread(fd, buf, sizeof(buf) - 1, 0)) <= 0)
+      return 0;
+   buf[len] = '\0';
+   if (sscanf(buf, "%lld %lld", &run, &wait) != 2)
+      return 0;
+   return wait;
+#else
+   (void)fd;
+   return 0;
+#endif
+}
+
+/* The kernel's id of the calling thread, for thread_cpu_wait_open(); 0
+ * where there is none, which that reads as no wait */
+static int thread_id(void)
+{
+#ifdef __linux__
+   return (int)syscall(SYS_gettid);
+#else
+   return 0;
+#endif
+}
+
+/* The consumer's thread id, for thread_cpu_wait_open(); 0 until the
+ * running consumer has set it */
+static retro_atomic_int_t consumer_tid = RETRO_ATOMIC_INT_INITIALIZER(0);
+
 static void *consumer(void *arg)
 {
    (void)arg;
+   retro_atomic_store_release_int(&consumer_tid, thread_id());
    cons_adj_sum = 0.0;
    cons_adj_n   = 0;
    while (retro_atomic_load_acquire_int(&consumer_run))
@@ -363,6 +475,10 @@ static bool pipeline_up(unsigned latency_ms)
    retro_atomic_size_init(&dev_pulls, 0);
    retro_atomic_size_init(&dev_silent_samples, 0);
 
+   /* coreaudio.c lends its ring; NO_LEND takes the staged write() */
+   clocked_driver.write_begin = getenv("NO_LEND") ? NULL : cdev_write_begin;
+   clocked_driver.write_end   = getenv("NO_LEND") ? NULL : cdev_write_end;
+
    memset(st, 0, sizeof(*st));
    st->current_audio        = &clocked_driver;
    st->context_audio_data   = clocked_driver.init(NULL, OUT_RATE, latency_ms, NULL);
@@ -383,6 +499,7 @@ static bool pipeline_up(unsigned latency_ms)
    st->pipe_scratch         = (uint8_t*)malloc(1 << 20);
    st->pipe_conv            = (uint8_t*)malloc(1 << 20);
    st->pipe_pass_frames     = per_frame;
+   st->pipe_latency         = latency_ms;
    st->pipe_float           = false;
    st->pipe_frame_bytes     = CHANNELS * sizeof(int16_t);
    AUDIO_FLAGS_SET(st, AUDIO_FLAG_USE_FLOAT);
@@ -527,6 +644,9 @@ static unsigned paced_failures;
  * control's adjustment, averaged over the steady state. */
 static bool     paced_inline;
 static unsigned paced_pace;
+/* Rate control off for the run: nothing regulates the fill, and the
+ * pipe keeps two publishes instead (audio_driver_pipe_target_frames) */
+static bool     paced_no_control;
 static double   paced_fps_scale = 1.0;
 static double   paced_adjust;
 static double   paced_startup_min;
@@ -561,6 +681,8 @@ static void audio_paced_once(unsigned latency_ms, double seconds, bool cap,
       return;
    }
    config_get_ptr()->bools.audio_pipeline_fill_cap = cap;
+   if (paced_no_control)
+      AUDIO_FLAGS_CLEAR(st, AUDIO_FLAG_CONTROL);
    /* What the runloop's last pace decision says held it: the display
     * pacing hold, or the publish itself. */
    runloop_state_get_ptr()->pace = paced_pace ? paced_pace : video_paced
@@ -971,6 +1093,126 @@ static void sync_off_case(double seconds)
    }
 }
 
+/* The lowest latency setup there is on Windows: a 2 ms device that
+ * takes a whole pass into a queue of its own, as wdmks at its floor
+ * does, Audio Sync and rate control off, the fill cap on, and the core
+ * paced by a 120 Hz display - so a 60 fps frame lands up to a display
+ * period late, which is as far as the display pacing hold moves one.
+ * None of that may reach the device as silence, and the device's
+ * buffer is to be part of the two publishes the pipe keeps, not on
+ * top of them: priming counts it (audio_driver_pipe_prime_frames). */
+static void low_latency_case(double seconds)
+{
+   double avg = 0.0, mx = 0.0;
+   size_t sp = 0, held = 0;
+   int    attempt;
+   printf("Audio Sync and rate control off, a 2 ms whole-pass device,"
+         " frames up to 14 ms late:\n");
+   dev_pass_reserve              = 2048 * CHANNELS;
+   clocked_driver.set_pass_bytes = cdev_set_pass_bytes;
+   paced_no_control              = true;
+   /* a host that takes the consumer off its core shows as short pulls
+    * whatever the pipe holds: tried again, and only a setup that never
+    * runs clean fails */
+   for (attempt = 0; attempt < 5; attempt++)
+   {
+      audio_paced_once(2, seconds, true, true, false, 14000,
+            &avg, &mx, &sp, &held);
+      if (!sp && !paced_schedule_slips)
+         break;
+      printf("    2 ms  | %u short pulls, %u schedule slips; again\n",
+            (unsigned)sp, paced_schedule_slips);
+   }
+   paced_no_control              = false;
+   clocked_driver.set_pass_bytes = NULL;
+   dev_pass_reserve              = 0;
+   printf("    2 ms  | avg %6.1f ms, max %6.1f ms, short %u, schedule slips %u\n",
+         avg, mx, (unsigned)sp, paced_schedule_slips);
+   if (paced_schedule_slips)
+   {
+      printf("FAIL: the display schedule was not kept in any run\n");
+      paced_failures++;
+   }
+   else if (sp)
+   {
+      printf("FAIL: a frame a display period late reached the device as silence in every run\n");
+      paced_failures++;
+   }
+   /* two publishes just after one, the device's share inside them */
+   else if (!(avg < 2.0 * 1000.0 / FPS + 6.0))
+   {
+      printf("FAIL: %.1f ms queued; two publishes are %.1f ms\n",
+            avg, 2.0 * 1000.0 / FPS);
+      paced_failures++;
+   }
+}
+
+/* Without rate control the threaded pipe kept two publishes whatever
+ * the latency setting said, and the frame-synchronous path, which keeps
+ * the setting's worth in the device, ran with less. A setting between
+ * one publish and two now decides what the pipe and the device keep
+ * between them (audio_driver_pipe_keep_frames): at 22 ms it has to be
+ * under what two publishes were, with frames up to 4 ms late not
+ * reaching the device as silence and the core never held. A setting
+ * under a publish sizes the device and nothing else: two publishes
+ * still, as before. */
+static void setting_case(double seconds)
+{
+   static const unsigned lat[] = { 22, 4 };
+   double two = 2.0 * 1000.0 / FPS;
+   size_t i;
+   printf("Audio Sync and rate control off, a whole-pass device, the"
+         " latency setting against two publishes (%.1f ms):\n", two);
+   for (i = 0; i < sizeof(lat) / sizeof(lat[0]); i++)
+   {
+      double avg = 0.0, mx = 0.0;
+      size_t sp = 0, held = 0;
+      int    attempt;
+      dev_pass_reserve              = 2048 * CHANNELS;
+      clocked_driver.set_pass_bytes = cdev_set_pass_bytes;
+      paced_no_control              = true;
+      for (attempt = 0; attempt < 5; attempt++)
+      {
+         audio_paced_once(lat[i], seconds, true, true, false, 4000,
+               &avg, &mx, &sp, &held);
+         if (!sp && !paced_schedule_slips)
+            break;
+         printf("  %3u ms  | %u short pulls, %u schedule slips; again\n",
+               lat[i], (unsigned)sp, paced_schedule_slips);
+      }
+      paced_no_control              = false;
+      clocked_driver.set_pass_bytes = NULL;
+      dev_pass_reserve              = 0;
+      printf("  %3u ms  | avg %6.1f ms, max %6.1f ms, short %u, held %u\n",
+            lat[i], avg, mx, (unsigned)sp, (unsigned)held);
+      if (sp || paced_schedule_slips)
+      {
+         printf("FAIL: silence or a lost schedule in every run\n");
+         paced_failures++;
+      }
+      else if (held)
+      {
+         printf("FAIL: the publish held a display-paced core %u times\n",
+               (unsigned)held);
+         paced_failures++;
+      }
+      /* the setting's worth: well under two publishes */
+      else if (lat[i] == 22 && !(avg < two - 3.0))
+      {
+         printf("FAIL: %.1f ms queued at a %u ms setting; two publishes"
+               " are %.1f ms\n", avg, lat[i], two);
+         paced_failures++;
+      }
+      /* a setting under a publish: two publishes, as it was */
+      else if (lat[i] == 4 && !(avg > two - 3.0 && avg < two + 6.0))
+      {
+         printf("FAIL: %.1f ms queued at a %u ms setting; two publishes"
+               " are %.1f ms\n", avg, lat[i], two);
+         paced_failures++;
+      }
+   }
+}
+
 /* --- a driver that takes a whole pass -------------------------------- */
 /* A small device - 2 ms, as wdmks at its floor - with Audio Sync and
  * rate control off. Fed a fraction of its buffer a pass, the consumer
@@ -1103,11 +1345,14 @@ static void pass_case(double seconds)
  * first frames back the same way. */
 static unsigned ff_exit_failures;
 
+
 static bool ff_exit_once(bool inline_path, unsigned pace, bool paused,
-      unsigned *held, double *worst)
+      unsigned *held, double *worst, double *host)
 {
    audio_driver_state_t *st = &audio_driver_st;
    runloop_state_t      *rs = runloop_state_get_ptr();
+   int       core_fd   = thread_cpu_wait_open(thread_id());
+   int       cons_fd   = -1;
    pthread_t cons, dev;
    size_t    per_frame = (size_t)(CORE_RATE / FPS);
    long      step_ns   = (long)(1e9 / FPS);
@@ -1116,8 +1361,14 @@ static bool ff_exit_once(bool inline_path, unsigned pace, bool paused,
 
    *held  = 0;
    *worst = 0.0;
+   *host  = 0.0;
    if (!pipeline_up(64))
+   {
+      printf("ff_exit: fixture failed\n");
+      ff_exit_failures++;
+      thread_cpu_wait_close(&core_fd);
       return false;
+   }
    config_get_ptr()->bools.audio_pipeline_fill_cap = true;
    rs->pace = pace;
    if (inline_path)
@@ -1158,10 +1409,15 @@ static bool ff_exit_once(bool inline_path, unsigned pace, bool paused,
          audio_driver_fastforward_end();
          AUDIO_FLAGS_CLEAR(st, AUDIO_FLAG_NONBLOCK);
       }
+      /* Running for two phases, the consumer has set its id */
+      if (phase == 2 && !inline_path)
+         cons_fd = thread_cpu_wait_open(
+               retro_atomic_load_acquire_int(&consumer_tid));
       for (i = 0; i < n; i++)
       {
          struct timespec now, t0, t1;
          double ms;
+         long long core_w = 0, cons_w = 0;
          clock_gettime(CLOCK_MONOTONIC, &now);
          if ((now.tv_sec - next.tv_sec) * 1000000000L
                + (now.tv_nsec - next.tv_nsec) > period)
@@ -1170,6 +1426,11 @@ static bool ff_exit_once(bool inline_path, unsigned pace, bool paused,
          next.tv_sec  += next.tv_nsec / 1000000000L;
          next.tv_nsec %= 1000000000L;
          clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
+         if (phase == 2)
+         {
+            core_w = -thread_cpu_wait_ns(core_fd);
+            cons_w = -thread_cpu_wait_ns(cons_fd);
+         }
          clock_gettime(CLOCK_MONOTONIC, &t0);
          audio_driver_publish_runloop();
          retro_atomic_store_release_int(&st->pipe_first_publish, 1);
@@ -1177,11 +1438,29 @@ static bool ff_exit_once(bool inline_path, unsigned pace, bool paused,
             audio_driver_submit(st, 1.0f, frame_audio, per_frame * 2,
                   false, false, phase == 1, true);
          clock_gettime(CLOCK_MONOTONIC, &t1);
+         if (phase == 2)
+         {
+            cons_w += thread_cpu_wait_ns(cons_fd);
+            core_w += thread_cpu_wait_ns(core_fd);
+         }
          audio_driver_pipeline_signal(st);
          ms = (t1.tv_sec - t0.tv_sec) * 1000.0
             + (t1.tv_nsec - t0.tv_nsec) / 1e6;
          if (phase == 2)
          {
+            /* Time the core or the consumer spent ready to run but
+             * without a CPU, between the reads around t0 and t1, is
+             * the host's, not the pipe's. Summed, as the core waits on
+             * the consumer and then on a CPU one after the other; where
+             * both wait at once, or the reads catch a tick either side
+             * of the publish, that is more than the publish took, so
+             * never more than the publish itself. */
+            double waited = (core_w + cons_w) / 1e6;
+            if (waited > ms)
+               waited = ms;
+            if (waited > *host)
+               *host = waited;
+            ms -= waited;
             if (ms > 1.0)
                (*held)++;
             if (ms > *worst)
@@ -1197,6 +1476,11 @@ static bool ff_exit_once(bool inline_path, unsigned pace, bool paused,
    if (!inline_path)
       pthread_join(cons, NULL);
    pthread_join(dev, NULL);
+   /* A later run must not read this consumer's id before its own
+    * consumer has set one: the kernel can hand the id on */
+   retro_atomic_store_release_int(&consumer_tid, 0);
+   thread_cpu_wait_close(&cons_fd);
+   thread_cpu_wait_close(&core_fd);
    pipeline_down();
    rs->flags = 0;
    rs->pace  = 0;
@@ -1220,24 +1504,25 @@ static void ff_exit_case(unsigned only)
    for (i = 0; i < sizeof(lane) / sizeof(lane[0]); i++)
    {
       unsigned held = 0;
-      double   worst = 0.0;
+      double   worst = 0.0, host = 0.0;
       int      attempt;
       if (only && i + 1 != only)
          continue;
       paced_settings_run++;
-      /* Held: over a millisecond; the longest under a frame. A host
-       * that takes the core off its CPU holds a publish too, so only
-       * a lane that never runs clean fails. */
+      /* Held: over a millisecond, once the time the host kept the core
+       * or the consumer from a CPU is taken off; the longest under a
+       * frame. A host can hold a publish in ways this does not count,
+       * so only a lane that never runs clean fails. */
       for (attempt = 0; attempt < 3; attempt++)
       {
          if (!ff_exit_once(lane[i].inl, lane[i].pace, lane[i].paused,
-                  &held, &worst))
+                  &held, &worst, &host))
             break;
          if (held <= 6 && worst < 16.0)
             break;
       }
-      printf("  %-38s | %2u frames held, longest %6.1f ms\n",
-            lane[i].name, held, worst);
+      printf("  %-38s | %2u frames held, longest %6.1f ms, host %5.1f ms\n",
+            lane[i].name, held, worst, host);
       if (held > 6 || !(worst < 16.0))
       {
          printf("FAIL: %s held the core on its way back\n", lane[i].name);
@@ -1519,6 +1804,16 @@ int main(int argc, char **argv)
          pass_case(seconds);
          paced_settings_run++;
       }
+      if (all || !strcmp(only, "low_latency"))
+      {
+         low_latency_case(seconds);
+         paced_settings_run++;
+      }
+      if (all || !strcmp(only, "setting"))
+      {
+         setting_case(seconds);
+         paced_settings_run++;
+      }
       if (all || !strcmp(only, "ff_exit"))
          ff_exit_case(0);
       else if (!strncmp(only, "ff_exit_", 8))
@@ -1542,6 +1837,8 @@ int main(int argc, char **argv)
    rate_control_case(seconds, 0);
    sync_off_case(seconds);
    pass_case(seconds);
+   low_latency_case(seconds);
+   setting_case(seconds);
    ff_exit_case(0);
    stall_case();
    return (stall_failures || paced_failures || ff_exit_failures) ? 1 : 0;

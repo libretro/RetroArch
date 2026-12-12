@@ -176,6 +176,242 @@ static void test_happy_1x1_24bpp(void)
    rbmp_free(rbmp);
 }
 
+static void test_1bpp(void)
+{
+   /* 1-bit paletted, 10x2, bottom-up: rows are 2 bytes of bits (most
+    * significant bit first) padded to 4.  Palette: 0 blue, 1 red. */
+   static const int want[2][10] = {
+      { 1, 0, 1, 0, 1, 1, 0, 0, 1, 1 },  /* top row:    0xAC 0xC0 */
+      { 0, 1, 0, 1, 0, 0, 1, 1, 0, 0 }   /* bottom row: 0x53 0x00 */
+   };
+   uint8_t file[70];
+   rbmp_t *rbmp;
+   uint32_t *out = NULL;
+   unsigned w = 0, h = 0;
+   int rc, x, y, bad = 0;
+   make_bmp_header(file, 10, 2, 1, 0);
+   put32le(file + 10, 62);
+   file[54] = 0xFF; file[55] = 0x00; file[56] = 0x00; file[57] = 0; /* blue */
+   file[58] = 0x00; file[59] = 0x00; file[60] = 0xFF; file[61] = 0; /* red */
+   file[62] = 0x53; file[63] = 0x00; file[64] = 0x00; file[65] = 0x00;
+   file[66] = 0xAC; file[67] = 0xC0; file[68] = 0x00; file[69] = 0x00;
+
+   rbmp = rbmp_alloc();
+   rbmp_set_buf_ptr(rbmp, file);
+   do
+   {
+      rc = rbmp_process_image(rbmp, (void**)&out, sizeof(file),
+            &w, &h, true);
+   } while (rc == IMAGE_PROCESS_NEXT);
+
+   if (rc == IMAGE_PROCESS_END && w == 10 && h == 2 && out)
+      for (y = 0; y < 2; y++)
+         for (x = 0; x < 10; x++)
+            if (out[y * 10 + x] != (want[y][x] ? 0xFF0000FFu : 0xFFFF0000u))
+               bad++;
+
+   if (rc != IMAGE_PROCESS_END || w != 10 || h != 2 || !out || bad)
+   {
+      printf("[ERROR] BMP 1bpp: rc=%d w=%u h=%u wrong pixels=%d\n",
+            rc, w, h, bad);
+      failures++;
+   }
+   else
+      printf("[SUCCESS] BMP 1bpp paletted\n");
+   free(out);
+   rbmp_free(rbmp);
+}
+
+static void test_1bpp_tail_short_palette(void)
+{
+   /* 17x1, 1-bit, one palette entry (blue): the row is three bytes of
+    * bits padded to four, so the last pixel comes from a byte of its
+    * own, and an index of 1 points past the palette.  The handle has
+    * just decoded an 8-bit image whose entry 1 was green: the 1-bit
+    * image must read opaque black there, not the old entry. */
+   static const uint8_t bits[3] = { 0xA5, 0x0F, 0x80 };
+   uint8_t f8[66];
+   uint8_t file[62];
+   rbmp_t *rbmp;
+   uint32_t *out = NULL;
+   unsigned w = 0, h = 0;
+   int rc, x, bad = 0;
+
+   /* 1x1 8-bit, two palette entries, both green, pixel index 1 */
+   make_bmp_header(f8, 1, 1, 8, 0);
+   put32le(f8 + 10, 62);
+   f8[54] = 0x00; f8[55] = 0xFF; f8[56] = 0x00; f8[57] = 0;
+   f8[58] = 0x00; f8[59] = 0xFF; f8[60] = 0x00; f8[61] = 0;
+   f8[62] = 1;    f8[63] = 0;    f8[64] = 0;    f8[65] = 0;
+
+   rbmp = rbmp_alloc();
+   rbmp_set_buf_ptr(rbmp, f8);
+   do
+   {
+      rc = rbmp_process_image(rbmp, (void**)&out, sizeof(f8),
+            &w, &h, true);
+   } while (rc == IMAGE_PROCESS_NEXT);
+   if (rc != IMAGE_PROCESS_END || !out || out[0] != 0xFF00FF00u)
+      bad++;
+   free(out);
+   out = NULL;
+
+   make_bmp_header(file, 17, 1, 1, 0);
+   put32le(file + 10, 58);
+   file[54] = 0xFF; file[55] = 0x00; file[56] = 0x00; file[57] = 0; /* blue */
+   file[58] = bits[0]; file[59] = bits[1]; file[60] = bits[2]; file[61] = 0;
+
+   rbmp_set_buf_ptr(rbmp, file);
+   do
+   {
+      rc = rbmp_process_image(rbmp, (void**)&out, sizeof(file),
+            &w, &h, true);
+   } while (rc == IMAGE_PROCESS_NEXT);
+
+   if (rc == IMAGE_PROCESS_END && w == 17 && h == 1 && out)
+      for (x = 0; x < 17; x++)
+      {
+         int set = (bits[x >> 3] >> (7 - (x & 7))) & 1;
+         if (out[x] != (set ? 0xFF000000u : 0xFFFF0000u))
+            bad++;
+      }
+
+   if (rc != IMAGE_PROCESS_END || w != 17 || h != 1 || !out || bad)
+   {
+      printf("[ERROR] BMP 1bpp tail/short palette: rc=%d w=%u h=%u wrong=%d\n",
+            rc, w, h, bad);
+      failures++;
+   }
+   else
+      printf("[SUCCESS] BMP 1bpp tail byte, short palette reads black\n");
+   free(out);
+   rbmp_free(rbmp);
+}
+
+static void test_os2_palette(void)
+{
+   /* OS/2 1.x (12-byte header), 1-bit, 3x1: the palette is two 3-byte
+    * entries straight after the header, at 26.  Reading the palette
+    * size as (offset - 38) / 3 made it -2 here: no palette was read
+    * and the skip past it landed in the pixels. */
+   uint8_t file[36];
+   rbmp_t *rbmp;
+   uint32_t *out = NULL;
+   unsigned w = 0, h = 0;
+   int rc;
+
+   memset(file, 0, sizeof(file));
+   file[0] = 'B'; file[1] = 'M';
+   put32le(file + 10, 32);   /* offset to pixel data */
+   put32le(file + 14, 12);   /* hsz */
+   put16le(file + 18, 3);    /* width */
+   put16le(file + 20, 1);    /* height */
+   put16le(file + 22, 1);    /* planes */
+   put16le(file + 24, 1);    /* bpp */
+   file[26] = 0xFF; file[27] = 0x00; file[28] = 0x00; /* 0: blue */
+   file[29] = 0x00; file[30] = 0x00; file[31] = 0xFF; /* 1: red  */
+   file[32] = 0x40;          /* 0 1 0 */
+
+   rbmp = rbmp_alloc();
+   rbmp_set_buf_ptr(rbmp, file);
+   do
+   {
+      rc = rbmp_process_image(rbmp, (void**)&out, sizeof(file),
+            &w, &h, true);
+   } while (rc == IMAGE_PROCESS_NEXT);
+
+   if (     rc != IMAGE_PROCESS_END || w != 3 || h != 1 || !out
+         || out[0] != 0xFFFF0000u || out[1] != 0xFF0000FFu
+         || out[2] != 0xFFFF0000u)
+   {
+      printf("[ERROR] BMP OS/2 1bpp palette: rc=%d w=%u h=%u\n", rc, w, h);
+      failures++;
+   }
+   else
+      printf("[SUCCESS] BMP OS/2 header: the palette at 26 is read whole\n");
+   free(out);
+   rbmp_free(rbmp);
+}
+
+static uint8_t bgra_row[8];
+static bool bgra_rows_size(void *user, unsigned w, unsigned h)
+{
+   (void)user; (void)w; (void)h;
+   return true;
+}
+static void bgra_rows_done(void *user, unsigned y, const uint8_t *px)
+{
+   (void)user; (void)y;
+   memcpy(bgra_row, px, sizeof(bgra_row));
+}
+
+static void test_bgra32_byte_order(void)
+{
+   /* 2x1 32-bit BI_BITFIELDS with the BGRA masks: the surface holds
+    * ARGB (or ABGR) words, and rbmp_set_rows hands its rows over in
+    * little-endian byte order, on any host.  The ARGB case was a
+    * straight memcpy of the file's bytes, right only on LE. */
+   uint8_t file[78];
+   int rgba, rows, bad = 0;
+
+   make_bmp_header(file, 2, 1, 32, 3);
+   put32le(file + 10, 70);
+   put32le(file + 14, 56);
+   put32le(file + 54, 0x00FF0000u);
+   put32le(file + 58, 0x0000FF00u);
+   put32le(file + 62, 0x000000FFu);
+   put32le(file + 66, 0xFF000000u);
+   file[70] = 0x11; file[71] = 0x22; file[72] = 0x33; file[73] = 0x80;
+   file[74] = 0x01; file[75] = 0x02; file[76] = 0x03; file[77] = 0xFF;
+
+   for (rows = 0; rows < 2; rows++)
+      for (rgba = 0; rgba < 2; rgba++)
+      {
+         struct rbmp_rows rr;
+         rbmp_t *rbmp     = rbmp_alloc();
+         uint32_t *out    = NULL;
+         unsigned w = 0, h = 0;
+         int rc;
+         rr.size = bgra_rows_size;
+         rr.done = bgra_rows_done;
+         rr.user = NULL;
+         memset(bgra_row, 0, sizeof(bgra_row));
+         rbmp_set_buf_ptr(rbmp, file);
+         if (rows)
+            rbmp_set_rows(rbmp, &rr);
+         do
+         {
+            rc = rbmp_process_image(rbmp, (void**)&out, sizeof(file),
+                  &w, &h, rgba ? true : false);
+         } while (rc == IMAGE_PROCESS_NEXT);
+         if (rc != IMAGE_PROCESS_END)
+            bad++;
+         else if (rows)
+         {
+            static const uint8_t argb[8] =
+               { 0x11, 0x22, 0x33, 0x80, 0x01, 0x02, 0x03, 0xFF };
+            static const uint8_t abgr[8] =
+               { 0x33, 0x22, 0x11, 0x80, 0x03, 0x02, 0x01, 0xFF };
+            if (memcmp(bgra_row, rgba ? abgr : argb, 8))
+               bad++;
+         }
+         else if (!out
+               || out[0] != (rgba ? 0x80112233u : 0x80332211u)
+               || out[1] != (rgba ? 0xFF010203u : 0xFF030201u))
+            bad++;
+         free(out);
+         rbmp_free(rbmp);
+      }
+
+   if (bad)
+   {
+      printf("[ERROR] BMP 32bpp BGRA byte order: %d of 4 wrong\n", bad);
+      failures++;
+   }
+   else
+      printf("[SUCCESS] BMP 32bpp BGRA: words and lent rows in order\n");
+}
+
 static void test_bitfields_40byte_header(void)
 {
    /* BI_BITFIELDS with a 40-byte header: the three masks follow the
@@ -547,6 +783,10 @@ int main(void)
    test_img_y_int_min();
    test_dimension_overflow();
    test_happy_1x1_24bpp();
+   test_1bpp();
+   test_1bpp_tail_short_palette();
+   test_os2_palette();
+   test_bgra32_byte_order();
    test_bitfields_40byte_header();
    test_bitfields_v3_header();
    test_bi_rgb_v5_header();

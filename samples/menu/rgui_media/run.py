@@ -12,7 +12,11 @@ p.add_argument('--shader-preset', help='invert preset for the red-image shader r
 p.add_argument('--shader-reload', help='blue preset applied through the external shader manager')
 p.add_argument('--audio-sync',choices=['true','false'])
 p.add_argument('--validation',action='store_true',help='enable Vulkan validation and fail on any VUID')
+p.add_argument('--video-decoder',type=int,choices=range(8),help='verify a saved hardware decoder selection (0=Off, 1=Auto, 2=Vulkan, 3=D3D11VA, 4=VideoToolbox, 5=VA-API, 6=MediaCodec, 7=NVDEC)')
+p.add_argument('--decoder-reinit',action='store_true',help='switch Vulkan Video to D3D11VA through the real menu action')
 a=p.parse_args()
+if a.decoder_reinit and (a.video_decoder!=2 or a.video_driver!='vulkan'):
+ p.error('--decoder-reinit requires --video-decoder 2 --video-driver vulkan')
 if a.shader_preset or a.shader_reload:
  if not (a.shader_preset and a.shader_reload and a.external and a.video_driver!='null' and a.driver!='rgui'):
   p.error('shader checks require both presets, external media, and a texture menu on a GPU driver')
@@ -55,6 +59,15 @@ if a.cold_reset:build_env['MEDIA_TEST_COLD_RESET']='1'
 subprocess.run(cmd,cwd=r,env=build_env,check=True)
 with tempfile.TemporaryDirectory(prefix='rgui-media-') as temp:
  fixture=Path(a.fixture).resolve()
+ music_previous=music_next=None
+ if os.environ.get('MEDIA_TEST_MUSIC'):
+  for number in (1,2,10):
+   target=Path(temp)/('track'+str(number)+fixture.suffix)
+   try:os.link(fixture,target)
+   except OSError:shutil.copyfile(fixture,target)
+  music_previous=Path(temp)/('track1'+fixture.suffix)
+  music_next=Path(temp)/('track10'+fixture.suffix)
+  fixture=Path(temp)/('track2'+fixture.suffix)
  if a.continuous:
   if fixture.suffix.lower() not in ('.mp4','.webm','.mkv'):p.error('--continuous needs an MP4, WebM or Matroska fixture')
   for episode in ((1,2,10,11) if a.continuous_error else (1,2,10)):
@@ -80,6 +93,7 @@ with tempfile.TemporaryDirectory(prefix='rgui-media-') as temp:
   values.update(cache_directory=temp, log_dir=temp, libretro_directory=temp,
                 libretro_info_path=temp, core_info_cache_enable='false')
  values.update(video_driver=a.video_driver,video_threaded='true' if a.threaded else 'false',video_vsync='false',pause_nonactive='false',video_hw_decode='1')
+ if a.video_decoder is not None:values['video_hw_decode']=str(a.video_decoder)
  if a.shader_preset:values.update(video_shader_enable='true',video_shader_delay='0',video_shader_deferred_loading='false',video_hdr_enable='false',log_verbosity='true')
  if a.continuous:values['media_player_continuous']='true'
  if a.history_image:values.update(history_list_enable='true',menu_content_show_images='true',content_image_history_directory=temp)
@@ -97,12 +111,20 @@ with tempfile.TemporaryDirectory(prefix='rgui-media-') as temp:
  if a.dxgi:values.update(video_dxgi_present='true',log_verbosity='true')
  # Loading suppression must also cover controller/OSD widgets.
  if a.first_frame:values.update(menu_enable_widgets='true',video_window_custom_size_enable='true',video_window_width='1280',video_window_height='720')
+ # The edge check reads the menu's own frame out to the viewport's edges:
+ # a notification on screen, such as the generic message along the
+ # bottom, is drawn over it. The first-frame run without the edge check
+ # keeps widgets on.
+ if os.environ.get('MEDIA_TEST_STATUSBARS_EDGES'):values['menu_enable_widgets']='false'
  if a.assets:values['assets_directory']=str(Path(a.assets).resolve())
  cfg.write_text(''.join(k+' = "'+v.replace('\\','/')+'"\n' for k,v in values.items()),encoding='utf-8')
  cmd=[str(exe),str(fixture),str(cfg)]
  native_cmd=cmd
  if os.name=='nt' and os.environ.get('GDB')=='1':cmd=['gdb','--batch','-return-child-result','-ex','run','-ex','thread apply all bt','--args']+cmd
  env=os.environ.copy();env['MEDIA_TEST_VIDEO_DRIVER']=a.video_driver
+ if music_previous:
+  env['MEDIA_TEST_MUSIC_PREVIOUS']=str(music_previous)
+  env['MEDIA_TEST_MUSIC_NEXT']=str(music_next)
  if a.shader_preset:
   env['MEDIA_TEST_SHADER_PRESET']=str(Path(a.shader_preset).resolve())
   env['MEDIA_TEST_SHADER_RELOAD']=str(Path(a.shader_reload).resolve())
@@ -130,6 +152,9 @@ with tempfile.TemporaryDirectory(prefix='rgui-media-') as temp:
  if a.video_driver!='null':env['MEDIA_TEST_GPU']='1'
  if a.gpu_surface:env['MEDIA_TEST_GPU_SURFACE']='1'
  if a.hardware_decode:env['MEDIA_TEST_HW_DECODE']='1'
+ if a.video_decoder is not None:
+  env['MEDIA_TEST_DECODER_SELECTION']='1'
+ if a.decoder_reinit:env['MEDIA_TEST_DECODER_REINIT']='1'
  env['MEDIA_TEST_FIRST_VIDEO_US']=str(a.first_video_us)
  if a.dxgi or a.validation:
   result=subprocess.run(cmd,cwd=r,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace')

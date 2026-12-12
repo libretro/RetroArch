@@ -53,7 +53,8 @@ enum nbio_type
    NBIO_TYPE_OPUS,
    NBIO_TYPE_MOD,
    NBIO_TYPE_WAV,
-   NBIO_TYPE_GIF
+   NBIO_TYPE_GIF,
+   NBIO_TYPE_IMAGE_ART
 };
 
 enum nbio_status_flags
@@ -64,7 +65,9 @@ enum nbio_status_flags
     * struct nbio_image_handle.  Other nbio users (the audio mixer
     * tasks) hang different structs off nbio->data, so accessors that
     * reach through it must check this first. */
-   NBIO_FLAG_IMAGE_TASK
+   NBIO_FLAG_IMAGE_TASK,
+   /* The artwork parser has resident work; refill only when it needs bytes. */
+   NBIO_FLAG_IMAGE_SCAN_READY
 };
 
 typedef int (*transfer_cb_t)(void *data, size_t len);

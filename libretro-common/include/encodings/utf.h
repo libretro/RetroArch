@@ -156,6 +156,20 @@ static INLINE uint32_t utf8_walk_inline(const char **string)
 }
 
 /**
+ * utf8_put:
+ * @s                 : Out: at least 4 bytes, not terminated.
+ * @cp                : A codepoint.
+ *
+ * Writes @cp as UTF-8, the inverse of utf8_walk.
+ *
+ * Leaf function.
+ *
+ * @return The bytes written: 1 to 4, or 0 for a surrogate or
+ * anything past U+10FFFF, which UTF-8 has no form for.
+ **/
+size_t utf8_put(char *s, uint32_t cp);
+
+/**
  * utf16_to_char_string:
  **/
 bool utf16_to_char_string(const uint16_t *in, char *s, size_t len);

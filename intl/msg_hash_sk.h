@@ -4266,7 +4266,6 @@ static const struct
    char s_72e21512[200];
    char s_9f6de46b[230];
    char s_2c7f899a[69];
-   char s_26e66ece[178];
    char s_5f131848[103];
    char s_23227a3e[103];
    char s_87e08991[103];
@@ -11046,9 +11045,6 @@ static const struct
    " to nes\303\272 metad\303\241ta HDR posielan\303\251 do displeja. Vypnut\303\251 pou\305\276ije "
    "\305\240pi\304\215kov\303\275 jas tak, ako je nastaven\303\275.",
    "Zobraz\303\255 obsah v headsete OpenXR a umiestni jeho obrazovky a ponuku.",
-   "Dek\303\263duje n\303\241h\304\276ady videa na GPU, kde to ovl\303\241da\304\215 videa vie (H.26"
-   "4 s Vulkanom), a nech\303\241va CPU vo\304\276n\303\251; 'Vypnut\303\251' ich dek\303\263duje na"
-   " CPU. Plat\303\255 pre n\303\241h\304\276ady otvoren\303\251 odteraz.",
    "Ponech\303\241 vo\304\276n\303\251 miesto na dolnom okraji hry a menu ako percento okna v iOS. 0"
    " neprid\303\241 \305\276iadny okraj.",
    "Ponech\303\241 vo\304\276n\303\251 miesto na \304\276avom okraji hry a menu ako percento okna v "
@@ -12435,7 +12431,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_sk_blob_check[
-      (sizeof(msg_hash_sk_blob) == (252117u
+      (sizeof(msg_hash_sk_blob) == (251939u
 #ifdef ANDROID
        + 389u
 #endif
@@ -17271,7 +17267,6 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SUBPIXEL_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_USE_DISPLAY_PEAK,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HEADSET_SETTINGS,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HW_DECODE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_BOTTOM,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_LEFT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_RIGHT,

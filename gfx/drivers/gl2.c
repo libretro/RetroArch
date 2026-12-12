@@ -65,6 +65,7 @@
 #include "../../record/record_driver.h"
 #include "../../verbosity.h"
 #include "../common/gl2_common.h"
+#include "../common/gl_nvdec.h"
 #ifdef GL2_KMS_FRAMES
 #include "../common/drm_common.h"
 #endif
@@ -7750,12 +7751,19 @@ static bool gl2_windows_draw(gl2_t *gl,
 #endif
 
 #ifdef HAVE_GL_PLANAR
+#ifdef HAVE_GL_NVDEC
+static enum video_texture_update gl2_import_texture(void*, uintptr_t*, const video_frame_import_t*, enum texture_filter_type);
+static bool gl2_media_retire(void*, GLuint);
+#endif
 static void gl2_movie_drop(gl2_t *gl)
 {
    if (gl->movie_texture)
    {
       gl_planar_forget(&gl->planar, gl->movie_texture);
-      glDeleteTextures(1, &gl->movie_texture);
+#ifdef HAVE_GL_NVDEC
+      if (!gl_media_pool_forget(&gl->media_pool, gl->movie_texture, gl2_media_retire, gl))
+#endif
+         glDeleteTextures(1, &gl->movie_texture);
       /* The core's next frame sets its texture coordinates again */
       memset(gl->last_width,  0, sizeof(gl->last_width));
       memset(gl->last_height, 0, sizeof(gl->last_height));
@@ -7798,6 +7806,16 @@ static enum video_texture_update gl2_import_movie_frame(void *data,
       gl2_movie_drop(gl);
    if (!f)
       return VIDEO_TEXTURE_UPDATE_DONE;
+#ifdef HAVE_GL_NVDEC
+   if (!VIDEO_FRAME_IMPORT_IS_CPU(f))
+   {
+      uintptr_t texture = gl->movie_texture;
+      enum video_texture_update result = gl2_import_texture(gl, &texture, f, TEXTURE_FILTER_LINEAR);
+      if (result == VIDEO_TEXTURE_UPDATE_DONE)
+      { gl->movie_texture = (GLuint)texture; gl->movie_dims = f->dims; gl->movie_pending = true; }
+      return result;
+   }
+#endif
    if (     !VIDEO_FRAME_IMPORT_IS_CPU(f)
          || !(gl->flags & GL2_FLAG_HAVE_FBO) || !GL_PLANAR_OK(&gl->planar)
          || !VIDEO_SCALE_W(f->dims) || !VIDEO_SCALE_H(f->dims))
@@ -7835,6 +7853,14 @@ static bool gl2_get_device(void *data, video_device_info_t *info)
    memset(info, 0, sizeof(*info));
    if ((gl->flags & GL2_FLAG_HAVE_FBO) && GL_PLANAR_OK(&gl->planar))
       info->import_formats = IMAGE_PIXFMT_I420;
+#ifdef HAVE_GL_NVDEC
+   if (gl->nvdec && gl->nvdec->available)
+   {
+      info->api = VIDEO_DEVICE_OPENGL; info->device = gl;
+      info->decode_backends |= 1u << VIDEO_HW_DECODE_NVDEC;
+      info->import_formats |= IMAGE_PIXFMT_YUV8_FP16 | IMAGE_PIXFMT_YUV10_FP16;
+   }
+#endif
    return info->import_formats != 0;
 }
 #endif
@@ -8096,11 +8122,11 @@ static bool gl2_frame(void *data, const void *frame,
    /* The movie's texture is its own size */
    if (gl->movie_texture)
    {
-      gl->tex_info.tex         = gl->movie_texture;
+      gl->tex_info.tex         = gl_media_pool_resolve(gl->media_pool, gl->movie_texture);
       gl->tex_info.tex_size[0] = frame_width;
       gl->tex_info.tex_size[1] = frame_height;
       SET_TEXTURE_COORDS(gl->tex_info.coord, 1.0f, 1.0f);
-      glBindTexture(GL_TEXTURE_2D, gl->movie_texture);
+      glBindTexture(GL_TEXTURE_2D, gl->tex_info.tex);
    }
 #endif
 
@@ -8736,6 +8762,10 @@ static void gl2_free(void *data)
 #endif
 #ifdef HAVE_GL_PLANAR
    gl2_movie_drop(gl);
+#ifdef HAVE_GL_NVDEC
+   gl_nvdec_free(gl->nvdec);
+   free(gl->nvdec); gl->nvdec = NULL;
+#endif
    gl_planar_free(&gl->planar);
 #endif
 #if !defined(HAVE_OPENGLES) && !defined(HAVE_PSGL)
@@ -9816,6 +9846,11 @@ static void *gl2_init(const video_info_t *video)
    /* Init leaves the core's context current for context_reset on this
     * thread; when the wrapper's ring will drive the core, the main
     * thread takes that context itself and this one must not hold it. */
+#ifdef HAVE_GL_NVDEC
+   gl->nvdec = (gl_nvdec_t*)calloc(1, sizeof(*gl->nvdec));
+   gl_nvdec_init(gl->nvdec, gl->ctx_driver->get_proc_address,
+         config_get_ptr()->uints.video_hw_decode);
+#endif
    if (     (gl->flags & GL2_FLAG_SHARED_CONTEXT_USE)
          && !gl2_core_context_is_mains(gl))
       gl->ctx_driver->bind_hw_render(gl->ctx_data, true);
@@ -11181,6 +11216,87 @@ static bool gl2_set_frame_format(void *data, bool rgb32,
    return true;
 }
 
+#ifdef HAVE_GL_NVDEC
+static enum video_texture_update gl2_import_texture(void *data, uintptr_t *id,
+      const video_frame_import_t *frame, enum texture_filter_type filter)
+{
+   gl2_t *gl = (gl2_t*)data;
+   GLuint destination;
+   GLint previous;
+   bool made = false, fp16;
+   unsigned width, height;
+   if (gl && id && frame && VIDEO_FRAME_IMPORT_IS_CPU(frame))
+   {
+      struct texture_image image;
+      enum video_texture_update result;
+      memset(&image, 0, sizeof(image));
+      image.width = VIDEO_SCALE_W(frame->dims); image.height = VIDEO_SCALE_H(frame->dims);
+      image.planar = &frame->planar;
+      if (*id) result = gl2_update_texture_internal(gl, *id, &image);
+      else
+      {
+         GLuint texture = 0;
+         texture = gl_planar_load_deferred(&gl->planar, &image,
+               filter != TEXTURE_FILTER_NEAREST,
+               (gl->flags & GL2_FLAG_CORE_CONTEXT_IN_USE) != 0);
+         *id = texture;
+         result = texture ? VIDEO_TEXTURE_UPDATE_DONE : VIDEO_TEXTURE_UPDATE_REFUSED;
+      }
+      if (result == VIDEO_TEXTURE_UPDATE_DONE && frame->abandon)
+         frame->abandon(frame->owner, frame->done, frame->done_value);
+      return result;
+   }
+   if (!gl || !id || !frame || (!gl->nvdec || !gl->nvdec->decoder)
+         || (frame->pixfmt != IMAGE_PIXFMT_YUV8_FP16 && frame->pixfmt != IMAGE_PIXFMT_YUV10_FP16))
+      return VIDEO_TEXTURE_UPDATE_REFUSED;
+   width = VIDEO_SCALE_W(frame->dims); height = VIDEO_SCALE_H(frame->dims);
+   fp16 = frame->output_pixfmt == IMAGE_PIXFMT_FP16;
+   if (!width || !height || (frame->output_pixfmt && !fp16 && frame->output_pixfmt != IMAGE_PIXFMT_8888))
+      return VIDEO_TEXTURE_UPDATE_REFUSED;
+   if (!*id)
+   {
+      GLuint texture = 0;
+      glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
+      glGenTextures(1, &texture); glBindTexture(GL_TEXTURE_2D, texture);
+      glTexImage2D(GL_TEXTURE_2D, 0, fp16 ? GL_RGBA16F : GL_RGBA8, width, height,
+            0, GL_RGBA, fp16 ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE, NULL);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+            filter == TEXTURE_FILTER_NEAREST ? GL_NEAREST : GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
+            filter == TEXTURE_FILTER_NEAREST ? GL_NEAREST : GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+      glBindTexture(GL_TEXTURE_2D, previous);
+      if (!texture || glGetError() != GL_NO_ERROR)
+      { if (texture) glDeleteTextures(1, &texture); return VIDEO_TEXTURE_UPDATE_REFUSED; }
+      *id = texture; made = true;
+   }
+   destination = gl_media_pool_prepare_ex(&gl->media_pool, (GLuint)*id, width, height,
+         gl2_media_referenced, gl, gl->media_pool_capabilities | GL_MEDIA_POOL_MUTABLE_MIPS);
+   if (!destination) return VIDEO_TEXTURE_UPDATE_DROPPED;
+#if defined(HAVE_GLSL) || defined(HAVE_CG)
+   if (!gl2_media_shader_preserve(gl->media_shader, destination)) return VIDEO_TEXTURE_UPDATE_REFUSED;
+#endif
+   if (fp16 && !gl2_fp16_reserve()) return VIDEO_TEXTURE_UPDATE_REFUSED;
+   if (!gl_nvdec_convert(gl->nvdec, &gl->planar, frame, destination, (gl->flags & GL2_FLAG_CORE_CONTEXT_IN_USE) != 0))
+   {
+      if (made)
+      {
+         GLuint texture = (GLuint)*id;
+         if (!gl_media_pool_forget(&gl->media_pool, texture, gl2_media_retire, gl))
+            glDeleteTextures(1, &texture);
+         *id = 0;
+      }
+      return VIDEO_TEXTURE_UPDATE_REFUSED;
+   }
+   if (fp16 && !gl2_fp16_is(destination)) gl2_fp16_remember(destination);
+   gl_media_pool_publish(gl->media_pool, (GLuint)*id, destination);
+   gl2_media_texture_changed(gl, *id, true);
+   return VIDEO_TEXTURE_UPDATE_DONE;
+}
+#endif
+
 static const video_poke_interface_t gl2_poke_interface = {
    gl2_get_flags,
    gl2_load_texture,
@@ -11267,7 +11383,11 @@ static const video_poke_interface_t gl2_poke_interface = {
 #else
    NULL, /* get_device */
 #endif
+#ifdef HAVE_GL_NVDEC
+   gl2_import_texture,
+#else
    NULL, /* import_texture */
+#endif
    NULL, /* get_last_present_sync */
 #if defined(HAVE_GL_ASYNC_READBACK) && !defined(HAVE_OPENGLES) && !defined(HAVE_PSGL)
    gl2_record_read,

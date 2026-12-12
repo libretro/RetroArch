@@ -220,6 +220,11 @@ ifneq ($(META_QUEST_BUILD),1)
    DEFINES += -DHAVE_OVERLAY
 endif
 
+# libco's armeabi.c keeps no VFP registers
+ifneq ($(TARGET_ARCH_ABI),armeabi-v7a)
+   DEFINES += -DHAVE_LINK
+endif
+
 ifeq ($(HAVE_RETROSSL),1)
    DEFINES += -DHAVE_RETROSSL
 endif

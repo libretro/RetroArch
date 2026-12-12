@@ -18,6 +18,7 @@
 #include <stddef.h>
 
 #include <compat/strl.h>
+#include <compat/strcasestr.h>
 #include <string/stdstring.h>
 #include <file/config_file.h>
 #include <file/file_path.h>
@@ -2860,34 +2861,24 @@ size_t core_info_list_get_display_name(
    return 0;
 }
 
-/* Returns core_info parameters required for
- * core updater tasks, read from specified file.
- * Returned core_updater_info_t object must be
- * freed using core_info_free_core_updater_info().
- * Returns NULL if 'path' is invalid. */
-core_updater_info_t *core_info_get_core_updater_info(
-      const char *info_path)
+/* Reads the core_info parameters core updater tasks need from
+ * @info_path into the caller's @info, which needs no allocation of
+ * its own: the strings it is given are the config file's, taken
+ * rather than copied, and the caller may take them in turn, leaving
+ * NULL.  core_info_clear_core_updater_info() frees what is left.
+ * Returns false, with @info zeroed, if the file cannot be read. */
+bool core_info_get_core_updater_info(const char *info_path,
+      core_updater_info_t *info)
 {
-   bool tmp_bool             = false;
-   core_updater_info_t *info = NULL;
-   config_file_t *conf       = NULL;
-   if (!info_path || !*info_path)
-      return NULL;
-   /* Read config file */
-   if (!(conf = config_file_new_from_path_to_string(info_path)))
-      return NULL;
-   /* Create info struct */
-   if (!(info = (core_updater_info_t*)malloc(sizeof(*info))))
-   {
-      config_file_free(conf);
-      return NULL;
-   }
+   bool tmp_bool       = false;
+   config_file_t *conf = NULL;
 
-   info->is_experimental      = false;
-   info->display_name         = NULL;
-   info->description          = NULL;
-   info->licenses             = NULL;
-   info->supported_extensions = NULL;
+   memset(info, 0, sizeof(*info));
+
+   if (!info_path || !*info_path)
+      return false;
+   if (!(conf = config_file_new_from_path_to_string(info_path)))
+      return false;
 
    /* Fetch required parameters */
 
@@ -2908,30 +2899,67 @@ core_updater_info_t *core_info_get_core_updater_info(
    info->supported_extensions = config_take_string(conf,
          "supported_extensions");
 
+   /* > system_name: the manufacturer goes in front unless it says
+    *   nothing ("N/A", "Various", in any case), lists several makers,
+    *   or the system name already names it anywhere ("Atari 2600",
+    *   "ColecoVision", "Super Nintendo Entertainment System",
+    *   "SEGA Visual Memory Unit").  The join grows the manufacturer's
+    *   own buffer rather than allocating a third string. */
+   {
+      char *maker  = config_take_string(conf, "manufacturer");
+      char *system = config_take_string(conf, "systemname");
+
+      if (system && *system)
+      {
+         if (      maker
+               && *maker
+               && !string_is_equal_case_insensitive(maker, "N/A")
+               && !string_is_equal_case_insensitive(maker, "Various")
+               && !strchr(maker, '|')
+               && !compat_strcasestr(system, maker))
+         {
+            size_t maker_len  = strlen(maker);
+            size_t system_len = strlen(system);
+            char *joined      = (char*)realloc(maker,
+                  maker_len + 1 + system_len + 1);
+
+            if (joined)
+            {
+               joined[maker_len] = ' ';
+               memcpy(joined + maker_len + 1, system, system_len + 1);
+               info->system_name = joined;
+               maker             = NULL;
+            }
+         }
+         else
+         {
+            info->system_name = system;
+            system            = NULL;
+         }
+      }
+
+      free(maker);
+      free(system);
+   }
+
    /* Clean up */
    config_file_free(conf);
 
-   return info;
+   return true;
 }
 
-void core_info_free_core_updater_info(core_updater_info_t *info)
+void core_info_clear_core_updater_info(core_updater_info_t *info)
 {
-   if (!info)
-      return;
-
-   if (info->display_name)
-      free(info->display_name);
-
-   if (info->description)
-      free(info->description);
-
-   if (info->licenses)
-      free(info->licenses);
-
-   if (info->supported_extensions)
-      free(info->supported_extensions);
-
-   free(info);
+   free(info->display_name);
+   free(info->description);
+   free(info->licenses);
+   free(info->supported_extensions);
+   free(info->system_name);
+   info->display_name         = NULL;
+   info->description          = NULL;
+   info->licenses             = NULL;
+   info->supported_extensions = NULL;
+   info->system_name          = NULL;
 }
 
 static int core_info_qsort_func_path(const core_info_t *a,

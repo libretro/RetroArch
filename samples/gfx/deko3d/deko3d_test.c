@@ -319,7 +319,7 @@ static const struct font_glyph *fake_glyph(void *d, uint32_t c) { (void)d; (void
 static void fake_free(void *d) { (void)d; }
 static void fake_metrics(void *d, struct font_line_metrics **m) { (void)d; *m = &metrics; }
 static const font_renderer_driver_t fake_font = {
-   fake_init, fake_atlas, fake_glyph, fake_free, NULL, "fake", fake_metrics, true
+   fake_init, fake_atlas, fake_glyph, fake_free, NULL, "fake", fake_metrics
 };
 int font_renderer_create_default(const font_renderer_driver_t **drv,
       void **handle, const char *path, unsigned size, enum font_atlas_format fmt)

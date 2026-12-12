@@ -2312,8 +2312,9 @@ static void xmb_update_thumbnail_image(void *data)
    /* imageviewer content requires special treatment... */
    if (
             *menu_st->thumbnail_path_data->content_core_name
-         &&  string_is_equal(menu_st->thumbnail_path_data->content_core_name,
-            "imageviewer"))
+         && (string_is_equal(menu_st->thumbnail_path_data->content_core_name,
+            "imageviewer") || string_is_equal(menu_st->thumbnail_path_data->content_core_name,
+            "musicplayer")))
    {
       /* Right thumbnail */
       if (gfx_thumbnail_is_enabled(menu_st->thumbnail_path_data, GFX_THUMBNAIL_RIGHT))
@@ -2526,7 +2527,8 @@ static void xmb_set_thumbnail_content(void *data, const char *s)
                && (node->fullpath && *node->fullpath)
                && (   (entry.type == FILE_TYPE_IMAGEVIEWER)
                    || (image_texture_get_type(entry.path) == IMAGE_TYPE_WEBM)
-                   || (image_texture_get_type(entry.path) == IMAGE_TYPE_MP4)))
+                   || (image_texture_get_type(entry.path) == IMAGE_TYPE_MP4)
+                   || menu_media_music_supported(entry.path)))
          {
             gfx_thumbnail_set_content_image(menu_st->thumbnail_path_data,
                   node->fullpath, entry.path);
@@ -2871,7 +2873,8 @@ static void xmb_selection_pointer_changed(
                   /* WebM and MP4 files preview like images: the thumbnail
                    * pipeline decodes their video track */
                   || (image_texture_get_type(entry.path) == IMAGE_TYPE_WEBM)
-                  || (image_texture_get_type(entry.path) == IMAGE_TYPE_MP4))
+                  || (image_texture_get_type(entry.path) == IMAGE_TYPE_MP4)
+                  || menu_media_music_supported(entry.path))
             {
                xmb_set_thumbnail_content(xmb, "imageviewer");
                update_thumbnails = true;
@@ -6484,8 +6487,11 @@ static void xmb_hide_fullscreen_thumbnails(
    uintptr_t alpha_tag                = (uintptr_t)&xmb->fullscreen_thumbnail_alpha;
 
 #ifdef HAVE_AUDIOMIXER
+   bool restore_cover = false;
    if (xmb->show_fullscreen_thumbnails && !menu_media_controls_settings_active(&xmb->media))
    {
+      restore_cover = xmb->thumbnails.left.music_player
+            || xmb->thumbnails.right.music_player;
       if (xmb->thumbnails.left.music_player) gfx_thumbnail_reset(&xmb->thumbnails.left);
       if (xmb->thumbnails.right.music_player) gfx_thumbnail_reset(&xmb->thumbnails.right);
    }
@@ -6519,6 +6525,12 @@ static void xmb_hide_fullscreen_thumbnails(
    xmb->show_fullscreen_thumbnails = false;
    xmb->want_fullscreen_thumbnails = false;
    xmb_set_thumbnail_delay(true);
+#ifdef HAVE_AUDIOMIXER
+   /* The player replaces the browser thumbnail. Reload its cover
+    * even when the selection has not changed. */
+   if (restore_cover)
+      xmb_update_thumbnail_image(xmb);
+#endif
 }
 
 /* Enables (and triggers a fade in of) the fullscreen

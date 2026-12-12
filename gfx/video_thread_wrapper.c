@@ -211,6 +211,23 @@ static VIDEO_NOINLINE void video_thread_ring_sleep(thread_video_t *thr, int stat
       retro_eventcount_commit_wait_timeout(&thr->frame.ring, key, timeout_us);
 }
 
+/* The hold's round of waiting: as video_thread_ring_sleep(), bounded,
+ * but parked at once. The hold waits for a time it already knows, and a
+ * ring wake only gives it a reason to look again (a re-aim), so the
+ * eventcount's spin before the kernel would only burn the main thread's
+ * CPU every frame. */
+static void video_thread_ring_sleep_until(thread_video_t *thr, int state,
+      int64_t timeout_us)
+{
+   int key = retro_eventcount_prepare_wait(&thr->frame.ring);
+   if (retro_atomic_load_acquire_int(&thr->frame.state) != state)
+   {
+      retro_eventcount_cancel_wait(&thr->frame.ring);
+      return;
+   }
+   retro_eventcount_commit_wait_deadline(&thr->frame.ring, key, timeout_us);
+}
+
 /* Main thread: waits until no frame is queued or being rendered. On the
  * main thread of an Apple build the wait is sliced so the worker's
  * marshalled main-thread jobs can run in between, as the reply waits
@@ -1844,26 +1861,6 @@ static bool video_thread_handle_packet(
    return false;
 }
 
-/* One read of the published statistics: whatever a caller wants, taken
- * in a single seqlock pass rather than one per readout. */
-typedef struct
-{
-   uint64_t     repeats;
-   uint64_t     swaps;
-   retro_time_t latency_avg;
-   retro_time_t latency_max;
-   retro_time_t input_age_avg;
-   retro_time_t input_age_max;
-   retro_time_t core_time;
-   retro_time_t render_time;
-   retro_time_t present_wait;
-   retro_time_t fence_wait;
-   retro_time_t lock_wait;
-   retro_time_t present_period;
-   retro_time_t next_present;
-   int          flags;
-} video_thread_stat_snap_t;
-
 /* A 64-bit value across two int-wide slots, low half first. */
 static void video_thread_stat_put64(retro_atomic_int_t *s, int lo, uint64_t v)
 {
@@ -1887,8 +1884,9 @@ static uint64_t video_thread_stat_get64(retro_atomic_int_t *s, int lo)
  * publishes them in, at one frame's lag. */
 static void video_thread_publish_stats(thread_video_t *thr)
 {
-   retro_atomic_int_t *s = thr->stats;
+   /* Even between publishes: this is publish seq / 2, into its copy */
    int seq               = retro_atomic_load_relaxed_int(&thr->stats_seq);
+   retro_atomic_int_t *s = thr->stats[((unsigned)seq >> 1) & 1];
    int flags             =
         (thr->present_repeat       ? VIDEO_THREAD_STAT_F_PRESENT_REPEAT : 0)
       | (thr->phase_from_display   ? VIDEO_THREAD_STAT_F_PHASE_DISPLAY  : 0)
@@ -1901,7 +1899,8 @@ static void video_thread_publish_stats(thread_video_t *thr)
    retro_atomic_store_release_int(&thr->repeat_group,
          thr->present_repeat ? (int)thr->present_group : 0);
 
-   retro_atomic_store_relaxed_int(&thr->stats_seq, seq + 1);
+   retro_atomic_store_relaxed_int(&thr->stats_seq,
+         (int)((unsigned)seq + 1u));
    retro_atomic_thread_fence_release();
    retro_atomic_store_relaxed_int(&s[VIDEO_THREAD_STAT_FLAGS], flags);
    video_thread_stat_put64(s, VIDEO_THREAD_STAT_REPEATS_LO,
@@ -1931,7 +1930,8 @@ static void video_thread_publish_stats(thread_video_t *thr)
    video_thread_stat_put64(s, VIDEO_THREAD_STAT_NEXT_LO,
          (uint64_t)thr->next_present);
    retro_atomic_thread_fence_release();
-   retro_atomic_store_release_int(&thr->stats_seq, seq + 2);
+   retro_atomic_store_release_int(&thr->stats_seq,
+         (int)((unsigned)seq + 2u));
 }
 
 /* Video thread: the slot it was rendering is done with; the ring's
@@ -1945,50 +1945,37 @@ static void video_thread_ring_complete(thread_video_t *thr)
    retro_eventcount_notify(&thr->frame.ring);
 }
 
-/* Seqlock read: retry while a publish is in flight (odd) or lands
- * across the copy. The publisher runs once a presented frame, so this
- * converges in one pass; shaped so no comparison sees an unset
- * counter. */
-static void video_thread_read_stats(thread_video_t *thr,
-      video_thread_stat_snap_t *out)
+/* Read of the published statistics a caller asks for: the 64-bit
+ * values whose low slots @slots names, into @vals, and the flags,
+ * returned. Only those words are loaded - the display pacing hold reads
+ * three of them every frame.
+ *
+ * From the last finished copy: with stats_seq at 2m (m publishes done)
+ * or 2m + 1 (publish m being written to the other copy), that is
+ * publish m - 1, in stats[(m + 1) & 1]. Nothing in flight is ever
+ * waited out. The copy is next written by publish m + 1, which starts
+ * by setting stats_seq to 2m + 3, so the read stands if stats_seq is
+ * still at most 2m + 2 after it, and is taken again otherwise - only
+ * when the reader was held up across a whole frame. Unsigned
+ * differences, so the counter may wrap. Before any publish this reads
+ * the zeroed copy, as the single copy did. */
+static int video_thread_read_stats(thread_video_t *thr,
+      const unsigned char *slots, uint64_t *vals, unsigned count)
 {
-   retro_atomic_int_t *s = thr->stats;
    for (;;)
    {
-      int s1 = retro_atomic_load_acquire_int(&thr->stats_seq);
-      if (s1 & 1)
-         continue;
-      out->repeats     = video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_REPEATS_LO);
-      out->latency_avg = (retro_time_t)video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_LAT_AVG_LO);
-      out->latency_max = (retro_time_t)video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_LAT_MAX_LO);
-      out->input_age_avg = (retro_time_t)video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_INPUT_AVG_LO);
-      out->input_age_max = (retro_time_t)video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_INPUT_MAX_LO);
-      out->core_time   = (retro_time_t)video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_CORE_LO);
-      out->render_time = (retro_time_t)video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_RENDER_LO);
-      out->present_wait = (retro_time_t)video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_WAIT_LO);
-      out->fence_wait  = (retro_time_t)video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_FENCE_LO);
-      out->lock_wait   = (retro_time_t)video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_LOCK_LO);
-      out->swaps       = video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_SWAPS_LO);
-      out->present_period = (retro_time_t)video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_PERIOD_LO);
-      out->next_present   = (retro_time_t)video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_NEXT_LO);
-      out->flags       = retro_atomic_load_relaxed_int(
-            &s[VIDEO_THREAD_STAT_FLAGS]);
+      unsigned i;
+      int flags;
+      unsigned s1           = (unsigned)retro_atomic_load_acquire_int(
+            &thr->stats_seq);
+      retro_atomic_int_t *s = thr->stats[((s1 >> 1) + 1) & 1];
+      flags = retro_atomic_load_relaxed_int(&s[VIDEO_THREAD_STAT_FLAGS]);
+      for (i = 0; i < count; i++)
+         vals[i] = video_thread_stat_get64(s, slots[i]);
       retro_atomic_thread_fence_acquire();
-      if (retro_atomic_load_relaxed_int(&thr->stats_seq) == s1)
-         break;
+      if (   (unsigned)retro_atomic_load_relaxed_int(&thr->stats_seq)
+           - (s1 & ~1u) <= 2)
+         return flags;
    }
 }
 
@@ -4090,14 +4077,78 @@ static VIDEO_NOINLINE bool video_thread_hold_vblank(thread_video_t *thr,
    return true;
 }
 
+/* What a hold placed on the display's grid aims at, so a fresh
+ * presenter snapshot arriving during the wait can re-aim it: the vblank
+ * aimed at, what is held back before it (render time, core time,
+ * margin), the latest the hold may run to, and the snapshot's raw next
+ * vblank the aim was taken from. */
+typedef struct
+{
+   retro_time_t vblank;
+   retro_time_t lead;
+   retro_time_t cap;
+   retro_time_t next;
+} video_thread_hold_aim_t;
+
+/* A presenter snapshot published since the hold took its aim: the
+ * video thread presented, and its next vblank is now measured rather
+ * than carried on the grid. The same vblank as before - the grid point
+ * of the fresh grid nearest the one aimed at, never another - with the
+ * target moved to where that measurement puts it, and still no later
+ * than the cap. */
+static retro_time_t video_thread_hold_reaim(thread_video_t *thr,
+      video_thread_hold_aim_t *aim, retro_time_t target)
+{
+   static const unsigned char reaim_slots[2] =
+   {
+      VIDEO_THREAD_STAT_PERIOD_LO,
+      VIDEO_THREAD_STAT_NEXT_LO
+   };
+   uint64_t     reaim_vals[2];
+   int          reaim_flags = video_thread_read_stats(thr, reaim_slots,
+         reaim_vals, 2);
+   retro_time_t period      = (retro_time_t)reaim_vals[0];
+   retro_time_t next        = (retro_time_t)reaim_vals[1];
+   retro_time_t span, steps, vblank;
+
+   if (     !(reaim_flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY)
+         || period <= 0 || next <= 0 || next == aim->next)
+      return target;
+   aim->next = next;
+   /* Whole periods from the fresh next vblank to the nearest grid
+    * point; floored by hand, as C89 leaves a negative quotient's
+    * rounding to the compiler */
+   span  = aim->vblank - next + period / 2;
+   steps = (span >= 0) ? span / period : -((period - 1 - span) / period);
+   vblank = next + steps * period;
+   if (     vblank - aim->vblank >  period / 2
+         || aim->vblank - vblank >  period / 2)
+      return target;
+   aim->vblank = vblank;
+   target      = vblank - aim->lead;
+   return (target > aim->cap) ? aim->cap : target;
+}
+
 /* The hold's wait, to @target on the clock. @now is from before the
- * frame was handed over - its copy, a drain of the ring - and the
- * sleep is for what is left of the wait once that is done: where a
- * mark costs no clock read, the instant is told again first, and is
- * kept if it did not move on (the mark's rate not known yet). */
+ * frame was handed over - its copy, a drain of the ring - and the wait
+ * is for what is left of it once that is done: where a mark costs no
+ * clock read, the instant is told again first, and is kept if it did
+ * not move on (the mark's rate not known yet).
+ *
+ * It waits on the frame ring, bounded by the target. A ring wake is the
+ * video thread claiming or presenting a frame; with @aim, a hold on the
+ * display's grid, a present is a measured vblank, and the hold re-aims
+ * on it (video_thread_hold_reaim); without, the wake only re-reads the
+ * clock. Where a bounded ring wait would end on the system timer's tick
+ * rather than at the target - Windows before 10 1803, 15.6 ms unless
+ * something in the process lowered it - the hold overshot to that tick,
+ * frames were dropped and the audio starved, so there it waits out the
+ * target with retro_sleep_us(), which lowers the timer period for its
+ * own wait. */
 static void video_thread_hold_until(thread_video_t *thr,
       const video_frame_info_t *info,
-      retro_time_t now, retro_time_t target)
+      retro_time_t now, retro_time_t target,
+      video_thread_hold_aim_t *aim)
 {
 #ifdef CPU_FEATURES_PERF_COUNTER_CHEAP
    if (now < target)
@@ -4109,26 +4160,38 @@ static void video_thread_hold_until(thread_video_t *thr,
 #endif
    while (now < target)
    {
+      int st;
 #if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
-      /* A timed wait on the ring is a kernel timeout, which on
-       * Windows ends on the system timer's tick - 15.6 ms unless
-       * something in the process has lowered it, as some GPU
-       * drivers do and others do not. The hold overshot to that
-       * tick: the loop ran at under the display's rate, frames were
-       * dropped and the audio starved. A ring wake only re-reads
-       * the clock, so the hold sleeps on the high resolution timer
-       * instead. */
-      retro_sleep_us((unsigned)(target - now));
-#else
-      /* A ring wake in between only re-reads the clock */
-      video_thread_ring_sleep(thr, video_thread_ring_load(thr),
-            target - now);
+      if (!thr->ring_timeout_precise)
+      {
+         retro_sleep_us((unsigned)(target - now));
+         now = video_thread_frame_now(info);
+         continue;
+      }
 #endif
+      st = video_thread_ring_load(thr);
+      video_thread_ring_sleep_until(thr, st, target - now);
       now = video_thread_frame_now(info);
+      if (aim && video_thread_ring_load(thr) != st)
+         target = video_thread_hold_reaim(thr, aim, target);
    }
 }
 
-   /* Display pacing: hold the runloop here so the next core frame
+   /* The content's period for the hold, from its rate: kept with the rate
+ * it came from and divided out again only when that changes, which is
+ * a core's AV info change, not a frame. The same expressions as before,
+ * so the same values. */
+static void video_thread_pace_rate(thread_video_t *thr)
+{
+   double fps = thr->video_st->av_info.timing.fps;
+   if (fps == thr->pace_rate_fps)
+      return;
+   thr->pace_rate_fps = fps;
+   thr->pace_rate_us  = (fps > 1.0) ? (retro_time_t)(1000000.0 / fps) : 0;
+   thr->pace_rate_ns  = (fps > 1.0) ? (int64_t)(1000000000.0 / fps) : 0;
+}
+
+/* Display pacing: hold the runloop here so the next core frame
     * starts as late as its display slot allows. The frame just pushed
     * is due at next_present; the one after it at next_present + period.
     * Reserve the render time the video thread measures, the core time
@@ -4158,44 +4221,57 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
       const video_frame_info_t *info,
       retro_time_t now, bool driver_released, retro_time_t display_period)
 {
-   video_thread_stat_snap_t snap;
+   static const unsigned char pace_slots[3] =
+   {
+      VIDEO_THREAD_STAT_PERIOD_LO,
+      VIDEO_THREAD_STAT_NEXT_LO,
+      VIDEO_THREAD_STAT_RENDER_LO
+   };
+   uint64_t     pace_vals[3];
+   int          pace_flags;
+   retro_time_t pace_period, pace_next;
 
    if (!thr->display_pacing || thr->fast_forward)
       return;
 
+   video_thread_pace_rate(thr);
+
    /* The presenter's period, next vblank and render time, as one
-    * snapshot from the video thread's last completion */
-   video_thread_read_stats(thr, &snap);
+    * snapshot from the video thread's last completion, and nothing
+    * else of it */
+   pace_flags  = video_thread_read_stats(thr, pace_slots, pace_vals, 3);
+   pace_period = (retro_time_t)pace_vals[0];
+   pace_next   = (retro_time_t)pace_vals[1];
 
    if (     driver_released
-         && !(snap.flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY))
+         && !(pace_flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY))
    {
-      double fps = thr->video_st->av_info.timing.fps;
       /* The video thread still judges a queued frame by the content's
        * period. The schedule starts over when the hold holds again,
        * and a drain asked for meanwhile went to a queue the driver
        * keeps. */
-      if (fps > 1.0)
+      if (thr->pace_rate_fps > 1.0)
          retro_atomic_store_release_int(&thr->content_period_us,
-               (int)(1000000.0 / fps));
+               (int)thr->pace_rate_us);
       thr->content_due = 0;
       retro_atomic_fetch_and_int(&thr->drain_pending, 0);
       thr->driver_released++;
       return;
    }
 
-   if (     snap.present_period > 0
-         && snap.next_present > 0)
+   if (     pace_period > 0
+         && pace_next > 0)
    {
-      retro_time_t reserve = snap.render_time + thr->core_time;
+      retro_time_t reserve = (retro_time_t)pace_vals[2] + thr->core_time;
       retro_time_t margin  = reserve / 8;
-      retro_time_t period  = snap.present_period;
-      retro_time_t next    = snap.next_present;
+      retro_time_t period  = pace_period;
+      retro_time_t next    = pace_next;
       retro_time_t content;
       retro_time_t vblank;
       retro_time_t target;
+      retro_time_t limit;
       bool drained         = false;
-      double fps = thr->video_st->av_info.timing.fps;
+      double fps           = thr->pace_rate_fps;
       if (margin < 500)
          margin = 500;
       /* and what a present that waits has been found to need */
@@ -4219,7 +4295,7 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
        * is where the target is measured from. After a stall the
        * schedule restarts from the presenter's next vblank rather than
        * carrying a backlog. */
-      content = (fps > 1.0) ? (retro_time_t)(1000000.0 / fps) : period;
+      content = (fps > 1.0) ? thr->pace_rate_us : period;
       /* With the core stopped - paused, or under a menu that pauses
        * it - the frames are the menu's or a repeat, not content, and
        * run at the display's rate. A core running under the menu keeps
@@ -4237,13 +4313,13 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
       /* The due time moves by the period exactly, not by its whole
        * microseconds */
       thr->content_period_ns = (fps > 1.0)
-         ? (int64_t)(1000000000.0 / fps) : (int64_t)content * 1000;
+         ? thr->pace_rate_ns : (int64_t)content * 1000;
       /* For the video thread, which judges a queued frame by it */
       retro_atomic_store_release_int(&thr->content_period_us,
             (int)content);
       if (     thr->vblank_pacing
             && thr->nonblock
-            && (snap.flags & VIDEO_THREAD_STAT_F_PRESENT_IMMEDIATE)
+            && (pace_flags & VIDEO_THREAD_STAT_F_PRESENT_IMMEDIATE)
             && video_thread_hold_vblank(thr, info, now, content, period))
          return;
       if (thr->content_due <= 0 || thr->content_due < now - content)
@@ -4266,7 +4342,7 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
        * period, late whenever that thread was: clamped to it, the
        * schedule lost that lateness every frame on a busy machine. */
       if (     thr->content_due < next
-            && (snap.flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY))
+            && (pace_flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY))
          thr->content_due = next;
       /* The vblank nearest the due time, not the first at or after it:
        * the due time accumulates in the content's period and the grid
@@ -4277,18 +4353,34 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
        * margin ahead of the due time every frame, and the frame is
        * aimed at the due time itself. */
       vblank = next;
-      if (!(snap.flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY))
+      if (!(pace_flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY))
          vblank = thr->content_due;
       else if (period > 0)
          while (vblank + period / 2 < thr->content_due)
             vblank += period;
 
       target = vblank - reserve - margin;
-      /* Never hold longer than a content period: the estimate can be
-       * wrong. A drain holds one longer. */
-      if (target > now + content * (drained ? 2 : 1))
-         target = now + content * (drained ? 2 : 1);
-      video_thread_hold_until(thr, info, now, target);
+      /* Never hold longer than a content period (plus one display period
+       * when rounding to a display vblank): the estimate can be wrong.
+       * A drain holds one content period longer. */
+      limit  = content * (drained ? 2 : 1);
+      if (pace_flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY)
+         limit += period;
+      if (target > now + limit)
+         target = now + limit;
+      if (pace_flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY)
+      {
+         /* On the display's own grid: a present during the wait
+          * measures the vblank aimed at, and the hold re-aims on it */
+         video_thread_hold_aim_t aim;
+         aim.vblank = vblank;
+         aim.lead   = reserve + margin;
+         aim.cap    = now + limit;
+         aim.next   = pace_next;
+         video_thread_hold_until(thr, info, now, target, &aim);
+      }
+      else
+         video_thread_hold_until(thr, info, now, target, NULL);
    }
    else if (thr->nonblock && thr->run_start)
    {
@@ -4296,11 +4388,11 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
        * presenter - and a present that does not wait holds nothing
        * either: a content period from this frame's start, on the
        * clock */
-      double fps           = thr->video_st->av_info.timing.fps;
       retro_time_t content = (thr->core_running || thr->menu_content_rate)
-            && fps > 1.0 ? (retro_time_t)(1000000.0 / fps) : display_period;
+            && thr->pace_rate_fps > 1.0 ? thr->pace_rate_us : display_period;
       if (content > 0 && now - thr->run_start < content)
-         video_thread_hold_until(thr, info, now, thr->run_start + content);
+         video_thread_hold_until(thr, info, now, thr->run_start + content,
+               NULL);
    }
 }
 
@@ -5064,6 +5156,7 @@ static bool video_thread_init(thread_video_t *thr,
       return false;
    if (!retro_eventcount_init(&thr->frame.ring))
       return false;
+   thr->ring_timeout_precise = retro_eventcount_timeout_precise();
    if (!retro_eventcount_init(&thr->work))
       return false;
    mpsc_stack_init(&thr->tex_retire);
@@ -7096,7 +7189,12 @@ bool video_thread_presentable(void)
  * repeats are armed. */
 bool video_thread_presenter_stats(uint64_t *repeats, bool *display_phase)
 {
-   video_thread_stat_snap_t snap;
+   static const unsigned char stat_slots[1] =
+   {
+      VIDEO_THREAD_STAT_REPEATS_LO
+   };
+   uint64_t stat_vals[1];
+   int      stat_flags;
    video_driver_state_t *video_st = video_state_get_ptr();
    thread_video_t       *thr;
    *repeats       = 0;
@@ -7105,15 +7203,20 @@ bool video_thread_presenter_stats(uint64_t *repeats, bool *display_phase)
       return false;
    if (!(thr = (thread_video_t*)video_st->data) || !thr->thread)
       return false;
-   video_thread_read_stats(thr, &snap);
-   *repeats       = snap.repeats;
-   *display_phase = (snap.flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY) != 0;
-   return (snap.flags & VIDEO_THREAD_STAT_F_PRESENT_REPEAT) != 0;
+   stat_flags = video_thread_read_stats(thr, stat_slots, stat_vals, 1);
+   *repeats       = stat_vals[0];
+   *display_phase = (stat_flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY) != 0;
+   return (stat_flags & VIDEO_THREAD_STAT_F_PRESENT_REPEAT) != 0;
 }
 
 bool video_thread_input_age_stats(retro_time_t *avg, retro_time_t *worst)
 {
-   video_thread_stat_snap_t snap;
+   static const unsigned char stat_slots[2] =
+   {
+      VIDEO_THREAD_STAT_INPUT_AVG_LO,
+      VIDEO_THREAD_STAT_INPUT_MAX_LO
+   };
+   uint64_t stat_vals[2];
    thread_video_t *thr;
    video_driver_state_t *video_st = video_state_get_ptr();
    *avg = *worst = 0;
@@ -7121,16 +7224,22 @@ bool video_thread_input_age_stats(retro_time_t *avg, retro_time_t *worst)
       return false;
    if (!(thr = (thread_video_t*)video_st->data) || !thr->thread)
       return false;
-   video_thread_read_stats(thr, &snap);
-   *avg   = snap.input_age_avg;
-   *worst = snap.input_age_max;
+   video_thread_read_stats(thr, stat_slots, stat_vals, 2);
+   *avg   = (retro_time_t)stat_vals[0];
+   *worst = (retro_time_t)stat_vals[1];
    return *avg > 0;
 }
 
 bool video_thread_latency_stats(retro_time_t *avg, retro_time_t *worst,
       bool *from_display)
 {
-   video_thread_stat_snap_t snap;
+   static const unsigned char stat_slots[2] =
+   {
+      VIDEO_THREAD_STAT_LAT_AVG_LO,
+      VIDEO_THREAD_STAT_LAT_MAX_LO
+   };
+   uint64_t stat_vals[2];
+   int      stat_flags;
    thread_video_t *thr;
    video_driver_state_t *video_st = video_state_get_ptr();
    *avg = *worst = 0;
@@ -7139,17 +7248,22 @@ bool video_thread_latency_stats(retro_time_t *avg, retro_time_t *worst,
       return false;
    if (!(thr = (thread_video_t*)video_st->data) || !thr->thread)
       return false;
-   video_thread_read_stats(thr, &snap);
-   *avg          = snap.latency_avg;
-   *worst        = snap.latency_max;
-   *from_display = (snap.flags & VIDEO_THREAD_STAT_F_LAT_DISPLAY) != 0;
+   stat_flags = video_thread_read_stats(thr, stat_slots, stat_vals, 2);
+   *avg          = (retro_time_t)stat_vals[0];
+   *worst        = (retro_time_t)stat_vals[1];
+   *from_display = (stat_flags & VIDEO_THREAD_STAT_F_LAT_DISPLAY) != 0;
    return *avg > 0;
 }
 
 bool video_thread_present_sync_stats(retro_time_t *fence_wait,
       retro_time_t *lock_wait)
 {
-   video_thread_stat_snap_t snap;
+   static const unsigned char stat_slots[2] =
+   {
+      VIDEO_THREAD_STAT_FENCE_LO,
+      VIDEO_THREAD_STAT_LOCK_LO
+   };
+   uint64_t stat_vals[2];
    video_driver_state_t *video_st = video_state_get_ptr();
    thread_video_t       *thr;
    *fence_wait = 0;
@@ -7159,15 +7273,19 @@ bool video_thread_present_sync_stats(retro_time_t *fence_wait,
    if (     !(thr = (thread_video_t*)video_st->data) || !thr->thread
          || !thr->poke || !thr->poke->get_last_present_sync)
       return false;
-   video_thread_read_stats(thr, &snap);
-   *fence_wait = snap.fence_wait;
-   *lock_wait  = snap.lock_wait;
+   video_thread_read_stats(thr, stat_slots, stat_vals, 2);
+   *fence_wait = (retro_time_t)stat_vals[0];
+   *lock_wait  = (retro_time_t)stat_vals[1];
    return true;
 }
 
 bool video_thread_present_wait_stats(retro_time_t *wait)
 {
-   video_thread_stat_snap_t snap;
+   static const unsigned char stat_slots[1] =
+   {
+      VIDEO_THREAD_STAT_WAIT_LO
+   };
+   uint64_t stat_vals[1];
    video_driver_state_t *video_st = video_state_get_ptr();
    thread_video_t       *thr;
    *wait = 0;
@@ -7176,15 +7294,21 @@ bool video_thread_present_wait_stats(retro_time_t *wait)
    if (     !(thr = (thread_video_t*)video_st->data) || !thr->thread
          || !thr->poke || !thr->poke->get_last_present_wait)
       return false;
-   video_thread_read_stats(thr, &snap);
-   *wait = snap.present_wait;
+   video_thread_read_stats(thr, stat_slots, stat_vals, 1);
+   *wait = (retro_time_t)stat_vals[0];
    return true;
 }
 
 bool video_thread_pacing_stats(bool *display_pacing,
       retro_time_t *core_time, retro_time_t *render_time)
 {
-   video_thread_stat_snap_t snap;
+   static const unsigned char stat_slots[2] =
+   {
+      VIDEO_THREAD_STAT_CORE_LO,
+      VIDEO_THREAD_STAT_RENDER_LO
+   };
+   uint64_t stat_vals[2];
+   int      stat_flags;
    video_driver_state_t *video_st = video_state_get_ptr();
    thread_video_t       *thr;
    *display_pacing = false;
@@ -7194,10 +7318,10 @@ bool video_thread_pacing_stats(bool *display_pacing,
       return false;
    if (!(thr = (thread_video_t*)video_st->data) || !thr->thread)
       return false;
-   video_thread_read_stats(thr, &snap);
-   *display_pacing = (snap.flags & VIDEO_THREAD_STAT_F_DISPLAY_PACING) != 0;
-   *core_time      = snap.core_time;
-   *render_time    = snap.render_time;
+   stat_flags = video_thread_read_stats(thr, stat_slots, stat_vals, 2);
+   *display_pacing = (stat_flags & VIDEO_THREAD_STAT_F_DISPLAY_PACING) != 0;
+   *core_time      = (retro_time_t)stat_vals[0];
+   *render_time    = (retro_time_t)stat_vals[1];
    return true;
 }
 
@@ -7216,7 +7340,11 @@ bool video_thread_get_handoff_stats(video_thread_handoff_stats_t *out)
 
 uint64_t video_thread_swap_count(void)
 {
-   video_thread_stat_snap_t snap;
+   static const unsigned char stat_slots[1] =
+   {
+      VIDEO_THREAD_STAT_SWAPS_LO
+   };
+   uint64_t stat_vals[1];
    video_driver_state_t *video_st = video_state_get_ptr();
    thread_video_t       *thr;
    if (!video_st->thread_wrapper_active)
@@ -7225,8 +7353,8 @@ uint64_t video_thread_swap_count(void)
       return video_st->swap_count;
    if (sthread_get_thread_id(thr->thread) == sthread_get_current_thread_id())
       return video_st->swap_count;
-   video_thread_read_stats(thr, &snap);
-   return snap.swaps;
+   video_thread_read_stats(thr, stat_slots, stat_vals, 1);
+   return stat_vals[0];
 }
 
 #ifdef HAVE_GFX_WIDGETS

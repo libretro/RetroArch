@@ -40,4 +40,8 @@ void CGContextSetTextMatrix(CGContextRef, CGAffineTransform);
 void CGContextSetTextPosition(CGContextRef, CGFloat, CGFloat);
 CTLineRef CTLineCreateWithAttributedString(CFAttributedStringRef);
 void CTLineDraw(CTLineRef, CGContextRef);
+void CGContextSaveGState(CGContextRef);
+void CGContextRestoreGState(CGContextRef);
+void CGContextClipToRect(CGContextRef, CGRect);
+void CTFontDrawGlyphs(CTFontRef, const CGGlyph *, const CGPoint *, size_t, CGContextRef);
 #endif

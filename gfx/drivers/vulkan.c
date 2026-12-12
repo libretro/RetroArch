@@ -9590,19 +9590,33 @@ static void *vulkan_init(const video_info_t *video)
       /* previews decoded on the GPU, where the device can */
 #ifdef HAVE_VAAPI
       {
-         bool native_video = vulkan_video_decode_init(vk->context);
-         vulkan_vaapi_decoder_publish(vk, native_video);
+         bool native_video = vulkan_video_decode_init_mode(vk->context, settings->uints.video_hw_decode);
+         bool platform = settings->uints.video_hw_decode == VIDEO_HW_DECODE_AUTO
+            || settings->uints.video_hw_decode == VIDEO_HW_DECODE_OFF
+            || settings->uints.video_hw_decode == VIDEO_HW_DECODE_VAAPI;
+         if (platform)
+         {
+            native_video = native_video && settings->uints.video_hw_decode != VIDEO_HW_DECODE_VAAPI;
+            vulkan_vaapi_decoder_publish(vk, native_video);
 #ifdef HAVE_RVP9
-         vulkan_vaapi_vp9_decoder_publish(vk, native_video);
+            vulkan_vaapi_vp9_decoder_publish(vk, native_video);
 #endif
 #ifdef HAVE_RAV1
-         vulkan_vaapi_av1_decoder_publish(vk, native_video);
+            vulkan_vaapi_av1_decoder_publish(vk, native_video);
 #endif
+         }
       }
 #elif defined(VULKAN_ANDROID_DECODERS)
-      vulkan_android_decoder_publish(vk, vulkan_video_decode_init(vk->context));
+      {
+         bool native_video = vulkan_video_decode_init_mode(vk->context, settings->uints.video_hw_decode);
+         if (settings->uints.video_hw_decode == VIDEO_HW_DECODE_AUTO
+               || settings->uints.video_hw_decode == VIDEO_HW_DECODE_OFF
+               || settings->uints.video_hw_decode == VIDEO_HW_DECODE_MEDIACODEC)
+            vulkan_android_decoder_publish(vk, native_video
+                  && settings->uints.video_hw_decode != VIDEO_HW_DECODE_MEDIACODEC);
+      }
 #else
-      vulkan_video_decode_init(vk->context);
+      vulkan_video_decode_init_mode(vk->context, settings->uints.video_hw_decode);
 #endif
 #if defined(_WIN32) && !defined(__WINRT__) \
    && (defined(HAVE_D3D11) || defined(HAVE_D3D12))
@@ -19899,6 +19913,17 @@ static bool vulkan_get_device(void *data, video_device_info_t *info)
    if (     !vk || !vk->context || !info
          || vk->context->device == VK_NULL_HANDLE)
       return false;
+#if defined(HAVE_RMP4) || defined(HAVE_RWEBM)
+   info->decode_backends = vulkan_video_decode_available();
+#ifdef HAVE_VAAPI
+   if (vk->context->prime_import_device && vk->context->drm_identity.valid)
+      info->decode_backends |= 1u << VIDEO_HW_DECODE_VAAPI;
+#endif
+#ifdef VULKAN_ANDROID_DECODERS
+   if (vk->context->flags & VK_CTX_FLAG_ANDROID_IMAGES)
+      info->decode_backends |= 1u << VIDEO_HW_DECODE_MEDIACODEC;
+#endif
+#endif
    info->api                    = VIDEO_DEVICE_VULKAN;
    info->instance               = (void*)vk->context->instance;
    info->physical_device        = (void*)vk->context->gpu;

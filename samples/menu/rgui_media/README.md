@@ -80,3 +80,22 @@ published and when the next episode opens. Record the original named output
 mode before running and verify restoration afterward. Do not count an OS mode
 refusal as a physical-switch pass. Fractional X11 timing has separate live
 RandR tests; this Windows assertion uses the nominal EnumDisplaySettings rate.
+
+Hardware decoder selection can be checked with `--video-decoder N`:
+0 is Off, 1 Auto, 2 Vulkan Video, 3 D3D11VA, 4 VideoToolbox,
+5 VA-API, 6 MediaCodec and 7 NVDEC. Off and unavailable choices must use software.
+On Windows with Vulkan, `--video-decoder 3 --gpu-surface --hardware-decode`
+requires the D3D11VA packed shared-texture import, rather than native Vulkan
+planes. Add `--threaded` to exercise the video wrapper. Use
+`--video-driver vulkan --video-decoder 2 --decoder-reinit --gpu-surface
+--hardware-decode` to switch to D3D11VA through the real menu setting and
+verify playback after reinitialization. Test with H.264 and HEVC Main/Main10
+fixtures on a device supporting the respective profiles.
+
+NVDEC currently uses the Windows Vulkan shared-texture import path. Test it
+with `--video-driver vulkan --video-decoder 7 --gpu-surface --hardware-decode
+--threaded`. NVIDIA driver libraries are loaded dynamically; the setting is
+hidden when the adapter or driver cannot provide it. Normal presentation
+never copies decoded pixels to CPU memory. The native oracle is
+`D3D11_TEST_NVDEC=1 NVDEC_TEST_REQUIRED=1 d3d11_video_decode_test.exe`;
+it checks H.264 and HEVC Main/Main10 GPU samples against software output.

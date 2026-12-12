@@ -688,14 +688,17 @@ static void wl_touch_handle_motion(void *data,
    }
 }
 
-/* A motion in surface units as whole buffer pixels; the fraction left
- * over is kept in *frac for the next event, so slow movement adds up */
-static int wl_locked_motion_step(float *frac, double delta, float scale)
+/* A locked motion in surface units (24.8 fixed point) as whole buffer
+ * pixels at a scale of num/FRACTIONAL_SCALE_V1_DEN, worked in integers
+ * so the scale is exact; what is left over stays in *rem, in
+ * 1/(256 * FRACTIONAL_SCALE_V1_DEN) of a pixel, so slow movement adds
+ * up. Both truncate toward zero, so the remainder keeps the motion's
+ * sign and stays smaller than a pixel. */
+static int wl_locked_motion_step(int *rem, wl_fixed_t delta, int num)
 {
-   float v = (float)delta * scale + *frac;
-   int   i = (int)v;
-   *frac   = v - (float)i;
-   return i;
+   int v = (int)delta * num + *rem;
+   *rem  = v % (256 * FRACTIONAL_SCALE_V1_DEN);
+   return  v / (256 * FRACTIONAL_SCALE_V1_DEN);
 }
 
 static void handle_relative_motion(void *data,
@@ -708,20 +711,27 @@ static void handle_relative_motion(void *data,
 
    wl_input_event_seen(wl);
    /* added up: several of these come between two polls, and the poll
-    * takes the total */
-   VIDEO_POS_ADD(wl->input.mouse.delta,
-         wl_fixed_to_int(dx_unaccel), wl_fixed_to_int(dy_unaccel));
+    * takes the total. Whole pixels only, as wl_fixed_to_int() gives
+    * them; the fraction stays in delta_rem for the next event, so slow
+    * movement still reaches the core instead of truncating to 0 */
+   {
+      int rx = (int)dx_unaccel + VIDEO_POS_X(wl->input.mouse.delta_rem);
+      int ry = (int)dy_unaccel + VIDEO_POS_Y(wl->input.mouse.delta_rem);
+      wl->input.mouse.delta_rem = VIDEO_POS_PACK(rx % 256, ry % 256);
+      VIDEO_POS_ADD(wl->input.mouse.delta, rx / 256, ry / 256);
+   }
 
    if (wl->locked_pointer)
    {
       /* Deltas are in surface units, the position in buffer pixels */
-      float scale = wl->fractional_scale
-         ? (float)wl->fractional_scale_num / FRACTIONAL_SCALE_V1_DEN
-         : (float)wl->buffer_scale;
-      int ix      = wl_locked_motion_step(&wl->input.mouse.locked_frac[0],
-            wl_fixed_to_double(dx_unaccel), scale);
-      int iy      = wl_locked_motion_step(&wl->input.mouse.locked_frac[1],
-            wl_fixed_to_double(dy_unaccel), scale);
+      int num = wl->fractional_scale
+         ? (int)wl->fractional_scale_num
+         : (int)wl->buffer_scale * FRACTIONAL_SCALE_V1_DEN;
+      int rx  = VIDEO_POS_X(wl->input.mouse.locked_rem);
+      int ry  = VIDEO_POS_Y(wl->input.mouse.locked_rem);
+      int ix  = wl_locked_motion_step(&rx, dx_unaccel, num);
+      int iy  = wl_locked_motion_step(&ry, dy_unaccel, num);
+      wl->input.mouse.locked_rem = VIDEO_POS_PACK(rx, ry);
       VIDEO_POS_ADD(wl->input.mouse.pos, ix, iy);
    }
 }

@@ -131,10 +131,15 @@ static INLINE unsigned win32_msg_route(enum win32_input_kind input,
 
    switch (message)
    {
+      /* What an IME types goes to the line of text whatever the input
+       * driver: left to DefWindowProc() it comes back as WM_CHAR, a
+       * code page byte at a time. */
       case WIN32_MSG_IME_ENDCOMPOSITION:
-         return (input == WIN32_INPUT_DINPUT) ? WIN32_ROUTE_IME_END : 0;
+         return (desktop || input == WIN32_INPUT_DINPUT)
+            ? WIN32_ROUTE_IME_END : 0;
       case WIN32_MSG_IME_COMPOSITION:
-         return (input == WIN32_INPUT_DINPUT) ? WIN32_ROUTE_IME_TEXT : 0;
+         return (desktop || input == WIN32_INPUT_DINPUT)
+            ? WIN32_ROUTE_IME_TEXT : 0;
 
       case WIN32_MSG_KEYDOWN:
       case WIN32_MSG_KEYUP:

@@ -94,13 +94,15 @@ typedef struct font_renderer
 typedef struct font_rasterizer
 {
    /* Opens a face on @data, the bytes of the chosen font, at @font_size
-    * pixels to the em. A rasterizer with borrows_font_data set only
-    * reads the bytes, which outlive the face; one without owns them
-    * from the moment init() is called, success or not. NULL @data means
-    * no file was found: use an internal or system source if there is
-    * one (stb's built-in glyphs, the WiiU shared font), or fail. */
-   void *(*init)(uint8_t *data, size_t len, unsigned face_index,
-         float font_size);
+    * pixels to the em. The bytes are lent: they outlive the face and
+    * are never freed by it. @owner is the reference behind them; an
+    * API that keeps them past free() (CoreGraphics' data provider)
+    * gets a hold of its own from font_driver_data_hold(@owner). NULL
+    * @data (and @owner) means no file was found: use an internal or
+    * system source if there is one (stb's built-in glyphs, the WiiU
+    * shared font), or fail. */
+   void *(*init)(uint8_t *data, size_t len, void *owner,
+         unsigned face_index, float font_size);
 
    void (*free)(void *face);
 
@@ -134,8 +136,21 @@ typedef struct font_rasterizer
 
    const char *ident;
 
-   bool borrows_font_data;
+   /* Optional. Where the atlas is, before each render_glyph(): its
+    * buffer, its size (VIDEO_SCALE_PACK) with rows that many samples
+    * wide, and its format. A rasterizer that draws through an object
+    * made over the samples (a CoreGraphics context) makes one for the
+    * atlas and keeps it until the atlas moves, rather than one per
+    * glyph. */
+   void (*atlas_bind)(void *face, uint8_t *buffer, unsigned dims,
+         enum font_atlas_format fmt);
 } font_rasterizer_t;
+
+/* A hold on the bytes lent to a rasterizer's init(), by the @owner it
+ * was given, for an API that keeps them past the face's free(). NULL
+ * (no @owner) declines the lend. Dropped from any thread. */
+void *font_driver_data_hold(void *owner);
+void font_driver_data_drop(void *hold);
 
 /* NOTE: All functions are required to be implemented for font_renderer_driver */
 
@@ -153,9 +168,7 @@ typedef struct font_renderer_driver
     * within a collection. Renderers do no file I/O and are not given a
     * path: a NULL font_data means nothing usable was found and the
     * renderer should fall back to whatever internal or system source
-    * it has. On success a renderer with borrows_font_data set only
-    * reads font_data and never frees it; one without takes
-    * ownership, as the field below explains. */
+    * it has. A renderer only reads font_data and never frees it. */
    void *(*init)(uint8_t *font_data, size_t font_data_len,
          unsigned face_index,
          float font_size, enum font_atlas_format fmt);
@@ -184,19 +197,6 @@ typedef struct font_renderer_driver
    const char *ident;
 
    void (*get_line_metrics)(void* data, struct font_line_metrics **metrics);
-
-   /* True when the renderer only reads the bytes it is handed and
-    * never frees them.  font_renderer_create_default() can then give
-    * the same buffer to every font built from one path and free it
-    * once the last of them is gone - which is what turns nine reads
-    * of a menu face into one.
-    *
-    * False means the renderer takes the bytes and disposes of them on
-    * a schedule of its own, so it gets a private copy.  coretext is
-    * the case: it hands the buffer to CGDataProviderCreateWithData
-    * and CoreGraphics calls the release callback when it is finished,
-    * which is not necessarily when the font is freed. */
-   bool borrows_font_data;
 } font_renderer_driver_t;
 
 typedef struct font_data

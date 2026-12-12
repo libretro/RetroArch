@@ -323,6 +323,17 @@ typedef struct video_thread_handoff_stats
 enum video_thread_stat_slot
 {
    VIDEO_THREAD_STAT_FLAGS = 0,
+   /* The presenter's inputs to display pacing, read every frame by the
+    * hold on the main thread, so they lead: with the flags they are the
+    * first 28 bytes of each copy, and that read touches as few cache
+    * lines as the layout allows. The overlay's numbers after them are
+    * read only while it shows. */
+   VIDEO_THREAD_STAT_PERIOD_LO,
+   VIDEO_THREAD_STAT_PERIOD_HI,
+   VIDEO_THREAD_STAT_NEXT_LO,
+   VIDEO_THREAD_STAT_NEXT_HI,
+   VIDEO_THREAD_STAT_RENDER_LO,
+   VIDEO_THREAD_STAT_RENDER_HI,
    VIDEO_THREAD_STAT_REPEATS_LO,
    VIDEO_THREAD_STAT_REPEATS_HI,
    VIDEO_THREAD_STAT_LAT_AVG_LO,
@@ -331,16 +342,8 @@ enum video_thread_stat_slot
    VIDEO_THREAD_STAT_LAT_MAX_HI,
    VIDEO_THREAD_STAT_CORE_LO,
    VIDEO_THREAD_STAT_CORE_HI,
-   VIDEO_THREAD_STAT_RENDER_LO,
-   VIDEO_THREAD_STAT_RENDER_HI,
    VIDEO_THREAD_STAT_SWAPS_LO,
    VIDEO_THREAD_STAT_SWAPS_HI,
-   /* The presenter's inputs to display pacing, so the hold on the main
-    * thread reads them from the same snapshot as the numbers above */
-   VIDEO_THREAD_STAT_PERIOD_LO,
-   VIDEO_THREAD_STAT_PERIOD_HI,
-   VIDEO_THREAD_STAT_NEXT_LO,
-   VIDEO_THREAD_STAT_NEXT_HI,
    VIDEO_THREAD_STAT_INPUT_AVG_LO,
    VIDEO_THREAD_STAT_INPUT_AVG_HI,
    VIDEO_THREAD_STAT_INPUT_MAX_LO,
@@ -586,6 +589,13 @@ typedef struct thread_video
    /* The period in nanoseconds, and the part under a microsecond the
     * due time has yet to take (runloop_content_step_us). */
    int64_t content_period_ns;
+   /* The content's rate the hold last saw, and its period in
+    * microseconds and nanoseconds (0 at 1 fps or under), worked out
+    * again only when the rate changes rather than divided out every
+    * frame (video_thread_pace_rate). Main thread. */
+   double pace_rate_fps;
+   retro_time_t pace_rate_us;
+   int64_t pace_rate_ns;
    retro_time_t run_start;
    /* The hold on the display's vblank events
     * (video_thread_hold_vblank): its own due time, the display
@@ -625,6 +635,10 @@ typedef struct thread_video
    retro_atomic_int_t content_period_us;
    unsigned char pad_main_end[VIDEO_THREAD_LINE];
    bool display_pacing;
+   /* Whether a bounded wait on the frame ring ends at its bound
+    * (retro_eventcount_timeout_precise), taken once at init: the hold
+    * waits on the ring where it does. Main thread. */
+   bool ring_timeout_precise;
    bool present_repeat;
    /* Log the geometry clamp once per session, not per frame. */
    bool clamp_logged;
@@ -765,16 +779,20 @@ typedef struct thread_video
     * only. */
    retro_atomic_int_t scale_packed;
 
-   /* The statistics overlay's numbers, published as a seqlock so that
-    * reading them takes no lock: 'lock' stays the frame handoff's and
-    * the ring's, and a reader only ever loads. The video thread writes
-    * the slots inside a region it already holds 'lock' for, which is
-    * what serialises publishers; a reader retries while a publish is
-    * in flight (odd) or lands across its copy. Statistics only, so the
-    * two the main thread feeds - core_time and display_pacing - are
-    * carried at one frame's lag. */
+   /* The statistics overlay's numbers and display pacing's inputs,
+    * published so that reading them takes no lock: 'lock' stays the
+    * frame handoff's and the ring's, and a reader only ever loads. The
+    * video thread writes the slots inside a region it already holds
+    * 'lock' for, which is what serialises publishers. Two copies:
+    * publish n goes to stats[n & 1], with stats_seq odd while it is
+    * written and even once done, so a reader always has the last
+    * finished copy in hand and never waits out a publish in flight;
+    * it reads again only if the publish after that one began during
+    * its read, a frame later. Statistics only, so the two the main
+    * thread feeds - core_time and display_pacing - are carried at one
+    * frame's lag. */
    retro_atomic_int_t stats_seq;
-   retro_atomic_int_t stats[VIDEO_THREAD_STAT_SLOTS];
+   retro_atomic_int_t stats[2][VIDEO_THREAD_STAT_SLOTS];
 
    /* The driver's viewport and the rate that came back with it,
     * published by the video thread - the only writer of either - so

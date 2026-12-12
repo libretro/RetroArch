@@ -2755,7 +2755,7 @@ static bool rgui_request_thumbnail(
       enum gfx_thumbnail_id thumbnail_id,
       uint32_t *queue_size,
       const char *path,
-      bool *file_missing)
+      bool *file_missing, bool fullscreen)
 {
    /* Do nothing if current thumbnail path hasn't changed */
    if ((path && *path) && *thumbnail->path)
@@ -2775,7 +2775,7 @@ static bool rgui_request_thumbnail(
       {
          if (image_texture_get_type(path) == IMAGE_TYPE_MP4
                || image_texture_get_type(path) == IMAGE_TYPE_WEBM
-               || menu_media_music_supported(path))
+               || (fullscreen && menu_media_music_supported(path)))
             return true;
          /* Would like to cancel any existing image load tasks
           * here, but can't see how to do it... */
@@ -3388,10 +3388,11 @@ static bool rgui_media_gpu_supported(void)
 {
    video_device_info_t info;
    if (!disp_get_ptr()->dispctx || !video_driver_get_device(&info)
-         || !(info.import_formats & IMAGE_PIXFMT_NV12))
+         || !(info.import_formats & (IMAGE_PIXFMT_NV12 | IMAGE_PIXFMT_P010
+               | IMAGE_PIXFMT_YUV8_FP16 | IMAGE_PIXFMT_YUV10_FP16)))
       return false;
    return info.api == VIDEO_DEVICE_VULKAN || info.api == VIDEO_DEVICE_D3D11
-      || info.api == VIDEO_DEVICE_D3D12;
+      || info.api == VIDEO_DEVICE_D3D12 || info.api == VIDEO_DEVICE_OPENGL;
 }
 
 static void rgui_media_settings_show(void *user)
@@ -8882,7 +8883,8 @@ static void rgui_load_current_thumbnails(rgui_t *rgui, struct menu_state *menu_s
             GFX_THUMBNAIL_RIGHT,
             &rgui->thumbnail_queue_size,
             menu_st->thumbnail_path_data->right_path,
-            &thumbnails_missing))
+            &thumbnails_missing,
+            (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL) != 0))
          rgui->flags |=  RGUI_FLAG_ENTRY_HAS_THUMBNAIL;
    }
    else if (*menu_st->thumbnail_path_data->left_path)
@@ -8894,7 +8896,8 @@ static void rgui_load_current_thumbnails(rgui_t *rgui, struct menu_state *menu_s
             GFX_THUMBNAIL_LEFT,
             &rgui->left_thumbnail_queue_size,
             menu_st->thumbnail_path_data->left_path,
-            &thumbnails_missing))
+            &thumbnails_missing,
+            (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL) != 0))
          rgui->flags |=  RGUI_FLAG_ENTRY_HAS_LEFT_THUMBNAIL;
    }
 
@@ -8912,7 +8915,8 @@ static void rgui_load_current_thumbnails(rgui_t *rgui, struct menu_state *menu_s
                GFX_THUMBNAIL_LEFT,
                &rgui->left_thumbnail_queue_size,
                menu_st->thumbnail_path_data->left_path,
-               &thumbnails_missing))
+               &thumbnails_missing,
+            (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL) != 0))
             rgui->flags |=  RGUI_FLAG_ENTRY_HAS_LEFT_THUMBNAIL;
       }
    }
@@ -8926,7 +8930,8 @@ static void rgui_load_current_thumbnails(rgui_t *rgui, struct menu_state *menu_s
                   GFX_THUMBNAIL_LEFT,
                   &rgui->left_thumbnail_queue_size,
                   rgui->savestate_thumbnail_file_path,
-                  &thumbnails_missing))
+                  &thumbnails_missing,
+            (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL) != 0))
             rgui->flags |=  RGUI_FLAG_ENTRY_HAS_LEFT_THUMBNAIL;
       }
    }
@@ -9067,7 +9072,8 @@ static void rgui_update_savestate_thumbnail_image(void *data)
             GFX_THUMBNAIL_LEFT,
             &rgui->left_thumbnail_queue_size,
             rgui->savestate_thumbnail_file_path,
-            &thumbnails_missing))
+            &thumbnails_missing,
+            (rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL) != 0))
          rgui->flags |=  RGUI_FLAG_ENTRY_HAS_LEFT_THUMBNAIL;
    }
 }
@@ -9167,8 +9173,7 @@ static void rgui_scan_selected_entry_thumbnail(rgui_t *rgui, bool force_load)
       if (stack && stack->size && (item->type == FILE_TYPE_IMAGEVIEWER
                || item->type == FILE_TYPE_IMAGE || type == IMAGE_TYPE_MP4
                || type == IMAGE_TYPE_WEBM
-               || ((rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL)
-                  && menu_media_music_supported(item->path)))
+               || menu_media_music_supported(item->path))
             && gfx_thumbnail_set_content_image(menu_st->thumbnail_path_data,
                stack->list[stack->size - 1].path, item->path))
       {

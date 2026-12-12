@@ -212,10 +212,105 @@ static void media_music_pump(struct menu_state *menu_st,
 #define MUSIC_REQUIRE(condition) do { if (!(condition)) { \
    printf("music viewer failure at line %u\n", __LINE__); return false; } } while (0)
 
+static bool media_music_button(struct menu_state *menu_st,
+      void (*draw)(struct menu_state*),
+      bool (*target_at)(struct menu_state*, gfx_media_target_t*),
+      menu_media_controls_t *media, unsigned button, const char *path)
+{
+   gfx_media_target_t target;
+   gfx_media_playback_state_t state;
+   gfx_media_rect_t rect;
+   unsigned i;
+   int64_t started = menu_st->current_time_us;
+   bool ready = false;
+   int x, y;
+   MUSIC_REQUIRE(media->controls.layout.button_count > button);
+   MUSIC_REQUIRE(media->controls.target.directions & (button == 4 ? 1 : 2));
+   rect = media->controls.layout.buttons[button];
+   x = rect.x + rect.w / 2; y = rect.y + rect.h / 2;
+   gfx_media_controls_pointer(&media->controls, x, y, false, true, menu_st->current_time_us);
+   gfx_media_controls_pointer(&media->controls, x, y, true, true, menu_st->current_time_us);
+   MUSIC_REQUIRE(menu_media_controls_release(media, (unsigned)x, (unsigned)y, menu_st->current_time_us));
+   for (i = 0; i < 4000 && menu_st->current_time_us - started < 10000000; i++)
+   {
+      media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+      if (target_at(menu_st, &target) && target.source_path
+            && string_is_equal(target.source_path, path)
+            && target.state(target.user, menu_st->current_time_us, &state)
+            && state.position_us > 0) { ready = true; break; }
+   }
+   if (!ready)
+      printf("music navigation: wanted=%s actual=%s\n", path,
+            target_at(menu_st, &target) && target.source_path ? target.source_path : "(none)");
+   MUSIC_REQUIRE(ready);
+   printf("PASS: music %s button starts %s\n", button == 4 ? "previous" : "next", path);
+   return true;
+}
+
+static bool media_music_browser_art(struct menu_state *menu_st, const char *path,
+      void (*draw)(struct menu_state*), bool (*ready)(struct menu_state*))
+{
+   char *directory = strdup(path);
+   file_list_t *list;
+   unsigned tick;
+   size_t row;
+   bool selected = false;
+   int64_t started = cpu_features_get_time_usec();
+   MUSIC_REQUIRE(directory && ready);
+   config_get_ptr()->uints.gfx_thumbnails = 3;
+   config_get_ptr()->bools.menu_rgui_inline_thumbnails = true;
+   path_basedir(directory);
+   MUSIC_REQUIRE(generic_action_ok_displaylist_push(NULL, directory,
+            MENU_ENUM_LABEL_FAVORITES_STR, FILE_TYPE_DIRECTORY, 0, 0,
+            ACTION_OK_DL_CONTENT_LIST) == 0);
+   free(directory);
+   for (tick = 0; tick < 4000 && menu_st->current_time_us - started < 10000000; tick++)
+   {
+      media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+      if (menu_dirwalk_pending() || MENU_ENTRIES_NEEDS_REFRESH(menu_st)) continue;
+      if (!selected)
+      {
+         file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+         if (stack && stack->size && menu_st->driver_ctx->populate_entries)
+         {
+            struct item_file *entry = &stack->list[stack->size - 1];
+            menu_st->flags &= ~MENU_ST_FLAG_PREVENT_POPULATE;
+            menu_st->driver_ctx->populate_entries(menu_st->userdata,
+                  entry->path, entry->label, entry->type);
+         }
+         list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+         for (row = 0; list && row < list->size; row++)
+            if (string_is_equal(list->list[row].path, path_basename(path))) break;
+         if (!list || row == list->size) continue;
+         menu_st->selection_ptr = row;
+         if (menu_st->driver_ctx->navigation_set)
+            menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
+         selected = true;
+      }
+      if (ready(menu_st)) break;
+   }
+   if (!ready(menu_st))
+      printf("artwork browser: selected=%u content=%s core=%s right=%s\n", selected,
+            menu_st->thumbnail_path_data->content_path, menu_st->thumbnail_path_data->content_core_name,
+            menu_st->thumbnail_path_data->right_path);
+   MUSIC_REQUIRE(ready(menu_st));
+   for (tick = 0; tick < 30; tick++) media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+   MUSIC_REQUIRE(ready(menu_st) && !retro_atomic_load_acquire_int(&music_news)
+         && !retro_atomic_load_acquire_int(&music_feeds)
+         && !retro_atomic_load_acquire_int(&music_observers));
+   if (getenv("MEDIA_TEST_GPU") && getenv("MEDIA_TEST_CAPTURE_DIR"))
+   {
+      unsigned nonblack = 0;
+      MUSIC_REQUIRE(media_native_startup_black(&nonblack));
+   }
+   puts("PASS: file browser shows embedded cover without a player, PCM decoding or visualizer");
+   return true;
+}
+
 static bool media_test_music(struct menu_state *menu_st, const char *path,
       void (*draw)(struct menu_state*),
       bool (*target_at)(struct menu_state*, gfx_media_target_t*),
-      menu_media_controls_t *media)
+      menu_media_controls_t *media, bool (*art_ready)(struct menu_state*))
 {
    unsigned i, changed;
    int feeds;
@@ -234,6 +329,11 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
    retro_atomic_int_init(&music_frees, 0);
    retro_atomic_int_init(&music_news, 0);
    retro_atomic_int_init(&music_bad_owner, 0);
+   if (getenv("MEDIA_TEST_MUSIC_ART"))
+   {
+      MUSIC_REQUIRE(media_music_browser_art(menu_st, path, draw, art_ready));
+      if (getenv("MEDIA_TEST_MUSIC_ART_BROWSER")) return true;
+   }
    MUSIC_REQUIRE(task_push_audio_mixer_load_and_play(path, NULL, NULL, false,
             AUDIO_MIXER_SLOT_SELECTION_MANUAL, 0));
    for (i = 0; i < 100; i++) media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
@@ -372,15 +472,36 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
    MUSIC_REQUIRE(retro_atomic_load_acquire_int(&music_feeds) > feeds);
    if (state.seekable)
    {
-      MUSIC_REQUIRE(target.seek(target.user, 2000000, menu_st->current_time_us));
+      /* The harness's ALSA null device keeps no time: the audio thread
+       * mixes as fast as it can, and the track runs on by however much
+       * it mixed before the state is read, a frame or less of the
+       * menu's but no fixed length of audio. Seek to half the track
+       * and allow a quarter of it: an ignored seek leaves playback
+       * near the start, well short of the target. */
+      int64_t seek_us;
+      MUSIC_REQUIRE(state.duration_us >= 8000000);
+      seek_us = state.duration_us / 2;
+      MUSIC_REQUIRE(target.seek(target.user, seek_us, menu_st->current_time_us));
       for (i = 0; i < 4000; i++)
       {
          media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
          if (target.state(target.user, menu_st->current_time_us, &state) && !state.seeking) break;
       }
       MUSIC_REQUIRE(i < 4000 && !state.seek_failed && !state.paused
-            && state.position_us >= 1999900 && state.position_us < 2500000);
+            && state.position_us >= seek_us - 100
+            && state.position_us < seek_us + state.duration_us / 4);
       puts("PASS: FLAC playing seek resumes at requested time");
+   }
+   if (getenv("MEDIA_TEST_MUSIC_PREVIOUS") && getenv("MEDIA_TEST_MUSIC_NEXT"))
+   {
+      MUSIC_REQUIRE(media_music_button(menu_st, draw, target_at, media, 5,
+               getenv("MEDIA_TEST_MUSIC_NEXT")));
+      MUSIC_REQUIRE(media_music_button(menu_st, draw, target_at, media, 4, path));
+      MUSIC_REQUIRE(media_music_button(menu_st, draw, target_at, media, 4,
+               getenv("MEDIA_TEST_MUSIC_PREVIOUS")));
+      MUSIC_REQUIRE(media_music_button(menu_st, draw, target_at, media, 5, path));
+      MUSIC_REQUIRE(target_at(menu_st, &target)
+            && target.state(target.user, menu_st->current_time_us, &state));
    }
    /* Closing during preparation must retire both transports. */
    if (state.seekable)
@@ -389,6 +510,17 @@ static bool media_test_music(struct menu_state *menu_st, const char *path,
    for (i = 0; i < 4000 && retro_atomic_load_acquire_int(&music_frees) != retro_atomic_load_acquire_int(&music_news); i++)
       media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
    MUSIC_REQUIRE(retro_atomic_load_acquire_int(&music_frees) == retro_atomic_load_acquire_int(&music_news));
+   if (getenv("MEDIA_TEST_MUSIC_ART"))
+   {
+      int64_t started = menu_st->current_time_us;
+      for (i = 0; i < 4000 && menu_st->current_time_us - started < 10000000; i++)
+      {
+         media_music_pump(menu_st, draw, MENU_ACTION_NOOP);
+         if (art_ready(menu_st)) break;
+      }
+      MUSIC_REQUIRE(art_ready(menu_st));
+      puts("PASS: closing music restores the browser cover without moving selection");
+   }
    feeds = retro_atomic_load_acquire_int(&music_feeds);
    frees = (size_t)retro_atomic_load_acquire_int(&music_frees);
    canceled = gfx_music_player_new(path);

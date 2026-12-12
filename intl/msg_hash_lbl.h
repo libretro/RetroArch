@@ -320,10 +320,6 @@ MSG_HASH(
    "cb_core_updater_list"
    )
 MSG_HASH(
-   MENU_ENUM_LABEL_CB_DOWNLOAD_URL,
-   "cb_download_url"
-   )
-MSG_HASH(
    MENU_ENUM_LABEL_CB_LAKKA_DOWNLOAD,
    "cb_lakka_download"
    )

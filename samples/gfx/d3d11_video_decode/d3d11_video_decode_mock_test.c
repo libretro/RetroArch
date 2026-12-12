@@ -33,6 +33,7 @@
 #include <string.h>
 #include <stddef.h>
 
+#define D3D11VD_NO_NVDEC
 #include "../../../gfx/common/d3d11_video_decode.c"
 #include <mmsystem.h>
 
@@ -1294,6 +1295,11 @@ static void test_packed_vp9_registry(void)
 {
    mock_t *adapter = mock_new(K_ADAPTER);
    rvp9_hw_backend_t replacement;
+   rh265_video *video;
+   static rh265_video_params_t params;
+   rh265_hw_ops_t ops;
+   rh265_access_unit_t au;
+   rh265_nal_t slices[4];
    memset(&replacement, 0, sizeof(replacement));
    check("packed renderer starts without taking H264",
          d3d11_video_decode_init_packed_adapter(adapter, IMAGE_PIXFMT_YUV8_FP16, false)
@@ -1310,6 +1316,33 @@ static void test_packed_vp9_registry(void)
    d3d11_video_decode_deinit();
    check("packed teardown preserves a replacement VP9 owner",
          rvp9_unset_hw_backend(&replacement));
+   check("explicit packed D3D11VA starts all codec owners",
+         d3d11_video_decode_init_packed_adapter_all(adapter,
+            IMAGE_PIXFMT_YUV8_FP16 | IMAGE_PIXFMT_YUV10_FP16)
+         && d3d11vd.h264_owned && d3d11vd.vp9_owned && !d3d11vd.av1_only);
+   check("explicit packed D3D11VA publishes HEVC", rh265_unset_hw_backend(&d3d11vd.hevc));
+   rh265_set_hw_backend(&d3d11vd.hevc);
+   d3d11vd.create = mock_create;
+   video = rh265_video_open();
+   check("packed HEVC parser opens", video != NULL);
+   if (video)
+   {
+      check("packed HEVC configuration", !rh265_video_set_extradata(video,
+               hevc_config8, sizeof(hevc_config8)));
+      check("packed HEVC access unit", !rh265_video_get_access_unit(video,
+               hevc_sample8, sizeof(hevc_sample8), 4, slices, 4, &au));
+      check("packed HEVC parameters", !rh265_video_get_params(video, au.first.pps_id, &params));
+      check("packed HEVC session", d3d11_video_decode_hevc_open(&params, 32, &ops));
+      if (ops.decoder)
+      {
+         check("packed HEVC retains the Vulkan shared-texture output contract",
+               ((d3d11vd_dec_t*)ops.decoder)->packed_yuv);
+         d3d11_video_decode_hevc_close(&ops);
+      }
+      rh265_video_close(video);
+   }
+   d3d11_video_decode_deinit();
+   check("explicit packed teardown withdraws HEVC", !rh265_unset_hw_backend(&d3d11vd.hevc));
    m_release(adapter);
 }
 

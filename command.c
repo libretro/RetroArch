@@ -67,6 +67,7 @@
 #include "command.h"
 #include "core.h"
 #include "core_info.h"
+#include "core_session.h"
 #include "playlist.h"
 #include <queues/task_queue.h>
 #include <retro_atomic.h>
@@ -2102,8 +2103,21 @@ static bool command_arg_slot(const char *arg, unsigned *out)
    return command_arg_uint(arg, out) && *out <= INT_MAX;
 }
 
+/* From the first packet no state is saved or loaded; asked again when
+ * the task runs, as the link may have started in between */
+static bool command_state_linked(struct command_reply *r)
+{
+   if (!core_session_linked())
+      return false;
+   r->state_loaded = false;
+   command_reply_done(NULL, NULL, r, msg_hash_to_str(MSG_SESSION_LINKED));
+   return true;
+}
+
 static bool command_load_state_start(struct command_reply *r)
 {
+   if (command_state_linked(r))
+      return true;
    return content_load_state_notify(r->path, false, false,
          command_reply_done, r);
 }
@@ -2112,6 +2126,8 @@ static bool command_load_state_start(struct command_reply *r)
  * own poll. */
 static bool command_save_state_start(struct command_reply *r)
 {
+   if (command_state_linked(r))
+      return true;
    if (!content_save_state_notify(r->path, true, command_reply_done, r))
    {
       /* on the heap: this runs from a task, whose thread may have a
@@ -2140,6 +2156,12 @@ static bool command_state_slot(command_t *cmd, const char *arg, bool load)
    {
       command_reply_error(cmd, name, "a slot number, not %s",
             (arg && *arg) ? arg : "nothing");
+      return false;
+   }
+   if (core_session_linked())
+   {
+      command_reply_error(cmd, name, "%s",
+            msg_hash_to_str(MSG_SESSION_LINKED));
       return false;
    }
 
@@ -2205,7 +2227,8 @@ static bool command_checkpoint_take(void)
    retro_ctx_serialize_info_t info;
    size_t len = core_serialize_size();
    void  *buf;
-   if (!len)
+   /* console 0's alone, which a session's load refuses */
+   if (!len || core_session_pending())
       return false;
    if (command_checkpoint.spare_cap < len)
    {
@@ -2275,6 +2298,13 @@ static bool command_checkpoint_state(command_t *cmd, const char *arg,
       command_reply_error(cmd, name, "nothing after it");
       return false;
    }
+   if (core_session_pending())
+   {
+      command_reply_error(cmd, name, "%s", core_session_linked()
+            ? msg_hash_to_str(MSG_SESSION_LINKED)
+            : "a session of several consoles keeps no checkpoint");
+      return false;
+   }
    if (!core_info_current_supports_savestate())
    {
       command_reply_error(cmd, name, "this core cannot save a state");
@@ -2324,6 +2354,8 @@ static const char *command_rewind_refusal(void)
     * never saw */
    if (retroarch_ctl(RARCH_CTL_BSV_MOVIE_IS_INITED, NULL))
       return "a replay is open, which a rewind would break";
+   if (core_session_linked())
+      return msg_hash_to_str(MSG_SESSION_LINKED);
    if (!runloop_state_get_ptr()->rewind_st.state)
       return "rewind is off: OPTION set rewind on turns it on, and the "
              "buffer fills as the content runs";

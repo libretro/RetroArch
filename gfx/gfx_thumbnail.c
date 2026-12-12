@@ -1437,6 +1437,10 @@ static void gfx_thumbnail_still_landed(retro_task_t *task,
    if (thumbnail_tag->list_id != p_gfx_thumb->list_id)
       goto end;
 
+   /* An explicit music open supersedes a pending browser cover. */
+   if (thumbnail_tag->thumbnail->music_player)
+      goto end;
+
    /* Only process image if we are waiting for it */
    if (GFX_THUMB_STATUS_LOAD(&thumbnail_tag->thumbnail->status) != GFX_THUMBNAIL_STATUS_PENDING)
       goto end;
@@ -3607,7 +3611,9 @@ bool gfx_thumbnail_update_path_cfg(
    content_dir[0]    = '\0';
 
    /* Sundry error checking */
-   if (!dir_thumbnails || !*dir_thumbnails)
+   if ((!dir_thumbnails || !*dir_thumbnails)
+         && !string_is_equal(path_data->content_core_name, "imageviewer")
+         && !string_is_equal(path_data->content_core_name, "musicplayer"))
       return false;
 
    if (!gfx_thumbnail_is_enabled_values(path_data, thumbnail_id,
@@ -3649,10 +3655,12 @@ bool gfx_thumbnail_update_path_cfg(
    /* > Special case: thumbnail for imageviewer content
     *   is the image file itself */
    if (   memcmp(system_name, "images_history", sizeof("images_history")) == 0
-       || memcmp(path_data->content_core_name, "imageviewer", sizeof("imageviewer")) == 0)
+       || memcmp(path_data->content_core_name, "imageviewer", sizeof("imageviewer")) == 0
+       || string_is_equal(path_data->content_core_name, "musicplayer"))
    {
       /* imageviewer content is identical for left and right thumbnails */
-      if (path_is_media_type(path_data->content_path) == RARCH_CONTENT_IMAGE)
+      if (path_is_media_type(path_data->content_path) == RARCH_CONTENT_IMAGE
+            || path_is_media_type(path_data->content_path) == RARCH_CONTENT_MUSIC)
          strlcpy(thumbnail_path,
                path_data->content_path, PATH_MAX_LENGTH * sizeof(char));
       /* A WebM or MP4 file is likewise its own (animated) thumbnail.

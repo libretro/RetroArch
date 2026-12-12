@@ -34,3 +34,10 @@ bool command_event(enum event_command action, void *data)
    unreachable("command_event");
    return false;
 }
+
+/* HAVE_REWIND's: the test reverses a frame by setting this */
+bool stub_frame_reversed;
+bool state_manager_frame_is_reversed(void)
+{
+   return stub_frame_reversed;
+}

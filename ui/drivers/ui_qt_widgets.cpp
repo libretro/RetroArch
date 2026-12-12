@@ -65,6 +65,7 @@
 #include "../../version.h"
 #include "../../version_git.h"
 #include "../../gfx/video_display_server.h"
+#include "../../gfx/video_driver.h"
 #include "../../input/input_driver.h"
 #include "../../input/input_remapping.h"
 #include "../../network/netplay/netplay.h"
@@ -937,6 +938,9 @@ void UIntComboBox::populate(double min, double max)
       {
          char val_s[NAME_MAX_LENGTH];
          unsigned val = (unsigned)i;
+         if (m_setting->enum_idx == MENU_ENUM_LABEL_VIDEO_HW_DECODE
+               && !video_driver_hw_decode_offered(val))
+            continue;
 
          setting_uint_set(m_setting, val);
 
@@ -1604,6 +1608,7 @@ void FloatSliderAndSpinBox::onSpinBoxValueChanged(double value)
 
    m_slider->update();
 }
+#endif
 
 /* Qt's keys and RetroArch's, the keypad's apart; shifted symbols go
  * to the key they are on (a US layout's). */
@@ -1790,6 +1795,7 @@ unsigned qt_bind_key_to_retrok(const QKeyEvent *ev)
    return RETROK_UNKNOWN;
 }
 
+#ifdef HAVE_MENU
 BindButton *BindButton::s_capture     = NULL;
 unsigned    BindButton::s_captureWait = 0;
 bool        BindButton::s_captureSeen = false;

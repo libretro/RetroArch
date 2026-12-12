@@ -4046,7 +4046,6 @@ static const struct
    char s_82fab47a[45];
    char s_72e21512[248];
    char s_9f6de46b[377];
-   char s_26e66ece[246];
    char s_66f2b57e[63];
    char s_a776daeb[97];
    char s_88095324[97];
@@ -10160,10 +10159,6 @@ static const struct
    "HDR envoy\303\251es \303\240 l'\303\251cran. Si cette option est d\303\251sactiv\303\251e, c'est"
    " la valeur de 'Luminosit\303\251 maximale' d\303\251finie par l'utilisateur qui est utilis\303"
    "\251e.",
-   "D\303\251code les aper\303\247us vid\303\251o sur le processeur graphique lorsque le pilote vid"
-   "\303\251o le permet (H.264 avec Vulkan), lib\303\251rant ainsi le processeur ; 'D\303\251sactiv"
-   "\303\251' les d\303\251code sur le processeur. S'applique aux aper\303\247us ouverts \303\240 pa"
-   "rtir de maintenant.",
    "Les dispositions d'affichage sont conserv\303\251es dans ce dossier.",
    "Indique au pilote vid\303\251o d'utiliser explicitement le mode de mise en m\303\251moire tampon"
    " sp\303\251cifi\303\251.",
@@ -11147,7 +11142,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_fr_blob_check[
-      (sizeof(msg_hash_fr_blob) == (257854u
+      (sizeof(msg_hash_fr_blob) == (257608u
 #ifdef ANDROID
        + 373u
 #endif
@@ -15725,7 +15720,6 @@ static const msg_hash_id_t msg_hash_fr_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SUBPIXEL_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_USE_DISPLAY_PEAK,
-   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HW_DECODE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_LAYOUT_DIRECTORY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_MAX_FRAME_LATENCY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_MAX_SWAPCHAIN_IMAGES,

@@ -136,14 +136,15 @@ void runloop_msg_queue_push(const char *msg, size_t len,
    strlcpy(stub_osd_last, msg ? msg : "", sizeof(stub_osd_last));
 }
 
-core_updater_info_t *core_info_get_core_updater_info(
-      const char *info_path)
+bool core_info_get_core_updater_info(const char *info_path,
+      core_updater_info_t *info)
 {
    (void)info_path;
-   return NULL;
+   memset(info, 0, sizeof(*info));
+   return false;
 }
 
-void core_info_free_core_updater_info(core_updater_info_t *info)
+void core_info_clear_core_updater_info(core_updater_info_t *info)
 {
    (void)info;
 }

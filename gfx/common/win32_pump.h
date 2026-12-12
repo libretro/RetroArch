@@ -33,6 +33,7 @@ typedef struct win32_pump
    bool on_messages;
    bool busy;
    bool retiring;
+   bool idle;
    bool disabled;
 } win32_pump_t;
 
@@ -148,7 +149,12 @@ static bool win32_pump_run(win32_pump_t *p, bool (*next)(void))
       return false;
    p->next = next;
    if (p->depth && IsWindow(p->modal_window))
-      RedrawWindow(p->modal_window, NULL, NULL, RDW_INTERNALPAINT);
+   {
+      if (p->idle)
+         PostMessage(p->modal_window, WM_NULL, 0, 0);
+      else
+         RedrawWindow(p->modal_window, NULL, NULL, RDW_INTERNALPAINT);
+   }
    p->on_messages = true;
    p->resume(p->messages);
    p->on_messages = false;
@@ -187,6 +193,19 @@ static bool win32_pump_paint(win32_pump_t *p, HWND hwnd)
    ValidateRect(hwnd, NULL);
    if (!p->retiring)
       win32_pump_yield(p);
+   return true;
+}
+
+static bool win32_pump_idle(win32_pump_t *p, HWND hwnd)
+{
+   if (!p->depth || p->modal_window != hwnd || !win32_pump_dispatching(p))
+      return false;
+   /* Menus can consume an internal paint without dispatching it. Yield
+    * after their pending work, then wake their message wait on resume. */
+   p->idle = true;
+   if (!p->retiring)
+      win32_pump_yield(p);
+   p->idle = false;
    return true;
 }
 

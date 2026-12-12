@@ -121,6 +121,9 @@ typedef struct audio_binaural
  * over, which at 48kHz is about 21ms and 3ms respectively. */
 #define AUDIO_PAUSE_HIST_FRAMES         2048
 
+/* A session's consoles, RUNLOOP_CONSOLES */
+#define AUDIO_SESSION_CONSOLES 4
+
 RETRO_BEGIN_DECLS
 
 /* The DSP filter and the record tap are published with pointer atomics
@@ -752,6 +755,10 @@ typedef struct
     * means the device played silence since, and what the pipe holds
     * past its target is late audio, discarded. Consumer thread only. */
    size_t   pipe_underruns_seen;
+   /* Until when, after an underrun, the core's catch-up is still late:
+    * see audio_driver_pipe_late_excess(). 0 when none is. Consumer
+    * thread only. */
+   retro_time_t pipe_late_until;
    /* What the driver's set_pass_bytes() last allowed, and whether it
     * was asked for any. Consumer thread only. */
    size_t   pipe_dev_pass_bytes;
@@ -1312,6 +1319,18 @@ typedef struct
    struct audio_pipeline_stretch *pipe_transport_suspended;
 #endif
    struct audio_inline_transport *inline_transport;
+   /* From audio_driver_session_begin(); 0 outside a session. The mix
+    * is stereo; each console adds at its own cursor. float: a float
+    * core is not rounded to 16 bits, nor the sum converted again on its
+    * way to the resampler */
+   float *session_mix;
+   size_t session_mix_frames;
+   /* Frames allocated; only grows, so a rate change back costs nothing */
+   size_t session_mix_capacity;
+   size_t session_cursor[AUDIO_SESSION_CONSOLES];
+   unsigned session_consoles;
+   /* bit k: console k is not heard */
+   unsigned session_left_out;
    /* Frozen at audio reinitialization; SRC owns speed in filter-only mode. */
    bool transport_lpf_only;
 } audio_driver_state_t;
@@ -1518,6 +1537,17 @@ void audio_driver_publish_runloop(void);
  * flushes it there.
  **/
 void audio_driver_frame_end(void);
+
+/* While a session of @consoles runs, every console adds to one mix,
+ * which audio_driver_frame_end() submits once. */
+void audio_driver_session_begin(unsigned consoles);
+/* Between iterations, after console 0's timing changed */
+void audio_driver_session_resize(void);
+void audio_driver_session_end(void);
+/* @console's sound is not s16 stereo at console 0's rate */
+void audio_driver_session_leave_out(unsigned console);
+/* @console's sound is back at console 0's rate: heard from its cursor */
+void audio_driver_session_take_in(unsigned console);
 
 /**
  * audio_driver_callback:

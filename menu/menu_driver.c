@@ -7987,6 +7987,10 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
                free(menu_st->driver_data->core_buf);
             menu_st->driver_data->core_buf  = NULL;
 
+            if (menu_st->driver_data->core_dirs_buf)
+               free(menu_st->driver_data->core_dirs_buf);
+            menu_st->driver_data->core_dirs_buf = NULL;
+
             menu_st->flags &= ~(MENU_ST_FLAG_ENTRIES_NEED_REFRESH
                               | MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH);
             menu_st->entries.begin               = 0;

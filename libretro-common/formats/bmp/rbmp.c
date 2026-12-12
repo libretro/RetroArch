@@ -331,10 +331,6 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
 
    bpp = rbmp_get16le(s);
 
-   /* BMP 1-bit type not supported? */
-   if (bpp == 1)
-      return false;
-
    /* img_y can legitimately be a negative int (top-down BMP).
     * Pre-patch the code did abs((int)s->img_y) -- if the uint32
     * happened to be 0x80000000, the cast to int is INT_MIN and
@@ -348,8 +344,11 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
 
    if (hsz == 12)
    {
+      /* The palette follows the 12-byte header: 14 + 12 bytes in.
+       * Taking 24 off, as stb_image does, lost the last four entries
+       * of every OS/2 palette and made a 2-entry one negative. */
       if (bpp < 24)
-         psize = (offset - 14 - 24) / 3;
+         psize = (offset - 14 - 12) / 3;
    }
    else
    {
@@ -554,8 +553,14 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
             unsigned char        any = 0;
             if ((size_t)(end - p) / 4 > (size_t)s->img_x * s->img_y)
                end = p + (size_t)s->img_x * s->img_y * 4;
-            for (p += 3; p < end; p += 4)
-               any |= *p;
+            /* One alpha that is not 0 settles it: stop there, testing
+             * a block of 16 pixels at a time rather than every byte */
+            for (p += 3; !any && end - p >= 64; p += 64)
+               any = p[0]  | p[4]  | p[8]  | p[12] | p[16] | p[20]
+                   | p[24] | p[28] | p[32] | p[36] | p[40] | p[44]
+                   | p[48] | p[52] | p[56] | p[60];
+            for (; !any && p < end; p += 4)
+               any = *p;
             bmp->rows_opaque = !any;
          }
          if (bmp->rows_row_w < s->img_x)
@@ -596,7 +601,7 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
       /* Palette mode: pre-convert palette to uint32 in target byte order */
       uint32_t *pal32 = bmp->pal32;
 
-      if (psize == 0 || psize > 256)
+      if (psize <= 0 || psize > 256)
       {
          return false;
       }
@@ -614,8 +619,15 @@ static bool rbmp_begin(rbmp_t *bmp, bool supports_rgba)
             pal32[i] = 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
       }
 
+      /* An index past a short palette reads opaque black, not
+       * whatever the previous image on this handle left there. */
+      for (; i < (1 << bpp) && i < 256; ++i)
+         pal32[i] = 0xFF000000u;
+
       rbmp_skip(s, offset - 14 - hsz - psize * (hsz == 12 ? 3 : 4));
-      if (bpp == 4)
+      if (bpp == 1)
+         width = (s->img_x + 7) >> 3;
+      else if (bpp == 4)
          width = (s->img_x + 1) >> 1;
       else if (bpp == 8)
          width = s->img_x;
@@ -804,6 +816,32 @@ static void rbmp_pal_rows(rbmp_t *bmp, int nrows)
             if (bpp == 8)
                for (i = 0; i < n; ++i)
                   dst[i] = pal32[p[i]];
+            else if (bpp == 1)
+            {
+               /* Both colours in registers and a byte per eight
+                * pixels, rather than a table load and a shift per
+                * pixel. */
+               uint32_t c0 = pal32[0];
+               uint32_t c1 = pal32[1];
+               for (i = 0; i + 8 <= n; i += 8, ++p)
+               {
+                  unsigned b = *p;
+                  dst[i]     = (b & 0x80) ? c1 : c0;
+                  dst[i + 1] = (b & 0x40) ? c1 : c0;
+                  dst[i + 2] = (b & 0x20) ? c1 : c0;
+                  dst[i + 3] = (b & 0x10) ? c1 : c0;
+                  dst[i + 4] = (b & 0x08) ? c1 : c0;
+                  dst[i + 5] = (b & 0x04) ? c1 : c0;
+                  dst[i + 6] = (b & 0x02) ? c1 : c0;
+                  dst[i + 7] = (b & 0x01) ? c1 : c0;
+               }
+               if (i < n)
+               {
+                  unsigned b = *p;
+                  for (; i < n; ++i, b <<= 1)
+                     dst[i] = (b & 0x80) ? c1 : c0;
+               }
+            }
             else
             {
                for (i = 0; i + 1 < n; i += 2, ++p)
@@ -815,6 +853,19 @@ static void rbmp_pal_rows(rbmp_t *bmp, int nrows)
                   dst[i] = pal32[*p >> 4];
             }
             s->img_buffer += row_bytes;
+            goto row_done;
+         }
+
+         if (bpp == 1)
+         {
+            int v = 0;
+            for (i = 0; i < (int)s->img_x; ++i)
+            {
+               if ((i & 7) == 0)
+                  v = rbmp_get8(s);
+               dst[col++] = pal32[(v >> (7 - (i & 7))) & 1];
+            }
+            rbmp_skip(s, pad);
             goto row_done;
          }
 
@@ -868,6 +919,13 @@ static void rbmp_raw_rows(rbmp_t *bmp, int nrows)
    int bshift           = bmp->bshift, bcount = bmp->bcount;
    int ashift           = bmp->ashift, acount = bmp->acount;
    unsigned char all_a  = bmp->all_a;
+   /* rbmp_set_rows over BGRA words wanted as ARGB, alpha as it is:
+    * the row the caller is to get, in byte order, is the file's row
+    * byte for byte, so it is lent from the source rather than copied
+    * into rows_row and handed over from there */
+   bool lend            =  bmp->rows && bmp->rows->done
+                        && easy == 2 && !supports_rgba
+                        && !bmp->rows_opaque;
    int j                = bmp->row;
    int last             = j + nrows;
    ptrdiff_t row_bytes  = rbmp_row_bytes(bmp);
@@ -897,6 +955,15 @@ static void rbmp_raw_rows(rbmp_t *bmp, int nrows)
             break;
 
          dst_row = flip_vertically ? (int)(s->img_y - 1 - j) : j;
+
+         if (lend && s->img_buffer_end - s->img_buffer >= row_bytes)
+         {
+            bmp->rows->done(bmp->rows->user, (unsigned)dst_row,
+                  s->img_buffer);
+            s->img_buffer += row_bytes;
+            continue;
+         }
+
          /* size_t, as in the palette path: dst_row * img_x in 32 bits
           * wraps past 4 Gi pixels, which a 64-bit host can allocate. */
          dst     = bmp->rows ? bmp->rows_row
@@ -912,6 +979,7 @@ static void rbmp_raw_rows(rbmp_t *bmp, int nrows)
             const unsigned char *p = s->img_buffer;
             int n                  = (int)s->img_x;
 
+#ifndef MSB_FIRST
             if (easy == 2 && !supports_rgba)
             {
                /* BMP bytes [B,G,R,A] are uint32 ARGB on LE: a straight
@@ -922,6 +990,19 @@ static void rbmp_raw_rows(rbmp_t *bmp, int nrows)
                if (!all_a)
                   for (i = 0; i < n; ++i)
                      all_a |= p[4 * i + 3];
+            }
+            else
+#endif
+            if (easy == 2 && !supports_rgba)
+            {
+               /* Big-endian: [B,G,R,A] read as a word is BGRA, not
+                * ARGB, so the value is built */
+               for (i = 0; i < n; ++i, p += 4)
+               {
+                  all_a |= p[3];
+                  dst[i] = ((uint32_t)p[3] << 24) | ((uint32_t)p[2] << 16)
+                         | ((uint32_t)p[1] << 8)  |  (uint32_t)p[0];
+               }
             }
             else if (easy == 2)
             {
@@ -1131,7 +1212,7 @@ static void rbmp_proc_reset(rbmp_t *rbmp)
 {
    /* Unconditional: rbmp_begin() allocates output_image before it
     * sets a phase, and returns false between the two for a palette
-    * header claiming a bpp other than 4 or 8.  Gating the free on
+    * header claiming a bpp other than 1, 4 or 8.  Gating the free on
     * phase != IDLE therefore leaked the surface for any such image,
     * and free(NULL) is a no-op so the guard bought nothing. */
    free(rbmp->output_image);

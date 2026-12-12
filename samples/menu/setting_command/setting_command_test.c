@@ -2224,6 +2224,76 @@ static void scratch_remove(const char *dir)
    rmdir(dir);
 }
 
+static unsigned decoder_mask;
+static bool decoder_get_device(void *data, video_device_info_t *info)
+{
+   (void)data;
+   memset(info, 0, sizeof(*info));
+   info->api = VIDEO_DEVICE_VULKAN;
+   info->decode_backends = decoder_mask;
+   return true;
+}
+
+static void lane_hw_decoder_selection(void)
+{
+   video_driver_state_t *video = video_state_get_ptr();
+   const video_poke_interface_t *saved = video->poke;
+   video_poke_interface_t poke = *saved;
+   rarch_setting_t *setting = menu_setting_find_enum(MENU_ENUM_LABEL_VIDEO_HW_DECODE);
+   struct menu_state *menu = menu_state_get_ptr();
+   file_list_t *list = MENU_LIST_GET_SELECTION(menu->entries.list, 0);
+   menu_displaylist_info_t info;
+   unsigned mask, backend, saved_value, expected, before;
+   char key[24], text[64];
+   CHECK(setting && VIDEO_HW_DECODE_OFF == 0 && VIDEO_HW_DECODE_AUTO == 1,
+         "hardware decoder retains old config values");
+   if (!setting) return;
+   saved_value = setting_uint_get(setting);
+   poke.get_device = decoder_get_device;
+   for (mask = 0; mask < (1u << VIDEO_HW_DECODE_LAST); mask += 4)
+   {
+      decoder_mask = mask;
+      video->poke = &poke;
+      for (backend = 0; backend < VIDEO_HW_DECODE_LAST; backend++)
+         CHECK(video_driver_hw_decode_offered(backend)
+               == (backend <= VIDEO_HW_DECODE_AUTO || !!(mask & (1u << backend))),
+               "decoder choices follow the active renderer capabilities");
+      CHECK(!video_driver_hw_decode_offered(VIDEO_HW_DECODE_LAST),
+            "unknown decoder is not offered");
+      setting_uint_set(setting, VIDEO_HW_DECODE_AUTO);
+      expected = 0;
+      for (backend = 2; backend < VIDEO_HW_DECODE_LAST; backend++)
+         if (mask & (1u << backend)) { expected = backend; break; }
+      setting->actions->right(setting, 0, true);
+      CHECK(setting_uint_get(setting) == expected, "right skips unavailable decoders");
+      setting->actions->left(setting, 0, true);
+      CHECK(setting_uint_get(setting) == VIDEO_HW_DECODE_AUTO, "left skips unavailable decoders");
+      snprintf(key, sizeof(key), "%u", MENU_ENUM_LABEL_VIDEO_HW_DECODE);
+      menu_displaylist_info_init(&info);
+      info.path = strdup(key); info.list = list;
+      CHECK(menu_displaylist_ctl(DISPLAYLIST_DROPDOWN_LIST_SPECIAL, &info, config_get_ptr()),
+            "hardware decoder dropdown opens");
+      expected = 2;
+      for (backend = 2; backend < VIDEO_HW_DECODE_LAST; backend++)
+         if (mask & (1u << backend)) expected++;
+      CHECK(list->size == expected, "dropdown contains only available decoders, Auto and Off");
+      CHECK(setting_uint_get(setting) == VIDEO_HW_DECODE_AUTO,
+            "building decoder choices preserves the selection");
+      free(info.path); menu_entries_clear(list);
+   }
+   decoder_mask = 1u << VIDEO_HW_DECODE_D3D11VA;
+   video->poke = &poke;
+   setting_uint_set(setting, VIDEO_HW_DECODE_AUTO);
+   before = inits;
+   menu_action_handle_setting(setting, 0, MENU_ACTION_RIGHT, false);
+   CHECK(setting_uint_get(setting) == VIDEO_HW_DECODE_D3D11VA && inits == before + 1,
+         "selecting a hardware decoder reinitialises video exactly once");
+   setting->actions->repr(setting, text, sizeof(text));
+   CHECK(!strcmp(text, "D3D11VA"), "decoder name is shown");
+   setting_uint_set(setting, saved_value);
+   video->poke = saved;
+}
+
 static void lane_media_statusbar_settings(void)
 {
    settings_t *settings = config_get_ptr();
@@ -2342,6 +2412,7 @@ int main(int argc, char *argv[])
    lane_hdr_list_over_latch();
    lane_hdr_display_page_mode();
 #endif
+   lane_hw_decoder_selection();
    lane_media_statusbar_settings();
    lane_hdr_latch_capability();
    lane_hdr_no_hdr_path();

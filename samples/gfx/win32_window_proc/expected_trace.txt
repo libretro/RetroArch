@@ -95,6 +95,7 @@
  WM_SYSCOMMAND monitorpower w=0xf170
   -> 0
  WM_IME_ENDCOMPOSITION w=0x0
+  keyboard_event down=1 code=1 char=0x80000000 device=3
   -> 0
  WM_IME_COMPOSITION w=0x0
   -> 0
@@ -204,6 +205,7 @@
  WM_SYSCOMMAND monitorpower w=0xf170
   -> 0
  WM_IME_ENDCOMPOSITION w=0x0
+  keyboard_event down=1 code=1 char=0x80000000 device=3
   -> 0
  WM_IME_COMPOSITION w=0x0
   -> 0
@@ -557,6 +559,7 @@
  WM_SYSCOMMAND monitorpower w=0xf170
   -> 0
  WM_IME_ENDCOMPOSITION w=0x0
+  keyboard_event down=1 code=1 char=0x80000000 device=3
   -> 0
  WM_IME_COMPOSITION w=0x0
   -> 0
@@ -658,6 +661,7 @@
  WM_SYSCOMMAND monitorpower w=0xf170
   -> 0
  WM_IME_ENDCOMPOSITION w=0x0
+  keyboard_event down=1 code=1 char=0x80000000 device=3
   -> 0
  WM_IME_COMPOSITION w=0x0
   -> 0
@@ -770,6 +774,7 @@
  WM_SYSCOMMAND monitorpower w=0xf170
   -> 0
  WM_IME_ENDCOMPOSITION w=0x0
+  keyboard_event down=1 code=1 char=0x80000000 device=3
   -> 0
  WM_IME_COMPOSITION w=0x0
   -> 0
@@ -879,6 +884,7 @@
  WM_SYSCOMMAND monitorpower w=0xf170
   -> 0
  WM_IME_ENDCOMPOSITION w=0x0
+  keyboard_event down=1 code=1 char=0x80000000 device=3
   -> 0
  WM_IME_COMPOSITION w=0x0
   -> 0
@@ -1232,6 +1238,7 @@
  WM_SYSCOMMAND monitorpower w=0xf170
   -> 0
  WM_IME_ENDCOMPOSITION w=0x0
+  keyboard_event down=1 code=1 char=0x80000000 device=3
   -> 0
  WM_IME_COMPOSITION w=0x0
   -> 0
@@ -1333,6 +1340,7 @@
  WM_SYSCOMMAND monitorpower w=0xf170
   -> 0
  WM_IME_ENDCOMPOSITION w=0x0
+  keyboard_event down=1 code=1 char=0x80000000 device=3
   -> 0
  WM_IME_COMPOSITION w=0x0
   -> 0
@@ -1445,6 +1453,7 @@
  WM_SYSCOMMAND monitorpower w=0xf170
   -> 0
  WM_IME_ENDCOMPOSITION w=0x0
+  keyboard_event down=1 code=1 char=0x80000000 device=3
   -> 0
  WM_IME_COMPOSITION w=0x0
   -> 0
@@ -1554,6 +1563,7 @@
  WM_SYSCOMMAND monitorpower w=0xf170
   -> 0
  WM_IME_ENDCOMPOSITION w=0x0
+  keyboard_event down=1 code=1 char=0x80000000 device=3
   -> 0
  WM_IME_COMPOSITION w=0x0
   -> 0
@@ -1907,6 +1917,7 @@
  WM_SYSCOMMAND monitorpower w=0xf170
   -> 0
  WM_IME_ENDCOMPOSITION w=0x0
+  keyboard_event down=1 code=1 char=0x80000000 device=3
   -> 0
  WM_IME_COMPOSITION w=0x0
   -> 0
@@ -2008,6 +2019,7 @@
  WM_SYSCOMMAND monitorpower w=0xf170
   -> 0
  WM_IME_ENDCOMPOSITION w=0x0
+  keyboard_event down=1 code=1 char=0x80000000 device=3
   -> 0
  WM_IME_COMPOSITION w=0x0
   -> 0
@@ -2120,6 +2132,7 @@
  WM_SYSCOMMAND monitorpower w=0xf170
   -> 0
  WM_IME_ENDCOMPOSITION w=0x0
+  keyboard_event down=1 code=1 char=0x80000000 device=3
   -> 0
  WM_IME_COMPOSITION w=0x0
   -> 0
@@ -2229,6 +2242,7 @@
  WM_SYSCOMMAND monitorpower w=0xf170
   -> 0
  WM_IME_ENDCOMPOSITION w=0x0
+  keyboard_event down=1 code=1 char=0x80000000 device=3
   -> 0
  WM_IME_COMPOSITION w=0x0
   -> 0
@@ -2582,6 +2596,7 @@
  WM_SYSCOMMAND monitorpower w=0xf170
   -> 0
  WM_IME_ENDCOMPOSITION w=0x0
+  keyboard_event down=1 code=1 char=0x80000000 device=3
   -> 0
  WM_IME_COMPOSITION w=0x0
   -> 0
@@ -2683,6 +2698,7 @@
  WM_SYSCOMMAND monitorpower w=0xf170
   -> 0
  WM_IME_ENDCOMPOSITION w=0x0
+  keyboard_event down=1 code=1 char=0x80000000 device=3
   -> 0
  WM_IME_COMPOSITION w=0x0
   -> 0

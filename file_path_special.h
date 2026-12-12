@@ -42,6 +42,10 @@ RETRO_BEGIN_DECLS
 #define FILE_PATH_REMAP_EXTENSION ".rmp"
 #define FILE_PATH_CHT_EXTENSION ".cht"
 #define FILE_PATH_SRM_EXTENSION ".srm"
+/* A session console's, by console + 1: the stem's suffix on a clash,
+ * and its save folder */
+#define FILE_PATH_CONSOLE_SAVE_SUFFIX " (P%u)"
+#define FILE_PATH_CONSOLE_SAVE_DIR "player%u"
 #define FILE_PATH_STATE_EXTENSION ".state"
 #define FILE_PATH_LPL_EXTENSION ".lpl"
 #define FILE_PATH_THUMBS_EXTENSION ".thumbs"

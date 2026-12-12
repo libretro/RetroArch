@@ -30,6 +30,7 @@ struct menu_media_queue
    char **names;
    char *directory;
    size_t count, position;
+   bool music;
 };
 
 bool menu_media_music_supported(const char *path)
@@ -102,11 +103,13 @@ static int menu_media_name_compare(const void *left, const void *right)
    return strcmp(a, b);
 }
 
-static bool menu_media_movie(const struct item_file *item)
+static bool menu_media_queue_item(const struct item_file *item, bool music)
 {
    enum image_type_enum type;
    if (!item->path || item->type == FILE_TYPE_DIRECTORY)
       return false;
+   if (music)
+      return menu_media_music_supported(item->path);
    type = image_texture_get_type(item->path);
    return type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM;
 }
@@ -129,26 +132,30 @@ menu_media_queue_t *menu_media_queue_new(struct menu_state *menu_st)
    file_list_t *list, *stack;
    const char *selected, *directory;
    size_t i;
+   bool music;
    if (!menu_st || !menu_st->entries.list)
       return NULL;
    list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
    stack = MENU_LIST_GET(menu_st->entries.list, 0);
-   if (!list || !stack || !stack->size || menu_st->selection_ptr >= list->size
-         || !menu_media_movie(&list->list[menu_st->selection_ptr]))
+   if (!list || !stack || !stack->size || menu_st->selection_ptr >= list->size)
       return NULL;
    selected = list->list[menu_st->selection_ptr].path;
+   music = menu_media_music_supported(selected);
+   if (!menu_media_queue_item(&list->list[menu_st->selection_ptr], music))
+      return NULL;
    directory = stack->list[stack->size - 1].path;
    if (!directory || !*directory || list->size > (size_t)-1 / sizeof(char *))
       return NULL;
    queue = (menu_media_queue_t *)calloc(1, sizeof(*queue));
    if (!queue)
       return NULL;
+   queue->music = music;
    queue->names = (char **)calloc(list->size, sizeof(char *));
    queue->directory = menu_media_name_copy(directory);
    if (!queue->names || !queue->directory)
       goto failed;
    for (i = 0; i < list->size; i++)
-      if (menu_media_movie(&list->list[i]))
+      if (menu_media_queue_item(&list->list[i], queue->music))
       {
          const char *name = list->list[i].path;
          char *copy = menu_media_name_copy(name);
@@ -204,7 +211,7 @@ bool menu_media_queue_step(
          return false;
    }
    for (i = 0; i < list->size; i++)
-      if (menu_media_movie(&list->list[i])
+      if (menu_media_queue_item(&list->list[i], queue->music)
             && string_is_equal(list->list[i].path, queue->names[next]))
       {
          queue->position = next;
@@ -318,9 +325,11 @@ bool menu_media_open_selected_file(struct menu_state *menu_st,
 #endif
    if (!music && (type == IMAGE_TYPE_NONE || type == IMAGE_TYPE_DDS)) return false;
    if (!gfx_thumbnail_set_content_image(paths, directory, name)) return false;
-   if (gfx_thumbnail_has_file(primary, paths->content_path))
+   if ((!music || primary->music_player)
+         && gfx_thumbnail_has_file(primary, paths->content_path))
       gfx_thumbnail_reset(secondary);
-   else if (gfx_thumbnail_has_file(secondary, paths->content_path))
+   else if ((!music || secondary->music_player)
+         && gfx_thumbnail_has_file(secondary, paths->content_path))
       gfx_thumbnail_reset(primary);
    else
    {

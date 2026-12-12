@@ -122,6 +122,7 @@ typedef char win32_dwm_timing_info_size_check[
 #include "win32_common.h"
 #include "win32_msg_route.h"
 #include "win32_ime.h"
+#include "../../input/input_text_slots.h"
 #include "win32_opacity.h"
 #include "win32_foreground.h"
 
@@ -1076,6 +1077,11 @@ bool win32_message_dispatching(void)
    return win32_pump_dispatching(&win32_messages);
 }
 
+bool win32_message_idle(HWND hwnd)
+{
+   return win32_pump_idle(&win32_messages, hwnd);
+}
+
 bool win32_message_paint(HWND hwnd)
 {
    return win32_pump_paint(&win32_messages, hwnd);
@@ -1535,68 +1541,77 @@ static LRESULT win32_wnd_proc_route(HWND hwnd,
    if (!route)
       return DefWindowProc(hwnd, message, wparam, lparam);
 
-#ifdef HAVE_DINPUT
+#if defined(HAVE_DINPUT) || !defined(_XBOX)
    if (route & WIN32_ROUTE_IME_END)
       input_keyboard_event(true, 1, 0x80000000, 0, RETRO_DEVICE_KEYBOARD);
 
    if (route & WIN32_ROUTE_IME_TEXT)
    {
-      HIMC    hIMC = ImmGetContext(hwnd);
-      /* Process composition and result strings separately;
-       * ImmGetCompositionStringW expects a single flag per call. */
-      unsigned gcs_flags[2] = { GCS_RESULTSTR, GCS_COMPSTR };
-      int f;
-      for (f = 0; f < 2; f++)
+      HIMC hIMC   = ImmGetContext(hwnd);
+      bool korean = win32_ime_korean();
+
+      if (hIMC)
       {
-         unsigned gcs_flag = gcs_flags[f];
-         if (!(lparam & gcs_flag))
-            continue;
+         /* What was committed, whole: written by Windows into a slot
+          * of the frontend's, which puts it in the line from there. */
+         if (lparam & GCS_RESULTSTR)
          {
-            int i;
-            /* Request up to 2 wide chars (4 bytes). Return value is in bytes. */
-            wchar_t wstr[3] = {0, 0, 0};
-            LONG byte_len   = ImmGetCompositionStringW(
-                  hIMC, gcs_flag, wstr, 2 * sizeof(wchar_t));
-            int char_count;
+            unsigned  slot;
+            uint16_t *text = input_keyboard_text_claim(&slot);
 
-            if (byte_len <= 0 || byte_len > (LONG)(2 * sizeof(wchar_t)))
-               continue;
-
-            char_count = byte_len / (int)sizeof(wchar_t);
-
-            for (i = 0; i < char_count; i++)
+            if (text)
             {
-               wchar_t single[2];
-               char *utf8;
-               size_t utf8_len;
-               uint32_t packed = 0;
-
-               single[0] = wstr[i];
-               single[1] = 0;
-
-               utf8 = utf16_to_utf8_string_alloc(single);
-               if (!utf8)
-                  continue;
-
-               utf8_len = strlen(utf8);
-
-               /* Pack up to 3 UTF-8 bytes into the low 24 bits and
-                * the composition/result flag into the high byte.
-                * This matches what the receiver expects as a uint32. */
-               if (utf8_len >= 1 && utf8_len <= 3)
-               {
-                  memcpy(&packed, utf8, utf8_len);
-                  if (utf8_len >= 2)
-                     ((unsigned char*)&packed)[3] =
-                        (unsigned char)((gcs_flag) | (gcs_flag >> 4));
-                  input_keyboard_event(true, 1, (uint32_t)packed, 0,
-                        RETRO_DEVICE_KEYBOARD);
-               }
-               free(utf8);
+               LONG bytes = ImmGetCompositionStringW(hIMC, GCS_RESULTSTR,
+                     text, INPUT_TEXT_SLOT_UNITS * sizeof(uint16_t));
+               input_keyboard_text_commit(slot,
+                     (bytes > 0 && bytes <= (LONG)(INPUT_TEXT_SLOT_UNITS
+                        * sizeof(uint16_t)))
+                     ? (size_t)bytes / sizeof(uint16_t) : 0);
             }
          }
+
+         /* The Korean syllable being made, shown in the line: its
+          * UTF-8 - 3 bytes at most, in the low 24 bits - and above 1
+          * byte the composition flag in the high byte, as the receiver
+          * expects. */
+         if (korean && (lparam & GCS_COMPSTR))
+         {
+            wchar_t wstr[2];
+            LONG    bytes = ImmGetCompositionStringW(hIMC,
+                  GCS_COMPSTR, wstr, sizeof(wstr));
+
+            if (bytes > 0 && bytes <= (LONG)sizeof(wstr))
+            {
+               const wchar_t *p   = wstr;
+               const wchar_t *end = wstr + bytes / sizeof(wchar_t);
+               while (p < end)
+               {
+                  uint32_t packed = 0;
+                  uint32_t cp     = win32_ime_next_cp(&p, end);
+                  size_t   len    = (cp < 0x10000)
+                     ? utf8_put((char*)&packed, cp) : 0;
+
+                  if (!len)
+                     continue;
+                  if (len >= 2)
+                     ((unsigned char*)&packed)[3] = (unsigned char)
+                        (GCS_COMPSTR | (GCS_COMPSTR >> 4));
+                  input_keyboard_event(true, 1, packed, 0,
+                        RETRO_DEVICE_KEYBOARD);
+               }
+            }
+         }
+
+         ImmReleaseContext(hwnd, hIMC);
       }
-      ImmReleaseContext(hwnd, hIMC);
+
+      /* Any other IME shows its composition itself. It is handed the
+       * message without the result, which has been taken, so that it
+       * makes no WM_IME_CHAR - and no WM_CHAR - of it as well. */
+      if (!korean)
+         return DefWindowProc(hwnd, message, wparam, lparam
+               & ~(LPARAM)(GCS_RESULTSTR     | GCS_RESULTCLAUSE
+                         | GCS_RESULTREADSTR | GCS_RESULTREADCLAUSE));
       return 0;
    }
 #endif
@@ -1936,6 +1951,9 @@ LRESULT CALLBACK win32_window_proc(HWND hwnd, UINT message,
       g_win32_flags |= WIN32_CMN_FLAG_INITED;
       return 0;
    }
+
+   if (message == WM_ENTERIDLE && win32_pump_idle(&win32_messages, hwnd))
+      return 0;
 
    if (message == WM_PAINT && win32_pump_paint(&win32_messages, hwnd))
       return 0;
@@ -2591,6 +2609,10 @@ static LRESULT CALLBACK win32_video_window_proc(HWND hwnd, UINT message,
          if (state->sizemove)
             state->sizemove--;
          win32_sizemove_exit(hwnd);
+         break;
+      case WM_ENTERIDLE:
+         if (win32_message_idle(hwnd))
+            return 0;
          break;
       case WM_PAINT:
          if (win32_message_paint(hwnd))

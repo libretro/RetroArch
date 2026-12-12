@@ -177,6 +177,15 @@ struct rgui_tag
       uint16_t bg_dark_color;
       uint16_t normal_color;
    } colors;
+   /* The full-screen thumbnail fills the framebuffer when the media
+    * controls hide the status bars: zeroed, they stay shown */
+   struct
+   {
+      struct
+      {
+         bool statusbars_hidden;
+      } controls;
+   } media;
    unsigned upscale_line_width;
    unsigned upscale_map_src_width;
    unsigned upscale_map_width;

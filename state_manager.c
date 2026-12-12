@@ -35,6 +35,7 @@
 #include "retroarch.h"
 #include "verbosity.h"
 #include "content.h"
+#include "core_session.h"
 #include "audio/audio_driver.h"
 
 #ifdef HAVE_NETWORKING
@@ -934,9 +935,15 @@ static void state_manager_push_where(state_manager_t *state, void **data)
 #endif
 }
 
-static void state_manager_push_do(state_manager_t *state)
+/* With @repeat, for a state that did not serialize, the record changes
+ * nothing: its pop repeats the newest state, so a movie, stepped back a
+ * frame per pop, still finds each older state on its own frame. */
+static void state_manager_push_do(state_manager_t *state, bool repeat)
 {
    uint8_t *swap = NULL;
+
+   if (repeat && !state->thisblock_valid)
+      return;
 
 #if STRICT_BUF_SIZE
    memcpy(state->nextblock, state->debugblock, state->debugsize);
@@ -971,8 +978,14 @@ recheckcapacity:;
       newb              = state->nextblock;
       compressed        = state->head + sizeof(size_t);
 
-      compressed       += state_manager_raw_compress(oldb, newb,
-            state->blocksize, compressed);
+      if (repeat)
+      {
+         memset(compressed, 0, sizeof(uint16_t) * 3);
+         compressed    += sizeof(uint16_t) * 3;
+      }
+      else
+         compressed    += state_manager_raw_compress(oldb, newb,
+               state->blocksize, compressed);
 
       /* The next record must fit before the end of the ring without
        * folding mid-record; if it will not, the head folds to the
@@ -995,9 +1008,12 @@ recheckcapacity:;
    else
       state->thisblock_valid = true;
 
-   swap                      = state->thisblock;
-   state->thisblock          = state->nextblock;
-   state->nextblock          = swap;
+   if (!repeat)
+   {
+      swap                   = state->thisblock;
+      state->thisblock       = state->nextblock;
+      state->nextblock       = swap;
+   }
 
    state->entries++;
 }
@@ -1073,9 +1089,8 @@ void state_manager_event_init(
 
    state_manager_push_where(rewind_st->state, &state);
 
-   content_serialize_state_rewind(state, rewind_st->size);
-
-   state_manager_push_do(rewind_st->state);
+   if (content_serialize_state_rewind(state, rewind_st->size))
+      state_manager_push_do(rewind_st->state, false);
 }
 
 void state_manager_event_deinit(
@@ -1135,7 +1150,6 @@ bool state_manager_push_deferred(
    void *state         = NULL;
    const void *block;
    size_t block_size   = 0;
-   bool serialized;
 
    if (     !rewind_st
          || !(rewind_st->flags & STATE_MGR_REWIND_ST_FLAG_PUSH_PENDING))
@@ -1145,11 +1159,16 @@ bool state_manager_push_deferred(
       return false;
 
    state_manager_push_where(rewind_st->state, &state);
-   serialized = content_serialize_state_rewind(state, rewind_st->size);
+   if (!content_serialize_state_rewind(state, rewind_st->size))
+   {
+      if (retroarch_ctl(RARCH_CTL_BSV_MOVIE_IS_INITED, NULL))
+         state_manager_push_do(rewind_st->state, true);
+      return false;
+   }
    /* The pushed block stays as it was written until the next push */
-   state_manager_push_do(rewind_st->state);
+   state_manager_push_do(rewind_st->state, false);
 
-   if (     !serialized || !core
+   if (     !core
          || !(block = content_rewind_state_core(state, rewind_st->size,
                &block_size))
          || block_size != core_size)
@@ -1318,9 +1337,10 @@ bool state_manager_check_rewind(
             void *state = NULL;
             state_manager_push_where(rewind_st->state, &state);
 
-            content_serialize_state_rewind(state, rewind_st->size);
-
-            state_manager_push_do(rewind_st->state);
+            if (content_serialize_state_rewind(state, rewind_st->size))
+               state_manager_push_do(rewind_st->state, false);
+            else if (retroarch_ctl(RARCH_CTL_BSV_MOVIE_IS_INITED, NULL))
+               state_manager_push_do(rewind_st->state, true);
          }
       }
    }
@@ -1328,17 +1348,20 @@ bool state_manager_check_rewind(
    /* Update core audio callbacks */
    if (current_core)
    {
+      bool reversed = (rewind_st->flags
+            & STATE_MGR_REWIND_ST_FLAG_FRAME_IS_REVERSED) ? true : false;
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+      /* every console's sound goes to the mix, which plays backwards */
+      if (core_session_up())
+         reversed = false;
+#endif
       if (current_core->retro_set_audio_sample)
-         current_core->retro_set_audio_sample(
-               (rewind_st->flags
-                & STATE_MGR_REWIND_ST_FLAG_FRAME_IS_REVERSED)
+         current_core->retro_set_audio_sample(reversed
                ? audio_driver_sample_rewind
                : audio_driver_sample);
 
       if (current_core->retro_set_audio_sample_batch)
-         current_core->retro_set_audio_sample_batch(
-               (  rewind_st->flags
-                & STATE_MGR_REWIND_ST_FLAG_FRAME_IS_REVERSED)
+         current_core->retro_set_audio_sample_batch(reversed
                ? audio_driver_sample_batch_rewind
                : audio_driver_sample_batch);
    }

@@ -244,12 +244,6 @@ static int (funcname)(const char *path, const char *label, unsigned type, size_t
    return generic_action_ok_network(path, label, type, idx, entry_idx, _id); \
 }
 
-#define DEFAULT_ACTION_OK_LIST_NON_STATIC(funcname, _id) \
-int (funcname)(const char *path, const char *label, unsigned type, size_t idx, size_t entry_idx) \
-{ \
-   return generic_action_ok_network(path, label, type, idx, entry_idx, _id); \
-}
-
 #define DEFAULT_ACTION_OK_DOWNLOAD(funcname, _id) \
 static int (funcname)(const char *path, const char *label, unsigned type, size_t idx, size_t entry_idx) \
 { \
@@ -5899,6 +5893,24 @@ static int action_ok_core_updater_list(const char *path,
          ACTION_OK_DL_CORE_UPDATER_LIST);
 }
 
+/* The buffer a network list of this kind is fetched into, its
+ * length and its newest transfer.  The Content Downloader's directory
+ * index has a buffer of its own so that backing out of a category
+ * rebuilds it without a new fetch. */
+static char **menu_net_list_buf(menu_handle_t *menu,
+      enum msg_hash_enums enum_idx, size_t **len, const void ***transfer)
+{
+   if (enum_idx == MENU_ENUM_LABEL_CB_CORE_CONTENT_DIRS_LIST)
+   {
+      *len      = &menu->core_dirs_len;
+      *transfer = &menu->core_dirs_buf_transfer;
+      return &menu->core_dirs_buf;
+   }
+   *len      = &menu->core_len;
+   *transfer = &menu->core_buf_transfer;
+   return &menu->core_buf;
+}
+
 static void cb_net_generic(retro_task_t *task,
       void *task_data, void *user_data, const char *err)
 {
@@ -5906,32 +5918,45 @@ static void cb_net_generic(retro_task_t *task,
    file_transfer_t *state         = (file_transfer_t*)user_data;
    struct menu_state *menu_st     = menu_state_get_ptr();
    menu_handle_t *menu            = menu_st->driver_data;
+   char **buf                     = NULL;
+   size_t *buf_len                = NULL;
+   const void **transfer          = NULL;
 
-   if (!menu)
+   if (!menu || !state)
       goto finish;
 
-   if (menu->core_buf)
-      free(menu->core_buf);
+   buf = menu_net_list_buf(menu, state->enum_idx, &buf_len, &transfer);
 
-   menu->core_buf = NULL;
-   menu->core_len = 0;
-
-   if (!data || err || !data->data)
+   /* Superseded: leaving a category and entering another before the
+    * first index arrived.  The newer fetch fills the list and ends
+    * the nonblocking refresh, not this one. */
+   if (*transfer != state)
       goto finish;
 
-   menu->core_buf = (char*)malloc((data->len+1) * sizeof(char));
-
-   if (!menu->core_buf)
-      goto finish;
-
-   if (data->data && *data->data)
-      memcpy(menu->core_buf, data->data, data->len * sizeof(char));
-   menu->core_buf[data->len] = '\0';
-   menu->core_len            = data->len;
-
-finish:
+   *transfer = NULL;
    menu_st->flags &= ~MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH;
 
+   if (*buf)
+      free(*buf);
+   *buf     = NULL;
+   *buf_len = 0;
+
+   if (!data || err || !data->data || !data->len)
+      goto finish;
+
+   /* The body is taken rather than copied: the task frees only what
+    * is still left in data->data.  print_buf_lines() is bounded by the
+    * length, so no terminator is needed.  The receive buffer is 64 KiB
+    * or more and an index a few hundred bytes, so it is trimmed to the
+    * body: a shrinking realloc stays in place, no copy either. */
+   {
+      char *trimmed = (char*)realloc(data->data, data->len);
+      *buf          = trimmed ? trimmed : data->data;
+      *buf_len      = data->len;
+      data->data    = NULL;
+   }
+
+finish:
    if (state)
       free(state);
 }
@@ -5949,6 +5974,8 @@ static int generic_action_ok_network(const char *path,
    bool suppress_msg                       = false;
    settings_t *settings                    = config_get_ptr();
    struct menu_state *menu_st              = menu_state_get_ptr();
+   menu_handle_t *menu                     = menu_st->driver_data;
+   const void **pending                    = NULL;
    const char *network_buildbot_assets_url =
       settings->paths.network_buildbot_assets_url;
 
@@ -6008,23 +6035,63 @@ static int generic_action_ok_network(const char *path,
          break;
    }
 
-   menu_st->flags |= MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH;
-
    generic_action_ok_command(CMD_EVENT_NETWORK_INIT);
 
-   transf           = (file_transfer_t*)calloc(1, sizeof(*transf));
-   /* NULL-check transf: strlcpy(transf->path, ...) on the next
-    * line NULL-derefs on OOM.  Skip the HTTP transfer entirely -
-    * the displaylist push below still runs but will show an
-    * empty content list until the user retries.  Degrading to
-    * 'no network content available this session' is strictly
-    * better than crashing mid-menu-navigation. */
-   if (transf)
+   /* The list is pushed before its index arrives: drop the previous
+    * one so the push shows no entries rather than another list's
+    * (category A's files under B, downloading into B's folder). */
+   if (callback == cb_net_generic && menu)
    {
+      size_t *buf_len;
+      char **buf = menu_net_list_buf(menu, enum_idx, &buf_len, &pending);
+      if (*buf)
+         free(*buf);
+      *buf     = NULL;
+      *buf_len = 0;
+   }
+
+   /* On OOM, or a transfer that could not be queued, the displaylist
+    * push below still runs and shows an empty list until the user
+    * retries.  The nonblocking refresh is only left raised for a
+    * transfer that will end it: no callback would ever clear it
+    * otherwise, holding back every later menu refresh. */
+   if ((transf = (file_transfer_t*)calloc(1, sizeof(*transf))))
+   {
+      const file_transfer_t *prev = pending
+         ? (const file_transfer_t*)*pending : NULL;
+
+      transf->enum_idx = enum_idx;
       strlcpy(transf->path, url_path, sizeof(transf->path));
 
       net_http_urlencode_full(url_path_encoded, url_path, sizeof(url_path_encoded));
-      task_push_http_transfer_file(url_path_encoded, suppress_msg, url_label, callback, transf);
+
+      if (pending)
+         *pending     = transf;
+      menu_st->flags |= MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH;
+
+      if (!task_push_http_transfer_file(url_path_encoded, suppress_msg,
+               url_label, callback, transf))
+      {
+         free(transf);
+         /* Refused as a duplicate: backing out of a list and entering
+          * it again before its index arrived.  The fetch still in
+          * flight is the same one, so it fills the list. */
+         if (prev && string_is_equal(prev->path, url_path))
+            *pending      = prev;
+         else
+         {
+            if (pending)
+               *pending   = NULL;
+            menu_st->flags &= ~MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH;
+         }
+      }
+   }
+   else
+   {
+      /* A fetch this one supersedes no longer ends the refresh */
+      if (pending)
+         *pending     = NULL;
+      menu_st->flags &= ~MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH;
    }
 
    return generic_action_ok_displaylist_push(
@@ -6035,22 +6102,29 @@ static int generic_action_ok_network(const char *path,
 }
 
 DEFAULT_ACTION_OK_LIST(action_ok_core_content_list, MENU_ENUM_LABEL_CB_CORE_CONTENT_LIST)
-DEFAULT_ACTION_OK_LIST_NON_STATIC(action_ok_core_content_dirs_list, MENU_ENUM_LABEL_CB_CORE_CONTENT_DIRS_LIST)
+DEFAULT_ACTION_OK_LIST(action_ok_core_content_dirs_list, MENU_ENUM_LABEL_CB_CORE_CONTENT_DIRS_LIST)
 DEFAULT_ACTION_OK_LIST(action_ok_core_system_files_list, MENU_ENUM_LABEL_CB_CORE_SYSTEM_FILES_LIST)
 DEFAULT_ACTION_OK_LIST(action_ok_lakka_list, MENU_ENUM_LABEL_CB_LAKKA_LIST)
 
-static void cb_generic_dir_download(retro_task_t *task,
-      void *task_data,
-      void *user_data, const char *err)
+/* A Content Downloader category: '<assets>/cores/<path>', pushed
+ * here with the entry's index so going back returns to it. */
+static int action_ok_core_content_category(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx)
 {
-   file_transfer_t *transf = (file_transfer_t*)user_data;
-   if (transf)
-   {
-      generic_action_ok_network(transf->path, transf->path, 0, 0, 0,
-            MENU_ENUM_LABEL_CB_CORE_CONTENT_LIST);
+   size_t _len;
+   char url[PATH_MAX_LENGTH];
+   const char *assets_url =
+      config_get_ptr()->paths.network_buildbot_assets_url;
 
-      free(transf);
-   }
+   if (!assets_url || !*assets_url || !path || !*path)
+      return -1;
+
+   fill_pathname_join_special(url, assets_url, "cores", sizeof(url));
+   _len = fill_pathname_slash(url, sizeof(url));
+   strlcpy(url + _len, path, sizeof(url) - _len);
+
+   return generic_action_ok_network(url, url, 0, idx, entry_idx,
+         MENU_ENUM_LABEL_CB_CORE_CONTENT_LIST);
 }
 
 /* Directory a transfer of this kind lands in, resolved from the
@@ -6427,18 +6501,6 @@ static int action_ok_download_generic(const char *path,
 
    switch (enum_idx)
    {
-      case MENU_ENUM_LABEL_CB_DOWNLOAD_URL:
-         /* A Content Downloader category: '<assets>/cores/<path>'.
-          * The base is built here rather than stored in every
-          * entry's label when the list is built. */
-         suppress_msg  = true;
-         frontend_base = false;
-         fill_pathname_join_special(s, network_buildbot_assets_url,
-               "cores", sizeof(s));
-         fill_pathname_join_special(s, s, path, sizeof(s));
-         path = s;
-         cb   = cb_generic_dir_download;
-         break;
       case MENU_ENUM_LABEL_CB_CORE_CONTENT_DOWNLOAD:
          {
             const char *end = strchr(menu_label, ';');
@@ -6712,7 +6774,6 @@ int action_ok_download_bundle(enum msg_hash_enums enum_idx)
 }
 
 DEFAULT_ACTION_OK_DOWNLOAD(action_ok_core_system_files_download, MENU_ENUM_LABEL_CB_CORE_SYSTEM_FILES_DOWNLOAD)
-DEFAULT_ACTION_OK_DOWNLOAD(action_ok_download_url, MENU_ENUM_LABEL_CB_DOWNLOAD_URL)
 #ifdef HAVE_LAKKA
 DEFAULT_ACTION_OK_DOWNLOAD(action_ok_lakka_download, MENU_ENUM_LABEL_CB_LAKKA_DOWNLOAD)
 #endif
@@ -11205,7 +11266,7 @@ static int menu_cbs_init_bind_ok_compare_type(menu_file_list_cbs_t *cbs,
             break;
          case FILE_TYPE_DOWNLOAD_URL:
 #ifdef HAVE_NETWORKING
-            BIND_ACTION_OK(cbs, action_ok_download_url);
+            BIND_ACTION_OK(cbs, action_ok_core_content_category);
 #endif
             break;
          case FILE_TYPE_DOWNLOAD_THUMBNAIL:

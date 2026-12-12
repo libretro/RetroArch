@@ -1346,7 +1346,8 @@ static bool metal_hevc_decode_enabled(void *unused)
 {
    const settings_t *settings = config_get_ptr();
    (void)unused;
-   return !settings || settings->uints.video_hw_decode != VIDEO_HW_DECODE_OFF;
+   return !settings || settings->uints.video_hw_decode == VIDEO_HW_DECODE_AUTO
+      || settings->uints.video_hw_decode == VIDEO_HW_DECODE_VIDEOTOOLBOX;
 }
 #endif
 #endif
@@ -11502,7 +11503,10 @@ static bool metal_get_device(void *data, video_device_info_t *info)
    info->import_formats         = 0;
 #ifdef METAL_HEVC_DRIVER
    if (metal_hevc_owns((__bridge void*)md))
+   {
       info->import_formats = IMAGE_PIXFMT_NV12 | IMAGE_PIXFMT_P010;
+      info->decode_backends = 1u << VIDEO_HW_DECODE_VIDEOTOOLBOX;
+   }
 #endif
    /* Movie frames in memory, through the planar kernel */
    if ([md.context planarAvailable])

@@ -302,17 +302,17 @@ static unsigned test_pack_pixels(void)
    return cases;
 }
 
-static uint8_t packed_sample(uint16_t value)
+static unsigned packed_sample(uint16_t value)
 {
    unsigned exponent = (value >> 10) & 31;
    if (!exponent)
       return 0;
-   if ((value & 0x8000) || exponent < 15 || exponent > 22)
+   if ((value & 0x8000) || exponent < 15 || exponent > 24)
    {
-      check("packed sample is an unsigned byte", 0);
+      check("packed sample is an unsigned 10-bit integer", 0);
       return 0;
    }
-   return (uint8_t)((1024 + (value & 1023)) >> (25 - exponent));
+   return (1024 + (value & 1023)) >> (25 - exponent);
 }
 
 /* The frame the backend handed out, read back as the driver reads it,
@@ -324,8 +324,8 @@ static int take_hw(frames_t *f, opened_t *o, const video_hw_frame_t *fr)
    ID3D11Texture2D *tex;
    ID3D11Fence *wait, *done;
    unsigned w = fr->width, h = fr->height, cw = (w + 1) / 2, ch = (h + 1) / 2;
-   unsigned y, bps = fr->pixfmt == IMAGE_PIXFMT_P010 ? 2 : 1;
-   bool packed = fr->pixfmt == IMAGE_PIXFMT_YUV8_FP16;
+   unsigned y, bps = (fr->pixfmt == IMAGE_PIXFMT_P010 || fr->pixfmt == IMAGE_PIXFMT_YUV10_FP16) ? 2 : 1;
+   bool packed = fr->pixfmt == IMAGE_PIXFMT_YUV8_FP16 || fr->pixfmt == IMAGE_PIXFMT_YUV10_FP16;
    int i;
 
    if (packed && ((d3d11vd_dec_t*)fr->owner)->pack_dpb)
@@ -395,7 +395,9 @@ static int take_hw(frames_t *f, opened_t *o, const video_hw_frame_t *fr)
                const uint16_t *row = (const uint16_t*)(p + (size_t)y * m.RowPitch);
                unsigned x;
                for (x = 0; x < w; x++)
-                  f->y[i][(size_t)y * w + x] = packed_sample(row[x * 4]);
+                  if (bps == 2)
+                     ((uint16_t*)f->y[i])[(size_t)y * w + x] = (uint16_t)(packed_sample(row[x * 4]) << 6);
+                  else f->y[i][(size_t)y * w + x] = (uint8_t)packed_sample(row[x * 4]);
             }
             for (y = 0; y < ch; y++)
             {
@@ -403,8 +405,16 @@ static int take_hw(frames_t *f, opened_t *o, const video_hw_frame_t *fr)
                unsigned x;
                for (x = 0; x < cw; x++)
                {
-                  f->uv[i][(size_t)y * cw * 2 + x * 2] = packed_sample(row[x * 8 + 1]);
-                  f->uv[i][(size_t)y * cw * 2 + x * 2 + 1] = packed_sample(row[x * 8 + 2]);
+                  if (bps == 2)
+                  {
+                     ((uint16_t*)f->uv[i])[(size_t)y * cw * 2 + x * 2] = (uint16_t)(packed_sample(row[x * 8 + 1]) << 6);
+                     ((uint16_t*)f->uv[i])[(size_t)y * cw * 2 + x * 2 + 1] = (uint16_t)(packed_sample(row[x * 8 + 2]) << 6);
+                  }
+                  else
+                  {
+                     f->uv[i][(size_t)y * cw * 2 + x * 2] = (uint8_t)packed_sample(row[x * 8 + 1]);
+                     f->uv[i][(size_t)y * cw * 2 + x * 2 + 1] = (uint8_t)packed_sample(row[x * 8 + 2]);
+                  }
                }
             }
          }
@@ -918,6 +928,7 @@ static int decode_hevc(const uint8_t *data, size_t size, int hardware,
       { selected = i; break; }
    if (selected < 0 || !(v = rh265_video_open())) goto done;
    track = rmp4_get_track(mp4, selected);
+   if (hardware) rh265_video_retain_parameter_sets(v);
    if (rh265_video_set_extradata(v, track->codec_private, track->codec_private_size))
       goto done;
    if (hardware && !rh265_video_set_hw(v, 1))
@@ -1594,6 +1605,35 @@ int main(int argc, char **argv)
       return argc > 1 ? 77 : 0;
    }
 
+   if (getenv("D3D11_TEST_NVDEC"))
+   {
+      if (!d3d11_video_decode_nvdec_available(d3d11vd.adapter))
+      {
+         printf("NVDEC: SKIP (no compatible NVIDIA driver on the render adapter)\n");
+         if (getenv("NVDEC_TEST_REQUIRED")) check("NVDEC hardware is required", 0);
+         goto file_done;
+      }
+      check("NVDEC starts on the render adapter", d3d11_video_decode_select_nvdec());
+      if (fails) goto file_done;
+      if (argc > 1)
+      {
+         file_result = test_media_file(argv[1], 0, 0);
+         check("NVDEC external-file pixels and seeks", file_result == 0);
+         goto file_done;
+      }
+      for (i = 0; i < sizeof(streams) / sizeof(streams[0]); i++)
+      {
+         int first, worst, on;
+         decode(streams[i].data, streams[i].len, 0, &sw);
+         on = decode(streams[i].data, streams[i].len, 1, &hw);
+         printf("NVDEC oracle: %s\n", streams[i].name);
+         check("NVDEC GPU samples exactly match software",
+               on && sw.n > 0 && compare(&sw, &hw, &first, &worst) == 0);
+         frames_free(&sw); frames_free(&hw);
+      }
+      test_hevc_streams();
+      goto file_done;
+   }
    d3d11vd.ops.readback = counted_readback;
    if (argc > 1)
    {

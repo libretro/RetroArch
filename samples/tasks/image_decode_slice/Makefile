@@ -63,6 +63,8 @@ CFLAGS += -Wall -pedantic -std=gnu99 -g1 -O0 \
           -I$(REPO_ROOT) \
           -I$(LIBRETRO_COMM_DIR)/include
 
+CFLAGS += $(EXTRA_CFLAGS)
+
 ifneq ($(SANITIZER),)
    CFLAGS  := -fsanitize=$(SANITIZER) -fno-omit-frame-pointer $(CFLAGS)
    LDFLAGS := -fsanitize=$(SANITIZER) $(LDFLAGS)
@@ -85,3 +87,5 @@ clean:
 	rm -f $(TARGET) $(OBJS)
 
 .PHONY: clean
+
+$(call sample_objs,$(REPO_ROOT)/tasks/task_image.o) image_decode_slice_test.o: $(REPO_ROOT)/tasks/task_image_art.h

@@ -49,6 +49,7 @@
 #ifdef HAVE_THREADS
 #include "input_key_lane.h"
 #endif
+#include "input_text_slots.h"
 #include "common/input_device_pins.h"
 #include "common/input_ignore_devices.h"
 #include "common/overlay_contact.h"
@@ -3947,25 +3948,34 @@ static bool input_keyboard_text_rtl(const char *s, size_t len)
    return false;
 }
 
-void input_keyboard_line_append(struct input_keyboard_line *kb_line,
-      const char *word, size_t len)
+/* Room for @len bytes at the cursor, with the @cut bytes before it
+ * taken out in the same move - the text after the cursor is moved
+ * once, by the difference, and not at all when they are the same.
+ * Returns where the @len bytes go, for the caller to write; the line
+ * already counts them. NULL if there is no room: nothing changes. */
+static char *input_keyboard_line_room(struct input_keyboard_line *kb_line,
+      size_t cut, size_t len)
 {
-   /* Need room for current content + inserted text + NUL terminator.
-    * new_size is the string length after insertion (not counting NUL). */
-   size_t new_size     = kb_line->select_all ? len : kb_line->size + len;
+   char  *dst;
+   size_t new_size;
+
+   if (kb_line->select_all)
+      cut      = 0;
+   if (cut > kb_line->ptr)
+      return NULL;
+   new_size    = kb_line->select_all ? len : kb_line->size - cut + len;
 
    /* Overflow guard */
-   if ((!kb_line->select_all && new_size < kb_line->size) || new_size < len)
-      return;
+   if (new_size < len)
+      return NULL;
 
    /* A native keyboard's buffer cannot grow or move under it */
    if (new_size > kb_line->capacity && kb_line->fixed)
-      return;
+      return NULL;
 
    /* Grow buffer with exponential strategy if needed */
    if (new_size > kb_line->capacity)
    {
-
       /* At least double the current capacity, with a minimum of 64 */
       size_t new_cap = kb_line->capacity ? kb_line->capacity * 2 : 64;
       char *newbuf;
@@ -3976,11 +3986,14 @@ void input_keyboard_line_append(struct input_keyboard_line *kb_line,
       /* +1 for NUL terminator */
       newbuf = (char*)realloc(kb_line->buffer, new_cap + 1);
       if (!newbuf)
-         return;
+         return NULL;
 
       kb_line->buffer   = newbuf;
       kb_line->capacity = new_cap;
    }
+
+   if (!kb_line->buffer)
+      return NULL;
 
    if (kb_line->select_all)
    {
@@ -3989,21 +4002,26 @@ void input_keyboard_line_append(struct input_keyboard_line *kb_line,
       kb_line->select_all = false;
       kb_line->rtl        = false;
    }
-   if (!kb_line->rtl)
-      kb_line->rtl        = input_keyboard_text_rtl(word, len);
 
-   /* Shift existing content after insertion point to make room */
-   memmove(
-         kb_line->buffer + kb_line->ptr + len,
-         kb_line->buffer + kb_line->ptr,
-         kb_line->size - kb_line->ptr);
-
-   /* Insert new text at cursor */
-   memcpy(kb_line->buffer + kb_line->ptr, word, len);
-   kb_line->ptr  += len;
+   dst = kb_line->buffer + kb_line->ptr - cut;
+   if (len != cut)
+      memmove(dst + len, kb_line->buffer + kb_line->ptr,
+            kb_line->size - kb_line->ptr);
+   kb_line->ptr   = kb_line->ptr - cut + len;
    kb_line->size  = new_size;
-
    kb_line->buffer[kb_line->size] = '\0';
+   return dst;
+}
+
+void input_keyboard_line_append(struct input_keyboard_line *kb_line,
+      const char *word, size_t len)
+{
+   char *dst = input_keyboard_line_room(kb_line, 0, len);
+   if (!dst)
+      return;
+   if (!kb_line->rtl)
+      kb_line->rtl = input_keyboard_text_rtl(word, len);
+   memcpy(dst, word, len);
 }
 
 void input_keyboard_line_clear(input_driver_state_t *input_st)
@@ -8217,6 +8235,28 @@ void osk_update_last_codepoint(
    }
 }
 
+/* osk_update_last_codepoint() for the whole line: its last character
+ * is found from the end, not by decoding the line from the start each
+ * time a character goes in or comes out. */
+static void osk_update_last_codepoint_of_line(
+      unsigned *last_codepoint,
+      unsigned *last_codepoint_len,
+      const char *line, size_t size)
+{
+   const char *end = line + size;
+   const char *pos = end;
+
+   if (!size)
+   {
+      *last_codepoint     = 0;
+      *last_codepoint_len = 0;
+      return;
+   }
+   while (--pos > line && IS_UTF8_CONTINUATION(*pos));
+   *last_codepoint_len = (unsigned)(end - pos);
+   *last_codepoint     = utf8_walk(&pos);
+}
+
 #ifdef HAVE_LANGEXTRA
 /* combine 3 korean elements. make utf8 character */
 static unsigned get_kr_utf8(int c1, int c2, int c3)
@@ -8378,6 +8418,21 @@ static unsigned get_kr_composition(char* pcur, char* padd)
 }
 #endif
 
+#ifdef HAVE_LANGEXTRA
+/* The composition shown in the line - a Korean syllable being made, as
+ * UTF-8 in its low 3 bytes - which what comes next replaces. */
+static uint32_t input_keyboard_composition;
+
+/* How much of the line before the cursor is that composition. */
+static size_t input_keyboard_composition_cut(
+      const input_keyboard_line_t *state)
+{
+   size_t len = strlen((const char*)&input_keyboard_composition);
+   return (     input_keyboard_composition && state->buffer
+             && state->size >= len && state->ptr >= len) ? len : 0;
+}
+#endif
+
 /**
  * input_keyboard_line_event:
  * @state                    : Input keyboard line handle.
@@ -8396,41 +8451,58 @@ static bool input_keyboard_line_event(
    const char            *word = NULL;
    char            c           = (character >= 128) ? '?' : character;
 #ifdef HAVE_LANGEXTRA
-   static uint32_t composition = 0;
    /* reset composition, when edit box is opened. */
    if (state->size == 0 || state->select_all)
-      composition = 0;
+      input_keyboard_composition = 0;
    /* reset composition, when 1 byte(=english) input */
    if (character && character < 0xff)
-      composition = 0;
+      input_keyboard_composition = 0;
    if (IS_COMPOSITION(character) || IS_END_COMPOSITION(character))
    {
-      size_t _len = strlen((char*)&composition);
-      if (composition && state->buffer && state->size >= _len && state->ptr >= _len)
-      {
-         memmove(state->buffer + state->ptr - _len, state->buffer + state->ptr, _len + 1);
-         state->ptr  -= _len;
-         state->size -= _len;
-      }
-      if (IS_COMPOSITION_KR(character) && composition)
+      /* the composition shown in the line, which what comes now
+       * replaces: taken out in the same move as that goes in */
+      size_t cut = input_keyboard_composition_cut(state);
+
+      if (IS_COMPOSITION_KR(character) && input_keyboard_composition)
       {
          unsigned new_comp;
+         if (cut)
+            input_keyboard_line_room(state, cut, 0);
          character   = character & 0xffffff;
-         new_comp    = get_kr_composition((char*)&composition, (char*)&character);
+         new_comp    = get_kr_composition((char*)&input_keyboard_composition, (char*)&character);
          if (new_comp)
             input_keyboard_line_append(state, (char*)&new_comp, 3);
-         composition = character;
+         input_keyboard_composition = character;
+         if (character)
+            input_keyboard_line_append(state, (char*)&character,
+                  strlen((char*)&character));
       }
       else
       {
+         char  *dst = NULL;
+         size_t n   = 0;
+
          if (IS_END_COMPOSITION(character))
-            composition = 0;
+            input_keyboard_composition = 0;
          else
-            composition = character & 0xffffff;
+            input_keyboard_composition = character & 0xffffff;
          character     &= 0xffffff;
+
+         if (character)
+         {
+            n = strlen((char*)&character);
+            if ((dst = input_keyboard_line_room(state, cut, n)))
+               memcpy(dst, (char*)&character, n);
+         }
+
+         if (dst)
+         {
+            if (!state->rtl)
+               state->rtl = input_keyboard_text_rtl(dst, n);
+         }
+         else if (cut)
+            input_keyboard_line_room(state, cut, 0);
       }
-      if (character)
-         input_keyboard_line_append(state, (char*)&character, strlen((char*)&character));
       word = state->buffer;
    }
    else
@@ -8493,7 +8565,12 @@ static bool input_keyboard_line_event(
    }
 
    /* OSK - update last character */
-   if (word)
+   if (word && word == state->buffer)
+      osk_update_last_codepoint_of_line(
+            &input_st->osk_last_codepoint,
+            &input_st->osk_last_codepoint_len,
+            state->buffer, state->size);
+   else if (word)
       osk_update_last_codepoint(
             &input_st->osk_last_codepoint,
             &input_st->osk_last_codepoint_len,
@@ -8824,6 +8901,21 @@ bool input_set_sensor_state(unsigned port,
       joy_idx, input_sensors_enable, action, rate);
 }
 
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+/* Once a session lays out its ports: false past console k's block,
+ * else its port moved to the global one */
+static bool runloop_console_port(unsigned k, unsigned *port)
+{
+   const runloop_state_t *runloop_st = runloop_state_get_ptr();
+   if (!runloop_st->consoles[0].port_count)
+      return true;
+   if (*port >= runloop_st->consoles[k].port_count)
+      return false;
+   *port += runloop_st->consoles[k].port_base;
+   return true;
+}
+#endif
+
 /* ===== BEGIN input core sensor wrappers ===== */
 /* Core-facing wrappers that track which sensors the core has enabled.
  * Used as the retro_sensor_interface callbacks so the frontend knows
@@ -8893,6 +8985,10 @@ static bool input_core_set_sensor_state_inst(unsigned slot,
 bool input_core_set_sensor_state(unsigned port,
       enum retro_sensor_action action, unsigned rate)
 {
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (!runloop_console_port(0, &port))
+      return false;
+#endif
    return input_core_set_sensor_state_inst(CORE_INSTANCE_MAIN_SLOT, port,
          action, rate);
 }
@@ -8904,6 +9000,19 @@ static bool input_core_set_sensor_state_shadow(unsigned port,
    return input_core_set_sensor_state_inst(CORE_INSTANCE_SHADOW_SLOT, port,
          action, rate);
 }
+#endif
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define INPUT_CORE_SET_SENSOR_STATE_CONSOLE(k) \
+static bool input_core_set_sensor_state_console##k(unsigned port, \
+      enum retro_sensor_action action, unsigned rate) \
+{ \
+   if (!runloop_console_port(k, &port)) \
+      return false; \
+   return input_core_set_sensor_state_inst(CORE_INSTANCE_CONSOLE_SLOT(k), \
+         port, action, rate); \
+}
+CORE_INSTANCE_FOR_CONSOLES(INPUT_CORE_SET_SENSOR_STATE_CONSOLE)
 #endif
 
 const retro_set_sensor_state_t
@@ -8949,6 +9058,10 @@ static float input_core_get_sensor_state_inst(unsigned slot,
 
 float input_core_get_sensor_state(unsigned port, unsigned id)
 {
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (!runloop_console_port(0, &port))
+      return 0.0f;
+#endif
    return input_core_get_sensor_state_inst(CORE_INSTANCE_MAIN_SLOT, port,
          id);
 }
@@ -8959,6 +9072,19 @@ static float input_core_get_sensor_state_shadow(unsigned port, unsigned id)
    return input_core_get_sensor_state_inst(CORE_INSTANCE_SHADOW_SLOT, port,
          id);
 }
+#endif
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define INPUT_CORE_GET_SENSOR_STATE_CONSOLE(k) \
+static float input_core_get_sensor_state_console##k(unsigned port, \
+      unsigned id) \
+{ \
+   if (!runloop_console_port(k, &port)) \
+      return 0.0f; \
+   return input_core_get_sensor_state_inst(CORE_INSTANCE_CONSOLE_SLOT(k), \
+         port, id); \
+}
+CORE_INSTANCE_FOR_CONSOLES(INPUT_CORE_GET_SENSOR_STATE_CONSOLE)
 #endif
 
 const retro_sensor_get_input_t
@@ -10001,6 +10127,10 @@ static bool input_set_rumble_state_inst(unsigned inst_slot,
 bool input_set_rumble_state(unsigned port,
       enum retro_rumble_effect effect, uint16_t strength)
 {
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (!runloop_console_port(0, &port))
+      return false;
+#endif
    return input_set_rumble_state_inst(CORE_INSTANCE_MAIN_SLOT, port, effect,
          strength);
 }
@@ -10012,6 +10142,19 @@ static bool input_set_rumble_state_shadow(unsigned port,
    return input_set_rumble_state_inst(CORE_INSTANCE_SHADOW_SLOT, port,
          effect, strength);
 }
+#endif
+
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+#define INPUT_SET_RUMBLE_STATE_CONSOLE(k) \
+static bool input_set_rumble_state_console##k(unsigned port, \
+      enum retro_rumble_effect effect, uint16_t strength) \
+{ \
+   if (!runloop_console_port(k, &port)) \
+      return false; \
+   return input_set_rumble_state_inst(CORE_INSTANCE_CONSOLE_SLOT(k), port, \
+         effect, strength); \
+}
+CORE_INSTANCE_FOR_CONSOLES(INPUT_SET_RUMBLE_STATE_CONSOLE)
 #endif
 
 const retro_set_rumble_state_t input_set_rumble_state_slot[CORE_INSTANCE_SLOTS] =
@@ -21504,11 +21647,19 @@ void input_keyboard_event(bool down, unsigned code,
 static void input_keyboard_event_now_act(bool down, unsigned code,
       uint32_t character, uint16_t mod, unsigned device);
 
+static void input_keyboard_text_take(uint32_t mark);
+
 /* Every key event is acted on here, on the frontend's thread; the keys
- * it last saw go down are kept for the key lane's releases. */
+ * it last saw go down are kept for the key lane's releases. A text
+ * mark is no key: its text goes to the line. */
 static void input_keyboard_event_now(bool down, unsigned code,
       uint32_t character, uint16_t mod, unsigned device)
 {
+   if (INPUT_TEXT_IS_MARK(character))
+   {
+      input_keyboard_text_take(character);
+      return;
+   }
 #ifdef HAVE_THREADS
    input_key_lane_note(&input_key_lane, down, code, false);
 #else
@@ -21521,6 +21672,123 @@ static void input_keyboard_event_now(bool down, unsigned code,
    }
 #endif
    input_keyboard_event_now_act(down, code, character, mod, device);
+}
+
+/* The text slots: what an IME commits, on its way from the window's
+ * thread (input_text_slots.h). */
+static input_text_slots_t input_text_slots;
+
+/* @units of UTF-16 into the line at the cursor, in place of the
+ * composition shown there: converted to UTF-8 where it goes, room made
+ * for it first, the text after the cursor moved once. */
+static void input_keyboard_line_text(input_driver_state_t *input_st,
+      const uint16_t *text, size_t units)
+{
+   input_keyboard_line_t *line = &input_st->keyboard_line;
+   size_t cut                  = 0;
+   size_t n                    = 0;
+   char *dst                   = NULL;
+
+#ifdef HAVE_LANGEXTRA
+   if (line->size == 0 || line->select_all)
+      input_keyboard_composition = 0;
+   cut                         = input_keyboard_composition_cut(line);
+   input_keyboard_composition  = 0;
+#endif
+
+   utf16_conv_utf8(NULL, &n, text, units);
+   if (n && (dst = input_keyboard_line_room(line, cut, n)))
+   {
+      utf16_conv_utf8((uint8_t*)dst, &n, text, units);
+      if (!line->rtl)
+         line->rtl = input_keyboard_text_rtl(dst, n);
+   }
+   else if (cut)
+      input_keyboard_line_room(line, cut, 0);
+
+   if (line->buffer)
+      osk_update_last_codepoint_of_line(
+            &input_st->osk_last_codepoint,
+            &input_st->osk_last_codepoint_len,
+            line->buffer, line->size);
+}
+
+/* A text mark, on the frontend's thread: its text goes where a typed
+ * character would - the line, if one is open and nothing else has the
+ * keys - and its slot is free again either way. */
+static void input_keyboard_text_take(uint32_t mark)
+{
+   input_driver_state_t *input_st = &input_driver_st;
+   unsigned slot                  = INPUT_TEXT_MARK_SLOT(mark);
+   size_t units                   = INPUT_TEXT_MARK_UNITS(mark);
+#ifdef HAVE_MENU
+   struct menu_state *menu_st     = menu_state_get_ptr();
+
+   /* as a key would: it wakes the screensaver and is not typed */
+   if (menu_st->flags & MENU_ST_FLAG_SCREENSAVER_ACTIVE)
+   {
+      menu_st->flags             &= ~MENU_ST_FLAG_SCREENSAVER_ACTIVE;
+      menu_st->input_last_time_us = menu_st->current_time_us;
+      if (menu_st->driver_ctx->environ_cb)
+         menu_st->driver_ctx->environ_cb(MENU_ENVIRON_DISABLE_SCREENSAVER,
+               NULL, menu_st->userdata);
+      units = 0;
+   }
+   else
+      menu_st->input_last_time_us = menu_st->current_time_us;
+#endif
+
+   if (     units
+         && units <= INPUT_TEXT_SLOT_UNITS
+         && input_st->keyboard_line.enabled
+         && !input_st->keyboard_press_cb
+         && !(input_st->flags & INP_FLAG_DEFERRED_WAIT_KEYS))
+   {
+      if (input_st->keyboard_line.select_all)
+         input_st->osk_textbox_focus = true;
+      input_keyboard_line_text(input_st, input_text_slots.text[slot],
+            units);
+   }
+   input_text_slots_free(&input_text_slots, slot);
+}
+
+uint16_t *input_keyboard_text_claim(unsigned *slot)
+{
+   return input_text_slots_claim(&input_text_slots, slot);
+}
+
+void input_keyboard_text_commit(unsigned slot, size_t units)
+{
+   uint32_t mark;
+
+   if (!units || units > INPUT_TEXT_SLOT_UNITS)
+   {
+      input_text_slots_free(&input_text_slots, slot);
+      return;
+   }
+   mark = INPUT_TEXT_MARK_OF(slot, units);
+
+#ifdef HAVE_THREADS
+   /* On the frontend's thread, behind nothing: now. As
+    * input_key_lane_dispatch(), the keys on their way go first. */
+   if (task_is_on_main_thread())
+   {
+      if (input_key_lane.head != input_key_lane_load(&input_key_lane.tail))
+         input_key_lane_take(&input_key_lane, input_keyboard_event_now);
+      if (input_key_lane.head == input_key_lane_load(&input_key_lane.tail))
+      {
+         input_keyboard_text_take(mark);
+         return;
+      }
+   }
+   /* Through the key lane, among the keys. A down event: a full lane
+    * keeps nothing of it, and the text is dropped with it. */
+   if (!input_key_lane_push(&input_key_lane, true, RETROK_UNKNOWN, mark,
+            0, RETRO_DEVICE_KEYBOARD))
+      input_text_slots_free(&input_text_slots, slot);
+#else
+   input_keyboard_text_take(mark);
+#endif
 }
 
 /* The input driver has gone, and with it the releases of the keys it

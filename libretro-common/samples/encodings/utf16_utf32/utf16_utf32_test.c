@@ -60,6 +60,54 @@ static void expect(const char *name,
    printf("ok    %s\n", name);
 }
 
+/* utf8_put: every code point UTF-8 has a form for written and walked
+ * back by utf8_walk to itself, in the length the ranges give; the
+ * surrogates and anything past U+10FFFF written as nothing. The IME
+ * path takes code points from utf16_conv_utf32 to the line this way. */
+static void expect_utf8_put(void)
+{
+   uint32_t cp;
+   unsigned long wrong = 0;
+
+   for (cp = 0; cp < 0x110010; cp++)
+   {
+      char buf[5];
+      const char *walk = buf;
+      size_t want = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3
+         : cp < 0x110000 ? 4 : 0;
+      size_t n;
+
+      if (cp >= 0xD800 && cp < 0xE000)
+         want = 0;
+      n = utf8_put(buf, cp);
+      if (n != want)
+      {
+         if (!wrong)
+            printf("FAIL  utf8_put U+%04lX: %u bytes, wanted %u\n",
+                  (unsigned long)cp, (unsigned)n, (unsigned)want);
+         wrong++;
+         continue;
+      }
+      if (!n || !cp)
+         continue;
+      buf[n] = '\0';
+      if (utf8_walk(&walk) != cp || walk != buf + n)
+      {
+         if (!wrong)
+            printf("FAIL  utf8_put U+%04lX does not walk back\n",
+                  (unsigned long)cp);
+         wrong++;
+      }
+   }
+
+   if (wrong)
+   {
+      failures++;
+      return;
+   }
+   printf("ok    utf8_put: every code point, and none for the rest\n");
+}
+
 int main(void)
 {
    static const uint16_t ascii[]       = { 'a', 'B', '\r' };
@@ -92,6 +140,7 @@ int main(void)
    expect("room for two: pair is one",   room,     4, 2, room_w,     2);
    expect("empty input",                 ascii,    0, 8, ascii_w,    0);
    expect("no room",                     ascii,    3, 0, ascii_w,    0);
+   expect_utf8_put();
 
    if (failures)
    {

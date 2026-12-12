@@ -11,6 +11,9 @@
 
 static win32_pump_t pump;
 static unsigned failures, enters, exits, sizes;
+static HANDLE menu_done;
+static LONG menu_timeout;
+static unsigned menu_popups;
 
 #define CHECK(test) do { if (!(test)) { \
    fprintf(stderr, "FAIL line %u: %s\n", (unsigned)__LINE__, #test); \
@@ -21,18 +24,37 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message,
 {
    switch (message)
    {
+      case WM_APP + 3:
+      {
+         HMENU menu = CreatePopupMenu();
+         HMENU nested = CreatePopupMenu();
+         AppendMenuA(nested, MF_STRING, 1, "Nested item");
+         AppendMenuA(menu, MF_POPUP, (UINT_PTR)nested, "Submenu");
+         TrackPopupMenu(menu, TPM_RETURNCMD, 50, 80, 0, hwnd, NULL);
+         DestroyMenu(menu);
+         return 0;
+      }
+      case WM_INITMENUPOPUP:
+         menu_popups++;
+         break;
+      case WM_ENTERMENULOOP:
       case WM_ENTERSIZEMOVE:
          enters++;
          _controlfp(_RC_UP, _MCW_RC);
          CHECK(win32_pump_enter(&pump, hwnd));
          CHECK((_controlfp(0, 0) & _MCW_RC) == _RC_UP);
          break;
+      case WM_EXITMENULOOP:
       case WM_EXITSIZEMOVE:
          exits++;
          win32_pump_leave(&pump);
          break;
       case WM_SIZING:
          sizes++;
+         break;
+      case WM_ENTERIDLE:
+         if (win32_pump_idle(&pump, hwnd))
+            return 0;
          break;
       case WM_PAINT:
          _controlfp(_RC_UP, _MCW_RC);
@@ -129,6 +151,86 @@ static void run_case(unsigned mode)
          mode, live, painted, sizes, enters, exits);
 }
 
+/* A watchdog bounds failures when a native menu consumes the paint wake
+ * without dispatching it to the owner. It never schedules successful frames. */
+static DWORD WINAPI menu_watchdog(LPVOID data)
+{
+   if (WaitForSingleObject(menu_done, 2000) == WAIT_TIMEOUT)
+   {
+      InterlockedExchange(&menu_timeout, 1);
+      PostMessage((HWND)data, WM_CANCELMODE, 0, 0);
+   }
+   return 0;
+}
+
+static void run_menu(unsigned mode)
+{
+   HWND hwnd;
+   HANDLE worker;
+   unsigned frame, live = 0;
+   menu_timeout = 0;
+   menu_popups = 0;
+   hwnd = CreateWindowA("RetroArchModalFrameTest", "Native menu frames",
+         WS_OVERLAPPEDWINDOW, 30, 30, 320, 240, NULL, NULL,
+         GetModuleHandle(NULL), NULL);
+   CHECK(hwnd != NULL);
+   if (!hwnd) return;
+   ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+   CHECK(win32_pump_run(&pump, next_message));
+   menu_done = CreateEvent(NULL, TRUE, FALSE, NULL);
+   CHECK(menu_done != NULL);
+   if (!menu_done)
+   {
+      DestroyWindow(hwnd);
+      win32_pump_free(&pump);
+      return;
+   }
+   worker = CreateThread(NULL, 0, menu_watchdog, hwnd, 0, NULL);
+   CHECK(worker != NULL);
+   if (!worker)
+   {
+      CloseHandle(menu_done);
+      DestroyWindow(hwnd);
+      win32_pump_free(&pump);
+      return;
+   }
+   PostMessage(hwnd, WM_APP + 3, 0, 0);
+   for (frame = 0; frame < 32; frame++)
+   {
+      CHECK(win32_pump_run(&pump, next_message));
+      if (pump.depth) live++;
+      if (frame == 8) PostMessage(hwnd, WM_KEYDOWN, VK_DOWN, 0);
+      if (frame == 12) PostMessage(hwnd, WM_KEYDOWN, VK_RIGHT, 0);
+      if (frame == 24)
+      {
+         if (mode == 0)
+         {
+            PostMessage(hwnd, WM_KEYDOWN, VK_ESCAPE, 0);
+            PostMessage(hwnd, WM_KEYDOWN, VK_ESCAPE, 0);
+         }
+         else if (mode == 1)
+            CHECK(win32_pump_cancel(&pump));
+         else if (mode == 2)
+         {
+            DestroyWindow(hwnd);
+            CHECK(win32_pump_cancel(&pump));
+         }
+         else
+            CHECK(win32_pump_free(&pump));
+      }
+   }
+   SetEvent(menu_done);
+   WaitForSingleObject(worker, INFINITE);
+   CloseHandle(worker);
+   CloseHandle(menu_done);
+   CHECK(!menu_timeout && live >= 24 && !pump.depth && !pump.busy);
+   CHECK(menu_popups >= 2);
+   if (IsWindow(hwnd)) DestroyWindow(hwnd);
+   CHECK(win32_pump_free(&pump));
+   printf("native menu mode=%u: frames=%u popups=%u watchdog=%ld\n",
+         mode, live, menu_popups, (long)menu_timeout);
+}
+
 static void run_foreign(unsigned flags)
 {
    void *caller = ConvertThreadToFiberEx(NULL, flags);
@@ -192,6 +294,8 @@ int main(int argc, char **argv)
    CHECK(RegisterClassA(&wc) != 0);
    for (mode = 0; mode < 4; mode++)
       run_case(mode);
+   for (mode = 0; mode < 4; mode++)
+      run_menu(mode);
    run_foreign(1);
    run_foreign(0);
    UnregisterClassA(wc.lpszClassName, wc.hInstance);

@@ -54,10 +54,10 @@
  *
  * The bytes of one path are read once and handed to every font built
  * from it, and freed when the last of them is gone.  A rasterizer that
- * only reads what it is given (borrows_font_data) gets the shared
- * buffer; one that disposes of the bytes on its own schedule gets a
- * private copy - coretext, whose buffer is released by CoreGraphics
- * rather than at font teardown.
+ * only reads what it is given gets the shared buffer; one whose API
+ * lets go of the bytes on its own schedule (coretext: CoreGraphics'
+ * data provider) takes a hold of its own on the reference with
+ * font_driver_data_hold().
  * ------------------------------------------------------------------ */
 
 typedef struct font_file_ref
@@ -261,8 +261,12 @@ static void font_file_ref_release(font_file_ref_t *ref)
    if (!ref)
       return;
 
+   /* A private copy is never in the list: no one takes it once its
+    * holders are gone, and the last of them frees it */
    if (!ref->path)
    {
+      if (retro_atomic_fetch_sub_int(&ref->refs, 1) != 1)
+         return;
       font_file_data_free(ref->mapped, ref->data);
       free(ref);
       return;
@@ -287,6 +291,26 @@ static void font_file_ref_release(font_file_ref_t *ref)
          return;
       }
    }
+}
+
+/* Another reference on @owner, for a rasterizer that hands the bytes
+ * to an API which lets go of them on a schedule of its own rather than
+ * at the font's free(). The caller's font holds @owner while init()
+ * runs, so its count is positive and this cannot race the bytes
+ * going. */
+void *font_driver_data_hold(void *owner)
+{
+   font_file_ref_t *ref = (font_file_ref_t*)owner;
+   if (!ref)
+      return NULL;
+   retro_atomic_fetch_add_int(&ref->refs, 1);
+   return ref;
+}
+
+/* Ends a hold from font_driver_data_hold(); from any thread */
+void font_driver_data_drop(void *hold)
+{
+   font_file_ref_release((font_file_ref_t*)hold);
 }
 
 /* ------------------------------------------------------------------
@@ -619,11 +643,9 @@ static void *font_cache_fallback_face(font_cache_t *c, int id,
    if (!ref || ref == c->ref)
       return NULL;
 
-   /* A rasterizer that takes the bytes would need a private copy of a
-    * file of megabytes for every font; stb reads them in place. */
-   *rast = c->rast->borrows_font_data ? c->rast : &stb_font_rasterizer;
+   *rast = c->rast;
    data  = ref->data;
-   if (!(c->fallback_face[id] = (*rast)->init(data, ref->len, 0,
+   if (!(c->fallback_face[id] = (*rast)->init(data, ref->len, ref, 0,
                c->font_size)))
       return NULL;
    c->fallback_rast[id] = *rast;
@@ -914,6 +936,10 @@ VIDEO_NOINLINE static const struct font_glyph *font_cache_miss(
       +  (size_t)VIDEO_SCALE_H(slot->glyph.atlas_pos) * c->atlas.width)
       * esz;
 
+   if (rast->atlas_bind)
+      rast->atlas_bind(face, c->atlas.buffer,
+            VIDEO_SCALE_PACK(c->atlas.width, c->atlas.height),
+            c->atlas.format);
    if (!rast->render_glyph(face, code, gi, dst, c->atlas.width,
             c->cell_dims, c->atlas.format, &slot->glyph))
    {
@@ -1117,8 +1143,7 @@ static const font_renderer_driver_t font_cache_driver = {
    font_cache_free,
    NULL,
    "font_cache",
-   font_cache_get_line_metrics,
-   true
+   font_cache_get_line_metrics
 };
 
 /* Builds the cache around an opened face; takes @face and @ref */
@@ -1172,7 +1197,10 @@ static font_cache_t *font_cache_new(const font_rasterizer_t *rast,
    }
 
    rast->get_line_metrics(face, &c->metrics);
-   c->pending_glyph.advance_x = (int)cell_w;
+   /* What the fallback faces mostly draw (CJK, Hangul) is a full
+    * width: one em. The cell is wider by the rasterizer's margins, and
+    * a line laid out on it moved once the real glyph arrived. */
+   c->pending_glyph.advance_x = (int)(font_size + 0.5f);
 
    /* Printable ASCII up front; control characters are never drawn */
    for (i = 32; i < 127; i++)
@@ -1552,38 +1580,16 @@ int font_renderer_create_default(
             continue;
       }
 
-      /* One read per path, however many fonts are built from it.  A
-       * rasterizer that borrows gets the shared buffer and the cache
-       * holds the reference for as long as the font lives; one that
-       * takes ownership gets a copy and the reference is dropped
-       * here. */
-      if (path && *path)
+      /* One read per path, however many fonts are built from it: the
+       * rasterizer is lent the bytes, and the cache holds the
+       * reference for as long as the font lives. */
+      if (path && *path && (entry = font_file_ref_acquire(path)))
       {
-         if ((entry = font_file_ref_acquire(path)))
-         {
-            if (font_backends[i]->borrows_font_data)
-            {
-               data = entry->data;
-               len  = (int64_t)entry->len;
-            }
-            else
-            {
-               if ((data = (uint8_t*)malloc(entry->len)))
-               {
-                  memcpy(data, entry->data, entry->len);
-                  len = (int64_t)entry->len;
-               }
-               font_file_ref_release(entry);
-               entry = NULL;
-            }
-         }
+         data = entry->data;
+         len  = (int64_t)entry->len;
       }
 
-      /* A rasterizer that takes ownership does so the moment init() is
-       * called, not when it succeeds, so nothing is freed here on its
-       * behalf. A borrowing one frees nothing, so the reference is
-       * dropped below when it fails. */
-      if ((f = font_backends[i]->init(data, (size_t)len, face,
+      if ((f = font_backends[i]->init(data, (size_t)len, entry, face,
                   (float)font_size)))
       {
          font_cache_t *c = font_cache_new(font_backends[i], f, entry,

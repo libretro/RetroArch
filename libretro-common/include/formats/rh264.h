@@ -286,6 +286,8 @@ typedef struct rh264_hw_pic
    unsigned num_slices;
    int slot;          /* the slot the picture is decoded into */
    int frame_num, idr_pic_id;
+   /* Any slice modifies either reference list. */
+   int ref_list_modifications;
    int poc[2];
    int idr, reference, intra;
    /* Stored as a long-term reference under @long_term_idx once

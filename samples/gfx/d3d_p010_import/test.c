@@ -10,6 +10,8 @@
 #include <formats/image_yuv_blit.h>
 #include "hdr_reference.h"
 #include "fp16_reference.h"
+#include <math/float16.h>
+static unsigned packed_case;
 #include "../../../gfx/common/video_import_color.h"
 #include <formats/image.h>
 #include "../../../gfx/video_defines.h"
@@ -238,7 +240,7 @@ static void color(ID3D11Device *device, ID3D11DeviceContext *ctx,
    D3D11_BUFFER_DESC bd;
    D3D11_SUBRESOURCE_DATA data;
    D3D11_MAPPED_SUBRESOURCE mapped;
-   uint16_t words[24];
+   uint16_t words[24], packed_words[16];
    uint8_t empty[48] = {0};
    unsigned region[4] = {2, 2, 0, 0};
    bool array = api == 13;
@@ -261,7 +263,7 @@ static void color(ID3D11Device *device, ID3D11DeviceContext *ctx,
    memset(&td, 0, sizeof(td));
    td.Width = td.Height = 2;
    td.MipLevels = td.ArraySize = td.SampleDesc.Count = 1;
-   td.Format = p010 ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12;
+   td.Format = packed_case ? DXGI_FORMAT_R16G16B16A16_FLOAT : (p010 ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12);
    td.Usage = D3D11_USAGE_DEFAULT;
    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
    td.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
@@ -282,6 +284,17 @@ static void color(ID3D11Device *device, ID3D11DeviceContext *ctx,
    memset(&data, 0, sizeof(data));
    data.pSysMem = p010 ? (const void*)words : (const void*)bytes;
    data.SysMemPitch = (p010 ? 4 : 2) * (array ? 2 : 1);
+   if (packed_case)
+   {
+      for (i = 0; i < 4; i++)
+      {
+         packed_words[i * 4] = retro_float_to_half((float)yc);
+         packed_words[i * 4 + 1] = retro_float_to_half((float)uc);
+         packed_words[i * 4 + 2] = retro_float_to_half((float)vc);
+         packed_words[i * 4 + 3] = retro_float_to_half(1.0f);
+      }
+      data.pSysMem = packed_words; data.SysMemPitch = 16;
+   }
    CHECK(SUCCEEDED(ID3D11Device_CreateTexture2D(device, &td, array ? NULL : &data, &input)));
    if (array)
       for (i = 0; i < 3; i++)
@@ -295,25 +308,25 @@ static void color(ID3D11Device *device, ID3D11DeviceContext *ctx,
    CHECK(SUCCEEDED(IDXGIResource1_CreateSharedHandle(shared, NULL,
          DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, NULL, &handle)));
    CHECK(d3d11_import_tex(&video, &imported, (uint64_t)(uintptr_t)handle,
-         2, 2, p010 ? IMAGE_PIXFMT_P010 : IMAGE_PIXFMT_NV12, array ? 1 : 0, array ? 2 : 0, array ? 2 : 0) == 0);
+         2, 2, packed_case ? (p010 ? IMAGE_PIXFMT_YUV10_FP16 : IMAGE_PIXFMT_YUV8_FP16) : (p010 ? IMAGE_PIXFMT_P010 : IMAGE_PIXFMT_NV12), array ? 1 : 0, array ? 2 : 0, array ? 2 : 0) == 0);
    CHECK(d3d11_import_tex(&video, &imported, (uint64_t)(uintptr_t)handle,
-         2, 2, p010 ? IMAGE_PIXFMT_P010 : IMAGE_PIXFMT_NV12, array ? 1 : 0, array ? 2 : 0, array ? 2 : 0) == 0
+         2, 2, packed_case ? (p010 ? IMAGE_PIXFMT_YUV10_FP16 : IMAGE_PIXFMT_YUV8_FP16) : (p010 ? IMAGE_PIXFMT_P010 : IMAGE_PIXFMT_NV12), array ? 1 : 0, array ? 2 : 0, array ? 2 : 0) == 0
          && imported.num_tex == 1);
    CHECK(d3d11_import_tex(&video, &imported, (uint64_t)(uintptr_t)handle,
-         4, 2, p010 ? IMAGE_PIXFMT_P010 : IMAGE_PIXFMT_NV12, array ? 1 : 0, array ? 2 : 0, array ? 2 : 0) < 0);
+         4, 2, packed_case ? (p010 ? IMAGE_PIXFMT_YUV10_FP16 : IMAGE_PIXFMT_YUV8_FP16) : (p010 ? IMAGE_PIXFMT_P010 : IMAGE_PIXFMT_NV12), array ? 1 : 0, array ? 2 : 0, array ? 2 : 0) < 0);
    CHECK(d3d11_import_tex(&video, &imported, (uint64_t)(uintptr_t)handle,
          2, 2, p010 ? IMAGE_PIXFMT_NV12 : IMAGE_PIXFMT_P010, array ? 1 : 0, array ? 2 : 0, array ? 2 : 0) < 0);
    if (array)
    {
       CHECK(d3d11_import_tex(&video, &imported, (uint64_t)(uintptr_t)handle,
-            2, 2, p010 ? IMAGE_PIXFMT_P010 : IMAGE_PIXFMT_NV12, 0, 2, 2) == 1);
+            2, 2, packed_case ? (p010 ? IMAGE_PIXFMT_YUV10_FP16 : IMAGE_PIXFMT_YUV8_FP16) : (p010 ? IMAGE_PIXFMT_P010 : IMAGE_PIXFMT_NV12), 0, 2, 2) == 1);
       CHECK(imported.num_tex == 2 && imported.slice[0] == 1 && imported.slice[1] == 0);
       CHECK(d3d11_import_tex(&video, &imported, (uint64_t)(uintptr_t)handle,
-            2, 2, p010 ? IMAGE_PIXFMT_P010 : IMAGE_PIXFMT_NV12, 3, 2, 2) < 0);
+            2, 2, packed_case ? (p010 ? IMAGE_PIXFMT_YUV10_FP16 : IMAGE_PIXFMT_YUV8_FP16) : (p010 ? IMAGE_PIXFMT_P010 : IMAGE_PIXFMT_NV12), 3, 2, 2) < 0);
       CHECK(d3d11_import_tex(&video, &imported, (uint64_t)(uintptr_t)handle,
-            2, 2, p010 ? IMAGE_PIXFMT_P010 : IMAGE_PIXFMT_NV12, 1, 1, 2) < 0);
+            2, 2, packed_case ? (p010 ? IMAGE_PIXFMT_YUV10_FP16 : IMAGE_PIXFMT_YUV8_FP16) : (p010 ? IMAGE_PIXFMT_P010 : IMAGE_PIXFMT_NV12), 1, 1, 2) < 0);
       CHECK(d3d11_import_tex(&video, &imported, (uint64_t)(uintptr_t)handle,
-            2, 2, p010 ? IMAGE_PIXFMT_P010 : IMAGE_PIXFMT_NV12, 1, ~0u, 2) < 0);
+            2, 2, packed_case ? (p010 ? IMAGE_PIXFMT_YUV10_FP16 : IMAGE_PIXFMT_YUV8_FP16) : (p010 ? IMAGE_PIXFMT_P010 : IMAGE_PIXFMT_NV12), 1, ~0u, 2) < 0);
       CHECK(imported.num_tex == 2);
    }
    views[0] = imported.luma[0];
@@ -345,13 +358,13 @@ static void color(ID3D11Device *device, ID3D11DeviceContext *ctx,
    {
       values[6] = 1.0f;
       constants[8] = constants[9] = 2;
-      constants[10] = p010;
+      constants[10] = packed_case ? 2 + p010 : p010;
       constants[11] = !!(flags & IMAGE_YUV_FLAG_FULL_RANGE);
    }
    else
    {
       constants[0] = constants[1] = 2;
-      constants[2] = p010;
+      constants[2] = packed_case ? 2 + p010 : p010;
       constants[3] = !!(flags & IMAGE_YUV_FLAG_FULL_RANGE);
    }
    memset(&bd, 0, sizeof(bd));
@@ -371,7 +384,7 @@ static void color(ID3D11Device *device, ID3D11DeviceContext *ctx,
       video.planar_cb = cb;
       video.planar_array_cs = array ? shader : NULL;
       CHECK(d3d11_planar_convert(&video, uav, views, 2, 2, flags,
-            true, false, p010 != 0, &color_metadata, output_fp16 != 0, array ? region : NULL));
+            true, false, packed_case ? 2 + p010 : p010, &color_metadata, output_fp16 != 0, array ? region : NULL));
    }
    else
    {
@@ -423,7 +436,7 @@ static void color(ID3D11Device *device, ID3D11DeviceContext *ctx,
          if (pixel[3] != 255) failures++;
       }
    ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource*)readback, 0);
-   if(api!=12)pooled_conversion(&video,allocated,readback,views,flags,p010!=0,&color_metadata,output_fp16!=0,array?region:NULL);
+   if(api!=12 && !packed_case)pooled_conversion(&video,allocated,readback,views,flags,p010!=0,&color_metadata,output_fp16!=0,array?region:NULL);
 end:
    ID3D11DeviceContext_ClearState(ctx);
    DROP(cb); DROP(uav);
@@ -452,7 +465,8 @@ int main(void)
    unsigned api, flags, support = 0, depth;
    const char *source;
    HRESULT hr;
-   for (api = 11; api <= 13; api++)
+   for (packed_case = 0; packed_case < 2; packed_case++)
+   for (api = 11; api <= (packed_case ? 12 : 13); api++)
    {
       source = api == 11 ? d3d11_planar_cs_src
          : api == 12 ? d3d12_nv12_cs_src : d3d11_array_cs_src;

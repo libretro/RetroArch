@@ -133,6 +133,7 @@ typedef struct d3d11vd_dec
    HANDLE dpb_handle;
    bool direct_dpb;
    bool packed_yuv;
+   bool external_writer;
    bool pack_dpb;
    unsigned physical_slots, slot_map[D3D11VD_MAX_SLOTS];
    unsigned out_slot[D3D11VD_OUTS];
@@ -541,7 +542,7 @@ static bool d3d11vd_make_outputs(d3d11vd_dec_t *d)
                &d->out_done_handle[o])) goto end;
       retro_atomic_store_release_int(&d->out_abandoned[o], 0);
    }
-   ok = (!d->packed_yuv || d3d11vd_pack_init(d))
+   ok = (d->external_writer || !d->packed_yuv || d3d11vd_pack_init(d))
       && d3d11vd_shared_fence(dev5, &d->ready, &d->ready_handle);
 end:
    D3D11VD_RELEASE(dev5);
@@ -993,6 +994,7 @@ bool d3d11_video_decode_hevc_open(const rh265_video_params_t *params,
    if (!(d = (d3d11vd_dec_t*)calloc(1, sizeof(*d))))
       return false;
    d->bit_depth = (unsigned)params->bit_depth;
+   d->packed_yuv = d3d11vd.packed_yuv;
    d->profile = d->bit_depth == 10 ? d3d11vd_hevc_main10 : d3d11vd_hevc_main;
    d->format = d->bit_depth == 10 ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12;
    d->bitstream_raw = 1;
@@ -1298,6 +1300,10 @@ static bool d3d11vd_hevc_open(void *user, const rh265_video *source, const rh265
 
 /* ---- the backend ---- */
 
+#ifndef D3D11VD_NO_NVDEC
+#include "nvdec_video_decode.h"
+#endif
+
 static bool d3d11vd_init_adapter(void *adapter, unsigned formats, bool av1_only)
 {
    IDXGIAdapter *a = (IDXGIAdapter*)adapter;
@@ -1402,6 +1408,15 @@ bool d3d11_video_decode_init_packed_adapter(void *adapter, unsigned formats,
    return d3d11vd_init_packed_adapter(adapter, formats, h264, true);
 }
 
+bool d3d11_video_decode_init_packed_adapter_all(void *adapter, unsigned formats)
+{
+   if (!d3d11vd_init_packed_adapter(adapter, formats, true, true))
+      return false;
+   rh265_set_hw_backend(&d3d11vd.hevc);
+   d3d11vd.av1_only = false;
+   return true;
+}
+
 #ifdef HAVE_RAV1
 bool d3d11_video_decode_init_av1_adapter(void *adapter, unsigned formats)
 {
@@ -1437,6 +1452,21 @@ bool d3d11_video_decode_init(void *device)
    return d3d11_video_decode_init_formats(device, IMAGE_PIXFMT_NV12);
 }
 
+void d3d11_video_decode_disable(void)
+{
+   if (!d3d11vd.up) return;
+   if (d3d11vd.h264_owned) rh264_set_hw_backend(NULL);
+   d3d11vd.h264_owned = false;
+   rh265_unset_hw_backend(&d3d11vd.hevc);
+#ifdef HAVE_RVP9
+   if (d3d11vd.vp9_owned) rvp9_unset_hw_backend(&d3d11vd.vp9);
+   d3d11vd.vp9_owned = false;
+#endif
+#ifdef HAVE_RAV1
+   rav1_unset_hw_backend(&d3d11vd.av1);
+#endif
+}
+
 void d3d11_video_decode_deinit(void)
 {
    if (!d3d11vd.up)
@@ -1454,6 +1484,9 @@ void d3d11_video_decode_deinit(void)
    if (retro_atomic_load_acquire_int(&d3d11vd.live))
       RARCH_ERR("[D3D11] Video decode: %d decoder(s) still open at teardown.\n",
             retro_atomic_load_acquire_int(&d3d11vd.live));
+#ifndef D3D11VD_NO_NVDEC
+   nvdec_withdraw();
+#endif
    d3d11vd_grave_reap(true);
    D3D11VD_RELEASE(d3d11vd.adapter);
    if (d3d11vd.dll)

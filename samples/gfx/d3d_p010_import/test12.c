@@ -10,6 +10,8 @@
 #include <formats/image_yuv_blit.h>
 #include "hdr_reference.h"
 #include "fp16_reference.h"
+#include <math/float16.h>
+static unsigned packed_case;
 #include "../../../gfx/common/video_import_color.h"
 #include "shaders.inc"
 #ifdef _WIN32
@@ -211,7 +213,7 @@ static void color(d3d12_video_t *v, ID3D11Device5 *producer,
    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp;
    D3D12_TEXTURE_COPY_LOCATION src, dst;
    D3D12_RANGE range;
-   uint16_t words[54];
+   uint16_t words[54], packed_words[16];
    uint8_t bytes[54], zero[108], *pixels = NULL;
    float c[6], expected[3], y, u, cr, divisor, center;
    UINT64 size, submitted, value;
@@ -227,7 +229,7 @@ static void color(d3d12_video_t *v, ID3D11Device5 *producer,
    td.Width = td.Height = array_case ? 6 : 2;
    td.MipLevels = td.SampleDesc.Count = 1;
    td.ArraySize = array_case ? 2 : 1;
-   td.Format = p010 ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12;
+   td.Format = packed_case ? DXGI_FORMAT_R16G16B16A16_FLOAT : (p010 ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12);
    td.Usage = D3D11_USAGE_DEFAULT;
    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
    td.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
@@ -247,6 +249,17 @@ static void color(d3d12_video_t *v, ID3D11Device5 *producer,
    memset(&data, 0, sizeof(data));
    data.pSysMem = p010 ? (void*)words : (void*)bytes;
    data.SysMemPitch = td.Width * (p010 ? 2 : 1);
+   if (packed_case)
+   {
+      for (i = 0; i < 4; i++)
+      {
+         packed_words[i * 4] = retro_float_to_half((float)yc);
+         packed_words[i * 4 + 1] = retro_float_to_half((float)uc);
+         packed_words[i * 4 + 2] = retro_float_to_half((float)vc);
+         packed_words[i * 4 + 3] = retro_float_to_half(1.0f);
+      }
+      data.pSysMem = packed_words; data.SysMemPitch = 16;
+   }
    CHECK(SUCCEEDED(ID3D11Device5_CreateTexture2D(producer, &td, NULL, &input)));
    if (array_case)
    {
@@ -299,7 +312,7 @@ static void color(d3d12_video_t *v, ID3D11Device5 *producer,
    f.wait = (uint64_t)(uintptr_t)ready_handle; f.wait_value = 1;
    f.done = (uint64_t)(uintptr_t)done_handle; f.done_value = 1;
    f.output_pixfmt = output_fp16 ? IMAGE_PIXFMT_FP16 : 0;
-   f.pixfmt = p010 ? IMAGE_PIXFMT_P010 : IMAGE_PIXFMT_NV12;
+   f.pixfmt = packed_case ? (p010 ? IMAGE_PIXFMT_YUV10_FP16 : IMAGE_PIXFMT_YUV8_FP16) : (p010 ? IMAGE_PIXFMT_P010 : IMAGE_PIXFMT_NV12);
    f.dims = VIDEO_SCALE_PACK(2, 2);
    f.yuv = flags;
    if (hdr_mode)
@@ -377,7 +390,7 @@ static void color(d3d12_video_t *v, ID3D11Device5 *producer,
    f.pixfmt = IMAGE_PIXFMT_I420;
    CHECK(d3d12_import_texture(v, &id, &f, TEXTURE_FILTER_LINEAR) == VIDEO_TEXTURE_UPDATE_REFUSED);
    f.output_pixfmt = output_fp16 ? IMAGE_PIXFMT_FP16 : 0;
-   f.pixfmt = p010 ? IMAGE_PIXFMT_P010 : IMAGE_PIXFMT_NV12;
+   f.pixfmt = packed_case ? (p010 ? IMAGE_PIXFMT_YUV10_FP16 : IMAGE_PIXFMT_YUV8_FP16) : (p010 ? IMAGE_PIXFMT_P010 : IMAGE_PIXFMT_NV12);
    v->import_formats &= ~f.pixfmt;
    CHECK(d3d12_import_texture(v, &id, &f, TEXTURE_FILTER_LINEAR) == VIDEO_TEXTURE_UPDATE_REFUSED);
    v->import_formats |= f.pixfmt;
@@ -385,7 +398,7 @@ static void color(d3d12_video_t *v, ID3D11Device5 *producer,
    f.pixfmt = p010 ? IMAGE_PIXFMT_NV12 : IMAGE_PIXFMT_P010;
    CHECK(d3d12_import_texture(v, &id, &f, TEXTURE_FILTER_LINEAR) == VIDEO_TEXTURE_UPDATE_REFUSED);
    f.output_pixfmt = output_fp16 ? IMAGE_PIXFMT_FP16 : 0;
-   f.pixfmt = p010 ? IMAGE_PIXFMT_P010 : IMAGE_PIXFMT_NV12;
+   f.pixfmt = packed_case ? (p010 ? IMAGE_PIXFMT_YUV10_FP16 : IMAGE_PIXFMT_YUV8_FP16) : (p010 ? IMAGE_PIXFMT_P010 : IMAGE_PIXFMT_NV12);
    f.dims = VIDEO_SCALE_PACK(4, 2);
    CHECK(d3d12_import_texture(v, &id, &f, TEXTURE_FILTER_LINEAR) == VIDEO_TEXTURE_UPDATE_REFUSED);
    f.dims = VIDEO_SCALE_PACK(2, 2);
@@ -498,8 +511,9 @@ int main(void)
          &IID_ID3D12Fence, (void**)&v.import_done)));
    CHECK(pipeline(&v));
    v.video_decode = true;
-   v.import_formats = IMAGE_PIXFMT_NV12 | IMAGE_PIXFMT_P010;
-   for (array_case = 0; array_case < 2; array_case++)
+   v.import_formats = IMAGE_PIXFMT_NV12 | IMAGE_PIXFMT_P010 | IMAGE_PIXFMT_YUV8_FP16 | IMAGE_PIXFMT_YUV10_FP16;
+   for (packed_case = 0; packed_case < 2; packed_case++)
+   for (array_case = 0; array_case < (packed_case ? 1 : 2); array_case++)
    for (depth = 0; depth < 2; depth++)
    {
       memset(&fs, 0, sizeof(fs)); fs.Format = depth ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12;

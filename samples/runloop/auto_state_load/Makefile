@@ -5,9 +5,13 @@ SCAN_TARGET ?= rolling_state_scan_test
 SOURCES := auto_state_load_test.c $(ROOT)/command.c \
            $(ROOT)/core_instance.c \
            $(ROOT)/libretro-common/compat/compat_strl.c \
+           $(ROOT)/libretro-common/encodings/encoding_utf.c \
            $(ROOT)/libretro-common/file/file_path.c \
            $(ROOT)/libretro-common/string/stdstring.c \
+           $(ROOT)/libretro-common/vfs/vfs_implementation.c \
            $(ROOT)/libretro-common/memory/memdesc.c
+# Session consoles and archive members, as the shipping build has them
+CONSOLE_CFLAGS := -DHAVE_RUNAHEAD -DHAVE_DYNAMIC -DHAVE_COMPRESSION
 CFLAGS += -O2 -g1 -std=gnu89 -Wall -flto \
           -ffunction-sections -fdata-sections \
           -I$(ROOT) -I$(ROOT)/menu -I$(ROOT)/libretro-common/include $(EXTRA_CFLAGS)
@@ -39,7 +43,7 @@ endif
 all: $(TARGET) $(RUNTIME_TARGET) $(SCAN_TARGET)
 
 $(TARGET): $(SOURCES) $(ROOT)/runloop.c $(ROOT)/runloop.h
-	$(CC) $(CFLAGS) $(SOURCES) -o $@ $(LDFLAGS)
+	$(CC) $(CFLAGS) $(CONSOLE_CFLAGS) $(SOURCES) -o $@ $(LDFLAGS)
 
 $(RUNTIME_TARGET): $(RUNTIME_SOURCES) $(ROOT)/runtime_file.c $(ROOT)/runtime_file.h
 	$(CC) $(CFLAGS) $(RUNTIME_SOURCES) -o $@ $(LDFLAGS)

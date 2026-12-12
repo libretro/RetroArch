@@ -8775,14 +8775,19 @@ static void ozone_set_thumbnail_delay(ozone_handle_t *ozone, bool on)
    }
 }
 
+static void ozone_update_thumbnail_image(void *data);
+
 static void ozone_hide_fullscreen_thumbnails(ozone_handle_t *ozone, bool animate)
 {
    uintptr_t alpha_tag                = (uintptr_t)
          &ozone->animations.fullscreen_thumbnail_alpha;
 
 #ifdef HAVE_AUDIOMIXER
+   bool restore_cover = false;
    if (ozone->flags2 & OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS && !menu_media_controls_settings_active(&ozone->media))
    {
+      restore_cover = ozone->thumbnails.left.music_player
+            || ozone->thumbnails.right.music_player;
       if (ozone->thumbnails.left.music_player) gfx_thumbnail_reset(&ozone->thumbnails.left);
       if (ozone->thumbnails.right.music_player) gfx_thumbnail_reset(&ozone->thumbnails.right);
    }
@@ -8815,6 +8820,12 @@ static void ozone_hide_fullscreen_thumbnails(ozone_handle_t *ozone, bool animate
    /* Disable fullscreen thumbnails */
    ozone->flags2 &= ~OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS;
    ozone_set_thumbnail_delay(ozone, true);
+#ifdef HAVE_AUDIOMIXER
+   /* The player replaces the browser thumbnail. Reload its cover
+    * even when the selection has not changed. */
+   if (restore_cover)
+      ozone_update_thumbnail_image(ozone);
+#endif
 }
 
 static void ozone_show_fullscreen_thumbnails(ozone_handle_t *ozone);
@@ -13618,7 +13629,8 @@ static void ozone_selection_changed(ozone_handle_t *ozone, bool allow_animation)
                 /* WebM and MP4 files preview like images: the thumbnail
                  * pipeline decodes their video track */
                 || (image_texture_get_type(entry.path) == IMAGE_TYPE_WEBM)
-                || (image_texture_get_type(entry.path) == IMAGE_TYPE_MP4))
+                || (image_texture_get_type(entry.path) == IMAGE_TYPE_MP4)
+                || menu_media_music_supported(entry.path))
             {
                ozone_set_thumbnail_content(ozone, "imageviewer");
                update_thumbnails = true;

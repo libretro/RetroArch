@@ -1901,6 +1901,16 @@ void input_pad_connect(unsigned port, input_device_driver_t *driver);
 void input_keyboard_event(bool down, unsigned code, uint32_t character,
       uint16_t mod, unsigned device);
 
+/* Text an IME has committed, for the line being typed, from any thread:
+ * input_keyboard_text_claim() gives room for INPUT_TEXT_SLOT_UNITS
+ * units of UTF-16 (input_text_slots.h), or NULL if there is none just
+ * now; the text is written there and handed over with
+ * input_keyboard_text_commit(), as many units as were written - none
+ * gives the room back. It goes in the line where the keys typed before
+ * it went, in place of any composition shown there. */
+uint16_t *input_keyboard_text_claim(unsigned *slot);
+void input_keyboard_text_commit(unsigned slot, size_t units);
+
 /* A key for the core's keyboard callback, on the frontend's thread,
  * after the frontend has had it. @replayed is set for a key a replay
  * gives back; while one plays, only those reach the core. */

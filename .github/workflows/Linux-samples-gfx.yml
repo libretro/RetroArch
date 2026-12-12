@@ -2583,6 +2583,8 @@ jobs:
           # skips; it runs on a Windows machine with a video decoder.
           make -C samples/gfx/d3d11_video_decode clean check SANITIZER=address,undefined
           make -C samples/gfx/d3d11_video_decode clean check CC=x86_64-w64-mingw32-gcc EXE=.exe RUNNER=wine
+          D3D11_TEST_NVDEC=1 wine samples/gfx/d3d11_video_decode/d3d11_video_decode_test.exe
+          python3 tools/nvdec_pack.py --check
           make -C samples/gfx/d3d11_video_decode clean
 
       - name: Movie GPU handoff (Linux and mingw + Wine)
@@ -2642,6 +2644,13 @@ jobs:
           . "$GITHUB_WORKSPACE/.github/workflows/scripts/wine-server.sh"
           CFLAGS="-O1 -g -std=c89 -Wall -Wextra -Werror=declaration-after-statement -fsanitize=address,undefined -fno-omit-frame-pointer" python3 samples/gfx/font_atlas_upload/run.py
           CC=x86_64-w64-mingw32-gcc RUNNER=wine python3 samples/gfx/font_atlas_upload/run.py
+
+      - name: CoreText glyphs keep their antialiased edges and land where the font puts them (Linux and mingw + Wine)
+        run: |
+          set -eu
+          . "$GITHUB_WORKSPACE/.github/workflows/scripts/wine-server.sh"
+          CFLAGS="-O1 -g -std=c89 -Wall -Wextra -Werror=declaration-after-statement -fsanitize=address,undefined -fno-omit-frame-pointer" python3 samples/gfx/coretext_glyph_place/run.py
+          CC=x86_64-w64-mingw32-gcc RUNNER=wine python3 samples/gfx/coretext_glyph_place/run.py
 
       - name: D3D10 texture loans and source formats (Linux and mingw + Wine)
         run: |

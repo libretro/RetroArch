@@ -700,6 +700,29 @@ jobs:
           make clean
           echo "[pass] key_lane_test"
 
+      - name: Build and run text_slots_test (plain, ASan + UBSan, TSan)
+        shell: bash
+        working-directory: samples/input/text_slots
+        run: |
+          set -eu
+          # Text an IME commits waits in slots for the frontend's thread,
+          # marked through the key lane (input/input_text_slots.h). The
+          # test includes both headers and drives them: a mark for every
+          # slot and length; slots running out and coming back; a writer
+          # stopped between seeing a slot free and claiming it (the slot
+          # goes to the one that claims it); four writers at once, every
+          # text whole or dropped with its slot given back, each
+          # writer's in order, every slot free at the end (TSan).
+          make clean && make -j$(nproc) all
+          timeout 60 ./text_slots_test
+          make clean SANITIZER=undefined,address && make -j$(nproc) all SANITIZER=undefined,address
+          UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+             timeout 120 ./text_slots_test
+          make clean SANITIZER=thread && make -j$(nproc) all SANITIZER=thread
+          TSAN_OPTIONS=halt_on_error=1 timeout 120 ./text_slots_test
+          make clean
+          echo "[pass] text_slots_test"
+
       - name: Build and run keymaps_lut_test (ASan + UBSan)
         shell: bash
         working-directory: samples/input/keymaps_lut

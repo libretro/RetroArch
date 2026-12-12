@@ -2662,6 +2662,9 @@ static LRESULT CALLBACK cw_float_wndproc(HWND hwnd, UINT msg,
             win32_message_paint(hwnd);
             return result;
          }
+      case WM_ENTERIDLE:
+         win32_message_idle(hwnd);
+         break;
       case WM_ENTERSIZEMOVE:
       case WM_ENTERMENULOOP:
          win32_sizemove_enter(hwnd);
@@ -5601,6 +5604,9 @@ static LRESULT CALLBACK cw_wndproc(HWND hwnd, UINT msg,
       /* Dragging or sizing this window, or browsing its menu bar, runs
        * a modal loop on the run loop's thread exactly as the main window
        * does; same handling, no run loop access. */
+      case WM_ENTERIDLE:
+         win32_message_idle(hwnd);
+         break;
       case WM_ENTERSIZEMOVE:
       case WM_ENTERMENULOOP:
          win32_sizemove_enter(hwnd);

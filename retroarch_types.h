@@ -153,6 +153,8 @@ enum content_state_flags
    CONTENT_ST_FLAG_IS_INITED                  = (1 << 0),
    CONTENT_ST_FLAG_CORE_DOES_NOT_NEED_CONTENT = (1 << 1),
    CONTENT_ST_FLAG_PENDING_SUBSYSTEM_INIT     = (1 << 2),
+   /* The first content file was soft patched as it was read */
+   CONTENT_ST_FLAG_FIRST_PATCHED              = (1 << 3),
    CONTENT_ST_FLAG_DEFERRED_LOAD_PENDING      = (1 << 4)
 };
 
@@ -270,6 +272,8 @@ typedef struct content_file_info
    size_t data_size;
    bool file_in_archive;
    bool persistent_data;
+   /* data is another list's, which outlives this one: not freed */
+   bool data_borrowed;
 } content_file_info_t;
 
 typedef struct content_file_list

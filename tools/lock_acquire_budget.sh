@@ -128,8 +128,8 @@ measure record/drivers/record_ffmpeg.o  ffmpeg_thread
 
 # The frame and the batch, by their bodies. Neither takes a lock
 # today, and the reason to record that is how much runs under them.
-measure gfx/video_driver.o    video_driver_frame_inst
-measure audio/audio_driver.o  audio_driver_sample_batch_inst
+measure gfx/video_driver.o    video_driver_frame_present
+measure audio/audio_driver.o  audio_driver_batch_submit
 measure runloop.o             runloop_iterate
 
 # The Vulkan context. The emulated mailbox's two threads pass a

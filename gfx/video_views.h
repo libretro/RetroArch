@@ -188,6 +188,9 @@ typedef struct video_views_map
    struct retro_video_view views[RETRO_VIDEO_VIEWS_MAX];
    unsigned num_views;
    unsigned num_screens;
+   /* A session's merged map only: the console each view belongs to. */
+   unsigned num_units;
+   uint8_t unit[RETRO_VIDEO_VIEWS_MAX];
 } video_views_map_t;
 
 typedef struct video_screen_xr
@@ -304,6 +307,32 @@ typedef struct video_views_layout_params
 
 void video_views_layout(const video_views_layout_params_t *params,
       video_views_layout_t *out);
+
+/* A session frame packs its consoles' cells in the grid that shows them
+ * biggest in this area, the gap apart. */
+#define VIDEO_VIEWS_SESSION_GAP 2
+#define VIDEO_VIEWS_SESSION_AREA VIDEO_SCALE_PACK(1920, 1080)
+
+/* The frame @units cells of @cell_dims pack into, and each cell's
+ * origin, VIDEO_POS_PACK'd, in @origins. */
+void video_views_session_cells(unsigned units, unsigned cell_dims,
+      unsigned *frame_dims, unsigned *origins);
+
+/* The maps of @units consoles as one, in console order: each view moved
+ * to its cell, screens counted on and unit[] set. A console without a
+ * map shows its whole frame at its entry in @aspects (NULL or 0: the
+ * view's own). False, with @out emptied, past RETRO_VIDEO_VIEWS_MAX
+ * views or screens. */
+bool video_views_merge(video_views_map_t *out,
+      const video_views_map_t *maps, const unsigned *frame_dims,
+      const float *aspects, const unsigned *origins, unsigned units);
+
+/* A point normalised to the frame as pointers read it, moved into
+ * @unit's own frame (@origin, @unit_dims) when it lies in one of that
+ * console's views; false, leaving it, otherwise. */
+bool video_views_unit_point(const video_views_map_t *map, unsigned unit,
+      unsigned origin, unsigned unit_dims, unsigned frame_dims,
+      int16_t *x, int16_t *y);
 
 /* The size the menu and widgets lay out at: one eye's UI size when
  * @layout draws the UI per eye, else @dims. NULL is a frame drawn

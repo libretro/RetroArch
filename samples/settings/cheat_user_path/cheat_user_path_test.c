@@ -60,6 +60,8 @@ bool *audio_get_bool_ptr(enum audio_action action) { return &test_bool; }
 bool *video_driver_get_threaded(void) { return &test_bool; }
 void audio_set_float(enum audio_action action, float val) { }
 void config_read_keybinds_conf(void *data) { }
+/* no session is pending */
+void core_session_names(void) { }
 void dir_set(enum rarch_dir_type type, const char *path) { }
 bool fill_pathname_application_data(char *s, size_t len) { return false; }
 enum retro_language frontend_driver_get_user_language(void)

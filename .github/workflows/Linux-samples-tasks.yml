@@ -14,6 +14,7 @@ on:
       - 'samples/frontend/android_second_surface/**'
       - 'samples/menu/dirwalk/**'
       - 'samples/playlist/playlist_parity_test.c'
+      - 'samples/runloop/autosave_snapshot/**'
       - 'samples/tasks/autodetect_handoff/**'
       - 'samples/tasks/bluetooth_scan/**'
       - 'samples/tasks/bps_patch/**'
@@ -67,6 +68,7 @@ on:
       - 'samples/frontend/android_second_surface/**'
       - 'samples/menu/dirwalk/**'
       - 'samples/playlist/playlist_parity_test.c'
+      - 'samples/runloop/autosave_snapshot/**'
       - 'samples/tasks/autodetect_handoff/**'
       - 'samples/tasks/bluetooth_scan/**'
       - 'samples/tasks/bps_patch/**'
@@ -1267,6 +1269,9 @@ jobs:
              UBSAN_OPTIONS=print_stacktrace=1 timeout 600 \
              ./image_decode_slice_test
           echo "[pass] image_decode_slice_test (ASan)"
+          make clean && make -j$(nproc) all EXTRA_CFLAGS="-DHAVE_MMAP -DDT_STRICT"
+          timeout 600 ./image_decode_slice_test
+          echo "[pass] embedded artwork with protected skipped audio pages"
 
       - name: Build and run scan_begin_budget_test (plain, ASan + UBSan, TSan)
         shell: bash
@@ -1402,6 +1407,22 @@ jobs:
           rm -rf "$scan_root"
           make clean
           echo "[pass] database_scan_test (ASan)"
+
+      - name: Build and run core_updater_info_test (ASan + UBSan)
+        shell: bash
+        working-directory: samples/tasks/database
+        run: |
+          set -eu
+          # The system name core_info.c reads for the Core Downloader's
+          # entries: manufacturer and system joined, and the cases
+          # where the manufacturer is left out or no system is named.
+          make clean SANITIZER=address,undefined && make -j"$(nproc)" core_updater_info_test SANITIZER=address,undefined
+          info_root="$(mktemp -d)"
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1 \
+             ./core_updater_info_test "$info_root"
+          rm -rf "$info_root"
+          make clean
+          echo "[pass] core_updater_info_test (ASan)"
 
       - name: Build and run database_scan_test (TSan, no threads, no readers)
         shell: bash
@@ -2089,6 +2110,29 @@ jobs:
           ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1 \
              timeout 300 ./save_state_io_test_rzip conc
           echo "[pass] save_state_io_test_rzip (ASan)"
+
+      - name: Build and run autosave_snapshot_test (plain, ASan + UBSan, TSan)
+        shell: bash
+        working-directory: samples/runloop/autosave_snapshot
+        run: |
+          set -eu
+          # save.c compiled whole: the autosave thread's SRAM snapshots
+          # against stub streams that stall and fail, then a session's
+          # consoles each writing and loading their own SRAM file
+          # (" (P2)") on disk.
+          make clean && make -j$(nproc) all
+          test -x autosave_snapshot_test
+          timeout 120 ./autosave_snapshot_test
+          echo "[pass] autosave_snapshot_test"
+          make clean SANITIZER=address,undefined && make -j$(nproc) all SANITIZER=address,undefined
+          ASAN_OPTIONS=detect_leaks=1:detect_stack_use_after_return=1 \
+             UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 timeout 300 \
+             ./autosave_snapshot_test
+          echo "[pass] autosave_snapshot_test (ASan)"
+          make clean SANITIZER=thread && make -j$(nproc) all SANITIZER=thread
+          TSAN_OPTIONS=halt_on_error=1 timeout 300 ./autosave_snapshot_test
+          make clean
+          echo "[pass] autosave_snapshot_test (TSan)"
 
       - name: ccache statistics
         if: ${{ !cancelled() }}

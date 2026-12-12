@@ -297,6 +297,42 @@ bool retro_eventcount_commit_wait_timeout(retro_eventcount_t *ec,
 #endif
 
 /**
+ * retro_eventcount_commit_wait_deadline:
+ * @ec         : object to block on.
+ * @key        : value returned by the matching prepare_wait().
+ * @timeout_us : how long to block for, in microseconds, as for
+ *               retro_eventcount_commit_wait_timeout().
+ *
+ * As retro_eventcount_commit_wait_timeout(), without the spin before
+ * the kernel's wait: the waiter parks at once.  For a waiter whose bound
+ * is the point - one waiting for a time it already knows, which a
+ * notify only gives a reason to look again - and for whom being woken
+ * microseconds sooner is worth nothing; the spin there is only CPU
+ * burnt.  Where the backend has no spin the two are the same call.
+ *
+ * @return as retro_eventcount_commit_wait_timeout().
+ */
+#ifndef RETRO_DISABLE_HOST_CLOCK
+bool retro_eventcount_commit_wait_deadline(retro_eventcount_t *ec,
+      int key, int64_t timeout_us);
+#endif
+
+/**
+ * retro_eventcount_timeout_precise:
+ *
+ * @return whether a bounded wait (retro_eventcount_commit_wait_timeout)
+ * ends at its bound, give or take the scheduler's wake-up, rather than
+ * on the system timer's tick.  False only on Windows without a high
+ * resolution waitable timer (before Windows 10 1803), or where no
+ * sleep tier resolved, whose waits end on a tick of up to 15.6 ms; a
+ * caller that needs the bound kept there waits by other means.  On
+ * Windows it is only meaningful after the first retro_eventcount_init().
+ */
+#ifndef RETRO_DISABLE_HOST_CLOCK
+bool retro_eventcount_timeout_precise(void);
+#endif
+
+/**
  * retro_eventcount_spin_iters:
  *
  * @return how many times a waiter polls eventcount state before it

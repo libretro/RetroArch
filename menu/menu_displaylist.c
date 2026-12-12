@@ -26,6 +26,7 @@
 #include <array/rbuf.h>
 #include <lists/file_list.h>
 #include <lists/dir_list.h>
+#include <retro_dirent.h>
 #include <file/file_path.h>
 #include <file/archive_file.h>
 #include <playlists/label_sanitization.h>
@@ -8289,34 +8290,6 @@ static void menu_displaylist_keep_plays_as_row(
       menu->plays_as_row = PLAYS_AS_ROW_HEADSET;
 }
 
-#ifdef HAVE_NETWORKING
-/* Put the cursor back on the Content Downloader directory the user
- * just backed out of.  Called for both the stack push and the rebuild
- * that follows the download, hence clearing the name on a match only:
- * the push has nothing to match against yet. */
-static void menu_displaylist_restore_core_content_dir(
-      struct menu_state *menu_st, file_list_t *list)
-{
-   size_t i;
-   menu_handle_t *menu = menu_st->driver_data;
-
-   if (!list || !menu || !menu->core_content_dir[0])
-      return;
-
-   for (i = 0; i < list->size; i++)
-   {
-      if (!string_is_equal(list->list[i].path, menu->core_content_dir))
-         continue;
-
-      menu_st->selection_ptr    = i;
-      if (menu_st->driver_ctx && menu_st->driver_ctx->navigation_set)
-         menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
-      menu->core_content_dir[0] = '\0';
-      break;
-   }
-}
-#endif
-
 bool menu_displaylist_process(menu_displaylist_info_t *info)
 {
 #ifdef HAVE_NETWORKING
@@ -8380,18 +8353,13 @@ bool menu_displaylist_process(menu_displaylist_info_t *info)
 #endif
    }
 
-   if (info_flags & MD_FLAG_NEED_REFRESH)
-      menu_displaylist_refresh(menu_st, info_list);
-
+   /* Clear before the refresh clamps: clamping a stale cursor first
+    * would animate the driver towards the last entry. */
    if (info_flags & MD_FLAG_NEED_CLEAR)
       menu_st->selection_ptr = 0;
 
-#ifdef HAVE_NETWORKING
-   /* When going back from the online updater core content,
-    * make sure we restore the active core content selection. */
-   if (string_is_equal(info->label,  MENU_ENUM_LABEL_DEFERRED_CORE_CONTENT_DIRS_LIST_STR))
-      menu_displaylist_restore_core_content_dir(menu_st, info_list);
-#endif
+   if (info_flags & MD_FLAG_NEED_REFRESH)
+      menu_displaylist_refresh(menu_st, info_list);
 
    if (info_flags & MD_FLAG_NEED_PUSH)
    {
@@ -16124,6 +16092,52 @@ static unsigned menu_displaylist_build_shader_parameter(
 }
 
 #ifdef HAVE_NETWORKING
+#ifdef HAVE_NETWORKING
+/* The order file_list_sort_on_alt() leaves a list in */
+static int menu_displaylist_downloaded_cmp(const void *key, const void *elem)
+{
+   const struct item_file *e = (const struct item_file*)elem;
+   return strcasecmp((const char*)key, e->alt ? e->alt : e->path);
+}
+
+/* Marks with "[#]" each of the first @count entries of the sorted
+ * @list that names a file already in @dir.  One read of the folder
+ * rather than a stat() of every entry: a category lists hundreds of
+ * files and most folders hold none of them, or do not exist at all,
+ * and on Android a stat through SAF is a round trip each. */
+static void menu_displaylist_mark_downloaded(file_list_t *list,
+      size_t count, const char *dir)
+{
+   struct RDIR *rdir;
+
+   if (!count || !(rdir = retro_opendir_include_hidden(dir, true)))
+      return;
+
+   while (retro_readdir(rdir) > 0)
+   {
+      const struct item_file *hit;
+      size_t i;
+      const char *name = retro_dirent_get_name(rdir);
+
+      if (!name || !*name || !(hit = (const struct item_file*)bsearch(
+               name, list->list, count, sizeof(list->list[0]),
+               menu_displaylist_downloaded_cmp)))
+         continue;
+
+      /* The sort ignores case; the name has to match exactly, and
+       * may sit anywhere in a run of names equal but for case */
+      i = (size_t)(hit - list->list);
+      while (i > 0 && !menu_displaylist_downloaded_cmp(name, &list->list[i - 1]))
+         i--;
+      for (; i < count && !menu_displaylist_downloaded_cmp(name, &list->list[i]); i++)
+         if (list->list[i].path && string_is_equal(list->list[i].path, name))
+            file_list_set_label_at_offset(list, i, "[#]");
+   }
+
+   retro_closedir(rdir);
+}
+#endif
+
 static size_t print_buf_lines(file_list_t *list, const char *label,
       char *s, size_t len, enum msg_file_type type, bool append)
 {
@@ -17540,9 +17554,6 @@ static bool menu_displaylist_ctl_internal(
                /* Mark entries with "[#]" if the file already exists in the
                 * download directory (core assets folder + category sub-folder). */
                {
-                  /* '<core assets>/<category>/' is written once and each
-                   * entry's file name after it, in place */
-                  char chk_path[PATH_MAX_LENGTH];
                   const char *core_assets = settings->paths.directory_core_assets;
                   const char *category    = NULL;
 
@@ -17551,20 +17562,11 @@ static bool menu_displaylist_ctl_internal(
 
                   if (category && *category)
                   {
-                     size_t i;
-                     size_t _len;
+                     char chk_path[PATH_MAX_LENGTH];
                      fill_pathname_join_special(chk_path, core_assets,
                            category, sizeof(chk_path));
-                     _len = fill_pathname_slash(chk_path, sizeof(chk_path));
-                     for (i = 0; i < count; i++)
-                     {
-                        const char *fname = info->list->list[i].path;
-                        if (!fname || !*fname)
-                           continue;
-                        strlcpy(chk_path + _len, fname, sizeof(chk_path) - _len);
-                        if (path_is_valid(chk_path))
-                           file_list_set_label_at_offset(info->list, i, "[#]");
-                     }
+                     menu_displaylist_mark_downloaded(info->list, count,
+                           chk_path);
                   }
                }
 
@@ -17582,16 +17584,24 @@ static bool menu_displaylist_ctl_internal(
             break;
          case DISPLAYLIST_CORE_CONTENT_DIRS:
             {
+               /* Back from a category finds its entries: the pop
+                * already restored the cursor */
                bool refresh = menu_displaylist_is_refresh(info->list,
-                     FILE_TYPE_DOWNLOAD_URL);
+                        FILE_TYPE_DOWNLOAD_URL)
+                     || menu_displaylist_is_refresh(info->list,
+                        FILE_TYPE_DOWNLOAD_CORE_CONTENT)
+                     || (     info->list->size
+                           && string_is_equal(info->list->list[0].label,
+                              MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY_STR));
 
                menu_entries_clear(info->list);
 #ifdef HAVE_NETWORKING
                /* The entries carry no label: the download action builds
                 * '<assets>/cores/<entry>' itself, so no per-entry copy
                 * of the base URL is made (an empty label is lent). */
-               if ((count = (unsigned)print_buf_lines(info->list, "", menu->core_buf,
-                           menu->core_len, FILE_TYPE_DOWNLOAD_URL, true)) == 0)
+               if ((count = (unsigned)print_buf_lines(info->list, "",
+                           menu->core_dirs_buf, menu->core_dirs_len,
+                           FILE_TYPE_DOWNLOAD_URL, true)) == 0)
                   menu_entries_append(info->list,
                         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ENTRIES_TO_DISPLAY),
                         MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY_STR,
@@ -20682,6 +20692,9 @@ static bool menu_displaylist_ctl_internal(
                               {
                                  char val_s[NAME_MAX_LENGTH];
                                  int val = i;
+                                 if (setting->enum_idx == MENU_ENUM_LABEL_VIDEO_HW_DECODE
+                                       && !video_driver_hw_decode_offered((unsigned)val))
+                                    continue;
                                  /* Mouse Index: the mice there are, and
                                   * the one chosen now whatever it is */
                                  if (     setting->enum_idx >= MENU_ENUM_LABEL_INPUT_MOUSE_INDEX

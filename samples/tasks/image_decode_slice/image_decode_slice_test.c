@@ -89,6 +89,8 @@
 #include "../../../gfx/gfx_display.h"
 #include "../../../gfx/gfx_surface.h"
 #include "../../../tasks/tasks_internal.h"
+#include "../../../tasks/task_file_transfer.h"
+#include "../../../tasks/task_image_art.h"
 
 /* ---- deterministic clock ----------------------------------------- */
 
@@ -323,6 +325,7 @@ static int test_fails;
 
 static int cb_done;
 static int cb_bad_image;
+static size_t art_read, art_total;
 
 /* An 8-bit PNG says so in every format field: a driver reads a stray
  * fp16 or pix10 as half floats or packed 10-bit and sizes the texture
@@ -342,7 +345,8 @@ static void image_loaded_cb(retro_task_t *task,
 {
    struct texture_image *img = (struct texture_image*)task_data;
    (void)task;
-   (void)user_data;
+   if (user_data)
+      nbio_xfer_progress((nbio_handle_t*)task->state, &art_read, &art_total);
    if (error || !img || img->width != FIX_W || img->height != FIX_H
          || !img->pixels || !image_format_fields_clear(img))
       cb_bad_image++;
@@ -442,6 +446,322 @@ static retro_time_t pump_and_measure(int expect, int skip,
    return worst;
 }
 
+static bool write_flac_art(void)
+{
+   uint8_t header[42], picture[36], copy[512];
+   FILE *png = fopen("slice_fixture.png", "rb");
+   FILE *flac;
+   long size;
+   size_t n;
+   if (!png) return false;
+   fseek(png, 0, SEEK_END); size = ftell(png); rewind(png);
+   flac = fopen("slice_art.flac", "wb");
+   if (!flac) { fclose(png); return false; }
+   memset(header, 0, sizeof(header));
+   memcpy(header, "fLaC", 4); header[7] = 34;
+   fwrite(header, 1, sizeof(header), flac);
+   memset(picture, 0, sizeof(picture));
+   picture[0] = 0x86;
+   picture[1] = (uint8_t)((size + 32) >> 16);
+   picture[2] = (uint8_t)((size + 32) >> 8);
+   picture[3] = (uint8_t)(size + 32);
+   put_be32(picture + 4, 3);
+   put_be32(picture + 32, (uint32_t)size);
+   fwrite(picture, 1, sizeof(picture), flac);
+   while ((n = fread(copy, 1, sizeof(copy), png)) != 0)
+      fwrite(copy, 1, n, flac);
+   fclose(png);
+   /* The decoder must finish from metadata, without touching this tail. */
+   fseek(flac, 8 * 1024 * 1024, SEEK_CUR); fputc(0, flac);
+   fclose(flac);
+   flac = fopen("slice_no_art.flac", "wb");
+   if (!flac) return false;
+   header[4] = 0x80;
+   fwrite(header, 1, sizeof(header), flac); fclose(flac);
+   return true;
+}
+
+static void flac_art_parser(void)
+{
+   uint8_t data[128];
+   task_image_art_t art;
+   size_t avail;
+   int result;
+   bool frontier = true;
+   memset(data, 0, sizeof(data));
+   memcpy(data, "fLaC", 4); data[7] = 34;
+   data[42] = 6; data[45] = 40;
+   put_be32(data + 46, 4); put_be32(data + 74, 8);
+   memcpy(data + 78, "\x89PNG\r\n\x1a\n", 8);
+   data[86] = 0x86; data[89] = 35;
+   put_be32(data + 90, 3); put_be32(data + 118, 3);
+   data[122] = 255; data[123] = 216; data[124] = 255;
+   memset(&art, 0, sizeof(art));
+   for (avail = 0; avail <= 125; avail++)
+   {
+      do { result = task_image_art_scan(&art, data, 125, avail); }
+      while (result == 2);
+      if (avail < 125 && result != 0) frontier = false;
+   }
+   CHECK(frontier, "artwork waits at the available byte frontier");
+   CHECK(result == 1 && art.offset == 122 && art.size == 3
+         && art.type == IMAGE_TYPE_JPEG, "front cover wins over an earlier picture without copying");
+   memset(&art, 0, sizeof(art));
+   data[42] = 0x86;
+   do { result = task_image_art_scan(&art, data, 86, 86); } while (result == 2);
+   CHECK(result == 1 && art.offset == 78 && art.size == 8,
+         "non-front artwork is a fallback");
+   memset(&art, 0, sizeof(art)); put_be32(data + 50, 0xffffffffu);
+   do { result = task_image_art_scan(&art, data, 86, 86); } while (result == 2);
+   CHECK(result == -1, "malformed picture lengths are rejected");
+   memset(&art, 0, sizeof(art));
+   CHECK(task_image_art_scan(&art, data, 3, 3) == -1, "truncated FLAC is rejected");
+   CHECK(task_image_art_path("album.FLAC") && !task_image_art_path("album.flac.png"),
+         "artwork suffix detection is case independent and exact");
+}
+
+
+static void art_put_le32(uint8_t *p, uint32_t v)
+{
+   p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8);
+   p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+
+static void art_put_sync(uint8_t *p, size_t v)
+{
+   p[0] = (uint8_t)((v >> 21) & 127); p[1] = (uint8_t)((v >> 14) & 127);
+   p[2] = (uint8_t)((v >> 7) & 127); p[3] = (uint8_t)(v & 127);
+}
+
+static bool art_write_id3(const uint8_t *png, size_t n, unsigned version, bool unsync)
+{
+   uint8_t tag[10], frame[10], *body;
+   size_t header = version == 2 ? 6 : 10, i, out = 0, bytes = n + 6;
+   char name[64];
+   FILE *f;
+   body = (uint8_t*)calloc(1, 2 * (n + 32));
+   if (!body) return false;
+   if (version == 2)
+   {
+      memcpy(frame, "PIC", 3); frame[3] = (uint8_t)(bytes >> 16);
+      frame[4] = (uint8_t)(bytes >> 8); frame[5] = (uint8_t)bytes;
+   }
+   else
+   {
+      bytes = n + 13;
+      memset(frame, 0, sizeof(frame)); memcpy(frame, "APIC", 4);
+      if (version == 4) art_put_sync(frame + 4, bytes);
+      else put_be32(frame + 4, (uint32_t)bytes);
+      if (unsync && version == 4) frame[9] = 2;
+   }
+   memcpy(body, frame, header);
+   if (version == 2) { memcpy(body + header + 1, "PNG", 3); body[header + 4] = 3; bytes = 6; }
+   else { memcpy(body + header + 1, "image/png", 9); body[header + 11] = 3; bytes = 13; }
+   memcpy(body + header + bytes, png, n);
+   bytes += header + n;
+   memset(tag, 0, sizeof(tag)); memcpy(tag, "ID3", 3); tag[3] = (uint8_t)version;
+   if (unsync)
+   {
+      uint8_t *encoded = (uint8_t*)malloc(2 * bytes);
+      if (!encoded) { free(body); return false; }
+      for (i = version == 4 ? header : 0; i < bytes; i++)
+      {
+         encoded[out++] = body[i];
+         if (body[i] == 255) encoded[out++] = 0;
+      }
+      if (version == 4)
+      {
+         art_put_sync(body + 4, out);
+         memmove(body + header, encoded, out); out += header;
+      }
+      else { memcpy(body, encoded, out); tag[5] = 128; }
+      free(encoded); bytes = out;
+   }
+   art_put_sync(tag + 6, bytes);
+   snprintf(name, sizeof(name), "slice_id3_%u_%u.mp3", version, unsync ? 1 : 0);
+   f = fopen(name, "wb");
+   if (!f) { free(body); return false; }
+   fwrite(tag, 1, 10, f); fwrite(body, 1, bytes, f);
+   fseek(f, 8 * 1024 * 1024, SEEK_CUR); fputc(0, f); fclose(f); free(body);
+   return true;
+}
+
+static void art_atom(FILE *f, const char *name, size_t n)
+{
+   uint8_t header[8];
+   put_be32(header, (uint32_t)n); memcpy(header + 4, name, 4);
+   fwrite(header, 1, 8, f);
+}
+
+static bool art_write_m4a(const uint8_t *png, size_t n, bool trailing)
+{
+   FILE *f = fopen(trailing ? "slice_tail.m4a" : "slice_head.m4a", "wb");
+   uint8_t zero[8] = {0};
+   size_t metadata = 8 * 6 + 4 + 8 + n;
+   if (!f) return false;
+   art_atom(f, "ftyp", 16); fwrite("M4A \0\0\0\0", 1, 8, f);
+   if (trailing)
+   {
+      art_atom(f, "mdat", 8 * 1024 * 1024);
+      fseek(f, 8 * 1024 * 1024 - 8, SEEK_CUR);
+   }
+   art_atom(f, "moov", metadata); art_atom(f, "udta", metadata - 8);
+   art_atom(f, "meta", metadata - 16); fwrite(zero, 1, 4, f);
+   art_atom(f, "ilst", metadata - 28); art_atom(f, "covr", metadata - 36);
+   art_atom(f, "data", n + 16); fwrite(zero, 1, 8, f); fwrite(png, 1, n, f);
+   if (!trailing) { fseek(f, 8 * 1024 * 1024, SEEK_CUR); fputc(0, f); }
+   fclose(f); return true;
+}
+
+static void art_ogg_packet(FILE *f, const uint8_t *packet, size_t n, unsigned sequence)
+{
+   bool continued = false;
+   do
+   {
+      uint8_t header[282];
+      size_t bytes = n > 65024 ? 65025 : n, segments = bytes / 255 + (bytes < 65025 ? 1 : 0), i;
+      memset(header, 0, sizeof(header)); memcpy(header, "OggS", 4);
+      header[5] = (uint8_t)(sequence == 0 ? 2 : continued ? 1 : 0);
+      art_put_le32(header + 14, 17); art_put_le32(header + 18, sequence++);
+      header[26] = (uint8_t)segments;
+      for (i = 0; i < segments; i++) header[27 + i] = (uint8_t)(i < bytes / 255 ? 255 : bytes % 255);
+      fwrite(header, 1, 27 + segments, f); fwrite(packet, 1, bytes, f);
+      packet += bytes; n -= bytes; continued = bytes == 65025;
+   } while (n || continued);
+}
+
+static bool art_write_ogg(const uint8_t *png, size_t n, bool opus, bool legacy)
+{
+   static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+   const char *key = legacy ? "COVERART=" : "METADATA_BLOCK_PICTURE=";
+   size_t keylen = strlen(key), raw = legacy ? n : n + 32, i, out = 0;
+   uint8_t *picture = (uint8_t*)calloc(1, raw), *tag;
+   size_t start = opus ? 8 : 7, b64 = 4 * ((raw + 2) / 3), total = start + 12 + keylen + b64;
+   FILE *f;
+   if (!picture) return false;
+   tag = (uint8_t*)calloc(1, total);
+   if (!tag) { free(picture); return false; }
+   if (!legacy) { put_be32(picture, 3); put_be32(picture + 28, (uint32_t)n); }
+   memcpy(picture + (legacy ? 0 : 32), png, n);
+   memcpy(tag, opus ? "OpusTags" : "\3vorbis", start);
+   art_put_le32(tag + start + 4, 1); art_put_le32(tag + start + 8, (uint32_t)(keylen + b64));
+   memcpy(tag + start + 12, key, keylen); out = start + 12 + keylen;
+   for (i = 0; i < raw; i += 3)
+   {
+      unsigned a = picture[i], b = i + 1 < raw ? picture[i + 1] : 0, c = i + 2 < raw ? picture[i + 2] : 0;
+      tag[out++] = alphabet[a >> 2]; tag[out++] = alphabet[((a & 3) << 4) | (b >> 4)];
+      tag[out++] = i + 1 < raw ? alphabet[((b & 15) << 2) | (c >> 6)] : '=';
+      tag[out++] = i + 2 < raw ? alphabet[c & 63] : '=';
+   }
+   f = fopen(opus ? legacy ? "slice_legacy.opus" : "slice_art.opus" : "slice_art.ogg", "wb");
+   if (!f) { free(picture); free(tag); return false; }
+   art_ogg_packet(f, (const uint8_t*)(opus ? "OpusHead" : "\1vorbis"), opus ? 8 : 7, 0);
+   art_ogg_packet(f, tag, total, 1);
+   fseek(f, 8 * 1024 * 1024, SEEK_CUR); fputc(0, f); fclose(f);
+   free(picture); free(tag); return true;
+}
+
+static void art_parser_edges(void)
+{
+   uint8_t data[256];
+   task_image_art_t art;
+   size_t avail, i;
+   int result;
+   bool frontier = true, bounded = true;
+   memset(data, 0, sizeof(data)); memcpy(data, "ID3\4", 4);
+   art_put_sync(data + 6, 48);
+   memcpy(data + 10, "APIC", 4); art_put_sync(data + 14, 14); data[19] = 2;
+   memcpy(data + 21, "x\0\4\0\xff\0\xd8\xff\0", 9);
+   /* Add enough bytes to distinguish a JPEG, with two APIC frames. */
+   memcpy(data + 34, "APIC", 4); art_put_sync(data + 38, 14); data[43] = 2;
+   memcpy(data + 45, "x\0\3\0\xff\0\xd8\xff\0", 9);
+   for (avail = 0; avail <= 58; avail++)
+   {
+      memset(&art, 0, sizeof(art));
+      do { result = task_image_art_scan(&art, data, 58, avail); } while (result == 2);
+      if (avail < 58 && result != 0) frontier = false;
+      if (avail == 58)
+         CHECK(result == 1 && art.type == IMAGE_TYPE_JPEG && art.payload == art.picture + 5,
+               "unsynchronised front APIC replaces owned fallback");
+      task_image_art_free(&art);
+   }
+   CHECK(frontier, "ID3 never reads beyond the resident prefix");
+   memset(&art, 0, sizeof(art)); data[14] = 128;
+   CHECK(task_image_art_scan(&art, data, 58, 58) == -1, "invalid syncsafe frame length rejected");
+   task_image_art_free(&art);
+   memset(data, 0, sizeof(data)); memcpy(data, "ID3\3", 4); data[5] = 64;
+   art_put_sync(data + 6, 4); put_be32(data + 10, 0xffffffffu);
+   memset(&art, 0, sizeof(art));
+   CHECK(task_image_art_scan(&art, data, 14, 14) == -1, "overflowing ID3 extended header rejected");
+   task_image_art_free(&art);
+   memset(data, 0, sizeof(data)); put_be32(data, 16); memcpy(data + 4, "ftypM4A ", 8);
+   put_be32(data + 16, 1); memcpy(data + 20, "moov", 4); memset(data + 24, 255, 8);
+   memset(&art, 0, sizeof(art));
+   do { result = task_image_art_scan(&art, data, 32, 32); } while (result == 2);
+   CHECK(result == -1, "overflowing extended MP4 atom rejected");
+   task_image_art_free(&art);
+   /* Deterministic malformed metadata must terminate without leaking scratch. */
+   for (i = 0; i < 4000; i++)
+   {
+      size_t j, len = 4 + i % 253, at = 0;
+      unsigned random = (unsigned)i + 1;
+      for (j = 0; j < len; j++) { random = random * 1664525u + 1013904223u; data[j] = (uint8_t)(random >> 24); }
+      if (i % 3 == 0) memcpy(data, "ID3", 3);
+      else if (i % 3 == 1) memcpy(data, "OggS", 4);
+      else if (len >= 8) memcpy(data + 4, "ftyp", 4);
+      memset(&art, 0, sizeof(art));
+      do { result = task_image_art_scan(&art, data, len, len); } while (result == 2 && ++at < 1000);
+      if (at >= 1000) bounded = false;
+      task_image_art_free(&art);
+   }
+   CHECK(bounded, "malformed metadata makes bounded progress");
+}
+
+static void music_art_formats(void)
+{
+   const char *paths[] = { "slice_id3_2_0.mp3", "slice_id3_3_0.mp3", "slice_id3_4_0.mp3",
+      "slice_id3_2_1.mp3", "slice_id3_3_1.mp3", "slice_id3_4_1.mp3",
+      "slice_head.m4a", "slice_tail.m4a", "slice_art.ogg", "slice_art.opus", "slice_legacy.opus" };
+   FILE *f = fopen("slice_fixture.png", "rb");
+   uint8_t *png;
+   long n;
+   size_t i;
+   if (!f) { CHECK(false, "PNG fixture exists"); return; }
+   fseek(f, 0, SEEK_END); n = ftell(f); rewind(f);
+   png = (uint8_t*)malloc((size_t)n);
+   if (!png) { fclose(f); CHECK(false, "fixture allocation"); return; }
+   CHECK(fread(png, 1, (size_t)n, f) == (size_t)n, "read PNG fixture"); fclose(f);
+   for (i = 2; i <= 4; i++)
+   {
+      CHECK(art_write_id3(png, (size_t)n, (unsigned)i, false), "ID3 fixture");
+      CHECK(art_write_id3(png, (size_t)n, (unsigned)i, true), "unsynchronised ID3 fixture");
+   }
+   CHECK(art_write_m4a(png, (size_t)n, false) && art_write_m4a(png, (size_t)n, true), "M4A head/tail fixtures");
+   CHECK(art_write_ogg(png, (size_t)n, false, false) && art_write_ogg(png, (size_t)n, true, false)
+         && art_write_ogg(png, (size_t)n, true, true), "multi-page Ogg artwork fixtures");
+   free(png);
+   for (i = 0; i < sizeof(paths) / sizeof(paths[0]); i++)
+   {
+      cb_done = cb_bad_image = 0;
+      CHECK(task_push_image_load(paths[i], false, 0, 0, image_loaded_cb, (void*)1), paths[i]);
+      pump_and_measure(1, 0, NULL);
+      CHECK(cb_done == 1 && cb_bad_image == 0, paths[i]);
+      if (i != 7)
+      {
+         long metadata;
+         f = fopen(paths[i], "rb");
+         fseek(f, 0, SEEK_END); metadata = ftell(f) - 8 * 1024 * 1024 - 1; fclose(f);
+         CHECK(art_read <= (size_t)metadata + 65536,
+               "metadata decoding stops reads before the audio tail");
+      }
+   }
+   set_seen = set_good = set_null = set_probe_still = 0;
+   CHECK(task_push_image_load_set(paths, NULL, 11, 0, 0, 0, set_item_cb, 89), "all artwork formats batched");
+   set_pump();
+   CHECK(set_seen == 11 && set_good == 11 && set_null == 0, "all batched artwork formats decode");
+   for (i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) remove(paths[i]);
+}
+
 int main(void)
 {
    if (!write_fixture_png("slice_fixture.png"))
@@ -450,6 +770,8 @@ int main(void)
       return 1;
    }
 
+   flac_art_parser();
+   CHECK(write_flac_art(), "embedded artwork fixtures created");
    task_queue_init(false, NULL);   /* the regular gather is the unit */
 
    /* ---- eight concurrent decodes: bounded, not multiplied ---- */
@@ -526,8 +848,29 @@ int main(void)
       CHECK(!task_image_set_tag(NULL, &tag), "a set tag is only a set's");
    }
 
+   cb_done = cb_bad_image = 0;
+   CHECK(!task_push_image_load("slice_audio.wav", false, 0, 0, image_loaded_cb, NULL),
+         "unsupported artwork does not queue an audio-file read");
+   CHECK(task_push_image_load("slice_art.flac", false, 0, 0, image_loaded_cb, (void*)1),
+         "embedded artwork load queued");
+   pump_and_measure(1, 0, NULL);
+   CHECK(cb_done == 1 && cb_bad_image == 0, "single artwork task decodes the embedded PNG");
+   CHECK(art_read < art_total / 2, "artwork load never reads the audio tail");
+   {
+      const char *paths[4] = { "slice_art.flac", "slice_no_art.flac",
+         "slice_art.flac", "no_such_file.flac" };
+      set_seen = set_good = set_null = set_probe_still = 0;
+      CHECK(task_push_image_load_set(paths, NULL, 4, 0, 0, 0, set_item_cb, 88),
+            "embedded artwork set queued");
+      set_pump();
+      CHECK(set_seen == 4 && set_good == 2 && set_null == 2,
+            "batched artwork decodes; missing artwork stays empty");
+   }
+   art_parser_edges();
+   music_art_formats();
    task_queue_deinit();
    remove("slice_fixture.png");
+   remove("slice_art.flac"); remove("slice_no_art.flac");
 
    if (test_fails)
    {

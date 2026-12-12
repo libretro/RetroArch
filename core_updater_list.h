@@ -67,6 +67,10 @@ typedef struct
     * NULL when the info file has none */
    char *licenses;
    char *supported_extensions;
+   /* "<manufacturer> <systemname>", or the system name alone, as
+    * core_updater_info_t's; not core_info_t's systemname, which never
+    * has the manufacturer.  NULL when the info file names no system */
+   char *system_name;
    /* Installed core's size and modification time, as the libretro
     * directory walk of an installed-only parse saw them; valid only
     * when local_metadata is set */

@@ -71,6 +71,7 @@ case $(dpkg --print-architecture) in
    *) main=ports.ubuntu.com/ubuntu-ports ;;
 esac
 main_archive=0
+sources_written=0
 use_main_archive() {
    for f in "${APT_SOURCES_LIST:-/etc/apt/sources.list}" "${APT_SOURCES_DIR:-/etc/apt/sources.list.d}"/*; do
       [ -f "$f" ] || continue
@@ -89,6 +90,34 @@ if [ -f "$cache/lists/.complete-v2" ] \
    exit 0
 fi
 
+# Some runners of a runner image come up with an empty ubuntu.sources:
+# apt then reads only packages.microsoft.com and nothing of Ubuntu's
+# resolves (actions/runner-images#15501). The image's own sources are
+# written back then.
+ubuntu_lists() {
+   ls "$cache/lists" 2>/dev/null | grep -v '^packages\.microsoft\.com' \
+      | grep -q '_dists_[^_]*_main_binary-[^_]*_Packages'
+}
+write_ubuntu_sources() {
+   . /etc/os-release
+   sec=security.ubuntu.com/ubuntu
+   [ "$main" = archive.ubuntu.com/ubuntu ] || sec=$main
+   echo "apt-install.sh: no Ubuntu archive in the runner's sources; writing them for $VERSION_CODENAME."
+   printf '%s\n' \
+      "Types: deb" \
+      "URIs: https://$main/" \
+      "Suites: $VERSION_CODENAME $VERSION_CODENAME-updates $VERSION_CODENAME-backports" \
+      "Components: main universe restricted multiverse" \
+      "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg" \
+      "" \
+      "Types: deb" \
+      "URIs: https://$sec/" \
+      "Suites: $VERSION_CODENAME-security" \
+      "Components: main universe restricted multiverse" \
+      "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg" \
+      | sudo tee "${APT_SOURCES_DIR:-/etc/apt/sources.list.d}/ubuntu.sources" >/dev/null
+}
+
 # A source URI change invalidates the old list filenames. Do not combine
 # partial/stale indexes with a successful InRelease fetch and then report
 # ordinary packages as missing. Keep downloaded archives, rebuild the lists.
@@ -97,6 +126,13 @@ refresh_lists() {
    mkdir -p "$cache/lists/partial"
    for refresh_attempt in 1 2 3; do
       if sudo timeout -k 10 120 apt-get update -y $dirs $upd; then
+         if ! ubuntu_lists && [ $sources_written = 0 ]; then
+            write_ubuntu_sources
+            sources_written=1
+            sudo rm -rf "$cache/lists"
+            mkdir -p "$cache/lists/partial"
+            continue
+         fi
          if [ $main_archive = 1 ]; then
             touch "$cache/lists/.main-archive"
          fi
@@ -106,6 +142,7 @@ refresh_lists() {
       echo "apt-get update failed (attempt $refresh_attempt); retrying in 10s"
       sleep 10
    done
+   return 1
 }
 
 echo "apt-install.sh: refreshing the cache."

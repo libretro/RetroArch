@@ -227,6 +227,8 @@ static int h264_seek_regression(void)
       printf("Vulkan H.264 seeking %s: %s\n", cases[i].name, pass ? "PASS" : "FAIL");
       if (!pass) ok = 0;
    }
+   if (!h26x_decode_memory(stream_main_b_wrap, sizeof(stream_main_b_wrap),
+            60, "MP4", NULL)) ok = 0;
    return ok;
 }
 

@@ -29,6 +29,7 @@
 #ifdef HAVE_GL_PLANAR
 #include <string.h>
 #include <formats/image_yuv_blit.h>
+#include "video_import_color.h"
 #endif
 
 void gl_flush(void)
@@ -1178,19 +1179,28 @@ struct gl_planar_tex
    /* Chroma in one interleaved plane, and Cr first in it */
    bool interleaved;
    bool swap;
-   float coef[8];
+   float coef[8], hdr[4];
    bool deferred, materialized, linear, rgb_dirty;
 };
 
 /* Pixel centres, the chroma of a 2x2 block from the one sample it
  * shares - as exact as the CPU conversion at any size. CH reads the
  * two chroma channels of the interleaved plane. */
+#ifdef HAVE_GL_NVDEC
+static const char gl_planar_fs_hdr[] =
+   "#define float3 vec3\n#define float4 vec4\n"
+#include "../drivers_shader/video_hdr.inc"
+   "#undef float3\n#undef float4\n";
+#else
+static const char gl_planar_fs_hdr[] = "";
+#endif
 static const char gl_planar_fs_decl[] =
    "uniform sampler2D uY;\n"
    "uniform sampler2D uC0;\n"
    "uniform sampler2D uC1;\n"
    "uniform vec4 uSize;\n"
-   "uniform vec4 uCoef[2];\n";
+   "uniform vec4 uCoef[2];\n"
+   "uniform vec4 uHdr;\n";
 static const char gl_planar_fs_main[] =
    "void main()\n"
    "{\n"
@@ -1200,14 +1210,33 @@ static const char gl_planar_fs_main[] =
    "   vec2 c  = uCoef[1].z > 0.5 ? TEX(uC0, cc).CH\n"
    "           : vec2(TEX(uC0, cc).r, TEX(uC1, cc).r);\n"
    "   vec3 rgb;\n"
-   "   if (uCoef[1].w > 0.5)\n"
-   "      c = c.yx;\n"
-   "   c  -= vec2(128.0 / 255.0);\n";
+#ifdef HAVE_GL_NVDEC
+   "   if (uCoef[1].z >= 2.0)\n"
+   "   {\n"
+   "      vec3 raw = TEX(uY,(p+0.5)/uSize.xy).rgb;\n"
+   "      float scale = uCoef[1].z > 2.5 ? (uCoef[1].w > 0.5 ? 1023.0 : 1020.0) : 255.0;\n"
+   "      y=raw.x/scale; c=raw.yz/scale;\n"
+   "      c-=vec2(uCoef[1].z > 2.5 && uCoef[1].w > 0.5 ? 512.0/1023.0 : 128.0/255.0);\n"
+   "   }\n"
+   "   else\n"
+   "   {\n"
+   "      if (uCoef[1].w > 0.5) c=c.yx;\n"
+   "      c-=vec2(128.0/255.0);\n"
+   "   }\n"
+#else
+   "   if (uCoef[1].w > 0.5) c=c.yx;\n"
+   "   c-=vec2(128.0/255.0);\n"
+#endif
+   ;
 static const char gl_planar_fs_end[] =
    "   rgb = vec3(uCoef[0].x * y + uCoef[0].y)\n"
    "       + vec3(uCoef[0].z * c.y, uCoef[0].w * c.x + uCoef[1].x * c.y,\n"
    "              uCoef[1].y * c.x);\n"
-   "   OUT = vec4(clamp(rgb, 0.0, 1.0), 1.0);\n"
+#ifdef HAVE_GL_NVDEC
+   "   OUT = vec4(video_hdr_convert(rgb,uHdr), 1.0);\n"
+#else
+   "   OUT = vec4(clamp(rgb,0.0,1.0),1.0);\n"
+#endif
    "}\n";
 
 #if defined(HAVE_OPENGLES)
@@ -1258,7 +1287,7 @@ static GLuint gl_planar_shader(GLenum stage, const char **src,
 static bool gl_planar_init(gl_planar_t *p, bool core)
 {
    static const float tri[6] = { -1.0f, -1.0f, 3.0f, -1.0f, -1.0f, 3.0f };
-   const char *src[5];
+   const char *src[6];
    GLuint vs, fs;
    GLint ok = 0;
    if (p->prog)
@@ -1272,10 +1301,11 @@ static bool gl_planar_init(gl_planar_t *p, bool core)
    src[1] = core ? gl_planar_core_vs   : gl_planar_legacy_vs;
    vs     = gl_planar_shader(GL_VERTEX_SHADER, src, 2);
    src[1] = core ? gl_planar_core_fs   : gl_planar_legacy_fs;
-   src[2] = gl_planar_fs_decl;
-   src[3] = gl_planar_fs_main;
-   src[4] = gl_planar_fs_end;
-   fs     = gl_planar_shader(GL_FRAGMENT_SHADER, src, 5);
+   src[2] = gl_planar_fs_hdr;
+   src[3] = gl_planar_fs_decl;
+   src[4] = gl_planar_fs_main;
+   src[5] = gl_planar_fs_end;
+   fs     = gl_planar_shader(GL_FRAGMENT_SHADER, src, 6);
    if (vs && fs && (p->prog = glCreateProgram()))
    {
       glAttachShader(p->prog, vs);
@@ -1300,6 +1330,7 @@ static bool gl_planar_init(gl_planar_t *p, bool core)
    p->loc[2] = glGetUniformLocation(p->prog, "uC1");
    p->loc[3] = glGetUniformLocation(p->prog, "uSize");
    p->loc[4] = glGetUniformLocation(p->prog, "uCoef");
+   p->loc[5] = glGetUniformLocation(p->prog, "uHdr");
    glGenBuffers(1, &p->vbo);
    {
       GLint prev = 0;
@@ -1511,6 +1542,7 @@ static bool gl_planar_draw(gl_planar_t *p, gl_planar_tex_t *t,
    glUniform1i(p->loc[2], 2);
    glUniform4fv(p->loc[3], 1, size);
    glUniform4fv(p->loc[4], 2, coef);
+   glUniform4fv(p->loc[5], 1, t->hdr);
 #ifdef GL_PLANAR_HAVE_VAO
    if (core)
       glBindVertexArray(p->vao);
@@ -1671,6 +1703,33 @@ static unsigned gl_planar_load_internal(gl_planar_t *p, const struct texture_ima
    t->next = p->list;
    p->list = t;
    return t->tex;
+}
+
+bool gl_planar_convert_packed(gl_planar_t *p, unsigned source, unsigned target,
+      unsigned fbo, unsigned width, unsigned height, unsigned pixfmt,
+      unsigned yuv, const video_color_metadata_t *color, bool fp16, bool core)
+{
+#ifndef HAVE_GL_NVDEC
+   (void)p; (void)source; (void)target; (void)fbo; (void)width; (void)height;
+   (void)pixfmt; (void)yuv; (void)color; (void)fp16; (void)core;
+   return false;
+#else
+   gl_planar_tex_t borrowed;
+   float k[6];
+   if (!source || !target || !fbo || !width || !height
+         || (pixfmt != IMAGE_PIXFMT_YUV8_FP16 && pixfmt != IMAGE_PIXFMT_YUV10_FP16)
+         || !gl_planar_init(p, core)) return false;
+   memset(&borrowed, 0, sizeof(borrowed));
+   if (!video_import_color(&yuv, color, k, borrowed.hdr)) return false;
+   if (fp16) borrowed.hdr[3] = -1.0f;
+   borrowed.w = width; borrowed.h = height; borrowed.fbo = fbo;
+   /* All three samplers name complete storage; packed mode only reads uY. */
+   borrowed.plane[0] = borrowed.plane[1] = borrowed.plane[2] = source;
+   memcpy(borrowed.coef, k, sizeof(k));
+   borrowed.coef[6] = pixfmt == IMAGE_PIXFMT_YUV10_FP16 ? 3.0f : 2.0f;
+   borrowed.coef[7] = (yuv & IMAGE_YUV_FLAG_FULL_RANGE) ? 1.0f : 0.0f;
+   return gl_planar_draw(p, &borrowed, NULL, target);
+#endif
 }
 
 unsigned gl_planar_load(gl_planar_t *p, const struct texture_image *ti,

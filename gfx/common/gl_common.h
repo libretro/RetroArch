@@ -166,8 +166,14 @@ void gl_sw_fb_free(gl_frame_mem_t *fm, gl_sw_fb_t *sw);
 #include <stdint.h>
 #include <boolean.h>
 #include <formats/image.h>
+#include <formats/video_color.h>
 
 #define HAVE_GL_PLANAR
+#if defined(_WIN32) && !defined(__WINRT__) && !defined(HAVE_OPENGLES) \
+      && (defined(HAVE_D3D11) || defined(HAVE_D3D12)) \
+      && (defined(HAVE_RMP4) || defined(HAVE_RWEBM))
+#define HAVE_GL_NVDEC
+#endif
 
 typedef struct gl_planar_tex gl_planar_tex_t;
 
@@ -179,7 +185,7 @@ typedef struct
    unsigned prog;
    unsigned vbo;
    unsigned vao;
-   int loc[5];       /* uY, uC0, uC1, uSize, uCoef */
+   int loc[6];       /* uY, uC0, uC1, uSize, uCoef, uHdr */
    unsigned draw_prog, draw_vbo, draw_vao;
    int draw_loc[8];
    uint8_t flags;    /* GL_PLANAR_* */
@@ -198,6 +204,12 @@ typedef struct
  * is. */
 unsigned gl_planar_load(gl_planar_t *p, const struct texture_image *ti,
       bool linear, bool core);
+
+/* Convert a borrowed packed-YUV GPU texture into caller-owned RGB storage.
+ * Names and commands belong to the current context; the caller owns fencing. */
+bool gl_planar_convert_packed(gl_planar_t *p, unsigned source, unsigned target,
+      unsigned fbo, unsigned width, unsigned height, unsigned pixfmt,
+      unsigned yuv, const video_color_metadata_t *color, bool fp16, bool core);
 
 /* The next frame into a texture gl_planar_load made; false when @tex
  * is not one or the frame does not fit it */

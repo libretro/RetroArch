@@ -35,7 +35,11 @@ typedef void *HWND;
 #define DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING 2048U
 #define DXGI_USAGE_RENDER_TARGET_OUTPUT 0x20U
 #define DXGI_MWA_NO_ALT_ENTER 2U
-enum { DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_R8G8B8A8_UNORM = 28 };
+typedef enum
+{
+   DXGI_FORMAT_UNKNOWN,
+   DXGI_FORMAT_R8G8B8A8_UNORM = 28
+} DXGI_FORMAT;
 enum { DXGI_SWAP_EFFECT_DISCARD = 0, DXGI_SWAP_EFFECT_FLIP_DISCARD = 4 };
 enum { DXGI_MODE_SCANLINE_ORDER_UNSPECIFIED = 0 };
 enum { DXGI_MODE_SCALING_UNSPECIFIED = 0 };
@@ -50,7 +54,8 @@ enum { DXGI_MODE_SCALING_UNSPECIFIED = 0 };
 typedef struct
 {
    struct { UINT Numerator, Denominator; } RefreshRate;
-   UINT Width, Height, Format, ScanlineOrdering, Scaling;
+   UINT Width, Height, ScanlineOrdering, Scaling;
+   DXGI_FORMAT Format;
 } DXGI_MODE_DESC;
 typedef struct
 {
@@ -218,7 +223,7 @@ static HRESULT fake_present(DXGISwapChain chain, UINT interval, UINT flags)
    return dx.present_hr;
 }
 static HRESULT fake_resize(DXGISwapChain chain, UINT count, UINT w, UINT h,
-      UINT format, UINT flags)
+      DXGI_FORMAT format, UINT flags)
 {
    dx.resizes++;
    dx.resize_flags = flags;
@@ -481,7 +486,7 @@ static void run_frame(bool views, d3d11_chain_t *const *main_chains,
    memset(&src, 0, sizeof(src));
    src.direct = direct;
    fe.create  = 1u << 1;
-   d3d11_windows_draw(&d3d11, &info, views, main_chains, &src);
+   d3d11_windows_draw(&d3d11, &info, views, main_chains, &src, 0);
 }
 
 int main(void)

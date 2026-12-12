@@ -124,6 +124,9 @@ typedef struct
    char *description;
    char *licenses;
    char *supported_extensions;
+   /* "<manufacturer> <systemname>", or the system name alone;
+    * NULL when the info file names no system */
+   char *system_name;
    bool is_experimental;
 } core_updater_info_t;
 
@@ -159,14 +162,14 @@ void core_info_list_get_supported_cores(core_info_list_t *list,
 size_t core_info_list_get_display_name(core_info_list_t *list,
       const char *core_path, char *s, size_t len);
 
-/* Returns core_info parameters required for
- * core updater tasks, read from specified file.
- * Returned core_updater_info_t object must be
- * freed using core_info_free_core_updater_info();
- * a caller may take its strings, leaving NULL.
- * Returns NULL if 'path' is invalid. */
-core_updater_info_t *core_info_get_core_updater_info(const char *info_path);
-void core_info_free_core_updater_info(core_updater_info_t *info);
+/* Reads the core_info parameters core updater tasks need from
+ * @info_path into the caller's @info (no allocation of the struct).
+ * A caller may take its strings, leaving NULL;
+ * core_info_clear_core_updater_info() frees the rest.
+ * Returns false, with @info zeroed, if the file cannot be read. */
+bool core_info_get_core_updater_info(const char *info_path,
+      core_updater_info_t *info);
+void core_info_clear_core_updater_info(core_updater_info_t *info);
 
 core_info_t *core_info_get(core_info_list_t *list, size_t i);
 
