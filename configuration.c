@@ -10801,6 +10801,7 @@ bool config_save_file(const char *path)
 #ifdef HAVE_LANGEXTRA
             unsigned saved_user_language = *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE);
 #endif
+            bool saved_video_threaded    = *video_driver_get_threaded();
 
             /* Populate the local defaults struct directly: config_st
              * stays what every other thread's config_get_ptr() returns,
@@ -10809,6 +10810,11 @@ bool config_save_file(const char *path)
              * or the controllers' profiles is copied aside and put back:
              * a bind's default is asked for where it is compared. */
             config_set_defaults(defaults);
+
+            /* video_threaded is backed by the video driver state rather
+             * than settings_t, so config_set_defaults() resets the live
+             * value as well. Put it back. */
+            video_driver_set_threaded(saved_video_threaded);
 
 #ifdef HAVE_LANGEXTRA
             /* Restore user_language global, clobbered by config_set_defaults. */
@@ -11428,7 +11434,9 @@ bool config_save_file(const char *path)
          {
             /* In minimal mode, only save if value differs from default */
             if (   !minimal
-                || *bool_settings[i].ptr != *bool_defaults[i].ptr)
+                || *bool_settings[i].ptr != (bool_defaults[i].ptr == bool_settings[i].ptr
+                      ? bool_settings[i].def
+                      : *bool_defaults[i].ptr))
             {
                config_set_string(conf, bool_settings[i].ident,
                      *bool_settings[i].ptr
