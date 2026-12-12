@@ -791,6 +791,7 @@ extern const struct msg_hash_us_lbl_blob_s msg_hash_us_lbl_blob;
 #define MENU_ENUM_LABEL_GOTO_VIDEO_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_GOTO_VIDEO)
 #define MENU_ENUM_LABEL_GOTO_EXPLORE_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_GOTO_EXPLORE)
 #define MENU_ENUM_LABEL_GOTO_CONTENTLESS_CORES_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_GOTO_CONTENTLESS_CORES)
+#define MENU_ENUM_LABEL_MARK_COMPLETE_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_MARK_COMPLETE)
 #define MENU_ENUM_LABEL_RENAME_ENTRY_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_RENAME_ENTRY)
 #define MENU_ENUM_LABEL_QUICK_MENU_START_RECORDING_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_QUICK_MENU_START_RECORDING)
 #define MENU_ENUM_LABEL_QUICK_MENU_START_STREAMING_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_QUICK_MENU_START_STREAMING)
@@ -2639,6 +2640,7 @@ extern const struct msg_hash_us_lbl_blob_s msg_hash_us_lbl_blob;
 #define MENU_ENUM_LABEL_GOTO_VIDEO_STR "goto_video"
 #define MENU_ENUM_LABEL_GOTO_EXPLORE_STR "goto_explore"
 #define MENU_ENUM_LABEL_GOTO_CONTENTLESS_CORES_STR "goto_contentless_cores"
+#define MENU_ENUM_LABEL_MARK_COMPLETE_STR "mark_complete"
 #define MENU_ENUM_LABEL_RENAME_ENTRY_STR "rename_entry"
 #define MENU_ENUM_LABEL_QUICK_MENU_START_RECORDING_STR "quick_menu_start_recording"
 #define MENU_ENUM_LABEL_QUICK_MENU_START_STREAMING_STR "quick_menu_start_streaming"

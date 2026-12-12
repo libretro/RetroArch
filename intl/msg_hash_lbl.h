@@ -3221,6 +3221,10 @@ MSG_HASH(
    "goto_contentless_cores"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_MARK_COMPLETE,
+   "mark_complete"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_RENAME_ENTRY,
    "rename_entry"
    )
