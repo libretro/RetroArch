@@ -38,9 +38,10 @@
 #
 # A console line's render=gl needs a harness built with HAVE_EGL=1, and
 # render=vulkan one built with HAVE_VULKAN=1. While a switch is off, its
-# scenario in unbuilt/ must exit 2 as those in bad/ do. No object is built
-# again when a switch, CC or SANITIZER changes: each set of them takes a
-# BUILD_DIR of its own.
+# scenario in unbuilt/ must exit 2 as those in bad/ do. HAVE_THREADS=1, the
+# default, builds the scheduler that refuses a link call from another
+# thread. No object is built again when a switch, CC or SANITIZER changes:
+# each set of them takes a BUILD_DIR of its own.
 #
 # check-gl, which check ends with when HAVE_EGL is 1, makes the six runs of
 # each scenario in gl/ on surfaceless EGL contexts. Such a scenario's first
@@ -102,6 +103,7 @@ endif
 
 HAVE_EGL    ?= 0
 HAVE_VULKAN ?= 0
+HAVE_THREADS ?= 1
 GPU_DRIVER  ?= software
 HARNESS_DEFINES :=
 HARNESS_HEADERS := link_scenario.h link_console.h
@@ -177,6 +179,15 @@ HARNESS_HEADERS += link_vk.h
 HARNESS_DEFINES += -DHAVE_VULKAN
 else
 BAD_SCENARIOS   += ../scenarios/unbuilt/vulkan.scn
+endif
+THREAD_DEFINES  :=
+THREAD_LIBS     :=
+ifeq ($(HAVE_THREADS),1)
+LRC_SOURCES     += $(LRC)/rthreads/rthreads.c
+THREAD_DEFINES  := -DHAVE_THREADS
+ifeq ($(findstring mingw,$(TRIPLE)),)
+THREAD_LIBS     := -lpthread
+endif
 endif
 FAIL_SCENARIOS  := $(sort $(wildcard ../scenarios/fail/*.scn))
 UNTICK          := s/ stamp [0-9a-f]* landing [0-9a-f]*//
@@ -473,7 +484,7 @@ BASE_CFLAGS  := -O2 -g1 -I$(LRC)/include
 OWN_CFLAGS   := $(BASE_CFLAGS) -std=c89 -pedantic -Wall -Wextra -Werror \
                 -Wdeclaration-after-statement -Wframe-larger-than=4096
 LINK_CFLAGS  := $(BASE_CFLAGS) -std=c89 -pedantic -Wall -Wextra -Werror \
-                -Wdeclaration-after-statement
+                -Wdeclaration-after-statement $(THREAD_DEFINES)
 LIBCO_CFLAGS := $(BASE_CFLAGS) -std=c89 -Wall -Wextra -Werror \
                 -DLIBCO_MP -D_GNU_SOURCE -DHAVE_POSIX_MEMALIGN=1
 LRC_CFLAGS   := $(BASE_CFLAGS) -std=gnu99 -Wall -pedantic -DHAVE_DYNAMIC
@@ -507,7 +518,7 @@ $(OBJ_DIR)/%.o: $$(subst __/,../,$$*).c
 	$(CC) -c -o $@ $< $(FLAGS) $(SAN_FLAGS) $(CFLAGS)
 
 $(HARNESS): $(call obj,$(HARNESS_SOURCES) $(LINK_SOURCES) $(LIBCO_SOURCES) $(LRC_SOURCES))
-	$(CC) -o $@ $^ $(LDFLAGS) $(DL_LIBS) $(GPU_LIBS)
+	$(CC) -o $@ $^ $(LDFLAGS) $(DL_LIBS) $(GPU_LIBS) $(THREAD_LIBS)
 
 $(CORE): $(call obj,$(CORE_SOURCES))
 	$(CC) $(SHARED) -o $@ $^ $(LDFLAGS)
