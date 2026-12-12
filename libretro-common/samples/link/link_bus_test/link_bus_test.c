@@ -1326,6 +1326,24 @@ static void scale_matches_bit_loop(void)
          bad++;
    }
    CHECK(bad == 0);
+
+   /* Random landings whose product leaves 64 bits without saturating:
+    * t * r1 from 2^64 to r0 * 2^64, r0 of every width, one in eight with
+    * its top bit set */
+   bad = 0;
+   for (k = 0; k < 4096; k++)
+   {
+      uint64_t r0 = fx_rand_bits(&seed) | 2;
+      uint64_t r1 = fx_rand_bits(&seed) | 2;
+      uint64_t lo, hi;
+      if (!(k & 7))
+         r0 |= (uint64_t)1 << 63;
+      lo = top / r1 + 1;
+      hi = ref_scale(top, r0, r1, false);
+      if (hi > lo && !fx_scales_as_ref(lo + fx_rand(&seed) % (hi - lo), r0, r1))
+         bad++;
+   }
+   CHECK(bad == 0);
 }
 
 static void receivable_below_grant(void)

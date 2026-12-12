@@ -378,11 +378,77 @@ static void link_bus_mul(uint64_t a, uint64_t b, uint64_t *hi, uint64_t *lo)
    *hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
 }
 
+/* hi:lo / den and its remainder, for hi < den: a long division in 32-bit
+ * digits by den shifted until its top bit is set, each quotient digit
+ * guessed from den's high digit and corrected by its low one */
+static uint64_t link_bus_div(uint64_t hi, uint64_t lo, uint64_t den, uint64_t *rem)
+{
+   uint64_t d1, d0, l1, l0, q1, q0, rhat, mid;
+   unsigned s = 0;
+   if (!(den >> 32))
+   {
+      den <<= 32;
+      s    += 32;
+   }
+   if (!(den >> 48))
+   {
+      den <<= 16;
+      s    += 16;
+   }
+   if (!(den >> 56))
+   {
+      den <<= 8;
+      s    += 8;
+   }
+   if (!(den >> 60))
+   {
+      den <<= 4;
+      s    += 4;
+   }
+   if (!(den >> 62))
+   {
+      den <<= 2;
+      s    += 2;
+   }
+   if (!(den >> 63))
+   {
+      den <<= 1;
+      s    += 1;
+   }
+   if (s)
+   {
+      hi   = (hi << s) | (lo >> (64 - s));
+      lo <<= s;
+   }
+   d1   = den >> 32;
+   d0   = den & 0xFFFFFFFFUL;
+   l1   = lo >> 32;
+   l0   = lo & 0xFFFFFFFFUL;
+   q1   = hi / d1;
+   rhat = hi - q1 * d1;
+   while ((q1 >> 32) || q1 * d0 > ((rhat << 32) | l1))
+   {
+      q1--;
+      if ((rhat += d1) >> 32)
+         break;
+   }
+   mid  = (hi << 32) + l1 - q1 * den;
+   q0   = mid / d1;
+   rhat = mid - q0 * d1;
+   while ((q0 >> 32) || q0 * d0 > ((rhat << 32) | l0))
+   {
+      q0--;
+      if ((rhat += d1) >> 32)
+         break;
+   }
+   *rem = ((mid << 32) + l0 - q0 * den) >> s;
+   return (q1 << 32) | q0;
+}
+
 /* t * num / den, rounded down or, with up, up; saturates at LINK_BUS_TICK_MAX */
 static uint64_t link_bus_scale(uint64_t t, uint64_t num, uint64_t den, bool up)
 {
-   uint64_t hi, lo, q = 0, r;
-   int i;
+   uint64_t hi, lo, q, r;
    if (num == den && den)
       return t > LINK_BUS_TICK_MAX ? LINK_BUS_TICK_MAX : t;
    link_bus_mul(t, num, &hi, &lo);
@@ -394,20 +460,7 @@ static uint64_t link_bus_scale(uint64_t t, uint64_t num, uint64_t den, bool up)
       r = lo % den;
    }
    else
-   {
-      r = hi;
-      for (i = 63; i >= 0; i--)
-      {
-         bool carry = (r >> 63) != 0;
-         r  = (r << 1) | ((lo >> i) & 1);
-         q <<= 1;
-         if (carry || r >= den)
-         {
-            r -= den;
-            q |= 1;
-         }
-      }
-   }
+      q = link_bus_div(hi, lo, den, &r);
    if (up && r && q < LINK_BUS_TICK_MAX)
       q++;
    return q > LINK_BUS_TICK_MAX ? LINK_BUS_TICK_MAX : q;
