@@ -325,7 +325,7 @@ enum video_thread_stat_slot
    VIDEO_THREAD_STAT_FLAGS = 0,
    /* The presenter's inputs to display pacing, read every frame by the
     * hold on the main thread, so they lead: with the flags they are the
-    * 28 bytes right after stats_seq, and that read touches as few cache
+    * first 28 bytes of each copy, and that read touches as few cache
     * lines as the layout allows. The overlay's numbers after them are
     * read only while it shows. */
    VIDEO_THREAD_STAT_PERIOD_LO,
@@ -768,16 +768,20 @@ typedef struct thread_video
     * only. */
    retro_atomic_int_t scale_packed;
 
-   /* The statistics overlay's numbers, published as a seqlock so that
-    * reading them takes no lock: 'lock' stays the frame handoff's and
-    * the ring's, and a reader only ever loads. The video thread writes
-    * the slots inside a region it already holds 'lock' for, which is
-    * what serialises publishers; a reader retries while a publish is
-    * in flight (odd) or lands across its copy. Statistics only, so the
-    * two the main thread feeds - core_time and display_pacing - are
-    * carried at one frame's lag. */
+   /* The statistics overlay's numbers and display pacing's inputs,
+    * published so that reading them takes no lock: 'lock' stays the
+    * frame handoff's and the ring's, and a reader only ever loads. The
+    * video thread writes the slots inside a region it already holds
+    * 'lock' for, which is what serialises publishers. Two copies:
+    * publish n goes to stats[n & 1], with stats_seq odd while it is
+    * written and even once done, so a reader always has the last
+    * finished copy in hand and never waits out a publish in flight;
+    * it reads again only if the publish after that one began during
+    * its read, a frame later. Statistics only, so the two the main
+    * thread feeds - core_time and display_pacing - are carried at one
+    * frame's lag. */
    retro_atomic_int_t stats_seq;
-   retro_atomic_int_t stats[VIDEO_THREAD_STAT_SLOTS];
+   retro_atomic_int_t stats[2][VIDEO_THREAD_STAT_SLOTS];
 
    /* The driver's viewport and the rate that came back with it,
     * published by the video thread - the only writer of either - so

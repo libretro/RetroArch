@@ -1867,8 +1867,9 @@ static uint64_t video_thread_stat_get64(retro_atomic_int_t *s, int lo)
  * publishes them in, at one frame's lag. */
 static void video_thread_publish_stats(thread_video_t *thr)
 {
-   retro_atomic_int_t *s = thr->stats;
+   /* Even between publishes: this is publish seq / 2, into its copy */
    int seq               = retro_atomic_load_relaxed_int(&thr->stats_seq);
+   retro_atomic_int_t *s = thr->stats[((unsigned)seq >> 1) & 1];
    int flags             =
         (thr->present_repeat       ? VIDEO_THREAD_STAT_F_PRESENT_REPEAT : 0)
       | (thr->phase_from_display   ? VIDEO_THREAD_STAT_F_PHASE_DISPLAY  : 0)
@@ -1881,7 +1882,8 @@ static void video_thread_publish_stats(thread_video_t *thr)
    retro_atomic_store_release_int(&thr->repeat_group,
          thr->present_repeat ? (int)thr->present_group : 0);
 
-   retro_atomic_store_relaxed_int(&thr->stats_seq, seq + 1);
+   retro_atomic_store_relaxed_int(&thr->stats_seq,
+         (int)((unsigned)seq + 1u));
    retro_atomic_thread_fence_release();
    retro_atomic_store_relaxed_int(&s[VIDEO_THREAD_STAT_FLAGS], flags);
    video_thread_stat_put64(s, VIDEO_THREAD_STAT_REPEATS_LO,
@@ -1911,7 +1913,8 @@ static void video_thread_publish_stats(thread_video_t *thr)
    video_thread_stat_put64(s, VIDEO_THREAD_STAT_NEXT_LO,
          (uint64_t)thr->next_present);
    retro_atomic_thread_fence_release();
-   retro_atomic_store_release_int(&thr->stats_seq, seq + 2);
+   retro_atomic_store_release_int(&thr->stats_seq,
+         (int)((unsigned)seq + 2u));
 }
 
 /* Video thread: the slot it was rendering is done with; the ring's
@@ -1925,30 +1928,36 @@ static void video_thread_ring_complete(thread_video_t *thr)
    retro_eventcount_notify(&thr->frame.ring);
 }
 
-/* Seqlock read of the published statistics a caller asks for: the
- * 64-bit values whose low slots @slots names, into @vals, and the
- * flags, returned. Only those words are loaded - the display pacing
- * hold reads three of them every frame, and copying out the overlay's
- * whole snapshot to get them was most of its read. Retries while a
- * publish is in flight (odd) or lands across the read. The publisher
- * runs once a presented frame, so this converges in one pass; shaped
- * so no comparison sees an unset counter. */
+/* Read of the published statistics a caller asks for: the 64-bit
+ * values whose low slots @slots names, into @vals, and the flags,
+ * returned. Only those words are loaded - the display pacing hold reads
+ * three of them every frame.
+ *
+ * From the last finished copy: with stats_seq at 2m (m publishes done)
+ * or 2m + 1 (publish m being written to the other copy), that is
+ * publish m - 1, in stats[(m + 1) & 1]. Nothing in flight is ever
+ * waited out. The copy is next written by publish m + 1, which starts
+ * by setting stats_seq to 2m + 3, so the read stands if stats_seq is
+ * still at most 2m + 2 after it, and is taken again otherwise - only
+ * when the reader was held up across a whole frame. Unsigned
+ * differences, so the counter may wrap. Before any publish this reads
+ * the zeroed copy, as the single copy did. */
 static int video_thread_read_stats(thread_video_t *thr,
       const unsigned char *slots, uint64_t *vals, unsigned count)
 {
-   retro_atomic_int_t *s = thr->stats;
    for (;;)
    {
       unsigned i;
       int flags;
-      int s1 = retro_atomic_load_acquire_int(&thr->stats_seq);
-      if (s1 & 1)
-         continue;
+      unsigned s1           = (unsigned)retro_atomic_load_acquire_int(
+            &thr->stats_seq);
+      retro_atomic_int_t *s = thr->stats[((s1 >> 1) + 1) & 1];
       flags = retro_atomic_load_relaxed_int(&s[VIDEO_THREAD_STAT_FLAGS]);
       for (i = 0; i < count; i++)
          vals[i] = video_thread_stat_get64(s, slots[i]);
       retro_atomic_thread_fence_acquire();
-      if (retro_atomic_load_relaxed_int(&thr->stats_seq) == s1)
+      if (   (unsigned)retro_atomic_load_relaxed_int(&thr->stats_seq)
+           - (s1 & ~1u) <= 2)
          return flags;
    }
 }
