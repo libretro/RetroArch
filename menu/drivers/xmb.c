@@ -658,6 +658,8 @@ static const float xmb_color_white[16] = {
 /* Forward declarations */
 extern int action_switch_thumbnail(const char *path,
       const char *label, unsigned type, size_t idx);
+extern int action_delete_savestate(const char *path,
+      const char *label, unsigned type, size_t idx);
 static int xmb_menu_entry_action(void *userdata,
       menu_entry_t *entry, size_t i, enum menu_action action);
 static bool xmb_load_image(void *userdata, void *data,
@@ -2240,6 +2242,10 @@ static void xmb_update_savestate_thumbnail_path(void *data, unsigned i)
       { free(scratch); return; }
    xmb->fullscreen_thumbnails_available = false;
 
+   /* Forced current slot refresh defined by unreachable slot size limit */
+   if (i == settings->uints.savestate_slot_size + 1)
+      strlcpy(old_path, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE), sizeof(old_path));
+
    if (savestate_thumbnail)
    {
       menu_entry_t *entry = &scratch->entry;
@@ -2257,7 +2263,7 @@ static void xmb_update_savestate_thumbnail_path(void *data, unsigned i)
                || string_is_equal(entry->label, MENU_ENUM_LABEL_LOAD_STATE_STR)
                || string_is_equal(entry->label, MENU_ENUM_LABEL_SAVE_STATE_STR))
          {
-            char *path = scratch->path;
+            char *path                  = scratch->path;
             runloop_state_t *runloop_st = runloop_state_get_ptr();
             int state_slot              = settings->ints.state_slot;
 
@@ -6746,6 +6752,16 @@ static enum menu_action xmb_parse_menu_entry_action(
             break;
          }
 
+         /* Save state delete */
+         if (     (xmb->is_state_slot)
+               || (xmb->is_quick_menu && *xmb->savestate_thumbnail_file_path))
+         {
+            action_delete_savestate(NULL, NULL, 0, 0);
+            new_action = MENU_ACTION_NOOP;
+         }
+         break;
+      case MENU_ACTION_SEARCH:
+         /* Save state slot fullscreen toggle */
          if (     !xmb->show_fullscreen_thumbnails
                && (  (xmb->is_state_slot)
                   || (xmb->is_quick_menu && *xmb->savestate_thumbnail_file_path)))
@@ -6760,8 +6776,6 @@ static enum menu_action xmb_parse_menu_entry_action(
             xmb_hide_fullscreen_thumbnails(xmb, true);
             new_action = MENU_ACTION_NOOP;
          }
-         break;
-      case MENU_ACTION_SEARCH:
          /* Playlist thumbnail cycle */
          if (     (xmb->show_fullscreen_thumbnails)
                || ((xmb->is_quick_menu) && !menu_is_running_quick_menu()))
@@ -10867,6 +10881,8 @@ static void xmb_toggle(void *userdata, bool menu_on)
    if (xmb->is_quick_menu)
    {
       gfx_thumbnail_reset(&xmb->thumbnails.savestate);
+      xmb_update_savestate_thumbnail_path(xmb, (unsigned)menu_st->selection_ptr);
+      xmb_update_savestate_thumbnail_image(xmb);
 
       if (xmb->libretro_running)
          xmb->fullscreen_thumbnails_available = false;

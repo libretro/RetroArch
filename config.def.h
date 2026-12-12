@@ -1793,6 +1793,9 @@
 #define DEFAULT_SAVESTATE_AUTOMATIC_INTERVAL 0
 #endif
 
+/* Number of state slots */
+#define DEFAULT_SAVESTATE_SLOT_SIZE 10
+
 /* Take screenshots for save states */
 #if defined(__x86_64__) || defined(_M_X64)
 #define DEFAULT_SAVESTATE_THUMBNAIL_ENABLE true

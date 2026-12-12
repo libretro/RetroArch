@@ -541,6 +541,11 @@ static void task_screenshot_callback(retro_task_t *task,
             state->shotname, state->filename);
 #endif
 
+#ifdef HAVE_MENU
+   /* Refresh thumbnail when state action does not resume */
+   command_event_refresh_savestate_thumbnail();
+#endif
+
    if (state->cb)
    {
       struct screenshot_result r;

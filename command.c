@@ -75,6 +75,7 @@
 #include "content.h"
 #include "dynamic.h"
 #include "file_path_special.h"
+#include "msg_hash_lbl_str.h"
 #include "paths.h"
 #include "record/record_driver.h"
 #include "retroarch.h"
@@ -7022,6 +7023,91 @@ static size_t command_event_undo_load_state(char *s, size_t len)
          msg_hash_to_str(MSG_UNDID_LOAD_STATE), len);
 }
 
+void command_event_refresh_savestate_thumbnail(void)
+{
+#ifdef HAVE_MENU
+   struct menu_state *menu_st = menu_state_get_ptr();
+   settings_t *settings       = config_get_ptr();
+   if (menu_st)
+   {
+      menu_st->flags |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                      |  MENU_ST_FLAG_PREVENT_POPULATE;
+
+      /* Thumbnail must be refreshed by force when image path is unchanged
+       * > Forced current slot refresh defined by unreachable slot size limit */
+      if (menu_st->driver_ctx && settings->bools.savestate_thumbnail_enable)
+      {
+         if (menu_st->driver_ctx->update_savestate_thumbnail_path)
+            menu_st->driver_ctx->update_savestate_thumbnail_path(
+                  menu_st->userdata, settings->uints.savestate_slot_size + 1);
+         if (menu_st->driver_ctx->update_savestate_thumbnail_image)
+            menu_st->driver_ctx->update_savestate_thumbnail_image(
+                  menu_st->userdata);
+      }
+   }
+#endif
+}
+
+static size_t command_event_delete_state(char *s, size_t len, bool *ret)
+{
+   char path[PATH_MAX_LENGTH];
+   settings_t *settings = config_get_ptr();
+   int state_slot       = settings ? settings->ints.state_slot : 0;
+
+   runloop_get_current_savestate_path(path, sizeof(path));
+
+#ifdef HAVE_MENU
+   /* Current active slot can't be used in dropdown */
+   {
+      menu_entry_t entry;
+      MENU_ENTRY_INITIALIZE(entry);
+      entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
+                   | MENU_ENTRY_FLAG_LABEL_ENABLED;
+      menu_entry_get(&entry, 0, 0, NULL, true);
+
+      if (     string_to_unsigned(entry.label) == MENU_ENUM_LABEL_STATE_SLOT
+            || string_is_equal(entry.label, MENU_ENUM_LABEL_STATE_SLOT_RUN_STR))
+      {
+         state_slot = menu_state_get_ptr()->selection_ptr - 1;
+         runloop_savestate_name_slot_path(path, sizeof(path),
+               runloop_state_get_ptr()->name.savestate,
+               state_slot);
+      }
+   }
+#endif
+
+   /* Delete state */
+   if (path_is_valid(path))
+   {
+      if (!filestream_delete(path))
+      {
+         *ret = true;
+
+         /* Also delete thumbnail */
+         strlcat(path, FILE_PATH_PNG_EXTENSION, sizeof(path));
+         if (path_is_valid(path))
+            filestream_delete(path);
+      }
+   }
+
+   if (*ret)
+   {
+      /* Menu must be refreshed because delete does not resume */
+      command_event_refresh_savestate_thumbnail();
+
+      if (state_slot < 0)
+         return strlcpy(s,
+               msg_hash_to_str(MSG_DELETED_STATE_AUTO), len);
+      else
+         return snprintf(s, len,
+               msg_hash_to_str(MSG_DELETED_STATE),
+               state_slot);
+   }
+   else
+      return strlcpy(s,
+            msg_hash_to_str(MSG_FAILED_TO_DELETE_STATE), len);
+}
+
 bool command_event_resize_windowed_scale(settings_t *settings,
       unsigned window_scale)
 {
@@ -7068,13 +7154,13 @@ size_t command_event_save_auto_state(void)
    _len += strlcpy_lit(savestate_name_auto + _len, ".auto",
            sizeof(savestate_name_auto) - _len);
    if (content_auto_save_state((const char*)savestate_name_auto))
-	   RARCH_LOG("[State] %s \"%s\" %s.\n",
-			   msg_hash_to_str(MSG_AUTO_SAVE_STATE_TO),
-			   savestate_name_auto, "succeeded");
+      RARCH_LOG("[State] %s \"%s\" %s.\n",
+            msg_hash_to_str(MSG_AUTO_SAVE_STATE_TO),
+            savestate_name_auto, "succeeded");
    else
-	   RARCH_LOG("[State] %s \"%s\" %s.\n",
-			   msg_hash_to_str(MSG_AUTO_SAVE_STATE_TO),
-			   savestate_name_auto, "failed");
+      RARCH_LOG("[State] %s \"%s\" %s.\n",
+            msg_hash_to_str(MSG_AUTO_SAVE_STATE_TO),
+            savestate_name_auto, "failed");
    return _len;
 }
 
@@ -7922,7 +8008,9 @@ bool command_event_main_state(unsigned cmd)
             sizeof(state_path));
 
       info_size          = core_serialize_size();
-      savestates_enabled = (info_size > 0);
+
+      /* Deleting from playlist does not require a running core */
+      savestates_enabled = (info_size > 0 || cmd == CMD_EVENT_DELETE_STATE);
    }
 
   /* TODO: Load state should act in one of three ways:
@@ -8052,6 +8140,9 @@ bool command_event_main_state(unsigned cmd)
             _len = command_event_undo_save_state(msg, sizeof(msg));
             ret  = true;
             break;
+         case CMD_EVENT_DELETE_STATE:
+            _len = command_event_delete_state(msg, sizeof(msg), &ret);
+            break;
       }
    }
    else
@@ -8061,7 +8152,8 @@ bool command_event_main_state(unsigned cmd)
    if (_len > 0)
    {
       runloop_msg_queue_push(msg, _len, 2, 180, true, NULL,
-            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+            MESSAGE_QUEUE_ICON_DEFAULT,
+            (ret) ? MESSAGE_QUEUE_CATEGORY_SUCCESS : MESSAGE_QUEUE_CATEGORY_ERROR);
       RARCH_LOG("[State] %s\n", msg);
    }
 
