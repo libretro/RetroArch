@@ -1,0 +1,13 @@
+# Device lines: console 0's port 0 seated before frame 0, its port 1 at
+# frame 5. The test core keeps each port's device in system RAM from 40.
+console 0 core=test
+console 1 core=test
+device 0 0 1792
+0 cable 0:0 1:0
+0 expect 0 system 41 7
+4 expect 0 system 44 0
+5 device 0 1 513
+5 expect 0 system 44 1
+5 expect 0 system 45 2
+10 save mid
+20 end

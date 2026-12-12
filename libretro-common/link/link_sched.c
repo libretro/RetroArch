@@ -25,7 +25,14 @@
 #include <string.h>
 
 #include <libco.h>
+#include <retro_atomic.h>
 #include <link/link_sched.h>
+
+/* Not on PS2 or PSP: libco's cothreads are kernel threads there */
+#if defined(HAVE_THREADS) && defined(RETRO_ATOMIC_HAS_PTR) && !defined(PS2) && !defined(PSP)
+#include <rthreads/rthreads.h>
+#define LINK_SCHED_THREADS
+#endif
 
 #define LINK_SCHED_SEED 2463534242UL /* xorshift32 for a seed of 0 */
 #define LINK_SCHED_ASK  (~(uint32_t)0) /* any value but WAKE_NONE asks */
@@ -77,13 +84,55 @@ struct link_sched
    int running, entered;
    uint32_t rng;
    enum link_sched_pick pick;
+#ifdef LINK_SCHED_THREADS
+   retro_atomic_size_t home;       /* the thread that last made it active */
+   retro_atomic_size_t foreign_calls;
+   retro_atomic_int_t foreign;     /* set by a refused call, taken by a run's next pass */
+#endif
+   int last_ran;                   /* the console whose code ran last */
+   int foreign_console;
    bool framing;                   /* inside a run */
 };
 
 /* The scheduler a console is running or entered in, read by the link
  * calls, which carry no context pointer: the running context, as
  * co_active is. */
+#ifdef LINK_SCHED_THREADS
+static retro_atomic_ptr_t link_sched_active;
+/* the scheduler last made active, which takes a call from another
+ * thread made while none is */
+static retro_atomic_ptr_t link_sched_last;
+#else
 static link_sched_t *link_sched_active;
+#endif
+
+static link_sched_t *link_sched_get_active(void)
+{
+#ifdef LINK_SCHED_THREADS
+   return (link_sched_t*)retro_atomic_load_acquire_ptr(&link_sched_active);
+#else
+   return link_sched_active;
+#endif
+}
+
+static void link_sched_set_active(link_sched_t *s)
+{
+#ifdef LINK_SCHED_THREADS
+   retro_atomic_store_release_ptr(&link_sched_active, s);
+#else
+   link_sched_active = s;
+#endif
+}
+
+/* s takes the link calls of the calling thread alone */
+static void link_sched_activate(link_sched_t *s)
+{
+#ifdef LINK_SCHED_THREADS
+   retro_atomic_store_release_size(&s->home, (size_t)sthread_get_current_thread_id());
+   retro_atomic_store_release_ptr(&link_sched_last, s);
+#endif
+   link_sched_set_active(s);
+}
 
 static bool link_sched_waiting(const struct link_sched_console *k)
 {
@@ -92,11 +141,25 @@ static bool link_sched_waiting(const struct link_sched_console *k)
 
 /* The scheduler and console a link call comes from; false for none. An
  * entry point of a parked console (its retro_serialize) makes no link call:
- * each counts as misplaced. */
+ * each counts as misplaced. A call from another thread, refused, reads
+ * only atomics: the run releases the bus at its next pass, or with none
+ * active the next run of the scheduler last made active. */
 static bool link_sched_caller(link_sched_t **s, unsigned *console)
 {
-   link_sched_t *a = link_sched_active;
-   int c           = link_sched_console(a);
+   link_sched_t *a = link_sched_get_active();
+   int c;
+#ifdef LINK_SCHED_THREADS
+   link_sched_t *t = a ? a
+         : (link_sched_t*)retro_atomic_load_acquire_ptr(&link_sched_last);
+   if (t && (size_t)sthread_get_current_thread_id()
+         != retro_atomic_load_acquire_size(&t->home))
+   {
+      retro_atomic_fetch_add_size(&t->foreign_calls, 1);
+      retro_atomic_store_release_int(&t->foreign, 1);
+      return false;
+   }
+#endif
+   c = link_sched_console(a);
    if (c < 0)
       return false;
    if (a->running != c && link_sched_waiting(&a->consoles[c]))
@@ -303,7 +366,7 @@ static uint64_t RETRO_CALLCONV link_sched_advance_one(retro_link_port_t *handle,
 /* Each console's cothread, for the scheduler's life */
 static void link_sched_entry(void)
 {
-   link_sched_t *s = link_sched_active;
+   link_sched_t *s = link_sched_get_active();
    unsigned c      = (unsigned)s->running;
    for (;;)
    {
@@ -317,6 +380,7 @@ static void link_sched_resume(link_sched_t *s, unsigned c)
    s->consoles[c].state = LINK_SCHED_RUNNING;
    s->consoles[c].ready = false;
    s->running           = (int)c;
+   s->last_ran          = (int)c;
    s->stats.switches++;
    if (s->resume)
       s->resume(s->consoles[c].user);
@@ -416,7 +480,8 @@ static void link_sched_record(link_sched_t *s, unsigned c, struct link_sched_stu
 static void link_sched_release(link_sched_t *s)
 {
    unsigned c;
-   s->stuck_count = 0;
+   s->foreign_console = -1;
+   s->stuck_count     = 0;
    for (c = 0; c < s->count; c++)
       if (link_sched_waiting(&s->consoles[c]))
          link_sched_record(s, c, &s->stuck[s->stuck_count++]);
@@ -512,10 +577,10 @@ static enum link_sched_frame link_sched_go(link_sched_t *s)
    unsigned c;
    int next;
    bool released     = false, waiting = false;
-   link_sched_t *was = link_sched_active;
+   link_sched_t *was = link_sched_get_active();
    s->framing        = true;
    s->main           = co_active();
-   link_sched_active = s;
+   link_sched_activate(s);
    for (c = 0; c < s->count; c++)
    {
       struct link_sched_console *k = &s->consoles[c];
@@ -525,6 +590,16 @@ static enum link_sched_frame link_sched_go(link_sched_t *s)
    }
    for (;;)
    {
+#ifdef LINK_SCHED_THREADS
+      if (     retro_atomic_load_acquire_int(&s->foreign)
+            && retro_atomic_exchange_int(&s->foreign, 0)
+            && !link_bus_released(s->bus))
+      {
+         link_sched_release(s);
+         s->foreign_console = s->last_ran;
+         released           = true;
+      }
+#endif
       if ((next = link_sched_pick_next(s)) >= 0)
       {
          link_sched_resume(s, (unsigned)next);
@@ -546,8 +621,8 @@ static enum link_sched_frame link_sched_go(link_sched_t *s)
    }
    link_bus_step_end(s->bus);
    s->stats.frames++;
-   s->framing        = false;
-   link_sched_active = was;
+   s->framing = false;
+   link_sched_set_active(was);
    if (released)
       return LINK_SCHED_FRAME_RELEASED;
    return waiting ? LINK_SCHED_FRAME_WAITING : LINK_SCHED_FRAME_DONE;
@@ -558,11 +633,18 @@ link_sched_t *link_sched_new(link_bus_t *bus)
    link_sched_t *s;
    if (!bus || !(s = (link_sched_t*)calloc(1, sizeof(*s))))
       return NULL;
-   s->bus     = bus;
-   s->running = -1;
-   s->entered = -1;
-   s->pick    = LINK_SCHED_PICK_LOWEST;
-   s->rng     = (uint32_t)LINK_SCHED_SEED;
+   s->bus             = bus;
+   s->running         = -1;
+   s->entered         = -1;
+   s->last_ran        = -1;
+   s->foreign_console = -1;
+   s->pick            = LINK_SCHED_PICK_LOWEST;
+   s->rng             = (uint32_t)LINK_SCHED_SEED;
+#ifdef LINK_SCHED_THREADS
+   retro_atomic_size_init(&s->home, 0);
+   retro_atomic_size_init(&s->foreign_calls, 0);
+   retro_atomic_int_init(&s->foreign, 0);
+#endif
    return s;
 }
 
@@ -578,8 +660,12 @@ void link_sched_free(link_sched_t *s)
    }
    free(s->consoles);
    free(s->stuck);
-   if (link_sched_active == s)
-      link_sched_active = NULL;
+   if (link_sched_get_active() == s)
+      link_sched_set_active(NULL);
+#ifdef LINK_SCHED_THREADS
+   if ((link_sched_t*)retro_atomic_load_acquire_ptr(&link_sched_last) == s)
+      retro_atomic_store_release_ptr(&link_sched_last, NULL);
+#endif
    free(s);
 }
 
@@ -657,8 +743,9 @@ void link_sched_enter(link_sched_t *s, unsigned console)
 {
    if (!s || console >= s->count)
       return;
-   s->entered        = (int)console;
-   link_sched_active = s;
+   s->entered  = (int)console;
+   s->last_ran = (int)console;
+   link_sched_activate(s);
    if (s->resume)
       s->resume(s->consoles[console].user);
 }
@@ -668,8 +755,8 @@ void link_sched_leave(link_sched_t *s)
    if (!s)
       return;
    s->entered = -1;
-   if (!s->framing && link_sched_active == s)
-      link_sched_active = NULL;
+   if (!s->framing && link_sched_get_active() == s)
+      link_sched_set_active(NULL);
 }
 
 int link_sched_console(const link_sched_t *s)
@@ -793,11 +880,12 @@ void link_sched_abandon(link_sched_t *s)
    link_sched_t *was;
    if (!s || s->framing)
       return;
-   was               = link_sched_active;
-   s->framing        = true;
-   s->main           = co_active();
-   link_sched_active = s;
+   was        = link_sched_get_active();
+   s->framing = true;
+   s->main    = co_active();
+   link_sched_activate(s);
    link_bus_release(s->bus);
+   s->foreign_console = -1;
    for (c = 0; c < s->count; c++)
       if (link_bus_resume_pending(s->bus, c))
          link_sched_start(s, c);
@@ -809,8 +897,8 @@ void link_sched_abandon(link_sched_t *s)
          link_sched_close(s, (unsigned)next);
    }
    link_bus_step_end(s->bus);
-   s->framing        = false;
-   link_sched_active = was;
+   s->framing = false;
+   link_sched_set_active(was);
 }
 
 unsigned link_sched_stuck_report(const link_sched_t *s, struct link_sched_stuck *out, unsigned cap)
@@ -828,7 +916,18 @@ void link_sched_get_stats(const link_sched_t *s, struct link_sched_stats *out)
    if (!out)
       return;
    if (s)
+   {
       *out = s->stats;
+#ifdef LINK_SCHED_THREADS
+      out->foreign_calls = retro_atomic_load_acquire_size(
+            (retro_atomic_size_t*)&s->foreign_calls);
+#endif
+   }
    else
       memset(out, 0, sizeof(*out));
+}
+
+int link_sched_foreign_console(const link_sched_t *s)
+{
+   return s ? s->foreign_console : -1;
 }

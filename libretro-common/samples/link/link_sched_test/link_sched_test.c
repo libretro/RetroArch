@@ -8,6 +8,9 @@
 
 #include <libco.h>
 #include <link/link_sched.h>
+#ifdef HAVE_THREADS
+#include <rthreads/rthreads.h>
+#endif
 
 #ifndef LINK_SCHED_TEST_STACK
 #define LINK_SCHED_TEST_STACK 0
@@ -1940,6 +1943,173 @@ static void resume_hook_in_abandon(void)
    fx_free();
 }
 
+#ifdef HAVE_THREADS
+struct foreign_got
+{
+   retro_link_port_t *attached;
+   uint64_t asked, bare, multi;
+   uint32_t asked_flags, multi_flags;
+   size_t recv_len, peek_len;
+   unsigned count;
+   int peers;
+   bool sent, received, peeked;
+};
+static struct foreign_got foreign;
+static unsigned foreign_frame; /* console 0 makes the calls when runs + 1 == this */
+
+static void foreign_on_thread(void (*fn)(void*), void *data)
+{
+   sthread_t *t = sthread_create(fn, data);
+   CHECK(t != NULL);
+   if (t)
+      sthread_join(t);
+}
+
+/* Every interface call on console 0's port, as a core's own thread would
+ * make them. Each advance asks no further than its local tick, so a
+ * scheduler that took them would grant at once and never park here. */
+static void foreign_calls(void *data)
+{
+   struct fx_console *k = (struct fx_console*)data;
+   struct retro_link_wait w;
+   struct retro_link_wait *list = &w;
+   unsigned char buf[16];
+   uint64_t tick = 0;
+   unsigned from = 0;
+   if (!fx_linked(&k->link))
+   {
+      CHECK(fx_linked(&k->link));
+      return;
+   }
+   foreign.attached    = k->link.attach(0, "test-cable", FX_RATE);
+   foreign.count       = 7;
+   foreign.peers       = k->link.peers(k->h, &foreign.count);
+   foreign.sent        = k->link.send_msg(k->h, k->tick + 64, RETRO_LINK_BROADCAST, "x", 1);
+   foreign.recv_len    = sizeof(buf);
+   foreign.received    = k->link.recv_msg(k->h, &tick, &from, buf, &foreign.recv_len);
+   foreign.peek_len    = sizeof(buf);
+   foreign.peeked      = k->link.peek(k->h, &tick, &from, &foreign.peek_len) != NULL;
+   foreign.asked       = fx_adv(k, k->tick, k->tick + 64, k->tick, &foreign.asked_flags);
+   foreign.bare        = fx_adv(k, k->tick, k->tick + 64, k->tick, NULL);
+   w.handle            = k->h;
+   w.local_tick        = k->tick;
+   w.safe_tick         = k->tick + 64;
+   w.request_tick      = k->tick;
+   w.grant             = 0;
+   w.wake_flags        = FX_ASK;
+   k->link.advance_multi(&list, 1);
+   foreign.multi       = w.grant;
+   foreign.multi_flags = w.wake_flags;
+   k->link.detach(k->h);
+}
+
+static void foreign_send(void *data)
+{
+   struct fx_console *k = (struct fx_console*)data;
+   if (fx_linked(&k->link))
+      foreign.sent = k->link.send_msg(k->h, k->tick + 64, RETRO_LINK_BROADCAST, "x", 1);
+}
+
+static void foreign_run(void *user)
+{
+   struct fx_console *k = (struct fx_console*)user;
+   if (k->index == 0 && k->runs + 1 == foreign_frame)
+   {
+      uint64_t hash = link_bus_hash(fx_bus);
+      foreign_on_thread(foreign_calls, k);
+      CHECK(link_bus_hash(fx_bus) == hash);
+   }
+   fx_plain_run(user);
+}
+
+static void foreign_calls_refused(void)
+{
+   struct link_bus_counts before, after;
+   unsigned count = 0;
+   memset(&foreign, 0, sizeof(foreign));
+   foreign_frame = 2;
+   fx_session(2, foreign_run);
+   CHECK(link_sched_run_frame(fx_sched) == LINK_SCHED_FRAME_DONE);
+   CHECK(fx_stats().foreign_calls == 0);
+   CHECK(link_sched_foreign_console(fx_sched) == -1);
+   link_bus_get_counts(fx_bus, &before);
+   CHECK(link_sched_run_frame(fx_sched) == LINK_SCHED_FRAME_RELEASED);
+   link_bus_get_counts(fx_bus, &after);
+   CHECK(!foreign.attached);
+   CHECK(foreign.peers == -1 && foreign.count == 0);
+   CHECK(!foreign.sent);
+   CHECK(!foreign.received && foreign.recv_len == 0);
+   CHECK(!foreign.peeked && foreign.peek_len == 0);
+   CHECK(foreign.asked == RETRO_LINK_UNBOUNDED && foreign.asked_flags == RETRO_LINK_WAKE_DETACHED);
+   CHECK(foreign.bare == RETRO_LINK_UNBOUNDED);
+   CHECK(foreign.multi == RETRO_LINK_UNBOUNDED && foreign.multi_flags == RETRO_LINK_WAKE_DETACHED);
+   CHECK(fx_stats().foreign_calls == 9);
+   CHECK(link_sched_foreign_console(fx_sched) == 0);
+   CHECK(after.misplaced_call == before.misplaced_call);
+   CHECK(link_bus_peers(fx_bus, 0, fx_c[0].h, &count) == 0 && count == 2); /* the detach was refused */
+   CHECK(fx_c[0].finished == 2 && fx_c[1].finished == 2);
+   fx_free();
+}
+
+/* Inside an entry point outside a frame: refused, and the next run
+ * releases naming the entered console */
+static void foreign_call_while_entered(void)
+{
+   memset(&foreign, 0, sizeof(foreign));
+   fx_session(2, fx_plain_run);
+   link_sched_enter(fx_sched, 1);
+   foreign_on_thread(foreign_send, &fx_c[1]);
+   link_sched_leave(fx_sched);
+   CHECK(!foreign.sent);
+   CHECK(fx_stats().foreign_calls == 1);
+   CHECK(link_sched_run_frame(fx_sched) == LINK_SCHED_FRAME_RELEASED);
+   CHECK(link_sched_foreign_console(fx_sched) == 1);
+   fx_free();
+}
+
+/* A load abandons a released run's frames: neither the abandon nor a stall
+ * release after the load names a console */
+static void abandon_forgets_foreign_console(void)
+{
+   memset(&foreign, 0, sizeof(foreign));
+   stall_calls = 0;
+   fx_session(2, stall_run);
+   sv_save();
+   link_sched_enter(fx_sched, 1);
+   foreign_on_thread(foreign_send, &fx_c[1]);
+   link_sched_leave(fx_sched);
+   CHECK(link_sched_run_frame(fx_sched) == LINK_SCHED_FRAME_RELEASED);
+   CHECK(link_sched_foreign_console(fx_sched) == 1);
+   link_sched_abandon(fx_sched);
+   CHECK(link_sched_foreign_console(fx_sched) == -1);
+   CHECK(link_bus_load(fx_bus, sv_blob, sv_blob_len));
+   fx_c[1].tick = 0;
+   stall_calls  = 0;
+   CHECK(link_sched_run_frame(fx_sched) == LINK_SCHED_FRAME_RELEASED);
+   CHECK(link_sched_stuck_report(fx_sched, NULL, 0) == 1);
+   CHECK(link_sched_foreign_console(fx_sched) == -1);
+   fx_free();
+}
+
+/* Between runs, with no scheduler active, the one last made active takes
+ * the call: refused, counted, and its next run releases naming the
+ * console whose code ran last. A freed scheduler takes none. */
+static void foreign_call_with_none_active(void)
+{
+   memset(&foreign, 0, sizeof(foreign));
+   fx_session(2, fx_plain_run);
+   CHECK(link_sched_run_frame(fx_sched) == LINK_SCHED_FRAME_DONE);
+   foreign_on_thread(foreign_send, &fx_c[0]);
+   CHECK(!foreign.sent);
+   CHECK(fx_stats().foreign_calls == 1);
+   CHECK(link_sched_run_frame(fx_sched) == LINK_SCHED_FRAME_RELEASED);
+   CHECK(link_sched_foreign_console(fx_sched) == 1);
+   fx_free();
+   foreign_on_thread(foreign_send, &fx_c[0]);
+   CHECK(!foreign.sent);
+}
+#endif
+
 static const struct
 {
    const char *name;
@@ -1977,7 +2147,13 @@ static const struct
    { "resume_hook_precedes_every_switch", resume_hook_precedes_every_switch },
    { "resume_hook_on_enter",              resume_hook_on_enter },
    { "resume_hook_cleared",               resume_hook_cleared },
-   { "resume_hook_in_abandon",            resume_hook_in_abandon }
+   { "resume_hook_in_abandon",            resume_hook_in_abandon },
+#ifdef HAVE_THREADS
+   { "foreign_calls_refused",             foreign_calls_refused },
+   { "foreign_call_while_entered",        foreign_call_while_entered },
+   { "abandon_forgets_foreign_console",   abandon_forgets_foreign_console },
+   { "foreign_call_with_none_active",     foreign_call_with_none_active }
+#endif
 };
 
 int main(void)

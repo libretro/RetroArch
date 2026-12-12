@@ -33,7 +33,11 @@ RETRO_BEGIN_DECLS
  * An advance that cannot be granted yet parks its console and another
  * console runs; when none can, the run returns LINK_SCHED_FRAME_WAITING if
  * one is parked on a console standing at its target, or else releases the
- * bus. No clock, lock, thread or wait. */
+ * bus. A link call from another thread is refused, answered as for a port
+ * not attached, counted, and the bus released at the next switch, or with
+ * no scheduler active at the next run of the one last made active (with
+ * HAVE_THREADS and RETRO_ATOMIC_HAS_PTR, not on PS2 or PSP). No clock,
+ * lock, thread or wait. */
 
 #define LINK_SCHED_DEFAULT_STACK 1048576
 #define LINK_SCHED_SPIN_LIMIT    1024
@@ -72,11 +76,12 @@ struct link_sched_stuck
 struct link_sched_stats
 {
    uint64_t switches, parks, spin_parks;
-   uint64_t frames; /* runs, not frames finished */
+   uint64_t frames;        /* runs, not frames finished */
+   uint64_t foreign_calls; /* refused for coming from another thread */
 };
 
 link_sched_t *link_sched_new(link_bus_t *bus);
-void link_sched_free(link_sched_t *s);
+void link_sched_free(link_sched_t *s);                      /* only after every core's retro_deinit: no core thread may still make a link call */
 int link_sched_add(link_sched_t *s, link_sched_run_t run, void *user, size_t stack_size); /* console number or -1; 0 = default stack */
 void link_sched_set_pick(link_sched_t *s, enum link_sched_pick pick, uint32_t seed);
 bool link_sched_environment(link_sched_t *s, void *data);   /* RETRO_ENVIRONMENT_GET_LINK_INTERFACE */
@@ -103,6 +108,9 @@ void link_sched_targets_to(const link_sched_t *s, unsigned ref, uint64_t *target
 void link_sched_abandon(link_sched_t *s);
 unsigned link_sched_stuck_report(const link_sched_t *s, struct link_sched_stuck *out, unsigned cap); /* returns the total */
 void link_sched_get_stats(const link_sched_t *s, struct link_sched_stats *out);
+/* After a run that returned LINK_SCHED_FRAME_RELEASED: the console whose
+ * code ran last when a refused call released the bus, or -1 */
+int link_sched_foreign_console(const link_sched_t *s);
 
 RETRO_END_DECLS
 

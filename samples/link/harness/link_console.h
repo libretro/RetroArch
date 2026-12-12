@@ -41,6 +41,7 @@ struct link_console_api
    bool (*unserialize)(const void *, size_t);
    void (*reset)(void);
    void (*get_system_av_info)(struct retro_system_av_info *);
+   void (*set_controller_port_device)(unsigned port, unsigned device);
 };
 
 struct link_console_variable     /* declared with SET_VARIABLES */
@@ -53,6 +54,24 @@ struct link_console_picture      /* ARGB, kept for a checkpoint */
    uint32_t *argb;
    size_t size;                     /* allocated, in pixels */
    unsigned width, height;
+};
+
+/* The callbacks a thread of a core's own may call, which are answered as
+ * nothing and counted */
+enum link_console_call
+{
+   LINK_CONSOLE_VIDEO_REFRESH = 0,
+   LINK_CONSOLE_AUDIO_SAMPLE,
+   LINK_CONSOLE_AUDIO_SAMPLE_BATCH,
+   LINK_CONSOLE_INPUT_POLL,
+   LINK_CONSOLE_INPUT_STATE,
+   LINK_CONSOLE_CALLS
+};
+
+struct link_console_others       /* what threads of the cores' own have done */
+{
+   size_t calls[LINK_CONSOLE_CALLS];
+   size_t errors;                   /* lines logged at RETRO_LOG_ERROR */
 };
 
 struct link_console_finished     /* a frame the console finished in this step */
@@ -106,13 +125,16 @@ typedef struct link_console
    bool pictured;                   /* shown is its last frame's, or over a dupe the one before */
 } link_console_t;
 
-/* The consoles the callbacks serve. require_renderer: text the renderer of
- * each console with a GPU context must name, or NULL. vk_validate: each
- * Vulkan console's instance has the validation layer, and each error it
- * reports is the console's. */
+/* The consoles the callbacks serve, from the calling thread: with
+ * HAVE_THREADS a callback from any other is a thread of a core's own.
+ * require_renderer: text the renderer of each console with a GPU context
+ * must name, or NULL. vk_validate: each Vulkan console's instance has the
+ * validation layer, and each error it reports is the console's. log_info:
+ * cores' RETRO_LOG_INFO lines are printed too. no_state: a finished frame
+ * has no state hash, and its core is not saved for one. */
 void link_console_session(link_sched_t *sched, link_bus_t *bus, link_console_t *consoles,
       const struct link_scenario *scn, const char *system_dir, const char *require_renderer,
-      bool vk_validate);
+      bool vk_validate, bool log_info, bool no_state);
 /* Before a step's run, with console 0 at its edge: the steps to the next
  * checkpoint (0: none) and that checkpoint's instant as ticks of rate (rate
  * 0: not known), by which each frame keeps its picture or not */
@@ -120,12 +142,16 @@ void link_console_step(unsigned long steps, uint64_t at, uint64_t rate);
 /* link_sched_done_t: the frame's hashes into finished, its picture into
  * shown, and the console on to its next frame */
 void link_console_done(void *user);
+/* What threads of the cores' own have done so far; all 0 without
+ * HAVE_THREADS */
+void link_console_others(struct link_console_others *out);
 
 /* Copies the core into out/c<n>/ and loads the copy */
 bool link_console_open(link_console_t *c, unsigned index, const char *out);
 /* retro_init and retro_load_game, the context the core asked for and its
- * context_reset, then save RAM from a copy of the save. A console with a
- * context names its driver in out/c<n>/gpu.txt. */
+ * context_reset, then save RAM from a copy of the save, then the scenario's
+ * device lines for it. A console with a context names its driver in
+ * out/c<n>/gpu.txt. */
 bool link_console_start(link_console_t *c);
 /* link_sched_resume_t: the console's own context, if it has one, current
  * before its code runs */
@@ -145,6 +171,9 @@ bool link_console_resume(link_console_t *c, const unsigned char *audio, size_t c
  * dupe of the frame before the hold */
 void link_console_held(link_console_t *c);
 void link_console_reset(link_console_t *c);
+/* retro_set_controller_port_device; false, calling nothing, while the
+ * console is inside a frame */
+bool link_console_device(link_console_t *c, unsigned port, unsigned device);
 /* A byte of a RETRO_MEMORY_* region; false when the core has no such byte */
 bool link_console_byte(link_console_t *c, unsigned memory, unsigned long offset,
       unsigned *value);

@@ -1,0 +1,5 @@
+# A device line with no id: refused before anything runs.
+# error: device <c> <port> <id>
+console 0 core=test
+device 0 0
+10 end

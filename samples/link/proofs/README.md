@@ -268,3 +268,118 @@ make -C samples/link/harness proof HAVE_EGL=1 HAVE_VULKAN=1 \
    PROOF_RUNS='first again reversed shuffled' PROOF_ARGS=--vk-validate \
    BIND='dolphin=/abs/path/dolphin_libretro.so disc=/abs/path/fsa.rvz sys=/abs/path/system'
 ```
+
+`gc/fsa_gba_gl.scn` runs the same game, drawn as `gc/dolphin_gl.scn` draws
+it, with a Game Boy Advance cabled to each of the GameCube's four
+controller ports: consoles 1-4 run mGBA with no cartridge, from the BIOS.
+As on the hardware, each GBA is its player's controller. FSA sends its GBA
+client to all four over the JOY bus, and each console's input script
+presses the buttons of that GBA. Player 1 makes a file on the memory card
+in slot A, which the core keeps in the run's save folder, starts a
+four-player Hyrulean Adventure and presses A through the story; then each
+player walks their Link about the first level. `upload` shows the four
+GBAs running the client, whose boot mode byte the `expect` lines read,
+`title` the title screen, and `play` the four Links in the first level.
+
+Neither core's link support is merged upstream. The proof binds
+`dolphin`, built from the `link-109` branch of Davey-Hughes/dolphin
+(https://github.com/Davey-Hughes/dolphin), and `mgba`, built from the
+`link-joy` branch of Davey-Hughes/mgba
+(https://github.com/Davey-Hughes/mgba), each from the root of its
+checkout:
+
+```sh
+cmake -S . -B build -G Ninja -DLIBRETRO=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build --target dolphin_libretro
+```
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+   -DBUILD_LIBRETRO=ON -DBUILD_QT=OFF -DBUILD_SDL=OFF -DSKIP_LIBRARY=ON \
+   -DUSE_DISCORD_RPC=OFF -DUSE_ZLIB=OFF -DUSE_PNG=OFF -DUSE_LIBZIP=OFF \
+   -DUSE_MINIZIP=OFF -DUSE_LZMA=OFF -DUSE_SQLITE3=OFF -DUSE_ELF=OFF \
+   -DUSE_FFMPEG=OFF -DUSE_EPOXY=OFF -DUSE_LUA=OFF -DUSE_EDITLINE=OFF
+cmake --build build --target mgba_libretro
+```
+
+`disc` and `sys` are bound as for `gc/dolphin_gl.scn`, and the `sys`
+folder also holds the Game Boy Advance BIOS, `gba_bios.bin`, whose SHA-1
+is 300c20df6731a33952ded8c436f7f186d25d3492. A run is 26,560 frames, most
+of them the story, and takes about a quarter of an hour on llvmpipe, more
+than the watchdog's 600 s, so the line raises its limit:
+
+```sh
+make -C samples/link/harness proof HAVE_EGL=1 PROOF_RUN_LIMIT=2400 \
+   PROOF=$PWD/samples/link/proofs/gc/fsa_gba_gl.scn \
+   PROOF_RUNS='first again reversed shuffled' \
+   BIND='dolphin=/abs/path/dolphin_libretro.so mgba=/abs/path/mgba_libretro.so disc=/abs/path/fsa.rvz sys=/abs/path/system'
+```
+
+This build of Dolphin logs 7 warnings in each run: the five environment
+calls, the stack base and the `SYSCONF` backup. At unload it logs its link
+counters; here the line is information, which the harness prints only with
+`--log-info` (`PROOF_ARGS=--log-info`). `late_calls` counts the link calls
+made after the frame's end tick that would need the bus: a tick, an
+advance, or a wait for a GBA's reply that would have to advance. It is 0;
+any other count makes the line an error, which fails the run.
+`fields_off_span` and `waits_short`, both 0, make it a warning when they
+are not. `waits_deferred`, `held_sends` and `overrun_takes` are
+information, 0 here: the waits for a GBA's reply due past the frame's end,
+which the GameCube makes again in the next frame, and the commands and the
+reads of the block the GameCube's CPU finishes after the frame's end.
+Those commands go out at the next frame's start, stamped with the ticks
+they were made at.
+
+Dolphin runs single core while linked: at `enabled`, the default,
+`dolphin_main_cpu_thread` keeps the emulated CPU on the thread that calls
+`retro_run` whenever the frontend gives the core a link interface, as this
+harness does for every console. Dual core is slower there. On a Steam Deck,
+Four Swords Adventures with four GBAs at 1x takes 20.80 ms a frame in
+single core and 29.87 ms in dual core, the medians of five runs each, which
+span at most 0.18 ms; alone, dual core is 1.04 ms a frame slower. `always`
+keeps dual core while linked.
+
+`gc/fsa_gba_gl_dual.scn` is `gc/fsa_gba_gl.scn` with the same inputs and
+Dolphin in dual core, set to `always`: the emulated CPU runs on a thread of
+its own, which hands each link call it makes to the thread that calls
+`retro_run`, and that thread makes it on the bus. Dual core does not
+repeat, since the CPU and GPU threads race, so no run is compared with
+another: the proof is one `first` run of `make proof` and one rewound run
+made with the harness itself. In `first`, as in single core, the `expect`
+lines hold, `upload` shows the four GBAs running the client, `play` shows
+the four Links in the first level, no core logs an error and the bus counts
+nothing; and no video, audio or input callback comes from a thread of
+Dolphin's own, nor a link call while a console runs, either of which would
+fail the run. Dolphin logs 6 warnings: the five environment calls and the
+`SYSCONF` backup, which comes from its CPU thread. The counters line is as
+above, with `late_calls` 0; `held_sends` counts a few commands here, made
+in the block the CPU thread finishes after the frame's end. At unload
+Dolphin also logs, as information, its hand-overs, how long its CPU thread
+waited for them and how long the `retro_run` thread spent making them.
+
+```sh
+make -C samples/link/harness proof HAVE_EGL=1 PROOF_RUN_LIMIT=2400 \
+   PROOF=$PWD/samples/link/proofs/gc/fsa_gba_gl_dual.scn \
+   PROOF_RUNS=first PROOF_ARGS=--log-info \
+   BIND='dolphin=/abs/path/dolphin_libretro.so mgba=/abs/path/mgba_libretro.so disc=/abs/path/fsa.rvz sys=/abs/path/system'
+```
+
+`make proof`'s own `rewound` run compares its trace with `first`'s, so
+this proof's rewound run is made with the harness (`../README.md`). It
+runs the scenario to its end, loads the state `first` saved at 26000, and
+runs to the end again. It reaches the end with the bus counts and
+Dolphin's counters as in `first`, and exits 1 on one line only, as a load
+does in single core: console 0's state, saved again right after the load,
+differs from the one it loaded.
+
+```sh
+proof=$PWD/samples/link/harness/build/proof/fsa_gba_gl_dual
+env -u DISPLAY -u WAYLAND_DISPLAY LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
+   samples/link/harness/build/link_harness \
+   --scenario $PWD/samples/link/proofs/gc/fsa_gba_gl_dual.scn \
+   --path dolphin=/abs/path/dolphin_libretro.so \
+   --path mgba=/abs/path/mgba_libretro.so \
+   --path disc=/abs/path/fsa.rvz --path sys=/abs/path/system \
+   --require-renderer llvmpipe --log-info \
+   --rewind $proof/first/mid.state --out $proof/rewound
+```

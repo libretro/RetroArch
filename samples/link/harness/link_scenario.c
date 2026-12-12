@@ -232,7 +232,11 @@ static bool link_scenario_console_number(struct link_scenario_parse *p, const ch
 {
    unsigned long v;
    if (!link_scenario_unsigned(s, LINK_SCENARIO_MAX_CONSOLE, &v))
-      return link_scenario_fail(p, "not a console number", s);
+   {
+      /* false in plain sight, or GCC 13 warns that *out may be left unset */
+      link_scenario_fail(p, "not a console number", s);
+      return false;
+   }
    *out = (unsigned)v;
    return true;
 }
@@ -250,6 +254,22 @@ static bool link_scenario_end_point(struct link_scenario_parse *p, char *s,
    if (!link_scenario_unsigned(colon + 1, LINK_SCENARIO_MAX_PORT, &v))
       return link_scenario_fail(p, "not a port number", colon + 1);
    *port = (unsigned)v;
+   return true;
+}
+
+/* The <c> <port> <id> of a device line */
+static bool link_scenario_device_args(struct link_scenario_parse *p, char **arg,
+      unsigned *console, unsigned *port, unsigned *device)
+{
+   unsigned long v;
+   if (!link_scenario_console_number(p, arg[0], console))
+      return false;
+   if (!link_scenario_unsigned(arg[1], 255, &v))
+      return link_scenario_fail(p, "not a port number", arg[1]);
+   *port = (unsigned)v;
+   if (!link_scenario_unsigned(arg[2], 0xFFFFFFFFUL, &v))
+      return link_scenario_fail(p, "not a device id", arg[2]);
+   *device = (unsigned)v;
    return true;
 }
 
@@ -447,6 +467,21 @@ static bool link_scenario_input_line(struct link_scenario_parse *p, char **arg, 
    return ok;
 }
 
+static bool link_scenario_device_line(struct link_scenario_parse *p, char **arg, unsigned argc)
+{
+   struct link_scenario *s = p->s;
+   struct link_scenario_device *d;
+   if (argc != 3)
+      return link_scenario_fail(p, "device <c> <port> <id>", NULL);
+   if (!(d = (struct link_scenario_device*)link_scenario_more(
+               s->devices, s->device_count, sizeof(*d))))
+      return link_scenario_fail(p, "out of memory", NULL);
+   s->devices = d;
+   d         += s->device_count++;
+   d->line    = p->line;
+   return link_scenario_device_args(p, arg, &d->console, &d->port, &d->device);
+}
+
 static bool link_scenario_header_line(struct link_scenario_parse *p, const char *cmd,
       char **arg, unsigned argc)
 {
@@ -455,6 +490,8 @@ static bool link_scenario_header_line(struct link_scenario_parse *p, const char 
       return link_scenario_console_line(p, arg, argc);
    if (!strcmp(cmd, "input"))
       return link_scenario_input_line(p, arg, argc);
+   if (!strcmp(cmd, "device"))
+      return link_scenario_device_line(p, arg, argc);
    if (!strcmp(cmd, "calendar"))
    {
       int64_t sec, offset;
@@ -623,6 +660,13 @@ static bool link_scenario_frame_line(struct link_scenario_parse *p, unsigned lon
       e->value = (unsigned)value;
       return true;
    }
+   if (!strcmp(cmd, "device"))
+   {
+      e->kind = LINK_SCENARIO_DEVICE;
+      if (argc != 3)
+         return link_scenario_fail(p, "<frame> device <c> <port> <id>", NULL);
+      return link_scenario_device_args(p, arg, &e->console, &e->port, &e->device);
+   }
    if (!strcmp(cmd, "end"))
    {
       e->kind = LINK_SCENARIO_END;
@@ -687,6 +731,12 @@ static bool link_scenario_check(struct link_scenario_parse *p)
       if (s->inputs[i].console >= s->console_count)
       {
          p->line = s->inputs[i].line;
+         return link_scenario_fail(p, "no such console", NULL);
+      }
+   for (i = 0; i < s->device_count; i++)
+      if (s->devices[i].console >= s->console_count)
+      {
+         p->line = s->devices[i].line;
          return link_scenario_fail(p, "no such console", NULL);
       }
    for (i = 0; i < s->event_count; i++)
@@ -781,6 +831,7 @@ void link_scenario_free(struct link_scenario *s)
    free(s->inputs);
    free(s->events);
    free(s->counts);
+   free(s->devices);
    free(s->system);
    free(s->path);
    free(s->dir);

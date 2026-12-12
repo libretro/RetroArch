@@ -89,6 +89,16 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: make -C samples/link/harness check SANITIZER=address,undefined BUILD_DIR=build-sanitized
 
+      - name: The scheduler without threads
+        run: make -C libretro-common/samples/link/link_sched_test clean check HAVE_THREADS=0
+
+      - name: Threaded scenarios and the scheduler under TSan
+        env:
+          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+        run: |
+          make -C libretro-common/samples/link/link_sched_test clean check SANITIZER=thread RUNNER="setarch $(uname -m) -R"
+          make -C samples/link/harness check-thread SANITIZER=thread BUILD_DIR=build-tsan RUNNER="setarch $(uname -m) -R"
+
       - name: Windows build under Wine
         shell: bash
         env:
