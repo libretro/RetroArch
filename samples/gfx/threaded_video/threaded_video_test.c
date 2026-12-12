@@ -77,6 +77,11 @@
 static unsigned failures = 0;
 static retro_time_t dplane_grid_base;
 static retro_atomic_int_t dplane_grid_period;
+/* The synthetic grid's offset from dplane_grid_base, and a shift asked
+ * for that the video thread applies at its next present's timestamp:
+ * the main thread arms it, so only the video thread moves the grid. */
+static retro_atomic_int_t dplane_grid_offset;
+static retro_atomic_int_t dplane_grid_shift;
 
 #define CHECK(cond, ...) \
    do { \
@@ -937,8 +942,25 @@ static retro_time_t dplane_last_vblank(void *data)
    }
    if (!period)
       return 0;
-   return dplane_grid_base
-      + (now - dplane_grid_base) / period * period;
+   {
+      int shift = retro_atomic_load_acquire_int(&dplane_grid_shift);
+      retro_time_t base;
+      if (shift)
+      {
+         /* The present a hold is waiting through: model its timestamp
+          * landing after the hold took its aim, as on a real display,
+          * then move the grid. Test only. */
+         retro_sleep(1);
+         retro_atomic_store_release_int(&dplane_grid_offset,
+               (retro_atomic_load_acquire_int(&dplane_grid_offset) + shift)
+               % period);
+         retro_atomic_store_release_int(&dplane_grid_shift, 0);
+         now = cpu_features_get_time_usec();
+      }
+      base = dplane_grid_base
+         + retro_atomic_load_acquire_int(&dplane_grid_offset);
+      return base + (now - base) / period * period;
+   }
 }
 
 static float dplane_refresh(void *data)
@@ -1035,6 +1057,43 @@ static void dplane_phase_measure(thread_video_t *thr, unsigned pass,
       if (d[i] - m <= 1000 && m - d[i] <= 1000)
          (*on_phase)++;
    *median = ((first + m) % p + p) % p;
+}
+
+/* Where the last released frame started on the synthetic grid as it
+ * stands now, offset and all. */
+static retro_time_t dplane_grid_phase(thread_video_t *thr, retro_time_t p)
+{
+   retro_time_t base = dplane_grid_base
+      + retro_atomic_load_acquire_int(&dplane_grid_offset);
+   retro_time_t ph   = (thr->run_start - base) % p;
+   return ph < 0 ? ph + p : ph;
+}
+
+/* The display's grid moves @shift_us at the present the hold is waiting
+ * through. The hold aimed from the snapshot before that present; the
+ * present measures the vblank it aimed at, and the hold re-aims on it,
+ * so the very next frame starts on its phase of the moved grid, not
+ * @shift_us off it as an aim kept from the old snapshot would. Returns
+ * how far off that frame started, in microseconds. */
+static retro_time_t dplane_reaim_trial(thread_video_t *thr, retro_time_t p,
+      int shift_us)
+{
+   retro_time_t before, after, d;
+   run_frames(10);
+   before = dplane_grid_phase(thr, p);
+   retro_atomic_store_release_int(&dplane_grid_shift, shift_us);
+   /* One frame: its hold waits through the present that moves the
+    * grid, and run_start is where that hold released the next one. A
+    * frame later the hold aims from the moved grid's own snapshot, so
+    * any later frame follows it with or without a re-aim. */
+   run_frames(1);
+   after = dplane_grid_phase(thr, p);
+   d     = after - before;
+   while (d > p / 2)
+      d -= p;
+   while (d <= -p / 2)
+      d += p;
+   return d < 0 ? -d : d;
 }
 
 static void lane_driver_pacing(void)
@@ -1322,6 +1381,8 @@ static void lane_driver_pacing(void)
             retro_time_t period = 8333;
             unsigned on_phase0, on_phase1, on_phase2;
             unsigned phase_failures = failures;
+            unsigned i, reaim_on    = 0;
+            retro_time_t reaim_worst = 0;
             settings->floats.video_refresh_rate = 120.0f;
             settings->bools.video_present_timing_from_display = true;
             settings->bools.video_vsync = false;
@@ -1384,11 +1445,30 @@ static void lane_driver_pacing(void)
             CHECK(on_phase2 >= 24 && d2 <= 1500,
                   "phase: across a cadence step %u of 30 on one phase,"
                   " %.2f ms from the start-up phase", on_phase2, d2 / 1000.0);
+            /* A present during the hold measures the vblank it aimed
+             * at: the grid moves 3 ms there - under half a period, so
+             * it is the same vblank - and the next frame follows it
+             * at once. Five trials, four to pass, for the odd late
+             * wake of a loaded host. */
+            for (i = 0; i < 5; i++)
+            {
+               retro_time_t off = dplane_reaim_trial(thr, period, 3000);
+               if (off > reaim_worst)
+                  reaim_worst = off;
+               if (off <= 1000)
+                  reaim_on++;
+            }
+            retro_atomic_store_release_int(&dplane_grid_offset, 0);
+            CHECK(reaim_on >= 4,
+                  "phase: after the grid moved during a hold %u of 5"
+                  " frames followed it at once (worst %.2f ms off)",
+                  reaim_on, reaim_worst / 1000.0);
             fprintf(stderr, "   driver pacing phase: start-up %u/30 on phase"
                   " in %.1f ms, toggled %u/30, %.2f ms apart,"
-                  " cadence step %u/30, %.2f ms apart\n",
+                  " cadence step %u/30, %.2f ms apart,"
+                  " re-aimed %u/5\n",
                   on_phase0, took0 / 1000.0, on_phase1, d / 1000.0,
-                  on_phase2, d2 / 1000.0);
+                  on_phase2, d2 / 1000.0, reaim_on);
             if (failures != phase_failures)
                dplane_phase_report();
             retro_atomic_store_release_int(&dplane_grid_period, 0);
