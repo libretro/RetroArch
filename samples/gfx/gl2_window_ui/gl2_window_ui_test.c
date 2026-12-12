@@ -12,7 +12,13 @@
  *
  * And the overlay as a window's UI layer (Overlay on Touch Screen): it
  * leaves the main window and is drawn in the window, once, with the
- * window bound. */
+ * window bound.
+ *
+ * A view through its screen's own instance takes the instance's depth,
+ * and the main preset's places are its own again after it. A picture
+ * is copied for a preset reading earlier ones only when new, its
+ * copies follow the screen's Filter, and read where it lies it takes
+ * its filter only when that moves. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,9 +37,25 @@ extern unsigned stub_in_place_pos[8];
 extern unsigned stub_in_place_dims[8];
 extern unsigned stub_in_place_frame_h;
 extern unsigned stub_in_place_tex_dims;
+extern void    *stub_glsl_main_data;
+extern void   (*stub_glsl_own_read)(void);
+extern void    *stub_glsl_own_data;
+extern float    stub_media_aspect;
 
 /* The scripted GL: framebuffers counted, the rest accepted */
 static unsigned fbos_made;
+
+static video_views_picks_t   picks;
+
+/* The menu's current shader, as the main thread reads it, at each read
+ * while an own instance is swapped in */
+static unsigned own_reads, own_reads_main;
+
+/* What a preset's views draw, in order: P a view's pass (or the
+ * preset's first pass given back at the end), F a translucent blank
+ * inset's fill */
+static char     drawn_order[16];
+static unsigned drawn_len;
 
 static void fake_gen_framebuffers(GLsizei n, GLuint *ids)
 {
@@ -233,23 +255,27 @@ static void test_views_written(void)
       vi.views.views[i].width  = 16;
       vi.views.views[i].height = 16;
       vi.views.views[i].screen = i;
+      layout.placements[i].view = i;
    }
+   /* Each view placed, in areas of no size: nothing is drawn */
+   layout.num_placements    = 2;
    frame.plan.separate_mask = 1u << 1;
    memset(main_chains, 0, sizeof(main_chains));
    memset(win_chains, 0, sizeof(win_chains));
    memset(rects, 0, sizeof(rects));
-   main_chains[0] = &chain;
-   win_chains[1]  = &chain;
+   /* The main preset's chain is the driver */
+   main_chains[0] = &gl;
+   win_chains[1]  = &gl;
 
    CHECK(gl2_views_write_wanted(&gl, &chain, &vi, false),
          "a screen in its own window keeps the views written straight in");
    gl.views.written = 0;
    gl2_views_render(&gl, &vi, &layout, MAIN_DIMS, &gl.views.canvas,
-         main_chains, rects, false, false, true, sw, 32 * 4, false, 1);
+         main_chains, &picks, rects, false, false, true, sw, 32 * 4, false, 1);
    CHECK(gl.views.written == 3u,
          "the main window's draw writes the window's view too");
    gl2_views_render(&gl, &vi, &layout, WIN_DIMS, &gl.views.canvas,
-         win_chains, rects, false, false, true, NULL, 0, false, 1);
+         win_chains, &picks, rects, false, false, true, NULL, 0, false, 1);
    CHECK(!gl.views.copy_fbo && !fbos_made,
          "the window draws it as written, no copy out of the frame");
    CHECK(gl.tex_info.tex == gl.texture[gl.tex_index],
@@ -258,7 +284,7 @@ static void test_views_written(void)
    /* Not written: the window copies it out of the frame */
    gl.views.written = 0;
    gl2_views_render(&gl, &vi, &layout, WIN_DIMS, &gl.views.canvas,
-         win_chains, rects, false, false, true, NULL, 0, false, 1);
+         win_chains, &picks, rects, false, false, true, NULL, 0, false, 1);
    CHECK(gl.views.copy_fbo && fbos_made == 1,
          "a view not written is copied out of the frame");
 
@@ -307,15 +333,18 @@ static void test_views_in_place(void)
       vi.views.views[i].width  = 32;
       vi.views.views[i].height = 16;
       vi.views.views[i].screen = i;
+      layout.placements[i].view = i;
    }
+   /* Each view placed, in areas of no size: nothing is drawn */
+   layout.num_placements = 2;
    memset(chains, 0, sizeof(chains));
    memset(rects, 0, sizeof(rects));
-   chains[0] = chains[1] = &chain;
+   chains[0] = chains[1] = &gl;
    stub_in_place_ok     = true;
    stub_in_place_begins = stub_in_place_ends = 0;
 
    gl2_views_render(&gl, &vi, &layout, MAIN_DIMS, &gl.views.canvas,
-         chains, rects, false, false, true, NULL, 0, false, 1);
+         chains, &picks, rects, false, false, true, NULL, 0, false, 1);
    CHECK(stub_in_place_begins == 2 && stub_in_place_ends == 2,
          "each view's draw reads in place, and gives the pass back");
    CHECK(stub_in_place_pos[0] == VIDEO_POS_PACK(0, 0)
@@ -334,9 +363,293 @@ static void test_views_in_place(void)
    stub_in_place_ok     = false;
    stub_in_place_begins = 0;
    gl2_views_render(&gl, &vi, &layout, MAIN_DIMS, &gl.views.canvas,
-         chains, rects, false, false, true, NULL, 0, false, 1);
+         chains, &picks, rects, false, false, true, NULL, 0, false, 1);
    CHECK(!stub_in_place_begins && gl.views.copy_fbo,
          "a pass that can't read in place has its views copied");
+}
+
+static void own_read_current(void)
+{
+   if (gl.shader_data != stub_glsl_own_data)
+      return;
+   own_reads++;
+   if (gl2_get_current_shader(&gl) == stub_glsl_main_data)
+      own_reads_main++;
+}
+
+/* View 0 through its screen's own instance, which reads an earlier
+ * frame, view 1 through the main preset, over a hardware frame */
+static void test_views_own(void)
+{
+   static gl2_renderchain_data_t chain;
+   static video_views_layout_t   layout;
+   static struct video_shader    main_data, own_data;
+   static struct retro_hw_render_callback hwr;
+   void *chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   gl2_views_own_t *own;
+   unsigned i;
+
+   printf("[gl2_window_ui] a view through its screen's own instance\n");
+   setup(WIN_DIMS, false);
+   own                       = (gl2_views_own_t*)calloc(1, sizeof(*own));
+   own->shader_data          = &own_data;
+   own->renderchain          = &own->chain;
+   own->refs                 = 1;
+   own->serial               = 5;
+   stub_glsl_own_data        = &own_data;
+   stub_glsl_main_data       = &main_data;
+   gl2_shader_init(&gl, gl.ctx_driver, &hwr);
+   gl.renderchain_data       = &chain;
+   gl.views.preset           = true;
+   gl.base_size              = 4;
+   gl.flags                 |= GL2_FLAG_HW_RENDER_FBO_INIT;
+   gl.vertex_ptr             = vertexes;
+   gl.tex_info.tex           = 77;
+   gl.tex_info.input_size[0] = 32;
+   gl.tex_info.input_size[1] = 32;
+   gl.tex_info.tex_size[0]   = 64;
+   gl.tex_info.tex_size[1]   = 64;
+   vi.shader_active          = true;
+   vi.views.num_views        = 2;
+   for (i = 0; i < 2; i++)
+   {
+      vi.views.views[i].y      = i * 16;
+      vi.views.views[i].width  = 32;
+      vi.views.views[i].height = 16;
+      vi.views.views[i].screen = i;
+      layout.placements[i].view = i;
+   }
+   layout.num_placements = 2;
+   memset(chains, 0, sizeof(chains));
+   memset(rects, 0, sizeof(rects));
+   chains[0]            = own;
+   chains[1]            = &gl;
+   stub_in_place_ok     = true;
+   stub_in_place_begins = stub_in_place_ends = 0;
+   stub_glsl_own_read   = own_read_current;
+   own_reads            = own_reads_main = 0;
+
+   gl2_views_render(&gl, &vi, &layout, MAIN_DIMS, &gl.views.canvas,
+         chains, &picks, rects, false, false, true, NULL, 0, false, 1);
+   CHECK(stub_in_place_begins == 1 && stub_in_place_ends == 1,
+         "only the main preset's view reads in place");
+   CHECK(own_reads && own_reads_main == own_reads,
+         "the menu reads the main preset while the own instance draws");
+   CHECK(gl.views.copies && gl.views.head[0] == 1
+         && gl.views.tex[0][1],
+         "the own view, reading an earlier frame, is copied, moved on");
+   CHECK(gl.shader_data == &main_data && gl.renderchain_data == &chain
+         && !gl.views.chain_serial,
+         "the main preset's places are its own again");
+   CHECK(own->shader_data == &own_data && own->renderchain == &own->chain
+         && own->serial == 5,
+         "and the instance's its own");
+   gl2_views_render(&gl, &vi, &layout, MAIN_DIMS, &gl.views.canvas,
+         chains, &picks, rects, false, false, true, NULL, 0, false, 2);
+   CHECK(gl.views.head[0] == 0 && gl.views.tex[0][0] && gl.views.tex[0][1]
+         && gl.views.prev_live[0],
+         "two copies kept, as deep as its instance reads");
+   CHECK(stub_in_place_begins == 2 && gl.tex_info.tex == 77,
+         "the main view still reads in place, the frame's texture after");
+   stub_glsl_own_read  = NULL;
+   stub_glsl_own_data  = NULL;
+   stub_glsl_main_data = NULL;
+   free(own);
+}
+
+/* Screen 3's picture through its screen's own instance, which reads
+ * an earlier picture, then through the main preset, which reads none */
+static void test_views_image(void)
+{
+   static gl2_renderchain_data_t chain;
+   static video_views_layout_t   layout;
+   static int                    main_data, own_data;
+   video_views_rect_t box;
+   struct gl2_views_draw d;
+   gl2_views_own_t *own;
+   GLuint head;
+   unsigned i       = RETRO_VIDEO_VIEWS_MAX + 3;
+   unsigned vp_dims = VIDEO_SCALE_PACK(240, 160);
+
+   printf("[gl2_window_ui] a picture through its screen's own instance\n");
+   setup(WIN_DIMS, false);
+   own                    = (gl2_views_own_t*)calloc(1, sizeof(*own));
+   own->shader_data       = &own_data;
+   own->renderchain       = &own->chain;
+   own->wrap_mode         = GL_CLAMP_TO_EDGE;
+   own->refs              = 1;
+   stub_glsl_own_data     = &own_data;
+   stub_media_aspect      = 0.0f;
+   gl.shader              = &gl_glsl_backend;
+   gl.shader_data         = &main_data;
+   gl.renderchain_data    = &chain;
+   gl.tex_min_filter      = GL_LINEAR;
+   gl.tex_mag_filter      = GL_LINEAR;
+   gl.wrap_mode           = GL_CLAMP_TO_EDGE;
+   vi.views.image_tex[3]    = 900;
+   vi.views.image_dims[3]   = VIDEO_SCALE_PACK(48, 32);
+   vi.views.image_gen[3]    = 1;
+   vi.views.image_aspect[3] = 2.0f;
+   memset(&d, 0, sizeof(d));
+   d.video_info           = &vi;
+   box.pos                = 0;
+   box.dims               = vp_dims;
+
+   gl11_draws = 0;
+   gl2_views_image_draw(&gl, &d, &layout, 3, own, vp_dims, true,
+         MAIN_DIMS, &picks, false);
+   head = gl.views.tex[i][gl.views.head[i]];
+   CHECK(gl11_draws == 1 && head && gl.views.image_copied[3] == 1,
+         "a new picture is copied");
+   CHECK(stub_media_aspect == 2.0f, "its OriginalAspect is the screen's");
+   gl11_draws      = 0;
+   gl11_tex_params = 0;
+   gl2_views_image_draw(&gl, &d, &layout, 3, own, vp_dims, true,
+         MAIN_DIMS, &picks, false);
+   CHECK(!gl11_draws && gl.views.tex[i][gl.views.head[i]] == head,
+         "the same picture is not copied again");
+   CHECK(!gl11_tex_params, "nor its copy's filter set again unchanged");
+   vi.views.nearest = 1u << 3;
+   gl2_views_image_draw(&gl, &d, &layout, 3, own, vp_dims, true,
+         MAIN_DIMS, &picks, false);
+   CHECK(!gl11_draws && gl11_texture_params[head][0] == GL_NEAREST
+         && gl11_texture_params[head][1] == GL_NEAREST,
+         "its Filter turned Sharp reaches the kept copy, still no copy");
+   CHECK(gl.shader_data == &main_data && gl.tex_min_filter == GL_LINEAR,
+         "the main preset's places are its own again");
+   /* Run-ahead's other instance: a texture of its own, the same count */
+   vi.views.image_tex[3] = 901;
+   gl11_draws            = 0;
+   gl2_views_image_draw(&gl, &d, &layout, 3, own, vp_dims, true,
+         MAIN_DIMS, &picks, false);
+   CHECK(gl11_draws == 1,
+         "another instance's picture at the same count is copied");
+
+   /* Read where it lies: its filter set once, again after the stock
+    * draw sets its own */
+   vi.views.nearest      = 0;
+   vi.views.image_tex[3] = 900;
+   gl11_draws            = 0;
+   gl11_tex_params       = 0;
+   gl2_views_image_draw(&gl, &d, &layout, 3, &gl, vp_dims, true,
+         MAIN_DIMS, &picks, false);
+   CHECK(!gl11_draws && gl11_tex_params == 4
+         && gl11_texture_params[900][0] == GL_LINEAR,
+         "the main preset reads the picture where it lies");
+   gl11_tex_params = 0;
+   gl2_views_image_draw(&gl, &d, &layout, 3, &gl, vp_dims, true,
+         MAIN_DIMS, &picks, false);
+   CHECK(!gl11_tex_params, "its filter is not set again unchanged");
+   d.images = 1u << 3;
+   gl2_views_draw_image(&gl, &d, 3, &box, &box, true, NULL);
+   d.images = 0;
+   gl11_tex_params = 0;
+   gl2_views_image_draw(&gl, &d, &layout, 3, &gl, vp_dims, true,
+         MAIN_DIMS, &picks, false);
+   CHECK(gl11_tex_params == 4 && gl11_texture_params[900][0] == GL_LINEAR,
+         "it is set again after the stock draw's");
+   vi.views.image_tex[3] = 901;
+   gl11_tex_params       = 0;
+   gl2_views_image_draw(&gl, &d, &layout, 3, &gl, vp_dims, true,
+         MAIN_DIMS, &picks, false);
+   CHECK(gl11_tex_params == 4 && gl11_texture_params[901][0] == GL_LINEAR,
+         "and on another instance's picture at the same count");
+   stub_glsl_own_data = NULL;
+   free(own);
+}
+
+static void order_shader_use(void *data, void *shader_data, unsigned index,
+      bool set_active)
+{
+   (void)data; (void)shader_data; (void)set_active;
+   if (index == 1 && drawn_len < sizeof(drawn_order) - 1)
+      drawn_order[drawn_len++] = 'P';
+}
+static void order_use_program(GLuint p)
+{
+   (void)p;
+   if (drawn_len < sizeof(drawn_order) - 1)
+      drawn_order[drawn_len++] = 'F';
+}
+static void fake_set_params(void *data, void *shader_data)
+{ (void)data; (void)shader_data; }
+static bool fake_set_coords(void *shader_data,
+      const struct video_coords *coords)
+{ (void)shader_data; (void)coords; return true; }
+static bool fake_set_mvp(void *shader_data, const void *mat_data)
+{ (void)shader_data; (void)mat_data; return true; }
+static void fake_blend_color(GLclampf r, GLclampf g, GLclampf b, GLclampf a)
+{ (void)r; (void)g; (void)b; (void)a; }
+
+/* Through a preset, a blank inset placed after a view's inset is filled
+ * after that view is drawn, so it goes over it */
+static void test_views_blank_order(void)
+{
+   static uint32_t sw[32 * 16];
+   static shader_backend_t       shader;
+   static gl2_renderchain_data_t chain;
+   static video_views_layout_t   layout;
+   static const unsigned at[4][4] = {
+      { 0, 0, 640, 480 }, { 0, 0, 64, 64 },
+      { 100, 100, 200, 200 }, { 150, 150, 64, 64 } };
+   static const unsigned flags[4] = { 0,
+      VIDEO_VIEWS_PLACEMENT_BLANK | VIDEO_VIEWS_PLACEMENT_INSET,
+      VIDEO_VIEWS_PLACEMENT_INSET,
+      VIDEO_VIEWS_PLACEMENT_BLANK | VIDEO_VIEWS_PLACEMENT_INSET };
+   void *chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   unsigned i;
+
+   printf("[gl2_window_ui] blank insets filled in placement order\n");
+   setup(WIN_DIMS, false);
+   shader.use               = order_shader_use;
+   shader.get_prev_textures = fake_prev_textures;
+   shader.set_params        = fake_set_params;
+   shader.set_coords        = fake_set_coords;
+   shader.set_mvp           = fake_set_mvp;
+   gl.shader                = &shader;
+   gl.renderchain_data      = &chain;
+   gl.views.preset          = true;
+   gl.base_size             = 4;
+   vi.shader_active         = true;
+   vi.views.num_views       = 2;
+   for (i = 0; i < 2; i++)
+   {
+      vi.views.views[i].x      = i * 16;
+      vi.views.views[i].width  = 16;
+      vi.views.views[i].height = 16;
+      vi.views.views[i].screen = i;
+   }
+   /* Screen 0 the base; over it a blank inset, screen 1's inset, and a
+    * blank inset over that, both half opaque */
+   memset(&layout, 0, sizeof(layout));
+   for (i = 0; i < 4; i++)
+   {
+      video_views_placement_t *p = &layout.placements[i];
+      p->view     = (i == 2) ? 1 : 0;
+      p->dst.pos  = VIDEO_POS_PACK(at[i][0], at[i][1]);
+      p->dst.dims = VIDEO_SCALE_PACK(at[i][2], at[i][3]);
+      p->flags    = flags[i] | ((flags[i] & VIDEO_VIEWS_PLACEMENT_BLANK)
+            ? VIDEO_VIEWS_PLACEMENT_ALPHA_BITS(128) : 0);
+   }
+   layout.num_placements = 4;
+   layout.num_areas      = 1;
+   layout.areas[0].dims  = MAIN_DIMS;
+   memset(chains, 0, sizeof(chains));
+   memset(rects, 0, sizeof(rects));
+   chains[0] = chains[1] = &gl;
+   __rglgen_glUseProgram = order_use_program;
+   __rglgen_glBlendColor = fake_blend_color;
+   drawn_len             = 0;
+
+   gl2_views_render(&gl, &vi, &layout, MAIN_DIMS, &gl.views.canvas,
+         chains, &picks, rects, false, false, true, sw, 32 * 4, false, 1);
+   drawn_order[drawn_len] = '\0';
+   printf("  drawn: %s\n", drawn_order);
+   CHECK(!strncmp(drawn_order, "PFPF", 4),
+         "the base, the first fill, the inset, then the fill over it");
+   __rglgen_glUseProgram = fake_use_program;
 }
 
 int main(void)
@@ -416,6 +729,9 @@ int main(void)
    gl2_vv_target_drop(&gl, &gl.windows.ui_target, &gl.windows.ui);
    test_views_written();
    test_views_in_place();
+   test_views_own();
+   test_views_image();
+   test_views_blank_order();
    if (fails)
    {
       printf("[gl2_window_ui] %d failure(s)\n", fails);

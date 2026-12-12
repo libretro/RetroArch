@@ -2,13 +2,16 @@
 """The shipping viewer clone borrows the prebuilt shader variant and owns its bindings."""
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[3]
 source = (root / "gfx/drivers/d3d11.c").read_text(encoding="utf-8")
-start = source.index("static d3d11_chain_t *d3d11_chain_clone(")
+# the definition, not a prototype
+start = re.search(re.escape("static d3d11_chain_t *d3d11_chain_clone(")
+                  + r'[^;{]*\{', source).start()
 end = source.index("\n}\n", start) + 3
 def function(name):
     begin = source.index("static void " + name + "(")
@@ -34,7 +37,7 @@ typedef struct { object *handle,*staging,*view,*rt_view; } texture;
 typedef struct { void *data; unsigned size; } uniform_sem_t;
 typedef struct { void *texture_data; } texture_sem_t;
 typedef struct { uniform_sem_t *uniforms; int uniform_count; } cbuffer_sem_t;
-typedef struct { texture_sem_t *textures; int texture_count; cbuffer_sem_t cbuffers[2]; } pass_semantics_t;
+typedef struct { texture_sem_t *textures; int texture_count; cbuffer_sem_t cbuffers[2]; bool reads_sensors; } pass_semantics_t;
 typedef struct {
    shader shader,viewer_shader;
    pass_semantics_t semantics,viewer_semantics;
@@ -42,13 +45,22 @@ typedef struct {
    float viewer_colour_rows[12];
 } d3d11_pass_t;
 struct preset { unsigned passes,luts; };
-typedef struct {
+typedef struct slang_lent { int unused; } slang_lent_t;
+typedef struct d3d11_chain {
    struct preset *shader_preset;
+   slang_lent_t *lent;
+   struct d3d11_chain *tpl;
+   unsigned refs;
    float frame_rect,mvp_last_pass;
    texture luts[1];
    d3d11_pass_t pass[1];
+   unsigned sensor_readers;
 } d3d11_chain_t;
 static unsigned buffers,creates,fail_create;
+static int sensor_readers;
+static void input_driver_shader_sensors_sync(unsigned *counted,unsigned n)
+{ sensor_readers+=(int)n-(int)*counted;*counted=n; }
+SENSORS_SYNC
 static void d3d11_add_ref(object *o) { if (o) o->refs++; }
 static void release(object *o)
 {
@@ -74,6 +86,7 @@ static void d3d11_chain_free(d3d11_chain_t *c,bool shared)
 {
    unsigned i;
    (void)shared;
+   input_driver_shader_sensors_sync(&c->sensor_readers,0);
    for(i=0;i<c->shader_preset->luts;i++)
    {
       release(c->luts[i].handle);release(c->luts[i].staging);
@@ -117,7 +130,7 @@ int main(void)
    for(mode=0;mode<2;mode++)
    {
       d3d11_chain_t *c=d3d11_chain_clone(&video,&src,mode!=0);
-      assert(c && creates==2*(mode+1) && buffers==2);
+      assert(c && creates==2*(mode+1) && buffers==2 && !c->tpl && !src.refs);
       assert(c->pass[0].shader.ps==(mode ? &objects[5]:&objects[2]));
       assert(c->pass[0].semantics.textures[0].texture_data==&c->luts[0].view);
       if(mode)
@@ -127,6 +140,18 @@ int main(void)
       assert(src.pass[0].viewer_semantics.cbuffers[0].uniforms==viewer);
       d3d11_chain_free(c,true);free(c);assert(!buffers);
       for(i=0;i<8;i++) assert(objects[i].refs==1);
+   }
+   {
+      /* a clone of a screen preset's template holds it, and counts its
+       * pass reading sensors while it lives */
+      slang_lent_t lent;
+      d3d11_chain_t *c;
+      src.lent=&lent;src.refs=1;src.pass[0].semantics.reads_sensors=true;
+      c=d3d11_chain_clone(&video,&src,false);
+      assert(c && c->lent==&lent && c->tpl==&src && c->refs==1 && src.refs==2);
+      assert(sensor_readers==1);
+      d3d11_chain_free(c,true);free(c);assert(!buffers && !sensor_readers);
+      src.lent=NULL;src.refs=0;src.pass[0].semantics.reads_sensors=false;
    }
    for(mode=1;mode<=2;mode++)
    {
@@ -155,7 +180,8 @@ int main(void)
 }
 '''.replace("FUNCTION", source[start:end]).replace(
     "SEMANTICS_FREE", function("d3d11_semantics_free")).replace(
-    "RELEASE_PROGRAMS", function("d3d11_pass_release_programs"))
+    "RELEASE_PROGRAMS", function("d3d11_pass_release_programs")).replace(
+    "SENSORS_SYNC", function("d3d11_sensor_readers_sync"))
 cc = shlex.split(os.environ.get("CC", "cc"))
 with tempfile.TemporaryDirectory(prefix="d3d11-viewer-colour-") as directory:
     unit = Path(directory) / "test.c"

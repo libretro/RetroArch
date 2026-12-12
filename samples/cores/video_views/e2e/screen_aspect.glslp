@@ -1,0 +1,3 @@
+shaders = 1
+shader0 = screen_aspect.glsl
+filter_linear0 = false

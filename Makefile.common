@@ -342,10 +342,13 @@ OBJ += \
        gfx/video_driver.o \
        gfx/common/video_mode_select.o \
        gfx/video_views.o \
+       gfx/video_screen_prefs.o \
        gfx/gfx_display.o \
        gfx/gfx_animation.o \
        gfx/gfx_instrument.o \
        gfx/gfx_surface.o \
+       gfx/video_screen_images.o \
+       gfx/video_screen_shaders.o \
        gfx/gfx_thumbnail.o \
        gfx/gfx_thumbnail_match.o \
        gfx/gfx_thumbnail_results.o \

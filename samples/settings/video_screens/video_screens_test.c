@@ -25,6 +25,7 @@
 #include "../../../gfx/video_windows.h"
 #include "../../../retroarch.h"
 #include "../../../runloop.h"
+#include "../../../core_session.h"
 #include "../../../paths.h"
 #include "../../../frontend/frontend_driver.h"
 #include "../../../menu/menu_setting.h"
@@ -33,6 +34,7 @@
 #include "../../../menu/menu_cbs.h"
 #include "../../../gfx/video_driver.h"
 #include "../../../gfx/video_thread_wrapper.h"
+#include "../../../gfx/video_screen_images.h"
 #ifdef HAVE_GFX_WIDGETS
 #include "../../../gfx/gfx_display.h"
 #include "../../../gfx/gfx_widgets.h"
@@ -45,6 +47,7 @@
 #include "../../../input/input_keymaps.h"
 #include "../../../input/input_remapping.h"
 #include "../../../tasks/tasks_internal.h"
+#include "../../../ui/ui_companion_driver.h"
 #ifdef HAVE_THREADS
 #include <rthreads/rthreads.h>
 #include <retro_atomic.h>
@@ -135,6 +138,100 @@ static char generated_path[2048];
          failures++; \
       } \
    } while (0)
+
+static video_views_layout_settings_t window_test_settings;
+/* The map and the placement count the driver was handed */
+static video_views_map_t window_test_seen_views;
+static unsigned window_test_seen_placed;
+static video_views_layout_t window_test_seen_layout;
+/* Game Screen 2's headset placement the driver was handed */
+static video_screen_xr_t window_test_seen_xr;
+
+static bool window_test_saved_images;
+
+static uint32_t screens_test_dsi_pixels[48 * 32];
+
+static char images_test_untouched;
+
+static struct retro_video_screen_image images_test_image;
+static unsigned images_test_screen_flags;   /* screen 2's */
+/* The core's screens_left_out, a marker before each map */
+static unsigned images_test_left_out;
+
+/* The stand-in's textures: handles from 101, and what the last load or
+ * update was given */
+static unsigned images_test_loads;
+static unsigned images_test_updates;
+static unsigned images_test_unloads;
+static bool images_test_load_fails;
+/* The order of the loads, unloads and the driver's free: the count of
+ * these calls at the last of each */
+static unsigned images_test_seq;
+static unsigned images_test_load_at;
+static unsigned images_test_unload_at;
+static unsigned images_test_free_at;
+static uintptr_t images_test_next_tex;
+static uintptr_t images_test_updated;
+static uintptr_t images_test_unloaded;
+static const void *images_test_pixels;
+static unsigned images_test_width;
+static unsigned images_test_height;
+static bool images_test_rgba;
+static uint32_t images_test_words[48 * 32];
+
+#if defined(HAVE_DYNAMIC) && defined(HAVE_RUNAHEAD) && !defined(_WIN32)
+static struct retro_video_screen_buffer images_test_second_lend;
+static unsigned images_test_second_unloads;
+static bool images_test_second_held;
+#endif
+
+static char layer_test_log_path[2048];
+
+static unsigned layer_test_blend = RETRO_VIDEO_SCREEN_BLEND_MULTIPLY;
+
+static unsigned upright_test_rotation;
+
+/* Two monitors, RetroArch's first, in place of the list a test found */
+static video_window_display_t screens_test_kept[VIDEO_WINDOW_DISPLAYS_MAX];
+static unsigned screens_test_kept_count;
+
+/* $CONFIG for the per-core screen files, under the fixture dir */
+static char screens_config_dir[2048];
+static char screens_kept_config_dir[PATH_MAX_LENGTH];
+
+/* The table's fixture presets, in the output dir */
+static char screens_preset_dir[PATH_MAX_LENGTH];
+
+/* Screen 1's window as a context keeps it, for the geometry below */
+static video_window_common_t screens_test_window;
+static video_window_native_t screens_test_native;
+
+#ifdef HAVE_COMPANION_WIMP
+/* A desktop companion's combo box for a screen row: as Qt's do, it shows
+ * the row's value when it paints, and writes it when that is not what it
+ * showed */
+typedef struct screens_test_combo
+{
+   rarch_setting_t *row;
+   char text[VIDEO_WINDOW_DISPLAY_NAME_SIZE];
+   unsigned value;
+   unsigned bit;
+} screens_test_combo_t;
+
+static screens_test_combo_t screens_test_combos[8];
+static unsigned screens_test_combos_count;
+#endif
+
+/* The table's fixture presets in the shader directory, run as a slang
+ * driver runs them, Video Shaders on */
+static char screens_saved_shader_dir[PATH_MAX_LENGTH];
+static unsigned screens_saved_presets;
+static bool screens_saved_shader_enable;
+
+#ifdef HAVE_THREADS
+static const struct video_shader *screens_seen_preset;
+static int screens_seen_gen;
+#endif
 
 /* The newest list, copied as a test keeps it across publishes */
 static unsigned window_test_displays(video_window_display_t *out,
@@ -770,9 +867,16 @@ static void menu_value(const char *name, const char *value)
    CHECK(!strcmp(text, value));
 }
 
+static void screens_test_full(struct retro_video_views *map,
+      struct retro_video_view *views, struct retro_video_screen *screens);
+
 static void test_xr_screen_menu(void)
 {
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
    settings_t *settings = config_get_ptr();
+   struct retro_video_views map;
+   video_screen_values_t values;
    load_fixture("video_driver = \"glcore\"\n");
    set_menu_map(2);
 #ifdef HAVE_OPENXR
@@ -787,7 +891,11 @@ static void test_xr_screen_menu(void)
    CHECK(settings->floats.video_screen_xr_x[1] == 0.1f);
    CHECK(settings->flags & SETTINGS_FLG_MODIFIED);
    menu_value("video_screen_xr_x", "0.1 m");
-   settings->floats.video_screen_xr_y[1] = -1.5f;
+   video_driver_screen_get(1, &values);
+   values.xr.y = -1.5f;
+   video_driver_screen_set(1, VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_XR_Y),
+         &values);
+   CHECK(settings->floats.video_screen_xr_y[1] == -1.5f);
    menu_value("video_screen_xr_y", "-1.5 m");
    menu_action("video_screen_xr_z", MENU_ACTION_LEFT);
    CHECK(settings->floats.video_screen_xr_z[1] == -0.1f);
@@ -842,6 +950,10 @@ static void test_xr_screen_menu(void)
    menu_action("video_screen_xr_x", MENU_ACTION_START);
    CHECK(settings->floats.video_screen_xr_x[1] == 0.0f);
    CHECK(menu_state_get_ptr()->video_screen_selected == 1u);
+   screens_test_full(&map, views, screens);
+   CHECK(video_driver_set_views(&map));
+   menu_value("video_screen_selected", "Bottom");
+   video_driver_clear_views();
 }
 
 static void test_xr_menu_map_change(void)
@@ -1377,6 +1489,11 @@ static bool window_test_frame(void *data, const void *frame, unsigned dims,
    window_test_handed = info->windows;
    if (info->windows)
       window_test_seen = *info->windows;
+   window_test_settings    = info->views_settings;
+   window_test_seen_views  = info->views;
+   window_test_seen_placed = info->views_layout.num_placements;
+   window_test_seen_layout = info->views_layout;
+   window_test_seen_xr     = info->headset_screens[1];
    return true;
 }
 
@@ -1433,6 +1550,9 @@ static void window_test_begin(void)
    video_st->poke           = &window_test_poke;
    video_st->data           = &window_test_driver;
    video_st->main_flags    |= VIDEO_FLAG_ACTIVE;
+   /* As init caches it; a test sets it beside window_test_flags */
+   window_test_saved_images = video_st->views_images;
+   video_st->views_images   = window_test_driver.views_images;
    video_driver_set_output_dims(VIDEO_SCALE_PACK(800, 480));
    /* A core runs, and placement decides afresh */
    window_test_saved_runloop = runloop_state_get_ptr()->flags;
@@ -1464,6 +1584,7 @@ static void window_test_end(void)
    video_st->poke          = window_test_saved_poke;
    video_st->data          = window_test_saved_data;
    video_st->main_flags    = window_test_saved_flags;
+   video_st->views_images  = window_test_saved_images;
    video_driver_set_output_dims(window_test_saved_dims);
    config_get_ptr()->bools.video_windows_enable = false;
    runloop_state_get_ptr()->flags             = window_test_saved_runloop;
@@ -1873,9 +1994,11 @@ static void test_window_menu_config(void)
 static void test_window_layout(void)
 {
    video_windows_frame_t frame;
+   video_views_layout_settings_t settings;
    video_views_layout_t layout;
    unsigned i;
    memset(&frame, 0, sizeof(frame));
+   memset(&settings, 0, sizeof(settings));
    /* Three 100x100 screens stacked, screen 2 a stereo pair with its
     * right eye first */
    for (i = 0; i < 3; i++)
@@ -1891,30 +2014,35 @@ static void test_window_layout(void)
    frame.core.num_views    = 4;
    frame.core.num_screens  = 3;
    frame.core_dims         = VIDEO_SCALE_PACK(200, 300);
-   video_driver_window_layout(&frame, 2, VIDEO_SCALE_PACK(300, 200), &layout);
+   video_driver_window_layout_screens(&frame, &settings, 4u,
+         VIDEO_SCALE_PACK(300, 200), &layout);
    CHECK(layout.num_placements == 1 && layout.placements[0].view == 2);
    CHECK(layout.placements[0].dst.dims == VIDEO_SCALE_PACK(200, 200));
    CHECK(layout.placements[0].dst.pos == VIDEO_POS_PACK(50, 0));
    /* One window for screens 1 and 2, stacked */
-   video_driver_window_layout_screens(&frame, 6u,
+   video_driver_window_layout_screens(&frame, &settings, 6u,
          VIDEO_SCALE_PACK(300, 200), &layout);
    CHECK(layout.num_placements == 2);
    CHECK(layout.placements[0].view == 3 && layout.placements[1].view == 2);
    CHECK(layout.placements[0].dst.pos == VIDEO_POS_PACK(100, 0));
    CHECK(layout.placements[1].dst.pos == VIDEO_POS_PACK(100, 100));
    CHECK(layout.placements[1].dst.dims == VIDEO_SCALE_PACK(100, 100));
-   frame.stretch = true;
-   video_driver_window_layout(&frame, 2, VIDEO_SCALE_PACK(300, 200), &layout);
+   settings.stretch = true;
+   video_driver_window_layout_screens(&frame, &settings, 4u,
+         VIDEO_SCALE_PACK(300, 200), &layout);
    CHECK(layout.placements[0].dst.dims == VIDEO_SCALE_PACK(300, 200));
-   frame.stretch     = false;
-   frame.stereo_mode = VIDEO_STEREO_MODE_SBS_FULL;
-   video_driver_window_layout(&frame, 1, VIDEO_SCALE_PACK(400, 200), &layout);
+   settings.stretch     = false;
+   settings.stereo_mode = VIDEO_STEREO_MODE_SBS_FULL;
+   video_driver_window_layout_screens(&frame, &settings, 2u,
+         VIDEO_SCALE_PACK(400, 200), &layout);
    CHECK(layout.num_placements == 2);
    CHECK(layout.placements[0].view == 3 && layout.placements[1].view == 1);
-   frame.swap_eyes = true;
-   video_driver_window_layout(&frame, 1, VIDEO_SCALE_PACK(400, 200), &layout);
+   settings.swap_eyes = true;
+   video_driver_window_layout_screens(&frame, &settings, 2u,
+         VIDEO_SCALE_PACK(400, 200), &layout);
    CHECK(layout.placements[0].view == 1 && layout.placements[1].view == 3);
-   video_driver_window_layout(&frame, 5, VIDEO_SCALE_PACK(400, 200), &layout);
+   video_driver_window_layout_screens(&frame, &settings, 32u,
+         VIDEO_SCALE_PACK(400, 200), &layout);
    CHECK(layout.num_placements == 0);
 }
 
@@ -1983,8 +2111,8 @@ static void test_window_overlay_desktop(void)
    CHECK(!video_driver_overlay_on_touch_screen());
    CHECK(window_test_seen.ui[VIDEO_WINDOW_UI_MENU].window == 0);
    /* It drew: at its client size, and the touches are the overlay's */
-   video_driver_window_layout_screens(&window_test_seen, 2u,
-         VIDEO_SCALE_PACK(2880, 1800), &layout);
+   video_driver_window_layout_screens(&window_test_seen,
+         &window_test_settings, 2u, VIDEO_SCALE_PACK(2880, 1800), &layout);
    video_driver_publish_window_layout(1, 9, 0, &layout,
          &window_test_seen.core, window_test_seen.core_dims,
          VIDEO_SCALE_PACK(2880, 1800));
@@ -2618,10 +2746,10 @@ static void test_window_frame(void)
    settings->bools.video_stereo_swap_eyes      = true;
    window_test_run();
    CHECK(window_test_placements() == 2);
-   CHECK(window_test_seen.scale_integer);
-   CHECK(window_test_seen.stretch);
-   CHECK(window_test_seen.stereo_mode == VIDEO_STEREO_MODE_TOP_BOTTOM);
-   CHECK(window_test_seen.swap_eyes);
+   CHECK(window_test_settings.scale_integer);
+   CHECK(window_test_settings.stretch);
+   CHECK(window_test_settings.stereo_mode == VIDEO_STEREO_MODE_TOP_BOTTOM);
+   CHECK(window_test_settings.swap_eyes);
    settings->bools.video_scale_integer         = false;
    settings->bools.video_force_aspect          = true;
    settings->uints.video_stereo_mode           = VIDEO_STEREO_MODE_2D;
@@ -2677,6 +2805,83 @@ static void test_window_frame(void)
    CHECK(video_st->windows_forced_attached == 0u);
    CHECK(video_st->windows_closed_attached == 0u);
    CHECK(video_st->windows_restore == restore + 1);
+}
+
+/* The frame carries the layout's settings by value: a screen's window
+ * lays out with the ones of the frame it draws */
+static void test_window_layout_frame_settings(void)
+{
+   settings_t *settings     = config_get_ptr();
+   unsigned aspect_idx      = settings->uints.video_aspect_ratio_idx;
+   unsigned screen_layout   = settings->uints.video_screen_layout;
+   unsigned dims            = VIDEO_SCALE_PACK(642, 480);
+   video_views_layout_settings_t first;
+   video_views_layout_t layout;
+   video_views_layout_t *lent;
+   const video_window_layout_t *published;
+   video_window_layouts_t *box;
+   window_test_begin();
+   settings->uints.video_aspect_ratio_idx = ASPECT_RATIO_CORE;
+   settings->uints.video_screen_layout    = VIDEO_SCREEN_LAYOUT_VERTICAL;
+   settings->bools.video_scale_integer    = true;
+   settings->bools.video_force_aspect     = true;
+   window_test_run();
+   CHECK(window_test_seen.plan.separate_mask == 2u);
+   CHECK(window_test_settings.screen_layout == VIDEO_SCREEN_LAYOUT_VERTICAL);
+   CHECK(window_test_settings.scale_integer);
+   first = window_test_settings;
+   /* Laid out and published as screen 1's renderer does */
+   lent = video_driver_lend_window_layout(1);
+   CHECK(lent != NULL);
+   video_driver_window_layout_screens(&window_test_seen,
+         &window_test_settings, window_test_seen.window_screens[1], dims,
+         lent);
+   video_driver_publish_window_layout(1, video_driver_window_generation(),
+         window_test_seen.display, lent, &window_test_seen.core,
+         window_test_seen.core_dims, dims);
+   box       = &video_state_get_ptr()->window_layouts[0];
+   CHECK(box->last != 0);
+   published = &box->slot[box->last - 1];
+   video_driver_window_layout_screens(&window_test_seen,
+         &window_test_settings, 0x2, dims, &layout);
+   CHECK(layout.num_placements == 1 && layout.placements[0].view == 1);
+   CHECK(layout.placements[0].dst.dims == VIDEO_SCALE_PACK(640, 320));
+   CHECK(layout.placements[0].dst.pos == VIDEO_POS_PACK(1, 80));
+   CHECK(published->layout.num_placements == 1);
+   CHECK(published->layout.placements[0].view == 1);
+   CHECK(published->layout.placements[0].dst.dims
+         == layout.placements[0].dst.dims);
+   CHECK(published->layout.placements[0].dst.pos
+         == layout.placements[0].dst.pos);
+   /* As the publisher sees it, also once a focus change republishes */
+   CHECK(video_driver_published_window_layout(1) == published);
+   CHECK(video_views_layout_same(&published->layout, &layout));
+   video_driver_publish_window_focus(1, 0, false);
+   CHECK(video_driver_published_window_layout(1) != published);
+   CHECK(video_views_layout_same(
+         &video_driver_published_window_layout(1)->layout, &layout));
+
+   /* Settings changed between frames reach only the next one */
+   settings->uints.video_screen_layout = VIDEO_SCREEN_LAYOUT_HORIZONTAL;
+   settings->bools.video_scale_integer = false;
+   video_driver_window_layout_screens(&window_test_seen, &first, 0x2, dims,
+         &layout);
+   CHECK(layout.placements[0].dst.dims == VIDEO_SCALE_PACK(640, 320));
+   window_test_run();
+   CHECK(first.screen_layout == VIDEO_SCREEN_LAYOUT_VERTICAL);
+   CHECK(window_test_settings.screen_layout
+         == VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+   CHECK(!window_test_settings.scale_integer);
+   video_driver_window_layout_screens(&window_test_seen,
+         &window_test_settings, 0x2, dims, &layout);
+   CHECK(layout.num_placements == 1);
+   CHECK(layout.placements[0].dst.dims == VIDEO_SCALE_PACK(642, 321));
+   video_driver_publish_window_layout(1, 0, 0, NULL, NULL, 0, 0);
+   CHECK(!video_driver_published_window_layout(1));
+
+   settings->uints.video_aspect_ratio_idx = aspect_idx;
+   settings->uints.video_screen_layout    = screen_layout;
+   window_test_end();
 }
 
 /* Desktop monitors: each screen's window where its Display puts it,
@@ -2790,6 +2995,7 @@ static void window_test_draw_window(unsigned window, unsigned generation)
 {
    video_views_layout_t layout;
    video_driver_window_layout_screens(&window_test_seen,
+         &window_test_settings,
          window_test_seen.window_screens[window],
          VIDEO_SCALE_PACK(640, 480), &layout);
    video_driver_publish_window_layout(window, generation,
@@ -2949,11 +3155,11 @@ static void test_window_displays(void)
    CHECK(window_test_seen.retry == retry + 1);
    CHECK(window_test_seen.restore == restore);
    CHECK(window_test_placements() == 1);
-   video_driver_window_layout_screens(&window_test_seen, 2u,
-         VIDEO_SCALE_PACK(400, 200), &layout);
+   video_driver_window_layout_screens(&window_test_seen,
+         &window_test_settings, 2u, VIDEO_SCALE_PACK(400, 200), &layout);
    CHECK(layout.num_placements == 1 && layout.placements[0].view == 1);
-   video_driver_window_layout_screens(&window_test_seen, 3u,
-         VIDEO_SCALE_PACK(400, 200), &layout);
+   video_driver_window_layout_screens(&window_test_seen,
+         &window_test_settings, 3u, VIDEO_SCALE_PACK(400, 200), &layout);
    CHECK(layout.num_placements == 2);
    CHECK(window_test_displays(got, VIDEO_WINDOW_DISPLAYS_MAX)
          == 2);
@@ -3707,8 +3913,8 @@ static void test_window_moves(void)
    CHECK(video_st->windows_host.make == 2);
    CHECK(!video_st->windows_host.moving);
    /* It drew there: the move is asked once, and not kept for a redraw */
-   video_driver_window_layout_screens(&window_test_seen, 2u,
-         VIDEO_SCALE_PACK(1240, 1080), &layout);
+   video_driver_window_layout_screens(&window_test_seen,
+         &window_test_settings, 2u, VIDEO_SCALE_PACK(1240, 1080), &layout);
    video_driver_publish_window_layout(VIDEO_WINDOWS_PRESENTATION, 1, 2,
          &layout, &window_test_seen.core, window_test_seen.core_dims,
          VIDEO_SCALE_PACK(1240, 1080));
@@ -3767,6 +3973,7 @@ static void window_test_draw(unsigned generation)
 {
    video_views_layout_t layout;
    video_driver_window_layout_screens(&window_test_seen,
+         &window_test_settings,
          window_test_seen.window_screens[VIDEO_WINDOWS_PRESENTATION],
          VIDEO_SCALE_PACK(1240, 1080), &layout);
    video_driver_publish_window_layout(VIDEO_WINDOWS_PRESENTATION,
@@ -3978,8 +4185,8 @@ static void test_window_bounds_saved(void)
    CHECK(window_test_seen.window_screens[2] == 4u);
    CHECK(window_test_seen.settings[2].monitor == 2);
    gen = video_driver_window_generation();
-   video_driver_window_layout(&window_test_seen, 2,
-         VIDEO_SCALE_PACK(800, 480), &layout);
+   video_driver_window_layout_screens(&window_test_seen,
+         &window_test_settings, 4u, VIDEO_SCALE_PACK(800, 480), &layout);
    video_driver_publish_window_layout(2, gen, 2, &layout,
          &window_test_seen.core, window_test_seen.core_dims,
          VIDEO_SCALE_PACK(800, 480));
@@ -4469,8 +4676,8 @@ static void test_window_ui_targets(void)
    CHECK(video_st->windows_ui[VIDEO_WINDOW_UI_MENU].wait);
    /* Its window drew there: the menu lays out at its client size, and
     * the snapshot carries what the frame was laid out with */
-   video_driver_window_layout_screens(&window_test_seen, 0,
-         VIDEO_SCALE_PACK(1000, 900), &layout);
+   video_driver_window_layout_screens(&window_test_seen,
+         &window_test_settings, 0, VIDEO_SCALE_PACK(1000, 900), &layout);
    video_driver_publish_window_layout(VIDEO_WINDOWS_PRESENTATION, 7, 2,
          &layout, &window_test_seen.core, window_test_seen.core_dims,
          VIDEO_SCALE_PACK(1000, 900));
@@ -4556,8 +4763,8 @@ static void test_window_ui_wait_moved(void)
    window_test_run();
    CHECK(window_test_seen.display == 2);
    CHECK(video_st->windows_ui[VIDEO_WINDOW_UI_MENU].wait);
-   video_driver_window_layout_screens(&window_test_seen, 0,
-         VIDEO_SCALE_PACK(1000, 900), &layout);
+   video_driver_window_layout_screens(&window_test_seen,
+         &window_test_settings, 0, VIDEO_SCALE_PACK(1000, 900), &layout);
    video_driver_publish_window_layout(VIDEO_WINDOWS_PRESENTATION, 7, 2,
          &layout, &window_test_seen.core, window_test_seen.core_dims,
          VIDEO_SCALE_PACK(1000, 900));
@@ -4624,6 +4831,7 @@ static void test_window_pointer_mapping(void)
    const uint32_t oob = VIDEO_POS_PACK(-0x8000, -0x8000);
    settings_t *settings = config_get_ptr();
    video_windows_frame_t snap;
+   video_views_layout_settings_t layout_settings;
    struct retro_video_view v[3];
    struct video_viewport vp;
    uint32_t pos, main_pos, main_screen, win_pos;
@@ -4631,6 +4839,7 @@ static void test_window_pointer_mapping(void)
    unsigned saved_index[2];
 
    memset(&snap, 0, sizeof(snap));
+   memset(&layout_settings, 0, sizeof(layout_settings));
    memset(v, 0, sizeof(v));
    /* 3DS: the upper screen's eyes side by side, the lower one centred
     * under them, in an 800x480 frame */
@@ -4648,10 +4857,10 @@ static void test_window_pointer_mapping(void)
    snap.core_dims = VIDEO_SCALE_PACK(800, 480);
    /* The lower screen's window, 800x480 client pixels drawn at 1600x960
     * on a 2x display, and at 800x480 on a 1x one */
-   video_driver_window_layout(&snap, 1, VIDEO_SCALE_PACK(1600, 960),
-         &window_test_layouts[0]);
-   video_driver_window_layout(&snap, 1, VIDEO_SCALE_PACK(800, 480),
-         &window_test_layouts[1]);
+   video_driver_window_layout_screens(&snap, &layout_settings, 2u,
+         VIDEO_SCALE_PACK(1600, 960), &window_test_layouts[0]);
+   video_driver_window_layout_screens(&snap, &layout_settings, 2u,
+         VIDEO_SCALE_PACK(800, 480), &window_test_layouts[1]);
    CHECK(window_test_layouts[0].num_placements == 1);
    CHECK(window_test_layouts[0].placements[0].view == 2);
    window_test_map        = snap.core;
@@ -4852,6 +5061,4980 @@ static void test_window_pointer_mapping(void)
    CHECK(!video_driver_translate_window_point(1, gen, 400, 240, true, &pos));
 }
 
+/* window_test_views()'s map, with screen 1 NO_INPUT, in its own window:
+ * a point there is off every view, and the main window maps as before */
+static void test_window_pointer_no_input(void)
+{
+   static const int points[][2] = {
+      {0, 0}, {400, 240}, {799, 479}, {-5, 100}, {900, 600}, {120, 30}
+   };
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[2];
+   static video_views_layout_t layout;
+   const uint32_t oob = VIDEO_POS_PACK(-0x8000, -0x8000);
+   struct retro_video_views map;
+   uint32_t pos, before[ARRAY_SIZE(points)];
+   unsigned i, gen;
+
+   window_test_begin();
+   window_test_run();
+   CHECK(window_test_placements() == 1);
+   for (i = 0; i < ARRAY_SIZE(points); i++)
+      CHECK(video_driver_translate_window_point(0, 0, points[i][0],
+               points[i][1], true, &before[i]));
+   gen = video_driver_window_generation();
+   video_driver_window_layout_screens(&window_test_seen,
+         &window_test_settings, 2u, VIDEO_SCALE_PACK(800, 480), &layout);
+   CHECK(layout.num_placements == 1);
+   video_driver_publish_window_layout(1, gen, 2, &layout,
+         &window_test_seen.core, window_test_seen.core_dims,
+         VIDEO_SCALE_PACK(800, 480));
+   CHECK(video_driver_translate_window_point(1, gen, 400, 240, true, &pos));
+   CHECK(pos != oob);
+
+   memset(views, 0, sizeof(views));
+   views[0].width  = views[1].width  = 4;
+   views[0].height = views[1].height = 2;
+   views[1].x      = 4;
+   views[1].screen = 1;
+   memset(screens, 0, sizeof(screens));
+   screens[1].flags = RETRO_VIDEO_SCREEN_FLAG_NO_INPUT;
+   memset(&map, 0, sizeof(map));
+   map.views       = views;
+   map.num_views   = 2;
+   map.flags       = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   map.screens     = screens;
+   map.num_screens = 2;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   CHECK(window_test_placements() == 1);
+   CHECK(window_test_seen.core.no_input == 2u);
+   video_driver_window_layout_screens(&window_test_seen,
+         &window_test_settings, 2u, VIDEO_SCALE_PACK(800, 480), &layout);
+   CHECK(layout.num_placements == 1);
+   video_driver_publish_window_layout(1, gen, 2, &layout,
+         &window_test_seen.core, window_test_seen.core_dims,
+         VIDEO_SCALE_PACK(800, 480));
+   pos = 0;
+   CHECK(video_driver_translate_window_point(1, gen, 400, 240, true, &pos));
+   CHECK(pos == oob);
+   pos = 0;
+   CHECK(video_driver_translate_window_point(1, gen, 400, 240, false, &pos));
+   CHECK(pos == oob);
+   for (i = 0; i < ARRAY_SIZE(points); i++)
+   {
+      CHECK(video_driver_translate_window_point(0, 0, points[i][0],
+               points[i][1], true, &pos));
+      CHECK(pos == before[i]);
+   }
+   video_driver_publish_window_layout(1, gen, 0, NULL, NULL, 0, 0);
+   window_test_end();
+}
+
+/* A driver in views fallback draws window_test_views()'s frame whole in
+ * the 800x480 viewport: a point on screen 1's half, with screen 1
+ * NO_INPUT, is off every view, and one on screen 0's maps as before */
+static void test_fallback_no_input(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[2];
+   const uint32_t oob = VIDEO_POS_PACK(-0x8000, -0x8000);
+   struct retro_video_views map;
+   struct video_viewport vp;
+   uint32_t pos, screen_pos, top, top_screen, left, outside;
+
+   window_test_begin();
+   window_test_flags = (1u << GFX_CTX_FLAGS_VIDEO_VIEWS)
+                     | (1u << GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK);
+   /* The flag holds for the frames after the one that reports it */
+   window_test_run();
+   window_test_run();
+   CHECK(video_driver_get_views_layout() == NULL);
+   CHECK(video_driver_get_viewport_info(&vp));
+   CHECK(video_driver_translate_coord_viewport(&vp, 200, 240, &top,
+            &top_screen, true));
+   CHECK(top != oob);
+   CHECK(video_driver_translate_coord_viewport(&vp, 600, 240, &pos,
+            &screen_pos, true));
+   CHECK(pos != oob);
+   CHECK(video_driver_translate_coord_viewport(&vp, 900, 240, &pos,
+            &screen_pos, false));
+   CHECK(pos != oob);
+   CHECK(video_driver_translate_coord_viewport(&vp, -5, 240, &left,
+            &screen_pos, false));
+   CHECK(video_driver_translate_coord_viewport(&vp, 900, 240, &outside,
+            &screen_pos, true));
+
+   memset(views, 0, sizeof(views));
+   views[0].width  = views[1].width  = 4;
+   views[0].height = views[1].height = 2;
+   views[1].x      = 4;
+   views[1].screen = 1;
+   memset(screens, 0, sizeof(screens));
+   screens[1].flags = RETRO_VIDEO_SCREEN_FLAG_NO_INPUT;
+   memset(&map, 0, sizeof(map));
+   map.views       = views;
+   map.num_views   = 2;
+   map.flags       = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   map.screens     = screens;
+   map.num_screens = 2;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   window_test_run();
+   CHECK(video_driver_get_views_layout() == NULL);
+   CHECK(video_state_get_ptr()->views_core.no_input == 2u);
+   pos = 0;
+   CHECK(video_driver_translate_coord_viewport(&vp, 600, 240, &pos,
+            &screen_pos, true));
+   CHECK(pos == oob);
+   pos = 0;
+   CHECK(video_driver_translate_coord_viewport(&vp, 600, 240, &pos,
+            &screen_pos, false));
+   CHECK(pos == oob);
+   pos = 0;
+   CHECK(video_driver_translate_coord_viewport(&vp, 200, 240, &pos,
+            &screen_pos, true));
+   CHECK(pos == top && screen_pos == top_screen);
+   /* Confined, a point past the viewport is where it is clamped to */
+   pos = 0;
+   CHECK(video_driver_translate_coord_viewport(&vp, 900, 240, &pos,
+            &screen_pos, false));
+   CHECK(pos == oob);
+   pos = 0;
+   CHECK(video_driver_translate_coord_viewport(&vp, 600, 600, &pos,
+            &screen_pos, false));
+   CHECK(pos == oob);
+   pos = 0;
+   CHECK(video_driver_translate_coord_viewport(&vp, -5, 240, &pos,
+            &screen_pos, false));
+   CHECK(pos == left);
+   pos = 0;
+   CHECK(video_driver_translate_coord_viewport(&vp, 900, 240, &pos,
+            &screen_pos, true));
+   CHECK(pos == outside);
+   window_test_end();
+}
+
+/* SCREENS while the driver would draw a map's views, set or not; neither
+ * the core's rotation nor the user's counts */
+static void test_status_screens(void)
+{
+   const unsigned both         = RETRO_VIDEO_VIEWS_STATUS_PRESENTS
+                               | RETRO_VIDEO_VIEWS_STATUS_SCREENS;
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   settings_t *settings        = config_get_ptr();
+   unsigned core_rotation      = runloop_st->system.rotation;
+   unsigned user_rotation      = settings->uints.video_rotation;
+
+   window_test_begin();
+   window_test_flags = 1u << GFX_CTX_FLAGS_VIDEO_VIEWS;
+   CHECK((video_driver_views_status() & both) == both);
+   video_driver_clear_views();
+   CHECK((video_driver_views_status() & both) == both);
+   settings->uints.video_rotation = 1;
+   CHECK((video_driver_views_status() & both) == both);
+   settings->uints.video_rotation = user_rotation;
+
+   window_test_flags |= 1u << GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK;
+   CHECK((video_driver_views_status() & both)
+         == RETRO_VIDEO_VIEWS_STATUS_PRESENTS);
+   window_test_views();
+   CHECK((video_driver_views_status() & both)
+         == RETRO_VIDEO_VIEWS_STATUS_PRESENTS);
+
+   window_test_flags = 1u << GFX_CTX_FLAGS_VIDEO_VIEWS;
+   video_driver_views_status_changed();
+   runloop_st->system.rotation = 1;
+   CHECK((video_driver_views_status() & both) == both);
+   CHECK(!video_driver_views_status_changed());
+   runloop_st->system.rotation = core_rotation;
+   CHECK(!video_driver_views_status_changed());
+   CHECK((video_driver_views_status() & both) == both);
+   window_test_end();
+}
+
+/* IMAGES comes with SCREENS where the driver draws image screens */
+static void test_status_images(void)
+{
+   const unsigned both            = RETRO_VIDEO_VIEWS_STATUS_SCREENS
+                                  | RETRO_VIDEO_VIEWS_STATUS_IMAGES;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   runloop_state_t *runloop_st    = runloop_state_get_ptr();
+   unsigned core_rotation         = runloop_st->system.rotation;
+
+   window_test_begin();
+   window_test_flags      = 1u << GFX_CTX_FLAGS_VIDEO_VIEWS;
+   video_st->views_images = true;
+   CHECK((video_driver_views_status() & both) == both);
+   window_test_flags     |= 1u << GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK;
+   CHECK(!(video_driver_views_status() & both));
+   window_test_flags      = 1u << GFX_CTX_FLAGS_VIDEO_VIEWS;
+   video_driver_views_status_changed();
+   runloop_st->system.rotation = 1;
+   CHECK((video_driver_views_status() & both) == both);
+   CHECK(!video_driver_views_status_changed());
+   runloop_st->system.rotation = core_rotation;
+   CHECK(!video_driver_views_status_changed());
+   video_st->views_images = false;
+   CHECK((video_driver_views_status() & both)
+         == RETRO_VIDEO_VIEWS_STATUS_SCREENS);
+   window_test_end();
+}
+
+/* A session takes each console's views alone: no screen information and
+ * no lends, while the loaded core's screen choices stay its own */
+static void test_session_screens(void)
+{
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   const unsigned views_only      = RETRO_VIDEO_VIEWS_STATUS_PRESENTS
+                                  | RETRO_VIDEO_VIEWS_STATUS_STEREO
+                                  | RETRO_VIDEO_VIEWS_STATUS_HMD;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   video_screen_prefs_t *prefs    = &video_st->screen_prefs;
+   bool core_loaded               = prefs->core_loaded;
+   bool in_use                    = prefs->in_use;
+   retro_environment_t env[2];
+   struct retro_video_screen_buffer buf;
+   struct retro_video_views map;
+   unsigned status;
+   unsigned left_out;
+   unsigned k;
+
+   env[0] = runloop_environment_cb;
+   env[1] = core_session_environment[1];
+   window_test_begin();
+   window_test_flags      = 1u << GFX_CTX_FLAGS_VIDEO_VIEWS;
+   video_st->views_images = true;
+   CHECK(env[0](RETRO_ENVIRONMENT_GET_VIDEO_VIEWS_STATUS, &status));
+   CHECK(status & RETRO_VIDEO_VIEWS_STATUS_IMAGES);
+
+   /* Two screens with views and a third, an image, without */
+   memset(views, 0, sizeof(views));
+   views[0].width  = views[1].width  = 4;
+   views[0].height = views[1].height = 2;
+   views[1].x      = 4;
+   views[1].screen = 1;
+   memset(screens, 0, sizeof(screens));
+   memset(&map, 0, sizeof(map));
+   map.views            = views;
+   map.num_views        = 2;
+   map.flags            = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   map.num_screens      = 3;
+   map.screens          = screens;
+   map.screens_left_out = &left_out;
+
+   core_session_count = 2;
+   prefs->core_loaded = true;
+   for (k = 0; k < 2; k++)
+   {
+      status = ~0u;
+      CHECK(env[k](RETRO_ENVIRONMENT_GET_VIDEO_VIEWS_STATUS, &status));
+      CHECK(     (status & RETRO_VIDEO_VIEWS_STATUS_PRESENTS)
+            && !(status & ~views_only));
+      memset(&buf, 0, sizeof(buf));
+      buf.screen = 2;
+      buf.width  = 16;
+      buf.height = 16;
+      buf.format = RETRO_PIXEL_FORMAT_XRGB8888;
+      CHECK(!env[k](RETRO_ENVIRONMENT_GET_VIDEO_SCREEN_BUFFER, &buf));
+      left_out      = ~0u;
+      prefs->in_use = false;
+      CHECK(env[k](RETRO_ENVIRONMENT_SET_VIDEO_VIEWS, &map));
+      CHECK(left_out == 1u << 2);
+      CHECK(prefs->in_use);
+   }
+   core_session_count = 0;
+   video_driver_session_end();
+   prefs->core_loaded = core_loaded;
+   prefs->in_use      = in_use;
+   window_test_end();
+#endif
+}
+
+/* Two stacked screens and a VMU, screen 2, with no view */
+static void screens_test_full(struct retro_video_views *map,
+      struct retro_video_view *views, struct retro_video_screen *screens)
+{
+   memset(views, 0, 2 * sizeof(*views));
+   views[0].width  = views[1].width  = 256;
+   views[0].height = views[1].height = 192;
+   views[1].y      = 192;
+   views[1].screen = 1;
+   memset(screens, 0, 3 * sizeof(*screens));
+   screens[0].name      = "Top";
+   screens[0].flags     = RETRO_VIDEO_SCREEN_FLAG_GROUP_VERTICAL
+                        | RETRO_VIDEO_SCREEN_FLAG_EMPHASIS;
+   screens[0].order     = 2;
+   screens[0].swap_with = 2;
+   screens[0].group     = 1;
+   screens[1].name      = "Bottom";
+   screens[1].flags     = RETRO_VIDEO_SCREEN_FLAG_NO_INPUT
+                        | RETRO_VIDEO_SCREEN_FLAG_SHARP
+                        | RETRO_VIDEO_SCREEN_FLAG_INTEGER;
+   screens[1].state     = RETRO_VIDEO_SCREEN_STATE_BLANK;
+   screens[1].size      = 0.5f;
+   screens[1].order     = 1;
+   screens[1].group     = 1;
+   screens[2].name      = "VMU A1";
+   screens[2].flags     = RETRO_VIDEO_SCREEN_FLAG_PRIVATE
+                        | RETRO_VIDEO_SCREEN_FLAG_NO_INPUT
+                        | RETRO_VIDEO_SCREEN_FLAG_SHARP;
+   screens[2].state     = RETRO_VIDEO_SCREEN_STATE_ABSENT;
+   screens[2].show      = RETRO_VIDEO_SCREEN_SHOW_OVER;
+   screens[2].size      = 0.25f;
+   screens[2].anchor    = RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT;
+   screens[2].opacity   = 0.75f;
+   screens[2].order     = 3;
+   screens[2].owners    = 0x1;
+   memset(map, 0, sizeof(*map));
+   map->views       = views;
+   map->num_views   = 2;
+   map->flags       = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   map->screens     = screens;
+   map->num_screens = 3;
+}
+
+/* "dsi": two stacked screens and a VMU, screen 2, drawn from a 48x32
+ * XRGB8888 image */
+static void screens_test_dsi(struct retro_video_views *map,
+      struct retro_video_view *views, struct retro_video_screen *screens,
+      struct retro_video_screen_image *image)
+{
+   memset(views, 0, 2 * sizeof(*views));
+   views[0].width  = views[1].width  = 256;
+   views[0].height = views[1].height = 192;
+   views[1].y      = 192;
+   views[1].screen = 1;
+   memset(screens, 0, 3 * sizeof(*screens));
+   screens[0].name  = "Top";
+   screens[1].name  = "Bottom";
+   screens[2].name  = "VMU";
+   screens[2].image = image;
+   memset(image, 0, sizeof(*image));
+   image->data   = screens_test_dsi_pixels;
+   image->width  = 48;
+   image->height = 32;
+   image->pitch  = 48 * sizeof(uint32_t);
+   image->format = RETRO_PIXEL_FORMAT_XRGB8888;
+   image->serial = 1;
+   memset(map, 0, sizeof(*map));
+   map->views       = views;
+   map->num_views   = 2;
+   map->flags       = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   map->screens     = screens;
+   map->num_screens = 3;
+}
+
+/* screens_test_dsi() in window_test_run()'s 8x2 frame */
+static void screens_test_dsi_small(struct retro_video_views *map,
+      struct retro_video_view *views, struct retro_video_screen *screens,
+      struct retro_video_screen_image *image)
+{
+   screens_test_dsi(map, views, screens, image);
+   views[0].width  = views[1].width  = 8;
+   views[0].height = views[1].height = 1;
+   views[1].y      = 1;
+}
+
+/* The driver's last layout's IMAGE placements for @screen with @flags */
+static unsigned screens_test_image_placed(unsigned screen, unsigned flags)
+{
+   const video_views_layout_t *l = &window_test_seen_layout;
+   unsigned want                 = VIDEO_VIEWS_PLACEMENT_IMAGE | flags;
+   unsigned i;
+   unsigned n = 0;
+   for (i = 0; i < l->num_placements; i++)
+      if (     l->placements[i].view == screen
+            && (l->placements[i].flags & want) == want)
+         n++;
+   return n;
+}
+
+static bool screens_test_label(unsigned screen, const char *want)
+{
+   char label[64];
+   size_t len = video_driver_screen_label(screen, "Screen %u", label,
+         sizeof(label));
+   return len == strlen(want) && string_is_equal(label, want);
+}
+
+static bool screens_test_unnamed(const video_views_names_t *names)
+{
+   unsigned i;
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+      if (*names->name[i])
+         return false;
+   return true;
+}
+
+/* SET_VIDEO_VIEWS keeps the screens a core describes: their names label
+ * the screens and reach other threads, stamped, only when one changes */
+static void test_views_screens_frontend(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   video_driver_state_t *video_st = video_state_get_ptr();
+   struct retro_video_views map;
+   struct retro_video_screen_image image;
+   video_views_names_t names;
+   video_views_map_t kept;
+   unsigned status;
+   unsigned left_out;
+   int stamp;
+
+   video_driver_clear_views();
+   stamp = video_driver_screen_names_stamp();
+   screens_test_full(&map, views, screens);
+   CHECK(video_driver_set_views(&map));
+   CHECK(screens_test_label(2, "VMU A1"));
+   CHECK(screens_test_label(3, "Screen 4"));
+   CHECK(video_driver_get_screen_names(&names) != stamp);
+   CHECK(string_is_equal(names.name[0], "Top"));
+   CHECK(string_is_equal(names.name[1], "Bottom"));
+   CHECK(string_is_equal(names.name[2], "VMU A1"));
+   CHECK(!*names.name[3]);
+   CHECK(video_st->views_screens.screens[1].state
+         == RETRO_VIDEO_SCREEN_STATE_BLANK);
+   stamp = video_driver_screen_names_stamp();
+   /* A label reads the names as published, which any thread can, not
+    * the main thread's own, which a new map writes */
+   strlcpy(video_st->views_screens.screens[2].name, "Half",
+         sizeof(video_st->views_screens.screens[2].name));
+   CHECK(screens_test_label(2, "VMU A1"));
+   strlcpy(video_st->views_screens.screens[2].name, "VMU A1",
+         sizeof(video_st->views_screens.screens[2].name));
+
+   /* The same map, and a live state change: the names stay out */
+   CHECK(video_driver_set_views(&map));
+   CHECK(video_driver_screen_names_stamp() == stamp);
+   screens[1].state = RETRO_VIDEO_SCREEN_STATE_ACTIVE;
+   CHECK(video_driver_set_views(&map));
+   CHECK(video_st->views_screens.screens[1].state
+         == RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   CHECK(video_driver_screen_names_stamp() == stamp);
+
+   /* Refused: nothing moves */
+   kept              = video_st->views;
+   screens[2].anchor = 9;
+   CHECK(!video_driver_set_views(&map));
+   screens[2].anchor = RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT;
+   CHECK(!memcmp(&kept, &video_st->views, sizeof(kept)));
+   CHECK(screens_test_label(2, "VMU A1"));
+   CHECK(video_driver_screen_names_stamp() == stamp);
+
+   /* An image map while IMAGES is unset: accepted, the image left out */
+   screens_test_dsi(&map, views, screens, &image);
+   left_out             = 0xA5A5A5A5;
+   map.screens_left_out = &left_out;
+   CHECK(video_driver_set_views(&map));
+   CHECK(video_st->views.rules_out == 0x4 && left_out == 0x4);
+   CHECK(screens_test_label(0, "Top"));
+   CHECK(screens_test_label(1, "Bottom"));
+   CHECK(screens_test_label(2, "VMU"));
+   screens_test_full(&map, views, screens);
+
+   /* Without the flag the screens are RetroArch's to name */
+   map.flags = 0;
+   CHECK(video_driver_set_views(&map));
+   CHECK(screens_test_label(2, "Screen 3"));
+   CHECK(video_driver_get_screen_names(&names) != stamp);
+   CHECK(screens_test_unnamed(&names));
+
+   /* Two empty maps in a row: the names go once */
+   map.flags = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   CHECK(video_driver_set_views(&map));
+   stamp         = video_driver_screen_names_stamp();
+   map.num_views = 0;
+   CHECK(video_driver_set_views(&map));
+   CHECK(video_driver_get_screen_names(&names) != stamp);
+   CHECK(screens_test_unnamed(&names));
+   stamp = video_driver_screen_names_stamp();
+   CHECK(video_driver_set_views(&map));
+   CHECK(video_driver_screen_names_stamp() == stamp);
+   CHECK(screens_test_label(0, "Screen 1"));
+
+   /* Content closing */
+   map.num_views = 2;
+   CHECK(video_driver_set_views(&map));
+   CHECK(screens_test_label(0, "Top"));
+   stamp = video_driver_screen_names_stamp();
+   video_driver_clear_views();
+   CHECK(screens_test_label(0, "Screen 1"));
+   CHECK(video_driver_get_screen_names(&names) != stamp);
+   CHECK(screens_test_unnamed(&names));
+
+   /* IMAGES stays unset */
+   window_test_begin();
+   status = video_driver_views_status();
+   CHECK(status & RETRO_VIDEO_VIEWS_STATUS_PRESENTS);
+   CHECK(!(status & RETRO_VIDEO_VIEWS_STATUS_IMAGES));
+   window_test_end();
+}
+
+/* IMAGES gone under an accepted image map leaves its image screen, root
+ * or inset, out, and a new image map takes nothing; back, the screen is
+ * placed again with no new map */
+static void test_screens_images_gone(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   static struct retro_video_screen_image image;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   struct retro_video_views map;
+   unsigned left_out = 0xA5A5A5A5;
+
+   window_test_begin();
+   config_get_ptr()->bools.video_windows_enable = false;
+   video_st->views_images = true;
+   screens_test_dsi_small(&map, views, screens, &image);
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   CHECK(window_test_seen_placed == 3);
+   CHECK(screens_test_image_placed(2, 0) == 1);
+   CHECK(!video_st->views_core.left_out);
+
+   window_test_flags |= 1u << GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK;
+   window_test_run();
+   CHECK(window_test_seen_placed == 2);
+   CHECK(!screens_test_image_placed(2, 0));
+   CHECK(video_st->views_core.left_out & 0x4u);
+   image.serial         = 2;
+   map.screens_left_out = &left_out;
+   CHECK(video_driver_set_views(&map) && left_out == 0x4);
+   window_test_flags &= ~(1u << GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK);
+   image.data           = NULL;
+   CHECK(video_driver_set_views(&map) && left_out == 0x4);
+   image.serial         = 1;
+   CHECK(video_driver_set_views(&map) && left_out == 0);
+   image.data           = screens_test_dsi_pixels;
+   window_test_run();
+   CHECK(window_test_seen_placed == 3);
+   CHECK(screens_test_image_placed(2, 0) == 1);
+   CHECK(!video_st->views_core.left_out);
+
+   /* An inset, on a driver that draws no image screens */
+   screens[2].show   = RETRO_VIDEO_SCREEN_SHOW_OVER;
+   screens[2].anchor = RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT;
+   screens[2].size   = 0.25f;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   CHECK(screens_test_image_placed(2, VIDEO_VIEWS_PLACEMENT_INSET) == 1);
+   video_st->views_images = false;
+   window_test_run();
+   CHECK(window_test_seen_placed == 2);
+   CHECK(!screens_test_image_placed(2, 0));
+   CHECK(video_st->views_core.left_out & 0x4u);
+   video_st->views_images = true;
+   window_test_run();
+   CHECK(screens_test_image_placed(2, VIDEO_VIEWS_PLACEMENT_INSET) == 1);
+   window_test_end();
+}
+
+/* The stand-in draws image screens */
+static void images_test_begin(void)
+{
+   window_test_begin();
+   window_test_driver.views_images     = true;
+   video_state_get_ptr()->views_images = true;
+}
+
+/* GET_VIDEO_SCREEN_BUFFER, with data and pitch set to a marker first */
+static bool images_test_get(struct retro_video_screen_buffer *buf,
+      unsigned screen, unsigned width, unsigned height, unsigned format)
+{
+   memset(buf, 0, sizeof(*buf));
+   buf->screen = screen;
+   buf->width  = width;
+   buf->height = height;
+   buf->format = format;
+   buf->data   = &images_test_untouched;
+   buf->pitch  = 1;
+   return runloop_environment_cb(RETRO_ENVIRONMENT_GET_VIDEO_SCREEN_BUFFER,
+         buf);
+}
+
+static bool images_test_untouched_buf(
+      const struct retro_video_screen_buffer *buf)
+{
+   return buf->data == &images_test_untouched && buf->pitch == 1;
+}
+
+/* Writes every pixel of a lent buffer, as a core does */
+static void images_test_fill(const struct retro_video_screen_buffer *buf,
+      int value)
+{
+   if (!images_test_untouched_buf(buf))
+      memset(buf->data, value, buf->pitch * buf->height);
+}
+
+/* screens_test_dsi()'s picture at @data with @serial */
+static void images_test_picture(const void *data, unsigned serial)
+{
+   memset(&images_test_image, 0, sizeof(images_test_image));
+   images_test_image.data   = data;
+   images_test_image.width  = 48;
+   images_test_image.height = 32;
+   images_test_image.pitch  = 48 * sizeof(uint32_t);
+   images_test_image.format = RETRO_PIXEL_FORMAT_XRGB8888;
+   images_test_image.serial = serial;
+}
+
+/* The dsi map in window_test_run()'s frame with images_test_image as
+ * screen 2's */
+static bool images_test_set(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_screen_image dsi;
+   struct retro_video_views map;
+   screens_test_dsi_small(&map, views, screens, &dsi);
+   screens[2].image     = &images_test_image;
+   screens[2].flags     = images_test_screen_flags;
+   images_test_left_out = 0xA5A5A5A5;
+   map.screens_left_out = &images_test_left_out;
+   return video_driver_set_views(&map);
+}
+
+static bool images_test_hand(const void *data, unsigned serial)
+{
+   images_test_picture(data, serial);
+   return images_test_set();
+}
+
+/* GET lends the asked size, packed, and declines what it cannot lend */
+static void test_images_get(void)
+{
+   struct retro_video_screen_buffer buf;
+   images_test_begin();
+   CHECK(images_test_get(&buf, 2, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   CHECK(buf.data && !images_test_untouched_buf(&buf));
+   CHECK(buf.pitch == 192);
+   images_test_fill(&buf, 0x11);
+   CHECK(!images_test_get(&buf, 2, 48, 32, RETRO_PIXEL_FORMAT_RGB565));
+   CHECK(images_test_untouched_buf(&buf));
+   CHECK(!images_test_get(&buf, 2, 48, 32,
+            RETRO_VIDEO_SCREEN_FORMAT_ARGB8888));
+   CHECK(images_test_untouched_buf(&buf));
+   CHECK(!images_test_get(&buf, 2, 513, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   CHECK(images_test_untouched_buf(&buf));
+   CHECK(!images_test_get(&buf, 2, 48, 0, RETRO_PIXEL_FORMAT_XRGB8888));
+   CHECK(images_test_untouched_buf(&buf));
+   CHECK(!images_test_get(&buf, 8, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   CHECK(images_test_untouched_buf(&buf));
+   window_test_driver.views_images     = false;
+   video_state_get_ptr()->views_images = false;
+   CHECK(!images_test_get(&buf, 2, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   CHECK(images_test_untouched_buf(&buf));
+   window_test_end();
+}
+
+/* A second GET takes the first lend back */
+static void test_images_get_again(void)
+{
+   struct retro_video_screen_buffer first;
+   struct retro_video_screen_buffer second;
+   images_test_begin();
+   CHECK(images_test_get(&first, 2, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   CHECK(images_test_get(&second, 2, 32, 16, RETRO_PIXEL_FORMAT_XRGB8888));
+   CHECK(first.data != second.data);
+   images_test_fill(&second, 0x11);
+   CHECK(!images_test_hand(first.data, 1));
+   images_test_picture(second.data, 1);
+   images_test_image.width  = 32;
+   images_test_image.height = 16;
+   images_test_image.pitch  = 32 * sizeof(uint32_t);
+   CHECK(images_test_set());
+   window_test_end();
+}
+
+/* A lent buffer handed in is kept, and no longer lent */
+static void test_images_lend_hand_in(void)
+{
+   struct retro_video_screen_buffer buf;
+   images_test_begin();
+   CHECK(images_test_get(&buf, 2, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   images_test_fill(&buf, 0x5a);
+   CHECK(images_test_hand(buf.data, 1));
+   CHECK(!images_test_hand(buf.data, 2));
+   CHECK(images_test_hand(NULL, 1) && !images_test_left_out);
+   window_test_end();
+}
+
+/* The core's own pixels are taken by a copy */
+static void test_images_copy(void)
+{
+   images_test_begin();
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   CHECK(images_test_hand(NULL, 1) && !images_test_left_out);
+   CHECK(images_test_hand(NULL, 2) && images_test_left_out == 0x4);
+   window_test_end();
+}
+
+/* The store's refusals; a refused hand-in keeps the lend */
+static void test_images_refusals(void)
+{
+   struct retro_video_screen_buffer kept;
+   struct retro_video_screen_buffer buf;
+   struct retro_video_screen_buffer other;
+   images_test_begin();
+   CHECK(images_test_hand(NULL, 1) && images_test_left_out == 0x4);
+   CHECK(images_test_get(&kept, 2, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   images_test_fill(&kept, 0x22);
+   CHECK(images_test_hand(kept.data, 1));
+   CHECK(images_test_get(&buf, 2, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   CHECK(images_test_get(&other, 3, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   images_test_fill(&buf, 0x33);
+   images_test_fill(&other, 0x44);
+
+   CHECK(images_test_hand(NULL, 7) && images_test_left_out == 0x4);
+   images_test_picture(screens_test_dsi_pixels, 1);
+   images_test_image.width = 32;
+   images_test_image.pitch = 32 * sizeof(uint32_t);
+   CHECK(!images_test_set());
+   CHECK(!images_test_hand(other.data, 2));
+   images_test_picture(buf.data, 2);
+   images_test_image.width  = 47;
+   CHECK(!images_test_set());
+   images_test_picture(buf.data, 2);
+   images_test_image.format = RETRO_PIXEL_FORMAT_RGB565;
+   CHECK(!images_test_set());
+   images_test_picture(buf.data, 2);
+   images_test_image.pitch  = 196;
+   CHECK(!images_test_set());
+   images_test_picture((const uint8_t*)kept.data + kept.pitch, 2);
+   images_test_image.height = 31;
+   CHECK(!images_test_set());
+
+   CHECK(images_test_hand(NULL, 1) && !images_test_left_out);
+   CHECK(images_test_hand(buf.data, 2));
+   window_test_end();
+}
+
+/* BLANK, ABSENT with the image set and a refused map keep the picture */
+static void test_images_keep_last(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_screen_image image;
+   struct retro_video_views map;
+   images_test_begin();
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   screens_test_dsi(&map, views, screens, &image);
+   image.data       = NULL;
+   screens[2].state = RETRO_VIDEO_SCREEN_STATE_BLANK;
+   CHECK(video_driver_set_views(&map));
+   CHECK(images_test_hand(NULL, 1) && !images_test_left_out);
+   screens[2].state = RETRO_VIDEO_SCREEN_STATE_ABSENT;
+   CHECK(video_driver_set_views(&map));
+   CHECK(images_test_hand(NULL, 1) && !images_test_left_out);
+   /* A view on the image screen */
+   screens[1].state = RETRO_VIDEO_SCREEN_STATE_ABSENT;
+   screens[2].state = RETRO_VIDEO_SCREEN_STATE_ACTIVE;
+   views[1].screen  = 2;
+   CHECK(!video_driver_set_views(&map));
+   CHECK(images_test_hand(NULL, 1) && !images_test_left_out);
+   window_test_end();
+}
+
+/* An accepted map without the image drops it, but not a lent buffer */
+static void test_images_dropped(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_screen_image image;
+   struct retro_video_screen_buffer buf;
+   struct retro_video_views map;
+   images_test_begin();
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   screens_test_dsi(&map, views, screens, &image);
+   screens[2].image = NULL;
+   screens[2].state = RETRO_VIDEO_SCREEN_STATE_ABSENT;
+   CHECK(video_driver_set_views(&map));
+   CHECK(images_test_hand(NULL, 1) && images_test_left_out == 0x4);
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   map.num_views = 0;
+   CHECK(video_driver_set_views(&map));
+   CHECK(images_test_hand(NULL, 1) && images_test_left_out == 0x4);
+
+   /* Lent before the drop, written and handed in after it */
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   CHECK(images_test_get(&buf, 2, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   map.num_views = 2;
+   CHECK(video_driver_set_views(&map));
+   images_test_fill(&buf, 0x66);
+   CHECK(images_test_hand(buf.data, 2));
+   window_test_end();
+}
+
+/* Lends never handed in, between copies and a hand-in, leave the copy a
+ * slot */
+static void test_images_get_unused(void)
+{
+   struct retro_video_screen_buffer buf;
+   unsigned i;
+   images_test_begin();
+   for (i = 0; i < 10; i++)
+      CHECK(images_test_get(&buf, 2, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   for (i = 0; i < 10; i++)
+      CHECK(images_test_get(&buf, 2, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   CHECK(images_test_hand(screens_test_dsi_pixels, 2));
+   images_test_fill(&buf, 0x77);
+   CHECK(images_test_hand(buf.data, 3));
+   for (i = 0; i < 10; i++)
+      CHECK(images_test_get(&buf, 2, 32, 16, RETRO_PIXEL_FORMAT_XRGB8888));
+   CHECK(images_test_hand(screens_test_dsi_pixels, 4));
+   window_test_end();
+}
+
+/* Unload drops the picture and ends the lend */
+static void test_images_unload(void)
+{
+   struct retro_video_screen_buffer kept;
+   struct retro_video_screen_buffer buf;
+   images_test_begin();
+   CHECK(images_test_get(&kept, 2, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   images_test_fill(&kept, 0x22);
+   CHECK(images_test_hand(kept.data, 1));
+   CHECK(images_test_get(&buf, 2, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   video_driver_clear_views();
+   CHECK(images_test_hand(NULL, 1) && images_test_left_out == 0x4);
+   CHECK(images_test_get(&buf, 2, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   images_test_fill(&buf, 0x55);
+   CHECK(images_test_hand(buf.data, 1));
+   window_test_end();
+}
+
+static void images_test_record(const struct texture_image *ti)
+{
+   size_t n = (size_t)ti->width * ti->height;
+   if (n > sizeof(images_test_words) / sizeof(images_test_words[0]))
+      n = sizeof(images_test_words) / sizeof(images_test_words[0]);
+   images_test_pixels = ti->pixels;
+   images_test_width  = ti->width;
+   images_test_height = ti->height;
+   images_test_rgba   = ti->supports_rgba;
+   memcpy(images_test_words, ti->pixels, n * sizeof(uint32_t));
+}
+
+static uintptr_t images_test_tex_load(void *video_data, void *data,
+      bool threaded, enum texture_filter_type filter_type)
+{
+   (void)video_data;
+   (void)threaded;
+   (void)filter_type;
+   images_test_loads++;
+   images_test_load_at = ++images_test_seq;
+   images_test_record((const struct texture_image*)data);
+   if (images_test_load_fails)
+      return 0;
+   return images_test_next_tex++;
+}
+
+static enum video_texture_update images_test_tex_update(void *video_data,
+      uintptr_t id, const struct texture_image *ti, bool threaded)
+{
+   (void)video_data;
+   (void)threaded;
+   images_test_updates++;
+   images_test_updated = id;
+   images_test_record(ti);
+   return VIDEO_TEXTURE_UPDATE_DONE;
+}
+
+static void images_test_tex_unload(void *data, bool threaded, uintptr_t id)
+{
+   (void)data;
+   (void)threaded;
+   images_test_unloads++;
+   images_test_unload_at = ++images_test_seq;
+   images_test_unloaded  = id;
+}
+
+static void images_test_free(void *data)
+{
+   (void)data;
+   images_test_free_at = ++images_test_seq;
+}
+
+static void images_test_calls_reset(void)
+{
+   images_test_loads    = 0;
+   images_test_updates  = 0;
+   images_test_unloads  = 0;
+   images_test_updated  = 0;
+   images_test_unloaded = 0;
+   images_test_seq      = 0;
+   images_test_load_at  = 0;
+   images_test_unload_at = 0;
+   images_test_free_at  = 0;
+   images_test_pixels   = NULL;
+   images_test_width    = 0;
+   images_test_height   = 0;
+   images_test_rgba     = false;
+   memset(images_test_words, 0, sizeof(images_test_words));
+}
+
+static unsigned images_test_tex_calls(void)
+{
+   return images_test_loads + images_test_updates + images_test_unloads;
+}
+
+/* images_test_begin() with the texture calls recorded, no windows */
+static void images_test_frames_begin(void)
+{
+   images_test_begin();
+   config_get_ptr()->bools.video_windows_enable = false;
+   window_test_poke.load_texture   = images_test_tex_load;
+   window_test_poke.update_texture = images_test_tex_update;
+   window_test_poke.unload_texture = images_test_tex_unload;
+   images_test_next_tex     = 101;
+   images_test_screen_flags = 0;
+   images_test_load_fails   = false;
+   images_test_calls_reset();
+}
+
+/* A video driver restart, the stand-in back as the next driver and no
+ * new map */
+static void images_test_restart(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   window_test_driver.free = images_test_free;
+   driver_uninit(DRIVER_VIDEO_MASK, 0);
+   video_st->data = &window_test_driver;
+   video_st->poke = &window_test_poke;
+}
+
+/* A refresh with NULL data */
+static void images_test_repeat(void)
+{
+   window_test_frames = 0;
+   video_driver_frame(NULL, 8, 2, 8 * sizeof(uint32_t));
+   CHECK(window_test_frames == 1);
+}
+
+static void images_test_pattern(uint32_t first)
+{
+   unsigned i;
+   for (i = 0; i < 48 * 32; i++)
+      screens_test_dsi_pixels[i] = first + i;
+}
+
+/* A lent picture is uploaded from the lent slot once */
+static void test_images_upload_lend(void)
+{
+   struct retro_video_screen_buffer buf;
+   images_test_frames_begin();
+   CHECK(images_test_get(&buf, 2, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   images_test_fill(&buf, 0x5a);
+   CHECK(images_test_hand(buf.data, 1));
+   window_test_run();
+   CHECK(images_test_loads == 1 && !images_test_updates);
+   CHECK(images_test_pixels == buf.data);
+   CHECK(images_test_width == 48 && images_test_height == 32);
+   CHECK(images_test_words[0] == 0x5a5a5a5au);
+   CHECK(window_test_seen_views.image_tex[2] == 101);
+   CHECK(window_test_seen_views.image_gen[2] != 0);
+   images_test_calls_reset();
+   window_test_run();
+   CHECK(!images_test_tex_calls());
+   CHECK(window_test_seen_views.image_tex[2] == 101);
+   window_test_end();
+}
+
+/* The core's pixels are uploaded as handed in, not from where they lie */
+static void test_images_upload_copy(void)
+{
+   unsigned i;
+   unsigned wrong = 0;
+   images_test_frames_begin();
+   images_test_pattern(0x00102030u);
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   memset(screens_test_dsi_pixels, 0, sizeof(screens_test_dsi_pixels));
+   window_test_run();
+   CHECK(images_test_loads == 1);
+   CHECK(images_test_pixels
+         && images_test_pixels != (const void*)screens_test_dsi_pixels);
+   for (i = 0; i < 48 * 32; i++)
+      if (images_test_words[i] != 0x00102030u + i)
+         wrong++;
+   CHECK(!wrong);
+   window_test_end();
+}
+
+/* RGB565 goes up as XRGB8888 */
+static void test_images_upload_565(void)
+{
+   static const uint16_t px[4] = { 0xF800, 0x07E0, 0x001F, 0xFFFF };
+   images_test_frames_begin();
+   images_test_picture(px, 1);
+   images_test_image.width  = 4;
+   images_test_image.height = 1;
+   images_test_image.pitch  = sizeof(px);
+   images_test_image.format = RETRO_PIXEL_FORMAT_RGB565;
+   CHECK(images_test_set());
+   window_test_run();
+   CHECK(images_test_loads == 1);
+   CHECK(images_test_width == 4 && images_test_height == 1);
+   CHECK(images_test_words[0] == 0x00FF0000u);
+   CHECK(images_test_words[1] == 0x0000FF00u);
+   CHECK(images_test_words[2] == 0x000000FFu);
+   CHECK(images_test_words[3] == 0x00FFFFFFu);
+   window_test_end();
+}
+
+/* Rows wider than the picture go up packed */
+static void test_images_upload_padded(void)
+{
+   static uint32_t wide[50 * 32];
+   static uint16_t odd[48 * 4];
+   static const uint16_t c565[4] = { 0xF800, 0x07E0, 0x001F, 0x0000 };
+   static const uint32_t c8888[4] = {
+      0x00FF0000u, 0x0000FF00u, 0x000000FFu, 0x00000000u };
+   unsigned x, y;
+   unsigned wrong = 0;
+   images_test_frames_begin();
+   for (y = 0; y < 32; y++)
+      for (x = 0; x < 50; x++)
+         wide[y * 50 + x] = x < 48 ? 0x00a00000u | (y << 8) | x : 0xdeadbeefu;
+   images_test_picture(wide, 1);
+   images_test_image.pitch = 200;
+   CHECK(images_test_set());
+   window_test_run();
+   CHECK(images_test_width == 48 && images_test_height == 32);
+   for (y = 0; y < 32; y++)
+      for (x = 0; x < 48; x++)
+         if (images_test_words[y * 48 + x] != (0x00a00000u | (y << 8) | x))
+            wrong++;
+   CHECK(!wrong);
+
+   for (y = 0; y < 4; y++)
+      for (x = 0; x < 48; x++)
+         odd[y * 48 + x] = x < 47 ? c565[(x + y) % 4] : 0xFFFF;
+   images_test_picture(odd, 2);
+   images_test_image.width  = 47;
+   images_test_image.height = 4;
+   images_test_image.pitch  = 96;
+   images_test_image.format = RETRO_PIXEL_FORMAT_RGB565;
+   CHECK(images_test_set());
+   window_test_run();
+   CHECK(images_test_width == 47 && images_test_height == 4);
+   for (y = 0; y < 4; y++)
+      for (x = 0; x < 47; x++)
+         if (images_test_words[y * 47 + x] != c8888[(x + y) % 4])
+            wrong++;
+   CHECK(!wrong);
+   window_test_end();
+}
+
+/* A new picture of the same size updates the texture in place */
+static void test_images_update_in_place(void)
+{
+   uint8_t gen;
+   images_test_frames_begin();
+   images_test_pattern(1);
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   window_test_run();
+   CHECK(images_test_loads == 1);
+   gen = window_test_seen_views.image_gen[2];
+   images_test_calls_reset();
+   images_test_pattern(0x00abcdefu);
+   CHECK(images_test_hand(screens_test_dsi_pixels, 2));
+   window_test_run();
+   CHECK(!images_test_loads && images_test_updates == 1);
+   CHECK(images_test_updated == 101);
+   CHECK(images_test_words[0] == 0x00abcdefu);
+   CHECK(window_test_seen_views.image_tex[2] == 101);
+   CHECK(window_test_seen_views.image_gen[2] != gen);
+   memset(screens_test_dsi_pixels, 0, sizeof(screens_test_dsi_pixels));
+   window_test_end();
+}
+
+/* A landing moves image_gen however many pictures were taken since the
+ * last one */
+static void test_images_gen_landings(void)
+{
+   uint8_t gen;
+   unsigned n;
+   images_test_frames_begin();
+   images_test_pattern(1);
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   window_test_run();
+   gen = window_test_seen_views.image_gen[2];
+   for (n = 2; n <= 257; n++)
+      CHECK(images_test_hand(screens_test_dsi_pixels, n));
+   images_test_calls_reset();
+   window_test_run();
+   CHECK(images_test_updates == 1);
+   CHECK(window_test_seen_views.image_tex[2] == 101);
+   CHECK(window_test_seen_views.image_gen[2] != gen);
+   memset(screens_test_dsi_pixels, 0, sizeof(screens_test_dsi_pixels));
+   window_test_end();
+}
+
+/* A picture changed on a NULL refresh goes up on it, and the refresh
+ * does not blank an image screen it did not draw before */
+static void test_images_null_refresh(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_screen_image image;
+   struct retro_video_views map;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   uint8_t gen;
+   images_test_frames_begin();
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   window_test_run();
+   gen = window_test_seen_views.image_gen[2];
+   images_test_calls_reset();
+   images_test_pattern(7);
+   CHECK(images_test_hand(screens_test_dsi_pixels, 2));
+   images_test_repeat();
+   CHECK(images_test_loads + images_test_updates == 1);
+   CHECK(images_test_words[0] == 7);
+   CHECK(window_test_seen_views.image_tex[2] == 101);
+   CHECK(window_test_seen_views.image_gen[2] != gen);
+   CHECK(!(video_st->views_core.blank & 0x4u));
+
+   /* Shown first on a NULL refresh */
+   screens_test_dsi_small(&map, views, screens, &image);
+   screens[2].image = NULL;
+   screens[2].state = RETRO_VIDEO_SCREEN_STATE_ABSENT;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   images_test_calls_reset();
+   CHECK(images_test_hand(screens_test_dsi_pixels, 3));
+   images_test_repeat();
+   CHECK(images_test_loads + images_test_updates == 1);
+   CHECK(window_test_seen_views.image_tex[2] != 0);
+   CHECK(!(video_st->views_core.blank & 0x4u));
+   memset(screens_test_dsi_pixels, 0, sizeof(screens_test_dsi_pixels));
+   window_test_end();
+}
+
+/* A map that drops the image screen and moves the views: the NULL
+ * refreshes before it is arranged name no texture the store let go,
+ * nor one of the driver before a restart */
+static void test_images_dropped_repeat(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_screen_image image;
+   struct retro_video_views map;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   images_test_frames_begin();
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   window_test_run();
+   CHECK(window_test_seen_views.image_tex[2] == 101);
+   images_test_calls_reset();
+   screens_test_dsi(&map, views, screens, &image);
+   screens[2].image = NULL;
+   screens[2].state = RETRO_VIDEO_SCREEN_STATE_ABSENT;
+   CHECK(video_driver_set_views(&map));
+   CHECK(images_test_unloads == 1 && images_test_unloaded == 101);
+   images_test_repeat();
+   CHECK(screens_test_image_placed(2, 0) == 1);
+   CHECK(!window_test_seen_views.image_tex[2]);
+   CHECK(!video_st->views_core.image_tex[2]);
+   window_test_end();
+
+   images_test_frames_begin();
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   window_test_run();
+   CHECK(window_test_seen_views.image_tex[2] == 101);
+   screens_test_dsi(&map, views, screens, &image);
+   CHECK(video_driver_set_views(&map));
+   images_test_calls_reset();
+   images_test_restart();
+   CHECK(images_test_unloads == 1 && images_test_unloaded == 101);
+   images_test_repeat();
+   CHECK(screens_test_image_placed(2, 0) == 1);
+   CHECK(window_test_seen_views.image_tex[2] == 102);
+   window_test_end();
+}
+
+/* A frame not shown uploads nothing */
+static void test_images_not_shown(void)
+{
+   static uint32_t pixels[8 * 2];
+   video_driver_state_t *video_st = video_state_get_ptr();
+   images_test_frames_begin();
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   video_st->main_flags &= ~VIDEO_FLAG_ACTIVE;
+   video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+   CHECK(!images_test_tex_calls());
+   video_st->main_flags |= VIDEO_FLAG_ACTIVE;
+   window_test_run();
+   CHECK(images_test_loads == 1);
+   window_test_end();
+}
+
+/* A frame fast-forward skips uploads nothing; the next drawn one does */
+static void test_images_frameskip(void)
+{
+   static uint32_t pixels[8 * 2];
+   video_driver_state_t *video_st = video_state_get_ptr();
+   input_driver_state_t *input    = input_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   bool saved_skip                = settings->bools.fastforward_frameskip;
+   unsigned saved_nonblock        = input->flags & INP_FLAG_NONBLOCKING;
+   unsigned ff_mask               = VIDEO_FLAG_FF_DECIDED
+      | VIDEO_FLAG_FF_SKIP_FRAME | VIDEO_FLAG_FF_FRAME_OWED;
+   unsigned saved_ff              = video_st->main_flags & ff_mask;
+   images_test_frames_begin();
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   window_test_run();
+   images_test_calls_reset();
+   images_test_pattern(9);
+   CHECK(images_test_hand(screens_test_dsi_pixels, 2));
+   input->flags |= INP_FLAG_NONBLOCKING;
+   settings->bools.fastforward_frameskip = true;
+   video_st->main_flags |= VIDEO_FLAG_FF_DECIDED | VIDEO_FLAG_FF_SKIP_FRAME;
+   window_test_frames = 0;
+   video_driver_frame(pixels, 8, 2, 8 * sizeof(pixels[0]));
+   CHECK(!window_test_frames);
+   CHECK(!images_test_tex_calls());
+   settings->bools.fastforward_frameskip = saved_skip;
+   input->flags = (input->flags & ~INP_FLAG_NONBLOCKING) | saved_nonblock;
+   video_st->main_flags = (video_st->main_flags & ~ff_mask) | saved_ff;
+   window_test_run();
+   CHECK(images_test_loads + images_test_updates == 1);
+   CHECK(images_test_words[0] == 9);
+   memset(screens_test_dsi_pixels, 0, sizeof(screens_test_dsi_pixels));
+   window_test_end();
+}
+
+/* A new lent picture every frame: each frame draws its own */
+static void test_images_every_frame(void)
+{
+   struct retro_video_screen_buffer buf;
+   unsigned n;
+   images_test_frames_begin();
+   for (n = 1; n <= 10; n++)
+   {
+      CHECK(images_test_get(&buf, 2, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+      images_test_fill(&buf, (int)n);
+      CHECK(images_test_hand(buf.data, n));
+      images_test_calls_reset();
+      window_test_run();
+      CHECK(images_test_loads + images_test_updates == 1);
+      CHECK(images_test_pixels == buf.data);
+      CHECK(images_test_words[0] == 0x01010101u * n);
+      CHECK(window_test_seen_views.image_tex[2] == 101);
+   }
+   window_test_end();
+}
+
+/* Sampled nearest when SHARP, or with Bilinear Filtering off */
+static void test_images_nearest(void)
+{
+   settings_t *settings = config_get_ptr();
+   bool saved_smooth    = settings->bools.video_smooth;
+   images_test_frames_begin();
+   settings->bools.video_smooth = true;
+   images_test_screen_flags     = RETRO_VIDEO_SCREEN_FLAG_SHARP;
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   window_test_run();
+   CHECK(window_test_seen_views.nearest == 0x4u);
+   images_test_screen_flags     = 0;
+   CHECK(images_test_hand(NULL, 1) && !images_test_left_out);
+   settings->bools.video_smooth = false;
+   window_test_run();
+   /* Every screen's, the views' too */
+   CHECK(window_test_seen_views.nearest == 0x7u);
+   settings->bools.video_smooth = true;
+   window_test_run();
+   CHECK(!window_test_seen_views.nearest);
+   settings->bools.video_smooth = saved_smooth;
+   window_test_end();
+}
+
+/* A BLANK image inset is not uploaded until it is shown */
+static void test_images_blank_no_upload(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_screen_image image;
+   struct retro_video_views map;
+   images_test_frames_begin();
+   screens_test_dsi_small(&map, views, screens, &image);
+   screens[2].state  = RETRO_VIDEO_SCREEN_STATE_BLANK;
+   screens[2].show   = RETRO_VIDEO_SCREEN_SHOW_OVER;
+   screens[2].anchor = RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT;
+   screens[2].size   = 0.25f;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   CHECK(video_state_get_ptr()->views_core.blank & 0x4u);
+   CHECK(!images_test_tex_calls());
+   CHECK(!window_test_seen_views.image_tex[2]);
+   screens[2].state = RETRO_VIDEO_SCREEN_STATE_ACTIVE;
+   image.data       = NULL;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   CHECK(images_test_loads == 1);
+   CHECK(window_test_seen_views.image_tex[2] == 101);
+   window_test_end();
+}
+
+/* Unload, and a map without the image, free the texture */
+static void test_images_unload_surface(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_screen_image image;
+   struct retro_video_views map;
+   images_test_frames_begin();
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   window_test_run();
+   CHECK(window_test_seen_views.image_tex[2] == 101);
+   images_test_calls_reset();
+   video_driver_clear_views();
+   CHECK(images_test_unloads == 1 && images_test_unloaded == 101);
+
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   window_test_run();
+   CHECK(window_test_seen_views.image_tex[2] == 102);
+   images_test_calls_reset();
+   screens_test_dsi_small(&map, views, screens, &image);
+   screens[2].image = NULL;
+   screens[2].state = RETRO_VIDEO_SCREEN_STATE_ABSENT;
+   CHECK(video_driver_set_views(&map));
+   CHECK(images_test_unloads == 1 && images_test_unloaded == 102);
+   window_test_end();
+}
+
+/* A driver restart frees the texture before the driver, and the next
+ * frame loads the kept picture with no new map */
+static void test_images_restart(void)
+{
+   images_test_frames_begin();
+   images_test_pattern(0x00405060u);
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   memset(screens_test_dsi_pixels, 0, sizeof(screens_test_dsi_pixels));
+   window_test_run();
+   CHECK(window_test_seen_views.image_tex[2] == 101);
+   images_test_calls_reset();
+   images_test_restart();
+   CHECK(images_test_unloads == 1 && images_test_unloaded == 101);
+   CHECK(images_test_unload_at && images_test_unload_at < images_test_free_at);
+   window_test_run();
+   CHECK(images_test_loads == 1 && !images_test_updates);
+   CHECK(images_test_words[0] == 0x00405060u);
+   CHECK(window_test_seen_views.image_tex[2] == 102);
+   window_test_end();
+}
+
+/* A new size gets a new texture; the old one goes after the new one
+ * has loaded */
+static void test_images_resize(void)
+{
+   images_test_frames_begin();
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   window_test_run();
+   CHECK(window_test_seen_views.image_tex[2] == 101);
+   images_test_calls_reset();
+   images_test_picture(screens_test_dsi_pixels, 2);
+   images_test_image.width  = 32;
+   images_test_image.height = 16;
+   images_test_image.pitch  = 32 * sizeof(uint32_t);
+   CHECK(images_test_set());
+   window_test_run();
+   CHECK(images_test_loads == 1 && !images_test_updates);
+   CHECK(images_test_width == 32 && images_test_height == 16);
+   CHECK(window_test_seen_views.image_tex[2] == 102);
+   CHECK(images_test_unloads == 1 && images_test_unloaded == 101);
+   CHECK(images_test_load_at < images_test_unload_at);
+   window_test_end();
+}
+
+/* A load that fails is not tried again until a new picture or a
+ * driver restart */
+static void test_images_failed(void)
+{
+   images_test_frames_begin();
+   images_test_load_fails = true;
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   window_test_run();
+   CHECK(images_test_loads == 1);
+   CHECK(!window_test_seen_views.image_tex[2]);
+   images_test_calls_reset();
+   window_test_run();
+   window_test_run();
+   CHECK(!images_test_tex_calls());
+   CHECK(!window_test_seen_views.image_tex[2]);
+   CHECK(images_test_hand(screens_test_dsi_pixels, 2));
+   window_test_run();
+   window_test_run();
+   CHECK(images_test_loads == 1);
+   CHECK(!window_test_seen_views.image_tex[2]);
+   images_test_calls_reset();
+   images_test_load_fails = false;
+   images_test_restart();
+   window_test_run();
+   CHECK(images_test_loads == 1);
+   CHECK(window_test_seen_views.image_tex[2] == 101);
+   window_test_end();
+}
+
+static bool images_test_red_rgba(void)
+{
+   const uint8_t *b = (const uint8_t*)images_test_words;
+   return images_test_rgba && b[0] == 0xFF && !b[1] && !b[2] && !b[3];
+}
+
+/* A driver that wants RGBA gets the picture in that order, copied or
+ * lent, and the next driver, which does not, gets it in its own */
+static void test_images_rgba(void)
+{
+   struct retro_video_screen_buffer buf;
+   unsigned i;
+   images_test_frames_begin();
+   video_driver_modify_disp_flags(VIDEO_FLAG_USE_RGBA, 0);
+   for (i = 0; i < 48 * 32; i++)
+      screens_test_dsi_pixels[i] = 0x00FF0000u;
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   window_test_run();
+   CHECK(images_test_loads == 1);
+   CHECK(images_test_red_rgba());
+   CHECK(screens_test_dsi_pixels[0] == 0x00FF0000u);
+
+   CHECK(images_test_get(&buf, 2, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   for (i = 0; i < 48 * 32; i++)
+      ((uint32_t*)buf.data)[i] = 0x00FF0000u;
+   CHECK(images_test_hand(buf.data, 2));
+   images_test_calls_reset();
+   window_test_run();
+   CHECK(images_test_loads + images_test_updates == 1);
+   CHECK(images_test_pixels == buf.data);
+   CHECK(images_test_red_rgba());
+
+   images_test_calls_reset();
+   video_driver_modify_disp_flags(0, VIDEO_FLAG_USE_RGBA);
+   images_test_restart();
+   window_test_run();
+   CHECK(images_test_loads == 1 && !images_test_rgba);
+   CHECK(images_test_words[0] == 0x00FF0000u);
+   memset(screens_test_dsi_pixels, 0, sizeof(screens_test_dsi_pixels));
+   window_test_end();
+}
+
+/* IMAGES gone leaves the texture, and its return draws it again with
+ * no upload */
+static void test_images_gone_kept(void)
+{
+   images_test_frames_begin();
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   window_test_run();
+   CHECK(window_test_seen_views.image_tex[2] == 101);
+   images_test_calls_reset();
+   window_test_flags |= 1u << GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK;
+   window_test_run();
+   CHECK(!screens_test_image_placed(2, 0));
+   CHECK(!images_test_tex_calls());
+   window_test_flags &= ~(1u << GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK);
+   window_test_run();
+   CHECK(screens_test_image_placed(2, 0) == 1);
+   CHECK(window_test_seen_views.image_tex[2] == 101);
+   CHECK(!images_test_tex_calls());
+   window_test_end();
+}
+
+/* images_test_hand() as run-ahead's second instance, tagged as its hook
+ * does */
+static bool images_test_hand_second(const void *data, unsigned serial)
+{
+   bool taken;
+   video_screen_images_set_caller(VIDEO_SCREEN_IMAGES_SECOND);
+   taken = images_test_hand(data, serial);
+   video_screen_images_set_caller(VIDEO_SCREEN_IMAGES_MAIN);
+   return taken;
+}
+
+/* Run-ahead's second instance keeps its own serials and lends; the
+ * instance whose map was taken last is drawn */
+static void test_images_per_instance(void)
+{
+   static uint32_t blue[48 * 32];
+   struct retro_video_screen_buffer main_lend;
+   struct retro_video_screen_buffer second_lend;
+   unsigned i;
+   images_test_frames_begin();
+   for (i = 0; i < 48 * 32; i++)
+   {
+      screens_test_dsi_pixels[i] = 0x00FF0000u;
+      blue[i]                    = 0x000000FFu;
+   }
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   CHECK(images_test_hand_second(blue, 1));
+   CHECK(images_test_hand(NULL, 1) && !images_test_left_out);
+   CHECK(images_test_hand_second(NULL, 2) && images_test_left_out == 0x4);
+   CHECK(images_test_get(&main_lend, 2, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   images_test_fill(&main_lend, 0x33);
+   CHECK(!images_test_hand_second(main_lend.data, 2));
+   video_screen_images_set_caller(VIDEO_SCREEN_IMAGES_SECOND);
+   CHECK(images_test_get(&second_lend, 2, 48, 32,
+         RETRO_PIXEL_FORMAT_XRGB8888));
+   video_screen_images_set_caller(VIDEO_SCREEN_IMAGES_MAIN);
+   images_test_fill(&second_lend, 0x44);
+   CHECK(!images_test_hand(second_lend.data, 2));
+   CHECK(images_test_hand_second(NULL, 1) && !images_test_left_out);
+   window_test_run();
+   CHECK(images_test_loads + images_test_updates == 1);
+   CHECK(images_test_words[0] == 0x000000FFu);
+   /* The second instance closed: main's picture is drawn */
+   video_screen_images_free_owner(VIDEO_SCREEN_IMAGES_SECOND);
+   images_test_calls_reset();
+   window_test_run();
+   CHECK(images_test_loads + images_test_updates == 1);
+   CHECK(images_test_words[0] == 0x00FF0000u);
+   CHECK(images_test_hand_second(NULL, 1) && images_test_left_out == 0x4);
+   CHECK(images_test_hand(NULL, 1) && !images_test_left_out);
+   memset(screens_test_dsi_pixels, 0, sizeof(screens_test_dsi_pixels));
+   window_test_end();
+}
+
+#if defined(HAVE_DYNAMIC) && defined(HAVE_RUNAHEAD) && !defined(_WIN32)
+/* The second instance's retro_unload_game(): writes its open lend and
+ * asks whether its picture is still held */
+static void images_test_second_unload_game(void)
+{
+   video_screen_images_set_caller(VIDEO_SCREEN_IMAGES_SECOND);
+   images_test_fill(&images_test_second_lend, 0x7c);
+   images_test_second_held = images_test_hand(NULL, 1)
+         && !images_test_left_out;
+   video_screen_images_set_caller(VIDEO_SCREEN_IMAGES_MAIN);
+   images_test_second_unloads++;
+}
+
+/* Run-ahead's second instance closed: its store lasts through its
+ * retro_unload_game(), and is emptied with or without a library */
+static void test_images_second_unload_order(void)
+{
+   struct retro_video_screen_buffer buf;
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   enum poll_type_override_t poll_override =
+         runloop_st->core_poll_type_override;
+   images_test_begin();
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   video_screen_images_set_caller(VIDEO_SCREEN_IMAGES_SECOND);
+   CHECK(images_test_get(&buf, 2, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   images_test_fill(&buf, 0x5a);
+   CHECK(images_test_hand(buf.data, 1) && !images_test_left_out);
+   CHECK(images_test_get(&images_test_second_lend, 2, 48, 32,
+         RETRO_PIXEL_FORMAT_XRGB8888));
+   video_screen_images_set_caller(VIDEO_SCREEN_IMAGES_MAIN);
+   images_test_second_unloads = 0;
+   images_test_second_held    = false;
+   runloop_st->secondary_core.retro_unload_game =
+         images_test_second_unload_game;
+   runloop_st->secondary_core.retro_deinit = NULL;
+   runloop_st->secondary_library_path      = NULL;
+   /* The program's own handle */
+   runloop_st->secondary_lib_handle        = dylib_load(NULL);
+   CHECK(runloop_st->secondary_lib_handle != NULL);
+   runahead_secondary_core_destroy(runloop_st);
+   CHECK(images_test_second_unloads == 1);
+   CHECK(images_test_second_held);
+   CHECK(images_test_hand_second(NULL, 1) && images_test_left_out == 0x4);
+   CHECK(images_test_hand(NULL, 1) && !images_test_left_out);
+   /* No library open: emptied all the same */
+   CHECK(!runloop_st->secondary_lib_handle);
+   CHECK(images_test_hand_second(screens_test_dsi_pixels, 1)
+         && !images_test_left_out);
+   runahead_secondary_core_destroy(runloop_st);
+   CHECK(images_test_second_unloads == 1);
+   CHECK(images_test_hand_second(NULL, 1) && images_test_left_out == 0x4);
+   runloop_st->core_poll_type_override = poll_override;
+   window_test_end();
+}
+#endif
+
+/* Main's frames shown again (run-ahead's single instance or off,
+ * preemptive frames, netplay): main's picture is drawn with no new map */
+static void test_images_main_again(void)
+{
+   static uint32_t blue[48 * 32];
+   unsigned i;
+   images_test_frames_begin();
+   for (i = 0; i < 48 * 32; i++)
+   {
+      screens_test_dsi_pixels[i] = 0x00FF0000u;
+      blue[i]                    = 0x000000FFu;
+   }
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   CHECK(images_test_hand_second(blue, 1));
+   window_test_run();
+   CHECK(images_test_words[0] == 0x000000FFu);
+   images_test_calls_reset();
+   video_screen_images_show_main();
+   window_test_run();
+   CHECK(images_test_loads + images_test_updates == 1);
+   CHECK(images_test_words[0] == 0x00FF0000u);
+   memset(screens_test_dsi_pixels, 0, sizeof(screens_test_dsi_pixels));
+   window_test_end();
+}
+
+/* The second instance's store freed while drawn: the NULL refresh before
+ * a map is arranged names main's picture, not a freed texture */
+static void test_images_second_freed_repeat(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   static uint32_t blue[48 * 32];
+   struct retro_video_screen_image image;
+   struct retro_video_views map;
+   unsigned i;
+   images_test_frames_begin();
+   for (i = 0; i < 48 * 32; i++)
+      blue[i] = 0x000000FFu;
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   CHECK(images_test_hand_second(blue, 1));
+   window_test_run();
+   CHECK(window_test_seen_views.image_tex[2] == 101);
+   screens_test_dsi(&map, views, screens, &image);
+   image.data = blue;
+   video_screen_images_set_caller(VIDEO_SCREEN_IMAGES_SECOND);
+   CHECK(video_driver_set_views(&map));
+   video_screen_images_set_caller(VIDEO_SCREEN_IMAGES_MAIN);
+   images_test_calls_reset();
+   video_screen_images_free_owner(VIDEO_SCREEN_IMAGES_SECOND);
+   CHECK(images_test_unloads == 1 && images_test_unloaded == 101);
+   images_test_repeat();
+   CHECK(screens_test_image_placed(2, 0) == 1);
+   CHECK(window_test_seen_views.image_tex[2] == 102);
+   window_test_end();
+}
+
+/* A screen whose pixels the frontend does not hold or cannot take is
+ * left out and takes nothing; a refused map writes nothing */
+static void test_images_left_out(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[4];
+   struct retro_video_screen_image image;
+   struct retro_video_screen_buffer buf;
+   struct retro_video_views map;
+   video_views_map_t kept;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   unsigned left_out;
+   images_test_frames_begin();
+   CHECK(images_test_hand(NULL, 1) && images_test_left_out == 0x4);
+   CHECK(video_st->views.rules_out == 0x4);
+   window_test_run();
+   CHECK(window_test_seen_placed == 2 && !screens_test_image_placed(2, 0));
+   CHECK(images_test_hand(NULL, 1) && images_test_left_out == 0x4);
+
+   /* A serial other than the held one: the held picture stays */
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1)
+         && !images_test_left_out);
+   CHECK(images_test_hand(NULL, 2) && images_test_left_out == 0x4);
+   CHECK(images_test_hand(NULL, 1) && !images_test_left_out);
+
+   /* Without IMAGES nothing is taken */
+   video_st->views_images = false;
+   CHECK(images_test_hand(screens_test_dsi_pixels, 2)
+         && images_test_left_out == 0x4);
+   /* A new size under the held serial is refused all the same */
+   images_test_picture(screens_test_dsi_pixels, 1);
+   images_test_image.width = 24;
+   images_test_image.pitch = 24 * sizeof(uint32_t);
+   CHECK(!images_test_set() && images_test_left_out == 0xA5A5A5A5);
+   video_st->views_images = true;
+   CHECK(images_test_hand(NULL, 2) && images_test_left_out == 0x4);
+   CHECK(images_test_hand(NULL, 1) && !images_test_left_out);
+
+   /* Refused for a lend misuse: nothing moves */
+   CHECK(images_test_get(&buf, 3, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   kept = video_st->views;
+   CHECK(!images_test_hand(buf.data, 2));
+   CHECK(images_test_left_out == 0xA5A5A5A5);
+   CHECK(!memcmp(&kept, &video_st->views, sizeof(kept)));
+
+   /* Screen 2 would be left out; screen 3 hands in screen 2's lend */
+   CHECK(images_test_get(&buf, 2, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   images_test_fill(&buf, 0x33);
+   screens_test_dsi_small(&map, views, screens, &image);
+   memset(&screens[3], 0, sizeof(screens[3]));
+   images_test_picture(NULL, 9);
+   screens[2].image     = &images_test_image;
+   screens[3].name      = "VMU 2";
+   screens[3].image     = &image;
+   image.data           = buf.data;
+   map.num_screens      = 4;
+   left_out             = 0xA5A5A5A5;
+   map.screens_left_out = &left_out;
+   CHECK(!video_driver_set_views(&map) && left_out == 0xA5A5A5A5);
+   CHECK(!memcmp(&kept, &video_st->views, sizeof(kept)));
+   CHECK(images_test_hand(NULL, 1) && !images_test_left_out);
+   CHECK(images_test_hand(buf.data, 3) && !images_test_left_out);
+
+   /* Without the flag the core's unsigned is not written */
+   screens_test_dsi_small(&map, views, screens, &image);
+   image.data           = NULL;
+   image.serial         = 9;
+   map.screens_left_out = &left_out;
+   map.flags            = 0;
+   CHECK(video_driver_set_views(&map) && left_out == 0xA5A5A5A5);
+   /* Nor asked for */
+   map.flags            = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   map.screens_left_out = NULL;
+   CHECK(video_driver_set_views(&map));
+   CHECK(video_st->views.rules_out == 0x4);
+   window_test_end();
+}
+
+/* A lend handed in while IMAGES is unset stays open across a driver
+ * restart, and is taken once IMAGES is back */
+static void test_images_left_out_lend(void)
+{
+   struct retro_video_screen_buffer buf;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   images_test_frames_begin();
+   CHECK(images_test_get(&buf, 2, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   images_test_fill(&buf, 0x5a);
+   video_st->views_images = false;
+   CHECK(images_test_hand(buf.data, 1) && images_test_left_out == 0x4);
+   images_test_restart();
+   video_st->views_images = true;
+   CHECK(images_test_hand(NULL, 1) && images_test_left_out == 0x4);
+   CHECK(images_test_hand(buf.data, 1) && !images_test_left_out);
+   window_test_run();
+   CHECK(images_test_loads == 1 && images_test_pixels == buf.data);
+   CHECK(images_test_words[0] == 0x5a5a5a5au);
+   CHECK(window_test_seen_views.image_tex[2] == 101);
+   window_test_end();
+}
+
+/* A lend outlives the frames after it and a driver restart */
+static void test_images_lend_open(void)
+{
+   struct retro_video_screen_buffer buf;
+   images_test_frames_begin();
+   CHECK(images_test_get(&buf, 2, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   window_test_run();
+   window_test_run();
+   window_test_run();
+   images_test_restart();
+   images_test_fill(&buf, 0x6b);
+   CHECK(images_test_hand(buf.data, 1) && !images_test_left_out);
+   window_test_run();
+   CHECK(images_test_loads == 1 && images_test_pixels == buf.data);
+   CHECK(images_test_words[0] == 0x6b6b6b6bu);
+   window_test_end();
+}
+
+/* How many times the log file holds @text */
+static unsigned layer_test_logged(const char *text)
+{
+   void *buf     = NULL;
+   int64_t len   = 0;
+   int64_t n     = (int64_t)strlen(text);
+   unsigned hits = 0;
+   int64_t i;
+   if (filestream_read_file(layer_test_log_path, &buf, &len))
+      for (i = 0; i + n <= len; i++)
+         if (!memcmp((const char*)buf + i, text, (size_t)n))
+            hits++;
+   free(buf);
+   return hits;
+}
+
+/* The same image map every frame while IMAGES is unset: accepted and
+ * left out each time, stored and logged once, nothing taken */
+static void test_images_left_out_every_frame(void)
+{
+   video_views_map_t kept;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   bool verbose                   = verbosity_is_enabled();
+   unsigned n;
+   images_test_frames_begin();
+   video_st->views_images = false;
+   retro_main_log_file_init(layer_test_log_path, false);
+   verbosity_enable();
+   for (n = 0; n < 60; n++)
+   {
+      CHECK(images_test_hand(screens_test_dsi_pixels, 1)
+            && images_test_left_out == 0x4);
+      if (!n)
+         kept = video_st->views;
+      CHECK(!memcmp(&kept, &video_st->views, sizeof(kept)));
+      window_test_run();
+      CHECK(!screens_test_image_placed(2, 0));
+   }
+   if (!verbose)
+      verbosity_disable();
+   retro_main_log_file_deinit();
+   CHECK(layer_test_logged("View map:") == 1);
+   CHECK(!images_test_tex_calls());
+   video_st->views_images = true;
+   CHECK(images_test_hand(NULL, 1) && images_test_left_out == 0x4);
+   window_test_end();
+}
+
+/* A screen the map left out stays out on the NULL refreshes after it;
+ * a map between refreshes counts from the next one */
+static void test_screens_left_out_repeat_frame(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   unsigned n;
+   images_test_frames_begin();
+   CHECK(images_test_hand(NULL, 1) && images_test_left_out == 0x4);
+   window_test_run();
+   CHECK(video_st->views_core.left_out == 0x4);
+   CHECK(!screens_test_image_placed(2, 0));
+   for (n = 0; n < 3; n++)
+   {
+      images_test_repeat();
+      CHECK(video_st->views_core.left_out == 0x4);
+      CHECK(window_test_seen_views.left_out == 0x4);
+      CHECK(!screens_test_image_placed(2, 0));
+   }
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1)
+         && !images_test_left_out);
+   images_test_repeat();
+   CHECK(!video_st->views_core.left_out);
+   CHECK(!window_test_seen_views.rules_out);
+   CHECK(screens_test_image_placed(2, 0) == 1);
+   CHECK(images_test_hand(NULL, 2) && images_test_left_out == 0x4);
+   images_test_repeat();
+   CHECK(video_st->views_core.left_out == 0x4);
+   CHECK(window_test_seen_views.rules_out == 0x4);
+   CHECK(!screens_test_image_placed(2, 0));
+   window_test_end();
+}
+
+/* images_test_set()'s map plus "Gel", screen 3: a layer_test_blend LAYER
+ * on Top, or SHOWN without @layer, drawn from @gel or with NULL from a
+ * view of its own */
+static bool layer_test_set(const struct retro_video_screen_image *gel,
+      bool layer)
+{
+   static struct retro_video_view views[3];
+   static struct retro_video_screen screens[4];
+   struct retro_video_screen_image dsi;
+   struct retro_video_views map;
+   screens_test_dsi_small(&map, views, screens, &dsi);
+   screens[2].image = &images_test_image;
+   memset(&screens[3], 0, sizeof(screens[3]));
+   screens[3].name  = "Gel";
+   screens[3].image = gel;
+   if (layer)
+   {
+      screens[3].show  = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+      screens[3].blend = layer_test_blend;
+      screens[3].z     = 1;
+   }
+   if (!gel)
+   {
+      views[2]        = views[0];
+      views[2].screen = 3;
+      map.num_views   = 3;
+   }
+   map.num_screens      = 4;
+   images_test_left_out = 0xA5A5A5A5;
+   map.screens_left_out = &images_test_left_out;
+   return video_driver_set_views(&map);
+}
+
+/* The driver's last layout's placement of the frame's view @view */
+static const video_views_placement_t *layer_test_view_placed(unsigned view)
+{
+   const video_views_layout_t *l = &window_test_seen_layout;
+   unsigned i;
+   for (i = 0; i < l->num_placements; i++)
+      if (     l->placements[i].view == view
+            && !(l->placements[i].flags & VIDEO_VIEWS_PLACEMENT_IMAGE))
+         return &l->placements[i];
+   return NULL;
+}
+
+/* The frame just drawn left Gel out, with Top where @top has it */
+static void layer_test_out(const video_views_rect_t *top)
+{
+   video_driver_state_t *video_st     = video_state_get_ptr();
+   const video_views_placement_t *now = layer_test_view_placed(0);
+   CHECK(video_st->views_core.left_out & 0x8);
+   CHECK(window_test_seen_views.left_out & 0x8);
+   CHECK(window_test_seen_views.layer == 0x8);
+   CHECK(string_is_equal(video_st->screens_routed[3],
+            VIDEO_WINDOW_DISPLAY_OFF));
+   CHECK(!screens_test_image_placed(3, 0) && !layer_test_view_placed(2));
+   CHECK(now && now->dst.pos == top->pos && now->dst.dims == top->dims);
+}
+
+/* A LAYER is left out on every frame and NULL refresh, whatever it is
+ * drawn from, and an image format not taken leaves only its screen out */
+static void test_screens_layer_left_out(void)
+{
+   static uint32_t pixels[48 * 32];
+   struct retro_video_screen_image gel;
+   video_views_rect_t top;
+   const video_views_placement_t *placed;
+   rarch_setting_t *row;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   bool verbose                   = verbosity_is_enabled();
+   unsigned n;
+   images_test_frames_begin();
+   retro_main_log_file_init(layer_test_log_path, false);
+   verbosity_enable();
+
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1)
+         && !images_test_left_out);
+   window_test_run();
+   placed = layer_test_view_placed(0);
+   CHECK(placed && window_test_seen_placed == 3);
+   memset(&top, 0, sizeof(top));
+   if (placed)
+      top = placed->dst;
+
+   memset(&gel, 0, sizeof(gel));
+   gel.data   = pixels;
+   gel.width  = 48;
+   gel.height = 32;
+   gel.pitch  = 48 * sizeof(uint32_t);
+   gel.format = RETRO_PIXEL_FORMAT_XRGB8888;
+   gel.serial = 1;
+
+   /* SHOWN, then a LAYER between refreshes: out from the next one */
+   CHECK(layer_test_set(&gel, false) && !images_test_left_out);
+   window_test_run();
+   CHECK(screens_test_image_placed(3, 0) == 1);
+   CHECK(layer_test_set(&gel, true) && images_test_left_out == 0x8);
+   CHECK(video_st->views.rules_out == 0x8 && video_st->views.layer == 0x8);
+   for (n = 0; n < 3; n++)
+   {
+      images_test_repeat();
+      layer_test_out(&top);
+   }
+   window_test_run();
+   layer_test_out(&top);
+   CHECK(window_test_seen_placed == 3);
+   /* No row offers Over Gel */
+   menu_setting_video_screen_display_values();
+   row = menu_setting_find_enum(MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY);
+   CHECK(row && strstr(row->aux.values, "|over:2|")
+         && !strstr(row->aux.values, "over:4"));
+
+   /* An ARGB8888 image: out with its layer, nothing taken */
+   gel.format = RETRO_VIDEO_SCREEN_FORMAT_ARGB8888;
+   gel.serial = 2;
+   CHECK(layer_test_set(&gel, true) && images_test_left_out == 0x8);
+   window_test_run();
+   layer_test_out(&top);
+
+   /* From the frame */
+   CHECK(layer_test_set(NULL, true) && images_test_left_out == 0x8);
+   window_test_run();
+   layer_test_out(&top);
+   CHECK(window_test_seen_placed == 3);
+   for (n = 0; n < 3; n++)
+   {
+      images_test_repeat();
+      layer_test_out(&top);
+   }
+
+   /* A format not taken leaves the VMU out and its picture kept */
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1)
+         && !images_test_left_out);
+   images_test_picture(screens_test_dsi_pixels, 2);
+   images_test_image.format = RETRO_PIXEL_FORMAT_0RGB1555;
+   images_test_image.pitch  = 48 * sizeof(uint16_t);
+   CHECK(images_test_set() && images_test_left_out == 0x4);
+   window_test_run();
+   CHECK(!screens_test_image_placed(2, 0));
+   CHECK(images_test_hand(NULL, 1) && !images_test_left_out);
+   window_test_run();
+   CHECK(screens_test_image_placed(2, 0) == 1);
+   CHECK(window_test_seen_views.image_tex[2] == 101);
+   /* The VMU's and SHOWN Gel's, once each */
+   CHECK(images_test_loads == 2 && !images_test_updates);
+
+   if (!verbose)
+      verbosity_disable();
+   retro_main_log_file_deinit();
+   CHECK(layer_test_logged("Screen 4 layer: blend 2, z 1, "
+            "rect 0.000 0.000 0.000 0.000.") == 1);
+   CHECK(layer_test_logged("Screen 4 layer:") == 1);
+
+   /* A blend past the status flags */
+   gel.format       = RETRO_PIXEL_FORMAT_XRGB8888;
+   gel.serial       = 3;
+   layer_test_blend = 40;
+   CHECK(layer_test_set(&gel, true) && images_test_left_out == 0x8);
+   layer_test_blend = RETRO_VIDEO_SCREEN_BLEND_MULTIPLY;
+   window_test_end();
+}
+
+/* An image screen has no view but a headset quad, so headset rows */
+static void test_xr_menu_image_screen(void)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   images_test_frames_begin();
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1)
+         && !images_test_left_out);
+   window_test_run();
+   menu_st->video_screen_selected = 1;
+   menu_action("video_screen_selected", MENU_ACTION_RIGHT);
+   CHECK(menu_st->video_screen_selected == 2u);
+   window_test_end();
+}
+
+/* images_test_set()'s map with Bottom UPRIGHT and the VMU the core's
+ * inset over it; @swap has Bottom's view above Top's */
+static bool upright_test_set(bool swap)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_screen_image dsi;
+   struct retro_video_views map;
+   screens_test_dsi_small(&map, views, screens, &dsi);
+   views[0].y           = swap ? 1 : 0;
+   views[1].y           = swap ? 0 : 1;
+   screens[1].flags     = RETRO_VIDEO_SCREEN_FLAG_UPRIGHT;
+   screens[2].image     = &images_test_image;
+   screens[2].show      = RETRO_VIDEO_SCREEN_SHOW_OVER;
+   screens[2].base      = 1;
+   images_test_left_out = 0xA5A5A5A5;
+   map.screens_left_out = &images_test_left_out;
+   return video_driver_set_views(&map);
+}
+
+/* The frame just drawn placed Top alone: Bottom and the VMU over it are
+ * out everywhere, by no rule of the map's; with @windows, Bottom's
+ * window too */
+static void upright_test_out(bool windows)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   if (windows)
+   {
+      CHECK(!window_test_seen.window_screens[1]);
+      CHECK(!(video_st->windows_wanted & 2u));
+   }
+   CHECK(video_st->views_core.left_out == 0x6);
+   CHECK(window_test_seen_views.left_out == 0x6);
+   CHECK(!window_test_seen_views.rules_out);
+   CHECK(window_test_seen_placed == 1 && layer_test_view_placed(0));
+   CHECK(string_is_equal(video_st->screens_routed[1],
+            VIDEO_WINDOW_DISPLAY_OFF));
+   CHECK(string_is_equal(video_st->screens_routed[2],
+            VIDEO_WINDOW_DISPLAY_OFF));
+}
+
+/* An UPRIGHT screen is left out while the core is turned, with its bit
+ * when the map arrives turned; a rotation changed with no new map counts
+ * from the next frame and leaves the bit */
+static void test_screens_upright_turned(void)
+{
+   runloop_state_t *runloop_st    = runloop_state_get_ptr();
+   video_driver_state_t *video_st = video_state_get_ptr();
+   unsigned core_rotation         = runloop_st->system.rotation;
+   video_views_layout_t layout;
+   unsigned n;
+   images_test_frames_begin();
+   config_get_ptr()->bools.video_windows_enable = true;
+   /* The desktop's, without a list */
+   video_driver_publish_window_displays(NULL, 0);
+   images_test_picture(screens_test_dsi_pixels, 1);
+
+   runloop_st->system.rotation = 1;
+   CHECK(upright_test_set(false) && images_test_left_out == 0x2);
+   CHECK(!video_st->views.rules_out && video_st->views.upright == 0x2);
+   window_test_run();
+   upright_test_out(true);
+
+   /* Bottom's window, the VMU in it */
+   runloop_st->system.rotation = 0;
+   window_test_run();
+   CHECK(!video_st->views_core.left_out);
+   CHECK(window_test_seen_placed == 1 && layer_test_view_placed(0));
+   CHECK(window_test_seen.plan.separate_mask == 2u);
+   CHECK(window_test_seen.window_screens[1] == 0x6u);
+   video_driver_window_layout_screens(&window_test_seen,
+         &window_test_settings, window_test_seen.window_screens[1],
+         VIDEO_SCALE_PACK(480, 320), &layout);
+   CHECK(layout.num_placements == 2);
+   CHECK(   layout.placements[0].view == 1
+         && layout.placements[1].view == 2
+         && (layout.placements[1].flags & VIDEO_VIEWS_PLACEMENT_IMAGE));
+   CHECK(!*video_st->screens_routed[1] && !*video_st->screens_routed[2]);
+   CHECK(images_test_left_out == 0x2);
+
+   runloop_st->system.rotation = 1;
+   window_test_run();
+   upright_test_out(true);
+   for (n = 0; n < 3; n++)
+   {
+      images_test_repeat();
+      upright_test_out(true);
+   }
+   CHECK(images_test_left_out == 0x2);
+   /* Back on a refresh: a place, with no pixels drawn for it */
+   runloop_st->system.rotation = 0;
+   images_test_repeat();
+   CHECK(!video_st->views_core.left_out);
+   CHECK(video_st->views_core.blank == 0x2);
+
+   CHECK(upright_test_set(false) && !images_test_left_out);
+   runloop_st->system.rotation = core_rotation;
+   window_test_end();
+}
+
+/* The user's Off under a turned core: Top hidden with no bit of its own,
+ * beside UPRIGHT Bottom's */
+static void test_screens_user_off_turned(void)
+{
+   runloop_state_t *runloop_st    = runloop_state_get_ptr();
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   unsigned core_rotation         = runloop_st->system.rotation;
+   images_test_frames_begin();
+   images_test_picture(screens_test_dsi_pixels, 1);
+   strlcpy(settings->arrays.video_screen_display[0],
+         VIDEO_WINDOW_DISPLAY_OFF,
+         sizeof(settings->arrays.video_screen_display[0]));
+
+   runloop_st->system.rotation = 1;
+   CHECK(upright_test_set(false) && images_test_left_out == 0x2);
+   CHECK(!video_st->views.rules_out);
+   window_test_run();
+   CHECK(video_st->views_core.left_out == 0x7);
+   CHECK(!window_test_seen_views.rules_out && !window_test_seen_placed);
+
+   /* Bottom and the VMU over it */
+   runloop_st->system.rotation = 0;
+   window_test_run();
+   CHECK(images_test_left_out == 0x2);
+   CHECK(video_st->views_core.left_out == 0x1);
+   CHECK(window_test_seen_placed == 2 && !layer_test_view_placed(0));
+   CHECK(layer_test_view_placed(1) && screens_test_image_placed(2, 0) == 1);
+
+   CHECK(upright_test_set(false) && !images_test_left_out);
+   window_test_run();
+   CHECK(video_st->views_core.left_out == 0x1);
+   CHECK(window_test_seen_placed == 2 && !layer_test_view_placed(0));
+
+   settings->arrays.video_screen_display[0][0] = '\0';
+   runloop_st->system.rotation = core_rotation;
+   window_test_end();
+}
+
+/* An image screen is never turned: lent, taken and placed while the core
+ * is, UPRIGHT or not */
+static void test_screens_image_turned(void)
+{
+   struct retro_video_screen_buffer buf;
+   runloop_state_t *runloop_st    = runloop_state_get_ptr();
+   video_driver_state_t *video_st = video_state_get_ptr();
+   unsigned core_rotation         = runloop_st->system.rotation;
+   images_test_frames_begin();
+   runloop_st->system.rotation = 1;
+   CHECK(images_test_get(&buf, 2, 48, 32, RETRO_PIXEL_FORMAT_XRGB8888));
+   images_test_fill(&buf, 0x5a);
+   CHECK(images_test_hand(buf.data, 1) && !images_test_left_out);
+   window_test_run();
+   CHECK(images_test_loads == 1 && images_test_pixels == buf.data);
+   CHECK(screens_test_image_placed(2, 0) == 1);
+   CHECK(!video_st->views_core.left_out);
+
+   images_test_screen_flags = RETRO_VIDEO_SCREEN_FLAG_UPRIGHT;
+   CHECK(images_test_hand(NULL, 1) && !images_test_left_out);
+   CHECK(!video_st->views.upright);
+   window_test_run();
+   CHECK(screens_test_image_placed(2, 0) == 1);
+   CHECK(!video_st->views_core.left_out);
+   images_test_screen_flags    = 0;
+   runloop_st->system.rotation = core_rotation;
+   window_test_end();
+}
+
+static void upright_test_set_rotation(void *data, unsigned rotation)
+{
+   (void)data;
+   upright_test_rotation = rotation;
+}
+
+/* SET_ROTATION and the map for it in one retro_run(): the next frame is
+ * turned, with that map's views and its UPRIGHT screen left out; back the
+ * same way */
+static void test_screens_rotation_with_map(void)
+{
+   runloop_state_t *runloop_st    = runloop_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   unsigned core_rotation         = runloop_st->system.rotation;
+   unsigned asked_rotation        = runloop_st->system.core_requested_rotation;
+   bool allow_rotate              = settings->bools.video_allow_rotate;
+   unsigned rotation              = 1;
+   images_test_frames_begin();
+   window_test_driver.set_rotation     = upright_test_set_rotation;
+   settings->bools.video_allow_rotate  = true;
+   images_test_picture(screens_test_dsi_pixels, 1);
+   CHECK(upright_test_set(false) && !images_test_left_out);
+   window_test_run();
+   CHECK(window_test_seen_placed == 3 && !window_test_settings.rotation);
+
+   CHECK(runloop_environment_cb(RETRO_ENVIRONMENT_SET_ROTATION, &rotation));
+   CHECK(upright_test_set(true) && images_test_left_out == 0x2);
+   window_test_run();
+   CHECK(retroarch_get_rotation() == 1 && upright_test_rotation == 1);
+   CHECK(window_test_settings.rotation == 1);
+   CHECK(   window_test_seen_views.views[0].y == 1
+         && window_test_seen_views.views[1].y == 0);
+   upright_test_out(false);
+
+   rotation = 0;
+   CHECK(runloop_environment_cb(RETRO_ENVIRONMENT_SET_ROTATION, &rotation));
+   CHECK(upright_test_set(false) && !images_test_left_out);
+   window_test_run();
+   CHECK(!window_test_settings.rotation && !window_test_seen_views.views[0].y);
+   CHECK(window_test_seen_placed == 3);
+
+   settings->bools.video_allow_rotate          = allow_rotate;
+   runloop_st->system.rotation                 = core_rotation;
+   runloop_st->system.core_requested_rotation  = asked_rotation;
+   window_test_end();
+}
+
+/* An image screen in its own window: the window's map is the frame's,
+ * with the picture landed, and the main window lays out the rest */
+static void test_window_image_frame(void)
+{
+   settings_t *settings = config_get_ptr();
+   video_views_layout_t layout;
+   uint8_t gen;
+   images_test_frames_begin();
+   settings->bools.video_windows_enable = true;
+   strlcpy(settings->arrays.video_screen_display[1],
+         VIDEO_WINDOW_DISPLAY_MAIN,
+         sizeof(settings->arrays.video_screen_display[1]));
+   settings->arrays.video_screen_display[2][0] = '\0';
+   /* The desktop's, without a list */
+   video_driver_publish_window_displays(NULL, 0);
+   images_test_pattern(1);
+   CHECK(images_test_hand(screens_test_dsi_pixels, 1));
+   window_test_run();
+   CHECK(window_test_handed != NULL);
+   CHECK(window_test_seen.plan.separate_mask == 0x4u);
+   CHECK(window_test_seen.window_screens[2] == 0x4u);
+   CHECK(window_test_seen.core.image & 0x4u);
+   CHECK(window_test_seen.core.image_tex[2] == 101);
+   CHECK(window_test_seen_views.image_tex[2] == 101);
+   CHECK(window_test_seen_placed == 2);
+   CHECK(!screens_test_image_placed(2, 0));
+   video_driver_window_layout_screens(&window_test_seen,
+         &window_test_settings, window_test_seen.window_screens[2],
+         VIDEO_SCALE_PACK(480, 320), &layout);
+   CHECK(layout.num_placements == 1);
+   CHECK(layout.placements[0].view == 2);
+   CHECK(layout.placements[0].flags & VIDEO_VIEWS_PLACEMENT_IMAGE);
+   /* A new picture: the window's map has its landing */
+   gen = window_test_seen.core.image_gen[2];
+   images_test_pattern(2);
+   CHECK(images_test_hand(screens_test_dsi_pixels, 2));
+   window_test_run();
+   CHECK(window_test_seen.core.image_tex[2] == 101);
+   CHECK(window_test_seen.core.image_gen[2] != gen);
+   settings->arrays.video_screen_display[1][0] = '\0';
+   memset(screens_test_dsi_pixels, 0, sizeof(screens_test_dsi_pixels));
+   window_test_end();
+}
+
+/* The screens' own files, beside the store */
+static video_screen_shaders_t *screens_shaders(void)
+{
+   return &video_state_get_ptr()->screen_shaders;
+}
+
+/* As a core load leaves the store: empty, and the core's */
+static void screens_test_core(void)
+{
+   video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   memset(prefs, 0, sizeof(*prefs));
+   video_screen_shaders_unload(screens_shaders());
+   prefs->core_loaded = true;
+}
+
+static void screens_test_core_done(void)
+{
+   video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   memset(prefs, 0, sizeof(*prefs));
+   video_screen_shaders_unload(screens_shaders());
+}
+
+/* screens_test_full() in window_test_run()'s 8x2 frame, without the
+ * VMU, screen 1 as given */
+static void screens_test_map(struct retro_video_views *map,
+      struct retro_video_view *views, struct retro_video_screen *screens,
+      unsigned show, unsigned state)
+{
+   screens_test_full(map, views, screens);
+   views[0].width   = views[1].width  = 8;
+   views[0].height  = views[1].height = 1;
+   views[1].y       = 1;
+   screens[1].show  = show;
+   screens[1].state = state;
+   map->num_screens = 2;
+}
+
+static void screens_test_monitors(void)
+{
+   video_window_display_t displays[2];
+   screens_test_kept_count = window_test_displays(screens_test_kept,
+         VIDEO_WINDOW_DISPLAYS_MAX);
+   window_test_display(&displays[0], 1, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         true, "DP-1");
+   window_test_display(&displays[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         false, "HDMI-A-1");
+   displays[0].monitor = displays[1].monitor = true;
+   video_driver_publish_window_displays(displays, 2);
+}
+
+static void screens_test_monitors_done(void)
+{
+   video_driver_publish_window_displays(
+         screens_test_kept_count ? screens_test_kept : NULL,
+         screens_test_kept_count);
+   window_test_run();
+}
+
+/* A core's Hidden and Absent leave its screen out of what the driver
+ * draws; Over draws it over its base; Blank keeps the place, flagged */
+static void test_screens_core_show(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   static const unsigned show[2]  = {
+      RETRO_VIDEO_SCREEN_SHOW_HIDDEN, RETRO_VIDEO_SCREEN_SHOW_SHOWN };
+   static const unsigned state[2] = {
+      RETRO_VIDEO_SCREEN_STATE_ACTIVE, RETRO_VIDEO_SCREEN_STATE_ABSENT };
+   struct retro_video_views map;
+   const video_views_layout_t *layout;
+   unsigned i;
+   screens_test_core();
+   window_test_begin();
+   config_get_ptr()->bools.video_windows_enable = false;
+   for (i = 0; i < 2; i++)
+   {
+      screens_test_map(&map, views, screens, show[i], state[i]);
+      CHECK(video_driver_set_views(&map));
+      window_test_run();
+      layout = video_driver_get_views_layout();
+      CHECK(window_test_placements() == 1);
+      CHECK(layout && layout->placements[0].view == 0);
+      CHECK(window_test_seen_views.left_out == 0x2u);
+      CHECK(window_test_seen_views.blank == 0u);
+   }
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_OVER,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   layout = video_driver_get_views_layout();
+   CHECK(window_test_placements() == 2);
+   CHECK(layout && !layout->placements[0].flags
+         && layout->placements[1].view == 1
+         && layout->placements[1].flags == VIDEO_VIEWS_PLACEMENT_INSET);
+   CHECK(window_test_seen_views.over == 0x2u);
+   CHECK(window_test_seen_views.left_out == 0u);
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+         RETRO_VIDEO_SCREEN_STATE_BLANK);
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   layout = video_driver_get_views_layout();
+   CHECK(window_test_placements() == 2);
+   CHECK(layout && !layout->placements[0].flags
+         && layout->placements[1].view == 1
+         && layout->placements[1].flags == VIDEO_VIEWS_PLACEMENT_BLANK);
+   CHECK(window_test_seen_views.blank == 0x2u);
+   CHECK(window_test_seen_views.left_out == 0u);
+   window_test_end();
+   screens_test_core_done();
+}
+
+/* The driver drew screen 0, and screen 1 over its bottom-right corner
+ * at a quarter of its height */
+static bool screens_test_inset(void)
+{
+   const video_views_layout_t *l = &window_test_seen_layout;
+   const video_views_rect_t *b   = &l->placements[0].dst;
+   const video_views_rect_t *in  = &l->placements[1].dst;
+   return l->num_placements == 2
+      && l->placements[0].view == 0 && !l->placements[0].flags
+      && l->placements[1].view == 1
+      && l->placements[1].flags == VIDEO_VIEWS_PLACEMENT_INSET
+      && VIDEO_SCALE_H(in->dims) * 4 == VIDEO_SCALE_H(b->dims)
+      &&    VIDEO_POS_X(in->pos) + (int)VIDEO_SCALE_W(in->dims)
+         == VIDEO_POS_X(b->pos)  + (int)VIDEO_SCALE_W(b->dims)
+      &&    VIDEO_POS_Y(in->pos) + (int)VIDEO_SCALE_H(in->dims)
+         == VIDEO_POS_Y(b->pos)  + (int)VIDEO_SCALE_H(b->dims);
+}
+
+/* A core's Over with no size, anchor or opacity of its own */
+static void test_screens_core_over_inset(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   screens_test_core();
+   window_test_begin();
+   config_get_ptr()->bools.video_windows_enable = false;
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_OVER,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   screens[1].size = 0.0f;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   CHECK(screens_test_inset());
+   CHECK(window_test_seen_views.left_out == 0u);
+   window_test_end();
+   screens_test_core_done();
+}
+
+/* The user's Over Screen 1 on a shown screen; Over itself is no inset */
+static void test_screens_user_over(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   settings_t *settings = config_get_ptr();
+   screens_test_core();
+   window_test_begin();
+   settings->bools.video_windows_enable = false;
+   strlcpy(settings->arrays.video_screen_display[1], "over:1",
+         sizeof(settings->arrays.video_screen_display[1]));
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   screens[1].size = 0.0f;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   CHECK(screens_test_inset());
+   CHECK(window_test_seen_views.left_out == 0u);
+   strlcpy(settings->arrays.video_screen_display[1], "over:2",
+         sizeof(settings->arrays.video_screen_display[1]));
+   window_test_run();
+   CHECK(window_test_seen_layout.num_placements == 2);
+   CHECK(!window_test_seen_layout.placements[0].flags
+         && !window_test_seen_layout.placements[1].flags);
+   CHECK(!window_test_seen_views.over);
+   settings->arrays.video_screen_display[1][0] = '\0';
+   window_test_end();
+   screens_test_core_done();
+}
+
+/* A core's Over goes with its hidden base */
+static void test_screens_over_base_hidden(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   screens_test_core();
+   window_test_begin();
+   config_get_ptr()->bools.video_windows_enable = false;
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_OVER,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   screens[0].show = RETRO_VIDEO_SCREEN_SHOW_HIDDEN;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   CHECK(window_test_placements() == 0);
+   CHECK(window_test_seen_views.left_out == 0x3u);
+   window_test_end();
+   screens_test_core_done();
+}
+
+/* The user's Off leaves its screen out with the screens' windows off,
+ * and on a driver that has none */
+static void test_screens_user_off_windows_off(void)
+{
+   settings_t *settings = config_get_ptr();
+   window_test_begin();
+   settings->bools.video_windows_enable = false;
+   strlcpy(settings->arrays.video_screen_display[1],
+         VIDEO_WINDOW_DISPLAY_OFF,
+         sizeof(settings->arrays.video_screen_display[1]));
+   window_test_run();
+   CHECK(window_test_placements() == 1);
+   CHECK(window_test_seen_views.left_out == 0x2u);
+   settings->bools.video_windows_enable = true;
+   window_test_flags = 1u << GFX_CTX_FLAGS_VIDEO_VIEWS;
+   window_test_run();
+   CHECK(window_test_placements() == 1);
+   CHECK(window_test_seen_views.left_out == 0x2u);
+   settings->arrays.video_screen_display[1][0] = '\0';
+   window_test_end();
+}
+
+/* No screen placed: the main window shows none, and a pointer on it
+ * reads off-screen */
+static void test_screens_none_placed_pointer(void)
+{
+   struct video_viewport vp;
+   uint32_t pos        = 0;
+   uint32_t screen_pos = 0;
+   settings_t *settings = config_get_ptr();
+   window_test_begin();
+   settings->bools.video_windows_enable = false;
+   strlcpy(settings->arrays.video_screen_display[0],
+         VIDEO_WINDOW_DISPLAY_OFF,
+         sizeof(settings->arrays.video_screen_display[0]));
+   strlcpy(settings->arrays.video_screen_display[1],
+         VIDEO_WINDOW_DISPLAY_OFF,
+         sizeof(settings->arrays.video_screen_display[1]));
+   window_test_run();
+   CHECK(video_driver_get_views_layout() != NULL);
+   CHECK(window_test_placements() == 0);
+   CHECK(window_test_seen_views.left_out == 0x3u);
+   CHECK(video_driver_get_viewport_info(&vp));
+   CHECK(video_driver_translate_coord_viewport(&vp, 400, 240, &pos,
+            &screen_pos, true));
+   CHECK(pos == VIDEO_POS_PACK(-0x8000, -0x8000));
+   settings->arrays.video_screen_display[0][0] = '\0';
+   settings->arrays.video_screen_display[1][0] = '\0';
+   window_test_end();
+}
+
+/* A frame repeated: the last one's dimensions, with NULL data */
+static void window_test_repeat(void)
+{
+   window_test_frames = 0;
+   window_test_handed = NULL;
+   video_driver_frame(NULL, 8, 2, 0);
+   CHECK(window_test_frames == 1);
+}
+
+/* screens_test_map()'s screens both shown, drawn from a frame with data
+ * in the main window */
+static void null_refresh_begin(struct retro_video_views *map,
+      struct retro_video_view *views, struct retro_video_screen *screens)
+{
+   screens_test_core();
+   window_test_begin();
+   config_get_ptr()->bools.video_windows_enable = false;
+   screens_test_map(map, views, screens, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   screens[1].flags = 0;
+   screens[1].size  = 0.0f;
+   CHECK(video_driver_set_views(map));
+   window_test_run();
+   CHECK(window_test_seen_placed == 2);
+}
+
+static void null_refresh_end(void)
+{
+   window_test_end();
+   screens_test_core_done();
+}
+
+/* A core's NO_INPUT sent with a NULL refresh applies to it */
+static void test_null_refresh_no_input(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   const uint32_t oob = VIDEO_POS_PACK(-0x8000, -0x8000);
+   struct retro_video_views map;
+   struct video_viewport vp;
+   video_views_rect_t bottom;
+   uint32_t pos, screen_pos;
+   int x, y;
+   null_refresh_begin(&map, views, screens);
+   CHECK(window_test_seen_layout.placements[1].view == 1);
+   bottom = window_test_seen_layout.placements[1].dst;
+   x      = VIDEO_POS_X(bottom.pos) + (int)VIDEO_SCALE_W(bottom.dims) / 2;
+   y      = VIDEO_POS_Y(bottom.pos) + (int)VIDEO_SCALE_H(bottom.dims) / 2;
+   CHECK(video_driver_get_viewport_info(&vp));
+   pos = oob;
+   CHECK(video_driver_translate_coord_viewport(&vp, x, y, &pos,
+            &screen_pos, true));
+   CHECK(pos != oob);
+   screens[1].flags = RETRO_VIDEO_SCREEN_FLAG_NO_INPUT;
+   CHECK(video_driver_set_views(&map));
+   window_test_repeat();
+   CHECK(window_test_seen_views.no_input == 0x2u);
+   pos = 0;
+   CHECK(video_driver_translate_coord_viewport(&vp, x, y, &pos,
+            &screen_pos, true));
+   CHECK(pos == oob);
+   null_refresh_end();
+}
+
+/* A core's HIDDEN sent with a NULL refresh leaves its screen out */
+static void test_null_refresh_hidden(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   null_refresh_begin(&map, views, screens);
+   screens[1].show = RETRO_VIDEO_SCREEN_SHOW_HIDDEN;
+   CHECK(video_driver_set_views(&map));
+   window_test_repeat();
+   CHECK(window_test_seen_placed == 1);
+   CHECK(window_test_seen_layout.placements[0].view == 0);
+   CHECK(window_test_seen_views.left_out == 0x2u);
+   null_refresh_end();
+}
+
+/* A core's BLANK sent with a NULL refresh draws its screen black */
+static void test_null_refresh_blank(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   null_refresh_begin(&map, views, screens);
+   screens[1].state = RETRO_VIDEO_SCREEN_STATE_BLANK;
+   CHECK(video_driver_set_views(&map));
+   window_test_repeat();
+   CHECK(window_test_seen_placed == 2);
+   CHECK(window_test_seen_layout.placements[1].view == 1);
+   CHECK(window_test_seen_layout.placements[1].flags
+         == VIDEO_VIEWS_PLACEMENT_BLANK);
+   CHECK(window_test_seen_views.blank == 0x2u);
+   null_refresh_end();
+}
+
+/* A screen shown on a NULL refresh had no pixels in the frame repeated:
+ * black until a frame with data */
+static void test_null_refresh_shown_blank(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   unsigned i;
+   null_refresh_begin(&map, views, screens);
+   screens[1].show = RETRO_VIDEO_SCREEN_SHOW_HIDDEN;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   CHECK(window_test_seen_placed == 1);
+   screens[1].show = RETRO_VIDEO_SCREEN_SHOW_SHOWN;
+   CHECK(video_driver_set_views(&map));
+   for (i = 0; i < 2; i++)
+   {
+      window_test_repeat();
+      CHECK(window_test_seen_placed == 2);
+      CHECK(window_test_seen_layout.placements[1].view == 1);
+      CHECK(window_test_seen_layout.placements[1].flags
+            == VIDEO_VIEWS_PLACEMENT_BLANK);
+      CHECK(window_test_seen_views.blank == 0x2u);
+   }
+   window_test_run();
+   CHECK(window_test_seen_placed == 2);
+   CHECK(!window_test_seen_layout.placements[1].flags);
+   CHECK(!window_test_seen_views.blank);
+   null_refresh_end();
+}
+
+/* The user's Over set before a NULL refresh draws the inset on it, with
+ * the pixels the repeated frame drew it with */
+static void test_null_refresh_inset(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   settings_t *settings = config_get_ptr();
+   null_refresh_begin(&map, views, screens);
+   strlcpy(settings->arrays.video_screen_display[1], "over:1",
+         sizeof(settings->arrays.video_screen_display[1]));
+   window_test_repeat();
+   CHECK(screens_test_inset());
+   CHECK(window_test_seen_views.over == 0x2u);
+   CHECK(!window_test_seen_views.blank);
+   settings->arrays.video_screen_display[1][0] = '\0';
+   null_refresh_end();
+}
+
+/* A screen in its own window was drawn: a NULL refresh keeps it */
+static void test_null_refresh_own_window(void)
+{
+   window_test_begin();
+   window_test_run();
+   CHECK(window_test_seen.plan.separate_mask == 2u);
+   CHECK(window_test_seen_placed == 1);
+   window_test_repeat();
+   CHECK(window_test_seen.plan.separate_mask == 2u);
+   CHECK(!window_test_seen.core.blank);
+   CHECK(!video_state_get_ptr()->views_core.blank);
+   window_test_end();
+}
+
+/* A map whose rectangles changed waits for a frame with data */
+static void test_null_refresh_views_changed(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   static video_views_layout_t drawn;
+   struct retro_video_views map;
+   null_refresh_begin(&map, views, screens);
+   drawn = window_test_seen_layout;
+   views[0].width   = views[1].width = 4;
+   screens[1].show  = RETRO_VIDEO_SCREEN_SHOW_HIDDEN;
+   screens[1].flags = RETRO_VIDEO_SCREEN_FLAG_NO_INPUT;
+   CHECK(video_driver_set_views(&map));
+   window_test_repeat();
+   CHECK(window_test_seen_placed == 2);
+   CHECK(!memcmp(window_test_seen_layout.placements, drawn.placements,
+         2 * sizeof(drawn.placements[0])));
+   CHECK(!window_test_seen_views.left_out);
+   CHECK(!window_test_seen_views.no_input);
+   CHECK(window_test_seen_views.views[1].width == 8);
+   window_test_run();
+   CHECK(window_test_seen_placed == 1);
+   CHECK(window_test_seen_views.left_out == 0x2u);
+   CHECK(window_test_seen_views.no_input == 0x2u);
+   null_refresh_end();
+}
+
+/* Writes go to the global settings until a views core runs, then to
+ * its store; clearing an entry brings the global value back */
+static void test_screens_writes_per_core(void)
+{
+   video_screen_values_t values, got;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   const unsigned display         =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY);
+   memset(&values, 0, sizeof(values));
+   video_driver_clear_views();
+   screens_test_core();
+   strlcpy(values.display, VIDEO_WINDOW_DISPLAY_OFF, sizeof(values.display));
+   settings->flags &= ~SETTINGS_FLG_MODIFIED;
+   video_driver_screen_set(1, display, &values);
+   CHECK(string_is_equal(settings->arrays.video_screen_display[1],
+            VIDEO_WINDOW_DISPLAY_OFF));
+   CHECK(settings->flags & SETTINGS_FLG_MODIFIED);
+   CHECK(!video_st->screen_prefs.in_use && !video_st->screen_prefs.set[1]);
+   window_test_views();
+   CHECK(video_st->screen_prefs.in_use);
+   values.display[0] = '\0';
+   settings->flags  &= ~SETTINGS_FLG_MODIFIED;
+   video_driver_screen_set(1, display, &values);
+   CHECK(string_is_equal(settings->arrays.video_screen_display[1],
+            VIDEO_WINDOW_DISPLAY_OFF));
+   CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED));
+   CHECK(video_driver_screen_get(1, &got) == 0);
+   CHECK(!*got.display);
+   CHECK(video_st->screen_prefs.set[1] == display);
+   CHECK(video_st->screen_prefs.dirty);
+   video_driver_screen_set(1, display, NULL);
+   CHECK(!video_st->screen_prefs.set[1]);
+   CHECK(video_driver_screen_get(1, &got) == 0);
+   CHECK(string_is_equal(got.display, VIDEO_WINDOW_DISPLAY_OFF));
+   CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED));
+   settings->arrays.video_screen_display[1][0] = '\0';
+   video_driver_clear_views();
+   screens_test_core_done();
+}
+
+/* Default for a views core's Corner, Size or Opacity clears its entry,
+ * so the global value shows through; with none running it is the
+ * global 0 */
+static void test_screen_set_default_clears(void)
+{
+   video_screen_values_t values, got;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   const unsigned corner          =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_CORNER);
+   const unsigned size            =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE);
+   video_driver_clear_views();
+   screens_test_core();
+   video_st->screen_prefs.in_use        = true;
+   settings->uints.video_screen_size[1] = 30;
+   memset(&values, 0, sizeof(values));
+   values.corner = 2;
+   values.size   = 60;
+   video_driver_screen_set(1, corner | size, &values);
+   CHECK(video_st->screen_prefs.set[1] == (corner | size));
+   video_driver_screen_get(1, &got);
+   CHECK(got.size == 60);
+   values.size = 0;
+   video_driver_screen_set(1, size, &values);
+   CHECK(video_st->screen_prefs.set[1] == corner);
+   video_driver_screen_get(1, &got);
+   CHECK(got.size == 30 && got.corner == 2);
+   CHECK(settings->uints.video_screen_size[1] == 30);
+   video_st->screen_prefs.in_use = false;
+   video_driver_screen_set(1, size, &values);
+   CHECK(settings->uints.video_screen_size[1] == 0);
+   screens_test_core_done();
+}
+
+/* A core's Hidden is Display's default, and says so */
+static void test_screens_core_default_bits(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_screen_values_t got;
+   screens_test_core();
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_HIDDEN,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   CHECK(video_driver_set_views(&map));
+   CHECK(video_driver_screen_get(1, &got)
+         == (  VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY)
+             | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE)
+             | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_FILTER)
+             | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_INTEGER)));
+   CHECK(string_is_equal(got.display, VIDEO_WINDOW_DISPLAY_OFF));
+   CHECK(got.size == 50);
+   CHECK(video_driver_screen_get(0, &got) == 0);
+   CHECK(!*got.display);
+   video_driver_clear_views();
+   screens_test_core_done();
+}
+
+static void screens_file_path(const char *name, char *path, size_t len)
+{
+   char dir[2048];
+   char file_name[256];
+   fill_pathname_join(dir, screens_config_dir, name, sizeof(dir));
+   strlcpy(file_name, name, sizeof(file_name));
+   strlcat(file_name, ".screens.cfg", sizeof(file_name));
+   fill_pathname_join(path, dir, file_name, len);
+}
+
+/* $CONFIG pointed at screens_config_dir, @name's file not there */
+static void screens_file_begin(const char *name, char *path, size_t len)
+{
+   settings_t *settings = config_get_ptr();
+   strlcpy(screens_kept_config_dir, settings->paths.directory_menu_config,
+         sizeof(screens_kept_config_dir));
+   strlcpy(settings->paths.directory_menu_config, screens_config_dir,
+         sizeof(settings->paths.directory_menu_config));
+   path_mkdir(screens_config_dir);
+   screens_file_path(name, path, len);
+   filestream_delete(path);
+}
+
+static void screens_file_end(void)
+{
+   settings_t *settings = config_get_ptr();
+   strlcpy(settings->paths.directory_menu_config, screens_kept_config_dir,
+         sizeof(settings->paths.directory_menu_config));
+}
+
+static void screens_file_write(const char *path, const char *text)
+{
+   char dir[2048];
+   fill_pathname_basedir(dir, path, sizeof(dir));
+   path_mkdir(dir);
+   write_config(path, text);
+}
+
+/* The file's video_screen keys */
+static unsigned screens_file_keys(config_file_t *conf)
+{
+   unsigned keys = 0;
+   const struct config_entry_list *entry;
+   for (entry = conf->entries; entry; entry = entry->next)
+      if (string_starts_with(entry->key, "video_screen"))
+         keys++;
+   return keys;
+}
+
+/* Whether @path still holds @text, as the test wrote it */
+static bool screens_file_holds(const char *path, const char *text)
+{
+   void *buf    = NULL;
+   int64_t len  = 0;
+   bool same    = false;
+   if (filestream_read_file(path, &buf, &len))
+      same = len == (int64_t)strlen(text) && !memcmp(buf, text, (size_t)len);
+   free(buf);
+   return same;
+}
+
+/* A core's choices to its own file and back */
+static void test_screen_prefs_file_roundtrip(void)
+{
+   static video_screen_prefs_t prefs, got;
+   video_screen_values_t values;
+   config_file_t *conf;
+   char path[PATH_MAX_LENGTH];
+   char text[64];
+   int pos         = 0;
+   float scale     = 0.0f;
+   bool flag       = false;
+   unsigned i;
+   screens_file_begin("video_views test", path, sizeof(path));
+   memset(&prefs, 0, sizeof(prefs));
+   memset(&values, 0, sizeof(values));
+   prefs.core_loaded = prefs.in_use = true;
+   strlcpy(values.display, VIDEO_WINDOW_DISPLAY_OFF, sizeof(values.display));
+   video_screen_prefs_set(&prefs, 1,
+         VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY), &values);
+   values.window_pos     = VIDEO_POS_PACK(10, 20);
+   values.window_pos_set = true;
+   values.xr.scale       = 2.0f;
+   video_screen_prefs_set(&prefs, 2,
+           VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_X)
+         | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_Y)
+         | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_POS_SET)
+         | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_XR_SCALE), &values);
+   values.xr.visible = false;
+   video_screen_prefs_set(&prefs, 0,
+         VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_XR_VISIBLE), &values);
+   CHECK(prefs.dirty);
+   CHECK(config_save_video_screen_prefs("video_views test", &prefs, NULL));
+   CHECK(!prefs.dirty);
+   conf = config_file_new_from_path_to_string(path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(screens_file_keys(conf) == 6);
+      CHECK(config_get_array(conf, "video_screen2_display", text, sizeof(text)));
+      CHECK(string_is_equal(text, VIDEO_WINDOW_DISPLAY_OFF));
+      CHECK(config_get_int(conf, "video_screen3_window_x", &pos) && pos == 10);
+      CHECK(config_get_int(conf, "video_screen3_window_y", &pos) && pos == 20);
+      CHECK(config_get_bool(conf, "video_screen3_window_pos_set", &flag) && flag);
+      CHECK(config_get_float(conf, "video_screen3_xr_scale", &scale) && scale == 2.0f);
+      CHECK(config_get_bool(conf, "video_screen1_xr_visible", &flag) && !flag);
+      config_file_free(conf);
+   }
+   memset(&got, 0, sizeof(got));
+   CHECK(config_load_video_screen_prefs("video_views test", &got, NULL));
+   CHECK(got.in_use && !got.dirty);
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      CHECK(got.set[i] == prefs.set[i]);
+   CHECK(string_is_equal(got.values[1].display, VIDEO_WINDOW_DISPLAY_OFF));
+   CHECK(got.values[2].window_pos == VIDEO_POS_PACK(10, 20));
+   CHECK(got.values[2].window_pos_set);
+   CHECK(got.values[2].xr.scale == 2.0f);
+   CHECK(!got.values[0].xr.visible);
+   screens_file_end();
+}
+
+/* One core's choice is not another's */
+static void test_screen_prefs_two_cores(void)
+{
+   static video_screen_prefs_t prefs;
+   video_screen_values_t values;
+   char path[PATH_MAX_LENGTH];
+   unsigned i;
+   screens_file_begin("Core A", path, sizeof(path));
+   screens_file_path("Core B", path, sizeof(path));
+   filestream_delete(path);
+   memset(&prefs, 0, sizeof(prefs));
+   memset(&values, 0, sizeof(values));
+   prefs.core_loaded = prefs.in_use = true;
+   strlcpy(values.display, VIDEO_WINDOW_DISPLAY_OFF, sizeof(values.display));
+   video_screen_prefs_set(&prefs, 1,
+         VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY), &values);
+   CHECK(config_save_video_screen_prefs("Core A", &prefs, NULL));
+   memset(&prefs, 0, sizeof(prefs));
+   CHECK(!config_load_video_screen_prefs("Core B", &prefs, NULL));
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      CHECK(!prefs.set[i]);
+   CHECK(!prefs.in_use && !prefs.dirty);
+   CHECK(!config_save_video_screen_prefs("Core B", &prefs, NULL));
+   CHECK(!path_is_valid(path));
+   memset(&prefs, 0, sizeof(prefs));
+   CHECK(config_load_video_screen_prefs("Core A", &prefs, NULL));
+   CHECK(prefs.set[1] == VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY));
+   CHECK(string_is_equal(prefs.values[1].display, VIDEO_WINDOW_DISPLAY_OFF));
+   screens_file_end();
+}
+
+/* Nothing changed, nothing written */
+static void test_screen_prefs_clean_not_written(void)
+{
+   static const char sentinel[] = "# sentinel\n";
+   static video_screen_prefs_t prefs;
+   char path[PATH_MAX_LENGTH];
+   screens_file_begin("video_views test", path, sizeof(path));
+   memset(&prefs, 0, sizeof(prefs));
+   CHECK(!config_load_video_screen_prefs("video_views test", &prefs, NULL));
+   config_save_video_screen_prefs("video_views test", &prefs, NULL);
+   CHECK(!path_is_valid(path));
+   screens_file_write(path, "video_screen2_display = \"off\"\n");
+   memset(&prefs, 0, sizeof(prefs));
+   CHECK(config_load_video_screen_prefs("video_views test", &prefs, NULL));
+   write_config(path, sentinel);
+   config_save_video_screen_prefs("video_views test", &prefs, NULL);
+   CHECK(screens_file_holds(path, sentinel));
+   screens_file_end();
+}
+
+/* With every entry cleared the file goes */
+static void test_screen_prefs_all_unset_removes(void)
+{
+   static video_screen_prefs_t prefs;
+   char path[PATH_MAX_LENGTH];
+   unsigned i;
+   screens_file_begin("video_views test", path, sizeof(path));
+   screens_file_write(path,
+         "video_screen1_xr_scale = \"2\"\n"
+         "video_screen2_display = \"off\"\n");
+   memset(&prefs, 0, sizeof(prefs));
+   CHECK(config_load_video_screen_prefs("video_views test", &prefs, NULL));
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      video_screen_prefs_set(&prefs, i, prefs.set[i], NULL);
+   CHECK(prefs.dirty);
+   CHECK(config_save_video_screen_prefs("video_views test", &prefs, NULL));
+   CHECK(!prefs.dirty);
+   CHECK(!path_is_valid(path));
+   screens_file_end();
+}
+
+/* Bad entries are left unset, good ones kept */
+static void test_screen_prefs_invalid_entries(void)
+{
+   static video_screen_prefs_t prefs;
+   video_screen_values_t global, out;
+   char path[PATH_MAX_LENGTH];
+   unsigned i;
+   screens_file_begin("video_views test", path, sizeof(path));
+   screens_file_write(path,
+         "video_screen2_window_width = \"0\"\n"
+         "video_screen9_display = \"off\"\n"
+         "video_screen1_xr_scale = \"nan\"\n"
+         "video_screen3_window_x = \"999999\"\n"
+         "video_screen2_display = \"off\"\n"
+         "video_screen4_window_width = \"320\"\n");
+   memset(&prefs, 0, sizeof(prefs));
+   CHECK(config_load_video_screen_prefs("video_views test", &prefs, NULL));
+   CHECK(prefs.set[1] == VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY));
+   CHECK(string_is_equal(prefs.values[1].display, VIDEO_WINDOW_DISPLAY_OFF));
+   /* A width alone is kept, and resolves to an automatic size */
+   CHECK(prefs.set[3] == VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_WIDTH));
+   memset(&global, 0, sizeof(global));
+   video_screen_prefs_resolve(&prefs, NULL, &global, 3, &out);
+   CHECK(out.window_dims == 0);
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      if (i != 1 && i != 3)
+         CHECK(!prefs.set[i]);
+   CHECK(!prefs.dirty);
+   screens_file_end();
+}
+
+/* Window entries survive a save, whatever the build */
+static void test_screen_prefs_window_keys_kept(void)
+{
+   static video_screen_prefs_t prefs;
+   video_screen_values_t values;
+   config_file_t *conf;
+   char path[PATH_MAX_LENGTH];
+   unsigned size = 0;
+   screens_file_begin("video_views test", path, sizeof(path));
+   screens_file_write(path,
+         "video_screen2_window_width = \"320\"\n"
+         "video_screen2_window_height = \"240\"\n");
+   memset(&prefs, 0, sizeof(prefs));
+   memset(&values, 0, sizeof(values));
+   CHECK(config_load_video_screen_prefs("video_views test", &prefs, NULL));
+   strlcpy(values.display, VIDEO_WINDOW_DISPLAY_OFF, sizeof(values.display));
+   video_screen_prefs_set(&prefs, 0,
+         VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY), &values);
+   CHECK(config_save_video_screen_prefs("video_views test", &prefs, NULL));
+   conf = config_file_new_from_path_to_string(path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(screens_file_keys(conf) == 3);
+      CHECK(config_get_uint(conf, "video_screen2_window_width", &size)
+            && size == 320);
+      CHECK(config_get_uint(conf, "video_screen2_window_height", &size)
+            && size == 240);
+      CHECK(config_get_entry(conf, "video_screen1_display") != NULL);
+      config_file_free(conf);
+   }
+   screens_file_end();
+}
+
+/* Save Core Overrides leaves a views core's own choices out */
+static void test_screen_prefs_not_in_override(void)
+{
+   static rarch_system_info_t system_info;
+   settings_t *settings = config_get_ptr();
+   video_screen_values_t values, got;
+   config_file_t *conf;
+   char path[PATH_MAX_LENGTH];
+   char text[64];
+   load_fixture("");
+   screens_file_begin("video_views override", path, sizeof(path));
+   memset(&system_info, 0, sizeof(system_info));
+   system_info.info.library_name = "video_views override";
+   memset(&values, 0, sizeof(values));
+   screens_test_core();
+   video_state_get_ptr()->screen_prefs.in_use = true;
+   strlcpy(values.display, VIDEO_WINDOW_DISPLAY_OFF, sizeof(values.display));
+   video_driver_screen_set(1,
+         VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY), &values);
+   video_driver_screen_get(1, &got);
+   CHECK(string_is_equal(got.display, VIDEO_WINDOW_DISPLAY_OFF));
+   /* A global change is captured, the core's own is not */
+   strlcpy(settings->arrays.video_screen_display[2], VIDEO_WINDOW_DISPLAY_OFF,
+         sizeof(settings->arrays.video_screen_display[2]));
+   CHECK(config_save_overrides(OVERRIDE_CORE, &system_info, false, NULL) == 1);
+   strlcpy(generated_path, path_get(RARCH_PATH_CONFIG_OVERRIDE),
+         sizeof(generated_path));
+   conf = config_file_new_from_path_to_string(generated_path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(screens_file_keys(conf) == 1);
+      CHECK(config_get_array(conf, "video_screen3_display", text, sizeof(text)));
+      CHECK(string_is_equal(text, VIDEO_WINDOW_DISPLAY_OFF));
+      config_file_free(conf);
+   }
+   CHECK(config_unload_override());
+   filestream_delete(generated_path);
+   screens_test_core_done();
+   screens_file_end();
+}
+
+/* The file is the loaded core's, whatever the system info says later
+ * (Load Core rewrites it while content is still loaded) */
+static void test_screen_prefs_saved_for_loaded_core(void)
+{
+   static const char sentinel[] = "# sentinel\n";
+   settings_t *settings        = config_get_ptr();
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   const char *kept_name       = runloop_st->system.info.library_name;
+   bool kept_save_on_exit      = settings->bools.config_save_on_exit;
+   video_screen_values_t values;
+   char path[PATH_MAX_LENGTH];
+   char text[64];
+   config_file_t *conf;
+   screens_file_begin("Core B", path, sizeof(path));
+   screens_file_write(path, sentinel);
+   screens_file_path("Core A", path, sizeof(path));
+   filestream_delete(path);
+   screens_test_core();
+   strlcpy(prefs->library_name, "Core A", sizeof(prefs->library_name));
+   prefs->in_use = true;
+   memset(&values, 0, sizeof(values));
+   strlcpy(values.display, VIDEO_WINDOW_DISPLAY_OFF, sizeof(values.display));
+   video_driver_screen_set(1,
+         VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY), &values);
+   runloop_st->system.info.library_name   = "Core B";
+   settings->bools.config_save_on_exit   = false;
+   retroarch_save_for_suspend();
+   CHECK(!prefs->dirty);
+   conf = config_file_new_from_path_to_string(path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(config_get_array(conf, "video_screen2_display", text, sizeof(text)));
+      CHECK(string_is_equal(text, VIDEO_WINDOW_DISPLAY_OFF));
+      config_file_free(conf);
+   }
+   screens_file_path("Core B", path, sizeof(path));
+   CHECK(screens_file_holds(path, sentinel));
+   runloop_st->system.info.library_name = kept_name;
+   settings->bools.config_save_on_exit  = kept_save_on_exit;
+   screens_test_core_done();
+   screens_file_end();
+}
+
+/* A core's Corner, Size and Opacity from its file, and back */
+static void test_screen_prefs_inset_keys(void)
+{
+   video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   const unsigned inset        =
+        VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_CORNER)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_OPACITY);
+   video_screen_values_t values;
+   config_file_t *conf;
+   char path[PATH_MAX_LENGTH];
+   unsigned value = 0;
+   unsigned i;
+   screens_file_begin("video_views inset", path, sizeof(path));
+   screens_file_write(path,
+         "video_screen2_corner = \"3\"\n"
+         "video_screen2_size = \"40\"\n"
+         "video_screen2_opacity = \"50\"\n");
+   screens_test_core();
+   strlcpy(prefs->library_name, "video_views inset",
+         sizeof(prefs->library_name));
+   CHECK(config_load_video_screen_prefs(prefs->library_name, prefs,
+         screens_shaders()));
+   CHECK(prefs->set[1] == inset);
+   CHECK(prefs->values[1].corner == 3);
+   CHECK(prefs->values[1].size == 40);
+   CHECK(prefs->values[1].opacity == 50);
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      if (i != 1)
+         CHECK(!prefs->set[i]);
+   /* A Size change, then the unload's save */
+   memset(&values, 0, sizeof(values));
+   values.size = 60;
+   video_driver_screen_set(1, VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE),
+         &values);
+   CHECK(prefs->dirty);
+   CHECK(config_save_video_screen_prefs(prefs->library_name, prefs,
+         screens_shaders()));
+   conf = config_file_new_from_path_to_string(path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(screens_file_keys(conf) == 3);
+      CHECK(config_get_uint(conf, "video_screen2_corner", &value)
+            && value == 3);
+      CHECK(config_get_uint(conf, "video_screen2_size", &value)
+            && value == 60);
+      CHECK(config_get_uint(conf, "video_screen2_opacity", &value)
+            && value == 50);
+      config_file_free(conf);
+   }
+   screens_test_core_done();
+   filestream_delete(path);
+   screens_file_end();
+}
+
+/* Out of range, they are ignored; a stale Over value is kept as
+ * written, its screen laid out as on Auto */
+static void test_screen_prefs_inset_invalid(void)
+{
+   static const char *over[2] = { "over:9", "over:x" };
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   video_screen_values_t values;
+   config_file_t *conf;
+   char path[PATH_MAX_LENGTH];
+   char text[256];
+   char display[64];
+   unsigned i;
+   screens_file_begin("video_views inset", path, sizeof(path));
+   for (i = 0; i < 2; i++)
+   {
+      snprintf(text, sizeof(text),
+            "video_screen2_display = \"%s\"\n"
+            "video_screen2_corner = \"9\"\n"
+            "video_screen2_size = \"5\"\n"
+            "video_screen2_opacity = \"x\"\n"
+            "video_screen3_size = \"150\"\n", over[i]);
+      screens_file_write(path, text);
+      screens_test_core();
+      CHECK(config_load_video_screen_prefs("video_views inset", prefs,
+            screens_shaders()));
+      CHECK(prefs->set[1] == VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY));
+      CHECK(!prefs->set[2]);
+      window_test_begin();
+      config_get_ptr()->bools.video_windows_enable = false;
+      screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+            RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+      screens[1].size = 0.0f;
+      CHECK(video_driver_set_views(&map));
+      window_test_run();
+      CHECK(window_test_seen_layout.num_placements == 2);
+      CHECK(   window_test_seen_layout.placements[1].view == 1
+            && !window_test_seen_layout.placements[1].flags);
+      CHECK(!window_test_seen_views.over);
+      /* Another change rewrites the file */
+      memset(&values, 0, sizeof(values));
+      values.size = 30;
+      video_driver_screen_set(0, VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE),
+            &values);
+      CHECK(config_save_video_screen_prefs("video_views inset", prefs,
+            screens_shaders()));
+      conf = config_file_new_from_path_to_string(path);
+      CHECK(conf != NULL);
+      if (conf)
+      {
+         CHECK(screens_file_keys(conf) == 2);
+         CHECK(config_get_array(conf, "video_screen2_display", display,
+                  sizeof(display)));
+         CHECK(string_is_equal(display, over[i]));
+         config_file_free(conf);
+      }
+      window_test_end();
+      screens_test_core_done();
+   }
+   filestream_delete(path);
+   screens_file_end();
+}
+
+/* The keys of Shader, Filter and Integer Scale in @conf, any screen */
+static unsigned screens_file_shader_keys(config_file_t *conf)
+{
+   static const unsigned prefs[3] = {
+      VIDEO_SCREEN_PREF_SHADER, VIDEO_SCREEN_PREF_FILTER,
+      VIDEO_SCREEN_PREF_INTEGER
+   };
+   char key[64];
+   unsigned i, p;
+   unsigned keys = 0;
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      for (p = 0; p < 3; p++)
+      {
+         video_screen_prefs_key(i, prefs[p], key, sizeof(key));
+         if (config_get_entry(conf, key))
+            keys++;
+      }
+   return keys;
+}
+
+/* A views core's Shader, Filter and Integer Scale go to its own file
+ * only; with no views core they change nothing */
+static void test_screen_shader_keys(void)
+{
+   static settings_t kept;
+   video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   settings_t *settings        = config_get_ptr();
+   const unsigned shader       =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER);
+   const unsigned filter       =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_FILTER);
+   const unsigned integer      =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_INTEGER);
+   const unsigned size         =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE);
+   video_screen_values_t values;
+   config_file_t *conf;
+   char path[PATH_MAX_LENGTH];
+   char text[64];
+   unsigned i;
+   load_fixture("");
+   screens_file_begin("video_views shader", path, sizeof(path));
+   screens_test_core();
+   prefs->in_use = true;
+   memset(&values, 0, sizeof(values));
+   values.filter  = VIDEO_SCREEN_FILTER_SHARP;
+   values.integer = VIDEO_SCREEN_INTEGER_OFF;
+   values.shader  = VIDEO_SCREEN_SHADER_NONE;
+   values.size    = 40;
+   video_driver_screen_set(0, filter, &values);
+   video_driver_screen_set(1, integer, &values);
+   video_driver_screen_set(0, shader, &values);
+   video_driver_screen_set(2, size, &values);
+   CHECK(prefs->set[0] == (shader | filter));
+   CHECK(prefs->set[1] == integer && prefs->set[2] == size);
+   CHECK(config_save_video_screen_prefs("video_views shader", prefs,
+         screens_shaders()));
+   conf = config_file_new_from_path_to_string(path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(screens_file_shader_keys(conf) == 3);
+      CHECK(config_get_array(conf, "video_screen1_filter", text, sizeof(text))
+            && string_is_equal(text, "sharp"));
+      CHECK(config_get_array(conf, "video_screen2_integer", text, sizeof(text))
+            && string_is_equal(text, "false"));
+      CHECK(config_get_array(conf, "video_screen1_shader", text, sizeof(text))
+            && string_is_equal(text, "none"));
+      config_file_free(conf);
+   }
+   /* The global config has none, a views core's entries set or not */
+   settings->bools.config_save_minimal = false;
+   CHECK(config_save_file(saved_path));
+   conf = config_file_new_from_path_to_string(saved_path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(screens_file_shader_keys(conf) == 0);
+      config_file_free(conf);
+   }
+   screens_test_core();
+   CHECK(config_load_video_screen_prefs("video_views shader", prefs,
+         screens_shaders()));
+   CHECK(prefs->set[0] == (shader | filter));
+   CHECK(prefs->set[1] == integer && prefs->set[2] == size);
+   for (i = 3; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      CHECK(!prefs->set[i]);
+   CHECK(prefs->values[0].filter == VIDEO_SCREEN_FILTER_SHARP);
+   CHECK(prefs->values[0].shader == VIDEO_SCREEN_SHADER_NONE);
+   CHECK(prefs->values[1].integer == VIDEO_SCREEN_INTEGER_OFF);
+   CHECK(!prefs->dirty);
+   /* Start clears them: none written */
+   video_driver_screen_set(0, shader | filter, NULL);
+   video_driver_screen_set(1, integer, NULL);
+   CHECK(prefs->dirty);
+   CHECK(config_save_video_screen_prefs("video_views shader", prefs,
+         screens_shaders()));
+   conf = config_file_new_from_path_to_string(path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(screens_file_shader_keys(conf) == 0);
+      CHECK(screens_file_keys(conf) == 1);
+      config_file_free(conf);
+   }
+   /* No global layer */
+   screens_test_core();
+   settings->flags &= ~SETTINGS_FLG_MODIFIED;
+   memcpy(&kept, settings, sizeof(kept));
+   video_driver_screen_set(0, shader | filter | integer, &values);
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      CHECK(!prefs->set[i]);
+   CHECK(!prefs->dirty);
+   CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED));
+   CHECK(!memcmp(&kept, settings, sizeof(kept)));
+   screens_test_core_done();
+   filestream_delete(path);
+   screens_file_end();
+}
+
+/* Junk is no entry: the core's hint or the global shows through, and
+ * the file stays as written */
+static void test_screen_shader_keys_junk(void)
+{
+   static const char junk[] =
+         "video_screen1_filter = \"blurry\"\n"
+         "video_screen1_integer = \"maybe\"\n"
+         "video_screen1_shader = \"\"\n";
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   settings_t *settings        = config_get_ptr();
+   const unsigned all          =
+        VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_FILTER)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_INTEGER);
+   bool kept_smooth            = settings->bools.video_smooth;
+   bool kept_integer           = settings->bools.video_scale_integer;
+   video_screen_values_t got;
+   char path[PATH_MAX_LENGTH];
+   char *text;
+   size_t len;
+   unsigned i;
+   screens_file_begin("video_views junk", path, sizeof(path));
+   screens_file_write(path, junk);
+   screens_test_core();
+   CHECK(config_load_video_screen_prefs("video_views junk", prefs,
+         screens_shaders()));
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      CHECK(!prefs->set[i]);
+   CHECK(prefs->in_use && !prefs->dirty);
+   CHECK(screens_file_holds(path, junk));
+   settings->bools.video_smooth        = false;
+   settings->bools.video_scale_integer = true;
+   CHECK(video_driver_screen_get(0, &got) == 0);
+   CHECK(got.shader == VIDEO_SCREEN_SHADER_GAME);
+   CHECK(got.filter == VIDEO_SCREEN_FILTER_SHARP);
+   CHECK(got.integer == VIDEO_SCREEN_INTEGER_ON);
+   settings->bools.video_smooth        = true;
+   settings->bools.video_scale_integer = false;
+   CHECK(video_driver_screen_get(0, &got) == 0);
+   CHECK(got.filter == VIDEO_SCREEN_FILTER_SMOOTH);
+   CHECK(got.integer == VIDEO_SCREEN_INTEGER_OFF);
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   screens[0].flags |= RETRO_VIDEO_SCREEN_FLAG_NO_SHADER
+                     | RETRO_VIDEO_SCREEN_FLAG_SHARP
+                     | RETRO_VIDEO_SCREEN_FLAG_INTEGER;
+   CHECK(video_driver_set_views(&map));
+   CHECK(video_driver_screen_get(0, &got) == all);
+   CHECK(got.shader == VIDEO_SCREEN_SHADER_NONE);
+   CHECK(got.filter == VIDEO_SCREEN_FILTER_SHARP);
+   CHECK(got.integer == VIDEO_SCREEN_INTEGER_ON);
+   video_driver_clear_views();
+   config_save_video_screen_prefs("video_views junk", prefs,
+         screens_shaders());
+   CHECK(screens_file_holds(path, junk));
+   /* A path with nowhere to keep it, or too long for one, is none */
+   screens_file_write(path, "video_screen1_shader = \"/x/crt.slangp\"\n");
+   screens_test_core();
+   CHECK(config_load_video_screen_prefs("video_views junk", prefs, NULL));
+   CHECK(!prefs->set[0]);
+   if ((text = (char*)malloc(PATH_MAX_LENGTH + 32)))
+   {
+      len = strlcpy(text, "video_screen1_shader = \"", PATH_MAX_LENGTH + 32);
+      memset(text + len, 'a', PATH_MAX_LENGTH);
+      strlcpy(text + len + PATH_MAX_LENGTH, "\"\n", 3);
+      screens_file_write(path, text);
+      screens_test_core();
+      CHECK(config_load_video_screen_prefs("video_views junk", prefs,
+            screens_shaders()));
+      CHECK(!prefs->set[0] && !*screens_shaders()->path[0]);
+      config_save_video_screen_prefs("video_views junk", prefs,
+            screens_shaders());
+      CHECK(screens_file_holds(path, text));
+      free(text);
+   }
+   settings->bools.video_smooth        = kept_smooth;
+   settings->bools.video_scale_integer = kept_integer;
+   screens_test_core_done();
+   filestream_delete(path);
+   screens_file_end();
+}
+
+/* A screen's own file goes to the core's file as written and comes back
+ * as File with its path; Start clears the entry and keeps the path */
+static void test_screen_shader_path_keys(void)
+{
+   static const char name[] = "video_views shader path";
+   video_screen_prefs_t *prefs   = &video_state_get_ptr()->screen_prefs;
+   video_screen_shaders_t *store = screens_shaders();
+   const unsigned shader         =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER);
+   video_screen_values_t values;
+   config_file_t *conf;
+   char path[PATH_MAX_LENGTH];
+   char text[64];
+   unsigned i;
+   load_fixture("");
+   screens_file_begin(name, path, sizeof(path));
+   screens_file_write(path, "video_screen4_shader = \"crt/a.slangp\"\n");
+   screens_test_core();
+   CHECK(config_load_video_screen_prefs(name, prefs, store));
+   CHECK(prefs->set[3] == shader);
+   CHECK(prefs->values[3].shader == VIDEO_SCREEN_SHADER_FILE);
+   CHECK(string_is_equal(store->path[3], "crt/a.slangp"));
+   memset(&values, 0, sizeof(values));
+   video_driver_screen_set(0, shader, &values);
+   video_driver_screen_set_shader(1, "/x/crt.slangp");
+   values.shader = VIDEO_SCREEN_SHADER_NONE;
+   video_driver_screen_set(2, shader, &values);
+   CHECK(config_save_video_screen_prefs(name, prefs, store));
+   conf = config_file_new_from_path_to_string(path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(screens_file_shader_keys(conf) == 4);
+      CHECK(config_get_array(conf, "video_screen1_shader", text, sizeof(text))
+            && string_is_equal(text, "game"));
+      CHECK(config_get_array(conf, "video_screen2_shader", text, sizeof(text))
+            && string_is_equal(text, "/x/crt.slangp"));
+      CHECK(config_get_array(conf, "video_screen3_shader", text, sizeof(text))
+            && string_is_equal(text, "none"));
+      CHECK(config_get_array(conf, "video_screen4_shader", text, sizeof(text))
+            && string_is_equal(text, "crt/a.slangp"));
+      config_file_free(conf);
+   }
+   screens_test_core();
+   CHECK(config_load_video_screen_prefs(name, prefs, store));
+   for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      CHECK(prefs->set[i] == (i < 4 ? shader : 0));
+   CHECK(prefs->values[0].shader == VIDEO_SCREEN_SHADER_GAME);
+   CHECK(prefs->values[1].shader == VIDEO_SCREEN_SHADER_FILE);
+   CHECK(prefs->values[2].shader == VIDEO_SCREEN_SHADER_NONE);
+   CHECK(prefs->values[3].shader == VIDEO_SCREEN_SHADER_FILE);
+   CHECK(string_is_equal(store->path[1], "/x/crt.slangp"));
+   CHECK(string_is_equal(store->path[3], "crt/a.slangp"));
+   CHECK(!*store->path[0] && !*store->path[2]);
+   CHECK(!prefs->dirty);
+   /* Start */
+   video_driver_screen_set(1, shader, NULL);
+   CHECK(!prefs->set[1] && prefs->dirty);
+   CHECK(string_is_equal(store->path[1], "/x/crt.slangp"));
+   CHECK(config_save_video_screen_prefs(name, prefs, store));
+   conf = config_file_new_from_path_to_string(path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(screens_file_shader_keys(conf) == 3);
+      CHECK(!config_get_entry(conf, "video_screen2_shader"));
+      CHECK(config_get_array(conf, "video_screen4_shader", text, sizeof(text))
+            && string_is_equal(text, "crt/a.slangp"));
+      config_file_free(conf);
+   }
+   screens_test_core_done();
+   filestream_delete(path);
+   screens_file_end();
+}
+
+/* A file picked for a screen: File, its path, dirty; with no views core,
+ * nothing */
+static void test_screen_shader_set(void)
+{
+   video_screen_prefs_t *prefs   = &video_state_get_ptr()->screen_prefs;
+   video_screen_shaders_t *store = screens_shaders();
+   video_screen_values_t got;
+   screens_test_core();
+   video_driver_screen_set_shader(1, "/x/crt.slangp");
+   CHECK(!prefs->set[1] && !prefs->dirty && !*store->path[1]);
+   prefs->in_use = true;
+   video_driver_screen_set_shader(1, "/x/crt.slangp");
+   CHECK(prefs->set[1] == VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER));
+   CHECK(prefs->values[1].shader == VIDEO_SCREEN_SHADER_FILE);
+   CHECK(string_is_equal(store->path[1], "/x/crt.slangp"));
+   CHECK(prefs->dirty);
+   CHECK(video_driver_screen_get(1, &got) == 0);
+   CHECK(got.shader == VIDEO_SCREEN_SHADER_FILE);
+   /* Another file is a change, the same one is not */
+   prefs->dirty = false;
+   video_driver_screen_set_shader(1, "/x/lcd.slangp");
+   CHECK(prefs->dirty && string_is_equal(store->path[1], "/x/lcd.slangp"));
+   prefs->dirty = false;
+   video_driver_screen_set_shader(1, "/x/lcd.slangp");
+   CHECK(!prefs->dirty);
+   screens_test_core_done();
+}
+
+/* Content unload saves the core's file, then clears the paths */
+static void test_screen_shader_unload_paths(void)
+{
+   static const char name[] = "video_views shader unload";
+   video_screen_prefs_t *prefs   = &video_state_get_ptr()->screen_prefs;
+   video_screen_shaders_t *store = screens_shaders();
+   config_file_t *conf;
+   char path[PATH_MAX_LENGTH];
+   char text[64];
+   unsigned i;
+   load_fixture("");
+   screens_file_begin(name, path, sizeof(path));
+   screens_test_core();
+   strlcpy(prefs->library_name, name, sizeof(prefs->library_name));
+   prefs->in_use = true;
+   video_driver_screen_set_shader(1, "/x/crt.slangp");
+   /* Kept for Left and Right, not written */
+   strlcpy(store->path[2], "/x/lcd.slangp", sizeof(store->path[2]));
+   runloop_event_deinit_core();
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+      CHECK(!*store->path[i]);
+   CHECK(!prefs->in_use && !prefs->set[1]);
+   conf = config_file_new_from_path_to_string(path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(screens_file_keys(conf) == 1);
+      CHECK(config_get_array(conf, "video_screen2_shader", text, sizeof(text))
+            && string_is_equal(text, "/x/crt.slangp"));
+      config_file_free(conf);
+   }
+   screens_test_core_done();
+   filestream_delete(path);
+   screens_file_end();
+}
+
+static void screens_presets_write(void)
+{
+   static const char *const files[][2] = {
+      {"a.slangp", "shaders = 1\nshader0 = a.slang\n"},
+      {"b.slangp", "shaders = 1\nshader0 = b.slang\n"},
+      {"a.glslp", "shaders = 1\nshader0 = a.glsl\n"},
+      {"main.slangp", "shaders = 1\nshader0 = main.slang\n"},
+      {"a.slang", "#version 450\n#pragma parameter TINT \"Tint\" 0.5 0.0 1.0 0.1\n"},
+      {"b.slang", "#version 450\n#pragma parameter TINT \"Tint\" 0.5 0.0 1.0 0.1\n"},
+      {"a.glsl", "#pragma parameter TINT \"Tint\" 0.5 0.0 1.0 0.1\n"},
+      {"main.slang", "#version 450\n"}
+   };
+   char dir[PATH_MAX_LENGTH];
+   char path[PATH_MAX_LENGTH];
+   unsigned i;
+   fill_pathname_basedir(dir, fixture_path, sizeof(dir));
+   fill_pathname_join(screens_preset_dir, dir, "presets",
+         sizeof(screens_preset_dir));
+   path_mkdir(screens_preset_dir);
+   for (i = 0; i < ARRAY_SIZE(files); i++)
+   {
+      fill_pathname_join(path, screens_preset_dir, files[i][0], sizeof(path));
+      write_config(path, files[i][1]);
+   }
+}
+
+static unsigned screens_shaders_frame(const video_screen_values_t *values,
+      unsigned num_screens, unsigned types, bool shaders_on,
+      video_views_map_t *map)
+{
+   return video_screen_shaders_frame(screens_shaders(), values, num_screens,
+         screens_preset_dir, types, shaders_on, map);
+}
+
+/* The slot screen @s's file is in, or VIDEO_SCREEN_SHADERS_SLOTS */
+static unsigned screens_shaders_slot(unsigned s)
+{
+   unsigned i;
+   for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
+      if (screens_shaders()->slot[i].screens & (1u << s))
+         break;
+   return i;
+}
+
+/* A frame with no screens retires every slot; the driver gone frees
+ * them */
+static void screens_shaders_done(void)
+{
+   video_views_map_t map;
+   unsigned i;
+   screens_shaders_frame(NULL, 0, 0, true, &map);
+   for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
+      CHECK(!*screens_shaders()->slot[i].path
+            && !screens_shaders()->slot[i].preset);
+   video_screen_shaders_driver_gone(screens_shaders());
+   CHECK(!screens_shaders()->retired);
+   screens_test_core_done();
+}
+
+/* The presets alive: the slots' and the retired list's */
+static unsigned screens_shaders_alive(void)
+{
+   const video_screen_shaders_t *store = screens_shaders();
+   const video_screen_shaders_retired_t *retired;
+   unsigned i, n = 0;
+   for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
+      if (store->slot[i].preset)
+         n++;
+   for (retired = store->retired; retired; retired = retired->next)
+      n++;
+   return n;
+}
+
+static void screens_shaders_release(unsigned slot, int gen)
+{
+   if (slot < VIDEO_SCREEN_SHADERS_SLOTS)
+      retro_atomic_store_release_int(
+            &screens_shaders()->report.released[slot], gen);
+}
+
+/* Two screens on one file share a slot, parsed with its parameters */
+static void test_screen_shader_slots(void)
+{
+   video_screen_shaders_t *store = screens_shaders();
+   const unsigned slang          = 1u << RARCH_SHADER_SLANG;
+   video_screen_values_t values[3];
+   video_views_map_t map;
+   const struct video_shader *preset;
+   unsigned slot, other;
+   int gen;
+   screens_presets_write();
+   screens_test_core();
+   memset(values, 0, sizeof(values));
+   values[0].shader = values[1].shader = values[2].shader =
+      VIDEO_SCREEN_SHADER_FILE;
+   strlcpy(store->path[0], "a.slangp", sizeof(store->path[0]));
+   fill_pathname_join(store->path[1], screens_preset_dir, "a.slangp",
+         sizeof(store->path[1]));
+   strlcpy(store->path[2], "b.slangp", sizeof(store->path[2]));
+   memset(&map, 0, sizeof(map));
+   CHECK(!screens_shaders_frame(values, 3, slang, true, &map));
+   CHECK(map.own == 0x7 && !map.unshaded);
+   slot  = VIDEO_VIEWS_NIBBLE(map.own_slot, 0);
+   other = VIDEO_VIEWS_NIBBLE(map.own_slot, 2);
+   CHECK(slot < VIDEO_SCREEN_SHADERS_SLOTS);
+   CHECK(other < VIDEO_SCREEN_SHADERS_SLOTS && other != slot);
+   CHECK(VIDEO_VIEWS_NIBBLE(map.own_slot, 1) == slot);
+   preset = slot < VIDEO_SCREEN_SHADERS_SLOTS ? map.own_preset[slot] : NULL;
+   CHECK(preset != NULL);
+   if (preset)
+   {
+      CHECK(preset->passes == 1);
+      CHECK(preset->num_parameters == 1);
+      CHECK(string_is_equal(preset->parameters[0].id, "TINT"));
+      CHECK(video_shader_param_get(&preset->parameters[0]) == 0.5f);
+   }
+   gen = slot < VIDEO_SCREEN_SHADERS_SLOTS ? map.own_gen[slot] : 0;
+   CHECK(gen > 0);
+   if (other < VIDEO_SCREEN_SHADERS_SLOTS)
+   {
+      CHECK(map.own_preset[other] && map.own_preset[other] != preset);
+      CHECK(map.own_gen[other] > 0 && map.own_gen[other] != gen);
+   }
+   CHECK(map.own_report == &store->report);
+   /* The next frame lends the same preset, not parsed again */
+   CHECK(!screens_shaders_frame(values, 3, slang, true, &map));
+   if (slot < VIDEO_SCREEN_SHADERS_SLOTS)
+      CHECK(map.own_preset[slot] == preset && map.own_gen[slot] == gen);
+   screens_shaders_done();
+}
+
+/* Filling a slot leaves the main preset's file watch as it was */
+static void test_screen_shader_watch_kept(void)
+{
+   settings_t *settings        = config_get_ptr();
+   bool watch                  = settings->bools.video_shader_watch_files;
+   const unsigned slang        = 1u << RARCH_SHADER_SLANG;
+   struct video_shader *shader =
+      (struct video_shader*)calloc(1, sizeof(*shader));
+   video_screen_values_t values[1];
+   video_views_map_t map;
+   char path[PATH_MAX_LENGTH];
+   screens_presets_write();
+   screens_test_core();
+   settings->bools.video_shader_watch_files = true;
+   fill_pathname_join(path, screens_preset_dir, "main.slangp", sizeof(path));
+   CHECK(shader && video_shader_load_preset_into_shader(path, shader));
+   memset(values, 0, sizeof(values));
+   values[0].shader = VIDEO_SCREEN_SHADER_FILE;
+   strlcpy(screens_shaders()->path[0], "a.slangp",
+         sizeof(screens_shaders()->path[0]));
+   screens_shaders_frame(values, 1, slang, true, &map);
+   CHECK(map.own == 0x1);
+#if defined(__linux__)
+   /* inotify reports an edit before the write returns; other backends
+    * report it later */
+   fill_pathname_join(path, screens_preset_dir, "a.slangp", sizeof(path));
+   write_config(path, "shaders = 1\nshader0 = a.slang\n");
+   CHECK(!video_shader_check_for_changes());
+   fill_pathname_join(path, screens_preset_dir, "main.slangp", sizeof(path));
+   write_config(path, "shaders = 1\nshader0 = main.slang\n");
+   CHECK(video_shader_check_for_changes());
+#endif
+   settings->bools.video_shader_watch_files = watch;
+   free(shader);
+   screens_shaders_done();
+}
+
+/* A type the driver does not run: None, posted once, kept parsed; it
+ * runs when the types change */
+static void test_screen_shader_types(void)
+{
+   video_screen_shaders_t *store = screens_shaders();
+   const unsigned slang          = 1u << RARCH_SHADER_SLANG;
+   const unsigned glsl           = 1u << RARCH_SHADER_GLSL;
+   video_screen_values_t values[1];
+   video_views_map_t map;
+   const struct video_shader *preset = NULL;
+   unsigned slot, i;
+   screens_presets_write();
+   screens_test_core();
+   memset(values, 0, sizeof(values));
+   values[0].shader = VIDEO_SCREEN_SHADER_FILE;
+   strlcpy(store->path[0], "a.slangp", sizeof(store->path[0]));
+   CHECK(screens_shaders_frame(values, 1, glsl, true, &map) == 0x1);
+   CHECK(map.unshaded == 0x1 && !map.own);
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+      CHECK(!map.own_preset[i] && !map.own_gen[i]);
+   CHECK(!screens_shaders_frame(values, 1, glsl, true, &map));
+   CHECK(map.unshaded == 0x1 && !map.own);
+   slot = screens_shaders_slot(0);
+   CHECK(slot < VIDEO_SCREEN_SHADERS_SLOTS);
+   if (slot < VIDEO_SCREEN_SHADERS_SLOTS)
+      preset = store->slot[slot].preset;
+   CHECK(preset != NULL);
+   CHECK(!screens_shaders_frame(values, 1, glsl | slang, true, &map));
+   CHECK(map.own == 0x1 && !map.unshaded);
+   CHECK(VIDEO_VIEWS_NIBBLE(map.own_slot, 0) == slot);
+   if (slot < VIDEO_SCREEN_SHADERS_SLOTS)
+      CHECK(map.own_preset[slot] == preset);
+   screens_shaders_done();
+}
+
+/* A missing file: None, posted once, and the core's file keeps its
+ * line */
+static void test_screen_shader_missing_kept(void)
+{
+   static const char name[] = "video_views shader missing";
+   video_screen_prefs_t *prefs   = &video_state_get_ptr()->screen_prefs;
+   video_screen_shaders_t *store = screens_shaders();
+   const unsigned shader         =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER);
+   const unsigned slang          = 1u << RARCH_SHADER_SLANG;
+   video_screen_values_t values[1];
+   video_views_map_t map;
+   config_file_t *conf;
+   char path[PATH_MAX_LENGTH];
+   char text[64];
+   load_fixture("");
+   screens_presets_write();
+   screens_file_begin(name, path, sizeof(path));
+   screens_file_write(path, "video_screen1_shader = \"missing.slangp\"\n");
+   screens_test_core();
+   strlcpy(prefs->library_name, name, sizeof(prefs->library_name));
+   prefs->in_use = true;
+   CHECK(config_load_video_screen_prefs(name, prefs, store));
+   CHECK(video_driver_screen_get(0, values) == 0);
+   CHECK(values[0].shader == VIDEO_SCREEN_SHADER_FILE);
+   CHECK(screens_shaders_frame(values, 1, slang, true, &map) == 0x1);
+   CHECK(map.unshaded == 0x1 && !map.own);
+   CHECK(!screens_shaders_frame(values, 1, slang, true, &map));
+   CHECK(map.unshaded == 0x1 && !map.own);
+   /* Posted once again after the next core load */
+   screens_test_core();
+   strlcpy(prefs->library_name, name, sizeof(prefs->library_name));
+   prefs->in_use = true;
+   CHECK(config_load_video_screen_prefs(name, prefs, store));
+   CHECK(video_driver_screen_get(0, values) == 0);
+   CHECK(screens_shaders_frame(values, 1, slang, true, &map) == 0x1);
+   CHECK(map.unshaded == 0x1 && !map.own);
+   CHECK(!screens_shaders_frame(values, 1, slang, true, &map));
+   /* Not again when the driver restarts */
+   video_screen_shaders_driver_gone(store);
+   CHECK(!screens_shaders_frame(values, 1, slang, true, &map));
+   CHECK(map.unshaded == 0x1 && !map.own);
+   CHECK(!prefs->dirty);
+   CHECK(prefs->set[0] == shader);
+   CHECK(prefs->values[0].shader == VIDEO_SCREEN_SHADER_FILE);
+   CHECK(string_is_equal(store->path[0], "missing.slangp"));
+   prefs->dirty = true;
+   CHECK(config_save_video_screen_prefs(name, prefs, store));
+   conf = config_file_new_from_path_to_string(path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(screens_file_shader_keys(conf) == 1);
+      CHECK(config_get_array(conf, "video_screen1_shader", text, sizeof(text))
+            && string_is_equal(text, "missing.slangp"));
+      config_file_free(conf);
+   }
+   screens_shaders_done();
+   filestream_delete(path);
+   screens_file_end();
+}
+
+/* Video Shaders off: own files drawn as None, Same as Game neither; on
+ * again, the same generation */
+static void test_screen_shader_off(void)
+{
+   video_screen_shaders_t *store = screens_shaders();
+   const unsigned slang          = 1u << RARCH_SHADER_SLANG;
+   video_screen_values_t values[3];
+   video_views_map_t map;
+   unsigned slot, i;
+   int gen;
+   screens_presets_write();
+   screens_test_core();
+   memset(values, 0, sizeof(values));
+   values[0].shader = VIDEO_SCREEN_SHADER_FILE;
+   values[1].shader = VIDEO_SCREEN_SHADER_GAME;
+   values[2].shader = VIDEO_SCREEN_SHADER_NONE;
+   strlcpy(store->path[0], "a.slangp", sizeof(store->path[0]));
+   CHECK(!screens_shaders_frame(values, 3, slang, true, &map));
+   CHECK(map.own == 0x1 && map.unshaded == 0x4);
+   slot = VIDEO_VIEWS_NIBBLE(map.own_slot, 0);
+   gen  = slot < VIDEO_SCREEN_SHADERS_SLOTS ? map.own_gen[slot] : 0;
+   CHECK(gen > 0);
+   CHECK(!screens_shaders_frame(values, 3, slang, false, &map));
+   CHECK(!map.own && map.unshaded == 0x5);
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+      CHECK(!map.own_preset[i]);
+   CHECK(!screens_shaders_frame(values, 3, slang, true, &map));
+   CHECK(map.own == 0x1 && map.unshaded == 0x4);
+   CHECK(VIDEO_VIEWS_NIBBLE(map.own_slot, 0) == slot);
+   if (slot < VIDEO_SCREEN_SHADERS_SLOTS)
+      CHECK(map.own_gen[slot] == gen);
+   screens_shaders_done();
+}
+
+/* A retired preset waits for the driver's release; one no map named
+ * goes on the frame it is retired, one named and never drawn once the
+ * release passes it */
+static void test_screen_shader_release(void)
+{
+   video_screen_shaders_t *store = screens_shaders();
+   const unsigned slang          = 1u << RARCH_SHADER_SLANG;
+   video_screen_values_t values[1];
+   video_views_map_t map;
+   unsigned slot, other;
+   int gen;
+   screens_presets_write();
+   screens_test_core();
+   memset(values, 0, sizeof(values));
+   values[0].shader = VIDEO_SCREEN_SHADER_FILE;
+   strlcpy(store->path[0], "a.slangp", sizeof(store->path[0]));
+   screens_shaders_frame(values, 1, slang, true, &map);
+   CHECK(map.own == 0x1);
+   slot = VIDEO_VIEWS_NIBBLE(map.own_slot, 0);
+   gen  = slot < VIDEO_SCREEN_SHADERS_SLOTS ? map.own_gen[slot] : 0;
+   screens_shaders_release(slot, gen - 1);
+   values[0].shader = VIDEO_SCREEN_SHADER_NONE;
+   screens_shaders_frame(values, 1, slang, true, &map);
+   CHECK(store->retired && !store->retired->next);
+   CHECK(store->retired && store->retired->gen == gen);
+   /* Released through the next drawn frame */
+   CHECK(slot < VIDEO_SCREEN_SHADERS_SLOTS && !map.own_preset[slot]
+         && map.own_gen[slot] == gen);
+   screens_shaders_frame(values, 1, slang, true, &map);
+   CHECK(store->retired != NULL);
+   CHECK(slot < VIDEO_SCREEN_SHADERS_SLOTS && map.own_gen[slot] == gen);
+   screens_shaders_release(slot, gen);
+   screens_shaders_frame(values, 1, slang, true, &map);
+   CHECK(!store->retired);
+   CHECK(slot < VIDEO_SCREEN_SHADERS_SLOTS && !map.own_gen[slot]);
+
+   /* Never named: shaders off */
+   values[0].shader = VIDEO_SCREEN_SHADER_FILE;
+   screens_shaders_frame(values, 1, slang, false, &map);
+   CHECK(!map.own && screens_shaders_alive() == 1);
+   values[0].shader = VIDEO_SCREEN_SHADER_NONE;
+   screens_shaders_frame(values, 1, slang, false, &map);
+   CHECK(!store->retired && !screens_shaders_alive());
+
+   /* Named, never drawn: b.slangp's generation passes it */
+   values[0].shader = VIDEO_SCREEN_SHADER_FILE;
+   screens_shaders_frame(values, 1, slang, true, &map);
+   slot = VIDEO_VIEWS_NIBBLE(map.own_slot, 0);
+   gen  = slot < VIDEO_SCREEN_SHADERS_SLOTS ? map.own_gen[slot] : 0;
+   CHECK(gen > 0);
+   screens_shaders_release(slot, gen - 1);
+   strlcpy(store->path[0], "b.slangp", sizeof(store->path[0]));
+   screens_shaders_frame(values, 1, slang, true, &map);
+   other = VIDEO_VIEWS_NIBBLE(map.own_slot, 0);
+   CHECK(store->retired && store->retired->gen == gen);
+   if (other < VIDEO_SCREEN_SHADERS_SLOTS)
+   {
+      CHECK(map.own_gen[other] > gen);
+      screens_shaders_release(slot, map.own_gen[other]);
+   }
+   screens_shaders_frame(values, 1, slang, true, &map);
+   CHECK(!store->retired && screens_shaders_alive() == 1);
+   screens_shaders_done();
+}
+
+/* Two retired generations of one slot: the frame names the newer, so
+ * one release frees both */
+static void test_screen_shader_retired_gen(void)
+{
+   video_screen_shaders_t *store = screens_shaders();
+   const unsigned slang          = 1u << RARCH_SHADER_SLANG;
+   video_screen_values_t values[1];
+   video_views_map_t map;
+   unsigned slot;
+   int gen;
+   screens_presets_write();
+   screens_test_core();
+   memset(values, 0, sizeof(values));
+   values[0].shader = VIDEO_SCREEN_SHADER_FILE;
+   strlcpy(store->path[0], "a.slangp", sizeof(store->path[0]));
+   screens_shaders_frame(values, 1, slang, true, &map);
+   slot = VIDEO_VIEWS_NIBBLE(map.own_slot, 0);
+   strlcpy(store->path[0], "b.slangp", sizeof(store->path[0]));
+   screens_shaders_frame(values, 1, slang, true, &map);
+   CHECK(VIDEO_VIEWS_NIBBLE(map.own_slot, 0) == slot);
+   gen = slot < VIDEO_SCREEN_SHADERS_SLOTS ? map.own_gen[slot] : 0;
+   CHECK(gen > 0);
+   values[0].shader = VIDEO_SCREEN_SHADER_NONE;
+   screens_shaders_frame(values, 1, slang, true, &map);
+   CHECK(screens_shaders_alive() == 2);
+   CHECK(slot < VIDEO_SCREEN_SHADERS_SLOTS && !map.own_preset[slot]
+         && map.own_gen[slot] == gen);
+   screens_shaders_release(slot, gen);
+   screens_shaders_frame(values, 1, slang, true, &map);
+   CHECK(!store->retired && !screens_shaders_alive());
+   screens_shaders_done();
+}
+
+/* A new file on a screen: the old preset stays while the driver holds
+ * a chain from it, though no map names it */
+static void test_screen_shader_old_chain_kept(void)
+{
+   video_screen_shaders_t *store = screens_shaders();
+   const unsigned slang          = 1u << RARCH_SHADER_SLANG;
+   video_screen_values_t values[1];
+   video_views_map_t map;
+   const struct video_shader *old;
+   unsigned slot, i, j;
+   int gen;
+   screens_presets_write();
+   screens_test_core();
+   memset(values, 0, sizeof(values));
+   values[0].shader = VIDEO_SCREEN_SHADER_FILE;
+   strlcpy(store->path[0], "a.slangp", sizeof(store->path[0]));
+   screens_shaders_frame(values, 1, slang, true, &map);
+   slot = VIDEO_VIEWS_NIBBLE(map.own_slot, 0);
+   CHECK(map.own == 0x1 && slot < VIDEO_SCREEN_SHADERS_SLOTS);
+   if (slot >= VIDEO_SCREEN_SHADERS_SLOTS)
+   {
+      screens_shaders_done();
+      return;
+   }
+   old = map.own_preset[slot];
+   gen = map.own_gen[slot];
+   screens_shaders_release(slot, gen - 1);
+   strlcpy(store->path[0], "b.slangp", sizeof(store->path[0]));
+   for (i = 0; i < 3; i++)
+   {
+      screens_shaders_frame(values, 1, slang, true, &map);
+      CHECK(map.own == 0x1);
+      for (j = 0; j < RETRO_VIDEO_SCREENS_MAX; j++)
+         CHECK(map.own_preset[j] != old);
+      CHECK(store->retired && store->retired->preset == old);
+      CHECK(screens_shaders_alive() == 2);
+   }
+   screens_shaders_release(slot, gen);
+   screens_shaders_frame(values, 1, slang, true, &map);
+   CHECK(!store->retired && screens_shaders_alive() == 1);
+   screens_shaders_done();
+}
+
+/* A file the driver refuses: None, posted once; a change of the main
+ * preset runs it again at a new generation, not parsed again */
+static void test_screen_shader_refused(void)
+{
+   video_screen_shaders_t *store = screens_shaders();
+   const unsigned glsl           = 1u << RARCH_SHADER_GLSL;
+   video_screen_values_t values[1];
+   video_views_map_t map;
+   const struct video_shader *preset;
+   unsigned slot;
+   int gen;
+   screens_presets_write();
+   screens_test_core();
+   memset(values, 0, sizeof(values));
+   values[0].shader = VIDEO_SCREEN_SHADER_FILE;
+   strlcpy(store->path[0], "a.glslp", sizeof(store->path[0]));
+   CHECK(!screens_shaders_frame(values, 1, glsl, true, &map));
+   slot = VIDEO_VIEWS_NIBBLE(map.own_slot, 0);
+   CHECK(map.own == 0x1 && slot < VIDEO_SCREEN_SHADERS_SLOTS);
+   if (slot >= VIDEO_SCREEN_SHADERS_SLOTS)
+   {
+      screens_shaders_done();
+      return;
+   }
+   preset = map.own_preset[slot];
+   gen    = map.own_gen[slot];
+   CHECK(preset != NULL);
+   retro_atomic_store_release_int(&store->report.refused[slot], gen);
+   CHECK(screens_shaders_frame(values, 1, glsl, true, &map) == 0x1);
+   CHECK(map.unshaded == 0x1 && !map.own);
+   CHECK(!screens_shaders_frame(values, 1, glsl, true, &map));
+   CHECK(map.unshaded == 0x1 && !map.own);
+   CHECK(video_screen_shaders_state(store, 0)
+         == VIDEO_SCREEN_SHADER_STATE_FAILED);
+   video_screen_shaders_main_changed(store);
+   CHECK(!screens_shaders_frame(values, 1, glsl, true, &map));
+   CHECK(map.own == 0x1 && !map.unshaded);
+   CHECK(VIDEO_VIEWS_NIBBLE(map.own_slot, 0) == slot);
+   CHECK(map.own_preset[slot] == preset && map.own_gen[slot] > gen);
+   /* A running slot keeps its generation */
+   gen = map.own_gen[slot];
+   video_screen_shaders_main_changed(store);
+   CHECK(!screens_shaders_frame(values, 1, glsl, true, &map));
+   CHECK(map.own == 0x1 && map.own_gen[slot] == gen);
+   /* Refused at the new generation: not posted again */
+   retro_atomic_store_release_int(&store->report.refused[slot], gen);
+   CHECK(!screens_shaders_frame(values, 1, glsl, true, &map));
+   CHECK(map.unshaded == 0x1 && !map.own);
+   /* A build that failed stays failed when the main preset changes */
+   video_screen_shaders_main_changed(store);
+   CHECK(!screens_shaders_frame(values, 1, glsl, true, &map));
+   CHECK(map.own == 0x1);
+   gen = map.own_gen[slot];
+   retro_atomic_store_release_int(&store->report.failed[slot], gen);
+   CHECK(!screens_shaders_frame(values, 1, glsl, true, &map));
+   CHECK(map.unshaded == 0x1 && !map.own);
+   video_screen_shaders_main_changed(store);
+   CHECK(!screens_shaders_frame(values, 1, glsl, true, &map));
+   CHECK(map.unshaded == 0x1 && !map.own);
+   CHECK(store->slot[slot].gen == gen);
+   CHECK(video_screen_shaders_state(store, 0)
+         == VIDEO_SCREEN_SHADER_STATE_FAILED);
+   screens_shaders_done();
+}
+
+/* One notification a screen's pick of a file: a driver restart or a
+ * change of the main preset posts nothing again for a file that does
+ * not run here, is refused or failed to build; picked again, it posts.
+ * Video Shaders off, it posts all the same, and not again once on. */
+static void test_screen_shader_posted_once(void)
+{
+   video_screen_shaders_t *store = screens_shaders();
+   const unsigned glsl           = 1u << RARCH_SHADER_GLSL;
+   video_screen_values_t values[3];
+   video_views_map_t map;
+   unsigned i, slot;
+   screens_presets_write();
+   screens_test_core();
+   memset(values, 0, sizeof(values));
+   for (i = 0; i < 3; i++)
+      values[i].shader = VIDEO_SCREEN_SHADER_FILE;
+   strlcpy(store->path[0], "a.slangp", sizeof(store->path[0]));
+   strlcpy(store->path[1], "a.glslp", sizeof(store->path[1]));
+   strlcpy(store->path[2], "a.slangp", sizeof(store->path[2]));
+   CHECK(screens_shaders_frame(values, 3, glsl, true, &map) == 0x5);
+   slot = VIDEO_VIEWS_NIBBLE(map.own_slot, 1);
+   CHECK(map.own == 0x2 && slot < VIDEO_SCREEN_SHADERS_SLOTS);
+   if (slot >= VIDEO_SCREEN_SHADERS_SLOTS)
+   {
+      screens_shaders_done();
+      return;
+   }
+   retro_atomic_store_release_int(&store->report.refused[slot],
+         map.own_gen[slot]);
+   CHECK(screens_shaders_frame(values, 3, glsl, true, &map) == 0x2);
+   video_screen_shaders_main_changed(store);
+   CHECK(!screens_shaders_frame(values, 3, glsl, true, &map));
+   CHECK(map.own == 0x2);
+   retro_atomic_store_release_int(&store->report.refused[slot],
+         map.own_gen[slot]);
+   CHECK(!screens_shaders_frame(values, 3, glsl, true, &map));
+   CHECK(map.unshaded == 0x7 && !map.own);
+   /* Two restarts: refused, then failed again */
+   for (i = 0; i < 2; i++)
+   {
+      video_screen_shaders_driver_gone(store);
+      CHECK(!screens_shaders_frame(values, 3, glsl, true, &map));
+      CHECK(map.own == 0x2);
+      retro_atomic_store_release_int(i ? &store->report.failed[slot]
+            : &store->report.refused[slot], map.own_gen[slot]);
+      CHECK(!screens_shaders_frame(values, 3, glsl, true, &map));
+      CHECK(map.unshaded == 0x7 && !map.own);
+   }
+   /* The first screen picks None and the file again, the third keeping
+    * it */
+   values[0].shader = VIDEO_SCREEN_SHADER_NONE;
+   CHECK(!screens_shaders_frame(values, 3, glsl, true, &map));
+   values[0].shader = VIDEO_SCREEN_SHADER_FILE;
+   CHECK(screens_shaders_frame(values, 3, glsl, true, &map) == 0x1);
+   CHECK(!screens_shaders_frame(values, 3, glsl, true, &map));
+   screens_shaders_done();
+
+   screens_test_core();
+   strlcpy(store->path[0], "missing.slangp", sizeof(store->path[0]));
+   CHECK(screens_shaders_frame(values, 1, glsl, false, &map) == 0x1);
+   CHECK(!screens_shaders_frame(values, 1, glsl, true, &map));
+   CHECK(map.unshaded == 0x1);
+   screens_shaders_done();
+}
+
+/* Holding Left or Right on a Shader row: each retired preset waits
+ * for its release, two frames on, and goes then */
+static void test_screen_shader_pick_churn(void)
+{
+   static const enum video_screen_shader picks[] = {
+      VIDEO_SCREEN_SHADER_NONE, VIDEO_SCREEN_SHADER_GAME,
+      VIDEO_SCREEN_SHADER_FILE
+   };
+   video_screen_shaders_t *store = screens_shaders();
+   const unsigned slang          = 1u << RARCH_SHADER_SLANG;
+   video_screen_values_t values[1];
+   video_views_map_t map;
+   unsigned frame, slot = 0, retired = 0;
+   int gen = 0, pending = -1;
+   screens_presets_write();
+   screens_test_core();
+   memset(values, 0, sizeof(values));
+   strlcpy(store->path[0], "a.slangp", sizeof(store->path[0]));
+   for (frame = 0; frame < 34; frame++)
+   {
+      values[0].shader = frame < 30 ? picks[(frame / 2) % 3]
+         : VIDEO_SCREEN_SHADER_NONE;
+      if (pending >= 0 && frame == (unsigned)pending + 2)
+      {
+         screens_shaders_release(slot, gen);
+         pending = -1;
+      }
+      else if (pending >= 0)
+         CHECK(store->retired != NULL);
+      screens_shaders_frame(values, 1, slang, true, &map);
+      CHECK(screens_shaders_alive() <= 3);
+      if (map.own & 0x1)
+      {
+         slot = VIDEO_VIEWS_NIBBLE(map.own_slot, 0);
+         gen  = slot < VIDEO_SCREEN_SHADERS_SLOTS ? map.own_gen[slot] : 0;
+      }
+      else if (gen && pending < 0 && store->retired)
+      {
+         CHECK(store->retired->gen == gen);
+         pending = (int)frame;
+         retired++;
+      }
+   }
+   CHECK(retired == 5);
+   CHECK(!store->retired && !screens_shaders_alive());
+   screens_shaders_done();
+}
+
+/* Unload retires every slot; the driver gone frees what is left, clears
+ * the report and gives each slot a new generation */
+static void test_screen_shader_unload(void)
+{
+   video_screen_shaders_t *store = screens_shaders();
+   const unsigned slang          = 1u << RARCH_SHADER_SLANG;
+   video_screen_values_t values[2];
+   video_views_map_t map;
+   const struct video_shader *preset;
+   unsigned slot, other, i;
+   int gen, other_gen;
+   screens_presets_write();
+   screens_test_core();
+   memset(values, 0, sizeof(values));
+   values[0].shader = values[1].shader = VIDEO_SCREEN_SHADER_FILE;
+   strlcpy(store->path[0], "a.slangp", sizeof(store->path[0]));
+   strlcpy(store->path[1], "b.slangp", sizeof(store->path[1]));
+   screens_shaders_frame(values, 2, slang, true, &map);
+   CHECK(map.own == 0x3);
+   slot      = VIDEO_VIEWS_NIBBLE(map.own_slot, 0);
+   other     = VIDEO_VIEWS_NIBBLE(map.own_slot, 1);
+   CHECK(slot < VIDEO_SCREEN_SHADERS_SLOTS
+         && other < VIDEO_SCREEN_SHADERS_SLOTS);
+   if (     slot >= VIDEO_SCREEN_SHADERS_SLOTS
+         || other >= VIDEO_SCREEN_SHADERS_SLOTS)
+   {
+      screens_shaders_done();
+      return;
+   }
+   gen       = map.own_gen[slot];
+   other_gen = map.own_gen[other];
+   screens_shaders_release(slot, gen - 1);
+   screens_shaders_release(other, other_gen - 1);
+   video_screen_shaders_unload(store);
+   for (i = 0; i < RETRO_VIDEO_SCREENS_MAX; i++)
+      CHECK(!*store->path[i]);
+   for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
+      CHECK(!*store->slot[i].path && !store->slot[i].preset);
+   CHECK(screens_shaders_alive() == 2);
+   screens_shaders_frame(values, 2, slang, true, &map);
+   CHECK(!map.own && screens_shaders_alive() == 2);
+   screens_shaders_release(slot, gen);
+   screens_shaders_release(other, other_gen);
+   screens_shaders_frame(values, 2, slang, true, &map);
+   CHECK(!store->retired && !screens_shaders_alive());
+
+   /* The driver gone */
+   strlcpy(store->path[0], "a.slangp", sizeof(store->path[0]));
+   strlcpy(store->path[1], "b.slangp", sizeof(store->path[1]));
+   screens_shaders_frame(values, 2, slang, true, &map);
+   slot   = VIDEO_VIEWS_NIBBLE(map.own_slot, 0);
+   CHECK(map.own == 0x3 && slot < VIDEO_SCREEN_SHADERS_SLOTS);
+   if (slot >= VIDEO_SCREEN_SHADERS_SLOTS)
+   {
+      screens_shaders_done();
+      return;
+   }
+   preset = map.own_preset[slot];
+   gen    = map.own_gen[slot];
+   retro_atomic_store_release_int(&store->report.built[slot], gen);
+   retro_atomic_store_release_int(&store->report.wanted[slot], 1);
+   values[1].shader = VIDEO_SCREEN_SHADER_NONE;
+   screens_shaders_frame(values, 2, slang, true, &map);
+   CHECK(video_screen_shaders_state(store, 0)
+         == VIDEO_SCREEN_SHADER_STATE_RUNNING);
+   CHECK(store->retired != NULL);
+   video_screen_shaders_driver_gone(store);
+   CHECK(!store->retired && screens_shaders_alive() == 1);
+   for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
+   {
+      CHECK(!retro_atomic_load_acquire_int(&store->report.built[i]));
+      CHECK(!retro_atomic_load_acquire_int(&store->report.failed[i]));
+      CHECK(!retro_atomic_load_acquire_int(&store->report.refused[i]));
+      CHECK(!retro_atomic_load_acquire_int(&store->report.released[i]));
+      CHECK(!retro_atomic_load_acquire_int(&store->report.wanted[i]));
+   }
+   CHECK(store->slot[slot].preset == preset
+         && store->slot[slot].gen > gen);
+   CHECK(video_screen_shaders_state(store, 0)
+         == VIDEO_SCREEN_SHADER_STATE_LOADING);
+   screens_shaders_frame(values, 2, slang, true, &map);
+   CHECK(map.own == 0x1 && map.own_preset[slot] == preset);
+   CHECK(map.own_gen[slot] == store->slot[slot].gen);
+   screens_shaders_done();
+}
+
+/* The global values: used where the core gives none, out of range
+ * read as Default, and Default not written */
+static void test_config_inset_globals(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   settings_t *settings = config_get_ptr();
+   config_file_t *conf;
+   unsigned value       = 0;
+   load_fixture(
+         "video_screen2_size = \"30\"\n"
+         "video_screen3_corner = \"9\"\n"
+         "video_screen3_opacity = \"5\"\n");
+   CHECK(settings->uints.video_screen_size[1] == 30);
+   CHECK(!settings->uints.video_screen_corner[1]);
+   CHECK(!settings->uints.video_screen_opacity[1]);
+   CHECK(!settings->uints.video_screen_corner[2]);
+   CHECK(!settings->uints.video_screen_opacity[2]);
+   screens_test_core();
+   window_test_begin();
+   settings->bools.video_windows_enable = false;
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_OVER,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   screens[1].size = 0.0f;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   CHECK(window_test_seen_views.over == 0x2u);
+   CHECK(window_test_seen_views.size[1] == 0.30f);
+   window_test_end();
+   screens_test_core_done();
+   settings->bools.config_save_minimal = false;
+   CHECK(config_save_file(saved_path));
+   conf = config_file_new_from_path_to_string(saved_path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(config_get_uint(conf, "video_screen2_size", &value)
+            && value == 30);
+      CHECK(config_get_entry(conf, "video_screen2_corner") == NULL);
+      CHECK(config_get_entry(conf, "video_screen2_opacity") == NULL);
+      CHECK(config_get_entry(conf, "video_screen1_size") == NULL);
+      CHECK(config_get_entry(conf, "video_screen3_corner") == NULL);
+      config_file_free(conf);
+   }
+   settings->uints.video_screen_size[1] = 0;
+}
+
+/* An absent screen's window goes, and comes back where it was; nothing
+ * of the user's is written */
+static void test_window_absent_back(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_window_display_t displays[2];
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   unsigned saved_pos             = settings->uints.video_screen_window_pos[1];
+   unsigned saved_dims            = settings->uints.video_screen_window_dims[1];
+   bool saved_pos_set             = settings->bools.video_screen_window_pos_set[1];
+   unsigned i;
+   screens_test_core();
+   window_test_begin();
+   screens_test_monitors();
+   settings->uints.video_screen_window_pos[1]     = VIDEO_POS_PACK(40, 50);
+   settings->uints.video_screen_window_dims[1]    = VIDEO_SCALE_PACK(320, 240);
+   settings->bools.video_screen_window_pos_set[1] = true;
+   for (i = 0; i < 3; i++)
+   {
+      screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+            i == 1 ? RETRO_VIDEO_SCREEN_STATE_ABSENT
+            : RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+      CHECK(video_driver_set_views(&map));
+      window_test_run();
+      if (i == 1)
+      {
+         CHECK(!window_test_seen.window_screens[1]);
+         CHECK(!(video_st->windows_wanted & 2u));
+         CHECK(window_test_placements() == 1);
+         CHECK(string_is_equal(video_st->screens_routed[1],
+                  VIDEO_WINDOW_DISPLAY_OFF));
+      }
+      else
+      {
+         CHECK(window_test_seen.window_screens[1] == 2u);
+         CHECK(window_test_seen.settings[1].pos == VIDEO_POS_PACK(40, 50));
+         CHECK(window_test_seen.settings[1].dims
+               == VIDEO_SCALE_PACK(320, 240));
+         CHECK(window_test_seen.settings[1].pos_set);
+         CHECK(window_test_placements() == 1);
+      }
+      CHECK(settings->uints.video_screen_window_pos[1]
+            == VIDEO_POS_PACK(40, 50));
+      CHECK(settings->uints.video_screen_window_dims[1]
+            == VIDEO_SCALE_PACK(320, 240));
+      CHECK(settings->bools.video_screen_window_pos_set[1]);
+      CHECK(!*settings->arrays.video_screen_display[1]);
+      CHECK(!video_st->screen_prefs.set[1] && !video_st->screen_prefs.dirty);
+      CHECK(video_st->windows_closed_attached == 0);
+   }
+   /* On a display list: no Presentation while it is absent */
+   window_test_display(&displays[0], 1, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         true, "Built-in Screen");
+   window_test_display(&displays[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         false, "Screen-2");
+   video_driver_publish_window_displays(displays, 2);
+   for (i = 0; i < 2; i++)
+   {
+      screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+            i ? RETRO_VIDEO_SCREEN_STATE_ABSENT
+            : RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+      CHECK(video_driver_set_views(&map));
+      window_test_run();
+      CHECK(i ? !window_test_seen.display : window_test_seen.display != 0);
+      CHECK(window_test_seen.window_screens[VIDEO_WINDOWS_PRESENTATION]
+            == (i ? 0u : 2u));
+   }
+   /* Its map cleared, the core hides nothing it left out before */
+   map.num_views = 0;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   CHECK(!*video_st->screens_routed[1]);
+   screens_test_monitors_done();
+   window_test_end();
+   settings->uints.video_screen_window_pos[1]     = saved_pos;
+   settings->uints.video_screen_window_dims[1]    = saved_dims;
+   settings->bools.video_screen_window_pos_set[1] = saved_pos_set;
+   screens_test_core_done();
+}
+
+/* Screen 0 left out: the main window shows nothing, screen 1 keeps its
+ * own window, and screen 0 is routed nowhere */
+static void test_window_screen0_left_out(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   screens_test_core();
+   window_test_begin();
+   screens_test_monitors();
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   screens[0].show = RETRO_VIDEO_SCREEN_SHOW_HIDDEN;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   CHECK(window_test_placements() == 0);
+   CHECK(window_test_seen.plan.main_mask == 0u);
+   CHECK(window_test_seen.plan.hidden_mask & 1u);
+   CHECK(window_test_seen.window_screens[1] == 2u);
+   CHECK(string_is_equal(video_st->screens_routed[0],
+            VIDEO_WINDOW_DISPLAY_OFF));
+   CHECK(!*video_st->screens_routed[1]);
+   screens_test_monitors_done();
+   window_test_end();
+   screens_test_core_done();
+}
+
+/* Three 4x1 screens in window_test_run()'s 8x2 frame: 0 and 1 side by
+ * side, 2 under 0 */
+static void screens_test_three(struct retro_video_views *map,
+      struct retro_video_view *views, struct retro_video_screen *screens)
+{
+   unsigned i;
+   memset(views, 0, 3 * sizeof(*views));
+   memset(screens, 0, 3 * sizeof(*screens));
+   for (i = 0; i < 3; i++)
+   {
+      views[i].x      = (i & 1) * 4;
+      views[i].y      = i / 2;
+      views[i].width  = 4;
+      views[i].height = 1;
+      views[i].screen = i;
+   }
+   memset(map, 0, sizeof(*map));
+   map->views       = views;
+   map->num_views   = 3;
+   map->flags       = RETRO_VIDEO_VIEWS_FLAG_SCREENS;
+   map->screens     = screens;
+   map->num_screens = 3;
+}
+
+/* An inset goes in its base's window, after it, and has none of its
+ * own */
+static void test_window_inset_with_base(void)
+{
+   static struct retro_video_view views[3];
+   static struct retro_video_screen screens[3];
+   static video_views_layout_t layout;
+   struct retro_video_views map;
+   settings_t *settings = config_get_ptr();
+   screens_test_core();
+   window_test_begin();
+   screens_test_monitors();
+   strlcpy(settings->arrays.video_screen_display[2], "over:2",
+         sizeof(settings->arrays.video_screen_display[2]));
+   screens_test_three(&map, views, screens);
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   CHECK(window_test_seen.plan.separate_mask == 0x2u);
+   CHECK(window_test_seen.window_screens[1] == 0x6u);
+   CHECK(!window_test_seen.window_screens[2]);
+   video_driver_window_layout_screens(&window_test_seen,
+         &window_test_settings, window_test_seen.window_screens[1],
+         VIDEO_SCALE_PACK(800, 480), &layout);
+   CHECK(layout.num_placements == 2);
+   CHECK(layout.placements[0].view == 1 && !layout.placements[0].flags);
+   CHECK(   layout.placements[1].view  == 2
+         && layout.placements[1].flags == VIDEO_VIEWS_PLACEMENT_INSET);
+   CHECK(window_test_placements() == 1);
+   CHECK(window_test_seen_layout.placements[0].view == 0);
+   settings->arrays.video_screen_display[2][0] = '\0';
+   screens_test_monitors_done();
+   window_test_end();
+   screens_test_core_done();
+}
+
+/* Screen 0 an inset of a windowed screen: the main window shows none,
+ * and its base's window shows both, as its base's */
+static void test_window_screen0_inset(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   static video_views_layout_t layout;
+   struct retro_video_views map;
+   unsigned gen;
+   video_driver_state_t *video_st    = video_state_get_ptr();
+   settings_t *settings              = config_get_ptr();
+   const video_screen_prefs_t *prefs = &video_st->screen_prefs;
+   screens_test_core();
+   window_test_begin();
+   screens_test_monitors();
+   strlcpy(settings->arrays.video_screen_display[0], "over:2",
+         sizeof(settings->arrays.video_screen_display[0]));
+   strlcpy(settings->arrays.video_screen_display[1], "HDMI-A-1",
+         sizeof(settings->arrays.video_screen_display[1]));
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   screens[1].size = 0.0f;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   CHECK(window_test_placements() == 0);
+   CHECK(window_test_seen.plan.main_mask == 0u);
+   CHECK(window_test_seen.window_screens[1] == 0x3u);
+   video_driver_window_layout_screens(&window_test_seen,
+         &window_test_settings, window_test_seen.window_screens[1],
+         VIDEO_SCALE_PACK(800, 480), &layout);
+   CHECK(   layout.num_placements == 2 && layout.placements[0].view == 1
+         && layout.placements[1].view  == 0
+         && layout.placements[1].flags == VIDEO_VIEWS_PLACEMENT_INSET);
+   CHECK(string_is_equal(video_st->screens_routed[0],
+            video_st->screens_routed[1]));
+   CHECK(string_is_equal(video_st->screens_routed[0], "HDMI-A-1"));
+   /* The fullscreen hotkey flips its base's */
+   window_test_driver.focus = window_test_focus;
+   window_test_has_focus    = true;
+   gen = video_driver_window_generation();
+   video_driver_publish_window_focus(1, gen, true);
+   window_test_draw_window(1, gen);
+   CHECK(video_driver_window_fullscreen_toggle());
+   CHECK(prefs->values[1].window_fullscreen);
+   CHECK(!prefs->values[0].window_fullscreen);
+   video_driver_publish_window_layout(1, 0, 0, NULL, NULL, 0, 0);
+   settings->arrays.video_screen_display[0][0] = '\0';
+   settings->arrays.video_screen_display[1][0] = '\0';
+   screens_test_monitors_done();
+   input_driver_hold_clear();
+   window_test_end();
+   screens_test_core_done();
+}
+
+/* On a platform's display list an inset is routed as its base, and
+ * goes on its base's Presentation */
+static void test_route_inset_as_base(void)
+{
+   static struct retro_video_view views[3];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_window_display_t displays[2];
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   screens_test_core();
+   window_test_begin();
+   screens_test_kept_count = window_test_displays(screens_test_kept,
+         VIDEO_WINDOW_DISPLAYS_MAX);
+   window_test_display(&displays[0], 1, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         true, "Built-in Screen");
+   window_test_display(&displays[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         false, "Screen-2");
+   video_driver_publish_window_displays(displays, 2);
+   strlcpy(settings->arrays.video_screen_display[1], "Screen-2",
+         sizeof(settings->arrays.video_screen_display[1]));
+   strlcpy(settings->arrays.video_screen_display[2], "over:2",
+         sizeof(settings->arrays.video_screen_display[2]));
+   screens_test_three(&map, views, screens);
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   CHECK(string_is_equal(video_st->screens_routed[2], "Screen-2"));
+   CHECK(window_test_seen.display == 2);
+   CHECK(window_test_seen.window_screens[VIDEO_WINDOWS_PRESENTATION]
+         == 0x6u);
+   CHECK(window_test_placements() == 1);
+   settings->arrays.video_screen_display[1][0] = '\0';
+   settings->arrays.video_screen_display[2][0] = '\0';
+   screens_test_monitors_done();
+   window_test_end();
+   screens_test_core_done();
+}
+
+/* The core's OVER on two panels, both screens on Auto: no Presentation
+ * for the inset, which stays with its base */
+static void test_route_core_over_auto(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_window_display_t displays[2];
+   video_driver_state_t *video_st = video_state_get_ptr();
+   screens_test_core();
+   window_test_begin();
+   screens_test_kept_count = window_test_displays(screens_test_kept,
+         VIDEO_WINDOW_DISPLAYS_MAX);
+   window_test_display(&displays[0], 1, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         true, "Built-in Screen");
+   window_test_display(&displays[1], 2, VIDEO_WINDOW_CONNECTION_UNKNOWN,
+         false, "Screen-2");
+   video_driver_publish_window_displays(displays, 2);
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_OVER,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   screens[1].size = 0.0f;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   CHECK(video_st->views_core.over == 0x2u);
+   CHECK(window_test_seen.display == 0);
+   CHECK(window_test_seen.plan.main_mask == 0x1u);
+   CHECK(window_test_placements() == 2);
+   screens_test_monitors_done();
+   window_test_end();
+   screens_test_core_done();
+}
+
+/* In its base's window a point on the inset is the inset's, or with
+ * the inset NO_INPUT its base's */
+static void test_window_pointer_inset(void)
+{
+   static struct retro_video_view views[3];
+   static struct retro_video_screen screens[3];
+   static video_views_layout_t layout;
+   struct retro_video_views map;
+   const video_views_rect_t *in = &layout.placements[1].dst;
+   settings_t *settings         = config_get_ptr();
+   uint32_t pos;
+   unsigned i, gen;
+   screens_test_core();
+   window_test_begin();
+   screens_test_monitors();
+   strlcpy(settings->arrays.video_screen_display[2], "over:2",
+         sizeof(settings->arrays.video_screen_display[2]));
+   gen = video_driver_window_generation();
+   for (i = 0; i < 2; i++)
+   {
+      screens_test_three(&map, views, screens);
+      if (i)
+         screens[2].flags = RETRO_VIDEO_SCREEN_FLAG_NO_INPUT;
+      CHECK(video_driver_set_views(&map));
+      window_test_run();
+      CHECK(window_test_seen.window_screens[1] == 0x6u);
+      video_driver_window_layout_screens(&window_test_seen,
+            &window_test_settings, window_test_seen.window_screens[1],
+            VIDEO_SCALE_PACK(800, 480), &layout);
+      CHECK(layout.num_placements == 2);
+      video_driver_publish_window_layout(1, gen, window_test_seen.display,
+            &layout, &window_test_seen.core, window_test_seen.core_dims,
+            VIDEO_SCALE_PACK(800, 480));
+      pos = 0;
+      CHECK(video_driver_translate_window_point(1, gen,
+               VIDEO_POS_X(in->pos) + (int)VIDEO_SCALE_W(in->dims) / 2,
+               VIDEO_POS_Y(in->pos) + (int)VIDEO_SCALE_H(in->dims) / 2,
+               true, &pos));
+      CHECK(window_test_pixel(VIDEO_POS_Y(pos), 2) == (i ? 0 : 1));
+   }
+   video_driver_publish_window_layout(1, 0, 0, NULL, NULL, 0, 0);
+   settings->arrays.video_screen_display[2][0] = '\0';
+   screens_test_monitors_done();
+   window_test_end();
+   screens_test_core_done();
+}
+
+/* A views core's window bounds go to its store, not the settings */
+static void test_window_bounds_per_core(void)
+{
+   video_driver_state_t *video_st     = video_state_get_ptr();
+   settings_t *settings               = config_get_ptr();
+   const video_screen_prefs_t *prefs  = &video_st->screen_prefs;
+   unsigned saved_pos                 = settings->uints.video_screen_window_pos[1];
+   unsigned saved_dims                = settings->uints.video_screen_window_dims[1];
+   bool saved_pos_set                 = settings->bools.video_screen_window_pos_set[1];
+   const unsigned moved               =
+        VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_X)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_Y)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_POS_SET)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_WIDTH)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_HEIGHT);
+   screens_test_core();
+   window_test_begin();
+   CHECK(prefs->in_use);
+   window_test_run();
+   CHECK(window_test_seen.window_screens[1] == 2u);
+   settings->flags &= ~SETTINGS_FLG_MODIFIED;
+   video_driver_publish_window_bounds(1, 2u, video_st->windows_edit[1],
+         VIDEO_POS_PACK(300, 200), VIDEO_SCALE_PACK(500, 400), true);
+   window_test_run();
+   CHECK(prefs->set[1] == moved);
+   CHECK(prefs->values[1].window_pos == VIDEO_POS_PACK(300, 200));
+   CHECK(prefs->values[1].window_dims == VIDEO_SCALE_PACK(500, 400));
+   CHECK(prefs->values[1].window_pos_set);
+   CHECK(prefs->dirty);
+   CHECK(window_test_seen.settings[1].pos == VIDEO_POS_PACK(300, 200));
+   CHECK(window_test_seen.settings[1].dims == VIDEO_SCALE_PACK(500, 400));
+   CHECK(window_test_seen.settings[1].pos_set);
+   /* Resized only: the position stays */
+   video_driver_publish_window_bounds(1, 2u, video_st->windows_edit[1],
+         VIDEO_POS_PACK(9, 9), VIDEO_SCALE_PACK(600, 450), false);
+   window_test_run();
+   CHECK(prefs->values[1].window_dims == VIDEO_SCALE_PACK(600, 450));
+   CHECK(prefs->values[1].window_pos == VIDEO_POS_PACK(300, 200));
+   CHECK(settings->uints.video_screen_window_pos[1] == saved_pos);
+   CHECK(settings->uints.video_screen_window_dims[1] == saved_dims);
+   CHECK(settings->bools.video_screen_window_pos_set[1] == saved_pos_set);
+   CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED));
+   window_test_end();
+   screens_test_core_done();
+}
+
+static video_window_common_t *screens_test_window_at(unsigned screen)
+{
+   return screen == 1 ? &screens_test_window : NULL;
+}
+
+/* A geometry change of that window as a context reports it: judged by
+ * video_window_moved(), drained, and its bounds published as the
+ * drivers publish them; then a frame */
+static void screens_test_geometry(unsigned pos, unsigned dims,
+      retro_time_t now)
+{
+   video_window_event_t events[4];
+   unsigned i, count;
+   video_window_moved(&screens_test_window, pos, true, dims, true, now);
+   screens_test_window.pos      = pos;
+   screens_test_native.dims     = dims;
+   screens_test_window.pending |= VIDEO_WINDOW_EVENT_BIT(GEOMETRY);
+   count = video_windows_drain(&screens_test_window, screens_test_window_at,
+         events, sizeof(events) / sizeof(events[0]));
+   for (i = 0; i < count; i++)
+      if (     events[i].kind == VIDEO_WINDOW_EVENT_GEOMETRY
+            && events[i].save_dims)
+         video_driver_publish_window_bounds(1, 2u,
+               video_state_get_ptr()->windows_edit[1], events[i].save_pos,
+               events[i].save_dims, events[i].save_moved);
+   window_test_run();
+}
+
+/* Where RetroArch and the window manager put a views core's window is
+ * not the user's choice: quitting leaves no window entry in the core's
+ * file. A resize by the user is one. */
+static void test_window_placement_not_per_core(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   video_screen_prefs_t *prefs    = &video_st->screen_prefs;
+   unsigned kept_pos              = settings->uints.video_screen_window_pos[1];
+   unsigned kept_dims             = settings->uints.video_screen_window_dims[1];
+   bool kept_pos_set              = settings->bools.video_screen_window_pos_set[1];
+   bool kept_save_on_exit         = settings->bools.config_save_on_exit;
+   const retro_time_t opened      = 10000000;
+   const retro_time_t settled     = opened + VIDEO_WINDOW_SETTLE_USEC + 1000;
+   const unsigned window_bits     =
+        VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_X)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_Y)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_WIDTH)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_HEIGHT)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_POS_SET);
+   char path[PATH_MAX_LENGTH];
+   unsigned size = 0;
+   int x         = 0;
+   config_file_t *conf;
+   screens_file_begin("video_views window", path, sizeof(path));
+   settings->uints.video_screen_window_pos[1]     = 0;
+   settings->uints.video_screen_window_dims[1]    = 0;
+   settings->bools.video_screen_window_pos_set[1] = false;
+   settings->bools.config_save_on_exit            = false;
+   screens_test_core();
+   strlcpy(prefs->library_name, "video_views window",
+         sizeof(prefs->library_name));
+   window_test_begin();
+   window_test_run();
+   CHECK(prefs->in_use);
+   CHECK(window_test_seen.window_screens[1] == 2u);
+   /* Opened at the automatic size; the window manager decorates and
+    * confirms it, then repeats it once settled */
+   memset(&screens_test_window, 0, sizeof(screens_test_window));
+   memset(&screens_test_native, 0, sizeof(screens_test_native));
+   screens_test_window.owner          = &screens_test_window;
+   screens_test_window.native         = &screens_test_native;
+   screens_test_window.request.screen = 1;
+   video_window_placed(&screens_test_window, VIDEO_POS_PACK(100, 80),
+         VIDEO_SCALE_PACK(640, 480), opened);
+   screens_test_geometry(VIDEO_POS_PACK(102, 110),
+         VIDEO_SCALE_PACK(640, 480), opened + 1000);
+   screens_test_geometry(VIDEO_POS_PACK(102, 110),
+         VIDEO_SCALE_PACK(640, 480), settled);
+   /* Quit: the bounds are taken, then the core's file is saved */
+   video_driver_take_window_bounds();
+   retroarch_save_for_suspend();
+   CHECK(!(prefs->set[1] & window_bits));
+   CHECK(!path_is_valid(path));
+   /* The user resizes it */
+   screens_test_geometry(VIDEO_POS_PACK(102, 110),
+         VIDEO_SCALE_PACK(800, 600), settled + 1000);
+   video_driver_take_window_bounds();
+   retroarch_save_for_suspend();
+   conf = config_file_new_from_path_to_string(path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(config_get_uint(conf, "video_screen2_window_width", &size)
+            && size == 800);
+      CHECK(config_get_uint(conf, "video_screen2_window_height", &size)
+            && size == 600);
+      CHECK(!config_get_int(conf, "video_screen2_window_x", &x));
+      config_file_free(conf);
+   }
+   CHECK(settings->uints.video_screen_window_dims[1] == 0);
+   window_test_end();
+   screens_test_core_done();
+   filestream_delete(path);
+   settings->uints.video_screen_window_pos[1]     = kept_pos;
+   settings->uints.video_screen_window_dims[1]    = kept_dims;
+   settings->bools.video_screen_window_pos_set[1] = kept_pos_set;
+   settings->bools.config_save_on_exit            = kept_save_on_exit;
+   screens_file_end();
+}
+
+/* The fullscreen hotkey on a views core's screen window flips the
+ * core's choice */
+static void test_window_fullscreen_hotkey_per_core(void)
+{
+   unsigned gen;
+   video_driver_state_t *video_st    = video_state_get_ptr();
+   settings_t *settings              = config_get_ptr();
+   const video_screen_prefs_t *prefs = &video_st->screen_prefs;
+   bool *fullscreen                  =
+      settings->bools.video_screen_window_fullscreen;
+   fullscreen[1] = false;
+   screens_test_core();
+   window_test_begin();
+   window_test_driver.focus = window_test_focus;
+   window_test_has_focus    = true;
+   screens_test_monitors();
+   window_test_run();
+   CHECK(window_test_seen.window_screens[1] == 2u);
+   gen = video_driver_window_generation();
+   video_driver_publish_window_focus(1, gen, true);
+   window_test_draw_window(1, gen);
+   settings->flags &= ~SETTINGS_FLG_MODIFIED;
+   CHECK(video_driver_window_fullscreen_toggle());
+   CHECK(prefs->set[1]
+         == VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_FULLSCREEN));
+   CHECK(prefs->values[1].window_fullscreen);
+   CHECK(!fullscreen[1]);
+   CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED));
+   window_test_run();
+   CHECK(window_test_seen.settings[1].fullscreen);
+   CHECK(video_driver_window_fullscreen_toggle());
+   CHECK(!prefs->values[1].window_fullscreen && !fullscreen[1]);
+   video_driver_publish_window_layout(1, 0, 0, NULL, NULL, 0, 0);
+   screens_test_monitors_done();
+   input_driver_hold_clear();
+   window_test_end();
+   screens_test_core_done();
+}
+
+#ifdef HAVE_OPENXR
+/* video_views_xr_reset()'s values */
+static bool xr_is_default(const video_screen_xr_t *xr)
+{
+   return xr->x == 0.0f && xr->y == 0.0f && xr->z == 0.0f
+      && xr->yaw == 0.0f && xr->pitch == 0.0f && xr->roll == 0.0f
+      && xr->scale == 1.0f && xr->visible;
+}
+
+/* Edit mode's place for a views core's screen goes to its store; its
+ * reset stores the built-in placement and Visible there */
+static void test_xr_edit_per_core(void)
+{
+   video_screen_values_t values;
+   video_screen_xr_t moved, got;
+   video_driver_state_t *video_st    = video_state_get_ptr();
+   settings_t *settings              = config_get_ptr();
+   const video_screen_prefs_t *prefs = &video_st->screen_prefs;
+   load_fixture("video_driver = \"glcore\"\n");
+   xr_edit_screen2_moved(settings);
+   config_get_video_screen_xr(1, &moved);
+   config_set_video_screen_xr(1, NULL);
+   screens_test_core();
+   window_test_views();
+   CHECK(prefs->in_use);
+   settings->flags &= ~SETTINGS_FLG_MODIFIED;
+   config_set_video_screen_xr(1, &moved);
+   CHECK(prefs->set[1] == VIDEO_SCREEN_PREF_XR_PLACE);
+   CHECK(prefs->dirty);
+   CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED));
+   CHECK(settings->floats.video_screen_xr_x[1] == 0.0f);
+   CHECK(settings->floats.video_screen_xr_z[1] == 0.0f);
+   CHECK(settings->floats.video_screen_xr_yaw[1] == 0.0f);
+   CHECK(settings->floats.video_screen_xr_scale[1] == 1.0f);
+   CHECK(settings->bools.video_screen_xr_visible[1]);
+   config_get_video_screen_xr(1, &got);
+   CHECK(got.x == moved.x && got.y == moved.y && got.z == moved.z
+         && got.yaw == moved.yaw && got.pitch == moved.pitch
+         && got.roll == moved.roll && got.scale == moved.scale);
+   CHECK(got.visible);
+   /* Reset covers Visible too, and beats a global placement */
+   memset(&values, 0, sizeof(values));
+   video_driver_screen_set(1,
+         VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_XR_VISIBLE), &values);
+   config_get_video_screen_xr(1, &got);
+   CHECK(!got.visible);
+   settings->floats.video_screen_xr_x[1] = 0.5f;
+   config_set_video_screen_xr(1, NULL);
+   CHECK(prefs->set[1] == VIDEO_SCREEN_PREF_XR_ALL);
+   config_get_video_screen_xr(1, &got);
+   CHECK(xr_is_default(&got));
+   CHECK(settings->floats.video_screen_xr_x[1] == 0.5f);
+   CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED));
+   video_driver_clear_views();
+   screens_test_core_done();
+}
+#endif
+
 /* Device @i's left button and motion, and the touches down in a list */
 #define WINDOW_TEST_LEFT(i) input_driver_device_state(i, RETRO_DEVICE_MOUSE, \
       0, RETRO_DEVICE_ID_MOUSE_LEFT)
@@ -5013,8 +10196,8 @@ static void test_window_turned(void)
    menu_st->flags |= MENU_ST_FLAG_ALIVE;
    window_test_run();
    CHECK(window_test_seen.display == 2);
-   video_driver_window_layout_screens(&window_test_seen, 0,
-         VIDEO_SCALE_PACK(1240, 1080), &layout);
+   video_driver_window_layout_screens(&window_test_seen,
+         &window_test_settings, 0, VIDEO_SCALE_PACK(1240, 1080), &layout);
    video_driver_publish_window_layout(VIDEO_WINDOWS_PRESENTATION, 7, 2,
          &layout, &window_test_seen.core, window_test_seen.core_dims,
          VIDEO_SCALE_PACK(1240, 1080));
@@ -5022,8 +10205,8 @@ static void test_window_turned(void)
    CHECK(video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU)
          == VIDEO_SCALE_PACK(1240, 1080));
    /* Turned: the same window drawn at 1080x1240 */
-   video_driver_window_layout_screens(&window_test_seen, 0,
-         VIDEO_SCALE_PACK(1080, 1240), &layout);
+   video_driver_window_layout_screens(&window_test_seen,
+         &window_test_settings, 0, VIDEO_SCALE_PACK(1080, 1240), &layout);
    video_driver_publish_window_layout(VIDEO_WINDOWS_PRESENTATION, 7, 2,
          &layout, &window_test_seen.core, window_test_seen.core_dims,
          VIDEO_SCALE_PACK(1080, 1240));
@@ -5053,6 +10236,7 @@ static void test_window_turned_touch(void)
 {
    const uint32_t oob = VIDEO_POS_PACK(-0x8000, -0x8000);
    video_windows_frame_t snap;
+   video_views_layout_settings_t layout_settings;
    struct retro_video_view v[3];
    video_views_layout_t wide;
    video_views_layout_t tall;
@@ -5061,6 +10245,7 @@ static void test_window_turned_touch(void)
    unsigned gen;
    int x, y;
    memset(&snap, 0, sizeof(snap));
+   memset(&layout_settings, 0, sizeof(layout_settings));
    memset(v, 0, sizeof(v));
    /* The 3DS map of test_window_pointer_mapping(): the lower screen,
     * 320x240 at (240, 240) of an 800x480 frame */
@@ -5076,10 +10261,10 @@ static void test_window_turned_touch(void)
    v[2].screen = 1;
    CHECK(video_views_validate(v, 3, &snap.core));
    snap.core_dims = VIDEO_SCALE_PACK(800, 480);
-   video_driver_window_layout(&snap, 1, VIDEO_SCALE_PACK(1240, 1080),
-         &wide);
-   video_driver_window_layout(&snap, 1, VIDEO_SCALE_PACK(1080, 1240),
-         &tall);
+   video_driver_window_layout_screens(&snap, &layout_settings, 2u,
+         VIDEO_SCALE_PACK(1240, 1080), &wide);
+   video_driver_window_layout_screens(&snap, &layout_settings, 2u,
+         VIDEO_SCALE_PACK(1080, 1240), &tall);
    CHECK(wide.num_placements == 1 && tall.num_placements == 1);
    /* Above the tall layout's screen, on the wide one's */
    x = (int)VIDEO_SCALE_W(dst->dims) / 2;
@@ -5127,8 +10312,8 @@ static void test_window_turned_display(void)
    window_test_begin();
    video_driver_publish_window_displays(displays, 2);
    window_test_run();
-   video_driver_window_layout_screens(&window_test_seen, 2u,
-         VIDEO_SCALE_PACK(1240, 1080), &layout);
+   video_driver_window_layout_screens(&window_test_seen,
+         &window_test_settings, 2u, VIDEO_SCALE_PACK(1240, 1080), &layout);
    video_driver_publish_window_layout(VIDEO_WINDOWS_PRESENTATION, 1, 2,
          &layout, &window_test_seen.core, window_test_seen.core_dims,
          VIDEO_SCALE_PACK(1240, 1080));
@@ -5393,13 +10578,15 @@ static void test_window_menu_display(void)
    CHECK(string_is_equal(row->short_description, "Game Screen 2 Display"));
    CHECK(string_is_equal(first->name, "video_screen1_display"));
    CHECK(row->type == ST_STRING_OPTIONS);
-   CHECK(row->value.target.string == picked);
+   /* The row steps a copy */
+   CHECK(row->value.target.string != picked);
+   window_test_begin();
 
-   /* Nothing published on the desktop: Auto, Main Window, Both and
-    * Off */
+   /* Nothing published on the desktop: Auto, Main Window, Both, Over
+    * Screen 1 and Off */
    video_driver_publish_window_displays(displays, 0);
    menu_setting_video_screen_display_values();
-   CHECK(string_is_equal(row->aux.values, "|main|both|off"));
+   CHECK(string_is_equal(row->aux.values, "|main|both|over:1|off"));
    row->actions->repr(row, s, sizeof(s));
    CHECK(string_is_equal(s, "Auto"));
    CHECK(row->actions->right(row, 0, false) == 0);
@@ -5410,6 +10597,8 @@ static void test_window_menu_display(void)
    CHECK(string_is_equal(picked, VIDEO_WINDOW_DISPLAY_BOTH));
    row->actions->repr(row, s, sizeof(s));
    CHECK(string_is_equal(s, "Both"));
+   CHECK(row->actions->right(row, 0, false) == 0);
+   CHECK(string_is_equal(picked, "over:1"));
    CHECK(row->actions->right(row, 0, false) == 0);
    CHECK(string_is_equal(picked, VIDEO_WINDOW_DISPLAY_OFF));
    row->actions->repr(row, s, sizeof(s));
@@ -5426,7 +10615,7 @@ static void test_window_menu_display(void)
    video_driver_publish_window_displays(displays, 3);
    menu_setting_video_screen_display_values();
    CHECK(string_is_equal(row->aux.values,
-            "|Built-in Screen|Screen-2|DP Screen|both|off"));
+            "|Built-in Screen|Screen-2|DP Screen|both|over:1|off"));
    CHECK(row->actions->right(row, 0, false) == 0);
    CHECK(string_is_equal(picked, "Built-in Screen"));
    row->actions->repr(row, s, sizeof(s));
@@ -5446,11 +10635,15 @@ static void test_window_menu_display(void)
    CHECK(row->actions->right(row, 0, false) == 0);
    CHECK(string_is_equal(picked, VIDEO_WINDOW_DISPLAY_BOTH));
    CHECK(row->actions->right(row, 0, false) == 0);
+   CHECK(string_is_equal(picked, "over:1"));
+   CHECK(row->actions->right(row, 0, false) == 0);
    CHECK(string_is_equal(picked, VIDEO_WINDOW_DISPLAY_OFF));
    CHECK(row->actions->right(row, 0, false) == 0);
    CHECK(!picked[0]);
    CHECK(row->actions->left(row, 0, false) == 0);
    CHECK(string_is_equal(picked, VIDEO_WINDOW_DISPLAY_OFF));
+   CHECK(row->actions->left(row, 0, false) == 0);
+   CHECK(string_is_equal(picked, "over:1"));
    CHECK(row->actions->left(row, 0, false) == 0);
    CHECK(string_is_equal(picked, VIDEO_WINDOW_DISPLAY_BOTH));
    CHECK(row->actions->left(row, 0, false) == 0);
@@ -5471,7 +10664,7 @@ static void test_window_menu_display(void)
    video_driver_publish_window_displays(displays, 3);
    menu_setting_video_screen_display_values();
    CHECK(string_is_equal(row->aux.values,
-            "|Built-in Screen|Screen-2|Screen-2 2|both|off"));
+            "|Built-in Screen|Screen-2|Screen-2 2|both|over:1|off"));
    strlcpy(picked, "Screen-2", 64);
    CHECK(row->actions->right(row, 0, false) == 0);
    CHECK(string_is_equal(picked, "Screen-2 2"));
@@ -5486,10 +10679,11 @@ static void test_window_menu_display(void)
    video_st->windows_closed_attached = 0u;
    picked[0] = '\0';
    video_driver_publish_window_displays(displays, 0);
+   window_test_end();
 }
 
-/* Desktop monitors: Auto, Main Window, each monitor, then Off; the
- * menu's row gets the monitors only */
+/* Desktop monitors: Auto, Main Window, each monitor, Over Screen 1,
+ * then Off; the menu's row gets the monitors only */
 static void test_window_menu_monitors(void)
 {
    static video_window_display_t displays[2];
@@ -5506,7 +10700,7 @@ static void test_window_menu_monitors(void)
    CHECK(menu != NULL);
    if (!row || !menu)
       return;
-   CHECK(row->value.target.string == picked);
+   window_test_begin();
    window_test_named(&displays[0], 1, true, "DP-1", "DELL U2720Q",
          VIDEO_SCALE_PACK(2560, 1440));
    window_test_named(&displays[1], 2, false, "", "", 0);
@@ -5514,7 +10708,7 @@ static void test_window_menu_monitors(void)
    video_driver_publish_window_displays(displays, 2);
    menu_setting_video_screen_display_values();
    CHECK(string_is_equal(row->aux.values,
-            "|main|DP-1|Monitor 2|both|off"));
+            "|main|DP-1|Monitor 2|both|over:1|off"));
    CHECK(string_is_equal(menu->aux.values, "|DP-1|Monitor 2"));
    picked[0] = '\0';
    menu_st->flags &= ~(MENU_ST_FLAG_PREVENT_POPULATE
@@ -5535,6 +10729,8 @@ static void test_window_menu_monitors(void)
    CHECK(row->actions->right(row, 0, false) == 0);
    CHECK(string_is_equal(picked, VIDEO_WINDOW_DISPLAY_BOTH));
    CHECK(row->actions->right(row, 0, false) == 0);
+   CHECK(string_is_equal(picked, "over:1"));
+   CHECK(row->actions->right(row, 0, false) == 0);
    CHECK(string_is_equal(picked, VIDEO_WINDOW_DISPLAY_OFF));
    CHECK(row->actions->right(row, 0, false) == 0);
    CHECK(!picked[0]);
@@ -5549,17 +10745,18 @@ static void test_window_menu_monitors(void)
    CHECK(menu->actions->right(menu, 0, false) == 0);
    CHECK(string_is_equal(menu->value.target.string, "DP-1"));
    menu->value.target.string[0] = '\0';
-   /* None listed on the desktop: Auto, Main Window, Both, Off */
+   /* None listed on the desktop: Auto, Main Window, Both, Over Screen 1,
+    * Off */
    video_driver_publish_window_displays(displays, 0);
    menu_setting_video_screen_display_values();
-   CHECK(string_is_equal(row->aux.values, "|main|both|off"));
+   CHECK(string_is_equal(row->aux.values, "|main|both|over:1|off"));
    CHECK(string_is_equal(menu->aux.values, "|"));
    /* A monitor literally named "main" is not offered */
    strlcpy(displays[1].name, VIDEO_WINDOW_DISPLAY_MAIN,
          sizeof(displays[1].name));
    video_driver_publish_window_displays(displays, 2);
    menu_setting_video_screen_display_values();
-   CHECK(string_is_equal(row->aux.values, "|main|DP-1|both|off"));
+   CHECK(string_is_equal(row->aux.values, "|main|DP-1|both|over:1|off"));
    CHECK(string_is_equal(menu->aux.values, "|DP-1"));
    /* Every slot listed and the one chosen gone: left is Off, right is
     * Auto, not the last monitor */
@@ -5583,6 +10780,32 @@ static void test_window_menu_monitors(void)
    }
    video_driver_publish_window_displays(NULL, 0);
    picked[0] = '\0';
+   window_test_end();
+}
+
+/* A display named as an Over value is not offered */
+static void test_display_offered_over(void)
+{
+   static video_window_display_t displays[2];
+   rarch_setting_t *row;
+   rarch_setting_t *menu;
+   load_fixture("");
+   row  = menu_setting_find_enum(MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY);
+   menu = menu_setting_find_enum(MENU_ENUM_LABEL_VIDEO_MENU_DISPLAY);
+   CHECK(row != NULL);
+   CHECK(menu != NULL);
+   if (!row || !menu)
+      return;
+   window_test_begin();
+   window_test_named(&displays[0], 1, true, "DP-1", "", 0);
+   window_test_named(&displays[1], 2, false, "over:1", "", 0);
+   displays[0].monitor = displays[1].monitor = true;
+   video_driver_publish_window_displays(displays, 2);
+   menu_setting_video_screen_display_values();
+   CHECK(string_is_equal(row->aux.values, "|main|DP-1|both|over:2|off"));
+   CHECK(string_is_equal(menu->aux.values, "|DP-1"));
+   video_driver_publish_window_displays(NULL, 0);
+   window_test_end();
 }
 
 /* OK on a row, as menu_action_handle_setting() presses it */
@@ -5631,8 +10854,8 @@ static void window_display_pick(file_list_t *list, size_t i)
             list->list[i].type, i, list->list[i].entry_idx);
 }
 
-/* OK on a display row: Auto, each display listed now, then Off; the
- * menu's row has no Off */
+/* OK on a display row: Auto, each display listed now, Over Screen 1,
+ * then Off; the menu's row has neither */
 static void test_window_menu_display_dropdown(void)
 {
    static video_window_display_t displays[2];
@@ -5659,18 +10882,22 @@ static void test_window_menu_display_dropdown(void)
    CHECK(menu_st->driver_ctx != NULL);
    if (!menu_st->driver_ctx)
       return;
+   window_test_begin();
 
-   /* Nothing published on the desktop: Auto, Main Window, Both and
-    * Off */
+   /* Nothing published on the desktop: Auto, Main Window, Both, Over
+    * Screen 1 and Off */
    video_driver_publish_window_displays(displays, 0);
    CHECK(window_display_ok(row) == 1);
-   CHECK(window_display_dropdown(&list, row) == 4);
-   if (list.size == 4)
+   CHECK(window_display_dropdown(&list, row) == 5);
+   if (list.size == 5)
    {
       CHECK(string_is_equal(list.list[0].path, "Auto"));
       CHECK(string_is_equal(list.list[1].path, "Main Window"));
       CHECK(string_is_equal(list.list[2].path, "Both"));
-      CHECK(string_is_equal(list.list[3].path, "OFF"));
+      CHECK(string_is_equal(list.list[3].path, "Over Screen 1"));
+      CHECK(string_is_equal(list.list[4].path, "OFF"));
+      window_display_pick(&list, 3);
+      CHECK(string_is_equal(picked, "over:1"));
       window_display_pick(&list, 1);
       CHECK(string_is_equal(picked, VIDEO_WINDOW_DISPLAY_MAIN));
       picked[0] = '\0';
@@ -5689,8 +10916,8 @@ static void test_window_menu_display_dropdown(void)
    video_driver_publish_window_displays(displays, 2);
    strlcpy(picked, "Screen-2", 64);
    CHECK(window_display_ok(row) == 1);
-   CHECK(window_display_dropdown(&list, row) == 5);
-   if (list.size == 5)
+   CHECK(window_display_dropdown(&list, row) == 6);
+   if (list.size == 6)
    {
       CHECK(string_is_equal(list.list[0].path, "Auto"));
       CHECK(string_is_equal(list.list[1].path,
@@ -5698,7 +10925,8 @@ static void test_window_menu_display_dropdown(void)
       CHECK(string_is_equal(list.list[2].path,
                "Display: Screen-2 (AYN 1240x1080)"));
       CHECK(string_is_equal(list.list[3].path, "Both"));
-      CHECK(string_is_equal(list.list[4].path, "OFF"));
+      CHECK(string_is_equal(list.list[4].path, "Over Screen 1"));
+      CHECK(string_is_equal(list.list[5].path, "OFF"));
       cbs = (menu_file_list_cbs_t*)list.list[2].actiondata;
       CHECK(cbs && cbs->checked);
       CHECK(string_is_equal(picked, "Screen-2"));
@@ -5706,7 +10934,7 @@ static void test_window_menu_display_dropdown(void)
       CHECK(string_is_equal(picked, "Built-in Screen"));
       window_display_pick(&list, 3);
       CHECK(string_is_equal(picked, VIDEO_WINDOW_DISPLAY_BOTH));
-      window_display_pick(&list, 4);
+      window_display_pick(&list, 5);
       CHECK(string_is_equal(picked, VIDEO_WINDOW_DISPLAY_OFF));
       window_display_pick(&list, 0);
       CHECK(!picked[0]);
@@ -5732,6 +10960,7 @@ static void test_window_menu_display_dropdown(void)
    picked[0] = '\0';
    settings->arrays.video_menu_display[0] = '\0';
    video_driver_publish_window_displays(displays, 0);
+   window_test_end();
 }
 
 /* Menu Follows, Menu Display and Notifications */
@@ -6083,14 +11312,32 @@ static void test_window_menu_list(void)
    CHECK(window_menu_index(&list, "video_stereo_settings")
          == (hs < list.size ? hs : gs) + 1);
    file_list_deinitialize(&list);
+   /* With the screens' windows a Display row says where its screen
+    * goes */
+#ifdef ANDROID
+   menu_cbs_sublabel_for_enum((enum msg_hash_enums)
+         (MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY + 7), 0, 0, s, sizeof(s));
+   CHECK(string_is_equal(s,
+            msg_hash_to_str(MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY)));
+#else
+   menu_cbs_sublabel_for_enum((enum msg_hash_enums)
+         (MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY + 7), 0, 0, s, sizeof(s));
+   CHECK(string_is_equal(s, msg_hash_to_str(
+            MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY_DESKTOP)));
+   menu_cbs_sublabel_for_enum((enum msg_hash_enums)
+         (MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY + 1), 0, 0, s, sizeof(s));
+   CHECK(string_is_equal(s, msg_hash_to_str(
+            MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY_DESKTOP)));
+#endif
 
+   /* The switch off: the Display rows alone */
    settings->bools.video_windows_enable = false;
    memset(&list, 0, sizeof(list));
    menu_displaylist_build_list(&list, settings,
          DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, false);
    CHECK(window_menu_has(&list, "video_windows_enable"));
    CHECK(!window_menu_has(&list, "video_screen2_window_mode"));
-   CHECK(!window_menu_has(&list, "video_screen2_display"));
+   CHECK(window_menu_has(&list, "video_screen2_display"));
    CHECK(!window_menu_has(&list, "video_screen2_settings"));
    CHECK(!window_menu_has(&list, "video_screen_windows_restore"));
    CHECK(!window_menu_has(&list, "video_blank_unused_screens"));
@@ -6109,20 +11356,11 @@ static void test_window_menu_list(void)
          0, 0, s, sizeof(s));
    CHECK(string_is_equal(s,
             msg_hash_to_str(MENU_ENUM_SUBLABEL_VIDEO_NOTIFICATIONS_WINDOW)));
-#ifdef ANDROID
-   menu_cbs_sublabel_for_enum((enum msg_hash_enums)
-         (MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY + 7), 0, 0, s, sizeof(s));
-   CHECK(string_is_equal(s,
-            msg_hash_to_str(MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY)));
-#else
    menu_cbs_sublabel_for_enum((enum msg_hash_enums)
          (MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY + 7), 0, 0, s, sizeof(s));
    CHECK(string_is_equal(s, msg_hash_to_str(
-            MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY_DESKTOP)));
-   menu_cbs_sublabel_for_enum((enum msg_hash_enums)
-         (MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY + 1), 0, 0, s, sizeof(s));
-   CHECK(string_is_equal(s, msg_hash_to_str(
-            MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY_DESKTOP)));
+            MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY_SHOWN)));
+#ifndef ANDROID
    menu_cbs_sublabel_for_enum((enum msg_hash_enums)
          (MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS + 7), 0, 0, s, sizeof(s));
    CHECK(string_is_equal(s, msg_hash_to_str(
@@ -6939,6 +12177,59 @@ static void test_window_menu_rows_redraw(void)
    settings->bools.video_screen_window_pos_set[1] = false;
 }
 
+/* A views core's page lists its draw rows above the window rows; a
+ * first size still lists X and Y */
+static void test_window_menu_rows_core(void)
+{
+   struct menu_state *menu_st         = menu_state_get_ptr();
+   gfx_display_t *p_disp              = disp_get_ptr();
+   const menu_ctx_driver_t *saved_ctx = menu_st->driver_ctx;
+   menu_handle_t *saved_menu          = menu_st->driver_data;
+   menu_list_t *saved_list            = menu_st->entries.list;
+   size_t saved_selection             = menu_st->selection_ptr;
+   uint16_t saved_menu_flags          = menu_st->flags;
+   uint8_t saved_disp_flags           = p_disp->flags;
+   const video_screen_prefs_t *prefs  = &video_state_get_ptr()->screen_prefs;
+   file_list_t *shown                 = &window_menu_shown;
+   bool redraw, refresh;
+   load_fixture("");
+   screens_test_core();
+   window_test_begin();
+   window_test_run();
+   CHECK(prefs->in_use);
+   menu_setting_video_screen_windows_moved();
+
+   window_menu_open();
+   window_menu_go(msg_hash_to_str(
+            MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS));
+   window_menu_press(MENU_ACTION_OK);
+   window_menu_go("video_screen2_settings");
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SETTINGS_LIST));
+   CHECK(window_menu_index(shown, "video_screen2_filter")
+         < window_menu_index(shown, "video_screen2_window_fullscreen"));
+   CHECK(window_menu_has(shown, "video_screen2_window_height"));
+   CHECK(!window_menu_has(shown, "video_screen2_window_x"));
+
+   window_menu_rows_drag("video_screen2_display", 1, &redraw, &refresh);
+   CHECK(redraw && refresh);
+   CHECK(prefs->values[1].window_dims == VIDEO_SCALE_PACK(640, 481));
+   CHECK(window_menu_has(shown, "video_screen2_window_x"));
+
+   file_list_deinitialize(&window_menu_stack);
+   file_list_deinitialize(&window_menu_shown);
+   memset(&window_menu_stack, 0, sizeof(window_menu_stack));
+   memset(&window_menu_shown, 0, sizeof(window_menu_shown));
+   window_test_end();
+   screens_test_core_done();
+   menu_st->driver_ctx    = saved_ctx;
+   menu_st->driver_data   = saved_menu;
+   menu_st->entries.list  = saved_list;
+   menu_st->selection_ptr = saved_selection;
+   menu_st->flags         = saved_menu_flags;
+   p_disp->flags          = saved_disp_flags;
+}
+
 /* Game Screens lists a row a screen, Screen N, showing its Display; OK
  * opens the screen's page: its Display, and its window rows under short
  * labels while it has a window of its own; a page past the core's
@@ -7103,6 +12394,2595 @@ static void test_window_menu_screen_page(void)
    menu_st->flags         = saved_menu_flags;
 #endif
 }
+
+/* Screen @screen's row in Game Screens, labelled as the list draws it */
+static void window_menu_screen_row(unsigned screen, char *s, size_t len)
+{
+#ifdef ANDROID
+   enum msg_hash_enums row = MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY;
+#else
+   enum msg_hash_enums row = MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS;
+#endif
+   menu_file_list_cbs_t cbs;
+   struct item_file item;
+   file_list_t list;
+   memset(&cbs, 0, sizeof(cbs));
+   memset(&item, 0, sizeof(item));
+   memset(&list, 0, sizeof(list));
+   cbs.enum_idx    = (enum msg_hash_enums)(row + screen);
+   item.actiondata = &cbs;
+   list.list       = &item;
+   list.capacity   = 1;
+   list.size       = 1;
+   *s              = '\0';
+   menu_cbs_init_bind_label(&cbs, "", "", 0, 0);
+   CHECK(cbs.action_label != NULL);
+   if (cbs.action_label)
+      cbs.action_label(&list, 0, 0, "", "", s, len);
+}
+
+#ifndef ANDROID
+/* The title of screen @screen's page */
+static void window_menu_page_title(unsigned screen, char *s, size_t len)
+{
+   const char *label = msg_hash_to_str(
+         MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SETTINGS_LIST);
+   menu_file_list_cbs_t cbs;
+   char path[64];
+   snprintf(path, sizeof(path), msg_hash_to_str(
+            MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS), screen + 1);
+   memset(&cbs, 0, sizeof(cbs));
+   *s = '\0';
+   menu_cbs_init_bind_title(&cbs, path, label, 0, 0);
+   CHECK(cbs.action_get_title != NULL);
+   if (cbs.action_get_title)
+      cbs.action_get_title(path, label, 0, s, len);
+}
+#endif
+
+/* The rows, a page's title and Menu Follows name the screens as the
+ * core does, and as RetroArch does once content closes */
+static void test_window_menu_screen_names(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   settings_t *settings = config_get_ptr();
+   struct retro_video_views map;
+   rarch_setting_t *follows;
+   char s[64];
+
+   load_fixture("");
+   follows = menu_setting_find_enum(MENU_ENUM_LABEL_VIDEO_MENU_FOLLOWS);
+   CHECK(follows != NULL);
+   if (!follows)
+      return;
+   screens_test_full(&map, views, screens);
+   CHECK(video_driver_set_views(&map));
+   window_menu_screen_row(2, s, sizeof(s));
+   CHECK(string_is_equal(s, "VMU A1"));
+   window_menu_screen_row(0, s, sizeof(s));
+   CHECK(string_is_equal(s, "Top"));
+#ifndef ANDROID
+   window_menu_page_title(2, s, sizeof(s));
+   CHECK(string_is_equal(s, "VMU A1"));
+#endif
+   settings->uints.video_menu_follows = 1;
+   follows->actions->repr(follows, s, sizeof(s));
+   CHECK(string_is_equal(s, "Bottom"));
+
+   video_driver_clear_views();
+   window_menu_screen_row(2, s, sizeof(s));
+   CHECK(string_is_equal(s, "Screen 3"));
+#ifndef ANDROID
+   window_menu_page_title(2, s, sizeof(s));
+   CHECK(string_is_equal(s, "Screen 3"));
+#endif
+   follows->actions->repr(follows, s, sizeof(s));
+   CHECK(string_is_equal(s, "Game Screen 2"));
+   settings->uints.video_menu_follows = 0;
+}
+
+/* The label screen @screen's row @first draws */
+static void screen_menu_row_label(enum msg_hash_enums first, unsigned screen,
+      char *s, size_t len)
+{
+   menu_file_list_cbs_t cbs;
+   struct item_file item;
+   file_list_t list;
+   memset(&cbs, 0, sizeof(cbs));
+   memset(&item, 0, sizeof(item));
+   memset(&list, 0, sizeof(list));
+   cbs.enum_idx    = (enum msg_hash_enums)(first + screen);
+   item.actiondata = &cbs;
+   list.list       = &item;
+   list.capacity   = 1;
+   list.size       = 1;
+   *s              = '\0';
+   menu_cbs_init_bind_label(&cbs, "", "", 0, 0);
+   CHECK(cbs.action_label != NULL);
+   if (cbs.action_label)
+      cbs.action_label(&list, 0, 0, "", "", s, len);
+}
+
+/* A screen's Display row, labelled as a list draws it */
+static void screen_menu_display_label(unsigned screen, char *s, size_t len)
+{
+   screen_menu_row_label(MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY, screen, s,
+         len);
+}
+
+/* The value @row draws in a list, found before any candidate went in:
+ * a lookup reads the row again */
+static void screen_menu_row_value(rarch_setting_t *row, char *s, size_t len)
+{
+   menu_file_list_cbs_t cbs;
+   struct item_file item;
+   file_list_t list;
+   char s2[64];
+   unsigned w = 0;
+   memset(&cbs, 0, sizeof(cbs));
+   memset(&item, 0, sizeof(item));
+   memset(&list, 0, sizeof(list));
+   cbs.enum_idx    = row->enum_idx;
+   cbs.setting     = row;
+   item.actiondata = &cbs;
+   list.list       = &item;
+   list.capacity   = 1;
+   list.size       = 1;
+   *s              = '\0';
+   menu_cbs_init_bind_get_string_representation(&cbs, "", "", 0, 0, 0);
+   CHECK(cbs.action_get_value != NULL);
+   if (cbs.action_get_value)
+      cbs.action_get_value(&list, &w, 0, 0, "", s, len, "", s2,
+            sizeof(s2));
+}
+
+/* Game Screens, as the menu lists it */
+static void screen_menu_list(file_list_t *list)
+{
+   memset(list, 0, sizeof(*list));
+   menu_displaylist_build_list(list, config_get_ptr(),
+         DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, false);
+}
+
+/* A views core drawn by the test driver with the screens' windows off:
+ * "Top", and "VMU A1", which the core hides */
+static void screen_menu_begin(struct retro_video_views *map,
+      struct retro_video_view *views, struct retro_video_screen *screens)
+{
+   load_fixture("");
+   screens_test_core();
+   window_test_begin();
+   config_get_ptr()->bools.video_windows_enable = false;
+   screens_test_map(map, views, screens, RETRO_VIDEO_SCREEN_SHOW_HIDDEN,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   screens[1].name = "VMU A1";
+   CHECK(video_driver_set_views(map));
+   window_test_run();
+}
+
+static void screen_menu_end(void)
+{
+   window_test_end();
+   screens_test_core_done();
+}
+
+/* With the screens' windows off Game Screens lists a Display row a
+ * screen: Auto, Over the other screen and Off, named as the core names
+ * the screen, and a choice is this core's alone */
+static void test_screen_menu_basic_rows(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   file_list_t list;
+   rarch_setting_t *row;
+   char s[256];
+   settings_t *settings              = config_get_ptr();
+   const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   const unsigned display            =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY);
+   screen_menu_begin(&map, views, screens);
+   screen_menu_list(&list);
+   CHECK(window_menu_has(&list, "video_windows_enable"));
+   CHECK(window_menu_index(&list, "video_screen1_integer") + 1
+         == window_menu_index(&list, "video_screen2_display"));
+   CHECK(window_menu_has(&list, "video_screen2_display"));
+   CHECK(!window_menu_has(&list, "video_screen3_display"));
+   CHECK(!window_menu_has(&list, "video_screen1_settings"));
+   file_list_deinitialize(&list);
+   screen_menu_display_label(0, s, sizeof(s));
+   CHECK(string_is_equal(s, "Top"));
+   screen_menu_display_label(1, s, sizeof(s));
+   CHECK(string_is_equal(s, "VMU A1"));
+   menu_value("video_screen1_display", "Auto");
+   menu_value("video_screen2_display", "OFF (core default)");
+   row = menu_setting_find("video_screen2_display");
+   CHECK(row != NULL);
+   if (row)
+   {
+      CHECK(string_is_equal(row->aux.values, "|over:1|off"));
+      /* A candidate a dropdown writes in is not what a list draws */
+      strlcpy(row->value.target.string, "over:1", row->size);
+      menu_setting_video_screen_display_repr(1, s, sizeof(s));
+      CHECK(string_is_equal(s, "OFF (core default)"));
+      screen_menu_row_value(row, s, sizeof(s));
+      CHECK(string_is_equal(s, "OFF (core default)"));
+      strlcpy(row->value.target.string, VIDEO_WINDOW_DISPLAY_OFF,
+            row->size);
+   }
+   menu_cbs_sublabel_for_enum((enum msg_hash_enums)
+         (MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY + 1), 0, 0, s, sizeof(s));
+   CHECK(string_is_equal(s, "Off leaves this game screen out. Over draws "
+            "it in a corner of another game screen. Auto shows it; until "
+            "you choose, a core can hide it. Chosen while a core runs, it "
+            "is kept for that core."));
+
+   settings->flags &= ~SETTINGS_FLG_MODIFIED;
+   menu_action("video_screen1_display", MENU_ACTION_RIGHT);
+   menu_value("video_screen1_display", "Over VMU A1");
+   menu_action("video_screen1_display", MENU_ACTION_RIGHT);
+   menu_value("video_screen1_display", "OFF");
+   CHECK(prefs->set[0] == display);
+   CHECK(string_is_equal(prefs->values[0].display,
+            VIDEO_WINDOW_DISPLAY_OFF));
+   CHECK(!settings->arrays.video_screen_display[0][0]);
+   CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED));
+   window_test_run();
+   CHECK(window_test_placements() == 0);
+   CHECK(window_test_seen_views.left_out == 0x3u);
+   menu_action("video_screen1_display", MENU_ACTION_RIGHT);
+   menu_value("video_screen1_display", "Auto");
+   CHECK(prefs->set[0] == display && !prefs->values[0].display[0]);
+   window_test_run();
+   CHECK(window_test_placements() == 1);
+   /* Left from Auto is Off too */
+   menu_action("video_screen1_display", MENU_ACTION_LEFT);
+   menu_value("video_screen1_display", "OFF");
+   screen_menu_end();
+}
+
+/* A choice beats the core's default, and Start brings the default back */
+static void test_screen_menu_core_default_start(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   settings_t *settings              = config_get_ptr();
+   const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   screen_menu_begin(&map, views, screens);
+   CHECK(window_test_placements() == 1);
+   menu_action("video_screen2_display", MENU_ACTION_RIGHT);
+   menu_value("video_screen2_display", "Auto");
+   CHECK(prefs->set[1] == VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY));
+   CHECK(!prefs->values[1].display[0]);
+   window_test_run();
+   CHECK(window_test_placements() == 2);
+   CHECK(window_test_seen_views.left_out == 0u);
+   menu_action("video_screen2_display", MENU_ACTION_START);
+   menu_value("video_screen2_display", "OFF (core default)");
+   CHECK(!prefs->set[1]);
+   CHECK(!settings->arrays.video_screen_display[1][0]);
+   window_test_run();
+   CHECK(window_test_placements() == 1);
+   screen_menu_end();
+}
+
+/* The list OK opens: Auto, Over Top and Off, the core's default marked;
+ * a pick is this core's, and picking the default it already has is no
+ * choice */
+static void test_screen_menu_dropdown(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_screen_values_t values;
+   file_list_t list;
+   menu_file_list_cbs_t *cbs;
+   rarch_setting_t *row;
+   unsigned i;
+   settings_t *settings              = config_get_ptr();
+   struct menu_state *menu_st        = menu_state_get_ptr();
+   const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   const unsigned display            =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY);
+   screen_menu_begin(&map, views, screens);
+   /* menu_entries_clear() wants a menu driver: the null one */
+   for (i = 0; menu_ctx_drivers[i]; i++)
+      if (string_is_equal(menu_ctx_drivers[i]->ident, "null"))
+         menu_st->driver_ctx = menu_ctx_drivers[i];
+   row = menu_setting_find("video_screen2_display");
+   CHECK(row != NULL && menu_st->driver_ctx != NULL);
+   if (row && menu_st->driver_ctx)
+   {
+      CHECK(window_display_ok(row) == 1);
+      CHECK(window_display_dropdown(&list, row) == 3);
+      if (list.size == 3)
+      {
+         CHECK(string_is_equal(list.list[0].path, "Auto"));
+         CHECK(string_is_equal(list.list[1].path, "Over Top"));
+         CHECK(string_is_equal(list.list[2].path, "OFF (core default)"));
+         cbs = (menu_file_list_cbs_t*)list.list[2].actiondata;
+         CHECK(cbs && cbs->checked);
+         window_display_pick(&list, 2);
+         CHECK(!prefs->set[1]);
+         window_display_pick(&list, 0);
+         CHECK(prefs->set[1] == display && !prefs->values[1].display[0]);
+      }
+      file_list_deinitialize(&list);
+      CHECK(window_display_dropdown(&list, row) == 3);
+      if (list.size == 3)
+      {
+         CHECK(string_is_equal(list.list[2].path, "OFF"));
+         cbs = (menu_file_list_cbs_t*)list.list[0].actiondata;
+         CHECK(cbs && cbs->checked);
+         window_display_pick(&list, 2);
+         CHECK(prefs->set[1] == display);
+         CHECK(string_is_equal(prefs->values[1].display,
+                  VIDEO_WINDOW_DISPLAY_OFF));
+      }
+      file_list_deinitialize(&list);
+      menu_value("video_screen2_display", "OFF");
+      CHECK(!settings->arrays.video_screen_display[1][0]);
+      /* A value changed since the row was drawn: OK lists from it */
+      memset(&values, 0, sizeof(values));
+      video_driver_screen_set(1, display, &values);
+      CHECK(window_display_ok(row) == 1);
+      CHECK(window_display_dropdown(&list, row) == 3);
+      if (list.size == 3)
+      {
+         CHECK(string_is_equal(list.list[0].path, "Auto"));
+         CHECK(string_is_equal(list.list[2].path, "OFF"));
+         cbs = (menu_file_list_cbs_t*)list.list[0].actiondata;
+         CHECK(cbs && cbs->checked);
+      }
+      file_list_deinitialize(&list);
+      menu_value("video_screen2_display", "Auto");
+   }
+   menu_st->driver_ctx = NULL;
+   screen_menu_end();
+}
+
+/* A Display row left listed follows a core's default as it comes and
+ * goes, as the menu iterates; a candidate value put in the row is
+ * labelled as itself */
+static void test_screen_menu_row_follows(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_screen_values_t values;
+   rarch_setting_t *row;
+   char s[64];
+   screen_menu_begin(&map, views, screens);
+   row = menu_setting_find("video_screen2_display");
+   CHECK(row != NULL && row->actions->repr != NULL);
+   if (row && row->actions->repr)
+   {
+      row->actions->repr(row, s, sizeof(s));
+      CHECK(string_is_equal(s, "OFF (core default)"));
+      screens[1].show = RETRO_VIDEO_SCREEN_SHOW_SHOWN;
+      CHECK(video_driver_set_views(&map));
+      window_test_run();
+      menu_setting_video_screens_shown();
+      row->actions->repr(row, s, sizeof(s));
+      CHECK(string_is_equal(s, "Auto"));
+      screens[1].show = RETRO_VIDEO_SCREEN_SHOW_HIDDEN;
+      CHECK(video_driver_set_views(&map));
+      window_test_run();
+      menu_setting_video_screens_shown();
+      row->actions->repr(row, s, sizeof(s));
+      CHECK(string_is_equal(s, "OFF (core default)"));
+      row->value.target.string[0] = '\0';
+      row->actions->repr(row, s, sizeof(s));
+      CHECK(string_is_equal(s, "Auto"));
+      CHECK(!row->value.target.string[0]);
+      strlcpy(row->value.target.string, VIDEO_WINDOW_DISPLAY_OFF, row->size);
+      row->actions->repr(row, s, sizeof(s));
+      CHECK(string_is_equal(s, "OFF (core default)"));
+      /* A row the user stepped follows a later write too */
+      menu_action("video_screen2_display", MENU_ACTION_RIGHT);
+      row->actions->repr(row, s, sizeof(s));
+      CHECK(string_is_equal(s, "Auto"));
+      memset(&values, 0, sizeof(values));
+      strlcpy(values.display, VIDEO_WINDOW_DISPLAY_OFF,
+            sizeof(values.display));
+      video_driver_screen_set(1,
+            VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY), &values);
+      menu_setting_video_screens_shown();
+      row->actions->repr(row, s, sizeof(s));
+      CHECK(string_is_equal(s, "OFF"));
+   }
+   screen_menu_end();
+}
+
+/* With no content the rows are listed too, and edit the global values */
+static void test_screen_menu_no_content_rows(void)
+{
+   file_list_t list;
+   rarch_setting_t *row;
+   settings_t *settings              = config_get_ptr();
+   const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   load_fixture("");
+   screens_test_core_done();
+   screen_menu_list(&list);
+   CHECK(window_menu_has(&list, "video_screen1_display"));
+   CHECK(window_menu_has(&list, "video_screen2_display"));
+   CHECK(!window_menu_has(&list, "video_screen3_display"));
+   file_list_deinitialize(&list);
+   row = menu_setting_find("video_screen2_display");
+   CHECK(row != NULL);
+   if (row)
+      CHECK(string_is_equal(row->aux.values, "|over:1|off"));
+   settings->flags &= ~SETTINGS_FLG_MODIFIED;
+   menu_action("video_screen2_display", MENU_ACTION_LEFT);
+   CHECK(string_is_equal(settings->arrays.video_screen_display[1],
+            VIDEO_WINDOW_DISPLAY_OFF));
+   CHECK(settings->flags & SETTINGS_FLG_MODIFIED);
+   CHECK(!prefs->set[1] && !prefs->dirty);
+   menu_value("video_screen2_display", "OFF");
+   menu_action("video_screen2_display", MENU_ACTION_START);
+   CHECK(!settings->arrays.video_screen_display[1][0]);
+   CHECK(!prefs->set[1] && !prefs->dirty);
+   menu_value("video_screen2_display", "Auto");
+   /* A value from the screens' windows: right is Auto, left is Off */
+   strlcpy(settings->arrays.video_screen_display[1], "DP-1",
+         sizeof(settings->arrays.video_screen_display[1]));
+   menu_value("video_screen2_display", "Display: DP-1");
+   menu_action("video_screen2_display", MENU_ACTION_LEFT);
+   CHECK(string_is_equal(settings->arrays.video_screen_display[1],
+            VIDEO_WINDOW_DISPLAY_OFF));
+   strlcpy(settings->arrays.video_screen_display[1],
+         VIDEO_WINDOW_DISPLAY_MAIN,
+         sizeof(settings->arrays.video_screen_display[1]));
+   menu_action("video_screen2_display", MENU_ACTION_RIGHT);
+   CHECK(!settings->arrays.video_screen_display[1][0]);
+}
+
+/* A core that sends no views has no screens to list */
+static void test_screen_menu_no_views_core(void)
+{
+   file_list_t list;
+   load_fixture("");
+   screens_test_core();
+   screen_menu_list(&list);
+   CHECK(window_menu_has(&list, "video_screen_layout"));
+   CHECK(!window_menu_has(&list, "video_screen1_display"));
+   CHECK(!window_menu_has(&list, "video_screen2_display"));
+   file_list_deinitialize(&list);
+   screens_test_core_done();
+}
+
+/* A views core's window rows write its store, and Start clears its
+ * entries */
+static void test_screen_menu_window_rows_per_core(void)
+{
+#ifndef ANDROID
+   file_list_t list;
+   unsigned tries;
+   settings_t *settings              = config_get_ptr();
+   const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   const unsigned size               =
+        VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_WIDTH)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_HEIGHT);
+   const unsigned place              =
+        VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_X)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_POS_SET);
+   const unsigned y                  =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_Y);
+   const unsigned fullscreen         =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_FULLSCREEN);
+   load_fixture("");
+   screens_test_core();
+   window_test_begin();
+   window_test_run();
+   CHECK(prefs->in_use);
+   memset(&list, 0, sizeof(list));
+   window_menu_page_build(&list, 1);
+   CHECK(window_menu_has(&list, "video_screen2_window_width"));
+   file_list_deinitialize(&list);
+   settings->flags &= ~SETTINGS_FLG_MODIFIED;
+
+   menu_action("video_screen2_window_width", MENU_ACTION_RIGHT);
+   CHECK(prefs->set[1] == size);
+   CHECK(prefs->values[1].window_dims == VIDEO_SCALE_PACK(640, 480));
+   CHECK(settings->uints.video_screen_window_dims[1] == 0);
+   menu_value("video_screen2_window_width", "640");
+   menu_value("video_screen2_window_height", "480");
+   memset(&list, 0, sizeof(list));
+   window_menu_page_build(&list, 1);
+   CHECK(window_menu_has(&list, "video_screen2_window_x"));
+   file_list_deinitialize(&list);
+
+   menu_action("video_screen2_window_x", MENU_ACTION_RIGHT);
+   CHECK(prefs->set[1] == (size | place));
+   CHECK(VIDEO_POS_X(prefs->values[1].window_pos) == 10);
+   CHECK(prefs->values[1].window_pos_set);
+   CHECK(settings->uints.video_screen_window_pos[1] == 0);
+   CHECK(!settings->bools.video_screen_window_pos_set[1]);
+   menu_value("video_screen2_window_x", "10");
+   menu_action("video_screen2_window_y", MENU_ACTION_RIGHT);
+   CHECK(prefs->set[1] == (size | place | y));
+   menu_action("video_screen2_window_x", MENU_ACTION_START);
+   CHECK(prefs->set[1] == size);
+   menu_value("video_screen2_window_x", "Auto");
+
+   menu_action("video_screen2_window_fullscreen", MENU_ACTION_OK);
+   CHECK(prefs->set[1] == (size | fullscreen));
+   CHECK(prefs->values[1].window_fullscreen);
+   CHECK(!settings->bools.video_screen_window_fullscreen[1]);
+   menu_value("video_screen2_window_fullscreen", "ON");
+   menu_action("video_screen2_window_fullscreen", MENU_ACTION_START);
+   CHECK(prefs->set[1] == size);
+   menu_value("video_screen2_window_fullscreen", "OFF");
+   menu_action("video_screen2_window_height", MENU_ACTION_START);
+   CHECK(!prefs->set[1]);
+   menu_value("video_screen2_window_width", "Auto");
+
+   /* The page follows this core's Display: none for the main window */
+   for (tries = 0; tries < 4 && !string_is_equal(prefs->values[1].display,
+            VIDEO_WINDOW_DISPLAY_MAIN); tries++)
+      menu_action("video_screen2_display", MENU_ACTION_RIGHT);
+   CHECK(string_is_equal(prefs->values[1].display,
+            VIDEO_WINDOW_DISPLAY_MAIN));
+   CHECK(!settings->arrays.video_screen_display[1][0]);
+   memset(&list, 0, sizeof(list));
+   window_menu_page_build(&list, 1);
+   CHECK(window_menu_has(&list, "video_screen2_display"));
+   CHECK(!window_menu_has(&list, "video_screen2_window_fullscreen"));
+   file_list_deinitialize(&list);
+   CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED));
+   window_test_end();
+   screens_test_core_done();
+#endif
+}
+
+/* The Display row is "Display" on a screen's page and the screen
+ * itself in Game Screens */
+static void test_screen_menu_page_label(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   char s[64];
+   load_fixture("");
+   window_test_begin();
+#ifndef ANDROID
+   screen_menu_display_label(1, s, sizeof(s));
+   CHECK(string_is_equal(s, "Display"));
+#endif
+   config_get_ptr()->bools.video_windows_enable = false;
+   screen_menu_display_label(1, s, sizeof(s));
+   CHECK(string_is_equal(s, "Screen 2"));
+   screens_test_full(&map, views, screens);
+   CHECK(video_driver_set_views(&map));
+   screen_menu_display_label(1, s, sizeof(s));
+   CHECK(string_is_equal(s, "Bottom"));
+   window_test_end();
+}
+
+/* Screen 1's row offers Over Top between Auto and Off: a pick is this
+ * core's, and the next frame draws the inset */
+static void test_screen_menu_over_values(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   rarch_setting_t *row;
+   const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   const unsigned display            =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY);
+   load_fixture("");
+   screens_test_core();
+   window_test_begin();
+   config_get_ptr()->bools.video_windows_enable = false;
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   screens[1].size = 0.0f;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   CHECK(prefs->in_use);
+   menu_setting_video_screen_display_values();
+   row = menu_setting_find("video_screen2_display");
+   CHECK(row != NULL);
+   if (row)
+      CHECK(string_is_equal(row->aux.values, "|over:1|off"));
+   menu_action("video_screen2_display", MENU_ACTION_RIGHT);
+   menu_value("video_screen2_display", "Over Top");
+   CHECK(prefs->set[1] == display);
+   CHECK(string_is_equal(prefs->values[1].display, "over:1"));
+   window_test_run();
+   CHECK(screens_test_inset());
+   CHECK(window_test_seen_views.over == 0x2u);
+   /* Now an inset, screen 1 is no base for screen 0 */
+   menu_setting_video_screen_display_values();
+   row = menu_setting_find("video_screen1_display");
+   CHECK(row != NULL);
+   if (row)
+      CHECK(string_is_equal(row->aux.values, "|off"));
+   menu_action("video_screen2_display", MENU_ACTION_RIGHT);
+   menu_value("video_screen2_display", "OFF");
+   menu_action("video_screen2_display", MENU_ACTION_LEFT);
+   menu_value("video_screen2_display", "Over Top");
+   menu_action("video_screen2_display", MENU_ACTION_LEFT);
+   menu_value("video_screen2_display", "Auto");
+   CHECK(prefs->set[1] == display && !prefs->values[1].display[0]);
+   screen_menu_end();
+}
+
+/* A core's Over reads as the Over value it resolves to, marked as the
+ * core's; a choice reads unmarked, and Start brings the mark back */
+static void test_screen_menu_over_core_default(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   load_fixture("");
+   screens_test_core();
+   window_test_begin();
+   config_get_ptr()->bools.video_windows_enable = false;
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_OVER,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   menu_value("video_screen2_display", "Over Top (core default)");
+   menu_action("video_screen2_display", MENU_ACTION_RIGHT);
+   menu_value("video_screen2_display", "OFF");
+   menu_action("video_screen2_display", MENU_ACTION_LEFT);
+   menu_value("video_screen2_display", "Over Top");
+   menu_action("video_screen2_display", MENU_ACTION_START);
+   menu_value("video_screen2_display", "Over Top (core default)");
+   screen_menu_end();
+}
+
+/* A screen drawn over another is no base to offer */
+static void test_screen_menu_over_offer(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   rarch_setting_t *row;
+   load_fixture("");
+   screens_test_core();
+   window_test_begin();
+   config_get_ptr()->bools.video_windows_enable = false;
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_OVER,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   CHECK(video_state_get_ptr()->views_core.over == 0x2u);
+   menu_setting_video_screen_display_values();
+   row = menu_setting_find("video_screen1_display");
+   CHECK(row != NULL);
+   if (row)
+      CHECK(string_is_equal(row->aux.values, "|off"));
+   row = menu_setting_find("video_screen2_display");
+   CHECK(row != NULL);
+   if (row)
+      CHECK(string_is_equal(row->aux.values, "|over:1|off"));
+   screen_menu_end();
+}
+
+/* With no content each row offers every other screen, and edits the
+ * global value */
+static void test_screen_menu_over_no_content(void)
+{
+   rarch_setting_t *row;
+   settings_t *settings              = config_get_ptr();
+   const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   load_fixture("");
+   screens_test_core_done();
+   video_driver_clear_views();
+   menu_setting_video_screen_display_values();
+   row = menu_setting_find("video_screen1_display");
+   CHECK(row != NULL);
+   if (row)
+      CHECK(string_is_equal(row->aux.values, "|over:2|off"));
+   row = menu_setting_find("video_screen2_display");
+   CHECK(row != NULL);
+   if (row)
+      CHECK(string_is_equal(row->aux.values, "|over:1|off"));
+   menu_action("video_screen2_display", MENU_ACTION_RIGHT);
+   CHECK(string_is_equal(settings->arrays.video_screen_display[1],
+            "over:1"));
+   CHECK(!prefs->set[1] && !prefs->dirty);
+   menu_value("video_screen2_display", "Over Screen 1");
+   menu_action("video_screen2_display", MENU_ACTION_START);
+   CHECK(!settings->arrays.video_screen_display[1][0]);
+}
+
+/* How many of Corner, Size and Opacity follow Game Screen @screen + 1's
+ * Display row in @list, in that order; -1 for one listed elsewhere */
+static int screen_menu_inset_rows(const file_list_t *list, unsigned screen)
+{
+   static const char *const rows[] = { "corner", "size", "opacity" };
+   char name[64];
+   size_t at;
+   unsigned r;
+   int count = 0;
+   snprintf(name, sizeof(name), "video_screen%u_display", screen + 1);
+   at = window_menu_index(list, name);
+   for (r = 0; r < ARRAY_SIZE(rows); r++)
+   {
+      size_t i;
+      snprintf(name, sizeof(name), "video_screen%u_%s", screen + 1, rows[r]);
+      i = window_menu_index(list, name);
+      if (i == list->size)
+         continue;
+      if (at == list->size || i != at + 1 + r)
+         return -1;
+      count++;
+   }
+   return count;
+}
+
+/* The inset the last frame drew is @size of its base's height, to the
+ * pixel */
+static bool screens_test_inset_size(float size)
+{
+   const video_views_layout_t *l = &window_test_seen_layout;
+   float want;
+   float got;
+   if (l->num_placements != 2)
+      return false;
+   want = size * (float)VIDEO_SCALE_H(l->placements[0].dst.dims);
+   got  = (float)VIDEO_SCALE_H(l->placements[1].dst.dims);
+   return l->placements[1].flags == VIDEO_VIEWS_PLACEMENT_INSET
+      && got > want - 1.0f && got < want + 1.0f;
+}
+
+/* Screen 1 drawn over screen 0: its Corner, Size and Opacity follow its
+ * Display row, the core's values marked; a step is this core's and sizes
+ * the next frame's inset, and Start brings the core's value back */
+static void test_screen_menu_inset_rows(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   file_list_t list;
+   settings_t *settings              = config_get_ptr();
+   const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   load_fixture("");
+   screens_test_core();
+   window_test_begin();
+   settings->bools.video_windows_enable = false;
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_OVER,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   screens[1].anchor = RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT;
+   screens[1].size   = 0.25f;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   CHECK(prefs->in_use);
+   CHECK(video_state_get_ptr()->views_core.over == 0x2u);
+   screen_menu_list(&list);
+   CHECK(screen_menu_inset_rows(&list, 1) == 3);
+   CHECK(screen_menu_inset_rows(&list, 0) == 0);
+   file_list_deinitialize(&list);
+   menu_value("video_screen2_corner", "Bottom Right (core default)");
+   menu_value("video_screen2_size", "25% (core default)");
+   menu_value("video_screen2_opacity", "Default (100%)");
+   menu_action("video_screen2_size", MENU_ACTION_RIGHT);
+   menu_value("video_screen2_size", "30%");
+   CHECK(prefs->set[1] == VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE));
+   CHECK(prefs->values[1].size == 30);
+   CHECK(settings->uints.video_screen_size[1] == 0);
+   window_test_run();
+   CHECK(window_test_seen_views.over == 0x2u);
+   CHECK(window_test_seen_views.size[1] == 0.30f);
+   CHECK(screens_test_inset_size(0.30f));
+   menu_action("video_screen2_size", MENU_ACTION_START);
+   menu_value("video_screen2_size", "25% (core default)");
+   CHECK(!prefs->set[1]);
+   screen_menu_end();
+}
+
+/* An image screen's Display row has its name and it is offered as a
+ * base; drawn over Top it has Corner, Size and Opacity rows, which stay
+ * while IMAGES is unset */
+static void test_screen_menu_image_rows(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   static struct retro_video_screen_image image;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   struct retro_video_views map;
+   file_list_t list;
+   rarch_setting_t *row;
+   char s[256];
+   load_fixture("");
+   screens_test_core();
+   window_test_begin();
+   config_get_ptr()->bools.video_windows_enable = false;
+   video_st->views_images = true;
+   screens_test_dsi_small(&map, views, screens, &image);
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   screen_menu_display_label(2, s, sizeof(s));
+   CHECK(string_is_equal(s, "VMU"));
+   menu_setting_video_screen_display_values();
+   row = menu_setting_find("video_screen1_display");
+   CHECK(row != NULL);
+   if (row)
+      CHECK(string_is_equal(row->aux.values, "|over:2|over:3|off"));
+   menu_action("video_screen3_display", MENU_ACTION_RIGHT);
+   menu_value("video_screen3_display", "Over Top");
+   screen_menu_list(&list);
+   CHECK(window_menu_has(&list, "video_screen3_display"));
+   CHECK(screen_menu_inset_rows(&list, 2) == 3);
+   file_list_deinitialize(&list);
+   window_test_run();
+   CHECK(screens_test_image_placed(2, VIDEO_VIEWS_PLACEMENT_INSET) == 1);
+
+   video_st->views_images = false;
+   window_test_run();
+   CHECK(!screens_test_image_placed(2, 0));
+   screen_menu_list(&list);
+   CHECK(window_menu_has(&list, "video_screen3_display"));
+   CHECK(screen_menu_inset_rows(&list, 2) == 3);
+   file_list_deinitialize(&list);
+   screen_menu_end();
+}
+
+/* test_screen_menu_image_rows()'s map plus "Gel", screen 3, drawn from a
+ * view of its own: a LAYER on Top, or SHOWN without @layer */
+static bool screen_menu_layer_set(bool layer)
+{
+   static struct retro_video_view views[3];
+   static struct retro_video_screen screens[4];
+   static struct retro_video_screen_image image;
+   struct retro_video_views map;
+   screens_test_dsi_small(&map, views, screens, &image);
+   memset(&screens[3], 0, sizeof(screens[3]));
+   screens[3].name = "Gel";
+   if (layer)
+   {
+      screens[3].show  = RETRO_VIDEO_SCREEN_SHOW_LAYER;
+      screens[3].blend = RETRO_VIDEO_SCREEN_BLEND_MULTIPLY;
+      screens[3].z     = 1;
+   }
+   views[2]        = views[0];
+   views[2].screen = 3;
+   map.num_views   = 3;
+   map.num_screens = 4;
+   return video_driver_set_views(&map);
+}
+
+/* Gel's Display row offers @values, listed afresh */
+static bool screen_menu_layer_offers(const char *values)
+{
+   rarch_setting_t *row;
+   menu_setting_video_screen_display_values();
+   row = menu_setting_find("video_screen4_display");
+   return row && string_is_equal(row->aux.values, values);
+}
+
+/* A LAYER's Display row offers Auto and Off with the screens' windows
+ * off or on, and it has no inset or window rows; an Over value stored
+ * for its screen shows as Auto and is kept until the row is stepped */
+static void test_screen_menu_layer_rows(void)
+{
+   static const char stored[]     = "video_screen4_display = \"over:1\"\n";
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   video_screen_prefs_t *prefs    = &video_st->screen_prefs;
+   const unsigned display         =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY);
+   config_file_t *conf;
+   file_list_t list;
+   char path[PATH_MAX_LENGTH];
+   char text[64];
+   unsigned windows;
+   load_fixture("");
+   screens_file_begin("video_views layer", path, sizeof(path));
+   screens_file_write(path, stored);
+   screens_test_core();
+   strlcpy(prefs->library_name, "video_views layer",
+         sizeof(prefs->library_name));
+   CHECK(config_load_video_screen_prefs(prefs->library_name, prefs,
+         screens_shaders()));
+   CHECK(prefs->set[3] == display);
+   window_test_begin();
+   settings->bools.video_windows_enable = false;
+   video_st->views_images               = true;
+
+   /* SHOWN, the stored choice applies */
+   CHECK(screen_menu_layer_set(false));
+   window_test_run();
+   menu_value("video_screen4_display", "Over Top");
+   CHECK(screen_menu_layer_offers("|over:1|over:2|over:3|off"));
+
+   CHECK(screen_menu_layer_set(true));
+   for (windows = 0; windows < 2; windows++)
+   {
+      settings->bools.video_windows_enable = windows != 0;
+      window_test_run();
+      CHECK(screen_menu_layer_offers("|off"));
+      menu_value("video_screen4_display", "Auto");
+      memset(&list, 0, sizeof(list));
+      menu_displaylist_build_list(&list, settings,
+            DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, true);
+      CHECK(window_menu_has(&list, "video_screen4_display"));
+      CHECK(screen_menu_inset_rows(&list, 3) == 0);
+      CHECK(!window_menu_has(&list, "video_screen4_window_fullscreen"));
+      CHECK(!window_menu_has(&list, "video_screen4_window_width"));
+      file_list_deinitialize(&list);
+   }
+   CHECK(prefs->set[3] == display && !prefs->dirty);
+   CHECK(string_is_equal(prefs->values[3].display, "over:1"));
+   /* The unload's save */
+   config_save_video_screen_prefs(prefs->library_name, prefs,
+         screens_shaders());
+   CHECK(screens_file_holds(path, stored));
+
+   menu_action("video_screen4_display", MENU_ACTION_RIGHT);
+   menu_value("video_screen4_display", "OFF");
+   CHECK(prefs->set[3] == display);
+   CHECK(string_is_equal(prefs->values[3].display,
+            VIDEO_WINDOW_DISPLAY_OFF));
+   CHECK(config_save_video_screen_prefs(prefs->library_name, prefs,
+         screens_shaders()));
+   conf = config_file_new_from_path_to_string(path);
+   CHECK(conf != NULL);
+   if (conf)
+   {
+      CHECK(screens_file_keys(conf) == 1);
+      CHECK(config_get_array(conf, "video_screen4_display", text,
+               sizeof(text)));
+      CHECK(string_is_equal(text, VIDEO_WINDOW_DISPLAY_OFF));
+      config_file_free(conf);
+   }
+   menu_action("video_screen4_display", MENU_ACTION_LEFT);
+   menu_value("video_screen4_display", "Auto");
+   CHECK(prefs->set[3] == display && !prefs->values[3].display[0]);
+   /* On Auto with the windows on: no window of its own to set up */
+   window_test_run();
+   memset(&list, 0, sizeof(list));
+   menu_displaylist_build_list(&list, settings,
+         DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, true);
+   CHECK(window_menu_has(&list, "video_screen4_display"));
+   CHECK(screen_menu_inset_rows(&list, 3) == 0);
+#ifndef ANDROID
+   CHECK(window_menu_has(&list, "video_screen2_window_width"));
+#endif
+   CHECK(!window_menu_has(&list, "video_screen4_window_fullscreen"));
+   CHECK(!window_menu_has(&list, "video_screen4_window_width"));
+   file_list_deinitialize(&list);
+
+   /* SHOWN again: the usual values and rows */
+   CHECK(screen_menu_layer_set(false));
+   window_test_run();
+#ifndef ANDROID
+   memset(&list, 0, sizeof(list));
+   menu_displaylist_build_list(&list, settings,
+         DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, true);
+   CHECK(window_menu_has(&list, "video_screen4_window_width"));
+   file_list_deinitialize(&list);
+#endif
+   settings->bools.video_windows_enable = false;
+   window_test_run();
+   CHECK(screen_menu_layer_offers("|over:1|over:2|over:3|off"));
+   window_test_end();
+   screens_test_core_done();
+   filestream_delete(path);
+   screens_file_end();
+}
+
+/* Screens drawn side by side have no Corner, Size or Opacity rows */
+static void test_screen_menu_inset_rows_shown(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   file_list_t list;
+   load_fixture("");
+   screens_test_core();
+   window_test_begin();
+   config_get_ptr()->bools.video_windows_enable = false;
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   screen_menu_list(&list);
+   CHECK(window_menu_has(&list, "video_screen2_display"));
+   CHECK(screen_menu_inset_rows(&list, 0) == 0);
+   CHECK(screen_menu_inset_rows(&list, 1) == 0);
+   file_list_deinitialize(&list);
+   screen_menu_end();
+}
+
+/* The rows come with an Over value chosen on the Display row, before
+ * the next frame draws it, and go with Off */
+static void test_screen_menu_inset_rows_follow_display(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   file_list_t list;
+   struct menu_state *menu_st        = menu_state_get_ptr();
+   const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   load_fixture("");
+   screens_test_core();
+   window_test_begin();
+   config_get_ptr()->bools.video_windows_enable = false;
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   screens[1].size = 0.0f;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   screen_menu_list(&list);
+   CHECK(screen_menu_inset_rows(&list, 1) == 0);
+   file_list_deinitialize(&list);
+   menu_st->flags &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   menu_action("video_screen2_display", MENU_ACTION_RIGHT);
+   CHECK(string_is_equal(prefs->values[1].display, "over:1"));
+   CHECK(menu_st->flags & MENU_ST_FLAG_ENTRIES_NEED_REFRESH);
+   screen_menu_list(&list);
+   CHECK(screen_menu_inset_rows(&list, 1) == 3);
+   CHECK(screen_menu_inset_rows(&list, 0) == 0);
+   file_list_deinitialize(&list);
+   menu_value("video_screen2_corner", "Default (Bottom Right)");
+   menu_value("video_screen2_size", "Default (25%)");
+   menu_value("video_screen2_opacity", "Default (100%)");
+   menu_st->flags &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   menu_action("video_screen2_display", MENU_ACTION_RIGHT);
+   CHECK(string_is_equal(prefs->values[1].display, VIDEO_WINDOW_DISPLAY_OFF));
+   CHECK(menu_st->flags & MENU_ST_FLAG_ENTRIES_NEED_REFRESH);
+   menu_st->flags &= ~(MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                     | MENU_ST_FLAG_PREVENT_POPULATE);
+   screen_menu_list(&list);
+   CHECK(screen_menu_inset_rows(&list, 1) == 0);
+   file_list_deinitialize(&list);
+   screen_menu_end();
+}
+
+/* With the screens' windows on, an inset's page and the companion's
+ * list have its Display, the three rows, Shader, Filter and Integer
+ * Scale and none of its window rows; its saved window size stays */
+static void test_screen_menu_inset_window_rows(void)
+{
+#ifndef ANDROID
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_screen_values_t values;
+   file_list_t list;
+   char s[64];
+   const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   const unsigned size               =
+        VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_WIDTH)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_HEIGHT);
+   load_fixture("");
+   screens_test_core();
+   window_test_begin();
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_OVER,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   CHECK(config_get_ptr()->bools.video_windows_enable);
+   CHECK(video_state_get_ptr()->views_core.over == 0x2u);
+   video_driver_screen_get(1, &values);
+   values.window_dims = VIDEO_SCALE_PACK(640, 480);
+   video_driver_screen_set(1, size, &values);
+   window_test_run();
+   memset(&list, 0, sizeof(list));
+   window_menu_page_build(&list, 1);
+   CHECK(window_menu_index(&list, "video_screen2_display") == 0);
+   CHECK(screen_menu_inset_rows(&list, 1) == 3);
+   CHECK(list.size == 7);
+   CHECK(!window_menu_has(&list, "video_screen2_window_fullscreen"));
+   CHECK(!window_menu_has(&list, "video_screen2_window_width"));
+   CHECK(!window_menu_has(&list, "video_screen2_window_x"));
+   file_list_deinitialize(&list);
+   memset(&list, 0, sizeof(list));
+   menu_displaylist_build_list(&list, config_get_ptr(),
+         DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, true);
+   CHECK(screen_menu_inset_rows(&list, 1) == 3);
+   CHECK(screen_menu_inset_rows(&list, 0) == 0);
+   CHECK(!window_menu_has(&list, "video_screen2_window_width"));
+   file_list_deinitialize(&list);
+   /* Short labels after the Display row */
+   screen_menu_row_label(MENU_ENUM_LABEL_VIDEO_SCREEN_CORNER, 1, s, sizeof(s));
+   CHECK(string_is_equal(s, "Corner"));
+   screen_menu_row_label(MENU_ENUM_LABEL_VIDEO_SCREEN_SIZE, 1, s, sizeof(s));
+   CHECK(string_is_equal(s, "Size"));
+   screen_menu_row_label(MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY, 1, s,
+         sizeof(s));
+   CHECK(string_is_equal(s, "Opacity"));
+   CHECK((prefs->set[1] & size) == size);
+   CHECK(prefs->values[1].window_dims == VIDEO_SCALE_PACK(640, 480));
+   window_test_end();
+   screens_test_core_done();
+#endif
+}
+
+/* With no content a screen whose Display is an Over value has the
+ * rows, and they edit and reset the global values */
+static void test_screen_menu_inset_rows_no_content(void)
+{
+   file_list_t list;
+   video_screen_values_t values;
+   settings_t *settings              = config_get_ptr();
+   const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   load_fixture("");
+   screens_test_core_done();
+   video_driver_clear_views();
+   screen_menu_list(&list);
+   CHECK(screen_menu_inset_rows(&list, 1) == 0);
+   file_list_deinitialize(&list);
+   memset(&values, 0, sizeof(values));
+   strlcpy(values.display, "over:1", sizeof(values.display));
+   video_driver_screen_set(1, VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY),
+         &values);
+   screen_menu_list(&list);
+   CHECK(screen_menu_inset_rows(&list, 1) == 3);
+   CHECK(screen_menu_inset_rows(&list, 0) == 0);
+   file_list_deinitialize(&list);
+   settings->flags &= ~SETTINGS_FLG_MODIFIED;
+   menu_value("video_screen2_corner", "Default (Bottom Right)");
+   menu_action("video_screen2_corner", MENU_ACTION_RIGHT);
+   CHECK(settings->uints.video_screen_corner[1]
+         == RETRO_VIDEO_SCREEN_ANCHOR_TOP_LEFT);
+   menu_value("video_screen2_corner", "Top Left");
+   menu_action("video_screen2_size", MENU_ACTION_RIGHT);
+   CHECK(settings->uints.video_screen_size[1] == 10);
+   menu_value("video_screen2_size", "10%");
+   menu_action("video_screen2_opacity", MENU_ACTION_LEFT);
+   CHECK(settings->uints.video_screen_opacity[1] == 100);
+   menu_value("video_screen2_opacity", "100%");
+   CHECK(settings->flags & SETTINGS_FLG_MODIFIED);
+   CHECK(!prefs->set[1] && !prefs->dirty);
+   menu_action("video_screen2_corner", MENU_ACTION_START);
+   menu_action("video_screen2_size", MENU_ACTION_START);
+   menu_action("video_screen2_opacity", MENU_ACTION_START);
+   CHECK(!settings->uints.video_screen_corner[1]);
+   CHECK(!settings->uints.video_screen_size[1]);
+   CHECK(!settings->uints.video_screen_opacity[1]);
+   menu_value("video_screen2_size", "Default (25%)");
+   CHECK(!prefs->set[1] && !prefs->dirty);
+   settings->arrays.video_screen_display[1][0] = '\0';
+}
+
+/* Left and Right pass only through values the files keep: Default,
+ * then 1-8 for Corner and 10 % to 100 % in 5 % steps, both ways round;
+ * a core's value between steps goes to the step beside it */
+static void test_screen_menu_inset_steps(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   unsigned i;
+   unsigned *corner;
+   unsigned *size;
+   unsigned seen = 0;
+   bool valid    = true;
+   settings_t *settings              = config_get_ptr();
+   const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   load_fixture("");
+   screens_test_core_done();
+   video_driver_clear_views();
+   strlcpy(settings->arrays.video_screen_display[1], "over:1",
+         sizeof(settings->arrays.video_screen_display[1]));
+   corner = &settings->uints.video_screen_corner[1];
+   size   = &settings->uints.video_screen_size[1];
+   for (i = 0; i < 20; i++)
+   {
+      menu_action("video_screen2_size", MENU_ACTION_RIGHT);
+      if (*size && (*size < 10 || *size > 100 || *size % 5))
+         valid = false;
+      if (!*size)
+         break;
+      seen++;
+   }
+   CHECK(valid && seen == 19 && !*size);
+   menu_action("video_screen2_size", MENU_ACTION_LEFT);
+   CHECK(*size == 100);
+   menu_action("video_screen2_size", MENU_ACTION_RIGHT);
+   CHECK(*size == 0);
+   menu_action("video_screen2_size", MENU_ACTION_RIGHT);
+   menu_action("video_screen2_size", MENU_ACTION_LEFT);
+   CHECK(*size == 0);
+   menu_action("video_screen2_corner", MENU_ACTION_LEFT);
+   CHECK(*corner == RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT);
+   menu_value("video_screen2_corner", "Bottom Right");
+   menu_action("video_screen2_corner", MENU_ACTION_LEFT);
+   CHECK(*corner == RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM);
+   menu_action("video_screen2_corner", MENU_ACTION_RIGHT);
+   menu_action("video_screen2_corner", MENU_ACTION_RIGHT);
+   CHECK(*corner == 0);
+   settings->arrays.video_screen_display[1][0] = '\0';
+
+   /* A core's 33 % and 7 % */
+   screens_test_core();
+   window_test_begin();
+   settings->bools.video_windows_enable = false;
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_OVER,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   screens[1].size    = 0.33f;
+   screens[1].opacity = 0.07f;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   menu_value("video_screen2_size", "33% (core default)");
+   menu_action("video_screen2_size", MENU_ACTION_RIGHT);
+   CHECK(prefs->values[1].size == 35);
+   menu_action("video_screen2_size", MENU_ACTION_START);
+   menu_action("video_screen2_size", MENU_ACTION_LEFT);
+   CHECK(prefs->values[1].size == 30);
+   menu_value("video_screen2_opacity", "7% (core default)");
+   menu_action("video_screen2_opacity", MENU_ACTION_RIGHT);
+   CHECK(prefs->values[1].opacity == 10);
+   menu_action("video_screen2_opacity", MENU_ACTION_LEFT);
+   CHECK(!(prefs->set[1]
+            & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_OPACITY)));
+   /* Left past Default, which would show the core's 7 % again */
+   menu_value("video_screen2_opacity", "7% (core default)");
+   menu_action("video_screen2_opacity", MENU_ACTION_LEFT);
+   CHECK(prefs->values[1].opacity == 100 && (prefs->set[1]
+            & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_OPACITY)));
+   menu_value("video_screen2_opacity", "100%");
+   screen_menu_end();
+}
+
+/* Row @name's Default as its dropdown lists it */
+static void screen_menu_default_value(const char *name, const char *value)
+{
+   char text[64];
+   rarch_setting_t *setting = menu_setting_find(name);
+   CHECK(setting != NULL);
+   if (!setting)
+      return;
+   *setting->value.target.unsigned_integer = 0;
+   text[0] = '\0';
+   setting->actions->repr(setting, text, sizeof(text));
+   CHECK(string_is_equal(text, value));
+   setting->actions->read(setting);
+}
+
+/* Default names what it gives: while a views core runs, the core's
+ * value or else the global one; with none, the built-in value */
+static void test_screen_menu_inset_default_text(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   settings_t *settings = config_get_ptr();
+   load_fixture("");
+   screens_test_core();
+   window_test_begin();
+   settings->bools.video_windows_enable = false;
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_OVER,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   screens[1].anchor  = RETRO_VIDEO_SCREEN_ANCHOR_TOP_LEFT;
+   screens[1].size    = 0.33f;
+   screens[1].opacity = 0.5f;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   settings->uints.video_screen_size[1] = 40;
+   menu_action("video_screen2_corner", MENU_ACTION_RIGHT);
+   menu_action("video_screen2_size", MENU_ACTION_RIGHT);
+   menu_action("video_screen2_opacity", MENU_ACTION_RIGHT);
+   screen_menu_default_value("video_screen2_corner", "Default (Top Left)");
+   screen_menu_default_value("video_screen2_size", "Default (33%)");
+   screen_menu_default_value("video_screen2_opacity", "Default (50%)");
+
+   /* A core that sends none */
+   screens[1].anchor  = 0;
+   screens[1].size    = 0.0f;
+   screens[1].opacity = 0.0f;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   screen_menu_default_value("video_screen2_size", "Default (40%)");
+   screen_menu_default_value("video_screen2_opacity", "Default (100%)");
+   settings->uints.video_screen_size[1] = 0;
+   screen_menu_end();
+
+   /* No views core: the global value is reset */
+   settings->uints.video_screen_size[1] = 40;
+   screen_menu_default_value("video_screen2_size", "Default (25%)");
+   settings->uints.video_screen_size[1] = 0;
+}
+
+/* A step at a list's end over a value the row does not store, the
+ * core's or the global one while a core runs, goes past Default, which
+ * would show that value again; from a stored value Default clears it */
+static void test_screen_menu_inset_steps_inherited(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   settings_t *settings              = config_get_ptr();
+   const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   const unsigned corner             =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_CORNER);
+   load_fixture("");
+   screens_test_core();
+   window_test_begin();
+   settings->bools.video_windows_enable = false;
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_OVER,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   screens[1].anchor  = RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT;
+   screens[1].size    = 1.0f;
+   screens[1].opacity = 1.0f;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   menu_value("video_screen2_corner", "Bottom Right (core default)");
+   menu_action("video_screen2_corner", MENU_ACTION_RIGHT);
+   CHECK((prefs->set[1] & corner) && prefs->values[1].corner
+         == RETRO_VIDEO_SCREEN_ANCHOR_TOP_LEFT);
+   menu_value("video_screen2_corner", "Top Left");
+   menu_action("video_screen2_corner", MENU_ACTION_LEFT);
+   CHECK(!(prefs->set[1] & corner));
+   menu_value("video_screen2_corner", "Bottom Right (core default)");
+   menu_value("video_screen2_size", "100% (core default)");
+   menu_action("video_screen2_size", MENU_ACTION_RIGHT);
+   CHECK(prefs->values[1].size == 10);
+   menu_value("video_screen2_size", "10%");
+   menu_value("video_screen2_opacity", "100% (core default)");
+   menu_action("video_screen2_opacity", MENU_ACTION_RIGHT);
+   CHECK(prefs->values[1].opacity == 10);
+   menu_value("video_screen2_opacity", "10%");
+   /* The Display row moves off the core's Over too */
+   menu_value("video_screen2_display", "Over Top (core default)");
+   menu_action("video_screen2_display", MENU_ACTION_LEFT);
+   menu_value("video_screen2_display", "Auto");
+   menu_action("video_screen2_display", MENU_ACTION_START);
+
+   /* The global 10 % while the core, which sends no size, runs */
+   screens[1].size = 0.0f;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   settings->uints.video_screen_size[1] = 10;
+   menu_action("video_screen2_size", MENU_ACTION_START);
+   menu_value("video_screen2_size", "10%");
+   menu_action("video_screen2_size", MENU_ACTION_LEFT);
+   CHECK(prefs->values[1].size == 100 && (prefs->set[1]
+            & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE)));
+   CHECK(settings->uints.video_screen_size[1] == 10);
+   menu_value("video_screen2_size", "100%");
+   settings->uints.video_screen_size[1] = 0;
+   screen_menu_end();
+}
+
+static void screens_test_shader_map(struct retro_video_views *map,
+      struct retro_video_view *views, struct retro_video_screen *screens);
+static void screens_test_presets_begin(void);
+static void screens_test_presets_end(void);
+static int screens_own_gen(const video_views_map_t *map, unsigned s);
+
+/* Screen @s's Shader row as the menu draws it */
+static void screen_menu_shader_text(unsigned s, char *text, size_t len)
+{
+   rarch_setting_t *row = menu_setting_find_enum((enum msg_hash_enums)
+         (MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER + s));
+   *text = '\0';
+   CHECK(row != NULL);
+   if (row)
+      screen_menu_row_value(row, text, len);
+}
+
+/* How many of Shader, Filter and Integer Scale follow Game Screen
+ * @screen + 1's Display and inset rows in @list, in that order; -1 for
+ * one listed elsewhere */
+static int screen_menu_shader_rows(const file_list_t *list, unsigned screen)
+{
+   static const char *const rows[] = { "shader", "filter", "integer" };
+   char name[64];
+   size_t at;
+   unsigned r;
+   int count  = 0;
+   int insets = screen_menu_inset_rows(list, screen);
+   snprintf(name, sizeof(name), "video_screen%u_display", screen + 1);
+   at = window_menu_index(list, name);
+   if (insets < 0)
+      return -1;
+   for (r = 0; r < ARRAY_SIZE(rows); r++)
+   {
+      size_t i;
+      snprintf(name, sizeof(name), "video_screen%u_%s", screen + 1, rows[r]);
+      i = window_menu_index(list, name);
+      if (i == list->size)
+         continue;
+      if (at == list->size || i != at + 1 + (size_t)insets + (size_t)count)
+         return -1;
+      count++;
+   }
+   return count;
+}
+
+/* A views core's screens have Shader, Filter and Integer Scale after
+ * their Display and inset rows and before their window rows, in each
+ * form Game Screens takes; a LAYER has no Integer Scale. A row reads
+ * what its screen resolves to, the core's value marked, a file its name
+ * and a file that does not run so. */
+static void test_screen_menu_shader_rows(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   file_list_t list;
+   char s[512];
+   settings_t *settings           = config_get_ptr();
+   video_driver_state_t *video_st = video_state_get_ptr();
+
+   /* None with no content, or with a core that sends no screens */
+   load_fixture("");
+   screens_test_core_done();
+   video_driver_clear_views();
+   screen_menu_list(&list);
+   CHECK(window_menu_has(&list, "video_screen1_display"));
+   CHECK(!window_menu_has(&list, "video_screen1_shader"));
+   CHECK(!window_menu_has(&list, "video_screen1_filter"));
+   CHECK(!window_menu_has(&list, "video_screen1_integer"));
+   file_list_deinitialize(&list);
+   screens_test_core();
+   screen_menu_list(&list);
+   CHECK(!window_menu_has(&list, "video_screen1_shader"));
+   CHECK(!window_menu_has(&list, "video_screen1_filter"));
+   CHECK(!window_menu_has(&list, "video_screen1_integer"));
+   file_list_deinitialize(&list);
+
+   /* Top takes the globals, VMU A1 its NO_SHADER, SHARP and INTEGER */
+   screen_menu_begin(&map, views, screens);
+   screens[1].flags |= RETRO_VIDEO_SCREEN_FLAG_NO_SHADER;
+   CHECK(video_driver_set_views(&map));
+   settings->bools.video_smooth        = true;
+   settings->bools.video_scale_integer = false;
+   window_test_run();
+   screen_menu_list(&list);
+   CHECK(screen_menu_shader_rows(&list, 0) == 3);
+   CHECK(screen_menu_shader_rows(&list, 1) == 3);
+   file_list_deinitialize(&list);
+   menu_value("video_screen1_shader", "Same as Game");
+   menu_value("video_screen2_shader", "None (core default)");
+   menu_value("video_screen1_filter", "Smooth");
+   menu_value("video_screen1_integer", "OFF");
+   menu_value("video_screen2_filter", "Sharp (core default)");
+   menu_value("video_screen2_integer", "ON (core default)");
+   settings->bools.video_smooth        = false;
+   settings->bools.video_scale_integer = true;
+   window_test_run();
+   menu_value("video_screen1_filter", "Sharp");
+   menu_value("video_screen1_integer", "ON");
+   screen_menu_row_label(MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER, 1, s, sizeof(s));
+   CHECK(string_is_equal(s, "Shader"));
+   screen_menu_row_label(MENU_ENUM_LABEL_VIDEO_SCREEN_FILTER, 1, s, sizeof(s));
+   CHECK(string_is_equal(s, "Filter"));
+   screen_menu_row_label(MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER, 1, s,
+         sizeof(s));
+   CHECK(string_is_equal(s, "Integer Scale"));
+   menu_cbs_sublabel_for_enum((enum msg_hash_enums)
+         (MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER + 1), 0, 0, s, sizeof(s));
+   CHECK(string_is_equal(s,
+            msg_hash_to_str(MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SHADER)));
+   menu_cbs_sublabel_for_enum((enum msg_hash_enums)
+         (MENU_ENUM_LABEL_VIDEO_SCREEN_FILTER + 1), 0, 0, s, sizeof(s));
+   CHECK(string_is_equal(s,
+            msg_hash_to_str(MENU_ENUM_SUBLABEL_VIDEO_SCREEN_FILTER)));
+   menu_cbs_sublabel_for_enum((enum msg_hash_enums)
+         (MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER + 1), 0, 0, s, sizeof(s));
+   CHECK(string_is_equal(s,
+            msg_hash_to_str(MENU_ENUM_SUBLABEL_VIDEO_SCREEN_INTEGER)));
+#ifndef ANDROID
+   /* The companion's list and a screen's page */
+   settings->bools.video_windows_enable = true;
+   window_test_run();
+   memset(&list, 0, sizeof(list));
+   menu_displaylist_build_list(&list, settings,
+         DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST, true);
+   CHECK(screen_menu_shader_rows(&list, 0) == 3);
+   CHECK(screen_menu_shader_rows(&list, 1) == 3);
+   file_list_deinitialize(&list);
+   memset(&list, 0, sizeof(list));
+   window_menu_page_build(&list, 1);
+   CHECK(window_menu_index(&list, "video_screen2_display") == 0);
+   CHECK(screen_menu_shader_rows(&list, 1) == 3);
+   CHECK(window_menu_index(&list, "video_screen2_window_fullscreen") == 4);
+   file_list_deinitialize(&list);
+   settings->bools.video_windows_enable = false;
+#endif
+   screen_menu_end();
+
+   /* After an inset's Corner, Size and Opacity */
+   load_fixture("");
+   screens_test_core();
+   window_test_begin();
+   settings->bools.video_windows_enable = false;
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_OVER,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   screen_menu_list(&list);
+   CHECK(screen_menu_inset_rows(&list, 1) == 3);
+   CHECK(screen_menu_shader_rows(&list, 1) == 3);
+   file_list_deinitialize(&list);
+   screen_menu_end();
+
+   /* A LAYER, Gel: Shader and Filter, no Integer Scale */
+   load_fixture("");
+   screens_test_core();
+   window_test_begin();
+   settings->bools.video_windows_enable = false;
+   video_st->views_images               = true;
+   CHECK(screen_menu_layer_set(true));
+   window_test_run();
+   screen_menu_list(&list);
+   CHECK(window_menu_has(&list, "video_screen4_display"));
+   CHECK(screen_menu_shader_rows(&list, 3) == 2);
+   CHECK(window_menu_has(&list, "video_screen4_shader"));
+   CHECK(window_menu_has(&list, "video_screen4_filter"));
+   CHECK(!window_menu_has(&list, "video_screen4_integer"));
+   CHECK(screen_menu_shader_rows(&list, 0) == 3);
+   file_list_deinitialize(&list);
+   video_st->views_images = false;
+   screen_menu_end();
+
+   /* A file reads its name, built or not; one that does not load reads
+    * so */
+   screens_test_core();
+   screens_test_presets_begin();
+   window_test_begin();
+   screens_test_shader_map(&map, views, screens);
+   video_driver_screen_set_shader(2, "a.slangp");
+   window_test_run();
+   menu_value("video_screen3_shader", "a.slangp");
+   screen_menu_shader_text(2, s, sizeof(s));
+   CHECK(string_is_equal(s, "a.slangp"));
+   {
+      unsigned slot = VIDEO_VIEWS_NIBBLE(window_test_seen_views.own_slot, 2);
+      CHECK(slot < VIDEO_SCREEN_SHADERS_SLOTS);
+      if (slot < VIDEO_SCREEN_SHADERS_SLOTS)
+         retro_atomic_store_release_int(
+               &screens_shaders()->report.built[slot],
+               screens_own_gen(&window_test_seen_views, 2));
+   }
+   window_test_run();
+   CHECK(video_screen_shaders_state(screens_shaders(), 2)
+         == VIDEO_SCREEN_SHADER_STATE_RUNNING);
+   menu_value("video_screen3_shader", "a.slangp");
+   screen_menu_shader_text(2, s, sizeof(s));
+   CHECK(string_is_equal(s, "a.slangp"));
+   video_driver_screen_set_shader(2, "missing.slangp");
+   window_test_run();
+   CHECK(video_screen_shaders_state(screens_shaders(), 2)
+         == VIDEO_SCREEN_SHADER_STATE_FAILED);
+   menu_value("video_screen3_shader", "missing.slangp (not loaded)");
+   screen_menu_shader_text(2, s, sizeof(s));
+   CHECK(string_is_equal(s, "missing.slangp (not loaded)"));
+   window_test_end();
+   screens_test_core_done();
+   screens_test_presets_end();
+}
+
+/* Shader steps Same as Game, None and the last file picked, all kept;
+ * Filter steps Auto, Smooth and Sharp and Integer Scale Auto, On and
+ * Off, round again, Auto passed over while it would show the value
+ * shown now; Auto and Start clear the entry. Each change is this core's and marks its file;
+ * settings_t is untouched. */
+static void test_screen_menu_shader_steps(void)
+{
+   static settings_t kept;
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   settings_t *settings        = config_get_ptr();
+   video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   const unsigned shader       =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER);
+   const unsigned filter       =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_FILTER);
+   const unsigned integer      =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_INTEGER);
+   screen_menu_begin(&map, views, screens);
+   screens[1].flags |= RETRO_VIDEO_SCREEN_FLAG_NO_SHADER;
+   CHECK(video_driver_set_views(&map));
+   settings->bools.video_smooth        = true;
+   settings->bools.video_scale_integer = false;
+   window_test_run();
+   prefs->dirty = false;
+   memcpy(&kept, settings, sizeof(kept));
+
+   /* Top, on the globals */
+   menu_value("video_screen1_shader", "Same as Game");
+   menu_action("video_screen1_shader", MENU_ACTION_RIGHT);
+   menu_value("video_screen1_shader", "None");
+   CHECK(prefs->set[0] == shader && prefs->dirty);
+   CHECK(prefs->values[0].shader == VIDEO_SCREEN_SHADER_NONE);
+   prefs->dirty = false;
+   menu_action("video_screen1_shader", MENU_ACTION_RIGHT);
+   menu_value("video_screen1_shader", "Same as Game");
+   CHECK(prefs->set[0] == shader && prefs->dirty);
+   CHECK(prefs->values[0].shader == VIDEO_SCREEN_SHADER_GAME);
+   menu_action("video_screen1_shader", MENU_ACTION_LEFT);
+   menu_value("video_screen1_shader", "None");
+   CHECK(prefs->set[0] == shader
+         && prefs->values[0].shader == VIDEO_SCREEN_SHADER_NONE);
+   prefs->dirty = false;
+   menu_action("video_screen1_shader", MENU_ACTION_START);
+   menu_value("video_screen1_shader", "Same as Game");
+   CHECK(!prefs->set[0] && prefs->dirty);
+
+   prefs->dirty = false;
+   menu_value("video_screen1_filter", "Smooth");
+   menu_action("video_screen1_filter", MENU_ACTION_RIGHT);
+   menu_value("video_screen1_filter", "Sharp");
+   CHECK(prefs->set[0] == filter && prefs->dirty);
+   CHECK(prefs->values[0].filter == VIDEO_SCREEN_FILTER_SHARP);
+   prefs->dirty = false;
+   menu_action("video_screen1_filter", MENU_ACTION_RIGHT);
+   menu_value("video_screen1_filter", "Smooth");
+   CHECK(!prefs->set[0] && prefs->dirty);
+   prefs->dirty = false;
+   menu_action("video_screen1_filter", MENU_ACTION_LEFT);
+   menu_value("video_screen1_filter", "Sharp");
+   CHECK(prefs->set[0] == filter && prefs->dirty);
+   menu_action("video_screen1_filter", MENU_ACTION_LEFT);
+   menu_value("video_screen1_filter", "Smooth");
+   CHECK(prefs->set[0] == filter
+         && prefs->values[0].filter == VIDEO_SCREEN_FILTER_SMOOTH);
+   prefs->dirty = false;
+   menu_action("video_screen1_filter", MENU_ACTION_START);
+   menu_value("video_screen1_filter", "Smooth");
+   CHECK(!prefs->set[0] && prefs->dirty);
+
+   prefs->dirty = false;
+   menu_value("video_screen1_integer", "OFF");
+   menu_action("video_screen1_integer", MENU_ACTION_RIGHT);
+   menu_value("video_screen1_integer", "ON");
+   CHECK(prefs->set[0] == integer && prefs->dirty);
+   CHECK(prefs->values[0].integer == VIDEO_SCREEN_INTEGER_ON);
+   menu_action("video_screen1_integer", MENU_ACTION_RIGHT);
+   menu_value("video_screen1_integer", "OFF");
+   CHECK(prefs->set[0] == integer
+         && prefs->values[0].integer == VIDEO_SCREEN_INTEGER_OFF);
+   prefs->dirty = false;
+   menu_action("video_screen1_integer", MENU_ACTION_RIGHT);
+   menu_value("video_screen1_integer", "OFF");
+   CHECK(!prefs->set[0] && prefs->dirty);
+
+   /* VMU A1, on the core's NO_SHADER, SHARP and INTEGER */
+   prefs->dirty = false;
+   menu_value("video_screen2_shader", "None (core default)");
+   menu_action("video_screen2_shader", MENU_ACTION_RIGHT);
+   menu_value("video_screen2_shader", "Same as Game");
+   CHECK(prefs->set[1] == shader && prefs->dirty);
+   CHECK(prefs->values[1].shader == VIDEO_SCREEN_SHADER_GAME);
+   menu_action("video_screen2_shader", MENU_ACTION_LEFT);
+   menu_value("video_screen2_shader", "None");
+   CHECK(prefs->set[1] == shader
+         && prefs->values[1].shader == VIDEO_SCREEN_SHADER_NONE);
+   prefs->dirty = false;
+   menu_action("video_screen2_shader", MENU_ACTION_START);
+   menu_value("video_screen2_shader", "None (core default)");
+   CHECK(!prefs->set[1] && prefs->dirty);
+
+   prefs->dirty = false;
+   menu_value("video_screen2_filter", "Sharp (core default)");
+   menu_action("video_screen2_filter", MENU_ACTION_RIGHT);
+   menu_value("video_screen2_filter", "Smooth");
+   CHECK(prefs->set[1] == filter && prefs->dirty);
+   prefs->dirty = false;
+   menu_action("video_screen2_filter", MENU_ACTION_LEFT);
+   menu_value("video_screen2_filter", "Sharp (core default)");
+   CHECK(!prefs->set[1] && prefs->dirty);
+   prefs->dirty = false;
+   menu_value("video_screen2_integer", "ON (core default)");
+   menu_action("video_screen2_integer", MENU_ACTION_LEFT);
+   menu_value("video_screen2_integer", "OFF");
+   CHECK(prefs->set[1] == integer && prefs->dirty);
+   prefs->dirty = false;
+   menu_action("video_screen2_integer", MENU_ACTION_START);
+   menu_value("video_screen2_integer", "ON (core default)");
+   CHECK(!prefs->set[1] && prefs->dirty);
+
+   /* With a file picked, Shader steps Same as Game, None and the file,
+    * which is kept while another value is chosen */
+   video_driver_screen_set_shader(0, "/x/crt.slangp");
+   menu_value("video_screen1_shader", "crt.slangp");
+   prefs->dirty = false;
+   menu_action("video_screen1_shader", MENU_ACTION_RIGHT);
+   menu_value("video_screen1_shader", "Same as Game");
+   CHECK(prefs->set[0] == shader && prefs->dirty);
+   CHECK(prefs->values[0].shader == VIDEO_SCREEN_SHADER_GAME);
+   CHECK(string_is_equal(video_state_get_ptr()->screen_shaders.path[0],
+            "/x/crt.slangp"));
+   menu_action("video_screen1_shader", MENU_ACTION_RIGHT);
+   menu_value("video_screen1_shader", "None");
+   CHECK(prefs->values[0].shader == VIDEO_SCREEN_SHADER_NONE);
+   prefs->dirty = false;
+   menu_action("video_screen1_shader", MENU_ACTION_RIGHT);
+   menu_value("video_screen1_shader", "crt.slangp");
+   CHECK(prefs->set[0] == shader && prefs->dirty);
+   CHECK(prefs->values[0].shader == VIDEO_SCREEN_SHADER_FILE);
+   menu_action("video_screen1_shader", MENU_ACTION_LEFT);
+   menu_value("video_screen1_shader", "None");
+   menu_action("video_screen1_shader", MENU_ACTION_LEFT);
+   menu_value("video_screen1_shader", "Same as Game");
+   menu_action("video_screen1_shader", MENU_ACTION_LEFT);
+   menu_value("video_screen1_shader", "crt.slangp");
+   CHECK(prefs->values[0].shader == VIDEO_SCREEN_SHADER_FILE);
+   menu_action("video_screen1_shader", MENU_ACTION_START);
+   menu_value("video_screen1_shader", "Same as Game");
+   CHECK(!prefs->set[0]);
+   CHECK(!memcmp(&kept, settings, sizeof(kept)));
+   screen_menu_end();
+}
+
+/* The preset files @list offers, '|' joined in order */
+static void screen_menu_shader_files(const file_list_t *list, char *s,
+      size_t len)
+{
+   size_t i;
+   *s = '\0';
+   for (i = 0; i < list->size; i++)
+   {
+      if (list->list[i].type != FILE_TYPE_SHADER_PRESET)
+         continue;
+      if (*s)
+         strlcat(s, "|", len);
+      strlcat(s, list->list[i].path, len);
+   }
+}
+
+/* The cursor put on @list's entry @name */
+static bool screen_menu_shader_go(const file_list_t *list, const char *name)
+{
+   size_t i;
+   for (i = 0; i < list->size; i++)
+      if (string_is_equal(list->list[i].path, name))
+      {
+         menu_state_get_ptr()->selection_ptr = i;
+         return true;
+      }
+   return false;
+}
+
+/* OK on a Shader row opens the screen's list under the row's name: Same
+ * as Game, then None, what it shows now checked, then the shader
+ * directory's presets the driver runs for a screen. A pick is this
+ * core's, kept even where it is the core's default, marks its file and
+ * goes back to the row. */
+static void test_screen_menu_shader_list(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   struct menu_state *menu_st         = menu_state_get_ptr();
+   const menu_ctx_driver_t *saved_ctx = menu_st->driver_ctx;
+   menu_handle_t *saved_menu          = menu_st->driver_data;
+   menu_list_t *saved_list            = menu_st->entries.list;
+   size_t saved_selection             = menu_st->selection_ptr;
+   uint16_t saved_menu_flags          = menu_st->flags;
+   video_screen_prefs_t *prefs        =
+      &video_state_get_ptr()->screen_prefs;
+   const unsigned shader              =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER);
+   file_list_t *shown                 = &window_menu_shown;
+   menu_file_list_cbs_t *cbs;
+   char s[64];
+   char files[256];
+   char dir[PATH_MAX_LENGTH];
+   char path[PATH_MAX_LENGTH];
+   screen_menu_begin(&map, views, screens);
+   screens[1].flags |= RETRO_VIDEO_SCREEN_FLAG_NO_SHADER;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   prefs->dirty = false;
+   window_menu_open();
+   window_menu_go(msg_hash_to_str(
+            MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS));
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST));
+
+   /* VMU A1's: None, the core's, checked; picked, it is kept */
+   window_menu_go("video_screen2_shader");
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST));
+   menu_entries_get_title(s, sizeof(s));
+   CHECK(string_is_equal(s, "VMU A1: Shader"));
+   CHECK(menu_driver_search_filter_enabled(
+            window_menu_stack.list[window_menu_stack.size - 1].label,
+            window_menu_stack.list[window_menu_stack.size - 1].type));
+   CHECK(shown->size >= 2);
+   if (shown->size >= 2)
+   {
+      CHECK(string_is_equal(shown->list[0].path, "Same as Game"));
+      CHECK(string_is_equal(shown->list[1].path, "None"));
+      cbs = (menu_file_list_cbs_t*)shown->list[0].actiondata;
+      CHECK(cbs && !cbs->checked);
+      cbs = (menu_file_list_cbs_t*)shown->list[1].actiondata;
+      CHECK(cbs && cbs->checked);
+      CHECK(menu_st->selection_ptr == 1);
+      window_menu_press(MENU_ACTION_OK);
+   }
+   CHECK(prefs->set[1] == shader && prefs->dirty);
+   CHECK(prefs->values[1].shader == VIDEO_SCREEN_SHADER_NONE);
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST));
+   menu_value("video_screen2_shader", "None");
+
+   /* Same as Game */
+   prefs->dirty = false;
+   window_menu_go("video_screen2_shader");
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST));
+   CHECK(shown->size >= 2);
+   menu_st->selection_ptr = 0;
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(prefs->set[1] == shader && prefs->dirty);
+   CHECK(prefs->values[1].shader == VIDEO_SCREEN_SHADER_GAME);
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST));
+   menu_value("video_screen2_shader", "Same as Game");
+
+   /* Top's, Same as Game from the global default */
+   window_menu_go("video_screen1_shader");
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST));
+   menu_entries_get_title(s, sizeof(s));
+   CHECK(string_is_equal(s, "Top: Shader"));
+   CHECK(menu_st->selection_ptr == 0);
+   menu_st->selection_ptr = 1;
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(prefs->set[0] == shader
+         && prefs->values[0].shader == VIDEO_SCREEN_SHADER_NONE);
+   menu_value("video_screen1_shader", "None");
+
+   /* Below them the shader directory's presets of the types the driver
+    * runs for a screen, as Load Shader Preset filters them; a file
+    * picked there is the screen's */
+   screens_test_presets_begin();
+   prefs->dirty = false;
+   window_menu_go("video_screen1_shader");
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST));
+   menu_entries_get_title(s, sizeof(s));
+   CHECK(string_is_equal(s, "Top: Shader"));
+   CHECK(shown->size > 2);
+   if (shown->size > 2)
+   {
+      CHECK(string_is_equal(shown->list[0].path, "Same as Game"));
+      CHECK(string_is_equal(shown->list[1].path, "None"));
+   }
+   screen_menu_shader_files(shown, files, sizeof(files));
+   CHECK(string_is_equal(files, "a.slangp|b.slangp|main.slangp"));
+   CHECK(screen_menu_shader_go(shown, "b.slangp"));
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(prefs->set[0] == shader && prefs->dirty);
+   CHECK(prefs->values[0].shader == VIDEO_SCREEN_SHADER_FILE);
+   fill_pathname_join(path, screens_preset_dir, "b.slangp", sizeof(path));
+   CHECK(string_is_equal(video_state_get_ptr()->screen_shaders.path[0],
+            path));
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST));
+   menu_value("video_screen1_shader", "b.slangp");
+
+   /* Opened again at the file; a GLSL driver's */
+   window_menu_go("video_screen1_shader");
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(menu_st->selection_ptr < shown->size && string_is_equal(
+            shown->list[menu_st->selection_ptr].path, "b.slangp"));
+   window_menu_press(MENU_ACTION_CANCEL);
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST));
+   video_state_get_ptr()->screen_presets = 1u << RARCH_SHADER_GLSL;
+   window_menu_go("video_screen1_shader");
+   window_menu_press(MENU_ACTION_OK);
+   screen_menu_shader_files(shown, files, sizeof(files));
+   CHECK(string_is_equal(files, "a.glslp"));
+   window_menu_press(MENU_ACTION_CANCEL);
+
+   /* Through a directory to its file, and from there None: each back at
+    * the row */
+   video_state_get_ptr()->screen_presets = 1u << RARCH_SHADER_SLANG;
+   fill_pathname_join(dir, screens_preset_dir, "sub", sizeof(dir));
+   path_mkdir(dir);
+   fill_pathname_join(path, dir, "c.slangp", sizeof(path));
+   write_config(path, "shaders = 1\nshader0 = ../a.slang\n");
+   window_menu_go("video_screen1_shader");
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(screen_menu_shader_go(shown, "sub"));
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(window_menu_top(MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST));
+   menu_entries_get_title(s, sizeof(s));
+   CHECK(string_is_equal(s, "Top: Shader"));
+   CHECK(shown->size > 2
+         && string_is_equal(shown->list[0].path, "Same as Game"));
+   screen_menu_shader_files(shown, files, sizeof(files));
+   CHECK(string_is_equal(files, "c.slangp"));
+   CHECK(screen_menu_shader_go(shown, "c.slangp"));
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(string_is_equal(video_state_get_ptr()->screen_shaders.path[0],
+            path));
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST));
+   menu_value("video_screen1_shader", "c.slangp");
+   window_menu_go("video_screen1_shader");
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(screen_menu_shader_go(shown, "None"));
+   window_menu_press(MENU_ACTION_OK);
+   CHECK(prefs->values[0].shader == VIDEO_SCREEN_SHADER_NONE);
+   CHECK(string_is_equal(video_state_get_ptr()->screen_shaders.path[0],
+            path));
+   CHECK(window_menu_top(
+            MENU_ENUM_LABEL_DEFERRED_VIDEO_GAME_SCREENS_SETTINGS_LIST));
+
+   file_list_deinitialize(&window_menu_stack);
+   file_list_deinitialize(&window_menu_shown);
+   memset(&window_menu_stack, 0, sizeof(window_menu_stack));
+   memset(&window_menu_shown, 0, sizeof(window_menu_shown));
+   menu_st->driver_ctx    = saved_ctx;
+   menu_st->driver_data   = saved_menu;
+   menu_st->entries.list  = saved_list;
+   menu_st->selection_ptr = saved_selection;
+   menu_st->flags         = saved_menu_flags;
+   screen_menu_end();
+   screens_test_presets_end();
+}
+
+/* A screen's values as the menu's rows read them: a write that changes
+ * them publishes them whole, and one that changes nothing, a write or a
+ * frame, moves no stamp */
+static void test_screen_shown_read(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_screen_shown_t shown;
+   video_screen_values_t values;
+   int first, second;
+   const unsigned bits = VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY)
+                       | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE);
+   load_fixture("");
+   screens_test_core_done();
+   video_driver_clear_views();
+   memset(&values, 0, sizeof(values));
+   strlcpy(values.display, "over:1", sizeof(values.display));
+   values.size = 30;
+   video_driver_screen_set(1, bits, &values);
+   first = video_driver_screen_shown_read(1, &shown);
+   CHECK(shown.values.size == 30 && shown.inset && !shown.defaults);
+   values.size = 45;
+   video_driver_screen_set(1, bits, &values);
+   second = video_driver_screen_shown_read(1, &shown);
+   CHECK(second != first);
+   CHECK(shown.values.size == 45 && shown.inset && !shown.defaults);
+   CHECK(string_is_equal(shown.values.display, "over:1"));
+   video_driver_screen_set(1, bits, &values);
+   CHECK(video_driver_screen_shown_read(1, &shown) == second);
+   CHECK(video_driver_screen_shown_stamp(1) == second);
+   video_driver_screen_set(1, bits, NULL);
+   CHECK(video_driver_screen_shown_read(1, &shown) != second);
+   CHECK(!shown.values.display[0] && !shown.values.size && !shown.inset);
+
+   /* The core's hidden screen, from a frame; the next frame has nothing
+    * new */
+   screen_menu_begin(&map, views, screens);
+   first = video_driver_screen_shown_read(1, &shown);
+   CHECK(string_is_equal(shown.values.display, VIDEO_WINDOW_DISPLAY_OFF));
+   CHECK(shown.defaults & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY));
+   CHECK(!shown.inset);
+   window_test_run();
+   CHECK(video_driver_screen_shown_stamp(1) == first);
+   screen_menu_end();
+}
+
+/* A row's text is what the main thread published, and drawing it writes
+ * no row buffer: with screen 2's values written under its rows, each
+ * buffer keeps its sentinel, the Display row's the value it last read */
+static void test_screen_menu_repr_writes_nothing(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_screen_values_t values;
+   rarch_setting_t *display, *corner, *size, *opacity;
+   rarch_setting_t *selected, *xr_x, *xr_visible;
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(ANDROID)
+   rarch_setting_t *fullscreen, *width, *height, *x, *y;
+#endif
+   char s[64];
+   struct menu_state *menu_st  = menu_state_get_ptr();
+   video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   unsigned bits               =
+        VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_CORNER)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_OPACITY)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_XR_X)
+      | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_XR_VISIBLE);
+   screen_menu_begin(&map, views, screens);
+   display = menu_setting_find("video_screen2_display");
+   corner  = menu_setting_find("video_screen2_corner");
+   size    = menu_setting_find("video_screen2_size");
+   opacity = menu_setting_find("video_screen2_opacity");
+   CHECK(display && corner && size && opacity);
+   /* The headset rows, bound to screen 2 */
+   menu_st->video_screen_selected = 1;
+   selected   = menu_setting_find("video_screen_selected");
+   xr_x       = menu_setting_find("video_screen_xr_x");
+   xr_visible = menu_setting_find("video_screen_xr_visible");
+   CHECK(selected && xr_x && xr_visible);
+   if (!selected || !xr_x || !xr_visible)
+      display = NULL;
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(ANDROID)
+   fullscreen = menu_setting_find("video_screen2_window_fullscreen");
+   width      = menu_setting_find("video_screen2_window_width");
+   height     = menu_setting_find("video_screen2_window_height");
+   x          = menu_setting_find("video_screen2_window_x");
+   y          = menu_setting_find("video_screen2_window_y");
+   CHECK(fullscreen && width && height && x && y);
+   if (!fullscreen || !width || !height || !x || !y)
+      display = NULL;
+   bits |= VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_FULLSCREEN)
+         | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_X)
+         | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_Y)
+         | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_WIDTH)
+         | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_HEIGHT)
+         | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_WINDOW_POS_SET);
+#endif
+   if (!display || !corner || !size || !opacity)
+   {
+      screen_menu_end();
+      return;
+   }
+   CHECK(string_is_equal(display->value.target.string,
+            VIDEO_WINDOW_DISPLAY_OFF));
+   video_driver_screen_get(1, &values);
+   strlcpy(values.display, "over:1", sizeof(values.display));
+   values.corner            = RETRO_VIDEO_SCREEN_ANCHOR_TOP_LEFT;
+   values.size              = 40;
+   values.opacity           = 60;
+   values.window_dims       = VIDEO_SCALE_PACK(640, 480);
+   values.window_pos        = VIDEO_POS_PACK(12, 34);
+   values.window_pos_set    = true;
+   values.window_fullscreen = true;
+   values.xr.x              = 1.5f;
+   values.xr.visible        = false;
+   video_driver_screen_set(1, bits, &values);
+   *xr_x->value.target.fraction            = 7.0f;
+   *xr_visible->value.target.boolean       = true;
+   xr_x->index_offset                      = 7;
+   xr_visible->index_offset                = 7;
+   *corner->value.target.unsigned_integer  = 77;
+   *size->value.target.unsigned_integer    = 77;
+   *opacity->value.target.unsigned_integer = 77;
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(ANDROID)
+   *fullscreen->value.target.boolean       = false;
+   *width->value.target.unsigned_integer   = 7;
+   *height->value.target.unsigned_integer  = 7;
+   *x->value.target.integer                = -7;
+   *y->value.target.integer                = -7;
+#endif
+   display->actions->repr(display, s, sizeof(s));
+   CHECK(string_is_equal(s, "OFF"));
+   screen_menu_row_value(corner, s, sizeof(s));
+   CHECK(string_is_equal(s, "Top Left"));
+   screen_menu_row_value(size, s, sizeof(s));
+   CHECK(string_is_equal(s, "40%"));
+   screen_menu_row_value(opacity, s, sizeof(s));
+   CHECK(string_is_equal(s, "60%"));
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(ANDROID)
+   fullscreen->actions->repr(fullscreen, s, sizeof(s));
+   CHECK(string_is_equal(s, "ON"));
+   width->actions->repr(width, s, sizeof(s));
+   CHECK(string_is_equal(s, "640"));
+   height->actions->repr(height, s, sizeof(s));
+   CHECK(string_is_equal(s, "480"));
+   x->actions->repr(x, s, sizeof(s));
+   CHECK(string_is_equal(s, "12"));
+   y->actions->repr(y, s, sizeof(s));
+   CHECK(string_is_equal(s, "34"));
+   CHECK(!*fullscreen->value.target.boolean);
+   CHECK(*width->value.target.unsigned_integer == 7);
+   CHECK(*height->value.target.unsigned_integer == 7);
+   CHECK(*x->value.target.integer == -7 && *y->value.target.integer == -7);
+#endif
+   CHECK(string_is_equal(display->value.target.string,
+            VIDEO_WINDOW_DISPLAY_OFF));
+   CHECK(*corner->value.target.unsigned_integer == 77);
+   CHECK(*size->value.target.unsigned_integer == 77);
+   CHECK(*opacity->value.target.unsigned_integer == 77);
+   selected->actions->repr(selected, s, sizeof(s));
+   CHECK(string_is_equal(s, "VMU A1"));
+   xr_x->actions->repr(xr_x, s, sizeof(s));
+   CHECK(string_is_equal(s, "1.5 m"));
+   xr_visible->actions->repr(xr_visible, s, sizeof(s));
+   CHECK(string_is_equal(s, "OFF"));
+   CHECK(*xr_x->value.target.fraction == 7.0f);
+   CHECK(*xr_visible->value.target.boolean);
+   CHECK(xr_x->index_offset == 7 && xr_visible->index_offset == 7);
+   CHECK(menu_st->video_screen_selected == 1);
+   /* A value changed with no write through the driver shows from the
+    * next frame: the text calls no resolver */
+   prefs->values[1].size = 55;
+   prefs->values[1].xr.x = 2.5f;
+   screen_menu_row_value(size, s, sizeof(s));
+   CHECK(string_is_equal(s, "40%"));
+   xr_x->actions->repr(xr_x, s, sizeof(s));
+   CHECK(string_is_equal(s, "1.5 m"));
+   window_test_run();
+   screen_menu_row_value(size, s, sizeof(s));
+   CHECK(string_is_equal(s, "55%"));
+   xr_x->actions->repr(xr_x, s, sizeof(s));
+   CHECK(string_is_equal(s, "2.5 m"));
+   CHECK(*size->value.target.unsigned_integer == 77);
+   CHECK(*xr_x->value.target.fraction == 7.0f);
+   /* The menu's iterate takes them, and moves a selection the screens
+    * left; the text moves neither */
+   menu_setting_video_screens_shown();
+   CHECK(*xr_x->value.target.fraction == 2.5f);
+   CHECK(!*xr_visible->value.target.boolean);
+   menu_st->video_screen_selected = 5;
+   selected->actions->repr(selected, s, sizeof(s));
+   xr_x->actions->repr(xr_x, s, sizeof(s));
+   CHECK(menu_st->video_screen_selected == 5);
+   menu_setting_video_screens_shown();
+   CHECK(menu_st->video_screen_selected == 0);
+   screen_menu_end();
+}
+
+/* A Display row drawn on any thread names its display's model and size
+ * as the menu's iterate last published them, and leaves a new list of
+ * displays for the main thread to take */
+static void test_screen_menu_display_repr_takes_nothing(void)
+{
+   static video_window_display_t displays[1];
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   const video_window_display_t *seen;
+   unsigned count;
+   unsigned i;
+   char s[128];
+   load_fixture("");
+   window_test_begin();
+   window_test_named(&displays[0], 1, false, "DP-1", "DELL U2720Q",
+         VIDEO_SCALE_PACK(2560, 1440));
+   displays[0].monitor = true;
+   video_driver_publish_window_displays(displays, 1);
+   strlcpy(settings->arrays.video_screen_display[1], "DP-1",
+         sizeof(settings->arrays.video_screen_display[1]));
+   window_test_run();
+   menu_setting_video_screens_shown();
+   menu_setting_video_screen_display_repr(1, s, sizeof(s));
+   CHECK(string_is_equal(s, "Display: DP-1 (DELL U2720Q 2560x1440)"));
+
+   displays[0].dims = VIDEO_SCALE_PACK(1920, 1080);
+   video_driver_publish_window_displays(displays, 1);
+   menu_setting_video_screen_display_repr(1, s, sizeof(s));
+   CHECK(string_is_equal(s, "Display: DP-1 (DELL U2720Q 2560x1440)"));
+   CHECK(retro_atomic_load_acquire_int(&video_st->window_displays.published));
+   menu_setting_video_screens_shown();
+   CHECK(!retro_atomic_load_acquire_int(
+            &video_st->window_displays.published));
+   menu_setting_video_screen_display_repr(1, s, sizeof(s));
+   CHECK(string_is_equal(s, "Display: DP-1 (DELL U2720Q 1920x1080)"));
+
+   /* Lists taken while the menu is shut, the last held in the slot the
+    * rows last read */
+   seen             = video_driver_borrow_window_displays(&count);
+   displays[0].dims = VIDEO_SCALE_PACK(1280, 720);
+   for (i = 0; i < 6; i++)
+   {
+      video_driver_publish_window_displays(displays, 1);
+      if (video_driver_borrow_window_displays(&count) == seen)
+         break;
+   }
+   CHECK(i < 6);
+   menu_setting_video_screens_shown();
+   menu_setting_video_screen_display_repr(1, s, sizeof(s));
+   CHECK(string_is_equal(s, "Display: DP-1 (DELL U2720Q 1280x720)"));
+
+   video_driver_publish_window_displays(NULL, 0);
+   settings->arrays.video_screen_display[1][0] = '\0';
+   window_test_run();
+   menu_setting_video_screens_shown();
+   window_test_end();
+}
+
+#ifdef HAVE_COMPANION_WIMP
+static void screens_test_combos_paint(void *data)
+{
+   unsigned i;
+   for (i = 0; i < screens_test_combos_count; i++)
+   {
+      screens_test_combo_t *combo = &screens_test_combos[i];
+      if (combo->row->type == ST_STRING_OPTIONS)
+      {
+         if (string_is_equal(combo->text, combo->row->value.target.string))
+            continue;
+         strlcpy(combo->text, combo->row->value.target.string,
+               sizeof(combo->text));
+      }
+      else if (combo->value == *combo->row->value.target.unsigned_integer)
+         continue;
+      else
+         combo->value = *combo->row->value.target.unsigned_integer;
+      setting_generic_handle_change(combo->row);
+   }
+}
+
+/* Combo boxes built while one core ran and repainted by the companion's
+ * pump after another took over, the menu closed, show the running core's
+ * values and write none */
+static void test_screen_rows_companion_pump(void)
+{
+   static const struct
+   {
+      const char *name;
+      unsigned pref;
+   } rows[] = {
+      { "video_screen2_display", VIDEO_SCREEN_PREF_DISPLAY },
+      { "video_screen2_corner",  VIDEO_SCREEN_PREF_CORNER  },
+      { "video_screen2_shader",  VIDEO_SCREEN_PREF_SHADER  },
+      { "video_screen2_filter",  VIDEO_SCREEN_PREF_FILTER  },
+      { "video_screen2_integer", VIDEO_SCREEN_PREF_INTEGER }
+   };
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   static ui_companion_driver_t companion;
+   struct retro_video_views map;
+   uico_driver_state_t *uico_st      = uico_state_get_ptr();
+   const ui_companion_driver_t *wimp = uico_st->wimp;
+   void *wimp_data                   = uico_st->wimp_data;
+   uint8_t flags                     = uico_st->flags;
+   const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   unsigned i;
+   screen_menu_begin(&map, views, screens);
+   screens[1].anchor = RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   menu_setting_video_screens_shown();
+   screens_test_combos_count = ARRAY_SIZE(rows);
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+   {
+      screens_test_combo_t *combo = &screens_test_combos[i];
+      memset(combo, 0, sizeof(*combo));
+      combo->row = menu_setting_find(rows[i].name);
+      combo->bit = VIDEO_SCREEN_PREF_BIT(rows[i].pref);
+      CHECK(combo->row != NULL);
+      if (!combo->row)
+      {
+         screen_menu_end();
+         return;
+      }
+      if (combo->row->type == ST_STRING_OPTIONS)
+         strlcpy(combo->text, combo->row->value.target.string,
+               sizeof(combo->text));
+      else
+         combo->value = *combo->row->value.target.unsigned_integer;
+   }
+   /* The menu steps each while the companion's window is shut */
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+   {
+      menu_action(rows[i].name, MENU_ACTION_RIGHT);
+      CHECK(prefs->set[1] & screens_test_combos[i].bit);
+   }
+   /* Another core: VMU A1 over Top, in another corner */
+   video_driver_clear_views();
+   screens_test_core();
+   screens[1].show   = RETRO_VIDEO_SCREEN_SHOW_OVER;
+   screens[1].anchor = RETRO_VIDEO_SCREEN_ANCHOR_TOP_RIGHT;
+   CHECK(video_driver_set_views(&map));
+   window_test_run();
+   memset(&companion, 0, sizeof(companion));
+   companion.iterate  = screens_test_combos_paint;
+   companion.ident    = "screens_test";
+   uico_st->wimp      = &companion;
+   uico_st->wimp_data = NULL;
+   uico_st->flags    |= UICO_ST_FLAG_WIMP_IS_INITED;
+   ui_companion_driver_wimp_iterate();
+   uico_st->wimp      = wimp;
+   uico_st->wimp_data = wimp_data;
+   uico_st->flags     = flags;
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+   {
+      screens_test_combo_t *combo = &screens_test_combos[i];
+      CHECK(!(prefs->set[1] & combo->bit));
+      combo->row->actions->read(combo->row);
+      if (combo->row->type == ST_STRING_OPTIONS)
+         CHECK(string_is_equal(combo->text, combo->row->value.target.string));
+      else
+         CHECK(combo->value == *combo->row->value.target.unsigned_integer);
+   }
+   screen_menu_end();
+}
+#endif
+
+/* The rows' published values are those in force once a core sets its
+ * screens, before its first frame, and once content closes */
+static void test_screen_shown_load_close(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_screen_shown_t shown;
+   video_screen_values_t values;
+   const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   screen_menu_begin(&map, views, screens);
+   video_driver_clear_views();
+   screens_test_core();
+   screens[1].show   = RETRO_VIDEO_SCREEN_SHOW_OVER;
+   screens[1].anchor = RETRO_VIDEO_SCREEN_ANCHOR_TOP_RIGHT;
+   CHECK(video_driver_set_views(&map));
+   video_driver_screen_shown_read(1, &shown);
+   video_driver_screen_get(1, &values);
+   CHECK(shown.values.corner == values.corner);
+   CHECK(string_is_equal(shown.values.display, values.display));
+
+   menu_action("video_screen2_corner", MENU_ACTION_RIGHT);
+   CHECK(prefs->set[1] & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_CORNER));
+   window_test_run();
+   runloop_event_deinit_core();
+   video_driver_screen_shown_read(1, &shown);
+   video_driver_screen_get(1, &values);
+   CHECK(shown.values.corner == values.corner);
+   CHECK(string_is_equal(shown.values.display, values.display));
+   screen_menu_end();
+}
+
+/* A value written under the list reaches a Display row still holding
+ * what it last read at the menu's next iterate, not before, and the row
+ * names its base from the published names; a candidate in the row is
+ * left alone */
+static void test_screen_menu_follows_published(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_screen_values_t values;
+   rarch_setting_t *row;
+   char s[64];
+   const unsigned display = VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_DISPLAY);
+   screen_menu_begin(&map, views, screens);
+   row = menu_setting_find("video_screen2_display");
+   CHECK(row != NULL);
+   if (!row)
+   {
+      screen_menu_end();
+      return;
+   }
+   menu_setting_video_screens_shown();
+   CHECK(string_is_equal(row->value.target.string, VIDEO_WINDOW_DISPLAY_OFF));
+   memset(&values, 0, sizeof(values));
+   strlcpy(values.display, "over:1", sizeof(values.display));
+   video_driver_screen_set(1, display, &values);
+   CHECK(string_is_equal(row->value.target.string, VIDEO_WINDOW_DISPLAY_OFF));
+   menu_setting_video_screens_shown();
+   CHECK(string_is_equal(row->value.target.string, "over:1"));
+   row->actions->repr(row, s, sizeof(s));
+   CHECK(string_is_equal(s, "Over Top"));
+   /* A candidate, as a dropdown puts in the row */
+   strlcpy(row->value.target.string, VIDEO_WINDOW_DISPLAY_OFF, row->size);
+   values.display[0] = '\0';
+   video_driver_screen_set(1, display, &values);
+   menu_setting_video_screens_shown();
+   CHECK(string_is_equal(row->value.target.string, VIDEO_WINDOW_DISPLAY_OFF));
+   screen_menu_end();
+}
+
+/* Corner, Size, Opacity, Shader, Filter and Integer Scale offer their
+ * values by name, as a dropdown and the Qt companion list them, the
+ * core's marked only where it is the one shown; the list draws what is
+ * shown whatever the row holds */
+static void test_screen_menu_rows_offer_values(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   static const struct
+   {
+      const char *name;
+      float max;
+      float step;
+      const char *shown;
+   } rows[] = {
+      { "video_screen2_corner", 8.0f, 1.0f, "Top Right (core default)" },
+      { "video_screen2_size", 100.0f, 5.0f, "40%" },
+      { "video_screen2_opacity", 100.0f, 5.0f, "Default (100%)" },
+      { "video_screen2_shader", 2.0f, 1.0f, "Same as Game" },
+      { "video_screen2_filter", 2.0f, 1.0f, "Sharp (core default)" },
+      { "video_screen2_integer", 2.0f, 1.0f, "ON (core default)" }
+   };
+   /* Row, value, its text */
+   static const struct
+   {
+      unsigned row;
+      unsigned value;
+      const char *text;
+   } offered[] = {
+      { 0, 0, "Default (Top Right)" }, { 0, 1, "Top Left" },
+      { 0, 3, "Top Right (core default)" }, { 0, 8, "Bottom Right" },
+      { 1, 0, "Default (50%)" }, { 1, 40, "40%" }, { 1, 55, "55%" },
+      { 2, 0, "Default (100%)" }, { 2, 100, "100%" },
+      { 3, 0, "Same as Game" }, { 3, 1, "None" },
+      { 4, 0, "Auto" }, { 4, 1, "Smooth" }, { 4, 2, "Sharp (core default)" },
+      { 5, 0, "Auto" }, { 5, 1, "ON (core default)" }, { 5, 2, "OFF" }
+   };
+   /* Row, the value it reads, entries listed, the checked entry and the
+    * entry after it, picked */
+   static const struct
+   {
+      unsigned row;
+      unsigned value;
+      size_t listed;
+      size_t checked;
+      const char *next;
+   } dropdowns[] = {
+      { 0, 3, 9, 3, "Left" },
+      { 1, 40, 20, 7, "45%" },
+      { 2, 0, 20, 0, "10%" },
+      { 4, 2, 3, 2, NULL },
+      { 5, 1, 3, 1, "OFF" }
+   };
+   struct retro_video_views map;
+   video_screen_values_t values;
+   rarch_setting_t *row[6];
+   menu_file_list_cbs_t *cbs;
+   file_list_t list;
+   char s[64];
+   unsigned i;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   screen_menu_begin(&map, views, screens);
+   screens[1].anchor = RETRO_VIDEO_SCREEN_ANCHOR_TOP_RIGHT;
+   screens[1].flags |= RETRO_VIDEO_SCREEN_FLAG_SHARP;
+   CHECK(video_driver_set_views(&map));
+   video_driver_screen_get(1, &values);
+   values.size = 40;
+   video_driver_screen_set(1, VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SIZE),
+         &values);
+   window_test_run();
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+   {
+      row[i] = menu_setting_find(rows[i].name);
+      CHECK(row[i] != NULL);
+      if (!row[i])
+      {
+         screen_menu_end();
+         return;
+      }
+      CHECK(row[i]->flags & SD_FLAG_ENFORCE_MINRANGE);
+      CHECK(row[i]->flags & SD_FLAG_ENFORCE_MAXRANGE);
+      CHECK(row[i]->min == 0.0f);
+      CHECK(row[i]->max == rows[i].max);
+      CHECK(row[i]->step == rows[i].step);
+      *row[i]->value.target.unsigned_integer = 77;
+      screen_menu_row_value(row[i], s, sizeof(s));
+      CHECK(string_is_equal(s, rows[i].shown));
+   }
+   for (i = 0; i < ARRAY_SIZE(offered); i++)
+   {
+      rarch_setting_t *r = row[offered[i].row];
+      *r->value.target.unsigned_integer = offered[i].value;
+      r->actions->repr(r, s, sizeof(s));
+      CHECK(string_is_equal(s, offered[i].text));
+   }
+
+   /* OK opens a dropdown of the values; Size and Opacity skip the
+    * percents under 10 */
+   for (i = 0; menu_ctx_drivers[i]; i++)
+      if (string_is_equal(menu_ctx_drivers[i]->ident, "null"))
+         menu_st->driver_ctx = menu_ctx_drivers[i];
+   CHECK(menu_st->driver_ctx != NULL);
+   for (i = 0; i < ARRAY_SIZE(dropdowns) && menu_st->driver_ctx; i++)
+   {
+      rarch_setting_t *r = row[dropdowns[i].row];
+      *r->value.target.unsigned_integer = dropdowns[i].value;
+      CHECK(window_display_ok(r) == 1);
+      CHECK(window_display_dropdown(&list, r) == dropdowns[i].listed);
+      CHECK(*r->value.target.unsigned_integer == dropdowns[i].value);
+      if (list.size == dropdowns[i].listed)
+      {
+         size_t c = dropdowns[i].checked;
+         cbs = (menu_file_list_cbs_t*)list.list[c].actiondata;
+         CHECK(cbs && cbs->checked);
+         CHECK(list.list[c].entry_idx == dropdowns[i].value);
+         if (dropdowns[i].row == 1 || dropdowns[i].row == 2)
+         {
+            CHECK(list.list[1].entry_idx == 10);
+            CHECK(string_is_equal(list.list[1].path, "10%"));
+         }
+         if (dropdowns[i].next)
+         {
+            CHECK(string_is_equal(list.list[c + 1].path, dropdowns[i].next));
+            window_display_pick(&list, c + 1);
+            CHECK(*r->value.target.unsigned_integer
+                  == (unsigned)list.list[c + 1].entry_idx);
+         }
+      }
+      file_list_deinitialize(&list);
+   }
+   video_driver_screen_get(1, &values);
+   CHECK(values.corner == RETRO_VIDEO_SCREEN_ANCHOR_LEFT);
+   CHECK(values.size == 45);
+   CHECK(values.opacity == 10);
+   CHECK(values.integer == VIDEO_SCREEN_INTEGER_OFF);
+   menu_st->driver_ctx = NULL;
+   screen_menu_end();
+}
+
+#ifdef HAVE_OPENXR
+/* A views core's headset rows write its store; Reset stores the
+ * defaults for the screen and Reset All for each screen the core has */
+static void test_xr_screen_menu_per_core(void)
+{
+   unsigned s;
+   video_screen_xr_t got;
+   settings_t *settings              = config_get_ptr();
+   const video_screen_prefs_t *prefs = &video_state_get_ptr()->screen_prefs;
+   const unsigned scale              =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_XR_SCALE);
+   const unsigned visible            =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_XR_VISIBLE);
+   const unsigned x                  =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_XR_X);
+   load_fixture("video_driver = \"glcore\"\n");
+   screens_test_core();
+   window_test_views();
+   set_menu_map(2);
+   CHECK(prefs->in_use);
+   menu_state_get_ptr()->video_screen_selected = 1;
+   settings->flags &= ~SETTINGS_FLG_MODIFIED;
+   menu_action("video_screen_xr_scale", MENU_ACTION_RIGHT);
+   CHECK(prefs->set[1] == scale);
+   CHECK(prefs->values[1].xr.scale > 1.05f);
+   CHECK(settings->floats.video_screen_xr_scale[1] == 1.0f);
+   CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED));
+   menu_value("video_screen_xr_scale", "1.1");
+   /* Start clears the one entry */
+   menu_action("video_screen_xr_visible", MENU_ACTION_RIGHT);
+   CHECK(prefs->set[1] == (scale | visible));
+   CHECK(!prefs->values[1].xr.visible);
+   CHECK(settings->bools.video_screen_xr_visible[1]);
+   menu_action("video_screen_xr_scale", MENU_ACTION_START);
+   CHECK(prefs->set[1] == visible);
+   menu_value("video_screen_xr_scale", "1.0");
+   menu_action("video_screen_xr_scale", MENU_ACTION_RIGHT);
+   menu_state_get_ptr()->video_screen_selected = 0;
+   menu_action("video_screen_xr_x", MENU_ACTION_RIGHT);
+   CHECK(prefs->set[0] == x);
+   menu_state_get_ptr()->video_screen_selected = 1;
+   /* Reset: the built-in placement and Visible as this core's, over the
+    * global values, which stay */
+   settings->floats.video_screen_xr_x[1]     = 0.5f;
+   settings->floats.video_screen_xr_scale[1] = 2.0f;
+   menu_action("video_screen_xr_reset", MENU_ACTION_OK);
+   CHECK(prefs->set[1] == VIDEO_SCREEN_PREF_XR_ALL);
+   CHECK(prefs->set[0] == x);
+   CHECK(xr_is_default(&prefs->values[1].xr));
+   config_get_video_screen_xr(1, &got);
+   CHECK(xr_is_default(&got));
+   CHECK(settings->floats.video_screen_xr_x[1] == 0.5f);
+   CHECK(settings->floats.video_screen_xr_scale[1] == 2.0f);
+   menu_value("video_screen_xr_scale", "1.0");
+   menu_value("video_screen_xr_visible", "ON");
+   CHECK(!(settings->flags & SETTINGS_FLG_MODIFIED));
+   /* Start on a row still clears its entry: the global value again */
+   menu_action("video_screen_xr_scale", MENU_ACTION_START);
+   CHECK(prefs->set[1] == (VIDEO_SCREEN_PREF_XR_ALL & ~scale));
+   menu_value("video_screen_xr_scale", "2.0");
+   /* Reset All: the core's two screens, and the menu's own place */
+   menu_action("video_screen_xr_visible", MENU_ACTION_RIGHT);
+   CHECK(prefs->set[1] == (VIDEO_SCREEN_PREF_XR_ALL & ~scale));
+   CHECK(!prefs->values[1].xr.visible);
+   settings->floats.video_openxr_menu_xr_scale = 2.0f;
+   menu_action("video_screen_xr_reset_all", MENU_ACTION_OK);
+   for (s = 0; s < 2; s++)
+   {
+      CHECK(prefs->set[s] == VIDEO_SCREEN_PREF_XR_ALL);
+      CHECK(xr_is_default(&prefs->values[s].xr));
+   }
+   for (s = 2; s < RETRO_VIDEO_VIEWS_MAX; s++)
+      CHECK(!prefs->set[s]);
+   config_get_video_screen_xr(1, &got);
+   CHECK(xr_is_default(&got));
+   CHECK(settings->floats.video_screen_xr_x[1] == 0.5f);
+   CHECK(settings->floats.video_screen_xr_scale[1] == 2.0f);
+   CHECK(settings->floats.video_openxr_menu_xr_scale == 1.0f);
+   CHECK(settings->flags & SETTINGS_FLG_MODIFIED);
+   menu_state_get_ptr()->video_screen_selected = 0;
+   video_driver_clear_views();
+   screens_test_core_done();
+}
+#endif
 
 /* Saved by hdr_menu_open(), put back by hdr_menu_close() */
 static const menu_ctx_driver_t *hdr_menu_saved_ctx;
@@ -7979,6 +15859,38 @@ static void test_window_redraw(void)
       video_st->windows_route = route;
       settings->arrays.video_screen_display[1][0] = '\0';
 
+      /* A redraw takes the values the last frame published, not those
+       * the app thread is part way through resolving */
+      window_test_run();
+      window_test_redraw(threaded, data);
+      {
+         video_windows_frame_t seen = window_test_seen;
+         video_screen_xr_t xr       = window_test_seen_xr;
+         unsigned pos               = video_st->screens_resolved[1].window_pos;
+         float x                    = settings->floats.video_screen_xr_x[1];
+         video_st->screens_resolved[1].window_pos = VIDEO_POS_PACK(123, 45);
+         strlcpy(video_st->screens_routed[1], VIDEO_WINDOW_DISPLAY_OFF,
+               sizeof(video_st->screens_routed[1]));
+         settings->floats.video_screen_xr_x[1] = x + 0.5f;
+         window_test_redraw(threaded, data);
+         CHECK(window_test_seen.settings[1].pos  == seen.settings[1].pos);
+         CHECK(window_test_seen.settings[1].mode == seen.settings[1].mode);
+         CHECK(window_test_seen_xr.x == xr.x);
+         video_st->screens_resolved[1].window_pos = pos;
+         settings->floats.video_screen_xr_x[1]    = x;
+         window_test_run();
+      }
+      /* And the map: not views_frame as the app thread's next frame
+       * writes it */
+      window_test_redraw(threaded, data);
+      {
+         unsigned w = window_test_seen_views.views[1].width;
+         video_st->views_frame.views[1].width = w + 1;
+         window_test_redraw(threaded, data);
+         CHECK(window_test_seen_views.views[1].width == w);
+         video_st->views_frame.views[1].width = w;
+      }
+
       video_driver_publish_window_displays(NULL, 0);
       window_test_run();
       threaded->free(data);
@@ -8596,6 +16508,690 @@ static void test_window_redraw_edit(void)
 #endif
 }
 
+/* A redraw lays out with the masks the last frame left */
+static void test_screens_redraw_masks(void)
+{
+#ifdef HAVE_THREADS
+   static video_driver_t driver;
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   const video_driver_t *threaded = NULL;
+   void *data                     = NULL;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   video_info_t info;
+   memset(&driver, 0, sizeof(driver));
+   memset(&info, 0, sizeof(info));
+   driver.init          = snapshot_init;
+   driver.frame         = window_test_frame;
+   driver.free          = snapshot_free;
+   driver.viewport_info = redraw_viewport;
+   driver.read_viewport = redraw_read_viewport;
+   driver.ident         = "redraw";
+   info.input_scale     = 1;
+   info.rgb32           = true;
+   screens_test_core();
+   window_test_begin();
+   /* In the main window, unless left out */
+   strlcpy(settings->arrays.video_screen_display[1],
+         VIDEO_WINDOW_DISPLAY_MAIN,
+         sizeof(settings->arrays.video_screen_display[1]));
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_HIDDEN,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   CHECK(video_driver_set_views(&map));
+   if (video_init_thread(&threaded, &data, &driver, info))
+   {
+      video_st->thread_wrapper_active = false;
+      window_test_run();
+      CHECK(window_test_seen_placed == 1);
+      window_test_seen_placed        = 0;
+      window_test_seen_views.left_out = 0;
+      window_test_redraw(threaded, data);
+      CHECK(window_test_seen_placed == 1);
+      CHECK(window_test_seen_views.left_out == 0x2u);
+      threaded->free(data);
+   }
+   else
+      CHECK(false);
+   settings->arrays.video_screen_display[1][0] = '\0';
+   window_test_end();
+   screens_test_core_done();
+#endif
+}
+
+/* A redraw draws the inset where the frame did */
+static void test_screens_redraw_inset(void)
+{
+#ifdef HAVE_THREADS
+   static video_driver_t driver;
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   static video_views_layout_t drawn;
+   struct retro_video_views map;
+   const video_driver_t *threaded = NULL;
+   void *data                     = NULL;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   video_info_t info;
+   memset(&driver, 0, sizeof(driver));
+   memset(&info, 0, sizeof(info));
+   driver.init          = snapshot_init;
+   driver.frame         = window_test_frame;
+   driver.free          = snapshot_free;
+   driver.viewport_info = redraw_viewport;
+   driver.read_viewport = redraw_read_viewport;
+   driver.ident         = "redraw";
+   info.input_scale     = 1;
+   info.rgb32           = true;
+   screens_test_core();
+   window_test_begin();
+   screens_test_map(&map, views, screens, RETRO_VIDEO_SCREEN_SHOW_OVER,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   screens[1].size = 0.0f;
+   CHECK(video_driver_set_views(&map));
+   if (video_init_thread(&threaded, &data, &driver, info))
+   {
+      video_st->thread_wrapper_active = false;
+      window_test_run();
+      CHECK(screens_test_inset());
+      drawn = window_test_seen_layout;
+      memset(&window_test_seen_layout, 0, sizeof(window_test_seen_layout));
+      window_test_redraw(threaded, data);
+      CHECK(screens_test_inset());
+      CHECK(!memcmp(window_test_seen_layout.placements, drawn.placements,
+            2 * sizeof(drawn.placements[0])));
+      /* Again, the main thread part way through arranging the map */
+      video_st->views_core.over = 0;
+      video_st->views_core.base = 0;
+      memset(video_st->views_core.size, 0,
+            sizeof(video_st->views_core.size));
+      memset(&window_test_seen_layout, 0, sizeof(window_test_seen_layout));
+      window_test_redraw(threaded, data);
+      CHECK(screens_test_inset());
+      CHECK(!memcmp(window_test_seen_layout.placements, drawn.placements,
+            2 * sizeof(drawn.placements[0])));
+      threaded->free(data);
+   }
+   else
+      CHECK(false);
+   window_test_end();
+   screens_test_core_done();
+#endif
+}
+
+/* A redraw draws an image screen with the handles last published, not
+ * the main thread's, which may be part way through the next frame */
+static void test_screens_redraw_image(void)
+{
+#ifdef HAVE_THREADS
+   static video_driver_t driver;
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_screen_image dsi;
+   struct retro_video_views map;
+   const video_driver_t *threaded = NULL;
+   void *data                     = NULL;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   video_info_t info;
+   memset(&driver, 0, sizeof(driver));
+   memset(&info, 0, sizeof(info));
+   driver.init          = snapshot_init;
+   driver.frame         = window_test_frame;
+   driver.free          = snapshot_free;
+   driver.viewport_info = redraw_viewport;
+   driver.read_viewport = redraw_read_viewport;
+   driver.ident         = "redraw";
+   info.input_scale     = 1;
+   info.rgb32           = true;
+   images_test_frames_begin();
+   settings->bools.video_windows_enable = true;
+   strlcpy(settings->arrays.video_screen_display[2],
+         VIDEO_WINDOW_DISPLAY_MAIN,
+         sizeof(settings->arrays.video_screen_display[2]));
+   images_test_pattern(1);
+   images_test_picture(screens_test_dsi_pixels, 1);
+   screens_test_dsi_small(&map, views, screens, &dsi);
+   screens[2].image  = &images_test_image;
+   screens[2].show   = RETRO_VIDEO_SCREEN_SHOW_OVER;
+   screens[2].anchor = RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT;
+   screens[2].size   = 0.25f;
+   CHECK(video_driver_set_views(&map));
+   if (video_init_thread(&threaded, &data, &driver, info))
+   {
+      video_st->thread_wrapper_active = false;
+      window_test_run();
+      CHECK(screens_test_image_placed(2, VIDEO_VIEWS_PLACEMENT_INSET) == 1);
+      CHECK(window_test_seen_views.image_tex[2] == 101);
+      memset(&window_test_seen_layout, 0, sizeof(window_test_seen_layout));
+      memset(&window_test_seen_views, 0, sizeof(window_test_seen_views));
+      window_test_redraw(threaded, data);
+      CHECK(screens_test_image_placed(2, VIDEO_VIEWS_PLACEMENT_INSET) == 1);
+      CHECK(window_test_seen_views.image_tex[2] == 101);
+      /* Again, the main thread part way through the next frame */
+      video_st->views_core.image_tex[2]  = 0;
+      video_st->views_frame.image_tex[2] = 0;
+      memset(&window_test_seen_layout, 0, sizeof(window_test_seen_layout));
+      memset(&window_test_seen_views, 0, sizeof(window_test_seen_views));
+      window_test_redraw(threaded, data);
+      CHECK(screens_test_image_placed(2, VIDEO_VIEWS_PLACEMENT_INSET) == 1);
+      CHECK(window_test_seen_views.image_tex[2] == 101);
+      threaded->free(data);
+   }
+   else
+      CHECK(false);
+   settings->arrays.video_screen_display[2][0] = '\0';
+   memset(screens_test_dsi_pixels, 0, sizeof(screens_test_dsi_pixels));
+   window_test_end();
+#endif
+}
+
+/* screens_test_map()'s two screens and its VMU, screen 1 with NO_SHADER
+ * and a user None on screen 2 */
+static void screens_test_shader_map(struct retro_video_views *map,
+      struct retro_video_view *views, struct retro_video_screen *screens)
+{
+   video_screen_values_t values;
+   screens_test_map(map, views, screens, RETRO_VIDEO_SCREEN_SHOW_SHOWN,
+         RETRO_VIDEO_SCREEN_STATE_ACTIVE);
+   map->num_screens  = 3;
+   screens[1].flags |= RETRO_VIDEO_SCREEN_FLAG_NO_SHADER;
+   CHECK(video_driver_set_views(map));
+   memset(&values, 0, sizeof(values));
+   values.shader = VIDEO_SCREEN_SHADER_NONE;
+   video_driver_screen_set(2, VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER),
+         &values);
+}
+
+static void screens_test_presets_begin(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   screens_presets_write();
+   strlcpy(screens_saved_shader_dir, settings->paths.directory_video_shader,
+         sizeof(screens_saved_shader_dir));
+   strlcpy(settings->paths.directory_video_shader, screens_preset_dir,
+         sizeof(settings->paths.directory_video_shader));
+   screens_saved_presets               = video_st->screen_presets;
+   screens_saved_shader_enable         = settings->bools.video_shader_enable;
+   video_st->screen_presets            = 1u << RARCH_SHADER_SLANG;
+   settings->bools.video_shader_enable = true;
+}
+
+/* After the content's unload: the driver's teardown frees what it held */
+static void screens_test_presets_end(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   strlcpy(settings->paths.directory_video_shader, screens_saved_shader_dir,
+         sizeof(settings->paths.directory_video_shader));
+   video_st->screen_presets            = screens_saved_presets;
+   settings->bools.video_shader_enable = screens_saved_shader_enable;
+   video_screen_shaders_driver_gone(screens_shaders());
+   CHECK(!screens_shaders()->retired);
+}
+
+/* Screen @s's lent preset and its generation in @map, through its slot */
+static const struct video_shader *screens_own_preset(
+      const video_views_map_t *map, unsigned s)
+{
+   unsigned slot = VIDEO_VIEWS_NIBBLE(map->own_slot, s);
+   return slot < VIDEO_SCREEN_SHADERS_SLOTS ? map->own_preset[slot] : NULL;
+}
+
+static int screens_own_gen(const video_views_map_t *map, unsigned s)
+{
+   unsigned slot = VIDEO_VIEWS_NIBBLE(map->own_slot, s);
+   return slot < VIDEO_SCREEN_SHADERS_SLOTS ? map->own_gen[slot] : 0;
+}
+
+/* Takes the next queued notification: @expected, or with NULL none */
+static bool screens_test_msg(const char *expected)
+{
+   static msg_queue_entry_t entry;
+   if (!msg_queue_extract(&runloop_state_get_ptr()->msg_queue, &entry))
+      return !expected;
+   return expected && string_is_equal(entry.msg, expected);
+}
+
+/* Each frame's None screens, and every screen's resolved Filter */
+static void test_screen_shader_map_frame(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_screen_values_t values;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   bool saved_smooth              = settings->bools.video_smooth;
+   const unsigned shader          =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER);
+   const unsigned filter          =
+      VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_FILTER);
+   settings->bools.video_smooth = true;
+   screens_test_core();
+   window_test_begin();
+   screens_test_shader_map(&map, views, screens);
+   window_test_run();
+   CHECK(video_st->views_frame.unshaded == 0x6u);
+   CHECK(window_test_seen_views.unshaded == 0x6u);
+   /* SHARP on 1 and 2 */
+   CHECK(video_st->views_frame.nearest == 0x6u);
+   CHECK(window_test_seen_views.nearest == 0x6u);
+   /* Same as Game over NO_SHADER; a user Sharp, and Smooth over SHARP */
+   memset(&values, 0, sizeof(values));
+   values.shader = VIDEO_SCREEN_SHADER_GAME;
+   video_driver_screen_set(1, shader, &values);
+   values.filter = VIDEO_SCREEN_FILTER_SHARP;
+   video_driver_screen_set(0, filter, &values);
+   values.filter = VIDEO_SCREEN_FILTER_SMOOTH;
+   video_driver_screen_set(2, filter, &values);
+   window_test_run();
+   CHECK(video_st->views_frame.unshaded == 0x4u);
+   CHECK(video_st->views_frame.nearest == 0x3u);
+   CHECK(window_test_seen_views.nearest == 0x3u);
+   /* With no entry, the global Bilinear Filtering */
+   video_driver_screen_set(0, filter, NULL);
+   window_test_run();
+   CHECK(video_st->views_frame.nearest == 0x2u);
+   settings->bools.video_smooth = false;
+   window_test_run();
+   CHECK(video_st->views_frame.nearest == 0x3u);
+   CHECK(video_st->views_frame.unshaded == 0x4u);
+   /* a.slangp on screen 2 in place of its user None; NO_SHADER's None
+    * on 1 again */
+   screens_test_presets_begin();
+   video_driver_screen_set(1, shader, NULL);
+   video_driver_screen_set_shader(2, "a.slangp");
+   window_test_run();
+   CHECK(video_st->views_frame.unshaded == 0x2u);
+   CHECK(video_st->views_frame.own == 0x4u);
+   CHECK(window_test_seen_views.unshaded == 0x2u);
+   CHECK(window_test_seen_views.own == 0x4u);
+   CHECK(screens_own_preset(&window_test_seen_views, 2) != NULL);
+   settings->bools.video_smooth = saved_smooth;
+   window_test_end();
+   screens_test_core_done();
+   screens_test_presets_end();
+}
+
+/* Without screen information no screen is unshaded, whatever the
+ * entries, and every screen takes Bilinear Filtering */
+static void test_screen_shader_no_screens(void)
+{
+   video_screen_values_t values;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   bool saved_smooth              = settings->bools.video_smooth;
+   screens_test_core();
+   window_test_begin();
+   CHECK(!video_st->views_screens.count);
+   memset(&values, 0, sizeof(values));
+   values.shader = VIDEO_SCREEN_SHADER_NONE;
+   values.filter = VIDEO_SCREEN_FILTER_SHARP;
+   video_driver_screen_set(0, VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER)
+         | VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_FILTER), &values);
+   settings->bools.video_smooth = true;
+   window_test_run();
+   CHECK(window_test_seen_views.num_views == 2);
+   CHECK(!video_st->views_frame.unshaded && !video_st->views_frame.nearest);
+   settings->bools.video_smooth = false;
+   window_test_run();
+   CHECK(!video_st->views_frame.unshaded
+         && video_st->views_frame.nearest == 0x3u);
+   CHECK(!window_test_seen_views.unshaded
+         && window_test_seen_views.nearest == 0x3u);
+   /* Nor any screen's own file */
+   screens_test_presets_begin();
+   video_driver_screen_set_shader(1, "a.slangp");
+   CHECK(video_driver_screen_get(1, &values) == 0
+         && values.shader == VIDEO_SCREEN_SHADER_FILE);
+   window_test_run();
+   CHECK(!video_st->views_frame.own && !video_st->views_frame.unshaded);
+   CHECK(!window_test_seen_views.own);
+   settings->bools.video_smooth = saved_smooth;
+   window_test_end();
+   screens_test_core_done();
+   screens_test_presets_end();
+}
+
+#ifdef HAVE_THREADS
+/* screens_test_shader_map() with a user On and a.slangp on screen 0, as
+ * drawn */
+static bool screens_test_shader_seen(void)
+{
+   return window_test_seen_views.unshaded     == 0x6u
+       && window_test_seen_views.nearest      == 0x6u
+       && window_test_seen_views.integer      == 0x3u
+       && window_test_seen_views.integer_core == 0x2u
+       && window_test_seen_views.own          == 0x1u
+       && screens_own_preset(&window_test_seen_views, 0)
+          == screens_seen_preset
+       && screens_own_gen(&window_test_seen_views, 0) == screens_seen_gen;
+}
+#endif
+
+/* A redraw draws the last presented frame's unshaded, nearest, integer
+ * and own bits and its lent presets, not zeros or the main thread's next
+ * frame's */
+static void test_screen_shader_redraw_box(void)
+{
+#ifdef HAVE_THREADS
+   static video_driver_t driver;
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_screen_values_t values;
+   const video_driver_t *threaded = NULL;
+   void *data                     = NULL;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   bool saved_smooth              = settings->bools.video_smooth;
+   bool saved_integer             = settings->bools.video_scale_integer;
+   video_info_t info;
+   memset(&driver, 0, sizeof(driver));
+   memset(&info, 0, sizeof(info));
+   driver.init          = snapshot_init;
+   driver.frame         = window_test_frame;
+   driver.free          = snapshot_free;
+   driver.viewport_info = redraw_viewport;
+   driver.read_viewport = redraw_read_viewport;
+   driver.ident         = "redraw";
+   info.input_scale     = 1;
+   info.rgb32           = true;
+   settings->bools.video_smooth        = true;
+   settings->bools.video_scale_integer = false;
+   screens_test_core();
+   screens_test_presets_begin();
+   window_test_begin();
+   screens_test_shader_map(&map, views, screens);
+   memset(&values, 0, sizeof(values));
+   values.integer = VIDEO_SCREEN_INTEGER_ON;
+   video_driver_screen_set(0,
+         VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_INTEGER), &values);
+   video_driver_screen_set_shader(0, "a.slangp");
+   if (video_init_thread(&threaded, &data, &driver, info))
+   {
+      video_st->thread_wrapper_active = false;
+      window_test_run();
+      screens_seen_preset = screens_own_preset(&video_st->views_frame, 0);
+      screens_seen_gen    = screens_own_gen(&video_st->views_frame, 0);
+      CHECK(screens_seen_preset && screens_seen_gen > 0);
+      CHECK(screens_test_shader_seen());
+      memset(&window_test_seen_views, 0, sizeof(window_test_seen_views));
+      window_test_redraw(threaded, data);
+      CHECK(screens_test_shader_seen());
+      /* Again, the main thread part way through the next frame */
+      video_st->views_core.unshaded      = 0x1u;
+      video_st->views_core.nearest       = 0x1u;
+      video_st->views_core.integer       = 0x4u;
+      video_st->views_core.integer_core  = 0x4u;
+      video_st->views_frame.unshaded     = 0x1u;
+      video_st->views_frame.nearest      = 0x1u;
+      video_st->views_frame.integer      = 0x4u;
+      video_st->views_frame.integer_core = 0x4u;
+      video_st->views_core.own           = 0;
+      video_st->views_frame.own          = 0;
+      memset(video_st->views_core.own_preset, 0,
+            sizeof(video_st->views_core.own_preset));
+      memset(video_st->views_frame.own_preset, 0,
+            sizeof(video_st->views_frame.own_preset));
+      memset(video_st->views_core.own_gen, 0,
+            sizeof(video_st->views_core.own_gen));
+      memset(video_st->views_frame.own_gen, 0,
+            sizeof(video_st->views_frame.own_gen));
+      memset(&window_test_seen_views, 0, sizeof(window_test_seen_views));
+      window_test_redraw(threaded, data);
+      CHECK(screens_test_shader_seen());
+      threaded->free(data);
+   }
+   else
+      CHECK(false);
+   settings->bools.video_smooth        = saved_smooth;
+   settings->bools.video_scale_integer = saved_integer;
+   window_test_end();
+   screens_test_core_done();
+   screens_test_presets_end();
+#endif
+}
+
+/* With Video Shaders off, or shaders toggled off for the frame, from the
+ * first frame: a file screen is drawn as None, a Same as Game screen is
+ * in neither mask */
+static void test_screen_shader_off_cold(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+#ifdef HAVE_MENU
+   static struct video_shader toggled;
+#endif
+   struct retro_video_views map;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+#ifdef HAVE_MENU
+   struct video_shader *saved_menu = video_st->menu_driver_shader;
+#endif
+   screens_test_core();
+   screens_test_presets_begin();
+   settings->bools.video_shader_enable = false;
+   window_test_begin();
+   screens_test_shader_map(&map, views, screens);
+   video_driver_screen_set_shader(2, "a.slangp");
+   window_test_run();
+   CHECK(video_st->views_frame.unshaded == 0x6u);
+   CHECK(window_test_seen_views.unshaded == 0x6u);
+   CHECK(!video_st->views_frame.own && !window_test_seen_views.own);
+#ifdef HAVE_MENU
+   /* Video Shaders on, shaders toggled off */
+   settings->bools.video_shader_enable = true;
+   toggled.flags                = SHDR_FLAG_DISABLED;
+   video_st->menu_driver_shader = &toggled;
+   window_test_flags           |= 1u << GFX_CTX_FLAGS_SHADERS_SLANG;
+   window_test_run();
+   CHECK(window_test_seen_views.unshaded == 0x6u);
+   CHECK(!window_test_seen_views.own);
+   toggled.flags                = 0;
+#else
+   settings->bools.video_shader_enable = true;
+#endif
+   /* Both on: its own preset */
+   window_test_run();
+   CHECK(window_test_seen_views.unshaded == 0x2u);
+   CHECK(window_test_seen_views.own == 0x4u);
+#ifdef HAVE_MENU
+   video_st->menu_driver_shader = saved_menu;
+#endif
+   window_test_end();
+   screens_test_core_done();
+   screens_test_presets_end();
+}
+
+/* One notification a failed file, numbered from 1: a missing file posts
+ * once and later frames nothing; a generation the driver refuses posts
+ * once */
+static void test_screen_shader_notify(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   char expected[NAME_MAX_LENGTH];
+   settings_t *settings = config_get_ptr();
+   bool saved_font      = settings->bools.video_font_enable;
+   unsigned slot;
+   snprintf(expected, sizeof(expected),
+         msg_hash_to_str(MSG_VIDEO_SCREEN_SHADER_FAILED), 3);
+   /* The frame's own OSD would take it from the queue */
+   settings->bools.video_font_enable = false;
+   runloop_msg_queue_init();
+   screens_test_core();
+   screens_test_presets_begin();
+   window_test_begin();
+   screens_test_shader_map(&map, views, screens);
+   video_driver_screen_set_shader(2, "missing.slangp");
+   window_test_run();
+   CHECK(window_test_seen_views.unshaded == 0x6u);
+   CHECK(screens_test_msg(expected));
+   CHECK(screens_test_msg(NULL));
+   window_test_run();
+   window_test_run();
+   CHECK(screens_test_msg(NULL));
+   video_driver_screen_set_shader(2, "a.slangp");
+   window_test_run();
+   CHECK(window_test_seen_views.own == 0x4u);
+   CHECK(screens_test_msg(NULL));
+   /* As a gl2 driver under a Cg main preset answers */
+   slot = VIDEO_VIEWS_NIBBLE(window_test_seen_views.own_slot, 2);
+   if (slot < VIDEO_SCREEN_SHADERS_SLOTS)
+      retro_atomic_store_release_int(&screens_shaders()->report.refused[slot],
+            screens_own_gen(&window_test_seen_views, 2));
+   window_test_run();
+   CHECK(!window_test_seen_views.own);
+   CHECK(window_test_seen_views.unshaded == 0x6u);
+   CHECK(screens_test_msg(expected));
+   CHECK(screens_test_msg(NULL));
+   window_test_run();
+   CHECK(screens_test_msg(NULL));
+   window_test_end();
+   runloop_msg_queue_deinit();
+   settings->bools.video_font_enable = saved_font;
+   screens_test_core_done();
+   screens_test_presets_end();
+}
+
+static bool screens_test_set_shader(void *data,
+      enum rarch_shader_type type, const char *path)
+{
+   (void)data;
+   (void)type;
+   (void)path;
+   return true;
+}
+
+static bool screens_test_load_step(void *data, shader_load_deferred_t *d)
+{
+   (void)data;
+   (void)d;
+   return false;
+}
+
+/* Screen 2's file refused at the generation drawn, as gl2 under a Cg
+ * main preset answers: drawn as None. Returns that generation. */
+static int screens_test_refuse(void)
+{
+   unsigned slot = VIDEO_VIEWS_NIBBLE(window_test_seen_views.own_slot, 2);
+   int gen       = screens_own_gen(&window_test_seen_views, 2);
+   if (slot < VIDEO_SCREEN_SHADERS_SLOTS)
+      retro_atomic_store_release_int(&screens_shaders()->report.refused[slot],
+            gen);
+   window_test_run();
+   CHECK(!window_test_seen_views.own);
+   return gen;
+}
+
+/* A refused file runs again at a new generation once the main preset
+ * changes: through set_shader, and at a deferred load's end */
+static void test_screen_shader_main_changed(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   shader_load_deferred_t *d      = &video_st->shader_deferred;
+   int gen;
+   runloop_msg_queue_init();
+   screens_test_core();
+   screens_test_presets_begin();
+   window_test_begin();
+   window_test_driver.set_shader       = screens_test_set_shader;
+   window_test_driver.shader_load_step = screens_test_load_step;
+   screens_test_shader_map(&map, views, screens);
+   video_driver_screen_set_shader(2, "a.slangp");
+   window_test_run();
+   CHECK(window_test_seen_views.own == 0x4u);
+   gen = screens_test_refuse();
+   CHECK(video_shader_apply_shader(config_get_ptr(), RARCH_SHADER_SLANG,
+            NULL, false));
+   window_test_run();
+   CHECK(window_test_seen_views.own == 0x4u);
+   CHECK(screens_own_gen(&window_test_seen_views, 2) > gen);
+   gen = screens_test_refuse();
+   d->state          = SHADER_LOAD_DONE;
+   d->preset_path[0] = '\0';
+   video_driver_shader_deferred_tick();
+   CHECK(d->state == SHADER_LOAD_IDLE);
+   window_test_run();
+   CHECK(window_test_seen_views.own == 0x4u);
+   CHECK(screens_own_gen(&window_test_seen_views, 2) > gen);
+   window_test_end();
+   runloop_msg_queue_deinit();
+   screens_test_core_done();
+   screens_test_presets_end();
+}
+
+/* A driver restart while content runs keeps a screen's preset at a new
+ * generation and leaves no map naming it; content closed (the unload,
+ * then the drivers' teardown): the presets go, the report is cleared,
+ * and the file loaded again gets a generation no earlier one had */
+static void test_screen_shader_lifecycle(void)
+{
+   static struct retro_video_view views[2];
+   static struct retro_video_screen screens[3];
+   struct retro_video_views map;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   video_screen_shaders_t *store  = screens_shaders();
+   const struct video_shader *preset;
+   unsigned slot, s;
+   int gen;
+   screens_test_core();
+   screens_test_presets_begin();
+   window_test_begin();
+   screens_test_shader_map(&map, views, screens);
+   video_driver_screen_set_shader(2, "a.slangp");
+   window_test_run();
+   preset = screens_own_preset(&window_test_seen_views, 2);
+   gen    = screens_own_gen(&window_test_seen_views, 2);
+   slot   = VIDEO_VIEWS_NIBBLE(window_test_seen_views.own_slot, 2);
+   CHECK(preset && gen > 0 && slot < VIDEO_SCREEN_SHADERS_SLOTS);
+   if (slot < VIDEO_SCREEN_SHADERS_SLOTS)
+   {
+      retro_atomic_store_release_int(&store->report.built[slot], gen);
+      window_test_driver.free = window_test_free;
+      video_driver_free_internal();
+      CHECK(!retro_atomic_load_acquire_int(&store->report.built[slot]));
+      CHECK(!video_st->views_core.own && !video_st->views_frame.own);
+      for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
+         CHECK(   !video_st->views_core.own_preset[s]
+               && !video_st->views_frame.own_preset[s]);
+#ifdef HAVE_THREADS
+      CHECK(   !video_st->views_published.core.own_preset[slot]
+            && !video_st->views_published.frame.own_preset[slot]);
+#endif
+      video_st->data = &window_test_driver;
+      video_st->poke = &window_test_poke;
+      window_test_run();
+      CHECK(screens_own_preset(&window_test_seen_views, 2) == preset);
+      CHECK(screens_own_gen(&window_test_seen_views, 2) > gen);
+      gen = screens_own_gen(&window_test_seen_views, 2);
+      /* Content closed: unloaded, then the drivers go */
+      retro_atomic_store_release_int(&store->report.built[slot], gen);
+      video_st->screen_prefs.dirty = false;
+      runloop_event_deinit_core();
+      CHECK(!store->retired && !screens_shaders_alive());
+      CHECK(!retro_atomic_load_acquire_int(&store->report.built[slot]));
+      video_st->data = &window_test_driver;
+      video_st->poke = &window_test_poke;
+      /* The next content */
+      screens_test_core();
+      screens_test_shader_map(&map, views, screens);
+      video_driver_screen_set_shader(2, "a.slangp");
+      window_test_run();
+      CHECK(screens_own_gen(&window_test_seen_views, 2) > gen);
+   }
+   window_test_end();
+   screens_test_core_done();
+   screens_test_presets_end();
+}
+
 /* A UI layer in another window lays out at its target's size, waiting
  * or not; one in the main window at the main window's UI size */
 static void test_window_ui_layer_dims(void)
@@ -8698,7 +17294,10 @@ static void native_core_publish(const video_windows_frame_t *snap,
       unsigned generation, unsigned dims)
 {
    static video_views_layout_t layout;
-   video_driver_window_layout(snap, 1, dims, &layout);
+   video_views_layout_settings_t layout_settings;
+   memset(&layout_settings, 0, sizeof(layout_settings));
+   video_driver_window_layout_screens(snap, &layout_settings, 2u, dims,
+         &layout);
    CHECK(layout.num_placements == 1);
    video_driver_publish_window_layout(1, generation, 0, &layout,
          &snap->core, snap->core_dims, dims);
@@ -9597,6 +18196,14 @@ static void test_window_native_lifecycle(const char *ident, bool core)
       request.generation    = video_driver_window_generation();
       request.settings.mode = VIDEO_WINDOW_SEPARATE;
       request.settings.dims = VIDEO_SCALE_PACK(320, 240);
+      /* Titled by the core's name for its screen the second time */
+      if (restart)
+         strlcpy(request.name, "VMU A1", sizeof(request.name));
+#ifdef NATIVE_WIN32
+      /* UTF-8, as a core gives it */
+      if (restart && native_w32_ident(ident))
+         strlcpy(request.name, "\xc3\x89" "cran A1", sizeof(request.name));
+#endif
       CHECK(request.generation > previous);
       strlcpy(config_get_ptr()->arrays.video_context_driver, ident,
             sizeof(config_get_ptr()->arrays.video_context_driver));
@@ -9753,7 +18360,7 @@ static void test_window_native_lifecycle(const char *ident, bool core)
          /* Focus as well, by the seat */
          if (!restart && window.state && native_wl_ident(ident))
          {
-            native_wl_kwin(video_window_title_screen(&request),
+            native_wl_kwin(&request,
                   "var g = w.frameGeometry;"
                   " w.frameGeometry = {x: g.x, y: g.y, width: 500,"
                   " height: 400}; w.closeWindow();");
@@ -9785,15 +18392,14 @@ static void test_window_native_lifecycle(const char *ident, bool core)
 #ifdef HAVE_X11
       if (native_x11_ident(ident))
       {
-         CHECK(native_x11_titled(g_x11_dpy,
-               video_window_title_screen(&request)) == 0);
+         CHECK(native_x11_titled(g_x11_dpy, &request) == 0);
          native_x11_torn_down(!restart);
       }
 #endif
 #ifdef NATIVE_WIN32
       if (native_w32_ident(ident))
       {
-         native_w32_torn_down(video_window_title_screen(&request));
+         native_w32_torn_down(&request);
          native_window_input = NULL;
       }
 #endif
@@ -10137,6 +18743,8 @@ int main(int argc, char **argv)
    fill_pathname_join(fixture_path, argv[1], "fixture.cfg", sizeof(fixture_path));
    fill_pathname_join(saved_path, argv[1], "saved.cfg", sizeof(saved_path));
    fill_pathname_join(override_path, argv[1], "override.cfg", sizeof(override_path));
+   fill_pathname_join(screens_config_dir, argv[1], "screens", sizeof(screens_config_dir));
+   fill_pathname_join(layer_test_log_path, argv[1], "layer.log", sizeof(layer_test_log_path));
    config_file_set_io_default(config_file_io_filestream());
    rtime_init();
    retroarch_config_init();
@@ -10175,9 +18783,38 @@ int main(int argc, char **argv)
       test_xr_override_unload();
       test_xr_config_invalid();
       test_xr_menu_place_config();
+      test_screen_prefs_file_roundtrip();
+      test_screen_prefs_two_cores();
+      test_screen_prefs_clean_not_written();
+      test_screen_prefs_all_unset_removes();
+      test_screen_prefs_invalid_entries();
+      test_screen_prefs_window_keys_kept();
+      test_screen_prefs_not_in_override();
+      test_screen_prefs_saved_for_loaded_core();
+      test_screen_prefs_inset_keys();
+      test_screen_prefs_inset_invalid();
+      test_screen_shader_keys();
+      test_screen_shader_keys_junk();
+      test_screen_shader_path_keys();
+      test_screen_shader_set();
+      test_screen_shader_unload_paths();
+      test_screen_shader_slots();
+      test_screen_shader_watch_kept();
+      test_screen_shader_types();
+      test_screen_shader_missing_kept();
+      test_screen_shader_off();
+      test_screen_shader_release();
+      test_screen_shader_retired_gen();
+      test_screen_shader_old_chain_kept();
+      test_screen_shader_refused();
+      test_screen_shader_posted_once();
+      test_screen_shader_pick_churn();
+      test_screen_shader_unload();
+      test_config_inset_globals();
    }
    test_window_layout();
    test_window_frame();
+   test_window_layout_frame_settings();
    test_window_monitors_frame();
    test_window_hdr_values();
    test_window_hdr_sticky();
@@ -10203,6 +18840,85 @@ int main(int argc, char **argv)
    test_window_turned_display();
    test_window_turned_waiting();
    test_window_pointer_mapping();
+   test_window_pointer_no_input();
+   test_fallback_no_input();
+   test_status_screens();
+   test_status_images();
+   test_session_screens();
+   test_views_screens_frontend();
+   test_screens_images_gone();
+   test_images_get();
+   test_images_get_again();
+   test_images_lend_hand_in();
+   test_images_copy();
+   test_images_refusals();
+   test_images_keep_last();
+   test_images_dropped();
+   test_images_get_unused();
+   test_images_unload();
+   test_images_upload_lend();
+   test_images_upload_copy();
+   test_images_upload_565();
+   test_images_upload_padded();
+   test_images_update_in_place();
+   test_images_gen_landings();
+   test_images_null_refresh();
+   test_images_dropped_repeat();
+   test_images_not_shown();
+   test_images_frameskip();
+   test_images_every_frame();
+   test_images_nearest();
+   test_images_blank_no_upload();
+   test_images_unload_surface();
+   test_images_restart();
+   test_images_resize();
+   test_images_failed();
+   test_images_rgba();
+   test_images_gone_kept();
+   test_images_per_instance();
+#if defined(HAVE_DYNAMIC) && defined(HAVE_RUNAHEAD) && !defined(_WIN32)
+   test_images_second_unload_order();
+#endif
+   test_images_main_again();
+   test_images_second_freed_repeat();
+   test_images_left_out();
+   test_images_left_out_lend();
+   test_images_lend_open();
+   test_images_left_out_every_frame();
+   test_screens_left_out_repeat_frame();
+   test_screens_layer_left_out();
+   test_xr_menu_image_screen();
+   test_screens_upright_turned();
+   test_screens_user_off_turned();
+   test_screens_image_turned();
+   test_screens_rotation_with_map();
+   test_window_image_frame();
+   test_screens_core_show();
+   test_screens_core_over_inset();
+   test_screens_user_over();
+   test_screens_over_base_hidden();
+   test_screens_user_off_windows_off();
+   test_screens_none_placed_pointer();
+   test_null_refresh_no_input();
+   test_null_refresh_hidden();
+   test_null_refresh_blank();
+   test_null_refresh_shown_blank();
+   test_null_refresh_inset();
+   test_null_refresh_own_window();
+   test_null_refresh_views_changed();
+   test_screens_writes_per_core();
+   test_screen_set_default_clears();
+   test_screens_core_default_bits();
+   test_window_absent_back();
+   test_window_screen0_left_out();
+   test_window_inset_with_base();
+   test_window_screen0_inset();
+   test_route_inset_as_base();
+   test_route_core_over_auto();
+   test_window_pointer_inset();
+   test_window_bounds_per_core();
+   test_window_placement_not_per_core();
+   test_window_fullscreen_hotkey_per_core();
    test_window_pointer_release();
    test_window_menu_main_touch();
    test_window_menu_touch_window();
@@ -10217,6 +18933,7 @@ int main(int argc, char **argv)
    test_window_menu_settings();
    test_window_menu_display();
    test_window_menu_monitors();
+   test_display_offered_over();
    test_window_menu_display_dropdown();
    test_window_menu_rows();
    test_window_menu_follows_screens();
@@ -10224,19 +18941,67 @@ int main(int argc, char **argv)
    test_window_menu_window_rows();
    test_window_menu_rows_moved();
    test_window_menu_rows_redraw();
+   test_window_menu_rows_core();
    test_window_menu_screen_page();
+   test_window_menu_screen_names();
+   test_screen_menu_basic_rows();
+   test_screen_menu_core_default_start();
+   test_screen_menu_dropdown();
+   test_screen_menu_row_follows();
+   test_screen_menu_no_content_rows();
+   test_screen_menu_no_views_core();
+   test_screen_menu_window_rows_per_core();
+   test_screen_menu_page_label();
+   test_screen_menu_over_values();
+   test_screen_menu_over_core_default();
+   test_screen_menu_over_offer();
+   test_screen_menu_over_no_content();
+   test_screen_menu_inset_rows();
+   test_screen_menu_image_rows();
+   test_screen_menu_layer_rows();
+   test_screen_menu_inset_rows_shown();
+   test_screen_menu_inset_rows_follow_display();
+   test_screen_menu_inset_window_rows();
+   test_screen_menu_inset_rows_no_content();
+   test_screen_menu_inset_steps();
+   test_screen_menu_inset_steps_inherited();
+   test_screen_menu_inset_default_text();
+   test_screen_menu_shader_rows();
+   test_screen_menu_shader_steps();
+   test_screen_menu_shader_list();
+   test_screen_shown_read();
+   test_screen_menu_repr_writes_nothing();
+   test_screen_menu_display_repr_takes_nothing();
+#ifdef HAVE_COMPANION_WIMP
+   test_screen_rows_companion_pump();
+#endif
+   test_screen_shown_load_close();
+   test_screen_menu_follows_published();
+   test_screen_menu_rows_offer_values();
    test_window_menu_one_place();
    test_blank_unused_strings();
    test_blank_unused_hotkey();
    test_window_redraw();
    test_window_redraw_own_moved();
    test_window_redraw_edit();
+   test_screens_redraw_masks();
+   test_screens_redraw_inset();
+   test_screens_redraw_image();
+   test_screen_shader_map_frame();
+   test_screen_shader_no_screens();
+   test_screen_shader_redraw_box();
+   test_screen_shader_off_cold();
+   test_screen_shader_notify();
+   test_screen_shader_main_changed();
+   test_screen_shader_lifecycle();
    test_screen_frame_snapshot();
    test_xr_screen_menu();
    test_xr_menu_map_change();
    test_xr_menu_reset_all();
    test_xr_edit_writes();
 #ifdef HAVE_OPENXR
+   test_xr_edit_per_core();
+   test_xr_screen_menu_per_core();
    test_xr_menu_tracked_screen();
    test_xr_edit_rows();
    test_xr_laser_beam_row();

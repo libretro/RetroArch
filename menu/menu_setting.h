@@ -144,15 +144,32 @@ size_t menu_setting_video_hdr_outcome(unsigned word, unsigned ask,
 int menu_setting_video_hdr_outcome_plain(unsigned word, unsigned ask,
       bool held);
 
-#ifdef HAVE_VIDEO_WINDOWS
-/* Rebuilds the display rows' values: Auto, then each listed display's
- * key. App thread; the list is built from it. */
+/* Rebuilds each display row's values: Auto, each listed display's key,
+ * the Over value of each base on offer, then Off; Auto, the Over values
+ * and Off without the screens' windows. App thread; the list is built
+ * from it. */
 void menu_setting_video_screen_display_values(void);
 
 /* The screens the menu lists: Game Screens 1 and 2, and each further one
  * the core has */
 unsigned menu_setting_video_screens(void);
 
+/* Main thread, each iteration and before a desktop companion's pump:
+ * the rows of each screen whose published values moved since they last
+ * took them take them; a Display row holding what it last read follows. */
+void menu_setting_video_screens_shown(void);
+
+/* Any thread: Game Screen @screen's Display row as it reads */
+size_t menu_setting_video_screen_display_repr(unsigned screen, char *s,
+      size_t len);
+
+/* Any thread: a screen's Corner, Size, Opacity, Shader, Filter or
+ * Integer Scale row as it reads; the row's own repr names the value it
+ * holds, which may be a candidate */
+size_t menu_setting_video_screen_row_repr(rarch_setting_t *setting,
+      char *s, size_t len);
+
+#ifdef HAVE_VIDEO_WINDOWS
 /* " (model WxH)", or what of it is known, for the display @displays
  * lists under @key; nothing for one not listed */
 size_t menu_setting_video_display_suffix(
@@ -170,7 +187,8 @@ const char *menu_setting_video_hdr_display_key(void);
 
 #ifndef ANDROID
 /* Game Screen @screen has a window of its own by its Display setting
- * and the displays listed now. App thread. */
+ * and the displays listed now; an inset or a LAYER has none. App
+ * thread. */
 bool menu_setting_video_screen_window_own(unsigned screen);
 
 /* The screen whose Screen N row or page is @label, or

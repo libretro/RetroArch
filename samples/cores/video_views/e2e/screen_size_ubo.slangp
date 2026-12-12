@@ -1,0 +1,3 @@
+shaders = 1
+shader0 = screen_size_ubo.slang
+filter_linear0 = false

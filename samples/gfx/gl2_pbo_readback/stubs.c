@@ -96,15 +96,18 @@ void video_driver_update_viewport(struct video_viewport *vp, bool force_full,
 { (void)vp; (void)force_full; (void)keep_aspect; (void)y_down; }
 unsigned video_driver_window_generation(void) { return 0; }
 void video_driver_window_layout_screens(const video_windows_frame_t *frame,
-      unsigned screens, unsigned dims, video_views_layout_t *out)
-{ (void)frame; (void)screens; (void)dims; (void)out; }
+      const video_views_layout_settings_t *settings, unsigned screens,
+      unsigned dims, video_views_layout_t *out)
+{ (void)frame; (void)settings; (void)screens; (void)dims; (void)out; }
 video_views_layout_t *video_driver_window_layout_lent(
-      const video_windows_frame_t *frame, unsigned window, unsigned screens,
-      unsigned dims)
+      const video_windows_frame_t *frame,
+      const video_views_layout_settings_t *settings, unsigned window,
+      unsigned screens, unsigned dims)
 {
    video_views_layout_t *out = video_driver_lend_window_layout(window);
    if (out)
-      video_driver_window_layout_screens(frame, screens, dims, out);
+      video_driver_window_layout_screens(frame, settings, screens, dims,
+            out);
    return out;
 }
 video_views_layout_t *video_driver_window_layout_blank(unsigned window,
@@ -148,6 +151,10 @@ void gl_glsl_in_place_begin(void *shader_data, bool flipped,
       unsigned tex_dims)
 { (void)shader_data; (void)flipped; (void)view_pos; (void)view_dims; (void)frame_h; (void)tex_dims; }
 void gl_glsl_in_place_end(void *shader_data) { (void)shader_data; }
+void *gl_glsl_init_lent(const struct video_shader *lent)
+{ (void)lent; return NULL; }
+void gl_glsl_set_media_aspect(void *data, float aspect)
+{ (void)data; (void)aspect; }
 size_t video_driver_set_gpu_api_version_string(const char *str) { (void)str; return 0; }
 
 void gl_glsl_set_viewer_hdr(bool enabled) { (void)enabled; }

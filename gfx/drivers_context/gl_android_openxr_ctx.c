@@ -88,6 +88,7 @@ typedef struct gl_android_openxr
    video_xr_quad_set_t set;
    /* The slots' images, [slot][image][layer]. */
    uint32_t images[OPENXR_MAX_SLOTS][OPENXR_MAX_IMAGES][2];
+   uint32_t cursor_tex[OPENXR_MAX_IMAGES][2];   /* the dot's */
    unsigned num_images[OPENXR_MAX_SLOTS];
    unsigned slot_dims[OPENXR_MAX_SLOTS];
    unsigned slot_failed[OPENXR_MAX_SLOTS];
@@ -119,8 +120,7 @@ typedef struct gl_android_openxr
    unsigned edit_seq;
    unsigned views_dims;
    unsigned rotation;
-   unsigned screen_layout;
-   bool swap_eyes;
+   video_views_layout_settings_t settings;
    /* An sRGB swapchain filled with GL_FRAMEBUFFER_SRGB_EXT off around
     * the copy (EXT_sRGB_write_control). */
    bool srgb_copy;
@@ -377,8 +377,10 @@ static void gl_android_openxr_host_register(gl_android_openxr_t *xr)
 
 struct gl_xr_dot
 {
-   uint32_t tex[OPENXR_MAX_IMAGES][2];
+   uint32_t (*tex)[2];
+   openxr_frame_t *frame;
    unsigned w;
+   video_views_names_t names;
 };
 
 /* The dot's image, with the video context current. */
@@ -394,7 +396,7 @@ static bool gl_xr_cursor_fill(void *user, uint32_t index,
       *code = 0;
       return false;
    }
-   openxr_frame_cursor_pixels(px, dot->w, true);
+   openxr_frame_cursor_pixels(dot->frame, px, dot->w, true, &dot->names);
    glBindTexture(GL_TEXTURE_2D, (GLuint)dot->tex[index][0]);
    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, dot->w, VIDEO_XR_CURSOR_H,
          GL_RGBA, GL_UNSIGNED_BYTE, px);
@@ -405,34 +407,64 @@ static bool gl_xr_cursor_fill(void *user, uint32_t index,
    return true;
 }
 
-/* The laser's dot, as Vulkan's; none if the runtime will not make it. */
+/* The laser's dot, as Vulkan's, with the screen names now, at the
+ * session's start. */
 static void gl_xr_cursor_create(gl_android_openxr_t *xr)
 {
    static const int64_t formats[2] = {
       OPENXR_GLES_SRGB8_ALPHA8, OPENXR_GLES_RGBA8 };
    struct gl_xr_dot dot;
    openxr_gles_images_t li;
+   XrSwapchain made;
+   int names;
    const char *step = NULL;
    int code         = 0;
 
+   dot.tex          = xr->cursor_tex;
+   dot.frame        = &xr->frame;
    dot.w            = openxr_frame_cursor_w(&xr->frame);
    li.sc            = &xr->sc;
-   li.tex           = dot.tex;
-   xr->frame.cursor = openxr_swapchains_create_filled(&xr->sc, formats, 2,
+   li.tex           = xr->cursor_tex;
+   names            = video_driver_get_screen_names(&dot.names);
+   made = openxr_swapchains_create_filled(&xr->sc, formats, 2,
          VIDEO_SCALE_PACK(dot.w, VIDEO_XR_CURSOR_H),
          openxr_binding_gles_images, &li, gl_xr_cursor_fill, &dot,
          &step, &code);
-   if (xr->frame.cursor && xr->frame.rt->max_width)
+   if (made)
+   {
+      xr->frame.cursor      = made;
+      xr->frame.names_baked = names;
+   }
+   if (made && xr->frame.rt->max_width)
       RARCH_LOG("[XR] Laser cursor ready: %u wide, with %s (the "
             "headset's widest %u).\n", dot.w,
             openxr_frame_cursor_parts(&xr->frame),
             xr->frame.rt->max_width);
-   else if (xr->frame.cursor)
+   else if (made)
       RARCH_LOG("[XR] Laser cursor ready: %u wide, with %s (the "
             "headset does not say its widest).\n", dot.w,
             openxr_frame_cursor_parts(&xr->frame));
    else
       RARCH_WARN("[XR] No laser cursor (%s, %d).\n", step, code);
+}
+
+/* The frame loop's: the dot's image index with the screen names now,
+ * logging nothing. */
+static bool gl_xr_cursor_remake(void *user, uint32_t index)
+{
+   struct gl_xr_dot dot;
+   int names;
+   const char *step        = NULL;
+   int code                = 0;
+   gl_android_openxr_t *xr = (gl_android_openxr_t*)user;
+   dot.tex                 = xr->cursor_tex;
+   dot.frame               = &xr->frame;
+   dot.w                   = openxr_frame_cursor_w(&xr->frame);
+   names                   = video_driver_get_screen_names(&dot.names);
+   if (!gl_xr_cursor_fill(&dot, index, &step, &code))
+      return false;
+   xr->frame.names_baked = names;
+   return true;
 }
 
 static bool gl_xr_start(gl_android_openxr_t *xr)
@@ -492,6 +524,8 @@ static bool gl_xr_start(gl_android_openxr_t *xr)
    openxr_host_session_created(&xr->host);
 
    openxr_frame_input_attach(&xr->frame);
+   xr->frame.cursor_remake = gl_xr_cursor_remake;
+   xr->frame.cursor_user   = xr;
    gl_xr_cursor_create(xr);
    return openxr_frame_start_inline(&xr->frame);
 }
@@ -506,8 +540,11 @@ static void gl_xr_stop(gl_android_openxr_t *xr)
    if (xr->frame.cursor)
    {
       xr->sc.DestroySwapchain(xr->frame.cursor);
-      xr->frame.cursor = XR_NULL_HANDLE;
+      xr->frame.cursor          = XR_NULL_HANDLE;
+      xr->frame.cursor_acquired = false;
+      xr->frame.cursor_waited   = false;
    }
+   openxr_frame_cursor_font_free(&xr->frame);
    if (xr->session.session)
    {
       openxr_frame_input_detach(&xr->frame);
@@ -601,20 +638,25 @@ static unsigned gl_xr_eye_dims(const gl_android_openxr_t *xr)
 
 /* The window as a screen in the room, or an untracked map's screens
  * cut from it, unless a tracked map's eyes fill the headset and the
- * menu is closed. An image the compositor still holds keeps the last
- * one shown. */
+ * menu is closed. A blank screen's image stays black. An image the
+ * compositor still holds keeps the last one shown. */
 static void gl_xr_draw(gl_android_openxr_t *xr)
 {
    video_xr_params_t p;
    video_views_rect_t rects[VIDEO_XR_MAX_SLOTS][2];
-   unsigned s, l;
+   unsigned s, l, i;
    unsigned index[2];
+   int eyes[2];
    bool menu   = false;
    bool stereo = retro_atomic_load_acquire_int(&xr->stereo) != 0;
 
 #ifdef HAVE_MENU
    menu = (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE) != 0;
 #endif
+   /* Eyes on a screen left out are not shown. */
+   if (     stereo && xr->views.num_views
+         && !video_views_eye_pair(&xr->views, eyes))
+      stereo = false;
    if (!stereo)
    {
       openxr_frame_clear_projection(&xr->frame);
@@ -633,9 +675,9 @@ static void gl_xr_draw(gl_android_openxr_t *xr)
       p.width         = xr->width;
       p.px_per_rad    = openxr_frame_pixels_per_radian(&xr->frame);
       p.max_dim       = xr->rt.max_dim;
-      p.screen_layout = xr->screen_layout;
+      p.screen_layout = xr->settings.screen_layout;
       p.rotation      = xr->rotation;
-      p.swap_eyes     = xr->swap_eyes;
+      p.swap_eyes     = xr->settings.swap_eyes;
       p.window        = true;
    }
    /* With no width, an empty set: the eyes are all there is. */
@@ -672,10 +714,39 @@ static void gl_xr_draw(gl_android_openxr_t *xr)
          glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                GL_TEXTURE_2D, (GLuint)xr->images[s][index[l]][l], 0);
          glClear(GL_COLOR_BUFFER_BIT);
-         glBlitFramebuffer(x, y, x + (GLint)VIDEO_SCALE_W(r->dims),
-               y + (GLint)VIDEO_SCALE_H(r->dims), 0, 0,
-               (GLint)VIDEO_SCALE_W(dims), (GLint)VIDEO_SCALE_H(dims),
-               GL_COLOR_BUFFER_BIT, GL_LINEAR);
+         if (!xr->set.slots[s].blank)
+            glBlitFramebuffer(x, y, x + (GLint)VIDEO_SCALE_W(r->dims),
+                  y + (GLint)VIDEO_SCALE_H(r->dims), 0, 0,
+                  (GLint)VIDEO_SCALE_W(dims), (GLint)VIDEO_SCALE_H(dims),
+                  GL_COLOR_BUFFER_BIT, GL_LINEAR);
+         /* The slot's insets, each into its rect; a blank one black. */
+         for (i = 0; i < xr->set.num_insets; i++)
+         {
+            video_views_rect_t cut;
+            GLint dx, dy, dw, dh;
+            const video_xr_inset_t *in = &xr->set.insets[i];
+            if (in->slot != s || !video_xr_inset_px(in, dims, &cut))
+               continue;
+            dw = (GLint)VIDEO_SCALE_W(cut.dims);
+            dh = (GLint)VIDEO_SCALE_H(cut.dims);
+            dx = VIDEO_POS_X(cut.pos);
+            dy = (GLint)VIDEO_SCALE_H(dims) - VIDEO_POS_Y(cut.pos) - dh;
+            if (in->blank || in->view[l] < 0)
+            {
+               glEnable(GL_SCISSOR_TEST);
+               glScissor(dx, dy, dw, dh);
+               glClear(GL_COLOR_BUFFER_BIT);
+               glDisable(GL_SCISSOR_TEST);
+               continue;
+            }
+            x = VIDEO_POS_X(in->src[l].pos);
+            y = (GLint)VIDEO_SCALE_H(xr->views_vp.full_dims)
+               - VIDEO_POS_Y(in->src[l].pos)
+               - (GLint)VIDEO_SCALE_H(in->src[l].dims);
+            glBlitFramebuffer(x, y, x + (GLint)VIDEO_SCALE_W(in->src[l].dims),
+                  y + (GLint)VIDEO_SCALE_H(in->src[l].dims), dx, dy,
+                  dx + dw, dy + dh, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+         }
       }
       glBindFramebuffer(GL_FRAMEBUFFER, 0);
       /* The compositor reads the images on its own context. */
@@ -722,7 +793,7 @@ void gl_android_openxr_set_placement(unsigned placement, float distance,
 
 void gl_android_openxr_set_views(const video_views_map_t *map,
       unsigned frame_dims, const video_viewport_t *vp, unsigned rotation,
-      unsigned screen_layout, bool swap_eyes,
+      const video_views_layout_settings_t *settings,
       const video_screen_xr_t *screens, unsigned edit_seq, bool editing)
 {
    gl_android_openxr_t *xr = &gl_xr;
@@ -736,8 +807,7 @@ void gl_android_openxr_set_views(const video_views_map_t *map,
    xr->views_dims          = frame_dims;
    xr->views_vp            = *vp;
    xr->rotation            = rotation;
-   xr->screen_layout       = screen_layout;
-   xr->swap_eyes           = swap_eyes;
+   xr->settings            = *settings;
 }
 
 void gl_android_openxr_set_pacing(unsigned interval, float hz)

@@ -2,8 +2,9 @@
  *
  * The real slang_process() and glslang_util.c, with rslc compiling the
  * pass and printing its HLSL; only the pass source is read from here
- * rather than from a file. The pass must come back as HLSL source, and
- * a preset's simulated SourceSize reaches the first pass only.
+ * rather than from a file. The pass must come back as HLSL source, a
+ * preset's simulated SourceSize reaches the first pass only, and a
+ * preset lent to a chain is only read.
  *
  * The stages:
  *
@@ -57,6 +58,66 @@ static unsigned failures = 0;
          failures++; \
       } \
    } while (0)
+
+/* A pass named by #pragma name, with a parameter and a history frame;
+ * the next reads its output and feedback by that name. */
+static const char named_slang[] =
+      "#version 450\n"
+      "layout(set = 0, binding = 0, std140) uniform UBO\n"
+      "{\n"
+      "   mat4 MVP;\n"
+      "} global;\n"
+      "layout(push_constant) uniform Push\n"
+      "{\n"
+      "   float STRENGTH;\n"
+      "} params;\n"
+      "#pragma parameter STRENGTH \"Strength\" 0.5 0.0 1.0 0.1\n"
+      "#pragma name First\n"
+      "#pragma stage vertex\n"
+      "layout(location = 0) in vec4 Position;\n"
+      "layout(location = 1) in vec2 TexCoord;\n"
+      "layout(location = 0) out vec2 vTexCoord;\n"
+      "void main()\n"
+      "{\n"
+      "   gl_Position = global.MVP * Position;\n"
+      "   vTexCoord   = TexCoord;\n"
+      "}\n"
+      "#pragma stage fragment\n"
+      "layout(location = 0) in vec2 vTexCoord;\n"
+      "layout(location = 0) out vec4 FragColor;\n"
+      "layout(set = 0, binding = 2) uniform sampler2D Source;\n"
+      "layout(set = 0, binding = 3) uniform sampler2D OriginalHistory1;\n"
+      "void main()\n"
+      "{\n"
+      "   FragColor = params.STRENGTH * texture(Source, vTexCoord)\n"
+      "         + texture(OriginalHistory1, vTexCoord);\n"
+      "}\n";
+
+static const char reader_slang[] =
+      "#version 450\n"
+      "layout(set = 0, binding = 0, std140) uniform UBO\n"
+      "{\n"
+      "   mat4 MVP;\n"
+      "} global;\n"
+      "#pragma stage vertex\n"
+      "layout(location = 0) in vec4 Position;\n"
+      "layout(location = 1) in vec2 TexCoord;\n"
+      "layout(location = 0) out vec2 vTexCoord;\n"
+      "void main()\n"
+      "{\n"
+      "   gl_Position = global.MVP * Position;\n"
+      "   vTexCoord   = TexCoord;\n"
+      "}\n"
+      "#pragma stage fragment\n"
+      "layout(location = 0) in vec2 vTexCoord;\n"
+      "layout(location = 0) out vec4 FragColor;\n"
+      "layout(set = 0, binding = 2) uniform sampler2D First;\n"
+      "layout(set = 0, binding = 3) uniform sampler2D FirstFeedback;\n"
+      "void main()\n"
+      "{\n"
+      "   FragColor = texture(First, vTexCoord)\n"
+      "         + texture(FirstFeedback, vTexCoord);\n"
+      "}\n";
 
 /* --- the SPIR-V cache: always a miss, nothing kept ------------------ */
 
@@ -288,6 +349,10 @@ bool video_shader_source_read(const char *ident, char **buf, int64_t *len)
       src = unread_slang;
    else if (!strcmp(ident, "sensor.slang"))
       src = sensor_slang;
+   else if (!strcmp(ident, "named.slang"))
+      src = named_slang;
+   else if (!strcmp(ident, "reader.slang"))
+      src = reader_slang;
    else
       return false;
    n = strlen(src);
@@ -551,6 +616,175 @@ static void check_unread_samplers(void)
       free(sem.cbuffers[i].uniforms);
 }
 
+/* --- a preset lent to a chain ------------------------------------- */
+
+static void free_lent_pass(slang_lent_t *state, unsigned n,
+      pass_semantics_t *sem)
+{
+   unsigned i;
+   free(state->vertex[n]);
+   free(state->fragment[n]);
+   state->vertex[n]   = NULL;
+   state->fragment[n] = NULL;
+   free(sem->textures);
+   for (i = 0; i < SLANG_CBUFFER_MAX; i++)
+      free(sem->cbuffers[i].uniforms);
+   memset(sem, 0, sizeof(*sem));
+}
+
+static bool binds(const pass_semantics_t *sem, const void *data)
+{
+   int i;
+   for (i = 0; i < sem->texture_count; i++)
+      if (sem->textures[i].texture_data == data)
+         return true;
+   return false;
+}
+
+/* A lent preset is only read: the text, the #pragma name, the history
+ * and the feedback its passes make go to the caller's state, a later
+ * pass finds an earlier one by that name, and a parameter the list
+ * lacks fails the pass. */
+static void check_lent_preset(void)
+{
+   static const enum slang_texture_semantic used[4] = {
+      SLANG_TEXTURE_SEMANTIC_SOURCE,
+      SLANG_TEXTURE_SEMANTIC_ORIGINAL_HISTORY,
+      SLANG_TEXTURE_SEMANTIC_PASS_OUTPUT,
+      SLANG_TEXTURE_SEMANTIC_PASS_FEEDBACK
+   };
+   static struct video_shader lent, before;
+   static slang_lent_t state;
+   semantics_map_t map;
+   pass_semantics_t sem;
+   const uniform_sem_t *u;
+   float mvp[16];
+   float sizes[4][2][4];
+   void *views[4][2];
+   unsigned i;
+
+   memset(&map, 0, sizeof(map));
+   memset(&sem, 0, sizeof(sem));
+   memset(views, 0, sizeof(views));
+   map.uniforms[SLANG_SEMANTIC_MVP] = mvp;
+   for (i = 0; i < 4; i++)
+   {
+      map.textures[used[i]].image        = views[i];
+      map.textures[used[i]].image_stride = sizeof(views[i][0]);
+      map.textures[used[i]].size         = sizes[i];
+      map.textures[used[i]].size_stride  = sizeof(sizes[i][0]);
+   }
+
+   lent.passes = 2;
+   strcpy(lent.pass[0].source.path, "named.slang");
+   strcpy(lent.pass[1].source.path, "reader.slang");
+   /* the list the main thread's parse resolves */
+   for (i = 0; i < lent.passes; i++)
+      slang_preprocess_parse_parameters(lent.pass[i].source.path, &lent, i);
+   CHECK(lent.num_parameters == 1, "the parse did not list the parameter");
+   memcpy(&before, &lent, sizeof(lent));
+
+   CHECK(slang_process_lent(&lent, &state, 0, RARCH_SHADER_HLSL, 50,
+            &map, &sem), "the lent first pass did not translate");
+   CHECK(state.vertex[0] && strstr(state.vertex[0], "SV_Position")
+         && state.fragment[0] && strstr(state.fragment[0], "SV_Target"),
+         "the lent pass's HLSL is not in the caller's state");
+   CHECK(!strcmp(state.alias[0], "First"),
+         "the #pragma name is not in the caller's state");
+   CHECK(state.history_size == 1,
+         "the history frame is not in the caller's state");
+   u = find_uniform(&sem, "STRENGTH");
+   CHECK(u && u->param == &lent.parameters[0],
+         "the parameter is not read from the lent list");
+   free_lent_pass(&state, 0, &sem);
+
+   CHECK(slang_process_lent(&lent, &state, 1, RARCH_SHADER_HLSL, 50,
+            &map, &sem), "a later pass did not find First by its name");
+   CHECK(binds(&sem, &views[2][0]) && binds(&sem, &views[3][0]),
+         "First's output and feedback are not bound");
+   CHECK(state.feedback[0] && !state.feedback[1],
+         "the feedback read is not in the caller's state");
+   free_lent_pass(&state, 1, &sem);
+   CHECK(!memcmp(&lent, &before, sizeof(lent)), "a lent preset was written");
+
+   /* the list lacks the pass's parameter */
+   lent.num_parameters = 0;
+   memcpy(&before, &lent, sizeof(lent));
+   memset(&state, 0, sizeof(state));
+   last_error[0] = '\0';
+   CHECK(!slang_process_lent(&lent, &state, 0, RARCH_SHADER_HLSL, 50,
+            &map, &sem), "a parameter not in the lent list was taken");
+   CHECK(strstr(last_error, "not in the preset") != NULL,
+         "a parameter not in the lent list failed for another reason");
+   CHECK(!state.vertex[0] && !state.fragment[0], "a failed lent pass left text");
+   CHECK(!memcmp(&lent, &before, sizeof(lent)),
+         "a failed lent pass wrote its preset");
+   free_lent_pass(&state, 0, &sem);
+
+   /* A preset slang_process() owns takes them itself */
+   CHECK(slang_process(&lent, 0, RARCH_SHADER_HLSL, 50, &map, &sem),
+         "an owned first pass did not translate");
+   free_pass(&lent, 0, &sem);
+   CHECK(slang_process(&lent, 1, RARCH_SHADER_HLSL, 50, &map, &sem),
+         "an owned later pass did not translate");
+   free_pass(&lent, 1, &sem);
+   CHECK(lent.num_parameters == 1 && !strcmp(lent.pass[0].alias, "First")
+         && lent.history_size == 1 && lent.pass[0].feedback,
+         "an owned preset no longer takes what its passes make");
+}
+
+/* A lent build's simulated SourceSize is the caller's, in the pass's
+ * state: the size a main chain's pass reads stays its own. */
+static void check_lent_simulated_size(void)
+{
+   static struct video_shader owned, lent;
+   static slang_lent_t state;
+   semantics_map_t map;
+   pass_semantics_t sem, lent_sem;
+   const uniform_sem_t *u;
+   const float *main_size = NULL;
+   const float *v;
+   float mvp[16];
+   void *source_view = NULL;
+   float source_size[4] = { 1024.0f, 768.0f, 1.0f / 1024.0f, 1.0f / 768.0f };
+
+   memset(&map, 0, sizeof(map));
+   memset(&sem, 0, sizeof(sem));
+   memset(&lent_sem, 0, sizeof(lent_sem));
+   map.textures[SLANG_TEXTURE_SEMANTIC_SOURCE].image = &source_view;
+   map.textures[SLANG_TEXTURE_SEMANTIC_SOURCE].size  = source_size;
+   map.uniforms[SLANG_SEMANTIC_MVP]                  = mvp;
+
+   owned.passes                   = 1;
+   owned.sim_source_dims          = VIDEO_SCALE_PACK(320, 240);
+   owned.pass[0].use_simulated_res = true;
+   strcpy(owned.pass[0].source.path, "sized.slang");
+   lent                           = owned;
+   lent.sim_source_dims           = VIDEO_SCALE_PACK(640, 480);
+
+   CHECK(slang_process(&owned, 0, RARCH_SHADER_HLSL, 50, &map, &sem),
+         "the main pass did not translate");
+   u = find_uniform(&sem, "SourceSize");
+   if (u)
+      main_size = (const float*)u->data;
+   CHECK(main_size && main_size[0] == 320.0f,
+         "the main pass was not told its simulated size");
+
+   CHECK(slang_process_lent(&lent, &state, 0, RARCH_SHADER_HLSL, 50,
+            &map, &lent_sem), "the lent pass did not translate");
+   u = find_uniform(&lent_sem, "SourceSize");
+   v = u ? (const float*)u->data : NULL;
+   CHECK(v && v == state.simulated_size[0] && v[0] == 640.0f
+         && v[1] == 480.0f && v[3] == 1.0f / 480.0f,
+         "the lent pass's simulated size is not in the caller's state");
+   CHECK(main_size && main_size != v && main_size[0] == 320.0f
+         && main_size[1] == 240.0f,
+         "a lent build changed the main chain's simulated size");
+
+   free_lent_pass(&state, 0, &lent_sem);
+   free_pass(&owned, 0, &sem);
+}
+
 /* --- the lane ------------------------------------------------------- */
 
 static void check_viewer_process(enum rarch_shader_type type, unsigned version)
@@ -682,6 +916,8 @@ int main(void)
    check_simulated_source_size();
    check_sensors();
    check_unread_samplers();
+   check_lent_preset();
+   check_lent_simulated_size();
    check_viewer_colour();
    check_viewer_process(RARCH_SHADER_HLSL, 50);
    check_viewer_process(RARCH_SHADER_METAL, 20000);

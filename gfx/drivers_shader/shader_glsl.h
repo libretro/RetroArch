@@ -30,6 +30,16 @@ void gl_glsl_set_viewer_hdr(bool enabled);
 struct gl_planar_sample;
 bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample);
 
+/* A second instance for a screen's own preset @lent, which the main
+ * thread parsed and this only reads: no parse, no file watch. Freed
+ * through gl_glsl_backend's deinit; NULL, logged, if it can't be made. */
+struct video_shader;
+void *gl_glsl_init_lent(const struct video_shader *lent);
+
+/* After set_media_source: OriginalAspect for that source, as a screen
+ * declared it, in place of its size's; 0 for its size's. */
+void gl_glsl_set_media_aspect(void *data, float aspect);
+
 #ifdef HAVE_SHADERPIPELINE
 #include "../gfx_display.h"
 

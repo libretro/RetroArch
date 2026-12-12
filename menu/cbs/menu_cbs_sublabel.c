@@ -2646,7 +2646,12 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       { MENU_ENUM_LABEL_VIDEO_SCREEN_XR_EDIT, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_XR_EDIT },
       { MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SETTINGS },
       { MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_SETTINGS },
-      { MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_CORNER, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_CORNER },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_SIZE, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SIZE },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_OPACITY },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SHADER },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_FILTER, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_FILTER },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_INTEGER },
       { MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_FULLSCREEN, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_WINDOW_FULLSCREEN },
       { MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_X, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_WINDOW_X },
       { MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_Y, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_WINDOW_Y },
@@ -3440,18 +3445,30 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       else if (     cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY
             && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY_LAST)
       {
+         /* Auto, Over and Off without the screens' windows */
+         cbs->sublabel_enum = MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY_SHOWN;
+#ifdef HAVE_VIDEO_WINDOWS
+         if (     video_driver_test_all_flags(GFX_CTX_FLAGS_VIDEO_WINDOWS)
+               && config_get_ptr()->bools.video_windows_enable)
 #ifdef ANDROID
-         key = MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY;
+            cbs->sublabel_enum = MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY;
 #else
-         cbs->sublabel_enum = MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY_DESKTOP;
+            cbs->sublabel_enum = MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY_DESKTOP;
+#endif
+#endif
          BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_from_enum);
          return 0;
-#endif
       }
-      else if (cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_FULLSCREEN
+      else if (cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_CORNER
             && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_HEIGHT_LAST)
       {
-         static const enum msg_hash_enums windows[] = {
+         static const enum msg_hash_enums rows[] = {
+            MENU_ENUM_LABEL_VIDEO_SCREEN_CORNER,
+            MENU_ENUM_LABEL_VIDEO_SCREEN_SIZE,
+            MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY,
+            MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER,
+            MENU_ENUM_LABEL_VIDEO_SCREEN_FILTER,
+            MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER,
             MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_FULLSCREEN,
             MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_X,
             MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_Y,
@@ -3459,10 +3476,10 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
             MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_HEIGHT
          };
          unsigned i;
-         for (i = 0; i < ARRAY_SIZE(windows); i++)
-            if (     cbs->enum_idx >= windows[i]
-                  && cbs->enum_idx <= windows[i] + RETRO_VIDEO_VIEWS_MAX)
-               key = windows[i];
+         for (i = 0; i < ARRAY_SIZE(rows); i++)
+            if (     cbs->enum_idx >= rows[i]
+                  && cbs->enum_idx <= rows[i] + RETRO_VIDEO_VIEWS_MAX)
+               key = rows[i];
       }
       while (lo < hi)
       {

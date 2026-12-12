@@ -9,8 +9,9 @@
  * or a format change waits for the queue before its buffers go; what
  * a window let go of goes behind the frame; its canvas takes a target
  * of its own heap; a view whose preset chain the main window ran is
- * not run again; and the layout drawn is the slot it is published
- * from. */
+ * not run again; the layout drawn is the slot it is published from;
+ * and a window is titled with its screen's name and asks for no inset
+ * over it. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -153,6 +154,7 @@ typedef struct
 {
    const video_windows_frame_t *windows;
    video_views_map_t views;
+   video_views_layout_settings_t views_settings;
 } video_frame_info_t;
 
 static int live_objects;
@@ -427,6 +429,7 @@ static struct
    unsigned publishes[RETRO_VIDEO_VIEWS_MAX];
    unsigned attached;
    unsigned created, shown, kept, destroyed, swept;
+   video_window_request_t request;
    bool create_ok;
    unsigned retire, create, update;
    d3d12_filter_chain_t *pick[RETRO_VIDEO_VIEWS_MAX];
@@ -450,7 +453,8 @@ void video_driver_publish_window_layout(unsigned w, unsigned generation,
    fe.publishes[w]++;
 }
 void video_driver_window_layout_screens(const video_windows_frame_t *f,
-      unsigned screens, unsigned dims, video_views_layout_t *out)
+      const video_views_layout_settings_t *settings, unsigned screens,
+      unsigned dims, video_views_layout_t *out)
 {
    memset(out, 0, sizeof(*out));
    out->canvas_dims = dims;
@@ -461,11 +465,12 @@ void video_driver_attach_windows(unsigned screens, unsigned retry)
    fe.attached |= screens;
 }
 video_views_layout_t *video_driver_window_layout_lent(
-      const video_windows_frame_t *f, unsigned w, unsigned screens,
-      unsigned dims)
+      const video_windows_frame_t *f,
+      const video_views_layout_settings_t *settings, unsigned w,
+      unsigned screens, unsigned dims)
 {
    video_views_layout_t *out = video_driver_lend_window_layout(w);
-   video_driver_window_layout_screens(f, screens, dims, out);
+   video_driver_window_layout_screens(f, settings, screens, dims, out);
    return out;
 }
 video_views_layout_t *video_driver_window_layout_blank(unsigned w,
@@ -499,6 +504,7 @@ static bool win32_video_window_create(void *owner,
       const video_window_request_t *request, video_window_native_t *window)
 {
    fe.created++;
+   fe.request = *request;
    if (!fe.create_ok)
       return false;
    window->state      = &fe;
@@ -583,15 +589,22 @@ static bool d3d12_vv_pick_chains(d3d12_video_t *d,
       video_views_chains_t *set, const video_views_map_t *map,
       const video_views_layout_t *layout, bool stock, bool all_areas,
       unsigned dims, d3d12_filter_chain_t **chains,
-      video_views_rect_t *rects)
+      video_views_rect_t *rects, video_views_picks_t *picks)
 {
+   unsigned i;
    memcpy(chains, fe.pick, sizeof(fe.pick));
+   picks->stocked = 0;
+   picks->nearest = 0;
+   for (i = 0; stock && i < RETRO_VIDEO_VIEWS_MAX; i++)
+      if (chains[i])
+         picks->stocked |= 1u << i;
    return true;
 }
 static void d3d12_views_render(d3d12_video_t *d,
       const video_frame_info_t *video_info,
       const video_views_layout_t *layout, unsigned dims,
       const d3d12_texture_t *canvas, d3d12_filter_chain_t **chains,
+      const video_views_picks_t *picks,
       const video_views_rect_t *rects, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
       bool blend, const struct d3d12_views_src *src)
 {
@@ -601,6 +614,36 @@ static void d3d12_views_render(d3d12_video_t *d,
    memcpy(fe.rendered, chains, sizeof(fe.rendered));
    mark('v');
 }
+
+/* The core's names, and the screen a title names as video_windows.c
+ * picks it */
+int video_driver_get_screen_names(video_views_names_t *out)
+{
+   memset(out, 0, sizeof(*out));
+   strcpy(out->name[0], "Top");
+   strcpy(out->name[1], "Bottom");
+   return 1;
+}
+unsigned video_window_title_screen(const video_window_request_t *request)
+{
+   unsigned s;
+   for (s = 0; s < RETRO_VIDEO_VIEWS_MAX; s++)
+      if (request->screens & (1u << s))
+         return s;
+   return request->screen;
+}
+static size_t test_strlcpy(char *dst, const char *src, size_t size)
+{
+   size_t len = strlen(src);
+   if (size)
+   {
+      size_t n = (len < size) ? len : size - 1;
+      memcpy(dst, src, n);
+      dst[n] = '\0';
+   }
+   return len;
+}
+#define strlcpy test_strlcpy
 
 #define Release(o) release_buffer(o)
 #include "windows.inc"
@@ -653,7 +696,8 @@ static void run_frame(bool views, d3d12_filter_chain_t *const *main_chains,
 {
    struct d3d12_views_src src;
    memset(&src, 0, sizeof(src));
-   src.direct = direct;
+   src.direct = direct ? ~0u : 0;
+   src.stock  = direct;
    src.res    = frame_texture;
    fe.create  = 1u << 1;
    d3d12_windows_record(&d3d12, &info, views, src_copy, main_chains, &src);
@@ -797,6 +841,15 @@ int main(void)
    run_frame(true, main_chains, true, false);
    CHECK(fe.rendered[0] == &a && fe.rendered[1] == &b);
    main_chains[0] = NULL;
+
+   /* Titled with its screen's name; an inset over that screen goes with
+    * the window, but neither names it nor is asked for */
+   reset();
+   frame.window_screens[1] = (1u << 0) | (1u << 1);
+   frame.core.over         = 1u << 0;
+   run_frame(true, main_chains, true, false);
+   CHECK(!strcmp(fe.request.name, "Bottom"));
+   CHECK(fe.request.screens == (1u << 1));
 
    /* Without views in the main window it is made but not drawn */
    reset();

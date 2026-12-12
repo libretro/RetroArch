@@ -595,6 +595,84 @@ static void filebrowser_prepend_vulkan_driver_system(file_list_t *list)
 }
 #endif
 
+/* Above a Shader row's browser, for the screen the menu keeps while it
+ * goes through directories: Same as Game, then None, each carrying the
+ * row's enum and its value, the one the row shows checked */
+static void filebrowser_prepend_video_screen_shader(file_list_t *list)
+{
+   video_screen_shown_t shown;
+   char row[16];
+   unsigned v;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_handle_t *menu        = menu_st->driver_data;
+   unsigned screen            = menu ? menu->scratchpad.unsigned_var
+      : RETRO_VIDEO_VIEWS_MAX;
+   if (screen >= RETRO_VIDEO_VIEWS_MAX)
+      return;
+   video_driver_screen_shown_read(screen, &shown);
+   snprintf(row, sizeof(row), "%d",
+         (int)(MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER + screen));
+   for (v = VIDEO_SCREEN_SHADER_NONE + 1; v-- > VIDEO_SCREEN_SHADER_GAME; )
+   {
+      menu_file_list_cbs_t *cbs;
+      menu_entries_prepend(list, msg_hash_to_str(
+               v == VIDEO_SCREEN_SHADER_NONE
+               ? MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_NONE
+               : MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_GAME),
+            row, MENU_ENUM_LABEL_NO_ITEMS,
+            MENU_SETTING_DROPDOWN_ITEM_VIDEO_SCREEN_SHADER, 0, v);
+      if (v != shown.values.shader || !list->size)
+         continue;
+      if ((cbs = (menu_file_list_cbs_t*)list->list[0].actiondata))
+         cbs->checked = true;
+      /* Its index once both are in */
+      menu_st->selection_ptr = v;
+   }
+}
+
+/* A Shader row's browser: the preset files of the types the driver runs
+ * for a screen, as Load Shader Preset lists the context's. False for
+ * none. */
+static bool filebrowser_video_screen_shader_exts(
+      menu_displaylist_info_t *info)
+{
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
+   static const struct
+   {
+      unsigned type;
+      const char *ext;
+   } exts[] = {
+      { RARCH_SHADER_CG,    "cgp" },
+      { RARCH_SHADER_GLSL,  "glslp" },
+      { RARCH_SHADER_SLANG, "slangp" }
+   };
+   char new_exts[32];
+   unsigned i;
+   size_t _len    = 0;
+   unsigned types = video_state_get_ptr()->screen_presets;
+   new_exts[0]    = '\0';
+   for (i = 0; i < ARRAY_SIZE(exts); i++)
+   {
+      if (!(types & (1u << exts[i].type)))
+         continue;
+      if (_len > 0)
+         _len += strlcpy_lit(new_exts + _len, "|", sizeof(new_exts) - _len);
+      _len    += strlcpy(new_exts + _len, exts[i].ext,
+            sizeof(new_exts) - _len);
+   }
+   if (!_len)
+      return false;
+   filebrowser_clear_type();
+   info->type_default = FILE_TYPE_SHADER_PRESET;
+   if (info->exts && *info->exts)
+      free(info->exts);
+   info->exts         = strdup(new_exts);
+   return true;
+#else
+   return false;
+#endif
+}
+
 static int filebrowser_parse(
       file_list_t *info_list,
       const char *path,
@@ -997,6 +1075,8 @@ end:
    if (type == DISPLAYLIST_VULKAN_DRIVERS)
       filebrowser_prepend_vulkan_driver_system(info_list);
 #endif
+   if (type == DISPLAYLIST_VIDEO_SCREEN_SHADER_LIST)
+      filebrowser_prepend_video_screen_shader(info_list);
    return count;
 }
 
@@ -9363,6 +9443,59 @@ static unsigned menu_displaylist_parse_settings_rows(
    return count;
 }
 
+/* Game Screen @screen's Corner, Size and Opacity, while it is drawn over
+ * another */
+static unsigned menu_displaylist_video_screen_inset_rows(
+      file_list_t *list, settings_t *settings, unsigned screen)
+{
+   static const enum msg_hash_enums rows[] = {
+      MENU_ENUM_LABEL_VIDEO_SCREEN_CORNER,
+      MENU_ENUM_LABEL_VIDEO_SCREEN_SIZE,
+      MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY
+   };
+   unsigned i;
+   unsigned count = 0;
+   if (!(video_state_get_ptr()->screens_insets & (1u << screen)))
+      return 0;
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+      if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
+               (enum msg_hash_enums)(rows[i] + screen),
+               PARSE_ONLY_UINT, false) == 0)
+         count++;
+   return count;
+}
+
+/* Game Screen @screen's Shader, Filter and Integer Scale, kept per
+ * core: while a views core runs. A LAYER has no size of its own to
+ * scale. */
+static unsigned menu_displaylist_video_screen_draw_rows(
+      file_list_t *list, settings_t *settings, unsigned screen)
+{
+   static const enum msg_hash_enums rows[] = {
+      MENU_ENUM_LABEL_VIDEO_SCREEN_SHADER,
+      MENU_ENUM_LABEL_VIDEO_SCREEN_FILTER,
+      MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER
+   };
+   video_driver_state_t *video_st       = video_state_get_ptr();
+   const video_views_screens_t *screens = &video_st->views_screens;
+   bool layer                           = screen < screens->count
+      && screens->screens[screen].show == RETRO_VIDEO_SCREEN_SHOW_LAYER;
+   unsigned i;
+   unsigned count = 0;
+   if (!video_st->screen_prefs.core_loaded || !video_st->screen_prefs.in_use)
+      return 0;
+   for (i = 0; i < ARRAY_SIZE(rows); i++)
+   {
+      if (layer && rows[i] == MENU_ENUM_LABEL_VIDEO_SCREEN_INTEGER)
+         continue;
+      if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
+               (enum msg_hash_enums)(rows[i] + screen),
+               PARSE_ONLY_UINT, false) == 0)
+         count++;
+   }
+   return count;
+}
+
 #if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
 /* Game Screen @screen's own window: fullscreen and size, and where it
  * goes once it has a size */
@@ -9381,13 +9514,15 @@ static unsigned menu_displaylist_video_screen_window_rows(
       { MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_X,          PARSE_ONLY_INT,  true  },
       { MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_Y,          PARSE_ONLY_INT,  true  },
    };
+   video_screen_values_t values;
    unsigned i;
    unsigned count = 0;
    if (!menu_setting_video_screen_window_own(screen))
       return 0;
+   video_driver_screen_get(screen, &values);
    for (i = 0; i < ARRAY_SIZE(rows); i++)
    {
-      if (rows[i].sized && !settings->uints.video_screen_window_dims[screen])
+      if (rows[i].sized && !values.window_dims)
          continue;
       if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
                (enum msg_hash_enums)(rows[i].first + screen),
@@ -13464,6 +13599,10 @@ unsigned menu_displaylist_build_list(
                            (MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY + screen),
                            PARSE_ONLY_STRING_OPTIONS, false) == 0)
                      count++;
+                  count += menu_displaylist_video_screen_inset_rows(
+                        list, settings, screen);
+                  count += menu_displaylist_video_screen_draw_rows(
+                        list, settings, screen);
 #else
                   /* The companion has no submenus: each screen's rows
                    * inline, as its page lists them */
@@ -13476,6 +13615,10 @@ unsigned menu_displaylist_build_list(
                               (MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY + screen),
                               PARSE_ONLY_STRING_OPTIONS, false) == 0)
                         count++;
+                     count += menu_displaylist_video_screen_inset_rows(
+                           list, settings, screen);
+                     count += menu_displaylist_video_screen_draw_rows(
+                           list, settings, screen);
                      count += menu_displaylist_video_screen_window_rows(
                            list, settings, screen);
                   }
@@ -13510,12 +13653,38 @@ unsigned menu_displaylist_build_list(
 #endif
             }
          }
-#ifdef ANDROID
+         if (     !video_driver_test_all_flags(GFX_CTX_FLAGS_VIDEO_WINDOWS)
+               || !settings->bools.video_windows_enable)
+#endif
+         {
+            /* The screens in one window: a Display row each, the
+             * running views core's, or with no content everyone's */
+            const video_screen_prefs_t *prefs =
+               &video_state_get_ptr()->screen_prefs;
+            if (!prefs->core_loaded || prefs->in_use)
+            {
+               unsigned screens = menu_setting_video_screens();
+               unsigned screen;
+               menu_setting_video_screen_display_values();
+               for (screen = 0; screen < screens; screen++)
+               {
+                  if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
+                           (enum msg_hash_enums)
+                           (MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY + screen),
+                           PARSE_ONLY_STRING_OPTIONS, false) == 0)
+                     count++;
+                  count += menu_displaylist_video_screen_inset_rows(
+                        list, settings, screen);
+                  count += menu_displaylist_video_screen_draw_rows(
+                        list, settings, screen);
+               }
+            }
+         }
+#if defined(HAVE_VIDEO_WINDOWS) && defined(ANDROID)
          if (MENU_DISPLAYLIST_PARSE_SETTINGS_ENUM(list,
                   MENU_ENUM_LABEL_VIDEO_BLANK_UNUSED_SCREENS,
                   PARSE_ONLY_UINT, false) == 0)
             count++;
-#endif
 #endif
          break;
       case DISPLAYLIST_VIDEO_HEADSET_SETTINGS_LIST:
@@ -19398,6 +19567,10 @@ static bool menu_displaylist_ctl_internal(
                            (MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY + screen),
                            PARSE_ONLY_STRING_OPTIONS, false) == 0)
                      count++;
+                  count += menu_displaylist_video_screen_inset_rows(
+                        info->list, settings, screen);
+                  count += menu_displaylist_video_screen_draw_rows(
+                        info->list, settings, screen);
                   count += menu_displaylist_video_screen_window_rows(
                         info->list, settings, screen);
                }
@@ -19435,6 +19608,23 @@ static bool menu_displaylist_ctl_internal(
                             | MD_FLAG_NEED_PUSH;
             }
 #endif
+            break;
+         case DISPLAYLIST_VIDEO_SCREEN_SHADER_LIST:
+            menu_entries_clear(info->list);
+            if (filebrowser_video_screen_shader_exts(info))
+               use_filebrowser = true;
+            else
+            {
+               filebrowser_prepend_video_screen_shader(info->list);
+               if (!info->list->size)
+                  menu_entries_append(info->list,
+                        msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ENTRIES_TO_DISPLAY),
+                        MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY_STR,
+                        MENU_ENUM_LABEL_NO_ENTRIES_TO_DISPLAY,
+                        0, 0, 0, NULL);
+               info->flags |= MD_FLAG_NEED_REFRESH
+                            | MD_FLAG_NEED_PUSH;
+            }
             break;
          case DISPLAYLIST_USER_BINDS_LIST:
             {
@@ -20195,6 +20385,12 @@ static bool menu_displaylist_ctl_internal(
                                           && !recording_driver_streaming_mode_supported(
                                              settings->arrays.record_driver, (unsigned)val))
                                        continue;
+                                    /* Size and Opacity: Default, then 10 %
+                                     * and up */
+                                    if (     setting->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_SIZE
+                                          && setting->enum_idx <= MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY_LAST
+                                          && val > 0 && val < 10)
+                                       continue;
                                     /* Mouse Index: the mice there are,
                                      * and the one chosen now whatever
                                      * it is */
@@ -20603,6 +20799,12 @@ static bool menu_displaylist_ctl_internal(
                                  if (setting->enum_idx == MENU_ENUM_LABEL_VIDEO_HW_DECODE
                                        && !video_driver_hw_decode_offered((unsigned)val))
                                     continue;
+                                 /* Size and Opacity: Default, then 10 %
+                                  * and up */
+                                 if (     setting->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_SIZE
+                                       && setting->enum_idx <= MENU_ENUM_LABEL_VIDEO_SCREEN_OPACITY_LAST
+                                       && val > 0 && val < 10)
+                                    continue;
                                  /* Mouse Index: the mice there are, and
                                   * the one chosen now whatever it is */
                                  if (     setting->enum_idx >= MENU_ENUM_LABEL_INPUT_MOUSE_INDEX
@@ -20732,6 +20934,8 @@ static bool menu_displaylist_ctl_internal(
             if (type == DISPLAYLIST_VULKAN_DRIVERS)
                filebrowser_prepend_vulkan_driver_system(info->list);
 #endif
+            if (type == DISPLAYLIST_VIDEO_SCREEN_SHADER_LIST)
+               filebrowser_prepend_video_screen_shader(info->list);
          }
          else
          {

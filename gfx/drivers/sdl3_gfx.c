@@ -346,9 +346,14 @@ static void *sdl3_get_menu_framebuffer(void *data, bool rgb32,
    return vid->menu_lend.pixels;
 }
 
+static void sdl3_views_init(sdl3_video_t *vid);
+static bool sdl3_views_whole(const sdl3_video_t *vid, unsigned stereo,
+      bool ui);
+
 static void *sdl3_gfx_init(const video_info_t *video)
 {
    int i;
+   unsigned stereo;
    sdl3_video_t *vid = NULL;
 
    sdl3_set_app_metadata();
@@ -399,6 +404,12 @@ static void *sdl3_gfx_init(const video_info_t *video)
 
    sdl3_input_driver(config_get_ptr()->arrays.input_joypad_driver);
 
+   /* Read before the first frame */
+   stereo = config_get_ptr()->uints.video_stereo_mode;
+   if (stereo != VIDEO_STEREO_MODE_2D)
+      sdl3_views_init(vid);
+   retro_atomic_store_release_int(&vid->views.fallback,
+         sdl3_views_whole(vid, stereo, false) ? 1 : 0);
    retro_atomic_store_release_int(&vid->views.allowed, 1);
 
    return vid;
@@ -547,6 +558,8 @@ struct sdl3_views_draw
 static void sdl3_views_draw_direct(sdl3_video_t *vid,
       const struct sdl3_views_draw *d, unsigned view,
       const video_views_rect_t *dst, const video_views_rect_t *cut);
+static void sdl3_views_fill(sdl3_video_t *vid,
+      const video_views_rect_t *cut, unsigned alpha);
 static bool sdl3_views_target_make(sdl3_video_t *vid, SDL_Texture **t,
       unsigned dims);
 static bool sdl3_views_target_retire(sdl3_video_t *vid, SDL_Texture **t);
@@ -559,18 +572,20 @@ static bool sdl3_display_geometry_reserve(sdl3_video_t *vid,
 #define VV_FN(name)                     sdl3_vv_##name
 #define VV_DRV                          sdl3_video_t
 #define VV_CHAIN                        void
-#define VV_CREATE_STOCK(drv)            ((void*)(drv))
+#define VV_CREATE_STOCK(drv, n)         ((void*)(drv))
 #define VV_SYNC_PARAMS(drv, c)          ((void)0)
 #define VV_DRAW                         struct sdl3_views_draw
-#define VV_DIRECT(p, d, v, r, c)        sdl3_views_draw_direct(p, d, v, r, c)
+#define VV_DIRECT(p, d, v, r, c, n)     sdl3_views_draw_direct(p, d, v, r, c)
 #define VV_PASS(p, d, f, r, c, a)       ((void)0)
+#define VV_ALPHA(p, d, a)               ((p)->views.alpha = ((a) < 255) ? (a) : 0)
+#define VV_FILL(p, d, c, a)             sdl3_views_fill(p, c, a)
 #define VV_TARGET                       SDL_Texture *
 #define VV_TARGET_MAKE(drv, t, dims)    sdl3_views_target_make(drv, t, dims)
 #define VV_TARGET_RETIRE(drv, t)        sdl3_views_target_retire(drv, t)
 #include "../video_views_draw.h"
 
-/* The premultiplied blend, found on first use: most sessions never
- * draw views */
+/* The premultiplied blend, found on first use or in a stereo mode:
+ * most sessions never draw views */
 static void sdl3_views_init(sdl3_video_t *vid)
 {
    SDL_Texture *probe;
@@ -590,6 +605,17 @@ static void sdl3_views_init(sdl3_video_t *vid)
    if (!vid->views.layer)
       RARCH_LOG("[SDL3] Views drawn without the UI layer: the renderer "
             "blends no premultiplied colour.\n");
+}
+
+/* Without a map, whether one would be drawn whole: in anaglyph, after
+ * a view could not be written, and with @ui in each eye once the layer
+ * is known missing */
+static bool sdl3_views_whole(const sdl3_video_t *vid, unsigned stereo,
+      bool ui)
+{
+   return vid->views.write_failed
+      || stereo == VIDEO_STEREO_MODE_ANAGLYPH
+      || (vid->views.tried && !vid->views.layer && ui);
 }
 
 static bool sdl3_views_target_retire(sdl3_video_t *vid, SDL_Texture **t)
@@ -710,12 +736,30 @@ static void sdl3_views_draw_direct(sdl3_video_t *vid,
       r.w     = r.h;
       r.h     = w;
    }
+   SDL_SetTextureBlendMode(vid->views.tex[view], vid->views.alpha
+         ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
+   SDL_SetTextureAlphaModFloat(vid->views.tex[view], vid->views.alpha
+         ? (float)vid->views.alpha / 255.0f : 1.0f);
    if (clip)
       SDL_SetRenderClipRect(vid->renderer, &c);
    SDL_RenderTextureRotated(vid->renderer, vid->views.tex[view], NULL, &r,
          vid->rotation, NULL, SDL_FLIP_NONE);
    if (clip)
       SDL_SetRenderClipRect(vid->renderer, NULL);
+}
+
+/* @cut black at @alpha, for a blank inset */
+static void sdl3_views_fill(sdl3_video_t *vid,
+      const video_views_rect_t *cut, unsigned alpha)
+{
+   SDL_FRect c;
+   sdl3_views_frect(cut, &c);
+   SDL_SetRenderDrawBlendMode(vid->renderer, (alpha < 255)
+         ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
+   SDL_SetRenderDrawColor(vid->renderer, 0, 0, 0, (Uint8)alpha);
+   SDL_RenderFillRect(vid->renderer, &c);
+   SDL_SetRenderDrawBlendMode(vid->renderer, SDL_BLENDMODE_NONE);
+   SDL_SetRenderDrawColor(vid->renderer, 0, 0, 0, 255);
 }
 
 /* Whether the UI is drawn this frame into the layer per eye: @menu the
@@ -733,19 +777,23 @@ static bool sdl3_views_ui_wanted(sdl3_video_t *vid,
 }
 
 /* Whether this frame draws its views, with each drawn view's chain
- * picked and the rectangle its first placement takes, and in *blend
- * whether into the canvas. Drawn whole for anaglyph, whose colours no
+ * picked and the rectangle its first placement takes, in *blend
+ * whether into the canvas, and in *fallback whether a map, sent or
+ * not, is drawn whole. Drawn whole for anaglyph, whose colours no
  * blend makes, and when the UI would need a layer the renderer can't
  * blend. */
 static bool sdl3_views_setup(sdl3_video_t *vid,
       video_frame_info_t *video_info, const char *msg, bool *blend,
-      void **chains, video_views_rect_t *rects)
+      bool *fallback, void **chains, video_views_rect_t *rects,
+      video_views_picks_t *picks)
 {
-   bool views;
+   bool views, whole;
    const video_views_layout_t *layout = &video_info->views_layout;
-   bool offscreen = video_info->views.num_views && layout->offscreen;
+   bool offscreen  = video_info->views.num_views && layout->offscreen;
+   unsigned stereo = video_info->views_settings.stereo_mode;
 
-   if (video_info->views.num_views && !vid->views.tried)
+   if (     (video_info->views.num_views || stereo != VIDEO_STEREO_MODE_2D)
+         && !vid->views.tried)
       sdl3_views_init(vid);
    *blend = offscreen
       && layout->stereo_mode == VIDEO_STEREO_MODE_INTERLACED
@@ -763,8 +811,16 @@ static bool sdl3_views_setup(sdl3_video_t *vid,
       && video_views_fit_frame(&video_info->views, vid->views.frame_dims)
       && sdl3_vv_pick_chains(vid, &vid->views.chains, &video_info->views,
             layout, true, *blend || !layout->offscreen,
-            *blend ? layout->canvas_dims : video_info->dims, chains, rects);
+            *blend ? layout->canvas_dims : video_info->dims, chains, rects,
+            picks);
    *blend = views && *blend;
+   /* Without a map, what one would get */
+   whole = sdl3_views_whole(vid, stereo, sdl3_views_ui_wanted(vid,
+            video_info, msg,
+               stereo == VIDEO_STEREO_MODE_SBS_HALF
+            || stereo == VIDEO_STEREO_MODE_SBS_FULL
+            || stereo == VIDEO_STEREO_MODE_TOP_BOTTOM));
+   *fallback = video_info->views.num_views ? !views : whole;
    if (views && !vid->views.direct_seen)
    {
       vid->views.direct_seen = true;
@@ -846,7 +902,8 @@ static void sdl3_views_render(sdl3_video_t *vid)
    else
       SDL_SetRenderViewport(vid->renderer, NULL);
    sdl3_vv_draw_placements(vid, &d, layout, vid->views.drawn,
-         blend || !layout->offscreen, dims, true);
+         blend || !layout->offscreen, dims, &vid->views.picks,
+         vid->views.picks.stocked);
    if (blend)
    {
       SDL_FRect src;
@@ -1203,7 +1260,9 @@ static bool sdl3_gfx_frame(void *data, const void *frame,
    sdl3_video_t *vid = (sdl3_video_t*)data;
    void *view_chains[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
+   video_views_picks_t view_picks;
    bool views_blend  = false;
+   bool views_whole  = false;
    bool views_per_eye, views_ui, views;
 
    /* No programmable pipeline: XMB's animated backgrounds can't draw,
@@ -1217,13 +1276,14 @@ static bool sdl3_gfx_frame(void *data, const void *frame,
       vid->views.frame_dims = dims;
    }
    views = sdl3_views_setup(vid, video_info, msg, &views_blend,
-         view_chains, view_rects);
+         &views_whole, view_chains, view_rects, &view_picks);
    if (     views && frame
          && !sdl3_views_write(vid, &video_info->views, view_chains,
             frame, pitch))
    {
       vid->views.write_failed = true;
       views                   = false;
+      views_whole             = true;
    }
    /* vid->vp is the whole window while views draw. */
    if (views != vid->views.active)
@@ -1235,8 +1295,9 @@ static bool sdl3_gfx_frame(void *data, const void *frame,
       if (!views && !video_info->views.num_views)
          sdl3_views_release_textures(vid);
    }
-   retro_atomic_store_release_int(&vid->views.fallback,
-         (video_info->views.num_views && !views) ? 1 : 0);
+   if (!video_views_chains_behind(&vid->views.chains, &video_info->views))
+      retro_atomic_store_release_int(&vid->views.fallback,
+            views_whole ? 1 : 0);
 
    if (vid->flags & SDL3_FLAG_SHOULD_RESIZE)
       sdl3_refresh_viewport(vid);
@@ -1255,6 +1316,7 @@ static bool sdl3_gfx_frame(void *data, const void *frame,
       vid->views.blend  = views_blend;
       for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
          vid->views.drawn[i] = view_chains[i];
+      vid->views.picks  = view_picks;
       sdl3_views_render(vid);
       sdl3_refresh_renderer(vid);
       if (frame)

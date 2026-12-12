@@ -168,6 +168,7 @@ bool android_get_vfs_authorized_locations(
 #include "gfx/gfx_display.h"
 #include "gfx/gfx_thumbnail.h"
 #include "gfx/video_filter.h"
+#include "gfx/video_screen_images.h"
 
 #include "input/input_osk.h"
 
@@ -5148,7 +5149,21 @@ bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data)
          if (!data)
             return false;
          *(unsigned*)data = video_driver_views_status();
+         /* A session takes each console's views alone */
+         if (core_session_pending() >= 2)
+            *(unsigned*)data &= RETRO_VIDEO_VIEWS_STATUS_PRESENTS
+                  | RETRO_VIDEO_VIEWS_STATUS_STEREO
+                  | RETRO_VIDEO_VIEWS_STATUS_HMD;
          break;
+
+      case RETRO_ENVIRONMENT_GET_VIDEO_SCREEN_BUFFER:
+         /* A session's consoles would share one store */
+         if (!data || core_session_pending() >= 2)
+            return false;
+         return video_screen_images_lend(
+               (struct retro_video_screen_buffer*)data,
+               (video_driver_views_status()
+                & RETRO_VIDEO_VIEWS_STATUS_IMAGES) != 0);
 
       case RETRO_ENVIRONMENT_GET_JIT_CAPABLE:
          {
@@ -6430,7 +6445,14 @@ void runloop_event_deinit_core(void)
    }
 
    video_driver_cached_frame_retire();
+#ifdef HAVE_CONFIGFILE
+   config_save_video_screen_prefs(video_st->screen_prefs.library_name,
+         &video_st->screen_prefs, &video_st->screen_shaders);
+#endif
+   memset(&video_st->screen_prefs, 0, sizeof(video_st->screen_prefs));
+   /* After the prefs: the rows it publishes have the global values */
    video_driver_clear_views();
+   video_screen_shaders_unload(&video_st->screen_shaders);
    /* The next content gets its own headset notice. */
    video_st->headset_notice_hz = 0;
 
@@ -7628,6 +7650,20 @@ bool runloop_event_init_core(
       config_load_override(&runloop_st->system);
 #endif
 
+   /* The core's own screen choices, over its overrides */
+   memset(&video_st->screen_prefs, 0, sizeof(video_st->screen_prefs));
+   video_st->screen_prefs.core_loaded = (type != CORE_TYPE_DUMMY);
+   if (video_st->screen_prefs.core_loaded)
+   {
+      strlcpy(video_st->screen_prefs.library_name,
+            sys_info->info.library_name,
+            sizeof(video_st->screen_prefs.library_name));
+#ifdef HAVE_CONFIGFILE
+      config_load_video_screen_prefs(video_st->screen_prefs.library_name,
+            &video_st->screen_prefs, &video_st->screen_shaders);
+#endif
+   }
+
    /* Cannot access these settings-related parameters
     * until *after* config overrides have been loaded */
 #ifdef HAVE_CONFIGFILE
@@ -7724,6 +7760,8 @@ bool runloop_event_init_core(
    if (!event_init_content(runloop_st, settings, input_st))
    {
       runloop_st->flags &= ~RUNLOOP_FLAG_CORE_RUNNING;
+      memset(&video_st->screen_prefs, 0, sizeof(video_st->screen_prefs));
+      video_screen_shaders_unload(&video_st->screen_shaders);
       return false;
    }
 
@@ -7734,6 +7772,8 @@ bool runloop_event_init_core(
    if (!runloop_event_load_core(runloop_st, poll_type_behavior))
    {
       runloop_reset_auto_state_load(runloop_st);
+      memset(&video_st->screen_prefs, 0, sizeof(video_st->screen_prefs));
+      video_screen_shaders_unload(&video_st->screen_shaders);
       return false;
    }
 
@@ -9371,6 +9411,8 @@ static enum runloop_state_enum runloop_check_state(
 #endif
 
 #ifdef HAVE_MENU
+   /* With the menu closed too: the desktop companion shows these rows */
+   menu_setting_video_screens_shown();
    if (menu_st->flags & MENU_ST_FLAG_ALIVE)
    {
       enum menu_action action;
@@ -10910,6 +10952,7 @@ int runloop_iterate(void)
 
    /* Tick deferred shader compilation (one pass per frame) */
    video_driver_shader_deferred_tick();
+   video_driver_screen_shaders_tick();
 
 #ifdef HAVE_OPENXR
    video_driver_headset_poll();
@@ -11254,6 +11297,8 @@ int runloop_iterate(void)
           (runloop_st->core_options && runloop_st->core_options->updated))
          serialization_clear_history();
 
+      if (!want_runahead)
+         video_screen_images_show_main();
       if (want_runahead)
          frame_advanced = runahead_run(
                runloop_st,

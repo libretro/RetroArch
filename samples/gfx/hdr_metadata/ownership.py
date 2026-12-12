@@ -23,9 +23,9 @@ def function(name):
 
 
 metal = (root / "gfx/drivers/metal.m").read_text(encoding="utf-8")
-start = metal.index("               if (_engine.pass[i].semantics.explicit_format)")
+start = metal.index("               if (e->pass[i].semantics.explicit_format)")
 end = metal.index("               /* Method-scope flags", start)
-metal = metal[start:end]
+metal = re.sub(r"\be->", "_engine.", metal[start:end])
 
 fixture = r'''
 #include <assert.h>

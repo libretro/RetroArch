@@ -10849,6 +10849,7 @@ static void materialui_populate_entries(void *data, const char *path,
                || string_is_equal(label, MENU_ENUM_LABEL_LOAD_CONTENT_LIST_STR)
                || string_is_equal(label, MENU_ENUM_LABEL_FAVORITES_STR)
                || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_STR)
+               || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_VIDEO_SCREEN_SHADER_LIST_STR)
                || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_SHADER_PASS_STR)
                || string_is_equal(label, MENU_ENUM_LABEL_CHEAT_FILE_LOAD_STR)
                || string_is_equal(label, MENU_ENUM_LABEL_CHEAT_FILE_LOAD_APPEND_STR)
@@ -12722,6 +12723,7 @@ static void materialui_list_insert(void *userdata,
          case MENU_SETTING_DROPDOWN_ITEM_RESOLUTION:
          case MENU_SETTING_DROPDOWN_ITEM_CRT_SUPER_RESOLUTION:
          case MENU_SETTING_DROPDOWN_ITEM_HEADSET_REFRESH_RATE:
+         case MENU_SETTING_DROPDOWN_ITEM_VIDEO_SCREEN_SHADER:
          case MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_PARAM:
          case MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_PRESET_PARAM:
          case MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_NUM_PASS:

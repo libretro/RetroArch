@@ -17,6 +17,15 @@ each driver, with HDR10 and with scRGB out:
   drew the views, and both screens must show in their colours.
 - window: screen 2 in a window of its own. The main window must show
   screen 1, the window screen 2, each in its colour.
+- none, HDR10 only: the core's noshader screens, screen 2 drawn without
+  a shader, under half.slangp, a main preset that writes HDR10 and halves
+  each code. The HDR pass reads the views as that preset's output, so
+  both screens must show the same halved codes: a screen drawn past the
+  preset would show its own codes, twice as bright.
+- image, HDR10 and d3d11 only (d3d12 draws no image screens): the
+  core's image screens under half.slangp, screen 3 a picture on Same as
+  Game, which goes through a copy of the preset. Its red and blue
+  quarters must show, at screen 1's halved codes.
 
 Colours are judged by hue, not by value: what Wine shows of an HDR
 swapchain is its codes (PQ for HDR10, clamped linear for scRGB), and
@@ -58,6 +67,15 @@ ABSENT = ("A screen window can't be drawn", "A screen window can't be made",
 MAIN_SHARE = 0.05
 # Of the points read on screen 2's window, the share that must be yellow
 WINDOW_SHARE = 0.75
+HALF = os.path.join(HERE, 'half.slangp')
+# The most the two screens' brightest codes may differ by under HALF
+HALF_SPREAD = 32
+# Cases under HALF, HDR10 only: name, video_views_test_screens, drivers
+HALF_CASES = (('none', 'noshader', ('d3d11', 'd3d12')),
+              ('image', 'image', ('d3d11',)))
+# The share of the main window each of the picture's red and blue
+# quarters must take at least
+IMAGE_SHARE = 0.002
 
 
 def winpath(v):
@@ -73,7 +91,7 @@ def hue(r, g, b):
     return None
 
 
-def write_cfg(d, driver, mode, windows):
+def write_cfg(d, driver, mode, windows, screens=None, preset=False):
     cfg = {
         'video_driver': driver,
         'video_context_driver': '',
@@ -117,12 +135,16 @@ def write_cfg(d, driver, mode, windows):
         'cache_directory': winpath(d),
         'playlist_directory': winpath(d),
     }
+    if preset:
+        cfg['video_shader_enable'] = 'true'
     with open(os.path.join(d, 'retroarch.cfg'), 'w') as f:
         for k in sorted(cfg):
             f.write('%s = "%s"\n' % (k, cfg[k]))
     with open(os.path.join(d, 'opts.cfg'), 'w') as f:
         f.write('video_views_test_map = "ds"\n'
                 'video_views_test_hw = "off"\n')
+        if screens:
+            f.write('video_views_test_screens = "%s"\n' % screens)
 
 
 def grab(display):
@@ -142,6 +164,31 @@ def shares(shot):
         n[hue(shot[i], shot[i + 1], shot[i + 2])] += 1
     total = float(sum(n.values()))
     return n['green'] / total, n['yellow'] / total
+
+
+def brightest(shot):
+    """The brightest code of the green and of the yellow pixels"""
+    top = {'green': 0, 'yellow': 0, None: 0}
+    for i in range(0, len(shot), 3 * 7):
+        r, g, b = shot[i], shot[i + 1], shot[i + 2]
+        c = hue(r, g, b)
+        top[c] = max(top[c], g if c == 'green' else max(r, g))
+    return top['green'], top['yellow']
+
+
+def picture(shot):
+    """The shares of red and of blue pixels in a root grab, and the
+    brightest red code"""
+    red, blue, top, total = 0, 0, 0, 0
+    for i in range(0, len(shot), 3 * 7):
+        r, g, b = shot[i], shot[i + 1], shot[i + 2]
+        total += 1
+        if r > g + 24 and r > b + 24:
+            red += 1
+            top = max(top, r)
+        elif b > r + 24 and b > g + 24:
+            blue += 1
+    return red / float(total), blue / float(total), top
 
 
 def window_yellow(display, shot):
@@ -174,11 +221,12 @@ def window_yellow(display, shot):
     return yellow / float(points) if points else None
 
 
-def run_case(exe, out_dir, driver, mode_name, mode, layout, windows):
+def run_case(exe, out_dir, driver, mode_name, mode, layout, windows,
+             screens=None, preset=None):
     """A case's errors"""
     name = '%s-%s-%s' % (driver, mode_name, layout)
     d = tempfile.mkdtemp(prefix='ra-hdr-views-')
-    write_cfg(d, driver, mode, windows)
+    write_cfg(d, driver, mode, windows, screens, preset is not None)
     display = ':%d' % (90 + os.getpid() % 50)
     xvfb = subprocess.Popen(['Xvfb', display, '-screen', '0',
                              '%dx%dx24' % (W, H)],
@@ -193,7 +241,9 @@ def run_case(exe, out_dir, driver, mode_name, mode, layout, windows):
         time.sleep(1)
         ra = subprocess.Popen(['wine', exe, '--config',
                                winpath(os.path.join(d, 'retroarch.cfg')),
-                               '-L', winpath(E2E.CORE), '--verbose'],
+                               '-L', winpath(E2E.CORE), '--verbose']
+                              + (['--set-shader=' + winpath(preset)]
+                                 if preset else []),
                               cwd=os.path.dirname(exe), env=env,
                               stdout=run_log, stderr=subprocess.STDOUT)
         # Settled: the same screen twice, two seconds apart, with screen
@@ -242,7 +292,23 @@ def run_case(exe, out_dir, driver, mode_name, mode, layout, windows):
     if green < MAIN_SHARE:
         errors.append('screen 1 does not show green in the main window '
                       '(%.1f%% of it)' % (green * 100))
-    if windows == 'false':
+    if preset and screens == 'image':
+        top = brightest(shot)
+        red, blue, top_red = picture(shot)
+        if red < IMAGE_SHARE or blue < IMAGE_SHARE:
+            errors.append("screen 3's picture does not show (red %.2f%%, "
+                          'blue %.2f%% of the window)'
+                          % (red * 100, blue * 100))
+        elif abs(top[0] - top_red) > HALF_SPREAD:
+            errors.append("screen 3's picture shows other codes than "
+                          'screen 1 under the preset: green %d, red %d'
+                          % (top[0], top_red))
+    elif preset:
+        top = brightest(shot)
+        if abs(top[0] - top[1]) > HALF_SPREAD:
+            errors.append('the screens show different codes under the '
+                          'preset: green %d, yellow %d' % top)
+    elif windows == 'false':
         if 'Views drawn straight from the frame.' not in text:
             errors.append('no views drawn: "Views drawn straight from the '
                           'frame." not in the log')
@@ -277,6 +343,18 @@ def main():
                         print('    ' + e)
                 else:
                     print('PASS %s' % what)
+        for name, screens, only in HALF_CASES:
+            if driver not in only:
+                continue
+            errors = run_case(exe, out_dir, driver, 'hdr10', '1', name,
+                              'false', screens, HALF)
+            if errors:
+                fails += 1
+                print('FAIL %s hdr10 %s' % (driver, name))
+                for e in errors:
+                    print('    ' + e)
+            else:
+                print('PASS %s hdr10 %s' % (driver, name))
     print('d3d_hdr_views: %s' % ('%d case(s) failed' % fails if fails
                                   else 'all cases passed'))
     return 1 if fails else 0

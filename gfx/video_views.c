@@ -61,24 +61,78 @@ void video_views_xr_normalize(video_screen_xr_t *screen)
    screen->scale = video_views_xr_value(screen->scale, 0.1f, 10.0f, 1.0f);
 }
 
-bool video_views_validate(const struct retro_video_view *views,
-      unsigned num_views, video_views_map_t *out)
+/* A core's screen name: cut to fit without splitting a UTF-8
+ * sequence, control characters as spaces. */
+static void video_views_screen_name(char *s, const char *name)
+{
+   size_t i;
+   size_t len = 0;
+   if (name)
+   {
+      while (len < VIDEO_VIEWS_NAME_SIZE - 1 && name[len])
+         len++;
+      if (((unsigned char)name[len] & 0xC0) == 0x80)
+      {
+         while (len && ((unsigned char)name[len - 1] & 0xC0) == 0x80)
+            len--;
+         if (len && (unsigned char)name[len - 1] >= 0xC0)
+            len--;
+      }
+   }
+   for (i = 0; i < len; i++)
+   {
+      unsigned char c = (unsigned char)name[i];
+      s[i]            = (c < 0x20 || c == 0x7f) ? ' ' : (char)c;
+   }
+   s[len] = '\0';
+}
+
+/* Screen-indexed arrays across the views code are RETRO_VIDEO_VIEWS_MAX
+ * long. */
+typedef char video_views_screens_fit[
+   (RETRO_VIDEO_SCREENS_MAX <= RETRO_VIDEO_VIEWS_MAX) ? 1 : -1];
+
+/* Written so NaN fails. */
+static bool video_views_layer_in_extent(float f)
+{
+   return f >= -VIDEO_VIEWS_LAYER_EXTENT && f <= VIDEO_VIEWS_LAYER_EXTENT;
+}
+
+/* The map's rules, with screen information when @num_scr is not 0. */
+static bool video_views_screen_validate(
+      const struct retro_video_view *views, unsigned num_views,
+      const struct retro_video_screen *scr, unsigned num_scr,
+      video_views_map_t *out, video_views_screens_t *screens)
 {
    unsigned i;
-   unsigned num_screens = 0;
+   unsigned num_screens = num_scr;
+   unsigned max_screen  = num_scr ? num_scr : RETRO_VIDEO_VIEWS_MAX;
+   unsigned no_input    = 0;
+   unsigned viewless    = 0;
+   unsigned image       = 0;
+   unsigned image_out   = 0;   /* images not taken: no size kept */
+   unsigned rules_out   = 0;
+   unsigned layer       = 0;
+   unsigned upright     = 0;
+   unsigned first       = 0;   /* the first screen that is not a LAYER */
    unsigned count_none[RETRO_VIDEO_VIEWS_MAX];
    unsigned count_left[RETRO_VIDEO_VIEWS_MAX];
    unsigned count_right[RETRO_VIDEO_VIEWS_MAX];
    int left[RETRO_VIDEO_VIEWS_MAX];
    int right[RETRO_VIDEO_VIEWS_MAX];
+   int partner[RETRO_VIDEO_VIEWS_MAX];
 
    if (num_views == 0)
    {
       if (out)
          memset(out, 0, sizeof(*out));
+      if (screens)
+         memset(screens, 0, sizeof(*screens));
       return true;
    }
    if (!views || num_views > RETRO_VIDEO_VIEWS_MAX)
+      return false;
+   if (num_scr > RETRO_VIDEO_SCREENS_MAX || (num_scr && !scr))
       return false;
 
    for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
@@ -86,6 +140,7 @@ bool video_views_validate(const struct retro_video_view *views,
       count_none [i] = 0;
       count_left [i] = 0;
       count_right[i] = 0;
+      partner    [i] = -1;
    }
 
    for (i = 0; i < num_views; i++)
@@ -95,7 +150,7 @@ bool video_views_validate(const struct retro_video_view *views,
          return false;
       if (v->x > UINT_MAX - v->width || v->y > UINT_MAX - v->height)
          return false;
-      if (v->screen >= RETRO_VIDEO_VIEWS_MAX)
+      if (v->screen >= max_screen)
          return false;
       /* Rejects infinities too; NaN falls through to width / height. */
       if (     v->aspect_ratio > 0.0f
@@ -117,18 +172,137 @@ bool video_views_validate(const struct retro_video_view *views,
          default:
             return false;
       }
-      if (v->screen + 1 > num_screens)
+      if (!num_scr && v->screen + 1 > num_screens)
          num_screens = v->screen + 1;
+   }
+
+   while (     first < num_scr
+            && scr[first].show == RETRO_VIDEO_SCREEN_SHOW_LAYER)
+      first++;
+
+   for (i = 0; i < num_scr; i++)
+   {
+      const struct retro_video_screen *s = &scr[i];
+      bool is_layer = s->show == RETRO_VIDEO_SCREEN_SHOW_LAYER;
+      if (s->image)
+      {
+         const struct retro_video_screen_image *im = s->image;
+         size_t px = 0;
+         switch (im->format)
+         {
+            case RETRO_PIXEL_FORMAT_XRGB8888:
+            case RETRO_VIDEO_SCREEN_FORMAT_ARGB8888:
+               px = 4;
+               break;
+            case RETRO_PIXEL_FORMAT_RGB565:
+            case RETRO_PIXEL_FORMAT_0RGB1555:
+               px = 2;
+               break;
+            default:
+               break;
+         }
+         if (     !im->width || !im->height
+               || (px && im->pitch / px < im->width))
+            return false;
+         /* As a view's: NaN falls through to width / height. */
+         if (     im->aspect_ratio > 0.0f
+               && (im->aspect_ratio < 0.01f || im->aspect_ratio > 100.0f))
+            return false;
+         /* ARGB8888 on a LAYER is the frontend's to judge. */
+         if (     (   im->format != RETRO_PIXEL_FORMAT_XRGB8888
+                   && im->format != RETRO_PIXEL_FORMAT_RGB565
+                   && !(   is_layer
+                        && im->format == RETRO_VIDEO_SCREEN_FORMAT_ARGB8888))
+               || im->width  > VIDEO_VIEWS_IMAGE_MAX
+               || im->height > VIDEO_VIEWS_IMAGE_MAX)
+            image_out |= 1u << i;
+         image    |= 1u << i;
+         no_input |= 1u << i;
+      }
+      if (     s->show   > RETRO_VIDEO_SCREEN_SHOW_LAYER
+            || s->state  > RETRO_VIDEO_SCREEN_STATE_ABSENT
+            || s->base  >= num_scr)
+         return false;
+      if (!(s->opacity >= 0.0f && s->opacity <= 1.0f))
+         return false;
+      if ((s->flags & RETRO_VIDEO_SCREEN_FLAG_PRIVATE) && !s->owners)
+         return false;
+      if (is_layer)
+      {
+         /* The root is SHOWN or HIDDEN, so not the layer itself. */
+         if (     scr[s->base].show > RETRO_VIDEO_SCREEN_SHOW_HIDDEN
+               || s->swap_with || s->group)
+            return false;
+         /* Both sides 0 or both above 0; an image gives a side left 0. */
+         if (     !video_views_layer_in_extent(s->x)
+               || !video_views_layer_in_extent(s->y)
+               || !video_views_layer_in_extent(s->width)
+               || !video_views_layer_in_extent(s->height)
+               || s->width < 0.0f || s->height < 0.0f
+               || (   !s->image
+                   && (s->width > 0.0f) != (s->height > 0.0f)))
+            return false;
+         layer |= 1u << i;
+         if (s->blend > RETRO_VIDEO_SCREEN_BLEND_NONE)
+            rules_out |= 1u << i;
+      }
+      else
+      {
+         if (s->anchor > RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT)
+            return false;
+         /* Written so NaN fails. */
+         if (!(s->size >= 0.0f) || s->size > FLT_MAX)
+            return false;
+         /* A base that is not OVER is not the screen itself. */
+         if (     s->show == RETRO_VIDEO_SCREEN_SHOW_OVER
+               && (   scr[s->base].show == RETRO_VIDEO_SCREEN_SHOW_OVER
+                   || s->size > 1.0f))
+            return false;
+         /* order is 0 on every screen that is not a LAYER, or on none. */
+         if (!s->order != !scr[first].order)
+            return false;
+      }
+      if (s->swap_with)
+      {
+         unsigned t = s->swap_with - 1;
+         if (s->swap_with > num_scr || t == i)
+            return false;
+         /* One side makes a pair, and a LAYER is in none. */
+         if (scr[t].show == RETRO_VIDEO_SCREEN_SHOW_LAYER)
+            return false;
+         if (     (partner[i] >= 0 && partner[i] != (int)t)
+               || (partner[t] >= 0 && partner[t] != (int)i))
+            return false;
+         partner[i] = (int)t;
+         partner[t] = (int)i;
+      }
+      if (s->flags & RETRO_VIDEO_SCREEN_FLAG_NO_INPUT)
+         no_input |= 1u << i;
+      if (     (s->flags & RETRO_VIDEO_SCREEN_FLAG_UPRIGHT)
+            && (is_layer || !s->image))
+         upright |= 1u << i;
    }
 
    for (i = 0; i < num_screens; i++)
    {
+      if (image & (1u << i))
+      {
+         if (count_none[i] || count_left[i] || count_right[i])
+            return false;
+         continue;
+      }
       if (count_none[i] == 1 && !count_left[i] && !count_right[i])
          continue;
       if (     !count_none[i] && count_left[i] == 1 && count_right[i] == 1
             && views[left[i]].width  == views[right[i]].width
             && views[left[i]].height == views[right[i]].height)
          continue;
+      if (     !count_none[i] && !count_left[i] && !count_right[i]
+            && num_scr && scr[i].state == RETRO_VIDEO_SCREEN_STATE_ABSENT)
+      {
+         viewless |= 1u << i;
+         continue;
+      }
       return false;
    }
 
@@ -138,8 +312,89 @@ bool video_views_validate(const struct retro_video_view *views,
       memcpy(out->views, views, num_views * sizeof(*views));
       out->num_views   = num_views;
       out->num_screens = num_screens;
+      out->no_input    = no_input;
+      out->viewless    = viewless;
+      out->image       = image;
+      out->rules_out   = rules_out | image_out;
+      out->layer       = layer;
+      out->upright     = upright;
+      for (i = 0; i < num_scr; i++)
+      {
+         const struct retro_video_screen_image *im = scr[i].image;
+         if (!im || (image_out & (1u << i)))
+            continue;
+         out->image_dims[i]   = VIDEO_SCALE_PACK(im->width, im->height);
+         out->image_aspect[i] = im->aspect_ratio > 0.0f
+               ? im->aspect_ratio
+               : (float)im->width / im->height;
+      }
+   }
+   if (screens)
+   {
+      memset(screens, 0, sizeof(*screens));
+      for (i = 0; i < num_scr; i++)
+      {
+         const struct retro_video_screen *s = &scr[i];
+         video_views_screen_t *d            = &screens->screens[i];
+         d->flags     = s->flags;
+         d->state     = s->state;
+         d->show      = s->show;
+         d->base      = s->base;
+         d->owners    = s->owners;
+         d->swap_with = s->swap_with;
+         d->group     = s->group;
+         d->opacity   = s->opacity;
+         /* What a screen's show does not read is kept 0. */
+         if (s->show == RETRO_VIDEO_SCREEN_SHOW_LAYER)
+         {
+            d->blend  = s->blend;
+            d->z      = s->z;
+            d->x      = s->x;
+            d->y      = s->y;
+            d->width  = s->width;
+            d->height = s->height;
+         }
+         else
+         {
+            d->anchor = s->anchor;
+            d->order  = s->order;
+            d->size   = s->size;
+         }
+         video_views_screen_name(d->name, s->name);
+      }
+      screens->count = num_scr;
    }
    return true;
+}
+
+bool video_views_validate(const struct retro_video_view *views,
+      unsigned num_views, video_views_map_t *out)
+{
+   return video_views_screen_validate(views, num_views, NULL, 0,
+         out, NULL);
+}
+
+bool video_views_validate_map(const struct retro_video_views *in,
+      video_views_map_t *out, video_views_screens_t *screens)
+{
+   /* Without the flag, the struct may end at recommended_view_height. */
+   if (!(in->flags & RETRO_VIDEO_VIEWS_FLAG_SCREENS))
+      return video_views_screen_validate(in->views, in->num_views,
+            NULL, 0, out, screens);
+   return video_views_screen_validate(in->views, in->num_views,
+         in->screens, in->num_screens, out, screens);
+}
+
+void video_views_names_publish(video_views_names_box_t *box,
+      const video_views_names_t *names)
+{
+   retro_seqlatch_publish(&box->seq, box->words, names, sizeof(*names));
+}
+
+int video_views_names_read(video_views_names_box_t *box,
+      video_views_names_t *out)
+{
+   return retro_seqlatch_read(&box->seq, box->words, out, sizeof(*out));
 }
 
 bool video_views_fit_frame(const video_views_map_t *map,
@@ -211,6 +466,106 @@ int video_views_find(const video_views_map_t *map,
    return (eye == RETRO_VIDEO_VIEW_EYE_NONE) ? left : -1;
 }
 
+bool video_views_has_place(const video_views_map_t *map, unsigned screen)
+{
+   return (map->image & (1u << screen))
+      || video_views_find(map, screen, RETRO_VIDEO_VIEW_EYE_NONE) >= 0;
+}
+
+/* @screen's chain of sized bases, from @screen, up to the screen that
+ * sets its height: the chain's end, or the lowest-numbered screen
+ * of a cycle in it. Returns that screen's place in @chain. Each base is
+ * met once: the chain may cycle through sized bases. */
+static unsigned video_views_extent_chain(const video_views_map_t *map,
+      unsigned screen, unsigned *chain)
+{
+   unsigned n    = 0;
+   unsigned seen = 0;
+   unsigned s    = screen;
+   for (;;)
+   {
+      unsigned b, i, low;
+      seen     |= 1u << s;
+      chain[n]  = s;
+      if ((map->over & (1u << s)) || !(map->size[s] > 0.0f))
+         return n;
+      b = VIDEO_VIEWS_NIBBLE(map->base, s);
+      /* An image left out by validation has no size to follow */
+      if (     b >= RETRO_VIDEO_VIEWS_MAX || !video_views_has_place(map, b)
+            || ((map->image & (1u << b)) && !map->image_dims[b]))
+         return n;
+      if (!(seen & (1u << b)))
+      {
+         s = b;
+         n++;
+         continue;
+      }
+      for (i = 0; chain[i] != b; i++) { }
+      for (low = i; i <= n; i++)
+         if (chain[i] < chain[low])
+            low = i;
+      return low;
+   }
+}
+
+bool video_views_extent(const video_views_map_t *map, unsigned screen,
+      unsigned rotation, double *w, double *h)
+{
+   unsigned k, root, r;
+   unsigned chain[RETRO_VIDEO_VIEWS_MAX];
+   double aspect;
+   if (!video_views_has_place(map, screen))
+      return false;
+   root = video_views_extent_chain(map, screen, chain);
+   r    = chain[root];
+   if (map->image & (1u << r))
+      *h = VIDEO_SCALE_H(map->image_dims[r]);
+   else
+   {
+      const struct retro_video_view *v = &map->views[video_views_find(map,
+            r, RETRO_VIDEO_VIEW_EYE_NONE)];
+      *h = (rotation & 1) ? v->width : v->height;
+   }
+   for (k = 0; k < root; k++)
+      *h *= map->size[chain[k]];
+   if (map->image & (1u << screen))
+      aspect = map->image_aspect[screen];
+   else
+   {
+      aspect = video_views_aspect(&map->views[video_views_find(map, screen,
+            RETRO_VIDEO_VIEW_EYE_NONE)]);
+      if (rotation & 1)
+         aspect = 1.0 / aspect;
+   }
+   *w = *h * aspect;
+   return true;
+}
+
+void video_views_inset(const video_views_frect_t *base, unsigned anchor,
+      double size, double aspect, video_views_frect_t *out)
+{
+   unsigned cell;
+   double w, h;
+   if (!(size <= 1.0))   /* NaN too */
+      size = 1.0;
+   h = base->h * size;
+   w = h * aspect;
+   if (w > base->w)
+   {
+      w = base->w;
+      h = w / aspect;
+   }
+   if (     anchor < RETRO_VIDEO_SCREEN_ANCHOR_TOP_LEFT
+         || anchor > RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT)
+      anchor = RETRO_VIDEO_SCREEN_ANCHOR_BOTTOM_RIGHT;
+   /* The anchors run through a 3x3 grid's cells, skipping its centre. */
+   cell   = (anchor < RETRO_VIDEO_SCREEN_ANCHOR_RIGHT) ? anchor - 1 : anchor;
+   out->x = base->x + (base->w - w) * (cell % 3) / 2.0;
+   out->y = base->y + (base->h - h) * (cell / 3) / 2.0;
+   out->w = w;
+   out->h = h;
+}
+
 bool video_views_eye_pair(const video_views_map_t *map, int eyes[2])
 {
    unsigned i;
@@ -229,7 +584,9 @@ bool video_views_eye_pair(const video_views_map_t *map, int eyes[2])
          break;
       eyes[e] = (int)i;
    }
-   if (i < map->num_views || eyes[0] < 0 || eyes[1] < 0)
+   if (     i < map->num_views || eyes[0] < 0 || eyes[1] < 0
+         || (map->left_out & (  (1u << map->views[eyes[0]].screen)
+                              | (1u << map->views[eyes[1]].screen))))
    {
       eyes[0] = -1;
       eyes[1] = -1;
@@ -239,27 +596,60 @@ bool video_views_eye_pair(const video_views_map_t *map, int eyes[2])
 }
 
 bool video_views_select_screens(const video_views_map_t *map,
-      unsigned first, unsigned count, video_views_map_t *out,
-      unsigned *index)
+      unsigned roots, video_views_map_t *out, unsigned *index)
 {
-   unsigned i;
+   unsigned i, s, sel, n = 0;
+   unsigned num[RETRO_VIDEO_VIEWS_MAX];
    memset(out, 0, sizeof(*out));
-   if (!map || first >= map->num_screens || !count)
+   if (!map)
       return false;
-   if (count > map->num_screens - first)
-      count = map->num_screens - first;
+   /* An inset only with its base */
+   sel = video_views_with_insets(map, roots & ~map->over)
+         & ((1u << map->num_screens) - 1);
+   for (s = 0; s < map->num_screens; s++)
+      if (sel & (1u << s))
+         num[s] = n++;
    for (i = 0; i < map->num_views; i++)
    {
       const struct retro_video_view *v = &map->views[i];
-      if (v->screen < first || v->screen - first >= count)
+      if (!(sel & (1u << v->screen)))
          continue;
       index[out->num_views]               = i;
       out->views[out->num_views]          = *v;
-      out->views[out->num_views++].screen = v->screen - first;
+      out->views[out->num_views++].screen = num[v->screen];
    }
-   /* Every screen of a validated map has a view. */
-   out->num_screens = count;
-   return out->num_views != 0;
+   if (!out->num_views && !(sel & map->image))
+      return false;
+   /* Selected screens with no view count too; viewless marks them. */
+   out->num_screens = n;
+   for (s = 0; s < map->num_screens; s++)
+   {
+      unsigned j, b;
+      if (!(sel & (1u << s)))
+         continue;
+      j              = num[s];
+      b              = VIDEO_VIEWS_NIBBLE(map->base, s);
+      out->no_input |= ((map->no_input >> s) & 1u) << j;
+      out->viewless |= ((map->viewless >> s) & 1u) << j;
+      out->left_out |= ((map->left_out >> s) & 1u) << j;
+      out->blank    |= ((map->blank    >> s) & 1u) << j;
+      out->over     |= ((map->over     >> s) & 1u) << j;
+      out->image    |= ((map->image    >> s) & 1u) << j;
+      out->nearest  |= ((map->nearest  >> s) & 1u) << j;
+      out->integer  |= ((map->integer  >> s) & 1u) << j;
+      out->integer_core |= ((map->integer_core >> s) & 1u) << j;
+      /* A sized root's base on another display: it sizes itself. */
+      out->base     |= (uint32_t)((sel & (1u << b)) ? num[b] : j) << (j * 4);
+      out->anchor   |= (uint32_t)VIDEO_VIEWS_NIBBLE(map->anchor, s)
+            << (j * 4);
+      out->opacity[j]      = map->opacity[s];
+      out->size[j]         = map->size[s];
+      out->image_dims[j]   = map->image_dims[s];
+      out->image_aspect[j] = map->image_aspect[s];
+      out->image_tex[j]    = map->image_tex[s];
+      out->image_gen[j]    = map->image_gen[s];
+   }
+   return true;
 }
 
 bool video_views_split(unsigned mode, unsigned gap, unsigned frame_dims,
@@ -488,11 +878,11 @@ static unsigned video_views_auto_layout(const video_views_extent_t *e,
 }
 
 /* A merged map's consoles as the grid's items, each console's screens
- * arranged by the layout within its item; Auto takes the arrangement
- * the grid shows bigger, a tie to Column. */
+ * not in @skip_screens arranged by the layout within its item; Auto
+ * takes the arrangement the grid shows bigger, a tie to Column. */
 static void video_views_fit_units(const video_views_layout_params_t *p,
-      unsigned cdims, const double *disp_w, const double *disp_h,
-      video_views_rect_t *fit)
+      unsigned cdims, unsigned skip_screens, const double *disp_w,
+      const double *disp_h, video_views_rect_t *fit)
 {
    unsigned s, u, a;
    /* [0] stacks a console's screens, [1] lines them up */
@@ -514,7 +904,7 @@ static void video_views_fit_units(const video_views_layout_params_t *p,
    }
    for (s = 0; s < map->num_screens; s++)
    {
-      if (p->exclude_screens & (1u << s))
+      if (skip_screens & (1u << s))
          continue;
       u     = map->unit[video_views_find(map, s, RETRO_VIDEO_VIEW_EYE_NONE)];
       skip &= ~(1u << u);
@@ -545,7 +935,7 @@ static void video_views_fit_units(const video_views_layout_params_t *p,
    {
       int x0, y0;
       double sx, sy, x, y, w, h;
-      if (p->exclude_screens & (1u << s))
+      if (skip_screens & (1u << s))
          continue;
       u  = map->unit[video_views_find(map, s, RETRO_VIDEO_VIEW_EYE_NONE)];
       sx = VIDEO_SCALE_W(item[u].dims) / unit_w[a][u];
@@ -574,9 +964,10 @@ static void video_views_fit_units(const video_views_layout_params_t *p,
    }
 }
 
-/* Screen rectangles within an area of size cdims, in screen order. */
+/* Rectangles of the screens not in @skip within an area of size cdims,
+ * in screen order. */
 static void video_views_fit(const video_views_layout_params_t *p,
-      unsigned cdims, unsigned count, unsigned first,
+      unsigned cdims, unsigned count, unsigned first, unsigned skip,
       video_views_rect_t *fit)
 {
    unsigned s;
@@ -588,15 +979,23 @@ static void video_views_fit(const video_views_layout_params_t *p,
    unsigned cw   = VIDEO_SCALE_W(cdims);
    unsigned ch   = VIDEO_SCALE_H(cdims);
    bool vertical = (p->screen_layout != VIDEO_SCREEN_LAYOUT_HORIZONTAL);
+   /* The one-screen settings; an image keeps its aspect */
+   bool single   = count == 1 && !(map->image & (1u << first));
+   /* A root alone takes its own Integer Scale; roots sharing the area
+    * are integer when each is On without the core's INTEGER */
+   unsigned on   = count == 1 ? map->integer
+      : (map->integer & ~map->integer_core)
+      | (p->scale_integer ? map->integer_core : 0u);
+   bool integer  = !(((1u << map->num_screens) - 1u) & ~skip & ~on);
 
-   if (count == 1 && p->stretch && !p->scale_integer)
+   if (single && p->stretch && !integer)
    {
       fit[first].pos  = VIDEO_POS_PACK(0, 0);
       fit[first].dims = cdims;
       return;
    }
 
-   if (count == 1 && p->custom_vp && cdims == p->dims)
+   if (single && p->custom_vp && cdims == p->dims)
    {
       fit[first] = *p->custom_vp;
       return;
@@ -609,23 +1008,12 @@ static void video_views_fit(const video_views_layout_params_t *p,
    e.count = count;
    for (s = 0; s < map->num_screens; s++)
    {
-      const struct retro_video_view *v;
-      double w, h, aspect;
-      if (p->exclude_screens & (1u << s))
+      if (skip & (1u << s))
          continue;
-      v      = &map->views[video_views_find(map, s, RETRO_VIDEO_VIEW_EYE_NONE)];
-      w      = v->width;
-      h      = v->height;
-      aspect = video_views_aspect(v);
-      if (count == 1 && p->single_aspect > 0.0f)
-         aspect = p->single_aspect;
-      if (p->rotation & 1)
-      {
-         h      = w;
-         aspect = 1.0 / aspect;
-      }
-      disp_h[s] = h;
-      disp_w[s] = h * aspect;
+      video_views_extent(map, s, p->rotation, &disp_w[s], &disp_h[s]);
+      if (single && p->single_aspect > 0.0f)
+         disp_w[s] = disp_h[s] * ((p->rotation & 1)
+               ? 1.0 / p->single_aspect : p->single_aspect);
       e.sum_w  += disp_w[s];
       e.sum_h  += disp_h[s];
       if (disp_w[s] > e.max_w)
@@ -636,7 +1024,7 @@ static void video_views_fit(const video_views_layout_params_t *p,
 
    if (map->num_units >= 2)
    {
-      video_views_fit_units(p, cdims, disp_w, disp_h, fit);
+      video_views_fit_units(p, cdims, skip, disp_w, disp_h, fit);
       return;
    }
 
@@ -647,7 +1035,7 @@ static void video_views_fit(const video_views_layout_params_t *p,
             &g);
       if (pick == VIDEO_SCREEN_LAYOUT_AUTO)
       {
-         video_views_fit_grid(map->num_screens, p->exclude_screens,
+         video_views_fit_grid(map->num_screens, skip,
                disp_w, disp_h, cdims, &e, &g, fit);
          return;
       }
@@ -660,8 +1048,19 @@ static void video_views_fit(const video_views_layout_params_t *p,
    scale = (double)cw / tw;
    if ((double)ch / th < scale)
       scale = (double)ch / th;
-   if (p->scale_integer && scale >= 1.0)
+   if (integer && scale >= 1.0)
       scale = floor(scale);
+   /* Extents a double cannot scale (NaN too): no rectangles */
+   if (!(scale > 0.0) || scale > DBL_MAX)
+   {
+      for (s = 0; s < map->num_screens; s++)
+         if (!(skip & (1u << s)))
+         {
+            fit[s].pos  = VIDEO_POS_PACK(0, 0);
+            fit[s].dims = 0;
+         }
+      return;
+   }
    ox = ((double)cw - tw * scale) / 2.0;
    oy = ((double)ch - th * scale) / 2.0;
 
@@ -670,7 +1069,7 @@ static void video_views_fit(const video_views_layout_params_t *p,
       double x, y;
       int x0, y0;
       double w, h;
-      if (p->exclude_screens & (1u << s))
+      if (skip & (1u << s))
          continue;
       w = disp_w[s] * scale;
       h = disp_h[s] * scale;
@@ -694,6 +1093,39 @@ static void video_views_fit(const video_views_layout_params_t *p,
    }
 }
 
+/* Inset @s's rectangle over @base's, both in fit's units. */
+static void video_views_fit_inset(const video_views_layout_params_t *p,
+      unsigned s, unsigned base, video_views_rect_t *fit)
+{
+   int x0, y0, x1, y1;
+   video_views_frect_t b, r;
+   double w = 1.0, h = 1.0;
+   const video_views_map_t *map = p->map;
+   const video_views_rect_t *br = &fit[base];
+   b.x = VIDEO_POS_X(br->pos);
+   b.y = VIDEO_POS_Y(br->pos);
+   b.w = VIDEO_SCALE_W(br->dims);
+   b.h = VIDEO_SCALE_H(br->dims);
+   video_views_extent(map, s, p->rotation, &w, &h);
+   video_views_inset(&b, VIDEO_VIEWS_NIBBLE(map->anchor, s), map->size[s],
+         w / h, &r);
+   /* Its Integer Scale: a whole multiple of its height; the anchor's
+    * point does not move with the size */
+   if ((map->integer & (1u << s)) && r.h >= h)
+      video_views_inset(&b, VIDEO_VIEWS_NIBBLE(map->anchor, s),
+            floor(r.h / h) * h / b.h, w / h, &r);
+   x0 = video_views_round(r.x);
+   y0 = video_views_round(r.y);
+   x1 = video_views_round(r.x + r.w);
+   y1 = video_views_round(r.y + r.h);
+   if (x1 <= x0)
+      x1 = x0 + 1;
+   if (y1 <= y0)
+      y1 = y0 + 1;
+   fit[s].pos  = VIDEO_POS_PACK(x0, y0);
+   fit[s].dims = VIDEO_SCALE_PACK(x1 - x0, y1 - y0);
+}
+
 /* Map r from an area of size cdims into area, scaling as needed. */
 static void video_views_place(const video_views_rect_t *r,
       unsigned cdims, const video_views_rect_t *area,
@@ -712,22 +1144,43 @@ static void video_views_place(const video_views_rect_t *r,
    out->dims = VIDEO_SCALE_PACK(x1 - x0, y1 - y0);
 }
 
+unsigned video_views_roots(const video_views_map_t *map)
+{
+   return ((1u << map->num_screens) - 1)
+         & ~(map->viewless | map->left_out | map->over);
+}
+
+unsigned video_views_with_insets(const video_views_map_t *map,
+      unsigned roots)
+{
+   unsigned s;
+   unsigned out    = roots;
+   unsigned insets = map->over & ~(map->viewless | map->left_out);
+   for (s = 0; s < map->num_screens; s++)
+      if (     (insets & (1u << s))
+            && (roots & (1u << VIDEO_VIEWS_NIBBLE(map->base, s))))
+         out |= 1u << s;
+   return out;
+}
+
 void video_views_layout(const video_views_layout_params_t *p,
       video_views_layout_t *out)
 {
-   unsigned a, s, count = 0, first = 0;
-   unsigned w, h, cdims;
+   unsigned a, i, s, n = 0, count = 0, first = 0;
+   unsigned w, h, cdims, roots, insets;
+   unsigned order[RETRO_VIDEO_VIEWS_MAX];
    video_views_rect_t fit[RETRO_VIDEO_VIEWS_MAX];
    const video_views_map_t *map = p->map;
 
    memset(out, 0, sizeof(*out));
    w = VIDEO_SCALE_W(p->dims);
    h = VIDEO_SCALE_H(p->dims);
-   if (!map || !map->num_views || !w || !h)
+   if (!map || !(map->num_views || map->image) || !w || !h)
       return;
 
+   roots = video_views_roots(map) & ~p->exclude_screens;
    for (s = 0; s < map->num_screens; s++)
-      if (!(p->exclude_screens & (1u << s)))
+      if (roots & (1u << s))
       {
          first = s;
          count++;
@@ -775,24 +1228,73 @@ void video_views_layout(const video_views_layout_params_t *p,
          break;
    }
 
-   video_views_fit(p, cdims, count, first, fit);
+   video_views_fit(p, cdims, count, first, ~roots, fit);
+
+   /* Each root, then the insets over it in screen order. */
+   insets = video_views_with_insets(map, roots) & ~roots;
+   for (s = 0; s < map->num_screens; s++)
+   {
+      if (!(roots & (1u << s)))
+         continue;
+      order[n++] = s;
+      for (i = 0; i < map->num_screens; i++)
+         if (     (insets & (1u << i))
+               && VIDEO_VIEWS_NIBBLE(map->base, i) == s)
+         {
+            video_views_fit_inset(p, i, s, fit);
+            order[n++] = i;
+         }
+   }
 
    for (a = 0; a < out->num_areas; a++)
    {
       unsigned eye = RETRO_VIDEO_VIEW_EYE_LEFT;
       if (out->num_areas == 2 && ((a == 1) != p->swap_eyes))
          eye = RETRO_VIDEO_VIEW_EYE_RIGHT;
-      for (s = 0; s < map->num_screens; s++)
+      for (i = 0; i < n; i++)
       {
-         video_views_placement_t *pl;
-         if (p->exclude_screens & (1u << s))
-            continue;
-         pl = &out->placements[out->num_placements++];
-         pl->view = (unsigned)video_views_find(map, s, eye);
+         video_views_placement_t *pl =
+               &out->placements[out->num_placements++];
+         s        = order[i];
          pl->area = a;
+         if (map->image & (1u << s))
+         {
+            pl->view  = s;
+            pl->flags = VIDEO_VIEWS_PLACEMENT_IMAGE;
+         }
+         else
+            pl->view  = (unsigned)video_views_find(map, s, eye);
+         if (map->blank & (1u << s))
+            pl->flags |= VIDEO_VIEWS_PLACEMENT_BLANK;
+         if (insets & (1u << s))
+            pl->flags |= VIDEO_VIEWS_PLACEMENT_INSET
+                  | VIDEO_VIEWS_PLACEMENT_ALPHA_BITS(map->opacity[s]);
          video_views_place(&fit[s], cdims, &out->areas[a], &pl->dst);
       }
    }
+}
+
+unsigned video_views_placement_screen(const video_views_map_t *map,
+      const video_views_placement_t *p)
+{
+   if (p->flags & VIDEO_VIEWS_PLACEMENT_IMAGE)
+      return p->view;
+   return map->views[p->view].screen;
+}
+
+bool video_views_layout_same(const video_views_layout_t *a,
+      const video_views_layout_t *b)
+{
+   return a->num_placements == b->num_placements
+      && a->num_areas       == b->num_areas
+      && a->canvas_dims     == b->canvas_dims
+      && a->ui_dims         == b->ui_dims
+      && a->stereo_mode     == b->stereo_mode
+      && a->offscreen       == b->offscreen
+      && a->ui_per_eye      == b->ui_per_eye
+      && !memcmp(a->placements, b->placements,
+            a->num_placements * sizeof(a->placements[0]))
+      && !memcmp(a->areas, b->areas, a->num_areas * sizeof(a->areas[0]));
 }
 
 void video_views_touch_publish(video_views_touch_t *t,
@@ -801,12 +1303,19 @@ void video_views_touch_publish(video_views_touch_t *t,
 {
    unsigned i;
    retro_atomic_fetch_add_seq_cst_int(&t->seq, 1);
-   t->count = 0;
+   t->count    = 0;
+   t->no_input = 0;
    for (i = 0; layout && i < layout->num_placements
-         && i < RETRO_VIDEO_VIEWS_MAX; i++)
+         && t->count < RETRO_VIDEO_VIEWS_MAX; i++)
    {
-      t->dst[i] = layout->placements[i].dst;
-      t->src[i] = map->views[index[layout->placements[i].view]];
+      const video_views_placement_t *p = &layout->placements[i];
+      unsigned n                       = t->count;
+      if (p->flags & VIDEO_VIEWS_PLACEMENT_IMAGE)
+         continue;
+      t->dst[n] = p->dst;
+      t->src[n] = map->views[index[p->view]];
+      if (map->no_input & (1u << t->src[n].screen))
+         t->no_input |= 1u << n;
       t->count++;
    }
    t->dims       = dims;
@@ -821,12 +1330,13 @@ bool video_views_touch_point(video_views_touch_t *t, int x, int y,
    for (tries = 0; tries < 4; tries++)
    {
       long px, py;
-      int16_t rx     = -0x8000;
-      int16_t ry     = -0x8000;
-      int seq        = retro_atomic_load_acquire_int(&t->seq);
-      unsigned count = t->count;
-      unsigned dims  = t->dims;
-      unsigned fdims = t->frame_dims;
+      int16_t rx        = -0x8000;
+      int16_t ry        = -0x8000;
+      int seq           = retro_atomic_load_acquire_int(&t->seq);
+      unsigned count    = t->count;
+      unsigned no_input = t->no_input;
+      unsigned dims     = t->dims;
+      unsigned fdims    = t->frame_dims;
       bool valid;
       if (seq & 1)
          continue;
@@ -835,8 +1345,9 @@ bool video_views_touch_point(video_views_touch_t *t, int x, int y,
       /* The touch in the display's pixels */
       px     = ((long)x + 0x7fff) * (long)VIDEO_SCALE_W(dims) / 0xfffe;
       py     = ((long)y + 0x7fff) * (long)VIDEO_SCALE_H(dims) / 0xfffe;
-      /* Read where they are published; only the view hit is read */
-      for (i = 0; valid && i < count; i++)
+      /* Read where they are published, topmost first; only the view
+       * hit is read */
+      for (i = count; valid && i-- > 0; )
       {
          long fx, fy;
          const struct retro_video_view *src;
@@ -844,6 +1355,8 @@ bool video_views_touch_point(video_views_touch_t *t, int x, int y,
          long dy = VIDEO_POS_Y(t->dst[i].pos);
          long dw = (long)VIDEO_SCALE_W(t->dst[i].dims);
          long dh = (long)VIDEO_SCALE_H(t->dst[i].dims);
+         if (no_input & (1u << i))
+            continue;
          if (px < dx || py < dy || px >= dx + dw || py >= dy + dh)
             continue;
          /* That point of the view, in the packed frame */
@@ -1010,6 +1523,8 @@ bool video_views_first_drawn(const video_views_layout_t *layout,
       video_views_rect_t r;
       const video_views_placement_t *p = &layout->placements[i];
       if (     p->view == view
+            && !(p->flags & (VIDEO_VIEWS_PLACEMENT_BLANK
+                  | VIDEO_VIEWS_PLACEMENT_IMAGE))
             && (all_areas || p->area == 0)
             && video_views_visible(layout, p, dims, &r))
       {
@@ -1056,12 +1571,16 @@ bool video_views_map_point(const video_views_layout_t *layout,
    unsigned i;
    int best      = -1;
    double best_d = 0.0;
+   bool no_input = false;
    const video_views_placement_t *pl;
    const struct retro_video_view *ref;
    int cx, cy, r, dst_w, dst_h;
    int16_t px, py;
 
-   for (i = 0; i < layout->num_placements; i++)
+   if (!map->num_views)
+      return false;
+   /* Topmost first; it keeps a tie. */
+   for (i = layout->num_placements; i-- > 0; )
    {
       const video_views_rect_t *d = &layout->placements[i].dst;
       double dist;
@@ -1070,6 +1589,13 @@ bool video_views_map_point(const video_views_layout_t *layout,
          continue;
       if (!VIDEO_SCALE_W(d->dims) || !VIDEO_SCALE_H(d->dims))
          continue;
+      if (     (layout->placements[i].flags & VIDEO_VIEWS_PLACEMENT_IMAGE)
+            || (map->no_input
+               & (1u << map->views[layout->placements[i].view].screen)))
+      {
+         no_input = true;
+         continue;
+      }
       dist = video_views_rect_dist(d, x, y);
       if (best < 0 || dist < best_d)
       {
@@ -1079,9 +1605,10 @@ bool video_views_map_point(const video_views_layout_t *layout,
             break;
       }
    }
-   if (best < 0 || !map->num_views)
+   if (best < 0 && !no_input)
       return false;
-   if (best_d > 0.0 && report_oob)
+   /* Off every view, or only NO_INPUT screens placed */
+   if (best < 0 || (best_d > 0.0 && report_oob))
    {
       *res_pos = VIDEO_POS_PACK(-0x8000, -0x8000);
       return true;
@@ -1227,6 +1754,23 @@ bool video_views_unit_point(const video_views_map_t *map, unsigned unit,
       return true;
    }
    return false;
+}
+
+bool video_views_point_no_input(const video_views_map_t *map, int x, int y)
+{
+   unsigned i;
+   bool no_input = false;
+   for (i = 0; i < map->num_views; i++)
+   {
+      const struct retro_video_view *v = &map->views[i];
+      if (     x <  (int)v->x || y <  (int)v->y
+            || x >= (int)(v->x + v->width) || y >= (int)(v->y + v->height))
+         continue;
+      if (!(map->no_input & (1u << v->screen)))
+         return false;
+      no_input = true;
+   }
+   return no_input;
 }
 
 void video_views_ui_point(const video_views_layout_t *layout,

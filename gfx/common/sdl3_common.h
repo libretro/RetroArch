@@ -133,10 +133,12 @@ typedef struct _sdl3_video
       video_views_target_t  ui_target;
       video_views_ui_dims_t saved;
       /* What the last frame drew, kept for the viewport readback to
-       * draw again: its map, layout, chains and the window's size */
+       * draw again: its map, layout, chains, picks and the window's
+       * size */
       video_views_map_t     map;
       video_views_layout_t  layout;
       void                 *drawn[RETRO_VIDEO_VIEWS_MAX];
+      video_views_picks_t   picks;
       unsigned              dims;
       /* Each view of the frame, written straight into its own texture */
       SDL_Texture          *tex[RETRO_VIDEO_VIEWS_MAX];
@@ -148,9 +150,12 @@ typedef struct _sdl3_video
       /* The game viewport while the UI layer is drawn */
       struct video_viewport vp;
       /* For get_flags on the main thread: whether views may be drawn,
-       * and whether the last frame with a map drew it whole */
+       * and whether a map is drawn whole: the last frame's, or with
+       * none what one would get */
       retro_atomic_int_t    allowed;
       retro_atomic_int_t    fallback;
+      /* VV_ALPHA's alpha below 255, which views are drawn at; 0 solid */
+      unsigned              alpha;
       bool                  tried;
       /* A view could not be written at frame_dims: draw whole */
       bool                  write_failed;

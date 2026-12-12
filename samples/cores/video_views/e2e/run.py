@@ -13,6 +13,12 @@ views filled with noise, drawn straight from the frame by the stock
 chain and for a preset copied out of it, on glcore once for each way it
 copies them, or a software frame's written straight in; and, on glcore,
 a frame drawn whole out of a core's larger framebuffer.
+The screens cases check what the frontend makes of the screens the
+core describes: which maps it accepts and the log of the screens it
+keeps, a light gun kept off a screen that takes no input, which
+screens it lays out, leaves out or draws black by the core's show and
+state, the user's setting and the core's own file of choices, and the
+pictures of image screens on the drivers that draw them.
 In full it needs a GPU, gamescope and a RetroArch build.
 
 With RA_E2E_XVFB=1 each case runs on an Xvfb server of its own instead
@@ -37,8 +43,8 @@ HDR_MENU_CASES with them: in gamescope with its HDR on, or on an Xvfb
 of depth 30 through samples/gfx/vulkan_hdr_ui_pass's fake HDR10 layer.
 The 16-bit PQ screenshots are decoded back to the SDR colours the
 points name; on Xvfb a screen window's pixels are read as the 10-bit
-codes its swapchain holds. A case fails on any validation error or an
-HDR pass it should not take.
+codes its swapchain holds. A case fails on an HDR pass it should not
+take, and every vulkan case on any validation error or warning.
 
 Usage: run.py <retroarch binary> <output dir> <driver> [driver ...]
 """
@@ -80,6 +86,8 @@ WINDOW_TOLERANCE = 8
 # that take up the layout, with threaded video's one behind. Wine's
 # software D3D draws a frame in far longer.
 SETTLE = 2.0 if WINE else 0.5
+# Between the commands of a burst: fewer frames than a load takes
+BURST_GAP = 0.25
 
 RED, BLUE, GREEN = (255, 0, 0), (0, 0, 255), (0, 255, 0)
 YELLOW, WHITE = (255, 255, 0), (255, 255, 255)
@@ -386,6 +394,10 @@ DIRECT_DRIVERS = ('gl1', 'gl', 'glcore', 'vulkan', 'd3d9_hlsl', 'd3d10',
                   'd3d11', 'd3d12', 'sdl2', 'sdl3', 'd3d8', 'gdi', 'sdl',
                   'x11', 'xvideo')
 DIRECT_RE = re.compile(r'\] Views drawn straight from the frame\.')
+WINDOW_DIRECT_RE = re.compile(
+    r'\] Screen windows draw views straight from the frame\.')
+# The drivers that log it
+WINDOW_DIRECT_DRIVERS = ('vulkan', 'gl')
 PRESET_RE = re.compile(r'\] Views drawn through the preset')
 WHOLE_DRIVERS = ('glcore',)
 WHOLE_RE = re.compile(r'\] Frames drawn straight from the core\'s texture\.')
@@ -438,7 +450,8 @@ NO_COPY_IMAGE = {'MESA_GL_VERSION_OVERRIDE': '4.2',
 COPY_RE = re.compile(r'\[GLCore\] Views copied by ([\w ]+)\.')
 
 STATUS_RE = re.compile(
-    r'\[video_views\] presents=(\d) stereo=(\d) accepted=(\d)')
+    r'\[video_views\] presents=(\d) stereo=(\d) accepted=(\d) views=\d+ '
+    r'screens=(\d) images=(\d)')
 
 # RA_E2E_HDR=1: the vulkan cases with HDR10 output, and HDR_CASES too.
 HDR = os.environ.get('RA_E2E_HDR') == '1'
@@ -456,6 +469,9 @@ COMPOSITE_PASS = '[Vulkan] HDR composite pass:'
 # What it logs as stock views go straight into the swapchain, encoded,
 # with no game pass.
 STOCK_DIRECT = '[Vulkan] Stock views encoded straight into the HDR swapchain'
+# What it logs the first time a screen window draws views straight from
+# the frame.
+WINDOW_DIRECT = '[Vulkan] Screen windows draw views straight from the frame.'
 # What it logs as a screen window's output is made in SDR or HDR10, and
 # for a window it can't draw.
 SECOND_OUTPUT_SDR = '[Vulkan] Second output: SDR, format'
@@ -510,12 +526,15 @@ MAIN_ROWS = {'video_windows_enable': 'true', 'video_stereo_mode': '0',
 # Run only with RA_E2E_HDR=1.
 # [(name, map option, settings, points, extra)]. extra may hold preset
 # (a preset's path), menu (opened, as in MENU_CASES), env (added to
-# RetroArch's), raw (points are the PQ codes' top bytes, not decoded),
+# RetroArch's), opts (added to the core's options), left_out (the
+# screens_left_out values the core logs, as left_out_errors() checks),
+# raw (points are the PQ codes' top bytes, not decoded),
 # game and composite (whether the HDR game pass and composite are taken:
 # True and menu by default), log (lines the log holds, in order), absent
 # (lines it does not hold), after (a line the screenshot waits for),
 # window (points on screen 2's window, read on Xvfb only: see
-# window_errors()), window_white (the paper white those are encoded at,
+# window_errors()), window_title (that window's title, when it is not
+# SCREEN2_WINDOW), window_white (the paper white those are encoded at,
 # 203 by default), surface ('scrgb' when the main window's surface
 # offers scRGB only, so its swapchain is the fake layer's scRGB one)
 # and monitors (the Xvfb screen split into (name, x) monitors; the case
@@ -526,7 +545,8 @@ MAIN_ROWS = {'video_windows_enable': 'true', 'video_stereo_mode': '0',
 # layer's number of a surface whose swapchains must each hand over the
 # one before it, across a change of format: see chain_errors(); Xvfb
 # only), shown ((path, label, value) menu entries, read after after and
-# flips: each must show its value; Xvfb only).
+# flips: each must show its value; Xvfb only) and files (as run_case()
+# has them).
 # The fake layer's own lines, and the log, after and absent (but
 # WINDOW_NOT_DRAWN) of a case whose env sets one of its FAKE_HDR_ knobs,
 # are checked on Xvfb only, where the layer is.
@@ -960,6 +980,20 @@ HDR_PASSES = {'3ds-top-bottom': (False, False), '3ds-anaglyph': (True, False),
               'view-rect-ds': (True, False),
               # drawn whole, so straight to the swapchain
               'crop-threaded-menu': (False, True),
+              # a None screen beside an SDR preset's, in FP16; stock
+              # screens alone straight in
+              'screens-shader-none': (True, False),
+              'screens-shader-none-threaded': (True, False),
+              'screens-shader-threaded': (True, False),
+              'screens-shader-restart': (True, False),
+              'screens-shader-game-entry': (True, False),
+              'screens-shader-inset': (True, False),
+              'screens-shader-filter': (False, False),
+              'screens-shader-filter-smooth': (False, False),
+              'screens-shader-filter-game': (True, False),
+              'screens-shader-filter-toggle': (True, False),
+              'screens-shader-filter-toggle-back': (True, False),
+              'screens-shader-window': (True, False),
               'hdr-menu-brightness': (None, True)}
 # Run only with RA_E2E_HDR=1, as MENU_CASES but compared by brightness:
 # the menu in a views UI layer is encoded at menu nits, as without views.
@@ -987,6 +1021,1306 @@ BT2020_TO_709 = ((1.6604910, -0.5876411, -0.0728499),
 HDR_LAYER_ENV = {}
 HDR_LAYER_DIRS = []
 HDR_LAYER_LOCK = threading.Lock()
+# The core's rules cases (video_views_test_screens rules), each sent on
+# the ds map for a frame, with whether the frontend must accept it and
+# the screens_left_out it must leave: a number, 'sentinel' (not written:
+# a refused map, or one without FLAG_SCREENS) or None (0 on
+# IMAGES_DRIVERS, 0x4 elsewhere); then the full map.
+SCREENS_SENTINEL = 0xa5a5a5a5
+SCREENS_RULES = [
+    ('no-flag', 1, 'sentinel'), ('zero-screens', 1, 0),
+    ('absent-viewless', 1, 0), ('swap-one-side', 1, 0),
+    ('swap-both', 1, 0), ('unknown-flags', 1, 0),
+    ('too-many', 0, 'sentinel'), ('null-screens', 0, 'sentinel'),
+    ('view-past-count', 0, 'sentinel'),
+    # Screen 2's picture: left out wherever the frontend cannot take it
+    ('image-null-unheld', 1, 0x4), ('image', 1, None),
+    ('image-null-held', 1, None), ('image-null-serial', 1, 0x4),
+    ('image-format', 1, 0x4), ('image-large', 1, 0x4),
+    ('image-argb', 1, 0x4),
+    # Screen 2 a LAYER: left out, no blend being drawn
+    ('layer-placeholder', 1, 0x4), ('layer-styles', 1, 0x7c),
+    ('layer-argb', 1, 0x4), ('layer-one-side-image', 1, 0x4),
+    ('layer-order', 1, 0x4), ('layer-off', 1, 0x4),
+    ('layer-upright', 1, 0x4), ('layer-upright-clear', 1, 0x4),
+    ('layer-self', 0, 'sentinel'), ('layer-on-layer', 0, 'sentinel'),
+    ('layer-on-over', 0, 'sentinel'), ('layer-range', 0, 'sentinel'),
+    ('layer-nan', 0, 'sentinel'), ('layer-one-side', 0, 'sentinel'),
+    ('layer-swap', 0, 'sentinel'), ('layer-group', 0, 'sentinel'),
+    ('active-viewless', 0, 'sentinel'), ('blank-viewless', 0, 'sentinel'),
+    ('eye-unpaired', 0, 'sentinel'), ('base-past-count', 0, 'sentinel'),
+    ('over-self', 0, 'sentinel'), ('over-over', 0, 'sentinel'),
+    ('size-negative', 0, 'sentinel'), ('anchor', 0, 'sentinel'),
+    ('over-size', 0, 'sentinel'), ('opacity', 0, 'sentinel'),
+    ('private-owners', 0, 'sentinel'), ('swap-self', 0, 'sentinel'),
+    ('swap-past-count', 0, 'sentinel'), ('swap-disagree', 0, 'sentinel'),
+    ('show-unknown', 0, 'sentinel'), ('state-unknown', 0, 'sentinel'),
+    ('state-unknown-viewed', 0, 'sentinel'), ('order-mixed', 0, 'sentinel'),
+    ('order-mixed-first', 0, 'sentinel'), ('full', 1, 0)]
+SCREENS_CASE_RE = re.compile(
+    r'\[video_views\] screens case=([\w-]+) accepted=(\d) '
+    r'left_out=0x([0-9a-f]+)')
+# layer-styles' five layers, screen and blend, as the frontend logs them.
+SCREENS_LAYER_STYLES = [(3, 0), (4, 1), (5, 2), (6, 3), (7, 7)]
+SCREENS_LAYER_RE = re.compile(r'\[Video\] Screen (\d+) layer: blend (\d+),')
+SCREENS_FULL_RE = re.compile(r'\[video_views\] screens case=full ')
+SCREEN_BUFFER_RE = re.compile(r'\[video_views\] screen_buffer=(\d)')
+# The full map's screens as the frontend logs them.
+SCREENS_FULL_LOG = [
+    '[Video] Screen 1: "Top", flags 0x22, state 0, show 0, base 0, '
+    'size 0.000, anchor 0, opacity 0.000, order 2, owners 0x0, '
+    'swap with 2, group 1.',
+    '[Video] Screen 2: "Bottom", flags 0x19, state 1, show 0, base 0, '
+    'size 0.500, anchor 0, opacity 0.000, order 1, owners 0x0, '
+    'swap with 0, group 1.',
+    '[Video] Screen 3: "VMU A1", flags 0xd, state 2, show 2, base 0, '
+    'size 0.250, anchor 8, opacity 0.750, order 3, owners 0x1, '
+    'swap with 0, group 0.']
+SCREEN_LOG_RE = re.compile(r'\[Video\] Screen \d+: .*')
+# GET_VIDEO_SCREEN_BUFFER, which the frontend knows
+SCREEN_BUFFER_UNSUPPORTED_RE = re.compile(
+    r'\[Environ\] UNSUPPORTED \(#(?:108|65644)\)')
+SCREENS_SWITCHED_RE = re.compile(r'\[video_views\] screens switched')
+# The light gun aimed, with the menu closed, at the top screen's centre
+# and then the bottom one's, as ds-horizontal lays them out. Aimed at
+# the top first, so the second aim reads differently whatever the
+# pointer's start. A blank screen still takes the gun.
+# [(name, video_views_test_screens, the screen the second aim lands
+# in: 'bottom', 'top' or None, points, what run_case() is given
+# besides, with 'aim' the two points instead)]
+SCREENS_AIM_SETTINGS = {'video_stereo_mode': '0', 'video_screen_layout': '1'}
+SCREENS_AIM_POINTS = [(400, 480, GREEN), (1200, 480, YELLOW)]
+# The bottom screen blank: black, in its place.
+SCREENS_BOTTOM_BLANK = [(400, 480, GREEN), (1200, 480, BLACK)]
+SCREENS_AIM_CASES = [
+    ('screens-no-input', 'no_input', None, SCREENS_AIM_POINTS, {}),
+    ('screens-no-input-off', 'no_input_off', 'bottom', SCREENS_AIM_POINTS,
+     {}),
+    ('screens-blank-aim', 'blank', 'bottom', SCREENS_BOTTOM_BLANK, {}),
+    # NO_INPUT sent with a NULL refresh, aimed after it
+    ('screens-no-input-null', 'no_input_null', None, SCREENS_AIM_POINTS,
+     {'until': SCREENS_SWITCHED_RE})]
+SCREENS_AIM = ((400, 480), (1200, 480))
+GUN_RE = re.compile(r'\[video_views\] lightgun x=(-?\d+) y=(-?\d+) '
+                    r'offscreen=(\d) trigger=(\d) '
+                    r'packed=\((-?\d+),(-?\d+)\)')
+# What the screens cases check is the frontend's, the same on every
+# driver: they run on those of Linux-vulkan-validation.yml's views step.
+SCREENS_DRIVERS = ('gl', 'glcore', 'vulkan', 'sdl2')
+# Those and the drivers whose SCREENS bit the draw and status cases
+# check on every status line: the bit comes from each driver's FALLBACK.
+SCREENS_STATUS_DRIVERS = SCREENS_DRIVERS + (
+    'sdl3', 'gdi', 'd3d8', 'd3d9_hlsl', 'd3d10', 'd3d11', 'd3d12', 'xvideo')
+# Those of them that draw image screens: IMAGES set, lends given.
+IMAGES_DRIVERS = ('gl', 'glcore', 'vulkan', 'd3d11')
+# What the window shows of the ds map's two screens, laid out as
+# SCREENS_AIM_SETTINGS has them. Screen 0 alone is 4:3, 1280 wide from
+# x 160.
+SCREENS_BOTH = SCREENS_AIM_POINTS
+SCREENS_TOP_ALONE = [(800, 480, GREEN), (1200, 480, GREEN),
+                     (100, 480, BLACK)]
+SCREENS_NONE = [(400, 480, BLACK), (800, 480, BLACK), (1200, 480, BLACK)]
+# Screen 1 over screen 0's bottom right corner at a quarter of its
+# height (x 1120-1440, y 720-960): points 20 pixels either side of its
+# edges, and its centre. Those in it take the colour it is drawn in.
+SCREENS_INSET_AROUND = [(800, 480, GREEN), (1000, 840, GREEN),
+                        (1100, 840, GREEN), (1280, 700, GREEN),
+                        (1460, 840, BLACK)]
+SCREENS_INSET_IN = [(1140, 840), (1280, 740), (1280, 840)]
+SCREENS_INSET = SCREENS_INSET_AROUND + [
+    (x, y, YELLOW) for x, y in SCREENS_INSET_IN]
+SCREENS_INSET_BLANK = SCREENS_INSET_AROUND + [
+    (x, y, BLACK) for x, y in SCREENS_INSET_IN]
+# At half opacity, over GREEN.
+SCREENS_INSET_HALF = SCREENS_INSET_AROUND + [
+    (x, y, (128, 255, 0)) for x, y in SCREENS_INSET_IN]
+SCREENS_INSET_BLANK_HALF = SCREENS_INSET_AROUND + [
+    (x, y, (0, 128, 0)) for x, y in SCREENS_INSET_IN]
+# Aimed at the inset's centre: it takes the gun, or with NO_INPUT the
+# top screen under it does.
+SCREENS_INSET_AIM = ((400, 480), (1280, 840))
+SCREENS_AIM_CASES += [
+    ('screens-over-aim', 'over', 'bottom', SCREENS_INSET,
+     {'aim': SCREENS_INSET_AIM}),
+    ('screens-over-no-input-aim', 'over_no_input', 'top', SCREENS_INSET,
+     {'aim': SCREENS_INSET_AIM})]
+
+
+def screens_over_points(stereo, colour):
+    """The over cases' points, the inset's in @colour: in one picture
+    ('0'), side by side ('1') or interlaced ('5', each again a row down,
+    in the other eye's rows)."""
+    if stereo == '1':
+        inside = [(640, 840), (1440, 840), (640, 760), (1440, 760)]
+        return [(300, 480, GREEN), (1100, 480, GREEN), (540, 840, GREEN),
+                (1340, 840, GREEN)] + [(x, y, colour) for x, y in inside]
+    points = SCREENS_INSET_AROUND + [
+        (x, y, colour) for x, y in SCREENS_INSET_IN]
+    if stereo == '5':
+        points += [(x, y + 1, c) for x, y, c in points]
+    return points
+
+
+# The over modes: the inset's colour, and solid where the driver draws
+# it so.
+SCREENS_OVER_MODES = [('over', YELLOW, YELLOW), ('over_blank', BLACK, BLACK),
+                      ('over_half', (128, 255, 0), YELLOW),
+                      ('over_blank_half', (0, 128, 0), BLACK)]
+# Drivers that draw an inset at its opacity; the rest draw it solid.
+OPACITY_DRIVERS = ('gl', 'glcore', 'gl1', 'vulkan', 'd3d8', 'd3d9_hlsl',
+                   'd3d10', 'd3d11', 'd3d12', 'sdl', 'sdl2', 'sdl3')
+# The core's own screen choices, under the case directory. A file the
+# frontend wrote again would have lost the comment.
+CORE_FILE = os.path.join('video_views test', 'video_views test.screens.cfg')
+CORE_FILE_OFF = {CORE_FILE: '# kept\nvideo_screen2_display = "off"\n'}
+# A screen left out, blanked or drawn over another, drawn by the driver:
+# on every driver. [(name, video_views_test_screens, points, what
+# run_case() is given besides, with 'settings' added to
+# SCREENS_AIM_SETTINGS, 'solid' the points instead on a driver not in
+# OPACITY_DRIVERS and 'map' the map option instead of ds)]
+SCREENS_DRAW_CASES = [
+    ('screens-hidden', 'hidden', SCREENS_TOP_ALONE, {}),
+    ('screens-blank-late', 'blank_late', SCREENS_BOTTOM_BLANK,
+     {'until': SCREENS_SWITCHED_RE}),
+    # Sent with a NULL refresh, every refresh after it NULL
+    ('screens-hide-null', 'hide_null', SCREENS_TOP_ALONE,
+     {'until': SCREENS_SWITCHED_RE}),
+    ('screens-blank-null', 'blank_null', SCREENS_BOTTOM_BLANK,
+     {'until': SCREENS_SWITCHED_RE}),
+    ('screens-none-shown', 'none_shown', SCREENS_NONE, {}),
+    ('screens-over', 'over', SCREENS_INSET, {}),
+    ('screens-over-blank', 'over_blank', SCREENS_INSET_BLANK, {}),
+    ('screens-over-half', 'over_half', SCREENS_INSET_HALF,
+     {'solid': SCREENS_INSET}),
+    ('screens-over-blank-half', 'over_blank_half', SCREENS_INSET_BLANK_HALF,
+     {'solid': SCREENS_INSET_BLANK}),
+] + [
+    # The over cases side by side and interlaced: an inset in each eye's
+    # area, after its base there.
+    ('screens-%s-%s' % (mode.replace('_', '-'), kind), mode,
+     screens_over_points(stereo, colour),
+     {'solid': screens_over_points(stereo, solid),
+      'settings': {'video_stereo_mode': stereo}})
+    for kind, stereo in (('sbs', '1'), ('interlaced', '5'))
+    for mode, colour, solid in SCREENS_OVER_MODES]
+# Not on the drivers that draw views straight from the frame and keep
+# nothing to draw them again from: a NULL refresh leaves their last
+# picture, or on XShm black.
+SCREENS_NULL_CASES = ('screens-hide-null', 'screens-blank-null')
+NO_REDRAW_DRIVERS = ('sdl', 'x11', 'xvideo', 'gdi')
+# xvideo's interlaced path places and clears by itself: the late blank
+# again there, in each eye's rows. An entry as above.
+SCREENS_XV_INTERLACED_CASE = (
+    'screens-blank-late-interlaced', 'blank_late',
+    SCREENS_BOTTOM_BLANK + [(400, 481, GREEN), (1200, 481, BLACK)],
+    {'until': SCREENS_SWITCHED_RE, 'settings': {'video_stereo_mode': '5'}})
+# Through the pass preset of each driver whose views take one, which
+# draws one view's passes after another: Top (view 0), made Bottom's
+# inset by the user, must still go over it; on the 3ds map side by
+# side, Bottom made Top's inset goes over each eye's Top, blank too;
+# and the over cases. Entries as above.
+SCREENS_PRESETS = {'gl': 'pass.glslp', 'glcore': 'pass.slangp',
+                   'vulkan': 'pass.slangp', 'd3d9_hlsl': 'pass.cgp',
+                   'd3d10': 'pass.slangp', 'd3d11': 'pass.slangp',
+                   'd3d12': 'pass.slangp'}
+SCREENS_STEREO_OVER = {
+    'map': '3ds',
+    'files': {CORE_FILE: 'video_screen2_display = "over:1"\n'},
+    'settings': {'video_shader_enable': 'true', 'video_stereo_mode': '1'}}
+SCREENS_PRESET_CASES = [
+    ('screens-user-over-preset', 'shown',
+     [(800, 480, YELLOW), (1280, 840, GREEN)],
+     {'files': {CORE_FILE: 'video_screen1_display = "over:2"\n'},
+      'settings': {'video_shader_enable': 'true'}}),
+    ('screens-user-over-stereo-preset', 'shown',
+     [(400, 480, RED), (1200, 480, BLUE), (720, 840, YELLOW),
+      (1520, 840, YELLOW)], SCREENS_STEREO_OVER),
+    ('screens-user-over-blank-stereo-preset', 'blank',
+     [(400, 480, RED), (1200, 480, BLUE), (720, 840, BLACK),
+      (1520, 840, BLACK)], SCREENS_STEREO_OVER),
+] + [
+    (name + '-preset', mode, points,
+     dict(extra, settings=dict(extra.get('settings', {}),
+                               video_shader_enable='true')))
+    for name, mode, points, extra in SCREENS_DRAW_CASES
+    if mode in [m for m, _, _ in SCREENS_OVER_MODES]]
+# Not on glcore and vulkan: their preset's last pass draws a translucent
+# inset solid.
+SCREENS_PRESET_HALF = ('screens-over-half-preset',
+                       'screens-over-half-sbs-preset',
+                       'screens-over-half-interlaced-preset')
+SCREENS_PRESET_SOLID = {'glcore': SCREENS_PRESET_HALF,
+                        'vulkan': SCREENS_PRESET_HALF}
+# A screen drawn without a shader (the core's NO_SHADER, the user's
+# "none") and a screen's Filter: on the drivers that draw them.
+SCREEN_NONE_DRIVERS = ('gl', 'glcore', 'vulkan', 'd3d9_hlsl', 'd3d10',
+                       'd3d11', 'd3d12')
+SCREEN_FILTER_DRIVERS = ('gl', 'glcore', 'vulkan', 'd3d9_hlsl', 'd3d10',
+                         'd3d11', 'd3d12')
+# A screen's own preset file: drivers that run one for a screen, that
+# draw an image screen through a preset, and that give an own preset's
+# passes that set no filter the screen's Filter.
+SCREEN_OWN_SLANG_DRIVERS = ('vulkan', 'glcore', 'd3d10', 'd3d11', 'd3d12')
+SCREEN_OWN_DRIVERS = SCREEN_OWN_SLANG_DRIVERS + ('gl',)
+SCREEN_IMAGE_SHADER_DRIVERS = ('vulkan', 'glcore', 'd3d11', 'gl')
+SCREEN_OWN_FILTER_DRIVERS = SCREEN_OWN_DRIVERS
+# Own drivers that make every chain of a file from its one load, or on
+# gl its one build in the frame
+SCREEN_OWN_CLONE_DRIVERS = ('d3d10', 'd3d11', 'd3d12', 'gl')
+# HISTORY_PRESET in the languages of the drivers that take no slang
+SCREEN_HISTORY_PRESETS = {'gl': 'prev.glslp', 'd3d9_hlsl': 'prev.cgp'}
+# Runs of pixels, (first x, last x + 1, y, colour, colour): across the
+# white marker's right edge in each screen as SCREENS_AIM_SETTINGS lays
+# them out, 3.125 pixels to a core pixel from (0, 180) and (800, 180),
+# and across each one's middle, which the checker pattern fills. Sampled
+# nearest a run has only its two colours; bilinear blends them.
+SCREEN_TOP_EDGE = (15, 35, 192, WHITE, GREEN)
+SCREEN_BOTTOM_EDGE = (815, 835, 192, WHITE, YELLOW)
+SCREEN_TOP_CHECKER = (380, 420, 480, BLACK, WHITE)
+SCREEN_BOTTOM_CHECKER = (1180, 1220, 480, BLACK, WHITE)
+SCREEN_CHECKER = {'video_views_test_pattern': 'checker'}
+SCREEN_SMOOTH = {'video_smooth': 'true'}
+# The marker's edges with Bottom in a Game Screens window of its own: each
+# screen alone, 5 pixels to a core pixel from x 160.
+SCREEN_TOP_ALONE_EDGE = (185, 215, 17, WHITE, GREEN)
+SCREEN_WINDOW_EDGE = (185, 215, 17, WHITE, YELLOW)
+SCREEN_WINDOW_POINTS = [(800, 480, YELLOW), (100, 480, BLACK)]
+SCREEN_WINDOWS = dict(SCREEN_SMOOTH, video_windows_enable='true')
+# Bottom's Display row
+SCREEN2_DISPLAY = (('Settings', 'Video', 'Game Screens', 'Bottom'),
+                   'Display')
+# video_driver_init_internal's line, once per init: after the switch,
+# image_restart's or noshader_restart's restart.
+SCREENS_RESTARTED_RE = re.compile(r'\[video_views\] screens switched'
+                                  r'[\s\S]*\[Video\] Set video size to:')
+# noshader_restart's restart, then the new driver's first views: the line
+# above logs before that driver exists.
+SCREENS_SHADER_RESTARTED_RE = re.compile(SCREENS_RESTARTED_RE.pattern
+                                         + r'[\s\S]*' + DIRECT_RE.pattern)
+# Entries as SCREENS_DRAW_CASES', with 'preset' True to draw through the
+# driver's SCREENS_PRESETS preset, whose passes sample nearest, or
+# 'linear' through it sampling linear; 'opts' added to the core's
+# options; 'hard' and 'blended' runs as above; 'window' those runs on
+# the one screen window's shot, read on Xvfb in SDR only, with 'points'
+# in place of SCREEN_WINDOW_POINTS where given, 'title' the window's
+# title where given, and with 'wait' shot again until they pass, for at
+# most 20 s; 'direct' a
+# regex for the driver's line saying a view was drawn straight from the
+# frame; 'until' as run_case() has it, which the logs must have; and
+# 'toggle' how many times to toggle the shader before the screenshot,
+# with 'burst' BURST_GAP apart.
+SCREEN_NONE_CASES = [
+    ('screens-shader-none', 'noshader', SCREENS_BOTH,
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE]}),
+    # The user's Same as Game beats NO_SHADER.
+    ('screens-shader-game-entry', 'noshader', SCREENS_BOTH,
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen2_shader = "game"\n'},
+      'hard': [SCREEN_TOP_EDGE, SCREEN_BOTTOM_EDGE]}),
+    # Threaded, the frame put off until the views are known, beside a
+    # preset with history: the None screen reads the frame.
+    ('screens-shader-none-threaded', 'noshader', SCREENS_BOTH,
+     {'preset': HISTORY_PRESET,
+      'drivers': ('gl', 'glcore', 'vulkan', 'd3d9_hlsl', 'd3d10',
+                  'd3d11', 'd3d12'),
+      'settings': dict(SCREEN_SMOOTH, video_threaded='true'),
+      'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE]}),
+    # Threaded beside SCREENS_PRESETS' preset: the map's None crosses
+    # the wrapper.
+    ('screens-shader-threaded', 'noshader', SCREENS_BOTH,
+     {'preset': True, 'drivers': ('gl', 'vulkan'),
+      'settings': dict(SCREEN_SMOOTH, video_threaded='true'),
+      'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE]}),
+    # Both screens None under a preset gl's views cannot take: drawn per
+    # view, unshaded, not whole.
+    ('screens-shader-none-mipmap', 'noshader', SCREENS_BOTH,
+     {'preset': os.path.join(HERE, 'mipmap.glslp'), 'drivers': ('gl',),
+      'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_shader = "none"\n'},
+      'direct': DIRECT_RE,
+      'blended': [SCREEN_TOP_EDGE, SCREEN_BOTTOM_EDGE]}),
+    # Over a shaded Top: blended at its opacity, glcore's and vulkan's too.
+    ('screens-shader-inset', 'noshader_inset', SCREENS_INSET_HALF,
+     {'preset': True, 'solid': SCREENS_INSET}),
+    # Bottom in its own window beside the preset's Top: drawn there
+    # straight from the frame, in its Filter.
+    ('screens-shader-window', 'noshader', SCREENS_TOP_ALONE,
+     {'preset': True, 'drivers': ('vulkan', 'gl', 'd3d11', 'd3d12'),
+      'settings': SCREEN_WINDOWS,
+      'hard': [SCREEN_TOP_ALONE_EDGE], 'direct': WINDOW_DIRECT_RE,
+      'window': {'blended': [SCREEN_WINDOW_EDGE]}}),
+    ('screens-shader-window-sharp', 'noshader', SCREENS_TOP_ALONE,
+     {'preset': True, 'drivers': ('vulkan', 'gl', 'd3d11', 'd3d12'),
+      'settings': SCREEN_WINDOWS,
+      'files': {CORE_FILE: 'video_screen2_filter = "sharp"\n'},
+      'hard': [SCREEN_TOP_ALONE_EDGE], 'direct': WINDOW_DIRECT_RE,
+      'window': {'hard': [SCREEN_WINDOW_EDGE]}}),
+    ('screens-shader-window-threaded', 'noshader', SCREENS_TOP_ALONE,
+     {'preset': HISTORY_PRESET,
+      'drivers': ('vulkan', 'gl', 'd3d11', 'd3d12'),
+      'settings': dict(SCREEN_WINDOWS, video_threaded='true'),
+      'hard': [SCREEN_TOP_ALONE_EDGE], 'direct': WINDOW_DIRECT_RE,
+      'window': {'blended': [SCREEN_WINDOW_EDGE]}}),
+]
+SCREEN_FILTER_CASES = [
+    # No preset loaded: SHARP's Bottom nearest, Top bilinear.
+    ('screens-shader-filter', 'sharp_view', [],
+     {'opts': SCREEN_CHECKER, 'settings': SCREEN_SMOOTH,
+      'hard': [SCREEN_BOTTOM_CHECKER], 'blended': [SCREEN_TOP_CHECKER]}),
+    # The user's Smooth beats SHARP and Bilinear Filtering off.
+    ('screens-shader-filter-smooth', 'sharp_view', [],
+     {'opts': SCREEN_CHECKER, 'settings': {'video_smooth': 'false'},
+      'files': {CORE_FILE: 'video_screen2_filter = "smooth"\n'},
+      'hard': [SCREEN_TOP_CHECKER], 'blended': [SCREEN_BOTTOM_CHECKER]}),
+    # The user's Sharp on a Same as Game Top beside NO_SHADER's Bottom,
+    # Bilinear Filtering off: Top blended by the preset alone, also after
+    # the shader is toggled off and on again; toggled off with Bilinear
+    # Filtering on, Top drawn in its Filter and Bottom as before.
+    ('screens-shader-filter-game', 'noshader', [],
+     {'preset': 'linear', 'opts': SCREEN_CHECKER,
+      'settings': {'video_smooth': 'false'},
+      'files': {CORE_FILE: 'video_screen1_filter = "sharp"\n'},
+      'hard': [SCREEN_BOTTOM_CHECKER], 'blended': [SCREEN_TOP_CHECKER]}),
+    ('screens-shader-filter-toggle-back', 'noshader', [],
+     {'preset': 'linear', 'opts': SCREEN_CHECKER,
+      'settings': {'video_smooth': 'false'},
+      'files': {CORE_FILE: 'video_screen1_filter = "sharp"\n'},
+      'toggle': 2,
+      'hard': [SCREEN_BOTTOM_CHECKER], 'blended': [SCREEN_TOP_CHECKER]}),
+    ('screens-shader-filter-toggle', 'noshader', [],
+     {'preset': 'linear', 'opts': SCREEN_CHECKER, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_filter = "sharp"\n'},
+      'toggle': 1,
+      'hard': [SCREEN_TOP_CHECKER], 'blended': [SCREEN_BOTTOM_CHECKER]}),
+    # Video Shaders off, so the preset is not loaded: the Same as Game Top
+    # drawn stock in the user's Sharp, not Bilinear Filtering, which Bottom
+    # takes.
+    ('screens-shader-filter-off', 'noshader', [],
+     {'preset': 'linear', 'drivers': ('vulkan', 'glcore', 'gl'),
+      'opts': SCREEN_CHECKER,
+      'settings': dict(SCREEN_SMOOTH, video_shader_enable='false'),
+      'files': {CORE_FILE: 'video_screen1_filter = "sharp"\n'},
+      'hard': [SCREEN_TOP_CHECKER], 'blended': [SCREEN_BOTTOM_CHECKER]}),
+    # NO_SHADER's Bottom in the user's Sharp beside the linear preset's
+    # Top, Bilinear Filtering on: after a restart of the driver, still
+    # unshaded and nearest.
+    ('screens-shader-restart', 'noshader_restart', [],
+     {'preset': 'linear', 'drivers': ('vulkan', 'glcore', 'gl'),
+      'opts': SCREEN_CHECKER, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen2_filter = "sharp"\n'},
+      'until': SCREENS_SHADER_RESTARTED_RE,
+      'hard': [SCREEN_BOTTOM_CHECKER], 'blended': [SCREEN_TOP_CHECKER]}),
+]
+# Drivers that read the shader toggle each frame: it rebuilds no chain
+# and logs nothing. The others log this once the toggle's chain is up,
+# or has failed.
+FAST_TOGGLE_DRIVERS = ('glcore', 'vulkan', 'd3d11', 'd3d12')
+SHADER_APPLIED_RE = re.compile(r'\[Shaders\] (?:Applying shader: '
+                               r'|Deferred load complete: '
+                               r'|Deferred shader load failed\.)')
+# Their views ignore the toggle: no case left toggled off.
+SCREEN_NO_TOGGLE_DRIVERS = ('d3d9_hlsl', 'd3d10')
+# A None screen drawn straight from a software frame beside a preset's
+# views: the frame uploaded once, the preset's views copied out of it on
+# the GPU, none written straight in.
+SCREEN_MIXED_CASES = ('screens-shader-none', 'screens-shader-none-threaded',
+                      'screens-shader-threaded', 'screens-shader-inset',
+                      'screens-shader-filter-game',
+                      'screens-shader-filter-toggle',
+                      'screens-shader-filter-toggle-back',
+                      'screens-shader-window', 'screens-shader-window-sharp',
+                      'screens-shader-window-threaded')
+# Bottom's own preset in its window, on drivers that build a window's
+# own chain once the window has drawn: until it is logged built, the
+# window draws Bottom straight from the frame, so no frame is written
+# straight in. Checked from each driver init on: a window a restarted
+# driver takes has no chain yet.
+SCREEN_OWN_WINDOW_CASES = ('screens-shader-own-window',
+                           'screens-shader-own-window-restart')
+SCREEN_OWN_WINDOW_DRIVERS = ('d3d11', 'd3d12')
+# A screen's Integer Scale, laid out as video_views_test's
+# test_layout_integer_* cases have it: Bottom sent with INTEGER, Top
+# without. Entries as SCREEN_NONE_CASES', with 'rects' the rectangles
+# (x, y, w, h, colour) the screens fill, as rect_errors() reads them.
+SCREEN_INTEGER_DRIVERS = ('gl', 'vulkan', 'd3d11')
+SCREEN_INTEGER_CASES = [
+    # Alone in each eye's 800x960 half: 3 pixels to a core pixel, not
+    # 3.125.
+    ('screens-integer-alone', 'integer', [],
+     {'settings': {'video_stereo_mode': '2'},
+      'files': {CORE_FILE: 'video_screen1_display = "off"\n'},
+      'rects': [(16, 192, 768, 576, YELLOW), (816, 192, 768, 576, YELLOW)]}),
+    # Sharing the window, the core's INTEGER is skipped: not integer,
+    # though the user has Top On.
+    ('screens-integer-shared', 'integer', [],
+     {'files': {CORE_FILE: 'video_screen1_integer = "true"\n'},
+      'rects': [(0, 180, 800, 600, GREEN), (800, 180, 800, 600, YELLOW)]}),
+    # The user's On on both: integer.
+    ('screens-integer-shared-on', 'integer', [],
+     {'files': {CORE_FILE: 'video_screen1_integer = "true"\n'
+                           'video_screen2_integer = "true"\n'},
+      'rects': [(32, 192, 768, 576, GREEN), (800, 192, 768, 576, YELLOW)]}),
+    # Made Top's inset by the user: 192 high, not 240, its bottom right
+    # corner where it was.
+    ('screens-integer-inset', 'integer', [],
+     {'files': {CORE_FILE: 'video_screen2_display = "over:1"\n'},
+      'rects': [(160, 0, 1280, 960, GREEN),
+                (1184, 768, 256, 192, YELLOW)]}),
+]
+# What the frontend makes of show, state, the user's setting and the
+# core's file: on SCREENS_DRIVERS. Each file a case starts with must be
+# the same after it. Entries as SCREENS_DRAW_CASES'.
+SCREENS_STATE_CASES = [
+    ('screens-shown', 'shown', SCREENS_BOTH, {}),
+    ('screens-absent', 'absent', SCREENS_TOP_ALONE, {}),
+    ('screens-blank', 'blank', SCREENS_BOTTOM_BLANK, {}),
+    ('screens-absent-back', 'absent_back', SCREENS_BOTH,
+     {'until': SCREENS_SWITCHED_RE}),
+    ('screens-user-off', 'shown', SCREENS_TOP_ALONE,
+     {'settings': {'video_screen2_display': 'off'}}),
+    # The user's Auto in the core's file beats the core's HIDDEN.
+    ('screens-core-beaten', 'hidden', SCREENS_BOTH,
+     {'files': {CORE_FILE: '# kept\nvideo_screen2_display = ""\n'}}),
+    ('screens-per-core-own', 'shown', SCREENS_TOP_ALONE,
+     {'files': CORE_FILE_OFF}),
+    # A core of another name does not read it.
+    ('screens-per-core-other', 'shown', SCREENS_BOTH,
+     {'files': CORE_FILE_OFF,
+      'env_extra': {'VIDEO_VIEWS_TEST_LIBRARY_NAME': 'video_views test B'}}),
+    # Bottom made Top's inset by the user, at the default corner and
+    # size, then at the top left at half Top's height.
+    ('screens-user-over', 'shown', SCREENS_INSET,
+     {'files': {CORE_FILE: 'video_screen2_display = "over:1"\n'}}),
+    ('screens-user-over-corner', 'shown',
+     [(480, 240, YELLOW), (1000, 700, GREEN)],
+     {'files': {CORE_FILE: 'video_screen2_display = "over:1"\n'
+                           'video_screen2_corner = "1"\n'
+                           'video_screen2_size = "50"\n'}}),
+    # Bottom SHOWN at a quarter of Top's height, beside it.
+    ('screens-shown-sized', 'shown_sized',
+     [(1440, 480, YELLOW), (640, 480, GREEN), (1440, 200, BLACK)], {}),
+]
+# A LAYER while RetroArch draws no blend, on SCREENS_LAYER_DRIVERS: the
+# core that reads the status sends none and multiplies Top by Gel
+# itself; one sent anyway is left out, Top as it was. Entries as
+# SCREENS_DRAW_CASES', with 'left_out' each screens_left_out the core
+# must log, in order, and no other.
+SCREENS_LAYER_DRIVERS = SCREENS_DRIVERS + (
+    'sdl3', 'gdi', 'd3d8', 'd3d9_hlsl', 'd3d10', 'd3d11', 'd3d12')
+SCREENS_TOP_GEL = [(x, y, (0, 128, 0) if c == GREEN else c)
+                   for x, y, c in SCREENS_TOP_ALONE]
+SCREENS_LAYER_CASES = [
+    ('screens-layer-fallback', 'layer', SCREENS_TOP_GEL,
+     {'left_out': [0x0]}),
+    ('screens-layer-sent', 'layer_sent', SCREENS_TOP_ALONE,
+     {'left_out': [0x4]}),
+]
+# A core that turns itself with Bottom UPRIGHT, on SCREENS_DRIVERS and sdl3:
+# Bottom is left out while the core is turned and drawn once it is not.
+# Entries as SCREENS_LAYER_CASES'.
+SCREENS_TURNED_CASES = [
+    ('screens-upright-turned', 'upright_turned', SCREENS_BOTH,
+     {'left_out': [0x2, 0x0], 'until': SCREENS_SWITCHED_RE}),
+]
+LEFT_OUT_RE = re.compile(r'\[video_views\] left_out=0x([0-9a-f]+)')
+# With no screen placed the menu still lays out over the whole window,
+# as it does over a frame without views: the second case, which the
+# first one's menu must match. Opaque, so the frame behind is not seen.
+SCREENS_MENU_SETTINGS = dict(SCREENS_AIM_SETTINGS, menu_driver='ozone',
+                             menu_timedate_enable='false',
+                             menu_framebuffer_opacity='1.000000')
+SCREENS_MENU_CASE = ('screens-none-shown-menu', 'ds',
+                     SCREENS_MENU_SETTINGS, [])
+SCREENS_MENU_REF = ('screens-none-shown-menu-ref', 'none',
+                    SCREENS_MENU_SETTINGS, [])
+# With no map set, SCREENS says whether one sent now would have its
+# views drawn: on SCREENS_STATUS_DRIVERS, unset on the drivers that
+# would draw it whole. [(name, settings, those drivers, RetroArch's arguments)]
+SCREENS_STATUS_CASES = [
+    ('screens-status-no-map', {'video_stereo_mode': '0'}, (), ()),
+    ('screens-status-no-map-anaglyph', {'video_stereo_mode': '4'},
+     WHOLE_ANAGLYPH_DRIVERS, ()),
+    ('screens-status-no-map-rolling',
+     {'video_shader_subframes': '2', 'video_scan_subframes': 'true'},
+     ('d3d10', 'd3d11', 'd3d12'), ()),
+]
+# gl draws a map whole under a preset that mipmaps the frame.
+SCREENS_GL_STATUS_CASES = [
+    ('screens-status-no-map-mipmap', {'video_shader_enable': 'true'},
+     ('gl',), ('--set-shader=' + os.path.join(HERE, 'mipmap.glslp'),)),
+]
+
+# The image modes' screen 2, a 48x32 picture in quadrants: top left, top
+# right, bottom left, bottom right. Mirrored by image_null's switch; at
+# half opacity over GREEN.
+MAGENTA = (255, 0, 255)
+IMAGE_QUADRANTS = (RED, BLUE, WHITE, MAGENTA)
+IMAGE_MIRRORED = (BLUE, RED, MAGENTA, WHITE)
+IMAGE_HALF = ((128, 128, 0), (0, 128, 128), (128, 255, 128),
+              (128, 128, 128))
+# Where it lands, (x, y, width, height): beside Top, five pixels to a
+# core pixel as Top, which moves to x 40 for it; and over Top's bottom
+# right corner at a quarter of its height, 3:2.
+SCREENS_IMAGE_BESIDE = (1320, 400, 240, 160)
+SCREENS_IMAGE_INSET = (1080, 720, 360, 240)
+# Top around each, and what lies past each edge of the picture: left,
+# top, right, bottom (None: off the window).
+SCREENS_IMAGE_BESIDE_TOP = [(680, 480, GREEN), (100, 480, GREEN),
+                            (20, 480, BLACK)]
+SCREENS_IMAGE_BESIDE_OUT = (GREEN, BLACK, BLACK, BLACK)
+SCREENS_IMAGE_INSET_TOP = [(800, 480, GREEN)]
+SCREENS_IMAGE_INSET_OUT = (GREEN, GREEN, BLACK, None)
+# Under video_rotation 1 Top turns to 192x256 and the picture stays
+# 48x32, side by side at 3.75 pixels to a core pixel, Top at x 350.
+SCREENS_IMAGE_ROTATED = (1070, 420, 180, 120)
+SCREENS_IMAGE_ROTATED_TOP = [(710, 480, GREEN), (360, 480, GREEN),
+                             (340, 480, BLACK)]
+# Top alone, turned: 720 wide from x 440. Past its sides, in from each
+# corner past the marker, and where the picture is beside it or over a
+# corner of it.
+SCREENS_TOP_TURNED = [(800, 480, GREEN), (460, 480, GREEN),
+                      (1140, 480, GREEN), (420, 480, BLACK),
+                      (1180, 480, BLACK), (500, 60, GREEN),
+                      (1100, 60, GREEN), (500, 900, GREEN),
+                      (1100, 900, GREEN), (1205, 450, BLACK),
+                      (1205, 510, BLACK), (300, 480, BLACK)]
+IMAGE_SENT_RE = re.compile(r'\[video_views\] image serial=(\d+) '
+                           r'accepted=(\d)')
+IMAGE_NOT_LENT_RE = re.compile(r'\[video_views\] image buffer refused')
+# image_lend_open's restart, then its hand-in.
+SCREENS_LEND_OPEN_RE = re.compile(
+    SCREENS_RESTARTED_RE.pattern
+    + r'[\s\S]*\[video_views\] image serial=1 accepted=1')
+# image_null's switch in each of run-ahead's two instances.
+SCREENS_SWITCHED_TWICE_RE = re.compile(r'(\[video_views\] screens switched'
+                                       r'[\s\S]*){2}')
+
+
+def image_quadrants(rect):
+    """The quadrants of the picture at rect, in IMAGE_QUADRANTS' order."""
+    x, y, w, h = rect
+    return [(x + w // 2 * i, y + h // 2 * j, w // 2, h // 2)
+            for j in (0, 1) for i in (0, 1)]
+
+
+def image_centres(rect, colours):
+    """Each quadrant's centre in its colour."""
+    return [(x + w // 2, y + h // 2, c)
+            for (x, y, w, h), c in zip(image_quadrants(rect), colours)]
+
+
+def image_points(rect, colours, out):
+    """Each quadrant's centre and the second pixel in from each of its
+    edges in its colour, and the second pixel past each edge of the
+    picture in out's colour for that edge."""
+    x, y, w, h = rect
+    points = image_centres(rect, colours)
+    for (qx, qy, qw, qh), c in zip(image_quadrants(rect), colours):
+        cx, cy = qx + qw // 2, qy + qh // 2
+        points += [(qx + 1, cy, c), (qx + qw - 2, cy, c),
+                   (cx, qy + 1, c), (cx, qy + qh - 2, c)]
+    cx, cy = x + w // 2, y + h // 2
+    past = ((x - 2, cy), (cx, y - 2), (x + w + 1, cy), (cx, y + h + 1))
+    return points + [(px, py, c) for (px, py), c in zip(past, out)
+                     if c is not None]
+
+
+def image_blends(rect, colours):
+    """Across each edge between two quadrants, level with their centres:
+    the second pixel each side, and the two quadrants' colours."""
+    tl, tr, bl, br = colours
+    x, y, w, h = rect
+    mx, my = x + w // 2, y + h // 2
+    top, bottom = y + h // 4, y + 3 * h // 4
+    left, right = x + w // 4, x + 3 * w // 4
+    return [((mx - 2, top), (mx + 1, top), tl, tr),
+            ((mx - 2, bottom), (mx + 1, bottom), bl, br),
+            ((left, my - 2), (left, my + 1), tl, bl),
+            ((right, my - 2), (right, my + 1), tr, br)]
+
+
+def screens_image_beside(colours):
+    return SCREENS_IMAGE_BESIDE_TOP + image_points(
+        SCREENS_IMAGE_BESIDE, colours, SCREENS_IMAGE_BESIDE_OUT)
+
+
+def screens_image_rotated(colours):
+    return SCREENS_IMAGE_ROTATED_TOP + image_points(
+        SCREENS_IMAGE_ROTATED, colours, SCREENS_IMAGE_BESIDE_OUT)
+
+
+def screens_image_inset(colours):
+    return SCREENS_IMAGE_INSET_TOP + image_points(
+        SCREENS_IMAGE_INSET, colours, SCREENS_IMAGE_INSET_OUT)
+
+
+def screens_image_sbs(colours):
+    """SCREENS_IMAGE_BESIDE's layout halved into each eye's half."""
+    x, y, w, h = SCREENS_IMAGE_BESIDE
+    points = []
+    for eye in (0, W // 2):
+        points += [(px // 2 + eye, py, c)
+                   for px, py, c in SCREENS_IMAGE_BESIDE_TOP]
+        points += image_points((x // 2 + eye, y, w // 2, h), colours,
+                               SCREENS_IMAGE_BESIDE_OUT)
+    return points
+
+
+# Run-ahead two frames on, through its second instance
+RUN_AHEAD_SECOND = {'run_ahead_enabled': 'true', 'run_ahead_frames': '2',
+                    'run_ahead_secondary_instance': 'true'}
+
+# The image modes, on IMAGES_DRIVERS. Entries as SCREENS_DRAW_CASES',
+# with 'opts' added to the core's options, 'blends' pixels that must be
+# neither side's colour, 'handins' how many pictures the core sends,
+# 'preset' True to draw through the driver's SCREENS_PRESETS preset,
+# 'hw' True to run once for each hardware kind EXACT_HW gives the driver,
+# 'drivers' those of IMAGES_DRIVERS the case runs on, 'window' the
+# colours of the picture's quadrants in screen 2's own window, which
+# only the Xvfb runs can find, and 'left_out' as SCREENS_LAYER_CASES'.
+SCREENS_IMAGE_CASES = [
+    ('screens-image', 'image', screens_image_beside(IMAGE_QUADRANTS), {}),
+    ('screens-image-over', 'image_over',
+     screens_image_inset(IMAGE_QUADRANTS), {}),
+    ('screens-image-over-half', 'image_over_half',
+     screens_image_inset(IMAGE_HALF), {}),
+    ('screens-image-over-blank', 'image_over_blank',
+     screens_image_inset((BLACK,) * 4), {}),
+    ('screens-image-smooth', 'image',
+     SCREENS_IMAGE_BESIDE_TOP
+     + image_centres(SCREENS_IMAGE_BESIDE, IMAGE_QUADRANTS),
+     {'opts': {'video_views_test_image_sharp': 'off'},
+      'settings': {'video_smooth': 'true'},
+      'blends': image_blends(SCREENS_IMAGE_BESIDE, IMAGE_QUADRANTS)}),
+    ('screens-image-sharp-smooth', 'image',
+     screens_image_beside(IMAGE_QUADRANTS),
+     {'settings': {'video_smooth': 'true'}}),
+    ('screens-image-copy', 'image', screens_image_beside(IMAGE_QUADRANTS),
+     {'opts': {'video_views_test_image': 'copy'}}),
+    ('screens-image-null', 'image_null',
+     screens_image_beside(IMAGE_MIRRORED), {'until': SCREENS_SWITCHED_RE}),
+    ('screens-image-restart', 'image_restart',
+     screens_image_beside(IMAGE_QUADRANTS),
+     {'until': SCREENS_RESTARTED_RE, 'handins': 1}),
+    # A buffer lent before a restart of the driver, handed in after it.
+    ('screens-image-lend-open', 'image_lend_open',
+     screens_image_beside(IMAGE_QUADRANTS),
+     {'until': SCREENS_LEND_OPEN_RE, 'handins': 1, 'left_out': [0x0]}),
+    ('screens-image-over-threaded', 'image_over',
+     screens_image_inset(IMAGE_QUADRANTS),
+     {'settings': {'video_threaded': 'true'}}),
+    # The inset over Top's passes.
+    ('screens-image-over-preset', 'image_over',
+     screens_image_inset(IMAGE_QUADRANTS), {'preset': True}),
+    # Placed in each eye, whose rows interlace: a picture missing from
+    # either loses every other row.
+    ('screens-image-interlaced', 'image',
+     screens_image_beside(IMAGE_QUADRANTS),
+     {'settings': {'video_stereo_mode': '5'}}),
+    # Side by side under the preset: each eye's picture follows a pass
+    # of Top's, which may leave the driver's own state behind.
+    ('screens-image-stereo-preset', 'image',
+     screens_image_sbs(IMAGE_QUADRANTS),
+     {'preset': True, 'settings': {'video_stereo_mode': '1'}}),
+    # Side by side straight from the frame: the right eye's Top follows
+    # the left eye's picture, whose texture and filter it must not keep.
+    ('screens-image-sbs', 'image', screens_image_sbs(IMAGE_QUADRANTS),
+     {'settings': {'video_stereo_mode': '1'}}),
+    # Over the core's own frame, bottom up or top down: the picture's
+    # first row stays at the top.
+    ('screens-image-hw', 'image', screens_image_beside(IMAGE_QUADRANTS),
+     {'hw': True}),
+    # The user's rotation turns Top, never the picture.
+    ('screens-image-rotated', 'image',
+     screens_image_rotated(IMAGE_QUADRANTS),
+     {'settings': {'video_rotation': '1'}}),
+    # A core that turns itself turns Top, never the picture, UPRIGHT or
+    # not.
+    ('screens-image-turned', 'image_turned',
+     screens_image_rotated(IMAGE_QUADRANTS), {'left_out': [0x0]}),
+    ('screens-image-upright-turned', 'image_upright_turned',
+     screens_image_rotated(IMAGE_QUADRANTS), {'left_out': [0x0]}),
+    # Bottom UPRIGHT in a turned core is left out, and the picture OVER
+    # it is not drawn.
+    ('screens-upright-over', 'upright_over', SCREENS_TOP_TURNED,
+     {'left_out': [0x2]}),
+    # In a Game Screens window of its own, Top alone in the main one.
+    ('screens-image-window', 'image', SCREENS_TOP_ALONE,
+     {'window': IMAGE_QUADRANTS, 'drivers': ('gl', 'vulkan'),
+      'settings': {'video_windows_enable': 'true'}}),
+    # The window drawn again for a picture changed on a NULL refresh.
+    ('screens-image-window-null', 'image_null', SCREENS_TOP_ALONE,
+     {'window': IMAGE_MIRRORED, 'drivers': ('gl', 'vulkan'),
+      'settings': {'video_windows_enable': 'true'},
+      'until': SCREENS_SWITCHED_RE}),
+    # Run-ahead's second instance runs two frames ahead and is shown:
+    # the main one sends its first picture's serial after the second
+    # has switched, which only a store for each instance accepts.
+    ('screens-image-runahead', 'image_null',
+     screens_image_beside(IMAGE_MIRRORED),
+     {'drivers': ('gl', 'glcore', 'vulkan'),
+      'settings': RUN_AHEAD_SECOND,
+      'until': SCREENS_SWITCHED_TWICE_RE}),
+]
+# Through screen_a each channel is inverted; through screen_b only green
+# is left. The picture's quadrants through each, and in
+# SCREENS_AIM_SETTINGS' layout each screen's marker, white, and the
+# checker runs through screen_b.
+CYAN = (0, 255, 255)
+IMAGE_SCREEN_A = (CYAN, YELLOW, BLACK, GREEN)
+IMAGE_SCREEN_A_MIRRORED = (YELLOW, CYAN, GREEN, BLACK)
+# Across the edge of its top quadrants, beside the top screen
+IMAGE_SCREEN_A_EDGE = (1430, 1450, 440, CYAN, YELLOW)
+IMAGE_SCREEN_B = (BLACK, BLACK, GREEN, BLACK)
+SCREEN_TOP_MARKER = (12, 192)
+SCREEN_BOTTOM_MARKER = (812, 192)
+SCREEN_TOP_CHECKER_B = (380, 420, 480, BLACK, GREEN)
+SCREEN_BOTTOM_CHECKER_B = (1180, 1220, 480, BLACK, GREEN)
+SCREEN_A_FILE = 'video_screen%d_shader = "{screen_a}"\n'
+# screen_a loaded again after hide_back's Bottom came back, and settled
+SCREEN_OWN_RELOADED_RE = re.compile(
+    r'screen 1 shown again\n[\s\S]*Deferred: prepared [^\n]*screen_a'
+    r'[\s\S]*screen 1 settled')
+SCREEN_GAP_SETTLED_RE = re.compile(r'screen 1 settled')
+# hide_back's Bottom back and settled
+SCREEN_OWN_BACK_RE = re.compile(r'screen 1 shown again\n[\s\S]*screen 1 settled')
+# A load of screen_a begun by the driver, or gl's build of it in the
+# frame, and its first chain built
+SCREEN_A_LOAD_RE = re.compile(
+    r'(?:Deferred: prepared|\[GL\] Screen preset made:) [^\n]*screen_a\.')
+SCREEN_A_BUILT_RE = re.compile(r'shader preset built: screen_a\.')
+SCREEN_B_BUILT_RE = re.compile(r'shader preset built: screen_b\.')
+SCREEN_LUT_BUILT_RE = re.compile(r'shader preset built: screen_lut\.')
+SCREEN_SENSOR_BUILT_RE = re.compile(r'shader preset built: screen_sensor\.')
+SCREEN_LONG_BUILT_RE = re.compile(r'shader preset built: screen_long\.')
+SCREEN_LONG_TWO_BUILT_RE = re.compile(
+    r'shader preset built: screen_long_[ab]\.[\s\S]*'
+    r'shader preset built: screen_long_[ab]\.')
+SCREEN_B_SCALED_BUILT_RE = re.compile(
+    r'shader preset built: screen_b_scaled\.')
+# screen_b_linear and screen_b_nearest both built
+SCREEN_B_SET_BUILT_RE = re.compile(
+    r'\A(?=[\s\S]*shader preset built: screen_b_linear\.)'
+    r'(?=[\s\S]*shader preset built: screen_b_nearest\.)')
+SCREEN_HISTORY_BUILT_RE = re.compile(r'shader preset built: screen_history\.')
+SCREEN_ASPECT_BUILT_RE = re.compile(r'shader preset built: screen_aspect\.')
+SCREEN_ONCE_BUILT_RE = re.compile(r'shader preset built: screen_once\.')
+SCREEN_SIZE_BUILT_RE = re.compile(r'shader preset built: screen_size\.')
+SCREEN_SIZE_UBO_BUILT_RE = re.compile(
+    r'shader preset built: screen_size_ubo\.')
+# noshader_restart's restart, then screen_a built by the new driver
+SCREEN_A_RESTARTED_RE = re.compile(SCREENS_RESTARTED_RE.pattern + r'[\s\S]*'
+                                   + SCREEN_A_BUILT_RE.pattern)
+# screen_history, or screen_a, built, and image_null's switch in each of
+# run-ahead's two instances
+SCREEN_HISTORY_SWITCHED_RE = re.compile(
+    r'\A(?=[\s\S]*shader preset built: screen_history\.)'
+    r'(?=[\s\S]*' + SCREENS_SWITCHED_TWICE_RE.pattern + ')')
+SCREEN_A_SWITCHED_RE = re.compile(
+    r'\A(?=[\s\S]*shader preset built: screen_a\.)'
+    r'(?=[\s\S]*' + SCREENS_SWITCHED_TWICE_RE.pattern + ')')
+# Built, then VMU's SHARP on for SCR_GAP_SETTLED frames
+SCREEN_HISTORY_SHARP_RE = re.compile(
+    r'shader preset built: screen_history_unspec\.[\s\S]*'
+    r'VMU SHARP on[\s\S]*VMU SHARP settled')
+# Built, then VMU's SHARP turned on and off again
+SCREEN_A_FLIPPED_RE = re.compile(r'shader preset built: screen_a\.[\s\S]*'
+                                 r'VMU SHARP on[\s\S]*VMU SHARP off')
+SCREEN_FEEDBACK_BUILT_RE = re.compile(
+    r'shader preset built: screen_feedback\.')
+SCREEN_SUBFRAME_BUILT_RE = re.compile(
+    r'shader preset built: screen_subframe\.')
+# gl's views of a hardware frame read where they lie, through the main
+# preset or a screen's own
+GL_VIEWS_IN_PLACE_RE = re.compile(
+    r"\[GL\] Views' presets read the hardware frame where it lies\.")
+GL_OWN_IN_PLACE_RE = re.compile(
+    r'\[GL\] Screen presets read the hardware frame where it lies\.')
+# A rewrite of a preset's passes for that made
+GLSL_IN_PLACE_RE = re.compile(r'passes read a hardware frame\'s views where')
+# Built, then sharp_late's screens SHARP for 120 frames
+SCREEN_FEEDBACK_SHARP_RE = re.compile(
+    r'shader preset built: screen_feedback\.[\s\S]*screens SHARP'
+    r'[\s\S]*screen 1 settled')
+# Two loads of screen_b begun by the driver
+SCREEN_B_LOADS_RE = re.compile(
+    r'Deferred: prepared [^\n]*screen_b\.[\s\S]*'
+    r'Deferred: prepared [^\n]*screen_b\.')
+# video_driver_init_internal's line when the wrapper starts
+THREADED_VIDEO_RE = re.compile(r'\[Video\] Starting threaded video driver')
+# The test input's accelerometer at 1 g from frame 2
+SCREEN_SENSOR_INPUT = {
+    'input_driver': 'test',
+    'test_input_file_general': ('Z:' if WINE else '')
+    + os.path.join(HERE, 'screen_sensor.ratst')}
+# A screen's own file, named in the core's file as screen_own_paths()
+# has {screen_a} and the rest. Entries as SCREEN_NONE_CASES', with
+# 'logged' how many "could not be loaded" lines the log must have and
+# 'loads' how many loads of screen_a; 'until_cloned' and 'loads_cloned'
+# those on SCREEN_OWN_CLONE_DRIVERS.
+# On SCREEN_OWN_DRIVERS:
+SCREEN_OWN_CASES = [
+    # Top's own screen_a beside Bottom's main preset, also threaded
+    ('screens-shader-own', 'shown', [(400, 480, MAGENTA), (1200, 480, YELLOW)],
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: SCREEN_A_FILE % 1}, 'until': SCREEN_A_BUILT_RE,
+      'hard': [SCREEN_BOTTOM_EDGE]}),
+    ('screens-shader-own-threaded', 'shown',
+     [(400, 480, MAGENTA), (1200, 480, YELLOW)],
+     {'preset': True, 'settings': dict(SCREEN_SMOOTH, video_threaded='true'),
+      'files': {CORE_FILE: SCREEN_A_FILE % 1}, 'until': SCREEN_A_BUILT_RE,
+      'hard': [SCREEN_BOTTOM_EDGE], 'most': (THREADED_VIDEO_RE, 1),
+      'logged': 0}),
+    # The same past noshader_restart's restart, Bottom's Same as Game
+    # beating NO_SHADER: screen_a built again by the new driver
+    ('screens-shader-own-restart', 'noshader_restart',
+     [(400, 480, MAGENTA), (1200, 480, YELLOW)],
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: SCREEN_A_FILE % 1
+                + 'video_screen2_shader = "game"\n'},
+      'until': SCREEN_A_RESTARTED_RE, 'hard': [SCREEN_BOTTOM_EDGE],
+      'logged': 0}),
+    # Top's own screen_a under run-ahead's second instance, loaded once,
+    # on the d3d drivers, Top alone read: image_null for its saved state
+    ('screens-shader-own-runahead', 'image_null', [(680, 480, MAGENTA)],
+     {'drivers': ('d3d10', 'd3d11', 'd3d12'),
+      'settings': RUN_AHEAD_SECOND,
+      'files': {CORE_FILE: SCREEN_A_FILE % 1},
+      'until': SCREEN_A_SWITCHED_RE, 'loads': 1, 'logged': 0}),
+    # Video Shaders off from the start, or toggled off: Top drawn without
+    # its file, in its Filter. The toggle is never skipped on
+    # SCREEN_NO_TOGGLE_DRIVERS.
+    ('screens-shader-off-cold', 'shown', SCREENS_BOTH,
+     {'preset': True,
+      'settings': dict(SCREEN_SMOOTH, video_shader_enable='false'),
+      'files': {CORE_FILE: SCREEN_A_FILE % 1},
+      'blended': [SCREEN_TOP_EDGE]}),
+    ('screens-shader-toggle', 'shown', SCREENS_BOTH,
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: SCREEN_A_FILE % 1}, 'toggle': 1,
+      'blended': [SCREEN_TOP_EDGE]}),
+    # Top's own screen_lut: its LUT's blue at the file's LUT_MIX, 1,
+    # where the default 0 leaves Top green
+    ('screens-shader-own-lut', 'shown', [(400, 480, BLUE), (1200, 480, YELLOW)],
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_lut}"\n'},
+      'until': SCREEN_LUT_BUILT_RE}),
+    # Top's own screen_feedback, one pass that reads its own feedback:
+    # cyan, where without it Top stays green
+    ('screens-shader-own-feedback', 'shown',
+     [(400, 480, CYAN), (1200, 480, YELLOW)],
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_feedback}"\n'},
+      'until': SCREEN_FEEDBACK_BUILT_RE}),
+    # Top's own screen_sensor, the one reader of the accelerometer: magenta
+    # at the test input's 1 g, where read as noughts Top stays blue
+    ('screens-shader-own-sensor', 'shown',
+     [(400, 480, MAGENTA), (1200, 480, YELLOW)],
+     {'preset': True, 'drivers': SCREEN_OWN_SLANG_DRIVERS,
+      'settings': dict(SCREEN_SMOOTH, **SCREEN_SENSOR_INPUT),
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_sensor}"\n'},
+      'until': SCREEN_SENSOR_BUILT_RE, 'logged': 0}),
+    # Both on screen_feedback, then both SHARP: every target its pass
+    # draws into, which take turns as the views' feedback, sampled
+    # nearest from then on
+    ('screens-shader-own-feedback-sharp', 'sharp_late', [],
+     {'preset': True, 'drivers': ('gl', 'vulkan', 'glcore'),
+      'opts': SCREEN_CHECKER, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_feedback}"\n'
+                           'video_screen2_shader = "{screen_feedback}"\n'},
+      'hard': [SCREEN_TOP_CHECKER, SCREEN_BOTTOM_CHECKER],
+      'until': SCREEN_FEEDBACK_SHARP_RE, 'logged': 0}),
+    # Both on screen_a over the core's own GL frame, beside a main preset
+    # no view draws through: each read where it lies, and no rewrite
+    # asked of the main preset
+    ('screens-shader-own-hw', 'shown',
+     [(400, 480, MAGENTA), (1200, 480, BLUE)],
+     {'preset': True, 'drivers': ('gl',), 'hw': 'gl_compat',
+      'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: SCREEN_A_FILE % 1 + SCREEN_A_FILE % 2},
+      'until': GL_OWN_IN_PLACE_RE, 'unlogged': GL_VIEWS_IN_PLACE_RE}),
+    # screen_b clamped to its edge on both over the core's own GL frame,
+    # Top Sharp, Bottom Smooth: a rewrite for whichever screen is drawn
+    # first, the other copied, not a rewrite each view
+    ('screens-shader-own-hw-filters', 'shown',
+     [SCREEN_TOP_MARKER + (GREEN,), SCREEN_BOTTOM_MARKER + (GREEN,)],
+     {'preset': True, 'drivers': ('gl',), 'hw': 'gl_compat',
+      'opts': SCREEN_CHECKER, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_b_edge}"\n'
+                           'video_screen1_filter = "sharp"\n'
+                           'video_screen2_shader = "{screen_b_edge}"\n'
+                           'video_screen2_filter = "smooth"\n'},
+      'hard': [SCREEN_TOP_CHECKER_B], 'blended': [SCREEN_BOTTOM_CHECKER_B],
+      'until': GL_OWN_IN_PLACE_RE, 'most': (GLSL_IN_PLACE_RE, 2)}),
+    # Both on screen_a without a main preset: each view of a software
+    # frame written straight in, the frame not uploaded whole
+    ('screens-shader-own-written', 'shown',
+     [(400, 480, MAGENTA), (1200, 480, BLUE)],
+     {'drivers': ('gl',),
+      'settings': dict(SCREEN_SMOOTH, video_shader_enable='true'),
+      'files': {CORE_FILE: SCREEN_A_FILE % 1 + SCREEN_A_FILE % 2},
+      'until': SCREEN_A_BUILT_RE, 'direct': WRITE_SW_RE}),
+    # Bottom's own screen_a, hidden a while and shown again: its chain
+    # goes while it is hidden and is built again for its return, on
+    # SCREEN_OWN_CLONE_DRIVERS cloned from the one load
+    ('screens-shader-own-hidden', 'hide_back', [(400, 480, GREEN), (1200, 480, BLUE)],
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: SCREEN_A_FILE % 2},
+      'until': SCREEN_OWN_RELOADED_RE, 'loads': 2,
+      'until_cloned': SCREEN_OWN_BACK_RE, 'loads_cloned': 1}),
+    # Blanked a while instead: its place stays, and its chain
+    ('screens-shader-own-blank', 'blank_back', [(400, 480, GREEN), (1200, 480, BLUE)],
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: SCREEN_A_FILE % 2},
+      'until': SCREEN_GAP_SETTLED_RE, 'loads': 1}),
+    # Both on screen_a, Top's Display off: Bottom, alone, takes the one
+    # load, which Top, placed nowhere, never takes
+    ('screens-shader-own-shared-off', 'shown', [(800, 480, BLUE), (1200, 480, BLUE)],
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_display = "off"\n'
+                           + SCREEN_A_FILE % 1 + SCREEN_A_FILE % 2},
+      'until': SCREEN_A_BUILT_RE, 'loads': 1}),
+    # Bottom's own screen_a in its own window, titled with its name, Top's
+    # main preset in the main window, also threaded; then kept through the
+    # sub-frame calls that leave the window's image as it was
+    ('screens-shader-own-window', 'shown', SCREENS_TOP_ALONE,
+     {'preset': True,
+      'drivers': ('vulkan', 'gl', 'glcore', 'd3d11', 'd3d12'),
+      'settings': SCREEN_WINDOWS,
+      'files': {CORE_FILE: SCREEN_A_FILE % 2},
+      'hard': [SCREEN_TOP_ALONE_EDGE],
+      'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)],
+                 'title': 'RetroArch - Bottom'},
+      'until': SCREEN_A_BUILT_RE, 'logged': 0}),
+    ('screens-shader-own-window-threaded', 'shown', SCREENS_TOP_ALONE,
+     {'preset': True,
+      'drivers': ('vulkan', 'gl', 'glcore', 'd3d11', 'd3d12'),
+      'settings': dict(SCREEN_WINDOWS, video_threaded='true'),
+      'files': {CORE_FILE: SCREEN_A_FILE % 2},
+      'hard': [SCREEN_TOP_ALONE_EDGE], 'most': (THREADED_VIDEO_RE, 1),
+      'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)]},
+      'until': SCREEN_A_BUILT_RE, 'logged': 0}),
+    # The same past noshader_restart's restart: the new driver takes the
+    # window
+    ('screens-shader-own-window-restart', 'noshader_restart',
+     SCREENS_TOP_ALONE,
+     {'preset': True, 'drivers': SCREEN_OWN_WINDOW_DRIVERS,
+      'settings': SCREEN_WINDOWS,
+      'files': {CORE_FILE: SCREEN_A_FILE % 2},
+      'hard': [SCREEN_TOP_ALONE_EDGE],
+      'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)]},
+      'until': SCREEN_A_RESTARTED_RE, 'logged': 0}),
+    ('screens-shader-own-window-subframes', 'shown', SCREENS_TOP_ALONE,
+     {'preset': True, 'drivers': ('vulkan', 'gl', 'glcore'),
+      'settings': dict(SCREEN_WINDOWS, video_shader_subframes='2'),
+      'files': {CORE_FILE: SCREEN_A_FILE % 2},
+      'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)]},
+      'until': SCREEN_A_BUILT_RE, 'loads': 1}),
+    # Bottom's own screen_a on Both, then in its window alone: the chain
+    # the window draws stays
+    ('screens-shader-own-window-from-both', 'shown', SCREENS_TOP_ALONE,
+     {'preset': True, 'drivers': ('vulkan', 'gl', 'glcore'),
+      'settings': dict(SCREEN_WINDOWS, menu_driver='rgui'),
+      'files': {CORE_FILE: SCREEN_A_FILE % 2
+                + 'video_screen2_display = "both"\n'},
+      'after': 'shader preset built: screen_a.',
+      'flips': [(SCREEN2_DISPLAY, 'left',
+                 'Display: screen (%dx%d)' % (W, H), {})],
+      'files_after': {CORE_FILE: 'video_screen2_display = "screen"\n'
+                                 + SCREEN_A_FILE % 2},
+      'cmds': ('MENU close',),
+      'window': {'points': [(800, 480, BLUE), (100, 480, BLACK)]},
+      'until': SCREEN_A_BUILT_RE, 'loads': 1}),
+    # Top's own screen_subframe in three sub-frames: blue only while
+    # the later two draw with their own numbers
+    ('screens-shader-own-subframes', 'shown',
+     [(400, 480, BLUE), (1200, 480, YELLOW)],
+     {'preset': True, 'drivers': ('vulkan',),
+      'settings': dict(SCREEN_SMOOTH, video_shader_subframes='3'),
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_subframe}"\n'},
+      'until': SCREEN_SUBFRAME_BUILT_RE}),
+    # Top's own screen_long, 33 passes; then a file of 17 passes a
+    # screen, sampled two ways, at once
+    ('screens-shader-own-long', 'shown',
+     [(400, 480, MAGENTA), (1200, 480, YELLOW)],
+     {'preset': True, 'drivers': SCREEN_OWN_SLANG_DRIVERS,
+      'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_long}"\n'},
+      'until': SCREEN_LONG_BUILT_RE, 'logged': 0}),
+    ('screens-shader-own-long-two', 'shown',
+     [(400, 480, MAGENTA), (1200, 480, BLUE)],
+     {'preset': True, 'drivers': SCREEN_OWN_SLANG_DRIVERS,
+      'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_long_a}"\n'
+                           'video_screen2_shader = "{screen_long_b}"\n'},
+      'until': SCREEN_LONG_TWO_BUILT_RE, 'logged': 0}),
+    # A file the driver's create refuses: Bottom drawn as None. d3d11
+    # lets two passes share an alias.
+    ('screens-shader-own-bad-alias', 'shown', SCREENS_BOTH,
+     {'preset': True, 'drivers': ('vulkan', 'glcore'),
+      'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen2_shader = "{screen_alias}"\n'},
+      'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE],
+      'logged': 1}),
+    # A file whose passes declare one parameter two ways, which the
+    # driver's main path refuses: Bottom drawn as None
+    ('screens-shader-own-dup-mismatch', 'shown', SCREENS_BOTH,
+     {'preset': True, 'drivers': SCREEN_OWN_SLANG_DRIVERS,
+      'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen2_shader = "{screen_dup}"\n'},
+      'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE],
+      'logged': 1}),
+    # A file that writes HDR10: drawn as None, without HDR10 output and,
+    # since a screen's own passes draw SDR, with it
+    ('screens-shader-own-hdr10', 'shown', SCREENS_BOTH,
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen2_shader = "{hdr10_pass}"\n'},
+      'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE],
+      'logged': 1}),
+]
+# On SCREEN_NONE_DRIVERS, SCREEN_UNRUN_CASES not on SCREEN_OWN_SLANG_DRIVERS:
+# Bottom's file drawn as None beside Top's main preset, never through
+# the main preset: screen_a.slangp on a driver that runs no slang for a
+# screen, and a file that is not there.
+SCREEN_OWN_NONE_CASES = [
+    ('screens-shader-unsupported', 'shown', SCREENS_BOTH,
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen2_shader = "{screen_a_slang}"\n'},
+      'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE],
+      'logged': 1}),
+    ('screens-shader-missing', 'shown', SCREENS_BOTH,
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen2_shader = "{missing}"\n'},
+      'hard': [SCREEN_TOP_EDGE], 'blended': [SCREEN_BOTTOM_EDGE],
+      'logged': 1}),
+]
+SCREEN_UNRUN_CASES = ('screens-shader-unsupported',)
+# On SCREEN_IMAGE_SHADER_DRIVERS, entries as SCREENS_IMAGE_CASES', with
+# 'preset' a path, 'cmds' as run_case() has them, and 'window_wait' True
+# to shoot the window again until its colours pass, for at most 20 s:
+SCREEN_IMAGE_SHADER_CASES = [
+    # VMU, Same as Game, through the main preset, which is screen_a here;
+    # with NO_SHADER, at its own colours.
+    ('screens-shader-image', 'image',
+     [(680, 480, MAGENTA)]
+     + image_centres(SCREENS_IMAGE_BESIDE, IMAGE_SCREEN_A),
+     {'preset': '{screen_a}'}),
+    ('screens-shader-image-noshader', 'image_noshader',
+     [(680, 480, MAGENTA)]
+     + image_centres(SCREENS_IMAGE_BESIDE, IMAGE_QUADRANTS),
+     {'preset': '{screen_a}'}),
+    # VMU's own screen_a beside Top's main preset
+    ('screens-shader-image-own', 'image',
+     [(680, 480, GREEN)]
+     + image_centres(SCREENS_IMAGE_BESIDE, IMAGE_SCREEN_A),
+     {'preset': True, 'files': {CORE_FILE: SCREEN_A_FILE % 3},
+      'until': SCREEN_A_BUILT_RE}),
+    # The same, VMU's SHARP turned over every 45 frames under Bilinear
+    # Filtering: d3d11 and gl set the filter at the draw, so the chain
+    # and the one load are kept
+    ('screens-shader-image-own-flip', 'image',
+     [(680, 480, GREEN)]
+     + image_centres(SCREENS_IMAGE_BESIDE, IMAGE_SCREEN_A),
+     {'preset': True, 'drivers': ('d3d11', 'gl'), 'settings': SCREEN_SMOOTH,
+      'opts': {'video_views_test_image_sharp': 'flip'},
+      'files': {CORE_FILE: SCREEN_A_FILE % 3},
+      'until': SCREEN_A_FLIPPED_RE, 'loads': 1}),
+    # VMU's own screen_aspect, the picture's aspect_ratio 2:1 against its
+    # pixels' 3:2: green where OriginalAspect is the screen's
+    ('screens-shader-image-own-aspect', 'image_aspect',
+     [(680, 480, GREEN), (1440, 480, GREEN)],
+     {'preset': True,
+      'files': {CORE_FILE: 'video_screen3_shader = "{screen_aspect}"\n'},
+      'until': SCREEN_ASPECT_BUILT_RE}),
+    # VMU's own screen_history, the picture a frame back inverted
+    ('screens-shader-image-own-history', 'image',
+     [(680, 480, GREEN)]
+     + image_centres(SCREENS_IMAGE_BESIDE, IMAGE_SCREEN_A),
+     {'preset': True,
+      'files': {CORE_FILE: 'video_screen3_shader = "{screen_history}"\n'},
+      'until': SCREEN_HISTORY_BUILT_RE}),
+    # The same through gl's screen_history_unspec, whose pass sets no
+    # filter, under Bilinear Filtering until VMU's SHARP comes on: the
+    # kept picture is sampled nearest from then on
+    ('screens-shader-image-own-history-sharp', 'image',
+     [(680, 480, GREEN)]
+     + image_centres(SCREENS_IMAGE_BESIDE, IMAGE_SCREEN_A),
+     {'preset': True, 'drivers': ('gl',), 'settings': SCREEN_SMOOTH,
+      'opts': {'video_views_test_image_sharp': 'late'},
+      'files': {CORE_FILE:
+                'video_screen3_shader = "{screen_history_unspec}"\n'},
+      'until': SCREEN_HISTORY_SHARP_RE, 'hard': [IMAGE_SCREEN_A_EDGE]}),
+    # The same history under run-ahead's second instance, shown from a
+    # picture store, and so a texture, of its own: image_null's mirrored
+    # picture a frame back inverted
+    ('screens-shader-image-own-history-runahead', 'image_null',
+     [(680, 480, GREEN)]
+     + image_centres(SCREENS_IMAGE_BESIDE, IMAGE_SCREEN_A_MIRRORED),
+     {'preset': True, 'drivers': ('gl', 'glcore', 'vulkan'),
+      'settings': RUN_AHEAD_SECOND,
+      'files': {CORE_FILE: 'video_screen3_shader = "{screen_history}"\n'},
+      'until': SCREEN_HISTORY_SWITCHED_RE}),
+    # Top's own screen_a under run-ahead's second instance, loaded once;
+    # VMU as the shown instance's store has it
+    ('screens-shader-runahead', 'image_null',
+     [(680, 480, MAGENTA)]
+     + image_centres(SCREENS_IMAGE_BESIDE, IMAGE_MIRRORED),
+     {'drivers': ('gl', 'glcore', 'vulkan', 'd3d11'),
+      'settings': RUN_AHEAD_SECOND,
+      'files': {CORE_FILE: SCREEN_A_FILE % 1},
+      'until': SCREEN_A_SWITCHED_RE, 'loads': 1, 'logged': 0}),
+    # A core that turns itself turns Top, never VMU's picture through its
+    # own screen_a
+    ('screens-shader-image-own-turned', 'image_turned',
+     [(710, 480, GREEN)]
+     + image_centres(SCREENS_IMAGE_ROTATED, IMAGE_SCREEN_A),
+     {'preset': True, 'files': {CORE_FILE: SCREEN_A_FILE % 3},
+      'until': SCREEN_A_BUILT_RE, 'left_out': [0x0]}),
+    # The main preset changed to screen_b: VMU follows it, Top keeps its
+    # own screen_a. No view is drawn through the main preset, which
+    # 'preset' would check.
+    ('screens-shader-image-main-change', 'image',
+     [(680, 480, MAGENTA)]
+     + image_centres(SCREENS_IMAGE_BESIDE, IMAGE_SCREEN_B),
+     {'args': ('--set-shader={main}',),
+      'settings': {'video_shader_enable': 'true'},
+      'files': {CORE_FILE: SCREEN_A_FILE % 1},
+      'until': SCREEN_A_BUILT_RE, 'cmds': ('SET_SHADER {screen_b}',)}),
+    # VMU in a window of its own: through the main preset there too, Top
+    # alone in the main window; through its own screen_a beside Top's
+    # main preset
+    ('screens-shader-image-window', 'image',
+     [(800, 480, MAGENTA), (1200, 480, MAGENTA), (100, 480, BLACK)],
+     {'preset': '{screen_a}', 'window': IMAGE_SCREEN_A, 'window_wait': True,
+      'drivers': ('gl', 'glcore', 'vulkan', 'd3d11'),
+      'settings': {'video_windows_enable': 'true'}}),
+    ('screens-shader-image-own-window', 'image', SCREENS_TOP_ALONE,
+     {'preset': True, 'window': IMAGE_SCREEN_A, 'window_wait': True,
+      'drivers': ('gl', 'glcore', 'vulkan', 'd3d11'),
+      'settings': {'video_windows_enable': 'true'},
+      'files': {CORE_FILE: SCREEN_A_FILE % 3}, 'until': SCREEN_A_BUILT_RE}),
+    # VMU's own screen_once on Both: its passes run once a frame, and
+    # both windows draw what they drew
+    ('screens-shader-image-both', 'image',
+     [(680, 480, GREEN)] + image_centres(SCREENS_IMAGE_BESIDE, (GREEN,) * 4),
+     {'preset': True, 'window': (GREEN,) * 4, 'window_wait': True,
+      'drivers': ('glcore', 'vulkan', 'd3d11'),
+      'settings': {'video_windows_enable': 'true'},
+      'files': {CORE_FILE: 'video_screen3_shader = "{screen_once}"\n'
+                           'video_screen3_display = "both"\n'},
+      'until': SCREEN_ONCE_BUILT_RE}),
+    # The same with screen_size, VMU's window larger than its place in
+    # the main window: each draws at its own OutputSize
+    ('screens-shader-image-both-size', 'image',
+     [(680, 480, GREEN)] + image_centres(SCREENS_IMAGE_BESIDE, (GREEN,) * 4),
+     {'preset': True, 'window': (GREEN,) * 4, 'window_wait': True,
+      'drivers': ('glcore', 'vulkan', 'd3d11'),
+      'settings': {'video_windows_enable': 'true'},
+      'files': {CORE_FILE: 'video_screen3_shader = "{screen_size}"\n'
+                           'video_screen3_display = "both"\n'},
+      'until': SCREEN_SIZE_BUILT_RE}),
+    # The same with the sizes in the UBO
+    ('screens-shader-image-both-size-ubo', 'image',
+     [(680, 480, GREEN)] + image_centres(SCREENS_IMAGE_BESIDE, (GREEN,) * 4),
+     {'preset': True, 'window': (GREEN,) * 4, 'window_wait': True,
+      'drivers': ('glcore', 'vulkan', 'd3d11'),
+      'settings': {'video_windows_enable': 'true'},
+      'files': {CORE_FILE: 'video_screen3_shader = "{screen_size_ubo}"\n'
+                           'video_screen3_display = "both"\n'},
+      'until': SCREEN_SIZE_UBO_BUILT_RE}),
+]
+# On SCREEN_OWN_FILTER_DRIVERS: screen_b sets no filter, so SHARP's
+# Bottom samples it nearest beside Top's main preset, Bilinear Filtering
+# on, and with the user's Smooth bilinear; then screen_b on both
+# screens, Top Sharp and Bottom Smooth, shot once the second load has
+# begun, or on SCREEN_OWN_CLONE_DRIVERS once the one load is built: no
+# line marks a second chain of a built file.
+SCREEN_OWN_FILTER_CASES = [
+    ('screens-shader-own-filter', 'sharp_view',
+     [SCREEN_BOTTOM_MARKER + (GREEN,)],
+     {'preset': True, 'opts': SCREEN_CHECKER, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen2_shader = "{screen_b}"\n'},
+      'hard': [SCREEN_BOTTOM_CHECKER_B], 'until': SCREEN_B_BUILT_RE}),
+    # Its last pass drawn at the game's size, then into Bottom in
+    # Bottom's filter
+    ('screens-shader-own-filter-scaled', 'sharp_view',
+     [SCREEN_BOTTOM_MARKER + (GREEN,)],
+     {'preset': True, 'drivers': ('d3d10', 'd3d11', 'd3d12'),
+      'opts': SCREEN_CHECKER,
+      'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen2_shader = "{screen_b_scaled}"\n'},
+      'hard': [SCREEN_BOTTOM_CHECKER_B], 'until': SCREEN_B_SCALED_BUILT_RE}),
+    ('screens-shader-own-filter-smooth', 'sharp_view',
+     [SCREEN_BOTTOM_MARKER + (GREEN,)],
+     {'preset': True, 'opts': SCREEN_CHECKER, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen2_shader = "{screen_b}"\n'
+                           'video_screen2_filter = "smooth"\n'},
+      'blended': [SCREEN_BOTTOM_CHECKER_B], 'until': SCREEN_B_BUILT_RE}),
+    # The same over a hardware core's frame with Bilinear Filtering off:
+    # screen_b's pass, rewritten to read the frame where it lies, still
+    # samples it in Bottom's Filter
+    ('screens-shader-own-filter-smooth-hw', 'sharp_view',
+     [SCREEN_BOTTOM_MARKER + (GREEN,)],
+     {'preset': True, 'drivers': ('d3d11',), 'hw': 'd3d11',
+      'opts': SCREEN_CHECKER, 'settings': {'video_smooth': 'false'},
+      'files': {CORE_FILE: 'video_screen2_shader = "{screen_b}"\n'
+                           'video_screen2_filter = "smooth"\n'},
+      'blended': [SCREEN_BOTTOM_CHECKER_B], 'until': SCREEN_B_BUILT_RE}),
+    ('screens-shader-own-filters', 'shown',
+     [SCREEN_TOP_MARKER + (GREEN,), SCREEN_BOTTOM_MARKER + (GREEN,)],
+     {'preset': True, 'opts': SCREEN_CHECKER, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_b}"\n'
+                           'video_screen1_filter = "sharp"\n'
+                           'video_screen2_shader = "{screen_b}"\n'
+                           'video_screen2_filter = "smooth"\n'},
+      'hard': [SCREEN_TOP_CHECKER_B], 'blended': [SCREEN_BOTTOM_CHECKER_B],
+      'until': SCREEN_B_LOADS_RE, 'until_cloned': SCREEN_B_BUILT_RE}),
+    # Top Sharp on screen_b_linear, Bottom Smooth on screen_b_nearest:
+    # a pass's own filter wins over its screen's
+    ('screens-shader-own-filter-wins', 'shown',
+     [SCREEN_TOP_MARKER + (GREEN,), SCREEN_BOTTOM_MARKER + (GREEN,)],
+     {'preset': True, 'opts': SCREEN_CHECKER, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_b_linear}"\n'
+                           'video_screen1_filter = "sharp"\n'
+                           'video_screen2_shader = "{screen_b_nearest}"\n'
+                           'video_screen2_filter = "smooth"\n'},
+      'blended': [SCREEN_TOP_CHECKER_B], 'hard': [SCREEN_BOTTOM_CHECKER_B],
+      'until': SCREEN_B_SET_BUILT_RE}),
+    # Both on screen_b, Bottom Sharp, Top SHARP every other 45 frames and
+    # Bottom hidden every other 10 for 6 s, then Video Shaders toggled 9
+    # times in a burst: chains replaced and retired and loads let go
+    # throughout, none failed. At the end, off, each drawn without its
+    # file in its Filter.
+    ('screens-shader-own-churn', 'hide_churn', SCREENS_BOTH,
+     {'preset': True, 'settings': SCREEN_SMOOTH,
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_b}"\n'
+                           'video_screen2_shader = "{screen_b}"\n'
+                           'video_screen2_filter = "sharp"\n'},
+      'until': SCREEN_GAP_SETTLED_RE, 'toggle': 9, 'burst': True,
+      'blended': [SCREEN_TOP_EDGE], 'hard': [SCREEN_BOTTOM_EDGE],
+      'logged': 0}),
+    # Bottom Sharp in its own window beside Top's Smooth: the window asks
+    # for the second chain, and is shot once it draws it
+    ('screens-shader-own-window-filters', 'shown', SCREENS_TOP_ALONE,
+     {'preset': True,
+      'drivers': ('vulkan', 'gl', 'glcore', 'd3d11', 'd3d12'),
+      'settings': SCREEN_WINDOWS,
+      'files': {CORE_FILE: 'video_screen1_shader = "{screen_b}"\n'
+                           'video_screen2_shader = "{screen_b}"\n'
+                           'video_screen2_filter = "sharp"\n'},
+      'window': {'points': [(800, 480, GREEN), (100, 480, BLACK)],
+                 'wait': True},
+      'until': SCREEN_B_LOADS_RE, 'until_cloned': SCREEN_B_BUILT_RE}),
+]
+SCREEN_PRESET_FAILED_RE = re.compile(
+    r'\[Video\] Screen \d+ shader preset could not be loaded: ')
+# A screen's own window, as video_window_title() names it.
+SCREEN_WINDOW_RE = re.compile(r'^\s*(0x[0-9a-f]+) "RetroArch - [^"]*":',
+                              re.M)
+# The contexts the window cases need where the driver's default makes no
+# screen windows: GLX's.
+WINDOW_CONTEXTS = {'gl': 'egl_x'}
 
 
 # The last few files read_png() decoded on this thread, by path, with
@@ -1131,6 +2465,181 @@ def pq_row(line, bt2020, raw, memo):
                                                  bt2020))
         out[i // 2:i // 2 + 3] = rgb
     return out
+
+
+# The picture alone, read raw: Same as Game, through a preset that
+# writes HDR10 itself, it keeps its colours there, as Top does.
+HDR_IMAGE_RAW = image_points(SCREENS_IMAGE_BESIDE, IMAGE_QUADRANTS,
+                             (None,) * 4)
+HDR_YELLOW_PQ = tuple(c >> 2 for c in srgb8_to_pq10(YELLOW))
+# The screens modes in the main window under HDR10 output, entries as
+# HDR_CASES'. A translucent inset or picture blends on SDR values in
+# FP16, before the HDR game pass.
+HDR_CASES += [
+    ('hdr-screens-over-half', 'ds', dict(SCREENS_AIM_SETTINGS),
+     SCREENS_INSET_HALF,
+     {'opts': {'video_views_test_screens': 'over_half'}}),
+    ('hdr-screens-over-blank-half', 'ds', dict(SCREENS_AIM_SETTINGS),
+     SCREENS_INSET_BLANK_HALF,
+     {'opts': {'video_views_test_screens': 'over_blank_half'}}),
+    ('hdr-screens-over-blank-half-preset', 'ds',
+     dict(SCREENS_AIM_SETTINGS, video_shader_enable='true'),
+     SCREENS_INSET_BLANK_HALF,
+     {'preset': os.path.join(HERE, 'pass.slangp'),
+      'opts': {'video_views_test_screens': 'over_blank_half'}}),
+    ('hdr-screens-over-blank-half-interlaced', 'ds',
+     dict(SCREENS_AIM_SETTINGS, video_stereo_mode='5'),
+     screens_over_points('5', (0, 128, 0)),
+     {'opts': {'video_views_test_screens': 'over_blank_half'}}),
+    # Opaque, the picture goes straight into the swapchain with Top.
+    ('hdr-screens-image', 'ds', dict(SCREENS_AIM_SETTINGS),
+     screens_image_beside(IMAGE_QUADRANTS),
+     {'opts': {'video_views_test_screens': 'image'}, 'game': False,
+      'log': [STOCK_DIRECT]}),
+    ('hdr-screens-image-over-half', 'ds', dict(SCREENS_AIM_SETTINGS),
+     screens_image_inset(IMAGE_HALF),
+     {'opts': {'video_views_test_screens': 'image_over_half'}}),
+    # Under a preset that writes HDR10 the picture goes through it, in
+    # one picture and through the interlaced canvas, and a translucent
+    # inset is drawn solid.
+    ('hdr-emit-preset-image', 'ds',
+     dict(SCREENS_AIM_SETTINGS, video_shader_enable='true'),
+     HDR_IMAGE_RAW,
+     {'preset': os.path.join(HERE, 'hdr10_pass.slangp'), 'raw': True,
+      'opts': {'video_views_test_screens': 'image'}, 'game': False}),
+    ('hdr-emit-preset-image-interlaced', 'ds',
+     dict(SCREENS_AIM_SETTINGS, video_shader_enable='true',
+          video_stereo_mode='5'),
+     HDR_IMAGE_RAW,
+     {'preset': os.path.join(HERE, 'hdr10_pass.slangp'), 'raw': True,
+      'opts': {'video_views_test_screens': 'image'}, 'game': False}),
+    ('hdr-emit-preset-over-blank-half', 'ds',
+     dict(SCREENS_AIM_SETTINGS, video_shader_enable='true'),
+     SCREENS_INSET_BLANK,
+     {'preset': os.path.join(HERE, 'hdr10_pass.slangp'), 'raw': True,
+      'opts': {'video_views_test_screens': 'over_blank_half'},
+      'game': False}),
+    # A NO_SHADER screen beside it is encoded as the picture is, its
+    # inset solid.
+    ('hdr-emit-preset-shader-none', 'ds',
+     dict(SCREENS_AIM_SETTINGS, video_shader_enable='true'),
+     [(400, 480, GREEN), (1200, 480, HDR_YELLOW_PQ)],
+     {'preset': os.path.join(HERE, 'hdr10_pass.slangp'), 'raw': True,
+      'opts': {'video_views_test_screens': 'noshader'}, 'game': False}),
+    # Bottom's own screen_a likewise, not through its chain, which draws
+    # SDR
+    ('hdr-emit-preset-shader-own', 'ds',
+     dict(SCREENS_AIM_SETTINGS, video_shader_enable='true'),
+     [(400, 480, GREEN), (1200, 480, HDR_YELLOW_PQ)],
+     {'preset': os.path.join(HERE, 'hdr10_pass.slangp'), 'raw': True,
+      'opts': {'video_views_test_screens': 'shown'},
+      'files': {CORE_FILE: 'video_screen2_shader = "%s"\n'
+                % os.path.join(HERE, 'screen_a.slangp')}, 'game': False}),
+    ('hdr-emit-preset-shader-inset', 'ds',
+     dict(SCREENS_AIM_SETTINGS, video_shader_enable='true'),
+     SCREENS_INSET_AROUND + [(x, y, HDR_YELLOW_PQ)
+                             for x, y in SCREENS_INSET_IN],
+     {'preset': os.path.join(HERE, 'hdr10_pass.slangp'), 'raw': True,
+      'opts': {'video_views_test_screens': 'noshader_inset'},
+      'game': False}),
+    # Bottom UPRIGHT in a turned core is left out, and the picture OVER
+    # it is not drawn.
+    ('hdr-screens-upright-over', 'ds', dict(SCREENS_AIM_SETTINGS),
+     SCREENS_TOP_TURNED,
+     {'opts': {'video_views_test_screens': 'upright_over'},
+      'left_out': [0x2], 'game': None}),
+]
+# The screens modes with screen windows under HDR10 output, entries as
+# HDR_CASES'. Top alone in the main window; the picture in a window of
+# its own, or OVER the bottom screen's corner in the bottom screen's, as
+# SCREENS_IMAGE_INSET over Top's. A point tagged 'sdr' is an sRGB code.
+SCREENS_WINDOWS = {'video_windows_enable': 'true', 'video_stereo_mode': '0'}
+BOTTOM_WINDOW = b'RetroArch - Bottom'
+VMU_WINDOW = b'RetroArch - VMU'
+# The picture alone in its window, 30 pixels to a core pixel.
+WINDOW_IMAGE = (80, 0, 1440, 960)
+# At half opacity over YELLOW.
+IMAGE_HALF_YELLOW = ((255, 128, 0), (128, 128, 128), (255, 255, 128),
+                     (255, 128, 128))
+BLANK_HALF_YELLOW = ((128, 128, 0),) * 4
+
+
+def window_image(tag):
+    return [p + tag for p in image_points(WINDOW_IMAGE, IMAGE_QUADRANTS,
+                                          (BLACK, None, BLACK, None))]
+
+
+def window_inset(colours, tag):
+    return [p + tag for p in [(800, 480, YELLOW)] + image_points(
+        SCREENS_IMAGE_INSET, colours, (YELLOW, YELLOW, BLACK, None))]
+
+
+HDR_CASES += [
+    # A NO_SHADER Bottom in its SDR window beside an SDR preset's Top:
+    # straight from the frame into the window's swapchain, with its pass's
+    # pipelines.
+    ('hdr-screens-shader-window', 'ds',
+     dict(SCREENS_WINDOWS, video_shader_enable='true'), [(800, 480, GREEN)],
+     {'preset': os.path.join(HERE, 'pass.slangp'),
+      'opts': {'video_views_test_screens': 'noshader'}, 'env': SDR_WINDOWS,
+      'log': [SECOND_OUTPUT_SDR, WINDOW_DIRECT], 'absent': [WINDOW_NOT_DRAWN],
+      'window': [(800, 480, YELLOW, 'sdr')], 'window_title': BOTTOM_WINDOW}),
+    # In an SDR window, straight and through an SDR preset's chain.
+    ('hdr-window-image', 'ds', SCREENS_WINDOWS, [(800, 480, GREEN)],
+     {'opts': {'video_views_test_screens': 'image'}, 'env': SDR_WINDOWS,
+      'log': [STOCK_DIRECT, SECOND_OUTPUT_SDR], 'absent': [WINDOW_NOT_DRAWN],
+      'game': False, 'window': window_image(('sdr',)),
+      'window_title': VMU_WINDOW}),
+    ('hdr-preset-window-image', 'ds',
+     dict(SCREENS_WINDOWS, video_shader_enable='true'), [(800, 480, GREEN)],
+     {'preset': os.path.join(HERE, 'pass.slangp'),
+      'opts': {'video_views_test_screens': 'image'}, 'env': SDR_WINDOWS,
+      'log': [SECOND_OUTPUT_SDR], 'absent': [WINDOW_NOT_DRAWN],
+      'window': window_image(('sdr',)), 'window_title': VMU_WINDOW}),
+    ('hdr-window-over-bottom-half', 'ds', SCREENS_WINDOWS,
+     [(800, 480, GREEN)],
+     {'opts': {'video_views_test_screens': 'image_over_bottom_half'},
+      'env': SDR_WINDOWS, 'log': [STOCK_DIRECT, SECOND_OUTPUT_SDR],
+      'absent': [WINDOW_NOT_DRAWN], 'game': False,
+      'window': window_inset(IMAGE_HALF_YELLOW, ('sdr',)),
+      'window_title': BOTTOM_WINDOW}),
+    ('hdr-window-over-bottom-blank-half', 'ds', SCREENS_WINDOWS,
+     [(800, 480, GREEN)],
+     {'opts': {'video_views_test_screens': 'image_over_bottom_blank_half'},
+      'env': SDR_WINDOWS, 'log': [STOCK_DIRECT, SECOND_OUTPUT_SDR],
+      'absent': [WINDOW_NOT_DRAWN], 'game': False,
+      'window': window_inset(BLANK_HALF_YELLOW, ('sdr',)),
+      'window_title': BOTTOM_WINDOW}),
+    # In the main window's HDR pair a translucent inset blends in the
+    # window's FP16 image before the encode.
+    ('hdr-window-hdr-over-bottom-half', 'ds', SCREENS_WINDOWS,
+     [(800, 480, GREEN)],
+     {'opts': {'video_views_test_screens': 'image_over_bottom_half'},
+      'log': [STOCK_DIRECT, SECOND_OUTPUT_HDR10],
+      'absent': [WINDOW_NOT_DRAWN], 'game': False,
+      'window': window_inset(IMAGE_HALF_YELLOW, ()),
+      'window_title': BOTTOM_WINDOW}),
+    ('hdr-window-hdr-over-bottom-blank-half', 'ds', SCREENS_WINDOWS,
+     [(800, 480, GREEN)],
+     {'opts': {'video_views_test_screens': 'image_over_bottom_blank_half'},
+      'log': [STOCK_DIRECT, SECOND_OUTPUT_HDR10],
+      'absent': [WINDOW_NOT_DRAWN], 'game': False,
+      'window': window_inset(BLANK_HALF_YELLOW, ()),
+      'window_title': BOTTOM_WINDOW}),
+    ('hdr-window-hdr-over-bottom-blank-half-preset', 'ds',
+     dict(SCREENS_WINDOWS, video_shader_enable='true'), [(800, 480, GREEN)],
+     {'preset': os.path.join(HERE, 'pass.slangp'),
+      'opts': {'video_views_test_screens': 'image_over_bottom_blank_half'},
+      'log': [SECOND_OUTPUT_HDR10], 'absent': [WINDOW_NOT_DRAWN],
+      'window': window_inset(BLANK_HALF_YELLOW, ()),
+      'window_title': BOTTOM_WINDOW}),
+    # Bottom UPRIGHT in a turned core is left out: no window is made for
+    # it and the picture OVER it, as without HDR.
+    ('hdr-window-upright-over', 'ds', SCREENS_WINDOWS, SCREENS_TOP_TURNED,
+     {'opts': {'video_views_test_screens': 'upright_over'},
+      'env': SDR_WINDOWS, 'left_out': [0x2],
+      'absent': [SECOND_OUTPUT_SDR, SECOND_OUTPUT_HDR10], 'game': None}),
+]
 
 
 def send(cmd, port):
@@ -1317,6 +2826,8 @@ def write_cfg(path, d, driver, settings, port):
         'microphone_enable': 'false',
         'microphone_driver': 'null',
         'pause_nonactive': 'false',
+        'gamemode_enable': 'false',
+        'suspend_screensaver_enable': 'false',
         'confirm_quit': 'false',
         'quit_press_twice': 'false',
         'config_save_on_exit': 'false',
@@ -1383,15 +2894,16 @@ def expected_status(driver, settings):
     return (1, 0 if settings.get('video_stereo_mode', '0') == '0' else 1)
 
 
-def wait_for_views(p, d, timeout=60):
-    """Wait for initialization to reach the core before timing the case."""
+def wait_for_views(p, d, timeout=60, regex=STATUS_RE):
+    """Wait for initialization to reach the core before timing the case,
+    or for the logs to have regex."""
     deadline = time.monotonic() + timeout
     while p.poll() is None:
         for name in ('run.log', 'retroarch.log'):
             path = os.path.join(d, name)
             if os.path.exists(path):
                 with open(path, errors='replace') as f:
-                    if STATUS_RE.search(f.read()):
+                    if regex.search(f.read()):
                         return True
         if time.monotonic() >= deadline:
             return False
@@ -1418,16 +2930,29 @@ def startup_stack(p, d):
             log.write(str(error) + '\n')
 
 
-def last_status(d):
-    """The last views status the core logged, or None."""
-    found = None
+def statuses(d):
+    """Every views status the core logged, in order."""
+    found = []
     for name in ('run.log', 'retroarch.log'):
         path = os.path.join(d, name)
         if os.path.exists(path):
             with open(path, errors='replace') as f:
-                for m in STATUS_RE.finditer(f.read()):
-                    found = tuple(int(g) for g in m.groups())
+                found += [tuple(int(g) for g in m.groups())
+                          for m in STATUS_RE.finditer(f.read())]
     return found
+
+
+def wait_matched(p, d, regex, count, timeout=20):
+    """Until the logs hold count lines regex matches, and the frames
+    after the last are drawn; at most timeout seconds. Whether they
+    came."""
+    deadline = time.monotonic() + timeout
+    while p.poll() is None and time.monotonic() < deadline:
+        if len(regex.findall(log_text(d))) >= count:
+            time.sleep(SETTLE)
+            return True
+        time.sleep(0.05)
+    return False
 
 
 def wait_logged(p, d, line, timeout=20):
@@ -1439,6 +2964,12 @@ def wait_logged(p, d, line, timeout=20):
             time.sleep(SETTLE)
             return
         time.sleep(0.05)
+
+
+def last_status(d):
+    """The last views status the core logged, or None."""
+    found = statuses(d)
+    return found[-1] if found else None
 
 
 def wait_settled(p, d, want, timeout=20):
@@ -1469,8 +3000,10 @@ def png_done(path):
 MISSING_DRIVER_RE = re.compile(r"Couldn't find any video driver named")
 
 
-def status_errors(d, driver, settings):
-    """Check the last views status the core logged."""
+def status_errors(d, driver, settings, screens=None):
+    """Check the last views status the core logged, and when screens is
+    given the SCREENS bit of every status it logged: one that went on
+    and off at load is wrong too."""
     found = last_status(d)
     if direct_drawn(d, MISSING_DRIVER_RE):
         return ['video driver "%s" is not in this build' % driver]
@@ -1481,6 +3014,10 @@ def status_errors(d, driver, settings):
     if found[:2] != want:
         errors.append('status presents=%d stereo=%d, want presents=%d '
                       'stereo=%d' % (found[0], found[1], want[0], want[1]))
+    seen = [s[3] for s in statuses(d)]
+    if screens is not None and any(s != screens for s in seen):
+        errors.append('status screens=%s, want screens=%d'
+                      % (','.join(str(s) for s in seen), screens))
     return errors
 
 
@@ -1520,27 +3057,45 @@ def hdr_passes(name):
     return HDR_PASSES[max(found, key=len)] if found else (None, None)
 
 
+# A validation message's ID, of any kind, as its log line carries it.
+VALIDATION_ID_RE = re.compile(r'\[ ([A-Za-z][A-Za-z0-9_.-]*) \]')
+# An INFO message: the layer's name for it, or the severity the driver
+# logs.
+VALIDATION_INFO_RE = re.compile(
+    r'Validation Information|\[Vulkan\] (INFO|VERBOSE) ')
+# The music pipeline declares a vertex attribute its shader does not read.
+VALIDATION_SKIPPED = ('WARNING-Shader-OutputNotConsumed',)
+
+
+def validation_errors(text):
+    """Each validation error or warning in text (a line with its ID, not
+    an INFO one or one in VALIDATION_SKIPPED), counted by ID."""
+    vuids = {}
+    for line in text.splitlines():
+        m = VALIDATION_ID_RE.search(line)
+        if (m and m.group(1) not in VALIDATION_SKIPPED
+                and not VALIDATION_INFO_RE.search(line)):
+            vuids[m.group(1)] = vuids.get(m.group(1), 0) + 1
+    if not vuids:
+        return []
+    return (['%d validation error(s) or warning(s)' % sum(vuids.values())]
+            + ['  %s x%d' % (v, vuids[v]) for v in sorted(vuids)])
+
+
 def hdr_errors(d, game, composite, surface=None):
     """A run with HDR10 output must have it (on Xvfb the fake layer logs
     its HDR10 swapchain, or its scRGB one when surface is 'scrgb'), log
-    no validation error and log each pass's mode once, not per frame (no
-    case changes it mid-run). game and composite say whether it takes
-    the HDR game pass and composite; None checks neither way."""
+    no validation error or warning and log each pass's mode once, not
+    per frame (no case changes it mid-run). game and composite say
+    whether it takes the HDR game pass and composite; None checks
+    neither way."""
     text = log_text(d)
     errors = []
     swapchain = 'scRGB' if surface == 'scrgb' else 'HDR10'
     if XVFB and 'fake-hdr: %s swapchain' % swapchain not in text:
         errors.append('no %s swapchain was created (fell back to SDR?)'
                       % swapchain)
-    vuids = {}
-    for line in text.splitlines():
-        if 'Validation Error' in line:
-            m = re.search(r'\[ (\S+) \]', line)
-            vuid = m.group(1) if m else line.strip()[:200]
-            vuids[vuid] = vuids.get(vuid, 0) + 1
-    if vuids:
-        errors.append('%d validation error(s)' % sum(vuids.values()))
-        errors += ['  %s x%d' % (v, vuids[v]) for v in sorted(vuids)]
+    errors += validation_errors(text)
     for line, want, what in ((GAME_PASS, game, 'game pass'),
                              (COMPOSITE_PASS, composite, 'composite')):
         if want is not None and (line in text) != want:
@@ -1854,8 +3409,9 @@ def x11_lib():
     return x11
 
 
-def screen2_window(x11, dpy):
-    """Screen 2's window on dpy, None when it has none."""
+def screen2_window(x11, dpy, title=SCREEN2_WINDOW):
+    """The window named title on dpy (screen 2's by default), None when
+    it has none."""
     unused, kids = ctypes.c_ulong(), ctypes.POINTER(ctypes.c_ulong)()
     count, win = ctypes.c_uint(), None
     if x11.XQueryTree(dpy, x11.XDefaultRootWindow(dpy),
@@ -1864,7 +3420,7 @@ def screen2_window(x11, dpy):
         for i in range(count.value):
             name = ctypes.c_char_p()
             if x11.XFetchName(dpy, kids[i], ctypes.byref(name)):
-                if name.value == SCREEN2_WINDOW:
+                if name.value == title:
                     win = kids[i]
                 x11.XFree(name)
         if kids:
@@ -1872,43 +3428,44 @@ def screen2_window(x11, dpy):
     return win
 
 
-def window_errors(display, points, paper_white=203.0):
-    """Points (x, y, colour) on screen 2's window on the depth-30 Xvfb
-    display, read as the 10-bit codes its swapchain wrote there: each
-    colour is wanted PQ-encoded at paper_white nits, or as sRGB codes
-    for a point (x, y, colour, 'sdr')."""
+def window_errors(display, points, paper_white=203.0,
+                  title=SCREEN2_WINDOW):
+    """Points (x, y, colour) on the window named title on the depth-30
+    Xvfb display, read as the 10-bit codes its swapchain wrote there:
+    each colour is wanted PQ-encoded at paper_white nits, or as sRGB
+    codes for a point (x, y, colour, 'sdr')."""
     x11 = x11_lib()
+    what = '"%s"' % title.decode()
     dpy = x11.XOpenDisplay(display.encode())
     if not dpy:
-        return ["can't open %s for screen 2's window" % display]
+        return ["can't open %s for %s" % (display, what)]
     errors = []
     try:
-        win = screen2_window(x11, dpy)
+        win = screen2_window(x11, dpy, title)
         if win is None:
-            return ['no window named "%s"' % SCREEN2_WINDOW.decode()]
+            return ['no window named %s' % what]
         for point in points:
             x, y, colour = point[:3]
             # AllPlanes, ZPixmap
             img = x11.XGetImage(dpy, win, x, y, 1, 1,
                                 ctypes.c_ulong(-1).value, 2)
             if not img:
-                errors.append("screen 2's window has no pixel at (%d,%d)"
-                              % (x, y))
+                errors.append('%s has no pixel at (%d,%d)' % (what, x, y))
                 continue
             px = x11.XGetPixel(img, 0, 0)
             masks = (img.contents.red_mask, img.contents.green_mask,
                      img.contents.blue_mask)
             x11.XDestroyImage(img)
             if not all(masks) or any(m // (m & -m) != 1023 for m in masks):
-                return errors + ["screen 2's window is not 10-bit"]
+                return errors + ['%s is not 10-bit' % what]
             got = tuple((px & m) // (m & -m) for m in masks)
             if point[3:] == ('sdr',):
                 want = tuple(int(c * 1023 / 255.0 + 0.5) for c in colour)
             else:
                 want = srgb8_to_pq10(colour, paper_white)
             if any(abs(g - e) > WINDOW_TOLERANCE for g, e in zip(got, want)):
-                errors.append("screen 2's window (%d,%d) got codes %s want %s"
-                              % (x, y, got, want))
+                errors.append('%s (%d,%d) got codes %s want %s'
+                              % (what, x, y, got, want))
     finally:
         x11.XCloseDisplay(dpy)
     return errors
@@ -2053,6 +3610,29 @@ def xvfb_monitors(display, monitors):
         x11.XCloseDisplay(dpy)
 
 
+def screen_window_shots(d, env):
+    """Each screen's own window on the case's Xvfb, as import reads it,
+    in d/window-N.png, and the window tree in d/xwininfo.txt."""
+    try:
+        tree = subprocess.run(['xwininfo', '-root', '-tree'], env=env,
+                              stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL,
+                              universal_newlines=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        tree = ''
+    with open(os.path.join(d, 'xwininfo.txt'), 'w') as f:
+        f.write(tree)
+    for i, wid in enumerate(SCREEN_WINDOW_RE.findall(tree)):
+        try:
+            subprocess.run(['import', '-display', env['DISPLAY'], '-window',
+                            wid, 'PNG24:' + os.path.join(
+                                d, 'window-%d.png' % i)],
+                           stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=20)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
 # Rounds of screenshots a pointer case takes before it gives up on the
 # cursor showing where its check wants it.
 POINTER_ROUNDS = 5
@@ -2176,7 +3756,9 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
              opts=None, args=(), gpu=None, pointer=(), env_extra=None,
              pointer_check=None, raw=False, passes=None, after=None,
              window=(), surface=None, window_white=203.0, monitors=None,
-             flips=(), shown=(), moves=()):
+             flips=(), shown=(), moves=(), until=None, aim=(), aimed=None,
+             files=None, screens=None, screenshot=True, window_shots=False,
+             window_title=SCREEN2_WINDOW, cmds=(), window_wait=None):
     """gpu, a list, gets RetroArch's GPU memory in MiB sampled while it
     settles. pointer, window points, has the menu open with the pointer
     at each in turn, in d/pointer-N.png; pointer_check(d) gives the
@@ -2187,15 +3769,28 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
     points as read_png() does, and passes, (game, composite), are what
     hdr_errors() checks; hdr_passes() gives them by default, and surface
     is the main window's for it. The screenshot waits for the log line
-    after, when given. window, points on screen 2's window, are checked
-    by window_errors() at paper white window_white on Xvfb, with
+    after, when given. window, points on the window_title window, are
+    checked by window_errors() at paper white window_white on Xvfb, with
     RetroArch still up, once the window has presented. On Xvfb,
     monitors, (name, x) each, split the screen into those RandR monitors
     before RetroArch starts, and screen 2's window must be on the one
     its video_screen2_display names. moves are made on Xvfb as
     move_errors() has them, after the line after; flips are pressed in
     the menu as flip_errors() has them, and then shown read as
-    shown_errors() has them."""
+    shown_errors() has them. until, a regex, keeps the case running
+    until the logs have it. aim, window points, has the pointer at each
+    in turn with the menu closed, until the core logs a light gun line
+    after the move; aimed, a list, gets for each move made how many
+    light gun lines the core had logged before it. files, {path under
+    the case directory: text}, are there when it starts. screens, given,
+    is the SCREENS bit every status must have. screenshot False takes
+    none: the statuses alone are checked. window_shots True takes the
+    screens' own windows on Xvfb as screen_window_shots() does, before
+    the screenshot, and with window_wait(d) given takes them again until
+    it is true, for at most 20 s. cmds, commands, are sent once it has
+    settled, a SET_SHADER, and a SHADER_TOGGLE where the driver logs it,
+    waited on until SHADER_APPLIED_RE logs, any other given 3 s; a tuple
+    of them is sent BURST_GAP apart, its last waited on so."""
     name, mapopt, settings, points = case
     hdr = HDR and driver == 'vulkan'
     d = case_dir(root, driver, name, hw)
@@ -2211,6 +3806,10 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
         f.write('video_views_test_hw = "%s"\n' % hw)
         for k in sorted(opts or {}):
             f.write('%s = "%s"\n' % (k, opts[k]))
+    for path in sorted(files or {}):
+        os.makedirs(os.path.dirname(os.path.join(d, path)), exist_ok=True)
+        with open(os.path.join(d, path), 'w', newline='') as f:
+            f.write(files[path])
 
     # gamescope runs under isolated_env() below, so it can't probe the
     # desktop's display, bus or PipeWire. RetroArch, run as its child,
@@ -2219,7 +3818,7 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
     # RetroArch's Wayland at a socket that does not exist (unset,
     # libwayland falls back to wayland-0).
     helper = ''
-    if pointer:
+    if pointer or aim:
         helper = ' %s %s --pointer %s &' % (
             shlex.quote(sys.executable),
             shlex.quote(os.path.abspath(__file__)), shlex.quote(d))
@@ -2280,7 +3879,7 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
     log = open(os.path.join(d, 'run.log'), 'w')
     p = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
                          env=env, start_new_session=True)
-    shot, window_got, flipped = None, [], []
+    shot, window_got, flipped, unlogged = None, [], [], []
     try:
         if not wait_for_views(p, d):
             startup_stack(p, d)
@@ -2294,6 +3893,19 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
             flipped += flip_errors(port, d, flips)
         if shown:
             flipped += shown_errors(port, d, shown)
+        if until and wait_for_views(p, d, 20, until):
+            # The frames after the line take up what it logged.
+            time.sleep(SETTLE)
+        for i, point in enumerate(aim):
+            before = len(GUN_RE.findall(log_text(d)))
+            if not move_pointer(d, i, point):
+                break
+            aimed.append(before)
+            # A slow frame logs late: the next move counts after it.
+            deadline = time.time() + 10
+            while (len(GUN_RE.findall(log_text(d))) <= before
+                   and time.time() < deadline and p.poll() is None):
+                time.sleep(0.2)
         settle = time.time() + 5
         while gpu is not None and time.time() < settle:
             time.sleep(0.5)
@@ -2301,6 +3913,26 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
             mib = gpu_mib(pid) if pid else None
             if mib is not None:
                 gpu.append(mib)
+        for c in cmds:
+            for b in c[:-1] if isinstance(c, tuple) else ():
+                send(b, port)
+                time.sleep(BURST_GAP)
+            c = c[-1] if isinstance(c, tuple) else c
+            applied = len(SHADER_APPLIED_RE.findall(log_text(d)))
+            send(c, port)
+            if not (c.startswith('SET_SHADER ')
+                    or c == 'SHADER_TOGGLE'
+                    and driver not in FAST_TOGGLE_DRIVERS):
+                time.sleep(3)
+            elif not wait_matched(p, d, SHADER_APPLIED_RE, applied + 1):
+                unlogged.append('%s never logged /%s/'
+                                % (c, SHADER_APPLIED_RE.pattern))
+        if window_shots and XVFB:
+            screen_window_shots(d, env)
+            deadline = time.monotonic() + 20
+            while (window_wait and not window_wait(d) and p.poll() is None
+                   and time.monotonic() < deadline):
+                screen_window_shots(d, env)
         if pointer:
             send('MENU_TOGGLE', port)
             time.sleep(3)
@@ -2321,10 +3953,10 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
             send('MENU_TOGGLE', port)
             time.sleep(3)
             shot = gamescope_shot(d, env)
-        else:
+        elif screenshot:
             send('SCREENSHOT', port)
         deadline = time.time() + 10
-        while time.time() < deadline and not shot:
+        while screenshot and time.time() < deadline and not shot:
             time.sleep(0.05)
             pngs = [x for x in os.listdir(os.path.join(d, 'shots'))
                     if x.endswith('.png')]
@@ -2339,7 +3971,7 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
                               "within 20 s" % WINDOW_PRESENTED]
             else:
                 window_got = window_errors(env['DISPLAY'], window,
-                                           window_white)
+                                           window_white, window_title)
         elif window:
             print('[e2e] %s: window points not checked' % name, flush=True)
         on = [x for n, x in monitors or ()
@@ -2352,7 +3984,7 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
         except subprocess.TimeoutExpired:
             pass
     finally:
-        if pointer:
+        if pointer or aim:
             open(os.path.join(d, 'pointer.quit'), 'w').close()
         if p.poll() is None:
             os.killpg(p.pid, signal.SIGTERM)
@@ -2378,10 +4010,15 @@ def run_case(retroarch, root, driver, case, hw='off', menu=False,
         if os.path.basename(runtime_dir).startswith('ra-e2e-'):
             shutil.rmtree(runtime_dir, ignore_errors=True)
 
-    errors = status_errors(d, driver, settings) + window_got + flipped
+    errors = status_errors(d, driver, settings, screens) + window_got \
+        + flipped + unlogged
     if hdr:
         errors += hdr_errors(d, *(passes or hdr_passes(name)),
                              surface=surface)
+    elif driver == 'vulkan':
+        errors += validation_errors(log_text(d))
+    if not screenshot:
+        return errors
     if not shot:
         return errors + ['no screenshot (see %s)'
                          % os.path.join(d, 'run.log')]
@@ -2587,6 +4224,25 @@ def max_rgb_p99(rows, bpp):
     return 0
 
 
+def menu_diff(ref, shot):
+    """How many pixels of two menu screenshots, as read_png() gives
+    them, differ."""
+    w, h, bpp, rows_a = ref
+    sw, sh, sbpp, rows_b = shot
+    if (sw, sh) != (w, h):
+        return w * h
+    diff = 0
+    for y in range(h):
+        if rows_b[y] == rows_a[y] and sbpp == bpp:
+            continue
+        for x in range(w):
+            a = rows_a[y][x * bpp:x * bpp + 3]
+            b = rows_b[y][x * sbpp:x * sbpp + 3]
+            if any(abs(p - q) > TOLERANCE for p, q in zip(a, b)):
+                diff += 1
+    return diff
+
+
 def run_menu_case(retroarch, root, driver, case, brightness=False):
     """The case with the menu open in each of its stereo modes; each
     mode's screen must match the first's, or with brightness be as
@@ -2614,17 +4270,8 @@ def run_menu_case(retroarch, root, driver, case, brightness=False):
                 errors.append('stereo mode %s: menu brightness %d, mode '
                               '%s has %d' % (mode, p99, modes[0], ref))
         return errors
-    w, h, bpp, ref = images[0]
-    for mode, (_, _, mbpp, rows) in zip(modes[1:], images[1:]):
-        diff = 0
-        for y in range(h):
-            if rows[y] == ref[y] and mbpp == bpp:
-                continue
-            for x in range(w):
-                a = ref[y][x * bpp:x * bpp + 3]
-                b = rows[y][x * mbpp:x * mbpp + 3]
-                if any(abs(p - q) > TOLERANCE for p, q in zip(a, b)):
-                    diff += 1
+    for mode, image in zip(modes[1:], images[1:]):
+        diff = menu_diff(images[0], image)
         if diff > MENU_DIFF_MAX:
             errors.append('stereo mode %s: %d pixels differ from mode %s'
                           % (mode, diff, modes[0]))
@@ -2661,7 +4308,8 @@ def run_hdr_case(retroarch, root, driver, case):
               % name, flush=True)
     errors = run_case(retroarch, root, driver,
                       (name, mapopt, settings, points), menu=menu,
-                      args=args, env_extra=extra.get('env'),
+                      opts=extra.get('opts'), args=args,
+                      env_extra=extra.get('env'),
                       raw=extra.get('raw', False),
                       passes=(extra.get('game', True),
                               extra.get('composite', menu)),
@@ -2673,7 +4321,9 @@ def run_hdr_case(retroarch, root, driver, case):
                       monitors=extra.get('monitors'),
                       flips=extra.get('flips', ()),
                       shown=extra.get('shown', ()),
-                      moves=extra.get('moves', ()))
+                      moves=extra.get('moves', ()),
+                      window_title=extra.get('window_title', SCREEN2_WINDOW),
+                      files=extra.get('files'))
     text, at = log_text(case_dir(root, driver, name)), 0
     for line in lines:
         at = text.find(line, at)
@@ -2685,6 +4335,9 @@ def run_hdr_case(retroarch, root, driver, case):
     errors += ['"%s" in the log' % line for line in absent if line in text]
     if 'chained' in extra and XVFB:
         errors += chain_errors(text, extra['chained'])
+    if 'left_out' in extra:
+        errors += left_out_errors(case_dir(root, driver, name),
+                                  extra['left_out'])
     return errors
 
 
@@ -2846,6 +4499,563 @@ def run_memory_case(retroarch, root, driver, case):
         errors.append('GPU memory peaked at %d MiB, limit %d'
                       % (peak, limit))
     return errors, peak
+
+
+def run_screens_rules_case(retroarch, root, driver):
+    """The rules cases: which maps the frontend accepts and the screens
+    it leaves out of each, the screens it logs for the full map, and
+    GET_VIDEO_SCREEN_BUFFER known, lending on IMAGES_DRIVERS only."""
+    images = 1 if driver in IMAGES_DRIVERS else 0
+    case = ('screens-rules', 'ds', {'video_stereo_mode': '0'}, [])
+    errors = run_case(retroarch, root, driver, case,
+                      opts={'video_views_test_screens': 'rules'},
+                      until=SCREENS_FULL_RE)
+    text = log_text(case_dir(root, driver, case[0]))
+    logged = {}
+    for name, accepted, left_out in SCREENS_CASE_RE.findall(text):
+        logged.setdefault(name, []).append(
+            (int(accepted), int(left_out, 16)))
+    for name, accepted, left_out in SCREENS_RULES:
+        if left_out is None:
+            left_out = 0 if images else 0x4
+        elif left_out == 'sentinel':
+            left_out = SCREENS_SENTINEL
+        if name not in logged:
+            errors.append('case %s not logged' % name)
+        elif any(a != (accepted, left_out) for a in logged[name]):
+            errors.append(
+                'case %s accepted, left_out=%s, want %d, 0x%x'
+                % (name, ['%d, 0x%x' % a for a in logged[name]],
+                   accepted, left_out))
+    known = set(rule[0] for rule in SCREENS_RULES)
+    for name in sorted(set(logged) - known):
+        errors.append('case %s not in SCREENS_RULES' % name)
+    layers = [(int(n), int(b)) for n, b in SCREENS_LAYER_RE.findall(text)]
+    if not any(layers[i:i + 5] == SCREENS_LAYER_STYLES
+               for i in range(len(layers))):
+        errors.append('layer lines %s, want %s among them'
+                      % (layers, SCREENS_LAYER_STYLES))
+    answers = set(SCREEN_BUFFER_RE.findall(text))
+    if answers != {str(images)}:
+        errors.append('screen_buffer=%s, want %d' % (sorted(answers), images))
+    lines = SCREEN_LOG_RE.findall(text)[-3:]
+    if lines != SCREENS_FULL_LOG:
+        errors.append('the last screen lines are %s, want %s'
+                      % (lines, SCREENS_FULL_LOG))
+    if SCREEN_BUFFER_UNSUPPORTED_RE.search(text):
+        errors.append('GET_VIDEO_SCREEN_BUFFER logged as unsupported')
+    return errors
+
+
+def run_screens_aim_case(retroarch, root, driver, case):
+    """The light gun aimed at the bottom screen's centre with the menu
+    closed: on that screen only when it takes input."""
+    name, mode, lands, points, extra = case
+    extra = dict(extra)
+    aim = extra.pop('aim', SCREENS_AIM)
+    aimed = []
+    errors = run_case(retroarch, root, driver,
+                      (name, 'ds', SCREENS_AIM_SETTINGS, points),
+                      opts={'video_views_test_screens': mode},
+                      aim=aim, aimed=aimed, **extra)
+    guns = GUN_RE.findall(log_text(case_dir(root, driver, name)))
+    if len(aimed) < len(aim):
+        return errors + ['the pointer did not move']
+    if len(guns) <= aimed[-1]:
+        return errors + ['no light gun line after the aim at the bottom '
+                         'screen']
+    gun = guns[aimed[-1]]
+    offscreen, px, py = int(gun[2]), int(gun[4]), int(gun[5])
+    if lands == 'bottom' and not 192 <= py < 384:
+        errors.append('the gun at the bottom screen has packed y %d, '
+                      'want 192 to 383' % py)
+    if lands == 'top' and (offscreen or not 0 <= py < 192):
+        errors.append('the gun at the bottom screen is at packed '
+                      '(%d, %d) offscreen=%d, want y below 192 on-screen'
+                      % (px, py, offscreen))
+    # Off-screen, or at the top screen's right edge; not at its centre,
+    # where the first aim's line is.
+    if lands is None and not (offscreen or px >= 250):
+        errors.append('the gun at the bottom screen is at packed '
+                      '(%d, %d), want x 250 or more, or off-screen'
+                      % (px, py))
+    return errors
+
+
+def run_screens_show_case(retroarch, root, driver, case, screens=None):
+    """A screens draw or state case: the window's points, each file the
+    case started with left as it was, or as 'files_after' has it, and
+    screens as run_case() has it."""
+    name, mode, points, extra = case
+    extra = dict(extra)
+    files_after = extra.pop('files_after', {})
+    solid = extra.pop('solid', points)
+    if driver not in OPACITY_DRIVERS:
+        points = solid
+    mapopt = extra.pop('map', 'ds')
+    settings = dict(SCREENS_AIM_SETTINGS, **extra.pop('settings', {}))
+    opts = dict(extra.pop('opts', {}), video_views_test_screens=mode)
+    errors = run_case(retroarch, root, driver,
+                      (name, mapopt, settings, points), opts=opts,
+                      screens=screens, **extra)
+    d = case_dir(root, driver, name, extra.get('hw', 'off'))
+    for path in sorted(extra.get('files', {})):
+        want = files_after.get(path, extra['files'][path])
+        try:
+            with open(os.path.join(d, path), newline='') as f:
+                found = f.read()
+        except OSError:
+            found = None
+        if found != want:
+            errors.append('%s is %r after the run, want %r'
+                          % (path, found, want))
+    return errors
+
+
+def screen_linear_files(driver):
+    """SCREENS_PRESETS[driver] sampling linear in every pass, and its
+    shader, as run_case()'s files: a preset nearest would change."""
+    name = SCREENS_PRESETS[driver]
+    with open(os.path.join(HERE, name), newline='') as f:
+        text = f.read()
+    files = {os.path.join('linear', name):
+             re.sub(r'(filter_linear\d+ = )false', r'\1true', text)}
+    for shader in re.findall(r'^shader\d+ = (\S+)$', text, re.M):
+        with open(os.path.join(HERE, shader), newline='') as f:
+            files[os.path.join('linear', shader)] = f.read()
+    return files
+
+
+def run_errors(rows, bpp, runs, blended, tolerance=TOLERANCE):
+    """The errors of @runs: with @blended each must have a pixel of
+    neither colour, without it none may and each colour must be there,
+    so an undrawn screen's black is not taken for one."""
+    errors = []
+    for x0, x1, y, a, b in runs:
+        pixels = [tuple(rows[y][x * bpp:x * bpp + 3]) for x in range(x0, x1)]
+        has = [[all(abs(g - e) <= tolerance for g, e in zip(p, c))
+                for c in (a, b)] for p in pixels]
+        odd = [x0 + i for i, h in enumerate(has) if not any(h)]
+        if blended and not odd:
+            errors.append('(%d-%d,%d) has only %s and %s, want a blend'
+                          % (x0, x1 - 1, y, a, b))
+        elif not blended and odd:
+            errors.append('(%d,%d) got %s, want %s or %s'
+                          % (odd[0], y, pixels[odd[0] - x0], a, b))
+        elif not blended:
+            errors += ['(%d-%d,%d) has no %s' % (x0, x1 - 1, y, c)
+                       for i, c in enumerate((a, b))
+                       if not any(h[i] for h in has)]
+    return errors
+
+
+def rect_errors(rows, bpp, rects, tolerance=TOLERANCE):
+    """The errors of @rects, (x, y, w, h, colour) each: the run of the
+    colour through the rectangle's centre, across and down, must end at
+    its edges, give or take a pixel."""
+    errors = []
+    for x, y, w, h, colour in rects:
+        def has(px, py, colour=colour):
+            p = rows[py][px * bpp:px * bpp + 3]
+            return all(abs(g - e) <= tolerance for g, e in zip(p, colour))
+        cx, cy = x + w // 2, y + h // 2
+        if not has(cx, cy):
+            errors.append('(%d,%d) got %s, want %s'
+                          % (cx, cy, tuple(rows[cy][cx * bpp:cx * bpp + 3]),
+                             colour))
+            continue
+        x0, x1, y0, y1 = cx, cx, cy, cy
+        while x0 > 0 and has(x0 - 1, cy):
+            x0 -= 1
+        while x1 < W - 1 and has(x1 + 1, cy):
+            x1 += 1
+        while y0 > 0 and has(cx, y0 - 1):
+            y0 -= 1
+        while y1 < H - 1 and has(cx, y1 + 1):
+            y1 += 1
+        got = (x0, y0, x1 + 1 - x0, y1 + 1 - y0)
+        if any(abs(g - e) > 1 for g, e in zip(got, (x, y, w, h))):
+            errors.append('%s at (%d,%d %dx%d), want (%d,%d %dx%d)'
+                          % ((colour,) + got + (x, y, w, h)))
+    return errors
+
+
+def run_screen_shader_case(retroarch, root, driver, case):
+    """A SCREEN_NONE_CASES, SCREEN_FILTER_CASES or SCREEN_INTEGER_CASES
+    entry: as run_screens_show_case() has it, with its preset, toggle,
+    runs and rectangles."""
+    name, mode, points, extra = case
+    extra = dict(extra)
+    preset = extra.pop('preset', False)
+    hard = extra.pop('hard', ())
+    blended = extra.pop('blended', ())
+    rects = extra.pop('rects', ())
+    window = extra.pop('window', None)
+    direct = extra.pop('direct', None)
+    unlogged = extra.pop('unlogged', None)
+    most = extra.pop('most', None)
+    until = extra.get('until')
+    extra.pop('drivers', None)
+    d = case_dir(root, driver, name, extra.get('hw', 'off'))
+    settings = dict(extra.get('settings', {}))
+    if preset:
+        path = os.path.join(HERE, SCREENS_PRESETS[driver])
+        if preset not in (True, 'linear'):
+            path = (os.path.join(HERE, SCREEN_HISTORY_PRESETS[driver])
+                    if driver in SCREEN_HISTORY_PRESETS
+                    and preset == HISTORY_PRESET else preset)
+        elif preset == 'linear':
+            files = screen_linear_files(driver)
+            extra['files'] = dict(extra.get('files', {}), **files)
+            path = os.path.join(d, 'linear', SCREENS_PRESETS[driver])
+        settings.setdefault('video_shader_enable', 'true')
+        extra['args'] = ('--set-shader=' + path,)
+    extra['settings'] = settings
+    toggles = ('SHADER_TOGGLE',) * extra.pop('toggle', 0)
+    extra['cmds'] = ((toggles,) if toggles and extra.pop('burst', False)
+                     else toggles)
+    extra['window_shots'] = window is not None
+    if window is not None and window.get('wait'):
+        extra['window_wait'] = lambda d: not window_run_errors(d, window)
+    errors = run_screens_show_case(retroarch, root, driver,
+                                   (name, mode, points, extra))
+    if direct is WINDOW_DIRECT_RE and driver not in WINDOW_DIRECT_DRIVERS:
+        direct = None
+    if direct and not direct_drawn(d, direct):
+        errors.append('never logged /%s/' % direct.pattern)
+    if unlogged and direct_drawn(d, unlogged):
+        errors.append('logged /%s/' % unlogged.pattern)
+    if most and not 0 < len(most[0].findall(log_text(d))) <= most[1]:
+        errors.append('%d lines /%s/, want 1 to %d'
+                      % (len(most[0].findall(log_text(d))), most[0].pattern,
+                         most[1]))
+    if until and not direct_drawn(d, until):
+        errors.append('never logged /%s/' % until.pattern)
+    if name in SCREEN_MIXED_CASES and driver in WRITE_SW_VIEWS \
+            and direct_drawn(d, WRITE_SW_RE):
+        errors.append('views written straight in beside views drawn '
+                      'straight from the frame')
+    if name in SCREEN_OWN_WINDOW_CASES \
+            and driver in SCREEN_OWN_WINDOW_DRIVERS:
+        for text in log_text(d).split('[Video] Set video size to:'):
+            written = WRITE_SW_RE.search(text)
+            built = SCREEN_A_BUILT_RE.search(text)
+            if written and (not built or written.start() < built.start()):
+                errors.append('views written straight in before the '
+                              'window\'s own chain was built')
+                break
+    if window is not None and HDR and driver == 'vulkan':
+        print('[e2e] %s: window runs not checked under HDR10' % name,
+              flush=True)
+    elif window is not None:
+        errors += window_run_errors(d, window)
+    shots = sorted(x for x in os.listdir(os.path.join(d, 'shots'))
+                   if x.endswith('.png'))
+    if shots:
+        shot = os.path.join(d, 'shots', shots[0])
+        w, h, bpp, rows = read_png(shot)
+        # A PQ screenshot decoded back to SDR, as run_case() reads it
+        tolerance = HDR_TOLERANCE if png_depth(shot) == 16 else TOLERANCE
+        if (w, h) == (W, H):
+            errors += run_errors(rows, bpp, hard, False, tolerance)
+            errors += run_errors(rows, bpp, blended, True, tolerance)
+            errors += rect_errors(rows, bpp, rects, tolerance)
+    return errors
+
+
+def screen_own_paths(driver):
+    """The paths SCREEN_OWN cases name: {main}, the driver's
+    SCREENS_PRESETS preset, {screen_a} and {screen_b} in its language,
+    {screen_a_slang} and {missing}, a file of that language that is not
+    there, {screen_lut}, {screen_feedback}, which reads its own feedback,
+    {screen_sensor}, which reads the accelerometer,
+    {screen_once}, green where it ran a frame before, else red,
+    {screen_size}, green where it draws at its OutputSize,
+    {screen_size_ubo}, screen_size with the sizes in its UBO,
+    {screen_subframe}, which reads its sub-frames, {screen_history}, which keeps history, {screen_history_unspec}, gl's
+    screen_history with no filter set, {screen_aspect}, which shows
+    OriginalAspect, {screen_alias}, whose passes
+    share an alias, {screen_dup}, whose passes declare a parameter two
+    ways, {hdr10_pass}, a slang file that writes HDR10, and
+    the slang files {screen_long}, 33 passes of screen_a, {screen_long_a}
+    and {screen_long_b}, 17 each, sampled two ways, and {screen_b_scaled},
+    screen_b drawn at the game's size, {screen_b_edge}, gl's screen_b
+    clamped to its edge, and {screen_b_linear} and {screen_b_nearest},
+    screen_b with its pass's filter set."""
+    ext = os.path.splitext(SCREENS_PRESETS[driver])[1]
+    return {'main': os.path.join(HERE, SCREENS_PRESETS[driver]),
+            'screen_a': os.path.join(HERE, 'screen_a' + ext),
+            'screen_b': os.path.join(HERE, 'screen_b' + ext),
+            'screen_b_edge': os.path.join(HERE, 'screen_b_edge.glslp'),
+            'screen_b_linear': os.path.join(HERE, 'screen_b_linear' + ext),
+            'screen_b_nearest': os.path.join(HERE, 'screen_b_nearest' + ext),
+            'screen_a_slang': os.path.join(HERE, 'screen_a.slangp'),
+            'screen_lut': os.path.join(HERE, 'screen_lut' + ext),
+            'screen_feedback': os.path.join(HERE, 'screen_feedback' + ext),
+            'screen_sensor': os.path.join(HERE, 'screen_sensor.slangp'),
+            'screen_once': os.path.join(HERE, 'screen_once.slangp'),
+            'screen_size': os.path.join(HERE, 'screen_size.slangp'),
+            'screen_size_ubo': os.path.join(HERE, 'screen_size_ubo.slangp'),
+            'screen_subframe': os.path.join(HERE, 'screen_subframe.slangp'),
+            'screen_history': os.path.join(HERE, 'screen_history' + ext),
+            'screen_history_unspec': os.path.join(
+                HERE, 'screen_history_unspec.glslp'),
+            'screen_aspect': os.path.join(HERE, 'screen_aspect' + ext),
+            'screen_alias': os.path.join(HERE, 'screen_alias' + ext),
+            'screen_dup': os.path.join(HERE, 'screen_dup.slangp'),
+            'hdr10_pass': os.path.join(HERE, 'hdr10_pass.slangp'),
+            'screen_long': os.path.join(HERE, 'screen_long.slangp'),
+            'screen_long_a': os.path.join(HERE, 'screen_long_a.slangp'),
+            'screen_long_b': os.path.join(HERE, 'screen_long_b.slangp'),
+            'screen_b_scaled': os.path.join(HERE, 'screen_b_scaled.slangp'),
+            'missing': os.path.join(HERE, 'missing' + ext)}
+
+
+def run_screen_own_case(retroarch, root, driver, case, image=False):
+    """A SCREEN_OWN case, its paths screen_own_paths()' for the driver,
+    as run_screen_shader_case() has it, or with image as
+    run_screens_image_case() does, and the lines 'logged' asks for."""
+    name, mode, points, extra = case
+    extra = dict(extra)
+    logged = extra.pop('logged', None)
+    loads = extra.pop('loads', None)
+    loads_cloned = extra.pop('loads_cloned', loads)
+    cloned = extra.pop('until_cloned', None)
+    if driver in SCREEN_OWN_CLONE_DRIVERS:
+        loads = loads_cloned
+    if cloned and driver in SCREEN_OWN_CLONE_DRIVERS:
+        extra['until'] = cloned
+    paths = screen_own_paths(driver)
+    named = {k: winpath(v) for k, v in paths.items()}
+    if extra.get('preset') not in (True, 'linear', None):
+        extra['preset'] = extra['preset'].format(**paths)
+    extra['files'] = {path: text.format(**named)
+                      for path, text in extra.get('files', {}).items()}
+    if 'files_after' in extra:
+        extra['files_after'] = {path: text.format(**named) for path, text
+                                in extra['files_after'].items()}
+    if 'cmds' in extra:
+        extra['cmds'] = tuple(c.format(**named) for c in extra['cmds'])
+    if 'args' in extra:
+        extra['args'] = tuple(a.format(**paths) for a in extra['args'])
+    run = run_screens_image_case if image else run_screen_shader_case
+    errors = run(retroarch, root, driver, (name, mode, points, extra))
+    d = case_dir(root, driver, name, extra.get('hw', 'off'))
+    found = len(SCREEN_PRESET_FAILED_RE.findall(log_text(d)))
+    if logged is not None and found != logged:
+        errors.append('%d lines /%s/, want %d'
+                      % (found, SCREEN_PRESET_FAILED_RE.pattern, logged))
+    found = len(SCREEN_A_LOAD_RE.findall(log_text(d)))
+    if loads is not None and found != loads:
+        errors.append('%d lines /%s/, want %d'
+                      % (found, SCREEN_A_LOAD_RE.pattern, loads))
+    return errors
+
+
+def window_runs(runs, w, h):
+    """runs laid out for W x H, in a w x h window: the same picture
+    scaled to its height and centred."""
+    k = float(h) / H
+    dx = (w - W * k) / 2.0
+    return [(int(dx + x0 * k + 0.5), int(dx + x1 * k + 0.5),
+             int(y * k + 0.5), a, b) for x0, x1, y, a, b in runs]
+
+
+def window_run_errors(d, runs):
+    """The errors of the one screen window's shot in d: Bottom alone in
+    it, and runs, a SCREEN_NONE_CASES 'window' entry."""
+    shots = sorted(x for x in os.listdir(d)
+                   if x.startswith('window-') and x.endswith('.png'))
+    if len(shots) != 1:
+        return ['%d screen windows shot, want 1 (see %s)'
+                % (len(shots), os.path.join(d, 'xwininfo.txt'))]
+    w, h, bpp, rows = read_png(os.path.join(d, shots[0]))
+    errors = ['(%d,%d) got %s want %s' % (x, y, got, want)
+              for x, y, want in runs.get('points', SCREEN_WINDOW_POINTS)
+              for got in [tuple(rows[y][x * bpp:x * bpp + 3])]
+              if any(abs(g - e) > TOLERANCE for g, e in zip(got, want))]
+    # Laid out for W x H, which a Wine window's frame takes from
+    if WINE:
+        errors += run_errors(rows, bpp, window_runs(runs.get('hard', ()), w, h),
+                             False)
+        errors += run_errors(rows, bpp,
+                             window_runs(runs.get('blended', ()), w, h), True)
+    elif (w, h) != (W, H):
+        errors.append('shot %dx%d, want %dx%d' % (w, h, W, H))
+    else:
+        errors += run_errors(rows, bpp, runs.get('hard', ()), False)
+        errors += run_errors(rows, bpp, runs.get('blended', ()), True)
+    title = runs.get('title')
+    if title:
+        with open(os.path.join(d, 'xwininfo.txt')) as f:
+            if '"%s"' % title not in f.read():
+                errors.append('not titled "%s"' % title)
+    return ['window ' + e for e in errors]
+
+
+def left_out_errors(d, want):
+    """The screens_left_out values the core logged against want."""
+    found = [int(v, 16) for v in LEFT_OUT_RE.findall(log_text(d))]
+    if found == want:
+        return []
+    return ['left_out logged %s, want %s'
+            % tuple('[%s]' % ', '.join('0x%x' % v for v in values)
+                    for values in (found, want))]
+
+
+def run_screens_layer_case(retroarch, root, driver, case):
+    """A show case with SCREENS in every status, every map accepted and
+    the core's screens_left_out as 'left_out' has it."""
+    name, mode, points, extra = case
+    extra = dict(extra)
+    left_out = extra.pop('left_out')
+    errors = run_screens_show_case(retroarch, root, driver,
+                                   (name, mode, points, extra), 1)
+    d = case_dir(root, driver, name)
+    if any(s[2] != 1 for s in statuses(d)):
+        errors.append('a status with accepted=0')
+    return errors + left_out_errors(d, left_out)
+
+
+def run_screens_image_case(retroarch, root, driver, case, hw='off'):
+    """An image case: the window's points, IMAGES in every status, each
+    picture the core sent taken, through a lend unless it copies, and
+    its blends, number of pictures, preset, until line, screen window
+    and left_out where it has them, and its 'hard' runs as run_errors()
+    has them."""
+    name, mode, points, extra = case
+    extra = dict(extra)
+    until = extra.get('until')
+    preset = extra.pop('preset', False)
+    blends = extra.pop('blends', ())
+    hard = extra.pop('hard', ())
+    handins = extra.pop('handins', None)
+    window = extra.pop('window', None)
+    window_wait = extra.pop('window_wait', False)
+    left_out = extra.pop('left_out', None)
+    extra.pop('drivers', None)
+    extra.pop('hw', None)
+    opts = dict(extra.pop('opts', {}), video_views_test_screens=mode)
+    settings = dict(SCREENS_AIM_SETTINGS, **extra.pop('settings', {}))
+    if 'run_ahead_enabled' in settings and not WINE:
+        # The second instance's copy of the core goes in TMPDIR. Wine
+        # keeps it in its own and fails to start with this one set.
+        extra['env_extra'] = {'TMPDIR': case_dir(root, driver, name, hw)}
+    if window:
+        extra['window_shots'] = True
+        if window_wait:
+            extra['window_wait'] = (
+                lambda d: not screen_window_errors(d, window))
+        if driver in WINDOW_CONTEXTS:
+            settings['video_context_driver'] = WINDOW_CONTEXTS[driver]
+    if preset:
+        settings['video_shader_enable'] = 'true'
+        extra['args'] = ('--set-shader=' + (
+            os.path.join(HERE, SCREENS_PRESETS[driver]) if preset is True
+            else preset),)
+    errors = run_case(retroarch, root, driver,
+                      (name, 'ds', settings, points), hw=hw, opts=opts,
+                      screens=1, **extra)
+    d = case_dir(root, driver, name, hw)
+    text = log_text(d)
+    if until and not until.search(text):
+        errors.append('never logged /%s/' % until.pattern)
+    if (preset and driver in DRIVER_PRESETS
+            and not direct_drawn(d, PRESET_RE)):
+        errors.append('views not drawn through the preset')
+    if preset and direct_drawn(d, DIRECT_RE):
+        errors.append('views drawn straight from the frame')
+    images = [s[4] for s in statuses(d)]
+    if any(i != 1 for i in images):
+        errors.append('status images=%s, want images=1'
+                      % ','.join(str(i) for i in images))
+    if any(s[2] != 1 for s in statuses(d)):
+        errors.append('a status with accepted=0')
+    sent = IMAGE_SENT_RE.findall(text)
+    if not sent:
+        errors.append('no picture sent')
+    refused = [int(s) for s, a in sent if a != '1']
+    if refused:
+        errors.append('%d maps with the picture refused, serials %s'
+                      % (len(refused), sorted(set(refused))))
+    if handins is not None and len(sent) != handins:
+        errors.append('%d pictures sent, want %d' % (len(sent), handins))
+    if opts.get('video_views_test_image') != 'copy' \
+            and IMAGE_NOT_LENT_RE.search(text):
+        errors.append('the picture was not lent')
+    shots = sorted(x for x in os.listdir(os.path.join(d, 'shots'))
+                   if x.endswith('.png'))
+    if blends and shots:
+        w, h, bpp, rows = read_png(os.path.join(d, 'shots', shots[0]))
+        if (w, h) != (W, H):
+            blends = ()
+        for a, b, ca, cb in blends:
+            for x, y in (a, b):
+                got = tuple(rows[y][x * bpp:x * bpp + 3])
+                if any(all(abs(g - e) <= TOLERANCE for g, e in zip(got, c))
+                       for c in (ca, cb)):
+                    errors.append('(%d,%d) got %s, want a blend of %s and '
+                                  '%s' % (x, y, got, ca, cb))
+    if hard and shots:
+        w, h, bpp, rows = read_png(os.path.join(d, 'shots', shots[0]))
+        if (w, h) == (W, H):
+            errors += run_errors(rows, bpp, hard, False)
+    if window:
+        errors += screen_window_errors(d, window)
+    if left_out is not None:
+        errors += left_out_errors(d, left_out)
+    return errors
+
+
+def screen_window_errors(d, colours):
+    """What is wrong with the one screen window's shot in d: the centres
+    of the quadrants of its picture, the box its lit pixels fill, must
+    be in colours."""
+    shots = sorted(x for x in os.listdir(d)
+                   if x.startswith('window-') and x.endswith('.png'))
+    if len(shots) != 1:
+        return ['%d screen windows shot, want 1 (see %s)'
+                % (len(shots), os.path.join(d, 'xwininfo.txt'))]
+    w, h, bpp, rows = read_png(os.path.join(d, shots[0]))
+    lit = [(x, y) for y in range(h) for x in range(w)
+           if any(v > TOLERANCE for v in rows[y][x * bpp:x * bpp + 3])]
+    if not lit:
+        return ['the screen window is black']
+    x0, y0, x1, y1 = box_of(lit)
+    errors = []
+    for x, y, want in image_centres((x0, y0, x1 - x0 + 1, y1 - y0 + 1),
+                                    colours):
+        got = tuple(rows[y][x * bpp:x * bpp + 3])
+        if any(abs(g - e) > TOLERANCE for g, e in zip(got, want)):
+            errors.append('window (%d,%d) got %s want %s'
+                          % (x, y, got, want))
+    return errors
+
+
+def run_screens_menu_case(retroarch, root, driver):
+    """The menu with no screen placed: drawn in the window's left third
+    and in its right one, and the same as over a frame without views."""
+    errors = run_case(retroarch, root, driver, SCREENS_MENU_CASE, menu=True,
+                      opts={'video_views_test_screens': 'none_shown'})
+    errors += run_case(retroarch, root, driver, SCREENS_MENU_REF, menu=True)
+    paths = [os.path.join(case_dir(root, driver, c[0]), 'menu.png')
+             for c in (SCREENS_MENU_CASE, SCREENS_MENU_REF)]
+    if errors or not all(os.path.exists(p) for p in paths):
+        return errors or ['no menu screenshot']
+    try:
+        shot, ref = [read_png(p) for p in paths]
+    except ValueError:
+        return ['no menu screenshot']
+    w, h, bpp, rows = shot
+    diff = menu_diff(ref, shot)
+    if diff > MENU_DIFF_MAX:
+        errors.append('%d pixels differ from the menu without views' % diff)
+    for side, x0 in (('left', 0), ('right', w - w // 3)):
+        if not any(max(rows[y][x * bpp:x * bpp + 3]) > TOLERANCE
+                   for y in range(0, h, 4)
+                   for x in range(x0, x0 + w // 3, 4)):
+            errors.append('nothing drawn in the %s third of the menu' % side)
+    return errors
 
 
 def gamescope_root(x11, dpy):
@@ -3103,6 +5313,62 @@ def driver_jobs(retroarch, root, driver):
         return report('%s/%s-%s' % (driver, case[0], menu), errors), \
             bool(errors)
 
+    def screens_rules():
+        errors = run_screens_rules_case(retroarch, root, driver)
+        return report('%s/screens-rules' % driver, errors), bool(errors)
+
+    def screens_aim(case):
+        errors = run_screens_aim_case(retroarch, root, driver, case)
+        return report('%s/%s' % (driver, case[0]), errors), bool(errors)
+
+    def screens_show(case, screens=None):
+        errors = run_screens_show_case(retroarch, root, driver, case,
+                                       screens)
+        return report('%s/%s' % (driver, case[0]), errors), bool(errors)
+
+    def screens_layer(case):
+        errors = run_screens_layer_case(retroarch, root, driver, case)
+        return report('%s/%s' % (driver, case[0]), errors), bool(errors)
+
+    def screens_status(case):
+        name, settings, whole, args = case
+        errors = run_case(retroarch, root, driver,
+                          (name, 'none', settings, []), args=args,
+                          screens=0 if driver in whole else 1,
+                          screenshot=False)
+        return report('%s/%s' % (driver, name), errors), bool(errors)
+
+    def screens_preset(case):
+        name, mode, points, extra = case
+        preset = os.path.join(HERE, SCREENS_PRESETS[driver])
+        extra = dict(extra, args=('--set-shader=' + preset,))
+        errors = run_screens_show_case(retroarch, root, driver,
+                                       (name, mode, points, extra))
+        d = case_dir(root, driver, name)
+        if driver in DRIVER_PRESETS and not direct_drawn(d, PRESET_RE):
+            errors.append('views not drawn through the preset')
+        if direct_drawn(d, DIRECT_RE):
+            errors.append('views drawn straight from the frame')
+        return report('%s/%s' % (driver, name), errors), bool(errors)
+
+    def screen_shader(case):
+        errors = run_screen_shader_case(retroarch, root, driver, case)
+        return report('%s/%s' % (driver, case[0]), errors), bool(errors)
+
+    def screen_own(case, image=False):
+        errors = run_screen_own_case(retroarch, root, driver, case, image)
+        return report('%s/%s' % (driver, case[0]), errors), bool(errors)
+
+    def screens_image(case, hw):
+        errors = run_screens_image_case(retroarch, root, driver, case, hw)
+        name = case[0] if hw == 'off' else '%s (hw %s)' % (case[0], hw)
+        return report('%s/%s' % (driver, name), errors), bool(errors)
+
+    def screens_menu():
+        errors = run_screens_menu_case(retroarch, root, driver)
+        return report('%s/%s' % (driver, SCREENS_MENU_CASE[0]), errors), \
+            bool(errors)
+
     runs = [(case, 'off') for case in CASES
             if not (driver in WHOLE_ANAGLYPH_DRIVERS and 'anaglyph' in case[0])]
     runs += [(case, hw) for name, hw in HW_CASES.get(driver, [])
@@ -3144,6 +5410,73 @@ def driver_jobs(retroarch, root, driver):
     jobs += [lambda m=m, c=c: pointer(m, c) for m in sorted(POINTER_MENUS)
              for c in POINTER_CASES
              if wanted(c[0]) and driver not in NO_POINTER_DRIVERS]
+    if driver in SCREENS_STATUS_DRIVERS and wanted('screens-rules'):
+        jobs.append(screens_rules)
+    jobs += [lambda c=c: screens_aim(c)
+             for c in (SCREENS_AIM_CASES if driver in SCREENS_DRIVERS
+                       else []) if wanted(c[0])]
+    jobs += [lambda c=c: screens_show(
+                 c, 1 if driver in SCREENS_STATUS_DRIVERS else None)
+             for c in SCREENS_DRAW_CASES
+             if wanted(c[0]) and not (driver in NO_REDRAW_DRIVERS
+                                      and c[0] in SCREENS_NULL_CASES)]
+    if driver == 'xvideo' and wanted(SCREENS_XV_INTERLACED_CASE[0]):
+        jobs.append(lambda: screens_show(SCREENS_XV_INTERLACED_CASE))
+    jobs += [lambda c=c: screens_preset(c)
+             for c in (SCREENS_PRESET_CASES if driver in SCREENS_PRESETS
+                       else [])
+             if wanted(c[0])
+             and c[0] not in SCREENS_PRESET_SOLID.get(driver, ())]
+    jobs += [lambda c=c: screens_show(c)
+             for c in (SCREENS_STATE_CASES if driver in SCREENS_DRIVERS
+                       else []) if wanted(c[0])]
+    jobs += [lambda c=c: screens_layer(c)
+             for c in (SCREENS_LAYER_CASES
+                       if driver in SCREENS_LAYER_DRIVERS else [])
+             + (SCREENS_TURNED_CASES
+                if driver in SCREENS_DRIVERS + ('sdl3',) else [])
+             if wanted(c[0])]
+    if driver in SCREENS_DRIVERS and wanted(SCREENS_MENU_CASE[0]):
+        jobs.append(screens_menu)
+    jobs += [lambda c=c: screen_shader(c)
+             for c in (SCREEN_NONE_CASES
+                       if driver in SCREEN_NONE_DRIVERS else [])
+             + (SCREEN_FILTER_CASES
+                if driver in SCREEN_FILTER_DRIVERS else [])
+             + (SCREEN_INTEGER_CASES
+                if driver in SCREEN_INTEGER_DRIVERS else [])
+             if wanted(c[0]) and driver in c[3].get('drivers', (driver,))
+             and (XVFB or 'window' not in c[3])
+             and not (driver in SCREEN_NO_TOGGLE_DRIVERS
+                      and c[3].get('toggle', 0) % 2)]
+    jobs += [lambda c=c: screen_own(c)
+             for c in (SCREEN_OWN_CASES
+                       if driver in SCREEN_OWN_DRIVERS else [])
+             + (SCREEN_OWN_NONE_CASES
+                if driver in SCREEN_NONE_DRIVERS else [])
+             + (SCREEN_OWN_FILTER_CASES
+                if driver in SCREEN_OWN_FILTER_DRIVERS else [])
+             if wanted(c[0]) and not (driver in SCREEN_OWN_SLANG_DRIVERS
+                                      and c[0] in SCREEN_UNRUN_CASES)
+             and driver in c[3].get('drivers', (driver,))
+             and (XVFB or 'window' not in c[3])]
+    jobs += [lambda c=c: screen_own(c, True)
+             for c in (SCREEN_IMAGE_SHADER_CASES
+                       if driver in SCREEN_IMAGE_SHADER_DRIVERS else [])
+             if wanted(c[0]) and driver in c[3].get('drivers', (driver,))
+             and (XVFB or 'window' not in c[3])]
+    jobs += [lambda c=c, hw=hw: screens_image(c, hw)
+             for c in SCREENS_IMAGE_CASES
+             if driver in c[3].get('drivers', IMAGES_DRIVERS)
+             and wanted(c[0])
+             and (XVFB or 'window' not in c[3])
+             for hw in ([h for h in EXACT_HW[driver] if h != 'off']
+                        if c[3].get('hw') else ['off'])]
+    jobs += [lambda c=c: screens_status(c)
+             for c in (SCREENS_STATUS_CASES
+                       if driver in SCREENS_STATUS_DRIVERS else [])
+             + (SCREENS_GL_STATUS_CASES if driver == 'gl' else [])
+             if wanted(c[0])]
     return jobs
 
 

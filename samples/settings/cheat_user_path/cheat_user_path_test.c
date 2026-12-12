@@ -3,6 +3,7 @@
  * saved without the key whose Cheat Files is a folder of its own,
  * which an override load leaves alone. */
 #include "../../../configuration.c"
+#include "../../../gfx/video_screen_prefs.c"
 #include "../../../libretro-common/compat/fopen_utf8.c"
 #include "../../../libretro-common/compat/compat_strl.c"
 #include "../../../libretro-common/compat/compat_strcasestr.c"

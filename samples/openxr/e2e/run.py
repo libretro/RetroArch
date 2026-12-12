@@ -58,7 +58,8 @@ import zlib
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, '..', '..', '..'))
 sys.path.insert(0, os.path.join(ROOT, 'samples', 'cores', 'video_views', 'e2e'))
-from run import (CORE, free_port, isolated_env, read_png, send,  # noqa: E402
+from run import (CORE, IMAGE_HALF, IMAGE_MIRRORED,  # noqa: E402
+                 IMAGE_QUADRANTS, free_port, isolated_env, read_png, send,
                  write_cfg)
 
 PRESET = os.path.join(HERE, 'output_size.slangp')
@@ -155,6 +156,8 @@ class Result(object):
         self.screen_frames = {}
         self.shot = None
         self.events = []
+        # The settings the case's retroarch.cfg was written with.
+        self.settings = {}
         # What each 'until' step that timed out waited for.
         self.missed = []
         # Why a 'menu' step failed: the case's steps end there, and its
@@ -465,6 +468,7 @@ def run_case(retroarch, root, monado, case, validate):
     env = isolated_env()
     svc = svc_log = log = p = None
     res = Result(d)
+    res.settings = settings
     res.top_px = case.get('top_px', res.top_px)
     res.reinit_grace = case.get('reinit_grace', res.reinit_grace)
     try:
@@ -623,7 +627,8 @@ def last_projection_snap(res):
 
 HMD_RE = re.compile(r'\[video_views\] hmd=(\d) recommended=(\d+)x(\d+)')
 STATUS_RE = re.compile(r'\[video_views\] presents=(\d) stereo=(\d) '
-                       r'accepted=(\d) views=(\d+)')
+                       r'accepted=(\d) views=(\d+) screens=(\d) '
+                       r'images=(\d)')
 EYES_RE = re.compile(r'\[video_views\] vr eyes frame=(\d+) '
                      r'left=([-\d.]+),([-\d.]+),'
                      r'([-\d.]+) right=([-\d.]+),([-\d.]+),([-\d.]+) '
@@ -1807,6 +1812,50 @@ def check_menu_resize(res):
     return errors
 
 
+# The 3ds map's bottom screen OVER the top one's bottom right corner at a
+# quarter of its height: the top's image from 0.8 across and 0.75 down.
+INSET_3DS_IN = ((0.82, 0.875), (0.9, 0.77), (0.9, 0.875))
+INSET_3DS_OUT = ((0.5, 0.5), (0.78, 0.875), (0.9, 0.73))
+INSET_RESIZE = ([('wait', 6), ('script', 'busy new'), ('send', 'MENU_TOGGLE'),
+                 ('wait', 3)] + DISTANCE_NAV
+                + [('mark', 'step')] + STEP_RIGHT
+                + [('mark', 'closed'), ('send', 'MENU_TOGGLE'), ('wait', 3)])
+
+
+def check_menu_resize_inset(res):
+    """Screen Distance stepped while the menu holds the core: the top
+    screen's slot is made again and drawn from the last frame, its mono
+    inset in both eyes."""
+    if 'step' not in res.marks or 'closed' not in res.marks:
+        return ['the run did not step Screen Distance']
+    made, resized = {}, False
+    for slot, size in SLOT_MADE.findall(res.log):
+        resized = resized or (slot == '0' and made.get(slot, size) != size)
+        made[slot] = size
+    errors = [] if resized else ['the top screen\'s slot was not made again']
+    held = [f for f in res.frames if f['snap']
+            and res.marks['step'] * 1e6 < f['t_us'] < res.marks['closed'] * 1e6
+            and any(x['eye'] == 'left' and abs(x['pose'][2] + 1.9) <= POS
+                    for x in quads(f))]
+    if not held:
+        return errors + ['no frame showed the top screen at 1.9 m before '
+                         'the menu closed']
+    fr = held[-1]
+    for eye, around in (('left', RED), ('right', BLUE)):
+        q = [x for x in quads(fr) if x['eye'] == eye]
+        if len(q) != 1:
+            errors.append('n=%d: %d %s-eye quads' % (fr['n'], len(q), eye))
+            continue
+        path = image(res, fr, q[0])
+        for points, want in ((INSET_3DS_OUT, around), (INSET_3DS_IN, YELLOW)):
+            for fx, fy in points:
+                c, _ = colour(path, fx, fy)
+                if not near(c, want):
+                    errors.append('n=%d: the %s eye at %g,%g shows %s, want '
+                                  '%s' % (fr['n'], eye, fx, fy, c, want))
+    return errors
+
+
 def check_recenter(res):
     shown = [f for f in res.frames if quads(f)]
     if not shown:
@@ -2028,12 +2077,14 @@ def check_options_follow(res):
     errors = []
     if '[OpenXR] The headset session ended' not in res.log:
         errors.append('no "[OpenXR] The headset session ended" in the log')
-    seen = re.findall(r'\[video_views\] options display status=(\d+)',
-                      res.log)
-    # Status 7 (HMD) while the headset tracks; 1 only after it ended.
-    if '7' not in seen or '1' not in seen[seen.index('7'):]:
+    raw = re.findall(r'\[video_views\] options display status=(\d+)',
+                     res.log)
+    # 7 (PRESENTS, STEREO, HMD) while the headset tracks; 1 only after it
+    # ended. SCREENS and IMAGES are the driver's.
+    seen = [int(s) & 7 for s in raw]
+    if 7 not in seen or 1 not in seen[seen.index(7):]:
         errors.append('no options display update from status 7 to 1 (2D) '
-                      'after the session ended: %s' % seen)
+                      'after the session ended: %s' % raw)
     return errors
 
 
@@ -4221,6 +4272,464 @@ CUSTOM_CASES = [
 ]
 
 
+# The ds map's screens, each 1.6 m wide, the bottom one under the top.
+DS_SIZE = (1.6, 1.2)
+DS_TOP = (0.0, 0.0, -1.8)
+DS_BOTTOM = (0.0, -1.232, -1.8)
+
+
+def check_screens_mode(blank):
+    """The ds map's screen 1 sent HIDDEN has no quad; sent BLANK (blank)
+    it keeps its quad, whose image is black. Screen 0 is where it is
+    with both shown, in its colour."""
+    def check(res):
+        fr = last_snap(res)
+        if not fr:
+            return no_quads(res)
+        q = [x for x in quads(fr) if not x['flags'] & BLEND]
+        top = [x for x in q if at(x, DS_TOP)]
+        rest = [x for x in q if not at(x, DS_TOP)]
+        errors = []
+        if len(top) != 1 or not sized(top[0], DS_SIZE):
+            errors.append('screen 0: %s, want one quad at %s size %s'
+                          % ([(x['pose'][:3], x['size']) for x in top],
+                             DS_TOP, DS_SIZE))
+        else:
+            c, _ = colour(image(res, fr, top[0]), 0.5, 0.5)
+            if not near(c, GREEN):
+                errors.append('screen 0 shows %s, want %s' % (c, GREEN))
+        if not blank:
+            if rest:
+                errors.append('the hidden screen 1 has a quad: %s'
+                              % [(x['pose'][:3], x['size']) for x in rest])
+            return errors
+        if (len(rest) != 1 or not at(rest[0], DS_BOTTOM)
+                or not sized(rest[0], DS_SIZE)):
+            return errors + ['the blank screen 1: %s, want one quad at %s '
+                             'size %s'
+                             % ([(x['pose'][:3], x['size']) for x in rest],
+                                DS_BOTTOM, DS_SIZE)]
+        # Its centre, and its top-left where a drawn view has its marker.
+        for fx, fy, what in ((0.5, 0.5, 'centre'), (0.01, 0.015, 'top-left')):
+            c, _ = colour(image(res, fr, rest[0]), fx, fy)
+            if not near(c, BLACK):
+                errors.append('the blank screen 1\'s %s shows %s, want black'
+                              % (what, c))
+        return errors
+    return check
+
+
+def check_screens_null(check):
+    """check, for a core that switched its screens on a refresh with NULL
+    data and only repeated after: the last snapshot is seconds later."""
+    def run(res):
+        if '[video_views] screens switched' not in res.log:
+            return ['the core never switched its screens']
+        return check(res)
+    return run
+
+
+# Screen 1 over screen 0's bottom right corner at a quarter of its
+# height: screen 0's image from 0.75 on, both ways. Points either side of
+# its edges, and its centre.
+DS_INSET_IN = ((0.766, 0.875), (0.875, 0.771), (0.875, 0.875))
+DS_INSET_OUT = ((0.5, 0.5), (0.734, 0.875), (0.875, 0.734))
+AIM_DS_INSET = 'aim right 0.2 -0.4 -0.3 0.6 -0.45 -1.8'  # screen 0, 0.875 0.875
+
+
+def check_screens_over(blank, half=False):
+    """The ds map's screen 1 sent OVER screen 0 has no quad: screen 0's
+    image shows it in its corner, black when it is BLANK too, with
+    screen 0 around it, at half opacity over GREEN when half. Screen 0
+    is where it is with both shown."""
+    if half:
+        inset = (0, 128, 0) if blank else (128, 255, 0)
+    else:
+        inset = BLACK if blank else YELLOW
+
+    def check(res):
+        fr = last_snap(res)
+        if not fr:
+            return no_quads(res)
+        q = [x for x in quads(fr) if not x['flags'] & BLEND]
+        top = [x for x in q if at(x, DS_TOP)]
+        rest = [x for x in q if not at(x, DS_TOP)]
+        errors = []
+        if rest:
+            errors.append('the inset screen 1 has a quad: %s'
+                          % [(x['pose'][:3], x['size']) for x in rest])
+        if len(top) != 1 or not sized(top[0], DS_SIZE):
+            return errors + ['screen 0: %s, want one quad at %s size %s'
+                             % ([(x['pose'][:3], x['size']) for x in top],
+                                DS_TOP, DS_SIZE)]
+        path = image(res, fr, top[0])
+        for points, want in ((DS_INSET_OUT, GREEN), (DS_INSET_IN, inset)):
+            for fx, fy in points:
+                c, _ = colour(path, fx, fy)
+                if not near(c, want):
+                    errors.append('screen 0\'s image at %g,%g shows %s, '
+                                  'want %s' % (fx, fy, c, want))
+        return errors
+    return check
+
+
+def check_screens_over_laser(res):
+    """Always: a hand pointing at the inset aims the gun at screen 1, at
+    the centre of its view in the packed frame."""
+    guns = kinds(core_events(res), 'gun')
+    if find(guns, 0, lambda g: not g['offscreen']
+            and packed_at(g, (128, 288))) < 0:
+        return ['the gun never aimed at screen 1 through its inset: %s'
+                % guns[-3:]]
+    return []
+
+
+# The image modes' screen 2, a 48x32 picture: its quadrants' centres, and
+# its rect in Top's image over Top's bottom right corner at a quarter of
+# its height, (x, y, width, height). Top around it: points past its left
+# and top edges, and Top's centre.
+IMAGE_CENTRES = ((0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75))
+DS_IMAGE_INSET = (0.71875, 0.75, 0.28125, 0.25)
+DS_IMAGE_OUT = ((0.5, 0.5), (0.703, 0.875), (0.86, 0.734))
+
+
+def image_status(res, want):
+    status = STATUS_RE.findall(res.log)
+    if not status or status[-1][5] != want:
+        return ['status %s, want images=%s' % (status[-1:], want)]
+    return []
+
+
+def picture_errors(path, rect, colours, what):
+    """The picture's quadrants, each at its centre in rect."""
+    x, y, w, h = rect
+    errors = []
+    for (fx, fy), want in zip(IMAGE_CENTRES, colours):
+        c, _ = colour(path, x + fx * w, y + fy * h)
+        if not near(c, want):
+            errors.append('%s at %g,%g shows %s, want %s'
+                          % (what, fx, fy, c, want))
+    return errors
+
+
+def check_screens_image(colours):
+    """The image modes' screen 2 SHOWN: its own quad beside Top's, whose
+    image is the picture."""
+    def check(res):
+        errors = image_status(res, '1')
+        fr = last_snap(res)
+        if not fr:
+            return errors + no_quads(res)
+        q = [x for x in quads(fr) if not x['flags'] & BLEND]
+        rest = [x for x in q if not sized(x, DS_SIZE)]
+        if len(q) != 2 or len(rest) != 1:
+            return errors + ['want Top\'s quad and screen 2\'s, got %s'
+                             % [(x['pose'][:3], x['size']) for x in q]]
+        return errors + picture_errors(image(res, fr, rest[0]),
+                                       (0.0, 0.0, 1.0, 1.0), colours,
+                                       'screen 2\'s image')
+    return check
+
+
+def check_screens_image_over(colours=IMAGE_QUADRANTS, around=GREEN):
+    """image_over: screen 2 has no quad; Top's image shows the picture in
+    the inset's rect, its quadrants in colours, around around it."""
+    def check(res):
+        errors = image_status(res, '1')
+        fr = last_snap(res)
+        if not fr:
+            return errors + no_quads(res)
+        q = [x for x in quads(fr) if not x['flags'] & BLEND]
+        if len(q) != 1 or not sized(q[0], DS_SIZE):
+            return errors + ['want Top\'s quad alone, got %s'
+                             % [(x['pose'][:3], x['size']) for x in q]]
+        path = image(res, fr, q[0])
+        errors += picture_errors(path, DS_IMAGE_INSET, colours, 'the inset')
+        for fx, fy in DS_IMAGE_OUT:
+            c, _ = colour(path, fx, fy)
+            if not near(c, around):
+                errors.append('Top\'s image at %g,%g shows %s, want %s'
+                              % (fx, fy, c, around))
+        return errors
+    return check
+
+
+def check_screens_image_gl(res):
+    """gl reports FALLBACK while a headset runs: IMAGES reads 0 and no
+    quad shows the picture."""
+    errors = image_status(res, '0')
+    fr = last_snap(res)
+    if not fr:
+        return errors + no_quads(res)
+    for x in quads(fr):
+        if not picture_errors(image(res, fr, x), (0.0, 0.0, 1.0, 1.0),
+                              IMAGE_QUADRANTS, ''):
+            errors.append('the quad at %s shows the picture'
+                          % (x['pose'][:3],))
+    return errors
+
+
+LEFT_OUT_RE = re.compile(r'\[video_views\] left_out=0x([0-9a-f]+)')
+
+
+# A ds screen its core turns: as wide, 3:4. Its centre and a point in
+# each corner, past the marker.
+DS_TURNED_SIZE = (1.6, 2.13333)
+DS_TURNED_POINTS = ((0.5, 0.5), (0.15, 0.15), (0.85, 0.15), (0.15, 0.85),
+                    (0.85, 0.85))
+
+
+def check_screens_upright_over(left_out):
+    """upright_over, a turned core: screen 1, UPRIGHT, has no quad in
+    any frame, nor has the picture OVER it. Screen 0's quad is where
+    it is with both shown, turned, in its colour to its corners. The
+    core's screens_left_out is left_out, logged once."""
+    def check(res):
+        errors = []
+        found = LEFT_OUT_RE.findall(res.log)
+        if found != ['%x' % left_out]:
+            errors.append('left_out logged %s, want [\'%x\']'
+                          % (found, left_out))
+        for fr in res.frames:
+            q = [x for x in quads(fr) if not x['flags'] & BLEND]
+            if len(q) > 1:
+                errors.append('frame %d has %d quads: %s'
+                              % (fr['n'], len(q),
+                                 [(x['pose'][:3], x['size']) for x in q]))
+        fr = last_snap(res)
+        if not fr:
+            return errors + no_quads(res)
+        q = [x for x in quads(fr) if not x['flags'] & BLEND]
+        if (len(q) != 1 or not at(q[0], DS_TOP)
+                or not sized(q[0], DS_TURNED_SIZE)):
+            return errors + ['want screen 0\'s quad alone at %s size %s, '
+                             'got %s'
+                             % (DS_TOP, DS_TURNED_SIZE,
+                                [(x['pose'][:3], x['size']) for x in q])]
+        for fx, fy in DS_TURNED_POINTS:
+            c, _ = colour(image(res, fr, q[0]), fx, fy)
+            if not near(c, GREEN):
+                errors.append('screen 0\'s image at %g,%g shows %s, want %s'
+                              % (fx, fy, c, GREEN))
+        return errors
+    return check
+
+
+# The ds map's views, each 256x192 in the core's frame.
+DS_VIEW = (256, 192)
+
+
+def ds_quads(res, distance=1.8):
+    """The last snapshot's frame and its Top and Bottom quads, each where
+    it is with both shown at distance, or (None, errors)."""
+    fr = last_snap(res)
+    if not fr:
+        return None, no_quads(res)
+    q = [x for x in quads(fr) if not x['flags'] & BLEND]
+    top = [x for x in q if at(x, DS_TOP[:2] + (-distance,))
+           and sized(x, DS_SIZE)]
+    bottom = [x for x in q if at(x, DS_BOTTOM[:2] + (-distance,))
+              and sized(x, DS_SIZE)]
+    if len(q) != 2 or len(top) != 1 or len(bottom) != 1:
+        return None, ['want Top\'s and Bottom\'s quads, got %s'
+                      % [(x['pose'][:3], x['size']) for x in q]]
+    return (fr, top[0], bottom[0]), []
+
+
+def check_screens_shader_none(res):
+    """NO_SHADER's Bottom beside the preset's Top: Top drawn by the
+    preset, at no less than its source's pixels; Bottom by the stock
+    chain, in its colour, at the size the headset shows, below its
+    source's."""
+    found, errors = ds_quads(res)
+    if not found:
+        return errors
+    fr, top, bottom = found
+    errors = sized_like(res, fr, top, 'Top') + image_size(res, top, DS_VIEW)
+    errors += image_size(res, bottom)
+    sc = res.chains.get(bottom['sc'])
+    if sc and sc['w'] >= DS_VIEW[0]:
+        errors.append('Bottom\'s image is %dx%d, want it below its source'
+                      % (sc['w'], sc['h']))
+    c, _ = colour(image(res, fr, bottom), 0.5, 0.5)
+    if not near(c, YELLOW):
+        errors.append('Bottom shows %s, want %s' % (c, YELLOW))
+    return errors
+
+
+def blend_errors(res, fr, q, what, box=(0.2, 0.2, 0.8, 0.8)):
+    """A one-pixel checkerboard in q's image enlarged smoothly: over box
+    (fractions of the image), black to white with greys between."""
+    w, h, bpp, rows = read_png(image(res, fr, q))
+    lo, hi, grey, n = 255, 0, 0, 0
+    for y in range(int(box[1] * h), int(box[3] * h)):
+        for x in range(int(box[0] * w), int(box[2] * w)):
+            px = tuple(rows[y][x * bpp:x * bpp + 3])
+            v = sum(px) // 3
+            lo, hi, n = min(lo, v), max(hi, v), n + 1
+            if near(px, MID, 64):
+                grey += 1
+    if hi - lo < 192 or grey * 10 < n:
+        return ['%s runs %d to %d, %d of %d pixels grey: want its '
+                'checkerboard enlarged smoothly' % (what, lo, hi, grey, n)]
+    return []
+
+
+def check_screens_shader_filter(res):
+    """SHARP's Bottom beside Top under Bilinear Filtering, both enlarged
+    by the stock chain half a metre away: Bottom's checkerboard
+    unfiltered, Top's blended."""
+    found, errors = ds_quads(res, 0.5)
+    if not found:
+        return errors
+    fr, top, bottom = found
+    return (pattern_errors(res, fr, bottom, 'Bottom', False)
+            + blend_errors(res, fr, top, 'Top'))
+
+
+def check_screens_shader_inset(half):
+    """NO_SHADER's Bottom OVER the preset's Top at half opacity: drawn by
+    the stock chain over Top's image from the preset, blended when half,
+    else solid, as glcore's headset insets draw."""
+
+    def check(res):
+        fr = last_snap(res)
+        if not fr:
+            return no_quads(res)
+        q = [x for x in quads(fr) if not x['flags'] & BLEND]
+        if len(q) != 1 or not at(q[0], DS_TOP) or not sized(q[0], DS_SIZE):
+            return ['want Top\'s quad alone, got %s'
+                    % [(x['pose'][:3], x['size']) for x in q]]
+        sc = res.chains.get(q[0]['sc'])
+        if not sc:
+            return ['no swapchain for Top']
+        under = size_colour(sc['w'], sc['h'])
+        inset = (tuple((u + y + 1) // 2 for u, y in zip(under, YELLOW))
+                 if half else YELLOW)
+        path = image(res, fr, q[0])
+        errors = []
+        for points, want in ((DS_INSET_OUT, under), (DS_INSET_IN, inset)):
+            for fx, fy in points:
+                c, _ = colour(path, fx, fy)
+                if not near(c, want):
+                    errors.append('Top\'s image at %g,%g shows %s, want %s'
+                                  % (fx, fy, c, want))
+        return errors
+    return check
+
+
+def check_tracked_screen_off(res):
+    """The tracked eyes' screen with Display Off is left out: its map is
+    taken, no projection is sent, and the bottom screen keeps its quad
+    where it is with both shown."""
+    errors = []
+    status = STATUS_RE.findall(res.log)
+    if not status or status[-1][2] != '1':
+        errors.append('the tracked map was not taken: %s' % status[-1:])
+    fr = None
+    for f in reversed(res.frames):
+        if f['snap'] and f['layers']:
+            fr = f
+            break
+    if not fr:
+        return errors + no_quads(res)
+    if projections(fr):
+        errors.append('the left-out screen is projected: %s'
+                      % [(x['space'], len(x['views']))
+                         for x in projections(fr)])
+    q = [x for x in quads(fr) if not x['flags'] & BLEND]
+    if len(q) != 1 or not at(q[0], (0.0, -0.992, -1.8)):
+        errors.append('want the bottom screen\'s quad alone, got %s'
+                      % [(x['pose'][:3], x['size']) for x in q])
+    return errors
+
+
+SCREENS_CASES = [
+    {'name': 'screens-hidden', 'map': 'ds',
+     'options': {'video_views_test_screens': 'hidden'}, 'steps': SETTLE,
+     'check': check_screens_mode(False)},
+    {'name': 'screens-blank', 'map': 'ds',
+     'options': {'video_views_test_screens': 'blank'}, 'steps': SETTLE,
+     'check': check_screens_mode(True)},
+    # Screen 1 sent BLANK on a refresh with NULL data: its slot is drawn
+    # again, black, with no frame.
+    {'name': 'screens-blank-null', 'map': 'ds',
+     'options': {'video_views_test_screens': 'blank_null'}, 'steps': SETTLE,
+     'check': check_screens_null(check_screens_mode(True))},
+    {'name': 'screens-over', 'map': 'ds',
+     'options': {'video_views_test_screens': 'over'}, 'steps': SETTLE,
+     'check': check_screens_over(False)},
+    {'name': 'screens-over-blank', 'map': 'ds',
+     'options': {'video_views_test_screens': 'over_blank'}, 'steps': SETTLE,
+     'check': check_screens_over(True)},
+    {'name': 'screens-over-half', 'map': 'ds',
+     'options': {'video_views_test_screens': 'over_half'}, 'steps': SETTLE,
+     'check': check_screens_over(False, half=True)},
+    {'name': 'screens-over-blank-half', 'map': 'ds',
+     'options': {'video_views_test_screens': 'over_blank_half'},
+     'steps': SETTLE, 'check': check_screens_over(True, half=True)},
+    {'name': 'screens-over-laser', 'map': 'ds',
+     'options': {'video_views_test_screens': 'over'},
+     'settings': {'video_openxr_laser': '1'},
+     'steps': [('wait', 6), ('script', AIM_DS_INSET), ('wait', 2)],
+     'check': check_screens_over_laser},
+    {'name': 'screens-image', 'map': 'ds',
+     'options': {'video_views_test_screens': 'image'}, 'steps': SETTLE,
+     'check': check_screens_image(IMAGE_QUADRANTS)},
+    {'name': 'screens-image-over', 'map': 'ds',
+     'options': {'video_views_test_screens': 'image_over'}, 'steps': SETTLE,
+     'check': check_screens_image_over()},
+    {'name': 'screens-image-over-half', 'map': 'ds',
+     'options': {'video_views_test_screens': 'image_over_half'},
+     'steps': SETTLE, 'check': check_screens_image_over(IMAGE_HALF)},
+    # The mirrored picture under a new serial, on a refresh with NULL data.
+    {'name': 'screens-image-null', 'map': 'ds',
+     'options': {'video_views_test_screens': 'image_null'}, 'steps': SETTLE,
+     'check': check_screens_null(check_screens_image(IMAGE_MIRRORED))},
+    # A turned core's UPRIGHT screen 1 is left out, with the picture
+    # OVER it.
+    {'name': 'screens-upright-over', 'map': 'ds',
+     'options': {'video_views_test_screens': 'upright_over'},
+     'steps': SETTLE, 'check': check_screens_upright_over(0x2)},
+    {'name': 'tracked-screen-off', 'map': '3ds',
+     'options': {'video_views_test_vr': 'local'},
+     'settings': {'video_screen1_display': 'off'}, 'steps': SETTLE,
+     'check': check_tracked_screen_off},
+]
+# A screen drawn without a shader, and a screen's Filter: on vulkan and
+# glcore.
+SCREEN_SHADER_CASES = [
+    {'name': 'screens-shader-none', 'map': 'ds',
+     'options': {'video_views_test_screens': 'noshader'},
+     'settings': SIZED, 'args': ['--set-shader=' + PRESET],
+     'steps': SETTLE, 'check': check_screens_shader_none},
+    {'name': 'screens-shader-filter', 'map': 'ds',
+     'options': dict(CHECKER, video_views_test_screens='sharp_view'),
+     'settings': {'video_openxr_distance': '0.5', 'video_smooth': 'true'},
+     'steps': SETTLE, 'check': check_screens_shader_filter},
+    {'name': 'screens-shader-inset', 'map': 'ds',
+     'options': {'video_views_test_screens': 'noshader_inset'},
+     'settings': SIZED, 'args': ['--set-shader=' + PRESET],
+     'steps': SETTLE, 'check': check_screens_shader_inset(True)},
+]
+# A Same as Game image screen through the preset, which inverts it, as a
+# quad of its own and as an inset over Top: on vulkan and glcore.
+SCREEN_A = os.path.join(ROOT, 'samples', 'cores', 'video_views', 'e2e',
+                        'screen_a.slangp')
+IMAGE_INVERTED = tuple(tuple(255 - v for v in c) for c in IMAGE_QUADRANTS)
+SCREEN_IMAGE_SHADER_CASES = [
+    {'name': 'screens-image-preset', 'map': 'ds',
+     'options': {'video_views_test_screens': 'image'},
+     'args': ['--set-shader=' + SCREEN_A], 'steps': SETTLE,
+     'check': check_screens_image(IMAGE_INVERTED)},
+    {'name': 'screens-image-over-preset', 'map': 'ds',
+     'options': {'video_views_test_screens': 'image_over'},
+     'args': ['--set-shader=' + SCREEN_A], 'steps': SETTLE,
+     'check': check_screens_image_over(
+         IMAGE_INVERTED, tuple(255 - v for v in GREEN))},
+]
+
+
 # ---- Edit Screens ----
 # The 3DS quads as in the laser cases. While editing, the menu's quad is
 # up 10 cm in front of screen 1 and as large: it is taken only by its
@@ -4638,10 +5147,14 @@ def stereo_errors(frames):
     return []
 
 
-def saved(res):
-    """The configuration RetroArch saved at exit."""
+# The test core's library name, which names its directory and files,
+# and the keys an edit of a screen's placement writes.
+CORE_NAME = 'video_views test'
+XR_PLACE = ('x', 'y', 'z', 'yaw', 'pitch', 'roll', 'scale')
+
+
+def read_saved(path):
     cfg = {}
-    path = os.path.join(res.dir, 'retroarch.cfg')
     if os.path.exists(path):
         with open(path) as f:
             for line in f:
@@ -4651,11 +5164,63 @@ def saved(res):
     return cfg
 
 
+def saved_global(res):
+    """The configuration RetroArch saved at exit: the global settings."""
+    return read_saved(os.path.join(res.dir, 'retroarch.cfg'))
+
+
+def saved_core(res):
+    """The test core's screens file: the per-screen settings set while
+    it ran with a view map, under their global names."""
+    return read_saved(os.path.join(res.dir, CORE_NAME,
+                                   CORE_NAME + '.screens.cfg'))
+
+
+def saved(res):
+    """What RetroArch saved, as the core's next start resolves it: the
+    core's entry for a per-screen setting, else the global value."""
+    cfg = saved_global(res)
+    cfg.update(saved_core(res))
+    return cfg
+
+
+def has_views(res):
+    """The core set a view map: what is set for a screen is the core's."""
+    return re.search(r'\[Video\] View map: [1-9]\d* views', res.log) \
+        is not None
+
+
+def core_file_errors(res, what, prefix, edited=True):
+    """Where a screen's placement went: a core with a view map keeps an
+    edit in its own file and leaves the global values as the case gave
+    them; without an edit, or without a map, its file has none of it."""
+    core, cfg = saved_core(res), saved_global(res)
+    held = [k for k in XR_PLACE if prefix + k in core]
+    own = edited and has_views(res)
+    errors = []
+    if own and len(held) != len(XR_PLACE):
+        errors.append('%s\'s edit is not in the core\'s file: it holds %s '
+                      'of %s' % (what, held, prefix))
+    if held and not own:
+        errors.append('the core\'s file holds %s of %s, want none'
+                      % (held, prefix))
+    if has_views(res):
+        for k in XR_PLACE:
+            default = '1' if k == 'scale' else '0'
+            given = float(res.settings.get(prefix + k, default))
+            got = float(cfg.get(prefix + k, default))
+            if abs(got - given) > 1e-6:
+                errors.append('the global %s%s saved as %g, want it left '
+                              'at %g' % (prefix, k, got, given))
+    return errors
+
+
 def saved_errors(res, what, prefix, base, want, size, last=None,
-                 anchor=None):
+                 anchor=None, edited=True):
     """The saved settings put the item where want is, its width and
     height at scale 1 size, from anchor (the identity unless given),
-    and where the headset last showed it."""
+    and where the headset last showed it. A screen's are held to
+    core_file_errors() too, edited if this case placed it."""
     cfg = saved(res)
     v = [float(cfg.get(prefix + k, '0'))
          for k in ('x', 'y', 'z', 'yaw', 'pitch', 'roll')]
@@ -4670,6 +5235,8 @@ def saved_errors(res, what, prefix, base, want, size, last=None,
     if last is not None:
         errors += pose_errors('%s last shown' % what, [last], pose[0],
                               pose[1], q['size'])
+    if prefix.startswith('video_screen'):
+        errors += core_file_errors(res, what, prefix, edited)
     return errors
 
 
@@ -5024,10 +5591,11 @@ def check_edit_stick(res):
 
 def check_edit_reset(menu=True):
     def check(res):
-        """Screen 1 from its offsets, grabbed and moved, then reset as
-        Reset Screen does, and the menu with it; the menu taken by its
-        handle and moved, screen 1 staying, then back in front of screen
-        1 on its own reset, unplaced."""
+        """Screen 1 from its global offsets, grabbed and moved, then
+        reset as Reset Screen does: at the built-in spot, kept in the
+        core's file with the global offsets as given, and the menu with
+        it; the menu taken by its handle and moved, screen 1 staying,
+        then back in front of screen 1 on its own reset, unplaced."""
         errors = edit_log_errors(res, ['on', 'off'])
         errors += pose_errors('screen 1 at its offsets',
                               [last_before(res, 'offset', screen1_left)],
@@ -5058,6 +5626,15 @@ def check_edit_reset(menu=True):
                 MENU_SPOT, ID, (MENU_W, MENU_H))
             if saved(res).get('video_openxr_menu_placed') != 'false':
                 errors.append('the menu\'s reset left it placed')
+        core = saved_core(res)
+        held = [core.get('video_screen1_xr_' + k) for k in XR_PLACE]
+        shown = core.get('video_screen1_xr_visible')
+        if shown != 'true' or any(
+                v is None or abs(float(v) - (k == 'scale')) > 1e-6
+                for k, v in zip(XR_PLACE, held)):
+            errors.append('the core\'s file holds %s and visible %s for '
+                          'screen 1, want the default placement, shown'
+                          % (held, shown))
         return errors + saved_errors(res, 'screen 1', 'video_screen1_xr_',
                                      S0, (S0, ID), (1.6, 0.96),
                                      screen1_left(late[-1]) if late
@@ -7064,7 +7641,8 @@ EDIT_CASES += [
          ('mark', 'grown'), ('script', aim_line(*A0)), ('wait', 1),
          ('mark', 'off'), ('send', EDIT), ('wait', 1)],
      'check': check_edit_stick},
-    # Screen 1 from 0.25,0.1,-1.5, the menu following it until the reset.
+    # Screen 1 from the global 0.25,0.1,-1.5, the menu following it until
+    # the reset, which puts it at the built-in spot for this core.
     {'name': 'edit-reset', 'map': '3ds', 'settings': dict(SAVE,
                                                           **EDIT_OFFSET),
      'steps': edit_start(edit_aim(0.25, 0.1), 1) + [
@@ -7630,6 +8208,12 @@ CASES = [
      'settings': {'menu_driver': 'rgui', 'menu_pause_libretro': 'false'},
      'env': {'RA_XR_LAYER_SNAP_EVERY': '1'}, 'steps': MENU_RESIZE,
      'check': check_menu_resize},
+    # A repeat frame draws a mono inset over a stereo screen in both eyes.
+    {'name': 'menu-resize-inset', 'map': '3ds',
+     'options': {'video_views_test_screens': 'over'},
+     'settings': {'menu_driver': 'rgui'},
+     'env': {'RA_XR_LAYER_SNAP_EVERY': '1'}, 'steps': INSET_RESIZE,
+     'check': check_menu_resize_inset},
     {'name': 'recenter', 'map': '3ds',
      'steps': [('wait', 6), ('script', 'head 0.5 0.2 0.3 90'), ('wait', 1),
                ('send', 'HEADSET_RECENTER'), ('wait', 3)],
@@ -8770,8 +9354,14 @@ GL_EXTRA = [
                ('send', 'HEADSET_RECENTER'), ('wait', 1.5),
                ('mark', 'free'), ('script', 'busy off'), ('wait', 3)],
      'check': check_tracked_busy},
+    {'name': 'screens-image-gl', 'map': 'ds',
+     'options': {'video_views_test_screens': 'image'}, 'steps': SETTLE,
+     'check': check_screens_image_gl},
 ]
 CASES += CUSTOM_CASES
+CASES += SCREENS_CASES
+CASES += SCREEN_SHADER_CASES
+CASES += SCREEN_IMAGE_SHADER_CASES
 CASES += EDIT_CASES
 
 # The cases each GL driver's lanes run, by name in CASES or GL_EXTRA.
@@ -8832,7 +9422,8 @@ GL_BASE = {
            'tracked-recenter-busy', 'tracked-reinit',
            'tracked-reinit-resized', 'tracked-reinit-paused',
            'tracked-reinit-local', 'tracked-reinit-local-hw',
-           'tracked-reinit-poses', 'tracked-reinit-paused-hw'],
+           'tracked-reinit-poses', 'tracked-reinit-paused-hw',
+           'screens-image-gl'],
 }
 # The edit cases whose work is a host's or a driver's own: the plan and
 # its edit count, the hold and hand-over, the outlines, the handle and
@@ -8849,13 +9440,17 @@ GL_EDIT = ['edit-grab', 'edit-grab-threaded', 'edit-command', 'edit-follow',
 GL_EDIT_MENU = ['edit-menu-front', 'edit-menu-size']
 for custom_driver in GL_BASE:
     GL_BASE[custom_driver] += [c['name'] for c in CUSTOM_CASES] + GL_EDIT
+    GL_BASE[custom_driver] += [c['name'] for c in SCREENS_CASES]
 GL_BASE['glcore'] += GL_EDIT_MENU
+GL_BASE['glcore'] += [c['name'] for c in SCREEN_SHADER_CASES]
+GL_BASE['glcore'] += [c['name'] for c in SCREEN_IMAGE_SHADER_CASES]
 
 # Where a GL host's answer is its own, by driver.
 GL_CHECKS = {
     'glcore': {'session-fails': check_session_fails_gl,
                'hw-teardown': check_hw_teardown_gl,
-               'hw-teardown-threaded': threaded(check_hw_teardown_gl)},
+               'hw-teardown-threaded': threaded(check_hw_teardown_gl),
+               'screens-shader-inset': check_screens_shader_inset(False)},
     'gl': {'custom-repeat': check_custom('repeat', legacy=True),
            'custom-menu': check_custom('menu', legacy=True),
            'custom-tracked': check_custom('tracked', legacy=True),
@@ -8865,6 +9460,8 @@ GL_CHECKS = {
            'hw-teardown': check_hw_teardown_gl,
            'hw-teardown-threaded': threaded(check_hw_teardown_gl),
            '3ds-stereo': check_screens(native=True),
+           # No IMAGES while a headset runs: the picture is left out too.
+           'screens-upright-over': check_screens_upright_over(0x6),
            '3ds-swap': check_screens(swap=True, native=True),
            '3ds-stereo-index0': check_screens(native=True),
            '3ds-horizontal': check_screens(horizontal=True, native=True),
@@ -8902,16 +9499,24 @@ GL_CHECKS = {
 # What a lane cannot run: the unfocus helper sends an X event, and the
 # Wayland lane's window is not an X one. glcore's GLX lane runs only a
 # smoke test of edit mode, whose work differs from EGL's in nothing but
-# the binding.
-GL_SKIP = {'glcore-egl': ('focus',),
+# the binding. glcore's and gl's headset insets draw solid.
+SCREENS_HALF = tuple(c['name'] for c in SCREENS_CASES
+                     if c['name'].endswith('-half'))
+GL_SKIP = {'glcore-egl': ('focus',) + SCREENS_HALF,
            'glcore-glx': tuple(n for n in GL_EDIT + GL_EDIT_MENU
-                               if n not in ('edit-grab', 'edit-command'))}
+                               if n not in ('edit-grab', 'edit-command'))
+           + SCREENS_HALF,
+           # gl reports FALLBACK while a headset runs: screens-image-gl.
+           'gl-egl': tuple(c['name'] for c in SCREENS_CASES
+                           if c['name'].startswith('screens-image')
+                           and c['name'] not in SCREENS_HALF)
+           + SCREENS_HALF}
 # A lane that runs only these of its driver's cases: gl's other binding.
 GL_ONLY = {'gl-glx': ('3ds-stereo', 'no-map', 'menu', 'menu-closes',
                       'tracked', 'tracked-menu', 'tracked-recenter',
                       'tracked-reinit', 'pace-2', 'session-lost',
                       'hw-teardown') + tuple(c['name'] for c in CUSTOM_CASES)
-            + ('edit-grab',)}
+            + ('edit-grab', 'screens-image-gl')}
 
 
 def gl_cases():

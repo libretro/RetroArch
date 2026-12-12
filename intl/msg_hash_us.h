@@ -8114,16 +8114,156 @@ MSG_HASH(
    "Window Y"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_CORNER,
+   "Corner"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_SIZE,
+   "Size"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_OPACITY,
+   "Opacity"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_SHADER,
+   "Shader"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_FILTER,
+   "Filter"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_PAGE_INTEGER,
+   "Integer Scale"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_DISPLAY,
    "Game Screen %u Display"
    )
 MSG_HASH(
    MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY,
-   "The display this game screen appears on. Auto picks one; Both shows it on another display and on RetroArch's own as well; Off leaves it out."
+   "The display this game screen appears on. Auto picks one; Both shows it on another display and on RetroArch's own as well; Over draws it in a corner of another game screen; Off leaves it out."
    )
 MSG_HASH(
    MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY_DESKTOP,
-   "Where this game screen appears: in the main window, in a window of its own on a monitor, both, or nowhere. Auto keeps Game Screen 1 in the main window and gives the others a window on another monitor."
+   "Where this game screen appears: in the main window, in a window of its own on a monitor, both, in a corner of another game screen (Over), or nowhere. Auto keeps Game Screen 1 in the main window and gives the others a window on another monitor."
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY_SHOWN,
+   "Off leaves this game screen out. Over draws it in a corner of another game screen. Auto shows it; until you choose, a core can hide it. Chosen while a core runs, it is kept for that core."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORE_DEFAULT,
+   "%s (core default)"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_OVER,
+   "Over %s"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER,
+   "Game Screen %u Corner"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_SCREEN_CORNER,
+   "Where this game screen sits over the screen it is drawn over. Chosen while a core runs, it is kept for that core."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SIZE,
+   "Game Screen %u Size"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SIZE,
+   "This game screen's height, as a share of the screen it is drawn over. Chosen while a core runs, it is kept for that core."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_OPACITY,
+   "Game Screen %u Opacity"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_SCREEN_OPACITY,
+   "How solid this game screen is drawn over the other; some video drivers draw it solid. Chosen while a core runs, it is kept for that core."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER,
+   "Game Screen %u Shader"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SHADER,
+   "Same as Game draws this game screen through the game's shader, None without one, a preset file through that preset; until you choose, a core can leave its shader off. It is kept for this core."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_FILTER,
+   "Game Screen %u Filter"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_SCREEN_FILTER,
+   "How this game screen is sampled when it is drawn without a shader, and by the passes of its own preset that set no filter: Smooth blends its pixels, Sharp keeps them square. It does not change a Same as Game screen while the game has a shader. Auto follows the core, then Bilinear Filtering. It is kept for this core."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_INTEGER,
+   "Game Screen %u Integer Scale"
+   )
+MSG_HASH(
+   MENU_ENUM_SUBLABEL_VIDEO_SCREEN_INTEGER,
+   "Scale this game screen by whole multiples of its size only. A core's default counts only for a screen alone or drawn over another: screens that share an area do so only while each of them is On here or through Integer Scale. Auto follows the core, then Integer Scale. It is kept for this core."
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_GAME,
+   "Same as Game"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_NONE,
+   "None"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_SHADER_FAILED,
+   "%s (not loaded)"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_FILTER_SMOOTH,
+   "Smooth"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_FILTER_SHARP,
+   "Sharp"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_INSET_DEFAULT,
+   "Default (%s)"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP_LEFT,
+   "Top Left"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP,
+   "Top"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_TOP_RIGHT,
+   "Top Right"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_LEFT,
+   "Left"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_RIGHT,
+   "Right"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_BOTTOM_LEFT,
+   "Bottom Left"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_BOTTOM,
+   "Bottom"
+   )
+MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_CORNER_BOTTOM_RIGHT,
+   "Bottom Right"
    )
 MSG_HASH(
    MENU_ENUM_LABEL_VALUE_VIDEO_SCREEN_WINDOW_FULLSCREEN,
@@ -35534,6 +35674,10 @@ MSG_HASH(
 MSG_HASH(
    MSG_OPENXR_EDIT_TAG_MENU,
    "Menu"
+   )
+MSG_HASH(
+   MSG_VIDEO_SCREEN_SHADER_FAILED,
+   "Screen %u's shader could not be loaded; shown without one"
    )
 
 

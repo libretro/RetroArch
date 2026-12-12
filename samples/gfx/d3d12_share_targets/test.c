@@ -44,6 +44,7 @@ typedef struct
    pass_semantics_t            viewer_semantics;
 } d3d12_pass_t;
 struct video_shader_pass { bool feedback; };
+typedef struct slang_lent { bool feedback[GFX_MAX_SHADERS]; } slang_lent_t;
 struct video_shader
 {
    unsigned                 passes;
@@ -53,6 +54,7 @@ typedef struct
 {
    d3d12_pass_t         pass[GFX_MAX_SHADERS];
    struct video_shader *shader_preset;
+   slang_lent_t        *lent;
    bool                 rt_shared;
    bool                 rt_banded;
 } d3d12_filter_chain_t;
@@ -77,6 +79,7 @@ static unsigned failures;
 
 static d3d12_filter_chain_t chain;
 static struct video_shader  preset;
+static slang_lent_t         lent;
 /* Each pass's reads: Source, then whatever a case adds, then the end */
 static texture_sem_t        reads[PASSES][PASSES + 2];
 
@@ -85,6 +88,7 @@ static void rig(void)
    unsigned i;
    memset(&chain, 0, sizeof(chain));
    memset(&preset, 0, sizeof(preset));
+   memset(&lent, 0, sizeof(lent));
    memset(reads, 0, sizeof(reads));
    preset.passes       = PASSES;
    chain.shader_preset = &preset;
@@ -178,6 +182,12 @@ int main(void)
    rig();
    preset.pass[0].feedback = true;
    make_targets("PassFeedback0", read_late);
+
+   /* A screen's own preset: its flags in the lent state */
+   rig();
+   chain.lent       = &lent;
+   lent.feedback[0] = true;
+   make_targets("a lent preset's PassFeedback0", read_late);
 
    /* The viewer's reads count as much as the pass's own */
    rig();

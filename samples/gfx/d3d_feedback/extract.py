@@ -22,8 +22,13 @@ def block(source, start):
 
 parts = []
 chains = {'d3d11': 'd3d11_chain_t', 'd3d12': 'd3d12_filter_chain_t'}
+# A screen preset's flags are read from the chain's lent state
+reads = {'d3d11': r'if \(d3d11_chain_feedback\(c, i\)\)',
+         'd3d12': r'if \(d3d12_chain_feedback\(c, i\)\)'}
 for driver in ('d3d11', 'd3d12'):
     source = (root / 'gfx' / 'drivers' / (driver + '.c')).read_text()
+    parts.append(block(source,
+                       source.index('static bool ' + driver + '_chain_feedback(')))
     # The render-target sharing the allocation loop plans and borrows
     # through, as shipped
     for name in ('static void ' + driver + '_pass_release_rt(',
@@ -41,8 +46,7 @@ for driver in ('d3d11', 'd3d12'):
     match = re.search(
         r'for \(i = 0; i < c->shader_preset->passes; i\+\+\)\s*\{\s*'
         + driver + r'_pass_t \*pass\s*= &c->pass\[i\];\s*'
-        r'(if \(c->shader_preset->pass\[i\]\.feedback\))',
-        source)
+        r'(' + reads[driver] + ')', source)
     if not match:
         raise RuntimeError('feedback swap loop missing: ' + driver)
     parts.append('static void swap_' + driver + '(' + chains[driver] + ' *c)\n'
