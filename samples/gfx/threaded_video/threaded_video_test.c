@@ -965,7 +965,7 @@ typedef struct
 {
    retro_time_t phase, core, render, extra, elapsed, due;
 } dplane_phase_sample_t;
-static dplane_phase_sample_t dplane_phase_samples[2][30];
+static dplane_phase_sample_t dplane_phase_samples[3][30];
 
 /* Read the presenter-owned phase flag between frames on its owner. */
 static uintptr_t dplane_read_phase(void *data)
@@ -977,7 +977,7 @@ static uintptr_t dplane_read_phase(void *data)
 static void dplane_phase_report(void)
 {
    unsigned pass, i;
-   for (pass = 0; pass < 2; pass++)
+   for (pass = 0; pass < 3; pass++)
       for (i = 0; i < 30; i++)
       {
          const dplane_phase_sample_t *s = &dplane_phase_samples[pass][i];
@@ -1312,14 +1312,15 @@ static void lane_driver_pacing(void)
             fprintf(stderr, "[skip] synthetic display phase grid (host timer jitter)\n");
          else
          {
-            float saved_hz  = settings->floats.video_refresh_rate;
-            bool saved_ask  = settings->bools.video_present_timing_from_display;
-            bool saved_vs   = settings->bools.video_vsync;
+            float saved_hz   = settings->floats.video_refresh_rate;
+            double saved_fps = video_st->av_info.timing.fps;
+            bool saved_ask   = settings->bools.video_present_timing_from_display;
+            bool saved_vs    = settings->bools.video_vsync;
             unsigned content = (unsigned)runloop_content_frame_time_us(
                   video_st->core_hz);
-            retro_time_t mean0, took0, mean1, took1, d;
+            retro_time_t mean0, took0, mean1, took1, mean2, took2, d, d2;
             retro_time_t period = 8333;
-            unsigned on_phase0, on_phase1;
+            unsigned on_phase0, on_phase1, on_phase2;
             unsigned phase_failures = failures;
             settings->floats.video_refresh_rate = 120.0f;
             settings->bools.video_present_timing_from_display = true;
@@ -1365,9 +1366,29 @@ static void lane_driver_pacing(void)
             CHECK(on_phase1 >= 24 && d <= 1500,
                   "phase: after the toggle %u of 30 on one phase, %.2f ms"
                   " from the start-up phase", on_phase1, d / 1000.0);
+            /* Slightly under half the display's rate: the due time crosses
+             * half a display period twice in 30 frames, stepping a third
+             * vblank each time without losing phase. */
+            video_thread_wait_idle();
+            video_st->av_info.timing.fps = 58.0;
+            dplane_phase_measure(thr, 2, &on_phase2, &mean2, &took2);
+            video_thread_wait_idle();
+            video_st->av_info.timing.fps = saved_fps;
+            d2 = mean2 - mean0;
+            while (d2 > period / 2)
+               d2 -= period;
+            while (d2 <= -period / 2)
+               d2 += period;
+            if (d2 < 0)
+               d2 = -d2;
+            CHECK(on_phase2 >= 24 && d2 <= 1500,
+                  "phase: across a cadence step %u of 30 on one phase,"
+                  " %.2f ms from the start-up phase", on_phase2, d2 / 1000.0);
             fprintf(stderr, "   driver pacing phase: start-up %u/30 on phase"
-                  " in %.1f ms, toggled %u/30, %.2f ms apart\n",
-                  on_phase0, took0 / 1000.0, on_phase1, d / 1000.0);
+                  " in %.1f ms, toggled %u/30, %.2f ms apart,"
+                  " cadence step %u/30, %.2f ms apart\n",
+                  on_phase0, took0 / 1000.0, on_phase1, d / 1000.0,
+                  on_phase2, d2 / 1000.0);
             if (failures != phase_failures)
                dplane_phase_report();
             retro_atomic_store_release_int(&dplane_grid_period, 0);

@@ -4194,6 +4194,7 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
       retro_time_t content;
       retro_time_t vblank;
       retro_time_t target;
+      retro_time_t limit;
       bool drained         = false;
       double fps = thr->video_st->av_info.timing.fps;
       if (margin < 500)
@@ -4284,10 +4285,14 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
             vblank += period;
 
       target = vblank - reserve - margin;
-      /* Never hold longer than a content period: the estimate can be
-       * wrong. A drain holds one longer. */
-      if (target > now + content * (drained ? 2 : 1))
-         target = now + content * (drained ? 2 : 1);
+      /* Never hold longer than a content period (plus one display period
+       * when rounding to a display vblank): the estimate can be wrong.
+       * A drain holds one content period longer. */
+      limit  = content * (drained ? 2 : 1);
+      if (snap.flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY)
+         limit += period;
+      if (target > now + limit)
+         target = now + limit;
       video_thread_hold_until(thr, info, now, target);
    }
    else if (thr->nonblock && thr->run_start)
