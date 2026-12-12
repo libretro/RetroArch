@@ -1282,6 +1282,23 @@ static void ec_wake_all(retro_eventcount_t *ec)
 
 #if defined(RETRO_EC_ADDR_WIN32)
 /* returns false only when a bounded wait expired */
+/* A waker took @w off the list after it committed (ASLEEP): its wake
+ * is in flight and has to be consumed - on the event, where the block
+ * sleeps on one for its timer - and the block may only go once it is
+ * WOKEN. */
+static void ec_win32_consume(struct ec_waiter *w, HANDLE timer)
+{
+   if (timer)
+      WaitForSingleObject(w->event, INFINITE);
+   else
+   {
+      do
+      {
+         ec_sleep(w, NULL);
+      } while (!(retro_atomic_load_acquire_int(&w->flags) & EC_W_WOKEN));
+   }
+}
+
 static bool ec_win32_park(retro_eventcount_t *ec, int key, bool bounded,
       int64_t timeout_us, bool spin)
 {
@@ -1339,13 +1356,19 @@ static bool ec_win32_park(retro_eventcount_t *ec, int key, bool bounded,
        * publishes WOKEN once it is done reading -- after it has taken
        * the next pointer and the wake-up details.  So when the unlink
        * finds nothing, wait for that flag before the frame goes away.
-       * No wake is in flight to consume: ASLEEP is not set yet, so the
-       * waker issued none. */
-      if (!unlinked)
-      {
-         while (!(retro_atomic_load_acquire_int(&w.flags) & EC_W_WOKEN))
-            retro_cpu_relax();
-      }
+       *
+       * Not by spinning on it: the waker may have been taken off its
+       * core between the unlink and the flag, and this thread would
+       * burn its own until it ran again.  Commit instead, as a park
+       * does.  The waker's WOKEN and this ASLEEP are both atomic
+       * read-modify-writes, so exactly one sees the other: WOKEN
+       * already there, the waker is done with the block and sent no
+       * wake; not there, the waker will find ASLEEP when it sets it
+       * and sends one, which is slept for and consumed. */
+      if (     !unlinked
+            && !(retro_atomic_fetch_or_int(&w.flags, EC_W_ASLEEP)
+               & EC_W_WOKEN))
+         ec_win32_consume(&w, timer);
       return true;
    }
 
@@ -1389,15 +1412,7 @@ static bool ec_win32_park(retro_eventcount_t *ec, int key, bool bounded,
       ec_list_unlock(ec);
       if (unlinked)
          return slept;
-      if (timer)
-         WaitForSingleObject(w.event, INFINITE);
-      else
-      {
-         do
-         {
-            ec_sleep(&w, NULL);
-         } while (!(retro_atomic_load_acquire_int(&w.flags) & EC_W_WOKEN));
-      }
+      ec_win32_consume(&w, timer);
       return true;
    }
 }
@@ -1439,12 +1454,18 @@ static bool ec_sem_park(retro_eventcount_t *ec, int key, bool bounded,
 
       /* This block lives on this thread's stack: a waker that has
        * taken it off the list is reading it now and publishes WOKEN
-       * once done, so the frame stays until then.  No signal is in
-       * flight to consume: ASLEEP was never set. */
+       * once done, so the frame stays until then.  Slept for, not
+       * spun on - the waker may be off its core: commit, as a park
+       * does.  WOKEN already there, the waker is done and signalled
+       * nothing; not there, it finds ASLEEP when it sets it and
+       * signals, and that signal is consumed here so the semaphore
+       * goes back with nothing counted on it. */
       if (!unlinked)
       {
-         while (!(retro_atomic_load_acquire_int(&w.flags) & EC_W_WOKEN))
-            retro_cpu_relax();
+         if (!(retro_atomic_fetch_or_int(&w.flags, EC_W_ASLEEP)
+                  & EC_W_WOKEN))
+            ec_sem_sleep(w.sem, false, 0);
+         (void)retro_atomic_load_acquire_int(&w.flags);
       }
       ec_sem_put(w.sem);
       return true;
