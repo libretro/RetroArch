@@ -280,6 +280,9 @@ bool cheat_manager_save(
 
    ret = config_file_write(conf, cheats_file, true);
    config_file_free(conf);
+   if (ret)
+      strlcpy(cheat_st->current_file, cheats_file,
+            sizeof(cheat_st->current_file));
 
    return ret;
 }
@@ -410,6 +413,7 @@ static void cheat_manager_free(void)
    CHEAT_MEMORY_REGIONS_FREE(cheat_st);
 
    cheat_st->cheats                    = NULL;
+   cheat_st->current_file[0]           = '\0';
    cheat_st->size                      = 0;
    cheat_st->buf_size                  = 0;
    cheat_st->prev_memory_buf           = NULL;
@@ -523,6 +527,11 @@ static void cheat_manager_load_entry(cheat_manager_t *cheat_st,
       cheat_st->cheats[cheat_idx].value = (unsigned)strtoul(value, NULL, 0);
 }
 
+const char *cheat_manager_get_current_file(void)
+{
+   return cheat_manager_state.current_file;
+}
+
 bool cheat_manager_load(const char *path, bool append)
 {
    struct config_file_entry entry;
@@ -530,6 +539,7 @@ bool cheat_manager_load(const char *path, bool append)
    unsigned          orig_size = 0;
    unsigned             cheats = 0;
    unsigned                  i = 0;
+   bool              names_list = false;
    cheat_manager_t   *cheat_st = &cheat_manager_state;
    config_file_t         *conf = config_file_new_from_path_to_string(path);
 
@@ -549,6 +559,10 @@ bool cheat_manager_load(const char *path, bool append)
       config_file_free(conf);
       return false;
    }
+
+   /* cheat_manager_new() below frees the state, this name with it: it is
+    * set once the list is made */
+   names_list = !append || !cheat_manager_get_size();
 
    cheat_manager_alloc_if_empty();
 
@@ -598,6 +612,10 @@ bool cheat_manager_load(const char *path, bool append)
 
    config_file_free(conf);
 
+   if (names_list)
+      strlcpy(cheat_st->current_file, path,
+            sizeof(cheat_st->current_file));
+
    return true;
 }
 
@@ -606,6 +624,9 @@ bool cheat_manager_realloc(unsigned new_size, unsigned default_handler)
    unsigned i;
    unsigned        orig_size = 0;
    cheat_manager_t *cheat_st = &cheat_manager_state;
+
+   if (!new_size)
+      cheat_st->current_file[0] = '\0';
 
    if (!cheat_st->cheats)
    {

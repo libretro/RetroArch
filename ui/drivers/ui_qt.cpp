@@ -1788,6 +1788,7 @@ MainWindow::MainWindow(QWidget *parent) :
 #endif
    ,m_coreOptionsDialog(new CoreOptionsDialog())
    ,m_controlsDialog(new ControlsDialog())
+   ,m_cheatsDialog(new CheatsDialog())
    ,m_downloadingPlaylistThumbnails(false)
    ,m_thumbnailDownloadProgressDialog(new QProgressDialog(this))
    ,m_pendingThumbnailDownloadTypes()
@@ -2340,6 +2341,11 @@ QToolButton *MainWindow::addBuiltinShortcutButton(size_t i)
          && sc->target == COMPANION_WINDOW_SHADER_PARAMS)
       return NULL;
 #endif
+   /* No cheats in this build: no button for them */
+   if (     sc->kind == COMPANION_SHORTCUT_WINDOW
+         && sc->target == COMPANION_WINDOW_CHEATS
+         && !companion_cheats_available())
+      return NULL;
    icon[0] = '\0';
    companion_shortcut_icon_path(settings, i, icon, sizeof(icon));
    button = addShortcutButton(QString::fromUtf8(sc->key),
@@ -2507,6 +2513,7 @@ MainWindow::~MainWindow()
    /* the Quick Menu windows are top-level windows of their own */
    delete m_coreOptionsDialog;
    delete m_controlsDialog;
+   delete m_cheatsDialog;
 #if defined(HAVE_MENU)
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
    delete m_shaderParamsDialog;
@@ -3122,7 +3129,11 @@ QWidget *MainWindow::cycleWidget(enum companion_cycle_window window)
       case COMPANION_CYCLE_SHADERS:
 #if defined(HAVE_MENU) && (defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL))
          return m_shaderParamsDialog;
+#else
+         break;
 #endif
+      case COMPANION_CYCLE_CHEATS:
+         return m_cheatsDialog;
       default:
          break;
    }
@@ -3134,7 +3145,7 @@ enum companion_cycle_window MainWindow::cycleWindowOf(const QObject *obj)
    unsigned i;
    if (!obj)
       return COMPANION_CYCLE_INACTIVE;
-   for (i = COMPANION_CYCLE_MAIN; i <= COMPANION_CYCLE_SHADERS; i++)
+   for (i = COMPANION_CYCLE_MAIN; i <= COMPANION_CYCLE_CHEATS; i++)
       if (obj == cycleWidget((enum companion_cycle_window)i))
          return (enum companion_cycle_window)i;
    return COMPANION_CYCLE_INACTIVE;
@@ -3159,6 +3170,8 @@ void MainWindow::toggleWindowCycle(bool fromRetroArch)
    if (m_shaderParamsDialog)
       windows |= COMPANION_CYCLE_MASK(COMPANION_CYCLE_SHADERS);
 #endif
+   if (m_cheatsDialog && companion_cheats_available())
+      windows |= COMPANION_CYCLE_MASK(COMPANION_CYCLE_CHEATS);
 
    if (!companion_core_cycle_step(core, fromRetroArch, windows, &showWindow, &hideWindow))
    {
@@ -3181,6 +3194,9 @@ void MainWindow::toggleWindowCycle(bool fromRetroArch)
          break;
       case COMPANION_CYCLE_SHADERS:
          onShaderParamsClicked();
+         break;
+      case COMPANION_CYCLE_CHEATS:
+         onCheatsClicked();
          break;
       default:
          break;
@@ -3237,6 +3253,21 @@ void MainWindow::onControlsClicked()
    m_controlsDialog->refresh();
 }
 
+/* Cheats are a running core's, as the controls are */
+void MainWindow::onCheatsClicked()
+{
+   const char *core_path = path_get(RARCH_PATH_CORE);
+
+   if (!core_path || !*core_path
+       || !retroarch_ctl(RARCH_CTL_IS_CORE_LOADED, (void*)core_path)
+       || !m_cheatsDialog)
+      return;
+
+   updateQuickMenuOpacity();
+   m_cheatsDialog->show();
+   m_cheatsDialog->refresh();
+}
+
 void MainWindow::onCoreOptionsClicked()
 {
    if (!m_coreOptionsDialog)
@@ -3272,6 +3303,8 @@ void MainWindow::updateQuickMenuOpacity()
       m_coreOptionsDialog->setWindowOpacity(opacity);
    if (m_controlsDialog)
       m_controlsDialog->setWindowOpacity(opacity);
+   if (m_cheatsDialog)
+      m_cheatsDialog->setWindowOpacity(opacity);
 #if defined(HAVE_MENU) && (defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL))
    if (m_shaderParamsDialog)
       m_shaderParamsDialog->setWindowOpacity(opacity);
@@ -4674,6 +4707,7 @@ void MainWindow::onShortcutButtonClicked()
          case COMPANION_WINDOW_CORE_OPTIONS:  onCoreOptionsClicked();  break;
          case COMPANION_WINDOW_CONTROLS:      onControlsClicked();     break;
          case COMPANION_WINDOW_SHADER_PARAMS: onShaderParamsClicked(); break;
+         case COMPANION_WINDOW_CHEATS:        onCheatsClicked();       break;
          default:                                                      break;
       }
       return;
@@ -7310,6 +7344,9 @@ static void qt_companion_build_menubar(MainWindow *mainwindow)
       controlsAction->setObjectName("controlsViewAction");
       controlsAction->setEnabled(false);
    }
+   if (companion_cheats_available())
+      viewMenu->addAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_CHEAT_OPTIONS),
+            mainwindow, SLOT(onCheatsClicked()));
 #if defined(HAVE_MENU)
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
    viewMenu->addAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SHADER_OPTIONS),

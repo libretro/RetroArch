@@ -12,6 +12,10 @@
 #include <QHBoxLayout>
 #include <QLineEdit>
 #include <QPainter>
+#include <QButtonGroup>
+#include <QListWidget>
+#include <QTableWidget>
+#include <QMenu>
 #include <QPointer>
 #include <QPushButton>
 #include <QRadioButton>
@@ -36,6 +40,7 @@ extern "C" {
 #include "../../configuration.h"
 #include "../companion/companion_core.h"
 #include "../companion/companion_controls.h"
+#include "../companion/companion_cheats.h"
 
 #ifndef CXX_BUILD
 }
@@ -1022,6 +1027,81 @@ protected:
 };
 
 #endif /* HAVE_MENU + shader stack - shader-preset editor */
+
+/* The Cheats window: the cheat list of the quick menu's Cheats page.
+ * All state and every action are companion_cheats.h's; this draws it. */
+class CheatsDialog : public QDialog
+{
+   Q_OBJECT
+public:
+   CheatsDialog(QWidget *parent = 0);
+signals:
+   void closed();
+public slots:
+   /* On show: the rows made again from the list */
+   void refresh();
+private slots:
+   void rebuild();
+   void onFilterChanged();
+   void onClearClicked();
+   void onSearchToggled();
+   void onApplyClicked();
+   void onApplyAfterLoadToggled(bool on);
+   void onApplyAfterToggleToggled(bool on);
+   void onActionsAboutToShow();
+   void onManageTriggered(QAction *action);
+   void onEnabledToggled(bool on);
+   void onEditClicked();
+   void onResetClicked();
+   void onTextEdited();
+   void onChoiceChanged(int index);
+   void onNumberChanged(double value);
+   void onBoolToggled(bool on);
+   void onRowsMoved(const QModelIndex &parent, int start, int end,
+         const QModelIndex &dest, int row);
+   void onContextMenu(const QPoint &pos);
+   /* the search page */
+   void onSearchRun();
+   void onSearchReset();
+   void onSearchAdd();
+   void onSearchSize();
+   void onSearchOptionChanged();
+   void onSearchBigEndian(bool on);
+   void onResultsContextMenu(const QPoint &pos);
+private:
+   QWidget *makeSearchPage();
+   void fillResults();
+   void updateSearchLabels();
+   bool searchValue(unsigned *value);
+   QWidget *makeRow(unsigned idx);
+   void fillEditor(QWidget *row);
+   void updateRow(QWidget *row);
+   QPointer<QListWidget> m_list;
+   QPointer<QStackedWidget> m_pages;
+   QPointer<QPushButton> m_searchButton;
+   QPointer<QPushButton> m_applyButton;
+   QPointer<QLabel> m_file;
+   QPointer<QCheckBox> m_applyAfterLoad;
+   QPointer<QCheckBox> m_applyAfterToggle;
+   QPointer<QLineEdit> m_filter;
+   QPointer<QWidget> m_manageButton;
+   QPointer<QTableWidget> m_results;
+   QPointer<QLabel> m_matchCount;
+   QPointer<QButtonGroup> m_compare;
+   QPointer<QButtonGroup> m_sizes;
+   QPointer<QLineEdit> m_value;
+   QPointer<QCheckBox> m_hex;
+   QPointer<QCheckBox> m_bigEndian;
+   QPointer<QPushButton> m_runButton;
+   QPointer<QPushButton> m_addButton;
+   bool m_building;
+protected:
+   void closeEvent(QCloseEvent *event);
+   void showEvent(QShowEvent *event);
+   void moveEvent(QMoveEvent *event);
+   void resizeEvent(QResizeEvent *event);
+   void paintEvent(QPaintEvent *event);
+};
 
 class ViewOptionsWidget : public QWidget
 {

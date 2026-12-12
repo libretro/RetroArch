@@ -843,12 +843,13 @@ enum companion_cycle_window
    COMPANION_CYCLE_MAIN,
    COMPANION_CYCLE_CORE_OPTIONS,
    COMPANION_CYCLE_CONTROLS,
-   COMPANION_CYCLE_SHADERS
+   COMPANION_CYCLE_SHADERS,
+   COMPANION_CYCLE_CHEATS
 };
 #define COMPANION_CYCLE_MASK(window) (1u << (window))
 /* The toggle hotkey's window cycle (desktop_menu_toggle_cycle), the same
- * in every backend: main window, Core Options, Controls, Shaders, main
- * window again. */
+ * in every backend: main window, Core Options, Controls, Shaders,
+ * Cheats, main window again (a backend without one skips it). */
 void companion_core_cycle_reset(companion_core_t *core);
 enum companion_cycle_window companion_core_cycle_current(companion_core_t *core);
 enum companion_cycle_window companion_core_cycle_next(companion_core_t *core);
@@ -1010,6 +1011,7 @@ enum companion_window
    COMPANION_WINDOW_CORE_OPTIONS = 0,
    COMPANION_WINDOW_CONTROLS,
    COMPANION_WINDOW_SHADER_PARAMS,
+   COMPANION_WINDOW_CHEATS,
    COMPANION_WINDOW_COUNT
 };
 

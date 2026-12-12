@@ -32,6 +32,12 @@
 #include <QShowEvent>
 #include <QScreen>
 #include <QScrollBar>
+#include <QHelpEvent>
+#include <QToolTip>
+#include <QStringList>
+#include <QRadioButton>
+#include <QGroupBox>
+#include <QVector>
 #include <QSlider>
 #include <QSpinBox>
 #include <QStackedLayout>
@@ -4351,6 +4357,1058 @@ static void qt_companion_actions_refresh(QLabel *file, const char *path)
 {
    if (file && path)
       file->setText(QString::fromUtf8(path));
+}
+
+/* --- Cheats ------------------------------------------------------------ */
+
+static QListWidgetItem *qt_cheat_item_of(QListWidget *list, QWidget *row)
+{
+   int i;
+   for (i = 0; list && i < list->count(); i++)
+      if (list->itemWidget(list->item(i)) == row)
+         return list->item(i);
+   return NULL;
+}
+
+/* --- The search page ---------------------------------------------------- */
+
+static const int QT_CHEATS_MAX_ROWS = 1000;
+
+QWidget *CheatsDialog::makeSearchPage()
+{
+   int i;
+   QWidget *page          = new QWidget();
+   QHBoxLayout *column    = new QHBoxLayout(page);
+   QVBoxLayout *table     = new QVBoxLayout();
+   QVBoxLayout *right     = new QVBoxLayout();
+   QGroupBox *compareBox  = new QGroupBox(QString::fromUtf8(
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_COMPARISON)), page);
+   QGroupBox *sizeBox     = new QGroupBox(QString::fromUtf8(
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_DATA_SIZE)), page);
+   QVBoxLayout *compareLayout = new QVBoxLayout(compareBox);
+   QVBoxLayout *sizeLayout    = new QVBoxLayout(sizeBox);
+   QHBoxLayout *valueLine     = new QHBoxLayout();
+   QStringList headers;
+
+   headers << QString::fromUtf8(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_ADDRESS))
+           << QString::fromUtf8(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_CURR_VALUE))
+           << QString::fromUtf8(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_PREV_VALUE));
+   m_results = new QTableWidget(0, 3, page);
+   m_results->setObjectName("cheatsResults");
+   m_results->setHorizontalHeaderLabels(headers);
+   m_results->verticalHeader()->hide();
+   m_results->horizontalHeader()->setStretchLastSection(true);
+   m_results->setEditTriggers(QAbstractItemView::NoEditTriggers);
+   m_results->setSelectionBehavior(QAbstractItemView::SelectRows);
+   m_results->setSelectionMode(QAbstractItemView::ExtendedSelection);
+   m_results->setContextMenuPolicy(Qt::CustomContextMenu);
+   QObject::connect(m_results, SIGNAL(customContextMenuRequested(QPoint)),
+         this, SLOT(onResultsContextMenu(QPoint)));
+   QObject::connect(m_results, SIGNAL(itemSelectionChanged()),
+         this, SLOT(onSearchOptionChanged()));
+   m_matchCount = new QLabel(page);
+   table->addWidget(m_results, 1);
+   table->addWidget(m_matchCount);
+
+   m_runButton = new QPushButton(QString::fromUtf8(
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SEARCH)), page);
+   m_addButton = new QPushButton(QString::fromUtf8(
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_ADD)), page);
+   QPushButton *reset = new QPushButton(QString::fromUtf8(
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET)), page);
+   QObject::connect(m_runButton, SIGNAL(clicked()), this, SLOT(onSearchRun()));
+   QObject::connect(m_addButton, SIGNAL(clicked()), this, SLOT(onSearchAdd()));
+   QObject::connect(reset, SIGNAL(clicked()), this, SLOT(onSearchReset()));
+   /* the table has the left half of the page, the rest the right half:
+    * the buttons, the data size, the comparison, the value */
+   right->addWidget(m_runButton);
+   right->addWidget(m_addButton);
+   right->addWidget(reset);
+   column->addLayout(table, 1);
+   column->addLayout(right, 1);
+
+   /* the comparisons, in the menu's order */
+   m_compare = new QButtonGroup(page);
+   for (i = 0; i < COMPANION_CHEATS_SEARCH_COUNT; i++)
+   {
+      QRadioButton *r = new QRadioButton(page);
+      m_compare->addButton(r, i);
+      QObject::connect(r, SIGNAL(clicked()), this, SLOT(onSearchOptionChanged()));
+      compareLayout->addWidget(r);
+   }
+   m_compare->button(COMPANION_CHEATS_SEARCH_EQ)->setChecked(true);
+
+   /* 1, 2, 4 bits, 1, 2, 4 bytes */
+   m_sizes = new QButtonGroup(page);
+   for (i = 0; i <= 5; i++)
+   {
+      QRadioButton *r = new QRadioButton(QString::fromUtf8(
+               companion_cheats_field_choice(COMPANION_CHEAT_SEARCH_SIZE, i)), page);
+      m_sizes->addButton(r, i);
+      QObject::connect(r, SIGNAL(clicked()), this, SLOT(onSearchSize()));
+      sizeLayout->addWidget(r);
+   }
+   m_bigEndian = new QCheckBox(QString::fromUtf8(
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_BIG_ENDIAN)), page);
+   m_hex       = new QCheckBox(QString::fromUtf8(
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_HEX)), page);
+   QObject::connect(m_bigEndian, SIGNAL(toggled(bool)), this, SLOT(onSearchBigEndian(bool)));
+   QObject::connect(m_hex, SIGNAL(toggled(bool)), this, SLOT(onSearchOptionChanged()));
+   sizeLayout->addWidget(m_bigEndian);
+   sizeLayout->addWidget(m_hex);
+
+   right->addWidget(sizeBox);
+   right->addWidget(compareBox);
+
+   m_value = new QLineEdit(page);
+   m_value->setObjectName("cheatsSearchValue");
+   QObject::connect(m_value, SIGNAL(textChanged(QString)),
+         this, SLOT(onSearchOptionChanged()));
+   QObject::connect(m_value, SIGNAL(returnPressed()), this, SLOT(onSearchRun()));
+   valueLine->addWidget(new QLabel(QString::fromUtf8(
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_ENTER_VALUE)), page));
+   valueLine->addWidget(m_value, 1);
+   right->addLayout(valueLine);
+   right->addStretch(1);
+   return page;
+}
+
+/* The wording of what depends on the value and the number base */
+void CheatsDialog::updateSearchLabels()
+{
+   int i;
+   char text[160];
+   unsigned value = 0;
+   bool ok        = searchValue(&value);
+   bool uses      = false;
+
+   for (i = 0; i < COMPANION_CHEATS_SEARCH_COUNT; i++)
+   {
+      companion_cheats_search_label((enum companion_cheats_search)i,
+            value, text, sizeof(text));
+      m_compare->button(i)->setText(QString::fromUtf8(text));
+   }
+   uses = companion_cheats_search_uses_value(
+         (enum companion_cheats_search)m_compare->checkedId());
+   m_value->setEnabled(uses);
+   m_runButton->setEnabled(!uses || ok);
+   m_addButton->setEnabled(m_results->selectionModel()
+         && m_results->selectionModel()->hasSelection());
+}
+
+/* The entered value, held to what the size holds; false when it is not
+ * a number */
+bool CheatsDialog::searchValue(unsigned *value)
+{
+   QString t = m_value->text().trimmed();
+   if (m_hex->isChecked() && !t.startsWith(QLatin1String("0x"), Qt::CaseInsensitive))
+      t.prepend(QLatin1String("0x"));
+   return companion_cheats_parse_number(t.toUtf8().constData(), value);
+}
+
+/* The matches, the first of them */
+void CheatsDialog::fillResults()
+{
+   size_t i, n;
+   char text[64];
+   QVector<companion_cheats_match_t> matches(QT_CHEATS_MAX_ROWS);
+   bool hex = m_hex->isChecked();
+
+   m_building = true;
+   m_results->setRowCount(0);
+   n = companion_cheats_search_matches(0, matches.data(), matches.size());
+   m_results->setRowCount((int)n);
+   for (i = 0; i < n; i++)
+   {
+      QTableWidgetItem *address = new QTableWidgetItem(QString::number(
+               matches[i].address, 16).rightJustified(6, QLatin1Char('0')).toUpper());
+      companion_cheats_format_value(text, sizeof(text), matches[i].curr, hex);
+      QTableWidgetItem *curr    = new QTableWidgetItem(QString::fromLatin1(text));
+      companion_cheats_format_value(text, sizeof(text), matches[i].prev, hex);
+      QTableWidgetItem *prev    = new QTableWidgetItem(QString::fromLatin1(text));
+      /* what a cheat on the row is made from */
+      address->setData(Qt::UserRole,     matches[i].address);
+      address->setData(Qt::UserRole + 1, matches[i].mask);
+      address->setData(Qt::UserRole + 2, matches[i].curr);
+      address->setData(Qt::UserRole + 3, matches[i].prev);
+      m_results->setItem((int)i, 0, address);
+      m_results->setItem((int)i, 1, curr);
+      m_results->setItem((int)i, 2, prev);
+   }
+   m_building = false;
+   /* the menu's wording is a C format */
+   snprintf(text, sizeof(text), msg_hash_to_str(
+            MENU_ENUM_LABEL_VALUE_QT_CHEATS_MATCHES),
+         (unsigned)companion_cheats_search_count());
+   m_matchCount->setText(QString::fromUtf8(text));
+   updateSearchLabels();
+}
+
+static companion_cheats_match_t qt_cheat_match_of(QTableWidget *table, int row)
+{
+   companion_cheats_match_t m;
+   QTableWidgetItem *item = table->item(row, 0);
+   m.address = item->data(Qt::UserRole).toUInt();
+   m.mask    = item->data(Qt::UserRole + 1).toUInt();
+   m.curr    = item->data(Qt::UserRole + 2).toUInt();
+   m.prev    = item->data(Qt::UserRole + 3).toUInt();
+   return m;
+}
+
+void CheatsDialog::onSearchOptionChanged()
+{
+   if (m_building)
+      return;
+   /* the number base changes how the table reads */
+   if (sender() == m_hex)
+      fillResults();
+   else
+      updateSearchLabels();
+}
+
+void CheatsDialog::onSearchRun()
+{
+   unsigned value = 0;
+   enum companion_cheats_search what =
+      (enum companion_cheats_search)m_compare->checkedId();
+   if (companion_cheats_search_uses_value(what) && !searchValue(&value))
+      return;
+   companion_cheats_search_run(what, value);
+   fillResults();
+}
+
+void CheatsDialog::onSearchReset()
+{
+   companion_cheats_search_start();
+   fillResults();
+}
+
+/* A new size starts the search over */
+void CheatsDialog::onSearchSize()
+{
+   int size = m_sizes->id(qobject_cast<QAbstractButton*>(sender()));
+   if (m_building || size < 0)
+      return;
+   companion_cheats_search_set_size((unsigned)size);
+   fillResults();
+}
+
+void CheatsDialog::onSearchBigEndian(bool on)
+{
+   if (m_building)
+      return;
+   companion_cheats_search_set_big_endian(on);
+   fillResults();
+}
+
+/* A cheat on each selected row */
+void CheatsDialog::onSearchAdd()
+{
+   int i;
+   QList<QModelIndex> rows = m_results->selectionModel()->selectedRows();
+   for (i = 0; i < rows.size(); i++)
+   {
+      companion_cheats_match_t m = qt_cheat_match_of(m_results, rows[i].row());
+      companion_cheats_search_add(&m);
+   }
+}
+
+void CheatsDialog::onResultsContextMenu(const QPoint &pos)
+{
+   QMenu menu;
+   char text[96];
+   QAction *add, *remove, *all, *chosen;
+   int i;
+   QList<QModelIndex> rows = m_results->selectionModel()->selectedRows();
+
+   add    = menu.addAction(QString::fromUtf8(
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_ADD)));
+   remove = menu.addAction(QString::fromUtf8(
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_REMOVE_MATCH)));
+   snprintf(text, sizeof(text),
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_ADD_MATCHES),
+         (unsigned)companion_cheats_search_count());
+   all    = menu.addAction(QString::fromUtf8(text));
+   add->setEnabled(!rows.isEmpty());
+   remove->setEnabled(!rows.isEmpty());
+   if (!(chosen = menu.exec(m_results->viewport()->mapToGlobal(pos))))
+      return;
+   if (chosen == add)
+      onSearchAdd();
+   else if (chosen == all)
+      companion_cheats_search_add_all();
+   else if (chosen == remove)
+   {
+      for (i = 0; i < rows.size(); i++)
+      {
+         companion_cheats_match_t m = qt_cheat_match_of(m_results, rows[i].row());
+         companion_cheats_search_remove(&m);
+      }
+      fillResults();
+   }
+}
+
+/* A number the cheat holds, shown as "262 (0x106)" and taken in either
+ * base: 262, or 0x106 */
+class CheatNumberBox : public QDoubleSpinBox
+{
+public:
+   CheatNumberBox(QWidget *parent) : QDoubleSpinBox(parent)
+   {
+      setDecimals(0);
+      setMinimumWidth(180);
+   }
+protected:
+   QString textFromValue(double value) const
+   {
+      unsigned v = (unsigned)value;
+      return QString::number(v) + QLatin1String(" (0x")
+         + QString::number(v, 16).toUpper() + QLatin1Char(')');
+   }
+   /* what is typed, without the part in brackets */
+   static QString typed(const QString &text)
+   {
+      return text.left(text.indexOf(QLatin1Char('('))).trimmed();
+   }
+   double valueFromText(const QString &text) const
+   {
+      unsigned v = 0;
+      if (companion_cheats_parse_number(
+               typed(text).toUtf8().constData(), &v))
+         return v;
+      return value();
+   }
+   QValidator::State validate(QString &text, int &) const
+   {
+      unsigned v = 0;
+      QString t  = typed(text);
+      /* on the way to a number */
+      if (t.isEmpty() || !t.compare(QLatin1String("0x"), Qt::CaseInsensitive))
+         return QValidator::Intermediate;
+      if (!companion_cheats_parse_number(t.toUtf8().constData(), &v))
+         return QValidator::Invalid;
+      return v < minimum() || v > maximum()
+         ? QValidator::Intermediate : QValidator::Acceptable;
+   }
+};
+
+/* Text that is cut to the room it has, with an ellipsis; the whole of
+ * it is the row's tooltip. Mouse events pass through it. */
+class CheatElidedLabel : public QLabel
+{
+public:
+   CheatElidedLabel(QWidget *parent, int wanted) :
+      QLabel(parent), m_wanted(wanted)
+   {
+      setAttribute(Qt::WA_TransparentForMouseEvents, true);
+   }
+   QSize sizeHint() const
+   {
+      QSize hint = QLabel::sizeHint();
+      hint.setWidth(qMin(hint.width(), m_wanted));
+      return hint;
+   }
+   QSize minimumSizeHint() const
+   {
+      return QSize(0, QLabel::minimumSizeHint().height());
+   }
+protected:
+   void paintEvent(QPaintEvent *)
+   {
+      QPainter p(this);
+      QRect r = contentsRect();
+      p.setPen(palette().color(isEnabled()
+               ? QPalette::Active : QPalette::Disabled, QPalette::WindowText));
+      p.drawText(r, alignment(), fontMetrics().elidedText(
+               text(), Qt::ElideRight, r.width()));
+   }
+private:
+   int m_wanted;
+};
+
+/* A cheat's row: outlined in the highlight colour while the pointer is
+ * over the part of it a drag can start from (not over its checkbox and
+ * buttons, which tell the row when the pointer is on them). The list
+ * is under it: a press goes on to the list, which drags. */
+class CheatRowWidget : public QWidget
+{
+public:
+   CheatRowWidget() : QWidget(), m_hover(false)
+   {
+      /* moves without a button reach only a widget that asks for them */
+      setMouseTracking(true);
+      setCursor(Qt::OpenHandCursor);
+   }
+   /* @w takes the pointer away from the drag area */
+   void watch(QWidget *w)
+   {
+      w->setCursor(Qt::ArrowCursor);
+      w->installEventFilter(this);
+   }
+protected:
+   void mouseMoveEvent(QMouseEvent *event)
+   {
+      setHover(!childAt(event->pos()));
+      event->ignore();
+   }
+   void leaveEvent(QEvent *event)
+   {
+      setHover(false);
+      QWidget::leaveEvent(event);
+   }
+   bool eventFilter(QObject *obj, QEvent *event)
+   {
+      if (event->type() == QEvent::Enter)
+         setHover(false);
+      return QWidget::eventFilter(obj, event);
+   }
+   /* the whole text, over the text only: not over the buttons and fields,
+    * whose tooltip events come up to the row */
+   bool event(QEvent *event)
+   {
+      if (event->type() == QEvent::ToolTip
+            && childAt(static_cast<QHelpEvent*>(event)->pos()))
+      {
+         QToolTip::hideText();
+         event->ignore();
+         return true;
+      }
+      return QWidget::event(event);
+   }
+   void paintEvent(QPaintEvent *event)
+   {
+      QWidget::paintEvent(event);
+      if (m_hover)
+      {
+         QPainter p(this);
+         p.setPen(QPen(palette().color(QPalette::Highlight), 1));
+         p.drawRect(rect().adjusted(0, 0, -1, -1));
+      }
+   }
+private:
+   void setHover(bool on)
+   {
+      if (m_hover == on)
+         return;
+      m_hover = on;
+      update();
+   }
+   bool m_hover;
+};
+
+/* The width a button needs for the longest of two labels, with a little
+ * room on each side */
+static int qt_cheat_button_width(const QWidget *button, const char *a,
+      const char *b)
+{
+   QFontMetrics fm(button->font());
+   int wa = fm.boundingRect(QString::fromUtf8(a)).width();
+   int wb = fm.boundingRect(QString::fromUtf8(b)).width();
+   return qMax(wa, wb) + 28;
+}
+
+/* A tooltip that wraps, which only rich text does */
+static QString qt_cheat_tip(QString text)
+{
+   text.replace(QLatin1Char('&'), QLatin1String("&amp;"));
+   text.replace(QLatin1Char('<'), QLatin1String("&lt;"));
+   text.replace(QLatin1Char('>'), QLatin1String("&gt;"));
+   text.replace(QLatin1Char('\n'), QLatin1String("<br>"));
+   return QLatin1String("<p>") + text + QLatin1String("</p>");
+}
+
+/* The row's size again, after its fields changed: the layouts are made
+ * again first, or the list keeps the size of the fields that were there */
+static void qt_cheat_resize(QListWidget *list, QWidget *row)
+{
+   QListWidgetItem *item;
+   QWidget *editor = row->findChild<QWidget*>("cheatEditor");
+   if (editor && editor->layout())
+   {
+      editor->layout()->invalidate();
+      editor->layout()->activate();
+   }
+   if (row->layout())
+   {
+      row->layout()->invalidate();
+      row->layout()->activate();
+   }
+   if ((item = qt_cheat_item_of(list, row)))
+      item->setSizeHint(row->sizeHint());
+}
+
+/* The row a widget in it belongs to */
+static QWidget *qt_cheat_row_of(QObject *obj)
+{
+   QWidget *w = qobject_cast<QWidget*>(obj);
+   while (w && !w->property("cheatRow").isValid())
+      w = w->parentWidget();
+   return w;
+}
+
+CheatsDialog::CheatsDialog(QWidget *parent) :
+   QDialog(parent)
+   ,m_list()
+   ,m_pages()
+   ,m_searchButton()
+   ,m_applyButton()
+   ,m_file()
+   ,m_applyAfterLoad()
+   ,m_applyAfterToggle()
+   ,m_filter()
+   ,m_manageButton()
+   ,m_results()
+   ,m_matchCount()
+   ,m_compare()
+   ,m_sizes()
+   ,m_value()
+   ,m_hex()
+   ,m_bigEndian()
+   ,m_runButton()
+   ,m_addButton()
+   ,m_building(false)
+{
+   QVBoxLayout *layout = new QVBoxLayout(this);
+   QHBoxLayout *top    = new QHBoxLayout();
+   QWidget *page       = new QWidget();
+   QVBoxLayout *body   = new QVBoxLayout(page);
+   QHBoxLayout *search = new QHBoxLayout();
+   QPushButton *manage = new QPushButton(
+         QString::fromUtf8(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MANAGE)), this);
+   QMenu *menu         = new QMenu(manage);
+   QPushButton *clear  = new QPushButton(QString::fromUtf8(
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_MENU_SEARCH_CLEAR)), this);
+
+   setWindowTitle(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_CHEAT_OPTIONS));
+   setObjectName("cheatsDialog");
+   resize(720, 520);
+
+   m_manageButton = manage;
+   manage->setObjectName("cheatsManageButton");
+   manage->setMenu(menu);
+   QObject::connect(menu, SIGNAL(aboutToShow()), this, SLOT(onActionsAboutToShow()));
+   QObject::connect(menu, SIGNAL(triggered(QAction*)), this, SLOT(onManageTriggered(QAction*)));
+
+   m_applyButton = new QPushButton(QString::fromUtf8(
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_APPLY_CHANGES)), this);
+   QObject::connect(m_applyButton, SIGNAL(clicked()), this, SLOT(onApplyClicked()));
+
+   m_searchButton = new QPushButton(QString::fromUtf8(
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_START_OR_CONT)), this);
+   m_searchButton->setCheckable(true);
+   QObject::connect(m_searchButton, SIGNAL(clicked()), this, SLOT(onSearchToggled()));
+
+   m_file = new QLabel(this);
+   m_file->setObjectName("cheatsFile");
+   m_file->setTextInteractionFlags(Qt::TextSelectableByMouse);
+   top->addWidget(manage);
+   top->addWidget(m_applyButton);
+   top->addSpacing(8);
+   top->addWidget(new QLabel(QString::fromUtf8(
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CHEATS_CURRENT)), this));
+   top->addWidget(m_file);
+   top->addStretch(1);
+   /* never narrower than its label, whichever of its two it holds */
+   m_searchButton->setMinimumWidth(qt_cheat_button_width(m_searchButton,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CHEAT_START_OR_CONT),
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK)));
+   top->addWidget(m_searchButton);
+   layout->addLayout(top);
+
+   m_applyAfterLoad   = new QCheckBox(QString::fromUtf8(msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_CHEAT_APPLY_AFTER_LOAD)), this);
+   m_applyAfterToggle = new QCheckBox(QString::fromUtf8(msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_CHEAT_APPLY_AFTER_TOGGLE)), this);
+   QObject::connect(m_applyAfterLoad, SIGNAL(toggled(bool)),
+         this, SLOT(onApplyAfterLoadToggled(bool)));
+   QObject::connect(m_applyAfterToggle, SIGNAL(toggled(bool)),
+         this, SLOT(onApplyAfterToggleToggled(bool)));
+   body->addWidget(m_applyAfterLoad);
+   body->addWidget(m_applyAfterToggle);
+
+   m_filter = new QLineEdit(this);
+   m_filter->setObjectName("cheatsFilter");
+   QObject::connect(m_filter, SIGNAL(textChanged(QString)), this, SLOT(onFilterChanged()));
+   QObject::connect(clear, SIGNAL(clicked()), this, SLOT(onClearClicked()));
+   search->addWidget(new QLabel(QString::fromUtf8(
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SEARCH)) + QLatin1String(":"), this));
+   search->addWidget(m_filter, 1);
+   search->addWidget(clear);
+   body->addLayout(search);
+
+   m_list = new QListWidget(this);
+   m_list->setObjectName("cheatsList");
+   /* a drag moves the selected rows: with no selection nothing drags */
+   m_list->setSelectionMode(QAbstractItemView::SingleSelection);
+   m_list->setDragEnabled(true);
+   m_list->setDropIndicatorShown(true);
+   m_list->setContextMenuPolicy(Qt::CustomContextMenu);
+   QObject::connect(m_list, SIGNAL(customContextMenuRequested(QPoint)),
+         this, SLOT(onContextMenu(QPoint)));
+   m_list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+   QObject::connect(m_list->model(),
+         SIGNAL(rowsMoved(QModelIndex,int,int,QModelIndex,int)),
+         this, SLOT(onRowsMoved(QModelIndex,int,int,QModelIndex,int)));
+   body->addWidget(m_list, 1);
+
+   m_pages = new QStackedWidget(this);
+   m_pages->addWidget(page);
+   /* the search page: its own context, behind the same button */
+   m_pages->addWidget(makeSearchPage());
+   layout->addWidget(m_pages, 1);
+}
+
+void CheatsDialog::showEvent(QShowEvent *event)
+{
+   qt_dialog_restore_geometry(this, COMPANION_WINDOW_CHEATS);
+   QDialog::showEvent(event);
+}
+
+void CheatsDialog::moveEvent(QMoveEvent *event)
+{
+   QDialog::moveEvent(event);
+   qt_dialog_persist_geometry(this, COMPANION_WINDOW_CHEATS);
+}
+
+void CheatsDialog::resizeEvent(QResizeEvent *event)
+{
+   QDialog::resizeEvent(event);
+   qt_dialog_persist_geometry(this, COMPANION_WINDOW_CHEATS);
+}
+
+void CheatsDialog::closeEvent(QCloseEvent *event)
+{
+   QDialog::closeEvent(event);
+   emit closed();
+}
+
+void CheatsDialog::paintEvent(QPaintEvent *event)
+{
+   QStyleOption o;
+   QPainter p;
+   o.initFrom(this);
+   p.begin(this);
+   style()->drawPrimitive(QStyle::PE_Widget, &o, &p, this);
+   p.end();
+   QDialog::paintEvent(event);
+}
+
+void CheatsDialog::refresh()
+{
+   m_building = true;
+   m_applyAfterLoad->setChecked(companion_cheats_apply_after_load());
+   m_applyAfterToggle->setChecked(companion_cheats_apply_after_toggle());
+   m_building = false;
+   rebuild();
+}
+
+/* The rows of the cheats the filter lets through, in list order */
+void CheatsDialog::rebuild()
+{
+   size_t i, n;
+   int scroll            = m_list->verticalScrollBar()->value();
+   QByteArray filter     = m_filter->text().toUtf8();
+   QVector<unsigned> shown(companion_cheats_count() + 1);
+
+   m_building = true;
+   m_file->setText(QString::fromUtf8(companion_cheats_file()));
+   m_list->clear();
+   n = companion_cheats_filter(filter.constData(), shown.data(), shown.size());
+   for (i = 0; i < n && i < (size_t)shown.size(); i++)
+   {
+      QListWidgetItem *item = new QListWidgetItem(m_list);
+      QWidget *row          = makeRow(shown[i]);
+      item->setSizeHint(row->sizeHint());
+      m_list->setItemWidget(item, row);
+   }
+   /* a row dragged over a filtered list has no place to land */
+   m_list->setDragDropMode(filter.isEmpty()
+         ? QAbstractItemView::InternalMove : QAbstractItemView::NoDragDrop);
+   m_list->verticalScrollBar()->setValue(scroll);
+   m_building = false;
+}
+
+QWidget *CheatsDialog::makeRow(unsigned idx)
+{
+   CheatRowWidget *row = new CheatRowWidget();
+   QVBoxLayout *column = new QVBoxLayout(row);
+   QHBoxLayout *line   = new QHBoxLayout();
+   QCheckBox *enable   = new QCheckBox(row);
+   QLabel *desc        = new CheatElidedLabel(row, 400);
+   QLabel *address     = new CheatElidedLabel(row, 160);
+   QPushButton *edit   = new QPushButton(QString::fromUtf8(
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_EDIT)), row);
+   QPushButton *reset  = new QPushButton(QString::fromUtf8(
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET)), row);
+   QWidget *editor     = new QWidget(row);
+
+   row->setProperty("cheatRow", idx);
+   /* a press on the text reaches the list: that is where a drag starts,
+    * and the right click menu. Not the row itself, which would take its
+    * checkbox and buttons with it. */
+   desc->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+   address->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+   enable->setObjectName("cheatEnable");
+   desc->setObjectName("cheatDesc");
+   address->setObjectName("cheatAddress");
+   edit->setObjectName("cheatEdit");
+   reset->setObjectName("cheatReset");
+   editor->setObjectName("cheatEditor");
+   edit->setCheckable(true);
+   editor->setVisible(false);
+   new QFormLayout(editor);
+   desc->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+
+   QObject::connect(enable, SIGNAL(toggled(bool)), this, SLOT(onEnabledToggled(bool)));
+   QObject::connect(edit, SIGNAL(clicked()), this, SLOT(onEditClicked()));
+   QObject::connect(reset, SIGNAL(clicked()), this, SLOT(onResetClicked()));
+
+   line->addWidget(enable);
+   line->addWidget(desc, 1);
+   line->addWidget(address);
+   line->addWidget(edit);
+   line->addWidget(reset);
+   column->setContentsMargins(4, 2, 4, 2);
+   column->addLayout(line);
+   column->addWidget(editor);
+   /* the theme gives a button 80 pixels at least: "compact" is its own
+    * way to have just what the label needs */
+   edit->setProperty("compact", true);
+   reset->setProperty("compact", true);
+   row->watch(enable);
+   row->watch(edit);
+   row->watch(reset);
+   row->watch(editor);
+   updateRow(row);
+   return row;
+}
+
+/* What the row shows, from the list */
+void CheatsDialog::updateRow(QWidget *row)
+{
+   char location[64];
+   size_t idx          = row->property("cheatRow").toUInt();
+   QCheckBox *enable   = row->findChild<QCheckBox*>("cheatEnable");
+   QLabel *desc        = row->findChild<QLabel*>("cheatDesc");
+   QLabel *addr        = row->findChild<QLabel*>("cheatAddress");
+   QPushButton *reset  = row->findChild<QPushButton*>("cheatReset");
+   bool was            = enable->blockSignals(true);
+   enable->setChecked(companion_cheats_enabled(idx));
+   enable->blockSignals(was);
+   desc->setText(QString::fromUtf8(companion_cheats_desc(idx)));
+   companion_cheats_location(idx, location, sizeof(location));
+   addr->setText(QString::fromUtf8(location));
+   /* the description and the code in full, for what is cut short */
+   {
+      QString code  = QString::fromUtf8(companion_cheats_field_text(
+               idx, COMPANION_CHEAT_CODE));
+      QString extra = code.isEmpty() ? QString::fromUtf8(location) : code;
+      row->setToolTip(qt_cheat_tip(QString::fromUtf8(companion_cheats_desc(idx))
+               + (extra.isEmpty() ? QString() : QLatin1String("\n") + extra)));
+   }
+   reset->setEnabled(companion_cheats_can_reset(idx));
+}
+
+/* The fields that apply to the cheat, made again: a handler change
+ * changes which do */
+void CheatsDialog::fillEditor(QWidget *row)
+{
+   unsigned f, v;
+   size_t idx          = row->property("cheatRow").toUInt();
+   QWidget *editor     = row->findChild<QWidget*>("cheatEditor");
+   QFormLayout *form   = qobject_cast<QFormLayout*>(editor->layout());
+   QList<QWidget*> old = editor->findChildren<QWidget*>();
+   int i;
+
+   for (i = 0; i < old.size(); i++)
+      if (old[i]->parentWidget() == editor)
+      {
+         old[i]->hide();
+         old[i]->deleteLater();
+      }
+   while (form->count())
+      delete form->takeAt(0);
+
+   for (f = 0; f < COMPANION_CHEAT_FIELD_COUNT; f++)
+   {
+      companion_cheat_field_info_t info;
+      QWidget *w = NULL;
+      if (!companion_cheats_field(idx, (enum companion_cheat_field)f, &info))
+         continue;
+      switch (info.kind)
+      {
+         case COMPANION_CHEAT_KIND_TEXT:
+            {
+               QLineEdit *e = new QLineEdit(QString::fromUtf8(
+                        companion_cheats_field_text(idx,
+                           (enum companion_cheat_field)f)), editor);
+               QObject::connect(e, SIGNAL(editingFinished()), this, SLOT(onTextEdited()));
+               w = e;
+            }
+            break;
+         case COMPANION_CHEAT_KIND_CHOICE:
+            {
+               QComboBox *c = new QComboBox(editor);
+               for (v = info.min; v <= info.max; v++)
+                  c->addItem(QString::fromUtf8(companion_cheats_field_choice(
+                              (enum companion_cheat_field)f, v)), v);
+               c->setCurrentIndex(companion_cheats_field_value(idx,
+                        (enum companion_cheat_field)f) - info.min);
+               QObject::connect(c, SIGNAL(currentIndexChanged(int)),
+                     this, SLOT(onChoiceChanged(int)));
+               w = c;
+            }
+            break;
+         case COMPANION_CHEAT_KIND_NUMBER:
+            {
+               QDoubleSpinBox *d = new CheatNumberBox(editor);
+               d->setRange(info.min, info.max);
+               d->setValue(companion_cheats_field_value(idx,
+                        (enum companion_cheat_field)f));
+               QObject::connect(d, SIGNAL(valueChanged(double)),
+                     this, SLOT(onNumberChanged(double)));
+               w = d;
+            }
+            break;
+         default:
+            {
+               QCheckBox *b = new QCheckBox(editor);
+               b->setChecked(companion_cheats_field_value(idx,
+                        (enum companion_cheat_field)f) != 0);
+               QObject::connect(b, SIGNAL(toggled(bool)), this, SLOT(onBoolToggled(bool)));
+               w = b;
+            }
+            break;
+      }
+      w->setProperty("cheatField", f);
+      form->addRow(QString::fromUtf8(msg_hash_to_str(
+                  (enum msg_hash_enums)info.label)), w);
+      /* a widget made in a window that is shown is not shown with it */
+      w->show();
+      if (form->labelForField(w))
+         form->labelForField(w)->show();
+   }
+}
+
+void CheatsDialog::onActionsAboutToShow()
+{
+   unsigned i;
+   QMenu *menu = qobject_cast<QMenu*>(sender());
+   if (!menu)
+      return;
+   menu->clear();
+   for (i = 0; i < COMPANION_CHEATS_MANAGE_COUNT; i++)
+   {
+      bool asks = i <= COMPANION_CHEATS_SAVE_AS;
+      QAction *action = menu->addAction(QString::fromUtf8(
+               companion_cheats_manage_label((enum companion_cheats_manage)i))
+            + (asks ? QLatin1String("...") : QString()));
+      action->setData(i);
+   }
+}
+
+void CheatsDialog::onManageTriggered(QAction *action)
+{
+   QString arg;
+   QByteArray argData;
+   char dir[PATH_MAX_LENGTH];
+   enum companion_cheats_manage what =
+      (enum companion_cheats_manage)action->data().toUInt();
+
+   if (what == COMPANION_CHEATS_LOAD_REPLACE || what == COMPANION_CHEATS_LOAD_APPEND)
+   {
+      if (!companion_cheats_browse_dir(0, dir, sizeof(dir)))
+         companion_cheats_browse_dir(1, dir, sizeof(dir));
+      arg = QFileDialog::getOpenFileName(this, action->text(),
+            QString::fromUtf8(dir), QLatin1String("*.cht"));
+   }
+   else if (what == COMPANION_CHEATS_SAVE_AS)
+      arg = QInputDialog::getText(this, action->text(), action->text());
+   if (what <= COMPANION_CHEATS_SAVE_AS)
+   {
+      if (arg.isEmpty())
+         return;
+      argData = arg.toUtf8();
+   }
+   companion_cheats_manage(what, argData.isEmpty() ? NULL : argData.constData());
+   rebuild();
+}
+
+/* The right click on a cheat: the actions on it */
+void CheatsDialog::onContextMenu(const QPoint &pos)
+{
+   unsigned i;
+   QListWidgetItem *item = m_list->itemAt(pos);
+   QWidget *row          = item ? m_list->itemWidget(item) : NULL;
+   QMenu menu;
+   QAction *chosen;
+
+   if (!row)
+      return;
+   for (i = 0; i < COMPANION_CHEATS_ROW_COUNT; i++)
+      menu.addAction(QString::fromUtf8(companion_cheats_row_label(
+                  (enum companion_cheats_row)i)))->setData(i);
+   if (!(chosen = menu.exec(m_list->viewport()->mapToGlobal(pos))))
+      return;
+   if (companion_cheats_row_action(
+            (enum companion_cheats_row)chosen->data().toUInt(),
+            row->property("cheatRow").toUInt()))
+      rebuild();
+}
+
+void CheatsDialog::onFilterChanged()
+{
+   if (!m_building)
+      rebuild();
+}
+
+void CheatsDialog::onClearClicked()
+{
+   m_filter->clear();
+}
+
+/* Into the search's context, and back */
+void CheatsDialog::onSearchToggled()
+{
+   bool on = m_searchButton->isChecked();
+   m_pages->setCurrentIndex(on ? 1 : 0);
+   /* the list's buttons have nothing to do on the search page */
+   m_manageButton->setVisible(!on);
+   m_applyButton->setVisible(!on);
+   if (on)
+   {
+      /* continue the search there is, or start one */
+      if (!companion_cheats_search_active())
+         companion_cheats_search_start();
+      m_building = true;
+      m_sizes->button(companion_cheats_search_size())->setChecked(true);
+      m_bigEndian->setChecked(companion_cheats_search_big_endian());
+      m_building = false;
+      updateSearchLabels();
+      fillResults();
+   }
+   m_searchButton->setText(QString::fromUtf8(msg_hash_to_str(on
+               ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK
+               : MENU_ENUM_LABEL_VALUE_CHEAT_START_OR_CONT)));
+   if (!on)
+      rebuild();
+}
+
+void CheatsDialog::onApplyClicked()
+{
+   companion_cheats_apply();
+}
+
+void CheatsDialog::onApplyAfterLoadToggled(bool on)
+{
+   if (!m_building)
+      companion_cheats_set_apply_after_load(on);
+}
+
+void CheatsDialog::onApplyAfterToggleToggled(bool on)
+{
+   if (!m_building)
+      companion_cheats_set_apply_after_toggle(on);
+}
+
+void CheatsDialog::onEnabledToggled(bool on)
+{
+   QWidget *row = qt_cheat_row_of(sender());
+   if (!row || m_building)
+      return;
+   companion_cheats_set_enabled(row->property("cheatRow").toUInt(), on);
+   updateRow(row);
+}
+
+void CheatsDialog::onEditClicked()
+{
+   QWidget *row    = qt_cheat_row_of(sender());
+   QWidget *editor = row ? row->findChild<QWidget*>("cheatEditor") : NULL;
+   if (!editor)
+      return;
+   if (!editor->isVisible())
+      fillEditor(row);
+   editor->setVisible(!editor->isVisible());
+   qt_cheat_resize(m_list, row);
+}
+
+void CheatsDialog::onResetClicked()
+{
+   QWidget *row = qt_cheat_row_of(sender());
+   QWidget *editor;
+   if (!row || !companion_cheats_reset(row->property("cheatRow").toUInt()))
+      return;
+   updateRow(row);
+   editor = row->findChild<QWidget*>("cheatEditor");
+   if (editor && editor->isVisible())
+   {
+      fillEditor(row);
+      qt_cheat_resize(m_list, row);
+   }
+}
+
+void CheatsDialog::onTextEdited()
+{
+   QLineEdit *e = qobject_cast<QLineEdit*>(sender());
+   QWidget *row = qt_cheat_row_of(e);
+   if (!e || !row)
+      return;
+   companion_cheats_field_set_text(row->property("cheatRow").toUInt(),
+         (enum companion_cheat_field)e->property("cheatField").toUInt(),
+         e->text().toUtf8().constData());
+   updateRow(row);
+}
+
+void CheatsDialog::onChoiceChanged(int index)
+{
+   QComboBox *c = qobject_cast<QComboBox*>(sender());
+   QWidget *row = qt_cheat_row_of(c);
+   enum companion_cheat_field field;
+   if (!c || !row || index < 0)
+      return;
+   field = (enum companion_cheat_field)c->property("cheatField").toUInt();
+   companion_cheats_field_set_value(row->property("cheatRow").toUInt(),
+         field, c->itemData(index).toUInt());
+   updateRow(row);
+   /* a different handler or size: other fields apply */
+   if (field == COMPANION_CHEAT_HANDLER || field == COMPANION_CHEAT_SEARCH_SIZE)
+   {
+      fillEditor(row);
+      qt_cheat_resize(m_list, row);
+   }
+}
+
+void CheatsDialog::onNumberChanged(double value)
+{
+   QWidget *row = qt_cheat_row_of(sender());
+   if (!row)
+      return;
+   companion_cheats_field_set_value(row->property("cheatRow").toUInt(),
+         (enum companion_cheat_field)sender()->property("cheatField").toUInt(),
+         (unsigned)value);
+   updateRow(row);
+}
+
+void CheatsDialog::onBoolToggled(bool on)
+{
+   QWidget *row = qt_cheat_row_of(sender());
+   if (!row)
+      return;
+   companion_cheats_field_set_value(row->property("cheatRow").toUInt(),
+         (enum companion_cheat_field)sender()->property("cheatField").toUInt(),
+         on ? 1 : 0);
+   updateRow(row);
+}
+
+/* A row was dragged to another place: the list is moved the same, and
+ * the rows made again from it (the widgets of a moved item are lost) */
+void CheatsDialog::onRowsMoved(const QModelIndex &, int start, int,
+      const QModelIndex &, int row)
+{
+   if (m_building)
+      return;
+   companion_cheats_move((size_t)start, (size_t)(row > start ? row - 1 : row));
+   QTimer::singleShot(0, this, SLOT(rebuild()));
 }
 
 /* the window whose capture of a controller button is under way */

@@ -711,6 +711,7 @@ private slots:
    void onShaderParamsClicked();
    void onCoreOptionsClicked();
    void onControlsClicked();
+   void onCheatsClicked();
    void onViewMenuAboutToShow();
    void onShowErrorMessage(QString msg);
    void onShowInfoMessage(QString msg);
@@ -845,6 +846,7 @@ private:
    QPointer<ShaderParamsDialog> m_shaderParamsDialog;
    QPointer<CoreOptionsDialog> m_coreOptionsDialog;
    QPointer<ControlsDialog> m_controlsDialog;
+   QPointer<CheatsDialog> m_cheatsDialog;
    bool m_downloadingPlaylistThumbnails;
 
 

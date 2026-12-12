@@ -4949,7 +4949,7 @@ enum companion_cycle_window companion_core_cycle_next(companion_core_t *core)
 {
    if (!core)
       return COMPANION_CYCLE_INACTIVE;
-   if (core->cycle_window == COMPANION_CYCLE_SHADERS)
+   if (core->cycle_window == COMPANION_CYCLE_CHEATS)
       core->cycle_window = COMPANION_CYCLE_MAIN;
    else
       core->cycle_window = (enum companion_cycle_window)(core->cycle_window + 1);
@@ -4965,14 +4965,14 @@ static bool companion_cycle_enabled(void)
 static bool companion_cycle_is_quick(enum companion_cycle_window window)
 {
    return window >= COMPANION_CYCLE_CORE_OPTIONS
-       && window <= COMPANION_CYCLE_SHADERS;
+       && window <= COMPANION_CYCLE_CHEATS;
 }
 
 /* Whether a window the backend has can be shown now: Controls are a
  * running core's (Qt's View > Controls is greyed out without one). */
 static bool companion_cycle_available(enum companion_cycle_window window)
 {
-   if (window == COMPANION_CYCLE_CONTROLS)
+   if (window == COMPANION_CYCLE_CONTROLS || window == COMPANION_CYCLE_CHEATS)
    {
       const char *core_path = path_get(RARCH_PATH_CORE);
       return core_path && *core_path
@@ -5289,6 +5289,8 @@ static const companion_shortcut_t companion_shortcuts[COMPANION_SHORTCUT_COUNT] 
       COMPANION_SHORTCUT_WINDOW, COMPANION_WINDOW_CONTROLS },
    { "shader_params", "core-shader-options",          MENU_ENUM_LABEL_VALUE_SHADER_OPTIONS,
       COMPANION_SHORTCUT_WINDOW, COMPANION_WINDOW_SHADER_PARAMS },
+   { "cheats",        "core-cheat-options",           MENU_ENUM_LABEL_VALUE_CORE_CHEAT_OPTIONS,
+      COMPANION_SHORTCUT_WINDOW, COMPANION_WINDOW_CHEATS },
    { "playlists",     "menu_ui",                      MENU_ENUM_LABEL_VALUE_QT_MENU_DOCK_CONTENT_BROWSER,
       COMPANION_SHORTCUT_DOCK, COMPANION_DOCK_PLAYLISTS },
    { "search",        "explore-content",              MENU_ENUM_LABEL_VALUE_SEARCH,
@@ -5585,6 +5587,9 @@ char *companion_window_row(struct settings *settings,
       case COMPANION_WINDOW_SHADER_PARAMS:
          *len = sizeof(settings->arrays.desktop_menu_shader_params_window);
          return settings->arrays.desktop_menu_shader_params_window;
+      case COMPANION_WINDOW_CHEATS:
+         *len = sizeof(settings->arrays.desktop_menu_cheats_window);
+         return settings->arrays.desktop_menu_cheats_window;
       default:
          break;
    }

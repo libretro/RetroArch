@@ -19,6 +19,7 @@
 
 #include <boolean.h>
 #include <retro_common_api.h>
+#include <retro_miscellaneous.h>
 
 #include "../setting_list.h"
 
@@ -191,6 +192,9 @@ struct cheat_manager
    unsigned num_matches;
    unsigned browse_address;
    char working_desc[CHEAT_DESC_SCRATCH_SIZE];
+   /* The cheat file the list came from, or was last saved to; empty
+    * when it came from none */
+   char current_file[PATH_MAX_LENGTH];
    /* Sixteen kilobytes of cheat-editor scratch; allocated on first
     * use and deliberately never freed: menu rows bind its address
     * and outlive any one content session, exactly as they did the
@@ -206,6 +210,9 @@ typedef struct cheat_manager cheat_manager_t;
 extern cheat_manager_t cheat_manager_state;
 
 unsigned cheat_manager_get_size(void);
+
+/* Path of the cheat file the list is, "" when it is from none */
+const char *cheat_manager_get_current_file(void);
 
 bool cheat_manager_load(const char *path, bool append);
 
@@ -299,6 +306,11 @@ int cheat_manager_search_eqplus(rarch_setting_t *setting, size_t idx, bool wrapa
 int cheat_manager_search_eqminus(rarch_setting_t *setting, size_t idx, bool wraparound);
 
 unsigned cheat_manager_get_state_search_size(unsigned search_size);
+
+/* Adds a cheat on @address, at the end of the list */
+bool cheat_manager_add_new_code(unsigned int memory_search_size,
+      unsigned int address, unsigned int address_mask,
+      bool big_endian, unsigned int value);
 
 int cheat_manager_add_matches(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx);

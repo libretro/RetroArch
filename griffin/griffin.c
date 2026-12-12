@@ -1755,6 +1755,7 @@ RETROARCH
 #include "../ui/companion/companion_thumbs.c"
 #include "../ui/companion/companion_dock.c"
 #include "../ui/companion/companion_controls.c"
+#include "../ui/companion/companion_cheats.c"
 #endif
 #include "../libretro-common/queues/task_queue.c"
 

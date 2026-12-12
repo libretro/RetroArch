@@ -1476,6 +1476,7 @@ typedef struct settings
       char desktop_menu_core_options_window[48];
       char desktop_menu_shader_params_window[48];
       char desktop_menu_controls_window[48];
+      char desktop_menu_cheats_window[48];
       /* The companion's View Options window: "x,y,w,h", honoured when
        * desktop_menu_save_geometry is on. */
       char desktop_menu_options_window[48];
