@@ -1202,6 +1202,132 @@ static void landing_rounds_up(void)
    fx_free();
 }
 
+/* t * num / den rounded down or, with up, up, saturating at TICK_MAX: a
+ * 128-bit product and a division by one bit at a time */
+static uint64_t ref_scale(uint64_t t, uint64_t num, uint64_t den, bool up)
+{
+   uint64_t a0  = t & 0xFFFFFFFFUL, a1 = t >> 32;
+   uint64_t b0  = num & 0xFFFFFFFFUL, b1 = num >> 32;
+   uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+   uint64_t mid = (p00 >> 32) + (p01 & 0xFFFFFFFFUL) + (p10 & 0xFFFFFFFFUL);
+   uint64_t lo  = (p00 & 0xFFFFFFFFUL) | (mid << 32);
+   uint64_t r   = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+   uint64_t q   = 0;
+   int i;
+   if (r >= den)
+      return TICK_MAX;
+   for (i = 63; i >= 0; i--)
+   {
+      bool carry = (r >> 63) != 0;
+      r  = (r << 1) | ((lo >> i) & 1);
+      q <<= 1;
+      if (carry || r >= den)
+      {
+         r -= den;
+         q |= 1;
+      }
+   }
+   if (up && r && q < TICK_MAX)
+      q++;
+   return q > TICK_MAX ? TICK_MAX : q;
+}
+
+/* Whether the bus moves tick t between rates r0 and r1 as ref_scale does,
+ * at the first edge, where a tick is its instant: console 0's send at t
+ * lands on console 1 rounded up, and console 1's promise of t bounds
+ * console 0 rounded down */
+static bool fx_scales_as_ref(uint64_t t, uint64_t r0, uint64_t r1)
+{
+   struct retro_link_wait w;
+   struct retro_link_wait *list = &w;
+   struct link_bus_blocker why;
+   struct link_bus_sent j;
+   uint64_t bound = TICK_MAX;
+   bool ok;
+
+   fx_two(r0, r1);
+   fx_begin();
+   ok =    adv(1, fx_h[1][0], 0, 0, 0, NULL, NULL)
+        && adv(0, fx_h[0][0], 0, t, 0, NULL, NULL)
+        && snd(0, 0, t, 1, "a", 1)
+        && link_bus_journal(fx_bus, &j, 1) == 1
+        && j.stamp == t && j.landing == ref_scale(t, r1, r0, true)
+        && adv(1, fx_h[1][0], 0, t, 0, NULL, NULL);
+   fx_wait(&w, fx_h[0][0], 0, TICK_MAX, TICK_MAX, false);
+   link_bus_publish(fx_bus, 0, &list, 1);
+   if (link_bus_blocked_by(fx_bus, 0, &list, 1, &why))
+      bound = why.bound;
+   fx_free();
+   return ok && bound == ref_scale(t, r0, r1, false);
+}
+
+static uint64_t fx_rand(uint64_t *s)
+{
+   *s ^= *s << 13;
+   *s ^= *s >> 7;
+   *s ^= *s << 17;
+   return *s;
+}
+
+/* A random number of random low bits */
+static uint64_t fx_rand_bits(uint64_t *s)
+{
+   unsigned bits = (unsigned)(fx_rand(s) % 65);
+   uint64_t x    = fx_rand(s);
+   return bits == 64 ? x : x & (((uint64_t)1 << bits) - 1);
+}
+
+static void scale_matches_bit_loop(void)
+{
+   static const uint64_t rates[] = {
+      1, 2, 3, 60000, 61440, 4194304, 8388608, 16777216, 486000000,
+      1000000007, 0xFFFFFFFFUL, ~(uint64_t)0 - 1, ~(uint64_t)0
+   };
+   uint64_t top  = RETRO_LINK_UNBOUNDED;
+   uint64_t seed = ((uint64_t)0x9E3779B9UL << 32) | 0x7F4A7C15UL;
+   unsigned a, b, k, bad = 0;
+
+   /* Each pair of rates at 0, 1, either rate less one, where t * r
+    * leaves 64 bits, where its high word reaches the other rate less one,
+    * and at the top */
+   for (a = 0; a < sizeof(rates) / sizeof(rates[0]); a++)
+      for (b = 0; b < sizeof(rates) / sizeof(rates[0]); b++)
+      {
+         uint64_t r0 = rates[a], r1 = rates[b], t[16];
+         unsigned n = 0;
+         t[n++] = 0;
+         t[n++] = 1;
+         t[n++] = r0 - 1;
+         t[n++] = r1 - 1;
+         t[n++] = top / r0;
+         t[n++] = top / r0 + 1;
+         t[n++] = top / r1;
+         t[n++] = top / r1 + 1;
+         t[n++] = ref_scale(top, r1 - 1, r0, true);
+         t[n++] = ref_scale(top, r1 - 1, r0, true) + 1;
+         t[n++] = ref_scale(top, r0 - 1, r1, true);
+         t[n++] = ref_scale(top, r0 - 1, r1, true) + 1;
+         t[n++] = TICK_MAX - 1;
+         t[n++] = TICK_MAX;
+         for (k = 0; k < n; k++)
+            if (!fx_scales_as_ref(t[k] > TICK_MAX ? TICK_MAX : t[k], r0, r1))
+               bad++;
+      }
+   CHECK(bad == 0);
+
+   /* Random ticks and rates, one pair in four equal */
+   bad = 0;
+   for (k = 0; k < 4096; k++)
+   {
+      uint64_t t  = fx_rand_bits(&seed);
+      uint64_t r0 = fx_rand_bits(&seed) | 1;
+      uint64_t r1 = (k & 3) ? fx_rand_bits(&seed) | 1 : r0;
+      if (!fx_scales_as_ref(t > TICK_MAX ? TICK_MAX : t, r0, r1))
+         bad++;
+   }
+   CHECK(bad == 0);
+}
+
 static void receivable_below_grant(void)
 {
    uint64_t grant = 0, tick = 0;
@@ -3261,6 +3387,51 @@ static void instants_near_top(void)
    CHECK(!link_bus_instant_before((uint64_t)-1, (uint64_t)-2, 1, 1));
 }
 
+/* The landing of held_message_lands_at_own_instant's message, loaded with
+ * its instant moved to at: console 1, at 61440 as its sender, stands at the
+ * instant 2048 with its tick 1024 there; 0 when it has not landed */
+static uint64_t fx_held_landing(uint64_t at)
+{
+   static char dump[4096];
+   const char *s;
+   uint64_t landing = 0;
+   size_t n, first;
+   unsigned i;
+
+   fx_two(61440, 61440);
+   fx_run_frame();
+   CHECK(link_bus_hold(fx_bus, 1));
+   fx_begin();
+   CHECK(adv(0, fx_h[0][0], 1024, 4096, 1024, NULL, NULL));
+   CHECK(snd(0, 0, 4096, 1, "a", 1));
+   frame();
+   CHECK(link_bus_unhold(fx_bus, 1));
+   n = fx_save();
+   fx_record_at(fx_blob, 1, &first);
+   for (i = 0; i < 8; i++)
+      fx_blob[first + 23 + i] = (unsigned char)(at >> (8 * i));
+   CHECK(link_bus_load(fx_bus, fx_blob, n));
+   fx_begin();
+   CHECK(adv(0, fx_h[0][0], 2048, 2048 + FX_FAR, 2048, NULL, NULL));
+   CHECK(adv(1, fx_h[1][0], 1024, 1024 + FX_FAR, 1024, NULL, NULL));
+   CHECK(link_bus_dump(fx_bus, dump, sizeof(dump)) < sizeof(dump));
+   if ((s = strstr(dump, " landing ")) != NULL)
+      for (s += 9, i = 0; i < 16; i++, s++)
+         landing = (landing << 4) | (uint64_t)(*s <= '9' ? *s - '0' : *s - 'a' + 10);
+   fx_free();
+   return landing;
+}
+
+/* An instant past every tick, which only a blob holds, lands on a clock of
+ * the same rate at the last tick, as TICK_MAX does */
+static void instant_past_top_lands_at_top(void)
+{
+   CHECK(fx_held_landing(4096) == 3072);
+   CHECK(fx_held_landing(TICK_MAX - 1) == TICK_MAX - 1025);
+   CHECK(fx_held_landing(TICK_MAX) == TICK_MAX - 1024);
+   CHECK(fx_held_landing(RETRO_LINK_UNBOUNDED) == TICK_MAX - 1024);
+}
+
 /* A lone port's hash after f frames: only since differs */
 static uint64_t fx_lone_hash(unsigned f)
 {
@@ -4564,6 +4735,7 @@ static const struct
    { "send_results",                         send_results },
    { "stamp_raised_to_promise",              stamp_raised_to_promise },
    { "landing_rounds_up",                    landing_rounds_up },
+   { "scale_matches_bit_loop",               scale_matches_bit_loop },
    { "receivable_below_grant",               receivable_below_grant },
    { "order_landing_sender_sent",            order_landing_sender_sent },
    { "recv_buffer_rules",                    recv_buffer_rules },
@@ -4607,6 +4779,7 @@ static const struct
    { "skipped_publish_lands_on_edge_before", skipped_publish_lands_on_edge_before },
    { "skipped_twice_keeps_place",            skipped_twice_keeps_place },
    { "instants_near_top",                    instants_near_top },
+   { "instant_past_top_lands_at_top",        instant_past_top_lands_at_top },
    { "blob_v2_since",                        blob_v2_since },
    { "plug_joins_at_later_first_edge",       plug_joins_at_later_first_edge },
    { "unknown_edge_cable_joins_at_step_end", unknown_edge_cable_joins_at_step_end },

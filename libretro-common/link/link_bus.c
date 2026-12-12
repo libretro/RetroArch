@@ -383,19 +383,29 @@ static uint64_t link_bus_scale(uint64_t t, uint64_t num, uint64_t den, bool up)
 {
    uint64_t hi, lo, q = 0, r;
    int i;
+   if (num == den && den)
+      return t > LINK_BUS_TICK_MAX ? LINK_BUS_TICK_MAX : t;
    link_bus_mul(t, num, &hi, &lo);
    if (hi >= den)
       return LINK_BUS_TICK_MAX;
-   r = hi;
-   for (i = 63; i >= 0; i--)
+   if (!hi)
    {
-      bool carry = (r >> 63) != 0;
-      r  = (r << 1) | ((lo >> i) & 1);
-      q <<= 1;
-      if (carry || r >= den)
+      q = lo / den;
+      r = lo % den;
+   }
+   else
+   {
+      r = hi;
+      for (i = 63; i >= 0; i--)
       {
-         r -= den;
-         q |= 1;
+         bool carry = (r >> 63) != 0;
+         r  = (r << 1) | ((lo >> i) & 1);
+         q <<= 1;
+         if (carry || r >= den)
+         {
+            r -= den;
+            q |= 1;
+         }
       }
    }
    if (up && r && q < LINK_BUS_TICK_MAX)
