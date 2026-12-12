@@ -882,6 +882,9 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
             ret = false;
             goto exit;
          }
+         /* The whole state is replaced, so cur_save no longer matches
+          * the statestream superblock sequence. */
+         handle->cur_save_valid = false;
          break;
 #ifdef HAVE_STATESTREAM
       case REPLAY_CHECKPOINT2_ENCODING_STATESTREAM:
