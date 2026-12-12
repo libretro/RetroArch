@@ -1231,8 +1231,14 @@
 #endif
 
 #define DEFAULT_CONFIRM_QUIT true
+#define DEFAULT_CONFIRM_QUIT_DIALOG false
+#define DEFAULT_QUIT_MENU_TOP_ONLY false
 #define DEFAULT_CONFIRM_CLOSE true
 #define DEFAULT_CONFIRM_RESET true
+/* Milliseconds a confirmed hotkey waits for its second press. */
+#define DEFAULT_CONFIRM_WINDOW 3000
+#define MINIMUM_CONFIRM_WINDOW 250
+#define MAXIMUM_CONFIRM_WINDOW 10000
 
 #define DEFAULT_LOG_TO_FILE false
 #define DEFAULT_LOG_TO_FILE_TIMESTAMP false
