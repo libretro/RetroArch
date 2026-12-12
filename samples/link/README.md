@@ -165,6 +165,7 @@ link_harness --scenario FILE --out DIR [--path NAME=FILE]...
              [--from STATE | --rewind STATE] [--expect TRACE]
              [--min-stack BYTES] [--require-renderer TEXT]
              [--no-context-follow] [--vk-validate]
+             [--option C KEY=VALUE]... [--times FILE] [--log-info]
 ```
 
 - `--path NAME=FILE` binds a name the scenario uses for a core, ROM, save or
@@ -208,6 +209,25 @@ link_harness --scenario FILE --out DIR [--path NAME=FILE]...
   `console <c>: validation: [ <message ID> ] <message>` and fails the run;
   a layer that is missing, or that offers neither extension, fails the
   console's start.
+- `--option C KEY=VALUE` sets console C's core option KEY to VALUE after
+  the scenario's own `option` lines, which it wins over; it can be given
+  more than once. The run's header, its first lines on stdout, names each
+  as `link_harness: option C KEY=VALUE`. It is not part of the scenario's
+  hash, so a state the plain scenario saved loads into a run with it: one
+  state serves the runs that switch a core's mode or time it. A key the
+  core does not declare fails the run, as one on an `option` line does.
+- `--times FILE` writes a line for each step, `<step> <usec>`, the step
+  timed by a pair of `CPU_FEATURES_MARK()` readings and including the
+  bus's journal of the messages it sends. The run makes no state pass of
+  its own: no `retro_serialize_size` or `retro_serialize` for the trace,
+  whose S fields are `-`, and no save again after a load. It refuses
+  `--expect`, `--rewind` and a `save` line the run would make: any in a
+  run from the first frame, one after the line that wrote the state in a
+  `--from` run. Where the CPU's counter has no stated rate, as on x86, the
+  rate is measured between a clock reading before the first step and one
+  after the last, the only clock readings the harness makes.
+- `--log-info` prints the cores' `RETRO_LOG_INFO` lines too, as
+  `c<n>: info: <text>`. Warnings and errors are always printed.
 
 The exit code is:
 
@@ -223,8 +243,9 @@ The exit code is:
 - 1 when any of those failed. The first trace difference is printed as
   `trace differs at frame F console C: expected <line> got <line>`.
 - 2 for a usage or input error: an unknown option, a scenario syntax error
-  (with its line number), an unbound name, a missing file, or a state that is
-  bad or belongs to another scenario. Nothing has run.
+  (with its line number), an unbound name, a missing file, a state that is
+  bad or belongs to another scenario, or a run that `--times` refuses.
+  Nothing has run.
 
 ## Scenarios
 
@@ -744,10 +765,10 @@ is empty: no lock, sleep or spin. `retro_run`'s wait is the core's frame
 time. The core never sets `RETRO_LINK_SAVE_IN_ADVANCE` then, so it is
 saved and loaded only at frame edges, where the worker is idle.
 `retro_unload_game` logs the round trips, timed on the CPU's counter, at
-`RETRO_LOG_INFO`, which the harness drops. The core has the mode when
-built with `HAVE_THREADS=1`, the default; `on` without it, with a mode
-other than `conform` or with `link_test_save_in_advance` on is a logged
-error.
+`RETRO_LOG_INFO`, which the harness prints with `--log-info`. The core
+has the mode when built with `HAVE_THREADS=1`, the default; `on` without
+it, with a mode other than `conform` or with `link_test_save_in_advance`
+on is a logged error.
 
 A core's own threads can reach the frontend outside such a hand-over, as
 a dual-core emulator's CPU thread, disc thread or save-flush thread does.
@@ -755,8 +776,9 @@ Built with `HAVE_THREADS=1`, the harness records the thread it starts on,
 which runs every console, and tells any other thread's calls apart:
 
 - A log line from another thread is printed as
-  `core (thread): <error|warning>: <text>`, for no console, and reads
-  nothing of the scheduler's. An error among such lines fails the run with
+  `core (thread): <error|warning|info>: <text>` (info with `--log-info`),
+  for no console, and reads nothing of the scheduler's. An error among
+  such lines fails the run with
   `link_harness: an error was logged from another thread`.
 - A `video_refresh`, `audio_sample`, `audio_sample_batch`, `input_poll`
   or `input_state` call from another thread is counted by kind and
@@ -797,7 +819,7 @@ thread of a core's own that logs an error.
   V, A and S are the xxh64 of the picture rows, the audio and the
   `retro_serialize` output; BUS hashes the bus contents with every tick
   taken from its port's anchor, so a core that renumbers its ticks on a load
-  still hashes the same.
+  still hashes the same. A `--times` run writes each S as `-`.
 - `messages.log`, a line for each message sent, by step, receiving port,
   sending port and send order:
   `F <step> <c>:<p> -> <c>:<p> stamp <hex> landing <hex> len <n> head <hex>`.

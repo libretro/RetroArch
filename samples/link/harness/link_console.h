@@ -129,10 +129,12 @@ typedef struct link_console
  * HAVE_THREADS a callback from any other is a thread of a core's own.
  * require_renderer: text the renderer of each console with a GPU context
  * must name, or NULL. vk_validate: each Vulkan console's instance has the
- * validation layer, and each error it reports is the console's. */
+ * validation layer, and each error it reports is the console's. log_info:
+ * cores' RETRO_LOG_INFO lines are printed too. no_state: a finished frame
+ * has no state hash, and its core is not saved for one. */
 void link_console_session(link_sched_t *sched, link_bus_t *bus, link_console_t *consoles,
       const struct link_scenario *scn, const char *system_dir, const char *require_renderer,
-      bool vk_validate);
+      bool vk_validate, bool log_info, bool no_state);
 /* Before a step's run, with console 0 at its edge: the steps to the next
  * checkpoint (0: none) and that checkpoint's instant as ticks of rate (rate
  * 0: not known), by which each frame keeps its picture or not */

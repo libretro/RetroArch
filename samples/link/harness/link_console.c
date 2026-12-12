@@ -48,6 +48,8 @@ static struct
    uintptr_t main_thread;           /* the harness's, which runs every console */
 #endif
    bool validate;                   /* Vulkan consoles have the validation layer */
+   bool log_info;                   /* RETRO_LOG_INFO lines are printed */
+   bool no_state;                   /* no finished frame saves its core */
    uint64_t keep_at, keep_rate;     /* the next checkpoint's instant; rate 0: not known */
    unsigned long keep_steps;        /* the steps to it; 0: none */
 } link_console_now;
@@ -81,10 +83,11 @@ static bool link_console_other_call(enum link_console_call call)
 
 static void RETRO_CALLCONV link_console_log(enum retro_log_level level, const char *fmt, ...)
 {
-   const char *name = level == RETRO_LOG_ERROR ? "error" : "warning";
+   const char *name = level == RETRO_LOG_ERROR ? "error"
+      : level == RETRO_LOG_WARN ? "warning" : "info";
    link_console_t *c;
    va_list ap;
-   if (level < RETRO_LOG_WARN)
+   if (level < (link_console_now.log_info ? RETRO_LOG_INFO : RETRO_LOG_WARN))
       return;
    if (link_console_other_thread())
    {
@@ -720,7 +723,7 @@ static int16_t RETRO_CALLCONV link_console_input(unsigned port, unsigned device,
 
 void link_console_session(link_sched_t *sched, link_bus_t *bus, link_console_t *consoles,
       const struct link_scenario *scn, const char *system_dir, const char *require_renderer,
-      bool vk_validate)
+      bool vk_validate, bool log_info, bool no_state)
 {
    unsigned i;
    for (i = 0; i < LINK_CONSOLE_CALLS; i++)
@@ -736,6 +739,8 @@ void link_console_session(link_sched_t *sched, link_bus_t *bus, link_console_t *
    link_console_now.system_dir = system_dir;
    link_console_now.require    = require_renderer;
    link_console_now.validate   = vk_validate;
+   link_console_now.log_info   = log_info;
+   link_console_now.no_state   = no_state;
    link_console_now.keep_steps = 0;
 }
 
@@ -799,7 +804,7 @@ void link_console_done(void *user)
    f->video = c->video;
    f->audio = link_console_audio(c);
    f->state = 0;
-   f->saved = link_console_state(c, &f->state);
+   f->saved = !link_console_now.no_state && link_console_state(c, &f->state);
    if (c->drew)
    {
       struct link_console_picture p = c->shown;

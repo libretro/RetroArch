@@ -83,7 +83,13 @@
 # and its first run's trace, messages and checkpoint pictures must be the
 # twin's first run's. One more run of thread/log_thread must print the
 # warning a thread of its core's own logs as that thread's, for no console.
-# Each scenario in thread/fail/ must exit 1 as those in fail/ do.
+# Each scenario in thread/fail/ must exit 1 as those in fail/ do. A run of
+# thread/four_one_bus from its first run's mid state with --times and
+# --log-info must time each of its steps 40-99 above 0, write each S as -
+# and log the test core's round trips, and one from its first frame with
+# --times must exit 2 for its save line. A run of four_one_bus from its
+# first run's mid state with --option 1 link_test_thread=on must give that
+# run's trace, name the option in its header and thread console 1 alone.
 #
 # proof makes the runs PROOF_RUNS names, all six unless it is given, of one
 # scenario that binds real cores, PROOF (an absolute path), into
@@ -531,6 +537,42 @@ define THREAD_CHECK
 	grep -F -q -e "core (thread): warning: $$text" "$$err" \
 	   || { echo "$@: thread/log_thread: no line core (thread): warning: $$text"; exit 1; }
 	@$(call MUST_FAIL,$(sort $(wildcard ../scenarios/thread/fail/*.scn)))
+	@out="$(BUILD_DIR)/out/thread/four_one_bus"; times="$$out/timed.txt"; err="$$out/timed.err"; \
+	echo "== thread/four_one_bus timed"; \
+	rm -f -- "$$times"; \
+	$(RUNNER) $(HARNESS) $(MIN_STACK) --scenario ../scenarios/thread/four_one_bus.scn \
+	   --path test=$(CORE) --from "$$out/first/mid.state" --times "$$times" --log-info \
+	   --out "$$out/timed" 2>"$$err"; \
+	rc=$$?; cat "$$err"; \
+	[ $$rc -eq 0 ] || { echo "$@: thread/four_one_bus timed exited $$rc"; exit 1; }; \
+	want=`awk 'BEGIN { for (i = 40; i < 100; i++) print i }' | cksum`; \
+	got=`cut -d ' ' -f 1 "$$times" | cksum`; \
+	zero=`awk 'NF != 2 || $$2 + 0 <= 0' "$$times" | head -n 1`; \
+	[ "$$want" = "$$got" ] && [ -z "$$zero" ] \
+	   || { echo "$@: thread/four_one_bus timed: $$times is not a time above 0 for each step 40-99"; exit 1; }; \
+	s=`grep '^F [0-9]* C [0-9]* N ' "$$out/timed/trace.txt" | grep -v ' S -$$' | head -n 1`; \
+	[ -z "$$s" ] || { echo "$@: thread/four_one_bus timed: a frame with a state hash: $$s"; exit 1; }; \
+	grep -E -q -e '^c[0-9]+: info: link test: thread: [0-9]+ round trips' "$$err" \
+	   || { echo "$@: thread/four_one_bus timed: no round trips line"; exit 1; }
+	@out="$(BUILD_DIR)/out/thread/fail"; what="thread/four_one_bus --times with its save line"; \
+	err="$$out/times_save.err"; why="--times saves no state"; \
+	mkdir -p "$$out"; \
+	echo "== $$what, exit 2 wanted"; \
+	$(RUNNER) $(HARNESS) --scenario ../scenarios/thread/four_one_bus.scn --path test=$(CORE) \
+	   --times "$$out/times_save.txt" --out "$$out/times_save" 2>"$$err"; \
+	$(call FAILED_AS,2)
+	@out="$(BUILD_DIR)/out/four_one_bus"; log="$$out/option.txt"; err="$$out/option.err"; \
+	echo "== four_one_bus option"; \
+	$(RUNNER) $(HARNESS) $(MIN_STACK) --scenario ../scenarios/four_one_bus.scn --path test=$(CORE) \
+	   --from "$$out/first/mid.state" --expect "$$out/first/trace.txt" \
+	   --option 1 link_test_thread=on --log-info --out "$$out/option" >"$$log" 2>"$$err"; \
+	rc=$$?; cat "$$log" "$$err"; \
+	[ $$rc -eq 0 ] || { echo "$@: four_one_bus option exited $$rc"; exit 1; }; \
+	tr -d '\r' < "$$log" | grep -q -x -e 'link_harness: option 1 link_test_thread=on' \
+	   || { echo "$@: four_one_bus option: its header does not name the option"; exit 1; }; \
+	threaded=`sed -n 's/^\(c[0-9]*\): info: link test: thread: .*/\1/p' "$$err" | tr '\n' ' '`; \
+	[ "$$threaded" = "c1 " ] \
+	   || { echo "$@: four_one_bus option: threaded consoles \"$$threaded\", not c1 alone"; exit 1; }
 endef
 
 BASE_CFLAGS  := -O2 -g1 -I$(LRC)/include
