@@ -338,3 +338,48 @@ Four Swords Adventures with four GBAs at 1x takes 20.80 ms a frame in
 single core and 29.87 ms in dual core, the medians of five runs each, which
 span at most 0.18 ms; alone, dual core is 1.04 ms a frame slower. `always`
 keeps dual core while linked.
+
+`gc/fsa_gba_gl_dual.scn` is `gc/fsa_gba_gl.scn` with the same inputs and
+Dolphin in dual core, set to `always`: the emulated CPU runs on a thread of
+its own, which hands each link call it makes to the thread that calls
+`retro_run`, and that thread makes it on the bus. Dual core does not
+repeat, since the CPU and GPU threads race, so no run is compared with
+another: the proof is one `first` run of `make proof` and one rewound run
+made with the harness itself. In `first`, as in single core, the `expect`
+lines hold, `upload` shows the four GBAs running the client, `play` shows
+the four Links in the first level, no core logs an error and the bus counts
+nothing; and no video, audio or input callback comes from a thread of
+Dolphin's own, nor a link call while a console runs, either of which would
+fail the run. Dolphin logs 6 warnings: the five environment calls and the
+`SYSCONF` backup, which comes from its CPU thread. The counters line is as
+above, with `late_calls` 0; `held_sends` counts a few commands here, made
+in the block the CPU thread finishes after the frame's end. At unload
+Dolphin also logs, as information, its hand-overs, how long its CPU thread
+waited for them and how long the `retro_run` thread spent making them.
+
+```sh
+make -C samples/link/harness proof HAVE_EGL=1 PROOF_RUN_LIMIT=2400 \
+   PROOF=$PWD/samples/link/proofs/gc/fsa_gba_gl_dual.scn \
+   PROOF_RUNS=first PROOF_ARGS=--log-info \
+   BIND='dolphin=/abs/path/dolphin_libretro.so mgba=/abs/path/mgba_libretro.so disc=/abs/path/fsa.rvz sys=/abs/path/system'
+```
+
+`make proof`'s own `rewound` run compares its trace with `first`'s, so
+this proof's rewound run is made with the harness (`../README.md`). It
+runs the scenario to its end, loads the state `first` saved at 26000, and
+runs to the end again. It reaches the end with the bus counts and
+Dolphin's counters as in `first`, and exits 1 on one line only, as a load
+does in single core: console 0's state, saved again right after the load,
+differs from the one it loaded.
+
+```sh
+proof=$PWD/samples/link/harness/build/proof/fsa_gba_gl_dual
+env -u DISPLAY -u WAYLAND_DISPLAY LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
+   samples/link/harness/build/link_harness \
+   --scenario $PWD/samples/link/proofs/gc/fsa_gba_gl_dual.scn \
+   --path dolphin=/abs/path/dolphin_libretro.so \
+   --path mgba=/abs/path/mgba_libretro.so \
+   --path disc=/abs/path/fsa.rvz --path sys=/abs/path/system \
+   --require-renderer llvmpipe --log-info \
+   --rewind $proof/first/mid.state --out $proof/rewound
+```
