@@ -323,6 +323,17 @@ typedef struct video_thread_handoff_stats
 enum video_thread_stat_slot
 {
    VIDEO_THREAD_STAT_FLAGS = 0,
+   /* The presenter's inputs to display pacing, read every frame by the
+    * hold on the main thread, so they lead: with the flags they are the
+    * 28 bytes right after stats_seq, and that read touches as few cache
+    * lines as the layout allows. The overlay's numbers after them are
+    * read only while it shows. */
+   VIDEO_THREAD_STAT_PERIOD_LO,
+   VIDEO_THREAD_STAT_PERIOD_HI,
+   VIDEO_THREAD_STAT_NEXT_LO,
+   VIDEO_THREAD_STAT_NEXT_HI,
+   VIDEO_THREAD_STAT_RENDER_LO,
+   VIDEO_THREAD_STAT_RENDER_HI,
    VIDEO_THREAD_STAT_REPEATS_LO,
    VIDEO_THREAD_STAT_REPEATS_HI,
    VIDEO_THREAD_STAT_LAT_AVG_LO,
@@ -331,16 +342,8 @@ enum video_thread_stat_slot
    VIDEO_THREAD_STAT_LAT_MAX_HI,
    VIDEO_THREAD_STAT_CORE_LO,
    VIDEO_THREAD_STAT_CORE_HI,
-   VIDEO_THREAD_STAT_RENDER_LO,
-   VIDEO_THREAD_STAT_RENDER_HI,
    VIDEO_THREAD_STAT_SWAPS_LO,
    VIDEO_THREAD_STAT_SWAPS_HI,
-   /* The presenter's inputs to display pacing, so the hold on the main
-    * thread reads them from the same snapshot as the numbers above */
-   VIDEO_THREAD_STAT_PERIOD_LO,
-   VIDEO_THREAD_STAT_PERIOD_HI,
-   VIDEO_THREAD_STAT_NEXT_LO,
-   VIDEO_THREAD_STAT_NEXT_HI,
    VIDEO_THREAD_STAT_INPUT_AVG_LO,
    VIDEO_THREAD_STAT_INPUT_AVG_HI,
    VIDEO_THREAD_STAT_INPUT_MAX_LO,

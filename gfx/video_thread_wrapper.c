@@ -1844,26 +1844,6 @@ static bool video_thread_handle_packet(
    return false;
 }
 
-/* One read of the published statistics: whatever a caller wants, taken
- * in a single seqlock pass rather than one per readout. */
-typedef struct
-{
-   uint64_t     repeats;
-   uint64_t     swaps;
-   retro_time_t latency_avg;
-   retro_time_t latency_max;
-   retro_time_t input_age_avg;
-   retro_time_t input_age_max;
-   retro_time_t core_time;
-   retro_time_t render_time;
-   retro_time_t present_wait;
-   retro_time_t fence_wait;
-   retro_time_t lock_wait;
-   retro_time_t present_period;
-   retro_time_t next_present;
-   int          flags;
-} video_thread_stat_snap_t;
-
 /* A 64-bit value across two int-wide slots, low half first. */
 static void video_thread_stat_put64(retro_atomic_int_t *s, int lo, uint64_t v)
 {
@@ -1945,50 +1925,31 @@ static void video_thread_ring_complete(thread_video_t *thr)
    retro_eventcount_notify(&thr->frame.ring);
 }
 
-/* Seqlock read: retry while a publish is in flight (odd) or lands
- * across the copy. The publisher runs once a presented frame, so this
- * converges in one pass; shaped so no comparison sees an unset
- * counter. */
-static void video_thread_read_stats(thread_video_t *thr,
-      video_thread_stat_snap_t *out)
+/* Seqlock read of the published statistics a caller asks for: the
+ * 64-bit values whose low slots @slots names, into @vals, and the
+ * flags, returned. Only those words are loaded - the display pacing
+ * hold reads three of them every frame, and copying out the overlay's
+ * whole snapshot to get them was most of its read. Retries while a
+ * publish is in flight (odd) or lands across the read. The publisher
+ * runs once a presented frame, so this converges in one pass; shaped
+ * so no comparison sees an unset counter. */
+static int video_thread_read_stats(thread_video_t *thr,
+      const unsigned char *slots, uint64_t *vals, unsigned count)
 {
    retro_atomic_int_t *s = thr->stats;
    for (;;)
    {
+      unsigned i;
+      int flags;
       int s1 = retro_atomic_load_acquire_int(&thr->stats_seq);
       if (s1 & 1)
          continue;
-      out->repeats     = video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_REPEATS_LO);
-      out->latency_avg = (retro_time_t)video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_LAT_AVG_LO);
-      out->latency_max = (retro_time_t)video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_LAT_MAX_LO);
-      out->input_age_avg = (retro_time_t)video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_INPUT_AVG_LO);
-      out->input_age_max = (retro_time_t)video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_INPUT_MAX_LO);
-      out->core_time   = (retro_time_t)video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_CORE_LO);
-      out->render_time = (retro_time_t)video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_RENDER_LO);
-      out->present_wait = (retro_time_t)video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_WAIT_LO);
-      out->fence_wait  = (retro_time_t)video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_FENCE_LO);
-      out->lock_wait   = (retro_time_t)video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_LOCK_LO);
-      out->swaps       = video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_SWAPS_LO);
-      out->present_period = (retro_time_t)video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_PERIOD_LO);
-      out->next_present   = (retro_time_t)video_thread_stat_get64(s,
-            VIDEO_THREAD_STAT_NEXT_LO);
-      out->flags       = retro_atomic_load_relaxed_int(
-            &s[VIDEO_THREAD_STAT_FLAGS]);
+      flags = retro_atomic_load_relaxed_int(&s[VIDEO_THREAD_STAT_FLAGS]);
+      for (i = 0; i < count; i++)
+         vals[i] = video_thread_stat_get64(s, slots[i]);
       retro_atomic_thread_fence_acquire();
       if (retro_atomic_load_relaxed_int(&thr->stats_seq) == s1)
-         break;
+         return flags;
    }
 }
 
@@ -4158,17 +4119,28 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
       const video_frame_info_t *info,
       retro_time_t now, bool driver_released, retro_time_t display_period)
 {
-   video_thread_stat_snap_t snap;
+   static const unsigned char pace_slots[3] =
+   {
+      VIDEO_THREAD_STAT_PERIOD_LO,
+      VIDEO_THREAD_STAT_NEXT_LO,
+      VIDEO_THREAD_STAT_RENDER_LO
+   };
+   uint64_t     pace_vals[3];
+   int          pace_flags;
+   retro_time_t pace_period, pace_next;
 
    if (!thr->display_pacing || thr->fast_forward)
       return;
 
    /* The presenter's period, next vblank and render time, as one
-    * snapshot from the video thread's last completion */
-   video_thread_read_stats(thr, &snap);
+    * snapshot from the video thread's last completion, and nothing
+    * else of it */
+   pace_flags  = video_thread_read_stats(thr, pace_slots, pace_vals, 3);
+   pace_period = (retro_time_t)pace_vals[0];
+   pace_next   = (retro_time_t)pace_vals[1];
 
    if (     driver_released
-         && !(snap.flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY))
+         && !(pace_flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY))
    {
       double fps = thr->video_st->av_info.timing.fps;
       /* The video thread still judges a queued frame by the content's
@@ -4184,13 +4156,13 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
       return;
    }
 
-   if (     snap.present_period > 0
-         && snap.next_present > 0)
+   if (     pace_period > 0
+         && pace_next > 0)
    {
-      retro_time_t reserve = snap.render_time + thr->core_time;
+      retro_time_t reserve = (retro_time_t)pace_vals[2] + thr->core_time;
       retro_time_t margin  = reserve / 8;
-      retro_time_t period  = snap.present_period;
-      retro_time_t next    = snap.next_present;
+      retro_time_t period  = pace_period;
+      retro_time_t next    = pace_next;
       retro_time_t content;
       retro_time_t vblank;
       retro_time_t target;
@@ -4244,7 +4216,7 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
             (int)content);
       if (     thr->vblank_pacing
             && thr->nonblock
-            && (snap.flags & VIDEO_THREAD_STAT_F_PRESENT_IMMEDIATE)
+            && (pace_flags & VIDEO_THREAD_STAT_F_PRESENT_IMMEDIATE)
             && video_thread_hold_vblank(thr, info, now, content, period))
          return;
       if (thr->content_due <= 0 || thr->content_due < now - content)
@@ -4267,7 +4239,7 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
        * period, late whenever that thread was: clamped to it, the
        * schedule lost that lateness every frame on a busy machine. */
       if (     thr->content_due < next
-            && (snap.flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY))
+            && (pace_flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY))
          thr->content_due = next;
       /* The vblank nearest the due time, not the first at or after it:
        * the due time accumulates in the content's period and the grid
@@ -4278,7 +4250,7 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
        * margin ahead of the due time every frame, and the frame is
        * aimed at the due time itself. */
       vblank = next;
-      if (!(snap.flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY))
+      if (!(pace_flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY))
          vblank = thr->content_due;
       else if (period > 0)
          while (vblank + period / 2 < thr->content_due)
@@ -4289,7 +4261,7 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
        * when rounding to a display vblank): the estimate can be wrong.
        * A drain holds one content period longer. */
       limit  = content * (drained ? 2 : 1);
-      if (snap.flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY)
+      if (pace_flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY)
          limit += period;
       if (target > now + limit)
          target = now + limit;
@@ -7101,7 +7073,12 @@ bool video_thread_presentable(void)
  * repeats are armed. */
 bool video_thread_presenter_stats(uint64_t *repeats, bool *display_phase)
 {
-   video_thread_stat_snap_t snap;
+   static const unsigned char stat_slots[1] =
+   {
+      VIDEO_THREAD_STAT_REPEATS_LO
+   };
+   uint64_t stat_vals[1];
+   int      stat_flags;
    video_driver_state_t *video_st = video_state_get_ptr();
    thread_video_t       *thr;
    *repeats       = 0;
@@ -7110,15 +7087,20 @@ bool video_thread_presenter_stats(uint64_t *repeats, bool *display_phase)
       return false;
    if (!(thr = (thread_video_t*)video_st->data) || !thr->thread)
       return false;
-   video_thread_read_stats(thr, &snap);
-   *repeats       = snap.repeats;
-   *display_phase = (snap.flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY) != 0;
-   return (snap.flags & VIDEO_THREAD_STAT_F_PRESENT_REPEAT) != 0;
+   stat_flags = video_thread_read_stats(thr, stat_slots, stat_vals, 1);
+   *repeats       = stat_vals[0];
+   *display_phase = (stat_flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY) != 0;
+   return (stat_flags & VIDEO_THREAD_STAT_F_PRESENT_REPEAT) != 0;
 }
 
 bool video_thread_input_age_stats(retro_time_t *avg, retro_time_t *worst)
 {
-   video_thread_stat_snap_t snap;
+   static const unsigned char stat_slots[2] =
+   {
+      VIDEO_THREAD_STAT_INPUT_AVG_LO,
+      VIDEO_THREAD_STAT_INPUT_MAX_LO
+   };
+   uint64_t stat_vals[2];
    thread_video_t *thr;
    video_driver_state_t *video_st = video_state_get_ptr();
    *avg = *worst = 0;
@@ -7126,16 +7108,22 @@ bool video_thread_input_age_stats(retro_time_t *avg, retro_time_t *worst)
       return false;
    if (!(thr = (thread_video_t*)video_st->data) || !thr->thread)
       return false;
-   video_thread_read_stats(thr, &snap);
-   *avg   = snap.input_age_avg;
-   *worst = snap.input_age_max;
+   video_thread_read_stats(thr, stat_slots, stat_vals, 2);
+   *avg   = (retro_time_t)stat_vals[0];
+   *worst = (retro_time_t)stat_vals[1];
    return *avg > 0;
 }
 
 bool video_thread_latency_stats(retro_time_t *avg, retro_time_t *worst,
       bool *from_display)
 {
-   video_thread_stat_snap_t snap;
+   static const unsigned char stat_slots[2] =
+   {
+      VIDEO_THREAD_STAT_LAT_AVG_LO,
+      VIDEO_THREAD_STAT_LAT_MAX_LO
+   };
+   uint64_t stat_vals[2];
+   int      stat_flags;
    thread_video_t *thr;
    video_driver_state_t *video_st = video_state_get_ptr();
    *avg = *worst = 0;
@@ -7144,17 +7132,22 @@ bool video_thread_latency_stats(retro_time_t *avg, retro_time_t *worst,
       return false;
    if (!(thr = (thread_video_t*)video_st->data) || !thr->thread)
       return false;
-   video_thread_read_stats(thr, &snap);
-   *avg          = snap.latency_avg;
-   *worst        = snap.latency_max;
-   *from_display = (snap.flags & VIDEO_THREAD_STAT_F_LAT_DISPLAY) != 0;
+   stat_flags = video_thread_read_stats(thr, stat_slots, stat_vals, 2);
+   *avg          = (retro_time_t)stat_vals[0];
+   *worst        = (retro_time_t)stat_vals[1];
+   *from_display = (stat_flags & VIDEO_THREAD_STAT_F_LAT_DISPLAY) != 0;
    return *avg > 0;
 }
 
 bool video_thread_present_sync_stats(retro_time_t *fence_wait,
       retro_time_t *lock_wait)
 {
-   video_thread_stat_snap_t snap;
+   static const unsigned char stat_slots[2] =
+   {
+      VIDEO_THREAD_STAT_FENCE_LO,
+      VIDEO_THREAD_STAT_LOCK_LO
+   };
+   uint64_t stat_vals[2];
    video_driver_state_t *video_st = video_state_get_ptr();
    thread_video_t       *thr;
    *fence_wait = 0;
@@ -7164,15 +7157,19 @@ bool video_thread_present_sync_stats(retro_time_t *fence_wait,
    if (     !(thr = (thread_video_t*)video_st->data) || !thr->thread
          || !thr->poke || !thr->poke->get_last_present_sync)
       return false;
-   video_thread_read_stats(thr, &snap);
-   *fence_wait = snap.fence_wait;
-   *lock_wait  = snap.lock_wait;
+   video_thread_read_stats(thr, stat_slots, stat_vals, 2);
+   *fence_wait = (retro_time_t)stat_vals[0];
+   *lock_wait  = (retro_time_t)stat_vals[1];
    return true;
 }
 
 bool video_thread_present_wait_stats(retro_time_t *wait)
 {
-   video_thread_stat_snap_t snap;
+   static const unsigned char stat_slots[1] =
+   {
+      VIDEO_THREAD_STAT_WAIT_LO
+   };
+   uint64_t stat_vals[1];
    video_driver_state_t *video_st = video_state_get_ptr();
    thread_video_t       *thr;
    *wait = 0;
@@ -7181,15 +7178,21 @@ bool video_thread_present_wait_stats(retro_time_t *wait)
    if (     !(thr = (thread_video_t*)video_st->data) || !thr->thread
          || !thr->poke || !thr->poke->get_last_present_wait)
       return false;
-   video_thread_read_stats(thr, &snap);
-   *wait = snap.present_wait;
+   video_thread_read_stats(thr, stat_slots, stat_vals, 1);
+   *wait = (retro_time_t)stat_vals[0];
    return true;
 }
 
 bool video_thread_pacing_stats(bool *display_pacing,
       retro_time_t *core_time, retro_time_t *render_time)
 {
-   video_thread_stat_snap_t snap;
+   static const unsigned char stat_slots[2] =
+   {
+      VIDEO_THREAD_STAT_CORE_LO,
+      VIDEO_THREAD_STAT_RENDER_LO
+   };
+   uint64_t stat_vals[2];
+   int      stat_flags;
    video_driver_state_t *video_st = video_state_get_ptr();
    thread_video_t       *thr;
    *display_pacing = false;
@@ -7199,10 +7202,10 @@ bool video_thread_pacing_stats(bool *display_pacing,
       return false;
    if (!(thr = (thread_video_t*)video_st->data) || !thr->thread)
       return false;
-   video_thread_read_stats(thr, &snap);
-   *display_pacing = (snap.flags & VIDEO_THREAD_STAT_F_DISPLAY_PACING) != 0;
-   *core_time      = snap.core_time;
-   *render_time    = snap.render_time;
+   stat_flags = video_thread_read_stats(thr, stat_slots, stat_vals, 2);
+   *display_pacing = (stat_flags & VIDEO_THREAD_STAT_F_DISPLAY_PACING) != 0;
+   *core_time      = (retro_time_t)stat_vals[0];
+   *render_time    = (retro_time_t)stat_vals[1];
    return true;
 }
 
@@ -7221,7 +7224,11 @@ bool video_thread_get_handoff_stats(video_thread_handoff_stats_t *out)
 
 uint64_t video_thread_swap_count(void)
 {
-   video_thread_stat_snap_t snap;
+   static const unsigned char stat_slots[1] =
+   {
+      VIDEO_THREAD_STAT_SWAPS_LO
+   };
+   uint64_t stat_vals[1];
    video_driver_state_t *video_st = video_state_get_ptr();
    thread_video_t       *thr;
    if (!video_st->thread_wrapper_active)
@@ -7230,8 +7237,8 @@ uint64_t video_thread_swap_count(void)
       return video_st->swap_count;
    if (sthread_get_thread_id(thr->thread) == sthread_get_current_thread_id())
       return video_st->swap_count;
-   video_thread_read_stats(thr, &snap);
-   return snap.swaps;
+   video_thread_read_stats(thr, stat_slots, stat_vals, 1);
+   return stat_vals[0];
 }
 
 #ifdef HAVE_GFX_WIDGETS
