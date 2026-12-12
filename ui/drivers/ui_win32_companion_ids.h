@@ -100,6 +100,40 @@ enum
    /* an override file in effect, in the order applied: a click opens it */
    IDC_CW_OPTS_LINK_FIRST,
    IDC_CW_OPTS_LINK_LAST = IDC_CW_OPTS_LINK_FIRST + 31,
+   IDC_CW_CHT_LIST,       /* Cheats window: the list page */
+   IDC_CW_CHT_MANAGE,
+   IDC_CW_CHT_APPLY,
+   IDC_CW_CHT_SEARCH,     /* to the cheat search and back */
+   IDC_CW_CHT_FILE,
+   IDC_CW_CHT_AUTOLOAD,
+   IDC_CW_CHT_AUTOTOGGLE,
+   IDC_CW_CHT_FILTER_LABEL,
+   IDC_CW_CHT_FILTER,
+   IDC_CW_CHT_CLEAR,
+   IDC_CW_CHT_EDIT,
+   IDC_CW_CHT_RESET,
+   IDC_CW_CHT_UP,
+   IDC_CW_CHT_DOWN,
+   IDC_CW_CHT_MATCHES,    /* the search page */
+   IDC_CW_CHT_S_RUN,
+   IDC_CW_CHT_S_ADD,
+   IDC_CW_CHT_S_RESET,
+   IDC_CW_CHT_S_COUNT,
+   IDC_CW_CHT_S_CMPBOX,
+   IDC_CW_CHT_S_SZBOX,
+   IDC_CW_CHT_S_BIGENDIAN,
+   IDC_CW_CHT_S_HEX,
+   IDC_CW_CHT_S_VALUE_LABEL,
+   IDC_CW_CHT_S_VALUE,
+   /* one radio per comparison, and per search size */
+   IDC_CW_CHT_CMP_FIRST,
+   IDC_CW_CHT_CMP_LAST = IDC_CW_CHT_CMP_FIRST + 15,
+   IDC_CW_CHT_SZ_FIRST,
+   IDC_CW_CHT_SZ_LAST = IDC_CW_CHT_SZ_FIRST + 7,
+   /* the window of a cheat's fields: field n is FIELD_FIRST + n */
+   IDC_CW_CHT_ED_CLOSE,
+   IDC_CW_CHT_FIELD_FIRST,
+   IDC_CW_CHT_FIELD_LAST = IDC_CW_CHT_FIELD_FIRST + 31,
    IDC_CW_SET_LIST,       /* Options window */
    IDC_CW_SET_EDIT,
    IDC_CW_SET_APPLY,
@@ -143,6 +177,7 @@ enum
    IDM_CW_CORE_OPTIONS,
    IDM_CW_CONTROLS,
    IDM_CW_SHADER_PARAMS,
+   IDM_CW_CHEATS,
    IDM_CW_OPTIONS,
    IDM_CW_SHORTCUTS,
    IDM_CW_UNLOAD_CORE,
@@ -161,6 +196,11 @@ enum
    /* load a shader preset as companion_shader_load + n */
    IDM_CW_PRESET_LOAD_FIRST,
    IDM_CW_PRESET_LOAD_LAST = IDM_CW_PRESET_LOAD_FIRST + 2,
+   /* the Cheats window's Manage list, and the menu of a cheat */
+   IDM_CW_CHT_MANAGE_FIRST,
+   IDM_CW_CHT_MANAGE_LAST = IDM_CW_CHT_MANAGE_FIRST + 15,
+   IDM_CW_CHT_ROW_FIRST,
+   IDM_CW_CHT_ROW_LAST = IDM_CW_CHT_ROW_FIRST + 15,
    /* IDM_CW_ASSOC_BASE + i selects installed core i as the playlist's
     * default core; keep a wide gap after it. */
    IDM_CW_ASSOC_BASE = 51000,

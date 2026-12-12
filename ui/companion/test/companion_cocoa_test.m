@@ -50,6 +50,7 @@
 #include "../../../version.h"
 #include "../../../ui/ui_companion_driver.h"
 #include "../../../ui/companion/companion_core.h"
+#include "../../../ui/companion/companion_cheats.h"
 #include "../../../runloop.h"
 #include "../../../core_option_manager.h"
 #include <file/file_path.h>
@@ -148,6 +149,8 @@ struct wimp_peek { companion_core_t *core; void *controller; };
 
 /* The controller's dock methods this harness drives, declared as an
  * informal category so the calls compile against the private class. */
+extern void companion_cheats_test_seed(void);
+
 @interface NSObject (RACompanionDockTesting)
 - (int)paneViews:(int)pane into:(NSView**)views max:(int)max;
 - (void)dockMouseDown:(NSPoint)pt clicks:(NSInteger)clicks;
@@ -158,6 +161,13 @@ struct wimp_peek { companion_core_t *core; void *controller; };
 - (void)floatDragEnd:(int)pane;
 - (void)showClosedDock:(id)sender;
 - (void)menuNeedsUpdate:(NSMenu*)menu;
+- (BOOL)chtMoveFrom:(NSInteger)from to:(NSInteger)to;
+- (void)chtEditorBuild;
+- (void)controlTextDidChange:(NSNotification*)note;
+- (void)chtSearchToggle:(id)sender;
+- (void)chtSearchAdd:(id)sender;
+- (void)chtMatchesChosen:(id)sender;
+- (BOOL)chtManage:(enum companion_cheats_manage)what with:(const char*)arg;
 @end
 
 /* The first view of dock pane @pane (companion_dock_id), through the
@@ -926,6 +936,102 @@ int main(int argc, char **argv)
       pump(data, 20);
       CHECK([[sw title] length] > 0, "a shader loaded elsewhere refreshes the window");
       [sw orderOut:nil];
+
+      /* The Cheats window: a table of the cheats, the switch in front of a
+       * row, the filter, the order, a cheat's menu, its fields, the
+       * search page. A build without cheats has no such window. */
+      if (companion_cheats_available())
+      {
+         NSWindow *cw, *ed;
+         NSTableView *ct, *mt;
+         NSTextField *cf;
+         NSMenuItem *mi;
+         NSUInteger fields_before, fields_after;
+         id cds;
+         companion_cheats_test_seed();
+         [ctrl performSelector:NSSelectorFromString(@"showCheats:") withObject:nil];
+         pump(data, 200);
+         cw = [ctrl valueForKey:@"chtWindow"];
+         ct = [ctrl valueForKey:@"chtTable"];
+         cf = [ctrl valueForKey:@"chtFilter"];
+         CHECK(cw && [cw isVisible] && ct, "Cheats window shown");
+         CHECK([ct numberOfRows] == 3, "3 cheats listed (%ld)", (long)[ct numberOfRows]);
+         cds = [ct dataSource];
+         CHECK([[cds tableView:ct objectValueForTableColumn:[ct tableColumnWithIdentifier:@"desc"] row:1]
+               isEqual:@"Beta"], "description column");
+         CHECK([[cds tableView:ct objectValueForTableColumn:[ct tableColumnWithIdentifier:@"addr"] row:1]
+               isEqual:@"0x101"], "address column");
+         CHECK([[[ctrl valueForKey:@"chtFile"] stringValue] hasSuffix:@"Test Game.cht"],
+               "Current cheat: %s", [[[ctrl valueForKey:@"chtFile"] stringValue] UTF8String]);
+         /* the switch */
+         [cds tableView:ct setObjectValue:[NSNumber numberWithBool:YES]
+            forTableColumn:[ct tableColumnWithIdentifier:@"on"] row:0];
+         CHECK(companion_cheats_enabled(0), "the switch turns the cheat on");
+         CHECK([[cds tableView:ct objectValueForTableColumn:[ct tableColumnWithIdentifier:@"on"] row:0]
+               boolValue], "and the row shows it");
+         /* the filter */
+         [cf setStringValue:@"mm"];
+         [ctrl controlTextDidChange:[NSNotification
+            notificationWithName:NSControlTextDidChangeNotification object:cf]];
+         CHECK([ct numberOfRows] == 1 && [[cds tableView:ct objectValueForTableColumn:
+               [ct tableColumnWithIdentifier:@"desc"] row:0] isEqual:@"Gamma"],
+               "the filter keeps Gamma (%ld rows)", (long)[ct numberOfRows]);
+         [cf setStringValue:@""];
+         [ctrl controlTextDidChange:[NSNotification
+            notificationWithName:NSControlTextDidChangeNotification object:cf]];
+         CHECK([ct numberOfRows] == 3, "and clearing it brings them back");
+         /* the order */
+         CHECK([ctrl chtMoveFrom:0 to:2] && !strcmp(companion_cheats_desc(2), "Alpha")
+               && !strcmp(companion_cheats_desc(0), "Beta"), "a cheat moves (Beta, Gamma, Alpha)");
+         CHECK([ct selectedRow] == 2, "and stays selected");
+         /* a cheat's menu: copy after, then remove the copy */
+         mi = [[[NSMenuItem alloc] initWithTitle:@"" action:NULL keyEquivalent:@""] autorelease];
+         [ct selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+         [mi setTag:COMPANION_CHEATS_ROW_COPY_AFTER];
+         [ctrl performSelector:NSSelectorFromString(@"chtRowChosen:") withObject:mi];
+         CHECK(companion_cheats_count() == 4 && !strcmp(companion_cheats_desc(1), "Beta"),
+               "Copy this cheat after (%lu cheats)", (unsigned long)companion_cheats_count());
+         [mi setTag:COMPANION_CHEATS_ROW_REMOVE];
+         [ct selectRowIndexes:[NSIndexSet indexSetWithIndex:1] byExtendingSelection:NO];
+         [ctrl performSelector:NSSelectorFromString(@"chtRowChosen:") withObject:mi];
+         CHECK(companion_cheats_count() == 3 && [ct numberOfRows] == 3, "Remove this cheat");
+         /* the fields: a handler change changes which apply */
+         [ct selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+         [ctrl performSelector:NSSelectorFromString(@"chtEditCheat:") withObject:nil];
+         ed = [ctrl valueForKey:@"chtEditor"];
+         CHECK(ed && [ed isVisible], "Edit opens the fields");
+         fields_before = [[[ed contentView] subviews] count];
+         companion_cheats_field_set_value(0, COMPANION_CHEAT_HANDLER, 0 /* the emulator handler */);
+         [ctrl chtEditorBuild];
+         fields_after = [[[ed contentView] subviews] count];
+         CHECK(fields_after < fields_before,
+               "the Emulator handler has fewer fields (%lu to %lu)",
+               (unsigned long)fields_before, (unsigned long)fields_after);
+         [ed orderOut:nil];
+         /* a file loaded: the current cheat follows */
+         CHECK([ctrl chtManage:COMPANION_CHEATS_LOAD_REPLACE with:"/cheats/Other.cht"]
+               && [ct numberOfRows] == 2
+               && [[[ctrl valueForKey:@"chtFile"] stringValue] hasSuffix:@"Other.cht"],
+               "Load Cheat File (Replace)");
+         /* the search page */
+         companion_cheats_test_seed();
+         [ctrl performSelector:NSSelectorFromString(@"chtFill")];
+         [ctrl chtSearchToggle:nil];
+         mt = [ctrl valueForKey:@"chtMatches"];
+         CHECK(companion_cheats_search_active() && [mt numberOfRows] == 16,
+               "the search starts, 16 matches (%ld)", (long)[mt numberOfRows]);
+         CHECK([[[mt dataSource] tableView:mt objectValueForTableColumn:
+               [mt tableColumnWithIdentifier:@"maddr"] row:5] isEqual:@"000005"],
+               "the address column");
+         [mt selectRowIndexes:[NSIndexSet indexSetWithIndex:4] byExtendingSelection:NO];
+         [mt selectRowIndexes:[NSIndexSet indexSetWithIndex:6] byExtendingSelection:YES];
+         [ctrl chtSearchAdd:nil];
+         CHECK(companion_cheats_count() == 5, "Add Cheat adds a cheat per selected row (%lu)",
+               (unsigned long)companion_cheats_count());
+         [ctrl chtSearchToggle:nil];
+         CHECK([ct numberOfRows] == 5, "back on the list: the new cheats show");
+         [cw orderOut:nil];
+      }
       core_option_manager_free(test_runloop.core_options);
       test_runloop.core_options = NULL;
    }
@@ -1418,7 +1524,9 @@ int main(int argc, char **argv)
                for (j = 0; j < n; j++)
                   if ((size_t)[(NSButton*)sv[j] tag] == ti)
                      tb = (NSButton*)sv[j];
-               CHECK(n == COMPANION_SHORTCUT_COUNT && tb,
+               /* no Cheats in a build without them */
+               CHECK(n == COMPANION_SHORTCUT_COUNT
+                     - (companion_cheats_available() ? 0 : 1) && tb,
                      "Shortcuts: %d buttons, Controls among them", n);
                CHECK(tb && [tb isHidden], "Shortcuts: an open dock's button is hidden");
                [c2 showPane:4 shown:NO];

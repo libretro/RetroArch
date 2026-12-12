@@ -33,6 +33,7 @@ CSRCS="ui/companion/companion_core.c \
        ui/companion/companion_thumbs.c \
        ui/companion/companion_dock.c \
        ui/companion/companion_controls.c \
+       ui/companion/companion_cheats.c \
        gfx/gfx_anim_preview.c \
        ui/companion/test/companion_core_stubs.c \
        ui/companion/test/companion_core_test.c \
