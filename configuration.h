@@ -283,6 +283,9 @@ typedef struct settings
       unsigned video_scale;
       unsigned video_scale_integer_axis;
       unsigned video_scale_integer_scaling;
+      unsigned video_backdrop_scale;
+      unsigned video_backdrop_align;
+      unsigned video_backdrop_wrap;
       unsigned video_max_swapchain_images;
       unsigned video_filter_threads;
       unsigned video_swap_interval;
@@ -617,6 +620,12 @@ typedef struct settings
       float video_openxr_menu_xr_scale;
 
       float video_aspect_ratio;
+      float video_backdrop_opacity;
+      float video_backdrop_zoom;
+      float video_backdrop_offset_x;
+      float video_backdrop_offset_y;
+      float video_backdrop_split_center;
+      float video_backdrop_split_repeat;
       float video_vp_bias_x;
       float video_vp_bias_y;
 #ifdef HAVE_COCOATOUCH
@@ -761,6 +770,9 @@ typedef struct settings
       bool video_aspect_ratio_auto;
       bool video_dingux_ipu_keep_aspect;
       bool video_scale_integer;
+      bool video_backdrop_enable;
+      bool video_backdrop_autoload;
+      bool video_backdrop_download;
       bool video_shader_enable;
       bool video_shader_simulated_input_resolution;
       bool video_shader_deferred_loading;
@@ -1561,6 +1573,7 @@ typedef struct settings
       char directory_input_remapping[DIR_MAX_LENGTH];
       char directory_overlay[DIR_MAX_LENGTH];
       char directory_osk_overlay[DIR_MAX_LENGTH];
+      char directory_backdrop[DIR_MAX_LENGTH];
       char directory_screenshot[DIR_MAX_LENGTH];
       char directory_system[DIR_MAX_LENGTH];
       char directory_dlss[DIR_MAX_LENGTH];
@@ -1606,6 +1619,7 @@ typedef struct settings
       char path_menu_wallpaper[PATH_MAX_LENGTH];
       char path_audio_dsp_plugin[PATH_MAX_LENGTH];
       char path_softfilter_plugin[PATH_MAX_LENGTH];
+      char path_video_backdrop[PATH_MAX_LENGTH];
       char path_core_options[PATH_MAX_LENGTH];
       char path_content_favorites[PATH_MAX_LENGTH];
       char desktop_menu_initial_playlist[PATH_MAX_LENGTH];
@@ -1829,6 +1843,15 @@ unsigned config_keychain_reapply(void);
  **/
 int8_t config_save_overrides(enum override_type type,
       void *data, bool remove, const char *path);
+
+/* Backdrop presets hold the backdrop image and placement: OVERRIDE_NONE
+ * is the global one. The most specific found is loaded at content
+ * start, over the defaults. */
+bool config_backdrop_preset_path(char *s, size_t len,
+      enum override_type type, const char *core_name);
+void config_load_backdrop_preset(const char *core_name);
+bool config_save_backdrop_preset(enum override_type type,
+      const char *core_name, bool remove);
 
 /* Replaces currently loaded configuration file with
  * another one. Will load a dummy core to flush state

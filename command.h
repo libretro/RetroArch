@@ -319,7 +319,17 @@ enum event_command
    CMD_EVENT_MICROPHONE_REINIT,
 #endif
    /* Add a playlist entry to another playlist. */
-   CMD_EVENT_ADD_TO_PLAYLIST
+   CMD_EVENT_ADD_TO_PLAYLIST,
+   /* Save or remove a backdrop preset: global, core, content
+    * directory, game, in this order. */
+   CMD_EVENT_BACKDROP_PRESET_SAVE_GLOBAL,
+   CMD_EVENT_BACKDROP_PRESET_SAVE_CORE,
+   CMD_EVENT_BACKDROP_PRESET_SAVE_CONTENT_DIR,
+   CMD_EVENT_BACKDROP_PRESET_SAVE_GAME,
+   CMD_EVENT_BACKDROP_PRESET_REMOVE_GLOBAL,
+   CMD_EVENT_BACKDROP_PRESET_REMOVE_CORE,
+   CMD_EVENT_BACKDROP_PRESET_REMOVE_CONTENT_DIR,
+   CMD_EVENT_BACKDROP_PRESET_REMOVE_GAME
 };
 
 enum cmd_source_t
@@ -1491,6 +1501,9 @@ void command_event_save_current_config(enum override_type type);
  * Removes current configuration file from disk.
  **/
 void command_event_remove_current_config(enum override_type type);
+
+/* Saves or removes the backdrop preset that @cmd names. */
+void command_event_backdrop_preset(enum event_command cmd);
 #endif
 
 /**
