@@ -15673,6 +15673,72 @@ static void lane_link_probe(void)
             " refused, no bus, the netpacket session started\n");
 }
 
+/* A core that gives no port list: port 0, attached in each console's
+ * first frame (late: console 2's five frames on) and kept through an
+ * ask there with no list, is cabled and the pair exchanges, neither
+ * console told it is not linked */
+static void lane_link_unlisted_run(bool late)
+{
+   char text[2][128];
+   char msg[128];
+   const char *want[2];
+   const char *lane = late ? "stagger" : "unlisted";
+   unsigned told[2];
+   unsigned had  = failures;
+   unsigned k;
+   bool received = true;
+
+   if (!lane_link_wait_up())
+   {
+      snprintf(msg, sizeof(msg), "link %s: the consoles did not come up",
+            lane);
+      CHECK(0, msg);
+      return;
+   }
+   for (k = 0; k < 2; k++)
+   {
+      snprintf(text[k], sizeof(text[k]),
+            msg_hash_to_str(MSG_SESSION_NOT_LINKED), k + 1);
+      want[k] = text[k];
+      told[k] = 0;
+   }
+   for (k = 0; k < 15; k++)
+   {
+      run_session_iterations(1);
+      lane_link_queued(want, 2, told);
+   }
+   snprintf(msg, sizeof(msg),
+         "link %s: ports attached with no list were not cabled", lane);
+   CHECK(   lane_link_clean() && lane_link_sent(0, 1)
+         && lane_link_sent(1, 0), msg);
+   for (k = 0; k < 2; k++)
+   {
+      const unsigned *got = (const unsigned*)lane_session_sym(k,
+            "harness_link_received");
+      if (!got || !*got)
+         received = false;
+   }
+   snprintf(msg, sizeof(msg), "link %s: a console received nothing", lane);
+   CHECK(received, msg);
+   snprintf(msg, sizeof(msg),
+         "link %s: a console was told it is not linked", lane);
+   CHECK(!told[0] && !told[1], msg);
+   if (failures == had)
+      printf("[pass] link %s: ports attached with no list%s, asked for"
+            " again with none, cabled and exchanging, nobody told\n",
+            lane, late ? ", console 2's five frames late" : "");
+}
+
+static void lane_link_unlisted(void)
+{
+   lane_link_unlisted_run(false);
+}
+
+static void lane_link_stagger(void)
+{
+   lane_link_unlisted_run(true);
+}
+
 /* A state's block of this tag: where it starts and its bytes, header
  * and padding included */
 static bool lane_link_block(const unsigned char *s, size_t len,
@@ -16401,6 +16467,8 @@ static const struct lane_link_case lane_link_cases[] = {
       lane_link_late },
    { "both", "ab", { NULL }, lane_link_both, "1" },
    { "probe", "ab", { NULL }, lane_link_probe, "probe" },
+   { "unlisted", "ab", { NULL }, lane_link_unlisted, "attach" },
+   { "stagger", "ab", { NULL }, lane_link_stagger, "late" },
    { "release", "ab",
       { "mode", "no_progress", "bad_frame", "20", "send_0", "broadcast",
         NULL },

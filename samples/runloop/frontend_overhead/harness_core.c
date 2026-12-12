@@ -119,6 +119,15 @@ static uint32_t harness_seq_to[HARNESS_LINK_IDS];
 static uint32_t harness_seq_all;
 static uint32_t harness_seq_expect[2][HARNESS_LINK_IDS];
 static uint8_t  harness_big[80 * 1024];
+/* HARNESS_CORE_LINK=attach or late: the messages received */
+unsigned harness_link_received;
+static struct retro_link_interface harness_link;
+static retro_link_port_t *harness_link_port;
+static uint64_t harness_link_tick;
+static int harness_link_attach;
+/* the frame port 0 attaches in */
+static uint64_t harness_link_late;
+static uint8_t harness_link_payload[RETRO_LINK_MAX_PAYLOAD];
 /* set by the harness: the next retro_run sends SET_SYSTEM_AV_INFO with
  * base and max at grow (W x H when only grow_rate is set) at grow_rate
  * Hz (else 44100), or SET_GEOMETRY with base at geom, and clears them */
@@ -586,16 +595,23 @@ void retro_init(void)
       environ_cb(RETRO_ENVIRONMENT_SET_NETPACKET_INTERFACE, &link);
    }
    /* HARNESS_CORE_LINK: the link asked for too, no port declared;
-    * "probe": asked with no interface, then with version 0 */
+    * "probe": asked with no interface, then with version 0; "attach":
+    * harness_link_frame each frame; "late": so too, b.bin's port 0
+    * attached five frames on */
    if (environ_cb && getenv("HARNESS_CORE_LINK"))
    {
-      struct retro_link_interface li;
-      memset(&li, 0, sizeof(li));
+      memset(&harness_link, 0, sizeof(harness_link));
+      harness_link_port   = NULL;
+      harness_link_tick   = 0;
+      harness_link_late   = 0;
+      harness_link_attach =    !strcmp(getenv("HARNESS_CORE_LINK"), "attach")
+                            || !strcmp(getenv("HARNESS_CORE_LINK"), "late");
       if (!strcmp(getenv("HARNESS_CORE_LINK"), "probe"))
          environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE, NULL);
       else
-         li.interface_version = RETRO_LINK_INTERFACE_VERSION;
-      environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE, &li);
+         harness_link.interface_version = RETRO_LINK_INTERFACE_VERSION;
+      if (!environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE, &harness_link))
+         harness_link_attach = 0;
    }
    if (environ_cb && entry_log)
    {
@@ -742,6 +758,39 @@ static void *harness_thread_call(void *arg)
 }
 #endif
 
+static void harness_link_take(void)
+{
+   size_t len = sizeof(harness_link_payload);
+   while (harness_link.recv_msg(harness_link_port, NULL, NULL,
+            harness_link_payload, &len))
+   {
+      harness_link_received++;
+      len = sizeof(harness_link_payload);
+   }
+}
+
+/* A tick a frame on port 0, attached in frame harness_link_late, where
+ * the list is asked for again, still none. The frame-start advance
+ * promises and asks for the frame's end, a message goes out stamped
+ * there, then the frame-end publish. */
+static void harness_link_frame(void)
+{
+   uint64_t t = harness_link_tick++;
+   if (!harness_link_port)
+   {
+      if (     t < harness_link_late
+            || !(harness_link_port = harness_link.attach(0, "harness", 60)))
+         return;
+      environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE, &harness_link);
+   }
+   harness_link.advance(harness_link_port, t, t + 1, t + 1, NULL);
+   harness_link_take();
+   harness_link.send_msg(harness_link_port, t + 1, RETRO_LINK_BROADCAST,
+         &t, sizeof(t));
+   harness_link.advance(harness_link_port, t + 1, t + 1, t + 1, NULL);
+   harness_link_take();
+}
+
 void retro_run(void)
 {
    log_entry(HARNESS_ENTRY_run);
@@ -762,6 +811,8 @@ void retro_run(void)
       if (harness_shutdown_at && harness_runs == harness_shutdown_at)
          environ_cb(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
    }
+   if (harness_link_attach)
+      harness_link_frame();
    frame_number++;
    in_run = 1;
    if (trace_mode)
@@ -999,6 +1050,10 @@ bool   retro_load_game(const struct retro_game_info *game)
       if (!strcmp(base, "fail.bin"))
          return false;
       session_big = getenv("HARNESS_CORE_BIG") && !strcmp(base, "b.bin");
+      if (     getenv("HARNESS_CORE_LINK")
+            && !strcmp(getenv("HARNESS_CORE_LINK"), "late")
+            && !strcmp(base, "b.bin"))
+         harness_link_late = 5;
       /* HARNESS_CORE_HW_RENDER: a core that draws with the GPU only */
       if (getenv("HARNESS_CORE_HW_RENDER"))
       {
