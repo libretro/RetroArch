@@ -12612,11 +12612,19 @@ void runloop_path_set_names(void)
 
 #ifdef HAVE_CHEATS
    if (*runloop_st->runtime_content_path_basename)
-      fill_pathname(
-            runloop_st->name.cheatfile,
+   {
+      /* runtime_content_path_basename already had its extension
+       * stripped by runloop_content_basename(). Using fill_pathname()
+       * here would strip a second, embedded extension: a ROM named
+       * "game v1.0 (2.5Mb).nes" would yield "game v1.0 (2.cht",
+       * which no matching .cht file can ever be found under.
+       * Append the suffix directly instead. */
+      strlcpy(runloop_st->name.cheatfile,
             runloop_st->runtime_content_path_basename,
-            ".cht",
             sizeof(runloop_st->name.cheatfile));
+      strlcat(runloop_st->name.cheatfile, ".cht",
+            sizeof(runloop_st->name.cheatfile));
+   }
 #endif
 }
 
