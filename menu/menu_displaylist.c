@@ -2252,6 +2252,7 @@ static unsigned menu_displaylist_parse_supported_cores(
       bool enable_load_with_current,
       const char *core_path_current,
       const char *content_path,
+      const char *db_name,
       enum msg_hash_enums core_enum_label,
       enum msg_hash_enums current_core_enum_label)
 {
@@ -2263,6 +2264,7 @@ static unsigned menu_displaylist_parse_supported_cores(
    if (   core_info_get_list(&core_info_list)
        && core_info_list)
    {
+      char system_name[NAME_MAX_LENGTH];
       const char *detect_core_str   = NULL;
       const core_info_t *core_infos = NULL;
       size_t core_infos_size        = 0;
@@ -2271,10 +2273,27 @@ static unsigned menu_displaylist_parse_supported_cores(
       const char *pending_core_path = NULL;
       const char *pending_core_name = NULL;
       bool core_is_pending          = false;
+      bool by_system                = false;
 
       /* Get list of supported cores */
       core_info_list_get_supported_cores(core_info_list,
             content_path, &core_infos, &core_infos_size);
+
+      /* @db_name is the game's playlist ("Sega - 32X.lpl"); a core's
+       * .info names the same systems without the extension (compared
+       * ignoring case).  Offer only the cores that name it, the
+       * running core included, unless none does.  No @db_name (Load
+       * Content, or an entry without one): no filter. */
+      system_name[0] = '\0';
+      if (db_name && *db_name)
+      {
+         strlcpy(system_name, path_basename(db_name), sizeof(system_name));
+         path_remove_extension(system_name);
+      }
+      for (core_idx = 0; *system_name && !by_system
+            && core_idx < core_infos_size; core_idx++)
+         by_system = string_list_find_elem(
+               core_infos[core_idx].databases_list, system_name) != 0;
 
       detect_core_str = msg_hash_to_str(
                   MENU_ENUM_LABEL_VALUE_DETECT_CORE_LIST_OK_CURRENT_CORE);
@@ -2287,6 +2306,10 @@ static unsigned menu_displaylist_parse_supported_cores(
 
          if (   (!core_path || !*core_path)
              || (!core_name || !*core_name))
+            continue;
+
+         if (by_system && !string_list_find_elem(
+                  core_info->databases_list, system_name))
             continue;
 
          /* If the content is supported by the currently
@@ -2341,6 +2364,17 @@ static unsigned menu_displaylist_parse_supported_cores(
          file_list_set_alt_at_offset(info->list, 0, entry_alt_text);
 
          core_available = true;
+         count++;
+      }
+
+      /* The system is known but no core names it: say why the list
+       * holds every core for the file type. */
+      if (core_available && *system_name && !by_system)
+      {
+         menu_entries_prepend(info->list,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_LIST_NO_SYSTEM_MATCH),
+               MENU_ENUM_LABEL_CORE_LIST_NO_SYSTEM_MATCH_STR,
+               MENU_ENUM_LABEL_CORE_LIST_NO_SYSTEM_MATCH, 0, 0, 0);
          count++;
       }
    }
@@ -17943,7 +17977,7 @@ static bool menu_displaylist_ctl_internal(
 #endif
                count = menu_displaylist_parse_supported_cores(info,
                      enable_load_with_current, core_path_current,
-                     menu->deferred_path,
+                     menu->deferred_path, NULL,
                      MENU_ENUM_LABEL_DETECT_CORE_LIST_OK,
                      MENU_ENUM_LABEL_DETECT_CORE_LIST_OK_CURRENT_CORE);
             }
@@ -17957,15 +17991,20 @@ static bool menu_displaylist_ctl_internal(
 
             {
                const char *core_path_current = path_get(RARCH_PATH_CORE);
+               playlist_t *game_playlist     = playlist_get_cached();
+               const struct playlist_entry *game = NULL;
 #if defined(HAVE_DYNAMIC)
                bool enable_load_with_current = (core_path_current && *core_path_current);
 #else
                bool enable_load_with_current = (core_path_current && *core_path_current)
                   && !settings->bools.always_reload_core_on_run_content;
 #endif
+               if (game_playlist)
+                  playlist_get_index(game_playlist,
+                        menu->rpl_entry_selection_ptr, &game);
                count = menu_displaylist_parse_supported_cores(info,
                      enable_load_with_current, core_path_current,
-                     menu->deferred_path,
+                     menu->deferred_path, game ? game->db_name : NULL,
                      MENU_ENUM_LABEL_FILE_BROWSER_CORE_SELECT_FROM_COLLECTION,
                      MENU_ENUM_LABEL_FILE_BROWSER_CORE_SELECT_FROM_COLLECTION_CURRENT_CORE);
             }

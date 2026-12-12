@@ -26666,6 +26666,10 @@ MSG_HASH(
    "No Cores Available"
    )
 MSG_HASH(
+   MENU_ENUM_LABEL_VALUE_CORE_LIST_NO_SYSTEM_MATCH,
+   "No core lists this game's system: showing every core for its file type"
+   )
+MSG_HASH(
    MENU_ENUM_LABEL_VALUE_NO_CORE_OPTIONS_AVAILABLE,
    "No Core Options Available"
    )
