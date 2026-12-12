@@ -211,6 +211,23 @@ static VIDEO_NOINLINE void video_thread_ring_sleep(thread_video_t *thr, int stat
       retro_eventcount_commit_wait_timeout(&thr->frame.ring, key, timeout_us);
 }
 
+/* The hold's round of waiting: as video_thread_ring_sleep(), bounded,
+ * but parked at once. The hold waits for a time it already knows, and a
+ * ring wake only gives it a reason to look again (a re-aim), so the
+ * eventcount's spin before the kernel would only burn the main thread's
+ * CPU every frame. */
+static void video_thread_ring_sleep_until(thread_video_t *thr, int state,
+      int64_t timeout_us)
+{
+   int key = retro_eventcount_prepare_wait(&thr->frame.ring);
+   if (retro_atomic_load_acquire_int(&thr->frame.state) != state)
+   {
+      retro_eventcount_cancel_wait(&thr->frame.ring);
+      return;
+   }
+   retro_eventcount_commit_wait_deadline(&thr->frame.ring, key, timeout_us);
+}
+
 /* Main thread: waits until no frame is queued or being rendered. On the
  * main thread of an Apple build the wait is sliced so the worker's
  * marshalled main-thread jobs can run in between, as the reply waits
@@ -4153,7 +4170,7 @@ static void video_thread_hold_until(thread_video_t *thr,
       }
 #endif
       st = video_thread_ring_load(thr);
-      video_thread_ring_sleep(thr, st, target - now);
+      video_thread_ring_sleep_until(thr, st, target - now);
       now = video_thread_frame_now(info);
       if (aim && video_thread_ring_load(thr) != st)
          target = video_thread_hold_reaim(thr, aim, target);

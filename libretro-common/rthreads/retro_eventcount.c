@@ -1283,7 +1283,7 @@ static void ec_wake_all(retro_eventcount_t *ec)
 #if defined(RETRO_EC_ADDR_WIN32)
 /* returns false only when a bounded wait expired */
 static bool ec_win32_park(retro_eventcount_t *ec, int key, bool bounded,
-      int64_t timeout_us)
+      int64_t timeout_us, bool spin)
 {
    struct ec_waiter w;
    LARGE_INTEGER    timeout;
@@ -1292,7 +1292,7 @@ static bool ec_win32_park(retro_eventcount_t *ec, int key, bool bounded,
 
    /* Short handoffs need no waiter publication or per-thread handles.
     * Once listed, the epoch re-check below closes the park race. */
-   for (i = 0; i < ec_g.spin; i++)
+   for (i = spin ? ec_g.spin : 0; i > 0; i--)
    {
       if (retro_atomic_load_acquire_int(&ec->epoch) != key)
          return true;
@@ -1895,7 +1895,7 @@ void retro_eventcount_commit_wait(retro_eventcount_t *ec, int key)
    if (!ec->cond)
    {
       if (retro_atomic_load_acquire_int(&ec->epoch) == key)
-         ec_win32_park(ec, key, false, 0);
+         ec_win32_park(ec, key, false, 0, true);
       retro_atomic_fetch_sub_int(&ec->waiters, 1);
       return;
    }
@@ -1922,10 +1922,13 @@ void retro_eventcount_commit_wait(retro_eventcount_t *ec, int key)
 }
 
 #ifndef RETRO_DISABLE_HOST_CLOCK
-bool retro_eventcount_commit_wait_timeout(retro_eventcount_t *ec,
-      int key, int64_t timeout_us)
+/* The bounded wait, with or without the spin before the kernel. */
+static bool ec_commit_wait_timeout(retro_eventcount_t *ec,
+      int key, int64_t timeout_us, bool spin)
 {
    bool signalled = true;
+
+   (void)spin; /* unused where the backend has no spin */
 
    if (timeout_us <= 0)
    {
@@ -1943,7 +1946,9 @@ bool retro_eventcount_commit_wait_timeout(retro_eventcount_t *ec,
 #if defined(RETRO_EC_ADDR_LINUX)
    {
       struct timespec start, ts;
-      bool clock_ok = clock_gettime(CLOCK_MONOTONIC, &start) == 0;
+      /* Without the spin nothing comes between here and the kernel's
+       * wait, so the bound goes to it as it is and no clock is read */
+      bool clock_ok = spin && clock_gettime(CLOCK_MONOTONIC, &start) == 0;
       int expect = key;
       if (!(clock_ok ? ec_linux_spun(ec, key, &start, timeout_us)
                : retro_atomic_load_acquire_int(&ec->epoch) != key))
@@ -2005,7 +2010,7 @@ bool retro_eventcount_commit_wait_timeout(retro_eventcount_t *ec,
    if (!ec->cond)
    {
       if (retro_atomic_load_acquire_int(&ec->epoch) == key)
-         signalled = ec_win32_park(ec, key, true, timeout_us);
+         signalled = ec_win32_park(ec, key, true, timeout_us, spin);
       retro_atomic_fetch_sub_int(&ec->waiters, 1);
       return signalled;
    }
@@ -2027,6 +2032,18 @@ bool retro_eventcount_commit_wait_timeout(retro_eventcount_t *ec,
 #endif
 
    return signalled;
+}
+
+bool retro_eventcount_commit_wait_timeout(retro_eventcount_t *ec,
+      int key, int64_t timeout_us)
+{
+   return ec_commit_wait_timeout(ec, key, timeout_us, true);
+}
+
+bool retro_eventcount_commit_wait_deadline(retro_eventcount_t *ec,
+      int key, int64_t timeout_us)
+{
+   return ec_commit_wait_timeout(ec, key, timeout_us, false);
 }
 #endif /* RETRO_DISABLE_HOST_CLOCK */
 

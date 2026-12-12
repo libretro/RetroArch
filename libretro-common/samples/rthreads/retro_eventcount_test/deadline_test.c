@@ -103,6 +103,30 @@ int main(void)
          failed++;
       }
    }
+   /* The deadline wait parks at once: no spin, so no clock read either,
+    * and the bound goes to the kernel as given; a notify that came
+    * before the commit is seen without a park. */
+   for (i = 0; i < 2; i++)
+   {
+      clocks = parks = 0;
+      parked_ns = 0;
+      now_ns = UINT64_C(1999990000);
+      step_ns = 20000;
+      wake_target = NULL;
+      key = retro_eventcount_prepare_wait(&ec);
+      if (i == 1)
+         retro_eventcount_notify(&ec);
+      result = retro_eventcount_commit_wait_deadline(&ec, key, 100);
+      if (retro_atomic_load_acquire_int(&ec.waiters) != 0
+            || clocks
+            || (i == 0 && (parks != 1 || parked_ns != 100000 || result))
+            || (i == 1 && (parks || !result)))
+      {
+         printf("FAIL deadline wait case %u: clocks=%u parks=%u ns=%ld"
+               " result=%d\n", i, clocks, parks, (long)parked_ns, result);
+         failed++;
+      }
+   }
    retro_eventcount_free(&ec);
    if (!failed) puts("PASS Linux deadlines, polling and bounded spin overrides");
    return failed != 0;
