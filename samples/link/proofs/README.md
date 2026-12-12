@@ -329,3 +329,12 @@ which the GameCube makes again in the next frame, and the commands and the
 reads of the block the GameCube's CPU finishes after the frame's end.
 Those commands go out at the next frame's start, stamped with the ticks
 they were made at.
+
+Dolphin runs single core while linked: at `enabled`, the default,
+`dolphin_main_cpu_thread` keeps the emulated CPU on the thread that calls
+`retro_run` whenever the frontend gives the core a link interface, as this
+harness does for every console. Dual core is slower there. On a Steam Deck,
+Four Swords Adventures with four GBAs at 1x takes 20.80 ms a frame in
+single core and 29.87 ms in dual core, the medians of five runs each, which
+span at most 0.18 ms; alone, dual core is 1.04 ms a frame slower. `always`
+keeps dual core while linked.
