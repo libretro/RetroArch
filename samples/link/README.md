@@ -213,12 +213,13 @@ The exit code is:
 
 - 0 when the run reached its `end` line, every `expect` held, no core
   logged an error, not even finishing a frame abandoned at the close or
-  while it was unloaded, the bus counts and the frame of any release were
-  those the scenario expects, every compared trace line matched, every
-  console that ran the frame before a checkpoint kept its picture, each
-  state saved again right after a load was the state loaded, with no
-  `send_msg`, `recv_msg`, `peek`, `advance` or `advance_multi` call, and no
-  core, ROM, save or state file the run read has changed.
+  while it was unloaded, no thread of a core's own logged an error or made
+  a callback ("Threaded consoles"), the bus counts and the frame of any
+  release were those the scenario expects, every compared trace line
+  matched, every console that ran the frame before a checkpoint kept its
+  picture, each state saved again right after a load was the state loaded,
+  with no `send_msg`, `recv_msg`, `peek`, `advance` or `advance_multi`
+  call, and no core, ROM, save or state file the run read has changed.
 - 1 when any of those failed. The first trace difference is printed as
   `trace differs at frame F console C: expected <line> got <line>`.
 - 2 for a usage or input error: an unknown option, a scenario syntax error
@@ -748,15 +749,37 @@ built with `HAVE_THREADS=1`, the default; `on` without it, with a mode
 other than `conform` or with `link_test_save_in_advance` on is a logged
 error.
 
+A core's own threads can reach the frontend outside such a hand-over, as
+a dual-core emulator's CPU thread, disc thread or save-flush thread does.
+Built with `HAVE_THREADS=1`, the harness records the thread it starts on,
+which runs every console, and tells any other thread's calls apart:
+
+- A log line from another thread is printed as
+  `core (thread): <error|warning>: <text>`, for no console, and reads
+  nothing of the scheduler's. An error among such lines fails the run with
+  `link_harness: an error was logged from another thread`.
+- A `video_refresh`, `audio_sample`, `audio_sample_batch`, `input_poll`
+  or `input_state` call from another thread is counted by kind and
+  answered as nothing: no picture, no samples, input 0. The run fails with
+  `link_harness: frame <F>: <kind> from another thread`, F being the first
+  frame one was seen in. `environ_cb` is not checked.
+
 `check-thread`, which `check` ends with when `HAVE_THREADS` is 1, makes
 the six runs of every scenario in `scenarios/thread/`. Its first line,
 `# twin: <name>`, names the scenario in `scenarios/` that it differs from
-only in its `link_test_thread` lines, and its first run's trace, messages
-and checkpoint pictures must be the twin's first run's: `four_one_bus` with
-four threaded consoles, `two_spans` with its console 1, which parks most,
-threaded beside a plain one, and `save_frame` with a reset, an uncable and
-a recable around two idle workers. Each scenario in `scenarios/thread/fail/`
-must exit 1 as those in `scenarios/fail/` do.
+only in its test core's thread lines (`link_test_thread`,
+`link_test_log_thread` and the `link_test_bad_frame` the log thread
+starts in), and its first run's trace, messages and checkpoint pictures
+must be the twin's first run's: `four_one_bus` with four threaded
+consoles, `two_spans` with its console 1, which parks most, threaded
+beside a plain one, `save_frame` with a reset, an uncable and a recable
+around two idle workers, and `log_thread`, `last_checkpoint` with two
+threaded consoles and a thread of console 0's own that logs a warning in
+frame 5, which one more run must print as `core (thread): warning:` and
+for no console. Each scenario in `scenarios/thread/fail/` must exit 1 as
+those in `scenarios/fail/` do: a worker that makes its own link calls,
+one that calls `audio_sample_batch` and `input_state` itself, and a
+thread of a core's own that logs an error.
 
 ## Output
 
@@ -834,7 +857,8 @@ The test core is built as `link_test_libretro.so`, or `.dll` on Windows.
 | `link_test_restart_ticks` | off, on | off |
 | `link_test_extra_flags` | off, on: every undefined bit set in its port and core flags | off |
 | `link_test_save_in_advance` | off, on | off |
-| `link_test_thread` | off, on: its emulation on a thread of its own ("Threaded consoles" above); broken: as on, but from `link_test_bad_frame` on the worker makes its link calls itself, and in that frame attaches port 0 again | off |
+| `link_test_thread` | off, on: its emulation on a thread of its own ("Threaded consoles" above); broken: as on, but from `link_test_bad_frame` on the worker makes its link calls itself, and in that frame attaches port 0 again; callbacks: as on, but from `link_test_bad_frame` on the worker also calls `audio_sample_batch` and `input_state` itself | off |
+| `link_test_log_thread` | off, warn, error: in frame `link_test_bad_frame` `retro_run` starts a thread of the core's own, which logs one line at that level and ends; the core joins it at unload. Without `HAVE_THREADS`, warn or error is a logged error | off |
 | `link_test_mode` | conform, nonconform, never_advance, no_progress, stale_load, stale_save, stale_send, stale_release, release_error, unload_error, cold_load, host_stamp | conform |
 | `link_test_bad_frame` | the first frame of the mode | 0 |
 | `link_test_render` | off, soft, gl, vulkan: the picture in two parts, and what draws it | off |

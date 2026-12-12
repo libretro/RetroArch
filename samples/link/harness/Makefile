@@ -40,9 +40,10 @@
 # render=vulkan one built with HAVE_VULKAN=1. While a switch is off, its
 # scenario in unbuilt/ must exit 2 as those in bad/ do. HAVE_THREADS=1, the
 # default, builds the scheduler that refuses a link call from another
-# thread, and a test core that can run its emulation on a thread of its
-# own. No object is built again when a switch, CC or SANITIZER changes:
-# each set of them takes a BUILD_DIR of its own.
+# thread, a harness that tells a core's own threads from its consoles, and
+# a test core that can run its emulation on a thread of its own. No object
+# is built again when a switch, CC or SANITIZER changes: each set of them
+# takes a BUILD_DIR of its own.
 #
 # check-gl, which check ends with when HAVE_EGL is 1, makes the six runs of
 # each scenario in gl/ on surfaceless EGL contexts. Such a scenario's first
@@ -80,8 +81,9 @@
 # runs of each scenario in thread/, whose consoles run their emulation on a
 # thread of its own. Its first line names a twin as a GPU scenario's does,
 # and its first run's trace, messages and checkpoint pictures must be the
-# twin's first run's. Each scenario in thread/fail/ must exit 1 as those in
-# fail/ do.
+# twin's first run's. One more run of thread/log_thread must print the
+# warning a thread of its core's own logs as that thread's, for no console.
+# Each scenario in thread/fail/ must exit 1 as those in fail/ do.
 #
 # proof makes the runs PROOF_RUNS names, all six unless it is given, of one
 # scenario that binds real cores, PROOF (an absolute path), into
@@ -517,6 +519,17 @@ define THREAD_CHECK
 	@for scn in $(sort $(wildcard ../scenarios/thread/*.scn)); do \
 	   $(call TWIN_CHECK,thread,,); \
 	done
+	@out="$(BUILD_DIR)/out/thread/log_thread"; err="$$out/logged.err"; \
+	text="link test: log thread: frame 5"; \
+	echo "== thread/log_thread logged"; \
+	$(RUNNER) $(HARNESS) $(MIN_STACK) --scenario ../scenarios/thread/log_thread.scn \
+	   --path test=$(CORE) --out "$$out/logged" 2>"$$err"; \
+	rc=$$?; cat "$$err"; \
+	[ $$rc -eq 0 ] || { echo "$@: thread/log_thread logged exited $$rc"; exit 1; }; \
+	! grep -E -q -e "^c[0-9]+: warning: $$text" "$$err" \
+	   || { echo "$@: thread/log_thread: its thread's line was printed for a console"; exit 1; }; \
+	grep -F -q -e "core (thread): warning: $$text" "$$err" \
+	   || { echo "$@: thread/log_thread: no line core (thread): warning: $$text"; exit 1; }
 	@$(call MUST_FAIL,$(sort $(wildcard ../scenarios/thread/fail/*.scn)))
 endef
 
@@ -533,7 +546,8 @@ LRC_CFLAGS   := $(BASE_CFLAGS) -std=gnu99 -Wall -pedantic -DHAVE_DYNAMIC
 VK_CFLAGS    := $(filter-out -I$(LRC)/include,$(OWN_CFLAGS)) -DVK_NO_PROTOTYPES \
                 -isystem ../../../gfx/include -isystem $(LRC)/include
 
-$(call obj,$(HARNESS_SOURCES)): FLAGS := $(OWN_CFLAGS) -DHAVE_DYNAMIC $(HARNESS_DEFINES)
+$(call obj,$(HARNESS_SOURCES)): FLAGS := $(OWN_CFLAGS) -DHAVE_DYNAMIC $(HARNESS_DEFINES) \
+                                 $(THREAD_DEFINES)
 $(call obj,$(CORE_SOURCES)):    FLAGS := $(OWN_CFLAGS) $(PIC) $(THREAD_DEFINES)
 $(call obj,../core/link_test_vk.c): FLAGS := $(VK_CFLAGS) $(PIC)
 $(call obj,link_vk.c):          FLAGS := $(VK_CFLAGS) -DHAVE_DYNAMIC $(HARNESS_DEFINES)

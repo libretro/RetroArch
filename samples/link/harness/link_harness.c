@@ -83,14 +83,17 @@ struct link_harness
    size_t input_count, journal_cap;
    size_t state_event;       /* the line after the save line that wrote the state */
    unsigned long state_frame, frames;
+   unsigned long ended_at;   /* the run's last frame, which names a call at the close */
    enum link_sched_pick pick;
    uint32_t seed;
+   unsigned others_named;    /* bit k: a callback of kind k from another thread named */
    bool rewinding;           /* --rewind: the state is loaded at the last edge */
    bool no_follow;           /* --no-context-follow: no context is made current as
                                 consoles take turns */
    bool vk_validate;         /* --vk-validate */
    bool loaded;              /* a state has been loaded: no console is a fresh machine */
    bool foreign_named;       /* a refused call from another thread has been named */
+   bool other_errors_named;  /* an error logged from another thread has been named */
    bool differed, failed;
 };
 
@@ -1179,10 +1182,24 @@ static bool link_harness_step(struct link_harness *h, unsigned long frame,
 }
 
 /* Fails the run, naming the frame, the first time the scheduler has
- * refused a link call from another thread */
+ * refused a link call from another thread, and the first time a thread of
+ * a core's own has made each kind of callback */
 static void link_harness_foreign(struct link_harness *h, unsigned long frame)
 {
+   static const char *const calls[LINK_CONSOLE_CALLS] = {
+      "video_refresh", "audio_sample", "audio_sample_batch", "input_poll", "input_state"
+   };
+   struct link_console_others others;
    struct link_sched_stats stats;
+   unsigned i;
+   link_console_others(&others);
+   for (i = 0; i < LINK_CONSOLE_CALLS; i++)
+      if (others.calls[i] && !(h->others_named & (1u << i)))
+      {
+         fprintf(stderr, "link_harness: frame %lu: %s from another thread\n", frame, calls[i]);
+         h->others_named |= 1u << i;
+         h->failed        = true;
+      }
    if (h->foreign_named)
       return;
    link_sched_get_stats(h->sched, &stats);
@@ -1321,6 +1338,7 @@ static void link_harness_run(struct link_harness *h)
       }
    }
    link_harness_foreign(h, frame);
+   h->ended_at = frame;
    if (s->stuck_line && !stuck)
    {
       fprintf(stderr, "link_harness: %s:%u: no release in frame %lu\n", s->path,
@@ -1334,9 +1352,11 @@ static void link_harness_run(struct link_harness *h)
 
 /* The frames in progress abandoned and every core unloaded; closing twice
  * does nothing. No core may have logged an error, finishing an abandoned
- * frame or unloading included. */
+ * frame or unloading included, nor any thread of its own, whose unload
+ * ends it. */
 static void link_harness_close(struct link_harness *h)
 {
+   struct link_console_others others;
    unsigned i;
    if (!h->consoles)
       return;
@@ -1349,6 +1369,14 @@ static void link_harness_close(struct link_harness *h)
          fprintf(stderr, "link_harness: console %u: errors logged: %u\n", i, errors);
          h->failed = true;
       }
+   }
+   link_harness_foreign(h, h->ended_at);
+   link_console_others(&others);
+   if (others.errors && !h->other_errors_named)
+   {
+      fprintf(stderr, "link_harness: an error was logged from another thread\n");
+      h->other_errors_named = true;
+      h->failed             = true;
    }
 }
 

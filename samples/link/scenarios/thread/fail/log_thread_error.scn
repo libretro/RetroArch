@@ -1,0 +1,9 @@
+# A thread of console 0's own logs an error at frame 5 while the consoles
+# run: the harness fails the run, though the line is no console's.
+# error: an error was logged from another thread
+console 0 core=test
+console 1 core=test
+option 0 link_test_log_thread error
+option 0 link_test_bad_frame 5
+0 cable 0:0 1:0
+10 end

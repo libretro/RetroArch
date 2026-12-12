@@ -56,6 +56,24 @@ struct link_console_picture      /* ARGB, kept for a checkpoint */
    unsigned width, height;
 };
 
+/* The callbacks a thread of a core's own may call, which are answered as
+ * nothing and counted */
+enum link_console_call
+{
+   LINK_CONSOLE_VIDEO_REFRESH = 0,
+   LINK_CONSOLE_AUDIO_SAMPLE,
+   LINK_CONSOLE_AUDIO_SAMPLE_BATCH,
+   LINK_CONSOLE_INPUT_POLL,
+   LINK_CONSOLE_INPUT_STATE,
+   LINK_CONSOLE_CALLS
+};
+
+struct link_console_others       /* what threads of the cores' own have done */
+{
+   size_t calls[LINK_CONSOLE_CALLS];
+   size_t errors;                   /* lines logged at RETRO_LOG_ERROR */
+};
+
 struct link_console_finished     /* a frame the console finished in this step */
 {
    uint64_t video, audio, state;
@@ -107,10 +125,11 @@ typedef struct link_console
    bool pictured;                   /* shown is its last frame's, or over a dupe the one before */
 } link_console_t;
 
-/* The consoles the callbacks serve. require_renderer: text the renderer of
- * each console with a GPU context must name, or NULL. vk_validate: each
- * Vulkan console's instance has the validation layer, and each error it
- * reports is the console's. */
+/* The consoles the callbacks serve, from the calling thread: with
+ * HAVE_THREADS a callback from any other is a thread of a core's own.
+ * require_renderer: text the renderer of each console with a GPU context
+ * must name, or NULL. vk_validate: each Vulkan console's instance has the
+ * validation layer, and each error it reports is the console's. */
 void link_console_session(link_sched_t *sched, link_bus_t *bus, link_console_t *consoles,
       const struct link_scenario *scn, const char *system_dir, const char *require_renderer,
       bool vk_validate);
@@ -121,6 +140,9 @@ void link_console_step(unsigned long steps, uint64_t at, uint64_t rate);
 /* link_sched_done_t: the frame's hashes into finished, its picture into
  * shown, and the console on to its next frame */
 void link_console_done(void *user);
+/* What threads of the cores' own have done so far; all 0 without
+ * HAVE_THREADS */
+void link_console_others(struct link_console_others *out);
 
 /* Copies the core into out/c<n>/ and loads the copy */
 bool link_console_open(link_console_t *c, unsigned index, const char *out);
