@@ -30,7 +30,7 @@
  * Sync off, display-paced, the pipe deep and shallow; and the second
  * after fast-forward or a pause, which FF_EXIT_ONLY runs alone.
  * PACED_ONLY=1 runs those lanes alone; PACED_ONLY=audio_paced, setpoint,
- * rate_control, sync_off or ff_exit just that one; audio_paced_16, _32
+ * rate_control, sync_off, pass, low_latency or ff_exit just that one; audio_paced_16, _32
  * or _64, setpoint_16, _32 or _64 and rate_control_32 or _64 one device
  * latency of it, and ff_exit_1 to _5 one of its five transitions, so CI
  * can run every setting at once. A name that matches nothing fails.
@@ -642,6 +642,9 @@ static unsigned paced_failures;
  * control's adjustment, averaged over the steady state. */
 static bool     paced_inline;
 static unsigned paced_pace;
+/* Rate control off for the run: nothing regulates the fill, and the
+ * pipe keeps two publishes instead (audio_driver_pipe_target_frames) */
+static bool     paced_no_control;
 static double   paced_fps_scale = 1.0;
 static double   paced_adjust;
 static double   paced_startup_min;
@@ -676,6 +679,8 @@ static void audio_paced_once(unsigned latency_ms, double seconds, bool cap,
       return;
    }
    config_get_ptr()->bools.audio_pipeline_fill_cap = cap;
+   if (paced_no_control)
+      AUDIO_FLAGS_CLEAR(st, AUDIO_FLAG_CONTROL);
    /* What the runloop's last pace decision says held it: the display
     * pacing hold, or the publish itself. */
    runloop_state_get_ptr()->pace = paced_pace ? paced_pace : video_paced
@@ -1083,6 +1088,60 @@ static void sync_off_case(double seconds)
             }
          }
       }
+   }
+}
+
+/* The lowest latency setup there is on Windows: a 2 ms device that
+ * takes a whole pass into a queue of its own, as wdmks at its floor
+ * does, Audio Sync and rate control off, the fill cap on, and the core
+ * paced by a 120 Hz display - so a 60 fps frame lands up to a display
+ * period late, which is as far as the display pacing hold moves one.
+ * None of that may reach the device as silence, and the device's
+ * buffer is to be part of the two publishes the pipe keeps, not on
+ * top of them: priming counts it (audio_driver_pipe_prime_frames). */
+static void low_latency_case(double seconds)
+{
+   double avg = 0.0, mx = 0.0;
+   size_t sp = 0, held = 0;
+   int    attempt;
+   printf("Audio Sync and rate control off, a 2 ms whole-pass device,"
+         " frames up to 14 ms late:\n");
+   dev_pass_reserve              = 2048 * CHANNELS;
+   clocked_driver.set_pass_bytes = cdev_set_pass_bytes;
+   paced_no_control              = true;
+   /* a host that takes the consumer off its core shows as short pulls
+    * whatever the pipe holds: tried again, and only a setup that never
+    * runs clean fails */
+   for (attempt = 0; attempt < 5; attempt++)
+   {
+      audio_paced_once(2, seconds, true, true, false, 14000,
+            &avg, &mx, &sp, &held);
+      if (!sp && !paced_schedule_slips)
+         break;
+      printf("    2 ms  | %u short pulls, %u schedule slips; again\n",
+            (unsigned)sp, paced_schedule_slips);
+   }
+   paced_no_control              = false;
+   clocked_driver.set_pass_bytes = NULL;
+   dev_pass_reserve              = 0;
+   printf("    2 ms  | avg %6.1f ms, max %6.1f ms, short %u, schedule slips %u\n",
+         avg, mx, (unsigned)sp, paced_schedule_slips);
+   if (paced_schedule_slips)
+   {
+      printf("FAIL: the display schedule was not kept in any run\n");
+      paced_failures++;
+   }
+   else if (sp)
+   {
+      printf("FAIL: a frame a display period late reached the device as silence in every run\n");
+      paced_failures++;
+   }
+   /* two publishes just after one, the device's share inside them */
+   else if (!(avg < 2.0 * 1000.0 / FPS + 6.0))
+   {
+      printf("FAIL: %.1f ms queued; two publishes are %.1f ms\n",
+            avg, 2.0 * 1000.0 / FPS);
+      paced_failures++;
    }
 }
 
@@ -1677,6 +1736,11 @@ int main(int argc, char **argv)
          pass_case(seconds);
          paced_settings_run++;
       }
+      if (all || !strcmp(only, "low_latency"))
+      {
+         low_latency_case(seconds);
+         paced_settings_run++;
+      }
       if (all || !strcmp(only, "ff_exit"))
          ff_exit_case(0);
       else if (!strncmp(only, "ff_exit_", 8))
@@ -1700,6 +1764,7 @@ int main(int argc, char **argv)
    rate_control_case(seconds, 0);
    sync_off_case(seconds);
    pass_case(seconds);
+   low_latency_case(seconds);
    ff_exit_case(0);
    stall_case();
    return (stall_failures || paced_failures || ff_exit_failures) ? 1 : 0;
