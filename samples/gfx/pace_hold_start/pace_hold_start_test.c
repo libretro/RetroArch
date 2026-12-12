@@ -70,11 +70,23 @@ static void t_sleep(retro_time_t usec)
    t_now += usec;
 }
 static int  video_thread_ring_load(thread_video_t *thr) { (void)thr; return 0; }
-static void video_thread_ring_sleep(thread_video_t *thr, int state,
+static void video_thread_ring_sleep_until(thread_video_t *thr, int state,
       int64_t timeout_us)
 {
    (void)thr; (void)state;
    t_sleep((retro_time_t)timeout_us);
+}
+
+/* The re-aim on a present, which a hold off the display's grid never
+ * takes (samples/gfx/threaded_video covers it): what it reads */
+enum { VIDEO_THREAD_STAT_PERIOD_LO, VIDEO_THREAD_STAT_NEXT_LO };
+#define VIDEO_THREAD_STAT_F_PHASE_DISPLAY (1 << 1)
+static int video_thread_read_stats(thread_video_t *thr,
+      const unsigned char *slots, uint64_t *vals, unsigned count)
+{
+   (void)thr; (void)slots;
+   memset(vals, 0, count * sizeof(*vals));
+   return 0;
 }
 static void t_sleep_us(unsigned usec) { t_sleep((retro_time_t)usec); }
 #define retro_sleep_us t_sleep_us
@@ -105,9 +117,9 @@ static retro_time_t hold(retro_time_t entry_usec, retro_time_t handover_usec,
    sleeps          = 0;
    clock_reads     = 0;
    reads_before_sleep = 0;
-   video_thread_hold_until(&thr, &info, now, target);
+   video_thread_hold_until(&thr, &info, now, target, NULL);
    (void)video_thread_ring_load;
-   (void)video_thread_ring_sleep;
+   (void)video_thread_ring_sleep_until;
    (void)t_sleep_us;
    return t_now - target;
 }
