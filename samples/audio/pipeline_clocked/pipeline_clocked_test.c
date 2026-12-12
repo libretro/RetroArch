@@ -30,7 +30,8 @@
  * Sync off, display-paced, the pipe deep and shallow; and the second
  * after fast-forward or a pause, which FF_EXIT_ONLY runs alone.
  * PACED_ONLY=1 runs those lanes alone; PACED_ONLY=audio_paced, setpoint,
- * rate_control, sync_off, pass, low_latency or ff_exit just that one; audio_paced_16, _32
+ * rate_control, sync_off, pass, low_latency, setting or ff_exit just that
+ * one; audio_paced_16, _32
  * or _64, setpoint_16, _32 or _64 and rate_control_32 or _64 one device
  * latency of it, and ff_exit_1 to _5 one of its five transitions, so CI
  * can run every setting at once. A name that matches nothing fails.
@@ -498,6 +499,7 @@ static bool pipeline_up(unsigned latency_ms)
    st->pipe_scratch         = (uint8_t*)malloc(1 << 20);
    st->pipe_conv            = (uint8_t*)malloc(1 << 20);
    st->pipe_pass_frames     = per_frame;
+   st->pipe_latency         = latency_ms;
    st->pipe_float           = false;
    st->pipe_frame_bytes     = CHANNELS * sizeof(int16_t);
    AUDIO_FLAGS_SET(st, AUDIO_FLAG_USE_FLOAT);
@@ -1145,6 +1147,72 @@ static void low_latency_case(double seconds)
    }
 }
 
+/* Without rate control the threaded pipe kept two publishes whatever
+ * the latency setting said, and the frame-synchronous path, which keeps
+ * the setting's worth in the device, ran with less. A setting between
+ * one publish and two now decides what the pipe and the device keep
+ * between them (audio_driver_pipe_keep_frames): at 22 ms it has to be
+ * under what two publishes were, with frames up to 4 ms late not
+ * reaching the device as silence and the core never held. A setting
+ * under a publish sizes the device and nothing else: two publishes
+ * still, as before. */
+static void setting_case(double seconds)
+{
+   static const unsigned lat[] = { 22, 4 };
+   double two = 2.0 * 1000.0 / FPS;
+   size_t i;
+   printf("Audio Sync and rate control off, a whole-pass device, the"
+         " latency setting against two publishes (%.1f ms):\n", two);
+   for (i = 0; i < sizeof(lat) / sizeof(lat[0]); i++)
+   {
+      double avg = 0.0, mx = 0.0;
+      size_t sp = 0, held = 0;
+      int    attempt;
+      dev_pass_reserve              = 2048 * CHANNELS;
+      clocked_driver.set_pass_bytes = cdev_set_pass_bytes;
+      paced_no_control              = true;
+      for (attempt = 0; attempt < 5; attempt++)
+      {
+         audio_paced_once(lat[i], seconds, true, true, false, 4000,
+               &avg, &mx, &sp, &held);
+         if (!sp && !paced_schedule_slips)
+            break;
+         printf("  %3u ms  | %u short pulls, %u schedule slips; again\n",
+               lat[i], (unsigned)sp, paced_schedule_slips);
+      }
+      paced_no_control              = false;
+      clocked_driver.set_pass_bytes = NULL;
+      dev_pass_reserve              = 0;
+      printf("  %3u ms  | avg %6.1f ms, max %6.1f ms, short %u, held %u\n",
+            lat[i], avg, mx, (unsigned)sp, (unsigned)held);
+      if (sp || paced_schedule_slips)
+      {
+         printf("FAIL: silence or a lost schedule in every run\n");
+         paced_failures++;
+      }
+      else if (held)
+      {
+         printf("FAIL: the publish held a display-paced core %u times\n",
+               (unsigned)held);
+         paced_failures++;
+      }
+      /* the setting's worth: well under two publishes */
+      else if (lat[i] == 22 && !(avg < two - 3.0))
+      {
+         printf("FAIL: %.1f ms queued at a %u ms setting; two publishes"
+               " are %.1f ms\n", avg, lat[i], two);
+         paced_failures++;
+      }
+      /* a setting under a publish: two publishes, as it was */
+      else if (lat[i] == 4 && !(avg > two - 3.0 && avg < two + 6.0))
+      {
+         printf("FAIL: %.1f ms queued at a %u ms setting; two publishes"
+               " are %.1f ms\n", avg, lat[i], two);
+         paced_failures++;
+      }
+   }
+}
+
 /* --- a driver that takes a whole pass -------------------------------- */
 /* A small device - 2 ms, as wdmks at its floor - with Audio Sync and
  * rate control off. Fed a fraction of its buffer a pass, the consumer
@@ -1741,6 +1809,11 @@ int main(int argc, char **argv)
          low_latency_case(seconds);
          paced_settings_run++;
       }
+      if (all || !strcmp(only, "setting"))
+      {
+         setting_case(seconds);
+         paced_settings_run++;
+      }
       if (all || !strcmp(only, "ff_exit"))
          ff_exit_case(0);
       else if (!strncmp(only, "ff_exit_", 8))
@@ -1765,6 +1838,7 @@ int main(int argc, char **argv)
    sync_off_case(seconds);
    pass_case(seconds);
    low_latency_case(seconds);
+   setting_case(seconds);
    ff_exit_case(0);
    stall_case();
    return (stall_failures || paced_failures || ff_exit_failures) ? 1 : 0;

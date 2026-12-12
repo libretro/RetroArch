@@ -8091,6 +8091,34 @@ static retro_time_t audio_driver_pipe_wait_us(audio_driver_state_t *audio_st)
    return (retro_time_t)us;
 }
 
+/* What the threaded pipe and the device keep between them just after
+ * a publish where nothing regulates the fill - no rate control - and
+ * audio_pipeline_fill_cap is on: the latency setting's worth, as the
+ * frame-synchronous path keeps in the device's buffer, so the threaded
+ * pipeline never holds more than that path does at the same setting.
+ *
+ * Never over two publishes, which is what the pipe kept whatever the
+ * setting said: one that is played out by the next, and one for a
+ * frame up to a frame late. And never under a publish and a quarter:
+ * the publish arrives whole, and with nothing past it a frame late by
+ * any amount is silence. Between the two the setting decides how late
+ * a frame may be, as it does on the frame-synchronous path. In core
+ * frames. */
+static size_t audio_driver_pipe_keep_frames(audio_driver_state_t *audio_st)
+{
+   size_t pass = audio_st->pipe_pass_frames;
+   size_t keep = (size_t)((double)audio_st->input
+         * (double)audio_st->pipe_latency / 1000.0);
+   /* A setting under a publish is not one about this: it sizes the
+    * device's buffer, which is counted inside whatever is kept, and
+    * the frame-synchronous path cannot run there at all */
+   if (keep < pass || keep > 2 * pass)
+      return 2 * pass;
+   if (keep < pass + pass / 4)
+      keep = pass + pass / 4;
+   return keep;
+}
+
 static size_t audio_driver_pipe_target_frames(audio_driver_state_t *audio_st)
 {
    size_t frame_bytes, target, ring_max;
@@ -8122,8 +8150,13 @@ static size_t audio_driver_pipe_target_frames(audio_driver_state_t *audio_st)
       target = audio_st->pipe_pass_frames;
    if (!(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_CONTROL))
    {
-      if (target < 2 * audio_st->pipe_pass_frames)
-         target = 2 * audio_st->pipe_pass_frames;
+      /* With the fill cap, as much of the two as the latency setting
+       * asks for (audio_driver_pipe_keep_frames()) */
+      size_t keep = (snap & AUDIO_SNAP_PIPE_CAP)
+         ? audio_driver_pipe_keep_frames(audio_st)
+         : 2 * audio_st->pipe_pass_frames;
+      if (target < keep)
+         target = keep;
       /* What underruns have shown this core needs on top */
       target   += (size_t)retro_atomic_load_acquire_int(
             &audio_st->pipe_late_slack_passes) * audio_st->pipe_pass_frames;
@@ -8269,6 +8302,15 @@ static size_t audio_driver_pipe_prime_frames(audio_driver_state_t *audio_st)
    if (     retro_atomic_load_acquire_int(&audio_st->runloop_snapshot)
          & AUDIO_SNAP_PIPE_CAP)
    {
+      /* Without rate control nothing brings the fill to a setpoint:
+       * what priming leaves is what is kept, and that is the latency
+       * setting's worth - two publishes, as below, unless the setting
+       * asks for less (audio_driver_pipe_keep_frames()) */
+      if (!(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_CONTROL))
+      {
+         target = audio_driver_pipe_keep_frames(audio_st);
+         return target > limit ? limit : target;
+      }
       target = device / 2;
       if (target < audio_st->pipe_pass_frames)
          target = audio_st->pipe_pass_frames;
@@ -8277,6 +8319,65 @@ static size_t audio_driver_pipe_prime_frames(audio_driver_state_t *audio_st)
    }
    target     += device;
    return target > limit ? limit : target;
+}
+
+/* What priming waits for in the pipe, and in @pad what it then puts
+ * ahead of that in the device as silence.
+ *
+ * The core publishes a frame at a time, so a wait for a publish and a
+ * part ends with two in the pipe: what priming leaves is whole
+ * publishes, whatever was asked. Where the figure is the latency
+ * setting's (audio_driver_pipe_keep_frames()) the part is the point of
+ * it, so the wait is for the whole publishes alone and the part goes
+ * to the device as silence in front of them: the audio plays that much
+ * later, which is all a cushion is, and the device starts that far from
+ * empty. Before the first sample or in the silence of an underrun, so
+ * nothing is heard of it. Consumer thread. */
+static size_t audio_driver_pipe_prime_wait_frames(
+      audio_driver_state_t *audio_st, size_t *pad)
+{
+   size_t prime = audio_driver_pipe_prime_frames(audio_st);
+   size_t pass  = audio_st->pipe_pass_frames;
+   *pad         = 0;
+   if (     prime > pass && pass && (prime % pass)
+         && !(AUDIO_FLAGS_GET(audio_st) & AUDIO_FLAG_CONTROL)
+         && (retro_atomic_load_acquire_int(&audio_st->runloop_snapshot)
+            & AUDIO_SNAP_PIPE_CAP))
+   {
+      *pad   = prime % pass;
+      prime -= *pad;
+   }
+   return prime;
+}
+
+/* The silence audio_driver_pipe_prime_wait_frames() leaves to the
+ * device: @frames of the core's, as much of it as the device has room
+ * for. Zero bytes are silence in either sample format. */
+static void audio_driver_pipe_prime_pad(audio_driver_state_t *audio_st,
+      size_t frames)
+{
+   static const float pad_zeros[1024 * 2];
+   const audio_driver_t *audio = audio_st->current_audio;
+   size_t frame_bytes, bytes, room;
+   if (     !frames || !audio || !audio->write || !audio->write_avail
+         || !audio_st->context_audio_data || !audio_st->buffer_size)
+      return;
+   frame_bytes = audio_driver_dev_frame_bytes(audio_st);
+   if (!frame_bytes)
+      return;
+   bytes = (size_t)((double)frames * audio_st->src_ratio_orig) * frame_bytes;
+   room  = audio->write_avail(audio_st->context_audio_data);
+   room -= room % frame_bytes;
+   if (bytes > room)
+      bytes = room;
+   while (bytes)
+   {
+      size_t n = bytes < sizeof(pad_zeros) ? bytes : sizeof(pad_zeros);
+      n       -= n % frame_bytes;
+      if (!n || audio->write(audio_st->context_audio_data, pad_zeros, n) <= 0)
+         break;
+      bytes   -= n;
+   }
 }
 
 /* What the pipe holds of a stalled core's catch-up. After an underrun
@@ -9629,13 +9730,15 @@ static void audio_driver_transport_consume(audio_driver_state_t *st)
    }
    if (st->pipe_priming)
    {
-      size_t need = audio_driver_pipe_prime_frames(st);
+      size_t pad;
+      size_t need = audio_driver_pipe_prime_wait_frames(st, &pad);
       if (!need)
          need = 1;
       if (!audio_driver_transport_wait(st, need * st->pipe_frame_bytes,
                AUDIO_PIPELINE_LAYOUT_CAPACITY))
          return;
       st->pipe_priming = false;
+      audio_driver_pipe_prime_pad(st, pad);
    }
    else if (!held && !st->pipe_pending_bytes
          && audio_pipeline_stretch_needs_input(st->pipe_transport)
@@ -9771,9 +9874,11 @@ static void audio_driver_pipeline_consume(audio_driver_state_t *audio_st)
     * control build it at half a percent. */
    {
       size_t need = audio_st->pipe_frame_bytes;
+      size_t pad  = 0;
+      bool   primed = audio_st->pipe_priming;
       if (audio_st->pipe_priming)
       {
-         size_t prime = audio_driver_pipe_prime_frames(audio_st);
+         size_t prime = audio_driver_pipe_prime_wait_frames(audio_st, &pad);
          if (prime)
             need = prime * audio_st->pipe_frame_bytes;
       }
@@ -9789,10 +9894,13 @@ static void audio_driver_pipeline_consume(audio_driver_state_t *audio_st)
        * producer stopped at the cap until its stall bound. */
       if (audio_st->pipe_priming)
       {
-         size_t prime = audio_driver_pipe_prime_frames(audio_st);
+         size_t pad_now;
+         size_t prime = audio_driver_pipe_prime_wait_frames(audio_st,
+               &pad_now);
          if (prime && prime * audio_st->pipe_frame_bytes < need)
          {
             need = prime * audio_st->pipe_frame_bytes;
+            pad  = pad_now;
             continue;
          }
       }
@@ -9844,6 +9952,8 @@ static void audio_driver_pipeline_consume(audio_driver_state_t *audio_st)
       }
    }
    audio_st->pipe_priming = false;
+   if (primed)
+      audio_driver_pipe_prime_pad(audio_st, pad);
    }
 
    have  = retro_spsc_read_avail(&audio_st->pipe_ring) / audio_st->pipe_frame_bytes;
