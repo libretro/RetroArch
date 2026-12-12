@@ -4393,20 +4393,10 @@ ControlsDialog::ControlsDialog(QWidget *parent) :
    QDialog(parent)
    ,m_scrollArea(new QScrollArea(this))
    ,m_remapLabel()
-   ,m_builtCore(NULL)
-   ,m_builtPort(MAX_USERS)
-   ,m_builtDevice(RETRO_DEVICE_NONE)
-   ,m_builtDescriptors(0)
    ,m_detectButton()
-   ,m_selectedUser(0)
-   ,m_detectDescriptor(RARCH_UNMAPPED)
-   ,m_detectUser(0)
-   ,m_detectFound(-1)
-   ,m_settingsPage(false)
-   ,m_detectReleased(false)
-   ,m_detectKeyboard(false)
    ,m_sized(false)
 {
+   companion_controls_init(&m_controls);
    QVBoxLayout *dialogLayout = new QVBoxLayout(this);
 
    setWindowTitle(msg_hash_to_str(
@@ -4491,46 +4481,18 @@ void ControlsDialog::stopDetection()
    if (m_detectButton)
       m_detectButton->setText(m_detectButton->property("idle").toString());
    m_detectButton     = NULL;
-   m_detectDescriptor = RARCH_UNMAPPED;
-   m_detectFound      = -1;
+   companion_controls_detect_stop(&m_controls);
 }
 
-/* Once a frame, as the menu's own "find" reads it: everything let go,
- * then the first button pressed, set once it is let go again so that
- * it acts on nothing else. A button before a stick, when both answer. */
+/* Once a frame: the capture of a controller button under way. */
 void ControlsDialog::detectIterate(void)
 {
    ControlsDialog *dialog = s_detect;
-   uint32_t held;
 
-   if (!dialog)
-      return;
-   held = input_driver_user_controls_bound(dialog->m_detectUser);
-   if (dialog->m_detectFound >= 0)
+   if (dialog && companion_controls_detect_iterate(&dialog->m_controls))
    {
-      if (held)
-         return;
-      if (dialog->m_detectKeyboard)
-         config_get_ptr()->uints.input_keymapper_ids[dialog->m_detectUser]
-            [dialog->m_detectFound] = dialog->m_detectDescriptor;
-      else
-         input_config_set_remap_id(dialog->m_detectUser,
-               (unsigned)dialog->m_detectFound, dialog->m_detectDescriptor);
       dialog->stopDetection();
       dialog->refreshRows();
-   }
-   else if (!dialog->m_detectReleased)
-   {
-      if (!held)
-         dialog->m_detectReleased = true;
-   }
-   else if (held)
-   {
-      unsigned id;
-      for (id = 0; id < RARCH_ANALOG_BIND_LIST_END; id++)
-         if (held & (1U << id))
-            break;
-      dialog->m_detectFound = (int)id;
    }
 }
 
@@ -4538,43 +4500,30 @@ void ControlsDialog::onPortChanged(int index)
 {
    if (index < 0 || index >= MAX_USERS)
       return;
-   m_selectedUser = (unsigned)index;
+   m_controls.user = (unsigned)index;
    buildLayout();
 }
 
-/* as the menu's Mapped Port does */
 void ControlsDialog::onMappedPortChanged(int index)
 {
-   QComboBox *combo     = qobject_cast<QComboBox*>(sender());
-   settings_t *settings = config_get_ptr();
-   unsigned port;
+   QComboBox *combo = qobject_cast<QComboBox*>(sender());
 
    if (!combo || index < 0)
       return;
-   port = combo->itemData(index).toUInt();
-   if (port > MAX_USERS)
-      return;
-   settings->uints.input_remap_ports[m_selectedUser] = port;
-   input_first_press_set_by_hand(m_selectedUser);
-   input_remapping_update_port_map();
-   /* a core port left unused is set to no device */
-   command_event(CMD_EVENT_CONTROLLER_INIT, NULL);
+   companion_controls_set_remap_port(&m_controls,
+         combo->itemData(index).toUInt());
    buildLayout();
 }
 
 void ControlsDialog::onDeviceChanged(int index)
 {
-#ifdef HAVE_MENU
    QComboBox *combo = qobject_cast<QComboBox*>(sender());
-   unsigned port    = input_remapping_user_port(m_selectedUser);
 
-   if (!combo || index < 0 || port >= MAX_USERS)
+   if (!combo || index < 0)
       return;
-   menu_setting_libretro_device_set(port, combo->itemData(index).toUInt());
+   companion_controls_set_device(&m_controls,
+         combo->itemData(index).toUInt());
    buildLayout();
-#else
-   (void)index;
-#endif
 }
 
 void ControlsDialog::onDetectClicked()
@@ -4584,28 +4533,25 @@ void ControlsDialog::onDetectClicked()
    if (!button)
       return;
    stopDetection();
-   m_detectButton     = button;
-   m_detectDescriptor = button->property("descriptor").toUInt();
-   m_detectKeyboard   = button->property("keyboard").toBool();
-   m_detectUser       = m_selectedUser;
-   m_detectReleased   = false;
-   s_detect           = this;
+   m_detectButton = button;
+   companion_controls_detect_start(&m_controls,
+         button->property("descriptor").toUInt(),
+         button->property("keyboard").toBool());
+   s_detect       = this;
    button->setText(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CONTROLS_DETECT));
 }
 
-/* no controller button gives the core input */
+/* no controller button gives the core input (or a keyboard device's
+ * key) */
 void ControlsDialog::onClearClicked()
 {
    QPushButton *button = qobject_cast<QPushButton*>(sender());
-   settings_t *settings = config_get_ptr();
-   unsigned descriptor, i;
 
    if (!button)
       return;
-   descriptor = button->property("descriptor").toUInt();
-   for (i = 0; i < RARCH_ANALOG_BIND_LIST_END; i++)
-      if (settings->uints.input_remap_ids[m_selectedUser][i] == descriptor)
-         input_config_set_remap_id(m_selectedUser, i, RARCH_UNMAPPED);
+   companion_controls_clear(&m_controls,
+         button->property("descriptor").toUInt(),
+         button->property("keyboard").toBool());
    refreshRows();
 }
 
@@ -4613,40 +4559,17 @@ void ControlsDialog::onClearClicked()
 void ControlsDialog::onDefaultClicked()
 {
    QPushButton *button = qobject_cast<QPushButton*>(sender());
-   settings_t *settings = config_get_ptr();
-   unsigned descriptor, i;
 
    if (!button)
       return;
-   descriptor = button->property("descriptor").toUInt();
-   if (descriptor >= RARCH_ANALOG_BIND_LIST_END)
-      return;
-   for (i = 0; i < RARCH_ANALOG_BIND_LIST_END; i++)
-      if (settings->uints.input_remap_ids[m_selectedUser][i] == descriptor)
-         input_config_set_remap_id(m_selectedUser, i, RARCH_UNMAPPED);
-   input_config_set_remap_id(m_selectedUser, descriptor, descriptor);
-   refreshRows();
-}
-
-/* a keyboard device's: no controller button gives the key */
-void ControlsDialog::onKeyClearClicked()
-{
-   QPushButton *button  = qobject_cast<QPushButton*>(sender());
-   settings_t *settings = config_get_ptr();
-   unsigned key, i;
-
-   if (!button)
-      return;
-   key = button->property("descriptor").toUInt();
-   for (i = 0; i < RARCH_ANALOG_BIND_LIST_END; i++)
-      if (settings->uints.input_keymapper_ids[m_selectedUser][i] == key)
-         settings->uints.input_keymapper_ids[m_selectedUser][i] = RETROK_FIRST;
+   companion_controls_set_default(&m_controls,
+         button->property("descriptor").toUInt());
    refreshRows();
 }
 
 void ControlsDialog::onSettingsClicked()
 {
-   m_settingsPage = !m_settingsPage;
+   m_controls.settings_page = !m_controls.settings_page;
    buildLayout();
 }
 
@@ -4719,60 +4642,21 @@ static void controls_combo_fit(QComboBox *combo)
          + combo->style()->pixelMetric(QStyle::PM_ScrollBarExtent));
 }
 
-/* the controller input bound to @retro_id, after those in @mapped */
-static void controls_append_bind(QString *mapped, settings_t *settings,
-      unsigned user, unsigned retro_id)
-{
-   char bind[300];
-   bind[0] = '\0';
-   /* which controller input, not where its bind came from: a remap
-    * leaves an autoconfigured bind autoconfigured */
-   input_config_get_bind_string(settings, bind,
-         input_config_bind(user, retro_id),
-         input_config_get_bind_auto(user, retro_id),
-         input_config_bind_names(user, retro_id),
-         input_autoconf_bind_names(user, retro_id),
-         false, sizeof(bind));
-   if (!*bind)
-      return;
-   if (!mapped->isEmpty())
-      *mapped += QStringLiteral(", ");
-   *mapped += QString::fromUtf8(bind);
-}
-
-/* The controller inputs giving core input @d (a keyboard device's key
- * @d), or the unbound mark. */
-static QString controls_mapped_text(settings_t *settings, unsigned user,
-      unsigned d, bool keyboard)
-{
-   unsigned retro_id;
-   QString mapped;
-   for (retro_id = 0; retro_id < RARCH_ANALOG_BIND_LIST_END; retro_id++)
-      if ((keyboard
-               ? settings->uints.input_keymapper_ids[user][retro_id]
-               : settings->uints.input_remap_ids[user][retro_id]) == d)
-         controls_append_bind(&mapped, settings, user, retro_id);
-   if (mapped.isEmpty())
-      mapped = QStringLiteral(RARCH_NO_BIND);
-   return mapped;
-}
-
 /* The port's row: which port it is, the core port it is mapped to,
  * that port's device type and the analog to digital mode, all as the
  * menu's Port Controls has them. */
 static void controls_port_row(ControlsDialog *dialog, QVBoxLayout *outer,
-      QWidget *contents, unsigned user, unsigned mapped_port)
+      QWidget *contents, const companion_controls_t *c)
 {
    char s[NAME_MAX_LENGTH];
    unsigned i;
-   settings_t *settings     = config_get_ptr();
    QHBoxLayout *row         = new QHBoxLayout();
    QComboBox *portCombo     = new QComboBox(contents);
    QComboBox *mappedCombo   = new QComboBox(contents);
    QComboBox *deviceCombo   = new QComboBox(contents);
-   rarch_setting_t *adc     = menu_setting_find_enum((enum msg_hash_enums)
-         (MENU_ENUM_LABEL_INPUT_PLAYER_ANALOG_DPAD_MODE + user));
-   const char *port_lbl     = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PORT);
+   rarch_setting_t *adc     = companion_controls_adc_setting(c);
+   unsigned mapped_port     = companion_controls_mapped_port(c);
+   size_t types             = companion_controls_device_count(c);
    QFont font               = portCombo->font();
 
    mappedCombo->addItem(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NONE),
@@ -4780,32 +4664,32 @@ static void controls_port_row(ControlsDialog *dialog, QVBoxLayout *outer,
    for (i = 0; i < MAX_USERS; i++)
    {
       QString port;
-      snprintf(s, sizeof(s), "%s %u", port_lbl, i + 1);
+      companion_controls_port_label(i, s, sizeof(s));
       port = QString::fromUtf8(s);
       portCombo->addItem(port);
       mappedCombo->addItem(port, (uint)i);
    }
-   portCombo->setCurrentIndex((int)user);
+   portCombo->setCurrentIndex((int)c->user);
    font.setBold(true);
    portCombo->setFont(font);
    mappedCombo->setCurrentIndex(mappedCombo->findData(
-            (uint)settings->uints.input_remap_ports[user]));
+            (uint)companion_controls_remap_port(c)));
    snprintf(s, sizeof(s), msg_hash_to_str(MENU_ENUM_SUBLABEL_INPUT_REMAP_PORT),
-         user + 1);
+         c->user + 1);
    mappedCombo->setToolTip(QString::fromUtf8(s));
 
    if (mapped_port < MAX_USERS)
    {
-      unsigned devices[128];
-      unsigned types   = libretro_device_get_size(devices,
-            ARRAY_SIZE(devices), mapped_port);
-      unsigned current = input_config_get_device(mapped_port);
       for (i = 0; i < types; i++)
       {
-         deviceCombo->addItem(QString::fromUtf8(
-                  menu_setting_libretro_device_name(mapped_port, devices[i])),
-               (uint)devices[i]);
-         if (devices[i] == current)
+         unsigned device;
+         bool current;
+         char name[NAME_MAX_LENGTH];
+         if (!companion_controls_device(c, i, &device, name, sizeof(name),
+                  &current))
+            break;
+         deviceCombo->addItem(QString::fromUtf8(name), (uint)device);
+         if (current)
             deviceCombo->setCurrentIndex((int)i);
       }
    }
@@ -4848,43 +4732,20 @@ static void controls_port_row(ControlsDialog *dialog, QVBoxLayout *outer,
 
 /* the core's name and the controller the port's input comes from */
 static void controls_title_row(QFormLayout *form, QWidget *contents,
-      unsigned mapped_port)
+      const companion_controls_t *c)
 {
-   char name[NAME_MAX_LENGTH];
+   char core[NAME_MAX_LENGTH];
    char s[NAME_MAX_LENGTH + 64];
-   const char *core_name  = runloop_state_get_ptr()->system.info.library_name;
-   const char *device     = input_config_get_device_display_name(mapped_port);
    QWidget *titleWidget   = new QWidget(contents);
    QHBoxLayout *title     = new QHBoxLayout(titleWidget);
-   QLabel *coreTitle      = new QLabel(QString::fromUtf8(
-            core_name ? core_name : ""), contents);
+   QLabel *coreTitle;
    QLabel *controller;
-   QFont font             = coreTitle->font();
-   size_t _len            = 0;
+   QFont font;
 
-   if (!device || !*device)
-      device = input_config_get_device_name(mapped_port);
-   name[0] = '\0';
-   if (device && *device)
-   {
-      _len  = strlcpy(name, device, sizeof(name));
-      if (_len < sizeof(name))
-         _len += input_config_get_device_tag(mapped_port, true,
-               name + _len, sizeof(name) - _len);
-      if (     !input_config_get_device_autoconfigured(mapped_port)
-            && _len < sizeof(name))
-         snprintf(name + _len, sizeof(name) - _len, " (%s)",
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PORT_DEVICE_NO_PROFILE));
-      snprintf(s, sizeof(s), msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_QT_CONTROLS_DEVICE_ON_PORT),
-            name, mapped_port + 1);
-   }
-   else
-      snprintf(s, sizeof(s), msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_QT_CONTROLS_NO_DEVICE_ON_PORT),
-            mapped_port + 1);
-
+   companion_controls_title(c, core, sizeof(core), s, sizeof(s));
+   coreTitle  = new QLabel(QString::fromUtf8(core), contents);
    controller = new QLabel(QString::fromUtf8(s), titleWidget);
+   font       = coreTitle->font();
    font.setBold(true);
    controller->setFont(font);
    controller->setAlignment(Qt::AlignCenter);
@@ -4898,107 +4759,51 @@ static void controls_title_row(QFormLayout *form, QWidget *contents,
    form->addRow(coreTitle, titleWidget);
 }
 
-/* A joypad's: a row per input the core describes, with the controller
- * buttons that give it. */
-static bool controls_joypad_rows(ControlsDialog *dialog, QFormLayout *form,
-      QWidget *contents, unsigned user, unsigned mapped_port)
+/* A row per input: the controller buttons that give it, set by
+ * pressing one; the input's Clear and, where it has one, Default. */
+static bool controls_rows(ControlsDialog *dialog, QFormLayout *form,
+      QWidget *contents, const companion_controls_t *c)
 {
-   unsigned j;
-   bool any                 = false;
-   settings_t *settings     = config_get_ptr();
-   rarch_system_info_t *sys = &runloop_state_get_ptr()->system;
+   size_t i;
+   companion_controls_row_t r;
+   bool any = false;
 
-   for (j = 0; j < RARCH_CUSTOM_BIND_LIST_END; j++)
+   for (i = 0; companion_controls_row(c, i, &r); i++)
    {
-      QString label, mapped;
-      QHBoxLayout *row;
-      QPushButton *button, *clear;
-      unsigned d       = (j < RARCH_ANALOG_BIND_LIST_END)
-         ? input_config_bind_order[j] : j;
-      const char *desc = sys->input_desc_btn[mapped_port][d];
-
-      if (!desc || !*desc)
-         continue;
-      any   = true;
-      label = QString::fromUtf8(desc);
-      /* the sticks' and the rest past the buttons, by direction */
-      if (d >= RARCH_FIRST_CUSTOM_BIND)
-         label += QLatin1Char((d % 2) == 0 ? '+' : '-');
-
-      mapped = controls_mapped_text(settings, user, d, false);
-
-      row    = new QHBoxLayout();
-      button = new QPushButton(mapped, contents);
-      clear  = new QPushButton(msg_hash_to_str(
+      QString mapped       = QString::fromUtf8(r.mapped);
+      QHBoxLayout *row     = new QHBoxLayout();
+      QPushButton *button  = new QPushButton(mapped, contents);
+      QPushButton *clear   = new QPushButton(msg_hash_to_str(
                MENU_ENUM_LABEL_VALUE_CLEAR_SETTING), contents);
-      button->setProperty("descriptor", d);
+
+      any = true;
+      button->setProperty("descriptor", r.descriptor);
+      button->setProperty("keyboard", r.keyboard);
       button->setProperty("idle", mapped);
       button->setToolTip(msg_hash_to_str(
                MENU_ENUM_LABEL_VALUE_QT_CONTROLS_DETECT_TIP));
-      clear->setProperty("descriptor", d);
+      clear->setProperty("descriptor", r.descriptor);
       QObject::connect(button, SIGNAL(clicked()), dialog,
             SLOT(onDetectClicked()));
       QObject::connect(clear, SIGNAL(clicked()), dialog,
             SLOT(onClearClicked()));
+      clear->setProperty("keyboard", r.keyboard);
       row->addWidget(button, 1);
       row->addWidget(clear);
-      if (d < RARCH_ANALOG_BIND_LIST_END)
+      if (r.has_default)
       {
          QPushButton *reset = new QPushButton(msg_hash_to_str(
                   MENU_ENUM_LABEL_VALUE_QT_BIND_DEFAULT), contents);
-         reset->setProperty("descriptor", d);
+         reset->setProperty("descriptor", r.descriptor);
          QObject::connect(reset, SIGNAL(clicked()), dialog,
                SLOT(onDefaultClicked()));
          row->addWidget(reset);
       }
-      form->addRow(label, row);
+      form->addRow(QString::fromUtf8(r.label), row);
    }
    return any;
 }
-
-/* A keyboard device's: a row per key, with the controller buttons that
- * give it, set as a joypad's are. There is no default: unmapped is the
- * menu's. */
-static void controls_keyboard_rows(ControlsDialog *dialog,
-      QFormLayout *form, QWidget *contents, unsigned user)
-{
-   unsigned k;
-   settings_t *settings = config_get_ptr();
-
-   for (k = 0; k < RARCH_MAX_KEYS; k++)
-   {
-      QString mapped;
-      QHBoxLayout *row;
-      QPushButton *button, *clear;
-      unsigned key     = key_descriptors[k].key;
-      const char *name = key_descriptors[k].desc;
-
-      if (!name || !*name || key == RETROK_FIRST)
-         continue;
-      mapped = controls_mapped_text(settings, user, key, true);
-
-      row    = new QHBoxLayout();
-      button = new QPushButton(mapped, contents);
-      clear  = new QPushButton(msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_CLEAR_SETTING), contents);
-      button->setProperty("descriptor", key);
-      button->setProperty("keyboard", true);
-      button->setProperty("idle", mapped);
-      button->setToolTip(msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_QT_CONTROLS_DETECT_TIP));
-      clear->setProperty("descriptor", key);
-      QObject::connect(button, SIGNAL(clicked()), dialog,
-            SLOT(onDetectClicked()));
-      QObject::connect(clear, SIGNAL(clicked()), dialog,
-            SLOT(onKeyClearClicked()));
-      row->addWidget(button, 1);
-      row->addWidget(clear);
-      form->addRow(QString::fromUtf8(name), row);
-   }
-}
 #endif
-
-static uint32_t controls_descriptors_hash(unsigned port);
 
 void ControlsDialog::buildLayout()
 {
@@ -5006,17 +4811,17 @@ void ControlsDialog::buildLayout()
    QVBoxLayout *outer          = new QVBoxLayout(contents);
    QHBoxLayout *top            = new QHBoxLayout();
    QPushButton *settingsButton = new QPushButton(msg_hash_to_str(
-            m_settingsPage
+            m_controls.settings_page
             ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK
             : MENU_ENUM_LABEL_VALUE_SETTINGS_TAB), contents);
 
    stopDetection();
-   if (m_selectedUser >= MAX_USERS)
-      m_selectedUser = 0;
+   if (m_controls.user >= MAX_USERS)
+      m_controls.user = 0;
    settingsButton->setAutoDefault(false);
    connect(settingsButton, SIGNAL(clicked()), this, SLOT(onSettingsClicked()));
 
-   if (m_settingsPage)
+   if (m_controls.settings_page)
    {
       top->addStretch();
       top->addWidget(settingsButton);
@@ -5026,11 +4831,6 @@ void ControlsDialog::buildLayout()
    else
    {
 #ifdef HAVE_MENU
-      unsigned device;
-      unsigned user               = m_selectedUser;
-      unsigned mapped_port        = input_remapping_user_port(user);
-      settings_t *settings        = config_get_ptr();
-      runloop_state_t *runloop_st = runloop_state_get_ptr();
       QFormLayout *form           = new QFormLayout();
       QLabel *file                = NULL;
       QHBoxLayout *manage         = qt_companion_actions_row(this,
@@ -5044,21 +4844,12 @@ void ControlsDialog::buildLayout()
       top->addWidget(settingsButton);
       outer->addLayout(top);
 
-      controls_port_row(this, outer, contents, user, mapped_port);
+      controls_port_row(this, outer, contents, &m_controls);
 
-      m_builtCore        = runloop_st->system.info.library_name;
-      m_builtDescriptors = controls_descriptors_hash(mapped_port);
-      m_builtPort        = mapped_port;
-      m_builtDevice = (mapped_port < MAX_USERS)
-         ? settings->uints.input_libretro_device[mapped_port]
-         : RETRO_DEVICE_NONE;
-      device        = m_builtDevice & RETRO_DEVICE_MASK;
-      if (mapped_port < MAX_USERS)
-         controls_title_row(form, contents, mapped_port);
-      if (device == RETRO_DEVICE_KEYBOARD)
-         controls_keyboard_rows(this, form, contents, user);
-      else if (   (device != RETRO_DEVICE_JOYPAD && device != RETRO_DEVICE_ANALOG)
-               || !controls_joypad_rows(this, form, contents, user, mapped_port))
+      companion_controls_mark_built(&m_controls);
+      if (companion_controls_mapped_port(&m_controls) < MAX_USERS)
+         controls_title_row(form, contents, &m_controls);
+      if (!controls_rows(this, form, contents, &m_controls))
          form->addRow(new QLabel(msg_hash_to_str(
                      MENU_ENUM_LABEL_VALUE_QT_CONTROLS_NO_MAPPING), contents));
       outer->addLayout(form);
@@ -5084,30 +4875,6 @@ void ControlsDialog::buildLayout()
    }
 }
 
-/* The rows' controller inputs and the active remap file as they are
- * now, without building the rows again; built again only for another
- * core, mapped port or device type. */
-/* The core's button descriptions for @port, hashed (FNV-1a): the rows
- * the joypad page has. A new core or new content can name them anew
- * without the core's name changing. */
-static uint32_t controls_descriptors_hash(unsigned port)
-{
-   unsigned d;
-   uint32_t hash            = 2166136261u;
-   rarch_system_info_t *sys = &runloop_state_get_ptr()->system;
-   if (port >= MAX_USERS)
-      return hash;
-   for (d = 0; d < RARCH_FIRST_META_KEY; d++)
-   {
-      const char *desc = sys->input_desc_btn[port][d];
-      if (desc)
-         for (; *desc; desc++)
-            hash = (hash ^ (uint8_t)*desc) * 16777619u;
-      hash = (hash ^ 0xffu) * 16777619u;
-   }
-   return hash;
-}
-
 /* On show: the first time sized to fit (reload), after that the rows
  * kept when they are still the same rows */
 void ControlsDialog::refresh()
@@ -5118,24 +4885,18 @@ void ControlsDialog::refresh()
       refreshRows();
 }
 
+/* The rows' controller inputs and the active remap file as they are
+ * now, without building the rows again; built again only for another
+ * core, mapped port or device type. */
 void ControlsDialog::refreshRows()
 {
 #ifdef HAVE_MENU
    int i;
    QList<QPushButton*> buttons;
-   settings_t *settings        = config_get_ptr();
-   runloop_state_t *runloop_st = runloop_state_get_ptr();
-   unsigned mapped_port        = input_remapping_user_port(m_selectedUser);
-   unsigned device             = (mapped_port < MAX_USERS)
-      ? settings->uints.input_libretro_device[mapped_port]
-      : RETRO_DEVICE_NONE;
 
-   if (     m_settingsPage
+   if (     m_controls.settings_page
          || !m_scrollArea->widget()
-         || m_builtCore   != runloop_st->system.info.library_name
-         || m_builtPort   != mapped_port
-         || m_builtDevice != device
-         || m_builtDescriptors != controls_descriptors_hash(mapped_port))
+         || companion_controls_stale(&m_controls))
    {
       buildLayout();
       return;
@@ -5145,14 +4906,17 @@ void ControlsDialog::refreshRows()
    for (i = 0; i < buttons.size(); i++)
    {
       QPushButton *button = buttons.at(i);
-      QString mapped;
+      char mapped[COMPANION_CONTROLS_BIND_LEN];
+      QString text;
       if (!button->property("idle").isValid() || button == m_detectButton)
          continue;
-      mapped = controls_mapped_text(settings, m_selectedUser,
+      companion_controls_mapped_text(&m_controls,
             button->property("descriptor").toUInt(),
-            button->property("keyboard").toBool());
-      button->setProperty("idle", mapped);
-      button->setText(mapped);
+            button->property("keyboard").toBool(),
+            mapped, sizeof(mapped));
+      text = QString::fromUtf8(mapped);
+      button->setProperty("idle", text);
+      button->setText(text);
    }
 #else
    buildLayout();
@@ -5165,7 +4929,6 @@ CoreOptionsDialog::CoreOptionsDialog(QWidget *parent) :
    ,m_scrollArea()
    ,m_optionsFile()
    ,m_overrideFile()
-   ,m_expanded()
    ,m_serial(0)
    ,m_buildExtrasHash(0)
    ,m_layoutBuilt(false)
@@ -5261,26 +5024,6 @@ void CoreOptionsDialog::reload()
 
 /* RetroArch says the options changed: values move in place, anything
  * else lays the dialog out again */
-/* What buildLayout shows besides the options, hashed (FNV-1a): which of
- * the two action rows are there, and the override files in effect */
-static uint32_t qt_core_options_extras_hash(companion_core_t *core)
-{
-   size_t i, j, len;
-   const char *layer;
-   uint32_t hash = 2166136261u;
-   hash = (hash ^ (uint32_t)companion_core_actions_build(core,
-            COMPANION_ACTIONS_CORE_OPTIONS)) * 16777619u;
-   hash = (hash ^ (uint32_t)companion_core_actions_build(core,
-            COMPANION_ACTIONS_OVERRIDES)) * 16777619u;
-   for (i = 0; (len = companion_core_override_layer(core, i, &layer)); i++)
-   {
-      for (j = 0; j < len; j++)
-         hash = (hash ^ (uint8_t)layer[j]) * 16777619u;
-      hash = (hash ^ 0xffu) * 16777619u;
-   }
-   return hash;
-}
-
 void CoreOptionsDialog::refresh()
 {
    companion_core_t *core = ui_companion_qt_core();
@@ -5288,7 +5031,7 @@ void CoreOptionsDialog::refresh()
    companion_core_option_rows(core, &serial);
    if (     !m_layoutBuilt
          || serial != m_serial
-         || qt_core_options_extras_hash(core) != m_buildExtrasHash)
+         || companion_core_option_extras_hash(core) != m_buildExtrasHash)
       buildLayout();
    else
    {
@@ -5350,10 +5093,9 @@ void CoreOptionsDialog::onCoreOptionResetClicked()
 
 void CoreOptionsDialog::onCategoryToggled(bool on)
 {
-   QString key = sender()->property("categoryKey").toString();
-   m_expanded.removeAll(key);
-   if (on)
-      m_expanded.append(key);
+   companion_core_option_category_set_open(ui_companion_qt_core(),
+         sender()->property("categoryKey").toString().toUtf8().constData(),
+         on);
 }
 
 void CoreOptionsDialog::onActionsAboutToShow()
@@ -5436,7 +5178,8 @@ void CoreOptionsDialog::buildLayout()
          QWidget *members    = new QWidget(this);
          QVBoxLayout *inner  = new QVBoxLayout(members);
          QString key         = QString::fromUtf8(row.key);
-         bool open           = m_expanded.contains(key);
+         bool open           = companion_core_option_category_open(core,
+               row.key);
 
          button->setCheckable(true);
          button->setChecked(open);
@@ -5500,7 +5243,7 @@ void CoreOptionsDialog::buildLayout()
    }
 
    m_overrideFile = file;
-   m_buildExtrasHash = qt_core_options_extras_hash(core);
+   m_buildExtrasHash = companion_core_option_extras_hash(core);
    m_layoutBuilt     = true;
 
    m_layout->addItem(new QSpacerItem(20, 20,
@@ -5710,15 +5453,8 @@ void ShaderParamsDialog::onShaderPassMoveUpClicked()
 
 void ShaderParamsDialog::onShaderResetPass(int pass)
 {
-   unsigned i;
-   companion_core_t *core      = ui_companion_qt_core();
-   struct video_shader *shader = menu_shader_get();
-
    /* pass < 0: every pass */
-   for (i = 0; shader && i < shader->num_parameters; i++)
-      if (pass < 0 || shader->parameters[i].pass == pass)
-         companion_core_shader_param_reset(core, i);
-
+   companion_core_shader_param_reset_pass(ui_companion_qt_core(), pass);
    reload();
 }
 
@@ -5839,47 +5575,20 @@ static uint32_t qt_fnv_bytes(uint32_t hash, const void *data, size_t len)
    return hash;
 }
 
-static uint32_t qt_fnv_str(uint32_t hash, const char *s)
-{
-   if (s)
-      hash = qt_fnv_bytes(hash, s, strlen(s));
-   return (hash ^ 0xffu) * 16777619u;
-}
-
-/* What buildLayout lays out, values aside (FNV-1a): the preset, the
- * passes and their files, which parameters each has and their ranges -
- * every widget there is, and of what kind. Values are synced in place
- * (syncValues). */
+/* What buildLayout lays out, values aside: the companion core's
+ * structure, and which shaders it is reading (the driver's live one
+ * can come and go). Values are synced in place (syncValues). */
 uint32_t ShaderParamsDialog::structureHash()
 {
-   unsigned i;
-   uint32_t hash                    = 2166136261u;
-   struct video_shader *menu_shader = NULL;
+   uint32_t hash                     = companion_core_shader_structure(
+         ui_companion_qt_core());
+   struct video_shader *menu_shader  = NULL;
    struct video_shader *video_shader = NULL;
    struct video_shader *avail;
    getShaders(&menu_shader, &video_shader);
    avail = video_shader ? video_shader : menu_shader;
-   hash  = qt_fnv_str(hash, companion_core_shader_path(ui_companion_qt_core()));
    hash  = qt_fnv_bytes(hash, &avail, sizeof(avail));
    hash  = qt_fnv_bytes(hash, &menu_shader, sizeof(menu_shader));
-   for (i = 0; menu_shader && i < menu_shader->passes; i++)
-      hash = qt_fnv_str(hash, menu_shader->pass[i].source.path);
-   if (!avail)
-      return hash;
-   hash = qt_fnv_bytes(hash, &avail->passes, sizeof(avail->passes));
-   for (i = 0; i < avail->passes; i++)
-      hash = qt_fnv_str(hash, avail->pass[i].source.path);
-   hash = qt_fnv_bytes(hash, &avail->num_parameters, sizeof(avail->num_parameters));
-   for (i = 0; i < avail->num_parameters; i++)
-   {
-      const struct video_shader_parameter *param = &avail->parameters[i];
-      hash = qt_fnv_str(hash, param->id);
-      hash = qt_fnv_str(hash, param->desc);
-      hash = qt_fnv_bytes(hash, &param->pass, sizeof(param->pass));
-      hash = qt_fnv_bytes(hash, &param->minimum, sizeof(param->minimum));
-      hash = qt_fnv_bytes(hash, &param->maximum, sizeof(param->maximum));
-      hash = qt_fnv_bytes(hash, &param->step, sizeof(param->step));
-   }
    return hash;
 }
 
@@ -5914,7 +5623,9 @@ void ShaderParamsDialog::syncValues()
             continue;
          value   = video_shader_param_get(param);
          blocked = slider->blockSignals(true);
-         slider->setValue(lerp(param->minimum, param->maximum, 0, 100, value));
+         slider->setValue((int)companion_core_shader_param_slider(
+                  ui_companion_qt_core(),
+                  (size_t)qt_shader_param_index(id)));
          slider->blockSignals(blocked);
          if ((spin = slider->property("spinBox").value<QSpinBox*>()))
          {
@@ -6404,10 +6115,9 @@ void ShaderParamsDialog::addShaderParam(struct video_shader_parameter *param, QF
    connect(resetButton, SIGNAL(clicked()),
          this, SLOT(onShaderParamResetClicked()));
 
-   if ((param->minimum == 0.0)
-         && (param->maximum
-            == (param->minimum
-               + param->step)))
+   if (companion_core_shader_param_kind(ui_companion_qt_core(),
+            (size_t)qt_shader_param_index(parameter))
+         == COMPANION_SHADER_PARAM_CHECK)
    {
       /* option is basically a bool, so use a checkbox */
       QHBoxLayout *box    = new QHBoxLayout();
@@ -6429,12 +6139,13 @@ void ShaderParamsDialog::addShaderParam(struct video_shader_parameter *param, QF
       QSpinBox *spinBox             = NULL;
       QHBoxLayout *box              = new QHBoxLayout();
       QSlider *slider               = new QSlider(Qt::Horizontal, this);
-      double value                  = lerp(
-            param->minimum, param->maximum, 0, 100, video_shader_param_get(param));
-      double intpart                = 0;
-      bool stepIsFractional         = modf(param->step, &intpart);
+      int value                     = (int)companion_core_shader_param_slider(
+            ui_companion_qt_core(), (size_t)qt_shader_param_index(parameter));
+      bool stepIsFractional         = companion_core_shader_param_kind(
+            ui_companion_qt_core(), (size_t)qt_shader_param_index(parameter))
+         == COMPANION_SHADER_PARAM_FLOAT;
 
-      slider->setRange(0, 100);
+      slider->setRange(0, COMPANION_SHADER_SLIDER_MAX);
       slider->setSingleStep(1);
       slider->setValue(value);
       slider->setProperty("param", parameter);
@@ -6526,7 +6237,8 @@ void ShaderParamsDialog::onShaderParamResetClicked()
    else if ((slider = button->property("slider").value<QSlider*>()))
    {
       slider->blockSignals(true);
-      slider->setValue((int)lerp(min, max, 0, 100, value));
+      slider->setValue((int)companion_core_shader_param_slider(core,
+               (size_t)idx));
       slider->blockSignals(false);
       if ((spinBox = slider->property("spinBox").value<QSpinBox*>()))
       {
@@ -6559,7 +6271,6 @@ void ShaderParamsDialog::onShaderParamCheckBoxClicked()
 
 void ShaderParamsDialog::onShaderParamSliderValueChanged(int)
 {
-   float min, max, step;
    double value;
    companion_core_t *core = ui_companion_qt_core();
    QSlider *slider        = qobject_cast<QSlider*>(sender());
@@ -6568,13 +6279,10 @@ void ShaderParamsDialog::onShaderParamSliderValueChanged(int)
    QSpinBox *spinBox;
    QDoubleSpinBox *doubleSpinBox;
 
-   if (idx < 0 || !companion_core_shader_param_range(core, (size_t)idx,
-            &min, &max, &step, NULL))
+   if (idx < 0)
       return;
-   value = lerp(0, 100, min, max, slider->value());
-   if (step > 0.0f)
-      value = round(value / step) * step;
-   companion_core_shader_param_set(core, (size_t)idx, (float)value);
+   companion_core_shader_param_set_slider(core, (size_t)idx,
+         (unsigned)slider->value());
    value = companion_core_shader_param_current(core, (size_t)idx);
 
    if ((spinBox = slider->property("spinBox").value<QSpinBox*>()))
@@ -6606,8 +6314,8 @@ static void qt_shader_param_from_spin(QWidget *spin, double value)
       return;
    companion_core_shader_param_set(core, (size_t)idx, (float)value);
    slider->blockSignals(true);
-   slider->setValue((int)lerp(min, max, 0, 100,
-            companion_core_shader_param_current(core, (size_t)idx)));
+   slider->setValue((int)companion_core_shader_param_slider(core,
+            (size_t)idx));
    slider->blockSignals(false);
 }
 

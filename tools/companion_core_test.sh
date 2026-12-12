@@ -31,6 +31,7 @@ SRCS="ui/companion/companion_core.c \
       gfx/gfx_thumbnail_match.c \
       ui/companion/companion_thumbs.c \
       ui/companion/companion_dock.c \
+      ui/companion/companion_controls.c \
       gfx/gfx_anim_preview.c \
       $LC/memory/mem_stats.c \
       $LC/formats/tga/rtga.c \

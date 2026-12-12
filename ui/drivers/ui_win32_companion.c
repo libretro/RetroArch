@@ -84,6 +84,7 @@
 #include "../ui_companion_driver.h"
 #include "../companion/companion_core.h"
 #include "../companion/companion_thumbs.h"
+#include "../companion/companion_controls.h"
 #include "ui_win32.h"
 
 #include <encodings/utf.h>
@@ -109,7 +110,11 @@ typedef wchar_t cw_tchar;
 #define CW_AW(a, w) w
 #endif
 
-#define CwDefWindowProc    CW_AW(DefWindowProcA, DefWindowProcW)
+/* DefWindowProc, with the dark theme's colours for the controls */
+static LRESULT CALLBACK cw_def_window_proc(HWND hwnd, UINT msg,
+      WPARAM wparam, LPARAM lparam);
+static void cw_theme_new_window(HWND hwnd);
+#define CwDefWindowProc    cw_def_window_proc
 #define CwCallWindowProc   CW_AW(CallWindowProcA, CallWindowProcW)
 #define CwSetWindowLongPtr CW_AW(SetWindowLongPtrA, SetWindowLongPtrW)
 #define CwSendMessage      CW_AW(SendMessageA, SendMessageW)
@@ -232,6 +237,7 @@ static HWND cw_create(DWORD ex_style, const char *cls, const char *text,
          x, y, width, height, parent, menu, inst, param);
    free(c);
    free(t);
+   cw_theme_new_window(hwnd);
    return hwnd;
 }
 
@@ -266,6 +272,941 @@ static BOOL cw_unregister_class(const char *cls, HINSTANCE inst)
    ok = CW_AW(UnregisterClassA, UnregisterClassW)(c, inst);
    free(c);
    return ok;
+}
+
+/* --- Dark theme ---------------------------------------------------------
+ * Which theme, and its colours, are the shared ones
+ * (companion_theme_*, the setting the Qt frontend writes too). Windows
+ * has no dark common controls to switch on, so this draws them: the
+ * buttons, check boxes, radio buttons, group boxes and tabs are
+ * painted here (a subclass that leaves them to the system when the
+ * theme is light), the rest take colours (WM_CTLCOLOR*, the list view
+ * colours) and the dark variants of the system's visual styles, which
+ * Windows 10 has and older ones ignore. The title bar and the menus
+ * follow where the system allows. Nothing here is done on a legacy
+ * build, nor with a light theme. */
+#ifndef LEGACY_WIN32
+
+#define CW_UAH_DRAWMENU     0x0091
+#define CW_UAH_DRAWMENUITEM 0x0092
+
+typedef struct
+{
+   HMENU hmenu;
+   HDC   hdc;
+   DWORD flags;
+} cw_uahmenu_t;
+
+typedef struct
+{
+   DRAWITEMSTRUCT dis;
+   cw_uahmenu_t   um;
+   int            position;
+} cw_uahdrawmenuitem_t;
+
+typedef BOOL    (WINAPI *cw_set_window_theme_t)(HWND, LPCWSTR, LPCWSTR);
+typedef HRESULT (WINAPI *cw_dwm_set_attribute_t)(HWND, DWORD, LPCVOID, DWORD);
+typedef int     (WINAPI *cw_set_preferred_app_mode_t)(int);
+typedef void    (WINAPI *cw_flush_menu_themes_t)(void);
+
+static struct
+{
+   bool          dark;
+   uint32_t      rgb[COMPANION_COLOR_COUNT]; /* 0xRRGGBB */
+   uint32_t      highlight;                  /* what the system has */
+   HBRUSH        brush[COMPANION_COLOR_COUNT];
+   DWORD         tick;
+   bool          loaded;
+   cw_set_window_theme_t        set_window_theme;
+   cw_dwm_set_attribute_t       dwm_set_attribute;
+   cw_set_preferred_app_mode_t  set_app_mode;
+   cw_flush_menu_themes_t       flush_menu_themes;
+} cw_theme;
+
+#define CW_PROP_ORIG  L"RetroArchCompanionDarkProc"
+#define CW_PROP_HOT   L"RetroArchCompanionDarkHot"
+
+static COLORREF cw_theme_ref(enum companion_color c)
+{
+   uint32_t v = cw_theme.rgb[c];
+   return RGB((v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff);
+}
+
+static HBRUSH cw_theme_brush(enum companion_color c)
+{
+   return cw_theme.brush[c];
+}
+
+/* What a system colour is in the current theme */
+static enum companion_color cw_theme_role(int index)
+{
+   switch (index)
+   {
+      case COLOR_BTNFACE:      return COMPANION_COLOR_WINDOW;
+      case COLOR_WINDOW:       return COMPANION_COLOR_PANEL;
+      case COLOR_BTNTEXT:
+      case COLOR_WINDOWTEXT:   return COMPANION_COLOR_TEXT;
+      case COLOR_BTNSHADOW:    return COMPANION_COLOR_BORDER;
+      case COLOR_GRAYTEXT:     return COMPANION_COLOR_DISABLED;
+      case COLOR_HIGHLIGHT:    return COMPANION_COLOR_HIGHLIGHT;
+      case COLOR_HIGHLIGHTTEXT: return COMPANION_COLOR_HIGHLIGHT_TEXT;
+      default:                 break;
+   }
+   return COMPANION_COLOR_COUNT;
+}
+
+static COLORREF cw_color(int index)
+{
+   enum companion_color role;
+   if (!cw_theme.dark || (role = cw_theme_role(index)) == COMPANION_COLOR_COUNT)
+      return GetSysColor(index);
+   return cw_theme_ref(role);
+}
+
+static HBRUSH cw_brush(int index)
+{
+   enum companion_color role;
+   if (!cw_theme.dark || (role = cw_theme_role(index)) == COMPANION_COLOR_COUNT)
+      return GetSysColorBrush(index);
+   return cw_theme.brush[role];
+}
+
+static bool cw_is_dark(void) { return cw_theme.dark; }
+
+static bool cw_theme_is_class(HWND hwnd, const char *cls)
+{
+   char name[64];
+   if (!GetClassNameA(hwnd, name, sizeof(name)))
+      return false;
+   return string_is_equal_case_insensitive(name, cls);
+}
+
+static void cw_theme_load(void)
+{
+   HMODULE ux, dwm;
+   if (cw_theme.loaded)
+      return;
+   cw_theme.loaded = true;
+   ux  = LoadLibraryA("uxtheme.dll");
+   dwm = LoadLibraryA("dwmapi.dll");
+   if (ux)
+   {
+      cw_theme.set_window_theme = (cw_set_window_theme_t)
+         GetProcAddress(ux, "SetWindowTheme");
+      /* Windows 10 1903's preferred app mode and menu theme flush,
+       * only exported by ordinal */
+      cw_theme.set_app_mode = (cw_set_preferred_app_mode_t)
+         GetProcAddress(ux, MAKEINTRESOURCEA(135));
+      cw_theme.flush_menu_themes = (cw_flush_menu_themes_t)
+         GetProcAddress(ux, MAKEINTRESOURCEA(136));
+   }
+   if (dwm)
+      cw_theme.dwm_set_attribute = (cw_dwm_set_attribute_t)
+         GetProcAddress(dwm, "DwmSetWindowAttribute");
+}
+
+static void cw_theme_visual_style(HWND hwnd, const wchar_t *dark_name)
+{
+   if (cw_theme.set_window_theme)
+      cw_theme.set_window_theme(hwnd, cw_theme.dark ? dark_name : NULL, NULL);
+}
+
+/* The Windows setting for apps */
+static bool cw_theme_system_dark(void)
+{
+   HKEY  key;
+   DWORD value = 1, size = sizeof(value), type = 0;
+   bool  dark  = false;
+   if (RegOpenKeyExW(HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+            0, KEY_READ, &key) != ERROR_SUCCESS)
+      return false;
+   if (RegQueryValueExW(key, L"AppsUseLightTheme", NULL, &type,
+            (LPBYTE)&value, &size) == ERROR_SUCCESS && type == REG_DWORD)
+      dark = value == 0;
+   RegCloseKey(key);
+   return dark;
+}
+
+static void cw_theme_button_hot(HWND hwnd, bool hot)
+{
+   if (hot == (GetPropW(hwnd, CW_PROP_HOT) != NULL))
+      return;
+   if (hot)
+      SetPropW(hwnd, CW_PROP_HOT, (HANDLE)1);
+   else
+      RemovePropW(hwnd, CW_PROP_HOT);
+   InvalidateRect(hwnd, NULL, FALSE);
+}
+
+/* Vertical blend, @top to @bottom, as the Qt style sheet's gradients */
+static void cw_theme_gradient(HDC hdc, const RECT *rc, COLORREF top,
+      COLORREF bottom)
+{
+   int y, h = rc->bottom - rc->top;
+   for (y = 0; y < h; y++)
+   {
+      RECT     line;
+      int      t  = h > 1 ? y * 256 / (h - 1) : 0;
+      COLORREF c  = RGB(
+            GetRValue(top) + (GetRValue(bottom) - GetRValue(top)) * t / 256,
+            GetGValue(top) + (GetGValue(bottom) - GetGValue(top)) * t / 256,
+            GetBValue(top) + (GetBValue(bottom) - GetBValue(top)) * t / 256);
+      HBRUSH   hb = CreateSolidBrush(c);
+      line.left = rc->left; line.right = rc->right;
+      line.top  = rc->top + y; line.bottom = line.top + 1;
+      FillRect(hdc, &line, hb);
+      DeleteObject(hb);
+   }
+}
+
+static COLORREF cw_theme_shade(COLORREF c, int delta)
+{
+   int r = GetRValue(c) + delta, g = GetGValue(c) + delta, b = GetBValue(c) + delta;
+   return RGB(r < 0 ? 0 : r > 255 ? 255 : r, g < 0 ? 0 : g > 255 ? 255 : g,
+         b < 0 ? 0 : b > 255 ? 255 : b);
+}
+
+static void cw_theme_text_rect(HDC hdc, const wchar_t *text, RECT *rc,
+      UINT flags)
+{
+   if (text && *text)
+      DrawTextW(hdc, text, -1, rc, flags);
+}
+
+/* A button's own look: push button, check box, radio button, group box */
+static void cw_theme_paint_button(HWND hwnd, HDC hdc)
+{
+   RECT     rc, r;
+   wchar_t  text[256];
+   HFONT    font  = (HFONT)SendMessageW(hwnd, WM_GETFONT, 0, 0);
+   HFONT    old   = font ? (HFONT)SelectObject(hdc, font) : NULL;
+   LONG     style = GetWindowLongW(hwnd, GWL_STYLE);
+   LRESULT  state = SendMessageW(hwnd, BM_GETSTATE, 0, 0);
+   unsigned type  = (unsigned)(style & BS_TYPEMASK);
+   bool     off   = !IsWindowEnabled(hwnd);
+   bool     hot   = GetPropW(hwnd, CW_PROP_HOT) != NULL;
+   bool     check = (type == BS_CHECKBOX || type == BS_AUTOCHECKBOX
+         || type == BS_3STATE || type == BS_AUTO3STATE
+         || type == BS_RADIOBUTTON || type == BS_AUTORADIOBUTTON)
+      && !(style & BS_PUSHLIKE);
+   HBRUSH   back  = (HBRUSH)SendMessageW(GetParent(hwnd), WM_CTLCOLORBTN,
+         (WPARAM)hdc, (LPARAM)hwnd);
+   COLORREF ink   = cw_theme_ref(off ? COMPANION_COLOR_DISABLED
+         : COMPANION_COLOR_TEXT);
+   int      dpi   = GetDeviceCaps(hdc, LOGPIXELSX);
+   UINT     align;
+
+   GetClientRect(hwnd, &rc);
+   GetWindowTextW(hwnd, text, sizeof(text) / sizeof(text[0]));
+   SetBkMode(hdc, TRANSPARENT);
+   SetTextColor(hdc, ink);
+
+   if (type == BS_GROUPBOX)
+   {
+      TEXTMETRICW tm;
+      SIZE        sz;
+      HBRUSH      edge = cw_theme_brush(COMPANION_COLOR_BORDER);
+      int         pad  = MulDiv(8, dpi, 96);
+      GetTextMetricsW(hdc, &tm);
+      r        = rc;
+      r.top    = tm.tmHeight / 2;
+      FrameRect(hdc, &r, edge);
+      if (text[0])
+      {
+         GetTextExtentPoint32W(hdc, text, (int)wcslen(text), &sz);
+         r.left   = pad;
+         r.top    = 0;
+         r.right  = pad + sz.cx + MulDiv(6, dpi, 96);
+         r.bottom = tm.tmHeight;
+         FillRect(hdc, &r, back ? back : cw_theme_brush(COMPANION_COLOR_WINDOW));
+         r.left  += MulDiv(3, dpi, 96);
+         cw_theme_text_rect(hdc, text, &r, DT_LEFT | DT_SINGLELINE | DT_NOCLIP);
+      }
+   }
+   else if (check)
+   {
+      int  box   = MulDiv(13, dpi, 96);
+      bool right = (style & BS_RIGHTBUTTON) != 0;
+      bool radio = type == BS_RADIOBUTTON || type == BS_AUTORADIOBUTTON;
+      bool on    = (state & BST_CHECKED) != 0;
+      bool mixed = (state & BST_INDETERMINATE) != 0;
+      HBRUSH fill, edge;
+      FillRect(hdc, &rc, back ? back : cw_theme_brush(COMPANION_COLOR_WINDOW));
+      r.left   = right ? rc.right - box : rc.left;
+      r.right  = r.left + box;
+      r.top    = (rc.top + rc.bottom - box) / 2;
+      r.bottom = r.top + box;
+      fill = cw_theme_brush(COMPANION_COLOR_INPUT);
+      edge = cw_theme_brush(hot && !off ? COMPANION_COLOR_HIGHLIGHT
+            : COMPANION_COLOR_BORDER);
+      if (radio)
+      {
+         SelectObject(hdc, GetStockObject(DC_PEN));
+         SetDCPenColor(hdc, cw_theme_ref(hot && !off ? COMPANION_COLOR_HIGHLIGHT
+               : COMPANION_COLOR_BORDER));
+         SelectObject(hdc, fill);
+         Ellipse(hdc, r.left, r.top, r.right, r.bottom);
+      }
+      else
+      {
+         FillRect(hdc, &r, fill);
+         FrameRect(hdc, &r, edge);
+      }
+      if (on || mixed)
+      {
+         int  in  = box / 4 + 1;
+         RECT dot = r;
+         dot.left += in; dot.top += in; dot.right -= in; dot.bottom -= in;
+         if (radio)
+         {
+            HBRUSH hb = cw_theme_brush(off ? COMPANION_COLOR_DISABLED
+                  : mixed ? COMPANION_COLOR_BORDER : COMPANION_COLOR_HIGHLIGHT);
+            SelectObject(hdc, hb);
+            SelectObject(hdc, GetStockObject(NULL_PEN));
+            Ellipse(hdc, dot.left, dot.top, dot.right + 1, dot.bottom + 1);
+         }
+         else
+            FillRect(hdc, &dot, cw_theme_brush(off ? COMPANION_COLOR_DISABLED
+                     : mixed ? COMPANION_COLOR_BORDER : COMPANION_COLOR_HIGHLIGHT));
+      }
+      r        = rc;
+      if (right)
+         r.right -= box + MulDiv(4, dpi, 96);
+      else
+         r.left  += box + MulDiv(4, dpi, 96);
+      align = (style & BS_MULTILINE) ? DT_WORDBREAK : DT_SINGLELINE;
+      align |= DT_VCENTER | ((style & BS_RIGHT) ? DT_RIGHT : DT_LEFT);
+      cw_theme_text_rect(hdc, text, &r, align);
+      if (state & BST_FOCUS)
+      {
+         RECT fr = r;
+         fr.left -= 1; fr.right += 1;
+         InflateRect(&fr, 0, -1);
+         DrawFocusRect(hdc, &fr);
+      }
+   }
+   else
+   {
+      bool   down = (state & BST_PUSHED) != 0
+         || ((style & BS_PUSHLIKE) && (state & BST_CHECKED));
+      bool   def  = type == BS_DEFPUSHBUTTON;
+      COLORREF face = cw_theme_ref(down ? COMPANION_COLOR_BUTTON_DOWN
+            : hot && !off ? COMPANION_COLOR_BUTTON_HOT : COMPANION_COLOR_BUTTON);
+      cw_theme_gradient(hdc, &rc, cw_theme_shade(face, down ? -8 : 14),
+            cw_theme_shade(face, down ? 6 : -12));
+      FrameRect(hdc, &rc, cw_theme_brush(def || (state & BST_FOCUS)
+               ? COMPANION_COLOR_HIGHLIGHT : COMPANION_COLOR_BORDER));
+      r = rc;
+      if (down)
+         OffsetRect(&r, 1, 1);
+      cw_theme_text_rect(hdc, text, &r, DT_CENTER | DT_VCENTER
+            | DT_SINGLELINE | DT_END_ELLIPSIS);
+   }
+   if (old)
+      SelectObject(hdc, old);
+}
+
+static LRESULT CALLBACK cw_theme_button_proc(HWND hwnd, UINT msg,
+      WPARAM wparam, LPARAM lparam)
+{
+   WNDPROC orig = (WNDPROC)GetPropW(hwnd, CW_PROP_ORIG);
+   LONG    type = GetWindowLongW(hwnd, GWL_STYLE);
+   LRESULT res;
+
+   if (!orig)
+      return DefWindowProcW(hwnd, msg, wparam, lparam);
+   if (msg == WM_NCDESTROY)
+   {
+      RemovePropW(hwnd, CW_PROP_ORIG);
+      RemovePropW(hwnd, CW_PROP_HOT);
+      SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)orig);
+      return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
+   }
+   /* Left to the system: not dark, or not drawn by the button class
+    * itself (images, owner-drawn, split and command links) */
+   if (!cw_theme.dark || (type & (BS_ICON | BS_BITMAP))
+         || (type & BS_TYPEMASK) == BS_OWNERDRAW
+         || (type & BS_TYPEMASK) > BS_AUTORADIOBUTTON)
+      return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
+
+   switch (msg)
+   {
+      case WM_ERASEBKGND:
+         return 1;
+      case WM_PAINT:
+      case WM_PRINTCLIENT:
+         {
+            PAINTSTRUCT ps;
+            HDC hdc = msg == WM_PRINTCLIENT ? (HDC)wparam
+               : BeginPaint(hwnd, &ps);
+            cw_theme_paint_button(hwnd, hdc);
+            if (msg == WM_PAINT)
+               EndPaint(hwnd, &ps);
+         }
+         return 0;
+      case WM_MOUSEMOVE:
+         if (!GetPropW(hwnd, CW_PROP_HOT))
+         {
+            TRACKMOUSEEVENT t;
+            t.cbSize      = sizeof(t);
+            t.dwFlags     = TME_LEAVE;
+            t.hwndTrack   = hwnd;
+            t.dwHoverTime = 0;
+            TrackMouseEvent(&t);
+            cw_theme_button_hot(hwnd, true);
+         }
+         break;
+      case WM_MOUSELEAVE:
+         cw_theme_button_hot(hwnd, false);
+         break;
+      default:
+         break;
+   }
+   res = CallWindowProcW(orig, hwnd, msg, wparam, lparam);
+   /* The class draws these changes itself, in its own colours */
+   switch (msg)
+   {
+      case BM_SETCHECK:
+      case BM_SETSTATE:
+      case WM_ENABLE:
+      case WM_SETTEXT:
+      case WM_SETFOCUS:
+      case WM_KILLFOCUS:
+      case WM_LBUTTONDOWN:
+      case WM_LBUTTONUP:
+      case WM_KEYUP:
+      case WM_CAPTURECHANGED:
+         RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW);
+         break;
+      default:
+         break;
+   }
+   return res;
+}
+
+/* Tab strip: the tabs as buttons, the selected one as the panel */
+static void cw_theme_paint_tabs(HWND hwnd, HDC hdc)
+{
+   RECT    rc, r;
+   HFONT   font = (HFONT)SendMessageW(hwnd, WM_GETFONT, 0, 0);
+   HFONT   old  = font ? (HFONT)SelectObject(hdc, font) : NULL;
+   int     i, n = (int)SendMessageW(hwnd, TCM_GETITEMCOUNT, 0, 0);
+   int     sel  = (int)SendMessageW(hwnd, TCM_GETCURSEL, 0, 0);
+   GetClientRect(hwnd, &rc);
+   FillRect(hdc, &rc, cw_theme_brush(COMPANION_COLOR_WINDOW));
+   SetBkMode(hdc, TRANSPARENT);
+   for (i = 0; i < n; i++)
+   {
+      wchar_t  text[128];
+      TCITEMW  item;
+      memset(&item, 0, sizeof(item));
+      text[0]       = 0;
+      item.mask     = TCIF_TEXT;
+      item.pszText  = text;
+      item.cchTextMax = sizeof(text) / sizeof(text[0]);
+      if (!SendMessageW(hwnd, TCM_GETITEMRECT, (WPARAM)i, (LPARAM)&r))
+         continue;
+      SendMessageW(hwnd, TCM_GETITEMW, (WPARAM)i, (LPARAM)&item);
+      FillRect(hdc, &r, cw_theme_brush(i == sel ? COMPANION_COLOR_PANEL
+               : COMPANION_COLOR_BUTTON));
+      FrameRect(hdc, &r, cw_theme_brush(COMPANION_COLOR_BORDER));
+      SetTextColor(hdc, cw_theme_ref(COMPANION_COLOR_TEXT));
+      cw_theme_text_rect(hdc, text, &r, DT_CENTER | DT_VCENTER
+            | DT_SINGLELINE | DT_END_ELLIPSIS);
+   }
+   if (old)
+      SelectObject(hdc, old);
+}
+
+static LRESULT CALLBACK cw_theme_tab_proc(HWND hwnd, UINT msg,
+      WPARAM wparam, LPARAM lparam)
+{
+   WNDPROC orig = (WNDPROC)GetPropW(hwnd, CW_PROP_ORIG);
+   if (!orig)
+      return DefWindowProcW(hwnd, msg, wparam, lparam);
+   if (msg == WM_NCDESTROY)
+   {
+      RemovePropW(hwnd, CW_PROP_ORIG);
+      SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)orig);
+   }
+   else if (cw_theme.dark)
+   {
+      if (msg == WM_ERASEBKGND)
+         return 1;
+      if (msg == WM_PAINT || msg == WM_PRINTCLIENT)
+      {
+         PAINTSTRUCT ps;
+         HDC hdc = msg == WM_PRINTCLIENT ? (HDC)wparam : BeginPaint(hwnd, &ps);
+         cw_theme_paint_tabs(hwnd, hdc);
+         if (msg == WM_PAINT)
+            EndPaint(hwnd, &ps);
+         return 0;
+      }
+   }
+   return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
+}
+
+static void cw_theme_chain(HWND hwnd, UINT msg, WNDPROC *orig)
+{
+   *orig = (WNDPROC)GetPropW(hwnd, CW_PROP_ORIG);
+   if (msg == WM_NCDESTROY && *orig)
+   {
+      RemovePropW(hwnd, CW_PROP_ORIG);
+      SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)*orig);
+   }
+}
+
+/* Drop-down list: the box, the chosen text and an arrow */
+static void cw_theme_paint_combo(HWND hwnd, HDC hdc)
+{
+   RECT    rc, ar;
+   wchar_t text[256];
+   HFONT   font = (HFONT)SendMessageW(hwnd, WM_GETFONT, 0, 0);
+   HFONT   old  = font ? (HFONT)SelectObject(hdc, font) : NULL;
+   bool    off  = !IsWindowEnabled(hwnd);
+   bool    open = SendMessageW(hwnd, CB_GETDROPPEDSTATE, 0, 0) != 0;
+   int     sel  = (int)SendMessageW(hwnd, CB_GETCURSEL, 0, 0);
+   int     bw, cx, cy;
+   POINT   tri[3];
+   HBRUSH  ink;
+   GetClientRect(hwnd, &rc);
+   FillRect(hdc, &rc, cw_theme_brush(COMPANION_COLOR_INPUT));
+   FrameRect(hdc, &rc, cw_theme_brush(open || GetFocus() == hwnd
+            ? COMPANION_COLOR_HIGHLIGHT : COMPANION_COLOR_BORDER));
+   bw = GetSystemMetrics(SM_CXVSCROLL);
+   ar = rc;
+   InflateRect(&ar, -1, -1);
+   ar.left = ar.right - bw;
+   cw_theme_gradient(hdc, &ar, cw_theme_shade(cw_theme_ref(COMPANION_COLOR_BUTTON), 14),
+         cw_theme_shade(cw_theme_ref(COMPANION_COLOR_BUTTON), -12));
+   cx = (ar.left + ar.right) / 2; cy = (ar.top + ar.bottom) / 2;
+   tri[0].x = cx - 4; tri[0].y = cy - 2;
+   tri[1].x = cx + 4; tri[1].y = cy - 2;
+   tri[2].x = cx;     tri[2].y = cy + 2;
+   ink = cw_theme_brush(off ? COMPANION_COLOR_DISABLED : COMPANION_COLOR_TEXT);
+   SelectObject(hdc, ink);
+   SelectObject(hdc, GetStockObject(NULL_PEN));
+   Polygon(hdc, tri, 3);
+   text[0] = 0;
+   if (sel >= 0)
+      SendMessageW(hwnd, CB_GETLBTEXT, (WPARAM)sel, (LPARAM)text);
+   rc.left += 4; rc.right = ar.left - 2;
+   SetBkMode(hdc, TRANSPARENT);
+   SetTextColor(hdc, cw_theme_ref(off ? COMPANION_COLOR_DISABLED
+            : COMPANION_COLOR_TEXT));
+   cw_theme_text_rect(hdc, text, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE
+         | DT_END_ELLIPSIS | DT_NOPREFIX);
+   if (old)
+      SelectObject(hdc, old);
+}
+
+/* Slider: a groove and a thumb */
+static void cw_theme_paint_slider(HWND hwnd, HDC hdc)
+{
+   RECT rc, ch, th;
+   GetClientRect(hwnd, &rc);
+   FillRect(hdc, &rc, cw_theme_brush(COMPANION_COLOR_WINDOW));
+   SendMessageW(hwnd, TBM_GETCHANNELRECT, 0, (LPARAM)&ch);
+   SendMessageW(hwnd, TBM_GETTHUMBRECT, 0, (LPARAM)&th);
+   FillRect(hdc, &ch, cw_theme_brush(COMPANION_COLOR_INPUT));
+   FrameRect(hdc, &ch, cw_theme_brush(COMPANION_COLOR_BORDER));
+   cw_theme_gradient(hdc, &th, cw_theme_shade(cw_theme_ref(COMPANION_COLOR_BUTTON_HOT), 20),
+         cw_theme_ref(COMPANION_COLOR_BUTTON_HOT));
+   FrameRect(hdc, &th, cw_theme_brush(IsWindowEnabled(hwnd)
+            ? COMPANION_COLOR_HIGHLIGHT : COMPANION_COLOR_BORDER));
+}
+
+/* Status bar: its parts' text on the window colour */
+static void cw_theme_paint_status(HWND hwnd, HDC hdc)
+{
+   RECT    rc, r;
+   HFONT   font = (HFONT)SendMessageW(hwnd, WM_GETFONT, 0, 0);
+   HFONT   old  = font ? (HFONT)SelectObject(hdc, font) : NULL;
+   int     i, n = (int)SendMessageW(hwnd, SB_GETPARTS, 0, 0);
+   GetClientRect(hwnd, &rc);
+   FillRect(hdc, &rc, cw_theme_brush(COMPANION_COLOR_WINDOW));
+   SetBkMode(hdc, TRANSPARENT);
+   SetTextColor(hdc, cw_theme_ref(COMPANION_COLOR_TEXT));
+   for (i = 0; i < n; i++)
+   {
+      wchar_t text[512];
+      text[0] = 0;
+      if (!SendMessageW(hwnd, SB_GETRECT, (WPARAM)i, (LPARAM)&r))
+         continue;
+      SendMessageW(hwnd, SB_GETTEXTW, (WPARAM)i, (LPARAM)text);
+      r.left += 3;
+      cw_theme_text_rect(hdc, text, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE
+            | DT_END_ELLIPSIS | DT_NOPREFIX);
+   }
+   if (old)
+      SelectObject(hdc, old);
+}
+
+static LRESULT CALLBACK cw_theme_paint_proc(HWND hwnd, UINT msg,
+      WPARAM wparam, LPARAM lparam)
+{
+   WNDPROC orig;
+   cw_theme_chain(hwnd, msg, &orig);
+   if (!orig)
+      return DefWindowProcW(hwnd, msg, wparam, lparam);
+   if (cw_theme.dark)
+   {
+      if (msg == WM_ERASEBKGND)
+         return 1;
+      if (msg == WM_PAINT || msg == WM_PRINTCLIENT)
+      {
+         PAINTSTRUCT ps;
+         HDC  hdc = msg == WM_PRINTCLIENT ? (HDC)wparam : BeginPaint(hwnd, &ps);
+         char cls[32];
+         GetClassNameA(hwnd, cls, sizeof(cls));
+         if (string_is_equal_case_insensitive(cls, "ComboBox"))
+            cw_theme_paint_combo(hwnd, hdc);
+         else if (string_is_equal_case_insensitive(cls, "msctls_trackbar32"))
+            cw_theme_paint_slider(hwnd, hdc);
+         else
+            cw_theme_paint_status(hwnd, hdc);
+         if (msg == WM_PAINT)
+            EndPaint(hwnd, &ps);
+         return 0;
+      }
+      if (msg == WM_SETTEXT || msg == SB_SETTEXTW || msg == SB_SETTEXTA
+            || msg == CB_SETCURSEL || msg == WM_ENABLE
+            || msg == WM_SETFOCUS || msg == WM_KILLFOCUS
+            || msg == TBM_SETPOS)
+      {
+         LRESULT r = CallWindowProcW(orig, hwnd, msg, wparam, lparam);
+         InvalidateRect(hwnd, NULL, FALSE);
+         return r;
+      }
+   }
+   return CallWindowProcW(orig, hwnd, msg, wparam, lparam);
+}
+
+static void cw_theme_subclass(HWND hwnd, WNDPROC proc)
+{
+   WNDPROC prev;
+   if (GetPropW(hwnd, CW_PROP_ORIG))
+      return;
+   prev = (WNDPROC)SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)proc);
+   SetPropW(hwnd, CW_PROP_ORIG, (HANDLE)prev);
+}
+
+/* One control (or one of our own windows' children) to the theme */
+static void cw_theme_control(HWND hwnd)
+{
+   char cls[64];
+   if (!GetClassNameA(hwnd, cls, sizeof(cls)))
+      return;
+   if (string_is_equal_case_insensitive(cls, "Button"))
+      cw_theme_subclass(hwnd, cw_theme_button_proc);
+   else if (string_is_equal_case_insensitive(cls, "SysTabControl32"))
+      cw_theme_subclass(hwnd, cw_theme_tab_proc);
+   else if (string_is_equal_case_insensitive(cls, "ComboBox")
+         && (GetWindowLongW(hwnd, GWL_STYLE) & 3) == CBS_DROPDOWNLIST)
+      cw_theme_subclass(hwnd, cw_theme_paint_proc);
+   else if (string_is_equal_case_insensitive(cls, "msctls_trackbar32")
+         || string_is_equal_case_insensitive(cls, "msctls_statusbar32"))
+      cw_theme_subclass(hwnd, cw_theme_paint_proc);
+   else if (string_is_equal_case_insensitive(cls, "Edit")
+         || string_is_equal_case_insensitive(cls, "ComboBox")
+         || string_is_equal_case_insensitive(cls, "ComboLBox"))
+      cw_theme_visual_style(hwnd, L"DarkMode_CFD");
+   else if (string_is_equal_case_insensitive(cls, "SysListView32"))
+   {
+      HWND header = (HWND)SendMessageW(hwnd, LVM_GETHEADER, 0, 0);
+      cw_theme_visual_style(hwnd, L"DarkMode_Explorer");
+      if (header)
+         cw_theme_visual_style(header, L"DarkMode_ItemsView");
+      SendMessageW(hwnd, LVM_SETBKCOLOR, 0, (LPARAM)cw_color(COLOR_WINDOW));
+      SendMessageW(hwnd, LVM_SETTEXTBKCOLOR, 0, (LPARAM)cw_color(COLOR_WINDOW));
+      SendMessageW(hwnd, LVM_SETTEXTCOLOR, 0, (LPARAM)cw_color(COLOR_WINDOWTEXT));
+   }
+   else if (string_is_equal_case_insensitive(cls, "msctls_updown32")
+         || string_is_equal_case_insensitive(cls, "ScrollBar"))
+      cw_theme_visual_style(hwnd, L"DarkMode_Explorer");
+   else if (strncmp(cls, "RetroArchCompanion", 18) == 0)
+   {
+      /* ours: the background and the scroll bars of the scrolled ones */
+      SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, (LONG_PTR)cw_brush(COLOR_BTNFACE));
+      if (GetWindowLongW(hwnd, GWL_STYLE) & (WS_VSCROLL | WS_HSCROLL))
+         cw_theme_visual_style(hwnd, L"DarkMode_Explorer");
+   }
+   InvalidateRect(hwnd, NULL, TRUE);
+}
+
+static BOOL CALLBACK cw_theme_child_cb(HWND hwnd, LPARAM lparam)
+{
+   (void)lparam;
+   cw_theme_control(hwnd);
+   return TRUE;
+}
+
+static void cw_theme_top(HWND hwnd)
+{
+   BOOL dark = cw_theme.dark ? TRUE : FALSE;
+   cw_theme_load();
+   if (cw_theme.dwm_set_attribute)
+   {
+      /* 20 from Windows 10 2004, 19 before */
+      if (cw_theme.dwm_set_attribute(hwnd, 20, &dark, sizeof(dark)) != S_OK)
+         cw_theme.dwm_set_attribute(hwnd, 19, &dark, sizeof(dark));
+   }
+   cw_theme_control(hwnd);
+   EnumChildWindows(hwnd, cw_theme_child_cb, 0);
+   if (GetMenu(hwnd))
+      DrawMenuBar(hwnd);
+   RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME
+         | RDW_ALLCHILDREN);
+}
+
+static BOOL CALLBACK cw_theme_top_cb(HWND hwnd, LPARAM lparam)
+{
+   (void)lparam;
+   cw_theme_top(hwnd);
+   return TRUE;
+}
+
+/* The theme the settings call for, applied to every window when it is
+ * not what the windows have. @force: whether or not it changed. */
+static void cw_theme_update(bool force)
+{
+   settings_t *settings = config_get_ptr();
+   bool        dark;
+   uint32_t    highlight;
+   int         i;
+   DWORD       c;
+   HBRUSH      old[COMPANION_COLOR_COUNT];
+
+   cw_theme_load();
+   dark = companion_theme_is_dark(
+         settings ? settings->uints.desktop_menu_theme : 0,
+         cw_theme_system_dark());
+   c         = GetSysColor(COLOR_HIGHLIGHT);
+   highlight = ((c & 0xff) << 16) | (c & 0xff00) | ((c >> 16) & 0xff);
+   if (cw_theme.rgb[COMPANION_COLOR_HIGHLIGHT]
+         == companion_theme_color(COMPANION_COLOR_HIGHLIGHT, highlight)
+         && dark == cw_theme.dark && cw_theme.brush[0] && !force)
+      return;
+
+   cw_theme.dark      = dark;
+   cw_theme.highlight = highlight;
+   for (i = 0; i < COMPANION_COLOR_COUNT; i++)
+   {
+      old[i]            = cw_theme.brush[i];
+      cw_theme.rgb[i]   = companion_theme_color((enum companion_color)i, highlight);
+      cw_theme.brush[i] = CreateSolidBrush(cw_theme_ref((enum companion_color)i));
+   }
+   if (cw_theme.set_app_mode)
+      cw_theme.set_app_mode(dark ? 2 : 0); /* ForceDark, Default */
+   if (cw_theme.flush_menu_themes)
+      cw_theme.flush_menu_themes();
+   EnumThreadWindows(GetCurrentThreadId(), cw_theme_top_cb, 0);
+   /* The windows have the new brushes: the old can go */
+   for (i = 0; i < COMPANION_COLOR_COUNT; i++)
+      if (old[i])
+         DeleteObject(old[i]);
+}
+
+/* Per frame: a change of the setting or of Windows' is picked up
+ * within half a second */
+static void cw_theme_poll(void)
+{
+   DWORD now = GetTickCount();
+   if (cw_theme.brush[0] && now - cw_theme.tick < 500)
+      return;
+   cw_theme.tick = now;
+   cw_theme_update(false);
+}
+
+/* Every window and control, as it is made */
+static void cw_theme_new_window(HWND hwnd)
+{
+   if (!cw_theme.dark || !hwnd)
+      return;
+   if (GetParent(hwnd))
+      cw_theme_control(hwnd);
+   else
+      cw_theme_top(hwnd);
+}
+
+/* WM_CTLCOLOR* for what the controls ask their parent about */
+static bool cw_theme_ctlcolor(UINT msg, WPARAM wparam, LPARAM lparam,
+      LRESULT *res)
+{
+   HDC  hdc = (HDC)wparam;
+   HWND ctl = (HWND)lparam;
+   bool box = msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX
+      || (msg == WM_CTLCOLORSTATIC && cw_theme_is_class(ctl, "Edit"));
+   if (!cw_theme.dark)
+      return false;
+   switch (msg)
+   {
+      case WM_CTLCOLOREDIT:
+      case WM_CTLCOLORLISTBOX:
+      case WM_CTLCOLORSTATIC:
+      case WM_CTLCOLORBTN:
+         break;
+      default:
+         return false;
+   }
+   SetTextColor(hdc, cw_theme_ref(IsWindowEnabled(ctl)
+            ? COMPANION_COLOR_TEXT : COMPANION_COLOR_DISABLED));
+   SetBkColor(hdc, cw_theme_ref(box ? COMPANION_COLOR_INPUT
+            : COMPANION_COLOR_WINDOW));
+   *res = (LRESULT)cw_theme_brush(box ? COMPANION_COLOR_INPUT
+         : COMPANION_COLOR_WINDOW);
+   return true;
+}
+
+/* The menu bar the system draws in light colours: painted over, the
+ * way the messages Windows 10 sends for it allow. */
+static void cw_theme_menu_line(HWND hwnd)
+{
+   MENUBARINFO mbi;
+   RECT        client, window, line;
+   HDC         hdc;
+   memset(&mbi, 0, sizeof(mbi));
+   mbi.cbSize = sizeof(mbi);
+   if (!GetMenuBarInfo(hwnd, OBJID_MENU, 0, &mbi))
+      return;
+   GetClientRect(hwnd, &client);
+   MapWindowPoints(hwnd, NULL, (POINT*)&client, 2);
+   GetWindowRect(hwnd, &window);
+   OffsetRect(&client, -window.left, -window.top);
+   line        = client;
+   line.bottom = client.top;
+   line.top--;
+   if ((hdc = GetWindowDC(hwnd)))
+   {
+      FillRect(hdc, &line, cw_theme_brush(COMPANION_COLOR_WINDOW));
+      ReleaseDC(hwnd, hdc);
+   }
+}
+
+static bool cw_theme_menu_message(HWND hwnd, UINT msg, WPARAM wparam,
+      LPARAM lparam, LRESULT *res)
+{
+   if (!cw_theme.dark)
+      return false;
+   switch (msg)
+   {
+      case CW_UAH_DRAWMENU:
+         {
+            cw_uahmenu_t *um = (cw_uahmenu_t*)lparam;
+            MENUBARINFO   mbi;
+            RECT          bar, window;
+            memset(&mbi, 0, sizeof(mbi));
+            mbi.cbSize = sizeof(mbi);
+            if (!um || !GetMenuBarInfo(hwnd, OBJID_MENU, 0, &mbi))
+               return false;
+            GetWindowRect(hwnd, &window);
+            bar = mbi.rcBar;
+            OffsetRect(&bar, -window.left, -window.top);
+            FillRect(um->hdc, &bar, cw_theme_brush(COMPANION_COLOR_WINDOW));
+            *res = 1;
+            return true;
+         }
+      case CW_UAH_DRAWMENUITEM:
+         {
+            cw_uahdrawmenuitem_t *it = (cw_uahdrawmenuitem_t*)lparam;
+            wchar_t  text[128];
+            DWORD    flags = DT_CENTER | DT_SINGLELINE | DT_VCENTER;
+            enum companion_color face = COMPANION_COLOR_WINDOW;
+            if (!it)
+               return false;
+            text[0] = 0;
+            GetMenuStringW(it->um.hmenu, (UINT)it->position, text,
+                  sizeof(text) / sizeof(text[0]), MF_BYPOSITION);
+            if (it->dis.itemState & (ODS_HOTLIGHT | ODS_SELECTED))
+               face = COMPANION_COLOR_BUTTON_HOT;
+            if (it->dis.itemState & ODS_NOACCEL)
+               flags |= DT_HIDEPREFIX;
+            FillRect(it->dis.hDC, &it->dis.rcItem, cw_theme_brush(face));
+            SetBkMode(it->dis.hDC, TRANSPARENT);
+            SetTextColor(it->dis.hDC, cw_theme_ref(
+                     (it->dis.itemState & (ODS_GRAYED | ODS_DISABLED))
+                     ? COMPANION_COLOR_DISABLED : COMPANION_COLOR_TEXT));
+            DrawTextW(it->dis.hDC, text, -1, &it->dis.rcItem, flags);
+            *res = 1;
+            return true;
+         }
+      case WM_NCPAINT:
+      case WM_NCACTIVATE:
+         *res = DefWindowProcW(hwnd, msg, wparam, lparam);
+         cw_theme_menu_line(hwnd);
+         return true;
+      default:
+         break;
+   }
+   return false;
+}
+
+/* The glyphs of a dock strip, in the text colour of the theme */
+static void cw_theme_strip(HDC hdc, const RECT *r)
+{
+   RECT edge = *r;
+   cw_theme_gradient(hdc, r, RGB(90, 90, 90), RGB(65, 65, 65));
+   edge.top = edge.bottom - 1;
+   FillRect(hdc, &edge, cw_theme_brush(COMPANION_COLOR_BORDER));
+}
+
+static void cw_theme_glyph(HDC hdc, const RECT *r, bool close)
+{
+   int  m = (r->right - r->left) / 4;
+   RECT g;
+   HPEN pen = CreatePen(PS_SOLID, 1, cw_theme_ref(COMPANION_COLOR_TEXT));
+   HPEN old = (HPEN)SelectObject(hdc, pen);
+   g.left = r->left + m; g.top = r->top + m;
+   g.right = r->right - m; g.bottom = r->bottom - m;
+   if (close)
+   {
+      MoveToEx(hdc, g.left, g.top, NULL);
+      LineTo(hdc, g.right, g.bottom);
+      MoveToEx(hdc, g.left, g.bottom - 1, NULL);
+      LineTo(hdc, g.right, g.top - 1);
+   }
+   else
+   {
+      SelectObject(hdc, GetStockObject(NULL_BRUSH));
+      Rectangle(hdc, g.left, g.top, g.right, g.bottom);
+   }
+   SelectObject(hdc, old);
+   DeleteObject(pen);
+}
+
+#else /* LEGACY_WIN32 */
+
+#define cw_color(index) GetSysColor(index)
+#define cw_brush(index) GetSysColorBrush(index)
+static void cw_theme_update(bool force) { (void)force; }
+static void cw_theme_poll(void) { }
+static void cw_theme_new_window(HWND hwnd) { (void)hwnd; }
+static bool cw_is_dark(void) { return false; }
+static void cw_theme_strip(HDC hdc, const RECT *r) { (void)hdc; (void)r; }
+static bool cw_theme_menu_message(HWND hwnd, UINT msg, WPARAM wparam,
+      LPARAM lparam, LRESULT *res)
+{
+   (void)hwnd; (void)msg; (void)wparam; (void)lparam; (void)res;
+   return false;
+}
+static void cw_theme_glyph(HDC hdc, const RECT *r, bool close)
+{
+   (void)hdc; (void)r; (void)close;
+}
+
+#endif
+
+static LRESULT CALLBACK cw_def_window_proc(HWND hwnd, UINT msg,
+      WPARAM wparam, LPARAM lparam)
+{
+#ifndef LEGACY_WIN32
+   LRESULT res;
+   if (msg >= WM_CTLCOLORMSGBOX && msg <= WM_CTLCOLORSTATIC
+         && cw_theme_ctlcolor(msg, wparam, lparam, &res))
+      return res;
+#endif
+   return CW_AW(DefWindowProcA, DefWindowProcW)(hwnd, msg, wparam, lparam);
 }
 
 static void cw_set_text(HWND hwnd, const char *utf8)
@@ -658,7 +1599,19 @@ static int cw_file_icon(const char *path, DWORD attrs, UINT flags)
 #define COMPANION_WIN32_CORES_MIN_W 420
 #define COMPANION_WIN32_CORES_MIN_H 400
 #define COMPANION_WIN32_OPTS_CLASS  "RetroArchCompanionCoreOptions"
+#define COMPANION_WIN32_OPTS_BODY_CLASS "RetroArchCompanionCoreOptionsBody"
+#define COMPANION_WIN32_CTL_CLASS  "RetroArchCompanionControls"
+#define COMPANION_WIN32_CTL_BODY_CLASS "RetroArchCompanionControlsBody"
+/* Most option rows its window lays out */
+#define CW_OPTS_ROW_MAX            16000
+/* Controls: the most input rows, and settings of the settings page */
+#define CW_CTL_ROW_MAX             4000
+#define CW_CTL_SETTINGS_MAX        (3 * COMPANION_CONTROLS_SETTINGS_MAX)
+#define CW_SHP_TOP_MAX             5   /* the shader settings, the last the simulated resolution */
+#define CW_SHP_PASS_MAX            64
+#define CW_SHP_PARAM_MAX           7000
 #define COMPANION_WIN32_SHP_CLASS   "RetroArchCompanionShaderParams"
+#define COMPANION_WIN32_SHP_BODY_CLASS "RetroArchCompanionShaderParamsBody"
 #define COMPANION_WIN32_SET_CLASS   "RetroArchCompanionOptions"
 #define COMPANION_WIN32_SC_CLASS    "RetroArchCompanionShortcuts"
 #define COMPANION_WIN32_TITLE      "RetroArch"
@@ -816,11 +1769,31 @@ typedef struct ui_companion_win32_wimp
    /* Load Core window (non-modal: a DialogBox would run its own loop). */
    HWND cores_hwnd;
    HWND cores_status;  /* its status bar */
-   HWND opts_hwnd, opts_list;          /* Core Options (Qt's dialog) */
-   HWND shp_hwnd, shp_list, shp_edit;  /* Shader Parameters */
-   /* Both lists are virtual: the rows they show, 0 for the one line
-    * saying there are none */
-   unsigned opts_rows, shp_rows;
+   HWND opts_hwnd, opts_body, opts_tips; /* Core Options (Qt's dialog) */
+   WNDPROC opts_combo_proc;            /* the drop-downs' original procedure */
+   uint32_t opts_extras;               /* companion_core_option_extras_hash() at the last layout */
+   unsigned opts_serial;               /* the option layout it shows */
+   int opts_scroll, opts_height;       /* body offset and height, px */
+   bool opts_built;
+   /* Controls (Qt's Controls dialog): the shared state, and the window's */
+   HWND ctl_hwnd, ctl_body, ctl_tips;
+   companion_controls_t ctl;
+   HFONT ctl_bold;
+   int ctl_scroll, ctl_height;         /* body offset and height, px */
+   int ctl_detect_id;                  /* the bind button waiting for a press */
+   bool ctl_built, ctl_syncing;
+   rarch_setting_t *ctl_adc;           /* the Analog to Digital Type setting */
+   rarch_setting_t *ctl_settings[CW_CTL_SETTINGS_MAX];
+   size_t ctl_nsettings;
+   /* Shader Options (Qt's Shader dialog) */
+   HWND shp_hwnd, shp_body;
+   HFONT shp_bold;
+   int shp_scroll, shp_height;         /* body offset and height, px */
+   bool shp_built, shp_syncing;
+   uint32_t shp_structure;             /* companion_core_shader_structure() at the last layout */
+   DWORD shp_tick;                     /* when the shader was last checked for a change */
+   rarch_setting_t *shp_top[CW_SHP_TOP_MAX];
+   RECT shp_group[CW_SHP_PASS_MAX];    /* each pass's box in the body, empty if not shown */
    float quick_menu_opacity;
    HHOOK cycle_hook; /* WH_KEYBOARD, this thread's: the cycle's hotkey */
    HWND set_hwnd, set_list, set_edit;  /* Options (Qt's View > Options) */
@@ -1028,7 +2001,7 @@ static void cw_cell_invalidate(ui_companion_win32_wimp_t *w, size_t row)
 
 static uint32_t cw_sys_color_argb(int index)
 {
-   DWORD c = GetSysColor(index); /* 0x00BBGGRR */
+   DWORD c = cw_color(index); /* 0x00BBGGRR */
    return 0xff000000u | ((c & 0xff) << 16) | (c & 0xff00) | ((c >> 16) & 0xff);
 }
 
@@ -1518,8 +2491,8 @@ static HIMAGELIST cw_header_arrows(ui_companion_win32_wimp_t *w)
          if (hdc)
          {
             HGDIOBJ old   = SelectObject(hdc, bmp);
-            HBRUSH br     = CreateSolidBrush(GetSysColor(COLOR_BTNSHADOW));
-            HPEN pen      = CreatePen(PS_SOLID, 1, GetSysColor(COLOR_BTNSHADOW));
+            HBRUSH br     = CreateSolidBrush(cw_color(COLOR_BTNSHADOW));
+            HPEN pen      = CreatePen(PS_SOLID, 1, cw_color(COLOR_BTNSHADOW));
             HGDIOBJ obr   = SelectObject(hdc, br);
             HGDIOBJ open  = SelectObject(hdc, pen);
             POINT tri[3];
@@ -2279,14 +3252,25 @@ static void cw_paint_docks(ui_companion_win32_wimp_t *w, HDC hdc)
       r.left = VIDEO_POS_X(st->pos); r.top = VIDEO_POS_Y(st->pos);
       r.right  = r.left + (int)VIDEO_SCALE_W(st->dims);
       r.bottom = r.top  + (int)VIDEO_SCALE_H(st->dims);
-      FillRect(hdc, &r, (HBRUSH)(COLOR_BTNFACE + 1));
-      SetTextColor(hdc, GetSysColor(COLOR_BTNTEXT));
+      if (cw_is_dark())
+         cw_theme_strip(hdc, &r);
+      else
+         FillRect(hdc, &r, cw_brush(COLOR_BTNFACE));
+      SetTextColor(hdc, cw_color(COLOR_BTNTEXT));
       r.left += CW_S(w, 6);
       cw_draw_text(hdc, cw_pane_title((enum companion_dock_id)i), -1, &r,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
       cw_strip_glyphs(w, st, &fl, &cl);
-      DrawFrameControl(hdc, &fl, DFC_CAPTION, DFCS_CAPTIONRESTORE | DFCS_FLAT);
-      DrawFrameControl(hdc, &cl, DFC_CAPTION, DFCS_CAPTIONCLOSE | DFCS_FLAT);
+      if (cw_is_dark())
+      {
+         cw_theme_glyph(hdc, &fl, false);
+         cw_theme_glyph(hdc, &cl, true);
+      }
+      else
+      {
+         DrawFrameControl(hdc, &fl, DFC_CAPTION, DFCS_CAPTIONRESTORE | DFCS_FLAT);
+         DrawFrameControl(hdc, &cl, DFC_CAPTION, DFCS_CAPTIONCLOSE | DFCS_FLAT);
+      }
       /* The tab bar of a group: one tab per shown member, the raised
        * one in the window colour, the rest as buttons. */
       if (VIDEO_SCALE_H(w->geom.tabbar[i].dims) > 0)
@@ -2318,11 +3302,22 @@ static void cw_paint_docks(ui_companion_win32_wimp_t *w, HDC hdc)
             r.bottom = r.top + bar_h;
             if (m == i)
             {
-               FillRect(hdc, &r, (HBRUSH)(COLOR_WINDOW + 1));
-               DrawEdge(hdc, &r, EDGE_ETCHED, BF_LEFT | BF_RIGHT | BF_BOTTOM);
+               FillRect(hdc, &r, cw_brush(COLOR_WINDOW));
+               if (cw_is_dark())
+                  FrameRect(hdc, &r, cw_brush(COLOR_BTNSHADOW));
+               else
+                  DrawEdge(hdc, &r, EDGE_ETCHED, BF_LEFT | BF_RIGHT | BF_BOTTOM);
             }
             else
-               DrawFrameControl(hdc, &r, DFC_BUTTON, DFCS_BUTTONPUSH);
+            {
+               if (cw_is_dark())
+               {
+                  FillRect(hdc, &r, cw_brush(COLOR_BTNFACE));
+                  FrameRect(hdc, &r, cw_brush(COLOR_BTNSHADOW));
+               }
+               else
+                  DrawFrameControl(hdc, &r, DFC_BUTTON, DFCS_BUTTONPUSH);
+            }
             r.left += CW_S(w, 4); r.right -= CW_S(w, 4);
             cw_draw_text(hdc, cw_pane_title((enum companion_dock_id)m), -1, &r,
                   DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -2336,7 +3331,7 @@ static void cw_paint_docks(ui_companion_win32_wimp_t *w, HDC hdc)
    if (w->drag_pane >= 0 && w->drop_valid && w->drop.kind != COMPANION_DOCK_DROP_FLOAT)
    {
       RECT r;
-      HBRUSH hb = CreateHatchBrush(HS_DIAGCROSS, GetSysColor(COLOR_HIGHLIGHT));
+      HBRUSH hb = CreateHatchBrush(HS_DIAGCROSS, cw_color(COLOR_HIGHLIGHT));
       r.left   = VIDEO_POS_X(w->drop.indicator.pos);
       r.top    = VIDEO_POS_Y(w->drop.indicator.pos);
       r.right  = r.left + (int)VIDEO_SCALE_W(w->drop.indicator.dims);
@@ -3041,6 +4036,11 @@ static void cw_info_toggle(ui_companion_win32_wimp_t *w)
  * handed back once a quick menu window is gone (lparam: that window). */
 #define CW_WM_CYCLE        (WM_APP + 0x0513)
 #define CW_WM_CYCLE_FOCUS  (WM_APP + 0x0514)
+/* The Controls window lays itself out again, from outside the
+ * notification of the control that asked */
+#define CW_WM_CONTROLS     (WM_APP + 0x0515)
+/* Shader Options: look at the shader again */
+#define CW_WM_SHADERS      (WM_APP + 0x0516)
 
 /* Run loop thread only: put one line into the edit. */
 static void cw_log_commit(ui_companion_win32_wimp_t *w, const char *line)
@@ -3470,7 +4470,7 @@ static void cw_actions_run(ui_companion_win32_wimp_t *w, HWND owner,
 }
 
 static void cw_actions_popup(ui_companion_win32_wimp_t *w, HWND owner,
-      HWND anchor, enum companion_action_list which, HMENU extra)
+      HWND anchor, enum companion_action_list which)
 {
    size_t i, n;
    RECT rc;
@@ -3478,12 +4478,6 @@ static void cw_actions_popup(ui_companion_win32_wimp_t *w, HWND owner,
    HMENU menu = CreatePopupMenu();
    if (!menu)
       return;
-   if (extra)
-   {
-      cw_append_menu(menu, MF_POPUP, (UINT_PTR_COMPAT)extra,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_LOAD));
-      cw_append_menu(menu, MF_SEPARATOR, 0, NULL);
-   }
    n = companion_core_actions_build(w->core, which);
    for (i = 0; i < n && IDM_CW_ACTION_FIRST + i <= IDM_CW_ACTION_LAST; i++)
    {
@@ -3508,121 +4502,372 @@ static void cw_actions_popup(ui_companion_win32_wimp_t *w, HWND owner,
    GetWindowRect(anchor, &rc);
    cmd = (int)TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_BOTTOMALIGN
          | TPM_RETURNCMD | TPM_RIGHTBUTTON, rc.left, rc.top, 0, owner, NULL);
-   DestroyMenu(menu); /* and the extra submenu with it */
-   if (cmd >= IDM_CW_PRESET_LOAD_FIRST && cmd <= IDM_CW_PRESET_LOAD_LAST)
-   {
-      char dir[PATH_MAX_LENGTH], exts[32], pattern[64], filter[132];
-      char path[PATH_MAX_LENGTH];
-      char *p;
-      size_t _len;
-      companion_core_shader_preset_browse(w->core, false, dir, sizeof(dir),
-            exts, sizeof(exts));
-      /* "cgp slangp" -> "*.cgp;*.slangp" */
-      _len = strlcpy(pattern, "*.", sizeof(pattern));
-      for (p = exts; *p && _len + 4 < sizeof(pattern); p++)
-      {
-         if (*p == ' ')
-            _len += strlcpy(pattern + _len, ";*.", sizeof(pattern) - _len);
-         else
-            pattern[_len++] = *p;
-      }
-      pattern[_len] = '\0';
-      cw_filter(filter, sizeof(filter), pattern);
-      if (cw_open_file(owner, filter,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET),
-               dir, false, OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST
-               | OFN_HIDEREADONLY, path, sizeof(path)))
-         companion_core_shader_preset_load(w->core, path,
-               (enum companion_shader_load)(cmd - IDM_CW_PRESET_LOAD_FIRST));
-   }
-   else if (cmd >= IDM_CW_ACTION_FIRST && cmd <= IDM_CW_ACTION_LAST)
+   DestroyMenu(menu);
+   if (cmd >= IDM_CW_ACTION_FIRST && cmd <= IDM_CW_ACTION_LAST)
       cw_actions_run(w, owner, (size_t)(cmd - IDM_CW_ACTION_FIRST));
 }
 
 /* --- Core Options window (Qt's Core Options dialog) -------------------
- * A two-column report list in the menu's order: a category heads the
- * options under it. Double-click (or Enter) cycles the value; Reset
- * puts the selected option back to its default; Manage and Overrides
- * open the menu's lists. Values are written when the core flushes, as
- * the menu's are. */
+ * Native controls in a scrolled body, laid out as Qt's form: the active
+ * options file and Manage Core Options on top; a push-like button per
+ * category that opens its options; on each option a description, a
+ * drop-down of its values and Reset; below, the Overrides button and the
+ * override files in effect, a click on one opens it. Which categories
+ * are open and when the layout is stale come from the companion. Values
+ * are written when the core flushes, as the menu's are. */
 
-/* The list is virtual: a new row count and a repaint; the rows' text is
- * read from the core as they draw (cw_opts_dispinfo), not copied into
- * the control, so showing the window or changing a value costs nothing
- * per row. */
-static void cw_opts_fill(ui_companion_win32_wimp_t *w)
+/* A control of a scrolled body, in the GUI font */
+static HWND cw_body_ctl(HWND body, const char *cls,
+      const char *text, DWORD style, DWORD ex_style, int id,
+      int x, int y, int cx, int cy)
 {
-   if (!w->opts_list)
-      return;
-   w->opts_rows = (unsigned)companion_core_option_rows(w->core, NULL);
-   SendMessageA(w->opts_list, LVM_SETITEMCOUNT,
-         (WPARAM)(w->opts_rows ? w->opts_rows : 1), LVSICF_NOSCROLL);
-   InvalidateRect(w->opts_list, NULL, FALSE);
+   HWND h = cw_create(ex_style, cls, text,
+         WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | style,
+         x, y, cx, cy, body, (HMENU)(UINT_PTR_COMPAT)id,
+         GetModuleHandleA(NULL), NULL);
+   if (h)
+      SendMessageA(h, WM_SETFONT,
+            (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
+   return h;
 }
 
-/* LVN_GETDISPINFO: one cell, written straight into the control's buffer
- * from the core's own strings; only an indented or bracketed name goes
- * through a stack buffer first. */
-static void cw_opts_dispinfo(ui_companion_win32_wimp_t *w, cw_lvitem_t *it)
+static HWND cw_opts_ctl(ui_companion_win32_wimp_t *w, const char *cls,
+      const char *text, DWORD style, DWORD ex_style, int id,
+      int x, int y, int cx, int cy)
 {
-   companion_option_row_t row;
-   if (!(it->mask & LVIF_TEXT) || !it->pszText || it->cchTextMax <= 0)
-      return;
-   if (!w->opts_rows)
+   return cw_body_ctl(w->opts_body, cls, text, style, ex_style, id,
+         x, y, cx, cy);
+}
+
+/* "<label>: <file>" for the file in use by action list @which */
+static bool cw_opts_file(ui_companion_win32_wimp_t *w,
+      enum companion_action_list which, char *text, size_t len)
+{
+   size_t i, n = companion_core_actions_build(w->core, which);
+   char value[PATH_MAX_LENGTH];
+   for (i = 0; i < n; i++)
    {
-      cw_t_into(it->pszText, it->cchTextMax, it->iSubItem ? "" : msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_NO_CORE_OPTIONS_AVAILABLE));
-      return;
-   }
-   if (!companion_core_option_row(w->core, (size_t)it->iItem, &row))
-   {
-      cw_t_into(it->pszText, it->cchTextMax, "");
-      return;
-   }
-   if (it->iSubItem == 0)
-   {
-      char text[NAME_MAX_LENGTH];
-      if (row.kind == COMPANION_OPTION_ROW_CATEGORY)
-         snprintf(text, sizeof(text), "[%s]", row.desc);
-      else if (row.heading != (size_t)-1)
-         snprintf(text, sizeof(text), "    %s", row.desc);
-      else
+      enum companion_action_kind kind;
+      const char *label = companion_core_action(w->core, i, &kind,
+            value, sizeof(value));
+      if (label && kind == COMPANION_ACTION_INFO)
       {
-         cw_t_into(it->pszText, it->cchTextMax, row.desc);
-         return;
+         snprintf(text, len, "%s: %s", label, value);
+         return true;
       }
-      cw_t_into(it->pszText, it->cchTextMax, text);
    }
-   else
-      cw_t_into(it->pszText, it->cchTextMax,
-            row.kind == COMPANION_OPTION_ROW_CATEGORY ? ""
-            : companion_core_option_value_label(w->core, row.option,
-               companion_core_option_current(w->core, row.option)));
+   return false;
 }
 
-/* The option list row @item shows, or (size_t)-1 */
-static size_t cw_opts_option(ui_companion_win32_wimp_t *w, int item)
+/* The option's own description, on hover */
+static void cw_body_tip(HWND tips, HWND body, HWND ctl, const char *info)
 {
-   companion_option_row_t row;
-   if (     item < 0
-         || !companion_core_option_row(w->core, (size_t)item, &row)
-         || row.kind != COMPANION_OPTION_ROW_OPTION)
-      return (size_t)-1;
-   return row.option;
-}
-
-static void cw_opts_cycle(ui_companion_win32_wimp_t *w, int item)
-{
-   size_t nv, opt = cw_opts_option(w, item);
-   if (opt == (size_t)-1)
+   CW_AW(TOOLINFOA, TOOLINFOW) ti;
+   cw_tchar *t;
+   if (!tips || !ctl || !info || !*info)
       return;
-   nv = companion_core_option_value_count(w->core, opt);
-   if (nv)
-      companion_core_option_set(w->core, opt,
-            (companion_core_option_current(w->core, opt) + 1) % nv);
-   cw_opts_fill(w);
-   ListView_SetItemState(w->opts_list, item, LVIS_SELECTED | LVIS_FOCUSED,
-         LVIS_SELECTED | LVIS_FOCUSED);
+   t = cw_t(info);
+   memset(&ti, 0, sizeof(ti));
+   /* The v1 size: every comctl32 back to Windows 95 takes it. */
+#ifdef TTTOOLINFOA_V1_SIZE
+   ti.cbSize   = CW_AW(TTTOOLINFOA_V1_SIZE, TTTOOLINFOW_V1_SIZE);
+#else
+   ti.cbSize   = sizeof(ti);
+#endif
+   ti.uFlags   = TTF_IDISHWND | TTF_SUBCLASS;
+   ti.hwnd     = body;
+   ti.uId      = (UINT_PTR_COMPAT)ctl;
+   ti.lpszText = t;
+   SendMessageA(tips, CW_AW(TTM_ADDTOOLA, TTM_ADDTOOLW), 0,
+         (LPARAM)&ti);
+   free(t);
+}
+
+static void cw_opts_tip(ui_companion_win32_wimp_t *w, HWND ctl,
+      const char *info)
+{
+   cw_body_tip(w->opts_tips, w->opts_body, ctl, info);
+}
+
+/* Moves the body to @pos pixels down its content, within what there is,
+ * and sets the frame's scroll bar to match */
+static int cw_body_scroll_to(HWND frame, HWND body, int content, int pos)
+{
+   RECT rc;
+   SCROLLINFO si;
+   int max, height;
+   GetClientRect(frame, &rc);
+   max = content - rc.bottom;
+   if (max < 0)
+      max = 0;
+   if (pos > max)
+      pos = max;
+   if (pos < 0)
+      pos = 0;
+   height = content > rc.bottom ? content : rc.bottom;
+   SetWindowPos(body, NULL, 0, -pos, rc.right, height,
+         SWP_NOZORDER | SWP_NOACTIVATE);
+   memset(&si, 0, sizeof(si));
+   si.cbSize = sizeof(si);
+   si.fMask  = SIF_RANGE | SIF_PAGE | SIF_POS | SIF_DISABLENOSCROLL;
+   si.nMax   = content > 0 ? content - 1 : 0;
+   si.nPage  = (UINT)rc.bottom;
+   si.nPos   = pos;
+   SetScrollInfo(frame, SB_VERT, &si, TRUE);
+   RedrawWindow(body, NULL, NULL, RDW_INVALIDATE | RDW_ERASE
+         | RDW_ALLCHILDREN | RDW_UPDATENOW);
+   return pos;
+}
+
+/* A scroll bar or wheel message of the frame: where the body goes */
+static int cw_body_scroll_msg(ui_companion_win32_wimp_t *w, HWND frame,
+      int content, int pos, UINT msg, WPARAM wparam)
+{
+   int line = CW_S(w, 30);
+   if (msg == WM_MOUSEWHEEL)
+      return pos - (int)((short)HIWORD(wparam)) * 3 * line / WHEEL_DELTA;
+   {
+      SCROLLINFO si;
+      memset(&si, 0, sizeof(si));
+      si.cbSize = sizeof(si);
+      si.fMask  = SIF_ALL;
+      GetScrollInfo(frame, SB_VERT, &si);
+      switch (LOWORD(wparam))
+      {
+         case SB_LINEUP:        return pos - line;
+         case SB_LINEDOWN:      return pos + line;
+         case SB_PAGEUP:        return pos - (int)si.nPage;
+         case SB_PAGEDOWN:      return pos + (int)si.nPage;
+         case SB_THUMBTRACK:
+         case SB_THUMBPOSITION: return si.nTrackPos;
+         case SB_TOP:           return 0;
+         case SB_BOTTOM:        return content;
+         default:               break;
+      }
+   }
+   return pos;
+}
+
+static void cw_opts_scroll_to(ui_companion_win32_wimp_t *w, int pos)
+{
+   w->opts_scroll = cw_body_scroll_to(w->opts_hwnd, w->opts_body,
+         w->opts_height, pos);
+}
+
+/* A drop-down that is not open leaves the wheel to the window, or
+ * scrolling the list would change the option the pointer passes over */
+static LRESULT CALLBACK cw_opts_combo_proc(HWND hwnd, UINT msg, WPARAM wparam,
+      LPARAM lparam)
+{
+   ui_companion_win32_wimp_t *w = g_win32_wimp;
+   if (     w && msg == WM_MOUSEWHEEL
+         && !SendMessageA(hwnd, CB_GETDROPPEDSTATE, 0, 0))
+      return SendMessageA(GetParent(GetParent(hwnd)), WM_MOUSEWHEEL,
+            wparam, lparam);
+   return CwCallWindowProc(w && w->opts_combo_proc
+         ? w->opts_combo_proc : CwDefWindowProc, hwnd, msg, wparam, lparam);
+}
+
+/* Lays the whole window out again from the companion's rows */
+static void cw_opts_build(ui_companion_win32_wimp_t *w)
+{
+   RECT rc;
+   HWND c;
+   companion_option_row_t row;
+   char text[PATH_MAX_LENGTH + NAME_MAX_LENGTH];
+   const char *layer;
+   size_t r, n, len;
+   bool open = true;
+   int width, y, lw, cx, rw, bw;
+   int m     = CW_S(w, 8);
+   int pitch = CW_S(w, 30);
+   int h     = CW_S(w, 24);
+
+   if (!w->opts_body)
+      return;
+   GetClientRect(w->opts_hwnd, &rc);
+   width = rc.right > CW_S(w, 240) ? rc.right : CW_S(w, 240);
+   SendMessageA(w->opts_body, WM_SETREDRAW, FALSE, 0);
+   if (w->opts_tips)
+      DestroyWindow(w->opts_tips);
+   while ((c = GetWindow(w->opts_body, GW_CHILD)))
+      DestroyWindow(c);
+   w->opts_tips = cw_create(WS_EX_TOPMOST, TOOLTIPS_CLASSA, NULL,
+         WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP, CW_USEDEFAULT, CW_USEDEFAULT,
+         CW_USEDEFAULT, CW_USEDEFAULT, w->opts_hwnd, NULL,
+         GetModuleHandleA(NULL), NULL);
+   if (w->opts_tips)
+      SendMessageA(w->opts_tips, TTM_SETMAXTIPWIDTH, 0, CW_S(w, 420));
+   companion_core_option_take_changed(w->core);
+
+   y  = m;
+   bw = CW_S(w, 170);
+   if (companion_core_actions_build(w->core, COMPANION_ACTIONS_CORE_OPTIONS))
+   {
+      if (cw_opts_file(w, COMPANION_ACTIONS_CORE_OPTIONS, text, sizeof(text)))
+         cw_opts_ctl(w, "STATIC", text, SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX
+               | SS_ENDELLIPSIS, 0, IDC_CW_OPTS_FILE, m, y,
+               width - 3 * m - bw, h);
+      cw_opts_ctl(w, "BUTTON",
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_OPTION_OVERRIDE_LIST),
+            WS_TABSTOP | BS_PUSHBUTTON, 0, IDC_CW_OPTS_MANAGE,
+            width - m - bw, y, bw, h);
+      y += pitch;
+   }
+
+   lw = (width - 2 * m) * 2 / 5;
+   rw = CW_S(w, 56);
+   cx = m + lw + CW_S(w, 4);
+   n  = companion_core_option_rows(w->core, &w->opts_serial);
+   if (n > CW_OPTS_ROW_MAX)
+      n = CW_OPTS_ROW_MAX;
+   for (r = 0; r < n; r++)
+   {
+      int id, indent;
+      HWND label, combo;
+      size_t v, nv;
+      if (!companion_core_option_row(w->core, r, &row))
+         break;
+      id = IDC_CW_OPTS_ROW_FIRST + 2 * (int)r;
+      if (row.kind == COMPANION_OPTION_ROW_CATEGORY)
+      {
+         open = companion_core_option_category_open(w->core, row.key);
+         c    = cw_opts_ctl(w, "BUTTON", row.desc, WS_TABSTOP
+               | BS_AUTOCHECKBOX | BS_PUSHLIKE, 0, id, m, y, width - 2 * m, h);
+         if (c)
+            SendMessageA(c, BM_SETCHECK, open ? BST_CHECKED : BST_UNCHECKED, 0);
+         cw_opts_tip(w, c, row.info);
+         y += pitch;
+         continue;
+      }
+      /* the options of a closed category are not laid out */
+      if (row.heading != (size_t)-1 && !open)
+         continue;
+      indent = row.heading != (size_t)-1 ? CW_S(w, 12) : 0;
+      label  = cw_opts_ctl(w, "STATIC", row.desc, SS_LEFT | SS_CENTERIMAGE
+            | SS_NOPREFIX | SS_NOTIFY | SS_ENDELLIPSIS, 0, IDC_CW_OPTS_LABEL,
+            m + indent, y, lw - indent, h);
+      combo  = cw_opts_ctl(w, "COMBOBOX", "", WS_TABSTOP | WS_VSCROLL
+            | CBS_DROPDOWNLIST, 0, id, cx, y, width - m - rw - CW_S(w, 4) - cx,
+            h + CW_S(w, 200));
+      if (combo)
+      {
+         WNDPROC prev = (WNDPROC)CwSetWindowLongPtr(combo, GWLP_WNDPROC,
+               (LONG_PTR)cw_opts_combo_proc);
+         if (!w->opts_combo_proc)
+            w->opts_combo_proc = prev;
+         nv = companion_core_option_value_count(w->core, row.option);
+         for (v = 0; v < nv; v++)
+            cw_send_text(combo, CB_ADDSTRING, 0,
+                  companion_core_option_value_label(w->core, row.option, v));
+         SendMessageA(combo, CB_SETCURSEL,
+               companion_core_option_current(w->core, row.option), 0);
+      }
+      cw_opts_tip(w, label, row.info);
+      cw_opts_tip(w, combo, row.info);
+      cw_opts_ctl(w, "BUTTON", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET),
+            WS_TABSTOP | BS_PUSHBUTTON, 0, id + 1, width - m - rw, y, rw, h);
+      y += pitch;
+   }
+   if (!n)
+   {
+      cw_opts_ctl(w, "STATIC", msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_NO_CORE_OPTIONS_AVAILABLE),
+            SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX, 0, IDC_CW_OPTS_LABEL,
+            m, y, width - 2 * m, h);
+      y += pitch;
+   }
+
+   if (companion_core_actions_build(w->core, COMPANION_ACTIONS_OVERRIDES))
+   {
+      int i;
+      y += m / 2;
+      cw_opts_ctl(w, "STATIC", "", SS_ETCHEDHORZ, 0, IDC_CW_OPTS_LABEL,
+            m, y, width - 2 * m, 2);
+      y += m;
+      bw = CW_S(w, 110);
+      if (cw_opts_file(w, COMPANION_ACTIONS_OVERRIDES, text, sizeof(text)))
+         cw_opts_ctl(w, "STATIC", text, SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX
+               | SS_ENDELLIPSIS, 0, IDC_CW_OPTS_OVR_FILE, m, y,
+               width - 3 * m - bw, h);
+      cw_opts_ctl(w, "BUTTON",
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QUICK_MENU_OVERRIDE_OPTIONS),
+            WS_TABSTOP | BS_PUSHBUTTON, 0, IDC_CW_OPTS_OVERRIDES,
+            width - m - bw, y, bw, h);
+      y += pitch;
+      /* each file in effect, in the order applied */
+      for (i = 0; i <= IDC_CW_OPTS_LINK_LAST - IDC_CW_OPTS_LINK_FIRST
+            && (len = companion_core_override_layer(w->core, (size_t)i,
+                  &layer)); i++)
+      {
+         if (len >= sizeof(text))
+            len = sizeof(text) - 1;
+         memcpy(text, layer, len);
+         text[len] = '\0';
+         cw_opts_ctl(w, "STATIC", text, SS_LEFT | SS_NOPREFIX | SS_NOTIFY
+               | SS_ENDELLIPSIS, 0, IDC_CW_OPTS_LINK_FIRST + i, m, y,
+               width - 2 * m, CW_S(w, 18));
+         y += CW_S(w, 20);
+      }
+   }
+
+   w->opts_height = y + m;
+   w->opts_extras = companion_core_option_extras_hash(w->core);
+   w->opts_built  = true;
+   cw_opts_scroll_to(w, w->opts_scroll);
+   SendMessageA(w->opts_body, WM_SETREDRAW, TRUE, 0);
+   RedrawWindow(w->opts_body, NULL, NULL,
+         RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+}
+
+/* The values and file names as they are now, without laying out again */
+static void cw_opts_sync(ui_companion_win32_wimp_t *w)
+{
+   size_t r, n;
+   HWND c;
+   char text[PATH_MAX_LENGTH + NAME_MAX_LENGTH];
+   n = companion_core_option_rows(w->core, NULL);
+   if (n > CW_OPTS_ROW_MAX)
+      n = CW_OPTS_ROW_MAX;
+   for (r = 0; r < n; r++)
+   {
+      companion_option_row_t row;
+      size_t now;
+      if (!companion_core_option_row(w->core, r, &row))
+         break;
+      if (     row.kind != COMPANION_OPTION_ROW_OPTION
+            || !(c = GetDlgItem(w->opts_body,
+                  IDC_CW_OPTS_ROW_FIRST + 2 * (int)r)))
+         continue;
+      now = companion_core_option_current(w->core, row.option);
+      if ((size_t)SendMessageA(c, CB_GETCURSEL, 0, 0) != now)
+         SendMessageA(c, CB_SETCURSEL, now, 0);
+   }
+   if (     (c = GetDlgItem(w->opts_body, IDC_CW_OPTS_FILE))
+         && cw_opts_file(w, COMPANION_ACTIONS_CORE_OPTIONS, text, sizeof(text)))
+      cw_set_text(c, text);
+   if (     (c = GetDlgItem(w->opts_body, IDC_CW_OPTS_OVR_FILE))
+         && cw_opts_file(w, COMPANION_ACTIONS_OVERRIDES, text, sizeof(text)))
+      cw_set_text(c, text);
+}
+
+/* The core's options changed, or the window is shown: values move in
+ * place; a new layout or other files lay it out again */
+static void cw_opts_refresh(ui_companion_win32_wimp_t *w)
+{
+   unsigned serial;
+   if (!w->opts_body)
+      return;
+   companion_core_option_rows(w->core, &serial);
+   if (     !w->opts_built
+         || serial != w->opts_serial
+         || companion_core_option_extras_hash(w->core) != w->opts_extras)
+      cw_opts_build(w);
+   else
+   {
+      companion_core_option_take_changed(w->core);
+      cw_opts_sync(w);
+   }
 }
 
 static void cw_window_persist(ui_companion_win32_wimp_t *w, HWND hwnd,
@@ -3631,6 +4876,7 @@ static void cw_window_persist(ui_companion_win32_wimp_t *w, HWND hwnd,
 /* --- Window cycle (companion_core_cycle_*) --------------------------- */
 
 static void cw_opts_show(ui_companion_win32_wimp_t *w);
+static void cw_ctl_show(ui_companion_win32_wimp_t *w);
 static void cw_shp_show(ui_companion_win32_wimp_t *w);
 
 static enum companion_cycle_window cw_cycle_window_of(
@@ -3642,6 +4888,8 @@ static enum companion_cycle_window cw_cycle_window_of(
       return COMPANION_CYCLE_MAIN;
    if (hwnd == w->opts_hwnd)
       return COMPANION_CYCLE_CORE_OPTIONS;
+   if (hwnd == w->ctl_hwnd)
+      return COMPANION_CYCLE_CONTROLS;
    if (hwnd == w->shp_hwnd)
       return COMPANION_CYCLE_SHADERS;
    return COMPANION_CYCLE_INACTIVE;
@@ -3654,6 +4902,7 @@ static HWND cw_cycle_hwnd(const ui_companion_win32_wimp_t *w,
    {
       case COMPANION_CYCLE_MAIN:         return w->hwnd;
       case COMPANION_CYCLE_CORE_OPTIONS: return w->opts_hwnd;
+      case COMPANION_CYCLE_CONTROLS:     return w->ctl_hwnd;
       case COMPANION_CYCLE_SHADERS:      return w->shp_hwnd;
       default:                           break;
    }
@@ -3672,16 +4921,20 @@ static bool cw_cycle_step(ui_companion_win32_wimp_t *w, bool from_retroarch)
 {
    enum companion_cycle_window show, hide;
    HWND old;
-   /* No Controls window here: the cycle passes over it */
    if (!companion_core_cycle_step(w->core, from_retroarch,
             COMPANION_CYCLE_MASK(COMPANION_CYCLE_MAIN)
           | COMPANION_CYCLE_MASK(COMPANION_CYCLE_CORE_OPTIONS)
+          | COMPANION_CYCLE_MASK(COMPANION_CYCLE_CONTROLS)
           | COMPANION_CYCLE_MASK(COMPANION_CYCLE_SHADERS), &show, &hide))
       return false;
    switch (show)
    {
       case COMPANION_CYCLE_CORE_OPTIONS:
          cw_opts_show(w);
+         cw_cycle_lower(w->hwnd);
+         break;
+      case COMPANION_CYCLE_CONTROLS:
+         cw_ctl_show(w);
          cw_cycle_lower(w->hwnd);
          break;
       case COMPANION_CYCLE_SHADERS:
@@ -3760,6 +5013,7 @@ static LRESULT CALLBACK cw_cycle_keyboard_hook(int code, WPARAM wparam, LPARAM l
    ui_companion_win32_wimp_t *w = g_win32_wimp;
    if (     code == HC_ACTION
          && w
+         && !w->ctl.detecting
          && cw_cycle_window_of(w, GetForegroundWindow()) != COMPANION_CYCLE_INACTIVE)
    {
       bool down = !(lparam & 0x80000000L);
@@ -3772,6 +5026,97 @@ static LRESULT CALLBACK cw_cycle_keyboard_hook(int code, WPARAM wparam, LPARAM l
       }
    }
    return CallNextHookEx(NULL, code, wparam, lparam);
+}
+
+/* The scrolled body the controls sit in: what the controls report goes
+ * on to the window */
+static LRESULT CALLBACK cw_opts_body_proc(HWND hwnd, UINT msg, WPARAM wparam,
+      LPARAM lparam)
+{
+   ui_companion_win32_wimp_t *w = g_win32_wimp;
+   switch (msg)
+   {
+      case WM_COMMAND:
+      case WM_CTLCOLORSTATIC:
+         if (w && w->opts_hwnd)
+            return SendMessageA(w->opts_hwnd, msg, wparam, lparam);
+         break;
+      default:
+         break;
+   }
+   return CwDefWindowProc(hwnd, msg, wparam, lparam);
+}
+
+/* Opens an override file with whatever the system has for it */
+static void cw_opts_open_link(ui_companion_win32_wimp_t *w, size_t i)
+{
+   const char *layer;
+   char path[PATH_MAX_LENGTH];
+   cw_tchar *t;
+   size_t len = companion_core_override_layer(w->core, i, &layer);
+   if (!len || len >= sizeof(path))
+      return;
+   memcpy(path, layer, len);
+   path[len] = '\0';
+   t = cw_t(path);
+   CW_AW(ShellExecuteA, ShellExecuteW)(w->opts_hwnd, CW_AW("open", L"open"),
+         t, NULL, NULL, SW_SHOWNORMAL);
+   free(t);
+}
+
+static void cw_opts_command(ui_companion_win32_wimp_t *w, int id, int code,
+      HWND ctl)
+{
+   companion_option_row_t row;
+   size_t r;
+   if (id == IDC_CW_OPTS_MANAGE || id == IDC_CW_OPTS_OVERRIDES)
+   {
+      cw_actions_popup(w, w->opts_hwnd, ctl, id == IDC_CW_OPTS_MANAGE
+            ? COMPANION_ACTIONS_CORE_OPTIONS : COMPANION_ACTIONS_OVERRIDES);
+      w->opts_built = false;
+      cw_opts_refresh(w);
+      return;
+   }
+   if (id >= IDC_CW_OPTS_LINK_FIRST && id <= IDC_CW_OPTS_LINK_LAST)
+   {
+      if (code == STN_CLICKED)
+         cw_opts_open_link(w, (size_t)(id - IDC_CW_OPTS_LINK_FIRST));
+      return;
+   }
+   if (     id < IDC_CW_OPTS_ROW_FIRST
+         || id >= IDC_CW_OPTS_ROW_FIRST + 2 * CW_OPTS_ROW_MAX)
+      return;
+   r = (size_t)(id - IDC_CW_OPTS_ROW_FIRST) / 2;
+   if (!companion_core_option_row(w->core, r, &row))
+   {
+      /* the options moved on under the window */
+      cw_opts_refresh(w);
+      return;
+   }
+   if (row.kind == COMPANION_OPTION_ROW_CATEGORY)
+   {
+      if (code == BN_CLICKED)
+      {
+         companion_core_option_category_set_open(w->core, row.key,
+               SendMessageA(ctl, BM_GETCHECK, 0, 0) == BST_CHECKED);
+         w->opts_built = false;
+         cw_opts_refresh(w);
+      }
+   }
+   else if ((id - IDC_CW_OPTS_ROW_FIRST) & 1)
+   {
+      if (code == BN_CLICKED)
+      {
+         companion_core_option_reset(w->core, row.option);
+         cw_opts_sync(w);
+      }
+   }
+   else if (code == CBN_SELCHANGE)
+   {
+      LRESULT sel = SendMessageA(ctl, CB_GETCURSEL, 0, 0);
+      if (sel >= 0)
+         companion_core_option_set(w->core, row.option, (size_t)sel);
+   }
 }
 
 static LRESULT CALLBACK cw_opts_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
@@ -3790,79 +5135,43 @@ static LRESULT CALLBACK cw_opts_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
          cw_window_persist(w, hwnd, COMPANION_WINDOW_CORE_OPTIONS);
          break;
       case WM_SIZE:
-         if (w && w->opts_list)
+         if (w && w->opts_body && wparam != SIZE_MINIMIZED)
          {
-            RECT rc;
-            GetClientRect(hwnd, &rc);
-            MoveWindow(w->opts_list, 0, 0, rc.right, rc.bottom - 34, TRUE);
-            MoveWindow(GetDlgItem(hwnd, IDC_CW_OPTS_RESET),     5,             rc.bottom - 29, 90, 24, TRUE);
-            MoveWindow(GetDlgItem(hwnd, IDC_CW_OPTS_MANAGE),    100,           rc.bottom - 29, 150, 24, TRUE);
-            MoveWindow(GetDlgItem(hwnd, IDC_CW_OPTS_OVERRIDES), 255,           rc.bottom - 29, 110, 24, TRUE);
-            MoveWindow(GetDlgItem(hwnd, IDC_CW_OPTS_REMAPS),    370,           rc.bottom - 29, 150, 24, TRUE);
-            MoveWindow(GetDlgItem(hwnd, IDC_CW_OPTS_CLOSE),     rc.right - 85, rc.bottom - 29, 80, 24, TRUE);
+            w->opts_built = false;
+            cw_opts_refresh(w);
          }
          return 0;
+      case WM_VSCROLL:
+      case WM_MOUSEWHEEL:
+         if (w && w->opts_body)
+            cw_opts_scroll_to(w, cw_body_scroll_msg(w, hwnd, w->opts_height,
+                     w->opts_scroll, msg, wparam));
+         return 0;
+      case WM_CTLCOLORSTATIC:
+         {
+            int id = GetDlgCtrlID((HWND)lparam);
+            if (id >= IDC_CW_OPTS_LINK_FIRST && id <= IDC_CW_OPTS_LINK_LAST)
+            {
+               SetTextColor((HDC)wparam, cw_is_dark()
+                     ? cw_color(COLOR_HIGHLIGHT) : RGB(0, 0, 255));
+               SetBkMode((HDC)wparam, TRANSPARENT);
+               return (LRESULT)cw_brush(COLOR_BTNFACE);
+            }
+         }
+         break;
       case WM_CLOSE:
          ShowWindow(hwnd, SW_HIDE);
          return 0;
       case WM_COMMAND:
          if (!w)
             break;
-         switch (LOWORD(wparam))
+         if (LOWORD(wparam) == IDCANCEL)
          {
-            case IDC_CW_OPTS_RESET:
-               {
-                  int sel    = (int)SendMessageA(w->opts_list, LVM_GETNEXTITEM, (WPARAM)-1, MAKELPARAM(LVNI_SELECTED, 0));
-                  size_t opt = cw_opts_option(w, sel);
-                  if (opt != (size_t)-1)
-                     companion_core_option_reset(w->core, opt);
-                  cw_opts_fill(w);
-               }
-               return 0;
-            case IDC_CW_OPTS_MANAGE:
-            case IDC_CW_OPTS_OVERRIDES:
-            case IDC_CW_OPTS_REMAPS:
-               cw_actions_popup(w, hwnd, (HWND)lparam,
-                     LOWORD(wparam) == IDC_CW_OPTS_MANAGE
-                     ? COMPANION_ACTIONS_CORE_OPTIONS
-                     : LOWORD(wparam) == IDC_CW_OPTS_OVERRIDES
-                     ? COMPANION_ACTIONS_OVERRIDES
-                     : COMPANION_ACTIONS_REMAPS, NULL);
-               cw_opts_fill(w);
-               return 0;
-            case IDC_CW_OPTS_CLOSE:
-            case IDCANCEL:
-               ShowWindow(hwnd, SW_HIDE);
-               return 0;
+            ShowWindow(hwnd, SW_HIDE);
+            return 0;
          }
-         break;
-      case WM_NOTIFY:
-         if (w && ((NMHDR*)lparam)->idFrom == IDC_CW_OPTS_LIST)
-         {
-            NMHDR *hdr = (NMHDR*)lparam;
-            if (hdr->code == CW_LVN_GETDISPINFO)
-            {
-               cw_opts_dispinfo(w, &((cw_nmlvdispinfo_t*)lparam)->item);
-               return 0;
-            }
-            if (hdr->code == CW_LVN_GETINFOTIP)
-            {
-               cw_nmlvgetinfotip_t *tip = (cw_nmlvgetinfotip_t*)lparam;
-               companion_option_row_t row;
-               if (     tip->pszText && tip->cchTextMax > 0
-                     && companion_core_option_row(w->core,
-                        (size_t)tip->iItem, &row) && *row.info)
-                  cw_t_into(tip->pszText, tip->cchTextMax, row.info);
-               return 0;
-            }
-            if (hdr->code == NM_DBLCLK || hdr->code == NM_RETURN)
-            {
-               int sel = (int)SendMessageA(w->opts_list, LVM_GETNEXTITEM, (WPARAM)-1, MAKELPARAM(LVNI_SELECTED, 0));
-               cw_opts_cycle(w, sel);
-               return 0;
-            }
-         }
-         break;
+         cw_opts_command(w, LOWORD(wparam), HIWORD(wparam), (HWND)lparam);
+         return 0;
    }
    return CwDefWindowProc(hwnd, msg, wparam, lparam);
 }
@@ -4020,200 +5329,1624 @@ static void cw_opts_show(ui_companion_win32_wimp_t *w)
 {
    if (!w->opts_hwnd)
    {
-      w->opts_hwnd = cw_table_window(w, COMPANION_WIN32_OPTS_CLASS, cw_opts_wndproc,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CORE_OPTIONS), 620,
-            &w->opts_list, IDC_CW_OPTS_LIST, LVS_OWNERDATA);
+      HINSTANCE inst = GetModuleHandleA(NULL);
+      WNDCLASSA wc;
+      memset(&wc, 0, sizeof(wc));
+      wc.lpfnWndProc   = cw_opts_wndproc;
+      wc.hInstance     = inst;
+      wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
+      wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+      wc.lpszClassName = COMPANION_WIN32_OPTS_CLASS;
+      cw_register_class(&wc);
+      wc.lpfnWndProc   = cw_opts_body_proc;
+      wc.lpszClassName = COMPANION_WIN32_OPTS_BODY_CLASS;
+      cw_register_class(&wc);
+      w->opts_hwnd = cw_create(WS_EX_TOOLWINDOW, COMPANION_WIN32_OPTS_CLASS,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CORE_OPTIONS),
+            WS_OVERLAPPEDWINDOW | WS_VSCROLL, CW_USEDEFAULT, CW_USEDEFAULT,
+            CW_S(w, 620), CW_S(w, 480), w->hwnd, NULL, inst, NULL);
       if (!w->opts_hwnd)
          return;
-      cw_table_column(w, w->opts_list, 0, "Option", 330);
-      cw_table_column(w, w->opts_list, 1, "Value", 200);
-      /* The core's own description of each option, on hover. */
-      SendMessageA(w->opts_list, LVM_SETEXTENDEDLISTVIEWSTYLE,
-            LVS_EX_INFOTIP, LVS_EX_INFOTIP);
-      cw_infotip_wrap(w, w->opts_list);
-      cw_table_button(w->opts_hwnd, "Reset", IDC_CW_OPTS_RESET, false);
-      cw_table_button(w->opts_hwnd,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_OPTION_OVERRIDE_LIST),
-            IDC_CW_OPTS_MANAGE, false);
-      cw_table_button(w->opts_hwnd,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QUICK_MENU_OVERRIDE_OPTIONS),
-            IDC_CW_OPTS_OVERRIDES, false);
-      cw_table_button(w->opts_hwnd,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMAP_FILE_MANAGER_LIST),
-            IDC_CW_OPTS_REMAPS, false);
-      cw_table_button(w->opts_hwnd, "Close", IDC_CW_OPTS_CLOSE, true);
-      cw_table_font(w->opts_hwnd);
+      w->opts_body = cw_create(0, COMPANION_WIN32_OPTS_BODY_CLASS, "",
+            WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 0, 0,
+            w->opts_hwnd, NULL, inst, NULL);
       cw_window_restore(w, w->opts_hwnd, COMPANION_WINDOW_CORE_OPTIONS);
+      w->opts_built = false;
    }
-   cw_opts_fill(w);
+   cw_opts_refresh(w);
    cw_quick_menu_opacity(w->opts_hwnd, companion_core_quick_menu_opacity());
    ShowWindow(w->opts_hwnd, SW_SHOW);
    SetForegroundWindow(w->opts_hwnd);
 }
 
-/* --- Shader Parameters window (Qt's Shader Parameters dialog) ---------
- * parameter | value | range; the selected parameter's value is edited
- * in the field below and set with Apply, Reset returns it to its
- * initial value; both take effect at once. A parameter with an empty
- * range is a heading and has no value. Presets loads, merges, saves
- * and removes presets as the menu does. */
+/* --- Controls window (Qt's Controls dialog) ---------------------------
+ * The port, its device type and the core's inputs, each with the
+ * controller button that gives it; the settings page has the turbo,
+ * haptic and analog entries. The state and what a click does are
+ * companion_controls.c; this draws it in a scrolled body. */
 
-/* Virtual, as cw_opts_fill: a row count and a repaint */
-static void cw_shp_fill(ui_companion_win32_wimp_t *w)
+#define CW_CTL_ID_STEP 4 /* ids per setting: control, Reset, edit, spin */
+
+static HWND cw_ctl_ctl(ui_companion_win32_wimp_t *w, const char *cls,
+      const char *text, DWORD style, DWORD ex_style, int id,
+      int x, int y, int cx, int cy)
 {
-   if (!w->shp_list)
-      return;
-   w->shp_rows = (unsigned)companion_core_shader_param_count(w->core);
-   SendMessageA(w->shp_list, LVM_SETITEMCOUNT,
-         (WPARAM)(w->shp_rows ? w->shp_rows : 1), LVSICF_NOSCROLL);
-   InvalidateRect(w->shp_list, NULL, FALSE);
+   return cw_body_ctl(w->ctl_body, cls, text, style, ex_style, id,
+         x, y, cx, cy);
 }
 
-static void cw_shp_dispinfo(ui_companion_win32_wimp_t *w, cw_lvitem_t *it)
+static void cw_ctl_scroll_to(ui_companion_win32_wimp_t *w, int pos)
 {
-   size_t i = (size_t)it->iItem;
-   float mn = 0, mx = 0, st = 0, ini = 0;
-   char buf[64];
-   if (!(it->mask & LVIF_TEXT) || !it->pszText || it->cchTextMax <= 0)
-      return;
-   if (!w->shp_rows || i >= w->shp_rows)
+   w->ctl_scroll = cw_body_scroll_to(w->ctl_hwnd, w->ctl_body,
+         w->ctl_height, pos);
+}
+
+static void cw_ctl_post_build(ui_companion_win32_wimp_t *w)
+{
+   w->ctl_built = false;
+   if (w->ctl_hwnd)
+      PostMessageA(w->ctl_hwnd, CW_WM_CONTROLS, 0, 0);
+}
+
+/* A drop-down that passes the wheel on to the scrolled body */
+static HWND cw_body_combo(ui_companion_win32_wimp_t *w, HWND body, int id,
+      int x, int y, int cx, int h)
+{
+   HWND combo = cw_body_ctl(body, "COMBOBOX", "", WS_TABSTOP | WS_VSCROLL
+         | CBS_DROPDOWNLIST, 0, id, x, y, cx, h + CW_S(w, 200));
+   if (combo)
    {
-      cw_t_into(it->pszText, it->cchTextMax,
-            (!w->shp_rows && it->iSubItem == 0) ? "No shader parameters" : "");
+      WNDPROC prev = (WNDPROC)CwSetWindowLongPtr(combo, GWLP_WNDPROC,
+            (LONG_PTR)cw_opts_combo_proc);
+      if (!w->opts_combo_proc)
+         w->opts_combo_proc = prev;
+   }
+   return combo;
+}
+
+static void cw_ctl_add_item(HWND combo, const char *text, unsigned value,
+      bool current)
+{
+   LRESULT i = cw_send_text(combo, CB_ADDSTRING, 0, text);
+   SendMessageA(combo, CB_SETITEMDATA, (WPARAM)i, (LPARAM)value);
+   if (current)
+      SendMessageA(combo, CB_SETCURSEL, (WPARAM)i, 0);
+}
+
+/* The choices of a setting, its value the one selected */
+static void cw_ctl_fill_choices(HWND combo, rarch_setting_t *setting)
+{
+   size_t i, n   = companion_msetting_choice_count(setting);
+   double now    = companion_msetting_get(setting);
+   for (i = 0; i < n; i++)
+   {
+      unsigned value;
+      char text[NAME_MAX_LENGTH];
+      if (!companion_msetting_choice(setting, i, &value, text, sizeof(text)))
+         break;
+      cw_ctl_add_item(combo, text, value, (double)value == now);
+   }
+}
+
+/* The text of an input's button */
+static void cw_ctl_bind_text(const ui_companion_win32_wimp_t *w,
+      const companion_controls_row_t *row, char *s, size_t len)
+{
+   if (     w->ctl.detecting
+         && w->ctl.detect_descriptor == row->descriptor
+         && w->ctl.detect_keyboard   == row->keyboard)
+      strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CONTROLS_DETECT), len);
+   else
+      strlcpy(s, row->mapped, len);
+}
+
+static void cw_ctl_number_text(const rarch_setting_t *setting, double value,
+      char *s, size_t len)
+{
+   double min, max, step;
+   unsigned decimals;
+   companion_msetting_range(setting, &min, &max, &step, &decimals);
+   snprintf(s, len, "%.*f", (int)decimals, value);
+}
+
+static int cw_ctl_slider_steps(const rarch_setting_t *setting)
+{
+   double min, max, step, n;
+   unsigned decimals;
+   companion_msetting_range(setting, &min, &max, &step, &decimals);
+   n = step > 0.0 ? (max - min) / step : 100.0;
+   if (n < 1.0)
+      n = 1.0;
+   if (n > 10000.0)
+      n = 10000.0;
+   return (int)(n + 0.5);
+}
+
+static void cw_ctl_set_slider(HWND body, int id, const rarch_setting_t *setting,
+      double value)
+{
+   double min, max, step;
+   unsigned decimals;
+   int steps = cw_ctl_slider_steps(setting);
+   HWND bar  = GetDlgItem(body, id);
+   companion_msetting_range(setting, &min, &max, &step, &decimals);
+   if (bar && max > min)
+      SendMessageA(bar, TBM_SETPOS, TRUE,
+            (LPARAM)(int)((value - min) * steps / (max - min) + 0.5));
+}
+
+/* The value of settings entry si in its controls, without a layout */
+static void cw_ctl_sync_setting(ui_companion_win32_wimp_t *w, size_t si)
+{
+   rarch_setting_t *setting = w->ctl_settings[si];
+   int id    = IDC_CW_CTL_ROW_FIRST + CW_CTL_ID_STEP * (int)si;
+   double v  = companion_msetting_get(setting);
+   HWND c    = GetDlgItem(w->ctl_body, id);
+   char text[64];
+   w->ctl_syncing = true;
+   switch (companion_msetting_kind(setting))
+   {
+      case COMPANION_MSETTING_CHECK:
+         if (c)
+            SendMessageA(c, BM_SETCHECK, v != 0.0 ? BST_CHECKED
+                  : BST_UNCHECKED, 0);
+         break;
+      case COMPANION_MSETTING_COMBO:
+         if (c)
+         {
+            int i, n = (int)SendMessageA(c, CB_GETCOUNT, 0, 0);
+            for (i = 0; i < n; i++)
+               if ((double)SendMessageA(c, CB_GETITEMDATA, (WPARAM)i, 0) == v)
+               {
+                  SendMessageA(c, CB_SETCURSEL, (WPARAM)i, 0);
+                  break;
+               }
+         }
+         break;
+      case COMPANION_MSETTING_SLIDER:
+         cw_ctl_set_slider(w->ctl_body, id, setting, v);
+         if ((c = GetDlgItem(w->ctl_body, id + 2)))
+         {
+            cw_ctl_number_text(setting, v, text, sizeof(text));
+            cw_set_text(c, text);
+         }
+         break;
+      case COMPANION_MSETTING_SPIN:
+      case COMPANION_MSETTING_FLOAT:
+         if (c)
+         {
+            cw_ctl_number_text(setting, v, text, sizeof(text));
+            cw_set_text(c, text);
+         }
+         break;
+      default:
+         break;
+   }
+   w->ctl_syncing = false;
+}
+
+/* The text of the bind buttons as it is now */
+static void cw_ctl_sync(ui_companion_win32_wimp_t *w)
+{
+   size_t r, n, s;
+   char text[COMPANION_CONTROLS_BIND_LEN];
+   HWND c;
+   if (!w->ctl_body)
+      return;
+   if (w->ctl.settings_page)
+   {
+      for (s = 0; s < w->ctl_nsettings; s++)
+         cw_ctl_sync_setting(w, s);
       return;
    }
-   if (it->iSubItem == 0)
+   n = companion_controls_row_count(&w->ctl);
+   if (n > CW_CTL_ROW_MAX)
+      n = CW_CTL_ROW_MAX;
+   for (r = 0; r < n; r++)
    {
-      const char *desc = companion_core_shader_param_desc(w->core, i);
-      cw_t_into(it->pszText, it->cchTextMax, desc ? desc : "");
-      return;
+      companion_controls_row_t row;
+      if (!companion_controls_row(&w->ctl, r, &row))
+         break;
+      if (!(c = GetDlgItem(w->ctl_body, IDC_CW_CTL_ROW_FIRST + 3 * (int)r)))
+         continue;
+      cw_ctl_bind_text(w, &row, text, sizeof(text));
+      cw_set_text(c, text);
    }
-   companion_core_shader_param_range(w->core, i, &mn, &mx, &st, &ini);
-   buf[0] = '\0';
-   if (mn != mx)
+   if (     (c = GetDlgItem(w->ctl_body, IDC_CW_CTL_FILE))
+         && cw_opts_file(w, COMPANION_ACTIONS_REMAPS, text, sizeof(text)))
+      cw_set_text(c, text);
+}
+
+static void cw_ctl_build_ports(ui_companion_win32_wimp_t *w, int *y, int width)
+{
+   HWND c;
+   unsigned i;
+   size_t n, types = companion_controls_device_count(&w->ctl);
+   unsigned mapped = companion_controls_mapped_port(&w->ctl);
+   unsigned remap  = companion_controls_remap_port(&w->ctl);
+   char text[NAME_MAX_LENGTH];
+   int m  = CW_S(w, 8);
+   int h  = CW_S(w, 24);
+   int x  = m;
+   int cw = CW_S(w, 90);
+   int lw = CW_S(w, 100);
+   int gap = CW_S(w, 6);
+
+   (void)width;
+   c = cw_body_combo(w, w->ctl_body, IDC_CW_CTL_PORT, x, *y, cw, h);
+   for (i = 0; c && i < MAX_USERS; i++)
    {
-      if (it->iSubItem == 1)
-         snprintf(buf, sizeof(buf), "%g",
-               (double)companion_core_shader_param_current(w->core, i));
+      companion_controls_port_label(i, text, sizeof(text));
+      cw_ctl_add_item(c, text, i, i == w->ctl.user);
+   }
+   x += cw + gap;
+   cw_ctl_ctl(w, "STATIC", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_REMAP_PORT),
+         SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX, 0, IDC_CW_CTL_LABEL,
+         x, *y, lw, h);
+   x += lw;
+   c = cw_body_combo(w, w->ctl_body, IDC_CW_CTL_MAPPED, x, *y, cw, h);
+   if (c)
+   {
+      cw_ctl_add_item(c, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NONE),
+            MAX_USERS, remap == MAX_USERS);
+      for (i = 0; i < MAX_USERS; i++)
+      {
+         companion_controls_port_label(i, text, sizeof(text));
+         cw_ctl_add_item(c, text, i, i == remap);
+      }
+   }
+   x += cw + gap;
+   cw_ctl_ctl(w, "STATIC", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_DEVICE_TYPE),
+         SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX, 0, IDC_CW_CTL_LABEL,
+         x, *y, lw, h);
+   x += lw;
+   c = cw_body_combo(w, w->ctl_body, IDC_CW_CTL_DEVICE, x, *y, CW_S(w, 170), h);
+   if (c)
+   {
+      if (mapped < MAX_USERS)
+         for (n = 0; n < types; n++)
+         {
+            unsigned device;
+            bool current;
+            if (!companion_controls_device(&w->ctl, n, &device, text,
+                     sizeof(text), &current))
+               break;
+            cw_ctl_add_item(c, text, device, current);
+         }
       else
-         snprintf(buf, sizeof(buf), "%g .. %g (step %g)",
-               (double)mn, (double)mx, (double)st);
+      {
+         cw_ctl_add_item(c, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NONE), 0, true);
+         EnableWindow(c, FALSE);
+      }
    }
-   cw_t_into(it->pszText, it->cchTextMax, buf);
+   x += CW_S(w, 170) + gap;
+   if (w->ctl_adc)
+   {
+      cw_ctl_ctl(w, "STATIC", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_ADC_TYPE),
+            SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX, 0, IDC_CW_CTL_LABEL,
+            x, *y, lw + CW_S(w, 20), h);
+      x += lw + CW_S(w, 20);
+      if ((c = cw_body_combo(w, w->ctl_body, IDC_CW_CTL_ADC, x, *y, CW_S(w, 150), h)))
+         cw_ctl_fill_choices(c, w->ctl_adc);
+   }
+   *y += CW_S(w, 34);
 }
 
-/* The edits of a pass in its IDM_CW_PASS_FIRST block, after the
- * filters (0 .. 2) and the scales (3 .. 3 + COMPANION_SHADER_SCALE_MAX) */
-#define CW_PASS_UP     (3 + COMPANION_SHADER_SCALE_MAX + 1)
-#define CW_PASS_DOWN   (CW_PASS_UP + 1)
-#define CW_PASS_REMOVE (CW_PASS_UP + 2)
+static void cw_ctl_build_rows(ui_companion_win32_wimp_t *w, int *y, int width)
+{
+   size_t r, n;
+   char core[NAME_MAX_LENGTH], who[NAME_MAX_LENGTH + 64];
+   char text[COMPANION_CONTROLS_BIND_LEN];
+   HWND c;
+   int m     = CW_S(w, 8);
+   int h     = CW_S(w, 24);
+   int pitch = CW_S(w, 30);
+   int lw    = CW_S(w, 150);
+   int bw    = CW_S(w, 70);
+   int dw    = CW_S(w, 80);
+   int cx    = m + lw + m;
 
-/* Every pass as a submenu of its filter, scale, place and removal,
- * then a pass to add and all to remove; the pick is applied. */
-static void cw_shp_passes(ui_companion_win32_wimp_t *w, HWND owner,
-      HWND anchor)
+   companion_controls_title(&w->ctl, core, sizeof(core), who, sizeof(who));
+   c = cw_ctl_ctl(w, "STATIC", core, SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX
+         | SS_ENDELLIPSIS, 0, IDC_CW_CTL_LABEL, m, *y, lw, h);
+   if (c && w->ctl_bold)
+      SendMessageA(c, WM_SETFONT, (WPARAM)w->ctl_bold, TRUE);
+   c = cw_ctl_ctl(w, "STATIC", who, SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX
+         | SS_ENDELLIPSIS, 0, IDC_CW_CTL_LABEL, cx, *y,
+         width - cx - m - bw - dw - 2 * m, h);
+   if (c && w->ctl_bold)
+      SendMessageA(c, WM_SETFONT, (WPARAM)w->ctl_bold, TRUE);
+   *y += pitch;
+
+   if (companion_controls_kind(&w->ctl) == COMPANION_CONTROLS_NONE)
+   {
+      cw_ctl_ctl(w, "STATIC",
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CONTROLS_NO_MAPPING),
+            SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX, 0, IDC_CW_CTL_LABEL,
+            m, *y, width - 2 * m, h);
+      *y += pitch;
+      return;
+   }
+   n = companion_controls_row_count(&w->ctl);
+   if (n > CW_CTL_ROW_MAX)
+      n = CW_CTL_ROW_MAX;
+   for (r = 0; r < n; r++)
+   {
+      companion_controls_row_t row;
+      int id = IDC_CW_CTL_ROW_FIRST + 3 * (int)r;
+      if (!companion_controls_row(&w->ctl, r, &row))
+         break;
+      cw_ctl_ctl(w, "STATIC", row.label, SS_LEFT | SS_CENTERIMAGE
+            | SS_NOPREFIX | SS_ENDELLIPSIS, 0, IDC_CW_CTL_LABEL,
+            m, *y, lw, h);
+      cw_ctl_bind_text(w, &row, text, sizeof(text));
+      cw_ctl_ctl(w, "BUTTON", text, WS_TABSTOP | BS_PUSHBUTTON, 0, id,
+            cx, *y, width - cx - m - bw - dw - 2 * m, h);
+      cw_ctl_ctl(w, "BUTTON", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CLEAR_SETTING),
+            WS_TABSTOP | BS_PUSHBUTTON, 0, id + 1,
+            width - m - bw - dw - m, *y, bw, h);
+      if (row.has_default)
+         cw_ctl_ctl(w, "BUTTON",
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_BIND_DEFAULT),
+               WS_TABSTOP | BS_PUSHBUTTON, 0, id + 2,
+               width - m - dw, *y, dw, h);
+      *y += pitch;
+   }
+}
+
+/* One settings entry: its description, an editor for what it is, Reset */
+static void cw_ctl_build_setting(ui_companion_win32_wimp_t *w, size_t si,
+      int *y, int width)
+{
+   rarch_setting_t *setting = w->ctl_settings[si];
+   int id    = IDC_CW_CTL_ROW_FIRST + CW_CTL_ID_STEP * (int)si;
+   int m     = CW_S(w, 8);
+   int h     = CW_S(w, 24);
+   int lw    = CW_S(w, 200);
+   int rw    = CW_S(w, 60);
+   int cx    = m + lw + m;
+   int cwid  = width - cx - m - rw - CW_S(w, 4);
+   double min, max, step;
+   unsigned decimals;
+   HWND c;
+   char text[64];
+
+   companion_msetting_range(setting, &min, &max, &step, &decimals);
+   cw_ctl_ctl(w, "STATIC", setting->short_description ?
+         setting->short_description : "", SS_LEFT | SS_CENTERIMAGE
+         | SS_NOPREFIX | SS_ENDELLIPSIS | SS_NOTIFY, 0, IDC_CW_CTL_LABEL,
+         m, *y, lw, h);
+   switch (companion_msetting_kind(setting))
+   {
+      case COMPANION_MSETTING_CHECK:
+         cw_ctl_ctl(w, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, id,
+               cx, *y, cwid, h);
+         break;
+      case COMPANION_MSETTING_COMBO:
+         if ((c = cw_body_combo(w, w->ctl_body, id, cx, *y, cwid, h)))
+            cw_ctl_fill_choices(c, setting);
+         break;
+      case COMPANION_MSETTING_SLIDER:
+         {
+            int ew = CW_S(w, 70);
+            c = cw_ctl_ctl(w, "msctls_trackbar32", "", WS_TABSTOP
+                  | TBS_HORZ | TBS_NOTICKS, 0, id, cx, *y, cwid - ew - CW_S(w, 4), h);
+            if (c)
+               SendMessageA(c, TBM_SETRANGE, TRUE,
+                     MAKELONG(0, cw_ctl_slider_steps(setting)));
+            cw_ctl_ctl(w, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL | ES_RIGHT,
+                  WS_EX_CLIENTEDGE, id + 2, cx + cwid - ew, *y, ew, h);
+         }
+         break;
+      case COMPANION_MSETTING_SPIN:
+         c = cw_ctl_ctl(w, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL | ES_NUMBER
+               | ES_RIGHT, WS_EX_CLIENTEDGE, id, cx, *y, CW_S(w, 90), h);
+         if (c)
+         {
+            HWND ud = cw_ctl_ctl(w, "msctls_updown32", "", UDS_SETBUDDYINT
+                  | UDS_ARROWKEYS | UDS_ALIGNRIGHT | UDS_NOTHOUSANDS, 0,
+                  id + 3, 0, 0, 0, 0);
+            if (ud)
+            {
+               SendMessageA(ud, UDM_SETBUDDY, (WPARAM)c, 0);
+               SendMessageA(ud, UDM_SETRANGE32, (WPARAM)(int)min,
+                     (LPARAM)(max > 2147483647.0 ? 2147483647 : (int)max));
+            }
+         }
+         break;
+      case COMPANION_MSETTING_FLOAT:
+         cw_ctl_ctl(w, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL | ES_RIGHT,
+               WS_EX_CLIENTEDGE, id, cx, *y, CW_S(w, 90), h);
+         break;
+      default:
+         break;
+   }
+   cw_ctl_ctl(w, "BUTTON", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET),
+         WS_TABSTOP | BS_PUSHBUTTON, 0, id + 1, width - m - rw, *y, rw, h);
+   (void)text;
+   cw_ctl_sync_setting(w, si);
+   *y += CW_S(w, 30);
+}
+
+static void cw_ctl_build_settings(ui_companion_win32_wimp_t *w, int *y,
+      int width)
+{
+   static const enum msg_hash_enums titles[3] = {
+      MENU_ENUM_LABEL_VALUE_INPUT_TURBO_FIRE_SETTINGS,
+      MENU_ENUM_LABEL_VALUE_INPUT_HAPTIC_FEEDBACK_SETTINGS,
+      MENU_ENUM_LABEL_VALUE_QT_CONTROLS_ANALOG
+   };
+   int g;
+   int m = CW_S(w, 8);
+   w->ctl_nsettings = 0;
+   for (g = 0; g < 3; g++)
+   {
+      rarch_setting_t *list[COMPANION_CONTROLS_SETTINGS_MAX];
+      size_t i, n = companion_controls_settings(
+            (enum companion_controls_group)g, list, ARRAY_SIZE(list));
+      HWND c;
+      if (!n)
+         continue;
+      c = cw_ctl_ctl(w, "STATIC", msg_hash_to_str(titles[g]), SS_LEFT
+            | SS_CENTERIMAGE | SS_NOPREFIX, 0, IDC_CW_CTL_LABEL,
+            m, *y, width - 2 * m, CW_S(w, 24));
+      if (c && w->ctl_bold)
+         SendMessageA(c, WM_SETFONT, (WPARAM)w->ctl_bold, TRUE);
+      *y += CW_S(w, 28);
+      for (i = 0; i < n && w->ctl_nsettings < CW_CTL_SETTINGS_MAX; i++)
+      {
+         w->ctl_settings[w->ctl_nsettings] = list[i];
+         cw_ctl_build_setting(w, w->ctl_nsettings++, y, width);
+      }
+      *y += CW_S(w, 8);
+   }
+}
+
+static void cw_ctl_build(ui_companion_win32_wimp_t *w)
+{
+   RECT rc;
+   HWND c;
+   char text[PATH_MAX_LENGTH + NAME_MAX_LENGTH];
+   int width, y;
+   int m  = CW_S(w, 8);
+   int h  = CW_S(w, 24);
+   int bw = CW_S(w, 150);
+
+   if (!w->ctl_body)
+      return;
+   GetClientRect(w->ctl_hwnd, &rc);
+   width = rc.right > CW_S(w, 420) ? rc.right : CW_S(w, 420);
+   SendMessageA(w->ctl_body, WM_SETREDRAW, FALSE, 0);
+   if (w->ctl_tips)
+      DestroyWindow(w->ctl_tips);
+   w->ctl_tips = NULL;
+   while ((c = GetWindow(w->ctl_body, GW_CHILD)))
+      DestroyWindow(c);
+   if (!w->ctl_bold)
+   {
+      LOGFONTA lf;
+      if (GetObjectA(GetStockObject(DEFAULT_GUI_FONT), sizeof(lf), &lf))
+      {
+         lf.lfWeight = FW_BOLD;
+         w->ctl_bold = CreateFontIndirectA(&lf);
+      }
+   }
+   w->ctl_adc = companion_controls_adc_setting(&w->ctl);
+   w->ctl_nsettings = 0;
+   y = m;
+
+   if (w->ctl.settings_page)
+   {
+      cw_ctl_ctl(w, "BUTTON", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK),
+            WS_TABSTOP | BS_PUSHBUTTON, 0, IDC_CW_CTL_PAGE,
+            width - m - bw, y, bw, h);
+      y += CW_S(w, 36);
+      cw_ctl_build_settings(w, &y, width);
+   }
+   else
+   {
+      if (companion_core_actions_build(w->core, COMPANION_ACTIONS_REMAPS))
+      {
+         if (cw_opts_file(w, COMPANION_ACTIONS_REMAPS, text, sizeof(text)))
+            cw_ctl_ctl(w, "STATIC", text, SS_LEFT | SS_CENTERIMAGE
+                  | SS_NOPREFIX | SS_ENDELLIPSIS, 0, IDC_CW_CTL_FILE, m, y,
+                  width - 3 * m - 2 * bw, h);
+         cw_ctl_ctl(w, "BUTTON",
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMAP_FILE_MANAGER_LIST),
+               WS_TABSTOP | BS_PUSHBUTTON, 0, IDC_CW_CTL_MANAGE,
+               width - 2 * m - 2 * bw, y, bw, h);
+      }
+      cw_ctl_ctl(w, "BUTTON", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SETTINGS_TAB),
+            WS_TABSTOP | BS_PUSHBUTTON, 0, IDC_CW_CTL_PAGE,
+            width - m - bw, y, bw, h);
+      y += CW_S(w, 36);
+      cw_ctl_build_ports(w, &y, width);
+      cw_ctl_build_rows(w, &y, width);
+   }
+
+   w->ctl_height = y + m;
+   w->ctl_built  = true;
+   companion_controls_mark_built(&w->ctl);
+   cw_ctl_scroll_to(w, w->ctl_scroll);
+   SendMessageA(w->ctl_body, WM_SETREDRAW, TRUE, 0);
+   RedrawWindow(w->ctl_body, NULL, NULL,
+         RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+}
+
+/* The window is shown or activated: the same rows move in place, others
+ * lay it out again */
+static void cw_ctl_refresh(ui_companion_win32_wimp_t *w)
+{
+   if (!w->ctl_body)
+      return;
+   if (!w->ctl_built || (!w->ctl.settings_page && companion_controls_stale(&w->ctl)))
+      cw_ctl_build(w);
+   else
+      cw_ctl_sync(w);
+}
+
+static void cw_ctl_set_number(ui_companion_win32_wimp_t *w, size_t si, HWND ctl,
+      bool slider)
+{
+   rarch_setting_t *setting = w->ctl_settings[si];
+   double min, max, step, v;
+   unsigned decimals;
+   char text[64];
+   int id = IDC_CW_CTL_ROW_FIRST + CW_CTL_ID_STEP * (int)si;
+   if (w->ctl_syncing)
+      return;
+   text[0] = '\0';
+   GetWindowTextA(ctl, text, sizeof(text));
+   if (!text[0])
+      return;
+   companion_msetting_range(setting, &min, &max, &step, &decimals);
+   v = atof(text);
+   if (v < min)
+      v = min;
+   if (v > max)
+      v = max;
+   companion_msetting_set(setting, v);
+   if (slider)
+   {
+      w->ctl_syncing = true;
+      cw_ctl_set_slider(w->ctl_body, id, setting, v);
+      w->ctl_syncing = false;
+   }
+}
+
+static void cw_ctl_command(ui_companion_win32_wimp_t *w, int id, int code,
+      HWND ctl)
+{
+   if (id == IDC_CW_CTL_MANAGE)
+   {
+      cw_actions_popup(w, w->ctl_hwnd, ctl, COMPANION_ACTIONS_REMAPS);
+      cw_ctl_post_build(w);
+      return;
+   }
+   if (id == IDC_CW_CTL_PAGE)
+   {
+      companion_controls_detect_stop(&w->ctl);
+      w->ctl.settings_page = !w->ctl.settings_page;
+      w->ctl_scroll        = 0;
+      cw_ctl_post_build(w);
+      return;
+   }
+   if (id == IDC_CW_CTL_PORT || id == IDC_CW_CTL_MAPPED
+         || id == IDC_CW_CTL_DEVICE || id == IDC_CW_CTL_ADC)
+   {
+      LRESULT sel;
+      unsigned value;
+      if (code != CBN_SELCHANGE
+            || (sel = SendMessageA(ctl, CB_GETCURSEL, 0, 0)) < 0)
+         return;
+      value = (unsigned)SendMessageA(ctl, CB_GETITEMDATA, (WPARAM)sel, 0);
+      companion_controls_detect_stop(&w->ctl);
+      if (id == IDC_CW_CTL_PORT)
+         w->ctl.user = value;
+      else if (id == IDC_CW_CTL_MAPPED)
+         companion_controls_set_remap_port(&w->ctl, value);
+      else if (id == IDC_CW_CTL_DEVICE)
+         companion_controls_set_device(&w->ctl, value);
+      else if (w->ctl_adc)
+         companion_msetting_set(w->ctl_adc, (double)value);
+      cw_ctl_post_build(w);
+      return;
+   }
+   if (id < IDC_CW_CTL_ROW_FIRST)
+      return;
+   if (!w->ctl.settings_page)
+   {
+      companion_controls_row_t row;
+      size_t r = (size_t)(id - IDC_CW_CTL_ROW_FIRST) / 3;
+      if (code != BN_CLICKED || !companion_controls_row(&w->ctl, r, &row))
+         return;
+      switch ((id - IDC_CW_CTL_ROW_FIRST) % 3)
+      {
+         case 0:
+            companion_controls_detect_start(&w->ctl, row.descriptor,
+                  row.keyboard);
+            break;
+         case 1:
+            companion_controls_detect_stop(&w->ctl);
+            companion_controls_clear(&w->ctl, row.descriptor, row.keyboard);
+            break;
+         default:
+            companion_controls_detect_stop(&w->ctl);
+            companion_controls_set_default(&w->ctl, row.descriptor);
+            break;
+      }
+      cw_ctl_refresh(w);
+      return;
+   }
+   {
+      size_t si = (size_t)(id - IDC_CW_CTL_ROW_FIRST) / CW_CTL_ID_STEP;
+      int part  = (id - IDC_CW_CTL_ROW_FIRST) % CW_CTL_ID_STEP;
+      rarch_setting_t *setting;
+      if (si >= w->ctl_nsettings || w->ctl_syncing)
+         return;
+      setting = w->ctl_settings[si];
+      if (part == 1)
+      {
+         if (code == BN_CLICKED)
+         {
+            companion_msetting_reset(setting);
+            cw_ctl_sync_setting(w, si);
+         }
+         return;
+      }
+      switch (companion_msetting_kind(setting))
+      {
+         case COMPANION_MSETTING_CHECK:
+            if (code == BN_CLICKED)
+               companion_msetting_set(setting,
+                     SendMessageA(ctl, BM_GETCHECK, 0, 0) == BST_CHECKED
+                     ? 1.0 : 0.0);
+            break;
+         case COMPANION_MSETTING_COMBO:
+            if (code == CBN_SELCHANGE)
+            {
+               LRESULT sel = SendMessageA(ctl, CB_GETCURSEL, 0, 0);
+               if (sel >= 0)
+                  companion_msetting_set(setting, (double)(unsigned)
+                        SendMessageA(ctl, CB_GETITEMDATA, (WPARAM)sel, 0));
+            }
+            break;
+         case COMPANION_MSETTING_SLIDER:
+            if (code == EN_CHANGE && part == 2)
+               cw_ctl_set_number(w, si, ctl, true);
+            break;
+         default:
+            if (code == EN_CHANGE && part == 0)
+               cw_ctl_set_number(w, si, ctl, false);
+            break;
+      }
+   }
+}
+
+/* A slider moved */
+static void cw_ctl_slide(ui_companion_win32_wimp_t *w, HWND bar)
+{
+   int id = GetDlgCtrlID(bar) - IDC_CW_CTL_ROW_FIRST;
+   size_t si = (size_t)id / CW_CTL_ID_STEP;
+   rarch_setting_t *setting;
+   double min, max, step, v;
+   unsigned decimals;
+   char text[64];
+   HWND edit;
+   if (     w->ctl_syncing || id < 0 || id % CW_CTL_ID_STEP
+         || si >= w->ctl_nsettings)
+      return;
+   setting = w->ctl_settings[si];
+   companion_msetting_range(setting, &min, &max, &step, &decimals);
+   v = min + (double)SendMessageA(bar, TBM_GETPOS, 0, 0) * (max - min)
+      / cw_ctl_slider_steps(setting);
+   companion_msetting_set(setting, v);
+   if ((edit = GetDlgItem(w->ctl_body, GetDlgCtrlID(bar) + 2)))
+   {
+      cw_ctl_number_text(setting, v, text, sizeof(text));
+      w->ctl_syncing = true;
+      cw_set_text(edit, text);
+      w->ctl_syncing = false;
+   }
+}
+
+/* The body the controls sit in: what they report goes on to the window */
+static LRESULT CALLBACK cw_ctl_body_proc(HWND hwnd, UINT msg, WPARAM wparam,
+      LPARAM lparam)
+{
+   ui_companion_win32_wimp_t *w = g_win32_wimp;
+   switch (msg)
+   {
+      case WM_COMMAND:
+      case WM_HSCROLL:
+         if (w && w->ctl_hwnd)
+            return SendMessageA(w->ctl_hwnd, msg, wparam, lparam);
+         break;
+      default:
+         break;
+   }
+   return CwDefWindowProc(hwnd, msg, wparam, lparam);
+}
+
+static LRESULT CALLBACK cw_ctl_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
+      LPARAM lparam)
+{
+   ui_companion_win32_wimp_t *w = g_win32_wimp;
+   switch (msg)
+   {
+      case WM_SHOWWINDOW:
+         if (!wparam)
+         {
+            if (w)
+               companion_controls_detect_stop(&w->ctl);
+            cw_cycle_hidden(w, hwnd);
+         }
+         break;
+      case WM_ACTIVATE:
+         cw_cycle_activate(w, wparam, lparam);
+         if (w && LOWORD(wparam) != WA_INACTIVE && !w->ctl.detecting)
+            cw_ctl_refresh(w);
+         break;
+      case WM_EXITSIZEMOVE:
+         cw_window_persist(w, hwnd, COMPANION_WINDOW_CONTROLS);
+         break;
+      case WM_SIZE:
+         if (w && w->ctl_body && wparam != SIZE_MINIMIZED)
+         {
+            w->ctl_built = false;
+            cw_ctl_refresh(w);
+         }
+         return 0;
+      case CW_WM_CONTROLS:
+         if (w)
+            cw_ctl_refresh(w);
+         return 0;
+      case WM_VSCROLL:
+      case WM_MOUSEWHEEL:
+         if (w && w->ctl_body)
+            cw_ctl_scroll_to(w, cw_body_scroll_msg(w, hwnd, w->ctl_height,
+                     w->ctl_scroll, msg, wparam));
+         return 0;
+      case WM_HSCROLL:
+         if (w && lparam)
+            cw_ctl_slide(w, (HWND)lparam);
+         return 0;
+      case WM_CLOSE:
+         ShowWindow(hwnd, SW_HIDE);
+         return 0;
+      case WM_COMMAND:
+         if (!w)
+            break;
+         if (LOWORD(wparam) == IDCANCEL)
+         {
+            ShowWindow(hwnd, SW_HIDE);
+            return 0;
+         }
+         cw_ctl_command(w, LOWORD(wparam), HIWORD(wparam), (HWND)lparam);
+         return 0;
+   }
+   return CwDefWindowProc(hwnd, msg, wparam, lparam);
+}
+
+static void cw_ctl_show(ui_companion_win32_wimp_t *w)
+{
+   if (!w->ctl_hwnd)
+   {
+      HINSTANCE inst = GetModuleHandleA(NULL);
+      WNDCLASSA wc;
+      memset(&wc, 0, sizeof(wc));
+      wc.lpfnWndProc   = cw_ctl_wndproc;
+      wc.hInstance     = inst;
+      wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
+      wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+      wc.lpszClassName = COMPANION_WIN32_CTL_CLASS;
+      cw_register_class(&wc);
+      wc.lpfnWndProc   = cw_ctl_body_proc;
+      wc.lpszClassName = COMPANION_WIN32_CTL_BODY_CLASS;
+      cw_register_class(&wc);
+      w->ctl_hwnd = cw_create(WS_EX_TOOLWINDOW, COMPANION_WIN32_CTL_CLASS,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INPUT_REMAPPING_OPTIONS),
+            WS_OVERLAPPEDWINDOW | WS_VSCROLL, CW_USEDEFAULT, CW_USEDEFAULT,
+            CW_S(w, 760), CW_S(w, 520), w->hwnd, NULL, inst, NULL);
+      if (!w->ctl_hwnd)
+         return;
+      w->ctl_body = cw_create(0, COMPANION_WIN32_CTL_BODY_CLASS, "",
+            WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 0, 0,
+            w->ctl_hwnd, NULL, inst, NULL);
+      companion_controls_init(&w->ctl);
+      cw_window_restore(w, w->ctl_hwnd, COMPANION_WINDOW_CONTROLS);
+      w->ctl_built = false;
+   }
+   cw_ctl_refresh(w);
+   cw_quick_menu_opacity(w->ctl_hwnd, companion_core_quick_menu_opacity());
+   ShowWindow(w->ctl_hwnd, SW_SHOW);
+   SetForegroundWindow(w->ctl_hwnd);
+}
+
+/* --- Shader Options window (Qt's Shader Options dialog) ----------------
+ * The shader settings and the simulated input resolution on top, the
+ * Load, Save, Remove Passes and Apply buttons, then a group per pass:
+ * its filter, scale and place, and its parameters, each a check box or
+ * a slider with its value, and Reset. A parameter with an empty range is
+ * a heading. What each shows and does is companion_core's shader
+ * functions; this draws it in a scrolled body, laid out again when the
+ * passes or parameters change and synced in place when only values do. */
+
+#define CW_SHP_ID_STEP 4 /* ids per parameter or pass */
+
+static HWND cw_shp_ctl(ui_companion_win32_wimp_t *w, const char *cls,
+      const char *text, DWORD style, DWORD ex_style, int id,
+      int x, int y, int cx, int cy)
+{
+   return cw_body_ctl(w->shp_body, cls, text, style, ex_style, id,
+         x, y, cx, cy);
+}
+
+static void cw_shp_scroll_to(ui_companion_win32_wimp_t *w, int pos)
+{
+   w->shp_scroll = cw_body_scroll_to(w->shp_hwnd, w->shp_body,
+         w->shp_height, pos);
+}
+
+/* Look at the shader again, soon: it is being changed */
+static void cw_shp_post_refresh(ui_companion_win32_wimp_t *w)
+{
+   if (w->shp_hwnd)
+      PostMessageA(w->shp_hwnd, CW_WM_SHADERS, 0, 0);
+}
+
+/* The digits after the point a step takes */
+static int cw_shp_decimals(float step)
+{
+   int d;
+   double scaled = step < 0.0f ? -step : step;
+   if (scaled == 0.0)
+      return 2;
+   for (d = 0; d < 6; d++, scaled *= 10.0)
+   {
+      double r = scaled - (double)(long)(scaled + 0.5);
+      if (r < 0.001 && r > -0.001)
+         break;
+   }
+   return d;
+}
+
+static void cw_shp_value_text(ui_companion_win32_wimp_t *w, size_t i,
+      char *s, size_t len)
+{
+   float min, max, step;
+   int decimals = 0;
+   if (     companion_core_shader_param_kind(w->core, i)
+         != COMPANION_SHADER_PARAM_INT
+         && companion_core_shader_param_range(w->core, i, &min, &max, &step,
+            NULL))
+      decimals = cw_shp_decimals(step);
+   snprintf(s, len, "%.*f", decimals,
+         (double)companion_core_shader_param_current(w->core, i));
+}
+
+/* A parameter's value in its controls, without a layout */
+static void cw_shp_sync_param(ui_companion_win32_wimp_t *w, size_t i)
+{
+   int id = IDC_CW_SHP_PARAM_FIRST + CW_SHP_ID_STEP * (int)i;
+   HWND c = GetDlgItem(w->shp_body, id);
+   enum companion_shader_param_kind kind =
+      companion_core_shader_param_kind(w->core, i);
+   char text[64];
+   if (!c || kind == COMPANION_SHADER_PARAM_HEADING)
+      return;
+   w->shp_syncing = true;
+   if (kind == COMPANION_SHADER_PARAM_CHECK)
+   {
+      float min, max, step;
+      companion_core_shader_param_range(w->core, i, &min, &max, &step, NULL);
+      SendMessageA(c, BM_SETCHECK, companion_core_shader_param_current(
+               w->core, i) == max ? BST_CHECKED : BST_UNCHECKED, 0);
+   }
+   else
+   {
+      SendMessageA(c, TBM_SETPOS, TRUE,
+            (LPARAM)companion_core_shader_param_slider(w->core, i));
+      if ((c = GetDlgItem(w->shp_body, id + 2)))
+      {
+         cw_shp_value_text(w, i, text, sizeof(text));
+         cw_set_text(c, text);
+      }
+   }
+   w->shp_syncing = false;
+}
+
+/* The shader settings, and the controls each one enables */
+static void cw_shp_sync_top(ui_companion_win32_wimp_t *w)
+{
+   static const int sim_ids[] = {
+      IDC_CW_SHP_SIM_W, IDC_CW_SHP_SIM_H, IDC_CW_SHP_SIM_RESET,
+      IDC_CW_SHP_SIM_SET
+   };
+   size_t k;
+   HWND c;
+   bool on  = w->shp_top[0]
+      && companion_msetting_get(w->shp_top[0]) != 0.0;
+   bool sim = w->shp_top[CW_SHP_TOP_MAX - 1]
+      && companion_msetting_get(w->shp_top[CW_SHP_TOP_MAX - 1]) != 0.0;
+   w->shp_syncing = true;
+   for (k = 0; k < CW_SHP_TOP_MAX; k++)
+   {
+      c = GetDlgItem(w->shp_body, IDC_CW_SHP_TOP_FIRST + (int)k);
+      if (!c || !w->shp_top[k])
+         continue;
+      SendMessageA(c, BM_SETCHECK, companion_msetting_get(w->shp_top[k])
+            != 0.0 ? BST_CHECKED : BST_UNCHECKED, 0);
+      if (k && k < CW_SHP_TOP_MAX - 1)
+         EnableWindow(c, on);
+   }
+   for (k = 0; k < ARRAY_SIZE(sim_ids); k++)
+      if ((c = GetDlgItem(w->shp_body, sim_ids[k])))
+         EnableWindow(c, sim);
+   w->shp_syncing = false;
+}
+
+/* Every value as the shader has it now */
+static void cw_shp_sync(ui_companion_win32_wimp_t *w)
 {
    size_t i, n;
+   if (!w->shp_body)
+      return;
+   cw_shp_sync_top(w);
+   n = companion_core_shader_param_count(w->core);
+   for (i = 0; i < n && i < CW_SHP_PARAM_MAX; i++)
+      cw_shp_sync_param(w, i);
+   n = companion_core_shader_pass_count(w->core);
+   w->shp_syncing = true;
+   for (i = 0; i < n && i < CW_SHP_PASS_MAX; i++)
+   {
+      companion_shader_pass_t pass;
+      int id = IDC_CW_SHP_PASS_FIRST + CW_SHP_ID_STEP * (int)i;
+      HWND c;
+      if (!companion_core_shader_pass(w->core, i, &pass))
+         continue;
+      if ((c = GetDlgItem(w->shp_body, id)))
+         SendMessageA(c, CB_SETCURSEL, (WPARAM)pass.filter, 0);
+      if ((c = GetDlgItem(w->shp_body, id + 1)))
+         SendMessageA(c, CB_SETCURSEL, (WPARAM)pass.scale, 0);
+   }
+   w->shp_syncing = false;
+}
+
+/* The shader settings and the simulated resolution, in two groups that
+ * each have their check box on the frame, as Qt's checkable group boxes */
+static void cw_shp_build_top(ui_companion_win32_wimp_t *w, int *y, int width)
+{
+   static const enum msg_hash_enums top[CW_SHP_TOP_MAX] = {
+      MENU_ENUM_LABEL_VIDEO_SHADERS_ENABLE,
+      MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_REFERENCE,
+      MENU_ENUM_LABEL_SHADER_WATCH_FOR_CHANGES,
+      MENU_ENUM_LABEL_VIDEO_SHADER_REMEMBER_LAST_DIR,
+      MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES
+   };
+   size_t k;
+   int m     = CW_S(w, 8);
+   int h     = CW_S(w, 22);
+   int step  = CW_S(w, 26);
+   int colw  = (width - 3 * m) / 2;
+   int gh    = CW_S(w, 30) + 3 * step + CW_S(w, 6);
+   int rx    = 2 * m + colw;
+   rarch_setting_t *wset, *hset;
+
+   for (k = 0; k < CW_SHP_TOP_MAX; k++)
+      w->shp_top[k] = companion_msetting_find(top[k]);
+   wset = companion_msetting_find(
+         MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_WIDTH);
+   hset = companion_msetting_find(
+         MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_HEIGHT);
+   if (!w->shp_top[0])
+      return;
+
+   cw_shp_ctl(w, "BUTTON", "", BS_GROUPBOX | WS_CLIPSIBLINGS, 0,
+         IDC_CW_SHP_LABEL, m, *y, colw, gh);
+   for (k = 0; k < CW_SHP_TOP_MAX - 1; k++)
+   {
+      if (!w->shp_top[k])
+         continue;
+      cw_shp_ctl(w, "BUTTON", w->shp_top[k]->short_description
+            ? w->shp_top[k]->short_description : "",
+            WS_TABSTOP | BS_AUTOCHECKBOX, 0, IDC_CW_SHP_TOP_FIRST + (int)k,
+            m + CW_S(w, 8), *y + (k ? CW_S(w, 24) + (int)(k - 1) * step : 0),
+            colw - CW_S(w, 16), h);
+   }
+
+   if (w->shp_top[CW_SHP_TOP_MAX - 1] && wset && hset)
+   {
+      int lw  = CW_S(w, 100);
+      int bw  = CW_S(w, 56);
+      int ex  = rx + CW_S(w, 8) + lw;
+      int ew  = rx + colw - CW_S(w, 8) - bw - CW_S(w, 4) - ex;
+      cw_shp_ctl(w, "BUTTON", "", BS_GROUPBOX | WS_CLIPSIBLINGS, 0,
+            IDC_CW_SHP_LABEL, rx, *y, colw, gh);
+      cw_shp_ctl(w, "BUTTON", w->shp_top[CW_SHP_TOP_MAX - 1]->short_description
+            ? w->shp_top[CW_SHP_TOP_MAX - 1]->short_description : "",
+            WS_TABSTOP | BS_AUTOCHECKBOX, 0,
+            IDC_CW_SHP_TOP_FIRST + CW_SHP_TOP_MAX - 1,
+            rx + CW_S(w, 8), *y, colw - CW_S(w, 16), h);
+      cw_shp_ctl(w, "STATIC", wset->short_description ? wset->short_description
+            : "", SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS, 0,
+            IDC_CW_SHP_LABEL, rx + CW_S(w, 8), *y + CW_S(w, 24), lw, h);
+      cw_shp_ctl(w, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL | ES_NUMBER
+            | ES_RIGHT, WS_EX_CLIENTEDGE, IDC_CW_SHP_SIM_W, ex,
+            *y + CW_S(w, 24), ew, h);
+      cw_shp_ctl(w, "BUTTON", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET),
+            WS_TABSTOP | BS_PUSHBUTTON, 0, IDC_CW_SHP_SIM_RESET,
+            rx + colw - CW_S(w, 8) - bw, *y + CW_S(w, 24), bw, h);
+      cw_shp_ctl(w, "STATIC", hset->short_description ? hset->short_description
+            : "", SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS, 0,
+            IDC_CW_SHP_LABEL, rx + CW_S(w, 8), *y + CW_S(w, 24) + step, lw, h);
+      cw_shp_ctl(w, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL | ES_NUMBER
+            | ES_RIGHT, WS_EX_CLIENTEDGE, IDC_CW_SHP_SIM_H, ex,
+            *y + CW_S(w, 24) + step, ew, h);
+      cw_shp_ctl(w, "BUTTON", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_SET),
+            WS_TABSTOP | BS_PUSHBUTTON, 0, IDC_CW_SHP_SIM_SET,
+            rx + colw - CW_S(w, 8) - bw, *y + CW_S(w, 24) + step, bw, h);
+      {
+         unsigned dims = companion_core_shader_sim_res(w->core,
+               COMPANION_SIM_RES_CURRENT);
+         char text[16];
+         snprintf(text, sizeof(text), "%u", (unsigned)VIDEO_SCALE_W(dims));
+         cw_set_text(GetDlgItem(w->shp_body, IDC_CW_SHP_SIM_W), text);
+         snprintf(text, sizeof(text), "%u", (unsigned)VIDEO_SCALE_H(dims));
+         cw_set_text(GetDlgItem(w->shp_body, IDC_CW_SHP_SIM_H), text);
+      }
+   }
+   *y += gh + m;
+}
+
+/* The row of a parameter inside a pass's group, from x0 to x1 */
+static void cw_shp_build_param(ui_companion_win32_wimp_t *w, size_t j,
+      int *y, int x0, int x1)
+{
+   enum companion_shader_param_kind kind =
+      companion_core_shader_param_kind(w->core, j);
+   int id   = IDC_CW_SHP_PARAM_FIRST + CW_SHP_ID_STEP * (int)j;
+   int h    = CW_S(w, 24);
+   int rw   = CW_S(w, 60);
+   int ew   = CW_S(w, 70);
+   int lw   = (x1 - x0) * 2 / 5;
+   int cx   = x0 + lw + CW_S(w, 8);
+   int cwid = x1 - rw - CW_S(w, 8) - cx;
+   const char *desc = companion_core_shader_param_desc(w->core, j);
+   HWND c;
+
+   if (kind == COMPANION_SHADER_PARAM_NONE || !desc)
+      return;
+   if (kind == COMPANION_SHADER_PARAM_HEADING)
+   {
+      c = cw_shp_ctl(w, "STATIC", desc, SS_LEFT | SS_CENTERIMAGE
+            | SS_NOPREFIX | SS_ENDELLIPSIS, 0, IDC_CW_SHP_LABEL,
+            x0, *y, x1 - x0, h);
+      if (c && w->shp_bold)
+         SendMessageA(c, WM_SETFONT, (WPARAM)w->shp_bold, TRUE);
+      cw_shp_ctl(w, "STATIC", "", SS_ETCHEDHORZ, 0, IDC_CW_SHP_LABEL,
+            x0, *y + h, x1 - x0, 2);
+      *y += CW_S(w, 32);
+      return;
+   }
+   cw_shp_ctl(w, "STATIC", desc, SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX
+         | SS_ENDELLIPSIS, 0, IDC_CW_SHP_LABEL, x0, *y, lw, h);
+   if (kind == COMPANION_SHADER_PARAM_CHECK)
+      cw_shp_ctl(w, "BUTTON", "", WS_TABSTOP | BS_AUTOCHECKBOX, 0, id,
+            cx, *y, cwid, h);
+   else
+   {
+      c = cw_shp_ctl(w, "msctls_trackbar32", "", WS_TABSTOP | TBS_HORZ
+            | TBS_NOTICKS, 0, id, cx, *y, cwid - ew - CW_S(w, 4), h);
+      if (c)
+         SendMessageA(c, TBM_SETRANGE, TRUE,
+               MAKELONG(0, COMPANION_SHADER_SLIDER_MAX));
+      cw_shp_ctl(w, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL | ES_RIGHT,
+            WS_EX_CLIENTEDGE, id + 2, cx + cwid - ew, *y, ew, h);
+   }
+   cw_shp_ctl(w, "BUTTON", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET),
+         WS_TABSTOP | BS_PUSHBUTTON, 0, id + 1, x1 - rw, *y, rw, h);
+   cw_shp_sync_param(w, j);
+   *y += CW_S(w, 30);
+}
+
+/* A pass's group: its filter and scale (right aligned, with the moves)
+ * and the parameters it declares. Its box is made first, under them. */
+static void cw_shp_build_pass(ui_companion_win32_wimp_t *w, size_t i,
+      size_t passes, size_t params, int *y, int width)
+{
+   companion_shader_pass_t pass;
+   char name[NAME_MAX_LENGTH], text[NAME_MAX_LENGTH];
    unsigned k;
+   size_t j;
+   HWND box, c;
+   int m   = CW_S(w, 8);
+   int h   = CW_S(w, 24);
+   int x0  = m + CW_S(w, 10);
+   int x1  = width - m - CW_S(w, 10);
+   int top = *y;
+   int id  = IDC_CW_SHP_PASS_FIRST + CW_SHP_ID_STEP * (int)i;
+   int x   = x1;
+   int bw  = CW_S(w, 44);
+   int lw  = CW_S(w, 50);
+
+   if (!companion_core_shader_pass(w->core, i, &pass))
+      return;
+   companion_core_shader_pass_name(w->core, i, name, sizeof(name));
+   if (!name[0] || !pass.path || !pass.path[0])
+      return;
+
+   box = cw_shp_ctl(w, "BUTTON", name, BS_GROUPBOX | WS_CLIPSIBLINGS, 0,
+         IDC_CW_SHP_LABEL, m, top, width - 2 * m, 0);
+   *y += CW_S(w, 22);
+
+   x -= bw;
+   c  = cw_shp_ctl(w, "BUTTON", "Down", WS_TABSTOP | BS_PUSHBUTTON, 0,
+         id + 3, x, *y, bw, h);
+   if (c)
+      EnableWindow(c, i + 1 < passes);
+   x -= bw + CW_S(w, 4);
+   c  = cw_shp_ctl(w, "BUTTON", "Up", WS_TABSTOP | BS_PUSHBUTTON, 0,
+         id + 2, x, *y, bw, h);
+   if (c)
+      EnableWindow(c, i > 0);
+   x -= CW_S(w, 16) + CW_S(w, 90);
+   c  = cw_body_combo(w, w->shp_body, id + 1, x, *y, CW_S(w, 90), h);
+   for (k = 0; c && k <= COMPANION_SHADER_SCALE_MAX; k++)
+   {
+      if (k)
+         snprintf(text, sizeof(text), "%ux", k);
+      else
+         strlcpy(text, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DONT_CARE),
+               sizeof(text));
+      cw_ctl_add_item(c, text, k, k == pass.scale);
+   }
+   x -= lw;
+   snprintf(text, sizeof(text), "%s:", msg_hash_to_str(
+            MENU_ENUM_LABEL_VALUE_SCALE));
+   cw_shp_ctl(w, "STATIC", text, SS_RIGHT | SS_CENTERIMAGE | SS_NOPREFIX,
+         0, IDC_CW_SHP_LABEL, x, *y, lw - CW_S(w, 4), h);
+   x -= CW_S(w, 8) + CW_S(w, 110);
+   c  = cw_body_combo(w, w->shp_body, id, x, *y, CW_S(w, 110), h);
+   for (k = 0; c && companion_core_shader_filter_label(k); k++)
+      cw_ctl_add_item(c, companion_core_shader_filter_label(k), k,
+            k == pass.filter);
+   x -= lw;
+   snprintf(text, sizeof(text), "%s:", msg_hash_to_str(
+            MENU_ENUM_LABEL_VALUE_FILTER));
+   cw_shp_ctl(w, "STATIC", text, SS_RIGHT | SS_CENTERIMAGE | SS_NOPREFIX,
+         0, IDC_CW_SHP_LABEL, x, *y, lw - CW_S(w, 4), h);
+   *y += CW_S(w, 32);
+
+   for (j = 0; j < params && j < CW_SHP_PARAM_MAX; j++)
+      if (companion_core_shader_param_pass(w->core, j) == (int)i)
+         cw_shp_build_param(w, j, y, x0, x1);
+
+   *y += CW_S(w, 6);
+   if (box)
+      MoveWindow(box, m, top, width - 2 * m, *y - top, TRUE);
+   if (i < CW_SHP_PASS_MAX)
+   {
+      w->shp_group[i].left   = m;
+      w->shp_group[i].top    = top;
+      w->shp_group[i].right  = width - m;
+      w->shp_group[i].bottom = *y;
+   }
+   *y += m;
+}
+
+static void cw_shp_build(ui_companion_win32_wimp_t *w)
+{
    RECT rc;
+   HWND c;
+   char title[PATH_MAX_LENGTH + NAME_MAX_LENGTH];
+   size_t i, passes, params;
+   bool any = false;
+   int width, y;
+   int m  = CW_S(w, 8);
+   int h  = CW_S(w, 26);
+   int bw = CW_S(w, 110);
+
+   if (!w->shp_body)
+      return;
+   GetClientRect(w->shp_hwnd, &rc);
+   width = rc.right > CW_S(w, 420) ? rc.right : CW_S(w, 420);
+   SendMessageA(w->shp_body, WM_SETREDRAW, FALSE, 0);
+   while ((c = GetWindow(w->shp_body, GW_CHILD)))
+      DestroyWindow(c);
+   if (!w->shp_bold)
+   {
+      LOGFONTA lf;
+      if (GetObjectA(GetStockObject(DEFAULT_GUI_FONT), sizeof(lf), &lf))
+      {
+         lf.lfWeight = FW_BOLD;
+         w->shp_bold = CreateFontIndirectA(&lf);
+      }
+   }
+   memset(w->shp_group, 0, sizeof(w->shp_group));
+   companion_core_shader_title(w->core, title, sizeof(title));
+   cw_set_text(w->shp_hwnd, title);
+   y = m;
+
+   cw_shp_build_top(w, &y, width);
+   cw_shp_ctl(w, "BUTTON", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_LOAD),
+         WS_TABSTOP | BS_PUSHBUTTON, 0, IDC_CW_SHP_LOAD, m, y, bw, h);
+   cw_shp_ctl(w, "BUTTON", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_SAVE),
+         WS_TABSTOP | BS_PUSHBUTTON, 0, IDC_CW_SHP_SAVE,
+         2 * m + bw, y, bw, h);
+   cw_shp_ctl(w, "BUTTON", msg_hash_to_str(
+            MENU_ENUM_LABEL_VALUE_QT_REMOVE_PASSES),
+         WS_TABSTOP | BS_PUSHBUTTON, 0, IDC_CW_SHP_REMOVE,
+         3 * m + 2 * bw, y, bw + CW_S(w, 20), h);
+   cw_shp_ctl(w, "BUTTON", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_APPLY),
+         WS_TABSTOP | BS_PUSHBUTTON, 0, IDC_CW_SHP_APPLY,
+         4 * m + 3 * bw + CW_S(w, 20), y, bw, h);
+   y += h + m;
+
+   passes = companion_core_shader_pass_count(w->core);
+   params = companion_core_shader_param_count(w->core);
+   for (i = 0; i < passes && i < CW_SHP_PASS_MAX; i++)
+   {
+      int before = y;
+      cw_shp_build_pass(w, i, passes, params, &y, width);
+      any = any || y != before;
+   }
+   if (!any)
+   {
+      cw_shp_ctl(w, "STATIC", msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_QT_SHADER_NO_PASSES), SS_CENTER
+            | SS_NOPREFIX, 0, IDC_CW_SHP_LABEL, m, y + m, width - 2 * m, h);
+      y += h + 2 * m;
+   }
+
+   w->shp_height    = y;
+   w->shp_built     = true;
+   w->shp_structure = companion_core_shader_structure(w->core);
+   cw_shp_sync_top(w);
+   cw_shp_scroll_to(w, w->shp_scroll);
+   SendMessageA(w->shp_body, WM_SETREDRAW, TRUE, 0);
+   RedrawWindow(w->shp_body, NULL, NULL,
+         RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+}
+
+/* The window is shown or activated: the same layout takes the values in
+ * place, another is laid out again */
+static void cw_shp_refresh(ui_companion_win32_wimp_t *w)
+{
+   if (!w->shp_body)
+      return;
+   if (!w->shp_built
+         || w->shp_structure != companion_core_shader_structure(w->core))
+      cw_shp_build(w);
+   else
+      cw_shp_sync(w);
+}
+
+/* A file to load as a preset or add as a pass, picked where the menu
+ * last did */
+static bool cw_shp_pick(ui_companion_win32_wimp_t *w, bool pass,
+      char *path, size_t len)
+{
+   char dir[PATH_MAX_LENGTH], exts[32], pattern[64], filter[132];
+   char *p;
+   size_t _len;
+   companion_core_shader_preset_browse(w->core, pass, dir, sizeof(dir),
+         exts, sizeof(exts));
+   /* "cgp slangp" -> "*.cgp;*.slangp" */
+   _len = strlcpy(pattern, "*.", sizeof(pattern));
+   for (p = exts; *p && _len + 4 < sizeof(pattern); p++)
+   {
+      if (*p == ' ')
+         _len += strlcpy(pattern + _len, ";*.", sizeof(pattern) - _len);
+      else
+         pattern[_len++] = *p;
+   }
+   pattern[_len] = '\0';
+   cw_filter(filter, sizeof(filter), pattern);
+   return cw_open_file(w->shp_hwnd, filter, msg_hash_to_str(pass
+            ? MENU_ENUM_LABEL_VALUE_QT_SHADER_ADD_PASS
+            : MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET),
+         dir, false, OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST
+         | OFN_HIDEREADONLY, path, len);
+}
+
+/* A menu under a button: the pick, or 0 */
+static int cw_shp_menu(ui_companion_win32_wimp_t *w, HMENU menu, HWND anchor)
+{
+   RECT rc;
+   int cmd;
+   GetWindowRect(anchor, &rc);
+   cmd = (int)TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_TOPALIGN
+         | TPM_RETURNCMD | TPM_RIGHTBUTTON, rc.left, rc.bottom, 0,
+         w->shp_hwnd, NULL);
+   DestroyMenu(menu);
+   return cmd;
+}
+
+/* The three ways to load a preset, and a pass to add */
+static void cw_shp_load(ui_companion_win32_wimp_t *w, HWND anchor)
+{
+   static const enum msg_hash_enums loads[3] = {
+      MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET,
+      MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_PREPEND,
+      MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_APPEND
+   };
+   char text[NAME_MAX_LENGTH], path[PATH_MAX_LENGTH];
+   unsigned k;
    int cmd;
    HMENU menu = CreatePopupMenu();
    if (!menu)
       return;
-   n = companion_core_shader_pass_count(w->core);
-   for (i = 0; i < n && i < 64; i++)
+   for (k = 0; k < ARRAY_SIZE(loads); k++)
    {
-      companion_shader_pass_t pass;
-      UINT base  = (UINT)(IDM_CW_PASS_FIRST + i * 16);
-      HMENU sub  = CreatePopupMenu();
-      char text[NAME_MAX_LENGTH];
-      if (!sub || !companion_core_shader_pass(w->core, i, &pass))
-      {
-         if (sub)
-            DestroyMenu(sub);
-         continue;
-      }
-      for (k = 0; companion_core_shader_filter_label(k); k++)
-         cw_append_menu(sub, MF_STRING | (k == pass.filter ? MF_CHECKED : 0),
-               base + k, companion_core_shader_filter_label(k));
-      cw_append_menu(sub, MF_SEPARATOR, 0, NULL);
-      for (k = 0; k <= COMPANION_SHADER_SCALE_MAX; k++)
-      {
-         if (k)
-            snprintf(text, sizeof(text), "%ux", k);
-         else
-            strlcpy(text, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DONT_CARE),
-                  sizeof(text));
-         cw_append_menu(sub, MF_STRING | (k == pass.scale ? MF_CHECKED : 0),
-               base + 3 + k, text);
-      }
-      cw_append_menu(sub, MF_SEPARATOR, 0, NULL);
-      cw_append_menu(sub, MF_STRING | (i ? 0 : MF_GRAYED),
-            base + CW_PASS_UP, "Move Up");
-      cw_append_menu(sub, MF_STRING | (i + 1 < n ? 0 : MF_GRAYED),
-            base + CW_PASS_DOWN, "Move Down");
-      cw_append_menu(sub, MF_STRING, base + CW_PASS_REMOVE,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_REMOVE));
-      snprintf(text, sizeof(text), "%u: %s", (unsigned)(i + 1),
-            path_basename(pass.path));
-      cw_append_menu(menu, MF_POPUP, (UINT_PTR_COMPAT)sub, text);
+      snprintf(text, sizeof(text), "%s...", msg_hash_to_str(loads[k]));
+      cw_append_menu(menu, MF_STRING, IDM_CW_PRESET_LOAD_FIRST + k, text);
    }
-   if (n)
-      cw_append_menu(menu, MF_SEPARATOR, 0, NULL);
    cw_append_menu(menu, MF_STRING, IDM_CW_PASS_ADD,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_SHADER_ADD_PASS));
-   cw_append_menu(menu, MF_STRING | (n ? 0 : MF_GRAYED), IDM_CW_PASS_CLEAR,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_SHADER_CLEAR_ALL_PASSES));
-   GetWindowRect(anchor, &rc);
-   cmd = (int)TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_BOTTOMALIGN
-         | TPM_RETURNCMD | TPM_RIGHTBUTTON, rc.left, rc.top, 0, owner, NULL);
-   DestroyMenu(menu); /* and the submenus with it */
+   cmd = cw_shp_menu(w, menu, anchor);
+   if (cmd >= IDM_CW_PRESET_LOAD_FIRST && cmd <= IDM_CW_PRESET_LOAD_LAST)
+   {
+      if (cw_shp_pick(w, false, path, sizeof(path)))
+         companion_core_shader_preset_load(w->core, path,
+               (enum companion_shader_load)(cmd - IDM_CW_PRESET_LOAD_FIRST));
+   }
+   else if (cmd == IDM_CW_PASS_ADD && cw_shp_pick(w, true, path, sizeof(path)))
+      companion_core_shader_pass_add(w->core, path);
+}
 
+/* A pass to remove, or all */
+static void cw_shp_remove(ui_companion_win32_wimp_t *w, HWND anchor)
+{
+   char name[NAME_MAX_LENGTH];
+   size_t i;
+   int cmd;
+   size_t n   = companion_core_shader_pass_count(w->core);
+   HMENU menu = CreatePopupMenu();
+   if (!menu)
+      return;
+   for (i = 0; i < n && i < CW_SHP_PASS_MAX; i++)
+   {
+      companion_core_shader_pass_name(w->core, i, name, sizeof(name));
+      if (!name[0])
+         snprintf(name, sizeof(name), "%u", (unsigned)(i + 1));
+      cw_append_menu(menu, MF_STRING, (UINT)(IDM_CW_PASS_FIRST + i), name);
+   }
+   cw_append_menu(menu, MF_STRING, IDM_CW_PASS_CLEAR,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_SHADER_CLEAR_ALL_PASSES));
+   cmd = cw_shp_menu(w, menu, anchor);
    if (cmd == IDM_CW_PASS_CLEAR)
       companion_core_shader_pass_remove(w->core, (size_t)-1);
-   else if (cmd == IDM_CW_PASS_ADD)
-   {
-      char dir[PATH_MAX_LENGTH], exts[32], pattern[64], filter[132];
-      char path[PATH_MAX_LENGTH];
-      char *p;
-      size_t _len;
-      companion_core_shader_preset_browse(w->core, true, dir, sizeof(dir),
-            exts, sizeof(exts));
-      _len = strlcpy(pattern, "*.", sizeof(pattern));
-      for (p = exts; *p && _len + 4 < sizeof(pattern); p++)
-      {
-         if (*p == ' ')
-            _len += strlcpy(pattern + _len, ";*.", sizeof(pattern) - _len);
-         else
-            pattern[_len++] = *p;
-      }
-      pattern[_len] = '\0';
-      cw_filter(filter, sizeof(filter), pattern);
-      if (cw_open_file(owner, filter,
-               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_SHADER_ADD_PASS),
-               dir, false, OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST
-               | OFN_HIDEREADONLY, path, sizeof(path)))
-         companion_core_shader_pass_add(w->core, path);
-   }
    else if (cmd >= IDM_CW_PASS_FIRST && cmd <= IDM_CW_PASS_LAST)
+      companion_core_shader_pass_remove(w->core,
+            (size_t)(cmd - IDM_CW_PASS_FIRST));
+}
+
+/* Right-click on a pass's group: reset it, or all passes */
+static void cw_shp_context(ui_companion_win32_wimp_t *w, POINT screen)
+{
+   size_t i;
+   int cmd, pass = -1;
+   POINT pt   = screen;
+   HMENU menu = CreatePopupMenu();
+   ScreenToClient(w->shp_body, &pt);
+   for (i = 0; i < CW_SHP_PASS_MAX; i++)
+      if (PtInRect(&w->shp_group[i], pt))
+         pass = (int)i;
+   if (pass < 0 || !menu)
    {
-      companion_shader_pass_t pass;
-      size_t i2 = (size_t)(cmd - IDM_CW_PASS_FIRST) / 16;
-      unsigned k2 = (unsigned)(cmd - IDM_CW_PASS_FIRST) % 16;
-      if (!companion_core_shader_pass(w->core, i2, &pass))
-         return;
-      if (k2 < 3)
-         companion_core_shader_pass_set(w->core, i2, k2, pass.scale);
-      else if (k2 < CW_PASS_UP)
-         companion_core_shader_pass_set(w->core, i2, pass.filter, k2 - 3);
-      else if (k2 == CW_PASS_UP || k2 == CW_PASS_DOWN)
-         companion_core_shader_pass_move(w->core, i2, k2 == CW_PASS_UP);
-      else if (k2 == CW_PASS_REMOVE)
-         companion_core_shader_pass_remove(w->core, i2);
+      if (menu)
+         DestroyMenu(menu);
+      return;
+   }
+   cw_append_menu(menu, MF_STRING, IDM_CW_SHP_RESET_PASS,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET_PASS));
+   cw_append_menu(menu, MF_STRING, IDM_CW_SHP_RESET_ALL,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET_ALL_PASSES));
+   cmd = (int)TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_TOPALIGN
+         | TPM_RETURNCMD | TPM_RIGHTBUTTON, screen.x, screen.y, 0,
+         w->shp_hwnd, NULL);
+   DestroyMenu(menu);
+   if (cmd == IDM_CW_SHP_RESET_PASS || cmd == IDM_CW_SHP_RESET_ALL)
+   {
+      companion_core_shader_param_reset_pass(w->core,
+            cmd == IDM_CW_SHP_RESET_PASS ? pass : -1);
+      cw_shp_sync(w);
    }
 }
 
-static LRESULT CALLBACK cw_shp_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+/* The text of a value field was edited */
+static void cw_shp_set_text(ui_companion_win32_wimp_t *w, size_t j, HWND ctl)
+{
+   float min, max, step;
+   char text[64];
+   double v;
+   if (w->shp_syncing)
+      return;
+   text[0] = '\0';
+   GetWindowTextA(ctl, text, sizeof(text));
+   if (!text[0]
+         || !companion_core_shader_param_range(w->core, j, &min, &max,
+            &step, NULL))
+      return;
+   v = atof(text);
+   if (v < min)
+      v = min;
+   if (v > max)
+      v = max;
+   companion_core_shader_param_set(w->core, j, (float)v);
+   w->shp_syncing = true;
+   SendMessageA(GetDlgItem(w->shp_body, IDC_CW_SHP_PARAM_FIRST
+            + CW_SHP_ID_STEP * (int)j), TBM_SETPOS, TRUE,
+         (LPARAM)companion_core_shader_param_slider(w->core, j));
+   w->shp_syncing = false;
+}
+
+/* A parameter's slider moved */
+static void cw_shp_slide(ui_companion_win32_wimp_t *w, HWND bar)
+{
+   int id = GetDlgCtrlID(bar) - IDC_CW_SHP_PARAM_FIRST;
+   size_t j;
+   HWND edit;
+   char text[64];
+   if (w->shp_syncing || id < 0 || id % CW_SHP_ID_STEP)
+      return;
+   j = (size_t)id / CW_SHP_ID_STEP;
+   companion_core_shader_param_set_slider(w->core, j,
+         (unsigned)SendMessageA(bar, TBM_GETPOS, 0, 0));
+   if ((edit = GetDlgItem(w->shp_body, GetDlgCtrlID(bar) + 2)))
+   {
+      cw_shp_value_text(w, j, text, sizeof(text));
+      w->shp_syncing = true;
+      cw_set_text(edit, text);
+      w->shp_syncing = false;
+   }
+}
+
+static void cw_shp_pass_command(ui_companion_win32_wimp_t *w, int id,
+      int code, HWND ctl)
+{
+   companion_shader_pass_t pass;
+   size_t i = (size_t)(id - IDC_CW_SHP_PASS_FIRST) / CW_SHP_ID_STEP;
+   LRESULT sel;
+   int part = (id - IDC_CW_SHP_PASS_FIRST) % CW_SHP_ID_STEP;
+   if (w->shp_syncing || !companion_core_shader_pass(w->core, i, &pass))
+      return;
+   if (part < 2)
+   {
+      if (code != CBN_SELCHANGE
+            || (sel = SendMessageA(ctl, CB_GETCURSEL, 0, 0)) < 0)
+         return;
+      companion_core_shader_pass_set(w->core, i,
+            part ? pass.filter : (unsigned)sel,
+            part ? (unsigned)sel : pass.scale);
+   }
+   else if (code == BN_CLICKED)
+   {
+      companion_core_shader_pass_move(w->core, i, part == 2);
+      cw_shp_post_refresh(w);
+   }
+}
+
+static void cw_shp_command(ui_companion_win32_wimp_t *w, int id, int code,
+      HWND ctl)
+{
+   if (id >= IDC_CW_SHP_PASS_FIRST)
+   {
+      cw_shp_pass_command(w, id, code, ctl);
+      return;
+   }
+   if (id >= IDC_CW_SHP_PARAM_FIRST)
+   {
+      size_t j  = (size_t)(id - IDC_CW_SHP_PARAM_FIRST) / CW_SHP_ID_STEP;
+      int part  = (id - IDC_CW_SHP_PARAM_FIRST) % CW_SHP_ID_STEP;
+      if (w->shp_syncing)
+         return;
+      if (part == 1)
+      {
+         if (code == BN_CLICKED)
+         {
+            companion_core_shader_param_reset(w->core, j);
+            cw_shp_sync_param(w, j);
+         }
+      }
+      else if (part == 2)
+      {
+         if (code == EN_CHANGE)
+            cw_shp_set_text(w, j, ctl);
+      }
+      else if (code == BN_CLICKED
+            && companion_core_shader_param_kind(w->core, j)
+            == COMPANION_SHADER_PARAM_CHECK)
+      {
+         float min, max, step;
+         if (companion_core_shader_param_range(w->core, j, &min, &max,
+                  &step, NULL))
+            companion_core_shader_param_set(w->core, j,
+                  SendMessageA(ctl, BM_GETCHECK, 0, 0) == BST_CHECKED
+                  ? max : min);
+      }
+      return;
+   }
+   if (id >= IDC_CW_SHP_TOP_FIRST && id < IDC_CW_SHP_TOP_FIRST + CW_SHP_TOP_MAX)
+   {
+      rarch_setting_t *setting = w->shp_top[id - IDC_CW_SHP_TOP_FIRST];
+      if (setting && !w->shp_syncing && code == BN_CLICKED)
+      {
+         companion_msetting_set(setting,
+               SendMessageA(ctl, BM_GETCHECK, 0, 0) == BST_CHECKED
+               ? 1.0 : 0.0);
+         cw_shp_sync_top(w);
+      }
+      return;
+   }
+   switch (id)
+   {
+      case IDC_CW_SHP_SIM_RESET:
+         {
+            unsigned dims = companion_core_shader_sim_res(w->core,
+                  COMPANION_SIM_RES_DEFAULT);
+            char text[16];
+            snprintf(text, sizeof(text), "%u", (unsigned)VIDEO_SCALE_W(dims));
+            cw_set_text(GetDlgItem(w->shp_body, IDC_CW_SHP_SIM_W), text);
+            snprintf(text, sizeof(text), "%u", (unsigned)VIDEO_SCALE_H(dims));
+            cw_set_text(GetDlgItem(w->shp_body, IDC_CW_SHP_SIM_H), text);
+         }
+         break;
+      case IDC_CW_SHP_SIM_SET:
+         {
+            char tw[16], th[16];
+            tw[0] = th[0] = '\0';
+            GetWindowTextA(GetDlgItem(w->shp_body, IDC_CW_SHP_SIM_W), tw,
+                  sizeof(tw));
+            GetWindowTextA(GetDlgItem(w->shp_body, IDC_CW_SHP_SIM_H), th,
+                  sizeof(th));
+            companion_core_shader_sim_res_set(w->core,
+                  VIDEO_SCALE_PACK(atoi(tw), atoi(th)));
+         }
+         break;
+      case IDC_CW_SHP_LOAD:
+         cw_shp_load(w, ctl);
+         cw_shp_post_refresh(w);
+         break;
+      case IDC_CW_SHP_SAVE:
+         cw_actions_popup(w, w->shp_hwnd, ctl,
+               COMPANION_ACTIONS_SHADER_PRESETS);
+         cw_shp_post_refresh(w);
+         break;
+      case IDC_CW_SHP_REMOVE:
+         cw_shp_remove(w, ctl);
+         cw_shp_post_refresh(w);
+         break;
+      case IDC_CW_SHP_APPLY:
+         companion_core_shader_apply(w->core);
+         break;
+      default:
+         break;
+   }
+}
+
+/* The body the controls sit in: what they report goes on to the window */
+static LRESULT CALLBACK cw_shp_body_proc(HWND hwnd, UINT msg, WPARAM wparam,
+      LPARAM lparam)
+{
+   ui_companion_win32_wimp_t *w = g_win32_wimp;
+   switch (msg)
+   {
+      case WM_COMMAND:
+      case WM_HSCROLL:
+      case WM_CONTEXTMENU:
+         if (w && w->shp_hwnd)
+            return SendMessageA(w->shp_hwnd, msg, wparam, lparam);
+         break;
+      default:
+         break;
+   }
+   return CwDefWindowProc(hwnd, msg, wparam, lparam);
+}
+
+static LRESULT CALLBACK cw_shp_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
+      LPARAM lparam)
 {
    ui_companion_win32_wimp_t *w = g_win32_wimp;
    switch (msg)
@@ -4224,22 +6957,45 @@ static LRESULT CALLBACK cw_shp_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
          break;
       case WM_ACTIVATE:
          cw_cycle_activate(w, wparam, lparam);
+         if (w && LOWORD(wparam) != WA_INACTIVE)
+            cw_shp_refresh(w);
          break;
       case WM_EXITSIZEMOVE:
          cw_window_persist(w, hwnd, COMPANION_WINDOW_SHADER_PARAMS);
          break;
       case WM_SIZE:
-         if (w && w->shp_list)
+         if (w && w->shp_body && wparam != SIZE_MINIMIZED)
          {
-            RECT rc;
-            GetClientRect(hwnd, &rc);
-            MoveWindow(w->shp_list, 0, 0, rc.right, rc.bottom - 34, TRUE);
-            MoveWindow(w->shp_edit, 5, rc.bottom - 29, 120, 24, TRUE);
-            MoveWindow(GetDlgItem(hwnd, IDC_CW_SHP_APPLY), 130, rc.bottom - 29, 80, 24, TRUE);
-            MoveWindow(GetDlgItem(hwnd, IDC_CW_SHP_RESET), 215, rc.bottom - 29, 80, 24, TRUE);
-            MoveWindow(GetDlgItem(hwnd, IDC_CW_SHP_PRESETS), 300, rc.bottom - 29, 80, 24, TRUE);
-            MoveWindow(GetDlgItem(hwnd, IDC_CW_SHP_PASSES),  385, rc.bottom - 29, 80, 24, TRUE);
-            MoveWindow(GetDlgItem(hwnd, IDC_CW_SHP_CLOSE), rc.right - 85, rc.bottom - 29, 80, 24, TRUE);
+            w->shp_built = false;
+            cw_shp_refresh(w);
+         }
+         return 0;
+      case CW_WM_SHADERS:
+         if (w)
+            cw_shp_refresh(w);
+         return 0;
+      case WM_VSCROLL:
+         if (lparam) /* a control's, not the window's */
+            return 0;
+         /* fall through */
+      case WM_MOUSEWHEEL:
+         if (w && w->shp_body)
+            cw_shp_scroll_to(w, cw_body_scroll_msg(w, hwnd, w->shp_height,
+                     w->shp_scroll, msg, wparam));
+         return 0;
+      case WM_HSCROLL:
+         if (w && lparam)
+            cw_shp_slide(w, (HWND)lparam);
+         return 0;
+      case WM_CONTEXTMENU:
+         if (w && w->shp_body)
+         {
+            POINT pt;
+            pt.x = (short)LOWORD(lparam);
+            pt.y = (short)HIWORD(lparam);
+            if (lparam == (LPARAM)-1)
+               GetCursorPos(&pt);
+            cw_shp_context(w, pt);
          }
          return 0;
       case WM_CLOSE:
@@ -4248,74 +7004,13 @@ static LRESULT CALLBACK cw_shp_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARA
       case WM_COMMAND:
          if (!w)
             break;
-         switch (LOWORD(wparam))
+         if (LOWORD(wparam) == IDCANCEL)
          {
-            case IDC_CW_SHP_APPLY:
-            case IDOK:
-               {
-                  int sel = (int)SendMessageA(w->shp_list, LVM_GETNEXTITEM, (WPARAM)-1, MAKELPARAM(LVNI_SELECTED, 0));
-                  char txt[64];
-                  cw_get_text(w->shp_edit, txt, sizeof(txt));
-                  if (sel >= 0 && txt[0])
-                     companion_core_shader_param_set(w->core, (size_t)sel, (float)atof(txt));
-                  cw_shp_fill(w);
-               }
-               return 0;
-            case IDC_CW_SHP_RESET:
-               {
-                  int sel = (int)SendMessageA(w->shp_list, LVM_GETNEXTITEM, (WPARAM)-1, MAKELPARAM(LVNI_SELECTED, 0));
-                  if (sel >= 0)
-                     companion_core_shader_param_reset(w->core, (size_t)sel);
-                  cw_shp_fill(w);
-               }
-               return 0;
-            case IDC_CW_SHP_PRESETS:
-               {
-                  HMENU load = CreatePopupMenu();
-                  if (load)
-                  {
-                     cw_append_menu(load, MF_STRING, IDM_CW_PRESET_LOAD_FIRST + COMPANION_SHADER_LOAD,
-                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET));
-                     cw_append_menu(load, MF_STRING, IDM_CW_PRESET_LOAD_FIRST + COMPANION_SHADER_PREPEND,
-                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_PREPEND));
-                     cw_append_menu(load, MF_STRING, IDM_CW_PRESET_LOAD_FIRST + COMPANION_SHADER_APPEND,
-                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_APPEND));
-                  }
-                  cw_actions_popup(w, hwnd, (HWND)lparam,
-                        COMPANION_ACTIONS_SHADER_PRESETS, load);
-                  cw_shp_fill(w);
-               }
-               return 0;
-            case IDC_CW_SHP_PASSES:
-               cw_shp_passes(w, hwnd, (HWND)lparam);
-               cw_shp_fill(w);
-               return 0;
-            case IDC_CW_SHP_CLOSE:
-            case IDCANCEL:
-               ShowWindow(hwnd, SW_HIDE);
-               return 0;
-         }
-         break;
-      case WM_NOTIFY:
-         if (w && ((NMHDR*)lparam)->idFrom == IDC_CW_SHP_LIST
-               && ((NMHDR*)lparam)->code == CW_LVN_GETDISPINFO)
-         {
-            cw_shp_dispinfo(w, &((cw_nmlvdispinfo_t*)lparam)->item);
+            ShowWindow(hwnd, SW_HIDE);
             return 0;
          }
-         if (w && ((NMHDR*)lparam)->idFrom == IDC_CW_SHP_LIST
-               && ((NMHDR*)lparam)->code == LVN_ITEMCHANGED)
-         {
-            NMLISTVIEW *nm = (NMLISTVIEW*)lparam;
-            if (     (nm->uChanged & LVIF_STATE) && (nm->uNewState & LVIS_SELECTED)
-                  && nm->iItem >= 0 && (unsigned)nm->iItem < w->shp_rows)
-            {
-               char buf[64];
-               snprintf(buf, sizeof(buf), "%g", (double)companion_core_shader_param_current(w->core, (size_t)nm->iItem));
-               cw_set_text(w->shp_edit, buf);
-            }
-         }
-         break;
+         cw_shp_command(w, LOWORD(wparam), HIWORD(wparam), (HWND)lparam);
+         return 0;
    }
    return CwDefWindowProc(hwnd, msg, wparam, lparam);
 }
@@ -4325,25 +7020,30 @@ static void cw_shp_show(ui_companion_win32_wimp_t *w)
    if (!w->shp_hwnd)
    {
       HINSTANCE inst = GetModuleHandleA(NULL);
-      w->shp_hwnd = cw_table_window(w, COMPANION_WIN32_SHP_CLASS, cw_shp_wndproc,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PARAMETERS), 600,
-            &w->shp_list, IDC_CW_SHP_LIST, LVS_OWNERDATA);
+      WNDCLASSA wc;
+      memset(&wc, 0, sizeof(wc));
+      wc.lpfnWndProc   = cw_shp_wndproc;
+      wc.hInstance     = inst;
+      wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
+      wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+      wc.lpszClassName = COMPANION_WIN32_SHP_CLASS;
+      cw_register_class(&wc);
+      wc.lpfnWndProc   = cw_shp_body_proc;
+      wc.lpszClassName = COMPANION_WIN32_SHP_BODY_CLASS;
+      cw_register_class(&wc);
+      w->shp_hwnd = cw_create(WS_EX_TOOLWINDOW, COMPANION_WIN32_SHP_CLASS,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SHADER_OPTIONS),
+            WS_OVERLAPPEDWINDOW | WS_VSCROLL, CW_USEDEFAULT, CW_USEDEFAULT,
+            CW_S(w, 760), CW_S(w, 600), w->hwnd, NULL, inst, NULL);
       if (!w->shp_hwnd)
          return;
-      cw_table_column(w, w->shp_list, 0, "Parameter", 280);
-      cw_table_column(w, w->shp_list, 1, "Value", 90);
-      cw_table_column(w, w->shp_list, 2, "Range", 200);
-      w->shp_edit = cw_create(WS_EX_CLIENTEDGE, "EDIT", "",
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_LEFT | ES_AUTOHSCROLL,
-            0, 0, 0, 0, w->shp_hwnd, (HMENU)IDC_CW_SHP_EDIT, inst, NULL);
-      cw_table_button(w->shp_hwnd, "Apply", IDC_CW_SHP_APPLY, true);
-      cw_table_button(w->shp_hwnd, "Reset", IDC_CW_SHP_RESET, false);
-      cw_table_button(w->shp_hwnd, "Presets", IDC_CW_SHP_PRESETS, false);
-      cw_table_button(w->shp_hwnd, "Passes", IDC_CW_SHP_PASSES, false);
-      cw_table_button(w->shp_hwnd, "Close", IDC_CW_SHP_CLOSE, false);
-      cw_table_font(w->shp_hwnd);
+      w->shp_body = cw_create(0, COMPANION_WIN32_SHP_BODY_CLASS, "",
+            WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 0, 0,
+            w->shp_hwnd, NULL, inst, NULL);
+      cw_window_restore(w, w->shp_hwnd, COMPANION_WINDOW_SHADER_PARAMS);
+      w->shp_built = false;
    }
-   cw_shp_fill(w);
+   cw_shp_refresh(w);
    cw_quick_menu_opacity(w->shp_hwnd, companion_core_quick_menu_opacity());
    ShowWindow(w->shp_hwnd, SW_SHOW);
    SetForegroundWindow(w->shp_hwnd);
@@ -5525,6 +8225,10 @@ static LRESULT CALLBACK cw_wndproc(HWND hwnd, UINT msg,
       WPARAM wparam, LPARAM lparam)
 {
    ui_companion_win32_wimp_t *w = g_win32_wimp;
+   LRESULT themed;
+
+   if (cw_theme_menu_message(hwnd, msg, wparam, lparam, &themed))
+      return themed;
 
    switch (msg)
    {
@@ -5553,7 +8257,7 @@ static LRESULT CALLBACK cw_wndproc(HWND hwnd, UINT msg,
          {
             companion_core_option_take_changed(w->core);
             if (w->opts_hwnd && IsWindowVisible(w->opts_hwnd))
-               cw_opts_fill(w);
+               cw_opts_refresh(w);
          }
          return 0;
       case WM_SIZE:
@@ -5760,6 +8464,9 @@ static LRESULT CALLBACK cw_wndproc(HWND hwnd, UINT msg,
                return 0;
             case IDM_CW_CORE_OPTIONS:
                cw_opts_show(w);
+               return 0;
+            case IDM_CW_CONTROLS:
+               cw_ctl_show(w);
                return 0;
             case IDM_CW_SHADER_PARAMS:
                cw_shp_show(w);
@@ -6177,6 +8884,8 @@ static HMENU cw_build_menu(ui_companion_win32_wimp_t *w)
    cw_append_menu(view, MF_SEPARATOR, 0, NULL);
    cw_append_menu(view, MF_STRING, IDM_CW_CORE_OPTIONS,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CORE_OPTIONS));
+   cw_append_menu(view, MF_STRING, IDM_CW_CONTROLS,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INPUT_REMAPPING_OPTIONS));
    cw_append_menu(view, MF_STRING, IDM_CW_SHADER_PARAMS,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PARAMETERS));
    cw_append_menu(view, MF_STRING, IDM_CW_OPTIONS,
@@ -6234,14 +8943,11 @@ static BOOL CALLBACK cw_setfont_cb(HWND h, LPARAM lp)
  * an icon button per utility window and per dock, a dock's button only
  * while that dock is closed; right-click removes a button or adds a
  * removed one back. Order and removals are the shared rows, so a
- * layout made in one companion holds in the other. There is no
- * Controls window here, so no button for it. */
+ * layout made in one companion holds in the other. */
 
 static bool cw_scut_offered(size_t i)
 {
-   const companion_shortcut_t *sc = companion_shortcut_get(i);
-   return sc && !(sc->kind == COMPANION_SHORTCUT_WINDOW
-         && sc->target == COMPANION_WINDOW_CONTROLS);
+   return companion_shortcut_get(i) != NULL;
 }
 
 /* The asset tinted to the button text colour over the button face (the
@@ -6413,6 +9119,8 @@ static bool cw_scut_command(ui_companion_win32_wimp_t *w, int id)
          cw_dock_show_pane(w, (enum companion_dock_id)sc->target, true);
       else if (sc->target == COMPANION_WINDOW_CORE_OPTIONS)
          cw_opts_show(w);
+      else if (sc->target == COMPANION_WINDOW_CONTROLS)
+         cw_ctl_show(w);
       else if (sc->target == COMPANION_WINDOW_SHADER_PARAMS)
          cw_shp_show(w);
       return true;
@@ -6450,6 +9158,7 @@ static bool cw_create_window(ui_companion_win32_wimp_t *w)
    HINSTANCE inst = GetModuleHandleA(NULL);
 
    InitCommonControls();
+   cw_theme_update(true);
 
    /* DPI and the system message font at that DPI, before any control is
     * created. lfMessageFont scales with the display; DEFAULT_GUI_FONT
@@ -6879,8 +9588,14 @@ static void ui_companion_win32_wimp_deinit(void *data)
       DestroyWindow(w->cores_hwnd);
    if (w->opts_hwnd)
       DestroyWindow(w->opts_hwnd);
+   if (w->ctl_hwnd)
+      DestroyWindow(w->ctl_hwnd);
+   if (w->ctl_bold)
+      DeleteObject(w->ctl_bold);
    if (w->shp_hwnd)
       DestroyWindow(w->shp_hwnd);
+   if (w->shp_bold)
+      DeleteObject(w->shp_bold);
    if (w->set_hwnd)
       DestroyWindow(w->set_hwnd);
    if (w->sc_hwnd)
@@ -6953,12 +9668,28 @@ static void ui_companion_win32_wimp_iterate(void *data)
    if (!w)
       return;
    companion_core_iterate(w->core, COMPANION_WIN32_ITER_US);
+   cw_theme_poll();
    opacity = companion_core_quick_menu_opacity();
    if (w->quick_menu_opacity != opacity)
    {
       w->quick_menu_opacity = opacity;
       cw_quick_menu_opacity(w->opts_hwnd, opacity);
+      cw_quick_menu_opacity(w->ctl_hwnd, opacity);
       cw_quick_menu_opacity(w->shp_hwnd, opacity);
+   }
+   if (w->ctl_hwnd && w->ctl.detecting
+         && companion_controls_detect_iterate(&w->ctl))
+      cw_ctl_refresh(w);
+   /* Passes or parameters changed under the Shader Options window */
+   if (w->shp_hwnd && w->shp_built && IsWindowVisible(w->shp_hwnd))
+   {
+      DWORD now = GetTickCount();
+      if (now - w->shp_tick >= 250)
+      {
+         w->shp_tick = now;
+         if (w->shp_structure != companion_core_shader_structure(w->core))
+            cw_shp_refresh(w);
+      }
    }
 
    /* Thumbnails: request what is on screen, install what finished. */

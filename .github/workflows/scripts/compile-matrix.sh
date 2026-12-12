@@ -1196,7 +1196,8 @@ check "dsp filters: C89, no C99 math declarations" \
 # reads is green everywhere until one of those jobs runs.
 echo "== ui companion: the shared core =="
 COMPANION="ui/companion/companion_core.c ui/companion/companion_thumbs.c \
- ui/companion/companion_dock.c"
+ ui/companion/companion_dock.c \
+ ui/companion/companion_controls.c"
 check "ui companion" "-DHAVE_RGUI -DHAVE_CONFIGFILE" $COMPANION
 check "ui companion: no threads" \
    "$(echo "$BASE" | sed 's/ -DHAVE_THREADS//') -DHAVE_RGUI -DHAVE_CONFIGFILE" \

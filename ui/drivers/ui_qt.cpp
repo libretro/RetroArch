@@ -3384,9 +3384,8 @@ static bool qt_system_uses_dark_theme(void)
 
 bool MainWindow::isDarkTheme() const
 {
-   return m_currentTheme == THEME_DARK
-      || (m_currentTheme == THEME_SYSTEM_DEFAULT
-         && qt_system_uses_dark_theme());
+   return companion_theme_is_dark((unsigned)m_currentTheme,
+         qt_system_uses_dark_theme());
 }
 
 /* Highlight colour from retroarch.cfg, or Qt's palette highlight. */
