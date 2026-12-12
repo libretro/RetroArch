@@ -4060,14 +4060,78 @@ static VIDEO_NOINLINE bool video_thread_hold_vblank(thread_video_t *thr,
    return true;
 }
 
+/* What a hold placed on the display's grid aims at, so a fresh
+ * presenter snapshot arriving during the wait can re-aim it: the vblank
+ * aimed at, what is held back before it (render time, core time,
+ * margin), the latest the hold may run to, and the snapshot's raw next
+ * vblank the aim was taken from. */
+typedef struct
+{
+   retro_time_t vblank;
+   retro_time_t lead;
+   retro_time_t cap;
+   retro_time_t next;
+} video_thread_hold_aim_t;
+
+/* A presenter snapshot published since the hold took its aim: the
+ * video thread presented, and its next vblank is now measured rather
+ * than carried on the grid. The same vblank as before - the grid point
+ * of the fresh grid nearest the one aimed at, never another - with the
+ * target moved to where that measurement puts it, and still no later
+ * than the cap. */
+static retro_time_t video_thread_hold_reaim(thread_video_t *thr,
+      video_thread_hold_aim_t *aim, retro_time_t target)
+{
+   static const unsigned char reaim_slots[2] =
+   {
+      VIDEO_THREAD_STAT_PERIOD_LO,
+      VIDEO_THREAD_STAT_NEXT_LO
+   };
+   uint64_t     reaim_vals[2];
+   int          reaim_flags = video_thread_read_stats(thr, reaim_slots,
+         reaim_vals, 2);
+   retro_time_t period      = (retro_time_t)reaim_vals[0];
+   retro_time_t next        = (retro_time_t)reaim_vals[1];
+   retro_time_t span, steps, vblank;
+
+   if (     !(reaim_flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY)
+         || period <= 0 || next <= 0 || next == aim->next)
+      return target;
+   aim->next = next;
+   /* Whole periods from the fresh next vblank to the nearest grid
+    * point; floored by hand, as C89 leaves a negative quotient's
+    * rounding to the compiler */
+   span  = aim->vblank - next + period / 2;
+   steps = (span >= 0) ? span / period : -((period - 1 - span) / period);
+   vblank = next + steps * period;
+   if (     vblank - aim->vblank >  period / 2
+         || aim->vblank - vblank >  period / 2)
+      return target;
+   aim->vblank = vblank;
+   target      = vblank - aim->lead;
+   return (target > aim->cap) ? aim->cap : target;
+}
+
 /* The hold's wait, to @target on the clock. @now is from before the
- * frame was handed over - its copy, a drain of the ring - and the
- * sleep is for what is left of the wait once that is done: where a
- * mark costs no clock read, the instant is told again first, and is
- * kept if it did not move on (the mark's rate not known yet). */
+ * frame was handed over - its copy, a drain of the ring - and the wait
+ * is for what is left of it once that is done: where a mark costs no
+ * clock read, the instant is told again first, and is kept if it did
+ * not move on (the mark's rate not known yet).
+ *
+ * It waits on the frame ring, bounded by the target. A ring wake is the
+ * video thread claiming or presenting a frame; with @aim, a hold on the
+ * display's grid, a present is a measured vblank, and the hold re-aims
+ * on it (video_thread_hold_reaim); without, the wake only re-reads the
+ * clock. Where a bounded ring wait would end on the system timer's tick
+ * rather than at the target - Windows before 10 1803, 15.6 ms unless
+ * something in the process lowered it - the hold overshot to that tick,
+ * frames were dropped and the audio starved, so there it waits out the
+ * target with retro_sleep_us(), which lowers the timer period for its
+ * own wait. */
 static void video_thread_hold_until(thread_video_t *thr,
       const video_frame_info_t *info,
-      retro_time_t now, retro_time_t target)
+      retro_time_t now, retro_time_t target,
+      video_thread_hold_aim_t *aim)
 {
 #ifdef CPU_FEATURES_PERF_COUNTER_CHEAP
    if (now < target)
@@ -4079,22 +4143,20 @@ static void video_thread_hold_until(thread_video_t *thr,
 #endif
    while (now < target)
    {
+      int st;
 #if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
-      /* A timed wait on the ring is a kernel timeout, which on
-       * Windows ends on the system timer's tick - 15.6 ms unless
-       * something in the process has lowered it, as some GPU
-       * drivers do and others do not. The hold overshot to that
-       * tick: the loop ran at under the display's rate, frames were
-       * dropped and the audio starved. A ring wake only re-reads
-       * the clock, so the hold sleeps on the high resolution timer
-       * instead. */
-      retro_sleep_us((unsigned)(target - now));
-#else
-      /* A ring wake in between only re-reads the clock */
-      video_thread_ring_sleep(thr, video_thread_ring_load(thr),
-            target - now);
+      if (!thr->ring_timeout_precise)
+      {
+         retro_sleep_us((unsigned)(target - now));
+         now = video_thread_frame_now(info);
+         continue;
+      }
 #endif
+      st = video_thread_ring_load(thr);
+      video_thread_ring_sleep(thr, st, target - now);
       now = video_thread_frame_now(info);
+      if (aim && video_thread_ring_load(thr) != st)
+         target = video_thread_hold_reaim(thr, aim, target);
    }
 }
 
@@ -4289,7 +4351,19 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
          limit += period;
       if (target > now + limit)
          target = now + limit;
-      video_thread_hold_until(thr, info, now, target);
+      if (pace_flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY)
+      {
+         /* On the display's own grid: a present during the wait
+          * measures the vblank aimed at, and the hold re-aims on it */
+         video_thread_hold_aim_t aim;
+         aim.vblank = vblank;
+         aim.lead   = reserve + margin;
+         aim.cap    = now + limit;
+         aim.next   = pace_next;
+         video_thread_hold_until(thr, info, now, target, &aim);
+      }
+      else
+         video_thread_hold_until(thr, info, now, target, NULL);
    }
    else if (thr->nonblock && thr->run_start)
    {
@@ -4300,7 +4374,8 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
       retro_time_t content = (thr->core_running || thr->menu_content_rate)
             && thr->pace_rate_fps > 1.0 ? thr->pace_rate_us : display_period;
       if (content > 0 && now - thr->run_start < content)
-         video_thread_hold_until(thr, info, now, thr->run_start + content);
+         video_thread_hold_until(thr, info, now, thr->run_start + content,
+               NULL);
    }
 }
 
@@ -5064,6 +5139,7 @@ static bool video_thread_init(thread_video_t *thr,
       return false;
    if (!retro_eventcount_init(&thr->frame.ring))
       return false;
+   thr->ring_timeout_precise = retro_eventcount_timeout_precise();
    if (!retro_eventcount_init(&thr->work))
       return false;
    mpsc_stack_init(&thr->tex_retire);

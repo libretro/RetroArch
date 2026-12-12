@@ -2030,6 +2030,20 @@ bool retro_eventcount_commit_wait_timeout(retro_eventcount_t *ec,
 }
 #endif /* RETRO_DISABLE_HOST_CLOCK */
 
+#ifndef RETRO_DISABLE_HOST_CLOCK
+bool retro_eventcount_timeout_precise(void)
+{
+#if defined(RETRO_EC_ADDR_WIN32)
+   ec_win32_init();
+   /* Without a sleep tier the object waits on a condition variable,
+    * and without the timer on the kernel timeout: both end on a tick */
+   return ec_g.sleep && ec_g.hires;
+#else
+   return true;
+#endif
+}
+#endif
+
 unsigned retro_eventcount_spin_iters(void)
 {
 #if defined(RETRO_EC_ADDR_WIN32)

@@ -635,6 +635,10 @@ typedef struct thread_video
    retro_atomic_int_t content_period_us;
    unsigned char pad_main_end[VIDEO_THREAD_LINE];
    bool display_pacing;
+   /* Whether a bounded wait on the frame ring ends at its bound
+    * (retro_eventcount_timeout_precise), taken once at init: the hold
+    * waits on the ring where it does. Main thread. */
+   bool ring_timeout_precise;
    bool present_repeat;
    /* Log the geometry clamp once per session, not per frame. */
    bool clamp_logged;
