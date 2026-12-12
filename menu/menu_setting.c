@@ -1308,6 +1308,24 @@ static size_t setting_get_string_representation_color_rgb(rarch_setting_t *setti
 #endif
 
 #ifdef HAVE_MENU
+static size_t setting_get_string_representation_menu_changed_setting_source(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   if (!setting)
+      return 0;
+   switch (*setting->value.target.integer)
+   {
+      case MENU_CHANGED_SETTING_SOURCE_CONFIG:
+         return strlcpy(s, msg_hash_to_str(
+                  MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_CONFIG), len);
+      case MENU_CHANGED_SETTING_SOURCE_DEFAULT:
+         return strlcpy(s, msg_hash_to_str(
+                  MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_SOURCE_DEFAULT), len);
+      default:
+         return snprintf(s, len, "%d", *setting->value.target.integer);
+   }
+}
+
 static size_t setting_get_string_representation_menu_changed_setting_color(
       rarch_setting_t *setting, char *s, size_t len)
 {

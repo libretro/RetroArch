@@ -665,7 +665,8 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
       if (     settings->uints.menu_changed_setting_color
                   != MENU_CHANGED_SETTING_COLOR_OFF
             && config_baseline_compare_setting(settings,
-               cbs->setting, &differs) && differs)
+               cbs->setting, settings->ints.menu_changed_setting_source,
+               &differs) && differs)
          entry->flags |= MENU_ENTRY_FLAG_BASELINE_DIFFERS;
    }
 #endif

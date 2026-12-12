@@ -7020,6 +7020,7 @@ static int64_t config_baseline_mtime;
 static bool config_baseline_stale = true;
 /* 0: no baseline; otherwise the live slot plus one */
 static retro_atomic_int_t config_baseline_live;
+static retro_atomic_int_t config_baseline_defaults_ready;
 
 static bool config_baseline_add(config_baseline_t *baseline,
       const settings_t *scratch, const void *ptr, size_t size,
@@ -7630,6 +7631,7 @@ static void config_baseline_capture_defaults(void)
    /* Before any slot goes live, so nothing draws from them yet; a
     * reload with the menu up would retire the live slot first */
    retro_atomic_store_release_int(&config_baseline_live, 0);
+   retro_atomic_store_release_int(&config_baseline_defaults_ready, 0);
    if (!config_baseline_slots)
    {
       config_baseline_slots = (config_baseline_t*)
@@ -7647,6 +7649,8 @@ static void config_baseline_capture_defaults(void)
       free(config_baseline_slots);
       config_baseline_slots = NULL;
    }
+   else
+      retro_atomic_store_release_int(&config_baseline_defaults_ready, 1);
    config_file_free(empty);
 }
 
@@ -7654,6 +7658,7 @@ static void config_baseline_capture_defaults(void)
 static void config_baseline_deinit(void)
 {
    retro_atomic_store_release_int(&config_baseline_live, 0);
+   retro_atomic_store_release_int(&config_baseline_defaults_ready, 0);
    free(config_baseline_slots);
    config_baseline_slots = NULL;
    config_baseline_stale = true;
@@ -7679,7 +7684,7 @@ static int config_baseline_search(const uint32_t *keys, size_t stride,
 
 /* Any thread drawing the menu */
 bool config_baseline_compare_setting(const struct settings *current,
-      const struct rarch_setting *setting, bool *differs)
+      const struct rarch_setting *setting, int source, bool *differs)
 {
    enum config_baseline_type type;
    const config_baseline_t *baseline;
@@ -7690,10 +7695,21 @@ bool config_baseline_compare_setting(const struct settings *current,
 
    if (!current || !setting || !differs)
       return false;
-   live = retro_atomic_load_acquire_int(&config_baseline_live);
-   if (!live)
+   if (source == MENU_CHANGED_SETTING_SOURCE_DEFAULT)
+   {
+      if (!retro_atomic_load_acquire_int(&config_baseline_defaults_ready))
+         return false;
+      baseline = &config_baseline_slots[CONFIG_BASELINE_SLOT_DEFAULTS];
+   }
+   else if (source == MENU_CHANGED_SETTING_SOURCE_CONFIG)
+   {
+      live = retro_atomic_load_acquire_int(&config_baseline_live);
+      if (!live)
+         return false;
+      baseline = &config_baseline_slots[live - 1];
+   }
+   else
       return false;
-   baseline = &config_baseline_slots[live - 1];
    start    = (uintptr_t)current;
 
    switch (setting->type)

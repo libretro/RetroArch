@@ -29,6 +29,12 @@ RETRO_BEGIN_DECLS
 #define MENU_CHANGED_SETTING_COLOR_AUTO              0x01000000u
 #define MENU_CHANGED_SETTING_COLOR_OFF               0x01000001u
 
+enum menu_changed_setting_source
+{
+   MENU_CHANGED_SETTING_SOURCE_CONFIG = 0,
+   MENU_CHANGED_SETTING_SOURCE_DEFAULT
+};
+
 enum menu_state_flags
 {
    MENU_ST_FLAG_ALIVE                       = (1 << 0),
