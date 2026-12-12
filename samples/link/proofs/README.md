@@ -268,3 +268,64 @@ make -C samples/link/harness proof HAVE_EGL=1 HAVE_VULKAN=1 \
    PROOF_RUNS='first again reversed shuffled' PROOF_ARGS=--vk-validate \
    BIND='dolphin=/abs/path/dolphin_libretro.so disc=/abs/path/fsa.rvz sys=/abs/path/system'
 ```
+
+`gc/fsa_gba_gl.scn` runs the same game, drawn as `gc/dolphin_gl.scn` draws
+it, with a Game Boy Advance cabled to each of the GameCube's four
+controller ports: consoles 1-4 run mGBA with no cartridge, from the BIOS.
+As on the hardware, each GBA is its player's controller. FSA sends its GBA
+client to all four over the JOY bus, and each console's input script
+presses the buttons of that GBA. Player 1 makes a file on the memory card
+in slot A, which the core keeps in the run's save folder, starts a
+four-player Hyrulean Adventure and presses A through the story; then each
+player walks their Link about the first level. `upload` shows the four
+GBAs running the client, whose boot mode byte the `expect` lines read,
+`title` the title screen, and `play` the four Links in the first level.
+
+Neither core's link support is merged upstream. The proof binds
+`dolphin`, built from the `link-109` branch of Davey-Hughes/dolphin
+(https://github.com/Davey-Hughes/dolphin), and `mgba`, built from the
+`link-joy` branch of Davey-Hughes/mgba
+(https://github.com/Davey-Hughes/mgba), each from the root of its
+checkout:
+
+```sh
+cmake -S . -B build -G Ninja -DLIBRETRO=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build --target dolphin_libretro
+```
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+   -DBUILD_LIBRETRO=ON -DBUILD_QT=OFF -DBUILD_SDL=OFF -DSKIP_LIBRARY=ON \
+   -DUSE_DISCORD_RPC=OFF -DUSE_ZLIB=OFF -DUSE_PNG=OFF -DUSE_LIBZIP=OFF \
+   -DUSE_MINIZIP=OFF -DUSE_LZMA=OFF -DUSE_SQLITE3=OFF -DUSE_ELF=OFF \
+   -DUSE_FFMPEG=OFF -DUSE_EPOXY=OFF -DUSE_LUA=OFF -DUSE_EDITLINE=OFF
+cmake --build build --target mgba_libretro
+```
+
+`disc` and `sys` are bound as for `gc/dolphin_gl.scn`, and the `sys`
+folder also holds the Game Boy Advance BIOS, `gba_bios.bin`, whose SHA-1
+is 300c20df6731a33952ded8c436f7f186d25d3492. A run is 26,560 frames, most
+of them the story, and takes about a quarter of an hour on llvmpipe, more
+than the watchdog's 600 s, so the line raises its limit:
+
+```sh
+make -C samples/link/harness proof HAVE_EGL=1 PROOF_RUN_LIMIT=2400 \
+   PROOF=$PWD/samples/link/proofs/gc/fsa_gba_gl.scn \
+   PROOF_RUNS='first again reversed shuffled' \
+   BIND='dolphin=/abs/path/dolphin_libretro.so mgba=/abs/path/mgba_libretro.so disc=/abs/path/fsa.rvz sys=/abs/path/system'
+```
+
+This build of Dolphin logs 7 warnings in each run: the five environment
+calls, the stack base and the `SYSCONF` backup. At unload it logs its link
+counters; here the line is information, which the harness prints only with
+`--log-info` (`PROOF_ARGS=--log-info`). `late_calls` counts the link calls
+made after the frame's end tick that would need the bus: a tick, an
+advance, or a wait for a GBA's reply that would have to advance. It is 0;
+any other count makes the line an error, which fails the run.
+`fields_off_span` and `waits_short`, both 0, make it a warning when they
+are not. `waits_deferred`, `held_sends` and `overrun_takes` are
+information, 0 here: the waits for a GBA's reply due past the frame's end,
+which the GameCube makes again in the next frame, and the commands and the
+reads of the block the GameCube's CPU finishes after the frame's end.
+Those commands go out at the next frame's start, stamped with the ticks
+they were made at.
