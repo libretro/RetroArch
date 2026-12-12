@@ -12737,6 +12737,13 @@ static void general_write_handler(rarch_setting_t *setting)
          /* When changing the password, clear out the token */
          settings->arrays.cheevos_token[0] = '\0';
          break;
+      case MENU_ENUM_LABEL_CHEEVOS_CUSTOM_HOST:
+         /* When changing the server, clear out the password and token so
+          * they are never sent to the other server. A cleared token also
+          * rebuilds the client, and with it the host, on the next load. */
+         settings->arrays.cheevos_password[0] = '\0';
+         settings->arrays.cheevos_token[0]    = '\0';
+         break;
       case MENU_ENUM_LABEL_CHEEVOS_UNLOCK_SOUND_ENABLE:
 #ifdef HAVE_AUDIOMIXER
          if (settings->bools.cheevos_unlock_sound_enable)
