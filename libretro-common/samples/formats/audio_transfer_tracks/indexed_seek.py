@@ -9,12 +9,12 @@ import tempfile
 # The indexed bound assumes a cue at least every 2 s whose cluster
 # starts near it: the seek walks from the cue's cluster to the target,
 # and the muxer cues the video's keyframes. They are forced to that,
-# and clusters capped at 1 s, whatever the encoder's and muxer's
-# defaults (a muxer that does not split on a small keyframe would
-# otherwise point every cue into one long cluster).
+# and the muxer made to interleave strictly: newer ffmpeg otherwise
+# writes the audio ahead of a 1 fps video still in the encoder's
+# lookahead, and each keyframe lands seconds into an older cluster.
 SPACING = ["-force_key_frames", "expr:gte(t,n_forced*2)",
            "-x264-params", "keyint=2:min-keyint=1:scenecut=0",
-           "-cluster_time_limit", "1000"]
+           "-max_interleave_delta", "0"]
 
 
 def vint(data, at, mask):
