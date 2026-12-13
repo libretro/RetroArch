@@ -1876,6 +1876,7 @@ smb_dir_handle* retro_vfs_opendir_smb(const char *path, bool include_hidden)
       handle->shares      = shares;
       handle->share_count = count;
       handle->share_index = 0;
+      handle->entry_valid = false;
       return handle;
    }
 
@@ -1925,6 +1926,7 @@ smb_dir_handle* retro_vfs_opendir_smb(const char *path, bool include_hidden)
    handle->shares      = NULL;
    handle->share_count = 0;
    handle->share_index = 0;
+   handle->entry_valid = false;
    return handle;
 }
 
@@ -1936,6 +1938,7 @@ struct smbc_dirent* retro_vfs_readdir_smb(smb_dir_handle* dh)
    if (!dh)
       return NULL;
    result = &dh->ent;
+   dh->entry_valid = false;
 
    if (dh->shares)
    {
@@ -1947,6 +1950,7 @@ struct smbc_dirent* retro_vfs_readdir_smb(smb_dir_handle* dh)
             sizeof(result->name));
       result->type = RETRO_SMB_DIRENT_DIR;
       result->size = 0;
+      dh->entry_valid = true;
 
       return result;
    }
@@ -1964,9 +1968,25 @@ struct smbc_dirent* retro_vfs_readdir_smb(smb_dir_handle* dh)
    result->type = (ent->st.smb2_type == SMB2_TYPE_DIRECTORY)
       ? RETRO_SMB_DIRENT_DIR
       : RETRO_SMB_DIRENT_FILE;
-   result->size = ent->st.smb2_size;
+   result->size = ent->st.smb2_size > (uint64_t)INT64_MAX
+         ? INT64_MAX : (int64_t)ent->st.smb2_size;
+   dh->mtime = ent->st.smb2_mtime > (uint64_t)INT64_MAX
+         ? INT64_MAX : (int64_t)ent->st.smb2_mtime;
+   dh->entry_valid = true;
 
    return result;
+}
+
+int retro_vfs_dirent_stat_smb(smb_dir_handle *dh, int64_t *size, int64_t *mtime)
+{
+   if (!dh || !dh->entry_valid)
+      return 0;
+   if (size)
+      *size = dh->ent.size;
+   if (mtime && !dh->shares)
+      *mtime = dh->mtime;
+   return RETRO_VFS_STAT_IS_VALID
+         | (dh->ent.type == RETRO_SMB_DIRENT_DIR ? RETRO_VFS_STAT_IS_DIRECTORY : 0);
 }
 
 int retro_vfs_closedir_smb(smb_dir_handle* dh)

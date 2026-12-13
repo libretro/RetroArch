@@ -527,6 +527,36 @@ int main(int argc, char *argv[])
                "scheduled menu discovery returns the responder's server");
       if (discovered) string_list_free(discovered);
       menu_dirwalk_cancel();
+#ifdef HAVE_THREADS
+      {
+         bool was_threaded = task_queue_is_threaded();
+         task_queue_set_threaded();
+         discovered = NULL;
+         started = cpu_features_get_time_usec();
+         status = menu_dirwalk_request("smb://192.0.2.1/share", NULL, true, false,
+               false, MENU_DIRWALK_SORT_DIR_FIRST, MENU_DIRWALK_TAG_FILEBROWSER,
+               &discovered);
+         CHECK(status == MENU_DIRWALK_PENDING
+               && cpu_features_get_time_usec() - started < 50000,
+               "threaded SMB traversal defers opendir before any network wait");
+         menu_dirwalk_cancel();
+         retroarch_smb_init(); /* this fixture has no server configured */
+         started = cpu_features_get_time_usec();
+         do
+         {
+            task_queue_check();
+            status = menu_dirwalk_request("smb://192.0.2.1/share", NULL, true,
+                  false, false, MENU_DIRWALK_SORT_DIR_FIRST,
+                  MENU_DIRWALK_TAG_FILEBROWSER, &discovered);
+            if (status != MENU_DIRWALK_PENDING) break;
+            retro_sleep(1);
+         } while (cpu_features_get_time_usec() - started < 1000000);
+         CHECK(status == MENU_DIRWALK_FAILED && !menu_dirwalk_pending(),
+               "failed SMB open is delivered once instead of endlessly retried");
+         menu_dirwalk_cancel();
+         if (!was_threaded) task_queue_unset_threaded();
+      }
+#endif
       fill_pathname_join_special(root, "smb://", "192.0.2.1", sizeof(root));
       CHECK(string_is_equal(root, "smb://192.0.2.1"),
             "discovered SMB server keeps the URL scheme");

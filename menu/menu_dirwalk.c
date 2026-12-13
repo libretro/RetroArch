@@ -82,6 +82,7 @@ typedef struct
    dir_list_iter_t *iter;           /* NULL for a sort-only task */
 #ifdef HAVE_SMBCLIENT
    struct smb_discovery *discovery;
+   char *request_dir, *request_ext;
 #endif
    struct string_list *list;
    dir_list_sort_cmp_t cmp;         /* NULL when sort_mode is NONE */
@@ -98,6 +99,8 @@ typedef struct
    unsigned generation;
 #ifdef HAVE_SMBCLIENT
    bool discover;
+   bool open_pending;
+   bool include_dirs, include_hidden, include_compressed;
 #endif
    bool src_is_scratch;             /* which buffer holds the runs */
    bool ok;
@@ -306,6 +309,11 @@ static bool menu_dirwalk_sort_step(menu_dirwalk_task_state_t *state,
 /* Background walk task                                               */
 /* ------------------------------------------------------------------ */
 
+static bool menu_dirwalk_task_alive(void *userdata)
+{
+   return !(task_get_flags((retro_task_t*)userdata) & RETRO_TASK_FLG_CANCELLED);
+}
+
 static void menu_dirwalk_task_handler(retro_task_t *task)
 {
    menu_dirwalk_task_state_t *state = NULL;
@@ -323,6 +331,21 @@ static void menu_dirwalk_task_handler(retro_task_t *task)
    }
 
 #ifdef HAVE_SMBCLIENT
+   if (state->open_pending)
+   {
+      state->open_pending = false;
+      state->iter = dir_list_iter_new(state->request_dir, state->request_ext,
+            state->include_dirs, state->include_hidden, state->include_compressed,
+            false, state->list);
+      free(state->request_dir);
+      free(state->request_ext);
+      state->request_dir = state->request_ext = NULL;
+      if (!state->iter)
+      {
+         task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+         return;
+      }
+   }
    if (state->discover)
    {
       /* External discovery has a protocol deadline; sample it on this
@@ -368,11 +391,19 @@ static void menu_dirwalk_task_handler(retro_task_t *task)
       /* Off the main thread: the shared window exists to protect
        * frame pacing, which a worker cannot hurt.  Run to the end,
        * one-shot sort included. */
-      r = state->iter ? dir_list_iter_step(state->iter, NULL, NULL) : 1;
-      if (r > 0)
+      r = state->iter ? dir_list_iter_step(state->iter,
+            menu_dirwalk_task_alive, task) : 1;
+      if (r > 0 && menu_dirwalk_task_alive(task))
       {
          menu_dirwalk_sort(state->list, state->sort_mode);
          state->ok = true;
+      }
+      else
+      {
+         /* Closing an unfinished SMB directory can itself wait for a
+          * reply. Keep that cleanup on the worker, not the UI callback. */
+         dir_list_iter_free(state->iter);
+         state->iter = NULL;
       }
       task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
       return;
@@ -449,10 +480,12 @@ static void menu_dirwalk_task_callback(retro_task_t *task,
       dirwalk_st.ready     = true;
    }
    else
-      /* The walk failed mid-flight.  Drop the identity so the
-       * refresh-triggered re-request starts over (and can fail fast
-       * into the caller's error path). */
-      menu_dirwalk_ident_clear(&dirwalk_st.ident);
+   {
+      /* Publish the failure for the refresh-triggered request to consume.
+       * Restarting here would loop forever on an unreachable SMB server. */
+      dirwalk_st.done_list = NULL;
+      dirwalk_st.ready = true;
+   }
 
    if (dirwalk_st.refresh_cb)
       dirwalk_st.refresh_cb(state->tag);
@@ -470,6 +503,8 @@ static void menu_dirwalk_task_free(retro_task_t *task)
    dir_list_iter_free(state->iter);
 #ifdef HAVE_SMBCLIENT
    smb_discovery_free(state->discovery);
+   free(state->request_dir);
+   free(state->request_ext);
 #endif
    if (state->list)
       string_list_free(state->list);
@@ -499,6 +534,26 @@ static bool menu_dirwalk_task_push(dir_list_iter_t *iter,
    state->iter       = iter;   /* NULL: sort-only task */
 #ifdef HAVE_SMBCLIENT
    state->discover   = string_is_equal(dirwalk_st.ident.dir, "smb://");
+   if (!iter && !state->discover && task_queue_is_threaded()
+         && string_starts_with(dirwalk_st.ident.dir, "smb://"))
+   {
+      /* Cancellation can free the main-thread identity while opendir is
+       * still running. The worker therefore owns its request snapshot. */
+      state->request_dir = strdup(dirwalk_st.ident.dir);
+      state->request_ext = dirwalk_st.ident.ext ? strdup(dirwalk_st.ident.ext) : NULL;
+      if (!state->request_dir || (dirwalk_st.ident.ext && !state->request_ext))
+      {
+         free(state->request_dir);
+         free(state->request_ext);
+         free(state);
+         free(task);
+         return false;
+      }
+      state->include_dirs = dirwalk_st.ident.include_dirs;
+      state->include_hidden = dirwalk_st.ident.include_hidden;
+      state->include_compressed = dirwalk_st.ident.include_compressed;
+      state->open_pending = true;
+   }
 #endif
    state->list       = list;
    state->cmp        = menu_dirwalk_cmp(sort_mode);
@@ -589,7 +644,7 @@ enum menu_dirwalk_status menu_dirwalk_request(
          dirwalk_st.ready     = false;
          menu_dirwalk_ident_clear(&dirwalk_st.ident);
          dirwalk_st.have_ident = false;
-         return MENU_DIRWALK_DONE;
+         return *out_list ? MENU_DIRWALK_DONE : MENU_DIRWALK_FAILED;
       }
       if (dirwalk_st.task)
          return MENU_DIRWALK_PENDING;
@@ -606,7 +661,8 @@ enum menu_dirwalk_status menu_dirwalk_request(
 #ifdef HAVE_SMBCLIENT
    /* Even opendir waits for network replies. Discovery must start on
     * the scheduled task, including with the non-threaded task queue. */
-   if (string_is_equal(dir, "smb://"))
+   if (string_is_equal(dir, "smb://")
+         || (task_queue_is_threaded() && string_starts_with(dir, "smb://")))
       goto defer;
 #endif
 

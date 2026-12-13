@@ -6074,7 +6074,6 @@ struct libretro_vfs_implementation_dir
 #endif
 #ifdef HAVE_SMBCLIENT
    smb_dir_handle* smb_handle;
-   char smb_path[PATH_MAX_LENGTH];
    bool smb_is_dir;
 #endif
 #ifdef HAVE_NFSCLIENT
@@ -6854,7 +6853,6 @@ libretro_vfs_implementation_dir *retro_vfs_opendir_impl(
          return NULL;
       }
       rdir->smb_handle  = dh;
-      rdir->smb_path[0] = '\0';
       rdir->smb_is_dir  = false;
       return rdir;
    }
@@ -6992,7 +6990,6 @@ bool retro_vfs_readdir_impl(libretro_vfs_implementation_dir *rdir)
       struct smbc_dirent *de = retro_vfs_readdir_smb(rdir->smb_handle);
       if (!de)
          return false;
-      strlcpy(rdir->smb_path, de->name, sizeof(rdir->smb_path));
       rdir->smb_is_dir = (de->type == RETRO_SMB_DIRENT_DIR);
       return true;
    }
@@ -7100,7 +7097,8 @@ const char *retro_vfs_dirent_get_name_impl(libretro_vfs_implementation_dir *rdir
 {
 #ifdef HAVE_SMBCLIENT
    if (rdir->smb_handle)
-      return rdir->smb_path;
+      /* Borrowed from the directory handle until its next readdir/close. */
+      return rdir->smb_handle->entry_valid ? rdir->smb_handle->ent.name : NULL;
 #endif
 #ifdef HAVE_NFSCLIENT
    if (rdir->nfs_handle)
@@ -7371,7 +7369,7 @@ bool retro_vfs_path_is_link_impl(const char *path)
  * so the fast paths do not carry its frame, and the joined path is on
  * the heap to keep this one within the 2 KiB thread-stack budget.  Only
  * compiled where some branch of dirent_stat reaches it. */
-#if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT) || (defined(ANDROID) && defined(HAVE_SAF)) \
+#if defined(HAVE_NFSCLIENT) || (defined(ANDROID) && defined(HAVE_SAF)) \
       || !(defined(_WIN32) || defined(VITA) \
             || defined(VFS_HAVE_FSTATAT))
 static VFS_NOINLINE int retro_vfs_dirent_stat_slow(
@@ -7396,7 +7394,7 @@ int retro_vfs_dirent_stat_impl(libretro_vfs_implementation_dir *rdir,
       return 0;
 #ifdef HAVE_SMBCLIENT
    if (rdir->smb_handle)
-      return retro_vfs_dirent_stat_slow(rdir, size, mtime);
+      return retro_vfs_dirent_stat_smb(rdir->smb_handle, size, mtime);
 #endif
 #ifdef HAVE_NFSCLIENT
    if (rdir->nfs_handle)

@@ -48,6 +48,7 @@ struct smbc_dirent {
 /* 'dir' is NULL and 'shares' is populated when the handle enumerates the
  * shares exported by the server rather than a directory inside one. */
 typedef struct {
+   int64_t mtime;
    struct smb2_context *ctx;
    struct smb2dir *dir;
    void *slot;          /* the pool slot the listing holds, NULL if private */
@@ -56,6 +57,7 @@ typedef struct {
    unsigned share_index;
    struct smbc_dirent ent;   /* the entry readdir returns; per handle, so
                               * listings on different threads never share it */
+   bool entry_valid;
 } smb_dir_handle;
 
 /* Hands the client new settings: they are copied, strings included,
@@ -118,6 +120,9 @@ void smb_discovery_free(struct smb_discovery *d);
 /* Directory operations */
 smb_dir_handle* retro_vfs_opendir_smb(const char *path, bool include_hidden);
 struct smbc_dirent* retro_vfs_readdir_smb(smb_dir_handle* dh);
+/* Current listing metadata only; no SMB requests. Valid until readdir/close.
+ * Synthetic server/share entries have no modification time. */
+int retro_vfs_dirent_stat_smb(smb_dir_handle *dh, int64_t *size, int64_t *mtime);
 int                 retro_vfs_closedir_smb(smb_dir_handle* dh);
 
 /* Stat */

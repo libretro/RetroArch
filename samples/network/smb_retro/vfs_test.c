@@ -11,6 +11,52 @@
 #include <vfs/vfs_implementation_file.h>
 #include "../../../libretro-common/vfs/vfs_implementation_smb.h"
 
+#ifdef SMB_TEST_STAT_COUNT
+#include <net/net_smb2.h>
+static unsigned metadata_stat_calls;
+int __real_rsmb_stat(struct rsmb_ctx *c, const char *path, struct rsmb_stat *st);
+int __wrap_rsmb_stat(struct rsmb_ctx *c, const char *path, struct rsmb_stat *st)
+{
+   metadata_stat_calls++;
+   return __real_rsmb_stat(c, path, st);
+}
+#endif
+
+static int directory_metadata(const char *url)
+{
+   libretro_vfs_implementation_dir *dir = retro_vfs_opendir_impl(url, false);
+   int found = 0;
+   if (!dir) return 1;
+   while (retro_vfs_readdir_impl(dir))
+   {
+      int64_t size = -1, mtime = -1;
+      int flags;
+#ifdef SMB_TEST_STAT_COUNT
+      unsigned before = metadata_stat_calls;
+#endif
+      if (strcmp(retro_vfs_dirent_get_name_impl(dir), "rsmb_test.bin")) continue;
+      flags = retro_vfs_dirent_stat_impl(dir, &size, &mtime);
+      if (!(flags & RETRO_VFS_STAT_IS_VALID) || size != 200000 || mtime <= 0)
+      {
+         fprintf(stderr, "FAIL: directory metadata lost size or modification time\n");
+         retro_vfs_closedir_impl(dir);
+         return 1;
+      }
+#ifdef SMB_TEST_STAT_COUNT
+      if (metadata_stat_calls != before)
+      {
+         fprintf(stderr, "FAIL: directory metadata issued an extra SMB stat\n");
+         retro_vfs_closedir_impl(dir);
+         return 1;
+      }
+#endif
+      found = 1;
+   }
+   retro_vfs_closedir_impl(dir);
+   if (!found) fprintf(stderr, "FAIL: directory metadata fixture missing\n");
+   return !found;
+}
+
 static const char *failure_name(enum smb_failure f)
 {
    static const char *const names[] = { "unknown", "connected", "resolve", "connect", "login", "share" };
@@ -267,6 +313,8 @@ int main(int argc, char **argv)
       fprintf(stderr, "FAIL: readdir\n");
       return 1;
    }
+   if (directory_metadata(url)) return 1;
+   printf("ok: directory metadata uses listing size and mtime without extra stat\n");
    /* both pool slots held by open files: a missing path's stat, open
     * and opendir each connect privately, and LSan sees any of those
     * connections a failure does not close */

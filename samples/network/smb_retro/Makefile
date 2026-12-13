@@ -23,10 +23,14 @@ BOUNDS_SRC = smb_dir_bounds_test.c $(filter-out smb_test.c $(COMMON)/net/net_smb
 smb_dir_bounds_test: $(BOUNDS_SRC) $(COMMON)/net/net_smb2.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(BOUNDS_SRC) $(LDLIBS) -o $@
 
+# GNU linkers can count real stat requests without changing the client.
+ifneq (,$(findstring Linux,$(shell uname -s))$(findstring mingw,$(CC))$(findstring MINGW,$(MSYSTEM)))
+STAT_COUNT_FLAGS = -DSMB_TEST_STAT_COUNT -Wl,--wrap=rsmb_stat
+endif
 VFS_SRC = vfs_test.c $(COMMON)/vfs/vfs_implementation_smb.c $(COMMON)/vfs/vfs_prefetch.c $(filter-out smb_test.c,$(SRC)) \
       $(COMMON)/lists/string_list.c
 vfs_test: $(VFS_SRC)
-	$(CC) $(CPPFLAGS) -DHAVE_RETROSMB -DHAVE_SMBCLIENT -DHAVE_NETWORKING -DRARCH_INTERNAL -I$(ROOT) $(CFLAGS) $(VFS_SRC) $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) -DHAVE_RETROSMB -DHAVE_SMBCLIENT -DHAVE_NETWORKING -DRARCH_INTERNAL -I$(ROOT) $(STAT_COUNT_FLAGS) $(CFLAGS) $(VFS_SRC) $(LDLIBS) -o $@
 IDLE_SRC = smb_idle_test.c $(filter-out vfs_test.c,$(VFS_SRC))
 smb_idle_test: $(IDLE_SRC)
 	$(CC) $(CPPFLAGS) -DHAVE_RETROSMB -DHAVE_SMBCLIENT -DHAVE_NETWORKING -DRARCH_INTERNAL -I$(ROOT) $(CFLAGS) $(IDLE_SRC) $(LDLIBS) -o $@
