@@ -22,6 +22,28 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
    pix->screen_prompt = false;
    pix->flags &= ~PIX16_FLAG_BOOT_PENDING;
    for (i = 0; i < 300; i++) render(menu_st);
+   menu_dialog_confirm_set(menu_st, MSG_PRESS_AGAIN_TO_QUIT, CMD_EVENT_QUIT);
+   pix16_draw_messagebox(pix, "Press again to quit...");
+   x = pix->glove_to_x;
+   CHECK("Quit dialog starts on OK", menu_st->dialog_st.button_highlight == 1);
+   menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), config_get_ptr(),
+         MENU_ACTION_LEFT, menu_st->current_time_us + 1000);
+   pix16_draw_messagebox(pix, "Press again to quit...");
+   CHECK("Left moves Quit hand to Cancel", menu_st->dialog_st.button_highlight == 0
+         && pix->glove_to_x < x);
+   menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), config_get_ptr(),
+         MENU_ACTION_RIGHT, menu_st->current_time_us + 1000);
+   pix16_draw_messagebox(pix, "Press again to quit...");
+   CHECK("Right moves Quit hand to OK", menu_st->dialog_st.button_highlight == 1
+         && pix->glove_to_x == x);
+   menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), config_get_ptr(),
+         MENU_ACTION_LEFT, menu_st->current_time_us + 1000);
+   menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), config_get_ptr(),
+         MENU_ACTION_OK, menu_st->current_time_us + 1000);
+   CHECK("Confirm on Cancel dismisses Quit without quitting",
+         !menu_st->dialog_st.confirm_cmd && !menu_st->dialog_st.pending_cmd);
+   pix->msg[0] = '\0';
+   render(menu_st);
    CHECK("menu publishes pointer targets", pix->hit_count > 0);
    for (i = 0; i < pix->hit_count; i++)
       if (pix->hits[i].kind == PIX16_HIT_GEAR) break;

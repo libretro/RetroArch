@@ -8592,8 +8592,17 @@ static int generic_menu_iterate(
 
          if (menu_st->dialog_st.confirm_cmd)
          {
-            if (action == MENU_ACTION_OK || action == MENU_ACTION_SELECT)
-               menu_dialog_confirm(menu_st);
+            if (action == MENU_ACTION_LEFT || action == MENU_ACTION_UP)
+               menu_st->dialog_st.button_highlight = 0;
+            else if (action == MENU_ACTION_RIGHT || action == MENU_ACTION_DOWN)
+               menu_st->dialog_st.button_highlight = 1;
+            else if (action == MENU_ACTION_OK || action == MENU_ACTION_SELECT)
+            {
+               if (menu_st->dialog_st.button_highlight == 0)
+                  menu_dialog_confirm_clear(menu_st);
+               else
+                  menu_dialog_confirm(menu_st);
+            }
             else if (action == MENU_ACTION_CANCEL || action == MENU_ACTION_INFO)
                menu_dialog_confirm_clear(menu_st);
          }
@@ -10420,7 +10429,7 @@ void menu_dialog_confirm_set(struct menu_state *menu_st, unsigned msg, unsigned 
    /* A Cancel/OK confirm takes over from named buttons; the warning
     * waits for it and comes back */
    menu_st->dialog_st.button_count     = 0;
-   menu_st->dialog_st.button_highlight = -1;
+   menu_st->dialog_st.button_highlight = 1;
    menu_st->dialog_st.button_hover     = -1;
    menu_st->dialog_st.confirm_hover_ok     = false;
    menu_st->dialog_st.confirm_hover_back   = false;
@@ -10473,6 +10482,7 @@ void menu_dialog_get_buttons(struct menu_state *menu_st,
       return;
    b->count    = 2;
    b->classic  = true;
+   b->highlight = d->button_highlight;
    b->label[0] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
    b->label[1] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_OK;
    b->icon[0]  = MENU_DIALOG_ICON_CANCEL;
