@@ -375,6 +375,8 @@ jobs:
             zar_test
             filestream_printf_test
             strlcpy_append_test
+            # Whole tokens of extension strings, every occurrence tried.
+            string_has_token_test
             label_sanitization_test
             http_parse_test
             # UPnP gateway client: parsers, and SOAP against a fake gateway.

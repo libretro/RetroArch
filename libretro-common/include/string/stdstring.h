@@ -464,6 +464,20 @@ bool string_ext_list_find(const char *delim_str, size_t delim_len,
       const char *ext, size_t ext_len);
 
 /**
+ * string_has_token:
+ * @list  : NUL-terminated list of tokens separated by @delim, such as
+ *          a GL, EGL, GLX or WGL extension string
+ * @delim : the separator, e.g. ' '
+ * @token : the token to look for; must not contain @delim
+ *
+ * Checks whether @token is one whole token of @list, searched in
+ * place. "EGL_KHR_image" will not match "EGL_KHR_image_base".
+ *
+ * Returns: true if found, false otherwise or if either is NULL/empty.
+ **/
+bool string_has_token(const char *list, char delim, const char *token);
+
+/**
  * string_ext_list_append_dedup:
  * @dst      : destination '|'-delimited string being built
  * @dst_len  : pointer to current length of content in @dst (updated in place)

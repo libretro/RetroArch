@@ -1005,6 +1005,31 @@ bool string_ext_list_find(const char *delim_str, size_t delim_len,
 }
 
 /**
+ * string_has_token:
+ *
+ * Every occurrence is tried, so a longer token earlier in the list
+ * that starts with @token does not hide @token itself.
+ **/
+bool string_has_token(const char *list, char delim, const char *token)
+{
+   size_t tok_len;
+   const char *pos;
+
+   if (!list || !token || !*token)
+      return false;
+
+   tok_len = strlen(token);
+   for (pos = list; (pos = strstr(pos, token)); pos += tok_len)
+   {
+      if (     (pos == list || pos[-1] == delim)
+            && (pos[tok_len] == delim || pos[tok_len] == '\0'))
+         return true;
+   }
+
+   return false;
+}
+
+/**
  * string_ext_list_append_dedup:
  *
  * Appends a single extension to a '|'-delimited destination buffer,
