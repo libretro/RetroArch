@@ -82,6 +82,7 @@
 #include "discord.h"
 #include "discord_icons.h"
 
+#define DISCORD_XMB_URL "https://raw.githubusercontent.com/libretro/retroarch-assets/master/xmb"
 #define CDN_URL "https://cdn.discordapp.com/avatars"
 
 /* ======================================================================== */
@@ -1900,24 +1901,21 @@ static const char *discord_playlist_image(const char *name)
    {
       size_t mid        = lo + (hi - lo) / 2;
       const char *entry = discord_playlist_icons[mid].name;
-      size_t i;
-      int cmp           = 0;
+      size_t i          = 0;
 
-      for (i = 0; i < len; i++)
-         if ((cmp = TOLOWER((unsigned char)name[i]) - entry[i]) != 0)
-            break;
-
-      if (cmp > 0)
-         lo = mid + 1;
-      else if (cmp < 0 || entry[len])
-         hi = mid;
-      else
+      while (i < len && TOLOWER((unsigned char)name[i]) == entry[i])
+         i++;
+      if (i == len && !entry[i])
          return discord_playlist_icons[mid].image;
+      if (i < len && TOLOWER((unsigned char)name[i]) > entry[i])
+         lo = mid + 1;
+      else
+         hi = mid;
    }
    return NULL;
 }
 
-static const char *discord_game_image(const core_info_t *info,
+static const char *discord_content_icon(const core_info_t *info,
       const char *db_name, const char *path)
 {
    static const struct
@@ -1963,6 +1961,30 @@ static const char *discord_game_image(const core_info_t *info,
          return discord_playlist_image(formats[i].database);
 
    return NULL;
+}
+
+static const char *discord_game_image(discord_state_t *discord_st,
+      const core_info_t *info, const char *db_name, const char *path)
+{
+   const char *image = discord_content_icon(info, db_name, path);
+
+   if (image)
+   {
+      size_t pos;
+      if (*image != '/')
+         return image;
+      pos = strlcpy_lit(discord_st->game_image_key, DISCORD_XMB_URL,
+            sizeof(discord_st->game_image_key));
+      if (strlcpy_append(discord_st->game_image_key,
+               sizeof(discord_st->game_image_key), &pos, image) == 0)
+         return discord_st->game_image_key;
+   }
+
+   /* The presence can outlive the core info. */
+   strlcpy(discord_st->game_image_key,
+         info->system_id ? info->system_id : "core",
+         sizeof(discord_st->game_image_key));
+   return discord_st->game_image_key;
 }
 
 void discord_update(enum presence presence)
@@ -2034,16 +2056,8 @@ void discord_update(enum presence presence)
 
                if (!label)
                   label = path_basename(path_get(RARCH_PATH_BASENAME));
-               discord_st->presence.largeImageKey =
-                     discord_game_image(core_info, db_name, content_path);
-               if (!discord_st->presence.largeImageKey)
-               {
-                  /* The presence can outlive the core info. */
-                  strlcpy(discord_st->game_image_key,
-                        core_info->system_id ? core_info->system_id : "core",
-                        sizeof(discord_st->game_image_key));
-                  discord_st->presence.largeImageKey = discord_st->game_image_key;
-               }
+               discord_st->presence.largeImageKey = discord_game_image(
+                     discord_st, core_info, db_name, content_path);
 
                if (core_info->display_name)
                {
