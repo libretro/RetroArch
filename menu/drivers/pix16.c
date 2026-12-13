@@ -1415,56 +1415,6 @@ static void pix16_glove_at(pix16_t *pix, int x, int y, uint32_t ctx)
    pix16_glove_cursor(pix, cx, cy);
 }
 
-/* assets/pix16[/sub]/file[ext], on the heap (path buffers are too big
- * for the stack). Falls back to the assets an AppImage bundles when the
- * user has none; NULL when nothing is found. Free it. */
-static char *pix16_asset_path(const char *sub, const char *file,
-      const char *ext)
-{
-   settings_t *settings = config_get_ptr();
-   const char *appdir;
-   char *path, *tmp;
-   if (!(path = (char*)malloc(2 * PATH_MAX_LENGTH)))
-      return NULL;
-   tmp = path + PATH_MAX_LENGTH;
-   if (settings && !string_is_empty(settings->paths.directory_assets))
-   {
-      fill_pathname_join_special(tmp, settings->paths.directory_assets,
-            "pix16", PATH_MAX_LENGTH);
-      if (sub)
-      {
-         fill_pathname_join_special(path, tmp, sub, PATH_MAX_LENGTH);
-         strlcpy(tmp, path, PATH_MAX_LENGTH);
-      }
-      fill_pathname_join_special(path, tmp, file, PATH_MAX_LENGTH);
-      if (ext)
-         strlcat(path, ext, PATH_MAX_LENGTH);
-      if (path_is_valid(path))
-         return path;
-   }
-   /* an AppImage mounts its payload at $APPDIR */
-   appdir = getenv("APPDIR");
-   if (appdir && *appdir)
-   {
-      fill_pathname_join_special(tmp, appdir,
-            "usr" PATH_DEFAULT_SLASH() "share" PATH_DEFAULT_SLASH()
-            "retroarch" PATH_DEFAULT_SLASH() "assets" PATH_DEFAULT_SLASH()
-            "pix16", PATH_MAX_LENGTH);
-      if (sub)
-      {
-         fill_pathname_join_special(path, tmp, sub, PATH_MAX_LENGTH);
-         strlcpy(tmp, path, PATH_MAX_LENGTH);
-      }
-      fill_pathname_join_special(path, tmp, file, PATH_MAX_LENGTH);
-      if (ext)
-         strlcat(path, ext, PATH_MAX_LENGTH);
-      if (path_is_valid(path))
-         return path;
-   }
-   free(path);
-   return NULL;
-}
-
 /* Layout and look follow the settings, which can change at any time */
 static void pix16_load_settings(pix16_t *pix)
 {
@@ -2245,41 +2195,25 @@ static const struct pix16_art *pix16_art_get(pix16_t *pix,
    art->name = strdup(playlist_base);
 
    /* "@boot_logo": assets/pix16/boot_logo.png; a system: its icon in
-    * the XMB Dot-Art theme */
-   if (playlist_base[0] == '@')
-      path = pix16_asset_path(NULL, playlist_base + 1, ".png");
-   else
+    * the XMB Dot-Art theme, assets/xmb/dot-art/png/<system>.png */
+   if (!(path = (char*)malloc(PATH_MAX_LENGTH)))
+      return NULL;
+   path[0] = '\0';
    {
-      const char *appdir;
       settings_t *settings = config_get_ptr();
-      if (!(path = (char*)malloc(PATH_MAX_LENGTH)))
-         return NULL;
-      path[0] = '\0';
       if (settings && !string_is_empty(settings->paths.directory_assets))
       {
+         bool art_in_pix16_dir = (playlist_base[0] == '@');
          fill_pathname_join_special(path, settings->paths.directory_assets,
-               "xmb" PATH_DEFAULT_SLASH() "dot-art" PATH_DEFAULT_SLASH() "png",
+               art_in_pix16_dir
+               ? "pix16"
+               : "xmb" PATH_DEFAULT_SLASH() "dot-art" PATH_DEFAULT_SLASH() "png",
                PATH_MAX_LENGTH);
          fill_pathname_slash(path, PATH_MAX_LENGTH);
-         strlcat(path, playlist_base, PATH_MAX_LENGTH);
-         strlcat(path, ".png", PATH_MAX_LENGTH);
-      }
-      /* the icons an AppImage bundles, when the user has none */
-      appdir = getenv("APPDIR");
-      if (!path_is_valid(path) && appdir && *appdir)
-      {
-         fill_pathname_join_special(path, appdir,
-               "usr" PATH_DEFAULT_SLASH() "share" PATH_DEFAULT_SLASH()
-               "retroarch" PATH_DEFAULT_SLASH() "assets" PATH_DEFAULT_SLASH()
-               "xmb" PATH_DEFAULT_SLASH() "dot-art" PATH_DEFAULT_SLASH()
-               "png", PATH_MAX_LENGTH);
-         fill_pathname_slash(path, PATH_MAX_LENGTH);
-         strlcat(path, playlist_base, PATH_MAX_LENGTH);
+         strlcat(path, playlist_base + (art_in_pix16_dir ? 1 : 0), PATH_MAX_LENGTH);
          strlcat(path, ".png", PATH_MAX_LENGTH);
       }
    }
-   if (!path)
-      return NULL;
 
    memset(&ti, 0, sizeof(ti));
    ti.supports_rgba = false; /* ask for ARGB8888 */
