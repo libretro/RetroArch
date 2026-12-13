@@ -11877,8 +11877,10 @@ static int pix16_pointer_up(void *data, unsigned x, unsigned y, unsigned ptr,
          return 0;
       }
       if (hit->kind == PIX16_HIT_ACTION) command = (enum menu_action)hit->value;
-      MENU_ENTRY_INITIALIZE(pix->entry);
-      menu_entry_get(&pix->entry, 0, menu_state_get_ptr()->selection_ptr, NULL, true);
+      /* OK callbacks consume the path and label, as D-pad activation
+       * does. A display-only entry leaves both disabled and can pass
+       * a null playlist path to the display-list builder. */
+      pix16_get_entry(pix, menu_state_get_ptr()->selection_ptr, false);
       pix16_menu_entry_action(pix, &pix->entry, menu_state_get_ptr()->selection_ptr, command);
       pix->mouse_cursor = mouse;
       return 0;

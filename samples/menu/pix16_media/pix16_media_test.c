@@ -143,7 +143,7 @@ int main(int argc, char **argv)
    }
    if (getenv("MEDIA_TEST_PIX16_POINTER"))
    {
-      pix16_pointer_test(menu_st);
+      pix16_pointer_test(menu_st, argv[1]);
       goto done;
    }
    if (getenv("MEDIA_TEST_ARCHIVE_IMAGES"))

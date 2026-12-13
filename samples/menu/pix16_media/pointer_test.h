@@ -1,11 +1,14 @@
 /* Exercise the shipping hit map and pointer callbacks without a window. */
-static void pix16_pointer_test(struct menu_state *menu_st)
+static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
 {
    pix16_t *pix = (pix16_t*)menu_st->userdata;
    menu_input_pointer_t *pointer = &menu_st->input_state.pointer;
    const pix16_hit_t *hit;
    size_t i;
    int x = 0, y = 0;
+   char playlist[512];
+   FILE *playlist_file;
+   file_list_t *list;
    file_list_t *stack = pix16_menu_stack();
    file_list_clear(stack);
    menu_entries_append(stack, "", MENU_ENUM_LABEL_PLAYLISTS_TAB_STR,
@@ -63,6 +66,37 @@ static void pix16_pointer_test(struct menu_state *menu_st)
       pix16_media_wheel(pix, -1);
       CHECK("wheel advances the settings list", menu_st->selection_ptr == 2);
       CHECK("wheel retains the mouse cursor", pix->mouse_cursor);
+   }
+   snprintf(playlist, sizeof(playlist), "%s.lpl", fixture);
+   playlist_file = fopen(playlist, "wb");
+   CHECK("create playlist click fixture", playlist_file != NULL);
+   if (playlist_file)
+   {
+      fputs("{\"version\":\"1.5\",\"items\":[]}", playlist_file);
+      fclose(playlist_file);
+      list = pix16_selection_buf();
+      menu_entries_clear(list);
+      CHECK("playlist row has real menu callbacks", menu_entries_append(list,
+            playlist, "", MENU_ENUM_LABEL_PLAYLIST_COLLECTION_ENTRY,
+            FILE_TYPE_PLAYLIST_COLLECTION, 0, 0, NULL));
+      menu_st->selection_ptr = 0;
+      menu_st->flags &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+      pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+      for (i = 0; i < 300; i++) render(menu_st);
+      for (i = 0; i < pix->hit_count; i++)
+         if (pix->hits[i].kind == PIX16_HIT_ENTRY && pix->hits[i].value == 0) break;
+      CHECK("playlist row is clickable", i < pix->hit_count);
+      if (i < pix->hit_count)
+      {
+         size_t depth = pix16_stack_depth();
+         hit = &pix->hits[i];
+         x = hit->rect.x + hit->rect.w / 2;
+         y = hit->rect.y + hit->rect.h / 2;
+         pix16_pointer_up(pix, x - pix->view_x, y - pix->view_y, 0,
+               MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+         CHECK("playlist click opens its list", pix16_stack_depth() > depth);
+      }
+      remove(playlist);
    }
    pointer->type = MENU_POINTER_DISABLED;
    pix16_pointer_update(pix);
