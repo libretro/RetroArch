@@ -1913,6 +1913,8 @@ struct audio_transfer_aac
     * pulled on demand like every other packet-fed path here. */
    rwebm_t    *wdemux;
    int         wtrack_idx;
+   size_t      seek_cues_offset, seek_cues_needed;
+   int64_t     seek_cluster_ns;
 #endif
    /* Frames the container's edit list trims from the stream start (the
     * encoder delay); set with audio_transfer_set_start_trim before
@@ -6864,6 +6866,31 @@ static int audio_transfer_aac_read(struct audio_transfer_aac *ac,
 static void audio_transfer_vorbis_to_head(struct audio_transfer_vorbis *v);
 #endif
 
+#if defined(HAVE_RAAC) && defined(HAVE_RWEBM)
+static void audio_transfer_aac_seek_cluster(struct audio_transfer_aac *ac)
+{
+   const int64_t maximum = (int64_t)((~(uint64_t)0) >> 1);
+   uint64_t preroll = (AUDIO_AAC_PREROLL + 1) * raac_frame_len(ac->handle);
+   uint64_t frame = ac->seek_target > preroll ? ac->seek_target - preroll : 0;
+   unsigned rate = ac->time.rate;
+   int64_t ns;
+   ac->seek_cluster_ns = -1;
+   if (!rate || frame / rate > (uint64_t)maximum / 1000000000)
+      return;
+   ns = (int64_t)(frame / rate) * 1000000000;
+   if (!audio_transfer_time_add(ns, (int64_t)(frame % rate) * 1000000000 / rate, &ns)
+         || !audio_transfer_time_add(ns, ac->time.delay_ns, &ns))
+      return;
+   if (ns < 0) ns = 0;
+   ac->seek_cluster_ns = rwebm_select_time_ns(ac->wdemux, ns);
+   if (ac->seek_cluster_ns > ns)
+   {
+      rwebm_rewind(ac->wdemux);
+      ac->seek_cluster_ns = -1;
+   }
+}
+#endif
+
 bool audio_transfer_seek_begin_format(void *data, enum audio_type_enum type,
       uint64_t frame, bool s16)
 {
@@ -7013,6 +7040,19 @@ bool audio_transfer_seek_begin_format(void *data, enum audio_type_enum type,
       ac->wall = 0;
       ac->yielded = 0;
       audio_transfer_aac_withdraw_bound(ac);
+#ifdef HAVE_RWEBM
+      if (ac->wdemux)
+      {
+         ac->seek_cluster_ns = -1;
+         ac->seek_cues_offset = rwebm_cues_offset(ac->wdemux);
+         ac->seek_cues_needed = 12;
+         if (ac->seek_cues_offset && ac->seek_cues_offset <= ac->buf_size
+               && ac->buf_size - ac->seek_cues_offset >= 12)
+            ac->seek_phase = 5;
+         else
+            audio_transfer_aac_seek_cluster(ac);
+      }
+#endif
       return true;
    }
 #else
@@ -7266,6 +7306,18 @@ opus_failed:
       int r;
       if (!ac || !ac->seek_pending) return -1;
 #ifdef HAVE_RWEBM
+      if (ac->seek_phase == 5)
+      {
+         size_t available = ac->avail ? ac->avail : ac->buf_size;
+         if (available < ac->seek_cues_offset) return 0;
+         r = rwebm_load_cues(ac->wdemux, ac->buf + ac->seek_cues_offset,
+               available - ac->seek_cues_offset, 0, &ac->seek_cues_needed);
+         if (!r) return 0;
+         audio_transfer_aac_withdraw_bound(ac);
+         audio_transfer_aac_seek_cluster(ac);
+         ac->seek_phase = 3;
+         return 0;
+      }
       if (ac->seek_phase == 3)
       {
          const uint8_t *bytes;
@@ -7286,6 +7338,8 @@ opus_failed:
          ac->seek_prime = ac->seek_count > AUDIO_AAC_PREROLL + 1
             ? ac->seek_count - AUDIO_AAC_PREROLL - 1 : 0;
          audio_transfer_aac_to_head(ac);
+         if (ac->seek_cluster_ns >= 0)
+            rwebm_select_time_ns(ac->wdemux, ac->seek_cluster_ns);
          ac->seek_phase = 4;
          return 0;
       }
@@ -7991,6 +8045,9 @@ size_t audio_transfer_buffer_read_end(void *data, enum audio_type_enum type)
 #endif
 #if defined(HAVE_RWEBM) && defined(HAVE_RAAC)
       case AUDIO_TYPE_AAC:
+         if (((struct audio_transfer_aac*)data)->seek_phase == 5)
+            return ((struct audio_transfer_aac*)data)->seek_cues_offset
+               + ((struct audio_transfer_aac*)data)->seek_cues_needed;
          rwebm_read_span(((struct audio_transfer_aac*)data)->wdemux, &lo, &hi);
          break;
 #endif
@@ -8177,7 +8234,8 @@ size_t audio_transfer_buffer_tell(void *data, enum audio_type_enum type)
 #endif
 #ifdef HAVE_RWEBM
          if (ac->handle && ac->wdemux)
-            return rwebm_tell(ac->wdemux);
+            return ac->seek_phase == 5 ? ac->seek_cues_offset
+               : rwebm_tell(ac->wdemux);
 #endif
          return 0;
       }

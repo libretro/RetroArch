@@ -242,8 +242,82 @@ static void mixed(void)
    free(data);
    puts("PASS mixed-codec track sniff and explicit admission without fallback");
 }
-int main(void)
+static void indexed_aac_seek(const char *path, int indexed)
 {
+   static const unsigned targets[] = {110 * 48000 + 123, 7 * 48000 + 27, 119 * 48000 + 1, 4800};
+   size_t length, total = 0, count, capacity = 122 * 48000;
+   uint8_t *data = load(path, &length);
+   float *reference = (float*)malloc(capacity * sizeof(*reference));
+   void *decoder = audio_transfer_new(AUDIO_TYPE_AAC);
+   unsigned probe;
+   int result;
+   assert(reference && decoder);
+   audio_transfer_set_buffer_ptr(decoder, AUDIO_TYPE_AAC, data, length);
+   assert(audio_transfer_start(decoder, AUDIO_TYPE_AAC));
+   do
+   {
+      assert(total + 512 <= capacity);
+      result = audio_transfer_read_f32(decoder, AUDIO_TYPE_AAC, reference + total, 512, &count);
+      assert(result != AUDIO_PROCESS_ERROR);
+      total += count;
+   } while (result != AUDIO_PROCESS_END);
+   audio_transfer_free(decoder, AUDIO_TYPE_AAC);
+   decoder = audio_transfer_new(AUDIO_TYPE_AAC);
+   audio_transfer_set_buffer_ptr(decoder, AUDIO_TYPE_AAC, data, length);
+   audio_transfer_set_avail(decoder, AUDIO_TYPE_AAC, length < 65536 ? length : 65536);
+   assert(audio_transfer_start(decoder, AUDIO_TYPE_AAC));
+   for (probe = 0; probe < sizeof(targets) / sizeof(targets[0]); probe++)
+   {
+      unsigned steps, limit = indexed ? 512 : 40000;
+      double best = 1;
+      int offset;
+      assert(targets[probe] + 512 + 48 < total);
+      assert(audio_transfer_seek_begin(decoder, AUDIO_TYPE_AAC, targets[probe]));
+      audio_transfer_set_avail(decoder, AUDIO_TYPE_AAC, 1);
+      assert(!audio_transfer_seek_step(decoder, AUDIO_TYPE_AAC));
+      result = 0;
+      for (steps = 0; steps < limit && !result; steps++)
+      {
+         size_t anchor = audio_transfer_buffer_tell(decoder, AUDIO_TYPE_AAC);
+         size_t need = audio_transfer_buffer_read_end(decoder, AUDIO_TYPE_AAC);
+         size_t hi = anchor + 65536;
+         if (need > hi) hi = need;
+         if (hi > length) hi = length;
+         audio_transfer_set_avail(decoder, AUDIO_TYPE_AAC, hi);
+         result = audio_transfer_seek_step(decoder, AUDIO_TYPE_AAC);
+      }
+      printf("%s AAC seek %u: %u bounded steps\n", indexed ? "indexed" : "unindexed", targets[probe], steps);
+      assert(result == 1 && steps < limit);
+      audio_transfer_set_avail(decoder, AUDIO_TYPE_AAC, length);
+      result = audio_transfer_read_f32(decoder, AUDIO_TYPE_AAC, pcm, 512, &count);
+      assert(result != AUDIO_PROCESS_ERROR && count == 512);
+      /* Millisecond Matroska timestamps can quantize the sample anchor. */
+      for (offset = -48; offset <= 48; offset++)
+      {
+         unsigned sample;
+         double error = 0;
+         for (sample = 0; sample < 512; sample++)
+         {
+            double delta = pcm[sample] - reference[targets[probe] + offset + sample];
+            error += delta * delta;
+         }
+         if (error < best) best = error;
+      }
+      assert(best / 512 < 0.000004);
+   }
+   audio_transfer_free(decoder, AUDIO_TYPE_AAC);
+   free(reference);
+   free(data);
+   puts("PASS AAC late, backward, near-end and early seeks match linear audio");
+}
+int main(int argc, char **argv)
+{
+   setvbuf(stdout, NULL, _IONBF, 0);
+   if (argc == 2 || argc == 3)
+   {
+      indexed_aac_seek(argv[1], argc == 2);
+      return 0;
+   }
    assert(!audio_transfer_set_container_track(NULL, AUDIO_TYPE_AAC, 0));
    assert(audio_transfer_container_track(NULL, AUDIO_TYPE_AAC) == -1);
    fixture("fixtures/aac-mp4.bin", AUDIO_TYPE_AAC);

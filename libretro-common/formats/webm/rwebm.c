@@ -1514,7 +1514,7 @@ int rwebm_load_cues(rwebm_t *w, const uint8_t *data, size_t available,
    int ok;
    if (needed)
       *needed = 12;
-   if (!w || !data || !needed || track <= 0
+   if (!w || !data || !needed || track < 0
          || w->cues_at > w->size || available > w->size - w->cues_at)
       return -1;
    if (available < 12)
