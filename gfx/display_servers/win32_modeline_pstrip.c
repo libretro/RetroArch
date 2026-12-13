@@ -69,7 +69,6 @@ typedef struct
    video_modeline_t user_mode;
    ps_timing_t timing_backup;
    int monitor_index;
-   char m_device_name[32];
    char m_ps_timing[256];
 } pstrip_ctx_t;
 
@@ -321,9 +320,8 @@ bool win32_modeline_pstrip_create(win32_modeline_backend_t *b,
    if (!c)
       return false;
 
-   strlcpy(c->m_device_name, device_name, sizeof(c->m_device_name));
    strlcpy(c->m_ps_timing, ds->custom_timing, sizeof(c->m_ps_timing));
-   c->monitor_index = ps_monitor_index(c->m_device_name);
+   c->monitor_index = ps_monitor_index(device_name);
 
    c->hwnd = FindWindowA("TPShidden", NULL);
    if (!c->hwnd)

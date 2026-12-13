@@ -21,7 +21,6 @@
 
 #include <windows.h>
 
-#include <compat/strl.h>
 
 #include "win32_modeline.h"
 #include "win32_modeline_ati_ids.h"
@@ -41,8 +40,11 @@
 typedef struct
 {
    int win_version;
-   char m_device_name[32];
-   char m_device_key[256];
+   /* Borrowed from win32_modeline_t, which owns them for as long as
+    * this backend is open: modeline_close closes the backend before
+    * the modeline can be reopened and its strings rewritten */
+   const char *m_device_name;
+   const char *m_device_key;
 } ati_ctx_t;
 
 static int ati_family(int vendor, int device)
@@ -301,8 +303,8 @@ bool win32_modeline_ati_create(win32_modeline_backend_t *b,
    if (!c)
       return false;
 
-   strlcpy(c->m_device_name, device_name, sizeof(c->m_device_name));
-   strlcpy(c->m_device_key, device_key, sizeof(c->m_device_key));
+   c->m_device_name = device_name;
+   c->m_device_key  = device_key;
 
    RARCH_DBG("[ATI] Legacy init\n");
    c->win_version = ati_os_version();
