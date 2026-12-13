@@ -15739,6 +15739,46 @@ static void lane_link_stagger(void)
    lane_link_unlisted_run(true);
 }
 
+/* Port 0 of b.bin and c.bin listed, of max_ports 2, attached in their
+ * first frame; a.bin's, with no list, five frames on. The pair of
+ * consoles 2 and 3 waits for console 1's attach, so the consoles join in
+ * their order whatever order they attach in: 1 and 2 cabled, console 3
+ * left out and told, and nobody else */
+static void lane_link_order(void)
+{
+   char text[3][128];
+   const char *want[3];
+   unsigned told[3];
+   unsigned had = failures;
+   unsigned k;
+
+   if (!lane_link_wait_up())
+   {
+      CHECK(0, "link order: the consoles did not come up");
+      return;
+   }
+   for (k = 0; k < 3; k++)
+   {
+      snprintf(text[k], sizeof(text[k]),
+            msg_hash_to_str(MSG_SESSION_NOT_LINKED), k + 1);
+      want[k] = text[k];
+      told[k] = 0;
+   }
+   for (k = 0; k < 15; k++)
+   {
+      run_session_iterations(1);
+      lane_link_queued(want, 3, told);
+   }
+   CHECK(   lane_link_sent(0, 1) && lane_link_sent(1, 0)
+         && !lane_link_sent(1, 2) && !lane_link_sent(2, 1),
+         "link order: consoles 2 and 3 cabled before console 1 attached");
+   CHECK(!told[0] && !told[1] && told[2] == 1,
+         "link order: not console 3 alone told it is not linked");
+   if (failures == had)
+      printf("[pass] link order: a console with no list attaching last"
+            " still joins first, console 3 left out and told once\n");
+}
+
 /* A state's block of this tag: where it starts and its bytes, header
  * and padding included */
 static bool lane_link_block(const unsigned char *s, size_t len,
@@ -16469,6 +16509,7 @@ static const struct lane_link_case lane_link_cases[] = {
    { "probe", "ab", { NULL }, lane_link_probe, "probe" },
    { "unlisted", "ab", { NULL }, lane_link_unlisted, "attach" },
    { "stagger", "ab", { NULL }, lane_link_stagger, "late" },
+   { "order", "abc", { NULL }, lane_link_order, "order" },
    { "release", "ab",
       { "mode", "no_progress", "bad_frame", "20", "send_0", "broadcast",
         NULL },

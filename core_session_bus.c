@@ -94,10 +94,16 @@ static struct core_session_bus_port *core_session_bus_port_learn(
 
    if (p)
       return p;
+   len = strlen(protocol_id);
+   if (     core_session_bus_port_count[k] >= CORE_SESSION_BUS_PORTS
+         || len >= CORE_SESSION_BUS_PROTOCOL)
+      RARCH_WARN("[Session] Console %u: link port %u never cabled, past"
+            " the first %d or with a protocol id of %d bytes or more.\n",
+            k + 1, number, CORE_SESSION_BUS_PORTS,
+            CORE_SESSION_BUS_PROTOCOL);
    if (core_session_bus_port_count[k] >= CORE_SESSION_BUS_PORTS)
       return NULL;
-   p   = &core_session_bus_ports[k][core_session_bus_port_count[k]++];
-   len = strlen(protocol_id);
+   p = &core_session_bus_ports[k][core_session_bus_port_count[k]++];
    if (len < sizeof(p->protocol))
       memcpy(p->protocol, protocol_id, len + 1);
    else
@@ -148,7 +154,7 @@ static unsigned core_session_bus_keep_ports(unsigned console,
    unsigned i;
    unsigned j;
 
-   memcpy(was, kept, sizeof(was));
+   memcpy(was, kept, was_count * sizeof(*was));
    for (i = 0; ports && ports[i] && ports[i]->protocol_id; i++)
    {
       struct core_session_bus_port *p;
@@ -390,8 +396,9 @@ static bool core_session_bus_unpaired(unsigned k, unsigned number)
           || a->next == CORE_SESSION_BUS_PAIR_REFUSED;
 }
 
-/* A pair waiting for an attach holds back the pairs after it, so the
- * groups are the same whatever order the ports attach in */
+/* A pair waiting for an attach, a console with no list's included,
+ * holds back the pairs after it, so the groups are the same whatever
+ * order the ports attach in */
 static void core_session_bus_cable_port(unsigned number)
 {
    unsigned k;
@@ -402,6 +409,8 @@ static void core_session_bus_cable_port(unsigned number)
          core_session_bus_port_find(k, number);
       struct core_session_bus_port *b =
          core_session_bus_port_find(k + 1, number);
+      if (!a != !b && !core_session_bus_unpaired(k, number))
+         break;
       if (     !core_session_bus_pairable(a, b)
             || a->next != CORE_SESSION_BUS_PAIR_UNTRIED)
          continue;

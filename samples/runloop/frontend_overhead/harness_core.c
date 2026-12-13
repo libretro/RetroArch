@@ -127,6 +127,9 @@ static uint64_t harness_link_tick;
 static int harness_link_attach;
 /* the frame port 0 attaches in */
 static uint64_t harness_link_late;
+/* "order": b.bin's and c.bin's list, port 0 of max_ports 2 */
+static struct retro_link_port_info harness_link_info;
+static const struct retro_link_port_info *harness_link_list[2];
 static uint8_t harness_link_payload[RETRO_LINK_MAX_PAYLOAD];
 /* set by the harness: the next retro_run sends SET_SYSTEM_AV_INFO with
  * base and max at grow (W x H when only grow_rate is set) at grow_rate
@@ -597,7 +600,8 @@ void retro_init(void)
    /* HARNESS_CORE_LINK: the link asked for too, no port declared;
     * "probe": asked with no interface, then with version 0; "attach":
     * harness_link_frame each frame; "late": so too, b.bin's port 0
-    * attached five frames on */
+    * attached five frames on; "order": so too, a.bin's port 0 attached
+    * five frames on, b.bin and c.bin listing it of max_ports 2 */
    if (environ_cb && getenv("HARNESS_CORE_LINK"))
    {
       memset(&harness_link, 0, sizeof(harness_link));
@@ -605,7 +609,8 @@ void retro_init(void)
       harness_link_tick   = 0;
       harness_link_late   = 0;
       harness_link_attach =    !strcmp(getenv("HARNESS_CORE_LINK"), "attach")
-                            || !strcmp(getenv("HARNESS_CORE_LINK"), "late");
+                            || !strcmp(getenv("HARNESS_CORE_LINK"), "late")
+                            || !strcmp(getenv("HARNESS_CORE_LINK"), "order");
       if (!strcmp(getenv("HARNESS_CORE_LINK"), "probe"))
          environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE, NULL);
       else
@@ -1054,6 +1059,24 @@ bool   retro_load_game(const struct retro_game_info *game)
             && !strcmp(getenv("HARNESS_CORE_LINK"), "late")
             && !strcmp(base, "b.bin"))
          harness_link_late = 5;
+      if (     harness_link_attach && getenv("HARNESS_CORE_LINK")
+            && !strcmp(getenv("HARNESS_CORE_LINK"), "order"))
+      {
+         if (!strcmp(base, "a.bin"))
+            harness_link_late = 5;
+         else
+         {
+            memset(&harness_link_info, 0, sizeof(harness_link_info));
+            harness_link_info.port        = 0;
+            harness_link_info.protocol_id = "harness";
+            harness_link_info.clock_rate  = 60;
+            harness_link_info.max_ports   = 2;
+            harness_link_list[0]          = &harness_link_info;
+            harness_link_list[1]          = NULL;
+            harness_link.ports            = harness_link_list;
+            environ_cb(RETRO_ENVIRONMENT_GET_LINK_INTERFACE, &harness_link);
+         }
+      }
       /* HARNESS_CORE_HW_RENDER: a core that draws with the GPU only */
       if (getenv("HARNESS_CORE_HW_RENDER"))
       {
