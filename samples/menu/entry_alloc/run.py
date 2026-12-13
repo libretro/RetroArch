@@ -9,7 +9,7 @@ import tempfile
 root = Path(__file__).resolve().parents[3]
 s = (root/'menu/menu_driver.c').read_text()
 functions = []
-for name, tail in [('bool menu_entries_append(', 'return true;'),
+for name, tail in [('static bool menu_entries_append_internal(', 'return true;'),
                    ('void menu_entries_prepend(', 'return;')]:
     start = s.index(name)
     end = s.index('   if (mlist && mlist->size)', start)
@@ -28,7 +28,8 @@ struct menu_state { struct { void *list; } entries; };
 static struct menu_state menu_driver_state;
 #define MENU_LIST_GET(a,b) NULL
 static int menu_cbs_pool, value;
-static unsigned live, fail_cbs, fail_list, continued;
+static unsigned live, fail_cbs, fail_list, continued, owned_calls;
+static char *expected_owned;
 static menu_file_list_cbs_t *menu_cbs_alloc(void)
 { if (fail_cbs) return NULL; live++; return &value; }
 static void mempool_free(int *pool, void *p)
@@ -43,22 +44,49 @@ static bool file_list_append(file_list_t *list, const char *p, const char *l,
 static bool file_list_insert(file_list_t *list, const char *p, const char *l,
       unsigned t, size_t d, size_t e, size_t i)
 { (void)i; return file_list_append(list,p,l,t,d,e); }
+static bool file_list_append_owned(file_list_t *list, char *p, const char *l,
+      unsigned t, size_t d, size_t e)
+{
+   assert(p == expected_owned);
+   owned_calls++;
+   return file_list_append(list,p,l,t,d,e);
+}
 ''' + '\n'.join(functions) + r'''
 int main(void)
 {
-   file_list_t list = {1};
-   unsigned prepend, failure;
-   for (prepend = 0; prepend < 2; prepend++)
-      for (failure = 0; failure < 2; failure++)
+   file_list_t list;
+   char path[] = "p";
+   unsigned operation, failure, initial;
+   expected_owned = path;
+   for (initial = 0; initial < 2; initial++)
+   for (operation = 0; operation < 3; operation++)
+      for (failure = 0; failure < 3; failure++)
       {
+         bool ok;
+         list.size = initial;
          fail_cbs = failure == 0;
          fail_list = failure == 1;
-         continued = live = 0;
-         if (prepend) menu_entries_prepend(&list,"p","l",MSG_UNKNOWN,0,0,0);
-         else assert(!menu_entries_append(&list,"p","l",MSG_UNKNOWN,0,0,0,NULL));
-         assert(!continued && !live && list.size == 1);
+         continued = live = owned_calls = 0;
+         if (operation == 0)
+         {
+            menu_entries_prepend(&list,path,"l",MSG_UNKNOWN,0,0,0);
+            ok = continued != 0;
+         }
+         else if (operation == 1)
+            ok = menu_entries_append(&list,path,"l",MSG_UNKNOWN,0,0,0,NULL);
+         else
+            ok = menu_entries_append_owned(&list,path,"l",MSG_UNKNOWN,0,0,0,NULL);
+         assert(owned_calls == (unsigned)(operation == 2 && !fail_cbs));
+         assert(path[0] == 'p' && path[1] == '\0');
+         if (failure < 2)
+            assert(!ok && !continued && !live && list.size == initial);
+         else
+         {
+            assert(ok && continued == 1 && live == 1 && list.size == initial + 1);
+            mempool_free(&menu_cbs_pool, &value);
+         }
       }
-   puts("PASS: menu append/prepend reject callback and list allocation failures before driver callbacks");
+   puts("PASS: menu append/owned append/prepend allocation failures and success controls");
    return 0;
 }
 '''
