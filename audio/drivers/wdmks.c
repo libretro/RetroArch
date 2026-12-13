@@ -1725,7 +1725,7 @@ typedef struct
    /* Room the frontend may use past rt_ring_size, for a whole pass at
     * once (wdmks_set_pass_bytes); set and read by the frontend's
     * thread only, the ring's producer. */
-   size_t              rt_pass_room;
+   retro_atomic_size_t rt_pass_room;
    /* The raw ring room a parked wait_writable() needs, 0 for any: the
     * refill thread notifies only once it is there, so a frontend
     * waiting for a pass is not woken at every fragment to find too
@@ -2018,7 +2018,7 @@ static bool wdmks_rt_get_buffer(wdmks_t *w, size_t wanted)
     * a deficit nothing repays - every fourth pass short, for good.
     * With two, a pass can move the fragment and the deficit. */
    w->rt_ring_size = wdmks_rt_ring_bytes(w->rt_ahead);
-   w->rt_pass_room = 0;
+   retro_atomic_store_release_size(&w->rt_pass_room, 0);
    retro_atomic_size_init(&w->rt_want, 0);
    /* and a pass's worth on top, for set_pass_bytes() to allow */
    if (!retro_spsc_init_mirrored(&w->rt_ring, w->rt_ring_size
@@ -2763,7 +2763,8 @@ static void wdmks_rt_refill_thread(void *data)
  * (retro_spsc rounds capacity up to a power of two). */
 static size_t wdmks_rt_ring_room(wdmks_t *w)
 {
-   size_t excess = w->rt_ring.capacity - w->rt_ring_size - w->rt_pass_room;
+   size_t excess = w->rt_ring.capacity - w->rt_ring_size
+         - (size_t)retro_atomic_load_acquire_size(&w->rt_pass_room);
    size_t room   = retro_spsc_write_avail(&w->rt_ring);
    return room > excess ? room - excess : 0;
 }
@@ -3285,7 +3286,7 @@ static size_t wdmks_set_pass_bytes(void *data, size_t bytes)
    if (bytes > max)
       bytes = max;
    bytes   -= bytes % w->frame_bytes;
-   w->rt_pass_room = bytes;
+   retro_atomic_store_release_size(&w->rt_pass_room, bytes);
    return bytes;
 #else
    (void)data; (void)bytes;
@@ -3303,8 +3304,8 @@ static size_t wdmks_write_avail(void *data)
    {
       /* the ring as rate control knows it: without the pass room */
       size_t room = wdmks_rt_ring_room(w);
-      return wdmks_caller_bytes(w,
-            room > w->rt_pass_room ? room - w->rt_pass_room : 0);
+      size_t pass = (size_t)retro_atomic_load_acquire_size(&w->rt_pass_room);
+      return wdmks_caller_bytes(w, room > pass ? room - pass : 0);
    }
 #endif
    return wdmks_caller_bytes(w, w->stream.looped
@@ -3337,8 +3338,12 @@ static size_t wdmks_wait_writable(void *data, size_t len)
    cap = (w->stream.looped ? w->rt_ahead : w->packet_bytes * WDMKS_PACKETS) / 2;
 #ifdef HAVE_THREADS
    /* a whole pass, where the frontend was allowed one */
-   if (w->stream.looped && w->rt_thread && w->rt_pass_room > cap)
-      cap = w->rt_pass_room;
+   if (w->stream.looped && w->rt_thread)
+   {
+      size_t pass = (size_t)retro_atomic_load_acquire_size(&w->rt_pass_room);
+      if (pass > cap)
+         cap = pass;
+   }
 #endif
    if (len > cap)
       len = cap;
@@ -3363,7 +3368,8 @@ static size_t wdmks_wait_writable(void *data, size_t len)
           * published before the look below, so the refill thread's
           * notify, gated on it, cannot be missed. */
          retro_atomic_store_release_size(&w->rt_want,
-               len + (w->rt_ring.capacity - w->rt_ring_size - w->rt_pass_room));
+               len + (w->rt_ring.capacity - w->rt_ring_size
+                  - (size_t)retro_atomic_load_acquire_size(&w->rt_pass_room)));
          key = retro_eventcount_prepare_wait(&w->rt_park);
          if (   wdmks_rt_ring_room(w) >= len
              || !retro_atomic_load_acquire_int(&w->rt_run))

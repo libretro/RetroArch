@@ -117,7 +117,7 @@ typedef struct
    /* Room the writer may use past fifo_size, for the frontend's whole
     * pass at once (wasapi_set_pass_bytes); set and read by the writer,
     * the ring's producer, only. Left out of write_avail(). */
-   size_t              fifo_pass_room;
+   retro_atomic_size_t fifo_pass_room;
    size_t engine_buffer_size;
 #ifdef WASAPI_PRESENTATION
    record_pyrowave_clock_t *presentation;
@@ -2273,7 +2273,8 @@ error:
  * control's latency figures assume the requested size. */
 static INLINE size_t wasapi_ring_room(wasapi_t *w)
 {
-   size_t excess = w->ring.capacity - w->fifo_size - w->fifo_pass_room;
+   size_t excess = w->ring.capacity - w->fifo_size
+         - (size_t)retro_atomic_load_acquire_size(&w->fifo_pass_room);
    size_t room   = retro_spsc_write_avail(&w->ring);
    return room > excess ? room - excess : 0;
 }
@@ -3147,7 +3148,10 @@ static size_t wasapi_write_avail(void *wh)
          return (cap > inflight ? cap - inflight : 0) * w->ac3_frame_size;
       }
       /* the fifo as rate control knows it: without the pass room */
-      return room > w->fifo_pass_room ? room - w->fifo_pass_room : 0;
+      {
+         size_t pass = (size_t)retro_atomic_load_acquire_size(&w->fifo_pass_room);
+         return room > pass ? room - pass : 0;
+      }
    }
 #ifdef HAVE_THREADS
    {
@@ -3155,7 +3159,8 @@ static size_t wasapi_write_avail(void *wh)
        * producer-side read - plus the engine's, which only the pump
        * fills. */
       size_t room = wasapi_ring_room(w);
-      room = room > w->fifo_pass_room ? room - w->fifo_pass_room : 0;
+      size_t pass = (size_t)retro_atomic_load_acquire_size(&w->fifo_pass_room);
+      room = room > pass ? room - pass : 0;
       if (FAILED(_IAudioClient_GetCurrentPadding(w->client, &padding)))
          return room;
       return room + (w->engine_buffer_size - padding * w->frame_size);
@@ -3192,7 +3197,7 @@ static size_t wasapi_set_pass_bytes(void *wh, size_t bytes)
    if (bytes > max)
       bytes = max;
    bytes   -= bytes % w->frame_size;
-   w->fifo_pass_room = bytes;
+   retro_atomic_store_release_size(&w->fifo_pass_room, bytes);
    return bytes;
 #else
    (void)wh; (void)bytes;
@@ -3243,13 +3248,14 @@ static size_t wasapi_wait_writable(void *wh, size_t len)
        * at half the fifo so the wait always ends, bounded in time as
        * every wait here. */
       size_t  room;
-      size_t  cap = w->fifo_size / 2;
+      size_t  cap  = w->fifo_size / 2;
+      size_t  pass = (size_t)retro_atomic_load_acquire_size(&w->fifo_pass_room);
       int     laps = 0;
       int64_t bound_us;
       int     laps_max;
       /* a whole pass, where the frontend was allowed one */
-      if (w->fifo_pass_room > cap)
-         cap = w->fifo_pass_room;
+      if (pass > cap)
+         cap = pass;
       if (len > cap)
          len = cap;
       bound_us = wasapi_wait_bound_us(w, len);
@@ -3262,7 +3268,7 @@ static size_t wasapi_wait_writable(void *wh, size_t len)
           * published before the look below, so the pump's notify,
           * gated on it, cannot be missed. */
          retro_atomic_store_release_size(&w->park_want, len
-               + (w->ring.capacity - w->fifo_size - w->fifo_pass_room));
+               + (w->ring.capacity - w->fifo_size - pass));
          key = retro_eventcount_prepare_wait(&w->park);
          if (wasapi_ring_room(w) >= len)
          {

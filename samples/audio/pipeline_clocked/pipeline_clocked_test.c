@@ -81,17 +81,18 @@ static retro_atomic_int_t  dev_waiters    = RETRO_ATOMIC_INT_INITIALIZER(0);
 static retro_atomic_int_t  dev_running    = RETRO_ATOMIC_INT_INITIALIZER(1);
 
 /* Samples the ring may hold past dev_usable, as allowed through
- * set_pass_bytes(): the consumer's thread sets it, the consumer's
- * thread reads it (the render side only takes what is there). And
- * what the capacity is sized to hold for it, set before pipeline_up. */
-static size_t              dev_pass_room;
+ * set_pass_bytes(): the consumer's thread sets it, and write_avail()
+ * reads it on any thread - the rate sink's poll asks on the main one.
+ * And what the capacity is sized to hold for it, set before
+ * pipeline_up. */
+static retro_atomic_size_t dev_pass_room;
 static size_t              dev_pass_reserve;
 static retro_atomic_size_t dev_writes;
 
 static size_t dev_rb_write_avail(void)
 {
    size_t filled = retro_atomic_load_acquire_size(&dev_filled);
-   size_t limit  = dev_usable + dev_pass_room;
+   size_t limit  = dev_usable + retro_atomic_load_acquire_size(&dev_pass_room);
    return (filled < limit) ? limit - filled : 0;
 }
 
@@ -276,8 +277,11 @@ static size_t cdev_wait_writable(void *data, size_t len)
    (void)data;
    if (want % CHANNELS)
       want += CHANNELS - want % CHANNELS;
-   if (want > dev_usable + dev_pass_room)
-      want = dev_usable + dev_pass_room;
+   {
+      size_t limit = dev_usable + retro_atomic_load_acquire_size(&dev_pass_room);
+      if (want > limit)
+         want = limit;
+   }
    for (;;)
    {
       size_t avail = dev_rb_write_avail();
@@ -347,7 +351,7 @@ static size_t cdev_set_pass_bytes(void *d, size_t bytes)
    if (samples > dev_pass_reserve)
       samples = dev_pass_reserve;
    samples       -= samples % CHANNELS;
-   dev_pass_room  = samples;
+   retro_atomic_store_release_size(&dev_pass_room, samples);
    return samples * sizeof(float);
 }
 
@@ -468,7 +472,7 @@ static bool pipeline_up(unsigned latency_ms)
       dev_capacity <<= 1;
    dev_ring      = (float*)calloc(dev_capacity, sizeof(float));
    dev_write_ptr = dev_read_ptr = 0;
-   dev_pass_room = 0;
+   retro_atomic_store_release_size(&dev_pass_room, 0);
    retro_atomic_size_init(&dev_writes, 0);
    retro_atomic_size_init(&dev_filled, 0);
    retro_atomic_size_init(&dev_underruns, 0);

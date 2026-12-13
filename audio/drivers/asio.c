@@ -837,7 +837,7 @@ typedef struct ra_asio
    /* Room the writer may use past ring_size, for the frontend's whole
     * pass at once (ra_asio_set_pass_bytes); set and read by the writer,
     * the ring's producer, only. Left out of write_avail(). */
-   size_t             ring_pass_room;
+   retro_atomic_size_t ring_pass_room;
    unsigned           sample_rate;
    /* Read by asio_cb_buffer_switch() on the driver's realtime thread
     * and written from the main thread; shutdown is also written from
@@ -914,7 +914,8 @@ static bool asio_size_ring(ra_asio_t *ad, unsigned latency)
 static size_t asio_ring_room(const ra_asio_t *ad)
 {
    size_t room   = retro_spsc_write_avail(&ad->ring);
-   size_t excess = ad->ring.capacity - ad->ring_size - ad->ring_pass_room;
+   size_t excess = ad->ring.capacity - ad->ring_size
+         - (size_t)retro_atomic_load_acquire_size(&ad->ring_pass_room);
    return room > excess ? room - excess : 0;
 }
 
@@ -1873,7 +1874,7 @@ static void *ra_asio_init(const char *device, unsigned rate,
       *new_rate = ad->sample_rate;
 
    /* Query buffer size */
-   ad->ring_pass_room = 0;
+   retro_atomic_store_release_size(&ad->ring_pass_room, 0);
    retro_atomic_size_init(&ad->park_want, 0);
    if (!retro_eventcount_init(&ad->park))
    {
@@ -2201,10 +2202,11 @@ static size_t ra_asio_wait_writable(void *data, size_t len)
    }
    if (len > ad->ring_size / 2)
    {
-      size_t cap = ad->ring_size / 2;
+      size_t cap  = ad->ring_size / 2;
+      size_t pass = (size_t)retro_atomic_load_acquire_size(&ad->ring_pass_room);
       /* a whole pass, where the frontend was allowed one */
-      if (ad->ring_pass_room > cap)
-         cap = ad->ring_pass_room;
+      if (pass > cap)
+         cap = pass;
       if (len > cap)
          len = cap;
    }
@@ -2243,7 +2245,8 @@ static size_t ra_asio_wait_writable(void *data, size_t len)
           * published before the look below, so the gated notify in
           * the buffer switch cannot be missed. */
          retro_atomic_store_release_size(&ad->park_want, len
-               + (ad->ring.capacity - ad->ring_size - ad->ring_pass_room));
+               + (ad->ring.capacity - ad->ring_size
+                  - (size_t)retro_atomic_load_acquire_size(&ad->ring_pass_room)));
          key = retro_eventcount_prepare_wait(&ad->park);
          if (     asio_ring_room(ad) >= len
                || retro_atomic_load_acquire_int(&ad->shutdown)
@@ -2285,12 +2288,13 @@ static size_t ra_asio_frames_consumed(void *data)
 static size_t ra_asio_write_avail(void *data)
 {
    ra_asio_t *ad = (ra_asio_t *)data;
-   size_t room;
+   size_t room, pass;
    if (!ad || !ad->ring_initialized)
       return 0;
    /* the ring as rate control knows it: without the pass room */
    room = asio_ring_room(ad);
-   return room > ad->ring_pass_room ? room - ad->ring_pass_room : 0;
+   pass = (size_t)retro_atomic_load_acquire_size(&ad->ring_pass_room);
+   return room > pass ? room - pass : 0;
 }
 
 /* Lets the ring take a whole pass of the frontend's past ring_size: see
@@ -2309,7 +2313,7 @@ static size_t ra_asio_set_pass_bytes(void *data, size_t bytes)
    if (bytes > max)
       bytes = max;
    bytes -= bytes % frame;
-   ad->ring_pass_room = bytes;
+   retro_atomic_store_release_size(&ad->ring_pass_room, bytes);
    return bytes;
 }
 
