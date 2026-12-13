@@ -71,6 +71,10 @@ jobs:
           python3 samples/menu/rgui_media/run.py --c89 --continuous --driver pix16 samples/menu/rgui_media/fixture.mp4
           ffmpeg -v error -y -f lavfi -i color=c=orange:s=64x64 -frames:v 1 -threads 1 "$RUNNER_TEMP/pix16.png"
           python3 samples/menu/rgui_media/run.py --c89 --browser-image --driver pix16 "$RUNNER_TEMP/pix16.png"
+      - name: PIX16 mouse and touch targets
+        run: MEDIA_TEST_PIX16_POINTER=1 python3 samples/menu/rgui_media/run.py --c89 --driver pix16 "$RUNNER_TEMP/pix16.png"
+      - name: Keyboard quit remains independent of controller enable
+        run: MEDIA_TEST_ESCAPE=1 python3 samples/menu/rgui_media/run.py --c89 --driver pix16 "$RUNNER_TEMP/pix16.png"
       - name: ZIP images retain archive navigation across all menus
         run: |
           ffmpeg -v error -y -f lavfi -i color=c=orange:s=64x64 -frames:v 1 -threads 1 "$RUNNER_TEMP/zip-first.jpg"

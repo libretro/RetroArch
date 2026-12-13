@@ -1,0 +1,70 @@
+/* Exercise the shipping hit map and pointer callbacks without a window. */
+static void pix16_pointer_test(struct menu_state *menu_st)
+{
+   pix16_t *pix = (pix16_t*)menu_st->userdata;
+   menu_input_pointer_t *pointer = &menu_st->input_state.pointer;
+   const pix16_hit_t *hit;
+   size_t i;
+   int x = 0, y = 0;
+   file_list_t *stack = pix16_menu_stack();
+   file_list_clear(stack);
+   menu_entries_append(stack, "", MENU_ENUM_LABEL_PLAYLISTS_TAB_STR,
+         MENU_ENUM_LABEL_PLAYLISTS_TAB, MENU_PLAYLISTS_TAB, 0, 0, NULL);
+   menu_st->flags &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   pix->msg[0] = '\0';
+   pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+   pix->boot_active = false;
+   config_get_ptr()->bools.menu_pix16_screen_asked = true;
+   pix->screen_asked = true;
+   pix->screen_prompt = false;
+   pix->flags &= ~PIX16_FLAG_BOOT_PENDING;
+   for (i = 0; i < 300; i++) render(menu_st);
+   CHECK("menu publishes pointer targets", pix->hit_count > 0);
+   for (i = 0; i < pix->hit_count; i++)
+      if (pix->hits[i].kind == PIX16_HIT_GEAR) break;
+   CHECK("settings toolbar is touchable", i < pix->hit_count);
+   if (i == pix->hit_count) return;
+   hit = &pix->hits[i];
+   x = hit->rect.x + hit->rect.w / 2;
+   y = hit->rect.y + hit->rect.h / 2;
+   pointer->type = MENU_POINTER_MOUSE;
+   pointer->flags = 0;
+   pointer->pos = VIDEO_POS_PACK((x - pix->view_x) * 2, (y - pix->view_y) * 2);
+   render(menu_st);
+   CHECK("mouse movement selects settings", pix->gear_focus);
+   CHECK("mouse movement enables upward hand", pix->mouse_cursor);
+   MENU_ENTRY_INITIALIZE(pix->entry);
+   pix16_menu_entry_action(pix, &pix->entry, menu_st->selection_ptr, MENU_ACTION_DOWN);
+   CHECK("D-pad restores selection hand", !pix->mouse_cursor);
+   render(menu_st);
+   CHECK("stationary mouse leaves D-pad in control", !pix->mouse_cursor);
+   pointer->type = MENU_POINTER_TOUCHSCREEN;
+   pointer->flags = MENU_INP_PTR_FLG_PRESSED;
+   render(menu_st);
+   CHECK("touch selects settings with normal hand", pix->gear_focus && !pix->mouse_cursor);
+   pix16_pointer_up(pix, x - pix->view_x, y - pix->view_y, 0,
+         MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+   pointer->flags = 0;
+   render(menu_st);
+   CHECK("touch opens settings", pix16_root_tab() == PIX16_TAB_SETUP);
+   for (i = 0; i < 300; i++) render(menu_st);
+   for (i = 0; i < pix->hit_count; i++)
+      if (pix->hits[i].kind == PIX16_HIT_ENTRY && pix->hits[i].value == 1) break;
+   CHECK("settings list publishes rows", i < pix->hit_count);
+   if (i < pix->hit_count)
+   {
+      hit = &pix->hits[i];
+      x = hit->rect.x + hit->rect.w / 2;
+      y = hit->rect.y + hit->rect.h / 2;
+      pointer->type = MENU_POINTER_MOUSE;
+      pointer->pos = VIDEO_POS_PACK((x - pix->view_x) * 2, (y - pix->view_y) * 2);
+      render(menu_st);
+      CHECK("hover selects the drawn settings row", menu_st->selection_ptr == 1);
+      pix16_media_wheel(pix, -1);
+      CHECK("wheel advances the settings list", menu_st->selection_ptr == 2);
+      CHECK("wheel retains the mouse cursor", pix->mouse_cursor);
+   }
+   pointer->type = MENU_POINTER_DISABLED;
+   pix16_pointer_update(pix);
+   CHECK("disabled mouse has no free cursor", !pix->mouse_cursor);
+}

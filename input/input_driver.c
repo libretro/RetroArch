@@ -15069,6 +15069,28 @@ typedef struct
    bool    is_menu;
 } input_hotkey_block_t;
 
+/* Hotkeys use the driver's global key report. A direct keyboard read
+ * may instead belong to the port's assigned keyboard (Raw Input), so
+ * using it to identify a hotkey's source can block a key already held
+ * in the global report when only the controller has Hotkey Enable. */
+static bool input_hotkey_key_pressed(input_hotkey_block_t *b, unsigned i,
+      bool keyboard_mapping_blocked)
+{
+   input_driver_t *input = b->input_st->current_driver;
+   if (keyboard_mapping_blocked)
+      return false;
+   if (input && input->keys_down && b->port < MAX_USERS)
+   {
+      const input_port_keys_t *k = input_port_keys_get(input,
+            b->input_st->current_data, b->port);
+      return (k->key_down[i >> 5] & (1u << (i & 31))) != 0;
+   }
+   return input_state_wrap(input, b->input_st->current_data,
+         b->joypad, b->joypad_info, b->binds, false, b->port,
+         RETRO_DEVICE_KEYBOARD, 0,
+         input_hotkey_set.key[i - RARCH_FIRST_META_KEY]) != 0;
+}
+
 /* Called for a hotkey already known to be down. Only independent
  * sources need another read; shared inputs cannot cancel the chord. */
 static bool input_hotkey_uses_enable(input_hotkey_block_t *b,
@@ -15102,9 +15124,7 @@ static bool input_hotkey_uses_enable(input_hotkey_block_t *b,
                * INV_0x8000 > b->joypad_info->axis_threshold)
       return false;
    if (!keyboard_mapping_blocked && key != RETROK_UNKNOWN && !shared_key
-         && input_state_wrap(b->input_st->current_driver,
-               b->input_st->current_data, b->joypad, b->joypad_info,
-               b->binds, false, b->port, RETRO_DEVICE_KEYBOARD, 0, key))
+         && input_hotkey_key_pressed(b, i, keyboard_mapping_blocked))
       return false;
    if (has_mouse && !shared_mouse
          && input_state_wrap(b->input_st->current_driver,
@@ -15170,10 +15190,6 @@ static bool input_hotkey_block_pad(const input_hotkey_block_t *b,
 static bool input_hotkey_blocked(input_hotkey_block_t *b, unsigned i)
 {
    bool blocked                             = false;
-   const retro_keybind_set *binds           = b->binds;
-   const input_device_driver_t *joypad      = b->joypad;
-   rarch_joypad_info_t *joypad_info         = b->joypad_info;
-   unsigned port                            = b->port;
 
    if (b->mode)
    {
@@ -15194,15 +15210,8 @@ static bool input_hotkey_blocked(input_hotkey_block_t *b, unsigned i)
          if (INPUT_HOT_BIT(input_hotkey_set.own_pad, i))
          {
             /* Allow blocking if keyboard hotkey is pressed */
-            if (input_state_wrap(
-                  b->input_st->current_driver,
-                  b->input_st->current_data,
-                  joypad,
-                  joypad_info,
-                  binds,
-                  !!(b->input_st->flags & INP_FLAG_KB_MAPPING_BLOCKED),
-                  port, RETRO_DEVICE_KEYBOARD, 0,
-                  input_hotkey_set.key[i - RARCH_FIRST_META_KEY]))
+            if (input_hotkey_key_pressed(b, i,
+                  !!(b->input_st->flags & INP_FLAG_KB_MAPPING_BLOCKED)))
             {
                keyboard_hotkey_pressed = true;
 
@@ -15229,15 +15238,8 @@ static bool input_hotkey_blocked(input_hotkey_block_t *b, unsigned i)
          if (input_hotkey_set.key[i - RARCH_FIRST_META_KEY] != RETROK_UNKNOWN)
          {
             /* Deny blocking if keyboard hotkey is pressed */
-            if (input_state_wrap(
-                  b->input_st->current_driver,
-                  b->input_st->current_data,
-                  joypad,
-                  joypad_info,
-                  binds,
-                  !!(b->input_st->flags & INP_FLAG_KB_MAPPING_BLOCKED),
-                  port, RETRO_DEVICE_KEYBOARD, 0,
-                  input_hotkey_set.key[i - RARCH_FIRST_META_KEY]))
+            if (input_hotkey_key_pressed(b, i,
+                  !!(b->input_st->flags & INP_FLAG_KB_MAPPING_BLOCKED)))
             {
                keyboard_hotkey_pressed = true;
 
