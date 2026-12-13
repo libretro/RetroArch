@@ -998,6 +998,17 @@ struct config_path_setting
    uint8_t flags;
 };
 
+/* Whether a row's storage is in @s. A few rows of the live settings
+ * stand for frontend state instead (the threaded flag, the mutes, the
+ * language, the save and recording directories), and only the live
+ * settings may write it. */
+static bool config_row_in(const settings_t *s, const void *ptr)
+{
+   uintptr_t start = (uintptr_t)s;
+   uintptr_t at    = (uintptr_t)ptr;
+   return at >= start && at - start < sizeof(*s);
+}
+
 static void config_settings_list_full(const char *key, unsigned cap)
 {
    RARCH_ERR("[Config] No room for the setting \"%s\": its list holds %u."
@@ -6107,7 +6118,9 @@ void config_set_video_menu_xr(const video_screen_xr_t *values)
 /**
  * config_set_defaults:
  *
- * Set 'default' configuration values.
+ * Set 'default' configuration values. Frontend state (the save,
+ * recording and config paths, the audio gains, the threaded flag and
+ * the like) is reset only when @target is the live settings.
  **/
 void config_set_defaults(settings_t *target)
 {
@@ -6116,6 +6129,7 @@ void config_set_defaults(settings_t *target)
    static bool first_initialized   = true;
 #endif
    settings_t *settings             = target;
+   bool live                        = (target == config_st);
    recording_state_t *recording_st  = recording_state_get_ptr();
    int bool_settings_size           = SETTINGS_BOOL_COUNT_MAX;
    int float_settings_size          = SETTINGS_FLOAT_COUNT_MAX;
@@ -6157,7 +6171,8 @@ void config_set_defaults(settings_t *target)
    {
       for (i = 0; i < (unsigned)bool_settings_size; i++)
       {
-         if (bool_settings[i].flags & CFG_BOOL_FLG_DEF_ENABLE)
+         if (     (bool_settings[i].flags & CFG_BOOL_FLG_DEF_ENABLE)
+               && (live || config_row_in(settings, bool_settings[i].ptr)))
             *bool_settings[i].ptr = bool_settings[i].def;
       }
 
@@ -6168,7 +6183,8 @@ void config_set_defaults(settings_t *target)
    {
       for (i = 0; i < (unsigned)int_settings_size; i++)
       {
-         if (int_settings[i].flags & CFG_BOOL_FLG_DEF_ENABLE)
+         if (     (int_settings[i].flags & CFG_BOOL_FLG_DEF_ENABLE)
+               && (live || config_row_in(settings, int_settings[i].ptr)))
             cfg_int_set(&int_settings[i], int_settings[i].def);
       }
 
@@ -6179,7 +6195,8 @@ void config_set_defaults(settings_t *target)
    {
       for (i = 0; i < (unsigned)uint_settings_size; i++)
       {
-         if (uint_settings[i].flags & CFG_BOOL_FLG_DEF_ENABLE)
+         if (     (uint_settings[i].flags & CFG_BOOL_FLG_DEF_ENABLE)
+               && (live || config_row_in(settings, uint_settings[i].ptr)))
             cfg_uint_set(&uint_settings[i], uint_settings[i].def);
       }
 
@@ -6190,7 +6207,8 @@ void config_set_defaults(settings_t *target)
    {
       for (i = 0; i < (unsigned)size_settings_size; i++)
       {
-         if (size_settings[i].flags & CFG_BOOL_FLG_DEF_ENABLE)
+         if (     (size_settings[i].flags & CFG_BOOL_FLG_DEF_ENABLE)
+               && (live || config_row_in(settings, size_settings[i].ptr)))
             *size_settings[i].ptr = size_settings[i].def;
       }
 
@@ -6201,7 +6219,8 @@ void config_set_defaults(settings_t *target)
    {
       for (i = 0; i < (unsigned)float_settings_size; i++)
       {
-         if (float_settings[i].flags & CFG_BOOL_FLG_DEF_ENABLE)
+         if (     (float_settings[i].flags & CFG_BOOL_FLG_DEF_ENABLE)
+               && (live || config_row_in(settings, float_settings[i].ptr)))
             *float_settings[i].ptr = float_settings[i].def;
       }
 
@@ -6320,7 +6339,8 @@ void config_set_defaults(settings_t *target)
 
    settings->uints.video_scale                 = DEFAULT_SCALE;
 
-   video_driver_set_threaded(DEFAULT_VIDEO_THREADED);
+   if (live)
+      video_driver_set_threaded(DEFAULT_VIDEO_THREADED);
 
    settings->floats.video_msg_color_r          = ((DEFAULT_MESSAGE_COLOR >> 16) & 0xff) / 255.0f;
    settings->floats.video_msg_color_g          = ((DEFAULT_MESSAGE_COLOR >>  8) & 0xff) / 255.0f;
@@ -6352,11 +6372,14 @@ void config_set_defaults(settings_t *target)
             (unsigned)g_defaults.settings_out_sample_rate;
 
 
-   audio_set_float(AUDIO_ACTION_VOLUME_GAIN, settings->floats.audio_volume);
+   if (live)
+   {
+      audio_set_float(AUDIO_ACTION_VOLUME_GAIN, settings->floats.audio_volume);
 #ifdef HAVE_AUDIOMIXER
-   audio_set_float(AUDIO_ACTION_MIXER_VOLUME_GAIN, settings->floats.audio_mixer_volume);
+      audio_set_float(AUDIO_ACTION_MIXER_VOLUME_GAIN, settings->floats.audio_mixer_volume);
 #endif
-   audio_set_float(AUDIO_ACTION_RATE_CONTROL_DELTA, settings->floats.audio_rate_control_delta);
+      audio_set_float(AUDIO_ACTION_RATE_CONTROL_DELTA, settings->floats.audio_rate_control_delta);
+   }
 
 #ifdef HAVE_MICROPHONE
    if (DEFAULT_MICROPHONE_DEVICE)
@@ -6489,10 +6512,13 @@ void config_set_defaults(settings_t *target)
 
    /* Make sure settings from other configs carry over into defaults
     * for another config. */
-   if (!retroarch_override_setting_is_set(RARCH_OVERRIDE_SETTING_SAVE_PATH, NULL))
-      dir_clear(RARCH_DIR_SAVEFILE);
-   if (!retroarch_override_setting_is_set(RARCH_OVERRIDE_SETTING_STATE_PATH, NULL))
-      dir_clear(RARCH_DIR_SAVESTATE);
+   if (live)
+   {
+      if (!retroarch_override_setting_is_set(RARCH_OVERRIDE_SETTING_SAVE_PATH, NULL))
+         dir_clear(RARCH_DIR_SAVEFILE);
+      if (!retroarch_override_setting_is_set(RARCH_OVERRIDE_SETTING_STATE_PATH, NULL))
+         dir_clear(RARCH_DIR_SAVESTATE);
+   }
 
    *settings->paths.path_libretro_info = '\0';
    *settings->paths.directory_libretro = '\0';
@@ -6523,13 +6549,16 @@ void config_set_defaults(settings_t *target)
    *settings->paths.directory_fsr = '\0';
    *settings->paths.directory_xess = '\0';
 
-   retroarch_ctl(RARCH_CTL_UNSET_UPS_PREF, NULL);
-   retroarch_ctl(RARCH_CTL_UNSET_BPS_PREF, NULL);
-   retroarch_ctl(RARCH_CTL_UNSET_IPS_PREF, NULL);
-   retroarch_ctl(RARCH_CTL_UNSET_XDELTA_PREF, NULL);
+   if (live)
+   {
+      retroarch_ctl(RARCH_CTL_UNSET_UPS_PREF, NULL);
+      retroarch_ctl(RARCH_CTL_UNSET_BPS_PREF, NULL);
+      retroarch_ctl(RARCH_CTL_UNSET_IPS_PREF, NULL);
+      retroarch_ctl(RARCH_CTL_UNSET_XDELTA_PREF, NULL);
 
-   *recording_st->output_dir                     = '\0';
-   *recording_st->config_dir                     = '\0';
+      *recording_st->output_dir                  = '\0';
+      *recording_st->config_dir                  = '\0';
+   }
 
    *settings->paths.path_core_options            = '\0';
    *settings->paths.path_content_favorites       = '\0';
@@ -6684,8 +6713,9 @@ void config_set_defaults(settings_t *target)
                settings->paths.directory_menu_config,
                FILE_PATH_MAIN_CONFIG,
                sizeof(config_file_path));
-         path_set(RARCH_PATH_CONFIG,
-               config_file_path);
+         if (live)
+            path_set(RARCH_PATH_CONFIG,
+                  config_file_path);
       }
 #endif
    }
@@ -6700,10 +6730,10 @@ void config_set_defaults(settings_t *target)
             settings->paths.directory_autoconfig,
             g_defaults.dirs[DEFAULT_DIR_AUTOCONFIG]);
 
-   if (*g_defaults.dirs[DEFAULT_DIR_SAVESTATE])
+   if (live && *g_defaults.dirs[DEFAULT_DIR_SAVESTATE])
       dir_set(RARCH_DIR_SAVESTATE, g_defaults.dirs[DEFAULT_DIR_SAVESTATE]);
 
-   if (*g_defaults.dirs[DEFAULT_DIR_SRAM])
+   if (live && *g_defaults.dirs[DEFAULT_DIR_SRAM])
       dir_set(RARCH_DIR_SAVEFILE, g_defaults.dirs[DEFAULT_DIR_SRAM]);
 
    if (*g_defaults.dirs[DEFAULT_DIR_SYSTEM])
@@ -6719,16 +6749,16 @@ void config_set_defaults(settings_t *target)
             settings->paths.log_dir,
             g_defaults.dirs[DEFAULT_DIR_LOGS]);
 
-   if (*g_defaults.dirs[DEFAULT_DIR_RECORD_OUTPUT])
+   if (live && *g_defaults.dirs[DEFAULT_DIR_RECORD_OUTPUT])
       fill_pathname_expand_special(recording_st->output_dir,
             g_defaults.dirs[DEFAULT_DIR_RECORD_OUTPUT],
             sizeof(recording_st->output_dir));
-   if (*g_defaults.dirs[DEFAULT_DIR_RECORD_CONFIG])
+   if (live && *g_defaults.dirs[DEFAULT_DIR_RECORD_CONFIG])
       fill_pathname_expand_special(recording_st->config_dir,
             g_defaults.dirs[DEFAULT_DIR_RECORD_CONFIG],
             sizeof(recording_st->config_dir));
 
-   if (*g_defaults.path_config)
+   if (live && *g_defaults.path_config)
    {
       char temp_str[PATH_MAX_LENGTH];
 
@@ -6848,10 +6878,13 @@ void config_set_defaults(settings_t *target)
 
 #ifdef HAVE_CONFIGFILE
    /* Avoid reloading config on every content load */
-   if (DEFAULT_BLOCK_CONFIG_READ)
-      retroarch_ctl(RARCH_CTL_SET_BLOCK_CONFIG_READ, NULL);
-   else
-      retroarch_ctl(RARCH_CTL_UNSET_BLOCK_CONFIG_READ, NULL);
+   if (live)
+   {
+      if (DEFAULT_BLOCK_CONFIG_READ)
+         retroarch_ctl(RARCH_CTL_SET_BLOCK_CONFIG_READ, NULL);
+      else
+         retroarch_ctl(RARCH_CTL_UNSET_BLOCK_CONFIG_READ, NULL);
+   }
 #endif
 
 #ifdef HAVE_MENU
@@ -10826,24 +10859,15 @@ bool config_save_file(const char *path)
       }
       else
       {
-         {
-#ifdef HAVE_LANGEXTRA
-            unsigned saved_user_language = *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE);
-#endif
-
-            /* Populate the local defaults struct directly: config_st
-             * stays what every other thread's config_get_ptr() returns,
-             * and the input's own state is not reset for it (see
-             * config_set_defaults()). Nothing of the binds, their labels
-             * or the controllers' profiles is copied aside and put back:
-             * a bind's default is asked for where it is compared. */
-            config_set_defaults(defaults);
-
-#ifdef HAVE_LANGEXTRA
-            /* Restore user_language global, clobbered by config_set_defaults. */
-            msg_hash_set_uint(MSG_HASH_USER_LANGUAGE, saved_user_language);
-#endif
-         }
+         /* Populate the local defaults struct directly: config_st
+          * stays what every other thread's config_get_ptr() returns,
+          * and no frontend state is reset for it (see
+          * config_set_defaults()). Nothing of the binds, their labels
+          * or the controllers' profiles is copied aside and put back:
+          * a bind's default is asked for where it is compared. A row
+          * whose storage is frontend state is compared with its own
+          * default. */
+         config_set_defaults(defaults);
 
          /* Populate default setting arrays */
          if (minimal)
@@ -10897,7 +10921,11 @@ bool config_save_file(const char *path)
          char value_buf[PATH_MAX_LENGTH];
          char default_buf[PATH_MAX_LENGTH];
          const char *value         = path_settings[i].ptr;
-         const char *default_value = path_defaults ? path_defaults[i].ptr : NULL;
+         const char *default_value = NULL;
+
+         if (path_defaults)
+            default_value = config_row_in(defaults, path_defaults[i].ptr)
+                  ? path_defaults[i].ptr : "";
 
          /* Sensitive settings live in retroarch-keychain.cfg and
           * were already stripped from conf by key name. */
@@ -11457,7 +11485,9 @@ bool config_save_file(const char *path)
          {
             /* In minimal mode, only save if value differs from default */
             if (   !minimal
-                || *bool_settings[i].ptr != *bool_defaults[i].ptr)
+                || *bool_settings[i].ptr != (config_row_in(defaults, bool_defaults[i].ptr)
+                      ? *bool_defaults[i].ptr
+                      : bool_defaults[i].def))
             {
                config_set_string(conf, bool_settings[i].ident,
                      *bool_settings[i].ptr
