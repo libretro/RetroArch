@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <features/features_cpu.h>
 #include <file/file_path.h>
 #include <formats/rpng.h>
 #include <streams/file_stream.h>
@@ -58,6 +59,8 @@ struct link_harness
    const char *scenario, *out, *expect_path;
    const char *require_renderer; /* what a GPU console's renderer must name */
    const char *state_path;   /* --from or --rewind */
+   const char *times_path;   /* --times */
+   const char **settings;    /* --option: its console, then KEY=VALUE, for each */
    unsigned char *state;     /* that state, read whole */
    const unsigned char **saved; /* in it, each console's retro_serialize output */
    const unsigned char *saved_bus; /* and the bus blob */
@@ -73,28 +76,36 @@ struct link_harness
    link_console_t *consoles;
    link_bus_t *bus;
    link_sched_t *sched;
-   RFILE *trace, *messages;
+   RFILE *trace, *messages, *times;
+   retro_perf_tick_t *spans; /* --times: each step's, in marks */
    struct link_bus_sent *journal;
    struct link_harness_sent *sent;
    uint64_t *targets, *retargets; /* a step's run's, one per console */
    char *system_dir;
    size_t binding_count, min_stack;
+   size_t setting_count, span_count;
    size_t expect_count, expect_next;
    size_t input_count, journal_cap;
    size_t state_event;       /* the line after the save line that wrote the state */
    unsigned long state_frame, frames;
+   unsigned long ended_at;   /* the run's last frame, which names a call at the close */
    enum link_sched_pick pick;
    uint32_t seed;
+   unsigned others_named;    /* bit k: a callback of kind k from another thread named */
    bool rewinding;           /* --rewind: the state is loaded at the last edge */
    bool no_follow;           /* --no-context-follow: no context is made current as
                                 consoles take turns */
    bool vk_validate;         /* --vk-validate */
+   bool log_info;            /* --log-info */
    bool loaded;              /* a state has been loaded: no console is a fresh machine */
+   bool foreign_named;       /* a refused call from another thread has been named */
+   bool other_errors_named;  /* an error logged from another thread has been named */
    bool differed, failed;
 };
 
 static const char *const link_harness_kind[] = {
-   "cable", "uncable", "hold", "unhold", "reset", "save", "checkpoint", "expect", "end"
+   "cable", "uncable", "hold", "unhold", "reset", "save", "checkpoint", "expect", "device",
+   "end"
 };
 
 static int link_harness_usage(const char *why)
@@ -104,14 +115,16 @@ static int link_harness_usage(const char *why)
          "         [--pick lowest|reversed|shuffled:SEED]\n"
          "         [--from STATE | --rewind STATE] [--expect TRACE]\n"
          "         [--min-stack BYTES] [--require-renderer TEXT] [--no-context-follow]\n"
-         "         [--vk-validate]\n", why);
+         "         [--vk-validate] [--option C KEY=VALUE]... [--times FILE]\n"
+         "         [--log-info]\n", why);
    return LINK_HARNESS_USAGE;
 }
 
 static int link_harness_options(struct link_harness *h, int argc, char **argv)
 {
    int i;
-   if (!(h->bindings = (struct link_binding*)calloc((size_t)argc, sizeof(*h->bindings))))
+   if (     !(h->bindings = (struct link_binding*)calloc((size_t)argc, sizeof(*h->bindings)))
+         || !(h->settings = (const char**)calloc((size_t)argc, sizeof(*h->settings))))
       return link_harness_usage("out of memory");
    for (i = 1; i < argc; i++)
    {
@@ -126,6 +139,11 @@ static int link_harness_options(struct link_harness *h, int argc, char **argv)
       if (!strcmp(arg, "--vk-validate"))
       {
          h->vk_validate = true;
+         continue;
+      }
+      if (!strcmp(arg, "--log-info"))
+      {
+         h->log_info = true;
          continue;
       }
       if (!value)
@@ -176,12 +194,89 @@ static int link_harness_options(struct link_harness *h, int argc, char **argv)
       }
       else if (!strcmp(arg, "--require-renderer"))
          h->require_renderer = value;
+      else if (!strcmp(arg, "--times"))
+         h->times_path = value;
+      else if (!strcmp(arg, "--option"))
+      {
+         const char *pair = i + 1 < argc ? argv[++i] : NULL;
+         if (!pair || !strchr(pair, '=') || pair[0] == '=')
+            return link_harness_usage("--option takes C KEY=VALUE");
+         h->settings[2 * h->setting_count]     = value;
+         h->settings[2 * h->setting_count + 1] = pair;
+         h->setting_count++;
+      }
       else
          return link_harness_usage(arg);
    }
    if (!h->scenario || !h->out)
       return link_harness_usage("--scenario and --out are needed");
    return LINK_HARNESS_PASS;
+}
+
+/* Each --option after the scenario's own option lines, which it wins over,
+ * and named on a line of the run's header. It is not in the scenario's
+ * hash: a state made without it loads with it. */
+static bool link_harness_settings(struct link_harness *h)
+{
+   struct link_scenario_option *o;
+   size_t i;
+   if (!h->setting_count)
+      return true;
+   if (!(o = (struct link_scenario_option*)realloc(h->scn.options,
+         (h->scn.option_count + h->setting_count) * sizeof(*o))))
+      return false;
+   h->scn.options = o;
+   for (i = 0; i < h->setting_count; i++)
+   {
+      const char *pair = h->settings[2 * i + 1];
+      size_t key_len   = (size_t)(strchr(pair, '=') - pair);
+      uint64_t c;
+      if (     !link_scenario_number(h->settings[2 * i], 0xFFFFFFFFUL, &c)
+            || c >= h->scn.console_count)
+      {
+         link_harness_usage("--option takes a console of the scenario");
+         return false;
+      }
+      o        = &h->scn.options[h->scn.option_count];
+      o->key   = (char*)malloc(key_len + 1);
+      o->value = (char*)malloc(strlen(pair + key_len + 1) + 1);
+      if (!o->key || !o->value)
+      {
+         free(o->key);
+         free(o->value);
+         return false;
+      }
+      memcpy(o->key, pair, key_len);
+      o->key[key_len] = '\0';
+      strcpy(o->value, pair + key_len + 1);
+      o->console      = (unsigned)c;
+      o->line         = 0;
+      h->scn.option_count++;
+      printf("link_harness: option %u %s\n", o->console, pair);
+   }
+   return true;
+}
+
+/* --times makes no state pass of its own: no run that compares a trace or
+ * rewinds, and no save line the run would make */
+static bool link_harness_timed(const struct link_harness *h)
+{
+   unsigned long last = h->scn.stuck_line ? h->scn.stuck_frame : h->scn.end_frame;
+   size_t i;
+   if (h->expect_path || h->rewinding)
+   {
+      link_harness_usage("--times takes no --expect or --rewind");
+      return false;
+   }
+   for (i = h->state_path ? h->state_event : 0; i < h->scn.event_count; i++)
+      if (h->scn.events[i].kind == LINK_SCENARIO_SAVE && h->scn.events[i].frame <= last)
+      {
+         fprintf(stderr, "link_harness: %s:%u: the run would save a state here\n",
+               h->scn.path, h->scn.events[i].line);
+         link_harness_usage("--times saves no state");
+         return false;
+      }
+   return true;
 }
 
 static bool link_harness_read_expect(struct link_harness *h)
@@ -435,6 +530,19 @@ static bool link_harness_outputs(struct link_harness *h)
       fprintf(stderr, "link_harness: cannot make %s\n", h->system_dir);
       return false;
    }
+   if (h->times_path)
+   {
+      /* A step for each frame from the first to the end */
+      if (!(h->spans = (retro_perf_tick_t*)calloc(h->scn.end_frame - h->state_frame + 1,
+            sizeof(*h->spans))))
+         return false;
+      if (!(h->times = filestream_open(h->times_path, RETRO_VFS_FILE_ACCESS_WRITE,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE)))
+      {
+         fprintf(stderr, "link_harness: cannot write %s\n", h->times_path);
+         return false;
+      }
+   }
    return (h->trace = link_harness_create(h->out, "trace.txt"))
       && (h->messages = link_harness_create(h->out, "messages.log"));
 }
@@ -457,7 +565,7 @@ static bool link_harness_session(struct link_harness *h)
    if (!h->no_follow)
       link_sched_set_resume(h->sched, link_console_enter);
    link_console_session(h->sched, h->bus, h->consoles, &h->scn, h->system_dir,
-         h->require_renderer, h->vk_validate);
+         h->require_renderer, h->vk_validate, h->log_info, h->times_path != NULL);
    for (i = 0; i < n; i++)
    {
       size_t stack = h->scn.consoles[i].stack ? h->scn.consoles[i].stack : LINK_SCHED_DEFAULT_STACK;
@@ -559,7 +667,8 @@ static bool link_harness_load_state(struct link_harness *h)
       link_bus_renumbered(h->bus, i);
    }
    h->loaded = true;
-   link_harness_resave(h);
+   if (!h->times_path)
+      link_harness_resave(h);
    return true;
 }
 
@@ -572,8 +681,12 @@ static void link_harness_check_options(struct link_harness *h)
       const struct link_scenario_option *o = &h->scn.options[i];
       if (link_console_declared(&h->consoles[o->console], o->key))
          continue;
-      fprintf(stderr, "link_harness: %s:%u: console %u's core declares no option %s\n",
-            h->scn.path, o->line, o->console, o->key);
+      if (o->line)
+         fprintf(stderr, "link_harness: %s:%u: console %u's core declares no option %s\n",
+               h->scn.path, o->line, o->console, o->key);
+      else
+         fprintf(stderr, "link_harness: --option %u %s: its core declares no such option\n",
+               o->console, o->key);
       h->failed = true;
    }
 }
@@ -895,6 +1008,14 @@ static void link_harness_edge(struct link_harness *h, unsigned long frame, size_
          case LINK_SCENARIO_EXPECT:
             link_harness_expect(h, e);
             break;
+         case LINK_SCENARIO_DEVICE:
+            if (!link_console_device(&h->consoles[e->console], e->port, e->device))
+            {
+               fprintf(stderr, "link_harness: %s:%u: console %u is inside a frame\n",
+                     h->scn.path, e->line, e->console);
+               h->failed = true;
+            }
+            break;
          default:
             break;
       }
@@ -1031,16 +1152,23 @@ static void link_harness_trace(struct link_harness *h, unsigned long frame)
       for (j = 0; j < c->finished_count; j++)
       {
          const struct link_console_finished *f = &c->finished[j];
-         if (!f->saved)
-         {
-            fprintf(stderr, "link_harness: console %u: retro_serialize failed in its frame %lu\n",
-                  i, f->frame);
-            h->failed = true;
-         }
-         sprintf(line, "F %lu C %u N %lu V %08lx%08lx A %08lx%08lx S %08lx%08lx", frame, i,
+         int len = sprintf(line, "F %lu C %u N %lu V %08lx%08lx A %08lx%08lx S ", frame, i,
                f->frame, LINK_HARNESS_HI(f->video), LINK_HARNESS_LO(f->video),
-               LINK_HARNESS_HI(f->audio), LINK_HARNESS_LO(f->audio),
-               LINK_HARNESS_HI(f->state), LINK_HARNESS_LO(f->state));
+               LINK_HARNESS_HI(f->audio), LINK_HARNESS_LO(f->audio));
+         /* --times saves no state */
+         if (h->times_path)
+            strcpy(line + len, "-");
+         else
+         {
+            if (!f->saved)
+            {
+               fprintf(stderr, "link_harness: console %u: retro_serialize failed in its frame"
+                     " %lu\n", i, f->frame);
+               h->failed = true;
+            }
+            sprintf(line + len, "%08lx%08lx", LINK_HARNESS_HI(f->state),
+                  LINK_HARNESS_LO(f->state));
+         }
          link_harness_write(h->trace, line);
          link_harness_compare(h, line);
       }
@@ -1168,6 +1296,36 @@ static bool link_harness_step(struct link_harness *h, unsigned long frame,
    }
 }
 
+/* Fails the run, naming the frame, the first time the scheduler has
+ * refused a link call from another thread, and the first time a thread of
+ * a core's own has made each kind of callback */
+static void link_harness_foreign(struct link_harness *h, unsigned long frame)
+{
+   static const char *const calls[LINK_CONSOLE_CALLS] = {
+      "video_refresh", "audio_sample", "audio_sample_batch", "input_poll", "input_state"
+   };
+   struct link_console_others others;
+   struct link_sched_stats stats;
+   unsigned i;
+   link_console_others(&others);
+   for (i = 0; i < LINK_CONSOLE_CALLS; i++)
+      if (others.calls[i] && !(h->others_named & (1u << i)))
+      {
+         fprintf(stderr, "link_harness: frame %lu: %s from another thread\n", frame, calls[i]);
+         h->others_named |= 1u << i;
+         h->failed        = true;
+      }
+   if (h->foreign_named)
+      return;
+   link_sched_get_stats(h->sched, &stats);
+   if (!stats.foreign_calls)
+      return;
+   fprintf(stderr, "link_harness: frame %lu: link calls from another thread were refused\n",
+         frame);
+   h->foreign_named = true;
+   h->failed        = true;
+}
+
 /* Goes on from the state: the lines up to the save line that wrote it are
  * in it already and are skipped, and so are the expected trace's lines
  * before its frame */
@@ -1236,6 +1394,24 @@ static void link_harness_warm(struct link_harness *h)
       h->consoles[i].finished_count = 0;
 }
 
+/* --times: a line for each step, "<step> <usec>". Where the counter's rate
+ * is not stated, as on x86, it is measured from the clock reading before
+ * the first step to the one here, the harness's only two. */
+static void link_harness_times(struct link_harness *h)
+{
+   char line[LINK_HARNESS_LINE];
+   char dec[21];
+   size_t i;
+   cpu_features_perf_calibrate(cpu_features_get_time_usec());
+   for (i = 0; i < h->span_count; i++)
+   {
+      retro_time_t usec = CPU_FEATURES_MARK_TO_USEC(h->spans[i]);
+      sprintf(line, "%lu %s", h->state_frame + (unsigned long)i,
+            link_harness_dec(dec, usec > 0 ? (uint64_t)usec : 0));
+      link_harness_write(h->times, line);
+   }
+}
+
 /* Runs from the first frame, or from the --from state. With --rewind the
  * session runs to the scenario's last edge, before the frame of its end or
  * of its release, and there, in place of that edge's lines, the frames in
@@ -1252,9 +1428,15 @@ static void link_harness_run(struct link_harness *h)
    link_harness_check_options(h);
    if (h->state_path && !rewinding)
       link_harness_resume(h, &frame, &next);
+   if (h->times_path)
+   {
+      (void)CPU_FEATURES_MARK_TO_USEC(0); /* asks for the rate */
+      cpu_features_perf_calibrate(cpu_features_get_time_usec());
+   }
    for (;; frame++)
    {
       enum link_sched_frame result;
+      retro_perf_tick_t start = 0;
       bool stepped;
       if (rewinding && frame == last)
       {
@@ -1271,7 +1453,12 @@ static void link_harness_run(struct link_harness *h)
       if (frame == s->end_frame)
          break;
       link_harness_keep(h, next, frame);
+      if (h->times_path)
+         start = CPU_FEATURES_MARK();
       stepped = link_harness_step(h, frame, &result);
+      if (h->times_path)
+         h->spans[h->span_count++] = CPU_FEATURES_MARK() - start;
+      link_harness_foreign(h, frame);
       h->frames++;
       link_harness_trace(h, frame);
       link_harness_messages(h, frame);
@@ -1293,6 +1480,10 @@ static void link_harness_run(struct link_harness *h)
          break;
       }
    }
+   link_harness_foreign(h, frame);
+   h->ended_at = frame;
+   if (h->times_path)
+      link_harness_times(h);
    if (s->stuck_line && !stuck)
    {
       fprintf(stderr, "link_harness: %s:%u: no release in frame %lu\n", s->path,
@@ -1306,9 +1497,11 @@ static void link_harness_run(struct link_harness *h)
 
 /* The frames in progress abandoned and every core unloaded; closing twice
  * does nothing. No core may have logged an error, finishing an abandoned
- * frame or unloading included. */
+ * frame or unloading included, nor any thread of its own, whose unload
+ * ends it. */
 static void link_harness_close(struct link_harness *h)
 {
+   struct link_console_others others;
    unsigned i;
    if (!h->consoles)
       return;
@@ -1322,6 +1515,14 @@ static void link_harness_close(struct link_harness *h)
          h->failed = true;
       }
    }
+   link_harness_foreign(h, h->ended_at);
+   link_console_others(&others);
+   if (others.errors && !h->other_errors_named)
+   {
+      fprintf(stderr, "link_harness: an error was logged from another thread\n");
+      h->other_errors_named = true;
+      h->failed             = true;
+   }
 }
 
 static void link_harness_free(struct link_harness *h)
@@ -1333,6 +1534,8 @@ static void link_harness_free(struct link_harness *h)
       filestream_close(h->trace);
    if (h->messages)
       filestream_close(h->messages);
+   if (h->times)
+      filestream_close(h->times);
    free(h->consoles);
    free(h->state);
    free(h->saved);
@@ -1342,6 +1545,7 @@ static void link_harness_free(struct link_harness *h)
    free(h->saved_audio);
    free(h->saved_audio_len);
    free(h->targets);
+   free(h->spans);
    free(h->journal);
    free(h->sent);
    free(h->system_dir);
@@ -1349,6 +1553,7 @@ static void link_harness_free(struct link_harness *h)
    free(h->expect);
    free(h->expect_text);
    free(h->bindings);
+   free(h->settings);
    link_scenario_free(&h->scn);
    free(h);
 }
@@ -1386,9 +1591,11 @@ static int link_harness_main(struct link_harness *h, int argc, char **argv)
    if ((rc = link_harness_options(h, argc, argv)) != LINK_HARNESS_PASS)
       return rc;
    if (     !link_scenario_load(&h->scn, h->scenario, h->bindings, h->binding_count)
-         || !link_harness_built_for(h))
+         || !link_harness_built_for(h)
+         || !link_harness_settings(h))
       return LINK_HARNESS_USAGE;
    if (     (h->state_path && !link_harness_read_state(h))
+         || (h->times_path && !link_harness_timed(h))
          || (h->expect_path && !link_harness_read_expect(h))
          || !link_harness_hash_inputs(h)
          || !link_harness_outputs(h))

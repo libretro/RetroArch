@@ -152,6 +152,7 @@ bool link_bus_uncable(link_bus_t *b, unsigned console, unsigned port);
 bool link_bus_hold(link_bus_t *b, unsigned console);
 bool link_bus_unhold(link_bus_t *b, unsigned console);       /* true once asked: it stays held until a step_end can place it */
 bool link_bus_is_held(const link_bus_t *b, unsigned console);
+int link_bus_port_console(const link_bus_t *b, const retro_link_port_t *h); /* -1 for a handle not of this bus */
 void link_bus_renumbered(link_bus_t *b, unsigned console);   /* after retro_unserialize or retro_reset */
 void link_bus_console_gone(link_bus_t *b, unsigned console); /* after retro_unload_game */
 

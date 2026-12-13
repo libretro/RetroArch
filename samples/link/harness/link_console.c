@@ -14,10 +14,14 @@
 #define LINK_CONSOLE_GETCWD(buf, len) getcwd((buf), (len))
 #endif
 
+#include <retro_atomic.h>
 #include <retro_miscellaneous.h>
 #include <file/file_path.h>
 #include <memory/memdesc.h>
 #include <streams/file_stream.h>
+#ifdef HAVE_THREADS
+#include <rthreads/rthreads.h>
+#endif
 
 #include "link_console.h"
 #ifdef HAVE_EGL
@@ -27,7 +31,7 @@
 #include "link_vk.h"
 #endif
 
-#define LINK_CONSOLE_SYMBOLS 19
+#define LINK_CONSOLE_SYMBOLS 20
 #define LINK_CONSOLE_GPU_LINE 256
 
 static struct
@@ -38,7 +42,14 @@ static struct
    const struct link_scenario *scn;
    const char *system_dir;
    const char *require;             /* text a GPU console's renderer must name, or NULL */
+   retro_atomic_size_t other_calls[LINK_CONSOLE_CALLS]; /* from threads of the cores' own */
+   retro_atomic_size_t other_errors;
+#ifdef HAVE_THREADS
+   uintptr_t main_thread;           /* the harness's, which runs every console */
+#endif
    bool validate;                   /* Vulkan consoles have the validation layer */
+   bool log_info;                   /* RETRO_LOG_INFO lines are printed */
+   bool no_state;                   /* no finished frame saves its core */
    uint64_t keep_at, keep_rate;     /* the next checkpoint's instant; rate 0: not known */
    unsigned long keep_steps;        /* the steps to it; 0: none */
 } link_console_now;
@@ -49,18 +60,49 @@ static link_console_t *link_console_current(void)
    return c < 0 ? NULL : &link_console_now.consoles[c];
 }
 
+/* A thread of a core's own: which console runs on the harness's thread
+ * then is not the caller's, and the scheduler is not to be read there */
+static bool link_console_other_thread(void)
+{
+#ifdef HAVE_THREADS
+   return sthread_get_current_thread_id() != link_console_now.main_thread;
+#else
+   return false;
+#endif
+}
+
+/* A callback from a thread of a core's own: counted, and answered as
+ * nothing */
+static bool link_console_other_call(enum link_console_call call)
+{
+   if (!link_console_other_thread())
+      return false;
+   retro_atomic_fetch_add_size(&link_console_now.other_calls[call], 1);
+   return true;
+}
+
 static void RETRO_CALLCONV link_console_log(enum retro_log_level level, const char *fmt, ...)
 {
-   link_console_t *c = link_console_current();
+   const char *name = level == RETRO_LOG_ERROR ? "error"
+      : level == RETRO_LOG_WARN ? "warning" : "info";
+   link_console_t *c;
    va_list ap;
-   if (level < RETRO_LOG_WARN)
+   if (level < (link_console_now.log_info ? RETRO_LOG_INFO : RETRO_LOG_WARN))
       return;
-   if (level == RETRO_LOG_ERROR && c)
-      c->errors++;
-   if (c)
-      fprintf(stderr, "c%u: %s: ", c->index, level == RETRO_LOG_ERROR ? "error" : "warning");
+   if (link_console_other_thread())
+   {
+      if (level == RETRO_LOG_ERROR)
+         retro_atomic_fetch_add_size(&link_console_now.other_errors, 1);
+      fprintf(stderr, "core (thread): %s: ", name);
+   }
+   else if ((c = link_console_current()))
+   {
+      if (level == RETRO_LOG_ERROR)
+         c->errors++;
+      fprintf(stderr, "c%u: %s: ", c->index, name);
+   }
    else
-      fprintf(stderr, "core: %s: ", level == RETRO_LOG_ERROR ? "error" : "warning");
+      fprintf(stderr, "core: %s: ", name);
    va_start(ap, fmt);
    vfprintf(stderr, fmt, ap);
    va_end(ap);
@@ -566,11 +608,11 @@ static bool link_console_read(link_console_t *c, unsigned width, unsigned height
 static void RETRO_CALLCONV link_console_video(const void *data, unsigned width,
       unsigned height, size_t pitch)
 {
-   link_console_t *c        = link_console_current();
    const unsigned char *row = (const unsigned char*)data;
+   link_console_t *c;
    xxh64_state_t h;
    unsigned y;
-   if (!c)
+   if (link_console_other_call(LINK_CONSOLE_VIDEO_REFRESH) || !(c = link_console_current()))
       return;
    if (!data)
    {
@@ -637,35 +679,39 @@ static void link_console_hear(link_console_t *c, const int16_t *data, size_t cou
 
 static void RETRO_CALLCONV link_console_sample(int16_t left, int16_t right)
 {
-   link_console_t *c = link_console_current();
+   link_console_t *c;
    int16_t frame[2];
-   if (!c)
+   if (link_console_other_call(LINK_CONSOLE_AUDIO_SAMPLE) || !(c = link_console_current()))
       return;
    frame[0] = left;
    frame[1] = right;
    link_console_hear(c, frame, 2);
 }
 
+/* Every frame is taken, so that no core pushes the rest again */
 static size_t RETRO_CALLCONV link_console_batch(const int16_t *data, size_t frames)
 {
-   link_console_t *c = link_console_current();
-   if (c && data)
+   link_console_t *c;
+   if (     !link_console_other_call(LINK_CONSOLE_AUDIO_SAMPLE_BATCH)
+         && (c = link_console_current()) && data)
       link_console_hear(c, data, frames * 2);
    return frames;
 }
 
 static void RETRO_CALLCONV link_console_poll(void)
 {
+   link_console_other_call(LINK_CONSOLE_INPUT_POLL);
 }
 
 static int16_t RETRO_CALLCONV link_console_input(unsigned port, unsigned device,
       unsigned index, unsigned id)
 {
-   link_console_t *c               = link_console_current();
    const struct link_scenario *scn = link_console_now.scn;
    unsigned mask                   = 0;
+   link_console_t *c;
    size_t i;
-   if (!c || (device & RETRO_DEVICE_MASK) != RETRO_DEVICE_JOYPAD || index)
+   if (     link_console_other_call(LINK_CONSOLE_INPUT_STATE) || !(c = link_console_current())
+         || (device & RETRO_DEVICE_MASK) != RETRO_DEVICE_JOYPAD || index)
       return 0;
    for (i = 0; i < scn->input_count; i++)
       if (scn->inputs[i].console == c->index && scn->inputs[i].port == port)
@@ -677,8 +723,15 @@ static int16_t RETRO_CALLCONV link_console_input(unsigned port, unsigned device,
 
 void link_console_session(link_sched_t *sched, link_bus_t *bus, link_console_t *consoles,
       const struct link_scenario *scn, const char *system_dir, const char *require_renderer,
-      bool vk_validate)
+      bool vk_validate, bool log_info, bool no_state)
 {
+   unsigned i;
+   for (i = 0; i < LINK_CONSOLE_CALLS; i++)
+      retro_atomic_size_init(&link_console_now.other_calls[i], 0);
+   retro_atomic_size_init(&link_console_now.other_errors, 0);
+#ifdef HAVE_THREADS
+   link_console_now.main_thread = sthread_get_current_thread_id();
+#endif
    link_console_now.sched      = sched;
    link_console_now.bus        = bus;
    link_console_now.consoles   = consoles;
@@ -686,6 +739,8 @@ void link_console_session(link_sched_t *sched, link_bus_t *bus, link_console_t *
    link_console_now.system_dir = system_dir;
    link_console_now.require    = require_renderer;
    link_console_now.validate   = vk_validate;
+   link_console_now.log_info   = log_info;
+   link_console_now.no_state   = no_state;
    link_console_now.keep_steps = 0;
 }
 
@@ -716,6 +771,14 @@ static void link_console_frame(link_console_t *c)
       c->keep = link_console_now.keep_steps <= 3;
 }
 
+void link_console_others(struct link_console_others *out)
+{
+   unsigned i;
+   for (i = 0; i < LINK_CONSOLE_CALLS; i++)
+      out->calls[i] = retro_atomic_load_acquire_size(&link_console_now.other_calls[i]);
+   out->errors = retro_atomic_load_acquire_size(&link_console_now.other_errors);
+}
+
 void link_console_done(void *user)
 {
    link_console_t *c = (link_console_t*)user;
@@ -741,7 +804,7 @@ void link_console_done(void *user)
    f->video = c->video;
    f->audio = link_console_audio(c);
    f->state = 0;
-   f->saved = link_console_state(c, &f->state);
+   f->saved = !link_console_now.no_state && link_console_state(c, &f->state);
    if (c->drew)
    {
       struct link_console_picture p = c->shown;
@@ -761,7 +824,7 @@ static bool link_console_symbols(link_console_t *c)
       "retro_init", "retro_deinit", "retro_get_system_info", "retro_run",
       "retro_serialize_size", "retro_serialize", "retro_load_game", "retro_unload_game",
       "retro_get_memory_data", "retro_get_memory_size", "retro_unserialize", "retro_reset",
-      "retro_get_system_av_info"
+      "retro_get_system_av_info", "retro_set_controller_port_device"
    };
    function_t f[LINK_CONSOLE_SYMBOLS];
    unsigned i;
@@ -790,6 +853,7 @@ static bool link_console_symbols(link_console_t *c)
    c->api.unserialize            = (bool (*)(const void *, size_t))f[16];
    c->api.reset                  = (void (*)(void))f[17];
    c->api.get_system_av_info     = (void (*)(struct retro_system_av_info *))f[18];
+   c->api.set_controller_port_device = (void (*)(unsigned, unsigned))f[19];
    return true;
 }
 
@@ -928,6 +992,7 @@ bool link_console_start(link_console_t *c)
    const struct link_scenario_console *k = &link_console_now.scn->consoles[c->index];
    struct retro_system_info info;
    struct retro_game_info game;
+   size_t i;
    bool ok = true;
 
    link_sched_enter(link_console_now.sched, c->index);
@@ -968,6 +1033,12 @@ bool link_console_start(link_console_t *c)
    if (ok && c->loaded && k->save)
       ok = link_console_fill_save(c, k->save);
    link_sched_leave(link_console_now.sched);
+   for (i = 0; ok && c->loaded && i < link_console_now.scn->device_count; i++)
+   {
+      const struct link_scenario_device *d = &link_console_now.scn->devices[i];
+      if (d->console == c->index)
+         ok = link_console_device(c, d->port, d->device);
+   }
    return ok && c->loaded;
 }
 
@@ -1084,6 +1155,16 @@ void link_console_reset(link_console_t *c)
    link_sched_enter(link_console_now.sched, c->index);
    c->api.reset();
    link_sched_leave(link_console_now.sched);
+}
+
+bool link_console_device(link_console_t *c, unsigned port, unsigned device)
+{
+   if (link_sched_in_frame(link_console_now.sched, c->index))
+      return false;
+   link_sched_enter(link_console_now.sched, c->index);
+   c->api.set_controller_port_device(port, device);
+   link_sched_leave(link_console_now.sched);
+   return true;
 }
 
 bool link_console_byte(link_console_t *c, unsigned memory, unsigned long offset,

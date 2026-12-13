@@ -15,8 +15,8 @@ system sys
 # The core has no machine to load a state into before its first retro_run
 console 0 core=dolphin rom=disc render=gl stack=16777216 warm=1
 option 0 dolphin_renderer Hardware
-# The CPU on the retro_run thread: with its own thread (the default) audio
-# and input callbacks come from that thread and CPU and GPU race
+# The CPU on the retro_run thread, as the default (enabled) has it here,
+# since the harness links every console; on its own thread CPU and GPU race
 option 0 dolphin_main_cpu_thread disabled
 # Drawn into the picture and timed by a wall clock (default enabled)
 option 0 dolphin_osd_enabled disabled

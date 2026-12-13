@@ -5,8 +5,8 @@ frame, and checks that every run of the scenario gives the same result. Each
 console loads its own copy of a core. The test core is a small deterministic
 machine on the link interface: core options set its ports, clocks, promises
 and sends, and it logs an error whenever the bus breaks a promise the header
-makes to it. No games, BIOS, display or sound are needed, and nothing reads a
-clock: a run goes as fast as it can.
+makes to it. No games, BIOS, display or sound are needed, and no result
+depends on a clock: a run goes as fast as it can.
 
 From the repository root, with GCC and GNU Make:
 
@@ -165,6 +165,7 @@ link_harness --scenario FILE --out DIR [--path NAME=FILE]...
              [--from STATE | --rewind STATE] [--expect TRACE]
              [--min-stack BYTES] [--require-renderer TEXT]
              [--no-context-follow] [--vk-validate]
+             [--option C KEY=VALUE]... [--times FILE] [--log-info]
 ```
 
 - `--path NAME=FILE` binds a name the scenario uses for a core, ROM, save or
@@ -208,22 +209,43 @@ link_harness --scenario FILE --out DIR [--path NAME=FILE]...
   `console <c>: validation: [ <message ID> ] <message>` and fails the run;
   a layer that is missing, or that offers neither extension, fails the
   console's start.
+- `--option C KEY=VALUE` sets console C's core option KEY to VALUE after
+  the scenario's own `option` lines, which it wins over; it can be given
+  more than once. The run's header, its first lines on stdout, names each
+  as `link_harness: option C KEY=VALUE`. It is not part of the scenario's
+  hash, so a state the plain scenario saved loads into a run with it: one
+  state serves the runs that switch a core's mode or time it. A key the
+  core does not declare fails the run, as one on an `option` line does.
+- `--times FILE` writes a line for each step, `<step> <usec>`, the step
+  timed by a pair of `CPU_FEATURES_MARK()` readings and including the
+  bus's journal of the messages it sends. The run makes no state pass of
+  its own: no `retro_serialize_size` or `retro_serialize` for the trace,
+  whose S fields are `-`, and no save again after a load. It refuses
+  `--expect`, `--rewind` and a `save` line the run would make: any in a
+  run from the first frame, one after the line that wrote the state in a
+  `--from` run. Where the CPU's counter has no stated rate, as on x86, the
+  rate is measured between a clock reading before the first step and one
+  after the last, the only clock readings the harness makes.
+- `--log-info` prints the cores' `RETRO_LOG_INFO` lines too, as
+  `c<n>: info: <text>`. Warnings and errors are always printed.
 
 The exit code is:
 
 - 0 when the run reached its `end` line, every `expect` held, no core
   logged an error, not even finishing a frame abandoned at the close or
-  while it was unloaded, the bus counts and the frame of any release were
-  those the scenario expects, every compared trace line matched, every
-  console that ran the frame before a checkpoint kept its picture, each
-  state saved again right after a load was the state loaded, with no
-  `send_msg`, `recv_msg`, `peek`, `advance` or `advance_multi` call, and no
-  core, ROM, save or state file the run read has changed.
+  while it was unloaded, no thread of a core's own logged an error or made
+  a callback ("Threaded consoles"), the bus counts and the frame of any
+  release were those the scenario expects, every compared trace line
+  matched, every console that ran the frame before a checkpoint kept its
+  picture, each state saved again right after a load was the state loaded,
+  with no `send_msg`, `recv_msg`, `peek`, `advance` or `advance_multi`
+  call, and no core, ROM, save or state file the run read has changed.
 - 1 when any of those failed. The first trace difference is printed as
   `trace differs at frame F console C: expected <line> got <line>`.
 - 2 for a usage or input error: an unknown option, a scenario syntax error
-  (with its line number), an unbound name, a missing file, or a state that is
-  bad or belongs to another scenario. Nothing has run.
+  (with its line number), an unbound name, a missing file, a state that is
+  bad or belongs to another scenario, or a run that `--times` refuses.
+  Nothing has run.
 
 ## Scenarios
 
@@ -237,6 +259,7 @@ console <n> core=<name> [rom=<name>] [save=<name>] [stack=<bytes>]
             [render=gl|vulkan] [warm=1]
 option <n> <key> <value>            a core option of console n
 input <n> <port> <file>             an input script for an input port of console n
+device <c> <port> <id>              a device for a controller port of console c
 expect-count <counter> <value>      a bus count the run ends with
 expect-stuck <frame>                the run ends in a release in this frame
 compare-fresh <fields>              the trace fields compared before a load
@@ -249,6 +272,7 @@ compare-fresh <fields>              the trace fields compared before a load
 <frame> checkpoint <name>           writes <name>/
 <frame> expect <c> save|rtc|system|video <offset> <byte>
 <frame> expect <c> addr <address> <byte>
+<frame> device <c> <port> <id>
 <frame> end
 ```
 
@@ -274,6 +298,11 @@ with the cables and holds of the save. A frame has at most one `save` line.
 With `expect-stuck F`, no line but `end` comes after frame F, where the run
 ends.
 
+A `device` line calls console c's `retro_set_controller_port_device` with
+the port, at most 255, and the id, both decimal. A header `device` line is
+called after `retro_load_game`, in file order, in every run, before frame 0
+and before any state is loaded; a frame line, at its frame's edge.
+
 `warm=1` is for a core that builds its machine in its first `retro_run` and
 loads no state before it. In a `--from` run, each console with it runs one
 frame before the load: its frame 0, with the buttons its input scripts hold
@@ -297,7 +326,7 @@ console. Without the line all three are compared, as they always are from a
 
 At an edge where a console is inside a frame, a `save` line fails the run
 unless that console's core set `RETRO_LINK_SAVE_IN_ADVANCE`, and a `reset`
-line fails it, as does an `expect` line that reads `save`, `rtc`,
+or `device` line fails it, as does an `expect` line that reads `save`, `rtc`,
 `system` or `video`: the harness calls no entry point of a core inside a
 frame but `retro_serialize_size` and `retro_serialize`. An `expect ... addr`
 line reads the copy of the memory map and is allowed. A checkpoint's
@@ -355,6 +384,8 @@ The scenarios here:
   `rewound` run must not show at the checkpoint after its load.
 - `memory_map`: bytes read at addresses through the test core's memory
   map, and one of them by region as well.
+- `device`: device lines before frame 0 and at a frame, read back from the
+  test core's system RAM.
 - `corners`: the interface's corners at 60000/1001 frames a second: empty
   and largest payloads, every undefined flag bit set, radios that join no
   bus, and a cable pulled after the save, plugged back and pulled again.
@@ -410,8 +441,8 @@ The scenarios here:
   is unloaded, a count the bus does not reach, an `expect` line that does
   not hold, a release the scenario does not expect, two dupes in a row
   before a checkpoint, addresses the memory map does not map, a frame rate
-  that makes a port's frame no whole number of ticks, a `save`, a `reset`
-  and an `expect` line with a console inside a frame, values of
+  that makes a port's frame no whole number of ticks, a `save`, a `reset`,
+  a `device` and an `expect` line with a console inside a frame, values of
   `link_test_render`, `link_test_grow` and `link_test_gl_context` the test
   core does not know, an option of the OpenGL picture and one of the
   Vulkan picture on a console that draws in software, and a core that asks
@@ -720,6 +751,58 @@ What is not served or not checked:
 - No check runs a Vulkan 1.0 loader, where an application info that asks
   for 1.0 is kept as it is.
 
+## Threaded consoles
+
+With `link_test_thread` on, the test core runs its emulation on a worker
+thread, as a dual-core emulator does, and still makes every link call on
+the thread that called `retro_run`. `retro_run` makes the frame-start
+advance, lends the worker the frame, serves the worker's calls until the
+worker says the frame is done, then makes the frame-end publish. The worker
+hands each call over, an advance and the messages it then takes as one, and
+waits for the answer, so the bus sees a plain console's calls in a plain
+console's order. Each side waits on an eventcount of its own while its ring
+is empty: no lock, sleep or spin. `retro_run`'s wait is the core's frame
+time. The core never sets `RETRO_LINK_SAVE_IN_ADVANCE` then, so it is
+saved and loaded only at frame edges, where the worker is idle.
+`retro_unload_game` logs the round trips, timed on the CPU's counter, at
+`RETRO_LOG_INFO`, which the harness prints with `--log-info`. The core
+has the mode when built with `HAVE_THREADS=1`, the default; `on` without
+it, with a mode other than `conform` or with `link_test_save_in_advance`
+on is a logged error.
+
+A core's own threads can reach the frontend outside such a hand-over, as
+a dual-core emulator's CPU thread, disc thread or save-flush thread does.
+Built with `HAVE_THREADS=1`, the harness records the thread it starts on,
+which runs every console, and tells any other thread's calls apart:
+
+- A log line from another thread is printed as
+  `core (thread): <error|warning|info>: <text>` (info with `--log-info`),
+  for no console, and reads nothing of the scheduler's. An error among
+  such lines fails the run with
+  `link_harness: an error was logged from another thread`.
+- A `video_refresh`, `audio_sample`, `audio_sample_batch`, `input_poll`
+  or `input_state` call from another thread is counted by kind and
+  answered as nothing: no picture, no samples, input 0. The run fails with
+  `link_harness: frame <F>: <kind> from another thread`, F being the first
+  frame one was seen in. `environ_cb` is not checked.
+
+`check-thread`, which `check` ends with when `HAVE_THREADS` is 1, makes
+the six runs of every scenario in `scenarios/thread/`. Its first line,
+`# twin: <name>`, names the scenario in `scenarios/` that it differs from
+only in its test core's thread lines (`link_test_thread`,
+`link_test_log_thread` and the `link_test_bad_frame` the log thread
+starts in), and its first run's trace, messages and checkpoint pictures
+must be the twin's first run's: `four_one_bus` with four threaded
+consoles, `two_spans` with its console 1, which parks most, threaded
+beside a plain one, `save_frame` with a reset, an uncable and a recable
+around two idle workers, and `log_thread`, `last_checkpoint` with two
+threaded consoles and a thread of console 0's own that logs a warning in
+frame 5, which one more run must print as `core (thread): warning:` and
+for no console. Each scenario in `scenarios/thread/fail/` must exit 1 as
+those in `scenarios/fail/` do: a worker that makes its own link calls,
+one that calls `audio_sample_batch` and `input_state` itself, and a
+thread of a core's own that logs an error.
+
 ## Output
 
 - `trace.txt`, for each step a line for each frame a console finished in it,
@@ -736,7 +819,7 @@ What is not served or not checked:
   V, A and S are the xxh64 of the picture rows, the audio and the
   `retro_serialize` output; BUS hashes the bus contents with every tick
   taken from its port's anchor, so a core that renumbers its ticks on a load
-  still hashes the same.
+  still hashes the same. A `--times` run writes each S as `-`.
 - `messages.log`, a line for each message sent, by step, receiving port,
   sending port and send order:
   `F <step> <c>:<p> -> <c>:<p> stamp <hex> landing <hex> len <n> head <hex>`.
@@ -767,6 +850,10 @@ A run with an OpenGL console prints `link_harness: <n> GL context switches`
 before its pass line: the times a context was made current that was not the
 last one. The number depends on the pick order, and no run compares it.
 
+A run in which the scheduler refused a link call from another thread prints
+`link_harness: frame <F>: link calls from another thread were refused`
+once, for the first frame it finds one in, and fails.
+
 ## Test core options
 
 The test core is built as `link_test_libretro.so`, or `.dll` on Windows.
@@ -792,6 +879,8 @@ The test core is built as `link_test_libretro.so`, or `.dll` on Windows.
 | `link_test_restart_ticks` | off, on | off |
 | `link_test_extra_flags` | off, on: every undefined bit set in its port and core flags | off |
 | `link_test_save_in_advance` | off, on | off |
+| `link_test_thread` | off, on: its emulation on a thread of its own ("Threaded consoles" above); broken: as on, but from `link_test_bad_frame` on the worker makes its link calls itself, and in that frame attaches port 0 again; callbacks: as on, but from `link_test_bad_frame` on the worker also calls `audio_sample_batch` and `input_state` itself | off |
+| `link_test_log_thread` | off, warn, error: in frame `link_test_bad_frame` `retro_run` starts a thread of the core's own, which logs one line at that level and ends; the core joins it at unload. Without `HAVE_THREADS`, warn or error is a logged error | off |
 | `link_test_mode` | conform, nonconform, never_advance, no_progress, stale_load, stale_save, stale_send, stale_release, release_error, unload_error, cold_load, host_stamp | conform |
 | `link_test_bad_frame` | the first frame of the mode | 0 |
 | `link_test_render` | off, soft, gl, vulkan: the picture in two parts, and what draws it | off |
@@ -948,7 +1037,8 @@ attached; 0x09-0x0B each port's peer count; 0x0C-0x0E each port's index, 255
 when it is cabled to nothing; 0x0F the errors it logged; 0x10-0x13 the
 messages received and 0x14-0x17 those sent, little-endian; 0x18 and 0x19 the
 topology and detached reports it was given; 0x20-0x27, in mode
-`host_stamp`, the digest of the save directory's path.
+`host_stamp`, the digest of the save directory's path; 0x28-0x37 the device
+`retro_set_controller_port_device` gave each of ports 0-3, little-endian.
 
 Its memory map, for `expect ... addr` lines, gives five views of that RAM:
 0x10000000-0x1000003F maps all of it; every address from 0x20000000 to

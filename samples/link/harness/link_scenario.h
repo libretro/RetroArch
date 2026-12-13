@@ -21,6 +21,7 @@ enum link_scenario_kind
    LINK_SCENARIO_SAVE,
    LINK_SCENARIO_CHECKPOINT,
    LINK_SCENARIO_EXPECT,
+   LINK_SCENARIO_DEVICE,
    LINK_SCENARIO_END
 };
 
@@ -36,6 +37,7 @@ struct link_scenario_event       /* one frame line */
    unsigned console_b, port_b;     /* cable: the second end */
    unsigned memory;                /* expect: RETRO_MEMORY_* */
    unsigned value;                 /* expect: the byte */
+   unsigned device;                /* device: the id */
    bool by_address;                /* expect addr: through the core's memory map */
 };
 
@@ -50,6 +52,11 @@ struct link_scenario_input
    struct link_scenario_change *changes;
    size_t count;
    unsigned console, port, line;
+};
+
+struct link_scenario_device      /* a device header line */
+{
+   unsigned console, port, device, line;
 };
 
 struct link_scenario_option
@@ -89,7 +96,9 @@ struct link_scenario
    struct link_scenario_input *inputs;
    struct link_scenario_event *events;
    struct link_scenario_count *counts;
+   struct link_scenario_device *devices;   /* in file order */
    size_t console_count, option_count, input_count, event_count, count_count;
+   size_t device_count;
    uint64_t hash;                  /* xxh64 of the scenario file's bytes */
    int64_t calendar_sec;
    int32_t utc_offset;

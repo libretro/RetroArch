@@ -8,6 +8,13 @@
 
 #include <libretro.h>
 
+#ifdef HAVE_THREADS
+#include <features/features_cpu.h>
+#include <retro_spsc.h>
+#include <rthreads/rthreads.h>
+#include <rthreads/retro_eventcount.h>
+#endif
+
 #include "link_test_render.h"
 
 #define LT_MAX_PORTS      3
@@ -45,6 +52,8 @@
 #define LT_RAM_TOPOLOGY   0x18
 #define LT_RAM_DETACHED   0x19
 #define LT_RAM_STAMP      0x20 /* host_stamp: 8 bytes */
+#define LT_RAM_DEVICE     0x28 /* 4 bytes a port, ports 0-3 */
+#define LT_DEVICE_PORTS   4
 
 enum lt_advance_kind
 {
@@ -95,12 +104,17 @@ struct lt_config
    unsigned ports, steps, sending_count, dupe_count, payload_len;
    uint32_t seed;
    enum lt_mode mode;
+   enum retro_log_level log_level; /* link_test_log_thread's */
    const struct lt_render *render; /* NULL: the picture drawn in one part */
    uint64_t grow;                  /* the frame the picture grows in, or LT_NEVER */
    bool grow_told;
    bool restart_ticks;
    bool extra_flags;
    bool save_in_advance;
+   bool thread;
+   bool thread_broken;
+   bool thread_callbacks;
+   bool log_thread;
 };
 
 struct lt_message      /* received, applied once its landing tick is passed */
@@ -193,6 +207,8 @@ static const struct retro_variable lt_variables[] = {
    { "link_test_restart_ticks", "Ticks restart at a load and move at a reset; off|on" },
    { "link_test_extra_flags", "Every undefined port and core flag bit set; off|on" },
    { "link_test_save_in_advance", "Saves inside an advance; off|on" },
+   { "link_test_thread",      "Emulation on a thread of its own; off|on|broken|callbacks" },
+   { "link_test_log_thread",  "A thread of its own that logs once; off|warn|error" },
    { "link_test_mode",        "Mode; conform|nonconform|never_advance|no_progress|stale_load|"
                               "stale_save|stale_send|stale_release|release_error|"
                               "unload_error|cold_load|host_stamp" },
@@ -261,6 +277,44 @@ static unsigned lt_told_width, lt_told_height;
 static uint32_t lt_picture[LT_GROWN_WIDTH * LT_GROWN_HEIGHT];
 static int16_t lt_samples[LT_AUDIO_FRAMES * 2];
 static unsigned char lt_payload[RETRO_LINK_MAX_PAYLOAD];
+
+struct lt_advance_args
+{
+   struct lt_stand *at;
+   unsigned m;
+};
+
+struct lt_send_args
+{
+   uint64_t stamp;
+   uint32_t r;
+   unsigned p;
+};
+
+#ifdef HAVE_THREADS
+struct lt_request      /* a call the worker hands over; fn NULL: frame done */
+{
+   void (*fn)(void *arg);
+   void *arg;
+};
+
+/* link_test_thread: the worker, and its hand-over with one record in
+ * flight each way. lt_requests carries the worker's requests to
+ * retro_run's thread; lt_replies carries go (a stand), quit (NULL) and
+ * each answer (the request's arg) back. The round trips, in marks, are
+ * the worker's until the join. */
+static sthread_t *lt_thread;
+static retro_spsc_t lt_requests, lt_replies;
+static retro_eventcount_t lt_request_wake, lt_reply_wake;
+static unsigned long lt_trips;
+static retro_perf_tick_t lt_trip_marks, lt_trip_longest;
+
+/* link_test_log_thread: a thread of the core's own that logs one line and
+ * ends while the frontend runs other consoles, as an emulator's disc or
+ * save-flush thread does; joined at unload */
+static sthread_t *lt_log_thread;
+static unsigned long lt_log_frame;
+#endif
 
 static uint64_t lt_mix(uint64_t x)
 {
@@ -683,6 +737,33 @@ static void lt_read_options(void)
    for (p = 0; p < LT_MAX_PORTS; p++)
       lt_read_port(p);
    lt_read_mode();
+   /* The worker runs only conforming frames, and is idle at every save */
+   if ((s = lt_option("link_test_thread")) && strcmp(s, "off"))
+   {
+#ifdef HAVE_THREADS
+      if (     (!strcmp(s, "on") || !strcmp(s, "broken") || !strcmp(s, "callbacks"))
+            && lt_cfg.mode == LT_CONFORM && !lt_cfg.save_in_advance)
+      {
+         lt_cfg.thread           = true;
+         lt_cfg.thread_broken    = !strcmp(s, "broken");
+         lt_cfg.thread_callbacks = !strcmp(s, "callbacks");
+      }
+      else
+#endif
+         lt_fail_option("link_test_thread", s);
+   }
+   if ((s = lt_option("link_test_log_thread")) && strcmp(s, "off"))
+   {
+#ifdef HAVE_THREADS
+      if (!strcmp(s, "warn") || !strcmp(s, "error"))
+      {
+         lt_cfg.log_thread = true;
+         lt_cfg.log_level  = !strcmp(s, "warn") ? RETRO_LOG_WARN : RETRO_LOG_ERROR;
+      }
+      else
+#endif
+         lt_fail_option("link_test_log_thread", s);
+   }
    lt_read_render();
 }
 
@@ -1314,14 +1395,111 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
 
 void retro_set_controller_port_device(unsigned port, unsigned device)
 {
-   (void)port;
-   (void)device;
+   unsigned char *s;
+   if (port >= LT_DEVICE_PORTS)
+      return;
+   s    = &lt_state.sysram[LT_RAM_DEVICE + 4 * port];
+   s[0] = (unsigned char)device;
+   s[1] = (unsigned char)(device >> 8);
+   s[2] = (unsigned char)(device >> 16);
+   s[3] = (unsigned char)(device >> 24);
 }
 
 void retro_reset(void)
 {
    if (lt_cfg.restart_ticks)
       lt_epoch += LT_EPOCH_RESET;
+}
+
+#ifdef HAVE_THREADS
+/* Takes a record from q, waiting on wake while q has none */
+static void lt_take(retro_spsc_t *q, retro_eventcount_t *wake, void *rec, size_t size)
+{
+   while (retro_spsc_read_avail(q) < size)
+   {
+      int key = retro_eventcount_prepare_wait(wake);
+      if (retro_spsc_read_avail(q) < size)
+         retro_eventcount_commit_wait(wake, key);
+      else
+         retro_eventcount_cancel_wait(wake);
+   }
+   retro_spsc_read(q, rec, size);
+}
+
+static void lt_post(retro_spsc_t *q, retro_eventcount_t *wake, const void *rec, size_t size)
+{
+   retro_spsc_write(q, rec, size);
+   retro_eventcount_notify(wake);
+}
+
+/* The worker's side of a call: fn(arg) runs on retro_run's thread while
+ * the worker waits for the answer. fn NULL says the frame is done, and is
+ * neither waited for nor timed. */
+static void lt_hand_over(void (*fn)(void *arg), void *arg)
+{
+   struct lt_request r;
+   retro_perf_tick_t start, took;
+   void *answer;
+   r.fn  = fn;
+   r.arg = arg;
+   if (!fn)
+   {
+      lt_post(&lt_requests, &lt_request_wake, &r, sizeof(r));
+      return;
+   }
+   start = CPU_FEATURES_MARK();
+   lt_post(&lt_requests, &lt_request_wake, &r, sizeof(r));
+   lt_take(&lt_replies, &lt_reply_wake, &answer, sizeof(answer));
+   took = CPU_FEATURES_MARK() - start;
+   lt_trips++;
+   lt_trip_marks += took;
+   if (took > lt_trip_longest)
+      lt_trip_longest = took;
+}
+#endif
+
+static void lt_advance_call(void *arg)
+{
+   struct lt_advance_args *a = (struct lt_advance_args*)arg;
+   lt_advance(LT_STEP, a->m, a->at);
+}
+
+static void lt_send_call(void *arg)
+{
+   const struct lt_send_args *a = (const struct lt_send_args*)arg;
+   lt_send(a->p, a->stamp, a->r);
+}
+
+/* A step's call to the frontend, made on retro_run's thread: handed over
+ * by the worker while the emulation has a thread of its own, unless it is
+ * broken */
+static void lt_call(void (*fn)(void *arg), void *arg)
+{
+#ifdef HAVE_THREADS
+   if (lt_cfg.thread && !(lt_cfg.thread_broken && lt_state.frame >= lt_cfg.bad_frame))
+   {
+      lt_hand_over(fn, arg);
+      return;
+   }
+#endif
+   fn(arg);
+}
+
+static void lt_step_advance(unsigned m, struct lt_stand *at)
+{
+   struct lt_advance_args a;
+   a.at = at;
+   a.m  = m;
+   lt_call(lt_advance_call, &a);
+}
+
+static void lt_step_send(unsigned p, uint64_t stamp, uint32_t r)
+{
+   struct lt_send_args a;
+   a.stamp = stamp;
+   a.r     = r;
+   a.p     = p;
+   lt_call(lt_send_call, &a);
 }
 
 /* Step m: an advance, then each port's messages landing before its tick
@@ -1332,7 +1510,7 @@ void retro_reset(void)
 static void lt_step(unsigned m, struct lt_stand *at)
 {
    unsigned p;
-   lt_advance(LT_STEP, m, at);
+   lt_step_advance(m, at);
    if (lt_cfg.save_in_advance)
       lt_fold((uint16_t)lt_input_state(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK));
    for (p = 0; p < lt_cfg.ports; p++)
@@ -1342,7 +1520,7 @@ static void lt_step(unsigned m, struct lt_stand *at)
          continue;
       lt_apply(p, at->local[p]);
       if (!(r & 3))
-         lt_send(p, lt_tick(p, m + lt_cfg.lookahead[p]), r);
+         lt_step_send(p, lt_tick(p, m + lt_cfg.lookahead[p]), r);
    }
    if (lt_cfg.save_in_advance)
       lt_sound(LT_STEP_AUDIO);
@@ -1360,11 +1538,66 @@ static void lt_finish(struct lt_stand *at)
          short_of_end = true;
    if (!short_of_end)
       return;
-   lt_advance(LT_STEP, lt_cfg.steps, at);
+   lt_step_advance(lt_cfg.steps, at);
    for (p = 0; p < lt_cfg.ports; p++)
       if (lt_handle[p])
          lt_apply(p, at->local[p]);
 }
+
+#ifdef HAVE_THREADS
+/* retro_run's side: runs each call the worker hands over, until its frame
+ * is done. This wait is the core's frame time; the frontend adds none. */
+static void lt_serve(void)
+{
+   struct lt_request r;
+   for (;;)
+   {
+      lt_take(&lt_requests, &lt_request_wake, &r, sizeof(r));
+      if (!r.fn)
+         return;
+      r.fn(r.arg);
+      lt_post(&lt_replies, &lt_reply_wake, &r.arg, sizeof(r.arg));
+   }
+}
+
+/* The emulation's thread: each frame's steps, on the stand retro_run lends
+ * it with go, until quit */
+static void lt_worker(void *data)
+{
+   struct lt_stand *at;
+   int16_t quiet[2 * LT_STEP_AUDIO];
+   unsigned m;
+   (void)data;
+   memset(quiet, 0, sizeof(quiet));
+   for (;;)
+   {
+      lt_take(&lt_replies, &lt_reply_wake, &at, sizeof(at));
+      if (!at)
+         break;
+      /* broken: the attach path meets this thread too */
+      if (lt_cfg.thread_broken && lt_state.frame == lt_cfg.bad_frame)
+         lt_link.attach(0, lt_cfg.protocol[0], lt_cfg.rate[0]);
+      /* callbacks: two of the frontend's callbacks from this thread */
+      if (lt_cfg.thread_callbacks && lt_state.frame >= lt_cfg.bad_frame)
+      {
+         lt_audio(quiet, LT_STEP_AUDIO);
+         lt_input_state(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_MASK);
+      }
+      for (m = 0; m < lt_cfg.steps; m++)
+         lt_step(m, at);
+      lt_finish(at);
+      lt_hand_over(NULL, NULL);
+   }
+   retro_eventcount_thread_cleanup();
+}
+
+static void lt_logger(void *data)
+{
+   (void)data;
+   if (lt_log)
+      lt_log(lt_cfg.log_level, "link test: log thread: frame %lu\n", lt_log_frame);
+}
+#endif
 
 void retro_run(void)
 {
@@ -1374,6 +1607,14 @@ void retro_run(void)
    bool bad  = lt_cfg.mode != LT_CONFORM && lt_state.frame >= lt_cfg.bad_frame;
    bool dupe = lt_frame_in(lt_cfg.dupes, lt_cfg.dupe_count);
    lt_ran    = true;
+#ifdef HAVE_THREADS
+   if (lt_cfg.log_thread && !lt_log_thread && lt_state.frame == lt_cfg.bad_frame)
+   {
+      lt_log_frame = (unsigned long)lt_state.frame;
+      if (!(lt_log_thread = sthread_create(lt_logger, NULL)) && lt_log)
+         lt_log(RETRO_LOG_ERROR, "link test: link_test_log_thread: no thread\n");
+   }
+#endif
    lt_input_poll();
    if (lt_state.parked.in)
    {
@@ -1421,9 +1662,20 @@ void retro_run(void)
       }
       if (from != LT_FRAME_END)
       {
-         for (; m < lt_cfg.steps; m++)
-            lt_step(m, &at);
-         lt_finish(&at);
+#ifdef HAVE_THREADS
+         if (lt_cfg.thread)
+         {
+            struct lt_stand *go = &at;
+            lt_post(&lt_replies, &lt_reply_wake, &go, sizeof(go));
+            lt_serve();
+         }
+         else
+#endif
+         {
+            for (; m < lt_cfg.steps; m++)
+               lt_step(m, &at);
+            lt_finish(&at);
+         }
          if (bad && lt_cfg.mode == LT_NONCONFORM)
             lt_advance(LT_PAST_END, lt_cfg.steps, &at);
       }
@@ -1749,6 +2001,57 @@ static void lt_stamp(void)
       lt_state.sysram[LT_RAM_STAMP + i] = (unsigned char)(v >> (i * 8));
 }
 
+#ifdef HAVE_THREADS
+/* Quit to the worker, idle between frames, its join and its round trips
+ * logged, then what lt_start_worker made freed */
+static void lt_stop_worker(void)
+{
+   if (lt_thread)
+   {
+      void *quit = NULL;
+      lt_post(&lt_replies, &lt_reply_wake, &quit, sizeof(quit));
+      sthread_join(lt_thread);
+      lt_thread = NULL;
+      cpu_features_perf_calibrate(cpu_features_get_time_usec());
+      if (lt_log)
+         lt_log(RETRO_LOG_INFO,
+               "link test: thread: %lu round trips, %lu us in all, %lu us the longest\n",
+               lt_trips, (unsigned long)CPU_FEATURES_MARK_TO_USEC(lt_trip_marks),
+               (unsigned long)CPU_FEATURES_MARK_TO_USEC(lt_trip_longest));
+   }
+   retro_spsc_free(&lt_requests);
+   retro_spsc_free(&lt_replies);
+   retro_eventcount_free(&lt_request_wake);
+   retro_eventcount_free(&lt_reply_wake);
+   retro_eventcount_thread_cleanup();
+}
+
+/* The rings, their eventcounts and the worker, which waits for go. Where
+ * the marks are a counter whose rate is not stated, as on x86, the rate is
+ * measured from here to lt_stop_worker: the clock is read there and here,
+ * never in a frame. */
+static bool lt_start_worker(void)
+{
+   memset(&lt_requests, 0, sizeof(lt_requests));
+   memset(&lt_replies, 0, sizeof(lt_replies));
+   memset(&lt_request_wake, 0, sizeof(lt_request_wake));
+   memset(&lt_reply_wake, 0, sizeof(lt_reply_wake));
+   lt_trips        = 0;
+   lt_trip_marks   = 0;
+   lt_trip_longest = 0;
+   (void)CPU_FEATURES_MARK_TO_USEC(0); /* asks for the rate */
+   cpu_features_perf_calibrate(cpu_features_get_time_usec());
+   if (     retro_spsc_init(&lt_requests, sizeof(struct lt_request))
+         && retro_spsc_init(&lt_replies, sizeof(void*))
+         && retro_eventcount_init(&lt_request_wake)
+         && retro_eventcount_init(&lt_reply_wake)
+         && (lt_thread = sthread_create(lt_worker, NULL)))
+      return true;
+   lt_stop_worker();
+   return false;
+}
+#endif
+
 bool retro_load_game(const struct retro_game_info *game)
 {
    enum retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
@@ -1781,6 +2084,10 @@ bool retro_load_game(const struct retro_game_info *game)
    if (lt_cfg.mode == LT_HOST_STAMP)
       lt_stamp();
    lt_memory_maps();
+#ifdef HAVE_THREADS
+   if (lt_cfg.thread && !lt_start_worker())
+      return false;
+#endif
    if (!lt_linked)
       return true;
    for (p = 0; p < lt_cfg.ports; p++)
@@ -1802,6 +2109,15 @@ void retro_unload_game(void)
    unsigned p;
    if (lt_cfg.mode == LT_UNLOAD_ERROR && lt_state.frame >= lt_cfg.bad_frame)
       lt_fail("unloaded", 0, 0, 0);
+#ifdef HAVE_THREADS
+   if (lt_cfg.thread)
+      lt_stop_worker();
+   if (lt_log_thread)
+   {
+      sthread_join(lt_log_thread);
+      lt_log_thread = NULL;
+   }
+#endif
    for (p = 0; p < LT_MAX_PORTS; p++)
    {
       if (lt_handle[p])

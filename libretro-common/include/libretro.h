@@ -4542,7 +4542,8 @@ typedef uint64_t (RETRO_CALLCONV *retro_link_advance_t)(retro_link_port_t *handl
  * the list, strings included. What the core passes to \c retro_link_attach_t
  * must match the list. A core that gives no list still works: the frontend
  * learns its ports as they attach, each with \c max_ports, \c flags and
- * \c idle_ticks 0, so none of them is on a shared medium.
+ * \c idle_ticks 0, so none of them is on a shared medium. A port attached
+ * that a list does not name is learned the same way.
  */
 struct retro_link_port_info
 {
