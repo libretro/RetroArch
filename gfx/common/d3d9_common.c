@@ -32,7 +32,6 @@
 #include <stdlib.h>
 
 #include <string/stdstring.h>
-#include <retro_timers.h>
 
 #include "../../verbosity.h"
 
@@ -203,37 +202,25 @@ bool d3d9_create_device(void *dev,
       HWND focus_window,
       unsigned cur_mon_id)
 {
-   int retries;
-   for (retries = 0; retries < 10; retries++)
-   {
-      if (d3d9_create_device_internal(dev,
-               (D3DPRESENT_PARAMETERS*)d3dpp,
-               d3d,
-               focus_window,
-               cur_mon_id,
-               D3DCREATE_HARDWARE_VERTEXPROCESSING))
-         goto success;
-      if (d3d9_create_device_internal(
-               dev,
+   /* Tried once each way, not retried on a clock: what fails here
+    * (no HAL device, parameters the adapter refuses, a remote session)
+    * fails the same way again, and the one passing state, a device
+    * lost behind the secure desktop, is not one an Ex device has.
+    * Failing now lets the frontend fall back to another driver. */
+   if (     d3d9_create_device_internal(dev,
                (D3DPRESENT_PARAMETERS*)d3dpp, d3d, focus_window,
-               cur_mon_id,
-               D3DCREATE_SOFTWARE_VERTEXPROCESSING))
-         goto success;
-      if (retries == 0)
-         RARCH_WARN("[D3D9] Device creation failed, retrying...\n");
-      retro_sleep(3000);
+               cur_mon_id, D3DCREATE_HARDWARE_VERTEXPROCESSING)
+         || d3d9_create_device_internal(dev,
+               (D3DPRESENT_PARAMETERS*)d3dpp, d3d, focus_window,
+               cur_mon_id, D3DCREATE_SOFTWARE_VERTEXPROCESSING))
+   {
+      RARCH_LOG("[D3D9] %s device.\n",
+            d3d9_dev_is_ex(*(LPDIRECT3DDEVICE9*)dev)
+            ? "Direct3D9Ex" : "Direct3D 9");
+      return true;
    }
-   RARCH_ERR("[D3D9] Could not create device after %d retries.\n", retries);
+   RARCH_ERR("[D3D9] Could not create device.\n");
    return false;
-
-success:
-   if (retries > 0)
-      RARCH_LOG("[D3D9] Device created successfully after %d retries.\n",
-            retries);
-   RARCH_LOG("[D3D9] %s device.\n",
-         d3d9_dev_is_ex(*(LPDIRECT3DDEVICE9*)dev)
-         ? "Direct3D9Ex" : "Direct3D 9");
-   return true;
 }
 
 bool d3d9_reset(void *data, void *d3dpp)
