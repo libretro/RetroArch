@@ -120,7 +120,13 @@ endif
 
 # compat_strl provides the strlcpy/strlcat fallback that compat/strl.h
 # routes to on platforms without native strl* (everything but BSD/macOS).
-OBJECTS := video_processor_v4l2.o ../../libretro-common/compat/compat_strl.o
+# rstrtod parses the core options' numbers without the locale.
+# retro_eventcount wakes a closing ALSA handle when its last reader
+# leaves; it builds on rthreads.
+OBJECTS := video_processor_v4l2.o ../../libretro-common/compat/compat_strl.o \
+	../../libretro-common/string/rstrtod.o \
+	../../libretro-common/rthreads/retro_eventcount.o \
+	../../libretro-common/rthreads/rthreads.o
 CFLAGS += -Wall -pedantic $(fpic)
 
 ifneq (,$(findstring qnx,$(platform)))

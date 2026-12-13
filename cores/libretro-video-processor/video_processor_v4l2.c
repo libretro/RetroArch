@@ -60,6 +60,7 @@
 #ifdef HAVE_ALSA
 #include <alsa/asoundlib.h>
 #include <retro_atomic.h>
+#include <rthreads/retro_eventcount.h>
 #endif
 
 #ifdef HAVE_UDEV
@@ -173,6 +174,11 @@ static snd_pcm_t *audio_handle;
 static retro_atomic_int_t audio_use = RETRO_ATOMIC_INT_INITIALIZER(0);
 #define AUDIO_USE_OPEN   1
 #define AUDIO_USE_READER 2
+/* The last reader out of a closed handle notifies; closing waits on it
+ * rather than looking again on a clock. Lock-free: a futex where the
+ * platform has one, so the audio thread never takes a lock to wake it */
+static retro_eventcount_t audio_drain_ec;
+static bool audio_drain_ec_inited;
 #endif
 
 /*
@@ -203,29 +209,25 @@ static void audio_callback(void)
 {
    int16_t audio_data[128];
    int frames  = -1;
-   bool opened = false;
 
    if (audio_use_enter())
    {
-      opened = true;
       frames = snd_pcm_readi(audio_handle,
             audio_data, sizeof(audio_data) / 4);
 
       if (frames < 0)
          snd_pcm_recover(audio_handle, frames, true);
-      retro_atomic_fetch_add_int(&audio_use, -AUDIO_USE_READER);
+      /* The last reader out of a handle being closed wakes the close */
+      if (retro_atomic_fetch_add_int(&audio_use, -AUDIO_USE_READER)
+            == AUDIO_USE_READER)
+         retro_eventcount_notify(&audio_drain_ec);
    }
 
+   /* With no capture device nothing is delivered, and a callback that
+    * delivers nothing parks the frontend's audio thread until a device
+    * would ask again: no sleep is needed here to keep it from spinning */
    if (frames >= 0)
       VIDEOPROC_CORE_PREFIX(audio_sample_batch_cb)(audio_data, frames);
-   else if (!opened)
-   {
-      /* No capture device: the frontend's audio thread paces itself on this
-       * callback blocking in snd_pcm_readi(), and it cannot be unregistered
-       * (SET_AUDIO_CALLBACK(NULL) is ignored). Sleep briefly so the thread
-       * doesn't spin at 100% CPU while audio capture is off. */
-      usleep(10000);
-   }
 }
 
 static void audio_set_state(bool enable) { }
@@ -782,7 +784,15 @@ RETRO_API void VIDEOPROC_CORE_PREFIX(retro_set_input_state)(retro_input_state_t 
    VIDEOPROC_CORE_PREFIX(input_state_cb) = cb;
 }
 
-RETRO_API void VIDEOPROC_CORE_PREFIX(retro_init)(void) { }
+RETRO_API void VIDEOPROC_CORE_PREFIX(retro_init)(void)
+{
+#ifdef HAVE_ALSA
+   /* Without it a close could not wait for a reader, so capture stays
+    * off rather than risk closing a handle under one */
+   if (!audio_drain_ec_inited)
+      audio_drain_ec_inited = retro_eventcount_init_lock_free(&audio_drain_ec);
+#endif
+}
 
 #ifdef HAVE_ALSA
 static void close_audio_device(void);
@@ -882,21 +892,19 @@ fail:
    return error;
 }
 
-/* Open the ALSA device with a brief retry (reopening a device that was
- * closed a moment ago can fail transiently with EBUSY while the frontend's
- * audio thread winds down). Audio is optional: on failure, tell the user on
- * screen and continue without audio. Returns true when capturing. */
+/* Open the ALSA device. No retry on EBUSY: close_audio_device() has
+ * closed the previous handle by the time a reopen comes, and the open
+ * is a blocking one, which for a hardware device waits in the kernel
+ * for whoever else holds it to let go. Audio is optional: on failure,
+ * tell the user on screen and continue without audio. Returns true
+ * when capturing. */
 static bool start_audio_capture(const char *device)
 {
-   int attempt;
-   int error = -EBUSY;
+   int error;
 
-   for (attempt = 0; attempt < 5 && error == -EBUSY; attempt++)
-   {
-      if (attempt > 0)
-         usleep(20000);
-      error = open_audio_device(device);
-   }
+   if (!audio_drain_ec_inited)
+      return false;
+   error = open_audio_device(device);
    if (error != 0)
    {
       /* Surface the problem in the frontend, too: a silent core with no
@@ -978,32 +986,30 @@ static bool open_devices(void)
 static void unload_game_internal(bool keep_audio);
 static bool load_game_internal(bool allow_fallback);
 
-/* Stop the frontend from invoking audio_callback before the ALSA handle is
- * closed; otherwise the async callback races snd_pcm_close() and can read
- * from a freed handle. */
-static void unregister_audio_callback(void)
-{
-#ifdef HAVE_ALSA
-   if (audio_handle != NULL)
-      VIDEOPROC_CORE_PREFIX(environment_cb)(RETRO_ENVIRONMENT_SET_AUDIO_CALLBACK, NULL);
-#endif
-}
-
 static void close_audio_device(void)
 {
 #ifdef HAVE_ALSA
    snd_pcm_t *handle = audio_handle;
-   /* RetroArch ignores SET_AUDIO_CALLBACK(NULL), so the async audio
-    * callback may still be registered. Closing the use word turns away
-    * every callback from here on; the one in snd_pcm_readi() now, if
-    * any, is waited out - a period of capture at most - so the handle
-    * is never closed underneath a reader. This is the main thread, off
-    * the audio path. */
+   /* The audio callback stays registered: SET_AUDIO_CALLBACK has no
+    * unregister (NULL only asks whether it is available). Closing the
+    * use word turns away every callback from here on; the one in
+    * snd_pcm_readi() now, if any, is waited for - a period of capture
+    * at most - on the notify it makes leaving, so the handle is never
+    * closed underneath a reader. This is the main thread, off the
+    * audio path. */
    if (!handle)
       return;
    retro_atomic_fetch_and_int(&audio_use, ~AUDIO_USE_OPEN);
    while (retro_atomic_load_acquire_int(&audio_use) != 0)
-      usleep(1000);
+   {
+      int key = retro_eventcount_prepare_wait(&audio_drain_ec);
+      if (retro_atomic_load_acquire_int(&audio_use) == 0)
+      {
+         retro_eventcount_cancel_wait(&audio_drain_ec);
+         break;
+      }
+      retro_eventcount_commit_wait(&audio_drain_ec, key);
+   }
    audio_handle = NULL;
    snd_pcm_close(handle);
 #endif
@@ -1102,6 +1108,13 @@ static void setup_dummy_source(void)
 RETRO_API void VIDEOPROC_CORE_PREFIX(retro_deinit)(void)
 {
    close_devices();
+#ifdef HAVE_ALSA
+   if (audio_drain_ec_inited)
+   {
+      retro_eventcount_free(&audio_drain_ec);
+      audio_drain_ec_inited = false;
+   }
+#endif
 }
 
 RETRO_API unsigned VIDEOPROC_CORE_PREFIX(retro_api_version)(void)
@@ -2349,7 +2362,6 @@ device_fallback:
     * instead of leaving an audio capture running under the test pattern.
     * audio_device[] is kept so selecting a working video device later
     * brings audio back up. */
-   unregister_audio_callback();
    close_audio_device();
    strlcpy_lit(video_device, "dummy", sizeof(video_device));
    setup_dummy_source();
@@ -2369,7 +2381,6 @@ error:
     * pointers or touch a dead ALSA handle, and retro_run must see the
     * NULL frame buffers and stay idle (a partial allocation failure
     * would otherwise leave a half-usable buffer set around). */
-   unregister_audio_callback();
    release_video_buffers();
    release_frame_buffers();
    close_devices();
@@ -2388,9 +2399,6 @@ RETRO_API bool VIDEOPROC_CORE_PREFIX(retro_load_game)(const struct retro_game_in
 static void unload_game_internal(bool keep_audio)
 {
    struct v4l2_requestbuffers reqbufs;
-
-   if (!keep_audio)
-      unregister_audio_callback();
 
    if ((strcmp(video_device, "dummy") != 0) && (video_device_fd != -1))
    {
