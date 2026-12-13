@@ -50,6 +50,99 @@ def fix_multiline_functions(lines):
             fixed_lines.append(line)
    return fixed_lines
 
+# GL1-era core entry points called directly by the desktop gl2/gl3
+# drivers. glext.h carries no PFN typedefs for them (they are plain
+# prototypes in gl.h), so the parser below cannot see them. Resolving
+# them through the context proc address (instead of direct libGL
+# dispatch) is required on non-GLVND EGL stacks, where libGL dispatch
+# has no vendor for the EGL context and silently returns NULL/no-ops.
+# Keep in sync with the entries appended to glsym_gl.h/.c.
+extra_typedefs = [
+    'typedef void (APIENTRYP RGLSYMGLBINDTEXTUREPROC) (GLenum target, GLuint texture);',
+    'typedef void (APIENTRYP RGLSYMGLBLENDFUNCPROC) (GLenum sfactor, GLenum dfactor);',
+    'typedef void (APIENTRYP RGLSYMGLCLEARPROC) (GLbitfield mask);',
+    'typedef void (APIENTRYP RGLSYMGLCLEARCOLORPROC) (GLclampf red, GLclampf green, GLclampf blue, GLclampf alpha);',
+    'typedef void (APIENTRYP RGLSYMGLCOLORMASKPROC) (GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha);',
+    'typedef void (APIENTRYP RGLSYMGLCOPYTEXSUBIMAGE2DPROC) (GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint x, GLint y, GLsizei width, GLsizei height);',
+    'typedef void (APIENTRYP RGLSYMGLDELETETEXTURESPROC) (GLsizei n, const GLuint *textures);',
+    'typedef void (APIENTRYP RGLSYMGLDISABLEPROC) (GLenum cap);',
+    'typedef void (APIENTRYP RGLSYMGLDRAWARRAYSPROC) (GLenum mode, GLint first, GLsizei count);',
+    'typedef void (APIENTRYP RGLSYMGLDRAWELEMENTSPROC) (GLenum mode, GLsizei count, GLenum type, const void *indices);',
+    'typedef void (APIENTRYP RGLSYMGLENABLEPROC) (GLenum cap);',
+    'typedef void (APIENTRYP RGLSYMGLFINISHPROC) (void);',
+    'typedef void (APIENTRYP RGLSYMGLFLUSHPROC) (void);',
+    'typedef void (APIENTRYP RGLSYMGLGENTEXTURESPROC) (GLsizei n, GLuint *textures);',
+    'typedef GLenum (APIENTRYP RGLSYMGLGETERRORPROC) (void);',
+    'typedef void (APIENTRYP RGLSYMGLGETINTEGERVPROC) (GLenum pname, GLint *data);',
+    'typedef const GLubyte * (APIENTRYP RGLSYMGLGETSTRINGPROC) (GLenum name);',
+    'typedef void (APIENTRYP RGLSYMGLGETTEXIMAGEPROC) (GLenum target, GLint level, GLenum format, GLenum type, void *pixels);',
+    'typedef void (APIENTRYP RGLSYMGLGETTEXLEVELPARAMETERIVPROC) (GLenum target, GLint level, GLenum pname, GLint *params);',
+    'typedef GLboolean (APIENTRYP RGLSYMGLISENABLEDPROC) (GLenum cap);',
+    'typedef void (APIENTRYP RGLSYMGLPIXELSTOREIPROC) (GLenum pname, GLint param);',
+    'typedef void (APIENTRYP RGLSYMGLREADBUFFERPROC) (GLenum mode);',
+    'typedef void (APIENTRYP RGLSYMGLREADPIXELSPROC) (GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void *pixels);',
+    'typedef void (APIENTRYP RGLSYMGLSCISSORPROC) (GLint x, GLint y, GLsizei width, GLsizei height);',
+    'typedef void (APIENTRYP RGLSYMGLTEXIMAGE2DPROC) (GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const void *pixels);',
+    'typedef void (APIENTRYP RGLSYMGLTEXPARAMETERIPROC) (GLenum target, GLenum pname, GLint param);',
+    'typedef void (APIENTRYP RGLSYMGLTEXSUBIMAGE2DPROC) (GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLenum type, const void *pixels);',
+    'typedef void (APIENTRYP RGLSYMGLVIEWPORTPROC) (GLint x, GLint y, GLsizei width, GLsizei height);',
+    'typedef void (APIENTRYP RGLSYMGLBINDFRAMEBUFFEREXTPROC) (GLenum target, GLuint framebuffer);',
+    'typedef GLenum (APIENTRYP RGLSYMGLCHECKFRAMEBUFFERSTATUSEXTPROC) (GLenum target);',
+    'typedef void (APIENTRYP RGLSYMGLDELETEFRAMEBUFFERSEXTPROC) (GLsizei n, const GLuint *framebuffers);',
+    'typedef void (APIENTRYP RGLSYMGLFRAMEBUFFERTEXTURE2DEXTPROC) (GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level);',
+    'typedef void (APIENTRYP RGLSYMGLGENFRAMEBUFFERSEXTPROC) (GLsizei n, GLuint *framebuffers);',
+    'typedef void (APIENTRYP RGLSYMGLBINDFRAMEBUFFEROESPROC) (GLenum target, GLuint framebuffer);',
+    'typedef GLenum (APIENTRYP RGLSYMGLCHECKFRAMEBUFFERSTATUSOESPROC) (GLenum target);',
+    'typedef void (APIENTRYP RGLSYMGLDELETEFRAMEBUFFERSOESPROC) (GLsizei n, const GLuint *framebuffers);',
+    'typedef void (APIENTRYP RGLSYMGLFRAMEBUFFERTEXTURE2DOESPROC) (GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level);',
+    'typedef void (APIENTRYP RGLSYMGLGENFRAMEBUFFERSOESPROC) (GLsizei n, GLuint *framebuffers);',
+    'typedef void (APIENTRYP RGLSYMGLTEXSTORAGE2DEXTPROC) (GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height);',
+    'typedef void (APIENTRYP RGLSYMGLEGLIMAGETARGETTEXTURE2DOESPROC) (GLenum target, GLeglImageOES image);',
+]
+
+extra_syms = [
+    'glBindTexture',
+    'glBlendFunc',
+    'glClear',
+    'glClearColor',
+    'glColorMask',
+    'glCopyTexSubImage2D',
+    'glDeleteTextures',
+    'glDisable',
+    'glDrawArrays',
+    'glDrawElements',
+    'glEnable',
+    'glFinish',
+    'glFlush',
+    'glGenTextures',
+    'glGetError',
+    'glGetIntegerv',
+    'glGetString',
+    'glGetTexImage',
+    'glGetTexLevelParameteriv',
+    'glIsEnabled',
+    'glPixelStorei',
+    'glReadBuffer',
+    'glReadPixels',
+    'glScissor',
+    'glTexImage2D',
+    'glTexParameteri',
+    'glTexSubImage2D',
+    'glViewport',
+    'glBindFramebufferEXT',
+    'glCheckFramebufferStatusEXT',
+    'glDeleteFramebuffersEXT',
+    'glFramebufferTexture2DEXT',
+    'glGenFramebuffersEXT',
+    'glBindFramebufferOES',
+    'glCheckFramebufferStatusOES',
+    'glDeleteFramebuffersOES',
+    'glFramebufferTexture2DOES',
+    'glGenFramebuffersOES',
+    'glTexStorage2DEXT',
+    'glEGLImageTargetTexture2DOES',
+]
+
 def find_gl_symbols(lines):
    typedefs = []
    syms = []
@@ -87,6 +180,12 @@ if __name__ == '__main__':
    with open(sys.argv[1], 'r') as f:
       lines = fix_multiline_functions(f.readlines())
       typedefs, syms = find_gl_symbols(lines)
+      for _extra_typedef in extra_typedefs:
+         if _extra_typedef not in typedefs:
+            typedefs.append(_extra_typedef)
+      for _extra_sym in extra_syms:
+         if _extra_sym not in syms:
+            syms.append(_extra_sym)
 
       overrides = generate_defines(syms)
       declarations = generate_declarations(syms)
