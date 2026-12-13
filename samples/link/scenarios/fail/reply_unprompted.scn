@@ -1,0 +1,9 @@
+# A reply-only port that sends with nothing to answer: the bus refuses
+# each send, and the test core logs the refusal as an error.
+# error: reply-only send refused
+console 0 core=test
+console 1 core=test
+option 0 link_test_send_0 none
+option 1 link_test_reply_only_0 on
+0 cable 0:0 1:0
+60 end

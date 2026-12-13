@@ -28,6 +28,7 @@
 #define LT_PENDING_MAX    64
 #define LT_PROTOCOL_MAX   64
 #define LT_SEND_NONE      0x100u
+#define LT_SEND_ANSWER    0x101u
 #define LT_SEEDED         (RETRO_LINK_MAX_PAYLOAD + 1) /* payload lengths from the seed */
 #define LT_RATE_LIMIT     2147483647UL /* keeps 64-bit tick products exact */
 #define LT_SPAN_LIMIT     (LT_RATE_LIMIT / 60) /* the same, at any frame rate */
@@ -97,6 +98,7 @@ struct lt_config
    unsigned max_ports[LT_MAX_PORTS];
    unsigned send[LT_MAX_PORTS];
    bool shared[LT_MAX_PORTS];
+   bool reply_only[LT_MAX_PORTS];
    bool late[LT_MAX_PORTS];   /* first attached at its reattach frame */
    char protocol[LT_MAX_PORTS][LT_PROTOCOL_MAX];
    struct lt_range sending[LT_RANGES_MAX];
@@ -189,9 +191,12 @@ static const struct retro_variable lt_variables[] = {
    { "link_test_shared_0",    "Port 0 on a shared medium; off|on" },
    { "link_test_shared_1",    "Port 1 on a shared medium; off|on" },
    { "link_test_shared_2",    "Port 2 on a shared medium; off|on" },
-   { "link_test_send_0",      "Port 0 sends to; broadcast|none|0|1|2|3" },
-   { "link_test_send_1",      "Port 1 sends to; broadcast|none|0|1|2|3" },
-   { "link_test_send_2",      "Port 2 sends to; broadcast|none|0|1|2|3" },
+   { "link_test_reply_only_0", "Port 0 sends only to answer; off|on" },
+   { "link_test_reply_only_1", "Port 1 sends only to answer; off|on" },
+   { "link_test_reply_only_2", "Port 2 sends only to answer; off|on" },
+   { "link_test_send_0",      "Port 0 sends to; broadcast|none|answer|0|1|2|3" },
+   { "link_test_send_1",      "Port 1 sends to; broadcast|none|answer|0|1|2|3" },
+   { "link_test_send_2",      "Port 2 sends to; broadcast|none|answer|0|1|2|3" },
    { "link_test_send_frames", "Frames that may send, A-B[,A-B]...; 0-999999|0-499,520-999999" },
    { "link_test_payload_len", "Payload bytes; seeded|0|1514|4096" },
    { "link_test_dupe_frames", "Frames that pass no picture, A-B[,A-B]...; " },
@@ -288,7 +293,7 @@ struct lt_send_args
 {
    uint64_t stamp;
    uint32_t r;
-   unsigned p;
+   unsigned p, to;
 };
 
 #ifdef HAVE_THREADS
@@ -533,11 +538,21 @@ static void lt_read_port(unsigned p)
       else
          lt_fail_option(key, s);
    }
+   sprintf(key, "link_test_reply_only_%u", p);
+   if ((s = lt_option(key)))
+   {
+      if (!strcmp(s, "on") || !strcmp(s, "off"))
+         lt_cfg.reply_only[p] = !strcmp(s, "on");
+      else
+         lt_fail_option(key, s);
+   }
    sprintf(key, "link_test_send_%u", p);
    if ((s = lt_option(key)))
    {
       if (!strcmp(s, "none"))
          lt_cfg.send[p] = LT_SEND_NONE;
+      else if (!strcmp(s, "answer"))
+         lt_cfg.send[p] = LT_SEND_ANSWER;
       else if (!strcmp(s, "broadcast"))
          lt_cfg.send[p] = RETRO_LINK_BROADCAST;
       else if (lt_number(s, 254, &v))
@@ -961,26 +976,6 @@ static void lt_receive(unsigned p, uint64_t local, uint64_t grant)
    }
 }
 
-/* Applies, in landing order, the messages landing before tick */
-static void lt_apply(unsigned p, uint64_t tick)
-{
-   struct lt_port *k = &lt_state.port[p];
-   unsigned done     = 0;
-   while (done < k->pending_count && k->pending[done].landing < tick)
-   {
-      const struct lt_message *e = &k->pending[done++];
-      lt_fold(p);
-      lt_fold(e->landing);
-      lt_fold(e->from);
-      lt_fold(e->len);
-      lt_fold(e->digest);
-   }
-   if (!done)
-      return;
-   k->pending_count -= done;
-   memmove(k->pending, k->pending + done, k->pending_count * sizeof(*k->pending));
-}
-
 /* The entries of an advance of every attached port, as kind says; at says
  * where each port stands */
 static void lt_entries(enum lt_advance_kind kind, unsigned m, const struct lt_stand *at,
@@ -1104,12 +1099,12 @@ static bool lt_advance(enum lt_advance_kind kind, unsigned m, struct lt_stand *a
 
 /* A payload from the state, stamped at a position: 8 to 64 bytes by the
  * seed, or of the set length, an empty one with a NULL buf */
-static void lt_send(unsigned p, uint64_t stamp, uint32_t r)
+static void lt_send(unsigned p, uint64_t stamp, unsigned to, uint32_t r)
 {
    unsigned len = lt_cfg.payload_len == LT_SEEDED ? 8 + r % 57 : lt_cfg.payload_len;
    uint64_t v   = lt_state.hash ^ r;
    unsigned i;
-   if (lt_cfg.send[p] == LT_SEND_NONE || !lt_frame_in(lt_cfg.sending, lt_cfg.sending_count))
+   if (to == LT_SEND_NONE || !lt_frame_in(lt_cfg.sending, lt_cfg.sending_count))
       return;
    for (i = 0; i < len; i++)
    {
@@ -1117,11 +1112,13 @@ static void lt_send(unsigned p, uint64_t stamp, uint32_t r)
          v = lt_mix(v + i);
       lt_payload[i] = (unsigned char)(v >> ((i & 7) * 8));
    }
-   if (lt_link.send_msg(lt_handle[p], lt_out(stamp), lt_cfg.send[p], len ? lt_payload : NULL, len))
+   if (lt_link.send_msg(lt_handle[p], lt_out(stamp), to, len ? lt_payload : NULL, len))
    {
       lt_bump32(LT_RAM_SENT);
       lt_fold(lt_digest(lt_payload, len));
    }
+   else if (lt_cfg.reply_only[p])
+      lt_fail("reply-only send refused", p, stamp, to);
 }
 
 static void lt_attach(unsigned p)
@@ -1158,8 +1155,8 @@ static void lt_nonconform(struct lt_stand *at)
    lt_advance(LT_LOWER, 0, at);
    lt_advance(LT_PAST_PROMISE, 0, at);
    for (p = 0; p < lt_cfg.ports; p++)
-      if (lt_handle[p])
-         lt_send(p, at->promise[p] - 1, lt_next());
+      if (lt_handle[p] && lt_cfg.send[p] != LT_SEND_ANSWER)
+         lt_send(p, at->promise[p] - 1, lt_cfg.send[p], lt_next());
 }
 
 /* no_progress: the frame-start advance again and again, until a release */
@@ -1348,7 +1345,8 @@ void retro_init(void)
       lt_port_info[p].desc        = "Test port";
       lt_port_info[p].clock_rate  = lt_cfg.rate[p];
       lt_port_info[p].max_ports   = lt_cfg.max_ports[p];
-      lt_port_info[p].flags       = lt_cfg.shared[p] ? RETRO_LINK_PORT_SHARED_MEDIUM : 0;
+      lt_port_info[p].flags       = (lt_cfg.shared[p] ? RETRO_LINK_PORT_SHARED_MEDIUM : 0)
+                                  | (lt_cfg.reply_only[p] ? RETRO_LINK_PORT_REPLY_ONLY : 0);
       if (lt_cfg.extra_flags)
          lt_port_info[p].flags   |= ~(unsigned)(RETRO_LINK_PORT_SHARED_MEDIUM | RETRO_LINK_PORT_REPLY_ONLY);
       lt_port_list[p]             = &lt_port_info[p];
@@ -1467,7 +1465,7 @@ static void lt_advance_call(void *arg)
 static void lt_send_call(void *arg)
 {
    const struct lt_send_args *a = (const struct lt_send_args*)arg;
-   lt_send(a->p, a->stamp, a->r);
+   lt_send(a->p, a->stamp, a->to, a->r);
 }
 
 /* A step's call to the frontend, made on retro_run's thread: handed over
@@ -1493,13 +1491,37 @@ static void lt_step_advance(unsigned m, struct lt_stand *at)
    lt_call(lt_advance_call, &a);
 }
 
-static void lt_step_send(unsigned p, uint64_t stamp, uint32_t r)
+static void lt_step_send(unsigned p, uint64_t stamp, unsigned to, uint32_t r)
 {
    struct lt_send_args a;
    a.stamp = stamp;
    a.r     = r;
    a.p     = p;
+   a.to    = to;
    lt_call(lt_send_call, &a);
+}
+
+/* Applies, in landing order, the messages landing before tick; at says
+ * where the ports stand. An answering port answers each one it applies. */
+static void lt_apply(unsigned p, uint64_t tick, const struct lt_stand *at)
+{
+   struct lt_port *k = &lt_state.port[p];
+   unsigned done     = 0;
+   while (done < k->pending_count && k->pending[done].landing < tick)
+   {
+      const struct lt_message *e = &k->pending[done++];
+      lt_fold(p);
+      lt_fold(e->landing);
+      lt_fold(e->from);
+      lt_fold(e->len);
+      lt_fold(e->digest);
+      if (lt_cfg.send[p] == LT_SEND_ANSWER)
+         lt_step_send(p, at->promise[p], e->from, lt_next());
+   }
+   if (!done)
+      return;
+   k->pending_count -= done;
+   memmove(k->pending, k->pending + done, k->pending_count * sizeof(*k->pending));
 }
 
 /* Step m: an advance, then each port's messages landing before its tick
@@ -1518,9 +1540,9 @@ static void lt_step(unsigned m, struct lt_stand *at)
       uint32_t r = lt_next();
       if (!lt_handle[p])
          continue;
-      lt_apply(p, at->local[p]);
-      if (!(r & 3))
-         lt_step_send(p, lt_tick(p, m + lt_cfg.lookahead[p]), r);
+      lt_apply(p, at->local[p], at);
+      if (!(r & 3) && lt_cfg.send[p] != LT_SEND_ANSWER)
+         lt_step_send(p, lt_tick(p, m + lt_cfg.lookahead[p]), lt_cfg.send[p], r);
    }
    if (lt_cfg.save_in_advance)
       lt_sound(LT_STEP_AUDIO);
@@ -1541,7 +1563,7 @@ static void lt_finish(struct lt_stand *at)
    lt_step_advance(lt_cfg.steps, at);
    for (p = 0; p < lt_cfg.ports; p++)
       if (lt_handle[p])
-         lt_apply(p, at->local[p]);
+         lt_apply(p, at->local[p], at);
 }
 
 #ifdef HAVE_THREADS

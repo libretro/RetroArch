@@ -1,0 +1,13 @@
+# twin: answer_two
+# answer_two with console 1's port reply-only: the bus holds console 0
+# back only by what console 1 owes it, which must change nothing but the
+# bus.
+console 0 core=test
+console 1 core=test
+option 0 link_test_lookahead_0 16
+option 1 link_test_send_0 answer
+option 1 link_test_reply_only_0 on
+0 cable 0:0 1:0
+100 save mid
+100 checkpoint in_flight
+200 end

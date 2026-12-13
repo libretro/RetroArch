@@ -27,7 +27,10 @@
 # own, and render_grow's picture must be 64 wide at its checkpoint small and
 # 128 at mid; console 1 of render_two must keep its picture of frame 99 over
 # the frame after it, which passes none, and render_dupe's console its
-# picture of frame 39.
+# picture of frame 39. Any scenario at the top of scenarios/ whose first
+# line names a twin, "# twin: <name>", must give the twin's first run's
+# messages, and its trace but for the BUS lines, which must differ, and
+# console 1 must send in it.
 # Then each scenario in bad/ must exit 2 and each in fail/ exit 1, printing
 # the error its "# error:" line names, as must a truncated state, a state
 # of another scenario and an edited trace; each scenario in stale/ must
@@ -694,6 +697,23 @@ check: all
 	[ "$$n" = 598 ] && [ "$$last" = "F 599 C 1 N 597" ] \
 	   || { echo "check: two_spans: console 1 finished $$n frames, the last $$last;" \
 	      "598 wanted, the last F 599 C 1 N 597"; exit 1; }
+	@for scn in $(SCENARIOS); do \
+	   twin=`sed -n '1s/^# twin: //p' "$$scn"`; \
+	   [ -n "$$twin" ] || continue; \
+	   name=`basename "$$scn" .scn`; first="$(BUILD_DIR)/out/$$name/first"; \
+	   twin_first="$(BUILD_DIR)/out/$$twin/first"; unbussed="$(BUILD_DIR)/out/$$name/twin_trace.txt"; \
+	   [ -e "$$twin_first/trace.txt" ] || { echo "check: $$name: its twin $$twin has no first run"; exit 1; }; \
+	   grep -v '^F [0-9]* BUS ' "$$twin_first/trace.txt" > "$$unbussed"; \
+	   grep -v '^F [0-9]* BUS ' "$$first/trace.txt" | cmp -s "$$unbussed" - \
+	      || { echo "check: $$name: trace.txt without its BUS lines differs from $$twin's"; exit 1; }; \
+	   cmp -s "$$twin_first/messages.log" "$$first/messages.log" \
+	      || { echo "check: $$name: messages.log differs from $$twin's"; exit 1; }; \
+	   want=`grep '^F [0-9]* BUS ' "$$twin_first/trace.txt" | cksum`; \
+	   got=`grep '^F [0-9]* BUS ' "$$first/trace.txt" | cksum`; \
+	   [ "$$want" != "$$got" ] || { echo "check: $$name: its BUS lines are $$twin's"; exit 1; }; \
+	   grep -q '^F [0-9]* 1:[0-9]* -> ' "$$first/messages.log" \
+	      || { echo "check: $$name: console 1 sent no message"; exit 1; }; \
+	done
 	@$(call MUST_FAIL,$(BAD_SCENARIOS) $(FAIL_SCENARIOS))
 	@head -c 100 "$(BUILD_DIR)/out/two_unequal/first/mid.state" > "$(BUILD_DIR)/out/bad.state" \
 	   || { echo "check: two_unequal wrote no mid.state"; exit 1; }; \

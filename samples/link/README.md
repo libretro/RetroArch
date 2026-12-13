@@ -86,16 +86,21 @@ to console 0's 600, the last of them its frame 597 in step 599. Each of
 at `mid`; console 1 of `render_two` must keep its picture of frame 99 over
 frame 100, which passes none, and `render_dupe`'s console its picture of
 frame 39 over frame 40; and in `render_spans` consoles 1 and 2 must be
-inside a frame at checkpoints `in_flight` and `last`.
+inside a frame at checkpoints `in_flight` and `last`. Any scenario at the
+top of `scenarios/` whose first line names a twin, `# twin: <name>`, as
+`reply_two` and `reply_three` do, must give its twin's first-run
+`messages.log`, and its `trace.txt` but for the `BUS` lines, which must
+differ, and console 1 must send a message in it.
 
 Then the runs that must fail: every scenario in `scenarios/bad/`, a truncated
 state and a state of another scenario must each exit 2, and every scenario in
-`scenarios/fail/` and a run against an edited trace (the first run of
-`two_unequal` with the picture hash of console 1's line in step 60 changed)
-must each exit 1. Each must also print its error: the one a scenario's
-`# error: <text>` line gives, with its line number where it has one. A
-scenario's run must print no sanitizer report (`AddressSanitizer:`,
-`LeakSanitizer:`, `runtime error`) that text does not name.
+`scenarios/fail/`, `reply_unprompted` among them, and a run against an
+edited trace (the first run of `two_unequal` with the picture hash of
+console 1's line in step 60 changed) must each exit 1. Each must also print
+its error: the one a scenario's `# error: <text>` line gives, with its line
+number where it has one. A scenario's run must print no sanitizer report
+(`AddressSanitizer:`, `LeakSanitizer:`, `runtime error`) that text does
+not name.
 
 Right after its load, before any core runs again, a `from` or `rewound` run
 saves each console's state again, as a frontend may while paused. The run
@@ -335,10 +340,10 @@ line reads the copy of the memory map and is allowed. A checkpoint's
 A counter not named in an `expect-count` line must end at 0. The counters are
 `lowered_promise`, `low_stamp`, `request_past_promise`,
 `request_past_frame_end`, `request_past_earliest`, `skipped_publish`,
-`left_out` and `misplaced_call`. A membership line the bus refuses, or an
-option its core did not declare, fails the run. An input script has a
-`<frame> <hex joypad mask>` line for each change, held until the next, its
-frames counted in the console's own frames.
+`left_out`, `misplaced_call` and `refused_reply`. A membership line the bus
+refuses, or an option its core did not declare, fails the run. An input
+script has a `<frame> <hex joypad mask>` line for each change, held until
+the next, its frames counted in the console's own frames.
 
 An `expect <c> addr` line reads the byte at an address of the console's
 own address space, given in decimal, through the memory map its core gave
@@ -426,6 +431,10 @@ The scenarios here:
   console 1, which has `warm=1` and is saved inside an advance.
 - `host_stamp`: a core whose state holds a digest of its save directory's
   path, which is another in every run, with a `compare-fresh VA` line.
+- `answer_two` and `answer_three`: a port that answers each message it
+  applies (`link_test_send_P` answer), beside one peer and between two.
+- `reply_two` and `reply_three`: those with the answering port
+  reply-only, each the twin of the one it is made from.
 - `gl/`: scenarios with OpenGL consoles, each the twin of one above; run
   only by a harness built with `HAVE_EGL=1` ("GPU consoles").
 - `vulkan/`: scenarios with Vulkan consoles, likewise, run only by a
@@ -439,7 +448,8 @@ The scenarios here:
 - `fail/`: scenarios that run and fail: a core that logs an error, one
   that logs it while it finishes a frame abandoned at the close or while it
   is unloaded, a count the bus does not reach, an `expect` line that does
-  not hold, a release the scenario does not expect, two dupes in a row
+  not hold, a release the scenario does not expect, a reply-only port that
+  sends with nothing to answer, two dupes in a row
   before a checkpoint, addresses the memory map does not map, a frame rate
   that makes a port's frame no whole number of ticks, a `save`, a `reset`,
   a `device` and an `expect` line with a console inside a frame, values of
@@ -869,7 +879,8 @@ The test core is built as `link_test_libretro.so`, or `.dll` on Windows.
 | `link_test_protocol_P` | protocol id | test-cable |
 | `link_test_max_ports_P` | 0-255 | 2 |
 | `link_test_shared_P` | off, on | off |
-| `link_test_send_P` | none, broadcast, or an index 0-254 | broadcast |
+| `link_test_reply_only_P` | off, on: the port sets `RETRO_LINK_PORT_REPLY_ONLY`, and a send the bus refuses is a logged error | off |
+| `link_test_send_P` | none, broadcast, answer, or an index 0-254 | broadcast |
 | `link_test_seed` | a number | 1 |
 | `link_test_send_frames` | `A-B[,A-B]...`, the frames that may send | 0-999999 |
 | `link_test_payload_len` | `seeded`, or a payload length 0-4096 for every message | seeded |
@@ -899,7 +910,10 @@ The test core is built as `link_test_libretro.so`, or `.dll` on Windows.
 In each `retro_run` the core advances its ports at the frame start, at each
 of its steps and at the frame end. It takes every message it can, applies
 each one once it has passed the message's landing tick, and on seeded
-events sends a payload made from its state, stamped at its promise. With
+events sends a payload made from its state, stamped at its promise. A port
+with `link_test_send_P` answer makes no such send: it answers each message
+once, as it applies it, with such a payload stamped at its highest published
+promise and sent to the message's sender. With
 `link_test_restart_ticks` on, its ticks start from a new number after every
 load and move at every reset, while its saved state stays the same.
 
