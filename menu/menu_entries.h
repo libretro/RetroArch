@@ -211,6 +211,14 @@ bool menu_entries_append(file_list_t *list,
       unsigned type, size_t directory_ptr, size_t entry_idx,
       rarch_setting_t *setting);
 
+/* As menu_entries_append(), but a non-empty heap @path is handed to
+ * the list rather than copied; on false it stays the caller's. */
+bool menu_entries_append_owned(file_list_t *list,
+      char *path, const char *label,
+      enum msg_hash_enums enum_idx,
+      unsigned type, size_t directory_ptr,
+      size_t entry_idx, rarch_setting_t *setting);
+
 bool menu_entries_clear(file_list_t *list);
 
 bool menu_entries_search_pop(size_t *selection);

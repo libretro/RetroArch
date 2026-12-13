@@ -524,6 +524,42 @@ static int menu_file_browser_compare_stems(const void *a_, const void *b_)
    return (a->len < b->len) ? -1 : (a->len != b->len);
 }
 
+/* Open-addressed stem table, @cap a power of two at least twice the
+ * file count.  Marks @stem and an earlier equal stem as hints; else
+ * keeps @stem for later rows. */
+static void menu_file_browser_stem_insert(menu_file_browser_stem_t *stems,
+      size_t cap, const menu_file_browser_stem_t *stem)
+{
+   size_t k, bucket;
+   uint32_t hash = 2166136261u;
+   for (k = 0; k < stem->len; k++)
+      hash = (hash ^ (uint8_t)TOLOWER(stem->path[k])) * 16777619u;
+   bucket = hash & (cap - 1);
+   while (stems[bucket].cbs)
+   {
+      if (!menu_file_browser_compare_stems(stem, &stems[bucket]))
+      {
+         stem->cbs->file_extension_state           = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
+         stems[bucket].cbs->file_extension_state   = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
+         return;
+      }
+      bucket = (bucket + 1) & (cap - 1);
+   }
+   stems[bucket] = *stem;
+}
+
+/* Smallest power of two holding @count at half load;
+ * zero when that would overflow an allocation. */
+static size_t menu_file_browser_stem_cap(size_t count)
+{
+   size_t cap = 16;
+   while (cap / 2 < count && cap <= (size_t)-1 / 2)
+      cap *= 2;
+   if (cap / 2 < count || cap > (size_t)-1 / sizeof(menu_file_browser_stem_t))
+      return 0;
+   return cap;
+}
+
 static bool menu_file_browser_entry_is_file(
       const file_list_t *list, size_t i)
 {
@@ -543,7 +579,7 @@ static void menu_file_browser_prepare_extensions(
       file_list_t *list, unsigned mode)
 {
    menu_file_browser_stem_t *stems;
-   size_t i, count = 0;
+   size_t i, cap, count = 0;
    uint8_t initial;
 
    if (mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_ALWAYS)
@@ -568,35 +604,22 @@ static void menu_file_browser_prepare_extensions(
    if (mode != MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY || !count)
       return;
 
-   if (   count > (size_t)-1 / sizeof(*stems)
-       || !(stems = (menu_file_browser_stem_t*)
-             malloc(count * sizeof(*stems))))
+   /* The visible list keeps its order: one pass over a hash of the
+    * stems finds the duplicates without sorting anything. */
+   if (   !(cap = menu_file_browser_stem_cap(count))
+       || !(stems = (menu_file_browser_stem_t*)calloc(cap, sizeof(*stems))))
       return;
 
-   count = 0;
    for (i = 0; i < list->size; i++)
    {
       if (menu_file_browser_entry_is_file(list, i))
       {
-         menu_file_browser_stem_t *st = &stems[count++];
-         st->cbs  = (menu_file_list_cbs_t*)list->list[i].actiondata;
-         st->path = list->list[i].path;
-         st->len  = menu_file_browser_stem_length(st->path);
-         st->cbs->file_extension_state =
-               MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
-      }
-   }
-
-   /* Sort the side array only: the visible list keeps its order. */
-   qsort(stems, count, sizeof(*stems), menu_file_browser_compare_stems);
-   for (i = 1; i < count; i++)
-   {
-      if (menu_file_browser_compare_stems(&stems[i - 1], &stems[i]) == 0)
-      {
-         stems[i - 1].cbs->file_extension_state =
-               MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
-         stems[i].cbs->file_extension_state     =
-               MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
+         menu_file_browser_stem_t st;
+         st.cbs  = (menu_file_list_cbs_t*)list->list[i].actiondata;
+         st.path = list->list[i].path;
+         st.len  = menu_file_browser_stem_length(st.path);
+         st.cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
+         menu_file_browser_stem_insert(stems, cap, &st);
       }
    }
    free(stems);
@@ -638,8 +661,30 @@ static void filebrowser_prepend_vulkan_driver_system(file_list_t *list)
 }
 #endif
 
+/* With @adopt (the heap string @source_path came from), the row takes
+ * the string over: its basename moves to the front in place and
+ * *@adopt is cleared.  Otherwise the row copies @source_path. */
+static bool filebrowser_append_name(file_list_t *info_list,
+      const char *file_path, char **adopt, enum msg_hash_enums enum_idx,
+      unsigned file_type)
+{
+   char *buf = adopt ? *adopt : NULL;
+   if (buf)
+   {
+      if (file_path != buf)
+         memmove(buf, file_path, strlen(file_path) + 1);
+      if (!menu_entries_append_owned(info_list, buf, "",
+               enum_idx, file_type, 0, 0, NULL))
+         return false;
+      *adopt = NULL;
+      return true;
+   }
+   return menu_entries_append(info_list, file_path, "",
+         enum_idx, file_type, 0, 0, NULL);
+}
+
 static int filebrowser_append_row(file_list_t *info_list,
-      const char *source_path, int attr, unsigned type_default,
+      const char *source_path, char **adopt, int attr, unsigned type_default,
       enum menu_displaylist_ctl_state type,
       enum filebrowser_enums filebrowser_type, bool path_is_compressed,
       bool builtin_mediaplayer_enable, bool builtin_imageviewer_enable,
@@ -687,12 +732,13 @@ static int filebrowser_append_row(file_list_t *info_list,
          return 0;
    }
 
+   if (path_is_compressed)
+      adopt = NULL;
+
    if (attr == RARCH_DIRECTORY)
-   {
-      return menu_entries_append(info_list, file_path, "",
+      return filebrowser_append_name(info_list, file_path, adopt,
             MENU_ENUM_LABEL_FILE_BROWSER_DIRECTORY,
-            FILE_TYPE_DIRECTORY, 0, 0, NULL) ? 1 : -1;
-   }
+            FILE_TYPE_DIRECTORY) ? 1 : -1;
 
    /* Resolve base file type */
    switch (attr)
@@ -771,8 +817,8 @@ static int filebrowser_append_row(file_list_t *info_list,
          break;
    }
 
-   return menu_entries_append(info_list, file_path, "",
-         enum_idx, file_type, 0, 0, NULL) ? 1 : -1;
+   return filebrowser_append_name(info_list, file_path, adopt,
+         enum_idx, file_type) ? 1 : -1;
 }
 
 static void menu_filebrowser_rows_free(menu_filebrowser_rows_t *rows)
@@ -902,7 +948,7 @@ static void menu_filebrowser_rows_remember(const char *path, const char *exts,
             type_default, type_data, hidden, media, images, filter, search))
       return;
    menu_displaylist_filebrowser_cancel();
-   if (!path || !string_starts_with(path, "smb://") || path_is_compressed_file(path))
+   if (!path)
       return;
    rows = (menu_filebrowser_rows_t*)calloc(1, sizeof(*rows));
    if (!rows)
@@ -935,8 +981,6 @@ static void menu_filebrowser_row_extension(menu_filebrowser_rows_t *rows)
 {
    size_t idx = rows->list.size - 1;
    menu_file_browser_stem_t stem;
-   size_t bucket, k;
-   uint32_t hash = 2166136261u;
    if (!rows->extensions || !menu_file_browser_entry_is_file(&rows->list, idx))
       return;
    stem.cbs = (menu_file_list_cbs_t*)rows->list.list[idx].actiondata;
@@ -948,22 +992,9 @@ static void menu_filebrowser_row_extension(menu_filebrowser_rows_t *rows)
    if (!rows->stems)
       return;
    stem.path = rows->list.list[idx].path;
-   stem.len = menu_file_browser_stem_length(stem.path);
+   stem.len  = menu_file_browser_stem_length(stem.path);
    stem.cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
-   for (k = 0; k < stem.len; k++)
-      hash = (hash ^ (uint8_t)TOLOWER(stem.path[k])) * 16777619u;
-   bucket = hash & (rows->stem_cap - 1);
-   while (rows->stems[bucket].cbs)
-   {
-      if (!menu_file_browser_compare_stems(&stem, &rows->stems[bucket]))
-      {
-         stem.cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
-         rows->stems[bucket].cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
-         return;
-      }
-      bucket = (bucket + 1) & (rows->stem_cap - 1);
-   }
-   rows->stems[bucket] = stem;
+   menu_file_browser_stem_insert(rows->stems, rows->stem_cap, &stem);
 }
 
 static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
@@ -978,7 +1009,8 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
       if (n && !(n & 15)
             && CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - mark) >= 2000)
          break;
-      appended = filebrowser_append_row(&rows->list, elem->data, elem->attr.i,
+      appended = filebrowser_append_row(&rows->list, elem->data, &elem->data,
+            elem->attr.i,
             rows->type_default, (enum menu_displaylist_ctl_state)rows->type_data,
             rows->browser_type, false, rows->media, rows->images, &rows->search);
       free(elem->data);
@@ -1068,9 +1100,13 @@ static int filebrowser_parse(
          menu_filebrowser_rows_free(rows);
          return count;
       }
-      menu_filebrowser_rows_remember(path, exts, label, type_default, type_data,
-            show_hidden_files, builtin_mediaplayer_enable,
-            builtin_imageviewer_enable, filter_ext, search_terms);
+      /* Staging is set up only for a walk that outlives the I/O
+       * window; a stale one for another view is dropped here. */
+      if (rows && !menu_filebrowser_rows_match(rows, path, exts, label,
+               type_default, type_data, show_hidden_files,
+               builtin_mediaplayer_enable, builtin_imageviewer_enable,
+               filter_ext, search_terms))
+         menu_displaylist_filebrowser_cancel();
    }
 
 #define RESOLVE_SUBSYSTEM(runloop_st, sys_info)                              \
@@ -1123,10 +1159,9 @@ static int filebrowser_parse(
          allow_parent_directory = false;
 
       menu_dirwalk_set_refresh_cb(menu_displaylist_dirwalk_refresh);
-#ifdef HAVE_SMBCLIENT
-      if (string_starts_with(full_path, "smb://"))
-         walk_tag = MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE;
-#endif
+      /* Any directory may show a first batch and build in steps: one
+       * that fits the I/O window completes on the spot all the same. */
+      walk_tag = MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE;
 
       if (filebrowser_type == FILEBROWSER_SELECT_FILE_SUBSYSTEM)
       {
@@ -1182,6 +1217,12 @@ static int filebrowser_parse(
       }
       /* MENU_DIRWALK_FAILED: ret stays false, same directory-not-
        * found entry as a failed dir_list_initialize() today. */
+
+      if (     (walk_deferred || walk_preview)
+            && (!menu_filebrowser_rows || info_list != &menu_filebrowser_rows->list))
+         menu_filebrowser_rows_remember(path, exts, label, type_default,
+               type_data, show_hidden_files, builtin_mediaplayer_enable,
+               builtin_imageviewer_enable, filter_ext, search_terms);
    }
 
    switch (filebrowser_type)
@@ -1261,14 +1302,10 @@ static int filebrowser_parse(
       if (rows->extensions
             && rows->extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY)
       {
-         size_t cap = 512;
-         while (cap / 2 < list_size && cap <= (size_t)-1 / 2)
-            cap *= 2;
-         if (cap / 2 >= list_size && cap <= (size_t)-1 / sizeof(*rows->stems))
-         {
-            rows->stems = (menu_file_browser_stem_t*)calloc(cap, sizeof(*rows->stems));
+         size_t cap = menu_file_browser_stem_cap(list_size);
+         if (cap && (rows->stems = (menu_file_browser_stem_t*)
+                  calloc(cap, sizeof(*rows->stems))))
             rows->stem_cap = cap;
-         }
       }
       if (allow_parent_directory)
          menu_entries_prepend(info_list,
@@ -1281,8 +1318,11 @@ static int filebrowser_parse(
       return 0;
    }
 
+   /* A listing this build owns hands its strings to the rows; the
+    * borrowed preview's are copied. */
    for (i = 0; i < list_size; i++)
       if (filebrowser_append_row(info_list, str_list.elems[i].data,
+               walk_preview ? NULL : &str_list.elems[i].data,
                str_list.elems[i].attr.i, type_default, type, filebrowser_type,
                path_is_compressed, builtin_mediaplayer_enable,
                builtin_imageviewer_enable, search_terms) > 0)

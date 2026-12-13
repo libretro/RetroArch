@@ -4551,9 +4551,49 @@ static void menu_driver_drop_accept(bool accept)
 #endif
 }
 
+static bool menu_entries_append_internal(
+      file_list_t *list,
+      const char *path,
+      char *owned_path,
+      const char *label,
+      enum msg_hash_enums enum_idx,
+      unsigned type,
+      size_t directory_ptr,
+      size_t entry_idx,
+      rarch_setting_t *setting);
+
 bool menu_entries_append(
       file_list_t *list,
       const char *path,
+      const char *label,
+      enum msg_hash_enums enum_idx,
+      unsigned type,
+      size_t directory_ptr,
+      size_t entry_idx,
+      rarch_setting_t *setting)
+{
+   return menu_entries_append_internal(list, path, NULL, label, enum_idx,
+         type, directory_ptr, entry_idx, setting);
+}
+
+bool menu_entries_append_owned(
+      file_list_t *list,
+      char *path,
+      const char *label,
+      enum msg_hash_enums enum_idx,
+      unsigned type,
+      size_t directory_ptr,
+      size_t entry_idx,
+      rarch_setting_t *setting)
+{
+   return menu_entries_append_internal(list, path, path, label, enum_idx,
+         type, directory_ptr, entry_idx, setting);
+}
+
+static bool menu_entries_append_internal(
+      file_list_t *list,
+      const char *path,
+      char *owned_path,
       const char *label,
       enum msg_hash_enums enum_idx,
       unsigned type,
@@ -4577,7 +4617,11 @@ bool menu_entries_append(
    /* Bail out on a failed append rather than carrying on with
     * idx = list->size - 1, which underflows to SIZE_MAX when the
     * list is still empty. */
-   if (!file_list_append(list, path, label, type, directory_ptr, entry_idx))
+   if (!(owned_path
+            ? file_list_append_owned(list, owned_path, label, type,
+               directory_ptr, entry_idx)
+            : file_list_append(list, path, label, type, directory_ptr,
+               entry_idx)))
    {
       mempool_free(&menu_cbs_pool, cbs);
       return false;
