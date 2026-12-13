@@ -578,17 +578,10 @@ typedef struct
 #if defined(__arm__) || defined(__aarch64__)
 static int scx0, scx1, scy0, scy1;
 
-/* This array contains problematic GPU drivers
- * that have problems when we draw outside the
- * bounds of the framebuffer */
-static const struct
-{
-   const char *str;
-   int len;
-} scissor_device_strings[] = {
-   { "ARM Mali-4xx", 10 },
-   { 0, 0 }
-};
+/* Mali-4xx drivers misbehave when drawing outside the bounds of the
+ * framebuffer. Decided once at init from the borrowed GL_VENDOR and
+ * GL_RENDERER strings, so nothing is copied to compare against. */
+static bool gl2_mali_4xx_detected = false;
 #endif
 
 static const shader_backend_t *gl2_shader_ctx_drivers[] = {
@@ -763,7 +756,6 @@ gfx_display_gl2_discard_draw_rectangle(gl2_t *gl,
       gfx_display_ctx_draw_t *draw,
       unsigned video_dims)
 {
-   static bool mali_4xx_detected     = false;
    static bool scissor_inited        = false;
    static unsigned last_video_dims   = 0;
    unsigned width                    = VIDEO_SCALE_W(video_dims);
@@ -771,9 +763,6 @@ gfx_display_gl2_discard_draw_rectangle(gl2_t *gl,
 
    if (!scissor_inited)
    {
-      unsigned i;
-      const char *gpu_device_string = gl->device_str;
-
       scissor_inited                = true;
 
       scissor_set_rectangle(0,
@@ -782,26 +771,12 @@ gfx_display_gl2_discard_draw_rectangle(gl2_t *gl,
             height - 1,
             0);
 
-      if (gpu_device_string)
-      {
-         for (i = 0; scissor_device_strings[i].len; ++i)
-         {
-            if (strncmp(gpu_device_string,
-                     scissor_device_strings[i].str,
-                     scissor_device_strings[i].len) == 0)
-            {
-               mali_4xx_detected = true;
-               break;
-            }
-         }
-      }
-
       last_video_dims   = video_dims;
    }
 
    /* Early out, to minimise performance impact on
     * non-mali_4xx devices */
-   if (!mali_4xx_detected)
+   if (!gl2_mali_4xx_detected)
       return false;
 
    /* Have to update scissor_set_rectangle() if the
@@ -9413,18 +9388,10 @@ static void *gl2_init(const video_info_t *video)
       gl->media_pool_capabilities |= GL_MEDIA_POOL_SWIZZLE;
 #endif
 
-   {
-      size_t _len = 0;
-
-      if (vendor && *vendor)
-      {
-         strlcpy_append(gl->device_str, sizeof(gl->device_str), &_len, vendor);
-         strlcpy_append(gl->device_str, sizeof(gl->device_str), &_len, " ");
-      }
-
-      if (renderer && *renderer)
-         strlcpy_append(gl->device_str, sizeof(gl->device_str), &_len, renderer);
-   }
+#ifdef MALI_BUG
+   gl2_mali_4xx_detected = string_is_equal(vendor, "ARM")
+      && renderer && !strncmp(renderer, "Mali-4", STRLEN_CONST("Mali-4"));
+#endif
 
 #ifdef _WIN32
    if (   string_is_equal(vendor,   "Microsoft Corporation"))
