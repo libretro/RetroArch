@@ -11522,6 +11522,17 @@ static void pix16_context_reset(void *data, bool is_threaded)
    pix16_select_pixel_format(pix);
    pix16_art_free_all(pix);
    pix16_prepare_colors(pix);
+#ifdef HAVE_LANGEXTRA
+   /* an assets download rebuilds the context: the font sheets that
+    * were missing get another try (the loaded ones are kept) */
+   {
+      int i;
+      for (i = 0; i < PIX16_SHEET_NONE; i++)
+         if (!pix->sheet[i])
+            pix->sheet_tried &= (uint8_t)~(1u << i);
+      pix16_sheets_preload(pix);
+   }
+#endif
 
    if (!p_disp->dispctx)
       gfx_display_init_first_driver(p_disp, is_threaded);
