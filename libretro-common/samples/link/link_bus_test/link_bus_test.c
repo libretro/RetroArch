@@ -108,8 +108,8 @@ static void fx_reply_two(void)
    CHECK(link_bus_cable(fx_bus, 0, 0, 1, 0));
 }
 
-/* Consoles 0 to 2 on one cable bus, console 1's port reply-only */
-static void fx_reply_three(void)
+/* Consoles 0 to 2, console 1's port reply-only and cabled to console 0's */
+static void fx_reply_three_apart(void)
 {
    unsigned c;
    fx_new(3);
@@ -119,6 +119,12 @@ static void fx_reply_three(void)
       fx_attach(c);
    }
    CHECK(link_bus_cable(fx_bus, 0, 0, 1, 0));
+}
+
+/* Consoles 0 to 2 on one cable bus, console 1's port reply-only */
+static void fx_reply_three(void)
+{
+   fx_reply_three_apart();
    CHECK(link_bus_cable(fx_bus, 1, 0, 2, 0));
 }
 
@@ -1737,15 +1743,15 @@ static void detach_drops_messages_at_edge(void)
 }
 
 /* Frame 0: console 0 sends to console 1 at 512, received when deliver;
- * ends at edge 1 */
-static void fx_hold(uint64_t idle_ticks, bool deliver)
+ * ends at edge 1. flags are console 1's port's. */
+static void fx_hold(uint64_t idle_ticks, bool deliver, unsigned flags)
 {
    char tag;
    size_t len = 1;
 
    fx_new(2);
    fx_port(0, 0, "test-cable", 61440, 2, 0);
-   fx_port(1, 0, "test-cable", 61440, 2, 0);
+   fx_port(1, 0, "test-cable", 61440, 2, flags);
    fx_list[0][0].idle_ticks = idle_ticks;
    fx_attach(0);
    fx_attach(1);
@@ -1766,7 +1772,7 @@ static void hold_needs_idle(void)
    size_t len = 1;
    unsigned edge;
 
-   fx_hold(0, true);
+   fx_hold(0, true, 0);
    for (edge = 1; edge <= 30; edge++)
    {
       CHECK(fx_tick[0][0] == 1024 * edge);
@@ -1779,7 +1785,7 @@ static void hold_needs_idle(void)
    CHECK(link_bus_is_held(fx_bus, 1));
    fx_free();
 
-   fx_hold(2048, true);
+   fx_hold(2048, true, 0);
    CHECK(!link_bus_hold(fx_bus, 1)); /* edge 1 */
    fx_run_frame();
    CHECK(!link_bus_hold(fx_bus, 1)); /* edge 2 */
@@ -1787,7 +1793,7 @@ static void hold_needs_idle(void)
    CHECK(link_bus_hold(fx_bus, 1));  /* edge 3 */
    fx_free();
 
-   fx_hold(2048, false);
+   fx_hold(2048, false, 0);
    fx_run_frame();
    fx_run_frame();
    CHECK(!link_bus_hold(fx_bus, 1)); /* edge 3, undelivered */
@@ -1801,7 +1807,7 @@ static void hold_needs_idle(void)
    fx_free();
 
    /* A stamp exactly the quiet span before the anchor is quiet */
-   fx_hold(2560, true);
+   fx_hold(2560, true, 0);
    fx_run_frame();
    CHECK(!link_bus_hold(fx_bus, 1)); /* edge 2 */
    fx_run_frame();
@@ -1810,7 +1816,7 @@ static void hold_needs_idle(void)
 
    /* A port that has sent and has no learned span is not quiet: frame 40
     * has no frame-end publish from console 0 */
-   fx_hold(0, true);
+   fx_hold(0, true, 0);
    for (edge = 1; edge < 40; edge++)
       fx_run_frame();
    fx_begin();
@@ -5445,6 +5451,320 @@ static void reply_only_answer_never_lands_below_grant(void)
    fx_free();
 }
 
+/* Console 2 asks console 1 at 300, and console 1 takes the question and
+ * does not answer, holding console 2 at its promise; ends at edge 1024 */
+static void fx_reply_unanswered(void)
+{
+   fx_reply_three();
+   fx_begin();
+   fx_starts();
+   CHECK(adv(2, fx_h[2][0], 0, 300, 0, NULL, NULL));
+   CHECK(snd(2, 0, 300, 1, "q", 1));
+   CHECK(adv(2, fx_h[2][0], 0, 1000, 0, NULL, NULL));
+   CHECK(adv(0, fx_h[0][0], 0, 1000, 0, NULL, NULL));
+   CHECK(adv(1, fx_h[1][0], 0, 301, 301, NULL, NULL));
+   CHECK(rcv(1, 0));
+   CHECK(fx_blocked(2, fx_h[2][0], 0, 1000, 900, 301, 1));
+   frame();
+}
+
+/* A frame from edge t in which console 1 owes console 2 nothing: console 2
+ * runs past console 1's promise, and console 1's answer is refused */
+static void fx_owes_two_nothing(uint64_t t)
+{
+   uint64_t g = 0;
+   fx_begin();
+   fx_starts();
+   fx_far(0);
+   CHECK(adv(2, fx_h[2][0], t, t + 1000, t + 500, &g, NULL) && g == t + 500);
+   CHECK(!snd(1, 0, t, 2, "a", 1));
+}
+
+static void reply_only_forgets_peer_that_left(void)
+{
+   fx_reply_unanswered();
+   CHECK(link_bus_uncable(fx_bus, 2, 0));
+   fx_run_frame();
+   CHECK(fx_peers(1, 0) == 2 * 16 + 2);
+   CHECK(link_bus_cable(fx_bus, 1, 0, 2, 0));
+   CHECK(fx_peers(1, 0) == 2 * 16 + 3);
+   fx_owes_two_nothing(2048);
+   fx_free();
+}
+
+/* Console 2's question lands past console 1's frame end, so it is still
+ * queued when console 1 sees console 2 leave. Taken once console 2 is back,
+ * it is owed nothing; the question console 2 asks then is. */
+static void reply_only_forgotten_message_marks_nothing(void)
+{
+   char buf[2];
+   size_t len = sizeof(buf);
+
+   fx_reply_three();
+   fx_begin();
+   fx_starts();
+   CHECK(adv(2, fx_h[2][0], 0, 1500, 0, NULL, NULL));
+   CHECK(snd(2, 0, 1500, 1, "0", 1));
+   frame();
+   CHECK(link_bus_uncable(fx_bus, 2, 0));
+   fx_run_frame();
+   CHECK(fx_peers(1, 0) == 2 * 16 + 2);
+   CHECK(link_bus_cable(fx_bus, 1, 0, 2, 0));
+   CHECK(fx_peers(1, 0) == 2 * 16 + 3);
+   fx_begin();
+   fx_starts();
+   CHECK(adv(2, fx_h[2][0], 2048, 2148, 2048, NULL, NULL));
+   CHECK(snd(2, 0, 2148, 1, "2", 1));
+   CHECK(adv(2, fx_h[2][0], 2048, 3000, 2048, NULL, NULL));
+   CHECK(adv(0, fx_h[0][0], 2048, 3000, 2048, NULL, NULL));
+   CHECK(adv(1, fx_h[1][0], 2048, 2149, 2149, NULL, NULL));
+   CHECK(link_bus_recv(fx_bus, 1, fx_h[1][0], NULL, NULL, buf, &len) && buf[0] == '0');
+   CHECK(!snd(1, 0, 2149, 2, "a", 1));
+   len = sizeof(buf);
+   CHECK(link_bus_recv(fx_bus, 1, fx_h[1][0], NULL, NULL, buf, &len) && buf[0] == '2');
+   CHECK(snd(1, 0, 2149, 2, "a", 1));
+   fx_free();
+}
+
+/* Console 2 leaves and joins again while console 1 is inside a frame:
+ * console 1's view keeps it, off and on again, which forgets as a leave */
+static void reply_only_forgets_peer_that_flipped(void)
+{
+   fx_reply_unanswered();
+   fx_own_start(1, 0);
+   fx_own_frame(0, 0);
+   fx_own_frame(2, 0);            /* edge 2048 */
+   CHECK(link_bus_uncable(fx_bus, 2, 0));
+   CHECK(link_bus_cable(fx_bus, 1, 0, 2, 0));
+   CHECK(fx_peers(1, 0) == 2 * 16 + 3);
+   fx_own_end(1);
+   CHECK(fx_peers(1, 0) == 2 * 16 + 3);
+   fx_owes_two_nothing(2048);
+   fx_free();
+}
+
+/* As there, but console 1 answers the old question before its edge, as it
+ * could had console 2 only left; console 2, back on the bus, asks again
+ * before that edge: that question is owed after it */
+static void reply_only_flip_keeps_new_question(void)
+{
+   char buf[2];
+   size_t len = sizeof(buf);
+
+   fx_reply_unanswered();
+   fx_own_start(1, 0);
+   fx_own_frame(0, 0);
+   fx_own_frame(2, 0);            /* edge 2048 */
+   CHECK(link_bus_uncable(fx_bus, 2, 0));
+   CHECK(link_bus_cable(fx_bus, 1, 0, 2, 0));
+   CHECK(snd(1, 0, 1024, 2, "a", 1) && counts().refused_reply == 0);
+   fx_open(2, 2100);
+   CHECK(fx_peers(2, 0) == 3 * 16 + 3);
+   CHECK(snd(2, 0, 2100, 1, "n", 1));
+   CHECK(adv(2, fx_h[2][0], 2048, 3072, 2048, NULL, NULL));
+   fx_own_end(1);
+   fx_open(0, 3072);
+   fx_open(1, 2048);
+   CHECK(adv(1, fx_h[1][0], 2048, 2101, 2101, NULL, NULL));
+   CHECK(link_bus_recv(fx_bus, 1, fx_h[1][0], NULL, NULL, buf, &len) && buf[0] == 'n');
+   CHECK(snd(1, 0, 2101, 2, "a", 1));
+   CHECK(!snd(1, 0, 2101, 2, "a", 1));
+   fx_free();
+}
+
+/* Console 2's question lands past console 1's frame end, still queued when
+ * console 2 is off and on again inside that frame: it holds console 2 until
+ * console 1's edge forgets it, unlike the question console 2 asks after */
+static void reply_only_flip_forgets_queued_question(void)
+{
+   char buf[2];
+   size_t len = sizeof(buf);
+
+   fx_reply_three();
+   fx_begin();
+   fx_starts();
+   CHECK(adv(2, fx_h[2][0], 0, 1500, 0, NULL, NULL));
+   CHECK(snd(2, 0, 1500, 1, "0", 1));
+   frame();
+   fx_own_start(1, 0);
+   fx_own_frame(0, FX_FAR);
+   fx_own_frame(2, 0);            /* edge 2048 */
+   CHECK(link_bus_uncable(fx_bus, 2, 0));
+   CHECK(link_bus_cable(fx_bus, 1, 0, 2, 0));
+   fx_open(2, 2100);
+   CHECK(fx_blocked(2, fx_h[2][0], 2048, 2100, 2100, 2048, 1));
+   CHECK(snd(2, 0, 2100, 1, "2", 1));
+   CHECK(adv(2, fx_h[2][0], 2048, 3000, 2048, NULL, NULL));
+   fx_own_end(1);
+   fx_own_start(0, FX_FAR);
+   fx_open(1, 2101);
+   CHECK(adv(1, fx_h[1][0], 2048, 2101, 2101, NULL, NULL));
+   CHECK(link_bus_recv(fx_bus, 1, fx_h[1][0], NULL, NULL, buf, &len) && buf[0] == '0');
+   CHECK(!snd(1, 0, 2101, 2, "a", 1));
+   len = sizeof(buf);
+   CHECK(link_bus_recv(fx_bus, 1, fx_h[1][0], NULL, NULL, buf, &len) && buf[0] == '2');
+   CHECK(snd(1, 0, 2101, 2, "a", 1));
+   fx_free();
+}
+
+/* Console 1 detached at an edge and attached again owes nothing: neither
+ * the question it took nor the one still queued */
+static void reply_only_detach_forgets_all(void)
+{
+   uint64_t g = 0;
+   fx_reply_two();
+   fx_reply_asked();
+   CHECK(snd(0, 0, 1000, 1, "r", 1));
+   frame();
+   link_bus_detach(fx_bus, 1, fx_h[1][0]);
+   CHECK(link_bus_attach(fx_bus, 1, 0, "test-cable", 61440) == fx_h[1][0]);
+   fx_begin();
+   fx_starts();
+   CHECK(fx_peers(1, 0) == 2 * 16 + 2);
+   CHECK(!snd(1, 0, 1024, 0, "a", 1));
+   CHECK(adv(0, fx_h[0][0], 1024, 2024, 1924, &g, NULL) && g == 1924);
+   fx_free();
+}
+
+/* Detached and attached again inside a frame, console 1 is sent questions
+ * before its leave at the edge drops them: it owes nothing, then or after */
+static void reply_only_detach_in_frame_reattach(void)
+{
+   uint64_t g = 0, blocks;
+   unsigned i;
+   fx_reply_two();
+   link_bus_set_journal(fx_bus, false);
+   CHECK(link_bus_reserve_messages(fx_bus, 64, 1));
+   blocks = counts().blocks;
+   fx_begin();
+   fx_starts();
+   link_bus_detach(fx_bus, 1, fx_h[1][0]);
+   CHECK(link_bus_attach(fx_bus, 1, 0, "test-cable", 61440) == fx_h[1][0]);
+   CHECK(adv(0, fx_h[0][0], 0, 100, 0, NULL, NULL));
+   for (i = 0; i < 17; i++)
+      CHECK(snd(0, 0, 100 + i, 1, "q", 1));
+   CHECK(counts().blocks == blocks); /* 17, past a set's reserve: none recorded */
+   frame();
+   fx_begin();
+   fx_starts();
+   CHECK(fx_peers(1, 0) == 2 * 16 + 2);
+   CHECK(adv(0, fx_h[0][0], 1024, 2024, 1924, &g, NULL) && g == 1924);
+   CHECK(!snd(1, 0, 1024, 0, "a", 1));
+   fx_free();
+}
+
+/* Console 0 is cabled to console 1 inside console 1's frame and asks it at
+ * once. Console 1 is detached before its edge, never having seen console 0:
+ * its leave drops the question and all it owes. */
+static void reply_only_leave_forgets_unseen_asker(void)
+{
+   uint64_t g = 0;
+   fx_new(2);
+   fx_port(0, 0, "test-cable", 61440, 2, 0);
+   fx_port(1, 0, "test-cable", 61440, 2, RETRO_LINK_PORT_REPLY_ONLY);
+   fx_attach(0);
+   fx_attach(1);
+   fx_run_frame();
+   fx_own_start(1, 0);
+   CHECK(link_bus_cable(fx_bus, 0, 0, 1, 0)); /* joined at 2048 */
+   fx_own_start(0, 0);
+   CHECK(fx_peers(0, 0) == 1 * 16 + 2 && fx_peers(1, 0) == 0);
+   CHECK(snd(0, 0, 2048, 1, "q", 1));
+   link_bus_detach(fx_bus, 1, fx_h[1][0]);
+   fx_own_end(1);
+   link_bus_step_end(fx_bus);
+   CHECK(link_bus_attach(fx_bus, 1, 0, "test-cable", 61440) == fx_h[1][0]);
+   fx_own_end(0);
+   fx_begin();
+   fx_starts();
+   CHECK(fx_peers(0, 0) == 1 * 16 + 2 && fx_peers(1, 0) == 2 * 16 + 2);
+   CHECK(adv(0, fx_h[0][0], 2048, 3048, 2948, &g, NULL) && g == 2948);
+   fx_free();
+}
+
+/* Console 1's ticks start over at 100 and it still owes the answer */
+static void reply_only_renumber_keeps_set(void)
+{
+   fx_reply_two();
+   fx_reply_asked();
+   frame();
+   link_bus_renumbered(fx_bus, 1);
+   fx_tick[1][0] = 100;
+   fx_begin();
+   fx_starts();
+   CHECK(snd(1, 0, 100, 0, "a", 1));
+   CHECK(!snd(1, 0, 100, 0, "a", 1));
+   fx_free();
+}
+
+/* Console 1, held while it owes console 0 an answer, holds it no more. Back
+ * from the hold it holds console 0 again, and its answer lands no earlier
+ * than console 0's grant. */
+static void reply_only_held_holds_nobody(void)
+{
+   struct link_bus_sent j;
+   uint64_t g = 0;
+   fx_hold(512, true, RETRO_LINK_PORT_REPLY_ONLY);
+   CHECK(link_bus_hold(fx_bus, 1)); /* edge 1 */
+   fx_begin();
+   fx_starts();
+   CHECK(adv(0, fx_h[0][0], 1024, 4096, 1500, &g, NULL) && g == 1500);
+   frame();
+   CHECK(link_bus_unhold(fx_bus, 1)); /* edge 2 */
+   fx_begin();
+   fx_starts();
+   CHECK(adv(0, fx_h[0][0], 2048, 4096, 2048, &g, NULL) && g == 2048);
+   CHECK(fx_blocked(0, fx_h[0][0], 2048, 4096, 3000, 2048, 1));
+   CHECK(snd(1, 0, 1024, 0, "a", 1));
+   CHECK(link_bus_journal(fx_bus, &j, 1) == 1 && j.landing >= g);
+   fx_free();
+}
+
+/* Console 2 is cabled at edge 2048 and, when ask, asks console 1 in its
+ * first frame on the bus; console 1 takes the question and answers.
+ * out: console 0's grants. */
+static void fx_join_ask(bool ask, uint64_t out[3])
+{
+   struct link_bus_sent j[2];
+   uint64_t g = 0;
+   fx_reply_three_apart();
+   fx_run_frame();
+   fx_run_frame();
+   CHECK(link_bus_cable(fx_bus, 1, 0, 2, 0));
+   CHECK(fx_peers(1, 0) == 2 * 16 + 3);
+   fx_begin();
+   fx_starts();
+   CHECK(adv(2, fx_h[2][0], 2048, 2148, 2048, NULL, NULL));
+   if (ask)
+      CHECK(snd(2, 0, 2148, 1, "q", 1));
+   CHECK(adv(2, fx_h[2][0], 2048, 3000, 2048, NULL, NULL));
+   CHECK(adv(0, fx_h[0][0], 2048, 3000, 2900, &out[0], NULL));
+   CHECK(adv(1, fx_h[1][0], 2048, 2149, 2149, NULL, NULL));
+   if (ask)
+   {
+      CHECK(rcv(1, 0));
+      CHECK(fx_blocked(2, fx_h[2][0], 2048, 3000, 2900, 2149, 1));
+      CHECK(adv(2, fx_h[2][0], 2048, 3000, 2149, &g, NULL) && g == 2149);
+   }
+   CHECK(adv(0, fx_h[0][0], 2048, 3000, 2950, &out[1], NULL));
+   if (ask)
+   {
+      CHECK(snd(1, 0, 2048, 2, "a", 1));
+      CHECK(link_bus_journal(fx_bus, j, 2) == 2 && j[1].landing >= g);
+   }
+   CHECK(adv(0, fx_h[0][0], 2048, 3000, 3000, &out[2], NULL));
+   fx_free();
+}
+
+static void reply_only_join_answer_lands_after_grant(void)
+{
+   uint64_t out[2][3];
+   fx_join_ask(false, out[0]);
+   fx_join_ask(true, out[1]);
+   CHECK(out[0][0] == 2900 && out[0][1] == 2950 && out[0][2] == 3000);
+   CHECK(!memcmp(out[0], out[1], sizeof(out[0])));
+}
+
 static const struct
 {
    const char *name;
@@ -5583,7 +5903,18 @@ static const struct
    { "reply_only_bound_never_below_promise", reply_only_bound_never_below_promise },
    { "reply_only_bound_per_sender",          reply_only_bound_per_sender },
    { "reply_only_unanswered_bounds_as_today", reply_only_unanswered_bounds_as_today },
-   { "reply_only_answer_never_lands_below_grant", reply_only_answer_never_lands_below_grant }
+   { "reply_only_answer_never_lands_below_grant", reply_only_answer_never_lands_below_grant },
+   { "reply_only_forgets_peer_that_left",    reply_only_forgets_peer_that_left },
+   { "reply_only_forgotten_message_marks_nothing", reply_only_forgotten_message_marks_nothing },
+   { "reply_only_forgets_peer_that_flipped", reply_only_forgets_peer_that_flipped },
+   { "reply_only_flip_keeps_new_question",   reply_only_flip_keeps_new_question },
+   { "reply_only_flip_forgets_queued_question", reply_only_flip_forgets_queued_question },
+   { "reply_only_detach_forgets_all",        reply_only_detach_forgets_all },
+   { "reply_only_detach_in_frame_reattach",  reply_only_detach_in_frame_reattach },
+   { "reply_only_leave_forgets_unseen_asker", reply_only_leave_forgets_unseen_asker },
+   { "reply_only_renumber_keeps_set",        reply_only_renumber_keeps_set },
+   { "reply_only_held_holds_nobody",         reply_only_held_holds_nobody },
+   { "reply_only_join_answer_lands_after_grant", reply_only_join_answer_lands_after_grant }
 };
 
 int main(void)

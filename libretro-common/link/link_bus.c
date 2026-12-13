@@ -79,7 +79,8 @@
 #define LINK_BUS_FNV_PRIME     ((((uint64_t)0x100UL) << 32) | 0x1B3UL)
 /* Which of a reply-only port's unanswered messages link_bus_first_asked takes */
 #define LINK_BUS_ASKED_HANDED   1
-#define LINK_BUS_ASKED_UNHANDED 2
+#define LINK_BUS_ASKED_UNHANDED 2 /* and not flipped */
+#define LINK_BUS_ASKED_FLIPPED  4 /* unhanded, asked before its sender was off and on again */
 
 enum link_bus_repair
 {
@@ -143,6 +144,7 @@ struct link_bus_entry /* one receiver's copy of a message */
    unsigned char state;
    bool seen;            /* receivable at its port's last grant */
    bool asked;           /* its receiver has an unhanded entry for it */
+   bool flipped;         /* that entry is flipped */
 };
 
 struct link_bus_asked /* a message a reply-only port has not answered */
@@ -150,6 +152,7 @@ struct link_bus_asked /* a message a reply-only port has not answered */
    const struct retro_link_port *from;
    uint64_t at, rate;    /* its stamp's instant, as ticks of rate */
    bool handed;          /* its core has been handed it */
+   bool flipped;         /* asked before its sender was off and on again */
 };
 
 struct link_bus_link
@@ -830,10 +833,11 @@ static void link_bus_ask(struct retro_link_port *q, const struct retro_link_port
       uint64_t at, uint64_t rate)
 {
    struct link_bus_asked *a = &q->asked[q->asked_len++];
-   a->from   = from;
-   a->at     = at;
-   a->rate   = rate;
-   a->handed = false;
+   a->from    = from;
+   a->at      = at;
+   a->rate    = rate;
+   a->handed  = false;
+   a->flipped = false;
 }
 
 /* Of q's messages from "from" that want names, the one stamped earliest,
@@ -846,8 +850,9 @@ static bool link_bus_first_asked(const struct retro_link_port *q,
    for (i = 0; i < q->asked_len; i++)
    {
       const struct link_bus_asked *a = &q->asked[i];
-      if (     a->from != from
-            || !(want & (a->handed ? LINK_BUS_ASKED_HANDED : LINK_BUS_ASKED_UNHANDED)))
+      unsigned kind                  = a->handed ? LINK_BUS_ASKED_HANDED
+         : a->flipped ? LINK_BUS_ASKED_FLIPPED : LINK_BUS_ASKED_UNHANDED;
+      if (a->from != from || !(want & kind))
          continue;
       if (!found || link_bus_instant_before(a->at, a->rate,
                q->asked[*which].at, q->asked[*which].rate))
@@ -866,15 +871,55 @@ static void link_bus_unask(struct retro_link_port *q, unsigned which)
 }
 
 /* p's core is handed e. The queue hands out by landing, so the earliest
- * unhanded message from e's sender is e or one that lands on e's tick */
+ * unhanded message of e's kind from e's sender is e or one that lands on
+ * e's tick */
 static void link_bus_hand(struct retro_link_port *p, struct link_bus_entry *e)
 {
    unsigned which;
+   unsigned want = e->flipped ? LINK_BUS_ASKED_FLIPPED : LINK_BUS_ASKED_UNHANDED;
    if (!e->asked)
       return;
-   e->asked = false;
-   if (link_bus_first_asked(p, e->msg->from, LINK_BUS_ASKED_UNHANDED, &which))
+   e->asked   = false;
+   e->flipped = false;
+   if (link_bus_first_asked(p, e->msg->from, want, &which))
       p->asked[which].handed = true;
+}
+
+/* q forgets what it owes "from", or everyone for NULL; with flipped, only
+ * what was asked before "from" was off and on again. A message of theirs
+ * still queued marks nothing when handed. */
+static void link_bus_forget(struct retro_link_port *q,
+      const struct retro_link_port *from, bool flipped)
+{
+   struct link_bus_entry *e;
+   unsigned i, kept = 0;
+   for (i = 0; i < q->asked_len; i++)
+      if ((from && q->asked[i].from != from) || (flipped && !q->asked[i].flipped))
+         q->asked[kept++] = q->asked[i];
+   q->asked_len = kept;
+   for (e = q->queue; e; e = e->next)
+      if ((!from || e->msg->from == from) && (!flipped || e->flipped))
+         e->asked = e->flipped = false;
+   for (e = q->waiting; e; e = e->next)
+      if ((!from || e->msg->from == from) && (!flipped || e->flipped))
+         e->asked = e->flipped = false;
+}
+
+/* "from" is off and on again while q still sees it: what it has asked q
+ * so far is forgotten at q's edge, where q sees that */
+static void link_bus_flip(struct retro_link_port *q, const struct retro_link_port *from)
+{
+   struct link_bus_entry *e;
+   unsigned i;
+   for (i = 0; i < q->asked_len; i++)
+      if (q->asked[i].from == from)
+         q->asked[i].flipped = true;
+   for (e = q->queue; e; e = e->next)
+      if (e->asked && e->msg->from == from)
+         e->flipped = true;
+   for (e = q->waiting; e; e = e->next)
+      if (e->asked && e->msg->from == from)
+         e->flipped = true;
 }
 
 /* The next port a send from p to "to" reaches, or NULL, walking the
@@ -918,7 +963,7 @@ static void link_bus_retire(link_bus_t *b, struct link_bus_entry *e)
    link_bus_give(&b->pools[LINK_BUS_POOL_ENTRY], e);
 }
 
-/* Drops every message queued for p */
+/* Drops every message queued for p, and all it owes */
 static void link_bus_drop(link_bus_t *b, struct retro_link_port *p)
 {
    struct link_bus_entry *e, *next;
@@ -936,6 +981,7 @@ static void link_bus_drop(link_bus_t *b, struct retro_link_port *p)
    p->queue_tail   = NULL;
    p->waiting      = NULL;
    p->waiting_tail = NULL;
+   link_bus_forget(p, NULL, false);
 }
 
 /* p's anchor has become known: the messages waiting for it land */
@@ -1067,7 +1113,8 @@ static uint64_t link_bus_bound(const struct retro_link_port *p,
       if (link_bus_replies(q))
       {
          unsigned which;
-         if (!link_bus_first_asked(q, p, LINK_BUS_ASKED_HANDED | LINK_BUS_ASKED_UNHANDED, &which))
+         if (!link_bus_first_asked(q, p, LINK_BUS_ASKED_HANDED | LINK_BUS_ASKED_UNHANDED
+                  | LINK_BUS_ASKED_FLIPPED, &which))
             continue;
          if (link_bus_instant_before(at, rate, q->asked[which].at, q->asked[which].rate))
          {
@@ -1514,6 +1561,12 @@ static void link_bus_came_on(const link_bus_t *b, struct retro_link_port *r,
    }
    link_bus_on(link_bus_link(r, m), j, rate, !ka, hold);
    link_bus_on(link_bus_link(m, r), j, rate, !kc, hold);
+   /* Back while still in view: what was asked before is forgotten at the
+    * asked port's edge, what is asked from now on is owed */
+   if (!hold && (link_bus_link(r, m)->flags & LINK_BUS_LINK_FLIPPED))
+      link_bus_flip(r, m);
+   if (!hold && (link_bus_link(m, r)->flags & LINK_BUS_LINK_FLIPPED))
+      link_bus_flip(m, r);
 }
 
 /* r and m leave one bus at t (ticks of rate): from now on they carry and
@@ -1820,6 +1873,10 @@ static void link_bus_see(link_bus_t *b, unsigned c)
          unsigned view           = link_bus_view(b, r, k);
          if (b->recs[j] == r)
             continue;
+         /* Its core is told the peer left, or was off and on again */
+         if (     (k->flags & LINK_BUS_LINK_VIEW)
+               && (!view || (k->flags & LINK_BUS_LINK_FLIPPED)))
+            link_bus_forget(r, b->recs[j], view != 0);
          k->flags = (k->flags & ~(LINK_BUS_LINK_VIEW | LINK_BUS_LINK_WAS | LINK_BUS_LINK_FLIPPED))
             | view | ((k->flags & LINK_BUS_LINK_VIEW) ? LINK_BUS_LINK_WAS : 0);
          if (view)
@@ -2219,10 +2276,11 @@ bool link_bus_send(link_bus_t *b, unsigned console, retro_link_port_t *h, uint64
          || !link_bus_reserve(b, &b->pools[LINK_BUS_POOL_ENTRY], n)
          || (b->journaling && !link_bus_journal_room(b, n)))
       return false;
+   /* A cut port owes nothing: its messages drop at its edge */
    i     = 0;
    index = 0;
    while ((q = link_bus_receiver(b, p, to, &i, &index)))
-      if (link_bus_replies(q) && !link_bus_asked_room(b, q))
+      if (link_bus_replies(q) && !q->cut && !link_bus_asked_room(b, q))
          return false;
 
    if (p->promise_valid && tick < p->promise)
@@ -2274,6 +2332,7 @@ bool link_bus_send(link_bus_t *b, unsigned console, retro_link_port_t *h, uint64
       e->seq         = b->sends;
       e->seen        = false;
       e->asked       = false;
+      e->flipped     = false;
       /* unrecorded: a generation the journal never has */
       e->journal_gen = b->journal_gen - 1;
       e->journal     = 0;
@@ -2292,7 +2351,7 @@ bool link_bus_send(link_bus_t *b, unsigned console, retro_link_port_t *h, uint64
          memset(j->head, 0, sizeof(j->head));
          memcpy(j->head, m->cell, len < sizeof(j->head) ? len : sizeof(j->head));
       }
-      if (link_bus_route(b, p, q, e, at, from_at) && link_bus_replies(q))
+      if (link_bus_route(b, p, q, e, at, from_at) && link_bus_replies(q) && !q->cut)
       {
          link_bus_ask(q, p, at, p->rate);
          e->asked = true;
@@ -3476,6 +3535,7 @@ static bool link_bus_read_entry(link_bus_t *b, struct link_bus_in *in,
       e->state       = (unsigned char)state;
       e->seen        = seen != 0;
       e->asked       = false;
+      e->flipped     = false;
       e->from_index  = index;
       e->seq         = rank;
       e->landing     = state == LINK_BUS_LANDED ? p->anchor + landed : RETRO_LINK_UNBOUNDED;
