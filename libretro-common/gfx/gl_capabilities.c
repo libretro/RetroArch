@@ -53,9 +53,30 @@ void gl_query_core_context_unset(void)
    gl_core_context = false;
 }
 
+/* One advertised extension name against the one asked for, which may
+ * be given with or without its "GL_" prefix. The whole name has to
+ * match: a substring would let "EXT_sRGB" answer for
+ * GL_EXT_sRGB_write_control, or "EXT_texture_sRGB" for
+ * GL_EXT_texture_sRGB_decode. */
+static bool gl_extension_name_matches(const char *name, size_t name_len,
+      const char *ext, size_t ext_len)
+{
+   if (     name_len == ext_len + 3
+         && name[0] == 'G' && name[1] == 'L' && name[2] == '_')
+   {
+      name     += 3;
+      name_len -= 3;
+   }
+   return name_len == ext_len && !memcmp(name, ext, ext_len);
+}
+
 bool gl_query_extension(const char *ext)
 {
-   bool ret = false;
+   size_t ext_len;
+
+   if (!ext || !*ext)
+      return false;
+   ext_len = strlen(ext);
 
    if (gl_query_core_context_in_use())
    {
@@ -65,22 +86,33 @@ bool gl_query_extension(const char *ext)
       glGetIntegerv(GL_NUM_EXTENSIONS, &exts);
       for (i = 0; i < exts; i++)
       {
-         const char *str = (const char*)glGetStringi(GL_EXTENSIONS, i);
-         if (str && strstr(str, ext))
-         {
-            ret = true;
-            break;
-         }
+         const char *name = (const char*)glGetStringi(GL_EXTENSIONS, i);
+         if (name && gl_extension_name_matches(name, strlen(name),
+                  ext, ext_len))
+            return true;
       }
 #endif
    }
    else
    {
-      const char *str = (const char*)glGetString(GL_EXTENSIONS);
-      ret = str && strstr(str, ext);
+      /* Walked in place, token by token: the driver owns the string */
+      const char *pos = (const char*)glGetString(GL_EXTENSIONS);
+      if (!pos)
+         return false;
+      while (*pos)
+      {
+         const char *end = pos;
+         while (*end && *end != ' ')
+            end++;
+         if (     end > pos
+               && gl_extension_name_matches(pos, (size_t)(end - pos),
+                  ext, ext_len))
+            return true;
+         pos = *end ? end + 1 : end;
+      }
    }
 
-   return ret;
+   return false;
 }
 
 bool gl_check_error(char **err_string)
@@ -324,7 +356,8 @@ bool gl_check_capability(enum gl_capability_enum enum_idx)
       case GL_CAPS_BGRA8888:
 #ifdef HAVE_OPENGLES
          /* There are both APPLE and EXT variants. */
-         if (gl_query_extension("BGRA8888"))
+         if (     gl_query_extension("EXT_texture_format_BGRA8888")
+               || gl_query_extension("APPLE_texture_format_BGRA8888"))
             return true;
 #else
          return true;
@@ -350,6 +383,19 @@ bool gl_check_capability(enum gl_capability_enum enum_idx)
             return true;
 #endif
          break;
+      /* S3TC carries all three; the narrower extensions only their own */
+      case GL_CAPS_TEX_BC1:
+         return gl_query_extension("EXT_texture_compression_s3tc")
+             || gl_query_extension("EXT_texture_compression_dxt1");
+      case GL_CAPS_TEX_BC2:
+         return gl_query_extension("EXT_texture_compression_s3tc")
+             || gl_query_extension("ANGLE_texture_compression_dxt3");
+      case GL_CAPS_TEX_BC3:
+         return gl_query_extension("EXT_texture_compression_s3tc")
+             || gl_query_extension("ANGLE_texture_compression_dxt5");
+      case GL_CAPS_TEX_BC7:
+         return gl_query_extension("ARB_texture_compression_bptc")
+             || gl_query_extension("EXT_texture_compression_bptc");
       case GL_CAPS_NONE:
       default:
          break;
