@@ -4842,6 +4842,8 @@ bool menu_entries_clear(file_list_t *list)
    if (menu_st->driver_ctx->list_clear)
       menu_st->driver_ctx->list_clear(list);
 
+   menu_displaylist_filebrowser_capture(list);
+
    for (i = 0; i < list->size; i++)
       file_list_free_actiondata(list, i);
 

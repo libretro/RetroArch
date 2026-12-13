@@ -219,9 +219,13 @@ typedef struct menu_filebrowser_rows
    struct string_list source;
    file_list_t list;
    struct menu_file_browser_stem *stems;
+   file_list_t *target;
+   uint8_t *cached_extensions;
    size_t stem_cap;
    size_t index;
    size_t depth;
+   size_t selection;
+   size_t cached_selection;
    char *path;
    char *exts;
    char *label;
@@ -230,6 +234,7 @@ typedef struct menu_filebrowser_rows
    unsigned type_data;
    unsigned extension_mode;
    unsigned count;
+   unsigned smb_generation;
    enum filebrowser_enums browser_type;
    bool hidden;
    bool media;
@@ -239,10 +244,13 @@ typedef struct menu_filebrowser_rows
    bool seeded;
    bool ready;
    bool extensions;
+   bool cached_preview;
 } menu_filebrowser_rows_t;
 
 static menu_filebrowser_rows_t *menu_filebrowser_rows;
 static menu_filebrowser_rows_t *menu_filebrowser_retired;
+static menu_filebrowser_rows_t *menu_filebrowser_view;
+static menu_filebrowser_rows_t *menu_filebrowser_cache;
 
 extern struct key_desc key_descriptors[RARCH_MAX_KEYS];
 
@@ -826,6 +834,7 @@ static void menu_filebrowser_rows_free(menu_filebrowser_rows_t *rows)
    free(rows->source.elems);
    file_list_deinitialize(&rows->list);
    free(rows->stems);
+   free(rows->cached_extensions);
    free(rows->path);
    free(rows->exts);
    free(rows->label);
@@ -869,6 +878,18 @@ static void menu_filebrowser_rows_reap(void)
 
 void menu_displaylist_filebrowser_deinit(void)
 {
+   if (menu_filebrowser_view)
+   {
+      menu_filebrowser_rows_free(menu_filebrowser_view);
+      menu_filebrowser_view = NULL;
+   }
+   while (menu_filebrowser_cache)
+   {
+      menu_filebrowser_rows_t *rows = menu_filebrowser_cache;
+      menu_filebrowser_cache = rows->next;
+      rows->next = menu_filebrowser_retired;
+      menu_filebrowser_retired = rows;
+   }
    menu_displaylist_filebrowser_cancel();
    while (menu_filebrowser_retired)
       menu_filebrowser_rows_reap();
@@ -916,7 +937,8 @@ bool menu_displaylist_filebrowser_busy(void)
 
 bool menu_displaylist_filebrowser_pending(void)
 {
-   return menu_filebrowser_rows && menu_filebrowser_rows->requested;
+   return menu_filebrowser_rows && (menu_filebrowser_rows->requested
+         || (menu_filebrowser_rows->cached_preview && menu_dirwalk_pending()));
 }
 
 static bool menu_filebrowser_rows_match(menu_filebrowser_rows_t *rows,
@@ -925,6 +947,9 @@ static bool menu_filebrowser_rows_match(menu_filebrowser_rows_t *rows,
       bool media, bool images, bool filter, const menu_search_terms_t *search)
 {
    return rows && string_is_equal(rows->path, path)
+#ifdef HAVE_SMBCLIENT
+      && (!rows->smb_generation || rows->smb_generation == smb_settings_generation())
+#endif
       && string_is_equal(rows->exts ? rows->exts : "", exts ? exts : "")
       && string_is_equal(rows->label, label)
       && rows->type_default == type_default && rows->type_data == type_data
@@ -933,6 +958,150 @@ static bool menu_filebrowser_rows_match(menu_filebrowser_rows_t *rows,
       && rows->browser_type == filebrowser_get_type()
       && rows->extension_mode == config_get_ptr()->uints.menu_file_browser_extension_display
       && menu_filebrowser_search_matches(&rows->search, search);
+}
+
+static bool menu_filebrowser_cache_key_equal(const menu_filebrowser_rows_t *a,
+      const menu_filebrowser_rows_t *b)
+{
+   return a->smb_generation == b->smb_generation
+      && string_is_equal(a->path, b->path)
+      && string_is_equal(a->exts ? a->exts : "", b->exts ? b->exts : "")
+      && string_is_equal(a->label, b->label)
+      && a->type_default == b->type_default && a->type_data == b->type_data
+      && a->browser_type == b->browser_type && a->extension_mode == b->extension_mode
+      && a->hidden == b->hidden && a->media == b->media
+      && a->images == b->images && a->filter == b->filter
+      && menu_filebrowser_search_matches(&a->search, &b->search);
+}
+
+static void menu_filebrowser_cache_retire(menu_filebrowser_rows_t *rows)
+{
+   rows->next = menu_filebrowser_retired;
+   menu_filebrowser_retired = rows;
+}
+
+static menu_filebrowser_rows_t *menu_filebrowser_cache_find(
+      const menu_filebrowser_rows_t *view)
+{
+   menu_filebrowser_rows_t **link = &menu_filebrowser_cache;
+   while (*link)
+   {
+      menu_filebrowser_rows_t *rows = *link;
+      if (rows->smb_generation != view->smb_generation)
+      {
+         *link = rows->next;
+         menu_filebrowser_cache_retire(rows);
+         continue;
+      }
+      if (menu_filebrowser_cache_key_equal(rows, view))
+      {
+         *link = rows->next;
+         rows->next = menu_filebrowser_cache;
+         menu_filebrowser_cache = rows;
+         return rows;
+      }
+      link = &rows->next;
+   }
+   return NULL;
+}
+
+/* The driver has released its nodes. Lend the window's owned filenames
+ * to the cache instead of duplicating them just before the UI frees them. */
+void menu_displaylist_filebrowser_capture(file_list_t *list)
+{
+   menu_filebrowser_rows_t *view = menu_filebrowser_view;
+   menu_filebrowser_rows_t **link;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   const file_list_t *stack = menu_st->entries.list
+      ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
+   size_t start, end, selected, i;
+   unsigned count = 0;
+   if (!view || view->target != list)
+      return;
+   menu_filebrowser_view = NULL;
+   /* A subsystem's extension filter belongs to its current ROM slot. */
+   if (!string_starts_with(view->path, "smb://")
+      || view->browser_type == FILEBROWSER_SELECT_FILE_SUBSYSTEM)
+   {
+      menu_filebrowser_rows_free(view);
+      return;
+   }
+#ifdef HAVE_SMBCLIENT
+   if (!view->smb_generation || view->smb_generation != smb_settings_generation())
+   {
+      menu_filebrowser_rows_free(view);
+      return;
+   }
+#endif
+   selected = view->selection;
+   if (stack && stack->size > view->depth)
+      selected = stack->list[view->depth].directory_ptr;
+   if (selected >= list->size)
+      selected = 0;
+   start = selected > MENU_FILEBROWSER_CACHE_WINDOW / 2
+      ? selected - MENU_FILEBROWSER_CACHE_WINDOW / 2 : 0;
+   if (list->size - start < MENU_FILEBROWSER_CACHE_WINDOW)
+      start = list->size > MENU_FILEBROWSER_CACHE_WINDOW
+         ? list->size - MENU_FILEBROWSER_CACHE_WINDOW : 0;
+   end = start + MENU_FILEBROWSER_CACHE_WINDOW;
+   if (end > list->size)
+      end = list->size;
+   view->source.elems = (struct string_list_elem*)calloc(
+         MENU_FILEBROWSER_CACHE_WINDOW, sizeof(*view->source.elems));
+   view->cached_extensions = (uint8_t*)calloc(MENU_FILEBROWSER_CACHE_WINDOW, 1);
+   if (!view->source.elems || !view->cached_extensions)
+   {
+      menu_filebrowser_rows_free(view);
+      return;
+   }
+   view->source.cap = MENU_FILEBROWSER_CACHE_WINDOW;
+   view->cached_selection = (size_t)-1;
+   for (i = start; i < end; i++)
+   {
+      struct item_file *item = &list->list[i];
+      menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)item->actiondata;
+      struct string_list_elem *elem;
+      if (!item->path || !*item->path || !cbs
+            || item->type == FILE_TYPE_PARENT_DIRECTORY
+            || item->type == FILE_TYPE_USE_DIRECTORY
+            || item->type == FILE_TYPE_SCAN_DIRECTORY
+            || item->type == FILE_TYPE_MANUAL_SCAN_DIRECTORY
+#ifdef HAVE_VULKAN_CUSTOM_DRIVER
+            || item->type == FILE_TYPE_VULKAN_DRIVER_SYSTEM
+#endif
+            || item->type == MENU_SETTING_NO_ITEM)
+         continue;
+      elem = &view->source.elems[view->source.size];
+      elem->attr.i = item->type == FILE_TYPE_DIRECTORY ? RARCH_DIRECTORY
+         : item->type == FILE_TYPE_CARCHIVE ? RARCH_COMPRESSED_ARCHIVE
+         : item->type == FILE_TYPE_IN_CARCHIVE ? RARCH_COMPRESSED_FILE_IN_ARCHIVE
+         : RARCH_PLAIN_FILE;
+      if (i == selected)
+         view->cached_selection = view->source.size;
+      view->cached_extensions[view->source.size++] = cbs->file_extension_state;
+      elem->data = item->path;
+      item->path = NULL;
+   }
+   view->target = NULL;
+   /* Replace an older snapshot of this view and evict least-recent views. */
+   link = &menu_filebrowser_cache;
+   while (*link)
+   {
+      menu_filebrowser_rows_t *rows = *link;
+      if (menu_filebrowser_cache_key_equal(rows, view)
+            || count >= MENU_FILEBROWSER_CACHE_FOLDERS - 1)
+      {
+         *link = rows->next;
+         menu_filebrowser_cache_retire(rows);
+      }
+      else
+      {
+         count++;
+         link = &rows->next;
+      }
+   }
+   view->next = menu_filebrowser_cache;
+   menu_filebrowser_cache = view;
 }
 
 static void menu_filebrowser_rows_remember(const char *path, const char *exts,
@@ -947,6 +1116,11 @@ static void menu_filebrowser_rows_remember(const char *path, const char *exts,
    if (menu_filebrowser_rows_match(menu_filebrowser_rows, path, exts, label,
             type_default, type_data, hidden, media, images, filter, search))
       return;
+#ifdef HAVE_SMBCLIENT
+   if (menu_filebrowser_rows && menu_filebrowser_rows->smb_generation
+         && menu_filebrowser_rows->smb_generation != smb_settings_generation())
+      menu_dirwalk_cancel();
+#endif
    menu_displaylist_filebrowser_cancel();
    if (!path)
       return;
@@ -968,6 +1142,10 @@ static void menu_filebrowser_rows_remember(const char *path, const char *exts,
    rows->type_data = type_data;
    rows->browser_type = filebrowser_get_type();
    rows->extension_mode = config_get_ptr()->uints.menu_file_browser_extension_display;
+#ifdef HAVE_SMBCLIENT
+   if (string_starts_with(path, "smb://"))
+      rows->smb_generation = smb_settings_generation();
+#endif
    rows->hidden = hidden;
    rows->media = media;
    rows->images = images;
@@ -1062,6 +1240,8 @@ static int filebrowser_parse(
    bool ret                                     = false;
    bool walk_deferred                           = false;
    bool walk_preview                            = false;
+   bool cache_failed                            = false;
+   menu_filebrowser_rows_t *cached               = NULL;
    bool list_presorted                          = false;
    struct string_list *walk_list                = NULL;
    enum menu_dirwalk_status walk_status         = MENU_DIRWALK_FAILED;
@@ -1097,9 +1277,19 @@ static int filebrowser_parse(
          *info_list = rows->list;
          memset(&rows->list, 0, sizeof(rows->list));
          menu_filebrowser_rows = NULL;
-         menu_filebrowser_rows_free(rows);
+         if (menu_filebrowser_view)
+            menu_filebrowser_rows_free(menu_filebrowser_view);
+         rows->target = info_list;
+         rows->selection = menu_state_get_ptr()->selection_ptr;
+         rows->requested = rows->seeded = rows->ready = rows->cached_preview = false;
+         menu_filebrowser_view = rows;
          return count;
       }
+      if (path && string_starts_with(path, "smb://"))
+         menu_filebrowser_rows_remember(path, exts, label, type_default, type_data,
+               show_hidden_files, builtin_mediaplayer_enable,
+               builtin_imageviewer_enable, filter_ext, search_terms);
+      rows = menu_filebrowser_rows;
       /* Staging is set up only for a walk that outlives the I/O
        * window; a stale one for another view is dropped here. */
       if (rows && !menu_filebrowser_rows_match(rows, path, exts, label,
@@ -1223,6 +1413,17 @@ static int filebrowser_parse(
          menu_filebrowser_rows_remember(path, exts, label, type_default,
                type_data, show_hidden_files, builtin_mediaplayer_enable,
                builtin_imageviewer_enable, filter_ext, search_terms);
+      if (path && string_starts_with(path, "smb://")
+            && walk_status != MENU_DIRWALK_DONE && menu_filebrowser_rows
+            && info_list != &menu_filebrowser_rows->list
+            && (cached = menu_filebrowser_cache_find(menu_filebrowser_rows)))
+      {
+         str_list = cached->source;
+         list_presorted = walk_preview = ret = true;
+         walk_deferred = false;
+         cache_failed = walk_status == MENU_DIRWALK_FAILED;
+         menu_filebrowser_rows->cached_preview = true;
+      }
    }
 
    switch (filebrowser_type)
@@ -1326,13 +1527,19 @@ static int filebrowser_parse(
                str_list.elems[i].attr.i, type_default, type, filebrowser_type,
                path_is_compressed, builtin_mediaplayer_enable,
                builtin_imageviewer_enable, search_terms) > 0)
+      {
          count++;
+         if (cached)
+            ((menu_file_list_cbs_t*)info_list->list[info_list->size - 1].actiondata)
+               ->file_extension_state = cached->cached_extensions[i];
+      }
 
    if (!walk_preview)
       dir_list_deinitialize(&str_list);
    else
    {
-      menu_entries_append(info_list, msg_hash_to_str(MSG_LOADING), "",
+      menu_entries_append(info_list, msg_hash_to_str(cache_failed
+               ? MENU_ENUM_LABEL_VALUE_DIRECTORY_NOT_FOUND : MSG_LOADING), "",
             MSG_UNKNOWN, MENU_SETTING_NO_ITEM, 0, 0, NULL);
       count++;
    }
@@ -1341,7 +1548,7 @@ static int filebrowser_parse(
     * overlays, configs, fonts, playlists...) keep full names,
     * since there the extension is what tells the files apart.
     * Duplicate hints apply only to entries in the filtered view. */
-   if (      settings
+   if (      settings && !cached
          && (   type == DISPLAYLIST_DEFAULT
              || type == DISPLAYLIST_CORES_DETECTED)
          && filebrowser_type != FILEBROWSER_SELECT_OVERLAY
@@ -1399,12 +1606,43 @@ end:
    if (type == DISPLAYLIST_VULKAN_DRIVERS)
       filebrowser_prepend_vulkan_driver_system(info_list);
 #endif
+   if (cached && cached->cached_selection < cached->source.size)
+   {
+      struct menu_state *menu_st = menu_state_get_ptr();
+      const char *selected = cached->source.elems[cached->cached_selection].data;
+      for (i = 0; i < info_list->size; i++)
+         if (string_is_equal(info_list->list[i].path, selected))
+         {
+            menu_st->selection_ptr = i;
+            if (menu_st->driver_ctx->navigation_set)
+               menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
+            break;
+         }
+   }
+   if (ret && !walk_preview && !walk_deferred && walk_status == MENU_DIRWALK_DONE
+         && menu_filebrowser_rows)
+   {
+      if (menu_filebrowser_view)
+         menu_filebrowser_rows_free(menu_filebrowser_view);
+      menu_filebrowser_view = menu_filebrowser_rows;
+      menu_filebrowser_rows = NULL;
+      menu_filebrowser_view->target = info_list;
+      menu_filebrowser_view->selection = menu_state_get_ptr()->selection_ptr;
+      menu_filebrowser_view->cached_preview = false;
+   }
    return count;
 }
 
 void menu_displaylist_filebrowser_poll(void)
 {
    menu_filebrowser_rows_t *rows;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   const file_list_t *stack = menu_st->entries.list
+      ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
+   if (menu_filebrowser_view && stack && stack->size
+         && stack->size == menu_filebrowser_view->depth
+         && string_is_equal(stack->list[stack->size - 1].path, menu_filebrowser_view->path))
+      menu_filebrowser_view->selection = menu_st->selection_ptr;
    menu_filebrowser_rows_reap();
    if (!menu_filebrowser_rows_current())
       return;

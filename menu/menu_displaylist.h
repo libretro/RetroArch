@@ -442,11 +442,15 @@ enum filebrowser_enums filebrowser_get_type(void);
 
 /* Main-thread SMB row construction, while the initial view stays usable. */
 #define MENU_FILEBROWSER_ROW_BATCH 512
+#define MENU_FILEBROWSER_CACHE_WINDOW 256
+#define MENU_FILEBROWSER_CACHE_FOLDERS 4
 void menu_displaylist_filebrowser_poll(void);
 bool menu_displaylist_filebrowser_busy(void);
 bool menu_displaylist_filebrowser_pending(void);
 void menu_displaylist_filebrowser_cancel(void);
 void menu_displaylist_filebrowser_deinit(void);
+/* Called after the driver releases row nodes, before row strings are freed. */
+void menu_displaylist_filebrowser_capture(file_list_t *list);
 
 #ifdef HAVE_SMBCLIENT
 /* Writes smb://<server>[/<share>][/<subdir>] into 's', returning false when

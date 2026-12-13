@@ -24,10 +24,15 @@ static retro_atomic_int_t preview_fixture_closed;
 static retro_atomic_int_t preview_fixture_timeout;
 static struct retro_vfs_interface preview_fixture_vfs;
 static bool preview_fixture_duplicate_names;
+static bool preview_fixture_nested;
+static bool preview_fixture_pause_open;
+static bool preview_fixture_fail_open;
+static bool preview_fixture_changed;
 static struct
 {
    unsigned pos;
    char name[64];
+   bool child;
 } preview_fixture_dir;
 
 static bool preview_fixture_wait(retro_atomic_int_t *flag)
@@ -50,8 +55,25 @@ static struct retro_vfs_dir_handle *RETRO_CALLCONV preview_fixture_open(
       const char *path, bool hidden)
 {
    (void)hidden;
-   if (strcmp(path, PREVIEW_FIXTURE_PATH)) return NULL;
+   if (strcmp(path, PREVIEW_FIXTURE_PATH)
+         && (!preview_fixture_nested
+            || strncmp(path, PREVIEW_FIXTURE_PATH "/", sizeof(PREVIEW_FIXTURE_PATH))))
+      return NULL;
+   if (preview_fixture_pause_open)
+   {
+      preview_fixture_pause_open = false;
+      retro_atomic_store_release_int(&preview_fixture_blocked, 1);
+      retro_eventcount_notify(&preview_fixture_event);
+      if (!preview_fixture_wait(&preview_fixture_release))
+      {
+         retro_atomic_store_release_int(&preview_fixture_timeout, 1);
+         return NULL;
+      }
+   }
+   if (preview_fixture_fail_open)
+      return NULL;
    preview_fixture_dir.pos = 0;
+   preview_fixture_dir.child = strcmp(path, PREVIEW_FIXTURE_PATH) != 0;
    return (struct retro_vfs_dir_handle*)&preview_fixture_dir;
 }
 
@@ -69,9 +91,15 @@ static bool RETRO_CALLCONV preview_fixture_read(struct retro_vfs_dir_handle *dir
          return false;
       }
    }
-   if (pos >= PREVIEW_FIXTURE_COUNT) return false;
+   if (pos >= (preview_fixture_dir.child ? 4 : PREVIEW_FIXTURE_COUNT)) return false;
    snprintf(preview_fixture_dir.name, sizeof(preview_fixture_dir.name),
          "%c_%04u.rom", pos < 256 ? 'z' : 'a', pos);
+   if (preview_fixture_dir.child)
+      snprintf(preview_fixture_dir.name, sizeof(preview_fixture_dir.name),
+            "child_%04u.rom", pos);
+   if (preview_fixture_changed && !preview_fixture_dir.child
+         && pos == PREVIEW_FIXTURE_COUNT - 1)
+      strcpy(preview_fixture_dir.name, "fresh.rom");
    if (preview_fixture_duplicate_names && pos >= PREVIEW_FIXTURE_COUNT - 2)
       snprintf(preview_fixture_dir.name, sizeof(preview_fixture_dir.name),
             "a_same.%s", pos == PREVIEW_FIXTURE_COUNT - 2 ? "rom" : "bin");
@@ -88,7 +116,8 @@ static const char *RETRO_CALLCONV preview_fixture_name(struct retro_vfs_dir_hand
 static bool RETRO_CALLCONV preview_fixture_is_dir(struct retro_vfs_dir_handle *dir)
 {
    (void)dir;
-   return false;
+   return preview_fixture_nested && !preview_fixture_dir.child
+      && preview_fixture_dir.pos <= PREVIEW_FIXTURE_COUNT / 2;
 }
 
 static int RETRO_CALLCONV preview_fixture_close(struct retro_vfs_dir_handle *dir)
@@ -104,6 +133,8 @@ static bool preview_fixture_start(void)
    struct retro_vfs_interface_info info;
    memset(&preview_fixture_vfs, 0, sizeof(preview_fixture_vfs));
    preview_fixture_duplicate_names = false;
+   preview_fixture_nested = preview_fixture_pause_open = false;
+   preview_fixture_fail_open = preview_fixture_changed = false;
    retro_atomic_store_release_int(&preview_fixture_blocked, 0);
    retro_atomic_store_release_int(&preview_fixture_release, 0);
    retro_atomic_store_release_int(&preview_fixture_closed, 0);

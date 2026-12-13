@@ -702,6 +702,15 @@ bool smb_init_cfg(const struct smb_settings *new_cfg)
    return true;
 }
 
+unsigned smb_settings_generation(void)
+{
+   vfs_cfg_hdr_t *h;
+   const struct smb_cfg_snap *snap = smb_cfg_enter(&h);
+   unsigned gen = snap ? (unsigned)snap->gen : 0;
+   smb_cfg_leave(h);
+   return gen;
+}
+
 /* No use is taken, as giving one back can close a retired pool's
  * connections; an entry rebuilt meanwhile gives at worst a stale code. */
 enum smb_failure smb_url_failure(const char *url)
