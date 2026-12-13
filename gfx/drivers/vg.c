@@ -16,6 +16,7 @@
  */
 
 #include <math.h>
+#include <string/stdstring.h>
 #include <string.h>
 
 #include <VG/openvg.h>
@@ -107,8 +108,8 @@ static void vg_set_nonblock_state(void *data, bool state,
 
 static INLINE bool vg_query_extension(const char *ext)
 {
-   const char *str = (const char*)vgGetString(VG_EXTENSIONS);
-   bool ret = str && strstr(str, ext);
+   bool ret = string_has_token(
+         (const char*)vgGetString(VG_EXTENSIONS), ' ', ext);
    RARCH_LOG("[VG] Querying VG extension: %s => %s.\n",
          ext, ret ? "exists" : "doesn't exist");
 
@@ -251,7 +252,7 @@ static void *vg_init(const video_info_t *video)
    if (video->font_enable)
       vg_font_init(vg, *path_font ? path_font : NULL, video_font_size);
 
-   if (vg_query_extension("KHR_EGL_image")
+   if (vg_query_extension("VG_KHR_EGL_image")
          && vg->ctx_driver->image_buffer_init
          && vg->ctx_driver->image_buffer_init(vg->ctx_data, (void*)video))
    {

@@ -178,7 +178,7 @@ static bool gl_xr_egl_init(gl_android_openxr_t *xr)
 
    ext = eglQueryString(xr->egl_display, EGL_EXTENSIONS);
 
-   if (ext && strstr(ext, "EGL_KHR_surfaceless_context"))
+   if (string_has_token(ext, ' ', "EGL_KHR_surfaceless_context"))
       RARCH_DBG("[XR] EGL_KHR_surfaceless_context supported\n");
    else
       RARCH_WARN("[XR] EGL_KHR_surfaceless_context NOT supported\n");

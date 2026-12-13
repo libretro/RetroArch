@@ -18,6 +18,7 @@
 #endif
 
 #include <stdlib.h>
+#include <string/stdstring.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -381,8 +382,8 @@ void egl_destroy(egl_ctx_data_t *egl)
 
 static bool egl_display_has_extension(EGLDisplay dpy, const char *ext)
 {
-   const char *exts = _egl_query_string(dpy, EGL_EXTENSIONS);
-   return exts && strstr(exts, ext);
+   return string_has_token(_egl_query_string(dpy, EGL_EXTENSIONS),
+         ' ', ext);
 }
 
 #ifndef __EMSCRIPTEN__
@@ -1098,8 +1099,8 @@ bool egl_choose_scrgb_config(egl_ctx_data_t *egl, bool apply)
     * way to present it opaque, what the frame leaves undrawn shows
     * whatever is behind the window. */
    if (     !exts
-         || !strstr(exts, "EGL_EXT_pixel_format_float")
-         || !strstr(exts, "EGL_EXT_present_opaque"))
+         || !string_has_token(exts, ' ', "EGL_EXT_pixel_format_float")
+         || !string_has_token(exts, ' ', "EGL_EXT_present_opaque"))
       return false;
    if (     !_egl_choose_config(egl->dpy, attribs, &config, 1, &n)
          || n < 1)
@@ -1158,11 +1159,11 @@ struct string_list *egl_gpu_list_new(void)
       const char *file = NULL;
 
       /* A software rasteriser is not a GPU to choose */
-      if (exts && strstr(exts, "EGL_MESA_device_software"))
+      if (string_has_token(exts, ' ', "EGL_MESA_device_software"))
          continue;
 
       label[0] = '\0';
-      if (exts && strstr(exts, "EGL_EXT_device_query_name"))
+      if (string_has_token(exts, ' ', "EGL_EXT_device_query_name"))
       {
          const char *vendor   = qstr(found[i], EGL_VENDOR);
          const char *renderer = qstr(found[i], EGL_RENDERER_EXT);
@@ -1175,7 +1176,7 @@ struct string_list *egl_gpu_list_new(void)
                vendor && renderer ? " " : "",
                renderer ? renderer : "");
       }
-      if (exts && strstr(exts, "EGL_EXT_device_drm"))
+      if (string_has_token(exts, ' ', "EGL_EXT_device_drm"))
          file = qstr(found[i], EGL_DRM_DEVICE_FILE_EXT);
       if (file)
       {

@@ -16,6 +16,7 @@
  */
 
 #include <stdint.h>
+#include <string/stdstring.h>
 #include <signal.h>
 #include <unistd.h>
 
@@ -80,8 +81,8 @@ static enum gfx_ctx_api vc_api = GFX_CTX_NONE;
 
 static INLINE bool gfx_ctx_vc_egl_query_extension(vc_ctx_data_t *vc, const char *ext)
 {
-   const char *str = (const char*)eglQueryString(vc->egl.dpy, EGL_EXTENSIONS);
-   bool        ret = str && strstr(str, ext);
+   bool ret = string_has_token(
+         (const char*)eglQueryString(vc->egl.dpy, EGL_EXTENSIONS), ' ', ext);
    RARCH_LOG("[VC/EGL] Querying EGL extension: %s => %s.\n",
          ext, ret ? "exists" : "doesn't exist");
 
@@ -518,7 +519,8 @@ static bool gfx_ctx_vc_image_buffer_init(void *data,
 
    if (     !vc->peglCreateImageKHR
          || !vc->peglDestroyImageKHR
-         || !gfx_ctx_vc_egl_query_extension(vc, "KHR_image")
+         || !(   gfx_ctx_vc_egl_query_extension(vc, "EGL_KHR_image_base")
+              || gfx_ctx_vc_egl_query_extension(vc, "EGL_KHR_image"))
       )
       return false;
 

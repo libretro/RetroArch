@@ -208,20 +208,7 @@ static gfx_ctx_proc_t gfx_ctx_wgl_get_proc_address(const char *symbol)
 #if (defined(HAVE_OPENGL) || defined(HAVE_OPENGL1) || defined(HAVE_OPENGL_CORE)) && !defined(HAVE_OPENGLES)
 static bool wgl_has_extension(const char *ext, const char *exts)
 {
-   size_t _len;
-   if (!exts || !ext || *ext == '\0' || strchr(ext, ' '))
-      return false;
-   _len = strlen(ext);
-   {
-      const char *start;
-      for (start = exts; (start = strstr(start, ext)); start += _len)
-      {
-         if (   (start       == exts || start[-1]   == ' ')
-             && (start[_len] == ' '  || start[_len] == '\0'))
-            return true;
-      }
-   }
-   return false;
+   return string_has_token(exts, ' ', ext);
 }
 
 void create_gl_context(HWND hwnd, bool *quit)

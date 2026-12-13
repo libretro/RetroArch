@@ -4272,9 +4272,11 @@ static int win32_try_scrgb_pixel_format(HDC target_hdc)
                   ? get_exts(dummy_dc) : NULL;
 
             if (     choose_fmt && exts
-                  && strstr(exts, "WGL_ARB_pixel_format")
-                  && (   strstr(exts, "WGL_ARB_pixel_format_float")
-                      || strstr(exts, "WGL_ATI_pixel_format_float")))
+                  && string_has_token(exts, ' ', "WGL_ARB_pixel_format")
+                  && (   string_has_token(exts, ' ',
+                           "WGL_ARB_pixel_format_float")
+                      || string_has_token(exts, ' ',
+                           "WGL_ATI_pixel_format_float")))
             {
                int  fmt      = 0;
                UINT num_fmts = 0;
@@ -4300,7 +4302,7 @@ static int win32_try_scrgb_pixel_format(HDC target_hdc)
                 * this cannot change behavior on conforming drivers --
                 * and it is only passed when advertised, since unknown
                 * attributes can fail the choose call on others. */
-               if (strstr(exts, "WGL_EXT_colorspace"))
+               if (string_has_token(exts, ' ', "WGL_EXT_colorspace"))
                {
                   attribs[n++] = WGL_COLORSPACE_EXT;
                   attribs[n++] = WGL_COLORSPACE_LINEAR_EXT;

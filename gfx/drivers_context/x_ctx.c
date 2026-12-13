@@ -111,39 +111,12 @@ static PFNGLXCREATECONTEXTATTRIBSARBPROC glx_create_context_attribs;
 
 static int GLXExtensionSupported(Display *dpy, const char *ext)
 {
-   size_t _len;
-   const char *ext_string;
-   const char *client_extensions;
-   const char *pos;
-
-   if (!ext || *ext == '\0')
-      return 0;
-
-   _len              = strlen(ext);
-   ext_string        = glXQueryExtensionsString(dpy, DefaultScreen(dpy));
-   client_extensions = glXGetClientString(dpy, GLX_EXTENSIONS);
-
-   if (ext_string)
-   {
-      pos = strstr(ext_string, ext);
-      if (      pos
-            && (pos       == ext_string || pos[-1]   == ' ')
-            && (pos[_len] == ' '        || pos[_len] == '\0')
-         )
-         return 1;
-   }
-
-   if (client_extensions)
-   {
-      pos = strstr(client_extensions, ext);
-      if (      pos
-            && (pos       == client_extensions || pos[-1]   == ' ')
-            && (pos[_len] == ' '               || pos[_len] == '\0')
-         )
-         return 1;
-   }
-
-   return 0;
+   /* Every occurrence is tried: a longer extension listed first that
+    * starts with @ext used to hide @ext itself */
+   return    string_has_token(glXQueryExtensionsString(dpy,
+                  DefaultScreen(dpy)), ' ', ext)
+          || string_has_token(glXGetClientString(dpy, GLX_EXTENSIONS),
+                  ' ', ext);
 }
 
 static int x_log_error_handler(Display *dpy, XErrorEvent *event)
@@ -1226,7 +1199,7 @@ static bool gfx_ctx_x_bind_api(void *data, enum gfx_ctx_api api,
          {
             Display     *dpy = XOpenDisplay(NULL);
             const char *exts = glXQueryExtensionsString(dpy, DefaultScreen(dpy));
-            bool ret         = exts && strstr(exts,
+            bool ret         = string_has_token(exts, ' ',
                   "GLX_EXT_create_context_es2_profile");
             XCloseDisplay(dpy);
             if (ret && g_major < 3)

@@ -83,7 +83,6 @@ static bool gl2_core_context_is_mains(gl2_t *gl);
 #endif
 
 #ifdef GL_DEBUG
-#include <lists/string_list.h>
 
 #if defined(HAVE_OPENGLES2) || defined(HAVE_OPENGLES3) || defined(HAVE_OPENGLES_3_1) || defined(HAVE_OPENGLES_3_2)
 #define HAVE_GL_DEBUG_ES
@@ -8846,17 +8845,14 @@ static bool gl2_resolve_extensions(gl2_t *gl, const char *context_ident, const v
    {
       const char *ext = (const char*)glGetString(GL_EXTENSIONS);
 
-      if (ext)
+      /* Logged a token at a time from the driver's own string */
+      while (ext && *ext)
       {
-         size_t i;
-         struct string_list  list = {0};
-
-         string_list_initialize(&list);
-         string_split_noalloc(&list, ext, " ");
-
-         for (i = 0; i < list.size; i++)
-            RARCH_LOG("\t%s\n", list.elems[i].data);
-         string_list_deinitialize(&list);
+         const char *ext_end = strchr(ext, ' ');
+         size_t      ext_len = ext_end ? (size_t)(ext_end - ext) : strlen(ext);
+         if (ext_len)
+            RARCH_LOG("\t%.*s\n", (int)ext_len, ext);
+         ext = ext_end ? ext_end + 1 : NULL;
       }
    }
 #endif
