@@ -206,11 +206,14 @@ void input_openxr_slot_connected(unsigned slot, const char *provider)
 void input_openxr_reannounce(void) { }
 #endif
 
-/* Slot n holds t_buttons[n] and pushes axis t_axis_held[n] all the
- * way; every slot's profile has the RetroPad's ids as its buttons and
+/* Slot n holds t_buttons[n] and pushes axis t_axis_held[n] by
+ * t_axis_pull[n] (all the way unless a test says); every slot's profile has the RetroPad's ids as its buttons and
  * L2 and R2 as axes 4 and 5, unless a test gives it another. */
 static uint32_t t_buttons[MAX_USERS];
 static uint32_t t_axis_held[MAX_USERS];
+static int16_t  t_axis_pull[MAX_USERS];
+/* the reads of each slot's held axis */
+static unsigned t_axis_reads[MAX_USERS];
 /* the button reads of each slot, apart from its RetroPad's */
 static unsigned t_button_reads[MAX_USERS];
 static unsigned t_rumbled[MAX_USERS];
@@ -253,8 +256,11 @@ static int16_t t_state(rarch_joypad_info_t *joypad_info,
 }
 static int16_t t_axis(unsigned port, uint32_t joyaxis)
 {
-   return (port < MAX_USERS && joyaxis != AXIS_NONE
-         && t_axis_held[port] == joyaxis) ? 0x7fff : 0;
+   if (port >= MAX_USERS || joyaxis == AXIS_NONE
+         || t_axis_held[port] != joyaxis)
+      return 0;
+   t_axis_reads[port]++;
+   return t_axis_pull[port];
 }
 static void t_poll(void) { }
 static bool t_rumble(unsigned pad, enum retro_rumble_effect effect,
@@ -329,6 +335,8 @@ static void t_reset(void)
          INPUT_DEVICE_RESERVATION_NONE;
       settings.arrays.input_reserved_devices[u][0]    = '\0';
       t_axis_held[u]    = AXIS_NONE;
+      t_axis_pull[u]    = 0x7fff;
+      t_axis_reads[u]   = 0;
       t_button_reads[u] = 0;
    }
    for (u = 0; u < MAX_USERS; u++)
@@ -353,6 +361,7 @@ static void t_reset(void)
    settings.uints.input_rumble_gain               = 100;
    settings.uints.input_menu_toggle_gamepad_combo = INPUT_COMBO_NONE;
    settings.floats.input_axis_threshold           = 0.5f;
+   settings.floats.input_analog_sensitivity       = 1.0f;
    settings.bools.input_hotkey_follows_player1    = false;
    settings.bools.input_hotkey_device_merge       = false;
    settings.bools.input_all_users_control_menu    = false;
@@ -1402,6 +1411,98 @@ static void test_remap_join(void)
          "First Press: the sharer's remap is not core port 1's");
    CHECK(t_remap_join(false) == T_B,
          "the identity map: the sharer's remap is not core port 1's");
+}
+
+/* Core port @port's analog button @id, read as a new frame's. */
+static int16_t t_read_analog_button(unsigned port, unsigned id)
+{
+   input_driver_state_t *st = input_state_get_ptr();
+   memset(&st->frame_valid, 0, sizeof(st->frame_valid));
+   return input_driver_state_wrapper(port, RETRO_DEVICE_ANALOG,
+         RETRO_DEVICE_INDEX_ANALOG_BUTTON, id);
+}
+
+/* User 0's triggers as a config has them: usable, nothing of their
+ * own, so the profile's axes are behind them. */
+static void t_triggers_usable(void)
+{
+   settings.bools.input_remap_binds_enable = true;
+   input_binds_kept_invalidate();
+   input_config_binds[0][RETRO_DEVICE_ID_JOYPAD_L2].attr =
+      RETRO_KEYBIND_ATTR(RETROK_UNKNOWN, NO_BTN, true);
+   input_config_binds[0][RETRO_DEVICE_ID_JOYPAD_R2].attr =
+      RETRO_KEYBIND_ATTR(RETROK_UNKNOWN, NO_BTN, true);
+}
+
+/* A trigger pulled short of its press, remapped onto the other: the
+ * other has the pull as its pressure from 0, and is not pressed. The
+ * pressure stopped at the press before. */
+static void test_remap_trigger_partial(void)
+{
+   int16_t r2;
+   t_reset();
+   settings.uints.input_remap_ids[0][RETRO_DEVICE_ID_JOYPAD_L2] =
+      RETRO_DEVICE_ID_JOYPAD_R2;
+   t_triggers_usable();
+   t_axis_held[0] = AXIS_POS(4);
+   t_axis_pull[0] = 0x2000;
+   input_driver_poll();
+   r2 = t_read_analog_button(0, RETRO_DEVICE_ID_JOYPAD_R2);
+   CHECK(r2 > 0x1000 && r2 <= 0x2000,
+         "a trigger short of its press gave its remap no pressure");
+   CHECK(t_read_analog_button(0, RETRO_DEVICE_ID_JOYPAD_L2) == 0,
+         "a remapped trigger kept its pressure as itself");
+   CHECK(!(t_read(0) & T_BIT(RETRO_DEVICE_ID_JOYPAD_R2)),
+         "a trigger short of its press pressed its remap");
+
+   /* let go: nothing is left on the remap */
+   t_axis_held[0] = AXIS_NONE;
+   input_driver_poll();
+   CHECK(t_read_analog_button(0, RETRO_DEVICE_ID_JOYPAD_R2) == 0,
+         "a trigger let go left pressure on its remap");
+   t_reset();
+}
+
+/* ... remapped onto a stick axis: the stick is pulled as far, from 0,
+ * as a stick remapped onto a stick is. */
+static void test_remap_trigger_partial_stick(void)
+{
+   int16_t x;
+   input_driver_state_t *st = input_state_get_ptr();
+   t_reset();
+   settings.uints.input_libretro_device[0] = RETRO_DEVICE_ANALOG;
+   settings.uints.input_remap_ids[0][RETRO_DEVICE_ID_JOYPAD_L2] =
+      RARCH_ANALOG_LEFT_X_PLUS;
+   t_triggers_usable();
+   t_axis_held[0] = AXIS_POS(4);
+   t_axis_pull[0] = 0x2000;
+   input_driver_poll();
+   memset(&st->frame_valid, 0, sizeof(st->frame_valid));
+   x = input_driver_state_wrapper(0, RETRO_DEVICE_ANALOG,
+         RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
+   CHECK(x > 0x1000 && x <= 0x2000,
+         "a trigger short of its press did not pull its remapped stick");
+   t_reset();
+}
+
+/* A trigger remapped to nothing else is read no more than before:
+ * short of its press, only its remap would want its pressure. */
+static void test_remap_trigger_no_extra_read(void)
+{
+   t_reset();
+   settings.uints.input_remap_ids[0][RETRO_DEVICE_ID_JOYPAD_A] =
+      RETRO_DEVICE_ID_JOYPAD_B;
+   t_triggers_usable();
+   input_driver_poll();
+   CHECK(input_state_get_ptr()->remap_worked & 1,
+         "the remap had nothing to do");
+   t_axis_reads[0] = 0;
+   t_axis_held[0] = AXIS_POS(4);
+   t_axis_pull[0] = 0x2000;
+   input_driver_poll();
+   CHECK(t_axis_reads[0] == 0,
+         "the remap read the pressure of a trigger it does not move");
+   t_reset();
 }
 
 /* First Press: a controller beginning to share tells the core its
@@ -6514,6 +6615,9 @@ int main(void)
    test_rumble_join();
    test_first_press_group();
    test_remap_join();
+   test_remap_trigger_partial();
+   test_remap_trigger_partial_stick();
+   test_remap_trigger_no_extra_read();
    test_announce_first_press();
    test_announce_join_ends();
    test_announce_join_netplay();
