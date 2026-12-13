@@ -47,6 +47,18 @@
 #define FONT_6X10_GLYPH_MIN_LSE 0x100
 #define FONT_6X10_GLYPH_MAX_LSE 0x24F
 
+/* Greek and Coptic */
+#define FONT_6X10_FILE_GRK      "bitmap6x10_grk.bin"
+#define FONT_6X10_SIZE_GRK      1152
+#define FONT_6X10_GLYPH_MIN_GRK 0x370
+#define FONT_6X10_GLYPH_MAX_GRK 0x3FF
+
+/* Cyrillic + Cyrillic Supplement */
+#define FONT_6X10_FILE_CYR      "bitmap6x10_cyr.bin"
+#define FONT_6X10_SIZE_CYR      2432
+#define FONT_6X10_GLYPH_MIN_CYR 0x400
+#define FONT_6X10_GLYPH_MAX_CYR 0x52F
+
 /* Loads a font of the specified language
  * Returns NULL if language is invalid or
  * font file is missing */
@@ -108,6 +120,20 @@ bitmapfont_lut_t *bitmapfont_6x10_load(unsigned language)
 	      font_size = FONT_6X10_SIZE_LSE;
 	      glyph_min = FONT_6X10_GLYPH_MIN_LSE;
 	      glyph_max = FONT_6X10_GLYPH_MAX_LSE;
+	      break;
+	   case RETRO_LANGUAGE_GREEK:
+	      font_file = FONT_6X10_FILE_GRK;
+	      font_size = FONT_6X10_SIZE_GRK;
+	      glyph_min = FONT_6X10_GLYPH_MIN_GRK;
+	      glyph_max = FONT_6X10_GLYPH_MAX_GRK;
+	      break;
+	   case RETRO_LANGUAGE_RUSSIAN:
+	   case RETRO_LANGUAGE_UKRAINIAN:
+	   case RETRO_LANGUAGE_BELARUSIAN:
+	      font_file = FONT_6X10_FILE_CYR;
+	      font_size = FONT_6X10_SIZE_CYR;
+	      glyph_min = FONT_6X10_GLYPH_MIN_CYR;
+	      glyph_max = FONT_6X10_GLYPH_MAX_CYR;
 	      break;
 	   default:
 	      break;

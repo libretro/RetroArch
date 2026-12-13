@@ -78,6 +78,9 @@
 #endif
 
 #include "pix16_font.h"
+#ifdef HAVE_LANGEXTRA
+#include "rgui_bitmapfont.h"
+#endif
 
 /* ------------------------------------------------------------------
  * Layout (native framebuffer pixels)
@@ -450,10 +453,12 @@ typedef struct pix16_media_view
    char title[NAME_MAX_LENGTH];
 } pix16_media_view_t;
 
+#define PIX16_TICK_SLOTS 12   /* the About screen ticks up to 14 cells */
+
 typedef struct
 {
    /* long labels: still for a second, then they scroll left */
-   struct { retro_time_t t0, seen; uint32_t key; } tick[4];
+   struct { retro_time_t t0, seen; uint32_t key; } tick[PIX16_TICK_SLOTS];
    retro_time_t grid_start;
    retro_time_t glove_start;
    retro_time_t qm_status_time;
@@ -578,7 +583,7 @@ typedef struct
    char title[NAME_MAX_LENGTH];
    char shown_title[NAME_MAX_LENGTH]; /* title as displayed */
    char sel_full[NAME_MAX_LENGTH];    /* full name of a cut-off row */
-   char qm_status[32];        /* "STATE SAVED", shown for a moment */
+   char qm_status[128];       /* "STATE SAVED", shown for a moment */
 
    bool sys_glove_on;
    bool gear_focus;           /* the options gear (not a list entry) */
@@ -634,7 +639,214 @@ typedef struct
    bool boot_counted;
    bool cnt_done;
    bool keys;                 /* no pad connected: show keyboard keys */
+#ifdef HAVE_LANGEXTRA
+   bitmapfont_lut_t *sheet[7];  /* PIX16_SHEET_*, loaded on first use */
+   uint8_t sheet_tried;
+   uint8_t sheet_6x10;        /* sheets loaded from the 6x10 set */         /* one bit per sheet */
+#endif
 } pix16_t;
+
+/* Characters past ASCII: accented Latin that decomposes is drawn as
+ * pix16's own letter plus a mark; the rest comes from RGUI's bitmap
+ * fonts (assets/rgui/font), the 6x10 sheets for Latin, Greek and
+ * Cyrillic and the 10x10 ones for kana, CJK and Hangul, which are 12
+ * pixels wide. A sheet is read the first time one of its characters is
+ * drawn; with no sheet the character is '?'. */
+enum pix16_sheet
+{
+   PIX16_SHEET_LATIN1 = 0, /* U+0080..00FF, 6x10 */
+   PIX16_SHEET_LATINX,     /* U+0100..024F, 6x10 */
+   PIX16_SHEET_GREEK,      /* U+0370..03FF, 6x10 */
+   PIX16_SHEET_CYRILLIC,   /* U+0400..052F 6x10, or U+0400..045F 10x10 */
+   PIX16_SHEET_KANA,       /* U+3000..30FF, 10x10 */
+   PIX16_SHEET_HAN,        /* U+4E00..9FFF, 10x10 */
+   PIX16_SHEET_HANGUL,     /* U+AC00..D7A3, 10x10 */
+   PIX16_SHEET_NONE
+};
+
+/* pix16 strings with an existing RetroArch string of the same meaning.
+ * Until a language translates the pix16 one, the translated RetroArch
+ * one is shown in its place, styled like the pix16 one. */
+static const struct
+{
+   enum msg_hash_enums id, alt;
+} pix16_borrow[] = {
+   { MSG_PIX16_GUIDE_OK,           MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_OK },
+   { MSG_PIX16_GUIDE_BACK,         MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK },
+   { MSG_PIX16_GUIDE_PLAY,         MENU_ENUM_LABEL_VALUE_RUN },
+   { MSG_PIX16_GUIDE_RESUME,       MENU_ENUM_LABEL_VALUE_RESUME_CONTENT },
+   { MSG_PIX16_GUIDE_OPTIONS,      MENU_ENUM_LABEL_VALUE_SETTINGS_TAB },
+   { MSG_PIX16_GUIDE_EXIT,         MENU_ENUM_LABEL_VALUE_QUIT_RETROARCH },
+   { MSG_PIX16_TAB_MAIN,           MENU_ENUM_LABEL_VALUE_MAIN_MENU },
+   { MSG_PIX16_TAB_SETUP,          MENU_ENUM_LABEL_VALUE_SETTINGS_TAB },
+   { MSG_PIX16_TAB_LISTS,          MENU_ENUM_LABEL_VALUE_PLAYLISTS_TAB },
+   { MSG_PIX16_TAB_NET,            MENU_ENUM_LABEL_VALUE_NETPLAY_TAB },
+   { MSG_PIX16_TAB_BACK,           MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK },
+   { MSG_PIX16_HISTORY,            MENU_ENUM_LABEL_VALUE_HISTORY_TAB },
+   { MSG_PIX16_FAVORITES,          MENU_ENUM_LABEL_VALUE_FAVORITES_TAB },
+   { MSG_PIX16_YES,                MENU_ENUM_LABEL_VALUE_YES },
+   { MSG_PIX16_NO,                 MENU_ENUM_LABEL_VALUE_NO },
+   { MSG_PIX16_ON,                 MENU_ENUM_LABEL_VALUE_ON },
+   { MSG_PIX16_OFF,                MENU_ENUM_LABEL_VALUE_OFF },
+   { MSG_PIX16_AUTO,               MENU_ENUM_LABEL_VALUE_AUTO },
+   { MSG_PIX16_NONE,               MENU_ENUM_LABEL_VALUE_NONE },
+   { MSG_PIX16_RESUME_GAME,        MENU_ENUM_LABEL_VALUE_RESUME_CONTENT },
+   { MSG_PIX16_QUIT_GAME,          MENU_ENUM_LABEL_VALUE_CLOSE_CONTENT },
+   { MSG_PIX16_SAVE_STATE,         MENU_ENUM_LABEL_VALUE_SAVE_STATE },
+   { MSG_PIX16_LOAD_STATE,         MENU_ENUM_LABEL_VALUE_LOAD_STATE },
+   { MSG_PIX16_RUN,                MENU_ENUM_LABEL_VALUE_RUN },
+   { MSG_PIX16_PAUSED,             MSG_PAUSED },
+   { MSG_PIX16_ABOUT,              MENU_ENUM_LABEL_VALUE_INFORMATION },
+   { MSG_PIX16_ABOUT_VIDEO_DRIVER, MENU_ENUM_LABEL_VALUE_VIDEO_DRIVER },
+   { MSG_PIX16_ABOUT_AUDIO_DRIVER, MENU_ENUM_LABEL_VALUE_AUDIO_DRIVER },
+   { MSG_PIX16_ABOUT_INPUT_DRIVER, MENU_ENUM_LABEL_VALUE_INPUT_DRIVER },
+   { MSG_PIX16_INFO_TITLE,         MENU_ENUM_LABEL_VALUE_SYSTEM_INFORMATION },
+   { MSG_PIX16_INFO_VIDEO,         MENU_ENUM_LABEL_VALUE_VIDEO_DRIVER },
+   { MSG_PIX16_INFO_AUDIO,         MENU_ENUM_LABEL_VALUE_AUDIO_DRIVER },
+   { MSG_PIX16_INFO_INPUT,         MENU_ENUM_LABEL_VALUE_INPUT_DRIVER },
+   { MSG_PIX16_BIOS_VIDEO,         MENU_ENUM_LABEL_VALUE_VIDEO_DRIVER },
+   { MSG_PIX16_NO_ITEMS,           MENU_ENUM_LABEL_VALUE_NO_ITEMS },
+   { MSG_PIX16_NO_PLAYLISTS,       MENU_ENUM_LABEL_VALUE_NO_PLAYLISTS },
+   { MSG_PIX16_MG_RENAME,          MENU_ENUM_LABEL_VALUE_RENAME_ENTRY },
+   { MSG_PIX16_WIZ_DOWNLOAD,       MENU_ENUM_LABEL_VALUE_DOWNLOAD_CORE },
+};
+static char pix16_borrow_text[sizeof(pix16_borrow) / sizeof(pix16_borrow[0])][96];
+static unsigned pix16_borrow_lang[sizeof(pix16_borrow) / sizeof(pix16_borrow[0])];
+
+/* Accented Latin as pix16's own letter plus up to two marks, so
+ * capitals keep their full height (the 6x10 sheets squash them) */
+enum pix16_mark
+{
+   PIX16_MARK_NONE = 0,
+   PIX16_MARK_GRAVE,
+   PIX16_MARK_ACUTE,
+   PIX16_MARK_CIRCUMFLEX,
+   PIX16_MARK_TILDE,
+   PIX16_MARK_MACRON,
+   PIX16_MARK_BREVE,
+   PIX16_MARK_DOT,
+   PIX16_MARK_DIAERESIS,
+   PIX16_MARK_RING,
+   PIX16_MARK_DOUBLE_ACUTE,
+   PIX16_MARK_CARON,
+   PIX16_MARK_HOOK,
+   PIX16_MARK_HORN,
+   PIX16_MARK_CEDILLA,
+   PIX16_MARK_OGONEK,
+   PIX16_MARK_COMMA,
+   PIX16_MARK_DOT_BELOW,
+   PIX16_MARK_COUNT
+};
+
+/* row count, then rows, bit 0 = leftmost pixel; marks from CEDILLA on
+ * go below the letter, and the horn is drawn on its own */
+static const uint8_t pix16_marks[PIX16_MARK_COUNT - 1][4] = {
+   { 2, 0x0C, 0x18, 0x00 }, /* U+0300 */
+   { 2, 0x30, 0x18, 0x00 }, /* U+0301 */
+   { 2, 0x18, 0x24, 0x00 }, /* U+0302 */
+   { 2, 0x6E, 0x3B, 0x00 }, /* U+0303 */
+   { 1, 0x3E, 0x00, 0x00 }, /* U+0304 */
+   { 2, 0x22, 0x1C, 0x00 }, /* U+0306 */
+   { 2, 0x18, 0x18, 0x00 }, /* U+0307 */
+   { 2, 0x36, 0x36, 0x00 }, /* U+0308 */
+   { 3, 0x18, 0x24, 0x18 }, /* U+030A */
+   { 2, 0x48, 0x24, 0x00 }, /* U+030B */
+   { 2, 0x24, 0x18, 0x00 }, /* U+030C */
+   { 3, 0x1C, 0x20, 0x18 }, /* U+0309 */
+   { 0, 0x00, 0x00, 0x00 }, /* U+031B */
+   { 2, 0x18, 0x0C, 0x00 }, /* U+0327 */
+   { 2, 0x30, 0x60, 0x00 }, /* U+0328 */
+   { 2, 0x18, 0x0C, 0x00 }, /* U+0326 */
+   { 2, 0x18, 0x18, 0x00 }, /* U+0323 */
+};
+
+/* an acute, grave or hook beside a circumflex or breve, the way
+ * Vietnamese sets them, rather than stacked on top */
+static const uint8_t pix16_marks_side[3][2] = {
+   { 0xC0, 0x60 }, /* acute */
+   { 0x60, 0xC0 }, /* grave */
+   { 0xE0, 0xC0 }  /* hook */
+};
+
+/* U+00C0..024F: base letter and marks, or 0 */
+static const char pix16_latin_base[] =
+   "AAAAAA CEEEEIIII NOOOOO  UUUUY  aaaaaa ceeeeiiii nooooo  uuuuy y"
+   "AaAaAaCcCcCcCcDd  EeEeEeEeEeGgGgGgGgHh  IiIiIiIiI   JjKk LlLlLl "
+   "   NnNnNn   OoOoOo  RrRrRrSsSsSsSsTtTt  UuUuUuUuUuUuWwYyYZzZzZz "
+   "                                Oo             Uu               "
+   "             AaIiOoUuUuUuUuUu AaAa    GgKkOoOo  j   Gg  NnAa    "
+   "                        SsTt  Hh      AaEeOoOoOoOoYy            "
+   "                ";
+static const uint8_t pix16_latin_marks[][2] = {
+   { 1, 0},{ 2, 0},{ 3, 0},{ 4, 0},{ 8, 0},{ 9, 0},{ 0, 0},{14, 0}, /* U+00C0 */
+   { 1, 0},{ 2, 0},{ 3, 0},{ 8, 0},{ 1, 0},{ 2, 0},{ 3, 0},{ 8, 0}, /* U+00C8 */
+   { 0, 0},{ 4, 0},{ 1, 0},{ 2, 0},{ 3, 0},{ 4, 0},{ 8, 0},{ 0, 0}, /* U+00D0 */
+   { 0, 0},{ 1, 0},{ 2, 0},{ 3, 0},{ 8, 0},{ 2, 0},{ 0, 0},{ 0, 0}, /* U+00D8 */
+   { 1, 0},{ 2, 0},{ 3, 0},{ 4, 0},{ 8, 0},{ 9, 0},{ 0, 0},{14, 0}, /* U+00E0 */
+   { 1, 0},{ 2, 0},{ 3, 0},{ 8, 0},{ 1, 0},{ 2, 0},{ 3, 0},{ 8, 0}, /* U+00E8 */
+   { 0, 0},{ 4, 0},{ 1, 0},{ 2, 0},{ 3, 0},{ 4, 0},{ 8, 0},{ 0, 0}, /* U+00F0 */
+   { 0, 0},{ 1, 0},{ 2, 0},{ 3, 0},{ 8, 0},{ 2, 0},{ 0, 0},{ 8, 0}, /* U+00F8 */
+   { 5, 0},{ 5, 0},{ 6, 0},{ 6, 0},{15, 0},{15, 0},{ 2, 0},{ 2, 0}, /* U+0100 */
+   { 3, 0},{ 3, 0},{ 7, 0},{ 7, 0},{11, 0},{11, 0},{11, 0},{11, 0}, /* U+0108 */
+   { 0, 0},{ 0, 0},{ 5, 0},{ 5, 0},{ 6, 0},{ 6, 0},{ 7, 0},{ 7, 0}, /* U+0110 */
+   {15, 0},{15, 0},{11, 0},{11, 0},{ 3, 0},{ 3, 0},{ 6, 0},{ 6, 0}, /* U+0118 */
+   { 7, 0},{ 7, 0},{14, 0},{14, 0},{ 3, 0},{ 3, 0},{ 0, 0},{ 0, 0}, /* U+0120 */
+   { 4, 0},{ 4, 0},{ 5, 0},{ 5, 0},{ 6, 0},{ 6, 0},{15, 0},{15, 0}, /* U+0128 */
+   { 7, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 3, 0},{ 3, 0},{14, 0},{14, 0}, /* U+0130 */
+   { 0, 0},{ 2, 0},{ 2, 0},{14, 0},{14, 0},{11, 0},{11, 0},{ 0, 0}, /* U+0138 */
+   { 0, 0},{ 0, 0},{ 0, 0},{ 2, 0},{ 2, 0},{14, 0},{14, 0},{11, 0}, /* U+0140 */
+   {11, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 5, 0},{ 5, 0},{ 6, 0},{ 6, 0}, /* U+0148 */
+   {10, 0},{10, 0},{ 0, 0},{ 0, 0},{ 2, 0},{ 2, 0},{14, 0},{14, 0}, /* U+0150 */
+   {11, 0},{11, 0},{ 2, 0},{ 2, 0},{ 3, 0},{ 3, 0},{14, 0},{14, 0}, /* U+0158 */
+   {11, 0},{11, 0},{14, 0},{14, 0},{11, 0},{11, 0},{ 0, 0},{ 0, 0}, /* U+0160 */
+   { 4, 0},{ 4, 0},{ 5, 0},{ 5, 0},{ 6, 0},{ 6, 0},{ 9, 0},{ 9, 0}, /* U+0168 */
+   {10, 0},{10, 0},{15, 0},{15, 0},{ 3, 0},{ 3, 0},{ 3, 0},{ 3, 0}, /* U+0170 */
+   { 8, 0},{ 2, 0},{ 2, 0},{ 7, 0},{ 7, 0},{11, 0},{11, 0},{ 0, 0}, /* U+0178 */
+   { 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0}, /* U+0180 */
+   { 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0}, /* U+0188 */
+   { 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0}, /* U+0190 */
+   { 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0}, /* U+0198 */
+   {13, 0},{13, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0}, /* U+01A0 */
+   { 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{13, 0}, /* U+01A8 */
+   {13, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0}, /* U+01B0 */
+   { 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0}, /* U+01B8 */
+   { 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0}, /* U+01C0 */
+   { 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{11, 0},{11, 0},{11, 0}, /* U+01C8 */
+   {11, 0},{11, 0},{11, 0},{11, 0},{11, 0},{ 8, 5},{ 8, 5},{ 8, 2}, /* U+01D0 */
+   { 8, 2},{ 8,11},{ 8,11},{ 8, 1},{ 8, 1},{ 0, 0},{ 8, 5},{ 8, 5}, /* U+01D8 */
+   { 7, 5},{ 7, 5},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{11, 0},{11, 0}, /* U+01E0 */
+   {11, 0},{11, 0},{15, 0},{15, 0},{15, 5},{15, 5},{ 0, 0},{ 0, 0}, /* U+01E8 */
+   {11, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 2, 0},{ 2, 0},{ 0, 0},{ 0, 0}, /* U+01F0 */
+   { 1, 0},{ 1, 0},{ 9, 2},{ 9, 2},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0}, /* U+01F8 */
+   { 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0}, /* U+0200 */
+   { 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0}, /* U+0208 */
+   { 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0}, /* U+0210 */
+   {16, 0},{16, 0},{16, 0},{16, 0},{ 0, 0},{ 0, 0},{11, 0},{11, 0}, /* U+0218 */
+   { 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 7, 0},{ 7, 0}, /* U+0220 */
+   {14, 0},{14, 0},{ 8, 5},{ 8, 5},{ 4, 5},{ 4, 5},{ 7, 0},{ 7, 0}, /* U+0228 */
+   { 7, 5},{ 7, 5},{ 5, 0},{ 5, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0}, /* U+0230 */
+   { 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0}, /* U+0238 */
+   { 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0}, /* U+0240 */
+   { 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0},{ 0, 0} /* U+0248 */
+};
+/* U+1EA0..1EF9: base letter and marks, or 0 */
+static const char pix16_viet_base[] =
+   "AaAaAaAaAaAaAaAaAaAaAaAaEeEeEeEeEeEeEeEeIiIiOoOoOoOoOoOoOoOoOoOo"
+   "OoOoUuUuUuUuUuUuUuYyYyYyYy";
+static const uint8_t pix16_viet_marks[][2] = {
+   {17, 0},{17, 0},{12, 0},{12, 0},{ 3, 2},{ 3, 2},{ 3, 1},{ 3, 1}, /* U+1EA0 */
+   { 3,12},{ 3,12},{ 3, 4},{ 3, 4},{17, 3},{17, 3},{ 6, 2},{ 6, 2}, /* U+1EA8 */
+   { 6, 1},{ 6, 1},{ 6,12},{ 6,12},{ 6, 4},{ 6, 4},{17, 6},{17, 6}, /* U+1EB0 */
+   {17, 0},{17, 0},{12, 0},{12, 0},{ 4, 0},{ 4, 0},{ 3, 2},{ 3, 2}, /* U+1EB8 */
+   { 3, 1},{ 3, 1},{ 3,12},{ 3,12},{ 3, 4},{ 3, 4},{17, 3},{17, 3}, /* U+1EC0 */
+   {12, 0},{12, 0},{17, 0},{17, 0},{17, 0},{17, 0},{12, 0},{12, 0}, /* U+1EC8 */
+   { 3, 2},{ 3, 2},{ 3, 1},{ 3, 1},{ 3,12},{ 3,12},{ 3, 4},{ 3, 4}, /* U+1ED0 */
+   {17, 3},{17, 3},{13, 2},{13, 2},{13, 1},{13, 1},{13,12},{13,12}, /* U+1ED8 */
+   {13, 4},{13, 4},{13,17},{13,17},{17, 0},{17, 0},{12, 0},{12, 0}, /* U+1EE0 */
+   {13, 2},{13, 2},{13, 1},{13, 1},{13,12},{13,12},{13, 4},{13, 4}, /* U+1EE8 */
+   {13,17},{13,17},{ 1, 0},{ 1, 0},{17, 0},{17, 0},{12, 0},{12, 0}, /* U+1EF0 */
+   { 4, 0},{ 4, 0} /* U+1EF8 */
+};
 
 enum pix16_sfx
 {
@@ -970,58 +1182,570 @@ static void pix16_glyph(pix16_t *pix, int x, int y, unsigned char c,
    }
 }
 
-/* Draws at most max_chars characters (0 = unlimited). Non-ASCII
- * bytes (UTF-8) are shown as '?', one per code point. */
-static void pix16_text(pix16_t *pix, int x, int y, const char *s,
-      uint16_t color, int scale, size_t max_chars)
+static uint32_t pix16_utf8_next(const char **sp)
 {
-   size_t n = 0;
-   if (!s)
-      return;
-   while (*s && (!max_chars || n < max_chars))
+   const unsigned char *s = (const unsigned char*)*sp;
+   uint32_t cp;
+   int n, k;
+   if (*s < 0x80)
    {
-      unsigned char c = (unsigned char)*s++;
-      if (c >= 0x80)
+      *sp += 1;
+      return *s;
+   }
+   if      ((*s & 0xE0) == 0xC0) { cp = *s & 0x1F; n = 1; }
+   else if ((*s & 0xF0) == 0xE0) { cp = *s & 0x0F; n = 2; }
+   else if ((*s & 0xF8) == 0xF0) { cp = *s & 0x07; n = 3; }
+   else
+   {
+      *sp += 1;
+      return '?';
+   }
+   for (k = 1; k <= n; k++)
+   {
+      if ((s[k] & 0xC0) != 0x80)
       {
-         /* skip UTF-8 continuation bytes */
-         while ((((unsigned char)*s) & 0xC0) == 0x80)
-            s++;
-         c = '?';
+         *sp += k;
+         return '?';
       }
-      if (pix->text_shadow)
-         pix16_glyph(pix, x + scale, y + scale, c,
-               pix->colors[PIX16_C_J_SHADOW], scale);
-      pix16_glyph(pix, x, y, c, color, scale);
-      x += PIX16_GLYPH_W * scale;
-      n++;
+      cp = (cp << 6) | (s[k] & 0x3F);
+   }
+   *sp += n + 1;
+   return cp;
+}
+
+/* Text is measured in 4-pixel units: two for a letter, three for
+ * CJK, kana and Hangul (their 10-pixel glyphs plus a gap) */
+#define PIX16_UNIT_W 4
+static int pix16_cp_units(uint32_t cp)
+{
+   if (     (cp >= 0x200B && cp <= 0x200F)
+         || cp == 0x2060 || cp == 0xFEFF)
+      return 0;   /* zero-width spaces and marks */
+   if (     (cp >= 0x1100 && cp <= 0x115F)
+         || (cp >= 0x2E80 && cp <= 0xA4CF)
+         || (cp >= 0xAC00 && cp <= 0xD7A3)
+         || (cp >= 0xF900 && cp <= 0xFAFF)
+         || (cp >= 0xFE30 && cp <= 0xFE4F)
+         || (cp >= 0xFF00 && cp <= 0xFF60)
+         || (cp >= 0xFFE0 && cp <= 0xFFE6))
+      return 3;
+   return 2;
+}
+
+static enum pix16_sheet pix16_cp_sheet(uint32_t cp)
+{
+   if (cp >= 0x80   && cp <= 0xFF)   return PIX16_SHEET_LATIN1;
+   if (cp >= 0x100  && cp <= 0x24F)  return PIX16_SHEET_LATINX;
+   if (cp >= 0x370  && cp <= 0x3FF)  return PIX16_SHEET_GREEK;
+   if (cp >= 0x400  && cp <= 0x52F)  return PIX16_SHEET_CYRILLIC;
+   if (cp >= 0x3000 && cp <= 0x30FF) return PIX16_SHEET_KANA;
+   if (cp >= 0x4E00 && cp <= 0x9FFF) return PIX16_SHEET_HAN;
+   if (cp >= 0xAC00 && cp <= 0xD7A3) return PIX16_SHEET_HANGUL;
+   return PIX16_SHEET_NONE;
+}
+
+#ifdef HAVE_LANGEXTRA
+static bitmapfont_lut_t *pix16_sheet_get(pix16_t *pix, enum pix16_sheet sh)
+{
+   if (!(pix->sheet_tried & (1 << sh)))
+   {
+      /* the loaders pick a sheet by language */
+      static const unsigned lang[PIX16_SHEET_NONE] = {
+         RETRO_LANGUAGE_ENGLISH, RETRO_LANGUAGE_SPANISH,
+         RETRO_LANGUAGE_GREEK, RETRO_LANGUAGE_RUSSIAN, RETRO_LANGUAGE_JAPANESE,
+         RETRO_LANGUAGE_CHINESE_SIMPLIFIED, RETRO_LANGUAGE_KOREAN };
+      pix->sheet_tried |= (uint8_t)(1 << sh);
+      /* Cyrillic: the 6x10 sheet when installed, else the 10x10 one */
+      if (sh <= PIX16_SHEET_CYRILLIC
+            && (pix->sheet[sh] = bitmapfont_6x10_load(lang[sh])))
+         pix->sheet_6x10 |= (uint8_t)(1 << sh);
+      else if (sh >= PIX16_SHEET_CYRILLIC)
+         pix->sheet[sh] = bitmapfont_10x10_load(lang[sh]);
+   }
+   return pix->sheet[sh];
+}
+
+/* sheets for the menu language, read up front rather than mid-draw */
+static void pix16_sheets_preload(pix16_t *pix)
+{
+   switch (*msg_hash_get_uint(MSG_HASH_USER_LANGUAGE))
+   {
+      case RETRO_LANGUAGE_ENGLISH:
+         break;
+      case RETRO_LANGUAGE_RUSSIAN:
+      case RETRO_LANGUAGE_UKRAINIAN:
+      case RETRO_LANGUAGE_BELARUSIAN:
+         pix16_sheet_get(pix, PIX16_SHEET_CYRILLIC);
+         break;
+      case RETRO_LANGUAGE_GREEK:
+         pix16_sheet_get(pix, PIX16_SHEET_GREEK);
+         break;
+      case RETRO_LANGUAGE_JAPANESE:
+         pix16_sheet_get(pix, PIX16_SHEET_KANA);
+         pix16_sheet_get(pix, PIX16_SHEET_HAN);
+         break;
+      case RETRO_LANGUAGE_CHINESE_SIMPLIFIED:
+      case RETRO_LANGUAGE_CHINESE_TRADITIONAL:
+         pix16_sheet_get(pix, PIX16_SHEET_HAN);
+         pix16_sheet_get(pix, PIX16_SHEET_KANA);
+         break;
+      case RETRO_LANGUAGE_KOREAN:
+         pix16_sheet_get(pix, PIX16_SHEET_HANGUL);
+         break;
+      default:
+         pix16_sheet_get(pix, PIX16_SHEET_LATIN1);
+         pix16_sheet_get(pix, PIX16_SHEET_LATINX);
+         break;
    }
 }
 
-static size_t pix16_strlen_glyphs(const char *s)
+static void pix16_sheets_free(pix16_t *pix)
+{
+   int i;
+   for (i = 0; i < PIX16_SHEET_NONE; i++)
+   {
+      if (pix->sheet[i])
+         bitmapfont_free_lut(pix->sheet[i]);
+      pix->sheet[i] = NULL;
+   }
+   pix->sheet_tried = 0;
+   pix->sheet_6x10  = 0;
+}
+#endif
+
+static void pix16_glyph_rows(pix16_t *pix, int x, int y, int top,
+      const uint8_t *rows, int n, int shift, uint16_t color, int scale)
+{
+   int j, gx;
+   for (j = 0; j < n; j++)
+   {
+      unsigned line = shift >= 0 ? (unsigned)rows[j] << shift
+                                 : (unsigned)rows[j] >> -shift;
+      for (gx = 0; line; gx++, line >>= 1)
+         if (line & 1)
+            pix16_fill(pix, x + gx * scale, y + (top + j) * scale,
+                  scale, scale, color);
+   }
+}
+
+/* Leftmost and rightmost columns with ink */
+static void pix16_rows_span(const uint8_t *rows, int n, int *lo, int *hi)
+{
+   int j, gx;
+   *lo = 8;
+   *hi = -1;
+   for (j = 0; j < n; j++)
+      for (gx = 0; gx < 8; gx++)
+         if (rows[j] & (1 << gx))
+         {
+            if (gx < *lo)
+               *lo = gx;
+            if (gx > *hi)
+               *hi = gx;
+         }
+}
+
+/* Accented Latin as pix16's letter plus its marks; false when cp has
+ * no such form */
+static bool pix16_latin_composed(pix16_t *pix, int x, int y, uint32_t cp,
+      uint16_t color, int scale)
+{
+   const uint8_t *mk;
+   uint8_t base[PIX16_GLYPH_H];
+   unsigned above[2];
+   int lo, hi, top_ink, k, na = 0;
+   unsigned char c;
+   bool ascender;
+
+   if (cp >= 0xC0 && cp <= 0x24F)
+   {
+      c  = (unsigned char)pix16_latin_base[cp - 0xC0];
+      mk = pix16_latin_marks[cp - 0xC0];
+   }
+   else if (cp >= 0x1EA0 && cp <= 0x1EF9)
+   {
+      c  = (unsigned char)pix16_viet_base[cp - 0x1EA0];
+      mk = pix16_viet_marks[cp - 0x1EA0];
+   }
+   else
+      return false;
+   if (!mk[0])
+      return false;
+
+   for (k = 0; k < 2 && mk[k]; k++)
+      if (mk[k] < PIX16_MARK_HORN)
+         above[na++] = mk[k];
+   memcpy(base, pix16_font8x8[c - 0x20], sizeof(base));
+   if ((c == 'i' || c == 'j') && na)
+      base[0] = base[1] = 0;      /* the mark replaces the dot */
+   ascender = c >= 'a' && (base[0] | base[1]);
+   pix16_glyph_rows(pix, x, y, 0, base, PIX16_GLYPH_H, 0, color, scale);
+   pix16_rows_span(base, PIX16_GLYPH_H, &lo, &hi);
+   for (top_ink = 0; top_ink < PIX16_GLYPH_H - 1 && !base[top_ink]; top_ink++);
+
+   for (k = 0; k < 2 && mk[k]; k++)
+   {
+      const uint8_t *m = pix16_marks[mk[k] - 1];
+      int mlo, mhi;
+      if (mk[k] == PIX16_MARK_HORN)
+      {
+         /* a stub at the top right: ơ ư */
+         static const uint8_t stub[2] = { 0x01, 0x01 };
+         pix16_glyph_rows(pix, x, y, top_ink - 1, stub, 2,
+               hi + 1 < 7 ? hi + 1 : 7, color, scale);
+      }
+      else if (mk[k] > PIX16_MARK_HORN)
+      {
+         pix16_rows_span(m + 1, m[0], &mlo, &mhi);
+         pix16_glyph_rows(pix, x, y, 7, m + 1, m[0],
+               mk[k] == PIX16_MARK_OGONEK ? 0 : (lo + hi - mlo - mhi) / 2,
+               color, scale);
+      }
+   }
+
+   if (na == 1 && above[0] == PIX16_MARK_CARON && ascender)
+   {
+      /* ď ľ ť: an apostrophe beside the stem */
+      static const uint8_t tick[2] = { 0x01, 0x01 };
+      pix16_glyph_rows(pix, x, y, 0, tick, 2, hi + 2 < 7 ? hi + 2 : 7,
+            color, scale);
+   }
+   else if (na)
+   {
+      const uint8_t *m = pix16_marks[above[0] - 1];
+      int mlo, mhi, top, shift;
+      int side = -1;
+      bool stacked = false;
+      if (na == 2 && (above[0] == PIX16_MARK_CIRCUMFLEX
+               || above[0] == PIX16_MARK_BREVE))
+         side = above[1] == PIX16_MARK_ACUTE ? 0
+              : above[1] == PIX16_MARK_GRAVE ? 1
+              : above[1] == PIX16_MARK_HOOK  ? 2 : -1;
+      stacked = na == 2 && side < 0;
+      pix16_rows_span(m + 1, m[0], &mlo, &mhi);
+      shift = (lo + hi - mlo - mhi) / 2 - (side >= 0 ? 1 : 0);
+      if (c < 'a' || ascender)
+         /* over a capital one row clear, or touching when another
+          * mark or a ring sits on top */
+         top = -1 - m[0] - (above[0] == PIX16_MARK_RING || stacked ? 0 : 1);
+      else
+         top = 1 - m[0];
+      pix16_glyph_rows(pix, x, y, top, m + 1, m[0], shift, color, scale);
+      if (side >= 0)
+         pix16_glyph_rows(pix, x, y, top - 1, pix16_marks_side[side], 2, 0,
+               color, scale);
+      else if (stacked)
+      {
+         const uint8_t *m2 = pix16_marks[above[1] - 1];
+         pix16_rows_span(m2 + 1, m2[0], &mlo, &mhi);
+         pix16_glyph_rows(pix, x, y, top - m2[0], m2 + 1, m2[0],
+               (lo + hi - mlo - mhi) / 2, color, scale);
+      }
+   }
+   return true;
+}
+
+/* An ASCII stand-in for typographic and full-width punctuation the
+ * font sheets don't have, or 0 */
+static unsigned char pix16_cp_ascii(uint32_t cp)
+{
+   if (cp >= 0xFF01 && cp <= 0xFF5E)
+      return (unsigned char)(cp - 0xFEE0);
+   switch (cp)
+   {
+      case 0x2018: case 0x2019: case 0x201A: case 0x201B:
+      case 0x2032: case 0x02BC:
+         return '\'';
+      case 0x201C: case 0x201D: case 0x201E: case 0x201F:
+      case 0x2033:
+         return '"';
+      case 0x2010: case 0x2011: case 0x2012: case 0x2013:
+      case 0x2014: case 0x2015: case 0x2212:
+         return '-';
+      case 0x2264:
+         return '<';
+      case 0x2265:
+         return '>';
+      default:
+         break;
+   }
+   return 0;
+}
+
+/* One character; returns the units it took */
+static int pix16_cp_glyph(pix16_t *pix, int x, int y, uint32_t cp,
+      uint16_t color, int scale)
+{
+#ifdef HAVE_LANGEXTRA
+   enum pix16_sheet sh;
+   bitmapfont_lut_t *f;
+#endif
+   int units = pix16_cp_units(cp);
+   if (cp < 0x80)
+   {
+      pix16_glyph(pix, x, y, (unsigned char)cp, color, scale);
+      return 1;
+   }
+   if (units == 0)
+      return 0;
+   if (pix16_latin_composed(pix, x, y, cp, color, scale))
+      return units;
+   if (cp == 0x2026)
+   {
+      /* an ellipsis in one cell */
+      static const uint8_t dots[2] = { 0xDB, 0xDB };
+      pix16_glyph_rows(pix, x, y, 5, dots, 2, 0, color, scale);
+      return units;
+   }
+   {
+      unsigned char a = pix16_cp_ascii(cp);
+      if (a)
+      {
+         pix16_glyph(pix, x + (units * PIX16_UNIT_W - PIX16_GLYPH_W) / 2 * scale,
+               y, a, color, scale);
+         return units;
+      }
+   }
+#ifdef HAVE_LANGEXTRA
+   sh = pix16_cp_sheet(cp);
+   if (     sh != PIX16_SHEET_NONE
+         && (f = pix16_sheet_get(pix, sh))
+         && cp >= f->glyph_min && cp <= f->glyph_max)
+   {
+      bool latin6      = (pix->sheet_6x10 >> sh) & 1;
+      unsigned gh      = latin6 ? FONT_6X10_HEIGHT : FONT_10X10_HEIGHT;
+      const uint16_t *rows = f->rows + (cp - f->glyph_min) * gh;
+      /* onto pix16's baseline: the 6x10 sheets one row up, the 10x10
+       * ones two (CJK one); the 10x10 Latin-width letters one column
+       * left, CJK centred in its 12 pixels */
+      int dx = latin6 ? 0 : units == 3 ? 1 : -1;
+      int dy = latin6 ? -1 : units == 3 ? -1 : -2;
+      /* bold where it stays legible: the 6x10 sheets and kana, not
+       * the denser 10x10 Cyrillic, CJK or Hangul */
+      bool bold = latin6 || sh == PIX16_SHEET_KANA;
+      unsigned j;
+      for (j = 0; j < gh; j++)
+      {
+         unsigned mask = rows[j];
+         int i;
+         /* one pixel wider, but never where it would close a
+          * one-pixel gap (the insides of θ, Ж, m) */
+         if (bold)
+            mask |= (mask << 1) & ~(mask >> 1);
+         for (i = 0; mask; i++, mask >>= 1)
+            if (mask & 1)
+               pix16_fill(pix, x + (dx + i) * scale,
+                     y + (dy + (int)j) * scale, scale, scale, color);
+      }
+      return units;
+   }
+#endif
+   pix16_glyph(pix, x, y, '?', color, scale);
+   return units;
+}
+
+/* Draws what fits in max_chars columns of PIX16_GLYPH_W (0 =
+ * unlimited); a character that would go past them is left off.
+ * Returns the width drawn, unscaled. */
+static int pix16_text(pix16_t *pix, int x, int y, const char *s,
+      uint16_t color, int scale, size_t max_chars)
+{
+   size_t n = 0, max_u = max_chars * 2;
+   if (!s)
+      return 0;
+   while (*s)
+   {
+      const char *next = s;
+      uint32_t cp      = pix16_utf8_next(&next);
+      int units        = pix16_cp_units(cp);
+      if (max_chars && n + (size_t)units > max_u)
+         break;
+      s = next;
+      if (pix->text_shadow)
+         pix16_cp_glyph(pix, x + scale, y + scale, cp,
+               pix->colors[PIX16_C_J_SHADOW], scale);
+      pix16_cp_glyph(pix, x, y, cp, color, scale);
+      x += PIX16_UNIT_W * scale * units;
+      n += (size_t)units;
+   }
+   return (int)n * PIX16_UNIT_W;
+}
+
+static size_t pix16_units(const char *s)
 {
    size_t n = 0;
    if (!s)
       return 0;
-   for (; *s; s++)
-      if ((((unsigned char)*s) & 0xC0) != 0x80)
-         n++;
+   while (*s)
+      n += (size_t)pix16_cp_units(pix16_utf8_next(&s));
    return n;
 }
 
-/* Glyphs pix16_text draws for the first len bytes of s: one per byte,
- * a byte from 0x80 up drawn as one '?' with the continuation bytes
- * after it */
+/* Width of a string in pixels, unscaled */
+static int pix16_text_w(const char *s)
+{
+   return (int)pix16_units(s) * PIX16_UNIT_W;
+}
+
+/* Columns of PIX16_GLYPH_W a string needs, rounded up */
+static size_t pix16_strlen_glyphs(const char *s)
+{
+   return (pix16_units(s) + 1) / 2;
+}
+
+/* Width of s once cut to cols columns */
+static int pix16_text_w_max(const char *s, size_t cols)
+{
+   int w = pix16_text_w(s);
+   return w < (int)cols * PIX16_GLYPH_W ? w : (int)cols * PIX16_GLYPH_W;
+}
+
+/* Columns pix16_text needs for the first len bytes of s */
 static size_t pix16_glyphs_in(const char *s, size_t len)
 {
-   size_t i = 0, n = 0;
-   while (i < len)
+   const char *end = s + len;
+   size_t n        = 0;
+   while (s < end && *s)
+      n += (size_t)pix16_cp_units(pix16_utf8_next(&s));
+   return (n + 1) / 2;
+}
+
+/* Uppercase in place: ASCII, Latin-1, Latin Extended-A, Vietnamese,
+ * Greek and Cyrillic; every change keeps the byte length */
+static void pix16_utf8_upper(char *s)
+{
+   while (s && *s)
    {
-      if (((unsigned char)s[i++]) >= 0x80)
-         while (i < len && (((unsigned char)s[i]) & 0xC0) == 0x80)
-            i++;
-      n++;
+      char *at    = s;
+      const char *p = s;
+      uint32_t cp = pix16_utf8_next(&p);
+      uint32_t up = cp;
+      size_t len  = (size_t)(p - at);
+      if (cp >= 'a' && cp <= 'z')
+         up = cp - 32;
+      else if (cp >= 0xE0 && cp <= 0xFE && cp != 0xF7)
+         up = cp - 0x20;
+      else if (cp == 0xFF)
+         up = 0x178;
+      else if (cp >= 0x100 && cp <= 0x17F && cp != 0x130 && cp != 0x131
+            && cp != 0x138 && cp != 0x149 && cp != 0x17F)
+      {
+         /* pairs: even upper, odd lower; odd upper from U+0139 to 0148
+          * and U+0179 to 017E */
+         bool odd_upper = (cp >= 0x139 && cp <= 0x148)
+                       || (cp >= 0x179 && cp <= 0x17E);
+         if (odd_upper ? !(cp & 1) : (cp & 1))
+            up = cp - 1;
+      }
+      /* Greek capitals drop the tonos */
+      else if (cp >= 0x3B1 && cp <= 0x3C9 && cp != 0x3C2)
+         up = cp - 0x20;
+      else if (cp == 0x3C2)
+         up = 0x3A3;
+      else if (cp == 0x390)
+         up = 0x3AA;
+      else if (cp == 0x3B0)
+         up = 0x3AB;
+      else if (cp >= 0x3AC && cp <= 0x3CE)
+      {
+         static const uint16_t tonos[] = { 0x391, 0x395, 0x397, 0x399 };
+         static const uint16_t tonos2[] = { 0x3AA, 0x3AB, 0x39F, 0x3A5, 0x3A9 };
+         if (cp <= 0x3AF)
+            up = tonos[cp - 0x3AC];
+         else if (cp >= 0x3CA)
+            up = tonos2[cp - 0x3CA];
+      }
+      else if (cp == 0x1A1 || cp == 0x1B0)
+         up = cp - 1;   /* ơ ư */
+      else if (cp >= 0x1EA0 && cp <= 0x1EF9 && (cp & 1))
+         up = cp - 1;   /* Vietnamese: even upper, odd lower */
+      else if (cp >= 0x430 && cp <= 0x44F)
+         up = cp - 0x20;
+      else if (cp >= 0x450 && cp <= 0x45F)
+         up = cp - 0x50;
+      /* Cyrillic Supplement pairs: odd lower, but even from U+04C1 */
+      else if ((cp >= 0x461 && cp <= 0x481) || (cp >= 0x48B && cp <= 0x4BF)
+            || (cp >= 0x4D1 && cp <= 0x52F))
+      {
+         if (cp & 1)
+            up = cp - 1;
+      }
+      else if (cp >= 0x4C2 && cp <= 0x4CE && !(cp & 1))
+         up = cp - 1;
+      else if (cp == 0x4CF)
+         up = 0x4C0;
+      if (up != cp)
+      {
+         char buf[4];
+         size_t n = 0;
+         if (up < 0x80)
+            buf[n++] = (char)up;
+         else if (up < 0x800)
+         {
+            buf[n++] = (char)(0xC0 | (up >> 6));
+            buf[n++] = (char)(0x80 | (up & 0x3F));
+         }
+         else
+         {
+            buf[n++] = (char)(0xE0 | (up >> 12));
+            buf[n++] = (char)(0x80 | ((up >> 6) & 0x3F));
+            buf[n++] = (char)(0x80 | (up & 0x3F));
+         }
+         if (n == len)
+            memcpy(at, buf, n);
+      }
+      s = (char*)p;
    }
-   return n;
+}
+
+/* msg_hash_to_str(), but an untranslated pix16 string gives way to its
+ * translated RetroArch twin (see pix16_borrow) */
+static const char *pix16_msg(enum msg_hash_enums id)
+{
+   const char *s = msg_hash_to_str(id);
+   unsigned lang = *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE);
+   size_t i;
+
+   if (lang == RETRO_LANGUAGE_ENGLISH)
+      return s;
+   for (i = 0; i < sizeof(pix16_borrow) / sizeof(pix16_borrow[0]); i++)
+   {
+      const char *us, *alt, *u;
+      char *t;
+      size_t n;
+      bool caps = true;
+
+      if (pix16_borrow[i].id != id)
+         continue;
+      if (pix16_borrow_lang[i] == lang + 1)
+         return *pix16_borrow_text[i] ? pix16_borrow_text[i] : s;
+      pix16_borrow_lang[i]    = lang + 1;
+      pix16_borrow_text[i][0] = '\0';
+      us  = msg_hash_to_str_us(id);
+      alt = msg_hash_to_str(pix16_borrow[i].alt);
+      /* translated means a string of the language's own, even one that
+       * reads the same as the English */
+      if (s != us || alt == msg_hash_to_str_us(pix16_borrow[i].alt))
+         return s;   /* pix16's own is translated, or neither is */
+      t = pix16_borrow_text[i];
+      strlcpy(t, alt, sizeof(pix16_borrow_text[i]));
+      for (u = us; *u; u++)
+         if (*u >= 'a' && *u <= 'z')
+            caps = false;
+      if (caps)
+         pix16_utf8_upper(t);
+      /* a heading has no full stop */
+      if ((n = strlen(us)) && us[n - 1] != '.')
+      {
+         n = strlen(t);
+         if (n >= 1 && t[n - 1] == '.')
+            t[n - 1] = '\0';
+         else if (n >= 3 && !memcmp(t + n - 3, "\xe3\x80\x82", 3))
+            t[n - 3] = '\0';
+      }
+      return t;
+   }
+   return s;
 }
 
 /* Text that fits in max_chars, adding ".." when truncated */
@@ -1035,45 +1759,25 @@ static void pix16_text_fit(pix16_t *pix, int x, int y, const char *s,
       pix16_text(pix, x, y, s, color, 1, 0);
    else if (max_chars > 2)
    {
-      pix16_text(pix, x, y, s, color, 1, max_chars - 2);
-      pix16_text(pix, x + (int)(max_chars - 2) * PIX16_GLYPH_W, y,
+      int w = pix16_text(pix, x, y, s, color, 1, max_chars - 2);
+      pix16_text(pix, x + w, y,
             "..", color, 1, 0);
    }
 }
 
-/* Selected rows: a label too long for its space sits still for a
- * second, then scrolls to the left, loops round and rests again */
-#define PIX16_TICK_WAIT_MS 1000
-#define PIX16_TICK_PX_S    40
-#define PIX16_TICK_GAP     4      /* spaces between the end and the start */
-static void pix16_text_ticker(pix16_t *pix, int x, int y, const char *s,
-      uint16_t color, size_t max_chars, bool selected)
+/* Milliseconds a moving label (its text at its place) has been on
+ * screen; keeps the menu redrawing while one is */
+static retro_time_t pix16_tick_ms(pix16_t *pix, const char *s, int x, int y)
 {
    retro_time_t now;
    uint32_t key = 2166136261u;
-   const char *p;
-   size_t len = pix16_strlen_glyphs(s);
-   int k, slot = -1, oldest = 0, off = 0;
-   int cx0, cy0, cx1, cy1;
+   int k, slot = -1, oldest = 0;
 
-   if (!selected || len <= max_chars || max_chars < 3)
-   {
-      pix16_text_fit(pix, x, y, s, color, max_chars);
-      return;
-   }
-   if (pix->reduced_motion)
-   {
-      /* resting only: no scrolling */
-      pix16_text_fit(pix, x, y, s, color, max_chars);
-      return;
-   }
-
-   /* which label this is (text and place), and since when */
-   for (p = s; *p; p++)
-      key = (key ^ (unsigned char)*p) * 16777619u;
+   for (; *s; s++)
+      key = (key ^ (unsigned char)*s) * 16777619u;
    key ^= (uint32_t)(x * 7919 + y * 104729);
    now = menu_driver_get_current_time();
-   for (k = 0; k < 4; k++)
+   for (k = 0; k < PIX16_TICK_SLOTS; k++)
    {
       if (pix->tick[k].key == key && now - pix->tick[k].seen < 200000)
          slot = k;
@@ -1088,10 +1792,36 @@ static void pix16_text_ticker(pix16_t *pix, int x, int y, const char *s,
    }
    pix->tick[slot].seen = now;
    pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+   return (now - pix->tick[slot].t0) / 1000;
+}
+
+/* Selected rows: a label too long for its space sits still for a
+ * second, then scrolls to the left, loops round and rests again */
+#define PIX16_TICK_WAIT_MS 1000
+#define PIX16_TICK_PX_S    40
+#define PIX16_TICK_GAP     4      /* spaces between the end and the start */
+static void pix16_text_ticker(pix16_t *pix, int x, int y, const char *s,
+      uint16_t color, size_t max_chars, bool selected)
+{
+   size_t len = pix16_strlen_glyphs(s);
+   int off = 0;
+   int cx0, cy0, cx1, cy1;
+
+   if (!selected || len <= max_chars || max_chars < 3)
+   {
+      pix16_text_fit(pix, x, y, s, color, max_chars);
+      return;
+   }
+   if (pix->reduced_motion)
+   {
+      /* resting only: no scrolling */
+      pix16_text_fit(pix, x, y, s, color, max_chars);
+      return;
+   }
 
    {
-      retro_time_t ms = (now - pix->tick[slot].t0) / 1000;
-      int period      = (int)(len + PIX16_TICK_GAP) * PIX16_GLYPH_W;
+      retro_time_t ms = pix16_tick_ms(pix, s, x, y);
+      int period      = pix16_text_w(s) + PIX16_TICK_GAP * PIX16_GLYPH_W;
       int scroll_ms   = period * 1000 / PIX16_TICK_PX_S;
       if (ms >= PIX16_TICK_WAIT_MS)
       {
@@ -1240,6 +1970,8 @@ static bool pix16_guide_tight(const pix16_t *pix)
  * connected; shortened in the 4:3 layout */
 static const char *pix16_okback_key(bool ok)
 {
+   if (!ok && menu_input_dialog_get_display_kb())
+      return "ESC";   /* backspace deletes while typing */
    if (pix16_fb_w < PIX16_FB_MAX_W)
       return ok ? "ENTR" : "BK";
    return ok ? "ENTER" : "BKSP";
@@ -1248,7 +1980,7 @@ static const char *pix16_okback_key(bool ok)
 static int pix16_okback_width(const pix16_t *pix, bool ok)
 {
    if (pix->keys)
-      return (int)strlen(pix16_okback_key(ok)) * PIX16_GLYPH_W
+      return pix16_text_w(pix16_okback_key(ok))
             + PIX16_PILL_PAD(pix) + PIX16_PILL_GAP(pix);
    return 13;
 }
@@ -1864,7 +2596,7 @@ static void pix16_system_lookup_raw(pix16_t *pix, const char *name,
    after = strrchr(base, '-');
    after = (after && after[1] == ' ') ? after + 2 : base;
    strlcpy(short_out, after, short_len);
-   string_to_upper(short_out);
+   pix16_utf8_upper(short_out);
 
    for (i = 0; base[i]; i++)
       hash = ((hash << 5) + hash) + (unsigned char)base[i];
@@ -1961,7 +2693,7 @@ static void pix16_draw_clock(pix16_t *pix, int right_x, int y,
    if (!t)
       return;
    strftime(buf, sizeof(buf), "%H:%M", t);
-   pix16_text(pix, right_x - (int)strlen(buf) * PIX16_GLYPH_W, y,
+   pix16_text(pix, right_x - pix16_text_w(buf), y,
          buf, color, 1, 0);
 }
 
@@ -1997,15 +2729,15 @@ static void pix16_draw_tab_bar(pix16_t *pix, int active)
    {
       int x          = PIX16_SAFE + i * (w + gap);
       int y          = PIX16_SAFE;
-      const char *tn = msg_hash_to_str(pix16_tabs[i].name);
-      size_t len     = strlen(tn);
+      const char *tn = pix16_msg(pix16_tabs[i].name);
+      int tw         = pix16_text_w(tn);
       int text_x;
 
       pix16_hit_add(pix, x, y, w, PIX16_BAR_H, PIX16_HIT_TAB, i);
       if (i == active)
       {
          pix16_panel(pix, x, y, w, PIX16_BAR_H, pix->tab_color[i]);
-         text_x = x + (w - (int)len * PIX16_GLYPH_W) / 2;
+         text_x = x + (w - tw) / 2;
          pix16_text(pix, text_x, y + 5, tn, pix->tab_fg[i], 1, 0);
       }
       else
@@ -2013,7 +2745,7 @@ static void pix16_draw_tab_bar(pix16_t *pix, int active)
          pix16_panel(pix, x, y, w, PIX16_BAR_H, pix->colors[PIX16_C_PANEL]);
          /* colour "gem" so each tab keeps its identity */
          pix16_fill(pix, x + 4, y + 6, 6, 6, pix->tab_color[i]);
-         text_x = x + 4 + 6 + (w - 10 - (int)len * PIX16_GLYPH_W) / 2;
+         text_x = x + 4 + 6 + (w - 10 - tw) / 2;
          pix16_text(pix, text_x, y + 5, tn, pix->colors[PIX16_C_TEXT_DIM], 1, 0);
       }
    }
@@ -2029,7 +2761,7 @@ static void pix16_draw_title_bar(pix16_t *pix, const char *title,
    char buf[NAME_MAX_LENGTH];
 
    strlcpy(buf, title ? title : "", sizeof(buf));
-   string_to_upper(buf);
+   pix16_utf8_upper(buf);
 
    pix16_panel(pix, x, y, w, PIX16_BAR_H, bg);
    pix16_text_fit(pix, x + 6, y + 5, buf, fg, max_ch);
@@ -2063,10 +2795,15 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
 
    count = list ? list->size : 0;
    rows  = (size_t)((h - 8) / PIX16_ROW_H);
+   /* a network list still loading holds the previous screen's entries */
+   if (menu_st->flags & MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH)
+      count = 0;
 
    if (count == 0)
    {
-      pix16_text(pix, inner_x + 12, y + 4 + 4, msg_hash_to_str(MSG_PIX16_NO_ITEMS),
+      pix16_text(pix, inner_x + 12, y + 4 + 4,
+            pix16_msg(menu_st->flags & MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH
+               ? MSG_LOADING : MSG_PIX16_NO_ITEMS),
             pix->colors[PIX16_C_VALUE], 1, 0);
       return;
    }
@@ -2115,7 +2852,7 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
          if (value_len > 12)
             value_len = 12;
          pix16_text_fit(pix,
-               inner_x + inner_w - 4 - (int)value_len * PIX16_GLYPH_W,
+               inner_x + inner_w - 4 - pix16_text_w_max(value, value_len),
                row_y + 4, value, val_fg, value_len);
       }
 
@@ -2142,6 +2879,36 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
 
 /* Word-wrapped text block; returns number of lines drawn */
 #define PIX16_WRAP_MAX_COLS 127
+/* Bytes of s that fit on one line of cols columns, broken at a space
+ * or after a wide glyph */
+static size_t pix16_wrap_line(const char *s, size_t cols)
+{
+   size_t n = 0, cut = 0, used = 0;
+   bool full = false;
+   while (s[n] && s[n] != '\n')
+   {
+      const char *p = s + n;
+      uint32_t cp   = pix16_utf8_next(&p);
+      int units     = pix16_cp_units(cp);
+      if (used + units > cols * 2)
+      {
+         full = true;
+         break;
+      }
+      if (cp == ' ')
+         cut = n;
+      used += units;
+      n     = (size_t)(p - s);
+      /* CJK has no spaces: any wide glyph ends a breakable run, as
+       * does a zero-width space */
+      if (units != 2)
+         cut = n;
+   }
+   if (full && cut > 0)
+      n = cut;
+   return n;
+}
+
 static int pix16_wrap(pix16_t *pix, int x, int y, const char *s,
       uint16_t color, size_t cols, int max_lines, int line_h)
 {
@@ -2154,15 +2921,7 @@ static int pix16_wrap(pix16_t *pix, int x, int y, const char *s,
 
    while (s && *s && lines < max_lines)
    {
-      size_t n = 0, cut = 0;
-      while (s[n] && s[n] != '\n' && n < cols)
-      {
-         if (s[n] == ' ')
-            cut = n;
-         n++;
-      }
-      if (s[n] && s[n] != '\n' && n == cols && cut > 0)
-         n = cut;
+      size_t n = pix16_wrap_line(s, cols);
 
       if (!pix)
          ; /* counting only */
@@ -2189,14 +2948,80 @@ static int pix16_wrap(pix16_t *pix, int x, int y, const char *s,
    return lines;
 }
 
+/* Text that needs more lines than the box has: rests on the first
+ * lines, then slides up a line at a time, rests on the last and loops.
+ * Reduced motion keeps the cut with ".." */
+#define PIX16_VTICK_WAIT_MS  2500
+#define PIX16_VTICK_STEP_MS  1800
+#define PIX16_VTICK_SLIDE_MS 400
+static int pix16_wrap_scroll(pix16_t *pix, int x, int y, const char *s,
+      uint16_t color, size_t cols, int max_lines, int line_h,
+      int accent_lines, uint16_t accent)
+{
+   int total, steps, k, i, off = 0, top = y;
+   int cx0, cy0, cx1, cy1;
+   retro_time_t ms, cycle, m;
+
+   if (cols > PIX16_WRAP_MAX_COLS)
+      cols = PIX16_WRAP_MAX_COLS;
+   total = pix16_wrap(NULL, 0, 0, s, 0, cols, 64, 0);
+   if (pix->reduced_motion || total <= max_lines || cols == 0)
+      return pix16_wrap(pix, x, y, s, color, cols, max_lines, line_h);
+
+   steps = total - max_lines;
+   ms    = pix16_tick_ms(pix, s, x, y);
+   cycle = 2 * PIX16_VTICK_WAIT_MS + (retro_time_t)steps * PIX16_VTICK_STEP_MS;
+   m     = ms % cycle;
+   k     = 0;
+   if (m >= PIX16_VTICK_WAIT_MS)
+   {
+      retro_time_t p = m - PIX16_VTICK_WAIT_MS;
+      retro_time_t t = p % PIX16_VTICK_STEP_MS;
+      k = (int)(p / PIX16_VTICK_STEP_MS) + 1;
+      if (k > steps)
+         k = steps;
+      else if (t < PIX16_VTICK_SLIDE_MS)
+      {
+         k--;
+         off = (int)(t * line_h / PIX16_VTICK_SLIDE_MS);
+      }
+   }
+
+   cx0 = pix->clip_x0; cy0 = pix->clip_y0;
+   cx1 = pix->clip_x1; cy1 = pix->clip_y1;
+   pix16_clip_set(pix, cx0, top > cy0 ? top : cy0, cx1,
+         top + max_lines * line_h < cy1 ? top + max_lines * line_h : cy1);
+   y -= off;
+   for (i = 0; i < k + max_lines + (off ? 1 : 0) && *s; i++)
+   {
+      size_t n = pix16_wrap_line(s, cols);
+      if (i >= k)
+      {
+         size_t glyphs = pix16_glyphs_in(s, n);
+         if (glyphs)
+            pix16_text(pix, x, y, s, i < accent_lines ? accent : color,
+                  1, glyphs);
+         y += line_h;
+      }
+      s += n;
+      while (*s == ' ')
+         s++;
+      if (*s == '\n')
+         s++;
+   }
+   pix->clip_x0 = cx0; pix->clip_y0 = cy0;
+   pix->clip_x1 = cx1; pix->clip_y1 = cy1;
+   return max_lines;
+}
+
 static void pix16_draw_desc(pix16_t *pix, int x, int y, int w,
       const char *text)
 {
    pix16_panel(pix, x, y, w, PIX16_DESC_H, pix->colors[PIX16_C_PAPER]);
    if (!string_is_empty(text))
-      pix16_wrap(pix, x + 5, y + 3, text,
+      pix16_wrap_scroll(pix, x + 5, y + 3, text,
             pix->colors[PIX16_C_DARK_TEXT],
-            (size_t)((w - 10) / PIX16_GLYPH_W), 2, 10);
+            (size_t)((w - 10) / PIX16_GLYPH_W), 2, 10, 0, 0);
 }
 
 static void pix16_art_free_all(pix16_t *pix)
@@ -2893,7 +3718,7 @@ static const char *pix16_mg_pick_text(pix16_t *pix, size_t row)
    if (pix->mg_icon_more)
       return row < pix16_icon_all_n ? pix16_icon_all[row] : "";
    if (pix->mg_icon)
-      return row == 0 ? "MORE..." : pix->mg_label[row - 1];
+      return row == 0 ? pix16_msg(MSG_PIX16_MORE) : pix->mg_label[row - 1];
    return pix->mg_label[row];
 }
 
@@ -3554,7 +4379,7 @@ static void pix16_tile_info(pix16_t *pix, size_t list_idx,
 
    if (pix16_arcade_grouped(pix) && list_idx == pix->arcade_rep)
    {
-      strlcpy(t->name, msg_hash_to_str(MSG_PIX16_ARCADE), sizeof(t->name));
+      strlcpy(t->name, pix16_msg(MSG_PIX16_ARCADE), sizeof(t->name));
       t->sys_bg = pix->conv(0xFFF08A2A);
       t->sys_fg = pix->conv(0xFF1D1640);
       if (!(t->art = pix16_art_get(pix, "Arcade")))
@@ -3574,7 +4399,7 @@ static void pix16_tile_info(pix16_t *pix, size_t list_idx,
    else
    {
       strlcpy(t->name, label, sizeof(t->name));
-      string_to_upper(t->name);
+      pix16_utf8_upper(t->name);
       t->sys_bg = pix->colors[PIX16_C_LAVENDER];
       t->sys_fg = pix->colors[PIX16_C_DARK_TEXT];
    }
@@ -3584,7 +4409,7 @@ static void pix16_tile_info(pix16_t *pix, size_t list_idx,
 static void pix16_tile_icon(pix16_t *pix, const pix16_tile_info_t *t,
       int tx, int icon_y, int tw, uint16_t text_c, uint16_t initial_c)
 {
-   char initial[2];
+   char initial[8];
    const char *big = t->name;
    size_t len;
    int scale;
@@ -3597,8 +4422,17 @@ static void pix16_tile_icon(pix16_t *pix, const pix16_tile_info_t *t,
       return;
    }
 
-   initial[0] = t->name[0];
-   initial[1] = '\0';
+   {
+      /* the whole first character, however many bytes */
+      const char *p = t->name;
+      size_t n;
+      pix16_utf8_next(&p);
+      n = (size_t)(p - t->name);
+      if (n >= sizeof(initial))
+         n = 0;
+      memcpy(initial, t->name, n);
+      initial[n] = '\0';
+   }
    if (!t->is_sys)
       big = initial;
    len   = pix16_strlen_glyphs(big);
@@ -3608,7 +4442,7 @@ static void pix16_tile_icon(pix16_t *pix, const pix16_tile_info_t *t,
    if ((int)len * PIX16_GLYPH_W * scale > tw - 10)
       len = (size_t)((tw - 10) / (PIX16_GLYPH_W * scale));
    pix16_text(pix,
-         tx + (tw - (int)len * PIX16_GLYPH_W * scale) / 2,
+         tx + (tw - pix16_text_w_max(big, len) * scale) / 2,
          icon_y + (PIX16_ICON_H - PIX16_GLYPH_H * scale) / 2,
          big, t->is_sys ? text_c : initial_c, scale, len);
 }
@@ -3616,10 +4450,8 @@ static void pix16_tile_icon(pix16_t *pix, const pix16_tile_info_t *t,
 static void pix16_tile_label(pix16_t *pix, const pix16_tile_info_t *t,
       int tx, int y, int tw, uint16_t color, bool selected)
 {
-   size_t len = pix16_strlen_glyphs(t->name);
-   if (len > (size_t)(tw / PIX16_GLYPH_W))
-      len = (size_t)(tw / PIX16_GLYPH_W);
-   pix16_text_ticker(pix, tx + (tw - (int)len * PIX16_GLYPH_W) / 2,
+   int w = pix16_text_w_max(t->name, (size_t)(tw / PIX16_GLYPH_W));
+   pix16_text_ticker(pix, tx + (tw - w) / 2,
          y, t->name, color, (size_t)(tw / PIX16_GLYPH_W), selected);
 }
 
@@ -3891,18 +4723,21 @@ static void pix16_grid_pages(pix16_t *pix, int x0, int y0,
    stride = PIX16_ROW_STRIDE;
    if (pix->grid_count == 0)
    {
+      const char *none = pix16_msg(MSG_PIX16_NO_PLAYLISTS);
       pix->grid_pages = 0;
       if (jrpg)
       {
-         pix16_window(pix, x0, y0, PIX16_GRID_W, 40);
+         size_t cols = (size_t)((PIX16_GRID_W - 48) / PIX16_GLYPH_W);
+         int lines   = pix16_wrap(NULL, 0, 0, none, 0, cols, 4, 12);
+         pix16_window(pix, x0, y0, PIX16_GRID_W, 28 + lines * 12);
          pix->text_shadow = true;
-         pix16_text(pix, x0 + 24, y0 + 16, msg_hash_to_str(MSG_PIX16_NO_PLAYLISTS),
-               pix->colors[PIX16_C_J_TEXT], 1, 0);
+         pix16_wrap(pix, x0 + 24, y0 + 16, none,
+               pix->colors[PIX16_C_J_TEXT], cols, 4, 12);
          pix->text_shadow = false;
       }
       else
-         pix16_text(pix, x0 + 8, y0 + 8, msg_hash_to_str(MSG_PIX16_NO_PLAYLISTS),
-               pix->colors[PIX16_C_VALUE], 1, 0);
+         pix16_wrap(pix, x0 + 8, y0 + 8, none, pix->colors[PIX16_C_VALUE],
+               (size_t)((avail_w - 16) / PIX16_GLYPH_W), 4, 12);
       return;
    }
 
@@ -4113,8 +4948,8 @@ static void pix16_draw_top_bar(pix16_t *pix, int x, int y, int w, int h,
    int gear_w                  = h;           /* square button */
    int gx                      = x + w - gear_w;
 
-   names[0] = msg_hash_to_str(MSG_PIX16_HISTORY);
-   names[1] = msg_hash_to_str(MSG_PIX16_FAVORITES);
+   names[0] = pix16_msg(MSG_PIX16_HISTORY);
+   names[1] = pix16_msg(MSG_PIX16_FAVORITES);
 
    pix16_hit_add(pix, x, y, gear_w, h, PIX16_HIT_POWER, 0);
    pix16_hit_add(pix, gx, y, gear_w, h, PIX16_HIT_GEAR, 0);
@@ -4248,8 +5083,8 @@ static void pix16_draw_top_bar(pix16_t *pix, int x, int y, int w, int h,
       int which    = shown[k];
       int bx       = x + k * (bw + gap);
       bool sel     = (focus == which);
-      size_t len   = strlen(names[which]);
-      int tx       = bx + (bw - (int)len * PIX16_GLYPH_W) / 2;
+      size_t cols  = bw > 12 ? (size_t)((bw - 12) / PIX16_GLYPH_W) : 0;
+      int tx       = bx + (bw - pix16_text_w_max(names[which], cols)) / 2;
       int ty       = y + (h - PIX16_GLYPH_H) / 2;
 
       pix16_hit_add(pix, bx, y, bw, h, PIX16_HIT_ENTRY, pix->top_idx[which]);
@@ -4257,8 +5092,9 @@ static void pix16_draw_top_bar(pix16_t *pix, int x, int y, int w, int h,
       {
          pix16_j_tile(pix, bx, y, bw, h, sel);
          pix->text_shadow = true;
-         pix16_text(pix, tx, ty, names[which],
-               sel ? pix->colors[PIX16_C_J_GOLD] : pix->colors[PIX16_C_J_TEXT], 1, 0);
+         pix16_text_ticker(pix, tx, ty, names[which],
+               sel ? pix->colors[PIX16_C_J_GOLD] : pix->colors[PIX16_C_J_TEXT],
+               cols, sel);
          pix->text_shadow = false;
          if (sel)
          {
@@ -4274,7 +5110,7 @@ static void pix16_draw_top_bar(pix16_t *pix, int x, int y, int w, int h,
          if (sel)
             pix16_fill(pix, bx - 1, y - 1, bw + 2, h + 2, pix->colors[PIX16_C_TEXT]);
          pix16_panel(pix, bx, y, bw, h, bg);
-         pix16_text(pix, tx, ty, names[which], fg, 1, 0);
+         pix16_text_ticker(pix, tx, ty, names[which], fg, cols, sel);
       }
    }
 }
@@ -4387,23 +5223,23 @@ static void pix16_order_fill(pix16_t *pix)
 static const char *pix16_mg_label(const pix16_t *pix, int act)
 {
    if (act == PIX16_MG_MERGE)
-      return "MERGE INTO...";
+      return pix16_msg(MSG_PIX16_MG_MERGE);
    if (act == PIX16_MG_HIDE)
-      return "HIDE SYSTEM";
+      return pix16_msg(MSG_PIX16_MG_HIDE);
    if (act == PIX16_MG_RENAME)
-      return "RENAME...";
+      return pix16_msg(MSG_PIX16_MG_RENAME);
    if (act == PIX16_MG_ICON)
-      return "CHANGE ICON...";
+      return pix16_msg(MSG_PIX16_MG_ICON);
    if (act == PIX16_MG_UNMERGE)
    {
       const char *host = pix16_group_host_of(pix->mg_member);
       if (host && string_is_equal_noncase(host, "HIDDEN"))
-         return "SHOW SYSTEM";
+         return pix16_msg(MSG_PIX16_MG_SHOW);
       if (pix16_groups_member_count(pix->mg_member) > 0)
-         return "SPLIT ALL";
-      return "UNMERGE";
+         return pix16_msg(MSG_PIX16_MG_SPLIT_ALL);
+      return pix16_msg(MSG_PIX16_MG_UNMERGE);
    }
-   return "BACK";
+   return pix16_msg(MSG_PIX16_TAB_BACK);
 }
 
 static void pix16_mg_open(pix16_t *pix)
@@ -4494,7 +5330,7 @@ static void pix16_mg_apply(pix16_t *pix, int action)
          {
             menu_input_ctx_line_t line;
             memset(&line, 0, sizeof(line));
-            line.label         = "SYSTEM NAME";
+            line.label         = pix16_msg(MSG_PIX16_WIZ_SYSTEM_NAME);
             line.label_setting = "pix16_system_name";
             line.text_type     = MENU_INPUT_DIALOG_KB_TYPE_TEXT;
             line.cb            = pix16_mg_kb_cb;
@@ -4673,12 +5509,13 @@ static void pix16_draw_manage(pix16_t *pix, bool jrpg)
       n     = pix16_mg_pick_count(pix);
       title = pix->mg_icon
             ? (pix->mg_icon_cat >= 0
-                  ? (pix->mg_icon_cat == PIX16_CAT_CONSOLE  ? "CONSOLES"
-                  :  pix->mg_icon_cat == PIX16_CAT_HANDHELD ? "HANDHELDS"
-                  :  pix->mg_icon_cat == PIX16_CAT_COMPUTER ? "COMPUTERS"
-                  :                                           "MISC")
-                  : "CHANGE ICON")
-            : "MERGE INTO";
+                  ? pix16_msg(
+                       pix->mg_icon_cat == PIX16_CAT_CONSOLE  ? MSG_PIX16_MG_CONSOLES
+                     : pix->mg_icon_cat == PIX16_CAT_HANDHELD ? MSG_PIX16_MG_HANDHELDS
+                     : pix->mg_icon_cat == PIX16_CAT_COMPUTER ? MSG_PIX16_MG_COMPUTERS
+                     :                                          MSG_PIX16_MG_MISC)
+                  : pix16_msg(MSG_PIX16_MG_ICON_TITLE))
+            : pix16_msg(MSG_PIX16_MG_MERGE_TITLE);
    }
    else
    {
@@ -4737,7 +5574,8 @@ static void pix16_draw_order(pix16_t *pix, bool jrpg)
    pix->hit_count = 0;
    pix16_window(pix, x, y, w, h);
    pix->text_shadow = jrpg;
-   pix16_text(pix, x + 8, y + 6, "SYSTEM ORDER", sel, 1, 0);
+   pix16_text_fit(pix, x + 8, y + 6, pix16_msg(MSG_PIX16_ORDER_TITLE),
+         sel, (size_t)((w - 16) / PIX16_GLYPH_W));
    for (i = 0; i < rows; i++)
    {
       char marked[80];
@@ -4768,14 +5606,18 @@ static void pix16_draw_order(pix16_t *pix, bool jrpg)
       int hy = y + h - 26;
       uint16_t pill_bg = pix->tab_color[PIX16_TAB_SETUP];
       uint16_t pill_fg = pix->tab_fg[PIX16_TAB_SETUP];
-      pix16_text(pix, hx, hy + 2, "L/R MOVE    U/D PICK", fg, 1, 0);
+      const char *save = pix16_msg(MSG_PIX16_ORDER_SAVE);
+      pix16_text_fit(pix, hx, hy + 2, pix16_msg(MSG_PIX16_ORDER_HINT),
+            fg, (size_t)((w - 16) / PIX16_GLYPH_W));
       hx  = x + 8;
       hy += 13;
       hx += pix16_okback(pix, hx, hy, true, jrpg) + 4;
-      pix16_text(pix, hx, hy + 2, "SAVE", fg, 1, 0);
-      hx += 4 * PIX16_GLYPH_W + 10;
+      pix16_text(pix, hx, hy + 2, save, fg, 1, 0);
+      hx += pix16_text_w(save) + 10;
       hx += pix16_pill(pix, hx, hy, pix16_select_name(pix), pill_bg, pill_fg) + 4;
-      pix16_text(pix, hx, hy + 2, "ACTIONS", fg, 1, 0);
+      if (x + w - 8 > hx)
+         pix16_text_fit(pix, hx, hy + 2, pix16_msg(MSG_PIX16_ORDER_ACTIONS),
+               fg, (size_t)((x + w - 8 - hx) / PIX16_GLYPH_W));
    }
    pix->text_shadow = false;
    if (pix->mg_open)
@@ -4816,14 +5658,14 @@ static void pix16_draw_arcade_picker(pix16_t *pix, bool jrpg)
    }
    pix->text_shadow = jrpg;
    if (pix->picker_pce)
-      strlcpy(head, msg_hash_to_str(MSG_PIX16_PC_ENGINE), sizeof(head));
+      strlcpy(head, pix16_msg(MSG_PIX16_PC_ENGINE), sizeof(head));
    else if (pix->picker_host != PIX16_TOP_NONE && pix->picker_host < list->size)
    {
       const char *hp = list->list[pix->picker_host].path;
       pix16_system_title(hp ? path_basename(hp) : "", head, sizeof(head));
    }
    else
-      strlcpy(head, msg_hash_to_str(MSG_PIX16_ARCADE), sizeof(head));
+      strlcpy(head, pix16_msg(MSG_PIX16_ARCADE), sizeof(head));
    pix16_text_fit(pix, x + 12, y + 10, head,
          jrpg ? pix->colors[PIX16_C_J_GOLD] : pix->colors[PIX16_C_YELLOW],
          (size_t)((w - 24) / PIX16_GLYPH_W));
@@ -4840,7 +5682,7 @@ static void pix16_draw_arcade_picker(pix16_t *pix, bool jrpg)
       pix16_hit_add(pix, x + 6, ty - 3, w - 12, row_h, PIX16_HIT_ARCADE, a);
       ap = list->list[items[a]].path;
       if (pix->picker_pce && a < 2)
-         strlcpy(name, a == 0 ? msg_hash_to_str(MSG_PIX16_CARTRIDGE) : msg_hash_to_str(MSG_PIX16_CD_ROM), sizeof(name));
+         strlcpy(name, a == 0 ? pix16_msg(MSG_PIX16_CARTRIDGE) : pix16_msg(MSG_PIX16_CD_ROM), sizeof(name));
       else
          pix16_system_title(ap ? path_basename(ap) : "", name, sizeof(name));
       if (!jrpg && sel)
@@ -4919,15 +5761,28 @@ static void pix16_systems_screen(pix16_t *pix, bool jrpg)
    pix->empty_show = false;
    if (pix->grid_count == 0 && !pix->wiz.open)
    {
+      const char *none = pix16_msg(MSG_PIX16_NO_SYSTEMS);
+      const char *add  = pix16_msg(MSG_PIX16_GUIDE_ADD_SYSTEM);
+      int nw = pix16_text_w(none);
+      int aw = (int)pix16_strlen_glyphs(add)  * PIX16_GLYPH_W;
       int bw = 208, bh = 56;
-      int bx = x + (w - bw) / 2;
-      int by = grid_y + (grid_h - bh) / 2;
+      int bx, by;
+      if (bw < nw + 24)
+         bw = nw + 24;
+      if (bw < aw + 24)
+         bw = aw + 24;
+      if (bw > w)
+         bw = w;
+      bx = x + (w - bw) / 2;
+      by = grid_y + (grid_h - bh) / 2;
       pix->text_shadow = jrpg;
       pix16_window(pix, bx, by, bw, bh);
-      pix16_text(pix, bx + (bw - 14 * PIX16_GLYPH_W) / 2, by + 12,
-            "NO SYSTEMS YET", pix->colors[PIX16_C_J_TEXT], 1, 0);
-      pix16_text(pix, bx + (bw - 10 * PIX16_GLYPH_W) / 2, by + 30,
-            "ADD SYSTEM", pix->colors[PIX16_C_J_GOLD], 1, 0);
+      pix16_text_fit(pix, bx + (bw - nw) / 2 > bx + 8 ? bx + (bw - nw) / 2 : bx + 8,
+            by + 12, none, pix->colors[PIX16_C_J_TEXT],
+            (size_t)((bw - 16) / PIX16_GLYPH_W));
+      pix16_text_fit(pix, bx + (bw - aw) / 2 > bx + 8 ? bx + (bw - aw) / 2 : bx + 8,
+            by + 30, add, pix->colors[PIX16_C_J_GOLD],
+            (size_t)((bw - 16) / PIX16_GLYPH_W));
       pix->text_shadow = false;
       pix16_hit_add(pix, bx, by, bw, bh, PIX16_HIT_ADD, 0);
       pix->empty_rect.x = (int16_t)bx;
@@ -4976,15 +5831,16 @@ static void pix16_draw_messagebox(pix16_t *pix, const char *msg)
    uint16_t text_c = pix->colors[PIX16_C_DARK_TEXT];
 
    pix->hit_count = 0;
-   for (p = msg; *p; p++)
+   for (p = msg; *p; )
    {
-      if (*p == '\n')
+      uint32_t cp = pix16_utf8_next(&p);
+      if (cp == '\n')
          cur = 0;
-      else if (++cur > longest)
+      else if ((cur += pix16_cp_units(cp)) > longest)
          longest = cur;
    }
 
-   w = longest * PIX16_GLYPH_W + 16;
+   w = longest * PIX16_UNIT_W + 16;
    if (w > max_w)
       w = max_w;
    if (confirm && w < 22 * PIX16_GLYPH_W)
@@ -5019,7 +5875,7 @@ static void pix16_draw_messagebox(pix16_t *pix, const char *msg)
       int hover = -1;
       menu_dialog_get_buttons(menu_st, &buttons);
       for (k = 0; k < buttons.count; k++)
-         bw[k] = (int)strlen(msg_hash_to_str((enum msg_hash_enums)buttons.label[k]))
+         bw[k] = (int)pix16_strlen_glyphs(pix16_msg((enum msg_hash_enums)buttons.label[k]))
                * PIX16_GLYPH_W + 8;
       menu_dialog_buttons_layout(bw, buttons.count, 6, x + 8, w - 16, bx);
       for (k = 0; k < buttons.count; k++)
@@ -5034,7 +5890,7 @@ static void pix16_draw_messagebox(pix16_t *pix, const char *msg)
             pix16_fill(pix, bx[k], by - 1, bw[k], 12,
                   pix->colors[PIX16_C_J_BG]);
          pix16_text(pix, bx[k] + 4, by + 1,
-               msg_hash_to_str((enum msg_hash_enums)buttons.label[k]), text_c, 1, 0);
+               pix16_msg((enum msg_hash_enums)buttons.label[k]), text_c, 1, 0);
          if (pix->theme == PIX16_THEME_JRPG && (int)k == buttons.highlight)
             pix16_glove_at(pix, bx[k] - 10, by,
                   pix16_glove_context(pix, 78));
@@ -5049,10 +5905,10 @@ static const char *pix16_osk_key_label(const char *k)
 {
    if (!k)
       return "";
-   if (memcmp(k, "\xe2\x87\xa6", 3) == 0) return "DEL"; /* backspace */
-   if (memcmp(k, "\xe2\x8f\x8e", 3) == 0) return "OK";  /* return */
-   if (memcmp(k, "\xe2\x87\xa7", 3) == 0) return "ABC"; /* shift up */
-   if (memcmp(k, "\xe2\x87\xa9", 3) == 0) return "abc"; /* shift down */
+   if (memcmp(k, "\xe2\x87\xa6", 3) == 0) return pix16_msg(MSG_PIX16_OSK_DEL);
+   if (memcmp(k, "\xe2\x8f\x8e", 3) == 0) return pix16_msg(MSG_PIX16_OSK_OK);
+   if (memcmp(k, "\xe2\x87\xa7", 3) == 0) return pix16_msg(MSG_PIX16_OSK_UPPER);
+   if (memcmp(k, "\xe2\x87\xa9", 3) == 0) return pix16_msg(MSG_PIX16_OSK_LOWER);
    if (memcmp(k, "\xe2\x8a\x95", 3) == 0) return "+";   /* next page */
    if (memcmp(k, "\xe2\x8c\x82", 3) == 0) return "#";   /* home/symbols */
    return k;
@@ -5091,22 +5947,18 @@ static void pix16_draw_osk(pix16_t *pix)
    pix16_fill(pix, x + 6, y + 20, w - 12, 14,
          pix->theme == PIX16_THEME_JRPG
          ? pix->colors[PIX16_C_J_EDGE] : pix->colors[PIX16_C_PAPER]);
-   blen = pix16_strlen_glyphs(buffer);
+   blen = 0;
    if (buffer)
    {
       const char *tail = buffer;
-      while (blen > cols - 2 && *tail)
-      {
-         tail++;
-         while ((((unsigned char)*tail) & 0xC0) == 0x80)
-            tail++;
-         blen--;
-      }
+      while (pix16_strlen_glyphs(tail) > cols - 2 && *tail)
+         pix16_utf8_next(&tail);
+      blen = (size_t)pix16_text_w(tail);
       pix16_text(pix, x + 9, y + 23, tail,
             pix->theme == PIX16_THEME_JRPG
             ? pix->colors[PIX16_C_J_TEXT] : pix->colors[PIX16_C_DARK_TEXT], 1, 0);
    }
-   pix16_fill(pix, x + 9 + (int)blen * PIX16_GLYPH_W, y + 23, 2, 8,
+   pix16_fill(pix, x + 9 + (int)blen, y + 23, 2, 8,
          pix->colors[PIX16_C_RED]);
 
    if (input_osk_native_active() || !grid || !grid[0])
@@ -5130,7 +5982,7 @@ static void pix16_draw_osk(pix16_t *pix)
       klen = pix16_strlen_glyphs(k);
       if (klen > 3)
          klen = 3;
-      pix16_text(pix, kx + (key_w - (int)klen * PIX16_GLYPH_W) / 2,
+      pix16_text(pix, kx + (key_w - pix16_text_w_max(k, klen)) / 2,
             ky + 4, k,
             sel ? pix->colors[PIX16_C_DARK_TEXT] : pix->colors[PIX16_C_TEXT],
             1, klen);
@@ -5153,28 +6005,51 @@ static void pix16_draw_osk(pix16_t *pix)
 static void pix16_j_tabs(pix16_t *pix, int active, int x, int y, int w, int h)
 {
    int order[PIX16_TAB_COUNT];
-   int n    = pix16_opt_tabs(order);
-   int cur  = pix->opt_back ? n : pix16_opt_pos(active);
-   int slot = (w - 12) / (n + 1);
+   const char *names[PIX16_TAB_COUNT + 1];
+   int slots[PIX16_TAB_COUNT + 1];
+   int n     = pix16_opt_tabs(order);
+   int cur   = pix->opt_back ? n : pix16_opt_pos(active);
+   int avail = w - 12;
+   int slot  = avail / (n + 1);
+   int ty    = y + (h - PIX16_GLYPH_H) / 2;
+   int sx    = x + 6;
+   bool fits = true;
    int i;
+
+   for (i = 0; i <= n; i++)
+   {
+      names[i] = pix16_msg((i == n) ? MSG_PIX16_TAB_BACK
+            : pix16_tabs[order[i]].name);
+      slots[i] = slot;
+      if (18 + pix16_text_w(names[i]) + 4 > slot)
+         fits = false;
+   }
+   /* long names: the selected tab in full, the others share the rest */
+   if (!fits && n > 0)
+   {
+      int min_other = 18 + 3 * PIX16_GLYPH_W + 4;
+      int cur_w     = 18 + pix16_text_w(names[cur]) + 4;
+      if (cur_w > avail - n * min_other)
+         cur_w = avail - n * min_other;
+      for (i = 0; i <= n; i++)
+         slots[i] = (i == cur) ? cur_w : (avail - cur_w) / n;
+   }
 
    pix16_window(pix, x, y, w, h);
    for (i = 0; i <= n; i++)
    {
-      const char *name = msg_hash_to_str((i == n) ? MSG_PIX16_TAB_BACK
-            : pix16_tabs[order[i]].name);
-      int sx = x + 6 + i * slot;
-      int ty = y + (h - PIX16_GLYPH_H) / 2;
-      pix16_hit_add(pix, sx, y, slot, h, i == n ? PIX16_HIT_BACK : PIX16_HIT_TAB, i == n ? 0 : order[i]);
+      size_t cols = slots[i] > 22 ? (size_t)((slots[i] - 22) / PIX16_GLYPH_W) : 0;
+      pix16_hit_add(pix, sx, y, slots[i], h, i == n ? PIX16_HIT_BACK : PIX16_HIT_TAB, i == n ? 0 : order[i]);
       if (i == cur)
       {
          pix16_glove_cursor(pix, sx + 2, ty - 1);
-         pix16_text(pix, sx + 18, ty, name, pix->colors[PIX16_C_J_TEXT], 1, 0);
+         pix16_text_fit(pix, sx + 18, ty, names[i], pix->colors[PIX16_C_J_TEXT], cols);
       }
       else
-         pix16_text(pix, sx + 18, ty, name,
+         pix16_text_fit(pix, sx + 18, ty, names[i],
                (i == n) ? pix->colors[PIX16_C_J_GOLD] : pix->colors[PIX16_C_J_DIM],
-               1, 0);
+               cols);
+      sx += slots[i];
    }
 }
 
@@ -5186,7 +6061,7 @@ static void pix16_j_title(pix16_t *pix, const char *title, bool clock,
    size_t max_ch = (size_t)((w - 20 - (clock ? 48 : 0)) / PIX16_GLYPH_W);
 
    strlcpy(buf, title ? title : "", sizeof(buf));
-   string_to_upper(buf);
+   pix16_utf8_upper(buf);
    pix16_window(pix, x, y, w, h);
    pix16_text_fit(pix, x + 10, ty, buf, pix->colors[PIX16_C_J_GOLD], max_ch);
    if (clock)
@@ -5199,13 +6074,13 @@ static void pix16_j_about(pix16_t *pix, int x, int y, int w, int h)
 {
    settings_t *settings = config_get_ptr();
    struct video_viewport vp;
-   char res[48], crt[32], pad[96];
+   char res[48], crt[64], pad[96];
    const char *rows[8][2];
    const char *dev;
    float hz;
    int n = 0, k, ty;
-   int label_w = 14 * PIX16_GLYPH_W;
-   size_t max_val = (size_t)((w - 20 - label_w) / PIX16_GLYPH_W);
+   int label_w, label_max = (w - 20) * 3 / 5;
+   size_t max_val;
 
    /* output mode right now (with CRT SwitchRes this is the real mode) */
    memset(&vp, 0, sizeof(vp));
@@ -5226,43 +6101,56 @@ static void pix16_j_about(pix16_t *pix, int x, int y, int w, int h)
       strlcpy(res, "-", sizeof(res));
 
    if (!settings || !settings->uints.crt_switch_resolution)
-      strlcpy(crt, msg_hash_to_str(MSG_PIX16_OFF), sizeof(crt));
+      strlcpy(crt, pix16_msg(MSG_PIX16_OFF), sizeof(crt));
    else if (settings->uints.crt_switch_resolution_super)
-      snprintf(crt, sizeof(crt), msg_hash_to_str(MSG_PIX16_ON_SUPER),
+      snprintf(crt, sizeof(crt), pix16_msg(MSG_PIX16_ON_SUPER),
             settings->uints.crt_switch_resolution_super);
    else
-      strlcpy(crt, msg_hash_to_str(MSG_PIX16_ON), sizeof(crt));
+      strlcpy(crt, pix16_msg(MSG_PIX16_ON), sizeof(crt));
 
    dev = input_config_get_device_display_name(0);
    if (string_is_empty(dev))
       dev = input_config_get_device_name(0);
-   strlcpy(pad, string_is_empty(dev) ? msg_hash_to_str(MSG_PIX16_NONE) : dev, sizeof(pad));
+   strlcpy(pad, string_is_empty(dev) ? pix16_msg(MSG_PIX16_NONE) : dev, sizeof(pad));
 
-   rows[n][0] = msg_hash_to_str(MSG_PIX16_ABOUT_RETROARCH);
+   rows[n][0] = pix16_msg(MSG_PIX16_ABOUT_RETROARCH);
    rows[n++][1] = PACKAGE_VERSION;
-   rows[n][0] = msg_hash_to_str(MSG_PIX16_ABOUT_VIDEO_DRIVER);
+   rows[n][0] = pix16_msg(MSG_PIX16_ABOUT_VIDEO_DRIVER);
    rows[n++][1] = settings ? settings->arrays.video_driver : "-";
-   rows[n][0] = msg_hash_to_str(MSG_PIX16_ABOUT_RESOLUTION);
+   rows[n][0] = pix16_msg(MSG_PIX16_ABOUT_RESOLUTION);
    rows[n++][1] = res;
-   rows[n][0] = msg_hash_to_str(MSG_PIX16_ABOUT_CRT_SWITCHRES);
+   rows[n][0] = pix16_msg(MSG_PIX16_ABOUT_CRT_SWITCHRES);
    rows[n++][1] = crt;
-   rows[n][0] = msg_hash_to_str(MSG_PIX16_ABOUT_AUDIO_DRIVER);
+   rows[n][0] = pix16_msg(MSG_PIX16_ABOUT_AUDIO_DRIVER);
    rows[n++][1] = settings ? settings->arrays.audio_driver : "-";
-   rows[n][0] = msg_hash_to_str(MSG_PIX16_ABOUT_INPUT_DRIVER);
+   rows[n][0] = pix16_msg(MSG_PIX16_ABOUT_INPUT_DRIVER);
    rows[n++][1] = settings ? settings->arrays.input_joypad_driver : "-";
-   rows[n][0] = msg_hash_to_str(MSG_PIX16_ABOUT_CONTROLLER);
+   rows[n][0] = pix16_msg(MSG_PIX16_ABOUT_CONTROLLER);
    rows[n++][1] = pad;
+
+   /* labels as wide as the longest, leaving the values room */
+   label_w = 14 * PIX16_GLYPH_W;
+   for (k = 0; k < n; k++)
+   {
+      int lw = pix16_text_w(rows[k][0]) + 2 * PIX16_GLYPH_W;
+      if (lw > label_w)
+         label_w = lw;
+   }
+   if (label_w > label_max)
+      label_w = label_max;
+   max_val = (size_t)((w - 20 - label_w) / PIX16_GLYPH_W);
 
    pix16_window(pix, x, y, w, h);
    ty = y + 10;
-   pix16_text(pix, x + 10, ty, msg_hash_to_str(MSG_PIX16_ABOUT), pix->colors[PIX16_C_J_GOLD], 1, 0);
+   pix16_text(pix, x + 10, ty, pix16_msg(MSG_PIX16_ABOUT), pix->colors[PIX16_C_J_GOLD], 1, 0);
    ty += 15;
    for (k = 0; k < n && ty + PIX16_GLYPH_H <= y + h - 5; k++)
    {
       char val[96];
       strlcpy(val, rows[k][1] ? rows[k][1] : "-", sizeof(val));
-      string_to_upper(val);
-      pix16_text(pix, x + 10, ty, rows[k][0], pix->colors[PIX16_C_J_DIM], 1, 0);
+      pix16_utf8_upper(val);
+      pix16_text_ticker(pix, x + 10, ty, rows[k][0], pix->colors[PIX16_C_J_DIM],
+            (size_t)(label_w / PIX16_GLYPH_W - 1), true);
       pix16_text_ticker(pix, x + 10 + label_w, ty, val,
             pix->colors[PIX16_C_J_VALUE], max_val, true);
       ty += PIX16_J_ROW_H;
@@ -5335,8 +6223,8 @@ static void pix16_fav_add_entry(void)
          break;
       }
    if (menu_entries_append(list,
-            pix16_is_favorite(e->path) ? msg_hash_to_str(MSG_PIX16_REMOVE_FROM_FAVORITES)
-                  : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ADD_TO_FAVORITES),
+            pix16_is_favorite(e->path) ? pix16_msg(MSG_PIX16_REMOVE_FROM_FAVORITES)
+                  : pix16_msg(MENU_ENUM_LABEL_VALUE_ADD_TO_FAVORITES),
             PIX16_FAV_LABEL, MSG_UNKNOWN, MENU_SETTING_ACTION, 0, 0, NULL)
          && list->size >= 3)
    {
@@ -5430,10 +6318,14 @@ static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h)
 
    count = list ? list->size : 0;
    rows  = (size_t)((h - 12) / PIX16_J_ROW_H);
+   if (menu_st->flags & MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH)
+      count = 0;
 
    if (count == 0)
    {
-      pix16_text(pix, x + 24, y + 9, msg_hash_to_str(MSG_PIX16_NO_ITEMS),
+      pix16_text(pix, x + 24, y + 9,
+            pix16_msg(menu_st->flags & MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH
+               ? MSG_LOADING : MSG_PIX16_NO_ITEMS),
             pix->colors[PIX16_C_J_DIM], 1, 0);
       return;
    }
@@ -5494,7 +6386,7 @@ static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h)
          value_len = pix16_strlen_glyphs(value);
          if (value_len > 12)
             value_len = 12;
-         pix16_text_fit(pix, right - (int)value_len * PIX16_GLYPH_W, ty,
+         pix16_text_fit(pix, right - pix16_text_w_max(value, value_len), ty,
                value, pix->colors[PIX16_C_J_VALUE], value_len);
       }
       if (pix->entry.flags & MENU_ENTRY_FLAG_CHECKED)
@@ -5557,8 +6449,8 @@ static void pix16_j_help(pix16_t *pix, const char *text,
 {
    pix16_window(pix, x, y, w, h);
    if (!string_is_empty(text))
-      pix16_wrap(pix, x + 10, y + 9, text, pix->colors[PIX16_C_J_TEXT],
-            (size_t)((w - 20) / PIX16_GLYPH_W), 2, 12);
+      pix16_wrap_scroll(pix, x + 10, y + 9, text, pix->colors[PIX16_C_J_TEXT],
+            (size_t)((w - 20) / PIX16_GLYPH_W), 2, 12, 0, 0);
 }
 
 /* Systems grid, JRPG style: every tile is a small window; the
@@ -5633,62 +6525,62 @@ static size_t pix16_guide_build(pix16_t *pix, pix16_guide_item_t *g)
 #define PIX16_G(k, l) do { g[n].key = (k); g[n].label = (l); n++; } while (0)
    if (pix->order_focus || pix->order_open)
    {
-      PIX16_G('A', "ORDER");
+      PIX16_G('A', pix16_msg(MSG_PIX16_GUIDE_ORDER));
       return n;
    }
    if (pix->quit_confirm)
    {
-      PIX16_G('A', msg_hash_to_str(MSG_PIX16_GUIDE_OK));
-      PIX16_G('B', msg_hash_to_str(MSG_PIX16_GUIDE_BACK));
+      PIX16_G('A', pix16_msg(MSG_PIX16_GUIDE_OK));
+      PIX16_G('B', pix16_msg(MSG_PIX16_GUIDE_BACK));
    }
    else if (pix->wiz.open)
    {
-      PIX16_G('A', msg_hash_to_str(MSG_PIX16_GUIDE_SELECT));
-      PIX16_G('B', msg_hash_to_str(MSG_PIX16_GUIDE_BACK));
+      PIX16_G('A', pix16_msg(MSG_PIX16_GUIDE_SELECT));
+      PIX16_G('B', pix16_msg(MSG_PIX16_GUIDE_BACK));
    }
    else if (pix->arcade_open)
    {
-      PIX16_G('A', msg_hash_to_str(MSG_PIX16_GUIDE_OPEN));
-      PIX16_G('B', msg_hash_to_str(MSG_PIX16_GUIDE_BACK));
+      PIX16_G('A', pix16_msg(MSG_PIX16_GUIDE_OPEN));
+      PIX16_G('B', pix16_msg(MSG_PIX16_GUIDE_BACK));
    }
    else if (pix->game_menu_open)
    {
-      PIX16_G('A', msg_hash_to_str(MSG_PIX16_GUIDE_OK));
-      PIX16_G('B', msg_hash_to_str(MSG_PIX16_GUIDE_BACK));
+      PIX16_G('A', pix16_msg(MSG_PIX16_GUIDE_OK));
+      PIX16_G('B', pix16_msg(MSG_PIX16_GUIDE_BACK));
    }
    else if (menu_is_running_quick_menu() && !pix->qm_full)
    {
-      PIX16_G('A', msg_hash_to_str(MSG_PIX16_GUIDE_OK));
-      PIX16_G('B', msg_hash_to_str(MSG_PIX16_GUIDE_RESUME));
-      PIX16_G('S', msg_hash_to_str(MSG_PIX16_GUIDE_MORE));
+      PIX16_G('A', pix16_msg(MSG_PIX16_GUIDE_OK));
+      PIX16_G('B', pix16_msg(MSG_PIX16_GUIDE_RESUME));
+      PIX16_G('S', pix16_msg(MSG_PIX16_GUIDE_MORE));
    }
    else if (pix16_is_grid_view())
    {
-      PIX16_G('A', pix->gear_focus ? msg_hash_to_str(MSG_PIX16_GUIDE_OPTIONS)
-                 : pix->power_focus ? msg_hash_to_str(MSG_PIX16_GUIDE_EXIT)
-                 : pix->add_focus ? msg_hash_to_str(MSG_PIX16_GUIDE_ADD_SYSTEM)
-                 : msg_hash_to_str(MSG_PIX16_GUIDE_OPEN));
+      PIX16_G('A', pix->gear_focus ? pix16_msg(MSG_PIX16_GUIDE_OPTIONS)
+                 : pix->power_focus ? pix16_msg(MSG_PIX16_GUIDE_EXIT)
+                 : pix->add_focus ? pix16_msg(MSG_PIX16_GUIDE_ADD_SYSTEM)
+                 : pix16_msg(MSG_PIX16_GUIDE_OPEN));
       if (pix->grid_pages > 1 && !PIX16_BAR_FOCUS(pix))
-         PIX16_G('L', msg_hash_to_str(MSG_PIX16_GUIDE_PAGE));
+         PIX16_G('L', pix16_msg(MSG_PIX16_GUIDE_PAGE));
    }
    else if (menu_is_running_quick_menu())
    {
-      PIX16_G('A', msg_hash_to_str(MSG_PIX16_GUIDE_OK));
-      PIX16_G('B', msg_hash_to_str(MSG_PIX16_GUIDE_BACK));
+      PIX16_G('A', pix16_msg(MSG_PIX16_GUIDE_OK));
+      PIX16_G('B', pix16_msg(MSG_PIX16_GUIDE_BACK));
    }
    else if (list && sel < list->size
          && list->list[sel].type == FILE_TYPE_RPL_ENTRY)
    {
-      PIX16_G('A', msg_hash_to_str(MSG_PIX16_GUIDE_PLAY));
-      PIX16_G('B', msg_hash_to_str(MSG_PIX16_GUIDE_BACK));
-      PIX16_G('S', msg_hash_to_str(MSG_PIX16_GUIDE_MORE));
-      PIX16_G('L', msg_hash_to_str(MSG_PIX16_GUIDE_PAGE));
+      PIX16_G('A', pix16_msg(MSG_PIX16_GUIDE_PLAY));
+      PIX16_G('B', pix16_msg(MSG_PIX16_GUIDE_BACK));
+      PIX16_G('S', pix16_msg(MSG_PIX16_GUIDE_MORE));
+      PIX16_G('L', pix16_msg(MSG_PIX16_GUIDE_PAGE));
    }
    else
    {
-      PIX16_G('A', msg_hash_to_str(MSG_PIX16_GUIDE_OK));
-      PIX16_G('B', msg_hash_to_str(MSG_PIX16_GUIDE_BACK));
-      PIX16_G('L', pix16_stack_depth() <= 1 ? msg_hash_to_str(MSG_PIX16_GUIDE_TABS) : msg_hash_to_str(MSG_PIX16_GUIDE_PAGE));
+      PIX16_G('A', pix16_msg(MSG_PIX16_GUIDE_OK));
+      PIX16_G('B', pix16_msg(MSG_PIX16_GUIDE_BACK));
+      PIX16_G('L', pix16_stack_depth() <= 1 ? pix16_msg(MSG_PIX16_GUIDE_TABS) : pix16_msg(MSG_PIX16_GUIDE_PAGE));
    }
 #undef PIX16_G
    return n;
@@ -5699,7 +6591,7 @@ static int pix16_pill(pix16_t *pix, int x, int y, const char *text,
       uint16_t bg, uint16_t fg)
 {
    int pad = PIX16_PILL_PAD(pix);
-   int w   = (int)strlen(text) * PIX16_GLYPH_W + pad;
+   int w   = pix16_text_w(text) + pad;
    bool sh = pix->text_shadow;
    pix16_round_fill(pix, x, y, w, 10, 1, bg);
    pix->text_shadow = false;
@@ -5715,7 +6607,7 @@ static int pix16_guide_item_width(pix16_t *pix, const pix16_guide_item_t *it)
 {
    const char *l, *r, *start;
    int pad = PIX16_PILL_PAD(pix);
-   int w   = (int)strlen(it->label) * PIX16_GLYPH_W + PIX16_GUIDE_GAP(pix);
+   int w   = pix16_text_w(it->label) + PIX16_GUIDE_GAP(pix);
    pix16_button_names(pix, &l, &r, &start);
    switch (it->key)
    {
@@ -5724,47 +6616,69 @@ static int pix16_guide_item_width(pix16_t *pix, const pix16_guide_item_t *it)
          w += pix16_okback_width(pix, it->key == 'A');
          break;
       case 'L':
-         w += (int)(strlen(l) + strlen(r)) * PIX16_GLYPH_W + 2 * pad
+         w += pix16_text_w(l) + pix16_text_w(r) + 2 * pad
                + PIX16_PAIR_GAP(pix) + PIX16_PILL_GAP(pix);
          break;
       case 'S':
-         w += (int)strlen(start) * PIX16_GLYPH_W + pad + PIX16_PILL_GAP(pix);
+         w += pix16_text_w(start) + pad + PIX16_PILL_GAP(pix);
          break;
    }
    return w;
 }
 
-/* The guide's items that fit in max_w (the last ones are dropped
- * first); *w gets their width */
+/* The guide's items that fit in max_w, moved to the front of g; when
+ * they don't all fit they take turns a page at a time. *w gets their
+ * width */
+#define PIX16_GUIDE_PAGE_MS 3000
 static size_t pix16_guide_fit(pix16_t *pix, pix16_guide_item_t *g,
       int max_w, int *w)
 {
-   size_t n = pix16_guide_build(pix, g), k;
+   size_t n = pix16_guide_build(pix, g), k, first = 0, count = 0;
+   size_t starts[6];
+   int widths[6];
+   size_t pages = 0, page = 0;
    int gap   = PIX16_GUIDE_GAP(pix);
    int total = 0;
+
    for (k = 0; k < n; k++)
    {
       int iw = pix16_guide_item_width(pix, &g[k]);
-      if (k > 0 && total + iw - gap > max_w)
-         break;
+      if (k == 0 || total + iw - gap > max_w)
+      {
+         if (pages > 0)
+            widths[pages - 1] = total;
+         starts[pages++] = k;
+         total = 0;
+      }
       total += iw;
    }
+   if (pages > 0)
+      widths[pages - 1] = total;
+   if (pages > 1)
+      page = (size_t)(pix16_tick_ms(pix, g[0].label, max_w, (int)n)
+            / PIX16_GUIDE_PAGE_MS % pages);
+   if (pages > 0)
+   {
+      first = starts[page];
+      count = (page + 1 < pages ? starts[page + 1] : n) - first;
+      total = widths[page];
+      if (first)
+         memmove(g, g + first, count * sizeof(*g));
+   }
    *w = total > 0 ? total - gap : 0;
-   return k;
+   return count;
 }
 
-static int pix16_draw_guide(pix16_t *pix, int x, int right, int y, bool jrpg)
+static int pix16_draw_guide_items(pix16_t *pix, int x, int y, bool jrpg,
+      const pix16_guide_item_t *g, size_t n)
 {
-   pix16_guide_item_t g[6];
    uint16_t text  = jrpg ? pix->colors[PIX16_C_J_TEXT] : pix->colors[PIX16_C_TEXT];
    uint16_t lr_bg = jrpg ? pix->colors[PIX16_C_J_BORDER] : pix->colors[PIX16_C_LAVENDER];
    uint16_t lr_fg = jrpg ? pix->colors[PIX16_C_J_EDGE]   : pix->colors[PIX16_C_DARK_TEXT];
    const char *l, *r, *start;
-   size_t n, k;
+   size_t k;
    int w;
 
-   memset(g, 0, sizeof(g));
-   n = pix16_guide_fit(pix, g, right - x, &w);
    pix16_button_names(pix, &l, &r, &start);
    for (k = 0; k < n; k++)
    {
@@ -5790,7 +6704,7 @@ static int pix16_draw_guide(pix16_t *pix, int x, int right, int y, bool jrpg)
       pix->text_shadow = jrpg;
       pix16_text(pix, x, y + 1, g[k].label, text, 1, 0);
       pix->text_shadow = false;
-      x += (int)strlen(g[k].label) * PIX16_GLYPH_W;
+      x += pix16_text_w(g[k].label);
       if (g[k].key != 'L')
          pix16_hit_add(pix, left, y - 1, x - left, 13, PIX16_HIT_ACTION,
                g[k].key == 'A' ? MENU_ACTION_OK :
@@ -5800,14 +6714,26 @@ static int pix16_draw_guide(pix16_t *pix, int x, int right, int y, bool jrpg)
    return x;
 }
 
+static int pix16_draw_guide(pix16_t *pix, int x, int right, int y, bool jrpg)
+{
+   pix16_guide_item_t g[6];
+   size_t n;
+   int w;
+   memset(g, 0, sizeof(g));
+   n = pix16_guide_fit(pix, g, right - x, &w);
+   return pix16_draw_guide_items(pix, x, y, jrpg, g, n);
+}
+
 /* Guide centred between left and right */
 static int pix16_draw_guide_c(pix16_t *pix, int left, int right, int y, bool jrpg)
 {
    pix16_guide_item_t g[6];
+   size_t n;
    int w;
    memset(g, 0, sizeof(g));
-   pix16_guide_fit(pix, g, right - left, &w);
-   return pix16_draw_guide(pix, left + (right - left - w) / 2, right, y, jrpg);
+   n = pix16_guide_fit(pix, g, right - left, &w);
+   return pix16_draw_guide_items(pix, left + (right - left - w) / 2, y,
+         jrpg, g, n);
 }
 
 static const signed char pix16_sin64[64] = {
@@ -6291,7 +7217,7 @@ static void pix16_j_screen(pix16_t *pix, bool quick, bool at_root,
       int qw = w;   /* full width: long option names fit */
       pix16_fill(pix, 0, 0, PIX16_FB_WIDTH, PIX16_FB_HEIGHT,
             pix->colors[PIX16_C_SCRIM]);
-      pix16_j_title(pix, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONTENT_SETTINGS), false, x, y, qw, PIX16_J_BAR_H);
+      pix16_j_title(pix, pix16_msg(MENU_ENUM_LABEL_VALUE_CONTENT_SETTINGS), false, x, y, qw, PIX16_J_BAR_H);
       pix16_j_list(pix, x, list_y, qw, bottom - list_y);
       pix16_draw_guide_c(pix, x, x + w, guide_y, true);
       return;
@@ -6311,21 +7237,39 @@ static void pix16_j_screen(pix16_t *pix, bool quick, bool at_root,
             bottom - PIX16_J_HELP_H - 2 - list_y);
 
    if (at_root && pix->opt_back)
-      pix16_j_help(pix, msg_hash_to_str(MSG_PIX16_ABOUT_HELP),
+      pix16_j_help(pix, pix16_msg(MSG_PIX16_ABOUT_HELP),
             x, bottom - PIX16_J_HELP_H, w, PIX16_J_HELP_H);
    else if (list && sel < list->size && pix->sel_cut)
    {
       /* name too long for the list: in full here, then the description */
       int hx = x, hy = bottom - PIX16_J_HELP_H, cols = (w - 20) / PIX16_GLYPH_W;
       int lines;
+      bool sub;
       pix16_get_entry(pix, sel, true);
       pix16_window(pix, hx, hy, w, PIX16_J_HELP_H);
-      lines = pix16_wrap(pix, hx + 10, hy + 9, pix->sel_full,
-            pix->colors[PIX16_C_J_GOLD], (size_t)cols, 2, 12);
-      if (lines < 2 && *pix->entry.sublabel
-            && !string_is_equal(pix->entry.sublabel, pix->sel_full))
-         pix16_wrap(pix, hx + 10, hy + 9 + 12 * lines, pix->entry.sublabel,
-               pix->colors[PIX16_C_J_TEXT], (size_t)cols, 2 - lines, 12);
+      sub   = *pix->entry.sublabel
+            && !string_is_equal(pix->entry.sublabel, pix->sel_full);
+      lines = pix16_wrap(NULL, 0, 0, pix->sel_full, 0, (size_t)cols, 64, 0);
+      if (sub && lines >= 2 && !pix->reduced_motion)
+      {
+         /* a two-line name would hide the description: both scroll */
+         char both[1024];
+         strlcpy(both, pix->sel_full, sizeof(both));
+         strlcat(both, "\n", sizeof(both));
+         strlcat(both, pix->entry.sublabel, sizeof(both));
+         pix16_wrap_scroll(pix, hx + 10, hy + 9, both,
+               pix->colors[PIX16_C_J_TEXT], (size_t)cols, 2, 12,
+               lines, pix->colors[PIX16_C_J_GOLD]);
+      }
+      else
+      {
+         lines = pix16_wrap(pix, hx + 10, hy + 9, pix->sel_full,
+               pix->colors[PIX16_C_J_GOLD], (size_t)cols, 2, 12);
+         if (lines < 2 && sub)
+            pix16_wrap_scroll(pix, hx + 10, hy + 9 + 12 * lines,
+                  pix->entry.sublabel, pix->colors[PIX16_C_J_TEXT],
+                  (size_t)cols, 2 - lines, 12, 0, 0);
+      }
    }
    else if (list && sel < list->size)
    {
@@ -6403,7 +7347,7 @@ static void pix16_pause_title(char *out, size_t len)
       path_remove_extension(out);
    }
    if (!*out)
-      strlcpy(out, msg_hash_to_str(MSG_PIX16_PAUSED), len);
+      strlcpy(out, pix16_msg(MSG_PIX16_PAUSED), len);
 }
 
 /* In a game, CRT SwitchRes leaves the screen in the game's mode (e.g.
@@ -6495,7 +7439,8 @@ static void pix16_draw_pause(pix16_t *pix, bool jrpg)
       MSG_PIX16_SAVE_STATE,  MSG_PIX16_LOAD_STATE
    };
    char title[NAME_MAX_LENGTH];
-   char slot_txt[16];
+   char slot_txt[64], slot_max[64];
+   int slot_w;
    int w = PIX16_QM_W;
    int h = 30 + PIX16_QM_ROWS * PIX16_QM_ROW_H + 6;
    int x = (PIX16_FB_WIDTH  - w) / 2;
@@ -6507,6 +7452,30 @@ static void pix16_draw_pause(pix16_t *pix, bool jrpg)
       pix16_pause_refresh_slot(pix);
    if (!pix16_pause_row_enabled(pix, pix->qm_sel))
       pix->qm_sel = PIX16_QM_RESUME;
+
+   if (pix->qm_slot == -1)
+      strlcpy(slot_txt, pix16_msg(MSG_PIX16_AUTO), sizeof(slot_txt));
+   else
+      snprintf(slot_txt, sizeof(slot_txt), pix16_msg(MSG_PIX16_SLOT), pix->qm_slot);
+
+   /* wide enough for the longest translated row; the slot tag's
+    * widest form is reserved so a new save state keeps the width */
+   snprintf(slot_max, sizeof(slot_max), pix16_msg(MSG_PIX16_SLOT), 99);
+   slot_w = pix16_text_w(slot_max);
+   if (pix16_text_w(pix16_msg(MSG_PIX16_AUTO)) > slot_w)
+      slot_w = pix16_text_w(pix16_msg(MSG_PIX16_AUTO));
+   for (k = 0; k < PIX16_QM_ROWS; k++)
+   {
+      int rw = 42 + (int)pix16_strlen_glyphs(pix16_msg(labels[k]))
+            * PIX16_GLYPH_W;
+      if (k == PIX16_QM_LOAD)
+         rw += slot_w + 2 * PIX16_GLYPH_W;
+      if (rw > w)
+         w = rw;
+   }
+   if (w > PIX16_FB_WIDTH - 2 * PIX16_SAFE)
+      w = PIX16_FB_WIDTH - 2 * PIX16_SAFE;
+   x = (PIX16_FB_WIDTH - w) / 2;
 
    /* the paused game stays visible, darkened */
    pix16_fill(pix, 0, 0, PIX16_FB_WIDTH, PIX16_FB_HEIGHT,
@@ -6526,11 +7495,6 @@ static void pix16_draw_pause(pix16_t *pix, bool jrpg)
          jrpg ? pix->colors[PIX16_C_J_GOLD] : pix->colors[PIX16_C_YELLOW],
          (size_t)((w - 24) / PIX16_GLYPH_W), true);
 
-   if (pix->qm_slot == -1)
-      strlcpy(slot_txt, msg_hash_to_str(MSG_PIX16_AUTO), sizeof(slot_txt));
-   else
-      snprintf(slot_txt, sizeof(slot_txt), msg_hash_to_str(MSG_PIX16_SLOT), pix->qm_slot);
-
    for (k = 0; k < PIX16_QM_ROWS; k++)
    {
       int ty      = y + 30 + (int)k * PIX16_QM_ROW_H + 4;
@@ -6540,9 +7504,10 @@ static void pix16_draw_pause(pix16_t *pix, bool jrpg)
                   : jrpg ? pix->colors[PIX16_C_J_TEXT]
                   : (sel ? pix->colors[PIX16_C_TEXT] : pix->colors[PIX16_C_TEXT_DIM]);
       if (on) pix16_hit_add(pix, x + 6, ty - 4, w - 12, PIX16_QM_ROW_H, PIX16_HIT_PAUSE, k);
-      pix16_text(pix, x + 30, ty, msg_hash_to_str(labels[k]), c, 1, 0);
+      pix16_text_fit(pix, x + 30, ty, pix16_msg(labels[k]), c,
+            (size_t)((w - 42) / PIX16_GLYPH_W));
       if (k == PIX16_QM_LOAD && on)
-         pix16_text(pix, x + w - 12 - (int)strlen(slot_txt) * PIX16_GLYPH_W, ty,
+         pix16_text(pix, x + w - 12 - pix16_text_w(slot_txt), ty,
                slot_txt, jrpg ? pix->colors[PIX16_C_J_VALUE] : pix->colors[PIX16_C_VALUE],
                1, 0);
       if (sel)
@@ -6564,7 +7529,7 @@ static void pix16_draw_pause(pix16_t *pix, bool jrpg)
       retro_time_t now = menu_driver_get_current_time();
       if (now - pix->qm_status_time < 2000000)
       {
-         int tw = (int)strlen(pix->qm_status) * PIX16_GLYPH_W;
+         int tw = pix16_text_w(pix->qm_status);
          pix16_text(pix, (PIX16_FB_WIDTH - tw) / 2, y + h + 6, pix->qm_status,
                jrpg ? pix->colors[PIX16_C_J_GOLD] : pix->colors[PIX16_C_YELLOW], 1, 0);
          pix->flags |= PIX16_FLAG_FORCE_REDRAW;
@@ -6604,7 +7569,7 @@ static void pix16_pause_do(pix16_t *pix, unsigned row)
          /* the slot it went to is now the newest */
          pix->qm_slot       = settings->ints.state_slot;
          pix->qm_slot_valid = true;
-         strlcpy(pix->qm_status, msg_hash_to_str(MSG_PIX16_STATE_SAVED), sizeof(pix->qm_status));
+         strlcpy(pix->qm_status, pix16_msg(MSG_PIX16_STATE_SAVED), sizeof(pix->qm_status));
          pix->qm_status_time = menu_driver_get_current_time();
          break;
       case PIX16_QM_LOAD:
@@ -6707,7 +7672,7 @@ static const pix16_boot_line_t pix16_boot_lines[] = {
    { NULL,                      MSG_PIX16_BIOS_LOADING,    PIX16_BL_MSG,     0 },
 };
 #define PIX16_BOOT_LINES (sizeof(pix16_boot_lines) / sizeof(pix16_boot_lines[0]))
-#define PIX16_CHECK_COL  23   /* where the dots of a CHECK line end */
+#define PIX16_BOOT_COLS  26   /* text columns in the readout window */
 
 /* Reads playlists a slice at a time (the frame must not wait on a large
  * library) and counts their entries */
@@ -6820,17 +7785,40 @@ static size_t pix16_boot_line_text(pix16_t *pix, size_t i, char *buf,
       case PIX16_BL_TEXT:
          return strlcpy(buf, l->text, len);
       case PIX16_BL_MSG:
-         return strlcpy(buf, msg_hash_to_str(l->msg), len);
+         return strlcpy(buf, pix16_msg(l->msg), len);
       case PIX16_BL_CHECK:
       {
-         size_t n = strlcpy(buf, msg_hash_to_str(l->msg), len);
+         /* "NAME ..... OK" with OK at the right edge and at least two
+          * dots; a long name is cut to make room */
+         const char *ok    = pix16_msg(MSG_PIX16_BIOS_OK);
+         const char *label = pix16_msg(l->msg);
+         const char *p     = label;
+         int end   = PIX16_BOOT_COLS * 2 - (int)pix16_units(ok) - 2;
+         int units = 0;
+         size_t n  = 0;
+         while (*p)
+         {
+            const char *q = p;
+            int c         = pix16_cp_units(pix16_utf8_next(&q));
+            if (units + c > end - 6 || n + (size_t)(q - p) + 1 >= len)
+               break;
+            memcpy(buf + n, p, (size_t)(q - p));
+            n     += (size_t)(q - p);
+            units += c;
+            p      = q;
+         }
          if (n + 1 < len)
+         {
             buf[n++] = ' ';
-         while (n + 1 < len && (n < PIX16_CHECK_COL || buf[n - 2] != '.'))
+            units   += 2;
+         }
+         while (n + 1 < len && units + 2 <= end)
+         {
             buf[n++] = '.';
+            units   += 2;
+         }
          buf[n] = '\0';
-         return n + snprintf(buf + n, len - n, " %s",
-               msg_hash_to_str(MSG_PIX16_BIOS_OK));
+         return n + snprintf(buf + n, len - n, " %s", ok);
       }
       case PIX16_BL_MODE:
       {
@@ -6856,11 +7844,18 @@ static size_t pix16_boot_line_text(pix16_t *pix, size_t i, char *buf,
             snprintf(mode, sizeof(mode), "%dx%d", PIX16_FB_WIDTH,
                   PIX16_FB_HEIGHT);
          return snprintf(buf, len,
-               msg_hash_to_str(MSG_PIX16_BIOS_DETECTED), mode);
+               pix16_msg(MSG_PIX16_BIOS_DETECTED), mode);
       }
       case PIX16_BL_COUNT:
-         return snprintf(buf, len, msg_hash_to_str(MSG_PIX16_BIOS_COUNT),
-               pix->boot_systems, pix->boot_games);
+      {
+         int n = snprintf(buf, len, pix16_msg(MSG_PIX16_BIOS_SYSTEMS),
+               pix->boot_systems);
+         if (n < 0 || (size_t)n + 3 >= len)
+            return n;
+         strlcpy(buf + n, "   ", len - n);
+         return n + 3 + snprintf(buf + n + 3, len - n - 3,
+               pix16_msg(MSG_PIX16_BIOS_GAMES), pix->boot_games);
+      }
       default:
          break;
    }
@@ -6874,7 +7869,7 @@ static int pix16_boot_line_ms(pix16_t *pix, size_t i)
    if (pix16_boot_lines[i].kind == PIX16_BL_BAR)
       return PIX16_BOOT_BAR_MS;
    pix16_boot_line_text(pix, i, buf, sizeof(buf));
-   return (int)strlen(buf) * PIX16_BOOT_CHAR_MS;
+   return (int)pix16_strlen_glyphs(buf) * PIX16_BOOT_CHAR_MS;
 }
 
 /* Right-hand panel of the BIOS screen (widescreen): what this machine
@@ -6894,6 +7889,12 @@ static void pix16_upper(char *s)
             && !(*p == 'x' && p > s && p[-1] >= '0' && p[-1] <= '9'
                  && p[1] >= '0' && p[1] <= '9'))
          *p -= 32;
+      else if (((unsigned char)*p) >= 0x80)
+      {
+         /* the rest of the string, past ASCII */
+         pix16_utf8_upper(p);
+         break;
+      }
 }
 
 static void pix16_info_add(const char *k, const char *v)
@@ -6920,8 +7921,8 @@ static void pix16_info_build(void)
 
    pix16_info_add("RETROARCH", PACKAGE_VERSION);   /* the name */
    snprintf(v, sizeof(v), "%s", __DATE__);
-   pix16_info_add(msg_hash_to_str(MSG_PIX16_INFO_BUILT), v);
-   pix16_info_add(msg_hash_to_str(MSG_PIX16_INFO_MENU), "PIX16 V1.0");
+   pix16_info_add(pix16_msg(MSG_PIX16_INFO_BUILT), v);
+   pix16_info_add(pix16_msg(MSG_PIX16_INFO_MENU), "PIX16 V1.0");
 
    v[0] = '\0';
    if (fe && fe->get_os)
@@ -6931,13 +7932,18 @@ static void pix16_info_build(void)
       if (n < sizeof(v) && (major || minor))
          snprintf(v + n, sizeof(v) - n, " %d.%d", major, minor);
    }
-   pix16_info_add(msg_hash_to_str(MSG_PIX16_INFO_OS), v);
+   pix16_info_add(pix16_msg(MSG_PIX16_INFO_OS), v);
 
    arch[0] = '\0';
    frontend_driver_get_cpu_architecture_str(arch, sizeof(arch));
-   snprintf(v, sizeof(v), msg_hash_to_str(MSG_PIX16_INFO_THREADS),
-         cpu_features_get_core_amount(), arch);
-   pix16_info_add(msg_hash_to_str(MSG_PIX16_INFO_CPU), v);
+   snprintf(v, sizeof(v), pix16_msg(MSG_PIX16_INFO_THREADS),
+         cpu_features_get_core_amount());
+   if (*arch)
+   {
+      strlcat(v, " ", sizeof(v));
+      strlcat(v, arch, sizeof(v));
+   }
+   pix16_info_add(pix16_msg(MSG_PIX16_INFO_CPU), v);
    if (cpu && *cpu)
    {
       /* the model name gets a line of its own, without padding */
@@ -7002,11 +8008,11 @@ static void pix16_info_build(void)
       if (total)
       {
          snprintf(v, sizeof(v), "%u MB", (unsigned)(total / (1024 * 1024)));
-         pix16_info_add(msg_hash_to_str(MSG_PIX16_INFO_MEMORY), v);
+         pix16_info_add(pix16_msg(MSG_PIX16_INFO_MEMORY), v);
       }
    }
 
-   pix16_info_add(msg_hash_to_str(MSG_PIX16_INFO_VIDEO), video_driver_get_ident());
+   pix16_info_add(pix16_msg(MSG_PIX16_INFO_VIDEO), video_driver_get_ident());
    memset(&vp, 0, sizeof(vp));
    if (video_driver_get_viewport_info(&vp) && VIDEO_SCALE_W(vp.full_dims))
    {
@@ -7019,7 +8025,7 @@ static void pix16_info_build(void)
       else
          snprintf(v, sizeof(v), "%ux%u", VIDEO_SCALE_W(vp.full_dims),
                VIDEO_SCALE_H(vp.full_dims));
-      pix16_info_add(msg_hash_to_str(MSG_PIX16_INFO_DISPLAY), v);
+      pix16_info_add(pix16_msg(MSG_PIX16_INFO_DISPLAY), v);
    }
    if (settings)
    {
@@ -7028,19 +8034,19 @@ static void pix16_info_build(void)
                settings->uints.audio_output_sample_rate);
       else
          strlcpy(v, settings->arrays.audio_driver, sizeof(v));
-      pix16_info_add(msg_hash_to_str(MSG_PIX16_INFO_AUDIO), v);
+      pix16_info_add(pix16_msg(MSG_PIX16_INFO_AUDIO), v);
       snprintf(v, sizeof(v), "%s / %s", settings->arrays.input_driver,
             settings->arrays.input_joypad_driver);
-      pix16_info_add(msg_hash_to_str(MSG_PIX16_INFO_INPUT), v);
+      pix16_info_add(pix16_msg(MSG_PIX16_INFO_INPUT), v);
    }
    {
       const char *dev = input_config_get_device_display_name(0);
-      pix16_info_add(msg_hash_to_str(MSG_PIX16_INFO_PAD),
-            (dev && *dev) ? dev : msg_hash_to_str(MSG_PIX16_INFO_NOT_CONNECTED));
+      pix16_info_add(pix16_msg(MSG_PIX16_INFO_PAD),
+            (dev && *dev) ? dev : pix16_msg(MSG_PIX16_INFO_NOT_CONNECTED));
    }
    core_info_get_list(&cl);
-   snprintf(v, sizeof(v), msg_hash_to_str(MSG_PIX16_INFO_INSTALLED), cl ? (unsigned)cl->count : 0u);
-   pix16_info_add(msg_hash_to_str(MSG_PIX16_INFO_CORES), v);
+   snprintf(v, sizeof(v), pix16_msg(MSG_PIX16_INFO_INSTALLED), cl ? (unsigned)cl->count : 0u);
+   pix16_info_add(pix16_msg(MSG_PIX16_INFO_CORES), v);
 }
 
 /* When the panel's last row is typed (widescreen only), so the BIOS
@@ -7070,7 +8076,7 @@ static void pix16_draw_bios_panel(pix16_t *pix, int ms, int x, int y, int w,
    int rows, k, t, kw = 10;   /* key column: 10 characters */
    int lh = 12, h;
    int cols = (w - 16) / PIX16_GLYPH_W;
-   const char *title = msg_hash_to_str(MSG_PIX16_INFO_TITLE);
+   const char *title = pix16_msg(MSG_PIX16_INFO_TITLE);
 
    if (pix16_info_n < 0)
       pix16_info_build();
@@ -7100,7 +8106,7 @@ static void pix16_draw_bios_panel(pix16_t *pix, int ms, int x, int y, int w,
    /* title bar: dark letters on green */
    if (ms >= 120)
    {
-      int tw = (int)strlen(title) * PIX16_GLYPH_W;
+      int tw = pix16_text_w(title);
       pix16_fill(pix, x + 1, y + 1, w - 2, 12, dim);
       pix16_text(pix, x + (w - tw) / 2, y + 3, title, bg, 1, 0);
    }
@@ -7232,25 +8238,31 @@ static void pix16_draw_bios(pix16_t *pix, int ms)
       else
       {
          char buf[96];
-         size_t n, full = pix16_boot_line_text(pix, i, buf, sizeof(buf));
+         size_t n, full;
+         int full_w;
+         pix16_boot_line_text(pix, i, buf, sizeof(buf));
+         full   = pix16_strlen_glyphs(buf);
+         full_w = pix16_text_w_max(buf, PIX16_BOOT_COLS);
+         if (full > PIX16_BOOT_COLS)
+            full = PIX16_BOOT_COLS;
          n = (size_t)(into / PIX16_BOOT_CHAR_MS);
-         if (n < full)
-            buf[n] = '\0';
-         pix16_text(pix, x, y, buf, (i < 2 || l->kind == PIX16_BL_COUNT)
-               ? green : dim, 1, 0);
+         if (n > full)
+            n = full;
+         if (n)
+            pix16_text(pix, x, y, buf, (i < 2 || l->kind == PIX16_BL_COUNT)
+                  ? green : dim, 1, n);
          /* "OK" in bright green once typed */
          if (l->kind == PIX16_BL_CHECK && n >= full)
          {
-            const char *ok = msg_hash_to_str(MSG_PIX16_BIOS_OK);
-            size_t ol      = strlen(ok);
-            pix16_text(pix, x + (int)(full - ol) * PIX16_GLYPH_W, y, ok,
+            const char *ok = pix16_msg(MSG_PIX16_BIOS_OK);
+            pix16_text(pix, x + full_w - pix16_text_w(ok), y, ok,
                   green, 1, 0);
          }
          /* blinking block cursor on the last line */
          if (i == PIX16_BOOT_LINES - 1 && n >= full)
          {
             if ((ms / 350) % 2 == 0)
-               pix16_fill(pix, x + (int)(full + 1) * PIX16_GLYPH_W, y, 7, 8,
+               pix16_fill(pix, x + full_w + PIX16_GLYPH_W, y, 7, 8,
                      green);
          }
       }
@@ -7422,7 +8434,7 @@ static void pix16_draw_logo_screen(pix16_t *pix, int ms)
    int ty = (PIX16_FB_HEIGHT - 30 - lh) / 2 < 12 ? 12
           : (PIX16_FB_HEIGHT - 30 - lh) / 2;
    int ly;
-   const char *push = msg_hash_to_str(MSG_PIX16_PUSH_ANY_BUTTON);
+   const char *push = pix16_msg(MSG_PIX16_PUSH_ANY_BUTTON);
 
    pix16_boot_count_step(pix);   /* finishes a big library */
    pix16_j_background(pix, 0, 0, PIX16_FB_WIDTH, PIX16_FB_HEIGHT);
@@ -7481,7 +8493,7 @@ static void pix16_draw_logo_screen(pix16_t *pix, int ms)
       static const uint32_t shades[6] = {
          0xFF2C3C78, 0xFF4A64A8, 0xFF7890D0, 0xFFA8BCEC, 0xFFD4E0FA, 0xFFFFFFFF
       };
-      int pw   = (int)strlen(push) * PIX16_GLYPH_W;
+      int pw   = pix16_text_w(push);
       int px   = (PIX16_FB_WIDTH - pw) / 2;
       int py   = PIX16_FB_HEIGHT - PIX16_SAFE - PIX16_GLYPH_H - 14;
       int show = 1, shade;
@@ -7527,9 +8539,21 @@ static void pix16_draw_screen_prompt(pix16_t *pix, bool jrpg)
    int w    = 200;
    int row_h = 16;
    int h    = 30 + 4 * row_h + 6;
-   int x    = (PIX16_FB_WIDTH  - w) / 2;
-   int y    = (PIX16_FB_HEIGHT - h) / 2;
-   int k;
+   int x, y, k;
+   size_t cols;
+
+   /* wide enough for the translated title and rows, glove room
+    * either side of a row */
+   if (w < pix16_text_w(pix16_msg(MSG_PIX16_SCREEN)) + 24)
+      w = pix16_text_w(pix16_msg(MSG_PIX16_SCREEN)) + 24;
+   for (k = 0; k < 4; k++)
+      if (w < pix16_text_w(pix16_msg(rows[k])) + 48)
+         w = pix16_text_w(pix16_msg(rows[k])) + 48;
+   if (w > PIX16_FB_WIDTH - 2 * PIX16_SAFE)
+      w = PIX16_FB_WIDTH - 2 * PIX16_SAFE;
+   cols = (size_t)((w - 48) / PIX16_GLYPH_W);
+   x    = (PIX16_FB_WIDTH  - w) / 2;
+   y    = (PIX16_FB_HEIGHT - h) / 2;
 
    pix->hit_count = 0;
    if (jrpg)
@@ -7543,9 +8567,9 @@ static void pix16_draw_screen_prompt(pix16_t *pix, bool jrpg)
       pix16_fill(pix, x, y, w, 2, pix->tab_color[PIX16_TAB_SETUP]);
    }
    pix->text_shadow = jrpg;
-   pix16_text(pix, x + 12, y + 10, msg_hash_to_str(MSG_PIX16_SCREEN),
+   pix16_text_fit(pix, x + 12, y + 10, pix16_msg(MSG_PIX16_SCREEN),
          jrpg ? pix->colors[PIX16_C_J_GOLD] : pix->colors[PIX16_C_YELLOW],
-         1, 0);
+         (size_t)((w - 24) / PIX16_GLYPH_W));
 
    for (k = 0; k < 4; k++)
    {
@@ -7554,11 +8578,11 @@ static void pix16_draw_screen_prompt(pix16_t *pix, bool jrpg)
       uint16_t c = jrpg ? pix->colors[PIX16_C_J_TEXT]
                    : (sel ? pix->colors[PIX16_C_TEXT]
                           : pix->colors[PIX16_C_TEXT_DIM]);
-      const char *label = msg_hash_to_str(rows[k]);
-      int lx = x + (w - (int)strlen(label) * PIX16_GLYPH_W) / 2;
+      const char *label = pix16_msg(rows[k]);
+      int lx = x + (w - pix16_text_w_max(label, cols)) / 2;
 
       pix16_hit_add(pix, x + 6, ty - 4, w - 12, row_h, PIX16_HIT_SCREEN, k);
-      pix16_text(pix, lx, ty, label, c, 1, 0);
+      pix16_text_fit(pix, lx, ty, label, c, cols);
       if (sel)
       {
          if (jrpg)
@@ -7771,13 +8795,31 @@ static void pix16_tab_slide(pix16_t *pix)
 /* "QUIT GAME?" confirm window (pause window and full Quick Menu) */
 static void pix16_draw_quit_confirm(pix16_t *pix, bool jrpg)
 {
-   const char *msg   = pix->confirm_exit ? msg_hash_to_str(MSG_PIX16_EXIT_CONFIRM)
-                                         : msg_hash_to_str(MSG_PIX16_QUIT_CONFIRM);
-   int w = (int)strlen(msg) * PIX16_GLYPH_W + 28;
-   int h = 72;
-   int x = (PIX16_FB_WIDTH  - w) / 2;
-   int y = (PIX16_FB_HEIGHT - h) / 2;
-   int k;
+   const char *msg   = pix->confirm_exit ? pix16_msg(MSG_PIX16_EXIT_CONFIRM)
+                                         : pix16_msg(MSG_PIX16_QUIT_CONFIRM);
+   const char *title = pix->confirm_exit ? pix16_msg(MSG_PIX16_EXIT_TITLE)
+                                         : pix16_msg(MSG_PIX16_QUIT_TITLE);
+   int max_w = PIX16_FB_WIDTH - 2 * PIX16_SAFE;
+   int w     = pix16_text_w(msg) + 28;
+   int tw    = pix16_text_w(title) + 28;
+   int lines, h, x, y, k;
+   size_t cols;
+
+   if (w < tw)
+      w = tw;
+   if (w < 160)
+      w = 160;
+   if (w < pix16_text_w(pix16_msg(MSG_PIX16_YES))
+         + pix16_text_w(pix16_msg(MSG_PIX16_NO)) + 92)
+      w = pix16_text_w(pix16_msg(MSG_PIX16_YES))
+         + pix16_text_w(pix16_msg(MSG_PIX16_NO)) + 92;
+   if (w > max_w)
+      w = max_w;
+   cols  = (size_t)((w - 28) / PIX16_GLYPH_W);
+   lines = pix16_wrap(NULL, 0, 0, msg, 0, cols, 4, 11);
+   h     = 61 + lines * 11;
+   x     = (PIX16_FB_WIDTH  - w) / 2;
+   y     = (PIX16_FB_HEIGHT - h) / 2;
 
    pix->hit_count = 0;
    if (jrpg)
@@ -7791,17 +8833,21 @@ static void pix16_draw_quit_confirm(pix16_t *pix, bool jrpg)
       pix16_fill(pix, x, y, w, 2, pix->colors[PIX16_C_RED]);
    }
    pix->text_shadow = jrpg;
-   pix16_text(pix, x + 14, y + 10, pix->confirm_exit ? msg_hash_to_str(MSG_PIX16_EXIT_TITLE) : msg_hash_to_str(MSG_PIX16_QUIT_TITLE),
-         jrpg ? pix->colors[PIX16_C_J_GOLD] : pix->colors[PIX16_C_YELLOW], 1, 0);
-   pix16_text(pix, x + 14, y + 28, msg,
-         jrpg ? pix->colors[PIX16_C_J_TEXT] : pix->colors[PIX16_C_TEXT], 1, 0);
+   pix16_text_fit(pix, x + 14, y + 10, title,
+         jrpg ? pix->colors[PIX16_C_J_GOLD] : pix->colors[PIX16_C_YELLOW], cols);
+   pix16_wrap(pix, x + 14, y + 28, msg,
+         jrpg ? pix->colors[PIX16_C_J_TEXT] : pix->colors[PIX16_C_TEXT],
+         cols, 4, 11);
    for (k = 0; k < 2; k++)
    {
-      const char *opt = k == 0 ? msg_hash_to_str(MSG_PIX16_YES) : msg_hash_to_str(MSG_PIX16_NO);
-      int ox = x + w / 2 - 56 + k * 72;
-      int oy = y + 50;
-      bool sel = ((unsigned)k == pix->quit_sel);
-      pix16_hit_add(pix, ox, oy - 3, 64, 15, PIX16_HIT_QUIT, k);
+      /* the pair centred: glove room, YES, a gap, glove room, NO */
+      const char *opt = k == 0 ? pix16_msg(MSG_PIX16_YES) : pix16_msg(MSG_PIX16_NO);
+      int yes_w = 18 + pix16_text_w(pix16_msg(MSG_PIX16_YES));
+      int no_w  = 18 + pix16_text_w(pix16_msg(MSG_PIX16_NO));
+      int ox    = x + (w - yes_w - 24 - no_w) / 2 + (k ? yes_w + 24 : 0);
+      int oy    = y + h - 22;
+      bool sel  = ((unsigned)k == pix->quit_sel);
+      pix16_hit_add(pix, ox, oy - 3, k ? no_w : yes_w, 15, PIX16_HIT_QUIT, k);
       pix16_text(pix, ox + 18, oy, opt,
             jrpg ? pix->colors[sel ? PIX16_C_J_GOLD : PIX16_C_J_TEXT]
                  : (sel ? pix->colors[PIX16_C_TEXT] : pix->colors[PIX16_C_TEXT_DIM]),
@@ -8081,7 +9127,7 @@ static void pix16_wiz_walk_poll(pix16_t *pix)
    if (files)
    {
       char note[64];
-      snprintf(note, sizeof(note), msg_hash_to_str(MSG_PIX16_WIZ_FILES),
+      snprintf(note, sizeof(note), pix16_msg(MSG_PIX16_WIZ_FILES),
             (unsigned)files);
       pix16_wiz_row(pix, note, PIX16_WR_INFO, NULL);
    }
@@ -8095,11 +9141,33 @@ static void pix16_wiz_walk_poll(pix16_t *pix)
    pix16_wiz_fix_sel(pix);
 }
 
-/* "KEY    value" summary line; keys padded to one column */
+/* "KEY    value" summary line; keys padded to one column, as wide as
+ * the longest translated key */
 static void pix16_wiz_kv(char *s, size_t len, enum msg_hash_enums key,
       const char *val)
 {
-   snprintf(s, len, "%-7s%s", msg_hash_to_str(key), val ? val : "");
+   static const enum msg_hash_enums keys[] = {
+      MSG_PIX16_WIZ_KEY_CORE,   MSG_PIX16_WIZ_KEY_SYSTEM,
+      MSG_PIX16_WIZ_KEY_WHERE,  MSG_PIX16_WIZ_KEY_FOLDER,
+      MSG_PIX16_WIZ_KEY_GAME,   MSG_PIX16_WIZ_KEY_NAMES
+   };
+   const char *k = pix16_msg(key);
+   size_t col    = 14, i, n;   /* in units, a space being two */
+   for (i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
+   {
+      size_t c = pix16_units(pix16_msg(keys[i])) + 2;
+      if (c > col)
+         col = c;
+   }
+   if (!len)
+      return;
+   n = strlcpy(s, k, len);
+   if (n >= len)
+      n = len - 1;
+   for (i = pix16_units(k); i < col && n + 1 < len; i += 2)
+      s[n++] = ' ';
+   s[n] = '\0';
+   strlcat(s, val ? val : "", len);
 }
 
 /* Fills the rows for the current step. Returns false for a BIOS step
@@ -8130,7 +9198,7 @@ static bool pix16_wiz_build(pix16_t *pix)
          core_info_t **sorted = NULL;
          size_t i, n = 0;
 #ifdef HAVE_NETWORKING
-         pix16_wiz_row(pix, msg_hash_to_str(MSG_PIX16_WIZ_DOWNLOAD), PIX16_WR_DOWNLOAD, NULL);
+         pix16_wiz_row(pix, pix16_msg(MSG_PIX16_WIZ_DOWNLOAD), PIX16_WR_DOWNLOAD, NULL);
 #endif
          core_info_get_list(&cl);
          if (cl && cl->count
@@ -8149,7 +9217,7 @@ static bool pix16_wiz_build(pix16_t *pix)
             free(sorted);
          }
          if (!n)
-            pix16_wiz_row(pix, msg_hash_to_str(MSG_PIX16_WIZ_NO_CORES), PIX16_WR_INFO, NULL);
+            pix16_wiz_row(pix, pix16_msg(MSG_PIX16_WIZ_NO_CORES), PIX16_WR_INFO, NULL);
          /* the last core used, else the first core (not the download row) */
          w->sel = pix16_wiz_find(pix, PIX16_WR_CORE, w->core_path,
                (n && w->rows->size > n) ? w->rows->size - n : 0);
@@ -8182,7 +9250,7 @@ static bool pix16_wiz_build(pix16_t *pix)
             pix16_safe_name(name);
             pix16_wiz_row(pix, name, PIX16_WR_SYS, name);
          }
-         pix16_wiz_row(pix, msg_hash_to_str(MSG_PIX16_WIZ_TYPE_NAME), PIX16_WR_OTHER, NULL);
+         pix16_wiz_row(pix, pix16_msg(MSG_PIX16_WIZ_TYPE_NAME), PIX16_WR_OTHER, NULL);
          w->sel = pix16_wiz_find(pix, PIX16_WR_SYS, w->system, 0);
          break;
       }
@@ -8190,8 +9258,8 @@ static bool pix16_wiz_build(pix16_t *pix)
       {
          file_list_t *list = pix16_selection_buf();
          size_t k;
-         pix16_wiz_row(pix, msg_hash_to_str(MSG_PIX16_WIZ_HOME), PIX16_WR_HOME, NULL);
-         pix16_wiz_row(pix, msg_hash_to_str(MSG_PIX16_WIZ_INSIDE_ARCADE), PIX16_WR_ARCADE, "ARCADE");
+         pix16_wiz_row(pix, pix16_msg(MSG_PIX16_WIZ_HOME), PIX16_WR_HOME, NULL);
+         pix16_wiz_row(pix, pix16_msg(MSG_PIX16_WIZ_INSIDE_ARCADE), PIX16_WR_ARCADE, "ARCADE");
          pix16_grid_build(pix);
          for (k = 0; list && k < pix->grid_count; k++)
          {
@@ -8210,7 +9278,7 @@ static bool pix16_wiz_build(pix16_t *pix)
             if (string_is_equal_noncase(base, w->system))
                continue;
             pix16_system_title(base, title, sizeof(title));
-            snprintf(label, sizeof(label), msg_hash_to_str(MSG_PIX16_WIZ_INSIDE), title);
+            snprintf(label, sizeof(label), pix16_msg(MSG_PIX16_WIZ_INSIDE), title);
             pix16_wiz_row(pix, label, PIX16_WR_HOST, base);
          }
          if (*w->place)
@@ -8227,8 +9295,8 @@ static bool pix16_wiz_build(pix16_t *pix)
          break;
       }
       case PIX16_WIZ_SOURCE:
-         pix16_wiz_row(pix, msg_hash_to_str(MSG_PIX16_WIZ_SCAN_FOLDER), PIX16_WR_SRC_DIR, NULL);
-         pix16_wiz_row(pix, msg_hash_to_str(MSG_PIX16_WIZ_ONE_GAME), PIX16_WR_SRC_ONE, NULL);
+         pix16_wiz_row(pix, pix16_msg(MSG_PIX16_WIZ_SCAN_FOLDER), PIX16_WR_SRC_DIR, NULL);
+         pix16_wiz_row(pix, pix16_msg(MSG_PIX16_WIZ_ONE_GAME), PIX16_WR_SRC_ONE, NULL);
          w->sel = (size_t)w->source;
          break;
       case PIX16_WIZ_BROWSE:
@@ -8247,7 +9315,7 @@ static bool pix16_wiz_build(pix16_t *pix)
             if (!w->rows->size)
                pix16_wiz_row(pix, "/", PIX16_WR_DIR, "/");
             if (settings && !string_is_empty(settings->paths.directory_menu_content))
-               pix16_wiz_row(pix, msg_hash_to_str(MSG_PIX16_WIZ_START_FOLDER), PIX16_WR_DIR,
+               pix16_wiz_row(pix, pix16_msg(MSG_PIX16_WIZ_START_FOLDER), PIX16_WR_DIR,
                      settings->paths.directory_menu_content);
          }
          else
@@ -8255,7 +9323,7 @@ static bool pix16_wiz_build(pix16_t *pix)
             char exts[1024];
             const char *filter = NULL;
             if (w->browse_for == PIX16_BROWSE_DIR)
-               pix16_wiz_row(pix, msg_hash_to_str(MSG_PIX16_WIZ_USE_FOLDER),
+               pix16_wiz_row(pix, pix16_msg(MSG_PIX16_WIZ_USE_FOLDER),
                      PIX16_WR_USE_DIR, w->dir);
             pix16_wiz_row(pix, "..", PIX16_WR_UP, NULL);
             if (w->browse_for == PIX16_BROWSE_GAME)
@@ -8269,15 +9337,15 @@ static bool pix16_wiz_build(pix16_t *pix)
                   && (w->walk = dir_list_iter_new(w->dir, filter, true,
                         settings && settings->bools.show_hidden_files,
                         false, false, w->walk_list)))
-               pix16_wiz_row(pix, msg_hash_to_str(MSG_PIX16_WIZ_READING),
+               pix16_wiz_row(pix, pix16_msg(MSG_PIX16_WIZ_READING),
                      PIX16_WR_INFO, NULL);
             else
                pix16_wiz_walk_stop(pix);
          }
          break;
       case PIX16_WIZ_DAT:
-         pix16_wiz_row(pix, msg_hash_to_str(MSG_PIX16_WIZ_NO_DAT), PIX16_WR_NO_DAT, NULL);
-         pix16_wiz_row(pix, msg_hash_to_str(MSG_PIX16_WIZ_PICK_DAT), PIX16_WR_PICK_DAT, NULL);
+         pix16_wiz_row(pix, pix16_msg(MSG_PIX16_WIZ_NO_DAT), PIX16_WR_NO_DAT, NULL);
+         pix16_wiz_row(pix, pix16_msg(MSG_PIX16_WIZ_PICK_DAT), PIX16_WR_PICK_DAT, NULL);
          w->sel = *w->dat ? 1 : 0;
          break;
       case PIX16_WIZ_BIOS:
@@ -8313,16 +9381,16 @@ static bool pix16_wiz_build(pix16_t *pix)
          }
          if (missing > shown)
          {
-            char more[48];
-            snprintf(more, sizeof(more), msg_hash_to_str(MSG_PIX16_WIZ_MORE),
+            char more[96];
+            snprintf(more, sizeof(more), pix16_msg(MSG_PIX16_WIZ_MORE),
                   (unsigned)(missing - shown));
             pix16_wiz_row(pix, more, PIX16_WR_INFO, NULL);
          }
-         pix16_wiz_row(pix, msg_hash_to_str(MSG_PIX16_WIZ_PUT_THEM_IN), PIX16_WR_INFO, NULL);
-         pix16_wiz_row(pix, *sysdir ? sysdir : msg_hash_to_str(MSG_PIX16_WIZ_SYSTEM_FOLDER),
+         pix16_wiz_row(pix, pix16_msg(MSG_PIX16_WIZ_PUT_THEM_IN), PIX16_WR_INFO, NULL);
+         pix16_wiz_row(pix, *sysdir ? sysdir : pix16_msg(MSG_PIX16_WIZ_SYSTEM_FOLDER),
                PIX16_WR_INFO, NULL);
-         pix16_wiz_row(pix, msg_hash_to_str(MSG_PIX16_WIZ_CHECK_AGAIN), PIX16_WR_RECHECK, NULL);
-         pix16_wiz_row(pix, msg_hash_to_str(MSG_PIX16_WIZ_CONTINUE), PIX16_WR_CONTINUE, NULL);
+         pix16_wiz_row(pix, pix16_msg(MSG_PIX16_WIZ_CHECK_AGAIN), PIX16_WR_RECHECK, NULL);
+         pix16_wiz_row(pix, pix16_msg(MSG_PIX16_WIZ_CONTINUE), PIX16_WR_CONTINUE, NULL);
          break;
       }
       case PIX16_WIZ_CONFIRM:
@@ -8341,11 +9409,11 @@ static bool pix16_wiz_build(pix16_t *pix)
          if (w->source == 0 && pix16_wiz_is_arcade(pix))
          {
             pix16_wiz_kv(line, sizeof(line), MSG_PIX16_WIZ_KEY_NAMES,
-                  *w->dat ? path_basename(w->dat) : msg_hash_to_str(MSG_PIX16_WIZ_FILE_NAMES));
+                  *w->dat ? path_basename(w->dat) : pix16_msg(MSG_PIX16_WIZ_FILE_NAMES));
             pix16_wiz_row(pix, line, PIX16_WR_INFO, NULL);
          }
          pix16_wiz_row(pix, "", PIX16_WR_INFO, NULL);
-         pix16_wiz_row(pix, msg_hash_to_str(MSG_PIX16_WIZ_ADD), PIX16_WR_ADD, NULL);
+         pix16_wiz_row(pix, pix16_msg(MSG_PIX16_WIZ_ADD), PIX16_WR_ADD, NULL);
          break;
       }
       default:
@@ -8459,7 +9527,7 @@ static void pix16_wiz_run(pix16_t *pix)
 
    if (!settings || string_is_empty(settings->paths.directory_playlist))
    {
-      pix16_notify(msg_hash_to_str(MSG_PIX16_WIZ_NO_PLAYLIST_DIR));
+      pix16_notify(pix16_msg(MSG_PIX16_WIZ_NO_PLAYLIST_DIR));
       return;
    }
 
@@ -8501,7 +9569,7 @@ static void pix16_wiz_run(pix16_t *pix)
          return;   /* RetroArch shows why */
       }
       manual_content_scan_restore_settings(saved);
-      snprintf(msg, sizeof(msg), msg_hash_to_str(MSG_PIX16_WIZ_SCANNING), w->system);
+      snprintf(msg, sizeof(msg), pix16_msg(MSG_PIX16_WIZ_SCANNING), w->system);
       pix16_notify(msg);
    }
    else
@@ -8535,7 +9603,7 @@ static void pix16_wiz_run(pix16_t *pix)
       free(cfg);
       if (!pl)
       {
-         pix16_notify(msg_hash_to_str(MSG_PIX16_WIZ_PLAYLIST_FAILED));
+         pix16_notify(pix16_msg(MSG_PIX16_WIZ_PLAYLIST_FAILED));
          return;
       }
       fill_pathname(label, path_basename(w->pick), "", sizeof(label));
@@ -8553,7 +9621,7 @@ static void pix16_wiz_run(pix16_t *pix)
       playlist_push(pl, &e);
       playlist_write_file(pl);
       playlist_free(pl);
-      snprintf(msg, sizeof(msg), msg_hash_to_str(MSG_PIX16_WIZ_ADDED), label, w->system);
+      snprintf(msg, sizeof(msg), pix16_msg(MSG_PIX16_WIZ_ADDED), label, w->system);
       pix16_notify(msg);
    }
 
@@ -8658,7 +9726,7 @@ static void pix16_wiz_input(pix16_t *pix, enum menu_action action)
             {
                menu_input_ctx_line_t line;
                memset(&line, 0, sizeof(line));
-               line.label         = msg_hash_to_str(MSG_PIX16_WIZ_SYSTEM_NAME);
+               line.label         = pix16_msg(MSG_PIX16_WIZ_SYSTEM_NAME);
                line.label_setting = "pix16_system_name";
                line.text_type     = MENU_INPUT_DIALOG_KB_TYPE_TEXT;
                line.cb            = pix16_wiz_kb_cb;
@@ -8668,12 +9736,12 @@ static void pix16_wiz_input(pix16_t *pix, enum menu_action action)
             }
             case PIX16_WR_HOME:
                w->place[0] = '\0';
-               strlcpy(w->place_title, msg_hash_to_str(MSG_PIX16_WIZ_HOME), sizeof(w->place_title));
+               strlcpy(w->place_title, pix16_msg(MSG_PIX16_WIZ_HOME), sizeof(w->place_title));
                pix16_wiz_enter(pix, PIX16_WIZ_SOURCE, true);
                break;
             case PIX16_WR_ARCADE:
                strlcpy(w->place, "ARCADE", sizeof(w->place));
-               strlcpy(w->place_title, msg_hash_to_str(MSG_PIX16_WIZ_INSIDE_ARCADE), sizeof(w->place_title));
+               strlcpy(w->place_title, pix16_msg(MSG_PIX16_WIZ_INSIDE_ARCADE), sizeof(w->place_title));
                pix16_wiz_enter(pix, PIX16_WIZ_SOURCE, true);
                break;
             case PIX16_WR_HOST:
@@ -8757,20 +9825,20 @@ static const char *pix16_wiz_question(const pix16_t *pix)
 {
    switch (pix->wiz.step)
    {
-      case PIX16_WIZ_CORE:    return msg_hash_to_str(MSG_PIX16_WIZ_Q_CORE);
-      case PIX16_WIZ_SYSTEM:  return msg_hash_to_str(MSG_PIX16_WIZ_Q_SYSTEM);
-      case PIX16_WIZ_PLACE:   return msg_hash_to_str(MSG_PIX16_WIZ_Q_PLACE);
-      case PIX16_WIZ_SOURCE:  return msg_hash_to_str(MSG_PIX16_WIZ_Q_SOURCE);
+      case PIX16_WIZ_CORE:    return pix16_msg(MSG_PIX16_WIZ_Q_CORE);
+      case PIX16_WIZ_SYSTEM:  return pix16_msg(MSG_PIX16_WIZ_Q_SYSTEM);
+      case PIX16_WIZ_PLACE:   return pix16_msg(MSG_PIX16_WIZ_Q_PLACE);
+      case PIX16_WIZ_SOURCE:  return pix16_msg(MSG_PIX16_WIZ_Q_SOURCE);
       case PIX16_WIZ_BROWSE:
          if (pix->wiz.browse_for == PIX16_BROWSE_DAT)
-            return msg_hash_to_str(MSG_PIX16_WIZ_Q_DAT_FILE);
+            return pix16_msg(MSG_PIX16_WIZ_Q_DAT_FILE);
          if (pix->wiz.browse_for == PIX16_BROWSE_GAME)
-            return msg_hash_to_str(MSG_PIX16_WIZ_Q_GAME);
-         return msg_hash_to_str(MSG_PIX16_WIZ_Q_FOLDER);
+            return pix16_msg(MSG_PIX16_WIZ_Q_GAME);
+         return pix16_msg(MSG_PIX16_WIZ_Q_FOLDER);
       case PIX16_WIZ_DAT:
-         return msg_hash_to_str(MSG_PIX16_WIZ_Q_DAT);
-      case PIX16_WIZ_BIOS:    return msg_hash_to_str(MSG_PIX16_WIZ_Q_BIOS);
-      case PIX16_WIZ_CONFIRM: return msg_hash_to_str(MSG_PIX16_WIZ_Q_CONFIRM);
+         return pix16_msg(MSG_PIX16_WIZ_Q_DAT);
+      case PIX16_WIZ_BIOS:    return pix16_msg(MSG_PIX16_WIZ_Q_BIOS);
+      case PIX16_WIZ_CONFIRM: return pix16_msg(MSG_PIX16_WIZ_Q_CONFIRM);
       default:                return "";
    }
 }
@@ -8809,9 +9877,9 @@ static void pix16_draw_wizard(pix16_t *pix, bool jrpg)
    }
    pix->text_shadow = jrpg;
 
-   pix16_text(pix, x + 12, y + 9, msg_hash_to_str(MSG_PIX16_WIZ_TITLE), gold, 1, 0);
-   snprintf(step, sizeof(step), msg_hash_to_str(MSG_PIX16_WIZ_STEP), w->hist_n + 1);
-   pix16_text(pix, x + PIX16_WIZ_W - 12 - (int)strlen(step) * PIX16_GLYPH_W,
+   pix16_text(pix, x + 12, y + 9, pix16_msg(MSG_PIX16_WIZ_TITLE), gold, 1, 0);
+   snprintf(step, sizeof(step), pix16_msg(MSG_PIX16_WIZ_STEP), w->hist_n + 1);
+   pix16_text(pix, x + PIX16_WIZ_W - 12 - pix16_text_w(step),
          y + 9, step, dim, 1, 0);
 
    pix16_wrap(pix, x + 12, y + 24, pix16_wiz_question(pix), text,
@@ -8829,7 +9897,7 @@ static void pix16_draw_wizard(pix16_t *pix, bool jrpg)
          strlcpy(sub, w->system, sizeof(sub));
          break;
       case PIX16_WIZ_BROWSE:
-         strlcpy(sub, *w->dir ? w->dir : msg_hash_to_str(MSG_PIX16_WIZ_THIS_COMPUTER), sizeof(sub));
+         strlcpy(sub, *w->dir ? w->dir : pix16_msg(MSG_PIX16_WIZ_THIS_COMPUTER), sizeof(sub));
          break;
       default:
          break;
@@ -8837,11 +9905,11 @@ static void pix16_draw_wizard(pix16_t *pix, bool jrpg)
    if (*sub)
    {
       /* long paths: show the end */
-      size_t len = strlen(sub);
       const char *s = sub;
-      if (len > (size_t)cols)
+      if (pix16_strlen_glyphs(sub) > (size_t)cols)
       {
-         s = sub + len - (cols - 2);
+         while (pix16_strlen_glyphs(s) > (size_t)cols - 2)
+            pix16_utf8_next(&s);
          pix16_text(pix, x + 12, y + 47, "..", val, 1, 0);
          pix16_text(pix, x + 12 + 2 * PIX16_GLYPH_W, y + 47, s, val, 1, 0);
       }
@@ -9736,9 +10804,11 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
    pix16_pointer_update(pix);
 
    /* first run: the question comes up over the first thing drawn,
-    * a first-run asset prompt included */
+    * after any question RetroArch is asking, which takes the input */
    if (!pix->screen_asked && !pix->media.settings_open)
-      pix->screen_prompt = true;
+      pix->screen_prompt = !(menu_st->dialog_st.button_count
+            || (menu_st->dialog_st.confirm_msg
+               && menu_st->dialog_st.confirm_cmd));
 
    /* First time the menu comes up with nothing running: open the
     * systems (playlists) list instead of the main menu */
@@ -10070,7 +11140,7 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
       int h = PIX16_FB_HEIGHT - 2 * PIX16_SAFE;
       pix16_fill(pix, 0, 0, PIX16_FB_WIDTH, PIX16_FB_HEIGHT,
             pix->colors[PIX16_C_SCRIM]);
-      pix16_draw_title_bar(pix, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONTENT_SETTINGS), pix->colors[PIX16_C_RED],
+      pix16_draw_title_bar(pix, pix16_msg(MENU_ENUM_LABEL_VALUE_CONTENT_SETTINGS), pix->colors[PIX16_C_RED],
             pix->colors[PIX16_C_TEXT], false);
       /* title bar draws full width; trim it back to the panel */
       pix16_fill(pix, PIX16_SAFE + w + PIX16_SHADOW, PIX16_SAFE,
@@ -10388,6 +11458,9 @@ static void *pix16_init(void **userdata, bool video_is_threaded)
 
    menu_state_get_ptr()->entries.begin = 0;
 
+#ifdef HAVE_LANGEXTRA
+   pix16_sheets_preload(pix);
+#endif
    *userdata = pix;
    return menu;
 
@@ -10417,6 +11490,9 @@ static void pix16_free(void *data)
    free(pix->arcade_idx);
    free(pix->sub_idx);
    pix16_boot_count_free(pix);
+#ifdef HAVE_LANGEXTRA
+   pix16_sheets_free(pix);
+#endif
    free(pix16_groups);
    pix16_groups   = NULL;
    pix16_groups_n = 0;
@@ -10723,7 +11799,7 @@ static void pix16_game_menu_open(pix16_t *pix, size_t idx)
 static void pix16_draw_game_menu(pix16_t *pix, bool jrpg)
 {
    char title[NAME_MAX_LENGTH];
-   char slot_txt[16];
+   char slot_txt[64];
    bool has_save = (pix->game_menu_slot != PIX16_SLOT_NONE);
    int rows      = has_save ? 2 : 1;
    int w         = PIX16_FB_WIDTH > 320 ? 248 : 176, row_h = 16;
@@ -10734,6 +11810,25 @@ static void pix16_draw_game_menu(pix16_t *pix, bool jrpg)
 
    pix16_get_entry(pix, pix->game_menu_idx, false);
    strlcpy(title, pix16_entry_label(&pix->entry), sizeof(title));
+
+   if (pix->game_menu_slot == -1)
+      strlcpy(slot_txt, pix16_msg(MSG_PIX16_AUTO), sizeof(slot_txt));
+   else
+      snprintf(slot_txt, sizeof(slot_txt), pix16_msg(MSG_PIX16_SLOT), pix->game_menu_slot);
+
+   /* wide enough for the translated rows */
+   for (k = 0; k < rows; k++)
+   {
+      int rw = 42 + pix16_text_w(k == 0 ? pix16_msg(MSG_PIX16_RUN)
+            : pix16_msg(MSG_PIX16_LOAD_SAVE));
+      if (k == 1)
+         rw += pix16_text_w(slot_txt) + 2 * PIX16_GLYPH_W;
+      if (rw > w)
+         w = rw;
+   }
+   if (w > PIX16_FB_WIDTH - 2 * PIX16_SAFE)
+      w = PIX16_FB_WIDTH - 2 * PIX16_SAFE;
+   x = (PIX16_FB_WIDTH - w) / 2;
 
    pix->hit_count = 0;
    if (jrpg)
@@ -10751,11 +11846,6 @@ static void pix16_draw_game_menu(pix16_t *pix, bool jrpg)
          jrpg ? pix->colors[PIX16_C_J_GOLD] : pix->colors[PIX16_C_YELLOW],
          (size_t)((w - 24) / PIX16_GLYPH_W), true);
 
-   if (pix->game_menu_slot == -1)
-      strlcpy(slot_txt, msg_hash_to_str(MSG_PIX16_AUTO), sizeof(slot_txt));
-   else
-      snprintf(slot_txt, sizeof(slot_txt), msg_hash_to_str(MSG_PIX16_SLOT), pix->game_menu_slot);
-
    for (k = 0; k < rows; k++)
    {
       int ty   = y + 30 + k * row_h + 4;
@@ -10763,9 +11853,9 @@ static void pix16_draw_game_menu(pix16_t *pix, bool jrpg)
       uint16_t c = jrpg ? pix->colors[PIX16_C_J_TEXT]
                  : (sel ? pix->colors[PIX16_C_TEXT] : pix->colors[PIX16_C_TEXT_DIM]);
       pix16_hit_add(pix, x + 6, ty - 4, w - 12, row_h, PIX16_HIT_GAME, k);
-      pix16_text(pix, x + 30, ty, k == 0 ? msg_hash_to_str(MSG_PIX16_RUN) : msg_hash_to_str(MSG_PIX16_LOAD_SAVE), c, 1, 0);
+      pix16_text(pix, x + 30, ty, k == 0 ? pix16_msg(MSG_PIX16_RUN) : pix16_msg(MSG_PIX16_LOAD_SAVE), c, 1, 0);
       if (k == 1)
-         pix16_text(pix, x + w - 12 - (int)strlen(slot_txt) * PIX16_GLYPH_W, ty,
+         pix16_text(pix, x + w - 12 - pix16_text_w(slot_txt), ty,
                slot_txt, jrpg ? pix->colors[PIX16_C_J_VALUE] : pix->colors[PIX16_C_VALUE],
                1, 0);
       if (sel)
