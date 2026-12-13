@@ -18,9 +18,12 @@ def block(start):
     return source[start:end]
 
 
+start = source.index('#define INPUT_HOT_FIRST_WORD')
+end = source.index('static input_hotkey_set_t input_hotkey_set;')
+parts = [source[start:end] + 'static input_hotkey_set_t input_hotkey_set;']
 start = source.index('typedef struct', source.index('static input_hotkey_set_t'))
-parts = [block(start) + ' input_hotkey_block_t;']
-for name in ('input_mbutton_bit', 'input_hotkey_uses_enable'):
+parts.append(block(start) + ' input_hotkey_block_t;')
+for name in ('input_mbutton_bit', 'input_hotkey_key_pressed', 'input_hotkey_uses_enable'):
     match = re.search(r'static (?:unsigned|bool) ' + name + r'\(', source)
     if match:
         parts.append(block(match.start()))
