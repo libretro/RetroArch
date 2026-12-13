@@ -32,6 +32,41 @@
 
 #include "../../file_path_special.h"
 
+/* Glyph rows straight from a sheet as stored on disk: glyphs one after
+ * another, w * h bits each, least significant bit first. Bit i of a
+ * row is column i, as bitmapfont_lut_t's rows want (w up to 16).
+ * Returns NULL if memory runs out. */
+static uint16_t *bitmapfont_sheet_rows(const unsigned char *sheet,
+      size_t num_glyphs, unsigned w, unsigned h)
+{
+   size_t stride  = (w * h + 7) >> 3;
+   unsigned wmask = (1u << w) - 1;
+   uint16_t *rows = (uint16_t*)malloc(num_glyphs * h * sizeof(uint16_t));
+   uint16_t *out  = rows;
+   size_t g;
+
+   if (!rows)
+      return NULL;
+
+   for (g = 0; g < num_glyphs; g++, sheet += stride)
+   {
+      unsigned j, bit = 0;
+      for (j = 0; j < h; j++, bit += w)
+      {
+         /* a row spans at most three bytes; none past the glyph */
+         size_t b   = bit >> 3;
+         uint32_t v = sheet[b];
+         if (b + 1 < stride)
+            v |= (uint32_t)sheet[b + 1] << 8;
+         if (b + 2 < stride)
+            v |= (uint32_t)sheet[b + 2] << 16;
+         *out++ = (uint16_t)((v >> (bit & 7)) & wmask);
+      }
+   }
+
+   return rows;
+}
+
 
 
 /* MACROS */
@@ -75,8 +110,6 @@ bitmapfont_lut_t *bitmapfont_6x10_load(unsigned language)
    size_t glyph_min           = 0;
    size_t glyph_max           = 0;
    size_t num_glyphs          = 0;
-   size_t symbol_index;
-   size_t i, j;
 
    /* Get font file associated with
     * specified language */
@@ -168,37 +201,8 @@ bitmapfont_lut_t *bitmapfont_6x10_load(unsigned language)
    font->glyph_min = glyph_min;
    font->glyph_max = glyph_max;
 
-   /* Note: Need to use a calloc() here, otherwise
-    * we'll get undefined behaviour when calling
-    * bitmapfont_free_lut() if the following loop fails */
-   if (!(font->lut = (bool**)calloc(1, num_glyphs * sizeof(bool*))))
-      goto error;
-
-   /* Loop over all possible characters */
-   for (symbol_index = 0; symbol_index < num_glyphs; symbol_index++)
-   {
-      /* Allocate memory for current symbol */
-      font->lut[symbol_index] = (bool*)malloc(FONT_6X10_WIDTH *
-            FONT_6X10_HEIGHT * sizeof(bool));
-      if (!font->lut[symbol_index])
-         goto error;
-
-      for (j = 0; j < FONT_6X10_HEIGHT; j++)
-      {
-         for (i = 0; i < FONT_6X10_WIDTH; i++)
-         {
-            uint8_t rem     = 1 << ((i + j * FONT_6X10_WIDTH) & 7);
-            size_t offset   = (i + j * FONT_6X10_WIDTH) >> 3;
-
-            /* LUT value is 'true' if specified glyph
-             * position contains a pixel */
-            font->lut[symbol_index][i + (j * FONT_6X10_WIDTH)] =
-                  (bitmap_char[FONT_6X10_OFFSET(symbol_index) + offset] & rem) > 0;
-         }
-      }
-   }
-
-   if (!bitmapfont_build_rows(font, FONT_6X10_WIDTH, FONT_6X10_HEIGHT))
+   if (!(font->rows = bitmapfont_sheet_rows(bitmap_char, num_glyphs,
+         FONT_6X10_WIDTH, FONT_6X10_HEIGHT)))
       goto error;
 
    /* Clean up */
@@ -256,7 +260,6 @@ error:
 #define FONT_10X10_GLYPH_MIN_RUS 0x400
 #define FONT_10X10_GLYPH_MAX_RUS 0x45F
 
-#define FONT_10X10_OFFSET(x) ((x) * ((FONT_10X10_HEIGHT * FONT_10X10_WIDTH + 7) / 8))
 
 /* Loads a font of the specified language
  * Returns NULL if language is invalid or
@@ -274,8 +277,6 @@ bitmapfont_lut_t *bitmapfont_10x10_load(unsigned language)
    size_t glyph_min           = 0;
    size_t glyph_max           = 0;
    size_t num_glyphs          = 0;
-   size_t symbol_index;
-   size_t i, j;
 
    /* Get font file associated with
     * specified language */
@@ -344,37 +345,8 @@ bitmapfont_lut_t *bitmapfont_10x10_load(unsigned language)
    font->glyph_min = glyph_min;
    font->glyph_max = glyph_max;
 
-   /* Note: Need to use a calloc() here, otherwise
-    * we'll get undefined behaviour when calling
-    * bitmapfont_free_lut() if the following loop fails */
-   if (!(font->lut = (bool**)calloc(1, num_glyphs * sizeof(bool*))))
-      goto error;
-
-   /* Loop over all possible characters */
-   for (symbol_index = 0; symbol_index < num_glyphs; symbol_index++)
-   {
-      /* Allocate memory for current symbol */
-      font->lut[symbol_index] = (bool*)malloc(FONT_10X10_WIDTH *
-            FONT_10X10_HEIGHT * sizeof(bool));
-      if (!font->lut[symbol_index])
-         goto error;
-
-      for (j = 0; j < FONT_10X10_HEIGHT; j++)
-      {
-         for (i = 0; i < FONT_10X10_WIDTH; i++)
-         {
-            uint8_t rem     = 1 << ((i + j * FONT_10X10_WIDTH) & 7);
-            size_t offset   = (i + j * FONT_10X10_WIDTH) >> 3;
-
-            /* LUT value is 'true' if specified glyph
-             * position contains a pixel */
-            font->lut[symbol_index][i + (j * FONT_10X10_WIDTH)] =
-                  (bitmap_char[FONT_10X10_OFFSET(symbol_index) + offset] & rem) > 0;
-         }
-      }
-   }
-
-   if (!bitmapfont_build_rows(font, FONT_10X10_WIDTH, FONT_10X10_HEIGHT))
+   if (!(font->rows = bitmapfont_sheet_rows(bitmap_char, num_glyphs,
+         FONT_10X10_WIDTH, FONT_10X10_HEIGHT)))
       goto error;
 
    /* Clean up */
