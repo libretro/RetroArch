@@ -80,6 +80,7 @@
 #endif
 
 #include "discord.h"
+#include "discord_icons.h"
 
 #define CDN_URL "https://cdn.discordapp.com/avatars"
 
@@ -1881,56 +1882,87 @@ static void handle_discord_join_request(const DiscordUser *request)
 #endif
 }
 
-/* A multi-system core has only one systemid. Prefer a matching
- * playlist database, then a distinctive cartridge extension. */
-static const char *discord_game_system_id(const core_info_t *info,
+/* Only return static assets. A custom playlist name may be private. */
+static const char *discord_playlist_image(const char *name)
+{
+   size_t lo = 0;
+   size_t hi = ARRAY_SIZE(discord_playlist_icons);
+   size_t len;
+
+   if (!name || !*name)
+      return NULL;
+
+   len = strlen(name);
+   if (len >= 4 && string_is_equal_case_insensitive(name + len - 4, ".lpl"))
+      len -= 4;
+
+   while (lo < hi)
+   {
+      size_t mid        = lo + (hi - lo) / 2;
+      const char *entry = discord_playlist_icons[mid].name;
+      size_t i;
+      int cmp           = 0;
+
+      for (i = 0; i < len; i++)
+         if ((cmp = TOLOWER((unsigned char)name[i]) - entry[i]) != 0)
+            break;
+
+      if (cmp > 0)
+         lo = mid + 1;
+      else if (cmp < 0 || entry[len])
+         hi = mid;
+      else
+         return discord_playlist_icons[mid].image;
+   }
+   return NULL;
+}
+
+static const char *discord_game_image(const core_info_t *info,
       const char *db_name, const char *path)
 {
    static const struct
    {
-      const char *database;
-      const char *key;
       const char *ext;
-      const char *alt_ext;
-   } systems[] = {
-      { "Nintendo - Nintendo Entertainment System", "nes", "nes", NULL },
-      { "Nintendo - Family Computer Disk System", "nes", "fds", NULL },
-      { "Nintendo - Super Nintendo Entertainment System", "super_nes", "sfc", "smc" },
-      { "Nintendo - Game Boy", "game_boy", "gb", NULL },
-      { "Nintendo - Game Boy Color", "game_boy", "gbc", NULL },
-      { "Nintendo - Game Boy Advance", "game_boy_advance", "gba", NULL },
-      { "NEC - PC Engine - TurboGrafx 16", "pc_engine", "pce", NULL },
-      { "Bandai - WonderSwan", "wonderswan", "ws", NULL },
-      { "Bandai - WonderSwan Color", "wonderswan", "wsc", NULL },
-      { "Sega - Master System - Mark III", "master_system", "sms", NULL },
-      { "Sega - Mega Drive - Genesis", "mega_drive", "md", "gen" }
+      const char *database;
+   } formats[] = {
+      { "nes", "Nintendo - Nintendo Entertainment System" },
+      { "fds", "Nintendo - Family Computer Disk System" },
+      { "sfc", "Nintendo - Super Nintendo Entertainment System" },
+      { "smc", "Nintendo - Super Nintendo Entertainment System" },
+      { "bs",  "Nintendo - Satellaview" },
+      { "gb",  "Nintendo - Game Boy" },
+      { "gbc", "Nintendo - Game Boy Color" },
+      { "gba", "Nintendo - Game Boy Advance" },
+      { "pce", "NEC - PC Engine - TurboGrafx 16" },
+      { "ws",  "Bandai - WonderSwan" },
+      { "wsc", "Bandai - WonderSwan Color" },
+      { "sms", "Sega - Master System - Mark III" },
+      { "gg",  "Sega - Game Gear" },
+      { "sg",  "Sega - SG-1000" },
+      { "md",  "Sega - Mega Drive - Genesis" },
+      { "gen", "Sega - Mega Drive - Genesis" },
+      { "32x", "Sega - 32X" },
+      { "ngp", "SNK - Neo Geo Pocket" },
+      { "ngc", "SNK - Neo Geo Pocket Color" }
    };
-   const char *key = info->system_id ? info->system_id : "core";
+   const char *image = discord_playlist_image(db_name);
    const char *ext;
    size_t i;
 
-   if (!info->databases_list || info->databases_list->size < 2)
-      return key;
+   if (image || !info->databases_list)
+      return image;
+   if (info->databases_list->size == 1)
+      return discord_playlist_image(info->databases_list->elems[0].data);
 
+   /* Without a recognized playlist, only infer a cartridge format
+    * that the core actually claims. */
    ext = path_get_extension(path);
-   for (i = 0; i < ARRAY_SIZE(systems); i++)
-   {
-      const char *database = systems[i].database;
-      size_t len           = strlen(database);
-      bool match_db        = db_name && !strncmp(db_name, database, len)
-            && (!db_name[len] || string_is_equal(db_name + len, ".lpl"));
+   for (i = 0; i < ARRAY_SIZE(formats); i++)
+      if (string_is_equal_case_insensitive(ext, formats[i].ext)
+            && string_list_find_elem(info->databases_list, formats[i].database))
+         return discord_playlist_image(formats[i].database);
 
-      if (!match_db && !string_is_equal_case_insensitive(ext, systems[i].ext)
-            && !string_is_equal_case_insensitive(ext, systems[i].alt_ext))
-         continue;
-      if (!string_list_find_elem(info->databases_list, database))
-         continue;
-      if (match_db)
-         return systems[i].key;
-      key = systems[i].key;
-   }
-
-   return key;
+   return NULL;
 }
 
 void discord_update(enum presence presence)
@@ -2002,10 +2034,16 @@ void discord_update(enum presence presence)
 
                if (!label)
                   label = path_basename(path_get(RARCH_PATH_BASENAME));
-               strlcpy(discord_st->game_image_key,
-                     discord_game_system_id(core_info, db_name, content_path),
-                     sizeof(discord_st->game_image_key));
-               discord_st->presence.largeImageKey = discord_st->game_image_key;
+               discord_st->presence.largeImageKey =
+                     discord_game_image(core_info, db_name, content_path);
+               if (!discord_st->presence.largeImageKey)
+               {
+                  /* The presence can outlive the core info. */
+                  strlcpy(discord_st->game_image_key,
+                        core_info->system_id ? core_info->system_id : "core",
+                        sizeof(discord_st->game_image_key));
+                  discord_st->presence.largeImageKey = discord_st->game_image_key;
+               }
 
                if (core_info->display_name)
                {
