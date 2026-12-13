@@ -8881,20 +8881,25 @@ static void retroarch_cloud_sync_finished(retro_task_t *task,
    *(int*)user_data = err ? EXIT_FAILURE : EXIT_SUCCESS;
 }
 
+/* Keeps task_queue_wait() going until the sync has reported */
+static bool retroarch_cloud_sync_pending(void *data)
+{
+   return *(const int*)data < 0;
+}
+
 /* Runs a cloud sync to its end on this thread. Returns EXIT_SUCCESS or
- * EXIT_FAILURE, or -1 when no sync was queued. */
+ * EXIT_FAILURE, or -1 when no sync was queued. The queue's own wait
+ * blocks until a task finishes rather than polling on a clock; it also
+ * returns once the queue drains, by which time the sync's callback has
+ * run, so a result still unset there is a sync that never reported. */
 static int retroarch_cloud_sync_run(void)
 {
    int result = -1;
 
    if (!task_push_cloud_sync(retroarch_cloud_sync_finished, &result))
       return -1;
-   while (result < 0)
-   {
-      task_queue_check();
-      retro_sleep(10);
-   }
-   return result;
+   task_queue_wait(retroarch_cloud_sync_pending, &result);
+   return (result < 0) ? EXIT_FAILURE : result;
 }
 #endif
 
