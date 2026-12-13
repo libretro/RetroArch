@@ -1881,6 +1881,58 @@ static void handle_discord_join_request(const DiscordUser *request)
 #endif
 }
 
+/* A multi-system core has only one systemid. Prefer a matching
+ * playlist database, then a distinctive cartridge extension. */
+static const char *discord_game_system_id(const core_info_t *info,
+      const char *db_name, const char *path)
+{
+   static const struct
+   {
+      const char *database;
+      const char *key;
+      const char *ext;
+      const char *alt_ext;
+   } systems[] = {
+      { "Nintendo - Nintendo Entertainment System", "nes", "nes", NULL },
+      { "Nintendo - Family Computer Disk System", "nes", "fds", NULL },
+      { "Nintendo - Super Nintendo Entertainment System", "super_nes", "sfc", "smc" },
+      { "Nintendo - Game Boy", "game_boy", "gb", NULL },
+      { "Nintendo - Game Boy Color", "game_boy", "gbc", NULL },
+      { "Nintendo - Game Boy Advance", "game_boy_advance", "gba", NULL },
+      { "NEC - PC Engine - TurboGrafx 16", "pc_engine", "pce", NULL },
+      { "Bandai - WonderSwan", "wonderswan", "ws", NULL },
+      { "Bandai - WonderSwan Color", "wonderswan", "wsc", NULL },
+      { "Sega - Master System - Mark III", "master_system", "sms", NULL },
+      { "Sega - Mega Drive - Genesis", "mega_drive", "md", "gen" }
+   };
+   const char *key = info->system_id ? info->system_id : "core";
+   const char *ext;
+   size_t i;
+
+   if (!info->databases_list || info->databases_list->size < 2)
+      return key;
+
+   ext = path_get_extension(path);
+   for (i = 0; i < ARRAY_SIZE(systems); i++)
+   {
+      const char *database = systems[i].database;
+      size_t len           = strlen(database);
+      bool match_db        = db_name && !strncmp(db_name, database, len)
+            && (!db_name[len] || string_is_equal(db_name + len, ".lpl"));
+
+      if (!match_db && !string_is_equal_case_insensitive(ext, systems[i].ext)
+            && !string_is_equal_case_insensitive(ext, systems[i].alt_ext))
+         continue;
+      if (!string_list_find_elem(info->databases_list, database))
+         continue;
+      if (match_db)
+         return systems[i].key;
+      key = systems[i].key;
+   }
+
+   return key;
+}
+
 void discord_update(enum presence presence)
 {
    discord_state_t *discord_st = &discord_state_st;
@@ -1924,10 +1976,9 @@ void discord_update(enum presence presence)
 
             if (core_info)
             {
-               const char                   *system_id        =
-                    core_info->system_id
-                  ? core_info->system_id
-                  : "core";
+               const char                   *content_path     =
+                     path_get(RARCH_PATH_CONTENT);
+               const char                   *db_name          = NULL;
                const char                   *label            = NULL;
                const struct playlist_entry  *entry            = NULL;
                playlist_t                   *current_playlist = playlist_get_cached();
@@ -1936,16 +1987,23 @@ void discord_update(enum presence presence)
                {
                   playlist_get_index_by_path(
                         current_playlist,
-                        path_get(RARCH_PATH_CONTENT),
-                        &entry);
+                        content_path, &entry);
 
-                  if (entry && (entry->label && *entry->label))
-                     label = entry->label;
+                  if (entry)
+                  {
+                     if (entry->label && *entry->label)
+                        label = entry->label;
+                     db_name = entry->db_name;
+                     if (!db_name || !*db_name)
+                        db_name = path_basename_nocompression(
+                              playlist_get_conf_path(current_playlist));
+                  }
                }
 
                if (!label)
                   label = path_basename(path_get(RARCH_PATH_BASENAME));
-               strlcpy(discord_st->game_image_key, system_id,
+               strlcpy(discord_st->game_image_key,
+                     discord_game_system_id(core_info, db_name, content_path),
                      sizeof(discord_st->game_image_key));
                discord_st->presence.largeImageKey = discord_st->game_image_key;
 
