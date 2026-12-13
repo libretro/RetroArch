@@ -50,6 +50,50 @@ int __wrap_smb2_connect_share(struct smb2_context *c, const char *server,
 #endif
 #endif
 
+#ifdef HAVE_RETROSMB
+static bool directory_cancelled(void *userdata)
+{
+   return *(bool*)userdata;
+}
+
+static int directory_cancel(const char *url)
+{
+   bool cancelled = false;
+   smb_dir_handle *dir;
+#ifdef SMB_TEST_CONNECT_COUNT
+   unsigned before;
+#endif
+   smb_cancel_scope(directory_cancelled, &cancelled);
+   dir = retro_vfs_opendir_smb(url, false);
+   smb_cancel_scope(NULL, NULL);
+   if (!dir)
+      return 1;
+   /* The handle must retain its token after the task's call scope ends. */
+   cancelled = true;
+   retro_vfs_closedir_smb(dir);
+#ifdef SMB_TEST_CONNECT_COUNT
+   before = share_connect_calls;
+#endif
+   /* A new caller has no token. Its pool slot must reconnect, and must
+    * not inherit the previous caller's already-cancelled stack token. */
+   if (!(dir = retro_vfs_opendir_smb(url, false)))
+   {
+      fprintf(stderr, "FAIL: directory inherited a cancelled callback\n");
+      return 1;
+   }
+   retro_vfs_closedir_smb(dir);
+#ifdef SMB_TEST_CONNECT_COUNT
+   if (share_connect_calls != before + 1)
+   {
+      fprintf(stderr, "FAIL: cancelled directory session was reused\n");
+      return 1;
+   }
+#endif
+   printf("ok:   cancelled directory retires its session and releases its token\n");
+   return 0;
+}
+#endif
+
 static int directory_metadata(const char *url)
 {
    libretro_vfs_implementation_dir *dir = retro_vfs_opendir_impl(url, false);
@@ -371,6 +415,11 @@ int main(int argc, char **argv)
    }
    for (i = 0; i < 2; i++)
       retro_vfs_file_close_smb(&held[i]);
+#ifdef HAVE_RETROSMB
+   snprintf(url, sizeof(url), "smb://%s/%s", argv[1], argv[2]);
+   if (directory_cancel(url))
+      return 1;
+#endif
    /* the share browser: with no share configured, smb://server lists
     * the shares; "share" is there, IPC$ and the hidden one are not */
    smb_shutdown();

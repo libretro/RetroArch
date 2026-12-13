@@ -35,6 +35,7 @@
 #include <lrc_hash.h>
 #include <encodings/utf.h>
 #include <compat/strl.h>
+#include <features/features_cpu.h>
 
 /* ---- constants ---------------------------------------------------- */
 
@@ -178,6 +179,8 @@ struct rsmb_ctx
    unsigned dialect;
    unsigned cipher;             /* 0, CIPHER_AES128_CCM or _GCM */
    unsigned timeout;
+   bool   (*cancelled)(void *);
+   void    *cancel_data;
    uint16_t port;
    int      fd;
    uint8_t  session_key[16];
@@ -319,6 +322,58 @@ static uint64_t rsmb_filetime(uint64_t ft)
 
 /* ---- transport ---------------------------------------------------- */
 
+static bool rsmb_cancelled(struct rsmb_ctx *c)
+{
+   if (!c->cancelled || !c->cancelled(c->cancel_data))
+      return false;
+   if (c->fd >= 0)
+      socket_close(c->fd);
+   c->fd = -1;
+   c->connected = 0;
+   rsmb_err(c, "request cancelled");
+   return true;
+}
+
+/* Only cancellable operations use short waits. Keep the existing transport
+ * path for streams and other callers without a cancellation callback. */
+static bool rsmb_transfer(struct rsmb_ctx *c, void *data, size_t len, bool send)
+{
+   uint8_t *p = (uint8_t*)data;
+   retro_time_t deadline;
+   if (!c->cancelled)
+      return send
+         ? socket_send_all_blocking_with_timeout(c->fd, data, len,
+               (int)c->timeout * 1000, true)
+         : socket_receive_all_blocking_with_timeout(c->fd, data, len,
+               (int)c->timeout * 1000);
+   deadline = cpu_features_get_time_usec() + (retro_time_t)c->timeout * 1000000;
+   while (len)
+   {
+      ssize_t n;
+      bool error = false, ready = true;
+      int remaining;
+      if (rsmb_cancelled(c) || c->fd < 0)
+         return false;
+      n = send ? socket_send_all_nonblocking(c->fd, p, len, true)
+         : socket_receive_all_nonblocking(c->fd, &error, p, len);
+      if (n < 0 || error)
+         return false;
+      p += n;
+      len -= n;
+      if (!len)
+         return !rsmb_cancelled(c);
+      remaining = (int)((deadline - cpu_features_get_time_usec()) / 1000);
+      if (remaining <= 0)
+         return false;
+      if (remaining > 50)
+         remaining = 50;
+      if (!socket_wait(c->fd, send ? NULL : &ready,
+               send ? &ready : NULL, remaining))
+         return false;
+   }
+   return true;
+}
+
 /* Sends one NetBIOS-framed message. @msg lives in c->tx, which keeps
  * four spare octets ahead of it for the length prefix, so frame and
  * prefix leave in a single write: as two, the frame sat in Nagle's
@@ -331,7 +386,7 @@ static int rsmb_send_raw(struct rsmb_ctx *c, const uint8_t *msg, size_t len)
    nb[1] = (uint8_t)(len >> 16);
    nb[2] = (uint8_t)(len >> 8);
    nb[3] = (uint8_t)len;
-   if (!socket_send_all_blocking_with_timeout(c->fd, nb, 4 + len, (int)c->timeout * 1000, true))
+   if (!rsmb_transfer(c, nb, 4 + len, true))
    {
       rsmb_err(c, "send failed or timed out");
       c->phase = RSMB_PHASE_CONNECT;
@@ -345,7 +400,7 @@ static int rsmb_recv_raw(struct rsmb_ctx *c, size_t *len)
 {
    uint8_t nb[4];
    size_t  n;
-   if (socket_receive_all_blocking_with_timeout(c->fd, nb, 4, (int)c->timeout * 1000) <= 0)
+   if (!rsmb_transfer(c, nb, 4, false))
    {
       rsmb_err(c, "receive failed or timed out");
       c->phase = RSMB_PHASE_CONNECT;
@@ -358,7 +413,7 @@ static int rsmb_recv_raw(struct rsmb_ctx *c, size_t *len)
       c->phase = RSMB_PHASE_CONNECT;
       return -1;
    }
-   if (socket_receive_all_blocking_with_timeout(c->fd, c->rx, n, (int)c->timeout * 1000) <= 0)
+   if (!rsmb_transfer(c, c->rx, n, false))
    {
       rsmb_err(c, "receive failed or timed out");
       c->phase = RSMB_PHASE_CONNECT;
@@ -620,8 +675,7 @@ struct rsmb_route
 
 static int rsmb_recv_bytes(struct rsmb_ctx *c, uint8_t *dst, size_t len)
 {
-   if (len && socket_receive_all_blocking_with_timeout(c->fd, dst, len,
-            (int)c->timeout * 1000) <= 0)
+   if (len && !rsmb_transfer(c, dst, len, false))
    {
       rsmb_err(c, "receive failed or timed out");
       return -1;
@@ -1674,11 +1728,23 @@ void rsmb_set_timeout(struct rsmb_ctx *c, unsigned seconds)
    c->timeout = seconds ? seconds : 10;
 }
 
+void rsmb_set_cancel(struct rsmb_ctx *c, bool (*cancelled)(void *),
+      void *userdata)
+{
+   /* Returning an idle context must also honour a cancellation that
+    * arrived just after its final reply. */
+   rsmb_cancelled(c);
+   c->cancelled = cancelled;
+   c->cancel_data = userdata;
+}
+
 int rsmb_connect(struct rsmb_ctx *c, const char *server, const char *share)
 {
    struct addrinfo *addr = NULL;
    int fd;
 
+   if (rsmb_cancelled(c))
+      return -1;
    rsmb_disconnect(c);
    strlcpy(c->server, server, sizeof(c->server));
    c->phase = RSMB_PHASE_RESOLVE;
@@ -1691,7 +1757,32 @@ int rsmb_connect(struct rsmb_ctx *c, const char *server, const char *share)
       return -1;
    }
    c->phase = RSMB_PHASE_CONNECT;
-   if (!socket_connect_with_timeout(fd, addr, (int)c->timeout * 1000))
+   if (c->cancelled)
+   {
+      int result = socket_connect_begin(fd, addr);
+      retro_time_t deadline = cpu_features_get_time_usec()
+            + (retro_time_t)c->timeout * 1000000;
+      while (result == SOCKET_CONNECT_PENDING && !rsmb_cancelled(c))
+      {
+         bool ready = true;
+         int remaining = (int)((deadline - cpu_features_get_time_usec()) / 1000);
+         if (remaining <= 0)
+            break;
+         if (remaining > 50)
+            remaining = 50;
+         if (!socket_wait(fd, NULL, &ready, remaining))
+            break;
+         result = socket_connect_step(fd, addr);
+      }
+      if (result != SOCKET_CONNECT_READY || rsmb_cancelled(c))
+      {
+         freeaddrinfo_retro(addr);
+         socket_close(fd);
+         rsmb_err(c, "connect failed or cancelled");
+         return -1;
+      }
+   }
+   else if (!socket_connect_with_timeout(fd, addr, (int)c->timeout * 1000))
    {
       freeaddrinfo_retro(addr);
       socket_close(fd);

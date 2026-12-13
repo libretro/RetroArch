@@ -64,6 +64,14 @@ typedef struct {
  * so the caller may change or free @new_cfg once this returns. */
 bool smb_init_cfg(const struct smb_settings *new_cfg);
 
+#ifdef HAVE_RETROSMB
+/* Scope the built-in client's cancellation callback to this calling thread.
+ * Clear before returning to the task queue. Contexts borrowed in the scope
+ * retain the callback until returned; userdata must outlive their handles.
+ * Threaded targets without compiler TLS retain the ordinary I/O timeout. */
+void smb_cancel_scope(bool (*cancelled)(void *), void *userdata);
+#endif
+
 /* What the last connect for a share came to. */
 enum smb_failure
 {

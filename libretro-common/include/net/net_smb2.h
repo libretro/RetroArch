@@ -102,6 +102,12 @@ void rsmb_set_port(struct rsmb_ctx *c, uint16_t port);
 void rsmb_set_kerberos(struct rsmb_ctx *c, const char *realm, const char *kdc, uint16_t port);
 int  rsmb_used_kerberos(const struct rsmb_ctx *c);
 void rsmb_set_timeout(struct rsmb_ctx *c, unsigned seconds);
+/* Checked on the calling thread during socket I/O, at most 50 ms apart
+ * while waiting. The caller owns userdata until cleared. Cancellation
+ * closes the transport: an incomplete reply cannot be reused. Clearing
+ * checks the previous callback once before releasing its userdata. */
+void rsmb_set_cancel(struct rsmb_ctx *c, bool (*cancelled)(void *),
+      void *userdata);
 
 /**
  * rsmb_connect:

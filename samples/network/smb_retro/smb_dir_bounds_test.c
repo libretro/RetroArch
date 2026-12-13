@@ -180,6 +180,69 @@ static void test_page_size(void)
    CHECK(rsmb_dir_page_size(&c) == SMB2_MAX_IO, "small connection buffer fallback");
 }
 
+static bool cancel_at(void *userdata)
+{
+   return cpu_features_get_time_usec() >= *(retro_time_t*)userdata;
+}
+
+/* A real TCP peer that accepts but never answers. No Samba, sleeps or
+ * helper threads: the callback becomes cancelled while the receive waits. */
+static void test_cancelled_transport(void)
+{
+   struct sockaddr_in addr;
+   socklen_t addrlen = sizeof(addr);
+   struct rsmb_ctx *c = rsmb_new();
+   int listener = -1, peer = -1;
+   retro_time_t started, cancel_time;
+   uint8_t bytes[4] = {0, 0, 0, 64};
+   size_t len = 0;
+   CHECK(c && network_init(), "cancellation fixture initializes");
+   if (!c)
+      return;
+   listener = socket_create("cancel", SOCKET_DOMAIN_INET, SOCKET_TYPE_STREAM,
+         SOCKET_PROTOCOL_TCP);
+   memset(&addr, 0, sizeof(addr));
+   addr.sin_family = AF_INET;
+   addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+   if (listener < 0 || bind(listener, (struct sockaddr*)&addr, addrlen) < 0
+         || listen(listener, 1) < 0
+         || getsockname(listener, (struct sockaddr*)&addr, &addrlen) < 0)
+      goto fail;
+   peer = socket_create("peer", SOCKET_DOMAIN_INET, SOCKET_TYPE_STREAM,
+         SOCKET_PROTOCOL_TCP);
+   if (peer < 0 || connect(peer, (struct sockaddr*)&addr, addrlen) < 0)
+      goto fail;
+   c->fd = (int)accept(listener, NULL, NULL);
+   if (c->fd < 0 || !socket_nonblock(c->fd))
+      goto fail;
+   socket_close(listener);
+   listener = -1;
+   rsmb_set_timeout(c, 5);
+   /* Leave a valid header followed by only half of its promised body.
+    * Cancellation must interrupt the body wait, after consuming the header. */
+   CHECK(socket_send_all_blocking(peer, bytes, sizeof(bytes), true), "send frame header");
+   CHECK(socket_send_all_blocking(peer, bytes, sizeof(bytes), true), "send partial body");
+   started = cpu_features_get_time_usec();
+   cancel_time = started + 150000;
+   rsmb_set_cancel(c, cancel_at, &cancel_time);
+   CHECK(rsmb_recv_raw(c, &len) != 0, "cancelled frame fails");
+   CHECK(cpu_features_get_time_usec() - started < 1000000,
+         "cancelled frame stops before socket timeout");
+   CHECK(rsmb_get_fd(c) < 0, "cancelled partial reply retires transport");
+   rsmb_set_cancel(c, NULL, NULL);
+   CHECK(!c->cancelled && !c->cancel_data, "callback lifetime ends on clear");
+   socket_close(peer);
+   rsmb_free(c);
+   return;
+fail:
+   CHECK(false, "cancellation TCP fixture opens");
+   if (listener >= 0)
+      socket_close(listener);
+   if (peer >= 0)
+      socket_close(peer);
+   rsmb_free(c);
+}
+
 int main(void)
 {
    test_bad_entries();
@@ -187,6 +250,7 @@ int main(void)
    test_utf16();
    test_span();
    test_page_size();
+   test_cancelled_transport();
    if (failures)
    {
       printf("smb_dir_bounds_test: %d failure(s)\n", failures);

@@ -354,7 +354,7 @@ static bool menu_dirwalk_task_alive(void *userdata)
    return true;
 }
 
-static void menu_dirwalk_task_handler(retro_task_t *task)
+static void menu_dirwalk_task_run(retro_task_t *task)
 {
    menu_dirwalk_task_state_t *state = NULL;
    int r;
@@ -488,6 +488,25 @@ static void menu_dirwalk_task_handler(retro_task_t *task)
       }
       task_nbio_slice_close(&b);
    }
+}
+
+#ifdef HAVE_RETROSMB
+static bool menu_dirwalk_io_cancelled(void *userdata)
+{
+   return (task_get_flags((retro_task_t*)userdata)
+         & RETRO_TASK_FLG_CANCELLED) != 0;
+}
+#endif
+
+static void menu_dirwalk_task_handler(retro_task_t *task)
+{
+#ifdef HAVE_RETROSMB
+   smb_cancel_scope(menu_dirwalk_io_cancelled, task);
+#endif
+   menu_dirwalk_task_run(task);
+#ifdef HAVE_RETROSMB
+   smb_cancel_scope(NULL, NULL);
+#endif
 }
 
 /* Main thread (task_queue_check runs callbacks there for both queue

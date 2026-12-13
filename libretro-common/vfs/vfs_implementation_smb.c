@@ -113,6 +113,39 @@ void smb_ctx_free(struct smb2_context *ctx)
 
 #ifdef HAVE_RETROSMB
 #define smb_ctx_active(ctx)  smb2_context_active(ctx)
+#if !defined(HAVE_THREADS)
+#define SMB_CANCEL_TLS
+#elif defined(_MSC_VER)
+#define SMB_CANCEL_TLS __declspec(thread)
+#elif defined(__GNUC__) && (defined(_WIN32) || defined(__unix__) \
+      || defined(__APPLE__) || defined(__ANDROID__))
+#define SMB_CANCEL_TLS __thread
+#endif
+
+#ifdef SMB_CANCEL_TLS
+static SMB_CANCEL_TLS bool (*smb_cancel_cb)(void *);
+static SMB_CANCEL_TLS void *smb_cancel_data;
+#endif
+
+void smb_cancel_scope(bool (*cancelled)(void *), void *userdata)
+{
+#ifdef SMB_CANCEL_TLS
+   smb_cancel_cb = cancelled;
+   smb_cancel_data = userdata;
+#else
+   (void)cancelled;
+   (void)userdata;
+#endif
+}
+
+static void smb_bind_cancel(struct smb2_context *ctx)
+{
+#ifdef SMB_CANCEL_TLS
+   rsmb_set_cancel(SMB2_CTX(ctx), smb_cancel_cb, smb_cancel_data);
+#else
+   (void)ctx;
+#endif
+}
 #else
 /* Recent libsmb2 only lists server contexts as active. */
 #define smb_ctx_active(ctx)  ((intptr_t)smb2_get_fd(ctx) != -1)
@@ -399,6 +432,9 @@ static struct smb2_context *smb_connect_with(const struct smb_conn_key *key, int
       smb_note_error("out of memory", NULL);
       return NULL;
    }
+#ifdef HAVE_RETROSMB
+   smb_bind_cancel(ctx);
+#endif
    if (username)
       smb2_set_user(ctx, username);
    if (*key->password)
@@ -779,6 +815,9 @@ static struct smb2_context *smb_take(const char *want_share, struct smb_slot **s
          }
          if (sl->ctx)
          {
+#ifdef HAVE_RETROSMB
+            smb_bind_cancel(sl->ctx);
+#endif
             *slot = sl;                  /* the slot keeps the use */
             smb_cfg_leave(h);
             return sl->ctx;
@@ -799,6 +838,10 @@ static struct smb2_context *smb_take(const char *want_share, struct smb_slot **s
 
 static void smb_give(struct smb2_context *ctx, struct smb_slot *slot)
 {
+#ifdef HAVE_RETROSMB
+   if (ctx)
+      rsmb_set_cancel(SMB2_CTX(ctx), NULL, NULL);
+#endif
    if (slot)
    {
       retro_atomic_store_release_int(&slot->busy, 0);
@@ -852,6 +895,7 @@ static void smb_drop(struct smb2_context *ctx, struct smb_slot *slot, bool dead)
       if (!slot)
          return;
       slot->ctx = NULL;
+      ctx = NULL;
    }
    smb_give(ctx, slot);
 }
@@ -1963,8 +2007,11 @@ int retro_vfs_closedir_smb(smb_dir_handle* dh)
    }
    if (!dh->ctx || !dh->dir)
       return -1;
-   /* a dead transport: the directory handle went with the session */
+   /* The built-in wrapper owns its directory allocation even after the
+    * transport closes. libsmb2 owns it as part of the session. */
+#ifndef HAVE_RETROSMB
    if (smb_ctx_active(dh->ctx))
+#endif
       smb2_closedir(dh->ctx, dh->dir);
    smb_give(dh->ctx, (struct smb_slot*)dh->slot);
    free(dh);
