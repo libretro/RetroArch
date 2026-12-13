@@ -78,6 +78,7 @@ void emscripten_mainloop(void);
 
 /* javascript library functions */
 void PlatformEmscriptenKeepThreadAlive(void);
+void PlatformEmscriptenCanvasInit(void);
 void PlatformEmscriptenWatchCanvasSizeAndDpr(double *dpr);
 void PlatformEmscriptenCanvasListenersInit(void);
 void PlatformEmscriptenWatchWindowVisibility(void);
@@ -1042,34 +1043,7 @@ int main(int argc, char *argv[])
       return Atomics?.waitAsync?.toString().includes("[native code]");
    });
 
-   EM_ASM({
-      /* keyboard events won't work without the canvas being focused */
-      if (!Module.canvas.getAttribute("tabindex"))
-         Module.canvas.setAttribute("tabindex", "-1");
-      Module.canvas.focus();
-
-      /* background should be black */
-      Module.canvas.style.backgroundColor = "#000000";
-
-      /* border and padding may interfere with pointer event coordinates */
-      Module.canvas.style.setProperty("padding", "0px", "important");
-      Module.canvas.style.setProperty("border", "none", "important");
-
-      /* ensure canvas size is constrained by CSS, otherwise infinite resizing may occur */
-      if (window.getComputedStyle(Module.canvas).display == "inline") {
-         err("[WARN] Canvas should not use display: inline!");
-         Module.canvas.style.display = "inline-block";
-      }
-      var oldWidth  = Module.canvas.clientWidth;
-      var oldHeight = Module.canvas.clientHeight;
-      Module.canvas.width  = 64;
-      Module.canvas.height = 64;
-      if (oldWidth != Module.canvas.clientWidth || oldHeight != Module.canvas.clientHeight) {
-         err("[WARN] Canvas size should be set using CSS properties!");
-         Module.canvas.style.width  = oldWidth  + "px";
-         Module.canvas.style.height = oldHeight + "px";
-      }
-   });
+   PlatformEmscriptenCanvasInit();
 
    PlatformEmscriptenKeepThreadAlive();
    PlatformEmscriptenWatchCanvasSizeAndDpr(&emscripten_platform_data->device_pixel_ratio_temp);

@@ -33,14 +33,19 @@ var LibraryPlatformEmscripten = {
       }
       RPE.observer = new ResizeObserver(function(e) {
          var entry = e.find(i => i.target == Module.canvas);
+         var width, height;
          if (!entry) return;
          if (entry.devicePixelContentBoxSize) {
-            RPE.canvasWidth = entry.devicePixelContentBoxSize[0].inlineSize;
-            RPE.canvasHeight = entry.devicePixelContentBoxSize[0].blockSize;
+            width = entry.devicePixelContentBoxSize[0].inlineSize;
+            height = entry.devicePixelContentBoxSize[0].blockSize;
          } else {
-            RPE.canvasWidth = Math.round(entry.contentRect.width * window.devicePixelRatio);
-            RPE.canvasHeight = Math.round(entry.contentRect.height * window.devicePixelRatio);
+            width = Math.round(entry.contentRect.width * window.devicePixelRatio);
+            height = Math.round(entry.contentRect.height * window.devicePixelRatio);
          }
+         // no layout box (hidden or detached): keep the last size
+         if (!width || !height) return;
+         RPE.canvasWidth = width;
+         RPE.canvasHeight = height;
          // doubles are too big to pass as an argument to exported functions
          {{{ makeSetValue("dpr", "0", "window.devicePixelRatio", "double") }}};
          _platform_emscripten_update_canvas_dimensions_cb(RPE.canvasWidth, RPE.canvasHeight, dpr);
@@ -50,8 +55,48 @@ var LibraryPlatformEmscripten = {
       // first frame: this might be off by 1, but it will be corrected afterward
       RPE.canvasWidth = Math.round(Module.canvas.clientWidth * window.devicePixelRatio);
       RPE.canvasHeight = Math.round(Module.canvas.clientHeight * window.devicePixelRatio);
+      // a canvas with no layout box keeps the size the page gave it
+      if (!RPE.canvasWidth || !RPE.canvasHeight) {
+         RPE.canvasWidth = Module.canvas.width;
+         RPE.canvasHeight = Module.canvas.height;
+      }
       {{{ makeSetValue("dpr", "0", "window.devicePixelRatio", "double") }}};
       _platform_emscripten_update_canvas_dimensions_cb(RPE.canvasWidth, RPE.canvasHeight, dpr);
+   },
+
+   PlatformEmscriptenCanvasInit__proxy: "sync",
+   PlatformEmscriptenCanvasInit: function() {
+      var oldWidth, oldHeight, attrWidth, attrHeight;
+      // keyboard events won't work without the canvas being focused
+      if (!Module.canvas.getAttribute("tabindex"))
+         Module.canvas.setAttribute("tabindex", "-1");
+      Module.canvas.focus();
+
+      // background should be black
+      Module.canvas.style.backgroundColor = "#000000";
+
+      // border and padding may interfere with pointer event coordinates
+      Module.canvas.style.setProperty("padding", "0px", "important");
+      Module.canvas.style.setProperty("border", "none", "important");
+
+      // ensure canvas size is constrained by CSS, otherwise infinite resizing may occur
+      if (window.getComputedStyle(Module.canvas).display == "inline") {
+         err("[WARN] Canvas should not use display: inline!");
+         Module.canvas.style.display = "inline-block";
+      }
+      oldWidth   = Module.canvas.clientWidth;
+      oldHeight  = Module.canvas.clientHeight;
+      attrWidth  = Module.canvas.width;
+      attrHeight = Module.canvas.height;
+      Module.canvas.width  = 64;
+      Module.canvas.height = 64;
+      if (oldWidth != Module.canvas.clientWidth || oldHeight != Module.canvas.clientHeight) {
+         err("[WARN] Canvas size should be set using CSS properties!");
+         Module.canvas.style.width  = oldWidth  + "px";
+         Module.canvas.style.height = oldHeight + "px";
+      }
+      Module.canvas.width  = attrWidth;
+      Module.canvas.height = attrHeight;
    },
 
    $PlatformEmscriptenOnCanvasPointerDown: function() {

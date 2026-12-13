@@ -47,3 +47,6 @@ jobs:
 
     - name: WebAudio wasm async bridge regression
       run: make -C samples/audio/rwebaudio emscripten-check
+
+    - name: Canvas size without a layout box regression
+      run: make -C samples/frontend/emscripten_canvas_size emscripten-check
