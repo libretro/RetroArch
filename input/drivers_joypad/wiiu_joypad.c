@@ -23,7 +23,7 @@ wiiu_joypad_t joypad_state = {0};
 static void *wiiu_joypad_init(void *data)
 {
    memset(&joypad_state, 0, sizeof(wiiu_joypad_t));
-   joypad_state.pads[MAX_USERS].data = (void *)0xdeadbeef;
+   pad_connection_mark_end(&joypad_state.pads[MAX_USERS]);
    joypad_state.max_slot             = MAX_USERS;
    input_hid_init_first();
 
@@ -35,12 +35,24 @@ static void *wiiu_joypad_init(void *data)
    return (void *)-1;
 }
 
+/* The driver behind @pad, read once: the HID driver's polling thread
+ * connects and disconnects its pads while these run, and the drivers
+ * themselves are static, so the one read stays callable. NULL for no
+ * pad there. */
+static input_device_driver_t *wiiu_joypad_driver(unsigned pad)
+{
+   input_device_driver_t *drv;
+   if (!ready || pad >= MAX_USERS)
+      return NULL;
+   drv = *(input_device_driver_t * volatile *)&joypad_state.pads[pad].input_driver;
+   if (!drv || !drv->query_pad(pad))
+      return NULL;
+   return drv;
+}
+
 static bool wiiu_joypad_query_pad(unsigned pad)
 {
-   return (ready
-      && (pad < MAX_USERS)
-      && joypad_state.pads[pad].input_driver
-      && joypad_state.pads[pad].input_driver->query_pad(pad));
+   return wiiu_joypad_driver(pad) != NULL;
 }
 
 static void wiiu_joypad_destroy(void)
@@ -54,58 +66,73 @@ static void wiiu_joypad_destroy(void)
 
 static int32_t wiiu_joypad_button(unsigned port, uint16_t joykey)
 {
-   if (     !wiiu_joypad_query_pad(port)
-         || (port >= DEFAULT_MAX_PADS))
+   input_device_driver_t *drv;
+   if (port >= DEFAULT_MAX_PADS || !(drv = wiiu_joypad_driver(port)))
       return 0;
-   return (joypad_state.pads[port].input_driver->button(port, joykey));
+   return drv->button(port, joykey);
 }
 
 static void wiiu_joypad_get_buttons(unsigned port, input_bits_t *state)
 {
-   if (wiiu_joypad_query_pad(port))
-      joypad_state.pads[port].input_driver->get_buttons(port, state);
+   input_device_driver_t *drv;
+   if (port >= DEFAULT_MAX_PADS || !(drv = wiiu_joypad_driver(port)))
+   {
+      BIT256_CLEAR_ALL_PTR(state);
+      return;
+   }
+   drv->get_buttons(port, state);
 }
 
 static int16_t wiiu_joypad_axis(unsigned port, uint32_t joyaxis)
 {
-   if (wiiu_joypad_query_pad(port))
-      return joypad_state.pads[port].input_driver->axis(port, joyaxis);
-   return 0;
+   input_device_driver_t *drv;
+   if (port >= DEFAULT_MAX_PADS || !(drv = wiiu_joypad_driver(port)))
+      return 0;
+   return drv->axis(port, joyaxis);
 }
 
 static int16_t wiiu_joypad_state(
       rarch_joypad_info_t *joypad_info,
-      const struct retro_keybind *binds,
+      const uint16_t *joykeys,
+      const uint32_t *joyaxes,
       unsigned port)
 {
    unsigned i;
-   int16_t ret        = 0;
-   uint16_t port_idx  = joypad_info ? joypad_info->joy_idx : 0;
+   int16_t ret                = 0;
+   uint16_t port_idx          = joypad_info ? joypad_info->joy_idx : 0;
+   input_device_driver_t *drv = NULL;
 
    if (     !joypad_info
-         || !wiiu_joypad_query_pad(port_idx)
-         || (port_idx >= DEFAULT_MAX_PADS))
+         || (port_idx >= DEFAULT_MAX_PADS)
+         || !(drv = wiiu_joypad_driver(port_idx)))
       return 0;
 
    for (i = 0; i < RARCH_FIRST_CUSTOM_BIND; i++)
    {
-      /* Auto-binds are per joypad, not per user. */
-      const uint64_t joykey  = (binds[i].joykey != NO_BTN)
-         ? binds[i].joykey  : joypad_info->auto_binds[i].joykey;
-      const uint32_t joyaxis = (binds[i].joyaxis != AXIS_NONE)
-         ? binds[i].joyaxis : joypad_info->auto_binds[i].joyaxis;
+      const uint64_t joykey  = joykeys[i];
+      const uint32_t joyaxis = joyaxes[i];
       if (
                (uint16_t)joykey != NO_BTN
-            && (joypad_state.pads[port].input_driver->button(port_idx, (uint16_t)joykey))
+            && (drv->button(port_idx, (uint16_t)joykey))
          )
          ret |= ( 1 << i);
       else if (joyaxis != AXIS_NONE &&
-            ((float)abs(joypad_state.pads[port].input_driver->axis(port_idx, joyaxis))
+            ((float)abs(drv->axis(port_idx, joyaxis))
              / 0x8000) > joypad_info->axis_threshold)
          ret |= (1 << i);
    }
 
    return ret;
+}
+
+/* The view of the driver behind @pad, where it lends one: the
+ * GamePad's and the Wiimotes' do, USB HID's pads are copied */
+static const input_pad_view_t *wiiu_joypad_view(unsigned pad)
+{
+   input_device_driver_t *drv;
+   if (pad >= DEFAULT_MAX_PADS || !(drv = wiiu_joypad_driver(pad)))
+      return NULL;
+   return drv->view ? drv->view(pad) : NULL;
 }
 
 static void wiiu_joypad_poll(void)
@@ -117,8 +144,9 @@ static void wiiu_joypad_poll(void)
 
 static const char* wiiu_joypad_name(unsigned pad)
 {
-   if (wiiu_joypad_query_pad(pad))
-      return joypad_state.pads[pad].input_driver->name(pad);
+   input_device_driver_t *drv = wiiu_joypad_driver(pad);
+   if (drv)
+      return drv->name(pad);
    return "N/A";
 }
 
@@ -138,4 +166,9 @@ input_device_driver_t wiiu_joypad =
   NULL, /* get_sensor_input */
   wiiu_joypad_name,
   "wiiu",
+  NULL, /* get_bt_host */
+  NULL, /* set_bt_host */
+  NULL, /* survives_video */
+  NULL, /* set_player */
+  wiiu_joypad_view
 };

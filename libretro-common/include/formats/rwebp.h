@@ -54,6 +54,29 @@ bool rwebp_is_animated_ex(const uint8_t *buf, size_t len, int *need_more);
 
 bool rwebp_set_buf_ptr(rwebp_t *rwebp, void *data, size_t len);
 
+/* Where a decode's rows go instead of an image (rwebp_set_rows):
+ *   size  the image's size, before any row; false: the image is made
+ *         as without rwebp_set_rows (NULL: any size)
+ *   done  row y, 0 to height - 1 in order, width 32-bit pixels in the
+ *         format rwebp_process_image is asked for, in byte order (as an
+ *         image's words lie on a little-endian host); valid until the
+ *         call returns */
+struct rwebp_rows
+{
+   bool (*size)(void *user, unsigned width, unsigned height);
+   void (*done)(void *user, unsigned y, const uint8_t *px);
+   void  *user;
+};
+
+/* Before the first rwebp_process_image: a still's decode, in its steps
+ * as ever, hands its rows to @rows (a lossy one's with their alpha,
+ * when it has an ALPH chunk; a lossless one's each as its pixels
+ * complete), and the IMAGE_PROCESS_END that finishes it gives no image
+ * (*buf NULL).  One whose size @rows declines is made as without the
+ * call.  For that one image; @rows stays the
+ * caller's until then.  Returns false once a decode has begun. */
+bool rwebp_set_rows(rwebp_t *rwebp, const struct rwebp_rows *rows);
+
 void rwebp_free(rwebp_t *rwebp);
 
 rwebp_t *rwebp_alloc(void);
@@ -147,6 +170,21 @@ void rwebp_anim_stream_next_span(const rwebp_anim_stream_t *stream,
       size_t *lo, size_t *hi);
 
 void rwebp_anim_stream_rewind(rwebp_anim_stream_t *stream);
+
+/* Transfer the last emitted canvas when its successor is known not to need
+ * it, or disposal/end-of-pass supplies a fresh baseline. Unknown successor
+ * metadata declines the transfer. Acquire on the decode owner; free() the
+ * returned pixels on any thread, even after decoding, rewind or stream close.
+ * A frame written into caller-owned output cannot be taken. */
+void *rwebp_anim_stream_take_pixels(rwebp_anim_stream_t *stream);
+
+/* Lend output for an opaque full-frame VP8 replacement whose successor does
+ * not need its pixels. Progressive streams may qualify from cached header
+ * facts before the complete file arrives. Stride is in pixels (0 = width).
+ * Unknown/dependent frames disable the previous lend and return false;
+ * invalid strides leave it unchanged. NULL restores cached decoder output. */
+bool rwebp_anim_stream_set_output_stride(rwebp_anim_stream_t *stream,
+      uint32_t *out, unsigned stride);
 
 /* Select the channel order of subsequently emitted frames: non-zero
  * for ARGB words, zero for the default memory-order R,G,B,A.  The

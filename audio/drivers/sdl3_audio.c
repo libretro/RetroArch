@@ -25,6 +25,9 @@
 #include <boolean.h>
 #include <retro_miscellaneous.h>
 #include <retro_atomic.h>
+#ifdef HAVE_THREADS
+#include <rthreads/retro_eventcount.h>
+#endif
 #include <lists/string_list.h>
 #include <string/stdstring.h>
 
@@ -36,10 +39,31 @@
 
 /* SDL3 Audio Driver */
 
-/* Timeout in milliseconds for a blocked read/write to detect a stalled
- * audio device.  Applied per wait; each wake from the stream callback
- * re-arms it, so it bounds continuous silence from the device side. */
+/* Timeout in milliseconds for a blocked playback write to detect a
+ * stalled audio device.  Applied per wait; each wake from the stream
+ * callback re-arms it, so it bounds continuous silence from the device
+ * side.  The capture waits are bounded by the recording device's own
+ * period instead - see sdl3_microphone_wait_ms(). */
 #define SDL3_AUDIO_STALL_TIMEOUT_MS 256
+
+/* SDL 3.4 takes a buffer into a stream by reference and says when it
+ * is done with it, which is what the write_begin/write_end lend needs:
+ * the frontend produces into a ring of this driver's, and the ring's
+ * span goes into the stream as it is, where SDL_PutAudioStreamData()
+ * would copy it into a chunk of its own. */
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+#define SDL3_AUDIO_HAVE_LEND 1
+/* A lent span costs SDL a track of its own - taken from its pool,
+ * linked, released through the callback - where a copied write
+ * appends into the 4 KiB chunks its queue already has. Below three of
+ * those chunks the copy measured as cheap as the lend or cheaper,
+ * 5-15% at the 3-8 KiB a video frame's stereo audio comes to; above
+ * them the copy spans chunks, SDL copies again to read them back, and
+ * the lend measured 5-13% cheaper at 12.5 KiB, 20% at 16 KiB and half
+ * the cost at 24 KiB. So a span is lent only past this, and copied in
+ * write() otherwise: never more than the copy costs. */
+#define SDL3_AUDIO_LEND_MIN_BYTES (3 * 4096)
+#endif
 
 /* Context for an audio device. Covered by three different states:
  * 1. Output Driver, used for playback
@@ -48,20 +72,27 @@
 typedef struct sdl3_audio
 {
    SDL_AudioStream *stream; /**< The device stream. */
-   SDL_Mutex *lock; /**< Guards condition, the stream callbacks are called through it. */
-   SDL_Condition *cond; /**< Signalled each time the device moves data. */
+#ifdef HAVE_THREADS
+   /* Notified by the stream callbacks each time the device moves data,
+    * and by the removal watch. A waiter registers before it re-checks
+    * the stream, so a callback can neither be missed nor be made to
+    * wait for the waiter: the device's thread takes no lock. */
+   retro_eventcount_t park;
+   bool park_init;
+#endif
    SDL_AudioSpec spec; /**< The format for the given audio sample. */
    uint32_t layout;    /**< The frontend's mask the stream was opened with. */
    SDL_AtomicU32 devid; /**< The device the stream is bound to. */
    size_t buffer_size; /**< Cap in bytes on queued audio: writes block past it, capture backlog is dropped past it. */
    size_t in_cap; /**< buffer_size converted into input-format bytes; equal to buffer_size outside the write_raw fast path. */
    int raw_rate; /**< Core rate the write_raw fast path set as the stream's input side (int16 stereo); 0 while the input side matches the device spec. */
+   int period_frames; /**< Frames the device moves per iteration, as SDL reported at open. The unit the capture waits are bounded in. */
    unsigned latency; /**< The amount of requested latency in milliseconds. */
    float ratio; /**< Frequency ratio currently set on the stream, to skip redundant sets. */
    float gain; /**< Gain currently set on the stream, to skip redundant sets. */
-   SDL_AtomicInt device_removed; /**< Becomes true when the stream's device is unplugged. Set under lock so a blocked wait wakes. */
+   SDL_AtomicInt device_removed; /**< Becomes true when the stream's device is unplugged; the watch wakes any waiter. */
    bool nonblock; /**< When true, drop samples instead of waiting for the device to clear. */
-   bool data_moved; /**< Wake token set by the stream callback, consumed by waiters. Guarded by lock; makes the queue-full test race-free. */
+   bool write_failed; /**< A write failure was logged; the next stay quiet until a reopen. */
    SDL_AtomicInt defunct; /**< True when the device has completely failed. Saves from retrying each frame. */
 
    /* Frames the device has taken since the stream opened, for the sink
@@ -86,6 +117,39 @@ typedef struct sdl3_audio
     * reading of it, which is the same standing as the ALSA position
     * and unlike a real device clock. */
    retro_atomic_size_t consumed_frames;
+   /* Get callbacks that found the queue short of the device's
+    * request, so SDL zero-filled the difference. Counted from init
+    * rather than from the stream, the way the frontend reads it: a
+    * reopen keeps the count, since a count that went backwards would
+    * read as fresh silence to the pipeline and cost it a pass.
+    *
+    * additional_amount pads the request a little for safety, so a
+    * callback landing exactly on the boundary may count without
+    * silence played - an upper bound at the edge, on the same
+    * estimate standing as consumed_frames. */
+   retro_atomic_size_t underruns;
+#ifdef SDL3_AUDIO_HAVE_LEND
+   /* The lend ring. Spans are lent at lend_pos, in order, and handed
+    * to the stream by reference; SDL's release callback counts them
+    * back in lend_done once the stream will not read them again, in
+    * the order they went in. That is when its reading moves on into
+    * the next span, so the span it read last is held even when played
+    * out - and read from once more on release, for the resampler's
+    * history. lend_pos and lend_put are the writer's alone; lend_done
+    * is the only field another thread touches. Allocated once, at
+    * init: twice the queue cap, a whole number of frames, so the
+    * queue and the span SDL still holds behind it both fit, and no
+    * frame is split at the wrap. NULL where the allocation failed,
+    * which leaves the copy in write(). */
+   uint8_t *lend_ring_buf;
+   size_t lend_ring_cap;
+   size_t lend_pos;
+   size_t lend_put;
+   /* Spans this size or smaller are not lent: see
+    * SDL3_AUDIO_LEND_MIN_BYTES. */
+   size_t lend_min_bytes;
+   retro_atomic_size_t lend_done;
+#endif
 } sdl3_audio_t;
 
 /**
@@ -106,10 +170,10 @@ static bool SDLCALL sdl3_audio_device_removed_watch(void *userdata, SDL_Event *e
    {
       RARCH_WARN("[SDL3 audio] Audio %s device was removed.\n",
             event->adevice.recording ? "input" : "output");
-      SDL_LockMutex(sdl->lock);
       SDL_SetAtomicInt(&sdl->device_removed, 1);
-      SDL_SignalCondition(sdl->cond);
-      SDL_UnlockMutex(sdl->lock);
+#ifdef HAVE_THREADS
+      retro_eventcount_notify(&sdl->park);
+#endif
    }
    else if (event->type == SDL_EVENT_AUDIO_DEVICE_ADDED
        && !event->adevice.recording
@@ -206,19 +270,19 @@ static struct string_list *sdl3_audio_device_list(bool recording)
 }
 
 /**
- * Opens the given audio device.
+ * Opens the given audio device, paused.
  *
  * It is configured to match native hardware rates to avoid
  * resampling, and sets low-latency buffer periods.
  */
-static SDL_AudioStream *sdl3_audio_open_stream(const char *device,
+static SDL_AudioDeviceID sdl3_audio_open_device(const char *device,
       bool recording, unsigned rate, unsigned latency, int channels,
       SDL_AudioSpec *spec, int *period_frames)
 {
    int frames;
    char frames_str[16];
    const char *device_name = NULL;
-   SDL_AudioStream *stream = NULL;
+   SDL_AudioDeviceID logdev = 0;
    SDL_AudioSpec device_spec = {0};
    int device_sample_frames = 0;
    SDL_AudioDeviceID devid = sdl3_audio_find_device(device, recording);
@@ -241,20 +305,21 @@ static SDL_AudioStream *sdl3_audio_open_stream(const char *device,
          ? SDL_AUDIO_S16 : SDL_AUDIO_F32;
    spec->channels = channels;
 
-   stream = SDL_OpenAudioDeviceStream(devid, spec, NULL, NULL);
+   logdev = SDL_OpenAudioDevice(devid, spec);
 
    /* Audio hints are global, so clear it now that we've used it. */
    SDL_ResetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES);
-   if (!stream)
+   if (!logdev)
    {
       RARCH_ERR("[SDL3 audio] failed to open SDL audio %s device: %s.\n",
             recording ? "input" : "output", SDL_GetError());
-      return NULL;
+      return 0;
    }
+   SDL_PauseAudioDevice(logdev);
 
    /* Retrieve the device information to set the period_frames. */
-   if (!SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(stream),
-         &device_spec, &device_sample_frames))
+   if (!SDL_GetAudioDeviceFormat(logdev, &device_spec,
+         &device_sample_frames))
       device_sample_frames = frames;
    *period_frames = device_sample_frames;
 
@@ -268,6 +333,36 @@ static SDL_AudioStream *sdl3_audio_open_stream(const char *device,
          SDL_AUDIO_ISFLOAT(spec->format) ? "floating-point" : "integer",
          rate, frames, spec->freq, device_sample_frames);
 
+   return logdev;
+}
+
+/**
+ * Opens the given audio device with a stream bound to it. Not a
+ * device stream: the stream outlives a lost device, rebound to
+ * another, so a thread querying it never finds it freed.
+ */
+static SDL_AudioStream *sdl3_audio_open_stream(const char *device,
+      bool recording, unsigned rate, unsigned latency, int channels,
+      SDL_AudioSpec *spec, int *period_frames)
+{
+   SDL_AudioStream *stream = NULL;
+   SDL_AudioDeviceID logdev = sdl3_audio_open_device(device, recording,
+         rate, latency, channels, spec, period_frames);
+
+   if (!logdev)
+      return NULL;
+
+   if (     !(stream = SDL_CreateAudioStream(spec, spec))
+         || !SDL_BindAudioStream(logdev, stream))
+   {
+      RARCH_ERR("[SDL3 audio] failed to bind SDL audio %s stream: %s.\n",
+            recording ? "input" : "output", SDL_GetError());
+      if (stream)
+         SDL_DestroyAudioStream(stream);
+      SDL_CloseAudioDevice(logdev);
+      return NULL;
+   }
+
    return stream;
 }
 
@@ -280,34 +375,102 @@ static void SDLCALL sdl3_audio_stream_cb(void *userdata,
 {
    sdl3_audio_t *sdl = (sdl3_audio_t*)userdata;
 
-   SDL_LockMutex(sdl->lock);
-   sdl->data_moved = true;
-   SDL_SignalCondition(sdl->cond);
-   SDL_UnlockMutex(sdl->lock);
+   (void)stream;
+   (void)additional_amount;
+   (void)total_amount;
+
+#ifdef HAVE_THREADS
+   retro_eventcount_notify(&sdl->park);
+#else
+   (void)sdl;
+#endif
 }
 
 /**
- * Blocks until the stream callback signals device data movement.
+ * Get callback for the output stream: counts the periods the device
+ * zero-filled for want of audio, then wakes blocked writers.
  *
- * Callers test the stream's queue level without holding the lock, so
- * a callback can fire between that test and this wait.  The data_moved
- * token covers it: a signal with no waiter leaves the token set and
- * the wait returns immediately.
+ * The count belongs here rather than in the wake itself, which the
+ * capture stream shares: a put callback carries the data the device
+ * just delivered in additional_amount, and a microphone delivering
+ * audio is the opposite of the device going short.
+ */
+static void SDLCALL sdl3_audio_out_stream_cb(void *userdata,
+      SDL_AudioStream *stream, int additional_amount, int total_amount)
+{
+   sdl3_audio_t *sdl = (sdl3_audio_t*)userdata;
+
+   if (additional_amount > 0)
+      retro_atomic_fetch_add_size(&sdl->underruns, 1);
+   sdl3_audio_stream_cb(userdata, stream, additional_amount, total_amount);
+}
+
+/* What a wait is for. Evaluated by the waiter itself, before and
+ * after it registers, so it is a switch rather than a callback. */
+enum sdl3_audio_park_for
+{
+   SDL3_PARK_QUEUE_ROOM = 0, /* need input-format bytes below cap */
+   SDL3_PARK_WRITABLE,       /* write_avail() reaches need */
+   SDL3_PARK_READABLE        /* the capture stream holds need bytes */
+};
+
+static size_t sdl3_audio_write_avail(void *data);
+static bool sdl3_audio_stream_ok(sdl3_audio_t *sdl);
+
+static bool sdl3_audio_ready(sdl3_audio_t *ctx,
+      enum sdl3_audio_park_for what, size_t need, size_t cap)
+{
+   int n;
+   if (SDL_GetAtomicInt(&ctx->device_removed))
+      return true;
+   switch (what)
+   {
+      case SDL3_PARK_QUEUE_ROOM:
+         n = SDL_GetAudioStreamQueued(ctx->stream);
+         return n < 0 || ((size_t)n < cap && cap - (size_t)n >= need);
+      case SDL3_PARK_WRITABLE:
+         return sdl3_audio_write_avail(ctx) >= need;
+      case SDL3_PARK_READABLE:
+         n = SDL_GetAudioStreamAvailable(ctx->stream);
+         return n < 0 || (size_t)n >= need;
+   }
+   return true;
+}
+
+/**
+ * Sleeps until the stream is ready for what the caller wants, the
+ * device is removed, or the device moves data at all, whichever is
+ * first; callers loop and look again.
  *
+ * @param timeout_ms How long this one wait may block, in milliseconds.
  * @return False if the device stalls/stops moving data (to report short count).
  */
-static bool sdl3_audio_wait_for_device(sdl3_audio_t *ctx)
+static bool sdl3_audio_wait_for_device(sdl3_audio_t *ctx,
+      enum sdl3_audio_park_for what, size_t need, size_t cap, int timeout_ms)
 {
-   bool signalled = true;
-
-   SDL_LockMutex(ctx->lock);
-   if (!ctx->data_moved && !SDL_GetAtomicInt(&ctx->device_removed))
-      signalled = SDL_WaitConditionTimeout(ctx->cond, ctx->lock,
-            SDL3_AUDIO_STALL_TIMEOUT_MS);
-   ctx->data_moved = false;
-   SDL_UnlockMutex(ctx->lock);
-
-   return signalled;
+#ifdef HAVE_THREADS
+   int key;
+   if (sdl3_audio_ready(ctx, what, need, cap))
+      return true;
+   key = retro_eventcount_prepare_wait(&ctx->park);
+   if (sdl3_audio_ready(ctx, what, need, cap))
+   {
+      retro_eventcount_cancel_wait(&ctx->park);
+      return true;
+   }
+   return retro_eventcount_commit_wait_timeout(&ctx->park, key,
+         (int64_t)timeout_ms * 1000);
+#else
+   /* No eventcount without threads: look again each millisecond. */
+   Uint64 start = SDL_GetTicks();
+   while (!sdl3_audio_ready(ctx, what, need, cap))
+   {
+      if (SDL_GetTicks() - start >= (Uint64)timeout_ms)
+         return false;
+      SDL_Delay(1);
+   }
+   return true;
+#endif
 }
 
 /**
@@ -315,15 +478,22 @@ static bool sdl3_audio_wait_for_device(sdl3_audio_t *ctx)
  */
 static void sdl3_audio_destroy_context(sdl3_audio_t *ctx)
 {
-   /* Stop the watch from touching the lock before tearing it down. */
+   /* Stop the watch and the callbacks from touching the park before
+    * tearing it down. */
    SDL_RemoveEventWatch(sdl3_audio_device_removed_watch, ctx);
 
    if (ctx->stream)
+   {
+      SDL_AudioDeviceID logdev = SDL_GetAudioStreamDevice(ctx->stream);
       SDL_DestroyAudioStream(ctx->stream);
-   if (ctx->cond)
-      SDL_DestroyCondition(ctx->cond);
-   if (ctx->lock)
-      SDL_DestroyMutex(ctx->lock);
+      if (logdev)
+         SDL_CloseAudioDevice(logdev);
+   }
+#ifdef HAVE_THREADS
+   if (ctx->park_init)
+      retro_eventcount_free(&ctx->park);
+   ctx->park_init = false;
+#endif
 }
 
 static void sdl3_audio_free(void *data)
@@ -332,7 +502,12 @@ static void sdl3_audio_free(void *data)
 
    if (sdl)
    {
+      /* The stream goes first: destroying it releases every lent
+       * span still queued, through the callback, which reads sdl */
       sdl3_audio_destroy_context(sdl);
+#ifdef SDL3_AUDIO_HAVE_LEND
+      free(sdl->lend_ring_buf);
+#endif
       SDL_QuitSubSystem(SDL_INIT_AUDIO);
    }
    free(sdl);
@@ -352,8 +527,12 @@ static void sdl3_audio_prime_stream(sdl3_audio_t *sdl)
    void *tmp;
 
    SDL_SetAtomicU32(&sdl->devid, SDL_GetAudioStreamDevice(sdl->stream));
-   SDL_SetAudioStreamGetCallback(sdl->stream, sdl3_audio_stream_cb, sdl);
+   SDL_SetAudioStreamGetCallback(sdl->stream, sdl3_audio_out_stream_cb, sdl);
 
+   /* A reopen keeps the stream, and with it the raw path's controls. */
+   SDL_SetAudioStreamFrequencyRatio(sdl->stream, 1.0f);
+   SDL_SetAudioStreamGain(sdl->stream, 1.0f);
+   sdl->write_failed = false;
    sdl->raw_rate = 0;
    sdl->in_cap = sdl->buffer_size;
    sdl->ratio = 1.0f;
@@ -399,10 +578,10 @@ static void *sdl3_audio_init(const char *device,
       return NULL;
    }
 
-   if (!(sdl->lock = SDL_CreateMutex()))
+#ifdef HAVE_THREADS
+   if (!(sdl->park_init = retro_eventcount_init(&sdl->park)))
       goto error;
-   if (!(sdl->cond = SDL_CreateCondition()))
-      goto error;
+#endif
 
    /* The layout the frontend asked for, opened as its channel count
     * only when the device itself has that many: SDL would otherwise
@@ -453,7 +632,8 @@ static void *sdl3_audio_init(const char *device,
          RARCH_LOG("[SDL3 audio] Opened %u channels, layout 0x%03x.\n", channels, sdl->layout);
    }
 
-   sdl->latency = latency;
+   sdl->latency       = latency;
+   sdl->period_frames = device_sample_frames;
 
    /* Buffer the requested latency's worth of audio. */
    frame_size = SDL_AUDIO_FRAMESIZE(sdl->spec);
@@ -468,6 +648,18 @@ static void *sdl3_audio_init(const char *device,
          latency,
          (int)((sdl->buffer_size / frame_size + device_sample_frames)
             * 1000 / sdl->spec.freq));
+
+   /* Since init, not since the stream: a reopen keeps the count. */
+   retro_atomic_size_init(&sdl->underruns, 0);
+
+#ifdef SDL3_AUDIO_HAVE_LEND
+   /* Up front, never during play; the cap is fixed for the driver's
+    * life, a reopen included. */
+   sdl->lend_ring_cap = sdl->buffer_size * 2;
+   sdl->lend_ring_buf = (uint8_t*)malloc(sdl->lend_ring_cap);
+   sdl->lend_min_bytes = SDL3_AUDIO_LEND_MIN_BYTES;
+   retro_atomic_size_init(&sdl->lend_done, 0);
+#endif
 
    /* Publish the device id and register the watch before priming
     * so an unplug during setup is caught. */
@@ -515,6 +707,28 @@ static size_t sdl3_audio_frames_consumed(void *data)
    return (waiting < put) ? put - waiting : 0;
 }
 
+/* SDL finishes a device's removal, and sends its events, from the
+ * main thread's event pump. Without an SDL3 window nothing else pumps. */
+static void sdl3_audio_pump_events(void)
+{
+   /* write_avail() runs several times a frame; a removal noticed a
+    * few milliseconds late costs nothing. */
+   static Uint64 last_ns = 0;
+   Uint64 now_ns;
+
+   if (SDL_WasInit(SDL_INIT_VIDEO) || !SDL_IsMainThread())
+      return;
+   now_ns = SDL_GetTicksNS();
+   if (last_ns && now_ns - last_ns < 4 * SDL_NS_PER_MS)
+      return;
+   last_ns = now_ns;
+   SDL_PumpEvents();
+   /* The watch has seen them; nothing else reads them */
+   SDL_FlushEvents(SDL_EVENT_TERMINATING, SDL_EVENT_SYSTEM_THEME_CHANGED);
+   SDL_FlushEvents(SDL_EVENT_AUDIO_DEVICE_ADDED,
+         SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED);
+}
+
 static size_t sdl3_audio_write_avail(void *data)
 {
    int queued;
@@ -522,6 +736,8 @@ static size_t sdl3_audio_write_avail(void *data)
 
    if (!sdl)
       return 0;
+
+   sdl3_audio_pump_events();
 
    queued = SDL_GetAudioStreamQueued(sdl->stream);
    if (queued < 0)
@@ -545,8 +761,8 @@ static size_t sdl3_audio_write_avail(void *data)
  * the device has been removed or has stopped moving data. */
 static size_t sdl3_audio_wait_writable(void *data, size_t len)
 {
-   sdl3_audio_t *sdl = (sdl3_audio_t*)data;
    size_t avail;
+   sdl3_audio_t *sdl = (sdl3_audio_t*)data;
    /* Each wait ends on a timeout; this ends the loop when the device
     * keeps moving data but never frees enough. */
    int laps = 8;
@@ -556,16 +772,21 @@ static size_t sdl3_audio_wait_writable(void *data, size_t len)
 
    for (;;)
    {
-      if (SDL_GetAtomicInt(&sdl->device_removed))
-         return 0;
-      if (laps-- < 0)
-         return 0;
+      /* The threaded pipeline writes only after this reports room,
+       * so the reopen write() would do has to happen here. */
+      if (     SDL_GetAtomicInt(&sdl->device_removed)
+            && !sdl3_audio_stream_ok(sdl))
+         break;
       avail = sdl3_audio_write_avail(sdl);
       if (avail >= len)
          return avail;
-      if (!sdl3_audio_wait_for_device(sdl))
-         return 0;
+      if (--laps < 0)
+         break;
+      if (!sdl3_audio_wait_for_device(sdl, SDL3_PARK_WRITABLE, len, 0,
+               SDL3_AUDIO_STALL_TIMEOUT_MS))
+         break;
    }
+   return 0;
 }
 
 /**
@@ -577,37 +798,43 @@ static bool sdl3_audio_reopen_default(sdl3_audio_t *sdl)
 {
    SDL_AudioSpec spec = {0};
    int device_sample_frames = 0;
-   SDL_AudioStream *stream = NULL;
+   SDL_AudioDeviceID old = SDL_GetAudioStreamDevice(sdl->stream);
+   SDL_AudioDeviceID logdev;
 
    RARCH_WARN("[SDL3 audio] Reopening output on the default device.\n");
 
-   stream = sdl3_audio_open_stream(NULL, false, (unsigned)sdl->spec.freq,
+   /* The stream itself is kept: write_avail() may be reading it on
+    * the main thread. Only its device changes. */
+   SDL_UnbindAudioStream(sdl->stream);
+   if (old)
+      SDL_CloseAudioDevice(old);
+   SDL_ClearAudioStream(sdl->stream);
+
+   logdev = sdl3_audio_open_device(NULL, false, (unsigned)sdl->spec.freq,
          sdl->latency, 2, &spec, &device_sample_frames);
-   if (stream && !SDL_SetAudioStreamFormat(stream, &sdl->spec, NULL))
+   if (     logdev
+         && (  !SDL_SetAudioStreamFormat(sdl->stream, &sdl->spec, NULL)
+            || !SDL_BindAudioStream(logdev, sdl->stream)))
    {
-      SDL_DestroyAudioStream(stream);
-      stream = NULL;
+      SDL_CloseAudioDevice(logdev);
+      logdev = 0;
    }
 
-   if (!stream)
+   if (!logdev)
    {
       RARCH_ERR("[SDL3 audio] Failed to reopen on the default device, waiting for one to be added.\n");
       SDL_SetAtomicInt(&sdl->defunct, 1);
       return false;
    }
 
-   SDL_DestroyAudioStream(sdl->stream);
-   sdl->stream = stream;
+   sdl->period_frames = device_sample_frames;
    sdl3_audio_prime_stream(sdl);
 
    /* Re-arm removal tracking now that prime published the new
     * device id.  The new stream is opened on the default device,
     * which never receives REMOVED (SDL migrates it instead), so
     * nothing can race this clear. */
-   SDL_LockMutex(sdl->lock);
    SDL_SetAtomicInt(&sdl->device_removed, 0);
-   sdl->data_moved = false;
-   SDL_UnlockMutex(sdl->lock);
    return true;
 }
 
@@ -619,11 +846,21 @@ static bool sdl3_audio_reopen_default(sdl3_audio_t *sdl)
  */
 static bool sdl3_audio_stream_ok(sdl3_audio_t *sdl)
 {
+   sdl3_audio_pump_events();
    if (SDL_GetAtomicInt(&sdl->defunct))
       return false;
    if (SDL_GetAtomicInt(&sdl->device_removed))
       return sdl3_audio_reopen_default(sdl);
    return true;
+}
+
+/* Writes run every frame: a stream that keeps failing is said once. */
+static void sdl3_audio_write_error(sdl3_audio_t *sdl, const char *what)
+{
+   if (sdl->write_failed)
+      return;
+   sdl->write_failed = true;
+   RARCH_ERR("[SDL3 audio] Failed to %s: %s.\n", what, SDL_GetError());
 }
 
 /**
@@ -668,7 +905,8 @@ static ssize_t sdl3_audio_queue(sdl3_audio_t *sdl, const void *s,
 
          /* Wait until the get callback is hit and there is space
           * available in the buffer to write. */
-         if (!sdl3_audio_wait_for_device(sdl))
+         if (!sdl3_audio_wait_for_device(sdl, SDL3_PARK_QUEUE_ROOM,
+                  frame_size, cap, SDL3_AUDIO_STALL_TIMEOUT_MS))
             break;
       }
       else
@@ -678,7 +916,7 @@ static ssize_t sdl3_audio_queue(sdl3_audio_t *sdl, const void *s,
          size_t write_amt = MIN(len - size, avail);
          if (!SDL_PutAudioStreamData(sdl->stream, (const char*)s + size, (int)write_amt))
          {
-            RARCH_ERR("[SDL3 audio] Failed to write to audio stream: %s.\n", SDL_GetError());
+            sdl3_audio_write_error(sdl, "write to audio stream");
             if (size == 0)
                return -1;
             break;
@@ -730,7 +968,7 @@ static ssize_t sdl3_audio_write(void *data, const void *s, size_t len)
       if (!sdl3_audio_set_controls(sdl, 1.0f, 1.0f)) return -1;
       if (!SDL_SetAudioStreamFormat(sdl->stream, &sdl->spec, NULL))
       {
-         RARCH_ERR("[SDL3 audio] Failed to restore stream format: %s.\n", SDL_GetError());
+         sdl3_audio_write_error(sdl, "restore stream format");
          return -1;
       }
       sdl->raw_rate = 0;
@@ -776,7 +1014,7 @@ static ssize_t sdl3_audio_write_raw(void *data, const int16_t *samples,
       in_spec.freq = (int)input_rate;
       if (!SDL_SetAudioStreamFormat(sdl->stream, &in_spec, NULL))
       {
-         RARCH_ERR("[SDL3 audio] Failed to set raw input format: %s.\n", SDL_GetError());
+         sdl3_audio_write_error(sdl, "set raw input format");
          return -1;
       }
       sdl->raw_rate = (int)input_rate;
@@ -794,12 +1032,94 @@ static ssize_t sdl3_audio_write_raw(void *data, const int16_t *samples,
    return size / (ssize_t)frame_size;
 }
 
+#ifdef SDL3_AUDIO_HAVE_LEND
+/* SDL is done with a lent span: the stream played it, or was cleared
+ * or destroyed with it queued. Runs on SDL's device thread, or on the
+ * writer's inside a clear or a destroy; either way only a count. */
+static void SDLCALL sdl3_audio_lend_release(void *userdata,
+      const void *buf, int buflen)
+{
+   sdl3_audio_t *sdl = (sdl3_audio_t*)userdata;
+   (void)buf;
+   if (buflen > 0)
+      retro_atomic_fetch_add_size(&sdl->lend_done, (size_t)buflen);
+}
+
+/* The lend pair: the ring's next span, up to its wrap, within what
+ * the stream's queue cap and the ring's own released room allow, and
+ * only a span past lend_min_bytes - smaller ones are cheaper copied.
+ * Never on the write_raw path - its stream input is the core's
+ * format, not the device's - and never for a lost device, whose
+ * reopen belongs to write(), which the frontend falls back to. */
+static size_t sdl3_audio_write_begin(void *data, size_t len, void **region)
+{
+   sdl3_audio_t *sdl = (sdl3_audio_t*)data;
+   size_t fb, span, room, held;
+
+   *region = NULL;
+   if (     !sdl || !sdl->lend_ring_buf || sdl->raw_rate
+         || len <= sdl->lend_min_bytes
+         || SDL_GetAtomicInt(&sdl->device_removed)
+         || SDL_GetAtomicInt(&sdl->defunct))
+      return 0;
+   if (!(fb = SDL_AUDIO_FRAMESIZE(sdl->spec)))
+      return 0;
+
+   held = sdl->lend_put - retro_atomic_load_acquire_size(&sdl->lend_done);
+   span = sdl->lend_ring_cap - sdl->lend_pos;
+   if (span > sdl->lend_ring_cap - held)
+      span = sdl->lend_ring_cap - held;
+   room = sdl3_audio_write_avail(sdl);
+   if (span > room)
+      span = room;
+   if (span > len)
+      span = len;
+   if (span > INT_MAX)
+      span = INT_MAX;
+   span -= span % fb;
+   if (span <= sdl->lend_min_bytes)
+      return 0;
+   *region = sdl->lend_ring_buf + sdl->lend_pos;
+   return span;
+}
+
+static ssize_t sdl3_audio_write_end(void *data, size_t len)
+{
+   sdl3_audio_t *sdl = (sdl3_audio_t*)data;
+   size_t fb         = SDL_AUDIO_FRAMESIZE(sdl->spec);
+
+   if (fb)
+      len -= len % fb;
+   if (!len)
+      return 0;
+   /* A put that fails takes nothing and releases nothing: the ring
+    * stays as it was, and the span is lent again next time. */
+   if (!SDL_PutAudioStreamDataNoCopy(sdl->stream,
+            sdl->lend_ring_buf + sdl->lend_pos, (int)len,
+            sdl3_audio_lend_release, sdl))
+   {
+      sdl3_audio_write_error(sdl, "lend to audio stream");
+      return -1;
+   }
+   /* The release may already have run on the device's thread; only
+    * this thread reads the two together, after both are in. */
+   sdl->lend_put += len;
+   sdl->lend_pos += len;
+   if (sdl->lend_pos == sdl->lend_ring_cap)
+      sdl->lend_pos = 0;
+   retro_atomic_fetch_add_size(&sdl->consumed_frames, len / fb);
+   return (ssize_t)len;
+}
+#endif
+
 static bool sdl3_audio_stop(void *data)
 {
    sdl3_audio_t *sdl = (sdl3_audio_t*)data;
    if (!sdl)
       return false;
-   return SDL_PauseAudioStreamDevice(sdl->stream);
+   /* No device while a lost one waits for another: nothing to pause */
+   return SDL_PauseAudioStreamDevice(sdl->stream)
+      || !SDL_GetAudioStreamDevice(sdl->stream);
 }
 
 static bool sdl3_audio_alive(void *data)
@@ -815,7 +1135,9 @@ static bool sdl3_audio_start(void *data, bool is_shutdown)
    sdl3_audio_t *sdl = (sdl3_audio_t*)data;
    if (!sdl)
       return false;
-   return SDL_ResumeAudioStreamDevice(sdl->stream);
+   /* The reopen resumes it once a device is back */
+   return SDL_ResumeAudioStreamDevice(sdl->stream)
+      || !SDL_GetAudioStreamDevice(sdl->stream);
 }
 
 static void sdl3_audio_set_nonblock_state(void *data, bool state)
@@ -860,6 +1182,12 @@ static void sdl3_audio_list_free(void *u, void *slp)
       string_list_free(sl);
 }
 
+static size_t sdl3_audio_underruns(void *data)
+{
+   sdl3_audio_t *sdl = (sdl3_audio_t*)data;
+   return sdl ? retro_atomic_load_acquire_size(&sdl->underruns) : 0;
+}
+
 audio_driver_t audio_sdl3 = {
    sdl3_audio_init,
    sdl3_audio_write,
@@ -877,8 +1205,18 @@ audio_driver_t audio_sdl3 = {
    sdl3_audio_write_raw,
    sdl3_audio_wait_writable,
    sdl3_audio_frames_consumed,
-   NULL, /* underruns */
-   sdl3_audio_layout
+   sdl3_audio_underruns,
+   sdl3_audio_layout,
+   NULL, /* frames_consumed_fallback */
+   NULL, /* device_clock_ppm */
+   NULL, /* thread_grant */
+#ifdef SDL3_AUDIO_HAVE_LEND
+   sdl3_audio_write_begin,
+   sdl3_audio_write_end
+#else
+   NULL, /* write_begin */
+   NULL  /* write_end */
+#endif
 };
 
 #ifdef HAVE_MICROPHONE
@@ -886,15 +1224,35 @@ audio_driver_t audio_sdl3 = {
 
 /**
  * Stream callback for the microphone to drop stale audio to allow
- * space within the buffer.
+ * space within the buffer. Past the cap, the oldest frames go down to
+ * half of it, the latency asked for, so a stall leaves no lasting lag.
  */
 static void SDLCALL sdl3_microphone_stream_cb(void *userdata,
       SDL_AudioStream *stream, int additional_amount, int total_amount)
 {
    sdl3_audio_t *mic = (sdl3_audio_t*)userdata;
+   int avail         = SDL_GetAudioStreamAvailable(stream);
+   int over          = (avail > (int)mic->buffer_size)
+         ? avail - (int)(mic->buffer_size / 2) : 0;
+   int frame_bytes   = (int)SDL_AUDIO_FRAMESIZE(mic->spec);
 
-   if (SDL_GetAudioStreamAvailable(stream) > (int)mic->buffer_size)
-      SDL_ClearAudioStream(stream);
+   while (over > 0)
+   {
+      /* Whole frames only, or the read is refused */
+      char scratch[1024];
+      int  chunk = (over < (int)sizeof(scratch))
+            ? over : (int)sizeof(scratch);
+      int  got;
+
+      if (frame_bytes > 0)
+         chunk -= chunk % frame_bytes;
+      if (chunk <= 0)
+         break;
+
+      if ((got = SDL_GetAudioStreamData(stream, scratch, chunk)) <= 0)
+         break;
+      over -= got;
+   }
 
    sdl3_audio_stream_cb(userdata, stream, additional_amount, total_amount);
 }
@@ -971,10 +1329,10 @@ static void *sdl3_microphone_open_mic(void *driver_context, const char *device,
       }
    }
 
-   if (!(mic->lock = SDL_CreateMutex()))
+#ifdef HAVE_THREADS
+   if (!(mic->park_init = retro_eventcount_init(&mic->park)))
       goto error;
-   if (!(mic->cond = SDL_CreateCondition()))
-      goto error;
+#endif
 
    /* Device streams open in a paused state. The frontend starts
     * them with start_mic. Microphones usually provide mono input. */
@@ -984,6 +1342,8 @@ static void *sdl3_microphone_open_mic(void *driver_context, const char *device,
 
    SDL_SetAtomicU32(&mic->devid, SDL_GetAudioStreamDevice(mic->stream));
    SDL_AddEventWatch(sdl3_audio_device_removed_watch, mic);
+
+   mic->period_frames = device_sample_frames;
 
    /* Buffer up to double the latency budget. */
    frame_size = SDL_AUDIO_FRAMESIZE(mic->spec);
@@ -1043,26 +1403,63 @@ static bool sdl3_microphone_stop_mic(void *driver_context, void *mic_context)
    return true;
 }
 
-static void sdl3_microphone_set_nonblock_state(void *driver_context, bool nonblock)
+/* How long one capture wait may block: two periods, the time the device
+ * takes to put what a read asks for, clamped so an unset or absurd rate
+ * still leaves a usable bound.  The capture worker comes back to its
+ * exit flag between waits, so this is also how long a close waits for
+ * it - the playback stall timeout is far too long to hold that. */
+static int sdl3_microphone_wait_ms(const sdl3_audio_t *mic)
 {
-   sdl3_audio_t *sdl = (sdl3_audio_t*)driver_context;
-   if (sdl)
-      sdl->nonblock = nonblock;
+   int timeout_ms = (int)(((unsigned long)mic->period_frames * 2000ul)
+         / (mic->spec.freq > 0 ? (unsigned long)mic->spec.freq : 48000ul));
+   if (timeout_ms < 20)
+      return 20;
+   if (timeout_ms > 200)
+      return 200;
+   return timeout_ms;
 }
 
-/* Sleeps until the capture stream holds len bytes, then says how many it
- * holds. SDL3 gives no event to wait on, so this polls its stream with
- * the same short sleep the read loop uses, bounded so a removed device
- * returns nothing rather than holding the caller. */
+/* Sleeps until the capture stream holds a period, then says how many
+ * bytes it holds. Parks on the condition the put callback signals, as
+ * the read loop does; each wait is bounded so a removed or stalled
+ * device returns what there is rather than holding the caller.
+ *
+ * The target is capped at one device period, the largest amount a wait
+ * can be sure of seeing: the callback drops the backlog past
+ * buffer_size, so a caller asking for more than the stream will ever
+ * hold would wait out every lap and still come back short. */
 static size_t sdl3_microphone_wait_readable(void *driver_context,
       void *mic_context, size_t len)
 {
    sdl3_audio_t *mic = (sdl3_audio_t*)mic_context;
    int laps          = 8;
+   int timeout_ms;
+   int want;
    int avail;
 
    if (!mic || !mic->stream)
       return 0;
+
+   timeout_ms = sdl3_microphone_wait_ms(mic);
+
+   /* Gone for good: pace the capture worker's retries, not spin it. */
+   if (SDL_GetAtomicInt(&mic->device_removed))
+   {
+#ifdef HAVE_THREADS
+      int key = retro_eventcount_prepare_wait(&mic->park);
+      retro_eventcount_commit_wait_timeout(&mic->park, key,
+            (int64_t)timeout_ms * 1000);
+#endif
+      return 0;
+   }
+
+   want       = (int)len;
+   if (mic->period_frames > 0)
+   {
+      int period_bytes = mic->period_frames * SDL_AUDIO_FRAMESIZE(mic->spec);
+      if (period_bytes > 0 && want > period_bytes)
+         want = period_bytes;
+   }
 
    for (;;)
    {
@@ -1070,11 +1467,13 @@ static size_t sdl3_microphone_wait_readable(void *driver_context,
          return 0;
       if ((avail = SDL_GetAudioStreamAvailable(mic->stream)) < 0)
          return 0;
-      if (avail >= (int)len)
+      if (avail >= want)
          return (size_t)avail;
       if (--laps < 0)
          return avail > 0 ? (size_t)avail : 0;
-      SDL_Delay(1);
+      if (!sdl3_audio_wait_for_device(mic, SDL3_PARK_READABLE,
+               (size_t)want, 0, timeout_ms))
+         return avail > 0 ? (size_t)avail : 0;
    }
 }
 
@@ -1082,10 +1481,9 @@ static int sdl3_microphone_read(void *driver_context, void *mic_context,
       void *s, size_t len)
 {
    size_t size = 0;
-   sdl3_audio_t *sdl = (sdl3_audio_t*)driver_context;
    sdl3_audio_t *mic = (sdl3_audio_t*)mic_context;
 
-   if (!sdl || !mic || !s)
+   if (!driver_context || !mic || !s)
       return -1;
 
    /* Avoid using a recording device that doesn't exist. */
@@ -1100,26 +1498,22 @@ static int sdl3_microphone_read(void *driver_context, void *mic_context,
       if (SDL_GetAtomicInt(&mic->device_removed))
          break;
 
+      /* A stream that fails fails every frame; the frontend counts
+       * the reads that come back empty, so nothing is logged here. */
       got = SDL_GetAudioStreamData(mic->stream, (char*)s + size, (int)(len - size));
       if (got < 0)
       {
-         RARCH_ERR("[SDL3 audio] Failed to read from microphone stream: %s.\n", SDL_GetError());
          if (size == 0)
             return -1;
          break;
       }
       if (got > 0)
          size += (size_t)got;
-      else
-      {
-         if (sdl->nonblock)
-            break;
-
-         /* Wait until the put callback signals that the device
-          * can capture more samples. */
-         if (!sdl3_audio_wait_for_device(mic))
-            break;
-      }
+      /* Wait until the put callback signals that the device
+       * can capture more samples. */
+      else if (!sdl3_audio_wait_for_device(mic, SDL3_PARK_READABLE, 1, 0,
+               sdl3_microphone_wait_ms(mic)))
+         break;
    }
 
    return (int)size;
@@ -1149,7 +1543,6 @@ microphone_driver_t microphone_sdl3 = {
    sdl3_microphone_init,
    sdl3_microphone_free,
    sdl3_microphone_read,
-   sdl3_microphone_set_nonblock_state,
    "sdl3",
    sdl3_microphone_device_list_new,
    sdl3_microphone_device_list_free,

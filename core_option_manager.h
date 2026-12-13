@@ -40,6 +40,9 @@ struct core_option
    char *category_key;
    struct string_list *vals;
    struct string_list *val_labels;
+   /* val_hashes[i]: hash of vals->elems[i].data; points
+    * into the manager's val_hashes pool */
+   uint32_t *val_hashes;
    /* opt_idx: option index, used for internal
     * bookkeeping */
    size_t opt_idx;
@@ -71,9 +74,20 @@ struct core_option_manager
    struct core_category *cats;
    struct core_option *opts;
    nested_list_t *option_map;
+   /* Value hashes of every option, one allocation */
+   uint32_t *val_hashes;
+   /* Past CORE_OPTION_SCAN_MAX options, each option's index plus one at
+    * its key hash, probed on; 0 is empty. key_mask + 1 slots, at least
+    * twice the options */
+   uint32_t *key_slots;
+   size_t key_mask;
 
    size_t cats_size;
    size_t size;
+
+   /* Taken anew at creation and at every visibility change: rows laid
+    * out from this manager are current while it is unchanged */
+   unsigned serial;
 
    bool updated;
    bool log;
@@ -471,9 +485,12 @@ void core_option_manager_set_default(core_option_manager_t *opt,
  *            be shown in the menu
  *
  * Sets the in-menu visibility of the core option
- * identified by the specified @key.
+ * identified by the specified @key, telling the
+ * companions when it changes.
+ *
+ * Returns: true if the visibility changed.
  **/
-void core_option_manager_set_display(core_option_manager_t *opt,
+bool core_option_manager_set_display(core_option_manager_t *opt,
       const char *key, bool visible);
 
 /**********************/

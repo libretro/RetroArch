@@ -18,8 +18,12 @@
 #include <string.h>
 #include <time.h>
 
+#ifdef HAVE_RETROSMB
+#include <net/net_smb2_compat.h>
+#else
 #include <smb2/smb2.h>
 #include <smb2/libsmb2.h>
+#endif
 
 #include <retro_miscellaneous.h>
 #include <streams/file_stream.h>
@@ -28,6 +32,7 @@
 
 #include "../cloud_sync_driver.h"
 #include "../../configuration.h"
+#include "../../libretro-common/vfs/vfs_implementation_smb.h"
 #include "../../verbosity.h"
 #include <compat/strl.h>
 
@@ -42,6 +47,20 @@ typedef struct
 } smb_sync_state_t;
 
 static smb_sync_state_t smb_st = {0};
+
+/* The settings, as cloud_sync_capture() found them. */
+static struct
+{
+   char server[256];
+   char share[256];
+   char subdir[PATH_MAX_LENGTH];
+   char user[128];
+   char password[128];
+   char workgroup[64];
+   unsigned auth_mode;
+   unsigned timeout;
+   bool destructive;
+} smb_set;
 
 /* ========== Helpers ========== */
 
@@ -136,17 +155,36 @@ static bool smb_sync_ensure_parent_dir(struct smb2_context *ctx, const char *pat
 
 /* ========== Driver functions ========== */
 
-static bool smb_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
+static void smb_sync_capture(void)
 {
    settings_t *settings = config_get_ptr();
-   const char *server   = settings->arrays.smb_client_server_address;
-   const char *share    = settings->arrays.smb_client_share;
-   const char *user     = settings->arrays.smb_client_username;
-   const char *password = settings->arrays.smb_client_password;
-   const char *workgroup = settings->arrays.smb_client_workgroup;
-   const char *subdir   = settings->arrays.smb_client_subdir;
-   unsigned auth_mode   = settings->uints.smb_client_auth_mode;
-   unsigned timeout     = settings->uints.smb_client_timeout;
+   strlcpy(smb_set.server, settings->arrays.smb_client_server_address,
+         sizeof(smb_set.server));
+   strlcpy(smb_set.share, settings->arrays.smb_client_share,
+         sizeof(smb_set.share));
+   strlcpy(smb_set.subdir, settings->arrays.smb_client_subdir,
+         sizeof(smb_set.subdir));
+   strlcpy(smb_set.user, settings->arrays.smb_client_username,
+         sizeof(smb_set.user));
+   strlcpy(smb_set.password, settings->arrays.smb_client_password,
+         sizeof(smb_set.password));
+   strlcpy(smb_set.workgroup, settings->arrays.smb_client_workgroup,
+         sizeof(smb_set.workgroup));
+   smb_set.auth_mode   = settings->uints.smb_client_auth_mode;
+   smb_set.timeout     = settings->uints.smb_client_timeout;
+   smb_set.destructive = settings->bools.cloud_sync_destructive;
+}
+
+static bool smb_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
+{
+   const char *server   = smb_set.server;
+   const char *share    = smb_set.share;
+   const char *user     = smb_set.user;
+   const char *password = smb_set.password;
+   const char *workgroup = smb_set.workgroup;
+   const char *subdir   = smb_set.subdir;
+   unsigned auth_mode   = smb_set.auth_mode;
+   unsigned timeout     = smb_set.timeout;
    struct smb2_context *ctx;
    int rc;
 
@@ -157,7 +195,7 @@ static bool smb_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
       return true;
    }
 
-   ctx = smb2_init_context();
+   ctx = smb_ctx_new();
    if (!ctx)
    {
       RARCH_ERR(SMBPFX "Failed to create SMB context\n");
@@ -184,7 +222,7 @@ static bool smb_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
    if (rc < 0)
    {
       RARCH_ERR(SMBPFX "Connect failed: %s\n", smb2_get_error(ctx));
-      smb2_destroy_context(ctx);
+      smb_ctx_free(ctx);
       cb(user_data, NULL, false, NULL);
       return true;
    }
@@ -212,7 +250,7 @@ static bool smb_sync_begin(cloud_sync_complete_handler_t cb, void *user_data)
       {
          RARCH_ERR(SMBPFX "Failed to create subdir '%s'\n", smb_st.subdir);
          smb2_disconnect_share(ctx);
-         smb2_destroy_context(ctx);
+         smb_ctx_free(ctx);
          smb_st.ctx = NULL;
          cb(user_data, NULL, false, NULL);
          return true;
@@ -229,7 +267,7 @@ static bool smb_sync_end(cloud_sync_complete_handler_t cb, void *user_data)
    if (smb_st.ctx)
    {
       smb2_disconnect_share(smb_st.ctx);
-      smb2_destroy_context(smb_st.ctx);
+      smb_ctx_free(smb_st.ctx);
       smb_st.ctx = NULL;
    }
    smb_st.subdir[0] = '\0';
@@ -249,6 +287,7 @@ static bool smb_read(const char *path, const char *file,
    uint64_t offset    = 0;
    uint32_t chunk;
    RFILE *rfile       = NULL;
+   bool failed        = false;
    int rc;
 
    smb_sync_build_path(smb_path, sizeof(smb_path), smb_st.subdir, path);
@@ -281,66 +320,152 @@ static bool smb_read(const char *path, const char *file,
       return true;
    }
 
-   buf = (uint8_t *)malloc((size_t)file_size);
-   if (!buf)
+   /* Each read goes to the local file as it arrives, through one
+    * buffer the size of a read, rather than the whole file gathered
+    * in memory first -- at whatever size the server reported. */
+   rfile = filestream_open(file, RETRO_VFS_FILE_ACCESS_READ_WRITE,
+         RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
+   if (!rfile)
    {
+      RARCH_ERR(SMBPFX "Failed to open local file '%s'\n", file);
       smb2_close(smb_st.ctx, fh);
       cb(user_data, path, false, NULL);
       return true;
    }
 
    chunk = smb2_get_max_read_size(smb_st.ctx);
-   while (offset < file_size)
+   if ((uint64_t)chunk > file_size)
+      chunk = (uint32_t)file_size;
+   if (chunk && !(buf = (uint8_t *)malloc(chunk)))
    {
-      uint32_t to_read = (uint32_t)((file_size - offset) < chunk
-            ? (file_size - offset) : chunk);
-      int n = smb2_read(smb_st.ctx, fh, buf + offset, to_read);
-      if (n < 0)
-      {
-         RARCH_ERR(SMBPFX "Read error on '%s': %s\n",
-               smb_path, smb2_get_error(smb_st.ctx));
-         free(buf);
-         smb2_close(smb_st.ctx, fh);
-         cb(user_data, path, false, NULL);
-         return true;
-      }
-      if (n == 0)
-         break; /* EOF */
-      offset += (uint32_t)n;
-   }
-
-   smb2_close(smb_st.ctx, fh);
-
-   /* Write to local file */
-   rfile = filestream_open(file, RETRO_VFS_FILE_ACCESS_READ_WRITE, 0);
-   if (!rfile)
-   {
-      RARCH_ERR(SMBPFX "Failed to open local file '%s'\n", file);
-      free(buf);
+      filestream_close(rfile);
+      smb2_close(smb_st.ctx, fh);
       cb(user_data, path, false, NULL);
       return true;
    }
 
-   filestream_write(rfile, buf, (int64_t)offset);
-   filestream_seek(rfile, 0, SEEK_SET);
+   while (offset < file_size)
+   {
+      uint32_t to_read = (uint32_t)((file_size - offset) < chunk
+            ? (file_size - offset) : chunk);
+      int n = smb2_read(smb_st.ctx, fh, buf, to_read);
+      if (n < 0)
+      {
+         RARCH_ERR(SMBPFX "Read error on '%s': %s\n",
+               smb_path, smb2_get_error(smb_st.ctx));
+         failed = true;
+         break;
+      }
+      if (n == 0)
+         break; /* EOF */
+      if (filestream_write(rfile, buf, n) != n)
+      {
+         RARCH_ERR(SMBPFX "Failed to write local file '%s'\n", file);
+         failed = true;
+         break;
+      }
+      offset += (uint32_t)n;
+   }
+
    free(buf);
+   smb2_close(smb_st.ctx, fh);
+
+   if (failed)
+   {
+      filestream_close(rfile);
+      cb(user_data, path, false, NULL);
+      return true;
+   }
+   filestream_seek(rfile, 0, SEEK_SET);
 
    RARCH_DBG(SMBPFX "Read %s (%u bytes)\n", smb_path, (unsigned)offset);
    cb(user_data, path, true, rfile);
    return true;
 }
 
+/* <smb_path>-<yymmdd-hhmmss>, beside the file: where a non-destructive
+ * delete has always put the copy it keeps. */
+static void smb_backup_path(char *s, size_t len, const char *smb_path)
+{
+   time_t    t;
+   struct tm tm_buf;
+   char      ts[32];
+
+   time(&t);
+   rtime_localtime(&t, &tm_buf);
+   snprintf(ts, sizeof(ts), "-%02d%02d%02d-%02d%02d%02d",
+         tm_buf.tm_year % 100, tm_buf.tm_mon + 1, tm_buf.tm_mday,
+         tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec);
+   strlcpy(s, smb_path, len);
+   strlcat(s, ts, len);
+}
+
+/* Write the whole of @buf to a new remote file at @smb_path. */
+static bool smb_write_file(const char *smb_path, const uint8_t *buf,
+      uint64_t size)
+{
+   uint64_t       offset = 0;
+   uint32_t       chunk  = smb2_get_max_write_size(smb_st.ctx);
+   struct smb2fh *fh     = smb2_open(smb_st.ctx, smb_path,
+         O_WRONLY | O_CREAT | O_TRUNC);
+
+   if (!fh)
+   {
+      RARCH_ERR(SMBPFX "Failed to open '%s' for writing: %s\n",
+            smb_path, smb2_get_error(smb_st.ctx));
+      return false;
+   }
+
+   /* O_TRUNC is not honoured by every server; the file is new anyway,
+    * but a stale one from an interrupted upload must not keep a tail. */
+   smb2_ftruncate(smb_st.ctx, fh, 0);
+
+   while (offset < size)
+   {
+      uint32_t to_write = (uint32_t)((size - offset) < chunk
+            ? (size - offset) : chunk);
+      int n = smb2_write(smb_st.ctx, fh, buf + offset, to_write);
+      /* 0 would loop here forever. */
+      if (n <= 0)
+      {
+         RARCH_ERR(SMBPFX "Write error on '%s': %s\n",
+               smb_path, smb2_get_error(smb_st.ctx));
+         smb2_close(smb_st.ctx, fh);
+         return false;
+      }
+      offset += (uint32_t)n;
+   }
+
+   smb2_close(smb_st.ctx, fh);
+   return true;
+}
+
+/* The upload goes to a temporary file first and is renamed into place
+ * once it is complete.  The old code opened the file itself, truncated
+ * it and wrote: a write that failed part way left the server holding a
+ * truncated save.
+ *
+ * Before the rename, the file being replaced is moved aside:
+ * with destructive sync off it becomes <path>-<yymmdd-hhmmss>, the copy
+ * a non-destructive delete keeps, so an upload no longer destroys the
+ * server's copy either; with it on, it is removed.  If the final rename
+ * fails, the old file is put back.  The server manifest is rewritten
+ * every sync and is never kept. */
 static bool smb_update(const char *path, RFILE *rfile,
       cloud_sync_complete_handler_t cb, void *user_data)
 {
    char smb_path[PATH_MAX_LENGTH];
-   struct smb2fh *fh;
+   char tmp_path[PATH_MAX_LENGTH];
+   char backup_path[PATH_MAX_LENGTH];
+   struct smb2_stat_64 st;
+   bool keep_old;
+   bool had_old;
    int64_t file_size;
-   uint8_t *buf;
-   uint64_t offset = 0;
-   uint32_t chunk;
+   uint8_t *buf = NULL;
 
    smb_sync_build_path(smb_path, sizeof(smb_path), smb_st.subdir, path);
+   strlcpy(tmp_path, smb_path, sizeof(tmp_path));
+   strlcat(tmp_path, ".rauploading", sizeof(tmp_path));
 
    /* Ensure parent directories exist */
    if (!smb_sync_ensure_parent_dir(smb_st.ctx, smb_path))
@@ -350,55 +475,70 @@ static bool smb_update(const char *path, RFILE *rfile,
       return true;
    }
 
-   /* Read the local file into memory */
+   /* Read the local file into memory, from the start. */
    file_size = filestream_get_size(rfile);
    if (file_size < 0)
       file_size = 0;
-
-   buf = (uint8_t *)malloc((size_t)file_size);
-   if (!buf && file_size > 0)
-   {
-      cb(user_data, path, false, rfile);
-      return true;
-   }
-
    if (file_size > 0)
-      filestream_read(rfile, buf, file_size);
-
-   /* Open remote file for writing (create if needed) */
-   fh = smb2_open(smb_st.ctx, smb_path, O_WRONLY | O_CREAT);
-   if (!fh)
    {
-      RARCH_ERR(SMBPFX "Failed to open '%s' for writing: %s\n",
-            smb_path, smb2_get_error(smb_st.ctx));
-      free(buf);
-      cb(user_data, path, false, rfile);
-      return true;
-   }
-
-   /* Truncate to 0 in case file already existed with larger content */
-   smb2_ftruncate(smb_st.ctx, fh, 0);
-
-   chunk = smb2_get_max_write_size(smb_st.ctx);
-   while (offset < (uint64_t)file_size)
-   {
-      uint32_t to_write = (uint32_t)(((uint64_t)file_size - offset) < chunk
-            ? ((uint64_t)file_size - offset) : chunk);
-      int n = smb2_write(smb_st.ctx, fh, buf + offset, to_write);
-      if (n < 0)
+      if (   !(buf = (uint8_t *)malloc((size_t)file_size))
+          || filestream_seek(rfile, 0, SEEK_SET) < 0
+          || filestream_read(rfile, buf, file_size) != file_size)
       {
-         RARCH_ERR(SMBPFX "Write error on '%s': %s\n",
-               smb_path, smb2_get_error(smb_st.ctx));
+         RARCH_ERR(SMBPFX "Could not read local file for '%s'\n", smb_path);
          free(buf);
-         smb2_close(smb_st.ctx, fh);
          cb(user_data, path, false, rfile);
          return true;
       }
-      offset += (uint32_t)n;
    }
 
-   smb2_close(smb_st.ctx, fh);
+   if (!smb_write_file(tmp_path, buf, (uint64_t)file_size))
+   {
+      free(buf);
+      smb2_unlink(smb_st.ctx, tmp_path);
+      cb(user_data, path, false, rfile);
+      return true;
+   }
    free(buf);
+
+   had_old  = smb2_stat(smb_st.ctx, smb_path, &st) >= 0;
+   keep_old = had_old
+           && !smb_set.destructive
+           && !string_is_equal(path, CLOUD_SYNC_SERVER_MANIFEST);
+
+   if (had_old)
+   {
+      int rc;
+      if (keep_old)
+      {
+         smb_backup_path(backup_path, sizeof(backup_path), smb_path);
+         rc = smb2_rename(smb_st.ctx, smb_path, backup_path);
+      }
+      else
+         rc = smb2_unlink(smb_st.ctx, smb_path);
+      if (rc < 0)
+      {
+         RARCH_ERR(SMBPFX "Not replacing '%s': could not %s the old copy: %s\n",
+               smb_path, keep_old ? "back up" : "remove",
+               smb2_get_error(smb_st.ctx));
+         smb2_unlink(smb_st.ctx, tmp_path);
+         cb(user_data, path, false, rfile);
+         return true;
+      }
+      if (keep_old)
+         RARCH_DBG(SMBPFX "Backed up %s -> %s\n", smb_path, backup_path);
+   }
+
+   if (smb2_rename(smb_st.ctx, tmp_path, smb_path) < 0)
+   {
+      RARCH_ERR(SMBPFX "Rename '%s' -> '%s' failed: %s\n",
+            tmp_path, smb_path, smb2_get_error(smb_st.ctx));
+      if (keep_old)
+         smb2_rename(smb_st.ctx, backup_path, smb_path);
+      smb2_unlink(smb_st.ctx, tmp_path);
+      cb(user_data, path, false, rfile);
+      return true;
+   }
 
    RARCH_DBG(SMBPFX "Updated %s (%u bytes)\n",
          smb_path, (unsigned)file_size);
@@ -411,7 +551,6 @@ static bool smb_free(const char *path,
 {
    char smb_path[PATH_MAX_LENGTH];
    struct smb2_stat_64 st;
-   settings_t *settings = config_get_ptr();
    int rc;
 
    smb_sync_build_path(smb_path, sizeof(smb_path), smb_st.subdir, path);
@@ -432,7 +571,7 @@ static bool smb_free(const char *path,
       return true;
    }
 
-   if (settings->bools.cloud_sync_destructive)
+   if (smb_set.destructive)
    {
       rc = smb2_unlink(smb_st.ctx, smb_path);
       if (rc < 0)
@@ -448,18 +587,7 @@ static bool smb_free(const char *path,
    {
       /* Non-destructive: rename with timestamp */
       char new_path[PATH_MAX_LENGTH];
-      time_t t;
-      struct tm tm_buf;
-      char ts[32];
-
-      time(&t);
-      rtime_localtime(&t, &tm_buf);
-      snprintf(ts, sizeof(ts), "-%02d%02d%02d-%02d%02d%02d",
-            tm_buf.tm_year % 100, tm_buf.tm_mon + 1, tm_buf.tm_mday,
-            tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec);
-
-      strlcpy(new_path, smb_path, sizeof(new_path));
-      strlcat(new_path, ts, sizeof(new_path));
+      smb_backup_path(new_path, sizeof(new_path), smb_path);
 
       /* Ensure parent dir of backup path exists */
       smb_sync_ensure_parent_dir(smb_st.ctx, new_path);
@@ -487,5 +615,7 @@ cloud_sync_driver_t cloud_sync_smb = {
    smb_read,
    smb_update,
    smb_free,
-   "smb"
+   "smb",
+   CLOUD_SYNC_DRIVER_FLG_BLOCKING,
+   smb_sync_capture
 };

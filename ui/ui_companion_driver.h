@@ -71,8 +71,7 @@ enum ui_msg_window_type
 
 enum uico_driver_state_flags
 {
-   UICO_ST_FLAG_WIMP_IS_INITED   = (1 << 0),
-   UICO_ST_FLAG_IS_ON_FOREGROUND = (1 << 1)
+   UICO_ST_FLAG_WIMP_IS_INITED   = (1 << 0)
 };
 
 typedef struct ui_msg_window_state
@@ -125,7 +124,7 @@ typedef struct ui_window
    void (*destroy)(void *data);
    void (*set_focused)(void *data);
    void (*set_visible)(void *data, bool visible);
-   void (*set_title)(void *data, char *buf);
+   void (*set_title)(void *data, const char *buf);
    void (*set_droppable)(void *data, bool droppable);
    bool (*focused)(void *data);
    const char *ident;
@@ -143,6 +142,14 @@ typedef struct ui_companion_driver
    void (*iterate)(void *data);
    void (*event_command)(void *data, enum event_command action);
    void (*notify_refresh)(void *data);
+   /* The stored thumbnail matches of @playlist_path changed. */
+   void (*notify_thumbnails)(void *data, const char *playlist_path);
+   /* The cached core updater list was published (fetched, or found
+    * empty on a failed fetch). Main thread. */
+   void (*notify_core_updater_list)(void *data);
+   /* The core's options, their visibility or values changed. Any
+    * thread a core calls the environment from: mark and post only. */
+   void (*notify_core_options)(void *data);
    void (*msg_queue_push)(void *data, const char *msg, unsigned priority, unsigned duration, bool flush);
    void (*render_messagebox)(const char *msg);
    void *(*get_main_window)(void *data);
@@ -190,6 +197,12 @@ uint8_t ui_companion_get_flags(void);
 void ui_companion_event_command(enum event_command action);
 
 void ui_companion_driver_notify_refresh(void);
+
+void ui_companion_driver_notify_thumbnails(const char *playlist_path);
+
+void ui_companion_driver_notify_core_updater_list(void);
+
+void ui_companion_driver_notify_core_options(void);
 
 const ui_msg_window_t *ui_companion_driver_get_msg_window_ptr(void);
 

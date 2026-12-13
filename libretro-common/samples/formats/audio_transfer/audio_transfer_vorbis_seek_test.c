@@ -1,0 +1,140 @@
+/* Copyright  (C) 2010-2026 The RetroArch team
+ *
+ * ---------------------------------------------------------------------------------------
+ * The following license statement only applies to this file (audio_transfer_vorbis_seek_test.c).
+ * ---------------------------------------------------------------------------------------
+ *
+ * Permission is hereby granted, free of charge,
+ * to any person obtaining a copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation the rights to
+ * use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software,
+ * and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+ * INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+ * WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ */
+
+/* Seeking an Ogg Vorbis file held in memory, over packets of 1024
+ * frames: the frames before the target are dropped without landing in
+ * a buffer (AddressSanitizer), and what is read after the seek is what
+ * a playthrough reads there, in both pipelines. */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <formats/audio.h>
+
+#include "vorbis_seek_fixture.h"
+
+#define READ_FRAMES 1000
+
+static int failures = 0;
+
+static void *open_fixture(void)
+{
+   void *a = audio_transfer_new(AUDIO_TYPE_VORBIS);
+   if (!a)
+      return NULL;
+   audio_transfer_set_buffer_ptr(a, AUDIO_TYPE_VORBIS,
+         (void*)vorbis_seek_fixture, sizeof(vorbis_seek_fixture));
+   if (!audio_transfer_start(a, AUDIO_TYPE_VORBIS))
+   {
+      audio_transfer_free(a, AUDIO_TYPE_VORBIS);
+      return NULL;
+   }
+   return a;
+}
+
+/* Reads up to @frames, through short reads. */
+static size_t read_frames(void *a, int s16, void *out, size_t frames)
+{
+   size_t done = 0;
+   while (done < frames)
+   {
+      size_t got = 0;
+      int    r   = s16
+         ? audio_transfer_read_s16(a, AUDIO_TYPE_VORBIS,
+               (int16_t*)out + done, frames - done, &got)
+         : audio_transfer_read_f32(a, AUDIO_TYPE_VORBIS,
+               (float*)out + done, frames - done, &got);
+      done += got;
+      if (r != AUDIO_PROCESS_NEXT || !got)
+         break;
+   }
+   return done;
+}
+
+static void test_pipeline(int s16)
+{
+   static const uint64_t targets[] = { 1, 700, 1024, 3000, 6933, 13866 };
+   size_t   size = s16 ? sizeof(int16_t) : sizeof(float);
+   unsigned ch = 0, rate = 0;
+   uint64_t total = 0;
+   size_t   n, t;
+   unsigned char *ref, *out;
+   void    *a = open_fixture();
+
+   if (!a)
+   {
+      fprintf(stderr, "FAIL: open\n");
+      failures++;
+      return;
+   }
+   audio_transfer_info(a, AUDIO_TYPE_VORBIS, &ch, &rate, &total);
+   if (ch != 1 || total < 16000)
+   {
+      fprintf(stderr, "FAIL: %u channels, %u frames\n", ch, (unsigned)total);
+      failures++;
+      audio_transfer_free(a, AUDIO_TYPE_VORBIS);
+      return;
+   }
+   ref = (unsigned char*)calloc((size_t)total, size);
+   out = (unsigned char*)calloc(READ_FRAMES, size);
+   n   = ref && out ? read_frames(a, s16, ref, (size_t)total) : 0;
+   if (n != (size_t)total)
+   {
+      fprintf(stderr, "FAIL: %s playthrough read %u of %u\n",
+            s16 ? "s16" : "f32", (unsigned)n, (unsigned)total);
+      failures++;
+   }
+   for (t = 0; n && t < sizeof(targets) / sizeof(targets[0]); t++)
+   {
+      size_t want = READ_FRAMES, got;
+      if (targets[t] + want > total)
+         want = (size_t)(total - targets[t]);
+      if (!audio_transfer_seek(a, AUDIO_TYPE_VORBIS, targets[t]))
+      {
+         fprintf(stderr, "FAIL: %s seek to %u\n", s16 ? "s16" : "f32",
+               (unsigned)targets[t]);
+         failures++;
+         continue;
+      }
+      got = read_frames(a, s16, out, want);
+      if (got != want || memcmp(out, ref + (size_t)targets[t] * size,
+               want * size))
+      {
+         fprintf(stderr, "FAIL: %s at %u: %u frames, or not the playthrough's\n",
+               s16 ? "s16" : "f32", (unsigned)targets[t], (unsigned)got);
+         failures++;
+      }
+   }
+   free(ref);
+   free(out);
+   audio_transfer_free(a, AUDIO_TYPE_VORBIS);
+}
+
+int main(void)
+{
+   test_pipeline(1);
+   test_pipeline(0);
+   printf("audio_transfer_vorbis_seek: %s (%d failures)\n",
+         failures ? "FAIL" : "PASS", failures);
+   return failures ? 1 : 0;
+}

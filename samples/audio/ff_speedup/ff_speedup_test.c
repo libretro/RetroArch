@@ -14,9 +14,9 @@
  *    the consumer takes the figure from pipe_ff_mult_q16; nothing the
  *    consumer does can move it. Splitting a frame into publishes must not
  *    change the estimate, and source dropped by a full ring still counts.
- *  - The first sample of a fast-forward returns 1.0 and seeds the
- *    average at the 1.0x interval, and releasing fast-forward arms
- *    that seed again. The idle time between two fast-forwards is not a
+ *  - The first sample of a fast-forward seeds the average at the
+ *    configured ratio, and releasing fast-forward arms that seed again.
+ *    The first inline flush plays at 1.0. The idle time between two fast-forwards is not a
  *    flush interval and must not enter the average: read as one, it
  *    pins the multiplier at AUDIO_MAX_RATIO and the audio plays back
  *    sixteen times too slow.
@@ -31,13 +31,25 @@
 
 #include <boolean.h>
 #include <retro_atomic.h>
+#include <rthreads/rthreads.h>
+#include <retro_timers.h>
 #include <features/features_cpu.h>
 
 static retro_time_t fake_now;
-static retro_time_t fake_time_usec(void) { return fake_now; }
+/* Real time for a case that runs threads; set before they start. */
+static bool real_clock;
+static retro_time_t fake_time_usec(void)
+{
+   return real_clock ? cpu_features_get_time_usec() : fake_now;
+}
 #define cpu_features_get_time_usec fake_time_usec
 
 #include "../../../audio/audio_driver.c"
+
+/* windows.h, reached through the driver, defines near as nothing. */
+#ifdef near
+#undef near
+#endif
 
 static int failures;
 
@@ -59,6 +71,15 @@ static void fresh(void)
    memset(&audio_driver_st, 0, sizeof(audio_driver_st));
    audio_driver_st.input = RATE;
    fake_now              = 1000000;
+}
+
+/* Whether the fast-forward measurement is reset, or asked to be: only
+ * the thread that measures clears it, at its next measurement (see
+ * audio_driver_ff_mult_invalidate()). */
+static bool ff_measure_cleared(const audio_driver_state_t *st)
+{
+   return !st->last_flush_time
+      || retro_atomic_load_acquire_int(&st->ff_reset_req);
 }
 
 /* --- the measurement at the core's cadence ------------------------- */
@@ -127,11 +148,58 @@ static void test_inline_seeds_at_ratio(void)
    fake_now += ONE_X / 3;
    m = audio_driver_fastforward_ratio_mult(&audio_driver_st, FRAMES);
    CHECK(near(m, 1.0 / 3.0), "and a core at that speed holds it from the first interval");
+   fresh();
+   audio_driver_publish_runloop();
+   m = audio_driver_ff_mult(&audio_driver_st, FRAMES);
+   CHECK(m == 1.0, "the first inline flush of a hold spans a 1.0x frame and plays as one");
+   fake_now += ONE_X / 3;
+   m = audio_driver_ff_mult(&audio_driver_st, FRAMES);
+   CHECK(near(m, 1.0 / 3.0), "and the next plays at the seeded ratio");
    config_get_ptr()->floats.fastforward_ratio = 0.0f;
    fresh();
    audio_driver_publish_runloop();
    m = audio_driver_fastforward_ratio_mult(&audio_driver_st, FRAMES);
    CHECK(near(m, 1.0), "an uncapped ratio still starts at 1.0");
+}
+
+/* The threaded producer's first frame end publishes the configured
+ * ratio: the consumer applies it to what the ring already holds, and
+ * 1.0 there would drop the transport out of its tempo mid-engage. */
+static void test_threaded_seed_publishes_ratio(void)
+{
+   int16_t block[FRAMES * 2];
+   settings_t *settings = config_get_ptr();
+
+   fresh();
+   memset(block, 0, sizeof(block));
+   settings->bools.audio_fastforward_speedup = true;
+   settings->floats.fastforward_ratio        = 3.0f;
+   audio_driver_publish_runloop();
+   audio_driver_st.pipe_threaded    = true;
+   audio_driver_st.pipe_frame_bytes = 2 * sizeof(int16_t);
+   audio_driver_st.pipe_pass_frames = FRAMES;
+   AUDIO_FLAGS_SET(&audio_driver_st, AUDIO_FLAG_PIPELINE_THREADED);
+   if (!retro_spsc_init(&audio_driver_st.pipe_ring, 4096))
+   {
+      CHECK(false, "ring allocated");
+      return;
+   }
+   retro_eventcount_init(&audio_driver_st.pipe_space);
+   retro_eventcount_init(&audio_driver_st.pipe_data);
+   retro_atomic_store_release_int(&audio_driver_st.pipe_ff_mult_q16, 65536);
+
+   audio_driver_submit(&audio_driver_st, 1.0f, block, FRAMES * 2, false, false, true, true);
+   audio_driver_frame_end();
+   CHECK(near((double)retro_atomic_load_acquire_int(
+               &audio_driver_st.pipe_ff_mult_q16) / 65536.0, 1.0 / 3.0),
+         "the threaded first frame end publishes the configured ratio");
+
+   settings->bools.audio_fastforward_speedup = false;
+   settings->floats.fastforward_ratio        = 0.0f;
+   audio_driver_publish_runloop();
+   retro_spsc_free(&audio_driver_st.pipe_ring);
+   retro_eventcount_free(&audio_driver_st.pipe_space);
+   retro_eventcount_free(&audio_driver_st.pipe_data);
 }
 
 
@@ -144,10 +212,13 @@ static float  pause_cap[PAUSE_CAP_MAX * 2];
 static size_t pause_cap_frames;
 static size_t pause_dev_room = PAUSE_CAP_MAX;
 
+static uintptr_t pause_writer; /* the thread the capture came from */
+
 static ssize_t pause_dev_write(void *data, const void *buf, size_t len)
 {
    size_t frames = len / (2 * sizeof(float));
    (void)data;
+   pause_writer = sthread_get_current_thread_id();
    if (frames > PAUSE_CAP_MAX - pause_cap_frames)
       frames = PAUSE_CAP_MAX - pause_cap_frames;
    memcpy(pause_cap + pause_cap_frames * 2, buf,
@@ -256,6 +327,46 @@ static void test_pause_tail_fits_the_room_left(void)
          "a full non-blocking device gets a tail cut to the room left");
    CHECK(fabs((double)pause_cap[(pause_cap_frames - 1) * 2]) < 0.05,
          "which still reaches silence");
+}
+
+/* A core delivering from a thread of its own, without the threaded
+ * pipeline: the pause is that thread's to carry out, at its next
+ * submit, silenced as it is - the main thread writes nothing. */
+static uintptr_t core_thread_id;
+static void core_thread_owns(void *data)
+{
+   (void)data;
+   core_thread_id = sthread_get_current_thread_id();
+   retro_atomic_store_release_size(&audio_driver_st.inline_owner,
+         (size_t)core_thread_id);
+}
+
+static void core_thread_submits(void *data)
+{
+   float buf[64 * 2];
+   (void)data;
+   memset(buf, 0, sizeof(buf));
+   core_thread_id = sthread_get_current_thread_id();
+   audio_driver_sample_batch_float(buf, 64);
+}
+
+static void test_pause_tail_on_the_core_thread(void)
+{
+   sthread_t *t;
+   pause_up();
+   if ((t = sthread_create(core_thread_owns, NULL)))
+      sthread_join(t);
+   audio_driver_pause_fade(true);
+   CHECK(pause_cap_frames == 0,
+         "the main thread writes no tail for a core that submits elsewhere");
+   CHECK(audio_driver_core_silenced(),
+         "the core's audio is gated at once all the same");
+   if ((t = sthread_create(core_thread_submits, NULL)))
+      sthread_join(t);
+   CHECK(pause_cap_frames > 0 && pause_writer == core_thread_id,
+         "the core's thread writes the tail at its next submit");
+   CHECK(audio_driver_st.pause_mute_frames == AUDIO_PAUSE_MUTE_FRAMES,
+         "with the leftovers behind it marked for dropping");
 }
 
 static void test_resume_ramp_waits_for_core_audio(void)
@@ -438,7 +549,7 @@ static void test_producer_publishes_at_its_cadence(void)
 
    /* Released: a 1.0x publish re-arms the seed. */
    audio_driver_submit(&audio_driver_st, 1.0f, block, FRAMES * 2, false, false, false, true);
-   CHECK(audio_driver_st.last_flush_time == 0,
+   CHECK(ff_measure_cleared(&audio_driver_st),
          "a publish outside fast-forward re-arms the seed");
 
    retro_spsc_free(&audio_driver_st.pipe_ring);
@@ -520,6 +631,284 @@ static void test_fragmented_frame_cadence(void)
    }
 }
 
+/* --- the producer at a full ring in fast-forward -------------------- */
+
+static void test_producer_holds_at_a_full_ring(void)
+{
+   int16_t block[FRAMES * 2];
+   static int16_t stage_out[FRAMES * 8];
+   audio_driver_state_t *st = &audio_driver_st;
+   settings_t *settings     = config_get_ptr();
+   size_t cap, fill, tail;
+   double trim, m;
+   int i;
+
+   fresh();
+   memset(block, 0, sizeof(block));
+   settings->bools.audio_fastforward_speedup = true;
+   settings->bools.audio_sync                = true;
+   settings->floats.fastforward_ratio        = 3.0f;
+   runloop_state_get_ptr()->flags           |= RUNLOOP_FLAG_FASTMOTION;
+   audio_driver_publish_runloop();
+   st->pipe_threaded    = true;
+   st->pipe_channels    = 2;
+   st->pipe_frame_bytes = 2 * sizeof(int16_t);
+   st->pipe_pass_frames = FRAMES;
+   AUDIO_FLAGS_SET(st, AUDIO_FLAG_PIPELINE_THREADED | AUDIO_FLAG_STARTED);
+   if (!retro_spsc_init(&st->pipe_ring, 4096)) abort();
+   if (!retro_eventcount_init(&st->pipe_space)
+         || !retro_eventcount_init(&st->pipe_data)) abort();
+   audio_pipeline_layout_init(&st->pipe_layouts, AUDIO_LAYOUT_STEREO);
+   retro_atomic_store_release_int(&st->pipe_ff_mult_q16, 65536);
+   /* Nobody drains the ring here: a found stall ends the wait at once. */
+   retro_atomic_store_release_int(&st->pipe_stalled, 1);
+
+   /* The first frame of a hold publishes the seed before its frame end. */
+   audio_driver_submit(st, 1.0f, block, FRAMES * 2, false, false, true, true);
+   CHECK(retro_atomic_load_acquire_int(&st->pipe_ff_mult_q16) == (int)(65536.0 / 3.0),
+         "the first fast-forward publish seeds the multiplier at the ratio");
+
+   /* Waiting needs audio sync, a following transport and a limiter. */
+   CHECK(audio_driver_pipe_ff_waits(st), "a limited hold with audio sync waits at a full ring");
+   settings->floats.fastforward_ratio = 0.0f;
+   audio_driver_publish_runloop();
+   CHECK(!audio_driver_pipe_ff_waits(st), "an unlimited hold drops instead");
+   settings->floats.fastforward_ratio = 16.0f;
+   audio_driver_publish_runloop();
+   CHECK(audio_driver_pipe_ff_waits(st), "a limit the audio can play at waits");
+   settings->floats.fastforward_ratio = 50.0f;
+   audio_driver_publish_runloop();
+   CHECK(!audio_driver_pipe_ff_waits(st), "a limit past the audio's fastest tempo drops instead");
+   settings->floats.fastforward_ratio = 3.0f;
+   settings->bools.audio_sync         = false;
+   audio_driver_publish_runloop();
+   CHECK(!audio_driver_pipe_ff_waits(st), "and so does one without audio sync");
+   settings->bools.audio_sync         = true;
+   audio_driver_publish_runloop();
+
+   /* The published figure carries the ring-fill trim, so the consumer's
+    * pull and the ratio its pass is sized at are one number. */
+   audio_driver_frame_end();
+   cap  = st->pipe_ring.capacity;
+   fill = retro_spsc_read_avail(&st->pipe_ring);
+   trim = 1.0 + 0.5 * ((double)fill - cap * 0.5) / cap;
+   if (trim > 1.08) trim = 1.08;
+   m    = retro_atomic_load_acquire_int(&st->pipe_ff_mult_q16) / 65536.0;
+   CHECK(fill > cap / 2 && fabs(m * trim * 3.0 - 1.0) < 0.005,
+         "a filling ring trims the published multiplier down");
+   CHECK(audio_driver_ff_mult(st, FRAMES) == m, "and the consumer takes it untouched");
+   fake_now += ONE_X / 3;
+   audio_driver_submit(st, 1.0f, block, FRAMES * 2, false, false, true, true);
+   retro_spsc_skip(&st->pipe_ring, retro_spsc_read_avail(&st->pipe_ring));
+   audio_driver_frame_end();
+   m    = retro_atomic_load_acquire_int(&st->pipe_ff_mult_q16) / 65536.0;
+   CHECK(fabs(m * 0.92 * 3.0 - 1.0) < 0.005, "an empty ring trims it up, within the bound");
+   settings->bools.audio_sync = false;
+   audio_driver_publish_runloop();
+   for (i = 0; i < 2; i++)
+   {
+      fake_now += ONE_X / 3;
+      audio_driver_submit(st, 1.0f, block, FRAMES * 2, false, false, true, true);
+   }
+   audio_driver_frame_end();
+   m    = retro_atomic_load_acquire_int(&st->pipe_ff_mult_q16) / 65536.0;
+   CHECK(retro_spsc_write_avail(&st->pipe_ring) < FRAMES * st->pipe_frame_bytes
+         && fabs(m * 3.0 - 1.0) < 0.005, "without audio sync a full ring is not trimmed for");
+   settings->bools.audio_sync = true;
+   audio_driver_publish_runloop();
+
+   /* The runloop's engage lands on what the ring holds; the release, and
+    * any request made directly, stay behind it. */
+   st->pipe_transport = audio_pipeline_stretch_new(48000, 2, false, 3,
+         &st->pipe_ring, &st->pipe_layouts, stage_out, FRAMES * 4);
+   if (!st->pipe_transport) abort();
+   st->pipe_transport_mode = AUDIO_TRANSPORT_RUNNING;
+   retro_spsc_skip(&st->pipe_ring, retro_spsc_read_avail(&st->pipe_ring));
+   retro_spsc_write(&st->pipe_ring, block, FRAMES * st->pipe_frame_bytes);
+   CHECK(audio_driver_pipeline_transport_request(3 * 65536, true, false, 0)
+         && st->pipe_layouts.events[0].position
+         == retro_atomic_load_relaxed_size(&st->pipe_ring.head),
+         "a direct request lands behind the ring's source");
+   audio_pipeline_layout_init(&st->pipe_layouts, AUDIO_LAYOUT_STEREO);
+   tail = retro_atomic_load_relaxed_size(&st->pipe_ring.tail);
+   CHECK(audio_driver_pipeline_transport_publish(3 * 65536, true, false, 0, true),
+         "the engage tempo is published");
+   CHECK(st->pipe_layouts.events[0].position == tail,
+         "and lands at the consumer's position, ahead of the ring's source");
+   CHECK(audio_driver_pipeline_transport_request(65536, false, false, 0),
+         "the release is requested");
+   CHECK(st->pipe_layouts.events[1].position
+         == retro_atomic_load_relaxed_size(&st->pipe_ring.head),
+         "and lands behind the source the hold produced");
+   audio_pipeline_stretch_free(st->pipe_transport);
+   st->pipe_transport = NULL;
+   st->pipe_transport_mode = AUDIO_TRANSPORT_NONE;
+
+   settings->floats.fastforward_ratio = 0.0f;
+   runloop_state_get_ptr()->flags &= ~RUNLOOP_FLAG_FASTMOTION;
+   audio_driver_publish_runloop();
+   retro_spsc_free(&st->pipe_ring);
+   retro_eventcount_free(&st->pipe_space);
+   retro_eventcount_free(&st->pipe_data);
+}
+
+/* A core measured slow, then running at 3x into a ring nobody drains:
+ * the estimate has to follow it there. Unlimited, the producer never
+ * waits and the figure is untrimmed; limited, it is trimmed for a full
+ * ring. */
+static void test_full_ring_follows_the_core(void)
+{
+   static const float ratios[2] = { 0.0f, 3.0f };
+   int16_t block[FRAMES * 2];
+   audio_driver_state_t *st = &audio_driver_st;
+   settings_t *settings     = config_get_ptr();
+   unsigned r;
+   int i;
+
+   memset(block, 0, sizeof(block));
+   for (r = 0; r < 2; r++)
+   {
+      double m;
+      fresh();
+      settings->bools.audio_fastforward_speedup = true;
+      settings->bools.audio_sync                = true;
+      settings->floats.fastforward_ratio        = ratios[r];
+      runloop_state_get_ptr()->flags           |= RUNLOOP_FLAG_FASTMOTION;
+      audio_driver_publish_runloop();
+      st->pipe_threaded    = true;
+      st->pipe_channels    = 2;
+      st->pipe_frame_bytes = 2 * sizeof(int16_t);
+      st->pipe_pass_frames = FRAMES;
+      AUDIO_FLAGS_SET(st, AUDIO_FLAG_PIPELINE_THREADED | AUDIO_FLAG_STARTED);
+      if (!retro_spsc_init(&st->pipe_ring, 4096)) abort();
+      if (!retro_eventcount_init(&st->pipe_space)
+            || !retro_eventcount_init(&st->pipe_data)) abort();
+      audio_pipeline_layout_init(&st->pipe_layouts, AUDIO_LAYOUT_STEREO);
+      retro_atomic_store_release_int(&st->pipe_ff_mult_q16, 65536);
+      retro_atomic_store_release_int(&st->pipe_stalled, 1);
+
+      for (i = 0; i < 64; i++)
+      {
+         retro_spsc_skip(&st->pipe_ring, retro_spsc_read_avail(&st->pipe_ring));
+         fake_now += ONE_X * 2 / 3;
+         audio_driver_submit(st, 1.0f, block, FRAMES * 2, false, false, true, true);
+         audio_driver_frame_end();
+      }
+      for (i = 0; i < 256; i++)
+      {
+         fake_now += ONE_X / 3;
+         audio_driver_submit(st, 1.0f, block, FRAMES * 2, false, false, true, true);
+         audio_driver_frame_end();
+      }
+      m = retro_atomic_load_acquire_int(&st->pipe_ff_mult_q16) / 65536.0;
+      if (r)
+         CHECK(near(m, 1.0 / 3.0 / (1.0 + AUDIO_PIPE_FF_TRIM_MAX)),
+               "a limited hold follows a faster core through a full ring, trimmed");
+      else
+         CHECK(near(m, 1.0 / 3.0),
+               "an unlimited hold follows a faster core through a full ring, untrimmed");
+      CHECK(audio_driver_ff_mult(st, FRAMES) * 65536.0
+            == (double)retro_atomic_load_acquire_int(&st->pipe_ff_mult_q16) ,
+            "the consumer takes the published figure as it is");
+
+      settings->floats.fastforward_ratio = 0.0f;
+      runloop_state_get_ptr()->flags &= ~RUNLOOP_FLAG_FASTMOTION;
+      audio_driver_publish_runloop();
+      retro_spsc_free(&st->pipe_ring);
+      retro_eventcount_free(&st->pipe_space);
+      retro_eventcount_free(&st->pipe_data);
+   }
+}
+
+/* The whole loop: the runloop's limiter, the producer's wait for room,
+ * and a device draining the ring at the published multiplier. With
+ * Speedup the core reaches its limit, up to the audio's fastest tempo
+ * and past it: a limit past it is not held to it. */
+static double closed_loop_speed(float ratio)
+{
+   static int16_t block[FRAMES * 2];
+   audio_driver_state_t *st = &audio_driver_st;
+   settings_t *settings     = config_get_ptr();
+   const size_t fb          = 2 * sizeof(int16_t);
+   double drained = 0.0, t_last, t_drain, t_warm = 0.0;
+   int i;
+
+   fresh();
+   settings->bools.audio_fastforward_speedup = true;
+   settings->bools.audio_sync                = true;
+   settings->floats.fastforward_ratio        = ratio;
+   runloop_state_get_ptr()->flags           |= RUNLOOP_FLAG_FASTMOTION;
+   audio_driver_publish_runloop();
+   st->pipe_threaded    = true;
+   st->pipe_channels    = 2;
+   st->pipe_frame_bytes = fb;
+   st->pipe_pass_frames = FRAMES;
+   AUDIO_FLAGS_SET(st, AUDIO_FLAG_PIPELINE_THREADED | AUDIO_FLAG_STARTED);
+   /* the ring the pipeline makes with audio sync: three core frames */
+   if (!retro_spsc_init(&st->pipe_ring, FRAMES * 3 * fb)) abort();
+   if (!retro_eventcount_init(&st->pipe_space)
+         || !retro_eventcount_init(&st->pipe_data)) abort();
+   audio_pipeline_layout_init(&st->pipe_layouts, AUDIO_LAYOUT_STEREO);
+   retro_atomic_store_release_int(&st->pipe_ff_mult_q16, 65536);
+   /* the wait for room is the loop's; submit itself never parks */
+   retro_atomic_store_release_int(&st->pipe_stalled, 1);
+   t_last  = (double)fake_now;
+   t_drain = t_last;
+
+   for (i = 0; i < 2000; i++)
+   {
+      double m, rate_in, frames, need;
+      double deadline = t_last + ONE_X / ratio;
+      if ((double)fake_now < deadline)
+         fake_now = (retro_time_t)deadline;
+      t_last    = (double)fake_now;
+      fake_now += 50;
+      m        = retro_atomic_load_acquire_int(&st->pipe_ff_mult_q16) / 65536.0;
+      rate_in  = RATE / m;
+      frames   = ((double)fake_now - t_drain) * rate_in / 1000000.0 + drained;
+      if (frames > (double)(retro_spsc_read_avail(&st->pipe_ring) / fb))
+         frames = (double)(retro_spsc_read_avail(&st->pipe_ring) / fb);
+      retro_spsc_skip(&st->pipe_ring, (size_t)frames * fb);
+      drained  = frames - (double)(size_t)frames;
+      t_drain  = (double)fake_now;
+      need     = (double)FRAMES
+         - (double)(retro_spsc_write_avail(&st->pipe_ring) / fb);
+      if (need > 0.0 && audio_driver_pipe_ff_waits(st))
+      {
+         double wait = need * 1000000.0 / rate_in;
+         fake_now   += (retro_time_t)wait;
+         retro_spsc_skip(&st->pipe_ring, (size_t)need * fb);
+         t_drain     = (double)fake_now;
+      }
+      audio_driver_submit(st, 1.0f, block, FRAMES * 2, false, false, true, true);
+      audio_driver_frame_end();
+      if (i == 500)
+         t_warm = (double)fake_now;
+   }
+
+   settings->floats.fastforward_ratio = 0.0f;
+   runloop_state_get_ptr()->flags    &= ~RUNLOOP_FLAG_FASTMOTION;
+   audio_driver_publish_runloop();
+   retro_spsc_free(&st->pipe_ring);
+   retro_eventcount_free(&st->pipe_space);
+   retro_eventcount_free(&st->pipe_data);
+   return 1500.0 * ONE_X / ((double)fake_now - t_warm);
+}
+
+static void test_limit_reached_past_the_audio_tempo(void)
+{
+   static const float ratios[] = { 4.0f, 16.0f, 20.0f, 50.0f };
+   unsigned r;
+   for (r = 0; r < sizeof(ratios) / sizeof(ratios[0]); r++)
+   {
+      char what[96];
+      double x = closed_loop_speed(ratios[r]);
+      snprintf(what, sizeof(what),
+            "a %.0fx limit with Speedup runs at %.2fx", ratios[r], x);
+      CHECK(near(x, ratios[r]), what);
+   }
+}
+
 static unsigned silent_callbacks;
 static void silent_callback(void) { silent_callbacks++; }
 
@@ -543,13 +932,24 @@ static void test_inline_silent_boundaries(void)
          audio_driver_frame_end();
          if (callback)
          {
-            CHECK(st->last_flush_time == previous, "main frame leaves callback-owned cadence alone");
+            /* The frame boundary owns callback cadence now (see
+             * audio_driver_ff_callback_frame_end()): opted out, the
+             * published word never carries fastmotion, so the boundary
+             * resets whatever the seed left in every mode. */
+            CHECK(st->last_flush_time == 0,
+                  "main frame resets opted-out callback cadence");
             audio_driver_callback();
             CHECK(silent_callbacks == (mode == 1 ? 0u : 1u), "paused callback does not run the core");
          }
-         CHECK(mode == 2 ? st->last_flush_time == previous : st->last_flush_time == 0,
+         /* Fast-forward is never published while a callback core owns
+          * audio (see audio_driver_publish_runloop()), so a callback
+          * core's cadence resets in every mode - active fast-forward
+          * included - and reentry always starts at unity. */
+         CHECK((mode == 2 && !callback)
+                  ? st->last_flush_time == previous && !ff_measure_cleared(st)
+                  : ff_measure_cleared(st),
                "silent boundaries reset released/paused cadence and preserve active batching");
-         if (mode != 2)
+         if (mode != 2 || callback)
             CHECK(audio_driver_fastforward_ratio_mult(st, FRAMES) == 1.0,
                   "inline silent-gap reentry starts at unity");
       }
@@ -563,7 +963,66 @@ static void test_inline_silent_boundaries(void)
    retro_atomic_store_release_int(&st->runloop_snapshot, AUDIO_SNAP_FASTMOTION
          | AUDIO_SNAP_MENU_ALIVE | AUDIO_SNAP_MENU_PAUSES | AUDIO_SNAP_ALLOW_PAUSE);
    audio_driver_callback();
-   CHECK(!st->last_flush_time, "menu-paused callback discards idle cadence");
+   CHECK(ff_measure_cleared(st), "menu-paused callback discards idle cadence");
+   fresh();
+   runloop_state_get_ptr()->flags = 0;
+}
+
+/* --- the opt-in: fast-forward affecting callback audio ------------- */
+
+static void test_callback_optin(void)
+{
+   int i, m;
+   settings_t *settings = config_get_ptr();
+
+   /* Off (the default): publish withholds the fastmotion bit for a
+    * callback core, the frame boundary keeps no cadence, and the
+    * audio-thread flush reads unity. */
+   fresh();
+   settings->bools.audio_fastforward_callback = false;
+   audio_driver_st.callback.callback = silent_callback;
+   retro_atomic_store_release_int(&audio_driver_st.pipe_ff_mult_q16, 65536);
+   runloop_state_get_ptr()->flags = RUNLOOP_FLAG_FASTMOTION;
+   for (i = 0; i < 8; i++)
+   {
+      fake_now += ONE_X / 2;
+      audio_driver_frame_end();
+   }
+   CHECK(!(retro_atomic_load_acquire_int(&audio_driver_st.runloop_snapshot)
+            & AUDIO_SNAP_FASTMOTION),
+         "callback opt-out leaves fastmotion unpublished");
+   CHECK(!audio_driver_st.last_flush_time
+         && retro_atomic_load_acquire_int(
+            &audio_driver_st.pipe_ff_mult_q16) == 65536,
+         "callback opt-out keeps fast-forward audio at unity");
+
+   /* On: the bit publishes, the frame boundary is measured, and the
+    * multiplier follows the achieved video speed - never the flush's
+    * own device-drain cadence. Frames land at twice real time, so the
+    * EMA settles near a half. */
+   fresh();
+   settings->bools.audio_fastforward_callback = true;
+   audio_driver_st.callback.callback = silent_callback;
+   retro_atomic_store_release_int(&audio_driver_st.pipe_ff_mult_q16, 65536);
+   runloop_state_get_ptr()->flags = RUNLOOP_FLAG_FASTMOTION;
+   for (i = 0; i < 60; i++)
+   {
+      fake_now += ONE_X / 2;
+      audio_driver_frame_end();
+   }
+   CHECK(retro_atomic_load_acquire_int(&audio_driver_st.runloop_snapshot)
+            & AUDIO_SNAP_FASTMOTION,
+         "callback opt-in publishes fastmotion");
+   m = retro_atomic_load_acquire_int(&audio_driver_st.pipe_ff_mult_q16);
+   CHECK(m > 65536 / 4 && m < (65536 * 3) / 4,
+         "callback opt-in multiplier follows the frame cadence");
+   runloop_state_get_ptr()->flags = 0;
+   audio_driver_frame_end();
+   CHECK(!audio_driver_st.last_flush_time
+         && retro_atomic_load_acquire_int(
+            &audio_driver_st.pipe_ff_mult_q16) == 65536,
+         "callback opt-in release returns to unity");
+   settings->bools.audio_fastforward_callback = false;
    fresh();
    runloop_state_get_ptr()->flags = 0;
 }
@@ -606,7 +1065,7 @@ static void test_stop_excludes_idle_gap(void)
                   "failed stop preserves the running cadence");
             continue;
          }
-         CHECK(!st->last_flush_time && !st->pipe_ff_frames,
+         CHECK(ff_measure_cleared(st) && !st->pipe_ff_frames,
                "successful stop discards the old source cadence");
          CHECK(retro_atomic_load_acquire_int(&st->pipe_ff_mult_q16) == 65536,
                "restart cannot consume an old speed multiplier");
@@ -618,22 +1077,270 @@ static void test_stop_excludes_idle_gap(void)
    fresh();
 }
 
+/* --- a pause or a stall inside a fast-forward hold ------------------ */
+
+static ssize_t hold_dev_write(void *data, const void *buf, size_t len)
+{ (void)data; (void)buf; return (ssize_t)len; }
+static size_t hold_dev_wait(void *data, size_t len) { (void)data; return len; }
+
+/* One 2x frame. The consumer pulls at the core's speed while the
+ * stretch runs, and at the device's 1x without it. */
+static void hold_frame(const int16_t *block)
+{
+   audio_driver_state_t *st = &audio_driver_st;
+   size_t pull = (st->pipe_transport_mode == AUDIO_TRANSPORT_RUNNING
+         ? FRAMES : FRAMES / 2) * st->pipe_frame_bytes;
+   if (pull > retro_spsc_read_avail(&st->pipe_ring))
+      pull = retro_spsc_read_avail(&st->pipe_ring);
+   retro_spsc_skip(&st->pipe_ring, pull);
+   audio_pipeline_layout_limit_transport(&st->pipe_layouts,
+         retro_atomic_load_relaxed_size(&st->pipe_ring.tail), 0,
+         st->pipe_ring.capacity);
+   fake_now += ONE_X / 2;
+   audio_driver_submit(st, 1.0f, block, FRAMES * 2, false, false, true, true);
+   audio_driver_frame_end();
+}
+
+/* A gap inside a fast-forward hold. A pause is not measured at all:
+ * the estimate holds the hold's speed through it. A stall is back on
+ * within a few frames, with or without Speedup, not once fast-forward
+ * is released. */
+static void test_threaded_hold_survives_a_gap(bool pause, bool speedup)
+{
+   static int16_t stage_out[FRAMES * 8];
+   int16_t block[FRAMES * 2];
+   audio_driver_state_t *st = &audio_driver_st;
+   settings_t *settings     = config_get_ptr();
+   audio_driver_t dev;
+   char what[96];
+   int i, held, last_off = -1, drift = -1;
+   double speed;
+
+   memset(block, 0, sizeof(block));
+   memset(&dev, 0, sizeof(dev));
+   dev.write         = hold_dev_write;
+   dev.wait_writable = hold_dev_wait;
+   dev.ident         = "hold";
+   fresh();
+   st->current_audio      = &dev;
+   st->context_audio_data = &dev;
+   settings->bools.audio_fastforward_speedup = speedup;
+   settings->bools.audio_sync                = true;
+   settings->floats.fastforward_ratio        = 2.0f;
+   runloop_state_get_ptr()->flags            = RUNLOOP_FLAG_FASTMOTION;
+   audio_driver_publish_runloop();
+   st->pipe_threaded    = true;
+   st->pipe_channels    = 2;
+   st->pipe_frame_bytes = 2 * sizeof(int16_t);
+   st->pipe_pass_frames = FRAMES;
+   AUDIO_FLAGS_SET(st, AUDIO_FLAG_PIPELINE_THREADED | AUDIO_FLAG_STARTED
+         | AUDIO_FLAG_ACTIVE);
+   if (!retro_spsc_init(&st->pipe_ring, FRAMES * 3 * st->pipe_frame_bytes))
+      abort();
+   if (!retro_eventcount_init(&st->pipe_space)
+         || !retro_eventcount_init(&st->pipe_data)) abort();
+   audio_pipeline_layout_init(&st->pipe_layouts, AUDIO_LAYOUT_STEREO);
+   retro_atomic_store_release_int(&st->pipe_ff_mult_q16, 65536);
+   retro_atomic_store_release_int(&st->pipe_stalled, 1);
+   st->pipe_transport = audio_pipeline_stretch_new(48000, 2, false, 3,
+         &st->pipe_ring, &st->pipe_layouts, stage_out, FRAMES * 4);
+   if (!st->pipe_transport) abort();
+   st->pipe_transport_mode   = AUDIO_TRANSPORT_RUNNING;
+   st->pipe_transport_follow = AUDIO_TRANSPORT_FOLLOW | AUDIO_TRANSPORT_UPDATE;
+
+   for (i = 0; i < 64; i++)
+      hold_frame(block);
+   CHECK(st->pipe_transport_mode == AUDIO_TRANSPORT_RUNNING
+         && (st->pipe_layouts.published_control & AUDIO_PIPELINE_STRETCH),
+         "threaded: the stretch follows a 2x hold");
+   held  = retro_atomic_load_acquire_int(&st->pipe_ff_mult_q16);
+   speed = (double)st->avg_flush_delta / st->avg_expected_delta;
+
+   /* A pause shorter than a gap: measured, it would read as a slower
+    * hold without ever leaving the stretch's range. */
+   if (pause)
+   {
+      audio_driver_pause_fade(true);
+      retro_spsc_skip(&st->pipe_ring, retro_spsc_read_avail(&st->pipe_ring));
+      fake_now += ONE_X * 15 / 2;
+      audio_driver_pause_fade(false);
+   }
+   else
+      fake_now += 3 * 1000000;
+
+   for (i = 0; i < 64; i++)
+   {
+      hold_frame(block);
+      if (     st->pipe_transport_mode != AUDIO_TRANSPORT_RUNNING
+            || !(st->pipe_layouts.published_control & AUDIO_PIPELINE_STRETCH))
+         last_off = i;
+      if (!near((double)st->avg_flush_delta / st->avg_expected_delta, speed))
+         drift = i;
+   }
+   if (pause)
+   {
+      snprintf(what, sizeof(what), "threaded: the stretch stays on through a "
+            "pause (off until %d)", last_off);
+      CHECK(last_off < 0, what);
+      snprintf(what, sizeof(what), "threaded: the pause is not measured "
+            "(off the hold's speed until %d)", drift);
+      CHECK(drift < 0, what);
+   }
+   else
+   {
+      snprintf(what, sizeof(what), "threaded: the stretch is back on after a "
+            "stall%s within 12 frames (off until %d)",
+            speedup ? " with Speedup" : "", last_off);
+      CHECK(last_off < 12, what);
+   }
+   CHECK(near(retro_atomic_load_acquire_int(&st->pipe_ff_mult_q16), held),
+         "and measures the hold as before it");
+
+   if (st->pipe_transport)
+      audio_pipeline_stretch_free(st->pipe_transport);
+   if (st->pipe_transport_suspended)
+      audio_pipeline_stretch_free(st->pipe_transport_suspended);
+   st->pipe_transport           = NULL;
+   st->pipe_transport_suspended = NULL;
+   st->pipe_transport_mode      = AUDIO_TRANSPORT_NONE;
+   retro_spsc_free(&st->pipe_ring);
+   retro_eventcount_free(&st->pipe_space);
+   retro_eventcount_free(&st->pipe_data);
+   settings->bools.audio_sync                = false;
+   settings->bools.audio_fastforward_speedup = false;
+   settings->floats.fastforward_ratio        = 0.0f;
+   runloop_state_get_ptr()->flags            = 0;
+   audio_driver_publish_runloop();
+   fresh();
+}
+
+/* --- the threaded pipeline with a core on a thread of its own ------- */
+
+/* The producer submits from the core's thread while the main thread
+ * ends frames, holds and releases fast-forward and pauses: the frame
+ * count is added on one and taken on the other, and the measurement is
+ * the main thread's alone. Judged by ThreadSanitizer. */
+static retro_atomic_int_t hold_core_done;
+static void hold_core_thread(void *data)
+{
+   static int16_t block[FRAMES * 2];
+   audio_driver_state_t *st = &audio_driver_st;
+   int i;
+   (void)data;
+   for (i = 0; i < 400; i++)
+   {
+      size_t avail = retro_spsc_write_avail(&st->pipe_ring);
+      if (avail >= FRAMES * st->pipe_frame_bytes)
+         audio_driver_submit(st, 1.0f, block, FRAMES * 2, false, false,
+               (retro_atomic_load_acquire_int(&st->runloop_snapshot)
+                & AUDIO_SNAP_FASTMOTION) != 0, true);
+      retro_sleep(1);
+   }
+   retro_atomic_store_release_int(&hold_core_done, 1);
+}
+
+static void test_threaded_core_thread(void)
+{
+   static int16_t stage_out[FRAMES * 8];
+   audio_driver_state_t *st = &audio_driver_st;
+   settings_t *settings     = config_get_ptr();
+   audio_driver_t dev;
+   sthread_t *th;
+   unsigned step = 0;
+
+   memset(&dev, 0, sizeof(dev));
+   dev.write         = hold_dev_write;
+   dev.wait_writable = hold_dev_wait;
+   dev.ident         = "hold";
+   fresh();
+   st->current_audio      = &dev;
+   st->context_audio_data = &dev;
+   settings->bools.audio_fastforward_speedup = true;
+   settings->floats.fastforward_ratio        = 2.0f;
+   runloop_state_get_ptr()->flags            = RUNLOOP_FLAG_FASTMOTION;
+   audio_driver_publish_runloop();
+   st->pipe_threaded    = true;
+   st->pipe_channels    = 2;
+   st->pipe_frame_bytes = 2 * sizeof(int16_t);
+   st->pipe_pass_frames = FRAMES;
+   AUDIO_FLAGS_SET(st, AUDIO_FLAG_PIPELINE_THREADED | AUDIO_FLAG_STARTED
+         | AUDIO_FLAG_ACTIVE);
+   if (!retro_spsc_init(&st->pipe_ring, FRAMES * 3 * st->pipe_frame_bytes))
+      abort();
+   if (!retro_eventcount_init(&st->pipe_space)
+         || !retro_eventcount_init(&st->pipe_data)) abort();
+   audio_pipeline_layout_init(&st->pipe_layouts, AUDIO_LAYOUT_STEREO);
+   retro_atomic_store_release_int(&st->pipe_ff_mult_q16, 65536);
+   (void)stage_out;
+   real_clock = true;
+   retro_atomic_int_init(&hold_core_done, 0);
+   th = sthread_create(hold_core_thread, NULL);
+   CHECK(th != NULL, "core thread: started");
+   while (th && !retro_atomic_load_acquire_int(&hold_core_done))
+   {
+      switch (step++ % 5)
+      {
+         case 0: case 2:
+            runloop_state_get_ptr()->flags = RUNLOOP_FLAG_FASTMOTION;
+            break;
+         case 1:
+            runloop_state_get_ptr()->flags = 0;
+            break;
+         case 3:
+            audio_driver_pause_fade(true);
+            runloop_state_get_ptr()->flags = RUNLOOP_FLAG_FASTMOTION
+               | RUNLOOP_FLAG_PAUSED;
+            break;
+         case 4:
+            runloop_state_get_ptr()->flags = RUNLOOP_FLAG_FASTMOTION;
+            audio_driver_pause_fade(false);
+            break;
+      }
+      /* The consumer's share: take the ring down. */
+      retro_spsc_skip(&st->pipe_ring, retro_spsc_read_avail(&st->pipe_ring));
+      audio_driver_frame_end();
+      retro_sleep(1);
+   }
+   if (th)
+      sthread_join(th);
+   real_clock = false;
+   CHECK(step > 5, "core thread: the main thread ended frames beside it");
+   retro_spsc_free(&st->pipe_ring);
+   retro_eventcount_free(&st->pipe_space);
+   retro_eventcount_free(&st->pipe_data);
+   settings->bools.audio_fastforward_speedup = false;
+   settings->floats.fastforward_ratio        = 0.0f;
+   runloop_state_get_ptr()->flags            = 0;
+   audio_driver_publish_runloop();
+   fresh();
+}
+
 int main(void)
 {
    printf("fast-forward audio speedup:\n");
    test_inline_measures_speed();
    test_inline_uneven_batches();
    test_inline_seeds_at_ratio();
+   test_threaded_seed_publishes_ratio();
    test_pause_tail_continues_the_waveform();
    test_pause_tail_fits_the_room_left();
+   test_pause_tail_on_the_core_thread();
    test_resume_ramp_waits_for_core_audio();
    test_jump_bracket_leaves_a_down_stream_down();
    test_reentry_ignores_idle_gap();
    test_threaded_consumer_takes_producer_figure();
    test_producer_publishes_at_its_cadence();
    test_fragmented_frame_cadence();
+   test_producer_holds_at_a_full_ring();
+   test_full_ring_follows_the_core();
+   test_limit_reached_past_the_audio_tempo();
    test_stop_excludes_idle_gap();
    test_inline_silent_boundaries();
+   test_callback_optin();
+   test_threaded_hold_survives_a_gap(true, false);
+   test_threaded_hold_survives_a_gap(false, false);
+   test_threaded_hold_survives_a_gap(false, true);
+   test_threaded_core_thread();
 
    if (failures)
    {

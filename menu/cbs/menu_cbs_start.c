@@ -32,6 +32,7 @@
 #include "../../configuration.h"
 #include "../../file_path_special.h"
 #include "../../tasks/task_content.h"
+#include "../../tasks/tasks_internal.h"
 #include "../../core.h"
 #include "../../core_info.h"
 #include "../../core_option_manager.h"
@@ -57,6 +58,10 @@
 
 #ifdef HAVE_NETWORKING
 #include "../../core_updater_list.h"
+#endif
+
+#ifdef HAVE_CORE_SIGNATURES
+#include "../../core_trust_runtime.h"
 #endif
 
 #ifndef BIND_ACTION_START
@@ -103,9 +108,12 @@ static int action_start_override_file_info(
       const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx)
 {
+   uint8_t before[MAX_USERS];
    struct menu_state *menu_st      = menu_state_get_ptr();
    rarch_system_info_t *sys_info   = &runloop_state_get_ptr()->system;
+   input_config_plays_as_players(before);
    config_load_override(sys_info);
+   input_autoconfigure_plays_as_reread(before);
 
    /* Refresh menu */
    menu_st->flags                 |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH
@@ -151,9 +159,12 @@ static int action_start_video_filter_file_load(
    if (*settings->paths.path_softfilter_plugin)
    {
       struct menu_state *menu_st      = menu_state_get_ptr();
-      /* Unload video filter */
+      /* Unload video filter; the driver gets the core's frames */
       settings->paths.path_softfilter_plugin[0] = '\0';
-      command_event(CMD_EVENT_REINIT, NULL);
+#ifdef HAVE_VIDEO_FILTER
+      video_driver_filter_free();
+      video_driver_filter_apply();
+#endif
 
       /* Refresh menu */
       menu_st->flags                 |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH
@@ -186,6 +197,30 @@ static int action_start_audio_dsp_plugin_file_load(
 
    return 0;
 }
+
+#ifdef HAVE_VULKAN_CUSTOM_DRIVER
+static int action_start_vulkan_driver_path(
+      const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   settings_t *settings = config_get_ptr();
+
+   if (!settings)
+      return -1;
+
+   if (*settings->paths.path_vulkan_driver)
+   {
+      struct menu_state *menu_st = menu_state_get_ptr();
+      configuration_set_string(settings,
+            settings->paths.path_vulkan_driver, "");
+      /* Rebinds the sublabel too */
+      menu_st->flags            |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                                 |  MENU_ST_FLAG_PREVENT_POPULATE;
+   }
+
+   return 0;
+}
+#endif
 
 static int generic_action_start_performance_counters(struct retro_perf_counter **counters,
       unsigned offset, unsigned type, const char *label)
@@ -229,7 +264,7 @@ static int action_start_input_desc(
    {
       unsigned user_idx    = (type - MENU_SETTINGS_INPUT_DESC_BEGIN) / RARCH_ANALOG_BIND_LIST_END;
       unsigned btn_idx     = (type - MENU_SETTINGS_INPUT_DESC_BEGIN) - RARCH_ANALOG_BIND_LIST_END * user_idx;
-      unsigned mapped_port = settings->uints.input_remap_ports[user_idx];
+      unsigned mapped_port = input_remapping_user_port(user_idx);
 
       if (     (user_idx    >= MAX_USERS)
             || (mapped_port >= MAX_USERS)
@@ -239,11 +274,10 @@ static int action_start_input_desc(
       /* Check whether core has defined this input */
       if (sys_info->input_desc_btn[mapped_port][btn_idx] && *sys_info->input_desc_btn[mapped_port][btn_idx])
       {
-         const struct retro_keybind *keyptr = &input_config_binds[user_idx][btn_idx];
-         settings->uints.input_remap_ids[user_idx][btn_idx] = keyptr->id;
+         input_config_set_remap_id(user_idx, btn_idx, btn_idx);
       }
       else
-         settings->uints.input_remap_ids[user_idx][btn_idx] = RARCH_UNMAPPED;
+         input_config_set_remap_id(user_idx, btn_idx, RARCH_UNMAPPED);
    }
 
    return 0;
@@ -283,7 +317,7 @@ static int action_start_shader_action_parameter_generic(
    if (!shader_info.data)
       return 0;
 
-   /* Reset to initial via the owning-thread setter; initial and the
+   /* Reset to initial via the driver-level setter; initial and the
     * range are stable outside set_shader's blocking window. */
    param          = &shader_info.data->parameters
       [parameter];
@@ -342,6 +376,24 @@ static int action_start_shader_filter_pass(
    unsigned pass                         = type - MENU_SETTINGS_SHADER_PASS_FILTER_0;
    return menu_shader_manager_clear_pass_filter(menu_shader_get(), pass);
 }
+
+#ifdef HAVE_SLANG
+static int action_start_shader_simulated_res_pass(
+      const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   unsigned pass = type - MENU_SETTINGS_SHADER_PASS_SIMULATED_RES_0;
+   struct video_shader *shader = menu_shader_get();
+
+   if (!shader || pass >= shader->passes)
+      return -1;
+
+   shader->pass[pass].use_simulated_res = (pass == 0);
+   shader->flags                       |= SHDR_FLAG_MODIFIED;
+
+   return 0;
+}
+#endif
 #endif
 
 static int action_start_netplay_mitm_server(
@@ -535,14 +587,11 @@ static int action_start_menu_wallpaper(
       unsigned type, size_t idx, size_t entry_idx)
 {
    settings_t *settings       = config_get_ptr();
-   struct menu_state *menu_st = menu_state_get_ptr();
 
    settings->paths.path_menu_wallpaper[0] = '\0';
 
-   /* Reset wallpaper by menu context reset */
-   if (menu_st->driver_ctx && menu_st->driver_ctx->context_reset)
-      menu_st->driver_ctx->context_reset(menu_st->userdata,
-            video_driver_is_threaded());
+   /* Reset wallpaper by menu context rebuild */
+   menu_driver_context_rebuild();
 
    return 0;
 }
@@ -567,8 +616,11 @@ static int action_start_manual_content_scan_dir(
       const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx)
 {
+   struct menu_state *menu_st = menu_state_get_ptr();
    /* Reset content directory */
    manual_content_scan_set_menu_content_dir("");
+   /* Content Location's list drops the stored location's entry */
+   menu_st->flags             |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
    return 0;
 }
 
@@ -628,42 +680,51 @@ static int action_start_video_resolution(
       const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx)
 {
-#if defined(GEKKO) || defined(PS2) || !defined(__PSL1GHT__) && !defined(__PS3__)
-   unsigned width = 0, height = 0;
+   unsigned dims = 0;
    char desc[64] = {0};
-   global_t *global = global_get_ptr();
+#if defined(PS2)
+   config_get_ptr()->uints.video_ps2_mode = 0;
+#else
+   settings_t *settings = config_get_ptr();
 
-   /*  Reset the resolution id to zero */
-   global->console.screen.resolutions.current.id = 0;
+   /* The display's own mode */
+   settings->uints.video_fullscreen_x = 0;
+   settings->uints.video_fullscreen_y = 0;
+#endif
 
-   if (video_driver_get_video_output_size(&width, &height, desc, sizeof(desc)))
+   if (video_driver_get_video_output_size(&dims, desc, sizeof(desc)))
    {
       size_t _len;
       char msg[128];
+#if defined(GEKKO) || defined(PS2) || defined(__PS3__)
+      bool fullscreen = true;
+#else
+      /* The window state the frontend is in, as driver init reads it */
+      bool fullscreen = config_get_ptr()->bools.video_fullscreen
+            || (video_driver_get_disp_flags() & VIDEO_FLAG_FORCE_FULLSCREEN);
+#endif
       msg[0] = '\0';
 
-#if defined(_WIN32) || !defined(__PSL1GHT__) && !defined(__PS3__)
+      /* PS3: the video output is configured at video init */
       generic_action_ok_command(CMD_EVENT_REINIT);
-#endif
-      video_driver_set_video_mode(width, height, true);
+      video_driver_set_video_mode(dims, fullscreen);
 #ifdef GEKKO
-      if (width == 0 || height == 0)
+      if (!VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
          _len = strlcpy_lit(msg, "Resetting to: DEFAULT", sizeof(msg));
       else
 #endif
       {
          if (*desc)
             _len = snprintf(msg, sizeof(msg), msg_hash_to_str(MSG_SCREEN_RESOLUTION_RESETTING_DESC),
-               width, height, desc);
+               VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), desc);
          else
             _len = snprintf(msg, sizeof(msg), msg_hash_to_str(MSG_SCREEN_RESOLUTION_RESETTING_NO_DESC),
-               width, height);
+               VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
       }
 
       runloop_msg_queue_push(msg, _len, 1, 100, true, NULL,
             MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
    }
-#endif
 
    return 0;
 }
@@ -805,6 +866,16 @@ static int action_start_core_lock(
    return ret;
 }
 
+#ifdef HAVE_CORE_SIGNATURES
+static int action_start_core_signature_check(
+      const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   core_trust_runtime_set_checks(true);
+   return 0;
+}
+#endif
+
 static int action_start_core_set_standalone_exempt(
       const char *path, const char *label,
       unsigned type, size_t idx, size_t entry_idx)
@@ -897,6 +968,11 @@ static int menu_cbs_init_bind_start_compare_label(menu_file_list_cbs_t *cbs)
          case MENU_ENUM_LABEL_AUDIO_DSP_PLUGIN:
             BIND_ACTION_START(cbs, action_start_audio_dsp_plugin_file_load);
             break;
+#ifdef HAVE_VULKAN_CUSTOM_DRIVER
+         case MENU_ENUM_LABEL_VIDEO_VULKAN_DRIVER_PATH:
+            BIND_ACTION_START(cbs, action_start_vulkan_driver_path);
+            break;
+#endif
          case MENU_ENUM_LABEL_VIDEO_SHADER_PASS:
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
             BIND_ACTION_START(cbs, action_start_shader_pass);
@@ -910,6 +986,11 @@ static int menu_cbs_init_bind_start_compare_label(menu_file_list_cbs_t *cbs)
          case MENU_ENUM_LABEL_VIDEO_SHADER_FILTER_PASS:
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
             BIND_ACTION_START(cbs, action_start_shader_filter_pass);
+#endif
+            break;
+         case MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_RES_PASS:
+#if defined(HAVE_SLANG)
+            BIND_ACTION_START(cbs, action_start_shader_simulated_res_pass);
 #endif
             break;
          case MENU_ENUM_LABEL_SHADER_WATCH_FOR_CHANGES:
@@ -1051,6 +1132,11 @@ static int menu_cbs_init_bind_start_compare_type(menu_file_list_cbs_t *cbs,
          case MENU_SETTING_ACTION_CORE_LOCK:
             BIND_ACTION_START(cbs, action_start_core_lock);
             break;
+#ifdef HAVE_CORE_SIGNATURES
+         case MENU_SETTING_ACTION_CORE_SIGNATURE_CHECK:
+            BIND_ACTION_START(cbs, action_start_core_signature_check);
+            break;
+#endif
          case MENU_SETTING_ACTION_CORE_SET_STANDALONE_EXEMPT:
             BIND_ACTION_START(cbs, action_start_core_set_standalone_exempt);
             break;

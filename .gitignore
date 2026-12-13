@@ -16,6 +16,7 @@
 *.swp
 *.cache
 *.gcda
+gmon.out
 # clang --analyze drops a .plist report per translation unit into the
 # working directory. Anchored to the repository root so the tracked
 # Info.plist / ExportOptions.plist files under pkg/apple are unaffected.
@@ -33,6 +34,7 @@
 /retroarch
 /retroarch.cfg
 /retroarch.exe
+/retroarch*.objs
 /retroarch_debug.exe
 /config.h
 /config.mk
@@ -44,8 +46,7 @@ Debug
 Release
 ipch
 *.user
-/bootstrap/gx/wii/app_booter/app_booter.bin
-/wii/app_booter/app_booter.bin
+/os/gekko/rvl/app_booter/app_booter.bin
 *.zip
 RetroArch-w32/
 RetroArch-w64/
@@ -86,7 +87,7 @@ apple/RetroArch_iOS.xcodeproj/project.xcworkspace/*
 .cproject
 .settings
 libretro-super
-run.sh
+/run.sh
 convert_rumble.awk
 *~
 assets
@@ -103,8 +104,9 @@ autoconfig
 /database
 overlays
 playlists
+!libretro-common/samples/playlists/
 states
-cheats
+/cheats
 thumbnails
 docs/html
 system
@@ -124,7 +126,8 @@ shaders/shaders_slang
 *.depend
 *.rpx
 *.last
-wiiu/wut/elf2rpl/elf2rpl
+os/wiiu/wut/elf2rpl/elf2rpl
+os/wiiu/wut/elf2rpl/elf2rpl.exe
 /pkg/wiiu/retroarch
 /pkg/wiiu/wiiu
 /pkg/wiiu/rpx
@@ -219,6 +222,11 @@ retroarch_switch.lst
 retroarch_switch.nacp
 retroarch_switch.nro
 retroarch_switch.nso
+/retroarch.pfs0
+/retroarch.lst
+/retroarch.nacp
+/retroarch.nro
+/retroarch.nso
 
 # PS2
 *_irx.c
@@ -242,6 +250,8 @@ gfx/common/wayland/presentation-time.h
 gfx/common/wayland/presentation-time.c
 gfx/common/wayland/relative-pointer-unstable-v1.c
 gfx/common/wayland/relative-pointer-unstable-v1.h
+gfx/common/wayland/xdg-output-unstable-v1.c
+gfx/common/wayland/xdg-output-unstable-v1.h
 gfx/common/wayland/viewporter.c
 gfx/common/wayland/viewporter.h
 gfx/common/wayland/cursor-shape-v1.h
@@ -266,21 +276,97 @@ gfx/common/wayland/webos-surface-group.c
 gfx/common/wayland/webos-surface-group.h
 gfx/common/wayland/tearing-control-v1.h
 gfx/common/wayland/tearing-control-v1.c
+gfx/common/wayland/drm-lease-v1.h
+gfx/common/wayland/drm-lease-v1.c
+gfx/common/wayland/color-management-v1.c
+gfx/common/wayland/color-management-v1.h
+gfx/common/wayland/kde-output-device-v2.c
+gfx/common/wayland/kde-output-device-v2.h
+gfx/common/wayland/kde-output-management-v2.c
+gfx/common/wayland/kde-output-management-v2.h
+gfx/common/wayland/wlr-output-management-unstable-v1.c
+gfx/common/wayland/wlr-output-management-unstable-v1.h
 
 # samples/: built harness executables and objects. Each directory's
 # test is <dir>_test; nothing built there is source.
 samples/**/*_test
+samples/tasks/pl_thumbnail_match/fixture/
+samples/gfx/gfx_thumbnail_anim/lookup-fixture/
+libretro-common/test/formats/rxml_oom_test
+libretro-common/test/formats/rxml_write_test
+libretro-common/test/formats/rjson_oom_test
+libretro-common/test/formats/rjson_oom_test_clang
+libretro-common/test/formats/rjson_lent_test
+samples/**/*_test_*
+samples/input/joypad_bridge_checked/rwebpad_checked_test.js
+samples/input/joypad_bridge_checked/mfi_extract.inc
+# the media harnesses' link arguments and up-to-date keys
+samples/menu/*_media/link.args
+samples/menu/*_media/*_media_test.key
 samples/audio/stretch/stretch_bench
+samples/gfx/rslc_corpus/rslc_corpus_dump
+samples/gfx/rslc_reflect/rslc_reflect_check
+samples/gfx/rslc_reflect/spirv_cross.o
+samples/gfx/slang_blob_reflect/slang_blob_reflect_check
+samples/gfx/rslc_image/pattern_core.so
+samples/gfx/rslc_image/pattern_core.dll
+samples/gfx/rslc_image/out/
+samples/runloop/frontend_overhead/link-hashes.*
 samples/**/*.o
 libretro-common/samples/**/*_test
+libretro-common/samples/**/*_test_*
 !libretro-common/samples/**/*_test/
+!samples/**/*_test_*.c
+!libretro-common/samples/**/*_test_*.c
+!samples/**/*_test_*.h
+!libretro-common/samples/**/*_test_*.h
 # Harness executables that are not named <dir>_test. This one had been
 # committed as a built binary, which made any make clean in that
 # directory show up as a deletion.
 samples/audio/embedded_alsa/abi_check
+libretro-common/samples/rthreads/retro_eventcount_bench/retro_eventcount_bench
+libretro-common/samples/rthreads/retro_eventcount_bench/retro_eventcount_bench_*
+# The driver's text with its Windows includes swapped, produced by each
+# suite's Makefile from audio/drivers/wasapi.c. Committed copies went
+# stale against the driver they are generated from.
+samples/audio/wasapi_exclusive_pacing/wasapi_sim.c
+samples/audio/discrete_multichannel/wasapi_sim.c
+samples/audio/wasapi_mic/wasapi_mic_sim.c
 samples/gfx/font_lifecycle/lifecycle
 samples/gfx/font_lifecycle/lifecycle-threaded
 samples/gfx/font_lifecycle/create
+samples/gfx/font_lifecycle/fallback
+samples/gfx/font_lifecycle/chain
+samples/gfx/font_lifecycle/frame
+samples/gfx/font_lifecycle/vg
+samples/gfx/font_lifecycle/sdl2
+samples/gfx/font_lifecycle/omap
+samples/gfx/font_lifecycle/bidi
+samples/gfx/font_lifecycle/ticker
+samples/gfx/slang_cache/mapped
+samples/gfx/slang_cache/read
+samples/tasks/database/database_task
+samples/gfx/raster_tear_live/raster_tear_live
+# The fake resizable-BAR layer's manifest, written by check-vulkan-rebar
+# with the library name of the platform it is built on.
+samples/gfx/threaded_video/fake_rebar_layer.json
+# Generated by samples/gfx/wayland_drm_lease from the bundled protocol
+# XML; the client half of the same pair lands in gfx/common/wayland.
+samples/gfx/wayland_drm_lease/drm-lease-v1-client-protocol.h
+# The golden-hash tests, one per video filter, named golden_<filter>
+# beside their recorded golden_<filter>.h tables.
+samples/gfx/filter_golden/golden_*
+!samples/gfx/filter_golden/golden_*.h
+samples/gfx/wayland_drm_lease/drm-lease-v1-server-protocol.h
+samples/gfx/wayland_drm_lease/drm-lease-v1-protocol.c
+samples/gfx/wayland_drm_lease/xdg-output-unstable-v1-protocol.c
+samples/gfx/wayland_drm_lease/xdg-output-unstable-v1-server-protocol.h
+samples/gfx/mutter_displayconfig/xdg-output-unstable-v1-protocol.c
+samples/gfx/wayland_drm_lease/wlr-output-management-unstable-v1-server-protocol.h
+# Generated by samples/gfx/wayland_kwin_output from the bundled KDE
+# protocol XML, as its make rules regenerate them on every build.
+samples/gfx/wayland_kwin_output/kde-*-protocol.c
+samples/gfx/wayland_kwin_output/kde-*-server-protocol.h
 
 # libretro-common samples
 libretro-common/samples/streams/rzip/rzip
@@ -296,7 +382,6 @@ param.sfo
 *.self
 *.vpk
 /.vs
-/deps/SPIRV-Cross/out/build/x64-Debug
 
 # Visual Studio Code
 .vscode/
@@ -319,3 +404,72 @@ gfx/drivers/rsx_shaders/modern_opaque.vpo
 pkg/psl1ght/pkg/USRDIR/shaders_cg/
 !pkg/psl1ght/pkg/USRDIR/system/
 samples/audio/embedded_alsa/ealsa_abi.h
+
+# Python bytecode caches, written by tools/*.py whenever they run.
+__pycache__/
+*.pyc
+samples/audio/asio_clock/asio_clock_driver.h
+samples/audio/asio_teardown/asio_teardown_driver.h
+samples/gfx/integer_scale_axis/integer_scale_driver.h
+samples/gfx/scanline_wait/scanline_wait_driver.h
+samples/gfx/pace_hold_start/pace_hold_start_driver.h
+samples/gfx/coord_array/coord_array_driver.h
+samples/gfx/integer_scale_axis/integer_scale_axis_test
+samples/gfx/set_rotation_deferred/set_rotation_driver.h
+samples/gfx/window_fit/window_fit_driver.h
+samples/input/wayland_locked_motion/locked_motion_driver.h
+samples/input/wayland_read_pipe/read_pipe_driver.h
+samples/tasks/core_load_check/core_path_driver.h
+samples/tasks/bsv_replay_init/core_key_event.inc
+samples/tasks/bsv_replay_init/netplay_bsv_*.inc
+
+# os/wiiu/slang host tool
+/os/wiiu/slang/slang-cafe
+/os/wiiu/slang/slang-cafe.exe
+samples/gfx/vulkan_upscaler/Zdir/
+samples/gfx/vulkan_upscaler/Zdir_fsr/
+samples/gfx/vulkan_upscaler/Zdir_xess/
+samples/gfx/vulkan_upscaler/Zdir_none/
+samples/gfx/d3d12_upscaler/Zdir/
+samples/gfx/d3d12_upscaler/Zdir_fsr/
+samples/gfx/d3d12_upscaler/Zdir_xess/
+samples/gfx/d3d12_upscaler/Zdir_none/
+samples/record/ffmpeg_pipeline/record_finalize_fragment.c
+samples/record/ffmpeg_pipeline/record_start_fragment.c
+samples/input/sensor_subdevice/core_sensor_fragment.c
+samples/input/bind_capture/driver_code.inc
+samples/record/metal_frontend/profile_fragment.c
+samples/runahead/lifetime/lifetime_test
+samples/runahead/lifetime/no-threads/
+samples/runahead/lifetime/plain/
+samples/runahead/lifetime/plain-no-threads/
+samples/runahead/lifetime/sanitized/
+samples/runahead/lifetime/sanitized-no-threads/
+samples/runahead/lifetime/windows/
+samples/link/harness/build*/
+/samples/gfx/pyrowave_gl/.pyrowave-shaders/
+/samples/gfx/pyrowave_metal/.metal-shaders/
+/samples/gfx/pyrowave_metal/.native/
+/samples/gfx/pyrowave_d3d12/.pyrowave-dxbc/
+/samples/gfx/pyrowave_d3d12/.pyrowave-player-vfs/
+/samples/gfx/pyrowave_vulkan/.pyrowave-shaders/
+/samples/audio/pyrowave_presentation/alsa_presentation_test
+/samples/audio/pyrowave_presentation/obj-msvc/
+/samples/audio/lend_write/obj-pyrowave/
+/samples/audio/lend_write/pyrowave_output_test
+
+/.pyrowave-shaders/
+/samples/gfx/pyrowave_session/.pyrowave-shaders/
+
+/.d3d-shaders/
+
+/.rsx-shaders/
+
+samples/record/nvenc_frontend/resolve_fragment.c
+
+samples/gfx/gfx_thumbnail_preview/preview_audio_feed_test_ac3
+
+/samples/gfx/gfx_thumbnail_preview/preview_m4a_load.h
+
+/samples/menu/pix16_media/pix16_media_test
+/samples/menu/pix16_media/pix16_media_test.exe

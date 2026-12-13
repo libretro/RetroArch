@@ -13,6 +13,8 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <stdlib.h>
+
 #include <compat/strl.h>
 #include <retro_environment.h>
 #include <gfx/scaler/pixconv.h>
@@ -32,10 +34,50 @@
 #ifdef __cplusplus
 extern const GUID DECLSPEC_SELECTANY libretro_IID_IDXGIOutput6 = { 0x068346e8,0xaaec,
 0x4b84, {0xad,0xd7,0x13,0x7f,0x51,0x3f,0x77,0xa1 } };
+extern const GUID DECLSPEC_SELECTANY libretro_IID_IDXGISwapChain2 = { 0xa8be2ac4,0x199f,
+0x4946, {0xb3,0x31,0x79,0x59,0x9f,0xb9,0x8d,0xe7 } };
+extern const GUID DECLSPEC_SELECTANY libretro_IID_IDXGISwapChain3 = { 0x94d99bdb,0xf1f8,
+0x4ab0, {0xb2,0x36,0x7d,0xa0,0x17,0x0e,0xda,0xb1 } };
+extern const GUID DECLSPEC_SELECTANY libretro_IID_IDXGISwapChain4 = { 0x3d585d5a,0xbd4a,
+0x489e, {0xb1,0xf4,0x3d,0xbc,0xb6,0x45,0x2f,0xfb } };
 #else
+const GUID DECLSPEC_SELECTANY libretro_IID_IDXGISwapChain2 = { 0xa8be2ac4,0x199f,
+0x4946, {0xb3,0x31,0x79,0x59,0x9f,0xb9,0x8d,0xe7 } };
 const GUID DECLSPEC_SELECTANY libretro_IID_IDXGIOutput6 = { 0x068346e8,0xaaec,
 0x4b84, {0xad,0xd7,0x13,0x7f,0x51,0x3f,0x77,0xa1 } };
+const GUID DECLSPEC_SELECTANY libretro_IID_IDXGISwapChain3 = { 0x94d99bdb,0xf1f8,
+0x4ab0, {0xb2,0x36,0x7d,0xa0,0x17,0x0e,0xda,0xb1 } };
+const GUID DECLSPEC_SELECTANY libretro_IID_IDXGISwapChain4 = { 0x3d585d5a,0xbd4a,
+0x489e, {0xb1,0xf4,0x3d,0xbc,0xb6,0x45,0x2f,0xfb } };
 #endif
+
+/* The drivers create an IDXGISwapChain and hold it as an
+ * IDXGISwapChain4: on the DXGI runtime of Windows 10 and later every
+ * swapchain is one. On DXGI 1.1 or 1.2 - Windows 7 and 8, and Wine -
+ * the object ends at IDXGISwapChain or IDXGISwapChain1, and a call
+ * through a later slot reads past its vtable. So before a call that
+ * IDXGISwapChain3 or 4 introduced, ask the object whether it is one;
+ * the reference the query hands back is dropped at once, the caller
+ * keeps using the pointer it has. */
+static bool dxgi_swapchain_implements(DXGISwapChain chain, const GUID *iid)
+{
+   void *probe = NULL;
+#ifdef __cplusplus
+   if (FAILED(chain->QueryInterface(*iid, &probe)) || !probe)
+      return false;
+   ((IUnknown*)probe)->Release();
+#else
+   if (FAILED(chain->lpVtbl->QueryInterface(chain, iid, &probe)) || !probe)
+      return false;
+   ((IUnknown*)probe)->lpVtbl->Release((IUnknown*)probe);
+#endif
+   return true;
+}
+
+bool dxgi_swapchain_waitable(DXGISwapChain chain)
+{
+   return dxgi_swapchain_implements(chain, &libretro_IID_IDXGISwapChain2);
+}
 
 #ifdef HAVE_DXGI_HDR
 typedef enum hdr_root_constants
@@ -321,7 +363,7 @@ void dxgi_copy(
                         b = b >> 3;
                         a = (src_val >> 24) & 255;
                         a = a >> 7;
-                        *dst_ptr++ = (r << 10) | (g << 5) | (b << 0) | (a << 11);
+                        *dst_ptr++ = (r << 10) | (g << 5) | (b << 0) | (a << 15);
                      }
                      src_ptr = (UINT32*)((UINT8*)src_ptr + sp);
                      dst_ptr = (UINT16*)((UINT8*)dst_ptr + dp);
@@ -579,7 +621,7 @@ void dxgi_copy(
                         g = g >> 3;
                         b = (src_val >> 0) & 255;
                         b = b >> 3;
-                        *dst_ptr++ = (r << 10) | (g << 5) | (b << 0) | (1 << 11);
+                        *dst_ptr++ = (r << 10) | (g << 5) | (b << 0) | (1 << 15);
                      }
                      src_ptr = (UINT32*)((UINT8*)src_ptr + sp);
                      dst_ptr = (UINT16*)((UINT8*)dst_ptr + dp);
@@ -817,7 +859,7 @@ void dxgi_copy(
                         UINT8 src_val = *src_ptr++;
                         a = (src_val >> 0) & 255;
                         a = a >> 7;
-                        *dst_ptr++ = (0 << 10) | (0 << 5) | (0 << 0) | (a << 11);
+                        *dst_ptr++ = (0 << 10) | (0 << 5) | (0 << 0) | (a << 15);
                      }
                      src_ptr = (UINT8*)((UINT8*)src_ptr + sp);
                      dst_ptr = (UINT16*)((UINT8*)dst_ptr + dp);
@@ -1050,7 +1092,7 @@ void dxgi_copy(
                         UINT8 src_val = *src_ptr++;
                         r = (src_val >> 0) & 255;
                         r = r >> 3;
-                        *dst_ptr++ = (r << 10) | (0 << 5) | (0 << 0) | (1 << 11);
+                        *dst_ptr++ = (r << 10) | (0 << 5) | (0 << 0) | (1 << 15);
                      }
                      src_ptr = (UINT8*)((UINT8*)src_ptr + sp);
                      dst_ptr = (UINT16*)((UINT8*)dst_ptr + dp);
@@ -1172,17 +1214,7 @@ void dxgi_copy(
                   for (i = 0; i < height; i++)
                   {
                      for (j = 0; j < width; j++)
-                     {
-                        unsigned r = 0, g = 0, b = 0;
-                        UINT16 src_val = *src_ptr++;
-                        r = (src_val >> 11) & 31;
-                        r = (r << 3) | (r >> 2);
-                        g = (src_val >> 5) & 63;
-                        g = (g << 2) | (g >> 4);
-                        b = (src_val >> 0) & 31;
-                        b = (b << 3) | (b >> 2);
-                        *dst_ptr++ = (r << 16) | (g << 8) | (b << 0);
-                     }
+                        *dst_ptr++ = pixconv_rgb565_to_xrgb8888(*src_ptr++);
                      src_ptr = (UINT16*)((UINT8*)src_ptr + sp);
                      dst_ptr = (UINT32*)((UINT8*)dst_ptr + dp);
                   }
@@ -1275,7 +1307,7 @@ void dxgi_copy(
                         g = (src_val >> 5) & 63;
                         g = g >> 1;
                         b = (src_val >> 0) & 31;
-                        *dst_ptr++ = (r << 10) | (g << 5) | (b << 0) | (1 << 11);
+                        *dst_ptr++ = (r << 10) | (g << 5) | (b << 0) | (1 << 15);
                      }
                      src_ptr = (UINT16*)((UINT8*)src_ptr + sp);
                      dst_ptr = (UINT16*)((UINT8*)dst_ptr + dp);
@@ -1380,17 +1412,9 @@ void dxgi_copy(
                   {
                      for (j = 0; j < width; j++)
                      {
-                        unsigned r = 0, g = 0, b = 0, a = 0;
-                        UINT16 src_val = *src_ptr++;
-                        r = (src_val >> 10) & 31;
-                        r = (r << 3) | (r >> 2);
-                        g = (src_val >> 5) & 31;
-                        g = (g << 3) | (g >> 2);
-                        b = (src_val >> 0) & 31;
-                        b = (b << 3) | (b >> 2);
-                        a = (src_val >> 11) & 1;
-                        a = (a << 7) | (a >> 0);
-                        *dst_ptr++ = (r << 0) | (g << 8) | (b << 16) | (a << 24);
+                        UINT32 src_val = *src_ptr++;
+                        *dst_ptr++ = pixconv_0rgb1555_to_xbgr8888(src_val)
+                              | ((0u - (src_val >> 15)) & 0xff000000u);
                      }
                      src_ptr = (UINT16*)((UINT8*)src_ptr + sp);
                      dst_ptr = (UINT32*)((UINT8*)dst_ptr + dp);
@@ -1412,17 +1436,7 @@ void dxgi_copy(
                   for (i = 0; i < height; i++)
                   {
                      for (j = 0; j < width; j++)
-                     {
-                        unsigned r = 0, g = 0, b = 0;
-                        UINT16 src_val = *src_ptr++;
-                        r = (src_val >> 10) & 31;
-                        r = (r << 3) | (r >> 2);
-                        g = (src_val >> 5) & 31;
-                        g = (g << 3) | (g >> 2);
-                        b = (src_val >> 0) & 31;
-                        b = (b << 3) | (b >> 2);
-                        *dst_ptr++ = (r << 16) | (g << 8) | (b << 0);
-                     }
+                        *dst_ptr++ = pixconv_0rgb1555_to_xrgb8888(*src_ptr++);
                      src_ptr = (UINT16*)((UINT8*)src_ptr + sp);
                      dst_ptr = (UINT32*)((UINT8*)dst_ptr + dp);
                   }
@@ -1446,8 +1460,7 @@ void dxgi_copy(
                      {
                         unsigned a = 0;
                         UINT16 src_val = *src_ptr++;
-                        a = (src_val >> 11) & 1;
-                        a = (a << 7) | (a >> 0);
+                        a = ((src_val >> 15) & 1) * 255;
                         *dst_ptr++ = (a << 0);
                      }
                      src_ptr = (UINT16*)((UINT8*)src_ptr + sp);
@@ -1549,8 +1562,7 @@ void dxgi_copy(
                         g = g >> 1;
                         b = (src_val >> 0) & 31;
                         b = b >> 1;
-                        a = (src_val >> 11) & 1;
-                        a = (a << 3) | (a >> 0);
+                        a = ((src_val >> 15) & 1) * 15;
                         *dst_ptr++ = (r << 8) | (g << 4) | (b << 0) | (a << 12);
                      }
                      src_ptr = (UINT16*)((UINT8*)src_ptr + sp);
@@ -1574,17 +1586,9 @@ void dxgi_copy(
                   {
                      for (j = 0; j < width; j++)
                      {
-                        unsigned r = 0, g = 0, b = 0, a = 0;
-                        UINT16 src_val = *src_ptr++;
-                        r = (src_val >> 10) & 31;
-                        r = (r << 3) | (r >> 2);
-                        g = (src_val >> 5) & 31;
-                        g = (g << 3) | (g >> 2);
-                        b = (src_val >> 0) & 31;
-                        b = (b << 3) | (b >> 2);
-                        a = (src_val >> 11) & 1;
-                        a = (a << 7) | (a >> 0);
-                        *dst_ptr++ = (r << 16) | (g << 8) | (b << 0) | (a << 24);
+                        UINT32 src_val = *src_ptr++;
+                        *dst_ptr++ = pixconv_0rgb1555_to_xrgb8888(src_val)
+                              | ((0u - (src_val >> 15)) & 0xff000000u);
                      }
                      src_ptr = (UINT16*)((UINT8*)src_ptr + sp);
                      dst_ptr = (UINT32*)((UINT8*)dst_ptr + dp);
@@ -1615,8 +1619,7 @@ void dxgi_copy(
                         g = g >> 1;
                         b = (src_val >> 0) & 31;
                         b = b >> 1;
-                        a = (src_val >> 11) & 1;
-                        a = (a << 3) | (a >> 0);
+                        a = ((src_val >> 15) & 1) * 15;
                         *dst_ptr++ = (r << 4) | (g << 8) | (b << 12) | (a << 0);
                      }
                      src_ptr = (UINT16*)((UINT8*)src_ptr + sp);
@@ -1648,19 +1651,7 @@ void dxgi_copy(
                   for (i = 0; i < height; i++)
                   {
                      for (j = 0; j < width; j++)
-                     {
-                        unsigned r = 0, g = 0, b = 0, a = 0;
-                        UINT16 src_val = *src_ptr++;
-                        r = (src_val >> 8) & 15;
-                        r = (r << 4) | (r >> 0);
-                        g = (src_val >> 4) & 15;
-                        g = (g << 4) | (g >> 0);
-                        b = (src_val >> 0) & 15;
-                        b = (b << 4) | (b >> 0);
-                        a = (src_val >> 12) & 15;
-                        a = (a << 4) | (a >> 0);
-                        *dst_ptr++ = (r << 0) | (g << 8) | (b << 16) | (a << 24);
-                     }
+                        *dst_ptr++ = pixconv_argb4444_to_abgr8888(*src_ptr++);
                      src_ptr = (UINT16*)((UINT8*)src_ptr + sp);
                      dst_ptr = (UINT32*)((UINT8*)dst_ptr + dp);
                   }
@@ -1681,17 +1672,7 @@ void dxgi_copy(
                   for (i = 0; i < height; i++)
                   {
                      for (j = 0; j < width; j++)
-                     {
-                        unsigned r = 0, g = 0, b = 0;
-                        UINT16 src_val = *src_ptr++;
-                        r = (src_val >> 8) & 15;
-                        r = (r << 4) | (r >> 0);
-                        g = (src_val >> 4) & 15;
-                        g = (g << 4) | (g >> 0);
-                        b = (src_val >> 0) & 15;
-                        b = (b << 4) | (b >> 0);
-                        *dst_ptr++ = (r << 16) | (g << 8) | (b << 0);
-                     }
+                        *dst_ptr++ = pixconv_argb4444_to_argb8888(*src_ptr++ & 0x0fff);
                      src_ptr = (UINT16*)((UINT8*)src_ptr + sp);
                      dst_ptr = (UINT32*)((UINT8*)dst_ptr + dp);
                   }
@@ -1808,7 +1789,7 @@ void dxgi_copy(
                         b = (b << 1) | (b >> 3);
                         a = (src_val >> 12) & 15;
                         a = a >> 3;
-                        *dst_ptr++ = (r << 10) | (g << 5) | (b << 0) | (a << 11);
+                        *dst_ptr++ = (r << 10) | (g << 5) | (b << 0) | (a << 15);
                      }
                      src_ptr = (UINT16*)((UINT8*)src_ptr + sp);
                      dst_ptr = (UINT16*)((UINT8*)dst_ptr + dp);
@@ -1844,19 +1825,7 @@ void dxgi_copy(
                   for (i = 0; i < height; i++)
                   {
                      for (j = 0; j < width; j++)
-                     {
-                        unsigned r = 0, g = 0, b = 0, a = 0;
-                        UINT16 src_val = *src_ptr++;
-                        r = (src_val >> 8) & 15;
-                        r = (r << 4) | (r >> 0);
-                        g = (src_val >> 4) & 15;
-                        g = (g << 4) | (g >> 0);
-                        b = (src_val >> 0) & 15;
-                        b = (b << 4) | (b >> 0);
-                        a = (src_val >> 12) & 15;
-                        a = (a << 4) | (a >> 0);
-                        *dst_ptr++ = (r << 16) | (g << 8) | (b << 0) | (a << 24);
-                     }
+                        *dst_ptr++ = pixconv_argb4444_to_argb8888(*src_ptr++);
                      src_ptr = (UINT16*)((UINT8*)src_ptr + sp);
                      dst_ptr = (UINT32*)((UINT8*)dst_ptr + dp);
                   }
@@ -2052,7 +2021,7 @@ void dxgi_copy(
                         b = b >> 3;
                         a = (src_val >> 24) & 255;
                         a = a >> 7;
-                        *dst_ptr++ = (r << 10) | (g << 5) | (b << 0) | (a << 11);
+                        *dst_ptr++ = (r << 10) | (g << 5) | (b << 0) | (a << 15);
                      }
                      src_ptr = (UINT32*)((UINT8*)src_ptr + sp);
                      dst_ptr = (UINT16*)((UINT8*)dst_ptr + dp);
@@ -2323,7 +2292,7 @@ void dxgi_copy(
                         b = (b << 1) | (b >> 3);
                         a = (src_val >> 0) & 15;
                         a = a >> 3;
-                        *dst_ptr++ = (r << 10) | (g << 5) | (b << 0) | (a << 11);
+                        *dst_ptr++ = (r << 10) | (g << 5) | (b << 0) | (a << 15);
                      }
                      src_ptr = (UINT16*)((UINT8*)src_ptr + sp);
                      dst_ptr = (UINT16*)((UINT8*)dst_ptr + dp);
@@ -2412,6 +2381,21 @@ void dxgi_copy(
          }
          break;
       }
+
+      case DXGI_FORMAT_R16G16B16A16_FLOAT:
+         /* RGBA half floats, which only ever go to the same format. */
+         if ((unsigned)dst_format == DXGI_FORMAT_R16G16B16A16_FLOAT)
+         {
+            const UINT8* in  = (const UINT8*)src_data;
+            UINT8*       out = (UINT8*)dst_data;
+            for (i = 0; i < height; i++)
+            {
+               memcpy(out, in, (size_t)width * 8);
+               in  += src_pitch ? src_pitch : width * 8;
+               out += dst_pitch ? dst_pitch : width * 8;
+            }
+         }
+         break;
 
       case DXGI_FORMAT_R10G10B10A2_UNORM:
       {
@@ -2534,6 +2518,38 @@ DXGI_FORMAT glslang_format_to_dxgi(glslang_format fmt)
    return DXGI_FORMAT_UNKNOWN;
 }
 
+bool dxgi_chain_flips_fullscreen(DXGISwapChain swap_chain)
+{
+   UINT support        = 0;
+   DXGIOutput output   = NULL;
+   DXGIOutput6 output6 = NULL;
+   if (     !swap_chain
+         || FAILED(DXGIGetContainingOutput(swap_chain, &output))
+         || !output)
+      return false;
+#ifdef __cplusplus
+   if (SUCCEEDED(output->QueryInterface(
+               libretro_IID_IDXGIOutput6, (void**)&output6)))
+   {
+      if (FAILED(output6->CheckHardwareCompositionSupport(&support)))
+         support = 0;
+      output6->Release();
+   }
+   output->Release();
+#else
+   if (SUCCEEDED(output->lpVtbl->QueryInterface(output,
+               &libretro_IID_IDXGIOutput6, (void**)&output6)))
+   {
+      if (FAILED(output6->lpVtbl->CheckHardwareCompositionSupport(
+                  output6, &support)))
+         support = 0;
+      Release(output6);
+   }
+   Release(output);
+#endif
+   return (support & DXGI_HARDWARE_COMPOSITION_SUPPORT_FLAG_FULLSCREEN) != 0;
+}
+
 #ifdef HAVE_DXGI_HDR
 typedef struct display_chromaticities
 {
@@ -2595,6 +2611,16 @@ bool dxgi_check_display_hdr_support(DXGIFactory1 factory, HWND hwnd)
    UINT adapter_idx          = 0;
    bool supported            = false;
    float best_intersect_area = -1;
+
+#ifndef __WINRT__
+   /* RETROARCH_DXGI_HDR=1 takes the display as HDR-capable, so the HDR
+    * path can be drawn and checked where no output reports it (Wine) */
+   {
+      const char *want = getenv("RETROARCH_DXGI_HDR");
+      if (want && want[0] == '1')
+         return true;
+   }
+#endif
 
 #ifdef __WINRT__
 #ifdef __cplusplus
@@ -2767,12 +2793,27 @@ bool dxgi_check_display_hdr_support(DXGIFactory1 factory, HWND hwnd)
       {
          supported = (desc1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
 
+         /* The panel's peak as Windows reports it; this check runs on
+          * frame paths, so it is told only when it changes */
+         if (supported && desc1.MaxLuminance > 0.0f)
+         {
+            static unsigned dxgi_last_peak = 0;
+            unsigned peak = (unsigned)(desc1.MaxLuminance + 0.5f);
+            if (peak != dxgi_last_peak)
+            {
+               dxgi_last_peak = peak;
+               video_driver_set_display_peak_nits(desc1.MaxLuminance);
+               RARCH_LOG("[DXGI] Display peak luminance: %u nits (from Windows).\n", peak);
+            }
+         }
+
 	 /* When Windows reports HDR support (PQ/ST.2084),
 	  * scRGB (R16G16B16A16_FLOAT + G10_NONE_P709) is
 	  * always available — the Windows HDR compositor
 	  * guarantees both paths. */
          if (supported)
          {
+            video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_HDR);
             video_driver_modify_disp_flags(
                   VIDEO_FLAG_HDR_SUPPORT
                 | VIDEO_FLAG_HDR10_SUPPORT
@@ -2780,9 +2821,7 @@ bool dxgi_check_display_hdr_support(DXGIFactory1 factory, HWND hwnd)
          }
          else
          {
-            settings_t*    settings           = config_get_ptr();
-            settings->flags                  |= SETTINGS_FLG_MODIFIED;
-            settings->uints.video_hdr_mode    = 0;
+            video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_SDR);
             video_driver_modify_disp_flags(0, VIDEO_FLAG_HDR_SUPPORT | VIDEO_FLAG_HDR10_SUPPORT | VIDEO_FLAG_SCRGB_SUPPORT);
          }
       }
@@ -2810,11 +2849,82 @@ bool dxgi_check_display_hdr_support(DXGIFactory1 factory, HWND hwnd)
    return supported;
 }
 
+/* Whether the output @chain_handle presents to is in HDR, with its
+ * peak in *@peak_nits (0 where it reports none). Nothing else is read or
+ * changed: a screen window asks this of its own swapchain. */
+bool dxgi_swapchain_output_hdr(DXGISwapChain chain_handle, float *peak_nits)
+{
+   DXGIOutput output   = NULL;
+   DXGIOutput6 output6 = NULL;
+   bool hdr            = false;
+   *peak_nits          = 0.0f;
+#ifndef __WINRT__
+   /* As dxgi_check_display_hdr_support() takes it */
+   {
+      const char *want = getenv("RETROARCH_DXGI_HDR");
+      if (want && want[0] == '1')
+         return true;
+   }
+#endif
+   if (!chain_handle)
+      return false;
+#ifdef __cplusplus
+   if (FAILED(chain_handle->GetContainingOutput(&output)) || !output)
+      return false;
+   if (SUCCEEDED(output->QueryInterface(libretro_IID_IDXGIOutput6,
+               (void**)&output6)))
+   {
+      DXGI_OUTPUT_DESC1 desc1;
+      if (SUCCEEDED(output6->GetDesc1(&desc1)))
+      {
+         hdr        = desc1.ColorSpace
+            == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+         *peak_nits = hdr ? desc1.MaxLuminance : 0.0f;
+      }
+      output6->Release();
+   }
+   output->Release();
+#else
+   if (     FAILED(chain_handle->lpVtbl->GetContainingOutput(chain_handle,
+               &output))
+         || !output)
+      return false;
+   if (SUCCEEDED(output->lpVtbl->QueryInterface(output,
+               &libretro_IID_IDXGIOutput6, (void**)&output6)))
+   {
+      DXGI_OUTPUT_DESC1 desc1;
+      if (SUCCEEDED(output6->lpVtbl->GetDesc1(output6, &desc1)))
+      {
+         hdr        = desc1.ColorSpace
+            == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+         *peak_nits = hdr ? desc1.MaxLuminance : 0.0f;
+      }
+      Release(output6);
+   }
+   Release(output);
+#endif
+   return hdr;
+}
+
+/* Whether @chain_handle can be given a colour space (IDXGISwapChain3) */
+bool dxgi_swapchain_has_color_space(DXGISwapChain chain_handle)
+{
+   return chain_handle
+      && dxgi_swapchain_implements(chain_handle,
+            &libretro_IID_IDXGISwapChain3);
+}
+
 void dxgi_swapchain_color_space(
       DXGISwapChain chain_handle,
       DXGI_COLOR_SPACE_TYPE *chain_color_space,
       DXGI_COLOR_SPACE_TYPE color_space)
 {
+   /* CheckColorSpaceSupport and SetColorSpace1 are IDXGISwapChain3's.
+    * A swapchain without them is on a runtime with no colour space
+    * to select: it presents what it always did. */
+   if (!chain_handle
+         || !dxgi_swapchain_implements(chain_handle, &libretro_IID_IDXGISwapChain3))
+      return;
    if (*chain_color_space != color_space)
    {
       UINT color_space_support = 0;
@@ -2849,6 +2959,21 @@ void dxgi_swapchain_color_space(
          *chain_color_space = color_space;
       }
    }
+   video_driver_set_hdr_output_mode(
+         *chain_color_space == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+         ? 1 : (*chain_color_space == DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
+         ? 2 : 0));
+}
+
+void dxgi_hdr_outcome_publish(bool hdr_on, DXGI_COLOR_SPACE_TYPE wanted,
+      DXGI_COLOR_SPACE_TYPE made, unsigned asked)
+{
+   unsigned made_mode =
+        (made == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020) ? 1
+      : (made == DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709)    ? 2 : 0;
+   video_driver_set_hdr_main_outcome(video_hdr_outcome_table(made_mode,
+         asked, 1, 2, video_hdr_outcome_why(hdr_on && made == wanted,
+            video_driver_hdr_display())));
 }
 
 void dxgi_set_hdr_metadata(
@@ -2859,11 +2984,10 @@ void dxgi_set_hdr_metadata(
       float                         max_output_nits,
       float                         min_output_nits,
       float                         max_cll,
-      float                         max_fall
+      float                         max_fall,
+      float                         display_peak
 )
 {
-   /* TODO/FIXME - static globals - not thread-safe */
-   static DXGI_HDR_METADATA_HDR10 g_hdr10_meta_data = {0};
    static const display_chromaticities_t
       display_chromaticity_list[]                   =
    {
@@ -2873,8 +2997,21 @@ void dxgi_set_hdr_metadata(
    const display_chromaticities_t* chroma           = NULL;
    DXGI_HDR_METADATA_HDR10 hdr10_meta_data          = {0};
    int selected_chroma                              = 0;
+   /* The driver's fixed values unless Use Display Peak supplies the
+    * display's (@display_peak, 0 when it does not) */
+   if (display_peak > 0.0f)
+   {
+      max_output_nits = display_peak;
+      max_cll         = display_peak;
+      if (max_fall > display_peak)
+         max_fall     = display_peak;
+   }
 
    if (!handle)
+      return;
+   /* SetHDRMetaData is IDXGISwapChain4's; a swapchain without it has
+    * no HDR metadata to set or to clear. */
+   if (!dxgi_swapchain_implements(handle, &libretro_IID_IDXGISwapChain4))
       return;
 
    /* Clear the hdr meta data if the monitor does not support HDR */
@@ -2942,27 +3079,16 @@ void dxgi_set_hdr_metadata(
    hdr10_meta_data.MaxFrameAverageLightLevel    =
       (UINT16)(max_fall);
 
-   if (memcmp(g_hdr10_meta_data.RedPrimary,   hdr10_meta_data.RedPrimary,   sizeof(hdr10_meta_data.RedPrimary))   ||
-       memcmp(g_hdr10_meta_data.GreenPrimary, hdr10_meta_data.GreenPrimary, sizeof(hdr10_meta_data.GreenPrimary)) ||
-       memcmp(g_hdr10_meta_data.BluePrimary,  hdr10_meta_data.BluePrimary,  sizeof(hdr10_meta_data.BluePrimary))  ||
-       memcmp(g_hdr10_meta_data.WhitePoint,   hdr10_meta_data.WhitePoint,   sizeof(hdr10_meta_data.WhitePoint))   ||
-       g_hdr10_meta_data.MaxContentLightLevel       != hdr10_meta_data.MaxContentLightLevel  ||
-       g_hdr10_meta_data.MaxMasteringLuminance      != hdr10_meta_data.MaxMasteringLuminance ||
-       g_hdr10_meta_data.MinMasteringLuminance      != hdr10_meta_data.MinMasteringLuminance ||
-       g_hdr10_meta_data.MaxFrameAverageLightLevel  != hdr10_meta_data.MaxFrameAverageLightLevel)
-   {
 #ifdef __cplusplus
-      if (FAILED(handle->SetHDRMetaData(
-                  DXGI_HDR_METADATA_TYPE_HDR10, sizeof(DXGI_HDR_METADATA_HDR10), &hdr10_meta_data)))
+   if (FAILED(handle->SetHDRMetaData(
+               DXGI_HDR_METADATA_TYPE_HDR10, sizeof(DXGI_HDR_METADATA_HDR10), &hdr10_meta_data)))
 #else
-      if (FAILED(handle->lpVtbl->SetHDRMetaData(handle,
-                  DXGI_HDR_METADATA_TYPE_HDR10, sizeof(DXGI_HDR_METADATA_HDR10), &hdr10_meta_data)))
+   if (FAILED(handle->lpVtbl->SetHDRMetaData(handle,
+               DXGI_HDR_METADATA_TYPE_HDR10, sizeof(DXGI_HDR_METADATA_HDR10), &hdr10_meta_data)))
 #endif
-      {
-         RARCH_ERR("[DXGI] Failed to set HDR meta data for HDR10.\n");
-         return;
-      }
-      g_hdr10_meta_data = hdr10_meta_data;
+   {
+      RARCH_ERR("[DXGI] Failed to set HDR meta data for HDR10.\n");
+      return;
    }
 }
 
@@ -2982,45 +3108,7 @@ void dxgi_set_hdr_metadata(
 #include <math.h>
 #include <stdint.h>
 #include <formats/rpng.h>
-
-/* IEEE 754 binary16 -> binary32.  Used to decode FP16 scRGB samples. */
-static INLINE float dxgi_half_to_float(uint16_t h)
-{
-   uint32_t sign = (uint32_t)(h >> 15) & 0x1u;
-   uint32_t exp  = (uint32_t)(h >> 10) & 0x1Fu;
-   uint32_t mant = (uint32_t) h        & 0x3FFu;
-   uint32_t f;
-   union { uint32_t u; float f; } u;
-
-   if (exp == 0)
-   {
-      if (mant == 0)
-         f = sign << 31;                     /* signed zero */
-      else
-      {
-         /* Subnormal: normalize. */
-         while (!(mant & 0x400u))
-         {
-            mant <<= 1;
-            exp   -= 1;     /* exp starts at 0, goes negative */
-         }
-         exp  += 1;
-         mant &= ~0x400u;
-         f     = (sign << 31) | ((exp + 127 - 15) << 23) | (mant << 13);
-      }
-   }
-   else if (exp == 0x1F)
-   {
-      /* Inf / NaN: propagate to float32 Inf/NaN with the same mantissa
-       * low bits (clamped away later, so exact bit-pattern doesn't matter). */
-      f = (sign << 31) | (0xFFu << 23) | (mant << 13);
-   }
-   else
-      f = (sign << 31) | ((exp + 127 - 15) << 23) | (mant << 13);
-
-   u.u = f;
-   return u.f;
-}
+#include <math/float16.h>
 
 /* ST.2084 (PQ) EOTF.  Input is the non-linear PQ code value in [0,1];
  * output is linear light normalized so 1.0 == 10000 nits. */
@@ -3182,9 +3270,9 @@ bool dxgi_hdr_readback_to_bgr24(
          const uint16_t* src = (const uint16_t*)src_row + src_x * 4;
          for (x = 0; x < width; x++)
          {
-            float r = dxgi_half_to_float(src[4 * x + 0]) * inv_scale;
-            float g = dxgi_half_to_float(src[4 * x + 1]) * inv_scale;
-            float b = dxgi_half_to_float(src[4 * x + 2]) * inv_scale;
+            float r = retro_half_to_float(src[4 * x + 0]) * inv_scale;
+            float g = retro_half_to_float(src[4 * x + 1]) * inv_scale;
+            float b = retro_half_to_float(src[4 * x + 2]) * inv_scale;
             /* scRGB carries legal negative values for out-of-gamut
              * colours; clamping in LinearToSRGB handles them. */
             dst[3 * x + 0] = dxgi_float_to_unorm8(dxgi_linear_to_srgb(b));
@@ -3281,9 +3369,9 @@ bool dxgi_hdr_readback_to_rgb16(
              * scale to absolute nits, PQ-encode into 16 bit.  Extended
              * range (negatives, >10000 nits) clamps -- unavoidable for
              * a UNORM PNG. */
-            float r = dxgi_half_to_float(src[x * 4 + 0]);
-            float g = dxgi_half_to_float(src[x * 4 + 1]);
-            float b = dxgi_half_to_float(src[x * 4 + 2]);
+            float r = retro_half_to_float(src[x * 4 + 0]);
+            float g = retro_half_to_float(src[x * 4 + 1]);
+            float b = retro_half_to_float(src[x * 4 + 2]);
             float lvl;
             float nr = r * (80.0f / 10000.0f);
             float ng = g * (80.0f / 10000.0f);
@@ -3327,10 +3415,10 @@ void dxgi_hdr_meta_fill(
    meta->matrix_coefficients   = 0;  /* RGB (must be 0 for PNG) */
    meta->video_full_range_flag = 1;
 
-   meta->max_cll  = max_cll;
-   meta->max_fall = max_fall;
+   meta->max_cll               = max_cll;
+   meta->max_fall              = max_fall;
 
-   meta->write_mdcv = 1;
+   meta->write_mdcv            = 1;
    if (is_scrgb)
    {
       /* Rec.709 primaries. */

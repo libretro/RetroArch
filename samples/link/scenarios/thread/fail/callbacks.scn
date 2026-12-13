@@ -1,0 +1,10 @@
+# Console 0's worker calls audio_sample_batch and input_state itself from
+# frame 5: the harness answers neither and fails the run.
+# error: audio_sample_batch from another thread
+console 0 core=test
+console 1 core=test
+option 0 link_test_thread callbacks
+option 0 link_test_bad_frame 5
+option 1 link_test_thread on
+0 cable 0:0 1:0
+10 end

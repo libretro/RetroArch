@@ -50,7 +50,7 @@
  * shapes), merge mode with spatial, temporal (TMVP) and combined
  * bi-predictive candidates, AMVP with POC-distance scaling, luma
  * quarter-pel 8-tap and chroma eighth-pel 4-tap interpolation,
- * weighted uni- and bi-prediction, the short-term reference picture
+ * weighted uni- and bi-prediction, short- and long-term reference picture
  * set machinery (8.3.2, including inter-RPS-predicted sets stored in
  * the SPS), reference list construction with list modification, a
  * decoded picture buffer with sps_max_num_reorder_pics output
@@ -89,7 +89,7 @@
  * transform-skip carve-out in 8.6.3 only applies to the
  * range-extension sizes.
  *
- * What it does not implement: long-term reference pictures, 4:2:2,
+ * What it does not implement: 4:2:2,
  * 4:4:4 and monochrome, bit depths above 10, tiles, dependent slice
  * segments, PCM, transquant bypass, constrained intra prediction,
  * and encoding.  Out-of-scope streams are refused at the
@@ -121,8 +121,22 @@
 #include <stddef.h>
 
 #include <compat/intrinsics.h>
+#include <retro_atomic.h>
+#ifdef HAVE_THREADS
+#include <rthreads/rthreads.h>
+#include <rthreads/retro_eventcount.h>
+#include <rthreads/tpool.h>
+#endif
+#ifdef HAVE_THREADS
+static retro_eventcount_t rh265_rows_ec;
+static int rh265_rows_ec_ok;
+#endif
+
+
+/* CTB rows decoded side by side at most. */
 
 #include <formats/rh265.h>
+#include <formats/rh265_hw.h>
 
 #if defined(_MSC_VER)
 #define RH265_INLINE __forceinline
@@ -146,14 +160,44 @@ typedef struct
    const uint8_t *buf;
    size_t size;
    size_t bitpos;
+   size_t bytepos;
+   int malformed;
+   int escaped, zeros;
+   uint8_t current;
 } rh265_bits;
 
 static void rh265_bits_init(rh265_bits *b, const uint8_t *buf, size_t size)
-{ b->buf = buf; b->size = size; b->bitpos = 0; }
+{
+   b->buf = buf; b->size = size; b->bitpos = 0; b->bytepos = 0;
+   b->malformed = 0; b->escaped = 0; b->zeros = 0; b->current = 0;
+}
 
 static uint32_t rh265_u1(rh265_bits *b)
 {
    uint32_t v;
+   if (b->escaped)
+   {
+      if (!(b->bitpos & 7))
+      {
+         if (b->bytepos >= b->size) goto missing;
+         b->current = b->buf[b->bytepos++];
+         if (b->zeros == 2 && b->current <= 3)
+         {
+            if (b->current != 3 || b->bytepos >= b->size
+                  || b->buf[b->bytepos] > 3) goto missing;
+            b->current = b->buf[b->bytepos++];
+            b->zeros = 0;
+         }
+         b->zeros = b->current ? 0 : b->zeros + 1;
+      }
+      v = (uint32_t)(b->current >> (7 - (b->bitpos & 7))) & 1u;
+      b->bitpos++;
+      return v;
+missing:
+      b->malformed = 1;
+      b->bitpos++;
+      return 0;
+   }
    if (b->bitpos >= b->size * 8) { b->bitpos++; return 0; }
    v = (uint32_t)(b->buf[b->bitpos >> 3] >> (7 - (b->bitpos & 7))) & 1u;
    b->bitpos++;
@@ -167,11 +211,35 @@ static uint32_t rh265_un(rh265_bits *b, int n)
    return v;
 }
 
+/* No ue(v) field used for reconstruction goes past 2^25 - 2 - the largest
+ * are picture sizes and cropping, which stop at 16888 - so a longer
+ * code marks the unit malformed (and reads as 0). That keeps every
+ * value well inside int, and the sums the parsers make of them from
+ * overflowing. Metadata allowing 2^32 - 2 uses rh265_ue32(). */
+#define RH265_UE_MAX_LZ 24
+
 static uint32_t rh265_ue(rh265_bits *b)
 {
    int lz = 0;
+   while (lz <= RH265_UE_MAX_LZ && !rh265_u1(b)) lz++;
+   if (lz > RH265_UE_MAX_LZ)
+   {
+      b->malformed = 1;
+      return 0;
+   }
+   if (!lz) return 0;
+   return (uint32_t)((1u << lz) - 1u + rh265_un(b, lz));
+}
+
+static uint32_t rh265_ue32(rh265_bits *b)
+{
+   int lz = 0;
    while (lz < 32 && !rh265_u1(b)) lz++;
-   if (lz >= 32) return 0xffffffffu;
+   if (lz >= 32)
+   {
+      b->malformed = 1;
+      return 0;
+   }
    if (!lz) return 0;
    return (uint32_t)((1u << lz) - 1u + rh265_un(b, lz));
 }
@@ -184,7 +252,7 @@ static int32_t rh265_se(rh265_bits *b)
 }
 
 static int rh265_bits_overrun(const rh265_bits *b)
-{ return b->bitpos > b->size * 8; }
+{ return b->malformed || b->bitpos > b->size * 8; }
 
 
 
@@ -226,7 +294,7 @@ static int rh265_bits_overrun(const rh265_bits *b)
 #define RH265_MAX_PPS       64
 #define RH265_MAX_ST_RPS    65
 /* one substream per CTB row: 16888 / 16 rows at the smallest CTB */
-#define RH265_MAX_ENTRY_POINTS 1056
+#define RH265_MAX_ENTRY_POINTS RH265_SLICE_ENTRY_POINTS_MAX
 #define RH265_MAX_REFS      16
 #define RH265_MAX_TB        32   /* MaxTbSizeY */
 
@@ -277,6 +345,8 @@ typedef struct
    int pcm_enabled;
    int num_st_rps;
    rh265_st_rps st_rps[RH265_MAX_ST_RPS];
+   rh265_video_color_t color;
+   rh265_sequence_info_t sequence;
    int long_term_ref_pics_present;
    int num_long_term_ref_pics;
    int lt_ref_poc_lsb[32];
@@ -289,6 +359,10 @@ typedef struct
    /* derived */
    int ctb_w, ctb_h;                    /* PicWidthInCtbsY, PicHeightInCtbsY */
    int pic_size_ctbs;
+   /* sps_max_sub_layers_minus1: a sub-layer non-reference picture is
+    * droppable only in the highest sub-layer, where nothing above it
+    * can reference it. */
+   int max_sub_layers_minus1;
 } rh265_sps;
 
 typedef struct
@@ -465,17 +539,19 @@ static int rh265_parse_scaling_list_data(rh265_bits *b, rh265_scaling *sl)
    return rh265_bits_overrun(b) ? -1 : 0;
 }
 
-/* profile_tier_level: fixed layout; nothing in it is needed to decode,
- * so parse it for its exact size only (7.3.3). */
-static void rh265_skip_ptl(rh265_bits *b, int max_sub_layers_minus1)
+static void rh265_parse_ptl(rh265_bits *b, int max_sub_layers_minus1,
+      rh265_sequence_info_t *out)
 {
    int i;
    int sub_layer_profile_present[7];
    int sub_layer_level_present[7];
-   rh265_un(b, 8);                       /* profile space/tier/idc */
-   rh265_un(b, 32);                      /* compatibility flags */
-   rh265_un(b, 32); rh265_un(b, 16);     /* progressive..reserved 44 bits */
-   rh265_un(b, 8);                       /* general_level_idc */
+   out->profile_space = rh265_un(b, 2);
+   out->tier_flag = rh265_u1(b);
+   out->profile_idc = rh265_un(b, 5);
+   out->profile_compatibility_flags = rh265_un(b, 32);
+   out->constraint_flags_hi = rh265_un(b, 32);
+   out->constraint_flags_lo = rh265_un(b, 16);
+   out->level_idc = rh265_un(b, 8);
    for (i = 0; i < max_sub_layers_minus1; i++)
    {
       sub_layer_profile_present[i] = (int)rh265_u1(b);
@@ -496,11 +572,58 @@ static void rh265_skip_ptl(rh265_bits *b, int max_sub_layers_minus1)
    }
 }
 
+static int rh265_parse_vps(const uint8_t *rbsp, size_t size,
+      rh265_vps_info_t *out)
+{
+   rh265_bits b;
+   rh265_sequence_info_t *s = &out->sequence;
+   unsigned i, first, layers;
+   memset(out, 0, sizeof(*out));
+   rh265_bits_init(&b, rbsp, size);
+   b.escaped = 1;
+   s->vps_id = rh265_un(&b, 4);
+   if (rh265_un(&b, 2) != 3 || rh265_un(&b, 6)) return -1;
+   layers = rh265_un(&b, 3);
+   if (layers > 6) return -1;
+   s->max_sub_layers_minus1 = layers;
+   s->temporal_id_nesting = rh265_u1(&b);
+   if (rh265_un(&b, 16) != 65535) return -1;
+   rh265_parse_ptl(&b, (int)layers, s);
+   first = rh265_u1(&b) ? 0 : layers;
+   for (i = first; i <= layers; i++)
+   {
+      unsigned buffering = rh265_ue(&b), reorder = rh265_ue(&b);
+      if (buffering > 15 || reorder > buffering) return -1;
+      s->max_dec_pic_buffering[i] = buffering + 1;
+      s->max_num_reorder_pics[i] = reorder;
+      s->max_latency_increase_plus1[i] = rh265_ue32(&b);
+   }
+   for (i = 0; i < first; i++)
+   {
+      s->max_dec_pic_buffering[i] = s->max_dec_pic_buffering[first];
+      s->max_num_reorder_pics[i] = s->max_num_reorder_pics[first];
+      s->max_latency_increase_plus1[i] = s->max_latency_increase_plus1[first];
+   }
+   if (rh265_un(&b, 6) || rh265_ue(&b)) return -1;
+   out->timing_present = rh265_u1(&b);
+   if (out->timing_present)
+   {
+      out->num_units_in_tick = rh265_un(&b, 32);
+      out->time_scale = rh265_un(&b, 32);
+      out->poc_proportional = rh265_u1(&b);
+      if (out->poc_proportional)
+         out->num_ticks_poc_diff_one_minus1 = rh265_ue32(&b);
+      if (!out->num_units_in_tick || !out->time_scale || rh265_ue(&b)) return -1;
+   }
+   if (rh265_u1(&b)) return -1; /* VPS extension */
+   return rh265_bits_overrun(&b) ? -1 : 0;
+}
+
 
 /* st_ref_pic_set (7.3.7), resolving inter-RPS prediction against the
  * previously parsed sets so every set is stored in explicit form. */
 static int rh265_parse_st_rps(rh265_bits *b, const rh265_sps *s, int idx,
-      rh265_st_rps *rps, int is_slice_header)
+      rh265_st_rps *rps, int is_slice_header, int *predictor)
 {
    int inter_pred = 0;
    if (idx > 0)
@@ -508,18 +631,26 @@ static int rh265_parse_st_rps(rh265_bits *b, const rh265_sps *s, int idx,
    if (inter_pred)
    {
       const rh265_st_rps *ref;
-      int delta_idx = 1, delta_rps_sign, abs_delta_rps_minus1, delta_rps;
+      unsigned delta_idx = 1, abs_delta_rps_minus1;
+      int delta_rps_sign;
+      int64_t delta_rps;
       int num_delta_pocs;
-      int32_t s0[RH265_MAX_REFS], s1[RH265_MAX_REFS];
-      uint8_t u0[RH265_MAX_REFS], u1[RH265_MAX_REFS];
+      int32_t s0[RH265_MAX_REFS] = {0}, s1[RH265_MAX_REFS] = {0};
+      uint8_t u0[RH265_MAX_REFS] = {0}, u1[RH265_MAX_REFS] = {0};
       int n0 = 0, n1 = 0;
       if (is_slice_header)
-         delta_idx = (int)rh265_ue(b) + 1;
-      if (delta_idx > idx) return -1;
+      {
+         unsigned delta_idx_minus1 = rh265_ue(b);
+         if (delta_idx_minus1 >= (unsigned)idx) return -1;
+         delta_idx = delta_idx_minus1 + 1;
+      }
+      if (delta_idx > (unsigned)idx) return -1;
+      if (predictor) *predictor = idx - delta_idx;
       ref = &s->st_rps[idx - delta_idx];
       delta_rps_sign       = (int)rh265_u1(b);
-      abs_delta_rps_minus1 = (int)rh265_ue(b);
-      delta_rps = (1 - 2 * delta_rps_sign) * (abs_delta_rps_minus1 + 1);
+      abs_delta_rps_minus1 = rh265_ue(b);
+      delta_rps = (1 - 2 * delta_rps_sign) * ((int64_t)abs_delta_rps_minus1 + 1);
+      if (rh265_bits_overrun(b) || delta_rps < INT32_MIN || delta_rps > INT32_MAX) return -1;
       num_delta_pocs = ref->num_negative + ref->num_positive;
       if (num_delta_pocs > RH265_MAX_REFS * 2) return -1;
       /* 7.4.8: build the new set from used_by_curr/use_delta flags */
@@ -536,40 +667,40 @@ static int rh265_parse_st_rps(rh265_bits *b, const rh265_sps *s, int idx,
           * then ref negative (spec 7.4.8 derivation) */
          for (k = ref->num_positive - 1; k >= 0; k--)
          {
-            int32_t d = ref->delta_poc_s1[k] + delta_rps;
+            int64_t d = (int64_t)ref->delta_poc_s1[k] + delta_rps;
             int ri = ref->num_negative + k;
             if (d < 0 && use[ri])
-            { if (n0 >= RH265_MAX_REFS) return -1;
-              s0[n0] = d; u0[n0] = (uint8_t)used_by[ri]; n0++; }
+            { if (n0 >= RH265_MAX_REFS || d < INT32_MIN) return -1;
+              s0[n0] = (int32_t)d; u0[n0] = (uint8_t)used_by[ri]; n0++; }
          }
          if (delta_rps < 0 && use[num_delta_pocs])
          { if (n0 >= RH265_MAX_REFS) return -1;
-           s0[n0] = delta_rps; u0[n0] = (uint8_t)used_by[num_delta_pocs]; n0++; }
+           s0[n0] = (int32_t)delta_rps; u0[n0] = (uint8_t)used_by[num_delta_pocs]; n0++; }
          for (k = 0; k < ref->num_negative; k++)
          {
-            int32_t d = ref->delta_poc_s0[k] + delta_rps;
+            int64_t d = (int64_t)ref->delta_poc_s0[k] + delta_rps;
             if (d < 0 && use[k])
-            { if (n0 >= RH265_MAX_REFS) return -1;
-              s0[n0] = d; u0[n0] = (uint8_t)used_by[k]; n0++; }
+            { if (n0 >= RH265_MAX_REFS || d < INT32_MIN) return -1;
+              s0[n0] = (int32_t)d; u0[n0] = (uint8_t)used_by[k]; n0++; }
          }
          /* positive half */
          for (k = ref->num_negative - 1; k >= 0; k--)
          {
-            int32_t d = ref->delta_poc_s0[k] + delta_rps;
+            int64_t d = (int64_t)ref->delta_poc_s0[k] + delta_rps;
             if (d > 0 && use[k])
-            { if (n1 >= RH265_MAX_REFS) return -1;
-              s1[n1] = d; u1[n1] = (uint8_t)used_by[k]; n1++; }
+            { if (n1 >= RH265_MAX_REFS || d > INT32_MAX) return -1;
+              s1[n1] = (int32_t)d; u1[n1] = (uint8_t)used_by[k]; n1++; }
          }
          if (delta_rps > 0 && use[num_delta_pocs])
          { if (n1 >= RH265_MAX_REFS) return -1;
-           s1[n1] = delta_rps; u1[n1] = (uint8_t)used_by[num_delta_pocs]; n1++; }
+           s1[n1] = (int32_t)delta_rps; u1[n1] = (uint8_t)used_by[num_delta_pocs]; n1++; }
          for (k = 0; k < ref->num_positive; k++)
          {
-            int32_t d = ref->delta_poc_s1[k] + delta_rps;
+            int64_t d = (int64_t)ref->delta_poc_s1[k] + delta_rps;
             int ri = ref->num_negative + k;
             if (d > 0 && use[ri])
-            { if (n1 >= RH265_MAX_REFS) return -1;
-              s1[n1] = d; u1[n1] = (uint8_t)used_by[ri]; n1++; }
+            { if (n1 >= RH265_MAX_REFS || d > INT32_MAX) return -1;
+              s1[n1] = (int32_t)d; u1[n1] = (uint8_t)used_by[ri]; n1++; }
          }
       }
       memcpy(rps->delta_poc_s0, s0, sizeof(s0));
@@ -581,25 +712,27 @@ static int rh265_parse_st_rps(rh265_bits *b, const rh265_sps *s, int idx,
    }
    else
    {
-      int num_neg = (int)rh265_ue(b);
-      int num_pos = (int)rh265_ue(b);
-      int i;
-      int32_t prev;
-      if (num_neg > RH265_MAX_REFS || num_pos > RH265_MAX_REFS) return -1;
+      unsigned num_neg = rh265_ue(b);
+      unsigned num_pos = rh265_ue(b);
+      unsigned i;
+      int64_t prev;
+      if (rh265_bits_overrun(b) || num_neg > RH265_MAX_REFS || num_pos > RH265_MAX_REFS) return -1;
       prev = 0;
       for (i = 0; i < num_neg; i++)
       {
-         int32_t d = (int32_t)rh265_ue(b) + 1;
+         int64_t d = (int64_t)rh265_ue(b) + 1;
          prev -= d;
-         rps->delta_poc_s0[i] = prev;
+         if (rh265_bits_overrun(b) || prev < INT32_MIN) return -1;
+         rps->delta_poc_s0[i] = (int32_t)prev;
          rps->used_s0[i] = (uint8_t)rh265_u1(b);
       }
       prev = 0;
       for (i = 0; i < num_pos; i++)
       {
-         int32_t d = (int32_t)rh265_ue(b) + 1;
+         int64_t d = (int64_t)rh265_ue(b) + 1;
          prev += d;
-         rps->delta_poc_s1[i] = prev;
+         if (rh265_bits_overrun(b) || prev > INT32_MAX) return -1;
+         rps->delta_poc_s1[i] = (int32_t)prev;
          rps->used_s1[i] = (uint8_t)rh265_u1(b);
       }
       rps->num_negative = num_neg;
@@ -608,7 +741,7 @@ static int rh265_parse_st_rps(rh265_bits *b, const rh265_sps *s, int idx,
    return 0;
 }
 
-static int rh265_parse_sps(const uint8_t *rbsp, size_t size, rh265_sps *s,
+static int rh265_parse_sps(const uint8_t *rbsp, size_t size, int escaped, rh265_sps *s,
       int *out_id)
 {
    rh265_bits b;
@@ -616,13 +749,18 @@ static int rh265_parse_sps(const uint8_t *rbsp, size_t size, rh265_sps *s,
    int conformance_window;
    memset(s, 0, sizeof(*s));
    rh265_bits_init(&b, rbsp, size);
-   rh265_un(&b, 4);                      /* sps_video_parameter_set_id */
+   b.escaped = escaped;
+   s->sequence.vps_id = rh265_un(&b, 4);
    max_sub_layers_minus1 = (int)rh265_un(&b, 3);
-   rh265_u1(&b);                         /* sps_temporal_id_nesting_flag */
-   rh265_skip_ptl(&b, max_sub_layers_minus1);
+   if (max_sub_layers_minus1 > 6) return -1;
+   s->sequence.max_sub_layers_minus1 = (unsigned)max_sub_layers_minus1;
+   s->sequence.temporal_id_nesting = rh265_u1(&b);
+   rh265_parse_ptl(&b, max_sub_layers_minus1, &s->sequence);
    sps_id = (int)rh265_ue(&b);
    if (sps_id >= RH265_MAX_SPS) return -1;
+   s->max_sub_layers_minus1 = max_sub_layers_minus1;
    s->chroma_format_idc = (int)rh265_ue(&b);
+   if (s->chroma_format_idc > 3) return -1;
    if (s->chroma_format_idc == 3)
       rh265_u1(&b);                      /* separate_colour_plane_flag */
    s->width  = (int)rh265_ue(&b);
@@ -633,10 +771,16 @@ static int rh265_parse_sps(const uint8_t *rbsp, size_t size, rh265_sps *s,
    conformance_window = (int)rh265_u1(&b);
    if (conformance_window)
    {
+      int sub_width_c  = (s->chroma_format_idc == 1 ||
+            s->chroma_format_idc == 2) ? 2 : 1;
+      int sub_height_c = s->chroma_format_idc == 1 ? 2 : 1;
       s->crop_left   = (int)rh265_ue(&b);
       s->crop_right  = (int)rh265_ue(&b);
       s->crop_top    = (int)rh265_ue(&b);
       s->crop_bottom = (int)rh265_ue(&b);
+      if (sub_width_c * ((int64_t)s->crop_left + s->crop_right) >= s->width ||
+          sub_height_c * ((int64_t)s->crop_top + s->crop_bottom) >= s->height)
+         return -1;
    }
    s->bit_depth_luma   = (int)rh265_ue(&b) + 8;
    s->bit_depth_chroma = (int)rh265_ue(&b) + 8;
@@ -647,10 +791,20 @@ static int rh265_parse_sps(const uint8_t *rbsp, size_t size, rh265_sps *s,
       int first = sub_layer_ordering ? 0 : max_sub_layers_minus1;
       for (i = first; i <= max_sub_layers_minus1; i++)
       {
-         s->max_dec_pic_buffering = (int)rh265_ue(&b) + 1;
-         s->max_num_reorder_pics  = (int)rh265_ue(&b);
-         rh265_ue(&b);                   /* sps_max_latency_increase_plus1 */
+         unsigned buffering = rh265_ue(&b), reorder = rh265_ue(&b);
+         if (buffering > 15 || reorder > buffering) return -1;
+         s->sequence.max_dec_pic_buffering[i] = buffering + 1;
+         s->sequence.max_num_reorder_pics[i] = reorder;
+         s->sequence.max_latency_increase_plus1[i] = rh265_ue32(&b);
       }
+      for (i = 0; i < first; i++)
+      {
+         s->sequence.max_dec_pic_buffering[i] = s->sequence.max_dec_pic_buffering[first];
+         s->sequence.max_num_reorder_pics[i] = s->sequence.max_num_reorder_pics[first];
+         s->sequence.max_latency_increase_plus1[i] = s->sequence.max_latency_increase_plus1[first];
+      }
+      s->max_dec_pic_buffering = (int)s->sequence.max_dec_pic_buffering[max_sub_layers_minus1];
+      s->max_num_reorder_pics = (int)s->sequence.max_num_reorder_pics[max_sub_layers_minus1];
    }
    s->log2_min_cb = (int)rh265_ue(&b) + 3;
    s->log2_ctb    = s->log2_min_cb + (int)rh265_ue(&b);
@@ -685,7 +839,7 @@ static int rh265_parse_sps(const uint8_t *rbsp, size_t size, rh265_sps *s,
    s->num_st_rps = (int)rh265_ue(&b);
    if (s->num_st_rps > 64) return -1;
    for (i = 0; i < s->num_st_rps; i++)
-      if (rh265_parse_st_rps(&b, s, i, &s->st_rps[i], 0) < 0)
+      if (rh265_parse_st_rps(&b, s, i, &s->st_rps[i], 0, NULL) < 0)
          return -1;
    s->long_term_ref_pics_present = (int)rh265_u1(&b);
    if (s->long_term_ref_pics_present)
@@ -700,8 +854,35 @@ static int rh265_parse_sps(const uint8_t *rbsp, size_t size, rh265_sps *s,
    }
    s->temporal_mvp_enabled   = (int)rh265_u1(&b);
    s->strong_intra_smoothing = (int)rh265_u1(&b);
-   /* vui_parameters and sps extensions carry nothing this decoder needs;
-    * stop parsing here. */
+   s->color.primaries = s->color.transfer = s->color.matrix = 2;
+   if (rh265_u1(&b))
+   {
+      if (rh265_u1(&b))                 /* aspect_ratio_info_present */
+      {
+         if (rh265_un(&b, 8) == 255)
+         { rh265_un(&b, 16); rh265_un(&b, 16); }
+      }
+      if (rh265_u1(&b)) rh265_u1(&b);   /* overscan */
+      s->color.video_signal_present = (int)rh265_u1(&b);
+      if (s->color.video_signal_present)
+      {
+         rh265_un(&b, 3);              /* video_format */
+         s->color.full_range = rh265_u1(&b);
+         s->color.description_present = (int)rh265_u1(&b);
+         if (s->color.description_present)
+         {
+            s->color.primaries = rh265_un(&b, 8);
+            s->color.transfer = rh265_un(&b, 8);
+            s->color.matrix = rh265_un(&b, 8);
+         }
+      }
+      if (rh265_u1(&b))               /* chroma_loc_info_present_flag */
+      { rh265_ue(&b); rh265_ue(&b); }
+      rh265_u1(&b);                    /* neutral_chroma_indication_flag */
+      s->sequence.field_seq = rh265_u1(&b);
+      rh265_u1(&b);                    /* frame_field_info_present_flag */
+   }
+   /* Remaining VUI and SPS extensions do not affect reconstruction. */
    if (rh265_bits_overrun(&b)) return -1;
 
    /* pic dims must be multiples of MinCbSizeY (A.4.1) */
@@ -717,13 +898,14 @@ static int rh265_parse_sps(const uint8_t *rbsp, size_t size, rh265_sps *s,
    return 0;
 }
 
-static int rh265_parse_pps(const uint8_t *rbsp, size_t size, rh265_pps *p,
+static int rh265_parse_pps(const uint8_t *rbsp, size_t size, int escaped, rh265_pps *p,
       int *out_id)
 {
    rh265_bits b;
    int pps_id;
    memset(p, 0, sizeof(*p));
    rh265_bits_init(&b, rbsp, size);
+   b.escaped = escaped;
    pps_id = (int)rh265_ue(&b);
    if (pps_id >= RH265_MAX_PPS) return -1;
    p->sps_id = (int)rh265_ue(&b);
@@ -794,7 +976,10 @@ typedef struct
    int colour_plane_id;
    int poc_lsb;
    rh265_st_rps rps;          /* resolved RPS for this slice */
+   rh265_long_term_refs_t long_term;
    int short_term_rps_sps_idx;   /* -1 when coded in the slice header */
+   unsigned short_term_rps_bits;
+   int predictor_delta_pocs, no_output_of_prior_pics;
    int sao_luma, sao_chroma;
    int slice_qp;              /* SliceQpY */
    int cb_qp_offset, cr_qp_offset;   /* slice-level */
@@ -820,8 +1005,14 @@ typedef struct
    /* WPP substream entry points: offsets between consecutive
     * substreams in escaped slice-data bytes (7.4.7.1) */
    int      num_entry_points;
-   uint32_t entry_point[RH265_MAX_ENTRY_POINTS];
+   uint32_t entry_point[RH265_MAX_ENTRY_POINTS];   /* stays last */
 } rh265_shdr;
+
+/* A slice header is its fields and the entry points it codes: copies
+ * and clears stop there, as nothing reads past num_entry_points. */
+#define RH265_SHDR_HEAD offsetof(rh265_shdr, entry_point)
+#define RH265_SHDR_COPY(dst, src) memcpy((dst), (src), RH265_SHDR_HEAD \
+      + (size_t)(src)->num_entry_points * sizeof(uint32_t))
 
 /* 7.3.6.3 pred_weight_table.  Weights fold to (1 << denom) and offsets
  * to 0 for references whose flag is absent, so the prediction stage can
@@ -831,51 +1022,55 @@ static int rh265_parse_pred_weight_table(rh265_bits *b, rh265_shdr *sh,
 {
    int list, i, c;
    int nlists = is_b ? 2 : 1;
-   uint8_t lflag[2][16], cflag[2][16];
+   uint8_t lflag[RH265_MAX_REFS], cflag[RH265_MAX_REFS];
    sh->luma_log2_denom = (int)rh265_ue(b);
-   if (sh->luma_log2_denom > 7) return -1;
+   if (sh->luma_log2_denom > 7)
+      return -1;
    sh->chroma_log2_denom = sh->luma_log2_denom + (int)rh265_se(b);
-   if (sh->chroma_log2_denom < 0 || sh->chroma_log2_denom > 7) return -1;
+   if (sh->chroma_log2_denom < 0 || sh->chroma_log2_denom > 7)
+      return -1;
    for (list = 0; list < nlists; list++)
-      for (i = 0; i < sh->nb_refs[list]; i++)
-         lflag[list][i] = (uint8_t)rh265_u1(b);
-   for (list = 0; list < nlists; list++)
-      for (i = 0; i < sh->nb_refs[list]; i++)
-         cflag[list][i] = (uint8_t)rh265_u1(b);
-   for (list = 0; list < nlists; list++)
-      for (i = 0; i < sh->nb_refs[list]; i++)
+   {
+      int nrefs = sh->nb_refs[list];
+      if (nrefs < 1 || nrefs > RH265_MAX_REFS)
+         return -1;
+      for (i = 0; i < nrefs; i++)
+         lflag[i] = (uint8_t)rh265_u1(b);
+      for (i = 0; i < nrefs; i++)
+         cflag[i] = (uint8_t)rh265_u1(b);
+      for (i = 0; i < nrefs; i++)
       {
          sh->luma_w[list][i] = (int16_t)(1 << sh->luma_log2_denom);
          sh->luma_o[list][i] = 0;
-         if (lflag[list][i])
+         if (lflag[i])
          {
             int dw = (int)rh265_se(b);
             int o  = (int)rh265_se(b);
-            if (dw < -128 || dw > 127 || o < -128 || o > 127) return -1;
+            if (dw < -128 || dw > 127 || o < -128 || o > 127)
+               return -1;
             sh->luma_w[list][i] = (int16_t)((1 << sh->luma_log2_denom) + dw);
             sh->luma_o[list][i] = (int16_t)o;
          }
          for (c = 0; c < 2; c++)
          {
-            sh->chroma_w[list][i][c] =
-                  (int16_t)(1 << sh->chroma_log2_denom);
+            sh->chroma_w[list][i][c] = (int16_t)(1 << sh->chroma_log2_denom);
             sh->chroma_o[list][i][c] = 0;
          }
-         if (cflag[list][i])
+         if (cflag[i])
             for (c = 0; c < 2; c++)
             {
                int dw = (int)rh265_se(b);
                int dof = (int)rh265_se(b);
                int w, o;
-               if (dw < -128 || dw > 127) return -1;
+               if (dw < -128 || dw > 127 || dof < -512 || dof > 511)
+                  return -1;
                w = (1 << sh->chroma_log2_denom) + dw;
-               /* 7.4.7.3: offset reconstructed against the midpoint */
                o = 128 + dof - ((128 * w) >> sh->chroma_log2_denom);
-               if (o < -128 || o > 127) return -1;
                sh->chroma_w[list][i][c] = (int16_t)w;
-               sh->chroma_o[list][i][c] = (int16_t)o;
+               sh->chroma_o[list][i][c] = (int16_t)rh265_clip3(-128, 127, o);
             }
       }
+   }
    return 0;
 }
 
@@ -886,11 +1081,11 @@ static int rh265_parse_slice_header(rh265_bits *b, int nal_type,
       rh265_sps *sps_tab, rh265_shdr *sh)
 {
    int i;
-   memset(sh, 0, sizeof(*sh));
+   memset(sh, 0, RH265_SHDR_HEAD);
    sh->short_term_rps_sps_idx = -1;
    sh->first_slice_in_pic = (int)rh265_u1(b);
    if (RH265_IS_IRAP(nal_type))
-      rh265_u1(b);                      /* no_output_of_prior_pics_flag */
+      sh->no_output_of_prior_pics = (int)rh265_u1(b);
    sh->pps_id = (int)rh265_ue(b);
    if (sh->pps_id >= RH265_MAX_PPS || !pps_tab[sh->pps_id].valid)
       return -1;
@@ -919,11 +1114,17 @@ static int rh265_parse_slice_header(rh265_bits *b, int nal_type,
       sh->poc_lsb = (int)rh265_un(b, s->log2_max_poc_lsb);
       if (!rh265_u1(b))                 /* short_term_ref_pic_set_sps_flag */
       {
+         size_t start = b->bitpos;
+         int predictor = -1;
          /* parse an explicit set at virtual index num_st_rps; inter-set
           * prediction only reads the sets already stored in the SPS, so
           * the SPS is passed directly (and never written) */
-         if (rh265_parse_st_rps(b, s, s->num_st_rps, &sh->rps, 1) < 0)
+         if (rh265_parse_st_rps(b, s, s->num_st_rps, &sh->rps, 1, &predictor) < 0)
             return -1;
+         sh->short_term_rps_bits = (unsigned)(b->bitpos - start);
+         if (predictor >= 0)
+            sh->predictor_delta_pocs = s->st_rps[predictor].num_negative
+               + s->st_rps[predictor].num_positive;
       }
       else if (s->num_st_rps > 0)
       {
@@ -936,7 +1137,41 @@ static int rh265_parse_slice_header(rh265_bits *b, int nal_type,
          memcpy(&sh->rps, &s->st_rps[idx], sizeof(sh->rps));
       }
       if (s->long_term_ref_pics_present)
-         return -2;                     /* long-term refs: not supported */
+      {
+         unsigned num_sps = s->num_long_term_ref_pics ? rh265_ue(b) : 0;
+         unsigned num_pics = rh265_ue(b);
+         unsigned n, index_bits = 0;
+         uint64_t cycle = 0;
+         if (rh265_bits_overrun(b) || num_sps > (unsigned)s->num_long_term_ref_pics
+               || num_pics > RH265_MAX_REFS || num_sps > RH265_MAX_REFS - num_pics)
+            return -1;
+         while ((1u << index_bits) < (unsigned)s->num_long_term_ref_pics) index_bits++;
+         sh->long_term.count = num_sps + num_pics;
+         for (n = 0; n < sh->long_term.count; n++)
+         {
+            if (n < num_sps)
+            {
+               unsigned index = index_bits ? rh265_un(b, index_bits) : 0;
+               if (index >= (unsigned)s->num_long_term_ref_pics) return -1;
+               sh->long_term.poc_lsb[n] = (uint32_t)s->lt_ref_poc_lsb[index];
+               sh->long_term.used[n] = (uint8_t)s->lt_used_by_curr[index];
+            }
+            else
+            {
+               sh->long_term.poc_lsb[n] = rh265_un(b, s->log2_max_poc_lsb);
+               sh->long_term.used[n] = (uint8_t)rh265_u1(b);
+            }
+            sh->long_term.msb_present[n] = (uint8_t)rh265_u1(b);
+            if (sh->long_term.msb_present[n])
+            {
+               unsigned delta = rh265_ue(b);
+               if (!n || n == num_sps) cycle = delta;
+               else cycle += delta;
+            }
+            if (cycle > UINT32_MAX || rh265_bits_overrun(b)) return -1;
+            sh->long_term.msb_cycle[n] = sh->long_term.msb_present[n] ? (uint32_t)cycle : 0;
+         }
+      }
       if (s->temporal_mvp_enabled)
          sh->slice_tmvp = (int)rh265_u1(b);
    }
@@ -966,6 +1201,8 @@ static int rh265_parse_slice_header(rh265_bits *b, int nal_type,
       for (i = 0; i < sh->rps.num_positive; i++)
          if (sh->rps.used_s1[i])
             num_pics_total_curr++;
+      for (i = 0; i < (int)sh->long_term.count; i++)
+         num_pics_total_curr += sh->long_term.used[i];
       if (p->lists_modification_present && num_pics_total_curr > 1)
       {
          int nbits = 0, list, j;
@@ -1059,13 +1296,15 @@ static int rh265_parse_slice_header(rh265_bits *b, int nal_type,
    if (p->slice_segment_header_extension_present)
    {
       int len = (int)rh265_ue(b);
+      if (rh265_bits_overrun(b) || (size_t)len > b->size - (b->bitpos >> 3))
+         return -1;
       for (i = 0; i < len; i++)
          rh265_un(b, 8);
    }
    /* byte_alignment() */
    if (!rh265_u1(b)) return -1;         /* alignment_bit_equal_to_one */
    while (b->bitpos & 7)
-      rh265_u1(b);
+      if (rh265_u1(b)) return -1;
    if (rh265_bits_overrun(b)) return -1;
    return 0;
 }
@@ -1426,38 +1665,120 @@ typedef struct
    int32_t  poc[2];
    int8_t   ref_idx[2];
    uint8_t  pred;             /* 0 intra, 1 L0, 2 L1, 3 bi */
+   uint8_t  long_term;        /* reference-class bits for L0/L1 */
 } rh265_mvfield;
 
 #define RH265_MAX_DPB  18
+#define RH265_MAX_CTX  8
+#define RH265_NAL_POOL 32
+
+/* A pool slot holds a pointer or nothing, and changes hands in one
+ * atomic swap: whoever swaps a pointer out owns it. Without pointer
+ * atomics a decoder runs on the one thread that calls it, so its
+ * slots are plain. */
+#ifdef RETRO_ATOMIC_HAS_PTR
+typedef retro_atomic_ptr_t rh265_slot_t;
+#define rh265_slot_peek(s)    retro_atomic_load_relaxed_ptr(s)
+#define rh265_slot_take(s)    retro_atomic_exchange_ptr((s), NULL)
+#define rh265_slot_fill(s, p) retro_atomic_cas_ptr((s), NULL, (p))
+#else
+typedef void *rh265_slot_t;
+#define rh265_slot_peek(s)    (*(s))
+
+static void *rh265_slot_take(rh265_slot_t *s)
+{
+   void *p = *s;
+   *s      = NULL;
+   return p;
+}
+
+static int rh265_slot_fill(rh265_slot_t *s, void *p)
+{
+   if (*s)
+      return 0;
+   *s = p;
+   return 1;
+}
+#endif
 
 typedef struct
 {
+   int64_t timestamp;
    /* The three planes and the motion field are views into arena. */
    uint8_t *arena;
    uint8_t *pl[3];            /* Y, U, V planes */
    rh265_mvfield *mvf;        /* per 4x4, kept for TMVP */
    int      poc;
    int      is_ref;           /* member of the active RPS */
+   int      long_term;
    int      needed_out;       /* not yet emitted through the API */
+   int      discard_output;
    int      in_use;
+   int      rows;             /* CTB rows of its own SPS */
+   /* CTB rows of this picture that are final - reconstructed,
+    * deblocked, SAO'd, nothing writes them again - counted from the
+    * top by the row hook and set to the whole picture at the finish.
+    * A picture predicting from this one waits on it, for the rows its
+    * read reaches and no more; on one thread it is complete before
+    * anyone asks. */
+   retro_atomic_int_t rows_final;
+   /* In-flight decoding and reference users retain the slot. */
+   retro_atomic_int_t readers;
 } rh265_pic;
 
 #define RH265_MAX_PB 64
 
+/* An SPS/PPS pair as one picture decodes against it. Snapshots are
+ * shared: every picture whose parameter sets are unchanged holds the
+ * same one, and a snapshot no picture holds keeps its contents until
+ * it is wanted again or overwritten. Taken and let go on the
+ * submitting thread only. */
+typedef struct rh265_pic_params
+{
+   rh265_sps sps;
+   rh265_pps pps;
+   struct rh265_pic_params *next;   /* every snapshot made */
+   unsigned sps_ver, pps_ver;
+   int sps_id, pps_id;
+   int refs;                        /* contexts holding it */
+} rh265_pic_params;
+
 typedef struct
 {
+   rh265_pic_params *params;
    const rh265_sps *sps;
    const rh265_pps *pps;
    rh265_shdr sh;
 
    uint8_t *pl[3];            /* aliases of the current picture's planes */
    int strd[3];
+   void  *sao_band[3];        /* SAO's band of deblocked samples, per plane */
+   size_t sao_band_cap[3];
+   /* The loop filters run a CTB row at a time behind the decode: rows
+    * below rows_deblocked are deblocked, rows below rows_sao are done
+    * with SAO too - and final. A picture the hook could not take (the
+    * wavefront, more than one slice) filters whole at the finish. */
+   int    rows_deblocked;
+   int    rows_sao;
+   int    sao_wanted;         /* any CTB of the picture asked for SAO */
+   /* the picture's queued slices, how their run ended, and the
+    * pictures this one holds as a reader while it decodes */
+   struct rh265_slice_job *jobs, *jobs_tail;
+   int    job_rc;
+   int    completed;
+   int    posted;
+   int    ctb_end;            /* CTBs decoded so far, in order */
+   retro_atomic_int_t busy;
+   struct rh265_video *owner;
+   rh265_pic *pinned[2 * RH265_MAX_REFS + 2];
+   int    npinned;
    int pw[3], ph[3];
 
    /* current picture and its reference lists */
    rh265_pic *cur;
    rh265_pic *ref_list[2][RH265_MAX_REFS];
    int        ref_poc[2][RH265_MAX_REFS];
+   uint8_t    ref_long_term[2][RH265_MAX_REFS];
    int        nb_refs[2];
    rh265_pic *col_ref;        /* TMVP collocated picture */
    rh265_mvfield *mvf;        /* alias of cur->mvf */
@@ -1473,7 +1794,8 @@ typedef struct
    uint8_t *skipm;            /* cu_skip_flag per 4x4 */
    int w4, h4;
 
-   int8_t *qpy;               /* QpY per 8x8 (luma coords >> 3) */
+   int8_t *qpy;
+   uint8_t *bypm;             /* per 8x8: the CU codes its residual as is (transquant bypass) */               /* QpY per 8x8 (luma coords >> 3) */
    int w8, h8;
 
    rh265_sao_params *sao;     /* per CTB */
@@ -1521,7 +1843,7 @@ typedef struct
    int first_qg;
    int cu_qp_delta;           /* pending delta for the current quant group */
    int is_cu_qp_delta_coded;
-   int cu_transquant_bypass;  /* always 0: transquant bypass is refused */
+   int cu_transquant_bypass;  /* the CU being decoded codes its residual as is */
    int intra_split;           /* PartMode == PART_NxN */
    int intra_pred_mode[4];    /* luma modes of the (up to 4) PUs */
    int intra_pred_mode_c;
@@ -1532,9 +1854,38 @@ typedef struct
    int part_mode;             /* RH265_PART_* */
    int cu_x, cu_y, cu_log2;   /* current CU geometry */
    int ct_depth_cur;          /* ctDepth of the current CU */
+   int meta_ctbs;             /* CTBs the per-CTB tables in meta hold */
    int max_merge;             /* MaxNumMergeCand */
    int slice_tmvp;            /* slice_temporal_mvp_enabled_flag */
 } rh265_dec;
+
+/* One slice's data decode, queued on its picture's context: the
+ * unescape buffer it was parsed from (the job takes the buffer; the
+ * decoder draws another from a pool), the slice header and the lists
+ * as the submitter built them. Drained on the submitting thread this
+ * is the decoder as it was; on a pool thread it is a picture in
+ * flight. */
+typedef struct rh265_slice_job
+{
+   struct rh265_slice_job *next;
+   uint8_t   *buf;
+   size_t     cap;
+   size_t     rbsp_off, rbsp_size, data_bit, esc_off;
+   int        esc_count;
+   int        slice_seq;
+   rh265_shdr sh;
+   rh265_pic *ref_list[2][RH265_MAX_REFS];
+   rh265_pic *col_ref;
+   int ref_poc[2][RH265_MAX_REFS];
+   uint8_t ref_long_term[2][RH265_MAX_REFS];
+   int nb_refs[2];
+   int max_merge, slice_tmvp;
+} rh265_slice_job;
+
+/* A reference read waits for the rows it reaches (defined with the
+ * row hook below). */
+static void rh265_ref_wait_rows(const rh265_dec *d, const rh265_pic *ref,
+      int row);
 
 /* Per-bit-depth entry points, instantiated from rh265_bd.inc.  Common
  * code never touches samples directly: everything pixel-typed goes
@@ -1549,6 +1900,8 @@ typedef struct rh265_bd_fns_s
          const rh265_mvfield *mv);
    void (*deblock_frame)(rh265_dec *d);
    int  (*sao_frame)(rh265_dec *d);
+   void (*deblock_rows)(rh265_dec *d, int y_lo, int y_hi);
+   int  (*sao_row)(rh265_dec *d, int ry);
 } rh265_bd_fns;
 
 static const rh265_bd_fns *rh265_get_fns(int bd);
@@ -1575,10 +1928,6 @@ static RH265_INLINE rh265_mvfield *rh265_mvf_at(const rh265_dec *d,
    return &d->mvf[(y >> 2) * d->w4 + (x >> 2)];
 }
 
-static RH265_INLINE int rh265_clip_int8(int v)
-{
-   return v < -128 ? -128 : (v > 127 ? 127 : v);
-}
 static RH265_INLINE int rh265_clip_int16(int v)
 {
    return v < -32768 ? -32768 : (v > 32767 ? 32767 : v);
@@ -1883,7 +2232,8 @@ static int rh265_residual_coding(rh265_dec *d, int x0, int y0,
       }
    }
 
-   if (pps->transform_skip_enabled && log2_size <= 2)
+   if (pps->transform_skip_enabled && !d->cu_transquant_bypass
+         && log2_size <= 2)
       transform_skip_flag = rh265_cabac_decode(cb,
             RH265_CTX_TRANSFORM_SKIP_FLAG + (c_idx ? 1 : 0));
 
@@ -2090,7 +2440,7 @@ static int rh265_residual_coding(rh265_dec *d, int x0, int y0,
                greater1_ctx++;
          }
          first_nz = sig_idx[n_end - 1];
-         sign_hidden = (last_nz - first_nz >= 4);
+         sign_hidden = (last_nz - first_nz >= 4) && !d->cu_transquant_bypass;
          if (first_gt1_idx != -1)
             gt1[first_gt1_idx] = (uint8_t)(gt1[first_gt1_idx]
                   + rh265_cabac_decode(cb,
@@ -2135,6 +2485,10 @@ static int rh265_residual_coding(rh265_dec *d, int x0, int y0,
             if (sign_flags & 0x80000000u)
                level = -level;
             sign_flags <<= 1;
+            if (d->cu_transquant_bypass)
+               /* 8.6.2: the residual is the level itself */
+               coeffs[y_c * trafo_size + x_c] = (int16_t)level;
+            else
             {
                int m = 16;
                int64_t t;
@@ -2158,7 +2512,9 @@ static int rh265_residual_coding(rh265_dec *d, int x0, int y0,
       }
    }
 
-   if (transform_skip_flag)
+   if (d->cu_transquant_bypass)
+      ;                                /* the levels are the residual */
+   else if (transform_skip_flag)
       rh265_tskip_rescale(coeffs, log2_size, d->bd);
    else if (c_idx == 0 && log2_size == 2 && intra_mode >= 0)
       rh265_idst4(coeffs, d->bd);
@@ -2560,13 +2916,13 @@ static const int8_t rh265_epel_filt[8][4] =
 
 /* 8.5.3.2.8 motion vector scaling by POC distance */
 static void rh265_mv_scale(rh265_mv *dst, const rh265_mv *src,
-      int td, int tb)
+      int64_t td, int64_t tb)
 {
    int tx, sf, v;
-   td = rh265_clip_int8(td);
-   tb = rh265_clip_int8(tb);
-   tx = (0x4000 + (td < 0 ? -td / 2 : td / 2)) / td;
-   sf = (tb * tx + 32) >> 6;
+   td = td < -128 ? -128 : (td > 127 ? 127 : td);
+   tb = tb < -128 ? -128 : (tb > 127 ? 127 : tb);
+   tx = (int)((0x4000 + (td < 0 ? -td / 2 : td / 2)) / td);
+   sf = (int)((tb * tx + 32) >> 6);
    sf = sf < -4096 ? -4096 : (sf > 4095 ? 4095 : sf);
    v = sf * src->x;
    dst->x = (int16_t)rh265_clip_int16((v + 127 + (v < 0)) >> 8);
@@ -2605,8 +2961,15 @@ static int rh265_tmvp_mvset(const rh265_dec *d, rh265_mv *out,
       const rh265_mvfield *col, int list_col, int X, int ref_idx,
       int col_poc)
 {
-   int col_diff = col_poc - col->poc[list_col];
-   int cur_diff = d->cur->poc - d->ref_poc[X][ref_idx];
+   int64_t col_diff, cur_diff;
+   if (((col->long_term >> list_col) & 1) != d->ref_long_term[X][ref_idx]) return 0;
+   if (d->ref_long_term[X][ref_idx])
+   {
+      *out = col->mv[list_col];
+      return 1;
+   }
+   col_diff = (int64_t)col_poc - col->poc[list_col];
+   cur_diff = (int64_t)d->cur->poc - d->ref_poc[X][ref_idx];
    if (col_diff == cur_diff || !col_diff)
       *out = col->mv[list_col];
    else
@@ -2651,6 +3014,9 @@ static int rh265_temporal_mv(const rh265_dec *d, int x0, int y0,
       out->x = out->y = 0;
       return 0;
    }
+   /* the bottom-right candidate stays in this CTB row; both reads are
+    * of the row the block is in */
+   rh265_ref_wait_rows(d, ref, y0 >> sps->log2_ctb);
    /* bottom-right collocated block */
    x = x0 + nPbW;
    y = y0 + nPbH;
@@ -2916,7 +3282,8 @@ static int rh265_amvp_direct(const rh265_dec *d, int x, int y, int pfi,
 {
    const rh265_mvfield *f = rh265_mvf_at(d, x, y);
    if ((f->pred & (1 << pfi)) &&
-       f->poc[pfi] == d->ref_poc[lx][ref_idx])
+       f->poc[pfi] == d->ref_poc[lx][ref_idx] &&
+       ((f->long_term >> pfi) & 1) == d->ref_long_term[lx][ref_idx])
    {
       *mv = f->mv[pfi];
       return 1;
@@ -2929,14 +3296,15 @@ static int rh265_amvp_scaled(const rh265_dec *d, int x, int y, int pfi,
       rh265_mv *mv, int lx, int ref_idx)
 {
    const rh265_mvfield *f = rh265_mvf_at(d, x, y);
-   if (f->pred & (1 << pfi))
+   if ((f->pred & (1 << pfi)) &&
+         ((f->long_term >> pfi) & 1) == d->ref_long_term[lx][ref_idx])
    {
       *mv = f->mv[pfi];
-      if (f->poc[pfi] != d->ref_poc[lx][ref_idx])
+      if (!d->ref_long_term[lx][ref_idx] && f->poc[pfi] != d->ref_poc[lx][ref_idx])
       {
-         int diff = d->cur->poc - f->poc[pfi];
+         int64_t diff = (int64_t)d->cur->poc - f->poc[pfi];
          if (!diff) diff = 1;
-         rh265_mv_scale(mv, mv, diff, d->cur->poc - d->ref_poc[lx][ref_idx]);
+         rh265_mv_scale(mv, mv, diff, (int64_t)d->cur->poc - d->ref_poc[lx][ref_idx]);
       }
       return 1;
    }
@@ -3236,13 +3604,15 @@ static int rh265_pred_unit(rh265_dec *d, int x0, int y0, int w, int h,
       }
    }
 
-   /* reference POCs always come from the current slice's lists */
+   /* Reference identity and class come from this slice's lists. */
+   mv.long_term = 0;
    for (l = 0; l < 2; l++)
       if (mv.pred & (1 << l))
       {
          if (mv.ref_idx[l] >= d->nb_refs[l])
             return -1;
          mv.poc[l] = d->ref_poc[l][mv.ref_idx[l]];
+         mv.long_term |= (uint8_t)(d->ref_long_term[l][mv.ref_idx[l]] << l);
       }
 
    for (j = 0; j < (h >> 2); j++)
@@ -3296,6 +3666,20 @@ static int rh265_coding_unit(rh265_dec *d, int x0, int y0, int log2_cb)
    d->cu_y = y0;
    d->cu_log2 = log2_cb;
 
+   /* cu_transquant_bypass_flag (7.3.8.5): the CU's residual is its
+    * coded levels, no scaling, no transform, and the loop filters
+    * leave its samples as they are */
+   d->cu_transquant_bypass = 0;
+   if (d->pps->transquant_bypass_enabled)
+      d->cu_transquant_bypass = rh265_cabac_decode(&d->cb,
+            RH265_CTX_CU_TRANSQUANT_BYPASS_FLAG);
+   {
+      int n8 = cb_size >> 3, y8 = y0 >> 3, x8 = x0 >> 3;
+      for (i = 0; i < n8; i++)
+         for (j = 0; j < n8; j++)
+            if (y8 + i < d->h8 && x8 + j < d->w8)
+               d->bypm[(y8 + i) * d->w8 + x8 + j] = (uint8_t)d->cu_transquant_bypass;
+   }
    if (is_pb)
    {
       int cur = rh265_zaddr(d, x0, y0);
@@ -3596,12 +3980,14 @@ static const int8_t rh265_sao_eo_dy[4]={ 0,-1,-1,-1};
 static const rh265_bd_fns rh265_bd8_fns =
 {
    rh265_intra_pred_8, rh265_add_residual_8, rh265_mc_pu_8,
-   rh265_deblock_frame_8, rh265_sao_frame_8
+   rh265_deblock_frame_8, rh265_sao_frame_8,
+   rh265_deblock_rows_8, rh265_sao_row_8
 };
 static const rh265_bd_fns rh265_bd10_fns =
 {
    rh265_intra_pred_10, rh265_add_residual_10, rh265_mc_pu_10,
-   rh265_deblock_frame_10, rh265_sao_frame_10
+   rh265_deblock_frame_10, rh265_sao_frame_10,
+   rh265_deblock_rows_10, rh265_sao_row_10
 };
 
 static const rh265_bd_fns *rh265_get_fns(int bd)
@@ -3696,15 +4082,55 @@ static void rh265_sao_param(rh265_dec *d, int rx, int ry)
 
 /* ==================== rh265_video.h ==================== */
 
+typedef struct rh265_hw
+{
+   int64_t timestamp[32], shown_timestamp;
+   rh265_hw_session_t session;
+   rh265_hw_backend_t backend;
+   rh265_video_params_t params;
+   rh265_access_unit_t au;
+   rh265_nal_t slices[64];
+   video_hw_frame_t shown;
+   const uint8_t *packet;
+   size_t size;
+   int pending;
+} rh265_hw_t;
+
+typedef struct rh265_raw_parameters
+{
+   rh265_nal_t vps[16], sps[RH265_MAX_SPS], pps[RH265_MAX_PPS];
+} rh265_raw_parameters_t;
+
 struct rh265_video
 {
+   int64_t packet_timestamp;
+   rh265_hw_t *hw;
+   rh265_raw_parameters_t *raw_parameters;
    /* NAL scratch, grown on demand and kept for the decoder's lifetime:
     * the unescaped RBSP followed by the escape-position list. */
    uint8_t  *nal_scratch;
    size_t    nal_scratch_cap;
+   /* pictures decode concurrently on the pool (frame threading); the
+    * wavefront stays off then, the pool being the pictures' */
+   int       threaded;
+   int       nal_seen;          /* an SPS, PPS or slice was handled */
+   /* finished slice jobs between uses, each with its unescape buffer */
+   rh265_slot_t job_pool[RH265_NAL_POOL];
    rh265_sps sps[RH265_MAX_SPS];
+   rh265_vps_info_t vps[16];
+   uint8_t vps_valid[16];
    rh265_pps pps[RH265_MAX_PPS];
-   rh265_dec d;
+   /* parameter-set snapshots for pictures in flight, and the count of
+    * content changes per SPS/PPS id that keys them */
+   rh265_pic_params *params_all;
+   unsigned sps_ver[RH265_MAX_SPS];
+   unsigned pps_ver[RH265_MAX_PPS];
+   /* One decode state per picture that can be in flight; a new picture
+    * takes the next one round. With one context that is the same one
+    * every time, which is the decoder as it was. */
+   rh265_dec  ctx[RH265_MAX_CTX];
+   rh265_dec *cur;
+   int        nctx;
    int alloc_w, alloc_h;      /* dimensions the frame buffers were sized for */
    int alloc_bd;
    int poc;
@@ -3719,10 +4145,18 @@ struct rh265_video
    int out_pic;               /* slot whose planes the API exposes, -1 */
    int first_pic_decoded;     /* a NoRaslOutputFlag anchor was seen */
    int rasl_skip;             /* drop RASL pictures after that anchor */
+   /* When set, a sub-layer non-reference picture in the highest
+    * sub-layer is consumed without being decoded: nothing can
+    * reference it, so what follows decodes unchanged and only its
+    * own output is missing. For a caller behind its clock. */
+   retro_atomic_int_t skip_nonref;  /* set from the caller's thread, read by the decode's */
+   int skip_pic;              /* the picture being passed over, all slices */
+   int dropped;               /* the last decode call passed a picture over */
 
    /* RefPicSetStCurrBefore/After of the current picture (DPB slots) */
    int st_bef[RH265_MAX_REFS], st_aft[RH265_MAX_REFS];
    int nb_st_bef, nb_st_aft;
+   int lt_curr[RH265_MAX_REFS], nb_lt_curr;
 
    /* Parameter-set and slice-header parse scratch.  rh265_sps alone is
     * ~11 KiB (the SPS-stored RPS list), far over the 8 KiB thread
@@ -3730,6 +4164,16 @@ struct rh265_video
    rh265_sps  sps_tmp;
    rh265_pps  pps_tmp;
    rh265_shdr sh_tmp;
+
+   /* WPP row threading (rh265_video_set_thread_pool): the pool and
+    * thread count, a shadow decoder per extra thread - a shallow copy
+    * of d taken per picture, so the planes, metadata and reference
+    * lists are shared and the CABAC engine, scratch and per-CU state
+    * are private - and per-row arrays: each row's substream start in
+    * the unescaped slice data, the CABAC contexts saved after its
+    * second CTB for the row below, and how many CTBs of it are done. */
+   void      *pool;
+   unsigned   threads;
 };
 
 /* Unescape into the decoder's scratch block instead of a fresh
@@ -3777,33 +4221,57 @@ static uint8_t *rh265_unescape_scratch(struct rh265_video *v,
    return rbsp;
 }
 
+/* A context's per-picture maps go. */
+static void rh265_dec_free_meta(rh265_dec *d)
+{
+   int i;
+   for (i = 0; i < 3; i++)
+      d->pl[i] = NULL;
+   d->mvf = NULL;
+   d->cur = NULL;
+   d->col_ref = NULL;
+   free(d->meta);
+   d->meta  = NULL;
+   d->ipm   = d->ctd = d->vedge = d->hedge = d->nzc = d->skipm = NULL;
+   d->qpy   = NULL;
+   d->bypm  = NULL;
+   d->sao   = NULL;
+   d->ctb_slice     = NULL;
+   d->ctb_lf_across = NULL;
+}
+
+/* A picture arena may outlive its decoder while a consumer uploads its
+ * planes. The decode owner alone acquires references; any thread releases.
+ * Keep the plane offsets unchanged by reserving one cache line for the count. */
+#define RH265_PICTURE_HEADER 64
+
+static retro_atomic_int_t *rh265_picture_refs(const void *arena)
+{
+   return (retro_atomic_int_t*)((uint8_t*)arena - RH265_PICTURE_HEADER);
+}
+
+void rh265_video_release_planes(void *owner)
+{
+   if (owner && retro_atomic_fetch_sub_int(rh265_picture_refs(owner), 1) == 1)
+      free((void*)rh265_picture_refs(owner));
+}
+
 static void rh265_free_frame(rh265_video *v)
 {
-   rh265_dec *d = &v->d;
    int i, p;
    for (p = 0; p < RH265_MAX_DPB; p++)
    {
-      free(v->dpb[p].arena);
+      rh265_video_release_planes(v->dpb[p].arena);
       v->dpb[p].arena = NULL;
       for (i = 0; i < 3; i++)
          v->dpb[p].pl[i] = NULL;
       v->dpb[p].mvf = NULL;
       v->dpb[p].in_use = 0;
    }
-   for (i = 0; i < 3; i++)
-      d->pl[i] = NULL;
-   d->mvf = NULL;
-   d->cur = NULL;
-   d->col_ref = NULL;
    v->out_pic = -1;
    v->out_count = 0;
-   free(d->meta);
-   d->meta  = NULL;
-   d->ipm   = d->ctd = d->vedge = d->hedge = d->nzc = d->skipm = NULL;
-   d->qpy   = NULL;
-   d->sao   = NULL;
-   d->ctb_slice     = NULL;
-   d->ctb_lf_across = NULL;
+   for (i = 0; i < RH265_MAX_CTX; i++)
+      rh265_dec_free_meta(&v->ctx[i]);
 }
 
 /* Region spacing inside the meta and picture arenas, in bytes: every
@@ -3815,16 +4283,24 @@ static void rh265_free_frame(rh265_video *v)
 
 static int rh265_alloc_frame(rh265_video *v, const rh265_sps *s)
 {
-   rh265_dec *d = &v->d;
+   rh265_dec *d = v->cur;
    size_t n4, o_ctd, o_vedge, o_hedge, o_nzc, o_skipm, o_qpy, o_sao,
-          o_slice, o_lfa, len;
+          o_slice, o_lfa, o_byp, len;
    d->bd        = s->bit_depth_luma;
    d->pel_bytes = 1 + (d->bd > 8);
    d->fns       = rh265_get_fns(d->bd);
    if (v->alloc_w == s->width && v->alloc_h == s->height
-         && v->alloc_bd == d->bd && d->ipm)
+         && v->alloc_bd == d->bd && d->ipm
+         && d->meta_ctbs == s->pic_size_ctbs)
       return 0;
-   rh265_free_frame(v);
+   /* The DPB and every context go when the geometry changes; a
+    * context arriving at a geometry the decoder already has, or with
+    * another CTB size, takes only its own maps. */
+   if (v->alloc_w != s->width || v->alloc_h != s->height
+         || v->alloc_bd != d->bd)
+      rh265_free_frame(v);
+   else
+      rh265_dec_free_meta(d);
    v->alloc_bd = d->bd;
    d->pw[0] = s->width;      d->ph[0] = s->height;
    d->pw[1] = s->width >> 1; d->ph[1] = s->height >> 1;
@@ -3850,7 +4326,8 @@ static int rh265_alloc_frame(rh265_video *v, const rh265_sps *s)
          (size_t)s->pic_size_ctbs * sizeof(rh265_sao_params));
    o_lfa   = RH265_ARENA_NEXT(o_slice,
          (size_t)s->pic_size_ctbs * sizeof(uint16_t));
-   len     = RH265_ARENA_NEXT(o_lfa,   (size_t)s->pic_size_ctbs);
+   o_byp   = RH265_ARENA_NEXT(o_lfa,   (size_t)s->pic_size_ctbs);
+   len     = RH265_ARENA_NEXT(o_byp,   (size_t)d->w8 * d->h8);
    if (!(d->meta = (uint8_t*)malloc(len)))
       goto fail;
    d->ipm   = d->meta;
@@ -3863,6 +4340,8 @@ static int rh265_alloc_frame(rh265_video *v, const rh265_sps *s)
    d->sao   = (rh265_sao_params*)(d->meta + o_sao);
    d->ctb_slice     = (uint16_t*)(d->meta + o_slice);
    d->ctb_lf_across = d->meta + o_lfa;
+   d->bypm          = d->meta + o_byp;
+   d->meta_ctbs     = s->pic_size_ctbs;
    v->alloc_w = s->width;
    v->alloc_h = s->height;
    v->out_pic = -1;
@@ -3877,21 +4356,36 @@ fail:
  * starting on a 64-byte boundary. */
 static int rh265_pic_alloc(rh265_video *v, int slot)
 {
-   rh265_dec *d = &v->d;
+   rh265_dec *d = v->cur;
    rh265_pic *p = &v->dpb[slot];
-   size_t off[3], cur = 0;
+   size_t off[3], cur = 0, len;
+   uint8_t *block;
    int i;
    if (p->arena)
-      return 0;
+   {
+      if (retro_atomic_load_acquire_int(rh265_picture_refs(p->arena)) == 1)
+         return 0;
+      /* The slot is reusable, but an upload still owns its old pixels.
+       * Drop the decoder's reference and replace the storage without waiting. */
+      rh265_video_release_planes(p->arena);
+      p->arena = NULL;
+      p->mvf = NULL;
+      for (i = 0; i < 3; i++)
+         p->pl[i] = NULL;
+   }
    for (i = 0; i < 3; i++)
    {
       off[i] = cur;
       cur    = RH265_ARENA_NEXT(cur,
             (size_t)d->strd[i] * d->ph[i] * d->pel_bytes);
    }
-   if (!(p->arena = (uint8_t*)malloc(RH265_ARENA_NEXT(cur,
-               (size_t)d->w4 * d->h4 * sizeof(rh265_mvfield)))))
+   len = RH265_ARENA_NEXT(cur,
+         (size_t)d->w4 * d->h4 * sizeof(rh265_mvfield));
+   if (len > (size_t)-1 - RH265_PICTURE_HEADER
+         || !(block = (uint8_t*)malloc(len + RH265_PICTURE_HEADER)))
       return -1;
+   p->arena = block + RH265_PICTURE_HEADER;
+   retro_atomic_store_relaxed_int(rh265_picture_refs(p->arena), 1);
    for (i = 0; i < 3; i++)
    {
       size_t n = (size_t)d->strd[i] * d->ph[i];
@@ -3954,13 +4448,249 @@ static void rh265_dpb_bump(rh265_video *v, int reorder)
    rh265_dpb_prune(v);
 }
 
-/* Decode the slice_segment_data of one I slice.  rbsp/size cover the
- * whole slice NAL payload (unescaped); data_bit is the first bit after
- * the slice header's byte alignment. */
-static int rh265_decode_slice_data(rh265_video *v, const uint8_t *rbsp,
+void rh265_video_set_contexts(rh265_video *v, int n)
+{
+   if (!v)
+      return;
+   if (n < 1) n = 1;
+   if (n > RH265_MAX_CTX) n = RH265_MAX_CTX;
+   v->nctx = n;
+}
+
+#ifdef HAVE_THREADS
+static void rh265_ctx_join(rh265_video *v, rh265_dec *d);
+#endif
+
+void rh265_video_set_thread_pool(rh265_video *v, void *pool,
+      unsigned threads)
+{
+   if (!v || v->hw)
+      return;
+#ifdef HAVE_THREADS
+   /* the pool and the mode are read by every picture in flight:
+    * they all land first */
+   if (v->threaded)
+   {
+      int k;
+      for (k = 0; k < v->nctx; k++)
+         rh265_ctx_join(v, &v->ctx[k]);
+   }
+   if (threads > RH265_MAX_CTX - 1)
+      threads = RH265_MAX_CTX - 1;
+#ifndef RETRO_ATOMIC_HAS_PTR
+   /* Pictures in flight on the pool hand their buffers over through
+    * the slots: no pool without pointer atomics */
+   pool = NULL;
+#endif
+   if (!pool || threads <= 1)
+   {
+      v->pool     = NULL;
+      v->threads  = 1;
+      v->threaded = 0;
+      return;
+   }
+   v->pool    = pool;
+   v->threads = threads;
+   /* Pictures decode concurrently on the pool: one context per thread
+    * that may be decoding and one being built. The wavefront stays
+    * off then - the pool is the pictures', and a picture waits on the
+    * rows of the ones it predicts from instead. */
+   if (!rh265_rows_ec_ok)
+   {
+      if (!retro_eventcount_init(&rh265_rows_ec))
+      {
+         retro_eventcount_free(&rh265_rows_ec);
+         return;
+      }
+      rh265_rows_ec_ok = 1;
+   }
+   rh265_video_set_contexts(v, (int)threads + 1);
+   v->threaded = v->nctx > 1;
+#else
+   (void)pool; (void)threads;
+#endif
+}
+
+
+/* The miss counter every reference read consults: on one thread a
+ * reference is complete before it is read, so a read that finds its
+ * rows short is a wrong counter or a wrong bound - a sample asserts
+ * it never happens. */
+static retro_atomic_int_t rh265_ref_wait_misses;
+
+int rh265_video_ref_wait_misses(void)
+{
+   return retro_atomic_load_acquire_int(&rh265_ref_wait_misses);
+}
+
+/* rh265_rows_ec: one eventcount for every row publication, every wait
+ * on one, and the join of a picture, shared by the decoders in the
+ * process - a publication notifies without a lock unless a thread is
+ * parked. Made by the first decoder given a pool for its pictures;
+ * declared with the pool includes. */
+
+static rh265_slice_job *rh265_job_take(rh265_video *v)
+{
+   int i;
+   for (i = 0; i < RH265_NAL_POOL; i++)
+   {
+      void *j;
+      if (     rh265_slot_peek(&v->job_pool[i])
+            && (j = rh265_slot_take(&v->job_pool[i])))
+         return (rh265_slice_job*)j;
+   }
+   return NULL;
+}
+
+/* Back to the pool with its buffer, or freed when the pool is full. */
+static void rh265_job_park(rh265_video *v, rh265_slice_job *j)
+{
+   int i;
+   for (i = 0; i < RH265_NAL_POOL; i++)
+      if (    !rh265_slot_peek(&v->job_pool[i])
+            && rh265_slot_fill(&v->job_pool[i], j))
+         return;
+   free(j->buf);
+   free(j);
+}
+
+#ifdef HAVE_THREADS
+/* A test knob: hold each row's publication for a random number of
+ * thread yields, so that a picture reading from this one finds its
+ * rows missing far more often than real content arranges, and the
+ * wait is what decodes the picture rather than luck. Output must be
+ * byte-exact under it, or the wait is wrong. 0 (the default) is off. */
+static int rh265_publish_delay;
+static retro_atomic_int_t rh265_publish_seed;
+#endif
+
+void rh265_video_set_publish_delay(int max_yields)
+{
+#ifdef HAVE_THREADS
+   rh265_publish_delay = max_yields > 0 ? max_yields : 0;
+#else
+   (void)max_yields;
+#endif
+}
+
+/* Publish that @rows CTB rows of @pic are final. */
+static void rh265_pic_publish_rows(rh265_pic *pic, int rows)
+{
+#ifdef HAVE_THREADS
+   if (rh265_publish_delay > 0 && rows > 0)
+   {
+      unsigned r = (unsigned)retro_atomic_fetch_add_int(&rh265_publish_seed, 0x9E3779B1);
+      unsigned n;
+      r = r * 1103515245u + 12345u;
+      n = (r >> 16) % (unsigned)rh265_publish_delay;
+      while (n--)
+         sthread_yield();
+   }
+#endif
+   retro_atomic_store_release_int(&pic->rows_final, rows);
+#ifdef HAVE_THREADS
+   if (rh265_rows_ec_ok)
+      retro_eventcount_notify(&rh265_rows_ec);
+#endif
+}
+
+/* Before a read of @ref reaches CTB row @row: the rows it reaches
+ * must be final. On one thread they are; a picture on another thread
+ * will wait here. */
+static void rh265_ref_wait_rows(const rh265_dec *d, const rh265_pic *ref,
+      int row)
+{
+   int rows = row + 1;
+   if (!ref)
+      return;
+   if (rows > d->sps->ctb_h)
+      rows = d->sps->ctb_h;
+   if (retro_atomic_load_acquire_int(&ref->rows_final) < rows)
+   {
+#ifdef HAVE_THREADS
+      if (rh265_rows_ec_ok)
+      {
+         /* another thread is still on the reference: sleep until it
+          * has published the row */
+         while (retro_atomic_load_acquire_int(&ref->rows_final) < rows)
+         {
+            int key = retro_eventcount_prepare_wait(&rh265_rows_ec);
+            if (retro_atomic_load_acquire_int(&ref->rows_final) >= rows)
+            {
+               retro_eventcount_cancel_wait(&rh265_rows_ec);
+               break;
+            }
+            retro_eventcount_commit_wait(&rh265_rows_ec, key);
+         }
+         return;
+      }
+#endif
+      retro_atomic_fetch_add_int(&rh265_ref_wait_misses, 1);
+   }
+}
+
+/* CTB row @ry of the picture in @d is reconstructed. Intra prediction
+ * reads reconstructed samples before the in-loop filters, and the
+ * next row's first line predicts from this row's last, so this row
+ * is not filtered yet: the row ABOVE is, now that nothing will
+ * predict from it - its vertical edges, then its horizontal edges
+ * from its top edge down to, not including, the edge it shares with
+ * this row, which is filtered with this row on the next call. SAO,
+ * reading a row's neighbours as deblocked, runs two rows behind. Only
+ * for a picture decoding in order on one thread as one slice;
+ * anything else filters whole at the finish. */
+static void rh265_row_done(rh265_video *v, rh265_dec *d, int ry)
+{
+   const rh265_sps *sps = d->sps;
+   int ctb = 1 << sps->log2_ctb;
+   int sao = d->sao_wanted && sps->sao_enabled;
+   if (ry < 1 || d->rows_deblocked != ry - 1)
+      return;                          /* out of order, or a slice edge */
+   d->fns->deblock_rows(d, (ry - 1) * ctb, ry * ctb);
+   d->rows_deblocked = ry;
+   if (sao)
+   {
+      if (ry >= 2 && d->rows_sao == ry - 2)
+      {
+         if (d->fns->sao_row(d, ry - 2) < 0)
+            return;
+         d->rows_sao = ry - 1;
+      }
+   }
+   else
+      d->rows_sao = ry - 1;
+   /* final: SAO done, and the edge below deblocked - both true of
+    * the rows below rows_sao */
+   if (d->cur)
+      rh265_pic_publish_rows(d->cur, d->rows_sao);
+   (void)v;
+}
+
+/* The finish: whatever the hook left - the last row's SAO, or the
+ * whole picture when the hook could not run. */
+static int rh265_filters_finish(rh265_dec *d)
+{
+   const rh265_sps *sps = d->sps;
+   int ctb = 1 << sps->log2_ctb;
+   if (d->rows_deblocked < sps->ctb_h)
+      d->fns->deblock_rows(d, d->rows_deblocked * ctb, sps->height);
+   d->rows_deblocked = sps->ctb_h;
+   if (sps->sao_enabled && d->sao_wanted)
+   {
+      int ry;
+      for (ry = d->rows_sao; ry < sps->ctb_h; ry++)
+         if (d->fns->sao_row(d, ry) < 0)
+            return -1;
+   }
+   d->rows_sao = sps->ctb_h;
+   if (d->cur)
+      rh265_pic_publish_rows(d->cur, sps->ctb_h);
+   return 0;
+}
+
+static int rh265_decode_slice_data(rh265_video *v, rh265_dec *d, const uint8_t *rbsp,
       size_t size, size_t data_bit, const uint32_t *esc_pos, int esc_count)
 {
-   rh265_dec *d = &v->d;
    const rh265_sps *sps = d->sps;
    int ctb_addr = d->sh.slice_segment_address;
    int end_of_slice = 0;
@@ -4008,7 +4738,8 @@ static int rh265_decode_slice_data(rh265_video *v, const uint8_t *rbsp,
    d->slice_start_zaddr = rh265_zaddr(d,
          (ctb_addr % sps->ctb_w) << sps->log2_ctb,
          (ctb_addr / sps->ctb_w) << sps->log2_ctb);
-
+   if (d->sh.sao_luma || d->sh.sao_chroma)
+      d->sao_wanted = 1;
    while (ctb_addr < sps->pic_size_ctbs)
    {
       int rx = ctb_addr % sps->ctb_w;
@@ -4073,6 +4804,10 @@ static int rh265_decode_slice_data(rh265_video *v, const uint8_t *rbsp,
          have_save = 1;
       }
       ctb_addr++;
+      /* the row is reconstructed: a single-slice picture decoding in
+       * order filters it now, a CTB row behind the decode */
+      if (!wpp && d->slice_seq == 0 && rx == sps->ctb_w - 1)
+         rh265_row_done(v, d, ry);
       end_of_slice = rh265_cabac_terminate(&d->cb);
       if (end_of_slice)
          break;
@@ -4090,6 +4825,161 @@ static int rh265_decode_slice_data(rh265_video *v, const uint8_t *rbsp,
    if (ctb_addr >= sps->pic_size_ctbs && !end_of_slice)
       return -1;
    return ctb_addr;
+}
+
+
+/* Queue the slice just parsed on @d: the job takes the decoder's
+ * unescape buffer, the one the slice was parsed from, and the decoder
+ * takes the one a pooled job came back with. */
+static rh265_slice_job *rh265_ctx_queue_slice(rh265_video *v, rh265_dec *d,
+      const uint8_t *rbsp, size_t rbsp_size, size_t data_bit,
+      const uint32_t *esc_pos, int esc_count)
+{
+   uint8_t *spare     = NULL;
+   size_t spare_cap   = 0;
+   rh265_slice_job *j = rh265_job_take(v);
+   if (j)
+   {
+      spare     = j->buf;
+      spare_cap = j->cap;
+      j->next   = NULL;          /* every other field is set below */
+   }
+   else if (!(j = (rh265_slice_job*)calloc(1, sizeof(*j))))
+      return NULL;
+   j->buf       = v->nal_scratch;
+   j->cap       = v->nal_scratch_cap;
+   j->rbsp_off  = (size_t)(rbsp - v->nal_scratch);
+   j->rbsp_size = rbsp_size;
+   j->data_bit  = data_bit;
+   j->esc_off   = esc_pos ? (size_t)((const uint8_t*)esc_pos - v->nal_scratch) : 0;
+   j->esc_count = esc_pos ? esc_count : 0;
+   j->slice_seq = d->slice_seq;
+   RH265_SHDR_COPY(&j->sh, &d->sh);
+   memcpy(j->ref_list, d->ref_list, sizeof(j->ref_list));
+   memcpy(j->ref_poc, d->ref_poc, sizeof(j->ref_poc));
+   memcpy(j->ref_long_term, d->ref_long_term, sizeof(j->ref_long_term));
+   memcpy(j->nb_refs, d->nb_refs, sizeof(j->nb_refs));
+   j->max_merge = d->max_merge;
+   j->slice_tmvp = d->slice_tmvp;
+   j->col_ref   = d->col_ref;
+   v->nal_scratch     = spare;
+   v->nal_scratch_cap = spare_cap;
+   if (d->jobs_tail)
+      d->jobs_tail->next = j;
+   else
+      d->jobs = j;
+   d->jobs_tail = j;
+   return j;
+}
+
+static void rh265_ctx_restore_slice(rh265_dec *d, const rh265_slice_job *j)
+{
+   RH265_SHDR_COPY(&d->sh, &j->sh);
+   d->slice_seq = j->slice_seq;
+   memcpy(d->ref_list, j->ref_list, sizeof(d->ref_list));
+   memcpy(d->ref_poc, j->ref_poc, sizeof(d->ref_poc));
+   memcpy(d->ref_long_term, j->ref_long_term, sizeof(d->ref_long_term));
+   memcpy(d->nb_refs, j->nb_refs, sizeof(d->nb_refs));
+   d->max_merge = j->max_merge;
+   d->slice_tmvp = j->slice_tmvp;
+   d->col_ref   = j->col_ref;
+}
+
+/* A picture done with its references lets them go. */
+static void rh265_ctx_unpin(rh265_dec *d)
+{
+   int i;
+   for (i = 0; i < d->npinned; i++)
+      retro_atomic_fetch_sub_int(&d->pinned[i]->readers, 1);
+   d->npinned = 0;
+}
+
+/* Drain the context's slice queue in order, then complete the picture
+ * once the slices cover it: the picture's own work, reading nothing
+ * of the sequence. Runs on the submitting thread today and on a pool
+ * thread when pictures decode concurrently. */
+static void rh265_ctx_run_slices(rh265_video *v, rh265_dec *d)
+{
+   while (d->jobs)
+   {
+      rh265_slice_job *j = d->jobs;
+      d->jobs = j->next;
+      if (!d->jobs)
+         d->jobs_tail = NULL;
+      if (d->job_rc == 0)
+      {
+         int r;
+         rh265_ctx_restore_slice(d, j);
+         r = rh265_decode_slice_data(v, d, j->buf + j->rbsp_off, j->rbsp_size,
+               j->data_bit, j->esc_count ? (const uint32_t*)(j->buf + j->esc_off) : NULL,
+               j->esc_count);
+         if (r < 0)
+            d->job_rc = -1;
+         else
+            d->ctb_end = r;
+      }
+      rh265_job_park(v, j);
+   }
+   if (d->job_rc == 0 && d->cur && d->ctb_end >= d->sps->pic_size_ctbs
+         && !d->completed)
+   {
+      if (rh265_filters_finish(d) < 0)
+         d->job_rc = -1;
+      d->completed = 1;
+   }
+   if (d->cur && !d->completed)
+      /* refused or short: nobody may wait on it; the caller learns */
+      rh265_pic_publish_rows(d->cur, d->sps->ctb_h);
+   rh265_ctx_unpin(d);
+}
+
+#ifdef HAVE_THREADS
+static void rh265_ctx_job(void *arg)
+{
+   rh265_dec *d = (rh265_dec*)arg;
+   rh265_ctx_run_slices(d->owner, d);
+   retro_atomic_store_release_int(&d->busy, 0);
+   retro_eventcount_notify(&rh265_rows_ec);
+}
+
+/* Wait for the context's picture; take queued pictures from the pool
+ * meanwhile rather than sit idle. */
+static void rh265_ctx_join(rh265_video *v, rh265_dec *d)
+{
+   if (!rh265_rows_ec_ok)
+      return;
+   while (retro_atomic_load_acquire_int(&d->busy))
+   {
+      int key;
+      if (v->pool && tpool_help((tpool_t*)v->pool))
+         continue;
+      key = retro_eventcount_prepare_wait(&rh265_rows_ec);
+      if (retro_atomic_load_acquire_int(&d->busy))
+         retro_eventcount_commit_wait(&rh265_rows_ec, key);
+      else
+         retro_eventcount_cancel_wait(&rh265_rows_ec);
+   }
+}
+#endif
+
+/* Hand the context's queued slices to the pool, or run them here. */
+static void rh265_ctx_post(rh265_video *v, rh265_dec *d)
+{
+   if (d->posted || !d->cur)
+      return;
+   d->posted = 1;
+#ifdef HAVE_THREADS
+   if (v->threaded && v->pool)
+   {
+      d->pinned[d->npinned++] = d->cur;
+      retro_atomic_fetch_add_int(&d->cur->readers, 1);
+      retro_atomic_store_release_int(&d->busy, 1);
+      if (tpool_add_work((tpool_t*)v->pool, rh265_ctx_job, d))
+         return;
+      retro_atomic_store_release_int(&d->busy, 0);
+   }
+#endif
+   rh265_ctx_run_slices(v, d);
 }
 
 /* 8.3.1 picture order count.  An IRAP with NoRaslOutputFlag equal to 1
@@ -4126,25 +5016,31 @@ static void rh265_compute_poc(rh265_video *v, const rh265_sps *sps,
       v->prev_poc_tid0 = v->poc;
 }
 
-/* 8.3.2: resolve the slice short-term RPS against the DPB.  Pictures the
+/* 8.3.2: resolve the slice reference picture sets against the DPB.  Pictures the
  * RPS does not mention stop being references; the ones it marks as used
  * by the current picture form StCurrBefore/StCurrAfter.  A used entry
  * that is not in the DPB is a broken reference: fail. */
 static int rh265_apply_rps(rh265_video *v)
 {
-   const rh265_st_rps *rps = &v->d.sh.rps;
-   uint8_t keep[RH265_MAX_DPB];
+   const rh265_st_rps *rps = &v->cur->sh.rps;
+   const rh265_long_term_refs_t *lt = &v->cur->sh.long_term;
+   int64_t max_lsb = (int64_t)1 << v->cur->sps->log2_max_poc_lsb;
+   uint8_t keep[RH265_MAX_DPB], long_term[RH265_MAX_DPB];
    int i, p;
+   if ((unsigned)(rps->num_negative + rps->num_positive) + lt->count
+         >= (unsigned)v->cur->sps->max_dec_pic_buffering) return -1;
    memset(keep, 0, sizeof(keep));
-   v->nb_st_bef = v->nb_st_aft = 0;
+   memset(long_term, 0, sizeof(long_term));
+   v->nb_st_bef = v->nb_st_aft = v->nb_lt_curr = 0;
    for (i = 0; i < rps->num_negative + rps->num_positive; i++)
    {
       int neg  = i < rps->num_negative;
-      int poc  = v->poc + (int)(neg ? rps->delta_poc_s0[i]
+      int64_t poc = (int64_t)v->poc + (neg ? rps->delta_poc_s0[i]
                                     : rps->delta_poc_s1[i - rps->num_negative]);
       int used = neg ? rps->used_s0[i]
                      : rps->used_s1[i - rps->num_negative];
       int slot = -1;
+      if (poc < INT32_MIN || poc > INT32_MAX) return -1;
       for (p = 0; p < RH265_MAX_DPB; p++)
          if (v->dpb[p].in_use && v->dpb[p].is_ref &&
              p != v->cur_slot && v->dpb[p].poc == poc)
@@ -4167,19 +5063,45 @@ static int rh265_apply_rps(rh265_video *v)
             v->st_aft[v->nb_st_aft++] = slot;
       }
    }
+   for (i = 0; i < (int)lt->count; i++)
+   {
+      int slot = -1;
+      int64_t poc = (int64_t)v->poc - v->cur->sh.poc_lsb + lt->poc_lsb[i]
+         - (int64_t)lt->msb_cycle[i] * max_lsb;
+      if (lt->msb_present[i] && (poc < INT32_MIN || poc > INT32_MAX)) return -1;
+      for (p = 0; p < RH265_MAX_DPB; p++)
+         if (p != v->cur_slot && v->dpb[p].in_use && v->dpb[p].is_ref &&
+               (lt->msb_present[i] ? v->dpb[p].poc == poc
+                : ((uint32_t)v->dpb[p].poc & (uint32_t)(max_lsb - 1)) == lt->poc_lsb[i]))
+         {
+            if (slot >= 0) return -1;
+            slot = p;
+         }
+      if (slot < 0)
+      {
+         if (lt->used[i]) return -1;
+         continue;
+      }
+      if (keep[slot]) return -1;
+      keep[slot] = long_term[slot] = 1;
+      if (lt->used[i]) v->lt_curr[v->nb_lt_curr++] = slot;
+   }
    for (p = 0; p < RH265_MAX_DPB; p++)
-      if (p != v->cur_slot && !keep[p])
-         v->dpb[p].is_ref = 0;
+      if (p != v->cur_slot)
+      {
+         if (!keep[p]) v->dpb[p].is_ref = 0;
+         v->dpb[p].long_term = long_term[p];
+      }
    rh265_dpb_prune(v);
    return 0;
 }
 
 /* 8.3.4: build RefPicList0/1 for the current slice from the picture's
- * StCurrBefore/StCurrAfter sets. */
+ * short- and long-term current sets. */
 static int rh265_build_ref_lists(rh265_video *v)
 {
-   rh265_dec *d = &v->d;
-   int total = v->nb_st_bef + v->nb_st_aft;
+   rh265_dec *d = v->cur;
+   int total = v->nb_st_bef + v->nb_st_aft + v->nb_lt_curr;
    int l, i;
    d->nb_refs[0] = d->nb_refs[1] = 0;
    d->col_ref = NULL;
@@ -4203,6 +5125,8 @@ static int rh265_build_ref_lists(rh265_video *v)
             tmp[nb_tmp++] = first[i];
          for (i = 0; i < nb_second; i++)
             tmp[nb_tmp++] = second[i];
+         for (i = 0; i < v->nb_lt_curr; i++)
+            tmp[nb_tmp++] = v->lt_curr[i];
       }
       for (i = 0; i < d->sh.nb_refs[l]; i++)
       {
@@ -4211,6 +5135,7 @@ static int rh265_build_ref_lists(rh265_video *v)
             return -1;
          d->ref_list[l][i] = &v->dpb[tmp[idx]];
          d->ref_poc[l][i]  = v->dpb[tmp[idx]].poc;
+         d->ref_long_term[l][i] = (uint8_t)v->dpb[tmp[idx]].long_term;
       }
       d->nb_refs[l] = d->sh.nb_refs[l];
    }
@@ -4221,7 +5146,81 @@ static int rh265_build_ref_lists(rh265_video *v)
          return -1;
       d->col_ref = d->ref_list[cl][d->sh.collocated_ref_idx];
    }
+   {
+      /* Retain the union of references used by queued slices. */
+      int l, r, k;
+      for (l = 0; l < 2; l++)
+         for (r = 0; r < d->nb_refs[l]; r++)
+         {
+            rh265_pic *q = d->ref_list[l][r];
+            if (!q) continue;
+            for (k = 0; k < d->npinned; k++)
+               if (d->pinned[k] == q) break;
+            if (k == d->npinned && d->npinned < (int)(sizeof(d->pinned) / sizeof(d->pinned[0])))
+            {
+               d->pinned[d->npinned++] = q;
+               retro_atomic_fetch_add_int(&q->readers, 1);
+            }
+         }
+   }
    return 0;
+}
+
+static void rh265_raw_parameter_store(rh265_nal_t *slot,
+      const uint8_t *nal, size_t len)
+{
+   uint8_t *copy = NULL;
+   /* a repeat keeps its bytes; a new set of the same size goes over
+    * the old in place */
+   if (slot->data && slot->size == len)
+   {
+      if (memcmp(slot->data, nal, len))
+         memcpy((uint8_t*)slot->data, nal, len);
+      return;
+   }
+   if (len <= 65536)
+      copy = (uint8_t*)malloc(len);
+   if (copy) memcpy(copy, nal, len);
+   free((void*)slot->data);
+   slot->data = copy;
+   slot->size = copy ? len : 0;
+}
+
+/* The snapshot of SPS sps_id and PPS pps_id as they stand, with one
+ * more holder: shared when one exists, else written into a snapshot
+ * nobody holds, else a new one. At most one more snapshot than there
+ * are contexts is ever made. */
+static rh265_pic_params *rh265_params_take(rh265_video *v, int sps_id,
+      int pps_id)
+{
+   rh265_pic_params *p, *idle = NULL;
+   for (p = v->params_all; p; p = p->next)
+   {
+      if (     p->sps_id  == sps_id && p->pps_id  == pps_id
+            && p->sps_ver == v->sps_ver[sps_id]
+            && p->pps_ver == v->pps_ver[pps_id])
+      {
+         p->refs++;
+         return p;
+      }
+      if (!p->refs)
+         idle = p;
+   }
+   if (!(p = idle))
+   {
+      if (!(p = (rh265_pic_params*)malloc(sizeof(*p))))
+         return NULL;
+      p->next       = v->params_all;
+      v->params_all = p;
+   }
+   memcpy(&p->sps, &v->sps[sps_id], sizeof(p->sps));
+   memcpy(&p->pps, &v->pps[pps_id], sizeof(p->pps));
+   p->sps_ver = v->sps_ver[sps_id];
+   p->pps_ver = v->pps_ver[pps_id];
+   p->sps_id  = sps_id;
+   p->pps_id  = pps_id;
+   p->refs    = 1;
+   return p;
 }
 
 /* Handle one NAL unit.  Returns 1 when a picture completed, 0 otherwise,
@@ -4241,7 +5240,22 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
    if ((nal[1] & 7) == 0)
       return -1;                        /* nuh_temporal_id_plus1 == 0 */
 
-   if (nal_type == RH265_NAL_VPS || nal_type == RH265_NAL_AUD ||
+   if (nal_type == RH265_NAL_VPS)
+   {
+      rh265_vps_info_t info;
+      unsigned id = nal[2] >> 4;
+      v->vps_valid[id] = 0;
+      if (!(nal[0] & 1) && nal[1] == 1
+            && !rh265_parse_vps(nal + 2, len - 2, &info))
+      {
+         if (v->raw_parameters)
+            rh265_raw_parameter_store(&v->raw_parameters->vps[id], nal, len);
+         v->vps[id] = info;
+         v->vps_valid[id] = 1;
+      }
+      return 0;
+   }
+   if (nal_type == RH265_NAL_AUD ||
        nal_type == RH265_NAL_SEI_PREFIX || nal_type == RH265_NAL_SEI_SUFFIX ||
        nal_type == RH265_NAL_EOS || nal_type == RH265_NAL_EOB ||
        nal_type == RH265_NAL_FD)
@@ -4250,20 +5264,15 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
        nal_type != RH265_NAL_SPS && nal_type != RH265_NAL_PPS)
       return 0;                         /* reserved/unknown: skip */
 
-   {
-      /* slices need the escape positions to translate WPP entry-point
-       * offsets; parameter sets never do */
-      rbsp = rh265_unescape_scratch(v, nal + 2, len - 2, &rbsp_size,
-            &esc_pos, &esc_count, RH265_IS_SLICE(nal_type));
-   }
-   if (!rbsp)
-      return -1;
-
+   /* parameter sets are read in place through the escapes; a slice is
+    * unescaped, its escape positions kept to translate WPP entry-point
+    * offsets */
+   v->nal_seen = 1;
    if (nal_type == RH265_NAL_SPS)
    {
       rh265_sps *sp = &v->sps_tmp;
       int id;
-      ret = rh265_parse_sps(rbsp, rbsp_size, sp, &id);
+      ret = rh265_parse_sps(nal + 2, len - 2, 1, sp, &id);
       if (ret == 0)
       {
          if (sp->chroma_format_idc != 1 ||
@@ -4272,21 +5281,31 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
              sp->pcm_enabled)
             ret = -2;                   /* out of the supported profile */
          else
-            memcpy(&v->sps[id], sp, sizeof(*sp));
+         {
+            if (v->raw_parameters)
+               rh265_raw_parameter_store(&v->raw_parameters->sps[id], nal, len);
+            if (memcmp(&v->sps[id], sp, sizeof(*sp)))
+            {
+               memcpy(&v->sps[id], sp, sizeof(*sp));
+               v->sps_ver[id]++;
+            }
+         }
       }
    }
    else if (nal_type == RH265_NAL_PPS)
    {
       rh265_pps *pp = &v->pps_tmp;
       int id;
-      ret = rh265_parse_pps(rbsp, rbsp_size, pp, &id);
+      ret = rh265_parse_pps(nal + 2, len - 2, 1, pp, &id);
       if (ret == 0)
       {
-         if (pp->transquant_bypass_enabled ||
-             pp->constrained_intra_pred)
-            ret = -2;
-         else
+         if (v->raw_parameters)
+            rh265_raw_parameter_store(&v->raw_parameters->pps[id], nal, len);
+         if (memcmp(&v->pps[id], pp, sizeof(*pp)))
+         {
             memcpy(&v->pps[id], pp, sizeof(*pp));
+            v->pps_ver[id]++;
+         }
       }
    }
    else
@@ -4294,6 +5313,9 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
       /* slice segment */
       rh265_bits b;
       rh265_shdr *shp = &v->sh_tmp;
+      if (!(rbsp = rh265_unescape_scratch(v, nal + 2, len - 2, &rbsp_size,
+            &esc_pos, &esc_count, 1)))
+         return -1;
       rh265_bits_init(&b, rbsp, rbsp_size);
       ret = rh265_parse_slice_header(&b, nal_type, NULL, NULL,
             v->pps, v->sps, shp);
@@ -4306,9 +5328,66 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
                        nal_type == RH265_NAL_RASL_R;
          int is_radl = nal_type == RH265_NAL_RADL_N ||
                        nal_type == RH265_NAL_RADL_R;
-         v->d.sps = sps;
-         v->d.pps = pps;
-         memcpy(&v->d.sh, shp, sizeof(*shp));
+         /* Dropping, and droppable: a sub-layer non-reference picture
+          * in the highest sub-layer, which nothing can reference. It
+          * is passed over here, before any of the picture's state is
+          * taken on, so the decoder is exactly as it was. */
+         if (retro_atomic_load_acquire_int(&v->skip_nonref) && shp->first_slice_in_pic
+               && nal_type < RH265_NAL_BLA_W_LP && !(nal_type & 1)
+               && tid >= sps->max_sub_layers_minus1)
+         {
+            v->skip_pic = 1;            /* and every slice of it */
+            v->dropped  = 1;
+            ret = 0;
+         }
+         else if (v->skip_pic && !shp->first_slice_in_pic)
+            ret = 0;                    /* a later slice of the same */
+         else
+         {
+         v->skip_pic = 0;
+         /* A new picture takes the next context round; the one it
+          * leaves keeps its maps for when it comes round again, and
+          * its picture is in the DPB. Its parameters are set below
+          * as every picture's are. */
+         if (shp->first_slice_in_pic)
+         {
+            /* With pictures in flight the picture leaving goes to the
+             * pool from here and its place in the sequence is settled
+             * now - out of the decoding slot, into the output order -
+             * with its rows still counting up. */
+            if (v->threaded && v->cur->cur && !v->cur->posted)
+            {
+               rh265_ctx_post(v, v->cur);
+               v->cur_slot = -1;
+               rh265_dpb_bump(v, v->cur->sps->max_num_reorder_pics);
+            }
+            if (v->nctx > 1)
+               v->cur = &v->ctx[((int)(v->cur - v->ctx) + 1) % v->nctx];
+#ifdef HAVE_THREADS
+            rh265_ctx_join(v, v->cur);
+#endif
+            v->cur->posted    = 0;
+            v->cur->completed = 0;
+            v->cur->job_rc    = 0;
+            v->cur->ctb_end   = 0;
+            v->cur->cur       = NULL;
+         }
+         if (v->threaded)
+         {
+            if (!v->cur->params || shp->first_slice_in_pic || !v->cur->cur)
+            {
+               rh265_pic_params *pp = rh265_params_take(v,
+                     pps->sps_id, shp->pps_id);
+               if (!pp) return -1;
+               if (v->cur->params) v->cur->params->refs--;
+               v->cur->params = pp;
+            }
+            sps = &v->cur->params->sps;
+            pps = &v->cur->params->pps;
+         }
+         v->cur->sps = sps;
+         v->cur->pps = pps;
+         RH265_SHDR_COPY(&v->cur->sh, shp);
          if (rh265_alloc_frame(v, sps) < 0)
             ret = -1;
          else if (is_rasl && v->rasl_skip)
@@ -4320,16 +5399,23 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
             if (shp->first_slice_in_pic)
             {
                int slot, p;
-               v->d.slice_seq = 0;
+               v->cur->slice_seq = 0;
+               v->cur->rows_deblocked = 0;
+               v->cur->rows_sao       = 0;
+               v->cur->sao_wanted     = 0;
                rh265_compute_poc(v, sps, nal_type, shp->poc_lsb, tid);
                if (RH265_IS_IRAP(nal_type) &&
                    (nal_type != RH265_NAL_CRA || !v->first_pic_decoded))
                {
+                  int output_start = v->out_count;
                   /* NoRaslOutputFlag: the previous sequence ends here.
                    * Flush its pending outputs (their POCs are not
                    * comparable across the discontinuity), drop its
                    * references, and skip any RASL that follows. */
                   rh265_dpb_bump(v, 0);
+                  if (shp->no_output_of_prior_pics)
+                     for (p = output_start; p < v->out_count; p++)
+                        v->dpb[v->out_fifo[p]].discard_output = 1;
                   for (p = 0; p < RH265_MAX_DPB; p++)
                      if (p != v->out_pic)
                         v->dpb[p].is_ref = 0;
@@ -4338,10 +5424,19 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
                v->first_pic_decoded = 1;
                slot = -1;
                for (p = 0; p < RH265_MAX_DPB; p++)
-                  if (!v->dpb[p].in_use && p != v->out_pic)
+                  if (!v->dpb[p].in_use && p != v->out_pic
+                        && !retro_atomic_load_acquire_int(&v->dpb[p].readers))
                   {
-                     slot = p;
-                     break;
+                     if (slot < 0)
+                        slot = p;
+                     /* Prefer an unheld arena, avoiding replacement allocation
+                      * while the bounded upload leases are outstanding. */
+                     if (!v->dpb[p].arena || retro_atomic_load_acquire_int(
+                              rh265_picture_refs(v->dpb[p].arena)) == 1)
+                     {
+                        slot = p;
+                        break;
+                     }
                   }
                if (slot < 0 || rh265_pic_alloc(v, slot) < 0)
                   ret = -1;
@@ -4350,31 +5445,37 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
                   rh265_pic *cur = &v->dpb[slot];
                   int i;
                   v->cur_slot = slot;
-                  v->d.cur = cur;
+                  v->cur->cur = cur;
+                  rh265_pic_publish_rows(cur, 0);
                   for (i = 0; i < 3; i++)
-                     v->d.pl[i] = cur->pl[i];
-                  v->d.mvf = cur->mvf;
+                     v->cur->pl[i] = cur->pl[i];
+                  v->cur->mvf = cur->mvf;
                   memset(cur->mvf, 0,
-                        (size_t)v->d.w4 * v->d.h4 * sizeof(rh265_mvfield));
-                  memset(v->d.ipm, 1, (size_t)v->d.w4 * v->d.h4);
-                  memset(v->d.ctd, 0, (size_t)v->d.w4 * v->d.h4);
-                  memset(v->d.vedge, 0, (size_t)v->d.w4 * v->d.h4);
-                  memset(v->d.hedge, 0, (size_t)v->d.w4 * v->d.h4);
-                  memset(v->d.nzc, 0, (size_t)v->d.w4 * v->d.h4);
-                  memset(v->d.skipm, 0, (size_t)v->d.w4 * v->d.h4);
-                  memset(v->d.qpy, (uint8_t)shp->slice_qp,
-                        (size_t)v->d.w8 * v->d.h8);
-                  memset(v->d.sao, 0,
+                        (size_t)v->cur->w4 * v->cur->h4 * sizeof(rh265_mvfield));
+                  memset(v->cur->ipm, 1, (size_t)v->cur->w4 * v->cur->h4);
+                  memset(v->cur->ctd, 0, (size_t)v->cur->w4 * v->cur->h4);
+                  memset(v->cur->vedge, 0, (size_t)v->cur->w4 * v->cur->h4);
+                  memset(v->cur->hedge, 0, (size_t)v->cur->w4 * v->cur->h4);
+                  memset(v->cur->nzc, 0, (size_t)v->cur->w4 * v->cur->h4);
+                  memset(v->cur->skipm, 0, (size_t)v->cur->w4 * v->cur->h4);
+                  memset(v->cur->bypm, 0, (size_t)v->cur->w8 * v->cur->h8);
+                  memset(v->cur->qpy, (uint8_t)shp->slice_qp,
+                        (size_t)v->cur->w8 * v->cur->h8);
+                  memset(v->cur->sao, 0,
                         (size_t)sps->pic_size_ctbs * sizeof(rh265_sao_params));
                   cur->poc        = v->poc;
                   cur->is_ref     = 1;
+                  cur->long_term  = 0;
                   cur->needed_out = shp->pic_output_flag;
+                  cur->discard_output = 0;
+                  cur->rows       = sps->ctb_h;
+                  cur->timestamp = v->packet_timestamp;
                   cur->in_use     = 1;
                   if (!RH265_IS_IDR(nal_type))
                      ret = rh265_apply_rps(v);
                   else
                   {
-                     v->nb_st_bef = v->nb_st_aft = 0;
+                     v->nb_st_bef = v->nb_st_aft = v->nb_lt_curr = 0;
                      for (p = 0; p < RH265_MAX_DPB; p++)
                         if (p != v->cur_slot)
                            v->dpb[p].is_ref = 0;
@@ -4389,24 +5490,26 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
             if (ret == 0)
             {
                if (!shp->first_slice_in_pic)
-                  v->d.slice_seq++;
-               ret = rh265_decode_slice_data(v, rbsp, rbsp_size,
-                     b.bitpos, esc_pos, esc_count);
-               if (ret >= 0)
+                  v->cur->slice_seq++;
+               if (!rh265_ctx_queue_slice(v, v->cur, rbsp, rbsp_size,
+                        b.bitpos, esc_pos, esc_count))
+                  return -1;
+               if (!v->threaded)
                {
-                  if (ret >= sps->pic_size_ctbs)
+                  /* one after the other: the slice runs now, and the
+                   * picture is sequenced the moment it is complete */
+                  rh265_ctx_run_slices(v, v->cur);
+                  if (v->cur->job_rc < 0)
+                     return -1;
+                  if (v->cur->completed)
                   {
-                     /* picture complete: run the loop filters */
-                     v->d.fns->deblock_frame(&v->d);
-                     if (sps->sao_enabled)
-                        if (v->d.fns->sao_frame(&v->d) < 0)
-                           return -1;
                      v->cur_slot = -1;
                      rh265_dpb_bump(v, sps->max_num_reorder_pics);
                   }
-                  ret = 0;
                }
+               ret = 0;
             }
+         }
          }
       }
    }
@@ -4415,24 +5518,744 @@ static int rh265_handle_nal(rh265_video *v, const uint8_t *nal, size_t len)
 
 /* ==================== API glue ==================== */
 
+#ifdef RETRO_ATOMIC_HAS_PTR
+static retro_atomic_ptr_t rh265_hw_backend;
+#define RH265_HW_BACKEND_GET() \
+   ((const rh265_hw_backend_t*)retro_atomic_load_acquire_ptr(&rh265_hw_backend))
+#else
+static const rh265_hw_backend_t *rh265_hw_backend;
+#define RH265_HW_BACKEND_GET() (rh265_hw_backend)
+#endif
+
+void rh265_set_hw_backend(const rh265_hw_backend_t *backend)
+{
+#ifdef RETRO_ATOMIC_HAS_PTR
+   retro_atomic_store_release_ptr(&rh265_hw_backend, (void*)backend);
+#else
+   rh265_hw_backend = backend;
+#endif
+}
+
+int rh265_unset_hw_backend(const rh265_hw_backend_t *backend)
+{
+   if (!backend) return 0;
+#ifdef RETRO_ATOMIC_HAS_PTR
+   return retro_atomic_cas_ptr(&rh265_hw_backend, (void*)backend, NULL) ? 1 : 0;
+#else
+   if (rh265_hw_backend != backend) return 0;
+   rh265_hw_backend = NULL;
+   return 1;
+#endif
+}
+
+int rh265_video_is_hw(const rh265_video *v)
+{
+   return v && v->hw;
+}
+
+int rh265_video_set_hw(rh265_video *v, int enable)
+{
+   const rh265_hw_backend_t *backend;
+   rh265_hw_t *hw;
+   rh265_hw_ops_t ops;
+   unsigned pps, slots;
+   if (!v)
+      return 0;
+   if (v->hw)
+      return 1;
+   if (!enable || v->alloc_w || v->first_pic_decoded)
+      return 0;
+   backend = RH265_HW_BACKEND_GET();
+   if (!backend || !backend->open || !backend->close)
+      return 0;
+   hw = (rh265_hw_t*)calloc(1, sizeof(*hw));
+   if (!hw)
+      return 0;
+   hw->backend = *backend;
+   memset(&ops, 0, sizeof(ops));
+   for (pps = 0; pps < RH265_MAX_PPS; pps++)
+      if (!rh265_video_get_params(v, pps, &hw->params))
+         break;
+   if (pps == RH265_MAX_PPS || hw->params.max_dec_pic_buffering < 1
+         || hw->params.max_dec_pic_buffering > 16)
+   {
+      free(hw);
+      return 0;
+   }
+   slots = (unsigned)hw->params.max_dec_pic_buffering + 1;
+   if (!hw->backend.open(hw->backend.user, v, &hw->params, slots, &ops))
+   {
+      free(hw);
+      return 0;
+   }
+   if (ops.available)
+   {
+      uint32_t available = 0;
+      unsigned capacity = slots;
+      if (ops.available(ops.decoder, &capacity, &available) != 0
+            || capacity < slots || capacity > 32)
+      {
+         hw->backend.close(&ops);
+         free(hw);
+         return 0;
+      }
+      slots = capacity;
+   }
+   if (!rh265_hw_session_init(&hw->session, &ops, slots))
+   {
+      hw->backend.close(&ops);
+      free(hw);
+      return 0;
+   }
+   v->hw = hw;
+   v->pool = NULL;
+   v->threads = 1;
+   v->threaded = 0;
+   return 1;
+}
+
+int rh265_video_hw_frame(rh265_video *v, video_hw_frame_t *out)
+{
+   if (!v || !v->hw || !out || !v->hw->shown.image)
+      return -1;
+   *out = v->hw->shown;
+   memset(&v->hw->shown, 0, sizeof(v->hw->shown));
+   return 0;
+}
+
+static int rh265_hw_show(rh265_hw_t *hw, bool drain, bool discard)
+{
+   int ret, slot;
+   if (hw->session.broken)
+      return -1;
+   if (drain && hw->session.ops.drain)
+   {
+      ret = hw->session.ops.drain(hw->session.ops.decoder);
+      if (ret < 0)
+      {
+         hw->session.broken = 1;
+         return -1;
+      }
+      if (ret > 0)
+         return 2;
+   }
+   slot = rh265_hw_output_pick(&hw->session.state, hw->session.max_reorder,
+         drain || hw->session.pressure);
+   if (slot < 0)
+      return 0;
+   if (discard)
+   {
+      if (!rh265_hw_output_release(&hw->session.state, (unsigned)slot))
+      {
+         hw->session.broken = 1;
+         return -1;
+      }
+      hw->session.pressure = 0;
+      hw->shown_timestamp = hw->timestamp[slot];
+      return 1;
+   }
+   ret = rh265_hw_session_output(&hw->session, drain, &hw->shown);
+   if (!ret) hw->shown_timestamp = hw->timestamp[slot];
+   return ret < 0 ? -1 : ret ? 2 : 1;
+}
+
+static int rh265_hw_decode(rh265_video *v, const uint8_t *data, size_t size,
+      bool discard, bool ahead)
+{
+   rh265_hw_t *hw = v->hw;
+   int ret;
+   ahead = ahead || hw->session.ops.input_delay != 0;
+   video_hw_frame_abandon(&hw->shown);
+   memset(&hw->shown, 0, sizeof(hw->shown));
+   if (hw->pending)
+   {
+      if (hw->packet != data || hw->size != size)
+         return -1;
+   }
+   else
+   {
+      ret = rh265_video_get_access_unit(v, data, size, (unsigned)v->length_size,
+            hw->slices, 64, &hw->au);
+      if (ret < 0)
+         return ret;
+      if (!hw->au.num_slices)
+         return 0;
+      if (rh265_video_get_params(v, (unsigned)hw->au.first.pps_id, &hw->params))
+         return -1;
+      hw->packet = data;
+      hw->size = size;
+      hw->pending = 1;
+   }
+   if (hw->pending == 1)
+   {
+      uint64_t serial = hw->session.state.serial;
+      ret = rh265_hw_session_submit(&hw->session, data, size, &hw->params,
+            &hw->au, hw->slices);
+      if (ret < 0)
+      {
+         hw->pending = 0;
+         hw->packet = NULL;
+         hw->size = 0;
+         return ret;
+      }
+      if (ret == 1)
+      {
+         if (!hw->session.pressure && !ahead)
+            return 2;
+         ret = rh265_hw_show(hw, false, discard);
+         return ret == 1 ? 3 : ret < 0 ? -1 : 2;
+      }
+      if (hw->session.state.serial != serial)
+         hw->timestamp[hw->session.pending.slot] = v->packet_timestamp;
+      hw->pending = 2;
+   }
+   ret = rh265_hw_show(hw, false, discard);
+   if (ahead && ret == 2) ret = 0;
+   if (ret != 2)
+   {
+      hw->pending = 0;
+      hw->packet = NULL;
+      hw->size = 0;
+   }
+   return ret;
+}
+
 rh265_video *rh265_video_open(void)
 {
    rh265_video *v = (rh265_video*)calloc(1, sizeof(*v));
    if (v)
    {
+      v->cur      = &v->ctx[0];
+      v->nctx     = 1;
+      {
+         int k;
+         for (k = 0; k < RH265_MAX_CTX; k++)
+            v->ctx[k].owner = v;
+      }
       v->cur_slot = -1;
       v->out_pic  = -1;
    }
    return v;
 }
 
+int rh265_video_retain_parameter_sets(rh265_video *v)
+{
+   unsigned i;
+   if (!v || v->hw || v->nal_seen) return -1;
+   if (v->raw_parameters) return 0;
+   for (i = 0; i < 16; i++)
+      if (v->vps_valid[i]) return -1;
+   v->raw_parameters = (rh265_raw_parameters_t*)calloc(1,
+         sizeof(*v->raw_parameters));
+   return v->raw_parameters ? 0 : -1;
+}
+
 void rh265_video_close(rh265_video *v)
 {
    if (!v)
       return;
+   if (v->hw)
+   {
+      video_hw_frame_abandon(&v->hw->shown);
+      v->hw->backend.close(&v->hw->session.ops);
+      free(v->hw);
+      v->hw = NULL;
+   }
+   {
+      int k;
+#ifdef HAVE_THREADS
+      /* every picture in flight lands before anything of it is freed */
+      for (k = 0; k < RH265_MAX_CTX; k++)
+         rh265_ctx_join(v, &v->ctx[k]);
+#endif
+      for (k = 0; k < RH265_MAX_CTX; k++)
+         while (v->ctx[k].jobs)
+         {
+            rh265_slice_job *j = v->ctx[k].jobs;
+            v->ctx[k].jobs = j->next;
+            free(j->buf);
+            free(j);
+         }
+      for (;;)
+      {
+         rh265_slice_job *j = rh265_job_take(v);
+         if (!j)
+            break;
+         free(j->buf);
+         free(j);
+      }
+   }
    rh265_free_frame(v);
    free(v->nal_scratch);
+   if (v->raw_parameters)
+   {
+      unsigned i;
+      for (i = 0; i < 16; i++)
+         free((void*)v->raw_parameters->vps[i].data);
+      for (i = 0; i < RH265_MAX_SPS; i++)
+         free((void*)v->raw_parameters->sps[i].data);
+      for (i = 0; i < RH265_MAX_PPS; i++)
+         free((void*)v->raw_parameters->pps[i].data);
+      free(v->raw_parameters);
+   }
+   {
+      int k;
+      for (k = 0; k < RH265_MAX_CTX; k++)
+      {
+         free(v->ctx[k].sao_band[0]);
+         free(v->ctx[k].sao_band[1]);
+         free(v->ctx[k].sao_band[2]);
+      }
+      while (v->params_all)
+      {
+         rh265_pic_params *next = v->params_all->next;
+         free(v->params_all);
+         v->params_all = next;
+      }
+   }
    free(v);
+}
+
+int rh265_video_get_slice(rh265_video *v, const uint8_t *nal, size_t len,
+      rh265_slice_info_t *out)
+{
+   rh265_bits b;
+   rh265_shdr *sh;
+   int type, ret;
+   unsigned i;
+   if (!out) return -1;
+   memset(out, 0, sizeof(*out));
+   if (!v || !nal || len < 3 || (nal[0] & 0x81) || (nal[1] >> 3)
+         || !(nal[1] & 7)) return -1;
+   type = (nal[0] >> 1) & 63;
+   if (!(type <= 9 || (type >= 16 && type <= 21))) return -2;
+   sh = &v->sh_tmp;
+   rh265_bits_init(&b, nal + 2, len - 2 > 65534 ? 65534 : len - 2);
+   b.escaped = 1;
+   ret = rh265_parse_slice_header(&b, type, NULL, NULL, v->pps, v->sps, sh);
+   if (ret) return ret;
+   out->header_bytes = b.bytepos + 2;
+   out->header_bits = b.bitpos;
+   out->nal_type = type;
+   out->temporal_id = (nal[1] & 7) - 1;
+   out->reference = type >= 16 || (type & 1);
+   out->irap = RH265_IS_IRAP(type);
+   out->idr = RH265_IS_IDR(type);
+   out->first_slice_in_pic = sh->first_slice_in_pic;
+   out->no_output_of_prior_pics = sh->no_output_of_prior_pics;
+   out->pps_id = sh->pps_id;
+   out->slice_segment_address = sh->slice_segment_address;
+   out->slice_type = sh->slice_type;
+   out->pic_output_flag = sh->pic_output_flag;
+   out->poc_lsb = sh->poc_lsb;
+   out->short_term_rps_sps_idx = sh->short_term_rps_sps_idx;
+   out->predictor_delta_pocs = sh->predictor_delta_pocs;
+   out->short_term_rps_bits = sh->short_term_rps_bits;
+   out->long_term = sh->long_term;
+   out->num_negative = sh->rps.num_negative;
+   out->num_positive = sh->rps.num_positive;
+   for (i = 0; i < (unsigned)sh->rps.num_negative; i++)
+   {
+      out->delta_poc_before[i] = sh->rps.delta_poc_s0[i];
+      out->used_before[i] = sh->rps.used_s0[i];
+   }
+   for (i = 0; i < (unsigned)sh->rps.num_positive; i++)
+   {
+      out->delta_poc_after[i] = sh->rps.delta_poc_s1[i];
+      out->used_after[i] = sh->rps.used_s1[i];
+   }
+   return 0;
+}
+
+int rh265_video_get_slice_decode(rh265_video *v, const uint8_t *nal, size_t len,
+      rh265_slice_decode_t *out, uint32_t *entries, unsigned capacity)
+{
+   const rh265_shdr *sh;
+   const rh265_pps *pps;
+   int result;
+   unsigned list, i;
+   if (!out)
+      return -1;
+   memset(out, 0, sizeof(*out));
+   result = rh265_video_get_slice(v, nal, len, &out->picture);
+   if (result)
+      return result;
+   sh = &v->sh_tmp;
+   if ((unsigned)sh->num_entry_points > capacity
+         || (sh->num_entry_points && !entries))
+   {
+      memset(out, 0, sizeof(*out));
+      return -1;
+   }
+   pps                             = &v->pps[sh->pps_id];
+   out->qp                         = sh->slice_qp;
+   out->cb_qp_offset               = sh->cb_qp_offset;
+   out->cr_qp_offset               = sh->cr_qp_offset;
+   out->deblocking_filter_disabled = sh->deblocking_filter_disabled;
+   out->beta_offset_div2           = sh->beta_offset_div2;
+   out->tc_offset_div2             = sh->tc_offset_div2;
+   out->loop_filter_across_slices  = sh->loop_filter_across_slices;
+   out->sao_luma                   = sh->sao_luma;
+   out->sao_chroma                 = sh->sao_chroma;
+   out->temporal_mvp               = sh->slice_tmvp;
+   memcpy(out->num_refs, sh->nb_refs, sizeof(out->num_refs));
+   memcpy(out->list_modified, sh->rpl_mod, sizeof(out->list_modified));
+   memcpy(out->list_entry, sh->list_entry, sizeof(out->list_entry));
+   out->mvd_l1_zero        = sh->mvd_l1_zero;
+   out->cabac_init         = sh->cabac_init;
+   out->collocated_from_l0 = sh->collocated_from_l0;
+   out->collocated_ref_idx = sh->collocated_ref_idx;
+   out->max_merge          = sh->max_merge;
+   out->weighted = (sh->slice_type == RH265_SLICE_P && pps->weighted_pred)
+         || (sh->slice_type == RH265_SLICE_B && pps->weighted_bipred);
+   out->luma_log2_denom   = sh->luma_log2_denom;
+   out->chroma_log2_denom = sh->chroma_log2_denom;
+   memcpy(out->luma_weight, sh->luma_w, sizeof(out->luma_weight));
+   memcpy(out->luma_offset, sh->luma_o, sizeof(out->luma_offset));
+   memcpy(out->chroma_weight, sh->chroma_w, sizeof(out->chroma_weight));
+   memcpy(out->chroma_offset, sh->chroma_o, sizeof(out->chroma_offset));
+   if (!out->weighted)
+      for (list = 0; list < 2; list++)
+         for (i = 0; i < (unsigned)out->num_refs[list]; i++)
+         {
+            out->luma_weight[list][i]      = 1;
+            out->chroma_weight[list][i][0] = 1;
+            out->chroma_weight[list][i][1] = 1;
+         }
+   out->num_entry_points = (unsigned)sh->num_entry_points;
+   if (sh->num_entry_points)
+      memcpy(entries, sh->entry_point,
+            (size_t)sh->num_entry_points * sizeof(*entries));
+   return 0;
+}
+
+static unsigned rh265_start_code(const uint8_t *data, size_t size)
+{
+   if (size < 3 || data[0] || data[1]) return 0;
+   if (data[2] == 1) return 3;
+   return size >= 4 && !data[2] && data[3] == 1 ? 4 : 0;
+}
+
+int rh265_nal_next(const uint8_t *data, size_t size, unsigned length_size,
+      size_t *pos, rh265_nal_t *out)
+{
+   size_t begin, end, next, bytes;
+   unsigned i, prefix;
+   if (!out) return -1;
+   memset(out, 0, sizeof(*out));
+   if (!pos || length_size > 4 || (!data && size) || *pos > size) return -1;
+   if (*pos == size) return 0;
+   begin = *pos;
+   if (length_size)
+   {
+      if (size - begin < length_size) return -1;
+      bytes = 0;
+      for (i = 0; i < length_size; i++) bytes = (bytes << 8) | data[begin++];
+      if (bytes < 2 || bytes > size - begin) return -1;
+      end = next = begin + bytes;
+   }
+   else
+   {
+      prefix = 0;
+      while (begin < size && !(prefix = rh265_start_code(data + begin, size - begin)))
+      {
+         if (data[begin]) return -1;
+         begin++;
+      }
+      if (!prefix) return -1;
+      begin += prefix;
+      next = begin;
+      while (next < size && !rh265_start_code(data + next, size - next)) next++;
+      end = next;
+      while (end > begin && !data[end-1]) end--;
+      if (end - begin < 2) return -1;
+   }
+   if ((data[begin] & 0x81) || (data[begin+1] >> 3) || !(data[begin+1] & 7))
+      return -1;
+   out->data = data + begin;
+   out->size = end - begin;
+   *pos = next;
+   return 1;
+}
+
+static int rh265_parameter_repeat(rh265_video *v, unsigned type,
+      const rh265_nal_t *nal)
+{
+   int id, ret;
+   if (nal->size < 3 || nal->size > 65536) return -1;
+   /* the bytes of a set already taken are that set: no parse */
+   if (v->raw_parameters)
+   {
+      const rh265_nal_t *raw = type == RH265_NAL_SPS
+            ? v->raw_parameters->sps : v->raw_parameters->pps;
+      int n = type == RH265_NAL_SPS ? RH265_MAX_SPS : RH265_MAX_PPS;
+      for (id = 0; id < n; id++)
+         if (     raw[id].size == nal->size
+               && (type == RH265_NAL_SPS ? v->sps[id].valid : v->pps[id].valid)
+               && !memcmp(raw[id].data, nal->data, nal->size))
+            return 0;
+   }
+   if (type == RH265_NAL_SPS)
+   {
+      ret = rh265_parse_sps(nal->data + 2, nal->size - 2, 1, &v->sps_tmp, &id);
+      if (ret) return ret;
+      return v->sps[id].valid && !memcmp(&v->sps[id], &v->sps_tmp, sizeof(v->sps_tmp)) ? 0 : -2;
+   }
+   ret = rh265_parse_pps(nal->data + 2, nal->size - 2, 1, &v->pps_tmp, &id);
+   if (ret) return ret;
+   return v->pps[id].valid && !memcmp(&v->pps[id], &v->pps_tmp, sizeof(v->pps_tmp)) ? 0 : -2;
+}
+
+int rh265_video_get_access_unit(rh265_video *v, const uint8_t *data,
+      size_t size, unsigned length_size, rh265_nal_t *slices,
+      unsigned capacity, rh265_access_unit_t *out)
+{
+   rh265_slice_info_t info;
+   rh265_nal_t nal;
+   size_t pos = 0, bytes = 0;
+   unsigned count = 0, address = 0, type;
+   int ret, intra = 1;
+   if (!out) return -1;
+   memset(out, 0, sizeof(*out));
+   if (!v || !data || !size || !slices || !capacity || length_size > 4) return -1;
+   while ((ret = rh265_nal_next(data, size, length_size, &pos, &nal)) > 0)
+   {
+      type = (nal.data[0] >> 1) & 63;
+      if (type == RH265_NAL_SPS || type == RH265_NAL_PPS)
+      {
+         ret = rh265_parameter_repeat(v, type, &nal);
+         if (ret) goto fail;
+         continue;
+      }
+      if (type > 9 && (type < 16 || type > 21))
+      {
+         if (type < 32) { ret = -2; goto fail; }
+         continue;
+      }
+      if (count == capacity) { ret = -1; goto fail; }
+      ret = rh265_video_get_slice(v, nal.data, nal.size, &info);
+      if (ret) goto fail;
+      if (!count)
+      {
+         if (!info.first_slice_in_pic) { ret = -1; goto fail; }
+         out->first = info;
+      }
+      else
+      {
+         const rh265_slice_info_t *first = &out->first;
+         if (info.first_slice_in_pic || info.slice_segment_address <= (int)address
+               || info.pps_id != first->pps_id || info.nal_type != first->nal_type
+               || info.temporal_id != first->temporal_id || info.poc_lsb != first->poc_lsb
+               || info.pic_output_flag != first->pic_output_flag
+               || info.no_output_of_prior_pics != first->no_output_of_prior_pics
+               || info.short_term_rps_sps_idx != first->short_term_rps_sps_idx
+               || info.short_term_rps_bits != first->short_term_rps_bits
+               || info.predictor_delta_pocs != first->predictor_delta_pocs
+               || info.num_negative != first->num_negative || info.num_positive != first->num_positive
+               || memcmp(info.delta_poc_before, first->delta_poc_before, sizeof(info.delta_poc_before))
+               || memcmp(info.delta_poc_after, first->delta_poc_after, sizeof(info.delta_poc_after))
+               || memcmp(info.used_before, first->used_before, sizeof(info.used_before))
+               || memcmp(info.used_after, first->used_after, sizeof(info.used_after))
+               || memcmp(&info.long_term, &first->long_term, sizeof(info.long_term)))
+         { ret = -1; goto fail; }
+      }
+      slices[count++] = nal;
+      bytes += nal.size;
+      address = (unsigned)info.slice_segment_address;
+      intra = intra && info.slice_type == RH265_SLICE_I;
+      out->slice_types |= 1u << info.slice_type;
+   }
+   if (ret < 0) goto fail;
+   out->num_slices = count;
+   out->coded_bytes = bytes;
+   out->intra = count && intra;
+   return 0;
+fail:
+   memset(out, 0, sizeof(*out));
+   return ret;
+}
+
+int rh265_video_get_color(const rh265_video *v, unsigned pps_id,
+      rh265_video_color_t *out)
+{
+   int sps_id;
+   if (!out) return -1;
+   memset(out, 0, sizeof(*out));
+   if (!v || pps_id >= RH265_MAX_PPS || !v->pps[pps_id].valid) return -1;
+   sps_id = v->pps[pps_id].sps_id;
+   if (sps_id < 0 || sps_id >= RH265_MAX_SPS || !v->sps[sps_id].valid) return -1;
+   *out = v->sps[sps_id].color;
+   return 0;
+}
+
+int rh265_video_get_params(const rh265_video *v, unsigned pps_id,
+      rh265_video_params_t *out)
+{
+   const rh265_sps *s;
+   const rh265_pps *p;
+   const rh265_scaling *sl;
+   if (!out) return -1;
+   memset(out, 0, sizeof(*out));
+   if (!v || pps_id >= RH265_MAX_PPS || !v->pps[pps_id].valid)
+      return -1;
+   p = &v->pps[pps_id];
+   if (p->sps_id < 0 || p->sps_id >= RH265_MAX_SPS || !v->sps[p->sps_id].valid)
+      return -1;
+   s = &v->sps[p->sps_id];
+   out->pps_id = (int)pps_id;
+   out->sps_id = p->sps_id;
+   out->chroma_format_idc = s->chroma_format_idc;
+   out->bit_depth = s->bit_depth_luma;
+   out->width = s->width;
+   out->height = s->height;
+   out->crop_left = 2 * s->crop_left;
+   out->crop_right = 2 * s->crop_right;
+   out->crop_top = 2 * s->crop_top;
+   out->crop_bottom = 2 * s->crop_bottom;
+   out->log2_min_cb = s->log2_min_cb;
+   out->log2_ctb = s->log2_ctb;
+   out->log2_min_tb = s->log2_min_tb;
+   out->log2_max_tb = s->log2_max_tb;
+   out->log2_max_poc_lsb = s->log2_max_poc_lsb;
+   out->max_dec_pic_buffering = s->max_dec_pic_buffering;
+   out->max_num_reorder_pics = s->max_num_reorder_pics;
+   out->max_sub_layers_minus1 = s->max_sub_layers_minus1;
+   out->max_transform_hierarchy_depth_inter = s->max_transform_hierarchy_depth_inter;
+   out->max_transform_hierarchy_depth_intra = s->max_transform_hierarchy_depth_intra;
+   out->num_st_rps = s->num_st_rps;
+   out->num_long_term_ref_pics = s->num_long_term_ref_pics;
+   out->long_term_ref_pics_present = s->long_term_ref_pics_present;
+   out->scaling_list_enabled = s->scaling_list_enabled;
+   out->amp_enabled = s->amp_enabled;
+   out->sao_enabled = s->sao_enabled;
+   out->pcm_enabled = s->pcm_enabled;
+   out->temporal_mvp_enabled = s->temporal_mvp_enabled;
+   out->strong_intra_smoothing = s->strong_intra_smoothing;
+   out->dependent_slice_segments_enabled = p->dependent_slice_segments_enabled;
+   out->output_flag_present = p->output_flag_present;
+   out->num_extra_slice_header_bits = p->num_extra_slice_header_bits;
+   out->sign_data_hiding = p->sign_data_hiding;
+   out->cabac_init_present = p->cabac_init_present;
+   out->num_ref_idx_l0_default = p->num_ref_idx_l0_default;
+   out->num_ref_idx_l1_default = p->num_ref_idx_l1_default;
+   out->init_qp = p->init_qp;
+   out->constrained_intra_pred = p->constrained_intra_pred;
+   out->transform_skip_enabled = p->transform_skip_enabled;
+   out->cu_qp_delta_enabled = p->cu_qp_delta_enabled;
+   out->diff_cu_qp_delta_depth = p->diff_cu_qp_delta_depth;
+   out->cb_qp_offset = p->cb_qp_offset;
+   out->cr_qp_offset = p->cr_qp_offset;
+   out->slice_chroma_qp_offsets_present = p->slice_chroma_qp_offsets_present;
+   out->weighted_pred = p->weighted_pred;
+   out->weighted_bipred = p->weighted_bipred;
+   out->transquant_bypass_enabled = p->transquant_bypass_enabled;
+   out->tiles_enabled = p->tiles_enabled;
+   out->entropy_coding_sync_enabled = p->entropy_coding_sync_enabled;
+   out->loop_filter_across_slices = p->loop_filter_across_slices;
+   out->deblocking_filter_control_present = p->deblocking_filter_control_present;
+   out->deblocking_filter_override_enabled = p->deblocking_filter_override_enabled;
+   out->deblocking_filter_disabled = p->deblocking_filter_disabled;
+   out->beta_offset_div2 = p->beta_offset_div2;
+   out->tc_offset_div2 = p->tc_offset_div2;
+   out->lists_modification_present = p->lists_modification_present;
+   out->log2_parallel_merge_level = p->log2_parallel_merge_level;
+   out->slice_segment_header_extension_present = p->slice_segment_header_extension_present;
+   if (s->scaling_list_enabled)
+   {
+      sl = p->has_scaling ? &p->sl : &s->sl;
+      memcpy(out->list4, sl->l4, sizeof(out->list4));
+      memcpy(out->list8, sl->l8, sizeof(out->list8));
+      memcpy(out->list16, sl->l16, sizeof(out->list16));
+      memcpy(out->list32[0], sl->l32[0], 64);
+      memcpy(out->list32[1], sl->l32[3], 64);
+      memcpy(out->dc16, sl->dc16, sizeof(out->dc16));
+      out->dc32[0] = sl->dc32[0];
+      out->dc32[1] = sl->dc32[3];
+   }
+   return 0;
+}
+
+static const rh265_sps *rh265_sps_for_pps(const rh265_video *v, unsigned pps_id)
+{
+   int sps_id;
+   if (!v || pps_id >= RH265_MAX_PPS || !v->pps[pps_id].valid)
+      return NULL;
+   sps_id = v->pps[pps_id].sps_id;
+   if (sps_id < 0 || sps_id >= RH265_MAX_SPS || !v->sps[sps_id].valid)
+      return NULL;
+   return &v->sps[sps_id];
+}
+
+int rh265_video_get_parameter_sets(const rh265_video *v, unsigned pps_id,
+      rh265_nal_t out[3])
+{
+   const rh265_sps *s;
+   const rh265_raw_parameters_t *raw;
+   unsigned sps_id, vps_id;
+   if (!out) return -1;
+   memset(out, 0, 3 * sizeof(*out));
+   s = rh265_sps_for_pps(v, pps_id);
+   if (!s || !(raw = v->raw_parameters)) return -1;
+   sps_id = (unsigned)v->pps[pps_id].sps_id;
+   vps_id = s->sequence.vps_id;
+   if (vps_id >= 16 || !v->vps_valid[vps_id]
+         || !raw->vps[vps_id].data || !raw->sps[sps_id].data
+         || !raw->pps[pps_id].data) return -1;
+   out[0] = raw->vps[vps_id];
+   out[1] = raw->sps[sps_id];
+   out[2] = raw->pps[pps_id];
+   return 0;
+}
+
+int rh265_video_get_sequence(const rh265_video *v, unsigned pps_id,
+      rh265_sequence_info_t *out)
+{
+   const rh265_sps *s;
+   int i;
+   if (!out) return -1;
+   memset(out, 0, sizeof(*out));
+   s = rh265_sps_for_pps(v, pps_id);
+   if (!s) return -1;
+   *out = s->sequence;
+   out->num_short_term_sets = (unsigned)s->num_st_rps;
+   out->num_long_term_pics = (unsigned)s->num_long_term_ref_pics;
+   for (i = 0; i < s->num_long_term_ref_pics; i++)
+   {
+      out->lt_poc_lsb[i] = (uint32_t)s->lt_ref_poc_lsb[i];
+      out->lt_used[i] = (uint8_t)s->lt_used_by_curr[i];
+   }
+   return 0;
+}
+
+int rh265_video_get_vps(const rh265_video *v, unsigned pps_id,
+      rh265_vps_info_t *out)
+{
+   const rh265_sps *s;
+   if (!out) return -1;
+   memset(out, 0, sizeof(*out));
+   s = rh265_sps_for_pps(v, pps_id);
+   if (!s || !v->vps_valid[s->sequence.vps_id]) return -1;
+   *out = v->vps[s->sequence.vps_id];
+   return 0;
+}
+
+int rh265_video_get_short_term_set(const rh265_video *v, unsigned pps_id,
+      unsigned index, rh265_short_term_set_t *out)
+{
+   const rh265_sps *s;
+   const rh265_st_rps *r;
+   if (!out) return -1;
+   memset(out, 0, sizeof(*out));
+   s = rh265_sps_for_pps(v, pps_id);
+   if (!s || index >= (unsigned)s->num_st_rps) return -1;
+   r = &s->st_rps[index];
+   out->num_before = (unsigned)r->num_negative;
+   out->num_after = (unsigned)r->num_positive;
+   memcpy(out->delta_before, r->delta_poc_s0, sizeof(out->delta_before));
+   memcpy(out->delta_after, r->delta_poc_s1, sizeof(out->delta_after));
+   memcpy(out->used_before, r->used_s0, sizeof(out->used_before));
+   memcpy(out->used_after, r->used_s1, sizeof(out->used_after));
+   return 0;
 }
 
 /* hvcC: HEVCDecoderConfigurationRecord (ISO/IEC 14496-15 8.3.3.1) */
@@ -4440,9 +6263,9 @@ int rh265_video_set_extradata(rh265_video *v, const uint8_t *hvcc, size_t len)
 {
    size_t pos;
    int num_arrays, i;
-   if (!v || !hvcc)
+   if (!v || !hvcc || v->hw)
       return -1;
-   if (len >= 3 && (hvcc[0] || hvcc[1]) && hvcc[2] == 1)
+   if (rh265_start_code(hvcc, len))
    {
       /* Annex-B extradata: feed it through the NAL splitter */
       return rh265_video_decode(v, hvcc, len) < 0 ? -1 : 0;
@@ -4481,12 +6304,40 @@ int rh265_video_set_extradata(rh265_video *v, const uint8_t *hvcc, size_t len)
 static int rh265_pop_output(rh265_video *v)
 {
    int i;
+again:
    if (v->out_count == 0)
       return 0;
+#ifdef HAVE_THREADS
+   /* A picture still decoding leaves only once complete; held
+    * otherwise, the next call asks again. With the queue full it
+    * must leave, and the wait is on its last row. */
+   if (v->threaded)
+   {
+      rh265_pic *pic = &v->dpb[v->out_fifo[0]];
+      int rows = pic->rows;
+      if (rows && retro_atomic_load_acquire_int(&pic->rows_final) < rows)
+      {
+         if (v->out_count < RH265_MAX_DPB - 1)
+            return 0;
+         while (retro_atomic_load_acquire_int(&pic->rows_final) < rows)
+         {
+            int key = retro_eventcount_prepare_wait(&rh265_rows_ec);
+            if (retro_atomic_load_acquire_int(&pic->rows_final) >= rows)
+            {
+               retro_eventcount_cancel_wait(&rh265_rows_ec);
+               break;
+            }
+            retro_eventcount_commit_wait(&rh265_rows_ec, key);
+         }
+      }
+   }
+#endif
    v->out_pic = v->out_fifo[0];
    for (i = 1; i < v->out_count; i++)
       v->out_fifo[i - 1] = v->out_fifo[i];
    v->out_count--;
+   if (v->dpb[v->out_pic].discard_output)
+      goto again;
    return 1;
 }
 
@@ -4495,8 +6346,13 @@ int rh265_video_decode(rh265_video *v, const uint8_t *data, size_t len)
    size_t pos = 0;
    int got = 0, ret;
    int annexb;
+   if (v)
+      v->dropped = 0;
    if (!v || !data || len < 4)
       return -1;
+
+   if (v->hw)
+      return rh265_hw_decode(v, data, len, false, false);
 
    /* hvcC extradata fixes the framing as length-prefixed; a 4-byte
     * length in 256..511 is byte-identical to a start code, so once the
@@ -4562,13 +6418,200 @@ int rh265_video_decode(rh265_video *v, const uint8_t *data, size_t len)
    return rh265_pop_output(v);
 }
 
+int rh265_video_decode_timed(rh265_video *v, const uint8_t *data, size_t len,
+      int64_t timestamp, int64_t *output_timestamp)
+{
+   int ret;
+   if (!v || !output_timestamp) return -1;
+   v->packet_timestamp = timestamp;
+   ret = rh265_video_decode(v, data, len);
+   if (ret == 1 || ret == 3)
+      *output_timestamp = v->hw ? v->hw->shown_timestamp
+         : v->dpb[v->out_pic].timestamp;
+   return ret;
+}
+
+static int rh265_hw_drain(rh265_hw_t *hw, bool discard)
+{
+   int ret;
+   if (hw->pending)
+      return 2;
+   video_hw_frame_abandon(&hw->shown);
+   memset(&hw->shown, 0, sizeof(hw->shown));
+   ret = rh265_hw_show(hw, true, discard);
+   return ret == 1 ? 0 : ret == 2 ? 2 : ret < 0 ? -2 : -1;
+}
+
 int rh265_video_drain(rh265_video *v)
 {
    if (!v)
       return -1;
+   if (v->hw)
+      return rh265_hw_drain(v->hw, false);
+   if (v->threaded)
+   {
+      int k;
+      /* the last picture never saw a next one open: to the pool and
+       * into the order now; then everything in flight lands */
+      if (v->cur->cur && !v->cur->posted)
+      {
+         rh265_ctx_post(v, v->cur);
+         v->cur_slot = -1;
+      }
+#ifdef HAVE_THREADS
+      for (k = 0; k < v->nctx; k++)
+         rh265_ctx_join(v, &v->ctx[k]);
+#endif
+      (void)k;
+   }
    /* everything still waiting can now leave in POC order */
    rh265_dpb_bump(v, 0);
    return rh265_pop_output(v) ? 0 : -1;
+}
+
+int rh265_video_drain_timed(rh265_video *v, int64_t *output_timestamp)
+{
+   int ret;
+   if (!v || !output_timestamp) return -2;
+   ret = rh265_video_drain(v);
+   if (!ret)
+      *output_timestamp = v->hw ? v->hw->shown_timestamp
+         : v->dpb[v->out_pic].timestamp;
+   return ret;
+}
+
+int rh265_video_decode_timed_discard(rh265_video *v, const uint8_t *data,
+      size_t len, int64_t timestamp, int64_t *output_timestamp)
+{
+   int ret;
+   if (!v || !output_timestamp) return -1;
+   if (!v->hw)
+      return rh265_video_decode_timed(v, data, len, timestamp, output_timestamp);
+   v->dropped = 0;
+   if (!data || len < 4) return -1;
+   v->packet_timestamp = timestamp;
+   ret = rh265_hw_decode(v, data, len, true, false);
+   if (ret == 1 || ret == 3)
+      *output_timestamp = v->hw->shown_timestamp;
+   return ret;
+}
+
+int rh265_video_drain_timed_discard(rh265_video *v, int64_t *output_timestamp)
+{
+   int ret;
+   if (!v || !output_timestamp) return -2;
+   if (!v->hw)
+      return rh265_video_drain_timed(v, output_timestamp);
+   ret = rh265_hw_drain(v->hw, true);
+   if (!ret)
+      *output_timestamp = v->hw->shown_timestamp;
+   return ret;
+}
+
+static void rh265_timing_ready(rh265_output_timing_t *out,
+      int64_t timestamp, int64_t after)
+{
+   if (timestamp > after
+         && (!out->next_valid || timestamp < out->next_timestamp))
+   {
+      out->next_timestamp = timestamp;
+      out->next_valid = 1;
+   }
+}
+
+int rh265_video_output_timing_advance(const rh265_video *v,
+      rh265_output_timing_t *timing, const rh265_slice_info_t *slice,
+      int64_t timestamp, int64_t after)
+{
+   rh265_sequence_info_t sequence;
+   unsigned i, first, depth;
+   if (!timing || !slice || timing->count > 32
+         || rh265_video_get_sequence(v, (unsigned)slice->pps_id, &sequence))
+      return -1;
+   depth = sequence.max_num_reorder_pics[sequence.max_sub_layers_minus1];
+   if (depth >= 32) return -1;
+   if (timing->skip_nonref && slice->nal_type < 16 && !(slice->nal_type & 1)
+         && (unsigned)slice->temporal_id >= sequence.max_sub_layers_minus1)
+      return 0;
+   if ((slice->nal_type == 8 || slice->nal_type == 9) && timing->rasl_skip)
+      return 0;
+   if (slice->nal_type < 6 || (slice->nal_type >= 10 && slice->nal_type < 16))
+      timing->rasl_skip = 0;
+   if ((slice->nal_type >= 16 && slice->nal_type <= 20)
+         || (slice->nal_type == 21 && !timing->started))
+   {
+      if (!slice->no_output_of_prior_pics)
+         for (i = 0; i < timing->count; i++)
+            rh265_timing_ready(timing, timing->pending[i], after);
+      timing->count = 0;
+      timing->rasl_skip = 1;
+   }
+   timing->started = 1;
+   if (!slice->pic_output_flag) return 0;
+   if (timing->count >= 32) return -1;
+   timing->pending[timing->count++] = timestamp;
+   while (timing->count > depth)
+   {
+      first = 0;
+      for (i = 1; i < timing->count; i++)
+         if (timing->pending[i] < timing->pending[first]) first = i;
+      rh265_timing_ready(timing, timing->pending[first], after);
+      timing->pending[first] = timing->pending[--timing->count];
+   }
+   return 1;
+}
+
+int rh265_video_output_timing(const rh265_video *v, int64_t after,
+      rh265_output_timing_t *out)
+{
+   unsigned i;
+   if (!out) return -1;
+   memset(out, 0, sizeof(*out));
+   if (!v) return -1;
+   if (v->hw)
+   {
+      rh265_hw_state_t state = v->hw->session.state;
+      int slot;
+      while ((slot = rh265_hw_output_pick(&state,
+                  v->hw->session.max_reorder, false)) >= 0)
+      {
+         rh265_timing_ready(out, v->hw->timestamp[slot], after);
+         rh265_hw_output_release(&state, (unsigned)slot);
+      }
+      for (i = 0; i < state.slots; i++)
+         if (state.outputs & (UINT32_C(1) << i))
+            out->pending[out->count++] = v->hw->timestamp[i];
+      out->started = state.started;
+      out->rasl_skip = state.rasl_skip;
+   }
+   else
+   {
+      for (i = 0; i < (unsigned)v->out_count; i++)
+      {
+         const rh265_pic *pic = &v->dpb[v->out_fifo[i]];
+         if (!pic->discard_output)
+            rh265_timing_ready(out, pic->timestamp, after);
+      }
+      for (i = 0; i < RH265_MAX_DPB; i++)
+         if (v->dpb[i].in_use && v->dpb[i].needed_out)
+            out->pending[out->count++] = v->dpb[i].timestamp;
+      out->started = v->first_pic_decoded;
+      out->rasl_skip = v->rasl_skip;
+      out->skip_nonref = retro_atomic_load_acquire_int(&v->skip_nonref);
+   }
+   return 0;
+}
+
+void *rh265_video_retain_planes(const rh265_video *v)
+{
+   void *arena;
+   if (!v || v->hw || v->out_pic < 0)
+      return NULL;
+   arena = v->dpb[v->out_pic].arena;
+   if (!arena)
+      return NULL;
+   retro_atomic_fetch_add_int(rh265_picture_refs(arena), 1);
+   return arena;
 }
 
 const uint8_t *rh265_video_plane(const rh265_video *v, int plane,
@@ -4582,11 +6625,11 @@ const uint8_t *rh265_video_plane(const rh265_video *v, int plane,
    pic = &v->dpb[v->out_pic];
    if (!pic->pl[plane])
       return NULL;
-   s = v->d.sps;
+   s = v->cur->sps;
    shift = plane ? 1 : 0;
    /* conformance-window offsets are coded in chroma units (SubWidthC =
     * SubHeightC = 2 for 4:2:0); the luma crop is twice the coded value */
-   if (stride) *stride = v->d.strd[plane];
+   if (stride) *stride = v->cur->strd[plane];
    if (width)  *width  = (s->width  - 2 * (s->crop_left + s->crop_right))
          >> shift;
    if (height) *height = (s->height - 2 * (s->crop_top + s->crop_bottom))
@@ -4595,11 +6638,48 @@ const uint8_t *rh265_video_plane(const rh265_video *v, int plane,
     * uint16_t and indexes with the sample stride, as with the VP9
     * high-bit-depth planes */
    return pic->pl[plane]
-         + (((s->crop_top << 1) >> shift) * v->d.strd[plane]
-            + ((s->crop_left << 1) >> shift)) * v->d.pel_bytes;
+         + (((s->crop_top << 1) >> shift) * v->cur->strd[plane]
+            + ((s->crop_left << 1) >> shift)) * v->cur->pel_bytes;
+}
+
+void rh265_video_set_skip_nonref(rh265_video *v, int skip)
+{
+   if (v)
+      retro_atomic_store_release_int(&v->skip_nonref, skip ? 1 : 0);
+}
+
+int rh265_video_dropped(const rh265_video *v)
+{
+   return v ? v->dropped : 0;
 }
 
 int rh265_video_bit_depth(const rh265_video *v)
 {
-   return (v && v->d.bd) ? v->d.bd : 8;
+   return (v && v->cur->bd) ? v->cur->bd : 8;
+}
+
+unsigned rh265_video_reorder_depth(const rh265_video *v)
+{
+   unsigned i, depth = 0;
+   if (!v) return 0;
+   for (i = 0; i < RH265_MAX_SPS; i++)
+      if (v->sps[i].valid && v->sps[i].max_num_reorder_pics > (int)depth)
+         depth = (unsigned)v->sps[i].max_num_reorder_pics;
+   return depth;
+}
+
+int rh265_video_decode_timed_ahead(rh265_video *v, const uint8_t *data,
+      size_t len, int64_t timestamp, int64_t *output_timestamp)
+{
+   int ret;
+   if (!v || !output_timestamp) return -1;
+   if (!v->hw)
+      return rh265_video_decode_timed(v, data, len, timestamp, output_timestamp);
+   v->dropped = 0;
+   if (!data || len < 4) return -1;
+   v->packet_timestamp = timestamp;
+   ret = rh265_hw_decode(v, data, len, false, true);
+   if (ret == 1 || ret == 3)
+      *output_timestamp = v->hw->shown_timestamp;
+   return ret;
 }

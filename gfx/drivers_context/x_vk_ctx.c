@@ -27,6 +27,8 @@
 #include <compat/strcasestr.h>
 #include <retro_timers.h>
 #include <X11/Xatom.h>
+#include <X11/Xlib-xcb.h>
+#include <xcb/xcb.h>
 
 #include "../../configuration.h"
 #include "../../frontend/frontend_driver.h"
@@ -46,52 +48,151 @@ typedef struct gfx_ctx_x_vk_data
    bool should_reset_mode;
 #endif
    bool is_fullscreen;
+   /* Whether a present goes past a compositor
+    * (gfx_ctx_x_vk_present_immediate) */
+   bool uncomposed;
 
    int interval;
 
    gfx_ctx_vulkan_data_t vk;
+   /* The swapchain's own connection to the server, see
+    * gfx_ctx_x_vk_wsi_connection(). */
+   xcb_connection_t *wsi_conn;
 } gfx_ctx_x_vk_data_t;
 
-typedef struct Hints
+typedef struct x_vk_hints
 {
    unsigned long flags;
    unsigned long functions;
    unsigned long decorations;
    long          inputMode;
    unsigned long status;
-} Hints;
+} x_vk_hints_t;
 
-/* We use long because X11 wants 32-bit pixels for 32-bit systems and 64 for 64... */
-/* ARGB*/
-static const unsigned long retroarch_icon_vk_data[] = {
-   16, 16,
-0x00000000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000,
-0x00000000,0x00000000,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0x00000000,0x00000000,0x00000000,
-0x00000000,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0x00000000,0x00000000,
-0x00000000,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0x00000000,0x00000000,
-0x00000000,0xff333333,0xff333333,0xff333333,0xfff2f2f2,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xfff2f2f2,0xff333333,0xff333333,0xff333333,0x00000000,0x00000000,
-0x00000000,0xff333333,0xfff2f2f2,0xff333333,0xff333333,0xfff2f2f2,0xff333333,0xff333333,0xff333333,0xfff2f2f2,0xff333333,0xff333333,0xfff2f2f2,0xff333333,0x00000000,0x00000000,
-0x00000000,0xff333333,0xfff2f2f2,0xff333333,0xfff2f2f2,0xfff2f2f2,0xfff2f2f2,0xfff2f2f2,0xfff2f2f2,0xfff2f2f2,0xfff2f2f2,0xff333333,0xfff2f2f2,0xff333333,0x00000000,0x00000000,
-0x00000000,0xff333333,0xfff2f2f2,0xfff2f2f2,0xfff2f2f2,0xff333333,0xfff2f2f2,0xfff2f2f2,0xfff2f2f2,0xff333333,0xfff2f2f2,0xfff2f2f2,0xfff2f2f2,0xff333333,0x00000000,0x00000000,
-0x00000000,0xff333333,0xfff2f2f2,0xfff2f2f2,0xfff2f2f2,0xfff2f2f2,0xfff2f2f2,0xfff2f2f2,0xfff2f2f2,0xfff2f2f2,0xfff2f2f2,0xfff2f2f2,0xfff2f2f2,0xff333333,0x00000000,0x00000000,
-0x00000000,0xff333333,0xff333333,0xfff2f2f2,0xfff2f2f2,0xfff2f2f2,0xfff2f2f2,0xfff2f2f2,0xfff2f2f2,0xfff2f2f2,0xfff2f2f2,0xfff2f2f2,0xff333333,0xff333333,0x00000000,0x00000000,
-0x00000000,0xff333333,0xff333333,0xff333333,0xfff2f2f2,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xfff2f2f2,0xff333333,0xff333333,0xff333333,0x00000000,0x00000000,
-0x00000000,0xff333333,0xff333333,0xfff2f2f2,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xfff2f2f2,0xff333333,0xff333333,0x00000000,0x00000000,
-0x00000000,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0x00000000,0x00000000,
-0x00000000,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0x00000000,0x00000000,
-0x00000000,0x00000000,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0xff333333,0x00000000,0x00000000,0x00000000,
-0x00000000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000,0x00000000
-};
 
 static int x_vk_nul_handler(Display *dpy, XErrorEvent *event) { return 0; }
 
+#ifdef HAVE_VIDEO_WINDOWS
+static xcb_connection_t *gfx_ctx_x_vk_wsi_connection(
+      gfx_ctx_x_vk_data_t *x);
+
+/* On the visual the main window takes; what draws to the window, and
+ * how, is the video driver's. */
+static bool gfx_ctx_x_vk_window_create(void *data,
+      const video_window_request_t *request, video_window_native_t *window)
+{
+   XVisualInfo vi_template;
+   XVisualInfo *vi;
+   bool ok;
+   int nvisuals = 0;
+   if (!data || !g_x11_dpy)
+      return false;
+   memset(&vi_template, 0, sizeof(vi_template));
+   vi_template.screen = DefaultScreen(g_x11_dpy);
+   if (!(vi = XGetVisualInfo(g_x11_dpy, VisualScreenMask, &vi_template,
+               &nvisuals)))
+      return false;
+   ok = nvisuals > 0 && x11_video_window_create(data, request, window,
+         vi->visual, vi->depth);
+   XFree(vi);
+   if (ok)
+   {
+      /* As vulkan_surface_create() takes the main window's */
+      window->display = gfx_ctx_x_vk_wsi_connection(
+            (gfx_ctx_x_vk_data_t*)data);
+      window->surface = &((x11_video_window_t*)window->state)->handle;
+      x11_video_window_show(window, NULL, None);
+   }
+   return ok;
+}
+
+/* Kept by the last driver: adopted where it is on the visual a window
+ * made now would be on */
+static bool gfx_ctx_x_vk_window_take(void *data, unsigned screen,
+      video_window_native_t *window, unsigned *display)
+{
+   XVisualInfo vi_template;
+   XVisualInfo *vi;
+   bool ok;
+   int nvisuals = 0;
+   if (!data || !g_x11_dpy)
+      return false;
+   memset(&vi_template, 0, sizeof(vi_template));
+   vi_template.screen = DefaultScreen(g_x11_dpy);
+   if (!(vi = XGetVisualInfo(g_x11_dpy, VisualScreenMask, &vi_template,
+               &nvisuals)))
+      return false;
+   ok = nvisuals > 0 && x11_video_window_take(data, screen, window,
+         display, vi->visualid);
+   XFree(vi);
+   if (ok)
+   {
+      window->display = gfx_ctx_x_vk_wsi_connection(
+            (gfx_ctx_x_vk_data_t*)data);
+      window->surface = &((x11_video_window_t*)window->state)->handle;
+      x11_video_window_taken(window);
+   }
+   return ok;
+}
+
+static const gfx_ctx_window_driver_t gfx_ctx_x_vk_windows = {
+   gfx_ctx_x_vk_window_create,
+   x11_video_window_update,
+   x11_video_window_poll,
+   NULL, /* bind_gl */
+   NULL, /* present_gl */
+   x11_video_window_destroy,
+   x11_video_window_keep,
+   gfx_ctx_x_vk_window_take
+};
+#endif
+
+/* The swapchain presents through a connection of its own. A software
+ * WSI writes each frame into its connection as image data, and every
+ * request the frontend makes on a shared connection - the input
+ * driver's keymap and pointer queries, the event pump - would wait
+ * behind that frame. Nothing the frontend asks the server then queues
+ * behind a present, whichever thread presents. The window is the
+ * frontend's; the server does not care which client draws to it. The
+ * frontend's own connection is used only if a second one cannot be
+ * opened. */
+static xcb_connection_t *gfx_ctx_x_vk_wsi_connection(
+      gfx_ctx_x_vk_data_t *x)
+{
+   if (!x->wsi_conn)
+   {
+      xcb_connection_t *conn = xcb_connect(DisplayString(g_x11_dpy), NULL);
+      if (xcb_connection_has_error(conn))
+      {
+         xcb_disconnect(conn);
+         RARCH_WARN("[Vulkan] No second X connection for the swapchain,"
+               " presenting on the frontend's.\n");
+         return XGetXCBConnection(g_x11_dpy);
+      }
+      x->wsi_conn = conn;
+   }
+   return x->wsi_conn;
+}
+
 static void gfx_ctx_x_vk_destroy_resources(gfx_ctx_x_vk_data_t *x)
 {
+#ifdef HAVE_VIDEO_WINDOWS
+   if (g_x11_dpy)
+      x11_video_windows_free(x, x11_video_window_destroy);
+#endif
    x11_input_ctx_destroy();
 
    if (g_x11_dpy)
    {
       vulkan_context_destroy(&x->vk, g_x11_win != 0);
+   }
+
+   /* After the swapchain and surface: the server frees what the
+    * swapchain made on this connection when it closes. */
+   if (x->wsi_conn)
+   {
+      xcb_disconnect(x->wsi_conn);
+      x->wsi_conn = NULL;
    }
 
    if (g_x11_win && g_x11_dpy)
@@ -124,11 +225,6 @@ static void gfx_ctx_x_vk_destroy(void *data)
       return;
 
    gfx_ctx_x_vk_destroy_resources(x);
-
-#if defined(HAVE_THREADS)
-   if (x->vk.context.queue_lock)
-      slock_free(x->vk.context.queue_lock);
-#endif
 
    free(data);
 }
@@ -173,17 +269,16 @@ static void gfx_ctx_x_vk_swap_buffers(void *data)
 }
 
 static void gfx_ctx_x_vk_check_window(void *data, bool *quit,
-      bool *resize, unsigned *width, unsigned *height)
+      bool *resize, unsigned *dims)
 {
    gfx_ctx_x_vk_data_t *x = (gfx_ctx_x_vk_data_t*)data;
-   x11_check_window(data, quit, resize, width, height);
+   x11_check_window(data, quit, resize, dims);
 
    if (x->vk.flags & VK_DATA_FLAG_NEED_NEW_SWAPCHAIN)
       *resize = true;
 }
 
-static bool gfx_ctx_x_vk_set_resize(void *data,
-      unsigned width, unsigned height)
+static bool gfx_ctx_x_vk_set_resize(void *data, unsigned dims)
 {
    gfx_ctx_x_vk_data_t *x = (gfx_ctx_x_vk_data_t*)data;
 
@@ -197,12 +292,13 @@ static bool gfx_ctx_x_vk_set_resize(void *data,
    if (x->is_fullscreen)
    {
       XMapRaised(g_x11_dpy, g_x11_win);
-      RARCH_LOG("[Vulkan] Resized fullscreen resolution to %dx%d.\n", width, height);
+      RARCH_LOG("[Vulkan] Resized fullscreen resolution to %ux%u.\n",
+            VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
    }
 
    /* FIXME/TODO - threading error here */
 
-   if (!vulkan_create_swapchain(&x->vk, width, height, x->interval))
+   if (!vulkan_create_swapchain(&x->vk, dims, x->interval))
    {
       RARCH_ERR("[Vulkan] Failed to update swapchain.\n");
       x->vk.swapchain              = VK_NULL_HANDLE;
@@ -210,8 +306,10 @@ static bool gfx_ctx_x_vk_set_resize(void *data,
    }
 
    if (x->vk.flags & VK_DATA_FLAG_CREATED_NEW_SWAPCHAIN)
+   {
       vulkan_acquire_next_image(&x->vk);
-   x->vk.context.flags            |=  VK_CTX_FLAG_INVALID_SWAPCHAIN;
+      x->vk.context.flags         |=  VK_CTX_FLAG_INVALID_SWAPCHAIN;
+   }
    x->vk.flags                    &= ~VK_DATA_FLAG_NEED_NEW_SWAPCHAIN;
    return true;
 }
@@ -250,9 +348,11 @@ error:
 }
 
 static bool gfx_ctx_x_vk_set_video_mode(void *data,
-      unsigned width, unsigned height,
+      unsigned dims,
       bool fullscreen)
 {
+   unsigned width  = VIDEO_SCALE_W(dims);
+   unsigned height = VIDEO_SCALE_H(dims);
    XEvent event;
 #ifdef HAVE_XF86VM
    bool true_full            = false;
@@ -299,7 +399,8 @@ static bool gfx_ctx_x_vk_set_video_mode(void *data,
                              | LeaveWindowMask 
 			     | EnterWindowMask
                              | ButtonReleaseMask 
-			     | ButtonPressMask;
+			     | ButtonPressMask
+                             | FocusChangeMask;
    swa.override_redirect     = False;
 
    x->is_fullscreen          = fullscreen;
@@ -365,7 +466,7 @@ static bool gfx_ctx_x_vk_set_video_mode(void *data,
          &swa);
    XSetWindowBackground(g_x11_dpy, g_x11_win, 0);
 
-   XChangeProperty(g_x11_dpy, g_x11_win, net_wm_icon, cardinal, 32, PropModeReplace, (const unsigned char*)retroarch_icon_vk_data, sizeof(retroarch_icon_vk_data) / sizeof(*retroarch_icon_vk_data));
+   XChangeProperty(g_x11_dpy, g_x11_win, net_wm_icon, cardinal, 32, PropModeReplace, (const unsigned char*)x11_retroarch_icon, (int)x11_retroarch_icon_len);
 
    if (fullscreen && disable_composition)
    {
@@ -375,6 +476,8 @@ static bool gfx_ctx_x_vk_set_video_mode(void *data,
       RARCH_LOG("[Vulkan] Requesting compositor bypass.\n");
       XChangeProperty(g_x11_dpy, g_x11_win, net_wm_bypass_compositor, cardinal, 32, PropModeReplace, (const unsigned char*)&value, 1);
    }
+
+   x->uncomposed = x11_window_uncomposed(fullscreen && disable_composition);
 
    if (opacity < (unsigned)-1)
    {
@@ -387,7 +490,7 @@ static bool gfx_ctx_x_vk_set_video_mode(void *data,
       /* We could have just set _NET_WM_WINDOW_TYPE_DOCK instead, 
        * but that removes the window from any taskbar/panel,
        * so we are forced to use the old motif hints method. */
-      Hints hints;
+      x_vk_hints_t hints;
       Atom property     = XInternAtom(g_x11_dpy, "_MOTIF_WM_HINTS", False);
 
       hints.flags       = 2;
@@ -457,16 +560,15 @@ static bool gfx_ctx_x_vk_set_video_mode(void *data,
 
    {
       bool quit, resize;
-      unsigned width = 0, height = 0;
-      x11_check_window(x, &quit, &resize, &width, &height);
+      unsigned dims = 0;
+      x11_check_window(x, &quit, &resize, &dims);
 
       /* FIXME/TODO - threading error here */
 
-      /* Use XCB surface since it's the most supported WSI.
-       * We can obtain the XCB connection directly from X11. */
+      /* Use XCB surface since it's the most supported WSI. */
       if (!vulkan_surface_create(&x->vk, VULKAN_WSI_XCB,
-               g_x11_dpy, &g_x11_win,
-               width, height, x->interval))
+               gfx_ctx_x_vk_wsi_connection(x), &g_x11_win,
+               VIDEO_SCALE_PACK(width, height), x->interval))
          goto error;
    }
 
@@ -516,28 +618,11 @@ error:
 }
 
 static void gfx_ctx_x_vk_input_driver(void *data,
-      const char *joypad_name,
-      input_driver_t **input, void **input_data)
+      const char *joypad_name)
 {
-   void *x_input            = NULL;
-#ifdef HAVE_UDEV
-   settings_t *settings     = config_get_ptr();
-   const char *input_driver = settings->arrays.input_driver;
-
-   if (string_is_equal(input_driver, "udev"))
-   {
-      *input_data = input_driver_init_wrap(&input_udev, joypad_name);
-      if (*input_data)
-      {
-         *input = &input_udev;
-         return;
-      }
-   }
-#endif
-
-   x_input      = input_driver_init_wrap(&input_x, joypad_name);
-   *input       = x_input ? &input_x : NULL;
-   *input_data  = x_input;
+   /* no input driver of this context's own: the frontend starts the
+    * one that goes with an X11 window */
+   input_driver_video_window(INPUT_WINDOW_X11, NULL);
 }
 
 static enum gfx_ctx_api gfx_ctx_x_vk_get_api(void *data)
@@ -567,7 +652,7 @@ static uint32_t gfx_ctx_x_vk_get_flags(void *data)
             &x->vk.context.supports_adaptive_vsync))
       BIT32_SET(flags, GFX_CTX_FLAGS_ADAPTIVE_VSYNC);
 
-#if defined(HAVE_SLANG) && defined(HAVE_SPIRV_CROSS)
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
    BIT32_SET(flags, GFX_CTX_FLAGS_SHADERS_SLANG);
 #endif
 
@@ -575,6 +660,14 @@ static uint32_t gfx_ctx_x_vk_get_flags(void *data)
 }
 
 static void gfx_ctx_x_vk_set_flags(void *data, uint32_t flags) { }
+
+/* The swapchain's mode is the driver's to know; whether a compositor
+ * shows the window is this context's. */
+static bool gfx_ctx_x_vk_present_immediate(void *data)
+{
+   gfx_ctx_x_vk_data_t *x = (gfx_ctx_x_vk_data_t*)data;
+   return x && x->uncomposed;
+}
 
 const gfx_ctx_driver_t gfx_ctx_vk_x = {
    gfx_ctx_x_vk_init,
@@ -615,5 +708,16 @@ const gfx_ctx_driver_t gfx_ctx_vk_x = {
    NULL, /* make_current */
    NULL, /* create_surface */
    NULL  /* destroy_surface */,
-   gfx_ctx_x_vk_presentable
+   gfx_ctx_x_vk_presentable,
+   NULL, /* last_present_time */
+   NULL, /* release_current */
+   NULL, /* shared_context_new */
+   NULL, /* shared_context_bind */
+   NULL, /* shared_context_free */
+#ifdef HAVE_VIDEO_WINDOWS
+   &gfx_ctx_x_vk_windows,
+#else
+   NULL, /* windows */
+#endif
+   gfx_ctx_x_vk_present_immediate
 };

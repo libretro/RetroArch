@@ -111,7 +111,30 @@ enum rarch_state_flags
    RARCH_FLAGS_CLI_DATABASE_SCAN            = (1 << 14),
    RARCH_FLAGS_HAS_SET_XDELTA_PREF          = (1 << 15),
    RARCH_FLAGS_XDELTA_PREF                  = (1 << 16),
-   RARCH_FLAGS_HAS_SET_OVERLAY_PRESET       = (1 << 17)
+   RARCH_FLAGS_HAS_SET_OVERLAY_PRESET       = (1 << 17),
+   /* An unload asked for a cloud sync, which waits for the content's
+    * deinit to finish. */
+   RARCH_FLAGS_CLOUD_SYNC_ON_DEINIT         = (1 << 18),
+   /* Initialisation failed; the menu goes to the dummy core rather
+    * than back to content on exit. */
+   RARCH_FLAGS_ERR_ON_INIT                  = (1 << 19),
+   RARCH_FLAGS_LAUNCHED_FROM_CLI            = (1 << 20),
+   RARCH_FLAGS_CLI_LOAD_MENU_ON_ERR         = (1 << 21),
+   /* Set on entry to retroarch_main_init (right after its setjmp
+    * is established) and cleared on every exit. retroarch_fail
+    * checks this flag before longjmp'ing - the jmp_buf is only
+    * valid while retroarch_main_init is on the stack; calling
+    * retroarch_fail from any other context (e.g. a reinit-time
+    * drivers_init invoked via command_event_reinit) with the flag
+    * clear means the longjmp would land in stale stack memory. */
+   RARCH_FLAGS_INIT_IN_PROGRESS             = (1 << 22),
+   /* Content from the command line waited for the startup cloud sync
+    * before loading; rarch_main() does not push another. */
+   RARCH_FLAGS_CLOUD_SYNC_AT_INIT           = (1 << 23),
+   /* See retroarch_user_dirs_hold(). */
+   RARCH_FLAGS_USER_DIRS_HELD               = (1 << 24),
+   /* See retroarch_main_quit_failure(). */
+   RARCH_FLAGS_QUIT_FAILURE                 = (1 << 25)
 };
 
 bool retroarch_ctl(enum rarch_ctl_state state, void *data);
@@ -125,7 +148,15 @@ void retroarch_override_setting_unset(enum rarch_override_setting enum_idx, void
 
 bool retroarch_override_setting_is_set(enum rarch_override_setting enum_idx, void *data);
 
+/* The built-in core retroarch_main_init() runs @fullpath on in place of
+ * the configured one, or CORE_TYPE_PLAIN. */
+enum rarch_core_type retroarch_builtin_core_type(const char *fullpath);
+
 const char* video_shader_get_current_shader_preset(void);
+
+/* The platform is taking the application away and may not give it
+ * back: SRAM, core options and the main config are written now. */
+void retroarch_save_for_suspend(void);
 
 /* Cancels and drains the task queue (bounded) so in-flight tasks
  * retire while the subsystems their callbacks reach are alive.
@@ -143,9 +174,39 @@ void retroarch_drain_tasks_for_exit(void);
  **/
 bool retroarch_main_init(int argc, char *argv[]);
 
+/**
+ * retroarch_main_init_core:
+ * retroarch_main_init_drivers:
+ *
+ * retroarch_main_init() in two phases, for the staged content load:
+ * the first parses the configuration and brings the core up (dlopen,
+ * retro_init, the content read, retro_load_game), the second finds
+ * and initializes the drivers and finishes the session.  The staged
+ * load runs the first behind the drivers of the previous session
+ * (find_drivers false); the second phase (staged) then frees those,
+ * carrying the new core's hardware-render request around the
+ * teardown, and finds the drivers with the previous session's no
+ * longer in the way.  Startup runs both back to back with the find
+ * in the first phase, ahead of the core, as it always has.
+ *
+ * Both phases report a failure that retroarch_fail() raised; the
+ * verbosity the first phase parsed is handed to the second.
+ **/
+bool retroarch_main_init_core(int argc, char *argv[],
+      bool find_drivers, bool *verbosity_enabled);
+bool retroarch_main_init_drivers(bool staged,
+      bool verbosity_enabled);
+
 bool retroarch_main_quit(void);
 
-global_t *global_get_ptr(void);
+/* A quit from inside the frame loop: returns to the loop while an auto
+ * save-state is still being written, and runloop_iterate() finishes it
+ * through retroarch_main_quit_poll(), which is true once it has. */
+bool retroarch_main_quit_staged(void);
+bool retroarch_main_quit_poll(void);
+/* A startup load that fails once the frame loop runs: quits, and
+ * rarch_main() returns 1 as it does for one that fails before */
+void retroarch_main_quit_failure(void);
 
 content_state_t *content_state_get_ptr(void);
 
@@ -162,6 +223,14 @@ enum retro_language retroarch_get_language_from_iso(const char *lang);
 void retroarch_favorites_init(void);
 
 void retroarch_favorites_deinit(void);
+
+/* Hand the network clients the current settings. */
+#ifdef HAVE_SMBCLIENT
+void retroarch_smb_init(void);
+#endif
+#ifdef HAVE_NFSCLIENT
+void retroarch_nfs_init(void);
+#endif
 
 /* Audio */
 
@@ -201,6 +270,28 @@ unsigned int retroarch_get_rotation(void);
 
 void retroarch_init_task_queue(void);
 
+/* Applies the task-queue settings to the running queue. */
+void retroarch_task_queue_configure(void);
+
+/* Schedules the main thread ahead of ordinary threads, or puts it back;
+ * called on the main thread. */
+void retroarch_main_thread_priority(bool raise);
+
+/**
+ * retroarch_main_deinit_begin:
+ * retroarch_main_deinit_pending:
+ * retroarch_main_deinit_finish:
+ *
+ * RARCH_CTL_MAIN_DEINIT in two halves around the wait for a save or
+ * load state task still inside the core.  RARCH_CTL_MAIN_DEINIT waits
+ * between them; the staged content load returns to the frame loop
+ * between them and asks pending() each frame, then finishes.  begin
+ * returns false when there is no session to close.
+ **/
+bool retroarch_main_deinit_begin(void);
+bool retroarch_main_deinit_pending(void);
+void retroarch_main_deinit_finish(void);
+
 /* Creates folder and core options stub file for subsequent runs */
 bool core_options_create_override(bool game_specific);
 bool core_options_remove_override(bool game_specific);
@@ -219,6 +310,12 @@ void retroarch_fail(int error_code, const char *error);
 bool should_quit_on_close(void);
 
 uint32_t retroarch_get_flags(void);
+
+/* For a platform that asks the user for access to the folder the
+ * user directories live in: until the release, the main thread
+ * leaves them alone and the playlists they hold load afterwards. */
+void retroarch_user_dirs_hold(void);
+void retroarch_user_dirs_release(void);
 
 RETRO_END_DECLS
 

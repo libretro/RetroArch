@@ -38,11 +38,14 @@
 #endif
 #include "../../audio/audio_driver.h"
 #include "../../core_info.h"
+#ifdef HAVE_CORE_SIGNATURES
+#include "../../core_signature.h"
+#endif
 #include "../../verbosity.h"
 #ifdef HAVE_BLUETOOTH
 #include "../../bluetooth/bluetooth_driver.h"
 #endif
-#include "../../misc/cpufreq/cpufreq.h"
+#include "../../os/lakka/cpufreq/cpufreq.h"
 
 #ifdef HAVE_NETWORKING
 #include "../../network/netplay/netplay.h"
@@ -63,6 +66,9 @@
 #include "../../msg_hash_lbl_str.h"
 #include "../../playlist.h"
 #include "../../runtime_file.h"
+#ifdef HAVE_VULKAN_CUSTOM_DRIVER
+#include "../../gfx/common/vulkan_custom_driver.h"
+#endif
 
 #ifndef BIND_ACTION_SUBLABEL
 #define BIND_ACTION_SUBLABEL(cbs, name) (cbs)->action_sublabel = (name)
@@ -287,9 +293,13 @@ DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_switch_options,                MENU_
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_switch_oc_enable,              MENU_ENUM_SUBLABEL_SWITCH_OC_ENABLE)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_switch_cec_enable,             MENU_ENUM_SUBLABEL_SWITCH_CEC_ENABLE)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_bluetooth_ertm_disable,        MENU_ENUM_SUBLABEL_BLUETOOTH_ERTM_DISABLE)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_reboot_payload,                MENU_ENUM_SUBLABEL_REBOOT_PAYLOAD)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_reboot_force_self_on_update,   MENU_ENUM_SUBLABEL_REBOOT_FORCE_SELF_ON_UPDATE)
 #endif
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_user_remap_settings,           MENU_ENUM_SUBLABEL_INPUT_USER_REMAPS)
 
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_combo_row,                 MSG_INPUT_COMBO_ROW_SUBLABEL)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_macro_row,                 MSG_INPUT_MACRO_ROW_SUBLABEL)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_meta_enable_hotkey,         MENU_ENUM_SUBLABEL_INPUT_META_ENABLE_HOTKEY)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_meta_menu_toggle,           MENU_ENUM_SUBLABEL_INPUT_META_MENU_TOGGLE)
 #ifdef HAVE_LAKKA
@@ -349,6 +359,7 @@ DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_meta_grab_mouse_toggle,     ME
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_meta_game_focus_toggle,     MENU_ENUM_SUBLABEL_INPUT_META_GAME_FOCUS_TOGGLE)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_meta_fullscreen_toggle_key, MENU_ENUM_SUBLABEL_INPUT_META_FULLSCREEN_TOGGLE_KEY)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_meta_ui_companion_toggle,   MENU_ENUM_SUBLABEL_INPUT_META_UI_COMPANION_TOGGLE)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_meta_blank_unused_toggle,   MENU_ENUM_SUBLABEL_INPUT_META_BLANK_UNUSED_TOGGLE)
 
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_meta_vrr_runloop_toggle,    MENU_ENUM_SUBLABEL_INPUT_META_VRR_RUNLOOP_TOGGLE)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_meta_runahead_toggle,       MENU_ENUM_SUBLABEL_INPUT_META_RUNAHEAD_TOGGLE)
@@ -356,6 +367,10 @@ DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_meta_preempt_toggle,        ME
 #ifdef HAVE_VIDEO_FILTER
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_meta_video_filter_toggle,   MENU_ENUM_SUBLABEL_INPUT_META_VIDEO_FILTER_TOGGLE)
 #endif
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_meta_headset_recenter,     MENU_ENUM_SUBLABEL_INPUT_META_HEADSET_RECENTER)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_meta_laser_pointer_toggle, MENU_ENUM_SUBLABEL_INPUT_META_LASER_POINTER_TOGGLE)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_meta_headset_view_toggle,   MENU_ENUM_SUBLABEL_INPUT_META_HEADSET_VIEW_TOGGLE)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_meta_headset_edit_screens, MENU_ENUM_SUBLABEL_INPUT_META_HEADSET_EDIT_SCREENS)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_meta_fps_toggle,            MENU_ENUM_SUBLABEL_INPUT_META_FPS_TOGGLE)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_meta_statistics_toggle,     MENU_ENUM_SUBLABEL_INPUT_META_STATISTICS_TOGGLE)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_meta_ai_service,            MENU_ENUM_SUBLABEL_INPUT_META_AI_SERVICE)
@@ -369,6 +384,11 @@ DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_meta_netplay_fade_chat_toggle,
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_device_type,                MENU_ENUM_SUBLABEL_INPUT_DEVICE_TYPE)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_device_index,               MENU_ENUM_SUBLABEL_INPUT_DEVICE_INDEX)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_mouse_index,                MENU_ENUM_SUBLABEL_INPUT_MOUSE_INDEX)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_keyboard_index,             MENU_ENUM_SUBLABEL_INPUT_KEYBOARD_INDEX)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_aim_stick,                  MENU_ENUM_SUBLABEL_INPUT_AIM_STICK)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_touchpad,                   MENU_ENUM_SUBLABEL_INPUT_TOUCHPAD)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_touchpad_left,              MENU_ENUM_SUBLABEL_INPUT_TOUCHPAD_LEFT)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_touchpad_right,             MENU_ENUM_SUBLABEL_INPUT_TOUCHPAD_RIGHT)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_adc_type,                   MENU_ENUM_SUBLABEL_INPUT_ADC_TYPE)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_device_reservation_type,    MENU_ENUM_SUBLABEL_INPUT_DEVICE_RESERVATION_TYPE)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_device_reserved_device_name, MENU_ENUM_SUBLABEL_INPUT_DEVICE_RESERVED_DEVICE_NAME)
@@ -404,6 +424,11 @@ DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_touch_vmouse_touchpad,   MENU_
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_touch_vmouse_trackball,  MENU_ENUM_SUBLABEL_INPUT_TOUCH_VMOUSE_TRACKBALL)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_touch_vmouse_gesture,    MENU_ENUM_SUBLABEL_INPUT_TOUCH_VMOUSE_GESTURE)
 #endif
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_stylus_enable,                     MENU_ENUM_SUBLABEL_INPUT_STYLUS_ENABLE)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_stylus_require_contact_for_click,  MENU_ENUM_SUBLABEL_INPUT_STYLUS_REQUIRE_CONTACT_FOR_CLICK)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_stylus_hover_moves_pointer,        MENU_ENUM_SUBLABEL_INPUT_STYLUS_HOVER_MOVES_POINTER)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_stylus_hide_overlay,               MENU_ENUM_SUBLABEL_INPUT_STYLUS_HIDE_OVERLAY)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_stylus_pressure_sensitivity,       MENU_ENUM_SUBLABEL_INPUT_STYLUS_PRESSURE_SENSITIVITY)
 
 
 #ifndef HAVE_DYNAMIC
@@ -461,6 +486,11 @@ DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_overlay_hide_when_gamepad_conn
 #else
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_overlay_hide_when_gamepad_connected, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_HIDE_WHEN_GAMEPAD_CONNECTED)
 #endif
+#if defined(VIDEO_WINDOWS_PLACED)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_video_windows_enable_android, MENU_ENUM_SUBLABEL_VIDEO_WINDOWS_ENABLE_ANDROID)
+#else
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_video_windows_enable, MENU_ENUM_SUBLABEL_VIDEO_WINDOWS_ENABLE)
+#endif
 #if (defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB))
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_runahead_mode,                 MENU_ENUM_SUBLABEL_RUNAHEAD_MODE)
 #else
@@ -500,6 +530,10 @@ DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_cheat_file_save_as,            MENU_
 #endif
 #if defined(HAVE_DINPUT) || defined(HAVE_WINRAWINPUT)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_nowinkey_enable,         MENU_ENUM_SUBLABEL_INPUT_NOWINKEY_ENABLE)
+#endif
+#if defined(_WIN32) && defined(HAVE_WINRAWINPUT)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_winraw_xinput_enable,    MENU_ENUM_SUBLABEL_INPUT_WINRAW_XINPUT_ENABLE)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_winraw_player_lights,    MENU_ENUM_SUBLABEL_INPUT_WINRAW_PLAYER_LIGHTS)
 #endif
 #ifdef ANDROID
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_input_select_physical_keyboard,   MENU_ENUM_SUBLABEL_INPUT_SELECT_PHYSICAL_KEYBOARD)
@@ -569,10 +603,15 @@ DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_layout,                         
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_menu_color_theme,                  MENU_ENUM_SUBLABEL_XMB_MENU_COLOR_THEME)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_icon_theme,                        MENU_ENUM_SUBLABEL_XMB_THEME)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_menu_ribbon_enable,                    MENU_ENUM_SUBLABEL_XMB_RIBBON_ENABLE)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_ribbon_opacity,                    MENU_ENUM_SUBLABEL_XMB_RIBBON_OPACITY)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_current_menu_icon,                 MENU_ENUM_SUBLABEL_XMB_CURRENT_MENU_ICON)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_title_icons,                       MENU_ENUM_SUBLABEL_XMB_TITLE_ICONS)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_entry_icons,                       MENU_ENUM_SUBLABEL_XMB_ENTRY_ICONS)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_switch_icons,                      MENU_ENUM_SUBLABEL_XMB_SWITCH_ICONS)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_shadows_enable,                    MENU_ENUM_SUBLABEL_XMB_SHADOWS_ENABLE)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_plastic_effect_enable,             MENU_ENUM_SUBLABEL_XMB_PLASTIC_EFFECT_ENABLE)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_ribbon_bloom_enable,               MENU_ENUM_SUBLABEL_XMB_RIBBON_BLOOM_ENABLE)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_ribbon_particles_enable,           MENU_ENUM_SUBLABEL_XMB_RIBBON_PARTICLES_ENABLE)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_xmb_vertical_thumbnails,               MENU_ENUM_SUBLABEL_XMB_VERTICAL_THUMBNAILS)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_menu_xmb_alpha_factor,                 MENU_ENUM_SUBLABEL_XMB_ALPHA_FACTOR)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_menu_xmb_vertical_fade_factor,         MENU_ENUM_SUBLABEL_MENU_XMB_VERTICAL_FADE_FACTOR)
@@ -686,43 +725,148 @@ DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_smb_client_num_contexts,            
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_smb_client_timeout,                          MENU_ENUM_SUBLABEL_SMB_CLIENT_TIMEOUT)
 DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_smb_client_browse,                           MENU_ENUM_SUBLABEL_SMB_CLIENT_BROWSE)
 #endif
+#ifdef HAVE_NFSCLIENT
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_nfs_client_settings,                         MENU_ENUM_SUBLABEL_NFS_CLIENT_SETTINGS)
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_nfs_client_browse,                           MENU_ENUM_SUBLABEL_NFS_CLIENT_BROWSE)
+#endif
 
+/* The row's port is in its entry_idx. */
 static int action_bind_sublabel_systeminfo_controller_entry(
       file_list_t *list,
       unsigned type, unsigned i,
       const char *label, const char *path,
       char *s, size_t len)
 {
-   char tmp[NAME_MAX_LENGTH];
-   unsigned controller;
-   const char *val_port_dev_name =
-      msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PORT_DEVICE_NAME);
-
-   for (controller = 0; controller < MAX_USERS; controller++)
-   {
-      if (input_config_get_device_autoconfigured(controller))
-      {
-            snprintf(tmp, sizeof(tmp),
-               val_port_dev_name,
-               controller + 1,
-               input_config_get_device_name(controller));
-
-            if (string_is_equal(path, tmp))
-               break;
-      }
-   }
-
+   const char *display_name, *config_name;
+   unsigned port;
+   if (!list || i >= list->size || list->list[i].entry_idx >= MAX_USERS)
+      return 0;
+   port         = (unsigned)list->list[i].entry_idx;
+   display_name = input_config_get_device_display_name(port);
+   config_name  = input_config_get_device_config_name(port);
    snprintf(s, len,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PORT_DEVICE_INFO),
-           input_config_get_device_display_name(controller)
-         ? input_config_get_device_display_name(controller)
+         display_name ? display_name
          : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE),
-           input_config_get_device_display_name(controller)
-         ? input_config_get_device_config_name(controller)
+         config_name  ? config_name
          : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE),
-           input_config_get_device_vid(controller),
-           input_config_get_device_pid(controller));
+         input_config_get_device_vid(port),
+         input_config_get_device_pid(port));
+   return 0;
+}
 
+/* As action_bind_sublabel_systeminfo_controller_entry(), with the tag after a
+ * name another connected controller shows too: bound only while one does */
+static int action_bind_sublabel_systeminfo_controller_entry_tagged(
+      file_list_t *list,
+      unsigned type, unsigned i,
+      const char *label, const char *path,
+      char *s, size_t len)
+{
+   char name_buf[NAME_MAX_LENGTH];
+   const char *display_name, *config_name;
+   unsigned port;
+   if (!list || i >= list->size || list->list[i].entry_idx >= MAX_USERS)
+      return 0;
+   port         = (unsigned)list->list[i].entry_idx;
+   display_name = input_config_get_device_display_name(port);
+   config_name  = input_config_get_device_config_name(port);
+   if (display_name)
+   {
+      size_t _len = strlcpy(name_buf, display_name, sizeof(name_buf));
+      if (_len < sizeof(name_buf))
+         input_config_get_device_tag(port, true, name_buf + _len,
+               sizeof(name_buf) - _len);
+      display_name = name_buf;
+   }
+   snprintf(s, len,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PORT_DEVICE_INFO),
+         display_name ? display_name
+         : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE),
+         config_name  ? config_name
+         : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE),
+         input_config_get_device_vid(port),
+         input_config_get_device_pid(port));
+   return 0;
+}
+
+#ifdef HAVE_CORE_SIGNATURES
+static int action_bind_sublabel_core_trust(
+      file_list_t *list,
+      unsigned type, unsigned i,
+      const char *label, const char *path,
+      char *s, size_t len)
+{
+   enum msg_hash_enums sublabel = MENU_ENUM_SUBLABEL_CORE_TRUST;
+   if (list && i < list->size)
+   {
+      switch (list->list[i].entry_idx)
+      {
+         case CORE_TRUST_STATE_TRUSTED:
+            sublabel = MENU_ENUM_SUBLABEL_CORE_TRUST_TRUSTED;
+            break;
+         case CORE_TRUST_STATE_SIGNED:
+            sublabel = MENU_ENUM_SUBLABEL_CORE_TRUST_SIGNED;
+            break;
+         default:
+            break;
+      }
+   }
+   strlcpy(s, msg_hash_to_str(sublabel), len);
+   return 1;
+}
+#endif
+
+/* A keyboard's entry in Input Information: its own ids, where the
+ * input driver knows them, and nothing where it does not. (It used to
+ * be given the controller entry's label, and showed the names and ids
+ * of the controller on the first port.) */
+static int action_bind_sublabel_systeminfo_keyboard_entry(
+      file_list_t *list,
+      unsigned type, unsigned i,
+      const char *label, const char *path,
+      char *s, size_t len)
+{
+   unsigned idx;
+   if (!list || i >= list->size)
+      return 0;
+   idx = (unsigned)list->list[i].entry_idx;
+   /* the entry for all keyboards as one, where the driver names none */
+   if (idx >= MAX_INPUT_DEVICES)
+      snprintf(s, len,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_SYSTEM_DEVICE_INFO),
+            input_driver_get_ident());
+   else if (input_config_get_keyboard_vid(idx)
+         || input_config_get_keyboard_pid(idx))
+      snprintf(s, len,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_KEYBOARD_DEVICE_INFO),
+            input_config_get_keyboard_vid(idx),
+            input_config_get_keyboard_pid(idx));
+   return 0;
+}
+
+/* A mouse's entry in Input Information: its own ids, where the input
+ * driver knows them. */
+static int action_bind_sublabel_systeminfo_mouse_entry(
+      file_list_t *list,
+      unsigned type, unsigned i,
+      const char *label, const char *path,
+      char *s, size_t len)
+{
+   unsigned idx;
+   if (!list || i >= list->size)
+      return 0;
+   idx = (unsigned)list->list[i].entry_idx;
+   if (idx >= MAX_INPUT_DEVICES)
+      snprintf(s, len,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_SYSTEM_DEVICE_INFO),
+            input_driver_get_ident());
+   else if (input_config_get_mouse_vid(idx)
+         || input_config_get_mouse_pid(idx))
+      snprintf(s, len,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_KEYBOARD_DEVICE_INFO),
+            input_config_get_mouse_vid(idx),
+            input_config_get_mouse_pid(idx));
    return 0;
 }
 
@@ -752,6 +896,18 @@ static int action_bind_sublabel_bluetooth_list(
       char *s, size_t len)
 {
    driver_bluetooth_device_get_sublabel(s, i, len);
+   return 0;
+}
+
+/* Why none were found, where the driver can tell */
+static int action_bind_sublabel_bluetooth_none(
+      file_list_t *list,
+      unsigned type, unsigned i,
+      const char *label, const char *path,
+      char *s, size_t len)
+{
+   if (driver_bluetooth_adapter_generic())
+      strlcpy(s, msg_hash_to_str(MSG_BLUETOOTH_ADAPTER_GENERIC_DRIVER), len);
    return 0;
 }
 #endif
@@ -926,6 +1082,7 @@ static int action_bind_sublabel_input_remap_port(
       char *s, size_t len)
 {
    size_t _len;
+   unsigned with, core;
    unsigned user_idx     = 0;
    unsigned display_port = 0;
    menu_entry_t entry;
@@ -963,12 +1120,24 @@ static int action_bind_sublabel_input_remap_port(
          return 0;
    }
 
+   if (display_port)
+      user_idx = display_port - 1;
+
+   /* playing as another user's player, it feeds that user's core
+    * port, whatever its own Mapped Port holds; the join can change
+    * while this is shown, so it is not kept */
+   if (     (with = input_remapping_join_user(user_idx)) < MAX_USERS
+         && (core = input_remapping_user_port(user_idx)) < MAX_USERS)
+   {
+      snprintf(s, len,
+            msg_hash_to_str(MENU_ENUM_SUBLABEL_INPUT_REMAP_PORT_SHARING),
+            with + 1, core + 1);
+      return 0;
+   }
+
    _len = snprintf(s, len,
          msg_hash_to_str(MENU_ENUM_SUBLABEL_INPUT_REMAP_PORT),
          display_port);
-
-   if (display_port)
-      user_idx = display_port - 1;
 
    /* Remove trailing dot */
    snprintf(s + _len - 1, len - _len - 1, ": %s",
@@ -977,6 +1146,88 @@ static int action_bind_sublabel_input_remap_port(
          : (input_config_get_device_name(user_idx)
          ? input_config_get_device_name(user_idx)
          : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE)));
+
+   /* We can safely cache the sublabel here, since
+    * frontend port index cannot change while the
+    * current menu is displayed */
+   return 1;
+}
+
+/* As action_bind_sublabel_input_remap_port(), with the tag after a
+ * name another connected controller shows too: bound only while one does */
+static int action_bind_sublabel_input_remap_port_tagged(
+      file_list_t *list,
+      unsigned type, unsigned i,
+      const char *label, const char *path,
+      char *s, size_t len)
+{
+   size_t _len;
+   unsigned with, core;
+   unsigned user_idx     = 0;
+   unsigned display_port = 0;
+   menu_entry_t entry;
+
+   MENU_ENTRY_INITIALIZE(entry);
+   entry.flags |= MENU_ENTRY_FLAG_LABEL_ENABLED;
+   menu_entry_get(&entry, 0, i, NULL, false);
+
+   /* We need the actual frontend port index.
+    * This is difficult to obtain here - the only
+    * way to get it is to parse the entry label
+    * (input_remap_port_p<port_index+1>).
+    *
+    * The label format string is "input_remap_port_p%u"
+    * (MENU_ENUM_LABEL_INPUT_REMAP_PORT_STR). Match the literal
+    * prefix and then parse the trailing %u with strtoul to avoid
+    * the per-call strlen()/malloc() overhead some libcs incur on
+    * sscanf. */
+   {
+      static const char prefix[] = "input_remap_port_p";
+      const char       *p;
+      char             *endp;
+      unsigned long     v;
+
+      if (   !*entry.label
+          || !string_starts_with_size(entry.label, prefix,
+                STRLEN_CONST(prefix)))
+         return 0;
+      p = entry.label + STRLEN_CONST(prefix);
+      v = strtoul(p, &endp, 10);
+      if (endp == p)
+         return 0;
+      display_port = (unsigned)v;
+      if (display_port >= MAX_USERS + 1)
+         return 0;
+   }
+
+   if (display_port)
+      user_idx = display_port - 1;
+
+   /* playing as another user's player, it feeds that user's core
+    * port, whatever its own Mapped Port holds; the join can change
+    * while this is shown, so it is not kept */
+   if (     (with = input_remapping_join_user(user_idx)) < MAX_USERS
+         && (core = input_remapping_user_port(user_idx)) < MAX_USERS)
+   {
+      snprintf(s, len,
+            msg_hash_to_str(MENU_ENUM_SUBLABEL_INPUT_REMAP_PORT_SHARING),
+            with + 1, core + 1);
+      return 0;
+   }
+
+   _len = snprintf(s, len,
+         msg_hash_to_str(MENU_ENUM_SUBLABEL_INPUT_REMAP_PORT),
+         display_port);
+
+   /* Remove trailing dot */
+   _len += snprintf(s + _len - 1, len - _len - 1, ": %s",
+           input_config_get_device_display_name(user_idx)
+         ? input_config_get_device_display_name(user_idx)
+         : (input_config_get_device_name(user_idx)
+         ? input_config_get_device_name(user_idx)
+         : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE))) - 1;
+   if (_len < len)
+      input_config_get_device_tag(user_idx, false, s + _len, len - _len);
 
    /* We can safely cache the sublabel here, since
     * frontend port index cannot change while the
@@ -1200,6 +1451,7 @@ static int action_bind_sublabel_playlist_entry(
       char *s, size_t len)
 {
    size_t _len;
+   size_t core_name_len;
    struct menu_state    *menu_st             = menu_state_get_ptr();
    menu_list_t *menu_list                    = menu_st->entries.list;
    size_t list_size                          = MENU_LIST_GET_SELECTION(menu_list, 0)->size;
@@ -1250,11 +1502,23 @@ static int action_bind_sublabel_playlist_entry(
       return 0;
 
    /* Add core name */
-   _len      = strlcpy(s,
+   if (!len)
+      return 0;
+
+   _len = strlcpy(s,
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_SUBLABEL_CORE), len);
-   s[  _len] =  ' ';
-   s[++_len] =  '\0';
-   _len     += strlcpy(s + _len, entry->core_name, len - _len);
+   if (_len >= len - 1)
+      return 0;
+
+   s[_len++] = ' ';
+   s[_len]   = '\0';
+
+   /* strlcpy returns the source length even when the copy is truncated.
+    * Keep the offset within s before appending runtime information. */
+   core_name_len = strlcpy(s + _len, entry->core_name, len - _len);
+   if (core_name_len >= len - _len)
+      return 0;
+   _len += core_name_len;
 
    /* Get runtime info *if* required runtime log is enabled
     * *and* this is a valid playlist type */
@@ -1365,26 +1629,42 @@ static int action_bind_sublabel_core_updater_entry(
 {
    core_updater_list_t *core_list         = core_updater_list_get_cached();
    const core_updater_list_entry_t *entry = NULL;
-   size_t _len =
-      strlcpy(s,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_LICENSES), len);
-   s[  _len]   = ':';
-   s[++_len]   = ' ';
-   s[++_len]   = '\0';
+   size_t _len                            = 0;
 
    /* Search for specified core */
-   if (   core_list
-       && core_updater_list_get_filename(core_list, path, &entry)
-       && entry->licenses_list)
+   if (   !core_list
+       || !core_updater_list_get_filename(core_list, path, &entry))
+      entry = NULL;
+
+   /* The system the core runs, above its licence */
+   if (entry && entry->system_name)
    {
-      unsigned i;
-      /* Add license text */
-      for (i = 0; i < entry->licenses_list->size; i++)
+      _len  = strlcpy(s,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_SYSTEM_NAME), len);
+      _len += strlcpy_lit(s + _len, ": ", len - _len);
+      _len += strlcpy(s + _len, entry->system_name, len - _len);
+      _len += strlcpy_lit(s + _len, "\n", len - _len);
+   }
+
+   _len += strlcpy(s + _len,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INFO_LICENSES), len - _len);
+   _len += strlcpy_lit(s + _len, ": ", len - _len);
+
+   if (entry && entry->licenses)
+   {
+      /* Add license text, the info file's '|' shown as ", " */
+      const char *l = entry->licenses;
+      for (; *l && _len + 2 < len; l++)
       {
-         _len += strlcpy(s + _len, entry->licenses_list->elems[i].data, len - _len);
-         if ((i + 1) < entry->licenses_list->size)
-            _len += strlcpy_lit(s + _len, ", ", len - _len);
+         if (*l == '|')
+         {
+            s[_len++] = ',';
+            s[_len++] = ' ';
+         }
+         else
+            s[_len++] = *l;
       }
+      s[_len] = '\0';
    }
    else /* No license found - set to N/A */
       strlcpy(s + _len, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE), len - _len);
@@ -1413,6 +1693,102 @@ static int action_bind_sublabel_core_backup_entry(
       strlcpy_append(s, len, &_len, crc);
    return 1;
 }
+
+#ifdef HAVE_VULKAN_CUSTOM_DRIVER
+#ifdef ANDROID
+#define VULKAN_DRIVER_PATH_SUBLABEL MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH
+DEFAULT_SUBLABEL_MACRO(action_bind_sublabel_video_vulkan_driver_path, MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH)
+#else
+#ifdef _WIN32
+#define VULKAN_DRIVER_PATH_SUBLABEL MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH_ICD_WINDOWS
+#elif defined(__APPLE__)
+#define VULKAN_DRIVER_PATH_SUBLABEL MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH_ICD_MACOS
+#else
+#define VULKAN_DRIVER_PATH_SUBLABEL MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH_ICD
+#endif
+
+/* The folder: the system's .json can have the same name. */
+static int action_bind_sublabel_video_vulkan_driver_path(
+      file_list_t *list,
+      unsigned type, unsigned i,
+      const char *label, const char *path,
+      char *s, size_t len)
+{
+   size_t _len       = 0;
+   const char *saved = config_get_ptr()->paths.path_vulkan_driver;
+   if (!string_is_empty(saved))
+   {
+      char folder[NAME_MAX_LENGTH];
+      vulkan_custom_driver_icd_folder(saved, folder, sizeof(folder));
+      snprintf(s, len, msg_hash_to_str(
+               MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH_FROM), folder);
+      _len = strlen(s);
+      strlcpy_append(s, len, &_len, "\n");
+   }
+   strlcpy_append(s, len, &_len, msg_hash_to_str(
+            VULKAN_DRIVER_PATH_SUBLABEL));
+   return 1;
+}
+#endif
+
+static int action_bind_sublabel_video_vulkan_driver_path_crashed(
+      file_list_t *list,
+      unsigned type, unsigned i,
+      const char *label, const char *path,
+      char *s, size_t len)
+{
+   size_t _len = 0;
+   strlcpy_append(s, len, &_len, msg_hash_to_str(
+            MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH_CRASHED));
+   strlcpy_append(s, len, &_len, "\n");
+   strlcpy_append(s, len, &_len, msg_hash_to_str(
+            VULKAN_DRIVER_PATH_SUBLABEL));
+   return 1;
+}
+
+static int action_bind_sublabel_video_vulkan_driver_path_not_used(
+      file_list_t *list,
+      unsigned type, unsigned i,
+      const char *label, const char *path,
+      char *s, size_t len)
+{
+   char why[VULKAN_CUSTOM_DRIVER_WHY_MAX];
+   size_t _len = 0;
+   if (vulkan_custom_driver_why(config_get_ptr()->paths.path_vulkan_driver,
+            why, sizeof(why)))
+   {
+      snprintf(s, len, msg_hash_to_str(
+               MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH_NOT_USED), why);
+      _len = strlen(s);
+      strlcpy_append(s, len, &_len, "\n");
+   }
+   strlcpy_append(s, len, &_len, msg_hash_to_str(
+            VULKAN_DRIVER_PATH_SUBLABEL));
+   return 1;
+}
+
+static int action_bind_sublabel_video_vulkan_driver_path_safe_mode(
+      file_list_t *list,
+      unsigned type, unsigned i,
+      const char *label, const char *path,
+      char *s, size_t len)
+{
+   size_t _len       = 0;
+   const char *saved = config_get_ptr()->paths.path_vulkan_driver;
+   if (!string_is_empty(saved))
+   {
+      char name[NAME_MAX_LENGTH];
+      fill_pathname(name, path_basename(saved), "", sizeof(name));
+      snprintf(s, len, msg_hash_to_str(
+               MENU_ENUM_SUBLABEL_VIDEO_VULKAN_DRIVER_PATH_SAFE_MODE), name);
+      _len = strlen(s);
+      strlcpy_append(s, len, &_len, "\n");
+   }
+   strlcpy_append(s, len, &_len, msg_hash_to_str(
+            VULKAN_DRIVER_PATH_SUBLABEL));
+   return 1;
+}
+#endif
 
 static int action_bind_sublabel_generic(
       file_list_t *list,
@@ -1456,6 +1832,157 @@ size_t menu_cbs_sublabel_for_enum(enum msg_hash_enums enum_idx,
    if (cbs.action_sublabel && cbs.action_sublabel != action_bind_sublabel_from_enum)
       cbs.action_sublabel(NULL, type, 0, NULL, NULL, s, len);
    return strlen(s);
+}
+
+/* While two connected controllers show one name, a second line says a
+ * press finds one: bound only then, and never for Ozone, which says it
+ * in its footer (menu_cbs_init_bind_sublabel_pad_find()). A row made
+ * before the names parted is made again, but says nothing meanwhile. */
+static void menu_cbs_sublabel_pad_find(char *s, size_t len)
+{
+   size_t _len;
+   if (!INPUT_DEVICES_SHARE_NAME())
+      return;
+   _len = strlen(s);
+   if (_len + 1 < len)
+      snprintf(s + _len, len - _len, "\n%s",
+            msg_hash_to_str(MENU_ENUM_SUBLABEL_INPUT_PAD_FIND));
+}
+
+/* Settings > Input > Controllers and Port N Controls > Controllers:
+ * the player it plays as, and where. */
+static int action_bind_sublabel_input_plays_as(
+      file_list_t *list,
+      unsigned type, unsigned i,
+      const char *label, const char *path,
+      char *s, size_t len)
+{
+   unsigned player, port;
+   unsigned row  = type - MENU_SETTINGS_INPUT_PLAYS_AS_BEGIN;
+   /* Port N Controls > Controllers' rows carry N */
+   size_t page   = (list && i < list->size) ? list->list[i].entry_idx : 0;
+   enum input_plays_as_where where = input_config_plays_as_where(row,
+         &player, &port);
+
+   if (page && port)
+   {
+      if (port == page)
+         strlcpy(s, msg_hash_to_str(MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_THIS_PORT),
+               len);
+      else
+         snprintf(s, len,
+               msg_hash_to_str(MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_SHARED_BINDS),
+               port);
+      return 0;
+   }
+   switch (where)
+   {
+      case INPUT_PLAYS_AS_NO_PORT:
+         strlcpy(s, msg_hash_to_str(MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_NO_PORT),
+               len);
+         break;
+      case INPUT_PLAYS_AS_ABOVE_MAX_USERS:
+         snprintf(s, len,
+               msg_hash_to_str(MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_ABOVE_MAX_USERS),
+               player);
+         break;
+      case INPUT_PLAYS_AS_SHARING:
+         snprintf(s, len,
+               msg_hash_to_str(MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_SHARING),
+               player, port);
+         break;
+      case INPUT_PLAYS_AS_OWN_PORT:
+         snprintf(s, len,
+               msg_hash_to_str(MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_PLAYER),
+               player);
+         break;
+      default:
+         strlcpy(s, msg_hash_to_str(MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_GONE),
+               len);
+         break;
+   }
+   return 0;
+}
+
+/* As action_bind_sublabel_input_plays_as(), and a press finds it */
+static int action_bind_sublabel_input_plays_as_find(
+      file_list_t *list,
+      unsigned type, unsigned i,
+      const char *label, const char *path,
+      char *s, size_t len)
+{
+   unsigned player, port;
+   action_bind_sublabel_input_plays_as(list, type, i, label, path, s, len);
+   /* a press cannot find a controller that is gone */
+   if (input_config_plays_as_where(type - MENU_SETTINGS_INPUT_PLAYS_AS_BEGIN,
+            &player, &port) != INPUT_PLAYS_AS_GONE)
+      menu_cbs_sublabel_pad_find(s, len);
+   return 0;
+}
+
+/* Port N Controls' Device Index, and a press finds its controller */
+static int action_bind_sublabel_input_device_index_find(
+      file_list_t *list,
+      unsigned type, unsigned i,
+      const char *label, const char *path,
+      char *s, size_t len)
+{
+   strlcpy(s, msg_hash_to_str(MENU_ENUM_SUBLABEL_INPUT_DEVICE_INDEX), len);
+   menu_cbs_sublabel_pad_find(s, len);
+   return 0;
+}
+
+/* While two connected controllers show one name, the rows that name a
+ * controller add its tag, and those a press finds it from a second
+ * line (not for Ozone, which says that in its footer). Looked at only
+ * then, as the list is made. */
+static bool menu_cbs_init_bind_sublabel_pad_find(menu_file_list_cbs_t *cbs,
+      unsigned type)
+{
+   if (type == MENU_SETTINGS_INPUT_INPUT_REMAP_PORT)
+   {
+      BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_input_remap_port_tagged);
+      return true;
+   }
+   if (cbs->enum_idx == MENU_ENUM_LABEL_SYSTEM_INFO_CONTROLLER_ENTRY)
+   {
+      BIND_ACTION_SUBLABEL(cbs,
+            action_bind_sublabel_systeminfo_controller_entry_tagged);
+      return true;
+   }
+#ifdef HAVE_OZONE
+   if (string_is_equal(menu_driver_ident(), "ozone"))
+      return false;
+#endif
+   if (     type >= MENU_SETTINGS_INPUT_PLAYS_AS_BEGIN
+         && type <= MENU_SETTINGS_INPUT_PLAYS_AS_END)
+   {
+      BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_input_plays_as_find);
+      return true;
+   }
+   /* Device Index: its rows have their setting's enum */
+   if (     cbs->setting
+         && cbs->setting->enum_idx >= MENU_ENUM_LABEL_INPUT_DEVICE_INDEX
+         && cbs->setting->enum_idx <= MENU_ENUM_LABEL_INPUT_DEVICE_INDEX_LAST)
+   {
+      BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_input_device_index_find);
+      return true;
+   }
+   return false;
+}
+
+/* Add Controller: its player's user is in its entry_idx. */
+static int action_bind_sublabel_input_plays_as_add(
+      file_list_t *list,
+      unsigned type, unsigned i,
+      const char *label, const char *path,
+      char *s, size_t len)
+{
+   if (!list || i >= list->size || list->list[i].entry_idx >= MAX_USERS)
+      return 0;
+   snprintf(s, len, msg_hash_to_str(MENU_ENUM_SUBLABEL_INPUT_PLAYS_AS_ADD),
+         (unsigned)list->list[i].entry_idx + 1);
+   return 0;
 }
 
 int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
@@ -1529,11 +2056,20 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
          MENU_SETTINGS_REMAPPING_PORT_END,
          action_bind_sublabel_user_remap_settings
       },
+      {
+         MENU_SETTINGS_INPUT_PLAYS_AS_BEGIN,
+         MENU_SETTINGS_INPUT_PLAYS_AS_END,
+         action_bind_sublabel_input_plays_as
+      },
 
    };
 
    if (!cbs)
       return -1;
+
+   if (     INPUT_DEVICES_SHARE_NAME()
+         && menu_cbs_init_bind_sublabel_pad_find(cbs, type))
+      return 0;
 
    BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_generic);
 
@@ -1544,6 +2080,19 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
          BIND_ACTION_SUBLABEL(cbs, info_list[i].cb);
          return 0;
       }
+   }
+
+   /* the rows for combinations and macros, a row a number: by name,
+    * having no label of their own */
+   if (     label
+         && (   string_starts_with_size(label, "input_combo_", STRLEN_CONST("input_combo_"))
+             || string_starts_with_size(label, "input_macro_", STRLEN_CONST("input_macro_")))
+         && label[12] >= '1' && label[12] <= '9')
+   {
+      BIND_ACTION_SUBLABEL(cbs, label[6] == 'c'
+            ? action_bind_sublabel_input_combo_row
+            : action_bind_sublabel_input_macro_row);
+      return 0;
    }
 
    if (type == MENU_SETTINGS_INPUT_LIBRETRO_DEVICE)
@@ -1722,6 +2271,9 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
             case RARCH_UI_COMPANION_TOGGLE:
                BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_input_meta_ui_companion_toggle);
                return 0;
+            case RARCH_BLANK_UNUSED_TOGGLE:
+               BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_input_meta_blank_unused_toggle);
+               return 0;
 
             case RARCH_VRR_RUNLOOP_TOGGLE:
                BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_input_meta_vrr_runloop_toggle);
@@ -1737,6 +2289,18 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
                BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_input_meta_video_filter_toggle);
                return 0;
 #endif
+            case RARCH_HEADSET_RECENTER:
+               BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_input_meta_headset_recenter);
+               return 0;
+            case RARCH_LASER_POINTER_TOGGLE:
+               BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_input_meta_laser_pointer_toggle);
+               return 0;
+            case RARCH_HEADSET_VIEW_TOGGLE:
+               BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_input_meta_headset_view_toggle);
+               return 0;
+            case RARCH_HEADSET_EDIT_SCREENS:
+               BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_input_meta_headset_edit_screens);
+               return 0;
             case RARCH_FPS_TOGGLE:
                BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_input_meta_fps_toggle);
                return 0;
@@ -1775,8 +2339,8 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
    {
          typedef struct sublabel_enum_map
    {
-      uint32_t label;
-      uint32_t sublabel;
+      msg_hash_id_t label;
+      msg_hash_id_t sublabel;
    } sublabel_enum_map_t;
    typedef struct sublabel_func_map
    {
@@ -1790,631 +2354,29 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
    /* The former thousand-case switch as data: one row per label,
     * platform guards carried inside; const so the whole table lives
     * in read-only, link-resolved storage. Cases with surrounding
-    * guard scope or extra logic stay in the switch below. */
+    * guard scope or extra logic stay in the switch below. Rows are
+    * sorted by label value for the binary search below; checked by
+    * tools/sublabel_map_check.py. */
    static const sublabel_enum_map_t sublabel_map[] = {
-      { MENU_ENUM_LABEL_QUICK_MENU_START_STREAMING, MENU_ENUM_SUBLABEL_QUICK_MENU_START_STREAMING },
-      { MENU_ENUM_LABEL_QUICK_MENU_START_RECORDING, MENU_ENUM_SUBLABEL_QUICK_MENU_START_RECORDING },
-      { MENU_ENUM_LABEL_QUICK_MENU_STOP_STREAMING, MENU_ENUM_SUBLABEL_QUICK_MENU_STOP_STREAMING },
-      { MENU_ENUM_LABEL_QUICK_MENU_STOP_RECORDING, MENU_ENUM_SUBLABEL_QUICK_MENU_STOP_RECORDING },
-      { MENU_ENUM_LABEL_QUICK_MENU_OVERRIDE_OPTIONS, MENU_ENUM_SUBLABEL_QUICK_MENU_OVERRIDE_OPTIONS },
-      { MENU_ENUM_LABEL_CRT_SWITCH_RESOLUTION, MENU_ENUM_SUBLABEL_CRT_SWITCH_RESOLUTION },
-      { MENU_ENUM_LABEL_CRT_SWITCH_RESOLUTION_SUPER, MENU_ENUM_SUBLABEL_CRT_SWITCH_RESOLUTION_SUPER },
-      { MENU_ENUM_LABEL_CRT_SWITCH_X_AXIS_CENTERING, MENU_ENUM_SUBLABEL_CRT_SWITCH_X_AXIS_CENTERING },
-      { MENU_ENUM_LABEL_CRT_SWITCH_PORCH_ADJUST, MENU_ENUM_SUBLABEL_CRT_SWITCH_PORCH_ADJUST },
-      { MENU_ENUM_LABEL_CRT_SWITCH_VERTICAL_ADJUST, MENU_ENUM_SUBLABEL_CRT_SWITCH_VERTICAL_ADJUST },
-      { MENU_ENUM_LABEL_CRT_SWITCH_RESOLUTION_USE_CUSTOM_REFRESH_RATE, MENU_ENUM_SUBLABEL_CRT_SWITCH_RESOLUTION_USE_CUSTOM_REFRESH_RATE },
-      { MENU_ENUM_LABEL_CRT_SWITCH_HIRES_MENU, MENU_ENUM_SUBLABEL_CRT_SWITCH_HIRES_MENU },
-      { MENU_ENUM_LABEL_CRT_SWITCH_WRITE_EDID, MENU_ENUM_SUBLABEL_CRT_SWITCH_WRITE_EDID },
-      { MENU_ENUM_LABEL_VIDEO_SDL_DISPLAY_SERVER, MENU_ENUM_SUBLABEL_VIDEO_SDL_DISPLAY_SERVER },
-      { MENU_ENUM_LABEL_AUDIO_RESAMPLER_QUALITY, MENU_ENUM_SUBLABEL_AUDIO_RESAMPLER_QUALITY },
-      { MENU_ENUM_LABEL_AUDIO_FASTPATH_S16, MENU_ENUM_SUBLABEL_AUDIO_FASTPATH_S16 },
-      { MENU_ENUM_LABEL_AUDIO_RESAMPLER_HQ_OVERSAMPLING, MENU_ENUM_SUBLABEL_AUDIO_RESAMPLER_HQ_OVERSAMPLING },
-      { MENU_ENUM_LABEL_AUDIO_FORMAT_NEGOTIATION, MENU_ENUM_SUBLABEL_AUDIO_FORMAT_NEGOTIATION },
-      { MENU_ENUM_LABEL_MENU_THUMBNAIL_BACKGROUND_ENABLE, MENU_ENUM_SUBLABEL_MENU_THUMBNAIL_BACKGROUND_ENABLE },
-      { MENU_ENUM_LABEL_MENU_THUMBNAIL_PREVIEW_AUDIO, MENU_ENUM_SUBLABEL_MENU_THUMBNAIL_PREVIEW_AUDIO },
-      { MENU_ENUM_LABEL_SCREEN_RESOLUTION, MENU_ENUM_SUBLABEL_SCREEN_RESOLUTION },
-      { MENU_ENUM_LABEL_VIDEO_USE_METAL_ARG_BUFFERS, MENU_ENUM_SUBLABEL_VIDEO_USE_METAL_ARG_BUFFERS },
-      { MENU_ENUM_LABEL_VIDEO_GPU_INDEX, MENU_ENUM_SUBLABEL_VIDEO_GPU_INDEX },
-      { MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_HEIGHT, MENU_ENUM_SUBLABEL_VIDEO_VIEWPORT_CUSTOM_HEIGHT },
-      { MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_WIDTH, MENU_ENUM_SUBLABEL_VIDEO_VIEWPORT_CUSTOM_WIDTH },
-      { MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_X, MENU_ENUM_SUBLABEL_VIDEO_VIEWPORT_CUSTOM_X },
-      { MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_Y, MENU_ENUM_SUBLABEL_VIDEO_VIEWPORT_CUSTOM_Y },
-      { MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO, MENU_ENUM_SUBLABEL_VIDEO_ASPECT_RATIO },
-      { MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_X, MENU_ENUM_SUBLABEL_VIDEO_VIEWPORT_BIAS_X },
-      { MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_Y, MENU_ENUM_SUBLABEL_VIDEO_VIEWPORT_BIAS_Y },
-      { MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO_INDEX, MENU_ENUM_SUBLABEL_VIDEO_ASPECT_RATIO_INDEX },
-      { MENU_ENUM_LABEL_CORE_INFORMATION, MENU_ENUM_SUBLABEL_CORE_INFORMATION },
-      { MENU_ENUM_LABEL_DISC_INFORMATION, MENU_ENUM_SUBLABEL_DISC_INFORMATION },
-      { MENU_ENUM_LABEL_CONTENT_SETTINGS, MENU_ENUM_SUBLABEL_CONTENT_SETTINGS },
-      { MENU_ENUM_LABEL_VIDEO_SHADER_PARAMETERS, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PARAMETERS },
-      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_PARAMETERS, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_PARAMETERS },
-      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_MANAGER, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_MANAGER },
-      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_FILE_INFO, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_FILE_INFO },
-      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_REFERENCE, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_SAVE_REFERENCE },
-      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_CURRENT, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_SAVE_CURRENT },
-      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_AS, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_SAVE_AS },
-      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_GLOBAL, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_SAVE_GLOBAL },
-      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_CORE, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_SAVE_CORE },
-      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_PARENT, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_SAVE_PARENT },
-      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_GAME, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_SAVE_GAME },
-      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_REMOVE_GLOBAL, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_REMOVE_GLOBAL },
-      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_REMOVE_CORE, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_REMOVE_CORE },
-      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_REMOVE_PARENT, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_REMOVE_PARENT },
-      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_REMOVE_GAME, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_REMOVE_GAME },
-      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET },
-      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_PREPEND, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_PREPEND },
-      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_APPEND, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_APPEND },
-      { MENU_ENUM_LABEL_VIDEO_SHADER_NUM_PASSES, MENU_ENUM_SUBLABEL_VIDEO_SHADER_NUM_PASSES },
-      { MENU_ENUM_LABEL_VIDEO_SHADERS_ENABLE, MENU_ENUM_SUBLABEL_VIDEO_SHADERS_ENABLE },
-      { MENU_ENUM_LABEL_SHADER_APPLY_CHANGES, MENU_ENUM_SUBLABEL_SHADER_APPLY_CHANGES },
-      { MENU_ENUM_LABEL_SHADER_WATCH_FOR_CHANGES, MENU_ENUM_SUBLABEL_SHADER_WATCH_FOR_CHANGES },
-      { MENU_ENUM_LABEL_VIDEO_SHADER_REMEMBER_LAST_DIR, MENU_ENUM_SUBLABEL_VIDEO_SHADER_REMEMBER_LAST_DIR },
-      { MENU_ENUM_LABEL_VIDEO_FONT_PATH, MENU_ENUM_SUBLABEL_VIDEO_FONT_PATH },
-      { MENU_ENUM_LABEL_RECORDING_CONFIG_DIRECTORY, MENU_ENUM_SUBLABEL_RECORDING_CONFIG_DIRECTORY },
-      { MENU_ENUM_LABEL_RECORDING_OUTPUT_DIRECTORY, MENU_ENUM_SUBLABEL_RECORDING_OUTPUT_DIRECTORY },
-      { MENU_ENUM_LABEL_VIDEO_SHADER_DIR, MENU_ENUM_SUBLABEL_VIDEO_SHADER_DIR },
-      { MENU_ENUM_LABEL_AUDIO_FILTER_DIR, MENU_ENUM_SUBLABEL_AUDIO_FILTER_DIR },
-      { MENU_ENUM_LABEL_VIDEO_FILTER_DIR, MENU_ENUM_SUBLABEL_VIDEO_FILTER_DIR },
-      { MENU_ENUM_LABEL_OVERLAY_DIRECTORY, MENU_ENUM_SUBLABEL_OVERLAY_DIRECTORY },
-      { MENU_ENUM_LABEL_OSK_OVERLAY_DIRECTORY, MENU_ENUM_SUBLABEL_OSK_OVERLAY_DIRECTORY },
-      { MENU_ENUM_LABEL_SCREENSHOT_DIRECTORY, MENU_ENUM_SUBLABEL_SCREENSHOT_DIRECTORY },
-      { MENU_ENUM_LABEL_SAVEFILE_DIRECTORY, MENU_ENUM_SUBLABEL_SAVEFILE_DIRECTORY },
-      { MENU_ENUM_LABEL_SAVESTATE_DIRECTORY, MENU_ENUM_SUBLABEL_SAVESTATE_DIRECTORY },
-      { MENU_ENUM_LABEL_ASSETS_DIRECTORY, MENU_ENUM_SUBLABEL_ASSETS_DIRECTORY },
-      { MENU_ENUM_LABEL_CONTENT_DATABASE_DIRECTORY, MENU_ENUM_SUBLABEL_CONTENT_DATABASE_DIRECTORY },
-      { MENU_ENUM_LABEL_CACHE_DIRECTORY, MENU_ENUM_SUBLABEL_CACHE_DIRECTORY },
-      { MENU_ENUM_LABEL_PLAYLIST_DIRECTORY, MENU_ENUM_SUBLABEL_PLAYLIST_DIRECTORY },
-      { MENU_ENUM_LABEL_CONTENT_FAVORITES_DIRECTORY, MENU_ENUM_SUBLABEL_CONTENT_FAVORITES_DIRECTORY },
-      { MENU_ENUM_LABEL_CONTENT_HISTORY_DIRECTORY, MENU_ENUM_SUBLABEL_CONTENT_HISTORY_DIRECTORY },
-      { MENU_ENUM_LABEL_CONTENT_IMAGE_HISTORY_DIRECTORY, MENU_ENUM_SUBLABEL_CONTENT_IMAGE_HISTORY_DIRECTORY },
-      { MENU_ENUM_LABEL_CONTENT_MUSIC_HISTORY_DIRECTORY, MENU_ENUM_SUBLABEL_CONTENT_MUSIC_HISTORY_DIRECTORY },
-      { MENU_ENUM_LABEL_CONTENT_VIDEO_HISTORY_DIRECTORY, MENU_ENUM_SUBLABEL_CONTENT_VIDEO_HISTORY_DIRECTORY },
-      { MENU_ENUM_LABEL_RUNTIME_LOG_DIRECTORY, MENU_ENUM_SUBLABEL_RUNTIME_LOG_DIRECTORY },
-      { MENU_ENUM_LABEL_JOYPAD_AUTOCONFIG_DIR, MENU_ENUM_SUBLABEL_JOYPAD_AUTOCONFIG_DIR },
-      { MENU_ENUM_LABEL_LIBRETRO_INFO_PATH, MENU_ENUM_SUBLABEL_LIBRETRO_INFO_PATH },
-      { MENU_ENUM_LABEL_LIBRETRO_DIR_PATH, MENU_ENUM_SUBLABEL_LIBRETRO_DIR_PATH },
-      { MENU_ENUM_LABEL_CORE_ASSETS_DIRECTORY, MENU_ENUM_SUBLABEL_CORE_ASSETS_DIRECTORY },
-      { MENU_ENUM_LABEL_INPUT_REMAPPING_DIRECTORY, MENU_ENUM_SUBLABEL_INPUT_REMAPPING_DIRECTORY },
-      { MENU_ENUM_LABEL_RGUI_SHOW_START_SCREEN, MENU_ENUM_SUBLABEL_RGUI_SHOW_START_SCREEN },
-      { MENU_ENUM_LABEL_CONTENT_SHOW_ADD_ENTRY, MENU_ENUM_SUBLABEL_CONTENT_SHOW_ADD_ENTRY },
-      { MENU_ENUM_LABEL_CONTENT_SHOW_PLAYLISTS, MENU_ENUM_SUBLABEL_CONTENT_SHOW_PLAYLISTS },
-      { MENU_ENUM_LABEL_CONTENT_SHOW_PLAYLIST_TABS, MENU_ENUM_SUBLABEL_CONTENT_SHOW_PLAYLIST_TABS },
-      { MENU_ENUM_LABEL_CONTENT_SHOW_EXPLORE, MENU_ENUM_SUBLABEL_CONTENT_SHOW_EXPLORE },
-      { MENU_ENUM_LABEL_CONTENT_SHOW_CONTENTLESS_CORES, MENU_ENUM_SUBLABEL_CONTENT_SHOW_CONTENTLESS_CORES },
-      { MENU_ENUM_LABEL_XMB_MAIN_MENU_ENABLE_SETTINGS, MENU_ENUM_SUBLABEL_XMB_MAIN_MENU_ENABLE_SETTINGS },
-      { MENU_ENUM_LABEL_CONTENT_SHOW_HISTORY, MENU_ENUM_SUBLABEL_CONTENT_SHOW_HISTORY },
-      { MENU_ENUM_LABEL_CONTENT_SHOW_SETTINGS, MENU_ENUM_SUBLABEL_CONTENT_SHOW_SETTINGS },
-      { MENU_ENUM_LABEL_CONTENT_SHOW_SETTINGS_PASSWORD, MENU_ENUM_SUBLABEL_CONTENT_SHOW_SETTINGS_PASSWORD },
-      { MENU_ENUM_LABEL_GOTO_IMAGES, MENU_ENUM_SUBLABEL_GOTO_IMAGES },
-      { MENU_ENUM_LABEL_GOTO_MUSIC, MENU_ENUM_SUBLABEL_GOTO_MUSIC },
-      { MENU_ENUM_LABEL_GOTO_VIDEO, MENU_ENUM_SUBLABEL_GOTO_VIDEO },
-      { MENU_ENUM_LABEL_GOTO_EXPLORE, MENU_ENUM_SUBLABEL_GOTO_EXPLORE },
-      { MENU_ENUM_LABEL_GOTO_CONTENTLESS_CORES, MENU_ENUM_SUBLABEL_GOTO_CONTENTLESS_CORES },
-      { MENU_ENUM_LABEL_GOTO_FAVORITES, MENU_ENUM_SUBLABEL_GOTO_FAVORITES },
-      { MENU_ENUM_LABEL_SETTINGS_SHOW_DRIVERS, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_DRIVERS },
-      { MENU_ENUM_LABEL_SETTINGS_SHOW_VIDEO, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_VIDEO },
-      { MENU_ENUM_LABEL_SETTINGS_SHOW_AUDIO, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_AUDIO },
-      { MENU_ENUM_LABEL_SETTINGS_SHOW_INPUT, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_INPUT },
-      { MENU_ENUM_LABEL_SETTINGS_SHOW_LATENCY, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_LATENCY },
-      { MENU_ENUM_LABEL_SETTINGS_SHOW_CORE, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_CORE },
-      { MENU_ENUM_LABEL_SETTINGS_SHOW_CONFIGURATION, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_CONFIGURATION },
-      { MENU_ENUM_LABEL_SETTINGS_SHOW_SAVING, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_SAVING },
-      { MENU_ENUM_LABEL_SETTINGS_SHOW_LOGGING, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_LOGGING },
-      { MENU_ENUM_LABEL_SETTINGS_SHOW_FILE_BROWSER, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_FILE_BROWSER },
-      { MENU_ENUM_LABEL_SETTINGS_SHOW_FRAME_THROTTLE, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_FRAME_THROTTLE },
-      { MENU_ENUM_LABEL_FRAME_TIME_COUNTER_AUTO_RESET, MENU_ENUM_SUBLABEL_FRAME_TIME_COUNTER_AUTO_RESET },
-      { MENU_ENUM_LABEL_SETTINGS_SHOW_RECORDING, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_RECORDING },
-      { MENU_ENUM_LABEL_SETTINGS_SHOW_ONSCREEN_DISPLAY, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_ONSCREEN_DISPLAY },
-      { MENU_ENUM_LABEL_SETTINGS_SHOW_USER_INTERFACE, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_USER_INTERFACE },
-      { MENU_ENUM_LABEL_SETTINGS_SHOW_AI_SERVICE, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_AI_SERVICE },
-      { MENU_ENUM_LABEL_SETTINGS_SHOW_ACCESSIBILITY, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_ACCESSIBILITY },
-      { MENU_ENUM_LABEL_SETTINGS_SHOW_POWER_MANAGEMENT, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_POWER_MANAGEMENT },
-      { MENU_ENUM_LABEL_SETTINGS_SHOW_ACHIEVEMENTS, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_ACHIEVEMENTS },
-      { MENU_ENUM_LABEL_SETTINGS_SHOW_NETWORK, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_NETWORK },
-      { MENU_ENUM_LABEL_SETTINGS_SHOW_PLAYLISTS, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_PLAYLISTS },
-      { MENU_ENUM_LABEL_SETTINGS_SHOW_USER, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_USER },
-      { MENU_ENUM_LABEL_SETTINGS_SHOW_DIRECTORY, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_DIRECTORY },
-      { MENU_ENUM_LABEL_SETTINGS_SHOW_STEAM, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_STEAM },
-      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_RESUME_CONTENT, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_RESUME_CONTENT },
-      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_RESTART_CONTENT, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_RESTART_CONTENT },
-      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_CLOSE_CONTENT, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_CLOSE_CONTENT },
-      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_TAKE_SCREENSHOT, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_TAKE_SCREENSHOT },
-      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVESTATE_SUBMENU, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_SAVESTATE_SUBMENU },
-      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVE_LOAD_STATE, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_SAVE_LOAD_STATE },
-      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_REPLAY, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_REPLAY },
-      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_UNDO_SAVE_LOAD_STATE, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_UNDO_SAVE_LOAD_STATE },
-      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_ADD_TO_FAVORITES, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_ADD_TO_FAVORITES },
-      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_ADD_TO_PLAYLIST, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_ADD_TO_PLAYLIST },
-      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_START_RECORDING, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_START_RECORDING },
-      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_START_STREAMING, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_START_STREAMING },
-      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_SET_CORE_ASSOCIATION, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_SET_CORE_ASSOCIATION },
-      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_RESET_CORE_ASSOCIATION, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_RESET_CORE_ASSOCIATION },
-      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_OPTIONS, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_OPTIONS },
-      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_CORE_OPTIONS_FLUSH, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_CORE_OPTIONS_FLUSH },
-      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_CONTROLS, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_CONTROLS },
-      { MENU_ENUM_LABEL_CONTENT_SHOW_LATENCY, MENU_ENUM_SUBLABEL_CONTENT_SHOW_LATENCY },
-      { MENU_ENUM_LABEL_CONTENT_SHOW_REWIND, MENU_ENUM_SUBLABEL_CONTENT_SHOW_REWIND },
-      { MENU_ENUM_LABEL_CONTENT_SHOW_OVERLAYS, MENU_ENUM_SUBLABEL_CONTENT_SHOW_OVERLAYS },
-      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_SHADERS, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_SHADERS },
-      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVE_CORE_OVERRIDES, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_SAVE_CORE_OVERRIDES },
-      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVE_CONTENT_DIR_OVERRIDES, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_SAVE_CONTENT_DIR_OVERRIDES },
-      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVE_GAME_OVERRIDES, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_SAVE_GAME_OVERRIDES },
-      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_INFORMATION, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_INFORMATION },
-      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_DOWNLOAD_THUMBNAILS, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_DOWNLOAD_THUMBNAILS },
-      { MENU_ENUM_LABEL_MENU_ENABLE_KIOSK_MODE, MENU_ENUM_SUBLABEL_MENU_ENABLE_KIOSK_MODE },
-      { MENU_ENUM_LABEL_MENU_DISABLE_KIOSK_MODE, MENU_ENUM_SUBLABEL_MENU_DISABLE_KIOSK_MODE },
-      { MENU_ENUM_LABEL_MENU_KIOSK_MODE_PASSWORD, MENU_ENUM_SUBLABEL_MENU_KIOSK_MODE_PASSWORD },
-      { MENU_ENUM_LABEL_CONTENT_SHOW_FAVORITES, MENU_ENUM_SUBLABEL_CONTENT_SHOW_FAVORITES },
-      { MENU_ENUM_LABEL_CONTENT_SHOW_FAVORITES_FIRST, MENU_ENUM_SUBLABEL_CONTENT_SHOW_FAVORITES_FIRST },
-      { MENU_ENUM_LABEL_CONTENT_SHOW_IMAGES, MENU_ENUM_SUBLABEL_CONTENT_SHOW_IMAGES },
-      { MENU_ENUM_LABEL_CONTENT_SHOW_MUSIC, MENU_ENUM_SUBLABEL_CONTENT_SHOW_MUSIC },
-      { MENU_ENUM_LABEL_MENU_SHOW_LOAD_CORE, MENU_ENUM_SUBLABEL_MENU_SHOW_LOAD_CORE },
-      { MENU_ENUM_LABEL_LOAD_DISC, MENU_ENUM_SUBLABEL_LOAD_DISC },
-      { MENU_ENUM_LABEL_DUMP_DISC, MENU_ENUM_SUBLABEL_DUMP_DISC },
-      { MENU_ENUM_LABEL_MENU_SHOW_LOAD_CONTENT, MENU_ENUM_SUBLABEL_MENU_SHOW_LOAD_CONTENT },
-      { MENU_ENUM_LABEL_MENU_SHOW_LOAD_DISC, MENU_ENUM_SUBLABEL_MENU_SHOW_LOAD_DISC },
-      { MENU_ENUM_LABEL_MENU_SHOW_DUMP_DISC, MENU_ENUM_SUBLABEL_MENU_SHOW_DUMP_DISC },
-      { MENU_ENUM_LABEL_MENU_SHOW_INFORMATION, MENU_ENUM_SUBLABEL_MENU_SHOW_INFORMATION },
-      { MENU_ENUM_LABEL_MENU_SHOW_CONFIGURATIONS, MENU_ENUM_SUBLABEL_MENU_SHOW_CONFIGURATIONS },
-      { MENU_ENUM_LABEL_MENU_SHOW_HELP, MENU_ENUM_SUBLABEL_MENU_SHOW_HELP },
-      { MENU_ENUM_LABEL_MENU_SHOW_QUIT_RETROARCH, MENU_ENUM_SUBLABEL_MENU_SHOW_QUIT_RETROARCH },
-      { MENU_ENUM_LABEL_MENU_SHOW_REBOOT, MENU_ENUM_SUBLABEL_MENU_SHOW_REBOOT },
-      { MENU_ENUM_LABEL_MENU_SHOW_SHUTDOWN, MENU_ENUM_SUBLABEL_MENU_SHOW_SHUTDOWN },
-      { MENU_ENUM_LABEL_MENU_SHOW_ONLINE_UPDATER, MENU_ENUM_SUBLABEL_MENU_SHOW_ONLINE_UPDATER },
-      { MENU_ENUM_LABEL_MENU_SHOW_CORE_UPDATER, MENU_ENUM_SUBLABEL_MENU_SHOW_CORE_UPDATER },
-      { MENU_ENUM_LABEL_MENU_SCROLL_FAST, MENU_ENUM_SUBLABEL_MENU_SCROLL_FAST },
-      { MENU_ENUM_LABEL_MENU_SCROLL_DELAY, MENU_ENUM_SUBLABEL_MENU_SCROLL_DELAY },
-      { MENU_ENUM_LABEL_CONTENT_SHOW_NETPLAY, MENU_ENUM_SUBLABEL_CONTENT_SHOW_NETPLAY },
-      { MENU_ENUM_LABEL_CONTENT_SHOW_VIDEO, MENU_ENUM_SUBLABEL_CONTENT_SHOW_VIDEO },
-      { MENU_ENUM_LABEL_OZONE_FONT, MENU_ENUM_SUBLABEL_OZONE_FONT },
-      { MENU_ENUM_LABEL_MENU_FRAMEBUFFER_OPACITY, MENU_ENUM_SUBLABEL_MENU_FRAMEBUFFER_OPACITY },
-      { MENU_ENUM_LABEL_MENU_HORIZONTAL_ANIMATION, MENU_ENUM_SUBLABEL_MENU_HORIZONTAL_ANIMATION },
-      { MENU_ENUM_LABEL_MENU_SHOW_FULL_PATHS, MENU_ENUM_SUBLABEL_MENU_SHOW_FULL_PATHS },
-      { MENU_ENUM_LABEL_MENU_SCALE_FACTOR, MENU_ENUM_SUBLABEL_MENU_SCALE_FACTOR },
-      { MENU_ENUM_LABEL_MENU_WIDGET_SCALE_AUTO, MENU_ENUM_SUBLABEL_MENU_WIDGET_SCALE_AUTO },
-      { MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY, MENU_ENUM_SUBLABEL_MENU_WALLPAPER_OPACITY },
-      { MENU_ENUM_LABEL_MENU_USE_PREFERRED_SYSTEM_COLOR_THEME, MENU_ENUM_SUBLABEL_MENU_USE_PREFERRED_SYSTEM_COLOR_THEME },
-      { MENU_ENUM_LABEL_DISK_IMAGE_APPEND, MENU_ENUM_SUBLABEL_DISK_IMAGE_APPEND },
-      { MENU_ENUM_LABEL_DISK_TRAY_EJECT, MENU_ENUM_SUBLABEL_DISK_TRAY_EJECT },
-      { MENU_ENUM_LABEL_DISK_TRAY_INSERT, MENU_ENUM_SUBLABEL_DISK_TRAY_INSERT },
-      { MENU_ENUM_LABEL_DISK_INDEX, MENU_ENUM_SUBLABEL_DISK_INDEX },
-      { MENU_ENUM_LABEL_DISK_OPTIONS, MENU_ENUM_SUBLABEL_DISK_OPTIONS },
-      { MENU_ENUM_LABEL_NETPLAY_INPUT_LATENCY_FRAMES_RANGE, MENU_ENUM_SUBLABEL_NETPLAY_INPUT_LATENCY_FRAMES_RANGE },
-      { MENU_ENUM_LABEL_NETPLAY_INPUT_LATENCY_FRAMES_MIN, MENU_ENUM_SUBLABEL_NETPLAY_INPUT_LATENCY_FRAMES_MIN },
-      { MENU_ENUM_LABEL_RGUI_CONFIG_DIRECTORY, MENU_ENUM_SUBLABEL_RGUI_CONFIG_DIRECTORY },
-      { MENU_ENUM_LABEL_THUMBNAILS_DIRECTORY, MENU_ENUM_SUBLABEL_THUMBNAILS_DIRECTORY },
-      { MENU_ENUM_LABEL_DYNAMIC_WALLPAPERS_DIRECTORY, MENU_ENUM_SUBLABEL_DYNAMIC_WALLPAPERS_DIRECTORY },
-      { MENU_ENUM_LABEL_RGUI_BROWSER_DIRECTORY, MENU_ENUM_SUBLABEL_RGUI_BROWSER_DIRECTORY },
-      { MENU_ENUM_LABEL_SYSTEM_DIRECTORY, MENU_ENUM_SUBLABEL_SYSTEM_DIRECTORY },
-      { MENU_ENUM_LABEL_PLAYLIST_ENTRY_RENAME, MENU_ENUM_SUBLABEL_PLAYLIST_ENTRY_RENAME },
-      { MENU_ENUM_LABEL_PLAYLIST_ENTRY_REMOVE, MENU_ENUM_SUBLABEL_PLAYLIST_ENTRY_REMOVE },
-      { MENU_ENUM_LABEL_THREADED_DATA_RUNLOOP_ENABLE, MENU_ENUM_SUBLABEL_THREADED_DATA_RUNLOOP_ENABLE },
-      { MENU_ENUM_LABEL_THREAD_PREFER_FAST_CORES, MENU_ENUM_SUBLABEL_THREAD_PREFER_FAST_CORES },
-      { MENU_ENUM_LABEL_SHOW_ADVANCED_SETTINGS, MENU_ENUM_SUBLABEL_SHOW_ADVANCED_SETTINGS },
-      { MENU_ENUM_LABEL_SAVESTATE_LIST, MENU_ENUM_SUBLABEL_SAVESTATE_LIST },
-      { MENU_ENUM_LABEL_STATE_SLOT_RUN, MENU_ENUM_SUBLABEL_LOAD_STATE },
-      { MENU_ENUM_LABEL_CORE_OPTION_OVERRIDE_LIST, MENU_ENUM_SUBLABEL_CORE_OPTION_OVERRIDE_LIST },
-      { MENU_ENUM_LABEL_CORE_OPTION_OVERRIDE_INFO, MENU_ENUM_SUBLABEL_CORE_OPTION_OVERRIDE_INFO },
-      { MENU_ENUM_LABEL_GAME_SPECIFIC_CORE_OPTIONS_CREATE, MENU_ENUM_SUBLABEL_GAME_SPECIFIC_CORE_OPTIONS_CREATE },
-      { MENU_ENUM_LABEL_GAME_SPECIFIC_CORE_OPTIONS_REMOVE, MENU_ENUM_SUBLABEL_GAME_SPECIFIC_CORE_OPTIONS_REMOVE },
-      { MENU_ENUM_LABEL_FOLDER_SPECIFIC_CORE_OPTIONS_CREATE, MENU_ENUM_SUBLABEL_FOLDER_SPECIFIC_CORE_OPTIONS_CREATE },
-      { MENU_ENUM_LABEL_FOLDER_SPECIFIC_CORE_OPTIONS_REMOVE, MENU_ENUM_SUBLABEL_FOLDER_SPECIFIC_CORE_OPTIONS_REMOVE },
-      { MENU_ENUM_LABEL_CORE_OPTIONS_RESET, MENU_ENUM_SUBLABEL_CORE_OPTIONS_RESET },
-      { MENU_ENUM_LABEL_CORE_OPTIONS_FLUSH, MENU_ENUM_SUBLABEL_CORE_OPTIONS_FLUSH },
-      { MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS, MENU_ENUM_SUBLABEL_CORE_INPUT_REMAPPING_OPTIONS },
-      { MENU_ENUM_LABEL_REMAP_FILE_MANAGER_LIST, MENU_ENUM_SUBLABEL_REMAP_FILE_MANAGER_LIST },
-      { MENU_ENUM_LABEL_REMAP_FILE_INFO, MENU_ENUM_SUBLABEL_REMAP_FILE_INFO },
-      { MENU_ENUM_LABEL_REMAP_FILE_LOAD, MENU_ENUM_SUBLABEL_REMAP_FILE_LOAD },
-      { MENU_ENUM_LABEL_REMAP_FILE_SAVE_AS, MENU_ENUM_SUBLABEL_REMAP_FILE_SAVE_AS },
-      { MENU_ENUM_LABEL_REMAP_FILE_SAVE_GAME, MENU_ENUM_SUBLABEL_REMAP_FILE_SAVE_GAME },
-      { MENU_ENUM_LABEL_REMAP_FILE_SAVE_CONTENT_DIR, MENU_ENUM_SUBLABEL_REMAP_FILE_SAVE_CONTENT_DIR },
-      { MENU_ENUM_LABEL_REMAP_FILE_SAVE_CORE, MENU_ENUM_SUBLABEL_REMAP_FILE_SAVE_CORE },
-      { MENU_ENUM_LABEL_REMAP_FILE_REMOVE_GAME, MENU_ENUM_SUBLABEL_REMAP_FILE_REMOVE_GAME },
-      { MENU_ENUM_LABEL_REMAP_FILE_REMOVE_CONTENT_DIR, MENU_ENUM_SUBLABEL_REMAP_FILE_REMOVE_CONTENT_DIR },
-      { MENU_ENUM_LABEL_REMAP_FILE_REMOVE_CORE, MENU_ENUM_SUBLABEL_REMAP_FILE_REMOVE_CORE },
-      { MENU_ENUM_LABEL_REMAP_FILE_RESET, MENU_ENUM_SUBLABEL_REMAP_FILE_RESET },
-      { MENU_ENUM_LABEL_REMAP_FILE_FLUSH, MENU_ENUM_SUBLABEL_REMAP_FILE_FLUSH },
-      { MENU_ENUM_LABEL_OVERRIDE_FILE_INFO, MENU_ENUM_SUBLABEL_OVERRIDE_FILE_INFO },
-      { MENU_ENUM_LABEL_OVERRIDE_FILE_LOAD, MENU_ENUM_SUBLABEL_OVERRIDE_FILE_LOAD },
-      { MENU_ENUM_LABEL_OVERRIDE_FILE_SAVE_AS, MENU_ENUM_SUBLABEL_OVERRIDE_FILE_SAVE_AS },
-      { MENU_ENUM_LABEL_OVERRIDE_UNLOAD, MENU_ENUM_SUBLABEL_OVERRIDE_UNLOAD },
-      { MENU_ENUM_LABEL_SHADER_OPTIONS, MENU_ENUM_SUBLABEL_SHADER_OPTIONS },
-      { MENU_ENUM_LABEL_CONFIGURATIONS, MENU_ENUM_SUBLABEL_CONFIGURATIONS },
-      { MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG, MENU_ENUM_SUBLABEL_SAVE_CURRENT_CONFIG },
-      { MENU_ENUM_LABEL_SAVE_NEW_CONFIG, MENU_ENUM_SUBLABEL_SAVE_NEW_CONFIG },
-      { MENU_ENUM_LABEL_SAVE_AS_CONFIG, MENU_ENUM_SUBLABEL_SAVE_AS_CONFIG },
-      { MENU_ENUM_LABEL_SAVE_MAIN_CONFIG, MENU_ENUM_SUBLABEL_SAVE_MAIN_CONFIG },
-      { MENU_ENUM_LABEL_RESET_TO_DEFAULT_CONFIG, MENU_ENUM_SUBLABEL_RESET_TO_DEFAULT_CONFIG },
-      { MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_GAME, MENU_ENUM_SUBLABEL_SAVE_CURRENT_CONFIG_OVERRIDE_GAME },
-      { MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_CONTENT_DIR, MENU_ENUM_SUBLABEL_SAVE_CURRENT_CONFIG_OVERRIDE_CONTENT_DIR },
-      { MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_CORE, MENU_ENUM_SUBLABEL_SAVE_CURRENT_CONFIG_OVERRIDE_CORE },
-      { MENU_ENUM_LABEL_REMOVE_CURRENT_CONFIG_OVERRIDE_GAME, MENU_ENUM_SUBLABEL_REMOVE_CURRENT_CONFIG_OVERRIDE_GAME },
-      { MENU_ENUM_LABEL_REMOVE_CURRENT_CONFIG_OVERRIDE_CONTENT_DIR, MENU_ENUM_SUBLABEL_REMOVE_CURRENT_CONFIG_OVERRIDE_CONTENT_DIR },
-      { MENU_ENUM_LABEL_REMOVE_CURRENT_CONFIG_OVERRIDE_CORE, MENU_ENUM_SUBLABEL_REMOVE_CURRENT_CONFIG_OVERRIDE_CORE },
-      { MENU_ENUM_LABEL_RESTART_CONTENT, MENU_ENUM_SUBLABEL_RESTART_CONTENT },
-      { MENU_ENUM_LABEL_ACCOUNTS_LIST, MENU_ENUM_SUBLABEL_ACCOUNTS_LIST },
-      { MENU_ENUM_LABEL_ACCOUNTS_RETRO_ACHIEVEMENTS, MENU_ENUM_SUBLABEL_ACCOUNTS_RETRO_ACHIEVEMENTS },
-      { MENU_ENUM_LABEL_UNDO_SAVE_STATE, MENU_ENUM_SUBLABEL_UNDO_SAVE_STATE },
-      { MENU_ENUM_LABEL_UNDO_LOAD_STATE, MENU_ENUM_SUBLABEL_UNDO_LOAD_STATE },
-      { MENU_ENUM_LABEL_STATE_SLOT, MENU_ENUM_SUBLABEL_STATE_SLOT },
-      { MENU_ENUM_LABEL_REPLAY_SLOT, MENU_ENUM_SUBLABEL_REPLAY_SLOT },
-      { MENU_ENUM_LABEL_RESUME_CONTENT, MENU_ENUM_SUBLABEL_RESUME_CONTENT },
-      { MENU_ENUM_LABEL_SAVE_STATE, MENU_ENUM_SUBLABEL_SAVE_STATE },
-      { MENU_ENUM_LABEL_LOAD_STATE, MENU_ENUM_SUBLABEL_LOAD_STATE },
-      { MENU_ENUM_LABEL_HALT_REPLAY, MENU_ENUM_SUBLABEL_HALT_REPLAY },
-      { MENU_ENUM_LABEL_RECORD_REPLAY, MENU_ENUM_SUBLABEL_RECORD_REPLAY },
-      { MENU_ENUM_LABEL_PLAY_REPLAY, MENU_ENUM_SUBLABEL_PLAY_REPLAY },
-      { MENU_ENUM_LABEL_CLOSE_CONTENT, MENU_ENUM_SUBLABEL_CLOSE_CONTENT },
-      { MENU_ENUM_LABEL_TAKE_SCREENSHOT, MENU_ENUM_SUBLABEL_TAKE_SCREENSHOT },
-      { MENU_ENUM_LABEL_CURSOR_MANAGER, MENU_ENUM_SUBLABEL_CURSOR_MANAGER },
-      { MENU_ENUM_LABEL_CURSOR_MANAGER_LIST, MENU_ENUM_SUBLABEL_CURSOR_MANAGER },
-      { MENU_ENUM_LABEL_DATABASE_MANAGER, MENU_ENUM_SUBLABEL_DATABASE_MANAGER },
-      { MENU_ENUM_LABEL_DATABASE_MANAGER_LIST, MENU_ENUM_SUBLABEL_DATABASE_MANAGER },
-      { MENU_ENUM_LABEL_CORE_ENABLE, MENU_ENUM_SUBLABEL_CORE_ENABLE },
-      { MENU_ENUM_LABEL_GAME_SPECIFIC_OPTIONS, MENU_ENUM_SUBLABEL_GAME_SPECIFIC_OPTIONS },
-      { MENU_ENUM_LABEL_GLOBAL_CORE_OPTIONS, MENU_ENUM_SUBLABEL_GLOBAL_CORE_OPTIONS },
-      { MENU_ENUM_LABEL_AUTO_OVERRIDES_ENABLE, MENU_ENUM_SUBLABEL_AUTO_OVERRIDES_ENABLE },
-      { MENU_ENUM_LABEL_AUTO_REMAPS_ENABLE, MENU_ENUM_SUBLABEL_AUTO_REMAPS_ENABLE },
-      { MENU_ENUM_LABEL_INITIAL_DISK_CHANGE_ENABLE, MENU_ENUM_SUBLABEL_INITIAL_DISK_CHANGE_ENABLE },
-      { MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS, MENU_ENUM_SUBLABEL_MENU_FILE_BROWSER_SETTINGS },
-      { MENU_ENUM_LABEL_FILE_BROWSER_OPEN_UWP_PERMISSIONS, MENU_ENUM_SUBLABEL_FILE_BROWSER_OPEN_UWP_PERMISSIONS },
-      { MENU_ENUM_LABEL_FILE_BROWSER_OPEN_PICKER, MENU_ENUM_SUBLABEL_FILE_BROWSER_OPEN_PICKER },
-      { MENU_ENUM_LABEL_ADD_TO_FAVORITES, MENU_ENUM_SUBLABEL_ADD_TO_FAVORITES },
-      { MENU_ENUM_LABEL_ADD_TO_FAVORITES_PLAYLIST, MENU_ENUM_SUBLABEL_ADD_TO_FAVORITES },
       { MENU_ENUM_LABEL_ADD_TO_PLAYLIST, MENU_ENUM_SUBLABEL_ADD_TO_PLAYLIST },
       { MENU_ENUM_LABEL_ADD_TO_PLAYLIST_QUICKMENU, MENU_ENUM_SUBLABEL_ADD_TO_PLAYLIST },
-      { MENU_ENUM_LABEL_SET_CORE_ASSOCIATION, MENU_ENUM_SUBLABEL_SET_CORE_ASSOCIATION },
-      { MENU_ENUM_LABEL_RESET_CORE_ASSOCIATION, MENU_ENUM_SUBLABEL_RESET_CORE_ASSOCIATION },
-      { MENU_ENUM_LABEL_DOWNLOAD_PL_ENTRY_THUMBNAILS, MENU_ENUM_SUBLABEL_DOWNLOAD_PL_ENTRY_THUMBNAILS },
-      { MENU_ENUM_LABEL_RUN, MENU_ENUM_SUBLABEL_RUN },
-      { MENU_ENUM_LABEL_INFORMATION, MENU_ENUM_SUBLABEL_INFORMATION },
-      { MENU_ENUM_LABEL_RENAME_ENTRY, MENU_ENUM_SUBLABEL_RENAME_ENTRY },
-      { MENU_ENUM_LABEL_DELETE_ENTRY, MENU_ENUM_SUBLABEL_DELETE_ENTRY },
-      { MENU_ENUM_LABEL_NETPLAY_REFRESH_ROOMS, MENU_ENUM_SUBLABEL_NETPLAY_REFRESH_ROOMS },
-      { MENU_ENUM_LABEL_NETPLAY_REFRESH_LAN, MENU_ENUM_SUBLABEL_NETPLAY_REFRESH_LAN },
-      { MENU_ENUM_LABEL_CORE_UPDATER_AUTO_EXTRACT_ARCHIVE, MENU_ENUM_SUBLABEL_CORE_UPDATER_AUTO_EXTRACT_ARCHIVE },
-      { MENU_ENUM_LABEL_CORE_UPDATER_SHOW_EXPERIMENTAL_CORES, MENU_ENUM_SUBLABEL_CORE_UPDATER_SHOW_EXPERIMENTAL_CORES },
-      { MENU_ENUM_LABEL_CORE_UPDATER_AUTO_BACKUP, MENU_ENUM_SUBLABEL_CORE_UPDATER_AUTO_BACKUP },
-      { MENU_ENUM_LABEL_CORE_UPDATER_AUTO_BACKUP_HISTORY_SIZE, MENU_ENUM_SUBLABEL_CORE_UPDATER_AUTO_BACKUP_HISTORY_SIZE },
-      { MENU_ENUM_LABEL_CORE_UPDATER_BUILDBOT_URL, MENU_ENUM_SUBLABEL_CORE_UPDATER_BUILDBOT_URL },
-      { MENU_ENUM_LABEL_BUILDBOT_ASSETS_URL, MENU_ENUM_SUBLABEL_BUILDBOT_ASSETS_URL },
-      { MENU_ENUM_LABEL_SORT_SAVEFILES_ENABLE, MENU_ENUM_SUBLABEL_SORT_SAVEFILES_ENABLE },
-      { MENU_ENUM_LABEL_SORT_SAVESTATES_ENABLE, MENU_ENUM_SUBLABEL_SORT_SAVESTATES_ENABLE },
-      { MENU_ENUM_LABEL_SORT_SAVEFILES_BY_CONTENT_ENABLE, MENU_ENUM_SUBLABEL_SORT_SAVEFILES_BY_CONTENT_ENABLE },
-      { MENU_ENUM_LABEL_SORT_SAVESTATES_BY_CONTENT_ENABLE, MENU_ENUM_SUBLABEL_SORT_SAVESTATES_BY_CONTENT_ENABLE },
-      { MENU_ENUM_LABEL_SORT_SCREENSHOTS_BY_CONTENT_ENABLE, MENU_ENUM_SUBLABEL_SORT_SCREENSHOTS_BY_CONTENT_ENABLE },
-      { MENU_ENUM_LABEL_SAVEFILES_IN_CONTENT_DIR_ENABLE, MENU_ENUM_SUBLABEL_SAVEFILES_IN_CONTENT_DIR_ENABLE },
-      { MENU_ENUM_LABEL_SAVESTATES_IN_CONTENT_DIR_ENABLE, MENU_ENUM_SUBLABEL_SAVESTATES_IN_CONTENT_DIR_ENABLE },
-      { MENU_ENUM_LABEL_SCREENSHOTS_IN_CONTENT_DIR_ENABLE, MENU_ENUM_SUBLABEL_SCREENSHOTS_IN_CONTENT_DIR_ENABLE },
-      { MENU_ENUM_LABEL_SYSTEMFILES_IN_CONTENT_DIR_ENABLE, MENU_ENUM_SUBLABEL_SYSTEMFILES_IN_CONTENT_DIR_ENABLE },
-      { MENU_ENUM_LABEL_VIDEO_SWAP_INTERVAL, MENU_ENUM_SUBLABEL_VIDEO_SWAP_INTERVAL },
-      { MENU_ENUM_LABEL_SCAN_FILE, MENU_ENUM_SUBLABEL_SCAN_FILE },
-      { MENU_ENUM_LABEL_SCAN_DIRECTORY, MENU_ENUM_SUBLABEL_SCAN_DIRECTORY },
-      { MENU_ENUM_LABEL_SCAN_METHOD, MENU_ENUM_SUBLABEL_SCAN_METHOD },
-      { MENU_ENUM_LABEL_SCAN_USE_DB, MENU_ENUM_SUBLABEL_SCAN_USE_DB },
-      { MENU_ENUM_LABEL_SCAN_DB_SELECT, MENU_ENUM_SUBLABEL_SCAN_DB_SELECT },
-      { MENU_ENUM_LABEL_SCAN_TARGET_PLAYLIST, MENU_ENUM_SUBLABEL_SCAN_TARGET_PLAYLIST },
-      { MENU_ENUM_LABEL_SCAN_SINGLE_FILE, MENU_ENUM_SUBLABEL_SCAN_SINGLE_FILE },
-      { MENU_ENUM_LABEL_SCAN_OMIT_DB_REF, MENU_ENUM_SUBLABEL_SCAN_OMIT_DB_REF },
-      { MENU_ENUM_LABEL_NETPLAY_KICK, MENU_ENUM_SUBLABEL_NETPLAY_KICK },
-      { MENU_ENUM_LABEL_NETPLAY_BAN, MENU_ENUM_SUBLABEL_NETPLAY_BAN },
-      { MENU_ENUM_LABEL_NETPLAY_DISCONNECT, MENU_ENUM_SUBLABEL_NETPLAY_DISCONNECT },
-      { MENU_ENUM_LABEL_NETPLAY_ENABLE_CLIENT, MENU_ENUM_SUBLABEL_NETPLAY_ENABLE_CLIENT },
-      { MENU_ENUM_LABEL_NETPLAY_ENABLE_HOST, MENU_ENUM_SUBLABEL_NETPLAY_ENABLE_HOST },
-      { MENU_ENUM_LABEL_NAVIGATION_WRAPAROUND, MENU_ENUM_SUBLABEL_NAVIGATION_WRAPAROUND },
-      { MENU_ENUM_LABEL_BATTERY_LEVEL_ENABLE, MENU_ENUM_SUBLABEL_BATTERY_LEVEL_ENABLE },
-      { MENU_ENUM_LABEL_MENU_SHOW_SUBLABELS, MENU_ENUM_SUBLABEL_MENU_SHOW_SUBLABELS },
-      { MENU_ENUM_LABEL_MENU_SHOW_SUBLABELS_CURRENT_SELECTION_ONLY, MENU_ENUM_SUBLABEL_MENU_SHOW_SUBLABELS_CURRENT_SELECTION_ONLY },
-      { MENU_ENUM_LABEL_MENU_SHOW_CONFIRM, MENU_ENUM_SUBLABEL_MENU_SHOW_CONFIRM },
-      { MENU_ENUM_LABEL_TIMEDATE_ENABLE, MENU_ENUM_SUBLABEL_TIMEDATE_ENABLE },
-      { MENU_ENUM_LABEL_TIMEDATE_STYLE, MENU_ENUM_SUBLABEL_TIMEDATE_STYLE },
-      { MENU_ENUM_LABEL_TIMEDATE_DATE_SEPARATOR, MENU_ENUM_SUBLABEL_TIMEDATE_DATE_SEPARATOR },
-      { MENU_ENUM_LABEL_ICON_THUMBNAILS, MENU_ENUM_SUBLABEL_ICON_THUMBNAILS },
-      { MENU_ENUM_LABEL_MENU_THUMBNAIL_UPSCALE_THRESHOLD, MENU_ENUM_SUBLABEL_MENU_THUMBNAIL_UPSCALE_THRESHOLD },
-      { MENU_ENUM_LABEL_MOUSE_ENABLE, MENU_ENUM_SUBLABEL_MOUSE_ENABLE },
-      { MENU_ENUM_LABEL_POINTER_ENABLE, MENU_ENUM_SUBLABEL_POINTER_ENABLE },
-      { MENU_ENUM_LABEL_STDIN_CMD_ENABLE, MENU_ENUM_SUBLABEL_STDIN_CMD_ENABLE },
-      { MENU_ENUM_LABEL_NETPLAY_PUBLIC_ANNOUNCE, MENU_ENUM_SUBLABEL_NETPLAY_PUBLIC_ANNOUNCE },
-      { MENU_ENUM_LABEL_NETPLAY_NAT_TRAVERSAL, MENU_ENUM_SUBLABEL_NETPLAY_NAT_TRAVERSAL },
-      { MENU_ENUM_LABEL_NETPLAY_CHECK_FRAMES, MENU_ENUM_SUBLABEL_NETPLAY_CHECK_FRAMES },
-      { MENU_ENUM_LABEL_NETPLAY_START_AS_SPECTATOR, MENU_ENUM_SUBLABEL_NETPLAY_START_AS_SPECTATOR },
-      { MENU_ENUM_LABEL_NETPLAY_FADE_CHAT, MENU_ENUM_SUBLABEL_NETPLAY_FADE_CHAT },
-      { MENU_ENUM_LABEL_NETPLAY_CHAT_COLOR_NAME, MENU_ENUM_SUBLABEL_NETPLAY_CHAT_COLOR_NAME },
-      { MENU_ENUM_LABEL_NETPLAY_CHAT_COLOR_MSG, MENU_ENUM_SUBLABEL_NETPLAY_CHAT_COLOR_MSG },
-      { MENU_ENUM_LABEL_NETPLAY_ALLOW_PAUSING, MENU_ENUM_SUBLABEL_NETPLAY_ALLOW_PAUSING },
-      { MENU_ENUM_LABEL_NETPLAY_ALLOW_SLAVES, MENU_ENUM_SUBLABEL_NETPLAY_ALLOW_SLAVES },
-      { MENU_ENUM_LABEL_NETPLAY_REQUIRE_SLAVES, MENU_ENUM_SUBLABEL_NETPLAY_REQUIRE_SLAVES },
-      { MENU_ENUM_LABEL_NETPLAY_PASSWORD, MENU_ENUM_SUBLABEL_NETPLAY_PASSWORD },
-      { MENU_ENUM_LABEL_NETPLAY_SPECTATE_PASSWORD, MENU_ENUM_SUBLABEL_NETPLAY_SPECTATE_PASSWORD },
-      { MENU_ENUM_LABEL_NETPLAY_MAX_PING, MENU_ENUM_SUBLABEL_NETPLAY_MAX_PING },
-      { MENU_ENUM_LABEL_NETPLAY_MAX_CONNECTIONS, MENU_ENUM_SUBLABEL_NETPLAY_MAX_CONNECTIONS },
-      { MENU_ENUM_LABEL_NETPLAY_TCP_UDP_PORT, MENU_ENUM_SUBLABEL_NETPLAY_TCP_UDP_PORT },
-      { MENU_ENUM_LABEL_NETPLAY_IP_ADDRESS, MENU_ENUM_SUBLABEL_NETPLAY_IP_ADDRESS },
-      { MENU_ENUM_LABEL_OVERLAY_AUTOLOAD_PREFERRED, MENU_ENUM_SUBLABEL_OVERLAY_AUTOLOAD_PREFERRED },
-      { MENU_ENUM_LABEL_OVERLAY_PRESET, MENU_ENUM_SUBLABEL_OVERLAY_PRESET },
-      { MENU_ENUM_LABEL_OSK_OVERLAY_PRESET, MENU_ENUM_SUBLABEL_OSK_OVERLAY_PRESET },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_ENABLE, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_ENABLE },
-      { MENU_ENUM_LABEL_OVERLAY_OPACITY, MENU_ENUM_SUBLABEL_OVERLAY_OPACITY },
-      { MENU_ENUM_LABEL_OSK_OVERLAY_OPACITY, MENU_ENUM_SUBLABEL_OSK_OVERLAY_OPACITY },
-      { MENU_ENUM_LABEL_OVERLAY_SCALE_LANDSCAPE, MENU_ENUM_SUBLABEL_OVERLAY_SCALE_LANDSCAPE },
-      { MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_LANDSCAPE, MENU_ENUM_SUBLABEL_OVERLAY_ASPECT_ADJUST_LANDSCAPE },
-      { MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_LANDSCAPE, MENU_ENUM_SUBLABEL_OVERLAY_X_SEPARATION_LANDSCAPE },
-      { MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_LANDSCAPE, MENU_ENUM_SUBLABEL_OVERLAY_Y_SEPARATION_LANDSCAPE },
-      { MENU_ENUM_LABEL_OVERLAY_X_OFFSET_LANDSCAPE, MENU_ENUM_SUBLABEL_OVERLAY_X_OFFSET_LANDSCAPE },
-      { MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE, MENU_ENUM_SUBLABEL_OVERLAY_Y_OFFSET_LANDSCAPE },
-      { MENU_ENUM_LABEL_OVERLAY_SCALE_PORTRAIT, MENU_ENUM_SUBLABEL_OVERLAY_SCALE_PORTRAIT },
-      { MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_PORTRAIT, MENU_ENUM_SUBLABEL_OVERLAY_ASPECT_ADJUST_PORTRAIT },
-      { MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_PORTRAIT, MENU_ENUM_SUBLABEL_OVERLAY_X_SEPARATION_PORTRAIT },
-      { MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_PORTRAIT, MENU_ENUM_SUBLABEL_OVERLAY_Y_SEPARATION_PORTRAIT },
-      { MENU_ENUM_LABEL_OVERLAY_X_OFFSET_PORTRAIT, MENU_ENUM_SUBLABEL_OVERLAY_X_OFFSET_PORTRAIT },
-      { MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT, MENU_ENUM_SUBLABEL_OVERLAY_Y_OFFSET_PORTRAIT },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_POINTER_ENABLE, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_POINTER_ENABLE },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_PORT, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_LIGHTGUN_PORT },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TRIGGER_ON_TOUCH, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_LIGHTGUN_TRIGGER_ON_TOUCH },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TRIGGER_DELAY, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_LIGHTGUN_TRIGGER_DELAY },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_ALLOW_OFFSCREEN, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_LIGHTGUN_ALLOW_OFFSCREEN },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TWO_TOUCH_INPUT, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_LIGHTGUN_TWO_TOUCH_INPUT },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_THREE_TOUCH_INPUT, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_LIGHTGUN_THREE_TOUCH_INPUT },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_FOUR_TOUCH_INPUT, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_LIGHTGUN_FOUR_TOUCH_INPUT },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_SPEED, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_MOUSE_SPEED },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_HOLD_TO_DRAG, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_MOUSE_HOLD_TO_DRAG },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_HOLD_MSEC, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_MOUSE_HOLD_MSEC },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_DTAP_TO_DRAG, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_MOUSE_DTAP_TO_DRAG },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_DTAP_MSEC, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_MOUSE_DTAP_MSEC },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_SWIPE_THRESHOLD, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_MOUSE_SWIPE_THRESHOLD },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_ALT_TWO_TOUCH_INPUT, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_MOUSE_ALT_TWO_TOUCH_INPUT },
-      { MENU_ENUM_LABEL_AUDIO_DSP_PLUGIN, MENU_ENUM_SUBLABEL_AUDIO_DSP_PLUGIN },
-      { MENU_ENUM_LABEL_AUDIO_DSP_PLUGIN_REMOVE, MENU_ENUM_SUBLABEL_AUDIO_DSP_PLUGIN_REMOVE },
-      { MENU_ENUM_LABEL_AUDIO_OUTPUT_RATE, MENU_ENUM_SUBLABEL_AUDIO_OUTPUT_RATE },
-      { MENU_ENUM_LABEL_AUDIO_DEVICE, MENU_ENUM_SUBLABEL_AUDIO_DEVICE },
-      { MENU_ENUM_LABEL_AUDIO_WASAPI_EXCLUSIVE_MODE, MENU_ENUM_SUBLABEL_AUDIO_WASAPI_EXCLUSIVE_MODE },
-      { MENU_ENUM_LABEL_AUDIO_WASAPI_SH_BUFFER_LENGTH, MENU_ENUM_SUBLABEL_AUDIO_WASAPI_SH_BUFFER_LENGTH },
-      { MENU_ENUM_LABEL_MENU_WALLPAPER, MENU_ENUM_SUBLABEL_MENU_WALLPAPER },
-      { MENU_ENUM_LABEL_DYNAMIC_WALLPAPER, MENU_ENUM_SUBLABEL_DYNAMIC_WALLPAPER },
-      { MENU_ENUM_LABEL_NAVIGATION_BROWSER_FILTER_SUPPORTED_EXTENSIONS_ENABLE, MENU_ENUM_SUBLABEL_NAVIGATION_BROWSER_FILTER_SUPPORTED_EXTENSIONS_ENABLE },
-      { MENU_ENUM_LABEL_FILTER_BY_CURRENT_CORE, MENU_ENUM_SUBLABEL_FILTER_BY_CURRENT_CORE },
-      { MENU_ENUM_LABEL_WIFI_DRIVER, MENU_ENUM_SUBLABEL_WIFI_DRIVER },
-      { MENU_ENUM_LABEL_RECORD_DRIVER, MENU_ENUM_SUBLABEL_RECORD_DRIVER },
-      { MENU_ENUM_LABEL_MIDI_DRIVER, MENU_ENUM_SUBLABEL_MIDI_DRIVER },
-      { MENU_ENUM_LABEL_MENU_DRIVER, MENU_ENUM_SUBLABEL_MENU_DRIVER },
-      { MENU_ENUM_LABEL_LOCATION_DRIVER, MENU_ENUM_SUBLABEL_LOCATION_DRIVER },
-      { MENU_ENUM_LABEL_CAMERA_DRIVER, MENU_ENUM_SUBLABEL_CAMERA_DRIVER },
-      { MENU_ENUM_LABEL_AUDIO_RESAMPLER_DRIVER, MENU_ENUM_SUBLABEL_AUDIO_RESAMPLER_DRIVER },
-      { MENU_ENUM_LABEL_JOYPAD_DRIVER, MENU_ENUM_SUBLABEL_JOYPAD_DRIVER },
-      { MENU_ENUM_LABEL_INPUT_DRIVER, MENU_ENUM_SUBLABEL_INPUT_DRIVER },
-      { MENU_ENUM_LABEL_AUDIO_DRIVER, MENU_ENUM_SUBLABEL_AUDIO_DRIVER },
-      { MENU_ENUM_LABEL_VIDEO_DRIVER, MENU_ENUM_SUBLABEL_VIDEO_DRIVER },
-      { MENU_ENUM_LABEL_PAUSE_LIBRETRO, MENU_ENUM_SUBLABEL_PAUSE_LIBRETRO },
-      { MENU_ENUM_LABEL_MENU_SAVESTATE_RESUME, MENU_ENUM_SUBLABEL_MENU_SAVESTATE_RESUME },
-      { MENU_ENUM_LABEL_MENU_INSERT_DISK_RESUME, MENU_ENUM_SUBLABEL_MENU_INSERT_DISK_RESUME },
-      { MENU_ENUM_LABEL_QUIT_ON_CLOSE_CONTENT, MENU_ENUM_SUBLABEL_QUIT_ON_CLOSE_CONTENT },
-      { MENU_ENUM_LABEL_MENU_SCREENSAVER_TIMEOUT, MENU_ENUM_SUBLABEL_MENU_SCREENSAVER_TIMEOUT },
-      { MENU_ENUM_LABEL_MENU_REMEMBER_SELECTION, MENU_ENUM_SUBLABEL_MENU_REMEMBER_SELECTION },
-      { MENU_ENUM_LABEL_MENU_STARTUP_PAGE, MENU_ENUM_SUBLABEL_MENU_STARTUP_PAGE },
-      { MENU_ENUM_LABEL_MENU_INPUT_SWAP_OK_CANCEL, MENU_ENUM_SUBLABEL_MENU_INPUT_SWAP_OK_CANCEL },
-      { MENU_ENUM_LABEL_MENU_INPUT_SWAP_SCROLL, MENU_ENUM_SUBLABEL_MENU_INPUT_SWAP_SCROLL },
-      { MENU_ENUM_LABEL_MENU_SINGLECLICK_PLAYLISTS, MENU_ENUM_SUBLABEL_MENU_SINGLECLICK_PLAYLISTS },
-      { MENU_ENUM_LABEL_MENU_ALLOW_TABS_BACK, MENU_ENUM_SUBLABEL_MENU_ALLOW_TABS_BACK },
-      { MENU_ENUM_LABEL_INPUT_ALL_USERS_CONTROL_MENU, MENU_ENUM_SUBLABEL_INPUT_ALL_USERS_CONTROL_MENU },
-      { MENU_ENUM_LABEL_INPUT_AUTODETECT_ENABLE, MENU_ENUM_SUBLABEL_INPUT_AUTODETECT_ENABLE },
-      { MENU_ENUM_LABEL_INPUT_SENSORS_ENABLE, MENU_ENUM_SUBLABEL_INPUT_SENSORS_ENABLE },
-      { MENU_ENUM_LABEL_INPUT_AUTO_MOUSE_GRAB, MENU_ENUM_SUBLABEL_INPUT_AUTO_MOUSE_GRAB },
-      { MENU_ENUM_LABEL_INPUT_AUTO_GAME_FOCUS, MENU_ENUM_SUBLABEL_INPUT_AUTO_GAME_FOCUS },
-      { MENU_ENUM_LABEL_INPUT_REMAP_BINDS_ENABLE, MENU_ENUM_SUBLABEL_INPUT_REMAP_BINDS_ENABLE },
-      { MENU_ENUM_LABEL_INPUT_REMAP_SORT_BY_CONTROLLER_ENABLE, MENU_ENUM_SUBLABEL_INPUT_REMAP_SORT_BY_CONTROLLER_ENABLE },
-      { MENU_ENUM_LABEL_AUTOSAVE_INTERVAL, MENU_ENUM_SUBLABEL_AUTOSAVE_INTERVAL },
-      { MENU_ENUM_LABEL_SAVESTATE_AUTOMATIC_INTERVAL, MENU_ENUM_SUBLABEL_SAVESTATE_AUTOMATIC_INTERVAL },
-      { MENU_ENUM_LABEL_REPLAY_CHECKPOINT_INTERVAL, MENU_ENUM_SUBLABEL_REPLAY_CHECKPOINT_INTERVAL },
-      { MENU_ENUM_LABEL_REPLAY_CHECKPOINT_DESERIALIZE, MENU_ENUM_SUBLABEL_REPLAY_CHECKPOINT_DESERIALIZE },
-      { MENU_ENUM_LABEL_SAVESTATE_MAX_KEEP, MENU_ENUM_SUBLABEL_SAVESTATE_MAX_KEEP },
-      { MENU_ENUM_LABEL_REPLAY_MAX_KEEP, MENU_ENUM_SUBLABEL_REPLAY_MAX_KEEP },
-      { MENU_ENUM_LABEL_SAVESTATE_THUMBNAIL_ENABLE, MENU_ENUM_SUBLABEL_SAVESTATE_THUMBNAIL_ENABLE },
-      { MENU_ENUM_LABEL_SAVE_FILE_COMPRESSION, MENU_ENUM_SUBLABEL_SAVE_FILE_COMPRESSION },
-      { MENU_ENUM_LABEL_SAVESTATE_FILE_COMPRESSION, MENU_ENUM_SUBLABEL_SAVESTATE_FILE_COMPRESSION },
-      { MENU_ENUM_LABEL_SAVE_COMPRESSION_CODEC, MENU_ENUM_SUBLABEL_SAVE_COMPRESSION_CODEC },
-      { MENU_ENUM_LABEL_SAVESTATE_AUTO_SAVE, MENU_ENUM_SUBLABEL_SAVESTATE_AUTO_SAVE },
-      { MENU_ENUM_LABEL_SAVESTATE_AUTO_LOAD, MENU_ENUM_SUBLABEL_SAVESTATE_AUTO_LOAD },
-      { MENU_ENUM_LABEL_PERFCNT_ENABLE, MENU_ENUM_SUBLABEL_PERFCNT_ENABLE },
-      { MENU_ENUM_LABEL_FRONTEND_LOG_LEVEL, MENU_ENUM_SUBLABEL_FRONTEND_LOG_LEVEL },
-      { MENU_ENUM_LABEL_LIBRETRO_LOG_LEVEL, MENU_ENUM_SUBLABEL_LIBRETRO_LOG_LEVEL },
-      { MENU_ENUM_LABEL_REWIND_SETTINGS, MENU_ENUM_SUBLABEL_REWIND_SETTINGS },
-      { MENU_ENUM_LABEL_REWIND_ENABLE, MENU_ENUM_SUBLABEL_REWIND_ENABLE },
-      { MENU_ENUM_LABEL_REWIND_GRANULARITY, MENU_ENUM_SUBLABEL_REWIND_GRANULARITY },
-      { MENU_ENUM_LABEL_REWIND_BUFFER_SIZE, MENU_ENUM_SUBLABEL_REWIND_BUFFER_SIZE },
-      { MENU_ENUM_LABEL_REWIND_BUFFER_SIZE_STEP, MENU_ENUM_SUBLABEL_REWIND_BUFFER_SIZE_STEP },
-      { MENU_ENUM_LABEL_SLOWMOTION_RATIO, MENU_ENUM_SUBLABEL_SLOWMOTION_RATIO },
-      { MENU_ENUM_LABEL_RUN_AHEAD_UNSUPPORTED, MENU_ENUM_SUBLABEL_RUN_AHEAD_UNSUPPORTED },
-      { MENU_ENUM_LABEL_RUN_AHEAD_HIDE_WARNINGS, MENU_ENUM_SUBLABEL_RUN_AHEAD_HIDE_WARNINGS },
-      { MENU_ENUM_LABEL_RUN_AHEAD_FRAMES, MENU_ENUM_SUBLABEL_RUN_AHEAD_FRAMES },
-      { MENU_ENUM_LABEL_PREEMPT_FRAMES, MENU_ENUM_SUBLABEL_PREEMPT_FRAMES },
-      { MENU_ENUM_LABEL_INPUT_BLOCK_TIMEOUT, MENU_ENUM_SUBLABEL_INPUT_BLOCK_TIMEOUT },
-      { MENU_ENUM_LABEL_FASTFORWARD_RATIO, MENU_ENUM_SUBLABEL_FASTFORWARD_RATIO },
-      { MENU_ENUM_LABEL_FASTFORWARD_FRAMESKIP, MENU_ENUM_SUBLABEL_FASTFORWARD_FRAMESKIP },
-      { MENU_ENUM_LABEL_VRR_RUNLOOP_ENABLE, MENU_ENUM_SUBLABEL_VRR_RUNLOOP_ENABLE },
-      { MENU_ENUM_LABEL_MENU_THROTTLE_FRAMERATE, MENU_ENUM_SUBLABEL_MENU_ENUM_THROTTLE_FRAMERATE },
-      { MENU_ENUM_LABEL_BLOCK_SRAM_OVERWRITE, MENU_ENUM_SUBLABEL_BLOCK_SRAM_OVERWRITE },
-      { MENU_ENUM_LABEL_SAVESTATE_AUTO_INDEX, MENU_ENUM_SUBLABEL_SAVESTATE_AUTO_INDEX },
-      { MENU_ENUM_LABEL_REPLAY_AUTO_INDEX, MENU_ENUM_SUBLABEL_REPLAY_AUTO_INDEX },
-      { MENU_ENUM_LABEL_VIDEO_GPU_RECORD, MENU_ENUM_SUBLABEL_VIDEO_GPU_RECORD },
-      { MENU_ENUM_LABEL_VIDEO_FULLSCREEN, MENU_ENUM_SUBLABEL_VIDEO_FULLSCREEN },
-      { MENU_ENUM_LABEL_VIDEO_WINDOWED_FULLSCREEN, MENU_ENUM_SUBLABEL_VIDEO_WINDOWED_FULLSCREEN },
-      { MENU_ENUM_LABEL_VIDEO_FSE_NEGOTIATION, MENU_ENUM_SUBLABEL_VIDEO_FSE_NEGOTIATION },
-      { MENU_ENUM_LABEL_VIDEO_AUTOSWITCH_REFRESH_RATE, MENU_ENUM_SUBLABEL_VIDEO_AUTOSWITCH_REFRESH_RATE },
-      { MENU_ENUM_LABEL_VIDEO_AUTOSWITCH_PAL_THRESHOLD, MENU_ENUM_SUBLABEL_VIDEO_AUTOSWITCH_PAL_THRESHOLD },
-      { MENU_ENUM_LABEL_VIDEO_FORCE_SRGB_DISABLE, MENU_ENUM_SUBLABEL_VIDEO_FORCE_SRGB_DISABLE },
-      { MENU_ENUM_LABEL_VIDEO_ROTATION, MENU_ENUM_SUBLABEL_VIDEO_ROTATION },
-      { MENU_ENUM_LABEL_SCREEN_ORIENTATION, MENU_ENUM_SUBLABEL_SCREEN_ORIENTATION },
-      { MENU_ENUM_LABEL_VIDEO_GPU_SCREENSHOT, MENU_ENUM_SUBLABEL_VIDEO_GPU_SCREENSHOT },
-      { MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER, MENU_ENUM_SUBLABEL_VIDEO_SCALE_INTEGER },
-      { MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_AXIS, MENU_ENUM_SUBLABEL_VIDEO_SCALE_INTEGER_AXIS },
-      { MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_SCALING, MENU_ENUM_SUBLABEL_VIDEO_SCALE_INTEGER_SCALING },
-      { MENU_ENUM_LABEL_PLAYLISTS_TAB, MENU_ENUM_SUBLABEL_PLAYLISTS_TAB },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_BEHIND_MENU, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_BEHIND_MENU },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_HIDE_IN_MENU, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_HIDE_IN_MENU },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_SHOW_INPUTS },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS_PORT, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_SHOW_INPUTS_PORT },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_MOUSE_CURSOR, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_SHOW_MOUSE_CURSOR },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_AUTO_ROTATE, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_AUTO_ROTATE },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_AUTO_SCALE, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_AUTO_SCALE },
-      { MENU_ENUM_LABEL_INPUT_OSK_OVERLAY_AUTO_SCALE, MENU_ENUM_SUBLABEL_INPUT_OSK_OVERLAY_AUTO_SCALE },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_DIAGONAL_SENSITIVITY, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_DPAD_DIAGONAL_SENSITIVITY },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_ABXY_DIAGONAL_SENSITIVITY, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_ABXY_DIAGONAL_SENSITIVITY },
-      { MENU_ENUM_LABEL_INPUT_OVERLAY_ANALOG_RECENTER_ZONE, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_ANALOG_RECENTER_ZONE },
-      { MENU_ENUM_LABEL_VIDEO_FONT_SIZE, MENU_ENUM_SUBLABEL_VIDEO_FONT_SIZE },
-      { MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_X, MENU_ENUM_SUBLABEL_VIDEO_MESSAGE_POS_X },
-      { MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_Y, MENU_ENUM_SUBLABEL_VIDEO_MESSAGE_POS_Y },
-      { MENU_ENUM_LABEL_VIDEO_MESSAGE_COLOR_RED, MENU_ENUM_SUBLABEL_VIDEO_MESSAGE_COLOR_RED },
-      { MENU_ENUM_LABEL_VIDEO_MESSAGE_COLOR_GREEN, MENU_ENUM_SUBLABEL_VIDEO_MESSAGE_COLOR_GREEN },
-      { MENU_ENUM_LABEL_VIDEO_MESSAGE_COLOR_BLUE, MENU_ENUM_SUBLABEL_VIDEO_MESSAGE_COLOR_BLUE },
-      { MENU_ENUM_LABEL_VIDEO_MESSAGE_BGCOLOR_ENABLE, MENU_ENUM_SUBLABEL_VIDEO_MESSAGE_BGCOLOR_ENABLE },
-      { MENU_ENUM_LABEL_VIDEO_MESSAGE_BGCOLOR_RED, MENU_ENUM_SUBLABEL_VIDEO_MESSAGE_BGCOLOR_RED },
-      { MENU_ENUM_LABEL_VIDEO_MESSAGE_BGCOLOR_GREEN, MENU_ENUM_SUBLABEL_VIDEO_MESSAGE_BGCOLOR_GREEN },
-      { MENU_ENUM_LABEL_VIDEO_MESSAGE_BGCOLOR_BLUE, MENU_ENUM_SUBLABEL_VIDEO_MESSAGE_BGCOLOR_BLUE },
-      { MENU_ENUM_LABEL_VIDEO_MESSAGE_BGCOLOR_OPACITY, MENU_ENUM_SUBLABEL_VIDEO_MESSAGE_BGCOLOR_OPACITY },
-      { MENU_ENUM_LABEL_VIDEO_WINDOW_WIDTH, MENU_ENUM_SUBLABEL_VIDEO_WINDOW_WIDTH },
-      { MENU_ENUM_LABEL_VIDEO_WINDOW_HEIGHT, MENU_ENUM_SUBLABEL_VIDEO_WINDOW_HEIGHT },
-      { MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX, MENU_ENUM_SUBLABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX },
-      { MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_HEIGHT_MAX, MENU_ENUM_SUBLABEL_VIDEO_WINDOW_AUTO_HEIGHT_MAX },
-      { MENU_ENUM_LABEL_VIDEO_FULLSCREEN_X, MENU_ENUM_SUBLABEL_VIDEO_FULLSCREEN_X },
-      { MENU_ENUM_LABEL_VIDEO_FULLSCREEN_Y, MENU_ENUM_SUBLABEL_VIDEO_FULLSCREEN_Y },
-      { MENU_ENUM_LABEL_VIDEO_FORCE_RESOLUTION, MENU_ENUM_SUBLABEL_VIDEO_FORCE_RESOLUTION },
-      { MENU_ENUM_LABEL_VIDEO_WINDOW_SAVE_POSITION, MENU_ENUM_SUBLABEL_VIDEO_WINDOW_SAVE_POSITION },
-      { MENU_ENUM_LABEL_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE, MENU_ENUM_SUBLABEL_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE },
-      { MENU_ENUM_LABEL_MENU_WIDGETS_ENABLE, MENU_ENUM_SUBLABEL_MENU_WIDGETS_ENABLE },
-      { MENU_ENUM_LABEL_MENU_SHOW_LOAD_CONTENT_ANIMATION, MENU_ENUM_SUBLABEL_MENU_SHOW_LOAD_CONTENT_ANIMATION },
-      { MENU_ENUM_LABEL_NOTIFICATION_SHOW_AUTOCONFIG, MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_AUTOCONFIG },
-      { MENU_ENUM_LABEL_NOTIFICATION_SHOW_AUTOCONFIG_FAILS, MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_AUTOCONFIG_FAILS },
-      { MENU_ENUM_LABEL_NOTIFICATION_SHOW_REMAP_LOAD, MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_REMAP_LOAD },
-      { MENU_ENUM_LABEL_NOTIFICATION_SHOW_CONFIG_OVERRIDE_LOAD, MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_CONFIG_OVERRIDE_LOAD },
-      { MENU_ENUM_LABEL_NOTIFICATION_SHOW_SET_INITIAL_DISK, MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_SET_INITIAL_DISK },
-      { MENU_ENUM_LABEL_NOTIFICATION_SHOW_DISK_CONTROL, MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_DISK_CONTROL },
-      { MENU_ENUM_LABEL_NOTIFICATION_SHOW_SAVE_STATE, MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_SAVE_STATE },
-      { MENU_ENUM_LABEL_NOTIFICATION_SHOW_FAST_FORWARD, MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_FAST_FORWARD },
-      { MENU_ENUM_LABEL_NOTIFICATION_SHOW_REFRESH_RATE, MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_REFRESH_RATE },
-      { MENU_ENUM_LABEL_NOTIFICATION_SHOW_WHEN_MENU_IS_ALIVE, MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_WHEN_MENU_IS_ALIVE },
-      { MENU_ENUM_LABEL_RESTART_RETROARCH, MENU_ENUM_SUBLABEL_RESTART_RETROARCH },
-      { MENU_ENUM_LABEL_NETWORK_INFORMATION, MENU_ENUM_SUBLABEL_NETWORK_INFORMATION },
-      { MENU_ENUM_LABEL_SYSTEM_INFORMATION, MENU_ENUM_SUBLABEL_SYSTEM_INFORMATION },
-      { MENU_ENUM_LABEL_DISPLAY_INFORMATION, MENU_ENUM_SUBLABEL_DISPLAY_INFORMATION },
-      { MENU_ENUM_LABEL_DISPLAY_EDID_INFORMATION, MENU_ENUM_SUBLABEL_DISPLAY_EDID_INFORMATION },
-      { MENU_ENUM_LABEL_LOAD_CONTENT_LIST, MENU_ENUM_SUBLABEL_LOAD_CONTENT_LIST },
-      { MENU_ENUM_LABEL_SUBSYSTEM_SETTINGS, MENU_ENUM_SUBLABEL_SUBSYSTEM_SETTINGS },
-      { MENU_ENUM_LABEL_LOAD_CONTENT_SPECIAL, MENU_ENUM_SUBLABEL_LOAD_CONTENT_SPECIAL },
-      { MENU_ENUM_LABEL_LOAD_CONTENT_HISTORY, MENU_ENUM_SUBLABEL_LOAD_CONTENT_HISTORY },
-      { MENU_ENUM_LABEL_START_CORE, MENU_ENUM_SUBLABEL_START_CORE },
-      { MENU_ENUM_LABEL_CORE_LIST, MENU_ENUM_SUBLABEL_CORE_LIST },
-      { MENU_ENUM_LABEL_CORE_LIST_UNLOAD, MENU_ENUM_SUBLABEL_CORE_LIST_UNLOAD },
-      { MENU_ENUM_LABEL_SIDELOAD_CORE_LIST, MENU_ENUM_SUBLABEL_SIDELOAD_CORE_LIST },
-      { MENU_ENUM_LABEL_CORE_UPDATER_LIST, MENU_ENUM_SUBLABEL_DOWNLOAD_CORE },
-      { MENU_ENUM_LABEL_UPDATE_INSTALLED_CORES, MENU_ENUM_SUBLABEL_UPDATE_INSTALLED_CORES },
-      { MENU_ENUM_LABEL_CLOUD_SYNC_SYNC_NOW, MENU_ENUM_SUBLABEL_CLOUD_SYNC_SYNC_NOW },
-      { MENU_ENUM_LABEL_CLOUD_SYNC_RESOLVE_KEEP_LOCAL, MENU_ENUM_SUBLABEL_CLOUD_SYNC_RESOLVE_KEEP_LOCAL },
-      { MENU_ENUM_LABEL_CLOUD_SYNC_RESOLVE_KEEP_SERVER, MENU_ENUM_SUBLABEL_CLOUD_SYNC_RESOLVE_KEEP_SERVER },
-      { MENU_ENUM_LABEL_CORE_MANAGER_LIST, MENU_ENUM_SUBLABEL_CORE_MANAGER_LIST },
-      { MENU_ENUM_LABEL_VIDEO_POST_FILTER_RECORD, MENU_ENUM_SUBLABEL_VIDEO_POST_FILTER_RECORD },
-      { MENU_ENUM_LABEL_NETPLAY_NICKNAME, MENU_ENUM_SUBLABEL_NETPLAY_NICKNAME },
-      { MENU_ENUM_LABEL_CHEEVOS_USERNAME, MENU_ENUM_SUBLABEL_CHEEVOS_USERNAME },
-      { MENU_ENUM_LABEL_CHEEVOS_PASSWORD, MENU_ENUM_SUBLABEL_CHEEVOS_PASSWORD },
-      { MENU_ENUM_LABEL_VIDEO_FILTER, MENU_ENUM_SUBLABEL_VIDEO_FILTER },
-      { MENU_ENUM_LABEL_VIDEO_FILTER_REMOVE, MENU_ENUM_SUBLABEL_VIDEO_FILTER_REMOVE },
-      { MENU_ENUM_LABEL_VIDEO_CROP_OVERSCAN, MENU_ENUM_SUBLABEL_VIDEO_CROP_OVERSCAN },
-      { MENU_ENUM_LABEL_VIDEO_SMOOTH, MENU_ENUM_SUBLABEL_VIDEO_SMOOTH },
-      { MENU_ENUM_LABEL_VIDEO_FONT_ENABLE, MENU_ENUM_SUBLABEL_VIDEO_FONT_ENABLE },
-      { MENU_ENUM_LABEL_INPUT_UNIFIED_MENU_CONTROLS, MENU_ENUM_SUBLABEL_INPUT_UNIFIED_MENU_CONTROLS },
-      { MENU_ENUM_LABEL_INPUT_DISABLE_INFO_BUTTON, MENU_ENUM_SUBLABEL_INPUT_DISABLE_INFO_BUTTON },
-      { MENU_ENUM_LABEL_INPUT_DISABLE_SEARCH_BUTTON, MENU_ENUM_SUBLABEL_INPUT_DISABLE_SEARCH_BUTTON },
-      { MENU_ENUM_LABEL_INPUT_DISABLE_LEFT_ANALOG_IN_MENU, MENU_ENUM_SUBLABEL_INPUT_DISABLE_LEFT_ANALOG_IN_MENU },
-      { MENU_ENUM_LABEL_INPUT_DISABLE_RIGHT_ANALOG_IN_MENU, MENU_ENUM_SUBLABEL_INPUT_DISABLE_RIGHT_ANALOG_IN_MENU },
-      { MENU_ENUM_LABEL_CONFIRM_QUIT, MENU_ENUM_SUBLABEL_CONFIRM_QUIT },
-      { MENU_ENUM_LABEL_CONFIRM_CLOSE, MENU_ENUM_SUBLABEL_CONFIRM_CLOSE },
-      { MENU_ENUM_LABEL_CONFIRM_RESET, MENU_ENUM_SUBLABEL_CONFIRM_RESET },
-      { MENU_ENUM_LABEL_AUDIO_MAX_TIMING_SKEW, MENU_ENUM_SUBLABEL_AUDIO_MAX_TIMING_SKEW },
-      { MENU_ENUM_LABEL_AUDIO_ENABLE, MENU_ENUM_SUBLABEL_AUDIO_ENABLE },
-      { MENU_ENUM_LABEL_AUDIO_ENABLE_MENU, MENU_ENUM_SUBLABEL_AUDIO_ENABLE_MENU },
-      { MENU_ENUM_LABEL_MENU_SOUNDS, MENU_ENUM_SUBLABEL_MENU_SOUNDS },
-      { MENU_ENUM_LABEL_VIDEO_REFRESH_RATE, MENU_ENUM_SUBLABEL_VIDEO_REFRESH_RATE },
-      { MENU_ENUM_LABEL_DUMMY_ON_CORE_SHUTDOWN, MENU_ENUM_SUBLABEL_DUMMY_ON_CORE_SHUTDOWN },
-      { MENU_ENUM_LABEL_CORE_OPTION_CATEGORY_ENABLE, MENU_ENUM_SUBLABEL_CORE_OPTION_CATEGORY_ENABLE },
-      { MENU_ENUM_LABEL_CORE_INFO_CACHE_ENABLE, MENU_ENUM_SUBLABEL_CORE_INFO_CACHE_ENABLE },
-      { MENU_ENUM_LABEL_CORE_INFO_SAVESTATE_BYPASS, MENU_ENUM_SUBLABEL_CORE_INFO_SAVESTATE_BYPASS },
-      { MENU_ENUM_LABEL_VIDEO_ALLOW_ROTATE, MENU_ENUM_SUBLABEL_VIDEO_ALLOW_ROTATE },
-      { MENU_ENUM_LABEL_VIDEO_VSYNC, MENU_ENUM_SUBLABEL_VIDEO_VSYNC },
-      { MENU_ENUM_LABEL_VIDEO_ADAPTIVE_VSYNC, MENU_ENUM_SUBLABEL_VIDEO_ADAPTIVE_VSYNC },
-      { MENU_ENUM_LABEL_VIDEO_SCANLINE_SYNC, MENU_ENUM_SUBLABEL_VIDEO_SCANLINE_SYNC },
+      { MENU_ENUM_LABEL_MENU_SCALE_FACTOR, MENU_ENUM_SUBLABEL_MENU_SCALE_FACTOR },
+      { MENU_ENUM_LABEL_MENU_WALLPAPER_OPACITY, MENU_ENUM_SUBLABEL_MENU_WALLPAPER_OPACITY },
+      { MENU_ENUM_LABEL_MENU_FRAMEBUFFER_OPACITY, MENU_ENUM_SUBLABEL_MENU_FRAMEBUFFER_OPACITY },
+      { MENU_ENUM_LABEL_MENU_USE_PREFERRED_SYSTEM_COLOR_THEME, MENU_ENUM_SUBLABEL_MENU_USE_PREFERRED_SYSTEM_COLOR_THEME },
+      { MENU_ENUM_LABEL_INPUT_HOTKEY_BINDS, MENU_ENUM_SUBLABEL_INPUT_HOTKEY_BINDS },
+      { MENU_ENUM_LABEL_INPUT_RETROPAD_BINDS, MENU_ENUM_SUBLABEL_INPUT_RETROPAD_BINDS },
+      { MENU_ENUM_LABEL_INPUT_PORT_CONTROLLERS, MENU_ENUM_SUBLABEL_INPUT_PORT_CONTROLLERS },
+      { MENU_ENUM_LABEL_INPUT_CONTROLLERS, MENU_ENUM_SUBLABEL_INPUT_CONTROLLERS },
+      { MENU_ENUM_LABEL_INPUT_HEADSET_CONTROLS, MENU_ENUM_SUBLABEL_INPUT_HEADSET_CONTROLS },
+      { MENU_ENUM_LABEL_INPUT_TURBO_FIRE_SETTINGS, MENU_ENUM_SUBLABEL_INPUT_TURBO_FIRE_SETTINGS },
       { MENU_ENUM_LABEL_INPUT_TURBO_ENABLE, MENU_ENUM_SUBLABEL_INPUT_TURBO_ENABLE },
-      { MENU_ENUM_LABEL_INPUT_TURBO_DUTY_CYCLE, MENU_ENUM_SUBLABEL_INPUT_TURBO_DUTY_CYCLE },
-      { MENU_ENUM_LABEL_INPUT_TURBO_PERIOD, MENU_ENUM_SUBLABEL_INPUT_TURBO_PERIOD },
       { MENU_ENUM_LABEL_INPUT_TURBO_MODE, MENU_ENUM_SUBLABEL_INPUT_TURBO_MODE },
       { MENU_ENUM_LABEL_INPUT_TURBO_BIND, MENU_ENUM_SUBLABEL_INPUT_TURBO_BIND },
       { MENU_ENUM_LABEL_INPUT_TURBO_BUTTON, MENU_ENUM_SUBLABEL_INPUT_TURBO_BUTTON },
       { MENU_ENUM_LABEL_INPUT_TURBO_ALLOW_DPAD, MENU_ENUM_SUBLABEL_INPUT_TURBO_ALLOW_DPAD },
-      { MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN, MENU_ENUM_SUBLABEL_INPUT_RUMBLE_GAIN },
-      { MENU_ENUM_LABEL_INPUT_BIND_TIMEOUT, MENU_ENUM_SUBLABEL_INPUT_BIND_TIMEOUT },
-      { MENU_ENUM_LABEL_INPUT_BIND_HOLD, MENU_ENUM_SUBLABEL_INPUT_BIND_HOLD },
-      { MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD, MENU_ENUM_SUBLABEL_INPUT_BUTTON_AXIS_THRESHOLD },
-      { MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE, MENU_ENUM_SUBLABEL_INPUT_ANALOG_DEADZONE },
-      { MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY, MENU_ENUM_SUBLABEL_INPUT_ANALOG_SENSITIVITY },
-      { MENU_ENUM_LABEL_INPUT_SENSOR_ACCELEROMETER_SENSITIVITY, MENU_ENUM_SUBLABEL_INPUT_SENSOR_ACCELEROMETER_SENSITIVITY },
-      { MENU_ENUM_LABEL_INPUT_SENSOR_ORIENTATION, MENU_ENUM_SUBLABEL_INPUT_SENSOR_ORIENTATION },
-      { MENU_ENUM_LABEL_INPUT_SENSOR_GYROSCOPE_SENSITIVITY, MENU_ENUM_SUBLABEL_INPUT_SENSOR_GYROSCOPE_SENSITIVITY },
-      { MENU_ENUM_LABEL_INPUT_TOUCH_SCALE, MENU_ENUM_SUBLABEL_INPUT_TOUCH_SCALE },
-      { MENU_ENUM_LABEL_AUDIO_SYNC, MENU_ENUM_SUBLABEL_AUDIO_SYNC },
-      { MENU_ENUM_LABEL_AUDIO_THREADED_PIPELINE, MENU_ENUM_SUBLABEL_AUDIO_THREADED_PIPELINE },
-      { MENU_ENUM_LABEL_AUDIO_TIME_STRETCH, MENU_ENUM_SUBLABEL_AUDIO_TIME_STRETCH },
-      { MENU_ENUM_LABEL_AUDIO_TIME_STRETCH_LOWPASS, MENU_ENUM_SUBLABEL_AUDIO_TIME_STRETCH_LOWPASS },
-      { MENU_ENUM_LABEL_AUDIO_SINK_RATE_ESTIMATION, MENU_ENUM_SUBLABEL_AUDIO_SINK_RATE_ESTIMATION },
-      { MENU_ENUM_LABEL_AUDIO_THREAD_PRIORITY, MENU_ENUM_SUBLABEL_AUDIO_THREAD_PRIORITY },
-      { MENU_ENUM_LABEL_AUDIO_VOLUME, MENU_ENUM_SUBLABEL_AUDIO_VOLUME },
-      { MENU_ENUM_LABEL_INPUT_POLL_TYPE_BEHAVIOR, MENU_ENUM_SUBLABEL_INPUT_POLL_TYPE_BEHAVIOR },
-      { MENU_ENUM_LABEL_INPUT_MAX_USERS, MENU_ENUM_SUBLABEL_INPUT_MAX_USERS },
-      { MENU_ENUM_LABEL_LOCATION_ALLOW, MENU_ENUM_SUBLABEL_LOCATION_ALLOW },
-      { MENU_ENUM_LABEL_CAMERA_ALLOW, MENU_ENUM_SUBLABEL_CAMERA_ALLOW },
-      { MENU_ENUM_LABEL_AUDIO_RATE_CONTROL_DELTA, MENU_ENUM_SUBLABEL_AUDIO_RATE_CONTROL_DELTA },
-      { MENU_ENUM_LABEL_AUDIO_MUTE, MENU_ENUM_SUBLABEL_AUDIO_MUTE },
-      { MENU_ENUM_LABEL_AUDIO_REWIND_MUTE, MENU_ENUM_SUBLABEL_AUDIO_REWIND_MUTE },
-      { MENU_ENUM_LABEL_AUDIO_FASTFORWARD_MUTE, MENU_ENUM_SUBLABEL_AUDIO_FASTFORWARD_MUTE },
-      { MENU_ENUM_LABEL_AUDIO_FASTFORWARD_SPEEDUP, MENU_ENUM_SUBLABEL_AUDIO_FASTFORWARD_SPEEDUP },
-      { MENU_ENUM_LABEL_AUDIO_LATENCY, MENU_ENUM_SUBLABEL_AUDIO_LATENCY },
-      { MENU_ENUM_LABEL_DRIVER_SWITCH_ENABLE, MENU_ENUM_SUBLABEL_DRIVER_SWITCH_ENABLE },
-      { MENU_ENUM_LABEL_VIDEO_SHARED_CONTEXT, MENU_ENUM_SUBLABEL_VIDEO_SHARED_CONTEXT },
-      { MENU_ENUM_LABEL_SETTINGS, MENU_ENUM_SUBLABEL_SETTINGS },
-      { MENU_ENUM_LABEL_CONFIG_SAVE_ON_EXIT, MENU_ENUM_SUBLABEL_CONFIG_SAVE_ON_EXIT },
-      { MENU_ENUM_LABEL_CONFIG_SAVE_MINIMAL, MENU_ENUM_SUBLABEL_CONFIG_SAVE_MINIMAL },
-      { MENU_ENUM_LABEL_REMAP_SAVE_ON_EXIT, MENU_ENUM_SUBLABEL_REMAP_SAVE_ON_EXIT },
-      { MENU_ENUM_LABEL_CONFIGURATION_SETTINGS, MENU_ENUM_SUBLABEL_CONFIGURATION_SETTINGS },
-      { MENU_ENUM_LABEL_CONFIGURATIONS_LIST, MENU_ENUM_SUBLABEL_CONFIGURATIONS_LIST },
-      { MENU_ENUM_LABEL_VIDEO_THREADED, MENU_ENUM_SUBLABEL_VIDEO_THREADED },
-      { MENU_ENUM_LABEL_VIDEO_HARD_SYNC, MENU_ENUM_SUBLABEL_VIDEO_HARD_SYNC },
-      { MENU_ENUM_LABEL_VIDEO_HARD_SYNC_FRAMES, MENU_ENUM_SUBLABEL_VIDEO_HARD_SYNC_FRAMES },
-      { MENU_ENUM_LABEL_VIDEO_REFRESH_RATE_AUTO, MENU_ENUM_SUBLABEL_VIDEO_REFRESH_RATE_AUTO },
-      { MENU_ENUM_LABEL_VIDEO_REFRESH_RATE_POLLED, MENU_ENUM_SUBLABEL_VIDEO_REFRESH_RATE_POLLED },
-      { MENU_ENUM_LABEL_VIDEO_MONITOR_INDEX, MENU_ENUM_SUBLABEL_VIDEO_MONITOR_INDEX },
-      { MENU_ENUM_LABEL_LOG_VERBOSITY, MENU_ENUM_SUBLABEL_LOG_VERBOSITY },
-      { MENU_ENUM_LABEL_LOG_TO_FILE, MENU_ENUM_SUBLABEL_LOG_TO_FILE },
-      { MENU_ENUM_LABEL_LOG_TO_FILE_TIMESTAMP, MENU_ENUM_SUBLABEL_LOG_TO_FILE_TIMESTAMP },
-      { MENU_ENUM_LABEL_LOG_DIR, MENU_ENUM_SUBLABEL_LOG_DIR },
-      { MENU_ENUM_LABEL_SHOW_HIDDEN_FILES, MENU_ENUM_SUBLABEL_SHOW_HIDDEN_FILES },
-      { MENU_ENUM_LABEL_USE_LAST_START_DIRECTORY, MENU_ENUM_SUBLABEL_USE_LAST_START_DIRECTORY },
-      { MENU_ENUM_LABEL_CORE_SUGGEST_ALWAYS, MENU_ENUM_SUBLABEL_CORE_SUGGEST_ALWAYS },
-      { MENU_ENUM_LABEL_USE_BUILTIN_PLAYER, MENU_ENUM_SUBLABEL_USE_BUILTIN_PLAYER },
-      { MENU_ENUM_LABEL_USE_BUILTIN_IMAGE_VIEWER, MENU_ENUM_SUBLABEL_USE_BUILTIN_IMAGE_VIEWER },
-      { MENU_ENUM_LABEL_INPUT_MENU_ENUM_TOGGLE_GAMEPAD_COMBO, MENU_ENUM_SUBLABEL_INPUT_MENU_ENUM_TOGGLE_GAMEPAD_COMBO },
-      { MENU_ENUM_LABEL_INPUT_QUIT_GAMEPAD_COMBO, MENU_ENUM_SUBLABEL_INPUT_QUIT_GAMEPAD_COMBO },
-      { MENU_ENUM_LABEL_VIDEO_BLACK_FRAME_INSERTION, MENU_ENUM_SUBLABEL_VIDEO_BLACK_FRAME_INSERTION },
-      { MENU_ENUM_LABEL_VIDEO_BFI_DARK_FRAMES, MENU_ENUM_SUBLABEL_VIDEO_BFI_DARK_FRAMES },
-      { MENU_ENUM_LABEL_VIDEO_SHADER_SUBFRAMES, MENU_ENUM_SUBLABEL_VIDEO_SHADER_SUBFRAMES },
-      { MENU_ENUM_LABEL_VIDEO_SCAN_SUBFRAMES, MENU_ENUM_SUBLABEL_VIDEO_SCAN_SUBFRAMES },
-      { MENU_ENUM_LABEL_VIDEO_FRAME_DELAY, MENU_ENUM_SUBLABEL_VIDEO_FRAME_DELAY },
-      { MENU_ENUM_LABEL_VIDEO_FRAME_DELAY_AUTO, MENU_ENUM_SUBLABEL_VIDEO_FRAME_DELAY_AUTO },
-      { MENU_ENUM_LABEL_VIDEO_FRAME_TIME_SAMPLE_FROM_DISPLAY, MENU_ENUM_SUBLABEL_VIDEO_FRAME_TIME_SAMPLE_FROM_DISPLAY },
-      { MENU_ENUM_LABEL_VIDEO_FRAME_TIME_SAMPLE_GATED, MENU_ENUM_SUBLABEL_VIDEO_FRAME_TIME_SAMPLE_GATED },
-      { MENU_ENUM_LABEL_VIDEO_SHADER_DELAY, MENU_ENUM_SUBLABEL_VIDEO_SHADER_DELAY },
-      { MENU_ENUM_LABEL_ADD_CONTENT_LIST, MENU_ENUM_SUBLABEL_ADD_CONTENT_LIST },
-      { MENU_ENUM_LABEL_INPUT_RETROPAD_BINDS, MENU_ENUM_SUBLABEL_INPUT_RETROPAD_BINDS },
-      { MENU_ENUM_LABEL_INPUT_HOTKEY_BINDS, MENU_ENUM_SUBLABEL_INPUT_HOTKEY_BINDS },
-      { MENU_ENUM_LABEL_INPUT_HOTKEY_BLOCK_DELAY, MENU_ENUM_SUBLABEL_INPUT_HOTKEY_BLOCK_DELAY },
-      { MENU_ENUM_LABEL_INPUT_HOTKEY_DEVICE_MERGE, MENU_ENUM_SUBLABEL_INPUT_HOTKEY_DEVICE_MERGE },
-      { MENU_ENUM_LABEL_INPUT_HOTKEY_FOLLOWS_PLAYER1, MENU_ENUM_SUBLABEL_INPUT_HOTKEY_FOLLOWS_PLAYER1 },
+      { MENU_ENUM_LABEL_INPUT_TURBO_PERIOD, MENU_ENUM_SUBLABEL_INPUT_TURBO_PERIOD },
+      { MENU_ENUM_LABEL_INPUT_TURBO_DUTY_CYCLE, MENU_ENUM_SUBLABEL_INPUT_TURBO_DUTY_CYCLE },
       { MENU_ENUM_LABEL_INPUT_USER_1_BINDS, MENU_ENUM_SUBLABEL_INPUT_USER_BINDS },
       { MENU_ENUM_LABEL_INPUT_USER_2_BINDS, MENU_ENUM_SUBLABEL_INPUT_USER_BINDS },
       { MENU_ENUM_LABEL_INPUT_USER_3_BINDS, MENU_ENUM_SUBLABEL_INPUT_USER_BINDS },
@@ -2431,70 +2393,867 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       { MENU_ENUM_LABEL_INPUT_USER_14_BINDS, MENU_ENUM_SUBLABEL_INPUT_USER_BINDS },
       { MENU_ENUM_LABEL_INPUT_USER_15_BINDS, MENU_ENUM_SUBLABEL_INPUT_USER_BINDS },
       { MENU_ENUM_LABEL_INPUT_USER_16_BINDS, MENU_ENUM_SUBLABEL_INPUT_USER_BINDS },
-      { MENU_ENUM_LABEL_INFORMATION_LIST, MENU_ENUM_SUBLABEL_INFORMATION_LIST_LIST },
-      { MENU_ENUM_LABEL_NETPLAY, MENU_ENUM_SUBLABEL_NETPLAY },
-      { MENU_ENUM_LABEL_ONLINE_UPDATER, MENU_ENUM_SUBLABEL_ONLINE_UPDATER },
-      { MENU_ENUM_LABEL_UPDATER_SETTINGS, MENU_ENUM_SUBLABEL_UPDATER_SETTINGS },
+      { MENU_ENUM_LABEL_INPUT_MAX_USERS, MENU_ENUM_SUBLABEL_INPUT_MAX_USERS },
+      { MENU_ENUM_LABEL_INPUT_UNIFIED_MENU_CONTROLS, MENU_ENUM_SUBLABEL_INPUT_UNIFIED_MENU_CONTROLS },
+      { MENU_ENUM_LABEL_INPUT_DISABLE_INFO_BUTTON, MENU_ENUM_SUBLABEL_INPUT_DISABLE_INFO_BUTTON },
+      { MENU_ENUM_LABEL_INPUT_DISABLE_SEARCH_BUTTON, MENU_ENUM_SUBLABEL_INPUT_DISABLE_SEARCH_BUTTON },
+      { MENU_ENUM_LABEL_INPUT_DISABLE_LEFT_ANALOG_IN_MENU, MENU_ENUM_SUBLABEL_INPUT_DISABLE_LEFT_ANALOG_IN_MENU },
+      { MENU_ENUM_LABEL_INPUT_DISABLE_RIGHT_ANALOG_IN_MENU, MENU_ENUM_SUBLABEL_INPUT_DISABLE_RIGHT_ANALOG_IN_MENU },
+      { MENU_ENUM_LABEL_CONFIRM_QUIT, MENU_ENUM_SUBLABEL_CONFIRM_QUIT },
+      { MENU_ENUM_LABEL_CONFIRM_CLOSE, MENU_ENUM_SUBLABEL_CONFIRM_CLOSE },
+      { MENU_ENUM_LABEL_CONFIRM_RESET, MENU_ENUM_SUBLABEL_CONFIRM_RESET },
+      { MENU_ENUM_LABEL_INPUT_RUMBLE_GAIN, MENU_ENUM_SUBLABEL_INPUT_RUMBLE_GAIN },
+      { MENU_ENUM_LABEL_INPUT_POLL_TYPE_BEHAVIOR, MENU_ENUM_SUBLABEL_INPUT_POLL_TYPE_BEHAVIOR },
+      { MENU_ENUM_LABEL_INPUT_AUTO_MOUSE_GRAB, MENU_ENUM_SUBLABEL_INPUT_AUTO_MOUSE_GRAB },
+      { MENU_ENUM_LABEL_INPUT_JOYPAD_BACKGROUND, MENU_ENUM_SUBLABEL_INPUT_JOYPAD_BACKGROUND },
+#if defined(_WIN32) && defined(HAVE_WINRAWINPUT)
+      { MENU_ENUM_LABEL_INPUT_KEYBOARD_BACKGROUND, MENU_ENUM_SUBLABEL_INPUT_KEYBOARD_BACKGROUND },
+#endif
+      { MENU_ENUM_LABEL_INPUT_AUTO_GAME_FOCUS, MENU_ENUM_SUBLABEL_INPUT_AUTO_GAME_FOCUS },
+      { MENU_ENUM_LABEL_PAUSE_ON_DISCONNECT, MENU_ENUM_SUBLABEL_PAUSE_ON_DISCONNECT },
+      { MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD, MENU_ENUM_SUBLABEL_INPUT_BUTTON_AXIS_THRESHOLD },
+      { MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE, MENU_ENUM_SUBLABEL_INPUT_ANALOG_DEADZONE },
+      { MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE, MENU_ENUM_SUBLABEL_INPUT_ANALOG_TRIGGER_DEADZONE },
+      { MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE, MENU_ENUM_SUBLABEL_INPUT_ANALOG_OUTER_DEADZONE },
+      { MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE, MENU_ENUM_SUBLABEL_INPUT_ANALOG_ANTI_DEADZONE },
+      { MENU_ENUM_LABEL_INPUT_ANALOG_RESPONSE_CURVE, MENU_ENUM_SUBLABEL_INPUT_ANALOG_RESPONSE_CURVE },
+      { MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY, MENU_ENUM_SUBLABEL_INPUT_ANALOG_SENSITIVITY },
+      { MENU_ENUM_LABEL_INPUT_SENSORS_ENABLE, MENU_ENUM_SUBLABEL_INPUT_SENSORS_ENABLE },
+      { MENU_ENUM_LABEL_INPUT_TOUCH_SCALE, MENU_ENUM_SUBLABEL_INPUT_TOUCH_SCALE },
+      { MENU_ENUM_LABEL_INPUT_SENSOR_ACCELEROMETER_SENSITIVITY, MENU_ENUM_SUBLABEL_INPUT_SENSOR_ACCELEROMETER_SENSITIVITY },
+      { MENU_ENUM_LABEL_INPUT_SENSOR_GYROSCOPE_SENSITIVITY, MENU_ENUM_SUBLABEL_INPUT_SENSOR_GYROSCOPE_SENSITIVITY },
+      { MENU_ENUM_LABEL_INPUT_BIND_TIMEOUT, MENU_ENUM_SUBLABEL_INPUT_BIND_TIMEOUT },
+      { MENU_ENUM_LABEL_INPUT_BIND_HOLD, MENU_ENUM_SUBLABEL_INPUT_BIND_HOLD },
+      { MENU_ENUM_LABEL_INPUT_SENSOR_SETTINGS, MENU_ENUM_SUBLABEL_INPUT_SENSOR_SETTINGS },
+      { MENU_ENUM_LABEL_INPUT_HAPTIC_FEEDBACK_SETTINGS, MENU_ENUM_SUBLABEL_INPUT_HAPTIC_FEEDBACK_SETTINGS },
+      { MENU_ENUM_LABEL_INPUT_MENU_SETTINGS, MENU_ENUM_SUBLABEL_INPUT_MENU_SETTINGS },
+      { MENU_ENUM_LABEL_INPUT_SENSOR_ORIENTATION, MENU_ENUM_SUBLABEL_INPUT_SENSOR_ORIENTATION },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_ENABLE, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_ENABLE },
+      { MENU_ENUM_LABEL_INPUT_MENU_ENUM_TOGGLE_GAMEPAD_COMBO, MENU_ENUM_SUBLABEL_INPUT_MENU_ENUM_TOGGLE_GAMEPAD_COMBO },
+      { MENU_ENUM_LABEL_INPUT_QUIT_GAMEPAD_COMBO, MENU_ENUM_SUBLABEL_INPUT_QUIT_GAMEPAD_COMBO },
+      { MENU_ENUM_LABEL_INPUT_HOTKEY_BLOCK_DELAY, MENU_ENUM_SUBLABEL_INPUT_HOTKEY_BLOCK_DELAY },
+      { MENU_ENUM_LABEL_INPUT_HOTKEY_TAP_DELAY, MENU_ENUM_SUBLABEL_INPUT_HOTKEY_TAP_DELAY },
+      { MENU_ENUM_LABEL_INPUT_HOTKEY_DEVICE_MERGE, MENU_ENUM_SUBLABEL_INPUT_HOTKEY_DEVICE_MERGE },
+      { MENU_ENUM_LABEL_INPUT_HOTKEY_FOLLOWS_PLAYER1, MENU_ENUM_SUBLABEL_INPUT_HOTKEY_FOLLOWS_PLAYER1 },
+      { MENU_ENUM_LABEL_MENU_INPUT_SWAP_OK_CANCEL, MENU_ENUM_SUBLABEL_MENU_INPUT_SWAP_OK_CANCEL },
+      { MENU_ENUM_LABEL_MENU_INPUT_SWAP_SCROLL, MENU_ENUM_SUBLABEL_MENU_INPUT_SWAP_SCROLL },
+      { MENU_ENUM_LABEL_INPUT_ALL_USERS_CONTROL_MENU, MENU_ENUM_SUBLABEL_INPUT_ALL_USERS_CONTROL_MENU },
+      { MENU_ENUM_LABEL_MENU_SINGLECLICK_PLAYLISTS, MENU_ENUM_SUBLABEL_MENU_SINGLECLICK_PLAYLISTS },
+      { MENU_ENUM_LABEL_MENU_ALLOW_TABS_BACK, MENU_ENUM_SUBLABEL_MENU_ALLOW_TABS_BACK },
+      { MENU_ENUM_LABEL_INPUT_REMAP_BINDS_ENABLE, MENU_ENUM_SUBLABEL_INPUT_REMAP_BINDS_ENABLE },
+      { MENU_ENUM_LABEL_INPUT_REMAP_SORT_BY_CONTROLLER_ENABLE, MENU_ENUM_SUBLABEL_INPUT_REMAP_SORT_BY_CONTROLLER_ENABLE },
+      { MENU_ENUM_LABEL_INPUT_ASSIGN_PORTS_ON_BUTTON_PRESS, MENU_ENUM_SUBLABEL_INPUT_ASSIGN_PORTS_ON_BUTTON_PRESS },
+      { MENU_ENUM_LABEL_INPUT_ASSIGN_PORTS_KEYBOARD, MENU_ENUM_SUBLABEL_INPUT_ASSIGN_PORTS_KEYBOARD },
+      { MENU_ENUM_LABEL_INPUT_TRIGGER_FULL_RANGE, MENU_ENUM_SUBLABEL_INPUT_TRIGGER_FULL_RANGE },
+      { MENU_ENUM_LABEL_INPUT_ROTATION, MENU_ENUM_SUBLABEL_INPUT_ROTATION },
+      { MENU_ENUM_LABEL_INPUT_SOCD_HORIZONTAL, MENU_ENUM_SUBLABEL_INPUT_SOCD_HORIZONTAL },
+      { MENU_ENUM_LABEL_INPUT_SOCD_VERTICAL, MENU_ENUM_SUBLABEL_INPUT_SOCD_VERTICAL },
+      { MENU_ENUM_LABEL_INPUT_AUTODETECT_ENABLE, MENU_ENUM_SUBLABEL_INPUT_AUTODETECT_ENABLE },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_BEHIND_MENU, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_BEHIND_MENU },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_HIDE_IN_MENU, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_HIDE_IN_MENU },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_SHOW_INPUTS },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_INPUTS_PORT, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_SHOW_INPUTS_PORT },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_SHOW_MOUSE_CURSOR, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_SHOW_MOUSE_CURSOR },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_AUTO_ROTATE, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_AUTO_ROTATE },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_TOUCH_SCREEN, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_TOUCH_SCREEN },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_AUTO_SCALE, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_AUTO_SCALE },
+      { MENU_ENUM_LABEL_INPUT_OSK_OVERLAY_AUTO_SCALE, MENU_ENUM_SUBLABEL_INPUT_OSK_OVERLAY_AUTO_SCALE },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_DIAGONAL_SENSITIVITY, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_DPAD_DIAGONAL_SENSITIVITY },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_ABXY_DIAGONAL_SENSITIVITY, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_ABXY_DIAGONAL_SENSITIVITY },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_ANALOG_RECENTER_ZONE, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_ANALOG_RECENTER_ZONE },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_DPAD_METHOD, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_DPAD_METHOD },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_ABXY_METHOD, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_ABXY_METHOD },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_CONTACT_SCALE, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_CONTACT_SCALE },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_PORT, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_LIGHTGUN_PORT },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TRIGGER_ON_TOUCH, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_LIGHTGUN_TRIGGER_ON_TOUCH },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TRIGGER_DELAY, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_LIGHTGUN_TRIGGER_DELAY },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_TWO_TOUCH_INPUT, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_LIGHTGUN_TWO_TOUCH_INPUT },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_THREE_TOUCH_INPUT, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_LIGHTGUN_THREE_TOUCH_INPUT },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_FOUR_TOUCH_INPUT, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_LIGHTGUN_FOUR_TOUCH_INPUT },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_LIGHTGUN_ALLOW_OFFSCREEN, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_LIGHTGUN_ALLOW_OFFSCREEN },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_SPEED, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_MOUSE_SPEED },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_HOLD_TO_DRAG, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_MOUSE_HOLD_TO_DRAG },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_HOLD_MSEC, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_MOUSE_HOLD_MSEC },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_DTAP_TO_DRAG, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_MOUSE_DTAP_TO_DRAG },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_DTAP_MSEC, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_MOUSE_DTAP_MSEC },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_SWIPE_THRESHOLD, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_MOUSE_SWIPE_THRESHOLD },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_MOUSE_ALT_TWO_TOUCH_INPUT, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_MOUSE_ALT_TWO_TOUCH_INPUT },
+      { MENU_ENUM_LABEL_BRIGHTNESS_CONTROL, MENU_ENUM_SUBLABEL_BRIGHTNESS_CONTROL },
+      { MENU_ENUM_LABEL_CRT_SWITCH_RESOLUTION, MENU_ENUM_SUBLABEL_CRT_SWITCH_RESOLUTION },
+      { MENU_ENUM_LABEL_CRT_SWITCH_RESOLUTION_SUPER, MENU_ENUM_SUBLABEL_CRT_SWITCH_RESOLUTION_SUPER },
+      { MENU_ENUM_LABEL_CRT_SWITCH_X_AXIS_CENTERING, MENU_ENUM_SUBLABEL_CRT_SWITCH_X_AXIS_CENTERING },
+      { MENU_ENUM_LABEL_CRT_SWITCH_PORCH_ADJUST, MENU_ENUM_SUBLABEL_CRT_SWITCH_PORCH_ADJUST },
+      { MENU_ENUM_LABEL_CRT_SWITCH_VERTICAL_ADJUST, MENU_ENUM_SUBLABEL_CRT_SWITCH_VERTICAL_ADJUST },
+      { MENU_ENUM_LABEL_CRT_SWITCH_RESOLUTION_USE_CUSTOM_REFRESH_RATE, MENU_ENUM_SUBLABEL_CRT_SWITCH_RESOLUTION_USE_CUSTOM_REFRESH_RATE },
+      { MENU_ENUM_LABEL_CRT_SWITCH_WRITE_EDID, MENU_ENUM_SUBLABEL_CRT_SWITCH_WRITE_EDID },
+      { MENU_ENUM_LABEL_CRT_SWITCH_HIRES_MENU, MENU_ENUM_SUBLABEL_CRT_SWITCH_HIRES_MENU },
+      { MENU_ENUM_LABEL_VIDEO_SDL_DISPLAY_SERVER, MENU_ENUM_SUBLABEL_VIDEO_SDL_DISPLAY_SERVER },
+      { MENU_ENUM_LABEL_VIDEO_FONT_ENABLE, MENU_ENUM_SUBLABEL_VIDEO_FONT_ENABLE },
+      { MENU_ENUM_LABEL_VIDEO_FONT_PATH, MENU_ENUM_SUBLABEL_VIDEO_FONT_PATH },
+      { MENU_ENUM_LABEL_VIDEO_FONT_SIZE, MENU_ENUM_SUBLABEL_VIDEO_FONT_SIZE },
+      { MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_X, MENU_ENUM_SUBLABEL_VIDEO_MESSAGE_POS_X },
+      { MENU_ENUM_LABEL_VIDEO_MESSAGE_POS_Y, MENU_ENUM_SUBLABEL_VIDEO_MESSAGE_POS_Y },
+      { MENU_ENUM_LABEL_VIDEO_MESSAGE_COLOR_RED, MENU_ENUM_SUBLABEL_VIDEO_MESSAGE_COLOR_RED },
+      { MENU_ENUM_LABEL_VIDEO_MESSAGE_COLOR_GREEN, MENU_ENUM_SUBLABEL_VIDEO_MESSAGE_COLOR_GREEN },
+      { MENU_ENUM_LABEL_VIDEO_MESSAGE_COLOR_BLUE, MENU_ENUM_SUBLABEL_VIDEO_MESSAGE_COLOR_BLUE },
+      { MENU_ENUM_LABEL_VIDEO_MESSAGE_BGCOLOR_ENABLE, MENU_ENUM_SUBLABEL_VIDEO_MESSAGE_BGCOLOR_ENABLE },
+      { MENU_ENUM_LABEL_VIDEO_MESSAGE_BGCOLOR_RED, MENU_ENUM_SUBLABEL_VIDEO_MESSAGE_BGCOLOR_RED },
+      { MENU_ENUM_LABEL_VIDEO_MESSAGE_BGCOLOR_GREEN, MENU_ENUM_SUBLABEL_VIDEO_MESSAGE_BGCOLOR_GREEN },
+      { MENU_ENUM_LABEL_VIDEO_MESSAGE_BGCOLOR_BLUE, MENU_ENUM_SUBLABEL_VIDEO_MESSAGE_BGCOLOR_BLUE },
+      { MENU_ENUM_LABEL_VIDEO_MESSAGE_BGCOLOR_OPACITY, MENU_ENUM_SUBLABEL_VIDEO_MESSAGE_BGCOLOR_OPACITY },
+      { MENU_ENUM_LABEL_VIDEO_VSYNC, MENU_ENUM_SUBLABEL_VIDEO_VSYNC },
+      { MENU_ENUM_LABEL_VIDEO_SWAP_INTERVAL, MENU_ENUM_SUBLABEL_VIDEO_SWAP_INTERVAL },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_SUBFRAMES, MENU_ENUM_SUBLABEL_VIDEO_SHADER_SUBFRAMES },
+      { MENU_ENUM_LABEL_VIDEO_SCAN_SUBFRAMES, MENU_ENUM_SUBLABEL_VIDEO_SCAN_SUBFRAMES },
       { MENU_ENUM_LABEL_VIDEO_MAX_SWAPCHAIN_IMAGES, MENU_ENUM_SUBLABEL_VIDEO_MAX_SWAPCHAIN_IMAGES },
       { MENU_ENUM_LABEL_VIDEO_WAITABLE_SWAPCHAINS, MENU_ENUM_SUBLABEL_VIDEO_WAITABLE_SWAPCHAINS },
+      { MENU_ENUM_LABEL_VIDEO_D3D9EX_PRESENT, MENU_ENUM_SUBLABEL_VIDEO_D3D9EX_PRESENT },
       { MENU_ENUM_LABEL_VIDEO_THREADED_PRESENT_REPEAT, MENU_ENUM_SUBLABEL_VIDEO_THREADED_PRESENT_REPEAT },
       { MENU_ENUM_LABEL_VIDEO_THREADED_DISPLAY_PACING, MENU_ENUM_SUBLABEL_VIDEO_THREADED_DISPLAY_PACING },
+      { MENU_ENUM_LABEL_VIDEO_THREADED_PACING_VBLANK, MENU_ENUM_SUBLABEL_VIDEO_THREADED_PACING_VBLANK },
       { MENU_ENUM_LABEL_VIDEO_PRESENT_TIMING_FROM_DISPLAY, MENU_ENUM_SUBLABEL_VIDEO_PRESENT_TIMING_FROM_DISPLAY },
+      { MENU_ENUM_LABEL_VIDEO_SKIP_DUPE_FRAMES, MENU_ENUM_SUBLABEL_VIDEO_SKIP_DUPE_FRAMES },
       { MENU_ENUM_LABEL_VIDEO_MAX_FRAME_LATENCY, MENU_ENUM_SUBLABEL_VIDEO_MAX_FRAME_LATENCY },
-      { MENU_ENUM_LABEL_NETPLAY_PING_SHOW, MENU_ENUM_SUBLABEL_NETPLAY_PING_SHOW },
-      { MENU_ENUM_LABEL_STATISTICS_SHOW, MENU_ENUM_SUBLABEL_STATISTICS_SHOW },
-      { MENU_ENUM_LABEL_STATISTICS_HIDE_IN_MENU, MENU_ENUM_SUBLABEL_STATISTICS_HIDE_IN_MENU },
-      { MENU_ENUM_LABEL_FPS_SHOW, MENU_ENUM_SUBLABEL_FPS_SHOW },
-      { MENU_ENUM_LABEL_FPS_UPDATE_INTERVAL, MENU_ENUM_SUBLABEL_FPS_UPDATE_INTERVAL },
-      { MENU_ENUM_LABEL_FRAMECOUNT_SHOW, MENU_ENUM_SUBLABEL_FRAMECOUNT_SHOW },
-      { MENU_ENUM_LABEL_MEMORY_SHOW, MENU_ENUM_SUBLABEL_MEMORY_SHOW },
-      { MENU_ENUM_LABEL_MEMORY_UPDATE_INTERVAL, MENU_ENUM_SUBLABEL_MEMORY_UPDATE_INTERVAL },
-      { MENU_ENUM_LABEL_TIME_SHOW, MENU_ENUM_SUBLABEL_TIME_SHOW },
-      { MENU_ENUM_LABEL_MENU_VIEWS_SETTINGS, MENU_ENUM_SUBLABEL_MENU_VIEWS_SETTINGS },
-      { MENU_ENUM_LABEL_SETTINGS_VIEWS_SETTINGS, MENU_ENUM_SUBLABEL_SETTINGS_VIEWS_SETTINGS },
-      { MENU_ENUM_LABEL_QUICK_MENU_VIEWS_SETTINGS, MENU_ENUM_SUBLABEL_QUICK_MENU_VIEWS_SETTINGS },
-      { MENU_ENUM_LABEL_MENU_SETTINGS, MENU_ENUM_SUBLABEL_MENU_SETTINGS },
-      { MENU_ENUM_LABEL_APPICON_SETTINGS, MENU_ENUM_SUBLABEL_APPICON_SETTINGS },
-      { MENU_ENUM_LABEL_VIDEO_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_SETTINGS },
-      { MENU_ENUM_LABEL_VIDEO_SYNCHRONIZATION_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_SYNCHRONIZATION_SETTINGS },
-      { MENU_ENUM_LABEL_VIDEO_FULLSCREEN_MODE_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_FULLSCREEN_MODE_SETTINGS },
-      { MENU_ENUM_LABEL_VIDEO_WINDOWED_MODE_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_WINDOWED_MODE_SETTINGS },
-      { MENU_ENUM_LABEL_VIDEO_SCALING_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_SCALING_SETTINGS },
-      { MENU_ENUM_LABEL_VIDEO_HDR_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_HDR_SETTINGS },
+      { MENU_ENUM_LABEL_VIDEO_HARD_SYNC, MENU_ENUM_SUBLABEL_VIDEO_HARD_SYNC },
+      { MENU_ENUM_LABEL_VIDEO_HARD_SYNC_FRAMES, MENU_ENUM_SUBLABEL_VIDEO_HARD_SYNC_FRAMES },
+      { MENU_ENUM_LABEL_VIDEO_SCANLINE_SYNC, MENU_ENUM_SUBLABEL_VIDEO_SCANLINE_SYNC },
+      { MENU_ENUM_LABEL_VIDEO_SCANLINE_SYNC_OFFSET, MENU_ENUM_SUBLABEL_VIDEO_SCANLINE_SYNC_OFFSET },
+      { MENU_ENUM_LABEL_VIDEO_DRIVER_PACING, MENU_ENUM_SUBLABEL_VIDEO_DRIVER_PACING },
+      { MENU_ENUM_LABEL_VIDEO_GPU_SCREENSHOT, MENU_ENUM_SUBLABEL_VIDEO_GPU_SCREENSHOT },
+      { MENU_ENUM_LABEL_VIDEO_CROP_OVERSCAN, MENU_ENUM_SUBLABEL_VIDEO_CROP_OVERSCAN },
+#ifdef HAVE_VIDEO_FILTER
+      { MENU_ENUM_LABEL_VIDEO_FILTER_THREADS, MENU_ENUM_SUBLABEL_VIDEO_FILTER_THREADS },
+#endif
+      { MENU_ENUM_LABEL_VIDEO_BLACK_FRAME_INSERTION, MENU_ENUM_SUBLABEL_VIDEO_BLACK_FRAME_INSERTION },
+      { MENU_ENUM_LABEL_VIDEO_BFI_DARK_FRAMES, MENU_ENUM_SUBLABEL_VIDEO_BFI_DARK_FRAMES },
+      { MENU_ENUM_LABEL_VIDEO_FRAME_DELAY, MENU_ENUM_SUBLABEL_VIDEO_FRAME_DELAY },
+      { MENU_ENUM_LABEL_VIDEO_FRAME_DELAY_AUTO, MENU_ENUM_SUBLABEL_VIDEO_FRAME_DELAY_AUTO },
+      { MENU_ENUM_LABEL_VIDEO_FRAME_TIME_SAMPLE_FROM_DISPLAY, MENU_ENUM_SUBLABEL_VIDEO_FRAME_TIME_SAMPLE_FROM_DISPLAY },
+      { MENU_ENUM_LABEL_VIDEO_FRAME_TIME_SAMPLE_GATED, MENU_ENUM_SUBLABEL_VIDEO_FRAME_TIME_SAMPLE_GATED },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_DELAY, MENU_ENUM_SUBLABEL_VIDEO_SHADER_DELAY },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES, MENU_ENUM_SUBLABEL_VIDEO_SHADER_SIMULATED_INPUT_RES },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_WIDTH, MENU_ENUM_SUBLABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_WIDTH },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_HEIGHT, MENU_ENUM_SUBLABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_HEIGHT },
+      { MENU_ENUM_LABEL_VIDEO_ADAPTIVE_VSYNC, MENU_ENUM_SUBLABEL_VIDEO_ADAPTIVE_VSYNC },
+      { MENU_ENUM_LABEL_VIDEO_FULLSCREEN, MENU_ENUM_SUBLABEL_VIDEO_FULLSCREEN },
+      { MENU_ENUM_LABEL_VIDEO_WINDOWED_FULLSCREEN, MENU_ENUM_SUBLABEL_VIDEO_WINDOWED_FULLSCREEN },
+      { MENU_ENUM_LABEL_VIDEO_FSE_NEGOTIATION, MENU_ENUM_SUBLABEL_VIDEO_FSE_NEGOTIATION },
+      { MENU_ENUM_LABEL_VIDEO_FULLSCREEN_X, MENU_ENUM_SUBLABEL_VIDEO_FULLSCREEN_X },
+      { MENU_ENUM_LABEL_VIDEO_FULLSCREEN_Y, MENU_ENUM_SUBLABEL_VIDEO_FULLSCREEN_Y },
+      { MENU_ENUM_LABEL_VIDEO_DXGI_PRESENT, MENU_ENUM_SUBLABEL_VIDEO_DXGI_PRESENT },
+      { MENU_ENUM_LABEL_VIDEO_AUTOSWITCH_REFRESH_RATE, MENU_ENUM_SUBLABEL_VIDEO_AUTOSWITCH_REFRESH_RATE },
+      { MENU_ENUM_LABEL_VIDEO_AUTOSWITCH_PAL_THRESHOLD, MENU_ENUM_SUBLABEL_VIDEO_AUTOSWITCH_PAL_THRESHOLD },
+      { MENU_ENUM_LABEL_VIDEO_SCALE, MENU_ENUM_SUBLABEL_VIDEO_WINDOW_SCALE },
+      { MENU_ENUM_LABEL_VIDEO_WINDOW_WIDTH, MENU_ENUM_SUBLABEL_VIDEO_WINDOW_WIDTH },
+      { MENU_ENUM_LABEL_VIDEO_WINDOW_HEIGHT, MENU_ENUM_SUBLABEL_VIDEO_WINDOW_HEIGHT },
+      { MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX, MENU_ENUM_SUBLABEL_VIDEO_WINDOW_AUTO_WIDTH_MAX },
+      { MENU_ENUM_LABEL_VIDEO_WINDOW_AUTO_HEIGHT_MAX, MENU_ENUM_SUBLABEL_VIDEO_WINDOW_AUTO_HEIGHT_MAX },
+      { MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_DISPLAY, MENU_ENUM_SUBLABEL_VIDEO_WINDOW_FIT_DISPLAY },
+      { MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_ASPECT_RATIO_INDEX, MENU_ENUM_SUBLABEL_VIDEO_WINDOW_FIT_ASPECT_RATIO_INDEX },
+      { MENU_ENUM_LABEL_VIDEO_WINDOW_FIT_MARGIN, MENU_ENUM_SUBLABEL_VIDEO_WINDOW_FIT_MARGIN },
+      { MENU_ENUM_LABEL_VIDEO_WINDOW_OPACITY, MENU_ENUM_SUBLABEL_VIDEO_WINDOW_OPACITY },
+      { MENU_ENUM_LABEL_VIDEO_WINDOWED_VRR_WORKAROUND, MENU_ENUM_SUBLABEL_VIDEO_WINDOWED_VRR_WORKAROUND },
+      { MENU_ENUM_LABEL_VIDEO_FORCE_RESOLUTION, MENU_ENUM_SUBLABEL_VIDEO_FORCE_RESOLUTION },
+      { MENU_ENUM_LABEL_VIDEO_FORCE_SRGB_DISABLE, MENU_ENUM_SUBLABEL_VIDEO_FORCE_SRGB_DISABLE },
+      { MENU_ENUM_LABEL_VIDEO_ROTATION, MENU_ENUM_SUBLABEL_VIDEO_ROTATION },
+      { MENU_ENUM_LABEL_SCREEN_ORIENTATION, MENU_ENUM_SUBLABEL_SCREEN_ORIENTATION },
+      { MENU_ENUM_LABEL_VIDEO_SMOOTH, MENU_ENUM_SUBLABEL_VIDEO_SMOOTH },
+      { MENU_ENUM_LABEL_VIDEO_USE_METAL_ARG_BUFFERS, MENU_ENUM_SUBLABEL_VIDEO_USE_METAL_ARG_BUFFERS },
+      { MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER, MENU_ENUM_SUBLABEL_VIDEO_SCALE_INTEGER },
+      { MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_AXIS, MENU_ENUM_SUBLABEL_VIDEO_SCALE_INTEGER_AXIS },
+      { MENU_ENUM_LABEL_VIDEO_SCALE_INTEGER_SCALING, MENU_ENUM_SUBLABEL_VIDEO_SCALE_INTEGER_SCALING },
+      { MENU_ENUM_LABEL_VIDEO_HW_DECODE, MENU_ENUM_SUBLABEL_VIDEO_HW_DECODE },
+      { MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_WIDTH, MENU_ENUM_SUBLABEL_VIDEO_VIEWPORT_CUSTOM_WIDTH },
+      { MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_HEIGHT, MENU_ENUM_SUBLABEL_VIDEO_VIEWPORT_CUSTOM_HEIGHT },
+      { MENU_ENUM_LABEL_VIDEO_ALLOW_ROTATE, MENU_ENUM_SUBLABEL_VIDEO_ALLOW_ROTATE },
+      { MENU_ENUM_LABEL_VIDEO_SHARED_CONTEXT, MENU_ENUM_SUBLABEL_VIDEO_SHARED_CONTEXT },
+      { MENU_ENUM_LABEL_DRIVER_SWITCH_ENABLE, MENU_ENUM_SUBLABEL_DRIVER_SWITCH_ENABLE },
+      { MENU_ENUM_LABEL_VIDEO_THREADED, MENU_ENUM_SUBLABEL_VIDEO_THREADED },
+      { MENU_ENUM_LABEL_VIDEO_MONITOR_INDEX, MENU_ENUM_SUBLABEL_VIDEO_MONITOR_INDEX },
+      { MENU_ENUM_LABEL_VIDEO_REFRESH_RATE, MENU_ENUM_SUBLABEL_VIDEO_REFRESH_RATE },
+      { MENU_ENUM_LABEL_VIDEO_REFRESH_RATE_AUTO, MENU_ENUM_SUBLABEL_VIDEO_REFRESH_RATE_AUTO },
+      { MENU_ENUM_LABEL_VIDEO_REFRESH_RATE_POLLED, MENU_ENUM_SUBLABEL_VIDEO_REFRESH_RATE_POLLED },
       { MENU_ENUM_LABEL_VIDEO_HDR_ENABLE, MENU_ENUM_SUBLABEL_VIDEO_HDR_ENABLE },
+      { MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_MODE, MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_MODE },
+      { MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS, MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS },
+      { MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_MENU_NITS, MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_MENU_NITS },
       { MENU_ENUM_LABEL_VIDEO_SWAPCHAIN_BIT_DEPTH, MENU_ENUM_SUBLABEL_VIDEO_SWAPCHAIN_BIT_DEPTH },
-      { MENU_ENUM_LABEL_VIDEO_HDR_PAPER_WHITE_NITS, MENU_ENUM_SUBLABEL_VIDEO_HDR_PAPER_WHITE_NITS },
       { MENU_ENUM_LABEL_MENU_HDR_BRIGHTNESS_NITS, MENU_ENUM_SUBLABEL_MENU_HDR_BRIGHTNESS_NITS },
+      { MENU_ENUM_LABEL_VIDEO_HDR_PAPER_WHITE_NITS, MENU_ENUM_SUBLABEL_VIDEO_HDR_PAPER_WHITE_NITS },
+      { MENU_ENUM_LABEL_VIDEO_HDR_MAX_NITS, MENU_ENUM_SUBLABEL_VIDEO_HDR_MAX_NITS },
+      { MENU_ENUM_LABEL_VIDEO_HDR_USE_DISPLAY_PEAK, MENU_ENUM_SUBLABEL_VIDEO_HDR_USE_DISPLAY_PEAK },
+      { MENU_ENUM_LABEL_VIDEO_HDR_SEND_LUMINANCE, MENU_ENUM_SUBLABEL_VIDEO_HDR_SEND_LUMINANCE },
       { MENU_ENUM_LABEL_VIDEO_HDR_EXPAND_GAMUT, MENU_ENUM_SUBLABEL_VIDEO_HDR_EXPAND_GAMUT },
       { MENU_ENUM_LABEL_VIDEO_HDR_SCANLINES, MENU_ENUM_SUBLABEL_VIDEO_HDR_SCANLINES },
       { MENU_ENUM_LABEL_VIDEO_HDR_SUBPIXEL_LAYOUT, MENU_ENUM_SUBLABEL_VIDEO_HDR_SUBPIXEL_LAYOUT },
+      { MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER, MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER },
+      { MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER_QUALITY, MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER_QUALITY },
+      { MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER_PRESET, MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER_PRESET },
+      { MENU_ENUM_LABEL_VIDEO_TEMPORAL_UPSCALER_SHARPNESS, MENU_ENUM_SUBLABEL_VIDEO_TEMPORAL_UPSCALER_SHARPNESS },
+      { MENU_ENUM_LABEL_VIDEO_DLSS_NR_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_DLSS_NR_SETTINGS },
+      { MENU_ENUM_LABEL_VIDEO_DLSS_NR_ENABLE, MENU_ENUM_SUBLABEL_VIDEO_DLSS_NR_ENABLE },
+      { MENU_ENUM_LABEL_VIDEO_DLSS_NR_PRESET, MENU_ENUM_SUBLABEL_VIDEO_DLSS_NR_PRESET },
+      { MENU_ENUM_LABEL_VIDEO_DLSS_NR_STYLE, MENU_ENUM_SUBLABEL_VIDEO_DLSS_NR_STYLE },
+      { MENU_ENUM_LABEL_VIDEO_DLSS_NR_INTENSITY, MENU_ENUM_SUBLABEL_VIDEO_DLSS_NR_INTENSITY },
+      { MENU_ENUM_LABEL_VIDEO_DLSS_NR_LOCAL_STRUCTURE, MENU_ENUM_SUBLABEL_VIDEO_DLSS_NR_LOCAL_STRUCTURE },
+      { MENU_ENUM_LABEL_VIDEO_DLSS_NR_LOCAL_TONE, MENU_ENUM_SUBLABEL_VIDEO_DLSS_NR_LOCAL_TONE },
+      { MENU_ENUM_LABEL_VIDEO_DLSS_NR_SKIN_STRUCTURE, MENU_ENUM_SUBLABEL_VIDEO_DLSS_NR_SKIN_STRUCTURE },
+      { MENU_ENUM_LABEL_VIDEO_DLSS_NR_AUTO_MASK, MENU_ENUM_SUBLABEL_VIDEO_DLSS_NR_AUTO_MASK },
+      { MENU_ENUM_LABEL_VIDEO_DLSS_DIRECTORY, MENU_ENUM_SUBLABEL_VIDEO_DLSS_DIRECTORY },
+      { MENU_ENUM_LABEL_VIDEO_FSR_DIRECTORY, MENU_ENUM_SUBLABEL_VIDEO_FSR_DIRECTORY },
+      { MENU_ENUM_LABEL_VIDEO_XESS_DIRECTORY, MENU_ENUM_SUBLABEL_VIDEO_XESS_DIRECTORY },
+      { MENU_ENUM_LABEL_VIDEO_STEREO_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_STEREO_SETTINGS },
+      { MENU_ENUM_LABEL_VIDEO_STEREO_MODE, MENU_ENUM_SUBLABEL_VIDEO_STEREO_MODE },
+      { MENU_ENUM_LABEL_VIDEO_STEREO_SWAP_EYES, MENU_ENUM_SUBLABEL_VIDEO_STEREO_SWAP_EYES },
+      { MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_GAME_SCREENS_SETTINGS },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_LAYOUT, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_LAYOUT },
+      { MENU_ENUM_LABEL_VIDEO_SPLIT_SCREENS, MENU_ENUM_SUBLABEL_VIDEO_SPLIT_SCREENS },
+      { MENU_ENUM_LABEL_VIDEO_SPLIT_GAP, MENU_ENUM_SUBLABEL_VIDEO_SPLIT_GAP },
+      { MENU_ENUM_LABEL_VIDEO_MENU_FOLLOWS, MENU_ENUM_SUBLABEL_VIDEO_MENU_FOLLOWS },
+      { MENU_ENUM_LABEL_VIDEO_NOTIFICATIONS_WINDOW, MENU_ENUM_SUBLABEL_VIDEO_NOTIFICATIONS_WINDOW },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOWS_RESTORE, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_WINDOWS_RESTORE },
+      { MENU_ENUM_LABEL_VIDEO_BLANK_UNUSED_SCREENS, MENU_ENUM_SUBLABEL_VIDEO_BLANK_UNUSED_SCREENS },
+      { MENU_ENUM_LABEL_VIDEO_HEADSET_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_HEADSET_SETTINGS },
+      { MENU_ENUM_LABEL_VIDEO_OPENXR_ENABLE, MENU_ENUM_SUBLABEL_VIDEO_OPENXR_ENABLE },
+      { MENU_ENUM_LABEL_VIDEO_OPENXR_REFRESH_RATE, MENU_ENUM_SUBLABEL_VIDEO_OPENXR_REFRESH_RATE },
+      { MENU_ENUM_LABEL_VIDEO_OPENXR_DISTANCE, MENU_ENUM_SUBLABEL_VIDEO_OPENXR_DISTANCE },
+      { MENU_ENUM_LABEL_VIDEO_OPENXR_WIDTH, MENU_ENUM_SUBLABEL_VIDEO_OPENXR_WIDTH },
+      { MENU_ENUM_LABEL_VIDEO_OPENXR_PLACEMENT, MENU_ENUM_SUBLABEL_VIDEO_OPENXR_PLACEMENT },
+      { MENU_ENUM_LABEL_VIDEO_OPENXR_MENU_FOLLOW, MENU_ENUM_SUBLABEL_VIDEO_OPENXR_MENU_FOLLOW },
+      { MENU_ENUM_LABEL_VIDEO_OPENXR_PERF_BOOST, MENU_ENUM_SUBLABEL_VIDEO_OPENXR_PERF_BOOST },
+      { MENU_ENUM_LABEL_VIDEO_OPENXR_CONTROLLERS, MENU_ENUM_SUBLABEL_VIDEO_OPENXR_CONTROLLERS },
+      { MENU_ENUM_LABEL_VIDEO_OPENXR_LASER, MENU_ENUM_SUBLABEL_VIDEO_OPENXR_LASER },
+      { MENU_ENUM_LABEL_VIDEO_OPENXR_LASER_BEAM, MENU_ENUM_SUBLABEL_VIDEO_OPENXR_LASER_BEAM },
+      { MENU_ENUM_LABEL_VIDEO_OPENXR_EDIT_PAUSE, MENU_ENUM_SUBLABEL_VIDEO_OPENXR_EDIT_PAUSE },
+      { MENU_ENUM_LABEL_VIDEO_OPENXR_EDIT_SNAP, MENU_ENUM_SUBLABEL_VIDEO_OPENXR_EDIT_SNAP },
+      { MENU_ENUM_LABEL_VIDEO_OPENXR_EDIT_SNAP_ANGLES, MENU_ENUM_SUBLABEL_VIDEO_OPENXR_EDIT_SNAP_ANGLES },
+      { MENU_ENUM_LABEL_VIDEO_OPENXR_EDIT_HINGE_GAP, MENU_ENUM_SUBLABEL_VIDEO_OPENXR_EDIT_HINGE_GAP },
+      { MENU_ENUM_LABEL_VIDEO_OPENXR_EDIT_SMOOTHING, MENU_ENUM_SUBLABEL_VIDEO_OPENXR_EDIT_SMOOTHING },
+      { MENU_ENUM_LABEL_VIDEO_OPENXR_TOUCH_HANDS, MENU_ENUM_SUBLABEL_VIDEO_OPENXR_TOUCH_HANDS },
+      { MENU_ENUM_LABEL_VIDEO_OPENXR_TOUCH_BUTTON, MENU_ENUM_SUBLABEL_VIDEO_OPENXR_TOUCH_BUTTON },
+      { MENU_ENUM_LABEL_VIDEO_OPENXR_TOUCH_PASSTHROUGH, MENU_ENUM_SUBLABEL_VIDEO_OPENXR_TOUCH_PASSTHROUGH },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_SELECTED, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SELECTED },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_XR_X, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_XR_X },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_XR_Y, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_XR_Y },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_XR_Z, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_XR_Z },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_XR_YAW, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_XR_YAW },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_XR_PITCH, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_XR_PITCH },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_XR_ROLL, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_XR_ROLL },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_XR_SCALE, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_XR_SCALE },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_XR_VISIBLE, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_XR_VISIBLE },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_XR_RESET, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_XR_RESET },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_XR_RESET_ALL, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_XR_RESET_ALL },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_XR_EDIT, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_XR_EDIT },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_SETTINGS },
+      { MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_SETTINGS },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_FULLSCREEN, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_WINDOW_FULLSCREEN },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_X, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_WINDOW_X },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_Y, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_WINDOW_Y },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_WIDTH, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_WINDOW_WIDTH },
+      { MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_HEIGHT, MENU_ENUM_SUBLABEL_VIDEO_SCREEN_WINDOW_HEIGHT },
+      { MENU_ENUM_LABEL_VIDEO_MENU_DISPLAY, MENU_ENUM_SUBLABEL_VIDEO_MENU_DISPLAY },
+      { MENU_ENUM_LABEL_FILE_BROWSER_OPEN_UWP_PERMISSIONS, MENU_ENUM_SUBLABEL_FILE_BROWSER_OPEN_UWP_PERMISSIONS },
+      { MENU_ENUM_LABEL_FILE_BROWSER_OPEN_PICKER, MENU_ENUM_SUBLABEL_FILE_BROWSER_OPEN_PICKER },
+      { MENU_ENUM_LABEL_MENU_SHOW_LOAD_CORE, MENU_ENUM_SUBLABEL_MENU_SHOW_LOAD_CORE },
+      { MENU_ENUM_LABEL_MENU_SHOW_LOAD_CONTENT, MENU_ENUM_SUBLABEL_MENU_SHOW_LOAD_CONTENT },
+      { MENU_ENUM_LABEL_MENU_SHOW_LOAD_DISC, MENU_ENUM_SUBLABEL_MENU_SHOW_LOAD_DISC },
+      { MENU_ENUM_LABEL_MENU_SHOW_DUMP_DISC, MENU_ENUM_SUBLABEL_MENU_SHOW_DUMP_DISC },
+      { MENU_ENUM_LABEL_MENU_SHOW_INFORMATION, MENU_ENUM_SUBLABEL_MENU_SHOW_INFORMATION },
+      { MENU_ENUM_LABEL_MENU_SHOW_CONFIGURATIONS, MENU_ENUM_SUBLABEL_MENU_SHOW_CONFIGURATIONS },
+      { MENU_ENUM_LABEL_CONTENT_SHOW_OVERLAYS, MENU_ENUM_SUBLABEL_CONTENT_SHOW_OVERLAYS },
+      { MENU_ENUM_LABEL_CONTENT_SHOW_LATENCY, MENU_ENUM_SUBLABEL_CONTENT_SHOW_LATENCY },
+      { MENU_ENUM_LABEL_CONTENT_SHOW_REWIND, MENU_ENUM_SUBLABEL_CONTENT_SHOW_REWIND },
+      { MENU_ENUM_LABEL_MENU_SHOW_QUIT_RETROARCH, MENU_ENUM_SUBLABEL_MENU_SHOW_QUIT_RETROARCH },
+      { MENU_ENUM_LABEL_MENU_SHOW_REBOOT, MENU_ENUM_SUBLABEL_MENU_SHOW_REBOOT },
+      { MENU_ENUM_LABEL_MENU_SHOW_SHUTDOWN, MENU_ENUM_SUBLABEL_MENU_SHOW_SHUTDOWN },
+      { MENU_ENUM_LABEL_MENU_SHOW_ONLINE_UPDATER, MENU_ENUM_SUBLABEL_MENU_SHOW_ONLINE_UPDATER },
+      { MENU_ENUM_LABEL_MENU_SHOW_CORE_UPDATER, MENU_ENUM_SUBLABEL_MENU_SHOW_CORE_UPDATER },
+      { MENU_ENUM_LABEL_MENU_SCROLL_QUICK, MENU_ENUM_SUBLABEL_MENU_SCROLL_QUICK },
+      { MENU_ENUM_LABEL_MENU_SCROLL_FAST, MENU_ENUM_SUBLABEL_MENU_SCROLL_FAST },
+      { MENU_ENUM_LABEL_MENU_SCROLL_DELAY, MENU_ENUM_SUBLABEL_MENU_SCROLL_DELAY },
+      { MENU_ENUM_LABEL_MENU_KIOSK_MODE_PASSWORD, MENU_ENUM_SUBLABEL_MENU_KIOSK_MODE_PASSWORD },
+      { MENU_ENUM_LABEL_RUN, MENU_ENUM_SUBLABEL_RUN },
+      { MENU_ENUM_LABEL_MENU_WALLPAPER, MENU_ENUM_SUBLABEL_MENU_WALLPAPER },
+      { MENU_ENUM_LABEL_DYNAMIC_WALLPAPER, MENU_ENUM_SUBLABEL_DYNAMIC_WALLPAPER },
+      { MENU_ENUM_LABEL_PAUSE_NONACTIVE, MENU_ENUM_SUBLABEL_PAUSE_NONACTIVE },
+      { MENU_ENUM_LABEL_VIDEO_DISABLE_COMPOSITION, MENU_ENUM_SUBLABEL_VIDEO_DISABLE_COMPOSITION },
+      { MENU_ENUM_LABEL_MENU_RGUI_BORDER_FILLER_ENABLE, MENU_ENUM_SUBLABEL_MENU_RGUI_BORDER_FILLER_ENABLE },
+      { MENU_ENUM_LABEL_MENU_RGUI_BACKGROUND_FILLER_THICKNESS_ENABLE, MENU_ENUM_SUBLABEL_MENU_RGUI_BACKGROUND_FILLER_THICKNESS_ENABLE },
+      { MENU_ENUM_LABEL_MENU_RGUI_BORDER_FILLER_THICKNESS_ENABLE, MENU_ENUM_SUBLABEL_MENU_RGUI_BORDER_FILLER_THICKNESS_ENABLE },
+      { MENU_ENUM_LABEL_MENU_RGUI_FULL_WIDTH_LAYOUT, MENU_ENUM_SUBLABEL_MENU_RGUI_FULL_WIDTH_LAYOUT },
+      { MENU_ENUM_LABEL_MENU_RGUI_ASPECT_RATIO, MENU_ENUM_SUBLABEL_MENU_RGUI_ASPECT_RATIO },
+      { MENU_ENUM_LABEL_MENU_RGUI_ASPECT_RATIO_LOCK, MENU_ENUM_SUBLABEL_MENU_RGUI_ASPECT_RATIO_LOCK },
+      { MENU_ENUM_LABEL_MENU_PIX16_WIDESCREEN, MENU_ENUM_SUBLABEL_MENU_PIX16_WIDESCREEN },
+      { MENU_ENUM_LABEL_MENU_PIX16_BOOT_SCREEN, MENU_ENUM_SUBLABEL_MENU_PIX16_BOOT_SCREEN },
+      { MENU_ENUM_LABEL_MENU_PIX16_START_SCREEN, MENU_ENUM_SUBLABEL_MENU_PIX16_START_SCREEN },
+      { MENU_ENUM_LABEL_MENU_PIX16_BUTTON_STYLE, MENU_ENUM_SUBLABEL_MENU_PIX16_BUTTON_STYLE },
+      { MENU_ENUM_LABEL_MENU_PIX16_TRANSITION, MENU_ENUM_SUBLABEL_MENU_PIX16_TRANSITION },
+      { MENU_ENUM_LABEL_MENU_PIX16_BACKGROUND, MENU_ENUM_SUBLABEL_MENU_PIX16_BACKGROUND },
+      { MENU_ENUM_LABEL_MENU_PIX16_PALETTE, MENU_ENUM_SUBLABEL_MENU_PIX16_PALETTE },
+      { MENU_ENUM_LABEL_MENU_PIX16_REDUCED_MOTION, MENU_ENUM_SUBLABEL_MENU_PIX16_REDUCED_MOTION },
+      { MENU_ENUM_LABEL_MENU_RGUI_TRANSPARENCY, MENU_ENUM_SUBLABEL_MENU_RGUI_TRANSPARENCY },
+      { MENU_ENUM_LABEL_MENU_RGUI_SHADOWS, MENU_ENUM_SUBLABEL_MENU_RGUI_SHADOWS },
+      { MENU_ENUM_LABEL_MENU_RGUI_PARTICLE_EFFECT, MENU_ENUM_SUBLABEL_MENU_RGUI_PARTICLE_EFFECT },
+      { MENU_ENUM_LABEL_MENU_RGUI_PARTICLE_EFFECT_SPEED, MENU_ENUM_SUBLABEL_MENU_RGUI_PARTICLE_EFFECT_SPEED },
+      { MENU_ENUM_LABEL_MENU_RGUI_PARTICLE_EFFECT_SCREENSAVER, MENU_ENUM_SUBLABEL_MENU_RGUI_PARTICLE_EFFECT_SCREENSAVER },
+      { MENU_ENUM_LABEL_MENU_RGUI_EXTENDED_ASCII, MENU_ENUM_SUBLABEL_MENU_RGUI_EXTENDED_ASCII },
+      { MENU_ENUM_LABEL_MENU_RGUI_SWITCH_ICONS, MENU_ENUM_SUBLABEL_MENU_RGUI_SWITCH_ICONS },
+      { MENU_ENUM_LABEL_MENU_LINEAR_FILTER, MENU_ENUM_SUBLABEL_MENU_LINEAR_FILTER },
+      { MENU_ENUM_LABEL_MENU_RGUI_INTERNAL_UPSCALE_LEVEL, MENU_ENUM_SUBLABEL_MENU_RGUI_INTERNAL_UPSCALE_LEVEL },
+      { MENU_ENUM_LABEL_MENU_HORIZONTAL_ANIMATION, MENU_ENUM_SUBLABEL_MENU_HORIZONTAL_ANIMATION },
+      { MENU_ENUM_LABEL_MENU_SHOW_FULL_PATHS, MENU_ENUM_SUBLABEL_MENU_SHOW_FULL_PATHS },
+      { MENU_ENUM_LABEL_NAVIGATION_WRAPAROUND, MENU_ENUM_SUBLABEL_NAVIGATION_WRAPAROUND },
+      { MENU_ENUM_LABEL_SHOW_ADVANCED_SETTINGS, MENU_ENUM_SUBLABEL_SHOW_ADVANCED_SETTINGS },
+      { MENU_ENUM_LABEL_MENU_ENABLE_KIOSK_MODE, MENU_ENUM_SUBLABEL_MENU_ENABLE_KIOSK_MODE },
+      { MENU_ENUM_LABEL_THREADED_DATA_RUNLOOP_ENABLE, MENU_ENUM_SUBLABEL_THREADED_DATA_RUNLOOP_ENABLE },
+      { MENU_ENUM_LABEL_THREAD_PREFER_FAST_CORES, MENU_ENUM_SUBLABEL_THREAD_PREFER_FAST_CORES },
+      { MENU_ENUM_LABEL_VIDEO_THREAD_PRIORITY, MENU_ENUM_SUBLABEL_VIDEO_THREAD_PRIORITY },
+      { MENU_ENUM_LABEL_MAIN_THREAD_PRIORITY, MENU_ENUM_SUBLABEL_MAIN_THREAD_PRIORITY },
+      { MENU_ENUM_LABEL_CONTENT_SHOW_SETTINGS, MENU_ENUM_SUBLABEL_CONTENT_SHOW_SETTINGS },
+      { MENU_ENUM_LABEL_CONTENT_SHOW_SETTINGS_PASSWORD, MENU_ENUM_SUBLABEL_CONTENT_SHOW_SETTINGS_PASSWORD },
+      { MENU_ENUM_LABEL_CONTENT_SHOW_FAVORITES, MENU_ENUM_SUBLABEL_CONTENT_SHOW_FAVORITES },
+      { MENU_ENUM_LABEL_CONTENT_SHOW_FAVORITES_FIRST, MENU_ENUM_SUBLABEL_CONTENT_SHOW_FAVORITES_FIRST },
+      { MENU_ENUM_LABEL_CONTENT_SHOW_IMAGES, MENU_ENUM_SUBLABEL_CONTENT_SHOW_IMAGES },
+      { MENU_ENUM_LABEL_CONTENT_SHOW_MUSIC, MENU_ENUM_SUBLABEL_CONTENT_SHOW_MUSIC },
+      { MENU_ENUM_LABEL_CONTENT_SHOW_VIDEO, MENU_ENUM_SUBLABEL_CONTENT_SHOW_VIDEO },
+      { MENU_ENUM_LABEL_CONTENT_SHOW_HISTORY, MENU_ENUM_SUBLABEL_CONTENT_SHOW_HISTORY },
+      { MENU_ENUM_LABEL_CONTENT_SHOW_NETPLAY, MENU_ENUM_SUBLABEL_CONTENT_SHOW_NETPLAY },
+      { MENU_ENUM_LABEL_CONTENT_SHOW_ADD_ENTRY, MENU_ENUM_SUBLABEL_CONTENT_SHOW_ADD_ENTRY },
+      { MENU_ENUM_LABEL_CONTENT_SHOW_PLAYLISTS, MENU_ENUM_SUBLABEL_CONTENT_SHOW_PLAYLISTS },
+      { MENU_ENUM_LABEL_CONTENT_SHOW_PLAYLIST_TABS, MENU_ENUM_SUBLABEL_CONTENT_SHOW_PLAYLIST_TABS },
+      { MENU_ENUM_LABEL_CONTENT_SHOW_EXPLORE, MENU_ENUM_SUBLABEL_CONTENT_SHOW_EXPLORE },
+      { MENU_ENUM_LABEL_CONTENT_SHOW_CONTENTLESS_CORES, MENU_ENUM_SUBLABEL_CONTENT_SHOW_CONTENTLESS_CORES },
+      { MENU_ENUM_LABEL_ICON_THUMBNAILS, MENU_ENUM_SUBLABEL_ICON_THUMBNAILS },
+      { MENU_ENUM_LABEL_MENU_THUMBNAIL_UPSCALE_THRESHOLD, MENU_ENUM_SUBLABEL_MENU_THUMBNAIL_UPSCALE_THRESHOLD },
+      { MENU_ENUM_LABEL_MENU_THUMBNAIL_BACKGROUND_ENABLE, MENU_ENUM_SUBLABEL_MENU_THUMBNAIL_BACKGROUND_ENABLE },
+      { MENU_ENUM_LABEL_MENU_THUMBNAIL_PREVIEW_AUDIO, MENU_ENUM_SUBLABEL_MENU_THUMBNAIL_PREVIEW_AUDIO },
+      { MENU_ENUM_LABEL_MENU_THUMBNAIL_PREVIEW_THREADS, MENU_ENUM_SUBLABEL_MENU_THUMBNAIL_PREVIEW_THREADS },
+      { MENU_ENUM_LABEL_MENU_RGUI_INLINE_THUMBNAILS, MENU_ENUM_SUBLABEL_MENU_RGUI_INLINE_THUMBNAILS },
+      { MENU_ENUM_LABEL_MENU_RGUI_SWAP_THUMBNAILS, MENU_ENUM_SUBLABEL_MENU_RGUI_SWAP_THUMBNAILS },
+      { MENU_ENUM_LABEL_MENU_RGUI_THUMBNAIL_DOWNSCALER, MENU_ENUM_SUBLABEL_MENU_RGUI_THUMBNAIL_DOWNSCALER },
+      { MENU_ENUM_LABEL_MENU_RGUI_THUMBNAIL_DELAY, MENU_ENUM_SUBLABEL_MENU_RGUI_THUMBNAIL_DELAY },
+      { MENU_ENUM_LABEL_TIMEDATE_ENABLE, MENU_ENUM_SUBLABEL_TIMEDATE_ENABLE },
+      { MENU_ENUM_LABEL_BATTERY_LEVEL_ENABLE, MENU_ENUM_SUBLABEL_BATTERY_LEVEL_ENABLE },
+      { MENU_ENUM_LABEL_CORE_ENABLE, MENU_ENUM_SUBLABEL_CORE_ENABLE },
+      { MENU_ENUM_LABEL_MENU_SHOW_SUBLABELS, MENU_ENUM_SUBLABEL_MENU_SHOW_SUBLABELS },
+      { MENU_ENUM_LABEL_MENU_SHOW_SUBLABELS_CURRENT_SELECTION_ONLY, MENU_ENUM_SUBLABEL_MENU_SHOW_SUBLABELS_CURRENT_SELECTION_ONLY },
+      { MENU_ENUM_LABEL_MENU_SHOW_CONFIRM, MENU_ENUM_SUBLABEL_MENU_SHOW_CONFIRM },
+      { MENU_ENUM_LABEL_RGUI_MENU_COLOR_THEME, MENU_ENUM_SUBLABEL_RGUI_MENU_COLOR_THEME },
+      { MENU_ENUM_LABEL_RGUI_MENU_THEME_PRESET, MENU_ENUM_SUBLABEL_RGUI_MENU_THEME_PRESET },
+      { MENU_ENUM_LABEL_OZONE_FONT, MENU_ENUM_SUBLABEL_OZONE_FONT },
+      { MENU_ENUM_LABEL_QUICK_MENU_OVERRIDE_OPTIONS, MENU_ENUM_SUBLABEL_QUICK_MENU_OVERRIDE_OPTIONS },
+      { MENU_ENUM_LABEL_SETTINGS_SHOW_DRIVERS, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_DRIVERS },
+      { MENU_ENUM_LABEL_SETTINGS_SHOW_VIDEO, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_VIDEO },
+      { MENU_ENUM_LABEL_SETTINGS_SHOW_AUDIO, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_AUDIO },
+      { MENU_ENUM_LABEL_SETTINGS_SHOW_INPUT, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_INPUT },
+      { MENU_ENUM_LABEL_SETTINGS_SHOW_LATENCY, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_LATENCY },
+      { MENU_ENUM_LABEL_SETTINGS_SHOW_CORE, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_CORE },
+      { MENU_ENUM_LABEL_SETTINGS_SHOW_CONFIGURATION, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_CONFIGURATION },
+      { MENU_ENUM_LABEL_SETTINGS_SHOW_SAVING, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_SAVING },
+      { MENU_ENUM_LABEL_SETTINGS_SHOW_LOGGING, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_LOGGING },
+      { MENU_ENUM_LABEL_SETTINGS_SHOW_FILE_BROWSER, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_FILE_BROWSER },
+      { MENU_ENUM_LABEL_SETTINGS_SHOW_FRAME_THROTTLE, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_FRAME_THROTTLE },
+      { MENU_ENUM_LABEL_SETTINGS_SHOW_RECORDING, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_RECORDING },
+      { MENU_ENUM_LABEL_SETTINGS_SHOW_CAMERA, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_CAMERA },
+      { MENU_ENUM_LABEL_SETTINGS_SHOW_ONSCREEN_DISPLAY, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_ONSCREEN_DISPLAY },
+      { MENU_ENUM_LABEL_SETTINGS_SHOW_USER_INTERFACE, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_USER_INTERFACE },
+      { MENU_ENUM_LABEL_SETTINGS_SHOW_AI_SERVICE, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_AI_SERVICE },
+      { MENU_ENUM_LABEL_SETTINGS_SHOW_ACCESSIBILITY, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_ACCESSIBILITY },
+      { MENU_ENUM_LABEL_SETTINGS_SHOW_POWER_MANAGEMENT, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_POWER_MANAGEMENT },
+      { MENU_ENUM_LABEL_SETTINGS_SHOW_ACHIEVEMENTS, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_ACHIEVEMENTS },
+      { MENU_ENUM_LABEL_SETTINGS_SHOW_BLUETOOTH, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_BLUETOOTH },
+      { MENU_ENUM_LABEL_SETTINGS_SHOW_NETWORK, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_NETWORK },
+      { MENU_ENUM_LABEL_SETTINGS_SHOW_PLAYLISTS, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_PLAYLISTS },
+      { MENU_ENUM_LABEL_SETTINGS_SHOW_USER, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_USER },
+      { MENU_ENUM_LABEL_SETTINGS_SHOW_DIRECTORY, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_DIRECTORY },
+      { MENU_ENUM_LABEL_SETTINGS_SHOW_STEAM, MENU_ENUM_SUBLABEL_SETTINGS_SHOW_STEAM },
+      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_TAKE_SCREENSHOT, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_TAKE_SCREENSHOT },
+      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVESTATE_SUBMENU, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_SAVESTATE_SUBMENU },
+      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVE_LOAD_STATE, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_SAVE_LOAD_STATE },
+      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_REPLAY, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_REPLAY },
+      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_UNDO_SAVE_LOAD_STATE, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_UNDO_SAVE_LOAD_STATE },
+      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_ADD_TO_FAVORITES, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_ADD_TO_FAVORITES },
+      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_ADD_TO_PLAYLIST, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_ADD_TO_PLAYLIST },
+      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_START_RECORDING, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_START_RECORDING },
+      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_START_STREAMING, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_START_STREAMING },
+      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_SET_CORE_ASSOCIATION, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_SET_CORE_ASSOCIATION },
+      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_RESET_CORE_ASSOCIATION, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_RESET_CORE_ASSOCIATION },
+      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_RESUME_CONTENT, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_RESUME_CONTENT },
+      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_RESTART_CONTENT, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_RESTART_CONTENT },
+      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_CLOSE_CONTENT, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_CLOSE_CONTENT },
+      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_OPTIONS, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_OPTIONS },
+      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_CORE_OPTIONS_FLUSH, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_CORE_OPTIONS_FLUSH },
+      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_CONTROLS, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_CONTROLS },
+      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_SHADERS, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_SHADERS },
+      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVE_CORE_OVERRIDES, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_SAVE_CORE_OVERRIDES },
+      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVE_CONTENT_DIR_OVERRIDES, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_SAVE_CONTENT_DIR_OVERRIDES },
+      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_SAVE_GAME_OVERRIDES, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_SAVE_GAME_OVERRIDES },
+      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_INFORMATION, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_INFORMATION },
+      { MENU_ENUM_LABEL_QUICK_MENU_SHOW_DOWNLOAD_THUMBNAILS, MENU_ENUM_SUBLABEL_QUICK_MENU_SHOW_DOWNLOAD_THUMBNAILS },
+      { MENU_ENUM_LABEL_QUICK_MENU_START_RECORDING, MENU_ENUM_SUBLABEL_QUICK_MENU_START_RECORDING },
+      { MENU_ENUM_LABEL_QUICK_MENU_STOP_RECORDING, MENU_ENUM_SUBLABEL_QUICK_MENU_STOP_RECORDING },
+      { MENU_ENUM_LABEL_QUICK_MENU_START_STREAMING, MENU_ENUM_SUBLABEL_QUICK_MENU_START_STREAMING },
+      { MENU_ENUM_LABEL_QUICK_MENU_STOP_STREAMING, MENU_ENUM_SUBLABEL_QUICK_MENU_STOP_STREAMING },
+      { MENU_ENUM_LABEL_MENU_TICKER_TYPE, MENU_ENUM_SUBLABEL_MENU_TICKER_TYPE },
+      { MENU_ENUM_LABEL_MENU_TICKER_SPEED, MENU_ENUM_SUBLABEL_MENU_TICKER_SPEED },
+      { MENU_ENUM_LABEL_MENU_TICKER_SMOOTH, MENU_ENUM_SUBLABEL_MENU_TICKER_SMOOTH },
+      { MENU_ENUM_LABEL_MENU_REMEMBER_SELECTION, MENU_ENUM_SUBLABEL_MENU_REMEMBER_SELECTION },
+      { MENU_ENUM_LABEL_MENU_STARTUP_PAGE, MENU_ENUM_SUBLABEL_MENU_STARTUP_PAGE },
+      { MENU_ENUM_LABEL_MOUSE_ENABLE, MENU_ENUM_SUBLABEL_MOUSE_ENABLE },
+      { MENU_ENUM_LABEL_POINTER_ENABLE, MENU_ENUM_SUBLABEL_POINTER_ENABLE },
+      { MENU_ENUM_LABEL_UI_MENUBAR_ENABLE, MENU_ENUM_SUBLABEL_UI_MENUBAR_ENABLE },
+      { MENU_ENUM_LABEL_MENU_FILE_BROWSER_EXTENSION_DISPLAY, MENU_ENUM_SUBLABEL_MENU_FILE_BROWSER_EXTENSION_DISPLAY },
+      { MENU_ENUM_LABEL_NAVIGATION_BROWSER_FILTER_SUPPORTED_EXTENSIONS_ENABLE, MENU_ENUM_SUBLABEL_NAVIGATION_BROWSER_FILTER_SUPPORTED_EXTENSIONS_ENABLE },
+      { MENU_ENUM_LABEL_FILTER_BY_CURRENT_CORE, MENU_ENUM_SUBLABEL_FILTER_BY_CURRENT_CORE },
+      { MENU_ENUM_LABEL_USE_LAST_START_DIRECTORY, MENU_ENUM_SUBLABEL_USE_LAST_START_DIRECTORY },
+      { MENU_ENUM_LABEL_CORE_SUGGEST_ALWAYS, MENU_ENUM_SUBLABEL_CORE_SUGGEST_ALWAYS },
+      { MENU_ENUM_LABEL_HISTORY_LIST_ENABLE, MENU_ENUM_SUBLABEL_HISTORY_LIST_ENABLE },
+      { MENU_ENUM_LABEL_CONTENT_HISTORY_SIZE, MENU_ENUM_SUBLABEL_CONTENT_HISTORY_SIZE },
+      { MENU_ENUM_LABEL_CONTENT_FAVORITES_SIZE, MENU_ENUM_SUBLABEL_CONTENT_FAVORITES_SIZE },
+      { MENU_ENUM_LABEL_PLAYLIST_ENTRY_RENAME, MENU_ENUM_SUBLABEL_PLAYLIST_ENTRY_RENAME },
+      { MENU_ENUM_LABEL_PLAYLIST_ENTRY_REMOVE, MENU_ENUM_SUBLABEL_PLAYLIST_ENTRY_REMOVE },
+      { MENU_ENUM_LABEL_PLAYLIST_SORT_ALPHABETICAL, MENU_ENUM_SUBLABEL_PLAYLIST_SORT_ALPHABETICAL },
+      { MENU_ENUM_LABEL_PLAYLIST_USE_OLD_FORMAT, MENU_ENUM_SUBLABEL_PLAYLIST_USE_OLD_FORMAT },
+      { MENU_ENUM_LABEL_PLAYLIST_COMPRESSION, MENU_ENUM_SUBLABEL_PLAYLIST_COMPRESSION },
+      { MENU_ENUM_LABEL_PLAYLIST_SHOW_SUBLABELS, MENU_ENUM_SUBLABEL_PLAYLIST_SHOW_SUBLABELS },
+      { MENU_ENUM_LABEL_LOAD_CONTENT_HISTORY, MENU_ENUM_SUBLABEL_LOAD_CONTENT_HISTORY },
+      { MENU_ENUM_LABEL_GOTO_FAVORITES, MENU_ENUM_SUBLABEL_GOTO_FAVORITES },
+      { MENU_ENUM_LABEL_GOTO_MUSIC, MENU_ENUM_SUBLABEL_GOTO_MUSIC },
+      { MENU_ENUM_LABEL_GOTO_IMAGES, MENU_ENUM_SUBLABEL_GOTO_IMAGES },
+      { MENU_ENUM_LABEL_GOTO_VIDEO, MENU_ENUM_SUBLABEL_GOTO_VIDEO },
+      { MENU_ENUM_LABEL_GOTO_EXPLORE, MENU_ENUM_SUBLABEL_GOTO_EXPLORE },
+      { MENU_ENUM_LABEL_GOTO_CONTENTLESS_CORES, MENU_ENUM_SUBLABEL_GOTO_CONTENTLESS_CORES },
+      { MENU_ENUM_LABEL_ADD_TO_FAVORITES, MENU_ENUM_SUBLABEL_ADD_TO_FAVORITES },
+      { MENU_ENUM_LABEL_ADD_TO_FAVORITES_PLAYLIST, MENU_ENUM_SUBLABEL_ADD_TO_FAVORITES },
+      { MENU_ENUM_LABEL_SET_CORE_ASSOCIATION, MENU_ENUM_SUBLABEL_SET_CORE_ASSOCIATION },
+      { MENU_ENUM_LABEL_RESET_CORE_ASSOCIATION, MENU_ENUM_SUBLABEL_RESET_CORE_ASSOCIATION },
+      { MENU_ENUM_LABEL_DOWNLOAD_PL_ENTRY_THUMBNAILS, MENU_ENUM_SUBLABEL_DOWNLOAD_PL_ENTRY_THUMBNAILS },
+      { MENU_ENUM_LABEL_APPICON_SETTINGS, MENU_ENUM_SUBLABEL_APPICON_SETTINGS },
+      { MENU_ENUM_LABEL_PL_THUMBNAILS_UPDATER_LIST, MENU_ENUM_SUBLABEL_PL_THUMBNAILS_UPDATER_LIST },
+      { MENU_ENUM_LABEL_WIFI_SETTINGS, MENU_ENUM_SUBLABEL_WIFI_SETTINGS },
+      { MENU_ENUM_LABEL_MIDI_SETTINGS, MENU_ENUM_SUBLABEL_MIDI_SETTINGS },
+      { MENU_ENUM_LABEL_CAMERA_SETTINGS, MENU_ENUM_SUBLABEL_CAMERA_SETTINGS },
+      { MENU_ENUM_LABEL_CAMERA_PREVIEW, MENU_ENUM_SUBLABEL_CAMERA_PREVIEW },
+      { MENU_ENUM_LABEL_SUBSYSTEM_SETTINGS, MENU_ENUM_SUBLABEL_SUBSYSTEM_SETTINGS },
+      { MENU_ENUM_LABEL_NETWORK_SETTINGS, MENU_ENUM_SUBLABEL_NETWORK_SETTINGS },
+      { MENU_ENUM_LABEL_PLAYLIST_SETTINGS, MENU_ENUM_SUBLABEL_PLAYLIST_SETTINGS },
+      { MENU_ENUM_LABEL_USER_SETTINGS, MENU_ENUM_SUBLABEL_USER_SETTINGS },
+      { MENU_ENUM_LABEL_DIRECTORY_SETTINGS, MENU_ENUM_SUBLABEL_DIRECTORY_SETTINGS },
+      { MENU_ENUM_LABEL_PRIVACY_SETTINGS, MENU_ENUM_SUBLABEL_PRIVACY_SETTINGS },
+      { MENU_ENUM_LABEL_AUDIO_OUTPUT_SETTINGS, MENU_ENUM_SUBLABEL_AUDIO_OUTPUT_SETTINGS },
+      { MENU_ENUM_LABEL_AUDIO_THREADING_SETTINGS, MENU_ENUM_SUBLABEL_AUDIO_THREADING_SETTINGS },
+      { MENU_ENUM_LABEL_AUDIO_SYNCHRONIZATION_SETTINGS, MENU_ENUM_SUBLABEL_AUDIO_SYNCHRONIZATION_SETTINGS },
+      { MENU_ENUM_LABEL_MENU_FRAME_RATE, MENU_ENUM_SUBLABEL_MENU_FRAME_RATE },
+      { MENU_ENUM_LABEL_STATE_SLOT, MENU_ENUM_SUBLABEL_STATE_SLOT },
+      { MENU_ENUM_LABEL_REPLAY_SLOT, MENU_ENUM_SUBLABEL_REPLAY_SLOT },
+      { MENU_ENUM_LABEL_START_CORE, MENU_ENUM_SUBLABEL_START_CORE },
+      { MENU_ENUM_LABEL_CONTENT_SETTINGS, MENU_ENUM_SUBLABEL_CONTENT_SETTINGS },
+      { MENU_ENUM_LABEL_XMB_MAIN_MENU_ENABLE_SETTINGS, MENU_ENUM_SUBLABEL_XMB_MAIN_MENU_ENABLE_SETTINGS },
+      { MENU_ENUM_LABEL_MENU_DISABLE_KIOSK_MODE, MENU_ENUM_SUBLABEL_MENU_DISABLE_KIOSK_MODE },
+      { MENU_ENUM_LABEL_CHEEVOS_USERNAME, MENU_ENUM_SUBLABEL_CHEEVOS_USERNAME },
+      { MENU_ENUM_LABEL_CHEEVOS_PASSWORD, MENU_ENUM_SUBLABEL_CHEEVOS_PASSWORD },
+      { MENU_ENUM_LABEL_ACCOUNTS_RETRO_ACHIEVEMENTS, MENU_ENUM_SUBLABEL_ACCOUNTS_RETRO_ACHIEVEMENTS },
+      { MENU_ENUM_LABEL_ACCOUNTS_LIST, MENU_ENUM_SUBLABEL_ACCOUNTS_LIST },
+#if defined(HAVE_KEYCHAIN) && defined(HAVE_CRYPTO) && defined(HAVE_CONFIGFILE)
+      { MENU_ENUM_LABEL_KEYCHAIN_PASSPHRASE, MENU_ENUM_SUBLABEL_KEYCHAIN_PASSPHRASE },
+#endif
+      { MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS, MENU_ENUM_SUBLABEL_DOWNLOAD_CORE_CONTENT },
+      { MENU_ENUM_LABEL_DOWNLOAD_CORE_SYSTEM_FILES, MENU_ENUM_SUBLABEL_DOWNLOAD_CORE_SYSTEM_FILES },
+      { MENU_ENUM_LABEL_SCAN_DIRECTORY, MENU_ENUM_SUBLABEL_SCAN_DIRECTORY },
+      { MENU_ENUM_LABEL_SCAN_FILE, MENU_ENUM_SUBLABEL_SCAN_FILE },
+      { MENU_ENUM_LABEL_SCAN_METHOD, MENU_ENUM_SUBLABEL_SCAN_METHOD },
+      { MENU_ENUM_LABEL_SCAN_USE_DB, MENU_ENUM_SUBLABEL_SCAN_USE_DB },
+      { MENU_ENUM_LABEL_SCAN_DB_SELECT, MENU_ENUM_SUBLABEL_SCAN_DB_SELECT },
+      { MENU_ENUM_LABEL_SCAN_TARGET_PLAYLIST, MENU_ENUM_SUBLABEL_SCAN_TARGET_PLAYLIST },
+      { MENU_ENUM_LABEL_SCAN_OMIT_DB_REF, MENU_ENUM_SUBLABEL_SCAN_OMIT_DB_REF },
+      { MENU_ENUM_LABEL_NETPLAY_PUBLIC_ANNOUNCE, MENU_ENUM_SUBLABEL_NETPLAY_PUBLIC_ANNOUNCE },
+      { MENU_ENUM_LABEL_NETPLAY_USE_MITM_SERVER, MENU_ENUM_SUBLABEL_NETPLAY_USE_MITM_SERVER },
+      { MENU_ENUM_LABEL_NETPLAY_REFRESH_ROOMS, MENU_ENUM_SUBLABEL_NETPLAY_REFRESH_ROOMS },
+      { MENU_ENUM_LABEL_NETPLAY_REFRESH_LAN, MENU_ENUM_SUBLABEL_NETPLAY_REFRESH_LAN },
+      { MENU_ENUM_LABEL_ADD_CONTENT_LIST, MENU_ENUM_SUBLABEL_ADD_CONTENT_LIST },
+      { MENU_ENUM_LABEL_INFORMATION, MENU_ENUM_SUBLABEL_INFORMATION },
+      { MENU_ENUM_LABEL_USE_BUILTIN_PLAYER, MENU_ENUM_SUBLABEL_USE_BUILTIN_PLAYER },
+      { MENU_ENUM_LABEL_USE_BUILTIN_IMAGE_VIEWER, MENU_ENUM_SUBLABEL_USE_BUILTIN_IMAGE_VIEWER },
+      { MENU_ENUM_LABEL_LOAD_CONTENT_LIST, MENU_ENUM_SUBLABEL_LOAD_CONTENT_LIST },
+      { MENU_ENUM_LABEL_LOAD_CONTENT_SPECIAL, MENU_ENUM_SUBLABEL_LOAD_CONTENT_SPECIAL },
+      { MENU_ENUM_LABEL_FRAME_THROTTLE_SETTINGS, MENU_ENUM_SUBLABEL_FRAME_THROTTLE_SETTINGS },
+      { MENU_ENUM_LABEL_NETPLAY_ENABLE_HOST, MENU_ENUM_SUBLABEL_NETPLAY_ENABLE_HOST },
+      { MENU_ENUM_LABEL_NETPLAY_ENABLE_CLIENT, MENU_ENUM_SUBLABEL_NETPLAY_ENABLE_CLIENT },
+      { MENU_ENUM_LABEL_NETPLAY_DISCONNECT, MENU_ENUM_SUBLABEL_NETPLAY_DISCONNECT },
+      { MENU_ENUM_LABEL_NETPLAY_KICK, MENU_ENUM_SUBLABEL_NETPLAY_KICK },
+      { MENU_ENUM_LABEL_NETPLAY_BAN, MENU_ENUM_SUBLABEL_NETPLAY_BAN },
+      { MENU_ENUM_LABEL_MENU_TEXTURE_MIPMAPPING, MENU_ENUM_SUBLABEL_MENU_TEXTURE_MIPMAPPING },
+      { MENU_ENUM_LABEL_PAUSE_LIBRETRO, MENU_ENUM_SUBLABEL_PAUSE_LIBRETRO },
+      { MENU_ENUM_LABEL_MENU_SAVESTATE_RESUME, MENU_ENUM_SUBLABEL_MENU_SAVESTATE_RESUME },
+      { MENU_ENUM_LABEL_MENU_AUTO_INSERT_DISK, MENU_ENUM_SUBLABEL_MENU_AUTO_INSERT_DISK },
+      { MENU_ENUM_LABEL_MENU_INSERT_DISK_RESUME, MENU_ENUM_SUBLABEL_MENU_INSERT_DISK_RESUME },
+      { MENU_ENUM_LABEL_QUIT_ON_CLOSE_CONTENT, MENU_ENUM_SUBLABEL_QUIT_ON_CLOSE_CONTENT },
+      { MENU_ENUM_LABEL_MENU_SCREENSAVER_TIMEOUT, MENU_ENUM_SUBLABEL_MENU_SCREENSAVER_TIMEOUT },
+      { MENU_ENUM_LABEL_TIMEDATE_MODE, MENU_ENUM_SUBLABEL_TIMEDATE_MODE },
+      { MENU_ENUM_LABEL_TIMEDATE_12HOUR, MENU_ENUM_SUBLABEL_TIMEDATE_12HOUR },
+      { MENU_ENUM_LABEL_TIMEDATE_STYLE, MENU_ENUM_SUBLABEL_TIMEDATE_STYLE },
+      { MENU_ENUM_LABEL_TIMEDATE_DATE_SEPARATOR, MENU_ENUM_SUBLABEL_TIMEDATE_DATE_SEPARATOR },
+      { MENU_ENUM_LABEL_MENU_BACKDROP_BLUR, MENU_ENUM_SUBLABEL_MENU_BACKDROP_BLUR },
+      { MENU_ENUM_LABEL_SAVESTATE_LIST, MENU_ENUM_SUBLABEL_SAVESTATE_LIST },
+      { MENU_ENUM_LABEL_STATE_SLOT_RUN, MENU_ENUM_SUBLABEL_LOAD_STATE },
+      { MENU_ENUM_LABEL_SHADER_OPTIONS, MENU_ENUM_SUBLABEL_SHADER_OPTIONS },
+      { MENU_ENUM_LABEL_AUDIO_ENABLE, MENU_ENUM_SUBLABEL_AUDIO_ENABLE },
+      { MENU_ENUM_LABEL_AUDIO_ENABLE_MENU, MENU_ENUM_SUBLABEL_AUDIO_ENABLE_MENU },
+      { MENU_ENUM_LABEL_AUDIO_MAX_TIMING_SKEW, MENU_ENUM_SUBLABEL_AUDIO_MAX_TIMING_SKEW },
+      { MENU_ENUM_LABEL_AUDIO_DEVICE, MENU_ENUM_SUBLABEL_AUDIO_DEVICE },
+      { MENU_ENUM_LABEL_AUDIO_OUTPUT_RATE, MENU_ENUM_SUBLABEL_AUDIO_OUTPUT_RATE },
+      { MENU_ENUM_LABEL_AUDIO_DSP_PLUGIN, MENU_ENUM_SUBLABEL_AUDIO_DSP_PLUGIN },
+      { MENU_ENUM_LABEL_AUDIO_DSP_PLUGIN_REMOVE, MENU_ENUM_SUBLABEL_AUDIO_DSP_PLUGIN_REMOVE },
+      { MENU_ENUM_LABEL_AUDIO_MUTE, MENU_ENUM_SUBLABEL_AUDIO_MUTE },
+      { MENU_ENUM_LABEL_AUDIO_FASTFORWARD_MUTE, MENU_ENUM_SUBLABEL_AUDIO_FASTFORWARD_MUTE },
+      { MENU_ENUM_LABEL_AUDIO_FASTFORWARD_SPEEDUP, MENU_ENUM_SUBLABEL_AUDIO_FASTFORWARD_SPEEDUP },
+      { MENU_ENUM_LABEL_AUDIO_FASTFORWARD_CALLBACK, MENU_ENUM_SUBLABEL_AUDIO_FASTFORWARD_CALLBACK },
+      { MENU_ENUM_LABEL_AUDIO_REWIND_MUTE, MENU_ENUM_SUBLABEL_AUDIO_REWIND_MUTE },
+      { MENU_ENUM_LABEL_AUDIO_SYNC, MENU_ENUM_SUBLABEL_AUDIO_SYNC },
+      { MENU_ENUM_LABEL_AUDIO_THREADED_PIPELINE, MENU_ENUM_SUBLABEL_AUDIO_THREADED_PIPELINE },
+      { MENU_ENUM_LABEL_AUDIO_PIPELINE_FILL_CAP, MENU_ENUM_SUBLABEL_AUDIO_PIPELINE_FILL_CAP },
+      { MENU_ENUM_LABEL_AUDIO_TIME_STRETCH, MENU_ENUM_SUBLABEL_AUDIO_TIME_STRETCH },
+      { MENU_ENUM_LABEL_AUDIO_TIME_STRETCH_LOWPASS, MENU_ENUM_SUBLABEL_AUDIO_TIME_STRETCH_LOWPASS },
+      { MENU_ENUM_LABEL_AUDIO_THREAD_PRIORITY, MENU_ENUM_SUBLABEL_AUDIO_THREAD_PRIORITY },
+      { MENU_ENUM_LABEL_AUDIO_SINK_RATE_ESTIMATION, MENU_ENUM_SUBLABEL_AUDIO_SINK_RATE_ESTIMATION },
+      { MENU_ENUM_LABEL_AUDIO_VOLUME, MENU_ENUM_SUBLABEL_AUDIO_VOLUME },
+      { MENU_ENUM_LABEL_AUDIO_RATE_CONTROL_DELTA, MENU_ENUM_SUBLABEL_AUDIO_RATE_CONTROL_DELTA },
+      { MENU_ENUM_LABEL_AUDIO_LATENCY, MENU_ENUM_SUBLABEL_AUDIO_LATENCY },
+      { MENU_ENUM_LABEL_AUDIO_LATENCY_FLOOR, MENU_ENUM_SUBLABEL_AUDIO_LATENCY_FLOOR },
+      { MENU_ENUM_LABEL_AUDIO_RESAMPLER_QUALITY, MENU_ENUM_SUBLABEL_AUDIO_RESAMPLER_QUALITY },
+      { MENU_ENUM_LABEL_AUDIO_FASTPATH_S16, MENU_ENUM_SUBLABEL_AUDIO_FASTPATH_S16 },
+      { MENU_ENUM_LABEL_AUDIO_RESAMPLER_HQ_OVERSAMPLING, MENU_ENUM_SUBLABEL_AUDIO_RESAMPLER_HQ_OVERSAMPLING },
+      { MENU_ENUM_LABEL_AUDIO_FORMAT_NEGOTIATION, MENU_ENUM_SUBLABEL_AUDIO_FORMAT_NEGOTIATION },
+      { MENU_ENUM_LABEL_AUDIO_OUTPUT_LAYOUT, MENU_ENUM_SUBLABEL_AUDIO_OUTPUT_LAYOUT },
+      { MENU_ENUM_LABEL_AUDIO_HEADPHONE_VIRTUAL_SURROUND, MENU_ENUM_SUBLABEL_AUDIO_HEADPHONE_VIRTUAL_SURROUND },
+      { MENU_ENUM_LABEL_AUDIO_WASAPI_EXCLUSIVE_MODE, MENU_ENUM_SUBLABEL_AUDIO_WASAPI_EXCLUSIVE_MODE },
+      { MENU_ENUM_LABEL_AUDIO_WASAPI_SH_BUFFER_LENGTH, MENU_ENUM_SUBLABEL_AUDIO_WASAPI_SH_BUFFER_LENGTH },
+      { MENU_ENUM_LABEL_AUDIO_WASAPI_MMCSS, MENU_ENUM_SUBLABEL_AUDIO_WASAPI_MMCSS },
+      { MENU_ENUM_LABEL_SAVE_STATE, MENU_ENUM_SUBLABEL_SAVE_STATE },
+      { MENU_ENUM_LABEL_LOAD_STATE, MENU_ENUM_SUBLABEL_LOAD_STATE },
+      { MENU_ENUM_LABEL_UNDO_LOAD_STATE, MENU_ENUM_SUBLABEL_UNDO_LOAD_STATE },
+      { MENU_ENUM_LABEL_UNDO_SAVE_STATE, MENU_ENUM_SUBLABEL_UNDO_SAVE_STATE },
+      { MENU_ENUM_LABEL_PLAY_REPLAY, MENU_ENUM_SUBLABEL_PLAY_REPLAY },
+      { MENU_ENUM_LABEL_RECORD_REPLAY, MENU_ENUM_SUBLABEL_RECORD_REPLAY },
+      { MENU_ENUM_LABEL_HALT_REPLAY, MENU_ENUM_SUBLABEL_HALT_REPLAY },
+      { MENU_ENUM_LABEL_FPS_SHOW, MENU_ENUM_SUBLABEL_FPS_SHOW },
+      { MENU_ENUM_LABEL_FPS_UPDATE_INTERVAL, MENU_ENUM_SUBLABEL_FPS_UPDATE_INTERVAL },
+      { MENU_ENUM_LABEL_MEMORY_SHOW, MENU_ENUM_SUBLABEL_MEMORY_SHOW },
+      { MENU_ENUM_LABEL_MEMORY_UPDATE_INTERVAL, MENU_ENUM_SUBLABEL_MEMORY_UPDATE_INTERVAL },
+      { MENU_ENUM_LABEL_TIME_SHOW, MENU_ENUM_SUBLABEL_TIME_SHOW },
+      { MENU_ENUM_LABEL_STATISTICS_SHOW, MENU_ENUM_SUBLABEL_STATISTICS_SHOW },
+      { MENU_ENUM_LABEL_STATISTICS_HIDE_IN_MENU, MENU_ENUM_SUBLABEL_STATISTICS_HIDE_IN_MENU },
+      { MENU_ENUM_LABEL_FRAMECOUNT_SHOW, MENU_ENUM_SUBLABEL_FRAMECOUNT_SHOW },
+      { MENU_ENUM_LABEL_NETPLAY_PING_SHOW, MENU_ENUM_SUBLABEL_NETPLAY_PING_SHOW },
+      { MENU_ENUM_LABEL_MENU_SHOW_LOAD_CONTENT_ANIMATION, MENU_ENUM_SUBLABEL_MENU_SHOW_LOAD_CONTENT_ANIMATION },
+      { MENU_ENUM_LABEL_NOTIFICATION_SHOW_AUTOCONFIG, MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_AUTOCONFIG },
+      { MENU_ENUM_LABEL_NOTIFICATION_SHOW_AUTOCONFIG_FAILS, MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_AUTOCONFIG_FAILS },
+#ifdef HAVE_CORE_SIGNING_TEST_KEY
+      { MENU_ENUM_LABEL_NOTIFICATION_SHOW_CORE_SIGNING_TEST_KEY, MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_CORE_SIGNING_TEST_KEY },
+#endif
+      { MENU_ENUM_LABEL_NOTIFICATION_SHOW_REMAP_LOAD, MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_REMAP_LOAD },
+      { MENU_ENUM_LABEL_NOTIFICATION_SHOW_CONFIG_OVERRIDE_LOAD, MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_CONFIG_OVERRIDE_LOAD },
+      { MENU_ENUM_LABEL_NOTIFICATION_SHOW_SET_INITIAL_DISK, MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_SET_INITIAL_DISK },
+      { MENU_ENUM_LABEL_NOTIFICATION_SHOW_DISK_CONTROL, MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_DISK_CONTROL },
+      { MENU_ENUM_LABEL_NOTIFICATION_SHOW_SAVE_STATE, MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_SAVE_STATE },
+      { MENU_ENUM_LABEL_NOTIFICATION_SHOW_FAST_FORWARD, MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_FAST_FORWARD },
+      { MENU_ENUM_LABEL_NOTIFICATION_SHOW_REFRESH_RATE, MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_REFRESH_RATE },
+      { MENU_ENUM_LABEL_NOTIFICATION_SHOW_WHEN_MENU_IS_ALIVE, MENU_ENUM_SUBLABEL_NOTIFICATION_SHOW_WHEN_MENU_IS_ALIVE },
+      { MENU_ENUM_LABEL_BLOCK_SRAM_OVERWRITE, MENU_ENUM_SUBLABEL_BLOCK_SRAM_OVERWRITE },
+      { MENU_ENUM_LABEL_GAME_SPECIFIC_OPTIONS, MENU_ENUM_SUBLABEL_GAME_SPECIFIC_OPTIONS },
+      { MENU_ENUM_LABEL_CORE_OPTION_OVERRIDE_LIST, MENU_ENUM_SUBLABEL_CORE_OPTION_OVERRIDE_LIST },
+      { MENU_ENUM_LABEL_GAME_SPECIFIC_CORE_OPTIONS_CREATE, MENU_ENUM_SUBLABEL_GAME_SPECIFIC_CORE_OPTIONS_CREATE },
+      { MENU_ENUM_LABEL_GAME_SPECIFIC_CORE_OPTIONS_REMOVE, MENU_ENUM_SUBLABEL_GAME_SPECIFIC_CORE_OPTIONS_REMOVE },
+      { MENU_ENUM_LABEL_FOLDER_SPECIFIC_CORE_OPTIONS_CREATE, MENU_ENUM_SUBLABEL_FOLDER_SPECIFIC_CORE_OPTIONS_CREATE },
+      { MENU_ENUM_LABEL_FOLDER_SPECIFIC_CORE_OPTIONS_REMOVE, MENU_ENUM_SUBLABEL_FOLDER_SPECIFIC_CORE_OPTIONS_REMOVE },
+      { MENU_ENUM_LABEL_CORE_OPTION_OVERRIDE_INFO, MENU_ENUM_SUBLABEL_CORE_OPTION_OVERRIDE_INFO },
+      { MENU_ENUM_LABEL_CORE_OPTIONS_RESET, MENU_ENUM_SUBLABEL_CORE_OPTIONS_RESET },
+      { MENU_ENUM_LABEL_CORE_OPTIONS_FLUSH, MENU_ENUM_SUBLABEL_CORE_OPTIONS_FLUSH },
+      { MENU_ENUM_LABEL_AUTO_OVERRIDES_ENABLE, MENU_ENUM_SUBLABEL_AUTO_OVERRIDES_ENABLE },
+      { MENU_ENUM_LABEL_AUTO_REMAPS_ENABLE, MENU_ENUM_SUBLABEL_AUTO_REMAPS_ENABLE },
+      { MENU_ENUM_LABEL_INITIAL_DISK_CHANGE_ENABLE, MENU_ENUM_SUBLABEL_INITIAL_DISK_CHANGE_ENABLE },
+      { MENU_ENUM_LABEL_GLOBAL_CORE_OPTIONS, MENU_ENUM_SUBLABEL_GLOBAL_CORE_OPTIONS },
+      { MENU_ENUM_LABEL_RGUI_SHOW_START_SCREEN, MENU_ENUM_SUBLABEL_RGUI_SHOW_START_SCREEN },
+      { MENU_ENUM_LABEL_REWIND_BUFFER_SIZE, MENU_ENUM_SUBLABEL_REWIND_BUFFER_SIZE },
+      { MENU_ENUM_LABEL_REWIND_BUFFER_SIZE_STEP, MENU_ENUM_SUBLABEL_REWIND_BUFFER_SIZE_STEP },
+      { MENU_ENUM_LABEL_SCREEN_RESOLUTION, MENU_ENUM_SUBLABEL_SCREEN_RESOLUTION },
+      { MENU_ENUM_LABEL_SAVESTATE_AUTO_INDEX, MENU_ENUM_SUBLABEL_SAVESTATE_AUTO_INDEX },
+      { MENU_ENUM_LABEL_SAVESTATE_MAX_KEEP, MENU_ENUM_SUBLABEL_SAVESTATE_MAX_KEEP },
+      { MENU_ENUM_LABEL_REPLAY_AUTO_INDEX, MENU_ENUM_SUBLABEL_REPLAY_AUTO_INDEX },
+      { MENU_ENUM_LABEL_REPLAY_MAX_KEEP, MENU_ENUM_SUBLABEL_REPLAY_MAX_KEEP },
+      { MENU_ENUM_LABEL_SAVESTATE_AUTO_SAVE, MENU_ENUM_SUBLABEL_SAVESTATE_AUTO_SAVE },
+      { MENU_ENUM_LABEL_SAVESTATE_AUTO_LOAD, MENU_ENUM_SUBLABEL_SAVESTATE_AUTO_LOAD },
+      { MENU_ENUM_LABEL_SAVESTATE_THUMBNAIL_ENABLE, MENU_ENUM_SUBLABEL_SAVESTATE_THUMBNAIL_ENABLE },
+      { MENU_ENUM_LABEL_SAVE_FILE_COMPRESSION, MENU_ENUM_SUBLABEL_SAVE_FILE_COMPRESSION },
+      { MENU_ENUM_LABEL_SAVESTATE_FILE_COMPRESSION, MENU_ENUM_SUBLABEL_SAVESTATE_FILE_COMPRESSION },
+      { MENU_ENUM_LABEL_SAVE_COMPRESSION_CODEC, MENU_ENUM_SUBLABEL_SAVE_COMPRESSION_CODEC },
+      { MENU_ENUM_LABEL_SUSPEND_SCREENSAVER_ENABLE, MENU_ENUM_SUBLABEL_SUSPEND_SCREENSAVER_ENABLE },
+      { MENU_ENUM_LABEL_LOG_VERBOSITY, MENU_ENUM_SUBLABEL_LOG_VERBOSITY },
+      { MENU_ENUM_LABEL_NETPLAY_START_AS_SPECTATOR, MENU_ENUM_SUBLABEL_NETPLAY_START_AS_SPECTATOR },
+      { MENU_ENUM_LABEL_NETPLAY_FADE_CHAT, MENU_ENUM_SUBLABEL_NETPLAY_FADE_CHAT },
+      { MENU_ENUM_LABEL_NETPLAY_CHAT_COLOR_NAME, MENU_ENUM_SUBLABEL_NETPLAY_CHAT_COLOR_NAME },
+      { MENU_ENUM_LABEL_NETPLAY_CHAT_COLOR_MSG, MENU_ENUM_SUBLABEL_NETPLAY_CHAT_COLOR_MSG },
+      { MENU_ENUM_LABEL_NETPLAY_ALLOW_PAUSING, MENU_ENUM_SUBLABEL_NETPLAY_ALLOW_PAUSING },
+      { MENU_ENUM_LABEL_NETPLAY_ANALOG_JOYPADS, MENU_ENUM_SUBLABEL_NETPLAY_ANALOG_JOYPADS },
+      { MENU_ENUM_LABEL_NETPLAY_LOCKSTEP, MENU_ENUM_SUBLABEL_NETPLAY_LOCKSTEP },
+      { MENU_ENUM_LABEL_NETPLAY_ALLOW_SLAVES, MENU_ENUM_SUBLABEL_NETPLAY_ALLOW_SLAVES },
+      { MENU_ENUM_LABEL_NETPLAY_REQUIRE_SLAVES, MENU_ENUM_SUBLABEL_NETPLAY_REQUIRE_SLAVES },
+      { MENU_ENUM_LABEL_NETPLAY_CHECK_FRAMES, MENU_ENUM_SUBLABEL_NETPLAY_CHECK_FRAMES },
+      { MENU_ENUM_LABEL_NETPLAY_INPUT_LATENCY_FRAMES_MIN, MENU_ENUM_SUBLABEL_NETPLAY_INPUT_LATENCY_FRAMES_MIN },
+      { MENU_ENUM_LABEL_NETPLAY_INPUT_LATENCY_FRAMES_RANGE, MENU_ENUM_SUBLABEL_NETPLAY_INPUT_LATENCY_FRAMES_RANGE },
+      { MENU_ENUM_LABEL_NETPLAY_TCP_UDP_PORT, MENU_ENUM_SUBLABEL_NETPLAY_TCP_UDP_PORT },
+      { MENU_ENUM_LABEL_NETPLAY_MAX_CONNECTIONS, MENU_ENUM_SUBLABEL_NETPLAY_MAX_CONNECTIONS },
+      { MENU_ENUM_LABEL_NETPLAY_MAX_PING, MENU_ENUM_SUBLABEL_NETPLAY_MAX_PING },
+      { MENU_ENUM_LABEL_NETPLAY_NAT_TRAVERSAL, MENU_ENUM_SUBLABEL_NETPLAY_NAT_TRAVERSAL },
+      { MENU_ENUM_LABEL_NETPLAY_SHARE_DIGITAL, MENU_ENUM_SUBLABEL_NETPLAY_SHARE_DIGITAL },
+      { MENU_ENUM_LABEL_NETPLAY_SHARE_ANALOG, MENU_ENUM_SUBLABEL_NETPLAY_SHARE_ANALOG },
+#if defined(HAVE_NETWORKING) && defined(HAVE_SSL)
+      { MENU_ENUM_LABEL_TLS_VERIFY_MODE, MENU_ENUM_SUBLABEL_TLS_VERIFY_MODE },
+#endif
+#ifdef HAVE_NETWORKING
+      { MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICES, MENU_ENUM_SUBLABEL_NETPLAY_REQUEST_DEVICES },
+      { MENU_ENUM_LABEL_NETWORK_REMOTE_USERS, MENU_ENUM_SUBLABEL_NETWORK_REMOTE_USERS },
+#endif
+      { MENU_ENUM_LABEL_SORT_SAVEFILES_ENABLE, MENU_ENUM_SUBLABEL_SORT_SAVEFILES_ENABLE },
+      { MENU_ENUM_LABEL_SORT_SAVESTATES_ENABLE, MENU_ENUM_SUBLABEL_SORT_SAVESTATES_ENABLE },
+      { MENU_ENUM_LABEL_SORT_SAVEFILES_BY_CONTENT_ENABLE, MENU_ENUM_SUBLABEL_SORT_SAVEFILES_BY_CONTENT_ENABLE },
+      { MENU_ENUM_LABEL_SORT_SAVESTATES_BY_CONTENT_ENABLE, MENU_ENUM_SUBLABEL_SORT_SAVESTATES_BY_CONTENT_ENABLE },
+      { MENU_ENUM_LABEL_SAVEFILES_IN_CONTENT_DIR_ENABLE, MENU_ENUM_SUBLABEL_SAVEFILES_IN_CONTENT_DIR_ENABLE },
+      { MENU_ENUM_LABEL_SAVESTATES_IN_CONTENT_DIR_ENABLE, MENU_ENUM_SUBLABEL_SAVESTATES_IN_CONTENT_DIR_ENABLE },
+      { MENU_ENUM_LABEL_SYSTEMFILES_IN_CONTENT_DIR_ENABLE, MENU_ENUM_SUBLABEL_SYSTEMFILES_IN_CONTENT_DIR_ENABLE },
+      { MENU_ENUM_LABEL_SCREENSHOTS_IN_CONTENT_DIR_ENABLE, MENU_ENUM_SUBLABEL_SCREENSHOTS_IN_CONTENT_DIR_ENABLE },
+      { MENU_ENUM_LABEL_SORT_SCREENSHOTS_BY_CONTENT_ENABLE, MENU_ENUM_SUBLABEL_SORT_SCREENSHOTS_BY_CONTENT_ENABLE },
+      { MENU_ENUM_LABEL_NETPLAY_PASSWORD, MENU_ENUM_SUBLABEL_NETPLAY_PASSWORD },
+      { MENU_ENUM_LABEL_NETPLAY_SPECTATE_PASSWORD, MENU_ENUM_SUBLABEL_NETPLAY_SPECTATE_PASSWORD },
+      { MENU_ENUM_LABEL_PERFCNT_ENABLE, MENU_ENUM_SUBLABEL_PERFCNT_ENABLE },
+      { MENU_ENUM_LABEL_OVERLAY_SCALE_LANDSCAPE, MENU_ENUM_SUBLABEL_OVERLAY_SCALE_LANDSCAPE },
+      { MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_LANDSCAPE, MENU_ENUM_SUBLABEL_OVERLAY_ASPECT_ADJUST_LANDSCAPE },
+      { MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_LANDSCAPE, MENU_ENUM_SUBLABEL_OVERLAY_X_SEPARATION_LANDSCAPE },
+      { MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_LANDSCAPE, MENU_ENUM_SUBLABEL_OVERLAY_Y_SEPARATION_LANDSCAPE },
+      { MENU_ENUM_LABEL_OVERLAY_X_OFFSET_LANDSCAPE, MENU_ENUM_SUBLABEL_OVERLAY_X_OFFSET_LANDSCAPE },
+      { MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_LANDSCAPE, MENU_ENUM_SUBLABEL_OVERLAY_Y_OFFSET_LANDSCAPE },
+      { MENU_ENUM_LABEL_OVERLAY_SCALE_PORTRAIT, MENU_ENUM_SUBLABEL_OVERLAY_SCALE_PORTRAIT },
+      { MENU_ENUM_LABEL_OVERLAY_ASPECT_ADJUST_PORTRAIT, MENU_ENUM_SUBLABEL_OVERLAY_ASPECT_ADJUST_PORTRAIT },
+      { MENU_ENUM_LABEL_OVERLAY_X_SEPARATION_PORTRAIT, MENU_ENUM_SUBLABEL_OVERLAY_X_SEPARATION_PORTRAIT },
+      { MENU_ENUM_LABEL_OVERLAY_Y_SEPARATION_PORTRAIT, MENU_ENUM_SUBLABEL_OVERLAY_Y_SEPARATION_PORTRAIT },
+      { MENU_ENUM_LABEL_OVERLAY_X_OFFSET_PORTRAIT, MENU_ENUM_SUBLABEL_OVERLAY_X_OFFSET_PORTRAIT },
+      { MENU_ENUM_LABEL_OVERLAY_Y_OFFSET_PORTRAIT, MENU_ENUM_SUBLABEL_OVERLAY_Y_OFFSET_PORTRAIT },
+      { MENU_ENUM_LABEL_INPUT_OVERLAY_POINTER_ENABLE, MENU_ENUM_SUBLABEL_INPUT_OVERLAY_POINTER_ENABLE },
+      { MENU_ENUM_LABEL_OVERLAY_PRESET, MENU_ENUM_SUBLABEL_OVERLAY_PRESET },
+      { MENU_ENUM_LABEL_OSK_OVERLAY_PRESET, MENU_ENUM_SUBLABEL_OSK_OVERLAY_PRESET },
+      { MENU_ENUM_LABEL_OVERLAY_OPACITY, MENU_ENUM_SUBLABEL_OVERLAY_OPACITY },
+      { MENU_ENUM_LABEL_OSK_OVERLAY_OPACITY, MENU_ENUM_SUBLABEL_OSK_OVERLAY_OPACITY },
+      { MENU_ENUM_LABEL_FASTFORWARD_RATIO, MENU_ENUM_SUBLABEL_FASTFORWARD_RATIO },
+      { MENU_ENUM_LABEL_FASTFORWARD_FRAMESKIP, MENU_ENUM_SUBLABEL_FASTFORWARD_FRAMESKIP },
+      { MENU_ENUM_LABEL_VRR_RUNLOOP_ENABLE, MENU_ENUM_SUBLABEL_VRR_RUNLOOP_ENABLE },
+      { MENU_ENUM_LABEL_REWIND_ENABLE, MENU_ENUM_SUBLABEL_REWIND_ENABLE },
+      { MENU_ENUM_LABEL_REWIND_GRANULARITY, MENU_ENUM_SUBLABEL_REWIND_GRANULARITY },
+      { MENU_ENUM_LABEL_FRONTEND_LOG_LEVEL, MENU_ENUM_SUBLABEL_FRONTEND_LOG_LEVEL },
+      { MENU_ENUM_LABEL_LIBRETRO_LOG_LEVEL, MENU_ENUM_SUBLABEL_LIBRETRO_LOG_LEVEL },
+      { MENU_ENUM_LABEL_LOG_TO_FILE, MENU_ENUM_SUBLABEL_LOG_TO_FILE },
+      { MENU_ENUM_LABEL_LOG_TO_FILE_TIMESTAMP, MENU_ENUM_SUBLABEL_LOG_TO_FILE_TIMESTAMP },
+      { MENU_ENUM_LABEL_AUTOSAVE_INTERVAL, MENU_ENUM_SUBLABEL_AUTOSAVE_INTERVAL },
+      { MENU_ENUM_LABEL_SAVESTATE_AUTOMATIC_INTERVAL, MENU_ENUM_SUBLABEL_SAVESTATE_AUTOMATIC_INTERVAL },
+      { MENU_ENUM_LABEL_REPLAY_CHECKPOINT_INTERVAL, MENU_ENUM_SUBLABEL_REPLAY_CHECKPOINT_INTERVAL },
+      { MENU_ENUM_LABEL_REPLAY_CHECKPOINT_DESERIALIZE, MENU_ENUM_SUBLABEL_REPLAY_CHECKPOINT_DESERIALIZE },
+      { MENU_ENUM_LABEL_CONFIG_SAVE_ON_EXIT, MENU_ENUM_SUBLABEL_CONFIG_SAVE_ON_EXIT },
+      { MENU_ENUM_LABEL_CONFIG_SAVE_MINIMAL, MENU_ENUM_SUBLABEL_CONFIG_SAVE_MINIMAL },
+      { MENU_ENUM_LABEL_REMAP_SAVE_ON_EXIT, MENU_ENUM_SUBLABEL_REMAP_SAVE_ON_EXIT },
+      { MENU_ENUM_LABEL_SHOW_HIDDEN_FILES, MENU_ENUM_SUBLABEL_SHOW_HIDDEN_FILES },
+      { MENU_ENUM_LABEL_AUDIO_DRIVER, MENU_ENUM_SUBLABEL_AUDIO_DRIVER },
+      { MENU_ENUM_LABEL_JOYPAD_DRIVER, MENU_ENUM_SUBLABEL_JOYPAD_DRIVER },
+      { MENU_ENUM_LABEL_MENU_DRIVER, MENU_ENUM_SUBLABEL_MENU_DRIVER },
+      { MENU_ENUM_LABEL_LOCATION_DRIVER, MENU_ENUM_SUBLABEL_LOCATION_DRIVER },
+      { MENU_ENUM_LABEL_CAMERA_DRIVER, MENU_ENUM_SUBLABEL_CAMERA_DRIVER },
+      { MENU_ENUM_LABEL_WIFI_DRIVER, MENU_ENUM_SUBLABEL_WIFI_DRIVER },
+      { MENU_ENUM_LABEL_AUDIO_RESAMPLER_DRIVER, MENU_ENUM_SUBLABEL_AUDIO_RESAMPLER_DRIVER },
+      { MENU_ENUM_LABEL_RECORD_DRIVER, MENU_ENUM_SUBLABEL_RECORD_DRIVER },
+      { MENU_ENUM_LABEL_VIDEO_DRIVER, MENU_ENUM_SUBLABEL_VIDEO_DRIVER },
+      { MENU_ENUM_LABEL_INPUT_DRIVER, MENU_ENUM_SUBLABEL_INPUT_DRIVER },
+      { MENU_ENUM_LABEL_MIDI_DRIVER, MENU_ENUM_SUBLABEL_MIDI_DRIVER },
+      { MENU_ENUM_LABEL_SAVEFILE_DIRECTORY, MENU_ENUM_SUBLABEL_SAVEFILE_DIRECTORY },
+      { MENU_ENUM_LABEL_SAVESTATE_DIRECTORY, MENU_ENUM_SUBLABEL_SAVESTATE_DIRECTORY },
+      { MENU_ENUM_LABEL_SLOWMOTION_RATIO, MENU_ENUM_SUBLABEL_SLOWMOTION_RATIO },
+      { MENU_ENUM_LABEL_RUN_AHEAD_UNSUPPORTED, MENU_ENUM_SUBLABEL_RUN_AHEAD_UNSUPPORTED },
+      { MENU_ENUM_LABEL_RUN_AHEAD_HIDE_WARNINGS, MENU_ENUM_SUBLABEL_RUN_AHEAD_HIDE_WARNINGS },
+      { MENU_ENUM_LABEL_RUN_AHEAD_FRAMES, MENU_ENUM_SUBLABEL_RUN_AHEAD_FRAMES },
+      { MENU_ENUM_LABEL_PREEMPT_FRAMES, MENU_ENUM_SUBLABEL_PREEMPT_FRAMES },
+      { MENU_ENUM_LABEL_INPUT_BLOCK_TIMEOUT, MENU_ENUM_SUBLABEL_INPUT_BLOCK_TIMEOUT },
+      { MENU_ENUM_LABEL_CAMERA_ALLOW, MENU_ENUM_SUBLABEL_CAMERA_ALLOW },
+      { MENU_ENUM_LABEL_CAMERA_DEVICE, MENU_ENUM_SUBLABEL_CAMERA_DEVICE },
+      { MENU_ENUM_LABEL_CAMERA_PIP, MENU_ENUM_SUBLABEL_CAMERA_PIP },
+      { MENU_ENUM_LABEL_CAMERA_PIP_CORNER, MENU_ENUM_SUBLABEL_CAMERA_PIP_CORNER },
+      { MENU_ENUM_LABEL_CAMERA_PIP_SIZE, MENU_ENUM_SUBLABEL_CAMERA_PIP_SIZE },
+      { MENU_ENUM_LABEL_DISCORD_ALLOW, MENU_ENUM_SUBLABEL_DISCORD_ALLOW },
+      { MENU_ENUM_LABEL_LOCATION_ALLOW, MENU_ENUM_SUBLABEL_LOCATION_ALLOW },
+      { MENU_ENUM_LABEL_RDB_ENTRY_DETAIL, MENU_ENUM_SUBLABEL_RDB_ENTRY_DETAIL },
+      { MENU_ENUM_LABEL_PLAYLISTS_TAB, MENU_ENUM_SUBLABEL_PLAYLISTS_TAB },
+      { MENU_ENUM_LABEL_INPUT_SETTINGS, MENU_ENUM_SUBLABEL_INPUT_SETTINGS },
+      { MENU_ENUM_LABEL_ACCESSIBILITY_ENABLED, MENU_ENUM_SUBLABEL_ACCESSIBILITY_ENABLED },
+      { MENU_ENUM_LABEL_ACCESSIBILITY_NARRATOR_SPEECH_SPEED, MENU_ENUM_SUBLABEL_ACCESSIBILITY_NARRATOR_SPEECH_SPEED },
+      { MENU_ENUM_LABEL_AI_SERVICE_MODE, MENU_ENUM_SUBLABEL_AI_SERVICE_MODE },
+      { MENU_ENUM_LABEL_AI_SERVICE_BACKEND, MENU_ENUM_SUBLABEL_AI_SERVICE_BACKEND },
+      { MENU_ENUM_LABEL_AI_SERVICE_URL, MENU_ENUM_SUBLABEL_AI_SERVICE_URL },
+      { MENU_ENUM_LABEL_AI_SERVICE_ENABLE, MENU_ENUM_SUBLABEL_AI_SERVICE_ENABLE },
+      { MENU_ENUM_LABEL_AI_SERVICE_PAUSE, MENU_ENUM_SUBLABEL_AI_SERVICE_PAUSE },
+      { MENU_ENUM_LABEL_AI_SERVICE_SOURCE_LANG, MENU_ENUM_SUBLABEL_AI_SERVICE_SOURCE_LANG },
+      { MENU_ENUM_LABEL_AI_SERVICE_TARGET_LANG, MENU_ENUM_SUBLABEL_AI_SERVICE_TARGET_LANG },
+      { MENU_ENUM_LABEL_NETWORK_CMD_ENABLE, MENU_ENUM_SUBLABEL_NETWORK_CMD_ENABLE },
+#ifdef HAVE_MCP
+      { MENU_ENUM_LABEL_MCP_SERVER_ENABLE, MENU_ENUM_SUBLABEL_MCP_SERVER_ENABLE },
+      { MENU_ENUM_LABEL_MCP_SERVER_PORT, MENU_ENUM_SUBLABEL_MCP_SERVER_PORT },
+      { MENU_ENUM_LABEL_MCP_SERVER_TOKEN, MENU_ENUM_SUBLABEL_MCP_SERVER_TOKEN },
+#endif
+      { MENU_ENUM_LABEL_STDIN_CMD_ENABLE, MENU_ENUM_SUBLABEL_STDIN_CMD_ENABLE },
+      { MENU_ENUM_LABEL_NETWORK_REMOTE_ENABLE, MENU_ENUM_SUBLABEL_NETWORK_REMOTE_ENABLE },
+      { MENU_ENUM_LABEL_NETWORK_REMOTE_FIRST_SENDER, MENU_ENUM_SUBLABEL_NETWORK_REMOTE_FIRST_SENDER },
+      { MENU_ENUM_LABEL_NETWORK_ON_DEMAND_THUMBNAILS, MENU_ENUM_SUBLABEL_NETWORK_ON_DEMAND_THUMBNAILS },
+      { MENU_ENUM_LABEL_DUMMY_ON_CORE_SHUTDOWN, MENU_ENUM_SUBLABEL_DUMMY_ON_CORE_SHUTDOWN },
+      { MENU_ENUM_LABEL_CORE_INFO_SAVESTATE_BYPASS, MENU_ENUM_SUBLABEL_CORE_INFO_SAVESTATE_BYPASS },
+      { MENU_ENUM_LABEL_CORE_OPTION_CATEGORY_ENABLE, MENU_ENUM_SUBLABEL_CORE_OPTION_CATEGORY_ENABLE },
+      { MENU_ENUM_LABEL_CORE_INFO_CACHE_ENABLE, MENU_ENUM_SUBLABEL_CORE_INFO_CACHE_ENABLE },
+      { MENU_ENUM_LABEL_CORE_FIRMWARE_NOTIFICATION_ENABLE, MENU_ENUM_SUBLABEL_CORE_FIRMWARE_NOTIFICATION_ENABLE },
+      { MENU_ENUM_LABEL_CORE_UPDATER_LIST, MENU_ENUM_SUBLABEL_DOWNLOAD_CORE },
+      { MENU_ENUM_LABEL_CORE_MANAGER_LIST, MENU_ENUM_SUBLABEL_CORE_MANAGER_LIST },
+      { MENU_ENUM_LABEL_CORE_UPDATER_AUTO_EXTRACT_ARCHIVE, MENU_ENUM_SUBLABEL_CORE_UPDATER_AUTO_EXTRACT_ARCHIVE },
+      { MENU_ENUM_LABEL_CORE_UPDATER_SHOW_EXPERIMENTAL_CORES, MENU_ENUM_SUBLABEL_CORE_UPDATER_SHOW_EXPERIMENTAL_CORES },
+      { MENU_ENUM_LABEL_CORE_UPDATER_AUTO_BACKUP, MENU_ENUM_SUBLABEL_CORE_UPDATER_AUTO_BACKUP },
+      { MENU_ENUM_LABEL_CORE_UPDATER_AUTO_BACKUP_COMPRESS, MENU_ENUM_SUBLABEL_CORE_UPDATER_AUTO_BACKUP_COMPRESS },
+      { MENU_ENUM_LABEL_CORE_UPDATER_AUTO_BACKUP_HISTORY_SIZE, MENU_ENUM_SUBLABEL_CORE_UPDATER_AUTO_BACKUP_HISTORY_SIZE },
+      { MENU_ENUM_LABEL_CORE_UPDATER_BUILDBOT_URL, MENU_ENUM_SUBLABEL_CORE_UPDATER_BUILDBOT_URL },
+      { MENU_ENUM_LABEL_BUILDBOT_ASSETS_URL, MENU_ENUM_SUBLABEL_BUILDBOT_ASSETS_URL },
+      { MENU_ENUM_LABEL_CLOSE_CONTENT, MENU_ENUM_SUBLABEL_CLOSE_CONTENT },
+      { MENU_ENUM_LABEL_RESTART_RETROARCH, MENU_ENUM_SUBLABEL_RESTART_RETROARCH },
+      { MENU_ENUM_LABEL_DISK_IMAGE_APPEND, MENU_ENUM_SUBLABEL_DISK_IMAGE_APPEND },
+      { MENU_ENUM_LABEL_CORE_LIST, MENU_ENUM_SUBLABEL_CORE_LIST },
+      { MENU_ENUM_LABEL_CORE_LIST_UNLOAD, MENU_ENUM_SUBLABEL_CORE_LIST_UNLOAD },
+      { MENU_ENUM_LABEL_SIDELOAD_CORE_LIST, MENU_ENUM_SUBLABEL_SIDELOAD_CORE_LIST },
+      { MENU_ENUM_LABEL_NETPLAY, MENU_ENUM_SUBLABEL_NETPLAY },
+      { MENU_ENUM_LABEL_ONLINE_UPDATER, MENU_ENUM_SUBLABEL_ONLINE_UPDATER },
+      { MENU_ENUM_LABEL_SETTINGS, MENU_ENUM_SUBLABEL_SETTINGS },
+      { MENU_ENUM_LABEL_INFORMATION_LIST, MENU_ENUM_SUBLABEL_INFORMATION_LIST_LIST },
+      { MENU_ENUM_LABEL_LOAD_DISC, MENU_ENUM_SUBLABEL_LOAD_DISC },
+      { MENU_ENUM_LABEL_DUMP_DISC, MENU_ENUM_SUBLABEL_DUMP_DISC },
+      { MENU_ENUM_LABEL_NETWORK_INFORMATION, MENU_ENUM_SUBLABEL_NETWORK_INFORMATION },
+      { MENU_ENUM_LABEL_SYSTEM_INFORMATION, MENU_ENUM_SUBLABEL_SYSTEM_INFORMATION },
+      { MENU_ENUM_LABEL_DISPLAY_INFORMATION, MENU_ENUM_SUBLABEL_DISPLAY_INFORMATION },
+      { MENU_ENUM_LABEL_DISPLAY_EDID_INFORMATION, MENU_ENUM_SUBLABEL_DISPLAY_EDID_INFORMATION },
+      { MENU_ENUM_LABEL_INPUT_INFORMATION, MENU_ENUM_SUBLABEL_INPUT_INFORMATION },
+      { MENU_ENUM_LABEL_ACHIEVEMENT_PAUSE, MENU_ENUM_SUBLABEL_ACHIEVEMENT_PAUSE },
+      { MENU_ENUM_LABEL_ACHIEVEMENT_RESUME, MENU_ENUM_SUBLABEL_ACHIEVEMENT_RESUME },
+      { MENU_ENUM_LABEL_CORE_INFORMATION, MENU_ENUM_SUBLABEL_CORE_INFORMATION },
+      { MENU_ENUM_LABEL_DISC_INFORMATION, MENU_ENUM_SUBLABEL_DISC_INFORMATION },
+      { MENU_ENUM_LABEL_CORE_LOCK, MENU_ENUM_SUBLABEL_CORE_LOCK },
+      { MENU_ENUM_LABEL_CORE_SIGNATURE_CHECK, MENU_ENUM_SUBLABEL_CORE_SIGNATURE_CHECK },
+      { MENU_ENUM_LABEL_CORE_SET_STANDALONE_EXEMPT, MENU_ENUM_SUBLABEL_CORE_SET_STANDALONE_EXEMPT },
+      { MENU_ENUM_LABEL_CORE_DELETE, MENU_ENUM_SUBLABEL_CORE_DELETE },
+      { MENU_ENUM_LABEL_UPDATE_INSTALLED_CORES, MENU_ENUM_SUBLABEL_UPDATE_INSTALLED_CORES },
+      { MENU_ENUM_LABEL_CORE_CREATE_BACKUP, MENU_ENUM_SUBLABEL_CORE_CREATE_BACKUP },
+      { MENU_ENUM_LABEL_CORE_RESTORE_BACKUP_LIST, MENU_ENUM_SUBLABEL_CORE_RESTORE_BACKUP_LIST },
+      { MENU_ENUM_LABEL_CORE_DELETE_BACKUP_LIST, MENU_ENUM_SUBLABEL_CORE_DELETE_BACKUP_LIST },
+      { MENU_ENUM_LABEL_DISK_INDEX, MENU_ENUM_SUBLABEL_DISK_INDEX },
+      { MENU_ENUM_LABEL_DISK_OPTIONS, MENU_ENUM_SUBLABEL_DISK_OPTIONS },
+      { MENU_ENUM_LABEL_DISK_TRAY_EJECT, MENU_ENUM_SUBLABEL_DISK_TRAY_EJECT },
+      { MENU_ENUM_LABEL_DISK_TRAY_INSERT, MENU_ENUM_SUBLABEL_DISK_TRAY_INSERT },
+      { MENU_ENUM_LABEL_DISK_INSERT_PENDING, MENU_ENUM_SUBLABEL_DISK_INSERT_PENDING },
+      { MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS, MENU_ENUM_SUBLABEL_CORE_INPUT_REMAPPING_OPTIONS },
+      { MENU_ENUM_LABEL_DATABASE_MANAGER, MENU_ENUM_SUBLABEL_DATABASE_MANAGER },
+      { MENU_ENUM_LABEL_CURSOR_MANAGER, MENU_ENUM_SUBLABEL_CURSOR_MANAGER },
+      { MENU_ENUM_LABEL_DATABASE_MANAGER_LIST, MENU_ENUM_SUBLABEL_DATABASE_MANAGER },
+      { MENU_ENUM_LABEL_CURSOR_MANAGER_LIST, MENU_ENUM_SUBLABEL_CURSOR_MANAGER },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_RES_PASS, MENU_ENUM_SUBLABEL_VIDEO_SHADER_SIMULATED_RES_PASS },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_NUM_PASSES, MENU_ENUM_SUBLABEL_VIDEO_SHADER_NUM_PASSES },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_PARAMETERS, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PARAMETERS },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_PARAMETERS, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_PARAMETERS },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_PREPEND, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_PREPEND },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_APPEND, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_APPEND },
+      { MENU_ENUM_LABEL_SHADER_APPLY_CHANGES, MENU_ENUM_SUBLABEL_SHADER_APPLY_CHANGES },
+      { MENU_ENUM_LABEL_SHADER_WATCH_FOR_CHANGES, MENU_ENUM_SUBLABEL_SHADER_WATCH_FOR_CHANGES },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_REMEMBER_LAST_DIR, MENU_ENUM_SUBLABEL_VIDEO_SHADER_REMEMBER_LAST_DIR },
+      { MENU_ENUM_LABEL_RECORDING_OUTPUT_DIRECTORY, MENU_ENUM_SUBLABEL_RECORDING_OUTPUT_DIRECTORY },
+      { MENU_ENUM_LABEL_RECORDING_CONFIG_DIRECTORY, MENU_ENUM_SUBLABEL_RECORDING_CONFIG_DIRECTORY },
+      { MENU_ENUM_LABEL_VIDEO_FILTER, MENU_ENUM_SUBLABEL_VIDEO_FILTER },
+      { MENU_ENUM_LABEL_VIDEO_FILTER_REMOVE, MENU_ENUM_SUBLABEL_VIDEO_FILTER_REMOVE },
+      { MENU_ENUM_LABEL_OVERLAY_DIRECTORY, MENU_ENUM_SUBLABEL_OVERLAY_DIRECTORY },
+      { MENU_ENUM_LABEL_OSK_OVERLAY_DIRECTORY, MENU_ENUM_SUBLABEL_OSK_OVERLAY_DIRECTORY },
+      { MENU_ENUM_LABEL_SCREENSHOT_DIRECTORY, MENU_ENUM_SUBLABEL_SCREENSHOT_DIRECTORY },
+      { MENU_ENUM_LABEL_JOYPAD_AUTOCONFIG_DIR, MENU_ENUM_SUBLABEL_JOYPAD_AUTOCONFIG_DIR },
+      { MENU_ENUM_LABEL_INPUT_REMAPPING_DIRECTORY, MENU_ENUM_SUBLABEL_INPUT_REMAPPING_DIRECTORY },
+      { MENU_ENUM_LABEL_PLAYLIST_DIRECTORY, MENU_ENUM_SUBLABEL_PLAYLIST_DIRECTORY },
+      { MENU_ENUM_LABEL_CONTENT_FAVORITES_DIRECTORY, MENU_ENUM_SUBLABEL_CONTENT_FAVORITES_DIRECTORY },
+      { MENU_ENUM_LABEL_CONTENT_HISTORY_DIRECTORY, MENU_ENUM_SUBLABEL_CONTENT_HISTORY_DIRECTORY },
+      { MENU_ENUM_LABEL_CONTENT_IMAGE_HISTORY_DIRECTORY, MENU_ENUM_SUBLABEL_CONTENT_IMAGE_HISTORY_DIRECTORY },
+      { MENU_ENUM_LABEL_CONTENT_MUSIC_HISTORY_DIRECTORY, MENU_ENUM_SUBLABEL_CONTENT_MUSIC_HISTORY_DIRECTORY },
+      { MENU_ENUM_LABEL_CONTENT_VIDEO_HISTORY_DIRECTORY, MENU_ENUM_SUBLABEL_CONTENT_VIDEO_HISTORY_DIRECTORY },
+      { MENU_ENUM_LABEL_RUNTIME_LOG_DIRECTORY, MENU_ENUM_SUBLABEL_RUNTIME_LOG_DIRECTORY },
+      { MENU_ENUM_LABEL_SYSTEM_DIRECTORY, MENU_ENUM_SUBLABEL_SYSTEM_DIRECTORY },
+      { MENU_ENUM_LABEL_CORE_ASSETS_DIRECTORY, MENU_ENUM_SUBLABEL_CORE_ASSETS_DIRECTORY },
+      { MENU_ENUM_LABEL_ASSETS_DIRECTORY, MENU_ENUM_SUBLABEL_ASSETS_DIRECTORY },
+      { MENU_ENUM_LABEL_DYNAMIC_WALLPAPERS_DIRECTORY, MENU_ENUM_SUBLABEL_DYNAMIC_WALLPAPERS_DIRECTORY },
+      { MENU_ENUM_LABEL_THUMBNAILS_DIRECTORY, MENU_ENUM_SUBLABEL_THUMBNAILS_DIRECTORY },
+      { MENU_ENUM_LABEL_RGUI_BROWSER_DIRECTORY, MENU_ENUM_SUBLABEL_RGUI_BROWSER_DIRECTORY },
+      { MENU_ENUM_LABEL_RGUI_CONFIG_DIRECTORY, MENU_ENUM_SUBLABEL_RGUI_CONFIG_DIRECTORY },
+      { MENU_ENUM_LABEL_LIBRETRO_DIR_PATH, MENU_ENUM_SUBLABEL_LIBRETRO_DIR_PATH },
+      { MENU_ENUM_LABEL_LIBRETRO_INFO_PATH, MENU_ENUM_SUBLABEL_LIBRETRO_INFO_PATH },
+      { MENU_ENUM_LABEL_CONTENT_DATABASE_DIRECTORY, MENU_ENUM_SUBLABEL_CONTENT_DATABASE_DIRECTORY },
+      { MENU_ENUM_LABEL_CHEAT_USER_PATH, MENU_ENUM_SUBLABEL_CHEAT_USER_PATH },
+      { MENU_ENUM_LABEL_VIDEO_FILTER_DIR, MENU_ENUM_SUBLABEL_VIDEO_FILTER_DIR },
+      { MENU_ENUM_LABEL_AUDIO_FILTER_DIR, MENU_ENUM_SUBLABEL_AUDIO_FILTER_DIR },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_DIR, MENU_ENUM_SUBLABEL_VIDEO_SHADER_DIR },
+      { MENU_ENUM_LABEL_CACHE_DIRECTORY, MENU_ENUM_SUBLABEL_CACHE_DIRECTORY },
+      { MENU_ENUM_LABEL_LOG_DIR, MENU_ENUM_SUBLABEL_LOG_DIR },
+      { MENU_ENUM_LABEL_DRIVER_SETTINGS, MENU_ENUM_SUBLABEL_DRIVER_SETTINGS },
+      { MENU_ENUM_LABEL_VIDEO_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_SETTINGS },
+      { MENU_ENUM_LABEL_VIDEO_FULLSCREEN_MODE_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_FULLSCREEN_MODE_SETTINGS },
+      { MENU_ENUM_LABEL_VIDEO_WINDOWED_MODE_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_WINDOWED_MODE_SETTINGS },
       { MENU_ENUM_LABEL_VIDEO_OUTPUT_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_OUTPUT_SETTINGS },
+      { MENU_ENUM_LABEL_VIDEO_THREADING_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_THREADING_SETTINGS },
+      { MENU_ENUM_LABEL_VIDEO_SYNCHRONIZATION_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_SYNCHRONIZATION_SETTINGS },
+      { MENU_ENUM_LABEL_VIDEO_SCALING_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_SCALING_SETTINGS },
+      { MENU_ENUM_LABEL_VIDEO_HDR_SETTINGS, MENU_ENUM_SUBLABEL_VIDEO_HDR_SETTINGS },
       { MENU_ENUM_LABEL_CRT_SWITCHRES_SETTINGS, MENU_ENUM_SUBLABEL_CRT_SWITCHRES_SETTINGS },
       { MENU_ENUM_LABEL_AUDIO_SETTINGS, MENU_ENUM_SUBLABEL_AUDIO_SETTINGS },
-      { MENU_ENUM_LABEL_AUDIO_SYNCHRONIZATION_SETTINGS, MENU_ENUM_SUBLABEL_AUDIO_SYNCHRONIZATION_SETTINGS },
-      { MENU_ENUM_LABEL_AUDIO_OUTPUT_SETTINGS, MENU_ENUM_SUBLABEL_AUDIO_OUTPUT_SETTINGS },
       { MENU_ENUM_LABEL_LATENCY_SETTINGS, MENU_ENUM_SUBLABEL_LATENCY_SETTINGS },
-      { MENU_ENUM_LABEL_RECORDING_SETTINGS, MENU_ENUM_SUBLABEL_RECORDING_SETTINGS },
       { MENU_ENUM_LABEL_CORE_SETTINGS, MENU_ENUM_SUBLABEL_CORE_SETTINGS },
-      { MENU_ENUM_LABEL_DRIVER_SETTINGS, MENU_ENUM_SUBLABEL_DRIVER_SETTINGS },
+      { MENU_ENUM_LABEL_CONFIGURATION_SETTINGS, MENU_ENUM_SUBLABEL_CONFIGURATION_SETTINGS },
+      { MENU_ENUM_LABEL_LOGGING_SETTINGS, MENU_ENUM_SUBLABEL_LOGGING_SETTINGS },
       { MENU_ENUM_LABEL_SAVING_SETTINGS, MENU_ENUM_SUBLABEL_SAVING_SETTINGS },
       { MENU_ENUM_LABEL_CLOUD_SYNC_SETTINGS, MENU_ENUM_SUBLABEL_CLOUD_SYNC_SETTINGS },
       { MENU_ENUM_LABEL_CLOUD_SYNC_ENABLE, MENU_ENUM_SUBLABEL_CLOUD_SYNC_ENABLE },
-      { MENU_ENUM_LABEL_CLOUD_SYNC_SYNC_MODE, MENU_ENUM_SUBLABEL_CLOUD_SYNC_SYNC_MODE },
       { MENU_ENUM_LABEL_CLOUD_SYNC_DESTRUCTIVE, MENU_ENUM_SUBLABEL_CLOUD_SYNC_DESTRUCTIVE },
       { MENU_ENUM_LABEL_CLOUD_SYNC_SYNC_SAVES, MENU_ENUM_SUBLABEL_CLOUD_SYNC_SYNC_SAVES },
       { MENU_ENUM_LABEL_CLOUD_SYNC_SYNC_CONFIGS, MENU_ENUM_SUBLABEL_CLOUD_SYNC_SYNC_CONFIGS },
       { MENU_ENUM_LABEL_CLOUD_SYNC_SYNC_THUMBS, MENU_ENUM_SUBLABEL_CLOUD_SYNC_SYNC_THUMBS },
       { MENU_ENUM_LABEL_CLOUD_SYNC_SYNC_SYSTEM, MENU_ENUM_SUBLABEL_CLOUD_SYNC_SYNC_SYSTEM },
+      { MENU_ENUM_LABEL_CLOUD_SYNC_SYNC_MODE, MENU_ENUM_SUBLABEL_CLOUD_SYNC_SYNC_MODE },
+      { MENU_ENUM_LABEL_CLOUD_SYNC_NFS_SUBDIR, MENU_ENUM_SUBLABEL_CLOUD_SYNC_NFS_SUBDIR },
       { MENU_ENUM_LABEL_CLOUD_SYNC_DRIVER, MENU_ENUM_SUBLABEL_CLOUD_SYNC_DRIVER },
       { MENU_ENUM_LABEL_CLOUD_SYNC_URL, MENU_ENUM_SUBLABEL_CLOUD_SYNC_URL },
-      { MENU_ENUM_LABEL_CLOUD_SYNC_S3_URL, MENU_ENUM_SUBLABEL_CLOUD_SYNC_S3_URL },
       { MENU_ENUM_LABEL_CLOUD_SYNC_USERNAME, MENU_ENUM_SUBLABEL_CLOUD_SYNC_USERNAME },
       { MENU_ENUM_LABEL_CLOUD_SYNC_PASSWORD, MENU_ENUM_SUBLABEL_CLOUD_SYNC_PASSWORD },
+      { MENU_ENUM_LABEL_CLOUD_SYNC_SYNC_NOW, MENU_ENUM_SUBLABEL_CLOUD_SYNC_SYNC_NOW },
+      { MENU_ENUM_LABEL_CLOUD_SYNC_RESOLVE_KEEP_LOCAL, MENU_ENUM_SUBLABEL_CLOUD_SYNC_RESOLVE_KEEP_LOCAL },
+      { MENU_ENUM_LABEL_CLOUD_SYNC_RESOLVE_KEEP_SERVER, MENU_ENUM_SUBLABEL_CLOUD_SYNC_RESOLVE_KEEP_SERVER },
+      { MENU_ENUM_LABEL_CONFIGURATIONS_LIST, MENU_ENUM_SUBLABEL_CONFIGURATIONS_LIST },
+      { MENU_ENUM_LABEL_CONFIGURATIONS, MENU_ENUM_SUBLABEL_CONFIGURATIONS },
+      { MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG, MENU_ENUM_SUBLABEL_SAVE_CURRENT_CONFIG },
+      { MENU_ENUM_LABEL_SAVE_NEW_CONFIG, MENU_ENUM_SUBLABEL_SAVE_NEW_CONFIG },
+      { MENU_ENUM_LABEL_RESET_TO_DEFAULT_CONFIG, MENU_ENUM_SUBLABEL_RESET_TO_DEFAULT_CONFIG },
+      { MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_CORE, MENU_ENUM_SUBLABEL_SAVE_CURRENT_CONFIG_OVERRIDE_CORE },
+      { MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_CONTENT_DIR, MENU_ENUM_SUBLABEL_SAVE_CURRENT_CONFIG_OVERRIDE_CONTENT_DIR },
+      { MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_GAME, MENU_ENUM_SUBLABEL_SAVE_CURRENT_CONFIG_OVERRIDE_GAME },
+      { MENU_ENUM_LABEL_REMOVE_CURRENT_CONFIG_OVERRIDE_CORE, MENU_ENUM_SUBLABEL_REMOVE_CURRENT_CONFIG_OVERRIDE_CORE },
+      { MENU_ENUM_LABEL_REMOVE_CURRENT_CONFIG_OVERRIDE_CONTENT_DIR, MENU_ENUM_SUBLABEL_REMOVE_CURRENT_CONFIG_OVERRIDE_CONTENT_DIR },
+      { MENU_ENUM_LABEL_REMOVE_CURRENT_CONFIG_OVERRIDE_GAME, MENU_ENUM_SUBLABEL_REMOVE_CURRENT_CONFIG_OVERRIDE_GAME },
+      { MENU_ENUM_LABEL_CLOUD_SYNC_S3_URL, MENU_ENUM_SUBLABEL_CLOUD_SYNC_S3_URL },
       { MENU_ENUM_LABEL_CLOUD_SYNC_ACCESS_KEY_ID, MENU_ENUM_SUBLABEL_CLOUD_SYNC_ACCESS_KEY_ID },
       { MENU_ENUM_LABEL_CLOUD_SYNC_SECRET_ACCESS_KEY, MENU_ENUM_SUBLABEL_CLOUD_SYNC_SECRET_ACCESS_KEY },
-      { MENU_ENUM_LABEL_LOGGING_SETTINGS, MENU_ENUM_SUBLABEL_LOGGING_SETTINGS },
-      { MENU_ENUM_LABEL_PLAYLIST_SETTINGS, MENU_ENUM_SUBLABEL_PLAYLIST_SETTINGS },
+      { MENU_ENUM_LABEL_RECORDING_SETTINGS, MENU_ENUM_SUBLABEL_RECORDING_SETTINGS },
+      { MENU_ENUM_LABEL_REWIND_SETTINGS, MENU_ENUM_SUBLABEL_REWIND_SETTINGS },
+      { MENU_ENUM_LABEL_FRAME_TIME_COUNTER_SETTINGS, MENU_ENUM_SUBLABEL_FRAME_TIME_COUNTER_SETTINGS },
+      { MENU_ENUM_LABEL_FRAME_TIME_COUNTER_AUTO_RESET, MENU_ENUM_SUBLABEL_FRAME_TIME_COUNTER_AUTO_RESET },
       { MENU_ENUM_LABEL_PLAYLIST_MANAGER_LIST, MENU_ENUM_SUBLABEL_PLAYLIST_MANAGER_LIST },
       { MENU_ENUM_LABEL_PLAYLIST_MANAGER_DEFAULT_CORE, MENU_ENUM_SUBLABEL_PLAYLIST_MANAGER_DEFAULT_CORE },
       { MENU_ENUM_LABEL_PLAYLIST_MANAGER_RESET_CORES, MENU_ENUM_SUBLABEL_PLAYLIST_MANAGER_RESET_CORES },
@@ -2502,114 +3261,124 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       { MENU_ENUM_LABEL_PLAYLIST_MANAGER_SORT_MODE, MENU_ENUM_SUBLABEL_PLAYLIST_MANAGER_SORT_MODE },
       { MENU_ENUM_LABEL_PLAYLIST_MANAGER_CLEAN_PLAYLIST, MENU_ENUM_SUBLABEL_PLAYLIST_MANAGER_CLEAN_PLAYLIST },
       { MENU_ENUM_LABEL_PLAYLIST_MANAGER_REFRESH_PLAYLIST, MENU_ENUM_SUBLABEL_PLAYLIST_MANAGER_REFRESH_PLAYLIST },
-      { MENU_ENUM_LABEL_DELETE_PLAYLIST, MENU_ENUM_SUBLABEL_DELETE_PLAYLIST },
-      { MENU_ENUM_LABEL_AI_SERVICE_URL, MENU_ENUM_SUBLABEL_AI_SERVICE_URL },
-      { MENU_ENUM_LABEL_AI_SERVICE_TARGET_LANG, MENU_ENUM_SUBLABEL_AI_SERVICE_TARGET_LANG },
-      { MENU_ENUM_LABEL_AI_SERVICE_SOURCE_LANG, MENU_ENUM_SUBLABEL_AI_SERVICE_SOURCE_LANG },
-      { MENU_ENUM_LABEL_AI_SERVICE_MODE, MENU_ENUM_SUBLABEL_AI_SERVICE_MODE },
-      { MENU_ENUM_LABEL_AI_SERVICE_BACKEND, MENU_ENUM_SUBLABEL_AI_SERVICE_BACKEND },
-      { MENU_ENUM_LABEL_AI_SERVICE_PAUSE, MENU_ENUM_SUBLABEL_AI_SERVICE_PAUSE },
-      { MENU_ENUM_LABEL_AI_SERVICE_ENABLE, MENU_ENUM_SUBLABEL_AI_SERVICE_ENABLE },
-      { MENU_ENUM_LABEL_AI_SERVICE_SETTINGS, MENU_ENUM_SUBLABEL_AI_SERVICE_SETTINGS },
-      { MENU_ENUM_LABEL_ACCESSIBILITY_ENABLED, MENU_ENUM_SUBLABEL_ACCESSIBILITY_ENABLED },
-      { MENU_ENUM_LABEL_ACCESSIBILITY_NARRATOR_SPEECH_SPEED, MENU_ENUM_SUBLABEL_ACCESSIBILITY_NARRATOR_SPEECH_SPEED },
-      { MENU_ENUM_LABEL_ACCESSIBILITY_SETTINGS, MENU_ENUM_SUBLABEL_ACCESSIBILITY_SETTINGS },
-      { MENU_ENUM_LABEL_USER_INTERFACE_SETTINGS, MENU_ENUM_SUBLABEL_USER_INTERFACE_SETTINGS },
-      { MENU_ENUM_LABEL_POWER_MANAGEMENT_SETTINGS, MENU_ENUM_SUBLABEL_POWER_MANAGEMENT_SETTINGS },
-      { MENU_ENUM_LABEL_PRIVACY_SETTINGS, MENU_ENUM_SUBLABEL_PRIVACY_SETTINGS },
-      { MENU_ENUM_LABEL_MIDI_SETTINGS, MENU_ENUM_SUBLABEL_MIDI_SETTINGS },
-      { MENU_ENUM_LABEL_DIRECTORY_SETTINGS, MENU_ENUM_SUBLABEL_DIRECTORY_SETTINGS },
-      { MENU_ENUM_LABEL_FRAME_THROTTLE_SETTINGS, MENU_ENUM_SUBLABEL_FRAME_THROTTLE_SETTINGS },
-      { MENU_ENUM_LABEL_FRAME_TIME_COUNTER_SETTINGS, MENU_ENUM_SUBLABEL_FRAME_TIME_COUNTER_SETTINGS },
+      { MENU_ENUM_LABEL_PLAYLIST_MANAGER_REFRESH_ALL_PLAYLISTS, MENU_ENUM_SUBLABEL_PLAYLIST_MANAGER_REFRESH_ALL_PLAYLISTS },
+      { MENU_ENUM_LABEL_SAVE_AS_CONFIG, MENU_ENUM_SUBLABEL_SAVE_AS_CONFIG },
+      { MENU_ENUM_LABEL_SAVE_MAIN_CONFIG, MENU_ENUM_SUBLABEL_SAVE_MAIN_CONFIG },
       { MENU_ENUM_LABEL_ONSCREEN_DISPLAY_SETTINGS, MENU_ENUM_SUBLABEL_ONSCREEN_DISPLAY_SETTINGS },
-      { MENU_ENUM_LABEL_NETWORK_SETTINGS, MENU_ENUM_SUBLABEL_NETWORK_SETTINGS },
-      { MENU_ENUM_LABEL_NETWORK_ON_DEMAND_THUMBNAILS, MENU_ENUM_SUBLABEL_NETWORK_ON_DEMAND_THUMBNAILS },
-      { MENU_ENUM_LABEL_USER_SETTINGS, MENU_ENUM_SUBLABEL_USER_SETTINGS },
+      { MENU_ENUM_LABEL_ONSCREEN_OVERLAY_SETTINGS, MENU_ENUM_SUBLABEL_ONSCREEN_OVERLAY_SETTINGS },
+      { MENU_ENUM_LABEL_OVERLAY_LIGHTGUN_SETTINGS, MENU_ENUM_SUBLABEL_OVERLAY_LIGHTGUN_SETTINGS },
+      { MENU_ENUM_LABEL_OVERLAY_MOUSE_SETTINGS, MENU_ENUM_SUBLABEL_OVERLAY_MOUSE_SETTINGS },
+      { MENU_ENUM_LABEL_OSK_OVERLAY_SETTINGS, MENU_ENUM_SUBLABEL_OSK_OVERLAY_SETTINGS },
+      { MENU_ENUM_LABEL_ONSCREEN_NOTIFICATIONS_SETTINGS, MENU_ENUM_SUBLABEL_ONSCREEN_NOTIFICATIONS_SETTINGS },
+      { MENU_ENUM_LABEL_ONSCREEN_NOTIFICATIONS_VIEWS_SETTINGS, MENU_ENUM_SUBLABEL_ONSCREEN_NOTIFICATIONS_VIEWS_SETTINGS },
+      { MENU_ENUM_LABEL_MENU_SETTINGS, MENU_ENUM_SUBLABEL_MENU_SETTINGS },
+      { MENU_ENUM_LABEL_MENU_VIEWS_SETTINGS, MENU_ENUM_SUBLABEL_MENU_VIEWS_SETTINGS },
+      { MENU_ENUM_LABEL_QUICK_MENU_VIEWS_SETTINGS, MENU_ENUM_SUBLABEL_QUICK_MENU_VIEWS_SETTINGS },
+      { MENU_ENUM_LABEL_SETTINGS_VIEWS_SETTINGS, MENU_ENUM_SUBLABEL_SETTINGS_VIEWS_SETTINGS },
+      { MENU_ENUM_LABEL_USER_INTERFACE_SETTINGS, MENU_ENUM_SUBLABEL_USER_INTERFACE_SETTINGS },
+      { MENU_ENUM_LABEL_AI_SERVICE_SETTINGS, MENU_ENUM_SUBLABEL_AI_SERVICE_SETTINGS },
+      { MENU_ENUM_LABEL_ACCESSIBILITY_SETTINGS, MENU_ENUM_SUBLABEL_ACCESSIBILITY_SETTINGS },
+      { MENU_ENUM_LABEL_POWER_MANAGEMENT_SETTINGS, MENU_ENUM_SUBLABEL_POWER_MANAGEMENT_SETTINGS },
+      { MENU_ENUM_LABEL_MEDIA_PLAYER_SETTINGS, MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SETTINGS },
+      { MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS, MENU_ENUM_SUBLABEL_MENU_FILE_BROWSER_SETTINGS },
       { MENU_ENUM_LABEL_RETRO_ACHIEVEMENTS_SETTINGS, MENU_ENUM_SUBLABEL_RETRO_ACHIEVEMENTS_SETTINGS },
-      { MENU_ENUM_LABEL_INPUT_SETTINGS, MENU_ENUM_SUBLABEL_INPUT_SETTINGS },
-      { MENU_ENUM_LABEL_INPUT_MENU_SETTINGS, MENU_ENUM_SUBLABEL_INPUT_MENU_SETTINGS },
-      { MENU_ENUM_LABEL_INPUT_TURBO_FIRE_SETTINGS, MENU_ENUM_SUBLABEL_INPUT_TURBO_FIRE_SETTINGS },
-      { MENU_ENUM_LABEL_INPUT_HAPTIC_FEEDBACK_SETTINGS, MENU_ENUM_SUBLABEL_INPUT_HAPTIC_FEEDBACK_SETTINGS },
-      { MENU_ENUM_LABEL_INPUT_SENSOR_SETTINGS, MENU_ENUM_SUBLABEL_INPUT_SENSOR_SETTINGS },
-      { MENU_ENUM_LABEL_WIFI_SETTINGS, MENU_ENUM_SUBLABEL_WIFI_SETTINGS },
-      { MENU_ENUM_LABEL_HELP_LIST, MENU_ENUM_SUBLABEL_HELP_LIST },
+      { MENU_ENUM_LABEL_UPDATER_SETTINGS, MENU_ENUM_SUBLABEL_UPDATER_SETTINGS },
+      { MENU_ENUM_LABEL_REMAP_FILE_MANAGER_LIST, MENU_ENUM_SUBLABEL_REMAP_FILE_MANAGER_LIST },
+      { MENU_ENUM_LABEL_REMAP_FILE_INFO, MENU_ENUM_SUBLABEL_REMAP_FILE_INFO },
+      { MENU_ENUM_LABEL_REMAP_FILE_LOAD, MENU_ENUM_SUBLABEL_REMAP_FILE_LOAD },
+      { MENU_ENUM_LABEL_REMAP_FILE_SAVE_AS, MENU_ENUM_SUBLABEL_REMAP_FILE_SAVE_AS },
+      { MENU_ENUM_LABEL_REMAP_FILE_SAVE_CORE, MENU_ENUM_SUBLABEL_REMAP_FILE_SAVE_CORE },
+      { MENU_ENUM_LABEL_REMAP_FILE_SAVE_CONTENT_DIR, MENU_ENUM_SUBLABEL_REMAP_FILE_SAVE_CONTENT_DIR },
+      { MENU_ENUM_LABEL_REMAP_FILE_SAVE_GAME, MENU_ENUM_SUBLABEL_REMAP_FILE_SAVE_GAME },
+      { MENU_ENUM_LABEL_REMAP_FILE_REMOVE_CORE, MENU_ENUM_SUBLABEL_REMAP_FILE_REMOVE_CORE },
+      { MENU_ENUM_LABEL_REMAP_FILE_REMOVE_CONTENT_DIR, MENU_ENUM_SUBLABEL_REMAP_FILE_REMOVE_CONTENT_DIR },
+      { MENU_ENUM_LABEL_REMAP_FILE_REMOVE_GAME, MENU_ENUM_SUBLABEL_REMAP_FILE_REMOVE_GAME },
+      { MENU_ENUM_LABEL_REMAP_FILE_RESET, MENU_ENUM_SUBLABEL_REMAP_FILE_RESET },
+      { MENU_ENUM_LABEL_INPUT_REMAP_FIND, MENU_ENUM_SUBLABEL_INPUT_REMAP_FIND },
+      { MENU_ENUM_LABEL_INPUT_COMBO_TARGET, MENU_ENUM_SUBLABEL_INPUT_COMBO_TARGET },
+      { MENU_ENUM_LABEL_INPUT_COMBO_HOLD, MENU_ENUM_SUBLABEL_INPUT_COMBO_HOLD },
+      { MENU_ENUM_LABEL_INPUT_COMBO_HOLD_TIME, MENU_ENUM_SUBLABEL_INPUT_COMBO_HOLD_TIME },
+      { MENU_ENUM_LABEL_REMAP_FILE_FLUSH, MENU_ENUM_SUBLABEL_REMAP_FILE_FLUSH },
+      { MENU_ENUM_LABEL_OVERRIDE_FILE_INFO, MENU_ENUM_SUBLABEL_OVERRIDE_FILE_INFO },
+      { MENU_ENUM_LABEL_OVERRIDE_FILE_LOAD, MENU_ENUM_SUBLABEL_OVERRIDE_FILE_LOAD },
+      { MENU_ENUM_LABEL_OVERRIDE_FILE_SAVE_AS, MENU_ENUM_SUBLABEL_OVERRIDE_FILE_SAVE_AS },
+      { MENU_ENUM_LABEL_OVERRIDE_UNLOAD, MENU_ENUM_SUBLABEL_OVERRIDE_UNLOAD },
+      { MENU_ENUM_LABEL_RESTART_CONTENT, MENU_ENUM_SUBLABEL_RESTART_CONTENT },
+      { MENU_ENUM_LABEL_RESUME_CONTENT, MENU_ENUM_SUBLABEL_RESUME_CONTENT },
+      { MENU_ENUM_LABEL_DELETE_ENTRY, MENU_ENUM_SUBLABEL_DELETE_ENTRY },
+      { MENU_ENUM_LABEL_RENAME_ENTRY, MENU_ENUM_SUBLABEL_RENAME_ENTRY },
+      { MENU_ENUM_LABEL_TAKE_SCREENSHOT, MENU_ENUM_SUBLABEL_TAKE_SCREENSHOT },
+      { MENU_ENUM_LABEL_VIDEO_SHADERS_ENABLE, MENU_ENUM_SUBLABEL_VIDEO_SHADERS_ENABLE },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_REFERENCE, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_SAVE_REFERENCE },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_MANAGER, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_MANAGER },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_FILE_INFO, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_FILE_INFO },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_REMOVE_GLOBAL, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_REMOVE_GLOBAL },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_REMOVE_CORE, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_REMOVE_CORE },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_REMOVE_PARENT, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_REMOVE_PARENT },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_REMOVE_GAME, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_REMOVE_GAME },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_CURRENT, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_SAVE_CURRENT },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_AS, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_SAVE_AS },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_GLOBAL, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_SAVE_GLOBAL },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_CORE, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_SAVE_CORE },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_PARENT, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_SAVE_PARENT },
+      { MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_GAME, MENU_ENUM_SUBLABEL_VIDEO_SHADER_PRESET_SAVE_GAME },
       { MENU_ENUM_LABEL_USER_LANGUAGE, MENU_ENUM_SUBLABEL_USER_LANGUAGE },
-      { MENU_ENUM_LABEL_SUSPEND_SCREENSAVER_ENABLE, MENU_ENUM_SUBLABEL_SUSPEND_SCREENSAVER_ENABLE },
-      { MENU_ENUM_LABEL_VIDEO_SCALE, MENU_ENUM_SUBLABEL_VIDEO_WINDOW_SCALE },
-      { MENU_ENUM_LABEL_VIDEO_WINDOW_OPACITY, MENU_ENUM_SUBLABEL_VIDEO_WINDOW_OPACITY },
-      { MENU_ENUM_LABEL_VIDEO_WINDOW_SHOW_DECORATIONS, MENU_ENUM_SUBLABEL_VIDEO_WINDOW_SHOW_DECORATIONS },
-      { MENU_ENUM_LABEL_UI_MENUBAR_ENABLE, MENU_ENUM_SUBLABEL_UI_MENUBAR_ENABLE },
-      { MENU_ENUM_LABEL_PAUSE_NONACTIVE, MENU_ENUM_SUBLABEL_PAUSE_NONACTIVE },
-      { MENU_ENUM_LABEL_PAUSE_ON_DISCONNECT, MENU_ENUM_SUBLABEL_PAUSE_ON_DISCONNECT },
-      { MENU_ENUM_LABEL_VIDEO_DISABLE_COMPOSITION, MENU_ENUM_SUBLABEL_VIDEO_DISABLE_COMPOSITION },
-      { MENU_ENUM_LABEL_HISTORY_LIST_ENABLE, MENU_ENUM_SUBLABEL_HISTORY_LIST_ENABLE },
-      { MENU_ENUM_LABEL_CONTENT_HISTORY_SIZE, MENU_ENUM_SUBLABEL_CONTENT_HISTORY_SIZE },
-      { MENU_ENUM_LABEL_CONTENT_FAVORITES_SIZE, MENU_ENUM_SUBLABEL_CONTENT_FAVORITES_SIZE },
-      { MENU_ENUM_LABEL_NETPLAY_USE_MITM_SERVER, MENU_ENUM_SUBLABEL_NETPLAY_USE_MITM_SERVER },
+      { MENU_ENUM_LABEL_NETPLAY_NICKNAME, MENU_ENUM_SUBLABEL_NETPLAY_NICKNAME },
+      { MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_X, MENU_ENUM_SUBLABEL_VIDEO_VIEWPORT_BIAS_X },
+      { MENU_ENUM_LABEL_VIDEO_VIEWPORT_BIAS_Y, MENU_ENUM_SUBLABEL_VIDEO_VIEWPORT_BIAS_Y },
+      { MENU_ENUM_LABEL_VIDEO_IOS_MARGIN_LEFT, MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_LEFT },
+      { MENU_ENUM_LABEL_VIDEO_IOS_MARGIN_RIGHT, MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_RIGHT },
+      { MENU_ENUM_LABEL_VIDEO_IOS_MARGIN_TOP, MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_TOP },
+      { MENU_ENUM_LABEL_VIDEO_IOS_MARGIN_BOTTOM, MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_BOTTOM },
+      { MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO_INDEX, MENU_ENUM_SUBLABEL_VIDEO_ASPECT_RATIO_INDEX },
+      { MENU_ENUM_LABEL_VIDEO_ASPECT_RATIO, MENU_ENUM_SUBLABEL_VIDEO_ASPECT_RATIO },
+      { MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_X, MENU_ENUM_SUBLABEL_VIDEO_VIEWPORT_CUSTOM_X },
+      { MENU_ENUM_LABEL_VIDEO_VIEWPORT_CUSTOM_Y, MENU_ENUM_SUBLABEL_VIDEO_VIEWPORT_CUSTOM_Y },
+      { MENU_ENUM_LABEL_VIDEO_POST_FILTER_RECORD, MENU_ENUM_SUBLABEL_VIDEO_POST_FILTER_RECORD },
+      { MENU_ENUM_LABEL_VIDEO_GPU_RECORD, MENU_ENUM_SUBLABEL_VIDEO_GPU_RECORD },
+      { MENU_ENUM_LABEL_VIDEO_RECORD_ALLOW_FRAME_DROP, MENU_ENUM_SUBLABEL_VIDEO_RECORD_ALLOW_FRAME_DROP },
+      { MENU_ENUM_LABEL_VIDEO_RECORD_GAME_ONLY, MENU_ENUM_SUBLABEL_VIDEO_RECORD_GAME_ONLY },
+      { MENU_ENUM_LABEL_VIDEO_RECORD_HW_ENCODER, MENU_ENUM_SUBLABEL_VIDEO_RECORD_HW_ENCODER },
+      { MENU_ENUM_LABEL_VIDEO_RECORD_FIFO_FRAMES, MENU_ENUM_SUBLABEL_VIDEO_RECORD_FIFO_FRAMES },
+#ifdef HAVE_PYROWAVE
+      { MENU_ENUM_LABEL_PYROWAVE_DISCOVERY_ENABLE, MENU_ENUM_SUBLABEL_PYROWAVE_DISCOVERY_ENABLE },
+      { MENU_ENUM_LABEL_PYROWAVE_FULL_OUTPUT, MENU_ENUM_SUBLABEL_PYROWAVE_FULL_OUTPUT },
+      { MENU_ENUM_LABEL_PYROWAVE_DEVICE_NAME, MENU_ENUM_SUBLABEL_PYROWAVE_DEVICE_NAME },
+      { MENU_ENUM_LABEL_PYROWAVE_SHADER_DIRECTORY, MENU_ENUM_SUBLABEL_PYROWAVE_SHADER_DIRECTORY },
+#endif
+      { MENU_ENUM_LABEL_OVERLAY_AUTOLOAD_PREFERRED, MENU_ENUM_SUBLABEL_OVERLAY_AUTOLOAD_PREFERRED },
+      { MENU_ENUM_LABEL_MENU_WIDGETS_ENABLE, MENU_ENUM_SUBLABEL_MENU_WIDGETS_ENABLE },
+      { MENU_ENUM_LABEL_MENU_WIDGET_SCALE_AUTO, MENU_ENUM_SUBLABEL_MENU_WIDGET_SCALE_AUTO },
       { MENU_ENUM_LABEL_NETPLAY_MITM_SERVER, MENU_ENUM_SUBLABEL_NETPLAY_MITM_SERVER },
       { MENU_ENUM_LABEL_NETPLAY_CUSTOM_MITM_SERVER, MENU_ENUM_SUBLABEL_NETPLAY_CUSTOM_MITM_SERVER },
-      { MENU_ENUM_LABEL_CORE_LOCK, MENU_ENUM_SUBLABEL_CORE_LOCK },
-      { MENU_ENUM_LABEL_CORE_SET_STANDALONE_EXEMPT, MENU_ENUM_SUBLABEL_CORE_SET_STANDALONE_EXEMPT },
-      { MENU_ENUM_LABEL_CORE_DELETE, MENU_ENUM_SUBLABEL_CORE_DELETE },
-      { MENU_ENUM_LABEL_ACHIEVEMENT_PAUSE, MENU_ENUM_SUBLABEL_ACHIEVEMENT_PAUSE },
-      { MENU_ENUM_LABEL_ACHIEVEMENT_RESUME, MENU_ENUM_SUBLABEL_ACHIEVEMENT_RESUME },
+      { MENU_ENUM_LABEL_NETPLAY_IP_ADDRESS, MENU_ENUM_SUBLABEL_NETPLAY_IP_ADDRESS },
+      { MENU_ENUM_LABEL_VIDEO_WINDOW_SHOW_DECORATIONS, MENU_ENUM_SUBLABEL_VIDEO_WINDOW_SHOW_DECORATIONS },
+      { MENU_ENUM_LABEL_VIDEO_WINDOW_SAVE_POSITION, MENU_ENUM_SUBLABEL_VIDEO_WINDOW_SAVE_POSITION },
+      { MENU_ENUM_LABEL_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE, MENU_ENUM_SUBLABEL_VIDEO_WINDOW_CUSTOM_SIZE_ENABLE },
       { MENU_ENUM_LABEL_MIDI_INPUT, MENU_ENUM_SUBLABEL_MIDI_INPUT },
       { MENU_ENUM_LABEL_MIDI_OUTPUT, MENU_ENUM_SUBLABEL_MIDI_OUTPUT },
       { MENU_ENUM_LABEL_MIDI_VOLUME, MENU_ENUM_SUBLABEL_MIDI_VOLUME },
-      { MENU_ENUM_LABEL_ONSCREEN_OVERLAY_SETTINGS, MENU_ENUM_SUBLABEL_ONSCREEN_OVERLAY_SETTINGS },
-      { MENU_ENUM_LABEL_OSK_OVERLAY_SETTINGS, MENU_ENUM_SUBLABEL_OSK_OVERLAY_SETTINGS },
-      { MENU_ENUM_LABEL_OVERLAY_LIGHTGUN_SETTINGS, MENU_ENUM_SUBLABEL_OVERLAY_LIGHTGUN_SETTINGS },
-      { MENU_ENUM_LABEL_OVERLAY_MOUSE_SETTINGS, MENU_ENUM_SUBLABEL_OVERLAY_MOUSE_SETTINGS },
-      { MENU_ENUM_LABEL_ONSCREEN_NOTIFICATIONS_SETTINGS, MENU_ENUM_SUBLABEL_ONSCREEN_NOTIFICATIONS_SETTINGS },
-      { MENU_ENUM_LABEL_ONSCREEN_NOTIFICATIONS_VIEWS_SETTINGS, MENU_ENUM_SUBLABEL_ONSCREEN_NOTIFICATIONS_VIEWS_SETTINGS },
-      { MENU_ENUM_LABEL_BRIGHTNESS_CONTROL, MENU_ENUM_SUBLABEL_BRIGHTNESS_CONTROL },
-      { MENU_ENUM_LABEL_DISCORD_ALLOW, MENU_ENUM_SUBLABEL_DISCORD_ALLOW },
-      { MENU_ENUM_LABEL_PLAYLIST_SHOW_SUBLABELS, MENU_ENUM_SUBLABEL_PLAYLIST_SHOW_SUBLABELS },
-      { MENU_ENUM_LABEL_PLAYLIST_SHOW_HISTORY_ICONS, MENU_ENUM_SUBLABEL_PLAYLIST_SHOW_HISTORY_ICONS },
-      { MENU_ENUM_LABEL_PLAYLIST_SHOW_ENTRY_IDX, MENU_ENUM_SUBLABEL_PLAYLIST_SHOW_ENTRY_IDX },
-      { MENU_ENUM_LABEL_MENU_RGUI_BORDER_FILLER_ENABLE, MENU_ENUM_SUBLABEL_MENU_RGUI_BORDER_FILLER_ENABLE },
-      { MENU_ENUM_LABEL_MENU_RGUI_BORDER_FILLER_THICKNESS_ENABLE, MENU_ENUM_SUBLABEL_MENU_RGUI_BORDER_FILLER_THICKNESS_ENABLE },
-      { MENU_ENUM_LABEL_MENU_RGUI_BACKGROUND_FILLER_THICKNESS_ENABLE, MENU_ENUM_SUBLABEL_MENU_RGUI_BACKGROUND_FILLER_THICKNESS_ENABLE },
-      { MENU_ENUM_LABEL_MENU_TEXTURE_MIPMAPPING, MENU_ENUM_SUBLABEL_MENU_TEXTURE_MIPMAPPING },
-      { MENU_ENUM_LABEL_MENU_LINEAR_FILTER, MENU_ENUM_SUBLABEL_MENU_LINEAR_FILTER },
-      { MENU_ENUM_LABEL_MENU_RGUI_ASPECT_RATIO_LOCK, MENU_ENUM_SUBLABEL_MENU_RGUI_ASPECT_RATIO_LOCK },
-      { MENU_ENUM_LABEL_RGUI_MENU_COLOR_THEME, MENU_ENUM_SUBLABEL_RGUI_MENU_COLOR_THEME },
-      { MENU_ENUM_LABEL_RGUI_MENU_THEME_PRESET, MENU_ENUM_SUBLABEL_RGUI_MENU_THEME_PRESET },
-      { MENU_ENUM_LABEL_MENU_RGUI_TRANSPARENCY, MENU_ENUM_SUBLABEL_MENU_RGUI_TRANSPARENCY },
-      { MENU_ENUM_LABEL_MENU_RGUI_SHADOWS, MENU_ENUM_SUBLABEL_MENU_RGUI_SHADOWS },
-      { MENU_ENUM_LABEL_MENU_RGUI_PARTICLE_EFFECT, MENU_ENUM_SUBLABEL_MENU_RGUI_PARTICLE_EFFECT },
-      { MENU_ENUM_LABEL_MENU_RGUI_PARTICLE_EFFECT_SPEED, MENU_ENUM_SUBLABEL_MENU_RGUI_PARTICLE_EFFECT_SPEED },
-      { MENU_ENUM_LABEL_MENU_RGUI_PARTICLE_EFFECT_SCREENSAVER, MENU_ENUM_SUBLABEL_MENU_RGUI_PARTICLE_EFFECT_SCREENSAVER },
-      { MENU_ENUM_LABEL_MENU_RGUI_INLINE_THUMBNAILS, MENU_ENUM_SUBLABEL_MENU_RGUI_INLINE_THUMBNAILS },
-      { MENU_ENUM_LABEL_MENU_RGUI_SWAP_THUMBNAILS, MENU_ENUM_SUBLABEL_MENU_RGUI_SWAP_THUMBNAILS },
-      { MENU_ENUM_LABEL_MENU_RGUI_THUMBNAIL_DOWNSCALER, MENU_ENUM_SUBLABEL_MENU_RGUI_THUMBNAIL_DOWNSCALER },
-      { MENU_ENUM_LABEL_MENU_RGUI_THUMBNAIL_DELAY, MENU_ENUM_SUBLABEL_MENU_RGUI_THUMBNAIL_DELAY },
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+      { MENU_ENUM_LABEL_WIN32_POWER_PLAN, MENU_ENUM_SUBLABEL_WIN32_POWER_PLAN },
+      { MENU_ENUM_LABEL_WIN32_POWER_PLAN_IDLE_DISABLE, MENU_ENUM_SUBLABEL_WIN32_POWER_PLAN_IDLE_DISABLE },
+#endif
+      { MENU_ENUM_LABEL_MENU_SOUNDS, MENU_ENUM_SUBLABEL_MENU_SOUNDS },
       { MENU_ENUM_LABEL_CONTENT_RUNTIME_LOG, MENU_ENUM_SUBLABEL_CONTENT_RUNTIME_LOG },
-      { MENU_ENUM_LABEL_SCAN_WITHOUT_CORE_MATCH, MENU_ENUM_SUBLABEL_SCAN_WITHOUT_CORE_MATCH },
-      { MENU_ENUM_LABEL_SCAN_SERIAL_AND_CRC, MENU_ENUM_SUBLABEL_SCAN_SERIAL_AND_CRC },
       { MENU_ENUM_LABEL_CONTENT_RUNTIME_LOG_AGGREGATE, MENU_ENUM_SUBLABEL_CONTENT_RUNTIME_LOG_AGGREGATE },
+      { MENU_ENUM_LABEL_PLAYLIST_SHOW_HISTORY_ICONS, MENU_ENUM_SUBLABEL_PLAYLIST_SHOW_HISTORY_ICONS },
       { MENU_ENUM_LABEL_PLAYLIST_SUBLABEL_RUNTIME_TYPE, MENU_ENUM_SUBLABEL_PLAYLIST_SUBLABEL_RUNTIME_TYPE },
       { MENU_ENUM_LABEL_PLAYLIST_SUBLABEL_LAST_PLAYED_STYLE, MENU_ENUM_SUBLABEL_PLAYLIST_SUBLABEL_LAST_PLAYED_STYLE },
-      { MENU_ENUM_LABEL_MENU_RGUI_INTERNAL_UPSCALE_LEVEL, MENU_ENUM_SUBLABEL_MENU_RGUI_INTERNAL_UPSCALE_LEVEL },
-      { MENU_ENUM_LABEL_MENU_RGUI_ASPECT_RATIO, MENU_ENUM_SUBLABEL_MENU_RGUI_ASPECT_RATIO },
-      { MENU_ENUM_LABEL_MENU_TICKER_TYPE, MENU_ENUM_SUBLABEL_MENU_TICKER_TYPE },
-      { MENU_ENUM_LABEL_MENU_TICKER_SPEED, MENU_ENUM_SUBLABEL_MENU_TICKER_SPEED },
-      { MENU_ENUM_LABEL_MENU_TICKER_SMOOTH, MENU_ENUM_SUBLABEL_MENU_TICKER_SMOOTH },
       { MENU_ENUM_LABEL_PLAYLIST_SHOW_INLINE_CORE_NAME, MENU_ENUM_SUBLABEL_PLAYLIST_SHOW_INLINE_CORE_NAME },
-      { MENU_ENUM_LABEL_PLAYLIST_SORT_ALPHABETICAL, MENU_ENUM_SUBLABEL_PLAYLIST_SORT_ALPHABETICAL },
+      { MENU_ENUM_LABEL_PLAYLIST_SHOW_ENTRY_IDX, MENU_ENUM_SUBLABEL_PLAYLIST_SHOW_ENTRY_IDX },
       { MENU_ENUM_LABEL_PLAYLIST_FUZZY_ARCHIVE_MATCH, MENU_ENUM_SUBLABEL_PLAYLIST_FUZZY_ARCHIVE_MATCH },
+      { MENU_ENUM_LABEL_SCAN_WITHOUT_CORE_MATCH, MENU_ENUM_SUBLABEL_SCAN_WITHOUT_CORE_MATCH },
+      { MENU_ENUM_LABEL_SCAN_SERIAL_AND_CRC, MENU_ENUM_SUBLABEL_SCAN_SERIAL_AND_CRC },
       { MENU_ENUM_LABEL_PLAYLIST_PORTABLE_PATHS, MENU_ENUM_SUBLABEL_PLAYLIST_PORTABLE_PATHS },
       { MENU_ENUM_LABEL_PLAYLIST_USE_FILENAME, MENU_ENUM_SUBLABEL_PLAYLIST_USE_FILENAME },
       { MENU_ENUM_LABEL_PLAYLIST_ALLOW_NON_PNG, MENU_ENUM_SUBLABEL_PLAYLIST_ALLOW_NON_PNG },
-      { MENU_ENUM_LABEL_PLAYLIST_USE_OLD_FORMAT, MENU_ENUM_SUBLABEL_PLAYLIST_USE_OLD_FORMAT },
-      { MENU_ENUM_LABEL_PLAYLIST_COMPRESSION, MENU_ENUM_SUBLABEL_PLAYLIST_COMPRESSION },
-      { MENU_ENUM_LABEL_MENU_RGUI_FULL_WIDTH_LAYOUT, MENU_ENUM_SUBLABEL_MENU_RGUI_FULL_WIDTH_LAYOUT },
-      { MENU_ENUM_LABEL_MENU_RGUI_EXTENDED_ASCII, MENU_ENUM_SUBLABEL_MENU_RGUI_EXTENDED_ASCII },
-      { MENU_ENUM_LABEL_MENU_RGUI_SWITCH_ICONS, MENU_ENUM_SUBLABEL_MENU_RGUI_SWITCH_ICONS },
-      { MENU_ENUM_LABEL_PL_THUMBNAILS_UPDATER_LIST, MENU_ENUM_SUBLABEL_PL_THUMBNAILS_UPDATER_LIST },
-      { MENU_ENUM_LABEL_DOWNLOAD_CORE_SYSTEM_FILES, MENU_ENUM_SUBLABEL_DOWNLOAD_CORE_SYSTEM_FILES },
-      { MENU_ENUM_LABEL_DOWNLOAD_CORE_CONTENT_DIRS, MENU_ENUM_SUBLABEL_DOWNLOAD_CORE_CONTENT },
-      { MENU_ENUM_LABEL_RDB_ENTRY_DETAIL, MENU_ENUM_SUBLABEL_RDB_ENTRY_DETAIL },
+      { MENU_ENUM_LABEL_PLAYLIST_THUMBNAIL_OTHER_REGIONS, MENU_ENUM_SUBLABEL_PLAYLIST_THUMBNAIL_OTHER_REGIONS },
+      { MENU_ENUM_LABEL_VIDEO_GPU_INDEX, MENU_ENUM_SUBLABEL_VIDEO_GPU_INDEX },
+      { MENU_ENUM_LABEL_DELETE_PLAYLIST, MENU_ENUM_SUBLABEL_DELETE_PLAYLIST },
       { MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_LIST, MENU_ENUM_SUBLABEL_MANUAL_CONTENT_SCAN_LIST },
       { MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_DIR, MENU_ENUM_SUBLABEL_MANUAL_CONTENT_SCAN_DIR },
       { MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_SYSTEM_NAME, MENU_ENUM_SUBLABEL_MANUAL_CONTENT_SCAN_SYSTEM_NAME },
@@ -2623,9 +3392,22 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       { MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_OVERWRITE, MENU_ENUM_SUBLABEL_MANUAL_CONTENT_SCAN_OVERWRITE },
       { MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_VALIDATE_ENTRIES, MENU_ENUM_SUBLABEL_MANUAL_CONTENT_SCAN_VALIDATE_ENTRIES },
       { MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_START, MENU_ENUM_SUBLABEL_MANUAL_CONTENT_SCAN_START },
-      { MENU_ENUM_LABEL_CORE_CREATE_BACKUP, MENU_ENUM_SUBLABEL_CORE_CREATE_BACKUP },
-      { MENU_ENUM_LABEL_CORE_RESTORE_BACKUP_LIST, MENU_ENUM_SUBLABEL_CORE_RESTORE_BACKUP_LIST },
-      { MENU_ENUM_LABEL_CORE_DELETE_BACKUP_LIST, MENU_ENUM_SUBLABEL_CORE_DELETE_BACKUP_LIST },
+#ifdef HAVE_SMBCLIENT
+      { MENU_ENUM_LABEL_SMB_CLIENT_REALM, MENU_ENUM_SUBLABEL_SMB_CLIENT_REALM },
+      { MENU_ENUM_LABEL_SMB_CLIENT_KDC, MENU_ENUM_SUBLABEL_SMB_CLIENT_KDC },
+      { MENU_ENUM_LABEL_SMB_CLIENT_READAHEAD, MENU_ENUM_SUBLABEL_SMB_CLIENT_READAHEAD },
+#endif
+#ifdef HAVE_NFSCLIENT
+      { MENU_ENUM_LABEL_NFS_CLIENT_SERVER, MENU_ENUM_SUBLABEL_NFS_CLIENT_SERVER },
+      { MENU_ENUM_LABEL_NFS_CLIENT_EXPORT, MENU_ENUM_SUBLABEL_NFS_CLIENT_EXPORT },
+      { MENU_ENUM_LABEL_NFS_CLIENT_SUBDIR, MENU_ENUM_SUBLABEL_NFS_CLIENT_SUBDIR },
+      { MENU_ENUM_LABEL_NFS_CLIENT_TIMEOUT, MENU_ENUM_SUBLABEL_NFS_CLIENT_TIMEOUT },
+      { MENU_ENUM_LABEL_NFS_CLIENT_NUM_CONTEXTS, MENU_ENUM_SUBLABEL_NFS_CLIENT_NUM_CONTEXTS },
+      { MENU_ENUM_LABEL_NFS_CLIENT_PORT, MENU_ENUM_SUBLABEL_NFS_CLIENT_PORT },
+      { MENU_ENUM_LABEL_NFS_CLIENT_MOUNT_PORT, MENU_ENUM_SUBLABEL_NFS_CLIENT_MOUNT_PORT },
+      { MENU_ENUM_LABEL_NFS_CLIENT_VERSION, MENU_ENUM_SUBLABEL_NFS_CLIENT_VERSION },
+      { MENU_ENUM_LABEL_NFS_CLIENT_READAHEAD, MENU_ENUM_SUBLABEL_NFS_CLIENT_READAHEAD },
+#endif
    };
 
    static const sublabel_func_map_t sublabel_func_map[] = {
@@ -2641,21 +3423,69 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       { MENU_ENUM_LABEL_VIDEO_CTX_SCALING, action_bind_sublabel_video_ctx_scaling },
       { MENU_ENUM_LABEL_CORE_INFO_ENTRY, action_bind_sublabel_core_info_entry },
       { MENU_ENUM_LABEL_SYSTEM_INFO_CONTROLLER_ENTRY, action_bind_sublabel_systeminfo_controller_entry },
+      { MENU_ENUM_LABEL_SYSTEM_INFO_KEYBOARD_ENTRY, action_bind_sublabel_systeminfo_keyboard_entry },
+      { MENU_ENUM_LABEL_SYSTEM_INFO_MOUSE_ENTRY, action_bind_sublabel_systeminfo_mouse_entry },
       { MENU_ENUM_LABEL_PLAYLIST_ENTRY, action_bind_sublabel_playlist_entry },
       { MENU_ENUM_LABEL_CORE_RESTORE_BACKUP_ENTRY, action_bind_sublabel_core_backup_entry },
       { MENU_ENUM_LABEL_CORE_DELETE_BACKUP_ENTRY, action_bind_sublabel_core_backup_entry },
+      { MENU_ENUM_LABEL_INPUT_PLAYS_AS_ADD, action_bind_sublabel_input_plays_as_add },
+#ifdef HAVE_CORE_SIGNATURES
+      { MENU_ENUM_LABEL_CORE_TRUST, action_bind_sublabel_core_trust },
+#endif
    };
    {
       uint32_t key = (uint32_t)cbs->enum_idx;
+      unsigned lo  = 0;
+      unsigned hi  = (unsigned)ARRAY_SIZE(sublabel_map);
       unsigned m;
-      for (m = 0; m < (unsigned)ARRAY_SIZE(sublabel_map); m++)
+      /* A row a screen, each with an enum of its own */
+      if (     cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS
+            && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS_LAST)
+         key = MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS;
+      else if (     cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS
+            && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS_LAST)
+         key = MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS;
+      else if (     cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY
+            && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY_LAST)
       {
-         if (sublabel_map[m].label == key)
-         {
-            cbs->sublabel_enum = (enum msg_hash_enums)sublabel_map[m].sublabel;
-            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_from_enum);
-            return 0;
-         }
+#ifdef ANDROID
+         key = MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY;
+#else
+         cbs->sublabel_enum = MENU_ENUM_SUBLABEL_VIDEO_SCREEN_DISPLAY_DESKTOP;
+         BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_from_enum);
+         return 0;
+#endif
+      }
+      else if (cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_FULLSCREEN
+            && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_HEIGHT_LAST)
+      {
+         static const enum msg_hash_enums windows[] = {
+            MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_FULLSCREEN,
+            MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_X,
+            MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_Y,
+            MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_WIDTH,
+            MENU_ENUM_LABEL_VIDEO_SCREEN_WINDOW_HEIGHT
+         };
+         unsigned i;
+         for (i = 0; i < ARRAY_SIZE(windows); i++)
+            if (     cbs->enum_idx >= windows[i]
+                  && cbs->enum_idx <= windows[i] + RETRO_VIDEO_VIEWS_MAX)
+               key = windows[i];
+      }
+      while (lo < hi)
+      {
+         unsigned mid = lo + ((hi - lo) >> 1);
+         if (sublabel_map[mid].label < key)
+            lo = mid + 1;
+         else
+            hi = mid;
+      }
+      if (     lo < (unsigned)ARRAY_SIZE(sublabel_map)
+            && sublabel_map[lo].label == key)
+      {
+         cbs->sublabel_enum = (enum msg_hash_enums)sublabel_map[lo].sublabel;
+         BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_from_enum);
+         return 0;
       }
       for (m = 0; m < (unsigned)ARRAY_SIZE(sublabel_func_map); m++)
       {
@@ -2690,6 +3520,30 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
 #ifdef HAVE_MICROPHONE
          case MENU_ENUM_LABEL_MICROPHONE_RESAMPLER_QUALITY:
             BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_microphone_resampler_quality);
+            break;
+#endif
+#ifdef HAVE_VULKAN_CUSTOM_DRIVER
+         /* Chosen here, on the main thread: Ozone draws sublabels
+          * from its frame callback, the video thread when threaded.
+          * _not_used reads the session as it draws: context init
+          * writes it on the drawing thread, and the file browser's
+          * pick while no menu driver draws this list live (Ozone
+          * snapshots the list it leaves). */
+         case MENU_ENUM_LABEL_VIDEO_VULKAN_DRIVER_PATH:
+            if (vulkan_custom_driver_crashed(
+                     config_get_ptr()->paths.path_vulkan_driver))
+               BIND_ACTION_SUBLABEL(cbs,
+                     action_bind_sublabel_video_vulkan_driver_path_crashed);
+            else if (vulkan_custom_driver_why(
+                     config_get_ptr()->paths.path_vulkan_driver, NULL, 0))
+               BIND_ACTION_SUBLABEL(cbs,
+                     action_bind_sublabel_video_vulkan_driver_path_not_used);
+            else if (vulkan_custom_driver_safe_mode())
+               BIND_ACTION_SUBLABEL(cbs,
+                     action_bind_sublabel_video_vulkan_driver_path_safe_mode);
+            else
+               BIND_ACTION_SUBLABEL(cbs,
+                     action_bind_sublabel_video_vulkan_driver_path);
             break;
 #endif
          case MENU_ENUM_LABEL_MATERIALUI_ICONS_ENABLE:
@@ -2791,6 +3645,11 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
          case MENU_ENUM_LABEL_XMB_RIBBON_ENABLE:
 #ifdef HAVE_XMB
             BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_menu_ribbon_enable);
+#endif
+            break;
+         case MENU_ENUM_LABEL_XMB_RIBBON_OPACITY:
+#ifdef HAVE_XMB
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_xmb_ribbon_opacity);
 #endif
             break;
          case MENU_ENUM_LABEL_MENU_XMB_ANIMATION_HORIZONTAL_HIGHLIGHT:
@@ -2963,6 +3822,21 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
             BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_xmb_shadows_enable);
 #endif
             break;
+         case MENU_ENUM_LABEL_XMB_PLASTIC_EFFECT_ENABLE:
+#ifdef HAVE_XMB
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_xmb_plastic_effect_enable);
+#endif
+            break;
+         case MENU_ENUM_LABEL_XMB_RIBBON_BLOOM_ENABLE:
+#ifdef HAVE_XMB
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_xmb_ribbon_bloom_enable);
+#endif
+            break;
+         case MENU_ENUM_LABEL_XMB_RIBBON_PARTICLES_ENABLE:
+#ifdef HAVE_XMB
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_xmb_ribbon_particles_enable);
+#endif
+            break;
          case MENU_ENUM_LABEL_XMB_VERTICAL_THUMBNAILS:
 #ifdef HAVE_XMB
             BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_xmb_vertical_thumbnails);
@@ -2986,6 +3860,11 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
          case MENU_ENUM_LABEL_XMB_CURRENT_MENU_ICON:
 #ifdef HAVE_XMB
             BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_xmb_current_menu_icon);
+#endif
+            break;
+         case MENU_ENUM_LABEL_XMB_TITLE_ICONS:
+#ifdef HAVE_XMB
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_xmb_title_icons);
 #endif
             break;
          case MENU_ENUM_LABEL_XMB_ENTRY_ICONS:
@@ -3097,6 +3976,14 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
 #if defined(HAVE_DINPUT) || defined(HAVE_WINRAWINPUT)
          case MENU_ENUM_LABEL_INPUT_NOWINKEY_ENABLE:
             BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_input_nowinkey_enable);
+            break;
+#endif
+#if defined(_WIN32) && defined(HAVE_WINRAWINPUT)
+         case MENU_ENUM_LABEL_INPUT_WINRAW_XINPUT_ENABLE:
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_input_winraw_xinput_enable);
+            break;
+         case MENU_ENUM_LABEL_INPUT_WINRAW_PLAYER_LIGHTS:
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_input_winraw_player_lights);
             break;
 #endif
 #ifdef ANDROID
@@ -3252,6 +4139,13 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
             BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_input_overlay_hide_when_gamepad_connected);
 #endif
             break;
+         case MENU_ENUM_LABEL_VIDEO_WINDOWS_ENABLE:
+#if defined(VIDEO_WINDOWS_PLACED)
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_video_windows_enable_android);
+#else
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_video_windows_enable);
+#endif
+            break;
          case MENU_ENUM_LABEL_NOTIFICATION_SHOW_CHEATS_APPLIED:
 #ifdef HAVE_CHEATS
             BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_notification_show_cheats_applied);
@@ -3327,6 +4221,21 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
             BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_input_touch_vmouse_gesture);
             break;
 #endif
+         case MENU_ENUM_LABEL_INPUT_STYLUS_ENABLE:
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_input_stylus_enable);
+            break;
+         case MENU_ENUM_LABEL_INPUT_STYLUS_REQUIRE_CONTACT_FOR_CLICK:
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_input_stylus_require_contact_for_click);
+            break;
+         case MENU_ENUM_LABEL_INPUT_STYLUS_HOVER_MOVES_POINTER:
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_input_stylus_hover_moves_pointer);
+            break;
+         case MENU_ENUM_LABEL_INPUT_STYLUS_HIDE_OVERLAY:
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_input_stylus_hide_overlay);
+            break;
+         case MENU_ENUM_LABEL_INPUT_STYLUS_PRESSURE_SENSITIVITY:
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_input_stylus_pressure_sensitivity);
+            break;
          case MENU_ENUM_LABEL_AUDIO_MIXER_VOLUME:
 #ifdef HAVE_AUDIOMIXER
             BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_audio_mixer_volume);
@@ -3345,6 +4254,11 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
          case MENU_ENUM_LABEL_CONNECT_BLUETOOTH:
 #ifdef HAVE_BLUETOOTH
             BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_bluetooth_list);
+#endif
+            break;
+         case MENU_ENUM_LABEL_NO_BT_DEVICES_FOUND:
+#ifdef HAVE_BLUETOOTH
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_bluetooth_none);
 #endif
             break;
 #ifdef HAVE_NETWORKING
@@ -3583,6 +4497,12 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
          case MENU_ENUM_LABEL_BLUETOOTH_ERTM_DISABLE:
             BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_bluetooth_ertm_disable);
             break;
+         case MENU_ENUM_LABEL_REBOOT_PAYLOAD:
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_reboot_payload);
+            break;
+         case MENU_ENUM_LABEL_REBOOT_FORCE_SELF_ON_UPDATE:
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_reboot_force_self_on_update);
+            break;
 #endif
 #ifdef HAVE_VIDEO_FILTER
          case MENU_ENUM_LABEL_VIDEO_FILTER_ENABLE:
@@ -3717,6 +4637,14 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
             BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_smb_client_browse);
             break;
 #endif
+#ifdef HAVE_NFSCLIENT
+         case MENU_ENUM_LABEL_NFS_CLIENT_SETTINGS:
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_nfs_client_settings);
+            break;
+         case MENU_ENUM_LABEL_NFS_CLIENT_BROWSE:
+            BIND_ACTION_SUBLABEL(cbs, action_bind_sublabel_nfs_client_browse);
+            break;
+#endif
          default:
             return -1;
          }
@@ -3751,6 +4679,26 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
          {
             MENU_ENUM_LABEL_INPUT_MOUSE_INDEX,
             action_bind_sublabel_input_mouse_index
+         },
+         {
+            MENU_ENUM_LABEL_INPUT_KEYBOARD_INDEX,
+            action_bind_sublabel_input_keyboard_index
+         },
+         {
+            MENU_ENUM_LABEL_INPUT_AIM_STICK,
+            action_bind_sublabel_input_aim_stick
+         },
+         {
+            MENU_ENUM_LABEL_INPUT_TOUCHPAD,
+            action_bind_sublabel_input_touchpad
+         },
+         {
+            MENU_ENUM_LABEL_INPUT_TOUCHPAD_LEFT,
+            action_bind_sublabel_input_touchpad_left
+         },
+         {
+            MENU_ENUM_LABEL_INPUT_TOUCHPAD_RIGHT,
+            action_bind_sublabel_input_touchpad_right
          },
          {
             MENU_ENUM_LABEL_INPUT_JOYPAD_INDEX,

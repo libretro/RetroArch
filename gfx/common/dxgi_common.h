@@ -40,7 +40,7 @@ typedef struct ALIGN(16)
    unsigned          expand_gamut;        /* 0       */
    float             inverse_tonemap;     /* 1.0f    */
    float             hdr10;               /* 1.0f    */
-   unsigned          hdr_mode;            /* 0 = off, 1 = HDR10, 2 = scRGB, 3 = PQ->scRGB */
+   unsigned          hdr_mode;            /* 0 = off, 1 = HDR10, 2 = scRGB, 3 = PQ->scRGB, 4 = scRGB->PQ */
 } dxgi_hdr_uniform_t;
 
 enum dxgi_swapchain_bit_depth
@@ -315,6 +315,32 @@ static INLINE ULONG Release(void* object)
 #if !defined(__cplusplus) || defined(CINTERFACE)
 #ifndef COM_ADDREF_DECLARED
 #define COM_ADDREF_DECLARED
+/* Keep a screenshot read window inside the source surface.
+ *
+ * read_viewport copies a (w x h) window starting at (x, y) out of a
+ * mapped copy of the backbuffer.  The viewport comes from user settings
+ * (custom aspect ratio) and can hang off the right or bottom edge, in
+ * which case the copy loops would read past the end of each row and,
+ * on the last rows, past the end of the mapping.
+ *
+ * w / h are also the stride and row count of the caller's output
+ * buffer, so they must not shrink here any further than the caller
+ * already expects (it clamps to the output size the same way).  The
+ * window is slid back inside the surface instead. */
+static INLINE void dxgi_readback_clamp_window(
+      unsigned src_w, unsigned src_h,
+      unsigned *x, unsigned *y, unsigned *w, unsigned *h)
+{
+   if (*w > src_w)
+      *w = src_w;
+   if (*h > src_h)
+      *h = src_h;
+   if (*x > src_w - *w)
+      *x = src_w - *w;
+   if (*y > src_h - *h)
+      *y = src_h - *h;
+}
+
 static INLINE ULONG AddRef(void* object)
 {
    if (object)
@@ -358,9 +384,41 @@ static INLINE HRESULT DXGIMakeWindowAssociation(DXGIFactory1 factory, HWND windo
    return factory->lpVtbl->MakeWindowAssociation(factory, window_handle, flags);
 }
 
+static const GUID libretro_IID_IDXGIFactory2 = { 0x50c83a1c,0xe072,0x4c48, { 0x87,0xb0,0x36,0x30,0xfa,0x36,0xa6,0xd0 } };
+
+/* Flip model: allows setting scaling to DXGI_SCALING_NONE, preventing the frame stretching
+ * that the legacy CreateSwapChain() causes when switching screen modes. */
 static INLINE HRESULT DXGICreateSwapChain(
       DXGIFactory1 factory, void* device, DXGI_SWAP_CHAIN_DESC* desc, DXGISwapChain* swap_chain)
 {
+   IDXGIFactory2 *factory2 = NULL;
+#ifdef __cplusplus
+   REFIID factory2_iid = libretro_IID_IDXGIFactory2;
+#else
+   REFIID factory2_iid = &libretro_IID_IDXGIFactory2;
+#endif
+   if (     desc->SwapEffect >= DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL
+         && SUCCEEDED(factory->lpVtbl->QueryInterface(factory,
+               factory2_iid, (void**)&factory2)))
+   {
+      HRESULT hr;
+      DXGI_SWAP_CHAIN_DESC1 desc1 = {0};
+      desc1.Width       = desc->BufferDesc.Width;
+      desc1.Height      = desc->BufferDesc.Height;
+      desc1.Format      = desc->BufferDesc.Format;
+      desc1.SampleDesc  = desc->SampleDesc;
+      desc1.BufferUsage = desc->BufferUsage;
+      desc1.BufferCount = desc->BufferCount;
+      desc1.Scaling     = DXGI_SCALING_NONE;
+      desc1.SwapEffect  = desc->SwapEffect;
+      desc1.Flags       = desc->Flags;
+      hr = factory2->lpVtbl->CreateSwapChainForHwnd(factory2,
+            (IUnknown*)device, desc->OutputWindow, &desc1, NULL, NULL,
+            (IDXGISwapChain1**)swap_chain);
+      factory2->lpVtbl->Release(factory2);
+      if (SUCCEEDED(hr))
+         return hr;
+   }
    return factory->lpVtbl->CreateSwapChain(
          factory, (IUnknown*)device, desc, (IDXGISwapChain**)swap_chain);
 }
@@ -458,6 +516,15 @@ void dxgi_copy(
       int         dst_pitch,
       void*       dst_data);
 
+/* Whether @chain has a frame latency waitable object to ask for: an
+ * IDXGISwapChain2, which Windows 7's and Wine's are not */
+bool dxgi_swapchain_waitable(DXGISwapChain chain);
+
+/* Whether the output @swap_chain is on can flip a fullscreen window
+ * straight to the scanout. Where it cannot, DWM composes a borderless
+ * one, and its presents wait for a vblank whatever their flags. */
+bool dxgi_chain_flips_fullscreen(DXGISwapChain swap_chain);
+
 #ifdef HAVE_DXGI_HDR
 #ifdef __WINRT__
 bool dxgi_check_display_hdr_support(DXGIFactory2 factory, HWND hwnd);
@@ -470,6 +537,16 @@ bool dxgi_check_display_hdr_support(DXGIFactory1 factory, HWND hwnd);
 #endif
 void dxgi_swapchain_color_space(DXGISwapChain handle, DXGI_COLOR_SPACE_TYPE
 *chain_color_space, DXGI_COLOR_SPACE_TYPE color_space);
+/* Whether the output @handle presents to is in HDR, its peak in
+ * *@peak_nits; reads and changes nothing else */
+bool dxgi_swapchain_output_hdr(DXGISwapChain handle, float *peak_nits);
+/* Whether @handle takes a colour space (IDXGISwapChain3) */
+bool dxgi_swapchain_has_color_space(DXGISwapChain handle);
+/* Publishes the main window's HDR outcome: @made, the colour space the
+ * chain took for @wanted in HDR mode @asked; @hdr_on, Windows HDR on
+ * for the window's display */
+void dxgi_hdr_outcome_publish(bool hdr_on, DXGI_COLOR_SPACE_TYPE wanted,
+      DXGI_COLOR_SPACE_TYPE made, unsigned asked);
 void dxgi_set_hdr_metadata(
       DXGISwapChain                 handle,
       bool                          hdr_supported,
@@ -478,7 +555,8 @@ void dxgi_set_hdr_metadata(
       float                         max_output_nits,
       float                         min_output_nits,
       float                         max_cll,
-      float                         max_fall
+      float                         max_fall,
+      float                         display_peak
 );
 
 /* Convert an HDR swapchain-format pixel buffer into SDR BGR24 bottom-up,

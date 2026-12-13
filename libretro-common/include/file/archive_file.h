@@ -93,8 +93,14 @@ typedef struct file_archive_transfer
     * pending_active is what makes this visible to the iterate loop;
     * everything else is the state that call needs to resume. */
    file_archive_file_handle_t pending_handle;
+   uint64_t pending_size;
+   /* The member's output, opened beside pending_path and renamed over
+    * it when the member completes (filestream_open_atomic()).  A
+    * backend that can produce output a piece at a time writes it here
+    * as it goes and leaves pending_handle.data NULL; any other fills
+    * pending_handle.data, which is written here at the end. */
+   struct RFILE *pending_sink;
    char     pending_path[PATH_MAX_LENGTH];
-   uint32_t pending_size;
    bool     pending_active;
    /* The scan asked to stop while a member was still parked. The stop
     * is honoured once the pending decode has drained, not before, or
@@ -104,6 +110,13 @@ typedef struct file_archive_transfer
     * that parks a member and lets the scan continue is counted when it
     * is found; one that parks and stops is counted when it drains. */
    bool     pending_counted;
+   /* Set before INIT: 7z and rar then leave a directory entry's name,
+    * ending in '/', in current_file_path, as zip does.  7z passes it
+    * to file_cb too; rar calls no file_cb for a directory. */
+   bool     name_dirs;
+   /* The zip's end record carries a TorrentZip comment.  Set by the zip
+    * reader when it opens the archive, false for any other. */
+   bool     torrentzip;
 } file_archive_transfer_t;
 
 typedef struct
@@ -141,11 +154,14 @@ struct archive_extract_userdata
    char current_file_path[PATH_MAX_LENGTH];
    bool found_file;
    bool list_only;
+   /* The member's CRC is wanted: a backend whose archive does not
+    * record one decodes the member to have it */
+   bool crc_wanted;
 };
 
 /* Returns true when parsing should continue. False to stop. */
 typedef int (*file_archive_file_cb)(const char *name, const char *valid_exts,
-      const uint8_t *cdata, unsigned cmode, uint32_t csize, uint32_t size,
+      const uint8_t *cdata, unsigned cmode, uint64_t csize, uint64_t size,
       uint32_t crc32, struct archive_extract_userdata *userdata);
 
 struct file_archive_file_backend
@@ -163,7 +179,7 @@ struct file_archive_file_backend
 
    bool     (*stream_decompress_data_to_file_init)(
       void *context, file_archive_file_handle_t *handle,
-      const uint8_t *cdata, unsigned cmode, uint32_t csize, uint32_t size);
+      const uint8_t *cdata, unsigned cmode, uint64_t csize, uint64_t size);
    int      (*stream_decompress_data_to_file_iterate)(
       void *context,
       file_archive_file_handle_t *handle);
@@ -220,6 +236,21 @@ bool file_archive_get_file_list_noalloc(struct string_list *list,
 struct string_list* file_archive_get_file_list(const char *path, const char *valid_exts);
 
 /**
+ * file_archive_read_at:
+ * @ud         : the archive's open RFILE
+ * @off        : offset to read at
+ * @dst        : receives the octets
+ * @len        : octets wanted
+ *
+ * Positioned read of an archive, the shape the 7z and RAR parsers read
+ * through when the archive is not mapped. Short reads are retried, so
+ * the result is @len unless the file ends first.
+ *
+ * Returns: octets read, 0 at the end, -1 on error.
+ */
+int64_t file_archive_read_at(void *ud, uint64_t off, void *dst, size_t len);
+
+/**
  * file_archive_perform_mode_start:
  *
  * Begins decoding one member into the transfer's pending slot and does
@@ -230,7 +261,7 @@ struct string_list* file_archive_get_file_list(const char *path, const char *val
  * failure.
  */
 int file_archive_perform_mode_start(const char *name, const char *valid_exts,
-      const uint8_t *cdata, unsigned cmode, uint32_t csize, uint32_t size,
+      const uint8_t *cdata, unsigned cmode, uint64_t csize, uint64_t size,
       uint32_t crc32, struct archive_extract_userdata *userdata);
 
 /**
@@ -244,7 +275,7 @@ int file_archive_perform_mode_start(const char *name, const char *valid_exts,
 int file_archive_perform_mode_step(file_archive_transfer_t *state);
 
 bool file_archive_perform_mode(const char *name, const char *valid_exts,
-      const uint8_t *cdata, unsigned cmode, uint32_t csize, uint32_t size,
+      const uint8_t *cdata, unsigned cmode, uint64_t csize, uint64_t size,
       uint32_t crc32, struct archive_extract_userdata *userdata);
 
 int file_archive_compressed_read(
@@ -254,8 +285,31 @@ int file_archive_compressed_read(
 const struct file_archive_file_backend* file_archive_get_zlib_file_backend(void);
 const struct file_archive_file_backend* file_archive_get_7z_file_backend(void);
 const struct file_archive_file_backend* file_archive_get_zstd_file_backend(void);
+const struct file_archive_file_backend* file_archive_get_rar_file_backend(void);
 
 const struct file_archive_file_backend* file_archive_get_file_backend(const char *path);
+
+/**
+ * file_archive_open_hints:
+ * @size                         : size of the archive, or <= 0 if unknown
+ *
+ * Returns: the hints an archive of @size is opened with, asking for a
+ * mapping where the host can afford one.
+ **/
+unsigned file_archive_open_hints(int64_t size);
+
+/**
+ * file_archive_whole:
+ * @size                         : octets in @file
+ * @owned                        : receives a buffer for the caller to
+ *                                 free, or NULL
+ *
+ * Returns: all of @file, where the stream lends it whole (a mapping, a
+ * read-ahead window) or else read into *@owned; NULL on failure. What
+ * is lent holds until the next call on @file.
+ **/
+const uint8_t *file_archive_whole(struct RFILE *file, int64_t size,
+      void **owned);
 
 /**
  * file_archive_get_file_crc32:
@@ -278,9 +332,29 @@ uint32_t file_archive_get_file_crc32(const char *path);
  **/
 uint32_t file_archive_get_file_crc32_and_size(const char *path, uint64_t *size);
 
+/**
+ * file_archive_get_file_crc32_size_and_ext:
+ * @path                         : filename path of archive
+ * @size                         : size of the file inside the archive
+ * @ext                          : that file's extension, or "" when
+ *                                 not found; may be NULL
+ * @len                          : size of @ext in bytes
+ * @entries                      : the archive's entry count as its
+ *                                 header gives it, or 0 when not
+ *                                 found; may be NULL
+ *
+ * Returns: CRC32 of the specified file in the archive, otherwise 0.
+ * If no path within the archive is specified, the first
+ * file found inside is used.
+ **/
+uint32_t file_archive_get_file_crc32_size_and_ext(const char *path,
+      uint64_t *size, char *ext, size_t len, unsigned *entries);
+
 extern const struct file_archive_file_backend zlib_backend;
 extern const struct file_archive_file_backend sevenzip_backend;
 extern const struct file_archive_file_backend zstd_backend;
+extern const struct file_archive_file_backend bz2_backend;
+extern const struct file_archive_file_backend rar_backend;
 
 /* ---- incremental archive entry source ----
  *
@@ -294,9 +368,13 @@ extern const struct file_archive_file_backend zstd_backend;
  *
  * Contract: dst regions across successive read() calls must be
  * sequential and contiguous (the data_transfer source fill satisfies
- * this naturally); the built-in inflate binds its output window once
- * and the source verifies the cursor.  Returns bytes produced, 0 at
- * end of entry, -1 on error.  Only backends whose entries are
+ * this naturally), and dst has room to the entry's end: n paces the
+ * decode, and a read may produce more - the built-in inflate a whole
+ * input slice, a Zstandard or bzip2 member, which does not stop part
+ * way, all of itself straight into dst at the first read.  The
+ * built-in inflate binds its output window once and the source
+ * verifies the cursor.  Returns bytes produced, 0 at end of entry, -1
+ * on error.  Only backends whose entries are
  * independently decodable provide sources (ZIP; 7z solid blocks
  * cannot), so a NULL open is a normal "use the classic whole-entry
  * path" signal, not an error. */

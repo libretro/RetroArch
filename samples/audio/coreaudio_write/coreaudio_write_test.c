@@ -32,14 +32,15 @@ typedef struct coreaudio
    size_t capacity, usable, read_ptr, write_ptr, period_pull, max_pull_frames;
    unsigned channels, output_rate;
    retro_atomic_size_t filled, consumed, underruns, max_pull_observed;
-   retro_atomic_size_t oversized_pulls, format_errors, worst_short, worst_short_avail;
+   retro_atomic_size_t oversized_pulls, format_errors;
+   retro_atomic_int_t worst_short;
    retro_atomic_int_t waiters;
    double   ct_ns_per_tick;
    double   ct_anchor_sample;
    unsigned long long ct_anchor_host;
    int      ct_have_anchor;
    double   ct_sx, ct_sy, ct_sxx, ct_sxy, ct_n;
-   retro_atomic_int_t ct_ppm, ct_valid, ct_scalar_ppm, ct_scalar_valid;
+   retro_atomic_int_t ct_ppm, ct_scalar_ppm;
    bool want_running, unit_running, is_paused, nonblock;
    struct coreaudio *dev, *sema;
 } coreaudio_t;
@@ -127,8 +128,7 @@ static void init(coreaudio_t *dev, unsigned ms, unsigned channels)
    retro_atomic_size_init(&dev->max_pull_observed, 0);
    retro_atomic_size_init(&dev->oversized_pulls, 0);
    retro_atomic_size_init(&dev->format_errors, 0);
-   retro_atomic_size_init(&dev->worst_short, 0);
-   retro_atomic_size_init(&dev->worst_short_avail, 0);
+   retro_atomic_int_init(&dev->worst_short, 0);
    retro_atomic_int_init(&dev->waiters, 0);
 }
 
@@ -188,6 +188,37 @@ static void short_buffer(unsigned channels, bool underrun)
    free(dev.buffer);
 }
 
+/* Underruns of different depths: the recorded worst is the deepest
+ * shortfall, in frames, with the ring's fill from that same callback -
+ * not a later, shallower one's. */
+static void worst_short(unsigned channels)
+{
+   static const unsigned queue[] = { 6, 1, 4, 0, 5 };  /* frames queued */
+   coreaudio_t dev;
+   float data[8 * 8];
+   AudioBufferList list;
+   AudioUnitRenderActionFlags flags;
+   unsigned i, w;
+   init(&dev, 8, channels);
+   list.mNumberBuffers = 1;
+   list.mBuffers[0].mData = data;
+   for (i = 0; i < sizeof(queue) / sizeof(queue[0]); i++)
+   {
+      if (queue[i])
+         rb_write(&dev, input, queue[i] * channels);
+      flags = 0;
+      list.mBuffers[0].mDataByteSize = 8 * channels * sizeof(float);
+      coreaudio_audio_write_cb(&dev, &flags, NULL, 0, 8, &list);
+   }
+   w = (unsigned)retro_atomic_load_acquire_int(&dev.worst_short);
+   /* The fourth callback found nothing: eight frames short, none there. */
+   CHECK((w >> 16) == 8 && (w & 0xFFFF) == 0,
+         "the worst shortfall is kept with its own ring fill");
+   CHECK(retro_atomic_load_acquire_size(&dev.underruns) == 5,
+         "every short callback counts as an underrun");
+   free(dev.buffer);
+}
+
 static void partial_byte_request(unsigned channels)
 {
    coreaudio_t dev;
@@ -228,6 +259,55 @@ static void fragment_buffer(unsigned channels)
    free(dev.buffer);
 }
 
+/* The lend pair, as the threaded pipeline takes it: wait for room, lend,
+ * fill, publish. Every sample plays in order across the ring's wrap, the
+ * spans stop at the wrap in whole frames, the first publish starts the
+ * unit, and a paused unit lends nothing. */
+static void lend(unsigned ms, unsigned channels, unsigned frames)
+{
+   coreaudio_t dev;
+   size_t total = frames * channels * sizeof(float), done = 0;
+   unsigned laps = 0, fallbacks = 0, lent = 0;
+   bool aligned = true;
+   char label[100];
+   void *region;
+   init(&dev, ms, channels);
+   while (done < total && laps++ < 100000)
+   {
+      size_t want = total - done, got;
+      if (want > dev.period_pull * channels * sizeof(float))
+         want = dev.period_pull * channels * sizeof(float);
+      coreaudio_wait_writable(&dev, want);
+      got = coreaudio_write_begin(&dev, want, &region);
+      if (!got)
+      {
+         /* A frame straddles the wrap: the frontend's fallback. */
+         done += (size_t)coreaudio_write(&dev, (const char*)input + done,
+               channels * sizeof(float));
+         fallbacks++;
+         continue;
+      }
+      if (got % (channels * sizeof(float)) || got > want)
+         aligned = false;
+      memcpy(region, (const char*)input + done, got);
+      done += (size_t)coreaudio_write_end(&dev, got);
+      lent++;
+   }
+   CHECK(lent > fallbacks, "the lend carries the stream, write() only the straddles");
+   sprintf(label, "%u ms / %u channels / %u frames: all of it lent", ms, channels, frames);
+   CHECK(done == total, label);
+   CHECK(aligned, "every lent span is whole frames within what was asked");
+   CHECK(dev.unit_running, "a publish starts the unit");
+   while (retro_atomic_load_acquire_size(&dev.filled))
+      render(&dev);
+   CHECK(played >= frames * channels && !memcmp(input, output, total),
+         "every lent sample played in order across the wrap");
+   dev.is_paused = true;
+   CHECK(!coreaudio_write_begin(&dev, 64, &region) && !region,
+         "a paused unit lends nothing");
+   free(dev.buffer);
+}
+
 int main(int argc, char **argv)
 {
    coreaudio_t dev;
@@ -260,6 +340,7 @@ int main(int argc, char **argv)
    {
       short_buffer(j, false);
       short_buffer(j, true);
+      worst_short(j);
       partial_byte_request(j);
       fragment_buffer(j);
    }
@@ -267,6 +348,10 @@ int main(int argc, char **argv)
       for (j = 2; j <= 6; j += 4)
          for (k = 0; k < 4; k++)
             batch(latencies[i], j, frames[k]);
+   for (i = 0; i < 3; i++)
+      for (j = 2; j <= 6; j += 4)
+         for (k = 0; k < 4; k++)
+            lend(latencies[i], j, frames[k]);
 
    init(&dev, 8, 2);
    frozen = true;

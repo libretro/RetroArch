@@ -1,5 +1,8 @@
 image: $CI_SERVER_HOST:5050/libretro-infrastructure/libretro-build-amd64-ubuntu:latest
 
+default:
+  interruptible: true
+
 stages:
   - build-prepare
   - build
@@ -7,7 +10,7 @@ stages:
   - trigger-static-cores
 
 build-retroarch-windows-x64:
-  image: $CI_SERVER_HOST:5050/libretro-infrastructure/libretro-build-mxe-win64-cross:gcc10
+  image: $CI_SERVER_HOST:5050/libretro-infrastructure/libretro-build-mxe-win64-cross:gcc16
   stage: build
   variables:
     MEDIA_PATH: .media
@@ -47,11 +50,10 @@ build-retroarch-windows-x64:
         --enforcedir /usr/lib/mxe/usr/x86_64-w64-mingw32.shared/qt5/plugins/styles/
         --copy
         --objdump x86_64-w64-mingw32.shared-objdump"
-    - "cp -f nvdaControllerClient64.dll ${MEDIA_PATH}/${CI_PROJECT_NAME}/redist/nvdaControllerClient64.dll"
     - "rm -f ${MEDIA_PATH}/${CI_PROJECT_NAME}/redist/opengl32.dll"
 
 build-retroarch-windows-i686:
-  image: $CI_SERVER_HOST:5050/libretro-infrastructure/libretro-build-mxe-win32-cross:gcc10
+  image: $CI_SERVER_HOST:5050/libretro-infrastructure/libretro-build-mxe-win32-cross:gcc16
   stage: build
   variables:
     MEDIA_PATH: .media
@@ -358,7 +360,7 @@ build-retroarch-linux-aarch64:
     # Non-Qt build
     - "mkdir -p ${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDir"
     - "make clean"
-    - "./configure --disable-ffmpeg --disable-qt --prefix=/usr"
+    - "./configure --disable-ffmpeg --disable-qt --enable-openxr --prefix=/usr"
     - "make -j$NUMPROC"
     - if [ $STRIP_BIN -eq 1 ]; then strip --strip-unneeded retroarch; fi
     - "make install DESTDIR=${MEDIA_PATH}/${CI_PROJECT_NAME}/AppDir prefix=/usr"
@@ -384,17 +386,70 @@ build-retroarch-webos-armv7a:
     - . /developer/arm-webos-linux-gnueabi_sdk-buildroot/environment-setup
   artifacts:
     paths:
-    - retroarch
+    - pkg/webos/com.retroarch.webos_*_arm.ipk
+    - pkg/webos/*.manifest.json
     - ${MEDIA_PATH}
     expire_in: 10 min
   dependencies: []
   script:
-    - make -f Makefile.webos retroarch -j$NUMPROC
-    - arm-webos-linux-gnueabi-strip --strip-unneeded retroarch
+    - export RARCH_VERSION=$(grep -Po '(?<=#define PACKAGE_VERSION ")[^"]+' version.all)
+    - export PACKAGE_NAME=com.retroarch.webos
+    - >-
+      make -f Makefile.webos ipk -j$NUMPROC
+      ADD_SDL2_LIB=1 SDL2_PREBUILT_ARCHIVE="file:///developer/libraries/SDL2-2.30.12-webos-abi.tar.gz"
+      HAVE_XKBCOMMON=1 HAVE_USERLAND=1 HAVE_EGL=1 HAVE_WAYLAND=1
+      HAVE_OPENGLES3=1 HAVE_OPENGLES3_1=1 HAVE_OPENGLES3_2=1
     - mkdir -p ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/audio
     - mkdir -p ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/video
     - cp -f libretro-common/audio/dsp_filters/*.dsp ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/audio
     - cp -f gfx/video_filters/*.filt ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/video
+    - >-
+      webosbrew-gen-manifest -o pkg/webos/${PACKAGE_NAME}.manifest.json
+      -p pkg/webos/${PACKAGE_NAME}_${RARCH_VERSION}_arm.ipk
+      -i https://github.com/libretro/RetroArch/raw/master/pkg/webos/icon160.png
+      -l https://github.com/webosbrew/RetroArch
+
+# 64-bit webOS, the same feature set as the aarch64 build in
+# .github/workflows/webOS.yml. Allowed to fail: needs:project in the
+# packaging jobs takes RetroArch's artifacts from the last successful
+# pipeline, so a broken webOS build must not hold the other platforms back.
+build-retroarch-webos-aarch64:
+  image: $CI_SERVER_HOST:5050/libretro-infrastructure/libretro-build-webos:latest
+  stage: build
+  allow_failure: true
+  variables:
+    MEDIA_PATH: .media
+  before_script:
+    - export NUMPROC=$(($(nproc)/3))
+    - . /developer/aarch64-webos-linux-gnu_sdk-buildroot/environment-setup
+  artifacts:
+    paths:
+    - pkg/webos/com.retroarch.webos_*_aarch64.ipk
+    - pkg/webos/*.manifest.json
+    - ${MEDIA_PATH}
+    expire_in: 10 min
+  dependencies: []
+  script:
+    - export PACKAGE_NAME=com.retroarch.webos
+    - export RARCH_VERSION=$(grep -Po '(?<=#define PACKAGE_VERSION ")[^"]+' version.all)
+    - >-
+      make -f Makefile.webos ipk -j$NUMPROC
+      HAVE_SDL2=0 HAVE_SDL3=1
+      HAVE_XKBCOMMON=1 HAVE_USERLAND=0 HAVE_EGL=1 HAVE_WAYLAND=1 HAVE_UDEV=1
+      HAVE_OPENGLES3=1 HAVE_OPENGLES3_1=1 HAVE_OPENGLES3_2=1
+      HAVE_WAYLAND_BACKPORT=0 HAVE_64TO32BIT_BRIDGE=1 SET_ELF_INTERPRETER=1
+      ARES_PACKAGE_ARGS="-A arm"
+    - mv pkg/webos/com.retroarch.webos_${RARCH_VERSION}_arm.ipk
+         pkg/webos/com.retroarch.webos_${RARCH_VERSION}_aarch64.ipk
+    - mkdir -p ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/audio
+    - mkdir -p ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/video
+    - cp -f libretro-common/audio/dsp_filters/*.dsp ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/audio
+    - cp -f gfx/video_filters/*.filt ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/video
+    - >-
+      webosbrew-gen-manifest -o pkg/webos/${PACKAGE_NAME}.manifest.json
+      -p pkg/webos/${PACKAGE_NAME}_${RARCH_VERSION}_aarch64.ipk
+      -i https://github.com/libretro/RetroArch/raw/master/pkg/webos/icon160.png
+      -l https://github.com/webosbrew/RetroArch
 
 .build-retroarch-macos-xcode:
   # Metal/Universal x86_64 arm64 is default
@@ -696,6 +751,23 @@ build-retroarch-android-playstore-plus:
       cp -r ./* .retroarch-precompiled/
       mv .retroarch-precompiled/ retroarch-precompiled/
 
+build-retroarch-android-quest-aarch64:
+  image: $CI_SERVER_HOST:5050/libretro-infrastructure/libretro-build-android:latest
+  stage: build
+  artifacts:
+    paths:
+    - retroarch-precompiled/
+    expire_in: 10 min
+  script:
+    - |
+      set -e
+      cd pkg/android/phoenix
+      ./gradlew assembleQuestRelease
+      cd -
+      mkdir .retroarch-precompiled
+      cp -r ./* .retroarch-precompiled/
+      mv .retroarch-precompiled/ retroarch-precompiled/
+
 build-static-retroarch-libnx-aarch64:
   image: $CI_SERVER_HOST:5050/libretro-infrastructure/libretro-build-libnx-devkitpro:v4-10-0
   stage: prepare-for-static-cores
@@ -737,6 +809,28 @@ build-static-retroarch-dummy-libnx-aarch64:
     - "cp -f gfx/video_filters/*.filt ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/video"
     - "cp -f pkg/libnx/retroarch.jpg ${MEDIA_PATH}/${CI_PROJECT_NAME}/pkg"
 
+build-retroarch-libounce-aarch64:
+  image: $CI_SERVER_HOST:5050/libretro-infrastructure/libretro-build-libounce-devkitpro:latest
+  stage: build
+  variables:
+    MEDIA_PATH: .media
+  before_script:
+    - export NUMPROC=$(($(nproc)/3))
+  artifacts:
+    paths:
+    - retroarch.nro
+    - retroarch.elf
+    - ${MEDIA_PATH}
+    expire_in: 10 min
+  dependencies: []
+  script:
+    - "make -f Makefile.libounce clean"
+    - "make -f Makefile.libounce -j$NUMPROC"
+    - "mkdir -p ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/video"
+    - "mkdir -p ${MEDIA_PATH}/${CI_PROJECT_NAME}/pkg"
+    - "cp -f gfx/video_filters/*.filt ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/video"
+    - "cp -f pkg/libnx/retroarch.jpg ${MEDIA_PATH}/${CI_PROJECT_NAME}/pkg"
+
 build-static-retroarch-psp:
   image: $CI_SERVER_HOST:5050/libretro-infrastructure/libretro-build-psp:latest
   stage: prepare-for-static-cores
@@ -752,7 +846,7 @@ build-static-retroarch-psp:
     - build-static-retroarch-dummy-psp
   script:
     # We need to boostrap before compile
-    - "(cd bootstrap/psp1/kernel_functions_prx/ && make && cd -)"
+    - "(cd os/psp1/kernel_functions_prx/ && make && cd -)"
     # Allow failure since we don't have a core
     - "make -f Makefile.psp1 -j$NUMPROC ||:"
     - "mkdir .retroarch-precompiled"
@@ -774,9 +868,9 @@ build-static-retroarch-dummy-psp:
     expire_in: 10 min
   dependencies: []
   script:
-    - "(cd bootstrap/psp1/kernel_functions_prx/ && make && cd -)"
+    - "(cd os/psp1/kernel_functions_prx/ && make && cd -)"
     - "make -f Makefile.psp1.salamander -j$NUMPROC"
-    - "make -C bootstrap/psp1/kernel_functions_prx/"
+    - "make -C os/psp1/kernel_functions_prx/"
     - "mkdir -p ${MEDIA_PATH}/${CI_PROJECT_NAME}/pkg"
     - "cp -f pkg/psp1/ICON0.PNG ${MEDIA_PATH}/${CI_PROJECT_NAME}/pkg"
     - "cp -f pkg/psp1/PIC1.PNG ${MEDIA_PATH}/${CI_PROJECT_NAME}/pkg"
@@ -1078,7 +1172,7 @@ build-static-retroarch-wii:
     - build-static-retroarch-dummy-wii
   script:
     # Allow failure since we don't have a core
-    - "make -f Makefile.wii -j$NUMPROC EXTERNAL_LIBOGC=1 GX_PTHREAD_LEGACY=0 ||:"
+    - "make -f Makefile.wii -j$NUMPROC HAVE_LIBOGC=1 ||:"
     - "mkdir .retroarch-precompiled"
     - "cp -r ./* .retroarch-precompiled/"
     - "mv .retroarch-precompiled/ retroarch-precompiled/"
@@ -1097,7 +1191,7 @@ build-static-retroarch-dummy-wii:
     expire_in: 10 min
   dependencies: []
   script:
-    - "make -f Makefile.wii.salamander -j$NUMPROC EXTERNAL_LIBOGC=1 GX_PTHREAD_LEGACY=0"
+    - "make -f Makefile.wii.salamander -j$NUMPROC HAVE_LIBOGC=1"
     - "mv -f retroarch-salamander_wii.dol boot.dol"
     - "mkdir -p ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/audio"
     - "mkdir -p ${MEDIA_PATH}/${CI_PROJECT_NAME}/filters/video"
@@ -1122,7 +1216,7 @@ build-static-retroarch-ngc:
     - build-static-retroarch-dummy-ngc
   script:
     # Allow failure since we don't have a core
-    - "make -f Makefile.ngc -j$NUMPROC EXTERNAL_LIBOGC=1 GX_PTHREAD_LEGACY=0 ||:"
+    - "make -f Makefile.ngc -j$NUMPROC HAVE_LIBOGC=1 ||:"
     - "mkdir .retroarch-precompiled"
     - "cp -r ./* .retroarch-precompiled/"
     - "mv .retroarch-precompiled/ retroarch-precompiled/"

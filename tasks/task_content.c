@@ -15,8 +15,6 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/* TODO/FIXME - turn this into actual task */
-
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -43,7 +41,7 @@
 
 #ifdef __WINRT__
 #include <Fileapifromapp.h>
-#include <uwp/uwp_func.h>
+#include "../os/uwp/uwp_func.h"
 #endif
 
 #ifdef HAVE_CONFIG_H
@@ -65,6 +63,7 @@
 #include <vfs/vfs_implementation.h>
 #include <array/rbuf.h>
 #include "../msg_hash_lbl_str.h"
+#include "../gfx/video_driver.h"
 
 #include <retro_miscellaneous.h>
 
@@ -74,6 +73,20 @@
 
 #ifdef HAVE_GFX_WIDGETS
 #include "../gfx/gfx_widgets.h"
+#endif
+
+#ifdef HAVE_WAYLAND
+/* gfx/common/wayland_common.c */
+void gfx_ctx_wl_release_kept(void);
+#endif
+/* Desktop Windows: __WINRT__ is what says a build is not
+ * (retro_environment.h). WINAPI_FAMILY says nothing - <windows.h>
+ * defines it in every build - and asking that it not be defined
+ * compiled this out on the desktop too. */
+#include <retro_environment.h>
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+/* gfx/common/win32_common.c */
+void win32_window_release_kept(void);
 #endif
 
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
@@ -89,15 +102,24 @@
 #endif
 
 #include "task_content.h"
+#ifdef HAVE_NFSCLIENT
+#include "../libretro-common/vfs/vfs_implementation_nfs.h"
+#endif
 #include "patch_stream.h"
 #include "tasks_internal.h"
 #include "task_content_prefetch.h"
+#include "task_file_transfer.h"
 
 #include "../command.h"
 #include "../core_info.h"
+#ifdef HAVE_CORE_LOAD_CHECK
+#include "../core_load_check.h"
+#include "../core_trust_runtime.h"
+#endif
 #include "../content.h"
 #include "../core.h"
 #include "../configuration.h"
+#include "../config.def.h"
 #include "../defaults.h"
 #include "../dynamic.h"
 #include "../file_path_special.h"
@@ -107,6 +129,7 @@
 #include "../paths.h"
 #include "../retroarch.h"
 #include "../runloop.h"
+#include "../core_session.h"
 #include "../verbosity.h"
 
 #ifdef HAVE_PRESENCE
@@ -307,7 +330,8 @@ static void content_file_list_free_transient_data(
       content_file_info_t *file_info = &file_list->entries[i];
 
       if (file_info->data &&
-          !file_info->persistent_data)
+          !file_info->persistent_data &&
+          !file_info->data_borrowed)
       {
          free((void*)file_info->data);
 
@@ -365,15 +389,14 @@ static void content_file_list_free_entry(
       file_info->meta = NULL;
    }
 
-   if (file_info->data)
-   {
+   if (file_info->data && !file_info->data_borrowed)
       free((void*)file_info->data);
-      file_info->data = NULL;
-   }
+   file_info->data            = NULL;
    file_info->data_size       = 0;
 
    file_info->file_in_archive = false;
    file_info->persistent_data = false;
+   file_info->data_borrowed   = false;
 }
 
 static void content_file_list_free(
@@ -412,6 +435,9 @@ static void content_file_list_free(
                msg_hash_to_str(MSG_REMOVING_TEMPORARY_CONTENT_FILE),
                path);
 
+         /* a private staging directory (attr 1) is listed after the
+          * file it held, so it is empty by now and the same remove
+          * takes it through the VFS */
          if (filestream_delete(path) != 0)
             RARCH_ERR("[Content] %s: \"%s\".\n",
                   msg_hash_to_str(MSG_FAILED_TO_REMOVE_TEMPORARY_FILE),
@@ -428,6 +454,11 @@ static void content_file_list_free(
       free(file_list->game_info_ext);
 
    free(file_list);
+}
+
+void content_console_list_free(content_file_list_t *list)
+{
+   content_file_list_free(list);
 }
 
 static content_file_list_t *content_file_list_init(size_t len)
@@ -471,19 +502,25 @@ static content_file_list_t *content_file_list_init(size_t len)
 /* Convenience function: Adds an entry to the
  * temporary (i.e. extracted) content file list.
  * Returns pointer to allocated char array. */
-static const char *content_file_list_append_temporary(
-      content_file_list_t *file_list, const char *path)
+static const char *content_file_list_append_temporary_kind(
+      content_file_list_t *file_list, const char *path, int kind)
 {
    if (file_list && (path && *path))
    {
       union string_list_elem_attr attr;
-      attr.i = 0;
+      attr.i = kind;
       if (string_list_append(file_list->temporary_files,
                path, attr))
          return file_list->temporary_files->elems[
             file_list->temporary_files->size - 1].data;
    }
    return NULL;
+}
+
+static const char *content_file_list_append_temporary(
+      content_file_list_t *file_list, const char *path)
+{
+   return content_file_list_append_temporary_kind(file_list, path, 0);
 }
 
 /* NOTE: Takes ownership of supplied 'data' buffer */
@@ -877,16 +914,22 @@ static void content_file_patch_stream_drop(void **ps, void **patch_data)
 static uint8_t *content_file_pump_source(data_transfer_t *dt,
       void *patch_stream, size_t *out_len)
 {
-   uint8_t *out   = NULL;
-   size_t   avail = 0;
+   uint8_t *out           = NULL;
 #ifdef HAVE_PATCH
    patch_stream_t *ps     = (patch_stream_t*)patch_stream;
    const uint8_t  *base   = NULL;
    size_t          fed    = 0;
    size_t          total  = 0;
+   size_t          avail  = 0;
 
    if (ps)
+   {
+      /* The transfer's buffer is one allocation that never moves, and
+       * stays alive, detached as the content, until the patch is
+       * finished: the patch reads the source there, not from a copy */
       base = data_transfer_ptr(dt, &total);
+      patch_stream_set_source(ps, base);
+   }
 #else
    (void)patch_stream;
 #endif
@@ -894,8 +937,8 @@ static uint8_t *content_file_pump_source(data_transfer_t *dt,
    while (     !data_transfer_complete(dt)
             && !data_transfer_failed(dt))
    {
-      avail = data_transfer_iterate(dt, 0);
 #ifdef HAVE_PATCH
+      avail = data_transfer_iterate(dt, 0);
       if (ps && avail > fed)
       {
          patch_stream_feed(ps, base + fed, avail - fed);
@@ -906,6 +949,8 @@ static uint8_t *content_file_pump_source(data_transfer_t *dt,
          if (patch_stream_failed(ps))
             ps = NULL;
       }
+#else
+      data_transfer_iterate(dt, 0);
 #endif
    }
 
@@ -1128,18 +1173,18 @@ static size_t content_file_load_into_memory(
     * when an applier rejects a patch. */
    if (patch_ps)
    {
-      uint8_t *patched = NULL;
-      size_t   patched_len = 0;
+      size_t patched_len = (size_t)content_size;
 
+      /* The source was fed from content_data itself: an IPS patch goes
+       * on it where it lies, any other replaces it */
       if (      content_data
-            &&  patch_stream_finish((patch_stream_t*)patch_ps,
-                     &patched, &patched_len)
-            &&  patched)
+            &&  patch_stream_finish_into((patch_stream_t*)patch_ps,
+                     &content_data, &patched_len))
       {
-         free(content_data);
-         content_data = patched;
          content_size = (int64_t)patched_len;
          streamed     = true;
+         if (idx == 0)
+            p_content->flags |= CONTENT_ST_FLAG_FIRST_PATCHED;
 
          if (config_get_ptr()->bools.notification_show_patch_applied)
          {
@@ -1174,8 +1219,8 @@ static size_t content_file_load_into_memory(
          /* Attempt to apply a patch, unless one was already streamed
           * alongside the load above. */
          if (     !streamed
-               && !(content_ctx->flags & CONTENT_INFO_FLAG_PATCH_IS_BLOCKED))
-            patch_content(
+               && !(content_ctx->flags & CONTENT_INFO_FLAG_PATCH_IS_BLOCKED)
+               && patch_content(
                   content_ctx->flags & CONTENT_INFO_FLAG_IS_IPS_PREF,
                   content_ctx->flags & CONTENT_INFO_FLAG_IS_BPS_PREF,
                   content_ctx->flags & CONTENT_INFO_FLAG_IS_UPS_PREF,
@@ -1185,7 +1230,8 @@ static size_t content_file_load_into_memory(
                   content_ctx->name_ups,
                   content_ctx->name_xdelta,
                   (uint8_t**)&content_data,
-                  (void*)&content_size);
+                  (void*)&content_size))
+            p_content->flags |= CONTENT_ST_FLAG_FIRST_PATCHED;
 #endif
       }
    }
@@ -1198,7 +1244,7 @@ static size_t content_file_load_into_memory(
 #ifdef HAVE_COMPRESSION
 static bool content_file_extract_from_archive(
       content_information_ctx_t *content_ctx,
-      content_state_t *p_content,
+      content_file_list_t *file_list,
       const char *valid_exts,
       const char **content_path,
       char **err_string)
@@ -1267,12 +1313,12 @@ static bool content_file_extract_from_archive(
     * list (so it can be deleted when deinitialising
     * the core) */
    if (!(tmp_path_ptr = content_file_list_append_temporary(
-         p_content->content_list, tmp_path)))
+         file_list, tmp_path)))
       return false;
 
    /* The directory follows its own file in the list, so teardown
     * empties it before removing it. */
-   content_file_list_append_temporary(p_content->content_list, tmp_dir);
+   content_file_list_append_temporary(file_list, tmp_dir);
 
    /* Update content path pointer */
    *content_path = tmp_path_ptr;
@@ -1302,8 +1348,11 @@ static void content_file_get_path(
       const char **path,
       bool *path_is_compressed)
 {
+#ifdef HAVE_COMPRESSION
+   bool block_extract;
    bool path_is_archive;
    bool path_is_inside_archive;
+#endif
    const char *content_path = content->elems[idx].data;
 
    if (!content_path || !*content_path)
@@ -1335,9 +1384,13 @@ static void content_file_get_path(
 #ifdef HAVE_COMPRESSION
    /* Check whether we are dealing with a
     * compressed file */
+   block_extract          = (content->elems[idx].attr.i & BLCK_BLOCK_EXTRACT) != 0;
    path_is_archive        = path_is_compressed_file(content_path);
    path_is_inside_archive = path_contains_compressed_file(content_path);
-   *path_is_compressed    = path_is_archive || path_is_inside_archive;
+   /* A core that blocks extraction is handed a 'parent'
+    * archive file as it is: read whole, or staged as a file */
+   *path_is_compressed    = path_is_inside_archive
+                         || (path_is_archive && !block_extract);
 
    /* If extraction is permitted and content is a
     * 'parent' archive file, must determine which
@@ -1345,9 +1398,9 @@ static void content_file_get_path(
     * > file_archive_compressed_read() requires
     *   a 'complete' file path:
     *   <parent_archive>#<internal_file> */
-   if (!((content->elems[idx].attr.i & BLCK_BLOCK_EXTRACT) != 0)
-       && path_is_archive
-       && !path_is_inside_archive)
+   if (      !block_extract
+          && path_is_archive
+          && !path_is_inside_archive)
    {
       /* Get internal archive file list */
       struct string_list *archive_list =
@@ -1433,21 +1486,47 @@ static void content_file_apply_overrides(
  *
  * Returns : true if successful, otherwise false.
  **/
-static bool content_file_load(
+#if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT)
+/* smb:// or nfs://: a path only the VFS can open. */
+static bool content_path_is_network(const char *path)
+{
+   return path && (string_starts_with(path, "smb://") || string_starts_with(path, "nfs://"));
+}
+#endif
+
+/* patch false: a session console's list, read without soft patches */
+static bool content_file_list_build(
       content_state_t *p_content,
+      content_file_list_t *file_list,
       struct string_list *content,
       content_information_ctx_t *content_ctx,
       enum msg_hash_enums *error_enum,
       char **err_string,
-      const struct retro_subsystem_info *special)
+      const struct retro_subsystem_info *special,
+      enum rarch_content_type *first_type,
+      bool patch,
+      const content_file_info_t *const *lends,
+      unsigned num_lends,
+      bool *vfs_copy)
 {
    size_t i;
-   retro_ctx_load_content_info_t load_info;
-   bool used_vfs_fallback_copy                = false;
-#ifdef __WINRT__
+   content_information_ctx_t unpatched;
+#if defined(__WINRT__) || defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT)
    rarch_system_info_t *sys_info              = &runloop_state_get_ptr()->system;
 #endif
-   enum rarch_content_type first_content_type = RARCH_CONTENT_NONE;
+
+   *first_type = RARCH_CONTENT_NONE;
+   *vfs_copy   = false;
+   /* console 0's build: whether its first file gets patched is found
+    * out as it is read */
+   if (patch)
+      p_content->flags &= ~CONTENT_ST_FLAG_FIRST_PATCHED;
+   if (!patch)
+   {
+      unpatched        = *content_ctx;
+      unpatched.flags |= CONTENT_INFO_FLAG_PATCH_IS_BLOCKED;
+      content_ctx      = &unpatched;
+   }
 
    for (i = 0; i < content->size; i++)
    {
@@ -1458,6 +1537,7 @@ static bool content_file_load(
             ? special->roms[i].valid_extensions
             : content_ctx->valid_extensions;
       bool content_compressed  = false;
+      bool borrowed            = false;
 
       /* Get content path */
       content_file_get_path(content, i, valid_exts,
@@ -1478,7 +1558,7 @@ static bool content_file_load(
          /* If this is the first item of content,
           * get content type */
          if (i == 0)
-            first_content_type = path_is_media_type(content_path);
+            *first_type = path_is_media_type(content_path);
 
          /* Apply any file-type-specific content
           * handling overrides */
@@ -1491,10 +1571,21 @@ static bool content_file_load(
          /* Doesn't need fullpath? */
          if (!((content->elems[i].attr.i & BLCK_NEED_FULLPATH) != 0))
          {
+            unsigned j;
             content_data = NULL;
-            if ((content_size = content_file_load_into_memory(
+            /* the same file another list holds, unpatched and kept
+             * until that list is freed: read where it lies */
+            for (j = 0; j < num_lends && !borrowed; j++)
+               if (string_is_equal(lends[j]->full_path, content_path))
+               {
+                  content_data = (uint8_t*)lends[j]->data;
+                  content_size = lends[j]->data_size;
+                  borrowed     = true;
+               }
+            if (     !borrowed
+                  && (content_size = content_file_load_into_memory(
                   content_ctx, p_content, content_path,
-                  content_compressed, i, first_content_type,
+                  content_compressed, i, *first_type,
                   &content_data)) == 0)
             {
                char msg[PATH_MAX_LENGTH];
@@ -1512,9 +1603,98 @@ static bool content_file_load(
              * is true, extract it to a temporary file */
             if (    content_compressed
                 && !((content->elems[i].attr.i & BLCK_BLOCK_EXTRACT) != 0)
-                && !content_file_extract_from_archive(content_ctx, p_content,
+                && !content_file_extract_from_archive(content_ctx, file_list,
                      valid_exts, &content_path, err_string))
                return false;
+#endif
+#if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT)
+            /* Network content for a core that reads paths itself: an
+             * smb:// or nfs:// path means nothing to its fopen(), so
+             * the file is staged into the cache directory and the
+             * copy handed over (and removed when the content is
+             * unloaded). A core that goes through the VFS streams the
+             * original, which is what keeps large disc images usable.
+             * Compressed content was extracted through the VFS above
+             * and is already local by the time it gets here. */
+            if (   !sys_info->supports_vfs
+                && !content_compressed
+                && content_path_is_network(content_path))
+            {
+               char new_path[PATH_MAX_LENGTH];
+
+               if (!content_ctx->directory_cache || !*content_ctx->directory_cache
+                     || !path_is_directory(content_ctx->directory_cache))
+               {
+                  char msg[PATH_MAX_LENGTH];
+                  /* TODO/FIXME - localize */
+                  snprintf(msg, sizeof(msg),
+                        "%s: \"%s\". (this core needs a local file; set a Cache Directory)\n",
+                        msg_hash_to_str(MSG_COULD_NOT_READ_CONTENT_FILE),
+                        content_path);
+                  *err_string = strdup(msg);
+                  return false;
+               }
+               /* A private directory of its own, so the copy can never
+                * land on (and later remove) an unrelated cache file, and
+                * two remote files sharing a name cannot collide; the
+                * basename is kept inside it for the save paths. The
+                * copy is written under a part name and renamed into
+                * place only once complete. */
+               {
+                  char stage_dir[PATH_MAX_LENGTH];
+                  char part_path[PATH_MAX_LENGTH];
+                  static unsigned stage_seq = 0;
+                  unsigned attempt;
+                  bool made = false;
+
+                  for (attempt = 0; attempt < 64 && !made; attempt++)
+                  {
+                     snprintf(new_path, sizeof(new_path), "retroarch-stage-%u-%u",
+                           (unsigned)cpu_features_get_time_usec(), ++stage_seq);
+                     fill_pathname_join_special(stage_dir, content_ctx->directory_cache,
+                           new_path, sizeof(stage_dir));
+                     if (!path_is_directory(stage_dir) && !path_is_valid(stage_dir))
+                        made = path_mkdir(stage_dir);
+                  }
+                  if (!made)
+                  {
+                     char msg[PATH_MAX_LENGTH];
+                     snprintf(msg, sizeof(msg), "%s: \"%s\". (no staging directory in the cache)\n",
+                           msg_hash_to_str(MSG_COULD_NOT_READ_CONTENT_FILE),
+                           content_path);
+                     *err_string = strdup(msg);
+                     return false;
+                  }
+                  fill_pathname_join_special(new_path, stage_dir,
+                        path_basename(content_path), sizeof(new_path));
+                  strlcpy(part_path, new_path, sizeof(part_path));
+                  strlcat(part_path, ".part", sizeof(part_path));
+                  RARCH_LOG("[Content] Core does not support VFS - staging network content to \"%s\".\n",
+                        new_path);
+                  if (filestream_copy(content_path, part_path) != 0
+                        || filestream_rename(part_path, new_path) != 0)
+                  {
+                     char msg[PATH_MAX_LENGTH];
+#ifdef HAVE_NFSCLIENT
+                     if (content_path[0] == 'n')
+                        RARCH_ERR("[Content] NFS: %s\n", nfs_get_last_error());
+#endif
+                     filestream_delete(part_path);
+                     filestream_delete(stage_dir);
+                     snprintf(msg, sizeof(msg), "%s: \"%s\". (during copy read or write)\n",
+                           msg_hash_to_str(MSG_COULD_NOT_READ_CONTENT_FILE),
+                           content_path);
+                     *err_string = strdup(msg);
+                     return false;
+                  }
+                  /* file first, then the directory that held it */
+                  content_path = content_file_list_append_temporary(
+                        file_list, new_path);
+                  content_file_list_append_temporary_kind(
+                        file_list, stage_dir, 1);
+                  *vfs_copy = true;
+               }
+            }
 #endif
 #ifdef __WINRT__
             /* TODO: When support for the 'actual' VFS is added,
@@ -1570,10 +1750,8 @@ static bool content_file_load(
                   fill_pathname_join_special(new_path, new_basedir,
                      path_basename(content_path), sizeof(new_path));
 
-                  /* filestream_copy() reaches CopyFileFromAppW through
-                   * the UWP VFS backend, so this is the same kernel
-                   * copy without the local UTF-16 conversion, and the
-                   * destination directory is created for us. */
+                  /* filestream_copy() goes through the VFS copy, and
+                   * the destination directory is created for us. */
                   if (filestream_copy(content_path, new_path) != 0)
                   {
                      char msg[PATH_MAX_LENGTH];
@@ -1586,9 +1764,9 @@ static bool content_file_load(
                   }
 
                   content_path = content_file_list_append_temporary(
-                     p_content->content_list, new_path);
+                     file_list, new_path);
 
-                  used_vfs_fallback_copy = true;
+                  *vfs_copy = true;
                }
             }
 #endif
@@ -1606,17 +1784,38 @@ static bool content_file_load(
 
       /* Add current entry to content file list */
       if (!content_file_list_set_info(
-            p_content->content_list,
+            file_list,
             content_path, content_data, content_size,
             ((content->elems[i].attr.i & BLCK_PERSISTENT) != 0), i))
       {
          RARCH_LOG("[Content] Failed to process content file: \"%s\".\n", content_path);
-         if (content_data)
+         if (content_data && !borrowed)
             free((void*)content_data);
          *error_enum = MSG_FAILED_TO_LOAD_CONTENT;
          return false;
       }
+      file_list->entries[i].data_borrowed = borrowed;
    }
+
+   return true;
+}
+
+static bool content_file_load(
+      content_state_t *p_content,
+      struct string_list *content,
+      content_information_ctx_t *content_ctx,
+      enum msg_hash_enums *error_enum,
+      char **err_string,
+      const struct retro_subsystem_info *special)
+{
+   retro_ctx_load_content_info_t load_info;
+   bool vfs_copy;
+   enum rarch_content_type first_type;
+
+   if (!content_file_list_build(p_content, p_content->content_list, content,
+            content_ctx, error_enum, err_string, special, &first_type, true,
+            NULL, 0, &vfs_copy))
+      return false;
 
    /* Load content into core */
    load_info.content = content;
@@ -1627,7 +1826,7 @@ static bool content_file_load(
    {
       /* This is probably going to fail on multifile ROMs etc.
        * so give a visible explanation of what is likely wrong */
-      if (used_vfs_fallback_copy)
+      if (vfs_copy)
          *error_enum = MSG_ERROR_LIBRETRO_CORE_REQUIRES_VFS;
       else
          *error_enum = MSG_FAILED_TO_LOAD_CONTENT;
@@ -1636,13 +1835,13 @@ static bool content_file_load(
    }
 
 #ifdef HAVE_CHEEVOS
-   if (!special)
+   if (!special && !core_session_pending())
    {
       const char *first_content_path =
             p_content->content_list->entries[0].full_path;
       if (first_content_path && *first_content_path)
       {
-         if (first_content_type == RARCH_CONTENT_NONE)
+         if (first_type == RARCH_CONTENT_NONE)
          {
             rcheevos_load(p_content->content_list->game_info);
             return true;
@@ -1818,6 +2017,75 @@ static bool content_file_init(
                error_enum, err_string, special);
 
          content_file_list_free_transient_data(p_content->content_list);
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+         /* consoles 1+ read their ROMs as console 0 did, with the core's
+          * content overrides but unpatched, and keep the data for the
+          * session as console 0 does */
+         if (ret && core_session_pending() >= 2)
+         {
+            runloop_state_t *runloop_st = runloop_state_get_ptr();
+            unsigned k;
+            for (k = 1; k < core_session_pending(); k++)
+            {
+               runloop_console_t *rec     = &runloop_st->consoles[k];
+               struct string_list *list   = string_list_new();
+               content_file_list_t *files = content_file_list_init(1);
+               enum msg_hash_enums why    = MSG_FAILED_TO_LOAD_CONTENT;
+               char *why_string           = NULL;
+               enum rarch_content_type first_type;
+               bool vfs_copy;
+               union string_list_elem_attr attr;
+               const content_file_info_t *lends[CORE_SESSION_MAX];
+               unsigned num_lends         = 0;
+               unsigned j;
+
+               /* Consoles below k unload after it: a ROM one of them
+                * holds is borrowed, not read again. Console 0's only
+                * if no patch went on it. */
+               for (j = 0; j < k; j++)
+               {
+                  const content_file_list_t *held = j
+                     ? runloop_st->consoles[j].content
+                     : p_content->content_list;
+                  const content_file_info_t *e    =
+                        (held && held->size) ? &held->entries[0] : NULL;
+                  if (     e && e->data && e->persistent_data
+                        && e->full_path
+                        && (j || !(p_content->flags
+                              & CONTENT_ST_FLAG_FIRST_PATCHED)))
+                     lends[num_lends++] = e;
+               }
+
+               attr.i = BLCK_REQUIRED | BLCK_PERSISTENT;
+               if (content_ctx->flags & CONTENT_INFO_FLAG_BLOCK_EXTRACT)
+                  attr.i |= BLCK_BLOCK_EXTRACT;
+               if (content_ctx->flags & CONTENT_INFO_FLAG_NEED_FULLPATH)
+                  attr.i |= BLCK_NEED_FULLPATH;
+
+               content_file_list_free(rec->content);
+               rec->content = NULL;
+               if (     list && files
+                     && string_list_append(list, core_session_rom(k), attr)
+                     && content_file_list_build(p_content, files, list,
+                        content_ctx, &why, &why_string, NULL, &first_type,
+                        false, lends, num_lends, &vfs_copy))
+               {
+                  rec->content = files;
+                  files        = NULL;
+               }
+               else
+               {
+                  RARCH_ERR("[Content] Console %u: %s%s", k + 1,
+                        why_string ? why_string : msg_hash_to_str(why),
+                        why_string ? "" : "\n");
+                  rec->failed = true;
+               }
+               content_file_list_free(files);
+               string_list_free(list);
+               free(why_string);
+            }
+         }
+#endif
          return ret;
       }
    }
@@ -1894,78 +2162,626 @@ static void content_load_init_wrap(
       argv[(*argc)++] = strldup("-v", sizeof("-v"));
 }
 
-/**
- * content_load:
- *
- * Loads content file and starts up RetroArch.
- * If no content file can be loaded, will start up RetroArch
- * as-is.
- *
- * Returns: false (0) if retroarch_main_init failed,
- * otherwise true (1).
- **/
-static bool content_load(content_ctx_info_t *info,
-      content_state_t *p_content)
-{
-   size_t i;
-   bool ret                          = false;
-   int rarch_argc                    = 0;
-   char *rarch_argv[MAX_ARGS]        = {NULL};
-   char *argv_copy [MAX_ARGS]        = {NULL};
-   char **rarch_argv_ptr             = (char**)info->argv;
-   int *rarch_argc_ptr               = (int*)&info->argc;
-   struct rarch_main_wrap *wrap_args = NULL;
+/* ---- the content load: a job the frame loop advances in stages ---- */
 
-   if (!(wrap_args = (struct rarch_main_wrap*)
-      malloc(sizeof(*wrap_args))))
+enum content_load_stage
+{
+   CONTENT_LOAD_STAGE_NONE = 0,
+   /* The old session closes: SRAM written, core unloaded; the drivers
+    * stay up when staged. */
+   CONTENT_LOAD_STAGE_DEINIT,
+   /* A save or load state task is still inside the old core: the
+    * close waits for it, presenting, and finishes when it is out. */
+   CONTENT_LOAD_STAGE_CLOSE_WAIT,
+   /* The new core's library is opened on the task worker, presenting,
+    * now that the old one is closed. */
+   CONTENT_LOAD_STAGE_CORE_PRELOAD,
+   /* The new core comes up behind those drivers: configuration,
+    * task queue, dlopen, retro_init, the content read, retro_load_game. */
+   CONTENT_LOAD_STAGE_CORE,
+   /* One driver reinit against the new core, then the session tail
+    * and whatever the entry point asked for after the load. */
+   CONTENT_LOAD_STAGE_DRIVERS,
+   CONTENT_LOAD_STAGE_FIRMWARE
+};
+
+/* What an entry point wants done once the load is through. */
+enum content_load_after
+{
+   CONTENT_LOAD_AFTER_HISTORY          = 1 << 0,
+   CONTENT_LOAD_AFTER_HISTORY_MENU     = 1 << 1, /* launched from menu   */
+   CONTENT_LOAD_AFTER_HISTORY_CLI      = 1 << 2,
+   CONTENT_LOAD_AFTER_HISTORY_UI       = 1 << 3, /* companion UI         */
+   CONTENT_LOAD_AFTER_QUICK_MENU       = 1 << 4,
+   CONTENT_LOAD_AFTER_QUICK_MENU_KEEP  = 1 << 5, /* without a menu flush */
+   CONTENT_LOAD_AFTER_MENU_ON_FAIL     = 1 << 6, /* retroarch_menu_running */
+   CONTENT_LOAD_AFTER_DUMMY_IS_FAIL    = 1 << 7, /* the dummy core counts as failure */
+   CONTENT_LOAD_AFTER_QUIT_ON_FAIL     = 1 << 8, /* retroarch_main_quit_failure */
+   /* Not after-work: a re-run whose box was up skips the firmware stage */
+   CONTENT_LOAD_AFTER_FIRMWARE_ASKED   = 1 << 9
+};
+
+#ifdef HAVE_CORE_LOAD_CHECK
+struct content_load_parked;
+#endif
+
+#ifdef HAVE_MENU
+struct content_firmware
+{
+   size_t index;
+   unsigned missing_count;
+   char system_dir[DIR_MAX_LENGTH];
+   char target[PATH_MAX_LENGTH];
+   char download[PATH_MAX_LENGTH];
+#ifdef HAVE_NETWORKING
+   char url[PATH_MAX_LENGTH];
+#endif
+   char message[1024];
+   bool shown;
+   bool downloading;
+   bool failed;
+   bool archive;
+   bool confirmed;
+   bool cancelled;
+   bool has_download;
+   bool download_requested;
+};
+
+#if defined(HAVE_NETWORKING)
+static bool content_firmware_path_valid(const char *path)
+{
+   const char *part = path;
+   const char *end;
+   if (string_is_empty(path) || *path == '/' || *path == '\\')
       return false;
 
-   wrap_args->argv           = NULL;
-   wrap_args->content_path   = NULL;
-   wrap_args->sram_path      = NULL;
-   wrap_args->state_path     = NULL;
-   wrap_args->config_path    = NULL;
-   wrap_args->libretro_path  = NULL;
-   wrap_args->flags          = 0;
-   wrap_args->argc           = 0;
+   do
+   {
+      end = part + strcspn(part, "/\\");
+      if (end == part || (end - part == 2 && !memcmp(part, "..", 2))
+            || memchr(part, ':', end - part))
+         return false;
+      part = end + 1;
+   } while (*end);
+
+   return true;
+}
+
+static void content_firmware_download_finish(struct content_firmware *firmware,
+      bool success)
+{
+   filestream_delete(firmware->download);
+   firmware->downloading = false;
+
+   if (!success || !path_is_valid(firmware->target))
+      firmware->failed = true;
+}
+
+#ifdef HAVE_COMPRESSION
+static void content_firmware_extracted(retro_task_t *task,
+      void *task_data, void *user_data, const char *err)
+{
+   decompress_task_data_t *data = (decompress_task_data_t*)task_data;
+   struct content_firmware *firmware = (struct content_firmware*)user_data;
+   content_firmware_download_finish(firmware, !err);
+   if (data)
+   {
+      free(data->source_file);
+      free(data);
+   }
+}
+#endif
+
+static void content_firmware_downloaded(retro_task_t *task,
+      void *task_data, void *user_data, const char *err)
+{
+   http_transfer_data_t *data = (http_transfer_data_t*)task_data;
+   struct content_firmware *firmware = (struct content_firmware*)user_data;
+   bool success = !err && data && data->status >= 200 && data->status < 300;
+#ifdef HAVE_COMPRESSION
+   if (success && firmware->archive)
+   {
+      if (task_push_decompress(firmware->download, firmware->system_dir,
+               NULL, NULL, NULL, content_firmware_extracted, firmware,
+               NULL, false))
+         return;
+
+      success = false;
+   }
+   else
+#endif
+   if (success)
+      success = filestream_rename(firmware->download, firmware->target) == 0;
+
+   content_firmware_download_finish(firmware, success);
+}
+#endif
+#endif
+
+struct content_load_job
+{
+#ifdef HAVE_MENU
+   struct content_firmware *firmware;
+#endif
+   struct rarch_main_wrap *wrap_args;
+   char **argv_ptr;
+   int   *argc_ptr;
+   char *rarch_argv[MAX_ARGS];
+   char *argv_copy [MAX_ARGS];
+   content_ctx_info_t info;
+   int rarch_argc;
+   unsigned after;
+   enum content_load_stage stage;
+   bool staged;     /* advanced from the frame loop; else run in one go */
+   bool verbosity;
+   bool ok;
+   bool fell_back;  /* the core failed; the dummy core took its place */
+#ifdef HAVE_MENU
+   bool firmware_tell; /* not asked: say what firmware is missing */
+#endif
+#ifdef HAVE_CORE_LOAD_CHECK
+   struct content_load_parked *parked;   /* to re-run if the core is refused */
+   bool (*refused)(const char *core_path); /* or takes the refusal */
+#endif
+};
+
+/* One load at a time: an entry point called while a job is in flight
+ * is refused, as the prefetch deferral refuses a second deferral. */
+static struct content_load_job content_load_job;
+/* How the last job ended, for the unstaged caller's return value. */
+static bool content_load_job_result;
+
+#ifdef HAVE_CORE_LOAD_CHECK
+static void content_load_parked_free(void *ud);
+#endif
+
+#ifdef HAVE_MENU
+void task_content_firmware_download(void)
+{
+   struct content_firmware *firmware = content_load_job.firmware;
+   if (firmware)
+   {
+      firmware->confirmed = true;
+      firmware->download_requested = firmware->has_download;
+   }
+}
+
+#if defined(HAVE_NETWORKING)
+static void content_firmware_download_start(struct content_firmware *firmware,
+      const char *url)
+{
+   char parent[PATH_MAX_LENGTH];
+   char title[NAME_MAX_LENGTH];
+   size_t _len;
+   strlcpy(parent, firmware->download, sizeof(parent));
+   path_basedir_wrapper(parent);
+
+   if (!path_mkdir(parent))
+   {
+      firmware->failed = true;
+      return;
+   }
+   /* Left by a download that was cut off: the name is ours */
+   filestream_delete(firmware->download);
+
+   firmware->downloading = true;
+
+   /* Named as every other download is: "Downloading: <file>" */
+   _len = 0;
+   strlcpy_append(title, sizeof(title), &_len,
+         msg_hash_to_str(MSG_DOWNLOADING));
+   strlcpy_append(title, sizeof(title), &_len, ": ");
+   strlcpy_append(title, sizeof(title), &_len,
+         path_basename(firmware->target));
+
+   /* The HTTP task copies the borrowed URL and title on submission. */
+   if (!task_push_http_download_file(url, firmware->download,
+            false, title, content_firmware_downloaded, firmware))
+      content_firmware_download_finish(firmware, false);
+}
+#endif
+
+static void content_firmware_system_dir(char *s, size_t len,
+      const char *content)
+{
+   settings_t *settings = config_get_ptr();
+   if ((settings->bools.systemfiles_in_content_dir
+            || string_is_empty(settings->paths.directory_system))
+         && !string_is_empty(content))
+      fill_pathname_basedir(s, content, len);
+   else
+      strlcpy(s, settings->paths.directory_system, len);
+}
+
+static bool content_load_firmware(struct content_load_job *job)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   settings_t *settings      = config_get_ptr();
+   struct content_firmware *firmware = job->firmware;
+   core_info_t *core          = NULL;
+   core_info_firmware_t *entry;
+   bool download_available   = false;
+   bool waits;
+   const char *content       = path_get(RARCH_PATH_CONTENT);
+#if defined(HAVE_NETWORKING)
+   const char *url           = NULL;
+   const char *download_url;
+#endif
+
+   if (firmware && firmware->downloading)
+      return false;
+
+   waits = menu_st->dialog_st.confirm_cmd || menu_st->dialog_st.pending_cmd;
+
+   /* A refused probe leaves load_no_content as the last core set it.
+    * Once passed, a wait behind a confirm, this box's own included,
+    * asks nothing again until the confirm is answered. */
+   if (     !(firmware && waits)
+         && (   !settings->bools.core_firmware_notification_enable
+             || !menu_st->driver_data
+             || !menu_core_warning_can_open()
+             || !core_info_find(path_get(RARCH_PATH_CORE), &core)
+             || !core || !core->firmware_count
+             || (string_is_empty(content)
+                && !runloop_state_get_ptr()->system.load_no_content
+                && !(core->flags & CORE_INFO_FLAG_SUPPORTS_NO_GAME))))
+      return true;
+
+   if (waits)
+   {
+      /* Show the confirm this waits behind */
+      if (!(menu_st->flags & MENU_ST_FLAG_ALIVE))
+         retroarch_menu_running();
+      return false;
+   }
+
+   if (!firmware)
+   {
+      firmware = (struct content_firmware*)calloc(1, sizeof(*firmware));
+      if (!firmware)
+         return true;
+
+      job->firmware = firmware;
+      content_firmware_system_dir(firmware->system_dir,
+            sizeof(firmware->system_dir), content);
+   }
+
+   if (firmware->shown && !firmware->download_requested)
+   {
+      firmware->cancelled = !firmware->has_download && !firmware->confirmed;
+      return true;
+   }
+
+   if (firmware->index >= core->firmware_count)
+   {
+      if (firmware->shown)
+      {
+         if (firmware->failed)
+         {
+            const char *msg = msg_hash_to_str(MSG_CORE_FIRMWARE_DOWNLOAD_FAILED);
+            runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+                  MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+         }
+
+         return true;
+      }
+
+      if (!firmware->missing_count)
+         return true;
+
+      strlcat(firmware->message, "\n\n", sizeof(firmware->message));
+      strlcat(firmware->message, msg_hash_to_str(firmware->has_download
+               ? MSG_CORE_FIRMWARE_DOWNLOAD_PROMPT
+               : MSG_CORE_FIRMWARE_CONTINUE_PROMPT), sizeof(firmware->message));
+      firmware->shown = true;
+      firmware->index = 0;
+
+      menu_dialog_confirm_set(menu_st, MSG_CORE_FIRMWARE_MISSING,
+            CMD_EVENT_CORE_FIRMWARE_DOWNLOAD);
+      menu_st->dialog_st.confirm_text = firmware->message;
+      retroarch_menu_running();
+
+      return false;
+   }
+
+   entry = &core->firmware[firmware->index++];
+   if (entry->optional || string_is_empty(entry->path))
+      return false;
+
+   fill_pathname_join(firmware->target, firmware->system_dir,
+         entry->path, sizeof(firmware->target));
+
+   if (path_is_valid(firmware->target))
+      return false;
+
+#if defined(HAVE_NETWORKING)
+   download_url = entry->url;
+   if (!string_is_empty(download_url)
+         && !strchr(download_url, ':')
+         && content_firmware_path_valid(download_url))
+   {
+      int written     = snprintf(firmware->url, sizeof(firmware->url),
+            "%ssystem/%s", DEFAULT_BUILDBOT_ASSETS_SERVER_URL, download_url);
+      download_url    = written >= 0
+            && (size_t)written < sizeof(firmware->url)
+            ? firmware->url : NULL;
+   }
+
+   if (!string_is_empty(firmware->system_dir)
+         && content_firmware_path_valid(entry->path)
+         && !string_is_empty(download_url)
+         && (string_starts_with_size(download_url, "https://", 8)
+            || string_starts_with_size(download_url, "http://", 7)))
+   {
+      char url_path[PATH_MAX_LENGTH];
+      strlcpy(url_path, download_url, sizeof(url_path));
+      url_path[strcspn(url_path, "?#")] = '\0';
+      firmware->archive = path_is_compressed_file(url_path);
+#ifndef HAVE_COMPRESSION
+      if (!firmware->archive)
+#endif
+      {
+         if (firmware->archive)
+         {
+            char name[64];
+            snprintf(name, sizeof(name), ".retroarch-firmware.%s",
+                  path_get_extension(url_path));
+            fill_pathname_join(firmware->download, firmware->system_dir,
+                  name, sizeof(firmware->download));
+         }
+         else
+         {
+            size_t len = strlcpy(firmware->download, firmware->target,
+                  sizeof(firmware->download));
+            if (len + sizeof(".download") > sizeof(firmware->download))
+               return false;
+            strlcpy_lit(firmware->download + len, ".download",
+                  sizeof(firmware->download) - len);
+         }
+
+         download_available = true;
+
+         if (firmware->shown)
+            url = download_url;
+         else
+            firmware->has_download = true;
+      }
+   }
+#endif
+   if (firmware->shown)
+   {
+#if defined(HAVE_NETWORKING)
+      if (url)
+         content_firmware_download_start(firmware, url);
+#endif
+      return false;
+   }
+
+   if (!firmware->missing_count)
+      strlcpy(firmware->message, msg_hash_to_str(MSG_CORE_FIRMWARE_MISSING),
+            sizeof(firmware->message));
+
+   strlcat(firmware->message, "\n\n", sizeof(firmware->message));
+   {
+      char number[32];
+      snprintf(number, sizeof(number), "%u. ", ++firmware->missing_count);
+      strlcat(firmware->message, number, sizeof(firmware->message));
+   }
+
+   strlcat(firmware->message, entry->path, sizeof(firmware->message));
+   strlcat(firmware->message, "\n[", sizeof(firmware->message));
+   strlcat(firmware->message, msg_hash_to_str(download_available
+            ? MSG_CORE_FIRMWARE_DOWNLOAD_AVAILABLE
+            : MSG_CORE_FIRMWARE_SUPPLY_MANUALLY), sizeof(firmware->message));
+   strlcat(firmware->message, "]", sizeof(firmware->message));
+
+   if (!string_is_empty(entry->desc))
+   {
+      strlcat(firmware->message, "\n", sizeof(firmware->message));
+      strlcat(firmware->message, entry->desc, sizeof(firmware->message));
+   }
+
+   return false;
+}
+
+/* Off the stack, which holds the tell's two paths */
+static char content_firmware_tell_msg[PATH_MAX_LENGTH];
+
+/* The box's notice for a load nothing asked on: logs each required file
+ * the loaded core is missing, and puts the first on screen */
+static void content_firmware_tell(void)
+{
+   char system_dir[DIR_MAX_LENGTH];
+   char target[PATH_MAX_LENGTH];
+   core_info_t *core = NULL;
+   const char *first = NULL;
+   unsigned more     = 0;
+   size_t i;
+
+   if (     !config_get_ptr()->bools.core_firmware_notification_enable
+         || !core_info_find(path_get(RARCH_PATH_CORE), &core)
+         || !core || !core->firmware_count)
+      return;
+
+   content_firmware_system_dir(system_dir, sizeof(system_dir),
+         path_get(RARCH_PATH_CONTENT));
+
+   for (i = 0; i < core->firmware_count; i++)
+   {
+      core_info_firmware_t *entry = &core->firmware[i];
+      if (entry->optional || string_is_empty(entry->path))
+         continue;
+      fill_pathname_join(target, system_dir, entry->path, sizeof(target));
+      if (path_is_valid(target))
+         continue;
+      RARCH_WARN("[Content] Required firmware is missing: \"%s\".\n", target);
+      if (first)
+         more++;
+      else
+         first = entry->path;
+   }
+
+   if (!first)
+      return;
+
+   strlcpy(content_firmware_tell_msg,
+         msg_hash_to_str(MSG_CORE_FIRMWARE_MISSING),
+         sizeof(content_firmware_tell_msg));
+   strlcat(content_firmware_tell_msg, " ", sizeof(content_firmware_tell_msg));
+   strlcat(content_firmware_tell_msg, first,
+         sizeof(content_firmware_tell_msg));
+   if (more)
+   {
+      char number[32];
+      snprintf(number, sizeof(number), " (+%u)", more);
+      strlcat(content_firmware_tell_msg, number,
+            sizeof(content_firmware_tell_msg));
+   }
+   runloop_msg_queue_push(content_firmware_tell_msg,
+         strlen(content_firmware_tell_msg), 2, 360, false, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+}
+#endif
+
+static void content_load_job_free(struct content_load_job *job)
+{
+   size_t i;
+   for (i = 0; i < ARRAY_SIZE(job->argv_copy); i++)
+   {
+      free(job->argv_copy[i]);
+      job->argv_copy[i] = NULL;
+   }
+#ifdef HAVE_MENU
+   if (job->firmware)
+   {
+      struct menu_state *menu_st = menu_state_get_ptr();
+      /* The dialog borrows the message: it goes with it */
+      if (menu_st->dialog_st.confirm_text == job->firmware->message)
+         menu_dialog_confirm_clear(menu_st);
+      free(job->firmware);
+      job->firmware = NULL;
+   }
+#endif
+   free(job->wrap_args);
+   job->wrap_args = NULL;
+#ifdef HAVE_CORE_LOAD_CHECK
+   content_load_parked_free(job->parked);
+   job->parked    = NULL;
+#endif
+   job->stage     = CONTENT_LOAD_STAGE_NONE;
+}
+
+/* The arguments the core stage parses, from the job's content info. */
+static void content_load_job_args(struct content_load_job *job)
+{
+   struct rarch_main_wrap *wrap_args = job->wrap_args;
 
    /* The following snippet breaks command-line arguments on Haiku which in turn
       prevents from using RA without a menu or to start it from a front-end like ES-DE.
       All things considered, the risk/reward is favorable to just skipping this. */
 #ifndef __HAIKU__
-   if (info->environ_get)
-      info->environ_get(rarch_argc_ptr,
-            rarch_argv_ptr, info->args, wrap_args);
+   if (job->info.environ_get)
+      job->info.environ_get(job->argc_ptr,
+            job->argv_ptr, job->info.args, wrap_args);
 #endif
    if (wrap_args->flags & RARCH_MAIN_WRAP_FLAG_TOUCHED)
    {
-      content_load_init_wrap(wrap_args, &rarch_argc, rarch_argv);
-      memcpy(argv_copy, rarch_argv, sizeof(rarch_argv));
-      rarch_argv_ptr = (char**)rarch_argv;
-      rarch_argc_ptr = (int*)&rarch_argc;
+      content_load_init_wrap(wrap_args, &job->rarch_argc, job->rarch_argv);
+      memcpy(job->argv_copy, job->rarch_argv, sizeof(job->rarch_argv));
+      job->argv_ptr = job->rarch_argv;
+      job->argc_ptr = &job->rarch_argc;
    }
 
-   retroarch_ctl(RARCH_CTL_MAIN_DEINIT, NULL);
+   wrap_args->argc = *job->argc_ptr;
+   wrap_args->argv = job->argv_ptr;
+}
 
-   wrap_args->argc = *rarch_argc_ptr;
-   wrap_args->argv = rarch_argv_ptr;
+void menu_content_environment_get(int *argc, char *argv[],
+      void *args, void *params_data);
 
-   ret             = retroarch_main_init(wrap_args->argc, wrap_args->argv);
+/* The core stage failed after the old session was closed - a library
+ * that opened and then turned out not to be a core, say.  The load
+ * lands on the dummy core instead, as every caller already allows for:
+ * the drivers come back and the menu has something to run against. */
+static void content_load_job_fall_back(struct content_load_job *job)
+{
+   struct rarch_main_wrap *wrap_args = job->wrap_args;
+   size_t i;
 
-   for (i = 0; i < ARRAY_SIZE(argv_copy); i++)
-      free(argv_copy[i]);
-   free(wrap_args);
+   for (i = 0; i < ARRAY_SIZE(job->argv_copy); i++)
+   {
+      free(job->argv_copy[i]);
+      job->argv_copy[i] = NULL;
+   }
+   memset(job->rarch_argv, 0, sizeof(job->rarch_argv));
+   job->rarch_argc          = 0;
+   wrap_args->argv          = NULL;
+   wrap_args->content_path  = NULL;
+   wrap_args->sram_path     = NULL;
+   wrap_args->state_path    = NULL;
+   wrap_args->config_path   = NULL;
+   wrap_args->libretro_path = NULL;
+   wrap_args->flags         = 0;
+   wrap_args->argc          = 0;
 
-   if (!ret)
+   job->info.argc           = 0;
+   job->info.argv           = NULL;
+   job->info.args           = NULL;
+   job->info.environ_get    = menu_content_environment_get;
+   job->argv_ptr            = NULL;
+   job->argc_ptr            = &job->info.argc;
+   job->fell_back           = true;
+
+   path_clear(RARCH_PATH_CONTENT);
+   runloop_set_current_core_type(CORE_TYPE_DUMMY, true);
+   content_load_job_args(job);
+   /* An opened library the failed core stage did not take */
+   runloop_core_preload_cancel();
+}
+
+/* The close of the old session.  Staged, the drivers stay up
+ * (runloop_event_deinit_core keys off content_switching) and keep
+ * presenting until the driver stage. */
+static bool content_load_stage_deinit(struct content_load_job *job)
+{
+   content_load_job_args(job);
+
+   /* Staged, a save or load state task still inside the core is
+    * waited out from the frame loop, one check per frame; in one go,
+    * here. */
+   if (!job->staged)
+   {
+      retroarch_ctl(RARCH_CTL_MAIN_DEINIT, NULL);
       return false;
+   }
+   return retroarch_main_deinit_begin();
+}
 
+static bool content_load_stage_core(struct content_load_job *job)
+{
+   /* Staged, the previous session's drivers are still up: they are
+    * found once freed, in the driver stage. */
+   return retroarch_main_init_core(job->wrap_args->argc,
+         job->wrap_args->argv, !job->staged, &job->verbosity);
+}
+
+static bool content_load_stage_drivers(struct content_load_job *job)
+{
+   return retroarch_main_init_drivers(job->staged, job->verbosity);
+}
+
+/* Everything content_load() did once retroarch_main_init() had
+ * returned true. */
+static void content_load_tail(struct content_load_job *job,
+      content_state_t *p_content)
+{
    if (p_content->flags & CONTENT_ST_FLAG_PENDING_SUBSYSTEM_INIT)
       content_clear_subsystem();
 
 #ifdef HAVE_GFX_WIDGETS
 #ifdef HAVE_CONFIGFILE
-   /* If retroarch_main_init() returned true, we
-    * can safely trigger a load content animation.
+   /* The load went through, so a load content animation is safe to
+    * trigger.
     *
     * Unless the deferred path already started one before the read,
     * so it could carry the read percentage: restarting it here would
@@ -2006,10 +2822,1111 @@ static bool content_load(content_ctx_info_t *info,
    command_event(CMD_EVENT_RESUME, NULL);
    command_event(CMD_EVENT_VIDEO_SET_ASPECT_RATIO, NULL);
 
-   frontend_driver_process_args(rarch_argc_ptr, rarch_argv_ptr);
+   frontend_driver_process_args(job->argc_ptr, job->argv_ptr);
    frontend_driver_content_loaded();
+}
 
+#if defined(HAVE_DYNAMIC) && defined(HAVE_MENU)
+static void content_file_prefetch_free(content_state_t *p_content);
+#endif
+static void task_push_to_history_list(content_state_t *p_content,
+      bool launched_from_menu, bool launched_from_cli,
+      bool launched_from_companion_ui);
+
+void task_content_load_notify_finish(const char *error)
+{
+   const char *path = path_get(RARCH_PATH_CONTENT);
+   task_notify_fire(&content_state_get_ptr()->load_notify,
+         (path && *path) ? (void*)path : NULL, error);
+}
+
+bool task_content_load_pending(void)
+{
+   return content_load_job.stage != CONTENT_LOAD_STAGE_NONE;
+}
+
+/* Asked before a request writes anything: the load in flight still
+ * reads the paths and state it would write */
+static bool content_load_in_flight(void)
+{
+   if (!task_content_load_pending())
+      return false;
+   RARCH_LOG("[Content] A content load is already in flight.\n");
    return true;
+}
+
+#ifdef HAVE_MENU
+/* The session an entry point is about to write the next load's
+ * identity over: what a firmware or Security Warning Cancel puts back */
+static struct content_load_prev
+{
+   struct retro_system_info sysinfo;
+   enum rarch_core_type type;
+   enum rarch_core_type explicit_type;
+   unsigned subsystem_current_count;
+   char core[PATH_MAX_LENGTH];
+   char core_last[PATH_MAX_LENGTH];
+   char content[PATH_MAX_LENGTH];
+   char basename[PATH_MAX_LENGTH];
+   char label[PATH_MAX_LENGTH];
+   char db_name[PATH_MAX_LENGTH];
+   char crc32[32];
+   char library_name[NAME_MAX_LENGTH];
+   char library_version[64];
+   char valid_extensions[256];
+   char core_info_path[PATH_MAX_LENGTH];
+   bool load_no_content;
+   bool has_set_core;
+   bool valid;
+   bool parked;   /* its load waits on a Security Warning */
+   bool held;     /* a parked load's re-run runs: it keeps this one */
+   bool closed;   /* a load's DEINIT ran since the save */
+} content_load_prev;
+
+/* A deferred load keeps the one taken for it: its request wrote over
+ * the session already */
+static void content_load_prev_save(void)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   content_state_t *p_content  = content_state_get_ptr();
+   core_info_t *core_info      = NULL;
+   if (content_load_prev.held)
+      return;
+   /* A load over a parked one takes its snapshot: the session before
+    * either, which the park's end then leaves alone */
+   if (content_load_prev.parked)
+   {
+      content_load_prev.parked = false;
+      return;
+   }
+   if (p_content->flags & CONTENT_ST_FLAG_DEFERRED_LOAD_PENDING)
+      return;
+   content_load_prev.closed = false;
+   strlcpy(content_load_prev.core, path_get(RARCH_PATH_CORE),
+         sizeof(content_load_prev.core));
+   strlcpy(content_load_prev.core_last, path_get(RARCH_PATH_CORE_LAST),
+         sizeof(content_load_prev.core_last));
+   strlcpy(content_load_prev.content, path_get(RARCH_PATH_CONTENT),
+         sizeof(content_load_prev.content));
+   strlcpy(content_load_prev.basename, path_get(RARCH_PATH_BASENAME),
+         sizeof(content_load_prev.basename));
+   strlcpy(content_load_prev.label, runloop_st->name.label,
+         sizeof(content_load_prev.label));
+   strlcpy(content_load_prev.db_name, p_content->companion_ui_db_name,
+         sizeof(content_load_prev.db_name));
+   strlcpy(content_load_prev.crc32, p_content->companion_ui_crc32,
+         sizeof(content_load_prev.crc32));
+   strlcpy(content_load_prev.library_name, runloop_st->current_library_name,
+         sizeof(content_load_prev.library_name));
+   strlcpy(content_load_prev.library_version,
+         runloop_st->current_library_version,
+         sizeof(content_load_prev.library_version));
+   strlcpy(content_load_prev.valid_extensions,
+         runloop_st->current_valid_extensions,
+         sizeof(content_load_prev.valid_extensions));
+   core_info_get_current_core(&core_info);
+   strlcpy(content_load_prev.core_info_path,
+         (core_info && core_info->path) ? core_info->path : "",
+         sizeof(content_load_prev.core_info_path));
+   content_load_prev.sysinfo         = runloop_st->system.info;
+   content_load_prev.load_no_content = runloop_st->system.load_no_content;
+   content_load_prev.type          = runloop_st->current_core_type;
+   content_load_prev.explicit_type = runloop_st->explicit_current_core_type;
+   content_load_prev.has_set_core  =
+      (runloop_st->flags & RUNLOOP_FLAG_HAS_SET_CORE) ? true : false;
+   content_load_prev.subsystem_current_count =
+      runloop_st->subsystem_current_count;
+   content_load_prev.valid         = true;
+}
+
+/* A core really ran, as opposed to one only chosen */
+static bool content_load_prev_ran(void)
+{
+   return content_load_prev.type != CORE_TYPE_DUMMY
+      && !content_load_prev.has_set_core;
+}
+
+/* The closed library's name, and its strings, gone with it */
+static void content_load_prev_forget_library(void)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   content_load_prev.library_name[0]     = '\0';
+   content_load_prev.library_version[0]  = '\0';
+   content_load_prev.valid_extensions[0] = '\0';
+   content_load_prev.core_info_path[0]   = '\0';
+   memset(&content_load_prev.sysinfo, 0, sizeof(content_load_prev.sysinfo));
+   content_load_prev.sysinfo.library_name     =
+      runloop_st->current_library_name;
+   content_load_prev.sysinfo.library_version  =
+      runloop_st->current_library_version;
+   content_load_prev.sysinfo.valid_extensions =
+      runloop_st->current_valid_extensions;
+   content_load_prev.load_no_content     = false;
+}
+
+/* The closed game, from behind a core that stays chosen */
+static void content_load_prev_forget_game(void)
+{
+   content_load_prev.content[0]  = '\0';
+   content_load_prev.basename[0] = '\0';
+   content_load_prev.label[0]    = '\0';
+   content_load_prev.db_name[0]  = '\0';
+   content_load_prev.crc32[0]    = '\0';
+}
+
+/* As Close Content leaves a session */
+static void content_load_prev_forget(void)
+{
+   content_load_prev.core[0]                 = '\0';
+   content_load_prev_forget_game();
+   content_load_prev_forget_library();
+   content_load_prev.type                    = CORE_TYPE_DUMMY;
+   content_load_prev.explicit_type           = CORE_TYPE_DUMMY;
+   content_load_prev.has_set_core            = false;
+   content_load_prev.subsystem_current_count = 0;
+}
+
+static void content_load_prev_restore(void)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   content_state_t *p_content  = content_state_get_ptr();
+   bool reprobe                = false;
+#ifdef HAVE_DYNAMIC
+   bool reload                 = false;
+#endif
+   if (!content_load_prev.valid)
+      return;
+   content_load_prev.valid = false;
+   if (content_load_prev.closed)
+   {
+      runloop_st->flags &= ~RUNLOOP_FLAG_CORE_RUNNING;
+      if (content_load_prev_ran())
+      {
+#ifdef HAVE_DYNAMIC
+         reload = *content_load_prev.core_last != '\0';
+#endif
+         content_load_prev_forget();
+      }
+      else
+      {
+         content_load_prev_forget_game();
+         /* sysinfo points at runloop_st's buffers, or into the closed
+          * library: only the first are a probe's, still good */
+         if (     content_load_prev.type != CORE_TYPE_DUMMY
+               && content_load_prev.sysinfo.library_name
+               != runloop_st->current_library_name)
+            content_load_prev_forget_library();
+      }
+   }
+#ifdef HAVE_DYNAMIC
+   /* Naming no core, its library name is a probe's from ahead of the
+    * save: LOAD_CONTENT's */
+   if (!*content_load_prev.core && content_load_prev.type == CORE_TYPE_DUMMY)
+      content_load_prev_forget_library();
+#endif
+   path_set(RARCH_PATH_CORE, content_load_prev.core);
+   path_set(RARCH_PATH_CORE_LAST, content_load_prev.core_last);
+   path_set(RARCH_PATH_CONTENT, content_load_prev.content);
+   path_set(RARCH_PATH_BASENAME, content_load_prev.basename);
+   strlcpy(runloop_st->name.label, content_load_prev.label,
+         sizeof(runloop_st->name.label));
+   strlcpy(p_content->companion_ui_db_name, content_load_prev.db_name,
+         sizeof(p_content->companion_ui_db_name));
+   strlcpy(p_content->companion_ui_crc32, content_load_prev.crc32,
+         sizeof(p_content->companion_ui_crc32));
+   /* Directly: runloop_set_current_core_type() keeps the type an entry
+    * point set until the next core init */
+   runloop_st->current_core_type          = content_load_prev.type;
+   runloop_st->explicit_current_core_type = content_load_prev.explicit_type;
+   if (content_load_prev.has_set_core)
+      runloop_st->flags |=  RUNLOOP_FLAG_HAS_SET_CORE;
+   else
+      runloop_st->flags &= ~RUNLOOP_FLAG_HAS_SET_CORE;
+   /* The core the menu names, which the entry point's probe replaced.
+    * sysinfo points at these buffers, or into a library still open. */
+   strlcpy(runloop_st->current_library_name, content_load_prev.library_name,
+         sizeof(runloop_st->current_library_name));
+   strlcpy(runloop_st->current_library_version,
+         content_load_prev.library_version,
+         sizeof(runloop_st->current_library_version));
+   strlcpy(runloop_st->current_valid_extensions,
+         content_load_prev.valid_extensions,
+         sizeof(runloop_st->current_valid_extensions));
+   runloop_st->system.info            = content_load_prev.sysinfo;
+   runloop_st->system.load_no_content = content_load_prev.load_no_content;
+#ifdef HAVE_DYNAMIC
+   /* The probe's subsystem tables, the one thing not kept here: a
+    * running core's own are what the menu reads, so they matter only
+    * for a core Load Core named, read again when the session had some
+    * and the entry point's probe wrote others over them. Only a plain
+    * core, or a dummy session that names one, is RARCH_PATH_CORE: a
+    * built-in core runs under whatever path was named before it. A
+    * refused core's open would only be refused again. */
+   reprobe = content_load_prev.subsystem_current_count
+      && runloop_st->subsystem_current_count
+      && !runloop_st->system.subsystem.data
+      && *content_load_prev.core
+      && (   content_load_prev.type == CORE_TYPE_PLAIN
+          || (   content_load_prev.type == CORE_TYPE_DUMMY
+              && *content_load_prev.library_name))
+#ifdef HAVE_CORE_LOAD_CHECK
+      && !core_load_check_refused(content_load_prev.core)
+#endif
+      ;
+#endif
+   /* The probe loads the core's info itself */
+   if (!reprobe || !command_event(CMD_EVENT_LOAD_CORE, NULL))
+      core_info_load(content_load_prev.core_info_path);
+#ifdef HAVE_DYNAMIC
+   /* A closed game's core comes back as Close Content leaves it */
+   if (reload)
+      menu_state_get_ptr()->flags |= MENU_ST_FLAG_PENDING_RELOAD_CORE;
+#endif
+   /* After the probe, which zeroes it */
+   runloop_st->subsystem_current_count =
+      content_load_prev.subsystem_current_count;
+}
+#endif
+
+/* The entry point's after-load work, and the job's end. */
+static void content_load_finish(struct content_load_job *job,
+      content_state_t *p_content)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   unsigned after              = job->after;
+   bool ok                     = job->ok;
+
+   runloop_st->content_switching = false;
+   /* A library opened for a core stage that never took it */
+   runloop_core_preload_cancel();
+#ifdef HAVE_MENU
+   if (!content_load_prev.parked)
+      content_load_prev.valid = false;
+   /* A Load State slot asked for with this load, left over when the
+    * load failed before the content came up */
+   {
+      menu_handle_t *menu = menu_state_get_ptr()->driver_data;
+      if (menu)
+         menu->state_slot_run_pending = false;
+   }
+#endif
+
+   if (ok)
+      content_load_tail(job, p_content);
+
+   /* The core asked for failed and the dummy core took its place: the
+    * load failed, said now that there are drivers to say it on. */
+   if (job->fell_back)
+   {
+      if (ok)
+      {
+         const char *_msg = msg_hash_to_str(MSG_FAILED_TO_LOAD_CONTENT);
+         runloop_msg_queue_push(_msg, strlen(_msg), 2, 180, true, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+      }
+      ok = false;
+   }
+
+   /* A load that fell back to the dummy core did not start the core
+    * the caller asked for. */
+   if (     ok
+         && (after & CONTENT_LOAD_AFTER_DUMMY_IS_FAIL)
+         && runloop_st->current_core_type == CORE_TYPE_DUMMY)
+      ok = false;
+
+   if (!ok && (after & CONTENT_LOAD_AFTER_QUIT_ON_FAIL))
+      retroarch_main_quit_failure();
+
+   if (ok)
+   {
+      if (after & CONTENT_LOAD_AFTER_HISTORY)
+         task_push_to_history_list(p_content,
+               (after & CONTENT_LOAD_AFTER_HISTORY_MENU) != 0,
+               (after & CONTENT_LOAD_AFTER_HISTORY_CLI)  != 0,
+               (after & CONTENT_LOAD_AFTER_HISTORY_UI)   != 0);
+#ifdef HAVE_MENU
+      /* Only a plain core is RARCH_PATH_CORE: a refused load ends on the
+       * dummy core (its re-run asks), media may run on a built-in one */
+      if (     job->firmware_tell
+            && runloop_st->current_core_type == CORE_TYPE_PLAIN)
+         content_firmware_tell();
+      if (after & CONTENT_LOAD_AFTER_QUICK_MENU)
+      {
+         bool flush_menu = !(after & CONTENT_LOAD_AFTER_QUICK_MENU_KEEP);
+         menu_driver_ctl(RARCH_MENU_CTL_SET_PENDING_QUICK_MENU,
+               flush_menu ? NULL : &flush_menu);
+      }
+#endif
+   }
+#ifdef HAVE_MENU
+   else if (after & CONTENT_LOAD_AFTER_MENU_ON_FAIL)
+      retroarch_menu_running();
+#endif
+
+#if defined(HAVE_DYNAMIC) && defined(HAVE_MENU)
+   content_file_prefetch_free(p_content);   /* leftovers, if any */
+#endif
+   content_load_job_result = ok;
+   content_load_job_free(job);
+   task_content_load_notify_finish(ok ? NULL
+         : msg_hash_to_str(MSG_FAILED_TO_LOAD_CONTENT));
+}
+
+#ifdef HAVE_CORE_LOAD_CHECK
+static bool content_load(content_ctx_info_t *info,
+      content_state_t *p_content, unsigned after, bool staged);
+
+/* A staged load the check refused, kept to run again as it was asked.
+ * One allocation: the strings live behind the struct. */
+struct content_load_parked
+{
+   content_ctx_info_t info;
+   const char *core_path;
+   const char *content_path; /* NULL: none */
+   const char *label;
+   const char *db_name;
+   const char *crc32;
+   const char *subsystem_ident;
+   char *subsystem_roms[RARCH_MAX_SUBSYSTEM_ROMS];
+   unsigned after;
+   unsigned subsystem_rom_id;
+   int subsystem_id;
+   int subsystem_rom_num;
+   bool subsystem_init;
+};
+
+static void content_load_parked_free(void *ud)
+{
+   struct content_load_parked *d = (struct content_load_parked*)ud;
+   int i;
+   if (!d)
+      return;
+   for (i = 0; i < RARCH_MAX_SUBSYSTEM_ROMS; i++)
+      free(d->subsystem_roms[i]);
+   free(d);
+}
+
+static void content_load_parked_run(void *ud)
+{
+   struct content_load_parked *d = (struct content_load_parked*)ud;
+   runloop_state_t *runloop_st   = runloop_state_get_ptr();
+   content_state_t *p_content    = content_state_get_ptr();
+   int i;
+#ifdef HAVE_MENU
+   content_load_prev_save();
+#endif
+   path_set(RARCH_PATH_CORE, d->core_path);
+   if (d->content_path)
+      path_set(RARCH_PATH_CONTENT, d->content_path);
+   else
+      path_clear(RARCH_PATH_CONTENT);
+   strlcpy(runloop_st->name.label, d->label,
+         sizeof(runloop_st->name.label));
+   strlcpy(p_content->companion_ui_db_name, d->db_name,
+         sizeof(p_content->companion_ui_db_name));
+   strlcpy(p_content->companion_ui_crc32, d->crc32,
+         sizeof(p_content->companion_ui_crc32));
+   content_clear_subsystem();
+   /* As it was: content_set_subsystem() would read the current core's
+    * subsystems, the dummy core's by now */
+   if (d->subsystem_init)
+   {
+      strlcpy(p_content->pending_subsystem_ident,
+            d->subsystem_ident,
+            sizeof(p_content->pending_subsystem_ident));
+      p_content->pending_subsystem_id      = d->subsystem_id;
+      p_content->pending_subsystem_rom_num = d->subsystem_rom_num;
+      p_content->pending_subsystem_rom_id  = d->subsystem_rom_id;
+      for (i = 0; i < RARCH_MAX_SUBSYSTEM_ROMS; i++)
+      {
+         p_content->pending_subsystem_roms[i] = d->subsystem_roms[i];
+         d->subsystem_roms[i]                 = NULL;
+      }
+      p_content->flags |= CONTENT_ST_FLAG_PENDING_SUBSYSTEM_INIT;
+   }
+   runloop_set_current_core_type(CORE_TYPE_PLAIN, true);
+   if (!content_load(&d->info, p_content, d->after, true))
+   {
+      if (d->after & CONTENT_LOAD_AFTER_QUIT_ON_FAIL)
+         retroarch_main_quit_failure();
+#ifdef HAVE_MENU
+      else
+         retroarch_menu_running();
+#endif
+   }
+}
+
+/* Copies s behind the struct at *tail; NULL or "" gives "" */
+static const char *content_load_parked_put(char **tail, const char *s)
+{
+   char *r  = *tail;
+   size_t n = (s ? strlen(s) : 0) + 1;
+   if (n > 1)
+      memcpy(r, s, n);
+   else
+      *r = '\0';
+   *tail   += n;
+   return r;
+}
+
+#define CONTENT_LOAD_PARKED_LEN(s) (((s) ? strlen(s) : 0) + 1)
+
+/* The struct and its strings in one block; content NULL or "" for none */
+static struct content_load_parked *content_load_parked_alloc(
+      const char *core, const char *content, const char *label,
+      const char *db_name, const char *crc32, const char *ident)
+{
+   struct content_load_parked *d = NULL;
+   char *tail                    = NULL;
+   bool has_content              = content && *content;
+   size_t len                    = sizeof(*d)
+      + CONTENT_LOAD_PARKED_LEN(core)
+      + (has_content ? strlen(content) + 1 : 0)
+      + CONTENT_LOAD_PARKED_LEN(label)
+      + CONTENT_LOAD_PARKED_LEN(db_name)
+      + CONTENT_LOAD_PARKED_LEN(crc32)
+      + CONTENT_LOAD_PARKED_LEN(ident);
+   if (!(d = (struct content_load_parked*)calloc(1, len)))
+      return NULL;
+   tail               = (char*)(d + 1);
+   d->core_path       = content_load_parked_put(&tail, core);
+   d->content_path    = has_content
+      ? content_load_parked_put(&tail, content) : NULL;
+   d->label           = content_load_parked_put(&tail, label);
+   d->db_name         = content_load_parked_put(&tail, db_name);
+   d->crc32           = content_load_parked_put(&tail, crc32);
+   d->subsystem_ident = content_load_parked_put(&tail, ident);
+   return d;
+}
+
+/* What the re-run needs, taken before the core stage's dummy fallback
+ * changes it */
+static struct content_load_parked *content_load_parked_new(
+      struct content_load_job *job)
+{
+   struct content_load_parked *d = NULL;
+   runloop_state_t *runloop_st   = runloop_state_get_ptr();
+   content_state_t *p_content    = content_state_get_ptr();
+   int i;
+   if (!(d = content_load_parked_alloc(path_get(RARCH_PATH_CORE),
+               path_get(RARCH_PATH_CONTENT), runloop_st->name.label,
+               p_content->companion_ui_db_name,
+               p_content->companion_ui_crc32,
+               p_content->pending_subsystem_ident)))
+      return NULL;
+   /* A menu load again: no startup argv */
+   d->info.environ_get   = job->info.environ_get;
+   d->after              = job->after;
+#ifdef HAVE_MENU
+   /* Asked before the Security Warning: its answer does not ask again */
+   if (job->firmware && job->firmware->shown)
+      d->after          |= CONTENT_LOAD_AFTER_FIRMWARE_ASKED;
+#endif
+   d->subsystem_init     = (p_content->flags
+         & CONTENT_ST_FLAG_PENDING_SUBSYSTEM_INIT) ? true : false;
+   d->subsystem_id       = p_content->pending_subsystem_id;
+   d->subsystem_rom_num  = p_content->pending_subsystem_rom_num;
+   d->subsystem_rom_id   = p_content->pending_subsystem_rom_id;
+   for (i = 0; i < RARCH_MAX_SUBSYSTEM_ROMS; i++)
+      if (p_content->pending_subsystem_roms[i])
+         d->subsystem_roms[i] = strdup(p_content->pending_subsystem_roms[i]);
+   return d;
+}
+
+#ifdef HAVE_MENU
+static void content_load_prev_park_end(enum core_load_park_end end)
+{
+   switch (end)
+   {
+      case CORE_LOAD_PARK_END_RERAN:
+         content_load_prev.held = false;
+         return;
+      default:
+         break;
+   }
+   /* Adopted by a later load, which owns it now */
+   if (!content_load_prev.parked)
+      return;
+   content_load_prev.parked = false;
+   switch (end)
+   {
+      case CORE_LOAD_PARK_END_CANCELLED:
+         content_load_prev_restore();
+         menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                                     |  MENU_ST_FLAG_PREVENT_POPULATE;
+         break;
+      case CORE_LOAD_PARK_END_RERUN:
+         /* The re-run's entry point keeps it, for its own Cancel */
+         content_load_prev.held = true;
+         break;
+      default:
+         content_load_prev.valid = false;
+         break;
+   }
+}
+
+/* The refused core's load waits on its warning: what a Cancel puts
+ * back. The check says which path names that core, however written. */
+static void content_load_prev_park(void)
+{
+   if (!content_load_prev.valid)
+      return;
+   if (     *content_load_prev.core_last
+         && core_load_check_refused(content_load_prev.core_last))
+      content_load_prev.core_last[0] = '\0';
+   if (     !content_load_prev_ran()
+         && *content_load_prev.core
+         && core_load_check_refused(content_load_prev.core))
+      content_load_prev_forget();
+   content_load_prev.parked = true;
+   core_load_check_park_on_end(content_load_prev_park_end);
+}
+#endif
+
+/* After the core stage: parks the snapshot if that stage's open of the
+ * core was refused, else drops it */
+static void content_load_park(struct content_load_job *job)
+{
+   struct content_load_parked *d = job->parked;
+   job->parked                   = NULL;
+   if (!d)
+      return;
+   if (     !core_load_check_refused(d->core_path)
+         || !core_load_check_park(d->core_path, content_load_parked_run,
+            content_load_parked_free, d))
+      content_load_parked_free(d);
+#ifdef HAVE_MENU
+   else
+      content_load_prev_park();
+#endif
+}
+
+static bool content_load_park_core(const char *core_path,
+      core_load_rerun_t rerun);
+
+/* A parked Load Core run again: refused again (its core changed since
+ * the check), it parks again with the same rerun; else a failed open
+ * the check did not refuse is said, as the runloop's is */
+static void content_load_core_open(const char *core_path,
+      core_load_rerun_t rerun)
+{
+   content_ctx_info_t content_info = {0};
+   if (     !task_push_load_new_core(core_path, NULL, &content_info,
+               CORE_TYPE_PLAIN, NULL, NULL)
+         && !content_load_park_core(core_path, rerun)
+         && !core_load_check_refused(core_path))
+   {
+      const char *_msg = msg_hash_to_str(MSG_FAILED_TO_OPEN_LIBRETRO_CORE);
+      runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   }
+#ifdef HAVE_MENU
+   menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                               |  MENU_ST_FLAG_PREVENT_POPULATE;
+#endif
+}
+
+static void content_load_core_rerun(void *ud)
+{
+   content_load_core_open((const char*)ud, content_load_core_rerun);
+}
+
+/* The companion UI's Load Core starts a core that runs without content */
+static void content_load_core_start_no_content(void)
+{
+   content_ctx_info_t content_info = {0};
+   if (     runloop_state_get_ptr()->system.load_no_content
+         && config_get_ptr()->bools.set_supports_no_game_enable)
+   {
+      path_clear(RARCH_PATH_CONTENT);
+      task_push_load_content_with_current_core_from_companion_ui(NULL,
+            &content_info, CORE_TYPE_PLAIN, NULL, NULL);
+   }
+}
+
+/* As content_load_core_rerun(), then started if it runs without
+ * content, as the companion UI's Load Core starts it after a probe */
+static void content_load_core_start_rerun(void *ud)
+{
+   /* Set by the probe only when it succeeds */
+   runloop_state_get_ptr()->system.load_no_content = false;
+   content_load_core_open((const char*)ud, content_load_core_start_rerun);
+   content_load_core_start_no_content();
+}
+
+static bool content_load_park_core(const char *core_path,
+      core_load_rerun_t rerun)
+{
+   char *d = NULL;
+   if (     !core_path
+         || !core_load_check_refused(core_path)
+         || !(d = strdup(core_path)))
+      return false;
+   if (core_load_check_park(d, rerun, free, d))
+   {
+#ifdef HAVE_MENU
+      content_load_prev_park();
+#endif
+      return true;
+   }
+   free(d);
+   return false;
+}
+
+bool task_content_park_core_load(const char *core_path)
+{
+   return content_load_park_core(core_path, content_load_core_rerun);
+}
+
+bool task_content_park_core_start(const char *core_path)
+{
+   return content_load_park_core(core_path, content_load_core_start_rerun);
+}
+
+void task_content_load_core_start(const char *core_path)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   bool no_content             = runloop_st->system.load_no_content;
+#ifdef HAVE_MENU
+   bool saved                  = !task_content_load_pending();
+   if (saved)
+      content_load_prev_save();
+#endif
+   path_set(RARCH_PATH_CORE, core_path);
+   /* Set by the open only when it succeeds */
+   runloop_st->system.load_no_content = false;
+   /* Before the park: only the open's refusal parks */
+   command_event(CMD_EVENT_LOAD_CORE, NULL);
+   /* The running core's open read back the flag just cleared */
+   if (runloop_core_probe_live())
+      runloop_st->system.load_no_content = no_content;
+   if (!task_content_park_core_start(core_path))
+   {
+#ifdef HAVE_MENU
+      if (saved)
+         content_load_prev.valid = false;
+#endif
+      content_load_core_start_no_content();
+   }
+}
+
+bool task_content_core_refused_notify(const char *core_path)
+{
+   char msg[NAME_MAX_LENGTH + 128];
+   if (!core_path || !core_load_check_refused(core_path))
+      return false;
+   if (core_load_check_refused_seed(core_path))
+      strlcpy(msg, msg_hash_to_str(MSG_CORE_LOAD_REFUSED_SEED_PENDING),
+            sizeof(msg));
+   else
+   {
+      RARCH_WARN("[Core] Not loading \"%s\": not trusted. Load it from Load Core and choose Always Trust to approve it.\n",
+            core_path);
+      snprintf(msg, sizeof(msg),
+            msg_hash_to_str(MSG_CORE_LOAD_REFUSED_LOAD_CORE),
+            path_basename_nocompression(core_path));
+   }
+   runloop_msg_queue_push(msg, strlen(msg), 2, 360, false, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+#ifdef HAVE_MENU
+   /* Not parked, so no Cancel will put the snapshot back */
+   if (!content_load_prev.parked)
+      content_load_prev.valid = false;
+#endif
+   return true;
+}
+
+void task_content_load_no_park(bool (*refused)(const char *core_path))
+{
+   struct content_load_job *job = &content_load_job;
+   if (job->stage == CONTENT_LOAD_STAGE_NONE)
+      return;
+   job->refused = refused;
+   /* Past its preload stage, a load has kept its snapshot already */
+   content_load_parked_free(job->parked);
+   job->parked  = NULL;
+}
+
+void task_content_load_refused(const char *core_path)
+{
+   struct content_load_job *job = &content_load_job;
+   if (job->stage != CONTENT_LOAD_STAGE_NONE && job->refused)
+      job->refused(core_path);
+}
+
+#ifdef HAVE_MENU
+/* The startup load again, as a menu load: its startup-only options
+ * (-H, --record, --entryslot, subsystems) aren't replayed */
+static void content_load_startup_rerun(void *ud)
+{
+   struct content_load_parked *d   = (struct content_load_parked*)ud;
+   content_ctx_info_t content_info = {0};
+   rarch_system_info_t *sys_info   = &runloop_state_get_ptr()->system;
+   if (d->content_path)
+      task_push_load_content_with_new_core_from_menu(d->core_path,
+            d->content_path, &content_info, CORE_TYPE_PLAIN, NULL, NULL);
+   /* With no content, started only by a core that runs without it, as
+    * at startup; else loaded, waiting for content. On the probe's word
+    * alone (it sets the flag only when it succeeds): a core outside
+    * the core info list starts at startup too. */
+   else
+   {
+      sys_info->load_no_content = false;
+      /* Refused again (its core changed since the check): asks again */
+      if (     !task_push_load_new_core(d->core_path, NULL, &content_info,
+                  CORE_TYPE_PLAIN, NULL, NULL)
+            && task_content_park_startup(d->core_path, NULL))
+         return;
+      if (     sys_info->load_no_content
+            && config_get_ptr()->bools.set_supports_no_game_enable)
+         task_push_load_contentless_core_from_menu(d->core_path);
+      else
+         menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                                     |  MENU_ST_FLAG_PREVENT_POPULATE;
+   }
+}
+#endif
+
+bool task_content_park_startup(const char *core_path,
+      const char *content_path)
+{
+   struct content_load_parked *d = NULL;
+   core_load_rerun_t rerun       = content_load_parked_run;
+   if (     !core_path || !*core_path
+         || !core_load_check_refused(core_path)
+         || !(d = content_load_parked_alloc(core_path, content_path,
+               NULL, NULL, NULL, NULL)))
+      return false;
+#ifdef HAVE_MENU
+   if (menu_core_warning_can_open())
+      rerun = content_load_startup_rerun;
+   else
+#endif
+   {
+      /* No menu: a staged load, as the menu's are; failing, it ends
+       * RetroArch, as the startup load would have */
+      d->info.environ_get = menu_content_environment_get;
+      d->after            = CONTENT_LOAD_AFTER_HISTORY
+                          | CONTENT_LOAD_AFTER_HISTORY_MENU
+                          | CONTENT_LOAD_AFTER_HISTORY_CLI
+                          | CONTENT_LOAD_AFTER_DUMMY_IS_FAIL
+                          | CONTENT_LOAD_AFTER_QUIT_ON_FAIL;
+   }
+   if (core_load_check_park(d->core_path, rerun,
+            content_load_parked_free, d))
+   {
+#ifdef HAVE_MENU
+      /* No session before the startup load: Cancel ends on No Core */
+      if (!content_load_prev.valid)
+      {
+         memset(&content_load_prev, 0, sizeof(content_load_prev));
+         content_load_prev_forget();
+         content_load_prev.valid = true;
+      }
+      content_load_prev_park();
+#endif
+      return true;
+   }
+   content_load_parked_free(d);
+   return false;
+}
+#endif
+
+/* Runs the job's current stage and moves it on. */
+static void content_load_step(struct content_load_job *job,
+      content_state_t *p_content)
+{
+   switch (job->stage)
+   {
+      case CONTENT_LOAD_STAGE_FIRMWARE:
+#ifdef HAVE_MENU
+         if (!content_load_firmware(job))
+            break;
+         if (job->firmware && job->firmware->cancelled)
+         {
+#ifdef HAVE_CORE_LOAD_CHECK
+            /* A Load Once ends with the launch it was for */
+            core_load_check_forget(path_get(RARCH_PATH_CORE));
+#endif
+            content_load_prev_restore();
+            job->after |= CONTENT_LOAD_AFTER_MENU_ON_FAIL;
+            content_load_finish(job, p_content);
+            break;
+         }
+#endif
+         job->stage = CONTENT_LOAD_STAGE_DEINIT;
+         break;
+      case CONTENT_LOAD_STAGE_DEINIT:
+#ifdef HAVE_MENU
+         content_load_prev.closed = true;
+#endif
+         if (!content_load_stage_deinit(job))
+         {
+            job->stage = (job->staged && runloop_core_preload_begin())
+               ? CONTENT_LOAD_STAGE_CORE_PRELOAD
+               : CONTENT_LOAD_STAGE_CORE;
+            break;
+         }
+         job->stage = CONTENT_LOAD_STAGE_CLOSE_WAIT;
+         /* fall through */
+      case CONTENT_LOAD_STAGE_CLOSE_WAIT:
+         if (retroarch_main_deinit_pending())
+            break;
+         retroarch_main_deinit_finish();
+         /* The old core is closed now: its library open may start */
+         job->stage = (job->staged && runloop_core_preload_begin())
+            ? CONTENT_LOAD_STAGE_CORE_PRELOAD
+            : CONTENT_LOAD_STAGE_CORE;
+         break;
+      case CONTENT_LOAD_STAGE_CORE_PRELOAD:
+         if (!runloop_core_preload_ready())
+            break;
+#ifdef HAVE_CORE_LOAD_CHECK
+         /* Kept for a re-run if the core stage's open is refused, even
+          * after a pass here: the core may move before that open */
+         if (!job->refused)
+            job->parked = content_load_parked_new(job);
+#endif
+         job->stage = CONTENT_LOAD_STAGE_CORE;
+         break;
+      case CONTENT_LOAD_STAGE_CORE:
+         job->ok = content_load_stage_core(job);
+#ifdef HAVE_CORE_LOAD_CHECK
+         /* Refused: this load ends as a failed one does, and runs again
+          * once the user answers the Security Warning. Whatever job->ok
+          * says: a menu load's init falls back to the dummy core itself
+          * and succeeds. */
+         content_load_park(job);
+#endif
+         if (!job->ok)
+         {
+            if (     !job->fell_back
+                  && runloop_state_get_ptr()->current_core_type
+                        != CORE_TYPE_DUMMY)
+            {
+               /* The stage runs again, for the dummy core. */
+               content_load_job_fall_back(job);
+               break;
+            }
+            /* Not even the dummy core: no session to build drivers
+             * for, and the previous session's are freed as an
+             * unstaged failure leaves them. */
+            if (job->staged)
+               driver_uninit(DRIVERS_CMD_ALL, (enum driver_lifetime_flags)0);
+#ifdef HAVE_WAYLAND
+            /* Nothing is coming for the window kept across the
+             * reinit: hand it back, and webOS returns to its
+             * dashboard rather than a window nothing draws into. */
+            gfx_ctx_wl_release_kept();
+#endif
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+            /* nor for a Windows one */
+            win32_window_release_kept();
+#endif
+            /* nor for screen windows */
+            video_driver_release_kept_windows();
+            content_load_finish(job, p_content);
+            break;
+         }
+         job->stage = CONTENT_LOAD_STAGE_DRIVERS;
+         break;
+      case CONTENT_LOAD_STAGE_DRIVERS:
+         job->ok = content_load_stage_drivers(job);
+         content_load_finish(job, p_content);
+         break;
+      case CONTENT_LOAD_STAGE_NONE:
+         break;
+   }
+}
+
+/* ---- the stages as tasks ----
+ *
+ * Staged, each stage is a task of the frontend's queue with
+ * RETRO_TASK_FLG_MAIN_THREAD: its handler runs on the main thread from
+ * task_queue_check(), once per check, and returns unfinished while the
+ * stage waits (the close, for a state task inside the core).  Its
+ * callback pushes the next stage's task, so one stage runs per frame
+ * and the frame loop presents between them.  The task's state is the
+ * stage it carries; the job is the file-scope one.
+ *
+ * Cancellation is not honoured: past the close there is no session
+ * to fall back to, so the stages run to their end regardless. */
+
+static bool content_load_push_stage(struct content_load_job *job);
+
+static void content_load_task_handler(retro_task_t *task)
+{
+   struct content_load_job *job = (struct content_load_job*)task->user_data;
+   enum content_load_stage stage = (enum content_load_stage)(uintptr_t)task->state;
+
+   if (job->stage == stage)
+      content_load_step(job, content_state_get_ptr());
+
+   /* Moved on, or done: this stage's task is through. */
+   if (job->stage != stage)
+      task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+static void content_load_task_callback(retro_task_t *task,
+      void *task_data, void *user_data, const char *err)
+{
+   struct content_load_job *job = (struct content_load_job*)user_data;
+   (void)task; (void)task_data; (void)err;
+
+   if (job->stage != CONTENT_LOAD_STAGE_NONE)
+      if (!content_load_push_stage(job))
+      {
+         /* No memory for the next stage: the session cannot be left
+          * half switched, so finish the stages here, in one go. */
+         while (job->stage != CONTENT_LOAD_STAGE_NONE)
+            content_load_step(job, content_state_get_ptr());
+      }
+}
+
+bool task_content_is_load_stage(const retro_task_t *task)
+{
+   return task && task->handler == content_load_task_handler
+       && (enum content_load_stage)(uintptr_t)task->state
+          != CONTENT_LOAD_STAGE_CLOSE_WAIT
+       && (enum content_load_stage)(uintptr_t)task->state
+          != CONTENT_LOAD_STAGE_FIRMWARE;
+}
+
+static bool content_load_push_stage(struct content_load_job *job)
+{
+   static const char *titles[] = {
+      NULL, "Closing content", "Closing content",
+      "Loading core", "Loading core", "Starting drivers" };
+   retro_task_t *task = task_init();
+   if (!task)
+      return false;
+   if (     (unsigned)job->stage < sizeof(titles) / sizeof(titles[0])
+         && titles[job->stage])
+      task->title  = strdup(titles[job->stage]);
+   task->handler   = content_load_task_handler;
+   task->callback  = content_load_task_callback;
+   task->user_data = job;
+   task->state     = (void*)(uintptr_t)job->stage;
+   task->flags    |= RETRO_TASK_FLG_MAIN_THREAD | RETRO_TASK_FLG_MUTE;
+   return task_queue_push(task);
+}
+
+#ifdef HAVE_MENU
+/* Whether the load runs a built-in core or the menu's media viewer
+ * instead of RARCH_PATH_CORE: retroarch_main_init()'s tests.  Its
+ * LIBRETRO override comes only from the -L the deinit stage passes,
+ * and that stage passes one only while the override is unset. */
+static bool content_firmware_builtin_core(void)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   const char *fullpath        = path_get(RARCH_PATH_CONTENT);
+
+   if (runloop_st->flags & RUNLOOP_FLAG_HAS_SET_CORE)
+      return runloop_st->explicit_current_core_type != CORE_TYPE_PLAIN;
+   if (string_is_empty(fullpath))
+      return false;
+   if (
+#if defined(HAVE_DYNAMIC) && !defined(__HAIKU__)
+            retroarch_override_setting_is_set(
+               RARCH_OVERRIDE_SETTING_LIBRETRO, NULL) &&
+#endif
+            menu_driver_media_can_open(fullpath))
+      return true;
+   return retroarch_builtin_core_type(fullpath) != CORE_TYPE_PLAIN;
+}
+#endif
+
+/**
+ * content_load:
+ *
+ * Starts loading the content file and bringing the session up on
+ * it - or on the dummy core, if no content can be loaded.
+ *
+ * Staged, the stages are tasks (above) and the after-work runs when
+ * the last is through.  Unstaged (startup), the whole load runs here.
+ *
+ * Returns: false (0) if the load could not be started - another is
+ * in flight, or no memory - otherwise true (1).  Unstaged, false
+ * also reports a failed retroarch_main_init.
+ **/
+static bool content_load(content_ctx_info_t *info,
+      content_state_t *p_content, unsigned after, bool staged)
+{
+   struct content_load_job *job      = &content_load_job;
+   struct rarch_main_wrap *wrap_args = NULL;
+
+   if (content_load_in_flight())
+      return false;
+   if (!(wrap_args = (struct rarch_main_wrap*)
+      malloc(sizeof(*wrap_args))))
+      return false;
+
+   wrap_args->argv           = NULL;
+   wrap_args->content_path   = NULL;
+   wrap_args->sram_path      = NULL;
+   wrap_args->state_path     = NULL;
+   wrap_args->config_path    = NULL;
+   wrap_args->libretro_path  = NULL;
+   wrap_args->flags          = 0;
+   wrap_args->argc           = 0;
+
+   memset(job, 0, sizeof(*job));
+   job->wrap_args = wrap_args;
+   job->info      = *info;
+   job->argv_ptr  = (char**)info->argv;
+   job->argc_ptr  = (int*)&job->info.argc;
+   job->after     = after;
+   job->staged    = staged;
+   job->stage     = CONTENT_LOAD_STAGE_DEINIT;
+#ifdef HAVE_MENU
+   /* Unstaged, the core and the config are not read yet: the tell
+    * checks them when the load is through */
+   if (!staged)
+      job->firmware_tell = true;
+   else if (     config_get_ptr()->bools.core_firmware_notification_enable
+            && !(after & CONTENT_LOAD_AFTER_FIRMWARE_ASKED))
+   {
+      core_info_t *core = NULL;
+      if (     !content_firmware_builtin_core()
+            && core_info_find(path_get(RARCH_PATH_CORE), &core)
+            && core && core->firmware_count)
+      {
+         if (menu_core_warning_can_open())
+            job->stage = CONTENT_LOAD_STAGE_FIRMWARE;
+         else
+            job->firmware_tell = true;
+      }
+   }
+#endif
+
+   if (staged)
+   {
+      if (!content_load_push_stage(job))
+      {
+         content_load_job_free(job);
+         return false;
+      }
+#ifdef HAVE_MENU
+      /* The core title the menu holds while the load runs: the one
+       * this load is for, when its library is already open. */
+      {
+         char title[NAME_MAX_LENGTH + 64];
+         menu_entries_get_core_title(title, sizeof(title));
+      }
+#endif
+      runloop_state_get_ptr()->content_switching = true;
+      return true;
+   }
+
+#ifdef HAVE_CORE_LOAD_CHECK
+   core_load_check_set_startup(true);
+#endif
+   while (job->stage != CONTENT_LOAD_STAGE_NONE)
+      content_load_step(job, p_content);
+#ifdef HAVE_CORE_LOAD_CHECK
+   core_load_check_set_startup(false);
+#endif
+   return content_load_job_result;
 }
 
 void menu_content_environment_get(int *argc, char *argv[],
@@ -2109,7 +4026,7 @@ static void task_push_to_history_list(
          switch (path_is_media_type(tmp))
          {
             case RARCH_CONTENT_MOVIE:
-#ifdef HAVE_FFMPEG
+#if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined(HAVE_WEBMPLAYER)
                playlist_hist        = g_defaults.video_history;
                core_name            = "movieplayer";
                core_path            = "builtin";
@@ -2244,7 +4161,7 @@ static bool task_push_to_history_list_from_playlist_pre_load_static(
    switch (path_is_media_type(content_path))
    {
       case RARCH_CONTENT_MOVIE:
-#ifdef HAVE_FFMPEG
+#if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined(HAVE_WEBMPLAYER)
          playlist_hist       = g_defaults.video_history;
          core_name           = "movieplayer";
          core_path           = "builtin";
@@ -2344,7 +4261,8 @@ static bool command_event_cmd_exec(
       content_state_t *p_content,
       const char *data,
       content_information_ctx_t *content_ctx,
-      bool launched_from_cli
+      bool launched_from_cli,
+      unsigned after
       )
 {
    if (path_get(RARCH_PATH_CONTENT) != data)
@@ -2364,12 +4282,30 @@ static bool command_event_cmd_exec(
       content_info.environ_get = menu_content_environment_get;
 
       /* Loads content into currently selected core. */
-      if (!content_load(&content_info, p_content))
+      if (!content_load(&content_info, p_content,
+              CONTENT_LOAD_AFTER_HISTORY
+            | CONTENT_LOAD_AFTER_HISTORY_MENU
+            | (launched_from_cli ? CONTENT_LOAD_AFTER_HISTORY_CLI : 0)
+            | after,
+            true))
          return false;
-      task_push_to_history_list(p_content, true, launched_from_cli, false);
    }
 #else
-   frontend_driver_set_fork(FRONTEND_FORK_CORE_WITH_ARGS);
+   /* Static build: the only way to run a different core is to
+    * fork/exec its executable. On platforms without fork support
+    * (GameCube, ...) report failure so the caller keeps the menu
+    * alive instead of shutting down as if a new instance had been
+    * started; the old behaviour was a silent exit/reboot. */
+   if (!frontend_driver_set_fork(FRONTEND_FORK_CORE_WITH_ARGS))
+   {
+      const char *_msg = msg_hash_to_str(MSG_FAILED_TO_LOAD_CONTENT);
+      RARCH_ERR("[Content] Core \"%s\" is not the running core and "
+            "this platform cannot switch cores at runtime.\n",
+            path_get(RARCH_PATH_CORE));
+      runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+      return false;
+   }
 #endif
 
    return true;
@@ -2385,7 +4321,7 @@ bool task_push_start_dummy_core(content_ctx_info_t *content_info)
    runloop_state_t *runloop_st             = runloop_state_get_ptr();
    rarch_system_info_t *sys_info           = &runloop_st->system;
 
-   if (!content_info)
+   if (!content_info || content_load_in_flight())
       return false;
 
    content_information_ctx_init(&content_ctx, settings, runloop_st, false);
@@ -2400,12 +4336,10 @@ bool task_push_start_dummy_core(content_ctx_info_t *content_info)
     * load the actual content. Can differ per mode. */
    sys_info->load_no_content = false;
    retroarch_ctl(RARCH_CTL_STATE_FREE, NULL);
-   task_queue_deinit();
-   retroarch_init_task_queue();
 
    /* Loads content into currently selected core. */
-   if ((ret = content_load(content_info, p_content)))
-      task_push_to_history_list(p_content, false, false, false);
+   ret = content_load(content_info, p_content,
+         CONTENT_LOAD_AFTER_HISTORY, true);
 
    content_information_ctx_free(&content_ctx);
 
@@ -2431,6 +4365,9 @@ bool task_push_load_content_from_playlist_from_menu(
    bool force_core_reload                     = settings->bools.always_reload_core_on_run_content;
 #endif
 
+   if (content_load_in_flight())
+      return false;
+   content_load_prev_save();
    content_information_ctx_init(&content_ctx, settings, runloop_st, false);
 
    if (label)
@@ -2445,7 +4382,7 @@ bool task_push_load_content_from_playlist_from_menu(
    /* Check whether specified core is already loaded
     * > If so, content can be launched directly with
     *   the currently loaded core */
-   if (!force_core_reload &&
+   if ((!force_core_reload || !frontend_driver_has_fork()) &&
        retroarch_ctl(RARCH_CTL_IS_CORE_LOADED, (void*)core_path))
    {
       if (!content_info->environ_get)
@@ -2457,8 +4394,10 @@ bool task_push_load_content_from_playlist_from_menu(
          path_set(RARCH_PATH_CONTENT, fullpath);
 
       /* Load content and update content history */
-      if ((ret = content_load(content_info, p_content)))
-         task_push_to_history_list(p_content, true, false, false);
+      ret = content_load(content_info, p_content,
+              CONTENT_LOAD_AFTER_HISTORY
+            | CONTENT_LOAD_AFTER_HISTORY_MENU
+            | CONTENT_LOAD_AFTER_MENU_ON_FAIL, true);
 
       goto end;
    }
@@ -2485,7 +4424,8 @@ bool task_push_load_content_from_playlist_from_menu(
     * > On targets that do not support dynamic core loading,
     *   command_event_cmd_exec() will fork a new instance */
    if ((ret = command_event_cmd_exec(p_content,
-         fullpath, &content_ctx, false)))
+         fullpath, &content_ctx, false,
+         CONTENT_LOAD_AFTER_MENU_ON_FAIL)))
    {
 #ifndef HAVE_DYNAMIC
       /* No dynamic core loading support: if we reach
@@ -2517,9 +4457,12 @@ bool task_push_start_current_core(content_ctx_info_t *content_info)
    settings_t *settings               = config_get_ptr();
    runloop_state_t *runloop_st        = runloop_state_get_ptr();
 
-   if (!content_info)
+   if (!content_info || content_load_in_flight())
       return false;
 
+#ifdef HAVE_MENU
+   content_load_prev_save();
+#endif
    content_information_ctx_init(&content_ctx, settings, runloop_st, false);
 
    if (!content_info->environ_get)
@@ -2532,29 +4475,21 @@ bool task_push_start_current_core(content_ctx_info_t *content_info)
     * load the actual content. Can differ per mode. */
    runloop_set_current_core_type(CORE_TYPE_PLAIN, true);
 
-   /* Loads content into currently selected core.
-    * Note that 'content_load()' can fail and yet still
-    * return 'true'... In this case, the dummy core
-    * will be loaded; the 'start core' operation can
-    * therefore only be considered successful if the
-    * dummy core is not running following 'content_load()' */
-   if (   !(ret = content_load(content_info, p_content))
-       || !(ret = (runloop_st->current_core_type != CORE_TYPE_DUMMY)))
+   /* Loads content into currently selected core.  A load that falls
+    * back to the dummy core did not start this one: the menu comes
+    * back instead of the history entry and the Quick Menu. */
+   if (!(ret = content_load(content_info, p_content,
+           CONTENT_LOAD_AFTER_HISTORY
+         | CONTENT_LOAD_AFTER_HISTORY_MENU
+         | CONTENT_LOAD_AFTER_QUICK_MENU
+         | CONTENT_LOAD_AFTER_MENU_ON_FAIL
+         | CONTENT_LOAD_AFTER_DUMMY_IS_FAIL, true)))
    {
 #ifdef HAVE_MENU
       retroarch_menu_running();
 #endif
-      goto end;
    }
 
-   task_push_to_history_list(p_content, true, false, false);
-
-#ifdef HAVE_MENU
-   /* Push Quick Menu onto menu stack */
-   menu_driver_ctl(RARCH_MENU_CTL_SET_PENDING_QUICK_MENU, NULL);
-#endif
-
-end:
    content_information_ctx_free(&content_ctx);
 
    return ret;
@@ -2568,6 +4503,13 @@ bool task_push_load_new_core(
       retro_task_callback_t cb,
       void *user_data)
 {
+   bool ret;
+#if defined(HAVE_MENU) && defined(HAVE_CORE_LOAD_CHECK)
+   bool saved = !task_content_load_pending();
+   if (saved)
+      content_load_prev_save();
+#endif
+
    /* Set core path */
    path_set(RARCH_PATH_CORE, core_path);
 
@@ -2576,7 +4518,7 @@ bool task_push_load_new_core(
       path_set(RARCH_PATH_CORE_LAST, core_path);
 
    /* Load core */
-   command_event(CMD_EVENT_LOAD_CORE, NULL);
+   ret = command_event(CMD_EVENT_LOAD_CORE, NULL);
 
 #ifndef HAVE_DYNAMIC
    /* Fork core? */
@@ -2588,7 +4530,13 @@ bool task_push_load_new_core(
     * load the actual content. Can differ per mode. */
    runloop_set_current_core_type(type, true);
 
-   return true;
+#if defined(HAVE_MENU) && defined(HAVE_CORE_LOAD_CHECK)
+   /* Refused: the caller may park it, for a Cancel to put this back */
+   if (saved && !core_load_check_refused(core_path))
+      content_load_prev.valid = false;
+#endif
+
+   return ret;
 }
 
 #ifdef HAVE_MENU
@@ -2606,9 +4554,10 @@ bool task_push_load_contentless_core_from_menu(
    bool flush_menu                       = true;
    const char *menu_label                = NULL;
 
-   if (!core_path || !*core_path)
+   if (!core_path || !*core_path || content_load_in_flight())
       return false;
 
+   content_load_prev_save();
    content_information_ctx_init(&content_ctx, settings, runloop_st, false);
 
    /* Set core path */
@@ -2624,18 +4573,21 @@ bool task_push_load_contentless_core_from_menu(
    command_event(CMD_EVENT_LOAD_CORE, NULL);
    runloop_set_current_core_type(CORE_TYPE_PLAIN, true);
 
-   /* Loads content into currently selected core.
-    * Note that 'content_load()' can fail and yet still
-    * return 'true'... In this case, the dummy core
-    * will be loaded; the 'start core' operation can
-    * therefore only be considered successful if the
-    * dummy core is not running following 'content_load()' */
-   if (   !(ret = content_load(&content_info, p_content))
-       || !(ret = (runloop_st->current_core_type != CORE_TYPE_DUMMY)))
-   {
+   menu_entries_get_last_stack(NULL, &menu_label, NULL, NULL, NULL);
+
+   if (   string_is_equal(menu_label, MENU_ENUM_LABEL_CONTENTLESS_CORES_TAB_STR)
+       || string_is_equal(menu_label, MENU_ENUM_LABEL_DEFERRED_CONTENTLESS_CORES_LIST_STR))
+      flush_menu = false;
+
+   /* Loads content into currently selected core.  A load that falls
+    * back to the dummy core did not start this one: the menu comes
+    * back instead of the Quick Menu. */
+   if (!(ret = content_load(&content_info, p_content,
+           CONTENT_LOAD_AFTER_QUICK_MENU
+         | (flush_menu ? 0 : CONTENT_LOAD_AFTER_QUICK_MENU_KEEP)
+         | CONTENT_LOAD_AFTER_MENU_ON_FAIL
+         | CONTENT_LOAD_AFTER_DUMMY_IS_FAIL, true)))
       retroarch_menu_running();
-      goto end;
-   }
 #else
    /* TODO/FIXME: Static builds do not support running
     * a core directly from the 'command line' without
@@ -2646,11 +4598,14 @@ bool task_push_load_contentless_core_from_menu(
     * run automatically on launch. We will leave this
     * non-functional code here as a place-marker for
     * future devs who may wish to implement this... */
-   command_event_cmd_exec(p_content,
+   if (!(ret = command_event_cmd_exec(p_content,
          path_get(RARCH_PATH_CONTENT), &content_ctx,
-         false);
+         false, 0)))
+   {
+      retroarch_menu_running();
+      goto end;
+   }
    command_event(CMD_EVENT_QUIT, NULL);
-#endif
 
    menu_entries_get_last_stack(NULL, &menu_label, NULL, NULL, NULL);
 
@@ -2661,7 +4616,6 @@ bool task_push_load_contentless_core_from_menu(
    /* Push Quick Menu onto menu stack */
    menu_driver_ctl(RARCH_MENU_CTL_SET_PENDING_QUICK_MENU, &flush_menu);
 
-#ifdef HAVE_DYNAMIC
 end:
 #endif
    content_information_ctx_free(&content_ctx);
@@ -2681,24 +4635,7 @@ struct content_deferred_menu_load
    bool showed_animation;        /* launch card already on screen */
 };
 
-/* The continuation parked by the prefetch's done callback, consumed
- * by task_content_deferred_load_check() from the runloop.  One
- * deferral at a time (the CONTENT_ST_FLAG_DEFERRED_LOAD_PENDING
- * gate), so a single pointer is the whole queue. */
-static struct content_deferred_menu_load *deferred_menu_load_ready = NULL;
-
-/* Fires when the prefetch task completes.  The remainder of the
- * load cannot run here: content_load() reaches
- * retroarch_init_task_queue(), which tears down and recreates the
- * task queue - fatal from inside the queue's own dispatch (and,
- * under the threaded queue, this may not be the main thread).  So
- * the continuation is parked, and runloop_iterate() performs it at
- * the top of the next frame - the same call depth the synchronous
- * path ran it from. */
-static void task_content_deferred_menu_load_done(void *ud, bool all_ok)
-{
-   deferred_menu_load_ready = (struct content_deferred_menu_load*)ud;
-}
+static void task_content_deferred_menu_load_done(void *ud, bool all_ok);
 
 /* Drop whatever the load did not consume. */
 static void content_file_prefetch_free(content_state_t *p_content)
@@ -2716,22 +4653,19 @@ static void content_file_prefetch_free(content_state_t *p_content)
 }
 
 
-/* Called once per frame from runloop_iterate(): performs the
- * remainder of task_push_load_content_with_new_core_from_menu for a
- * completed prefetch, byte-for-byte the sequence the synchronous
- * path runs - content_load, history, quick menu.  A prefetch that
+/* Fires when the prefetch task completes - on the main thread, from
+ * the queue's retire - and starts the remainder of
+ * task_push_load_content_with_new_core_from_menu: the load, then
+ * history and the Quick Menu once it is through.  A prefetch that
  * skipped files changed nothing; the load's ordinary reads cover
  * whatever is not in the cache. */
-void task_content_deferred_load_check(void)
+static void task_content_deferred_menu_load_done(void *ud, bool all_ok)
 {
-   struct content_deferred_menu_load *d = deferred_menu_load_ready;
-   content_state_t *p_content;
+   struct content_deferred_menu_load *d = (struct content_deferred_menu_load*)ud;
+   content_state_t *p_content           = content_state_get_ptr();
+   (void)all_ok;
 
-   if (!d)
-      return;
-   deferred_menu_load_ready  = NULL;
-   p_content                 = content_state_get_ptr();
-   p_content->flags         &= ~CONTENT_ST_FLAG_DEFERRED_LOAD_PENDING;
+   p_content->flags &= ~CONTENT_ST_FLAG_DEFERRED_LOAD_PENDING;
 
    /* A competing load may have replaced the world this continuation
     * was parked for; the stamps say which one it belongs to.  On a
@@ -2749,18 +4683,18 @@ void task_content_deferred_load_check(void)
       return;
    }
 
-   if (!content_load(&d->info, p_content))
+#if defined(HAVE_GFX_WIDGETS)
+   content_load_animation_showing = d->showed_animation;
+#endif
+   if (!content_load(&d->info, p_content,
+           CONTENT_LOAD_AFTER_HISTORY
+         | CONTENT_LOAD_AFTER_HISTORY_MENU
+         | (d->type != CORE_TYPE_DUMMY ? CONTENT_LOAD_AFTER_QUICK_MENU : 0)
+         | CONTENT_LOAD_AFTER_MENU_ON_FAIL, true))
    {
       content_file_prefetch_free(p_content);
       retroarch_menu_running();
    }
-   else
-   {
-      task_push_to_history_list(p_content, true, false, false);
-      if (d->type != CORE_TYPE_DUMMY)
-         menu_driver_ctl(RARCH_MENU_CTL_SET_PENDING_QUICK_MENU, NULL);
-   }
-   content_file_prefetch_free(p_content);   /* leftovers, if any */
    free(d->core_path);
    free(d->fullpath);
    free(d);
@@ -2823,16 +4757,17 @@ static bool task_content_defer_menu_load(content_state_t *p_content,
     * reached only for a file the load reads into memory.  A
     * need_fullpath core is handed the path instead, so a prefetch
     * would fill an allocation nothing takes.  Mirror the load's own
-    * BLCK_NEED_FULLPATH decision from the live system info and the
-    * per-extension override - both current here, LOAD_CORE has run.
-    * (The caller's content_ctx is built before LOAD_CORE and without
-    * sys info; it cannot answer this.) */
+    * BLCK_NEED_FULLPATH decision for the core being loaded: its
+    * need_fullpath and its own per-extension overrides, as it
+    * declared them when LOAD_CORE asked it.  The override list held
+    * here is still the running core's.  (The caller's content_ctx is
+    * built before LOAD_CORE and without sys info; it cannot answer
+    * this.) */
    {
-      const content_file_override_t *override = NULL;
       bool need_fullpath = runloop_st->system.info.need_fullpath;
-      if (content_file_override_get_ext(p_content,
-            path_get_extension(fullpath), &override))
-         need_fullpath = override->need_fullpath;
+      if (!runloop_core_probe_need_fullpath(path_get(RARCH_PATH_CORE),
+               path_get_extension(fullpath), &need_fullpath))
+         return false;             /* its overrides are not known   */
       if (need_fullpath)
          return false;             /* the load hands the core a path */
    }
@@ -2857,9 +4792,9 @@ static bool task_content_defer_menu_load(content_state_t *p_content,
       free(d);
       return false;
    }
-   /* Stamp the world this continuation belongs to: in-flight tasks
-    * survive a competing load's queue reinit, so the continuation
-    * can fire after the user has loaded something else. */
+   /* Stamp the world this continuation belongs to: a competing load
+    * leaves the prefetch in flight, so the continuation can fire
+    * after the user has loaded something else. */
    if (!(d->core_path = strdup(path_get(RARCH_PATH_CORE))))
    {
       free(d->fullpath);
@@ -2878,7 +4813,7 @@ static bool task_content_defer_menu_load(content_state_t *p_content,
     * off, nothing is shown and no progress is reported.
     *
     * Widgets persist across the driver reinit the load performs
-    * (DISPGFX_WIDGET_FLAG_PERSISTING), so the card started here
+    * (dispgfx_widget_t.persisting), so the card started here
     * survives into the loaded core. */
    {
       settings_t *settings = config_get_ptr();
@@ -2931,13 +4866,18 @@ bool task_push_load_content_with_new_core_from_menu(
    /* Check whether specified core is already loaded
     * > If so, we can skip loading the core and
     *   just load the content directly */
-   if (   !force_core_reload
+   /* Forced reload needs fork support; without it the running
+    * core is all there is, so load in-process when it matches. */
+   if (   (!force_core_reload || !frontend_driver_has_fork())
        && (type == CORE_TYPE_PLAIN)
        && retroarch_ctl(RARCH_CTL_IS_CORE_LOADED, (void*)core_path))
       return task_push_load_content_with_core(fullpath, content_info,
             type, cb, user_data);
 #endif
 
+   if (content_load_in_flight())
+      return false;
+   content_load_prev_save();
    content_information_ctx_init(&content_ctx, settings, runloop_st, false);
 
    runloop_st->name.label[0]               = '\0';
@@ -2957,10 +4897,9 @@ bool task_push_load_content_with_new_core_from_menu(
     * slice per task tick, so the menu keeps running instead of
     * freezing for one long read.  The deferral is taken only in the
     * exact shape this menu path produces (no argv, plain core type,
-    * no deferral already in flight); anything else keeps the
-    * synchronous path below, and if the prefetch cannot even be
-    * pushed, so does everything.  The continuation performs the
-    * identical remainder of this function. */
+    * no deferral already in flight); anything else starts the load
+    * right away, and if the prefetch cannot even be pushed, so does
+    * everything.  The continuation starts the identical job. */
    if (task_content_defer_menu_load(p_content, runloop_st,
          fullpath, type, content_info))
    {
@@ -2969,25 +4908,26 @@ bool task_push_load_content_with_new_core_from_menu(
    }
 
    /* Loads content into currently selected core. */
-   if (!(ret = content_load(content_info, p_content)))
+   if (!(ret = content_load(content_info, p_content,
+           CONTENT_LOAD_AFTER_HISTORY
+         | CONTENT_LOAD_AFTER_HISTORY_MENU
+         | (type != CORE_TYPE_DUMMY ? CONTENT_LOAD_AFTER_QUICK_MENU : 0)
+         | CONTENT_LOAD_AFTER_MENU_ON_FAIL, true)))
+      retroarch_menu_running();
+#else
+   if (!(ret = command_event_cmd_exec(p_content,
+         path_get(RARCH_PATH_CONTENT), &content_ctx,
+         false, 0)))
    {
       retroarch_menu_running();
       goto end;
    }
-
-   task_push_to_history_list(p_content, true, false, false);
-#else
-   command_event_cmd_exec(p_content,
-         path_get(RARCH_PATH_CONTENT), &content_ctx,
-         false);
    command_event(CMD_EVENT_QUIT, NULL);
-#endif
 
    /* Push Quick Menu onto menu stack */
    if (type != CORE_TYPE_DUMMY)
       menu_driver_ctl(RARCH_MENU_CTL_SET_PENDING_QUICK_MENU, NULL);
 
-#ifdef HAVE_DYNAMIC
 end:
 #endif
    content_information_ctx_free(&content_ctx);
@@ -3000,7 +4940,8 @@ static bool task_load_content_internal(
       content_ctx_info_t *content_info,
       bool loading_from_menu,
       bool loading_from_cli,
-      bool loading_from_companion_ui)
+      bool loading_from_companion_ui,
+      unsigned after)
 {
    content_information_ctx_t content_ctx;
    content_state_t *p_content              = content_state_get_ptr();
@@ -3023,10 +4964,16 @@ static bool task_load_content_internal(
    }
 #endif
 
-   /* Loads content into currently selected core. */
-   if ((ret = content_load(content_info, p_content)))
-      task_push_to_history_list(p_content,
-            true, loading_from_cli, loading_from_companion_ui);
+   /* Loads content into currently selected core.  From the command
+    * line this is startup itself: no frame loop runs yet to advance
+    * a staged load, so it runs in one go. */
+   ret = content_load(content_info, p_content,
+           CONTENT_LOAD_AFTER_HISTORY
+         | CONTENT_LOAD_AFTER_HISTORY_MENU
+         | (loading_from_cli          ? CONTENT_LOAD_AFTER_HISTORY_CLI : 0)
+         | (loading_from_companion_ui ? CONTENT_LOAD_AFTER_HISTORY_UI  : 0)
+         | after,
+         !loading_from_cli);
 
    content_information_ctx_free(&content_ctx);
 
@@ -3038,23 +4985,35 @@ static bool task_load_content_internal_wrap(
       enum rarch_core_type type,
       bool load_from_companion_ui)
 {
-   /* Load content */
+   /* Load content; the Quick Menu once it is through. */
    if (task_load_content_internal(content_info, true, false,
-            load_from_companion_ui))
-   {
-#ifdef HAVE_MENU
-      /* Push Quick Menu onto menu stack */
-      if (type != CORE_TYPE_DUMMY)
-         menu_driver_ctl(RARCH_MENU_CTL_SET_PENDING_QUICK_MENU, NULL);
-#endif
+            load_from_companion_ui,
+              (type != CORE_TYPE_DUMMY ? CONTENT_LOAD_AFTER_QUICK_MENU : 0)
+            | CONTENT_LOAD_AFTER_MENU_ON_FAIL))
       return true;
-   }
 
 #ifdef HAVE_MENU
    retroarch_menu_running();
 #endif
    return false;
 }
+
+#ifdef HAVE_CORE_LOAD_CHECK
+/* The Security Warning is answered from the menu only: a load from
+ * outside would take its place and drop the core it asks about */
+bool task_content_warning_waits(const char *path)
+{
+   const char *msg;
+   if (!core_warning_pending(NULL, NULL))
+      return false;
+   RARCH_WARN("[Core] Not loading \"%s\": answer the Security Warning first.\n",
+         path);
+   msg = msg_hash_to_str(MSG_CORE_WARNING_ANSWER_FIRST);
+   runloop_msg_queue_push(msg, strlen(msg), 2, 360, false, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+   return true;
+}
+#endif
 
 bool task_push_load_content_with_new_core_from_companion_ui(
       const char *core_path,
@@ -3066,10 +5025,18 @@ bool task_push_load_content_with_new_core_from_companion_ui(
       retro_task_callback_t cb,
       void *user_data)
 {
-   global_t *global            = global_get_ptr();
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    content_state_t  *p_content = content_state_get_ptr();
 
+#ifdef HAVE_CORE_LOAD_CHECK
+   if (task_content_warning_waits(core_path))
+      return false;
+#endif
+   if (content_load_in_flight())
+      return false;
+#ifdef HAVE_MENU
+   content_load_prev_save();
+#endif
    p_content->companion_ui_db_name[0] = '\0';
    p_content->companion_ui_crc32[0]   = '\0';
 
@@ -3088,7 +5055,7 @@ bool task_push_load_content_with_new_core_from_companion_ui(
    command_event(CMD_EVENT_LOAD_CORE, NULL);
 #endif
 
-   global->flags &= ~GLOB_FLG_LAUNCHED_FROM_CLI;
+   retroarch_ctl(RARCH_CTL_UNSET_LAUNCHED_FROM_CLI, NULL);
 
    if (label)
       strlcpy(runloop_st->name.label, label, sizeof(runloop_st->name.label));
@@ -3106,7 +5073,7 @@ bool task_push_load_content_from_cli(
       retro_task_callback_t cb,
       void *user_data)
 {
-   return task_load_content_internal(content_info, true, true, false);
+   return task_load_content_internal(content_info, true, true, false, 0);
 }
 
 bool task_push_start_builtin_core(
@@ -3115,6 +5082,12 @@ bool task_push_start_builtin_core(
       retro_task_callback_t cb,
       void *user_data)
 {
+   if (content_load_in_flight())
+      return false;
+
+   /* Over the type a Load Core latched, whatever became of that core */
+   runloop_state_get_ptr()->flags &= ~RUNLOOP_FLAG_HAS_SET_CORE;
+
    /* Clear content path */
    path_clear(RARCH_PATH_CONTENT);
 
@@ -3133,6 +5106,11 @@ bool task_push_load_content_with_core(
       retro_task_callback_t cb,
       void *user_data)
 {
+   if (content_load_in_flight())
+      return false;
+#ifdef HAVE_MENU
+   content_load_prev_save();
+#endif
    path_set(RARCH_PATH_CONTENT, fullpath);
    return task_load_content_internal_wrap(content_info, type, false);
 }
@@ -3146,6 +5124,16 @@ bool task_push_load_content_with_current_core_from_companion_ui(
 {
    content_state_t  *p_content = content_state_get_ptr();
 
+#ifdef HAVE_CORE_LOAD_CHECK
+   if (task_content_warning_waits(
+            fullpath ? fullpath : path_get(RARCH_PATH_CORE)))
+      return false;
+#endif
+   if (content_load_in_flight())
+      return false;
+#ifdef HAVE_MENU
+   content_load_prev_save();
+#endif
    /* TODO/FIXME: Enable setting of these values
     * via function arguments */
    p_content->companion_ui_db_name[0] = '\0';
@@ -3171,6 +5159,11 @@ bool task_push_load_subsystem_with_core(
    content_state_t  *p_content = content_state_get_ptr();
    runloop_state_t *runloop_st = runloop_state_get_ptr();
 
+   if (content_load_in_flight())
+      return false;
+#ifdef HAVE_MENU
+   content_load_prev_save();
+#endif
    /* The content label is global state that survives until
     * the next content load overwrites it, and it is what
     * task_push_to_history_list() writes into the history

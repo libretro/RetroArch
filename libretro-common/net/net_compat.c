@@ -20,6 +20,8 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+#include <retro_posix_source.h>
+
 #include <stdlib.h>
 #include <stdio.h>
 
@@ -28,6 +30,10 @@
 #include <retro_timers.h>
 
 #include <net/net_compat.h>
+
+#ifdef GEKKO_NATIVE
+#include <gekko/net.h>
+#endif
 
 #if defined(_WIN32) && !defined(_XBOX)
 #if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0600
@@ -211,7 +217,7 @@ done:
    return ret;
 }
 
-#elif defined(GEKKO)
+#elif defined(GEKKO) && !defined(GEKKO_NATIVE) && !defined(NET_HAVE_SYS_INET_NTOP)
 const char *inet_ntop(int af, const void *src, char *dst, socklen_t size)
 {
    const char *addr_str = inet_ntoa(*(struct in_addr*)src);
@@ -405,6 +411,7 @@ bool addr_6to4(struct sockaddr_storage *addr)
          /* Is the address provided an IPv4? */
          if (!memcmp(&addr6->sin6_addr, prefix, sizeof(prefix)))
             break;
+         /* fall through */
       default:
          /* We don't know how to handle this. */
          return false;
@@ -550,6 +557,9 @@ failure:
    }
 
    return true;
+#elif defined(GEKKO_NATIVE)
+   /* Waits for an address as long as libogc's if_config did. */
+   return gk_net_init(10000) == 0;
 #elif defined(GEKKO)
    static bool initialized = false;
 

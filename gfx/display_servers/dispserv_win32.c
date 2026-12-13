@@ -35,6 +35,10 @@
  * via GetProcAddress when HAVE_DYLIB is set. Provide a fallback so
  * the code compiles on those toolchains; on a modern SDK this is a
  * no-op since the symbol is already defined in wingdi.h. */
+#ifndef QDC_ONLY_ACTIVE_PATHS
+#define QDC_ONLY_ACTIVE_PATHS 0x00000002
+#endif
+#define DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE_CUSTOM 1
 #ifndef QDC_DATABASE_CURRENT
 #define QDC_DATABASE_CURRENT 0x00000004
 #endif
@@ -44,6 +48,18 @@
 #include <initguid.h>
 #include <windows.h>
 #include <ntverp.h>
+
+/* objbase.h declares this as an enumerator where it has it at all;
+ * the oldest SDKs this builds against do not, so it is defined only
+ * after that header has been seen. */
+#ifndef COINIT_DISABLE_OLE1DDE
+#define COINIT_DISABLE_OLE1DDE 0x4
+#endif
+
+/* not in the Windows SDK MSVC 2005 ships */
+#ifndef DM_INTERLACED
+#define DM_INTERLACED 0x00000002
+#endif
 
 #ifndef COBJMACROS
 #define COBJMACROS
@@ -56,8 +72,12 @@
 #endif
 
 #include <compat/strl.h>
+#ifdef HAVE_VIDEO_WINDOWS
+#include <encodings/utf.h>
+#endif
 
 #include "../video_display_server.h"
+#include "../gfx_media_display.h"
 #include "../common/win32_common.h"
 #ifdef HAVE_MODELINE
 #include "win32_modeline.h"
@@ -112,20 +132,32 @@ typedef struct
 } win32_modeline_t;
 #endif
 
+typedef struct win32_display_mode
+{
+   struct win32_display_mode *next;
+   DEVMODE original;
+   DEVMODE applied;
+   TCHAR device[CCHDEVICENAME];
+} win32_display_mode_t;
+
 typedef struct
 {
 #ifdef HAS_TASKBAR_EXT
    ITaskbarList3 *taskbar_list;
+   /* This server's own reference on the apartment the taskbar
+    * interface lives in, so the interface outlives whatever else
+    * initialised COM (see the init below). */
+   bool com_inited;
 #endif
 #ifdef HAVE_MODELINE
    win32_modeline_t ml;
 #endif
+   win32_display_mode_t *modes;
    int crt_center;
-   unsigned orig_width;
-   unsigned orig_height;
-   unsigned orig_refresh;
    uint8_t flags;
 } dispserv_win32_t;
+
+static void win32_display_server_restore_modes(dispserv_win32_t *serv);
 
 #ifdef HAVE_MODELINE
 static void win32_display_server_modeline_close(void *data);
@@ -245,6 +277,49 @@ typedef struct DISPLAYCONFIG_PATH_INFO_CUSTOM
 typedef LONG (WINAPI *QUERYDISPLAYCONFIG)(UINT32, UINT32*, DISPLAYCONFIG_PATH_INFO_CUSTOM*, UINT32*, DISPLAYCONFIG_MODE_INFO_CUSTOM*, UINT32*);
 typedef LONG (WINAPI *GETDISPLAYCONFIGBUFFERSIZES)(UINT32, UINT32*, UINT32*);
 
+#ifdef HAVE_VIDEO_WINDOWS
+/* For DisplayConfigGetDeviceInfo, at the sizes Windows checks */
+typedef struct DISPLAYCONFIG_DEVICE_INFO_HEADER_CUSTOM
+{
+   UINT32 type;
+   UINT32 size;
+   LUID adapterId;
+   UINT32 id;
+} DISPLAYCONFIG_DEVICE_INFO_HEADER_CUSTOM;
+
+typedef struct DISPLAYCONFIG_SOURCE_DEVICE_NAME_CUSTOM
+{
+   DISPLAYCONFIG_DEVICE_INFO_HEADER_CUSTOM header;
+   WCHAR viewGdiDeviceName[32];
+} DISPLAYCONFIG_SOURCE_DEVICE_NAME_CUSTOM;
+
+typedef struct DISPLAYCONFIG_TARGET_DEVICE_NAME_CUSTOM
+{
+   DISPLAYCONFIG_DEVICE_INFO_HEADER_CUSTOM header;
+   UINT32 flags;
+   UINT32 outputTechnology;
+   UINT16 edidManufactureId;
+   UINT16 edidProductCodeId;
+   UINT32 connectorInstance;
+   WCHAR monitorFriendlyDeviceName[64];
+   WCHAR monitorDevicePath[128];
+} DISPLAYCONFIG_TARGET_DEVICE_NAME_CUSTOM;
+
+typedef struct DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_CUSTOM
+{
+   DISPLAYCONFIG_DEVICE_INFO_HEADER_CUSTOM header;
+   UINT32 value;
+   UINT32 colorEncoding;
+   UINT32 bitsPerColorChannel;
+} DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_CUSTOM;
+
+#define DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME_CUSTOM 1
+#define DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME_CUSTOM 2
+#define DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_CUSTOM 9
+
+typedef LONG (WINAPI *DISPLAYCONFIGGETDEVICEINFO)(DISPLAYCONFIG_DEVICE_INFO_HEADER_CUSTOM*);
+#endif
+
 static void *win32_display_server_init(void)
 {
    dispserv_win32_t *dispserv = (dispserv_win32_t*)calloc(1, sizeof(*dispserv));
@@ -253,6 +328,18 @@ static void *win32_display_server_init(void)
       return NULL;
 
 #ifdef HAS_TASKBAR_EXT
+   /* A COM interface may only be released while the apartment it was
+    * created in is still initialised, and the frontend's own
+    * CoInitialize is undone before the drivers are torn down: the
+    * taskbar interface was then released through a vtable in a module
+    * that had already unloaded, which is a segfault on the way out
+    * (call *0x10(%rax) - Release - with rax in a gone module). This
+    * reference of our own keeps the apartment alive for exactly as
+    * long as the interface, and is given back after the release
+    * below. CoInitializeEx returns S_FALSE when the apartment is
+    * already initialised, which still takes a reference. */
+   dispserv->com_inited = SUCCEEDED(CoInitializeEx(NULL,
+            COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE));
 #ifdef __cplusplus
    /* When compiling in C++ mode, GUIDs
       are references instead of pointers */
@@ -290,21 +377,18 @@ static void win32_display_server_destroy(void *data)
    win32_display_server_modeline_close(dispserv);
 #endif
 
-   if (   dispserv->orig_width   > 0
-       && dispserv->orig_height  > 0
-       && dispserv->orig_refresh > 0)
-      video_display_server_set_resolution(
-            dispserv->orig_width,
-            dispserv->orig_height,
-            dispserv->orig_refresh,
-            (float)dispserv->orig_refresh,
-            dispserv->crt_center, 0, 0, 0);
+   win32_display_server_restore_modes(dispserv);
 
 #ifdef HAS_TASKBAR_EXT
    if (dispserv->taskbar_list)
    {
       ITaskbarList3_Release(dispserv->taskbar_list);
       dispserv->taskbar_list = NULL;
+   }
+   if (dispserv->com_inited)
+   {
+      CoUninitialize();
+      dispserv->com_inited = false;
    }
 #endif
 
@@ -315,19 +399,10 @@ static bool win32_display_server_set_window_opacity(
       void *data, unsigned opacity)
 {
 #ifdef HAVE_WINDOW_TRANSP
-   HWND hwnd      = win32_get_window();
-   LONG_PTR style = GetWindowLongPtr(hwnd, GWL_EXSTYLE);
-
-   /* Set window transparency on Windows 2000 and above */
-   if (opacity < 100)
-   {
-      SetWindowLongPtr(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED);
-      return SetLayeredWindowAttributes(hwnd, 0, (255 * opacity) / 100,
-            LWA_ALPHA);
-   }
-
-   SetWindowLongPtr(hwnd, GWL_EXSTYLE, style & ~WS_EX_LAYERED);
-   return true;
+   settings_t *settings = config_get_ptr();
+   return win32_window_set_opacity(win32_get_window(), opacity,
+         settings->bools.video_fullscreen,
+         settings->bools.video_windowed_vrr_workaround);
 #else
    return false;
 #endif
@@ -391,37 +466,107 @@ static bool win32_display_server_set_window_decorations(void *data, bool on)
    return true;
 }
 
-static bool win32_get_video_output(DEVMODE *dm, int mode)
+static bool win32_get_named_video_output(DEVMODE *dm, int mode,
+      const TCHAR *device)
+{
+   memset(dm, 0, sizeof(DEVMODE));
+   dm->dmSize = sizeof(DEVMODE);
+   if (!device || !*device)
+      return false;
+#if defined(_WIN32_WINNT) && _WIN32_WINNT >= 0x0500 /* Windows 2K and up */
+   return EnumDisplaySettingsEx(device,
+         (mode == -1) ? ENUM_CURRENT_SETTINGS : (DWORD)mode,
+         dm, EDS_ROTATEDMODE) != 0;
+#else
+   return EnumDisplaySettings(device,
+         (mode == -1) ? ENUM_CURRENT_SETTINGS : (DWORD)mode, dm) != 0;
+#endif
+}
+
+static bool win32_display_mode_matches(const DEVMODE *a, const DEVMODE *b)
+{
+   if (a->dmPelsWidth != b->dmPelsWidth || a->dmPelsHeight != b->dmPelsHeight
+         || a->dmBitsPerPel != b->dmBitsPerPel
+         || a->dmDisplayFrequency != b->dmDisplayFrequency
+         || a->dmDisplayFlags != b->dmDisplayFlags)
+      return false;
+#if _WIN32_WINNT >= 0x0500
+   if (a->dmDisplayOrientation != b->dmDisplayOrientation
+         || a->dmDisplayFixedOutput != b->dmDisplayFixedOutput
+         || a->dmPosition.x != b->dmPosition.x
+         || a->dmPosition.y != b->dmPosition.y)
+      return false;
+#endif
+   return true;
+}
+
+static void win32_display_mode_restore(win32_display_mode_t *mode)
+{
+   DEVMODE current;
+   if (win32_get_named_video_output(&current, -1, mode->device)
+         && win32_display_mode_matches(&current, &mode->applied)
+         && win32_change_display_settings((const char *)mode->device,
+            &mode->original, CDS_TEST) == DISP_CHANGE_SUCCESSFUL)
+      win32_change_display_settings((const char *)mode->device,
+            &mode->original, 0);
+}
+
+static void win32_display_server_restore_modes(dispserv_win32_t *serv)
+{
+   win32_display_mode_t *mode = serv->modes;
+   serv->modes = NULL;
+   while (mode)
+   {
+      win32_display_mode_t *next = mode->next;
+      /* Restore only the named output and only while our applied mode
+       * remains current. A user or compositor change ends our ownership. */
+      win32_display_mode_restore(mode);
+      free(mode);
+      mode = next;
+   }
+}
+
+static bool win32_get_video_output_info(DEVMODE *dm, int mode,
+      char *name, size_t len)
 {
    MONITORINFOEX current_mon;
    HMONITOR hm_to_use = NULL;
    unsigned mon_id    = 0;
+   bool found;
 
-   memset(dm, 0, sizeof(DEVMODE));
-   dm->dmSize = sizeof(DEVMODE);
-
+   memset(&current_mon, 0, sizeof(current_mon));
    win32_monitor_info(&current_mon, &hm_to_use, &mon_id);
-
-#if defined(_WIN32_WINNT) && _WIN32_WINNT >= 0x0500 /* Windows 2K and up*/
-   return EnumDisplaySettingsEx(
-         current_mon.szDevice,
-         (mode == -1) ? ENUM_CURRENT_SETTINGS : (DWORD)mode,
-         dm, EDS_ROTATEDMODE) != 0;
+   found = win32_get_named_video_output(dm, mode, current_mon.szDevice);
+   if (found && name && len)
+   {
+#ifdef UNICODE
+      char utf8[sizeof(current_mon.szDevice) * 3];
+      if (!WideCharToMultiByte(CP_UTF8, 0, current_mon.szDevice, -1,
+               utf8, sizeof(utf8), NULL, NULL))
+         name[0] = '\0';
+      else
+         strlcpy(name, utf8, len);
 #else
-   return EnumDisplaySettings(
-         current_mon.szDevice,
-         (mode == -1) ? ENUM_CURRENT_SETTINGS : (DWORD)mode,
-         dm) != 0;
+      strlcpy(name, current_mon.szDevice, len);
 #endif
+   }
+   return found;
+}
+
+static bool win32_get_video_output(DEVMODE *dm, int mode)
+{
+   return win32_get_video_output_info(dm, mode, NULL, 0);
 }
 
 static bool win32_display_server_set_resolution(void *data,
-      unsigned width, unsigned height, int int_hz, float hz, int center, int monitor_index, int xoffset, int padjust)
+      unsigned dims, int int_hz, float hz, int center, int monitor_index, int xoffset, int padjust)
 {
    MONITORINFOEX current_mon;
    HMONITOR hm_to_use         = NULL;
    unsigned mon_id            = 0;
    DEVMODE dm                 = {0};
+   DEVMODE original;
+   win32_display_mode_t *saved = NULL;
    LONG res                   = 0;
    unsigned i                 = 0;
    unsigned curr_bpp          = 0;
@@ -433,23 +578,24 @@ static bool win32_display_server_set_resolution(void *data,
    if (!serv)
       return false;
 
-   win32_get_video_output(&dm, -1);
+   memset(&current_mon, 0, sizeof(current_mon));
+   win32_monitor_info(&current_mon, &hm_to_use, &mon_id);
+   if (!win32_get_named_video_output(&dm, -1, current_mon.szDevice))
+      return false;
 
-   if (serv->orig_width == 0)
-      serv->orig_width   = GetSystemMetrics(SM_CXSCREEN);
-   if (serv->orig_height == 0)
-      serv->orig_height  = GetSystemMetrics(SM_CYSCREEN);
-   if (serv->orig_refresh == 0)
-      serv->orig_refresh = video_driver_get_refresh_rate();
+   original = dm;
+   for (saved = serv->modes; saved; saved = saved->next)
+      if (!memcmp(saved->device, current_mon.szDevice, sizeof(saved->device)))
+         break;
 
    /* Used to stop super resolution bug */
-   if (width == dm.dmPelsWidth)
-      width = 0;
+   if (VIDEO_SCALE_W(dims) == dm.dmPelsWidth)
+      VIDEO_SCALE_PUT_W(dims, 0);
 
-   if (width == 0)
-      width = dm.dmPelsWidth;
-   if (height == 0)
-      height = dm.dmPelsHeight;
+   if (VIDEO_SCALE_W(dims) == 0)
+      VIDEO_SCALE_PUT_W(dims, dm.dmPelsWidth);
+   if (VIDEO_SCALE_H(dims) == 0)
+      VIDEO_SCALE_PUT_H(dims, dm.dmPelsHeight);
    if (curr_bpp == 0)
       curr_bpp = dm.dmBitsPerPel;
    if (int_hz == 0)
@@ -459,11 +605,11 @@ static bool win32_display_server_set_resolution(void *data,
       curr_orientation = dm.dmDisplayOrientation;
 #endif
 
-   for (i = 0; win32_get_video_output(&dm, i); i++)
+   for (i = 0; win32_get_named_video_output(&dm, i, current_mon.szDevice); i++)
    {
-      if (dm.dmPelsWidth        != width)
+      if (dm.dmPelsWidth        != VIDEO_SCALE_W(dims))
          continue;
-      if (dm.dmPelsHeight       != height)
+      if (dm.dmPelsHeight       != VIDEO_SCALE_H(dims))
          continue;
       if (dm.dmBitsPerPel       != curr_bpp)
          continue;
@@ -482,23 +628,41 @@ static bool win32_display_server_set_resolution(void *data,
       dm.dmFields |= DM_DISPLAYORIENTATION;
 #endif
 
-      win32_monitor_info(&current_mon, &hm_to_use, &mon_id);
-
       res = win32_change_display_settings((const char*)&current_mon.szDevice, &dm, CDS_TEST);
 
       switch (res)
       {
          case DISP_CHANGE_SUCCESSFUL:
+         {
+            win32_display_mode_t *owned = saved;
+            if (!owned)
+            {
+               owned = (win32_display_mode_t *)calloc(1, sizeof(*owned));
+               if (!owned)
+                  return false;
+               owned->original = original;
+               memcpy(owned->device, current_mon.szDevice, sizeof(owned->device));
+            }
             res = win32_change_display_settings((const char*)&current_mon.szDevice, &dm, 0);
             switch (res)
             {
                case DISP_CHANGE_SUCCESSFUL:
-               case DISP_CHANGE_NOTUPDATED:
+                  if (saved && !win32_display_mode_matches(&original, &saved->applied))
+                     owned->original = original;
+                  owned->applied = dm;
+                  if (!saved)
+                  {
+                     owned->next = serv->modes;
+                     serv->modes = owned;
+                  }
                   return true;
                default:
                   break;
             }
+            if (!saved)
+               free(owned);
             break;
+         }
          case DISP_CHANGE_RESTART:
             break;
          default:
@@ -506,7 +670,114 @@ static bool win32_display_server_set_resolution(void *data,
       }
    }
 
-   return true;
+   return false;
+}
+
+/* A playback lease is separate from serv->modes: it restores the mode
+ * active just before playback, including a core's current fullscreen mode. */
+static void *win32_display_server_begin_media_refresh(void *data,
+      unsigned num, unsigned den)
+{
+   MONITORINFOEX mon;
+   HMONITOR monitor = NULL;
+   unsigned id = 0, i;
+   DEVMODE original, candidate, best;
+   video_display_config_t choices[2];
+   win32_display_mode_t *lease;
+   float selected, previous = 0.0f;
+   unsigned dims;
+   (void)data;
+
+   if (!data || !num || !den)
+      return NULL;
+   memset(&mon, 0, sizeof(mon));
+   win32_monitor_info(&mon, &monitor, &id);
+   if (!win32_get_named_video_output(&original, -1, mon.szDevice))
+      return NULL;
+   dims = VIDEO_SCALE_PACK(original.dmPelsWidth, original.dmPelsHeight);
+   memset(&best, 0, sizeof(best));
+   memset(choices, 0, sizeof(choices));
+   for (i = 0; win32_get_named_video_output(&candidate, i, mon.szDevice); i++)
+   {
+      if (candidate.dmPelsWidth != original.dmPelsWidth
+            || candidate.dmPelsHeight != original.dmPelsHeight
+            || candidate.dmBitsPerPel != original.dmBitsPerPel
+            || (candidate.dmDisplayFlags & DM_INTERLACED))
+         continue;
+#if _WIN32_WINNT >= 0x0500
+      if (candidate.dmDisplayOrientation != original.dmDisplayOrientation
+            || candidate.dmDisplayFixedOutput != original.dmDisplayFixedOutput)
+         continue;
+#endif
+      choices[0].dims = dims;
+      choices[0].bpp = original.dmBitsPerPel;
+      choices[0].refreshrate_float = previous;
+      choices[1] = choices[0];
+      choices[1].refreshrate_float = (float)candidate.dmDisplayFrequency;
+      selected = gfx_media_display_rate(choices, 2, dims,
+            original.dmBitsPerPel, num, den, (float)original.dmDisplayFrequency);
+      if (selected > 0.0f && selected != previous)
+      {
+         best = candidate;
+         previous = selected;
+      }
+   }
+#if _WIN32_WINNT >= 0x0500
+   best.dmPosition = original.dmPosition;
+#endif
+   if (!previous || win32_display_mode_matches(&best, &original))
+      return NULL;
+   lease = (win32_display_mode_t *)calloc(1, sizeof(*lease));
+   if (!lease)
+      return NULL;
+   lease->original = original;
+   lease->applied = best;
+   memcpy(lease->device, mon.szDevice, sizeof(lease->device));
+   if (win32_change_display_settings((const char *)lease->device,
+            &lease->applied, CDS_TEST) != DISP_CHANGE_SUCCESSFUL
+         || win32_change_display_settings((const char *)lease->device,
+            &lease->applied, 0) != DISP_CHANGE_SUCCESSFUL)
+   {
+      free(lease);
+      return NULL;
+   }
+   return lease;
+}
+
+static void win32_display_server_end_media_refresh(void *data, void *handle)
+{
+   win32_display_mode_t *lease = (win32_display_mode_t *)handle;
+   (void)data;
+   if (!lease)
+      return;
+   win32_display_mode_restore(lease);
+   free(lease);
+}
+
+static bool win32_display_server_media_refresh_current(void *data, void *handle,
+      unsigned num, unsigned den)
+{
+   win32_display_mode_t *lease = (win32_display_mode_t *)handle;
+   MONITORINFOEX mon;
+   HMONITOR monitor = NULL;
+   unsigned id = 0;
+   DEVMODE current;
+   video_display_config_t mode;
+   (void)data;
+   if (!lease)
+      return false;
+   memset(&mode, 0, sizeof(mode));
+   mode.dims = VIDEO_SCALE_PACK(lease->applied.dmPelsWidth, lease->applied.dmPelsHeight);
+   mode.bpp = lease->applied.dmBitsPerPel;
+   mode.refreshrate = lease->applied.dmDisplayFrequency;
+   if (!gfx_media_display_rate(&mode, 1, mode.dims, mode.bpp, num, den,
+            (float)mode.refreshrate))
+      return false;
+   memset(&mon, 0, sizeof(mon));
+   win32_monitor_info(&mon, &monitor, &id);
+   return !memcmp(mon.szDevice, lease->device, sizeof(lease->device))
+      && win32_get_named_video_output(&current, -1, lease->device)
+      && win32_display_mode_matches(&current, &lease->applied);
 }
 
 /* Display resolution list qsort helper function */
@@ -522,13 +793,13 @@ static int resolution_list_qsort_func(
    str_a[0] = str_b[0] = '\0';
 
    snprintf(str_a, sizeof(str_a), "%04dx%04d (%d Hz)",
-         a->width,
-         a->height,
+         VIDEO_SCALE_W(a->dims),
+         VIDEO_SCALE_H(a->dims),
          a->refreshrate);
 
    snprintf(str_b, sizeof(str_b), "%04dx%04d (%d Hz)",
-         b->width,
-         b->height,
+         VIDEO_SCALE_W(b->dims),
+         VIDEO_SCALE_H(b->dims),
          b->refreshrate);
 
    return strcasecmp(str_a, str_b);
@@ -541,8 +812,7 @@ static void *win32_display_server_get_resolution_list(
    unsigned i                 = 0;
    unsigned count             = 0;
    unsigned capacity          = 64;
-   unsigned curr_width        = 0;
-   unsigned curr_height       = 0;
+   unsigned curr_dims         = 0;
    unsigned curr_bpp          = 0;
    unsigned curr_refreshrate  = 0;
 #if _WIN32_WINNT >= 0x0500
@@ -553,8 +823,7 @@ static void *win32_display_server_get_resolution_list(
 
    if (win32_get_video_output(&dm, -1))
    {
-      curr_width        = dm.dmPelsWidth;
-      curr_height       = dm.dmPelsHeight;
+      curr_dims       = VIDEO_SCALE_PACK(dm.dmPelsWidth, dm.dmPelsHeight);
       curr_bpp          = dm.dmBitsPerPel;
       curr_refreshrate  = dm.dmDisplayFrequency;
 #if _WIN32_WINNT >= 0x0500
@@ -600,8 +869,7 @@ static void *win32_display_server_get_resolution_list(
          conf = tmp;
       }
 
-      conf[count].width            = dm.dmPelsWidth;
-      conf[count].height           = dm.dmPelsHeight;
+      conf[count].dims = VIDEO_SCALE_PACK(dm.dmPelsWidth, dm.dmPelsHeight);
       conf[count].bpp              = dm.dmBitsPerPel;
       conf[count].refreshrate      = dm.dmDisplayFrequency;
       /* It may be possible to get exact refresh rate via different API - for now, it is integer only */
@@ -615,8 +883,7 @@ static void *win32_display_server_get_resolution_list(
 #endif
       conf[count].dblscan          = false; /* no flag for doublescan on this platform */
 
-      if (   (conf[count].width       == curr_width)
-          && (conf[count].height      == curr_height)
+      if (   (conf[count].dims == curr_dims)
           && (conf[count].bpp         == curr_bpp)
           && (conf[count].refreshrate == curr_refreshrate)
           && (conf[count].interlaced  == curr_interlaced)
@@ -738,7 +1005,11 @@ static void win32_display_server_set_screen_orientation(void *data,
 }
 #endif
 
-static float win32_display_server_get_refresh_rate(void *data)
+/* The refresh rate of an active display path: the first path's when
+ * @origin is NULL, else the path whose source sits at @origin in desktop
+ * coordinates - which is how a monitor and a display path are matched
+ * without the device-name query, whose structs no older SDK carries. */
+static float win32_display_config_refresh_rate(const POINTL *origin)
 {
 #if _WIN32_WINNT >= 0x0601 || _WIN32_WINDOWS >= 0x0601 /* Win 7 */
    UINT32 TopologyID;
@@ -762,7 +1033,8 @@ static float win32_display_server_get_refresh_rate(void *data)
             GetProcAddress(user32, "GetDisplayConfigBufferSizes");
    }
 #else
-   static QUERYDISPLAYCONFIG          pQueryDisplayConfig          = QueryDisplayConfig;
+   static QUERYDISPLAYCONFIG          pQueryDisplayConfig          =
+      (QUERYDISPLAYCONFIG)QueryDisplayConfig;
    static GETDISPLAYCONFIGBUFFERSIZES pGetDisplayConfigBufferSizes = GetDisplayConfigBufferSizes;
 #endif
 
@@ -771,7 +1043,7 @@ static float win32_display_server_get_refresh_rate(void *data)
       return 0.0f;
 
    if (pGetDisplayConfigBufferSizes(
-            QDC_DATABASE_CURRENT,
+            origin ? QDC_ONLY_ACTIVE_PATHS : QDC_DATABASE_CURRENT,
             &NumPathArrayElements,
             &NumModeInfoArrayElements) != ERROR_SUCCESS)
       return 0.0f;
@@ -789,16 +1061,37 @@ static float win32_display_server_get_refresh_rate(void *data)
       return 0.0f;
    }
 
-   if (pQueryDisplayConfig(QDC_DATABASE_CURRENT,
+   if (pQueryDisplayConfig(
+            origin ? QDC_ONLY_ACTIVE_PATHS : QDC_DATABASE_CURRENT,
             &NumPathArrayElements,
             PathInfoArray,
             &NumModeInfoArrayElements,
             ModeInfoArray,
-            &TopologyID) == ERROR_SUCCESS
-       && NumPathArrayElements >= 1
-       && PathInfoArray[0].targetInfo.refreshRate.Denominator != 0)
-      refresh_rate = (float)PathInfoArray[0].targetInfo.refreshRate.Numerator
-         / PathInfoArray[0].targetInfo.refreshRate.Denominator;
+            origin ? NULL : &TopologyID) == ERROR_SUCCESS)
+   {
+      unsigned i;
+      for (i = 0; i < NumPathArrayElements; i++)
+      {
+         const DISPLAYCONFIG_PATH_INFO_CUSTOM *path = &PathInfoArray[i];
+         if (origin)
+         {
+            UINT32 idx = path->sourceInfo.dummyunionname.modeInfoIdx;
+            const DISPLAYCONFIG_SOURCE_MODE_CUSTOM *src;
+            if (     idx >= NumModeInfoArrayElements
+                  || ModeInfoArray[idx].infoType
+                     != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE_CUSTOM)
+               continue;
+            src = &ModeInfoArray[idx].dummyunionname.sourceMode;
+            if (     src->position.x != origin->x
+                  || src->position.y != origin->y)
+               continue;
+         }
+         if (path->targetInfo.refreshRate.Denominator != 0)
+            refresh_rate = (float)path->targetInfo.refreshRate.Numerator
+               / path->targetInfo.refreshRate.Denominator;
+         break;
+      }
+   }
 
    free(ModeInfoArray);
    free(PathInfoArray);
@@ -809,15 +1102,212 @@ static float win32_display_server_get_refresh_rate(void *data)
 #endif
 }
 
+#ifdef HAVE_VIDEO_WINDOWS
+/* DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY as Linux names connectors */
+static const char *win32_display_config_prefix(UINT32 technology)
+{
+   switch (technology)
+   {
+      case 0:          /* HD15 */
+         return "VGA";
+      case 4:
+         return "DVI";
+      case 5:
+         return "HDMI";
+      case 6:
+         return "LVDS";
+      case 10:         /* DISPLAYPORT_EXTERNAL */
+      case 18:         /* DISPLAYPORT_USB_TUNNEL */
+         return "DP";
+      case 11:         /* DISPLAYPORT_EMBEDDED */
+         return "eDP";
+      case 13:         /* UDI_EMBEDDED */
+      case 0x80000000: /* INTERNAL */
+         return "Internal";
+      default:
+         break;
+   }
+   return "Output";
+}
+
+void win32_display_config_connectors(video_window_display_t *list,
+      unsigned count)
+{
+#if _WIN32_WINNT >= 0x0601 || _WIN32_WINDOWS >= 0x0601 /* Win 7 */
+   UINT32 i;
+   unsigned tries;
+   LONG res                              = ERROR_INSUFFICIENT_BUFFER;
+   UINT32 path_count                     = 0;
+   UINT32 mode_count                     = 0;
+   DISPLAYCONFIG_PATH_INFO_CUSTOM *paths = NULL;
+   DISPLAYCONFIG_MODE_INFO_CUSTOM *modes = NULL;
+#ifdef HAVE_DYLIB
+   static QUERYDISPLAYCONFIG          pQueryDisplayConfig;
+   static GETDISPLAYCONFIGBUFFERSIZES pGetDisplayConfigBufferSizes;
+   static DISPLAYCONFIGGETDEVICEINFO  pDisplayConfigGetDeviceInfo;
+
+   if (     !pQueryDisplayConfig || !pGetDisplayConfigBufferSizes
+         || !pDisplayConfigGetDeviceInfo)
+   {
+      HMODULE user32               = GetModuleHandle("user32.dll");
+      pQueryDisplayConfig          = (QUERYDISPLAYCONFIG)
+         GetProcAddress(user32, "QueryDisplayConfig");
+      pGetDisplayConfigBufferSizes = (GETDISPLAYCONFIGBUFFERSIZES)
+         GetProcAddress(user32, "GetDisplayConfigBufferSizes");
+      pDisplayConfigGetDeviceInfo  = (DISPLAYCONFIGGETDEVICEINFO)
+         GetProcAddress(user32, "DisplayConfigGetDeviceInfo");
+   }
+#else
+   static QUERYDISPLAYCONFIG          pQueryDisplayConfig          =
+      (QUERYDISPLAYCONFIG)QueryDisplayConfig;
+   static GETDISPLAYCONFIGBUFFERSIZES pGetDisplayConfigBufferSizes = GetDisplayConfigBufferSizes;
+   static DISPLAYCONFIGGETDEVICEINFO  pDisplayConfigGetDeviceInfo  =
+      (DISPLAYCONFIGGETDEVICEINFO)DisplayConfigGetDeviceInfo;
+#endif
+
+   if (     !count || !pQueryDisplayConfig || !pGetDisplayConfigBufferSizes
+         || !pDisplayConfigGetDeviceInfo)
+      return;
+   /* Paths added between the sizes and the query: sized again */
+   for (tries = 0; tries < 3 && res == ERROR_INSUFFICIENT_BUFFER; tries++)
+   {
+      free(modes);
+      free(paths);
+      modes = NULL;
+      paths = NULL;
+      if (     pGetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS,
+                  &path_count, &mode_count) != ERROR_SUCCESS
+            || !path_count || !mode_count
+            || !(paths = (DISPLAYCONFIG_PATH_INFO_CUSTOM*)
+                  malloc(sizeof(*paths) * path_count))
+            || !(modes = (DISPLAYCONFIG_MODE_INFO_CUSTOM*)
+                  malloc(sizeof(*modes) * mode_count)))
+         break;
+      res = pQueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_count, paths,
+            &mode_count, modes, NULL);
+   }
+   for (i = 0; res == ERROR_SUCCESS && i < path_count; i++)
+   {
+      DISPLAYCONFIG_SOURCE_DEVICE_NAME_CUSTOM source;
+      DISPLAYCONFIG_TARGET_DEVICE_NAME_CUSTOM target;
+      DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_CUSTOM color;
+      video_window_display_t *display = NULL;
+      char *friendly;
+      unsigned j, k;
+      memset(&source, 0, sizeof(source));
+      source.header.type      =
+         DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME_CUSTOM;
+      source.header.size      = sizeof(source);
+      source.header.adapterId = paths[i].sourceInfo.adapterId;
+      source.header.id        = paths[i].sourceInfo.id;
+      if (pDisplayConfigGetDeviceInfo(&source.header) != ERROR_SUCCESS)
+         continue;
+      /* GDI device names are ASCII; one renamed already no longer
+       * matches, so a cloned source keeps its first target */
+      for (k = 0; k < count && !display; k++)
+      {
+         const char *device = list[k].name;
+         j = 0;
+         while (     j < 31 && device[j]
+               && source.viewGdiDeviceName[j]
+                  == (WCHAR)(unsigned char)device[j])
+            j++;
+         if (!device[j] && !source.viewGdiDeviceName[j])
+            display = &list[k];
+      }
+      if (!display)
+         continue;
+      memset(&target, 0, sizeof(target));
+      target.header.type      =
+         DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME_CUSTOM;
+      target.header.size      = sizeof(target);
+      target.header.adapterId = paths[i].targetInfo.adapterId;
+      target.header.id        = paths[i].targetInfo.id;
+      if (pDisplayConfigGetDeviceInfo(&target.header) != ERROR_SUCCESS)
+         continue;
+      /* 0 is the only connector of its kind on the adapter */
+      snprintf(display->name, sizeof(display->name), "%s-%u",
+            win32_display_config_prefix(target.outputTechnology),
+            target.connectorInstance
+            ? (unsigned)target.connectorInstance : 1u);
+      target.monitorFriendlyDeviceName[63] = 0;
+      if ((friendly = utf16_to_utf8_string_alloc(
+            target.monitorFriendlyDeviceName)))
+      {
+         utf8cpy(display->model, sizeof(display->model), friendly,
+               (size_t)-1);
+         free(friendly);
+      }
+      memset(&color, 0, sizeof(color));
+      color.header.type      =
+         DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_CUSTOM;
+      color.header.size      = sizeof(color);
+      color.header.adapterId = paths[i].targetInfo.adapterId;
+      color.header.id        = paths[i].targetInfo.id;
+      /* Advanced colour on (bit 1), wide colour not enforced (bit 2) */
+      if (pDisplayConfigGetDeviceInfo(&color.header) == ERROR_SUCCESS)
+      {
+         display->hdr_known = true;
+         display->hdr       = (color.value & 0x2u) && !(color.value & 0x4u);
+      }
+   }
+   free(modes);
+   free(paths);
+#endif
+}
+#endif
+
+static float win32_display_server_get_refresh_rate(void *data)
+{
+   return win32_display_config_refresh_rate(NULL);
+}
+
+/* The refresh rate of the monitor the window is on, which on a desktop
+ * of several is not the first display's. */
+static float win32_display_server_get_window_refresh_rate(void *data)
+{
+   MONITORINFOEX mon;
+   DEVMODE       dm;
+   HWND          hwnd = win32_get_window();
+   HMONITOR      hm;
+   float         rate;
+
+   if (!hwnd || !(hm = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)))
+      return 0.0f;
+   memset(&mon, 0, sizeof(mon));
+   mon.cbSize = sizeof(mon);
+   if (!GetMonitorInfo(hm, (LPMONITORINFO)&mon))
+      return 0.0f;
+
+   {
+      POINTL origin;
+      origin.x = mon.rcMonitor.left;
+      origin.y = mon.rcMonitor.top;
+      if ((rate = win32_display_config_refresh_rate(&origin)) > 0.0f)
+         return rate;
+   }
+
+   /* No display configuration API (before Windows 7): the monitor's
+    * mode, in whole hertz */
+   memset(&dm, 0, sizeof(dm));
+   dm.dmSize = sizeof(dm);
+   if (     EnumDisplaySettings(mon.szDevice, ENUM_CURRENT_SETTINGS, &dm)
+         && dm.dmDisplayFrequency > 1)
+      return (float)dm.dmDisplayFrequency;
+   return 0.0f;
+}
+
 static void win32_display_server_get_video_output_size(void *data,
-      unsigned *width, unsigned *height, char *s, size_t len)
+      unsigned *dims, char *s, size_t len)
 {
    DEVMODE dm;
-   if (win32_get_video_output(&dm, -1))
-   {
-      *width  = dm.dmPelsWidth;
-      *height = dm.dmPelsHeight;
-   }
+   (void)data;
+   if (dims)
+      *dims = 0;
+   if (s && len)
+      s[0] = '\0';
+   if (win32_get_video_output_info(&dm, -1, s, len) && dims)
+      *dims = VIDEO_SCALE_PACK(dm.dmPelsWidth, dm.dmPelsHeight);
 }
 
 static void win32_display_server_get_video_output_prev(void *data)
@@ -829,19 +1319,16 @@ static void win32_display_server_get_video_output_prev(void *data)
    DEVMODE dm;
    DEVMODE prev_dm;
    bool have_prev        = false;
-   unsigned curr_width   = 0;
-   unsigned curr_height  = 0;
+   unsigned curr_dims    = 0;
 
    if (win32_get_video_output(&dm, -1))
    {
-      curr_width  = dm.dmPelsWidth;
-      curr_height = dm.dmPelsHeight;
+      curr_dims = VIDEO_SCALE_PACK(dm.dmPelsWidth, dm.dmPelsHeight);
    }
 
    for (i = 0; win32_get_video_output(&dm, i); i++)
    {
-      if (   dm.dmPelsWidth  == curr_width
-          && dm.dmPelsHeight == curr_height)
+      if (   VIDEO_SCALE_PACK(dm.dmPelsWidth, dm.dmPelsHeight) == curr_dims)
       {
          if (have_prev)
             break;
@@ -869,21 +1356,18 @@ static void win32_display_server_get_video_output_next(void *data)
    int i;
    DEVMODE dm;
    bool found           = false;
-   unsigned curr_width  = 0;
-   unsigned curr_height = 0;
+   unsigned curr_dims   = 0;
 
    if (win32_get_video_output(&dm, -1))
    {
-      curr_width  = dm.dmPelsWidth;
-      curr_height = dm.dmPelsHeight;
+      curr_dims = VIDEO_SCALE_PACK(dm.dmPelsWidth, dm.dmPelsHeight);
    }
 
    for (i = 0; win32_get_video_output(&dm, i); i++)
    {
       if (found)
       {
-         if (   dm.dmPelsWidth  != curr_width
-             || dm.dmPelsHeight != curr_height)
+         if (   VIDEO_SCALE_PACK(dm.dmPelsWidth, dm.dmPelsHeight) != curr_dims)
          {
             win32_monitor_info(&current_mon, &hm_to_use, &mon_id);
             win32_change_display_settings(
@@ -892,8 +1376,7 @@ static void win32_display_server_get_video_output_next(void *data)
          }
       }
 
-      if (   dm.dmPelsWidth  == curr_width
-          && dm.dmPelsHeight == curr_height)
+      if (   VIDEO_SCALE_PACK(dm.dmPelsWidth, dm.dmPelsHeight) == curr_dims)
          found = true;
    }
 }
@@ -954,10 +1437,6 @@ static bool win32_display_server_get_metrics(void *data,
 #ifdef HAVE_MODELINE
 #define WIN32_MODELINE_DISPLAY_MAX 16
 
-#ifndef DM_INTERLACED
-#define DM_INTERLACED 0x00000002
-#endif
-
 typedef struct
 {
    HMONITOR h_monitor;
@@ -1002,8 +1481,7 @@ static BOOL CALLBACK win32_modeline_output_enum(HMONITOR h_monitor,
    o->id      = e->n;
    o->x       = info.rcMonitor.left;
    o->y       = info.rcMonitor.top;
-   o->width   = info.rcMonitor.right - info.rcMonitor.left;
-   o->height  = info.rcMonitor.bottom - info.rcMonitor.top;
+   o->dims = VIDEO_SCALE_PACK(info.rcMonitor.right - info.rcMonitor.left, info.rcMonitor.bottom - info.rcMonitor.top);
    o->primary = (info.dwFlags & MONITORINFOF_PRIMARY) ? true : false;
    strlcpy(o->name, info.szDevice, sizeof(o->name));
    e->n++;
@@ -1208,12 +1686,10 @@ static int win32_display_server_modeline_enum(void *data,
       return -1;
 
    memset(&desktop, 0, sizeof(desktop));
-   desktop.width     = (ml->devmode.dmDisplayOrientation == DMDO_DEFAULT
+   desktop.dims      = (ml->devmode.dmDisplayOrientation == DMDO_DEFAULT
          || ml->devmode.dmDisplayOrientation == DMDO_180)
-      ? ml->devmode.dmPelsWidth : ml->devmode.dmPelsHeight;
-   desktop.height    = (ml->devmode.dmDisplayOrientation == DMDO_DEFAULT
-         || ml->devmode.dmDisplayOrientation == DMDO_180)
-      ? ml->devmode.dmPelsHeight : ml->devmode.dmPelsWidth;
+      ? VIDEO_SCALE_PACK(ml->devmode.dmPelsWidth, ml->devmode.dmPelsHeight)
+      : VIDEO_SCALE_PACK(ml->devmode.dmPelsHeight, ml->devmode.dmPelsWidth);
    desktop.refresh   = ml->devmode.dmDisplayFrequency;
    desktop.interlace = (ml->devmode.dmDisplayFlags & DM_INTERLACED) ? 1 : 0;
 
@@ -1233,22 +1709,20 @@ static int win32_display_server_modeline_enum(void *data,
 
       memset(&m, 0, sizeof(m));
       m.interlace = (dm.dmDisplayFlags & DM_INTERLACED) ? 1 : 0;
-      m.width     = (dm.dmDisplayOrientation == DMDO_DEFAULT
+      m.dims      = (dm.dmDisplayOrientation == DMDO_DEFAULT
             || dm.dmDisplayOrientation == DMDO_180)
-         ? dm.dmPelsWidth : dm.dmPelsHeight;
-      m.height    = (dm.dmDisplayOrientation == DMDO_DEFAULT
-            || dm.dmDisplayOrientation == DMDO_180)
-         ? dm.dmPelsHeight : dm.dmPelsWidth;
+         ? VIDEO_SCALE_PACK(dm.dmPelsWidth, dm.dmPelsHeight)
+         : VIDEO_SCALE_PACK(dm.dmPelsHeight, dm.dmPelsWidth);
       m.refresh   = dm.dmDisplayFrequency;
-      m.hactive   = m.width;
-      m.vactive   = m.height;
+      m.hactive   = (int)VIDEO_SCALE_W(m.dims);
+      m.vactive   = (int)VIDEO_SCALE_H(m.dims);
       m.vfreq     = m.refresh;
       m.type     |= (dm.dmDisplayOrientation == DMDO_90
             || dm.dmDisplayOrientation == DMDO_270) ? MODELINE_ROTATED : MODELINE_OK;
 
       for (i = 0; i < n; i++)
       {
-         if (modes[i].width == m.width && modes[i].height == m.height
+         if (modes[i].dims == m.dims
                && modes[i].refresh == m.refresh && modes[i].interlace == m.interlace)
          {
             dup = true;
@@ -1258,7 +1732,7 @@ static int win32_display_server_modeline_enum(void *data,
       if (dup)
          continue;
 
-      if (m.width == desktop.width && m.height == desktop.height
+      if (m.dims == desktop.dims
             && m.refresh == desktop.refresh && m.interlace == desktop.interlace)
          m.type |= MODELINE_DESKTOP;
 
@@ -1330,8 +1804,10 @@ static bool win32_display_server_modeline_set(void *data,
 
    memset(&dm, 0, sizeof(dm));
    dm.dmSize             = sizeof(dm);
-   dm.dmPelsWidth        = (mode->type & MODELINE_ROTATED) ? mode->height : mode->width;
-   dm.dmPelsHeight       = (mode->type & MODELINE_ROTATED) ? mode->width : mode->height;
+   dm.dmPelsWidth        = (mode->type & MODELINE_ROTATED)
+      ? VIDEO_SCALE_H(mode->dims) : VIDEO_SCALE_W(mode->dims);
+   dm.dmPelsHeight       = (mode->type & MODELINE_ROTATED)
+      ? VIDEO_SCALE_W(mode->dims) : VIDEO_SCALE_H(mode->dims);
    dm.dmDisplayFrequency = mode->refresh;
    dm.dmDisplayFlags     = mode->interlace ? DM_INTERLACED : 0;
    dm.dmFields           = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY | DM_DISPLAYFLAGS;
@@ -1365,10 +1841,11 @@ static int win32_display_server_get_scanline(void *data)
    return d3dkmt_scanline_get();
 }
 
-static bool win32_display_server_wait_vblank(void *data)
+static unsigned win32_display_server_wait_vblank(void *data,
+      unsigned seen, unsigned timeout_us, retro_time_t *at)
 {
    (void)data;
-   return d3dkmt_wait_vblank();
+   return d3dkmt_vblank_wait(seen, timeout_us, at);
 }
 #endif
 
@@ -1487,6 +1964,41 @@ static int win32_display_server_get_edid(void *data, uint8_t *out, size_t max)
 #endif
 }
 
+#if defined(HAVE_WINRAWINPUT) && !defined(_XBOX) && _WIN32_WINNT >= 0x0501 && !defined(__WINRT__)
+extern bool winraw_poll_owns_thread(void);
+#define WIN32_RAW_INPUT_IS_POLLED() winraw_poll_owns_thread()
+#else
+#define WIN32_RAW_INPUT_IS_POLLED() false
+#endif
+
+/* The calling thread's own message queue is where every Win32 input
+ * path begins. With no handles the wait is on the queue alone; with
+ * QS_ALLINPUT and MWMO_INPUTAVAILABLE it returns for any message,
+ * including one already queued, and removes nothing.
+ *
+ * Not for raw input, on a thread whose raw input the poll reads
+ * (winraw_input.c, "Read by the poll"). The reports of the keyboard,
+ * the mouse and the controllers are in this thread's queue then, and
+ * a controller that reports a thousand times a second - whether or
+ * not anything on it moves, and whether or not RetroArch has the
+ * focus - would end this wait within a millisecond every time: the
+ * paused or unfocused loop it paces would turn a thousand times a
+ * second instead of a hundred. Before the poll read them, those
+ * reports were in the video thread's queue and did not wake this one
+ * either; the loop still polls on every turn and sees them within
+ * the bound. */
+static bool win32_display_server_idle_wait(void *data, unsigned ms)
+{
+   DWORD wake = QS_ALLINPUT;
+   (void)data;
+#ifdef QS_RAWINPUT
+   if (WIN32_RAW_INPUT_IS_POLLED())
+      wake &= ~QS_RAWINPUT;
+#endif
+   MsgWaitForMultipleObjectsEx(0, NULL, ms, wake, MWMO_INPUTAVAILABLE);
+   return true;
+}
+
 const video_display_server_t dispserv_win32 = {
    win32_display_server_init,
    win32_display_server_destroy,
@@ -1540,5 +2052,10 @@ const video_display_server_t dispserv_win32 = {
    NULL, /* modeline_flush */
 #endif
    win32_display_server_get_edid,
-   "win32"
+   win32_display_server_idle_wait,
+   "win32",
+   win32_display_server_get_window_refresh_rate,
+   win32_display_server_begin_media_refresh,
+   win32_display_server_end_media_refresh,
+   win32_display_server_media_refresh_current
 };

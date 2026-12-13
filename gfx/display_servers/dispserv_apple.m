@@ -13,6 +13,7 @@
  */
 
 #import <TargetConditionals.h>
+#include "../../apple_runtime.h"
 #if TARGET_OS_IPHONE
 #import <UIKit/UIKit.h>
 #else
@@ -180,25 +181,25 @@ static bool apple_display_server_set_window_decorations(void *data, bool on)
     * than sent. The constant needs no such care: cocoa_defines.h maps
     * NSWindowStyleMaskTitled to NSTitledWindowMask, its name before
     * 10.12, and that one is 10.0. */
-   if (![window respondsToSelector:@selector(setStyleMask:)])
+   if (![window respondsToSelector:sel_registerName("setStyleMask:")])
       return false;
-   if (on)
-      [window setStyleMask:([window styleMask] | NSWindowStyleMaskTitled)];
-   else
-      [window setStyleMask:([window styleMask] & ~NSWindowStyleMaskTitled)];
+   /* -setStyleMask: is 10.6; sent by selector for the older SDKs */
+   apple_rt_send_long(window, sel_registerName("setStyleMask:"), on
+         ? ([window styleMask] |  NSWindowStyleMaskTitled)
+         : ([window styleMask] & ~NSWindowStyleMaskTitled));
    return true;
 }
 #endif
 
 #if TARGET_OS_OSX && __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
 static bool apple_display_server_set_resolution(void *data,
-      unsigned width, unsigned height, int int_hz, float hz,
+      unsigned dims, int int_hz, float hz,
       int center, int monitor_index, int xoffset, int padjust)
 {
    CocoaView *view = [CocoaView get];
-   if (@available(macOS 14.0, *))
+   if (apple_runtime_available(APPLE_RUNTIME_VER(14, 0, 0), 0, 0))
    {
-      if (!view || !view.displayLink)
+      if (!view || !COCOA_VIEW_DISPLAY_LINK(view))
       {
          RARCH_WARN("[Video] CocoaView not ready, skipping refresh rate change to %.3f Hz\n", hz);
          return false;
@@ -211,7 +212,7 @@ static bool apple_display_server_set_resolution(void *data,
    }
 
    /* macOS: Support resolution changes in addition to refresh rate */
-   if (width > 0 && height > 0)
+   if (VIDEO_SCALE_W(dims) > 0 && VIDEO_SCALE_H(dims) > 0)
    {
       CGDirectDisplayID mainDisplayID = CGMainDisplayID();
       CFArrayRef displayModes = CGDisplayCopyAllDisplayModes(mainDisplayID, NULL);
@@ -226,7 +227,7 @@ static bool apple_display_server_set_resolution(void *data,
          return false;
       }
 
-      RARCH_LOG("[Video] Looking for display mode: %ux%u @ %.3f Hz\n", width, height, hz);
+      RARCH_LOG("[Video] Looking for display mode: %ux%u @ %.3f Hz\n", VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), hz);
 
       /* Find the best matching display mode */
       for (CFIndex i = 0; i < CFArrayGetCount(displayModes); i++)
@@ -237,13 +238,13 @@ static bool apple_display_server_set_resolution(void *data,
          double refreshRate = CGDisplayModeGetRefreshRate(mode);
 
          /* Exact match preferred */
-         if (modeWidth == width && modeHeight == height && fabs(refreshRate - hz) < 0.1)
+         if (modeWidth == VIDEO_SCALE_W(dims) && modeHeight == VIDEO_SCALE_H(dims) && fabs(refreshRate - hz) < 0.1)
          {
             bestMode = mode;
             break;
          }
          /* Fallback: match resolution, any refresh rate */
-         else if (modeWidth == width && modeHeight == height && !bestMode)
+         else if (modeWidth == VIDEO_SCALE_W(dims) && modeHeight == VIDEO_SCALE_H(dims) && !bestMode)
             bestMode = mode;
       }
 
@@ -253,7 +254,7 @@ static bool apple_display_server_set_resolution(void *data,
          if (result == kCGErrorSuccess)
          {
             RARCH_LOG("[Video] Successfully changed display mode to %ux%u @ %.3f Hz\n",
-                     width, height, hz);
+                     VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), hz);
 
             /* Notify the window and video context about the resolution change */
             NSWindow *window = ((RetroArch_OSX*)[[NSApplication sharedApplication] delegate]).window;
@@ -288,7 +289,7 @@ static bool apple_display_server_set_resolution(void *data,
       else
       {
          RARCH_WARN("[Video] No matching display mode found for %ux%u @ %.3f Hz\n",
-                    width, height, hz);
+                    VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), hz);
          CFRelease(displayModes);
          return false;
       }
@@ -299,13 +300,13 @@ static bool apple_display_server_set_resolution(void *data,
       RARCH_DBG("[Video] Setting refresh rate to %.3f Hz (no resolution change)\n", hz);
 
    /* Set refresh rate for display link */
-   if (@available(macOS 14, *))
-      view.displayLink.preferredFrameRateRange = CAFrameRateRangeMake(hz * 0.9, hz * 1.2, hz);
+   if (apple_runtime_available(APPLE_RUNTIME_VER(14, 0, 0), 0, 0))
+      COCOA_DISPLAY_LINK_SET_RATE(COCOA_VIEW_DISPLAY_LINK(view), hz);
    return true;
 }
 #elif TARGET_OS_IPHONE
 static bool apple_display_server_set_resolution(void *data,
-      unsigned width, unsigned height, int int_hz, float hz,
+      unsigned dims, int int_hz, float hz,
       int center, int monitor_index, int xoffset, int padjust)
 {
    CocoaView *view = [CocoaView get];
@@ -317,12 +318,7 @@ static bool apple_display_server_set_resolution(void *data,
 
    /* iOS: Only refresh rate changes */
    RARCH_DBG("[Video] Setting refresh rate to %.3f Hz\n", hz);
-#if (TARGET_OS_IOS && __IPHONE_OS_VERSION_MAX_ALLOWED >= 150000) || (TARGET_OS_TV && __TV_OS_VERSION_MAX_ALLOWED >= 150000)
-    if (@available(iOS 15, tvOS 15, *))
-       view.displayLink.preferredFrameRateRange = CAFrameRateRangeMake(hz * 0.9, hz * 1.2, hz);
-   else
-#endif
-      view.displayLink.preferredFramesPerSecond = hz;
+   cocoa_display_link_set_rate(view.displayLink, hz);
     return true;
 }
 #endif
@@ -330,7 +326,9 @@ static bool apple_display_server_set_resolution(void *data,
 static void *apple_display_server_get_resolution_list(
       void *data, unsigned *len)
 {
+#if !TARGET_OS_OSX || defined(RARCH_HAS_CGDISPLAYMODE_API)
    unsigned j                        = 0;
+#endif
    struct video_display_config *conf = NULL;
    double currentRate;
 
@@ -351,7 +349,7 @@ static void *apple_display_server_get_resolution_list(
 
    /* Use pixel dimensions when available (macOS 10.8+), otherwise fall back to logical dimensions */
    size_t currentWidth, currentHeight;
-   if (@available(macOS 10.8, *))
+   if (apple_runtime_available(APPLE_RUNTIME_VER(10, 8, 0), 0, 0))
    {
       currentWidth = CGDisplayModeGetPixelWidth(currentMode);
       currentHeight = CGDisplayModeGetPixelHeight(currentMode);
@@ -376,7 +374,7 @@ static void *apple_display_server_get_resolution_list(
    {
       CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(displayModes, i);
       size_t modeWidth, modeHeight;
-      if (@available(macOS 10.8, *))
+      if (apple_runtime_available(APPLE_RUNTIME_VER(10, 8, 0), 0, 0))
       {
          modeWidth = CGDisplayModeGetPixelWidth(mode);
          modeHeight = CGDisplayModeGetPixelHeight(mode);
@@ -402,7 +400,7 @@ static void *apple_display_server_get_resolution_list(
    {
       CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(displayModes, i);
       size_t modeWidth, modeHeight;
-      if (@available(macOS 10.8, *))
+      if (apple_runtime_available(APPLE_RUNTIME_VER(10, 8, 0), 0, 0))
       {
          modeWidth = CGDisplayModeGetPixelWidth(mode);
          modeHeight = CGDisplayModeGetPixelHeight(mode);
@@ -417,8 +415,8 @@ static void *apple_display_server_get_resolution_list(
       if (refreshRate > 0)
       {
          struct video_display_config config;
-         config.width = (unsigned)modeWidth;
-         config.height = (unsigned)modeHeight;
+         config.dims = VIDEO_SCALE_PACK((unsigned)modeWidth,
+               (unsigned)modeHeight);
          config.bpp = 32;
          config.refreshrate = (unsigned)refreshRate;
          config.refreshrate_float = (float)refreshRate;
@@ -456,7 +454,7 @@ static void *apple_display_server_get_resolution_list(
 
    CFRelease(displayModes);
    CFRelease(currentMode);
-   RARCH_LOG("Found %u display modes on macOS\n", *len);
+   RARCH_LOG("Found %u display modes on macOS.\n", *len);
    return conf;
 #else
    /* pre-10.6 Leopard/Tiger fallback: CGDisplayModeRef doesn't exist
@@ -471,8 +469,8 @@ static void *apple_display_server_get_resolution_list(
    *len = 1;
    if (!(conf = (struct video_display_config*)calloc(1, sizeof(*conf))))
       return NULL;
-   conf[0].width            = (unsigned)currentWidth;
-   conf[0].height           = (unsigned)currentHeight;
+   conf[0].dims             = VIDEO_SCALE_PACK((unsigned)currentWidth,
+         (unsigned)currentHeight);
    conf[0].bpp              = 32;
    conf[0].refreshrate      = 60;
    conf[0].refreshrate_float = 60.0f;
@@ -481,33 +479,26 @@ static void *apple_display_server_get_resolution_list(
    conf[0].idx              = 0;
    conf[0].current          = true;
    (void)currentRate;
-   RARCH_LOG("[Video] Legacy macOS: reporting current mode %ux%u only\n",
-         conf[0].width, conf[0].height);
+   RARCH_LOG("[Video] Legacy macOS: reporting current mode %ux%u only.\n",
+         VIDEO_SCALE_W(conf[0].dims), VIDEO_SCALE_H(conf[0].dims));
    return conf;
 #endif /* RARCH_HAS_CGDISPLAYMODE_API */
 #else
    /* iOS/tvOS: Only enumerate refresh rates for current resolution */
-   unsigned width, height;
+   unsigned dims;
    NSMutableSet *rates = [NSMutableSet set];
 
-   /* Use nativeBounds to get physical screen resolution
-    * (works correctly in multitasking/Split View modes) */
-   UIScreen *mainScreen = [UIScreen mainScreen];
-   CGRect nativeBounds = mainScreen.nativeBounds;
-   width = (unsigned)nativeBounds.size.width;
-   height = (unsigned)nativeBounds.size.height;
-#if (TARGET_OS_IOS && __IPHONE_OS_VERSION_MAX_ALLOWED >= 150000) || (TARGET_OS_TV && __TV_OS_VERSION_MAX_ALLOWED >= 150000)
-   if (@available(iOS 15, tvOS 15, *))
-      currentRate = [CocoaView get].displayLink.preferredFrameRateRange.preferred;
-   else
-#endif
-      currentRate = [CocoaView get].displayLink.preferredFramesPerSecond;
+   /* Physical screen resolution (nativeBounds from iOS 8, which works
+    * in multitasking/Split View; bounds * scale before it) */
+   cocoa_get_video_output_size(&dims, NULL, 0);
+   currentRate = cocoa_display_link_get_rate([CocoaView get].displayLink);
 
    /* Detect ProMotion displays and available refresh rates */
 #if !TARGET_OS_TV
-   if (@available(iOS 10.3, *))
+   if (apple_runtime_available(0, APPLE_RUNTIME_VER(10, 3, 0), 0))
    {
-      NSInteger maxFPS = mainScreen.maximumFramesPerSecond;
+      long maxFPS = apple_rt_get_long([UIScreen mainScreen],
+            sel_registerName("maximumFramesPerSecond"));
 
       /* ProMotion displays (120Hz) */
       if (maxFPS >= 120)
@@ -534,7 +525,7 @@ static void *apple_display_server_get_resolution_list(
 
    NSArray *sorted = [[rates allObjects] sortedArrayUsingSelector:@selector(compare:)];
    *len = (unsigned)[sorted count];
-   RARCH_LOG("Available screen refresh rates: %s\n", [[NSString stringWithFormat:@"%@", sorted] UTF8String]);
+   RARCH_LOG("[Video] Available screen refresh rates: %s\n", [[NSString stringWithFormat:@"%@", sorted] UTF8String]);
 
    if (!(conf = (struct video_display_config*)calloc(*len, sizeof(struct video_display_config))))
       return NULL;
@@ -542,8 +533,7 @@ static void *apple_display_server_get_resolution_list(
    for (j = 0; j < *len; j++)
    {
       NSNumber *rate = sorted[j];
-      conf[j].width       = width;
-      conf[j].height      = height;
+      conf[j].dims        = dims;
       conf[j].bpp         = 32;
       conf[j].refreshrate = [rate unsignedIntValue];
       conf[j].refreshrate_float = [rate floatValue];
@@ -578,12 +568,9 @@ static void apple_display_server_set_screen_orientation(void *data, enum rotatio
             [[CocoaView get] setShouldLockCurrentInterfaceOrientation:NO];
             break;
     }
-#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 160000
-    if (@available(iOS 16.0, *))
-    {
-        [[CocoaView get] setNeedsUpdateOfSupportedInterfaceOrientations];
-    }
-#endif
+    if (apple_runtime_available(0, APPLE_RUNTIME_VER(16, 0, 0), 0))
+        apple_rt_send_void([CocoaView get],
+              sel_registerName("setNeedsUpdateOfSupportedInterfaceOrientations"));
 }
 
 static enum rotation apple_display_server_get_screen_orientation(void *data)
@@ -619,14 +606,17 @@ static void *apple_display_server_init(void)
    if (!apple)
       return NULL;
 
+   /* Re-read the window's screen rate when the window or screen changes */
+   cocoa_watch_window_output();
+
 #if TARGET_OS_OSX && defined(RARCH_HAS_CGDISPLAYMODE_API)
    /* Store original display mode for restoration */
    apple->display_id = CGMainDisplayID();
    if ((apple->original_mode = CGDisplayCopyDisplayMode(apple->display_id)))
-      RARCH_LOG("[Video] Stored original display mode for restoration\n");
+      RARCH_LOG("[Video] Stored original display mode for restoration.\n");
    else
       RARCH_WARN("[Video] Could not read the current display mode;"
-            " it will not be restored on exit\n");
+            " it will not be restored on exit.\n");
 #endif
 
    /* Sync the display link to the configured refresh rate.
@@ -644,30 +634,31 @@ static void *apple_display_server_init(void)
          if (view && view.displayLink)
          {
             RARCH_DBG("[Video] Setting initial refresh rate to %.3f Hz\n", hz);
-#if (TARGET_OS_IOS && __IPHONE_OS_VERSION_MAX_ALLOWED >= 150000) || (TARGET_OS_TV && __TV_OS_VERSION_MAX_ALLOWED >= 150000)
-            if (@available(iOS 15, tvOS 15, *))
-               view.displayLink.preferredFrameRateRange =
-                  CAFrameRateRangeMake(hz * 0.9, hz * 1.2, hz);
-            else
-#endif
-               view.displayLink.preferredFramesPerSecond = hz;
+            cocoa_display_link_set_rate(view.displayLink, hz);
          }
 #elif TARGET_OS_OSX && __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
          float hz        = settings->floats.video_refresh_rate;
          CocoaView *view = [CocoaView get];
          if (view)
          {
-            if (@available(macOS 14, *))
+            if (apple_runtime_available(APPLE_RUNTIME_VER(14, 0, 0), 0, 0))
             {
                RARCH_DBG("[Video] Setting initial refresh rate to %.3f Hz\n", hz);
-               view.displayLink.preferredFrameRateRange =
-                  CAFrameRateRangeMake(hz * 0.9, hz * 1.2, hz);
+               COCOA_DISPLAY_LINK_SET_RATE(COCOA_VIEW_DISPLAY_LINK(view), hz);
             }
          }
 #endif
       }
    }
 
+#if TARGET_OS_IOS
+   {
+      /* ui_cocoatouch.m. Overrides can change the screen margins
+       * across a video reinit that keeps the same render view. */
+      void cocoa_request_layout(void);
+      cocoa_request_layout();
+   }
+#endif
    return apple;
 }
 
@@ -684,7 +675,7 @@ static void apple_display_server_destroy(void *data)
       CGError result = CGDisplaySetDisplayMode(apple->display_id, apple->original_mode, NULL);
       if (result == kCGErrorSuccess)
       {
-         RARCH_LOG("[Video] Restored original display mode\n");
+         RARCH_LOG("[Video] Restored original display mode.\n");
       }
       else
       {
@@ -706,10 +697,15 @@ static float apple_display_server_get_refresh_rate(void *data)
    return cocoa_get_refresh_rate();
 }
 
-static void apple_display_server_get_video_output_size(void *data,
-      unsigned *width, unsigned *height, char *desc, size_t desc_len)
+static float apple_display_server_get_window_refresh_rate(void *data)
 {
-   cocoa_get_video_output_size(width, height, desc, desc_len);
+   return cocoa_get_window_refresh_rate();
+}
+
+static void apple_display_server_get_video_output_size(void *data,
+      unsigned *dims, char *desc, size_t desc_len)
+{
+   cocoa_get_video_output_size(dims, desc, desc_len);
 }
 
 #if TARGET_OS_OSX
@@ -1282,7 +1278,7 @@ static int apple_dcp_synthesize_edid(CGDirectDisplayID display,
    in.height_mm = (unsigned)(size_mm.height + 0.5);
    if (!in.bit_depth)
       in.bit_depth = 8;   /* the DCP's ColorModes usually say; 8 if not */
-   in.interface = 5;   /* DisplayPort, which is what the DCP drives */
+   in.edid_interface = 5;   /* DisplayPort, which is what the DCP drives */
    {
       unsigned c[8];
       if (apple_display_chromaticity(display, c))
@@ -1404,6 +1400,35 @@ static int apple_display_server_get_edid(void *data, uint8_t *out, size_t max)
 #endif
 #endif
 
+/* Two loop models exist here. Under HAVE_QT RetroArch owns the main
+ * loop (ui_cocoa.m): it pumps CFRunLoop itself between iterations
+ * from plain C, so a run of the default mode from inside
+ * runloop_iterate is not nested in any CFRunLoop run, and it returns
+ * at the first handled source or the deadline - the MsgWait shape.
+ *
+ * On every other build the OS drives: runloop_iterate is called
+ * from rarch_draw_observer, a CFRunLoop observer. That loop is not a
+ * wait - on macOS and tvOS the observer calls CFRunLoopWakeUp after
+ * every iteration unconditionally, so the run loop never idles and
+ * the caller's sleep is the only thing pacing a paused RetroArch; a
+ * nested CFRunLoopRunInMode from inside the observer would re-enter
+ * the observer and recurse. So the OS-driven builds return false and
+ * keep the sleep. The real Apple wait belongs in cocoa_common.m: an
+ * observer that does not wake the loop while paused, letting it
+ * block on input and the display link. That wants a Mac to verify. */
+static bool apple_display_server_idle_wait(void *data, unsigned ms)
+{
+   (void)data;
+#if defined(HAVE_QT)
+   CFRunLoopRunInMode(kCFRunLoopDefaultMode, (CFTimeInterval)ms / 1000.0,
+         TRUE);
+   return true;
+#else
+   (void)ms;
+   return false;
+#endif
+}
+
 const video_display_server_t dispserv_apple = {
    apple_display_server_init,
    apple_display_server_destroy,
@@ -1453,5 +1478,7 @@ const video_display_server_t dispserv_apple = {
 #else
    NULL, /* get_edid */
 #endif
-   "apple"
+   apple_display_server_idle_wait,
+   "apple",
+   apple_display_server_get_window_refresh_rate
 };

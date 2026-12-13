@@ -66,6 +66,8 @@ typedef struct intfstream_info
 
 void *intfstream_init(intfstream_info_t *info);
 
+/* Points an open memory stream at @info's buffer, from its start, as
+ * if it had been opened on it; false for any other kind of stream. */
 bool intfstream_resize(intfstream_internal_t *intf,
       intfstream_info_t *info);
 
@@ -74,6 +76,34 @@ bool intfstream_open(intfstream_internal_t *intf,
 
 int64_t intfstream_read(intfstream_internal_t *intf,
       void *s, uint64_t len);
+
+/**
+ * intfstream_read_at:
+ *
+ * Up to @len bytes from @offset, the stream's position left where it
+ * was. Returns the bytes read (0 at the end), or -1 on failure or for
+ * an rzip stream, which cannot seek. Files (where filestream_read_at
+ * reads at offsets) and memory streams are read without touching the
+ * stream at all, and so from several threads at once; a CHD track, or
+ * a file without positional reads, is sought, read and sought back, so
+ * only by the thread that owns the stream.
+ */
+int64_t intfstream_read_at(intfstream_internal_t *intf,
+      void *s, uint64_t len, int64_t offset);
+
+/**
+ * intfstream_read_at_direct:
+ *
+ * As intfstream_read_at(), but only where the read costs no seek: a
+ * file read at its offset (pread, an overlapped ReadFile, a mapping)
+ * or a memory stream. Returns -1, having touched nothing, for every
+ * other stream and for a file on a platform or VFS without positional
+ * reads, where intfstream_read_at() would seek there and back. A
+ * reader that jumps about tries this first and, on -1, seeks and reads
+ * itself, at the cost of one seek per jump rather than two.
+ */
+int64_t intfstream_read_at_direct(intfstream_internal_t *intf,
+      void *s, uint64_t len, int64_t offset);
 
 int64_t intfstream_write(intfstream_internal_t *intf,
       const void *s, uint64_t len);
@@ -97,6 +127,20 @@ int64_t intfstream_truncate(intfstream_internal_t *intf,
 void intfstream_rewind(intfstream_internal_t *intf);
 
 int64_t intfstream_tell(intfstream_internal_t *intf);
+
+/**
+ * intfstream_view:
+ *
+ * intfstream_read() without the copy: points @ptr at up to @len
+ * octets at the stream position, where the stream holds them, and
+ * moves past them as a read of that many would.
+ *
+ * Returns: the octets lent, 0 at the end, or -1 when the stream holds
+ * nothing there it can lend; the caller then reads. Lent octets stay
+ * valid until the next call on @intf and must not be written.
+ */
+int64_t intfstream_view(intfstream_internal_t *intf, uint64_t len,
+      const uint8_t **ptr);
 
 int intfstream_eof(intfstream_internal_t *intf);
 

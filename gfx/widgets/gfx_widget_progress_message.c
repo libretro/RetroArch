@@ -14,8 +14,11 @@
  *  You should have received a copy of the GNU General Public License along with RetroArch.
  *  If not, see <http://www.gnu.org/licenses/>.
  */
+#include <stdlib.h>
+
 #include <compat/strl.h>
 #include <string/stdstring.h>
+#include <queues/mpsc_stack.h>
 
 #include "../gfx_widgets.h"
 #include "../gfx_animation.h"
@@ -173,13 +176,49 @@ static void gfx_widget_set_progress_message_state(
    state->active = true;
 }
 
+/* A message from any thread, applied by the widgets' owner in
+ * iterate() */
+struct progress_message_cmd
+{
+   mpsc_stack_node_t link;  /* first: the stack's, from push to drain */
+   unsigned duration;
+   unsigned priority;
+   int8_t   progress;
+   char     message[256];
+};
+
+static mpsc_stack_t progress_message_pending;
+
 void gfx_widget_set_progress_message(
       const char *message, unsigned duration,
       unsigned priority, int8_t progress)
 {
-   gfx_widgets_state_lock();
-   gfx_widget_set_progress_message_state(message, duration, priority, progress);
-   gfx_widgets_state_unlock();
+   struct progress_message_cmd *cmd;
+   if (!message || !*message)
+      return;
+   if (!(cmd = (struct progress_message_cmd*)malloc(sizeof(*cmd))))
+      return;
+   cmd->duration = duration;
+   cmd->priority = priority;
+   cmd->progress = progress;
+   strlcpy(cmd->message, message, sizeof(cmd->message));
+   mpsc_stack_push(&progress_message_pending, &cmd->link);
+}
+
+static void gfx_widget_progress_message_iterate(void *user_data,
+      unsigned dims, bool fullscreen,
+      const char *dir_assets, char *font_path, bool is_threaded)
+{
+   mpsc_stack_node_t *link =
+         mpsc_stack_reverse(mpsc_stack_drain(&progress_message_pending));
+   while (link)
+   {
+      struct progress_message_cmd *cmd = (struct progress_message_cmd*)link;
+      link                             = link->next;
+      gfx_widget_set_progress_message_state(cmd->message, cmd->duration,
+            cmd->priority, cmd->progress);
+      free(cmd);
+   }
 }
 
 /* Widget layout() */
@@ -191,8 +230,8 @@ static void gfx_widget_progress_message_layout(
    float bar_padding;
    dispgfx_widget_t *p_dispwidget             = (dispgfx_widget_t*)data;
    gfx_widget_progress_message_state_t *state = &p_w_progress_message_st;
-   unsigned last_video_width                  = p_dispwidget->last_video_width;
-   unsigned last_video_height                 = p_dispwidget->last_video_height;
+   unsigned last_video_width                  = VIDEO_SCALE_W(p_dispwidget->last_video_dims);
+   unsigned last_video_height                 = VIDEO_SCALE_H(p_dispwidget->last_video_dims);
    unsigned widget_padding                    = p_dispwidget->simple_widget_padding;
    gfx_widget_font_data_t *font_regular       = &p_dispwidget->gfx_widget_fonts.regular;
 
@@ -234,8 +273,8 @@ static void gfx_widget_progress_message_frame(void *data, void *user_data)
       video_frame_info_t *video_info       = (video_frame_info_t*)data;
       dispgfx_widget_t *p_dispwidget       = (dispgfx_widget_t*)user_data;
 
-      unsigned video_width                 = video_info->width;
-      unsigned video_height                = video_info->height;
+      unsigned video_width                 = VIDEO_SCALE_W(video_info->dims);
+      unsigned video_height                = VIDEO_SCALE_H(video_info->dims);
       void *userdata                       = video_info->userdata;
       gfx_display_t *p_disp                = (gfx_display_t*)video_info->disp_userdata;
 
@@ -253,14 +292,11 @@ static void gfx_widget_progress_message_frame(void *data, void *user_data)
       gfx_display_draw_quad(
             p_disp,
             userdata,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK(video_width, video_height),
             state->widget_x,
             state->widget_y,
-            state->widget_width,
-            state->widget_height,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK(state->widget_width, state->widget_height),
+            VIDEO_SCALE_PACK(video_width, video_height),
             backdrop_color,
             NULL);
 
@@ -270,14 +306,11 @@ static void gfx_widget_progress_message_frame(void *data, void *user_data)
       gfx_display_draw_quad(
             p_disp,
             userdata,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK(video_width, video_height),
             state->bar_bg_x,
             state->bar_bg_y,
-            state->bar_bg_width,
-            state->bar_bg_height,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK(state->bar_bg_width, state->bar_bg_height),
+            VIDEO_SCALE_PACK(video_width, video_height),
             state->bar_bg_color,
             NULL);
 
@@ -296,14 +329,11 @@ static void gfx_widget_progress_message_frame(void *data, void *user_data)
       gfx_display_draw_quad(
             p_disp,
             userdata,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK(video_width, video_height),
             state->bar_x,
             state->bar_y,
-            bar_width,
-            state->bar_height,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK(bar_width, state->bar_height),
+            VIDEO_SCALE_PACK(video_width, video_height),
             bar_color,
             NULL);
 
@@ -313,8 +343,7 @@ static void gfx_widget_progress_message_frame(void *data, void *user_data)
             state->message,
             state->text_x,
             state->text_y,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK(video_width, video_height),
             text_color,
             TEXT_ALIGN_CENTER,
             true);
@@ -322,7 +351,8 @@ static void gfx_widget_progress_message_frame(void *data, void *user_data)
       /* If the message queue is active, must flush the
        * text here to avoid overlaps */
       if (msg_queue_size > 0)
-         gfx_widgets_flush_text(video_width, video_height, font_regular);
+         gfx_widgets_flush_text(VIDEO_SCALE_PACK(video_width,
+               video_height), font_regular);
    }
 }
 
@@ -333,6 +363,15 @@ static void gfx_widget_progress_message_free(void)
    gfx_widget_progress_message_state_t *state = &p_w_progress_message_st;
    uintptr_t alpha_tag                        = (uintptr_t)&state->alpha;
    uintptr_t timer_tag                        = (uintptr_t)&state->timer;
+   mpsc_stack_node_t *link                    =
+         mpsc_stack_drain(&progress_message_pending);
+
+   while (link)
+   {
+      mpsc_stack_node_t *next = link->next;
+      free(link);
+      link                    = next;
+   }
 
    /* Kill any existing timer / animation */
    gfx_animation_kill_widget_by_tag(&timer_tag);
@@ -357,7 +396,7 @@ const gfx_widget_t gfx_widget_progress_message = {
    NULL, /* context_reset*/
    NULL, /* context_destroy */
    gfx_widget_progress_message_layout,
-   NULL, /* iterate */
+   gfx_widget_progress_message_iterate,
    gfx_widget_progress_message_frame,
    gfx_widget_progress_message_visible
 };

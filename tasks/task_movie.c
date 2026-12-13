@@ -44,6 +44,9 @@
 #include "tasks_internal.h"
 #include "../input/input_driver.h"
 #include "../input/bsv/bsvmovie.h"
+#ifdef HAVE_NETWORKING
+#include "../network/netplay/netplay.h"
+#endif
 
 #ifdef HAVE_STATESTREAM
 #if DEBUG
@@ -75,9 +78,15 @@ static bool bsv_movie_init_playback(bsv_movie_t *handle, const char *path)
    uint32_t header[REPLAY_HEADER_LEN] = {0};
    uint64_t header_size = REPLAY_HEADER_LEN_BYTES;
    uint32_t vsn                = 0;
+   /* Playback only reads the replay, so it is mapped where the platform
+    * maps files: frame reads copy from the mapping instead of going
+    * through stdio's buffer, and a checkpoint is decoded where the
+    * mapping holds it (bsv_movie_load_checkpoint).  smb:// and nfs://
+    * replays are read as before; a file whose mapping fails is read
+    * through its descriptor. */
    intfstream_t *file          = intfstream_open_file(path,
          RETRO_VFS_FILE_ACCESS_READ,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+         RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS);
 
    if (!file)
    {
@@ -120,15 +129,21 @@ static bool bsv_movie_init_record(
    time_t time_lil              = swap_if_big64(t);
    uint32_t state_size          = 0;
    uint32_t header[REPLAY_HEADER_LEN]  = {0};
-   intfstream_t *file           = intfstream_open_file(path,
-         RETRO_VFS_FILE_ACCESS_WRITE | RETRO_VFS_FILE_ACCESS_READ,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   intfstream_t *file           = NULL;
    settings_t *settings         = config_get_ptr();
 #ifdef HAVE_STATESTREAM
    bool is_small                = false;
    uint32_t superblock_size;
    uint32_t block_size;
 #endif
+
+#ifdef HAVE_NETWORKING
+   if (!netplay_bsv_movie_init(handle))
+      return false;
+#endif
+   file = intfstream_open_file(path,
+         RETRO_VFS_FILE_ACCESS_WRITE | RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
 
    if (!file)
    {
@@ -178,9 +193,10 @@ static bool bsv_movie_init_record(
 #ifdef HAVE_STATESTREAM
    header[REPLAY_HEADER_BLOCK_SIZE_INDEX]      = swap_if_big32(block_size);
    header[REPLAY_HEADER_SUPERBLOCK_SIZE_INDEX] = swap_if_big32(superblock_size);
-   header[REPLAY_HEADER_CHECKPOINT_CONFIG_INDEX] = (((uint32_t)handle->commit_interval) << 24) |
-      ((uint32_t)handle->commit_threshold << 16) |
-      (((uint32_t)handle->checkpoint_compression) << 8);
+   header[REPLAY_HEADER_CHECKPOINT_CONFIG_INDEX] = swap_if_big32(
+        (((uint32_t)handle->commit_interval) << 24)
+      | ((uint32_t)handle->commit_threshold << 16)
+      | (((uint32_t)handle->checkpoint_compression) << 8));
 #else
    header[REPLAY_HEADER_BLOCK_SIZE_INDEX]      = 0;
    header[REPLAY_HEADER_SUPERBLOCK_SIZE_INDEX] = 0;
@@ -193,8 +209,11 @@ static bool bsv_movie_init_record(
 #ifdef HAVE_STATESTREAM
    handle->superblocks      = uint32s_index_new(superblock_size, handle->commit_interval, handle->commit_threshold);
    handle->blocks           = uint32s_index_new(block_size/4, handle->commit_interval, handle->commit_threshold);
+   if (!handle->superblocks || !handle->blocks)
+      return false;
 #endif
-   if (state_size)
+   /* Netplay writes its first confirmed state instead. */
+   if (state_size && !BSV_MOVIE_IS_NETPLAY(handle))
       return bsv_movie_reset_recording(handle);
    
    handle->min_file_pos = sizeof(header);
@@ -204,12 +223,33 @@ static bool bsv_movie_init_record(
 
 void bsv_movie_free(bsv_movie_t *handle)
 {
+#ifdef HAVE_STATESTREAM
+   unsigned i;
+#endif
    intfstream_close(handle->file);
    free(handle->file);
 
    free(handle->frame_pos);
 
 #ifdef HAVE_STATESTREAM
+   if (handle->enc_checkpoints || handle->dec_checkpoints)
+      RARCH_DBG("[STATESTREAM] %u checkpoints encoded: %u blocks (%u reused,"
+            " %u skipped after %u compares, %u hashed), %u superblocks"
+            " (%u reused), %u KB in, %u KB out; %u decoded.\n",
+            handle->enc_checkpoints, handle->enc_blocks,
+            handle->enc_reused_blocks, handle->enc_skipped_blocks,
+            handle->enc_memcmps, handle->enc_hashes,
+            handle->enc_superblocks, handle->enc_reused_superblocks,
+            (unsigned)(handle->enc_bytes_in / 1024),
+            (unsigned)(handle->enc_bytes_out / 1024),
+            handle->dec_checkpoints);
+   for (i = 0; i < 2; i++)
+   {
+      if (!handle->mem_stream[i])
+         continue;
+      intfstream_close(handle->mem_stream[i]);
+      free(handle->mem_stream[i]);
+   }
    uint32s_index_free(handle->superblocks);
    uint32s_index_free(handle->blocks);
    free(handle->superblock_seq);
@@ -218,6 +258,9 @@ void bsv_movie_free(bsv_movie_t *handle)
       free(handle->last_save);
    if (handle->cur_save)
       free(handle->cur_save);
+   free(handle->ckpt_scratch[0]);
+   free(handle->ckpt_scratch[1]);
+   free(handle->ckpt_scratch[2]);
 
    free(handle);
 }
@@ -237,6 +280,7 @@ static bsv_movie_t *bsv_movie_init_internal(const char *path, enum rarch_movie_t
 
    handle->frame_pos       = frame_pos;
    handle->frame_mask      = (1 << 20) - 1;
+   handle->write_end       = UINT64_MAX;
 
    if (type == RARCH_MOVIE_PLAYBACK)
    {
@@ -251,6 +295,17 @@ static bsv_movie_t *bsv_movie_init_internal(const char *path, enum rarch_movie_t
    return handle;
 
 error:
+   /* The playback init path reads the first checkpoint and the first
+    * frame's events before the handle is installed.  On a short read
+    * those readers set BSV_FLAG_MOVIE_END on the global input state,
+    * but the handle is freed here and never enqueued, so the PLAYBACK
+    * flag is never set alongside it.  Left behind, MOVIE_END makes the
+    * run loop issue CMD_EVENT_PAUSE after every frame while
+    * movie_stop() has no PLAYBACK/RECORDING flag to clear it through:
+    * a permanent pause that survives Close Content and only ends with
+    * a process restart (#19622).  A handle that failed to initialise
+    * must not leave any flag behind. */
+   input_state_get_ptr()->bsv_movie_state.flags &= ~BSV_FLAG_MOVIE_END;
    if (handle)
       bsv_movie_free(handle);
    return NULL;
@@ -295,9 +350,14 @@ static bool bsv_movie_start_playback(input_driver_state_t *input_st, char *path)
       input_st->bsv_movie_state_handle. */
    if (!(state = bsv_movie_init_internal(path, RARCH_MOVIE_PLAYBACK)))
    {
-      RARCH_ERR("[Replay] %s: \"%s\".\n",
-            msg_hash_to_str(MSG_FAILED_TO_LOAD_MOVIE_FILE),
-            path);
+      /* This runs from the task callback, after CMD_EVENT_PLAY_REPLAY
+       * has already returned success, so the command's own failure
+       * message never fires for an unreadable file.  Tell the user
+       * here, as the record path does. */
+      _msg = msg_hash_to_str(MSG_FAILED_TO_LOAD_MOVIE_FILE);
+      runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+      RARCH_ERR("[Replay] %s: \"%s\".\n", _msg, path);
       return false;
    }
 
@@ -318,7 +378,11 @@ static bool bsv_movie_start_playback(input_driver_state_t *input_st, char *path)
    later we can replace the start_record/start_playback flags and
    remove the entirety of input_driver_st bsv_state, which is only
    needed due to mixing sync and async during initialization. */
-typedef struct bsv_state moviectl_task_state_t;
+typedef struct
+{
+   struct bsv_state bsv;
+   retro_task_callback_t cb; /* the caller's */
+} moviectl_task_state_t;
 
 /* True from the push of a playback-start task until its main-thread
  * callback has installed the replay handle.
@@ -355,11 +419,19 @@ static void moviectl_start_playback_cb(retro_task_t *task,
       void *task_data,
       void *user_data, const char *error)
 {
-  struct bsv_state *state        = (struct bsv_state *)task_data;
+  moviectl_task_state_t *state   = (moviectl_task_state_t *)task_data;
   input_driver_state_t *input_st = input_state_get_ptr();
+  int64_t id                     = 0;
+  char id_str[24];
   movie_playback_start_pending   = false;
-  input_st->bsv_movie_state      = *state;
-  bsv_movie_start_playback(input_st, state->movie_start_path);
+  input_st->bsv_movie_state      = state->bsv;
+  if (   bsv_movie_start_playback(input_st, state->bsv.movie_start_path)
+      && input_st->bsv_movie_state_next_handle)
+     id = input_st->bsv_movie_state_next_handle->identifier;
+  snprintf(id_str, sizeof(id_str), "%lld", (long long)id);
+  if (state->cb)
+     state->cb(task, id_str, user_data, error ? error
+           : id ? NULL : msg_hash_to_str(MSG_FAILED_TO_LOAD_MOVIE_FILE));
   free(state);
 }
 
@@ -385,10 +457,14 @@ static void moviectl_start_record_cb(retro_task_t *task,
       void *task_data,
       void *user_data, const char *error)
 {
-  struct bsv_state *state        = (struct bsv_state *)task_data;
+  moviectl_task_state_t *state   = (moviectl_task_state_t *)task_data;
   input_driver_state_t *input_st = input_state_get_ptr();
-  input_st->bsv_movie_state      = *state;
-  bsv_movie_start_record(input_st, state->movie_start_path);
+  bool started;
+  input_st->bsv_movie_state      = state->bsv;
+  started = bsv_movie_start_record(input_st, state->bsv.movie_start_path);
+  if (state->cb)
+     state->cb(task, state->bsv.movie_start_path, user_data, error ? error
+           : started ? NULL : msg_hash_to_str(MSG_FAILED_TO_START_MOVIE_RECORD));
   free(state);
 }
 
@@ -427,8 +503,20 @@ bool movie_stop_record(input_driver_state_t *input_st)
    bsv_movie_t *movie = input_st->bsv_movie_state_handle;
    uint32_t frame_count;
    const char *_msg = msg_hash_to_str(MSG_MOVIE_RECORD_STOPPED);
+   /* The record task installs the handle as next_handle; the run loop
+    * promotes it on the next frame (bsv_movie_dequeue_next).  Halted
+    * before a frame has run - from the menu with the core paused, say
+    * - it is still pending, and stopping through the promoted handle
+    * alone returned false with the RECORDING flag and the pending
+    * handle both left in place: the session was stuck "recording" and
+    * every later Record/Play Replay refused.  A pending recording is
+    * a recording of zero frames; finish it like any other. */
+   if (!movie)
+      movie = input_st->bsv_movie_state_next_handle;
    if (!movie)
       return false;
+   if (movie->netplay_error)
+      RARCH_WARN("[Replay] Netplay recording stopped: %s.\n", movie->netplay_error);
    runloop_msg_queue_push(_msg, strlen(_msg), 2, 180, true, NULL,
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
    RARCH_LOG("[Replay] %s\n", _msg);
@@ -455,10 +543,16 @@ bool movie_stop_record(input_driver_state_t *input_st)
 
 bool movie_stop(input_driver_state_t *input_st)
 {
+   task_notify_fire(&input_st->bsv_movie_op, NULL, "The replay stopped.");
    if (input_st->bsv_movie_state.flags & BSV_FLAG_MOVIE_PLAYBACK)
       return movie_stop_playback(input_st);
    else if (input_st->bsv_movie_state.flags & BSV_FLAG_MOVIE_RECORDING)
       return movie_stop_record(input_st);
+   /* No movie is active, so nothing above cleared the flags.  Drop a
+    * stray MOVIE_END here too: the run loop pauses every frame while
+    * it is set, and this is also what Close Content calls, so it must
+    * not carry the flag into the next content. */
+   input_st->bsv_movie_state.flags &= ~BSV_FLAG_MOVIE_END;
    if (input_st->bsv_movie_state_handle)
       RARCH_ERR("[Replay] Didn't really stop movie!\n");
    return true;
@@ -466,18 +560,26 @@ bool movie_stop(input_driver_state_t *input_st)
 
 bool movie_start_playback(input_driver_state_t *input_st, char *path)
 {
+   return movie_start_playback_notify(input_st, path, NULL, NULL);
+}
+
+bool movie_start_playback_notify(input_driver_state_t *input_st, char *path,
+      retro_task_callback_t cb, void *user_data)
+{
   retro_task_t       *task      = task_init();
   moviectl_task_state_t *state  = (moviectl_task_state_t *)calloc(1, sizeof(*state));
   bool file_exists              = filestream_exists(path);
 
   if (task && state && file_exists)
   {
-     *state                        = input_st->bsv_movie_state;
-     strlcpy(state->movie_start_path, path, sizeof(state->movie_start_path));
+     state->bsv                    = input_st->bsv_movie_state;
+     state->cb                     = cb;
+     strlcpy(state->bsv.movie_start_path, path, sizeof(state->bsv.movie_start_path));
      task->type                    = TASK_TYPE_NONE;
      task->state                   = state;
      task->handler                 = task_moviectl_playback_handler;
      task->callback                = moviectl_start_playback_cb;
+     task->user_data               = user_data;
      task->title                   = strdup(msg_hash_to_str(MSG_STARTING_MOVIE_PLAYBACK));
 
      movie_playback_start_pending  = true;
@@ -499,6 +601,12 @@ bool movie_start_playback(input_driver_state_t *input_st, char *path)
 
 bool movie_start_record(input_driver_state_t *input_st, char*path)
 {
+   return movie_start_record_notify(input_st, path, NULL, NULL);
+}
+
+bool movie_start_record_notify(input_driver_state_t *input_st, char *path,
+      retro_task_callback_t cb, void *user_data)
+{
    const char *_msg              = msg_hash_to_str(MSG_STARTING_MOVIE_RECORD_TO);
    retro_task_t       *task      = task_init();
    moviectl_task_state_t *state  = (moviectl_task_state_t *)calloc(1, sizeof(*state));
@@ -507,8 +615,9 @@ bool movie_start_record(input_driver_state_t *input_st, char*path)
    {
       size_t _len;
       char msg[128];
-      *state                     = input_st->bsv_movie_state;
-      strlcpy(state->movie_start_path, path, sizeof(state->movie_start_path));
+      state->bsv                 = input_st->bsv_movie_state;
+      state->cb                  = cb;
+      strlcpy(state->bsv.movie_start_path, path, sizeof(state->bsv.movie_start_path));
 
       _len                       = strlcpy(msg, _msg, sizeof(msg));
       snprintf(msg + _len, sizeof(msg) - _len, " \"%s\".", path);
@@ -516,7 +625,11 @@ bool movie_start_record(input_driver_state_t *input_st, char*path)
       task->type                 = TASK_TYPE_NONE;
       task->state                = state;
       task->handler              = task_moviectl_record_handler;
+      /* It waits for a state load to retire, which happens on the main
+       * thread, so it looks from there, once per check. */
+      task->flags               |= RETRO_TASK_FLG_MAIN_THREAD;
       task->callback             = moviectl_start_record_cb;
+      task->user_data            = user_data;
 
       task->title                = strdup(msg);
 

@@ -20,6 +20,8 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+#include <retro_posix_source.h>
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -30,6 +32,8 @@
 #include <retro_miscellaneous.h>
 #include <encodings/crc32.h>
 #include <string/stdstring.h>
+
+#include <limits.h>
 
 /* The ZIP DEFLATE backend can be built against zlib or against the
  * clean-room inflate implementation in encodings/deflate.h.  Define
@@ -47,9 +51,9 @@
 
 #ifdef ARCHIVE_HAVE_ZLIB
 #include <zlib.h>
-#else
-#include <encodings/deflate.h>
 #endif
+/* Deflate64, and DEFLATE without zlib */
+#include <encodings/deflate.h>
 
 /* Either decoder will do for a member stored with Zstandard; rzstd is
  * preferred where a build has it, and the reference remains available
@@ -57,6 +61,23 @@
 #ifdef HAVE_RZSTD
 #define ZIP_HAVE_ZSTD 1
 #include <encodings/rzstd.h>
+#endif
+
+#ifdef HAVE_RBZIP2
+#include <encodings/rbzip2.h>
+
+/* How far a streaming bzip2 member is read ahead of its decoder, in a
+ * ring of twice it */
+#ifndef ZIP_BZIP2_AHEAD
+#define ZIP_BZIP2_AHEAD RBZIP2_AHEAD
+#endif
+#endif
+
+/* LZMA members decode through the 7z backend's LZMA decoder. */
+#ifdef HAVE_7ZIP
+#define ZIP_HAVE_LZMA 1
+#include <7z/r7z_lzma.h>
+#include <7z/r7z_lzma_stream.h>
 #endif
 
 #ifndef CENTRAL_FILE_HEADER_SIGNATURE
@@ -67,14 +88,48 @@
 #define END_OF_CENTRAL_DIR_SIGNATURE 0x06054b50
 #endif
 
+/* ZIP64: the end of the directory, and where to find it */
+#define ZIP64_END_OF_CENTRAL_DIR_SIGNATURE         0x06064b50
+#define ZIP64_END_OF_CENTRAL_DIR_LOCATOR_SIGNATURE 0x07064b50
+/* the extra field that holds a member's 64-bit sizes and offset */
+#define ZIP64_EXTRA_ID 0x0001
+
 #define _READ_CHUNK_SIZE   (128*1024)   /* Read 128KiB compressed chunks */
+/* Output window a deflated member is inflated through when it goes
+ * to a file: written out each time it fills, instead of the whole
+ * member being held in memory and written in one go */
+#define ZIP_STREAM_WINDOW  (256*1024)
 
 enum file_archive_compression_mode
 {
-   ZIP_MODE_STORED   = 0,
-   ZIP_MODE_DEFLATED = 8,
-   ZIP_MODE_ZSTD     = 93
+   ZIP_MODE_STORED    = 0,
+   ZIP_MODE_DEFLATED  = 8,
+   ZIP_MODE_DEFLATE64 = 9,
+   ZIP_MODE_BZIP2     = 12,
+   ZIP_MODE_LZMA      = 14,
+   ZIP_MODE_ZSTD      = 93
 };
+
+/* The modes decoded whole, in one call, into a buffer of the member's
+ * size. */
+#ifdef ZIP_HAVE_ZSTD
+#define ZIP_WHOLE_ZSTD(m)  ((m) == ZIP_MODE_ZSTD)
+#else
+#define ZIP_WHOLE_ZSTD(m)  0
+#endif
+#ifdef HAVE_RBZIP2
+#define ZIP_WHOLE_BZIP2(m) ((m) == ZIP_MODE_BZIP2)
+#else
+#define ZIP_WHOLE_BZIP2(m) 0
+#endif
+#ifdef ZIP_HAVE_LZMA
+#define ZIP_WHOLE_LZMA(m)  ((m) == ZIP_MODE_LZMA)
+#else
+#define ZIP_WHOLE_LZMA(m)  0
+#endif
+#define ZIP_MODE_WHOLE(m)  (     (m) == ZIP_MODE_DEFLATE64 \
+                              || ZIP_WHOLE_ZSTD(m) || ZIP_WHOLE_BZIP2(m) \
+                              || ZIP_WHOLE_LZMA(m))
 
 typedef struct
 {
@@ -83,16 +138,36 @@ typedef struct
    uint8_t *directory_entry;
    uint8_t *directory_end;
    uint64_t fdoffset;
-   uint32_t boffset, csize, usize;
+   uint64_t entry_offset;  /* local header of the entry in hand */
+   uint64_t boffset, csize, usize;
+   uint64_t out_off;       /* bytes of output produced so far */
+   size_t   win_len;       /* size of decompressed_data */
+   size_t   win_pos;       /* bytes of it filled (rinflate) */
+   uint32_t entry_crc;     /* central-directory CRC of the entry in hand */
+   uint32_t expect_crc;    /* CRC the member in progress has to match */
+   uint32_t crc;           /* CRC of the output produced so far */
    unsigned cmode;
 #ifdef ARCHIVE_HAVE_ZLIB
-   z_stream *zstream;
+   z_stream *zstream;      /* kept across members */
 #else
-   void *zstream;          /* rinflate stream handle */
+   void *zstream;          /* rinflate stream handle, kept across members */
    int    out_bound;       /* output buffer already handed to the decoder */
 #endif
    uint8_t *tmpbuf;
+   size_t   tmpbuf_len;
+   void    *bz;            /* the bzip2 decoder, made at the first
+                              bzip2 member and kept */
+   void    *z64;           /* a streaming Deflate64 member's decoder */
+   void    *zs;            /* a streaming Zstandard member's decoder */
+   void    *lz;            /* a streaming LZMA member's decoder, */
+   uint16_t *lz_probs;     /* and its probabilities */
+   size_t   in_have;       /* input in tmpbuf not yet taken */
+   /* The whole member, or a ZIP_STREAM_WINDOW of it when streaming */
    uint8_t *decompressed_data;
+   bool     inflating;     /* a DEFLATE member is in progress */
+   bool     begun;         /* a streaming bzip2 member's first block is
+                              decoded */
+   bool     streaming;     /* output goes to state->pending_sink */
 } zip_context_t;
 
 static INLINE uint32_t read_le(const uint8_t *data, size_t len)
@@ -103,6 +178,23 @@ static INLINE uint32_t read_le(const uint8_t *data, size_t len)
    for (i = 0; i < len; i += 8)
       val |= (uint32_t)*data++ << i;
    return val;
+}
+
+static INLINE uint64_t read_le64(const uint8_t *data)
+{
+   return (uint64_t)read_le(data, 4) | ((uint64_t)read_le(data + 4, 4) << 32);
+}
+
+/* @len octets at @off: one read at the offset, or a seek and a read
+ * where the file has none */
+static int64_t zip_read_at(RFILE *f, void *buf, int64_t len, int64_t off)
+{
+   int64_t got = filestream_read_at(f, buf, len, off);
+   if (got >= 0)
+      return got;
+   if (filestream_seek(f, off, RETRO_VFS_SEEK_POSITION_START) < 0)
+      return -1;
+   return filestream_read(f, buf, len);
 }
 
 static void zip_context_free_stream(
@@ -117,15 +209,17 @@ static void zip_context_free_stream(
       rinflate_free(zip_context->zstream);
       zip_context->out_bound = 0;
 #endif
-      zip_context->fdoffset = 0;
-      zip_context->csize = 0;
-      zip_context->usize = 0;
       zip_context->zstream = NULL;
    }
+   zip_context->inflating = false;
+   zip_context->fdoffset  = 0;
+   zip_context->csize     = 0;
+   zip_context->usize     = 0;
    if (zip_context->tmpbuf)
    {
       free(zip_context->tmpbuf);
-      zip_context->tmpbuf = NULL;
+      zip_context->tmpbuf     = NULL;
+      zip_context->tmpbuf_len = 0;
    }
    if (zip_context->decompressed_data && !keep_decompressed)
    {
@@ -134,51 +228,242 @@ static void zip_context_free_stream(
    }
 }
 
+/* Drops the member in progress, if any. The inflate stream and the
+ * read buffer stay for the next member. */
+static void zip_context_reset_member(zip_context_t *zip_context)
+{
+   if (zip_context->z64)
+   {
+      rinflate64_free(zip_context->z64);
+      zip_context->z64 = NULL;
+   }
+#ifdef ZIP_HAVE_ZSTD
+   rzstd_blocks_free((rzstd_blocks_t*)zip_context->zs);
+#endif
+   zip_context->zs        = NULL;
+   free(zip_context->lz);
+   free(zip_context->lz_probs);
+   zip_context->lz        = NULL;
+   zip_context->lz_probs  = NULL;
+   zip_context->begun     = false;
+   zip_context->in_have   = 0;
+   zip_context->inflating = false;
+   zip_context->streaming = false;
+   zip_context->win_len   = 0;
+   zip_context->win_pos   = 0;
+#ifndef ARCHIVE_HAVE_ZLIB
+   zip_context->out_bound = 0;
+#endif
+   zip_context->fdoffset  = 0;
+   zip_context->csize     = 0;
+   zip_context->usize     = 0;
+   if (zip_context->decompressed_data)
+   {
+      free(zip_context->decompressed_data);
+      zip_context->decompressed_data = NULL;
+   }
+}
+
+static bool zip_context_reserve_tmpbuf(zip_context_t *zip_context,
+      size_t len)
+{
+   if (zip_context->tmpbuf_len >= len)
+      return true;
+   free(zip_context->tmpbuf);
+   zip_context->tmpbuf_len = 0;
+   if (!(zip_context->tmpbuf = (uint8_t*)malloc(len)))
+      return false;
+   zip_context->tmpbuf_len = len;
+   return true;
+}
+
+#ifdef HAVE_RBZIP2
+/* The bzip2 member read on into the ring of @cap at tmpbuf, up to
+ * where the decoder has @taken it to, a whole ring ahead, or its end */
+static bool zip_bzip2_fill(struct file_archive_transfer *state,
+      zip_context_t *zip_context, uint64_t taken, size_t cap)
+{
+   uint64_t to = taken + cap;
+   if (to > zip_context->csize)
+      to = zip_context->csize;
+   while (zip_context->boffset < to)
+   {
+      size_t at = (size_t)(zip_context->boffset % cap);
+      size_t n  = cap - at;
+      if (n > to - zip_context->boffset)
+         n = (size_t)(to - zip_context->boffset);
+      if (zip_read_at(state->archive_file, zip_context->tmpbuf + at,
+               (int64_t)n,
+               (int64_t)(zip_context->fdoffset + zip_context->boffset))
+            != (int64_t)n)
+         return false;
+      zip_context->boffset += n;
+   }
+   return true;
+}
+#endif
+
+/* Up to @len octets of member data at @off: lent from the stream
+ * where it can, otherwise read into @buf. A lent pointer holds until
+ * the next call on @f. Callers keep @len to a slice whose output is
+ * still in cache for the CRC. */
+static int64_t zip_member_input(RFILE *f, int64_t off, int64_t len,
+      uint8_t *buf, const uint8_t **ptr)
+{
+   int64_t rd;
+   filestream_seek(f, off, RETRO_VFS_SEEK_POSITION_START);
+   if ((rd = filestream_view(f, len, ptr)) > 0)
+      return rd;
+   *ptr = buf;
+   return filestream_read(f, buf, len);
+}
+
+#if defined(ZIP_HAVE_ZSTD) || defined(HAVE_RBZIP2)
+/* All @csize octets of a member at @off where they lie: in the mapping,
+ * or what the stream lends when it holds all of them; NULL when they
+ * would have to be read */
+static const uint8_t *zip_member_lent(struct file_archive_transfer *state,
+      int64_t off, uint64_t csize)
+{
+   const uint8_t *src = NULL;
+   if (csize > (uint64_t)((size_t)-1))
+      return NULL;
+#ifdef VFS_HAVE_FILE_MAPPING
+   if (state->archive_mmap_data)
+      return state->archive_mmap_data + (size_t)off;
+#endif
+   filestream_seek(state->archive_file, off, RETRO_VFS_SEEK_POSITION_START);
+   if (filestream_view(state->archive_file, csize, &src) == (int64_t)csize)
+      return src;
+   return NULL;
+}
+#endif
+
+/* All @csize octets of a member at @off that is decoded whole: from
+ * the mapping, from what the stream lends when it holds all of it, or
+ * else read into *@buf, grown to *@cap as need be. NULL on failure. */
+static const uint8_t *zip_member_whole(struct file_archive_transfer *state,
+      int64_t off, uint64_t csize, uint8_t **buf, size_t *cap)
+{
+   const uint8_t *src = NULL;
+   if (csize > (uint64_t)((size_t)-1))
+      return NULL;
+#ifdef VFS_HAVE_FILE_MAPPING
+   if (state->archive_mmap_data)
+      return state->archive_mmap_data + (size_t)off;
+#endif
+   filestream_seek(state->archive_file, off, RETRO_VFS_SEEK_POSITION_START);
+   if (filestream_view(state->archive_file, csize, &src) == (int64_t)csize)
+      return src;
+   if (*cap < csize)
+   {
+      uint8_t *p = (uint8_t*)realloc(*buf, csize ? (size_t)csize : 1);
+      if (!p)
+         return NULL;
+      *buf = p;
+      *cap = (size_t)csize;
+   }
+   if (zip_read_at(state->archive_file, *buf, (int64_t)csize, off)
+         != (int64_t)csize)
+      return NULL;
+   return *buf;
+}
+
+/* A member of a mode decoded whole, @csize octets at @src, into @dst,
+ * which holds exactly its @usize; true when it decodes to that and to
+ * @crc. *@bz is made at the first bzip2 member. */
+static bool zip_decode_whole(unsigned cmode, void **bz, uint8_t *dst,
+      size_t usize, const uint8_t *src, size_t csize, uint32_t crc)
+{
+   size_t result = 0;
+   bool   ok     = false;
+   (void)bz;
+   if (cmode == ZIP_MODE_DEFLATE64)
+      ok = rinflate64_decode(dst, usize, src, csize, &result)
+         == RDEFLATE_PROCESS_END;
+#ifdef ZIP_HAVE_LZMA
+   /* the LZMA SDK's version, the properties' size, the properties,
+    * then the stream */
+   if (cmode == ZIP_MODE_LZMA)
+   {
+      rlzma_dec_t *dec;
+      if (     csize < 4 + RLZMA_PROPS_SIZE
+            || src[2] != RLZMA_PROPS_SIZE || src[3] != 0
+            || !(dec = (rlzma_dec_t*)malloc(sizeof(*dec))))
+         return false;
+      ok = rlzma_dec_init(dec, src + 4) == RLZMA_OK
+         && rlzma_dec_decode(dec, dst, usize, src + 4 + RLZMA_PROPS_SIZE,
+               csize - 4 - RLZMA_PROPS_SIZE) == RLZMA_OK;
+      free(dec);
+      result = usize;
+   }
+#endif
+#ifdef ZIP_HAVE_ZSTD
+   if (cmode == ZIP_MODE_ZSTD)
+      ok = rzstd_decode(dst, usize, src, csize, &result) == RZSTD_PROCESS_END;
+#endif
+#ifdef HAVE_RBZIP2
+   if (cmode == ZIP_MODE_BZIP2)
+   {
+      if (!*bz && !(*bz = rbzip2_new()))
+         return false;
+      ok = rbzip2_decode((rbzip2_t*)*bz, dst, usize, src, csize, &result)
+         == RBZIP2_OK;
+   }
+#endif
+   return ok && result == usize && encoding_crc32(0, dst, usize) == crc;
+}
+
 static bool zlib_stream_decompress_data_to_file_init(
       void *context, file_archive_file_handle_t *handle,
-      const uint8_t *cdata, unsigned cmode, uint32_t csize, uint32_t size)
+      const uint8_t *cdata, unsigned cmode, uint64_t csize, uint64_t size)
 {
    int64_t offsetData;
    uint8_t *local_header;
    uint32_t offsetNL, offsetEL;
    uint8_t local_header_buf[4];
+   bool mapped                = false;
    zip_context_t *zip_context = (zip_context_t *)context;
    struct file_archive_transfer *state = zip_context->state;
+   /* The local header of the entry the walk is on. cdata carries it
+    * too, but a pointer cannot hold an offset past 4 GiB on a 32-bit
+    * host. */
+   uint64_t local                      = zip_context->entry_offset;
 
-   /* free previous data and stream if left unfinished */
-   zip_context_free_stream(zip_context, false);
+   (void)cdata;
+
+   /* free previous data if left unfinished */
+   zip_context_reset_member(zip_context);
+
+   if (local > (uint64_t)state->archive_size - 30
+         || state->archive_size < 30)
+      return false;
+
+#ifdef VFS_HAVE_FILE_MAPPING
+   mapped = (state->archive_mmap_data != NULL);
+#endif
 
    /* seek past most of the local directory header */
 #ifdef VFS_HAVE_FILE_MAPPING
    if (state->archive_mmap_data)
    {
-      /* cdata is a file offset taken from the central directory and is
-       * not otherwise validated, so bound the 30-byte local header
-       * (26 skipped + 4 read here) against the mapping before reading
-       * it - a crafted offset near the end of the archive would
-       * otherwise read past the mmap. */
-      if ((int64_t)(size_t)cdata + 26 + 4 > state->archive_size)
-      {
-         zip_context_free_stream(zip_context, false);
-         return false;
-      }
-      local_header = state->archive_mmap_data + (size_t)cdata + 26;
+      /* The offset is the central directory's word: the 30-byte
+       * local header (26 skipped + 4 read here) was bounded against
+       * the archive above, before anything is read from the mapping. */
+      local_header = state->archive_mmap_data + (size_t)local + 26;
    }
    else
 #endif
    {
-      filestream_seek(state->archive_file, (int64_t)(size_t)cdata + 26, RETRO_VFS_SEEK_POSITION_START);
-      if (filestream_read(state->archive_file, local_header_buf, 4) != 4)
-      {
-         zip_context_free_stream(zip_context, false);
+      if (zip_read_at(state->archive_file, local_header_buf, 4,
+               (int64_t)local + 26) != 4)
          return false;
-      }
       local_header = local_header_buf;
    }
 
    offsetNL = read_le(local_header,     2); /* file name length */
    offsetEL = read_le(local_header + 2, 2); /* extra field length */
-   offsetData = (int64_t)(size_t)cdata + 26 + 4 + offsetNL + offsetEL;
+   offsetData = (int64_t)local + 26 + 4 + offsetNL + offsetEL;
 
    /* offsetData and the member sizes come from the archive and drive
     * the mmap reads in the iterate step below (memcpy of usize bytes
@@ -198,99 +483,187 @@ static bool zlib_stream_decompress_data_to_file_init(
     * archive, and there it is bounded below. */
    if (       offsetData < 0
          ||   offsetData          > state->archive_size
-         || (int64_t)csize        > state->archive_size - offsetData
+         ||   csize > (uint64_t)(state->archive_size - offsetData)
          || (      cmode == ZIP_MODE_STORED
-               && (int64_t)size   > state->archive_size - offsetData))
-   {
-      zip_context_free_stream(zip_context, false);
+               &&   size  > (uint64_t)(state->archive_size - offsetData)))
       return false;
-   }
 
    zip_context->fdoffset              = offsetData;
    zip_context->usize                 = size;
    zip_context->csize                 = csize;
    zip_context->boffset               = 0;
+   zip_context->expect_crc            = zip_context->entry_crc;
+   zip_context->crc                   = 0;
+   zip_context->out_off               = 0;
    zip_context->cmode                 = cmode;
-   zip_context->decompressed_data     = (uint8_t*)malloc(size);
-   zip_context->zstream               = NULL;
-   zip_context->tmpbuf                = NULL;
 
-   /* NULL-check the decompressed_data malloc: subsequent
-    * consumers (zip_context_iterate, and line 155 below where
-    * zstream->next_out = decompressed_data seeds the inflate
-    * output) unconditionally dereference it.  On OOM fail the
-    * whole context setup via zip_context_free_stream which is
-    * NULL-safe for both zstream and tmpbuf. */
-   if (!zip_context->decompressed_data)
-   {
-      zip_context_free_stream(zip_context, false);
+   /* A member bound for a file is written out as it goes, a stored one
+    * however small, from where it lies; anything else is decoded whole
+    * into memory that has to hold it */
+   zip_context->streaming = state->pending_sink
+         && (size > ZIP_STREAM_WINDOW || cmode == ZIP_MODE_STORED);
+   if (!zip_context->streaming && size > (uint64_t)((size_t)-1))
       return false;
-   }
-
-   if (cmode == ZIP_MODE_DEFLATED)
-   {
 #ifdef ARCHIVE_HAVE_ZLIB
-      /* Initialize the zlib inflate machinery */
-      zip_context->zstream            = (z_stream*)malloc(sizeof(z_stream));
-      zip_context->tmpbuf             = (uint8_t*)malloc(_READ_CHUNK_SIZE);
+   /* zlib's avail_out holds 32 bits */
+   if (     !zip_context->streaming && cmode == ZIP_MODE_DEFLATED
+         && size > 0xFFFFFFFFu)
+      return false;
+#endif
+   zip_context->win_len   = zip_context->streaming
+         ? (size < ZIP_STREAM_WINDOW ? (size_t)size : ZIP_STREAM_WINDOW)
+         : (size_t)size;
+   zip_context->win_pos   = 0;
 
-      /* NULL-check both mallocs: the zstream->next_in etc.
-       * field writes below NULL-deref on OOM for zstream, and
-       * inflate() later reads from tmpbuf.  Fail the context
-       * setup on either failure. */
-      if (!zip_context->zstream || !zip_context->tmpbuf)
+#ifdef ZIP_HAVE_LZMA
+   /* LZMA's window is its dictionary, which its matches reach back
+    * across: the size its properties ask for, or the member's own */
+   if (cmode == ZIP_MODE_LZMA && zip_context->streaming)
+   {
+      uint8_t  hdr[4 + RLZMA_PROPS_SIZE];
+      uint32_t dict, lc, lp, d;
+#ifdef VFS_HAVE_FILE_MAPPING
+      if (mapped)
+         memcpy(hdr, state->archive_mmap_data + (size_t)offsetData,
+               csize < sizeof(hdr) ? 0 : sizeof(hdr));
+      else
+#endif
       {
-         zip_context_free_stream(zip_context, false);
+         if (     csize < sizeof(hdr)
+               || zip_read_at(state->archive_file, hdr, sizeof(hdr),
+                  offsetData) != (int64_t)sizeof(hdr))
+            return false;
+      }
+      if (     csize < sizeof(hdr)
+            || hdr[2] != RLZMA_PROPS_SIZE || hdr[3] != 0
+            || (d = hdr[4]) >= 9 * 5 * 5)
+         return false;
+      lc   = d % 9;
+      lp   = (d / 9) % 5;
+      dict = read_le(hdr + 5, 4);
+      if (dict < 4096)
+         dict = 4096;
+      if (lc + lp > RLZMA_STREAM_LCLP_MAX)
+         return false;
+      zip_context->win_len = (uint64_t)dict < size ? (size_t)dict
+         : (size_t)size;
+      zip_context->boffset = sizeof(hdr);
+      if (     !(zip_context->lz = malloc(sizeof(rlzma_stream_t)))
+            || !(zip_context->lz_probs = (uint16_t*)malloc(
+                  RLZMA_STREAM_NUM_PROBS(lc, lp) * sizeof(uint16_t)))
+            || !(zip_context->decompressed_data =
+                  (uint8_t*)malloc(zip_context->win_len))
+            || rlzma_stream_init((rlzma_stream_t*)zip_context->lz, hdr + 4,
+                  zip_context->lz_probs, zip_context->decompressed_data,
+                  zip_context->win_len) != RLZMA_OK
+            || (!mapped && !zip_context_reserve_tmpbuf(zip_context,
+                  _READ_CHUNK_SIZE)))
+      {
+         zip_context_reset_member(zip_context);
+         return false;
+      }
+      rlzma_stream_reset((rlzma_stream_t*)zip_context->lz);
+      return true;
+   }
+#endif
+
+   /* NULL-check the decompressed_data malloc: the iterate step and
+    * the inflate output binding below dereference it. */
+   if (!(zip_context->decompressed_data = (uint8_t*)malloc(
+               zip_context->win_len ? zip_context->win_len : 1)))
+      return false;
+
+   if (cmode == ZIP_MODE_DEFLATE64 && zip_context->streaming)
+   {
+      /* read in chunks behind what the decoder left of the last,
+       * unless the archive is mapped */
+      if (     !(zip_context->z64 = rinflate64_new())
+            || (!mapped && !zip_context_reserve_tmpbuf(zip_context,
+                  _READ_CHUNK_SIZE + RINFLATE64_LOOKAHEAD)))
+      {
+         zip_context_reset_member(zip_context);
+         return false;
+      }
+   }
+   else if (cmode == ZIP_MODE_DEFLATED)
+   {
+      /* A mapped archive is inflated straight out of the mapping. */
+      if (!mapped && !zip_context_reserve_tmpbuf(zip_context,
+               _READ_CHUNK_SIZE))
+      {
+         zip_context_reset_member(zip_context);
+         return false;
+      }
+
+#ifdef ARCHIVE_HAVE_ZLIB
+      if (!zip_context->zstream)
+      {
+         if (!(zip_context->zstream = (z_stream*)calloc(1,
+                     sizeof(z_stream))))
+         {
+            zip_context_reset_member(zip_context);
+            return false;
+         }
+         if (inflateInit2(zip_context->zstream, -MAX_WBITS) != Z_OK)
+         {
+            free(zip_context->zstream);
+            zip_context->zstream = NULL;
+            zip_context_reset_member(zip_context);
+            return false;
+         }
+      }
+      else if (inflateReset(zip_context->zstream) != Z_OK)
+      {
+         zip_context_reset_member(zip_context);
          return false;
       }
 
       zip_context->zstream->next_in   = NULL;
       zip_context->zstream->avail_in  = 0;
-      zip_context->zstream->total_in  = 0;
       zip_context->zstream->next_out  = zip_context->decompressed_data;
-      zip_context->zstream->avail_out = size;
-      zip_context->zstream->total_out = 0;
-
-      zip_context->zstream->zalloc    = NULL;
-      zip_context->zstream->zfree     = NULL;
-      zip_context->zstream->opaque    = NULL;
-
-      if (inflateInit2(zip_context->zstream, -MAX_WBITS) != Z_OK)
-      {
-         free(zip_context->zstream);
-         zip_context->zstream = NULL;
-         zip_context_free_stream(zip_context, false);
-         return false;
-      }
+      zip_context->zstream->avail_out = (uInt)zip_context->win_len;
 #else
-      /* Initialize the built-in raw-DEFLATE decoder.  The output buffer
-       * (the full decompressed_data) is bound once on the first iterate
-       * call; only compressed input is fed incrementally after that. */
-      zip_context->zstream            = rinflate_new(-15);
-      zip_context->tmpbuf             = (uint8_t*)malloc(_READ_CHUNK_SIZE);
-      zip_context->out_bound          = 0;
-
-      if (!zip_context->zstream || !zip_context->tmpbuf)
+      /* The output buffer (the full decompressed_data) is bound once
+       * on the first iterate call; only compressed input is fed
+       * incrementally after that. */
+      if (!zip_context->zstream)
       {
-         zip_context_free_stream(zip_context, false);
-         return false;
+         if (!(zip_context->zstream = rinflate_new(-15)))
+         {
+            zip_context_reset_member(zip_context);
+            return false;
+         }
       }
+      else
+         rinflate_reset(zip_context->zstream, -15);
 #endif
+      zip_context->inflating = true;
    }
-#ifdef ZIP_HAVE_ZSTD
-   else if (cmode == ZIP_MODE_ZSTD)
-   {
-      /* Allocate a buffer to read compressed data into;
-       * decompression is done in one shot during iterate */
-      zip_context->tmpbuf = (uint8_t*)malloc(csize);
-      if (!zip_context->tmpbuf)
-      {
-         zip_context_free_stream(zip_context, false);
-         return false;
-      }
-   }
-#endif
 
+   return true;
+}
+
+/* Writes the filled part of a streaming member's window to the
+ * pending sink and empties the window */
+static bool zip_context_flush_window(zip_context_t *zip_context)
+{
+   size_t filled;
+#ifdef ARCHIVE_HAVE_ZLIB
+   filled = zip_context->win_len - zip_context->zstream->avail_out;
+#else
+   filled = zip_context->win_pos;
+#endif
+   if (filled && filestream_write(zip_context->state->pending_sink,
+            zip_context->decompressed_data, filled) != (int64_t)filled)
+      return false;
+#ifdef ARCHIVE_HAVE_ZLIB
+   zip_context->zstream->next_out  = zip_context->decompressed_data;
+   zip_context->zstream->avail_out = (uInt)zip_context->win_len;
+#else
+   zip_context->win_pos = 0;
+   rinflate_set_out(zip_context->zstream,
+         zip_context->decompressed_data, zip_context->win_len);
+#endif
    return true;
 }
 
@@ -301,69 +674,143 @@ static int zlib_stream_decompress_data_to_file_iterate(
    zip_context_t *zip_context = (zip_context_t *)context;
    struct file_archive_transfer *state = zip_context->state;
 
-   if (zip_context->cmode == ZIP_MODE_STORED)
+   if (zip_context->cmode == ZIP_MODE_STORED && zip_context->streaming)
+   {
+      /* A window's worth to the sink per call: straight from the
+       * mapping where there is one, or what the stream lends, through
+       * the window otherwise */
+      const uint8_t *src;
+      uint64_t left = zip_context->usize - zip_context->out_off;
+      size_t   n    = left < zip_context->win_len
+         ? (size_t)left : zip_context->win_len;
+#ifdef VFS_HAVE_FILE_MAPPING
+      if (state->archive_mmap_data)
+         src = state->archive_mmap_data
+            + (size_t)(zip_context->fdoffset + zip_context->out_off);
+      else
+#endif
+      if (zip_member_input(state->archive_file,
+               (int64_t)(zip_context->fdoffset + zip_context->out_off),
+               (int64_t)n, zip_context->decompressed_data, &src)
+            != (int64_t)n)
+         return -1;
+      zip_context->crc      = encoding_crc32(zip_context->crc, src, n);
+      if (filestream_write(state->pending_sink, src, n) != (int64_t)n)
+         return -1;
+      zip_context->out_off += n;
+      if (zip_context->out_off < zip_context->usize)
+         return 0;
+      if (zip_context->crc != zip_context->expect_crc)
+         return -1;
+      handle->data = NULL;
+      return 1;
+   }
+   else if (zip_context->cmode == ZIP_MODE_STORED)
    {
 #ifdef VFS_HAVE_FILE_MAPPING
       /* Simply copy the data to the output buffer */
       if (zip_context->state->archive_mmap_data)
          memcpy(zip_context->decompressed_data,
                zip_context->state->archive_mmap_data + (size_t)zip_context->fdoffset,
-               zip_context->usize);
+               (size_t)zip_context->usize);
       else
 #endif
       {
          /* Read the entire file to memory */
-         filestream_seek(state->archive_file, zip_context->fdoffset, RETRO_VFS_SEEK_POSITION_START);
-         if (filestream_read(state->archive_file,
-                             zip_context->decompressed_data,
-                             zip_context->usize) != (int64_t)zip_context->usize)
+         if (zip_read_at(state->archive_file,
+                  zip_context->decompressed_data,
+                  (int64_t)zip_context->usize, zip_context->fdoffset)
+               != (int64_t)zip_context->usize)
             return -1;
       }
+
+      if (encoding_crc32(0, zip_context->decompressed_data,
+               (size_t)zip_context->usize) != zip_context->expect_crc)
+         return -1;
 
       handle->data = zip_context->decompressed_data;
       return 1;
    }
    else if (zip_context->cmode == ZIP_MODE_DEFLATED)
    {
-      uint8_t *dptr;
-      int to_read = MIN(zip_context->csize - zip_context->boffset, _READ_CHUNK_SIZE);
+      const uint8_t *dptr;
+      uint64_t left    = zip_context->csize - zip_context->boffset;
+      int64_t  to_read = left < _READ_CHUNK_SIZE
+         ? (int64_t)left : _READ_CHUNK_SIZE;
       /* File was uncompressed or decompression finished before */
-      if (!zip_context->zstream)
+      if (!zip_context->inflating)
          return 1;
 
 #ifdef VFS_HAVE_FILE_MAPPING
       if (state->archive_mmap_data)
       {
          /* Decompress from the mapped file */
-         dptr = state->archive_mmap_data + (size_t)zip_context->fdoffset + zip_context->boffset;
+         dptr = state->archive_mmap_data
+            + (size_t)(zip_context->fdoffset + zip_context->boffset);
          rd   = to_read;
       }
       else
 #endif
       {
-         /* Read some compressed data from file to the temp buffer */
-         filestream_seek(state->archive_file,
-               zip_context->fdoffset + zip_context->boffset,
-               RETRO_VFS_SEEK_POSITION_START);
-         rd = filestream_read(state->archive_file, zip_context->tmpbuf, to_read);
-         if (rd < 0)
-            return -1;
+         rd = zip_member_input(state->archive_file,
+               (int64_t)(zip_context->fdoffset + zip_context->boffset),
+               to_read, zip_context->tmpbuf, &dptr);
          /* Unexpected EOF before csize: returning 0 would spin forever
           * in file_archive_walk's tight iterate loop (seen with short
           * or stalled VFS backends such as SMB). */
-         if (rd == 0)
+         if (rd <= 0)
             return -1;
-         dptr = zip_context->tmpbuf;
       }
 
       zip_context->boffset           += rd;
 
 #ifdef ARCHIVE_HAVE_ZLIB
-      zip_context->zstream->next_in   = dptr;
+      zip_context->zstream->next_in   = (Bytef*)dptr;
       zip_context->zstream->avail_in  = (uInt)rd;
 
-      if (inflate(zip_context->zstream, 0) < 0)
-         return -1;
+      for (;;)
+      {
+         /* The CRC runs over each slice's output while it is still
+          * in cache. */
+         int zret;
+         uint8_t *out;
+
+         /* A full window is written out before inflating more */
+         if (     zip_context->streaming
+               && zip_context->zstream->avail_out == 0
+               && !zip_context_flush_window(zip_context))
+            return -1;
+
+         out  = zip_context->zstream->next_out;
+         zret = inflate(zip_context->zstream, 0);
+         zip_context->crc      = encoding_crc32(zip_context->crc, out,
+               (size_t)(zip_context->zstream->next_out - out));
+         zip_context->out_off += (uint64_t)(zip_context->zstream->next_out - out);
+         /* No more than the member's size reaches the sink, whatever
+          * the stream holds */
+         if (zip_context->out_off > zip_context->usize)
+            return -1;
+
+         /* With the whole member as output, one call takes all the
+          * input */
+         if (!zip_context->streaming)
+         {
+            if (zret < 0)
+               return -1;
+            break;
+         }
+
+         /* Streaming: input used up and nothing more to drain */
+         if (zret == Z_BUF_ERROR && zip_context->zstream->avail_in == 0)
+            break;
+         if (zret < 0)
+            return -1;
+         if (zret == Z_STREAM_END)
+            break;
+         if (     zip_context->zstream->avail_in  == 0
+               && zip_context->zstream->avail_out != 0)
+            break;
+      }
 #else
       /* Bind the output buffer once, then feed this compressed chunk.  The
        * decoder keeps its own output cursor across calls, so set_out is only
@@ -371,17 +818,35 @@ static int zlib_stream_decompress_data_to_file_iterate(
       if (!zip_context->out_bound)
       {
          rinflate_set_out(zip_context->zstream,
-               zip_context->decompressed_data, zip_context->usize);
+               zip_context->decompressed_data, zip_context->win_len);
          zip_context->out_bound = 1;
+         zip_context->win_pos   = 0;
       }
       rinflate_set_in(zip_context->zstream, dptr, (size_t)rd);
 
       for (;;)
       {
          size_t got_in = 0, got_out = 0;
-         int    st     = rinflate_process(zip_context->zstream,
-               &got_in, &got_out);
+         int    st;
+
+         /* A full window is written out before inflating more; the
+          * decoder keeps its own back-reference history */
+         if (     zip_context->streaming
+               && zip_context->win_pos == zip_context->win_len
+               && !zip_context_flush_window(zip_context))
+            return -1;
+
+         st = rinflate_process(zip_context->zstream, &got_in, &got_out);
          if (st == RDEFLATE_PROCESS_ERROR)
+            return -1;
+         zip_context->crc      = encoding_crc32(zip_context->crc,
+               zip_context->decompressed_data + zip_context->win_pos,
+               got_out);
+         zip_context->win_pos += got_out;
+         zip_context->out_off += got_out;
+         /* No more than the member's size reaches the sink, whatever
+          * the stream holds */
+         if (zip_context->out_off > zip_context->usize)
             return -1;
          /* END: stream finished.  NEXT with no further progress means this
           * input chunk is drained; fetch the next one on the outer loop. */
@@ -394,14 +859,22 @@ static int zlib_stream_decompress_data_to_file_iterate(
 
       if (zip_context->boffset >= zip_context->csize)
       {
-#ifdef ARCHIVE_HAVE_ZLIB
-         inflateEnd(zip_context->zstream);
-         free(zip_context->zstream);
-#else
-         rinflate_free(zip_context->zstream);
+         zip_context->inflating = false;
+#ifndef ARCHIVE_HAVE_ZLIB
          zip_context->out_bound = 0;
 #endif
-         zip_context->zstream = NULL;
+         if (     zip_context->out_off != zip_context->usize
+               || zip_context->crc     != zip_context->expect_crc)
+            return -1;
+
+         /* A streamed member is already in the sink, whole */
+         if (zip_context->streaming)
+         {
+            if (!zip_context_flush_window(zip_context))
+               return -1;
+            handle->data = NULL;
+            return 1;
+         }
 
          handle->data = zip_context->decompressed_data;
          return 1;
@@ -409,47 +882,344 @@ static int zlib_stream_decompress_data_to_file_iterate(
 
       return 0;   /* still more data to process */
    }
-#ifdef ZIP_HAVE_ZSTD
-   else if (zip_context->cmode == ZIP_MODE_ZSTD)
+   else if (zip_context->cmode == ZIP_MODE_DEFLATE64 && zip_context->streaming)
    {
-      size_t result;
-      int    zerr;
-
+      /* A window's worth to the sink per call, matches reaching back
+       * past it into the decoder's own 64 KiB */
+      const uint8_t *in;
+      size_t in_len, used = 0, got = 0;
+      int    final, st;
 #ifdef VFS_HAVE_FILE_MAPPING
       if (state->archive_mmap_data)
       {
-         zerr = (rzstd_decode(
-               zip_context->decompressed_data, zip_context->usize,
-               state->archive_mmap_data + (size_t)zip_context->fdoffset,
-               zip_context->csize, &result) != RZSTD_PROCESS_END);
+         in     = state->archive_mmap_data
+            + (size_t)(zip_context->fdoffset + zip_context->boffset);
+         in_len = (size_t)(zip_context->csize - zip_context->boffset);
+         final  = 1;
       }
       else
 #endif
       {
-         /* Read all compressed data, then decompress */
-         filestream_seek(state->archive_file,
-               zip_context->fdoffset,
-               RETRO_VFS_SEEK_POSITION_START);
-         if (filestream_read(state->archive_file,
-                  zip_context->tmpbuf, zip_context->csize) < 0)
-            return -1;
-
-         zerr = (rzstd_decode(
-               zip_context->decompressed_data, zip_context->usize,
-               zip_context->tmpbuf, zip_context->csize, &result)
-               != RZSTD_PROCESS_END);
+         /* the next chunk behind what the last call left */
+         uint64_t left = zip_context->csize - zip_context->boffset;
+         size_t   room = zip_context->tmpbuf_len - zip_context->in_have;
+         size_t   k    = left < room ? (size_t)left : room;
+         if (k)
+         {
+            if (zip_read_at(state->archive_file,
+                     zip_context->tmpbuf + zip_context->in_have, (int64_t)k,
+                     (int64_t)(zip_context->fdoffset + zip_context->boffset))
+                  != (int64_t)k)
+               return -1;
+            zip_context->boffset += k;
+            zip_context->in_have += k;
+         }
+         in     = zip_context->tmpbuf;
+         in_len = zip_context->in_have;
+         final  = zip_context->boffset == zip_context->csize;
       }
-
-      if (zerr)
+      st = rinflate64_process(zip_context->z64, in, in_len, final, &used,
+            zip_context->decompressed_data, zip_context->win_len, &got);
+      if (st == RDEFLATE_PROCESS_ERROR)
+         return -1;
+      zip_context->crc      = encoding_crc32(zip_context->crc,
+            zip_context->decompressed_data, got);
+      zip_context->out_off += got;
+      if (     zip_context->out_off > zip_context->usize
+            || (got && filestream_write(state->pending_sink,
+                  zip_context->decompressed_data, (int64_t)got)
+               != (int64_t)got))
+         return -1;
+#ifdef VFS_HAVE_FILE_MAPPING
+      if (state->archive_mmap_data)
+         zip_context->boffset += used;
+      else
+#endif
+      {
+         memmove(zip_context->tmpbuf, zip_context->tmpbuf + used,
+               in_len - used);
+         zip_context->in_have = in_len - used;
+      }
+      if (st == RDEFLATE_PROCESS_END)
+      {
+         if (     zip_context->out_off != zip_context->usize
+               || zip_context->crc     != zip_context->expect_crc)
+            return -1;
+         handle->data = NULL;
+         return 1;
+      }
+      /* nothing taken, nothing made, and nothing more to come */
+      if (!got && !used && final)
+         return -1;
+      return 0;
+   }
+#ifdef ZIP_HAVE_LZMA
+   else if (zip_context->cmode == ZIP_MODE_LZMA && zip_context->streaming)
+   {
+      /* Up to a window's worth into the dictionary per call, and out
+       * of it to the sink from where it lies */
+      rlzma_stream_t *lz = (rlzma_stream_t*)zip_context->lz;
+      const uint8_t  *in;
+      size_t in_len, used, limit, made;
+      int    final, status = 0;
+#ifdef VFS_HAVE_FILE_MAPPING
+      if (state->archive_mmap_data)
+      {
+         in     = state->archive_mmap_data
+            + (size_t)(zip_context->fdoffset + zip_context->boffset);
+         in_len = (size_t)(zip_context->csize - zip_context->boffset);
+         final  = 1;
+      }
+      else
+#endif
+      {
+         uint64_t left = zip_context->csize - zip_context->boffset;
+         size_t   room = zip_context->tmpbuf_len - zip_context->in_have;
+         size_t   k    = left < room ? (size_t)left : room;
+         if (k)
+         {
+            if (zip_read_at(state->archive_file,
+                     zip_context->tmpbuf + zip_context->in_have, (int64_t)k,
+                     (int64_t)(zip_context->fdoffset + zip_context->boffset))
+                  != (int64_t)k)
+               return -1;
+            zip_context->boffset += k;
+            zip_context->in_have += k;
+         }
+         in     = zip_context->tmpbuf;
+         in_len = zip_context->in_have;
+         final  = zip_context->boffset == zip_context->csize;
+      }
+      limit = zip_context->win_len - lz->dic_pos;
+      if (limit > ZIP_STREAM_WINDOW)
+         limit = ZIP_STREAM_WINDOW;
+      if ((uint64_t)limit > zip_context->usize - zip_context->out_off)
+         limit = (size_t)(zip_context->usize - zip_context->out_off);
+      used = in_len;
+      if (rlzma_stream_decode(lz, lz->dic_pos + limit, in, &used, final,
+               &status) != RLZMA_OK)
+         return -1;
+      made = lz->dic_pos - zip_context->win_pos;
+      zip_context->crc      = encoding_crc32(zip_context->crc,
+            zip_context->decompressed_data + zip_context->win_pos, made);
+      zip_context->out_off += made;
+      if (made && filestream_write(state->pending_sink,
+               zip_context->decompressed_data + zip_context->win_pos,
+               (int64_t)made) != (int64_t)made)
+         return -1;
+      /* the dictionary wraps where it ends */
+      zip_context->win_pos = lz->dic_pos;
+      if (lz->dic_pos == zip_context->win_len)
+      {
+         lz->dic_pos          = 0;
+         zip_context->win_pos = 0;
+      }
+#ifdef VFS_HAVE_FILE_MAPPING
+      if (state->archive_mmap_data)
+         zip_context->boffset += used;
+      else
+#endif
+      {
+         memmove(zip_context->tmpbuf, zip_context->tmpbuf + used,
+               in_len - used);
+         zip_context->in_have = in_len - used;
+      }
+      if (zip_context->out_off == zip_context->usize)
+      {
+         if (zip_context->crc != zip_context->expect_crc)
+            return -1;
+         handle->data = NULL;
+         return 1;
+      }
+      /* nothing taken, nothing made, and nothing more to come */
+      if (!made && !used && final)
+         return -1;
+      return 0;
+   }
+#endif
+#ifdef ZIP_HAVE_ZSTD
+   else if (zip_context->cmode == ZIP_MODE_ZSTD && zip_context->streaming)
+   {
+      /* A block to the sink per call, from where the decoder leaves
+       * it: the frame decoded where it lies whole, in the mapping or
+       * what the stream lends, or else read a block at a time */
+      const uint8_t *blk = NULL;
+      size_t         len = 0;
+      int            e;
+      if (!zip_context->zs)
+      {
+         const uint8_t *src = zip_member_lent(state, zip_context->fdoffset,
+               zip_context->csize);
+         zip_context->boffset = 0;
+         if (src)
+            zip_context->zs = rzstd_blocks_begin(src,
+                  (size_t)zip_context->csize);
+         else if (zip_context_reserve_tmpbuf(zip_context, RZSTD_WANT_MAX))
+         {
+            zip_context->zs    = rzstd_blocks_open();
+            zip_context->begun = true;
+         }
+         if (!zip_context->zs)
+            return -1;
+      }
+      if (!zip_context->begun)
+         e = rzstd_blocks_step((rzstd_blocks_t*)zip_context->zs, &blk, &len);
+      else
+      {
+         size_t want = rzstd_blocks_want((rzstd_blocks_t*)zip_context->zs);
+         e = RZSTD_PROCESS_NEXT;
+         if (!want)
+            e = zip_context->boffset == zip_context->csize
+               ? RZSTD_PROCESS_END : RZSTD_PROCESS_ERROR;
+         else
+         {
+            if (     want > zip_context->csize - zip_context->boffset
+                  || zip_read_at(state->archive_file, zip_context->tmpbuf,
+                     (int64_t)want,
+                     (int64_t)(zip_context->fdoffset + zip_context->boffset))
+                  != (int64_t)want
+                  || rzstd_blocks_give((rzstd_blocks_t*)zip_context->zs,
+                     zip_context->tmpbuf, want, &blk, &len)
+                  != RZSTD_PROCESS_NEXT)
+               e = RZSTD_PROCESS_ERROR;
+         }
+         zip_context->boffset += want;
+      }
+      if (e == RZSTD_PROCESS_ERROR)
+         return -1;
+      if (len)
+      {
+         zip_context->crc      = encoding_crc32(zip_context->crc, blk, len);
+         zip_context->out_off += len;
+         if (     zip_context->out_off > zip_context->usize
+               || filestream_write(state->pending_sink, blk, (int64_t)len)
+               != (int64_t)len)
+            return -1;
+      }
+      if (e == RZSTD_PROCESS_NEXT)
+         return 0;
+      if (     zip_context->out_off != zip_context->usize
+            || zip_context->crc     != zip_context->expect_crc)
+         return -1;
+      rzstd_blocks_free((rzstd_blocks_t*)zip_context->zs);
+      zip_context->zs    = NULL;
+      zip_context->begun = false;
+      /* A whole-member buffer is not kept past its member. */
+      if (zip_context->tmpbuf_len > _READ_CHUNK_SIZE)
+      {
+         free(zip_context->tmpbuf);
+         zip_context->tmpbuf     = NULL;
+         zip_context->tmpbuf_len = 0;
+      }
+      handle->data = NULL;
+      return 1;
+   }
+#endif
+#ifdef HAVE_RBZIP2
+   else if (zip_context->cmode == ZIP_MODE_BZIP2 && zip_context->streaming)
+   {
+      /* A block to the sink per call, from where the decoder leaves
+       * it: the stream decoded where it lies whole, in the mapping or
+       * what the stream lends, or else read through a ring that holds
+       * at least a block's most ahead of the decoder */
+      rbzip2_t      *bz;
+      const uint8_t *blk;
+      size_t         len;
+      int            e;
+      if (!zip_context->begun)
+      {
+         const uint8_t *src = zip_member_lent(state, zip_context->fdoffset,
+               zip_context->csize);
+         size_t         cap = 2 * (size_t)ZIP_BZIP2_AHEAD;
+         zip_context->boffset = 0;
+         if (     !zip_context->bz
+               && !(zip_context->bz = rbzip2_new()))
+            return -1;
+         if (!src)
+         {
+            if (zip_context->csize < cap)
+               cap = zip_context->csize ? (size_t)zip_context->csize : 1;
+            if (!zip_context_reserve_tmpbuf(zip_context, cap))
+               return -1;
+            if (!zip_bzip2_fill(state, zip_context, 0, cap))
+               return -1;
+            src = zip_context->tmpbuf;
+         }
+         if (rbzip2_begin_ring((rbzip2_t*)zip_context->bz, src,
+                  src == zip_context->tmpbuf
+                  ? (size_t)zip_context->boffset
+                  : (size_t)zip_context->csize, NULL, 0) != RBZIP2_OK)
+            return -1;
+         zip_context->begun = true;
+      }
+      bz = (rbzip2_t*)zip_context->bz;
+      if (     zip_context->boffset
+            && zip_context->boffset < zip_context->csize
+            && zip_context->boffset - rbzip2_taken(bz) < ZIP_BZIP2_AHEAD)
+      {
+         /* the ring filled again up to what the decoder still needs,
+          * and that handed over again, in two where it wraps */
+         size_t   cap  = 2 * (size_t)ZIP_BZIP2_AHEAD;
+         uint64_t t    = rbzip2_taken(bz);
+         size_t   from = (size_t)(t % cap);
+         size_t   have;
+         if (!zip_bzip2_fill(state, zip_context, t, cap))
+            return -1;
+         have = (size_t)(zip_context->boffset - t);
+         if (have > cap - from)
+            rbzip2_input(bz, zip_context->tmpbuf + from, cap - from,
+                  zip_context->tmpbuf, have - (cap - from));
+         else
+            rbzip2_input(bz, zip_context->tmpbuf + from, have, NULL, 0);
+      }
+      e = rbzip2_step_block(bz, &blk, &len);
+      if (e == RBZIP2_PENDING)
+      {
+         zip_context->crc      = encoding_crc32(zip_context->crc, blk, len);
+         zip_context->out_off += len;
+         if (     zip_context->out_off > zip_context->usize
+               || filestream_write(state->pending_sink, blk, (int64_t)len)
+               != (int64_t)len)
+            return -1;
+         return 0;
+      }
+      if (     e != RBZIP2_OK
+            || zip_context->out_off != zip_context->usize
+            || zip_context->crc     != zip_context->expect_crc)
+         return -1;
+      /* A whole-member buffer is not kept past its member. */
+      if (zip_context->tmpbuf_len > _READ_CHUNK_SIZE)
+      {
+         free(zip_context->tmpbuf);
+         zip_context->tmpbuf     = NULL;
+         zip_context->tmpbuf_len = 0;
+      }
+      handle->data = NULL;
+      return 1;
+   }
+#endif
+   else if (ZIP_MODE_WHOLE(zip_context->cmode))
+   {
+      const uint8_t *src = zip_member_whole(state, zip_context->fdoffset,
+            zip_context->csize, &zip_context->tmpbuf,
+            &zip_context->tmpbuf_len);
+      if (     !src
+            || !zip_decode_whole(zip_context->cmode, &zip_context->bz,
+               zip_context->decompressed_data, (size_t)zip_context->usize,
+               src, (size_t)zip_context->csize, zip_context->expect_crc))
          return -1;
 
-      free(zip_context->tmpbuf);
-      zip_context->tmpbuf = NULL;
+      /* A whole-member buffer is not kept past its member. */
+      if (zip_context->tmpbuf_len > _READ_CHUNK_SIZE)
+      {
+         free(zip_context->tmpbuf);
+         zip_context->tmpbuf     = NULL;
+         zip_context->tmpbuf_len = 0;
+      }
 
       handle->data = zip_context->decompressed_data;
       return 1;
    }
-#endif
 
    /* No idea what kind of compression this is */
    return -1;
@@ -458,8 +1228,8 @@ static int zlib_stream_decompress_data_to_file_iterate(
 static bool zip_file_decompressed_handle(
       file_archive_transfer_t *transfer,
       file_archive_file_handle_t* handle,
-      const uint8_t *cdata, unsigned cmode, uint32_t csize,
-      uint32_t size, uint32_t crc32)
+      const uint8_t *cdata, unsigned cmode, uint64_t csize,
+      uint64_t size, uint32_t crc32)
 {
    int ret   = 0;
 
@@ -487,6 +1257,7 @@ typedef struct
    void **buf;
    size_t size;
    bool found;
+   bool failed;   /* found, and it would not decode */
 } decomp_state_t;
 
 /* Extract the relative path (needle) from a
@@ -499,7 +1270,7 @@ typedef struct
 static int zip_file_decompressed(
       const char *name, const char *valid_exts,
       const uint8_t *cdata, unsigned cmode,
-      uint32_t csize, uint32_t size,
+      uint64_t csize, uint64_t size,
       uint32_t crc32, struct archive_extract_userdata *userdata)
 {
    decomp_state_t* decomp_state = (decomp_state_t*)userdata->cb_data;
@@ -519,38 +1290,33 @@ static int zip_file_decompressed(
    {
       file_archive_file_handle_t handle = {0};
 
+      /* Called in case core has need_fullpath enabled: written out as
+       * it is decoded, a stored member from where it lies */
+      if (decomp_state->opt_file)
+      {
+         if (file_archive_perform_mode(decomp_state->opt_file, valid_exts,
+                  cdata, cmode, csize, size, crc32, userdata))
+            decomp_state->size = 0;
+         else
+            decomp_state->failed = true;
+         decomp_state->found = true;
+         return 1;
+      }
+
+      /* Called in case core has need_fullpath disabled: the decoded
+       * member is handed over as RetroArch's ROM buffer */
       if (zip_file_decompressed_handle(userdata->transfer,
                &handle, cdata, cmode, csize, size, crc32))
       {
-         if (decomp_state->opt_file != 0)
-         {
-            /* Called in case core has need_fullpath enabled. */
-            bool success = filestream_write_file(decomp_state->opt_file, handle.data, size);
-
-            /* Note: Do not free handle.data here - this
-             * will be done when stream is deinitialised */
-            handle.data = NULL;
-
-            decomp_state->size = 0;
-
-            if (!success)
-               return -1;
-         }
-         else
-         {
-            /* Called in case core has need_fullpath disabled.
-             * Will move decompressed content directly into
-             * RetroArch's ROM buffer. */
-            zip_context_t *zip_context = (zip_context_t *)userdata->transfer->context;
-
-            decomp_state->size = 0;
-            *decomp_state->buf             = handle.data;
-            decomp_state->size             = size;
-            /* We keep the data, prevent its deallocation during free */
-            zip_context->decompressed_data = NULL;
-            handle.data = NULL;
-         }
+         zip_context_t *zip_context = (zip_context_t *)userdata->transfer->context;
+         *decomp_state->buf             = handle.data;
+         decomp_state->size             = size;
+         /* We keep the data, prevent its deallocation during free */
+         zip_context->decompressed_data = NULL;
+         handle.data = NULL;
       }
+      else
+         decomp_state->failed = true;
 
       decomp_state->found = true;
    }
@@ -606,21 +1372,40 @@ static int64_t zip_file_read(
    if (decomp.needle)
       free(decomp.needle);
 
-   if (!decomp.found)
+   if (!decomp.found || decomp.failed)
       return -1;
 
    return (int64_t)decomp.size;
+}
+
+/* TorrentZip names itself in the end record's comment: TORRENTZIPPED-
+ * and eight hex digits. */
+static bool zip_comment_torrentzip(const uint8_t *comment, unsigned len)
+{
+   return len == 22 && !memcmp(comment, "TORRENTZIPPED-", 14);
 }
 
 static int zip_parse_file_init(file_archive_transfer_t *state,
       const char *file)
 {
    uint8_t footer_buf[1024];
-   uint8_t *footer = footer_buf;
+   uint8_t loc_buf[20], rec_buf[56];
+   /* A mapped archive is read where it lies: the end record, the ZIP64
+    * records and the central directory alike. */
+#ifdef VFS_HAVE_FILE_MAPPING
+   uint8_t *map = state->archive_mmap_data;
+#else
+   uint8_t *map = NULL;
+#endif
+   const uint8_t *footer = footer_buf;
    int64_t read_pos = state->archive_size;
    int64_t read_block = MIN(read_pos, (ssize_t)sizeof(footer_buf));
+   int64_t eocd_at = 0;
    int64_t directory_size, directory_offset;
+   uint64_t entries;
    zip_context_t *zip_context = NULL;
+
+   state->torrentzip = false;
 
    /* Minimal ZIP file size is 22 bytes */
    if (read_block < 22)
@@ -629,37 +1414,110 @@ static int zip_parse_file_init(file_archive_transfer_t *state,
    /* Find the end of central directory record by scanning
     * the file from the end towards the beginning.
     */
-   for (;;)
+   if (map)
    {
-      if (--footer < footer_buf)
+      for (footer = map + (size_t)state->archive_size - 22; ; footer--)
       {
-         if (read_pos <= 0)
-            return -1; /* reached beginning of file */
-
-         /* Read 21 bytes of overlaps except on the first block. */
-         if (read_pos == state->archive_size)
-            read_pos = read_pos - read_block;
-         else
-            read_pos = MAX(read_pos - read_block + 21, 0);
-
-         /* Seek to read_pos and read read_block bytes. */
-         filestream_seek(state->archive_file, read_pos, RETRO_VFS_SEEK_POSITION_START);
-         if (filestream_read(state->archive_file, footer_buf, read_block) != read_block)
+         if (read_le(footer, 4) == END_OF_CENTRAL_DIR_SIGNATURE)
+         {
+            unsigned comment_len = read_le(footer + 20, 2);
+            if ((int64_t)(footer - map) + 22 + comment_len
+                  == state->archive_size)
+            {
+               state->torrentzip = zip_comment_torrentzip(footer + 22,
+                     comment_len);
+               break;
+            }
+         }
+         if (footer == map)
             return -1;
-
-         footer = footer_buf + read_block - 22;
       }
-      if (read_le(footer, 4) == END_OF_CENTRAL_DIR_SIGNATURE)
+      eocd_at = (int64_t)(footer - map);
+   }
+   else
+   {
+      for (;;)
       {
-         unsigned comment_len = read_le(footer + 20, 2);
-         if (read_pos + (footer - footer_buf) + 22 + comment_len == state->archive_size)
-            break; /* found it! */
+         if (--footer < footer_buf)
+         {
+            if (read_pos <= 0)
+               return -1; /* reached beginning of file */
+
+            /* Read 21 bytes of overlaps except on the first block. */
+            if (read_pos == state->archive_size)
+               read_pos = read_pos - read_block;
+            else
+               read_pos = MAX(read_pos - read_block + 21, 0);
+
+            if (zip_read_at(state->archive_file, footer_buf, read_block,
+                     read_pos) != read_block)
+               return -1;
+
+            footer = footer_buf + read_block - 22;
+         }
+         if (read_le(footer, 4) == END_OF_CENTRAL_DIR_SIGNATURE)
+         {
+            unsigned comment_len = read_le(footer + 20, 2);
+            if (read_pos + (footer - footer_buf) + 22 + comment_len == state->archive_size)
+            {
+               eocd_at = read_pos + (footer - footer_buf);
+               /* Only a comment inside this block is looked at. */
+               state->torrentzip =
+                     (int64_t)(footer - footer_buf) + 22 + comment_len
+                        <= read_block
+                  && zip_comment_torrentzip(footer + 22, comment_len);
+               break; /* found it! */
+            }
+         }
       }
    }
 
    /* Read directory info and do basic sanity checks. */
    directory_size   = read_le(footer + 12, 4);
    directory_offset = read_le(footer + 16, 4);
+   entries          = read_le(footer + 10, 2);
+
+   /* A field at its largest says the ZIP64 record holds it: found
+    * through the locator, the 20 octets before this record */
+   if (     entries          == 0xFFFFu
+         || directory_size   == 0xFFFFFFFFu
+         || directory_offset == 0xFFFFFFFFu)
+   {
+      const uint8_t *loc = loc_buf, *rec = rec_buf;
+      int64_t at = eocd_at;
+      uint64_t rec_off;
+      if (at < 20)
+         return -1;
+      if (map)
+         loc = map + (size_t)(at - 20);
+      else
+      {
+         if (zip_read_at(state->archive_file, loc_buf, 20, at - 20) != 20)
+            return -1;
+      }
+      if (read_le(loc, 4) != ZIP64_END_OF_CENTRAL_DIR_LOCATOR_SIGNATURE)
+         return -1;
+      rec_off = read_le64(loc + 8);
+      if (rec_off > (uint64_t)(at - 20) || (uint64_t)(at - 20) - rec_off < 56)
+         return -1;
+      if (map)
+         rec = map + (size_t)rec_off;
+      else
+      {
+         if (zip_read_at(state->archive_file, rec_buf, 56, (int64_t)rec_off)
+               != 56)
+            return -1;
+      }
+      if (read_le(rec, 4) != ZIP64_END_OF_CENTRAL_DIR_SIGNATURE)
+         return -1;
+      entries = read_le64(rec + 32);
+      if (     read_le64(rec + 40) > (uint64_t)state->archive_size
+            || read_le64(rec + 48) > (uint64_t)state->archive_size)
+         return -1;
+      directory_size   = (int64_t)read_le64(rec + 40);
+      directory_offset = (int64_t)read_le64(rec + 48);
+   }
+
    if (directory_size > state->archive_size
          || directory_offset > state->archive_size)
       return -1;
@@ -680,28 +1538,55 @@ static int zip_parse_file_init(file_archive_transfer_t *state,
       return -1;
 
    /* This is a ZIP file, allocate one block of memory for both the
-    * context and the entire directory, then read the directory.
+    * context and the entire directory, then read the directory; a
+    * mapped one is walked in place.
     */
-   zip_context = (zip_context_t*)malloc(sizeof(zip_context_t) + (size_t)directory_size);
+   zip_context = (zip_context_t*)malloc(sizeof(zip_context_t)
+         + (map ? 0 : (size_t)directory_size));
    if (!zip_context)
       return -1;
    zip_context->state             = state;
-   zip_context->directory         = (uint8_t*)(zip_context + 1);
+   zip_context->directory         = map ? map + (size_t)directory_offset
+                                        : (uint8_t*)(zip_context + 1);
    zip_context->directory_entry   = zip_context->directory;
    zip_context->directory_end     = zip_context->directory + (size_t)directory_size;
    zip_context->zstream           = NULL;
+#ifndef ARCHIVE_HAVE_ZLIB
+   zip_context->out_bound         = 0;
+#endif
    zip_context->tmpbuf            = NULL;
+   zip_context->tmpbuf_len        = 0;
+   zip_context->bz                = NULL;
+   zip_context->z64               = NULL;
+   zip_context->zs                = NULL;
+   zip_context->lz                = NULL;
+   zip_context->lz_probs          = NULL;
+   zip_context->begun             = false;
+   zip_context->in_have           = 0;
+   zip_context->entry_crc         = 0;
+   zip_context->expect_crc        = 0;
+   zip_context->crc               = 0;
+   zip_context->out_off           = 0;
    zip_context->decompressed_data = NULL;
+   zip_context->inflating         = false;
+   zip_context->fdoffset          = 0;
+   zip_context->entry_offset      = 0;
+   zip_context->csize             = 0;
+   zip_context->usize             = 0;
 
-   filestream_seek(state->archive_file, directory_offset, RETRO_VFS_SEEK_POSITION_START);
-   if (filestream_read(state->archive_file, zip_context->directory, directory_size) != directory_size)
+   if (!map)
    {
-      free(zip_context);
-      return -1;
+      if (zip_read_at(state->archive_file, zip_context->directory,
+               directory_size, directory_offset) != directory_size)
+      {
+         free(zip_context);
+         return -1;
+      }
    }
 
    state->context = zip_context;
-   state->step_total = read_le(footer + 10, 2); /* total entries */;
+   state->step_total = entries > (uint64_t)UINT_MAX
+      ? UINT_MAX : (unsigned)entries;
 
    return 0;
 }
@@ -731,14 +1616,51 @@ static int zip_entry_is_appledouble(const uint8_t *name, uint32_t len)
    return (len - i >= 2 && name[i] == '.' && name[i + 1] == '_');
 }
 
+/* The ZIP64 extra field among @extra's @len octets: each of *@size,
+ * *@csize and *@offset that is at its 32-bit largest is read from it,
+ * in that order. false when one is wanted and the field does not hold
+ * it. */
+static bool zip64_extra(const uint8_t *extra, uint32_t len,
+      uint64_t *size, uint64_t *csize, uint64_t *offset)
+{
+   uint64_t *want[3];
+   unsigned  n = 0, i;
+   if (*size   == 0xFFFFFFFFu)
+      want[n++] = size;
+   if (*csize  == 0xFFFFFFFFu)
+      want[n++] = csize;
+   if (*offset == 0xFFFFFFFFu)
+      want[n++] = offset;
+   if (!n)
+      return true;
+   while (len >= 4)
+   {
+      uint32_t id = read_le(extra, 2), sz = read_le(extra + 2, 2);
+      if (sz > len - 4)
+         return false;
+      if (id == ZIP64_EXTRA_ID)
+      {
+         if (sz < 8 * n)
+            return false;
+         for (i = 0; i < n; i++)
+            *want[i] = read_le64(extra + 4 + 8 * i);
+         return true;
+      }
+      extra += 4 + sz;
+      len   -= 4 + sz;
+   }
+   return false;
+}
+
 static int zip_parse_file_iterate_step_internal(
       zip_context_t * zip_context, char *filename,
       const uint8_t **cdata,
-      unsigned *cmode, uint32_t *size, uint32_t *csize,
+      unsigned *cmode, uint64_t *size, uint64_t *csize,
       uint32_t *checksum, unsigned *payback)
 {
    uint8_t *entry;
-   uint32_t signature, namelength, extralength, commentlength, offset;
+   uint32_t signature, namelength, extralength, commentlength;
+   uint64_t offset;
 
 again:
    entry = zip_context->directory_entry;
@@ -757,7 +1679,8 @@ again:
    if (signature != CENTRAL_FILE_HEADER_SIGNATURE)
       return 0;
 
-   *cmode         = read_le(zip_context->directory_entry + 10, 2); /* compression mode, 0 = store, 8 = deflate */
+   /* 0 store, 8 deflate, 9 deflate64, 12 bzip2, 14 lzma, 93 zstd */
+   *cmode         = read_le(zip_context->directory_entry + 10, 2);
    *checksum      = read_le(zip_context->directory_entry + 16, 4); /* CRC32 */
    *csize         = read_le(zip_context->directory_entry + 20, 4); /* compressed size */
    *size          = read_le(zip_context->directory_entry + 24, 4); /* uncompressed size */
@@ -798,7 +1721,14 @@ again:
 
    offset   = read_le(zip_context->directory_entry + 42, 4); /* relative offset of local file header */
 
-   *cdata   = (uint8_t*)(size_t)offset; /* store file offset in data pointer */
+   if (!zip64_extra(zip_context->directory_entry + 46 + namelength,
+            extralength, size, csize, &offset))
+      return -1;
+
+   /* the offset is kept whole for the member's init; the pointer
+    * carries it where it fits */
+   zip_context->entry_offset = offset;
+   *cdata   = (uint8_t*)(size_t)offset;
 
    *payback = 46 + namelength + extralength + commentlength;
 
@@ -812,8 +1742,8 @@ static int zip_parse_file_iterate_step(void *context,
    zip_context_t *zip_context = (zip_context_t *)context;
    const uint8_t *cdata       = NULL;
    uint32_t checksum          = 0;
-   uint32_t size              = 0;
-   uint32_t csize             = 0;
+   uint64_t size              = 0;
+   uint64_t csize             = 0;
    unsigned cmode             = 0;
    unsigned payload           = 0;
    int ret                    = zip_parse_file_iterate_step_internal(zip_context,
@@ -824,6 +1754,7 @@ static int zip_parse_file_iterate_step(void *context,
 
    userdata->crc  = checksum;
    userdata->size = size;
+   zip_context->entry_crc = checksum;
 
    if (file_cb && !file_cb(userdata->current_file_path, valid_exts, cdata, cmode,
             csize, size, checksum, userdata))
@@ -838,6 +1769,15 @@ static void zip_parse_file_free(void *context)
 {
    zip_context_t *zip_context = (zip_context_t *)context;
    zip_context_free_stream(zip_context, false);
+   rinflate64_free(zip_context->z64);
+#ifdef ZIP_HAVE_ZSTD
+   rzstd_blocks_free((rzstd_blocks_t*)zip_context->zs);
+#endif
+   free(zip_context->lz);
+   free(zip_context->lz_probs);
+#ifdef HAVE_RBZIP2
+   rbzip2_free((rbzip2_t*)zip_context->bz);
+#endif
    free(zip_context);
 }
 
@@ -847,11 +1787,14 @@ struct file_archive_entry_source
 {
    file_archive_transfer_t state;      /* keeps the mapping/file open */
    int64_t  fdoffset;                  /* entry data start in archive */
-   uint32_t csize, usize;
-   uint32_t in_off, out_off;
+   uint64_t csize, usize;
+   uint64_t in_off, out_off;
+   uint32_t crc;                       /* the member's, recorded      */
    unsigned cmode;
    void    *z;                         /* z_stream / rinflate handle  */
+   void    *bz;                        /* the bzip2 decoder           */
    uint8_t *tmpbuf;                    /* input chunks without mmap   */
+   size_t   tmpbuf_len;
    uint8_t *out_expect;                /* rinflate cursor guard       */
    const char *needle;                 /* entry name, during open only */
    uint8_t  found;
@@ -861,7 +1804,7 @@ struct file_archive_entry_source
 static int file_archive_entry_source_capture(
       const char *name, const char *valid_exts,
       const uint8_t *cdata, unsigned cmode,
-      uint32_t csize, uint32_t size,
+      uint64_t csize, uint64_t size,
       uint32_t crc32, struct archive_extract_userdata *userdata)
 {
    file_archive_entry_source_t *s =
@@ -873,30 +1816,44 @@ static int file_archive_entry_source_capture(
       return 1;
    if (!string_is_equal(name, s->needle))
       return 1;
-   /* the local-header hop, both arms, mirroring the extract init */
+   /* the local-header hop, both arms, mirroring the extract init: the
+    * offset and the sizes are the archive's word, and the reads made
+    * from the mapping are bounded by them */
    {
       struct file_archive_transfer *state = &s->state;
+      /* the walk's own word for where the entry is: cdata cannot hold
+       * an offset past 4 GiB on a 32-bit host */
+      uint64_t local = ((zip_context_t*)state->context)->entry_offset;
       uint8_t local_header_buf[4];
       uint8_t *local_header;
       uint32_t nl, el;
+      (void)cdata;
+      if (state->archive_size < 30
+            || local > (uint64_t)state->archive_size - 30)
+         return -1;
 #ifdef VFS_HAVE_FILE_MAPPING
       if (state->archive_mmap_data)
-         local_header = state->archive_mmap_data + (size_t)cdata + 26;
+         local_header = state->archive_mmap_data + (size_t)local + 26;
       else
 #endif
       {
-         filestream_seek(state->archive_file, (int64_t)(size_t)cdata + 26,
-               RETRO_VFS_SEEK_POSITION_START);
-         if (filestream_read(state->archive_file, local_header_buf, 4) != 4)
+         if (zip_read_at(state->archive_file, local_header_buf, 4,
+                  (int64_t)local + 26) != 4)
             return -1;
          local_header = local_header_buf;
       }
       nl          = read_le(local_header,     2);
       el          = read_le(local_header + 2, 2);
-      s->fdoffset = (int64_t)(size_t)cdata + 26 + 4 + nl + el;
+      s->fdoffset = (int64_t)local + 26 + 4 + nl + el;
+      if (     s->fdoffset > state->archive_size
+            || csize > (uint64_t)(state->archive_size - s->fdoffset)
+            || (     cmode == ZIP_MODE_STORED
+                  && size > (uint64_t)(state->archive_size - s->fdoffset)))
+         return -1;
    }
    s->csize = csize;
    s->usize = size;
+   s->crc   = crc32;
    s->cmode = cmode;
    s->found = 1;
    return 1;
@@ -940,6 +1897,10 @@ file_archive_entry_source_t *file_archive_entry_source_open(
    if (!s->found)
       goto error_stop;
 
+   /* what is decoded or bound whole has to fit in memory */
+   if (s->cmode != ZIP_MODE_STORED && s->usize > (uint64_t)((size_t)-1))
+      goto error_stop;
+
    if (s->cmode == ZIP_MODE_DEFLATED)
    {
 #ifdef ARCHIVE_HAVE_ZLIB
@@ -960,9 +1921,10 @@ file_archive_entry_source_t *file_archive_entry_source_open(
       {
          if (!(s->tmpbuf = (uint8_t*)malloc(_READ_CHUNK_SIZE)))
             goto error_stop;
+         s->tmpbuf_len = _READ_CHUNK_SIZE;
       }
    }
-   else if (s->cmode != ZIP_MODE_STORED)
+   else if (s->cmode != ZIP_MODE_STORED && !ZIP_MODE_WHOLE(s->cmode))
       goto error_stop;               /* unknown method */
 
    free(archive);
@@ -997,55 +1959,75 @@ int64_t file_archive_entry_source_read(file_archive_entry_source_t *s,
 #ifdef VFS_HAVE_FILE_MAPPING
       if (s->state.archive_mmap_data)
          memcpy(dst, s->state.archive_mmap_data
-               + (size_t)s->fdoffset + s->out_off, (size_t)n);
+               + (size_t)(s->fdoffset + s->out_off), (size_t)n);
       else
 #endif
       {
-         filestream_seek(s->state.archive_file,
-               s->fdoffset + s->out_off, RETRO_VFS_SEEK_POSITION_START);
-         if (filestream_read(s->state.archive_file, dst, n) != n)
+         if (zip_read_at(s->state.archive_file, dst, n,
+                  (int64_t)(s->fdoffset + s->out_off)) != n)
             return -1;
       }
-      s->out_off += (uint32_t)n;
+      s->out_off += (uint64_t)n;
       return n;
+   }
+
+   /* The modes decoded whole do not stop part way: the first read
+    * decodes all of it straight into dst, which has room to the
+    * member's end */
+   if (ZIP_MODE_WHOLE(s->cmode))
+   {
+      const uint8_t *src;
+      if (s->out_off)
+         return -1;
+      if (     !(src = zip_member_whole(&s->state, s->fdoffset, s->csize,
+                  &s->tmpbuf, &s->tmpbuf_len))
+            || !zip_decode_whole(s->cmode, &s->bz, dst, (size_t)s->usize,
+                  src, (size_t)s->csize, s->crc))
+         return -1;
+      s->out_off = s->usize;
+      return (int64_t)s->usize;
    }
 
    /* DEFLATED: inflate directly into dst until n produced or end */
 #ifdef ARCHIVE_HAVE_ZLIB
    {
       z_stream *z = (z_stream*)s->z;
+      /* zlib counts in 32 bits */
+      if (n > 0x40000000)
+         n = 0x40000000;
       z->next_out  = dst;
       z->avail_out = (uInt)n;
       while (z->avail_out > 0)
       {
          if (z->avail_in == 0)
          {
-            uint32_t chunk = s->csize - s->in_off;
+            uint64_t chunk = s->csize - s->in_off;
             if (chunk == 0)
                break;
 #ifdef VFS_HAVE_FILE_MAPPING
             if (s->state.archive_mmap_data)
             {
+               if (chunk > 0x40000000)
+                  chunk = 0x40000000;
                z->next_in  = s->state.archive_mmap_data
-                     + (size_t)s->fdoffset + s->in_off;
+                     + (size_t)(s->fdoffset + s->in_off);
                z->avail_in = (uInt)chunk;
             }
             else
 #endif
             {
+               const uint8_t *iptr;
                int64_t rd;
                if (chunk > _READ_CHUNK_SIZE)
                   chunk = _READ_CHUNK_SIZE;
-               filestream_seek(s->state.archive_file,
-                     s->fdoffset + s->in_off,
-                     RETRO_VFS_SEEK_POSITION_START);
-               rd = filestream_read(s->state.archive_file,
-                     s->tmpbuf, chunk);
+               rd = zip_member_input(s->state.archive_file,
+                     (int64_t)(s->fdoffset + s->in_off), (int64_t)chunk,
+                     s->tmpbuf, &iptr);
                if (rd <= 0)
                   return -1;
-               z->next_in  = s->tmpbuf;
+               z->next_in  = (Bytef*)iptr;
                z->avail_in = (uInt)rd;
-               chunk       = (uint32_t)rd;
+               chunk       = (uint64_t)rd;
             }
             s->in_off += chunk;
          }
@@ -1059,7 +2041,7 @@ int64_t file_archive_entry_source_read(file_archive_entry_source_t *s,
       }
       {
          int64_t produced = n - (int64_t)z->avail_out;
-         s->out_off += (uint32_t)produced;
+         s->out_off += (uint64_t)produced;
          return produced;
       }
    }
@@ -1074,14 +2056,14 @@ int64_t file_archive_entry_source_read(file_archive_entry_source_t *s,
       int64_t produced = 0;
       if (!s->out_expect)
       {
-         rinflate_set_out(s->z, dst, s->usize);
+         rinflate_set_out(s->z, dst, (size_t)s->usize);
          s->out_expect = dst;
       }
       else if (dst != s->out_expect)
          return -1;
       while (produced < n)
       {
-         uint32_t chunk = s->csize - s->in_off;
+         uint64_t chunk = s->csize - s->in_off;
          const uint8_t *iptr;
          if (chunk == 0)
             break;
@@ -1091,7 +2073,7 @@ int64_t file_archive_entry_source_read(file_archive_entry_source_t *s,
             if (chunk > _READ_CHUNK_SIZE)
                chunk = _READ_CHUNK_SIZE;
             iptr = s->state.archive_mmap_data
-                  + (size_t)s->fdoffset + s->in_off;
+                  + (size_t)(s->fdoffset + s->in_off);
          }
          else
 #endif
@@ -1099,17 +2081,14 @@ int64_t file_archive_entry_source_read(file_archive_entry_source_t *s,
             int64_t rd;
             if (chunk > _READ_CHUNK_SIZE)
                chunk = _READ_CHUNK_SIZE;
-            filestream_seek(s->state.archive_file,
-                  s->fdoffset + s->in_off,
-                  RETRO_VFS_SEEK_POSITION_START);
-            rd = filestream_read(s->state.archive_file,
-                  s->tmpbuf, chunk);
+            rd = zip_member_input(s->state.archive_file,
+                  (int64_t)(s->fdoffset + s->in_off), (int64_t)chunk,
+                  s->tmpbuf, &iptr);
             if (rd <= 0)
                return -1;
-            iptr  = s->tmpbuf;
-            chunk = (uint32_t)rd;
+            chunk = (uint64_t)rd;
          }
-         rinflate_set_in(s->z, iptr, chunk);
+         rinflate_set_in(s->z, iptr, (size_t)chunk);
          s->in_off += chunk;
          for (;;)
          {
@@ -1127,7 +2106,7 @@ int64_t file_archive_entry_source_read(file_archive_entry_source_t *s,
                break;                  /* chunk consumed */
          }
       }
-      s->out_off    += (uint32_t)produced;
+      s->out_off    += (uint64_t)produced;
       s->out_expect += produced;
       return produced;
    }
@@ -1147,6 +2126,9 @@ void file_archive_entry_source_close(file_archive_entry_source_t *s)
       rinflate_free(s->z);
 #endif
    }
+#ifdef HAVE_RBZIP2
+   rbzip2_free((rbzip2_t*)s->bz);
+#endif
    free(s->tmpbuf);
    file_archive_parse_file_iterate_stop(&s->state);
    free(s);

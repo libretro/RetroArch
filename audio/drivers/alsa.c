@@ -27,8 +27,10 @@
  * build with only HAVE_TINYALSA never sees an alsa-lib header. */
 
 #include <stdlib.h>
+#include <string.h>
 
 #include <lists/string_list.h>
+#include <retro_atomic.h>
 
 #ifdef HAVE_CONFIG_H
 #include "../../config.h"
@@ -58,149 +60,165 @@ typedef struct alsa_microphone_handle
 {
    snd_pcm_t *pcm;
    alsa_stream_info_t stream_info;
+   /* Nonzero while the frontend has the microphone on. Set on the
+    * main thread, read by the capture worker. */
+   retro_atomic_int_t on;
 } alsa_microphone_handle_t;
 
-typedef struct alsa_microphone
-{
-   bool nonblock;
-} alsa_microphone_t;
+/* The microphone driver context carries nothing of its own: what
+ * init() and free() set up and tear down is ALSA's global state, and
+ * the frontend only needs a handle to hand back. The driver itself is
+ * that handle. */
+extern microphone_driver_t microphone_alsa;
 
 static void *alsa_microphone_init(void)
 {
-   alsa_microphone_t *alsa = (alsa_microphone_t*)calloc(1, sizeof(alsa_microphone_t));
-
-   if (!alsa)
-   {
-      RARCH_ERR("[ALSA] Failed to allocate driver context.\n");
-      return NULL;
-   }
-
    RARCH_LOG("[ALSA] Using ALSA version %s.\n", snd_asoundlib_version());
 
-   return alsa;
+   return (void*)&microphone_alsa;
 }
 
 static void alsa_microphone_close_mic(void *driver_context, void *mic_context);
 static void alsa_microphone_free(void *driver_context)
 {
-   alsa_microphone_t *alsa = (alsa_microphone_t*)driver_context;
    /* The mic frontend should've closed all mics before calling free(). */
-
-   if (alsa)
-   {
+   if (driver_context)
       snd_config_update_free_global();
-      free(alsa);
-   }
 }
 
 static bool alsa_microphone_start_mic(void *driver_context, void *mic_context);
+
+/* Bounded like the playback side's, and for the same reason: a stalled
+ * capture must cost a dropped slice rather than a parked worker. */
+#define ALSA_WAIT_READABLE_LAPS 8
+
+/* snd_pcm_recover() leaves an overrun or suspended stream prepared,
+ * not running, and a signal leaves a stream as it was - which can be
+ * prepared and never started. Only a microphone the frontend has on is
+ * restarted. Should the frontend turn it off meanwhile, it is paused
+ * again here, as stop_mic() finds it prepared and does nothing. */
+static int alsa_microphone_recover(alsa_microphone_handle_t *mic, int err)
+{
+   int rc = snd_pcm_recover(mic->pcm, err, 1);
+   if (rc < 0)
+      return rc;
+   if (     !retro_atomic_load_acquire_int(&mic->on)
+         || snd_pcm_state(mic->pcm) != SND_PCM_STATE_PREPARED)
+      return 0;
+   if ((rc = snd_pcm_start(mic->pcm)) < 0)
+      return rc;
+   if (!retro_atomic_load_acquire_int(&mic->on))
+      snd_pcm_pause(mic->pcm, 1);
+   return 0;
+}
+
+/* How long one capture wait may block: two periods, the time the device
+ * takes to deliver what a read asks for, clamped so an unset or absurd
+ * rate still leaves a usable bound. */
+static int alsa_microphone_wait_ms(const alsa_microphone_handle_t *mic)
+{
+   int timeout_ms = (int)(((unsigned long)mic->stream_info.period_frames * 2000ul)
+         / (mic->stream_info.rate ? mic->stream_info.rate : 48000u));
+   if (timeout_ms < 20)
+      return 20;
+   if (timeout_ms > 200)
+      return 200;
+   return timeout_ms;
+}
 
 static int alsa_microphone_read(void *driver_context, void *mic_context, void *s, size_t len)
 {
    snd_pcm_sframes_t size;
    snd_pcm_state_t state;
-   alsa_microphone_t       *alsa = (alsa_microphone_t*)driver_context;
    alsa_microphone_handle_t *mic = (alsa_microphone_handle_t*)mic_context;
    uint8_t *buf                  = (uint8_t*)s;
    snd_pcm_sframes_t read        = 0;
    int errnum                    = 0;
+   bool eagain_retry             = true;
+   int  laps                     = ALSA_WAIT_READABLE_LAPS;
+   int  timeout_ms;
 
-   if (!alsa || !mic || !buf)
+   if (!driver_context || !mic || !buf)
       return -1;
 
    size        = BYTES_TO_FRAMES(len, mic->stream_info.frame_bits);
 
+   /* A capture the caller has not read in time overruns and stops; one
+    * the system suspended stops too. Either is prepared again by
+    * snd_pcm_recover() before it can start - snd_pcm_start() refuses
+    * it otherwise. A stream the frontend paused, or one that is gone,
+    * is not this read's to start. Nothing is logged: this is the
+    * frame's read, and the frontend counts the reads that fail. */
    state = snd_pcm_state(mic->pcm);
    if (state != SND_PCM_STATE_RUNNING)
    {
-      RARCH_WARN("[ALSA] Expected microphone \"%s\" to be in state RUNNING, was in state %s.\n",
-                 snd_pcm_name(mic->pcm),
-                 snd_pcm_state_name(state));
-
-      errnum = snd_pcm_start(mic->pcm);
-      if (errnum < 0)
-      {
-         RARCH_ERR("[ALSA] Failed to start microphone \"%s\": %s.\n",
-                   snd_pcm_name(mic->pcm),
-                   snd_strerror(errnum));
-
+      if (state == SND_PCM_STATE_XRUN)
+         errnum = snd_pcm_recover(mic->pcm, -EPIPE, 1);
+      else if (state == SND_PCM_STATE_SUSPENDED)
+         errnum = snd_pcm_recover(mic->pcm, -ESTRPIPE, 1);
+      else if (state != SND_PCM_STATE_PREPARED)
          return -1;
-      }
+
+      /* A resume can bring it straight back to RUNNING; only a
+       * prepared stream is started. */
+      if (errnum >= 0 && snd_pcm_state(mic->pcm) == SND_PCM_STATE_PREPARED)
+         errnum = snd_pcm_start(mic->pcm);
+      if (errnum < 0)
+         return -1;
    }
 
-   if (alsa->nonblock)
+   timeout_ms = alsa_microphone_wait_ms(mic);
+
+   while (size)
    {
-      while (size)
+      snd_pcm_sframes_t frames;
+      int rc = snd_pcm_wait(mic->pcm, timeout_ms);
+
+      /* Nothing delivered in the time two periods take. A device that
+       * has stopped must not park the caller, so give up after a
+       * bounded number of these and return what there is. */
+      if (rc == 0)
       {
-         snd_pcm_sframes_t frames = snd_pcm_readi(mic->pcm, buf, size);
-
-         if (frames == -EPIPE || frames == -EINTR || frames == -ESTRPIPE)
-         {
-            errnum = snd_pcm_recover(mic->pcm, frames, 0);
-            if (errnum < 0)
-            {
-               RARCH_ERR("[ALSA] Failed to read from microphone: %s.\n", snd_strerror(frames));
-               RARCH_ERR("[ALSA] Additionally, recovery failed with: %s.\n", snd_strerror(errnum));
-               return -1;
-            }
-
+         if (--laps < 0)
             break;
-         }
-         else if (frames == -EAGAIN)
-            break;
-         else if (frames < 0)
+         continue;
+      }
+
+      if (rc == -EPIPE || rc == -ESTRPIPE || rc == -EINTR)
+      {
+         if (alsa_microphone_recover(mic, rc) < 0)
+            return -1;
+         continue;
+      }
+
+      frames = snd_pcm_readi(mic->pcm, buf, size);
+
+      if (frames == -EPIPE || frames == -EINTR || frames == -ESTRPIPE)
+      {
+         if (alsa_microphone_recover(mic, (int)frames) < 0)
             return -1;
 
-         read += frames;
-         buf  += FRAMES_TO_BYTES(frames, mic->stream_info.frame_bits);
-         size -= frames;
+         break;
       }
-   }
-   else
-   {
-      bool eagain_retry         = true;
-
-      while (size)
+      else if (frames == -EAGAIN)
       {
-         snd_pcm_sframes_t frames;
-         int rc = snd_pcm_wait(mic->pcm, -1);
-
-         if (rc == -EPIPE || rc == -ESTRPIPE || rc == -EINTR)
+         /* Definitely not supposed to happen. */
+         if (eagain_retry)
          {
-            if (snd_pcm_recover(mic->pcm, rc, 1) < 0)
-               return -1;
+            eagain_retry = false;
             continue;
          }
-
-         frames = snd_pcm_readi(mic->pcm, buf, size);
-
-         if (frames == -EPIPE || frames == -EINTR || frames == -ESTRPIPE)
-         {
-            if (snd_pcm_recover(mic->pcm, frames, 1) < 0)
-               return -1;
-
-            break;
-         }
-         else if (frames == -EAGAIN)
-         {
-            /* Definitely not supposed to happen. */
-            if (eagain_retry)
-            {
-               eagain_retry = false;
-               continue;
-            }
-            break;
-         }
-         else if (frames < 0)
-            return -1;
-
-         read += frames;
-         buf  += FRAMES_TO_BYTES(frames, mic->stream_info.frame_bits);
-         size -= frames;
+         break;
       }
+      else if (frames < 0)
+         return -1;
+
+      read += frames;
+      buf  += FRAMES_TO_BYTES(frames, mic->stream_info.frame_bits);
+      size -= frames;
    }
 
-   return FRAMES_TO_BYTES(read, mic->stream_info.frame_bits);
+   return (int)FRAMES_TO_BYTES(read, mic->stream_info.frame_bits);
 }
 
 static bool alsa_microphone_mic_alive(const void *driver_context, const void *mic_context)
@@ -212,12 +230,6 @@ static bool alsa_microphone_mic_alive(const void *driver_context, const void *mi
       return false;
 
    return snd_pcm_state(mic->pcm) == SND_PCM_STATE_RUNNING;
-}
-
-static void alsa_microphone_set_nonblock_state(void *driver_context, bool nonblock)
-{
-   alsa_microphone_t *alsa = (alsa_microphone_t*)driver_context;
-   alsa->nonblock = nonblock;
 }
 
 static struct string_list *alsa_microphone_device_list_new(const void *data)
@@ -237,15 +249,15 @@ static void *alsa_microphone_open_mic(void *driver_context,
    unsigned latency,
    unsigned *new_rate)
 {
-   alsa_microphone_t       *alsa = (alsa_microphone_t*)driver_context;
    alsa_microphone_handle_t *mic = NULL;
 
-   if (!alsa) /* If we weren't given a valid ALSA context... */
+   if (!driver_context) /* If we weren't given a valid ALSA context... */
       return NULL;
 
    /* If the microphone context couldn't be allocated... */
    if (!(mic = calloc(1, sizeof(alsa_microphone_handle_t))))
       return NULL;
+   retro_atomic_int_init(&mic->on, 0);
 
    /* channels hardcoded to 1, because we only support mono mic input */
    if (alsa_init_pcm(&mic->pcm, device, SND_PCM_STREAM_CAPTURE, rate, latency, 1,
@@ -257,7 +269,7 @@ static void *alsa_microphone_open_mic(void *driver_context,
 error:
    RARCH_ERR("[ALSA] Failed to initialize microphone.\n");
 
-   alsa_microphone_close_mic(alsa, mic);
+   alsa_microphone_close_mic(driver_context, mic);
 
    return NULL;
 
@@ -279,6 +291,7 @@ static bool alsa_microphone_start_mic(void *driver_context, void *mic_context)
    alsa_microphone_handle_t *mic = (alsa_microphone_handle_t*)mic_context;
    if (!mic)
       return false;
+   retro_atomic_store_release_int(&mic->on, 1);
    return alsa_start_pcm(mic->pcm);
 }
 
@@ -287,17 +300,16 @@ static bool alsa_microphone_stop_mic(void *driver_context, void *mic_context)
    alsa_microphone_handle_t *mic = (alsa_microphone_handle_t*)mic_context;
    if (!mic)
       return false;
+   retro_atomic_store_release_int(&mic->on, 0);
    return alsa_stop_pcm(mic->pcm);
 }
 
-/* Bounded like the playback side's, and for the same reason: a stalled
- * capture must cost a dropped slice rather than a parked worker. */
-#define ALSA_WAIT_READABLE_LAPS 8
-
 /* Sleeps until the microphone has samples, then says how many. The
  * counterpart of alsa_wait_writable(): snd_pcm_avail() on a capture
- * stream reports frames ready to read rather than room to write, and
- * snd_pcm_start() begins capture where it began playback. Bounded by
+ * stream reports frames ready to read rather than room to write.
+ * Unlike playback, it never starts a prepared stream: the capture
+ * worker calls this while the core has the microphone off, and
+ * starting it here would record anyway. Bounded by
  * two periods per wait and ALSA_WAIT_READABLE_LAPS waits, so a device
  * that has stopped delivering returns 0 and the caller retries later
  * rather than parking the capture thread. */
@@ -313,12 +325,7 @@ static size_t alsa_microphone_wait_readable(void *driver_context,
       return 0;
 
    want       = BYTES_TO_FRAMES(len, mic->stream_info.frame_bits);
-   timeout_ms = (int)(((unsigned long)mic->stream_info.period_frames * 2000ul)
-         / (mic->stream_info.rate ? mic->stream_info.rate : 48000u));
-   if (timeout_ms < 20)
-      timeout_ms = 20;
-   if (timeout_ms > 200)
-      timeout_ms = 200;
+   timeout_ms = alsa_microphone_wait_ms(mic);
 
    if (want > (snd_pcm_sframes_t)mic->stream_info.period_frames)
       want = (snd_pcm_sframes_t)mic->stream_info.period_frames;
@@ -330,7 +337,7 @@ static size_t alsa_microphone_wait_readable(void *driver_context,
 
       if (avail == -EPIPE || avail == -ESTRPIPE || avail == -EINTR)
       {
-         if (snd_pcm_recover(mic->pcm, (int)avail, 1) < 0)
+         if (alsa_microphone_recover(mic, (int)avail) < 0)
             return 0;
          if (--laps < 0)
             return 0;
@@ -341,24 +348,12 @@ static size_t alsa_microphone_wait_readable(void *driver_context,
       if (avail >= want)
          return FRAMES_TO_BYTES(avail, mic->stream_info.frame_bits);
 
-      if (snd_pcm_state(mic->pcm) == SND_PCM_STATE_PREPARED)
-      {
-         rc = snd_pcm_start(mic->pcm);
-         if (rc == -EPIPE || rc == -ESTRPIPE || rc == -EINTR)
-         {
-            if (snd_pcm_recover(mic->pcm, rc, 1) < 0)
-               return 0;
-         }
-         else if (rc < 0)
-            return 0;
-      }
-
       rc = snd_pcm_wait(mic->pcm, timeout_ms);
       if (rc == 0)
          return 0;
       if (rc == -EPIPE || rc == -ESTRPIPE || rc == -EINTR)
       {
-         if (snd_pcm_recover(mic->pcm, rc, 1) < 0)
+         if (alsa_microphone_recover(mic, rc) < 0)
             return 0;
       }
       else if (rc < 0)
@@ -379,7 +374,6 @@ microphone_driver_t microphone_alsa = {
         alsa_microphone_init,
         alsa_microphone_free,
         alsa_microphone_read,
-        alsa_microphone_set_nonblock_state,
         "alsa",
         alsa_microphone_device_list_new,
         alsa_microphone_device_list_free,
@@ -396,11 +390,23 @@ microphone_driver_t microphone_alsa = {
 typedef struct alsa
 {
    snd_pcm_t *pcm;
+   /* The frontend's frames in the device's channel order, where the
+    * two differ and the write is not lent (stream_info.permute). */
+   uint8_t *stage;
+   snd_pcm_uframes_t stage_frames;
    alsa_stream_info_t stream_info;
    uint32_t requested_layout;
    /* Frames snd_pcm_writei() accepted since open; less what the device
     * still holds, it is what the device has consumed. */
    uint64_t frames_written;
+   uint64_t presentation_epoch, presentation_first;
+   /* Xruns the device reported on the write path: -EPIPE is the
+    * device having run out of audio, which -EINTR and -ESTRPIPE
+    * beside it are not. */
+   retro_atomic_size_t underruns;
+   /* Where the outstanding lend sits in the device's buffer. */
+   snd_pcm_uframes_t lend_off;
+   void *lend_region;
    bool nonblock;
    /* Stopped, as the frontend sees it: alive() is its inverse. Held
     * says how: the stream paused with its buffer kept, or dropped,
@@ -445,11 +451,31 @@ typedef struct alsa
    double   clk_a_sx, clk_a_sy, clk_a_sxx, clk_a_sxy, clk_a_n;
    int      clk_a_ppm;
    int      clk_a_valid;
+   /* Raised wherever the device stops and starts again - a pause, a
+    * resume, an xrun recovery - from whichever thread that happens on.
+    * Its position stood still meanwhile while time did not, so both
+    * fits start again from the writer's next sample; the last
+    * published estimate stands until the new window publishes one. */
+   retro_atomic_int_t clk_rebase;
 } alsa_t;
 
-/* The layout the device actually has, from its channel map; the
- * requested one where the map could not be read; stereo where the
- * device would not open wider. */
+static void alsa_presentation_reset(alsa_t *alsa)
+{
+   if (alsa->presentation_epoch != (uint64_t)-1)
+      alsa->presentation_epoch++;
+   alsa->presentation_first = alsa->frames_written;
+}
+
+static int alsa_recover(alsa_t *alsa, int err)
+{
+   retro_atomic_store_release_int(&alsa->clk_rebase, 1);
+   if (err != -EINTR) alsa_presentation_reset(alsa);
+   return snd_pcm_recover(alsa->pcm, err, 1);
+}
+
+/* The layout the device actually has, from its channel map or ALSA's
+ * order for its count; the requested one where neither gave one;
+ * stereo where the device would not open wider. */
 static uint32_t alsa_layout(void *data)
 {
    alsa_t *alsa = (alsa_t*)data;
@@ -489,6 +515,16 @@ static void *alsa_init(const char *device, unsigned rate, unsigned latency,
             &alsa->stream_info, new_rate, SND_PCM_NONBLOCK) < 0)
       goto error;
 
+   if (alsa->stream_info.permute)
+   {
+      alsa->stage_frames = alsa->stream_info.buffer_frames;
+      if (!alsa->stage_frames)
+         alsa->stage_frames = 1024;
+      if (!(alsa->stage = (uint8_t*)malloc(alsa->stage_frames
+                  * (alsa->stream_info.frame_bits / 8))))
+         goto error;
+   }
+
    return alsa;
 
 error:
@@ -519,7 +555,10 @@ static bool alsa_start(void *data, bool is_shutdown)
    if (alsa->held)
       ret = snd_pcm_pause(alsa->pcm, 0);
    else
+   {
+      alsa_presentation_reset(alsa);
       ret = snd_pcm_prepare(alsa->pcm);
+   }
    if (ret < 0)
    {
       RARCH_ERR("[ALSA] Failed to %s: %s.\n",
@@ -528,7 +567,28 @@ static bool alsa_start(void *data, bool is_shutdown)
    }
    alsa->is_paused = false;
    alsa->held      = false;
+   retro_atomic_store_release_int(&alsa->clk_rebase, 1);
    return true;
+}
+
+/* An mmap-opened PCM takes no snd_pcm_writei(). A device in another
+ * channel order takes at most a stage at a time; the caller loops on
+ * a short write as it does for any. */
+static INLINE snd_pcm_sframes_t alsa_writei(alsa_t *alsa, const void *buf,
+      snd_pcm_uframes_t size)
+{
+   if (alsa->stream_info.permute)
+   {
+      if (size > alsa->stage_frames)
+         size = alsa->stage_frames;
+      audio_layout_permute(alsa->stage, buf, size,
+            alsa->stream_info.channels, alsa->stream_info.order,
+            alsa->stream_info.has_float ? sizeof(float) : sizeof(int16_t));
+      buf = alsa->stage;
+   }
+   if (alsa->stream_info.mmap)
+      return snd_pcm_mmap_writei(alsa->pcm, buf, size);
+   return snd_pcm_writei(alsa->pcm, buf, size);
 }
 
 static ssize_t alsa_write(void *data, const void *buf_, size_t len)
@@ -537,7 +597,6 @@ static ssize_t alsa_write(void *data, const void *buf_, size_t len)
    alsa_t *alsa           = (alsa_t*)data;
    const uint8_t *buf     = (const uint8_t*)buf_;
    snd_pcm_sframes_t size = BYTES_TO_FRAMES(len, alsa->stream_info.frame_bits);
-   size_t frames_size     = alsa->stream_info.has_float ? sizeof(float) : sizeof(int16_t);
 
    /* Workaround buggy menu code.
     * If a write happens while we're paused, we might never progress. */
@@ -548,11 +607,13 @@ static ssize_t alsa_write(void *data, const void *buf_, size_t len)
    {
       while (size)
       {
-         snd_pcm_sframes_t frames = snd_pcm_writei(alsa->pcm, buf, size);
+         snd_pcm_sframes_t frames = alsa_writei(alsa, buf, size);
 
          if (frames == -EPIPE || frames == -EINTR || frames == -ESTRPIPE)
          {
-            if (snd_pcm_recover(alsa->pcm, frames, 1) < 0)
+            if (frames == -EPIPE)
+               retro_atomic_fetch_add_size(&alsa->underruns, 1);
+            if (alsa_recover(alsa, (int)frames) < 0)
                return -1;
 
             break;
@@ -565,7 +626,7 @@ static ssize_t alsa_write(void *data, const void *buf_, size_t len)
          _len  += FRAMES_TO_BYTES(frames, alsa->stream_info.frame_bits);
          alsa->frames_written += (uint64_t)frames;
          alsa_clock_sample(alsa);
-         buf   += (frames << 1) * frames_size;
+         buf   += FRAMES_TO_BYTES(frames, alsa->stream_info.frame_bits);
          size  -= frames;
       }
    }
@@ -586,11 +647,13 @@ static ssize_t alsa_write(void *data, const void *buf_, size_t len)
 
       while (size)
       {
-         snd_pcm_sframes_t frames = snd_pcm_writei(alsa->pcm, buf, size);
+         snd_pcm_sframes_t frames = alsa_writei(alsa, buf, size);
 
          if (frames == -EPIPE || frames == -EINTR || frames == -ESTRPIPE)
          {
-            if (snd_pcm_recover(alsa->pcm, frames, 1) < 0)
+            if (frames == -EPIPE)
+               retro_atomic_fetch_add_size(&alsa->underruns, 1);
+            if (alsa_recover(alsa, (int)frames) < 0)
                return -1;
             break;
          }
@@ -602,7 +665,7 @@ static ssize_t alsa_write(void *data, const void *buf_, size_t len)
             rc = snd_pcm_wait(alsa->pcm, wait_ms);
             if (rc == -EPIPE || rc == -ESTRPIPE || rc == -EINTR)
             {
-               if (snd_pcm_recover(alsa->pcm, rc, 1) < 0)
+               if (alsa_recover(alsa, rc) < 0)
                   return -1;
             }
             continue;
@@ -614,7 +677,7 @@ static ssize_t alsa_write(void *data, const void *buf_, size_t len)
          _len += FRAMES_TO_BYTES(frames, alsa->stream_info.frame_bits);
          alsa->frames_written += (uint64_t)frames;
          alsa_clock_sample(alsa);
-         buf  += (frames << 1) * frames_size;
+         buf  += FRAMES_TO_BYTES(frames, alsa->stream_info.frame_bits);
          size -= frames;
       }
    }
@@ -641,6 +704,7 @@ static bool alsa_stop(void *data)
    {
       alsa->is_paused = true;
       alsa->held      = true;
+      retro_atomic_store_release_int(&alsa->clk_rebase, 1);
       return true;
    }
    ret = snd_pcm_drop(alsa->pcm);
@@ -651,6 +715,8 @@ static bool alsa_stop(void *data)
    }
    alsa->is_paused = true;
    alsa->held      = false;
+   alsa_presentation_reset(alsa);
+   retro_atomic_store_release_int(&alsa->clk_rebase, 1);
    return true;
 }
 
@@ -686,6 +752,7 @@ static void alsa_free(void *data)
       alsa_free_pcm(alsa->pcm);
 
       snd_config_update_free_global();
+      free(alsa->stage);
       free(alsa);
    }
 }
@@ -749,7 +816,7 @@ static size_t alsa_wait_writable(void *data, size_t len)
 
       if (avail == -EPIPE || avail == -ESTRPIPE || avail == -EINTR)
       {
-         if (snd_pcm_recover(alsa->pcm, (int)avail, 1) < 0)
+         if (alsa_recover(alsa, (int)avail) < 0)
             return 0;
          if (--laps < 0)
             return 0;
@@ -765,7 +832,7 @@ static size_t alsa_wait_writable(void *data, size_t len)
          rc = snd_pcm_start(alsa->pcm);
          if (rc == -EPIPE || rc == -ESTRPIPE || rc == -EINTR)
          {
-            if (snd_pcm_recover(alsa->pcm, rc, 1) < 0)
+            if (alsa_recover(alsa, rc) < 0)
                return 0;
          }
          else if (rc < 0)
@@ -777,7 +844,7 @@ static size_t alsa_wait_writable(void *data, size_t len)
          return 0;
       if (rc == -EPIPE || rc == -ESTRPIPE || rc == -EINTR)
       {
-         if (snd_pcm_recover(alsa->pcm, rc, 1) < 0)
+         if (alsa_recover(alsa, rc) < 0)
             return 0;
       }
       else if (rc < 0)
@@ -854,6 +921,16 @@ static void alsa_clock_sample(alsa_t *alsa)
 
    if (!sys_ns)
       return;
+
+   /* A load and a store rather than an exchange, which the volatile
+    * fallback of retro_atomic lacks: a raise landing between the two
+    * is one that has just been served. */
+   if (retro_atomic_load_acquire_int(&alsa->clk_rebase))
+   {
+      retro_atomic_store_relaxed_int(&alsa->clk_rebase, 0);
+      alsa->clk_have_anchor   = 0;
+      alsa->clk_a_have_anchor = 0;
+   }
 
    /* The hardware's own clock against the system's, where the driver
     * counts one. This needs no rate and no delay - it is two clocks
@@ -956,6 +1033,40 @@ static bool alsa_device_clock_ppm(void *data, double *ppm)
    return false;
 }
 
+static bool alsa_presentation_position(void *data,
+      audio_presentation_position_t *position)
+{
+   alsa_t *alsa = (alsa_t*)data;
+   snd_pcm_sframes_t delay = 0;
+   snd_pcm_state_t state;
+   if (!alsa || !alsa->pcm || !position) return false;
+   memset(position, 0, sizeof(*position));
+   position->epoch = alsa->presentation_epoch + 1;
+   position->written = alsa->frames_written;
+   state = snd_pcm_state(alsa->pcm);
+   position->failed = state == SND_PCM_STATE_DISCONNECTED
+      || alsa->presentation_epoch == (uint64_t)-1;
+   if (position->failed) return true;
+   /* Virtual and mmap PCMs may accept the start threshold while still
+    * reporting a completely writable buffer. Start natively before claiming
+    * presentation, rather than deadlocking a clocked stream in PREPARED. */
+   if (state == SND_PCM_STATE_PREPARED && !alsa->is_paused
+         && alsa->stream_info.start_frames
+         && alsa->frames_written - alsa->presentation_first >= alsa->stream_info.start_frames)
+   {
+      if (snd_pcm_start(alsa->pcm) < 0)
+      { position->failed = true; return true; }
+      state = snd_pcm_state(alsa->pcm);
+   }
+   if (state != SND_PCM_STATE_RUNNING && state != SND_PCM_STATE_PAUSED) return true;
+   if (snd_pcm_delay(alsa->pcm, &delay) < 0 || delay < 0
+         || (uint64_t)delay > alsa->frames_written - alsa->presentation_first) return true;
+   position->played = alsa->frames_written - (uint64_t)delay;
+   position->valid = alsa->frames_written > alsa->presentation_first;
+   position->drained = position->valid && !delay;
+   return true;
+}
+
 static size_t alsa_frames_consumed(void *data)
 {
    alsa_t *alsa            = (alsa_t*)data;
@@ -967,6 +1078,78 @@ static size_t alsa_frames_consumed(void *data)
    if ((uint64_t)delay > alsa->frames_written)
       return 0;
    return (size_t)(alsa->frames_written - (uint64_t)delay);
+}
+
+static size_t alsa_underruns(void *data)
+{
+   alsa_t *alsa = (alsa_t*)data;
+   return alsa ? retro_atomic_load_acquire_size(&alsa->underruns) : 0;
+}
+
+/* The lend pair, on a PCM opened for mmap: the contiguous span of the
+ * device's own buffer at the application pointer. A commit never
+ * starts the stream, so the end starts it at the threshold a write
+ * would have. A paused stream or an xrun refuses; write() recovers. */
+static size_t alsa_write_begin(void *data, size_t len, void **region)
+{
+   alsa_t *alsa = (alsa_t*)data;
+   const snd_pcm_channel_area_t *areas;
+   snd_pcm_uframes_t off, frames;
+   snd_pcm_sframes_t avail;
+   size_t fb;
+   *region = NULL;
+   if (!alsa || !alsa->stream_info.mmap || alsa->is_paused)
+      return 0;
+   fb     = alsa->stream_info.frame_bits / 8;
+   avail  = snd_pcm_avail_update(alsa->pcm);
+   if (avail <= 0 || !fb)
+      return 0;
+   frames = len / fb;
+   if (frames > (snd_pcm_uframes_t)avail)
+      frames = (snd_pcm_uframes_t)avail;
+   if (!frames || snd_pcm_mmap_begin(alsa->pcm, &areas, &off, &frames) < 0)
+      return 0;
+   if (     !frames || areas[0].first
+         || areas[0].step != alsa->stream_info.frame_bits)
+   {
+      snd_pcm_mmap_commit(alsa->pcm, off, 0);
+      return 0;
+   }
+   alsa->lend_off    = off;
+   alsa->lend_region = (uint8_t*)areas[0].addr + off * fb;
+   *region           = alsa->lend_region;
+   return frames * fb;
+}
+
+static ssize_t alsa_write_end(void *data, size_t len)
+{
+   alsa_t           *alsa = (alsa_t*)data;
+   size_t            fb   = alsa->stream_info.frame_bits / 8;
+   snd_pcm_sframes_t c;
+   /* the lent span holds the frontend's order; the device's, in place */
+   if (alsa->stream_info.permute && len)
+      audio_layout_permute(alsa->lend_region, alsa->lend_region, len / fb,
+            alsa->stream_info.channels, alsa->stream_info.order,
+            alsa->stream_info.has_float ? sizeof(float) : sizeof(int16_t));
+   c = snd_pcm_mmap_commit(alsa->pcm, alsa->lend_off, len / fb);
+   if (c < 0)
+   {
+      if (c == -EPIPE)
+         retro_atomic_fetch_add_size(&alsa->underruns, 1);
+      alsa_recover(alsa, (int)c);
+      return 0;
+   }
+   if (c && snd_pcm_state(alsa->pcm) == SND_PCM_STATE_PREPARED)
+   {
+      snd_pcm_sframes_t avail = snd_pcm_avail_update(alsa->pcm);
+      if (     avail >= 0
+            && alsa->stream_info.buffer_frames - (snd_pcm_uframes_t)avail
+               >= alsa->stream_info.start_frames)
+         snd_pcm_start(alsa->pcm);
+   }
+   alsa->frames_written += (uint64_t)c;
+   alsa_clock_sample(alsa);
+   return (ssize_t)c * (ssize_t)fb;
 }
 
 audio_driver_t audio_alsa = {
@@ -986,10 +1169,14 @@ audio_driver_t audio_alsa = {
    NULL, /* write_raw */
    alsa_wait_writable,
    alsa_frames_consumed,
-   NULL, /* underruns */
+   alsa_underruns,
    alsa_layout,
    NULL, /* frames_consumed_fallback */
-   alsa_device_clock_ppm
+   alsa_device_clock_ppm,
+   NULL, /* thread_grant */
+   alsa_write_begin,
+   alsa_write_end,
+   alsa_presentation_position
 };
 
 #endif /* HAVE_ALSA */
@@ -1124,6 +1311,34 @@ struct ealsa_xferi
    ealsa_uframes_t frames;
 };
 
+/* The control device, for one element: the PCM's channel map. */
+#define EALSA_CTL_ELEM_IFACE_PCM    3
+#define EALSA_CTL_ELEM_ID_NAME_MAX  44
+
+struct ealsa_ctl_elem_id
+{
+   unsigned int  numid;
+   int           iface;
+   unsigned int  device;
+   unsigned int  subdevice;
+   unsigned char name[EALSA_CTL_ELEM_ID_NAME_MAX];
+   unsigned int  index;
+};
+
+struct ealsa_ctl_elem_value
+{
+   struct ealsa_ctl_elem_id id;
+   unsigned int indirect:1;
+   union
+   {
+      long          integer[128];
+      long long     integer64[64];
+      unsigned int  enumerated[128];
+      unsigned char bytes[512];
+   } value;
+   unsigned char reserved[128];
+};
+
 #define EALSA_IOCTL_HW_REFINE     _IOWR('A', 0x10, struct ealsa_hw_params)
 #define EALSA_IOCTL_HW_PARAMS     _IOWR('A', 0x11, struct ealsa_hw_params)
 #define EALSA_IOCTL_SW_PARAMS     _IOWR('A', 0x13, struct ealsa_sw_params)
@@ -1132,6 +1347,7 @@ struct ealsa_xferi
 #define EALSA_IOCTL_START         _IO('A', 0x42)
 #define EALSA_IOCTL_DROP          _IO('A', 0x43)
 #define EALSA_IOCTL_PAUSE         _IOW('A', 0x45, int)
+#define EALSA_IOCTL_CTL_ELEM_READ _IOWR('U', 0x12, struct ealsa_ctl_elem_value)
 #define EALSA_IOCTL_WRITEI_FRAMES _IOW('A', 0x50, struct ealsa_xferi)
 
 /* The seam the harness replaces: everything this driver does to a
@@ -1157,9 +1373,19 @@ typedef struct ealsa
    size_t   period_frames;
    size_t   buffer_frames;
    uint64_t frames_written;   /* handed to the device since it opened */
+   /* Xruns the device reported on the write path: EPIPE is the device
+    * having run out of audio, which the ESTRPIPE beside it - a resume
+    * after a suspend - is not. */
+   retro_atomic_size_t underruns;
    bool     nonblock;
    bool     has_float;
    bool     can_pause;
+   /* Device channel k takes the frontend's slot order[k]; a write
+    * goes through stage in that order when permute says it differs. */
+   uint8_t *stage;
+   size_t   stage_frames;
+   uint8_t  order[8];
+   bool     permute;
    bool     is_paused;
    bool     running;
 } ealsa_t;
@@ -1402,6 +1628,60 @@ static bool ealsa_recover(ealsa_t *ea)
 
 /* ---- the driver ------------------------------------------------ */
 
+/* ---- the channel order ----------------------------------------- */
+
+/* The positions the card's channel map control gives the stream, read
+ * once its parameters are set. False where the card has no such
+ * control, the stream is on another subdevice than the first, or the
+ * map names a position the frontend has no bit for. */
+static bool ealsa_chmap_positions(unsigned card, unsigned device,
+      unsigned channels, uint32_t *pos)
+{
+   /* SNDRV_CHMAP_FL (3) through SNDRV_CHMAP_FRC (13) */
+   static const uint32_t bits[11] = {
+      AUDIO_SPEAKER_FRONT_LEFT,   AUDIO_SPEAKER_FRONT_RIGHT,
+      AUDIO_SPEAKER_BACK_LEFT,    AUDIO_SPEAKER_BACK_RIGHT,
+      AUDIO_SPEAKER_FRONT_CENTER, AUDIO_SPEAKER_LOW_FREQUENCY,
+      AUDIO_SPEAKER_SIDE_LEFT,    AUDIO_SPEAKER_SIDE_RIGHT,
+      AUDIO_SPEAKER_BACK_CENTER,
+      AUDIO_SPEAKER_FRONT_LEFT_OF_CENTER, AUDIO_SPEAKER_FRONT_RIGHT_OF_CENTER };
+   static const char name[] = "Playback Channel Map";
+   struct ealsa_ctl_elem_value *v;
+   char path[64];
+   bool ok = false;
+   int  fd;
+   unsigned i;
+
+   if (channels > AUDIO_LAYOUT_ORDER_MAX)
+      return false;
+   snprintf(path, sizeof(path), "/dev/snd/controlC%u", card);
+   if ((fd = ealsa_open_dev(path, O_RDONLY)) < 0)
+      return false;
+   if ((v = (struct ealsa_ctl_elem_value*)calloc(1, sizeof(*v))))
+   {
+      v->id.iface  = EALSA_CTL_ELEM_IFACE_PCM;
+      v->id.device = device;
+      memcpy(v->id.name, name, sizeof(name));
+      if (ealsa_ioctl(fd, EALSA_IOCTL_CTL_ELEM_READ, v) == 0)
+      {
+         ok = true;
+         for (i = 0; i < channels; i++)
+         {
+            long p = v->value.integer[i];
+            if (p < 3 || p > 13)
+            {
+               ok = false;
+               break;
+            }
+            pos[i] = bits[p - 3];
+         }
+      }
+      free(v);
+   }
+   ealsa_close(fd);
+   return ok;
+}
+
 typedef struct ealsa tinyalsa_t;
 
 static void tinyalsa_free(void *data)
@@ -1414,6 +1694,7 @@ static void tinyalsa_free(void *data)
       ealsa_ioctl(ea->fd, EALSA_IOCTL_DROP, NULL);
       ealsa_close(ea->fd);
    }
+   free(ea->stage);
    free(ea);
 }
 
@@ -1486,7 +1767,8 @@ static void *tinyalsa_init(const char *devicestr, unsigned rate,
       format = EALSA_FORMAT_FLOAT;
 
    /* The layout the frontend asked for, if the device has that many
-    * channels; stereo otherwise. */
+    * channels; the widest of 6 and 4 below it the device takes;
+    * stereo otherwise. */
    want_channels = audio_layout_channels(want_layout);
    if (want_channels < 2 || !audio_layout_supported(want_layout))
    {
@@ -1504,11 +1786,7 @@ static void *tinyalsa_init(const char *devicestr, unsigned rate,
       }
    }
    if (ch != want_channels)
-   {
       RARCH_WARN("[TINYALSA] %u channels refused; opening %u.\n", want_channels, ch);
-      want_layout = AUDIO_LAYOUT_STEREO;
-   }
-   ea->layout = (ch == want_channels) ? want_layout : AUDIO_LAYOUT_STEREO;
 
    if (!latency)
       latency = 64;
@@ -1516,6 +1794,52 @@ static void *tinyalsa_init(const char *devicestr, unsigned rate,
    {
       RARCH_ERR("[TINYALSA] The device refused the parameters.\n");
       goto error;
+   }
+
+   /* Wider than stereo: the positions the card's channel map gives,
+    * or ALSA's order for the count - the surround40, surround51 and
+    * surround71 order the kernel's drivers default to. The frontend's
+    * frames are permuted into it where the two differ. */
+   ea->layout = AUDIO_LAYOUT_STEREO;
+   if (ch > 2)
+   {
+      static const uint32_t alsa_order[8] = {
+         AUDIO_SPEAKER_FRONT_LEFT,   AUDIO_SPEAKER_FRONT_RIGHT,
+         AUDIO_SPEAKER_BACK_LEFT,    AUDIO_SPEAKER_BACK_RIGHT,
+         AUDIO_SPEAKER_FRONT_CENTER, AUDIO_SPEAKER_LOW_FREQUENCY,
+         AUDIO_SPEAKER_SIDE_LEFT,    AUDIO_SPEAKER_SIDE_RIGHT };
+      uint32_t map[AUDIO_LAYOUT_ORDER_MAX];
+      uint32_t layout   = 0;
+      bool     identity = true;
+      bool     from_map = ealsa_chmap_positions(card, device, ch, map);
+      if (     !audio_layout_order(from_map ? map : alsa_order, ch,
+                  &layout, ea->order, &identity)
+            || !audio_layout_supported(layout))
+      {
+         RARCH_WARN("[TINYALSA] No usable speaker order for %u channels; opening stereo.\n", ch);
+         ealsa_ioctl(ea->fd, EALSA_IOCTL_DROP, NULL);
+         ch = 2;
+         if (!ealsa_set_params(ea, format, ch, rate, latency))
+         {
+            RARCH_ERR("[TINYALSA] The device refused the parameters.\n");
+            goto error;
+         }
+      }
+      else
+      {
+         ea->layout  = layout;
+         ea->permute = !identity;
+         RARCH_LOG("[TINYALSA] Speaker order from %s%s.\n",
+               from_map ? "the card's channel map" : "ALSA's default",
+               identity ? "" : ", permuted from the frontend's order");
+         if (ea->permute)
+         {
+            ea->stage_frames = ea->buffer_frames;
+            if (!(ea->stage = (uint8_t*)malloc(ea->stage_frames
+                        * (ea->frame_bits / 8))))
+               goto error;
+         }
+      }
    }
 
    if (new_rate)
@@ -1548,6 +1872,14 @@ static ssize_t tinyalsa_write(void *data, const void *buf, size_t len)
       x.buf    = (void*)p;
       x.frames = frames;
       x.result = 0;
+      if (ea->permute)
+      {
+         if (x.frames > ea->stage_frames)
+            x.frames = ea->stage_frames;
+         audio_layout_permute(ea->stage, p, x.frames, ea->channels,
+               ea->order, ea->has_float ? sizeof(float) : sizeof(int16_t));
+         x.buf = ea->stage;
+      }
 
       if (ealsa_ioctl(ea->fd, EALSA_IOCTL_WRITEI_FRAMES, &x) < 0)
       {
@@ -1578,6 +1910,8 @@ static ssize_t tinyalsa_write(void *data, const void *buf, size_t len)
          {
             /* An underrun, or a resume after a suspend: prepared
              * again and the frames go out on the next turn. */
+            if (errno == EPIPE)
+               retro_atomic_fetch_add_size(&ea->underruns, 1);
             if (!ealsa_recover(ea))
                return -1;
             continue;
@@ -1761,6 +2095,12 @@ static void tinyalsa_device_list_free(void *data, void *array_list_data)
       string_list_free(s);
 }
 
+static size_t tinyalsa_underruns(void *data)
+{
+   tinyalsa_t *ea = (tinyalsa_t*)data;
+   return ea ? retro_atomic_load_acquire_size(&ea->underruns) : 0;
+}
+
 audio_driver_t audio_tinyalsa = {
    tinyalsa_init,
    tinyalsa_write,
@@ -1778,7 +2118,7 @@ audio_driver_t audio_tinyalsa = {
    NULL, /* write_raw */
    tinyalsa_wait_writable,
    tinyalsa_frames_consumed,
-   NULL, /* underruns */
+   tinyalsa_underruns,
    tinyalsa_layout
 };
 

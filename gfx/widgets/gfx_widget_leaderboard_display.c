@@ -16,7 +16,6 @@
  */
 
 #include <compat/strl.h>
-#include <features/features_cpu.h>
 #include <string/stdstring.h>
 
 #include "../gfx_display.h"
@@ -42,20 +41,53 @@ struct leaderboard_display_info
 struct challenge_display_info
 {
    unsigned id;
-   uintptr_t image;
+   gfx_surface_t *image;
    char badge_name[8];
-   retro_time_t badge_retry;
+   uint8_t hold;      /* see CHEEVO_BADGE_HOLD_FRAMES */
+};
+
+/* The tracker is shared by every achievement with measured progress,
+ * and a game that advances two of them at once has it change hands
+ * every few frames. The badges it has shown are therefore kept, a few
+ * of them, so that going back to one costs nothing. */
+#define CHEEVO_PROGRESS_TRACKER_BADGES 4
+
+struct progress_tracker_badge
+{
+   gfx_surface_t *image; /* the tracker's to free; NULL: entry unused */
+   unsigned last_used;
+   char badge_name[8];
 };
 
 struct progress_tracker_info
 {
-   uintptr_t image;
+   gfx_surface_t *image; /* one of badges[].image, or NULL: draw the placeholder */
    unsigned width;
    char display[32];
    char badge_name[8];
-   retro_time_t badge_retry;
    retro_time_t show_until;
+   /* An update whose badge is not here yet. What is on screen - the
+    * previous progress, or nothing - stays as it is until the badge
+    * arrives, so neither the placeholder nor a gap is ever drawn for
+    * a badge that is a few frames away. */
+   unsigned next_width;
+   char next_display[32];
+   char next_badge_name[8];
+   uint8_t hold;      /* see CHEEVO_BADGE_HOLD_FRAMES; non-zero: an update waits */
+   unsigned badge_tick;
+   struct progress_tracker_badge badges[CHEEVO_PROGRESS_TRACKER_BADGES];
 };
+
+/* A badge on disk reaches the widget a few frames after it is asked
+ * for: decoded by a task, uploaded by the video thread, never waited
+ * on. Drawing the placeholder icon for those frames reads as a
+ * flicker, so a challenge indicator that has just asked for its badge
+ * is not drawn until the badge arrives, and a progress update whose
+ * badge is new is not applied until it does - for at most this many
+ * frames, and not at all when the badge is not coming soon (it is
+ * being downloaded, or failed to load): then the placeholder is drawn
+ * at once, as before. */
+#define CHEEVO_BADGE_HOLD_FRAMES 30
 
 #define CHEEVO_LBOARD_FIRST_FIXED_CHAR 0x2C /* ,-./0123456789: */
 #define CHEEVO_LBOARD_LAST_FIXED_CHAR 0x3A
@@ -127,6 +159,26 @@ static bool gfx_widget_leaderboard_display_init(
    return true;
 }
 
+static void gfx_widget_leaderboard_display_drop_tracker_badges(
+      gfx_widget_leaderboard_display_state_t *state)
+{
+   unsigned i;
+   for (i = 0; i < CHEEVO_PROGRESS_TRACKER_BADGES; i++)
+   {
+      gfx_surface_free(state->progress_tracker.badges[i].image);
+      state->progress_tracker.badges[i].image         = NULL;
+      state->progress_tracker.badges[i].badge_name[0] = '\0';
+   }
+   for (i = 0; i < state->challenge_count; i++)
+   {
+      gfx_surface_free(state->challenge_info[i].image);
+      state->challenge_info[i].image = NULL;
+   }
+   state->progress_tracker.image      = NULL;
+   state->progress_tracker.hold       = 0;
+   state->progress_tracker.show_until = 0;
+}
+
 static void gfx_widget_leaderboard_display_free(void)
 {
    gfx_widget_leaderboard_display_state_t *state = &p_w_leaderboard_display_st;
@@ -138,6 +190,7 @@ static void gfx_widget_leaderboard_display_free(void)
       link = link->next;
       free(cmd);
    }
+   gfx_widget_leaderboard_display_drop_tracker_badges(state);
    state->tracker_count   = 0;
    state->challenge_count = 0;
    state->dispwidget_ptr  = NULL;
@@ -146,8 +199,112 @@ static void gfx_widget_leaderboard_display_free(void)
 static void gfx_widget_leaderboard_display_context_destroy(void)
 {
    gfx_widget_leaderboard_display_state_t *state = &p_w_leaderboard_display_st;
+   gfx_widget_leaderboard_display_drop_tracker_badges(state);
    state->tracker_count   = 0;
    state->challenge_count = 0;
+}
+
+/* Ask for a badge the indicator does not have yet, and count its
+ * hold down: to nothing when there is no point in waiting any more. */
+static void gfx_widget_leaderboard_display_poll_badge(gfx_surface_t **image,
+      uint8_t *hold, const char *badge_name, bool locked,
+      bool download_if_missing)
+{
+   bool pending = false;
+   *image = rcheevos_get_badge_texture_ex(badge_name, locked,
+         download_if_missing, &pending);
+   if (*image || !pending)
+      *hold = 0;
+   else if (*hold)
+      (*hold)--;
+}
+
+static gfx_surface_t *gfx_widget_progress_tracker_find_badge(
+      struct progress_tracker_info *tracker, const char *badge_name)
+{
+   unsigned i;
+   for (i = 0; i < CHEEVO_PROGRESS_TRACKER_BADGES; i++)
+   {
+      struct progress_tracker_badge *entry = &tracker->badges[i];
+      if (entry->image && string_is_equal(entry->badge_name, badge_name))
+      {
+         entry->last_used = ++tracker->badge_tick;
+         return entry->image;
+      }
+   }
+   return NULL;
+}
+
+/* @image is the tracker's from here on. The least recently shown
+ * badge makes room, never the one on screen. */
+static void gfx_widget_progress_tracker_keep_badge(
+      struct progress_tracker_info *tracker, const char *badge_name,
+      gfx_surface_t *image)
+{
+   unsigned i;
+   struct progress_tracker_badge *victim = NULL;
+   for (i = 0; i < CHEEVO_PROGRESS_TRACKER_BADGES; i++)
+   {
+      struct progress_tracker_badge *entry = &tracker->badges[i];
+      if (!entry->image)
+      {
+         victim = entry;
+         break;
+      }
+      if (entry->image == tracker->image)
+         continue;
+      if (!victim || entry->last_used < victim->last_used)
+         victim = entry;
+   }
+   gfx_surface_free(victim->image);
+   victim->image     = image;
+   victim->last_used = ++tracker->badge_tick;
+   strlcpy(victim->badge_name, badge_name, sizeof(victim->badge_name));
+}
+
+/* The waiting update goes on screen, with @image or the placeholder. */
+static void gfx_widget_progress_tracker_commit(
+      struct progress_tracker_info *tracker, gfx_surface_t *image,
+      retro_time_t now)
+{
+   tracker->image      = image;
+   tracker->width      = tracker->next_width;
+   tracker->hold       = 0;
+   tracker->show_until = now + CHEEVO_PROGRESS_TRACKER_DURATION * 1000;
+   strlcpy(tracker->display, tracker->next_display, sizeof(tracker->display));
+   strlcpy(tracker->badge_name, tracker->next_badge_name, sizeof(tracker->badge_name));
+}
+
+/* Ask for the badge of whichever the tracker is short of: the waiting
+ * update's, else the one on screen with the placeholder. */
+static void gfx_widget_progress_tracker_poll(
+      struct progress_tracker_info *tracker, retro_time_t now,
+      bool download_if_missing)
+{
+   gfx_surface_t *image = NULL;
+
+   if (tracker->hold)
+   {
+      gfx_widget_leaderboard_display_poll_badge(&image, &tracker->hold,
+            tracker->next_badge_name, true, download_if_missing);
+      if (image)
+         gfx_widget_progress_tracker_keep_badge(tracker,
+               tracker->next_badge_name, image);
+      if (!tracker->hold)
+         gfx_widget_progress_tracker_commit(tracker, image, now);
+   }
+   else if (tracker->show_until && !tracker->image)
+   {
+      uint8_t hold = 0;
+      gfx_widget_leaderboard_display_poll_badge(&image, &hold,
+            tracker->badge_name, true, false);
+      if (image)
+      {
+         gfx_widget_progress_tracker_keep_badge(tracker,
+               tracker->badge_name, image);
+         tracker->image = image;
+      }
+   }
 }
 
 static void gfx_widget_leaderboard_display_frame(void* data, void* userdata)
@@ -158,6 +315,7 @@ static void gfx_widget_leaderboard_display_frame(void* data, void* userdata)
    if (state->tracker_count == 0 &&
        state->challenge_count == 0 &&
        state->progress_tracker.show_until == 0 &&
+       state->progress_tracker.hold == 0 &&
        !state->loading &&
        !state->disconnected)
       return;
@@ -174,8 +332,8 @@ static void gfx_widget_leaderboard_display_frame(void* data, void* userdata)
       dispgfx_widget_t         *p_dispwidget = (dispgfx_widget_t*)userdata;
       const video_frame_info_t *video_info   = (const video_frame_info_t*)data;
       gfx_display_t *p_disp                  = (gfx_display_t*)video_info->disp_userdata;
-      const unsigned video_width             = video_info->width;
-      const unsigned video_height            = video_info->height;
+      const unsigned video_width             = VIDEO_SCALE_W(video_info->dims);
+      const unsigned video_height            = VIDEO_SCALE_H(video_info->dims);
       const unsigned spacing                 = MIN(video_width, video_height) / 64;
       const unsigned widget_height           = p_dispwidget->gfx_widget_fonts.regular.line_height + (CHEEVO_LBOARD_DISPLAY_PADDING - 1) * 2;
       unsigned y                             = video_height;
@@ -196,9 +354,9 @@ static void gfx_widget_leaderboard_display_frame(void* data, void* userdata)
          gfx_display_draw_quad(
                p_disp,
                video_info->userdata,
-               video_width, video_height,
-               (int)x, (int)y, widget_width, widget_height,
-               video_width, video_height,
+               VIDEO_SCALE_PACK(video_width, video_height),
+               (int)x, (int)y, VIDEO_SCALE_PACK(widget_width, widget_height),
+               VIDEO_SCALE_PACK(video_width, video_height),
                p_dispwidget->backdrop_orig,
                NULL);
 
@@ -227,7 +385,7 @@ static void gfx_widget_leaderboard_display_frame(void* data, void* userdata)
             buffer[0] = c;
             gfx_widgets_draw_text(&p_dispwidget->gfx_widget_fonts.regular,
                   buffer, char_x, char_y,
-                  video_width, video_height,
+                  VIDEO_SCALE_PACK(video_width, video_height),
                   TEXT_COLOR_INFO, TEXT_ALIGN_LEFT, true);
 
             char_x = next_char_x;
@@ -247,9 +405,20 @@ static void gfx_widget_leaderboard_display_frame(void* data, void* userdata)
 
             if (!state->challenge_info[i].image)
             {
+               gfx_widget_leaderboard_display_poll_badge(
+                     &state->challenge_info[i].image,
+                     &state->challenge_info[i].hold,
+                     state->challenge_info[i].badge_name, false, false);
+               /* its place is kept, so its neighbours do not move */
+               if (state->challenge_info[i].hold)
+                  continue;
+            }
+
+            if (!state->challenge_info[i].image)
+            {
                /* default icon */
-               if (p_dispwidget->gfx_widgets_icons_textures[
-                     MENU_WIDGETS_ICON_ACHIEVEMENT])
+               if (GFX_SURFACE_HANDLE(p_dispwidget->gfx_widgets_icons_textures[
+                     MENU_WIDGETS_ICON_ACHIEVEMENT]))
                {
                   gfx_display_ctx_driver_t* dispctx = p_disp->dispctx;
                   gfx_display_blend_begin(dispctx, video_info->userdata);
@@ -257,12 +426,10 @@ static void gfx_widget_leaderboard_display_frame(void* data, void* userdata)
                   gfx_widgets_draw_icon(
                         video_info->userdata,
                         p_disp,
-                        video_width,
-                        video_height,
-                        widget_size,
-                        widget_size,
-                        p_dispwidget->gfx_widgets_icons_textures[
-                              MENU_WIDGETS_ICON_ACHIEVEMENT],
+                        VIDEO_SCALE_PACK(video_width, video_height),
+                        VIDEO_SCALE_PACK(widget_size, widget_size),
+                        GFX_SURFACE_HANDLE(p_dispwidget->gfx_widgets_icons_textures[
+                              MENU_WIDGETS_ICON_ACHIEVEMENT]),
                         x,
                         y,
                         0.0f, /* rad */
@@ -271,17 +438,6 @@ static void gfx_widget_leaderboard_display_frame(void* data, void* userdata)
                         pure_white);
 
                   gfx_display_blend_end(dispctx, video_info->userdata);
-               }
-
-               /* see if real icon is available for next frame */
-               {
-                  const retro_time_t next_try = state->challenge_info[i].badge_retry;
-                  const retro_time_t now = cpu_features_get_time_usec();
-                  if (next_try == 0 || now > next_try)
-                  {
-                     state->challenge_info[i].badge_retry = now + 250000;
-                     state->challenge_info[i].image = rcheevos_get_badge_texture(state->challenge_info[i].badge_name, false, false);
-                  }
                }
             }
             else
@@ -293,11 +449,9 @@ static void gfx_widget_leaderboard_display_frame(void* data, void* userdata)
                gfx_widgets_draw_icon(
                      video_info->userdata,
                      p_disp,
-                     video_width,
-                     video_height,
-                     widget_size,
-                     widget_size,
-                     state->challenge_info[i].image,
+                     VIDEO_SCALE_PACK(video_width, video_height),
+                     VIDEO_SCALE_PACK(widget_size, widget_size),
+                     GFX_SURFACE_HANDLE(state->challenge_info[i].image),
                      x,
                      y,
                      0.0f, /* rad */
@@ -310,10 +464,20 @@ static void gfx_widget_leaderboard_display_frame(void* data, void* userdata)
          }
       }
 
-      if (state->progress_tracker.show_until)
+      if (     state->progress_tracker.show_until
+            || state->progress_tracker.hold)
       {
-         retro_time_t now = cpu_features_get_time_usec();
-         if (now >= state->progress_tracker.show_until)
+         retro_time_t now = video_info->frame_time;
+
+         gfx_widget_progress_tracker_poll(&state->progress_tracker, now, false);
+
+         if (!state->progress_tracker.show_until)
+         {
+            /* first update, its badge a few frames away: nothing yet */
+         }
+         else if (  now >= state->progress_tracker.show_until
+               /* not while an update waits: it restarts the clock */
+               && !state->progress_tracker.hold)
          {
             gfx_widget_set_achievement_progress(NULL, NULL);
          }
@@ -329,9 +493,10 @@ static void gfx_widget_leaderboard_display_frame(void* data, void* userdata)
             gfx_display_draw_quad(
                   p_disp,
                   video_info->userdata,
-                  video_width, video_height,
-                  (int)x, (int)y, tracker_width, tracker_height,
-                  video_width, video_height,
+                  VIDEO_SCALE_PACK(video_width, video_height),
+                  (int)x, (int)y, VIDEO_SCALE_PACK(tracker_width,
+                        tracker_height),
+                  VIDEO_SCALE_PACK(video_width, video_height),
                   p_dispwidget->backdrop_orig,
                   NULL);
 
@@ -341,8 +506,8 @@ static void gfx_widget_leaderboard_display_frame(void* data, void* userdata)
             if (!state->progress_tracker.image)
             {
                /* default icon */
-               if (p_dispwidget->gfx_widgets_icons_textures[
-                     MENU_WIDGETS_ICON_ACHIEVEMENT])
+               if (GFX_SURFACE_HANDLE(p_dispwidget->gfx_widgets_icons_textures[
+                     MENU_WIDGETS_ICON_ACHIEVEMENT]))
                {
                   gfx_display_ctx_driver_t* dispctx = p_disp->dispctx;
                   gfx_display_blend_begin(dispctx, video_info->userdata);
@@ -350,12 +515,10 @@ static void gfx_widget_leaderboard_display_frame(void* data, void* userdata)
                   gfx_widgets_draw_icon(
                         video_info->userdata,
                         p_disp,
-                        video_width,
-                        video_height,
-                        image_size,
-                        image_size,
-                        p_dispwidget->gfx_widgets_icons_textures[
-                              MENU_WIDGETS_ICON_ACHIEVEMENT],
+                        VIDEO_SCALE_PACK(video_width, video_height),
+                        VIDEO_SCALE_PACK(image_size, image_size),
+                        GFX_SURFACE_HANDLE(p_dispwidget->gfx_widgets_icons_textures[
+                              MENU_WIDGETS_ICON_ACHIEVEMENT]),
                         x,
                         y,
                         0.0f, /* rad */
@@ -364,16 +527,6 @@ static void gfx_widget_leaderboard_display_frame(void* data, void* userdata)
                         pure_white);
 
                   gfx_display_blend_end(dispctx, video_info->userdata);
-               }
-
-               /* see if real icon is available for next frame */
-               {
-                  const retro_time_t next_try = state->challenge_info[i].badge_retry;
-                  if (next_try == 0 || now > next_try)
-                  {
-                     state->progress_tracker.badge_retry = now + 250000;
-                     state->progress_tracker.image = rcheevos_get_badge_texture(state->progress_tracker.badge_name, true, false);
-                  }
                }
             }
             else
@@ -385,11 +538,9 @@ static void gfx_widget_leaderboard_display_frame(void* data, void* userdata)
                gfx_widgets_draw_icon(
                      video_info->userdata,
                      p_disp,
-                     video_width,
-                     video_height,
-                     image_size,
-                     image_size,
-                     state->progress_tracker.image,
+                     VIDEO_SCALE_PACK(video_width, video_height),
+                     VIDEO_SCALE_PACK(image_size, image_size),
+                     GFX_SURFACE_HANDLE(state->progress_tracker.image),
                      x,
                      y,
                      0.0f, /* rad */
@@ -404,7 +555,7 @@ static void gfx_widget_leaderboard_display_frame(void* data, void* userdata)
             y = (float)y + image_size / 2 + p_dispwidget->gfx_widget_fonts.regular.line_height / 2 - p_dispwidget->gfx_widget_fonts.regular.line_descender;
             gfx_widgets_draw_text(&p_dispwidget->gfx_widget_fonts.regular,
                   state->progress_tracker.display, x, y,
-                  video_width, video_height,
+                  VIDEO_SCALE_PACK(video_width, video_height),
                   TEXT_COLOR_INFO, TEXT_ALIGN_LEFT, true);
          }
       }
@@ -433,9 +584,10 @@ static void gfx_widget_leaderboard_display_frame(void* data, void* userdata)
          gfx_display_draw_quad(
             p_disp,
             video_info->userdata,
-            video_width, video_height,
-            (int)x, (int)y, disconnect_widget_width, disconnect_widget_height,
-            video_width, video_height,
+            VIDEO_SCALE_PACK(video_width, video_height),
+            (int)x, (int)y, VIDEO_SCALE_PACK(disconnect_widget_width,
+                  disconnect_widget_height),
+            VIDEO_SCALE_PACK(video_width, video_height),
             p_dispwidget->backdrop_orig,
             NULL);
 
@@ -446,7 +598,7 @@ static void gfx_widget_leaderboard_display_frame(void* data, void* userdata)
 
          gfx_widgets_draw_text(&p_dispwidget->gfx_widget_fonts.msg_queue,
             disconnected_text, char_x, char_y,
-            video_width, video_height,
+            VIDEO_SCALE_PACK(video_width, video_height),
             TEXT_COLOR_INFO, TEXT_ALIGN_LEFT, true);
       }
    }
@@ -569,11 +721,15 @@ void gfx_widgets_set_leaderboard_display(unsigned id, const char* value)
 
 static void gfx_widgets_clear_challenge_displays_state(void)
 {
+   unsigned i;
    gfx_widget_leaderboard_display_state_t* state = &p_w_leaderboard_display_st;
 
-
+   for (i = 0; i < state->challenge_count; i++)
+   {
+      gfx_surface_free(state->challenge_info[i].image);
+      state->challenge_info[i].image = NULL;
+   }
    state->challenge_count = 0;
-
 }
 
 void gfx_widgets_clear_challenge_displays(void)
@@ -588,8 +744,7 @@ static void gfx_widgets_set_challenge_display_state(unsigned id, const char* bad
 
    /* Draw-thread applier: the badge texture fetch runs here, on the
     * thread the video driver expects it from. */
-   uintptr_t badge_id     = badge ? rcheevos_get_badge_texture(badge, false, true) : 0;
-   uintptr_t old_badge_id = 0;
+   gfx_surface_t *old_badge = NULL;
 
 
    for (i = 0; i < state->challenge_count; ++i)
@@ -605,7 +760,7 @@ static void gfx_widgets_set_challenge_display_state(unsigned id, const char* bad
          /* hide indicator */
          if (i < state->challenge_count)
          {
-            old_badge_id = state->challenge_info[i].image;
+            old_badge = state->challenge_info[i].image;
 
             --state->challenge_count;
             if (i < state->challenge_count)
@@ -616,7 +771,7 @@ static void gfx_widgets_set_challenge_display_state(unsigned id, const char* bad
                   (state->challenge_count - i) * sizeof(state->challenge_info[i]));
             }
 
-            state->challenge_info[state->challenge_count].image = 0;
+            state->challenge_info[state->challenge_count].image = NULL;
          }
       }
       else
@@ -625,23 +780,33 @@ static void gfx_widgets_set_challenge_display_state(unsigned id, const char* bad
          if (i == state->challenge_count)
          {
             /* new indicator, assign id */
+            state->challenge_info[i].image = NULL;
             state->challenge_info[state->challenge_count++].id = id;
          }
          else if (state->challenge_info[i].image)
          {
-            /* existing indicator, free old image */
-            old_badge_id = state->challenge_info[i].image;
+            if (!string_is_equal(state->challenge_info[i].badge_name, badge))
+            {
+               /* existing indicator, different image. discard and replace */
+               old_badge = state->challenge_info[i].image;
+               state->challenge_info[i].image = NULL;
+            }
          }
 
-         state->challenge_info[i].image = badge_id;
-         strlcpy(state->challenge_info[i].badge_name, badge, sizeof(state->challenge_info[i].badge_name));
-         state->challenge_info[i].badge_retry = 0;
+         if (!state->challenge_info[i].image)
+         {
+            strlcpy(state->challenge_info[i].badge_name, badge, sizeof(state->challenge_info[i].badge_name));
+            state->challenge_info[i].hold = CHEEVO_BADGE_HOLD_FRAMES;
+            gfx_widget_leaderboard_display_poll_badge(
+                  &state->challenge_info[i].image,
+                  &state->challenge_info[i].hold,
+                  state->challenge_info[i].badge_name, false, true);
+         }
       }
    }
 
 
-   if (old_badge_id)
-      video_driver_texture_unload(&old_badge_id);
+   gfx_surface_free(old_badge);
 }
 
 void gfx_widgets_set_challenge_display(unsigned id, const char* badge)
@@ -649,36 +814,41 @@ void gfx_widgets_set_challenge_display(unsigned id, const char* badge)
    lbd_push(LBD_CMD_SET_CHALLENGE, id, badge, NULL, false);
 }
 
-/* Applier, draw thread: the badge fetch, the font width and the old
- * texture's unload all belong to this thread. */
+/* Applier, draw thread: the badge fetch, the font width and the
+ * texture unloads all belong to this thread. */
 static void gfx_widget_set_achievement_progress_state(const char* badge, const char* progress)
 {
    gfx_widget_leaderboard_display_state_t* state = &p_w_leaderboard_display_st;
-   uintptr_t old_badge_id = state->progress_tracker.image;
+   struct progress_tracker_info *tracker         = &state->progress_tracker;
 
    if (badge == NULL)
    {
-      /* hide indicator */
-      state->progress_tracker.image = 0;
-      state->progress_tracker.show_until = 0;
+      /* hide indicator; its badges are kept for the next time */
+      tracker->image      = 0;
+      tracker->hold       = 0;
+      tracker->show_until = 0;
    }
    else
    {
-      /* show indicator */
-      const retro_time_t now = cpu_features_get_time_usec();
-      state->progress_tracker.show_until = now + CHEEVO_PROGRESS_TRACKER_DURATION * 1000;
-      state->progress_tracker.image = rcheevos_get_badge_texture(badge, true, true);
-      strlcpy(state->progress_tracker.badge_name, badge, sizeof(state->progress_tracker.badge_name));
-      state->progress_tracker.badge_retry = now + 100000;
+      /* show indicator, timed from the frame the widgets animate by */
+      const retro_time_t now = anim_widgets_get_ptr()->cur_time;
+      gfx_surface_t *image   = gfx_widget_progress_tracker_find_badge(tracker, badge);
 
-      snprintf(state->progress_tracker.display, sizeof(state->progress_tracker.display), "%s", progress);
-      state->progress_tracker.width = (uint16_t)font_driver_get_message_width(
+      snprintf(tracker->next_display, sizeof(tracker->next_display), "%s", progress);
+      strlcpy(tracker->next_badge_name, badge, sizeof(tracker->next_badge_name));
+      tracker->next_width = (uint16_t)font_driver_get_message_width(
             state->dispwidget_ptr->gfx_widget_fonts.regular.font,
             progress, strlen(progress), 1);
-   }
 
-   if (old_badge_id)
-      video_driver_texture_unload(&old_badge_id);
+      if (image)
+         gfx_widget_progress_tracker_commit(tracker, image, now);
+      else
+      {
+         /* what is on screen stays until the badge is here */
+         tracker->hold = CHEEVO_BADGE_HOLD_FRAMES;
+         gfx_widget_progress_tracker_poll(tracker, now, true);
+      }
+   }
 }
 
 void gfx_widget_set_achievement_progress(const char* badge, const char* progress)
@@ -710,7 +880,7 @@ void gfx_widget_set_cheevos_set_loading(bool value)
 
 
 static void gfx_widget_leaderboard_display_iterate(void *user_data,
-      unsigned width, unsigned height, bool fullscreen,
+      unsigned dims, bool fullscreen,
       const char *dir_assets, char *font_path, bool is_threaded)
 {
    mpsc_stack_node_t *link =
@@ -760,6 +930,7 @@ static bool gfx_widget_leaderboard_display_visible(void)
    return state->tracker_count != 0
       || state->challenge_count != 0
       || state->progress_tracker.show_until != 0
+      || state->progress_tracker.hold != 0
       || state->loading
       || state->disconnected;
 }

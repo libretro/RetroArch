@@ -39,6 +39,7 @@
 #include <math.h>
 
 #include <boolean.h>
+#include <retro_inline.h>
 #include <retro_atomic.h>
 
 #if TARGET_OS_IPHONE
@@ -328,6 +329,12 @@ typedef struct coreaudio
     * on that path, read by the frontend's overlay, and by it once at
     * teardown for the log. Never logged from here. */
    retro_atomic_size_t underruns;
+   /* The frontend's reinit latch, taken on the main thread at init:
+    * the default-device listeners run on HAL threads, where reaching
+    * for a frontend singleton is the thing the worker-read audit
+    * exists to catch. wasapi captures the same pointer at
+    * sthread_create. */
+   retro_atomic_int_t *reinit_request;
 
    /* The largest number_frames the callback may be handed, as the
     * device and the unit describe themselves, and the largest it was
@@ -347,19 +354,19 @@ typedef struct coreaudio
    /* Render callbacks handed invalid output buffers. */
    retro_atomic_size_t format_errors;
 
-   /* The worst a callback came up short by, in samples, and how full
-    * the ring was that time. Written by the render thread with two
-    * atomic stores and read once at teardown - never logged from
-    * there. A buzz is a callback finding less than a period and
-    * padding the rest with silence, so these two numbers say whether
-    * that is what is happening and by how much, which "it buzzes"
-    * cannot. Out here rather than beside period_frames, which is the
+   /* The worst a callback came up short by and how full the ring was
+    * that time, in frames: the shortfall in the high 16 bits, the ring
+    * in the low 16, each saturating at 0xFFFF. One word, so the two
+    * always come from the same callback. Written by the render thread
+    * and read once at teardown - never logged from there. A buzz is a
+    * callback finding less than a period and padding the rest with
+    * silence, so these two numbers say whether that is what is
+    * happening and by how much, which "it buzzes" cannot. Out here rather than beside period_frames, which is the
     * HAL's and macOS-only: the callback and the teardown log read
     * these on every Apple platform, so declaring them under
     * !TARGET_OS_IPHONE left the iOS and tvOS builds referring to
     * members that were not there. */
-   retro_atomic_size_t worst_short;
-   retro_atomic_size_t worst_short_avail;
+   retro_atomic_int_t worst_short;
 
    /* The output unit: ComponentInstance or AudioComponentInstance,
     * both of which are this type on every SDK. */
@@ -414,14 +421,12 @@ typedef struct coreaudio
    uint64_t          ct_anchor_host;
    int               ct_have_anchor;
    double            ct_sx, ct_sy, ct_sxx, ct_sxy, ct_n;
-   retro_atomic_int_t ct_ppm;
-   retro_atomic_int_t ct_valid;
+   retro_atomic_int_t ct_ppm;        /* AUDIO_CLOCK_PPM_NONE until known */
    /* What the HAL says itself, where it fills it in: mRateScalar is
     * the device clock against nominal, already computed by someone
     * with better information than this fit has. Kept beside it rather
     * than instead of it, so the two can be compared on hardware. */
-   retro_atomic_int_t ct_scalar_ppm;
-   retro_atomic_int_t ct_scalar_valid;
+   retro_atomic_int_t ct_scalar_ppm; /* AUDIO_CLOCK_PPM_NONE until known */
    unsigned output_rate;  /* Hardware output rate */
    /* The layout the output unit's input bus was set to, as the
     * frontend's mask, and its channel count: the unit routes each
@@ -459,7 +464,7 @@ static void coreaudio_wait_free(coreaudio_t *dev)
 
 /* Lock-free ring buffer operations */
 
-static inline size_t rb_write_avail(coreaudio_t *dev)
+static INLINE size_t rb_write_avail(coreaudio_t *dev)
 {
    size_t filled = retro_atomic_load_acquire_size(&dev->filled);
    return (filled < dev->usable) ? dev->usable - filled : 0;
@@ -574,6 +579,8 @@ static void coreaudio_free(void *data)
 {
    coreaudio_t *dev = (coreaudio_t*)data;
    size_t       n;
+   int          clk_ppm;
+   unsigned     worst;
 
    if (!dev)
       return;
@@ -583,11 +590,12 @@ static void coreaudio_free(void *data)
     * shortfall against the ring and the period, which is what says
     * whether a buzz is the ring being too small for the device's
     * period rather than the source being late. */
+   worst = (unsigned)retro_atomic_load_acquire_int(&dev->worst_short);
    if ((n = retro_atomic_load_acquire_size(&dev->underruns)))
       RARCH_LOG("[CoreAudio] The callback came up short %u time%s; at worst it wanted %u samples more than the %u it found, against a %u-sample ring and a %u-frame device period.\n",
             (unsigned)n, n == 1 ? "" : "s",
-            (unsigned)retro_atomic_load_acquire_size(&dev->worst_short),
-            (unsigned)retro_atomic_load_acquire_size(&dev->worst_short_avail),
+            (worst >> 16) * dev->channels,
+            (worst & 0xFFFFu) * dev->channels,
             (unsigned)dev->usable,
 #if !TARGET_OS_IPHONE
             (unsigned)dev->period_frames
@@ -603,17 +611,18 @@ static void coreaudio_free(void *data)
     * measurements, and a clock estimate that is wrong is worse than
     * one that is absent. Where both appear they should agree, and a
     * disagreement is the interesting result. */
-   if (retro_atomic_load_acquire_int(&dev->ct_valid))
+   clk_ppm = retro_atomic_load_acquire_int(&dev->ct_ppm);
+   if (clk_ppm != AUDIO_CLOCK_PPM_NONE)
       RARCH_LOG("[CoreAudio] Device clock, fitted from the callback's"
             " timestamps: %+d ppm against %u Hz.\n",
-            retro_atomic_load_acquire_int(&dev->ct_ppm), dev->output_rate);
+            clk_ppm, dev->output_rate);
    else
       RARCH_LOG("[CoreAudio] Device clock: not enough usable timestamps"
             " to fit one.\n");
-   if (retro_atomic_load_acquire_int(&dev->ct_scalar_valid))
+   clk_ppm = retro_atomic_load_acquire_int(&dev->ct_scalar_ppm);
+   if (clk_ppm != AUDIO_CLOCK_PPM_NONE)
       RARCH_LOG("[CoreAudio] Device clock, as the HAL reports it"
-            " (mRateScalar): %+d ppm.\n",
-            retro_atomic_load_acquire_int(&dev->ct_scalar_ppm));
+            " (mRateScalar): %+d ppm.\n", clk_ppm);
 
    /* What the device was said to be able to ask for, and what it did
     * ask for. Said whether or not anything went wrong, because the
@@ -675,7 +684,6 @@ static OSStatus coreaudio_audio_write_cb(void *userdata,
       {
          retro_atomic_store_release_int(&dev->ct_scalar_ppm,
                (int)((time_stamp->mRateScalar - 1.0) * 1000000.0));
-         retro_atomic_store_release_int(&dev->ct_scalar_valid, 1);
       }
 
       if (     (f & kAudioTimeStampSampleTimeValid)
@@ -720,7 +728,6 @@ static OSStatus coreaudio_audio_write_cb(void *userdata,
                if (ppm > -100000.0 && ppm < 100000.0)
                {
                   retro_atomic_store_release_int(&dev->ct_ppm, (int)ppm);
-                  retro_atomic_store_release_int(&dev->ct_valid, 1);
                }
             }
          }
@@ -813,12 +820,18 @@ static OSStatus coreaudio_audio_write_cb(void *userdata,
          *action_flags |= kAudioUnitRenderAction_OutputIsSilence;
       retro_atomic_fetch_add_size(&dev->underruns, 1);
       {
-         size_t shortfall = frames_needed - avail;
-         if (shortfall > retro_atomic_load_acquire_size(&dev->worst_short))
-         {
-            retro_atomic_store_release_size(&dev->worst_short, shortfall);
-            retro_atomic_store_release_size(&dev->worst_short_avail, avail);
-         }
+         /* Whole frames both: avail was rounded down above, and
+          * frames_needed is a multiple of the channel count. */
+         size_t shortfall = (frames_needed - avail) / dev->channels;
+         size_t have      = avail / dev->channels;
+         if (shortfall > 0xFFFF)
+            shortfall = 0xFFFF;
+         if (have > 0xFFFF)
+            have = 0xFFFF;
+         if (shortfall > ((unsigned)retro_atomic_load_acquire_int(
+                     &dev->worst_short) >> 16))
+            retro_atomic_store_release_int(&dev->worst_short,
+                  (int)((shortfall << 16) | have));
       }
    }
    else
@@ -1363,7 +1376,6 @@ static void *coreaudio_init(const char *device,
     * the callback checks for that. */
    {
       mach_timebase_info_data_t tb;
-      memset(&tb, 0, sizeof(tb));
       if (mach_timebase_info(&tb) == KERN_SUCCESS && tb.denom)
          dev->ct_ns_per_tick = (double)tb.numer / (double)tb.denom;
       else
@@ -1371,11 +1383,11 @@ static void *coreaudio_init(const char *device,
    }
    dev->ct_have_anchor = 0;
    dev->ct_n           = 0.0;
-   retro_atomic_int_init(&dev->ct_ppm, 0);
-   retro_atomic_int_init(&dev->ct_valid, 0);
-   retro_atomic_int_init(&dev->ct_scalar_ppm, 0);
-   retro_atomic_int_init(&dev->ct_scalar_valid, 0);
+   retro_atomic_int_init(&dev->ct_ppm, AUDIO_CLOCK_PPM_NONE);
+   retro_atomic_int_init(&dev->ct_scalar_ppm, AUDIO_CLOCK_PPM_NONE);
    retro_atomic_size_init(&dev->underruns, 0);
+   /* Taken here, on the main thread, for the HAL's listeners. */
+   dev->reinit_request = &audio_state_get_ptr()->reinit_request;
    /* What coreaudio_run() waits for before starting; the HAL's pull on
     * macOS, and on iOS the ring's own quarter, which is what the unit
     * was asked to use. */
@@ -1387,8 +1399,7 @@ static void *coreaudio_init(const char *device,
    retro_atomic_size_init(&dev->max_pull_observed, 0);
    retro_atomic_size_init(&dev->oversized_pulls, 0);
    retro_atomic_size_init(&dev->format_errors, 0);
-   retro_atomic_size_init(&dev->worst_short, 0);
-   retro_atomic_size_init(&dev->worst_short_avail, 0);
+   retro_atomic_int_init(&dev->worst_short, 0);
    dev->write_ptr = 0;
    dev->read_ptr  = 0;
 
@@ -1411,9 +1422,6 @@ static void *coreaudio_init(const char *device,
                kAudioUnitScope_Global, 0, &device_id, &device_size) == noErr
             && device_id != 0)
       {
-         /* Kept for the clock, which is asked of the device rather
-          * than of this driver's own counting. */
-         dev->device_id = device_id;
          static const AudioObjectPropertySelector dev_sel[3] = {
             kAudioDevicePropertyBufferFrameSize,
             kAudioDevicePropertyLatency,
@@ -1422,6 +1430,9 @@ static void *coreaudio_init(const char *device,
          ca_addr_t prop;
          AudioStreamID stream_id = 0;
          UInt32 total = 0, size, i;
+         /* Kept for the clock, which is asked of the device rather
+          * than of this driver's own counting. */
+         dev->device_id = device_id;
          prop.mScope   = kAudioDevicePropertyScopeOutput;
          prop.mElement = CA_ELEMENT_MAIN;
          for (i = 0; i < 3; i++)
@@ -1790,19 +1801,16 @@ static void coreaudio_device_list_free(void *data, void *array_list_data)
 static bool coreaudio_device_clock_ppm(void *data, double *ppm)
 {
    coreaudio_t *dev = (coreaudio_t*)data;
+   int v;
    if (!dev)
       return false;
-   if (retro_atomic_load_acquire_int(&dev->ct_scalar_valid))
-   {
-      *ppm = (double)retro_atomic_load_acquire_int(&dev->ct_scalar_ppm);
-      return true;
-   }
-   if (retro_atomic_load_acquire_int(&dev->ct_valid))
-   {
-      *ppm = (double)retro_atomic_load_acquire_int(&dev->ct_ppm);
-      return true;
-   }
-   return false;
+   v = retro_atomic_load_acquire_int(&dev->ct_scalar_ppm);
+   if (v == AUDIO_CLOCK_PPM_NONE)
+      v = retro_atomic_load_acquire_int(&dev->ct_ppm);
+   if (v == AUDIO_CLOCK_PPM_NONE)
+      return false;
+   *ppm = (double)v;
+   return true;
 }
 
 static size_t coreaudio_frames_consumed(void *data)
@@ -1862,6 +1870,42 @@ static size_t coreaudio_frames_consumed_fallback(void *data)
    return retro_atomic_load_acquire_size(&dev->consumed) / dev->channels;
 }
 
+/* The lend pair: the ring the render callback drains, handed out to
+ * its wrap, in whole frames. A paused unit refuses; write() is what
+ * a stopped unit sees. */
+static size_t coreaudio_write_begin(void *data, size_t len, void **region)
+{
+   coreaudio_t *dev = (coreaudio_t*)data;
+   size_t span;
+   *region = NULL;
+   if (!dev || dev->is_paused || !dev->channels)
+      return 0;
+   span = dev->capacity - dev->write_ptr;
+   if (span > rb_write_avail(dev))
+      span = rb_write_avail(dev);
+   if (span > len / sizeof(float))
+      span = len / sizeof(float);
+   span -= span % dev->channels;
+   if (!span)
+      return 0;
+   *region = dev->buffer + dev->write_ptr;
+   return span * sizeof(float);
+}
+
+static ssize_t coreaudio_write_end(void *data, size_t len)
+{
+   coreaudio_t *dev = (coreaudio_t*)data;
+   size_t samples   = len / sizeof(float);
+   samples         -= samples % dev->channels;
+   if (samples)
+   {
+      dev->write_ptr = (dev->write_ptr + samples) & (dev->capacity - 1);
+      retro_atomic_fetch_add_size(&dev->filled, samples);
+      coreaudio_run(dev, false);
+   }
+   return (ssize_t)(samples * sizeof(float));
+}
+
 audio_driver_t audio_coreaudio = {
    coreaudio_init,
    coreaudio_write,
@@ -1882,7 +1926,10 @@ audio_driver_t audio_coreaudio = {
    coreaudio_underruns,
    coreaudio_layout,
    coreaudio_frames_consumed_fallback,
-   coreaudio_device_clock_ppm
+   coreaudio_device_clock_ppm,
+   NULL, /* thread_grant */
+   coreaudio_write_begin,
+   coreaudio_write_end
 };
 
 
@@ -1896,9 +1943,8 @@ audio_driver_t audio_coreaudio = {
  * built again against whatever the default now is. */
 static void coreaudio_output_default_moved(coreaudio_t *dev)
 {
-   if (dev && dev->follows_default)
-      retro_atomic_store_release_int(
-            &audio_state_get_ptr()->reinit_request, 1);
+   if (dev && dev->follows_default && dev->reinit_request)
+      retro_atomic_store_release_int(dev->reinit_request, 1);
 }
 
 static OSStatus coreaudio_output_default_listener(ca_obj_id_t obj,
@@ -1973,6 +2019,7 @@ static void coreaudio_listen_default_output(coreaudio_t *dev, bool on)
  * ===================================================================== */
 #include <retro_spsc.h>
 #include <rthreads/rthreads.h>
+#include <rthreads/retro_eventcount.h>
 #include <string.h>
 #include "../microphone_driver.h"
 #if TARGET_OS_IPHONE
@@ -1994,15 +2041,21 @@ typedef struct coreaudio_mic
    retro_spsc_t ring;
    size_t ring_size;
    bool ring_init;
-   slock_t *lock;
-   scond_t *cond;
+   /* The reader's park, notified by the capture callback after each
+    * slice it writes (and on the ones it cannot: a full ring still
+    * moves the epoch, so a parked reader re-checks). An eventcount,
+    * as in sdl2_audio's mic: the callback's notify is an atomic bump
+    * and a load with no reader parked - no lock ever on the capture
+    * thread - and the reader's timed waits re-check the ring inside
+    * the prepare/commit window, so a slice landing between the check
+    * and the park costs nothing rather than one timeout. */
+   retro_eventcount_t park;
    AudioStreamBasicDescription format;
    retro_atomic_int_t running;
    retro_atomic_int_t initialized;
    void *cb_buf;
    size_t cb_buf_size;
    unsigned sample_rate;
-   bool nonblock;
    bool use_float;
 #if !TARGET_OS_IPHONE
    AudioDeviceID device;
@@ -2014,12 +2067,10 @@ typedef struct coreaudio_mic
 /* Driver-wide context: created by init(), destroyed by free(). The
  * frontend holds it for as long as the driver is selected, longer than
  * any microphone opened through it, so it is never the same allocation
- * as one. It latches the non-blocking state so a mic opened later
- * inherits it. */
+ * as one. It tracks the one microphone open through it. */
 typedef struct coreaudio_mic_driver
 {
    coreaudio_mic_t *mic;
-   bool nonblock;
 } coreaudio_mic_driver_t;
 
 static void coreaudio_mic_close(void *driver_context, void *mic_context);
@@ -2029,17 +2080,17 @@ static void coreaudio_mic_set_format(coreaudio_mic_t *mic, bool use_float)
 {
    AudioStreamBasicDescription *f = &mic->format;
    mic->use_float      = use_float;
-   memset(f, 0, sizeof(*f));
-   f->mSampleRate      = mic->sample_rate;
-   f->mFormatID        = kAudioFormatLinearPCM;
-   f->mFormatFlags     = use_float
+   f->mSampleRate       = mic->sample_rate;
+   f->mFormatID         = kAudioFormatLinearPCM;
+   f->mFormatFlags      = use_float
       ? (kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked)
       : (kLinearPCMFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked);
-   f->mFramesPerPacket = 1;
+   f->mFramesPerPacket  = 1;
    f->mChannelsPerFrame = 1; /* mono */
-   f->mBitsPerChannel  = use_float ? 32 : 16;
-   f->mBytesPerFrame   = f->mChannelsPerFrame * f->mBitsPerChannel / 8;
-   f->mBytesPerPacket  = f->mBytesPerFrame * f->mFramesPerPacket;
+   f->mBitsPerChannel   = use_float ? 32 : 16;
+   f->mBytesPerFrame    = f->mChannelsPerFrame * f->mBitsPerChannel / 8;
+   f->mBytesPerPacket   = f->mBytesPerFrame * f->mFramesPerPacket;
+   f->mReserved         = 0;
 }
 
 /* The input callback, on the real-time thread. */
@@ -2083,19 +2134,18 @@ static OSStatus coreaudio_mic_input_cb(void *ref,
          && list.mBuffers[0].mData && list.mBuffers[0].mDataByteSize)
    {
       size_t got = list.mBuffers[0].mDataByteSize;
+      size_t room, excess;
       if (got > bytes)
          got = bytes;
       /* Lock-free: the ring is SPSC and this thread is its only
        * producer.  Room is measured against ring_size, not the
-       * rounded-up physical capacity.  Signalled without the lock,
-       * as before; the reader's waits are timed so a signal raised
-       * between its check and its wait costs at most one timeout. */
-      size_t room   = retro_spsc_write_avail(&mic->ring);
-      size_t excess = mic->ring.capacity - mic->ring_size;
+       * rounded-up physical capacity. */
+      room   = retro_spsc_write_avail(&mic->ring);
+      excess = mic->ring.capacity - mic->ring_size;
       room          = room > excess ? room - excess : 0;
       if (room >= got)
          retro_spsc_write(&mic->ring, list.mBuffers[0].mData, got);
-      scond_signal(mic->cond);
+      retro_eventcount_notify(&mic->park);
    }
    /* Always noErr: an error return can stop the callbacks for good. */
    return noErr;
@@ -2319,9 +2369,11 @@ static size_t coreaudio_mic_wait_readable(void *driver_context,
    avail = retro_spsc_read_avail(&mic->ring);
    if (avail < len)
    {
-      slock_lock(mic->lock);
-      scond_wait_timeout(mic->cond, mic->lock, 10000);
-      slock_unlock(mic->lock);
+      int key = retro_eventcount_prepare_wait(&mic->park);
+      if (retro_spsc_read_avail(&mic->ring) != avail)
+         retro_eventcount_cancel_wait(&mic->park);
+      else
+         retro_eventcount_commit_wait_timeout(&mic->park, key, 10000);
       avail = retro_spsc_read_avail(&mic->ring);
    }
    return avail;
@@ -2348,28 +2400,21 @@ static int coreaudio_mic_read(void *driver_context, void *mic_context,
 
    avail = retro_spsc_read_avail(&mic->ring);
    n     = avail < len ? avail : len;
-   if (!n && !mic->nonblock)
+   if (!n)
    {
-      /* Blocking: one slice's worth of wait for the callback, timed. */
-      slock_lock(mic->lock);
-      scond_wait_timeout(mic->cond, mic->lock, 10000);
-      slock_unlock(mic->lock);
+      /* Blocking: one slice's worth of wait for the callback, timed,
+       * with the ring re-checked inside the window. */
+      int key = retro_eventcount_prepare_wait(&mic->park);
+      if (retro_spsc_read_avail(&mic->ring))
+         retro_eventcount_cancel_wait(&mic->park);
+      else
+         retro_eventcount_commit_wait_timeout(&mic->park, key, 10000);
       avail = retro_spsc_read_avail(&mic->ring);
       n     = avail < len ? avail : len;
    }
    if (n)
       retro_spsc_read(&mic->ring, buf, n);
    return (int)n;
-}
-
-static void coreaudio_mic_set_nonblock_state(void *driver_context, bool state)
-{
-   coreaudio_mic_driver_t *drv = (coreaudio_mic_driver_t*)driver_context;
-   if (!drv)
-      return;
-   drv->nonblock = state;
-   if (drv->mic)
-      drv->mic->nonblock = state;
 }
 
 static struct string_list *coreaudio_mic_device_list_new(const void *driver_context)
@@ -2461,11 +2506,8 @@ static void *coreaudio_mic_open(void *driver_context, const char *device,
 
    retro_atomic_int_init(&mic->running, 0);
    retro_atomic_int_init(&mic->initialized, 0);
-   mic->lock        = slock_new();
-   mic->cond        = scond_new();
    mic->sample_rate = rate;
-   mic->nonblock    = drv->nonblock;
-   if (!mic->lock || !mic->cond)
+   if (!retro_eventcount_init(&mic->park))
       goto error;
 
 #if TARGET_OS_IPHONE
@@ -2622,10 +2664,7 @@ static void coreaudio_mic_close(void *driver_context, void *mic_context)
       free(mic->cb_buf);
    if (mic->ring_init)
       retro_spsc_free(&mic->ring);
-   if (mic->lock)
-      slock_free(mic->lock);
-   if (mic->cond)
-      scond_free(mic->cond);
+   retro_eventcount_free(&mic->park);
    if (drv && drv->mic == mic)
       drv->mic = NULL;
    free(mic);
@@ -2681,7 +2720,6 @@ microphone_driver_t microphone_coreaudio = {
    coreaudio_mic_init,
    coreaudio_mic_free,
    coreaudio_mic_read,
-   coreaudio_mic_set_nonblock_state,
    "coreaudio",
    coreaudio_mic_device_list_new,
    coreaudio_mic_device_list_free,

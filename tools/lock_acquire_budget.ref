@@ -1,0 +1,80 @@
+# Lock acquisitions allowed inside each function's own block, as
+# tools/lock_acquire_budget.sh counts them off the release objects.
+# Measured with gcc -O3 on x86-64. A count here is a ceiling, not a
+# target: the ones that are not zero are the passes that genuinely have
+# something to coordinate.
+#
+# function                       allowed
+video_thread_presenter_stats     0
+video_thread_latency_stats       0
+video_thread_pacing_stats        0
+video_thread_swap_count          0
+thread_get_refresh_rate          0
+# The write that keeps read_vp following the viewport it reports, so
+# CMD_READ_VIEWPORT's compare stays truthful. Skipped on the polls
+# where the viewport has not changed, which is all of them but a
+# resize.
+video_thread_viewport_info       1
+# The handoff runs on the ring word and eventcounts; nothing here.
+video_thread_frame               0
+# The video thread's pass: the command copy, the driver snapshot for a
+# batch of uploads, and the menu-texture handoff, each behind a test
+# that is false on a pass with only a frame to draw. The upload lists
+# themselves are mpsc stacks.
+video_thread_loop                2
+# Parks and handshakes ride an eventcount and atomic words; nothing here.
+audio_thread_loop                0
+# The task lists hand over through atomics and lock-free stacks, and a
+# task's title and error are read inside a read epoch.
+retro_task_threaded_gather       0
+# A job is handed over through a ring of slots and takes no lock, and
+# a worker takes none at its exit either: tpool_destroy() joins it.
+# Jobs posted past the ring's size go on a lock-free stack that the
+# worker holding the drain token moves on. Finishing an item retires
+# it on the outstanding count and wakes tpool_wait() through an
+# eventcount.
+tpool_add_work                   0
+tpool_worker                     0
+tpool_help                       0
+tpool_wait                       0
+# PulseAudio's writer fills a ring the server's thread drains into the
+# stream under the mainloop lock it already holds; the frontend's side
+# parks on an eventcount. Counted as pa_threaded_mainloop_lock calls.
+pulse_write                      0
+pulse_write_avail                0
+pulse_wait_writable              0
+# The recorder's pushes and its encoder hand frames over through
+# retro_spsc rings and sleep on eventcounts; nothing here.
+ffmpeg_push_video                0
+ffmpeg_push_audio                0
+ffmpeg_thread                    0
+video_driver_frame_present       0
+audio_driver_batch_submit        0
+runloop_iterate                  0
+# The emulated mailbox's acquire thread: atomic words and eventcounts.
+vulkan_emulated_mailbox_loop     0
+# queue_lock around vkQueuePresentKHR, dropped when it returns.
+vulkan_present                   1
+# None on a frame. The one is queue_lock around the submission that
+# empties a full stale-acquire list (vulkan_consume_stale_acquires,
+# inlined here).
+vulkan_acquire_next_image        1
+# The widget setters push a command the widgets' owner applies; none
+# waits on a frame being drawn.
+gfx_widget_volume_update_and_show 0
+gfx_widget_set_libretro_message  0
+gfx_widget_set_generic_message   0
+gfx_widget_set_generic_message_fixed 0
+gfx_widget_set_generic_message_progress 0
+gfx_widget_set_progress_message  0
+gfx_widget_state_slot_show       0
+gfx_widget_screenshot_taken      0
+gfx_widgets_update_cheevos_appearance 0
+gfx_widget_set_load_content_progress 0
+gfx_widget_start_load_content_animation 0
+# The widgets lay out and draw on the thread that owns them.
+gfx_widgets_frame                0
+gfx_widgets_worker_step          0
+# Fonts belong to the thread that made them.
+font_driver_follow_language      0
+font_driver_free_pending         0

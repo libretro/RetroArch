@@ -48,8 +48,6 @@ typedef struct cocoa_vk_ctx_data
 {
    gfx_ctx_vulkan_data_t vk;
    int swap_interval;
-   unsigned width;
-   unsigned height;
 } cocoa_vk_ctx_data_t;
 
 /* TODO/FIXME - static globals */
@@ -73,7 +71,7 @@ void cocoa_main_thread_sync(void (*func)(void *userdata), void *userdata);
 static uint32_t cocoa_vk_gfx_ctx_get_flags(void *data)
 {
    uint32_t flags = 0;
-#if defined(HAVE_SLANG) && defined(HAVE_SPIRV_CROSS)
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
    BIT32_SET(flags, GFX_CTX_FLAGS_SHADERS_SLANG);
 #endif
    return flags;
@@ -95,8 +93,6 @@ static void cocoa_vk_gfx_ctx_destroy_mainthread(void *userdata)
    cocoa_vk_ctx_data_t *cocoa_ctx = (cocoa_vk_ctx_data_t*)userdata;
 
    vulkan_context_destroy(&cocoa_ctx->vk, cocoa_ctx->vk.vk_surface != VK_NULL_HANDLE);
-   if (cocoa_ctx->vk.context.queue_lock)
-      slock_free(cocoa_ctx->vk.context.queue_lock);
    memset(&cocoa_ctx->vk, 0, sizeof(cocoa_ctx->vk));
 }
 
@@ -120,11 +116,8 @@ static bool cocoa_vk_gfx_ctx_suppress_screensaver(void *data, bool disable)
 }
 
 static void cocoa_vk_gfx_ctx_input_driver(void *data,
-      const char *name,
-      input_driver_t **input, void **input_data)
+      const char *name)
 {
-   *input      = NULL;
-   *input_data = NULL;
 }
 
 #if TARGET_OS_OSX
@@ -135,7 +128,7 @@ static void cocoa_vk_gfx_ctx_input_driver(void *data,
  * SDK, which left a binary built on an old SDK blurry on every Retina
  * Mac and one built on a new SDK unable to run anywhere older. */
 static void cocoa_vk_gfx_ctx_get_video_size(void *data,
-      unsigned* width, unsigned* height)
+      unsigned *dims)
 {
    static int backing              = -1;
    CocoaView *g_view               = cocoaview_get();
@@ -152,38 +145,35 @@ static void cocoa_vk_gfx_ctx_get_video_size(void *data,
             [g_view convertRectToBacking:bounds]);
    }
 
-   *width                          = CGRectGetWidth(cgrect);
-   *height                         = CGRectGetHeight(cgrect);
+   *dims = VIDEO_SCALE_PACK(CGRectGetWidth(cgrect), CGRectGetHeight(cgrect));
 }
 #else
 static void cocoa_vk_gfx_ctx_get_video_size(void *data,
-      unsigned* width, unsigned* height)
+      unsigned *dims)
 {
     UIView *renderView              = apple_platform.renderView;
     CGRect size                     = [renderView bounds];
     float viewScale                 = [renderView contentScaleFactor];
-    *width                          = CGRectGetWidth(size)  * viewScale;
-    *height                         = CGRectGetHeight(size) * viewScale;
+    *dims = VIDEO_SCALE_PACK(CGRectGetWidth(size)  * viewScale,
+          CGRectGetHeight(size) * viewScale);
 }
 #endif
 
 /* Live backing-size query.  Touches AppKit/UIKit and MUST run on the
  * main thread.  Selects the same implementation the vtable previously
  * exposed directly. */
-static void cocoa_vk_live_video_size(unsigned *width, unsigned *height)
+static void cocoa_vk_live_video_size(unsigned *dims)
 {
-   cocoa_vk_gfx_ctx_get_video_size(NULL, width, height);
+   cocoa_vk_gfx_ctx_get_video_size(NULL, dims);
 }
 
 /* Publish the current backing size for cross-thread readers.
  * MUST be called on the main thread. */
 void cocoa_vk_gfx_ctx_publish_size(void)
 {
-   unsigned w = 0;
-   unsigned h = 0;
-   cocoa_vk_live_video_size(&w, &h);
-   retro_atomic_store_release_size(&cocoa_vk_backing_size,
-         (size_t)(((size_t)(w & 0xFFFF) << 16) | (size_t)(h & 0xFFFF)));
+   unsigned dims = 0;
+   cocoa_vk_live_video_size(&dims);
+   retro_atomic_store_release_size(&cocoa_vk_backing_size, (size_t)dims);
 }
 
 /* Thread-safe backing-size getter used by the vtable and check_window.
@@ -191,14 +181,20 @@ void cocoa_vk_gfx_ctx_publish_size(void)
  * (preserving exact non-threaded behaviour); on the worker thread it
  * reads the last value published by the main thread, lock-free. */
 static void cocoa_vk_gfx_ctx_get_video_size_ts(void *data,
-      unsigned *width, unsigned *height)
+      unsigned *dims)
 {
-   size_t packed;
    if (sthread_is_main_thread())
-      cocoa_vk_gfx_ctx_publish_size();
-   packed  = retro_atomic_load_acquire_size(&cocoa_vk_backing_size);
-   *width  = (unsigned)((packed >> 16) & 0xFFFF);
-   *height = (unsigned)(packed & 0xFFFF);
+   {
+      /* Measured here: published for the worker and handed back as
+       * is, not read back out of the atomic */
+      cocoa_vk_live_video_size(dims);
+      retro_atomic_store_release_size(&cocoa_vk_backing_size,
+            (size_t)*dims);
+      return;
+   }
+   /* The published word is already width in the high half, height in
+    * the low - VIDEO_SCALE_PACK's layout - so it comes out whole. */
+   *dims = (unsigned)retro_atomic_load_acquire_size(&cocoa_vk_backing_size);
 }
 
 static float cocoa_vk_gfx_ctx_get_refresh_rate(void *data)
@@ -218,20 +214,19 @@ static gfx_ctx_proc_t cocoa_vk_gfx_ctx_get_proc_address(const char *symbol_name)
 static void cocoa_vk_gfx_ctx_bind_hw_render(void *data, bool enable) { }
 
 static void cocoa_vk_gfx_ctx_check_window(void *data, bool *quit,
-      bool *resize, unsigned *width, unsigned *height)
+      bool *resize, unsigned *dims)
 {
-   unsigned new_width, new_height;
+   unsigned new_dims;
    cocoa_vk_ctx_data_t *cocoa_ctx = (cocoa_vk_ctx_data_t*)data;
    *quit                          = false;
    *resize                        = (cocoa_ctx->vk.flags &
          VK_DATA_FLAG_NEED_NEW_SWAPCHAIN) ? true : false;
 
-   cocoa_vk_gfx_ctx_get_video_size_ts(data, &new_width, &new_height);
+   cocoa_vk_gfx_ctx_get_video_size_ts(data, &new_dims);
 
-   if (new_width != *width || new_height != *height)
+   if (new_dims != *dims)
    {
-      *width  = new_width;
-      *height = new_height;
+      *dims   = new_dims;
       *resize = true;
    }
 }
@@ -302,8 +297,7 @@ static void *cocoa_vk_gfx_ctx_get_context_data(void *data)
 typedef struct
 {
    void    *data;
-   unsigned width;
-   unsigned height;
+   unsigned dims;
    bool     fullscreen;
    bool     ok;
 } cocoa_vk_set_video_mode_args_t;
@@ -319,19 +313,16 @@ static void cocoa_vk_gfx_ctx_set_video_mode_mainthread(void *userdata)
    gfx_ctx_mode_t mode;
    NSView *g_view                 = apple_platform.renderView;
    cocoa_vk_ctx_data_t *cocoa_ctx = (cocoa_vk_ctx_data_t*)args->data;
-   cocoa_ctx->width               = args->width;
-   cocoa_ctx->height              = args->height;
 
    RARCH_LOG("[Vulkan] Native window size: %ux%u.\n",
-         cocoa_ctx->width, cocoa_ctx->height);
+         VIDEO_SCALE_W(args->dims), VIDEO_SCALE_H(args->dims));
 
    if (!vulkan_surface_create(
             &cocoa_ctx->vk,
             VULKAN_WSI_MVK_MACOS,
             NULL,
             (BRIDGE void *)g_view.layer,
-            cocoa_ctx->width,
-            cocoa_ctx->height,
+            args->dims,
             cocoa_ctx->swap_interval))
    {
       RARCH_ERR("[Vulkan] Failed to create surface.\n");
@@ -339,8 +330,7 @@ static void cocoa_vk_gfx_ctx_set_video_mode_mainthread(void *userdata)
       return;
    }
 
-   mode.width                     = args->width;
-   mode.height                    = args->height;
+   mode.dims                      = args->dims;
    mode.fullscreen                = args->fullscreen;
    [apple_platform setVideoMode:mode];
    cocoa_show_mouse(args->data, !args->fullscreen);
@@ -354,13 +344,12 @@ static void cocoa_vk_gfx_ctx_set_video_mode_mainthread(void *userdata)
 }
 
 static bool cocoa_vk_gfx_ctx_set_video_mode(void *data,
-      unsigned width, unsigned height, bool fullscreen)
+      unsigned dims, bool fullscreen)
 {
    cocoa_vk_set_video_mode_args_t args;
 
    args.data       = data;
-   args.width      = width;
-   args.height     = height;
+   args.dims       = dims;
    args.fullscreen = fullscreen;
    args.ok         = false;
 
@@ -410,8 +399,7 @@ static void *cocoa_vk_gfx_ctx_init(void *video_driver)
 typedef struct
 {
    void    *data;
-   unsigned width;
-   unsigned height;
+   unsigned dims;
    bool     ok;
 } cocoa_vk_set_video_mode_args_t;
 
@@ -423,15 +411,12 @@ static void cocoa_vk_gfx_ctx_set_video_mode_mainthread(void *userdata)
    cocoa_vk_set_video_mode_args_t *args = (cocoa_vk_set_video_mode_args_t*)userdata;
    id g_view                      = apple_platform.renderView;
    cocoa_vk_ctx_data_t *cocoa_ctx = (cocoa_vk_ctx_data_t*)args->data;
-   cocoa_ctx->width               = args->width;
-   cocoa_ctx->height              = args->height;
 
    if (!vulkan_surface_create(&cocoa_ctx->vk,
                               VULKAN_WSI_MVK_IOS,
                               NULL,
                               (BRIDGE void *)((MetalLayerView*)g_view).metalLayer,
-                              cocoa_ctx->width,
-                              cocoa_ctx->height,
+                              args->dims,
                               cocoa_ctx->swap_interval))
    {
       RARCH_ERR("[Vulkan] Failed to create surface.\n");
@@ -448,13 +433,12 @@ static void cocoa_vk_gfx_ctx_set_video_mode_mainthread(void *userdata)
 }
 
 static bool cocoa_vk_gfx_ctx_set_video_mode(void *data,
-      unsigned width, unsigned height, bool fullscreen)
+      unsigned dims, bool fullscreen)
 {
    cocoa_vk_set_video_mode_args_t args;
 
    args.data   = data;
-   args.width  = width;
-   args.height = height;
+   args.dims   = dims;
    args.ok     = false;
 
    cocoa_main_thread_sync(cocoa_vk_gfx_ctx_set_video_mode_mainthread, &args);
@@ -503,8 +487,7 @@ static void *cocoa_vk_gfx_ctx_init(void *video_driver)
 typedef struct
 {
    cocoa_vk_ctx_data_t *ctx;
-   unsigned width;
-   unsigned height;
+   unsigned dims;
    bool     ok;
 } cocoa_vk_set_resize_args_t;
 
@@ -519,32 +502,29 @@ static void cocoa_vk_gfx_ctx_set_resize_mainthread(void *userdata)
    cocoa_vk_set_resize_args_t *args = (cocoa_vk_set_resize_args_t*)userdata;
    cocoa_vk_ctx_data_t *cocoa_ctx   = args->ctx;
 
-   if (!vulkan_create_swapchain(&cocoa_ctx->vk,
-            args->width, args->height, cocoa_ctx->swap_interval))
+   if (!vulkan_create_swapchain(&cocoa_ctx->vk, args->dims,
+            cocoa_ctx->swap_interval))
    {
       RARCH_ERR("[Vulkan] Failed to update swapchain.\n");
       args->ok                    = false;
       return;
    }
 
-   cocoa_ctx->vk.context.flags   |= VK_CTX_FLAG_INVALID_SWAPCHAIN;
    if (cocoa_ctx->vk.flags & VK_DATA_FLAG_CREATED_NEW_SWAPCHAIN)
+   {
+      cocoa_ctx->vk.context.flags |= VK_CTX_FLAG_INVALID_SWAPCHAIN;
       vulkan_acquire_next_image(&cocoa_ctx->vk);
+   }
    cocoa_ctx->vk.flags           &= ~VK_DATA_FLAG_NEED_NEW_SWAPCHAIN;
    args->ok                       = true;
 }
 
-static bool cocoa_vk_gfx_ctx_set_resize(void *data, unsigned width, unsigned height)
+static bool cocoa_vk_gfx_ctx_set_resize(void *data, unsigned dims)
 {
    cocoa_vk_set_resize_args_t args;
-   cocoa_vk_ctx_data_t *cocoa_ctx = (cocoa_vk_ctx_data_t*)data;
 
-   cocoa_ctx->width               = width;
-   cocoa_ctx->height              = height;
-
-   args.ctx    = cocoa_ctx;
-   args.width  = width;
-   args.height = height;
+   args.ctx    = (cocoa_vk_ctx_data_t*)data;
+   args.dims   = dims;
    args.ok     = false;
 
    cocoa_main_thread_sync(cocoa_vk_gfx_ctx_set_resize_mainthread, &args);
@@ -553,14 +533,27 @@ static bool cocoa_vk_gfx_ctx_set_resize(void *data, unsigned width, unsigned hei
 }
 
 static void cocoa_vk_gfx_ctx_get_video_output_size(void *data,
-      unsigned *width, unsigned *height, char *desc, size_t desc_len)
+      unsigned *dims, char *desc, size_t desc_len)
 {
    /* Body consolidated into cocoa_common.m.  Kept as a named
     * vtable entry because video_thread_wrapper.c's
     * thread_get_video_output_size calls the poke / ctx hook
     * directly, bypassing dispserv_apple. */
-   cocoa_get_video_output_size(width, height, desc, desc_len);
+   cocoa_get_video_output_size(dims, desc, desc_len);
 }
+
+#if TARGET_OS_OSX
+/* The display's last vblank, from the view's display link
+ * (ui/drivers/cocoa/cocoa_common.m), for when the device has no
+ * display timing of its own to report. */
+retro_time_t cocoa_last_vblank_time(void);
+
+static retro_time_t cocoa_vk_gfx_ctx_last_present_time(void *data)
+{
+   (void)data;
+   return cocoa_last_vblank_time();
+}
+#endif
 
 const gfx_ctx_driver_t gfx_ctx_cocoavk = {
    cocoa_vk_gfx_ctx_init,
@@ -604,5 +597,10 @@ const gfx_ctx_driver_t gfx_ctx_cocoavk = {
    NULL, /* make_current */
    NULL, /* create_surface */
    NULL  /* destroy_surface */,
-   cocoa_vk_gfx_ctx_presentable
+   cocoa_vk_gfx_ctx_presentable,
+#if TARGET_OS_OSX
+   cocoa_vk_gfx_ctx_last_present_time
+#else
+   NULL  /* last_present_time */
+#endif
 };

@@ -155,17 +155,27 @@ struct item_cheat
    bool big_endian;
 };
 
+/* One stretch of the core's RAM a search and the retro cheats see, in
+ * address order: lent from the core, never copied. */
+struct cheat_memory_region
+{
+   uint8_t *base;
+   unsigned size;
+};
+
 struct cheat_manager
 {
    struct item_cheat working_cheat; /* retro_time_t alignment */
    struct item_cheat *cheats;
    uint8_t *curr_memory_buf;
+   /* total_memory_size bytes each, one allocation owned by
+    * prev_memory_buf */
    uint8_t *prev_memory_buf;
    uint8_t *matches;
-   uint8_t **memory_buf_list;
-   unsigned *memory_size_list;
-   unsigned int loading_cheat_size;
-   unsigned int loading_cheat_offset;
+   /* num_memory_buffers regions: memory_region_one when there is one,
+    * which needs no allocation, else an array of their own */
+   struct cheat_memory_region *memory_regions;
+   struct cheat_memory_region memory_region_one;
    unsigned ptr;
    unsigned size;
    unsigned buf_size;
@@ -246,9 +256,21 @@ bool cheat_manager_working_code_ensure(void);
 
 bool cheat_manager_copy_working_to_idx(unsigned idx);
 
-void cheat_manager_load_game_specific_cheats(const char *path_cheat_database);
+bool cheat_manager_user_dir_active(const char *path_cheat_database,
+      const char *path_cheat_user);
 
-void cheat_manager_save_game_specific_cheats(const char *path_cheat_database);
+/* The folder a Load Cheat File browser opens, created if missing */
+const char *cheat_manager_browse_dir(const char *path_cheat_database,
+      const char *path_cheat_user, bool user);
+
+void cheat_manager_load_game_specific_cheats(const char *path_cheat_database,
+      const char *path_cheat_user);
+
+void cheat_manager_save_game_specific_cheats(const char *path_cheat_database,
+      const char *path_cheat_user);
+
+bool cheat_manager_save_as(const char *name,
+      const char *path_cheat_database, const char *path_cheat_user);
 
 int cheat_manager_initialize_memory(rarch_setting_t *setting, size_t idx, bool wraparound);
 

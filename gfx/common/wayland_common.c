@@ -25,14 +25,24 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <retro_atomic.h>
+#ifdef HAVE_VIDEO_WINDOWS
+#include <compat/strl.h>
+#include <encodings/utf.h>
+#include <features/features_cpu.h>
+#endif
+#ifdef HAVE_THREADS
+#include <retro_spsc.h>
+#include <rthreads/rthreads.h>
+#endif
+
 #include "wayland_common.h"
 #include "../gfx/video_driver.h"
 #include "../../frontend/frontend_driver.h"
 #include "../../verbosity.h"
+#include "../../runloop.h"
 
-#ifdef HAVE_DBUS
 #include "dbus_common.h"
-#endif
 
 #define SPLASH_SHM_NAME "retroarch-wayland-vk-splash"
 
@@ -41,10 +51,6 @@
 
 #ifdef HAVE_LIBDECOR_H
 #include <libdecor.h>
-#endif
-
-#ifndef CLOCK_MONOTONIC_RAW
-#define CLOCK_MONOTONIC_RAW 4
 #endif
 
 #define DEFAULT_WINDOWED_WIDTH 640
@@ -107,17 +113,32 @@ static bool gfx_ctx_wl_should_use_legacy_fullscreen_configure(
    return false;
 }
 
+/* The buffer a surface of 'dims' takes at a scale: fractional (num of
+ * 120) through a viewport, else whole */
+static unsigned wl_scaled_dims(unsigned dims, bool fractional,
+      unsigned num, unsigned scale)
+{
+   unsigned w = VIDEO_SCALE_W(dims);
+   unsigned h = VIDEO_SCALE_H(dims);
+   if (fractional)
+      return VIDEO_SCALE_PACK(FRACTIONAL_SCALE_MULT(w, num),
+            FRACTIONAL_SCALE_MULT(h, num));
+   return VIDEO_SCALE_PACK(w * scale, h * scale);
+}
+
 /* Apply a latched xdg_toplevel configuration.  Runs from the
  * xdg_surface.configure handler: per xdg-shell, toplevel configure
  * events describe pending state that only becomes current when the
  * compositor sends xdg_surface.configure. */
 static void xdg_configure_apply(gfx_ctx_wayland_data_t *wl)
 {
-   int32_t width  = wl->cfg_pending.width;
-   int32_t height = wl->cfg_pending.height;
+   int32_t width  = VIDEO_SCALE_W(wl->cfg_pending.dims);
+   int32_t height = VIDEO_SCALE_H(wl->cfg_pending.dims);
    bool floating  = wl->cfg_pending.floating;
 
    wl->fullscreen = wl->cfg_pending.fullscreen;
+   if (wl->fullscreen == wl->fullscreen_requested)
+      wl->fullscreen_pending = false;
    wl->maximized  = wl->cfg_pending.maximized;
    if (wl->cfg_pending.resizing)
       wl->resize  = true;
@@ -127,8 +148,8 @@ static void xdg_configure_apply(gfx_ctx_wayland_data_t *wl)
 
    if (width == 0 || height == 0)
    {
-      width  = wl->floating_width;
-      height = wl->floating_height;
+      width  = VIDEO_SCALE_W(wl->floating_dims);
+      height = VIDEO_SCALE_H(wl->floating_dims);
    }
 
    if (wl->fullscreen
@@ -144,26 +165,22 @@ static void xdg_configure_apply(gfx_ctx_wayland_data_t *wl)
    if (     (width  > 0)
          && (height > 0))
    {
-      wl->width         = width;
-      wl->height        = height;
-      wl->buffer_width  = wl->fractional_scale ?
-         FRACTIONAL_SCALE_MULT(wl->width,  wl->fractional_scale_num) : wl->width  * wl->buffer_scale;
-      wl->buffer_height = wl->fractional_scale ?
-         FRACTIONAL_SCALE_MULT(wl->height, wl->fractional_scale_num) : wl->height * wl->buffer_scale;
+      wl->dims          = VIDEO_SCALE_PACK(width, height);
+      wl->buffer_dims   = wl_scaled_dims(wl->dims,
+            wl->fractional_scale != NULL, wl->fractional_scale_num,
+            wl->buffer_scale);
       wl->resize        = true;
       if (wl->viewport)
       {
          /* Stretch old buffer to fill new size, commit/roundtrip to apply */
-         wp_viewport_set_destination(wl->viewport, wl->width, wl->height);
+         wp_viewport_set_destination(wl->viewport,
+               VIDEO_SCALE_W(wl->dims), VIDEO_SCALE_H(wl->dims));
          wl_surface_commit(wl->surface);
       }
    }
 
    if (floating)
-   {
-      wl->floating_width  = width;
-      wl->floating_height = height;
-   }
+      wl->floating_dims = VIDEO_SCALE_PACK(width, height);
 }
 
 static void xdg_toplevel_handle_close(void *data,
@@ -180,6 +197,7 @@ static void libdecor_frame_handle_configure_common(struct libdecor_frame *frame,
    int width = 0, height = 0;
    struct libdecor_state *state = NULL;
    enum libdecor_window_state window_state;
+   bool fullscreen_pending = wl->fullscreen_pending;
 #if 0
    static const enum
       libdecor_window_state tiled_states = (
@@ -210,11 +228,14 @@ static void libdecor_frame_handle_configure_common(struct libdecor_frame *frame,
 #endif
    }
 
+   if (wl->fullscreen == wl->fullscreen_requested)
+      wl->fullscreen_pending = false;
+
    if (!wl->libdecor_configuration_get_content_size(configuration, frame,
          &width, &height))
    {
-      width  = wl->floating_width;
-      height = wl->floating_height;
+      width  = VIDEO_SCALE_W(wl->floating_dims);
+      height = VIDEO_SCALE_H(wl->floating_dims);
    }
 
    if (wl->fullscreen
@@ -230,30 +251,30 @@ static void libdecor_frame_handle_configure_common(struct libdecor_frame *frame,
    if (     width  > 0
          && height > 0)
    {
-      wl->width         = width;
-      wl->height        = height;
-      wl->buffer_width  = wl->fractional_scale ?
-         FRACTIONAL_SCALE_MULT(width,  wl->fractional_scale_num) : width  * wl->buffer_scale;
-      wl->buffer_height = wl->fractional_scale ?
-         FRACTIONAL_SCALE_MULT(height, wl->fractional_scale_num) : height * wl->buffer_scale;
+      wl->dims          = VIDEO_SCALE_PACK(width, height);
+      wl->buffer_dims   = wl_scaled_dims(wl->dims,
+            wl->fractional_scale != NULL, wl->fractional_scale_num,
+            wl->buffer_scale);
       wl->resize        = true;
       if (wl->viewport)
       {
          /* Stretch old buffer to fill new size, commit/roundtrip to apply */
-         wp_viewport_set_destination(wl->viewport, wl->width, wl->height);
-         wl_surface_commit(wl->surface);
+         wp_viewport_set_destination(wl->viewport,
+               VIDEO_SCALE_W(wl->dims), VIDEO_SCALE_H(wl->dims));
       }
    }
 
-   state = wl->libdecor_state_new(wl->width, wl->height);
+   state = wl->libdecor_state_new(VIDEO_SCALE_W(wl->dims),
+         VIDEO_SCALE_H(wl->dims));
    wl->libdecor_frame_commit(frame, state, configuration);
    wl->libdecor_state_free(state);
+   if (fullscreen_pending && !wl->fullscreen_pending)
+      wl->libdecor_frame_set_visibility(frame, !wl->fullscreen);
+   if (wl->viewport)
+      wl_surface_commit(wl->surface);
 
    if (wl->libdecor_frame_is_floating(frame))
-   {
-      wl->floating_width  = width;
-      wl->floating_height = height;
-   }
+      wl->floating_dims = VIDEO_SCALE_PACK(width, height);
 }
 
 static void libdecor_frame_handle_close(struct libdecor_frame *frame,
@@ -269,7 +290,16 @@ static void libdecor_frame_handle_configure(struct libdecor_frame *frame,
 {
    gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
    if (wl->ignore_configuration)
+   {
+      /* Committing the configuration is what acknowledges it; an
+       * unacknowledged one leaves the frame's state stale and the
+       * compositor waiting. Keep the current size. */
+      struct libdecor_state *state = wl->libdecor_state_new(
+            VIDEO_SCALE_W(wl->dims), VIDEO_SCALE_H(wl->dims));
+      wl->libdecor_frame_commit(frame, state, configuration);
+      wl->libdecor_state_free(state);
       return;
+   }
    libdecor_frame_handle_configure_common(frame, configuration, wl);
    if (wl->driver_configure_handler)
       wl->driver_configure_handler(wl);
@@ -303,8 +333,7 @@ static void xdg_toplevel_handle_configure(void *data,
    /* Record only; the state is pending until xdg_surface.configure.
     * A later toplevel.configure before the surface.configure
     * supersedes this one (last-wins), matching the protocol. */
-   wl->cfg_pending.width      = width;
-   wl->cfg_pending.height     = height;
+   wl->cfg_pending.dims       = VIDEO_SCALE_PACK(width, height);
    wl->cfg_pending.fullscreen = false;
    wl->cfg_pending.maximized  = false;
    wl->cfg_pending.resizing   = false;
@@ -349,6 +378,9 @@ static void xdg_surface_handle_configure_latch(void *data,
 {
    gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
 
+   /* Size-dependent commits below must acknowledge the new state first. */
+   xdg_surface_ack_configure(xdg_surface, serial);
+
    if (wl->cfg_pending.pending)
    {
       wl->cfg_pending.pending = false;
@@ -363,10 +395,6 @@ static void xdg_surface_handle_configure_latch(void *data,
          wl->configured = false;
       }
    }
-
-   /* Always acknowledge; the new state takes effect on the next
-    * wl_surface.commit, which the frame loop performs. */
-   xdg_surface_ack_configure(xdg_surface, serial);
 }
 
 static const struct xdg_surface_listener wl_xdg_surface_listener = {
@@ -396,8 +424,7 @@ static const struct xdg_toplevel_listener wl_xdg_toplevel_listener = {
    xdg_toplevel_handle_wm_capabilities,
 };
 
-void gfx_ctx_wl_get_video_size_common(void *data,
-      unsigned *width, unsigned *height)
+void gfx_ctx_wl_get_video_size_common(void *data, unsigned *dims)
 {
    gfx_ctx_wayland_data_t *wl   = (gfx_ctx_wayland_data_t*)data;
    if (!wl)
@@ -417,30 +444,53 @@ void gfx_ctx_wl_get_video_size_common(void *data,
             break;
          };
 
-      *width  = oi->width;
-      *height = oi->height;
+      /* all_outputs may legitimately be empty (last monitor was hot-
+       * unplugged before frame size was queried); leave the caller's
+       * dims unchanged rather than NULL-deref oi. */
+      if (!oi)
+         return;
+
+      *dims = oi->dims;
    }
    else
-   {
-     *width  = wl->fractional_scale ?
-        FRACTIONAL_SCALE_MULT(wl->width,  wl->pending_fractional_scale_num) : wl->width  * wl->pending_buffer_scale;
-     *height = wl->fractional_scale ?
-        FRACTIONAL_SCALE_MULT(wl->height, wl->pending_fractional_scale_num) : wl->height * wl->pending_buffer_scale;
-   }
+      *dims = wl_scaled_dims(wl->dims, wl->fractional_scale != NULL,
+            wl->pending_fractional_scale_num, wl->pending_buffer_scale);
+}
+
+static void shm_buffer_free(shm_buffer_t *buffer)
+{
+   wl_buffer_destroy(buffer->wl_buffer);
+   munmap(buffer->data, buffer->data_size);
+   free(buffer);
+}
+
+bool gfx_ctx_wl_present_immediate_common(void *data)
+{
+   gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
+   return wl
+      && wl->tearing_control
+      && wl->swap_interval == 0
+      && !wl->suspended
+      && wl->present.tearing;
 }
 
 void gfx_ctx_wl_destroy_resources_common(gfx_ctx_wayland_data_t *wl)
 {
+   gfx_ctx_wl_window_connector_set(0);
 #ifdef HAVE_XKBCOMMON
    free_xkb();
 #endif
 
    if (wl->wl_keyboard)
-      wl_keyboard_destroy(wl->wl_keyboard);
+      wayland_keyboard_release(wl->wl_keyboard);
+   /* (this was never destroyed; it went with the connection) */
+   if (wl->wl_relative_pointer)
+      zwp_relative_pointer_v1_destroy(wl->wl_relative_pointer);
+   wl->wl_relative_pointer = NULL;
    if (wl->wl_pointer)
-      wl_pointer_destroy(wl->wl_pointer);
+      wayland_pointer_release(wl->wl_pointer);
    if (wl->wl_touch)
-      wl_touch_destroy(wl->wl_touch);
+      wayland_touch_release(wl->wl_touch);
 
    if (wl->cursor.surface)
       wl_surface_destroy(wl->cursor.surface);
@@ -457,12 +507,23 @@ void gfx_ctx_wl_destroy_resources_common(gfx_ctx_wayland_data_t *wl)
       zwp_idle_inhibitor_v1_destroy(wl->idle_inhibitor);
    if (wl->deco)
       zxdg_toplevel_decoration_v1_destroy(wl->deco);
-   if (wl->xdg_toplevel_icon)
-      xdg_toplevel_icon_v1_destroy(wl->xdg_toplevel_icon);
    if (wl->xdg_toplevel)
       xdg_toplevel_destroy(wl->xdg_toplevel);
    if (wl->xdg_surface)
       xdg_surface_destroy(wl->xdg_surface);
+#ifdef HAVE_LIBDECOR_H
+   /* The frame owns xdg objects built on wl->surface and the context
+    * still talks to the display, so release before both go away. */
+   if (wl->libdecor_frame)
+      wl->libdecor_frame_unref(wl->libdecor_frame);
+   if (wl->libdecor_context)
+      wl->libdecor_unref(wl->libdecor_context);
+   if (wl->libdecor)
+      dylib_close(wl->libdecor);
+#endif
+   /* Colour management objects go before the surface they describe */
+   wl_color_destroy(&wl->color);
+   video_driver_set_display_peak_nits(0.0f);
    if (wl->surface)
       wl_surface_destroy(wl->surface);
 
@@ -476,8 +537,7 @@ void gfx_ctx_wl_destroy_resources_common(gfx_ctx_wayland_data_t *wl)
       zwp_idle_inhibit_manager_v1_destroy(wl->idle_inhibit_manager);
    else
    {
-#ifdef HAVE_DBUS
-      dbus_screensaver_uninhibit();
+#ifdef RARCH_HAVE_DBUS_SCREENSAVER
       dbus_close_connection();
 #endif
    }
@@ -498,9 +558,18 @@ void gfx_ctx_wl_destroy_resources_common(gfx_ctx_wayland_data_t *wl)
    if (wl->single_pixel_manager)
       wp_single_pixel_buffer_manager_v1_destroy (wl->single_pixel_manager);
    if (wl->seat)
-      wl_seat_destroy(wl->seat);
+      wayland_seat_release(wl->seat);
    if (wl->xdg_shell)
       xdg_wm_base_destroy(wl->xdg_shell);
+   if (wl->data_device)
+   {
+      if (wl_data_device_get_version(wl->data_device)
+            >= WL_DATA_DEVICE_RELEASE_SINCE_VERSION)
+         wl_data_device_release(wl->data_device);
+      else
+         wl_data_device_destroy(wl->data_device);
+      wl->data_device = NULL;
+   }
    if (wl->data_device_manager)
       wl_data_device_manager_destroy (wl->data_device_manager);
    while (!wl_list_empty(&wl->current_outputs))
@@ -513,8 +582,13 @@ void gfx_ctx_wl_destroy_resources_common(gfx_ctx_wayland_data_t *wl)
    {
       display_output_t *od = wl_container_of(wl->all_outputs.next, od, link);
       output_info_t    *oi = od->output;
-      wl_output_destroy(oi->output);
+      wayland_output_release(oi->output);
       wl_list_remove(&od->link);
+      free(oi->make);
+      free(oi->model);
+#ifdef HAVE_VIDEO_WINDOWS
+      free(oi->name);
+#endif
       free(oi);
       free(od);
    }
@@ -524,15 +598,25 @@ void gfx_ctx_wl_destroy_resources_common(gfx_ctx_wayland_data_t *wl)
       wp_viewporter_destroy(wl->viewporter);
    if (wl->fractional_scale_manager)
       wp_fractional_scale_manager_v1_destroy(wl->fractional_scale_manager);
-   if (wl->presentation)
-   {
-      wl_presentation_destroy_feedbacks(wl);
-      wp_presentation_destroy(wl->presentation);
-   }
+   wl_present_destroy(&wl->present);
+   wl_frame_destroy(&wl->frame);
    if (wl->compositor)
       wl_compositor_destroy(wl->compositor);
    if (wl->registry)
       wl_registry_destroy(wl->registry);
+
+   if (wl->input.events)
+      RARCH_DBG("[Wayland] Input events handled: %u, of them on a thread"
+            " other than the frontend's: %u.\n",
+            wl->input.events, wl->input.events_elsewhere);
+   wl->input.events              = 0;
+   wl->input.events_elsewhere    = 0;
+
+   /* after the seat and its devices, which were on it, and before the
+    * connection */
+   if (wl->input.queue)
+      wl_event_queue_destroy(wl->input.queue);
+   wl->input.queue               = NULL;
 
    if (wl->input.dpy)
    {
@@ -549,7 +633,6 @@ void gfx_ctx_wl_destroy_resources_common(gfx_ctx_wayland_data_t *wl)
    wl->seat                      = NULL;
    wl->relative_pointer_manager  = NULL;
    wl->pointer_constraints       = NULL;
-   wl->presentation              = NULL;
    wl->content_type              = NULL;
    wl->content_type_manager      = NULL;
    wl->cursor_shape_manager      = NULL;
@@ -562,211 +645,49 @@ void gfx_ctx_wl_destroy_resources_common(gfx_ctx_wayland_data_t *wl)
    wl->surface                   = NULL;
    wl->xdg_surface               = NULL;
    wl->xdg_toplevel              = NULL;
-   wl->xdg_toplevel_icon         = NULL;
    wl->xdg_toplevel_icon_manager = NULL;
    wl->xdg_toplevel_tag_manager  = NULL;
    wl->deco                      = NULL;
+#ifdef HAVE_LIBDECOR_H
+   wl->libdecor_frame            = NULL;
+   wl->libdecor_context          = NULL;
+   wl->libdecor                  = NULL;
+#endif
    wl->idle_inhibitor            = NULL;
    wl->wl_touch                  = NULL;
    wl->wl_pointer                = NULL;
    wl->wl_keyboard               = NULL;
 
-   wl->width                    = 0;
-   wl->height                   = 0;
-   wl->buffer_width             = 0;
-   wl->buffer_height            = 0;
+   wl->dims                     = 0;
+   wl->buffer_dims              = 0;
 }
 
 void gfx_ctx_wl_update_title_common(void *data)
 {
-   char title[128];
    gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
+   const char *title          = video_driver_lend_window_title(NULL, false);
 
-   title[0] = '\0';
-
-   video_driver_get_window_title(title, sizeof(title));
-
-   if (wl)
+   if (wl && title)
    {
 #ifdef HAVE_LIBDECOR_H
       if (wl->libdecor)
-      {
-         if (title[0])
-            wl->libdecor_frame_set_title(wl->libdecor_frame, title);
-      }
+         wl->libdecor_frame_set_title(wl->libdecor_frame, title);
       else
 #endif
       {
-         if (title[0])
-         {
-            if (wl->deco)
-               zxdg_toplevel_decoration_v1_set_mode(wl->deco,
-                     ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
-            xdg_toplevel_set_title(wl->xdg_toplevel, title);
-         }
+         if (wl->deco)
+            zxdg_toplevel_decoration_v1_set_mode(wl->deco,
+                  ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+         xdg_toplevel_set_title(wl->xdg_toplevel, title);
       }
    }
 }
-
-static void presentation_handle_clock_id(void *data,
-                                         struct wp_presentation *presentation,
-                                         uint32_t clock_id)
-{
-   gfx_ctx_wayland_data_t *wl = data;
-
-   if (clock_id == CLOCK_MONOTONIC || clock_id == CLOCK_MONOTONIC_RAW)
-   {
-      wl->present_clock = true;
-      wl->present_clock_id = (clockid_t)clock_id;
-   }
-}
-
-static void presentation_feedback_sync_output(void *data,
-                                              struct wp_presentation_feedback *feedback,
-                                              struct wl_output *output)
-{
-}
-
-static void presentation_feedback_remove(gfx_ctx_wayland_data_t *wl,
-                                         struct wp_presentation_feedback *feedback)
-{
-   wl_present_feedback_t *fb, *tmp;
-   wl_list_for_each_safe(fb, tmp, &wl->feedbacks, link)
-   {
-      if (fb->feedback == feedback)
-      {
-         wl_list_remove(&fb->link);
-         wp_presentation_feedback_destroy(fb->feedback);
-         free(fb);
-         return;
-      }
-   }
-}
-
-static void presentation_feedback_presented(void *data,
-                                            struct wp_presentation_feedback *feedback,
-                                            uint32_t tv_sec_hi, uint32_t tv_sec_lo, uint32_t tv_nsec,
-                                            uint32_t refresh, uint32_t seq_hi, uint32_t seq_lo,
-                                            uint32_t flags)
-{
-   gfx_ctx_wayland_data_t *wl = data;
-   uint64_t                sec = ((uint64_t)tv_sec_hi << 32) | (uint64_t)tv_sec_lo;
-
-   presentation_feedback_remove(wl, feedback);
-
-   wl->last_ust         = sec * 1000000000ULL + (uint64_t)tv_nsec;
-   wl->last_msc         = ((uint64_t)seq_hi << 32) | (uint64_t)seq_lo;
-   wl->refresh_interval = (uint64_t)refresh;
-   wl->is_presented     = true;
-}
-
-static void presentation_feedback_discarded(void *data,
-                                            struct wp_presentation_feedback *feedback)
-{
-   gfx_ctx_wayland_data_t *wl = data;
-   presentation_feedback_remove(wl, feedback);
-}
-
-const struct wp_presentation_listener presentation_listener = {
-   presentation_handle_clock_id,
-};
-
-static const struct wp_presentation_feedback_listener presentation_feedback_listener = {
-   presentation_feedback_sync_output,
-   presentation_feedback_presented,
-   presentation_feedback_discarded,
-};
-
-void wl_presentation_dispatch_pending(gfx_ctx_wayland_data_t *wl)
-{
-   if (wl->presentation && wl->input.dpy)
-      wl_display_dispatch_pending(wl->input.dpy);
-}
-
-void wl_presentation_destroy_feedbacks(gfx_ctx_wayland_data_t *wl)
-{
-   wl_present_feedback_t *fb, *tmp;
-   wl_list_for_each_safe(fb, tmp, &wl->feedbacks, link)
-   {
-      wl_list_remove(&fb->link);
-      wp_presentation_feedback_destroy(fb->feedback);
-      free(fb);
-   }
-}
-
-void wl_request_presentation_feedback(gfx_ctx_wayland_data_t *wl)
-{
-   wl_present_feedback_t *fb = calloc(1, sizeof(*fb));
-   if (!fb)
-   {
-      RARCH_ERR("[Wayland] Failed to allocate feedback struct\n");
-      return;
-   }
-
-   fb->feedback = wp_presentation_feedback(wl->presentation, wl->surface);
-   if (!fb->feedback)
-   {
-      RARCH_ERR("[Wayland] Failed to create feedback object\n");
-      free(fb);
-      return;
-   }
-
-   wp_presentation_feedback_add_listener(fb->feedback,
-                                         &presentation_feedback_listener, wl);
-   wl_list_insert(&wl->feedbacks, &fb->link);
-}
-
-void wait_for_next_frame(gfx_ctx_wayland_data_t *wl)
-{
-   struct timespec ts;
-   struct timespec now;
-   clockid_t clock_type;
-   uint64_t now_ns;
-   uint64_t next_frame_ns;
-
-   if (!wl->present_clock || !wl->is_presented)
-      return;
-
-   if (wl->swap_interval == 0)
-      return;
-
-   if (wl->refresh_interval == 0)
-      return;
-
-   clock_type = (wl->present_clock_id == CLOCK_MONOTONIC_RAW)
-   ? CLOCK_MONOTONIC_RAW : CLOCK_MONOTONIC;
-
-   /* Calculate predicted next vblank:
-    * last_ust = absolute time the previous frame was displayed
-    * refresh_interval = compositor's prediction of time until next vblank
-    * So next_frame_ns = when the next frame should be displayed */
-   next_frame_ns = wl->last_ust + wl->refresh_interval;
-
-   if (clock_gettime(clock_type, &now) < 0)
-      return;
-
-   now_ns = (uint64_t)now.tv_sec * 1000000000ULL + (uint64_t)now.tv_nsec;
-
-   if (now_ns >= next_frame_ns)
-      return;
-
-   ts.tv_sec  = (time_t)(next_frame_ns / 1000000000ULL);
-   ts.tv_nsec = (long)(next_frame_ns % 1000000000ULL);
-
-   clock_nanosleep(clock_type, TIMER_ABSTIME, &ts, NULL);
-
-   /* Consume the timing data so we don't re-use stale values.
-    * New data will arrive when the compositor dispatches the
-    * next presentation_feedback.presented event. */
-   wl->is_presented = false;
-}
-
 
 static int create_shm_file(off_t size)
 {
    int fd, ret;
 #ifndef __FreeBSD__
-   if ((fd = syscall(SYS_memfd_create, SPLASH_SHM_NAME,
+   if ((fd = (int)syscall(SYS_memfd_create, SPLASH_SHM_NAME,
                MFD_CLOEXEC | MFD_ALLOW_SEALING)) >= 0)
 #else
    if ((fd = memfd_create(SPLASH_SHM_NAME,
@@ -880,7 +801,7 @@ static void shm_buffer_paint_icon(
    {
       for (x = 0; x < width; x++)
       {
-         uint32_t color = retroarch_icon_data[16 * ((y / icon_scale) % 16) + ((x / icon_scale) % 16)];
+         uint32_t color = (uint32_t)retroarch_icon_data[16 * ((y / icon_scale) % 16) + ((x / icon_scale) % 16)];
          int sx;
          if (color >> 4)
          {
@@ -901,39 +822,32 @@ static void shm_buffer_paint_icon(
 
 static bool wl_create_toplevel_icon(gfx_ctx_wayland_data_t *wl, struct xdg_toplevel *toplevel)
 {
+   const int icon_size               = wl->buffer_scale > 1 ? 128 : 64;
    struct xdg_toplevel_icon_v1 *icon = xdg_toplevel_icon_manager_v1_create_icon(
       wl->xdg_toplevel_icon_manager);
+   shm_buffer_t *icon_buffer;
+
    xdg_toplevel_icon_v1_set_name(icon, WAYLAND_APP_ID);
 
-   const int icon_size = wl->buffer_scale > 1 ? 128 : 64;
-   shm_buffer_t *icon_buffer = create_shm_buffer(wl,
+   icon_buffer = create_shm_buffer(wl,
       icon_size, icon_size, WL_SHM_FORMAT_ARGB8888);
 
-   if (icon_buffer)
-   {
-      shm_buffer_paint_icon(icon_buffer, icon_size, icon_size, 1, icon_size / 16);
-      xdg_toplevel_icon_v1_add_buffer(
-         icon, icon_buffer->wl_buffer, 1);
-   }
-   else
+   if (!icon_buffer)
    {
       RARCH_ERR("[Wayland] Failed to create toplevel icon buffer.\n");
+      xdg_toplevel_icon_v1_destroy(icon);
       return false;
    }
 
+   shm_buffer_paint_icon(icon_buffer, icon_size, icon_size, 1, icon_size / 16);
+   xdg_toplevel_icon_v1_add_buffer(icon, icon_buffer->wl_buffer, 1);
    xdg_toplevel_icon_manager_v1_set_icon(
       wl->xdg_toplevel_icon_manager, toplevel, icon);
 
-#ifdef HAVE_LIBDECOR_H
-   if (wl->libdecor_frame)
-   {
-      wl->libdecor_icon = icon;
-   }
-   else
-#endif
-   {
-      wl->xdg_toplevel_icon = icon;
-   }
+   /* The toplevel keeps its icon once set_icon is sent, and the buffer
+    * only has to outlive the icon object, so neither is kept. */
+   xdg_toplevel_icon_v1_destroy(icon);
+   shm_buffer_free(icon_buffer);
 
    return true;
 }
@@ -984,18 +898,20 @@ static bool wl_draw_splash_screen(gfx_ctx_wayland_data_t *wl)
    else
    {
       shm_buffer_t *buffer = create_shm_buffer(wl,
-         wl->buffer_width,
-         wl->buffer_height,
+         VIDEO_SCALE_W(wl->buffer_dims),
+         VIDEO_SCALE_H(wl->buffer_dims),
          WL_SHM_FORMAT_XRGB8888);
 
       if (!buffer)
          return false;
 
-      shm_buffer_paint_checkerboard(buffer, wl->buffer_width,
-         wl->buffer_height, 1,
+      shm_buffer_paint_checkerboard(buffer,
+         VIDEO_SCALE_W(wl->buffer_dims),
+         VIDEO_SCALE_H(wl->buffer_dims), 1,
          8, 0xffbcbcbc, 0xff8e8e8e);
-      shm_buffer_paint_icon(buffer, wl->buffer_width,
-         wl->buffer_height, 1,
+      shm_buffer_paint_icon(buffer,
+         VIDEO_SCALE_W(wl->buffer_dims),
+         VIDEO_SCALE_H(wl->buffer_dims), 1,
          16);
 
       wl_surface_attach(wl->surface, buffer->wl_buffer, 0, 0);
@@ -1003,14 +919,201 @@ static bool wl_draw_splash_screen(gfx_ctx_wayland_data_t *wl)
 
    if (wl_surface_get_version(wl->surface) >= WL_SURFACE_DAMAGE_BUFFER_SINCE_VERSION)
       wl_surface_damage_buffer(wl->surface, 0, 0,
-         wl->buffer_width,
-         wl->buffer_height);
+         VIDEO_SCALE_W(wl->buffer_dims),
+         VIDEO_SCALE_H(wl->buffer_dims));
 
    if (wl->viewport)
-      wp_viewport_set_destination(wl->viewport, wl->width, wl->height);
+      wp_viewport_set_destination(wl->viewport,
+            VIDEO_SCALE_W(wl->dims), VIDEO_SCALE_H(wl->dims));
 
    wl_surface_commit(wl->surface);
 
+   return true;
+}
+#endif
+
+#ifdef HAVE_VIDEO_WINDOWS
+/* The outputs for the screens' Display setting, in the order the
+ * fullscreen setting counts them (wl_output_at()). Published only when
+ * they changed, or @always: another platform's list may be up. */
+static void wl_video_monitors_publish(gfx_ctx_wayland_data_t *wl,
+      bool always)
+{
+   unsigned was_count;
+   display_output_t *od;
+   const video_window_display_t *was =
+      video_driver_published_window_displays(&was_count);
+   video_window_display_t *list = video_driver_lend_window_displays();
+   unsigned count               = 0;
+   wl->video_monitors_dirty     = false;
+   wl->video_monitors_own_dirty = false;
+   wl_list_for_each(od, &wl->all_outputs, link)
+   {
+      video_window_display_t *display;
+      output_info_t *oi = od->output;
+      if (count >= VIDEO_WINDOW_DISPLAYS_MAX)
+         break;
+      display           = &list[count];
+      memset(display, 0, sizeof(*display));
+      display->ordinal  = ++count;
+      display->own      = oi == wl->current_output;
+      display->valid    = true;
+      display->on       = true;
+      display->physical = true;
+      display->monitor  = true;
+      if (oi->name)
+         strlcpy(display->name, oi->name, sizeof(display->name));
+      if (oi->model)
+         utf8cpy(display->model, sizeof(display->model), oi->model,
+               sizeof(display->model));
+      display->dims     = oi->dims;
+   }
+   if (     !always
+         && count == was_count
+         && (!count || !memcmp(list, was, count * sizeof(*list))))
+      return;
+   video_driver_publish_lent_window_displays(count, false);
+}
+#endif
+
+/* A window kept across a video reinit. The whole context is kept, so
+ * every proxy still hands its listener a live context. */
+static gfx_ctx_wayland_data_t *wl_kept = NULL;
+
+static void gfx_ctx_wl_destroy(gfx_ctx_wayland_data_t *wl)
+{
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(WEBOS)
+   wl_video_windows_release_kept(wl);
+#endif
+#ifdef WEBOS
+   gfx_ctx_wl_destroy_resources_webos(wl);
+#else
+   gfx_ctx_wl_destroy_resources_common(wl);
+#endif
+   free(wl);
+}
+
+void gfx_ctx_wl_release_kept(void)
+{
+   gfx_ctx_wayland_data_t *wl = wl_kept;
+   wl_kept                    = NULL;
+   if (wl)
+      gfx_ctx_wl_destroy(wl);
+}
+
+void gfx_ctx_wl_free_common(gfx_ctx_wayland_data_t *wl, bool may_keep)
+{
+   if (!wl)
+      return;
+
+   gfx_ctx_wl_release_kept();
+
+   /* A content load reinits video without shutting the runloop down */
+   if (     may_keep
+         && wl->surface
+         && !(runloop_get_flags() & RUNLOOP_FLAG_SHUTDOWN_INITIATED))
+   {
+      wl_frame_cancel(&wl->frame);
+      /* The next context puts its own on the surface */
+      if (wl->tearing_control)
+         wp_tearing_control_v1_destroy(wl->tearing_control);
+      wl->tearing_control = NULL;
+      wl_color_detach(&wl->color);
+      wl_display_flush(wl->input.dpy);
+      wl_kept = wl;
+      RARCH_LOG("[Wayland] Keeping the window across the video reinit.\n");
+      return;
+   }
+
+#ifdef HAVE_VIDEO_WINDOWS
+   /* Its outputs go with it, from its own thread. A kept window let go
+    * by gfx_ctx_wl_release_kept() publishes nothing: the next driver
+    * may have published by then. */
+   video_driver_publish_window_displays(NULL, 0);
+#endif
+   gfx_ctx_wl_destroy(wl);
+}
+
+static void gfx_ctx_wl_adopt(gfx_ctx_wayland_data_t *wl,
+      driver_configure_handler_t driver_configure_handler)
+{
+#ifdef HAVE_EGL
+   static const egl_ctx_data_t egl_zero = {0};
+#endif
+#ifdef HAVE_VULKAN
+   static const gfx_ctx_vulkan_data_t vk_zero = {0};
+#endif
+
+#ifdef HAVE_EGL
+   wl->egl                      = egl_zero;
+#endif
+#ifdef HAVE_VULKAN
+   wl->vk                       = vk_zero;
+#endif
+   wl->gl_gpu_list              = NULL;
+   wl->driver_configure_handler = driver_configure_handler;
+   /* Unlike a cold init there is no splash to protect */
+   wl->ignore_configuration     = false;
+
+   frontend_driver_destroy_signal_handler_state();
+#ifndef WEBOS
+   video_driver_display_type_set(RARCH_DISPLAY_WAYLAND);
+#endif
+   frontend_driver_install_signal_handler();
+   /* Video uninit forgot which output the window is on */
+   if (wl->current_output && wl->current_output->refresh_rate > 0)
+      video_driver_set_window_refresh_rate(
+            (float)wl->current_output->refresh_rate / 1000.0f);
+}
+
+gfx_ctx_wayland_data_t *gfx_ctx_wl_take_kept(
+      driver_configure_handler_t driver_configure_handler)
+{
+   gfx_ctx_wayland_data_t *wl = wl_kept;
+   if (!wl)
+      return NULL;
+   wl_kept = NULL;
+   gfx_ctx_wl_adopt(wl, driver_configure_handler);
+   RARCH_LOG("[Wayland] Took back the kept window.\n");
+   return wl;
+}
+
+#ifdef HAVE_LIBDECOR_H
+/* The icon and the tag of a window libdecor decorates. Returns whether
+ * they could be set yet.
+ *
+ * libdecor makes the window's xdg_toplevel only once the compositor
+ * has answered its own start-up. A decoration plugin's start-up waits
+ * for that as a side effect, so with a plugin loaded the toplevel is
+ * there straight after libdecor_decorate(). With none it is not - and
+ * none is what there is when the only plugin installed is the GTK one
+ * and the context starts off the main thread, as it does with
+ * threaded video: that plugin refuses to start there ("Failed to load
+ * plugin 'libdecor-gtk.so'", "No plugins found, falling back on no
+ * decorations"). The toplevel then arrives with the first dispatch.
+ *
+ * Handing a request the NULL is an error libwayland does not recover
+ * from ("null value passed for arg 0"): the connection is dead and
+ * RetroArch exits. So this is called again once the window has been
+ * configured. */
+static bool gfx_ctx_wl_libdecor_identify(gfx_ctx_wayland_data_t *wl)
+{
+   struct xdg_toplevel *xdg_toplevel =
+      wl->libdecor_frame_get_xdg_toplevel(wl->libdecor_frame);
+
+   if (!xdg_toplevel)
+      return false;
+
+   if (wl->xdg_toplevel_icon_manager)
+      wl_create_toplevel_icon(wl, xdg_toplevel);
+
+   if (wl->xdg_toplevel_tag_manager)
+   {
+      xdg_toplevel_tag_manager_v1_set_toplevel_tag(
+         wl->xdg_toplevel_tag_manager, xdg_toplevel, MAIN_WINDOW_TAG);
+      xdg_toplevel_tag_manager_v1_set_toplevel_description(
+         wl->xdg_toplevel_tag_manager, xdg_toplevel, DEFAULT_WINDOW_TITLE " " MAIN_WINDOW_TAG);
+   }
    return true;
 }
 #endif
@@ -1023,6 +1126,11 @@ bool gfx_ctx_wl_init_common(
    gfx_ctx_wayland_data_t *wl;
    settings_t *settings         = config_get_ptr();
    unsigned video_monitor_index = settings->uints.video_monitor_index;
+
+   /* Whichever Wayland context comes next takes back the kept window:
+    * the previous one took its EGL window or Vulkan surface with it. */
+   if ((*wwl = gfx_ctx_wl_take_kept(driver_configure_handler)))
+      return true;
 
    *wwl                         = calloc(1, sizeof(gfx_ctx_wayland_data_t));
    wl                           = *wwl;
@@ -1044,30 +1152,44 @@ bool gfx_ctx_wl_init_common(
 
    wl_list_init(&wl->all_outputs);
    wl_list_init(&wl->current_outputs);
-   /* Must be initialised before the registry roundtrips below:
-    * if init fails after wp_presentation is bound (e.g. missing
-    * compositor/shm/xdg_shell), gfx_ctx_wl_destroy_resources_common()
-    * walks this list, and a calloc-zeroed wl_list is not a valid
-    * empty list. */
-   wl_list_init(&wl->feedbacks);
 
    frontend_driver_destroy_signal_handler_state();
 
    wl->input.dpy                    = wl_display_connect(NULL);
+   /* The seat's events get a queue of their own, which only the input
+    * driver's poll dispatches; see wayland_input_dispatch().
+    * RETROARCH_WAYLAND_INPUT_QUEUE=0 in the environment leaves them
+    * on the default queue, as they were. */
+   wl->input.queue                  = NULL;
+   wl->input.events                 = 0;
+   wl->input.events_elsewhere       = 0;
+#ifdef WAYLAND_HAVE_INPUT_QUEUE
+   if (wl->input.dpy)
+   {
+      const char *off = getenv("RETROARCH_WAYLAND_INPUT_QUEUE");
+      if (!off || off[0] != '0')
+         wl->input.queue            = wl_display_create_queue(wl->input.dpy);
+   }
+#endif
    wl->last_buffer_scale            = 1;
    wl->buffer_scale                 = 1;
    wl->pending_buffer_scale         = 1;
    wl->last_fractional_scale_num    = FRACTIONAL_SCALE_V1_DEN;
    wl->fractional_scale_num         = FRACTIONAL_SCALE_V1_DEN;
    wl->pending_fractional_scale_num = FRACTIONAL_SCALE_V1_DEN;
-   wl->floating_width               = SPLASH_WINDOW_WIDTH;
-   wl->floating_height              = SPLASH_WINDOW_HEIGHT;
+   wl->floating_dims                = VIDEO_SCALE_PACK(
+         SPLASH_WINDOW_WIDTH, SPLASH_WINDOW_HEIGHT);
 
    if (!wl->input.dpy)
    {
       RARCH_ERR("[Wayland] Failed to connect to Wayland server.\n");
       return false;
    }
+
+   /* The display server for this session is Wayland's, as X11's is set
+    * by its own contexts; it keeps a connection of its own and never
+    * waits on it. */
+   video_driver_display_type_set(RARCH_DISPLAY_WAYLAND);
 
    frontend_driver_install_signal_handler();
 
@@ -1077,6 +1199,31 @@ bool gfx_ctx_wl_init_common(
    wl_display_roundtrip(wl->input.dpy);
    /* second roundtrip for listeners on bound globals (wl_output, wl_seat) */
    wl_display_roundtrip(wl->input.dpy);
+   /* the seat's are on the input queue: its capabilities, and with
+    * them the keyboard and the pointer, are wanted before the window
+    * is set up, as they were when the roundtrip above brought them.
+    * The input driver is not polling yet, so nothing else dispatches
+    * this queue. */
+#ifdef WAYLAND_HAVE_INPUT_QUEUE
+   if (wl->input.queue)
+      wl_display_roundtrip_queue(wl->input.dpy, wl->input.queue);
+#endif
+
+   /* The display's peak luminance, as the compositor describes the
+    * output the surface is on or else the first it lists; it arrives
+    * with the events dispatched from here on. */
+   {
+      struct wl_output *output = NULL;
+      if (wl->current_output)
+         output = wl->current_output->output;
+      else if (!wl_list_empty(&wl->all_outputs))
+      {
+         display_output_t *d = wl_container_of(wl->all_outputs.next, d, link);
+         output = d->output->output;
+      }
+      wl->color.peak_cb = video_driver_set_display_peak_nits;
+      wl_color_query_output(&wl->color, output);
+   }
 
    if (!wl->compositor)
    {
@@ -1099,7 +1246,7 @@ bool gfx_ctx_wl_init_common(
    if (!wl->idle_inhibit_manager)
    {
       RARCH_LOG("[Wayland] Compositor doesn't support the %s protocol.\n", zwp_idle_inhibit_manager_v1_interface.name);
-#ifdef HAVE_DBUS
+#ifdef RARCH_HAVE_DBUS_SCREENSAVER
       dbus_ensure_connection();
 #endif
    }
@@ -1154,7 +1301,7 @@ bool gfx_ctx_wl_init_common(
       RARCH_LOG("[Wayland] Compositor doesn't support the %s protocol.\n", xdg_toplevel_tag_manager_v1_interface.name);
    }
 
-   if (!wl->presentation)
+   if (!wl->present.presentation)
    {
       RARCH_LOG("[Wayland]: Compositor doesn't support the %s protocol.\n", wp_presentation_interface.name);
    }
@@ -1203,6 +1350,8 @@ bool gfx_ctx_wl_init_common(
 
    if (wl->libdecor)
    {
+      bool identified;
+
       wl->libdecor_frame = wl->libdecor_decorate(wl->libdecor_context, wl->surface, &wl_libdecor_frame_interface, wl);
       if (!wl->libdecor_frame)
       {
@@ -1210,20 +1359,9 @@ bool gfx_ctx_wl_init_common(
          return false;
       }
 
-      struct xdg_toplevel *xdg_toplevel = wl->libdecor_frame_get_xdg_toplevel(wl->libdecor_frame);
-
-      if (wl->xdg_toplevel_icon_manager)
-      {
-         wl_create_toplevel_icon(wl, xdg_toplevel);
-      }
-
-      if (wl->xdg_toplevel_tag_manager)
-      {
-         xdg_toplevel_tag_manager_v1_set_toplevel_tag(
-            wl->xdg_toplevel_tag_manager, xdg_toplevel, MAIN_WINDOW_TAG);
-         xdg_toplevel_tag_manager_v1_set_toplevel_description(
-            wl->xdg_toplevel_tag_manager, xdg_toplevel, DEFAULT_WINDOW_TITLE " " MAIN_WINDOW_TAG);
-      }
+      /* The window's icon and tag, if libdecor has made the toplevel
+       * already; see gfx_ctx_wl_libdecor_identify(). */
+      identified = gfx_ctx_wl_libdecor_identify(wl);
 
       wl->libdecor_frame_set_app_id(wl->libdecor_frame, WAYLAND_APP_ID);
       wl->libdecor_frame_set_title(wl->libdecor_frame, DEFAULT_WINDOW_TITLE);
@@ -1241,6 +1379,11 @@ bool gfx_ctx_wl_init_common(
             return false;
          }
       }
+
+      /* Configured, so the toplevel is there now if it was not
+       * before; nothing has been drawn to it yet. */
+      if (!identified)
+         gfx_ctx_wl_libdecor_identify(wl);
    }
    else
 #endif
@@ -1306,8 +1449,7 @@ bool gfx_ctx_wl_init_common(
    wl->input.mouse.focus     = true;
 
    wl->cursor.surface        = wl_compositor_create_surface(wl->compositor);
-   wl->cursor.theme          = wl_cursor_theme_load(NULL, 16, wl->shm);
-   wl->cursor.default_cursor = wl_cursor_theme_get_cursor(wl->cursor.theme, "left_ptr");
+   gfx_ctx_wl_cursor_load(wl);
 
    wl->num_active_touches    = 0;
 
@@ -1320,8 +1462,32 @@ bool gfx_ctx_wl_init_common(
    }
 
    flush_wayland_fd(&wl->input);
+#ifdef HAVE_VIDEO_WINDOWS
+   wl_video_monitors_publish(wl, true);
+#endif
 
    return true;
+}
+
+static void gfx_ctx_wl_wait_for_fullscreen(gfx_ctx_wayland_data_t *wl,
+      bool fullscreen);
+
+/* Windowed geometry must wait until fullscreen is no longer current. */
+static void gfx_ctx_wl_leave_fullscreen(gfx_ctx_wayland_data_t *wl,
+      bool wait_for_configure)
+{
+   if (wait_for_configure && !wl->fullscreen && !wl->fullscreen_pending)
+      return;
+   wl->fullscreen_requested = false;
+   wl->fullscreen_pending = wl->fullscreen_pending || wl->fullscreen;
+#ifdef HAVE_LIBDECOR_H
+   if (wl->libdecor)
+      wl->libdecor_frame_unset_fullscreen(wl->libdecor_frame);
+   else
+#endif
+      xdg_toplevel_unset_fullscreen(wl->xdg_toplevel);
+   if (wait_for_configure)
+      gfx_ctx_wl_wait_for_fullscreen(wl, false);
 }
 
 bool gfx_ctx_wl_set_video_mode_common_size(gfx_ctx_wayland_data_t *wl,
@@ -1330,33 +1496,41 @@ bool gfx_ctx_wl_set_video_mode_common_size(gfx_ctx_wayland_data_t *wl,
    settings_t *settings         = config_get_ptr();
    unsigned video_monitor_index = settings->uints.video_monitor_index;
 
-   wl->width         = width  ? width  : DEFAULT_WINDOWED_WIDTH;
-   wl->height        = height ? height : DEFAULT_WINDOWED_HEIGHT;
-   wl->buffer_width  = wl->width;
-   wl->buffer_height = wl->height;
+   wl->dims          = VIDEO_SCALE_PACK(
+         width  ? width  : DEFAULT_WINDOWED_WIDTH,
+         height ? height : DEFAULT_WINDOWED_HEIGHT);
+   wl->buffer_dims   = wl->dims;
 
    if (!fullscreen)
    {
+      /* What a configure leaving the size to us restores */
+      wl->floating_dims        = wl->dims;
       wl->buffer_scale         = wl->pending_buffer_scale;
       wl->fractional_scale_num = wl->pending_fractional_scale_num;
-      wl->buffer_width         = wl->fractional_scale ?
-         FRACTIONAL_SCALE_MULT(wl->buffer_width,  wl->fractional_scale_num) : wl->buffer_width  * wl->buffer_scale;
-      wl->buffer_height        = wl->fractional_scale ?
-         FRACTIONAL_SCALE_MULT(wl->buffer_height, wl->fractional_scale_num) : wl->buffer_height * wl->buffer_scale;
+      wl->buffer_dims          = wl_scaled_dims(wl->buffer_dims,
+            wl->fractional_scale != NULL, wl->fractional_scale_num,
+            wl->buffer_scale);
+
+      /* out of fullscreen first, then the windowed size below */
+      gfx_ctx_wl_leave_fullscreen(wl, true);
    }
    if (wl->viewport)
    {
       /* Stretch old buffer to fill new size, commit/roundtrip to apply */
-      wp_viewport_set_destination(wl->viewport, wl->width, wl->height);
+      wp_viewport_set_destination(wl->viewport,
+            VIDEO_SCALE_W(wl->dims), VIDEO_SCALE_H(wl->dims));
    }
 
 #ifdef HAVE_LIBDECOR_H
    if (wl->libdecor)
    {
-     wl->libdecor_frame_set_visibility(wl->libdecor_frame, !fullscreen);
-     struct libdecor_state *state = wl->libdecor_state_new(wl->width, wl->height);
-     wl->libdecor_frame_commit(wl->libdecor_frame, state, NULL);
-     wl->libdecor_state_free(state);
+      struct libdecor_state *state;
+
+      wl->libdecor_frame_set_visibility(wl->libdecor_frame, !fullscreen);
+      state = wl->libdecor_state_new(
+            VIDEO_SCALE_W(wl->dims), VIDEO_SCALE_H(wl->dims));
+      wl->libdecor_frame_commit(wl->libdecor_frame, state, NULL);
+      wl->libdecor_state_free(state);
    }
 #endif
 
@@ -1365,14 +1539,16 @@ bool gfx_ctx_wl_set_video_mode_common_size(gfx_ctx_wayland_data_t *wl,
 
 #define FULLSCREEN_CONFIGURE_TIMEOUT_MS 500
 
-static void gfx_ctx_wl_wait_for_fullscreen(gfx_ctx_wayland_data_t *wl)
+static void gfx_ctx_wl_wait_for_fullscreen(gfx_ctx_wayland_data_t *wl,
+      bool fullscreen)
 {
    struct timespec start, now;
    int remaining = FULLSCREEN_CONFIGURE_TIMEOUT_MS;
 
    clock_gettime(CLOCK_MONOTONIC, &start);
 
-   while (!wl->fullscreen && remaining > 0)
+   while ((wl->fullscreen_pending || wl->fullscreen != fullscreen)
+         && remaining > 0)
    {
 #ifdef HAVE_LIBDECOR_H
       if (wl->libdecor)
@@ -1391,7 +1567,7 @@ static void gfx_ctx_wl_wait_for_fullscreen(gfx_ctx_wayland_data_t *wl)
          int ret;
 
          flush_wayland_fd(&wl->input);
-         if (wl->fullscreen)
+         if (!wl->fullscreen_pending && wl->fullscreen == fullscreen)
             break;
 
          fd.fd      = wl->input.fd;
@@ -1413,22 +1589,43 @@ static void gfx_ctx_wl_wait_for_fullscreen(gfx_ctx_wayland_data_t *wl)
             + (now.tv_nsec - start.tv_nsec) / 1000000);
    }
 
-   if (!wl->fullscreen)
-      RARCH_WARN("[Wayland] No fullscreen configure received; continuing.\n");
+   if (wl->fullscreen_pending || wl->fullscreen != fullscreen)
+      RARCH_WARN("[Wayland] No %s configure received; continuing.\n",
+            fullscreen ? "fullscreen" : "windowed");
 }
 
-bool gfx_ctx_wl_set_video_mode_common_fullscreen(gfx_ctx_wayland_data_t *wl,
-      bool fullscreen)
+/* Output 'monitor', counted from 1 as the monitor index setting counts
+ * them; NULL for 0 or one there is not */
+static output_info_t *wl_output_at(gfx_ctx_wayland_data_t *wl,
+      unsigned monitor)
+{
+   display_output_t *od;
+   unsigned i = 0;
+   if (monitor)
+   {
+      wl_list_for_each(od, &wl->all_outputs, link)
+      {
+         if (++i == monitor)
+            return od->output;
+      }
+   }
+   return NULL;
+}
+
+static bool gfx_ctx_wl_set_fullscreen(gfx_ctx_wayland_data_t *wl,
+      bool fullscreen, bool wait_for_configure)
 {
    settings_t *settings         = config_get_ptr();
    unsigned video_monitor_index = settings->uints.video_monitor_index;
 
+   wl->fullscreen_requested = fullscreen;
+   wl->fullscreen_pending = wl->fullscreen_pending
+      || wl->fullscreen != fullscreen;
+
    if (fullscreen)
    {
-      display_output_t *od;
       output_info_t *oi;
       struct wl_output *output = NULL;
-      int output_i             = 0;
 
 #ifdef HAVE_LIBDECOR_H
       if (video_monitor_index <= 0)
@@ -1445,16 +1642,11 @@ bool gfx_ctx_wl_set_video_mode_common_fullscreen(gfx_ctx_wayland_data_t *wl,
 #endif
       else
       {
-         wl_list_for_each(od, &wl->all_outputs, link)
+         if ((oi = wl_output_at(wl, video_monitor_index)))
          {
-            if (++output_i == (int)video_monitor_index)
-            {
-               oi     = od->output;
-               output = oi->output;
-               RARCH_LOG("[Wayland] Fullscreen on display %i \"%s\" \"%s\".\n", output_i, oi->make, oi->model);
-               break;
-            }
-         };
+            output = oi->output;
+            RARCH_LOG("[Wayland] Fullscreen on display %i \"%s\" \"%s\".\n", (int)video_monitor_index, oi->make, oi->model);
+         }
 
          if (!output)
             RARCH_LOG("[Wayland] Failed to specify monitor for fullscreen, letting compositor decide.\n");
@@ -1471,10 +1663,20 @@ bool gfx_ctx_wl_set_video_mode_common_fullscreen(gfx_ctx_wayland_data_t *wl,
 
       /* Map only once fullscreen, or window managers such as tiling
        * scripts place the window as a normal one first. */
-      gfx_ctx_wl_wait_for_fullscreen(wl);
+      if (wait_for_configure)
+         gfx_ctx_wl_wait_for_fullscreen(wl, true);
    }
+   else
+      /* A window kept across the reinit that is still fullscreen:
+       * gfx_ctx_wl_set_video_mode_common_size() took it out already,
+       * before sizing it; this is for a caller that did not go
+       * through there. */
+      gfx_ctx_wl_leave_fullscreen(wl, wait_for_configure);
 
-   flush_wayland_fd(&wl->input);
+   if (wait_for_configure)
+      flush_wayland_fd(&wl->input);
+   else
+      wl_display_flush(wl->input.dpy);
 
    if (fullscreen)
    {
@@ -1487,12 +1689,24 @@ bool gfx_ctx_wl_set_video_mode_common_fullscreen(gfx_ctx_wayland_data_t *wl,
    return true;
 }
 
+bool gfx_ctx_wl_set_video_mode_common_fullscreen(gfx_ctx_wayland_data_t *wl,
+      bool fullscreen)
+{
+   return gfx_ctx_wl_set_fullscreen(wl, fullscreen, true);
+}
+
+bool gfx_ctx_wl_request_fullscreen(gfx_ctx_wayland_data_t *wl,
+      bool fullscreen)
+{
+   return gfx_ctx_wl_set_fullscreen(wl, fullscreen, false);
+}
+
 bool gfx_ctx_wl_suppress_screensaver(void *data, bool state)
 {
    gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
 
    if (!wl->idle_inhibit_manager)
-#ifdef HAVE_DBUS
+#ifdef RARCH_HAVE_DBUS_SCREENSAVER
       /* Some Wayland compositors (e.g. Phoc) don't implement Wayland's Idle protocol.
        * They instead rely on things like Gnome Screensaver. */
       return dbus_suspend_screensaver(state);
@@ -1503,8 +1717,8 @@ bool gfx_ctx_wl_suppress_screensaver(void *data, bool state)
    {
       if (state)
       {
-         RARCH_LOG("[Wayland] Enabling idle inhibitor.\n");
          struct zwp_idle_inhibit_manager_v1 *mgr = wl->idle_inhibit_manager;
+         RARCH_LOG("[Wayland] Enabling idle inhibitor.\n");
          wl->idle_inhibitor = zwp_idle_inhibit_manager_v1_create_inhibitor(mgr, wl->surface);
       }
       else
@@ -1526,48 +1740,963 @@ bool gfx_ctx_wl_has_focus(void *data)
 }
 
 void gfx_ctx_wl_check_window_common(gfx_ctx_wayland_data_t *wl,
-      void (*get_video_size)(void*, unsigned*, unsigned*), bool *quit,
-      bool *resize, unsigned *width, unsigned *height)
+      void (*get_video_size)(void*, unsigned*), bool *quit,
+      bool *resize, unsigned *dims)
 {
    /* this function works with SCALED sizes, it's used from the renderer */
-   unsigned new_width, new_height;
-
+   unsigned new_dims;
    flush_wayland_fd(&wl->input);
+#ifdef HAVE_VIDEO_WINDOWS
+   if (wl->video_monitors_dirty || wl->video_monitors_own_dirty)
+      wl_video_monitors_publish(wl, false);
+#endif
 
-   get_video_size(wl, &new_width, &new_height);
+   get_video_size(wl, &new_dims);
 
    if (     wl->pending_buffer_scale != wl->buffer_scale
          || wl->pending_fractional_scale_num != wl->fractional_scale_num
-         || new_width  != *width
-         || new_height != *height)
+         || new_dims != *dims)
    {
       wl->buffer_scale         = wl->pending_buffer_scale;
       wl->fractional_scale_num = wl->pending_fractional_scale_num;
-      *width                   = new_width;
-      *height                  = new_height;
+      *dims                    = new_dims;
       *resize                  = true;
    }
 
    *quit = (bool)frontend_driver_get_signal_handler_state();
 }
 
+#ifdef HAVE_VIDEO_WINDOWS
+/* Focus records the seat's handlers can queue, at least, before the
+ * context's thread takes them */
+#define WL_VIDEO_WINDOW_FOCUS_QUEUE 32
+
+typedef struct
+{
+   unsigned screen;
+   unsigned generation;
+   unsigned focused;
+} wl_video_window_focus_t;
+
+/* By screen, what the seat's handlers know a secondary by: its surface
+ * and generation, written by the context's thread (the generation
+ * first, cleared last), and its keyboard focus, written by the
+ * handlers on whichever thread handles the seat. */
+typedef struct
+{
+   retro_atomic_size_t surface;
+   retro_atomic_int_t  generation;
+   /* The generation that has the keyboard, 0 for none */
+   retro_atomic_int_t  focused;
+   /* A generation whose focus loss found the queue full */
+   retro_atomic_int_t  lost;
+   /* The surface's size and its buffer's, packed: what turns a place
+    * on the surface into one in the window. One store where there is
+    * one that wide: the seat's handlers, on another thread, never pair
+    * a new size with the old buffer */
+#ifdef RETRO_ATOMIC_HAS_64
+   retro_atomic_64_t   dims;            /* the buffer's in the high half */
+#else
+   retro_atomic_int_t  surface_dims;
+   retro_atomic_int_t  buffer_dims;
+#endif
+} wl_video_window_ids_t;
+
+static wl_video_window_t *wl_video_windows[RETRO_VIDEO_VIEWS_MAX];
+static wl_video_window_ids_t wl_video_window_ids[RETRO_VIDEO_VIEWS_MAX];
+static void wl_video_window_let_go(wl_video_window_t *state);
+#ifdef HAVE_THREADS
+/* Focus from the seat's handlers on a thread that is not the
+ * context's: the frontend's, which polls the input queue */
+static retro_spsc_t wl_video_window_queue;
+static bool wl_video_window_queue_made;
+static retro_atomic_size_t wl_video_window_thread;
+#endif
+
+/* On the context's thread */
+static void wl_video_window_focus(unsigned screen, unsigned generation,
+      bool focused)
+{
+   wl_video_window_t *state = screen < RETRO_VIDEO_VIEWS_MAX
+      ? wl_video_windows[screen] : NULL;
+   if (     !state || state->common.closed
+         || state->common.request.generation != generation
+         || state->common.native->focused   == focused)
+      return;
+   state->common.native->focused = focused;
+   if (focused)
+      state->common.pending     |=  VIDEO_WINDOW_EVENT_BIT(FOCUS_GAIN);
+   else
+   {
+      state->common.pending     &= ~VIDEO_WINDOW_EVENT_BIT(FOCUS_GAIN);
+      state->common.pending     |=  VIDEO_WINDOW_EVENT_BIT(FOCUS_LOSS);
+   }
+}
+
+void wl_video_window_keyboard(gfx_ctx_wayland_data_t *wl,
+      struct wl_surface *surface, bool focused)
+{
+   unsigned i;
+   if (!surface || surface == wl->surface)
+      return;
+   for (i = 1; i < RETRO_VIDEO_VIEWS_MAX; i++)
+   {
+      wl_video_window_ids_t *ids = &wl_video_window_ids[i];
+      int generation = retro_atomic_load_acquire_int(&ids->generation);
+      if (     !generation
+            || retro_atomic_load_acquire_size(&ids->surface)
+               != (size_t)(uintptr_t)surface
+            || retro_atomic_load_acquire_int(&ids->generation) != generation)
+         continue;
+      retro_atomic_store_release_int(&ids->focused,
+            focused ? generation : 0);
+#ifdef HAVE_THREADS
+      if (     sthread_get_current_thread_id()
+            != (uintptr_t)retro_atomic_load_acquire_size(
+               &wl_video_window_thread))
+      {
+         wl_video_window_focus_t record;
+         record.screen     = i;
+         record.generation = (unsigned)generation;
+         record.focused    = focused;
+         if (retro_spsc_write_avail(&wl_video_window_queue)
+               >= sizeof(record))
+            retro_spsc_write(&wl_video_window_queue, &record,
+                  sizeof(record));
+         else if (!focused)
+            retro_atomic_store_release_int(&ids->lost, generation);
+         return;
+      }
+#endif
+      wl_video_window_focus(i, (unsigned)generation, focused);
+      return;
+   }
+}
+
+unsigned wl_video_window_point(gfx_ctx_wayland_data_t *wl,
+      struct wl_surface *surface, wl_fixed_t sx, wl_fixed_t sy,
+      unsigned *generation, uint32_t *pos)
+{
+   unsigned i;
+   *generation = 0;
+   if (!surface || surface == wl->surface)
+      return 0;
+   for (i = 1; i < RETRO_VIDEO_VIEWS_MAX; i++)
+   {
+      wl_video_window_ids_t *ids = &wl_video_window_ids[i];
+      int gen = retro_atomic_load_acquire_int(&ids->generation);
+      unsigned sd, bd;
+      if (     !gen
+            || retro_atomic_load_acquire_size(&ids->surface)
+               != (size_t)(uintptr_t)surface)
+         continue;
+#ifdef RETRO_ATOMIC_HAS_64
+      {
+         uint64_t dims = (uint64_t)retro_atomic_load_acquire_64(&ids->dims);
+         sd            = (unsigned)(dims & 0xffffffffu);
+         bd            = (unsigned)(dims >> 32);
+      }
+#else
+      sd = (unsigned)retro_atomic_load_acquire_int(&ids->surface_dims);
+      bd = (unsigned)retro_atomic_load_acquire_int(&ids->buffer_dims);
+#endif
+      if (VIDEO_SCALE_W(sd) && VIDEO_SCALE_H(sd))
+         *pos = VIDEO_POS_PACK(
+               (int)((double)wl_fixed_to_double(sx)
+                  * VIDEO_SCALE_W(bd) / VIDEO_SCALE_W(sd)),
+               (int)((double)wl_fixed_to_double(sy)
+                  * VIDEO_SCALE_H(bd) / VIDEO_SCALE_H(sd)));
+      else
+         *pos = VIDEO_POS_PACK(wl_fixed_to_int(sx), wl_fixed_to_int(sy));
+      *generation = (unsigned)gen;
+      return i;
+   }
+   return 0;
+}
+
+bool wl_video_windows_not_main(gfx_ctx_wayland_data_t *wl,
+      struct wl_surface *surface)
+{
+   unsigned i;
+   if (surface == wl->surface)
+      return false;
+   for (i = 1; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      if (retro_atomic_load_acquire_size(&wl_video_window_ids[i].surface))
+         return true;
+   return false;
+}
+
+/* What was queued, a loss the queue had no room for, then where the
+ * focus is now: the last is what the window ends up with. */
+static void wl_video_windows_take_focus(void)
+{
+   unsigned i;
+#ifdef HAVE_THREADS
+   wl_video_window_focus_t record;
+   while (     wl_video_window_queue_made
+         && retro_spsc_read_avail(&wl_video_window_queue) >= sizeof(record))
+   {
+      retro_spsc_read(&wl_video_window_queue, &record, sizeof(record));
+      wl_video_window_focus(record.screen, record.generation,
+            record.focused != 0);
+   }
+#endif
+   for (i = 1; i < RETRO_VIDEO_VIEWS_MAX; i++)
+   {
+      int lost;
+      wl_video_window_ids_t *ids = &wl_video_window_ids[i];
+      wl_video_window_t *state   = wl_video_windows[i];
+      if (     retro_atomic_load_relaxed_int(&ids->lost)
+            && (lost = retro_atomic_fetch_and_int(&ids->lost, 0)))
+         wl_video_window_focus(i, (unsigned)lost, false);
+      if (state)
+         wl_video_window_focus(i, state->common.request.generation,
+                  retro_atomic_load_acquire_int(&ids->focused)
+               == (int)state->common.request.generation);
+   }
+}
+
+static video_window_common_t *wl_video_window_at(unsigned screen)
+{
+   return wl_video_windows[screen]
+      ? &wl_video_windows[screen]->common : NULL;
+}
+
+static output_info_t *wl_video_window_output(void *owner,
+      struct wl_output *output)
+{
+   display_output_t *od;
+   gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)owner;
+   if (output)
+   {
+      wl_list_for_each(od, &wl->all_outputs, link)
+      {
+         if (od->output->output == output)
+            return od->output;
+      }
+   }
+   return NULL;
+}
+
+/* The output the window counts as being on: of those it is on, the
+ * one with the largest scale, as for the main window */
+static output_info_t *wl_video_window_on(const wl_video_window_t *state)
+{
+   unsigned i;
+   output_info_t *on = NULL;
+   for (i = 0; i < WL_VIDEO_WINDOW_OUTPUTS; i++)
+   {
+      output_info_t *oi = wl_video_window_output(state->ctx,
+            state->outputs[i]);
+      if (oi && (!on || oi->scale > on->scale))
+         on = oi;
+   }
+   return on;
+}
+
+/* The buffer the surface's size takes at the window's scale */
+static void wl_video_window_resized(wl_video_window_t *state)
+{
+   unsigned dims;
+   video_window_native_t *window = state->common.native;
+   /* A closed window reports nothing more */
+   if (state->common.closed)
+      return;
+   dims = wl_scaled_dims(state->dims, state->fractional_scale != NULL,
+         state->fractional_scale_num, state->scale);
+   if (state->common.request.screen < RETRO_VIDEO_VIEWS_MAX)
+   {
+      wl_video_window_ids_t *ids =
+         &wl_video_window_ids[state->common.request.screen];
+#ifdef RETRO_ATOMIC_HAS_64
+      retro_atomic_store_release_64(&ids->dims,
+            (int64_t)(((uint64_t)dims << 32) | state->dims));
+#else
+      retro_atomic_store_release_int(&ids->surface_dims, (int)state->dims);
+      retro_atomic_store_release_int(&ids->buffer_dims, (int)dims);
+#endif
+   }
+   if (dims != window->dims)
+   {
+      window->dims    = dims;
+      state->common.pending |= VIDEO_WINDOW_EVENT_BIT(GEOMETRY);
+   }
+}
+
+/* The viewport gives the surface its size whatever the buffer's, so a
+ * secondary never sets a buffer scale: without one it stays at 1. */
+static void wl_video_window_rescale(wl_video_window_t *state)
+{
+   output_info_t *on;
+   if (!state->viewport)
+      return;
+   if (state->preferred_buffer_scale)
+      state->scale = state->preferred_buffer_scale;
+   else if ((on = wl_video_window_on(state)) && on->scale > 0)
+      state->scale = on->scale;
+   wl_video_window_resized(state);
+}
+
+void wl_video_windows_rescale(void)
+{
+   unsigned i;
+   for (i = 1; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      if (wl_video_windows[i])
+         wl_video_window_rescale(wl_video_windows[i]);
+}
+
+void wl_video_windows_unsettled(void)
+{
+   unsigned i;
+   retro_time_t now = cpu_features_get_time_usec();
+   for (i = 1; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      if (wl_video_windows[i] && !wl_video_windows[i]->common.closed)
+         video_window_unsettled(&wl_video_windows[i]->common, now);
+}
+
+/* A compositor may resize a window for the scale of the output it
+ * crossed onto */
+static void wl_video_window_crossed(wl_video_window_t *state,
+      const output_info_t *was)
+{
+   const output_info_t *on = wl_video_window_on(state);
+   if (state->mapped && was && on && was->scale != on->scale)
+      video_window_unsettled(&state->common, cpu_features_get_time_usec());
+}
+
+static void wl_video_window_surface_enter(void *data,
+      struct wl_surface *surface, struct wl_output *output)
+{
+   unsigned i;
+   wl_video_window_t *state = (wl_video_window_t*)data;
+   output_info_t *was       = wl_video_window_on(state);
+   /* Shown: the compositor may still size it for a while */
+   if (!state->mapped && state->common.native->configured)
+   {
+      state->mapped = true;
+      video_window_unsettled(&state->common, cpu_features_get_time_usec());
+   }
+   for (i = 0; output && i < WL_VIDEO_WINDOW_OUTPUTS; i++)
+      if (state->outputs[i] == output)
+         return;
+   /* An output since removed leaves its place free */
+   for (i = 0; output && i < WL_VIDEO_WINDOW_OUTPUTS; i++)
+   {
+      if (     !state->outputs[i]
+            || !wl_video_window_output(state->ctx,
+               state->outputs[i]))
+      {
+         state->outputs[i] = output;
+         break;
+      }
+   }
+   wl_video_window_crossed(state, was);
+   wl_video_window_rescale(state);
+}
+
+static void wl_video_window_surface_leave(void *data,
+      struct wl_surface *surface, struct wl_output *output)
+{
+   unsigned i;
+   wl_video_window_t *state = (wl_video_window_t*)data;
+   output_info_t *was       = wl_video_window_on(state);
+   for (i = 0; output && i < WL_VIDEO_WINDOW_OUTPUTS; i++)
+      if (state->outputs[i] == output)
+         state->outputs[i] = NULL;
+   wl_video_window_crossed(state, was);
+   wl_video_window_rescale(state);
+}
+
+#ifdef WL_SURFACE_PREFERRED_BUFFER_SCALE_SINCE_VERSION
+static void wl_video_window_preferred_buffer_scale(void *data,
+      struct wl_surface *surface, int32_t factor)
+{
+   wl_video_window_t *state = (wl_video_window_t*)data;
+   if (factor < 1)
+      return;
+   state->preferred_buffer_scale = (unsigned)factor;
+   wl_video_window_rescale(state);
+}
+
+static void wl_video_window_preferred_buffer_transform(void *data,
+      struct wl_surface *surface, uint32_t transform) { }
+#endif
+
+static const struct wl_surface_listener wl_video_window_surface_listener = {
+   wl_video_window_surface_enter,
+   wl_video_window_surface_leave,
+#ifdef WL_SURFACE_PREFERRED_BUFFER_SCALE_SINCE_VERSION
+   wl_video_window_preferred_buffer_scale,
+   wl_video_window_preferred_buffer_transform,
+#endif
+};
+
+static void wl_video_window_preferred_scale(void *data,
+      struct wp_fractional_scale_v1 *fractional_scale, uint32_t scale)
+{
+   wl_video_window_t *state     = (wl_video_window_t*)data;
+   state->fractional_scale_num = scale;
+   wl_video_window_resized(state);
+}
+
+static const struct wp_fractional_scale_v1_listener
+wl_video_window_fractional_listener = {
+   wl_video_window_preferred_scale,
+};
+
+/* The size a configuration gives: the compositor's, the window's own
+ * for an axis of 0, and once the window floats again the one asked for
+ * while it did not */
+static unsigned wl_video_window_size(wl_video_window_t *state,
+      unsigned dims, bool floating)
+{
+   if (floating && state->floating_asked)
+   {
+      state->floating_asked = false;
+      return state->floating_dims;
+   }
+   if (!VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
+      return state->floating_dims;
+   if (floating)
+      state->floating_dims = dims;
+   return dims;
+}
+
+/* A configuration the compositor made current, at the size it gives */
+static void wl_video_window_configure(wl_video_window_t *state,
+      unsigned dims, bool fullscreen, bool suspended, bool floating)
+{
+   video_window_native_t *window = state->common.native;
+   retro_time_t now              = cpu_features_get_time_usec();
+   if (state->common.closed)
+      return;
+   /* Before it is shown, while it is suspended and as it comes back,
+    * the compositor sizes it */
+   if (!state->mapped || suspended || state->suspended)
+      video_window_unsettled(&state->common, now);
+   state->dims       = dims;
+   state->fullscreen = fullscreen;
+   state->floating   = floating;
+   if (state->viewport)
+   {
+      wp_viewport_set_destination(state->viewport,
+            VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
+      wl_surface_commit(state->surface);
+   }
+   wl_video_window_resized(state);
+   /* Suspended (xdg_wm_base v6) is not shown: skipped, not closed */
+   if (!window->configured || suspended != state->suspended)
+   {
+      state->common.pending &= ~(VIDEO_WINDOW_EVENT_BIT(SUSPEND)
+                               | VIDEO_WINDOW_EVENT_BIT(RESUME));
+      state->common.pending |= suspended ? VIDEO_WINDOW_EVENT_BIT(SUSPEND)
+                                         : VIDEO_WINDOW_EVENT_BIT(RESUME);
+   }
+   state->suspended    = suspended;
+   window->configured  = true;
+   window->presentable = !suspended;
+   video_window_moved(&state->common, 0, false, dims,
+         floating && !fullscreen
+         && !state->common.request.settings.fullscreen, now);
+}
+
+static void wl_video_window_toplevel_configure(void *data,
+      struct xdg_toplevel *toplevel, int32_t width, int32_t height,
+      struct wl_array *states)
+{
+   const uint32_t *s;
+   wl_video_window_t *state = (wl_video_window_t*)data;
+   /* Pending until xdg_surface.configure */
+   state->cfg_dims          = VIDEO_SCALE_PACK(width  > 0 ? width  : 0,
+                                               height > 0 ? height : 0);
+   state->cfg_fullscreen    = false;
+   state->cfg_suspended     = false;
+   state->cfg_floating      = true;
+   WL_ARRAY_FOR_EACH(s, states, const uint32_t*)
+   {
+      switch (*s)
+      {
+         case XDG_TOPLEVEL_STATE_FULLSCREEN:
+            state->cfg_fullscreen = true;
+            /* fall-through */
+         case XDG_TOPLEVEL_STATE_MAXIMIZED:
+         case XDG_TOPLEVEL_STATE_TILED_LEFT:
+         case XDG_TOPLEVEL_STATE_TILED_RIGHT:
+         case XDG_TOPLEVEL_STATE_TILED_TOP:
+         case XDG_TOPLEVEL_STATE_TILED_BOTTOM:
+            state->cfg_floating   = false;
+            break;
+         case XDG_TOPLEVEL_STATE_SUSPENDED:
+            state->cfg_suspended  = true;
+            break;
+      }
+   }
+}
+
+/* Unlike the main window's, this close does not quit */
+static void wl_video_window_toplevel_close(void *data,
+      struct xdg_toplevel *toplevel)
+{
+   video_window_mark_closed_by_user(&((wl_video_window_t*)data)->common);
+}
+
+static void wl_video_window_surface_configure(void *data,
+      struct xdg_surface *xdg_surface, uint32_t serial)
+{
+   wl_video_window_t *state = (wl_video_window_t*)data;
+   xdg_surface_ack_configure(xdg_surface, serial);
+   wl_video_window_configure(state,
+         wl_video_window_size(state, state->cfg_dims, state->cfg_floating),
+         state->cfg_fullscreen, state->cfg_suspended, state->cfg_floating);
+}
+
+static const struct xdg_surface_listener wl_video_window_xdg_surface_listener = {
+   wl_video_window_surface_configure,
+};
+
+static const struct xdg_toplevel_listener wl_video_window_toplevel_listener = {
+   wl_video_window_toplevel_configure,
+   wl_video_window_toplevel_close,
+   xdg_toplevel_handle_configure_bounds,
+   xdg_toplevel_handle_wm_capabilities,
+};
+
+#ifdef HAVE_LIBDECOR_H
+/* The window's icon, once libdecor has made its toplevel; see
+ * gfx_ctx_wl_libdecor_identify() */
+static void wl_video_window_libdecor_icon(wl_video_window_t *state)
+{
+   struct xdg_toplevel *xdg_toplevel;
+   gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)state->ctx;
+
+   if (     state->libdecor_icon
+         || !wl->xdg_toplevel_icon_manager
+         || !(xdg_toplevel = wl->libdecor_frame_get_xdg_toplevel(
+               state->libdecor_frame)))
+      return;
+   wl_create_toplevel_icon(wl, xdg_toplevel);
+   state->libdecor_icon = true;
+}
+
+static void wl_video_window_libdecor_configure(struct libdecor_frame *frame,
+      struct libdecor_configuration *configuration, void *data)
+{
+   enum libdecor_window_state window_state;
+   struct libdecor_state *ls;
+   unsigned dims;
+   int width                  = 0;
+   int height                 = 0;
+   bool fullscreen            = false;
+   bool suspended             = false;
+   bool floating              = true;
+   wl_video_window_t *state   = (wl_video_window_t*)data;
+   gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)state->ctx;
+
+   wl_video_window_libdecor_icon(state);
+   if (wl->libdecor_configuration_get_window_state(configuration,
+            &window_state))
+   {
+      fullscreen = (window_state & LIBDECOR_WINDOW_STATE_FULLSCREEN) != 0;
+      /* LIBDECOR_WINDOW_STATE_SUSPENDED, libdecor 0.2 */
+      suspended  = (window_state & (1 << 7)) != 0;
+      floating   = !(window_state & (LIBDECOR_WINDOW_STATE_FULLSCREEN
+               | LIBDECOR_WINDOW_STATE_MAXIMIZED
+               | LIBDECOR_WINDOW_STATE_TILED_LEFT
+               | LIBDECOR_WINDOW_STATE_TILED_RIGHT
+               | LIBDECOR_WINDOW_STATE_TILED_TOP
+               | LIBDECOR_WINDOW_STATE_TILED_BOTTOM));
+   }
+   if (!wl->libdecor_configuration_get_content_size(configuration, frame,
+            &width, &height))
+      width = height = 0;
+   dims = wl_video_window_size(state,
+         VIDEO_SCALE_PACK(width > 0 ? width : 0, height > 0 ? height : 0),
+         floating);
+   /* Committing the configuration is what acknowledges it */
+   ls = wl->libdecor_state_new(VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
+   wl->libdecor_frame_commit(frame, ls, configuration);
+   wl->libdecor_state_free(ls);
+   wl_video_window_configure(state, dims, fullscreen, suspended, floating);
+}
+
+static void wl_video_window_libdecor_close(struct libdecor_frame *frame,
+      void *data)
+{
+   video_window_mark_closed_by_user(&((wl_video_window_t*)data)->common);
+}
+
+static const struct libdecor_frame_interface
+wl_video_window_libdecor_interface = {
+   wl_video_window_libdecor_configure,
+   wl_video_window_libdecor_close,
+   libdecor_frame_handle_commit,
+};
+#endif
+
+/* 'monitor' as the main window's fullscreen counts outputs; missing or
+ * automatic, the one the window is on, else the compositor's choice */
+static struct wl_output *wl_video_window_fullscreen_output(
+      const wl_video_window_t *state, unsigned monitor)
+{
+   output_info_t *oi = wl_output_at(
+         (gfx_ctx_wayland_data_t*)state->ctx, monitor);
+   if (!oi)
+      oi = wl_video_window_on(state);
+   return oi ? oi->output : NULL;
+}
+
+static void wl_video_window_set_fullscreen(wl_video_window_t *state,
+      bool fullscreen, unsigned monitor)
+{
+#ifdef HAVE_LIBDECOR_H
+   gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)state->ctx;
+   if (state->libdecor_frame)
+   {
+      if (fullscreen)
+         wl->libdecor_frame_set_fullscreen(state->libdecor_frame,
+               wl_video_window_fullscreen_output(state, monitor));
+      else
+         wl->libdecor_frame_unset_fullscreen(state->libdecor_frame);
+      return;
+   }
+#endif
+   if (fullscreen)
+      xdg_toplevel_set_fullscreen(state->xdg_toplevel,
+            wl_video_window_fullscreen_output(state, monitor));
+   else
+      xdg_toplevel_unset_fullscreen(state->xdg_toplevel);
+}
+
+/* Saved size, else the main window's */
+static unsigned wl_video_window_dims(const gfx_ctx_wayland_data_t *wl,
+      unsigned dims)
+{
+   if (dims)
+      return dims;
+   if (VIDEO_SCALE_W(wl->dims) && VIDEO_SCALE_H(wl->dims))
+      return wl->dims;
+   return VIDEO_SCALE_PACK(DEFAULT_WINDOWED_WIDTH, DEFAULT_WINDOWED_HEIGHT);
+}
+
+static void wl_video_window_release(wl_video_window_t *state)
+{
+   gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)state->ctx;
+   wl_video_window_ids_t *ids =
+      &wl_video_window_ids[state->common.request.screen];
+   retro_atomic_store_release_size(&ids->surface, 0);
+   retro_atomic_store_release_int(&ids->generation, 0);
+   if (state->deco)
+      zxdg_toplevel_decoration_v1_destroy(state->deco);
+   if (state->xdg_toplevel)
+      xdg_toplevel_destroy(state->xdg_toplevel);
+   if (state->xdg_surface)
+      xdg_surface_destroy(state->xdg_surface);
+#ifdef HAVE_LIBDECOR_H
+   if (state->libdecor_frame)
+      wl->libdecor_frame_unref(state->libdecor_frame);
+#endif
+   if (state->fractional_scale)
+      wp_fractional_scale_v1_destroy(state->fractional_scale);
+   if (state->viewport)
+      wp_viewport_destroy(state->viewport);
+   wl_surface_destroy(state->surface);
+   wl_display_flush(wl->input.dpy);
+   free(state);
+}
+
+bool wl_video_window_create(void *owner,
+      const video_window_request_t *request,
+      video_window_native_t *window)
+{
+   char title[64];
+   unsigned dims;
+   struct wl_region *opaque;
+   wl_video_window_ids_t *ids;
+   wl_video_window_t *state;
+   gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)owner;
+
+   if (     request && request->screen < RETRO_VIDEO_VIEWS_MAX
+         && wl_video_windows[request->screen]
+         && !wl_video_windows[request->screen]->common.owner)
+      wl_video_window_let_go(wl_video_windows[request->screen]);
+   if (     !wl || !request || !window || window->state
+         || !wl->surface || !wl->compositor || !wl->xdg_shell
+         || !request->generation
+         || !request->screen
+         || request->screen >= RETRO_VIDEO_VIEWS_MAX
+         || request->settings.mode != VIDEO_WINDOW_SEPARATE
+         || wl_video_windows[request->screen]
+         || (request->settings.dims
+            && (  !VIDEO_SCALE_W(request->settings.dims)
+               || !VIDEO_SCALE_H(request->settings.dims))))
+      return false;
+#ifdef HAVE_THREADS
+   if (!wl_video_window_queue_made)
+   {
+      if (!retro_spsc_init(&wl_video_window_queue,
+               WL_VIDEO_WINDOW_FOCUS_QUEUE * sizeof(wl_video_window_focus_t)))
+         return false;
+      wl_video_window_queue_made = true;
+   }
+#endif
+   if (!(state = (wl_video_window_t*)calloc(1, sizeof(*state))))
+      return false;
+   if (!(state->surface = wl_compositor_create_surface(wl->compositor)))
+   {
+      free(state);
+      return false;
+   }
+   dims                        = wl_video_window_dims(wl,
+         request->settings.dims);
+   state->common.owner         = wl;
+   state->ctx                  = wl;
+   state->common.native        = window;
+   state->common.request       = *request;
+   state->dims                 = dims;
+   state->floating_dims        = dims;
+   state->floating             = true;
+   state->scale                = 1;
+   state->fractional_scale_num = FRACTIONAL_SCALE_V1_DEN;
+   wl_surface_add_listener(state->surface,
+         &wl_video_window_surface_listener, state);
+   if (wl->viewporter)
+   {
+      state->viewport = wp_viewporter_get_viewport(wl->viewporter,
+            state->surface);
+      wp_viewport_set_destination(state->viewport,
+            VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
+      /* Its scale comes before the first configure */
+      if (wl->fractional_scale_manager)
+      {
+         state->fractional_scale =
+            wp_fractional_scale_manager_v1_get_fractional_scale(
+                  wl->fractional_scale_manager, state->surface);
+         wp_fractional_scale_v1_add_listener(state->fractional_scale,
+               &wl_video_window_fractional_listener, state);
+      }
+   }
+   if ((opaque = wl_compositor_create_region(wl->compositor)))
+   {
+      wl_region_add(opaque, 0, 0, 0x7FFFFFFF, 0x7FFFFFFF);
+      wl_surface_set_opaque_region(state->surface, opaque);
+      wl_region_destroy(opaque);
+   }
+
+   /* The seat's handlers tell the window's focus by its surface */
+#ifdef HAVE_THREADS
+   retro_atomic_store_release_size(&wl_video_window_thread,
+         (size_t)sthread_get_current_thread_id());
+#endif
+   ids = &wl_video_window_ids[request->screen];
+   retro_atomic_store_release_int(&ids->generation, (int)request->generation);
+   retro_atomic_store_release_size(&ids->surface,
+         (size_t)(uintptr_t)state->surface);
+
+   snprintf(title, sizeof(title), "RetroArch - Screen %u",
+         video_window_title_screen(request) + 1);
+#ifdef HAVE_LIBDECOR_H
+   if (wl->libdecor)
+   {
+      if (!(state->libdecor_frame = wl->libdecor_decorate(
+                  wl->libdecor_context, state->surface,
+                  &wl_video_window_libdecor_interface, state)))
+      {
+         wl_video_window_release(state);
+         return false;
+      }
+      wl_video_window_libdecor_icon(state);
+      wl->libdecor_frame_set_app_id(state->libdecor_frame, WAYLAND_APP_ID);
+      wl->libdecor_frame_set_title(state->libdecor_frame, title);
+      if (request->settings.fullscreen)
+         wl_video_window_set_fullscreen(state, true,
+               request->settings.monitor);
+      wl->libdecor_frame_map(state->libdecor_frame);
+   }
+   else
+#endif
+   {
+      state->xdg_surface  = xdg_wm_base_get_xdg_surface(wl->xdg_shell,
+            state->surface);
+      xdg_surface_add_listener(state->xdg_surface,
+            &wl_video_window_xdg_surface_listener, state);
+      state->xdg_toplevel = xdg_surface_get_toplevel(state->xdg_surface);
+      xdg_toplevel_add_listener(state->xdg_toplevel,
+            &wl_video_window_toplevel_listener, state);
+      xdg_toplevel_set_app_id(state->xdg_toplevel, WAYLAND_APP_ID);
+      xdg_toplevel_set_title(state->xdg_toplevel, title);
+      if (wl->xdg_toplevel_icon_manager)
+         wl_create_toplevel_icon(wl, state->xdg_toplevel);
+      if (wl->deco_manager)
+      {
+         state->deco = zxdg_decoration_manager_v1_get_toplevel_decoration(
+               wl->deco_manager, state->xdg_toplevel);
+         zxdg_toplevel_decoration_v1_set_mode(state->deco,
+               ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+      }
+      if (request->settings.fullscreen)
+         wl_video_window_set_fullscreen(state, true,
+               request->settings.monitor);
+   }
+   /* No buffer: the compositor answers with the first configure */
+   wl_surface_commit(state->surface);
+   wl_display_flush(wl->input.dpy);
+
+   wl_video_windows[request->screen] = state;
+   memset(window, 0, sizeof(*window));
+   window->state      = state;
+   window->display    = wl->input.dpy;
+   window->surface    = state->surface;
+   window->kind       = VIDEO_WINDOW_NATIVE_WAYLAND;
+   window->generation = request->generation;
+   wl_video_window_resized(state);
+   state->common.pending     = 0;
+   video_window_placed(&state->common, 0, dims, cpu_features_get_time_usec());
+   return true;
+}
+
+void wl_video_window_update(void *owner, video_window_native_t *window,
+      const video_window_request_t *request)
+{
+   const video_window_settings_t *now;
+   const video_window_settings_t *was;
+   gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)owner;
+   wl_video_window_t *state   = window
+      ? (wl_video_window_t*)window->state : NULL;
+
+   if (     !state || state->common.owner != owner || !request
+         || state->common.closed
+         || request->screen     != state->common.request.screen
+         || request->generation != state->common.request.generation)
+      return;
+   now = &request->settings;
+   was = &state->common.request.settings;
+   if (     (now->dims && (!VIDEO_SCALE_W(now->dims) || !VIDEO_SCALE_H(now->dims)))
+         || (     now->dims       == was->dims
+               && now->monitor    == was->monitor
+               && now->fullscreen == was->fullscreen))
+      return;
+
+   /* A resize not yet out does not overwrite this */
+   state->common.save_dims  = 0;
+   state->common.save_moved = false;
+   if (now->dims != was->dims)
+   {
+      state->floating_dims  = wl_video_window_dims(wl, now->dims);
+      /* The compositor sizes a window that is not floating, so the
+       * size waits for the next floating configure */
+      state->floating_asked = !window->configured || state->fullscreen
+         || !state->floating;
+      if (!state->floating_asked)
+      {
+         state->dims = state->floating_dims;
+#ifdef HAVE_LIBDECOR_H
+         if (state->libdecor_frame)
+         {
+            struct libdecor_state *ls = wl->libdecor_state_new(
+                  VIDEO_SCALE_W(state->dims), VIDEO_SCALE_H(state->dims));
+            wl->libdecor_frame_commit(state->libdecor_frame, ls, NULL);
+            wl->libdecor_state_free(ls);
+         }
+#endif
+         if (state->viewport)
+            wp_viewport_set_destination(state->viewport,
+                  VIDEO_SCALE_W(state->dims), VIDEO_SCALE_H(state->dims));
+         wl_surface_commit(state->surface);
+         wl_video_window_resized(state);
+      }
+   }
+   /* The size it has as a window, whenever that comes */
+   video_window_placed(&state->common, 0, state->floating_dims,
+         cpu_features_get_time_usec());
+   /* Position is the compositor's on Wayland. Another output for a
+    * fullscreen window is a fullscreen request again, after leaving:
+    * compositors keep a fullscreen window where it is. */
+   if (was->fullscreen && (!now->fullscreen || now->monitor != was->monitor))
+      wl_video_window_set_fullscreen(state, false, 0);
+   if (now->fullscreen && (!was->fullscreen || now->monitor != was->monitor))
+      wl_video_window_set_fullscreen(state, true, now->monitor);
+   wl_display_flush(wl->input.dpy);
+   state->common.request = *request;
+}
+
+unsigned wl_video_window_poll(void *owner, video_window_event_t *events,
+      unsigned capacity)
+{
+   wl_video_windows_take_focus();
+   return video_windows_drain(owner, wl_video_window_at, events, capacity);
+}
+
+void wl_video_window_destroy(void *owner, video_window_native_t *window)
+{
+   wl_video_window_t *state = window ? (wl_video_window_t*)window->state : NULL;
+   if (!state || state->common.owner != owner)
+      return;
+   wl_video_windows[state->common.request.screen] = NULL;
+   wl_video_window_release(state);
+   memset(window, 0, sizeof(*window));
+}
+
+static void wl_video_window_let_go(wl_video_window_t *state)
+{
+   wl_video_windows[state->common.request.screen] = NULL;
+   wl_video_window_release(state);
+}
+
+void wl_video_window_keep(void *owner, video_window_native_t *window)
+{
+   wl_video_window_t *state = window ? (wl_video_window_t*)window->state : NULL;
+   if (state && state->common.owner == owner)
+      video_window_hold(&state->common, window);
+}
+
+/* The compositor decides the focus: a window that had it is not given
+ * it back */
+bool wl_video_window_take(void *owner, unsigned screen,
+      video_window_native_t *window, unsigned *display)
+{
+   wl_video_window_t *state = screen < RETRO_VIDEO_VIEWS_MAX
+      ? wl_video_windows[screen] : NULL;
+   if (     !owner || !state || state->common.owner || !window
+         || window->state)
+      return false;
+   if (state->ctx != owner)
+   {
+      wl_video_window_let_go(state);
+      return false;
+   }
+#ifdef HAVE_THREADS
+   /* A threaded driver takes it on its own thread */
+   retro_atomic_store_release_size(&wl_video_window_thread,
+         (size_t)sthread_get_current_thread_id());
+#endif
+   video_window_adopt(&state->common, owner, window);
+   *display = state->common.request.display;
+   return true;
+}
+
+void wl_video_windows_release_kept(void *ctx)
+{
+   unsigned i;
+   for (i = 1; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      if (     wl_video_windows[i] && !wl_video_windows[i]->common.owner
+            && (!ctx || wl_video_windows[i]->ctx == ctx))
+         wl_video_window_let_go(wl_video_windows[i]);
+}
+
+void wl_video_windows_free(void *owner,
+      void (*destroy)(void *owner, video_window_native_t *window))
+{
+   video_windows_sweep(owner, wl_video_window_at, destroy);
+}
+#endif
+
 static void shm_buffer_handle_release(void *data,
    struct wl_buffer *wl_buffer)
 {
    shm_buffer_t *buffer = data;
 
-   wl_buffer_destroy(buffer->wl_buffer);
-   munmap(buffer->data, buffer->data_size);
-   free(buffer);
+   shm_buffer_free(buffer);
 }
-
-#if 0
-static void xdg_surface_handle_configure(void *data,
-      struct xdg_surface *surface, uint32_t serial)
-{
-   xdg_surface_ack_configure(surface, serial);
-}
-#endif
 
 const struct wl_buffer_listener shm_buffer_listener = {
    shm_buffer_handle_release,

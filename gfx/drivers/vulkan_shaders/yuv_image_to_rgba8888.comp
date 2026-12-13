@@ -1,0 +1,62 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define float3 vec3
+#define float4 vec4
+#include "../../drivers_shader/video_hdr.inc.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 1) uniform sampler2D Y;
+layout(set = 0, binding = 2) uniform sampler2D C;
+#ifdef OUTPUT_FP16
+layout(set = 0, binding = 3, rgba16f)
+#else
+layout(set = 0, binding = 3, rgba8)
+#endif
+ writeonly uniform image2D uImage;
+layout(push_constant, std430) uniform Header { uint words[20]; };
+void main()
+{
+   uvec2 p = gl_GlobalInvocationID.xy;
+   if (p.x >= words[0] || p.y >= words[1]) return;
+   ivec2 origin = ivec2(words[2], words[3]);
+#ifdef PLANAR_ATLAS
+   float y = texelFetch(Y, ivec2(p), 0).r;
+   ivec2 uv = ivec2(p >> 1u);
+   float cb = texelFetch(Y, uv + ivec2(0, words[1]), 0).r;
+   float cr = texelFetch(Y, uv + ivec2(0, words[1] + (words[1] + 1u) / 2u), 0).r;
+   vec2 c = vec2(cb, cr) - 128.0 / 255.0;
+#elif defined(PACKED_YUV)
+   float divisor = words[14] == 2u ? (words[15] != 0u ? 1023.0 : 1020.0) : 255.0;
+   float center = words[14] == 2u && words[15] != 0u ? 512.0 / 1023.0 : 128.0 / 255.0;
+   vec3 samples = texelFetch(Y, ivec2(p) + origin, 0).rgb / divisor;
+   float y = samples.r;
+   vec2 c = samples.gb - center;
+#else
+   float scale = words[14] == 2u ? 65535.0 / (words[15] != 0u ? 65472.0 : 65280.0) : 1.0;
+   float center = words[14] == 2u && words[15] != 0u ? 512.0 / 1023.0 : 128.0 / 255.0;
+   float y = texelFetch(Y, ivec2(p) + origin, 0).r * scale;
+   ivec2 position = ivec2(p) + origin;
+   vec2 chroma;
+   if (words[4] == 1u || words[4] == 2u)
+   {
+      vec2 location = vec2(position) * 0.5;
+      if (words[4] == 1u) location.y -= 0.25;
+      ivec2 base = ivec2(floor(location));
+      vec2 weight = fract(location);
+      ivec2 limit = min(textureSize(C, 0) - 1,
+            (origin + ivec2(words[0], words[1]) - 1) >> 1);
+      vec2 a = texelFetch(C, clamp(base, ivec2(0), limit), 0).rg;
+      vec2 b = texelFetch(C, clamp(base + ivec2(1, 0), ivec2(0), limit), 0).rg;
+      vec2 c = texelFetch(C, clamp(base + ivec2(0, 1), ivec2(0), limit), 0).rg;
+      vec2 d = texelFetch(C, clamp(base + ivec2(1), ivec2(0), limit), 0).rg;
+      chroma = mix(mix(a, b, weight.x), mix(c, d, weight.x), weight.y);
+   }
+   else
+      chroma = texelFetch(C, position >> 1, 0).rg;
+   vec2 c = chroma * scale - center;
+#endif
+   vec3 rgb = vec3(uintBitsToFloat(words[8]) * y + uintBitsToFloat(words[9]));
+   rgb += vec3(uintBitsToFloat(words[10]) * c.y,
+         uintBitsToFloat(words[11]) * c.x + uintBitsToFloat(words[12]) * c.y,
+         uintBitsToFloat(words[13]) * c.x);
+   imageStore(uImage, ivec2(p), vec4(video_hdr_convert(rgb, vec4(uintBitsToFloat(words[16]), uintBitsToFloat(words[17]), uintBitsToFloat(words[18]), uintBitsToFloat(words[19]))), 1.0));
+}

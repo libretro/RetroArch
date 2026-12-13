@@ -256,6 +256,25 @@ size_t word_wrap_wideglyph(
       unsigned max_lines);
 
 /**
+ * word_wrap_offset:
+ * @src                : the string that was wrapped.
+ * @at                 : a byte offset into @src.
+ * @wrapped            : @src as word_wrap() or word_wrap_wideglyph()
+ *                       wrapped it; its line ends may since have been
+ *                       made '\0'.
+ * @wrapped_len        : the length the wrap returned.
+ *
+ * A wrap only turns whitespace into line ends and adds line ends
+ * before wide glyphs, so where a byte of @src landed can be read off
+ * the wrapped text, without wrapping a copy of @src up to it.
+ *
+ * Returns: the offset into @wrapped of @src's byte @at, or
+ * @wrapped_len when @at lies past what the wrap holds.
+ **/
+size_t word_wrap_offset(const char *src, size_t at,
+      const char *wrapped, size_t wrapped_len);
+
+/**
  * string_tokenize:
  *
  * Splits string into tokens separated by @delim
@@ -312,6 +331,16 @@ void string_replace_all_chars(char *str, char find, char replace);
  * @return 0 if string is invalid, otherwise > 0
  **/
 unsigned string_to_unsigned(const char *str);
+
+/**
+ * string_percent_decode:
+ *
+ * Decode %XX escapes from @src into @s.  A '%' not followed by two
+ * hex digits is copied as is; '+' is left alone.  @s may equal @src.
+ * Returns the decoded length, or -1 when @s is too small (@s holds
+ * the truncated, terminated prefix).
+ **/
+int string_percent_decode(char *s, size_t len, const char *src);
 
 /**
  * string_hex_to_unsigned:
@@ -433,6 +462,20 @@ void string_copy_only_ascii(char *str_stripped, const char *str);
  **/
 bool string_ext_list_find(const char *delim_str, size_t delim_len,
       const char *ext, size_t ext_len);
+
+/**
+ * string_has_token:
+ * @list  : NUL-terminated list of tokens separated by @delim, such as
+ *          a GL, EGL, GLX or WGL extension string
+ * @delim : the separator, e.g. ' '
+ * @token : the token to look for; must not contain @delim
+ *
+ * Checks whether @token is one whole token of @list, searched in
+ * place. "EGL_KHR_image" will not match "EGL_KHR_image_base".
+ *
+ * Returns: true if found, false otherwise or if either is NULL/empty.
+ **/
+bool string_has_token(const char *list, char delim, const char *token);
 
 /**
  * string_ext_list_append_dedup:

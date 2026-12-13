@@ -33,6 +33,9 @@
 #include <jni.h>
 #include <poll.h>
 #include <sched.h>
+/* struct android_app below is sized by DEFAULT_MAX_PADS; include its
+ * home rather than rely on whoever included this header first. */
+#include "../../input/input_driver.h"
 
 #include <android/looper.h>
 #include <android/configuration.h>
@@ -42,6 +45,13 @@
 
 #include <rthreads/rthreads.h>
 #include <retro_atomic.h>
+#include <retro_spsc.h>
+#include <rthreads/retro_eventcount.h>
+#include <stddef.h>
+
+#include "android_lifecycle.h"
+#include "../../input/drivers/android_input_ring.h"
+#include "../../input/drivers/android_focus.h"
 
 /* struct android_app below embeds retro_atomic_int_t, which is
  * atomic_int under C and std::atomic<int> under C++. If this header were
@@ -62,38 +72,164 @@ char internal_storage_app_path[PATH_MAX_LENGTH];
 
 struct android_app;
 
-struct android_poll_source
+#define ANDROID_DISPLAY_OWN      (1 << 0)
+#define ANDROID_DISPLAY_VALID    (1 << 1)
+#define ANDROID_DISPLAY_ON       (1 << 2)
+#define ANDROID_DISPLAY_PRIVATE  (1 << 3)
+#define ANDROID_DISPLAY_PHYSICAL (1 << 4)
+#define ANDROID_DISPLAY_REFUSED  (1 << 5)
+#define ANDROID_DISPLAY_DEFAULT  (1 << 6)
+#define ANDROID_DISPLAY_EXTERNAL (1 << 7)
+#define ANDROID_DISPLAY_INTERNAL (1 << 8)
+#define ANDROID_DISPLAY_HDR      (1 << 9)
+#define ANDROID_DISPLAY_HDR_KNOWN (1 << 10)
+
+/* Fingers tracked on each display */
+#define MAX_TOUCH 16
+
+/* The joystick axes native input reads: X, Y, Z, RZ, HAT_X, HAT_Y,
+ * LTRIGGER, RTRIGGER, BRAKE, GAS */
+#define ANDROID_JOYSTICK_AXES 10
+
+/* What native input reads of a key or a joystick move from the input
+ * queue */
+typedef struct android_input_fields
 {
-   /* The identifier of this source.  May be LOOPER_ID_MAIN or
-    * LOOPER_ID_INPUT. */
+   int64_t event_time; /* ns, AKeyEvent_getEventTime()'s clock */
+   int32_t type;       /* AINPUT_EVENT_TYPE_KEY or _MOTION */
+   int32_t device_id;
+   int32_t source;
+   int32_t action;
+   int32_t keycode;
+   int32_t flags;
+   int32_t meta_state;
+   float axes[ANDROID_JOYSTICK_AXES]; /* a move's */
+} android_input_fields_t;
+
+/* A finger, a mouse or a pen of a motion event */
+typedef struct android_input_pointer
+{
    int32_t id;
+   float x;
+   float y;
+   /* its contact: the ellipse's axes in pixels, and its orientation in
+    * ten-thousandths of a radian (input/common/overlay_contact.h) */
+   uint16_t major;
+   uint16_t minor;
+   int16_t angle;
+   int16_t pad;
+} android_input_pointer_t;
 
-   /* The android_app this ident is associated with. */
-   struct android_app* app;
+/* An event from the input queue as the input reader wrote it into its
+ * ring (input/drivers/android_input_ring.h), and as long as it needs:
+ * a key ends before @fields.axes, a stick's move before @down_time,
+ * and a touch, a mouse or a pen has @pointer_count pointers, with
+ * what native input reads at the action's pointer. */
+typedef struct android_input_event
+{
+   android_input_rec_t rec;
+   android_input_fields_t fields;
+   int64_t down_time;
+   int32_t button_state;
+   int32_t tool_type;
+   int32_t pointer_count;
+   float pressure;
+   float distance;
+   float vscroll;
+   float relative_x;
+   float relative_y;
+   android_input_pointer_t pointer[MAX_TOUCH];
+} android_input_event_t;
 
-   /* Function to call to perform the standard processing of data from
-    * this source. */
-   void (*process)(struct android_app* app, struct android_poll_source* source);
+#define ANDROID_INPUT_KEY_BYTES \
+   offsetof(android_input_event_t, fields.axes)
+#define ANDROID_INPUT_STICK_BYTES \
+   offsetof(android_input_event_t, down_time)
+#define ANDROID_INPUT_MOTION_BYTES(pointers) \
+   (offsetof(android_input_event_t, pointer) \
+    + (size_t)(pointers) * sizeof(android_input_pointer_t))
+
+/* The input reader's ring, in bytes: some 1500 keys, or near 200 touches
+ * of all ten fingers. Full, the reader leaves the rest in the input
+ * queue until the app thread makes room. */
+#define ANDROID_INPUT_RING_BYTES 65536
+
+/* The input queue is read on a thread of its own
+ * (input/drivers/android_input.c): Android sends a window its next key
+ * only once the last is finished, so the queue is drained, and each
+ * event finished, as it comes, not once a frame */
+struct android_input_reader
+{
+   /* android_input_event_t records of their own sizes, reader thread
+    * to app thread (android_input_ring.h) */
+   retro_spsc_t events;
+   /* What the reader waits on while @events is full: room made, a
+    * queue handed over, or the stop */
+   retro_eventcount_t room;
+   sthread_t *thread;
+   /* The reader's looper, NULL until it runs */
+   retro_atomic_ptr_t looper;
+   /* App thread to reader: the queue to read, and how many times one
+    * was handed over */
+   retro_atomic_ptr_t queue;
+   retro_atomic_int_t queue_seq;
+   /* An input driver has started. Until one has, events are finished
+    * unread: nothing would take them. */
+   retro_atomic_int_t active;
+   retro_atomic_int_t quit;
 };
 
-#define PLAT_ANDROID_PERM_RESOLVED (1 << 0)
-#define PLAT_ANDROID_PERM_GRANTED  (1 << 1)
+/* A touch on the second display, UI thread to the input poll */
+typedef struct android_second_touch
+{
+   int32_t pointer_id;
+   uint32_t pos;       /* surface pixels, VIDEO_POS_PACK */
+   int32_t generation; /* nativeSurfaceChanged()'s, for the surface */
+   int32_t down;
+} android_second_touch_t;
+
+/* A surface the second display handed over; owns one ANativeWindow
+ * reference */
+struct android_second_surface
+{
+   ANativeWindow *window;
+   unsigned dims;       /* VIDEO_SCALE_PACK */
+   float peak_nits;     /* the display's, 0 where it reports none */
+   int generation;
+   int request;         /* the show request it was made for */
+};
+
+struct android_second_display
+{
+   /* android_second_touch_t records, UI thread to app thread */
+   retro_spsc_t touches;
+   /* The newest surface not yet taken, struct android_second_surface *;
+    * the taker owns it. UI thread in, video thread out. */
+   retro_atomic_ptr_t surface;
+   /* UI thread: the last surface generation handed out, and the last
+    * one Java took back */
+   retro_atomic_int_t surface_generation;
+   retro_atomic_int_t surface_gone;
+   /* Video thread: what the renderer shows, for the input poll */
+   retro_atomic_int_t bound_surface;     /* surface generation, 0 none */
+   retro_atomic_int_t bound_window;      /* window id */
+   retro_atomic_int_t bound_generation;  /* window generation */
+   /* Video thread: the last request number sent to Java */
+   retro_atomic_int_t requests;
+   /* Video thread: a hide sent while no window held anything; the
+    * surfaces made for earlier requests are given up, 0 none */
+   retro_atomic_int_t released;
+   /* UI thread in, or the app thread when it could not ask; app thread
+    * out: the number of the last move Java could not start, 0 none */
+   retro_atomic_int_t move_failed;
+};
+
+/* Request number @a was sent before @b; wrap-safe */
+#define ANDROID_SECOND_BEFORE(a, b) \
+   ((int)((unsigned)(a) - (unsigned)(b)) < 0)
 
 struct android_app
 {
-   /* The application can place a pointer to its own state object
-    * here if it likes. */
-   void* userData;
-
-   /* Fill this in with the function to process main app commands (APP_CMD_*) */
-   void (*onAppCmd)(struct android_app* app, int32_t cmd);
-
-   /* Fill this in with the function to process input events.  At this point
-    * the event has already been pre-dispatched, and it will be finished upon
-    * return.  Return 1 if you have handled the event, 0 for any default
-    * dispatching. */
-   int32_t (*onInputEvent)(struct android_app* app, AInputEvent* event);
-
    /* The ANativeActivity object instance that this app is running in. */
    ANativeActivity* activity;
 
@@ -111,82 +247,51 @@ struct android_app
    /* The ALooper associated with the app's thread. */
    ALooper* looper;
 
-   /* When non-NULL, this is the input queue from which the app will
-    * receive user input events. */
-   AInputQueue* inputQueue;
+   /* The window, the activity state the app thread has acknowledged,
+    * and every other answer a lifecycle callback on the UI thread
+    * waits for; see android_lifecycle.h. android_app_window() reads the
+    * window. */
+   android_lifecycle_t lc;
 
-   /* When non-NULL, this is the window surface that the app can draw in. */
-   ANativeWindow* window;
-
-   /* Current state of the app's activity.  May be either APP_CMD_START,
-    * APP_CMD_RESUME, APP_CMD_PAUSE, or APP_CMD_STOP; see below. */
-   int activityState;
-
+   /* App thread only. */
    int reinitRequested;
 
    /* This is non-zero when the application's NativeActivity is being
     * destroyed and waiting for the app thread to complete. */
    int destroyRequested;
 
-   /* Below are "private" implementation of the glue code. */
-   slock_t *mutex;
-   scond_t *cond;
-
+   /* The command pipe: struct android_app_msg records, one per
+    * command, each written whole. */
    int msgread;
    int msgwrite;
 
-   /* Startup storage-permission gate.  Written from the Java UI
-    * thread via permissionsResolved() under 'mutex'; read by the
-    * native thread in frontend_unix_init before any filesystem-
-    * dependent startup work runs. */
-   unsigned permission_state;
-
-   /* Completion counters for the lifecycle commands a Java callback
-    * blocks on: APP_CMD_INIT_WINDOW, APP_CMD_TERM_WINDOW and
-    * APP_CMD_INPUT_CHANGED.  The UI thread takes a ticket from
-    * 'cmd_seq' for every such command it posts and waits for
-    * 'done_seq' to reach it; the app thread advances 'done_seq' once
-    * it has finished acting on one.  Both are written only under
-    * 'mutex', and both are compared wrap-safely rather than for
-    * equality, so neither needs to be atomic or reset.
-    *
-    * A waiter must key on these rather than on the window or input
-    * queue handle it asked for: the framework reuses those addresses,
-    * so a handle comparison can already hold when the command is still
-    * queued and lets the callback return while the app thread is about
-    * to tear the surface down behind it. */
-   unsigned cmd_seq;
-   unsigned done_seq;
-
-   /* Set (under 'mutex') by the app thread as it leaves
-    * android_app_entry(). From then on nothing consumes the command
-    * pipe, so no acknowledgement can ever arrive: waiters treat the
-    * flag as a standing acknowledgement of everything instead of
-    * blocking the UI thread forever. A normal quit never sets it -
-    * frontend_android_shutdown() exits the process inside
-    * rarch_main() - so it marks early-failure returns and the
-    * framework-destroy unwind. */
-   int app_thread_exited;
+   /* The app thread's looper, for permissionsResolved() on the UI
+    * thread to wake. */
+   retro_atomic_ptr_t looper_to_wake;
 
    sthread_t *thread;
 
-   struct android_poll_source cmdPollSource;
-   struct android_poll_source inputPollSource;
+   /* UI thread only: the window last handed to the app thread, which
+    * a change of window has it give up first. */
+   ANativeWindow *posted_window;
 
-   int running;
-   int destroyed;
+   /* UI thread only: the second display's window last handed over and
+    * its size, VIDEO_SCALE_PACK */
+   ANativeWindow *posted_second_window;
+   unsigned posted_second_dims;
 
    /* Set by android_app_free() before it asks the app thread to shut
     * down, so android_app_destroy() knows the activity is already being
     * torn down by the framework and must not call finish() on it. */
    int destroy_from_framework;
-   AInputQueue* pendingInputQueue;
-   ANativeWindow* pendingWindow;
 
    /*  Below are "private" implementation of RA code. */
-   /* Written by the app thread on APP_CMD_GAINED_FOCUS/LOST_FOCUS, read
-    * by the video thread in dispserv_android.c without the mutex. */
+   /* Written by the app thread when the Activity's window gains or
+    * loses the focus (android_focus.h), read by the video thread in
+    * dispserv_android.c. */
    retro_atomic_int_t unfocused;
+   /* App thread only */
+   android_focus_t focus;
    unsigned accelerometer_event_rate;
    unsigned gyroscope_event_rate;
    ASensorManager *sensorManager;
@@ -201,7 +306,6 @@ struct android_app
    bool     gravity_calibrated;
    char current_ime[NAME_MAX_LENGTH];
    bool input_alive;
-   int16_t analog_state[DEFAULT_MAX_PADS][MAX_AXIS];
    int8_t hat_state[DEFAULT_MAX_PADS][2];
    jmethodID getIntent;
    jmethodID onRetroArchExit;
@@ -217,6 +321,7 @@ struct android_app
    jmethodID getPendingIntentScreenshotsLocation;
    jmethodID isAndroidTV;
    jmethodID getRefreshRate;
+   jmethodID getHdrMaxLuminance;
    jmethodID getDisplayModes;
    jmethodID getCurrentDisplayModeId;
    jmethodID setDisplayModeId;
@@ -232,6 +337,7 @@ struct android_app
    jmethodID doHapticFeedback;
 
    jmethodID isPlayStoreBuild;
+   jmethodID isMetaQuestBuild;
    jmethodID getAvailableCores;
    jmethodID getInstalledCores;
    jmethodID downloadCore;
@@ -246,26 +352,37 @@ struct android_app
 
    jmethodID showKeyboard;
    jmethodID hideKeyboard;
+   jmethodID setSecondDisplay;
+   jmethodID renewSecondSurface;
+   jmethodID moveToDisplay;
+   jmethodID setBlankDisplays;
+#ifdef HAVE_VULKAN_CUSTOM_DRIVER
+   jmethodID addSafeStartShortcut;
+#endif
 
    /* Written by the Android UI thread in onContentRectChanged(), read by
     * the video thread in the context drivers, with no lock on either
-    * side. Publication is ordered: the dimensions are stored first, then
-    * @changed with a release store, and the reader acquires @changed
-    * before consuming them.
+    * side. @dims is the size as one VIDEO_SCALE_PACK word, so a reader
+    * never pairs one report's width with another's height. It is stored
+    * before @changed is raised, and the reader takes @changed with an
+    * exchange, so a change raised while it reads is not cleared unseen.
     *
     * The atomic type makes this struct C-only; see the __cplusplus
     * guard at the top of the ANDROID block. */
    struct
    {
-      retro_atomic_int_t width, height;
+      retro_atomic_int_t dims;
       retro_atomic_int_t changed;
    } content_rect;
+   struct android_second_display second_display;
+   struct android_input_reader input_reader;
    uint16_t rumble_last_strength_strong[MAX_USERS];
    uint16_t rumble_last_strength_weak[MAX_USERS];
    uint16_t rumble_last_strength[MAX_USERS];
    int id[MAX_USERS];
 
    bool is_play_store_build;
+   bool is_meta_quest_build;
 
 #ifdef HAVE_SAF
    jmethodID requestOpenDocumentTree;
@@ -377,129 +494,19 @@ enum
     */
    APP_CMD_DESTROY,
 
-   APP_CMD_REINIT_DONE
+   APP_CMD_REINIT_DONE,
+
+   /**
+    * Command from the second display's controller, no ticket: its
+    * surface or the display list changed, so the screens' windows get
+    * another try.
+    */
+   APP_CMD_SECOND_WINDOW_CHANGED
 };
 
-/* Every macro below is wrapped in do/while(0). Without it the trailing
- * JNI_EXCEPTION escapes any unbraced guard at the call site, so
- *
- *    if (env != NULL)
- *       CALL_BOOLEAN_METHOD(env, ...);
- *
- * expanded to a guarded call followed by an *unguarded* exception check
- * that dereferences env regardless - a null dereference on exactly the
- * path the guard existed to protect. */
-#define JNI_EXCEPTION(env) \
-   do { \
-      if ((*env)->ExceptionOccurred(env)) \
-      { \
-         (*env)->ExceptionDescribe(env); \
-         (*env)->ExceptionClear(env); \
-      } \
-   } while (0)
-
-#define FIND_CLASS(env, var, classname) \
-   do { \
-      var = (*env)->FindClass(env, classname); \
-      JNI_EXCEPTION(env); \
-   } while (0)
-
-#define GET_OBJECT_CLASS(env, var, clazz_obj) \
-   do { \
-      var = (*env)->GetObjectClass(env, clazz_obj); \
-      JNI_EXCEPTION(env); \
-   } while (0)
-
-#define GET_FIELD_ID(env, var, clazz, fieldName, fieldDescriptor) \
-   do { \
-      var = (*env)->GetFieldID(env, clazz, fieldName, fieldDescriptor); \
-      JNI_EXCEPTION(env); \
-   } while (0)
-
-#define GET_METHOD_ID(env, var, clazz, methodName, fieldDescriptor) \
-   do { \
-      var = (*env)->GetMethodID(env, clazz, methodName, fieldDescriptor); \
-      JNI_EXCEPTION(env); \
-   } while (0)
-
-#define GET_STATIC_METHOD_ID(env, var, clazz, methodName, fieldDescriptor) \
-   do { \
-      var = (*env)->GetStaticMethodID(env, clazz, methodName, fieldDescriptor); \
-      JNI_EXCEPTION(env); \
-   } while (0)
-
-#define CALL_OBJ_METHOD(env, var, clazz_obj, methodId) \
-   do { \
-      var = (*env)->CallObjectMethod(env, clazz_obj, methodId); \
-      JNI_EXCEPTION(env); \
-   } while (0)
-
-#define CALL_OBJ_STATIC_METHOD(env, var, clazz, methodId) \
-   do { \
-      var = (*env)->CallStaticObjectMethod(env, clazz, methodId); \
-      JNI_EXCEPTION(env); \
-   } while (0)
-
-#define CALL_OBJ_STATIC_METHOD_PARAM(env, var, clazz, methodId, ...) \
-   do { \
-      var = (*env)->CallStaticObjectMethod(env, clazz, methodId, __VA_ARGS__); \
-      JNI_EXCEPTION(env); \
-   } while (0)
-
-#define CALL_OBJ_METHOD_PARAM(env, var, clazz_obj, methodId, ...) \
-   do { \
-      var = (*env)->CallObjectMethod(env, clazz_obj, methodId, __VA_ARGS__); \
-      JNI_EXCEPTION(env); \
-   } while (0)
-
-#define CALL_VOID_METHOD(env, clazz_obj, methodId) \
-   do { \
-      (*env)->CallVoidMethod(env, clazz_obj, methodId); \
-      JNI_EXCEPTION(env); \
-   } while (0)
-
-#define CALL_VOID_METHOD_PARAM(env, clazz_obj, methodId, ...) \
-   do { \
-      (*env)->CallVoidMethod(env, clazz_obj, methodId, __VA_ARGS__); \
-      JNI_EXCEPTION(env); \
-   } while (0)
-
-#define CALL_BOOLEAN_METHOD(env, var, clazz_obj, methodId) \
-   do { \
-      var = (*env)->CallBooleanMethod(env, clazz_obj, methodId); \
-      JNI_EXCEPTION(env); \
-   } while (0)
-
-#define CALL_BOOLEAN_METHOD_PARAM(env, var, clazz_obj, methodId, ...) \
-   do { \
-      var = (*env)->CallBooleanMethod(env, clazz_obj, methodId, __VA_ARGS__); \
-      JNI_EXCEPTION(env); \
-   } while (0)
-
-#define CALL_DOUBLE_METHOD(env, var, clazz_obj, methodId) \
-   do { \
-      var = (*env)->CallDoubleMethod(env, clazz_obj, methodId); \
-      JNI_EXCEPTION(env); \
-   } while (0)
-
-#define CALL_INT_METHOD(env, var, clazz_obj, methodId) \
-   do { \
-      var = (*env)->CallIntMethod(env, clazz_obj, methodId); \
-      JNI_EXCEPTION(env); \
-   } while (0)
-
-#define CALL_INT_METHOD_PARAM(env, var, clazz_obj, methodId, ...) \
-   do { \
-      var = (*env)->CallIntMethod(env, clazz_obj, methodId, __VA_ARGS__); \
-      JNI_EXCEPTION(env); \
-   } while (0)
-
-#define CALL_FLOAT_METHOD(env, var, clazz_obj, methodId) \
-   do { \
-      var = (*env)->CallFloatMethod(env, clazz_obj, methodId); \
-      JNI_EXCEPTION(env); \
-   } while (0)
-
+/* The JNI exception guard and call wrappers live in
+ * libretro-common now, shared by every JNI user in the tree. */
+#include <jni/rjni.h>
 extern JNIEnv *jni_thread_getenv(void);
 
 /* Re-assert a chosen display mode and window frame rate after a new
@@ -508,14 +515,41 @@ extern JNIEnv *jni_thread_getenv(void);
  * silently reverts on the next resume. */
 void android_display_server_reapply_mode(void);
 
-/* Performs the pause-time save of SRAM and config requested by
- * APP_CMD_PAUSE, if one is outstanding. Called from the runloop, which is
- * the nearest point outside the core: the command that requests it is read
- * by the input driver's poll, and a core reaches that poll from inside
- * retro_run(). No-op when nothing is pending. */
+/* Performs the background save of SRAM, core options and config requested
+ * by APP_CMD_PAUSE/APP_CMD_STOP, if one is outstanding, then acknowledges
+ * the command. Called from the runloop, which is the nearest point outside
+ * the core: the command that requests it is read by the input driver's
+ * poll, and a core reaches that poll from inside retro_run(). No-op when
+ * nothing is pending. */
 void android_input_flush_pending_state(void);
 
+/* Dispatches an outstanding keypress haptic. Called from the runloop for
+ * the same reason as the flush above, and only from there: entering Java
+ * is only safe on the OS stack. No-op when nothing is pending. */
+void android_input_flush_pending_haptics(void);
+
+/* App thread: the input reader, started before the first command is
+ * read and stopped at teardown. False if it could not be started. */
+bool android_input_reader_start(struct android_app *android_app);
+void android_input_reader_stop(struct android_app *android_app);
+
+/* One command through the pipe. 'arg' is the window or input queue
+ * that APP_CMD_INIT_WINDOW and APP_CMD_INPUT_CHANGED hand over, NULL
+ * otherwise. Under PIPE_BUF, so a write is never split. */
+struct android_app_msg
+{
+   void *arg;
+   int8_t cmd;
+};
+
 bool android_app_write_cmd(struct android_app *android_app, int8_t cmd);
+bool android_app_write_cmd_arg(struct android_app *android_app,
+      int8_t cmd, void *arg);
+
+/* The window the app thread has, or NULL. A user that needs it to stay
+ * for a while takes it with android_lifecycle_window_acquire(). */
+#define android_app_window(app) \
+   ((ANativeWindow*)android_lifecycle_window(&(app)->lc))
 
 #ifdef HAVE_ANDROID_LIFECYCLE_HOOKS
 /* Runs a named shell script from the app's private data directory, if one
@@ -527,6 +561,34 @@ void android_run_lifecycle_hook(struct android_app *android_app,
 
 extern struct android_app *g_android;
 
+/* Any native thread, never waits: asks Java to show the second display
+ * on display @ordinal of the last published list, or to hide it for 0.
+ * A hide @given_up comes from a caller that holds nothing of the
+ * display's surfaces: those made for earlier requests are dropped as
+ * they arrive. */
+void android_second_display_request(unsigned ordinal, bool given_up);
+
+/* Any native thread, never waits: asks Java to replace the second
+ * display's surface of generation @generation with a new one, which
+ * comes as any other. False where Java could not be asked. */
+bool android_second_surface_renew(int generation);
+
+/* App thread, never waits: asks Java to cover the displays whose ids
+ * are the @count in @ids with black, and no others. */
+void android_blank_displays_request(const int *ids, unsigned count);
+
+/* App thread: asks Java to move RetroArch's Activity onto the display
+ * whose id is @display_id; @move numbers the move. One-way: posts and
+ * returns. */
+void android_activity_move_request(int display_id, unsigned move);
+
+/* App thread: once, the number of the last move Java could not start;
+ * 0 for none. */
+unsigned android_activity_move_failed(void);
+
+/* Releases a surface's window and frees it. Any thread that owns it. */
+void android_second_surface_free(struct android_second_surface *node);
+
 void frontend_android_get_name(char *s, size_t len);
 
 void frontend_android_get_manufacturer_model(char *s, size_t len);
@@ -534,6 +596,15 @@ void frontend_android_get_manufacturer_model(char *s, size_t len);
 void frontend_android_get_version(int32_t *major, int32_t *minor, int32_t *rel);
 
 void frontend_android_get_version_sdk(int32_t *sdk);
+
+/* Resolves @path, symlinks included, into @s; true only when the
+ * result lies in one of the app's own core folders.  Open @s, not
+ * @path: the checked path is then the opened one. */
+bool android_core_path_resolve(const char *path, char *s, size_t len);
+
+/* ApplicationInfo.dataDir's cores folder, which no intent extra moves;
+ * NULL when it couldn't be read */
+const char *android_app_cores_dir(void);
 
 bool is_screen_reader_enabled(void);
 

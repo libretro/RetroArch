@@ -26,18 +26,6 @@
 
 #define MAX_RUNAHEAD_FRAMES 12
 
-typedef void *(*constructor_t)(void);
-typedef void  (*destructor_t )(void*);
-
-typedef struct my_list_t
-{
-   void **data;
-   constructor_t constructor;
-   destructor_t destructor;
-   int capacity;
-   int size;
-} my_list;
-
 typedef struct preemptive_frames_data
 {
    /* Savestate buffer */
@@ -64,13 +52,22 @@ typedef struct preemptive_frames_data
    uint8_t replay_ptr;
    /* Number of latency frames to remove */
    uint8_t frames;
+   bool state_owned[MAX_RUNAHEAD_FRAMES];
 } preempt_t;
 
 RETRO_BEGIN_DECLS
 
+enum retro_execution_phase runahead_get_execution_phase(void);
+bool serialization_register(const struct retro_savestate_lifetime *iface);
+bool serialization_owned_context(void);
+bool serialization_lifetime_active(void);
+void serialization_clear_history(void);
+void serialization_close(void);
+
 typedef bool(*runahead_load_state_function)(const void*, size_t);
 
-void runahead_run(
+/* Whether the primary core advanced. */
+bool runahead_run(
       void *data,
       int runahead_count,
       bool runahead_hide_warnings,
@@ -91,7 +88,8 @@ void runahead_secondary_core_destroy(void *data);
 bool preempt_init(void *data);
 void preempt_deinit(void *data);
 
-void preempt_run(preempt_t *preempt, void *data);
+/* Whether the normal frame ran, excluding replay. */
+bool preempt_run(preempt_t *preempt, void *data);
 
 RETRO_END_DECLS
 

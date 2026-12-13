@@ -35,11 +35,17 @@ SRCS="ui/companion/companion_thumbs.c \
       $LC/formats/h265/rh265.c \
       $LC/formats/vp8/rvp8.c \
       $LC/formats/image/image_hdr_blit.c \
+      $LC/formats/image/image_yuv_blit.c \
+      $LC/formats/image/image_blit_bands.c \
       $LC/memory/mem_stats.c \
       ui/companion/test/companion_thumbs_test.c \
-      $LC/formats/image_texture.c \
+      $LC/formats/image_texture.c $LC/streams/image_texture_file.c \
+      $LC/formats/image_texture_scale.c \
+      $LC/gfx/scaler/scaler.c $LC/gfx/scaler/scaler_filter.c \
+      $LC/gfx/scaler/scaler_int.c $LC/gfx/scaler/pixconv.c \
       $LC/formats/image_transfer.c \
-      $LC/formats/data_transfer.c \
+      $LC/formats/video_player.c \
+      $LC/formats/data_transfer.c $LC/streams/data_transfer_file.c \
       $LC/memmap/memmap.c \
       $LC/formats/tga/rtga.c \
       $LC/formats/png/rpng.c \
@@ -66,7 +72,9 @@ SRCS="ui/companion/companion_thumbs.c \
       $LC/encodings/encoding_utf.c \
       $LC/time/rtime.c \
       $LC/features/features_cpu.c \
-      $LC/rthreads/rthreads.c"
+      $LC/rthreads/rthreads.c \
+      $LC/rthreads/tpool.c \
+      $LC/rthreads/retro_eventcount.c"
 
 # C89 honesty pass on the engine itself (no threads).
 # (_GNU_SOURCE as in the real C89 gate: strict -ansi hides POSIX types
@@ -75,7 +83,7 @@ $CC -std=c89 -ansi -pedantic -Werror=pedantic -Wno-long-long -Wall -Wextra \
    -Wno-unused-parameter -Werror=declaration-after-statement -D_GNU_SOURCE \
    $INC -DRARCH_INTERNAL -DHAVE_RPNG -c ui/companion/companion_thumbs.c -o "$OUT/c89.o"
 
-$CC -std=gnu99 -O1 -g $SAN -Wall -Wextra -Wno-unused-parameter \
+$CC -std=gnu99 -O1 -g1 $SAN -Wall -Wextra -Wno-unused-parameter \
    $INC $DEFS $SRCS -o "$OUT/companion_thumbs_test" -lpthread -lm -lz
 
 # The video-hover test needs an MP4 whose frames are distinct solid

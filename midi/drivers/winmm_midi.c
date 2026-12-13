@@ -287,7 +287,7 @@ static bool winmm_midi_init_output_buffers(HMIDISTRM dev,
       {
          RARCH_ERR("[MIDI] midiOutPrepareHeader failed with error %d.\n", mmr);
 
-         while (--i <= 0)
+         while (i-- > 0)
             midiOutUnprepareHeader((HMIDIOUT)dev, &bufs[i].header, sizeof(MIDIHDR));
 
          return false;
@@ -352,7 +352,7 @@ static bool winmm_midi_write_long_event(winmm_midi_buffer_t *buf,
 
    buf->data[i++] = delta_time;
    buf->data[i++] = 0;
-   buf->data[i++] = MEVT_F_LONG | MEVT_LONGMSG << 24 | data_size;
+   buf->data[i++] = MEVT_F_LONG | MEVT_LONGMSG << 24 | (DWORD)data_size;
 
    memcpy(&buf->data[i], data, data_size);
    buf->header.dwBytesRecorded += sizeof(DWORD) * 3 + data_size;

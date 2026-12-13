@@ -29,7 +29,7 @@ FEATS = [
  ("Playlist context: hidden list",    r"hiddenPlaylistsMenu", r"rebuildHiddenMenu", r"IDM_CW_UNHIDE_FIRST"),
  ("Playlist context: new playlist",   r"newPlaylistAction", r"createPlaylistNamed", r"IDM_CW_NEW_PLAYLIST"),
  ("Playlist context: delete playlist",r"deletePlaylistAction", r"deletePlaylistAtPath", r"IDM_CW_DELETE_PLAYLIST"),
- ("Playlist context: download thumbnails", r"thumbnailPack|DOWNLOAD_THUMBNAILS", r"thumbnail_pack|downloadThumbnails", r"thumbnail_pack|DOWNLOAD_THUMB"),
+ ("Playlist context: download thumbnails", r"downloadAllThumbnails|DOWNLOAD_THUMBNAILS", r"downloadThumbnails", r"DOWNLOAD_THUMB"),
  ("Entry context: set core association", r"SET_CORE_ASSOCIATION|associat", r"associateCore", r"associate|ASSOCIATION"),
  ("Entry context: delete entry",      r"deletePlaylistItem|DELETE_ENTRY|deleteEntry", r"deleteEntry", r"delete_entry|DELETE_ENTRY"),
  ("Drag & drop files onto playlist",  r"onPlaylistFilesDropped", r"acceptDrop", r"WM_DROPFILES"),
@@ -43,6 +43,11 @@ FEATS = [
  ("Search Enter selects+runs",        r"onSearchEnterPressed", r"searchEnter|runSelected", r"cw_search_proc"),
  ("Core Options dialog",              r"CoreOptionsDialog", r"optsTable", r"cw_opts_show"),
  ("Shader params dialog",             r"ShaderParamsDialog", r"shpTable", r"cw_shp_show"),
+ ("Shortcuts dock",                   r"m_shortcutsDock", r"scutButton", r"scut_btn"),
+ ("Shortcuts: reorder by drag",       r"QT_SHORTCUT_MIME", r"shortcutDrag", r"cw_scut_drag"),
+ ("Shortcuts: pinned Settings pages", r"onPinSettingsShortcut", r"shortcutPin", r"cw_scut_pin"),
+ ("Controls window",                  r"onControlsClicked", r"showControls", r"cw_ctl_show"),
+ ("Utility window geometry rows",     r"qt_dialog_persist_geometry", r"windowRowStore", r"cw_window_persist"),
 ]
 print("%-40s %-6s %-6s %s" % ("feature", "qt", "cocoa", "win32"))
 gc, gw = [], []

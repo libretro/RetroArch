@@ -9,23 +9,29 @@
 #include <compat/strl.h>
 #include <formats/image.h>
 #include <queues/task_queue.h>
+#include <rthreads/rthreads.h>
+#include <retro_atomic.h>
 
 #include "../../../gfx/gfx_display.h"
 #include "../../../gfx/video_driver.h"
 #include "../../../file_path_special.h"
 #include "../../../tasks/tasks_internal.h"
 #include "../../../cheevos/cheevos.h"
+#include "../../../gfx/gfx_surface.h"
 
 /* ---- test-visible state ---- */
 int      st_on_main_thread = 1;
+bool st_thread_mode;
+uintptr_t st_owner_thread;
 char     st_badge_dir[256] = "/tmp";
-char     st_existing[8][64];          /* badge files that "exist" */
+char     st_existing[32][64];          /* badge files that "exist" */
 unsigned st_existing_count;
 unsigned st_downloads;                /* rcheevos_badge_request_download calls */
 char     st_last_download[64];
 unsigned st_uploads;                  /* texture handles minted */
-unsigned st_unloads;
+unsigned st_unloads;                  /* surfaces freed with a texture */
 uintptr_t st_last_unloaded;
+unsigned st_surfaces_live;            /* stills made and not yet freed */
 
 /* parked image-load tasks */
 typedef struct
@@ -34,23 +40,27 @@ typedef struct
    retro_task_callback_t cb;
    void *user;
 } parked_t;
-parked_t st_parked[16];
+parked_t st_parked[32];
 unsigned st_parked_count;
 
-/* parked async uploads */
+/* parked uploads: a still given an image while the wrapper is "up" */
 typedef struct
 {
-   void *img;
-   void (*done)(void*, uintptr_t);
-   void *user;
-   void (*release)(void*);
+   gfx_surface_t *s;
+   struct texture_image *img;
 } upload_t;
 upload_t st_uploads_pending[16];
 unsigned st_uploads_pending_count;
-int      st_async_available = 1;
+int      st_async_available = 1;      /* 1: uploads park; 0: they land at once */
+int      st_upload_refused;           /* 1: the still refuses the image */
 
 /* ---- stubs ---- */
-bool task_is_on_main_thread(void) { return st_on_main_thread != 0; }
+bool task_is_on_main_thread(void)
+{
+   return st_thread_mode
+      ? (uintptr_t)sthread_get_current_thread_id() == st_owner_thread
+      : st_on_main_thread != 0;
+}
 
 /* image_texture_free from formats/image_texture.c pulls in every
  * decoder; the test's images are plain calloc pixels. */
@@ -91,12 +101,30 @@ enum texture_filter_type gfx_display_texture_filter(void) { return TEXTURE_FILTE
 enum texture_filter_type gfx_display_texture_filter_latched(void) { return TEXTURE_FILTER_LINEAR; }
 uint32_t video_driver_get_disp_flags(void) { return 0; }
 
+/* The badge loader asks the surface layer what the driver wants
+ * before it queues a decode; there is no driver here, so the answer
+ * is what a software path takes: ARGB words, 8 bits a channel, no
+ * in-place texture update. */
+bool gfx_surface_query_requirements(unsigned width,
+      gfx_surface_requirements_t *req)
+{
+   if (!req)
+      return false;
+   req->rgba       = false;
+   req->formats    = IMAGE_PIXFMT_8888;
+   req->preferred  = IMAGE_PIXFMT_8888;
+   req->can_update = false;
+   req->pitch      = (size_t)width * sizeof(uint32_t);
+   req->align      = 4;
+   return true;
+}
+
 bool task_push_image_load(const char *fullpath, bool supports_rgba,
       unsigned upscale_threshold, unsigned downscale_cap,
       retro_task_callback_t cb, void *userdata)
 {
    (void)supports_rgba; (void)upscale_threshold; (void)downscale_cap;
-   if (st_parked_count >= 16)
+   if (st_parked_count >= 32)
       return false;
    strlcpy(st_parked[st_parked_count].path, fullpath, sizeof(st_parked[0].path));
    st_parked[st_parked_count].cb   = cb;
@@ -105,30 +133,59 @@ bool task_push_image_load(const char *fullpath, bool supports_rgba,
    return true;
 }
 
-bool video_driver_texture_load_async(void *data,
-      enum texture_filter_type filter,
-      void (*done)(void *user, uintptr_t handle), void *user,
-      void (*release)(void *img))
+/* The surface layer, as the badge cache sees it: a still is made
+ * empty, takes one image, and either has its texture at once (direct
+ * video) or after a completion the test drives (threaded video). */
+gfx_surface_t *gfx_surface_new_still(enum texture_filter_type filter)
 {
-   (void)filter;
-   if (!st_async_available)
+   gfx_surface_t *s = (gfx_surface_t*)calloc(1, sizeof(*s));
+   if (s)
+   {
+      s->filter = filter;
+      retro_atomic_fetch_add_int((retro_atomic_int_t*)&st_surfaces_live, 1);
+   }
+   return s;
+}
+
+static void st_image_free(struct texture_image *img)
+{
+   image_texture_free(img);
+   free(img);
+}
+
+bool gfx_surface_submit_image(gfx_surface_t *s, struct texture_image *img)
+{
+   if (!img)
       return false;
-   if (st_uploads_pending_count >= 16)
+   if (!s || !img->width || !img->height || !img->pixels || st_upload_refused)
+   {
+      st_image_free(img);
       return false;
-   st_uploads_pending[st_uploads_pending_count].img     = data;
-   st_uploads_pending[st_uploads_pending_count].done    = done;
-   st_uploads_pending[st_uploads_pending_count].user    = user;
-   st_uploads_pending[st_uploads_pending_count].release = release;
-   st_uploads_pending_count++;
+   }
+   if (st_async_available && st_uploads_pending_count < 16)
+   {
+      st_uploads_pending[st_uploads_pending_count].s   = s;
+      st_uploads_pending[st_uploads_pending_count].img = img;
+      st_uploads_pending_count++;
+      s->inflight = 1;
+      return true;
+   }
+   st_image_free(img);
+   s->handle = 0x1000 + ++st_uploads;
    return true;
 }
 
-bool video_driver_texture_unload(uintptr_t *id)
+void gfx_surface_free(gfx_surface_t *s)
 {
-   st_unloads++;
-   st_last_unloaded = *id;
-   *id = 0;
-   return true;
+   if (!s)
+      return;
+   if (s->handle)
+   {
+      retro_atomic_fetch_add_int((retro_atomic_int_t*)&st_unloads, 1);
+      retro_atomic_store_release_size((retro_atomic_size_t*)&st_last_unloaded, s->handle);
+   }
+   retro_atomic_fetch_add_int((retro_atomic_int_t*)&st_surfaces_live, -1);
+   free(s);
 }
 
 /* ---- steps the test drives ---- */
@@ -149,17 +206,18 @@ void st_finish_decode(unsigned i, bool ok)
    p.cb(NULL, img, p.user, ok ? NULL : "decode failed");
 }
 
-/* Complete parked upload #i: release the image, hand a handle (or 0). */
+/* Complete parked upload #i: the image is consumed, the still has its
+ * texture (or none, failed), and its release callback runs. */
 void st_finish_upload(unsigned i, bool ok)
 {
    upload_t u = st_uploads_pending[i];
-   uintptr_t h = 0;
    memmove(&st_uploads_pending[i], &st_uploads_pending[i + 1],
          (st_uploads_pending_count - i - 1) * sizeof(upload_t));
    st_uploads_pending_count--;
-   if (u.release)
-      u.release(u.img);
+   st_image_free(u.img);
+   u.s->inflight = 0;
    if (ok)
-      h = 0x1000 + ++st_uploads;
-   u.done(u.user, h);
+      u.s->handle = 0x1000 + ++st_uploads;
+   if (u.s->release)
+      u.s->release(u.s->user, u.s, 0);
 }

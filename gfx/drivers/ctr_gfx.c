@@ -22,10 +22,12 @@
 #include <3ds.h>
 
 #include <retro_inline.h>
+#include <retro_atomic.h>
 #include <encodings/utf.h>
 #include <retro_math.h>
 #include <compat/strl.h>
 #include <formats/image.h>
+#include <streams/image_texture_file.h>
 
 #ifdef HAVE_CONFIG_H
 #include "../../config.h"
@@ -36,11 +38,13 @@
 #endif
 #ifdef HAVE_GFX_WIDGETS
 #include "../gfx_widgets.h"
+#include "../gfx_surface.h"
 #endif
 
 #include "../font_driver.h"
+#include "../video_views.h"
 #define DEPRECATED
-#include "../../ctr/gpu_old.h"
+#include "../../os/ctr/gpu_old.h"
 #undef DEPRECATED
 #include "ctr_gu.h"
 
@@ -100,6 +104,16 @@ typedef struct
    s16 u0, v0, u1, v1;
 } ctr_vertex_t;
 
+/* What a core's views are drawn into: the top screen's eyes and the
+ * bottom screen */
+enum
+{
+   CTR_VIEWS_TOP_LEFT = 0,
+   CTR_VIEWS_TOP_RIGHT,
+   CTR_VIEWS_BOTTOM,
+   CTR_VIEWS_TARGETS
+};
+
 #ifdef USE_CTRULIB_2
 extern u8* gfxTopLeftFramebuffers[2];
 extern u8* gfxTopRightFramebuffers[2];
@@ -114,6 +128,8 @@ extern const u8 ctr_sprite_shbin[];
 extern const u32 ctr_sprite_shbin_size;
 
 
+#define CTR_SW_LEND_SLOTS 2
+
 typedef struct ctr_video
 {
    struct
@@ -126,6 +142,8 @@ typedef struct ctr_video
       void* bottom;
    }drawbuffers;
    void* depthbuffer;
+   /* Sampled by a quad drawn with no texture: solid colour */
+   struct ctr_texture* white_texture;
 
    struct
    {
@@ -137,6 +155,8 @@ typedef struct ctr_video
       int texture_width;
       int texture_height;
       ctr_scale_vector_t scale_vector;
+      /* frame_coords[1]'s: the menu on the bottom screen */
+      ctr_scale_vector_t scale_vector_bottom;
    }menu;
 
    uint32_t *display_list;
@@ -155,10 +175,17 @@ typedef struct ctr_video
    video_viewport_t vp;
 
    unsigned rotation;
+   /* VIDEO_WINDOW_UI_BIT()s: the UI layers placement put on the bottom
+    * screen this frame */
+   unsigned bottom_ui;
 
 #ifdef HAVE_OVERLAY
    struct ctr_overlay_data *overlay;
    unsigned overlays;
+   /* Where the overlay's images were placed, on a framebuffer of
+    * overlay_fb_dims */
+   video_views_rect_t overlay_rect;
+   unsigned overlay_fb_dims;
 #endif
 
    aptHookCookie lcd_aptHook;
@@ -173,17 +200,57 @@ typedef struct ctr_video
       size_t size;
    }vertex_cache;
 
+   struct
+   {
+      /* Each target's quads, RETRO_VIDEO_VIEWS_MAX apiece, in linear
+       * memory the GPU reads; made on the first frame with views */
+      ctr_vertex_t *coords;
+      unsigned count[CTR_VIEWS_TARGETS];
+      /* The part of the last frame the texture holds */
+      unsigned frame_dims;
+      /* For get_flags: the last frame with a map was drawn whole */
+      retro_atomic_int_t fallback;
+      bool active;
+      /* The bottom screen shows the screens placement put there */
+      bool bottom;
+      bool direct_seen;
+   } views;
+
    int state_slot;
    u64  idle_timestamp;
    ctr_bottom_menu bottom_menu;
    ctr_bottom_menu prev_bottom_menu;
    struct ctr_bottom_texture_data *bottom_textures;
+   /* The bottom screen's screens, as published this frame: the slot is
+    * the publisher's until its next publish */
+   const video_views_layout_t *bottom_layout;
 
    volatile bool vsync_event_pending;
 #ifdef HAVE_OVERLAY
    bool overlay_enabled;
    bool overlay_full_screen;
+   /* overlay[].texture are the overlay pack's (load_textures) */
+   bool overlay_borrowed;
+   /* The overlay is drawn on the bottom screen, its touches its own */
+   bool overlay_bottom;
 #endif
+   /* Placement's Presentation is the bottom screen: drawn and shown every
+    * frame, the bottom menu put away */
+   bool bottom_live;
+   /* Window 1's layout is published for it */
+   bool bottom_published;
+   /* The bottom screen is on in the display list published */
+   bool displays_bottom;
+   /* Linear buffers lent to the core, in turn: the GPU copies a frame
+    * out of the one it was drawn in after that frame has been pushed,
+    * so the next is drawn in the other. */
+   struct
+   {
+      void    *buffer[CTR_SW_LEND_SLOTS];
+      unsigned dims;
+      unsigned next;
+   } sw_lend;
+
    bool rgb32;
    bool vsync;
    bool smooth;
@@ -198,9 +265,11 @@ typedef struct ctr_video
    bool ppf_event_pending;
    bool init_bottom_menu;
    bool refresh_bottom_menu;
-   bool render_font_bottom;
+   /* The font and display drivers draw on the bottom screen */
+   bool draw_bottom;
    bool render_state_from_png_file;
    bool state_data_exist;
+   bool state_capture_pending;
    bool bottom_check_idle;
    bool bottom_is_idle;
    char state_date[CTR_STATE_DATE_SIZE];
@@ -224,6 +293,8 @@ struct ctr_overlay_data
    ctr_vertex_t* frame_coords;
    ctr_scale_vector_t scale_vector;
    float alpha_mod;
+   /* vertex_geom's rectangle, 0 to 1 across where the overlay goes */
+   float x, y, w, h;
 };
 #endif
 
@@ -241,6 +312,11 @@ typedef struct
    ctr_scale_vector_t scale_vector_bottom;
    const font_renderer_driver_t* font_driver;
    void* font_data;
+   /* Texture memory the atlas outgrew: a frame in flight may still
+    * draw from it, so it goes when the font does - the atlas grows at
+    * most twice */
+   void* retired[2];
+   unsigned retired_count;
 } ctr_font_t;
 
 /* An annoyance...
@@ -249,24 +325,74 @@ typedef struct
  * when reinitialising... */
 static bool ctr_bottom_screen_enabled  = true;
 
+/* Window 1's, the bottom screen's: from ctr_init, 0 while there is none
+ * or the counter ran out. Read by the input driver. */
+static unsigned ctr_bottom_generation;
+
 /*
  * FORWARD DECLARATIONS
  */
 
-/* TODO/FIXME - global referenced outside */
-extern uint64_t lifecycle_state;
-
 #ifdef HAVE_OVERLAY
 static void ctr_render_overlay(ctr_video_t *ctr);
+static void ctr_overlay_place(ctr_video_t *ctr);
 #endif
+static uintptr_t ctr_load_texture(void *video_data, void *data,
+      bool threaded, enum texture_filter_type filter_type);
+static void ctr_unload_texture(void *data, bool threaded,
+      uintptr_t handle);
 static void ctr_set_bottom_screen_enable(bool enabled, bool idle);
+
+/* The menu frame of @dims centred on each screen, scaled down where it
+ * is larger: frame_coords[0] on the top one, [1] on the bottom one */
+static void ctr_menu_coords(ctr_video_t *ctr, unsigned dims)
+{
+   unsigned i;
+   static const unsigned screens[2] = {
+      VIDEO_SCALE_PACK(CTR_TOP_FRAMEBUFFER_WIDTH,
+            CTR_TOP_FRAMEBUFFER_HEIGHT),
+      VIDEO_SCALE_PACK(CTR_BOTTOM_FRAMEBUFFER_WIDTH,
+            CTR_BOTTOM_FRAMEBUFFER_HEIGHT) };
+   unsigned w = VIDEO_SCALE_W(dims);
+   unsigned h = VIDEO_SCALE_H(dims);
+
+   if (!w || !h)
+      return;
+   for (i = 0; i < 2; i++)
+   {
+      ctr_vertex_t *q = &ctr->menu.frame_coords[i];
+      unsigned sw     = VIDEO_SCALE_W(screens[i]);
+      unsigned sh     = VIDEO_SCALE_H(screens[i]);
+      unsigned dw     = w;
+      unsigned dh     = h;
+      if (dw > sw)
+      {
+         dh = dh * sw / dw;
+         dw = sw;
+      }
+      if (dh > sh)
+      {
+         dw = dw * sh / dh;
+         dh = sh;
+      }
+      q->x0 = (s16)((sw - dw) / 2);
+      q->y0 = (s16)((sh - dh) / 2);
+      q->x1 = (s16)(q->x0 + dw);
+      q->y1 = (s16)(q->y0 + dh);
+      q->u0 = 0;
+      q->v0 = 0;
+      q->u1 = (s16)w;
+      q->v1 = (s16)h;
+   }
+   GSPGPU_FlushDataCache(ctr->menu.frame_coords, 2 * sizeof(ctr_vertex_t));
+}
 
 /*
  * DISPLAY DRIVER
  */
 
 static void gfx_display_ctr_draw(gfx_display_ctx_draw_t *draw,
-      void *data, unsigned video_width, unsigned video_height)
+      void *data, unsigned video_dims)
 {
    ctr_scale_vector_t scale_vector;
    int colorR, colorG, colorB, colorA;
@@ -279,7 +405,8 @@ static void gfx_display_ctr_draw(gfx_display_ctx_draw_t *draw,
    if (!ctr || !draw)
       return;
 
-   texture            = (struct ctr_texture*)draw->texture;
+   texture            = draw->texture
+      ? (struct ctr_texture*)draw->texture : ctr->white_texture;
    color              = draw->coords->color;
 
    if (!texture)
@@ -288,7 +415,8 @@ static void gfx_display_ctr_draw(gfx_display_ctx_draw_t *draw,
    vec                = &scale_vector;
    CTR_SET_SCALE_VECTOR(
          vec,
-         CTR_TOP_FRAMEBUFFER_WIDTH,
+         ctr->draw_bottom
+         ? CTR_BOTTOM_FRAMEBUFFER_WIDTH : CTR_TOP_FRAMEBUFFER_WIDTH,
          CTR_TOP_FRAMEBUFFER_HEIGHT,
          texture->width,
          texture->height);
@@ -301,10 +429,10 @@ static void gfx_display_ctr_draw(gfx_display_ctx_draw_t *draw,
 
    v     = ctr->vertex_cache.current++;
 
-   v->x0 = draw->x;
-   v->y0 = 240 - draw->height - draw->y;
-   v->x1 = v->x0 + draw->width;
-   v->y1 = v->y0 + draw->height;
+   v->x0 = VIDEO_POS_X(draw->pos);
+   v->y0 = VIDEO_POS_FLIP_Y(240, draw->pos, draw->dims);
+   v->x1 = v->x0 + VIDEO_SCALE_W(draw->dims);
+   v->y1 = v->y0 + VIDEO_SCALE_H(draw->dims);
    v->u0 = 0;
    v->v0 = 0;
    v->u1 = texture->active_width;
@@ -351,16 +479,22 @@ static void gfx_display_ctr_draw(gfx_display_ctx_draw_t *draw,
          | GPU_TEXTURE_WRAP_T(GPU_CLAMP_TO_EDGE),
          GPU_RGBA8);
 
-   GPU_SetViewport(NULL,
-         VIRT_TO_PHYS(ctr->drawbuffers.top.left),
-         0, 0, CTR_TOP_FRAMEBUFFER_HEIGHT,
-         ctr->video_mode == CTR_VIDEO_MODE_2D_800X240
-         ? CTR_TOP_FRAMEBUFFER_WIDTH * 2
-         : CTR_TOP_FRAMEBUFFER_WIDTH);
+   if (ctr->draw_bottom)
+      GPU_SetViewport(NULL,
+            VIRT_TO_PHYS(ctr->drawbuffers.bottom),
+            0, 0, CTR_BOTTOM_FRAMEBUFFER_HEIGHT,
+            CTR_BOTTOM_FRAMEBUFFER_WIDTH);
+   else
+      GPU_SetViewport(NULL,
+            VIRT_TO_PHYS(ctr->drawbuffers.top.left),
+            0, 0, CTR_TOP_FRAMEBUFFER_HEIGHT,
+            ctr->video_mode == CTR_VIDEO_MODE_2D_800X240
+            ? CTR_TOP_FRAMEBUFFER_WIDTH * 2
+            : CTR_TOP_FRAMEBUFFER_WIDTH);
 
    GPU_DrawArray(GPU_GEOMETRY_PRIM, 0, 1);
 
-   if (ctr->video_mode == CTR_VIDEO_MODE_3D)
+   if (!ctr->draw_bottom && ctr->video_mode == CTR_VIDEO_MODE_3D)
    {
       GPU_SetViewport(NULL,
             VIRT_TO_PHYS(ctr->drawbuffers.top.right),
@@ -376,17 +510,72 @@ static void gfx_display_ctr_draw(gfx_display_ctx_draw_t *draw,
  * FONT DRIVER
  */
 
+/* Swizzles the atlas's rectangle into the font texture, in place in
+ * the linear memory the GPU samples, and flushes it out of the cache */
+static void ctr_font_upload(ctr_font_t *font,
+      const struct font_atlas *atlas, unsigned xy0, unsigned xy1)
+{
+   unsigned i, j;
+   unsigned x0        = VIDEO_SCALE_W(xy0);
+   unsigned y0        = VIDEO_SCALE_H(xy0);
+   unsigned x1        = VIDEO_SCALE_W(xy1);
+   unsigned y1        = VIDEO_SCALE_H(xy1);
+   uint8_t       *tex = (uint8_t*)font->texture.data;
+   const uint8_t *src = atlas->buffer;
+
+   if (x1 > atlas->width)
+      x1 = atlas->width;
+   if (y1 > atlas->height)
+      y1 = atlas->height;
+   if (x1 > font->texture.width)
+      x1 = font->texture.width;
+   if (y1 > font->texture.height)
+      y1 = font->texture.height;
+   for (j = y0; j < y1; j++)
+      for (i = x0; i < x1; i++)
+         tex[ctrgu_swizzle_coords(i, j, font->texture.width)] =
+            src[i + j * atlas->width];
+}
+
+/* Texture memory holding all of @atlas, sized up to powers of two,
+ * with the scale vectors set for it; NULL if none can be had */
+static void *ctr_font_make_texture(ctr_font_t *font,
+      const struct font_atlas *atlas)
+{
+   unsigned width  = next_pow2(atlas->width);
+   unsigned height = next_pow2(atlas->height);
+   void    *data   = linearAlloc(width * height);
+
+   if (!data)
+      return NULL;
+   memset(data, 0, width * height);
+
+   font->texture.width  = width;
+   font->texture.height = height;
+   font->texture.data   = data;
+   ctr_font_upload(font, atlas, 0,
+         VIDEO_SCALE_PACK(atlas->width, atlas->height));
+   GSPGPU_FlushDataCache(font->texture.data,
+         font->texture.width * font->texture.height);
+
+   CTR_SET_SCALE_VECTOR(
+         &font->scale_vector_top,
+         CTR_TOP_FRAMEBUFFER_WIDTH,
+         CTR_TOP_FRAMEBUFFER_HEIGHT,
+         width, height);
+   CTR_SET_SCALE_VECTOR(
+         &font->scale_vector_bottom,
+         CTR_BOTTOM_FRAMEBUFFER_WIDTH,
+         CTR_BOTTOM_FRAMEBUFFER_HEIGHT,
+         width, height);
+   return data;
+}
+
 static void* ctr_font_init(void* data, const char* font_path,
       float font_size, bool is_threaded)
 {
-   unsigned int i, j;
-   ctr_scale_vector_t *vec_top    = NULL;
-   ctr_scale_vector_t *vec_bottom = NULL;
-   const uint8_t*     src         = NULL;
-   uint8_t* tmp                   = NULL;
-   const struct font_atlas* atlas = NULL;
+   struct font_atlas* atlas       = NULL;
    ctr_font_t* font               = (ctr_font_t*)calloc(1, sizeof(*font));
-   ctr_video_t* ctr               = (ctr_video_t*)data;
 
    if (!font)
       return NULL;
@@ -401,48 +590,15 @@ static void* ctr_font_init(void* data, const char* font_path,
    }
 
    atlas                = font->font_driver->get_atlas(font->font_data);
+   /* The atlas may grow, to the 3DS GPU's largest texture */
+   atlas->max_dims = VIDEO_SCALE_PACK(1024, 1024);
 
-   font->texture.width  = next_pow2(atlas->width);
-   font->texture.height = next_pow2(atlas->height);
-#if FONT_TEXTURE_IN_VRAM
-   font->texture.data   = vramAlloc(font->texture.width * font->texture.height);
-   tmp                  = linearAlloc(font->texture.width * font->texture.height);
-#else
-   font->texture.data   = linearAlloc(font->texture.width * font->texture.height);
-   tmp                  = font->texture.data;
-#endif
-
-   src                  = atlas->buffer;
-
-   for (j = 0; (j < atlas->height) && (j < font->texture.height); j++)
-      for (i = 0; (i < atlas->width) && (i < font->texture.width); i++)
-         tmp[ctrgu_swizzle_coords(i, j, font->texture.width)] = src[i + j * atlas->width];
-
-   GSPGPU_FlushDataCache(tmp, font->texture.width * font->texture.height);
-
-#if FONT_TEXTURE_IN_VRAM
-   ctrGuCopyImage(true, tmp, font->texture.width >> 2, font->texture.height, CTRGU_RGBA8, true,
-                  font->texture.data, font->texture.width >> 2, CTRGU_RGBA8,  true);
-
-   linearFree(tmp);
-#endif
-
-   vec_top    = &font->scale_vector_top;
-   vec_bottom = &font->scale_vector_bottom;
-
-   CTR_SET_SCALE_VECTOR(
-         vec_top,
-         CTR_TOP_FRAMEBUFFER_WIDTH,
-         CTR_TOP_FRAMEBUFFER_HEIGHT,
-         font->texture.width,
-         font->texture.height);
-
-   CTR_SET_SCALE_VECTOR(
-         vec_bottom,
-         CTR_BOTTOM_FRAMEBUFFER_WIDTH,
-         CTR_BOTTOM_FRAMEBUFFER_HEIGHT,
-         font->texture.width,
-         font->texture.height);
+   if (!(font->texture.data = ctr_font_make_texture(font, atlas)))
+   {
+      font->font_driver->free(font->font_data);
+      free(font);
+      return NULL;
+   }
 
    return font;
 }
@@ -457,148 +613,32 @@ static void ctr_font_free(void* data, bool is_threaded)
    if (font->font_driver && font->font_data)
       font->font_driver->free(font->font_data);
 
-#ifdef FONT_TEXTURE_IN_VRAM
-   vramFree(font->texture.data);
-#else
    linearFree(font->texture.data);
-#endif
+   {
+      unsigned i;
+      for (i = 0; i < font->retired_count; i++)
+         linearFree(font->retired[i]);
+   }
    free(font);
 }
 
-static int ctr_font_get_message_width(void* data, const char* msg,
+static int ctr_font_get_message_width(void *data, const char *msg,
       size_t msg_len, float scale)
 {
-   size_t i;
-   int delta_x = 0;
-   const struct font_glyph* glyph_q = NULL;
-   ctr_font_t* font                 = (ctr_font_t*)data;
-   const struct font_glyph* (*get_glyph)(void*, uint32_t)
-                                    = font->font_driver->get_glyph;
-   void *font_data                  = font->font_data;
-
+   ctr_font_t *font = (ctr_font_t*)data;
    if (!font)
       return 0;
-
-   glyph_q = get_glyph(font_data, '?');
-
-   for (i = 0; i < msg_len; i++)
-   {
-      const struct font_glyph* glyph;
-      const char* msg_tmp            = &msg[i];
-      unsigned code                  = utf8_walk(&msg_tmp);
-      unsigned skip                  = msg_tmp - &msg[i];
-
-      if (skip > 1)
-         i += skip - 1;
-
-
-      /* Do something smarter here ... */
-      if (!(glyph = get_glyph(font_data, code)))
-         if (!(glyph = glyph_q))
-            continue;
-
-      delta_x += glyph->advance_x;
-   }
-
-   return delta_x * scale;
+   return font_renderer_get_message_width(font->font_driver,
+         font->font_data, msg, msg_len, scale);
 }
 
-static void ctr_font_render_line(
-      ctr_video_t *ctr,
-      ctr_font_t* font,
-      const struct font_glyph* glyph_q,
-      const char* msg,
-      size_t msg_len,
-      float scale,
-      const unsigned int color,
-      float pos_x,
-      float pos_y,
-      unsigned width,
-      unsigned height,
-      unsigned text_align)
+/* Draws the glyph vertices from vertex_cache.current up to @v, one
+ * line's worth, and moves the cache past them. */
+static void ctr_font_draw_line(ctr_video_t *ctr, ctr_font_t *font,
+      ctr_vertex_t *v, const unsigned int color)
 {
-   unsigned int i;
-   const char* msg_end = msg + msg_len;
-   ctr_vertex_t* v     = NULL;
-   int delta_x         = 0;
-   int delta_y         = 0;
-   int x               = roundf(pos_x * width);
-   int y               = roundf((1.0f - pos_y) * height);
-   const struct font_glyph* (*get_glyph)(void*, uint32_t)
-                       = font->font_driver->get_glyph;
-   void *font_data     = font->font_data;
-
-   /* For right/center alignment, compute width with a lightweight pass
-    * that only accumulates advance_x — avoids the redundant glyph lookups
-    * and atlas dirty checks that ctr_font_get_message_width would repeat. */
-   if (text_align == TEXT_ALIGN_RIGHT || text_align == TEXT_ALIGN_CENTER)
-   {
-      int width_accum      = 0;
-      const char *scan     = msg;
-      const char *scan_end = msg_end;
-      while (scan < scan_end)
-      {
-         const struct font_glyph *glyph;
-         uint32_t code       = utf8_walk(&scan);
-         if (!(glyph = get_glyph(font_data, code)))
-            if (!(glyph = glyph_q))
-               continue;
-         width_accum += glyph->advance_x;
-      }
-
-      if (text_align == TEXT_ALIGN_RIGHT)
-         x -= (int)(width_accum * scale);
-      else
-         x -= (int)(width_accum * scale) / 2;
-   }
-
-   if ((ctr->vertex_cache.size - (ctr->vertex_cache.current - ctr->vertex_cache.buffer)) < msg_len)
-      ctr->vertex_cache.current = ctr->vertex_cache.buffer;
-
-   v       = ctr->vertex_cache.current;
-
-   for (i = 0; i < msg_len; i++)
-   {
-      const struct font_glyph* glyph;
-      int off_x, off_y, tex_x, tex_y, width, height;
-      const char* msg_tmp            = &msg[i];
-      unsigned code                  = utf8_walk(&msg_tmp);
-      unsigned skip                  = msg_tmp - &msg[i];
-
-      if (skip > 1)
-         i += skip - 1;
-
-      /* Do something smarter here ... */
-      if (!(glyph = get_glyph(font_data, code)))
-         if (!(glyph = glyph_q))
-            continue;
-
-      off_x    = glyph->draw_offset_x;
-      off_y    = glyph->draw_offset_y;
-      tex_x    = glyph->atlas_offset_x;
-      tex_y    = glyph->atlas_offset_y;
-      width    = glyph->width;
-      height   = glyph->height;
-
-      v->x0    = x + (off_x + delta_x) * scale;
-      v->y0    = y + (off_y + delta_y) * scale;
-      v->u0    = tex_x;
-      v->v0    = tex_y;
-      v->x1    = v->x0 + width * scale;
-      v->y1    = v->y0 + height * scale;
-      v->u1    = v->u0 + width;
-      v->v1    = v->v0 + height;
-
-      v++;
-      delta_x += glyph->advance_x;
-      delta_y += glyph->advance_y;
-   }
-
-   if (v == ctr->vertex_cache.current)
-      return;
-
    GPUCMD_AddWrite(GPUREG_GSH_BOOLUNIFORM, 0);
-   if (!ctr->render_font_bottom)
+   if (!ctr->draw_bottom)
       ctrGuSetVertexShaderFloatUniform(0, (float*)&font->scale_vector_top, 1);
    else
       ctrGuSetVertexShaderFloatUniform(0, (float*)&font->scale_vector_bottom, 1);
@@ -625,7 +665,7 @@ static void ctr_font_render_line(
          GPU_TEXTURE_WRAP_S(GPU_CLAMP_TO_EDGE) | GPU_TEXTURE_WRAP_T(GPU_CLAMP_TO_EDGE),
          GPU_L8);
 
-   if (!ctr->render_font_bottom)
+   if (!ctr->draw_bottom)
    {
       GPU_SetViewport(NULL,
             VIRT_TO_PHYS(ctr->drawbuffers.top.left),
@@ -660,33 +700,67 @@ static void ctr_font_render_line(
 
 static void ctr_font_render_message(
       ctr_video_t *ctr,
-      ctr_font_t* font, const char* msg, float scale,
+      ctr_font_t* font, const char* msg, size_t msg_len, float scale,
       const unsigned int color, float pos_x, float pos_y,
       unsigned width, unsigned height, unsigned text_align)
 {
    float line_height;
    struct font_line_metrics *line_metrics = NULL;
+   ctr_vertex_t* v                        = NULL;
+   int x                                  = 0;
+   int y                                  = 0;
    const struct font_glyph* (*get_glyph)(void*, uint32_t)
                                           = font->font_driver->get_glyph;
    void *font_data                        = font->font_data;
    const struct font_glyph* glyph_q       = get_glyph(font_data, '?');
-   int lines                              = 0;
+   bool aligned                           = (text_align == TEXT_ALIGN_RIGHT
+                                         || text_align == TEXT_ALIGN_CENTER);
+
    font->font_driver->get_line_metrics(font_data, &line_metrics);
    line_height = (float)line_metrics->height * scale / (float)height;
-   for (;;)
-   {
-      const char *end = msg;
-      while (*end && *end != '\n')
-         end++;
 
-      ctr_font_render_line(ctr, font, glyph_q, msg, (size_t)(end - msg),
-            scale, color, pos_x, pos_y - (float)lines * line_height,
-            width, height, text_align);
-      if (!*end)
-         break;
-      msg = end + 1;
-      lines++;
-   }
+#define FONT_LAYOUT_ALIGNED aligned
+#define FONT_LAYOUT_LINE(line, line_width, count, bytes) \
+   do \
+   { \
+      (void)(count); \
+      x = roundf(pos_x * width); \
+      y = roundf((1.0f - (pos_y - (float)(line) * line_height)) * height); \
+      if (text_align == TEXT_ALIGN_RIGHT) \
+         x -= (int)((line_width) * scale); \
+      else if (text_align == TEXT_ALIGN_CENTER) \
+         x -= (int)((line_width) * scale) / 2; \
+      if ((ctr->vertex_cache.size - (ctr->vertex_cache.current \
+                  - ctr->vertex_cache.buffer)) < (bytes)) \
+         ctr->vertex_cache.current = ctr->vertex_cache.buffer; \
+      v = ctr->vertex_cache.current; \
+   } while (0)
+#define FONT_LAYOUT_GLYPH(glyph, pen_x, pen_y) \
+   do \
+   { \
+      int off_x  = (glyph)->draw_offset_x; \
+      int off_y  = (glyph)->draw_offset_y; \
+      int tex_x  = VIDEO_SCALE_W((glyph)->atlas_pos); \
+      int tex_y  = VIDEO_SCALE_H((glyph)->atlas_pos); \
+      int g_w    = VIDEO_SCALE_W((glyph)->dims); \
+      int g_h    = VIDEO_SCALE_H((glyph)->dims); \
+      v->x0      = x + (off_x + (pen_x)) * scale; \
+      v->y0      = y + (off_y + (pen_y)) * scale; \
+      v->u0      = tex_x; \
+      v->v0      = tex_y; \
+      v->x1      = v->x0 + g_w * scale; \
+      v->y1      = v->y0 + g_h * scale; \
+      v->u1      = v->u0 + g_w; \
+      v->v1      = v->v0 + g_h; \
+      v++; \
+   } while (0)
+#define FONT_LAYOUT_LINE_END() \
+   do \
+   { \
+      if (v != ctr->vertex_cache.current) \
+         ctr_font_draw_line(ctr, font, v, color); \
+   } while (0)
+#include "../font_layout.h"
 }
 
 static void ctr_font_render_msg(
@@ -694,62 +768,76 @@ static void ctr_font_render_msg(
       void* data, const char* msg, size_t msg_len,
       const struct font_params *params)
 {
+   font_params_resolved_t rp;
    int drop_x, drop_y;
    unsigned color, r, g, b, alpha;
    enum text_alignment text_align;
    float x, y, scale, drop_mod, drop_alpha;
    ctr_font_t *font           = (ctr_font_t*)data;
    ctr_video_t *ctr           = (ctr_video_t*)userdata;
-   unsigned width             = ctr->render_font_bottom ?
+   unsigned width             = ctr->draw_bottom ?
       CTR_BOTTOM_FRAMEBUFFER_WIDTH : CTR_TOP_FRAMEBUFFER_WIDTH;
-   unsigned height            = ctr->render_font_bottom ?
+   unsigned height            = ctr->draw_bottom ?
       CTR_BOTTOM_FRAMEBUFFER_HEIGHT : CTR_TOP_FRAMEBUFFER_HEIGHT;
 
    if (!font || !msg || !*msg)
       return;
 
-   if (params)
+   /* Asked for before anything is laid out. Glyphs rasterized since
+    * the last message go up into the texture - before, only those
+    * there at init ever reached it - and an atlas that has grown gets
+    * texture memory of its size */
+   if (font->font_driver && font->font_data)
    {
-      x                       = params->x;
-      y                       = params->y;
-      scale                   = params->scale;
-      text_align              = params->text_align;
-      drop_x                  = params->drop_x;
-      drop_y                  = params->drop_y;
-      drop_mod                = params->drop_mod;
-      drop_alpha              = params->drop_alpha;
-
-      r                       = FONT_COLOR_GET_RED(params->color);
-      g                       = FONT_COLOR_GET_GREEN(params->color);
-      b                       = FONT_COLOR_GET_BLUE(params->color);
-      alpha                   = FONT_COLOR_GET_ALPHA(params->color);
-
-      color                   = COLOR_ABGR(r, g, b, alpha);
+      struct font_atlas *atlas = font->font_driver->get_atlas(font->font_data);
+      if (     font->retired_count < 2
+            && (   next_pow2(atlas->width)  != font->texture.width
+                || next_pow2(atlas->height) != font->texture.height))
+      {
+         void *old_data = font->texture.data;
+         if (ctr_font_make_texture(font, atlas))
+         {
+            font->retired[font->retired_count++] = old_data;
+            atlas->dirty = false;
+         }
+      }
+      if (atlas->dirty)
+      {
+         unsigned r, xy0, xy1;
+         for (r = 0; r < font_atlas_dirty_rects(atlas); r++)
+         {
+            font_atlas_dirty_rect(atlas, r, &xy0, &xy1);
+            ctr_font_upload(font, atlas, xy0, xy1);
+         }
+         GSPGPU_FlushDataCache(font->texture.data,
+               font->texture.width * font->texture.height);
+         atlas->dirty = false;
+      }
    }
-   else
+
+   font_driver_resolve_params(params, &rp);
+   x          = rp.x;
+   y          = rp.y;
+   scale      = rp.scale;
+   text_align = rp.text_align;
+   drop_x     = rp.drop_x;
+   drop_y     = rp.drop_y;
+   drop_mod   = rp.drop_mod;
+   drop_alpha = rp.drop_alpha;
+   r          = rp.rgba[0];
+   g          = rp.rgba[1];
+   b          = rp.rgba[2];
+   alpha           = rp.rgba[3];
+   color      = COLOR_ABGR(r, g, b, alpha);
+   /* This driver's own shadow for the on-screen message */
+   if (!params)
    {
-      settings_t *settings    = config_get_ptr();
-      float video_msg_pos_x   = settings->floats.video_msg_pos_x;
-      float video_msg_pos_y   = settings->floats.video_msg_pos_y;
-      float video_msg_color_r = settings->floats.video_msg_color_r;
-      float video_msg_color_g = settings->floats.video_msg_color_g;
-      float video_msg_color_b = settings->floats.video_msg_color_b;
-      x                       = video_msg_pos_x;
-      y                       = video_msg_pos_y;
-      scale                   = 1.0f;
-      text_align              = TEXT_ALIGN_LEFT;
-
-      r                       = (video_msg_color_r * 255);
-      g                       = (video_msg_color_g * 255);
-      b                       = (video_msg_color_b * 255);
-      alpha                   = 255;
-      color                   = COLOR_ABGR(r, g, b, alpha);
-
-      drop_x                  = 1;
-      drop_y                  = -1;
-      drop_mod                = 0.0f;
-      drop_alpha              = 0.75f;
+      drop_x     = 1;
+      drop_y     = -1;
+      drop_mod   = 0.0f;
+      drop_alpha = 0.75f;
    }
+
 
    if (drop_x || drop_y)
    {
@@ -759,13 +847,13 @@ static void ctr_font_render_msg(
       unsigned alpha_dark     = alpha * drop_alpha;
       unsigned color_dark     = COLOR_ABGR(r_dark, g_dark,
             b_dark, alpha_dark);
-      ctr_font_render_message(ctr, font, msg, scale, color_dark,
+      ctr_font_render_message(ctr, font, msg, msg_len, scale, color_dark,
                               x + scale * drop_x / width, y +
                               scale * drop_y / height,
                               width, height, text_align);
    }
 
-   ctr_font_render_message(ctr, font, msg, scale,
+   ctr_font_render_message(ctr, font, msg, msg_len, scale,
                            color, x, y,
                            width, height, text_align);
 }
@@ -851,31 +939,31 @@ static INLINE void ctr_set_screen_coords(ctr_video_t * ctr)
 {
    if (ctr->rotation == 0)
    {
-      ctr->frame_coords->x0 = ctr->vp.x;
-      ctr->frame_coords->y0 = ctr->vp.y;
-      ctr->frame_coords->x1 = ctr->vp.x + ctr->vp.width;
-      ctr->frame_coords->y1 = ctr->vp.y + ctr->vp.height;
+      ctr->frame_coords->x0 = VIDEO_POS_X(ctr->vp.pos);
+      ctr->frame_coords->y0 = VIDEO_POS_Y(ctr->vp.pos);
+      ctr->frame_coords->x1 = VIDEO_POS_X(ctr->vp.pos) + VIDEO_SCALE_W(ctr->vp.dims);
+      ctr->frame_coords->y1 = VIDEO_POS_Y(ctr->vp.pos) + VIDEO_SCALE_H(ctr->vp.dims);
    }
    else if (ctr->rotation == 1) /* 90° */
    {
-      ctr->frame_coords->x1 = ctr->vp.x;
-      ctr->frame_coords->y1 = ctr->vp.y;
-      ctr->frame_coords->x0 = ctr->vp.x + ctr->vp.width;
-      ctr->frame_coords->y0 = ctr->vp.y + ctr->vp.height;
+      ctr->frame_coords->x1 = VIDEO_POS_X(ctr->vp.pos);
+      ctr->frame_coords->y1 = VIDEO_POS_Y(ctr->vp.pos);
+      ctr->frame_coords->x0 = VIDEO_POS_X(ctr->vp.pos) + VIDEO_SCALE_W(ctr->vp.dims);
+      ctr->frame_coords->y0 = VIDEO_POS_Y(ctr->vp.pos) + VIDEO_SCALE_H(ctr->vp.dims);
    }
    else if (ctr->rotation == 2) /* 180° */
    {
-      ctr->frame_coords->x1 = ctr->vp.x;
-      ctr->frame_coords->y1 = ctr->vp.y;
-      ctr->frame_coords->x0 = ctr->vp.x + ctr->vp.width;
-      ctr->frame_coords->y0 = ctr->vp.y + ctr->vp.height;
+      ctr->frame_coords->x1 = VIDEO_POS_X(ctr->vp.pos);
+      ctr->frame_coords->y1 = VIDEO_POS_Y(ctr->vp.pos);
+      ctr->frame_coords->x0 = VIDEO_POS_X(ctr->vp.pos) + VIDEO_SCALE_W(ctr->vp.dims);
+      ctr->frame_coords->y0 = VIDEO_POS_Y(ctr->vp.pos) + VIDEO_SCALE_H(ctr->vp.dims);
    }
    else /* 270° */
    {
-      ctr->frame_coords->x0 = ctr->vp.x;
-      ctr->frame_coords->y0 = ctr->vp.y;
-      ctr->frame_coords->x1 = ctr->vp.x + ctr->vp.width;
-      ctr->frame_coords->y1 = ctr->vp.y + ctr->vp.height;
+      ctr->frame_coords->x0 = VIDEO_POS_X(ctr->vp.pos);
+      ctr->frame_coords->y0 = VIDEO_POS_Y(ctr->vp.pos);
+      ctr->frame_coords->x1 = VIDEO_POS_X(ctr->vp.pos) + VIDEO_SCALE_W(ctr->vp.dims);
+      ctr->frame_coords->y1 = VIDEO_POS_Y(ctr->vp.pos) + VIDEO_SCALE_H(ctr->vp.dims);
    }
 }
 
@@ -887,22 +975,45 @@ static void ctr_free_overlay(ctr_video_t *ctr)
    for (i = 0; i < ctr->overlays; i++)
    {
       linearFree(ctr->overlay[i].frame_coords);
-      linearFree(ctr->overlay[i].texture.data);
+      if (!ctr->overlay_borrowed)
+         linearFree(ctr->overlay[i].texture.data);
    }
 
    free(ctr->overlay);
-   ctr->overlay  = NULL;
-   ctr->overlays = 0;
+   ctr->overlay          = NULL;
+   ctr->overlays         = 0;
+   ctr->overlay_borrowed = false;
 }
 #endif
 
 static void ctr_update_viewport(ctr_video_t* ctr)
 {
-   video_driver_update_viewport(&ctr->vp, false, ctr->keep_aspect, true);
+   video_driver_update_viewport(&ctr->vp, ctr->views.active,
+         ctr->keep_aspect, true);
 
    ctr_set_screen_coords(ctr);
 
    ctr->should_resize = false;
+}
+
+/* The png at @name under @dir, decoded here and uploaded through the
+ * driver's own load. False when there is no such file. */
+static bool ctr_load_png_texture(ctr_video_t *ctr, const char *name,
+      const char *dir, uintptr_t *tex)
+{
+   char path[PATH_MAX_LENGTH];
+   struct texture_image ti;
+
+   if (!name || !*name)
+      return false;
+   fill_pathname_join_special(path, dir, name, sizeof(path));
+   memset(&ti, 0, sizeof(ti));
+   ti.supports_rgba = gfx_surface_wants_rgba();
+   if (!image_texture_load(&ti, path))
+      return false;
+   *tex = ctr_load_texture(ctr, &ti, false, TEXTURE_FILTER_MIPMAP_LINEAR);
+   image_texture_free(&ti);
+   return *tex != 0;
 }
 
 static const char *ctr_texture_path(unsigned id)
@@ -985,7 +1096,6 @@ error:
 static void ctr_state_thumbnail_geom(void *data)
 {
    float scale;
-   unsigned width, height;
    int x_offset, y_offset;
    ctr_scale_vector_t *vec           = NULL;
    ctr_texture_t *texture            = NULL;
@@ -1032,6 +1142,38 @@ static void ctr_state_thumbnail_geom(void *data)
          texture->height);
 }
 
+/* The state thumbnail's capture: the frame's texture, copied by the
+ * transfer engine queued behind the frame's own upload so it holds
+ * this frame. The bottom screen's draw and the next frame's upload are
+ * queued after it, and the next frame's wait on P3D sees it finished. */
+static void ctr_state_thumbnail_copy(ctr_video_t *ctr)
+{
+   unsigned rows;
+   ctr_texture_t *texture = (ctr_texture_t *)
+      ctr->bottom_textures[CTR_TEXTURE_STATE_THUMBNAIL].texture;
+
+   ctr->state_capture_pending = false;
+   if (     !texture
+         || !texture->data
+         || ctr->render_state_from_png_file)
+      return;
+
+   rows = (texture->active_height + 7) & ~7U;
+   if (rows > texture->height)
+      rows = texture->height;
+   if (!rows)
+      return;
+
+   /* No line the CPU holds may land on what the GPU writes */
+   GSPGPU_InvalidateDataCache(texture->data,
+         texture->width * rows * (ctr->rgb32 ? 4 : 2));
+   ctrGuCopyImage(true,
+         ctr->texture_swizzled, texture->width, rows,
+         ctr->rgb32 ? CTRGU_RGBA8 : CTRGU_RGB565, true,
+         texture->data, texture->width,
+         ctr->rgb32 ? CTRGU_RGBA8 : CTRGU_RGB565, true);
+}
+
 static bool ctr_load_bottom_texture(void *data)
 {
    unsigned i;
@@ -1046,13 +1188,14 @@ static bool ctr_load_bottom_texture(void *data)
       else
          dir_assets = settings->paths.directory_bottom_assets;
 
-      if (gfx_display_reset_textures_list(
-         ctr_texture_path(i), dir_assets,
-         &ctr->bottom_textures[i].texture,
-         TEXTURE_FILTER_MIPMAP_LINEAR, NULL, NULL))
+      if (!ctr->bottom_textures[i].frame_coords)
+         ctr->bottom_textures[i].frame_coords =
+            linearAlloc(sizeof(ctr_vertex_t));
+      if (     ctr->bottom_textures[i].frame_coords
+            && ctr_load_png_texture(ctr, ctr_texture_path(i), dir_assets,
+            &ctr->bottom_textures[i].texture))
       {
          struct ctr_bottom_texture_data *o = &ctr->bottom_textures[i];
-         o->frame_coords = linearAlloc(sizeof(ctr_vertex_t));
 
          if (i == CTR_TEXTURE_STATE_THUMBNAIL)
          {
@@ -1093,7 +1236,6 @@ static bool ctr_load_bottom_texture(void *data)
 static void save_state_to_file(void *data)
 {
    char state_path[PATH_MAX_LENGTH];
-   ctr_video_t *ctr = (ctr_video_t*)data;
    runloop_get_current_savestate_path(state_path, sizeof(state_path));
 
    command_event(CMD_EVENT_RAM_STATE_TO_FILE, state_path);
@@ -1119,7 +1261,7 @@ static void ctr_bottom_menu_control(void* data,
       ctr->init_bottom_menu = true;
    }
 
-   BIT64_CLEAR(lifecycle_state, RARCH_MENU_TOGGLE);
+   input_driver_set_platform_menu_button(false);
 
    if (!(flags & RUNLOOP_FLAG_CORE_RUNNING))
    {
@@ -1145,13 +1287,13 @@ static void ctr_bottom_menu_control(void* data,
    if (state_tmp & KEY_TOUCH)
    {
 #ifdef CONSOLE_LOG
-      BIT64_SET(lifecycle_state, RARCH_MENU_TOGGLE);
+      input_driver_set_platform_menu_button(true);
       return;
 #endif
 
       if (!lcd_bottom)
       {
-         BIT64_SET(lifecycle_state, RARCH_MENU_TOGGLE);
+         input_driver_set_platform_menu_button(true);
          return;
       }
 
@@ -1167,7 +1309,7 @@ static void ctr_bottom_menu_control(void* data,
 
       if (ctr->bottom_menu == CTR_BOTTOM_MENU_NOT_AVAILABLE)
       {
-         BIT64_SET(lifecycle_state, RARCH_MENU_TOGGLE);
+         input_driver_set_platform_menu_button(true);
          ctr->refresh_bottom_menu = true;
          return;
       }
@@ -1177,7 +1319,7 @@ static void ctr_bottom_menu_control(void* data,
          case CTR_BOTTOM_MENU_NOT_AVAILABLE:
             return;
          case CTR_BOTTOM_MENU_DEFAULT:
-            BIT64_SET(lifecycle_state, RARCH_MENU_TOGGLE);
+            input_driver_set_platform_menu_button(true);
             break;
          case CTR_BOTTOM_MENU_SELECT:
             if (     (state_tmp_touch.px > 8)
@@ -1185,7 +1327,7 @@ static void ctr_bottom_menu_control(void* data,
                   && (state_tmp_touch.py > 9)
                   && (state_tmp_touch.py < 86))
             {
-               BIT64_SET(lifecycle_state, RARCH_MENU_TOGGLE);
+               input_driver_set_platform_menu_button(true);
             }
             else if ((state_tmp_touch.px > 8)
                   && (state_tmp_touch.px < 164)
@@ -1198,30 +1340,39 @@ static void ctr_bottom_menu_control(void* data,
                ctr_texture_t            *texture =
                   (ctr_texture_t *) o->texture;
 
-               if (texture)
-                  linearFree(texture->data);
-               else
-               {
-                  o->texture      = (uintptr_t)
-                     calloc(1, sizeof(ctr_texture_t));
+               /* The frame's texture is copied by the GPU, in
+                * ctr_frame behind the frame's own transfer; a buffer
+                * of the same size from the last capture is kept */
+               if (!texture)
+                  o->texture = (uintptr_t)(texture = (ctr_texture_t *)
+                     calloc(1, sizeof(ctr_texture_t)));
+               if (!o->frame_coords)
                   o->frame_coords = linearAlloc(sizeof(ctr_vertex_t));
-                  texture         = (ctr_texture_t *)o->texture;
+               if (texture && (   !texture->data
+                     || ctr->render_state_from_png_file
+                     || texture->width  != ctr->texture_width
+                     || texture->height != ctr->texture_height))
+               {
+                  linearFree(texture->data);
+                  texture->data = linearAlloc(
+                        ctr->texture_width * ctr->texture_height *
+                        (ctr->rgb32? 4:2));
                }
 
-               texture->width         = ctr->texture_width;
-               texture->height        = ctr->texture_width;
-               texture->active_width  = ctr->frame_coords->u1;
-               texture->active_height = ctr->frame_coords->v1;
-
-               texture->data          = linearAlloc(
-                     ctr->texture_width * ctr->texture_height *
-                     (ctr->rgb32? 4:2));
-
-               memcpy(texture->data, ctr->texture_swizzled,
-                     ctr->texture_width * ctr->texture_height *
-                     (ctr->rgb32? 4:2));
-
-               ctr_state_thumbnail_geom(ctr);
+               if (texture && texture->data && o->frame_coords)
+               {
+                  texture->width         = ctr->texture_width;
+                  texture->height        = ctr->texture_height;
+                  texture->active_width  = ctr->frame_coords->u1;
+                  texture->active_height = ctr->frame_coords->v1;
+                  ctr_state_thumbnail_geom(ctr);
+                  ctr->state_capture_pending = true;
+               }
+               else if (texture)
+               {
+                  ctr_unload_texture(ctr, false, o->texture);
+                  o->texture = 0;
+               }
 
                ctr->state_data_exist           = true;
                ctr->render_state_from_png_file = false;
@@ -1233,7 +1384,6 @@ static void ctr_bottom_menu_control(void* data,
                if (settings->bools.savestate_thumbnail_enable)
                {
                   char screenshot_full_path[PATH_MAX_LENGTH];
-                  video_driver_state_t *video_st = video_state_get_ptr();
                   fill_pathname_join_special(screenshot_full_path,
                      dir_get_ptr(RARCH_DIR_SAVESTATE),
                      ctr_texture_path(CTR_TEXTURE_STATE_THUMBNAIL),
@@ -1247,7 +1397,7 @@ static void ctr_bottom_menu_control(void* data,
                         true);
                }
 
-               BIT64_SET(lifecycle_state, RARCH_MENU_TOGGLE);
+               input_driver_set_platform_menu_button(true);
             }
             else if (
                      (state_tmp_touch.px > 176)
@@ -1258,7 +1408,7 @@ static void ctr_bottom_menu_control(void* data,
             {
                if (!command_event(CMD_EVENT_LOAD_STATE_FROM_RAM, NULL))
                   command_event(CMD_EVENT_LOAD_STATE, NULL);
-               BIT64_SET(lifecycle_state, RARCH_MENU_TOGGLE);
+               input_driver_set_platform_menu_button(true);
             }
             break;
       }
@@ -1284,20 +1434,20 @@ static void ctr_bottom_menu_control(void* data,
 
       if (texture)
       {
-         linearFree(texture->data);
-         linearFree(o->frame_coords);
+         ctr_unload_texture(ctr, false, o->texture);
          o->texture = 0;
       }
+      ctr->state_capture_pending = false;
 
       if (ctr_update_state_date_from_file(ctr))
       {
-         if (gfx_display_reset_textures_list(
-                  ctr_texture_path(CTR_TEXTURE_STATE_THUMBNAIL),
-                  dir_get_ptr(RARCH_DIR_SAVESTATE),
-                  &o->texture,
-                  TEXTURE_FILTER_MIPMAP_LINEAR, NULL, NULL))
-         {
+         if (!o->frame_coords)
             o->frame_coords = linearAlloc(sizeof(ctr_vertex_t));
+         if (     o->frame_coords
+               && ctr_load_png_texture(ctr,
+                  ctr_texture_path(CTR_TEXTURE_STATE_THUMBNAIL),
+                  dir_get_ptr(RARCH_DIR_SAVESTATE), &o->texture))
+         {
             ctr_state_thumbnail_geom(ctr);
             ctr->render_state_from_png_file = true;
          }
@@ -1325,9 +1475,9 @@ static void font_driver_render_msg_bottom(ctr_video_t *ctr,
 {
    if (!msg)
       return;
-   ctr->render_font_bottom = true;
+   ctr->draw_bottom = true;
    font_driver_render_msg(ctr, msg, strlen(msg), _params, NULL);
-   ctr->render_font_bottom = false;
+   ctr->draw_bottom = false;
 }
 
 static void ctr_render_bottom_screen(void *data)
@@ -1362,7 +1512,7 @@ static void ctr_render_bottom_screen(void *data)
 
             params.color = COLOR_ABGR(255, 255, 255, 255);
             params.scale = 1.6f;
-            params.x     = 0.0f;
+            params.x     = 0.5f;
             params.y     = 0.5f;
 
             font_driver_render_msg_bottom(ctr,
@@ -1383,7 +1533,7 @@ static void ctr_render_bottom_screen(void *data)
       case CTR_BOTTOM_MENU_DEFAULT:
          params.color = COLOR_ABGR(255, 255, 255, 255);
          params.scale = 1.6f;
-         params.x     = 0.0f;
+         params.x     = 0.5f;
          params.y     = 0.5f;
 
          font_driver_render_msg_bottom(ctr,
@@ -1436,7 +1586,7 @@ static void ctr_render_bottom_screen(void *data)
                }
                else
                {
-                  params.x = 0.266f;
+                  params.x = 0.766f;
                   params.y = 0.64f;
                   font_driver_render_msg_bottom(ctr,
                      msg_hash_to_str(
@@ -1446,7 +1596,7 @@ static void ctr_render_bottom_screen(void *data)
             }
             else
             {
-               params.x = 0.266f;
+               params.x = 0.766f;
                params.y = 0.64f;
                font_driver_render_msg_bottom(ctr,
                   msg_hash_to_str(
@@ -1486,7 +1636,7 @@ static void ctr_render_bottom_screen(void *data)
             if (font_enable)
             {
                /* draw resume game */
-               params.x = -0.178f;
+               params.x = 0.322f;
                params.y = 0.78f;
 
                font_driver_render_msg_bottom(ctr,
@@ -1494,7 +1644,7 @@ static void ctr_render_bottom_screen(void *data)
                   &params);
 
                /* draw create restore point */
-               params.x = -0.178f;
+               params.x = 0.322f;
                params.y = 0.33f;
 
                font_driver_render_msg_bottom(ctr,
@@ -1504,7 +1654,7 @@ static void ctr_render_bottom_screen(void *data)
                if (ctr->state_data_exist)
                {
                   /* draw load restore point */
-                  params.x = 0.266f;
+                  params.x = 0.766f;
                   params.y = 0.24f;
 
                   font_driver_render_msg_bottom(ctr,
@@ -1515,7 +1665,7 @@ static void ctr_render_bottom_screen(void *data)
             if (ctr->state_data_exist)
             {
                /* draw date */
-               params.x = 0.266f;
+               params.x = 0.766f;
                params.y = 0.87f;
                font_driver_render_msg_bottom(ctr,
                   ctr->state_date,
@@ -1678,15 +1828,327 @@ task_finder_data_t ctr_tasks_finder_data = {ctr_tasks_finder, NULL};
 #endif
 
 
-static void* ctr_init(const video_info_t* video,
-      input_driver_t** input, void** input_data)
+/*
+ * VIEWS
+ *
+ * The top screen is RetroArch's own display, the bottom one the
+ * Presentation placement can put screens and UI layers on: the top
+ * screen's screens as the frontend laid them out, their left eye into
+ * the left framebuffer and their right eye into the right one while the
+ * 3D slider is up; the bottom screen's laid out in the window layout
+ * slot they are published in. Each view is a quad sampling the frame's
+ * texture.
+ */
+
+/* The screens' places in the display list the driver publishes */
+#define CTR_DISPLAY_TOP    1
+#define CTR_DISPLAY_BOTTOM 2
+
+bool ctr_views_touch(int x, int y, int16_t *res_x, int16_t *res_y)
 {
-   size_t i;
+#ifdef HAVE_VIDEO_WINDOWS
+   uint32_t pos;
+   if (     !ctr_bottom_generation
+         || !video_driver_translate_window_point(VIDEO_WINDOWS_PRESENTATION,
+               ctr_bottom_generation, x, y, true, &pos))
+      return false;
+   *res_x = (int16_t)VIDEO_POS_X(pos);
+   *res_y = (int16_t)VIDEO_POS_Y(pos);
+   return true;
+#else
+   return false;
+#endif
+}
+
+/* @q over @dst, sampling @v, turned as ctr_set_screen_coords turns the
+ * frame */
+static void ctr_views_quad(ctr_vertex_t *q, unsigned rotation,
+      const video_views_rect_t *dst, const struct retro_video_view *v)
+{
+   s16 x0 = (s16)VIDEO_POS_X(dst->pos);
+   s16 y0 = (s16)VIDEO_POS_Y(dst->pos);
+   s16 x1 = (s16)(x0 + (int)VIDEO_SCALE_W(dst->dims));
+   s16 y1 = (s16)(y0 + (int)VIDEO_SCALE_H(dst->dims));
+
+   if (rotation == 1 || rotation == 2)
+   {
+      q->x0 = x1;
+      q->y0 = y1;
+      q->x1 = x0;
+      q->y1 = y0;
+   }
+   else
+   {
+      q->x0 = x0;
+      q->y0 = y0;
+      q->x1 = x1;
+      q->y1 = y1;
+   }
+   q->u0 = (s16)v->x;
+   q->v0 = (s16)v->y;
+   q->u1 = (s16)(v->x + v->width);
+   q->v1 = (s16)(v->y + v->height);
+}
+
+/* @layout's placements of @map's views as quads: their left eye's into
+ * target @left and, unless it is CTR_VIEWS_TARGETS, their right eye's
+ * into @right */
+static void ctr_views_quads(ctr_video_t *ctr, const video_views_map_t *map,
+      const video_views_layout_t *layout, unsigned left, unsigned right)
+{
+   unsigned i, e;
+   unsigned targets[2];
+   static const unsigned eyes[2] = {
+      RETRO_VIDEO_VIEW_EYE_LEFT, RETRO_VIDEO_VIEW_EYE_RIGHT };
+
+   targets[0] = left;
+   targets[1] = right;
+   for (e = 0; e < 2 && targets[e] < CTR_VIEWS_TARGETS; e++)
+   {
+      ctr_vertex_t *q = ctr->views.coords
+         + targets[e] * RETRO_VIDEO_VIEWS_MAX;
+      unsigned *n     = &ctr->views.count[targets[e]];
+      for (i = 0; i < layout->num_placements
+            && *n < RETRO_VIDEO_VIEWS_MAX; i++)
+      {
+         const video_views_placement_t *p = &layout->placements[i];
+         int k;
+         if (p->view >= map->num_views)
+            continue;
+         k = video_views_find(map, map->views[p->view].screen, eyes[e]);
+         if (k >= 0)
+            ctr_views_quad(&q[(*n)++], ctr->rotation, &p->dst,
+                  &map->views[k]);
+      }
+   }
+}
+
+/* Whether this frame draws its views: the map fits the part of the
+ * frame the texture holds, and there is memory for the quads. */
+static bool ctr_views_setup(ctr_video_t *ctr, const video_views_map_t *map)
+{
+   bool views  = map->num_views
+      && video_views_fit_frame(map, ctr->views.frame_dims);
+
+   if (views && !ctr->views.coords)
+   {
+      ctr->views.coords = (ctr_vertex_t*)linearAlloc(CTR_VIEWS_TARGETS
+            * RETRO_VIDEO_VIEWS_MAX * sizeof(ctr_vertex_t));
+      views             = ctr->views.coords != NULL;
+   }
+   if (views != ctr->views.active)
+   {
+      ctr->views.active  = views;
+      /* The viewport is the whole top screen while views draw. */
+      ctr->should_resize = true;
+   }
+   retro_atomic_store_release_int(&ctr->views.fallback,
+         (map->num_views && !views) ? 1 : 0);
+   if (views && !ctr->views.direct_seen)
+   {
+      ctr->views.direct_seen = true;
+      RARCH_LOG("[CTR] Views drawn straight from the frame.\n");
+   }
+   return views;
+}
+
+#ifdef HAVE_VIDEO_WINDOWS
+/* The screens for placement, the top one RetroArch's own, written in the
+ * slot they are published from. The bottom one, unless it shows the
+ * console log, is on while its backlight setting is. */
+static void ctr_publish_displays(ctr_video_t *ctr, bool bottom_on)
+{
+   unsigned count               = 1;
+   video_window_display_t *list = video_driver_lend_window_displays();
+
+   memset(list, 0, 2 * sizeof(*list));
+   list[0].ordinal    = CTR_DISPLAY_TOP;
+   list[0].connection = VIDEO_WINDOW_CONNECTION_BUILT_IN;
+   list[0].own        = true;
+   list[0].valid      = true;
+   list[0].on         = true;
+   list[0].physical   = true;
+   list[0].is_default = true;
+   list[0].type       = VIDEO_WINDOW_TYPE_INTERNAL;
+   list[0].dims       = VIDEO_SCALE_PACK(CTR_TOP_FRAMEBUFFER_WIDTH,
+         CTR_TOP_FRAMEBUFFER_HEIGHT);
+   strlcpy(list[0].name, "Top Screen", sizeof(list[0].name));
+#ifndef CONSOLE_LOG
+   list[1]            = list[0];
+   list[1].ordinal    = CTR_DISPLAY_BOTTOM;
+   list[1].own        = false;
+   list[1].on         = bottom_on;
+   list[1].is_default = false;
+   list[1].dims       = VIDEO_SCALE_PACK(CTR_BOTTOM_FRAMEBUFFER_WIDTH,
+         CTR_BOTTOM_FRAMEBUFFER_HEIGHT);
+   strlcpy(list[1].name, "Bottom Screen", sizeof(list[1].name));
+   count              = 2;
+#endif
+   ctr->displays_bottom = bottom_on;
+   video_driver_publish_lent_window_displays(count, false);
+}
+#endif
+
+/* The bottom screen this frame, as the route has it: whether it is the
+ * Presentation, and its screens (views.bottom, with @views) and UI
+ * layers. Wakes it when it takes it; the bottom menu is drawn again when
+ * it gives it back. */
+static void ctr_bottom_setup(ctr_video_t *ctr,
+      const video_frame_info_t *video_info, bool views)
+{
+   bool live   = false;
+   unsigned ui = 0;
+#ifdef HAVE_VIDEO_WINDOWS
+   const video_windows_frame_t *f = video_info->windows;
+   if (f && f->display == CTR_DISPLAY_BOTTOM)
+   {
+      unsigned l;
+      live = true;
+      /* Always ready: drawn and shown this frame, whatever waits */
+      for (l = 0; l < VIDEO_WINDOW_UI_LAYERS; l++)
+         if (f->ui[l].window == VIDEO_WINDOWS_PRESENTATION)
+            ui |= VIDEO_WINDOW_UI_BIT(l);
+      views = views && f->window_screens[VIDEO_WINDOWS_PRESENTATION];
+   }
+   else
+#endif
+      views = false;
+   ctr->views.bottom = views;
+   ctr->bottom_ui    = ui;
+#ifdef HAVE_OVERLAY
+   ctr->overlay_bottom = (ui & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY))
+      && ctr->overlay_enabled && ctr->overlays;
+#endif
+   if (live != ctr->bottom_live)
+   {
+      ctr->bottom_live = live;
+      if (live && ctr->bottom_is_idle)
+      {
+         ctr->bottom_is_idle = false;
+         ctr_set_bottom_screen_enable(true, true);
+      }
+      ctr->bottom_check_idle   = false;
+      ctr->refresh_bottom_menu = true;
+   }
+}
+
+#ifdef HAVE_VIDEO_WINDOWS
+/* Window 1's layout, laid out in the slot it is published in: the bottom
+ * screen's screens, or none under its UI alone, so the frontend sees the
+ * Presentation shown and the bottom screen's touches map through it.
+ * Withdrawn once the route gives the bottom screen back. */
+static void ctr_bottom_publish(ctr_video_t *ctr,
+      const video_windows_frame_t *f)
+{
+   video_views_layout_t *layout;
+   unsigned dims = VIDEO_SCALE_PACK(CTR_BOTTOM_FRAMEBUFFER_WIDTH,
+         CTR_BOTTOM_FRAMEBUFFER_HEIGHT);
+
+   if (!ctr->bottom_live || !ctr_bottom_generation)
+   {
+      ctr->bottom_layout = NULL;
+      if (ctr->bottom_published)
+      {
+         ctr->bottom_published = false;
+         video_driver_publish_window_layout(VIDEO_WINDOWS_PRESENTATION,
+               0, 0, NULL, NULL, 0, 0);
+      }
+      return;
+   }
+   layout = video_driver_lend_window_layout(VIDEO_WINDOWS_PRESENTATION);
+   if (ctr->views.bottom)
+      video_driver_window_layout_screens(f,
+            f->window_screens[VIDEO_WINDOWS_PRESENTATION], dims, layout);
+   else
+   {
+      /* Its touches map off-screen */
+      layout->num_placements = 0;
+      layout->num_areas      = 0;
+      layout->offscreen      = false;
+      layout->canvas_dims    = dims;
+      layout->ui_dims        = dims;
+   }
+   video_driver_publish_window_layout(VIDEO_WINDOWS_PRESENTATION,
+         ctr_bottom_generation, f->display, layout, &f->core,
+         f->core_dims, dims);
+   ctr->bottom_published = true;
+   ctr->bottom_layout    = layout;
+}
+#endif
+
+/* Draws the frame's views from the bound frame texture, with the frame's
+ * shader state set: the bottom screen's, then the top screen's eyes,
+ * leaving the top screen's scale and viewport as the frame's draw
+ * does. */
+static void ctr_views_draw(ctr_video_t *ctr,
+      const video_frame_info_t *video_info)
+{
+   unsigned i, t;
+   const video_views_map_t *map = &video_info->views;
+   bool stereo                  = ctr->video_mode == CTR_VIDEO_MODE_3D;
+
+   for (t = 0; t < CTR_VIEWS_TARGETS; t++)
+      ctr->views.count[t] = 0;
+   /* The frontend laid the top screen's out: without the screens placed
+    * elsewhere, flat as this driver's own eyes ask */
+   ctr_views_quads(ctr, map, &video_info->views_layout, CTR_VIEWS_TOP_LEFT,
+         stereo ? CTR_VIEWS_TOP_RIGHT : CTR_VIEWS_TARGETS);
+   if (ctr->views.bottom && ctr->bottom_layout)
+      ctr_views_quads(ctr, map, ctr->bottom_layout, CTR_VIEWS_BOTTOM,
+            CTR_VIEWS_TARGETS);
+   GSPGPU_FlushDataCache(ctr->views.coords, CTR_VIEWS_TARGETS
+         * RETRO_VIDEO_VIEWS_MAX * sizeof(ctr_vertex_t));
+
+   for (t = CTR_VIEWS_TARGETS; t-- > 0; )
+   {
+      ctr_vertex_t *q = ctr->views.coords + t * RETRO_VIDEO_VIEWS_MAX;
+      if (!ctr->views.count[t])
+         continue;
+      if (t == CTR_VIEWS_BOTTOM)
+      {
+         ctr_scale_vector_t vec;
+         CTR_SET_SCALE_VECTOR(&vec,
+               CTR_BOTTOM_FRAMEBUFFER_WIDTH,
+               CTR_BOTTOM_FRAMEBUFFER_HEIGHT,
+               ctr->texture_width,
+               ctr->texture_height);
+         ctrGuSetVertexShaderFloatUniform(0, (float*)&vec, 1);
+         GPU_SetViewport(NULL,
+               VIRT_TO_PHYS(ctr->drawbuffers.bottom),
+               0, 0, CTR_BOTTOM_FRAMEBUFFER_HEIGHT,
+               CTR_BOTTOM_FRAMEBUFFER_WIDTH);
+      }
+      else
+      {
+         ctrGuSetVertexShaderFloatUniform(0,
+               (float*)&ctr->scale_vector, 1);
+         if (t == CTR_VIEWS_TOP_RIGHT)
+            GPU_SetViewport(NULL,
+                  VIRT_TO_PHYS(ctr->drawbuffers.top.right),
+                  0, 0, CTR_TOP_FRAMEBUFFER_HEIGHT,
+                  CTR_TOP_FRAMEBUFFER_WIDTH);
+         else
+            GPU_SetViewport(NULL,
+                  VIRT_TO_PHYS(ctr->drawbuffers.top.left),
+                  0, 0, CTR_TOP_FRAMEBUFFER_HEIGHT,
+                  ctr->video_mode == CTR_VIDEO_MODE_2D_800X240
+                  ? CTR_TOP_FRAMEBUFFER_WIDTH * 2
+                  : CTR_TOP_FRAMEBUFFER_WIDTH);
+      }
+      for (i = 0; i < ctr->views.count[t]; i++)
+      {
+         ctrGuSetAttributeBuffersAddress(VIRT_TO_PHYS(&q[i]));
+         GPU_DrawArray(GPU_GEOMETRY_PRIM, 0, 1);
+      }
+   }
+}
+
+static void* ctr_init(const video_info_t* video)
+{
    float refresh_rate;
    ctr_scale_vector_t *vec         = NULL;
    ctr_scale_vector_t *menu_vec    = NULL;
    u8 device_model                 = 0xFF;
-   void* ctrinput                  = NULL;
    settings_t *settings            = config_get_ptr();
    bool lcd_bottom                 = settings->bools.video_3ds_lcd_bottom;
    bool speedup_enable             = settings->bools.new3ds_speedup_enable;
@@ -1697,13 +2159,12 @@ static void* ctr_init(const video_info_t* video,
 
    memset(ctr, 0, sizeof(ctr_video_t));
 
-   ctr->vp.x                       = 0;
-   ctr->vp.y                       = 0;
-   ctr->vp.width                   = CTR_TOP_FRAMEBUFFER_WIDTH;
-   ctr->vp.height                  = CTR_TOP_FRAMEBUFFER_HEIGHT;
-   ctr->vp.full_width              = CTR_TOP_FRAMEBUFFER_WIDTH;
-   ctr->vp.full_height             = CTR_TOP_FRAMEBUFFER_HEIGHT;
-   video_driver_set_output_size(ctr->vp.width, ctr->vp.height);
+   ctr->vp.pos                     = VIDEO_POS_PACK(0, 0);
+   ctr->vp.dims                    = VIDEO_SCALE_PACK(CTR_TOP_FRAMEBUFFER_WIDTH,
+         CTR_TOP_FRAMEBUFFER_HEIGHT);
+   ctr->vp.full_dims               = VIDEO_SCALE_PACK(CTR_TOP_FRAMEBUFFER_WIDTH,
+         CTR_TOP_FRAMEBUFFER_HEIGHT);
+   video_driver_set_output_dims(ctr->vp.dims);
 
    ctr->drawbuffers.top.left       = vramAlloc(CTR_TOP_FRAMEBUFFER_WIDTH * CTR_TOP_FRAMEBUFFER_HEIGHT * 2 * sizeof(uint32_t));
    ctr->drawbuffers.top.right      = (void*)((uint32_t*)ctr->drawbuffers.top.left + CTR_TOP_FRAMEBUFFER_WIDTH * CTR_TOP_FRAMEBUFFER_HEIGHT);
@@ -1723,7 +2184,7 @@ static void* ctr_init(const video_info_t* video,
 
    ctr->init_bottom_menu           = false;
    ctr->state_data_exist           = false;
-   ctr->render_font_bottom         = false;
+   ctr->draw_bottom         = false;
    ctr->refresh_bottom_menu        = true;
    ctr->render_state_from_png_file = false;
    ctr->bottom_menu                = CTR_BOTTOM_MENU_NOT_AVAILABLE;
@@ -1761,17 +2222,22 @@ static void* ctr_init(const video_info_t* video,
    ctr->menu.texture_swizzled      =
          linearMemAlign(ctr->menu.texture_width * ctr->menu.texture_height * sizeof(uint16_t), 128);
 
-   ctr->menu.frame_coords          = linearAlloc(sizeof(ctr_vertex_t));
+   /* [0] on the top screen, [1] on the bottom one */
+   ctr->menu.frame_coords          = linearAlloc(2 * sizeof(ctr_vertex_t));
 
-   ctr->menu.frame_coords->x0      = 40;
-   ctr->menu.frame_coords->y0      = 0;
-   ctr->menu.frame_coords->x1      = CTR_TOP_FRAMEBUFFER_WIDTH - 40;
-   ctr->menu.frame_coords->y1      = CTR_TOP_FRAMEBUFFER_HEIGHT;
-   ctr->menu.frame_coords->u0      = 0;
-   ctr->menu.frame_coords->v0      = 0;
-   ctr->menu.frame_coords->u1      = CTR_TOP_FRAMEBUFFER_WIDTH - 80;
-   ctr->menu.frame_coords->v1      = CTR_TOP_FRAMEBUFFER_HEIGHT;
-   GSPGPU_FlushDataCache(ctr->menu.frame_coords, sizeof(ctr_vertex_t));
+   {
+      static const uint32_t white = 0xffffffffu;
+      struct texture_image image;
+      memset(&image, 0, sizeof(image));
+      image.pixels       = (uint32_t*)&white;
+      image.width        = 1;
+      image.height       = 1;
+      ctr->white_texture = (struct ctr_texture*)ctr_load_texture(ctr,
+            &image, false, TEXTURE_FILTER_NEAREST);
+   }
+
+   ctr_menu_coords(ctr, VIDEO_SCALE_PACK(CTR_BOTTOM_FRAMEBUFFER_WIDTH,
+            CTR_BOTTOM_FRAMEBUFFER_HEIGHT));
    vec                             = &ctr->scale_vector;
    menu_vec                        = &ctr->menu.scale_vector;
 
@@ -1783,6 +2249,11 @@ static void* ctr_init(const video_info_t* video,
    CTR_SET_SCALE_VECTOR(menu_vec,
                         CTR_TOP_FRAMEBUFFER_WIDTH,
                         CTR_TOP_FRAMEBUFFER_HEIGHT,
+                        ctr->menu.texture_width,
+                        ctr->menu.texture_height);
+   CTR_SET_SCALE_VECTOR(&ctr->menu.scale_vector_bottom,
+                        CTR_BOTTOM_FRAMEBUFFER_WIDTH,
+                        CTR_BOTTOM_FRAMEBUFFER_HEIGHT,
                         ctr->menu.texture_width,
                         ctr->menu.texture_height);
 
@@ -1840,12 +2311,9 @@ static void* ctr_init(const video_info_t* video,
    ctr->p3d_event_pending = true;
    ctr->ppf_event_pending = false;
 
-   if (input && input_data)
-   {
-      ctrinput             = input_driver_init_wrap(&input_ctr, settings->arrays.input_joypad_driver);
-      *input               = ctrinput ? &input_ctr : NULL;
-      *input_data          = ctrinput;
-   }
+   /* no input driver of this driver's own: the frontend starts the
+    * platform's */
+   input_driver_video_window(INPUT_WINDOW_PLATFORM, NULL);
 
    ctr->keep_aspect           = true;
    ctr->should_resize         = true;
@@ -1875,6 +2343,12 @@ static void* ctr_init(const video_info_t* video,
    if (lcd_bottom != ctr_bottom_screen_enabled)
       ctr_set_bottom_screen_enable(lcd_bottom, false);
 
+#ifdef HAVE_VIDEO_WINDOWS
+   /* Placement's two displays, and the bottom one's window */
+   ctr_publish_displays(ctr, lcd_bottom);
+   ctr_bottom_generation = video_driver_window_generation();
+#endif
+
    gspSetEventCallback(GSPGPU_EVENT_VBlank0,
          (ThreadFunc)ctr_vsync_hook, ctr, false);
 
@@ -1887,39 +2361,179 @@ static void* ctr_init(const video_info_t* video,
 #define CTR_INSPECT_MEMORY_USAGE
 #endif
 
+/* The lent buffers go; the cached frame may name one, so it goes first */
+static void ctr_sw_lend_release(ctr_video_t *ctr)
+{
+   unsigned i;
+   if (ctr->sw_lend.buffer[0])
+      video_driver_cached_frame_retire();
+   for (i = 0; i < CTR_SW_LEND_SLOTS; i++)
+   {
+      linearFree(ctr->sw_lend.buffer[i]);
+      ctr->sw_lend.buffer[i] = NULL;
+   }
+   ctr->sw_lend.dims = 0;
+}
+
+/* Linear memory at the tight pitch, the GPU's own copy taking it from
+ * there (ctr_frame): the frame is never copied by the CPU. Declined
+ * for a pitch that path does not take. */
+static bool ctr_get_current_software_framebuffer(void *data,
+      struct retro_framebuffer *fb)
+{
+   ctr_video_t *ctr = (ctr_video_t*)data;
+   unsigned bpp, dims, i;
+   size_t pitch;
+
+   if (!ctr || !fb || !fb->width || !fb->height)
+      return false;
+   bpp   = ctr->rgb32 ? 4 : 2;
+   pitch = (size_t)fb->width * bpp;
+   if (     (pitch & 0xF) || pitch <= 0x40
+         || fb->width  > ctr->texture_width
+         || fb->height > ctr->texture_height)
+      return false;
+   dims = VIDEO_SCALE_PACK(fb->width, fb->height);
+   if (ctr->sw_lend.dims != dims)
+   {
+      ctr_sw_lend_release(ctr);
+      for (i = 0; i < CTR_SW_LEND_SLOTS; i++)
+         if (!(ctr->sw_lend.buffer[i] = linearMemAlign(pitch * fb->height, 128)))
+         {
+            ctr_sw_lend_release(ctr);
+            return false;
+         }
+      ctr->sw_lend.dims = dims;
+      ctr->sw_lend.next = 0;
+   }
+   fb->data         = ctr->sw_lend.buffer[ctr->sw_lend.next];
+   fb->pitch        = pitch;
+   fb->format       = ctr->rgb32
+      ? RETRO_PIXEL_FORMAT_XRGB8888 : RETRO_PIXEL_FORMAT_RGB565;
+   fb->memory_flags = RETRO_MEMORY_TYPE_CACHED;
+   ctr->sw_lend.next = (ctr->sw_lend.next + 1) % CTR_SW_LEND_SLOTS;
+   return true;
+}
+
+#ifdef HAVE_MENU
+/* The menu's frame on the screen the display driver draws on */
+static void ctr_draw_menu_texture(ctr_video_t *ctr)
+{
+   ctrGuSetTexture(GPU_TEXUNIT0, VIRT_TO_PHYS(ctr->menu.texture_swizzled),
+         ctr->menu.texture_width, ctr->menu.texture_height,
+           GPU_TEXTURE_MAG_FILTER(GPU_LINEAR)
+         | GPU_TEXTURE_MIN_FILTER(GPU_LINEAR)
+         | GPU_TEXTURE_WRAP_S(GPU_CLAMP_TO_EDGE)
+         | GPU_TEXTURE_WRAP_T(GPU_CLAMP_TO_EDGE),
+         GPU_RGBA4);
+   GPUCMD_AddWrite(GPUREG_GSH_BOOLUNIFORM, 0);
+
+   if (ctr->draw_bottom)
+   {
+      ctrGuSetVertexShaderFloatUniform(0,
+            (float*)&ctr->menu.scale_vector_bottom, 1);
+      ctrGuSetAttributeBuffersAddress(
+            VIRT_TO_PHYS(&ctr->menu.frame_coords[1]));
+      GPU_SetViewport(NULL,
+            VIRT_TO_PHYS(ctr->drawbuffers.bottom),
+            0, 0, CTR_BOTTOM_FRAMEBUFFER_HEIGHT,
+            CTR_BOTTOM_FRAMEBUFFER_WIDTH);
+      GPU_DrawArray(GPU_GEOMETRY_PRIM, 0, 1);
+      return;
+   }
+
+   ctrGuSetVertexShaderFloatUniform(0, (float*)&ctr->menu.scale_vector, 1);
+   ctrGuSetAttributeBuffersAddress(VIRT_TO_PHYS(ctr->menu.frame_coords));
+   GPU_SetViewport(NULL,
+         VIRT_TO_PHYS(ctr->drawbuffers.top.left),
+         0, 0, CTR_TOP_FRAMEBUFFER_HEIGHT,
+         ctr->video_mode == CTR_VIDEO_MODE_2D_800X240
+         ? CTR_TOP_FRAMEBUFFER_WIDTH * 2 : CTR_TOP_FRAMEBUFFER_WIDTH);
+   GPU_DrawArray(GPU_GEOMETRY_PRIM, 0, 1);
+
+   if (ctr->video_mode == CTR_VIDEO_MODE_3D)
+   {
+      GPU_SetViewport(NULL,
+            VIRT_TO_PHYS(ctr->drawbuffers.top.right),
+            0, 0, CTR_TOP_FRAMEBUFFER_HEIGHT,
+            CTR_TOP_FRAMEBUFFER_WIDTH);
+      GPU_DrawArray(GPU_GEOMETRY_PRIM, 0, 1);
+   }
+}
+#endif
+
+/* The UI layers in @layers (VIDEO_WINDOW_UI_BIT()s) on the screen the
+ * display and font drivers draw on: the overlay where it is placed,
+ * behind the menu or over it */
+static void ctr_ui_layers(ctr_video_t *ctr, video_frame_info_t *video_info,
+      const char *msg, unsigned layers)
+{
+#ifdef HAVE_OVERLAY
+   bool overlay = (layers & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY))
+      && ctr->overlay_enabled;
+   if (overlay && video_info->overlay_behind_menu)
+      ctr_render_overlay(ctr);
+#endif
+
+#ifdef HAVE_MENU
+   if (     (layers & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU))
+         && ctr->menu_texture_enable)
+   {
+      if (ctr->menu_texture_frame_enable)
+         ctr_draw_menu_texture(ctr);
+      menu_driver_frame(
+            (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE) ? true : false,
+            video_info);
+   }
+   else if ((layers & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_NOTIFICATIONS))
+         && !ctr->menu_texture_enable
+         && video_info->statistics_show)
+      font_driver_render_msg(ctr, video_info->stat_text,
+            video_info->stat_text_len,
+            (const struct font_params*)&video_info->osd_stat_params, NULL);
+#endif
+
+#ifdef HAVE_OVERLAY
+   if (overlay && !video_info->overlay_behind_menu)
+      ctr_render_overlay(ctr);
+#endif
+
+   if (layers & VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_NOTIFICATIONS))
+   {
+#ifdef HAVE_GFX_WIDGETS
+      if (video_info->widgets_active)
+         gfx_widgets_frame(video_info);
+#endif
+      if (msg)
+         font_driver_render_msg(ctr, msg, strlen(msg), NULL, NULL);
+   }
+}
+
 static bool ctr_frame(void* data, const void* frame,
-      unsigned width, unsigned height,
+      unsigned dims,
       uint64_t frame_count,
       unsigned pitch, const char* msg, video_frame_info_t *video_info)
 {
+   unsigned width = VIDEO_SCALE_W(dims);
+   unsigned height = VIDEO_SCALE_H(dims);
+#ifdef CONSOLE_LOG
    static uint64_t current_tick, last_tick;
-   extern GSPGPU_FramebufferInfo topFramebufferInfo, bottomFramebufferInfo;
-   extern u8* gfxSharedMemory;
-   extern u8 gfxThreadID;
    uint32_t diff;
-   ctr_video_t       *ctr         = (ctr_video_t*)data;
    static float        fps        = 0.0;
    static int total_frames        = 0;
    static int       frames        = 0;
+#endif
+#ifndef USE_CTRULIB_2
+   extern GSPGPU_FramebufferInfo topFramebufferInfo, bottomFramebufferInfo;
+   extern u8* gfxSharedMemory;
+   extern u8 gfxThreadID;
+#endif
+   ctr_video_t       *ctr         = (ctr_video_t*)data;
    settings_t    *settings        = config_get_ptr();
    unsigned disp_mode             = settings->uints.video_3ds_display_mode;
-   bool statistics_show           = video_info->statistics_show;
-   const char *stat_text          = video_info->stat_text;
    float video_refresh_rate       = video_info->refresh_rate;
-   struct font_params *osd_params = (struct font_params*)
-      &video_info->osd_stat_params;
-   int custom_vp_x                = video_info->custom_vp_x;
-   int custom_vp_y                = video_info->custom_vp_y;
-   unsigned custom_vp_width       = video_info->custom_vp_width;
-   unsigned custom_vp_height      = video_info->custom_vp_height;
-#ifdef HAVE_MENU
-   bool menu_is_alive             = (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE) ? true : false;
-#endif
-#ifdef HAVE_GFX_WIDGETS
-   bool widgets_active            = video_info->widgets_active;
-#endif
-   bool overlay_behind_menu       = video_info->overlay_behind_menu;
    bool lcd_bottom                = false;
+   bool views                     = false;
    uint32_t flags                 = runloop_get_flags();
 
    if (!width || !height || !settings)
@@ -1940,7 +2554,30 @@ static bool ctr_frame(void* data, const void* frame,
       else
          ctr_bottom_screen_enabled = lcd_bottom;
    }
-   ctr_bottom_menu_control(data, lcd_bottom, flags);
+
+   if (frame)
+      ctr->views.frame_dims = VIDEO_SCALE_PACK(
+            width  < ctr->texture_width  ? width  : ctr->texture_width,
+            height < ctr->texture_height ? height : ctr->texture_height);
+#ifdef HAVE_VIDEO_WINDOWS
+   /* Placement hears the bottom screen go on or off */
+   if (lcd_bottom != ctr->displays_bottom)
+      ctr_publish_displays(ctr, lcd_bottom);
+#endif
+   views = ctr_views_setup(ctr, &video_info->views);
+   ctr_bottom_setup(ctr, video_info, views);
+#ifdef HAVE_VIDEO_WINDOWS
+   ctr_bottom_publish(ctr, video_info->windows);
+#endif
+   /* Placement's Presentation takes the bottom screen and its touches:
+    * drawn and shown every frame. */
+   if (ctr->bottom_live)
+   {
+      input_driver_set_platform_menu_button(false);
+      ctr->refresh_bottom_menu = true;
+   }
+   else
+      ctr_bottom_menu_control(data, lcd_bottom, flags);
 
    if (ctr->p3d_event_pending)
    {
@@ -2082,6 +2719,9 @@ static bool ctr_frame(void* data, const void* frame,
 
    if (ctr->should_resize)
       ctr_update_viewport(ctr);
+#ifdef HAVE_OVERLAY
+   ctr_overlay_place(ctr);
+#endif
 
    if (ctr->refresh_bottom_menu)
       ctrGuSetMemoryFill(true,
@@ -2128,7 +2768,7 @@ static bool ctr_frame(void* data, const void* frame,
       }
       else
       {
-         unsigned int i;
+         unsigned int i, rows;
          uint8_t       *dst = (uint8_t*)ctr->texture_linear;
          const uint8_t *src = frame;
 
@@ -2138,11 +2778,16 @@ static bool ctr_frame(void* data, const void* frame,
             dst += ctr->texture_width * (ctr->rgb32? 4: 2);
             src += pitch;
          }
+         /* Only the rows the frame holds, whole tiles of them */
+         rows = (height + 7) & ~7U;
+         if (rows > ctr->texture_height)
+            rows = ctr->texture_height;
          GSPGPU_FlushDataCache(ctr->texture_linear,
-                               ctr->texture_width * ctr->texture_height * (ctr->rgb32? 4: 2));
-
-         ctrGuCopyImage(false, ctr->texture_linear, ctr->texture_width, ctr->texture_height, ctr->rgb32 ? CTRGU_RGBA8: CTRGU_RGB565, false,
-                        ctr->texture_swizzled, ctr->texture_width, ctr->rgb32 ? CTRGU_RGBA8: CTRGU_RGB565,  true);
+               ctr->texture_width * rows * (ctr->rgb32 ? 4 : 2));
+         ctrGuCopyImage(false, ctr->texture_linear, ctr->texture_width,
+               rows, ctr->rgb32 ? CTRGU_RGBA8 : CTRGU_RGB565, false,
+               ctr->texture_swizzled, ctr->texture_width,
+               ctr->rgb32 ? CTRGU_RGBA8 : CTRGU_RGB565, true);
 
       }
 
@@ -2152,6 +2797,9 @@ static bool ctr_frame(void* data, const void* frame,
       ctr->frame_coords->v1 = height;
       GSPGPU_FlushDataCache(ctr->frame_coords, sizeof(ctr_vertex_t));
    }
+
+   if (ctr->state_capture_pending)
+      ctr_state_thumbnail_copy(ctr);
 
    GPUCMD_AddWrite(GPUREG_GSH_BOOLUNIFORM, ctr->rotation & 1);
    ctrGuSetVertexShaderFloatUniform(0, (float*)&ctr->scale_vector, 1);
@@ -2192,35 +2840,40 @@ static bool ctr_frame(void* data, const void* frame,
                     0xFF0000);
    }
 
-   GPU_SetViewport(NULL,
-                   VIRT_TO_PHYS(ctr->drawbuffers.top.left),
-                   0, 0, CTR_TOP_FRAMEBUFFER_HEIGHT,
-                   ctr->video_mode == CTR_VIDEO_MODE_2D_800X240
-                   ? CTR_TOP_FRAMEBUFFER_WIDTH * 2
-                   : CTR_TOP_FRAMEBUFFER_WIDTH);
-
-   if (ctr->video_mode == CTR_VIDEO_MODE_3D)
+   if (views)
+      ctr_views_draw(ctr, video_info);
+   else
    {
-      if (ctr->menu_texture_enable)
+      GPU_SetViewport(NULL,
+                      VIRT_TO_PHYS(ctr->drawbuffers.top.left),
+                      0, 0, CTR_TOP_FRAMEBUFFER_HEIGHT,
+                      ctr->video_mode == CTR_VIDEO_MODE_2D_800X240
+                      ? CTR_TOP_FRAMEBUFFER_WIDTH * 2
+                      : CTR_TOP_FRAMEBUFFER_WIDTH);
+
+      if (ctr->video_mode == CTR_VIDEO_MODE_3D)
       {
-         ctrGuSetAttributeBuffersAddress(VIRT_TO_PHYS(&ctr->frame_coords[1]));
-         GPU_DrawArray(GPU_GEOMETRY_PRIM, 0, 1);
-         ctrGuSetAttributeBuffersAddress(VIRT_TO_PHYS(&ctr->frame_coords[2]));
+         if (ctr->menu_texture_enable)
+         {
+            ctrGuSetAttributeBuffersAddress(VIRT_TO_PHYS(&ctr->frame_coords[1]));
+            GPU_DrawArray(GPU_GEOMETRY_PRIM, 0, 1);
+            ctrGuSetAttributeBuffersAddress(VIRT_TO_PHYS(&ctr->frame_coords[2]));
+         }
+         else
+         {
+            ctrGuSetAttributeBuffersAddress(VIRT_TO_PHYS(ctr->frame_coords));
+            GPU_DrawArray(GPU_GEOMETRY_PRIM, 0, 1);
+         }
+         GPU_SetViewport(NULL,
+                         VIRT_TO_PHYS(ctr->drawbuffers.top.right),
+                         0, 0, CTR_TOP_FRAMEBUFFER_HEIGHT,
+                         CTR_TOP_FRAMEBUFFER_WIDTH);
       }
       else
-      {
          ctrGuSetAttributeBuffersAddress(VIRT_TO_PHYS(ctr->frame_coords));
-         GPU_DrawArray(GPU_GEOMETRY_PRIM, 0, 1);
-      }
-      GPU_SetViewport(NULL,
-                      VIRT_TO_PHYS(ctr->drawbuffers.top.right),
-                      0, 0, CTR_TOP_FRAMEBUFFER_HEIGHT,
-                      CTR_TOP_FRAMEBUFFER_WIDTH);
-   }
-   else
-      ctrGuSetAttributeBuffersAddress(VIRT_TO_PHYS(ctr->frame_coords));
 
-   GPU_DrawArray(GPU_GEOMETRY_PRIM, 0, 1);
+      GPU_DrawArray(GPU_GEOMETRY_PRIM, 0, 1);
+   }
 
    /* restore */
    if (ctr->rgb32)
@@ -2230,67 +2883,14 @@ static bool ctr_frame(void* data, const void* frame,
       GPU_SetTexEnv(2, GPU_PREVIOUS, GPU_PREVIOUS, 0, 0, 0, 0, 0);
    }
 
-#ifdef HAVE_OVERLAY
-   if (ctr->overlay_enabled && overlay_behind_menu)
-      ctr_render_overlay(ctr);
-#endif
-
-#ifdef HAVE_MENU
-   if (ctr->menu_texture_enable)
-   {
-      if (ctr->menu_texture_frame_enable)
-      {
-         ctrGuSetTexture(GPU_TEXUNIT0, VIRT_TO_PHYS(ctr->menu.texture_swizzled), ctr->menu.texture_width, ctr->menu.texture_height,
-                        GPU_TEXTURE_MAG_FILTER(GPU_LINEAR) | GPU_TEXTURE_MIN_FILTER(GPU_LINEAR) |
-                        GPU_TEXTURE_WRAP_S(GPU_CLAMP_TO_EDGE) | GPU_TEXTURE_WRAP_T(GPU_CLAMP_TO_EDGE),
-                        GPU_RGBA4);
-
-         GPUCMD_AddWrite(GPUREG_GSH_BOOLUNIFORM, 0);
-         ctrGuSetVertexShaderFloatUniform(0, (float*)&ctr->menu.scale_vector, 1);
-         ctrGuSetAttributeBuffersAddress(VIRT_TO_PHYS(ctr->menu.frame_coords));
-
-         GPU_SetViewport(NULL,
-                         VIRT_TO_PHYS(ctr->drawbuffers.top.left),
-                         0, 0, CTR_TOP_FRAMEBUFFER_HEIGHT,
-                         ctr->video_mode == CTR_VIDEO_MODE_2D_800X240 ? CTR_TOP_FRAMEBUFFER_WIDTH * 2 : CTR_TOP_FRAMEBUFFER_WIDTH);
-         GPU_DrawArray(GPU_GEOMETRY_PRIM, 0, 1);
-
-         if (ctr->video_mode == CTR_VIDEO_MODE_3D)
-         {
-            GPU_SetViewport(NULL,
-                            VIRT_TO_PHYS(ctr->drawbuffers.top.right),
-                            0, 0, CTR_TOP_FRAMEBUFFER_HEIGHT,
-                            CTR_TOP_FRAMEBUFFER_WIDTH);
-            GPU_DrawArray(GPU_GEOMETRY_PRIM, 0, 1);
-         }
-      }
-
-#ifdef HAVE_MENU
-      menu_driver_frame(menu_is_alive, video_info);
-#endif
-   }
-   else if (statistics_show)
-   {
-      if (osd_params)
-      {
-         font_driver_render_msg(ctr, stat_text, video_info->stat_text_len,
-               (const struct font_params*)osd_params, NULL);
-      }
-   }
-#endif
-
-#ifdef HAVE_OVERLAY
-   if (ctr->overlay_enabled && !overlay_behind_menu)
-      ctr_render_overlay(ctr);
-#endif
-
-#ifdef HAVE_GFX_WIDGETS
-   if (widgets_active)
-      gfx_widgets_frame(video_info);
-#endif
+   /* The UI on the top screen, but for the layers placement put on the
+    * bottom one */
+   ctr_ui_layers(ctr, video_info, msg,
+         ((1u << VIDEO_WINDOW_UI_LAYERS) - 1) & ~ctr->bottom_ui);
 
 #ifndef CONSOLE_LOG
    if (     ctr_bottom_screen_enabled
+         && !ctr->bottom_live
          && (flags & RUNLOOP_FLAG_CORE_RUNNING))
    {
       if (!ctr->bottom_is_idle)
@@ -2302,8 +2902,19 @@ static bool ctr_frame(void* data, const void* frame,
    }
 #endif
 
-   if (msg)
-      font_driver_render_msg(ctr, msg, strlen(msg), NULL, NULL);
+   if (ctr->bottom_ui)
+   {
+      /* Laid out at the bottom screen's size, drawn there */
+      video_views_ui_dims_t saved;
+      unsigned video_dims = video_info->dims;
+      ctr->draw_bottom    = true;
+      video_views_ui_enter(&saved, &video_info->dims, &video_dims,
+            VIDEO_SCALE_PACK(CTR_BOTTOM_FRAMEBUFFER_WIDTH,
+               CTR_BOTTOM_FRAMEBUFFER_HEIGHT));
+      ctr_ui_layers(ctr, video_info, msg, ctr->bottom_ui);
+      video_views_ui_leave(&saved, &video_info->dims, &video_dims);
+      ctr->draw_bottom    = false;
+   }
 
    GPU_FinishDrawing();
    GPU_Finalize();
@@ -2507,13 +3118,14 @@ static void ctr_free(void* data)
       ctr_texture_t *texture = (ctr_texture_t *) o->texture;
       if (texture)
       {
-         linearFree(texture->data);
-         linearFree(o->frame_coords);
+         ctr_unload_texture(ctr, false, o->texture);
          o->texture = 0;
       }
+      linearFree(o->frame_coords);
    }
    free(ctr->bottom_textures);
    linearFree(ctr->display_list);
+   ctr_sw_lend_release(ctr);
    linearFree(ctr->texture_linear);
    linearFree(ctr->texture_swizzled);
    linearFree(ctr->frame_coords);
@@ -2521,19 +3133,50 @@ static void ctr_free(void* data)
    linearFree(ctr->menu.texture_swizzled);
    linearFree(ctr->menu.frame_coords);
    linearFree(ctr->vertex_cache.buffer);
+   if (ctr->views.coords)
+      linearFree(ctr->views.coords);
+#ifdef HAVE_VIDEO_WINDOWS
+   /* Its touches and the displays go with the driver */
+   ctr_bottom_generation = 0;
+   if (ctr->bottom_published)
+      video_driver_publish_window_layout(VIDEO_WINDOWS_PRESENTATION,
+            0, 0, NULL, NULL, 0, 0);
+   video_driver_publish_window_displays(NULL, 0);
+#endif
+   if (ctr->white_texture)
+   {
+      linearFree(ctr->white_texture->data);
+      free(ctr->white_texture);
+   }
    linearFree(ctr);
 #if 0
    gfxExit();
 #endif
 }
-static void ctr_set_texture_frame(void* data, const void* frame, bool rgb32,
-                                  unsigned width, unsigned height, float alpha)
+/* RGUI draws its upscaled frame straight into the menu texture's
+ * linear memory, at the texture's pitch; set_texture_frame then only
+ * flushes and swizzles it */
+static void *ctr_get_menu_framebuffer(void *data, bool rgb32,
+      unsigned dims, size_t *pitch)
 {
-   unsigned int i;
+   ctr_video_t *ctr = (ctr_video_t*)data;
+   if (     !ctr || !pitch || rgb32
+         || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims)
+         || VIDEO_SCALE_W(dims) > (unsigned)ctr->menu.texture_width
+         || VIDEO_SCALE_H(dims) > (unsigned)ctr->menu.texture_height)
+      return NULL;
+   *pitch = (size_t)ctr->menu.texture_width * sizeof(uint16_t);
+   return ctr->menu.texture_linear;
+}
+
+static void ctr_set_texture_frame(void* data, const void* frame, bool rgb32,
+                                  unsigned dims, float alpha)
+{
+   unsigned int i, rows;
    uint16_t *dst;
    const uint16_t *src;
    ctr_video_t *ctr = (ctr_video_t*)data;
-   int line_width   = width;
+   int line_width   = VIDEO_SCALE_W(dims);
 
    if (!ctr || !frame)
       return;
@@ -2541,33 +3184,35 @@ static void ctr_set_texture_frame(void* data, const void* frame, bool rgb32,
    if (line_width > ctr->menu.texture_width)
       line_width = ctr->menu.texture_width;
 
-   if (height > (unsigned)ctr->menu.texture_height)
-      height = (unsigned)ctr->menu.texture_height;
+   if (VIDEO_SCALE_H(dims) > (unsigned)ctr->menu.texture_height)
+      VIDEO_SCALE_PUT_H(dims, (unsigned)ctr->menu.texture_height);
 
-   src = frame;
-   dst = (uint16_t*)ctr->menu.texture_linear;
-   for (i = 0; i < height; i++)
+   /* Drawn in place (ctr_get_menu_framebuffer): nothing to copy */
+   if (frame != ctr->menu.texture_linear)
    {
-      memcpy(dst, src, line_width * sizeof(uint16_t));
-      dst += ctr->menu.texture_width;
-      src += width;
+      src = (const uint16_t*)frame;
+      dst = (uint16_t*)ctr->menu.texture_linear;
+      for (i = 0; i < VIDEO_SCALE_H(dims); i++)
+      {
+         memcpy(dst, src, line_width * sizeof(uint16_t));
+         dst += ctr->menu.texture_width;
+         src += VIDEO_SCALE_W(dims);
+      }
    }
 
-   ctr->menu.frame_coords->x0 = (CTR_TOP_FRAMEBUFFER_WIDTH - width) / 2;
-   ctr->menu.frame_coords->y0 = (CTR_TOP_FRAMEBUFFER_HEIGHT - height) / 2;
-   ctr->menu.frame_coords->x1 = ctr->menu.frame_coords->x0 + width;
-   ctr->menu.frame_coords->y1 = ctr->menu.frame_coords->y0 + height;
-   ctr->menu.frame_coords->u0 = 0;
-   ctr->menu.frame_coords->v0 = 0;
-   ctr->menu.frame_coords->u1 = width;
-   ctr->menu.frame_coords->v1 = height;
-   GSPGPU_FlushDataCache(ctr->menu.frame_coords, sizeof(ctr_vertex_t));
+   ctr_menu_coords(ctr, dims);
    ctr->menu_texture_frame_enable = true;
-   GSPGPU_FlushDataCache(ctr->menu.texture_linear,
-                         ctr->menu.texture_width * ctr->menu.texture_height * sizeof(uint16_t));
 
-   ctrGuCopyImage(false, ctr->menu.texture_linear, ctr->menu.texture_width, ctr->menu.texture_height, CTRGU_RGBA4444,false,
-                  ctr->menu.texture_swizzled, ctr->menu.texture_width, CTRGU_RGBA4444,  true);
+   /* Only the rows the frame holds, whole tiles of them */
+   rows = (VIDEO_SCALE_H(dims) + 7) & ~7U;
+   if (rows > (unsigned)ctr->menu.texture_height)
+      rows = ctr->menu.texture_height;
+   GSPGPU_FlushDataCache(ctr->menu.texture_linear,
+         ctr->menu.texture_width * rows * sizeof(uint16_t));
+   ctrGuCopyImage(false, ctr->menu.texture_linear, ctr->menu.texture_width,
+         rows, CTRGU_RGBA4444, false,
+         ctr->menu.texture_swizzled, ctr->menu.texture_width,
+         CTRGU_RGBA4444, true);
 }
 
 static void ctr_set_texture_enable(void* data, bool state, bool full_screen)
@@ -2622,24 +3267,69 @@ static void ctr_viewport_info(void* data, struct video_viewport* vp)
       *vp = ctr->vp;
 }
 
+/* Position of each pixel of an 8x8 tile within the tile, row-major */
+static const uint8_t ctr_tile_pos[64] = {
+    0,  1,  4,  5, 16, 17, 20, 21,
+    2,  3,  6,  7, 18, 19, 22, 23,
+    8,  9, 12, 13, 24, 25, 28, 29,
+   10, 11, 14, 15, 26, 27, 30, 31,
+   32, 33, 36, 37, 48, 49, 52, 53,
+   34, 35, 38, 39, 50, 51, 54, 55,
+   40, 41, 44, 45, 56, 57, 60, 61,
+   42, 43, 46, 47, 58, 59, 62, 63
+};
+
+/* @src's @w x @h ARGB8888 pixels, packed, written swizzled as RGBA8
+ * into a texture @dst_w wide, in one pass and with no staging buffer.
+ * Whole tiles go a tile at a time, so the writes are sequential; the
+ * pixels of a tile the image's edge cuts go one by one. */
+static void ctr_swizzle_image(uint32_t *dst, unsigned dst_w,
+      const uint32_t *src, unsigned w, unsigned h)
+{
+   unsigned tx, ty, i, j;
+   unsigned tiles_w = w >> 3;
+   unsigned tiles_h = h >> 3;
+   unsigned stride  = (dst_w >> 3) << 6;
+
+   for (ty = 0; ty < tiles_h; ty++)
+   {
+      uint32_t       *tile = dst + ty * stride;
+      const uint32_t *row  = src + (ty << 3) * w;
+      for (tx = 0; tx < tiles_w; tx++, tile += 64, row += 8)
+      {
+         const uint8_t  *pos = ctr_tile_pos;
+         const uint32_t *s   = row;
+         for (j = 0; j < 8; j++, s += w, pos += 8)
+            for (i = 0; i < 8; i++)
+               tile[pos[i]] = (s[i] << 8) | (s[i] >> 24);
+      }
+   }
+
+   for (j = 0; j < h; j++)
+   {
+      const uint32_t *s = src + j * w;
+      for (i = (j < (tiles_h << 3)) ? (tiles_w << 3) : 0; i < w; i++)
+         dst[ctrgu_swizzle_coords(i, j, dst_w)] = (s[i] << 8) | (s[i] >> 24);
+   }
+}
+
 static uintptr_t ctr_load_texture(void *video_data, void *data,
       bool threaded, enum texture_filter_type filter_type)
 {
-   void* tmpdata;
    ctr_texture_t *texture      = NULL;
    ctr_video_t            *ctr = (ctr_video_t*)video_data;
    struct texture_image *image = (struct texture_image*)data;
-   u32 size                    = image->width
-      * image->height * sizeof(uint32_t);
-
-   if ((u64)size * 3 > linearSpaceFree())
-      return 0;
+   u32 size;
 
    if (!ctr || !image || image->width > 2048 || image->height > 2048)
       return 0;
 
-   texture                     = (ctr_texture_t*)
-      calloc(1, sizeof(ctr_texture_t));
+   size = image->width * image->height * sizeof(uint32_t);
+   if ((u64)size * 3 > linearSpaceFree())
+      return 0;
+
+   if (!(texture = (ctr_texture_t*)calloc(1, sizeof(ctr_texture_t))))
+      return 0;
 
    texture->width              = next_pow2(image->width);
    texture->height             = next_pow2(image->height);
@@ -2655,69 +3345,33 @@ static uintptr_t ctr_load_texture(void *video_data, void *data,
       return 0;
    }
 
-   if ((image->width <= 32) || (image->height <= 32))
-   {
-      unsigned int i, j;
-      uint32_t* src = (uint32_t*)image->pixels;
-
-      for (j = 0; j < image->height; j++)
-         for (i = 0; i < image->width; i++)
-         {
-            ((uint32_t*)texture->data)[ctrgu_swizzle_coords(i, j,
-               texture->width)] =
-                    ((*src << 8)  & 0xFF000000)
-                  | ((*src << 8)  & 0x00FF0000)
-                  | ((*src << 8)  & 0x0000FF00)
-                  | ((*src >> 24) & 0x000000FF);
-            src++;
-         }
-      GSPGPU_FlushDataCache(texture->data, texture->width
-            * texture->height * sizeof(uint32_t));
-   }
-   else
-   {
-      unsigned int i;
-      uint32_t *src = NULL;
-      uint32_t *dst = NULL;
-
-      tmpdata       = linearAlloc(image->width
-            * image->height * sizeof(uint32_t));
-      if (!tmpdata)
-      {
-         free(texture->data);
-         free(texture);
-         return 0;
-      }
-
-      src = (uint32_t*)image->pixels;
-      dst = (uint32_t*)tmpdata;
-
-      for (i = 0; i < image->width * image->height; i++)
-      {
-         *dst =
-              ((*src << 8)  & 0xFF000000)
-            | ((*src << 8)  & 0x00FF0000)
-            | ((*src << 8)  & 0x0000FF00)
-            | ((*src >> 24) & 0x000000FF);
-         dst++;
-         src++;
-      }
-
-      GSPGPU_FlushDataCache(tmpdata,
-            image->width * image->height * sizeof(uint32_t));
-      ctrGuCopyImage(true, tmpdata,
-            image->width, image->height, CTRGU_RGBA8, false,
-            texture->data, texture->width, CTRGU_RGBA8,  true);
-#if 0
-      gspWaitForEvent(GSPGPU_EVENT_PPF, false);
-      ctr->ppf_event_pending = false;
-#else
-      ctr->ppf_event_pending = true;
-#endif
-      linearFree(tmpdata);
-   }
+   ctr_swizzle_image((uint32_t*)texture->data, texture->width,
+         (const uint32_t*)image->pixels, image->width, image->height);
+   GSPGPU_FlushDataCache(texture->data, texture->width
+         * texture->height * sizeof(uint32_t));
 
    return (uintptr_t)texture;
+}
+
+/* Swizzled on the CPU straight into the texture, as a load is */
+static enum video_texture_update ctr_update_texture(void *video_data,
+      uintptr_t id, const struct texture_image *ti, bool threaded)
+{
+   ctr_video_t     *ctr     = (ctr_video_t*)video_data;
+   ctr_texture_t   *texture = (ctr_texture_t*)id;
+
+   if (     !ctr || !texture || !texture->data
+         || !ti || !ti->pixels || ti->pix10 || ti->fp16
+         || texture->active_width  != ti->width
+         || texture->active_height != ti->height)
+      return VIDEO_TEXTURE_UPDATE_REFUSED;
+
+   ctr_swizzle_image((uint32_t*)texture->data, texture->width,
+         ti->pixels, ti->width, ti->height);
+   GSPGPU_FlushDataCache(texture->data, texture->width
+         * texture->height * sizeof(uint32_t));
+
+   return VIDEO_TEXTURE_UPDATE_DONE;
 }
 
 static void ctr_unload_texture(void *data, bool threaded,
@@ -2745,16 +3399,41 @@ static void ctr_overlay_tex_geom(void *data,
    ctr_video_t           *ctr = (ctr_video_t *)data;
    struct ctr_overlay_data *o = NULL;
 
-   if (!ctr)
+   /* Called whenever the frontend likes, not only after a load that
+    * worked: no page is a NULL array, and an index off the end of the
+    * page is off the end of the allocation. */
+   if (!ctr || !ctr->overlay || image >= ctr->overlays)
       return;
 
-   if (!(o = (struct ctr_overlay_data *)&ctr->overlay[image]))
-      return;
+   o = (struct ctr_overlay_data *)&ctr->overlay[image];
 
-   o->frame_coords->u0 = x*o->texture.width;
-   o->frame_coords->v0 = y*o->texture.height;
-   o->frame_coords->u1 = w*o->texture.width;
-   o->frame_coords->v1 = h*o->texture.height;
+   /* Across the image, which is the top left of its texture */
+   o->frame_coords->u0 = x       * o->texture.active_width;
+   o->frame_coords->v0 = y       * o->texture.active_height;
+   o->frame_coords->u1 = (x + w) * o->texture.active_width;
+   o->frame_coords->v1 = (y + h) * o->texture.active_height;
+
+   GSPGPU_FlushDataCache(o->frame_coords, sizeof(ctr_vertex_t));
+}
+
+/* @o's quad over overlay_rect, on a framebuffer of overlay_fb_dims */
+static void ctr_overlay_place_image(ctr_video_t *ctr,
+      struct ctr_overlay_data *o)
+{
+   int   rx = VIDEO_POS_X(ctr->overlay_rect.pos);
+   int   ry = VIDEO_POS_Y(ctr->overlay_rect.pos);
+   float rw = (float)VIDEO_SCALE_W(ctr->overlay_rect.dims);
+   float rh = (float)VIDEO_SCALE_H(ctr->overlay_rect.dims);
+
+   o->frame_coords->x0 = rx + (s16)(o->x          * rw);
+   o->frame_coords->y0 = ry + (s16)(o->y          * rh);
+   o->frame_coords->x1 = rx + (s16)((o->x + o->w) * rw);
+   o->frame_coords->y1 = ry + (s16)((o->y + o->h) * rh);
+   CTR_SET_SCALE_VECTOR(&o->scale_vector,
+         VIDEO_SCALE_W(ctr->overlay_fb_dims),
+         VIDEO_SCALE_H(ctr->overlay_fb_dims),
+         o->texture.width,
+         o->texture.height);
 
    GSPGPU_FlushDataCache(o->frame_coords, sizeof(ctr_vertex_t));
 }
@@ -2765,26 +3444,25 @@ static void ctr_overlay_vertex_geom(void *data,
    ctr_video_t           *ctr = (ctr_video_t *)data;
    struct ctr_overlay_data *o = NULL;
 
-   if (!ctr)
+   /* Called whenever the frontend likes, not only after a load that
+    * worked: no page is a NULL array, and an index off the end of the
+    * page is off the end of the allocation. */
+   if (!ctr || !ctr->overlay || image >= ctr->overlays)
       return;
 
-   if (!(o = (struct ctr_overlay_data *)&ctr->overlay[image]))
-      return;
+   o = (struct ctr_overlay_data *)&ctr->overlay[image];
 
-   o->frame_coords->x0 = x * CTR_TOP_FRAMEBUFFER_WIDTH;
-   o->frame_coords->y0 = y * CTR_TOP_FRAMEBUFFER_HEIGHT;
-   o->frame_coords->x1 = w * (o->frame_coords->x0 + o->texture.width);
-   o->frame_coords->y1 = h * (o->frame_coords->y0 + o->texture.height);
-
-   GSPGPU_FlushDataCache(o->frame_coords, sizeof(ctr_vertex_t));
+   o->x = x;
+   o->y = y;
+   o->w = w;
+   o->h = h;
+   ctr_overlay_place_image(ctr, o);
 }
 
 static bool ctr_overlay_load(void *data,
             const void *image_data, unsigned num_images)
 {
-   unsigned int i, j;
-   void *tmpdata;
-   ctr_texture_t       *texture = NULL;
+   unsigned int i;
    ctr_video_t             *ctr = (ctr_video_t *)data;
    struct texture_image *images = (struct texture_image *)image_data;
 
@@ -2793,79 +3471,84 @@ static bool ctr_overlay_load(void *data,
 
    ctr_free_overlay(ctr);
 
-   ctr->overlay  = (struct ctr_overlay_data *)calloc(num_images, sizeof(*ctr->overlay));
+   if (!num_images)
+      return true;
+   if (!images)
+      return false;
+   /* What a failure leaves behind, ctr_free_overlay frees */
+   if (!(ctr->overlay = (struct ctr_overlay_data *)calloc(num_images,
+         sizeof(*ctr->overlay))))
+      return false;
    ctr->overlays = num_images;
 
    for (i = 0; i < num_images; i++)
    {
-      ctr_scale_vector_t    *vec = NULL;
-      uint32_t              *src = NULL;
-      uint32_t              *dst = NULL;
-      struct ctr_overlay_data *o = (struct ctr_overlay_data *)&ctr->overlay[i];
+      struct ctr_overlay_data *o = &ctr->overlay[i];
 
-      o->frame_coords = linearAlloc(sizeof(ctr_vertex_t));
-
-      if (!images || images[i].width > 1024 || images[i].height > 1024)
-         return 0;
-
-      memset(&o->texture, 0, sizeof(ctr_texture_t));
+      if (images[i].width > 1024 || images[i].height > 1024)
+         return false;
+      if (!(o->frame_coords = linearAlloc(sizeof(ctr_vertex_t))))
+         return false;
 
       o->texture.width              = next_pow2(images[i].width);
       o->texture.height             = next_pow2(images[i].height);
-      o->texture.data               = linearAlloc(
+      o->texture.active_width       = images[i].width;
+      o->texture.active_height      = images[i].height;
+      if (!(o->texture.data         = linearAlloc(
+            o->texture.width * o->texture.height * sizeof(uint32_t))))
+         return false;
+
+      ctr_swizzle_image((uint32_t*)o->texture.data, o->texture.width,
+            images[i].pixels, images[i].width, images[i].height);
+      GSPGPU_FlushDataCache(o->texture.data,
             o->texture.width * o->texture.height * sizeof(uint32_t));
-
-      if (!o->texture.data)
-      {
-         free(o);
-         return 0;
-      }
-
-
-      tmpdata = linearAlloc(images[i].width
-            * images[i].height * sizeof(uint32_t));
-      if (!tmpdata)
-      {
-         linearFree(o->texture.data);
-         free(o);
-         return 0;
-      }
-
-      src = (uint32_t*)images[i].pixels;
-      dst = (uint32_t*)tmpdata;
-
-      for (j = 0; j < images[i].width * images[i].height; j++)
-      {
-         *dst =
-              ((*src << 8)  & 0xFF000000)
-            | ((*src << 8)  & 0x00FF0000)
-            | ((*src << 8)  & 0x0000FF00)
-            | ((*src >> 24) & 0x000000FF);
-         dst++;
-         src++;
-      }
-
-      GSPGPU_FlushDataCache(tmpdata,
-            images[i].width * images[i].height * sizeof(uint32_t));
-      ctrGuCopyImage(true, tmpdata,
-            images[i].width, images[i].height, CTRGU_RGBA8, false,
-            o->texture.data, o->texture.width, CTRGU_RGBA8,  true);
-
-      ctr->ppf_event_pending = true;
-
-      linearFree(tmpdata);
 
       ctr_overlay_tex_geom(ctr, i, 0, 0, 1, 1);
       ctr_overlay_vertex_geom(ctr, i, 0, 0, 1, 1);
 
-      vec = &o->scale_vector;
-      CTR_SET_SCALE_VECTOR(vec,
-                       CTR_TOP_FRAMEBUFFER_WIDTH,
-                       CTR_TOP_FRAMEBUFFER_HEIGHT,
-                       o->texture.width,
-                       o->texture.height);
-
       ctr->overlay[i].alpha_mod = 1.0f;
+   }
+
+   return true;
+}
+
+/* A page of the pack's textures: ctr_load_texture's, in the layout
+ * load()'s own have, uploaded once for every page */
+static bool ctr_overlay_load_textures(void *data,
+      const uintptr_t *textures, unsigned num_textures)
+{
+   unsigned int i;
+   ctr_video_t *ctr = (ctr_video_t *)data;
+
+   if (!ctr)
+      return false;
+
+   ctr_free_overlay(ctr);
+
+   if (!num_textures)
+      return true;
+   if (!(ctr->overlay = (struct ctr_overlay_data *)calloc(num_textures,
+         sizeof(*ctr->overlay))))
+      return false;
+   ctr->overlays         = num_textures;
+   ctr->overlay_borrowed = true;
+
+   for (i = 0; i < num_textures; i++)
+   {
+      struct ctr_overlay_data *o = &ctr->overlay[i];
+
+      if (!(o->frame_coords = linearAlloc(sizeof(ctr_vertex_t))))
+      {
+         ctr_free_overlay(ctr);
+         return false;
+      }
+      if (textures[i])
+         o->texture = *(const ctr_texture_t*)textures[i];
+
+      ctr_overlay_tex_geom(ctr, i, 0, 0, 1, 1);
+      ctr_overlay_vertex_geom(ctr, i, 0, 0, 1, 1);
+
+      o->alpha_mod = 1.0f;
    }
 
    return true;
@@ -2888,12 +3571,57 @@ static void ctr_overlay_full_screen(void *data, bool enable)
 /* TODO/FIXME - implement? */
 static void ctr_overlay_set_alpha(void *data, unsigned image, float mod) { }
 
+/* Where on its screen the overlay goes: the whole bottom screen, or the
+ * whole top screen or the game's viewport there. Places the images again
+ * when that moved. */
+static void ctr_overlay_place(ctr_video_t *ctr)
+{
+   unsigned i;
+   video_views_rect_t rect;
+   unsigned fb_dims;
+
+   if (ctr->overlay_bottom)
+   {
+      fb_dims   = VIDEO_SCALE_PACK(CTR_BOTTOM_FRAMEBUFFER_WIDTH,
+            CTR_BOTTOM_FRAMEBUFFER_HEIGHT);
+      rect.pos  = 0;
+      rect.dims = fb_dims;
+   }
+   else
+   {
+      fb_dims   = VIDEO_SCALE_PACK(CTR_TOP_FRAMEBUFFER_WIDTH,
+            CTR_TOP_FRAMEBUFFER_HEIGHT);
+      if (ctr->overlay_full_screen || ctr->views.active)
+      {
+         rect.pos  = 0;
+         rect.dims = fb_dims;
+      }
+      else
+      {
+         rect.pos  = ctr->vp.pos;
+         rect.dims = ctr->vp.dims;
+      }
+   }
+
+   if (     rect.pos  == ctr->overlay_rect.pos
+         && rect.dims == ctr->overlay_rect.dims
+         && fb_dims   == ctr->overlay_fb_dims)
+      return;
+   ctr->overlay_rect    = rect;
+   ctr->overlay_fb_dims = fb_dims;
+   for (i = 0; i < ctr->overlays; i++)
+      if (ctr->overlay[i].frame_coords)
+         ctr_overlay_place_image(ctr, &ctr->overlay[i]);
+}
+
 static void ctr_render_overlay(ctr_video_t *ctr)
 {
    size_t i;
 
    for (i = 0; i < ctr->overlays; i++)
    {
+      if (!ctr->overlay[i].frame_coords || !ctr->overlay[i].texture.data)
+         continue;
       ctrGuSetTexture(GPU_TEXUNIT0, VIRT_TO_PHYS(ctr->overlay[i].texture.data), ctr->overlay[i].texture.width, ctr->overlay[i].texture.height,
                       GPU_TEXTURE_MAG_FILTER(GPU_LINEAR) | GPU_TEXTURE_MIN_FILTER(GPU_LINEAR) |
                       GPU_TEXTURE_WRAP_S(GPU_CLAMP_TO_EDGE) | GPU_TEXTURE_WRAP_T(GPU_CLAMP_TO_EDGE),
@@ -2902,6 +3630,16 @@ static void ctr_render_overlay(ctr_video_t *ctr)
       GPUCMD_AddWrite(GPUREG_GSH_BOOLUNIFORM, 0);
       ctrGuSetVertexShaderFloatUniform(0, (float*)&ctr->overlay[i].scale_vector, 1);
       ctrGuSetAttributeBuffersAddress(VIRT_TO_PHYS(ctr->overlay[i].frame_coords));
+
+      if (ctr->overlay_bottom)
+      {
+         GPU_SetViewport(NULL,
+                         VIRT_TO_PHYS(ctr->drawbuffers.bottom),
+                         0, 0, CTR_BOTTOM_FRAMEBUFFER_HEIGHT,
+                         CTR_BOTTOM_FRAMEBUFFER_WIDTH);
+         GPU_DrawArray(GPU_GEOMETRY_PRIM, 0, 1);
+         continue;
+      }
 
       GPU_SetViewport(NULL,
                       VIRT_TO_PHYS(ctr->drawbuffers.top.left),
@@ -2923,6 +3661,7 @@ static void ctr_render_overlay(ctr_video_t *ctr)
 static const video_overlay_interface_t ctr_overlay = {
    ctr_overlay_enable,
    ctr_overlay_load,
+   ctr_overlay_load_textures,
    ctr_overlay_tex_geom,
    ctr_overlay_vertex_geom,
    ctr_overlay_full_screen,
@@ -2950,8 +3689,27 @@ static void ctr_set_osd_msg(void *data, const char *msg, size_t msg_len,
 static uint32_t ctr_get_flags(void *data)
 {
    uint32_t             flags   = 0;
+   ctr_video_t          *ctr    = (ctr_video_t*)data;
+   settings_t       *settings   = config_get_ptr();
 
    BIT32_SET(flags, GFX_CTX_FLAGS_OVERLAY_BEHIND_MENU_SUPPORTED);
+   if (ctr)
+   {
+      BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_VIEWS);
+      BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_VIEWS_OWN_EYES);
+#ifdef HAVE_VIDEO_WINDOWS
+      /* The bottom screen is placement's Presentation */
+      BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_WINDOWS);
+#endif
+      if (retro_atomic_load_acquire_int(&ctr->views.fallback))
+         BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK);
+      /* Both eyes show in 3D mode with the slider up, as
+       * ctr_check_3D_slider decides each frame */
+      if (     settings
+            && settings->uints.video_3ds_display_mode == CTR_VIDEO_MODE_3D
+            && *(volatile float*)0x1FF81080 != 0.0f)
+         BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_VIEWS_STEREO);
+   }
 
    return flags;
 }
@@ -2976,13 +3734,45 @@ static const video_poke_interface_t ctr_poke_interface = {
    NULL, /* show_mouse */
    NULL, /* grab_mouse_toggle */
    NULL, /* get_current_shader */
-   NULL, /* get_current_software_framebuffer */
+   ctr_get_current_software_framebuffer,
    NULL, /* get_hw_render_interface */
    NULL, /* set_hdr_menu_nits */
    NULL, /* set_hdr_paper_white_nits */
    NULL, /* set_hdr_expand_gamut */
    NULL, /* set_hdr_scanlines */
-   NULL  /* set_hdr_subpixel_layout */
+   NULL, /* set_hdr_subpixel_layout */
+   NULL, /* supports_texture_format */
+   NULL, /* load_texture_compressed */
+   NULL, /* present_last */
+   NULL, /* get_last_present_time */
+   NULL, /* hw_ring_install */
+   NULL, /* hw_ring_fence_new */
+   NULL, /* hw_ring_fence_free */
+   NULL, /* hw_ring_fence_signal */
+   NULL, /* hw_ring_fence_wait */
+   NULL, /* hw_ring_capture */
+   NULL, /* hw_ring_present_slot */
+   NULL, /* hw_ring_context_new */
+   NULL, /* hw_ring_context_free */
+   NULL, /* hw_ring_framebuffer */
+   ctr_update_texture,
+   NULL, /* get_swap_interval_cap */
+   NULL, /* texture_lend */
+   NULL, /* texture_lend_ready */
+   NULL, /* get_last_present_wait */
+   NULL, /* set_view_count */
+   NULL, /* hw_context_destroying */
+   NULL, /* get_headset_refresh */
+   NULL, /* set_frame_format */
+   NULL, /* frame_mem_alloc */
+   NULL, /* frame_mem_ready */
+   NULL, /* frame_mem_free */
+   NULL, /* get_device */
+   NULL, /* import_texture */
+   NULL, /* get_last_present_sync */
+   NULL, /* record_read */
+   NULL, /* import_movie_frame */
+   ctr_get_menu_framebuffer
 };
 
 static void ctr_get_poke_interface(void* data,
@@ -3026,7 +3816,6 @@ video_driver_t video_ctr =
    ctr_set_rotation,
    ctr_viewport_info,
    NULL, /* read_viewport  */
-   NULL, /* read_frame_raw */
 #ifdef HAVE_OVERLAY
    ctr_overlay_interface,
 #endif
@@ -3056,5 +3845,6 @@ gfx_display_ctx_driver_t gfx_display_ctx_ctr = {
    true,
    false,
    NULL,
-   NULL
+   NULL,
+   NULL /* music_upload_row */,
 };

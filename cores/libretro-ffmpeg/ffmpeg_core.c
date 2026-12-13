@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <string.h>
 
 #ifdef RARCH_INTERNAL
 #ifdef HAVE_CONFIG_H
@@ -23,6 +24,7 @@ extern "C" {
 #include <libavutil/imgutils.h>
 #include <libavutil/time.h>
 #include <libavutil/opt.h>
+#include <libavutil/pixdesc.h>
 #ifdef HAVE_SWRESAMPLE
 #include <libswresample/swresample.h>
 #endif
@@ -37,6 +39,7 @@ extern "C" {
 
 #if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
 #include <glsym/glsym.h>
+#include <formats/image_yuv_blit.h>
 
 #include <math.h>
 #include <retro_inline.h>
@@ -44,6 +47,11 @@ extern "C" {
 #include <math/complex.h>
 #include <gfx/math/matrix_4x4.h>
 #include <gfx/math/vector_2.h>
+#ifdef HAVE_OPENGLES
+#ifndef GL_UNPACK_ROW_LENGTH
+#define GL_UNPACK_ROW_LENGTH 0x0CF2
+#endif
+#endif
 #endif
 
 /* The audio spectrum visualizer (hwfft) below needs functionality that is
@@ -67,6 +75,7 @@ extern "C" {
 #include <retro_miscellaneous.h>
 #include <rthreads/rthreads.h>
 #include <rthreads/tpool.h>
+#include <rthreads/retro_eventcount.h>
 #include <retro_spsc.h>
 #include <retro_atomic.h>
 
@@ -112,6 +121,12 @@ struct video_decoder_context
    AVFrame *hw_source;
 #endif
    AVFrame *target;
+#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
+   /* The decoded frame itself, by reference, when the GL path shows it
+    * from its planes; target is not written then. Empty otherwise. */
+   AVFrame *planar;
+   unsigned planar_yuv;   /* its IMAGE_YUV_FLAG_* */
+#endif
 #ifdef HAVE_SSA
    ASS_Track *ass_track_active;
 #endif
@@ -134,18 +149,37 @@ enum kb_status
   KB_FINISHED
 };
 
+/* Decoded frames, decode thread -> main thread, without a lock.
+ *
+ * A ring of slots, each OPEN, IN_PROGRESS or FINISHED. The decode
+ * thread alone claims OPEN slots at the head and hands them to the
+ * scaling pool; a pool worker finishes its slot; the main thread alone
+ * takes FINISHED slots at the tail and opens them again. Every status
+ * is an atomic, so whoever sees a slot in its state also sees what the
+ * thread that put it there wrote into it. Waiters on either side sleep
+ * on the one eventcount and re-test their own slot.
+ *
+ * clear() resets both ends, so it runs only with both quiet: the pool
+ * drained and the main thread waiting for a seek to finish. */
 struct video_buffer
 {
-   int64_t head;
-   int64_t tail;
    video_decoder_context_t *buffer;
-   enum kb_status *status;
-   slock_t *lock;
-   scond_t *open_cond;
-   scond_t *finished_cond;
+   retro_atomic_int_t *status;   /* enum kb_status, per slot */
    size_t capacity;
+   retro_eventcount_t ec;
+   retro_atomic_int_t head;      /* decode thread's */
+   retro_atomic_int_t tail;      /* main thread's   */
+   /* Counts clear() calls. A slot held across a clear is no longer
+    * the holder's to give back - see video_buffer_release_held_slot(). */
+   retro_atomic_int_t generation;
+   bool ec_inited;
 };
 typedef struct video_buffer video_buffer_t;
+
+#define VB_STATUS(b, i)    retro_atomic_load_acquire_int(&(b)->status[(i)])
+#define VB_SET(b, i, s)    retro_atomic_store_release_int(&(b)->status[(i)], (s))
+#define VB_HEAD(b)         retro_atomic_load_acquire_int(&(b)->head)
+#define VB_TAIL(b)         retro_atomic_load_acquire_int(&(b)->tail)
 
 static void video_buffer_destroy(video_buffer_t *video_buffer)
 {
@@ -153,10 +187,9 @@ static void video_buffer_destroy(video_buffer_t *video_buffer)
    if (!video_buffer)
       return;
 
-   slock_free(video_buffer->lock);
-   scond_free(video_buffer->open_cond);
-   scond_free(video_buffer->finished_cond);
-   free(video_buffer->status);
+   if (video_buffer->ec_inited)
+      retro_eventcount_free(&video_buffer->ec);
+   free((void*)video_buffer->status);
    if (video_buffer->buffer)
    {
       for (i = 0; i < video_buffer->capacity; i++)
@@ -165,6 +198,9 @@ static void video_buffer_destroy(video_buffer_t *video_buffer)
          av_frame_free(&video_buffer->buffer[i].hw_source);
 #endif
          av_frame_free(&video_buffer->buffer[i].source);
+#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
+         av_frame_free(&video_buffer->buffer[i].planar);
+#endif
          if (video_buffer->buffer[i].target)
             av_freep(&video_buffer->buffer[i].target->data[0]);
          av_frame_free(&video_buffer->buffer[i].target);
@@ -185,27 +221,24 @@ static video_buffer_t *video_buffer_create(
 
    b->buffer        = NULL;
    b->capacity      = capacity;
-   b->lock          = NULL;
-   b->open_cond     = NULL;
-   b->finished_cond = NULL;
-   b->head          = 0;
-   b->tail          = 0;
-   b->status        = (enum kb_status*)malloc(sizeof(enum kb_status) * capacity);
+   b->ec_inited     = false;
+   retro_atomic_int_init(&b->head, 0);
+   retro_atomic_int_init(&b->tail, 0);
+   retro_atomic_int_init(&b->generation, 0);
+   b->status        = (retro_atomic_int_t*)malloc(
+         sizeof(retro_atomic_int_t) * capacity);
 
    if (!b->status)
       goto fail;
 
    for (i = 0; i < capacity; i++)
-      b->status[i]  = KB_OPEN;
+      retro_atomic_int_init(&b->status[i], KB_OPEN);
 
-   b->lock          = slock_new();
-   b->open_cond     = scond_new();
-   b->finished_cond = scond_new();
-   if (!b->lock || !b->open_cond || !b->finished_cond)
+   if (!(b->ec_inited = retro_eventcount_init(&b->ec)))
       goto fail;
 
    b->buffer        = (video_decoder_context_t*)
-      malloc(sizeof(video_decoder_context_t) * capacity);
+      calloc(capacity, sizeof(video_decoder_context_t));
    if (!b->buffer)
       goto fail;
 
@@ -220,10 +253,11 @@ static video_buffer_t *video_buffer_create(
       b->buffer[i].hw_source = av_frame_alloc();
 #endif
       b->buffer[i].target    = av_frame_alloc();
-
-      frame = b->buffer[i].target;
-      av_image_alloc(frame->data, frame->linesize,
-            width, height, AV_PIX_FMT_RGB32, 1);
+#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
+      b->buffer[i].planar    = av_frame_alloc();
+      if (!b->buffer[i].planar)
+         goto fail;
+#endif
 
       if (!b->buffer[i].sws       ||
           !b->buffer[i].source    ||
@@ -232,6 +266,10 @@ static video_buffer_t *video_buffer_create(
 #endif
           !b->buffer[i].target)
          goto fail;
+
+      frame = b->buffer[i].target;
+      av_image_alloc(frame->data, frame->linesize,
+            width, height, AV_PIX_FMT_RGB32, 1);
    }
    return b;
 
@@ -240,166 +278,241 @@ fail:
    return NULL;
 }
 
+/* Both ends quiet: see above. */
 static void video_buffer_clear(video_buffer_t *video_buffer)
 {
    unsigned i;
    if (!video_buffer)
       return;
 
-   slock_lock(video_buffer->lock);
-
-   scond_signal(video_buffer->open_cond);
-   scond_signal(video_buffer->finished_cond);
-
-   video_buffer->head = 0;
-   video_buffer->tail = 0;
    for (i = 0; i < video_buffer->capacity; i++)
-      video_buffer->status[i] = KB_OPEN;
-
-   slock_unlock(video_buffer->lock);
+   {
+#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
+      av_frame_unref(video_buffer->buffer[i].planar);
+#endif
+      VB_SET(video_buffer, i, KB_OPEN);
+   }
+   retro_atomic_store_release_int(&video_buffer->head, 0);
+   retro_atomic_store_release_int(&video_buffer->tail, 0);
+   retro_atomic_fetch_add_int(&video_buffer->generation, 1);
+   retro_eventcount_notify(&video_buffer->ec);
 }
 
+/* Decode thread. */
 static void video_buffer_get_open_slot(
       video_buffer_t *video_buffer, video_decoder_context_t **context)
 {
-   slock_lock(video_buffer->lock);
+   int head = VB_HEAD(video_buffer);
 
-   if (video_buffer->status[video_buffer->head] == KB_OPEN)
+   if (VB_STATUS(video_buffer, head) == KB_OPEN)
    {
-      *context = &video_buffer->buffer[video_buffer->head];
-      video_buffer->status[video_buffer->head] = KB_IN_PROGRESS;
-      video_buffer->head++;
-      video_buffer->head %= video_buffer->capacity;
+      *context = &video_buffer->buffer[head];
+      VB_SET(video_buffer, head, KB_IN_PROGRESS);
+      retro_atomic_store_release_int(&video_buffer->head,
+            (int)((head + 1) % video_buffer->capacity));
    }
-
-   slock_unlock(video_buffer->lock);
 }
 
+/* Decode thread: a slot claimed and not used. */
 static void video_buffer_return_open_slot(
       video_buffer_t *video_buffer, video_decoder_context_t *context)
 {
-   slock_lock(video_buffer->lock);
-
-   if (video_buffer->status[context->index] == KB_IN_PROGRESS)
+   if (VB_STATUS(video_buffer, context->index) == KB_IN_PROGRESS)
    {
-      video_buffer->status[context->index] = KB_OPEN;
-      video_buffer->head--;
-      video_buffer->head %= video_buffer->capacity;
+      VB_SET(video_buffer, context->index, KB_OPEN);
+      retro_atomic_store_release_int(&video_buffer->head,
+            (int)((VB_HEAD(video_buffer) + video_buffer->capacity - 1)
+               % video_buffer->capacity));
    }
-
-   slock_unlock(video_buffer->lock);
 }
 
+/* Main thread: the slot at the tail is shown or dropped. */
+static void video_buffer_advance_tail(video_buffer_t *video_buffer,
+      unsigned index)
+{
+   VB_SET(video_buffer, index, KB_OPEN);
+   retro_atomic_store_release_int(&video_buffer->tail,
+         (int)((index + 1) % video_buffer->capacity));
+   retro_eventcount_notify(&video_buffer->ec);
+}
+
+#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
+/* The GL video path hands a slot back once its texture holds the
+ * frame; the software path keeps its slot (see below). */
 static void video_buffer_open_slot(
       video_buffer_t *video_buffer,
       video_decoder_context_t *context)
 {
-   slock_lock(video_buffer->lock);
-
-   if (video_buffer->status[context->index] == KB_FINISHED)
-   {
-      video_buffer->status[context->index] = KB_OPEN;
-      video_buffer->tail++;
-      video_buffer->tail %= (video_buffer->capacity);
-      scond_signal(video_buffer->open_cond);
-   }
-
-   slock_unlock(video_buffer->lock);
+   if (VB_STATUS(video_buffer, context->index) == KB_FINISHED)
+      video_buffer_advance_tail(video_buffer, context->index);
 }
 
 static void video_buffer_get_finished_slot(
       video_buffer_t *video_buffer,
       video_decoder_context_t **context)
 {
-   slock_lock(video_buffer->lock);
+   int tail = VB_TAIL(video_buffer);
+   if (VB_STATUS(video_buffer, tail) == KB_FINISHED)
+      *context = &video_buffer->buffer[tail];
+}
+#endif
 
-   if (video_buffer->status[video_buffer->tail] == KB_FINISHED)
-      *context = &video_buffer->buffer[video_buffer->tail];
+/* The software video path shows a frame straight out of its slot
+ * instead of copying it somewhere first, so it has to keep the slot
+ * until the frame after it is on the screen: the frontend is entitled
+ * to come back for the last frame it was given (a paused menu redraws
+ * it), and a slot that went back to the decoder would be half the next
+ * picture by then.
+ *
+ * Holding is just not opening: the slot stays KB_FINISHED at the tail,
+ * which is the one place the decoder cannot go. What is returned with
+ * it is the generation it was taken in. */
+static video_decoder_context_t *video_buffer_hold_finished_slot(
+      video_buffer_t *video_buffer, unsigned *generation)
+{
+   int tail = VB_TAIL(video_buffer);
 
-   slock_unlock(video_buffer->lock);
+   if (VB_STATUS(video_buffer, tail) != KB_FINISHED)
+      return NULL;
+   *generation = (unsigned)retro_atomic_load_acquire_int(
+         &video_buffer->generation);
+   return &video_buffer->buffer[tail];
 }
 
+/* Gives a held slot back. If the buffer was cleared in the meantime
+ * (a seek) the slot was already taken back, and the same index may
+ * well be finished again with a frame nobody has shown - opening it
+ * on the strength of its status alone would drop that frame and move
+ * the tail past it. The generation says which it is. */
+static void video_buffer_release_held_slot(
+      video_buffer_t *video_buffer,
+      video_decoder_context_t *context, unsigned generation)
+{
+   if (     (unsigned)retro_atomic_load_acquire_int(
+               &video_buffer->generation) == generation
+         && VB_STATUS(video_buffer, context->index) == KB_FINISHED)
+      video_buffer_advance_tail(video_buffer, context->index);
+}
+
+/* Main thread: drops the finished frames at the tail, for a decode
+ * thread that has no slot to decode into while the main thread waits
+ * on it for something else. Returns how many. */
+static unsigned video_buffer_drop_finished(video_buffer_t *video_buffer)
+{
+   unsigned dropped = 0;
+   int      tail;
+
+   while (VB_STATUS(video_buffer, tail = VB_TAIL(video_buffer))
+         == KB_FINISHED && dropped < video_buffer->capacity)
+   {
+      video_buffer_advance_tail(video_buffer, (unsigned)tail);
+      dropped++;
+   }
+   return dropped;
+}
+
+/* Scaling pool worker. */
 static void video_buffer_finish_slot(
       video_buffer_t *video_buffer,
       video_decoder_context_t *context)
 {
-   slock_lock(video_buffer->lock);
-
-   if (video_buffer->status[context->index] == KB_IN_PROGRESS)
+   if (VB_STATUS(video_buffer, context->index) == KB_IN_PROGRESS)
    {
-      video_buffer->status[context->index] = KB_FINISHED;
-      scond_signal(video_buffer->finished_cond);
+      VB_SET(video_buffer, context->index, KB_FINISHED);
+      retro_eventcount_notify(&video_buffer->ec);
    }
-
-   slock_unlock(video_buffer->lock);
 }
 
-static bool video_buffer_wait_for_finished_slot(video_buffer_t *video_buffer)
+/* Waits for the slot at the tail to be finished, or for the decode
+ * thread to be gone - it ends at the end of the file, and a slot it
+ * never claimed is never finished. Says whether the slot is. */
+static bool video_buffer_wait_for_finished_slot(video_buffer_t *video_buffer,
+      retro_atomic_int_t *thread_dead)
 {
-   slock_lock(video_buffer->lock);
-
-   while (video_buffer->status[video_buffer->tail] != KB_FINISHED)
-      scond_wait(video_buffer->finished_cond, video_buffer->lock);
-
-   slock_unlock(video_buffer->lock);
-
-   return true;
+   for (;;)
+   {
+      int key;
+      if (VB_STATUS(video_buffer, VB_TAIL(video_buffer)) == KB_FINISHED)
+         return true;
+      if (retro_atomic_load_acquire_int(thread_dead))
+         break;
+      key = retro_eventcount_prepare_wait(&video_buffer->ec);
+      if (     VB_STATUS(video_buffer, VB_TAIL(video_buffer)) == KB_FINISHED
+            || retro_atomic_load_acquire_int(thread_dead))
+      {
+         retro_eventcount_cancel_wait(&video_buffer->ec);
+         continue;
+      }
+      retro_eventcount_commit_wait(&video_buffer->ec, key);
+   }
+   return VB_STATUS(video_buffer, VB_TAIL(video_buffer)) == KB_FINISHED;
 }
 
-/* Waits up to timeout_us for a slot to open, and says whether one
- * did. The open_cond a released slot signals has been there all
- * along with nothing waiting on it: the decode thread asked
- * video_buffer_has_open_slot() in a loop instead, taking and dropping
- * the lock as fast as it could go, which is a core burned for as long
- * as the buffer stays full - and full is the normal state whenever
- * the decoder outruns the display, which is most of the time.
- *
- * Timed rather than indefinite because the caller has an escape to
- * check: the main thread may go to sleep while this waits, and that
- * is what the caller treats as a deadlock. */
+/* Audio decoded ahead of playback this deep means the next video frame
+ * lies across a gap in the video track (frames dropped while
+ * recording, variable frame rate). The audio queue is 2 s. */
+#define VIDEO_GAP_AUDIO_BACKLOG 1.0
+
+static double audio_backlog_seconds(void);
+
+/* Main thread: waits for slot @index to be finished, like the wait
+ * above, but gives up across a gap in the video track. The decode
+ * thread only decodes a video packet once audio has caught up to it,
+ * so with this thread waiting and not taking audio it fills the audio
+ * queue and blocks too. The caller holds the frame on screen instead
+ * and keeps playing audio until the decoder reaches the next one. */
+static bool video_buffer_wait_for_frame(video_buffer_t *video_buffer,
+      unsigned index, retro_atomic_int_t *thread_dead)
+{
+   for (;;)
+   {
+      int key;
+      if (VB_STATUS(video_buffer, index) == KB_FINISHED)
+         return true;
+      if (     retro_atomic_load_acquire_int(thread_dead)
+            || audio_backlog_seconds() >= VIDEO_GAP_AUDIO_BACKLOG)
+         return false;
+      key = retro_eventcount_prepare_wait(&video_buffer->ec);
+      if (     VB_STATUS(video_buffer, index) == KB_FINISHED
+            || retro_atomic_load_acquire_int(thread_dead))
+      {
+         retro_eventcount_cancel_wait(&video_buffer->ec);
+         continue;
+      }
+      /* Bounded: the audio backlog grows without a notify. */
+      retro_eventcount_commit_wait_timeout(&video_buffer->ec, key, 10000);
+   }
+}
+
+/* Wakes every wait on the buffer to re-test: the decode thread is
+ * gone, or a waiter has something else to look at. */
+static void video_buffer_wake(video_buffer_t *video_buffer)
+{
+   if (video_buffer)
+      retro_eventcount_notify(&video_buffer->ec);
+}
+
+/* Decode thread: waits up to timeout_us (negative: no bound, zero: not
+ * at all) for the slot at the head to be open, or for @stop to say
+ * stop. Says whether the slot is open. */
 static bool video_buffer_wait_for_open_slot(video_buffer_t *video_buffer,
-      int64_t timeout_us)
+      bool (*stop)(void), int64_t timeout_us)
 {
-   bool ret;
-
-   slock_lock(video_buffer->lock);
-
-   if (video_buffer->status[video_buffer->head] != KB_OPEN)
-      scond_wait_timeout(video_buffer->open_cond, video_buffer->lock,
+   int key;
+   if (VB_STATUS(video_buffer, VB_HEAD(video_buffer)) == KB_OPEN)
+      return true;
+   if (!timeout_us || stop())
+      return false;
+   key = retro_eventcount_prepare_wait(&video_buffer->ec);
+   if (     VB_STATUS(video_buffer, VB_HEAD(video_buffer)) == KB_OPEN
+         || stop())
+      retro_eventcount_cancel_wait(&video_buffer->ec);
+   else if (timeout_us < 0)
+      retro_eventcount_commit_wait(&video_buffer->ec, key);
+   else
+      retro_eventcount_commit_wait_timeout(&video_buffer->ec, key,
             timeout_us);
-   ret = video_buffer->status[video_buffer->head] == KB_OPEN;
-
-   slock_unlock(video_buffer->lock);
-
-   return ret;
-}
-
-static bool video_buffer_has_open_slot(video_buffer_t *video_buffer)
-{
-   bool ret = false;
-
-   slock_lock(video_buffer->lock);
-
-   if (video_buffer->status[video_buffer->head] == KB_OPEN)
-      ret = true;
-
-   slock_unlock(video_buffer->lock);
-
-   return ret;
-}
-
-bool video_buffer_has_finished_slot(video_buffer_t *video_buffer)
-{
-   bool ret = false;
-
-   slock_lock(video_buffer->lock);
-
-   if (video_buffer->status[video_buffer->tail] == KB_FINISHED)
-      ret = true;
-
-   slock_unlock(video_buffer->lock);
-
-   return ret;
+   return VB_STATUS(video_buffer, VB_HEAD(video_buffer)) == KB_OPEN;
 }
 
 static packet_buffer_t *packet_buffer_create(void)
@@ -537,9 +650,6 @@ static retro_input_state_t CORE_PREFIX(input_state_cb);
 #define FFMPEG3 ((LIBAVUTIL_VERSION_INT < AV_VERSION_INT(56, 6, 100)) || \
       (LIBAVCODEC_VERSION_INT < AV_VERSION_INT(58, 10, 100)))
 #endif
-#ifndef FFMPEG8
-#define FFMPEG8 (LIBAVCODEC_VERSION_MAJOR >= 62)
-#endif
 
 #define MAX_STREAMS 8
 /* Sentinel return value indicating no frame available (EAGAIN/EOF) */
@@ -554,14 +664,24 @@ struct attachment
 /* GL stuff */
 struct frame
 {
+   double pts;
 #if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
-   GLuint tex;
+   GLuint tex;        /* RGB, or the luma plane */
+   GLuint tex_u;      /* Cb, or interleaved CbCr */
+   GLuint tex_v;      /* Cr */
 #if !defined(HAVE_OPENGLES)
    GLuint pbo;
 #endif
+   unsigned kind;     /* FFMPEG_FRAME_* */
+   unsigned yuv;      /* IMAGE_YUV_FLAG_* of a planar frame */
+   unsigned dims;     /* a planar frame's: width low, height high */
 #endif
-   double pts;
 };
+
+/* What a frame's textures hold */
+#define FFMPEG_FRAME_RGB  0
+#define FFMPEG_FRAME_I420 1
+#define FFMPEG_FRAME_NV12 2
 
 struct media_info
 {
@@ -678,7 +798,9 @@ typedef struct ffmpeg_core_ctx
    AVFormatContext *fctx;
    AVCodecContext *vctx;
    int video_stream_index;
-   enum AVColorSpace color_space;
+   /* enum AVColorSpace: the main thread sets it, the scaling pool
+    * reads it. */
+   retro_atomic_int_t color_space;
 
    /* Decoder configuration */
    unsigned sw_decoder_threads;
@@ -692,16 +814,21 @@ typedef struct ffmpeg_core_ctx
    enum AVPixelFormat hw_pix_fmt;
    bool force_sw_decoder;
 #endif
+   /* Try platform hardware decoders (h264_nvv4l2, h264_v4l2m2m,
+    * h264_mediacodec, ...) in decoder detection: ffmpeg_hw_wrappers. */
+   bool use_hw_wrappers;
 
    /* Stream bookkeeping */
    AVCodecContext *actx[MAX_STREAMS];
    AVCodecContext *sctx[MAX_STREAMS];
    int audio_streams[MAX_STREAMS];
    int audio_streams_num;
-   int audio_stream_idx;
+   /* The tracks playing: the main thread picks, the decode thread
+    * reads. */
+   retro_atomic_int_t audio_stream_idx;
    int subtitle_streams[MAX_STREAMS];
    int subtitle_streams_num;
-   int subtitle_stream_idx;
+   retro_atomic_int_t subtitle_stream_idx;
 
 #ifdef HAVE_SSA
    /* ASS/SSA subtitles */
@@ -710,7 +837,15 @@ typedef struct ffmpeg_core_ctx
    ASS_Track *ass_track[MAX_STREAMS];
    uint8_t *ass_extra_data[MAX_STREAMS];
    size_t ass_extra_data_size[MAX_STREAMS];
+   /* Each track's newest change from the decode thread, for the thread
+    * that renders, which alone calls into libass once the tracks are
+    * made. */
+#ifdef RETRO_ATOMIC_HAS_PTR
+   retro_atomic_ptr_t ass_changes[MAX_STREAMS];
+#else
+   struct ass_change *ass_changes[MAX_STREAMS];
    slock_t *ass_lock;
+#endif
 #endif
 
    /* Attachments (e.g. embedded fonts) */
@@ -729,39 +864,52 @@ typedef struct ffmpeg_core_ctx
    uint64_t audio_frames;
    double pts_bias;
 
-   /* Threaded FIFOs */
-   /* Both threads' flags to each other.  Written under fifo_lock, but
-    * read in places without it - decode_thread's loop condition, the
-    * video path's deadlock check of main_sleeping - so they are
-    * atomics rather than the volatile bool / plain bool they were,
-    * which TSan flagged. */
-   retro_atomic_int_t decode_thread_dead;
+   /* The decode thread and the main thread talk through atomics and
+    * two eventcounts, without a lock: main_ec is what the main thread
+    * sleeps on (audio, the end of a seek, the decode thread gone),
+    * decode_ec what the decode thread sleeps on (room for audio, a
+    * seek). Each side notifies after the store the other waits for;
+    * the video slots have the video buffer's own. */
+   retro_eventcount_t main_ec;
+   retro_eventcount_t decode_ec;
    /* Decoded audio, decode thread -> main thread: one producer, one
-    * consumer, so a lock-free retro_spsc ring.  fifo_lock no longer
-    * covers the read and the write themselves - only the handshake
-    * around them (the waits, decode_thread_dead, main_sleeping, the
-    * seek request and decode_last_audio_time).  The three places
-    * that empty it: the main thread's seek request skips what it
-    * holds from the consumer side, which is safe against a live
-    * producer; the decode thread's post-seek and deadlock clears
-    * reset it whole, which is only legal with the consumer quiesced,
-    * and it is - both run under fifo_lock while main_sleeping says
-    * the main thread is parked in scond_wait on that same lock. */
+    * consumer, a retro_spsc ring. The main thread empties it from the
+    * consumer side; only the decode thread's post-seek reset takes it
+    * whole, while the main thread waits for the seek and touches
+    * nothing. */
    retro_spsc_t audio_decode_fifo;
-   bool audio_decode_fifo_init;
-   scond_t *fifo_cond;
-   scond_t *fifo_decode_cond;
-   slock_t *fifo_lock;
-   slock_t *decode_thread_lock;
+   /* One run's worth of audio drained from the ring, sized with it. */
+   int16_t *run_audio_buffer;
    sthread_t *decode_thread_handle;
-   double decode_last_audio_time;
-   retro_atomic_int_t main_sleeping;
+   retro_atomic_int_t decode_thread_dead;
+   /* The decode thread can not go on: audio_starved holds the bytes it
+    * needs room for in a full ring, video_starved says it has no open
+    * slot. The main thread, finding one while it waits for audio the
+    * decode thread therefore never sends, makes the room from its own
+    * side - drops the buffered audio, or the finished frames - and
+    * the decode thread clears its flag when it moves on. */
+   retro_atomic_int_t audio_starved;
+   retro_atomic_int_t video_starved;
+   /* The time of the last audio decoded, decode thread -> main
+    * thread: a double in two halves under a sequence count. */
+   retro_atomic_int_t audio_time_seq;
+   retro_atomic_int_t audio_time_bits[2];
+   bool audio_decode_fifo_init;
+   bool ecs_inited;
 
+#ifdef HAVE_OPENGLES
+   /* Fallback for row strides the GL upload cannot represent. */
    uint32_t *video_frame_temp_buffer;
+   bool gles_unpack_row_length;
+#endif
 
-   /* Seeking */
-   /* Atomic for the same reason as main_sleeping: decode_video reads
-    * it in its deadlock check without fifo_lock. */
+   /* Software video path: the slot the frame on screen lives in. */
+   video_decoder_context_t *held_slot;
+   unsigned held_generation;
+
+   /* Seeking: the main thread sets seek_time, then do_seek; the decode
+    * thread reads seek_time once it sees do_seek, and clears do_seek
+    * when the seek is done. */
    retro_atomic_int_t do_seek;
    double seek_time;
    int seek_l2;
@@ -789,6 +937,9 @@ typedef struct ffmpeg_core_ctx
    GLint vertex_loc;
    GLint tex_loc;
    GLint mix_loc;
+   GLint kind_loc[2];
+   GLint yuv_loc[2];
+   GLint chroma_loc[2];
 #endif
 
    /* Media info */
@@ -813,6 +964,7 @@ static ffmpeg_core_ctx_t g_ctx;
 #define HW_DECODER_STR             (g_ctx.hw_decoder)
 #define HW_DECODING_ENABLED_STR    (g_ctx.hw_decoding_enabled)
 #define FORCE_SW_DECODER_STR       (g_ctx.force_sw_decoder)
+#define USE_HW_WRAPPERS_STR        (g_ctx.use_hw_wrappers)
 #endif
 #define ACTX_STR                   (g_ctx.actx)
 #define SCTX_STR                   (g_ctx.sctx)
@@ -825,7 +977,6 @@ static ffmpeg_core_ctx_t g_ctx;
 #define ASS_TRACK_STR              (g_ctx.ass_track)
 #define ASS_EXTRA_DATA_STR         (g_ctx.ass_extra_data)
 #define ASS_EXTRA_DATA_SIZE_STR    (g_ctx.ass_extra_data_size)
-#define ASS_LOCK_STR               (g_ctx.ass_lock)
 #endif
 #define ATTACHMENTS_STR            (g_ctx.attachments)
 #define ATTACHMENTS_SIZE_STR       (g_ctx.attachments_size)
@@ -840,15 +991,14 @@ static ffmpeg_core_ctx_t g_ctx;
 #define DECODE_THREAD_DEAD_STR     retro_atomic_load_acquire_int(&g_ctx.decode_thread_dead)
 #define DECODE_THREAD_DEAD_SET(v)  retro_atomic_store_release_int(&g_ctx.decode_thread_dead, (v))
 #define AUDIO_DECODE_FIFO_STR      (g_ctx.audio_decode_fifo)
-#define FIFO_COND_STR              (g_ctx.fifo_cond)
-#define FIFO_DECODE_COND_STR       (g_ctx.fifo_decode_cond)
-#define FIFO_LOCK_STR              (g_ctx.fifo_lock)
-#define DECODE_THREAD_LOCK_STR     (g_ctx.decode_thread_lock)
 #define DECODE_THREAD_HANDLE_STR   (g_ctx.decode_thread_handle)
-#define DECODE_LAST_AUDIO_TIME_STR (g_ctx.decode_last_audio_time)
-#define MAIN_SLEEPING_STR          retro_atomic_load_acquire_int(&g_ctx.main_sleeping)
-#define MAIN_SLEEPING_SET(v)       retro_atomic_store_release_int(&g_ctx.main_sleeping, (v))
+#define AUDIO_STREAM_IDX_STR       retro_atomic_load_acquire_int(&g_ctx.audio_stream_idx)
+#define AUDIO_STREAM_IDX_SET(v)    retro_atomic_store_release_int(&g_ctx.audio_stream_idx, (v))
+#define SUBTITLE_STREAM_IDX_STR    retro_atomic_load_acquire_int(&g_ctx.subtitle_stream_idx)
+#define SUBTITLE_STREAM_IDX_SET(v) retro_atomic_store_release_int(&g_ctx.subtitle_stream_idx, (v))
+#ifdef HAVE_OPENGLES
 #define VIDEO_FRAME_TEMP_BUFFER_STR (g_ctx.video_frame_temp_buffer)
+#endif
 #define DO_SEEK_STR                retro_atomic_load_acquire_int(&g_ctx.do_seek)
 #define DO_SEEK_SET(v)             retro_atomic_store_release_int(&g_ctx.do_seek, (v))
 #define SEEK_TIME_STR              (g_ctx.seek_time)
@@ -1767,8 +1917,101 @@ static void hwfft_render(hwfft_t *fft, GLuint backbuffer, unsigned width, unsign
 
 #endif /* HAVE_FFMPEG_FFT */
 
+static const AVCodec *retro_find_decoder(enum AVCodecID codec_id)
+{
+   const AVCodec *codec = NULL;
+
+   if (codec_id == AV_CODEC_ID_AV1)
+   {
+      if ((codec = avcodec_find_decoder_by_name("libdav1d")))
+         return codec;
+
+      if ((codec = avcodec_find_decoder_by_name("libaom-av1")))
+      {
+         log_cb(RETRO_LOG_WARN, "[FFMPEG] libdav1d is not available; falling back to libaom-av1.\n");
+         return codec;
+      }
+   }
+
+   return avcodec_find_decoder(codec_id);
+}
+
 #ifdef HAVE_SSA
 static void render_ass_img(AVFrame *conv_frame, ASS_Image *img);
+
+/* A track's events dropped, then @line added if any. Each one
+ * replaces the last, so a track only needs its newest. */
+struct ass_change
+{
+   long long start;
+   long long duration;
+   size_t    len;
+   char      line[1];
+};
+
+static struct ass_change *ass_change_swap(unsigned i, struct ass_change *ev)
+{
+#ifdef RETRO_ATOMIC_HAS_PTR
+   return (struct ass_change*)retro_atomic_exchange_ptr(&g_ctx.ass_changes[i], ev);
+#else
+   struct ass_change *old;
+   slock_lock(g_ctx.ass_lock);
+   old                 = g_ctx.ass_changes[i];
+   g_ctx.ass_changes[i] = ev;
+   slock_unlock(g_ctx.ass_lock);
+   return old;
+#endif
+}
+
+/* Decode thread. */
+static void ass_change_push(ASS_Track *track, const char *line,
+      long long start, long long duration)
+{
+   unsigned          i;
+   size_t            len = line ? strlen(line) : 0;
+   struct ass_change *ev;
+   for (i = 0; i < MAX_STREAMS; i++)
+      if (ASS_TRACK_STR[i] == track)
+         break;
+   if (i == MAX_STREAMS || !track)
+      return;
+   if (!(ev = (struct ass_change*)malloc(sizeof(*ev) + len)))
+      return;
+   ev->start    = start;
+   ev->duration = duration;
+   ev->len      = len;
+   if (line)
+      memcpy(ev->line, line, len + 1);
+   free(ass_change_swap(i, ev));
+}
+
+/* The renderer's thread: the tracks brought up to date. With @apply
+ * false, only freed. */
+static void ass_changes_run(bool apply)
+{
+   unsigned i;
+   for (i = 0; i < MAX_STREAMS; i++)
+   {
+      struct ass_change *ev;
+#ifdef RETRO_ATOMIC_HAS_PTR
+      if (!retro_atomic_load_acquire_ptr(&g_ctx.ass_changes[i]))
+         continue;
+#else
+      if (!g_ctx.ass_lock)
+         return;
+#endif
+      if (!(ev = ass_change_swap(i, NULL)))
+         continue;
+      if (apply && ASS_TRACK_STR[i])
+      {
+         ass_flush_events(ASS_TRACK_STR[i]);
+         if (ev->len)
+            ass_process_chunk(ASS_TRACK_STR[i], ev->line, (int)ev->len,
+                  ev->start, ev->duration);
+      }
+      free(ev);
+   }
+}
 #endif
 
 #ifdef HAVE_SSA
@@ -1800,6 +2043,8 @@ static void append_attachment(const uint8_t *data, size_t len)
 void CORE_PREFIX(retro_init)(void)
 {
    RESET_TRIGGERED_STR = false;
+   /* The stream's own, until the option says otherwise */
+   retro_atomic_int_init(&g_ctx.color_space, AVCOL_SPC_UNSPECIFIED);
 
 #if FFMPEG3
    av_register_all();
@@ -1834,8 +2079,15 @@ void CORE_PREFIX(retro_deinit)(void)
     * retro_unload_game(). */
    memset(&g_ctx, 0, sizeof(g_ctx));
    retro_atomic_int_init(&g_ctx.decode_thread_dead, 0);
-   retro_atomic_int_init(&g_ctx.main_sleeping, 0);
    retro_atomic_int_init(&g_ctx.do_seek, 0);
+   retro_atomic_int_init(&g_ctx.audio_starved, 0);
+   retro_atomic_int_init(&g_ctx.video_starved, 0);
+   retro_atomic_int_init(&g_ctx.audio_time_seq, 0);
+   retro_atomic_int_init(&g_ctx.audio_time_bits[0], 0);
+   retro_atomic_int_init(&g_ctx.audio_time_bits[1], 0);
+   retro_atomic_int_init(&g_ctx.audio_stream_idx, 0);
+   retro_atomic_int_init(&g_ctx.subtitle_stream_idx, 0);
+   retro_atomic_int_init(&g_ctx.color_space, AVCOL_SPC_UNSPECIFIED);
 }
 
 unsigned CORE_PREFIX(retro_api_version)(void)
@@ -1849,13 +2101,112 @@ void CORE_PREFIX(retro_set_controller_port_device)(unsigned port, unsigned devic
    (void)device;
 }
 
+/* Formats this core has always claimed. */
+#define FFMPEG_CORE_BASE_EXTENSIONS \
+   "mkv|avi|f4v|f4f|3gp|ogm|flv|mp4|mp3|flac|ogg|m4a|webm|3g2|mov|wmv|mpg|mpeg|vob|asf|divx|m2p|m2ts|ps|ts|mxf|wma|wav"
+
+/* Further formats, claimed only when this FFmpeg build can open them:
+ * RetroArch runs on platforms whose FFmpeg builds differ widely, so
+ * each needs its demuxer and, where the format implies one, its
+ * decoder. Keep in sync with the media types in msg_hash.c. */
+static const struct
+{
+   const char *ext;
+   const char *demuxer;
+   enum AVCodecID codec; /* AV_CODEC_ID_NONE: container only */
+} ffmpeg_core_extra_formats[] = {
+   { "ogv",  "ogg",       AV_CODEC_ID_THEORA   },
+   { "oga",  "ogg",       AV_CODEC_ID_VORBIS   },
+   { "opus", "ogg",       AV_CODEC_ID_OPUS     },
+   { "spx",  "ogg",       AV_CODEC_ID_SPEEX    },
+   { "mka",  "matroska",  AV_CODEC_ID_NONE     },
+   { "mk3d", "matroska",  AV_CODEC_ID_NONE     },
+   { "weba", "matroska",  AV_CODEC_ID_NONE     },
+   { "m4v",  "mov",       AV_CODEC_ID_NONE     },
+   { "m4b",  "mov",       AV_CODEC_ID_AAC      },
+   { "aac",  "aac",       AV_CODEC_ID_AAC      },
+   { "ac3",  "ac3",       AV_CODEC_ID_AC3      },
+   { "eac3", "eac3",      AV_CODEC_ID_EAC3     },
+   { "dts",  "dts",       AV_CODEC_ID_DTS      },
+   { "mts",  "mpegts",    AV_CODEC_ID_NONE     },
+   { "m2t",  "mpegts",    AV_CODEC_ID_NONE     },
+   { "m2v",  "mpegvideo", AV_CODEC_ID_MPEG2VIDEO },
+   { "mp2",  "mp3",       AV_CODEC_ID_MP2      },
+   { "aif",  "aiff",      AV_CODEC_ID_NONE     },
+   { "aiff", "aiff",      AV_CODEC_ID_NONE     },
+   { "wv",   "wv",        AV_CODEC_ID_WAVPACK  },
+   { "ape",  "ape",       AV_CODEC_ID_APE      },
+   { "tta",  "tta",       AV_CODEC_ID_TTA      },
+   { "mpc",  "mpc",       AV_CODEC_ID_MUSEPACK7 },
+   { "amr",  "amr",       AV_CODEC_ID_AMR_NB   },
+   { "au",   "au",        AV_CODEC_ID_NONE     },
+   { "caf",  "caf",       AV_CODEC_ID_NONE     },
+   { "rm",   "rm",        AV_CODEC_ID_NONE     },
+   { "rmvb", "rm",        AV_CODEC_ID_NONE     },
+   { "nut",  "nut",       AV_CODEC_ID_NONE     },
+   { "dv",   "dv",        AV_CODEC_ID_DVVIDEO  },
+   { "ivf",  "ivf",       AV_CODEC_ID_NONE     },
+};
+
+static bool ffmpeg_core_extra_format_ok(unsigned i)
+{
+   if (!av_find_input_format(ffmpeg_core_extra_formats[i].demuxer))
+      return false;
+   if (     ffmpeg_core_extra_formats[i].codec != AV_CODEC_ID_NONE
+         && !avcodec_find_decoder(ffmpeg_core_extra_formats[i].codec))
+      return false;
+   return true;
+}
+
+/* Exported for the frontend's media type detection (msg_hash.c lists
+ * these extensions as movie/music): true if this build can open ext.
+ * Base formats are always claimed. */
+/* Appends s to the extension list in buf, if it fits. */
+static size_t ffmpeg_core_append(char *buf, size_t len, size_t size,
+      const char *s)
+{
+   size_t n = strlen(s);
+   if (len + n + 1 > size)
+      return len;
+   memcpy(buf + len, s, n + 1);
+   return len + n;
+}
+
+bool CORE_PREFIX(ffmpeg_core_supports_extension)(const char *ext)
+{
+   unsigned i;
+   for (i = 0; i < sizeof(ffmpeg_core_extra_formats)
+         / sizeof(ffmpeg_core_extra_formats[0]); i++)
+      if (!strcmp(ext, ffmpeg_core_extra_formats[i].ext))
+         return ffmpeg_core_extra_format_ok(i);
+   return true;
+}
+
 void CORE_PREFIX(retro_get_system_info)(struct retro_system_info *info)
 {
+   static char extensions[512];
+
+   if (!*extensions)
+   {
+      unsigned i;
+      size_t _len = ffmpeg_core_append(extensions, 0, sizeof(extensions),
+            FFMPEG_CORE_BASE_EXTENSIONS);
+      for (i = 0; i < sizeof(ffmpeg_core_extra_formats)
+            / sizeof(ffmpeg_core_extra_formats[0]); i++)
+      {
+         if (!ffmpeg_core_extra_format_ok(i))
+            continue;
+         _len = ffmpeg_core_append(extensions, _len, sizeof(extensions), "|");
+         _len = ffmpeg_core_append(extensions, _len, sizeof(extensions),
+               ffmpeg_core_extra_formats[i].ext);
+      }
+   }
+
    memset(info, 0, sizeof(*info));
    info->library_name     = "FFmpeg";
    info->library_version  = "v1";
    info->need_fullpath    = true;
-   info->valid_extensions = "mkv|avi|f4v|f4f|3gp|ogm|flv|mp4|mp3|flac|ogg|m4a|webm|3g2|mov|wmv|mpg|mpeg|vob|asf|divx|m2p|m2ts|ps|ts|mxf|wma|wav";
+   info->valid_extensions = extensions;
 }
 
 void CORE_PREFIX(retro_get_system_av_info)(struct retro_system_av_info *info)
@@ -1889,6 +2240,9 @@ void CORE_PREFIX(retro_set_environment)(retro_environment_t cb)
 #if ENABLE_HW_ACCEL
       { "ffmpeg_hw_decoder", "Use Hardware decoder (restart); off|auto|"
          "cuda|d3d11va|drm|dxva2|mediacodec|opencl|qsv|vaapi|vdpau|videotoolbox" },
+#endif
+#if !FFMPEG3
+      { "ffmpeg_hw_wrappers", "Use platform hardware decoders (restart); enabled|disabled" },
 #endif
       { "ffmpeg_sw_decoder_threads", "Software decoder thread count (restart); auto|1|2|4|6|8|10|12|14|16" },
 #if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
@@ -2005,18 +2359,27 @@ static void check_variables(bool firststart)
 
    if (CORE_PREFIX(environ_cb)(RETRO_ENVIRONMENT_GET_VARIABLE, &color_var) && color_var.value)
    {
-      slock_lock(DECODE_THREAD_LOCK_STR);
+      int space = AVCOL_SPC_UNSPECIFIED;
       if (memcmp(color_var.value, "BT.709", 6) == 0)
-         g_ctx.color_space = AVCOL_SPC_BT709;
+         space = AVCOL_SPC_BT709;
       else if (memcmp(color_var.value, "BT.601", 6) == 0)
-         g_ctx.color_space = AVCOL_SPC_BT470BG;
+         space = AVCOL_SPC_BT470BG;
       else if (memcmp(color_var.value, "FCC", 3) == 0)
-         g_ctx.color_space = AVCOL_SPC_FCC;
+         space = AVCOL_SPC_FCC;
       else if (memcmp(color_var.value, "SMPTE240M", 9) == 0)
-         g_ctx.color_space = AVCOL_SPC_SMPTE240M;
-      else
-         g_ctx.color_space = AVCOL_SPC_UNSPECIFIED;
-      slock_unlock(DECODE_THREAD_LOCK_STR);
+         space = AVCOL_SPC_SMPTE240M;
+      retro_atomic_store_release_int(&g_ctx.color_space, space);
+   }
+
+   if (firststart)
+   {
+      struct retro_variable wrap_var = {0};
+      wrap_var.key        = "ffmpeg_hw_wrappers";
+      USE_HW_WRAPPERS_STR = true;
+      if (     CORE_PREFIX(environ_cb)(RETRO_ENVIRONMENT_GET_VARIABLE, &wrap_var)
+            && wrap_var.value
+            && !strcmp(wrap_var.value, "disabled"))
+         USE_HW_WRAPPERS_STR = false;
    }
 
 #if ENABLE_HW_ACCEL
@@ -2076,6 +2439,119 @@ static void check_variables(bool firststart)
    }
 }
 
+/* ---- the two threads' handshake ---- */
+
+/* Decode thread: the time of the audio it has decoded up to. */
+static void decode_audio_time_set(double t)
+{
+   uint32_t w[2];
+   int      seq = retro_atomic_load_relaxed_int(&g_ctx.audio_time_seq);
+   memcpy(w, &t, sizeof(w));
+   retro_atomic_store_relaxed_int(&g_ctx.audio_time_seq, seq + 1);
+   retro_atomic_thread_fence_release();
+   retro_atomic_store_relaxed_int(&g_ctx.audio_time_bits[0], (int)w[0]);
+   retro_atomic_store_relaxed_int(&g_ctx.audio_time_bits[1], (int)w[1]);
+   retro_atomic_store_release_int(&g_ctx.audio_time_seq, seq + 2);
+}
+
+static double decode_audio_time(void)
+{
+   uint32_t w[2];
+   double   t;
+   for (;;)
+   {
+      int seq = retro_atomic_load_acquire_int(&g_ctx.audio_time_seq);
+      if (seq & 1)
+         continue;
+      w[0] = (uint32_t)retro_atomic_load_relaxed_int(&g_ctx.audio_time_bits[0]);
+      w[1] = (uint32_t)retro_atomic_load_relaxed_int(&g_ctx.audio_time_bits[1]);
+      retro_atomic_thread_fence_acquire();
+      if (retro_atomic_load_relaxed_int(&g_ctx.audio_time_seq) == seq)
+         break;
+   }
+   memcpy(&t, w, sizeof(t));
+   return t;
+}
+
+/* Main thread: is the decode thread waiting for room the main thread
+ * can make? Audio: the bytes it needs do not fit beside what is
+ * buffered (which only the main thread can drain). Video: a finished
+ * frame stands at the tail. */
+static bool main_decoder_starved(void)
+{
+   size_t need = (size_t)retro_atomic_load_acquire_int(&g_ctx.audio_starved);
+   if (need && g_ctx.audio_decode_fifo_init)
+   {
+      size_t avail = retro_spsc_read_avail(&AUDIO_DECODE_FIFO_STR);
+      if (avail && AUDIO_DECODE_FIFO_STR.capacity - avail < need)
+         return true;
+   }
+   return retro_atomic_load_acquire_int(&g_ctx.video_starved)
+      && VIDEO_BUFFER_STR
+      && VB_STATUS(VIDEO_BUFFER_STR, VB_TAIL(VIDEO_BUFFER_STR))
+         == KB_FINISHED;
+}
+
+/* Main thread, waiting for audio: makes the room main_decoder_starved()
+ * found. The decode thread can not get to the audio the main thread
+ * waits for until it has it. */
+static void main_feed_starved_decoder(void)
+{
+   size_t need = (size_t)retro_atomic_load_acquire_int(&g_ctx.audio_starved);
+   if (need && g_ctx.audio_decode_fifo_init)
+   {
+      size_t avail = retro_spsc_read_avail(&AUDIO_DECODE_FIFO_STR);
+      if (avail && AUDIO_DECODE_FIFO_STR.capacity - avail < need)
+      {
+         log_cb(RETRO_LOG_ERROR, "[FFMPEG] Thread: Audio deadlock detected.\n");
+         retro_spsc_skip(&AUDIO_DECODE_FIFO_STR, avail);
+         retro_eventcount_notify(&g_ctx.decode_ec);
+      }
+   }
+   if (     retro_atomic_load_acquire_int(&g_ctx.video_starved)
+         && VIDEO_BUFFER_STR
+         && video_buffer_drop_finished(VIDEO_BUFFER_STR))
+   {
+      log_cb(RETRO_LOG_ERROR, "[FFMPEG] Thread: Video deadlock detected.\n");
+      /* the frame on screen went with them */
+      g_ctx.held_slot = NULL;
+   }
+}
+
+/* Main thread: waits until @bytes of audio are buffered or the decode
+ * thread is gone. */
+static void main_wait_for_audio(size_t bytes)
+{
+   for (;;)
+   {
+      int key;
+      if (     DECODE_THREAD_DEAD_STR
+            || retro_spsc_read_avail(&AUDIO_DECODE_FIFO_STR) >= bytes)
+         return;
+      if (main_decoder_starved())
+      {
+         main_feed_starved_decoder();
+         continue;
+      }
+      key = retro_eventcount_prepare_wait(&g_ctx.main_ec);
+      if (     DECODE_THREAD_DEAD_STR
+            || retro_spsc_read_avail(&AUDIO_DECODE_FIFO_STR) >= bytes
+            || main_decoder_starved())
+      {
+         retro_eventcount_cancel_wait(&g_ctx.main_ec);
+         continue;
+      }
+      retro_eventcount_commit_wait(&g_ctx.main_ec, key);
+   }
+}
+
+/* Decode thread: a seek asked for, or the end - what it waits on
+ * stops for either. */
+static bool decode_should_stop(void)
+{
+   return DECODE_THREAD_DEAD_STR || DO_SEEK_STR;
+}
+
 static void seek_frame(int seek_frames)
 {
    char msg[256];
@@ -2091,7 +2567,11 @@ static void seek_frame(int seek_frames)
    /* Handle resets + attempts to seek to a location
     * before the start of the video */
    if ((seek_frames < 0 && (unsigned)-seek_frames > g_ctx.decoded_frame_cnt) || RESET_TRIGGERED_STR)
+   {
       g_ctx.decoded_frame_cnt = 0;
+      SEEK_L2_STR = 0;
+      SEEK_R2_STR = 0;
+   }
    /* Handle backwards seeking */
    else if (seek_frames < 0)
       g_ctx.decoded_frame_cnt += seek_frames;
@@ -2112,6 +2592,9 @@ static void seek_frame(int seek_frames)
       {
          seek_step_time = seek_time_max - current_time;
 
+         SEEK_L2_STR = 0;
+         SEEK_R2_STR = 0;
+
          /* If seek would have taken us to the
           * end of the file, restart it instead
           * (less jarring for the user in case of
@@ -2128,8 +2611,6 @@ static void seek_frame(int seek_frames)
          g_ctx.decoded_frame_cnt += seek_frames_capped;
    }
 
-   slock_lock(FIFO_LOCK_STR);
-   DO_SEEK_SET(1);
    SEEK_TIME_STR      = g_ctx.decoded_frame_cnt / MEDIA_STR.interpolate_fps;
 
    /* Convert seek time to a printable format */
@@ -2170,20 +2651,31 @@ static void seek_frame(int seek_frames)
    AUDIO_FRAMES_STR = g_ctx.decoded_frame_cnt * MEDIA_STR.sample_rate / MEDIA_STR.interpolate_fps;
 
    /* Consumer side: skip what is buffered rather than reset the
-    * cursors, since the decode thread may be mid-write. */
+    * cursors, since the decode thread may be mid-write. From the
+    * request on, the main thread leaves the ring to the decode thread
+    * until the seek is done. */
    if (g_ctx.audio_decode_fifo_init)
       retro_spsc_skip(&AUDIO_DECODE_FIFO_STR,
             retro_spsc_read_avail(&AUDIO_DECODE_FIFO_STR));
-   scond_signal(FIFO_DECODE_COND_STR);
 
-   while (!DECODE_THREAD_DEAD_STR && DO_SEEK_STR)
+   /* A decode thread waiting for room or a slot stops waiting. */
+   DO_SEEK_SET(1);
+   retro_eventcount_notify(&g_ctx.decode_ec);
+   video_buffer_wake(VIDEO_BUFFER_STR);
+
+   for (;;)
    {
-      MAIN_SLEEPING_SET(1);
-      scond_wait(FIFO_COND_STR, FIFO_LOCK_STR);
-      MAIN_SLEEPING_SET(0);
+      int key;
+      if (DECODE_THREAD_DEAD_STR || !DO_SEEK_STR)
+         break;
+      key = retro_eventcount_prepare_wait(&g_ctx.main_ec);
+      if (DECODE_THREAD_DEAD_STR || !DO_SEEK_STR)
+      {
+         retro_eventcount_cancel_wait(&g_ctx.main_ec);
+         break;
+      }
+      retro_eventcount_commit_wait(&g_ctx.main_ec, key);
    }
-
-   slock_unlock(FIFO_LOCK_STR);
 }
 
 static int seek_adjust(int target)
@@ -2194,25 +2686,153 @@ static int seek_adjust(int target)
       case  10: return  30; /* silly on the face of */
       case  30: return  60; /* it, but we needed a */
       case  60: return  90; /* strong seek to get to */
-      case  90: return 300; /* the middle or end of */
-      case 300: return 310; /* a long film; the result */
-      case 310: return 330; /* is this block which is */
-      case 330: return 360; /* used to adjust the seek */
-      case 360: return 390; /* strength without using */
-      case 390: return  10; /* multiple variables. */
+      case  90: return 298; /* the middle or end of */
+      case 298: return 299; /* a long film; the result */
+      case 299: return 300; /* is this block which is */
+      case 300: return 301; /* used to adjust the seek */
+      case 301: return 302; /* strength without using */
+      case 302: return  10; /* multiple variables. */
    }
    return 0;
 }
 
+static double audio_backlog_seconds(void)
+{
+   if (     AUDIO_STREAMS_NUM_STR <= 0
+         || !g_ctx.audio_decode_fifo_init
+         || MEDIA_STR.sample_rate <= 0)
+      return 0.0;
+   return (double)retro_spsc_read_avail(&AUDIO_DECODE_FIFO_STR)
+      / (MEDIA_STR.sample_rate * sizeof(int16_t) * 2);
+}
+
+#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
+/* One plane into @tex, @w x @h texels of @bpp bytes (GL_LUMINANCE or
+ * GL_LUMINANCE_ALPHA), its rows @stride bytes apart: read in place,
+ * through the row length where the rows are padded. */
+static void ffmpeg_plane_upload(GLuint tex, const uint8_t *src, int stride,
+      unsigned w, unsigned h, unsigned bpp)
+{
+   GLenum fmt       = bpp == 2 ? GL_LUMINANCE_ALPHA : GL_LUMINANCE;
+   size_t row       = (size_t)w * bpp;
+   int row_length   = 0;
+   const void *data = src;
+   glBindTexture(GL_TEXTURE_2D, tex);
+   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+   if ((size_t)stride != row)
+   {
+#ifdef HAVE_OPENGLES
+      if (!g_ctx.gles_unpack_row_length || stride % (int)bpp)
+      {
+         /* Without the row length: the rows packed first */
+         uint8_t *dst = (uint8_t*)VIDEO_FRAME_TEMP_BUFFER_STR;
+         unsigned y;
+         for (y = 0; y < h; y++)
+            memcpy(dst + y * row, src + (size_t)y * stride, row);
+         data = dst;
+      }
+      else
+#endif
+         row_length = stride / (int)bpp;
+   }
+   if (row_length)
+      glPixelStorei(GL_UNPACK_ROW_LENGTH, row_length);
+   glTexImage2D(GL_TEXTURE_2D, 0, fmt, w, h, 0, fmt, GL_UNSIGNED_BYTE, data);
+   if (row_length)
+      glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+   glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+}
+
+/* A slot's scaled XRGB frame into @fr's texture */
+static void ffmpeg_frame_upload_rgb(struct frame *fr,
+      const video_decoder_context_t *ctx)
+{
+   unsigned y;
+   int stride, width;
+#ifdef HAVE_OPENGLES
+   int unpack_row_length = 0;
+#endif
+   const uint8_t *src    = NULL;
+   uint32_t *data        = NULL;
+#ifdef HAVE_OPENGLES
+   data  = VIDEO_FRAME_TEMP_BUFFER_STR;
+#else
+   glBindBuffer(GL_PIXEL_UNPACK_BUFFER, fr->pbo);
+#ifdef __MACH__
+   data  = (uint32_t*)glMapBuffer(GL_PIXEL_UNPACK_BUFFER, GL_WRITE_ONLY);
+#else
+   data  = (uint32_t*)glMapBufferRange(GL_PIXEL_UNPACK_BUFFER,
+         0, MEDIA_STR.width * MEDIA_STR.height * sizeof(uint32_t), GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
+#endif
+#endif
+   src   = ctx->target->data[0];
+   stride= ctx->target->linesize[0];
+   width = MEDIA_STR.width * sizeof(uint32_t);
+#ifdef HAVE_OPENGLES
+   if (g_ctx.gles_unpack_row_length && stride > width
+         && !(stride % sizeof(uint32_t)))
+      unpack_row_length = stride / sizeof(uint32_t);
+   if (stride != width && !unpack_row_length)
+#endif
+   for (y = 0; y < MEDIA_STR.height; y++, src += stride, data += width/4)
+      memcpy(data, src, width);
+
+#ifndef HAVE_OPENGLES
+   glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
+#endif
+
+   glBindTexture(GL_TEXTURE_2D, fr->tex);
+#if defined(HAVE_OPENGLES)
+   if (unpack_row_length)
+      glPixelStorei(GL_UNPACK_ROW_LENGTH, unpack_row_length);
+   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA,
+         MEDIA_STR.width, MEDIA_STR.height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+         stride == width || unpack_row_length ? (const void*)ctx->target->data[0]
+         : (const void*)VIDEO_FRAME_TEMP_BUFFER_STR);
+   if (unpack_row_length)
+      glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+#else
+   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA,
+         MEDIA_STR.width, MEDIA_STR.height, 0, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, NULL);
+#endif
+   glBindTexture(GL_TEXTURE_2D, 0);
+#ifndef HAVE_OPENGLES
+   glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+#endif
+   fr->kind = FFMPEG_FRAME_RGB;
+}
+
+/* A slot's decoded frame into @fr's textures, from its own planes, to
+ * be read with @yuv */
+static void ffmpeg_frame_upload_planar(struct frame *fr, const AVFrame *f,
+      unsigned yuv)
+{
+   unsigned w  = (unsigned)f->width;
+   unsigned h  = (unsigned)f->height;
+   unsigned cw = (w + 1) >> 1;
+   unsigned ch = (h + 1) >> 1;
+   fr->yuv     = yuv;
+   fr->dims    = ((h & 0xFFFF) << 16) | (w & 0xFFFF);
+   ffmpeg_plane_upload(fr->tex, f->data[0], f->linesize[0], w, h, 1);
+   if (f->format == AV_PIX_FMT_NV12)
+   {
+      fr->kind = FFMPEG_FRAME_NV12;
+      ffmpeg_plane_upload(fr->tex_u, f->data[1], f->linesize[1], cw, ch, 2);
+   }
+   else
+   {
+      fr->kind = FFMPEG_FRAME_I420;
+      ffmpeg_plane_upload(fr->tex_u, f->data[1], f->linesize[1], cw, ch, 1);
+      ffmpeg_plane_upload(fr->tex_v, f->data[2], f->linesize[2], cw, ch, 1);
+   }
+   glBindTexture(GL_TEXTURE_2D, 0);
+}
+#endif
+
 void CORE_PREFIX(retro_run)(void)
 {
    double min_pts;
-   /* A clip with no audio stream has a sample rate of zero, and a
-    * zero-length array is not an array: the declaration alone is
-    * undefined, before anything reads it. One element costs nothing
-    * and is never used, since to_read_frames comes out of the same
-    * rate and is zero too. */
-   int16_t audio_buffer[(MEDIA_STR.sample_rate / 20) + 1];
+   int16_t *audio_buffer        = g_ctx.run_audio_buffer;
    bool left, right, up, down, l1, l2, r1, r2;
    int16_t ret                  = 0;
    size_t to_read_frames        = 0;
@@ -2274,21 +2894,25 @@ void CORE_PREFIX(retro_run)(void)
    {
       seek_frames -= 30 * MEDIA_STR.interpolate_fps;
       SEEK_L2_STR = 0;
+      SEEK_R2_STR = 0;
    }
    if (r1 && !LAST_R1_STR)
    {
       seek_frames += 30 * MEDIA_STR.interpolate_fps;
       SEEK_L2_STR = 0;
+      SEEK_R2_STR = 0;
    }
 
    if (l2 && !LAST_L2_STR)
    {
       SEEK_L2_STR = seek_adjust(SEEK_L2_STR);
+      SEEK_R2_STR = 0;
       seek_frames -= SEEK_L2_STR * MEDIA_STR.interpolate_fps;
    }
 
    if (r2 && !LAST_R2_STR)
    {
+      SEEK_L2_STR = 0;
       SEEK_R2_STR = seek_adjust(SEEK_R2_STR);
       seek_frames += SEEK_R2_STR * MEDIA_STR.interpolate_fps;
    }
@@ -2300,14 +2924,13 @@ void CORE_PREFIX(retro_run)(void)
       int adjustment = (up) ? (+1) : ((down) ? (-1) : (0));
 
       SEEK_L2_STR = 0;
+      SEEK_R2_STR = 0;
 
       msg[0] = '\0';
 
-      slock_lock(DECODE_THREAD_LOCK_STR);
-      g_ctx.audio_stream_idx = (((g_ctx.audio_stream_idx + adjustment) % AUDIO_STREAMS_NUM_STR) + AUDIO_STREAMS_NUM_STR) % AUDIO_STREAMS_NUM_STR;
-      slock_unlock(DECODE_THREAD_LOCK_STR);
+      AUDIO_STREAM_IDX_SET((((AUDIO_STREAM_IDX_STR + adjustment) % AUDIO_STREAMS_NUM_STR) + AUDIO_STREAMS_NUM_STR) % AUDIO_STREAMS_NUM_STR);
 
-      snprintf(msg, sizeof(msg), "Audio Track #%d.", g_ctx.audio_stream_idx);
+      snprintf(msg, sizeof(msg), "Audio Track #%d.", AUDIO_STREAM_IDX_STR);
 
       msg_obj.msg      = msg;
       msg_obj.duration = 3000;
@@ -2326,15 +2949,14 @@ void CORE_PREFIX(retro_run)(void)
       int adjustment = (right) ? (+1) : ((left) ? (-1) : (0));
 
       SEEK_L2_STR = 0;
+      SEEK_R2_STR = 0;
 
       msg[0] = '\0';
 
-      slock_lock(DECODE_THREAD_LOCK_STR);
-      g_ctx.subtitle_stream_idx = (((g_ctx.subtitle_stream_idx + adjustment) % (SUBTITLE_STREAMS_NUM_STR + 1)) + (SUBTITLE_STREAMS_NUM_STR + 1)) % (SUBTITLE_STREAMS_NUM_STR + 1);
-      slock_unlock(DECODE_THREAD_LOCK_STR);
+      SUBTITLE_STREAM_IDX_SET((((SUBTITLE_STREAM_IDX_STR + adjustment) % (SUBTITLE_STREAMS_NUM_STR + 1)) + (SUBTITLE_STREAMS_NUM_STR + 1)) % (SUBTITLE_STREAMS_NUM_STR + 1));
 
-      if(g_ctx.subtitle_stream_idx)
-         snprintf(msg, sizeof(msg), "Subtitle Track #%d.", g_ctx.subtitle_stream_idx - 1);
+      if (SUBTITLE_STREAM_IDX_STR)
+         snprintf(msg, sizeof(msg), "Subtitle Track #%d.", SUBTITLE_STREAM_IDX_STR - 1);
       else
          snprintf(msg, sizeof(msg), "Subtitles Disabled.");
 
@@ -2392,17 +3014,9 @@ void CORE_PREFIX(retro_run)(void)
       to_read_frames = expected_audio_frames - AUDIO_FRAMES_STR;
       to_read_bytes = to_read_frames * sizeof(int16_t) * 2;
 
-      slock_lock(FIFO_LOCK_STR);
-      while (!DECODE_THREAD_DEAD_STR
-            && retro_spsc_read_avail(&AUDIO_DECODE_FIFO_STR) < to_read_bytes)
-      {
-         MAIN_SLEEPING_SET(1);
-         scond_signal(FIFO_DECODE_COND_STR);
-         scond_wait(FIFO_COND_STR, FIFO_LOCK_STR);
-         MAIN_SLEEPING_SET(0);
-      }
+      main_wait_for_audio(to_read_bytes);
 
-      reading_pts  = DECODE_LAST_AUDIO_TIME_STR -
+      reading_pts  = decode_audio_time() -
          (double)retro_spsc_read_avail(&AUDIO_DECODE_FIFO_STR) / (MEDIA_STR.sample_rate * sizeof(int16_t) * 2);
       expected_pts = (double)AUDIO_FRAMES_STR / MEDIA_STR.sample_rate;
       old_pts_bias = PTS_BIAS_STR;
@@ -2416,16 +3030,9 @@ void CORE_PREFIX(retro_run)(void)
       }
 
       if (!DECODE_THREAD_DEAD_STR)
-      {
-         /* The read itself needs no lock: SPSC, this is the consumer,
-          * and the bytes were counted under the lock above. */
-         slock_unlock(FIFO_LOCK_STR);
          retro_spsc_read(&AUDIO_DECODE_FIFO_STR, audio_buffer, to_read_bytes);
-         slock_lock(FIFO_LOCK_STR);
-      }
-      scond_signal(FIFO_DECODE_COND_STR);
+      retro_eventcount_notify(&g_ctx.decode_ec);
 
-      slock_unlock(FIFO_LOCK_STR);
       AUDIO_FRAMES_STR += to_read_frames;
    }
 
@@ -2461,66 +3068,44 @@ void CORE_PREFIX(retro_run)(void)
             if (!VIDEO_BUFFER_STR)
                break;
 
-            if (!DECODE_THREAD_DEAD_STR)
-               video_buffer_wait_for_finished_slot(VIDEO_BUFFER_STR);
+            /* Gap in the video track: hold the current frame. */
+            if (     !DECODE_THREAD_DEAD_STR
+                  && !video_buffer_wait_for_frame(VIDEO_BUFFER_STR,
+                     VB_TAIL(VIDEO_BUFFER_STR), &g_ctx.decode_thread_dead))
+               break;
 
             if (!DECODE_THREAD_DEAD_STR)
             {
-               unsigned y;
-               int stride, width;
-               const uint8_t *src           = NULL;
                video_decoder_context_t *ctx = NULL;
-               uint32_t               *data = NULL;
 
                video_buffer_get_finished_slot(VIDEO_BUFFER_STR, &ctx);
                pts                          = ctx->pts;
 
 #ifdef HAVE_SSA
-               double video_time = ctx->pts * av_q2d(FCTX_STR->streams[VIDEO_STREAM_INDEX_STR]->time_base);
-               slock_lock(ASS_LOCK_STR);
-               if (ASS_RENDER_STR && ctx->ass_track_active)
+               /* The subtitle changes, whichever way the frame goes */
+               ass_changes_run(true);
+#endif
+               if (ctx->planar->data[0])
                {
-                  int change     = 0;
-                  ASS_Image *img = ass_render_frame(ASS_RENDER_STR, ctx->ass_track_active,
-                     1000 * video_time, &change);
-                  render_ass_img(ctx->target, img);
+                  ffmpeg_frame_upload_planar(&FRAMES_STR[1], ctx->planar,
+                        ctx->planar_yuv);
+                  /* The decoder's buffer goes back */
+                  av_frame_unref(ctx->planar);
                }
-               slock_unlock(ASS_LOCK_STR);
+               else
+               {
+#ifdef HAVE_SSA
+                  double video_time = ctx->pts * av_q2d(FCTX_STR->streams[VIDEO_STREAM_INDEX_STR]->time_base);
+                  if (ASS_RENDER_STR && ctx->ass_track_active)
+                  {
+                     int change     = 0;
+                     ASS_Image *img = ass_render_frame(ASS_RENDER_STR, ctx->ass_track_active,
+                        1000 * video_time, &change);
+                     render_ass_img(ctx->target, img);
+                  }
 #endif
-
-#ifdef HAVE_OPENGLES
-               data                         = VIDEO_FRAME_TEMP_BUFFER_STR;
-#else
-               glBindBuffer(GL_PIXEL_UNPACK_BUFFER, FRAMES_STR[1].pbo);
-#ifdef __MACH__
-               data                         = (uint32_t*)glMapBuffer(GL_PIXEL_UNPACK_BUFFER, GL_WRITE_ONLY);
-#else
-               data                         = (uint32_t*)glMapBufferRange(GL_PIXEL_UNPACK_BUFFER,
-                     0, MEDIA_STR.width * MEDIA_STR.height * sizeof(uint32_t), GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
-#endif
-#endif
-               src                          = ctx->target->data[0];
-               stride                       = ctx->target->linesize[0];
-               width                        = MEDIA_STR.width * sizeof(uint32_t);
-               for (y = 0; y < MEDIA_STR.height; y++, src += stride, data += width/4)
-                  memcpy(data, src, width);
-
-#ifndef HAVE_OPENGLES
-               glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER);
-#endif
-
-               glBindTexture(GL_TEXTURE_2D, FRAMES_STR[1].tex);
-#if defined(HAVE_OPENGLES)
-               glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA,
-                     MEDIA_STR.width, MEDIA_STR.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, VIDEO_FRAME_TEMP_BUFFER_STR);
-#else
-               glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA,
-                     MEDIA_STR.width, MEDIA_STR.height, 0, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, NULL);
-#endif
-               glBindTexture(GL_TEXTURE_2D, 0);
-#ifndef HAVE_OPENGLES
-               glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-#endif
+                  ffmpeg_frame_upload_rgb(&FRAMES_STR[1], ctx);
+               }
                video_buffer_open_slot(VIDEO_BUFFER_STR, ctx);
             }
 
@@ -2528,6 +3113,11 @@ void CORE_PREFIX(retro_run)(void)
          }
 
          mix_factor = (min_pts - FRAMES_STR[0].pts) / (FRAMES_STR[1].pts - FRAMES_STR[0].pts);
+         /* A frame held across a gap leaves min_pts past both. */
+         if (!(mix_factor >= 0.0f))
+            mix_factor = 0.0f;
+         else if (mix_factor > 1.0f)
+            mix_factor = 1.0f;
 
          if (!TEMPORAL_INTERPOLATION_STR)
             mix_factor = 1.0f;
@@ -2539,6 +3129,28 @@ void CORE_PREFIX(retro_run)(void)
          glUseProgram(PROG_STR);
 
          glUniform1f(MIX_LOC_STR, mix_factor);
+         {
+            unsigned i;
+            for (i = 0; i < 2; i++)
+            {
+               glUniform1f(g_ctx.kind_loc[i], (GLfloat)FRAMES_STR[i].kind);
+               if (FRAMES_STR[i].kind != FFMPEG_FRAME_RGB)
+               {
+                  float c[6];
+                  unsigned w  = FRAMES_STR[i].dims & 0xFFFF;
+                  unsigned h  = FRAMES_STR[i].dims >> 16;
+                  image_yuv_coefficients(FRAMES_STR[i].yuv, c);
+                  glUniform3fv(g_ctx.yuv_loc[i], 2, c);
+                  glUniform2f(g_ctx.chroma_loc[i],
+                        (GLfloat)w / (GLfloat)(((w + 1) >> 1) << 1),
+                        (GLfloat)h / (GLfloat)(((h + 1) >> 1) << 1));
+                  glActiveTexture(GL_TEXTURE2 + 2 * i);
+                  glBindTexture(GL_TEXTURE_2D, FRAMES_STR[i].tex_u);
+                  glActiveTexture(GL_TEXTURE3 + 2 * i);
+                  glBindTexture(GL_TEXTURE_2D, FRAMES_STR[i].tex_v);
+               }
+            }
+         }
          glActiveTexture(GL_TEXTURE1);
          glBindTexture(GL_TEXTURE_2D, FRAMES_STR[1].tex);
          glActiveTexture(GL_TEXTURE0);
@@ -2558,8 +3170,14 @@ void CORE_PREFIX(retro_run)(void)
          glDisableVertexAttribArray(TEX_LOC_STR);
 
          glUseProgram(0);
-         glActiveTexture(GL_TEXTURE1);
-         glBindTexture(GL_TEXTURE_2D, 0);
+         {
+            unsigned t;
+            for (t = 5; t > 0; t--)
+            {
+               glActiveTexture(GL_TEXTURE0 + t);
+               glBindTexture(GL_TEXTURE_2D, 0);
+            }
+         }
          glActiveTexture(GL_TEXTURE0);
          glBindTexture(GL_TEXTURE_2D, 0);
 
@@ -2582,34 +3200,94 @@ void CORE_PREFIX(retro_run)(void)
             if (!VIDEO_BUFFER_STR)
                break;
 
+            /* Gap in the video track: keep holding the frame on screen.
+             * The next one is in the slot after the held one. */
+            if (     !DECODE_THREAD_DEAD_STR
+                  && !video_buffer_wait_for_frame(VIDEO_BUFFER_STR,
+                     g_ctx.held_slot
+                     ? (g_ctx.held_slot->index + 1) % VIDEO_BUFFER_STR->capacity
+                     : (unsigned)VB_TAIL(VIDEO_BUFFER_STR),
+                     &g_ctx.decode_thread_dead))
+               break;
+
+            /* The frame on screen is about to be replaced (or, when
+             * several are due at once, skipped), so its slot can go
+             * back. It has to: the tail does not move until it does. */
+            if (g_ctx.held_slot)
+            {
+               video_buffer_release_held_slot(VIDEO_BUFFER_STR,
+                     g_ctx.held_slot, g_ctx.held_generation);
+               g_ctx.held_slot = NULL;
+               dupe            = true;
+            }
+
             if (!DECODE_THREAD_DEAD_STR)
-               video_buffer_wait_for_finished_slot(VIDEO_BUFFER_STR);
+               video_buffer_wait_for_finished_slot(VIDEO_BUFFER_STR,
+                     &g_ctx.decode_thread_dead);
 
             if (!DECODE_THREAD_DEAD_STR)
             {
-               unsigned y;
-               const uint8_t *src;
-               int stride, width;
-               uint32_t *data               = VIDEO_FRAME_TEMP_BUFFER_STR;
-               video_decoder_context_t *ctx = NULL;
+               /* NULL if a clear got in between the wait and here. */
+               g_ctx.held_slot = video_buffer_hold_finished_slot(
+                     VIDEO_BUFFER_STR, &g_ctx.held_generation);
+               if (!g_ctx.held_slot)
+                  break;
 
-               video_buffer_get_finished_slot(VIDEO_BUFFER_STR, &ctx);
-               pts                          = ctx->pts;
-               src                          = ctx->target->data[0];
-               stride                       = ctx->target->linesize[0];
-               width                        = MEDIA_STR.width * sizeof(uint32_t);
-               for (y = 0; y < MEDIA_STR.height; y++, src += stride, data += width/4)
-                  memcpy(data, src, width);
-
-               dupe                         = false;
-               video_buffer_open_slot(VIDEO_BUFFER_STR, ctx);
+               pts             = g_ctx.held_slot->pts;
+               dupe            = false;
             }
 
             FRAMES_STR[1].pts = av_q2d(FCTX_STR->streams[VIDEO_STREAM_INDEX_STR]->time_base) * pts;
          }
 
-         CORE_PREFIX(video_cb)(dupe ? NULL : VIDEO_FRAME_TEMP_BUFFER_STR,
-               MEDIA_STR.width, MEDIA_STR.height, MEDIA_STR.width * sizeof(uint32_t));
+         if (dupe || !g_ctx.held_slot)
+            CORE_PREFIX(video_cb)(NULL,
+                  MEDIA_STR.width, MEDIA_STR.height, MEDIA_STR.width * sizeof(uint32_t));
+         else
+         {
+            struct retro_framebuffer fb;
+            const uint8_t *src = g_ctx.held_slot->target->data[0];
+            size_t stride      = (size_t)g_ctx.held_slot->target->linesize[0];
+            size_t row_bytes   = MEDIA_STR.width * sizeof(uint32_t);
+
+            /* Ask the frontend for its own framebuffer. A driver that
+             * has one (Vulkan, D3D12) hands out the mapped texture the
+             * frame is drawn from, so the one copy below is the only
+             * one the frame takes from the scaler to the GPU. It has
+             * to be asked for every frame, and the answer can change. */
+            memset(&fb, 0, sizeof(fb));
+            fb.width        = MEDIA_STR.width;
+            fb.height       = MEDIA_STR.height;
+            fb.access_flags = RETRO_MEMORY_ACCESS_WRITE;
+
+            if (     CORE_PREFIX(environ_cb)(
+                        RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER, &fb)
+                  && fb.data
+                  && fb.format == RETRO_PIXEL_FORMAT_XRGB8888
+                  && fb.pitch  >= row_bytes)
+            {
+               uint8_t *dst = (uint8_t*)fb.data;
+
+               if (fb.pitch == stride)
+                  memcpy(dst, src, stride * (MEDIA_STR.height - 1) + row_bytes);
+               else
+               {
+                  unsigned y;
+                  for (y = 0; y < MEDIA_STR.height; y++, src += stride, dst += fb.pitch)
+                     memcpy(dst, src, row_bytes);
+               }
+
+               CORE_PREFIX(video_cb)(fb.data,
+                     MEDIA_STR.width, MEDIA_STR.height, fb.pitch);
+            }
+            /* No framebuffer on offer: the frontend copies out of
+             * whatever it is given, so give it the slot itself. The
+             * copy into a buffer of the core's own, which is what
+             * this used to do first, bought nothing. */
+            else
+               CORE_PREFIX(video_cb)(src,
+                     MEDIA_STR.width, MEDIA_STR.height, stride);
+         }
       }
    }
 #ifdef HAVE_FFMPEG_FFT
@@ -2657,7 +3335,7 @@ static enum AVPixelFormat init_hw_decoder(struct AVCodecContext *ctx,
 #endif
    int ret = 0;
    enum AVPixelFormat decoder_pix_fmt = AV_PIX_FMT_NONE;
-   const AVCodec *codec = avcodec_find_decoder(FCTX_STR->streams[VIDEO_STREAM_INDEX_STR]->codecpar->codec_id);
+   const AVCodec *codec = ctx->codec;
 
 #if !FFMPEG3
    for (i = 0;; i++)
@@ -2685,7 +3363,8 @@ static enum AVPixelFormat init_hw_decoder(struct AVCodecContext *ctx,
          if (pix_fmts != NULL)
          {
             /* Look if codec can supports the pix format of the device */
-            for (size_t j = 0; pix_fmts[j] != AV_PIX_FMT_NONE; j++)
+            size_t j;
+            for (j = 0; pix_fmts[j] != AV_PIX_FMT_NONE; j++)
                if (pix_fmts[j] == device_pix_fmt)
                {
                   decoder_pix_fmt = pix_fmts[j];
@@ -2719,7 +3398,10 @@ exit:
          decoder_pix_fmt = AV_PIX_FMT_NONE;
       }
       else
-         ctx->hw_device_ctx = av_buffer_ref(hw_device_ctx);
+      {
+         av_buffer_unref(&ctx->hw_device_ctx);
+         ctx->hw_device_ctx = hw_device_ctx; /* the context owns it */
+      }
    }
 
    return decoder_pix_fmt;
@@ -2766,7 +3448,17 @@ static enum AVPixelFormat select_decoder(AVCodecContext *ctx,
 
       ctx->thread_type       = FF_THREAD_FRAME;
       ctx->thread_count      = SW_DECODER_THREADS_STR;
+
+      if (ctx->codec)
+      {
+         if ((ctx->codec->capabilities & AV_CODEC_CAP_FRAME_THREADS) == 0)
+            ctx->thread_type &= ~FF_THREAD_FRAME;
+         if ((ctx->codec->capabilities & AV_CODEC_CAP_SLICE_THREADS) != 0)
+            ctx->thread_type |= FF_THREAD_SLICE;
+      }
+
       log_cb(RETRO_LOG_INFO, "[FFMPEG] Configured software decoding threads: %d\n", SW_DECODER_THREADS_STR);
+      log_cb(RETRO_LOG_INFO, "[FFMPEG] Configured software decoding type: %d\n", ctx->thread_type);
 
       format                 = (enum AVPixelFormat)FCTX_STR->streams[VIDEO_STREAM_INDEX_STR]->codecpar->format;
 
@@ -2785,8 +3477,10 @@ static enum AVPixelFormat select_decoder(AVCodecContext *ctx,
 static enum AVPixelFormat get_format(AVCodecContext *ctx,
                                      const enum AVPixelFormat *pix_fmts)
 {
+   size_t i;
+
    /* Look if we can reuse the current decoder */
-   for (size_t i = 0; pix_fmts[i] != AV_PIX_FMT_NONE; i++)
+   for (i = 0; pix_fmts[i] != AV_PIX_FMT_NONE; i++)
    {
       if (pix_fmts[i] == g_ctx.hw_pix_fmt)
          return g_ctx.hw_pix_fmt;
@@ -2798,17 +3492,169 @@ static enum AVPixelFormat get_format(AVCodecContext *ctx,
 }
 #endif
 
-static bool open_codec(AVCodecContext **ctx, enum AVMediaType type, unsigned index)
+/* Decoder detection: try every decoder for a stream's codec - for
+ * video, platform hardware decoders first (ffmpeg_hw_wrappers), then
+ * the default one (with the hwaccel path), then other software ones -
+ * and keep the first that opens and, for audio and video, decodes a
+ * frame this core can use. avcodec_find_decoder() alone gives whichever
+ * the build registered first, which need not work here. */
+#define MAX_DECODER_CANDIDATES 16
+#define DECODER_PROBE_PACKETS  64
+
+/* Can this core use the decoded frame? Video: a software format
+ * swscale accepts, or the hwaccel format select_decoder() set up.
+ * Audio: any packed or planar sample format swresample converts. */
+static bool frame_usable(const AVFrame *frame, enum AVMediaType type)
 {
-   int ret              = 0;
-   const AVCodec *codec = avcodec_find_decoder(FCTX_STR->streams[index]->codecpar->codec_id);
-   if (!codec)
+   if (type == AVMEDIA_TYPE_AUDIO)
+      return frame->nb_samples > 0
+         && av_get_bytes_per_sample((enum AVSampleFormat)frame->format) > 0;
+
    {
-      log_cb(RETRO_LOG_ERROR, "[FFMPEG] Couldn't find suitable decoder\n");
+      const AVPixFmtDescriptor *desc =
+         av_pix_fmt_desc_get((enum AVPixelFormat)frame->format);
+
+      if (!desc)
+         return false;
+      if (desc->flags & AV_PIX_FMT_FLAG_HWACCEL)
+      {
+#if ENABLE_HW_ACCEL
+         return HW_DECODING_ENABLED_STR && frame->format == g_ctx.hw_pix_fmt;
+#else
+         return false;
+#endif
+      }
+      return sws_isSupportedInput((enum AVPixelFormat)frame->format) > 0;
+   }
+}
+
+static bool input_is_seekable(void)
+{
+   return FCTX_STR->pb
+      && (FCTX_STR->pb->seekable & AVIO_SEEKABLE_NORMAL)
+      && !(FCTX_STR->iformat->flags & AVFMT_NOFILE);
+}
+
+/* Rewind the demuxer to the start after a probe. */
+static bool rewind_input(unsigned index)
+{
+   int64_t start = FCTX_STR->streams[index]->start_time;
+   if (start == AV_NOPTS_VALUE)
+      start = 0;
+   if (av_seek_frame(FCTX_STR, (int)index, start, AVSEEK_FLAG_BACKWARD) < 0)
       return false;
+   avformat_flush(FCTX_STR);
+   return true;
+}
+
+/* Decode from the start of the stream until one frame comes out. True
+ * if that frame is usable. The caller rewinds. */
+static bool probe_decoder(AVCodecContext *ctx, enum AVMediaType type,
+      unsigned index)
+{
+   int packets      = 0;
+   bool decoded     = false;
+   bool usable      = false;
+   AVPacket *pkt    = av_packet_alloc();
+   AVFrame  *frame  = av_frame_alloc();
+
+   if (!pkt || !frame)
+      goto end;
+
+   while (!decoded && packets < DECODER_PROBE_PACKETS
+         && av_read_frame(FCTX_STR, pkt) >= 0)
+   {
+      if (pkt->stream_index == (int)index)
+      {
+         int ret = avcodec_send_packet(ctx, pkt);
+         packets++;
+         if (ret < 0 && ret != AVERROR(EAGAIN))
+         {
+            av_packet_unref(pkt);
+            break;
+         }
+         if (avcodec_receive_frame(ctx, frame) == 0)
+            decoded = true;
+      }
+      av_packet_unref(pkt);
    }
 
+   /* Decoders with delay may hold the first frame until drained. */
+   if (!decoded && packets)
+   {
+      avcodec_send_packet(ctx, NULL);
+      if (avcodec_receive_frame(ctx, frame) == 0)
+         decoded = true;
+   }
+
+   usable = decoded && frame_usable(frame, type);
+   if (decoded && !usable)
+      log_cb(RETRO_LOG_INFO, "[FFMPEG] %s decodes to %s, which this core can't use.\n",
+            ctx->codec->name, type == AVMEDIA_TYPE_AUDIO
+            ? av_get_sample_fmt_name((enum AVSampleFormat)frame->format)
+            : av_get_pix_fmt_name((enum AVPixelFormat)frame->format));
+
+end:
+   av_frame_free(&frame);
+   av_packet_free(&pkt);
+   avcodec_flush_buffers(ctx);
+   return usable;
+}
+
+static int decoder_candidates(enum AVCodecID id, enum AVMediaType type,
+      const AVCodec **list, int max)
+{
+   int n                = 0;
+   const AVCodec *def   = retro_find_decoder(id);
+#if !FFMPEG3
+   int pass;
+   bool allow_hw        = (type == AVMEDIA_TYPE_VIDEO) && USE_HW_WRAPPERS_STR;
+#endif
+
+#if FFMPEG3
+   if (def)
+      list[n++] = def;
+#else
+   /* 0: platform hardware decoders (video only),
+    * 1: the default decoder, 2: any other software decoder. */
+   for (pass = 0; pass < 3 && n < max; pass++)
+   {
+      void *it          = NULL;
+      const AVCodec *c  = NULL;
+
+      if (pass == 1)
+      {
+         if (def && !(def->capabilities & AV_CODEC_CAP_HARDWARE))
+            list[n++] = def;
+         continue;
+      }
+
+      while ((c = av_codec_iterate(&it)) && n < max)
+      {
+         bool hw = (c->capabilities & AV_CODEC_CAP_HARDWARE) != 0;
+         if (c->id != id || !av_codec_is_decoder(c))
+            continue;
+         if (c->capabilities & AV_CODEC_CAP_EXPERIMENTAL)
+            continue;
+         if (pass == 0 ? !(hw && allow_hw) : (hw || c == def))
+            continue;
+         list[n++] = c;
+      }
+   }
+#endif
+   return n;
+}
+
+/* Allocate and open ctx for codec. Video gets the hwaccel set-up for
+ * non-wrapper decoders, exactly as before. */
+static bool open_codec_with(AVCodecContext **ctx, const AVCodec *codec,
+      enum AVMediaType type, unsigned index)
+{
+   int ret = 0;
+
    *ctx = avcodec_alloc_context3(codec);
+   if (!*ctx)
+      return false;
    avcodec_parameters_to_context((*ctx), FCTX_STR->streams[index]->codecpar);
 
    if (type == AVMEDIA_TYPE_VIDEO)
@@ -2816,8 +3662,20 @@ static bool open_codec(AVCodecContext **ctx, enum AVMediaType type, unsigned ind
       VIDEO_STREAM_INDEX_STR = index;
 
 #if ENABLE_HW_ACCEL
-      VCTX_STR->get_format  = get_format;
-      g_ctx.hw_pix_fmt = select_decoder((*ctx), NULL);
+      g_ctx.hw_pix_fmt        = AV_PIX_FMT_NONE;
+      HW_DECODING_ENABLED_STR = false;
+      if (codec->capabilities & AV_CODEC_CAP_HARDWARE)
+      {
+         /* A hardware wrapper decodes by itself into frames it hands
+          * back; no hwaccel device or get_format() hook. */
+         log_cb(RETRO_LOG_INFO, "[FFMPEG] Trying hardware decoder %s.\n",
+               codec->name);
+      }
+      else
+      {
+         (*ctx)->get_format = get_format;
+         g_ctx.hw_pix_fmt   = select_decoder((*ctx), NULL);
+      }
 #else
       select_decoder((*ctx), NULL);
 #endif
@@ -2826,13 +3684,76 @@ static bool open_codec(AVCodecContext **ctx, enum AVMediaType type, unsigned ind
    if ((ret = avcodec_open2(*ctx, codec, NULL)) < 0)
    {
 #ifdef __cplusplus
-      log_cb(RETRO_LOG_ERROR, "[FFMPEG] Could not open codec: %d\n", ret);
+      log_cb(RETRO_LOG_ERROR, "[FFMPEG] Could not open codec %s: %d\n",
+            codec->name, ret);
 #else
-      log_cb(RETRO_LOG_ERROR, "[FFMPEG] Could not open codec: %s\n", av_err2str(ret));
+      log_cb(RETRO_LOG_ERROR, "[FFMPEG] Could not open codec %s: %s\n",
+            codec->name, av_err2str(ret));
 #endif
+      avcodec_free_context(ctx);
       return false;
    }
 
+   return true;
+}
+
+static bool open_codec(AVCodecContext **ctx, enum AVMediaType type, unsigned index)
+{
+   const AVCodec *list[MAX_DECODER_CANDIDATES];
+   enum AVCodecID id = FCTX_STR->streams[index]->codecpar->codec_id;
+   int i, n;
+   bool probe;
+
+   *ctx = NULL;
+   n    = decoder_candidates(id, type, list, MAX_DECODER_CANDIDATES);
+   if (!n)
+   {
+      log_cb(RETRO_LOG_ERROR, "[FFMPEG] This FFmpeg build has no decoder for %s (%s).\n",
+            avcodec_get_name(id), av_get_media_type_string(type));
+      return false;
+   }
+
+   /* Probing reads packets, so the input must be rewindable; otherwise
+    * take the first decoder that opens, as before. With one candidate,
+    * or for subtitles, there is nothing worth probing. */
+   probe = n > 1
+      && (type == AVMEDIA_TYPE_VIDEO || type == AVMEDIA_TYPE_AUDIO)
+      && input_is_seekable();
+
+   for (i = 0; i < n; i++)
+   {
+      if (!open_codec_with(ctx, list[i], type, index))
+         continue;
+
+      if (!probe)
+         break;
+
+      if (probe_decoder(*ctx, type, index))
+      {
+         if (!rewind_input(index))
+            log_cb(RETRO_LOG_WARN, "[FFMPEG] Could not rewind after probing the decoder.\n");
+         break;
+      }
+
+      log_cb(RETRO_LOG_INFO, "[FFMPEG] Decoder %s failed its probe, trying the next.\n",
+            list[i]->name);
+      avcodec_free_context(ctx);
+      if (!rewind_input(index))
+      {
+         log_cb(RETRO_LOG_ERROR, "[FFMPEG] Could not rewind after probing the decoder.\n");
+         return false;
+      }
+   }
+
+   if (!*ctx)
+   {
+      log_cb(RETRO_LOG_ERROR, "[FFMPEG] No working decoder for %s (%s).\n",
+            avcodec_get_name(id), av_get_media_type_string(type));
+      return false;
+   }
+
+   log_cb(RETRO_LOG_INFO, "[FFMPEG] Using %s decoder %s.\n",
+         av_get_media_type_string(type), (*ctx)->codec->name);
    return true;
 }
 
@@ -2885,16 +3806,12 @@ static bool codec_id_is_ass(enum AVCodecID id)
 static bool open_codecs(void)
 {
    unsigned i;
-   DECODE_THREAD_LOCK_STR   = slock_new();
-
    VIDEO_STREAM_INDEX_STR   = -1;
    AUDIO_STREAMS_NUM_STR    = 0;
    SUBTITLE_STREAMS_NUM_STR = 0;
 
-   slock_lock(DECODE_THREAD_LOCK_STR);
-   g_ctx.audio_stream_idx    = 0;
-   g_ctx.subtitle_stream_idx = 0;
-   slock_unlock(DECODE_THREAD_LOCK_STR);
+   AUDIO_STREAM_IDX_SET(0);
+   SUBTITLE_STREAM_IDX_SET(0);
 
    memset(AUDIO_STREAMS_STR,    0, sizeof(AUDIO_STREAMS_STR));
    memset(SUBTITLE_STREAMS_STR, 0, sizeof(SUBTITLE_STREAMS_STR));
@@ -3037,8 +3954,9 @@ static void set_colorspace(struct SwsContext *sws,
       enum AVColorSpace default_color, int in_range)
 {
    const int *coeffs = NULL;
+   int        space   = retro_atomic_load_acquire_int(&g_ctx.color_space);
 
-   if (g_ctx.color_space == AVCOL_SPC_UNSPECIFIED)
+   if (space == AVCOL_SPC_UNSPECIFIED)
    {
       if (default_color != AVCOL_SPC_UNSPECIFIED)
          coeffs = sws_getCoefficients(default_color);
@@ -3048,7 +3966,7 @@ static void set_colorspace(struct SwsContext *sws,
          coeffs = sws_getCoefficients(AVCOL_SPC_BT470BG);
    }
    else
-      coeffs = sws_getCoefficients(g_ctx.color_space);
+      coeffs = sws_getCoefficients(space);
 
    if (coeffs)
    {
@@ -3120,6 +4038,58 @@ static void render_ass_img(AVFrame *conv_frame, ASS_Image *img)
 }
 #endif
 
+#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
+/* Whether the GL path shows @f from its own planes, and in @yuv the
+ * matrix and range it is read with: 8-bit 4:2:0 at the movie's size,
+ * with no subtitle to draw into it, in a matrix the shader has. The
+ * matrix and range are the ones set_colorspace() gives the scaler. */
+static bool ffmpeg_frame_planar(const AVFrame *f,
+      const video_decoder_context_t *ctx, unsigned *yuv)
+{
+   int space = retro_atomic_load_acquire_int(&g_ctx.color_space);
+   if (     !USE_GL_STR
+         || f->width  != (int)MEDIA_STR.width
+         || f->height != (int)MEDIA_STR.height)
+      return false;
+#ifdef HAVE_SSA
+   if (ASS_RENDER_STR && ctx->ass_track_active)
+      return false;
+#else
+   (void)ctx;
+#endif
+   switch (f->format)
+   {
+      case AV_PIX_FMT_YUV420P:
+      case AV_PIX_FMT_YUVJ420P:
+      case AV_PIX_FMT_NV12:
+         break;
+      default:
+         return false;
+   }
+   if (space == AVCOL_SPC_UNSPECIFIED)
+      space = f->colorspace != AVCOL_SPC_UNSPECIFIED ? (int)f->colorspace
+         : (MEDIA_STR.width >= 1280 || MEDIA_STR.height > 576)
+         ? AVCOL_SPC_BT709 : AVCOL_SPC_BT470BG;
+   switch (space)
+   {
+      case AVCOL_SPC_BT709:
+         *yuv = IMAGE_YUV_FLAG_BT709;
+         break;
+      case AVCOL_SPC_BT470BG:
+      case AVCOL_SPC_SMPTE170M:
+         *yuv = 0;
+         break;
+      default:
+         return false;
+   }
+   if (f->color_range != AVCOL_RANGE_UNSPECIFIED
+         ? f->color_range == AVCOL_RANGE_JPEG
+         : f->format == AV_PIX_FMT_YUVJ420P)
+      *yuv |= IMAGE_YUV_FLAG_FULL_RANGE;
+   return true;
+}
+#endif
+
 static void sws_worker_thread(void *arg)
 {
    int ret = 0;
@@ -3133,17 +4103,42 @@ static void sws_worker_thread(void *arg)
 #endif
       tmp_frame = ctx->source;
 
+   ctx->pts = ctx->source->best_effort_timestamp;
+
+#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
+   /* The frame goes to the main thread as it is, its planes converted
+    * where it is drawn */
+   av_frame_unref(ctx->planar);
+   if (ffmpeg_frame_planar(tmp_frame, ctx, &ctx->planar_yuv))
+   {
+      av_frame_move_ref(ctx->planar, tmp_frame);
+      goto finish;
+   }
+#endif
+
    ctx->sws = sws_getCachedContext(ctx->sws,
-         MEDIA_STR.width, MEDIA_STR.height, (enum AVPixelFormat)tmp_frame->format,
+         tmp_frame->width, tmp_frame->height, (enum AVPixelFormat)tmp_frame->format,
          MEDIA_STR.width, MEDIA_STR.height, AV_PIX_FMT_RGB32,
          SWS_POINT, NULL, NULL, NULL);
+
+   /* Now that the source size and format come from the frame, a frame
+    * a broken file decodes to nonsense can be one swscale refuses.
+    * The slot is still finished, so the ring keeps its order and the
+    * main thread is not left waiting on it; it shows whatever the
+    * slot held before. */
+   if (!ctx->sws)
+   {
+      log_cb(RETRO_LOG_ERROR, "[FFMPEG] No scaler for a %dx%d frame of format %d.\n",
+            tmp_frame->width, tmp_frame->height, tmp_frame->format);
+      goto finish;
+   }
 
    set_colorspace(ctx->sws, MEDIA_STR.width, MEDIA_STR.height,
          tmp_frame->colorspace,
          tmp_frame->color_range);
 
    if ((ret = sws_scale(ctx->sws, (const uint8_t *const*)tmp_frame->data,
-         tmp_frame->linesize, 0, MEDIA_STR.height,
+         tmp_frame->linesize, 0, tmp_frame->height,
          (uint8_t * const*)ctx->target->data, ctx->target->linesize)) < 0)
    {
 #ifdef __cplusplus
@@ -3153,8 +4148,7 @@ static void sws_worker_thread(void *arg)
 #endif
    }
 
-   ctx->pts = ctx->source->best_effort_timestamp;
-
+finish:
    av_frame_unref(ctx->source);
 #if ENABLE_HW_ACCEL
    av_frame_unref(ctx->hw_source);
@@ -3163,76 +4157,84 @@ static void sws_worker_thread(void *arg)
    video_buffer_finish_slot(VIDEO_BUFFER_STR, ctx);
 }
 
+/* Waits for an open video slot. With none, the main thread is told
+ * the decode thread is starved, for when it is the main thread that
+ * is waiting - on audio this thread can not decode until it has a
+ * slot. Gives up for a seek or the end. */
+static bool decode_video_frames_slot_wait(void)
+{
+   if (!video_buffer_wait_for_open_slot(VIDEO_BUFFER_STR,
+            decode_should_stop, 0))
+   {
+      retro_atomic_store_release_int(&g_ctx.video_starved, 1);
+      retro_eventcount_notify(&g_ctx.main_ec);
+      while (!video_buffer_wait_for_open_slot(VIDEO_BUFFER_STR,
+               decode_should_stop, -1) && !decode_should_stop());
+      retro_atomic_store_release_int(&g_ctx.video_starved, 0);
+   }
+
+   return !decode_should_stop();
+}
+
 #ifdef HAVE_SSA
-static void decode_video(AVCodecContext *ctx, AVPacket *pkt, size_t frame_size, ASS_Track *ass_track_active)
+static int decode_video_frames(AVCodecContext *ctx, ASS_Track *ass_track_active)
 #else
-static void decode_video(AVCodecContext *ctx, AVPacket *pkt, size_t frame_size)
+static int decode_video_frames(AVCodecContext *ctx)
 #endif
 {
-   int ret = 0;
-   video_decoder_context_t *decoder_ctx = NULL;
+   int frames = 0;
 
-   /* Stop decoding thread until video_buffer is not full again. The
-    * wait is on the condition a released slot signals, with a bound
-    * so the escape below is still reached: the main thread going to
-    * sleep with the buffer full is what this calls a deadlock, and
-    * nothing signals that. Five milliseconds is well inside a frame
-    * at any rate the core plays. */
-   while (!DECODE_THREAD_DEAD_STR
-         && !video_buffer_wait_for_open_slot(VIDEO_BUFFER_STR, 5000))
+   for (;;)
    {
-      if (MAIN_SLEEPING_STR)
-      {
-         if (!DO_SEEK_STR)
-            log_cb(RETRO_LOG_ERROR, "[FFMPEG] Thread: Video deadlock detected.\n");
-         tpool_wait(TPOOL_STR);
-         video_buffer_clear(VIDEO_BUFFER_STR);
-         return;
-      }
-   }
+      int ret;
+      video_decoder_context_t *decoder_ctx = NULL;
 
-   if ((ret = avcodec_send_packet(ctx, pkt)) < 0)
-   {
-#ifdef __cplusplus
-      log_cb(RETRO_LOG_ERROR, "[FFMPEG] Can't decode video packet: %d\n", ret);
-#else
-      log_cb(RETRO_LOG_ERROR, "[FFMPEG] Can't decode video packet: %s\n", av_err2str(ret));
-#endif
-      return;
-   }
+      if (!decode_video_frames_slot_wait())
+         return -1;
 
-   while (!DECODE_THREAD_DEAD_STR && video_buffer_has_open_slot(VIDEO_BUFFER_STR))
-   {
       video_buffer_get_open_slot(VIDEO_BUFFER_STR, &decoder_ctx);
 
+      if (!decoder_ctx)
+         return -1;
+
       ret = avcodec_receive_frame(ctx, decoder_ctx->source);
+
       if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF)
       {
-         ret = DECODE_NO_FRAME;
-         goto end;
+         video_buffer_return_open_slot(VIDEO_BUFFER_STR, decoder_ctx);
+         return frames;
       }
-      else if (ret < 0)
+
+      if (ret < 0)
       {
 #ifdef __cplusplus
          log_cb(RETRO_LOG_ERROR, "[FFMPEG] Error while reading video frame: %d\n", ret);
 #else
          log_cb(RETRO_LOG_ERROR, "[FFMPEG] Error while reading video frame: %s\n", av_err2str(ret));
 #endif
-         goto end;
+         video_buffer_return_open_slot(VIDEO_BUFFER_STR, decoder_ctx);
+         return -1;
       }
 
 #if ENABLE_HW_ACCEL
       if (HW_DECODING_ENABLED_STR)
+      {
          /* Copy data from VRAM to RAM */
          if ((ret = av_hwframe_transfer_data(decoder_ctx->hw_source, decoder_ctx->source, 0)) < 0)
          {
 #ifdef __cplusplus
-               log_cb(RETRO_LOG_ERROR, "[FFMPEG] Error transferring the data to system memory: %d\n", ret);
+            log_cb(RETRO_LOG_ERROR, "[FFMPEG] Error transferring the data to system memory: %d\n", ret);
 #else
-               log_cb(RETRO_LOG_ERROR, "[FFMPEG] Error transferring the data to system memory: %s\n", av_err2str(ret));
+            log_cb(RETRO_LOG_ERROR, "[FFMPEG] Error transferring the data to system memory: %s\n", av_err2str(ret));
 #endif
-               goto end;
+            av_frame_unref(decoder_ctx->source);
+            video_buffer_return_open_slot(VIDEO_BUFFER_STR, decoder_ctx);
+            return -1;
          }
+         /* The copy carries the pixels only: the matrix, range and
+          * timestamps the frame is read with come from the decoded one */
+         av_frame_copy_props(decoder_ctx->hw_source, decoder_ctx->source);
+      }
 #endif
 
 #ifdef HAVE_SSA
@@ -3240,21 +4242,90 @@ static void decode_video(AVCodecContext *ctx, AVPacket *pkt, size_t frame_size)
 #endif
 
       tpool_add_work(TPOOL_STR, sws_worker_thread, decoder_ctx);
+      frames++;
+   }
+}
 
-   end:
+#ifdef HAVE_SSA
+static void decode_video(AVCodecContext *ctx, AVPacket *pkt, ASS_Track *ass_track_active)
+#else
+static void decode_video(AVCodecContext *ctx, AVPacket *pkt)
+#endif
+{
+   int ret = 0;
+
+   for (;;)
+   {
+      ret = avcodec_send_packet(ctx, pkt);
+
+      if (ret == AVERROR(EAGAIN))
+      {
+#ifdef HAVE_SSA
+         if (decode_video_frames(ctx, ass_track_active) <= 0)
+#else
+         if (decode_video_frames(ctx) <= 0)
+#endif
+            return;
+         continue;
+      }
+
+      if (ret == AVERROR_EOF)
+         break;
+
       if (ret < 0)
       {
-         video_buffer_return_open_slot(VIDEO_BUFFER_STR, decoder_ctx);
-         break;
+#ifdef __cplusplus
+         log_cb(RETRO_LOG_ERROR, "[FFMPEG] Can't decode video packet: %d\n", ret);
+#else
+         log_cb(RETRO_LOG_ERROR, "[FFMPEG] Can't decode video packet: %s\n", av_err2str(ret));
+#endif
+         return;
       }
+
+      break;
    }
 
-   return;
+#ifdef HAVE_SSA
+   decode_video_frames(ctx, ass_track_active);
+#else
+   decode_video_frames(ctx);
+#endif
+}
+
+/* Decode thread: waits for room for @bytes of audio. With none, the
+ * main thread hears of it, in case it is the one waiting - for audio
+ * behind this. Gives up for a seek (which drops what was decoded
+ * before it anyway) or the end. */
+static bool decode_wait_for_audio_room(size_t bytes)
+{
+   if (retro_spsc_write_avail(&AUDIO_DECODE_FIFO_STR) >= bytes)
+      return true;
+
+   retro_atomic_store_release_int(&g_ctx.audio_starved, (int)bytes);
+   retro_eventcount_notify(&g_ctx.main_ec);
+   for (;;)
+   {
+      int key;
+      if (     decode_should_stop()
+            || retro_spsc_write_avail(&AUDIO_DECODE_FIFO_STR) >= bytes)
+         break;
+      key = retro_eventcount_prepare_wait(&g_ctx.decode_ec);
+      if (     decode_should_stop()
+            || retro_spsc_write_avail(&AUDIO_DECODE_FIFO_STR) >= bytes)
+      {
+         retro_eventcount_cancel_wait(&g_ctx.decode_ec);
+         break;
+      }
+      retro_eventcount_commit_wait(&g_ctx.decode_ec, key);
+   }
+   retro_atomic_store_release_int(&g_ctx.audio_starved, 0);
+
+   return !decode_should_stop();
 }
 
 static int16_t *decode_audio(AVCodecContext *ctx, AVPacket *pkt,
       AVFrame *frame, int16_t *buffer, size_t *buffer_cap,
-      SwrContext *swr)
+      SwrContext *swr, double time_base)
 {
    int ret = 0;
    int64_t pts = 0;
@@ -3299,37 +4370,13 @@ static int16_t *decode_audio(AVCodecContext *ctx, AVPacket *pkt,
             frame->nb_samples);
 
       pts = frame->best_effort_timestamp;
-      slock_lock(FIFO_LOCK_STR);
 
-      while (!DECODE_THREAD_DEAD_STR &&
-            retro_spsc_write_avail(&AUDIO_DECODE_FIFO_STR) < required_buffer)
-      {
-         if (!MAIN_SLEEPING_STR)
-            scond_wait(FIFO_DECODE_COND_STR, FIFO_LOCK_STR);
-         else
-         {
-            /* Main is parked in scond_wait on this lock, so it is not
-             * in a read: resetting the ring whole is legal here. */
-            log_cb(RETRO_LOG_ERROR, "[FFMPEG] Thread: Audio deadlock detected.\n");
-            retro_spsc_clear(&AUDIO_DECODE_FIFO_STR);
-            break;
-         }
-      }
+      if (!decode_wait_for_audio_room(required_buffer))
+         break;
 
-      DECODE_LAST_AUDIO_TIME_STR = pts * av_q2d(
-            FCTX_STR->streams[AUDIO_STREAMS_STR[g_ctx.audio_stream_idx]]->time_base);
-
-      if (!DECODE_THREAD_DEAD_STR)
-      {
-         /* The write itself needs no lock: SPSC, this is the producer,
-          * and the room was counted under the lock above. */
-         slock_unlock(FIFO_LOCK_STR);
-         retro_spsc_write(&AUDIO_DECODE_FIFO_STR, buffer, required_buffer);
-         slock_lock(FIFO_LOCK_STR);
-      }
-
-      scond_signal(FIFO_COND_STR);
-      slock_unlock(FIFO_LOCK_STR);
+      decode_audio_time_set(pts * time_base);
+      retro_spsc_write(&AUDIO_DECODE_FIFO_STR, buffer, required_buffer);
+      retro_eventcount_notify(&g_ctx.main_ec);
    }
 
    return buffer;
@@ -3338,12 +4385,14 @@ static int16_t *decode_audio(AVCodecContext *ctx, AVPacket *pkt,
 
 static void decode_thread_seek(double time)
 {
-   int64_t seek_to = time * AV_TIME_BASE;
+   int64_t seek_to          = time * AV_TIME_BASE;
+   int     audio_stream     = AUDIO_STREAM_IDX_STR;
+   int     subtitle_stream  = SUBTITLE_STREAM_IDX_STR;
 
    if (seek_to < 0)
       seek_to = 0;
 
-   DECODE_LAST_AUDIO_TIME_STR = time;
+   decode_audio_time_set(time);
 
    if (avformat_seek_file(FCTX_STR, -1, INT64_MIN, seek_to, INT64_MAX, 0) < 0)
       log_cb(RETRO_LOG_ERROR, "[FFMPEG] av_seek_frame() failed.\n");
@@ -3354,15 +4403,15 @@ static void decode_thread_seek(double time)
       video_buffer_clear(VIDEO_BUFFER_STR);
    }
 
-   if (ACTX_STR[g_ctx.audio_stream_idx])
-      avcodec_flush_buffers(ACTX_STR[g_ctx.audio_stream_idx]);
+   if (ACTX_STR[audio_stream])
+      avcodec_flush_buffers(ACTX_STR[audio_stream]);
    if (VCTX_STR)
       avcodec_flush_buffers(VCTX_STR);
-   if (g_ctx.subtitle_stream_idx && SCTX_STR[g_ctx.subtitle_stream_idx - 1])
-      avcodec_flush_buffers(SCTX_STR[g_ctx.subtitle_stream_idx - 1]);
+   if (subtitle_stream && SCTX_STR[subtitle_stream - 1])
+      avcodec_flush_buffers(SCTX_STR[subtitle_stream - 1]);
 #ifdef HAVE_SSA
-   if (g_ctx.subtitle_stream_idx && ASS_TRACK_STR[g_ctx.subtitle_stream_idx - 1])
-      ass_flush_events(ASS_TRACK_STR[g_ctx.subtitle_stream_idx - 1]);
+   if (subtitle_stream && ASS_TRACK_STR[subtitle_stream - 1])
+      ass_change_push(ASS_TRACK_STR[subtitle_stream - 1], NULL, 0, 0);
 #endif
 }
 
@@ -3378,13 +4427,22 @@ static bool earlier_or_close_enough(double p1, double p2)
    return (p1 <= p2 || (p1-p2) < (1.0 / MEDIA_STR.interpolate_fps) );
 }
 
+/* The decode thread's last act: everything the main thread may be
+ * waiting on - the fifo's condition and a finished video slot - hears
+ * that it is gone. */
+static void decode_thread_mark_dead(void)
+{
+   DECODE_THREAD_DEAD_SET(1);
+   retro_eventcount_notify(&g_ctx.main_ec);
+   video_buffer_wake(VIDEO_BUFFER_STR);
+}
+
 static void decode_thread(void *data)
 {
    unsigned i;
    bool eof                = false;
-   struct SwrContext *swr[(AUDIO_STREAMS_NUM_STR > 0) ? AUDIO_STREAMS_NUM_STR : 1];
+   struct SwrContext *swr[MAX_STREAMS];
    AVFrame *aud_frame      = NULL;
-   size_t frame_size       = 0;
    int16_t *audio_buffer   = NULL;
    size_t audio_buffer_cap = 0;
    packet_buffer_t *audio_packet_buffer;
@@ -3395,10 +4453,12 @@ static void decode_thread(void *data)
 
    for (i = 0; (int)i < AUDIO_STREAMS_NUM_STR; i++)
    {
+#if HAVE_CH_LAYOUT
+      AVChannelLayout out_chlayout = AV_CHANNEL_LAYOUT_STEREO;
+#endif
       swr[i] = swr_alloc();
 
 #if HAVE_CH_LAYOUT
-      AVChannelLayout out_chlayout = AV_CHANNEL_LAYOUT_STEREO;
       av_opt_set_chlayout(swr[i], "in_chlayout", &ACTX_STR[i]->ch_layout, 0);
       av_opt_set_chlayout(swr[i], "out_chlayout", &out_chlayout, 0);
 #else
@@ -3423,16 +4483,13 @@ static void decode_thread(void *data)
     * with no audio to pace the main thread was a NULL dereference on
     * the first frame. Made before the thread starts, the thread's own
     * creation orders them and there is nothing to publish. */
-   if (VIDEO_STREAM_INDEX_STR >= 0)
-      frame_size = av_image_get_buffer_size(AV_PIX_FMT_RGB32,
-            MEDIA_STR.width, MEDIA_STR.height, 1);
 
    while (!DECODE_THREAD_DEAD_STR)
    {
       bool seek;
       int subtitle_stream;
       double seek_time_thread;
-      int audio_stream_index, audio_stream_ptr;
+      int audio_stream_index, audio_stream_ptr, subtitle_idx;
 
       double audio_timebase   = 0.0;
       double video_timebase   = 0.0;
@@ -3447,49 +4504,40 @@ static void decode_thread(void *data)
       ASS_Track *ass_track_active = NULL;
 #endif
 
-      slock_lock(FIFO_LOCK_STR);
-      seek             = DO_SEEK_STR;
-      seek_time_thread = SEEK_TIME_STR;
-      slock_unlock(FIFO_LOCK_STR);
-
-      if (seek)
+      if ((seek = DO_SEEK_STR))
       {
+         seek_time_thread = SEEK_TIME_STR;
          decode_thread_seek(seek_time_thread);
 
-         slock_lock(FIFO_LOCK_STR);
-         DO_SEEK_SET(0);
          eof              = false;
-         SEEK_TIME_STR        = 0.0;
          next_video_end   = 0.0;
          next_audio_start = 0.0;
          last_audio_end   = 0.0;
 
-         /* Main is parked in its seek wait on this lock (it set the
-          * request and waits for do_seek to clear), so it is not in a
-          * read: resetting the ring whole is legal here. */
+         /* The main thread waits for the seek to finish and leaves the
+          * ring alone until it does: resetting it whole is legal. */
          if (g_ctx.audio_decode_fifo_init)
             retro_spsc_clear(&AUDIO_DECODE_FIFO_STR);
 
          packet_buffer_clear(&audio_packet_buffer);
          packet_buffer_clear(&video_packet_buffer);
 
-         scond_signal(FIFO_COND_STR);
-         slock_unlock(FIFO_LOCK_STR);
+         DO_SEEK_SET(0);
+         retro_eventcount_notify(&g_ctx.main_ec);
       }
 
-      slock_lock(DECODE_THREAD_LOCK_STR);
-      audio_stream_index          = AUDIO_STREAMS_STR[g_ctx.audio_stream_idx];
-      audio_stream_ptr            = g_ctx.audio_stream_idx;
-      subtitle_stream             = g_ctx.subtitle_stream_idx ? SUBTITLE_STREAMS_STR[g_ctx.subtitle_stream_idx - 1] : 0;
-      actx_active                 = ACTX_STR[g_ctx.audio_stream_idx];
-      sctx_active                 = g_ctx.subtitle_stream_idx ? SCTX_STR[g_ctx.subtitle_stream_idx - 1] : 0;
+      audio_stream_ptr            = AUDIO_STREAM_IDX_STR;
+      subtitle_idx                = SUBTITLE_STREAM_IDX_STR;
+      audio_stream_index          = AUDIO_STREAMS_STR[audio_stream_ptr];
+      subtitle_stream             = subtitle_idx ? SUBTITLE_STREAMS_STR[subtitle_idx - 1] : 0;
+      actx_active                 = ACTX_STR[audio_stream_ptr];
+      sctx_active                 = subtitle_idx ? SCTX_STR[subtitle_idx - 1] : 0;
 #ifdef HAVE_SSA
-      ass_track_active            = g_ctx.subtitle_stream_idx ? ASS_TRACK_STR[g_ctx.subtitle_stream_idx - 1] : 0;
+      ass_track_active            = subtitle_idx ? ASS_TRACK_STR[subtitle_idx - 1] : 0;
 #endif
       audio_timebase = av_q2d(FCTX_STR->streams[audio_stream_index]->time_base);
       if (VIDEO_STREAM_INDEX_STR >= 0)
          video_timebase = av_q2d(FCTX_STR->streams[VIDEO_STREAM_INDEX_STR]->time_base);
-      slock_unlock(DECODE_THREAD_LOCK_STR);
 
       if (!packet_buffer_empty(audio_packet_buffer))
          next_audio_start = audio_timebase * packet_buffer_peek_start_pts(audio_packet_buffer);
@@ -3515,7 +4563,7 @@ static void decode_thread(void *data)
          last_audio_end = audio_timebase * (pkt->pts + pkt->duration);
          audio_buffer = decode_audio(actx_active, pkt, aud_frame,
                                     audio_buffer, &audio_buffer_cap,
-                                    swr[audio_stream_ptr]);
+                                    swr[audio_stream_ptr], audio_timebase);
          av_packet_unref(pkt);
       }
 
@@ -3536,9 +4584,9 @@ static void decode_thread(void *data)
          packet_buffer_get_packet(video_packet_buffer, pkt);
 
          #ifdef HAVE_SSA
-         decode_video(VCTX_STR, pkt, frame_size, ass_track_active);
+         decode_video(VCTX_STR, pkt, ass_track_active);
          #else
-         decode_video(VCTX_STR, pkt, frame_size);
+         decode_video(VCTX_STR, pkt);
          #endif
 
          av_packet_unref(pkt);
@@ -3582,9 +4630,9 @@ static void decode_thread(void *data)
 #ifdef HAVE_SSA
          for (i = 0; i < sub.num_rects; i++)
          {
-            slock_lock(ASS_LOCK_STR);
-            ass_flush_events(ass_track_active);
-            if (sub.rects[i]->ass && ass_track_active)
+            if (!ass_track_active)
+               continue;
+            if (sub.rects[i]->ass)
             {
                char dialogue_line[4096];
                
@@ -3595,9 +4643,10 @@ static void decode_thread(void *data)
                
                snprintf(dialogue_line, sizeof(dialogue_line), "Dialogue: %s", sub.rects[i]->ass);
                
-               ass_process_chunk(ass_track_active, dialogue_line, strlen(dialogue_line), start_time, duration);
+               ass_change_push(ass_track_active, dialogue_line, start_time, duration);
             }
-            slock_unlock(ASS_LOCK_STR);
+            else
+               ass_change_push(ass_track_active, NULL, 0, 0);
          }
 #endif
          avsubtitle_free(&sub);
@@ -3620,10 +4669,7 @@ static void decode_thread(void *data)
    av_frame_free(&aud_frame);
    av_freep(&audio_buffer);
 
-   slock_lock(FIFO_LOCK_STR);
-   DECODE_THREAD_DEAD_SET(1);
-   scond_signal(FIFO_COND_STR);
-   slock_unlock(FIFO_LOCK_STR);
+   decode_thread_mark_dead();
 }
 
 #if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
@@ -3648,31 +4694,88 @@ static const char *vertex_source = GLSL(
       }
 );
 
-/* OpenGL ES note about main() -  Get format as GL_RGBA/GL_UNSIGNED_BYTE.
- * Assume little endian, so we get ARGB -> BGRA byte order, and
- * we have to swizzle to .BGR. */
+/* Each frame is RGB, or 4:2:0 planes converted here (uKind 1: Cb and
+ * Cr planes, 2: one interleaved CbCr plane; uChroma the share of the
+ * chroma plane the picture covers, short of 1 on an odd axis), with
+ * the matrix
+ * image_yuv_coefficients() gives in uYuv: R = c0 Y + c1 + c2 Cr,
+ * G = c0 Y + c1 + c3 Cb + c4 Cr, B = c0 Y + c1 + c5 Cb, chroma less
+ * 128/255.
+ *
+ * OpenGL ES note: RGB is uploaded as GL_RGBA/GL_UNSIGNED_BYTE. Assume
+ * little endian, so we get ARGB -> BGRA byte order, and we have to
+ * swizzle to .BGR. */
 #ifdef HAVE_OPENGLES
-static const char *fragment_source = GLSL(
-      varying vec2 vTex;
-      uniform sampler2D sTex0;
-      uniform sampler2D sTex1;
-      uniform float uMix;
-
-      void main() {
-         gl_FragColor = vec4(pow(mix(pow(texture2D(sTex0, vTex).bgr, vec3(2.2)), pow(texture2D(sTex1, vTex).bgr, vec3(2.2)), uMix), vec3(1.0 / 2.2)), 1.0);
-      }
-);
+#define FFMPEG_RGB_SWIZZLE bgr
 #else
-static const char *fragment_source = GLSL(
-      varying vec2 vTex;
-      uniform sampler2D sTex0;
-      uniform sampler2D sTex1;
-      uniform float uMix;
+#define FFMPEG_RGB_SWIZZLE rgb
+#endif
+#define FFMPEG_FRAGMENT(swizzle) GLSL( \
+      varying vec2 vTex; \
+      uniform sampler2D sTex0; \
+      uniform sampler2D sTex1; \
+      uniform sampler2D sU0; \
+      uniform sampler2D sV0; \
+      uniform sampler2D sU1; \
+      uniform sampler2D sV1; \
+      uniform float uMix; \
+      uniform float uKind0; \
+      uniform float uKind1; \
+      uniform vec3 uYuv0[2]; \
+      uniform vec3 uYuv1[2]; \
+      uniform vec2 uChroma0; \
+      uniform vec2 uChroma1; \
+      \
+      vec3 pixel(sampler2D t, sampler2D u, sampler2D v, float kind, \
+            vec3 m0, vec3 m1, vec2 cs) { \
+         vec4 s = texture2D(t, vTex); \
+         vec2 at = vTex * cs; \
+         vec4 c; \
+         float cr; \
+         float y; \
+         if (kind < 0.5) \
+            return s.swizzle; \
+         c  = texture2D(u, at); \
+         cr = (kind < 1.5 ? texture2D(v, at).r : c.a) - 0.5019608; \
+         y  = m0.x * s.r + m0.y; \
+         return clamp(vec3(y + m0.z * cr, \
+               y + m1.x * (c.r - 0.5019608) + m1.y * cr, \
+               y + m1.z * (c.r - 0.5019608)), 0.0, 1.0); \
+      } \
+      \
+      void main() { \
+         vec3 a = pixel(sTex0, sU0, sV0, uKind0, uYuv0[0], uYuv0[1], uChroma0); \
+         vec3 b = pixel(sTex1, sU1, sV1, uKind1, uYuv1[0], uYuv1[1], uChroma1); \
+         gl_FragColor = vec4(pow(mix(pow(a, vec3(2.2)), pow(b, vec3(2.2)), uMix), vec3(1.0 / 2.2)), 1.0); \
+      } \
+)
+#define FFMPEG_FRAGMENT_SWIZZLED(swizzle) FFMPEG_FRAGMENT(swizzle)
+static const char *fragment_source = FFMPEG_FRAGMENT_SWIZZLED(FFMPEG_RGB_SWIZZLE);
 
-      void main() {
-         gl_FragColor = vec4(pow(mix(pow(texture2D(sTex0, vTex).rgb, vec3(2.2)), pow(texture2D(sTex1, vTex).rgb, vec3(2.2)), uMix), vec3(1.0 / 2.2)), 1.0);
-     }
-);
+#ifdef HAVE_OPENGLES
+static bool ffmpeg_gles_has_unpack_row_length(void)
+{
+   const char *version = (const char*)glGetString(GL_VERSION);
+   const char *extensions, *match;
+   const char name[] = "GL_EXT_unpack_subimage";
+   unsigned major = 0;
+   if (!version)
+      return false;
+   if (sscanf(version, "OpenGL ES %u", &major) == 1 && major >= 3)
+      return true;
+   extensions = (const char*)glGetString(GL_EXTENSIONS);
+   if (!extensions)
+      return false;
+   match = extensions;
+   while ((match = strstr(match, name)) != NULL)
+   {
+      if ((match == extensions || match[-1] == ' ')
+            && (match[sizeof(name) - 1] == ' ' || !match[sizeof(name) - 1]))
+         return true;
+      match += sizeof(name) - 1;
+   }
+   return false;
+}
 #endif
 
 static void context_reset(void)
@@ -3699,6 +4802,9 @@ static void context_reset(void)
 #endif
       rglgen_resolve_symbols(HW_RENDER_STR.get_proc_address);
 
+#ifdef HAVE_OPENGLES
+   g_ctx.gles_unpack_row_length = ffmpeg_gles_has_unpack_row_length();
+#endif
    PROG_STR = glCreateProgram();
    vert = glCreateShader(GL_VERTEX_SHADER);
    frag = glCreateShader(GL_FRAGMENT_SHADER);
@@ -3715,21 +4821,40 @@ static void context_reset(void)
 
    glUniform1i(glGetUniformLocation(PROG_STR, "sTex0"), 0);
    glUniform1i(glGetUniformLocation(PROG_STR, "sTex1"), 1);
+   glUniform1i(glGetUniformLocation(PROG_STR, "sU0"), 2);
+   glUniform1i(glGetUniformLocation(PROG_STR, "sV0"), 3);
+   glUniform1i(glGetUniformLocation(PROG_STR, "sU1"), 4);
+   glUniform1i(glGetUniformLocation(PROG_STR, "sV1"), 5);
    VERTEX_LOC_STR = glGetAttribLocation(PROG_STR, "aVertex");
    TEX_LOC_STR    = glGetAttribLocation(PROG_STR, "aTexCoord");
    MIX_LOC_STR    = glGetUniformLocation(PROG_STR, "uMix");
+   g_ctx.kind_loc[0] = glGetUniformLocation(PROG_STR, "uKind0");
+   g_ctx.kind_loc[1] = glGetUniformLocation(PROG_STR, "uKind1");
+   g_ctx.yuv_loc[0]  = glGetUniformLocation(PROG_STR, "uYuv0");
+   g_ctx.yuv_loc[1]  = glGetUniformLocation(PROG_STR, "uYuv1");
+   g_ctx.chroma_loc[0] = glGetUniformLocation(PROG_STR, "uChroma0");
+   g_ctx.chroma_loc[1] = glGetUniformLocation(PROG_STR, "uChroma1");
 
    glUseProgram(0);
 
    for (i = 0; i < 2; i++)
    {
-      glGenTextures(1, &FRAMES_STR[i].tex);
-
-      glBindTexture(GL_TEXTURE_2D, FRAMES_STR[i].tex);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+      GLuint *texs[3];
+      unsigned t;
+      texs[0] = &FRAMES_STR[i].tex;
+      texs[1] = &FRAMES_STR[i].tex_u;
+      texs[2] = &FRAMES_STR[i].tex_v;
+      for (t = 0; t < 3; t++)
+      {
+         glGenTextures(1, texs[t]);
+         glBindTexture(GL_TEXTURE_2D, *texs[t]);
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+      }
+      /* Nothing in them until a frame is: shown as RGB */
+      FRAMES_STR[i].kind = FFMPEG_FRAME_RGB;
 
 #if !defined(HAVE_OPENGLES)
       glGenBuffers(1, &FRAMES_STR[i].pbo);
@@ -3748,6 +4873,7 @@ static void context_reset(void)
    glBindBuffer(GL_ARRAY_BUFFER, 0);
    glBindTexture(GL_TEXTURE_2D, 0);
 }
+
 #endif
 
 void CORE_PREFIX(retro_unload_game)(void)
@@ -3756,90 +4882,64 @@ void CORE_PREFIX(retro_unload_game)(void)
 
    if (DECODE_THREAD_HANDLE_STR)
    {
-      slock_lock(FIFO_LOCK_STR);
-
-      tpool_wait(TPOOL_STR);
-      video_buffer_clear(VIDEO_BUFFER_STR);
+      /* Every wait the decode thread can be in stops for this. */
       DECODE_THREAD_DEAD_SET(1);
-      scond_signal(FIFO_DECODE_COND_STR);
-
-      slock_unlock(FIFO_LOCK_STR);
+      retro_eventcount_notify(&g_ctx.decode_ec);
+      video_buffer_wake(VIDEO_BUFFER_STR);
       sthread_join(DECODE_THREAD_HANDLE_STR);
 
-      /* The pool was waited on above, before the decode thread was
-       * told to stop - so the thread could, and did, queue more scale
-       * work between that wait and its exit. Nothing can queue to the
-       * pool now that the thread is joined, so this wait is the one
-       * that means no worker is inside the video buffer any more.
-       *
-       * Without it a worker is still in video_buffer_finish_slot,
-       * holding the buffer's lock, when retro_deinit frees that lock:
-       * a use-after-free on every unload, which TSan reports as a
-       * race on the mutex and a user meets as a crash on closing
-       * content. */
+      /* Nothing can queue to the pool now that the thread is joined,
+       * so this wait means no worker is inside the video buffer any
+       * more, before retro_deinit frees it. */
       if (TPOOL_STR)
          tpool_wait(TPOOL_STR);
    }
    DECODE_THREAD_HANDLE_STR = NULL;
 
-   if (FIFO_COND_STR)
-      scond_free(FIFO_COND_STR);
-   if (FIFO_DECODE_COND_STR)
-      scond_free(FIFO_DECODE_COND_STR);
-   if (FIFO_LOCK_STR)
-      slock_free(FIFO_LOCK_STR);
-   if (DECODE_THREAD_LOCK_STR)
-      slock_free(DECODE_THREAD_LOCK_STR);
+   if (g_ctx.ecs_inited)
+   {
+      retro_eventcount_free(&g_ctx.main_ec);
+      retro_eventcount_free(&g_ctx.decode_ec);
+      g_ctx.ecs_inited = false;
+   }
 #ifdef HAVE_SSA
-   if (ASS_LOCK_STR)
-      slock_free(ASS_LOCK_STR);
+   /* the decode thread is joined: what it left is dropped */
+   ass_changes_run(false);
+#ifndef RETRO_ATOMIC_HAS_PTR
+   if (g_ctx.ass_lock)
+      slock_free(g_ctx.ass_lock);
+#endif
 #endif
 
    if (g_ctx.audio_decode_fifo_init)
       retro_spsc_free(&AUDIO_DECODE_FIFO_STR);
    g_ctx.audio_decode_fifo_init = false;
+   free(g_ctx.run_audio_buffer);
+   g_ctx.run_audio_buffer = NULL;
 
-   FIFO_COND_STR = NULL;
-   FIFO_DECODE_COND_STR = NULL;
-   FIFO_LOCK_STR = NULL;
-   DECODE_THREAD_LOCK_STR = NULL;
-#ifdef HAVE_SSA
-   ASS_LOCK_STR = NULL;
+#if defined(HAVE_SSA) && !defined(RETRO_ATOMIC_HAS_PTR)
+   g_ctx.ass_lock = NULL;
 #endif
 
-   DECODE_LAST_AUDIO_TIME_STR = 0.0;
+   decode_audio_time_set(0.0);
 
    FRAMES_STR[0].pts = FRAMES_STR[1].pts = 0.0;
    PTS_BIAS_STR = 0.0;
    g_ctx.decoded_frame_cnt = 0;
    AUDIO_FRAMES_STR = 0;
 
+   /* Freed, not only closed: avcodec_close() leaves the context
+    * allocated. */
    for (i = 0; i < MAX_STREAMS; i++)
    {
-#if FFMPEG8
       if (SCTX_STR[i])
          avcodec_free_context(&SCTX_STR[i]);
       if (ACTX_STR[i])
          avcodec_free_context(&ACTX_STR[i]);
-#else
-      if (SCTX_STR[i])
-         avcodec_close(SCTX_STR[i]);
-      if (ACTX_STR[i])
-         avcodec_close(ACTX_STR[i]);
-#endif
-      SCTX_STR[i] = NULL;
-      ACTX_STR[i] = NULL;
    }
 
    if (VCTX_STR)
-   {
-#if FFMPEG8
       avcodec_free_context(&VCTX_STR);
-#else
-      avcodec_close(VCTX_STR);
-#endif
-      VCTX_STR = NULL;
-   }
 
    if (FCTX_STR)
    {
@@ -3871,7 +4971,10 @@ void CORE_PREFIX(retro_unload_game)(void)
    g_ctx.ass_lib = NULL;
 #endif
 
+#ifdef HAVE_OPENGLES
    av_freep(&VIDEO_FRAME_TEMP_BUFFER_STR);
+#endif
+   g_ctx.held_slot = NULL;
 }
 
 bool CORE_PREFIX(retro_load_game)(const struct retro_game_info *info)
@@ -3885,10 +4988,10 @@ bool CORE_PREFIX(retro_load_game)(const struct retro_game_info *info)
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Increment Subtitle Index" },
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP,    "Increment Audio Index" },
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN,  "Decrement Audio Index" },
-      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L,     "Seek -60 seconds" },
-      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R,     "Seek +60 seconds" },
-      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2,     "Seek Decrementally" },
-      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2,     "Seek Incrementally" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L,     "Seek -30 seconds" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R,     "Seek +30 seconds" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2,    "Seek Decrementally" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2,    "Seek Incrementally" },
 
       { 0 },
    };
@@ -3975,24 +5078,45 @@ bool CORE_PREFIX(retro_load_game)(const struct retro_game_info *info)
       g_ctx.audio_decode_fifo_init = retro_spsc_init(&AUDIO_DECODE_FIFO_STR,
          MEDIA_STR.sample_rate * sizeof(int16_t) * 2 * 2
       );
+      g_ctx.run_audio_buffer = (int16_t*)malloc(
+         ((MEDIA_STR.sample_rate / 20) + 1) * sizeof(int16_t));
+      if (!g_ctx.run_audio_buffer)
+         goto error;
    }
 
-   FIFO_COND_STR        = scond_new();
-   FIFO_DECODE_COND_STR = scond_new();
-   FIFO_LOCK_STR        = slock_new();
-#ifdef HAVE_SSA
-   ASS_LOCK_STR         = slock_new();
+   if (!g_ctx.ecs_inited)
+   {
+      if (!retro_eventcount_init(&g_ctx.main_ec))
+         goto error;
+      if (!retro_eventcount_init(&g_ctx.decode_ec))
+      {
+         retro_eventcount_free(&g_ctx.main_ec);
+         goto error;
+      }
+      g_ctx.ecs_inited = true;
+   }
+#if defined(HAVE_SSA) && !defined(RETRO_ATOMIC_HAS_PTR)
+   g_ctx.ass_lock       = slock_new();
 #endif
 
-   slock_lock(FIFO_LOCK_STR);
    DECODE_THREAD_DEAD_SET(0);
-   slock_unlock(FIFO_LOCK_STR);
+   DO_SEEK_SET(0);
+   retro_atomic_store_release_int(&g_ctx.audio_starved, 0);
+   retro_atomic_store_release_int(&g_ctx.video_starved, 0);
 
    if (VIDEO_STREAM_INDEX_STR >= 0)
    {
       size_t vb_frame_size = av_image_get_buffer_size(AV_PIX_FMT_RGB32,
             MEDIA_STR.width, MEDIA_STR.height, 1);
-      VIDEO_BUFFER_STR = video_buffer_create(4, (int)vb_frame_size,
+      /* The software path keeps the slot of the frame on screen, so
+       * it gets one more to leave the decoder the four it had. That
+       * slot is the frame the temporary buffer used to be. */
+      size_t vb_slots      = 5;
+#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
+      if (USE_GL_STR)
+         vb_slots          = 4;
+#endif
+      VIDEO_BUFFER_STR = video_buffer_create(vb_slots, (int)vb_frame_size,
             MEDIA_STR.width, MEDIA_STR.height);
       TPOOL_STR        = tpool_create(SW_SWS_THREADS_STR);
       if (!VIDEO_BUFFER_STR || !TPOOL_STR)
@@ -4003,8 +5127,11 @@ bool CORE_PREFIX(retro_load_game)(const struct retro_game_info *info)
 
    DECODE_THREAD_HANDLE_STR = sthread_create(decode_thread, NULL);
 
-   VIDEO_FRAME_TEMP_BUFFER_STR = (uint32_t*)
-      av_malloc(MEDIA_STR.width * MEDIA_STR.height * sizeof(uint32_t));
+#ifdef HAVE_OPENGLES
+   if (USE_GL_STR)
+      VIDEO_FRAME_TEMP_BUFFER_STR = (uint32_t*)
+         av_malloc(MEDIA_STR.width * MEDIA_STR.height * sizeof(uint32_t));
+#endif
 
    PTS_BIAS_STR = 0.0;
 
@@ -4044,11 +5171,9 @@ bool CORE_PREFIX(retro_serialize)(void *data, size_t len)
 {
    serialized_data info;
 
-   slock_lock(DECODE_THREAD_LOCK_STR);
    info.frame_cnt = g_ctx.decoded_frame_cnt;
-   info.audio_streams_ptr = g_ctx.audio_stream_idx;
-   info.subtitle_streams_ptr = g_ctx.subtitle_stream_idx;
-   slock_unlock(DECODE_THREAD_LOCK_STR);
+   info.audio_streams_ptr = AUDIO_STREAM_IDX_STR;
+   info.subtitle_streams_ptr = SUBTITLE_STREAM_IDX_STR;
 
    if (sizeof(serialized_data) <= len)
    {
@@ -4071,12 +5196,10 @@ bool CORE_PREFIX(retro_unserialize)(const void *data, size_t len)
    {
       memcpy(&info, data, sizeof(serialized_data));
 
-      slock_lock(DECODE_THREAD_LOCK_STR);
-      g_ctx.audio_stream_idx = info.audio_streams_ptr;
-      g_ctx.subtitle_stream_idx = info.subtitle_streams_ptr;
-      slock_unlock(DECODE_THREAD_LOCK_STR);
+      AUDIO_STREAM_IDX_SET(info.audio_streams_ptr);
+      SUBTITLE_STREAM_IDX_SET(info.subtitle_streams_ptr);
 
-      seek_frame(info.frame_cnt - g_ctx.decoded_frame_cnt);
+      seek_frame((int)(info.frame_cnt - g_ctx.decoded_frame_cnt));
 
       return true;
    }

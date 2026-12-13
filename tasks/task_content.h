@@ -73,6 +73,60 @@ bool task_push_start_current_core(content_ctx_info_t *content_info);
 
 bool task_push_start_dummy_core(content_ctx_info_t *content_info);
 
+/* True for the task of a content load stage that runs the core's own
+ * load or unload, or the driver rebuild - work no slicing can shorten
+ * (the slow-handler watchdog does not count it).  The close's wait
+ * for a state task is not one: it only polls. */
+bool task_content_is_load_stage(const retro_task_t *task);
+
+/* Tells the caller waiting on content_state_t's load_notify, once the
+ * content load in progress, or else the next one, is through: task_data
+ * is the content's path, NULL if there is none. */
+void task_content_load_notify_finish(const char *error);
+/* Whether a content load is in progress. */
+bool task_content_load_pending(void);
+#ifdef HAVE_CORE_LOAD_CHECK
+/* After a refused probe of core_path from a user's action with no load
+ * after it: parks a core load for when its check passes or the user
+ * answers the Security Warning */
+bool task_content_park_core_load(const char *core_path);
+/* As task_content_park_core_load(), and the answered load starts a core
+ * that runs without content */
+bool task_content_park_core_start(const char *core_path);
+/* The companion UI's Load Core: opens core_path, then parks it if the
+ * check refused it, else starts it if it runs without content */
+void task_content_load_core_start(const char *core_path);
+/* After a refused probe of core_path from a user's action that can't
+ * park it: says it wasn't loaded and how to trust it. False when the
+ * check didn't refuse it. */
+bool task_content_core_refused_notify(const char *core_path);
+/* Marks the staged load in flight: if the check refuses its core,
+ * refused() takes it, with the core's path, before the dummy core
+ * starts in its place, and the load is not parked */
+void task_content_load_no_park(bool (*refused)(const char *core_path));
+/* A load's core init failed, before its dummy core starts: hands a
+ * marked load's refused core to its refused() */
+void task_content_load_refused(const char *core_path);
+/* A startup load refused, or waiting for the first run's seed: runs
+ * again from the dummy core, as a menu load, or with no menu as a
+ * staged load that quits RetroArch if it fails */
+bool task_content_park_startup(const char *core_path,
+      const char *content_path);
+/* A load of path from outside the menu while a Security Warning waits:
+ * says to answer it first and returns true, so the caller refuses it
+ * before it writes anything */
+bool task_content_warning_waits(const char *path);
+#endif
+
+#ifdef HAVE_MENU
+void task_content_firmware_download(void);
+#endif
+
+/* Every task_push_load_* entry point below (the CLI one excepted, which
+ * is startup itself and loads in one go) starts the load as a chain of
+ * main-thread tasks of the frontend's queue and returns; the load is
+ * done when runloop_is_content_switching() reads false again. */
+
 bool task_push_load_content_with_new_core_from_companion_ui(
       const char *core_path,
       const char *fullpath,
@@ -92,13 +146,6 @@ bool task_push_load_content_with_new_core_from_menu(
       retro_task_callback_t cb,
       void *user_data);
 
-#ifdef HAVE_DYNAMIC
-/* Performs the parked remainder of a deferred (prefetched) menu
- * load, if one is ready.  Called once per frame from
- * runloop_iterate(); content_load() reinitializes the task queue,
- * so this must run outside the task system's dispatch. */
-void task_content_deferred_load_check(void);
-#endif
 
 bool task_push_load_content_from_playlist_from_menu(
       const char *core_path,

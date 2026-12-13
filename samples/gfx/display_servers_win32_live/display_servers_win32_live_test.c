@@ -43,6 +43,7 @@
 #include "../../../gfx/video_display_server.h"
 #include "../../../gfx/modeline/modeline_list.h"
 #include "../../../gfx/common/win32_common.h"
+#include "../../../configuration.h"
 
 static int s_verbose;
 
@@ -71,12 +72,11 @@ STUB_LOG(RARCH_LOG, 0)
 STUB_LOG(RARCH_WARN, 0)
 STUB_LOG(RARCH_ERR, 1)
 
-/* RetroArch-side symbols the driver refers to outside the modeline
- * path; none of them is reached by this test. */
-bool video_display_server_set_resolution(unsigned w, unsigned h,
+/* RetroArch-side symbols outside the modeline path. */
+bool video_display_server_set_resolution(unsigned dims,
       int int_hz, float hz, int center, int monitor_index, int xoffset, int padjust)
 {
-   (void)w; (void)h; (void)int_hz; (void)hz; (void)center; (void)monitor_index;
+   (void)dims; (void)int_hz; (void)hz; (void)center; (void)monitor_index;
    (void)xoffset; (void)padjust;
    return false;
 }
@@ -87,9 +87,28 @@ int win32_change_display_settings(const char *str, void *devmode_data, unsigned 
 }
 uint8_t win32_get_flags(void) { return 0; }
 HWND win32_get_window(void) { return NULL; }
+settings_t *config_get_ptr(void)
+{
+   static settings_t settings;
+   return &settings;
+}
+bool win32_window_set_opacity(HWND hwnd, unsigned opacity,
+      bool fullscreen, bool workaround)
+{
+   (void)hwnd;
+   (void)opacity;
+   (void)fullscreen;
+   (void)workaround;
+   return false;
+}
 void win32_monitor_info(void *data, void *hm_data, unsigned *mon_id)
 {
-   (void)data; (void)hm_data;
+   MONITORINFOEX *info = (MONITORINFOEX *)data;
+   HMONITOR monitor = MonitorFromWindow(GetDesktopWindow(), MONITOR_DEFAULTTOPRIMARY);
+   memset(info, 0, sizeof(*info));
+   info->cbSize = sizeof(*info);
+   GetMonitorInfo(monitor, (MONITORINFO *)info);
+   *(HMONITOR *)hm_data = monitor;
    if (mon_id)
       *mon_id = 0;
 }
@@ -113,6 +132,8 @@ int main(void)
    video_modeline_gen_t *gen;
    video_modeline_t *mode;
    video_output_info_t outputs[8];
+   char output_name[64] = {0};
+   unsigned output_dims = 0;
    int nout, i, pick = -1;
    int dw, dh, dhz, cw, ch, chz;
 
@@ -134,6 +155,22 @@ int main(void)
       return 1;
    }
 
+   dispserv_win32.get_video_output_size(data, &output_dims,
+         output_name, sizeof(output_name));
+   if (output_dims != VIDEO_SCALE_PACK(dw, dh) || !*output_name)
+   {
+      fprintf(stderr, "FAIL: output identity and geometry\n");
+      dispserv_win32.destroy(data);
+      return 1;
+   }
+   printf("[pass] current output '%s' %ux%u\n", output_name,
+         VIDEO_SCALE_W(output_dims), VIDEO_SCALE_H(output_dims));
+   if (getenv("DISPLAY_SERVERS_READ_ONLY"))
+   {
+      dispserv_win32.destroy(data);
+      return 0;
+   }
+
    nout = dispserv_win32.modeline_list_outputs(data, outputs, 8);
    if (nout < 1)
    {
@@ -141,7 +178,7 @@ int main(void)
       return 1;
    }
    printf("[pass] list_outputs: %d, first '%s' %ux%u primary %d\n", nout,
-         outputs[0].name, outputs[0].width, outputs[0].height, outputs[0].primary);
+         outputs[0].name, VIDEO_SCALE_W(outputs[0].dims), VIDEO_SCALE_H(outputs[0].dims), outputs[0].primary);
 
    memset(&ops, 0, sizeof(ops));
    ops.data       = data;
@@ -190,10 +227,10 @@ int main(void)
             gen->num_modes, !!(gen->desktop_mode.type & MODELINE_DESKTOP));
       return 1;
    }
-   if (gen->desktop_mode.width != dw || gen->desktop_mode.height != dh)
+   if ((int)VIDEO_SCALE_W(gen->desktop_mode.dims) != dw || (int)VIDEO_SCALE_H(gen->desktop_mode.dims) != dh)
    {
       fprintf(stderr, "FAIL: desktop entry is %dx%d, current settings say %dx%d\n",
-            gen->desktop_mode.width, gen->desktop_mode.height, dw, dh);
+            (int)VIDEO_SCALE_W(gen->desktop_mode.dims), (int)VIDEO_SCALE_H(gen->desktop_mode.dims), dw, dh);
       return 1;
    }
    for (i = 0; i < gen->num_modes; i++)
@@ -204,11 +241,11 @@ int main(void)
          return 1;
       }
       if (pick < 0 && !(gen->modes[i].type & MODELINE_DESKTOP)
-            && gen->modes[i].refresh == dhz && gen->modes[i].width < dw)
+            && gen->modes[i].refresh == dhz && (int)VIDEO_SCALE_W(gen->modes[i].dims) < dw)
          pick = i;
    }
    printf("[pass] enum: %d listed modes, desktop %dx%d@%d flagged\n",
-         gen->num_modes, gen->desktop_mode.width, gen->desktop_mode.height,
+         gen->num_modes, (int)VIDEO_SCALE_W(gen->desktop_mode.dims), (int)VIDEO_SCALE_H(gen->desktop_mode.dims),
          gen->desktop_mode.refresh);
 
    if (pick < 0)
@@ -222,24 +259,24 @@ int main(void)
 
    /* The consumer's path: get picks the listed mode, flush has
     * nothing to add, set switches through CDS */
-   mode = modeline_get(gen, &ops, gen->modes[pick].width, gen->modes[pick].height,
+   mode = modeline_get(gen, &ops, gen->modes[pick].dims,
          (double)gen->modes[pick].refresh, 0);
    if (!mode || (mode->type & MODELINE_ADD))
    {
       fprintf(stderr, "FAIL: get did not pick a listed mode for %dx%d@%d\n",
-            gen->modes[pick].width, gen->modes[pick].height, gen->modes[pick].refresh);
+            (int)VIDEO_SCALE_W(gen->modes[pick].dims), (int)VIDEO_SCALE_H(gen->modes[pick].dims), gen->modes[pick].refresh);
       return 1;
    }
    if (!modeline_flush(gen, &ops) || !modeline_set(gen, &ops, mode))
    {
-      fprintf(stderr, "FAIL: switch to %dx%d@%d\n", mode->width, mode->height, mode->refresh);
+      fprintf(stderr, "FAIL: switch to %dx%d@%d\n", (int)VIDEO_SCALE_W(mode->dims), (int)VIDEO_SCALE_H(mode->dims), mode->refresh);
       return 1;
    }
    read_current(&cw, &ch, &chz);
-   if (cw != mode->width || ch != mode->height)
+   if (cw != (int)VIDEO_SCALE_W(mode->dims) || ch != (int)VIDEO_SCALE_H(mode->dims))
    {
       fprintf(stderr, "FAIL: current settings read %dx%d@%d after set of %dx%d@%d\n",
-            cw, ch, chz, mode->width, mode->height, mode->refresh);
+            cw, ch, chz, (int)VIDEO_SCALE_W(mode->dims), (int)VIDEO_SCALE_H(mode->dims), mode->refresh);
       return 1;
    }
    printf("[pass] set: current settings now %dx%d@%d\n", cw, ch, chz);

@@ -51,6 +51,7 @@
 #include <compat/strl.h>
 #ifdef HAVE_THREADS
 #include <rthreads/rthreads.h>
+#include <retro_atomic.h>
 #endif
 
 #include "../ui_companion_driver.h"
@@ -58,12 +59,14 @@
 #include "../../paths.h"
 #include "../../configuration.h"
 #include "../../retroarch.h"
+#include "../../verbosity.h"
 #include "../../tasks/tasks_internal.h"
 #include "../../frontend/drivers/platform_win32.h"
 
 #include "ui_win32.h"
 
 #include "../../core_info.h"
+#include "../../gfx/video_driver.h"
 #include "../../tasks/task_content.h"
 #include "../../input/input_keymaps.h"
 #include <shellapi.h>
@@ -79,6 +82,39 @@
 static enum win32_browser_mode g_win32_browser_mode =
    WIN32_BROWSER_MODE_LOAD_CONTENT;
 #endif
+
+/* Menu-bar commands picked on a thread other than the main one.
+ *
+ * With threaded video the RetroArch window is created on the video
+ * thread, so its WM_COMMAND arrives there. The commands behind the
+ * menu bar are run-loop work - Window Scale reinits the drivers, which
+ * makes the video thread wait for itself to shut down and hangs the
+ * process (#19665) - so they are parked here and run by the main
+ * thread's pump. Each slot holds one command id or 0; ids are never 0.
+ * Clicks are seconds apart, so a handful of slots never fills; a full
+ * mailbox drops the click rather than run it on the wrong thread. */
+#define WIN32_MENU_DEFER_SLOTS 8
+static retro_atomic_int_t win32_menu_deferred[WIN32_MENU_DEFER_SLOTS];
+
+static bool win32_menu_defer(WPARAM mode)
+{
+   int i;
+   for (i = 0; i < WIN32_MENU_DEFER_SLOTS; i++)
+      if (retro_atomic_cas_int(&win32_menu_deferred[i], 0, (int)mode))
+         return true;
+   return false;
+}
+
+static void win32_menu_run_deferred(void)
+{
+   int i;
+   for (i = 0; i < WIN32_MENU_DEFER_SLOTS; i++)
+   {
+      int mode = retro_atomic_exchange_int(&win32_menu_deferred[i], 0);
+      if (mode)
+         win32_menu_loop(main_window.hwnd, (WPARAM)mode);
+   }
+}
 
 static void* ui_application_win32_initialize(void)
 {
@@ -96,12 +132,31 @@ static void ui_application_win32_dispatch(MSG *msg)
    }
 }
 
-static void ui_application_win32_process_events(void)
+/* Every message, raw input included. On the thread whose raw input the
+ * poll reads, a report met here goes to winraw_callback(), which takes
+ * it and reads whatever is behind it in bulk. Leaving the reports out
+ * with message ranges, as Microsoft's buffered-read sample does, had
+ * Windows show the window as not responding within seconds of a key
+ * held in another application, with video not threaded and the main
+ * window pumped here. */
+static bool ui_application_win32_next_message(void)
 {
    MSG msg;
+   if (!PeekMessage(&msg, 0, 0, 0, PM_REMOVE))
+      return false;
+   ui_application_win32_dispatch(&msg);
+   return true;
+}
 
-   while (PeekMessage(&msg, 0, 0, 0, PM_REMOVE))
-      ui_application_win32_dispatch(&msg);
+static void ui_application_win32_process_events(void)
+{
+#if !defined(_XBOX) && !defined(__WINRT__)
+   if (!win32_message_pump(ui_application_win32_next_message))
+#endif
+      while (ui_application_win32_next_message()) { }
+
+   if (task_is_on_main_thread())
+      win32_menu_run_deferred();
 }
 
 static ui_application_t ui_application_win32 = {
@@ -136,17 +191,39 @@ static void ui_window_win32_set_visible(void *data,
    ShowWindow(window->hwnd, set_visible ? SW_SHOWNORMAL : SW_HIDE);
 }
 
-static void ui_window_win32_set_title(void *data, char *buf)
+static void ui_window_win32_set_title(void *data, const char *buf)
 {
+   /* SetWindowText sends WM_SETTEXT, and a send does not return until the
+    * window's own thread takes it off its queue. The title is updated from
+    * inside the frame callback, which a core driving a hardware context
+    * calls from whichever thread it renders on -- and the thread owning
+    * the window is then inside retro_run, not pumping messages. It waits
+    * for the core, the core waits for it, and neither returns.
+    *
+    * The same message, sent with a deadline: the title is cosmetic and a
+    * frame that cannot set it loses nothing. ABORTIFHUNG returns at once
+    * when the target is already known to be stuck rather than waiting out
+    * the timeout. Both predate NT 4, so the oldest target still builds. */
    ui_window_win32_t *window = (ui_window_win32_t*)data;
+   DWORD_PTR         result  = 0;
 #ifdef LEGACY_WIN32
    char         *title_local = utf8_to_local_string_alloc(buf);
-   SetWindowText(window->hwnd, title_local);
-#else
-   wchar_t      *title_local = utf8_to_utf16_string_alloc(buf);
-   SetWindowTextW(window->hwnd, title_local);
-#endif
+   SendMessageTimeoutA(window->hwnd, WM_SETTEXT, 0, (LPARAM)title_local,
+         SMTO_ABORTIFHUNG | SMTO_NORMAL, 100, &result);
    free(title_local);
+#else
+   /* Converted in place: the title fits VIDEO_WINDOW_TITLE_LEN bytes,
+    * so as many UTF-16 units. ANSI where the system has no UTF-8 code
+    * page. */
+   wchar_t       title_local[VIDEO_WINDOW_TITLE_LEN];
+   if (     !MultiByteToWideChar(CP_UTF8, 0, buf, -1, title_local,
+               VIDEO_WINDOW_TITLE_LEN)
+         && !MultiByteToWideChar(CP_ACP, 0, buf, -1, title_local,
+               VIDEO_WINDOW_TITLE_LEN))
+      return;
+   SendMessageTimeoutW(window->hwnd, WM_SETTEXT, 0, (LPARAM)title_local,
+         SMTO_ABORTIFHUNG | SMTO_NORMAL, 100, &result);
+#endif
 }
 
 void ui_window_win32_set_droppable(void *data, bool droppable)
@@ -161,7 +238,7 @@ void ui_window_win32_set_droppable(void *data, bool droppable)
 static bool ui_window_win32_focused(void *data)
 {
    ui_window_win32_t *window = (ui_window_win32_t*)data;
-   return (GetForegroundWindow() == window->hwnd);
+   return (win32_foreground_window() == window->hwnd);
 }
 
 static ui_window_t ui_window_win32 = {
@@ -563,6 +640,10 @@ bool win32_load_content_from_gui(const char *szFilename)
    /* poll list of current cores */
    core_info_list_t *core_info_list = NULL;
 
+#ifdef HAVE_CORE_LOAD_CHECK
+   if (task_content_warning_waits(szFilename))
+      return false;
+#endif
    core_info_get_list(&core_info_list);
 
    if (core_info_list)
@@ -646,29 +727,102 @@ bool win32_load_content_from_gui(const char *szFilename)
    return false;
 }
 
-#ifdef LEGACY_WIN32
-bool win32_drag_query_file(HWND hwnd, WPARAM wparam)
+/* Windows 9x hands over ANSI paths, and DragQueryFileA has been in
+ * shell32 since Windows 95. */
+static bool win32_drag_query_file_ansi(HWND hwnd, WPARAM wparam)
 {
-   if (DragQueryFile((HDROP)wparam, 0xFFFFFFFF, NULL, 0))
+   UINT count = DragQueryFileA((HDROP)wparam, 0xFFFFFFFF, NULL, 0);
+   if (count)
    {
       char szFilename[1024];
+#ifdef HAVE_MENU
+      UINT i;
+      union string_list_elem_attr attr;
+      struct string_list *files = string_list_new();
+      attr.i                    = 0;
+
+      for (i = 0; files && i < count; i++)
+      {
+         szFilename[0] = '\0';
+         DragQueryFileA((HDROP)wparam, i, szFilename, sizeof(szFilename));
+         if (     local_to_utf8_string(szFilename, szFilename,
+                  sizeof(szFilename))
+               && !string_list_append(files, szFilename, attr))
+         {
+            string_list_free(files);
+            files = NULL;
+         }
+      }
+      if (files && menu_driver_drop(files))
+         return true;
+#endif
       szFilename[0]    = '\0';
-      DragQueryFile((HDROP)wparam, 0, szFilename, sizeof(szFilename));
+      DragQueryFileA((HDROP)wparam, 0, szFilename, sizeof(szFilename));
       return win32_load_content_from_gui(szFilename);
    }
    return false;
 }
+
+#ifdef LEGACY_WIN32
+bool win32_drag_query_file(HWND hwnd, WPARAM wparam)
+{
+   return win32_drag_query_file_ansi(hwnd, wparam);
+}
 #else
 bool win32_drag_query_file(HWND hwnd, WPARAM wparam)
 {
-   if (DragQueryFileW((HDROP)wparam, 0xFFFFFFFF, NULL, 0))
+   typedef UINT (WINAPI *DragQueryFileW_t)(HDROP, UINT, LPWSTR, UINT);
+   static DragQueryFileW_t query_w = NULL;
+   static bool probed              = false;
+   UINT count                      = 0;
+
+   /* Resolved rather than imported, so the binary still loads on a
+    * shell32 without it; a drop it cannot read goes the ANSI way. */
+   if (!probed)
+   {
+      HMODULE shell32 = GetModuleHandleA("shell32.dll");
+      if (shell32)
+         query_w = (DragQueryFileW_t)GetProcAddress(shell32,
+               "DragQueryFileW");
+      probed = true;
+   }
+   if (query_w)
+      count = query_w((HDROP)wparam, 0xFFFFFFFF, NULL, 0);
+   if (!count)
+      return win32_drag_query_file_ansi(hwnd, wparam);
+
    {
       wchar_t wszFilename[4096];
       bool ret        = false;
       char *szFilename = NULL;
+#ifdef HAVE_MENU
+      UINT i;
+      union string_list_elem_attr attr;
+      struct string_list *files = string_list_new();
+      attr.i                    = 0;
+
+      for (i = 0; files && i < count; i++)
+      {
+         wszFilename[0] = L'\0';
+         query_w((HDROP)wparam, i, wszFilename,
+               sizeof(wszFilename) / sizeof(wszFilename[0]));
+         if ((szFilename = utf16_to_utf8_string_alloc(wszFilename)))
+         {
+            bool appended = string_list_append(files, szFilename, attr);
+            free(szFilename);
+            if (!appended)
+            {
+               string_list_free(files);
+               files = NULL;
+            }
+         }
+      }
+      if (files && menu_driver_drop(files))
+         return true;
+#endif
       wszFilename[0]   = L'\0';
 
-      DragQueryFileW((HDROP)wparam, 0, wszFilename,
+      query_w((HDROP)wparam, 0, wszFilename,
             sizeof(wszFilename) / sizeof(wszFilename[0]));
       szFilename = utf16_to_utf8_string_alloc(wszFilename);
       ret        = win32_load_content_from_gui(szFilename);
@@ -804,6 +958,18 @@ LRESULT win32_menu_loop(HWND owner, WPARAM wparam)
 {
    WPARAM mode            = wparam & 0xffff;
 
+   if (!task_is_on_main_thread()
+#if !defined(_XBOX) && !defined(__WINRT__)
+         || win32_message_dispatching()
+#endif
+      )
+   {
+      if (mode && !win32_menu_defer(mode))
+         RARCH_WARN("[Win32] Menu command %u dropped: too many pending.\n",
+               (unsigned)mode);
+      return 0L;
+   }
+
    switch (mode)
    {
       case ID_M_LOAD_CORE:
@@ -855,6 +1021,10 @@ LRESULT win32_menu_loop(HWND owner, WPARAM wparam)
                free(title_wide);
             if (title_cp)
                free(title_cp);
+#ifdef HAVE_CORE_LOAD_CHECK
+            if (task_content_warning_waits(win32_file))
+               break;
+#endif
             content_info.argc        = 0;
             content_info.argv        = NULL;
             content_info.args        = NULL;
@@ -876,6 +1046,10 @@ LRESULT win32_menu_loop(HWND owner, WPARAM wparam)
                    | MENU_ST_FLAG_PREVENT_POPULATE;
 #endif
             }
+#ifdef HAVE_CORE_LOAD_CHECK
+            else
+               task_content_park_core_load(win32_file);
+#endif
 #endif
          }
          break;
@@ -1022,7 +1196,7 @@ LRESULT win32_menu_loop(HWND owner, WPARAM wparam)
       default:
          if (mode >= ID_M_WINDOW_SCALE_1X && mode <= ID_M_WINDOW_SCALE_10X)
          {
-            unsigned idx = (mode - (ID_M_WINDOW_SCALE_1X-1));
+            unsigned idx = (unsigned)(mode - (ID_M_WINDOW_SCALE_1X-1));
             retroarch_ctl(RARCH_CTL_SET_WINDOWED_SCALE, &idx);
             command_event(CMD_EVENT_RESIZE_WINDOWED_SCALE, NULL);
          }
@@ -1036,7 +1210,7 @@ LRESULT win32_menu_loop(HWND owner, WPARAM wparam)
          else if (mode >= (ID_M_STATE_INDEX_AUTO+1)
                && mode <= (ID_M_STATE_INDEX_AUTO+10))
          {
-            signed           idx = (mode - (ID_M_STATE_INDEX_AUTO+1));
+            signed           idx = (signed)(mode - (ID_M_STATE_INDEX_AUTO+1));
             settings_t *settings = config_get_ptr();
             configuration_set_int(
                   settings, settings->ints.state_slot, idx);
@@ -1142,7 +1316,7 @@ static const char *win32_meta_key_to_name(unsigned int meta_key,
       char *buf, size_t buf_size)
 {
    int i = 0;
-   const struct retro_keybind* key = &input_config_binds[0][meta_key];
+   const struct retro_keybind* key = input_config_bind(0, meta_key);
    int key_code                    = RETRO_KEYBIND_KEY(key);
 
    for (;;)
@@ -1281,7 +1455,7 @@ void win32_localize_menu(HMENU menu)
          /* Convert string from UTF-8, then assign menu text */
          new_label_unicode         = utf8_to_utf16_string_alloc(new_label2);
          final_len                 = wcslen(new_label_unicode);
-         menu_item_info.cch        = final_len;
+         menu_item_info.cch        = (UINT)final_len;
          menu_item_info.dwTypeData = new_label_unicode;
          SetMenuItemInfoW(menu, index, true, &menu_item_info);
          free(new_label_unicode);
@@ -1451,6 +1625,10 @@ void win32_menubar_rebuild(void)
    if (!hwnd)
       return;
 
+   /* one kept for a window that has none now (fullscreen) is in the
+    * old language too */
+   win32_menu_kept_drop();
+
    old_menu = GetMenu(hwnd);
    /* No menubar is currently attached (e.g. fullscreen, or menubar
     * disabled via ui_menubar_enable). Nothing to rebuild. */
@@ -1572,7 +1750,13 @@ int win32_resources_pick_core_dialog(HWND parent, DLGPROC dlg_proc)
 }
 #endif /* !__WINRT__ */
 
-static void ui_companion_win32_deinit(void *data) { }
+static void ui_companion_win32_deinit(void *data)
+{
+   (void)data;
+#if !defined(_XBOX) && !defined(__WINRT__)
+   win32_message_pump_free();
+#endif
+}
 static void *ui_companion_win32_init(void) { return (void*)-1; }
 static void ui_companion_win32_toggle(void *data, bool force) { }
 static void ui_companion_win32_event_command(
@@ -1585,6 +1769,9 @@ ui_companion_driver_t ui_companion_win32 = {
    NULL, /* iterate */
    ui_companion_win32_event_command,
    NULL,
+   NULL, /* notify_thumbnails */
+   NULL, /* notify_core_updater_list */
+   NULL, /* notify_core_options */
    NULL,
    NULL,
    NULL,

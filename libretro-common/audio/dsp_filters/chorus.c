@@ -28,6 +28,8 @@
 #include <retro_math.h>
 #include <libretro_dspfilter.h>
 
+#include "dsp_round.h"
+
 #define CHORUS_MAX_DELAY 4096
 #define CHORUS_DELAY_MASK (CHORUS_MAX_DELAY - 1)
 
@@ -164,22 +166,26 @@ static void chorus_process_i16(void *data,
        * The wet term folds the Q16 chorus and the Q16 gain: (gain*chorus)>>16. */
       acc = (int64_t)ch->mix_dry_i * in0
           + ((int64_t)ch->mix_wet_i * chorus_l >> 16);
-      v   = (acc >= 0) ?  (int32_t)(( acc + 32768) >> 16)
-                       : -(int32_t)((-acc + 32768) >> 16);
+      v   = (int32_t)dsp_round_shift(acc, 16);
       if      (v >  32767) v =  32767;
       else if (v < -32768) v = -32768;
       out[0] = (int16_t)v;
 
       acc = (int64_t)ch->mix_dry_i * in1
           + ((int64_t)ch->mix_wet_i * chorus_r >> 16);
-      v   = (acc >= 0) ?  (int32_t)(( acc + 32768) >> 16)
-                       : -(int32_t)((-acc + 32768) >> 16);
+      v   = (int32_t)dsp_round_shift(acc, 16);
       if      (v >  32767) v =  32767;
       else if (v < -32768) v = -32768;
       out[1] = (int16_t)v;
 
       ch->old_ptr             = (ch->old_ptr + 1) & CHORUS_DELAY_MASK;
    }
+}
+
+/* Ordered so NaN, which compares false against everything, lands on lo. */
+static float chorus_clampf(float x, float lo, float hi)
+{
+   return (x >= lo) ? ((x <= hi) ? x : hi) : lo;
 }
 
 static void *chorus_init(const struct dspfilter_info *info,
@@ -189,6 +195,12 @@ static void *chorus_init(const struct dspfilter_info *info,
    struct chorus_data *ch = (struct chorus_data*)calloc(1, sizeof(*ch));
    if (!ch)
       return NULL;
+   /* 0 is what the rate is when the audio device never opened. */
+   if (!info || info->input_rate < 1)
+   {
+      free(ch);
+      return NULL;
+   }
 
    config->get_float(userdata, "delay_ms", &delay, 25.0f);
    config->get_float(userdata, "depth_ms", &depth, 1.0f);
@@ -198,13 +210,19 @@ static void *chorus_init(const struct dspfilter_info *info,
    delay            /= 1000.0f;
    depth            /= 1000.0f;
 
+   /* The ring holds CHORUS_MAX_DELAY frames and the int16 LUT carries the
+    * modulated delay as Q16 samples, so delay + depth has to fit both. */
+   {
+      float max_s    = (float)(CHORUS_MAX_DELAY - 2) / (float)info->input_rate;
+      delay          = chorus_clampf(delay, 0.0f, max_s);
+      depth          = chorus_clampf(depth, 0.0f, max_s - delay);
+   }
    if (depth > delay)
       depth          = delay;
 
-   if (drywet < 0.0f)
-      drywet         = 0.0f;
-   else if (drywet > 1.0f)
-      drywet         = 1.0f;
+   /* lfo_freq sets the LUT length and the loop that fills it. */
+   lfo_freq          = chorus_clampf(lfo_freq, 0.05f, 50.0f);
+   drywet            = chorus_clampf(drywet, 0.0f, 1.0f);
 
    ch->mix_dry       = 1.0f - 0.5f * drywet;
    ch->mix_wet       = 0.5f * drywet;
@@ -264,6 +282,10 @@ static const struct dspfilter_implementation chorus_plug = {
 #endif
 
 const struct dspfilter_implementation *
-dspfilter_get_implementation(dspfilter_simd_mask_t mask) { return &chorus_plug; }
+dspfilter_get_implementation(dspfilter_simd_mask_t mask)
+{
+   (void)mask;
+   return &chorus_plug;
+}
 
 #undef dspfilter_get_implementation

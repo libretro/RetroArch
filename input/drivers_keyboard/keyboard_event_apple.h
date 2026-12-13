@@ -171,6 +171,9 @@ void apple_input_keyboard_reset(void);
 void apple_input_keyboard_event(bool down,
       unsigned code, uint32_t character, uint32_t mod, unsigned device);
 
+/* macOS: a key code's RETROK_* (RETROK_UNKNOWN for none) */
+unsigned apple_input_keycode_to_retrok(unsigned code);
+
 void apple_direct_input_keyboard_event(bool down,
       unsigned code, uint32_t character, uint32_t mod, unsigned device);
 

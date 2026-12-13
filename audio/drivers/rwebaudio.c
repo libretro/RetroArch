@@ -16,9 +16,9 @@
  */
 
 #include <stdlib.h>
+#include <malloc.h>   /* memalign(), as in audioworklet.c */
 #include <unistd.h>
 #include <boolean.h>
-#include <retro_timers.h>
 
 #include "../audio_driver.h"
 #include "../../verbosity.h"
@@ -28,8 +28,8 @@
 
 /* forward declarations */
 unsigned RWebAudioSampleRate(void);
-void *RWebAudioInit(unsigned latency);
-ssize_t RWebAudioQueueBuffer(size_t num_frames, float *left, float *right);
+unsigned RWebAudioInit(unsigned latency, unsigned channels);
+ssize_t RWebAudioQueueBuffer(size_t num_frames, float *planes, size_t plane_frames);
 bool RWebAudioStop(void);
 bool RWebAudioStart(void);
 void RWebAudioSetNonblockState(bool state);
@@ -38,13 +38,18 @@ size_t RWebAudioWriteAvailFrames(void);
 size_t RWebAudioBufferSizeFrames(void);
 void RWebAudioRecalibrateTime(void);
 bool RWebAudioResumeCtx(void);
+#if defined(EMSCRIPTEN_FULL_ASYNCIFY) || defined(EMSCRIPTEN_AUDIO_ASYNC_BLOCK)
+int RWebAudioWaitRoom(unsigned ms);
+#endif
 
 typedef struct rwebaudio_data
 {
    size_t tmpbuf_frames;
    size_t tmpbuf_offset;
-   float *tmpbuf_left;
-   float *tmpbuf_right;
+   /* one plane of tmpbuf_frames per channel */
+   float *tmpbuf;
+   uint32_t layout;
+   unsigned channels;
    bool nonblock;
    bool running;
 #ifdef EMSCRIPTEN_AUDIO_FAKE_BLOCK
@@ -61,10 +66,8 @@ static void rwebaudio_free(void *data)
       return;
 
    RWebAudioFree();
-   if (rwebaudio->tmpbuf_left)
-      free(rwebaudio->tmpbuf_left);
-   if (rwebaudio->tmpbuf_right)
-      free(rwebaudio->tmpbuf_right);
+   if (rwebaudio->tmpbuf)
+      free(rwebaudio->tmpbuf);
    free(rwebaudio);
    rwebaudio_static_data = NULL;
 }
@@ -73,6 +76,8 @@ static void *rwebaudio_init(const char *device, unsigned rate, unsigned latency,
       unsigned *new_rate)
 {
    rwebaudio_data_t *rwebaudio;
+   uint32_t want = audio_driver_requested_layout();
+   unsigned channels;
    if (rwebaudio_static_data)
    {
       RARCH_ERR("[RWebAudio] Tried to start already running driver.\n");
@@ -82,52 +87,90 @@ static void *rwebaudio_init(const char *device, unsigned rate, unsigned latency,
    rwebaudio = (rwebaudio_data_t*)calloc(1, sizeof(rwebaudio_data_t));
    if (!rwebaudio)
       return NULL;
-   if (!RWebAudioInit(latency))
+   /* The layout asked for, as wide as the page's output goes: 8, 6
+    * or 4 channels in the WAVE order, the frontend's own. */
+   channels = audio_layout_supported(want) ? audio_layout_channels(want) : 2;
+   if (!(channels = RWebAudioInit(latency, channels)))
    {
       RARCH_ERR("[RWebAudio] Failed to initialize driver.\n");
+      free(rwebaudio);
       return NULL;
    }
+   rwebaudio->channels      = channels;
+   rwebaudio->layout        = (channels == 8) ? AUDIO_LAYOUT_7POINT1
+                            : (channels == 6) ? AUDIO_LAYOUT_5POINT1
+                            : (channels == 4) ? AUDIO_LAYOUT_QUAD
+                            : AUDIO_LAYOUT_STEREO;
    rwebaudio_static_data    = rwebaudio;
    *new_rate                = RWebAudioSampleRate();
    rwebaudio->tmpbuf_frames = RWEBAUDIO_BUFFER_SIZE_MS * *new_rate / 1000;
-   rwebaudio->tmpbuf_left   = memalign(16, rwebaudio->tmpbuf_frames * sizeof(float));
-   rwebaudio->tmpbuf_right  = memalign(16, rwebaudio->tmpbuf_frames * sizeof(float));
+   rwebaudio->tmpbuf        = memalign(16, rwebaudio->tmpbuf_frames
+         * channels * sizeof(float));
+   /* rwebaudio_write() deinterleaves into these on every call with no
+    * test of its own, so a refused allocation has to stop the driver
+    * here rather than hand back a context that faults on first use. */
+   if (!rwebaudio->tmpbuf)
+   {
+      RARCH_ERR("[RWebAudio] Failed to allocate the mixing buffers.\n");
+      rwebaudio_free(rwebaudio);
+      return NULL;
+   }
    RARCH_LOG("[RWebAudio] Device rate: %d Hz.\n", *new_rate);
-   RARCH_LOG("[RWebAudio] Buffer size: %lu bytes.\n", RWebAudioBufferSizeFrames() * 2 * sizeof(float));
+   RARCH_LOG("[RWebAudio] Buffer size: %lu bytes, layout 0x%03x.\n",
+         RWebAudioBufferSizeFrames() * channels * sizeof(float),
+         (unsigned)rwebaudio->layout);
    return rwebaudio;
 }
 
-/* How many times a blocking write asks the context for room before
- * dropping the rest. With ASYNCIFY each lap sleeps a millisecond, so
- * this is about two seconds; without it the laps are resume attempts
- * back to back on the page's thread, so it is a count that ends the
- * spin within a few milliseconds. */
 #if defined(EMSCRIPTEN_FULL_ASYNCIFY) || defined(EMSCRIPTEN_AUDIO_ASYNC_BLOCK)
-#define RWEBAUDIO_WAIT_LAPS 2000
-#else
-#define RWEBAUDIO_WAIT_LAPS 100000
+/* A blocking write, or the external block, with no room: the page's
+ * thread awaits its context's clock - a source finishing, the context
+ * starting or stopping - and looks again. Bounded by watchdogs in a
+ * row with nothing of that: a context that will not run - suspended by
+ * the autoplay policy until the page is clicked, or by the browser for
+ * a background tab - frees nothing, and the audio is then dropped
+ * rather than the tab freezing. */
+#define RWEBAUDIO_WAIT_LAPS 8
+#ifndef RWEBAUDIO_WAIT_MS
+#define RWEBAUDIO_WAIT_MS   50
+#endif
+
+static void rwebaudio_wait_room(void)
+{
+   unsigned laps = RWEBAUDIO_WAIT_LAPS;
+   while (RWebAudioWriteAvailFrames() == 0)
+   {
+      if (RWebAudioWaitRoom(RWEBAUDIO_WAIT_MS))
+         laps = RWEBAUDIO_WAIT_LAPS;
+      else if (!laps--)
+         break;
+   }
+}
 #endif
 
 static ssize_t rwebaudio_write(void *data, const void *s, size_t len)
 {
    rwebaudio_data_t *rwebaudio = (rwebaudio_data_t*)data;
    const float *samples = (const float*)s;
-   size_t num_frames    = len / 2 / sizeof(float);
-   size_t total_frames  = num_frames;
+   size_t num_frames, total_frames;
+   unsigned c;
    if (!rwebaudio)
       return -1;
+   num_frames   = len / rwebaudio->channels / sizeof(float);
+   total_frames = num_frames;
 
    while (num_frames)
    {
-      rwebaudio->tmpbuf_left[rwebaudio->tmpbuf_offset]  = *(samples++);
-      rwebaudio->tmpbuf_right[rwebaudio->tmpbuf_offset] = *(samples++);
+      for (c = 0; c < rwebaudio->channels; c++)
+         rwebaudio->tmpbuf[c * rwebaudio->tmpbuf_frames
+               + rwebaudio->tmpbuf_offset] = *(samples++);
       num_frames--;
       if (++rwebaudio->tmpbuf_offset == rwebaudio->tmpbuf_frames)
       {
          size_t queued            = RWebAudioQueueBuffer(
                rwebaudio->tmpbuf_frames,
-               rwebaudio->tmpbuf_left,
-               rwebaudio->tmpbuf_right);
+               rwebaudio->tmpbuf,
+               rwebaudio->tmpbuf_frames);
          rwebaudio->tmpbuf_offset = 0;
          /* fast-forward or context is suspended */
          if (queued < rwebaudio->tmpbuf_frames)
@@ -137,7 +180,7 @@ static ssize_t rwebaudio_write(void *data, const void *s, size_t len)
 
    if (!rwebaudio->nonblock)
    {
-#ifdef EMSCRIPTEN_AUDIO_EXTERNAL_WRITE_BLOCK
+#ifdef EMSCRIPTEN_AUDIO_EXTERNAL_BLOCK
 #ifdef EMSCRIPTEN_AUDIO_FAKE_BLOCK
       if (RWebAudioWriteAvailFrames() == 0)
       {
@@ -146,22 +189,8 @@ static ssize_t rwebaudio_write(void *data, const void *s, size_t len)
       }
 #endif
       /* async external block doesn't need to do anything else */
-#else
-      {
-         /* Bounded: a context that will not run - suspended by the
-          * autoplay policy until the page is clicked, or by the browser
-          * for a background tab - frees nothing, and without ASYNCIFY
-          * this loop is a spin on the page's own thread. It ends, and
-          * the audio is dropped, rather than the tab freezing. */
-         unsigned laps = RWEBAUDIO_WAIT_LAPS;
-         while (RWebAudioWriteAvailFrames() == 0 && laps--)
-         {
-#ifdef EMSCRIPTEN_FULL_ASYNCIFY
-            retro_sleep(1);
-#endif
-            RWebAudioResumeCtx();
-         }
-      }
+#elif defined(EMSCRIPTEN_FULL_ASYNCIFY)
+      rwebaudio_wait_room();
 #endif
    }
 
@@ -172,7 +201,7 @@ static ssize_t rwebaudio_write(void *data, const void *s, size_t len)
     * context dropped on a short queue (fast-forward / suspended) were
     * still drained from the caller's buffer, so they count too; the
     * remaining num_frames were never touched and do not. */
-   return (ssize_t)((total_frames - num_frames) * 2 * sizeof(float));
+   return (ssize_t)((total_frames - num_frames) * rwebaudio->channels * sizeof(float));
 }
 
 #ifdef EMSCRIPTEN_AUDIO_EXTERNAL_BLOCK
@@ -189,22 +218,14 @@ bool rwebaudio_external_block(void)
       return false;
 #endif
 
-#ifdef EMSCRIPTEN_AUDIO_EXTERNAL_WRITE_BLOCK
-   {
-      unsigned laps = RWEBAUDIO_WAIT_LAPS;
-      while (!rwebaudio->nonblock && RWebAudioWriteAvailFrames() == 0)
-      {
-         RWebAudioResumeCtx();
 #ifdef EMSCRIPTEN_AUDIO_ASYNC_BLOCK
-         retro_sleep(1);
-         /* Bounded, as the write's own wait is. */
-         if (!laps--)
-            break;
+   if (!rwebaudio->nonblock)
+      rwebaudio_wait_room();
 #else
-         (void)laps;
-         return true;
-#endif
-      }
+   if (!rwebaudio->nonblock && RWebAudioWriteAvailFrames() == 0)
+   {
+      RWebAudioResumeCtx();
+      return true;
    }
 #endif
 
@@ -265,17 +286,26 @@ static size_t rwebaudio_write_avail(void *data)
    {
       size_t avail_frames = RWebAudioWriteAvailFrames();
       if (avail_frames > rwebaudio->tmpbuf_offset)
-         return (avail_frames - rwebaudio->tmpbuf_offset) * 2 * sizeof(float);
+         return (avail_frames - rwebaudio->tmpbuf_offset)
+               * rwebaudio->channels * sizeof(float);
    }
    return 0;
 }
 
 static size_t rwebaudio_buffer_size(void *data)
 {
-   return RWebAudioBufferSizeFrames() * 2 * sizeof(float);
+   rwebaudio_data_t *rwebaudio = (rwebaudio_data_t*)data;
+   return RWebAudioBufferSizeFrames()
+         * (rwebaudio ? rwebaudio->channels : 2) * sizeof(float);
 }
 
 static bool rwebaudio_use_float(void *data) { return true; }
+
+static uint32_t rwebaudio_layout(void *data)
+{
+   rwebaudio_data_t *rwebaudio = (rwebaudio_data_t*)data;
+   return rwebaudio ? rwebaudio->layout : AUDIO_LAYOUT_STEREO;
+}
 
 audio_driver_t audio_rwebaudio = {
    rwebaudio_init,
@@ -291,5 +321,9 @@ audio_driver_t audio_rwebaudio = {
    NULL,
    rwebaudio_write_avail,
    rwebaudio_buffer_size,
-   NULL /* write_raw */
+   NULL, /* write_raw */
+   NULL, /* wait_writable */
+   NULL, /* frames_consumed */
+   NULL, /* underruns */
+   rwebaudio_layout
 };

@@ -28,7 +28,7 @@
 
 static int file_decompressed_target_file(const char *name,
       const char *valid_exts, const uint8_t *cdata,
-      unsigned cmode, uint32_t csize, uint32_t size,
+      unsigned cmode, uint64_t csize, uint64_t size,
       uint32_t crc32, struct archive_extract_userdata *userdata)
 {
    return 0;
@@ -45,6 +45,25 @@ static bool task_decompress_mkdir(decompress_state_t *dec, const char *dir)
       return false;
    strlcpy(dec->last_dir, dir, sizeof(dec->last_dir));
    return true;
+}
+
+/* task_decompress_mkdir() for the folder of @path, cut off at its last
+ * separator in place and put back, as path_basedir() would leave it */
+static bool task_decompress_mkdir_parent(decompress_state_t *dec,
+      char *path)
+{
+   static const char here[] = { '.', PATH_DEFAULT_SLASH_C(), '\0' };
+   bool ok;
+   char saved;
+   char *slash = find_last_slash(path);
+
+   if (!slash)
+      return task_decompress_mkdir(dec, here);
+   saved    = slash[1];
+   slash[1] = '\0';
+   ok       = task_decompress_mkdir(dec, path);
+   slash[1] = saved;
+   return ok;
 }
 
 /* Rejects archive member names that could escape the intended
@@ -89,10 +108,9 @@ static bool archive_name_is_safe(const char *name)
 static int file_decompressed_subdir(const char *name,
       const char *valid_exts,
       const uint8_t *cdata,
-      unsigned cmode, uint32_t csize, uint32_t size,
+      unsigned cmode, uint64_t csize, uint64_t size,
       uint32_t crc32, struct archive_extract_userdata *userdata)
 {
-   char path_dir[DIR_MAX_LENGTH];
    char path[PATH_MAX_LENGTH];
    size_t _len;
    /* Reject empty names (strlen-1 OOB) and traversal attempts. */
@@ -141,18 +159,26 @@ static int file_decompressed_subdir(const char *name,
 
    fill_pathname_join_special(path,
          userdata->dec->target_dir, name, sizeof(path));
-   fill_pathname_basedir(path_dir, path, sizeof(path_dir));
 
    /* Make directory */
-   if (task_decompress_mkdir(userdata->dec, path_dir))
+   if (task_decompress_mkdir_parent(userdata->dec, path))
    {
+      decompress_manifest_t *m = (decompress_manifest_t*)userdata->cb_data;
+
+      if (m && decompress_manifest_unchanged(m, name, path, size, crc32))
+         return 1;
+
       /* Start the decode rather than driving it to completion here.
        * Whatever is left is parked in the transfer and finished by
        * file_archive_parse_file_iterate() on later ticks, one slice
        * per tick, so a large member no longer holds the frame. */
       if (file_archive_perform_mode_start(path, valid_exts,
                cdata, cmode, csize, size, crc32, userdata) != -1)
+      {
+         if (m)
+            decompress_manifest_begin(m, name, path, size, crc32);
          return 1;
+      }
    }
 
    userdata->dec->callback_error = (char*)malloc(CALLBACK_ERROR_SIZE);
@@ -181,7 +207,7 @@ static int file_decompressed_subdir(const char *name,
 }
 
 static int file_decompressed(const char *name, const char *valid_exts,
-   const uint8_t *cdata, unsigned cmode, uint32_t csize, uint32_t size,
+   const uint8_t *cdata, unsigned cmode, uint64_t csize, uint64_t size,
    uint32_t crc32, struct archive_extract_userdata *userdata)
 {
    char path[PATH_MAX_LENGTH];
@@ -194,18 +220,24 @@ static int file_decompressed(const char *name, const char *valid_exts,
    /* Look at last character. Ignore directories, go to next file. */
    if (name[_len - 1] == '/' || name[_len - 1] == '\\')
       return 1;
-   /* Make directory */
    fill_pathname_join_special(path, dec->target_dir, name, sizeof(path));
-   path_basedir_wrapper(path);
 
-   if (task_decompress_mkdir(dec, path))
+   /* Make directory */
+   if (task_decompress_mkdir_parent(dec, path))
    {
-      fill_pathname_join_special(path, dec->target_dir, name, sizeof(path));
+      decompress_manifest_t *m = (decompress_manifest_t*)userdata->cb_data;
+
+      if (m && decompress_manifest_unchanged(m, name, path, size, crc32))
+         return 1;
 
       /* Started, not completed; see the twin in file_archived. */
       if (file_archive_perform_mode_start(path, valid_exts,
                cdata, cmode, csize, size, crc32, userdata) != -1)
+      {
+         if (m)
+            decompress_manifest_begin(m, name, path, size, crc32);
          return 1;
+      }
    }
 
    dec->callback_error = (char*)malloc(CALLBACK_ERROR_SIZE);
@@ -233,6 +265,12 @@ static void task_decompress_handler_finished(retro_task_t *task,
 
    if (!task_get_error(task) && ((flg & RETRO_TASK_FLG_CANCELLED) > 0))
       task_set_error(task, strdup("Task canceled"));
+
+   /* On a cancel or failure too, so the next run resumes after the
+    * members this one finished */
+   decompress_manifest_save(
+         (decompress_manifest_t*)dec->userdata->cb_data,
+         !task_get_error(task));
 
    if (!task_get_error(task))
    {
@@ -296,25 +334,58 @@ static void task_decompress_cleanup(retro_task_t *task)
    free(dec->subdir);
    free(dec->valid_ext);
    free(dec->callback_error);
+   decompress_manifest_free(
+         (decompress_manifest_t*)dec->userdata->cb_data);
    free(dec->userdata);
    free(dec);
+}
+
+/* Steps the archive under the shared per-frame I/O window: as many
+ * members as fit, at least one.  A walk that ends on a failure the
+ * member callback did not report - a member that fails to decode or
+ * to write after it was started - is reported here. */
+static int task_decompress_iterate(decompress_state_t *dec,
+      file_archive_file_cb file_cb)
+{
+   nbio_budget_t b;
+   int ret = 0;
+   bool ok = true;
+
+   task_nbio_slice_open(&b);
+   while (task_nbio_slice_within_budget(&b, 0, 0))
+   {
+      if ((ret = file_archive_parse_file_iterate(&dec->archive,
+               &ok, dec->source_file,
+               dec->valid_ext, file_cb, dec->userdata)) != 0)
+         break;
+   }
+   task_nbio_slice_close(&b);
+
+   if (!ok)
+   {
+      /* Told here, as the task reports the failure only when it has
+       * the memory for the message */
+      decompress_manifest_abort(
+            (decompress_manifest_t*)dec->userdata->cb_data);
+      if (!dec->callback_error)
+         dec->callback_error = strdup(
+               msg_hash_to_str(MSG_DECOMPRESSION_FAILED));
+   }
+
+   return ret;
 }
 
 static void task_decompress_handler(retro_task_t *task)
 {
    int ret;
    uint8_t flg;
-   bool retdec                   = false;
    decompress_state_t *dec       = (decompress_state_t*)task->state;
 
    dec->userdata->dec            = dec;
    strlcpy(dec->userdata->archive_path,
          dec->source_file, sizeof(dec->userdata->archive_path));
 
-   ret                     = file_archive_parse_file_iterate(
-         &dec->archive,
-         &retdec, dec->source_file,
-         dec->valid_ext, file_decompressed, dec->userdata);
+   ret = task_decompress_iterate(dec, file_decompressed);
 
    task_set_progress(task,
          file_archive_parse_file_progress(&dec->archive));
@@ -338,15 +409,12 @@ static void task_decompress_handler_target_file(retro_task_t *task)
 {
    int ret;
    uint8_t flg;
-   bool retdec;
    decompress_state_t *dec    = (decompress_state_t*)task->state;
 
    strlcpy(dec->userdata->archive_path,
          dec->source_file, sizeof(dec->userdata->archive_path));
 
-   ret = file_archive_parse_file_iterate(&dec->archive,
-         &retdec, dec->source_file,
-         dec->valid_ext, file_decompressed_target_file, dec->userdata);
+   ret = task_decompress_iterate(dec, file_decompressed_target_file);
 
    task_set_progress(task,
          file_archive_parse_file_progress(&dec->archive));
@@ -370,7 +438,6 @@ static void task_decompress_handler_subdir(retro_task_t *task)
 {
    int ret;
    uint8_t flg;
-   bool retdec;
    decompress_state_t *dec = (decompress_state_t*)task->state;
 
    dec->userdata->dec      = dec;
@@ -378,9 +445,7 @@ static void task_decompress_handler_subdir(retro_task_t *task)
          dec->source_file,
          sizeof(dec->userdata->archive_path));
 
-   ret                     = file_archive_parse_file_iterate(
-         &dec->archive, &retdec, dec->source_file,
-         dec->valid_ext, file_decompressed_subdir, dec->userdata);
+   ret = task_decompress_iterate(dec, file_decompressed_subdir);
 
    task_set_progress(task,
          file_archive_parse_file_progress(&dec->archive));
@@ -436,7 +501,7 @@ bool task_check_decompress(const char *source_file)
    return task_queue_find(&find_data);
 }
 
-void *task_push_decompress(
+static void *task_push_decompress_internal(
       const char *source_file,
       const char *target_dir,
       const char *target_file,
@@ -445,7 +510,8 @@ void *task_push_decompress(
       retro_task_callback_t cb,
       void *user_data,
       void *frontend_userdata,
-      bool mute)
+      bool mute,
+      bool skip_unchanged)
 {
    size_t _len;
    char tmp[PATH_MAX_LENGTH];
@@ -467,6 +533,12 @@ void *task_push_decompress(
 #endif
 #ifdef HAVE_RZSTD
           && strcasecmp(ext, "zst") != 0
+#endif
+#ifdef HAVE_RBZIP2
+          && strcasecmp(ext, "bz2") != 0
+#endif
+#ifdef HAVE_RRAR
+          && strcasecmp(ext, "rar") != 0
 #endif
          )
       )
@@ -492,6 +564,13 @@ void *task_push_decompress(
       calloc(1, sizeof(*s->userdata));
    if (!s->userdata)
       goto error;
+   /* Only ZIP members are sure to come with a CRC */
+   if (     skip_unchanged
+         && (!target_file || !*target_file)
+         && (  strcasecmp(ext, "zip") == 0
+            || strcasecmp(ext, "apk") == 0))
+      s->userdata->cb_data = decompress_manifest_new(target_dir,
+            source_file);
    t->frontend_userdata= frontend_userdata;
    t->state            = s;
    t->handler          = task_decompress_handler;
@@ -538,8 +617,43 @@ error:
    free(s->valid_ext);
    free(s->subdir);
    free(s->target_file);
+   if (s->userdata)
+      decompress_manifest_free(
+            (decompress_manifest_t*)s->userdata->cb_data);
    free(s->userdata);
    free(s);
    free(t);
    return NULL;
+}
+
+void *task_push_decompress(
+      const char *source_file,
+      const char *target_dir,
+      const char *target_file,
+      const char *subdir,
+      const char *valid_ext,
+      retro_task_callback_t cb,
+      void *user_data,
+      void *frontend_userdata,
+      bool mute)
+{
+   return task_push_decompress_internal(source_file, target_dir,
+         target_file, subdir, valid_ext, cb, user_data,
+         frontend_userdata, mute, false);
+}
+
+void *task_push_decompress_skip_unchanged(
+      const char *source_file,
+      const char *target_dir,
+      const char *target_file,
+      const char *subdir,
+      const char *valid_ext,
+      retro_task_callback_t cb,
+      void *user_data,
+      void *frontend_userdata,
+      bool mute)
+{
+   return task_push_decompress_internal(source_file, target_dir,
+         target_file, subdir, valid_ext, cb, user_data,
+         frontend_userdata, mute, true);
 }

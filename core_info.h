@@ -64,6 +64,7 @@ typedef struct
 {
    char *path;
    char *desc;
+   char *url;
    /* Set missing once to avoid opening
     * the same file several times. */
    bool missing;
@@ -122,6 +123,10 @@ typedef struct
    char *display_name;
    char *description;
    char *licenses;
+   char *supported_extensions;
+   /* "<manufacturer> <systemname>", or the system name alone;
+    * NULL when the info file names no system */
+   char *system_name;
    bool is_experimental;
 } core_updater_info_t;
 
@@ -144,10 +149,6 @@ typedef struct core_info_ctx_firmware
 
 struct core_info_state
 {
-#ifdef HAVE_COMPRESSION
-   const struct string_list *tmp_list;
-#endif
-   const char *tmp_path;
    core_info_t *current;
    core_info_list_t *curr_list;
 };
@@ -161,13 +162,14 @@ void core_info_list_get_supported_cores(core_info_list_t *list,
 size_t core_info_list_get_display_name(core_info_list_t *list,
       const char *core_path, char *s, size_t len);
 
-/* Returns core_info parameters required for
- * core updater tasks, read from specified file.
- * Returned core_updater_info_t object must be
- * freed using core_info_free_core_updater_info().
- * Returns NULL if 'path' is invalid. */
-core_updater_info_t *core_info_get_core_updater_info(const char *info_path);
-void core_info_free_core_updater_info(core_updater_info_t *info);
+/* Reads the core_info parameters core updater tasks need from
+ * @info_path into the caller's @info (no allocation of the struct).
+ * A caller may take its strings, leaving NULL;
+ * core_info_clear_core_updater_info() frees the rest.
+ * Returns false, with @info zeroed, if the file cannot be read. */
+bool core_info_get_core_updater_info(const char *info_path,
+      core_updater_info_t *info);
+void core_info_clear_core_updater_info(core_updater_info_t *info);
 
 core_info_t *core_info_get(core_info_list_t *list, size_t i);
 
@@ -200,11 +202,19 @@ bool core_info_list_update_missing_firmware(core_info_ctx_firmware_t *info);
 bool core_info_find(const char *core_path,
       core_info_t **core_info);
 
+/* Writes the file id of 'core_filename' (no extension or
+ * platform suffix) to 's'; returns its length */
+size_t core_info_get_file_id(const char *core_filename,
+      char *s, size_t len);
+
 bool core_info_load(const char *core_path);
 
-bool core_info_database_supports_content_path(const char *database_path, const char *path);
-
-bool core_info_database_match_archive_member(const char *database_path);
+/* The extensions of every core that claims the database at
+ * 'database_path', merged into one list the caller frees, or NULL
+ * when no core claims it. 'match_archive_member' is set when any of
+ * those cores matches archive members. */
+struct string_list *core_info_database_claim(
+      const char *database_path, bool *match_archive_member);
 
 void core_info_qsort(core_info_list_t *core_info_list, enum core_info_list_qsort_type qsort_type);
 

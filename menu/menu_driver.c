@@ -1,7 +1,7 @@
 /*  RetroArch - A frontend for libretro.
  *  Copyright (C) 2011-2021 - Daniel De Matteis
- *  Copyright (C) 2014-2017 - Jean-André Santoni
- *  Copyright (C) 2016-2019 - Andrés Suárez
+ *  Copyright (C) 2014-2017 - Jean-AndrÃ© Santoni
+ *  Copyright (C) 2016-2019 - AndrÃ©s SuÃ¡rez
  *  Copyright (C) 2016-2019 - Brad Parker
  *
  *  RetroArch is free software: you can redistribute it and/or modify it under the terms
@@ -21,6 +21,7 @@
 #endif
 
 #include <retro_timers.h>
+#include <features/features_cpu.h>
 #include <retro_math.h>
 #include <file/file_path.h>
 #include <lists/dir_list.h>
@@ -30,6 +31,9 @@
 #include <streams/file_stream.h>
 #include <time/rtime.h>
 #include <memory/mempool.h>
+#include <retro_atomic.h>
+#include <formats/image.h>
+#include <lrc_hash.h>
 
 #include "menu_str.h"
 
@@ -46,13 +50,25 @@
 #endif
 
 #include "../audio/audio_driver.h"
+#include "../configuration_baseline.h"
+#ifdef HAVE_AUDIOMIXER
+#include "../gfx/gfx_music_player.h"
+#endif
+#ifdef HAVE_PYROWAVE
+#include "../record/record_pyrowave_lan.h"
+#endif
 
 #include "menu_driver.h"
+#include "menu_bind_trigger.h"
 #include "menu_dirwalk.h"
+#include "menu_timedate.h"
 #include "menu_cbs.h"
 #include "../driver.h"
+#include "../file_path_special.h"
 #include "../list_special.h"
 #include "../msg_hash_lbl_str.h"
+#include "../camera/camera_driver.h"
+#include <formats/image_yuv_blit.h>
 #include "../paths.h"
 #include "../tasks/task_content.h"
 #include "../tasks/task_powerstate.h"
@@ -72,20 +88,31 @@
 #endif
 
 #include "../gfx/gfx_animation.h"
+#include "../gfx/gfx_thumbnail_results.h"
+#include "../gfx/gfx_thumbnail.h"
+#include <streams/image_texture_file.h>
+#include "../gfx/gfx_surface.h"
 #include "../input/input_driver.h"
 #include "../input/input_osk.h"
 #include "../input/input_remapping.h"
+#ifdef HAVE_OPENXR
+#include "../input/common/input_openxr.h"
+#endif
 #include "../performance_counters.h"
 #include "../version.h"
-#include "../misc/cpufreq/cpufreq.h"
+#include "../os/lakka/cpufreq/cpufreq.h"
 
 #ifdef HAVE_LIBNX
 #include <switch.h>
-#include "../switch_performance_profiles.h"
+#include "../os/libnx/switch_performance_profiles.h"
 #endif
 
 #ifdef HAVE_MIST
 #include "../steam/steam.h"
+#endif
+
+#ifdef HAVE_CORE_SIGNATURES
+#include "../core_trust_runtime.h"
 #endif
 
 #ifdef HAVE_COCOATOUCH
@@ -119,8 +146,6 @@ typedef struct menu_input_ctx_bind
 
 /* TODO/FIXME - public global variable */
 extern u32 __nx_applet_type;
-
-void libnx_apply_overclock(void);
 #endif
 
 /* Accelerated and latched navigation buttons */
@@ -363,11 +388,20 @@ const menu_ctx_driver_t *menu_ctx_drivers[] = {
 #if defined(HAVE_XMB)
    &menu_ctx_xmb,
 #endif
+#if defined(HAVE_PIX16)
+   &menu_ctx_pix16,
+#endif
    &menu_ctx_null,
    NULL
 };
 
 static struct menu_state menu_driver_state = { 0 };
+static bool menu_pointer_outside_press;
+static char *menu_media_launch_path;
+static bool menu_media_launch_browsing;
+static bool menu_media_launch_activate;
+static unsigned menu_media_launch_serial;
+static retro_atomic_int_t menu_media_startup = RETRO_ATOMIC_INT_INITIALIZER(0);
 
 /* menu_file_list_cbs_t is fixed-size and allocated once per appended
  * entry, so a playlist of any size used to cost one malloc() and one
@@ -393,7 +427,14 @@ static menu_file_list_cbs_t *menu_cbs_alloc(void)
       mempool_init(&menu_cbs_pool, sizeof(menu_file_list_cbs_t), 256);
       menu_cbs_pool_ready = true;
    }
-   return (menu_file_list_cbs_t*)mempool_alloc(&menu_cbs_pool);
+   {
+      menu_file_list_cbs_t *cbs =
+            (menu_file_list_cbs_t*)mempool_alloc(&menu_cbs_pool);
+      /* Pool blocks retain their previous contents. */
+      if (cbs)
+         cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_FULL;
+      return cbs;
+   }
 }
 
 static void menu_cbs_pool_deinit(void)
@@ -408,6 +449,11 @@ struct menu_state *menu_state_get_ptr(void)
 {
    return &menu_driver_state;
 }
+
+static void menu_dialog_press(struct menu_state *menu_st, int idx);
+#ifdef HAVE_CORE_SIGNATURES
+static const char *menu_core_warning_text(void);
+#endif
 
 static bool menu_should_pop_stack(const char *label)
 {
@@ -426,6 +472,72 @@ static bool menu_should_pop_stack(const char *label)
    return false;
 }
 
+/**
+ * menu_file_browser_stem_length:
+ *
+ * Length of @path up to (not including) the dot that starts its
+ * extension, or strlen(@path) when there is no extension.  A sole
+ * leading dot in the basename (".gitignore") is part of the name.
+ **/
+size_t menu_file_browser_stem_length(const char *path)
+{
+   const char *name = path_basename(path);
+   const char *ext  = path_get_extension(path);
+
+   return (*ext && ext > name + 1)
+         ? (size_t)(ext - path - 1) : strlen(path);
+}
+
+/* Rewrites the drawn label only; the entry path is left alone. */
+static void menu_file_browser_format_display_name(const char *path,
+      uint8_t state, char *s, size_t len)
+{
+   size_t _len;
+   size_t stem_len;
+
+   if (   !path || !*path || !len
+       || state == MENU_FILE_BROWSER_EXTENSION_STATE_FULL)
+      return;
+
+   stem_len = menu_file_browser_stem_length(path);
+   _len     = (stem_len < len) ? stem_len : len - 1;
+   strlcpy(s, path, _len + 1);
+
+   if (state != MENU_FILE_BROWSER_EXTENSION_STATE_HINT)
+      return;
+
+   _len += strlcpy(s + _len, " (", len - _len);
+   if (_len >= len)
+      return;
+   _len += strlcpy(s + _len, path[stem_len]
+         ? path + stem_len + 1
+         : msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_EXTENSION),
+         len - _len);
+   if (_len >= len)
+      return;
+   strlcpy(s + _len, ")", len - _len);
+}
+
+size_t menu_entries_restorable_selection(const file_list_t *list,
+      size_t selection)
+{
+   size_t      i;
+   const char *loading;
+
+   if (!list || selection < list->size)
+      return selection;
+   loading = msg_hash_to_str(MSG_LOADING);
+   for (i = 0; i < list->size; i++)
+   {
+      if (     (     list->list[i].type == MENU_SETTING_NO_ITEM
+                  && string_is_equal(list->list[i].path, loading))
+            || string_is_equal(list->list[i].label,
+                  MENU_ENUM_LABEL_EXPLORE_INITIALISING_LIST_STR))
+         return selection;
+   }
+   return list->size ? list->size - 1 : 0;
+}
+
 void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
       size_t i, void *userdata, bool use_representation)
 {
@@ -441,7 +553,9 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
 
    newpath[0]                  = '\0';
 
-   if (!list || !list->size)
+   /* i is usually selection_ptr, which can run past a list rebuilt
+    * shorter before the selection is re-clamped (cf. #18797). */
+   if (!list || i >= list->size)
       return;
 
    path_enabled               = (entry_flags & MENU_ENTRY_FLAG_PATH_ENABLED) ? true : false;
@@ -451,6 +565,7 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
    entry->type                = list->list[i].type;
    entry->entry_idx           = list->list[i].entry_idx;
    entry->setting_type        = 0;
+   entry->flags              &= ~MENU_ENTRY_FLAG_BASELINE_DIFFERS;
 
    cbs                        = (menu_file_list_cbs_t*)list->list[i].actiondata;
    entry->idx                 = (unsigned)i;
@@ -475,6 +590,7 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
          switch (entry->type)
          {
             case MENU_SETTING_ACTION_CORE_LOCK:
+            case MENU_SETTING_ACTION_CORE_SIGNATURE_CHECK:
                entry->setting_type  = ST_BOOL;
                break;
             default:
@@ -495,6 +611,10 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
                entry->type, (unsigned)i,
                label, path,
                entry->rich_label,
+               sizeof(entry->rich_label));
+
+         menu_file_browser_format_display_name(path,
+               cbs->file_extension_state, entry->rich_label,
                sizeof(entry->rich_label));
 
          if (!path_enabled && !*entry->rich_label)
@@ -538,6 +658,20 @@ void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
                   entry->sublabel,
                   sizeof(entry->sublabel));
    }
+
+#ifdef HAVE_CONFIGFILE
+   if ((entry_flags & MENU_ENTRY_FLAG_BASELINE_ENABLED) && cbs && cbs->setting)
+   {
+      settings_t *settings = config_get_ptr();
+      bool differs         = false;
+      /* Nothing to tint with the highlight off: no comparison either */
+      if (     settings->uints.menu_changed_setting_color
+                  != MENU_CHANGED_SETTING_COLOR_OFF
+            && config_baseline_compare_setting(settings,
+               cbs->setting, &differs) && differs)
+         entry->flags |= MENU_ENTRY_FLAG_BASELINE_DIFFERS;
+   }
+#endif
 
    /* Inspect core options and set entries with only 2 options as
     * boolean for accurate graphical switch icons */
@@ -677,6 +811,7 @@ bool menu_entries_list_search(const char *needle, size_t *idx)
       if (   (entry.type == FILE_TYPE_SCAN_DIRECTORY)
           || (entry.type == FILE_TYPE_MANUAL_SCAN_DIRECTORY)
           || (entry.type == FILE_TYPE_USE_DIRECTORY)
+          || (entry.type == FILE_TYPE_VULKAN_DRIVER_SYSTEM)
           || (entry.type == FILE_TYPE_PARENT_DIRECTORY))
          continue;
 
@@ -730,398 +865,69 @@ bool menu_entries_list_search(const char *needle, size_t *idx)
    return match_found;
 }
 
-/* Display the date and time - time_mode will influence how
- * the time representation will look like.
- * */
-size_t menu_display_timedate(gfx_display_ctx_datetime_t *datetime,
-      char *s, size_t len)
+const char *menu_display_timedate(unsigned style, unsigned separator,
+      size_t *len, unsigned *gen)
 {
-   /* Storage container for current menu datetime
-    * representation string */
-   static char datetime_cache[NAME_MAX_LENGTH];
-   struct menu_state *menu_st  = &menu_driver_state;
+   /* Two strings: the next is written beside the shown one and taken
+    * only when it reads differently, which is when the generation
+    * moves */
+   static char datetime_cache[2][64];
+   static size_t datetime_len[2];
+   static unsigned datetime_shown;
+   static unsigned datetime_gen       = 1;
+   static retro_time_t datetime_last_time_us;
+   static unsigned datetime_style     = MENU_TIMEDATE_STYLE_LAST;
+   static unsigned datetime_separator = MENU_TIMEDATE_DATE_SEPARATOR_LAST;
+   struct menu_state *menu_st         = &menu_driver_state;
 
-   /* Trigger an update, if required */
-   if (   menu_st->current_time_us - menu_st->datetime_last_time_us >=
-          DATETIME_CHECK_INTERVAL
-       || menu_st->datetime_last_time_us == 0)
+   if (      menu_st->current_time_us - datetime_last_time_us
+                >= DATETIME_CHECK_INTERVAL
+         || !datetime_last_time_us
+         ||  style     != datetime_style
+         ||  separator != datetime_separator)
    {
       time_t time_;
       struct tm tm_;
-      bool has_am_pm         = false;
-      const char *format_str = "";
-
-      menu_st->datetime_last_time_us = menu_st->current_time_us;
-
-      /* Get current time */
+      unsigned next         = datetime_shown ^ 1;
+      datetime_last_time_us = menu_st->current_time_us;
+      datetime_style        = style;
+      datetime_separator    = separator;
       time(&time_);
       rtime_localtime(&time_, &tm_);
-
-      /* Format string representation */
-      switch (datetime->time_mode)
+      datetime_len[next]    = menu_timedate_format(datetime_cache[next],
+            sizeof(datetime_cache[next]), style, separator, &tm_);
+      if (     datetime_len[next] != datetime_len[datetime_shown]
+            || memcmp(datetime_cache[next], datetime_cache[datetime_shown],
+                  datetime_len[next]))
       {
-         case MENU_TIMEDATE_STYLE_YMD_HMS: /* YYYY-MM-DD HH:MM:SS */
-            /* Using switch statements to set the format
-             * string is verbose, but has far less performance
-             * impact than setting the date separator dynamically
-             * (i.e. no snprintf() or character replacement...) */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%Y/%m/%d %H:%M:%S";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%Y.%m.%d %H:%M:%S";
-                  break;
-               default:
-                  format_str = "%Y-%m-%d %H:%M:%S";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_YMD_HM: /* YYYY-MM-DD HH:MM */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%Y/%m/%d %H:%M";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%Y.%m.%d %H:%M";
-                  break;
-               default:
-                  format_str = "%Y-%m-%d %H:%M";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_YMD: /* YYYY-MM-DD */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%Y/%m/%d";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%Y.%m.%d";
-                  break;
-               default:
-                  format_str = "%Y-%m-%d";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_YM: /* YYYY-MM */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%Y/%m";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%Y.%m";
-                  break;
-               default:
-                  format_str = "%Y-%m";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_MDYYYY_HMS: /* MM-DD-YYYY HH:MM:SS */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%m/%d/%Y %H:%M:%S";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%m.%d.%Y %H:%M:%S";
-                  break;
-               default:
-                  format_str = "%m-%d-%Y %H:%M:%S";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_MDYYYY_HM: /* MM-DD-YYYY HH:MM */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%m/%d/%Y %H:%M";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%m.%d.%Y %H:%M";
-                  break;
-               default:
-                  format_str = "%m-%d-%Y %H:%M";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_MD_HM: /* MM-DD HH:MM */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%m/%d %H:%M";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%m.%d %H:%M";
-                  break;
-               default:
-                  format_str = "%m-%d %H:%M";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_MDYYYY: /* MM-DD-YYYY */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%m/%d/%Y";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%m.%d.%Y";
-                  break;
-               default:
-                  format_str = "%m-%d-%Y";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_MD: /* MM-DD */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%m/%d";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%m.%d";
-                  break;
-               default:
-                  format_str = "%m-%d";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_DDMMYYYY_HMS: /* DD-MM-YYYY HH:MM:SS */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%d/%m/%Y %H:%M:%S";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%d.%m.%Y %H:%M:%S";
-                  break;
-               default:
-                  format_str = "%d-%m-%Y %H:%M:%S";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_DDMMYYYY_HM: /* DD-MM-YYYY HH:MM */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%d/%m/%Y %H:%M";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%d.%m.%Y %H:%M";
-                  break;
-               default:
-                  format_str = "%d-%m-%Y %H:%M";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_DDMM_HM: /* DD-MM HH:MM */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%d/%m %H:%M";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%d.%m %H:%M";
-                  break;
-               default:
-                  format_str = "%d-%m %H:%M";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_DDMMYYYY: /* DD-MM-YYYY */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%d/%m/%Y";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%d.%m.%Y";
-                  break;
-               default:
-                  format_str = "%d-%m-%Y";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_DDMM: /* DD-MM */
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%d/%m";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%d.%m";
-                  break;
-               default:
-                  format_str = "%d-%m";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_HMS: /* HH:MM:SS */
-            format_str = "%H:%M:%S";
-            break;
-         case MENU_TIMEDATE_STYLE_HM: /* HH:MM */
-            format_str = "%H:%M";
-            break;
-         case MENU_TIMEDATE_STYLE_YMD_HMS_AMPM: /* YYYY-MM-DD HH:MM:SS (AM/PM) */
-            has_am_pm = true;
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%Y/%m/%d %I:%M:%S %p";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%Y.%m.%d %I:%M:%S %p";
-                  break;
-               default:
-                  format_str = "%Y-%m-%d %I:%M:%S %p";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_YMD_HM_AMPM: /* YYYY-MM-DD HH:MM (AM/PM) */
-            has_am_pm = true;
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%Y/%m/%d %I:%M %p";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%Y.%m.%d %I:%M %p";
-                  break;
-               default:
-                  format_str = "%Y-%m-%d %I:%M %p";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_MDYYYY_HMS_AMPM: /* MM-DD-YYYY HH:MM:SS (AM/PM) */
-            has_am_pm = true;
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%m/%d/%Y %I:%M:%S %p";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%m.%d.%Y %I:%M:%S %p";
-                  break;
-               default:
-                  format_str = "%m-%d-%Y %I:%M:%S %p";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_MDYYYY_HM_AMPM: /* MM-DD-YYYY HH:MM (AM/PM) */
-            has_am_pm = true;
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%m/%d/%Y %I:%M %p";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%m.%d.%Y %I:%M %p";
-                  break;
-               default:
-                  format_str = "%m-%d-%Y %I:%M %p";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_MD_HM_AMPM: /* MM-DD HH:MM (AM/PM) */
-            has_am_pm = true;
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%m/%d %I:%M %p";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%m.%d %I:%M %p";
-                  break;
-               default:
-                  format_str = "%m-%d %I:%M %p";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_DDMMYYYY_HMS_AMPM: /* DD-MM-YYYY HH:MM:SS (AM/PM) */
-            has_am_pm = true;
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%d/%m/%Y %I:%M:%S %p";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%d.%m.%Y %I:%M:%S %p";
-                  break;
-               default:
-                  format_str = "%d-%m-%Y %I:%M:%S %p";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_DDMMYYYY_HM_AMPM: /* DD-MM-YYYY HH:MM (AM/PM) */
-            has_am_pm = true;
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%d/%m/%Y %I:%M %p";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%d.%m.%Y %I:%M %p";
-                  break;
-               default:
-                  format_str = "%d-%m-%Y %I:%M %p";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_DDMM_HM_AMPM: /* DD-MM HH:MM (AM/PM) */
-            has_am_pm = true;
-            switch (datetime->date_separator)
-            {
-               case MENU_TIMEDATE_DATE_SEPARATOR_SLASH:
-                  format_str = "%d/%m %I:%M %p";
-                  break;
-               case MENU_TIMEDATE_DATE_SEPARATOR_PERIOD:
-                  format_str = "%d.%m %I:%M %p";
-                  break;
-               default:
-                  format_str = "%d-%m %I:%M %p";
-                  break;
-            }
-            break;
-         case MENU_TIMEDATE_STYLE_HMS_AMPM: /* HH:MM:SS (AM/PM) */
-            has_am_pm  = true;
-            format_str = "%I:%M:%S %p";
-            break;
-         case MENU_TIMEDATE_STYLE_HM_AMPM: /* HH:MM (AM/PM) */
-            has_am_pm  = true;
-            format_str = "%I:%M %p";
-            break;
+         datetime_shown = next;
+         /* Zero is left for a cache that holds nothing */
+         if (!++datetime_gen)
+            datetime_gen = 1;
       }
-
-      if (has_am_pm)
-         strftime_am_pm(datetime_cache, sizeof(datetime_cache),
-               format_str, &tm_);
-      else
-         strftime(datetime_cache, sizeof(datetime_cache),
-               format_str, &tm_);
    }
-   /* Copy cached datetime string to input
-    * menu_display_ctx_datetime_t struct */
-   return strlcpy(s, datetime_cache, len);
+   if (len)
+      *len = datetime_len[datetime_shown];
+   if (gen)
+      *gen = datetime_gen;
+   return datetime_cache[datetime_shown];
 }
 
 /* Display current (battery) power state */
 size_t menu_display_powerstate(gfx_display_ctx_powerstate_t *powerstate,
       char *s, size_t len)
 {
+   static retro_time_t powerstate_last_time_us;
    int percent                    = 0;
    struct menu_state    *menu_st  = &menu_driver_state;
    enum frontend_powerstate state = FRONTEND_POWERSTATE_NONE;
 
    /* Trigger an update, if required */
-   if (   menu_st->current_time_us - menu_st->powerstate_last_time_us >=
+   if (   menu_st->current_time_us - powerstate_last_time_us >=
           POWERSTATE_CHECK_INTERVAL
-       || menu_st->powerstate_last_time_us == 0)
+       || powerstate_last_time_us == 0)
    {
-      menu_st->powerstate_last_time_us = menu_st->current_time_us;
+      powerstate_last_time_us = menu_st->current_time_us;
       task_push_get_powerstate();
    }
 
@@ -1154,12 +960,14 @@ size_t menu_entries_get_title(char *s, size_t len)
    const file_list_t *list    = menu_st->entries.list
       ? MENU_LIST_GET(menu_st->entries.list, 0)
       : NULL;
-   menu_file_list_cbs_t *cbs  = list
+   /* The stack is there but empty until the first list is pushed: a
+    * menu driver drawing its first frame before then has no title */
+   menu_file_list_cbs_t *cbs  = (list && list->size)
       ? (menu_file_list_cbs_t*)list->list[list->size - 1].actiondata
       : NULL;
    if (cbs && cbs->action_get_title)
    {
-      const char *label       = (list->size) ? list->list[list->size - 1].label : NULL;
+      const char *label       = list->list[list->size - 1].label;
 
       /* Show playlist entry instead of "Quick Menu" */
       if (string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_RPL_ENTRY_ACTIONS_STR))
@@ -1218,7 +1026,8 @@ size_t menu_entries_get_title(char *s, size_t len)
 static void menu_input_pointer_close_messagebox(struct menu_state *menu_st)
 {
    const file_list_t *list          = MENU_LIST_GET(menu_st->entries.list, 0);
-   const char *label                = list->list[list->size - 1].label;
+   const char *label                = (list && list->size)
+      ? list->list[list->size - 1].label : NULL;
 
 #ifdef HAVE_AUDIOMIXER
    /* Determine whether this is a help or info
@@ -1248,11 +1057,9 @@ static void menu_input_pointer_close_messagebox(struct menu_state *menu_st)
 static float menu_input_get_dpi(
       menu_handle_t *menu,
       gfx_display_t *p_disp,
-      unsigned video_width,
-      unsigned video_height)
+      unsigned video_dims)
 {
-   static unsigned last_video_width  = 0;
-   static unsigned last_video_height = 0;
+   static unsigned last_video_dims   = 0;
    static float dpi                  = 0.0f;
    static bool dpi_cached            = false;
 
@@ -1261,8 +1068,7 @@ static float menu_input_get_dpi(
     * overheads we therefore only call video_context_driver_get_metrics()
     * on first run, or when the current video resolution changes */
    if (   (!dpi_cached)
-       || (video_width  != last_video_width)
-       || (video_height != last_video_height))
+       || (video_dims != last_video_dims))
    {
       gfx_ctx_metrics_t mets;
       /* Note: If video_context_driver_get_metrics() fails,
@@ -1279,8 +1085,7 @@ static float menu_input_get_dpi(
 #endif
 
       dpi_cached        = true;
-      last_video_width  = video_width;
-      last_video_height = video_height;
+      last_video_dims   = video_dims;
    }
 
    /* RGUI uses a framebuffer texture, which means we
@@ -1297,7 +1102,7 @@ static float menu_input_get_dpi(
       /* Read framebuffer info? */
       if (menu_has_fb)
       {
-         unsigned fb_height         = p_disp->framebuf_height;
+         unsigned fb_height         = VIDEO_SCALE_H(p_disp->framebuf_dims);
          /* Rationale for current 'DPI' determination method:
           * - Divide screen height by DPI, to get number of vertical
           *   '1 inch' squares
@@ -1305,7 +1110,7 @@ static float menu_input_get_dpi(
           *   '1 inch' squares to get number of menu space pixels
           *   per inch
           * This is crude, but should be sufficient... */
-         return ((float)fb_height / (float)video_height) * dpi;
+         return ((float)fb_height / (float)VIDEO_SCALE_H(video_dims)) * dpi;
       }
    }
 
@@ -1576,13 +1381,9 @@ static int menu_input_key_bind_set_mode_common(struct menu_state *menu_st,
          {
             unsigned bind_type;
             menu_displaylist_info_t info;
-            struct retro_keybind *keybind = (struct retro_keybind*)setting->value.target.keybind;
             menu_list_t *menu_list   = menu_st->entries.list;
             file_list_t *menu_stack  = menu_list ? MENU_LIST_GET(menu_list, (unsigned)0) : NULL;
             size_t selection         = menu_st->selection_ptr;
-
-            if (!keybind)
-               return -1;
 
             menu_displaylist_info_init(&info);
 
@@ -1591,8 +1392,10 @@ static int menu_input_key_bind_set_mode_common(struct menu_state *menu_st,
             binds->order             = 0;
             binds->begin             = bind_type;
             binds->last              = bind_type;
-            binds->output            = keybind;
-            binds->buffer            = *(binds->output);
+            binds->out_user          = setting->index_offset;
+            binds->out_id            = bind_type - MENU_SETTINGS_BIND_BEGIN;
+            binds->buffer            = *input_config_bind(
+                  binds->out_user, binds->out_id);
             binds->user              = setting->index_offset;
 
             info.list                = menu_stack;
@@ -1618,9 +1421,13 @@ static int menu_input_key_bind_set_mode_common(struct menu_state *menu_st,
             binds->begin             = MENU_SETTINGS_BIND_BEGIN
                   + input_config_bind_order[0];
             binds->last              = MENU_SETTINGS_BIND_LAST;
-            binds->output            = &input_config_binds[setting->index_offset][0]
-                  + input_config_bind_order[0];
-            binds->buffer            = *(binds->output);
+            binds->out_user          = setting->index_offset;
+            binds->out_id            = input_config_bind_order[0];
+            binds->buffer            = *input_config_bind(
+                  binds->out_user, binds->out_id);
+            /* whose binds these are: the keyboard's capture asks for
+             * the next one by user and number */
+            binds->user              = setting->index_offset;
 
             info.list                = menu_stack;
             info.type                = MENU_SETTINGS_CUSTOM_BIND_KEYBOARD;
@@ -1640,6 +1447,36 @@ static int menu_input_key_bind_set_mode_common(struct menu_state *menu_st,
    return 0;
 }
 
+/* Whether the control being bound is L2 or R2. */
+static bool menu_bind_is_trigger(const struct menu_bind_state *state)
+{
+   unsigned id = state->begin - MENU_SETTINGS_BIND_BEGIN;
+   return id == RETRO_DEVICE_ID_JOYPAD_L2 || id == RETRO_DEVICE_ID_JOYPAD_R2;
+}
+
+/* The lowest bit of @now not in @before (NULL: none), or @count bits
+ * past the end for none. */
+static unsigned menu_bind_first_bit(const uint32_t *now,
+      const uint32_t *before, unsigned words)
+{
+   unsigned w;
+   for (w = 0; w < words; w++)
+   {
+      uint32_t bits = before ? (now[w] & ~before[w]) : now[w];
+      if (bits)
+      {
+         unsigned b = w * 32;
+         while (!(bits & 1))
+         {
+            bits >>= 1;
+            b++;
+         }
+         return b;
+      }
+   }
+   return words * 32;
+}
+
 static bool menu_input_key_bind_poll_find_hold_pad(
       struct menu_bind_state *new_state,
       struct retro_keybind *output,
@@ -1647,23 +1484,19 @@ static bool menu_input_key_bind_poll_find_hold_pad(
 {
    unsigned a, b, h;
    const struct menu_bind_state_port *n =
-      (const struct menu_bind_state_port*)
-      &new_state->state[p];
+      &new_state->state[new_state->now][p];
 
-   for (b = RETROK_BACKSPACE; b < RETROK_LAST; b++)
+   b = menu_bind_first_bit(n->keys, NULL, ARRAY_SIZE(n->keys));
+   if (b < RETROK_LAST)
    {
-      bool found = n->keys[b];
-
-      if (!found)
-         continue;
-
       RETRO_KEYBIND_SET_KEY(output, (enum retro_key)b);
+      new_state->from_keys = true;
       return true;
    }
 
    for (b = 0; b < MENU_MAX_MBUTTONS; b++)
    {
-      bool found = n->mouse_buttons[b];
+      bool found = BIT32_GET(n->mouse_buttons, b);
 
       if (!found)
          continue;
@@ -1679,17 +1512,29 @@ static bool menu_input_key_bind_poll_find_hold_pad(
          case RETRO_DEVICE_ID_MOUSE_WHEELDOWN:
          case RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELUP:
          case RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELDOWN:
-            output->mbutton = b;
+            RETRO_KEYBIND_SET_MBUTTON(output, b);
+            new_state->from_keys = true;
             return true;
       }
    }
 
-   for (b = 0; b < MENU_MAX_BUTTONS; b++)
+   b = menu_bind_first_bit(n->buttons.data, NULL,
+         ARRAY_SIZE(n->buttons.data));
+   if (b < MENU_MAX_BUTTONS)
    {
-      bool found = n->buttons[b];
-
-      if (!found)
-         continue;
+      /* L2 and R2: a trigger that is a button and an axis is bound
+       * to its axis, which is analog */
+      if (menu_bind_is_trigger(new_state))
+      {
+         uint32_t joyaxis = menu_bind_trigger_axis(n->axes,
+               new_state->axis_state[p].rested_axes, MENU_MAX_AXES);
+         if (joyaxis != AXIS_NONE)
+         {
+            output->joyaxis = joyaxis;
+            output->joykey  = NO_BTN;
+            return true;
+         }
+      }
 
       output->joykey = b;
       output->joyaxis = AXIS_NONE;
@@ -1736,7 +1581,6 @@ static bool menu_input_key_bind_poll_find_hold_pad(
 }
 
 static bool menu_input_key_bind_poll_find_hold(
-      unsigned max_users,
       struct menu_bind_state *new_state,
       struct retro_keybind *output)
 {
@@ -1744,10 +1588,15 @@ static bool menu_input_key_bind_poll_find_hold(
    {
       unsigned i;
 
-      for (i = 0; i < max_users; i++)
+      /* only the slots polled can have anything held */
+      for (i = 0; i < MAX_USERS; i++)
       {
-         if (menu_input_key_bind_poll_find_hold_pad(new_state, output, i))
+         if (     (i == new_state->port || ((new_state->listen >> i) & 1))
+               && menu_input_key_bind_poll_find_hold_pad(new_state, output, i))
+         {
+            new_state->from = i;
             return true;
+         }
       }
    }
 
@@ -1755,31 +1604,27 @@ static bool menu_input_key_bind_poll_find_hold(
 }
 
 static bool menu_input_key_bind_poll_find_trigger_pad(
-      struct menu_bind_state *state,
       struct menu_bind_state *new_state,
       struct retro_keybind *output,
       unsigned p)
 {
    unsigned a, b, h;
-   const struct menu_bind_state_port *n = (const struct menu_bind_state_port*)
-      &new_state->state[p];
-   const struct menu_bind_state_port *o = (const struct menu_bind_state_port*)
-      &state->state[p];
+   const struct menu_bind_state_port *n =
+      &new_state->state[new_state->now][p];
+   const struct menu_bind_state_port *o =
+      &new_state->state[!new_state->now][p];
 
-   for (b = RETROK_BACKSPACE; b < RETROK_LAST; b++)
+   b = menu_bind_first_bit(n->keys, o->keys, ARRAY_SIZE(n->keys));
+   if (b < RETROK_LAST)
    {
-      bool found = n->keys[b] && !o->keys[b];
-
-      if (!found)
-         continue;
-
       RETRO_KEYBIND_SET_KEY(output, (enum retro_key)b);
+      new_state->from_keys = true;
       return true;
    }
 
    for (b = 0; b < MENU_MAX_MBUTTONS; b++)
    {
-      bool found = n->mouse_buttons[b] && !o->mouse_buttons[b];
+      bool found = BIT32_GET(n->mouse_buttons, b) && !BIT32_GET(o->mouse_buttons, b);
 
       if (!found)
          continue;
@@ -1795,17 +1640,33 @@ static bool menu_input_key_bind_poll_find_trigger_pad(
          case RETRO_DEVICE_ID_MOUSE_WHEELDOWN:
          case RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELUP:
          case RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELDOWN:
-            output->mbutton = b;
+            RETRO_KEYBIND_SET_MBUTTON(output, b);
+            new_state->from_keys = true;
             return true;
       }
    }
 
-   for (b = 0; b < MENU_MAX_BUTTONS; b++)
+   b = menu_bind_first_bit(n->buttons.data, o->buttons.data,
+         ARRAY_SIZE(n->buttons.data));
+   if (b < MENU_MAX_BUTTONS)
    {
-      bool found = n->buttons[b] && !o->buttons[b];
-
-      if (!found)
-         continue;
+      /* L2 and R2: a trigger that is a button and an axis is bound
+       * to its axis, which is analog */
+      if (menu_bind_is_trigger(new_state))
+      {
+         uint32_t joyaxis = menu_bind_trigger_axis(n->axes,
+               new_state->axis_state[p].rested_axes, MENU_MAX_AXES);
+         if (joyaxis != AXIS_NONE)
+         {
+            unsigned axis   = (AXIS_NEG_GET(joyaxis) < MENU_MAX_AXES)
+               ? AXIS_NEG_GET(joyaxis) : AXIS_POS_GET(joyaxis);
+            output->joyaxis = joyaxis;
+            output->joykey  = NO_BTN;
+            /* the rest of this pull is not the next bind's press */
+            new_state->axis_state[p].trigger_pulled |= (1U << axis);
+            return true;
+         }
+      }
 
       output->joykey = b;
       output->joyaxis = AXIS_NONE;
@@ -1819,6 +1680,15 @@ static bool menu_input_key_bind_poll_find_trigger_pad(
             new_state->axis_state[p].locked_axes[a]);
       int rested_distance = abs(n->axes[a] -
             new_state->axis_state[p].rested_axes[a]);
+
+      /* a trigger bound at the start of its pull: nothing more of
+       * that pull, until it is back at rest */
+      if (new_state->axis_state[p].trigger_pulled & (1U << a))
+      {
+         if (rested_distance < MENU_BIND_TRIGGER_MOVED)
+            new_state->axis_state[p].trigger_pulled &= ~(1U << a);
+         continue;
+      }
 
       if (     (abs(n->axes[a]) >= 20000)
             && (locked_distance >= 20000)
@@ -1865,20 +1735,23 @@ static bool menu_input_key_bind_poll_find_trigger_pad(
 }
 
 static bool menu_input_key_bind_poll_find_trigger(
-      unsigned max_users,
-      struct menu_bind_state *state,
       struct menu_bind_state *new_state,
       struct retro_keybind *output)
 {
-   if (state && new_state)
+   if (new_state)
    {
       unsigned i;
 
-      for (i = 0; i < max_users; i++)
+      /* only the slots polled can have anything pressed */
+      for (i = 0; i < MAX_USERS; i++)
       {
-         if (menu_input_key_bind_poll_find_trigger_pad(
-                  state, new_state, output, i))
+         if (     (i == new_state->port || ((new_state->listen >> i) & 1))
+               && menu_input_key_bind_poll_find_trigger_pad(
+                  new_state, output, i))
+         {
+            new_state->from = i;
             return true;
+         }
       }
    }
 
@@ -1886,40 +1759,20 @@ static bool menu_input_key_bind_poll_find_trigger(
 }
 
 
+/* Where each of the controller's axes rests, read as the capture of a
+ * bind starts. */
 static void menu_input_key_bind_poll_bind_get_rested_axes(
-      const input_device_driver_t *joypad,
-      const input_device_driver_t *sec_joypad,
       struct menu_bind_state *state)
 {
-   unsigned a;
-   unsigned port          = state->port;
-
-   if (joypad)
-   {
-      /* poll only the relevant port */
-      for (a = 0; a < MENU_MAX_AXES; a++)
-      {
-         if (AXIS_POS(a) != AXIS_NONE)
-            state->axis_state[port].rested_axes[a]  =
-               joypad->axis(port, AXIS_POS(a));
-         if (AXIS_NEG(a) != AXIS_NONE)
-            state->axis_state[port].rested_axes[a] +=
-               joypad->axis(port, AXIS_NEG(a));
-      }
-   }
-
-   if (sec_joypad)
-   {
-      /* poll only the relevant port */
-      for (a = 0; a < MENU_MAX_AXES; a++)
-      {
-         if (AXIS_POS(a) != AXIS_NONE)
-            state->axis_state[port].rested_axes[a]  = sec_joypad->axis(port, AXIS_POS(a));
-
-         if (AXIS_NEG(a) != AXIS_NONE)
-            state->axis_state[port].rested_axes[a] += sec_joypad->axis(port, AXIS_NEG(a));
-      }
-   }
+   unsigned s;
+   input_driver_capture_pad(state->port, false,
+         NULL, 0,
+         state->axis_state[state->port].rested_axes, MENU_MAX_AXES,
+         NULL, 0);
+   for (s = 0; s < MAX_USERS; s++)
+      if ((state->listen >> s) & 1)
+         input_driver_capture_pad(s, false, NULL, 0,
+               state->axis_state[s].rested_axes, MENU_MAX_AXES, NULL, 0);
 }
 
 MENU_NOINLINE static void input_event_osk_iterate(void *osk_grid, enum osk_type osk_idx)
@@ -1970,6 +1823,9 @@ MENU_NOINLINE static void input_event_osk_iterate(void *osk_grid, enum osk_type 
                korean_page1_grid,
                sizeof(korean_page1_grid));
          break;
+      case OSK_CHINESE_INDEX:
+         input_osk_chinese_grid((char**)osk_grid, osk_idx);
+         break;
 #endif
       case OSK_SYMBOLS_PAGE1:
          memcpy(osk_grid,
@@ -1983,6 +1839,14 @@ MENU_NOINLINE static void input_event_osk_iterate(void *osk_grid, enum osk_type 
          break;
       case OSK_LOWERCASE_LATIN:
       default:
+#ifdef HAVE_LANGEXTRA
+         /* the Chinese pages of characters: laid out from the table */
+         if (osk_idx > OSK_CHINESE_INDEX && osk_idx < OSK_TYPE_LAST)
+         {
+            input_osk_chinese_grid((char**)osk_grid, osk_idx);
+            break;
+         }
+#endif
          memcpy(osk_grid,
                lowercase_grid,
                sizeof(lowercase_grid));
@@ -1990,23 +1854,102 @@ MENU_NOINLINE static void input_event_osk_iterate(void *osk_grid, enum osk_type 
    }
 }
 
+/* The mouse has not been seen to move yet. */
+#define MENU_MOUSE_POS_NONE VIDEO_POS_PACK(-0x7fff, -0x7fff)
+
+/* A window point in a framebuffer menu's own pixels, clamped: RGUI
+ * uses a framebuffer texture + custom viewports, which means we have to
+ * convert from screen space to menu space. */
+static void menu_input_fb_point(const gfx_display_t *p_disp,
+      const struct video_viewport *vp, float wx, float wy,
+      int *x, int *y)
+{
+   unsigned fb_width  = VIDEO_SCALE_W(p_disp->framebuf_dims);
+   unsigned fb_height = VIDEO_SCALE_H(p_disp->framebuf_dims);
+
+   *x = (int16_t)(((wx - (float)VIDEO_POS_X(vp->pos))
+            / (float)VIDEO_SCALE_W(vp->dims)) * (float)fb_width);
+   if (*x < 0)
+      *x = 0;
+   else if (*x >= (int)fb_width)
+      *x = (fb_width - 1);
+
+   *y = (int16_t)(((wy - (float)VIDEO_POS_Y(vp->pos))
+            / (float)VIDEO_SCALE_H(vp->dims)) * (float)fb_height);
+   if (*y < 0)
+      *y = 0;
+   else if (*y >= (int)fb_height)
+      *y = (fb_height - 1);
+}
+
+/* A point in the UI's coordinates to RGUI's framebuffer while views are
+ * presented: the driver fits that to the UI, while the viewport it
+ * reports is the whole window. False, with nothing written, when the
+ * fit is empty. */
+static bool menu_input_views_fb_point(const gfx_display_t *p_disp,
+      const video_views_layout_t *layout, float ui_x, float ui_y,
+      int *x, int *y)
+{
+   struct video_viewport vp = {0};
+
+   /* Drivers keep the aspect once content has loaded. A window that
+    * shows no screen has no ui_dims: the UI is the whole window. */
+   vp.full_dims             = layout->num_placements
+      ? layout->ui_dims : video_driver_get_output_dims();
+   video_driver_update_viewport(&vp, false, true, true);
+
+   if (!VIDEO_SCALE_W(vp.dims) || !VIDEO_SCALE_H(vp.dims))
+      return false;
+   menu_input_fb_point(p_disp, &vp, ui_x, ui_y, x, y);
+   return true;
+}
+
+/* A window point to where the menu has it while views are presented. */
+static void menu_input_views_point(
+      gfx_display_t *p_disp,
+      const video_views_layout_t *layout,
+      bool menu_has_fb,
+      int *x, int *y)
+{
+   int ui_x, ui_y;
+
+   video_views_ui_point(layout, *x, *y, &ui_x, &ui_y);
+
+   if (     !menu_has_fb
+         || !menu_input_views_fb_point(p_disp, layout,
+               (float)ui_x, (float)ui_y, x, y))
+   {
+      *x = ui_x;
+      *y = ui_y;
+   }
+}
+
+/* A point in the menu's own window, which its UI layer of @width x
+ * @height fills, to RGUI's framebuffer as the driver fits it there */
+static void menu_input_window_fb_point(const gfx_display_t *p_disp,
+      unsigned width, unsigned height, int *x, int *y)
+{
+   struct video_viewport vp = {0};
+   vp.full_dims             = VIDEO_SCALE_PACK(width, height);
+   video_driver_update_viewport(&vp, false, true, true);
+   if (VIDEO_SCALE_W(vp.dims) && VIDEO_SCALE_H(vp.dims))
+      menu_input_fb_point(p_disp, &vp, (float)*x, (float)*y, x, y);
+}
+
 MENU_NOINLINE static void menu_input_get_mouse_hw_state(
       gfx_display_t *p_disp,
       menu_handle_t *menu,
-      input_driver_state_t *input_st,
-      input_driver_t *current_input,
-      const input_device_driver_t *joypad,
-      const input_device_driver_t *sec_joypad,
-      bool keyboard_mapping_blocked,
       bool menu_mouse_enable,
       bool input_overlay_enable,
       bool overlay_active,
       menu_input_pointer_hw_state_t *hw_state)
 {
    struct menu_state *menu_st      = &menu_driver_state;
-   rarch_joypad_info_t joypad_info;
-   static int16_t last_x           = -0x7fff;
-   static int16_t last_y           = -0x7fff;
+   /* where the mouse last was: one word, one compare */
+   static uint32_t last_pos        = MENU_MOUSE_POS_NONE;
+   uint32_t now_pos                = 0;
+   int x                           = 0;
+   int y                           = 0;
    bool ignore_position            = false;
    bool is_select_pressed          = false;
    bool is_cancel_pressed          = false;
@@ -2016,8 +1959,9 @@ MENU_NOINLINE static void menu_input_get_mouse_hw_state(
       (menu &&
        menu->driver_ctx &&
        menu->driver_ctx->set_texture);
-   bool state_inited               = current_input &&
-      current_input->input_state;
+   const input_pointer_view_t *view = input_driver_pointer_view();
+   bool state_inited               = (view->flags & INPUT_PTR_VIEW_VALID) != 0;
+   const video_views_layout_t *layout = video_driver_get_views_layout();
 #ifdef HAVE_OVERLAY
    /* Menu pointer controls are ignored when overlays are enabled. */
    if (overlay_active)
@@ -2028,13 +1972,12 @@ MENU_NOINLINE static void menu_input_get_mouse_hw_state(
    if (menu_st->input_pointer_hw_state.flags & MENU_INP_PTR_FLG_RESET)
    {
       menu_st->input_pointer_hw_state.flags &= ~MENU_INP_PTR_FLG_RESET;
-      last_x = last_y = -0x7fff;
+      last_pos = MENU_MOUSE_POS_NONE;
    }
 
    /* Easiest to set inactive by default, and toggle
     * when input is detected */
-   hw_state->x                     = 0;
-   hw_state->y                     = 0;
+   hw_state->pos                   = 0;
    hw_state->flags                 = 0;
 
    if (!menu_mouse_enable)
@@ -2050,166 +1993,65 @@ MENU_NOINLINE static void menu_input_get_mouse_hw_state(
       return;
    }
 
-   joypad_info.joy_idx             = 0;
-   joypad_info.auto_binds          = NULL;
-   joypad_info.axis_threshold      = 0.0f;
-
    /* X/Y position */
    if (state_inited)
    {
-      if ((hw_state->x = current_input->input_state(
-                  input_st->current_data,
-                  joypad,
-                  sec_joypad,
-                  &joypad_info,
-                  NULL,
-                  keyboard_mapping_blocked,
-                  0,
-                  RARCH_DEVICE_MOUSE_SCREEN,
-                  0,
-                  RETRO_DEVICE_ID_MOUSE_X)) != last_x)
-         hw_state->flags |= MENU_INP_PTR_FLG_ACTIVE;
-      if ((hw_state->y = current_input->input_state(
-                  input_st->current_data,
-                  joypad,
-                  sec_joypad,
-                  &joypad_info,
-                  NULL,
-                  keyboard_mapping_blocked,
-                  0,
-                  RARCH_DEVICE_MOUSE_SCREEN,
-                  0,
-                  RETRO_DEVICE_ID_MOUSE_Y)) != last_y)
+      now_pos = view->mouse_pos;
+      x       = VIDEO_POS_X(now_pos);
+      y       = VIDEO_POS_Y(now_pos);
+      if (now_pos != last_pos)
          hw_state->flags |= MENU_INP_PTR_FLG_ACTIVE;
    }
 
    /* Start reading mouse position after moving it once */
-   if (last_x == -0x7fff && last_y == -0x7fff)
+   if (last_pos == MENU_MOUSE_POS_NONE)
       ignore_position = true;
 
-   last_x                          = hw_state->x;
-   last_y                          = hw_state->y;
+   last_pos                        = now_pos;
 
    /* > X/Y position adjustment */
-   if (menu_has_fb)
+   if (layout)
+      menu_input_views_point(p_disp, layout, menu_has_fb, &x, &y);
+   else if (menu_has_fb)
    {
-      /* RGUI uses a framebuffer texture + custom viewports,
-       * which means we have to convert from screen space to
-       * menu space... */
       struct video_viewport vp     = {0};
-      /* Read display/framebuffer info */
-      unsigned fb_width            = p_disp->framebuf_width;
-      unsigned fb_height           = p_disp->framebuf_height;
-
       video_driver_get_viewport_info(&vp);
-
-      /* Adjust X position */
-      hw_state->x                  = (int16_t)(((float)(hw_state->x - vp.x) / (float)vp.width) * (float)fb_width);
-      if (hw_state->x < 0)
-         hw_state->x               = 0;
-      else if (hw_state->x >= (int)fb_width)
-         hw_state->x               = (fb_width -1);
-
-      /* Adjust Y position */
-      hw_state->y                  = (int16_t)(((float)(hw_state->y - vp.y) / (float)vp.height) * (float)fb_height);
-      if (hw_state->y <  0)
-         hw_state->y               = 0;
-      else if (hw_state->y >= (int)fb_height)
-         hw_state->y               = (fb_height-1);
+      menu_input_fb_point(p_disp, &vp, (float)x, (float)y, &x, &y);
    }
+   hw_state->pos                   = VIDEO_POS_PACK(x, y);
 
    if (state_inited)
    {
       /* Select (LMB)
        * Note that releasing select also counts as activity */
-      if (current_input->input_state(
-               input_st->current_data,
-               joypad,
-               sec_joypad,
-               &joypad_info,
-               NULL,
-               keyboard_mapping_blocked,
-               0,
-               RETRO_DEVICE_MOUSE,
-               0,
-               RETRO_DEVICE_ID_MOUSE_LEFT))
+      if (view->flags & INPUT_PTR_VIEW_MOUSE_LEFT)
          hw_state->flags |=  MENU_INP_PTR_FLG_PRESS_SELECT;
 
       /* Cancel (RMB)
        * Note that releasing cancel also counts as activity */
-      if (current_input->input_state(
-               input_st->current_data,
-               joypad,
-               sec_joypad,
-               &joypad_info,
-               NULL,
-               keyboard_mapping_blocked,
-               0,
-               RETRO_DEVICE_MOUSE,
-               0,
-               RETRO_DEVICE_ID_MOUSE_RIGHT))
+      if (view->flags & INPUT_PTR_VIEW_MOUSE_RIGHT)
          hw_state->flags |=  MENU_INP_PTR_FLG_PRESS_CANCEL;
 
       /* Up (mouse wheel up) */
-      if (current_input->input_state(
-                  input_st->current_data,
-                  joypad,
-                  sec_joypad,
-                  &joypad_info,
-                  NULL,
-                  keyboard_mapping_blocked,
-                  0,
-                  RETRO_DEVICE_MOUSE,
-                  0,
-                  RETRO_DEVICE_ID_MOUSE_WHEELUP))
+      if (view->flags & INPUT_PTR_VIEW_WHEEL_UP)
          hw_state->flags |=  (MENU_INP_PTR_FLG_PRESS_UP
                             | MENU_INP_PTR_FLG_ACTIVE
                              );
 
       /* Down (mouse wheel down) */
-      if (current_input->input_state(
-                  input_st->current_data,
-                  joypad,
-                  sec_joypad,
-                  &joypad_info,
-                  NULL,
-                  keyboard_mapping_blocked,
-                  0,
-                  RETRO_DEVICE_MOUSE,
-                  0,
-                  RETRO_DEVICE_ID_MOUSE_WHEELDOWN))
+      if (view->flags & INPUT_PTR_VIEW_WHEEL_DOWN)
          hw_state->flags |=  (MENU_INP_PTR_FLG_PRESS_DOWN
                             | MENU_INP_PTR_FLG_ACTIVE
                              );
 
       /* Left (mouse wheel horizontal left) */
-      if (current_input->input_state(
-                  input_st->current_data,
-                  joypad,
-                  sec_joypad,
-                  &joypad_info,
-                  NULL,
-                  keyboard_mapping_blocked,
-                  0,
-                  RETRO_DEVICE_MOUSE,
-                  0,
-                  RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELDOWN))
+      if (view->flags & INPUT_PTR_VIEW_HWHEEL_DOWN)
          hw_state->flags |=  (MENU_INP_PTR_FLG_PRESS_LEFT
                             | MENU_INP_PTR_FLG_ACTIVE
                              );
 
       /* Right (mouse wheel horizontal right) */
-      if (current_input->input_state(
-                  input_st->current_data,
-                  joypad,
-                  sec_joypad,
-                  &joypad_info,
-                  NULL,
-                  keyboard_mapping_blocked,
-                  0,
-                  RETRO_DEVICE_MOUSE,
-                  0,
-                  RETRO_DEVICE_ID_MOUSE_HORIZ_WHEELUP))
+      if (view->flags & INPUT_PTR_VIEW_HWHEEL_UP)
          hw_state->flags |=  (MENU_INP_PTR_FLG_PRESS_RIGHT
                             | MENU_INP_PTR_FLG_ACTIVE
                              );
@@ -2231,30 +2073,36 @@ MENU_NOINLINE static void menu_input_get_mouse_hw_state(
 MENU_NOINLINE static void menu_input_get_touchscreen_hw_state(
       gfx_display_t *p_disp,
       menu_handle_t *menu,
-      input_driver_state_t *input_st,
-      input_driver_t *current_input,
-      const input_device_driver_t *joypad,
-      const input_device_driver_t *sec_joypad,
-      bool keyboard_mapping_blocked,
       bool overlay_active,
       bool pointer_enabled,
       unsigned input_touch_scale,
       menu_input_pointer_hw_state_t *hw_state)
 {
-   rarch_joypad_info_t joypad_info;
    unsigned fb_width, fb_height;
    int pointer_x                                = 0;
    int pointer_y                                = 0;
-   const retro_keybind_set *binds[MAX_USERS] = {NULL};
+   const input_pointer_view_t *view             = input_driver_pointer_view();
+   bool state_inited                            = (view->flags & INPUT_PTR_VIEW_VALID) != 0;
+   /* The menu's own window, which it fills: no views to map through */
+   unsigned window                              =
+         video_driver_get_ui_layer_window(VIDEO_WINDOW_UI_MENU);
+   const video_views_layout_t *layout           = window
+         ? NULL : video_driver_get_views_layout();
    /* Is a background texture set for the current menu driver?
     * Checks if the menu framebuffer is set.
     * This would usually only return true
     * for framebuffer-based menu drivers, like RGUI. */
+   bool menu_has_fb                             =
+         (menu && menu->driver_ctx && menu->driver_ctx->set_texture);
+   /* With views the window's point is mapped here: the pointer
+    * device's is in the core's packed frame. */
    int pointer_device                           =
-         (menu && menu->driver_ctx && menu->driver_ctx->set_texture) ?
+         (menu_has_fb && !layout && !window) ?
                RETRO_DEVICE_POINTER : RARCH_DEVICE_POINTER_SCREEN;
-   static int16_t last_x                        = 0;
-   static int16_t last_y                        = 0;
+   static uint32_t last_pos                     = 0;
+   uint32_t now_pos;
+   int x                                        = 0;
+   int y                                        = 0;
    static bool last_select_pressed              = false;
    static bool last_cancel_pressed              = false;
 
@@ -2270,16 +2118,17 @@ MENU_NOINLINE static void menu_input_get_touchscreen_hw_state(
                         );
 
 #ifdef HAVE_OVERLAY
-   /* Menu pointer controls are ignored when overlays are enabled. */
-   if (overlay_active)
+   /* Menu pointer controls are ignored when overlays are enabled,
+    * unless the menu has a window of its own: the overlay is the main
+    * window's */
+   if (overlay_active && !window)
       pointer_enabled   = false;
 #endif
 
    /* If touchscreen is disabled, ignore all input */
    if (!pointer_enabled)
    {
-      hw_state->x       = 0;
-      hw_state->y       = 0;
+      hw_state->pos     = 0;
       hw_state->flags  &= ~(MENU_INP_PTR_FLG_PRESS_SELECT
                           | MENU_INP_PTR_FLG_PRESS_CANCEL);
       /* Keep the edge detectors in step with the cleared flags,
@@ -2294,82 +2143,68 @@ MENU_NOINLINE static void menu_input_get_touchscreen_hw_state(
    /* TODO/FIXME - this should only be used for framebuffer-based
     * menu drivers like RGUI. Touchscreen input as a whole should
     * NOT be dependent on this */
-   fb_width             = p_disp->framebuf_width;
-   fb_height            = p_disp->framebuf_height;
-
-   joypad_info.joy_idx                          = 0;
-   joypad_info.auto_binds                       = NULL;
-   joypad_info.axis_threshold                   = 0.0f;
+   fb_width             = VIDEO_SCALE_W(p_disp->framebuf_dims);
+   fb_height            = VIDEO_SCALE_H(p_disp->framebuf_dims);
+   if (window)
+   {
+      unsigned dims     = video_driver_get_ui_layer_dims(
+            VIDEO_WINDOW_UI_MENU);
+      fb_width          = VIDEO_SCALE_W(dims);
+      fb_height         = VIDEO_SCALE_H(dims);
+   }
+   else if (layout)
+   {
+      /* The window: the canvas, unless that is offscreen. One that
+       * shows no screen has neither. */
+      unsigned dims     = layout->offscreen
+         ? layout->ui_dims : layout->canvas_dims;
+      if (!layout->num_placements)
+         dims           = video_driver_get_output_dims();
+      fb_width          = VIDEO_SCALE_W(dims);
+      fb_height         = VIDEO_SCALE_H(dims);
+   }
 
    /* X pos */
-   if (current_input->input_state)
-      pointer_x                  = current_input->input_state(
-            input_st->current_data,
-            joypad,
-            sec_joypad,
-            &joypad_info, (*binds),
-            keyboard_mapping_blocked,
-            0, pointer_device,
-            0, RETRO_DEVICE_ID_POINTER_X);
-   hw_state->x  = ((pointer_x + 0x7fff) * (int)fb_width) / 0xFFFF;
-   hw_state->x *= input_touch_scale;
+   if (state_inited)
+      pointer_x                  = VIDEO_POS_X(
+            (pointer_device == RETRO_DEVICE_POINTER)
+            ? view->ptr_pos : view->scr_pos);
+   x            = ((pointer_x + 0x7fff) * (int)fb_width) / 0xFFFF;
+   x           *= input_touch_scale;
 
-   /* > An annoyance - we get different starting positions
+
+   /* Y pos */
+   if (state_inited)
+      pointer_y = VIDEO_POS_Y(
+            (pointer_device == RETRO_DEVICE_POINTER)
+            ? view->ptr_pos : view->scr_pos);
+   y            = ((pointer_y + 0x7fff) * (int)fb_height) / 0xFFFF;
+   y           *= input_touch_scale;
+
+   if (layout)
+      menu_input_views_point(p_disp, layout, menu_has_fb, &x, &y);
+   else if (window && menu_has_fb)
+      menu_input_window_fb_point(p_disp, fb_width, fb_height, &x, &y);
+   hw_state->pos = VIDEO_POS_PACK(x, y);
+
+   /* Whether it moved, both axes in one compare.
+    * > An annoyance - we get different starting positions
     *   depending upon whether pointer_device is
     *   RETRO_DEVICE_POINTER or RARCH_DEVICE_POINTER_SCREEN,
     *   so different 'activity' checks are required to prevent
     *   false positives on first run */
-   if (pointer_device == RARCH_DEVICE_POINTER_SCREEN)
-   {
-      if (hw_state->x != last_x)
-         hw_state->flags |= MENU_INP_PTR_FLG_ACTIVE;
-      last_x = hw_state->x;
-   }
-   else
-   {
-      if (pointer_x != last_x)
-         hw_state->flags |= MENU_INP_PTR_FLG_ACTIVE;
-      last_x = pointer_x;
-   }
-
-   /* Y pos */
-   if (current_input->input_state)
-      pointer_y = current_input->input_state(
-            input_st->current_data,
-            joypad,
-            sec_joypad,
-            &joypad_info, (*binds),
-            keyboard_mapping_blocked,
-            0, pointer_device,
-            0, RETRO_DEVICE_ID_POINTER_Y);
-   hw_state->y  = ((pointer_y + 0x7fff) * (int)fb_height) / 0xFFFF;
-   hw_state->y *= input_touch_scale;
-
-   if (pointer_device == RARCH_DEVICE_POINTER_SCREEN)
-   {
-      if (hw_state->y != last_y)
-         hw_state->flags |= MENU_INP_PTR_FLG_ACTIVE;
-      last_y = hw_state->y;
-   }
-   else
-   {
-      if (pointer_y != last_y)
-         hw_state->flags |= MENU_INP_PTR_FLG_ACTIVE;
-      last_y = pointer_y;
-   }
+   now_pos       = (pointer_device == RARCH_DEVICE_POINTER_SCREEN)
+      ? hw_state->pos : VIDEO_POS_PACK(pointer_x, pointer_y);
+   if (now_pos != last_pos)
+      hw_state->flags |= MENU_INP_PTR_FLG_ACTIVE;
+   last_pos      = now_pos;
 
    /* Select (touch screen contact)
     * Note that releasing select also counts as activity */
-   if (current_input->input_state)
+   if (state_inited)
    {
-      if (current_input->input_state(
-            input_st->current_data,
-            joypad,
-            sec_joypad,
-            &joypad_info, (*binds),
-            keyboard_mapping_blocked,
-            0, pointer_device,
-            0, RETRO_DEVICE_ID_POINTER_PRESSED))
+      if (view->flags & ((pointer_device == RETRO_DEVICE_POINTER)
+               ? INPUT_PTR_VIEW_PTR_PRESSED : INPUT_PTR_VIEW_SCR_PRESSED))
          hw_state->flags |=  MENU_INP_PTR_FLG_PRESS_SELECT;
       else
          hw_state->flags &= ~MENU_INP_PTR_FLG_PRESS_SELECT;
@@ -2384,16 +2219,10 @@ MENU_NOINLINE static void menu_input_get_touchscreen_hw_state(
 
    /* Cancel (touch screen 'back' - don't know what is this, but whatever...)
     * Note that releasing cancel also counts as activity */
-   if (current_input->input_state)
+   if (state_inited)
    {
-      if (current_input->input_state(
-            input_st->current_data,
-            joypad,
-            sec_joypad,
-            &joypad_info, (*binds),
-            keyboard_mapping_blocked,
-            0, pointer_device,
-            0, RARCH_DEVICE_ID_POINTER_BACK))
+      if (view->flags & ((pointer_device == RETRO_DEVICE_POINTER)
+               ? INPUT_PTR_VIEW_PTR_BACK : INPUT_PTR_VIEW_SCR_BACK))
          hw_state->flags |=  MENU_INP_PTR_FLG_PRESS_CANCEL;
       else
          hw_state->flags &= ~MENU_INP_PTR_FLG_PRESS_CANCEL;
@@ -2406,6 +2235,105 @@ MENU_NOINLINE static void menu_input_get_touchscreen_hw_state(
       last_cancel_pressed = cancel_pressed;
    }
 }
+
+#ifdef HAVE_OPENXR
+/* The laser drives the menu's pointer: since it last read on the menu
+ * quad, no mouse or touch has moved. */
+static bool menu_input_headset_drives = false;
+
+/* The headset's laser on the menu quad, read as a mouse. The quad shows
+ * the UI, where a framebuffer menu (RGUI) fills the viewport it is
+ * fitted to. A press that leaves the quad is released where it left.
+ * True while the laser is on the quad, and once more for that release. */
+MENU_NOINLINE static bool menu_input_get_headset_hw_state(
+      gfx_display_t *p_disp,
+      menu_handle_t *menu,
+      menu_input_pointer_hw_state_t *hw_state)
+{
+   float u, v;
+   bool pressed, changed;
+   static int16_t last_x        = -1;
+   static int16_t last_y        = -1;
+   static bool last_pressed     = false;
+   static size_t last_selection = (size_t)-1;
+   int x                        = 0;
+   int y                        = 0;
+   struct menu_state *menu_st   = &menu_driver_state;
+   unsigned fb_width            = VIDEO_SCALE_W(p_disp->framebuf_dims);
+   unsigned fb_height           = VIDEO_SCALE_H(p_disp->framebuf_dims);
+   bool menu_has_fb             = menu && menu->driver_ctx
+      && menu->driver_ctx->set_texture;
+
+   hw_state->pos   = 0;
+   hw_state->flags = 0;
+
+   if (!input_openxr_menu_pointer(&u, &v, &pressed))
+   {
+      bool release = last_pressed;
+      if (release)
+      {
+         hw_state->pos   = VIDEO_POS_PACK(last_x, last_y);
+         hw_state->flags = MENU_INP_PTR_FLG_ACTIVE;
+      }
+      last_x         = -1;
+      last_y         = -1;
+      last_pressed   = false;
+      last_selection = (size_t)-1;
+      return release;
+   }
+
+   if (menu_has_fb)
+   {
+      const video_views_layout_t *layout = video_driver_get_views_layout();
+      /* With views the quad is the UI, one eye's when that is drawn
+       * per eye; without, the whole window. */
+      if (layout)
+         menu_input_views_fb_point(p_disp, layout,
+               u * (float)VIDEO_SCALE_W(layout->ui_dims),
+               v * (float)VIDEO_SCALE_H(layout->ui_dims),
+               &x, &y);
+      else
+      {
+         struct video_viewport vp = {0};
+         video_driver_get_viewport_info(&vp);
+         if (VIDEO_SCALE_W(vp.dims) && VIDEO_SCALE_H(vp.dims))
+            menu_input_fb_point(p_disp, &vp,
+                  u * (float)VIDEO_SCALE_W(vp.full_dims),
+                  v * (float)VIDEO_SCALE_H(vp.full_dims),
+                  &x, &y);
+      }
+   }
+   else
+   {
+      x = (int16_t)(u * (float)fb_width);
+      y = (int16_t)(v * (float)fb_height);
+      if (fb_width && x >= (int)fb_width)
+         x = (int)fb_width - 1;
+      if (fb_height && y >= (int)fb_height)
+         y = (int)fb_height - 1;
+   }
+   hw_state->pos = VIDEO_POS_PACK(x, y);
+
+   changed = x != last_x || y != last_y
+      || pressed != last_pressed;
+   if (pressed)
+      hw_state->flags |= MENU_INP_PTR_FLG_PRESS_SELECT;
+   /* Active while pressed too, as the mouse is: menu_event() then
+    * leaves the press to the pointer, so a click acts once, at
+    * pointer-up. */
+   if (changed || pressed)
+      hw_state->flags |= MENU_INP_PTR_FLG_ACTIVE;
+   if (changed || menu_st->selection_ptr != last_selection)
+      RARCH_DBG("[Menu] Headset pointer x=%d y=%d pressed=%d selection=%u.\n",
+            x, y, pressed ? 1 : 0,
+            (unsigned)menu_st->selection_ptr);
+   last_x         = x;
+   last_y         = y;
+   last_pressed   = pressed;
+   last_selection = menu_st->selection_ptr;
+   return true;
+}
+#endif
 
 static void menu_entries_settings_deinit(struct menu_state *menu_st)
 {
@@ -2612,40 +2540,6 @@ error:
    return false;
 }
 
-static void menu_input_key_bind_poll_bind_state_internal(
-      const input_device_driver_t *joypad,
-      struct menu_bind_state *state,
-      unsigned port,
-      bool timed_out)
-{
-   unsigned i;
-
-   /* poll only the relevant port */
-   for (i = 0; i < MENU_MAX_BUTTONS; i++)
-      state->state[port].buttons[i] = joypad->button(port, i);
-
-   for (i = 0; i < MENU_MAX_AXES; i++)
-   {
-      if (AXIS_POS(i) != AXIS_NONE)
-         state->state[port].axes[i]  = joypad->axis(port, AXIS_POS(i));
-
-      if (AXIS_NEG(i) != AXIS_NONE)
-         state->state[port].axes[i] += joypad->axis(port, AXIS_NEG(i));
-   }
-
-   for (i = 0; i < MENU_MAX_HATS; i++)
-   {
-      if (joypad->button(port, HAT_MAP(i, HAT_UP_MASK)))
-         state->state[port].hats[i] |= HAT_UP_MASK;
-      if (joypad->button(port, HAT_MAP(i, HAT_DOWN_MASK)))
-         state->state[port].hats[i] |= HAT_DOWN_MASK;
-      if (joypad->button(port, HAT_MAP(i, HAT_LEFT_MASK)))
-         state->state[port].hats[i] |= HAT_LEFT_MASK;
-      if (joypad->button(port, HAT_MAP(i, HAT_RIGHT_MASK)))
-         state->state[port].hats[i] |= HAT_RIGHT_MASK;
-   }
-}
-
 /* This sets up all the callback functions for a menu entry.
  *
  * OK     : When we press the 'OK' button on an entry.
@@ -2679,8 +2573,9 @@ static void menu_cbs_init(
    const char *menu_lbl           = NULL;
    file_list_t *menu_list         = MENU_LIST_GET(menu_st->entries.list, 0);
 #ifdef DEBUG_LOG
-   menu_file_list_cbs_t *menu_cbs = (menu_file_list_cbs_t*)
-      menu_list->list[list->size - 1].actiondata;
+   menu_file_list_cbs_t *menu_cbs = (menu_list && menu_list->size)
+      ? (menu_file_list_cbs_t*)menu_list->list[menu_list->size - 1].actiondata
+      : NULL;
    enum msg_hash_enums enum_idx   = menu_cbs ? menu_cbs->enum_idx : MSG_UNKNOWN;
 #endif
 
@@ -2712,6 +2607,14 @@ static void menu_cbs_init(
    /* It will try to find a corresponding callback function inside
     * menu_cbs_start.c, then map this callback to the entry. */
    menu_cbs_init_bind_start(cbs, path, label, type, idx);
+
+   /* It will try to find a corresponding callback function inside
+    * menu_cbs_drag.c, then map this callback to the entry. */
+   menu_cbs_init_bind_drag(cbs, path, label, type, idx);
+
+   /* It will try to find a corresponding callback function inside
+    * menu_cbs_drop.c, then map this callback to the entry. */
+   menu_cbs_init_bind_drop(cbs, path, label, type, idx);
 
    /* It will try to find a corresponding callback function inside
     * menu_cbs_select.c, then map this callback to the entry. */
@@ -2926,14 +2829,28 @@ void menu_driver_get_last_shader_pass_path(
          directory, file_name);
 }
 
+static void menu_shader_manager_refresh(void)
+{
+   const char *label = NULL;
+   menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
+   /* External preset changes do not change a browser's entries or media. */
+   if (label && (
+            string_is_equal(label, MENU_ENUM_LABEL_SHADER_OPTIONS_STR)
+         || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_SHADER_PARAMETERS_STR)
+         || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_PARAMETERS_STR)
+         || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_VIDEO_SHADER_PARAMETER_STR)
+         || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_VIDEO_SHADER_PRESET_PARAMETER_STR)
+         || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_VIDEO_SHADER_NUM_PASSES_STR)))
+      menu_driver_state.flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+}
+
 static int menu_shader_manager_clear_num_passes_internal(
       struct video_shader *shader, bool apply_changes)
 {
    if (shader)
    {
-      struct menu_state *menu_st  = &menu_driver_state;
       shader->passes              = 0;
-      menu_st->flags             |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+      menu_shader_manager_refresh();
       video_shader_resolve_parameters(shader);
       shader->flags              |= SHDR_FLAG_MODIFIED;
       if (apply_changes)
@@ -2956,9 +2873,8 @@ int menu_shader_manager_clear_parameter(struct video_shader *shader,
 
    if (param)
    {
-      param->current = param->initial;
-      param->current = MIN(MAX(param->minimum,
-               param->current), param->maximum);
+      video_shader_param_set(param, MIN(MAX(param->minimum,
+               param->initial), param->maximum));
 
       shader->flags |= SHDR_FLAG_MODIFIED;
    }
@@ -3487,9 +3403,128 @@ bool menu_shader_manager_save_auto_preset(
 }
 #endif
 
+/* "Find a Button by Pressing It", in a port's controls: the menu waits
+ * for a button or a stick of that port's controller and puts the
+ * selection on its entry. The devices are read for it here, while the screen
+ * is up, and nowhere else. */
+#define MENU_REMAP_FIND_SCREEN       "input_remap_find_listen"
+#define MENU_REMAP_FIND_TIMEOUT_US   5000000
+
+static struct
+{
+   retro_time_t deadline;
+   unsigned port;
+   int      found;        /* the button pressed or the stick's
+                           * direction pushed, or -1 */
+   bool     released;     /* every one has been seen let go */
+} menu_remap_find;
+
+void menu_input_remap_find_begin(unsigned port)
+{
+   menu_displaylist_info_t info;
+   struct menu_state *menu_st = &menu_driver_state;
+   menu_list_t *menu_list     = menu_st->entries.list;
+   file_list_t *menu_stack    = menu_list ? MENU_LIST_GET(menu_list, (unsigned)0) : NULL;
+
+   if (!menu_stack)
+      return;
+
+   menu_remap_find.port       = port;
+   menu_remap_find.found      = -1;
+   menu_remap_find.released   = false;
+   menu_remap_find.deadline   = cpu_features_get_time_usec()
+      + MENU_REMAP_FIND_TIMEOUT_US;
+
+   menu_displaylist_info_init(&info);
+   info.list                  = menu_stack;
+   info.type                  = MENU_SETTING_ACTION;
+   info.directory_ptr         = menu_st->selection_ptr;
+   info.enum_idx              = MENU_ENUM_LABEL_INPUT_REMAP_FIND;
+   info.label                 = strdup(MENU_REMAP_FIND_SCREEN);
+   if (menu_displaylist_ctl(DISPLAYLIST_INFO, &info, config_get_ptr()))
+      menu_displaylist_process(&info);
+   menu_displaylist_info_free(&info);
+}
+
+/* A combination's buttons set by holding them (input_entry_capture_start()).
+ * While it runs the menu is in the state "find a button by pressing it"
+ * puts it in - the list faded behind a message, and no input taken by
+ * the menu, OK and Back being pressed for the combination like any
+ * other button - for as long as it runs, whatever list is up. Nothing
+ * is pushed onto the menu's stack for it: a list pushed from inside a
+ * row's action came up as a file browser, and stayed. */
+static unsigned menu_entry_capture_number;
+
+bool menu_input_entry_capture_begin(unsigned number)
+{
+   if (!input_entry_capture_start(number))
+      return false;
+   menu_entry_capture_number = number;
+   return true;
+}
+
+/* One pass while it is up; true when it is over. */
+static bool menu_input_entry_capture_iterate(char *s, size_t len)
+{
+   unsigned left;
+   if (!input_entry_capture_running())
+      return true;
+   left = input_entry_capture_seconds_left();
+   if (left)
+      snprintf(s, len, "Combination %u: hold its buttons together, then"
+            " let go. (%u)", menu_entry_capture_number, left);
+   else
+      snprintf(s, len, "Combination %u: let go of all of them to set"
+            " it.", menu_entry_capture_number);
+   return false;
+}
+
+/* One pass while the screen is up. Returns true when it is over: a
+ * button was pressed and let go again, or the time ran out. The first
+ * press counts only once everything has been seen released - the
+ * button that opened this screen is still down when it comes up - and
+ * the screen stays until the button found is let go, so that it does
+ * not act on the list it lands on. */
+static bool menu_input_remap_find_iterate(char *s, size_t len,
+      retro_time_t current_time)
+{
+   uint32_t held = input_driver_user_controls_bound(menu_remap_find.port);
+
+   if (menu_remap_find.found >= 0)
+      return held == 0;
+
+   if (!menu_remap_find.released)
+   {
+      if (!held)
+         menu_remap_find.released = true;
+   }
+   else if (held)
+   {
+      unsigned id;
+      /* a button before a stick, when both answer */
+      for (id = 0; id < RARCH_ANALOG_BIND_LIST_END; id++)
+         if (held & (1U << id))
+            break;
+      menu_remap_find.found = (int)id;
+      return false;
+   }
+
+   if (current_time >= menu_remap_find.deadline)
+      return true;
+
+   snprintf(s, len, msg_hash_to_str(MSG_INPUT_REMAP_FIND_PRESS),
+         menu_remap_find.port + 1,
+         (unsigned)((menu_remap_find.deadline - current_time) / 1000000) + 1);
+   return false;
+}
+
 static enum action_iterate_type action_iterate_type(const char *label, struct menu_state *menu_st)
 {
-   if (menu_st->dialog_st.confirm_msg && menu_st->dialog_st.confirm_cmd)
+   /* a combination being set by holding its buttons: over any list */
+   if (input_entry_capture_running())
+      return ITERATE_TYPE_ENTRY_CAPTURE;
+   if (     (menu_st->dialog_st.confirm_msg && menu_st->dialog_st.confirm_cmd)
+         || menu_st->dialog_st.button_count)
       return ITERATE_TYPE_CONFIRM;
    if (!strcmp(label, "info_screen"))
       return ITERATE_TYPE_INFO;
@@ -3503,11 +3538,26 @@ static enum action_iterate_type action_iterate_type(const char *label, struct me
           || !strcmp(label, "custom_bind_all")
           || !strcmp(label, "custom_bind_defaults"))
          return ITERATE_TYPE_BIND;
+   if (!strcmp(label, MENU_REMAP_FIND_SCREEN))
+      return ITERATE_TYPE_REMAP_FIND;
    return ITERATE_TYPE_DEFAULT;
 }
 
 /* Returns true if search filter is enabled
  * for the specified menu list */
+bool menu_driver_disk_index_selectable(void)
+{
+   const char *_msg;
+   if (   config_get_ptr()->bools.menu_auto_insert_disk
+       || disk_control_get_eject_state(
+            &runloop_state_get_ptr()->system.disk_control))
+      return true;
+   _msg = msg_hash_to_str(MSG_DISK_EJECT_BEFORE_SELECTING);
+   runloop_msg_queue_push(_msg, strlen(_msg), 1, 120, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   return false;
+}
+
 bool menu_driver_search_filter_enabled(const char *label, unsigned type)
 {
    bool filter_enabled = false;
@@ -3550,91 +3600,58 @@ bool menu_driver_search_filter_enabled(const char *label, unsigned type)
 }
 
 static void menu_input_key_bind_poll_bind_state(
-      input_driver_state_t *input_st,
-      const retro_keybind_set *binds,
-      float input_axis_threshold,
       unsigned joy_idx,
       struct menu_bind_state *state,
-      bool timed_out,
-      bool keyboard_mapping_blocked)
+      bool timed_out)
 {
    unsigned b;
-   rarch_joypad_info_t joypad_info;
-   input_driver_t *current_input           = input_st->current_driver;
+   bool state_inited                       = input_driver_has_device_state();
    unsigned port                           = state->port;
-   const input_device_driver_t *joypad     = input_st->primary_joypad;
-#ifdef HAVE_MFI
-   const input_device_driver_t *sec_joypad = input_st->secondary_joypad;
-#else
-   const input_device_driver_t *sec_joypad = NULL;
-#endif
+   struct menu_bind_state_port *ports;
 
-   memset(state->state, 0, sizeof(state->state));
+   /* last frame's stays as it is, to be compared with */
+   state->now                              = !state->now;
+   ports                                   = state->state[state->now];
+   for (b = 0; b < MAX_USERS; b++)
+      if (b == port || ((state->listen >> b) & 1))
+         memset(&ports[b], 0, sizeof(ports[b]));
 
-   joypad_info.axis_threshold           = input_axis_threshold;
-   joypad_info.joy_idx                  = joy_idx;
-   joypad_info.auto_binds               = input_autoconf_binds[joy_idx];
-
-   if (current_input->input_state)
+   if (state_inited)
    {
       /* Poll mouse (on the relevant port)
        *
        * Check if key was being pressed by
-       * user with mouse number 'port'
+       * the mouse of the user being bound
        *
        * NOTE: We start iterating on 2 (RETRO_DEVICE_ID_MOUSE_LEFT),
        * because we want to skip the axes
        */
       for (b = 2; b < MENU_MAX_MBUTTONS; b++)
       {
-         state->state[port].mouse_buttons[b] =
-            current_input->input_state(
-                  input_st->current_data,
-                  joypad,
-                  sec_joypad,
-                  &joypad_info,
-                  binds,
-                  keyboard_mapping_blocked,
-                  port,
-                  RETRO_DEVICE_MOUSE, 0, b);
+         if (input_driver_bind_capture_state(
+                  joy_idx,
+                  state->user,
+                  RETRO_DEVICE_MOUSE, 0, b))
+            BIT32_SET(ports[port].mouse_buttons, b);
       }
 
-      for (b = RETROK_BACKSPACE; b < RETROK_LAST; b++)
-      {
-         state->state[port].keys[b] =
-            current_input->input_state(
-                  input_st->current_data,
-                  joypad,
-                  sec_joypad,
-                  &joypad_info,
-                  binds,
-                  keyboard_mapping_blocked,
-                  0,
-                  RETRO_DEVICE_KEYBOARD, 0, b);
-      }
+      input_driver_bind_capture_keys(joy_idx, ports[port].keys);
    }
-
-   joypad_info.joy_idx        = 0;
-   joypad_info.auto_binds     = NULL;
-   joypad_info.axis_threshold = 0.0f;
 
    state->skip                = timed_out;
 
-   if (joypad)
-   {
-      if (joypad->poll)
-         joypad->poll();
-      menu_input_key_bind_poll_bind_state_internal(
-            joypad, state, port, timed_out);
-   }
-
-   if (sec_joypad)
-   {
-      if (sec_joypad->poll)
-         sec_joypad->poll();
-      menu_input_key_bind_poll_bind_state_internal(
-            sec_joypad, state, port, timed_out);
-   }
+   /* the controller itself: polled, then read as it has it */
+   input_driver_capture_pad(port, true,
+         &ports[port].buttons, MENU_MAX_BUTTONS,
+         ports[port].axes,    MENU_MAX_AXES,
+         ports[port].hats,    MENU_MAX_HATS);
+   /* and for a hotkey, the controllers sharing its core port */
+   for (b = 0; b < MAX_USERS; b++)
+      if (b != port && ((state->listen >> b) & 1))
+         input_driver_capture_pad(b, false,
+               &ports[b].buttons, MENU_MAX_BUTTONS,
+               ports[b].axes,    MENU_MAX_AXES,
+               ports[b].hats,    MENU_MAX_HATS);
 }
 
 MENU_NOINLINE static int menu_dialog_iterate(
@@ -3795,6 +3812,112 @@ static void bundle_decompressed(retro_task_t *task,
    command_event(CMD_EVENT_MENU_SAVE_CURRENT_CONFIG, NULL);
 }
 
+#if defined(HAVE_ONLINE_UPDATER) && defined(HAVE_NETWORKING) && defined(HAVE_COMPRESSION) && defined(HAVE_CONFIGFILE)
+enum menu_first_run_dl
+{
+   MENU_FIRST_RUN_DL_ASSETS     = (1 << 0),
+   MENU_FIRST_RUN_DL_AUTOCONFIG = (1 << 1),
+   MENU_FIRST_RUN_DL_CORE_INFO  = (1 << 2),
+   MENU_FIRST_RUN_DL_DATABASES  = (1 << 3),
+   MENU_FIRST_RUN_DL_OVERLAYS   = (1 << 4)
+};
+
+/* A directory that is configured but missing or empty */
+static bool menu_first_run_dir_missing(const char *dir)
+{
+   return *dir && (!path_is_directory(dir) || path_is_empty_directory(dir));
+}
+
+#ifdef HAVE_UPDATE_ASSETS
+/* A UWP install holds an assets directory with only an empty
+ * wallpapers folder in it, so a look at the top level alone calls
+ * it complete.  Where Ozone is built in, its own folder is the one
+ * to ask: when that has files the parent has them too, so the
+ * parent needs no look of its own. */
+static bool menu_first_run_assets_missing(const char *dir)
+{
+#ifdef HAVE_OZONE
+   char ozone[PATH_MAX_LENGTH];
+
+   if (!*dir)
+      return false;
+
+   fill_pathname_join_special(ozone, dir, "ozone", sizeof(ozone));
+   return menu_first_run_dir_missing(ozone);
+#else
+   return menu_first_run_dir_missing(dir);
+#endif
+}
+#endif
+
+/* On a first run the directory usually does not exist yet, so ask the
+ * nearest existing parent.  An unknown answer (-1) does not hold the
+ * download back; only a known shortfall does. */
+static bool menu_first_run_has_space(const char *dir, int64_t need)
+{
+   char tmp[PATH_MAX_LENGTH];
+   strlcpy(tmp, dir, sizeof(tmp));
+   while (*tmp && !path_is_directory(tmp))
+      path_parent_dir(tmp, strlen(tmp));
+   if (*tmp)
+   {
+      int64_t avail = path_get_free_space(tmp);
+      if (avail >= 0 && avail < need)
+         return false;
+   }
+   return true;
+}
+
+/* Which bundles are missing; scanned once, at menu init */
+static uint8_t menu_first_run_scan(settings_t *settings)
+{
+   uint8_t mask = 0;
+#ifdef HAVE_UPDATE_ASSETS
+   if (     menu_first_run_assets_missing(settings->paths.directory_assets)
+         && menu_first_run_has_space(settings->paths.directory_assets,
+            ASSETS_ZIP_PLUS_DECOMPRESSION_SIZE))
+      mask |= MENU_FIRST_RUN_DL_ASSETS;
+#endif
+   if (menu_first_run_dir_missing(settings->paths.directory_autoconfig))
+      mask |= MENU_FIRST_RUN_DL_AUTOCONFIG;
+#ifdef HAVE_UPDATE_CORE_INFO
+   if (menu_first_run_dir_missing(settings->paths.path_libretro_info))
+      mask |= MENU_FIRST_RUN_DL_CORE_INFO;
+#endif
+#ifdef HAVE_LIBRETRODB
+   if (     menu_first_run_dir_missing(settings->paths.path_content_database)
+         && menu_first_run_has_space(settings->paths.path_content_database,
+            DATABASE_RDB_ZIP_PLUS_DECOMPRESSION_SIZE))
+      mask |= MENU_FIRST_RUN_DL_DATABASES;
+#endif
+#if defined(RARCH_MOBILE) && defined(HAVE_OVERLAY)
+   if (menu_first_run_dir_missing(settings->paths.directory_overlay))
+      mask |= MENU_FIRST_RUN_DL_OVERLAYS;
+#endif
+   return mask;
+}
+
+/* Confirmed: push the downloads found at init, through the same path
+ * as the Online Updater entries (streamed straight to disk) */
+void menu_first_run_download_start(void)
+{
+   uint8_t mask = menu_driver_state.dialog_st.first_run_downloads;
+
+   menu_driver_state.dialog_st.first_run_downloads = 0;
+
+   if (mask & MENU_FIRST_RUN_DL_ASSETS)
+      action_ok_download_bundle(MENU_ENUM_LABEL_CB_UPDATE_ASSETS);
+   if (mask & MENU_FIRST_RUN_DL_AUTOCONFIG)
+      action_ok_download_bundle(MENU_ENUM_LABEL_CB_UPDATE_AUTOCONFIG_PROFILES);
+   if (mask & MENU_FIRST_RUN_DL_CORE_INFO)
+      action_ok_download_bundle(MENU_ENUM_LABEL_CB_UPDATE_CORE_INFO_FILES);
+   if (mask & MENU_FIRST_RUN_DL_DATABASES)
+      action_ok_download_bundle(MENU_ENUM_LABEL_CB_UPDATE_DATABASES);
+   if (mask & MENU_FIRST_RUN_DL_OVERLAYS)
+      action_ok_download_bundle(MENU_ENUM_LABEL_CB_UPDATE_OVERLAYS);
+}
+#endif
+
 static bool rarch_menu_init(
       struct menu_state *menu_st,
       menu_dialog_t        *p_dialog,
@@ -3805,7 +3928,11 @@ static bool rarch_menu_init(
       )
 {
 #ifdef HAVE_CONFIGFILE
-   bool menu_show_start_screen = settings->bools.menu_show_start_screen;
+   /* A media launch covers the menu, which would hide the first start's
+    * dialogs and the prompt it waits on: they keep for a start that
+    * shows the menu */
+   bool menu_show_start_screen = settings->bools.menu_show_start_screen
+      && !menu_driver_media_startup_token();
    bool config_save_on_exit    = settings->bools.config_save_on_exit;
 #endif
 
@@ -3866,6 +3993,17 @@ static bool rarch_menu_init(
       configuration_set_int(settings,
             settings->uints.bundle_assets_extract_last_version, 1);
    }
+#if defined(HAVE_ONLINE_UPDATER) && defined(HAVE_NETWORKING) && defined(HAVE_CONFIGFILE)
+   /* First run with nothing bundled: offer what is missing */
+   else if (menu_show_start_screen)
+   {
+      p_dialog->first_run_downloads = menu_first_run_scan(settings);
+      if (p_dialog->first_run_downloads)
+         menu_dialog_confirm_set(menu_st,
+               MSG_FIRST_RUN_DOWNLOAD_PROMPT,
+               CMD_EVENT_MENU_FIRST_RUN_DOWNLOAD);
+   }
+#endif
 #endif
 
    return true;
@@ -3880,6 +4018,24 @@ MENU_NOINLINE static void menu_input_set_pointer_visibility(
    static bool cursor_hidden         = false;
    static retro_time_t end_time      = 0;
    struct menu_state       *menu_st  = &menu_driver_state;
+
+#ifdef HAVE_OPENXR
+   /* The laser's dot is its cursor. */
+   if (menu_input_headset_drives)
+   {
+      if (!cursor_hidden)
+      {
+         if (menu_st->driver_ctx->environ_cb)
+            menu_st->driver_ctx->environ_cb(MENU_ENVIRON_DISABLE_MOUSE_CURSOR,
+                  NULL, menu_st->userdata);
+         cursor_shown  = false;
+         cursor_hidden = true;
+      }
+      /* So a mouse taking over shows it at once. */
+      end_time = 0;
+      return;
+   }
+#endif
 
    /* Ensure that mouse cursor is hidden when not in use */
    if (     (menu_input->pointer.type == MENU_POINTER_MOUSE)
@@ -4004,10 +4160,11 @@ static enum menu_driver_id_type menu_driver_set_id(
    return MENU_DRIVER_ID_UNKNOWN;
 }
 
-static bool menu_entries_search_push(const char *search_term)
+static bool menu_entries_search_push(const char *search_term,
+      size_t selection)
 {
    size_t i;
-   char search_term_clipped[MENU_SEARCH_FILTER_MAX_LENGTH];
+   char *slot;
    menu_search_terms_t *search = menu_entries_search_get_terms_alloc();
 
    /* Sanity check + verify whether we have reached
@@ -4017,29 +4174,29 @@ static bool menu_entries_search_push(const char *search_term)
        || (search->size >= MENU_SEARCH_FILTER_MAX_TERMS))
       return false;
 
-   /* Check whether search term already exists
-    * > Note that we clip the input search term
-    *   to MENU_SEARCH_FILTER_MAX_LENGTH characters
-    *   *before* comparing existing entries */
-   strlcpy(search_term_clipped, search_term,
-         sizeof(search_term_clipped));
+   /* The term is clipped straight into the next free slot, and only
+    * counted if no existing term matches it as clipped */
+   slot = search->terms[search->size];
+   strlcpy(slot, search_term, sizeof(search->terms[search->size]));
 
    for (i = 0; i < search->size; i++)
    {
-      if (string_is_equal(search_term_clipped,
-            search->terms[i]))
+      if (string_is_equal(slot, search->terms[i]))
+      {
+         slot[0] = '\0';
          return false;
+      }
    }
 
-   /* Add search term */
-   strlcpy(search->terms[search->size], search_term_clipped,
-         sizeof(search->terms[search->size]));
+   search->selection[search->size] = selection;
    search->size++;
 
    return true;
 }
 
-bool menu_entries_search_pop(void)
+/* Removes the last search term; @selection receives the
+ * selection the list had when that term was entered */
+bool menu_entries_search_pop(size_t *selection)
 {
    menu_search_terms_t *search = menu_entries_search_get_terms_internal();
 
@@ -4051,6 +4208,7 @@ bool menu_entries_search_pop(void)
    /* Remove last item from the list */
    search->size--;
    search->terms[search->size][0] = '\0';
+   *selection                     = search->selection[search->size];
 
    return true;
 }
@@ -4102,7 +4260,8 @@ void menu_entries_search_append_terms_string(char *s, size_t len)
             break;
          }
 
-         _len += strlcpy(s + _len, search->terms[i], len - _len);
+         memcpy(s + _len, search->terms[i], tlen + 1);
+         _len += tlen;
       }
    }
 }
@@ -4169,7 +4328,7 @@ void menu_entries_get_last_stack(const char **path, const char **label,
          *entry_idx = list->list[list->size - 1].entry_idx;
    }
 
-   if (enum_idx)
+   if (enum_idx && list && list->size)
    {
       menu_file_list_cbs_t *cbs  = (menu_file_list_cbs_t*)
          list->list[list->size - 1].actiondata;
@@ -4244,7 +4403,7 @@ static void menu_input_search_cb(void *userdata, const char *str)
        && menu_driver_search_filter_enabled(label, type))
    {
       /* Add search term */
-      if (menu_entries_search_push(str))
+      if (menu_entries_search_push(str, menu_st->selection_ptr))
       {
          /* Reset navigation pointer */
          menu_st->selection_ptr     = 0;
@@ -4283,6 +4442,115 @@ int menu_entry_action(menu_entry_t *entry, size_t i, enum menu_action action)
    return -1;
 }
 
+static struct item_file *menu_entry_drag_drop_item(size_t i,
+      const struct string_list *payload)
+{
+   menu_list_t *menu_list     = menu_driver_state.entries.list;
+   file_list_t *selection_buf = menu_list
+         ? MENU_LIST_GET_SELECTION(menu_list, (unsigned)0) : NULL;
+
+   if (     !selection_buf
+         || i >= selection_buf->size
+         || !payload
+         || !payload->size
+         || !selection_buf->list[i].actiondata)
+      return NULL;
+   return &selection_buf->list[i];
+}
+
+int menu_entry_drag(size_t i, const struct string_list *payload)
+{
+   struct item_file *item    = menu_entry_drag_drop_item(i, payload);
+   menu_file_list_cbs_t *cbs = item
+         ? (menu_file_list_cbs_t*)item->actiondata : NULL;
+
+   if (!cbs || !cbs->action_drag)
+      return -1;
+   return cbs->action_drag(item->path, item->label, item->type,
+         i, item->entry_idx, payload);
+}
+
+int menu_entry_drop(size_t i, const struct string_list *payload)
+{
+   struct item_file *item    = menu_entry_drag_drop_item(i, payload);
+   menu_file_list_cbs_t *cbs = item
+         ? (menu_file_list_cbs_t*)item->actiondata : NULL;
+
+   if (!cbs || !cbs->action_drop)
+      return -1;
+   return cbs->action_drop(item->path, item->label, item->type,
+         i, item->entry_idx, payload);
+}
+
+#ifdef RETRO_ATOMIC_HAS_PTR
+/* Platform drop callbacks may run on the video thread; the menu takes
+ * the payload on the main thread in menu_driver_iterate(). */
+static retro_atomic_ptr_t menu_drop_pending;
+static retro_atomic_int_t menu_drop_accept;
+#endif
+
+bool menu_driver_drop(struct string_list *payload)
+{
+#ifdef RETRO_ATOMIC_HAS_PTR
+   if (     payload
+         && payload->size
+         && retro_atomic_load_acquire_int(&menu_drop_accept))
+   {
+      string_list_free((struct string_list*)
+            retro_atomic_exchange_ptr(&menu_drop_pending, payload));
+      return true;
+   }
+#endif
+   string_list_free(payload);
+   return false;
+}
+
+bool menu_driver_drop_uri_list(char *list)
+{
+   union string_list_elem_attr attr;
+   struct string_list *files = string_list_new();
+   char *line                = list;
+
+   if (!files)
+      return false;
+   attr.i = 0;
+
+   while (line && *line)
+   {
+      char *next = strchr(line, '\n');
+      if (next)
+         *next++ = '\0';
+      line[strcspn(line, "\r")] = '\0';
+
+      if (     *line != '#'
+            && string_starts_with_size(line, "file://",
+                  STRLEN_CONST("file://")))
+      {
+         /* Skip the authority, normally empty or "localhost". */
+         char *path = strchr(line + STRLEN_CONST("file://"), '/');
+         if (     path
+               && string_percent_decode(path, strlen(path) + 1, path) > 0
+               && !string_list_append(files, path, attr))
+         {
+            string_list_free(files);
+            return false;
+         }
+      }
+      line = next;
+   }
+   return menu_driver_drop(files);
+}
+
+static void menu_driver_drop_accept(bool accept)
+{
+#ifdef RETRO_ATOMIC_HAS_PTR
+   retro_atomic_store_release_int(&menu_drop_accept, accept ? 1 : 0);
+   if (!accept)
+      string_list_free((struct string_list*)
+            retro_atomic_exchange_ptr(&menu_drop_pending, NULL));
+#endif
+}
+
 bool menu_entries_append(
       file_list_t *list,
       const char *path,
@@ -4303,11 +4571,17 @@ bool menu_entries_append(
    if (!list || !label)
       return false;
 
+   if (!(cbs = menu_cbs_alloc()))
+      return false;
+
    /* Bail out on a failed append rather than carrying on with
     * idx = list->size - 1, which underflows to SIZE_MAX when the
     * list is still empty. */
    if (!file_list_append(list, path, label, type, directory_ptr, entry_idx))
+   {
+      mempool_free(&menu_cbs_pool, cbs);
       return false;
+   }
 
    if (mlist && mlist->size)
       menu_path          = mlist->list[mlist->size - 1].path;
@@ -4354,9 +4628,6 @@ bool menu_entries_append(
     * handed directly. */
    list->actiondata_free           = menu_entries_cbs_free;
 
-   if (!(cbs = menu_cbs_alloc()))
-      return false;
-
    cbs->enum_idx                   = enum_idx;
    cbs->checked                    = false;
    cbs->setting                    = setting;
@@ -4368,6 +4639,8 @@ bool menu_entries_append(
    cbs->action_cancel              = NULL;
    cbs->action_scan                = NULL;
    cbs->action_start               = NULL;
+   cbs->action_drag                = NULL;
+   cbs->action_drop                = NULL;
    cbs->action_info                = NULL;
    cbs->action_left                = NULL;
    cbs->action_right               = NULL;
@@ -4413,7 +4686,13 @@ void menu_entries_prepend(file_list_t *list,
    if (!list || !label)
       return;
 
-   file_list_insert(list, path, label, type, directory_ptr, entry_idx, 0);
+   if (!(cbs = menu_cbs_alloc()))
+      return;
+   if (!file_list_insert(list, path, label, type, directory_ptr, entry_idx, 0))
+   {
+      mempool_free(&menu_cbs_pool, cbs);
+      return;
+   }
    if (mlist && mlist->size)
       menu_path          = mlist->list[mlist->size - 1].path;
 
@@ -4440,11 +4719,6 @@ void menu_entries_prepend(file_list_t *list,
 
    /* See the matching comment in menu_entries_append(). */
    list->actiondata_free           = menu_entries_cbs_free;
-   cbs                             = menu_cbs_alloc();
-
-   if (!cbs)
-      return;
-
    cbs->enum_idx                   = enum_idx;
    cbs->checked                    = false;
    cbs->setting                    = menu_setting_find_enum(cbs->enum_idx);
@@ -4456,6 +4730,8 @@ void menu_entries_prepend(file_list_t *list,
    cbs->action_cancel              = NULL;
    cbs->action_scan                = NULL;
    cbs->action_start               = NULL;
+   cbs->action_drag                = NULL;
+   cbs->action_drop                = NULL;
    cbs->action_info                = NULL;
    cbs->action_left                = NULL;
    cbs->action_right               = NULL;
@@ -4532,6 +4808,41 @@ bool menu_entries_clear(file_list_t *list)
 /* Function that gets called when we want to load in a
  * new menu wallpaper.
  */
+unsigned menu_display_wallpaper_cap(void)
+{
+   const menu_ctx_driver_t *drv = menu_driver_state.driver_ctx;
+   /* RGUI crops its wallpaper to its framebuffer from the image as it
+    * is: it takes the image whole */
+   if (drv && drv->ident && string_is_equal(drv->ident, "rgui"))
+      return 0;
+   return gfx_thumbnail_downscale_cap();
+}
+
+bool menu_display_submit_wallpaper_file(struct gfx_surface *s,
+      const char *path, bool supports_rgba)
+{
+   image_texture_request_t req;
+   struct texture_image *img;
+   unsigned cap = menu_display_wallpaper_cap();
+   if (!cap)
+      return gfx_surface_submit_file(s, path, supports_rgba);
+   if (!s || !path || !*path)
+      return false;
+   if (!(img = (struct texture_image*)calloc(1, sizeof(*img))))
+      return false;
+   gfx_surface_image_request(&req, supports_rgba, GFX_SURFACE_REQ_COMPRESSED);
+   if (!image_texture_load_request_sink(img, path, &req, cap,
+            &image_texture_downscale_sink))
+   {
+      free(img);
+      return false;
+   }
+   /* The formats no decoder streams, reduced the ordinary way; one
+    * already at its size is left as it is */
+   image_texture_scale(img, 0, cap);
+   return gfx_surface_submit_image(s, img);
+}
+
 void menu_display_handle_wallpaper_upload(
       retro_task_t *task,
       void *task_data,
@@ -4549,10 +4860,42 @@ void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info)
    if (menu_is_alive && menu_st->driver_ctx->frame)
    {
       gfx_display_t *p_disp = disp_get_ptr();
+      p_disp->frame_time = video_info->frame_time;
+#ifdef CPU_FEATURES_PERF_COUNTER_CHEAP
+      if (video_info->frame_mark)
+      {
+         retro_perf_tick_t mark = CPU_FEATURES_MARK();
+         if (mark > video_info->frame_mark)
+            p_disp->frame_time += CPU_FEATURES_MARK_TO_USEC(mark - video_info->frame_mark);
+      }
+#endif
+      p_disp->media_shader_active = video_info->media_shader_active;
       menu_st->driver_ctx->frame(menu_st->userdata, video_info);
       /* Nothing the menu gathered may still be waiting when the frame
        * it belongs to is over */
       gfx_display_flush_batch(p_disp);
+      if (menu_driver_media_startup_token())
+      {
+         static float black[16] = {
+            0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f,
+            0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f
+         };
+         video_driver_state_t *video_st = video_state_get_ptr();
+         /* Menu drivers restore the content viewport before returning.
+          * Cover the entire window, including pillar/letterbox areas. */
+         if (video_st->current_video && video_st->current_video->set_viewport)
+            video_st->current_video->set_viewport(video_st->data,
+                  video_info->dims, true, false);
+         gfx_display_draw_quad(p_disp, video_info->userdata,
+               video_info->dims, 0, 0, video_info->dims,
+               video_info->dims, black, NULL);
+         gfx_display_flush_batch(p_disp);
+         if (video_st->current_video && video_st->current_video->set_viewport)
+            video_st->current_video->set_viewport(video_st->data,
+                  video_info->dims, false, true);
+         gfx_display_stats_latch(p_disp);
+         return;
+      }
       /* The statistics overlay, on top of the menu when it is not
        * hidden here; drivers only draw it themselves without a menu. */
       if (     video_info->statistics_show
@@ -4569,13 +4912,16 @@ void menu_driver_frame(bool menu_is_alive, video_frame_info_t *video_info)
 void menu_driver_destroy(
       struct menu_state *menu_st)
 {
+   menu_pointer_outside_press = false;
+   if (!task_content_load_pending() || (menu_driver_media_startup_token() & 1))
+      menu_driver_media_open(NULL);
    menu_st->flags &= ~(MENU_ST_FLAG_PENDING_QUICK_MENU
                      | MENU_ST_FLAG_PREVENT_POPULATE
                      | MENU_ST_FLAG_DATA_OWN
                      | MENU_ST_FLAG_ALIVE);
    menu_st->driver_ctx                  = NULL;
    menu_st->userdata                    = NULL;
-   menu_st->input_driver_flushing_input = 0;
+   input_driver_hold_clear();
 }
 
 void menu_input_get_pointer_state(menu_input_pointer_t *copy_target)
@@ -4588,6 +4934,13 @@ void menu_input_get_pointer_state(menu_input_pointer_t *copy_target)
     * This is a fast operation */
    if (copy_target)
       memcpy(copy_target, &menu_input->pointer, sizeof(menu_input_pointer_t));
+}
+
+/* Whether the menu is up, for code that has no other business with
+ * the menu's state. */
+bool menu_driver_alive(void)
+{
+   return (menu_driver_state.flags & MENU_ST_FLAG_ALIVE) != 0;
 }
 
 const char *menu_input_dialog_get_buffer(void)
@@ -4628,14 +4981,11 @@ void menu_input_dialog_end(void)
    menu_st->input_dialog_kb_idx               = 0;
    menu_st->input_dialog_kb_text_type         = MENU_INPUT_DIALOG_KB_TYPE_TEXT;
    menu_st->flags                            &= ~MENU_ST_FLAG_INP_DLG_KB_DISPLAY;
-   menu_st->input_dialog_kb_label[0]          = '\0';
    menu_st->input_dialog_kb_label_setting[0]  = '\0';
 
    /* Avoid triggering states on pressing return. */
-   /* Inhibits input for 2 frames
-    * > Required, since input is ignored for 1 frame
-    *   after certain events - e.g. closing the OSK */
-   menu_st->input_driver_flushing_input       = 2;
+   /* Held back until everything held now is let go. */
+   input_driver_hold_held_input_late();
 
 #ifdef HAVE_COCOATOUCH
    /* Dismiss iOS/tvOS native keyboard if it's currently open */
@@ -4692,6 +5042,11 @@ static const char * msvc_vercode_to_str(const unsigned vercode)
  * (shown at the top of the UI). */
 void menu_entries_get_core_title(char *s, size_t len)
 {
+   /* A content load in flight swaps the core under the menu over
+    * several frames - the next core's library opened, the old one
+    * closed, the next one brought up: the title stays what it was
+    * until the load is through, and changes once. */
+   static char held[NAME_MAX_LENGTH + 64];
    struct retro_system_info *sysinfo = &runloop_state_get_ptr()->system.info;
    const char *core_name             =
        (sysinfo && (sysinfo->library_name && *sysinfo->library_name))
@@ -4701,7 +5056,15 @@ void menu_entries_get_core_title(char *s, size_t len)
       (sysinfo && sysinfo->library_version)
       ? sysinfo->library_version
       : "";
-   size_t _len = strlcpy(s, PACKAGE_VERSION, len);
+   size_t _len;
+
+   if (runloop_is_content_switching() && *held)
+   {
+      strlcpy(s, held, len);
+      return;
+   }
+
+   _len  = strlcpy(s, PACKAGE_VERSION, len);
 #if defined(_MSC_VER)
    _len += strlcpy(s + _len, msvc_vercode_to_str(_MSC_VER), len - _len);
 #endif
@@ -4713,6 +5076,7 @@ void menu_entries_get_core_title(char *s, size_t len)
       _len += strlcpy(s + _len, core_version, len - _len);
       strlcpy_lit(s + _len, ")", len - _len);
    }
+   strlcpy(held, s, sizeof(held));
 }
 
 static bool menu_driver_init_internal(
@@ -4738,8 +5102,12 @@ static bool menu_driver_init_internal(
          menu_st->driver_data               = (menu_handle_t*)
             menu_st->driver_ctx->init(&menu_st->userdata,
                   video_is_threaded);
-         menu_st->driver_data->userdata     = menu_st->userdata;
-         menu_st->driver_data->driver_ctx   = menu_st->driver_ctx;
+         /* init returns NULL on failure; the check below handles it. */
+         if (menu_st->driver_data)
+         {
+            menu_st->driver_data->userdata   = menu_st->userdata;
+            menu_st->driver_data->driver_ctx = menu_st->driver_ctx;
+         }
       }
    }
 
@@ -4790,7 +5158,12 @@ bool menu_driver_init(bool video_is_threaded)
    struct menu_state       *menu_st  = &menu_driver_state;
 
    command_event(CMD_EVENT_CORE_INFO_INIT, NULL);
-   command_event(CMD_EVENT_LOAD_CORE_PERSIST, NULL);
+   /* With a core up, its system info came from its own handle at
+    * init; the probe would only reopen it and replay its
+    * retro_set_environment. */
+   if (!(runloop_state_get_ptr()->current_core.flags
+            & RETRO_CORE_FLAG_SYMBOLS_INITED))
+      command_event(CMD_EVENT_LOAD_CORE_PERSIST, NULL);
 
    if (     menu_st->driver_data
          || menu_driver_init_internal(
@@ -4801,6 +5174,11 @@ bool menu_driver_init(bool video_is_threaded)
       {
          menu_st->driver_ctx->context_reset(menu_st->userdata,
                video_is_threaded);
+#if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_HLSL) || defined(HAVE_SLANG)
+         /* Built-in media can use shaders without loading a content core. */
+         if (!video_state_get_ptr()->menu_driver_shader)
+            menu_shader_manager_init();
+#endif
          return true;
       }
    }
@@ -4810,6 +5188,26 @@ bool menu_driver_init(bool video_is_threaded)
    p_disp->menu_driver_id = MENU_DRIVER_ID_UNKNOWN;
 
    return false;
+}
+
+void menu_driver_context_rebuild(void)
+{
+   struct menu_state *menu_st = &menu_driver_state;
+
+   if (!menu_st->driver_ctx || !menu_st->userdata)
+      return;
+
+   if (menu_driver_media_startup_token() & 1)
+      menu_driver_media_open(NULL);
+
+   /* context_reset loads every texture into its slot without looking
+    * at what the slot held, so on its own it leaks the set already
+    * loaded. Release that set first, as on a video driver swap. */
+   if (menu_st->driver_ctx->context_destroy)
+      menu_st->driver_ctx->context_destroy(menu_st->userdata);
+   if (menu_st->driver_ctx->context_reset)
+      menu_st->driver_ctx->context_reset(menu_st->userdata,
+            video_driver_is_threaded());
 }
 
 const char *menu_driver_ident(void)
@@ -4871,12 +5269,15 @@ static bool menu_input_key_bind_custom_bind_keyboard_cb(
    input_keyboard_mapping_bits(1, RETRO_KEYBIND_KEY(&binds->buffer));
 
    /* Write out the bind */
-   *(binds->output)                 = binds->buffer;
+   *input_config_bind_edit(binds->out_user, binds->out_id) = binds->buffer;
 
-   /* Next bind */
+   /* Next bind: asked for by its number, not found by stepping along
+    * the user's row. */
    binds->begin++;
-   binds->output++;
-   binds->buffer                    =* (binds->output);
+   binds->out_user                  = binds->user;
+   binds->out_id                    = binds->begin - MENU_SETTINGS_BIND_BEGIN;
+   binds->buffer                    = *input_config_bind(
+         binds->out_user, binds->out_id);
 
    binds->timer_hold.timeout_us     = input_bind_hold_us;
    binds->timer_hold.current        = current_usec;
@@ -4890,24 +5291,57 @@ static bool menu_input_key_bind_custom_bind_keyboard_cb(
 }
 #endif
 
+void menu_input_plays_as_change(unsigned row, unsigned player)
+{
+   settings_t *settings       = config_get_ptr();
+   struct menu_state *menu_st = &menu_driver_state;
+   bool slot                  = row < MAX_INPUT_DEVICES;
+
+   /* gone, or back, since the list was made: the list is made again */
+   if (slot
+         ? !input_config_get_device_name(row)
+         : input_config_plays_as_entry_taken(row - MAX_INPUT_DEVICES))
+   {
+      menu_st->flags &= ~MENU_ST_FLAG_PREVENT_POPULATE;
+      menu_st->flags |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+      return;
+   }
+   /* the same player: nothing is placed again */
+   if (player == (slot
+         ? input_config_plays_as_player(row)
+         : input_config_plays_as_entry_player(row - MAX_INPUT_DEVICES)))
+      return;
+
+   if (slot)
+   {
+      if (!input_config_plays_as_set(row, player))
+      {
+         const char *msg = msg_hash_to_str(MSG_INPUT_PLAYS_AS_FULL);
+         runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+         return;
+      }
+      input_autoconfigure_reallocate_ports(row);
+   }
+   else
+      input_config_plays_as_set_entry(row - MAX_INPUT_DEVICES, player);
+   settings->flags |= SETTINGS_FLG_MODIFIED;
+   /* the rows follow the controllers: the list is made again, with
+    * the cursor kept on this one */
+   if (menu_st->driver_data)
+      menu_st->driver_data->plays_as_row = row + 1;
+   menu_st->flags  &= ~MENU_ST_FLAG_PREVENT_POPULATE;
+   menu_st->flags  |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+}
+
 bool menu_input_key_bind_set_mode(
       enum menu_input_binds_ctl_state state, void *data)
 {
    uint64_t current_usec;
    unsigned index_offset;
    rarch_setting_t  *setting           = (rarch_setting_t*)data;
-   input_driver_state_t *input_st      = input_state_get_ptr();
    struct menu_state *menu_st          = &menu_driver_state;
    menu_handle_t       *menu           = menu_st->driver_data;
-   const input_device_driver_t
-      *joypad                          = input_st->primary_joypad;
-#ifdef HAVE_MFI
-   const input_device_driver_t
-      *sec_joypad                      = input_st->secondary_joypad;
-#else
-   const input_device_driver_t
-      *sec_joypad                      = NULL;
-#endif
    menu_input_t *menu_input            = &menu_st->input_state;
    settings_t     *settings            = config_get_ptr();
    struct menu_bind_state *binds       = &menu_st->input_binds;
@@ -4926,18 +5360,18 @@ bool menu_input_key_bind_set_mode(
    index_offset                        = setting->index_offset;
    binds->port                         = settings->uints.input_joypad_index[
       index_offset];
+   /* a hotkey is bound from user 1's pad or a controller that fires
+    * the hotkeys, which keeps the press as its own */
+   binds->listen                       = (binds->out_id >= RARCH_FIRST_META_KEY)
+      ? input_config_hotkey_listen_slots() : 0;
+   binds->from                         = binds->port;
+   binds->from_keys                    = false;
 
-   menu_input_key_bind_poll_bind_get_rested_axes(
-         joypad,
-         sec_joypad,
-         binds);
-   menu_input_key_bind_poll_bind_state(
-         input_st,
-         (*input_st->libretro_input_binds),
-         settings->floats.input_axis_threshold,
-         settings->uints.input_joypad_index[binds->port],
-         binds, false,
-         (input_st->flags & INP_FLAG_KB_MAPPING_BLOCKED) ? true : false);
+   /* neither what was held nor what was locked in the capture before */
+   memset(binds->state, 0, sizeof(binds->state));
+   memset(binds->axis_state, 0, sizeof(binds->axis_state));
+   menu_input_key_bind_poll_bind_get_rested_axes(binds);
+   menu_input_key_bind_poll_bind_state(binds->port, binds, false);
 
    current_usec                        = cpu_features_get_time_usec();
 
@@ -4950,15 +5384,14 @@ bool menu_input_key_bind_set_mode(
    binds->timer_timeout.timeout_end    = current_usec + input_bind_timeout_us;
 
 #ifdef USE_CUSTOM_BIND_KEYBOARD_CB
-   input_st->keyboard_press_cb         = menu_input_key_bind_custom_bind_keyboard_cb;
-   input_st->keyboard_press_data       = menu;
+   input_driver_set_keyboard_press_cb(menu_input_key_bind_custom_bind_keyboard_cb, menu);
 #endif
 
    /* While waiting for input, we have to block all hotkeys. */
-   input_st->flags                    |= INP_FLAG_KB_MAPPING_BLOCKED;
+   input_driver_set_keyboard_mapping_blocked(true);
 
    /* Wait until keys are released before starting bind timeout. */
-   input_st->flags                    |= INP_FLAG_WAIT_INPUT_RELEASE;
+   input_driver_set_wait_input_release(true);
 
    /* Upon triggering an input bind operation,
     * pointer input must be inhibited - otherwise
@@ -4975,21 +5408,33 @@ MENU_NOINLINE static bool menu_input_key_bind_iterate(
       menu_input_ctx_bind_t *bind,
       retro_time_t current_time)
 {
+   char heard[128];
    bool               timed_out   = false;
-   input_driver_state_t *input_st = input_state_get_ptr();
    struct menu_state *menu_st     = &menu_driver_state;
    struct menu_bind_state *_binds = &menu_st->input_binds;
    menu_input_t *menu_input       = &menu_st->input_state;
    uint64_t input_bind_hold_us    = settings->uints.input_bind_hold * 1000000;
    uint64_t input_bind_timeout_us = settings->uints.input_bind_timeout * 1000000;
+   unsigned bind_id               = _binds->begin - MENU_SETTINGS_BIND_BEGIN;
+
+   /* a hotkey says whose controllers it hears */
+   heard[0] = '\0';
+   if (bind_id >= RARCH_FIRST_META_KEY && bind_id < RARCH_BIND_LIST_END)
+   {
+      size_t _len = strlcpy(heard, "\n", sizeof(heard));
+      snprintf(heard + _len, sizeof(heard) - _len,
+            msg_hash_to_str(MSG_INPUT_BIND_LISTENING_PLAYER),
+            input_config_user_player(input_config_hotkey_user()) + 1);
+   }
 
    snprintf(bind->s, bind->len,
-         "%s..\n(%s %1.1f %s)\n \n%s\n \n",
+         "%s..\n(%s %1.1f %s)\n \n%s%s\n \n",
          msg_hash_to_str(MSG_INPUT_BIND_PRESS),
          msg_hash_to_str(MSG_INPUT_BIND_TIMEOUT),
          ((float)_binds->timer_timeout.timeout_us / 1000000),
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SECONDS),
-         input_config_bind_map_get_desc(_binds->begin - MENU_SETTINGS_BIND_BEGIN));
+         input_config_bind_map_get_desc(bind_id),
+         heard);
 
    /* Tick main timers */
    _binds->timer_hold   .current    = current_time;
@@ -5000,7 +5445,7 @@ MENU_NOINLINE static bool menu_input_key_bind_iterate(
 
    if (_binds->timer_timeout.timeout_us <= 0)
    {
-      input_st->flags                   &= ~INP_FLAG_KB_MAPPING_BLOCKED;
+      input_driver_set_keyboard_mapping_blocked(false);
       /* Give up on first timeout */
       return true;
    }
@@ -5009,17 +5454,14 @@ MENU_NOINLINE static bool menu_input_key_bind_iterate(
    if (_binds->begin > _binds->last)
    {
       /* Avoid new binds triggering things right away. */
-      /* Inhibits input for 2 frames
-       * > Required, since input is ignored for 1 frame
-       *   after certain events - e.g. closing the OSK */
-      menu_st->input_driver_flushing_input  = 2;
+      /* Held back until everything held now is let go. */
+      input_driver_hold_held_input();
 
       /* We won't be getting any key events, so just cancel early. */
       if (timed_out)
       {
-         input_st->keyboard_press_cb        = NULL;
-         input_st->keyboard_press_data      = NULL;
-         input_st->flags                   &= ~INP_FLAG_KB_MAPPING_BLOCKED;
+         input_driver_set_keyboard_press_cb(NULL, NULL);
+         input_driver_set_keyboard_mapping_blocked(false);
       }
 
       return true;
@@ -5027,162 +5469,185 @@ MENU_NOINLINE static bool menu_input_key_bind_iterate(
 
    {
       bool complete                         = false;
-      struct menu_bind_state new_binds      = *_binds;
+      bool skipped                          = _binds->skip;
       unsigned bind_index                   = _binds->begin - MENU_SETTINGS_BIND_BEGIN;
-      const struct retro_keybind *old_binds = &input_config_binds[new_binds.port][bind_index];
+      const struct retro_keybind *old_binds = input_config_bind(_binds->out_user, bind_index);
       unsigned old_key                      = RETRO_KEYBIND_KEY(old_binds);
 
-      input_st->flags                      &= ~INP_FLAG_KB_MAPPING_BLOCKED;
+      input_driver_set_keyboard_mapping_blocked(false);
 
-      menu_input_key_bind_poll_bind_state(
-            input_st,
-            (*input_st->libretro_input_binds),
-            settings->floats.input_axis_threshold,
-            settings->uints.input_joypad_index[new_binds.port],
-            &new_binds, timed_out,
-            (input_st->flags & INP_FLAG_KB_MAPPING_BLOCKED) ? true : false);
+      _binds->from      = _binds->port;
+      _binds->from_keys = false;
+      menu_input_key_bind_poll_bind_state(_binds->port,
+            _binds, timed_out);
 
       /* Wait until keys and buttons are released */
-      if (input_st->flags & INP_FLAG_WAIT_INPUT_RELEASE)
+      if (input_driver_waiting_input_release())
       {
          if (input_bind_hold_us)
          {
             if (!menu_input_key_bind_poll_find_hold(
-                  settings->uints.input_max_users,
-                  &new_binds, &(new_binds.buffer)))
-               input_st->flags &= ~INP_FLAG_WAIT_INPUT_RELEASE;
+                  _binds, &(_binds->buffer)))
+               input_driver_set_wait_input_release(false);
          }
          else
          {
             if (!menu_input_key_bind_poll_find_trigger(
-                  settings->uints.input_max_users,
-                  _binds, &new_binds, &(new_binds.buffer)))
-               input_st->flags &= ~INP_FLAG_WAIT_INPUT_RELEASE;
+                  _binds, &(_binds->buffer)))
+               input_driver_set_wait_input_release(false);
          }
 
-         if (!(input_st->flags & INP_FLAG_WAIT_INPUT_RELEASE))
+         if (!input_driver_waiting_input_release())
          {
             /* Reset timeout */
-            new_binds.timer_timeout.timeout_us  = input_bind_timeout_us;
-            new_binds.timer_timeout.current     = current_time;
-            new_binds.timer_timeout.timeout_end = current_time + input_bind_timeout_us;
+            _binds->timer_timeout.timeout_us  = input_bind_timeout_us;
+            _binds->timer_timeout.current     = current_time;
+            _binds->timer_timeout.timeout_end = current_time + input_bind_timeout_us;
          }
          else
             snprintf(bind->s, bind->len,
-                  "%s..\n(%s %1.1f %s)\n \n--- %s ---\n \n",
+                  "%s..\n(%s %1.1f %s)\n \n--- %s ---%s\n \n",
                   msg_hash_to_str(MSG_INPUT_BIND_PRESS),
                   msg_hash_to_str(MSG_INPUT_BIND_TIMEOUT),
                   ((float)_binds->timer_timeout.timeout_us / 1000000),
                   msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SECONDS),
-                  msg_hash_to_str(MSG_INPUT_BIND_RELEASE)
+                  msg_hash_to_str(MSG_INPUT_BIND_RELEASE),
+                  heard
                   );
       }
       else if (input_bind_hold_us)
       {
          /* Keep resetting bind during the hold period,
           * or we'll potentially bind joystick and mouse, etc. */
-         new_binds.buffer                       = *(new_binds.output);
+         _binds->buffer                       = *input_config_bind(
+               _binds->out_user, _binds->out_id);
 
          if (menu_input_key_bind_poll_find_hold(
-               settings->uints.input_max_users,
-               &new_binds, &new_binds.buffer))
+               _binds, &_binds->buffer))
          {
             char hold_label[NAME_MAX_LENGTH];
 
             hold_label[0]                       = '\0';
 
             /* Inhibit timeout */
-            new_binds.timer_timeout.timeout_us  = input_bind_timeout_us;
-            new_binds.timer_timeout.current     = current_time;
-            new_binds.timer_timeout.timeout_end = current_time + input_bind_timeout_us;
+            _binds->timer_timeout.timeout_us  = input_bind_timeout_us;
+            _binds->timer_timeout.current     = current_time;
+            _binds->timer_timeout.timeout_end = current_time + input_bind_timeout_us;
 
             /* Run hold timer */
-            new_binds.timer_hold.current        = current_time;
-            new_binds.timer_hold.timeout_us     = new_binds.timer_hold.timeout_end - current_time;
+            _binds->timer_hold.current        = current_time;
+            _binds->timer_hold.timeout_us     = _binds->timer_hold.timeout_end - current_time;
 
             /* Transient bind under capture: it lives on the stack and has
              * no entry in the label arrays, so it carries no labels. */
             input_config_get_bind_string(settings, hold_label,
-                  &new_binds.buffer, NULL, NULL, NULL, sizeof(hold_label));
+                  &_binds->buffer, NULL, NULL, NULL, true,
+                  sizeof(hold_label));
 
             snprintf(bind->s, bind->len,
-                  "%s..\n(%s %1.1f %s)\n \n%s\n   %s",
+                  "%s..\n(%s %1.1f %s)\n \n%s\n   %s%s",
                   msg_hash_to_str(MSG_INPUT_BIND_PRESS),
                   msg_hash_to_str(MSG_INPUT_BIND_HOLD),
-                  ((float)new_binds.timer_hold.timeout_us / 1000000),
+                  ((float)_binds->timer_hold.timeout_us / 1000000),
                   msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SECONDS),
-                  input_config_bind_map_get_desc(_binds->begin - MENU_SETTINGS_BIND_BEGIN),
-                  hold_label);
+                  input_config_bind_map_get_desc(bind_id),
+                  hold_label,
+                  heard);
 
             /* Hold complete? */
-            if (new_binds.timer_hold.timeout_us <= 0)
+            if (_binds->timer_hold.timeout_us <= 0)
                complete = true;
          }
          else
          {
             /* Reset hold countdown */
-            new_binds.timer_hold.timeout_us     = input_bind_hold_us;
-            new_binds.timer_hold.current        = current_time;
-            new_binds.timer_hold.timeout_end    = current_time + input_bind_hold_us;
+            _binds->timer_hold.timeout_us     = input_bind_hold_us;
+            _binds->timer_hold.current        = current_time;
+            _binds->timer_hold.timeout_end    = current_time + input_bind_hold_us;
          }
       }
-      else if ((new_binds.skip && !_binds->skip)
+      else if ((_binds->skip && !skipped)
             || menu_input_key_bind_poll_find_trigger(
-               settings->uints.input_max_users,
-               _binds, &new_binds, &(new_binds.buffer)))
+               _binds, &(_binds->buffer)))
          complete = true;
 
       if (complete)
       {
          /* Always stop binding when not binding all */
-         bool stop_binding                   = new_binds.order == 0 && new_binds.begin == new_binds.last;
+         bool stop_binding                   = _binds->order == 0 && _binds->begin == _binds->last;
 
          /* Update bind */
-         *(new_binds.output)                 = new_binds.buffer;
+         /* a sharing controller's press goes to its own bind, and that
+          * of user 1's pad or the hotkey user's does where it has its
+          * own for the hotkey; keys, mouse buttons and the rest go to
+          * the set */
+         if (     !_binds->skip
+               && !_binds->from_keys
+               && input_config_hotkey_bind_own(_binds->from,
+                     _binds->out_id))
+         {
+            /* refused with the controller still connected only when
+             * the list is full */
+            if (     !input_config_plays_as_set_hotkey(_binds->from,
+                        _binds->out_id, _binds->buffer.joykey,
+                        _binds->buffer.joyaxis)
+                  && input_config_get_device_name(_binds->from))
+            {
+               const char *msg = msg_hash_to_str(MSG_INPUT_PLAYS_AS_FULL);
+               runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+                     MESSAGE_QUEUE_ICON_DEFAULT,
+                     MESSAGE_QUEUE_CATEGORY_WARNING);
+            }
+            settings->flags |= SETTINGS_FLG_MODIFIED;
+         }
+         else
+            /* written where the bind is kept now, which is asked for
+             * here: the write is counted as a change when it is made,
+             * and no address is carried from the frame the capture
+             * began in */
+            *input_config_bind_edit(_binds->out_user, _binds->out_id)
+                                             = _binds->buffer;
 
          /* Update keyboard mapping bits */
-         if (RETRO_KEYBIND_KEY(&new_binds.buffer))
+         if (RETRO_KEYBIND_KEY(&_binds->buffer))
          {
             input_keyboard_mapping_bits(0, old_key);
-            input_keyboard_mapping_bits(1, RETRO_KEYBIND_KEY(&new_binds.buffer));
+            input_keyboard_mapping_bits(1, RETRO_KEYBIND_KEY(&_binds->buffer));
          }
 
          /* Avoid new binds triggering things right away. */
-         /* Inhibits input for 2 frames
-          * > Required, since input is ignored for 1 frame
-          *   after certain events - e.g. closing the OSK */
-         menu_st->input_driver_flushing_input = 2;
+         /* Held back until everything held now is let go. */
+         input_driver_hold_held_input();
 
-         /* Use human readable order instead */
-         new_binds.order++;
-         new_binds.begin = MENU_SETTINGS_BIND_BEGIN + input_config_bind_order[new_binds.order];
-
-         if (     new_binds.order > ARRAY_SIZE(input_config_bind_order) - 1
+         /* Use human readable order instead; past the last, done */
+         _binds->order++;
+         if (     _binds->order > ARRAY_SIZE(input_config_bind_order) - 1
                || stop_binding)
          {
-            input_st->keyboard_press_cb      = NULL;
-            input_st->keyboard_press_data    = NULL;
-            input_st->flags                 &= ~INP_FLAG_KB_MAPPING_BLOCKED;
+            input_driver_set_keyboard_press_cb(NULL, NULL);
+            input_driver_set_keyboard_mapping_blocked(false);
             return true;
          }
+         _binds->begin = MENU_SETTINGS_BIND_BEGIN
+               + input_config_bind_order[_binds->order];
 
-         input_st->flags                    &= ~INP_FLAG_KB_MAPPING_BLOCKED;
-         input_st->flags                    |= INP_FLAG_WAIT_INPUT_RELEASE;
+         input_driver_set_keyboard_mapping_blocked(false);
+         input_driver_set_wait_input_release(true);
 
          /* Next bind */
-         new_binds.output                    =
-                 &input_config_binds[new_binds.port][0]
-               + input_config_bind_order[new_binds.order];
-         new_binds.buffer = *(new_binds.output);
-         new_binds.timer_hold   .timeout_us  = input_bind_hold_us;
-         new_binds.timer_hold   .current     = current_time;
-         new_binds.timer_hold   .timeout_end = current_time + input_bind_hold_us;
-         new_binds.timer_timeout.timeout_us  = input_bind_timeout_us;
-         new_binds.timer_timeout.current     = current_time;
-         new_binds.timer_timeout.timeout_end = current_time + input_bind_timeout_us;
+         _binds->out_user                  = _binds->user;
+         _binds->out_id                    =
+            input_config_bind_order[_binds->order];
+         _binds->buffer = *input_config_bind(
+               _binds->out_user, _binds->out_id);
+         _binds->timer_hold   .timeout_us  = input_bind_hold_us;
+         _binds->timer_hold   .current     = current_time;
+         _binds->timer_hold   .timeout_end = current_time + input_bind_hold_us;
+         _binds->timer_timeout.timeout_us  = input_bind_timeout_us;
+         _binds->timer_timeout.current     = current_time;
+         _binds->timer_timeout.timeout_end = current_time + input_bind_timeout_us;
       }
 
-      *(_binds) = new_binds;
    }
 
    /* Pointer input must be inhibited on each
@@ -5203,7 +5668,7 @@ MENU_NOINLINE static bool menu_input_key_bind_iterate(
 /* input_osk_native_active() is true when a platform-native text-entry
  * panel currently owns the keyboard line.  The built-in on-screen
  * keyboard must not append in that case: both paths write into
- * input_st->keyboard_line, and input_event_osk_append() calls
+ * the frontend's line of text, and input_driver_osk_press() calls
  * input_keyboard_line_append(), which can realloc the buffer out from
  * under state the native path is holding.  Every backend answers
  * through that one function; see input/input_osk.h. */
@@ -5217,7 +5682,6 @@ bool menu_input_dialog_get_display_kb(void)
 {
    struct menu_state *menu_st     = &menu_driver_state;
 #ifdef HAVE_LIBNX
-   input_driver_state_t *input_st = input_state_get_ptr();
    SwkbdConfig kbd;
    Result rc;
    /* Indicates that we are "typing" from the swkbd
@@ -5246,41 +5710,38 @@ bool menu_input_dialog_get_display_kb(void)
       swkbdConfigMakePresetDefault(&kbd);
 
       swkbdConfigSetGuideText(&kbd,
-            menu_st->input_dialog_kb_label);
+            input_driver_text_entry_label());
 
       rc = swkbdShow(&kbd, buf, sizeof(buf));
 
       swkbdClose(&kbd);
 
-      /* RetroArch uses key-by-key input
-         so we need to simulate it */
+      /* The text goes to the line a run at a time, each run up to a
+       * line end typed whole where it lies, and each line end as the
+       * Return key. The byte after a run is a NUL while it is typed:
+       * the last codepoint is read up to one. */
+      buf[LIBNX_SWKBD_LIMIT - 1] = '\0';
       typing = true;
       for (i = 0; i < LIBNX_SWKBD_LIMIT; i++)
       {
+         unsigned n = i;
+         char end;
+
          /* In case a previous "Enter" press closed the keyboard */
          if (!(menu_st->flags & MENU_ST_FLAG_INP_DLG_KB_DISPLAY))
             break;
 
-         if (buf[i] == '\n' || buf[i] == '\0')
-            input_keyboard_event(true, '\n', '\n', 0, RETRO_DEVICE_KEYBOARD);
-         else
+         while (buf[n] != '\n' && buf[n] != '\0')
+            n++;
+         if (n > i)
          {
-            const char *word = &buf[i];
-            /* input_keyboard_line_append expects a null-terminated
-               string, so just make one (yes, the touch keyboard is
-               a list of "NULL-terminated characters") */
-            char oldchar     = buf[i+1];
-            buf[i+1]         = '\0';
-
-            input_keyboard_line_append(&input_st->keyboard_line,
-                  word, strlen(word));
-
-            osk_update_last_codepoint(
-                  &input_st->osk_last_codepoint,
-                  &input_st->osk_last_codepoint_len,
-                  word);
-            buf[i+1]     = oldchar;
+            end    = buf[n];
+            buf[n] = '\0';
+            input_driver_keyboard_line_type(&buf[i], n - i);
+            buf[n] = end;
+            i      = n;
          }
+         input_keyboard_event(true, '\n', '\n', 0, RETRO_DEVICE_KEYBOARD);
       }
 
       /* fail-safe */
@@ -5333,6 +5794,28 @@ static unsigned input_combo_type_onkeyup_lut[INPUT_COMBO_LAST] =
 } \
 
 
+/* Set as the menu opens or a pointer press is dropped: menu_event()
+ * starts its own button memory afresh. Without it, an OK still down
+ * when the menu last closed (by its hotkey, say) is remembered as down,
+ * and the menu opening later sees it let go - and an entry that acts on
+ * release, Resume first of all, acts on the menu's first frame and
+ * shuts it again. A dropped press would otherwise act as it lifts. */
+static bool menu_event_starts_afresh;
+
+/* Set as the menu opens, if it was not up: a press held then is dropped
+ * as one held across a window change is */
+static bool menu_event_opens;
+
+/* A held direction, once Menu Scroll Delay (the user's) has passed:
+ * the list moves 20 entries a second to start with - what the menu gave
+ * at 60 Hz - and faster as the hold goes on, by real time and not by
+ * frames; the steps it moves in are as fine as the display's frames
+ * allow. Left, Right and the other buttons repeat 20 times a second.
+ * MENU_REPEAT_INTERVAL_US is that repeat's period and the acceleration's
+ * step. */
+#define MENU_REPEAT_PER_SECOND  20
+#define MENU_REPEAT_INTERVAL_US (1000000 / MENU_REPEAT_PER_SECOND)
+
 unsigned menu_event(
       settings_t *settings,
       input_bits_t *p_input,
@@ -5340,36 +5823,35 @@ unsigned menu_event(
       bool display_kb)
 {
    int i;
+   /* the mouse or the touchscreen is in use this frame */
+   bool pointer_active                             = false;
    /* Used for key repeat */
-   static retro_time_t last_time_us                = 0;
-   static float delay_timer                        = 0.0f;
-   static float delay_count                        = 0.0f;
+   /* The auto-repeat of a held direction, on a clock of real time: the
+    * first repeat comes the scroll delay after the press, the next ones
+    * every MENU_REPEAT_INTERVAL_US after that, on a schedule that
+    * carries over what a frame overshoots - so the rate is the same at
+    * any refresh rate. */
+   static retro_time_t hold_start_us               = 0;
+   static retro_time_t next_repeat_us              = 0;
+   /* Up/Down's motion: entries due, in millionths, and when it was
+    * last worked out */
+   static retro_time_t list_carry                  = 0;
+   static retro_time_t list_last_us                = 0;
+   static bool list_started                        = false;
+   static bool holding                             = false;
    static unsigned ok_old                          = 0;
    static uint8_t switch_old                       = 0;
    static size_t ok_enum_idx                       = 0;
    static bool keydown[RARCH_FIRST_CUSTOM_BIND]    = {false};
    static bool navigation_reset_delay              = true;
-   static bool hold_initial                        = true;
-   static bool hold_reset                          = true;
    unsigned ret                                    = MENU_ACTION_NOOP;
    uint8_t switch_current                          = 0;
    uint8_t switch_trigger                          = 0;
-   bool set_scroll                                 = false;
-   unsigned new_scroll_accel                       = 0;
    struct menu_state *menu_st                      = &menu_driver_state;
    menu_input_t *menu_input                        = &menu_st->input_state;
-   input_driver_state_t *input_st                  = input_state_get_ptr();
-   input_driver_t *current_input                   = input_st->current_driver;
-   const input_device_driver_t *joypad             = input_st->primary_joypad;
-#ifdef HAVE_MFI
-   const input_device_driver_t *sec_joypad         = input_st->secondary_joypad;
-#else
-   const input_device_driver_t *sec_joypad         = NULL;
-#endif
    gfx_display_t *p_disp                           = disp_get_ptr();
    menu_input_pointer_hw_state_t *pointer_hw_state = &menu_st->input_pointer_hw_state;
    menu_handle_t *menu                             = menu_st->driver_data;
-   bool keyboard_mapping_blocked                   = (input_st->flags & INP_FLAG_KB_MAPPING_BLOCKED) ? true : false;
    bool menu_mouse_enable                          = settings->bools.menu_mouse_enable;
    bool menu_pointer_enable                        = settings->bools.menu_pointer_enable;
    bool swap_ok_cancel_btns                        = settings->bools.input_menu_swap_ok_cancel_buttons;
@@ -5380,9 +5862,14 @@ unsigned menu_event(
    unsigned menu_scroll_delay                      = settings->uints.menu_scroll_delay;
 #ifdef HAVE_OVERLAY
    bool input_overlay_enable                       = settings->bools.input_overlay_enable;
+   /* An overlay takes the menu's pointer only if it can use it: its
+    * page has a desc that does something when pressed, or its own
+    * pointer (mouse/lightgun) mode is on. A page of "nul" buttons (an
+    * LED or decoration overlay) leaves the mouse to the menu. */
    bool overlay_active                             = input_overlay_enable
-         && (input_st->overlay_ptr)
-         && (input_st->overlay_ptr->flags & INPUT_OVERLAY_ALIVE);
+         && (   input_driver_overlay_takes_input()
+             || (   input_driver_overlay_active_page()
+                 && settings->bools.input_overlay_pointer_enable));
 #else
    bool input_overlay_enable                       = false;
    bool overlay_active                             = false;
@@ -5393,7 +5880,9 @@ unsigned menu_event(
          RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B;
    unsigned ok_current                             =
             BIT256_GET_PTR(p_input, menu_ok_btn)
-         || (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT);
+         || (   (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT)
+             && !menu_driver_state.dialog_st.confirm_cmd
+             && !menu_driver_state.dialog_st.button_count);
    unsigned ok_trigger                             = ok_current & ~ok_old;
    unsigned ok_trigger_release                     = !ok_current && ok_old;
    static unsigned navigation_initial              = 0;
@@ -5414,6 +5903,15 @@ unsigned menu_event(
       RETRO_DEVICE_ID_JOYPAD_Y
    };
 
+   if (menu_event_starts_afresh)
+   {
+      menu_event_starts_afresh = false;
+      ok_old                   = ok_current;
+      ok_trigger               = 0;
+      ok_trigger_release       = 0;
+      ok_enum_idx              = 0;
+   }
+
    /* Check if all menu input is blocked
     * > 'ok_old' must be updated before returning, otherwise the
     *   button state is frozen for the duration of the block and a
@@ -5424,22 +5922,15 @@ unsigned menu_event(
       ok_old                                       = ok_current;
       switch_old                                   = BIT256_GET_PTR(p_input, RETRO_DEVICE_ID_JOYPAD_LEFT)
                                                    | BIT256_GET_PTR(p_input, RETRO_DEVICE_ID_JOYPAD_RIGHT);
-      /* Reset the navigation auto-repeat state machine, not just
-       * its clock. A hold that spans the blocked interval would
-       * otherwise resume with 'hold_reset' still false and
-       * 'delay_count' already partway to 'delay_timer', so the
-       * first unblocked frame fires a repeat immediately - and it
-       * does so at the accumulated scroll acceleration, which
-       * menu_driver_ctl() turns into up to six entries per step.
-       * That is what makes the selection jump several places when
-       * the menu unblocks mid-hold. Treat the block as ending the
-       * hold: the next press starts from the initial delay again. */
-      last_time_us                                 = menu_st->current_time_us;
-      hold_reset                                   = true;
-      hold_initial                                 = true;
-      delay_count                                  = 0.0f;
+      /* The block ends the hold: a hold that spans it would otherwise
+       * resume with a repeat already due, at the acceleration it had,
+       * and the selection would jump several places as the menu
+       * unblocks. The next press starts from the initial delay. */
+      holding                                      = false;
       navigation_initial                           = 0;
       menu_st->scroll.acceleration                 = 0;
+      menu_st->scroll.steps                        = 0;
+      menu_st->action_press_time                   = 0;
       return MENU_ACTION_NOOP;
    }
 
@@ -5465,19 +5956,23 @@ unsigned menu_event(
 #endif
    else
    {
+      static unsigned last_window                        = 0;
+      unsigned window                                    =
+         video_driver_get_ui_layer_window(VIDEO_WINDOW_UI_MENU);
       menu_input_pointer_hw_state_t mouse_hw_state       = {0};
       menu_input_pointer_hw_state_t touchscreen_hw_state = {0};
+      bool was_pressed                                   =
+         (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT) ? true : false;
+#ifdef HAVE_OPENXR
+      menu_input_pointer_hw_state_t headset_hw_state     = {0};
+      bool headset_on                                    = false;
+#endif
 
       /* Read mouse */
       if (menu_mouse_enable)
          menu_input_get_mouse_hw_state(
                p_disp,
                menu,
-               input_st,
-               current_input,
-               joypad,
-               sec_joypad,
-               keyboard_mapping_blocked,
                menu_mouse_enable,
                input_overlay_enable,
                overlay_active,
@@ -5492,15 +5987,15 @@ unsigned menu_event(
          menu_input_get_touchscreen_hw_state(
                p_disp,
                menu,
-               input_st,
-               current_input,
-               joypad,
-               sec_joypad,
-               keyboard_mapping_blocked,
                overlay_active,
                pointer_enabled,
                input_touch_scale,
                &touchscreen_hw_state);
+
+#ifdef HAVE_OPENXR
+      headset_on = menu_input_get_headset_hw_state(p_disp, menu,
+            &headset_hw_state);
+#endif
 
       /* Mouse takes precedence */
       if (mouse_hw_state.flags & MENU_INP_PTR_FLG_ACTIVE)
@@ -5509,23 +6004,80 @@ unsigned menu_event(
          menu_input->pointer.type = MENU_POINTER_TOUCHSCREEN;
 
       /* Copy input from the current device */
+#ifdef HAVE_OPENXR
+      /* The laser, unless the mouse or a touch moves this frame. Off
+       * the quad, the pointer stays where the laser left it until one
+       * does: the idle mouse's point would read as a move. */
+      if (     (mouse_hw_state.flags       & MENU_INP_PTR_FLG_ACTIVE)
+            || (touchscreen_hw_state.flags & MENU_INP_PTR_FLG_ACTIVE))
+         menu_input_headset_drives = false;
+      else if (headset_on)
+         menu_input_headset_drives = true;
+      if (menu_input_headset_drives)
+      {
+         menu_input->pointer.type = MENU_POINTER_MOUSE;
+         if (headset_on)
+            memcpy(pointer_hw_state, &headset_hw_state,
+                  sizeof(menu_input_pointer_hw_state_t));
+         else
+            pointer_hw_state->flags = 0;
+      }
+      else
+#endif
       if (menu_input->pointer.type == MENU_POINTER_MOUSE)
          memcpy(pointer_hw_state, &mouse_hw_state, sizeof(menu_input_pointer_hw_state_t));
       else if (menu_input->pointer.type == MENU_POINTER_TOUCHSCREEN)
          memcpy(pointer_hw_state, &touchscreen_hw_state, sizeof(menu_input_pointer_hw_state_t));
 
+      /* A press held as the menu changes window, down where it goes,
+       * down as it opens, or let go while it was closed, is no tap or
+       * cancel there: dropped until it lifts */
+      if (window != last_window || menu_event_opens)
+      {
+         if (     was_pressed
+               || (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT))
+         {
+            menu_input->select_inhibit          = true;
+            menu_input->pointer.flags          &= ~(MENU_INP_PTR_FLG_PRESSED
+                                                  | MENU_INP_PTR_FLG_DRAGGED);
+            menu_input->pointer.press_duration  = 0;
+            menu_input->pointer.press_direction = MENU_INPUT_PRESS_DIRECTION_NONE;
+            menu_input->pointer.delta           = 0;
+            menu_input->pointer.y_accel         = 0.0f;
+            menu_event_starts_afresh            = true;
+         }
+         if (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_CANCEL)
+            menu_input->cancel_inhibit = true;
+         last_window      = window;
+         menu_event_opens = false;
+      }
+
       if (pointer_hw_state->flags & MENU_INP_PTR_FLG_ACTIVE)
       {
          menu_st->input_last_time_us = menu_st->current_time_us;
-         /* Prevent double trigger when OK/Cancel has mouse binds */
-         menu_st->input_driver_flushing_input = 1;
+         /* Prevent double trigger when OK/Cancel has mouse binds: the
+          * pointer acts through the pointer path this frame, not as a
+          * button too, and a button it is bound to stays held back
+          * until let go */
+#ifdef HAVE_OPENXR
+         /* This also keeps a press from firing OK here as well as at
+          * pointer-up. The laser skips it only while it merely points:
+          * a held hand is never still, and pad input would never
+          * pass. */
+         if (     !menu_input_headset_drives
+               || was_pressed
+               || (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT))
+#endif
+         {
+            pointer_active           = true;
+            input_driver_hold_held_input();
+         }
       }
    }
 
    /* Populate menu_input_state
     * Note: dx, dy, ptr, y_accel, etc. entries are set elsewhere */
-   menu_input->pointer.x          = pointer_hw_state->x;
-   menu_input->pointer.y          = pointer_hw_state->y;
+   menu_input->pointer.pos        = pointer_hw_state->pos;
    if (menu_input->select_inhibit || menu_input->cancel_inhibit)
       menu_input->pointer.flags &= ~(MENU_INP_PTR_FLG_ACTIVE
                                    | MENU_INP_PTR_FLG_PRESS_SELECT);
@@ -5578,14 +6130,13 @@ unsigned menu_event(
       menu_input->cancel_inhibit      = true;
       switch_old                      = BIT256_GET_PTR(p_input, RETRO_DEVICE_ID_JOYPAD_LEFT)
                                       | BIT256_GET_PTR(p_input, RETRO_DEVICE_ID_JOYPAD_RIGHT);
-      /* Reset the navigation auto-repeat state machine, for the
-       * same reason as the BLOCK_ALL_INPUT path above */
-      last_time_us                    = menu_st->current_time_us;
-      hold_reset                      = true;
-      hold_initial                    = true;
-      delay_count                     = 0.0f;
+      /* End the hold, for the same reason as the BLOCK_ALL_INPUT
+       * path above */
+      holding                         = false;
       navigation_initial              = 0;
       menu_st->scroll.acceleration    = 0;
+      menu_st->scroll.steps           = 0;
+      menu_st->action_press_time      = 0;
       return MENU_ACTION_NOOP;
    }
 
@@ -5602,47 +6153,108 @@ unsigned menu_event(
          && BIT256_GET_PTR(p_input, menu_ok_btn))
       navigation_current &= ~(1 << RETRO_DEVICE_ID_JOYPAD_START);
 
+   /* 0: this frame's Up or Down moves as the acceleration says (a
+    * press); otherwise it moves this many entries (a repeat) */
+   menu_st->scroll.steps            = 0;
    if (navigation_current)
    {
-      float delta_time              = (float)(menu_st->current_time_us - last_time_us) / 1000;
-
-      last_time_us                  = menu_st->current_time_us;
+      retro_time_t now              = menu_st->input_time_us;
+      retro_time_t repeat_from;
       navigation_reset_delay        = true;
 
       /* Store first direction in order to block "diagonals" */
       if (!navigation_initial)
          navigation_initial         = navigation_current;
 
-      if (hold_reset)
+      if (!holding)
       {
-         /* Don't run anything first frame */
-         hold_reset                 = false;
-         delay_timer                = (hold_initial) ? menu_scroll_delay : 33.33f;
-         delay_count                = 0;
+         /* The press itself acts through the edge; what follows is the
+          * repeat, from Menu Scroll Delay on */
+         holding                    = true;
+         hold_start_us              = now;
+         list_started               = false;
+         list_carry                 = 0;
+         next_repeat_us             = now + (retro_time_t)menu_scroll_delay * 1000;
+      }
+      repeat_from                   = hold_start_us
+         + (retro_time_t)menu_scroll_delay * 1000;
+
+      /* Acceleration and the number speed-up go by how long the
+       * direction has been repeating, not by frames: one step of
+       * acceleration per MENU_REPEAT_INTERVAL_US */
+      if (now >= repeat_from)
+      {
+         retro_time_t repeating     = now - repeat_from;
+         unsigned accel             = (unsigned)MIN(1 + repeating
+               / MENU_REPEAT_INTERVAL_US, 1000);
+         menu_st->scroll.acceleration = MIN(accel, menu_scroll_fast ? 25U : 5U);
+         menu_st->action_press_time   = repeating;
       }
       else
       {
-         hold_initial               = false;
-         delay_count               += delta_time;
+         menu_st->scroll.acceleration = 0;
+         menu_st->action_press_time   = 0;
       }
 
-      if (delay_count >= delay_timer)
+      if (now > hold_start_us)
       {
          uint32_t input_repeat      = 0;
-         for (i = 0; i < NAVIGATION_BUTTONS; i++)
-            BIT32_SET(input_repeat, navigation_buttons[i]);
 
+         /* Left, Right and the other buttons: a repeat each
+          * MENU_REPEAT_INTERVAL_US, on a schedule that carries over
+          * what a frame overshoots */
+         if (now >= next_repeat_us)
+         {
+            unsigned due            = (unsigned)(1
+                  + (now - next_repeat_us) / MENU_REPEAT_INTERVAL_US);
+            next_repeat_us         += (retro_time_t)due * MENU_REPEAT_INTERVAL_US;
+            for (i = 0; i < NAVIGATION_BUTTONS; i++)
+               BIT32_SET(input_repeat, navigation_buttons[i]);
+         }
+
+         /* Up and Down: the list moves at a speed in entries a second,
+          * which the acceleration raises, and as often as frames come:
+          * each frame moves the entries due since the last one, and
+          * carries the fraction. A faster display moves the same
+          * distance in more, smaller steps. */
+         if (now >= repeat_from)
+         {
+            retro_time_t speed      = MENU_REPEAT_PER_SECOND
+               * (retro_time_t)((MAX(menu_st->scroll.acceleration, 2) - 2) / 4 + 1);
+            unsigned moves;
+            if (!list_started)
+            {
+               /* the first repeat is due at repeat_from itself */
+               list_started         = true;
+               list_carry           = 1000000 + (now - repeat_from) * speed;
+            }
+            else
+               list_carry          += (now - list_last_us) * speed;
+            moves                   = (unsigned)(list_carry / 1000000);
+            list_carry             -= (retro_time_t)moves * 1000000;
+            BIT32_CLEAR(input_repeat, RETRO_DEVICE_ID_JOYPAD_UP);
+            BIT32_CLEAR(input_repeat, RETRO_DEVICE_ID_JOYPAD_DOWN);
+            if (moves)
+            {
+               BIT32_SET(input_repeat, RETRO_DEVICE_ID_JOYPAD_UP);
+               BIT32_SET(input_repeat, RETRO_DEVICE_ID_JOYPAD_DOWN);
+               menu_st->scroll.steps = moves;
+            }
+         }
+         else
+         {
+            BIT32_CLEAR(input_repeat, RETRO_DEVICE_ID_JOYPAD_UP);
+            BIT32_CLEAR(input_repeat, RETRO_DEVICE_ID_JOYPAD_DOWN);
+         }
          p_trigger_input->data[0]  |= p_input->data[0] & input_repeat;
-         set_scroll                 = true;
-         hold_reset                 = true;
-         new_scroll_accel           = MIN(menu_st->scroll.acceleration + 1, menu_scroll_fast ? 25U : 5U);
       }
+      list_last_us                  = now;
    }
    else
    {
-      set_scroll                    = true;
-      hold_reset                    = true;
-      hold_initial                  = true;
+      holding                       = false;
+      menu_st->scroll.acceleration  = 0;
+      menu_st->action_press_time    = 0;
 
       /* Buffer for keyboard combo jitter */
       if (navigation_reset_delay)
@@ -5650,9 +6262,6 @@ unsigned menu_event(
       else
          navigation_initial         = 0;
    }
-
-   if (set_scroll)
-      menu_st->scroll.acceleration  = new_scroll_accel;
 
    /* Left/Right edge detection
     * > Must be maintained regardless of the on-screen keyboard
@@ -5675,78 +6284,65 @@ unsigned menu_event(
       {
       bool show_osk_symbols = input_event_osk_show_symbol_pages(menu_st->driver_data);
 
-      input_event_osk_iterate(input_st->osk_grid, input_st->osk_idx);
+      input_event_osk_iterate(menu_st->osk_grid, menu_st->osk_idx);
 
       if (BIT256_GET_PTR(p_trigger_input, RETRO_DEVICE_ID_JOYPAD_DOWN))
       {
          menu_st->input_last_time_us = menu_st->current_time_us;
-         if (input_st->osk_ptr < 33)
-            input_st->osk_ptr += OSK_CHARS_PER_LINE;
+         if (menu_st->osk_ptr < 33)
+            menu_st->osk_ptr += OSK_CHARS_PER_LINE;
       }
 
       if (BIT256_GET_PTR(p_trigger_input, RETRO_DEVICE_ID_JOYPAD_UP))
       {
          menu_st->input_last_time_us = menu_st->current_time_us;
-         if (input_st->osk_ptr >= OSK_CHARS_PER_LINE)
-            input_st->osk_ptr -= OSK_CHARS_PER_LINE;
+         if (menu_st->osk_ptr >= OSK_CHARS_PER_LINE)
+            menu_st->osk_ptr -= OSK_CHARS_PER_LINE;
       }
 
       if (BIT256_GET_PTR(p_trigger_input, RETRO_DEVICE_ID_JOYPAD_RIGHT))
       {
          menu_st->input_last_time_us = menu_st->current_time_us;
-         if (input_st->osk_ptr < 43)
-            input_st->osk_ptr += 1;
+         if (menu_st->osk_ptr < 43)
+            menu_st->osk_ptr += 1;
       }
 
       if (BIT256_GET_PTR(p_trigger_input, RETRO_DEVICE_ID_JOYPAD_LEFT))
       {
          menu_st->input_last_time_us = menu_st->current_time_us;
-         if (input_st->osk_ptr >= 1)
-            input_st->osk_ptr -= 1;
+         if (menu_st->osk_ptr >= 1)
+            menu_st->osk_ptr -= 1;
       }
 
       if (BIT256_GET_PTR(p_trigger_input, RETRO_DEVICE_ID_JOYPAD_L))
       {
          menu_st->input_last_time_us = menu_st->current_time_us;
-         if (input_st->osk_idx > OSK_TYPE_UNKNOWN + 1)
-            input_st->osk_idx = ((enum osk_type)
-                  (input_st->osk_idx - 1));
-         else
-            input_st->osk_idx = ((enum osk_type)(show_osk_symbols
-                     ? OSK_TYPE_LAST - 1
-                     : OSK_SYMBOLS_PAGE1));
+         menu_st->osk_idx = input_osk_step(menu_st->osk_idx, -1,
+               show_osk_symbols);
       }
 
       if (BIT256_GET_PTR(p_trigger_input, RETRO_DEVICE_ID_JOYPAD_R))
       {
          menu_st->input_last_time_us = menu_st->current_time_us;
-         if (input_st->osk_idx < (show_osk_symbols
-                  ? OSK_TYPE_LAST - 1
-                  : OSK_SYMBOLS_PAGE1))
-            input_st->osk_idx = ((enum osk_type)(
-                     input_st->osk_idx + 1));
-         else
-            input_st->osk_idx = ((enum osk_type)(OSK_TYPE_UNKNOWN + 1));
+         menu_st->osk_idx = input_osk_step(menu_st->osk_idx, 1,
+               show_osk_symbols);
       }
 
       if (BIT256_GET_PTR(p_trigger_input, menu_ok_btn))
       {
-         if (input_st->osk_ptr >= 0)
-            input_event_osk_append(
-                  &input_st->keyboard_line,
-                  &input_st->osk_idx,
-                  &input_st->osk_last_codepoint,
-                  &input_st->osk_last_codepoint_len,
-                  input_st->osk_ptr,
+         if (menu_st->osk_ptr >= 0)
+            input_driver_osk_press(
+                  &menu_st->osk_idx,
+                  menu_st->osk_ptr,
                   show_osk_symbols,
-                  input_st->osk_grid[input_st->osk_ptr],
-                  strlen(input_st->osk_grid[input_st->osk_ptr]));
+                  menu_st->osk_grid[menu_st->osk_ptr],
+                  strlen(menu_st->osk_grid[menu_st->osk_ptr]));
       }
 
       /* Cancel: Send backspace if buffer is not empty, otherwise close window */
       if (BIT256_GET_PTR(p_trigger_input, menu_cancel_btn))
       {
-         if (input_st->keyboard_line.size)
+         if (input_driver_keyboard_line_length())
             input_keyboard_event(true, '\x7f', '\x7f', 0, RETRO_DEVICE_KEYBOARD);
          else
             input_keyboard_event(true, '\n', '\n', 0, RETRO_DEVICE_KEYBOARD);
@@ -5754,7 +6350,7 @@ unsigned menu_event(
 
       /* Scan: Clear the keyboard input window */
       if (BIT256_GET_PTR(p_trigger_input, RETRO_DEVICE_ID_JOYPAD_Y))
-         input_keyboard_line_clear(input_st);
+         input_driver_keyboard_line_clear();
 
       }
       /* Cancel closes outright under a native panel: the panel owns
@@ -5774,7 +6370,7 @@ unsigned menu_event(
       /* Select: Clear and close the keyboard input window */
       if (BIT256_GET_PTR(p_trigger_input, RETRO_DEVICE_ID_JOYPAD_SELECT))
       {
-         input_keyboard_line_clear(input_st);
+         input_driver_keyboard_line_clear();
          input_keyboard_event(true, '\n', '\n', 0, RETRO_DEVICE_KEYBOARD);
       }
 
@@ -5798,12 +6394,12 @@ unsigned menu_event(
       if (runloop_state_get_ptr()->flags & RUNLOOP_FLAG_CORE_RUNNING)
       {
          int i;
-         const struct retro_keybind menu_toggle_bind = input_config_binds[0][RARCH_MENU_TOGGLE];
+         const struct retro_keybind menu_toggle_bind = *input_config_bind(0, RARCH_MENU_TOGGLE);
 
          for (i = RETRO_DEVICE_ID_JOYPAD_L2; i <= RETRO_DEVICE_ID_JOYPAD_R3; i++)
          {
-            if (     (menu_toggle_bind.joykey != NO_BTN && menu_toggle_bind.joykey == input_config_binds[0][i].joykey)
-                  || (RETRO_KEYBIND_KEY(&menu_toggle_bind) != RETROK_UNKNOWN && RETRO_KEYBIND_KEY(&menu_toggle_bind) == RETRO_KEYBIND_KEY(&input_config_binds[0][i])))
+            if (     (menu_toggle_bind.joykey != NO_BTN && menu_toggle_bind.joykey == input_config_bind(0, i)->joykey)
+                  || (RETRO_KEYBIND_KEY(&menu_toggle_bind) != RETROK_UNKNOWN && RETRO_KEYBIND_KEY(&menu_toggle_bind) == RETRO_KEYBIND_KEY(input_config_bind(0, i))))
                onkeyup |= (1 << i);
          }
       }
@@ -5821,7 +6417,7 @@ unsigned menu_event(
             ok_enum_idx = entry.enum_idx;
 
          /* Trigger on release during dialog boxes */
-         if (*menu->menu_state_msg)
+         if (*MENU_STATE_TEXT(menu))
          {
             if (ok_trigger)
                ok_enum_idx = MENU_ENUM_LABEL_MESSAGE;
@@ -5841,7 +6437,8 @@ unsigned menu_event(
             ok_trigger = ok_trigger_release;
 
          /* Resume */
-         if (     ok_enum_idx == MENU_ENUM_LABEL_RESUME_CONTENT
+         if (    (ok_enum_idx == MENU_ENUM_LABEL_RESUME_CONTENT
+               || ok_enum_idx == MENU_ENUM_LABEL_DISK_INSERT_PENDING)
                && ok_enum_idx == entry.enum_idx)
             ok_trigger = ok_trigger_release;
 
@@ -5997,10 +6594,10 @@ unsigned menu_event(
          memset(keydown, 0, sizeof(keydown));
 
       /* Prevent simultaneous hotkey actions according to hotkey block delay */
-      if (input_config_binds[0][RARCH_ENABLE_HOTKEY].joykey != NO_BTN)
+      if (input_config_bind(0, RARCH_ENABLE_HOTKEY)->joykey != NO_BTN)
       {
-         if (      (input_st->flags & INP_FLAG_BLOCK_LIBRETRO_INPUT)
-               || !(input_st->flags & INP_FLAG_BLOCK_HOTKEY))
+         if (      input_driver_libretro_input_blocked()
+               || !input_driver_hotkey_blocked())
             ret = MENU_ACTION_NOOP;
       }
 
@@ -6008,9 +6605,14 @@ unsigned menu_event(
          menu_st->input_last_time_us = menu_st->current_time_us;
    }
 
-   /* Menu must be alive, and input must be released after menu toggle. */
+   /* Menu must be alive. What was held as it opened is held back by the
+    * run loop, button by button, and does not reach here. While the
+    * pointer is in use it is the pointer that acts, not a button: the
+    * flag that held input back used to make this frame's action
+    * nothing, and the mouse's press, wheel and long press are built on
+    * that. */
    if (     !(menu_st->flags & MENU_ST_FLAG_ALIVE)
-         || menu_st->input_driver_flushing_input > 0)
+         || pointer_active)
       ret = MENU_ACTION_NOOP;
 
    return ret;
@@ -6045,15 +6647,14 @@ MENU_NOINLINE static int menu_input_post_iterate(
 {
    menu_entry_t entry;
    static retro_time_t start_time                  = 0;
-   static int16_t start_x                          = 0;
-   static int16_t start_y                          = 0;
-   static int16_t last_x                           = 0;
-   static int16_t last_y                           = 0;
+   static uint32_t start_pos                       = 0;   /* VIDEO_POS_PACK */
+   static uint32_t last_pos                        = 0;
    static uint16_t dx_start_right_max              = 0;
    static uint16_t dx_start_left_max               = 0;
    static uint16_t dy_start_up_max                 = 0;
    static uint16_t dy_start_down_max               = 0;
    static bool last_select_pressed                 = false;
+   static uint8_t press_epoch                      = 0;
    static bool last_cancel_pressed                 = false;
    static bool last_left_pressed                   = false;
    static bool last_right_pressed                  = false;
@@ -6069,17 +6670,14 @@ MENU_NOINLINE static int menu_input_post_iterate(
    menu_input_pointer_hw_state_t *pointer_hw_state = &menu_st->input_pointer_hw_state;
    menu_input_t *menu_input                        = &menu_st->input_state;
    menu_handle_t *menu                             = menu_st->driver_data;
-   video_driver_state_t *video_st                  = video_state_get_ptr();
-   input_driver_state_t *input_st                  = input_state_get_ptr();
    menu_list_t *menu_list                          = menu_st->entries.list;
    file_list_t *selection_buf                      = menu_list ? MENU_LIST_GET_SELECTION(menu_list, (unsigned)0) : NULL;
    size_t selection                                = menu_st->selection_ptr;
    menu_file_list_cbs_t *cbs                       = selection_buf && selection_buf->size
       ? (menu_file_list_cbs_t*)selection_buf->list[selection].actiondata
       : NULL;
-   unsigned output_size                            = VIDEO_DRIVER_OUTPUT_SIZE(video_st);
-   unsigned output_width                           = VIDEO_DRIVER_OUTPUT_WIDTH(output_size);
-   unsigned output_height                          = VIDEO_DRIVER_OUTPUT_HEIGHT(output_size);
+   unsigned output_size                            =
+      video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU);
 
    MENU_ENTRY_INITIALIZE(entry);
    entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
@@ -6094,7 +6692,7 @@ MENU_NOINLINE static int menu_input_post_iterate(
    if (menu)
       messagebox_active = BIT64_GET(
             menu->state, MENU_STATE_RENDER_MESSAGEBOX)
-            && *menu->menu_state_msg;
+            && *MENU_STATE_TEXT(menu);
 
    /* If onscreen keyboard is shown and we currently have
     * active mouse input, highlight key under mouse cursor */
@@ -6104,8 +6702,8 @@ MENU_NOINLINE static int menu_input_post_iterate(
    {
       menu_ctx_pointer_t point;
 
-      point.x       = pointer_hw_state->x;
-      point.y       = pointer_hw_state->y;
+      point.x       = VIDEO_POS_X(pointer_hw_state->pos);
+      point.y       = VIDEO_POS_Y(pointer_hw_state->pos);
       point.ptr     = 0;
       point.cbs     = NULL;
       point.entry   = NULL;
@@ -6115,7 +6713,7 @@ MENU_NOINLINE static int menu_input_post_iterate(
 
       menu_driver_ctl(RARCH_MENU_CTL_OSK_PTR_AT_POS, &point);
       if (point.retcode > -1)
-         input_st->osk_ptr = point.retcode;
+         menu_st->osk_ptr = point.retcode;
    }
 
    /* Select + X/Y position */
@@ -6123,8 +6721,8 @@ MENU_NOINLINE static int menu_input_post_iterate(
    {
       if (pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_SELECT)
       {
-         int16_t x           = pointer_hw_state->x;
-         int16_t y           = pointer_hw_state->y;
+         int16_t x           = VIDEO_POS_X(pointer_hw_state->pos);
+         int16_t y           = VIDEO_POS_Y(pointer_hw_state->pos);
          static float accel0 = 0.0f;
          static float accel1 = 0.0f;
 
@@ -6135,10 +6733,8 @@ MENU_NOINLINE static int menu_input_post_iterate(
 
             /* Initialise variables */
             start_time                = current_time;
-            start_x                   = x;
-            start_y                   = y;
-            last_x                    = x;
-            last_y                    = y;
+            start_pos                 = VIDEO_POS_PACK(x, y);
+            last_pos                  = start_pos;
             dx_start_right_max        = 0;
             dx_start_left_max         = 0;
             dy_start_up_max           = 0;
@@ -6146,6 +6742,7 @@ MENU_NOINLINE static int menu_input_post_iterate(
             accel0                    = 0.0f;
             accel1                    = 0.0f;
             last_press_direction_time = 0;
+            press_epoch               = menu_st->dialog_st.button_epoch;
 
             /* If we are not currently showing the onscreen
              * keyboard or a message box, trigger a 'pointer
@@ -6171,7 +6768,7 @@ MENU_NOINLINE static int menu_input_post_iterate(
             /* Pointer is being held down
              * (i.e. for more than one frame) */
             float dpi = menu ? menu_input_get_dpi(menu, p_disp,
-                  output_width, output_height) : 0.0f;
+                  output_size) : 0.0f;
 
             /* > Update deltas + acceleration & detect press direction
              *   Note: We only do this if the pointer has moved above
@@ -6181,8 +6778,8 @@ MENU_NOINLINE static int menu_input_post_iterate(
                uint16_t dpi_threshold_drag =
                      (uint16_t)((dpi * MENU_INPUT_DPI_THRESHOLD_DRAG) + 0.5f);
 
-               int16_t dx_start            = x - start_x;
-               int16_t dy_start            = y - start_y;
+               int16_t dx_start            = x - VIDEO_POS_X(start_pos);
+               int16_t dy_start            = y - VIDEO_POS_Y(start_pos);
                uint16_t dx_start_abs       = dx_start < 0 ? dx_start * -1 : dx_start;
                uint16_t dy_start_abs       = dy_start < 0 ? dy_start * -1 : dy_start;
 
@@ -6213,8 +6810,7 @@ MENU_NOINLINE static int menu_input_post_iterate(
                   if (osk_active || messagebox_active)
                   {
                      /* Inhibit normal pointer input */
-                     menu_input->pointer.dx              = 0;
-                     menu_input->pointer.dy              = 0;
+                     menu_input->pointer.delta              = 0;
                      menu_input->pointer.y_accel         = 0.0f;
                      menu_input->pointer.press_direction = MENU_INPUT_PRESS_DIRECTION_NONE;
                      accel0                              = 0.0f;
@@ -6224,8 +6820,8 @@ MENU_NOINLINE static int menu_input_post_iterate(
                   else
                   {
                      /* Assign current deltas */
-                     menu_input->pointer.dx              = x - last_x;
-                     menu_input->pointer.dy              = y - last_y;
+                     menu_input->pointer.delta           = VIDEO_POS_PACK(
+                           x - VIDEO_POS_X(last_pos), y - VIDEO_POS_Y(last_pos));
 
                      /* Update maximum start->current deltas */
                      if (dx_start > 0)
@@ -6243,7 +6839,7 @@ MENU_NOINLINE static int menu_input_post_iterate(
                               ? dy_start_abs : dy_start_up_max;
 
                      /* Magic numbers... */
-                     menu_input->pointer.y_accel = (accel0 + accel1 + (float)menu_input->pointer.dy) / 3.0f;
+                     menu_input->pointer.y_accel = (accel0 + accel1 + (float)VIDEO_POS_Y(menu_input->pointer.delta)) / 3.0f;
                      accel0                      = accel1;
                      accel1                      = menu_input->pointer.y_accel;
 
@@ -6313,8 +6909,7 @@ MENU_NOINLINE static int menu_input_post_iterate(
                else
                {
                   /* Pointer is stationary */
-                  menu_input->pointer.dx              = 0;
-                  menu_input->pointer.dy              = 0;
+                  menu_input->pointer.delta              = 0;
                   menu_input->pointer.press_direction = MENU_INPUT_PRESS_DIRECTION_NONE;
 
                   /* Standard behaviour (on Android, at least) is to stop
@@ -6345,8 +6940,7 @@ MENU_NOINLINE static int menu_input_post_iterate(
             else
             {
                /* No dpi info - just fallback to zero... */
-               menu_input->pointer.dx              = 0;
-               menu_input->pointer.dy              = 0;
+               menu_input->pointer.delta              = 0;
                menu_input->pointer.y_accel         = 0.0f;
                menu_input->pointer.press_direction = MENU_INPUT_PRESS_DIRECTION_NONE;
                accel0                              = 0.0f;
@@ -6356,8 +6950,7 @@ MENU_NOINLINE static int menu_input_post_iterate(
 
             /* > Update remaining variables */
             menu_input->pointer.press_duration = current_time - start_time;
-            last_x                             = x;
-            last_y                             = y;
+            last_pos                           = VIDEO_POS_PACK(x, y);
          }
       }
       else if (last_select_pressed)
@@ -6375,15 +6968,15 @@ MENU_NOINLINE static int menu_input_post_iterate(
              * current hardware x/y values. Instead, use
              * previous position from last time that a
              * press was active */
-            x          = last_x;
-            y          = last_y;
+            x          = VIDEO_POS_X(last_pos);
+            y          = VIDEO_POS_Y(last_pos);
          }
          else
          {
             /* Pointer is considered stationary,
              * so use start position */
-            x          = start_x;
-            y          = start_y;
+            x          = VIDEO_POS_X(start_pos);
+            y          = VIDEO_POS_Y(start_pos);
          }
 
          point.x       = x;
@@ -6409,28 +7002,25 @@ MENU_NOINLINE static int menu_input_post_iterate(
                if (     menu_st->driver_ctx
                      && menu_st->driver_ctx->osk_pointer_over_textbox
                      && menu_st->driver_ctx->osk_pointer_over_textbox(
-                        menu_st->userdata, x, y, output_width, output_height))
-                  input_st->osk_textbox_focus = true;
+                        menu_st->userdata, x, y, output_size))
+                  input_driver_set_keyboard_textbox_focus(true);
                else
                {
                   menu_driver_ctl(RARCH_MENU_CTL_OSK_PTR_AT_POS, &point);
                   if (point.retcode > -1)
                   {
-                     bool textbox_focus    = input_st->osk_textbox_focus;
-                     input_st->osk_ptr     = point.retcode;
-                     input_st->osk_textbox_focus = false;
+                     bool textbox_focus    = input_driver_keyboard_textbox_focus();
+                     menu_st->osk_ptr     = point.retcode;
+                     input_driver_set_keyboard_textbox_focus(false);
                      if (!textbox_focus)
                      {
                         bool show_osk_symbols = input_event_osk_show_symbol_pages(menu_st->driver_data);
-                        input_event_osk_append(
-                              &input_st->keyboard_line,
-                              &input_st->osk_idx,
-                              &input_st->osk_last_codepoint,
-                              &input_st->osk_last_codepoint_len,
+                        input_driver_osk_press(
+                              &menu_st->osk_idx,
                               point.retcode,
                               show_osk_symbols,
-                              input_st->osk_grid[input_st->osk_ptr],
-                              strlen(input_st->osk_grid[input_st->osk_ptr]));
+                              menu_st->osk_grid[menu_st->osk_ptr],
+                              strlen(menu_st->osk_grid[menu_st->osk_ptr]));
                      }
                   }
                }
@@ -6443,17 +7033,37 @@ MENU_NOINLINE static int menu_input_post_iterate(
           *   outside of Back/OK buttons */
          else if (messagebox_active)
          {
-            menu_input_pointer_close_messagebox(menu_st);
+            /* A confirm dialog is answered by any tap: OK confirms,
+             * anywhere else cancels, so it cannot be left half-closed */
+            unsigned confirm_cmd = menu_st->dialog_st.confirm_cmd;
+            bool hover_ok        = menu_st->dialog_st.confirm_hover_ok;
+            int hover            = menu_st->dialog_st.button_hover;
 
-            if (menu_st->dialog_st.confirm_hover_ok)
-               menu_dialog_confirm(menu_st);
-            else if (menu_st->dialog_st.confirm_hover_back)
-               menu_dialog_confirm_clear(menu_st);
+            /* Named buttons: the one tapped, anywhere else Cancel; a
+             * press that began on a box since replaced chooses nothing */
+            if (menu_st->dialog_st.button_count)
+            {
+               if (press_epoch == menu_st->dialog_st.button_epoch)
+                  menu_dialog_press(menu_st, (hover >= 0) ? hover : 0);
+            }
+            else
+            {
+               menu_input_pointer_close_messagebox(menu_st);
+
+               if (confirm_cmd)
+               {
+                  if (hover_ok)
+                     menu_dialog_confirm(menu_st);
+                  else
+                     menu_dialog_confirm_clear(menu_st);
+               }
+            }
          }
          /* Normal menu input */
          else
          {
-            /* Detect gesture type */
+            /* Detect gesture type. A mouse goes through here as well:
+             * its left click is the tap. */
             if (!(menu_input->pointer.flags & MENU_INP_PTR_FLG_DRAGGED))
             {
                /* Pointer hasn't moved - check press duration */
@@ -6470,7 +7080,7 @@ MENU_NOINLINE static int menu_input_post_iterate(
             {
                /* Pointer has moved - check if this is a swipe */
                float dpi = menu ? menu_input_get_dpi(menu, p_disp,
-                     output_width, output_height) : 0.0f;
+                     output_size) : 0.0f;
 
                if (     (dpi > 0.0f)
                      && (menu_input->pointer.press_duration <
@@ -6481,8 +7091,8 @@ MENU_NOINLINE static int menu_input_post_iterate(
                   uint16_t dpi_threshold_swipe_tangent =
                         (uint16_t)((dpi * MENU_INPUT_DPI_THRESHOLD_SWIPE_TANGENT) + 0.5f);
 
-                  int16_t dx_start                     = x - start_x;
-                  int16_t dy_start                     = y - start_y;
+                  int16_t dx_start                     = x - VIDEO_POS_X(start_pos);
+                  int16_t dy_start                     = y - VIDEO_POS_Y(start_pos);
                   uint16_t dx_start_right_final        = 0;
                   uint16_t dx_start_left_final         = 0;
                   uint16_t dy_start_up_final           = 0;
@@ -6539,10 +7149,8 @@ MENU_NOINLINE static int menu_input_post_iterate(
          }
 
          /* Reset variables */
-         start_x                             = 0;
-         start_y                             = 0;
-         last_x                              = 0;
-         last_y                              = 0;
+         start_pos                           = 0;
+         last_pos                            = 0;
          dx_start_right_max                  = 0;
          dx_start_left_max                   = 0;
          dy_start_up_max                     = 0;
@@ -6550,8 +7158,7 @@ MENU_NOINLINE static int menu_input_post_iterate(
          last_press_direction_time           = 0;
          menu_input->pointer.press_duration  = 0;
          menu_input->pointer.press_direction = MENU_INPUT_PRESS_DIRECTION_NONE;
-         menu_input->pointer.dx              = 0;
-         menu_input->pointer.dy              = 0;
+         menu_input->pointer.delta              = 0;
          menu_input->pointer.flags          &= ~(MENU_INP_PTR_FLG_DRAGGED);
       }
    }
@@ -6596,8 +7203,13 @@ MENU_NOINLINE static int menu_input_post_iterate(
       /* If currently showing a message box, close it */
       if (messagebox_active)
       {
-         menu_input_pointer_close_messagebox(menu_st);
-         menu_dialog_confirm_clear(menu_st);
+         if (menu_st->dialog_st.button_count)
+            menu_dialog_press(menu_st, 0);
+         else
+         {
+            menu_input_pointer_close_messagebox(menu_st);
+            menu_dialog_confirm_clear(menu_st);
+         }
       }
       /* If onscreen keyboard is shown, send a 'backspace' */
       else if (osk_active)
@@ -6632,8 +7244,12 @@ MENU_NOINLINE static int menu_input_post_iterate(
          if (!menu_input_wheel_scroll(menu_st, -1))
          {
             size_t selection = menu_st->selection_ptr;
+            unsigned previous_steps = menu_st->scroll.steps;
+            /* A wheel notch is one file/list step, not toolbar focus. */
+            menu_st->scroll.steps = 1;
             ret              = menu_entry_action(
                   &entry, selection, MENU_ACTION_UP);
+            menu_st->scroll.steps = previous_steps;
          }
       }
 
@@ -6643,8 +7259,12 @@ MENU_NOINLINE static int menu_input_post_iterate(
          if (!menu_input_wheel_scroll(menu_st, 1))
          {
             size_t selection = menu_st->selection_ptr;
+            unsigned previous_steps = menu_st->scroll.steps;
+            /* A wheel notch is one file/list step, not toolbar focus. */
+            menu_st->scroll.steps = 1;
             ret              = menu_entry_action(
                   &entry, selection, MENU_ACTION_DOWN);
+            menu_st->scroll.steps = previous_steps;
          }
       }
 
@@ -6695,6 +7315,139 @@ MENU_NOINLINE static int menu_input_post_iterate(
    last_right_pressed  = ((pointer_hw_state->flags & MENU_INP_PTR_FLG_PRESS_RIGHT)  > 0);
 
    return ret;
+}
+
+/* The camera preview: one thumbnail at a time, which the menu driver
+ * shows while Settings > Camera > Preview is selected. */
+static gfx_thumbnail_t *menu_camera_thumb;
+static enum camera_preview_state menu_camera_state;
+
+static void menu_camera_preview_planar(void *user,
+      const struct retro_camera_planar_frame *f)
+{
+   unsigned yuv = 0;
+   if (f->flags & RETRO_CAMERA_PLANAR_FULL_RANGE)
+      yuv |= IMAGE_YUV_FLAG_FULL_RANGE;
+   if (f->flags & RETRO_CAMERA_PLANAR_BT709)
+      yuv |= IMAGE_YUV_FLAG_BT709;
+   if (VIDEO_SCALE_FITS(f->width, f->height))
+      gfx_thumbnail_live_planes((gfx_thumbnail_t*)user, f->planes,
+            f->strides, (unsigned)f->chroma_step,
+            VIDEO_SCALE_PACK(f->width, f->height), yuv, f->rotation);
+}
+
+static void menu_camera_preview_raw(void *user, const uint32_t *buf,
+      unsigned width, unsigned height, size_t pitch)
+{
+   if (VIDEO_SCALE_FITS(width, height))
+      gfx_thumbnail_live_pixels((gfx_thumbnail_t*)user, buf,
+            VIDEO_SCALE_PACK(width, height), pitch);
+}
+
+/* The thumbnail reset: the camera goes with it. */
+static void menu_camera_preview_end(void *user)
+{
+   (void)user;
+   menu_camera_thumb = NULL;
+   menu_camera_state = CAMERA_PREVIEW_OFF;
+   camera_driver_preview_close();
+}
+
+bool menu_camera_preview_selected(void)
+{
+   struct menu_state *menu_st = &menu_driver_state;
+   file_list_t *list          = MENU_ENTRIES_GET_SELECTION_BUF_PTR_INTERNAL(
+         menu_st, 0);
+   menu_file_list_cbs_t *cbs;
+   if (!list || menu_st->selection_ptr >= list->size)
+      return false;
+   cbs = (menu_file_list_cbs_t*)list->list[menu_st->selection_ptr].actiondata;
+   return cbs && cbs->enum_idx == MENU_ENUM_LABEL_CAMERA_PREVIEW;
+}
+
+enum camera_preview_state menu_camera_preview_frame(gfx_thumbnail_t *thumbnail)
+{
+   if (menu_camera_thumb != thumbnail)
+   {
+      camera_preview_sink_t sink;
+      sink.planar = menu_camera_preview_planar;
+      sink.raw    = menu_camera_preview_raw;
+      sink.user   = thumbnail;
+      gfx_thumbnail_live_begin(thumbnail, menu_camera_preview_end, NULL);
+      menu_camera_thumb = thumbnail;
+      menu_camera_state = CAMERA_PREVIEW_OFF;
+      camera_driver_preview_open(&sink);
+   }
+
+   return menu_camera_preview_poll();
+}
+
+enum camera_preview_state menu_camera_preview_poll(void)
+{
+   enum camera_preview_state state = camera_driver_preview_poll();
+   enum msg_hash_enums msg         = MSG_UNKNOWN;
+   if (state != menu_camera_state)
+   {
+      switch (state)
+      {
+         case CAMERA_PREVIEW_DISALLOWED:
+            msg = MSG_CAMERA_PREVIEW_DISALLOWED;
+            break;
+         case CAMERA_PREVIEW_FAILED:
+            msg = MSG_CAMERA_PREVIEW_FAILED;
+            break;
+         case CAMERA_PREVIEW_CORE_IDLE:
+            msg = MSG_CAMERA_PREVIEW_CORE_IDLE;
+            break;
+         default:
+            break;
+      }
+      if (msg != MSG_UNKNOWN)
+      {
+         const char *s = msg_hash_to_str(msg);
+         runloop_msg_queue_push(s, strlen(s), 1, 180, true, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+      }
+      menu_camera_state = state;
+   }
+   return state;
+}
+
+bool menu_camera_preview_update(gfx_thumbnail_t *thumbnail)
+{
+   if (menu_camera_preview_selected())
+   {
+      menu_camera_preview_frame(thumbnail);
+      return true;
+   }
+   if (thumbnail->status != GFX_THUMBNAIL_STATUS_UNKNOWN)
+      gfx_thumbnail_reset(thumbnail);
+   return false;
+}
+
+void menu_camera_preview_draw(gfx_thumbnail_t *thumbnail, void *userdata,
+      unsigned video_dims, float x, float y, unsigned dims)
+{
+   static float black[16] = {
+      0.0f, 0.0f, 0.0f, 1.0f,
+      0.0f, 0.0f, 0.0f, 1.0f,
+      0.0f, 0.0f, 0.0f, 1.0f,
+      0.0f, 0.0f, 0.0f, 1.0f,
+   };
+   gfx_display_draw_quad(disp_get_ptr(), userdata, video_dims, x, y, dims,
+         video_dims, black, NULL);
+   if (thumbnail->status == GFX_THUMBNAIL_STATUS_AVAILABLE)
+      gfx_thumbnail_draw(userdata, video_dims, thumbnail, x, y, dims,
+            GFX_THUMBNAIL_ALIGN_CENTRE, 1.0f, 1.0f, NULL);
+}
+
+void menu_camera_preview_stop(void)
+{
+   if (menu_camera_thumb)
+      gfx_thumbnail_reset(menu_camera_thumb);
+   /* A driver's own sink (RGUI) */
+   camera_driver_preview_close();
+   menu_camera_state = CAMERA_PREVIEW_OFF;
 }
 
 void menu_driver_toggle(
@@ -6753,6 +7506,10 @@ void menu_driver_toggle(
 
    if (on)
    {
+#ifdef HAVE_CONFIGFILE
+      /* Opening only: closing must not cost the resumed game a read */
+      config_baseline_menu_open();
+#endif
 #ifdef HAVE_LAKKA
       set_cpu_scaling_signal(CPUSCALING_EVENT_FOCUS_MENU);
 #endif
@@ -6769,6 +7526,18 @@ void menu_driver_toggle(
             menu_input->select_inhibit = true;
             menu_input->cancel_inhibit = true;
          }
+      }
+#endif
+#ifdef HAVE_OPENXR
+      /* A laser press the menu closed on ended there: its release in
+       * the menu opened again is no click. */
+      if (     menu_input_headset_drives
+            && (menu_st->input_pointer_hw_state.flags
+               & MENU_INP_PTR_FLG_PRESS_SELECT))
+      {
+         menu_st->input_pointer_hw_state.flags &=
+               ~MENU_INP_PTR_FLG_PRESS_SELECT;
+         menu_input->select_inhibit = true;
       }
 #endif
    }
@@ -6796,6 +7565,11 @@ void menu_driver_toggle(
 #endif
 
       menu_st->flags               |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+
+      /* The window may have changed monitor, or its monitor mode,
+       * since the menu was last up; Menu Frame Rate's 'Display Rate'
+       * reads it again */
+      video_driver_window_output_changed();
 
       /* Menu should always run with swap interval 1 if vsync is on.
        * current_video can be NULL when the toggle runs while video is
@@ -6866,7 +7640,6 @@ void retroarch_menu_running(void)
    runloop_state_t *runloop_st     = runloop_state_get_ptr();
    video_driver_state_t *video_st  = video_state_get_ptr();
    settings_t *settings            = config_get_ptr();
-   input_driver_state_t *input_st  = input_state_get_ptr();
 #ifdef HAVE_OVERLAY
    bool input_overlay_hide_in_menu = settings->bools.input_overlay_hide_in_menu;
 #endif
@@ -6877,6 +7650,8 @@ void retroarch_menu_running(void)
    struct menu_state *menu_st      = &menu_driver_state;
    menu_handle_t *menu             = menu_st->driver_data;
    menu_input_t *menu_input        = &menu_st->input_state;
+
+   menu_event_starts_afresh = true;
 
    if (menu)
    {
@@ -6896,7 +7671,15 @@ void retroarch_menu_running(void)
       if (menu->driver_ctx && menu->driver_ctx->toggle)
          menu->driver_ctx->toggle(menu->userdata, true);
 
+      if (!(menu_st->flags & MENU_ST_FLAG_ALIVE))
+      {
+         menu_event_opens             = true;
+         /* Before the first frame that can draw the clock */
+         menu_timedate_capture_ampm();
+         menu_st->timedate_zone_order = (uint8_t)menu_timedate_host_order();
+      }
       menu_st->flags |= MENU_ST_FLAG_ALIVE;
+      menu_driver_drop_accept(true);
       menu_driver_toggle(
             video_st->current_video,
             video_st->data,
@@ -6905,8 +7688,7 @@ void retroarch_menu_running(void)
             settings,
             (menu_st->flags & MENU_ST_FLAG_ALIVE) ? true : false,
 #ifdef HAVE_OVERLAY
-                input_st->overlay_ptr
-            && (input_st->overlay_ptr->flags & INPUT_OVERLAY_ALIVE),
+            input_driver_overlay_alive(),
 #else
             false,
 #endif
@@ -6916,7 +7698,7 @@ void retroarch_menu_running(void)
    }
 
    /* Prevent stray input */
-   menu_st->input_driver_flushing_input = 2;
+   input_driver_hold_held_input();
 
 #ifdef HAVE_AUDIOMIXER
    if (audio_enable_menu && audio_enable_menu_bgm)
@@ -6927,7 +7709,7 @@ void retroarch_menu_running(void)
     * running the menu (note: it is not currently
     * possible for game focus to be enabled at this
     * point, but must safeguard against future changes) */
-   if (input_st->game_focus_state.enabled)
+   if (input_driver_game_focus_enabled())
    {
       enum input_game_focus_cmd_type game_focus_cmd = GAME_FOCUS_CMD_OFF;
       command_event(CMD_EVENT_GAME_FOCUS_TOGGLE, &game_focus_cmd);
@@ -6955,7 +7737,6 @@ void retroarch_menu_running_finished(bool quit)
    runloop_state_t *runloop_st     = runloop_state_get_ptr();
    video_driver_state_t*video_st   = video_state_get_ptr();
    settings_t *settings            = config_get_ptr();
-   input_driver_state_t *input_st  = input_state_get_ptr();
    struct menu_state *menu_st      = &menu_driver_state;
    menu_handle_t *menu             = menu_st->driver_data;
    menu_input_t *menu_input        = &menu_st->input_state;
@@ -6969,7 +7750,10 @@ void retroarch_menu_running_finished(bool quit)
       if (menu->driver_ctx && menu->driver_ctx->toggle)
          menu->driver_ctx->toggle(menu->userdata, false);
 
+      /* A hidden menu shows no preview, and keeps no camera open. */
+      menu_camera_preview_stop();
       menu_st->flags &= ~MENU_ST_FLAG_ALIVE;
+      menu_driver_drop_accept(false);
       /* Ramp the core's first frames back up. Not when quitting - nothing
        * is coming back. Not gated on menu_pause_libretro: the setting can be
        * turned off from inside the menu it paused, and a resume with no
@@ -6984,8 +7768,7 @@ void retroarch_menu_running_finished(bool quit)
             settings,
             menu_st->flags & MENU_ST_FLAG_ALIVE,
 #ifdef HAVE_OVERLAY
-                input_st->overlay_ptr
-            && (input_st->overlay_ptr->flags & INPUT_OVERLAY_ALIVE),
+            input_driver_overlay_alive(),
 #else
             false,
 #endif
@@ -6994,11 +7777,18 @@ void retroarch_menu_running_finished(bool quit)
             false);
    }
 
-   /* Prevent stray input */
-   menu_st->input_driver_flushing_input = 2;
+   /* What is held as the menu closes does nothing more, in the menu or
+    * in the content, until it is let go */
+   input_driver_hold_held_input();
 
    if (!quit)
    {
+      /* The menu paces itself through the frame limit; running
+       * content gets its fast-forward limit back. Paused content keeps
+       * the display-rate limit the pause set, and unpausing restores it. */
+      if (!(runloop_st->flags & RUNLOOP_FLAG_PAUSED))
+         command_event(CMD_EVENT_SET_FRAME_LIMIT, NULL);
+
 #ifdef HAVE_AUDIOMIXER
       /* Stop menu background music before we exit the menu */
       if (     settings
@@ -7017,7 +7807,7 @@ void retroarch_menu_running_finished(bool quit)
 
          if (      (auto_game_focus_type == AUTO_GAME_FOCUS_ON)
                || ((auto_game_focus_type == AUTO_GAME_FOCUS_DETECT)
-               && input_st->game_focus_state.core_requested))
+               && input_driver_game_focus_core_requested()))
          {
             enum input_game_focus_cmd_type game_focus_cmd = GAME_FOCUS_CMD_ON;
             command_event(CMD_EVENT_GAME_FOCUS_TOGGLE, &game_focus_cmd);
@@ -7076,17 +7866,26 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
          }
          break;
       case RARCH_MENU_CTL_DEINIT:
+         if (menu_media_launch_browsing || (menu_driver_media_startup_token() & 1))
+            menu_driver_media_open(NULL);
          if (     menu_st->driver_ctx
                && menu_st->driver_ctx->context_destroy)
             menu_st->driver_ctx->context_destroy(menu_st->userdata);
 
+         /* Retired previews must finish before the video device goes,
+          * including when the menu itself is being reused. */
+         gfx_thumbnail_anim_worker_deinit();
+
          if (menu_st->flags & MENU_ST_FLAG_DATA_OWN)
             return true;
+
+         gfx_thumbnail_parked_free();
 
          /* Abandon a pending deferred playlist parse before the
           * cache it would install goes away. */
          playlist_init_cached_defer_abort();
          playlist_free_cached();
+         gfx_thumbnail_results_deinit();
 
          /* End any in-flight background directory walk and drop an
           * unconsumed listing; late completions become no-ops. */
@@ -7136,6 +7935,7 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
             memset(&menu_st->input_state, 0, sizeof(menu_input_t));
             memset(&menu_st->input_pointer_hw_state, 0, sizeof(menu_input_pointer_hw_state_t));
 
+            menu_camera_preview_stop();
             if (     menu_st->driver_ctx
                   && menu_st->driver_ctx->free)
                menu_st->driver_ctx->free(menu_st->userdata);
@@ -7162,6 +7962,7 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
             /* Every list is gone, so every cbs has come back to the
              * pool; the chunks behind them go back to libc here. */
             menu_cbs_pool_deinit();
+            menu_driver_drop_accept(false);
             /* Same point in teardown: every node has been released, so
              * nothing is still sharing a fullpath. */
             menu_str_cache_flush();
@@ -7185,15 +7986,13 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
                free(menu_st->thumbnail_path_data);
             menu_st->thumbnail_path_data    = NULL;
 
-            /* The menu driver's free() above has reset every
-             * gfx_thumbnail_t, so the animated-thumbnail decode
-             * worker is idle and can be torn down (it is recreated
-             * lazily if the menu comes back). */
-            gfx_thumbnail_anim_worker_deinit();
-
             if (menu_st->driver_data->core_buf)
                free(menu_st->driver_data->core_buf);
             menu_st->driver_data->core_buf  = NULL;
+
+            if (menu_st->driver_data->core_dirs_buf)
+               free(menu_st->driver_data->core_dirs_buf);
+            menu_st->driver_data->core_dirs_buf = NULL;
 
             menu_st->flags &= ~(MENU_ST_FLAG_ENTRIES_NEED_REFRESH
                               | MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH);
@@ -7213,6 +8012,17 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
       case RARCH_MENU_CTL_POINTER_DOWN:
          {
             menu_ctx_pointer_t *point = (menu_ctx_pointer_t*)data;
+            unsigned dims           = menu_st->driver_ctx
+               && menu_st->driver_ctx->set_texture
+               ? disp_get_ptr()->framebuf_dims
+               : video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU);
+            menu_pointer_outside_press = (unsigned)point->x >= VIDEO_SCALE_W(dims)
+               || (unsigned)point->y >= VIDEO_SCALE_H(dims);
+            if (menu_pointer_outside_press)
+            {
+               point->retcode = 0;
+               return false;
+            }
             if (!menu_st->driver_ctx || !menu_st->driver_ctx->pointer_down)
             {
                point->retcode = 0;
@@ -7227,6 +8037,22 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
       case RARCH_MENU_CTL_POINTER_UP:
          {
             menu_ctx_pointer_t *point = (menu_ctx_pointer_t*)data;
+            unsigned dims           = menu_st->driver_ctx
+               && menu_st->driver_ctx->set_texture
+               ? disp_get_ptr()->framebuf_dims
+               : video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU);
+            if (menu_pointer_outside_press)
+            {
+               menu_pointer_outside_press = false;
+               point->retcode = 0;
+               return false;
+            }
+            if ((unsigned)point->x >= VIDEO_SCALE_W(dims)
+                  || (unsigned)point->y >= VIDEO_SCALE_H(dims))
+            {
+               point->retcode = 0;
+               return false;
+            }
             if (!menu_st->driver_ctx || !menu_st->driver_ctx->pointer_up)
             {
                point->retcode = 0;
@@ -7241,10 +8067,8 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
          break;
       case RARCH_MENU_CTL_OSK_PTR_AT_POS:
          {
-            unsigned output_size      = VIDEO_DRIVER_OUTPUT_SIZE(
-                  video_state_get_ptr());
-            unsigned width            = VIDEO_DRIVER_OUTPUT_WIDTH(output_size);
-            unsigned height           = VIDEO_DRIVER_OUTPUT_HEIGHT(output_size);
+            unsigned output_size      =
+               video_driver_get_ui_layer_dims(VIDEO_WINDOW_UI_MENU);
             menu_ctx_pointer_t *point = (menu_ctx_pointer_t*)data;
             if (!menu_st->driver_ctx || !menu_st->driver_ctx->osk_ptr_at_pos)
             {
@@ -7253,7 +8077,7 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
             }
             point->retcode = menu_st->driver_ctx->osk_ptr_at_pos(
                   menu_st->userdata,
-                  point->x, point->y, width, height);
+                  point->x, point->y, output_size);
          }
          break;
       case MENU_NAVIGATION_CTL_CLEAR:
@@ -7411,14 +8235,12 @@ bool menu_shader_manager_set_preset_from_live(
       struct video_shader *menu_shader,
       const struct video_shader *live_shader)
 {
-   struct menu_state *menu_st = &menu_driver_state;
-
    if (!menu_shader || !live_shader)
       return false;
 
    video_shader_copy_for_menu(menu_shader, live_shader);
 
-   menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   menu_shader_manager_refresh();
    command_event(CMD_EVENT_SHADER_PRESET_LOADED, NULL);
    return true;
 }
@@ -7427,7 +8249,6 @@ bool menu_shader_manager_set_preset(struct video_shader *menu_shader,
       enum rarch_shader_type type, const char *preset_path, bool apply)
 {
    bool ret                      = false;
-   struct menu_state *menu_st    = &menu_driver_state;
    settings_t *settings          = config_get_ptr();
 
    if (apply && !video_shader_apply_shader(settings, type, preset_path, true))
@@ -7437,6 +8258,19 @@ bool menu_shader_manager_set_preset(struct video_shader *menu_shader,
    {
       ret = true;
       goto clear;
+   }
+
+   /* A synchronous apply has already copied the driver's struct into
+    * the menu's; only a deferred load leaves it to be filled from the
+    * preset until the driver's own struct arrives. */
+   if (     apply
+         && menu_shader
+         && menu_shader == menu_shader_get()
+         && video_state_get_ptr()->shader_deferred.state
+            != SHADER_LOAD_COMPILING)
+   {
+      ret = true;
+      goto end;
    }
 
    /* Load stored Preset into menu on success.
@@ -7450,7 +8284,7 @@ bool menu_shader_manager_set_preset(struct video_shader *menu_shader,
    ret = true;
 
 end:
-   menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   menu_shader_manager_refresh();
    command_event(CMD_EVENT_SHADER_PRESET_LOADED, NULL);
    return ret;
 
@@ -7481,7 +8315,6 @@ bool menu_shader_manager_append_preset(struct video_shader *shader,
    bool ret                      = false;
    const char *dir_video_shader  = config_get_ptr()->paths.directory_video_shader;
    enum rarch_shader_type type   = menu_shader_manager_get_type(shader);
-   struct menu_state *menu_st    = &menu_driver_state;
 
    if (!preset_path || !*preset_path)
    {
@@ -7495,7 +8328,7 @@ bool menu_shader_manager_append_preset(struct video_shader *shader,
 
    ret = true;
 
-   menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   menu_shader_manager_refresh();
    command_event(CMD_EVENT_SHADER_PRESET_LOADED, NULL);
    return ret;
 
@@ -7578,6 +8411,36 @@ int action_cycle_thumbnail(unsigned mode)
    return 0;
 }
 
+/* Named buttons: Left/Up and Right/Down move the highlight and stop at
+ * the ends, OK presses it, Back and Info press Cancel (the first) */
+static void menu_dialog_buttons_action(struct menu_state *menu_st,
+      enum menu_action action)
+{
+   menu_dialog_t *d = &menu_st->dialog_st;
+   switch (action)
+   {
+      case MENU_ACTION_LEFT:
+      case MENU_ACTION_UP:
+         if (d->button_highlight > 0)
+            d->button_highlight--;
+         break;
+      case MENU_ACTION_RIGHT:
+      case MENU_ACTION_DOWN:
+         if (d->button_highlight + 1 < (int)d->button_count)
+            d->button_highlight++;
+         break;
+      case MENU_ACTION_OK:
+         menu_dialog_press(menu_st, d->button_highlight);
+         break;
+      case MENU_ACTION_CANCEL:
+      case MENU_ACTION_INFO:
+         menu_dialog_press(menu_st, 0);
+         break;
+      default:
+         break;
+   }
+}
+
 /**
  * menu_iterate:
  * @input                    : input sample for this frame
@@ -7614,6 +8477,19 @@ static int generic_menu_iterate(
       label                        = list->list[list->size - 1].label;
 
    menu->menu_state_msg[0]         = '\0';
+   menu->menu_state_text           = NULL;
+
+   /* buttons held on an empty combination row: what it is to do is
+    * picked next, from a list opened over this one */
+   {
+      unsigned number, pad;
+      if (input_entry_capture_take_fresh(&number, &pad))
+         menu_setting_entry_target_pick(number, pad);
+      /* the response time's list, after what it does was picked */
+      menu_setting_entry_pending();
+      if (list && list->size)
+         label                     = list->list[list->size - 1].label;
+   }
 
    iterate_type                    = action_iterate_type(label, menu_st);
    menu_st->flags                 &= ~MENU_ST_FLAG_IS_BINDING;
@@ -7654,33 +8530,79 @@ static int generic_menu_iterate(
             BIT64_SET(menu->state, MENU_STATE_POP_STACK);
          break;
       case ITERATE_TYPE_CONFIRM:
-         strlcpy(menu->menu_state_msg,
-               msg_hash_to_str((enum msg_hash_enums)menu_st->dialog_st.confirm_msg),
-               sizeof(menu->menu_state_msg));
+#ifdef HAVE_CORE_SIGNATURES
+         if (menu_st->dialog_st.button_count)
+            menu->menu_state_text = menu_core_warning_text();
+         else
+#endif
+            menu->menu_state_text = menu_st->dialog_st.confirm_text
+                  ? menu_st->dialog_st.confirm_text
+                  : msg_hash_to_str(
+                     (enum msg_hash_enums)menu_st->dialog_st.confirm_msg);
 
 #ifdef HAVE_ACCESSIBILITY
-         if (     (iterate_type != last_iterate_type)
+         /* Also when the warning comes up after a confirm or a newer
+          * request replaces it: the type stays CONFIRM */
+         if (     (   (iterate_type != last_iterate_type)
+                   || menu_st->dialog_st.button_announce)
                && is_accessibility_enabled(
                   accessibility_enable,
                   access_st->enabled))
             accessibility_speak_priority(
                   accessibility_enable,
                   accessibility_narrator_speech_speed,
-                  menu->menu_state_msg, 10);
+                  MENU_STATE_TEXT(menu), 10);
 #endif
+         menu_st->dialog_st.button_announce = false;
 
          BIT64_SET(menu->state, MENU_STATE_RENDER_MESSAGEBOX);
          BIT64_SET(menu->state, MENU_STATE_POST_ITERATE);
-         if (     action == MENU_ACTION_OK
-               || action == MENU_ACTION_SELECT
-               || action == MENU_ACTION_CANCEL
-               || action == MENU_ACTION_INFO)
+
+         /* Named buttons answer for themselves, and the box is no
+          * screen of the stack's */
+         if (menu_st->dialog_st.button_count)
+         {
+#ifdef HAVE_ACCESSIBILITY
+            int was = menu_st->dialog_st.button_highlight;
+#endif
+            menu_dialog_buttons_action(menu_st, action);
+#ifdef HAVE_ACCESSIBILITY
+            if (     menu_st->dialog_st.button_count
+                  && menu_st->dialog_st.button_highlight != was
+                  && is_accessibility_enabled(
+                     accessibility_enable,
+                     access_st->enabled))
+               accessibility_speak_priority(
+                     accessibility_enable,
+                     accessibility_narrator_speech_speed,
+                     msg_hash_to_str((enum msg_hash_enums)
+                        menu_st->dialog_st.button_label[
+                        menu_st->dialog_st.button_highlight]), 10);
+#endif
+            break;
+         }
+
+         /* Pop only a screen the confirm pushed */
+         if (     (   action == MENU_ACTION_OK
+                   || action == MENU_ACTION_SELECT
+                   || action == MENU_ACTION_CANCEL
+                   || action == MENU_ACTION_INFO)
+               && menu_should_pop_stack(label))
             BIT64_SET(menu->state, MENU_STATE_POP_STACK);
 
          if (menu_st->dialog_st.confirm_cmd)
          {
-            if (action == MENU_ACTION_OK || action == MENU_ACTION_SELECT)
-               menu_dialog_confirm(menu_st);
+            if (action == MENU_ACTION_LEFT || action == MENU_ACTION_UP)
+               menu_st->dialog_st.button_highlight = 0;
+            else if (action == MENU_ACTION_RIGHT || action == MENU_ACTION_DOWN)
+               menu_st->dialog_st.button_highlight = 1;
+            else if (action == MENU_ACTION_OK || action == MENU_ACTION_SELECT)
+            {
+               if (menu_st->dialog_st.button_highlight == 0)
+                  menu_dialog_confirm_clear(menu_st);
+               else
+                  menu_dialog_confirm(menu_st);
+            }
             else if (action == MENU_ACTION_CANCEL || action == MENU_ACTION_INFO)
                menu_dialog_confirm_clear(menu_st);
          }
@@ -7703,6 +8625,58 @@ static int generic_menu_iterate(
             else
                BIT64_SET(menu->state, MENU_STATE_RENDER_MESSAGEBOX);
          }
+         break;
+      case ITERATE_TYPE_ENTRY_CAPTURE:
+         /* the menu takes none of what is pressed meanwhile: the
+          * capture has had it (it runs in the input pass, ahead of
+          * this) */
+         menu_st->flags |= MENU_ST_FLAG_IS_BINDING;
+         if (!menu_input_entry_capture_iterate(menu->menu_state_msg,
+                  sizeof(menu->menu_state_msg)))
+            BIT64_SET(menu->state, MENU_STATE_RENDER_MESSAGEBOX);
+         break;
+      case ITERATE_TYPE_REMAP_FIND:
+         /* the menu's own controls are left alone meanwhile */
+         menu_st->flags |= MENU_ST_FLAG_IS_BINDING;
+
+         if (menu_input_remap_find_iterate(menu->menu_state_msg,
+                  sizeof(menu->menu_state_msg), current_time))
+         {
+            size_t selection         = menu_st->selection_ptr;
+            menu_list_t *menu_list   = menu_st->entries.list;
+            file_list_t *entries;
+
+            menu_entries_pop_stack(&selection, 0, 0);
+            menu_st->selection_ptr   = selection;
+
+            /* onto the entry of the button that was pressed: the same
+             * list, with the pad's entries or the keyboard's */
+            entries = menu_list
+               ? MENU_LIST_GET_SELECTION(menu_list, (unsigned)0) : NULL;
+            if (entries && menu_remap_find.found >= 0)
+            {
+               size_t   k;
+               unsigned at   = (menu_remap_find.port * RARCH_ANALOG_BIND_LIST_END)
+                  + (unsigned)menu_remap_find.found;
+               for (k = 0; k < entries->size; k++)
+                  if (     entries->list[k].type
+                           == MENU_SETTINGS_INPUT_DESC_BEGIN + at
+                        || entries->list[k].type
+                           == MENU_SETTINGS_INPUT_DESC_KBD_BEGIN + at)
+                  {
+                     menu_st->selection_ptr = k;
+                     /* and the list scrolled to it: a stick's entry
+                      * is past the first screen of them */
+                     if (     menu_st->driver_ctx
+                           && menu_st->driver_ctx->navigation_set)
+                        menu_st->driver_ctx->navigation_set(
+                              menu_st->userdata, true);
+                     break;
+                  }
+            }
+         }
+         else
+            BIT64_SET(menu->state, MENU_STATE_RENDER_MESSAGEBOX);
          break;
       case ITERATE_TYPE_INFO:
          {
@@ -7738,9 +8712,8 @@ static int generic_menu_iterate(
                            strlcpy(menu->menu_state_msg, entry->description,
                                  sizeof(menu->menu_state_msg));
                         else
-                           strlcpy(menu->menu_state_msg,
-                                 msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_INFORMATION_AVAILABLE),
-                                 sizeof(menu->menu_state_msg));
+                           menu->menu_state_text = msg_hash_to_str(
+                                 MENU_ENUM_LABEL_VALUE_NO_INFORMATION_AVAILABLE);
 
                         ret = 0;
                      }
@@ -7760,9 +8733,8 @@ static int generic_menu_iterate(
                                  core_info->description,
                                  sizeof(menu->menu_state_msg));
                         else
-                           strlcpy(menu->menu_state_msg,
-                                 msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_INFORMATION_AVAILABLE),
-                                 sizeof(menu->menu_state_msg));
+                           menu->menu_state_text = msg_hash_to_str(
+                                 MENU_ENUM_LABEL_VALUE_NO_INFORMATION_AVAILABLE);
 
                         ret = 0;
                      }
@@ -7777,10 +8749,9 @@ static int generic_menu_iterate(
                         menu_driver_get_current_menu_sublabel(
                               menu_st,
                               menu->menu_state_msg, sizeof(menu->menu_state_msg));
-                        if (string_is_equal(menu->menu_state_msg, ""))
-                           strlcpy(menu->menu_state_msg,
-                                 msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_INFORMATION_AVAILABLE),
-                                 sizeof(menu->menu_state_msg));
+                        if (!*menu->menu_state_msg)
+                           menu->menu_state_text = msg_hash_to_str(
+                                 MENU_ENUM_LABEL_VALUE_NO_INFORMATION_AVAILABLE);
                      }
                      break;
                }
@@ -7791,7 +8762,7 @@ static int generic_menu_iterate(
                         accessibility_enable,
                         access_st->enabled))
                {
-                  if (string_is_equal(menu->menu_state_msg,
+                  if (string_is_equal(MENU_STATE_TEXT(menu),
                            msg_hash_to_str(
                               MENU_ENUM_LABEL_VALUE_NO_INFORMATION_AVAILABLE)))
                   {
@@ -7803,7 +8774,7 @@ static int generic_menu_iterate(
                         accessibility_speak_priority(
                               accessibility_enable,
                               accessibility_narrator_speech_speed,
-                              menu->menu_state_msg, 10);
+                              MENU_STATE_TEXT(menu), 10);
                      else
                         accessibility_speak_priority(
                               accessibility_enable,
@@ -7814,7 +8785,7 @@ static int generic_menu_iterate(
                      accessibility_speak_priority(
                            accessibility_enable,
                            accessibility_narrator_speech_speed,
-                           menu->menu_state_msg, 10);
+                           MENU_STATE_TEXT(menu), 10);
                }
 #endif
             }
@@ -7895,17 +8866,25 @@ static int generic_menu_iterate(
                      ret = 0;
                   }
                   /* Use detailed help text for 'Analog to Digital', which
-                   * is the first item in global input settings */
+                   * is the fourth item in global input settings, otherwise
+                   * use sublabels as usual. */
                   else if (type == MENU_SETTINGS_INPUT_ANALOG_DPAD_MODE
-                        || type == MENU_SETTINGS_INPUT_BEGIN)
+                        || type == MENU_SETTINGS_INPUT_BEGIN + 3)
                      ret = msg_hash_get_help_enum(MENU_ENUM_LABEL_VALUE_INPUT_ADC_TYPE,
                            menu->menu_state_msg, sizeof(menu->menu_state_msg));
+                  else if (type >= MENU_SETTINGS_INPUT_BEGIN
+                        && type <  MENU_SETTINGS_INPUT_BINDS_BEGIN)
+                  {
+                     menu_driver_get_current_menu_sublabel(
+                           menu_st,
+                           menu->menu_state_msg, sizeof(menu->menu_state_msg));
+
+                     ret = 0;
+                  }
                   else
                   {
-                     strlcpy(menu->menu_state_msg,
-                           msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_INFORMATION_AVAILABLE),
-                           sizeof(menu->menu_state_msg));
-
+                     menu->menu_state_text = msg_hash_to_str(
+                           MENU_ENUM_LABEL_VALUE_NO_INFORMATION_AVAILABLE);
                      ret = 0;
                   }
                }
@@ -8042,6 +9021,20 @@ static int generic_menu_iterate(
    return 0;
 }
 
+bool menu_driver_dismiss_fullscreen(void)
+{
+   struct menu_state *menu_st = &menu_driver_state;
+   menu_entry_t entry;
+   if (!menu_st->driver_ctx || !menu_st->driver_ctx->environ_cb
+         || menu_st->driver_ctx->environ_cb(
+            MENU_ENVIRON_QUERY_FULLSCREEN_THUMBNAILS, NULL, menu_st->userdata) != 0)
+      return false;
+   MENU_ENTRY_INITIALIZE(entry);
+   menu_entry_get(&entry, 0, menu_st->selection_ptr, NULL, true);
+   menu_entry_action(&entry, menu_st->selection_ptr, MENU_ACTION_CANCEL);
+   return true;
+}
+
 int generic_menu_entry_action(
       void *userdata, menu_entry_t *entry, size_t i,
       enum menu_action action)
@@ -8073,7 +9066,11 @@ int generic_menu_entry_action(
       case MENU_ACTION_UP:
          if (selection_buf_size > 0)
          {
-            unsigned scroll_speed  = (unsigned)((MAX(scroll_accel, 2) - 2) / 4 + 1);
+            /* a repeat moves the entries its clock made due (see
+             * menu_event()); a press moves one */
+            unsigned scroll_speed  = menu_st->scroll.steps
+               ? menu_st->scroll.steps
+               : (unsigned)((MAX(scroll_accel, 2) - 2) / 4 + 1);
             if (!(menu_st->selection_ptr == 0 && !wraparound_enable))
             {
                size_t idx             = 0;
@@ -8102,7 +9099,11 @@ int generic_menu_entry_action(
       case MENU_ACTION_DOWN:
          if (selection_buf_size > 0)
          {
-            unsigned scroll_speed  = (unsigned)((MAX(scroll_accel, 2) - 2) / 4 + 1);
+            /* a repeat moves the entries its clock made due (see
+             * menu_event()); a press moves one */
+            unsigned scroll_speed  = menu_st->scroll.steps
+               ? menu_st->scroll.steps
+               : (unsigned)((MAX(scroll_accel, 2) - 2) / 4 + 1);
             if (!(menu_st->selection_ptr >= selection_buf_size - 1
                   && !wraparound_enable))
             {
@@ -8363,11 +9364,67 @@ int generic_menu_entry_action(
          ? MENU_LIST_GET(menu_list, (unsigned)0) : NULL;
 
       if (selection_buf && menu_stack)
+      {
+         /* A rebuild no key asked for (MENU_ACTION_NOOP: a task
+          * finishing, a pad plugged in) keeps the cursor on its entry:
+          * some lists reset it, or move it to their checked entry, on
+          * every build. Where rows shifted or changed, the menu level
+          * changed, or a key caused the rebuild, the list's own choice
+          * stands.
+          *
+          * The rebuild frees the old entry's strings, so its path is
+          * remembered as a hash (no copy, no allocation) together with
+          * its type. A hash collision can only keep the cursor on the
+          * same row of a list of the same size at the same level. */
+         size_t old_size       = selection_buf->size;
+         size_t old_depth      = menu_stack->size;
+         size_t old_selection  = menu_st->selection_ptr;
+         unsigned old_type     = 0;
+         uint32_t old_hash     = 0;
+         bool keep_cursor      = false;
+
+         if (     action == MENU_ACTION_NOOP
+               && old_selection < old_size
+               && selection_buf->list[old_selection].path)
+         {
+            old_type    = selection_buf->list[old_selection].type;
+            old_hash    = djb2_calculate(
+                  selection_buf->list[old_selection].path);
+            keep_cursor = true;
+         }
+
          menu_driver_displaylist_push(
                menu_st,
                settings,
                selection_buf,
                menu_stack);
+
+         if (keep_cursor && menu_st->selection_ptr != old_selection)
+         {
+            const file_list_t *new_buf   = menu_st->entries.list
+               ? MENU_LIST_GET_SELECTION(menu_st->entries.list, (unsigned)0)
+               : NULL;
+            const file_list_t *new_stack = menu_st->entries.list
+               ? MENU_LIST_GET(menu_st->entries.list, (unsigned)0)
+               : NULL;
+
+            if (     new_buf
+                  && new_stack
+                  && new_stack->size == old_depth
+                  && new_buf->size   == old_size
+                  && new_buf->list[old_selection].type == old_type
+                  && new_buf->list[old_selection].path
+                  && djb2_calculate(new_buf->list[old_selection].path)
+                     == old_hash)
+            {
+               menu_st->selection_ptr = old_selection;
+               if (     menu_st->driver_ctx
+                     && menu_st->driver_ctx->navigation_set)
+                  menu_st->driver_ctx->navigation_set(menu_st->userdata,
+                        true);
+            }
+         }
+      }
       menu_st->flags   &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
    }
 
@@ -8516,6 +9573,369 @@ static void menu_driver_pump_pending(struct menu_state *menu_st,
    menu_st->flags &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
 }
 
+#ifdef HAVE_PYROWAVE
+static void menu_driver_pyrowave_refresh(struct menu_state *menu_st,
+      settings_t *settings)
+{
+   file_list_t *stack, *entries;
+   menu_st->frame_work &= ~MENU_FRAME_WORK_PYROWAVE;
+   if (!menu_st->entries.list) return;
+   stack = MENU_LIST_GET(menu_st->entries.list, 0);
+   entries = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   if (stack && stack->size && entries &&
+         !strcmp(stack->list[stack->size - 1].label, MENU_ENUM_LABEL_DEFERRED_RECORDING_SETTINGS_LIST_STR))
+      menu_driver_displaylist_push(menu_st, settings, entries, stack);
+}
+#endif
+
+int menu_driver_media_startup_token(void)
+{
+   return retro_atomic_load_acquire_int(&menu_media_startup);
+}
+
+void menu_driver_media_startup_ready(int token)
+{
+   if (token & 1)
+      retro_atomic_cas_int(&menu_media_startup, token, 0);
+}
+
+static void menu_driver_media_launch_clear(void)
+{
+   free(menu_media_launch_path);
+   menu_media_launch_path = NULL;
+   menu_media_launch_browsing = false;
+}
+
+bool menu_driver_media_can_open(const char *path)
+{
+   settings_t *settings = config_get_ptr();
+   const menu_ctx_driver_t *driver = menu_driver_find_driver(settings,
+         "menu", false);
+   const char *ident = driver ? driver->ident : NULL;
+   enum image_type_enum type;
+   if (!path)
+      return false;
+#ifdef HAVE_AUDIOMIXER
+   if (path_is_media_type(path) == RARCH_CONTENT_MUSIC)
+      return settings->bools.multimedia_builtin_mediaplayer_enable
+         && !strstr(path, "://") && !path_contains_compressed_file(path)
+         && audio_driver_mixer_extension_supported(path_get_extension(path))
+         && (string_is_equal(ident, "ozone") || string_is_equal(ident, "xmb")
+            || string_is_equal(ident, "rgui") || string_is_equal(ident, "glui")
+            || string_is_equal(ident, "pix16"));
+#endif
+   type = image_texture_get_type(path);
+   return !(type == IMAGE_TYPE_NONE || type == IMAGE_TYPE_DDS
+         || strstr(path, "://")
+         || (path_contains_compressed_file(path)
+            && (type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM))
+         || ((type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM)
+            ? !settings->bools.multimedia_builtin_mediaplayer_enable
+            : !settings->bools.multimedia_builtin_imageviewer_enable)
+         || (!string_is_equal(ident, "ozone") && !string_is_equal(ident, "xmb")
+            && !string_is_equal(ident, "rgui") && !string_is_equal(ident, "glui")
+            && !string_is_equal(ident, "pix16")));
+}
+
+/* Queues @path to be shown selected in its directory once the menu is
+ * up, and opened as if picked there.  A viewer launch covers the menu
+ * until the viewer is up; any other launch shows the menu as it is. */
+static bool menu_driver_launch_open(const char *path, bool cover)
+{
+   char *copy = (char *)malloc(PATH_MAX_LENGTH);
+   const char *member = path_get_archive_delim(path);
+   size_t length = member ? (size_t)(member - path) : strlen(path);
+   if (!copy)
+      return false;
+   if (length >= PATH_MAX_LENGTH)
+   {
+      free(copy);
+      return false;
+   }
+   memcpy(copy, path, length);
+   copy[length] = '\0';
+   if (!path_resolve_realpath(copy, PATH_MAX_LENGTH, false)
+         || (member && strlcat(copy, member, PATH_MAX_LENGTH) >= PATH_MAX_LENGTH))
+   {
+      free(copy);
+      return false;
+   }
+   free(menu_media_launch_path);
+   menu_media_launch_path = copy;
+   menu_media_launch_browsing = menu_media_launch_activate = false;
+   menu_media_launch_serial = menu_media_launch_serial >= 0x3fffffffU
+      ? 1 : menu_media_launch_serial + 1;
+   retro_atomic_store_release_int(&menu_media_startup,
+         cover ? (int)(menu_media_launch_serial << 1) : 0);
+   return true;
+}
+
+bool menu_driver_media_open(const char *path)
+{
+   if (!path)
+   {
+      menu_driver_media_launch_clear();
+      menu_media_launch_activate = false;
+      retro_atomic_store_release_int(&menu_media_startup, 0);
+      return false;
+   }
+   if (!menu_driver_media_can_open(path))
+      return false;
+   return menu_driver_launch_open(path, true);
+}
+
+bool menu_driver_detect_core_open(const char *path)
+{
+   const menu_ctx_driver_t *driver = menu_driver_find_driver(
+         config_get_ptr(), "menu", false);
+   if (     !path || !*path
+         || !driver || string_is_equal(driver->ident, "null"))
+      return false;
+   return menu_driver_launch_open(path, false);
+}
+
+static enum menu_action menu_driver_media_launch(struct menu_state *menu_st,
+      enum menu_action action)
+{
+   file_list_t *list;
+   size_t i;
+   const char *selected;
+   if (action != MENU_ACTION_NOOP && menu_driver_media_startup_token())
+   {
+      menu_driver_media_open(NULL);
+      return action;
+   }
+   if (!menu_media_launch_path || !menu_st->driver_data
+         || !menu_st->entries.list || task_content_load_pending())
+      return action;
+   if (action != MENU_ACTION_NOOP)
+   {
+      menu_driver_media_open(NULL);
+      return action;
+   }
+   if (!menu_media_launch_browsing)
+   {
+      char *directory = strdup(menu_media_launch_path);
+      int result;
+      char *member = directory ? (char*)path_get_archive_delim(directory) : NULL;
+      if (!directory)
+      {
+         menu_driver_media_open(NULL);
+         return action;
+      }
+      if (member)
+         *member = '\0';
+      else
+         path_basedir(directory);
+      menu_st->flags &= ~(MENU_ST_FLAG_PENDING_QUICK_MENU
+            | MENU_ST_FLAG_PENDING_STARTUP_PAGE);
+      result = generic_action_ok_displaylist_push(NULL, directory,
+            MENU_ENUM_LABEL_FAVORITES_STR, FILE_TYPE_DIRECTORY, 0, 0,
+            ACTION_OK_DL_CONTENT_LIST);
+      free(directory);
+      if (result != 0)
+         menu_driver_media_open(NULL);
+      else
+         menu_media_launch_browsing = true;
+      return MENU_ACTION_NOOP;
+   }
+   if (menu_dirwalk_pending() || MENU_ENTRIES_NEEDS_REFRESH(menu_st))
+      return action;
+   if (menu_st->driver_ctx->populate_entries)
+   {
+      file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+      if (stack && stack->size)
+      {
+         struct item_file *entry = &stack->list[stack->size - 1];
+         /* The asynchronous refresh may have retained the previous page. */
+         menu_st->flags &= ~MENU_ST_FLAG_PREVENT_POPULATE;
+         menu_st->driver_ctx->populate_entries(menu_st->userdata,
+               entry->path, entry->label, entry->type);
+      }
+   }
+   list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   selected = path_get_archive_delim(menu_media_launch_path);
+   selected = selected ? selected + 1 : path_basename(menu_media_launch_path);
+   for (i = 0; list && i < list->size; i++)
+      if (string_is_equal(list->list[i].path, selected))
+      {
+         menu_st->selection_ptr = i;
+         if (menu_st->driver_ctx->navigation_set)
+            menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
+         menu_driver_media_launch_clear();
+         menu_media_launch_activate = true;
+         return MENU_ACTION_OK;
+      }
+   menu_driver_media_open(NULL);
+   return action;
+}
+
+/* Whether the list shown lists the controllers: Controllers, Port N
+ * Controls and its Controllers, Add Controller, or a Device Index
+ * dropdown */
+static bool menu_driver_lists_pads(void)
+{
+   unsigned e;
+   const char *path  = NULL;
+   const char *label = NULL;
+   menu_entries_get_last_stack(&path, &label, NULL, NULL, NULL);
+   if (!label)
+      return false;
+   if (     string_is_equal(label,
+               MENU_ENUM_LABEL_DEFERRED_INPUT_CONTROLLERS_LIST_STR)
+         || string_is_equal(label,
+               MENU_ENUM_LABEL_DEFERRED_USER_BINDS_LIST_STR)
+         || string_is_equal(label,
+               MENU_ENUM_LABEL_DEFERRED_INPUT_PORT_CONTROLLERS_LIST_STR)
+         || string_is_equal(label,
+               MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_INPUT_PLAYS_AS_ADD_STR))
+      return true;
+   if (     !path
+         || !string_is_equal(label,
+               MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_STR))
+      return false;
+   e = string_to_unsigned(path);
+   return e >= MENU_ENUM_LABEL_INPUT_DEVICE_INDEX
+       && e <= MENU_ENUM_LABEL_INPUT_DEVICE_INDEX_LAST;
+}
+
+/* Whether the list on screen lists the controllers, kept while two of
+ * them show one name: asked as a list is made and as names come to be
+ * shared, never as a frame runs. */
+static void menu_driver_pads_listed_update(struct menu_state *menu_st)
+{
+   bool listed = menu_driver_lists_pads();
+   /* the frame runs once more on a change, to begin or to clear */
+   if (listed != menu_st->pads_listed)
+      menu_st->frame_work |= MENU_FRAME_WORK_PAD_FIND;
+   menu_st->pads_listed = listed;
+}
+
+/* A list was made for the screen (menu_displaylist_process()) */
+void menu_driver_pads_list_made(void)
+{
+   struct menu_state *menu_st = &menu_driver_state;
+   if (INPUT_DEVICES_SHARE_NAME())
+      menu_driver_pads_listed_update(menu_st);
+}
+
+/* Two connected controllers came to show one name, or no longer do
+ * (input_config_retag_devices()): a list of the controllers on screen
+ * is made again, so its rows take or drop what a press marks, and the
+ * frame looks for presses while they are shared on such a list. */
+void menu_driver_pads_alike_changed(void)
+{
+   struct menu_state *menu_st = &menu_driver_state;
+   const char *label          = NULL;
+   if (!menu_st->entries.list)
+   {
+      menu_st->pads_listed = false;
+      return;
+   }
+   menu_driver_pads_listed_update(menu_st);
+   menu_st->frame_work |= MENU_FRAME_WORK_PAD_FIND;
+   /* the lists of the controllers, and those naming them with a tag */
+   menu_entries_get_last_stack(NULL, &label, NULL, NULL, NULL);
+   if (     menu_st->pads_listed
+         || string_is_equal(label, MENU_ENUM_LABEL_INPUT_INFORMATION_STR)
+         || string_is_equal(label,
+               MENU_ENUM_LABEL_DEFERRED_REMAPPINGS_PORT_LIST_STR))
+      menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                      | MENU_ST_FLAG_PREVENT_POPULATE;
+}
+
+/* While two connected controllers show one name on a list of them, and
+ * once more after, to clear what was kept then. Each pad is read where
+ * the poll left it (input_driver_pads_held()). RGUI draws only what
+ * changed, so a mark coming or going asks it to. */
+static void menu_driver_mark_pressed_pads(struct menu_state *menu_st,
+      gfx_display_t *p_disp, retro_time_t current_time)
+{
+   uint32_t marked = 0;
+   /* with no name shared, a mark would only hide the value */
+   bool share      = INPUT_DEVICES_SHARE_NAME() && menu_st->pads_listed;
+
+   if (share)
+   {
+      uint32_t held[MAX_INPUT_DEVICES];
+      int16_t axes[MAX_INPUT_DEVICES][INPUT_PAD_VIEW_AXES];
+      uint32_t named = input_driver_pads_held(held, axes);
+      unsigned s;
+      for (s = 0; s < MAX_INPUT_DEVICES; s++)
+      {
+         unsigned a;
+         uint16_t off = 0;
+         if (!(named & (1u << s)))
+         {
+            menu_st->pad_pressed_us[s] = 0;
+            menu_st->pad_down[s]       = 0;
+            menu_st->pad_axis_off[s]   = 0;
+            menu_st->pad_rest_known   &= ~(1u << s);
+            continue;
+         }
+         /* an axis is pressed half its range from where it rested */
+         if (!(menu_st->pad_rest_known & (1u << s)))
+         {
+            memcpy(menu_st->pad_axis_rest[s], axes[s], sizeof(axes[s]));
+            menu_st->pad_rest_known |= 1u << s;
+         }
+         for (a = 0; a < INPUT_PAD_VIEW_AXES; a++)
+         {
+            int d = axes[s][a] - menu_st->pad_axis_rest[s][a];
+            if (d > 0x4000 || d < -0x4000)
+               off |= (uint16_t)(1u << a);
+         }
+         /* only a new press marks: a button left down (a shifter in
+          * gear, a toggle) would hide the row's value */
+         if (     (held[s] & ~menu_st->pad_down[s])
+               || (off & ~menu_st->pad_axis_off[s]))
+            menu_st->pad_pressed_us[s] = current_time;
+         menu_st->pad_down[s]     = held[s];
+         menu_st->pad_axis_off[s] = off;
+         if (     menu_st->pad_pressed_us[s]
+               && current_time - menu_st->pad_pressed_us[s]
+                  < MENU_PAD_PRESSED_HOLD_US)
+            marked |= 1u << s;
+      }
+   }
+   else
+   {
+      /* unread here, so a button down when marks are back is new, and
+       * a press from before must not mark again */
+      memset(menu_st->pad_down, 0, sizeof(menu_st->pad_down));
+      memset(menu_st->pad_axis_off, 0, sizeof(menu_st->pad_axis_off));
+      memset(menu_st->pad_pressed_us, 0, sizeof(menu_st->pad_pressed_us));
+      menu_st->pad_rest_known = 0;
+      menu_st->frame_work &= ~MENU_FRAME_WORK_PAD_FIND;
+   }
+   menu_st->pad_find_hint = share;
+   if (marked != menu_st->pads_marked)
+   {
+      menu_st->pads_marked = marked;
+      p_disp->flags       |= GFX_DISP_FLAG_FB_DIRTY;
+   }
+}
+
+/* What a frame has to do beyond drawing, rarely: a deferred playlist
+ * read to advance, presses to look for. Kept apart so that a frame
+ * with neither tests one word. */
+static VIDEO_NOINLINE void menu_driver_frame_work(struct menu_state *menu_st,
+      gfx_display_t *p_disp, settings_t *settings, retro_time_t current_time)
+{
+   if (menu_st->frame_work & MENU_FRAME_WORK_PLAYLIST)
+   {
+      menu_driver_pump_pending(menu_st, settings);
+      if (!playlist_init_cached_pending())
+         menu_st->frame_work &= ~MENU_FRAME_WORK_PLAYLIST;
+   }
+#ifdef HAVE_PYROWAVE
+   if (menu_st->frame_work & MENU_FRAME_WORK_PYROWAVE)
+      menu_driver_pyrowave_refresh(menu_st, settings);
+#endif
+   if (menu_st->frame_work & MENU_FRAME_WORK_PAD_FIND)
+      menu_driver_mark_pressed_pads(menu_st, p_disp, current_time);
+}
+
 bool menu_driver_iterate(
       struct menu_state *menu_st,
       gfx_display_t *p_disp,
@@ -8524,22 +9944,44 @@ bool menu_driver_iterate(
       enum menu_action action,
       retro_time_t current_time)
 {
-   menu_driver_pump_pending(menu_st, settings);
+#ifdef HAVE_AUDIOMIXER
+   gfx_music_player_reap();
+#endif
+   if (menu_st->frame_work)
+      menu_driver_frame_work(menu_st, p_disp, settings, current_time);
+   action = menu_driver_media_launch(menu_st, action);
 
-   return ( menu_st->driver_data
-         && generic_menu_iterate(
-            menu_st,
-            p_disp,
-            p_anim,
-            settings,
-            menu_st->driver_data,
-            menu_st->userdata, action,
-            current_time) != -1);
+#ifdef RETRO_ATOMIC_HAS_PTR
+   if (retro_atomic_load_relaxed_ptr(&menu_drop_pending))
+   {
+      struct string_list *files = (struct string_list*)
+            retro_atomic_exchange_ptr(&menu_drop_pending, NULL);
+      if (files)
+      {
+         menu_entry_drop(menu_st->selection_ptr, files);
+         string_list_free(files);
+      }
+   }
+#endif
+
+   {
+      bool result = menu_st->driver_data
+         && generic_menu_iterate(menu_st, p_disp, p_anim, settings,
+               menu_st->driver_data, menu_st->userdata, action,
+               current_time) != -1;
+      if (menu_media_launch_activate)
+      {
+         int token = menu_driver_media_startup_token();
+         menu_media_launch_activate = false;
+         if (token)
+            retro_atomic_cas_int(&menu_media_startup, token, token | 1);
+      }
+      return result;
+   }
 }
 
 bool menu_input_dialog_start_search(void)
 {
-   input_driver_state_t *input_st          = input_state_get_ptr();
    settings_t *settings                    = config_get_ptr();
 #ifdef HAVE_ACCESSIBILITY
    bool accessibility_enable               = settings->bools.accessibility_enable;
@@ -8557,11 +9999,6 @@ bool menu_input_dialog_start_search(void)
 #endif
    menu_st->flags                         |= MENU_ST_FLAG_INP_DLG_KB_DISPLAY;
    menu_st->input_dialog_kb_text_type      = MENU_INPUT_DIALOG_KB_TYPE_TEXT;
-   strlcpy(menu_st->input_dialog_kb_label,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SEARCH),
-         sizeof(menu_st->input_dialog_kb_label));
-
-   input_keyboard_line_free(input_st);
 
 #ifdef HAVE_ACCESSIBILITY
    if (is_accessibility_enabled(
@@ -8574,41 +10011,34 @@ bool menu_input_dialog_start_search(void)
 #endif
 
    menu_st->input_dialog_keyboard_buffer   =
-      input_keyboard_start_line(menu,
-            &input_st->keyboard_line,
-            menu_input_search_cb);
-
-#ifdef HAVE_COCOATOUCH
-   /* Use iOS/tvOS native keyboard instead of custom on-screen keyboard */
-   ios_keyboard_start(
-         (char **)menu_st->input_dialog_keyboard_buffer,
-         &input_st->keyboard_line.size,
-         &input_st->keyboard_line.ptr,
-         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SEARCH),
-         menu_input_search_cb,
-         menu);
-#endif
-#ifdef ANDROID
-   /* Use the Android system keyboard instead of the custom on-screen one */
-   if (config_get_ptr()->bools.input_android_system_keyboard)
-      android_keyboard_start(
-            (char **)menu_st->input_dialog_keyboard_buffer,
-            &input_st->keyboard_line.size,
-            &input_st->keyboard_line.ptr,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SEARCH),
+      input_driver_text_entry_open(menu,
             menu_input_search_cb,
-            menu);
-#endif
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SEARCH),
+            INPUT_TEXT_TYPE_TEXT, NULL);
 
-   /* While reading keyboard line input, we have to block all hotkeys. */
-   input_st->flags                        |= INP_FLAG_KB_MAPPING_BLOCKED;
 
    return true;
 }
 
+/* The menu's text types are handed to the frontend as its own; they
+ * have to stay in the same order. */
+enum
+{
+   MENU_TEXT_TYPE_CHECK_TEXT      = MENU_INPUT_DIALOG_KB_TYPE_TEXT,
+   MENU_TEXT_TYPE_CHECK_PASSWORD  = MENU_INPUT_DIALOG_KB_TYPE_PASSWORD,
+   MENU_TEXT_TYPE_CHECK_NUMBER    = MENU_INPUT_DIALOG_KB_TYPE_NUMBER,
+   INPUT_TEXT_TYPE_CHECK_TEXT     = INPUT_TEXT_TYPE_TEXT,
+   INPUT_TEXT_TYPE_CHECK_PASSWORD = INPUT_TEXT_TYPE_PASSWORD,
+   INPUT_TEXT_TYPE_CHECK_NUMBER   = INPUT_TEXT_TYPE_NUMBER
+};
+typedef char menu_text_type_matches_input[
+      (   MENU_TEXT_TYPE_CHECK_TEXT     == INPUT_TEXT_TYPE_CHECK_TEXT
+       && MENU_TEXT_TYPE_CHECK_PASSWORD == INPUT_TEXT_TYPE_CHECK_PASSWORD
+       && MENU_TEXT_TYPE_CHECK_NUMBER   == INPUT_TEXT_TYPE_CHECK_NUMBER)
+      ? 1 : -1];
+
 bool menu_input_dialog_start(menu_input_ctx_line_t *line)
 {
-   input_driver_state_t *input_st   = input_state_get_ptr();
 #ifdef HAVE_ACCESSIBILITY
    settings_t *settings             = config_get_ptr();
    bool accessibility_enable        = settings->bools.accessibility_enable;
@@ -8637,11 +10067,7 @@ bool menu_input_dialog_start(menu_input_ctx_line_t *line)
 #endif
    menu_st->flags |= MENU_ST_FLAG_INP_DLG_KB_DISPLAY;
 
-   /* Only copy over the menu label and setting if they exist. */
-   if (line->label)
-      strlcpy(menu_st->input_dialog_kb_label,
-            line->label,
-            sizeof(menu_st->input_dialog_kb_label));
+   /* The label is kept by input_driver_text_entry_open() below. */
    if (line->label_setting)
       strlcpy(menu_st->input_dialog_kb_label_setting,
             line->label_setting,
@@ -8650,7 +10076,6 @@ bool menu_input_dialog_start(menu_input_ctx_line_t *line)
    menu_st->input_dialog_kb_idx       = line->idx;
    menu_st->input_dialog_kb_text_type = line->text_type;
 
-   input_keyboard_line_free(input_st);
 
 #ifdef HAVE_ACCESSIBILITY
    if (is_accessibility_enabled(
@@ -8663,34 +10088,13 @@ bool menu_input_dialog_start(menu_input_ctx_line_t *line)
 #endif
 
    menu_st->input_dialog_keyboard_buffer =
-      input_keyboard_start_line(menu,
-            &input_st->keyboard_line,
-            line->cb);
-
-#ifdef HAVE_COCOATOUCH
-   /* Use iOS/tvOS native keyboard instead of custom on-screen keyboard */
-   ios_keyboard_start(
-         (char **)menu_st->input_dialog_keyboard_buffer,
-         &input_st->keyboard_line.size,
-         &input_st->keyboard_line.ptr,
-         line->label,
-         line->cb,
-         menu);
-#endif
-#ifdef ANDROID
-   /* Use the Android system keyboard instead of the custom on-screen one */
-   if (config_get_ptr()->bools.input_android_system_keyboard)
-      android_keyboard_start(
-            (char **)menu_st->input_dialog_keyboard_buffer,
-            &input_st->keyboard_line.size,
-            &input_st->keyboard_line.ptr,
-            line->label,
+      input_driver_text_entry_open(menu,
             line->cb,
-            menu);
-#endif
+            line->label,
+            (enum input_text_type)line->text_type,
+            line->dialog_type == MENU_INPUT_DIALOG_TYPE_EDIT
+            ? line->initial_text : NULL);
 
-   /* While reading keyboard line input, we have to block all hotkeys. */
-   input_st->flags |= INP_FLAG_KB_MAPPING_BLOCKED;
 
    return true;
 }
@@ -8703,7 +10107,8 @@ size_t menu_update_fullscreen_thumbnail_label(
    struct menu_state *menu_st      = &menu_driver_state;
    /* > Get menu entry */
    MENU_ENTRY_INITIALIZE(selected_entry);
-   selected_entry.flags |= MENU_ENTRY_FLAG_LABEL_ENABLED
+   selected_entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
+                         | MENU_ENTRY_FLAG_LABEL_ENABLED
                          | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
    menu_entry_get(&selected_entry, 0, menu_st->selection_ptr, NULL, true);
    /* > Get entry label */
@@ -8818,24 +10223,222 @@ size_t menu_playlist_random_selection(size_t selection, bool is_explore_list)
    return new_selection;
 }
 
+/* Picks a random playlist on the Playlists tab other than the one at
+ * @selection, each with equal chance.  Returns @selection when there
+ * is no other playlist to land on, so the caller can tell nothing
+ * moved. */
+size_t menu_playlists_tab_random_selection(size_t selection)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   file_list_t *selection_buf = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   size_t selection_total     = selection_buf ? selection_buf->size : 0;
+   size_t candidates          = 0;
+   size_t pick;
+   size_t i;
+
+   for (i = 0; i < selection_total; i++)
+      if (     i != selection
+            && selection_buf->list[i].type == FILE_TYPE_PLAYLIST_COLLECTION)
+         candidates++;
+
+   if (!candidates)
+      return selection;
+
+   pick = random_range(0, (unsigned)(candidates - 1));
+
+   for (i = 0; i < selection_total; i++)
+   {
+      if (     i == selection
+            || selection_buf->list[i].type != FILE_TYPE_PLAYLIST_COLLECTION)
+         continue;
+      if (!pick--)
+         return i;
+   }
+
+   return selection;
+}
+
 /* Modal dialog handling */
+/* Wrapped path lines precede the bracketed availability badge. */
+const char *menu_dialog_firmware_path_line(const struct menu_state *menu_st,
+      const char *line, unsigned *state)
+{
+   const char *path = line;
+   if (menu_st->dialog_st.confirm_msg != MSG_CORE_FIRMWARE_MISSING || !line)
+      return NULL;
+
+   if (!*line)
+   {
+      *state = 0;
+      return NULL;
+   }
+
+   if (*state == 0)
+   {
+      while (*path >= '0' && *path <= '9')
+         path++;
+
+      if (path != line && *path == '.' && (path[1] == ' ' || !path[1]))
+      {
+         path++;
+         if (*path == ' ')
+            path++;
+         *state = 1;
+         return *path ? path : NULL;
+      }
+
+      *state = 2;
+   }
+   else if (*state == 1)
+   {
+      if (*line != '[')
+         return line;
+      *state = 2;
+   }
+
+   return NULL;
+}
+
+unsigned menu_dialog_rule_line(const char *text, const char *wrapped,
+      size_t wrapped_len, unsigned line_count)
+{
+   size_t i;
+   size_t d;
+   unsigned n  = 1;
+   size_t _len = strcspn(text, "\n");
+   if (!_len || text[_len] != '\n')
+      return 0;
+   d = word_wrap_offset(text, _len, wrapped, wrapped_len);
+   /* The heading ends on the line after every line end before it */
+   for (i = 0; i < d; i++)
+      if (wrapped[i] == '\0' || wrapped[i] == '\n')
+         n++;
+   return (n <= line_count) ? n : 0;
+}
+
+/* A path's underline as last measured: the line it is under and the
+ * font it was measured in, so the box's frames after the first draw it
+ * without measuring again. Only the thread that draws the menu's frames
+ * reads and writes these. */
+#define MENU_PATH_UNDERLINES 4
+
+typedef struct
+{
+   font_data_t *font;
+   size_t len;
+   float size;
+   uint32_t font_generation;
+   int x;     /* from the line's start */
+   int width;
+   char line[128];
+} menu_path_underline_t;
+
+static menu_path_underline_t menu_path_underlines[MENU_PATH_UNDERLINES];
+static unsigned menu_path_underline_next;
+
+void menu_dialog_draw_path_underline(const struct menu_state *menu_st,
+      unsigned *state, const char *line, font_data_t *font,
+      gfx_display_t *p_disp, void *userdata, unsigned video_dims,
+      float x, float baseline, uint32_t color)
+{
+   unsigned i;
+   float rgba[16];
+   int width;
+   size_t len;
+   uint32_t gen;
+   menu_path_underline_t *u = NULL;
+   const char *path = menu_dialog_firmware_path_line(menu_st, line, state);
+
+   if (!path)
+      return;
+
+   len = strlen(line);
+   gen = font_driver_get_generation();
+   for (i = 0; i < MENU_PATH_UNDERLINES; i++)
+   {
+      menu_path_underline_t *c = &menu_path_underlines[i];
+      if (     c->font == font && c->font_generation == gen
+            && c->size == font->size
+            && c->len  == len  && !memcmp(c->line, line, len))
+      {
+         u = c;
+         break;
+      }
+   }
+   if (!u)
+   {
+      int at;
+      if (     (width = font_driver_get_message_width(font, path,
+                  strlen(path), 1.0f)) <= 0
+            || (at = font_driver_get_message_width(font, line,
+                  path - line, 1.0f)) < 0)
+         return;
+      if (len < sizeof(u->line))
+      {
+         u = &menu_path_underlines[menu_path_underline_next];
+         menu_path_underline_next = (menu_path_underline_next + 1)
+               % MENU_PATH_UNDERLINES;
+         memcpy(u->line, line, len);
+         u->font            = font;
+         u->size            = font->size;
+         u->font_generation = gen;
+         u->len             = len;
+         u->x               = at;
+         u->width           = width;
+      }
+      x += at;
+   }
+   else
+   {
+      width = u->width;
+      x    += u->x;
+   }
+
+   for (i = 0; i < 4; i++)
+   {
+      rgba[i * 4]     = FONT_COLOR_GET_RED(color)   / 255.0f;
+      rgba[i * 4 + 1] = FONT_COLOR_GET_GREEN(color) / 255.0f;
+      rgba[i * 4 + 2] = FONT_COLOR_GET_BLUE(color)  / 255.0f;
+      rgba[i * 4 + 3] = FONT_COLOR_GET_ALPHA(color) / 255.0f;
+   }
+
+   gfx_display_draw_quad(p_disp, userdata, video_dims, x, baseline + 1,
+         VIDEO_SCALE_PACK(width, 1), video_dims, rgba, NULL);
+}
+
 static void menu_dialog_confirm_reset(struct menu_state *menu_st)
 {
+   menu_st->dialog_st.confirm_text = NULL;
    menu_st->dialog_st.confirm_msg = MSG_UNKNOWN;
    menu_st->dialog_st.confirm_cmd = CMD_EVENT_NONE;
 
    menu_st->dialog_st.confirm_hover_ok     = false;
    menu_st->dialog_st.confirm_hover_back   = false;
+   menu_st->dialog_st.button_count         = 0;
+   menu_st->dialog_st.button_highlight     = -1;
+   menu_st->dialog_st.button_hover         = -1;
+   menu_st->dialog_st.heading              = false;
 
    BIT64_CLEAR(menu_st->driver_data->state, MENU_STATE_RENDER_MESSAGEBOX);
    menu_st->driver_data->menu_state_msg[0] = '\0';
+   menu_st->driver_data->menu_state_text   = NULL;
 }
 
 void menu_dialog_confirm_set(struct menu_state *menu_st, unsigned msg, unsigned cmd)
 {
+   /* A Cancel/OK confirm takes over from named buttons; the warning
+    * waits for it and comes back */
+   menu_st->dialog_st.button_count     = 0;
+   menu_st->dialog_st.button_highlight = 1;
+   menu_st->dialog_st.button_hover     = -1;
+   menu_st->dialog_st.confirm_hover_ok     = false;
+   menu_st->dialog_st.confirm_hover_back   = false;
+   menu_st->dialog_st.confirm_text = NULL;
+   menu_st->dialog_st.button_epoch++;
    menu_st->dialog_st.confirm_msg = msg;
    menu_st->dialog_st.confirm_cmd = cmd;
    menu_st->dialog_st.pending_cmd = CMD_EVENT_NONE;
+   menu_st->dialog_st.heading     = (msg == MSG_CORE_FIRMWARE_MISSING);
 }
 
 void menu_dialog_confirm_clear(struct menu_state *menu_st)
@@ -8848,4 +10451,326 @@ void menu_dialog_confirm(struct menu_state *menu_st)
 {
    menu_st->dialog_st.pending_cmd = menu_st->dialog_st.confirm_cmd;
    menu_dialog_confirm_reset(menu_st);
+}
+
+void menu_dialog_get_buttons(struct menu_state *menu_st,
+      menu_dialog_buttons_t *b)
+{
+   menu_dialog_t *d = &menu_st->dialog_st;
+   unsigned i;
+   d->button_drawn = d->button_epoch;
+   b->count     = d->button_count;
+   b->highlight = -1;
+   b->hover     = -1;
+   b->classic   = false;
+   if (d->button_count)
+   {
+      /* Cancel (the first) always shows its icon, the others OK's,
+       * dimmed unless highlighted */
+      for (i = 0; i < b->count; i++)
+      {
+         b->label[i] = d->button_label[i];
+         b->icon[i]  = (i == 0) ? MENU_DIALOG_ICON_CANCEL
+               : ((int)i == d->button_highlight) ? MENU_DIALOG_ICON_OK
+               : MENU_DIALOG_ICON_OK_DIM;
+      }
+      b->highlight = d->button_highlight;
+      b->hover     = d->button_hover;
+      return;
+   }
+   if (!d->confirm_cmd)
+      return;
+   b->count    = 2;
+   b->classic  = true;
+   b->highlight = d->button_highlight;
+   b->label[0] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL;
+   b->label[1] = MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_OK;
+   b->icon[0]  = MENU_DIALOG_ICON_CANCEL;
+   b->icon[1]  = MENU_DIALOG_ICON_OK;
+   if (d->confirm_hover_back)
+      b->hover = 0;
+   else if (d->confirm_hover_ok)
+      b->hover = 1;
+}
+
+void menu_dialog_set_hover(struct menu_state *menu_st, int idx)
+{
+   menu_dialog_t *d = &menu_st->dialog_st;
+   /* Measured on a box replaced since (threaded video) */
+   if (d->button_drawn != d->button_epoch)
+      return;
+   if (d->button_count)
+      d->button_hover = (idx >= 0 && idx < (int)d->button_count) ? idx : -1;
+   else
+   {
+      d->confirm_hover_back = (idx == 0);
+      d->confirm_hover_ok   = (idx == 1);
+   }
+}
+
+int menu_dialog_buttons_layout(const int *w, unsigned count, int gap,
+      int box_x, int box_w, int *x)
+{
+   unsigned i;
+   int need  = 0;
+   int extra = 0;
+   int at    = box_x;
+   for (i = 0; i < count; i++)
+      need += w[i] + (i ? gap : 0);
+   if (!x)
+      return need;
+   if (box_w > need)
+   {
+      if (count > 1)
+         extra = (box_w - need) / (int)(count - 1);
+      else
+         at   += (box_w - need) / 2;
+   }
+   for (i = 0; i < count; i++)
+   {
+      x[i] = at;
+      at  += w[i] + gap + extra;
+   }
+   return need;
+}
+
+bool menu_input_dialog_text_is(const char *text, size_t len,
+      const char *label, const char *str)
+{
+   size_t llen = strlen(label);
+   size_t slen;
+   if (!str || !*str)
+      str     = " ";
+   slen       = strlen(str);
+   return     len == llen + 1 + slen
+         && text[llen] == '\n'
+         && !memcmp(text, label, llen)
+         && !memcmp(text + llen + 1, str, slen);
+}
+
+const int *menu_dialog_label_widths(menu_dialog_label_widths_t *c,
+      const menu_dialog_buttons_t *b, font_data_t *font, float size)
+{
+   unsigned i;
+   uint32_t gen = font_driver_get_generation();
+   bool same    = c->font == font && c->size == size
+         && c->font_generation == gen;
+   for (i = 0; i < b->count; i++)
+   {
+      /* A language's strings are its own: a new one is a new pointer */
+      const char *str = msg_hash_to_str((enum msg_hash_enums)b->label[i]);
+      if (!same || i >= c->count || c->str[i] != str)
+      {
+         c->str[i] = str;
+         c->w[i]   = font_driver_get_message_width(font, str,
+               strlen(str), 1.0f);
+      }
+   }
+   c->font            = font;
+   c->size            = size;
+   c->font_generation = gen;
+   if (!same || c->count < b->count)
+      c->count        = b->count;
+   return c->w;
+}
+
+bool menu_core_warning_can_open(void)
+{
+   const char *ident = menu_driver_ident();
+   /* Before the drivers are chosen: the one the config names */
+   if (!ident)
+      ident = config_get_ptr()->arrays.menu_driver;
+   return !string_is_equal(ident, "null");
+}
+
+#ifdef HAVE_CORE_SIGNATURES
+/* core_warning_serial() of the request the box went up for, 0 for none */
+static unsigned menu_core_warning_shown = 0;
+
+/* Named buttons, the first highlighted */
+static void menu_dialog_buttons_set(struct menu_state *menu_st,
+      const unsigned *labels, unsigned count)
+{
+   menu_dialog_t *d = &menu_st->dialog_st;
+   unsigned i;
+   if (count > MENU_DIALOG_BUTTONS_MAX)
+      count = MENU_DIALOG_BUTTONS_MAX;
+   for (i = 0; i < count; i++)
+      d->button_label[i] = labels[i];
+   d->confirm_msg        = MSG_UNKNOWN;
+   d->confirm_cmd        = CMD_EVENT_NONE;
+   d->confirm_hover_ok   = false;
+   d->confirm_hover_back = false;
+   d->button_count       = (uint8_t)count;
+   d->button_highlight   = 0;
+   d->button_hover       = -1;
+   d->button_announce    = true;
+   d->heading            = false;
+   d->button_epoch++;
+}
+
+static unsigned menu_core_warning_label(enum core_warning_choice choice)
+{
+   switch (choice)
+   {
+      case CORE_WARNING_INSTALL_AND_TRUST:
+         return MENU_ENUM_LABEL_VALUE_CORE_WARNING_INSTALL_TRUST;
+      case CORE_WARNING_LOAD_ONCE:
+         return MENU_ENUM_LABEL_VALUE_CORE_WARNING_LOAD_ONCE;
+      case CORE_WARNING_ALWAYS_TRUST:
+         return MENU_ENUM_LABEL_VALUE_CORE_WARNING_ALWAYS_TRUST;
+      default:
+         break;
+   }
+   return MENU_ENUM_LABEL_VALUE_CORE_WARNING_CANCEL;
+}
+
+/* The Security Warning's text, built again only for another reason,
+ * store line or language (whose strings are other pointers) */
+static const char *menu_core_warning_text(void)
+{
+   static char text[MENU_LABEL_MAX_LENGTH];
+   static const char *built_title = NULL;
+   static const char *built_store = NULL;
+   static int built_result        = -1;
+   enum core_check_result result  = CORE_CHECK_ERROR;
+   const char *title              = msg_hash_to_str(
+         MENU_ENUM_LABEL_VALUE_CORE_WARNING);
+   const char *store              = NULL;
+   size_t _len                    = 0;
+   core_warning_pending(NULL, &result);
+   if (core_trust_runtime_newer() || core_trust_runtime_unreadable())
+      store = msg_hash_to_str(core_trust_runtime_newer()
+            ? MSG_CORE_WARNING_STORE_NEWER
+            : MSG_CORE_WARNING_STORE_UNREADABLE);
+   if (     (int)result == built_result
+         && title == built_title
+         && store == built_store)
+      return text;
+   built_result = (int)result;
+   built_title  = title;
+   built_store  = store;
+   strlcpy_append(text, sizeof(text), &_len, title);
+   strlcpy_append(text, sizeof(text), &_len, "\n");
+   strlcpy_append(text, sizeof(text), &_len,
+         msg_hash_to_str(core_warning_reason(result)));
+   if (store)
+   {
+      strlcpy_append(text, sizeof(text), &_len, "\n\n");
+      strlcpy_append(text, sizeof(text), &_len, store);
+   }
+   strlcpy_append(text, sizeof(text), &_len, "\n\n");
+   strlcpy_append(text, sizeof(text), &_len,
+         msg_hash_to_str(MSG_CORE_WARNING_FULL_ACCESS));
+   strlcpy_append(text, sizeof(text), &_len, "\n\n");
+   strlcpy_append(text, sizeof(text), &_len,
+         msg_hash_to_str(MSG_CORE_WARNING_TURN_OFF));
+   return text;
+}
+
+static void menu_core_warning_raise(struct menu_state *menu_st)
+{
+   enum core_warning_choice choices[CORE_WARNING_CHOICES_MAX];
+   unsigned labels[CORE_WARNING_CHOICES_MAX];
+   unsigned n = core_warning_choices(choices);
+   unsigned i;
+   for (i = 0; i < n; i++)
+      labels[i] = menu_core_warning_label(choices[i]);
+   menu_dialog_buttons_set(menu_st, labels, n);
+   menu_st->dialog_st.heading = true;
+   menu_core_warning_shown = core_warning_serial();
+   /* It can come up mid-hold: what is down now waits to be let go */
+   menu_event_starts_afresh = true;
+   input_driver_hold_held_input();
+}
+
+/* Brings the box in line with the request pending; true when it went up */
+static bool menu_core_warning_sync(struct menu_state *menu_st)
+{
+   menu_dialog_t *d = &menu_st->dialog_st;
+   if (!core_warning_pending(NULL, NULL))
+   {
+      /* Answered away from the box, or at deinit */
+      if (d->button_count)
+      {
+         if (menu_st->driver_data)
+            menu_dialog_confirm_clear(menu_st);
+         else
+            d->button_count = 0;
+      }
+      menu_core_warning_shown = 0;
+      return false;
+   }
+   /* It waits for what the user is already answering: an open Cancel/OK
+    * confirm, the command its OK left for this frame, an entry capture
+    * or the on-screen keyboard. A driver that shows nothing never gets
+    * the box. */
+   if (     !menu_st->driver_data
+         || !menu_core_warning_can_open()
+         || (d->confirm_cmd && !d->button_count)
+         || d->pending_cmd != CMD_EVENT_NONE
+         || input_entry_capture_running()
+         || (menu_st->flags & MENU_ST_FLAG_INP_DLG_KB_DISPLAY))
+      return false;
+   menu_core_warning_raise(menu_st);
+   return true;
+}
+
+static void menu_core_warning_press(struct menu_state *menu_st, int idx)
+{
+   static const char *const names[] = {
+      "Cancel", "Install and Trust", "Load Once", "Always Trust" };
+   enum core_warning_choice choices[CORE_WARNING_CHOICES_MAX];
+   unsigned n;
+   /* The box shows a request a newer push already cancelled: show the
+    * newer one and choose nothing */
+   if (menu_core_warning_shown != core_warning_serial())
+   {
+      menu_core_warning_sync(menu_st);
+      return;
+   }
+   n = core_warning_choices(choices);
+   if (idx < 0 || idx >= (int)n)
+      idx = 0;
+   RARCH_LOG("[Core] Security Warning answered: %s.\n", names[choices[idx]]);
+   /* Down first: the callback may raise another box */
+   menu_dialog_confirm_clear(menu_st);
+   menu_core_warning_shown = 0;
+   core_warning_choose(choices[idx]);
+}
+
+void menu_core_warning_open(void)
+{
+   /* Before the menu driver exists it waits for the first menu frame */
+   if (     !(menu_driver_state.flags & MENU_ST_FLAG_ALIVE)
+         && menu_driver_state.driver_data)
+      retroarch_menu_running();
+}
+
+bool menu_core_warning_user_only(void)
+{
+   return core_warning_pending(NULL, NULL)
+      || menu_driver_state.dialog_st.confirm_cmd
+         == CMD_EVENT_CORE_SIGNATURE_CHECK_OFF;
+}
+
+bool menu_core_warning_iterate(struct menu_state *menu_st)
+{
+   unsigned serial = core_warning_serial();
+   /* Up for the request pending, or nothing pending and nothing up */
+   if (     menu_core_warning_shown == serial
+         && (!serial || menu_st->dialog_st.button_count))
+      return false;
+   return menu_core_warning_sync(menu_st);
+}
+#endif
+
+static void menu_dialog_press(struct menu_state *menu_st, int idx)
+{
+#ifdef HAVE_CORE_SIGNATURES
+   menu_core_warning_press(menu_st, idx);
+#else
+   (void)idx;
+   menu_dialog_confirm_clear(menu_st);
+#endif
 }

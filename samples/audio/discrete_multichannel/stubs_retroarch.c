@@ -144,10 +144,12 @@ audio_mixer_voice_t *audio_mixer_play(audio_mixer_sound_t *sound,
 }
 
 audio_mixer_voice_t *audio_mixer_play_s16(audio_mixer_sound_t *sound,
-      bool repeat, int32_t gain, enum resampler_quality quality,
+      bool repeat, int32_t gain, const char *resampler_ident,
+      enum resampler_quality quality,
       audio_mixer_stop_cb_t stop_cb)
 {
-   (void)sound; (void)repeat; (void)gain; (void)quality; (void)stop_cb;
+   (void)sound; (void)repeat; (void)gain; (void)resampler_ident;
+   (void)quality; (void)stop_cb;
    return new_voice();
 }
 
@@ -166,6 +168,12 @@ void audio_mixer_mix_s16(int16_t *buffer, size_t num_frames,
       int32_t gain_override, bool override)
 {
    (void)buffer; (void)num_frames; (void)gain_override; (void)override;
+}
+void audio_mixer_mix_s16_over(int16_t *dst, const int16_t *base,
+      size_t num_frames, int32_t gain_override, bool override)
+{
+   memcpy(dst, base, num_frames * 2 * sizeof(int16_t));
+   audio_mixer_mix_s16(dst, num_frames, gain_override, override);
 }
 
 void audio_mixer_voice_set_volume(audio_mixer_voice_t *voice, float val)
@@ -298,6 +306,11 @@ const char *msg_hash_to_str(enum msg_hash_enums msg)
 audio_mixer_sound_t *audio_mixer_load_ac3(void *buffer, size_t size)
 { (void)buffer; (void)size; return NULL; }
 
+/* Its MP4 loader, which carries AC-3 too: the same dispatch */
+audio_mixer_sound_t *audio_mixer_load_m4a_track_avail(void *buffer,
+      size_t size, size_t avail, int track)
+{ (void)buffer; (void)size; (void)avail; (void)track; return NULL; }
+
 /* The platform's audio defaults: audio_driver_device_block_frames()
  * reads the device's transfer granularity from here, and no platform
  * in a harness reports one. */
@@ -323,6 +336,9 @@ bool content_serialize_state_rewind(void *data, size_t size)
    memcpy(data, &test_rewind_core_frame, size);
    return true;
 }
+const void *content_rewind_state_core(const void *state, size_t len,
+      size_t *core_size)
+{ *core_size = len; return state; }
 bool content_deserialize_state(const void *data, size_t size)
 {
    if (!data || size != sizeof(test_rewind_core_frame)) return false;
@@ -336,12 +352,47 @@ void runloop_msg_queue_push(const char *msg, size_t len, unsigned prio, unsigned
       bool flush, char *title, enum message_queue_icon icon, enum message_queue_category category)
 { (void)msg; (void)len; (void)prio; (void)duration; (void)flush; (void)title; (void)icon; (void)category; }
 
-/* These fixtures have no wrapper worker; control runs synchronously. */
+/* These fixtures have no wrapper worker: it is always parked. The
+ * count is of the wrapper's transactions, which ask. */
 unsigned transport_control_calls;
-void audio_thread_apply_control(void *data,
-      void (*control)(void *userdata), void *userdata)
+bool audio_thread_parked(void *data)
 {
    (void)data;
    transport_control_calls++;
-   if (control) control(userdata);
+   return true;
 }
+
+/* The driver exposes transport pause; these harnesses stub mixer I/O. */
+void audio_mixer_voice_set_paused(audio_mixer_voice_t *voice, bool paused)
+{
+   (void)voice;
+   (void)paused;
+}
+
+void audio_mixer_voice_set_repeat(audio_mixer_voice_t *voice, bool repeat)
+{
+   (void)voice;
+   (void)repeat;
+}
+
+/* No real PCM is mixed by this stand-in: a voice plays until it is
+ * stopped, with no frames to count. */
+bool audio_mixer_voice_clock(audio_mixer_voice_t *voice,
+      size_t *frames, unsigned *rate, size_t *serial)
+{
+   if (frames) *frames = 0;
+   if (rate) *rate = 0;
+   if (serial) *serial = voice ? 1 : 0;
+   return voice != NULL;
+}
+void audio_mixer_sound_set_observer(audio_mixer_sound_t *sound,
+      const audio_mixer_observer_t *observer)
+{
+   (void)sound;
+   if (observer) abort();
+}
+
+void audio_mixer_sound_set_tag(audio_mixer_sound_t *sound, unsigned tag)
+{ (void)sound; (void)tag; }
+unsigned audio_mixer_sound_tag(const audio_mixer_sound_t *sound)
+{ (void)sound; return 0; }

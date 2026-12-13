@@ -26,13 +26,14 @@ command -v "$CC" >/dev/null 2>&1 || { echo "no $CC" >&2; exit 2; }
 FLAGS="-fsyntax-only -std=gnu99 -I. -Ilibretro-common/include -Ideps \
  -Ideps/stb -Igfx/include \
  -DRARCH_INTERNAL -DHAVE_THREADS -DHAVE_CONFIGFILE -DHAVE_MENU \
- -DHAVE_VULKAN -DHAVE_SLANG -DHAVE_SPIRV_CROSS -DHAVE_D3D11 -DHAVE_D3D12 \
+ -DHAVE_VULKAN -DHAVE_SLANG -DHAVE_RSLC -DHAVE_D3D11 -DHAVE_D3D12 \
  -DHAVE_D3DKMT -DHAVE_DINPUT -DHAVE_XINPUT -DHAVE_WASAPI -DHAVE_XAUDIO \
  -DHAVE_NETWORKING -DHAVE_CHEEVOS -DHAVE_RUNAHEAD -DHAVE_REWIND \
  -DHAVE_OVERLAY -DHAVE_RGUI -DHAVE_XMB -DHAVE_OZONE -DHAVE_MATERIALUI \
  -DHAVE_GFX_WIDGETS -DHAVE_SHADERPIPELINE -DHAVE_CG -DHAVE_GLSL \
  -DHAVE_OPENGL -DHAVE_OPENGL_CORE -DHAVE_DSOUND -DHAVE_AUDIOMIXER \
- -DHAVE_TRANSLATE -DHAVE_SCREENSHOTS -DHAVE_PATCH -DHAVE_BSV_MOVIE"
+ -DHAVE_TRANSLATE -DHAVE_SCREENSHOTS -DHAVE_PATCH -DHAVE_BSV_MOVIE \
+ -DHAVE_HID -DHAVE_WINUSB -DHAVE_WGI -DHAVE_TEMPORAL_UPSCALER"
 
 if [ "$1" = "--consumers-of" ]; then
    shift
@@ -73,6 +74,21 @@ C89FLAGS="-fsyntax-only -std=c89 -ansi -pedantic -Werror=pedantic \
 # feature set of pass 1, so pass 2 takes those defines for it too:
 # without them it checks code no build compiles and misses code every
 # Win32 build does (wnd_proc_d3d_common is declared behind HAVE_D3D*).
+# An optional platform header this box lacks turns the compile into a
+# fatal error at the include: the TU is never parsed, and the
+# missing-header filter below then reported it "ok". Every consumer of
+# win32_common.h went unchecked that way (HAVE_D3DKMT pulls in
+# d3dkmthk.h), which is how a broken call reached the MSVC lane. Drop
+# the define when its header is not here, so the file is really checked.
+for probe_def in D3DKMT:d3dkmthk.h; do
+   probe_name=${probe_def%%:*}
+   probe_hdr=${probe_def#*:}
+   if ! echo "#include <$probe_hdr>" | $CC $FLAGS -x c - >/dev/null 2>&1; then
+      FLAGS=$(printf '%s\n' $FLAGS | grep -v "^-DHAVE_$probe_name$" | tr '\n' ' ')
+      echo "note: no $probe_hdr here, checking without HAVE_$probe_name" >&2
+   fi
+done
+
 WIN32DEFS=$(printf '%s\n' $FLAGS | grep '^-D' | tr '\n' ' ')
 
 # A Win32-only translation unit cannot be C89-checked with the host gcc:
@@ -90,7 +106,7 @@ command -v "$C89CC_WIN32" >/dev/null 2>&1 || C89CC_WIN32=""
 # them without including <compat/strl.h> compiles clean on this box
 # and on both passes below, then fails on MXE, clang and the webOS
 # toolchain, where the only declaration is libretro-common's. That is
-# how it reached master in modeline_edid.c. A grep is the only check
+# how it reached master in the modeline EDID reader. A grep is the only check
 # that does not depend on what the host's headers happen to provide:
 # a file that uses one of these must include the compat header
 # itself, not lean on whatever a project header dragged in.
@@ -113,7 +129,7 @@ check_compat_include()
    return 1
 }
 
-fail=0; n=0
+fail=0; n=0; skipped=0
 for f in $FILES; do
    n=$((n+1))
    check_compat_include "$f" || fail=1
@@ -122,10 +138,23 @@ for f in $FILES; do
    # forgiven; a missing header with a path component (../companion/x.h:
    # a project header) is not - that once let a stale include of a
    # deleted header through as "ok".
-   err=$($CC $FLAGS "$f" 2>&1 | grep -E ' error: ' \
+   out=$($CC $FLAGS "$f" 2>&1)
+   # A fatal error stops the parse: nothing past the include was looked
+   # at, so this file was NOT checked and must not count as clean.
+   fatal=$(echo "$out" | grep -E ' fatal error: ' | head -1)
+   err=$(echo "$out" | grep -E ' error: ' \
          | grep -vE 'error: [A-Za-z0-9_.-]+: No such file|error: [A-Za-z0-9_.-]+: file not found' | head -3)
    if [ -n "$err" ]; then
       echo "FAIL [win32] $f"; echo "$err" | sed 's/^/     /'; fail=1
+   elif [ -n "$fatal" ]; then
+      # The parse stopped at an include, so nothing in this file was
+      # looked at. That is expected for a driver belonging to another
+      # platform, and it is NOT "ok" - it used to be reported as such,
+      # which is how a broken call in a Win32 file reached MSVC. Count
+      # it and name it, so the summary can never imply it was checked.
+      skipped=$((skipped+1))
+      echo "unchecked   $f"
+      echo "$fatal" | sed 's/^/     /'
    fi
    # Windows-only translation units cannot take pass 2 with the host
    # gcc (<windows.h> is not there, and -ansi breaks those headers
@@ -144,7 +173,11 @@ for f in $FILES; do
    # it the pairing the real builds have.
    case "$f" in
       *gl3.c|*shader_gl3.c|*slang_process.c|*glslang_util.c)
-         c89defs="-DHAVE_SLANG -DHAVE_SPIRV_CROSS -DHAVE_OPENGL_CORE"
+         c89defs="-DHAVE_SLANG -DHAVE_RSLC -DHAVE_OPENGL_CORE"
+         ;;
+      # built only with the HID joypad driver, which defines it
+      */connect/*|*_hid.c|*hid_joypad.c|*input_hid_common.c)
+         c89defs="-DHAVE_HID -DHAVE_THREADS"
          ;;
    esac
    case "$f" in
@@ -171,5 +204,8 @@ for f in $FILES; do
       echo "FAIL [c89]   $f"; echo "$err" | sed 's/^/     /'; fail=1
    fi
 done
-[ $fail = 0 ] && echo "ok: $n translation units clean (compat decls + win32 gnu99 + linux c89 pedantic)"
+if [ $fail = 0 ]; then
+   echo "ok: $((n - skipped))/$n translation units clean (compat decls + win32 gnu99 + linux c89 pedantic)"
+   [ $skipped -gt 0 ] && echo "    $skipped not checked here (the parse stopped at a header this box lacks)"
+fi
 exit $fail

@@ -38,6 +38,9 @@
 #ifdef HAVE_CHEATS
 #include "../../cheat_manager.h"
 #endif
+#ifdef HAVE_CORE_SIGNATURES
+#include "../../core_trust_runtime.h"
+#endif
 #include "../../performance_counters.h"
 #include "../../paths.h"
 #include "../../verbosity.h"
@@ -46,8 +49,15 @@
 #endif
 #include "../../playlist.h"
 #include "../../manual_content_scan.h"
-#include "../misc/cpufreq/cpufreq.h"
+#include "../../os/lakka/cpufreq/cpufreq.h"
+#ifdef HAVE_LAKKA
+#include "../../os/lakka/lakka.h"
+#endif
+#ifdef HAVE_LAKKA_SWITCH
+#include "../../os/lakka/reboot2payload/reboot2payload.h"
+#endif
 #include "../../audio/audio_driver.h"
+#include "../../input/input_remapping.h"
 
 #ifdef HAVE_NETWORKING
 #include "../../network/netplay/netplay.h"
@@ -231,24 +241,6 @@ static size_t menu_action_setting_disp_set_label_shader_filter_pass(
    return 0;
 }
 
-static size_t menu_action_setting_disp_set_label_shader_watch_for_changes(
-      file_list_t* list,
-      unsigned *w, unsigned type, unsigned i,
-      const char *label,
-      char *s, size_t len,
-      const char *path,
-      char *s2, size_t len2)
-{
-   menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
-      list->list[i].actiondata;
-   *w = 19;
-   if (path && *path)
-      strlcpy(s2, path, len2);
-   if (cbs && cbs->setting && *cbs->setting->value.target.boolean)
-      return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_TRUE), len);
-   return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FALSE), len);
-}
-
 static size_t menu_action_setting_disp_set_label_shader_num_passes(
       file_list_t* list,
       unsigned *w, unsigned type, unsigned i,
@@ -317,7 +309,7 @@ static size_t menu_action_setting_disp_set_label_shader_parameter_internal(
    video_shader_driver_get_current_shader(&shader_info);
    if (shader_info.data && (param = &shader_info.data->parameters[type - offset]))
       return snprintf(s, len, "%.2f [%.2f %.2f]",
-            param->current, param->minimum, param->maximum);
+            video_shader_param_get(param), param->minimum, param->maximum);
    *s = '\0';
    return 0;
 }
@@ -371,6 +363,29 @@ static size_t menu_action_setting_disp_set_label_shader_scale_pass(
       return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DONT_CARE), len);
    return snprintf(s, len, "%ux", scale_value);
 }
+
+#ifdef HAVE_SLANG
+static size_t menu_action_setting_disp_set_label_shader_simulated_res_pass(
+      file_list_t* list,
+      unsigned *w, unsigned type, unsigned i,
+      const char *label,
+      char *s, size_t len,
+      const char *path,
+      char *s2, size_t len2)
+{
+   struct video_shader *shader           = menu_shader_get();
+   struct video_shader_pass *shader_pass = shader
+      ? &shader->pass[type - MENU_SETTINGS_SHADER_PASS_SIMULATED_RES_0] : NULL;
+   *s = '\0';
+   *w = 19;
+   if (path && *path)
+      strlcpy(s2, path, len2);
+   if (!shader_pass)
+      return 0;
+   return strlcpy(s, msg_hash_to_str(shader_pass->use_simulated_res
+            ? MENU_ENUM_LABEL_VALUE_ON : MENU_ENUM_LABEL_VALUE_OFF), len);
+}
+#endif
 #endif
 
 
@@ -709,6 +724,54 @@ static size_t menu_action_cpu_governor_label(
       MENU_ENUM_LABEL_VALUE_CPU_POLICY_GOVERNOR), len2);
    return strlcpy(s, d->scaling_governor, len);
 }
+
+/* Value column of the main menu "Reboot" entry: shows
+ * "Install Update" while an update image is staged, so the user
+ * knows the next reboot will install it. On Switch with pmc_r2p it
+ * otherwise shows the selected reboot payload (and an update only
+ * wins when reboot_force_self_on_update is set). Empty otherwise. */
+static size_t menu_action_setting_disp_reboot(
+      file_list_t* list,
+      unsigned *w, unsigned type, unsigned i,
+      const char *label,
+      char *s, size_t len,
+      const char *path,
+      char *s2, size_t len2)
+{
+   *s = '\0';
+   *w = 19;
+   if (path)
+      strlcpy(s2, path, len2);
+#ifdef HAVE_LAKKA_SWITCH
+   if (r2p_is_supported())
+   {
+      settings_t *settings = config_get_ptr();
+      if (     settings->bools.reboot_force_self_on_update
+            && lakka_update_pending())
+         return strlcpy(s, msg_hash_to_str(MSG_VALUE_INSTALL_UPDATE), len);
+      return strlcpy(s, r2p_get_destination_name(), len);
+   }
+#endif
+   if (lakka_update_pending())
+      return strlcpy(s, msg_hash_to_str(MSG_VALUE_INSTALL_UPDATE), len);
+   return 0;
+}
+#endif
+
+#ifdef HAVE_LAKKA_SWITCH
+static size_t menu_action_setting_disp_reboot_payload(
+      file_list_t* list,
+      unsigned *w, unsigned type, unsigned i,
+      const char *label,
+      char *s, size_t len,
+      const char *path,
+      char *s2, size_t len2)
+{
+   *w = 19;
+   if (path)
+      strlcpy(s2, path, len2);
+   return strlcpy(s, r2p_get_destination_name(), len);
+}
 #endif
 
 static size_t menu_action_setting_disp_set_label_core_lock(
@@ -771,6 +834,57 @@ static size_t menu_action_setting_disp_set_label_core_set_standalone_exempt(
    return _len;
 }
 
+#ifdef HAVE_CORE_SIGNATURES
+static size_t menu_action_setting_disp_set_label_core_signature_check(
+      file_list_t* list,
+      unsigned *w, unsigned type, unsigned i,
+      const char *label,
+      char *s, size_t len,
+      const char *path,
+      char *s2, size_t len2)
+{
+   size_t _len = strlcpy(s, msg_hash_to_str(core_trust_runtime_checks_on()
+            ? MENU_ENUM_LABEL_VALUE_ON : MENU_ENUM_LABEL_VALUE_OFF), len);
+   if (path)
+      strlcpy(s2, path, len2);
+   *w = (unsigned)_len;
+   return _len;
+}
+
+static size_t menu_action_setting_disp_set_label_core_trust(
+      file_list_t* list,
+      unsigned *w, unsigned type, unsigned i,
+      const char *label,
+      char *s, size_t len,
+      const char *path,
+      char *s2, size_t len2)
+{
+   size_t _len;
+   enum msg_hash_enums value = MENU_ENUM_LABEL_VALUE_CORE_TRUST_UNCHECKED;
+   const char *alt           = list->list[i].alt
+         ? list->list[i].alt
+         : list->list[i].path;
+
+   if (alt)
+      strlcpy(s2, alt, len2);
+
+   switch (list->list[i].entry_idx)
+   {
+      case CORE_TRUST_STATE_TRUSTED:
+         value = MENU_ENUM_LABEL_VALUE_CORE_TRUST_TRUSTED;
+         break;
+      case CORE_TRUST_STATE_SIGNED:
+         value = MENU_ENUM_LABEL_VALUE_CORE_TRUST_SIGNED;
+         break;
+      default:
+         break;
+   }
+   _len = strlcpy(s, msg_hash_to_str(value), len);
+   *w   = (unsigned)_len;
+   return _len;
+}
+#endif
+
 static size_t menu_action_setting_disp_set_label_input_desc(
       file_list_t* list,
       unsigned *w, unsigned type, unsigned i,
@@ -795,9 +909,10 @@ static size_t menu_action_setting_disp_set_label_input_desc(
    if ((remap_idx   = settings->uints.input_remap_ids[user_idx][btn_idx]) !=
          RARCH_UNMAPPED)
    {
-      unsigned mapped_port   = settings->uints.input_remap_ports[user_idx];
-      const char *descriptor = runloop_state_get_ptr()->
-         system.input_desc_btn[mapped_port][remap_idx];
+      unsigned mapped_port   = input_remapping_user_port(user_idx);
+      const char *descriptor = (mapped_port < MAX_USERS)
+         ? runloop_state_get_ptr()->system.input_desc_btn[mapped_port][remap_idx]
+         : NULL;
       if (descriptor && *descriptor)
       {
          size_t _len = strlcpy(s, descriptor, len);
@@ -811,6 +926,63 @@ static size_t menu_action_setting_disp_set_label_input_desc(
    }
    /* If descriptor was not found, set this instead */
    return strlcpy(s, RARCH_NO_BIND, len);
+}
+
+/* Settings > Input > Controllers: a controller's player, or the one
+ * Auto gave it. */
+static size_t menu_action_setting_disp_set_label_input_plays_as(
+      file_list_t* list,
+      unsigned *w, unsigned type, unsigned i,
+      const char *label,
+      char *s, size_t len,
+      const char *path,
+      char *s2, size_t len2)
+{
+   unsigned player, port;
+   unsigned row = type - MENU_SETTINGS_INPUT_PLAYS_AS_BEGIN;
+
+   *w = 19;
+   if (path && *path)
+      strlcpy(s2, path, len2);
+   player = (row < MAX_INPUT_DEVICES)
+      ? input_config_plays_as_player(row)
+      : input_config_plays_as_entry_player(row - MAX_INPUT_DEVICES);
+   if (player)
+      return snprintf(s, len, "%u", player);
+   switch (input_config_plays_as_where(row, &player, &port))
+   {
+      case INPUT_PLAYS_AS_SHARING:
+      case INPUT_PLAYS_AS_OWN_PORT:
+         return snprintf(s, len,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_PLAYS_AS_AUTO_PLAYER),
+               player);
+      default:
+         break;
+   }
+   return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_AUTO), len);
+}
+
+/* As menu_action_setting_disp_set_label_input_plays_as(), and "Pressed"
+ * while a press marks the controller */
+static size_t menu_action_setting_disp_set_label_input_plays_as_marked(
+      file_list_t* list,
+      unsigned *w, unsigned type, unsigned i,
+      const char *label,
+      char *s, size_t len,
+      const char *path,
+      char *s2, size_t len2)
+{
+   if (MENU_PAD_MARKED(menu_state_get_ptr(),
+            type - MENU_SETTINGS_INPUT_PLAYS_AS_BEGIN))
+   {
+      *w = 19;
+      if (path && *path)
+         strlcpy(s2, path, len2);
+      return strlcpy(s,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_PAD_PRESSED), len);
+   }
+   return menu_action_setting_disp_set_label_input_plays_as(list, w, type,
+         i, label, s, len, path, s2, len2);
 }
 
 static size_t menu_action_setting_disp_set_label_input_desc_kbd(
@@ -988,6 +1160,56 @@ static size_t menu_action_setting_disp_set_label_menu_more(
    return _len;
 }
 
+#ifdef HAVE_NETWORKING
+/* The player slots asked for, as "1, 3", or "None". */
+static size_t menu_action_setting_disp_set_label_netplay_request_devices(
+      file_list_t* list,
+      unsigned *w, unsigned type, unsigned i,
+      const char *label,
+      char *s, size_t len,
+      const char *path,
+      char *s2, size_t len2)
+{
+   unsigned user;
+   size_t _len          = 0;
+   settings_t *settings = config_get_ptr();
+
+   for (user = 0; user < MAX_USERS; user++)
+      if (settings->bools.netplay_request_devices[user] && _len < len)
+         _len += snprintf(s + _len, len - _len, _len ? ", %u" : "%u", user + 1);
+   if (!_len)
+      _len = strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NONE), len);
+   *w = 19;
+   if (path && *path)
+      strlcpy(s2, path, len2);
+   return _len;
+}
+
+/* The users with a Network RetroPad, as "1, 2", or "None". */
+static size_t menu_action_setting_disp_set_label_network_remote_users(
+      file_list_t* list,
+      unsigned *w, unsigned type, unsigned i,
+      const char *label,
+      char *s, size_t len,
+      const char *path,
+      char *s2, size_t len2)
+{
+   unsigned user;
+   size_t _len          = 0;
+   settings_t *settings = config_get_ptr();
+
+   for (user = 0; user < MAX_USERS; user++)
+      if (settings->bools.network_remote_enable_user[user] && _len < len)
+         _len += snprintf(s + _len, len - _len, _len ? ", %u" : "%u", user + 1);
+   if (!_len)
+      _len = strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NONE), len);
+   *w = 19;
+   if (path && *path)
+      strlcpy(s2, path, len2);
+   return _len;
+}
+#endif
+
 static size_t menu_action_setting_disp_set_label_db_entry(
       file_list_t* list,
       unsigned *w, unsigned type, unsigned i,
@@ -1112,6 +1334,7 @@ static size_t menu_action_setting_disp_set_label_menu_disk_index(
       const char *path,
       char *s2, size_t len2)
 {
+   int n;
    unsigned images               = 0;
    unsigned current              = 0;
    runloop_state_t *runloop_st   = runloop_state_get_ptr();
@@ -1132,7 +1355,22 @@ static size_t menu_action_setting_disp_set_label_menu_disk_index(
 
    if (current >= images)
       return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_DISK), len);
-   return snprintf(s, len, "%u", current + 1);
+
+   /* The core writes the label straight into the row value
+    * after the "n: " prefix, which is cut back to "n" if the
+    * disc has no label */
+   n = snprintf(s, len, "%u: ", current + 1);
+   if (n <= 2 || (size_t)n >= len)
+      return strlen(s);
+   disk_control_get_image_label(&sys_info->disk_control, current,
+         s + n, len - (size_t)n);
+   s[len - 1] = '\0';
+   if (!s[n])
+   {
+      s[n - 2] = '\0';
+      return (size_t)n - 2;
+   }
+   return (size_t)n + strlen(s + n);
 }
 
 static size_t menu_action_setting_disp_set_label_menu_video_resolution(
@@ -1144,7 +1382,7 @@ static size_t menu_action_setting_disp_set_label_menu_video_resolution(
       char *s2, size_t len2)
 {
    size_t _len    = 0;
-   unsigned width = 0, height = 0;
+   unsigned dims  = 0;
    char desc[64]  = {0};
    *w = 19;
    *s = '\0';
@@ -1152,20 +1390,20 @@ static size_t menu_action_setting_disp_set_label_menu_video_resolution(
    if (path && *path)
       strlcpy(s2, path, len2);
 
-   if (video_driver_get_video_output_size(&width, &height, desc, sizeof(desc)))
+   if (video_driver_get_video_output_size(&dims, desc, sizeof(desc)))
    {
 #ifdef GEKKO
-      if (width == 0 || height == 0)
+      if (!VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
          _len = strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DONT_CARE), len);
       else
 #endif
       {
          if (*desc)
             _len = snprintf(s, len, msg_hash_to_str(MSG_SCREEN_RESOLUTION_FORMAT_DESC),
-               width, height, desc);
+               VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), desc);
          else
             _len = snprintf(s, len, msg_hash_to_str(MSG_SCREEN_RESOLUTION_FORMAT_NO_DESC),
-               width, height);
+               VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
       }
    }
    else
@@ -1856,6 +2094,180 @@ static size_t menu_action_setting_disp_set_label(file_list_t* list,
    return _len;
 }
 
+/* Device Index: "Pressed" while a press marks the controller it names */
+static size_t menu_action_setting_disp_set_label_input_device_index(
+      file_list_t* list,
+      unsigned *w, unsigned type, unsigned i,
+      const char *label,
+      char *s, size_t len,
+      const char *path,
+      char *s2, size_t len2)
+{
+   menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
+      list->list[i].actiondata;
+   /* a mark stands in for the value, which is then not made */
+   if (MENU_PAD_MARKED(menu_state_get_ptr(),
+            config_get_ptr()->uints.input_joypad_index[
+               cbs->setting->index_offset]))
+   {
+      *w = 19;
+      if (path && *path)
+         strlcpy(s2, path, len2);
+      return strlcpy(s,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_PAD_PRESSED), len);
+   }
+   return menu_action_setting_disp_set_label(list,
+         w, type, i, label, s, len, path, s2, len2);
+}
+
+/* An entry of Device Index's dropdown or Add Controller: "Pressed" while
+ * a press marks its controller (entry_idx), else nothing beside its name */
+static size_t menu_action_setting_disp_set_label_input_pad_item(
+      file_list_t* list,
+      unsigned *w, unsigned type, unsigned i,
+      const char *label,
+      char *s, size_t len,
+      const char *path,
+      char *s2, size_t len2)
+{
+   menu_action_setting_disp_set_label_no_items(list, w, type, i, label,
+         s, len, path, s2, len2);
+   if (MENU_PAD_MARKED(menu_state_get_ptr(), list->list[i].entry_idx))
+      return strlcpy(s,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_PAD_PRESSED), len);
+   return 0;
+}
+
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
+static size_t menu_action_setting_disp_set_label_video_screen_settings(
+      file_list_t* list,
+      unsigned *w, unsigned type, unsigned i,
+      const char *label,
+      char *s, size_t len,
+      const char *path,
+      char *s2, size_t len2)
+{
+   size_t _len               = 0;
+   menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)
+      list->list[i].actiondata;
+   rarch_setting_t *display  = NULL;
+   *w                        = 19;
+   if (cbs->setting)
+      display = menu_setting_find_enum((enum msg_hash_enums)
+            (MENU_ENUM_LABEL_VIDEO_SCREEN_DISPLAY
+             + cbs->setting->index_offset));
+   if (display && display->actions->repr)
+      _len = display->actions->repr(display, s, len);
+   else
+      *s = '\0';
+   if (path && *path)
+      strlcpy(s2, path, len2);
+   return _len;
+}
+#endif
+
+#ifdef HAVE_VIDEO_WINDOWS
+/* A Video > HDR display row: the HDR output its display got, the main
+ * window's on its own display, else the lowest screen window's made
+ * there, or "..." with none; from the row's record, never the display
+ * list */
+static size_t menu_action_setting_disp_set_label_video_hdr_display(
+      file_list_t* list,
+      unsigned *w, unsigned type, unsigned i,
+      const char *label,
+      char *s, size_t len,
+      const char *path,
+      char *s2, size_t len2)
+{
+   video_hdr_values_t values;
+   unsigned window;
+   unsigned word    = 0;
+   bool held        = false;
+   size_t row       = list->list[i].entry_idx;
+   unsigned ordinal = (unsigned)(row & (MENU_HDR_DISPLAY_ROW_OWN - 1));
+   *w               = 19;
+   if (path && *path)
+      strlcpy(s2, path, len2);
+   if (row & MENU_HDR_DISPLAY_ROW_OWN)
+   {
+      word = video_driver_hdr_main_outcome();
+      held = video_driver_hdr_main_held();
+   }
+   else if (ordinal)
+   {
+      for (window = 1; window < RETRO_VIDEO_VIEWS_MAX; window++)
+      {
+         unsigned made = video_driver_hdr_window_outcome(window);
+         if (VIDEO_HDR_OUTCOME_ORDINAL(made) == ordinal)
+         {
+            word = made;
+            break;
+         }
+      }
+   }
+   if (!word)
+      return menu_action_setting_disp_set_label_menu_more(list, w, type,
+            i, label, s, len, path, s2, len2);
+   video_driver_hdr_resolve(config_get_ptr(), list->list[i].alt, &values);
+   return menu_setting_video_hdr_outcome(word, values.mode, held, s, len);
+}
+#endif
+
+/* Video > HDR's Mode, then the main window's output where no display
+ * row shows it and it is not what the setting names */
+static size_t menu_action_setting_disp_set_label_video_hdr_mode(
+      file_list_t* list,
+      unsigned *w, unsigned type, unsigned i,
+      const char *label,
+      char *s, size_t len,
+      const char *path,
+      char *s2, size_t len2)
+{
+   char value[128];
+   char outcome[128];
+   video_hdr_values_t values;
+   bool held;
+   unsigned named;
+#ifdef HAVE_VIDEO_WINDOWS
+   size_t j;
+#endif
+   settings_t *settings = config_get_ptr();
+   unsigned word        = video_driver_hdr_main_outcome();
+   size_t _len          = menu_action_setting_disp_set_label(list, w, type,
+         i, label, s, len, path, s2, len2);
+   if (!word)
+      return _len;
+#ifdef HAVE_VIDEO_WINDOWS
+   for (j = 0; j < list->size; j++)
+   {
+      const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
+         list->list[j].actiondata;
+      if (     cbs
+            && cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS
+            && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS_LAST
+            && (list->list[j].entry_idx & MENU_HDR_DISPLAY_ROW_OWN))
+         return _len;
+   }
+   video_driver_hdr_resolve(settings,
+         settings->arrays.video_hdr_main_display, &values);
+#else
+   video_driver_hdr_resolve(settings, NULL, &values);
+#endif
+   /* The output the setting names, the usual case, formats nothing */
+   held  = video_driver_hdr_main_held();
+   named = settings->uints.video_hdr_mode <= 2
+      ? settings->uints.video_hdr_mode : 0;
+   if (menu_setting_video_hdr_outcome_plain(word, values.mode, held)
+         == (int)named)
+      return _len;
+   menu_setting_video_hdr_outcome(word, values.mode, held, outcome,
+         sizeof(outcome));
+   strlcpy(value, s, sizeof(value));
+   return snprintf(s, len,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_AFTER),
+         value, outcome);
+}
+
 static size_t menu_action_setting_disp_set_label_setting_bool(file_list_t* list,
       unsigned *w, unsigned type, unsigned i,
       const char *label,
@@ -2000,6 +2412,16 @@ static int menu_cbs_init_bind_get_string_representation_compare_label(
             BIND_ACTION_GET_VALUE(cbs,
                   menu_action_setting_disp_set_label_remap_file_info);
             break;
+#ifdef HAVE_NETWORKING
+         case MENU_ENUM_LABEL_NETPLAY_REQUEST_DEVICES:
+            BIND_ACTION_GET_VALUE(cbs,
+                  menu_action_setting_disp_set_label_netplay_request_devices);
+            break;
+         case MENU_ENUM_LABEL_NETWORK_REMOTE_USERS:
+            BIND_ACTION_GET_VALUE(cbs,
+                  menu_action_setting_disp_set_label_network_remote_users);
+            break;
+#endif
          case MENU_ENUM_LABEL_OVERRIDE_FILE_INFO:
             BIND_ACTION_GET_VALUE(cbs,
                   menu_action_setting_disp_set_label_override_file_info);
@@ -2020,6 +2442,12 @@ static int menu_cbs_init_bind_get_string_representation_compare_label(
                   menu_action_setting_disp_set_label_shader_scale_pass);
 #endif
             break;
+         case MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_RES_PASS:
+#if defined(HAVE_SLANG)
+            BIND_ACTION_GET_VALUE(cbs,
+                  menu_action_setting_disp_set_label_shader_simulated_res_pass);
+#endif
+            break;
          case MENU_ENUM_LABEL_VIDEO_SHADER_NUM_PASSES:
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
             BIND_ACTION_GET_VALUE(cbs,
@@ -2029,7 +2457,7 @@ static int menu_cbs_init_bind_get_string_representation_compare_label(
          case MENU_ENUM_LABEL_SHADER_WATCH_FOR_CHANGES:
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
             BIND_ACTION_GET_VALUE(cbs,
-                  menu_action_setting_disp_set_label_shader_watch_for_changes);
+                  menu_action_setting_disp_set_label_setting_bool);
 #endif
             break;
          case MENU_ENUM_LABEL_VIDEO_SHADER_PASS:
@@ -2079,6 +2507,7 @@ static int menu_cbs_init_bind_get_string_representation_compare_label(
          case MENU_ENUM_LABEL_SYSTEM_INFORMATION:
          case MENU_ENUM_LABEL_DISPLAY_INFORMATION:
          case MENU_ENUM_LABEL_DISPLAY_EDID_INFORMATION:
+         case MENU_ENUM_LABEL_INPUT_INFORMATION:
          case MENU_ENUM_LABEL_ACHIEVEMENT_LIST:
 #ifdef HAVE_GAME_AI
          case MENU_ENUM_LABEL_CORE_GAME_AI_OPTIONS:
@@ -2162,6 +2591,12 @@ static int menu_cbs_init_bind_get_string_representation_compare_label(
             BIND_ACTION_GET_VALUE(cbs,
                   menu_action_setting_disp_cpu_gov_mode);
             break;
+#ifdef HAVE_LAKKA_SWITCH
+         case MENU_ENUM_LABEL_REBOOT_PAYLOAD:
+            BIND_ACTION_GET_VALUE(cbs,
+                  menu_action_setting_disp_reboot_payload);
+            break;
+#endif
          case MENU_ENUM_LABEL_CPU_POLICY_CORE_GOVERNOR:
          case MENU_ENUM_LABEL_CPU_POLICY_MENU_GOVERNOR:
             BIND_ACTION_GET_VALUE(cbs,
@@ -2254,6 +2689,11 @@ static int menu_cbs_init_bind_get_string_representation_compare_type(
          MENU_SETTINGS_REMAPPING_PORT_END,
          menu_action_setting_disp_set_label_menu_more
       },
+      {
+         MENU_SETTINGS_INPUT_PLAYS_AS_BEGIN,
+         MENU_SETTINGS_INPUT_PLAYS_AS_END,
+         menu_action_setting_disp_set_label_input_plays_as
+      },
    };
 
    for (i = 0; i < ARRAY_SIZE(info_list); i++)
@@ -2295,6 +2735,7 @@ static int menu_cbs_init_bind_get_string_representation_compare_type(
          break;
       case FILE_TYPE_PARENT_DIRECTORY:
       case FILE_TYPE_USE_DIRECTORY:
+      case FILE_TYPE_VULKAN_DRIVER_SYSTEM:
          BIND_ACTION_GET_VALUE(cbs,
                menu_action_setting_disp_set_label_generic);
          break;
@@ -2388,6 +2829,16 @@ static int menu_cbs_init_bind_get_string_representation_compare_type(
          BIND_ACTION_GET_VALUE(cbs,
                menu_action_setting_disp_set_label_core_lock);
          break;
+#ifdef HAVE_CORE_SIGNATURES
+      case MENU_SETTING_ACTION_CORE_SIGNATURE_CHECK:
+         BIND_ACTION_GET_VALUE(cbs,
+               menu_action_setting_disp_set_label_core_signature_check);
+         break;
+      case MENU_SETTING_ACTION_CORE_TRUST:
+         BIND_ACTION_GET_VALUE(cbs,
+               menu_action_setting_disp_set_label_core_trust);
+         break;
+#endif
       case MENU_SETTING_ACTION_CORE_SET_STANDALONE_EXEMPT:
          BIND_ACTION_GET_VALUE(cbs,
                menu_action_setting_disp_set_label_core_set_standalone_exempt);
@@ -2404,6 +2855,49 @@ static int menu_cbs_init_bind_get_string_representation_compare_type(
    return 0;
 }
 
+/* The rows that name a controller read "Pressed" while a press marks
+ * it, which happens only while two connected controllers show one
+ * name: these are bound only then, as the list is made, and the list
+ * is made again when names come to be shared or part. */
+static bool menu_cbs_init_bind_get_value_pad_find(menu_file_list_cbs_t *cbs,
+      const char *label, unsigned type)
+{
+   unsigned e;
+   if (     type >= MENU_SETTINGS_INPUT_PLAYS_AS_BEGIN
+         && type <= MENU_SETTINGS_INPUT_PLAYS_AS_END)
+   {
+      BIND_ACTION_GET_VALUE(cbs,
+            menu_action_setting_disp_set_label_input_plays_as_marked);
+      return true;
+   }
+   if (type == MENU_SETTING_DROPDOWN_ITEM_INPUT_PLAYS_AS_ADD)
+   {
+      BIND_ACTION_GET_VALUE(cbs,
+            menu_action_setting_disp_set_label_input_pad_item);
+      return true;
+   }
+   /* Device Index: its rows have their setting's enum ... */
+   if (     cbs->setting
+         && cbs->setting->enum_idx >= MENU_ENUM_LABEL_INPUT_DEVICE_INDEX
+         && cbs->setting->enum_idx <= MENU_ENUM_LABEL_INPUT_DEVICE_INDEX_LAST)
+   {
+      BIND_ACTION_GET_VALUE(cbs,
+            menu_action_setting_disp_set_label_input_device_index);
+      return true;
+   }
+   /* ... and its dropdown's entries are labelled with it */
+   if (     type == MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM
+         && label
+         && (e = string_to_unsigned(label)) >= MENU_ENUM_LABEL_INPUT_DEVICE_INDEX
+         && e <= MENU_ENUM_LABEL_INPUT_DEVICE_INDEX_LAST)
+   {
+      BIND_ACTION_GET_VALUE(cbs,
+            menu_action_setting_disp_set_label_input_pad_item);
+      return true;
+   }
+   return false;
+}
+
 int menu_cbs_init_bind_get_string_representation(menu_file_list_cbs_t *cbs,
       const char *path,
       const char *label, size_t lbl_len,
@@ -2411,6 +2905,10 @@ int menu_cbs_init_bind_get_string_representation(menu_file_list_cbs_t *cbs,
 {
    if (!cbs)
       return -1;
+
+   if (     INPUT_DEVICES_SHARE_NAME()
+         && menu_cbs_init_bind_get_value_pad_find(cbs, label, type))
+      return 0;
 
    if (cbs->enum_idx != MSG_UNKNOWN)
    {
@@ -2433,10 +2931,18 @@ int menu_cbs_init_bind_get_string_representation(menu_file_list_cbs_t *cbs,
                   menu_action_setting_disp_set_label_netplay_mitm_server);
 #endif
             return 0;
+         case MENU_ENUM_LABEL_REBOOT:
+#ifdef HAVE_LAKKA
+            BIND_ACTION_GET_VALUE(cbs, menu_action_setting_disp_reboot);
+#endif
+            return 0;
+         case MENU_ENUM_LABEL_VIDEO_HDR_ENABLE:
+            BIND_ACTION_GET_VALUE(cbs,
+                  menu_action_setting_disp_set_label_video_hdr_mode);
+            return 0;
          case MENU_ENUM_LABEL_RESTART_RETROARCH:
          case MENU_ENUM_LABEL_QUIT_RETROARCH:
          case MENU_ENUM_LABEL_SWITCH_GPU_PROFILE:
-         case MENU_ENUM_LABEL_REBOOT:
          case MENU_ENUM_LABEL_SHUTDOWN:
          case MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG:
          case MENU_ENUM_LABEL_SAVE_NEW_CONFIG:
@@ -2451,6 +2957,25 @@ int menu_cbs_init_bind_get_string_representation(menu_file_list_cbs_t *cbs,
             break;
       }
    }
+
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
+   if (     cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS
+         && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_SCREEN_SETTINGS_LAST)
+   {
+      BIND_ACTION_GET_VALUE(cbs,
+            menu_action_setting_disp_set_label_video_screen_settings);
+      return 0;
+   }
+#endif
+#ifdef HAVE_VIDEO_WINDOWS
+   if (     cbs->enum_idx >= MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS
+         && cbs->enum_idx <= MENU_ENUM_LABEL_VIDEO_HDR_DISPLAY_SETTINGS_LAST)
+   {
+      BIND_ACTION_GET_VALUE(cbs,
+            menu_action_setting_disp_set_label_video_hdr_display);
+      return 0;
+   }
+#endif
 
    if (cbs->setting && !cbs->setting->actions->repr)
    {

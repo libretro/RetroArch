@@ -20,11 +20,13 @@
  * call instead. */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
 
 #include <boolean.h>
 #include <retro_miscellaneous.h>
+#include <file/file_path.h>
 
 #include "../../../configuration.h"
 #include "../../../runloop.h"
@@ -38,6 +40,10 @@
 #include "../../../input/input_driver.h"
 #include "../../../gfx/video_driver.h"
 #include "../../../paths.h"
+#include "../../../gfx/gfx_thumbnail_results.h"
+#include "../../../menu/menu_entries.h"
+#include "../../../menu/menu_displaylist.h"
+#include "../../../menu/menu_setting.h"
 
 settings_t test_settings;
 runloop_state_t test_runloop;
@@ -58,6 +64,7 @@ char stub_last_scan_dir[PATH_MAX_LENGTH];
 settings_t *config_get_ptr(void) { return &test_settings; }
 runloop_state_t *runloop_state_get_ptr(void) { return &test_runloop; }
 input_driver_state_t *input_state_get_ptr(void) { return &test_input; }
+bool input_driver_mouse_grabbed(void) { return (test_input.flags & INP_FLAG_GRAB_MOUSE_STATE) != 0; }
 video_driver_state_t *video_state_get_ptr(void) { return &test_video; }
 struct menu_state *menu_state_get_ptr(void) { return &test_menu; }
 bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data) { (void)state; (void)data; return true; }
@@ -87,7 +94,28 @@ size_t stub_core_count = 0;
 static core_info_t stub_cores[80];
 static char stub_core_names[80][20];
 static core_info_list_t stub_core_list;
-bool core_info_find(const char *core_path, core_info_t **core_info) { (void)core_path; if (core_info) *core_info = NULL; return false; }
+/* core_info_find() knows one core, with @databases, once a test names
+ * it through stub_core_info_find_set(). */
+static char stub_find_core_path[PATH_MAX_LENGTH];
+static char stub_find_core_dbs[NAME_MAX_LENGTH];
+static core_info_t stub_find_core;
+void stub_core_info_find_set(const char *path, const char *databases)
+{
+   strlcpy(stub_find_core_path, path ? path : "", sizeof(stub_find_core_path));
+   strlcpy(stub_find_core_dbs, databases ? databases : "", sizeof(stub_find_core_dbs));
+}
+bool core_info_find(const char *core_path, core_info_t **core_info)
+{
+   if (core_info)
+      *core_info = NULL;
+   if (!*stub_find_core_path || !core_path || strcmp(core_path, stub_find_core_path))
+      return false;
+   memset(&stub_find_core, 0, sizeof(stub_find_core));
+   stub_find_core.databases = *stub_find_core_dbs ? stub_find_core_dbs : NULL;
+   if (core_info)
+      *core_info = &stub_find_core;
+   return true;
+}
 bool core_info_get_list(core_info_list_t **list)
 {
    size_t i;
@@ -143,6 +171,18 @@ const char *msg_hash_to_str(enum msg_hash_enums msg)
    }
 }
 
+/* The binds input_config_bind() reads. This file stands in for
+ * input/input_driver.c, so it owns the array; the test writes a bind
+ * through input_config_bind_edit() like everything else. */
+static struct retro_keybind stub_user_binds[RARCH_BIND_LIST_END];
+struct retro_keybind *input_config_binds[MAX_USERS] = { stub_user_binds };
+
+struct retro_keybind *input_config_bind_edit(unsigned user, unsigned id)
+{
+   (void)user;
+   return &stub_user_binds[id];
+}
+
 /* retroarch_ctl (core_option_manager asks whether a core is running). */
 bool retroarch_ctl(enum rarch_ctl_state state, void *data)
 {
@@ -157,23 +197,306 @@ struct video_shader *menu_shader_get(void)
 {
    if (!test_shader.num_parameters)
    {
-      strlcpy(test_shader.path, "/shaders/crt.slangp", sizeof(test_shader.path));
+      strlcpy(test_shader.path, "/shaders/crt.slang", sizeof(test_shader.path));
       test_shader.num_parameters = 2;
       strlcpy(test_shader.parameters[0].id, "SCANLINE", 64);
       strlcpy(test_shader.parameters[0].desc, "Scanline strength", 64);
       test_shader.parameters[0].minimum = 0.0f; test_shader.parameters[0].maximum = 1.0f;
       test_shader.parameters[0].step = 0.05f; test_shader.parameters[0].initial = 0.5f;
-      test_shader.parameters[0].current = 0.5f;
+      video_shader_param_set(&test_shader.parameters[0], 0.5f);
       strlcpy(test_shader.parameters[1].id, "CURV", 64);
       test_shader.parameters[1].desc[0] = '\0';   /* no desc: id shows */
       test_shader.parameters[1].minimum = 0.0f; test_shader.parameters[1].maximum = 10.0f;
       test_shader.parameters[1].step = 1.0f; test_shader.parameters[1].initial = 2.0f;
-      test_shader.parameters[1].current = 2.0f;
+      video_shader_param_set(&test_shader.parameters[1], 2.0f);
+      test_shader.passes = 3;
+      strlcpy(test_shader.pass[0].source.path, "a.slang", sizeof(test_shader.pass[0].source.path));
+      strlcpy(test_shader.pass[1].source.path, "b.slang", sizeof(test_shader.pass[1].source.path));
+      strlcpy(test_shader.pass[2].source.path, "c.slang", sizeof(test_shader.pass[2].source.path));
    }
    return &test_shader;
 }
 
+/* Back to the shader above on the next menu_shader_get() */
+void stub_shader_reset(void)
+{
+   memset(&test_shader, 0, sizeof(test_shader));
+}
+
+/* As the real resolve looks to the caller: the parameters found again,
+ * at their initial values, here in the other order */
+int stub_resolves;
+void video_shader_resolve_parameters(struct video_shader *shader)
+{
+   unsigned i, n = shader->num_parameters;
+   stub_resolves++;
+   for (i = 0; i < n / 2; i++)
+   {
+      struct video_shader_parameter t = shader->parameters[i];
+      shader->parameters[i]           = shader->parameters[n - 1 - i];
+      shader->parameters[n - 1 - i]   = t;
+   }
+   for (i = 0; i < n; i++)
+      video_shader_param_set(&shader->parameters[i],
+            shader->parameters[i].initial);
+}
+
+char stub_last_pass_dir[PATH_MAX_LENGTH];
+void menu_driver_set_last_shader_pass_path(const char *path)
+{
+   fill_pathname_basedir(stub_last_pass_dir, path, sizeof(stub_last_pass_dir));
+}
+void menu_driver_get_last_shader_pass_path(const char **directory,
+      const char **file_name)
+{
+   if (directory)
+      *directory = stub_last_pass_dir;
+   if (file_name)
+      *file_name = NULL;
+}
+
 int stub_calls_shader_apply;
+
+/* The driver's live shader: the same parameters, in the other order,
+ * so a store has to find its parameter by id. */
+static struct video_shader test_live_shader;
+bool video_shader_driver_get_current_shader(video_shader_ctx_t *shader)
+{
+   if (!test_live_shader.num_parameters)
+   {
+      test_live_shader.num_parameters = 2;
+      strlcpy(test_live_shader.parameters[0].id, "CURV", 64);
+      strlcpy(test_live_shader.parameters[1].id, "SCANLINE", 64);
+   }
+   shader->data = &test_live_shader;
+   return true;
+}
+void video_shader_driver_set_parameter(struct video_shader *live_shader,
+      unsigned index, float value)
+{
+   if (live_shader && index < live_shader->num_parameters)
+      video_shader_param_set(&live_shader->parameters[index], value);
+}
+float stub_live_param(const char *id)
+{
+   unsigned i;
+   for (i = 0; i < test_live_shader.num_parameters; i++)
+      if (!strcmp(test_live_shader.parameters[i].id, id))
+         return video_shader_param_get(&test_live_shader.parameters[i]);
+   return -1.0f;
+}
+/* A simple preset: the menu copy's path is its pass, the preset is this */
+const char *video_shader_get_current_shader_preset(void)
+{
+   return "/shaders/crt.slangp";
+}
+
+uint32_t stub_ctx_flags;
+bool video_context_driver_get_flags(gfx_ctx_flags_t *flags)
+{
+   flags->flags = stub_ctx_flags;
+   return true;
+}
+
+char stub_last_preset_dir[PATH_MAX_LENGTH];
+void menu_driver_set_last_shader_preset_path(const char *path)
+{
+   fill_pathname_basedir(stub_last_preset_dir, path, sizeof(stub_last_preset_dir));
+}
+void menu_driver_get_last_shader_preset_path(const char **directory,
+      const char **file_name)
+{
+   if (directory)
+      *directory = stub_last_preset_dir;
+   if (file_name)
+      *file_name = NULL;
+}
+
+enum rarch_shader_type video_shader_get_type_from_ext(const char *ext,
+      bool *is_preset)
+{
+   if (is_preset)
+      *is_preset = true;
+   return (ext && !strcmp(ext, "slangp")) ? RARCH_SHADER_SLANG
+      : RARCH_SHADER_NONE;
+}
+
+char stub_preset_loaded[PATH_MAX_LENGTH];
+int  stub_preset_merge = -1;  /* -1 set, 0 append, 1 prepend */
+bool menu_shader_manager_set_preset(struct video_shader *shader,
+      enum rarch_shader_type type, const char *preset_path, bool apply)
+{
+   (void)shader; (void)type; (void)apply;
+   strlcpy(stub_preset_loaded, preset_path, sizeof(stub_preset_loaded));
+   stub_preset_merge = -1;
+   return true;
+}
+bool menu_shader_manager_append_preset(struct video_shader *shader,
+      const char *preset_path, const bool prepend)
+{
+   (void)shader;
+   strlcpy(stub_preset_loaded, preset_path, sizeof(stub_preset_loaded));
+   stub_preset_merge = prepend ? 1 : 0;
+   return true;
+}
+
+/* The menu's lists, fabricated: each entry's action records its list
+ * index; a settings row the companions leave out sits in each. */
+int    stub_action_ok_calls;
+size_t stub_action_ok_idx;
+char   stub_override_loaded[PATH_MAX_LENGTH];
+char   stub_override_saved_as[NAME_MAX_LENGTH];
+char   stub_preset_saved_as[NAME_MAX_LENGTH];
+
+static int stub_action_ok(const char *path, const char *label,
+      unsigned type, size_t idx, size_t entry_idx)
+{
+   (void)path; (void)label; (void)type; (void)entry_idx;
+   stub_action_ok_calls++;
+   stub_action_ok_idx = idx;
+   return 0;
+}
+static size_t stub_action_get_value(file_list_t *list, unsigned *w,
+      unsigned type, unsigned i, const char *label, char *s, size_t len,
+      const char *path, char *s2, size_t len2)
+{
+   (void)list; (void)w; (void)type; (void)i; (void)label; (void)path;
+   strlcpy(s2, "in use", len2);
+   return strlcpy(s, "in_use.cfg", len);
+}
+static int stub_action_sublabel(file_list_t *list, unsigned type,
+      unsigned i, const char *label, const char *path, char *s, size_t len)
+{
+   (void)list; (void)type; (void)label; (void)path;
+   snprintf(s, len, "help %u", i);
+   return 0;
+}
+static void stub_list_add(file_list_t *list, const char *text,
+      enum msg_hash_enums id)
+{
+   menu_file_list_cbs_t *cbs = (menu_file_list_cbs_t*)calloc(1, sizeof(*cbs));
+   file_list_append(list, text, "", 0, 0, 0);
+   cbs->enum_idx         = id;
+   cbs->action_ok        = stub_action_ok;
+   cbs->action_get_value = stub_action_get_value;
+   cbs->action_sublabel  = stub_action_sublabel;
+   list->list[list->size - 1].actiondata = cbs;
+}
+unsigned menu_displaylist_parse_core_option_override_list(file_list_t *list,
+      bool show_core_options_flush)
+{
+   stub_list_add(list, "Options File", MENU_ENUM_LABEL_CORE_OPTION_OVERRIDE_INFO);
+   stub_list_add(list, "Save Game Options", MENU_ENUM_LABEL_GAME_SPECIFIC_CORE_OPTIONS_CREATE);
+   if (show_core_options_flush)
+      stub_list_add(list, "Flush", MENU_ENUM_LABEL_CORE_OPTIONS_FLUSH);
+   stub_list_add(list, "Reset", MENU_ENUM_LABEL_CORE_OPTIONS_RESET);
+   return (unsigned)list->size;
+}
+unsigned menu_displaylist_parse_remap_file_manager_list(file_list_t *list,
+      bool remap_save_on_exit)
+{
+   (void)remap_save_on_exit;
+   stub_list_add(list, "Remap File", MENU_ENUM_LABEL_REMAP_FILE_INFO);
+   stub_list_add(list, "Load", MENU_ENUM_LABEL_REMAP_FILE_LOAD);
+   stub_list_add(list, "Save As", MENU_ENUM_LABEL_REMAP_FILE_SAVE_AS);
+   stub_list_add(list, "Save Game", MENU_ENUM_LABEL_REMAP_FILE_SAVE_GAME);
+   return (unsigned)list->size;
+}
+unsigned menu_displaylist_build_list(file_list_t *list, settings_t *settings,
+      enum menu_displaylist_ctl_state type, bool include_everything)
+{
+   (void)settings; (void)include_everything;
+   if (type == DISPLAYLIST_OPTIONS_OVERRIDES)
+   {
+      stub_list_add(list, "Override File", MENU_ENUM_LABEL_OVERRIDE_FILE_INFO);
+      stub_list_add(list, "Load", MENU_ENUM_LABEL_OVERRIDE_FILE_LOAD);
+      stub_list_add(list, "Save As", MENU_ENUM_LABEL_OVERRIDE_FILE_SAVE_AS);
+      stub_list_add(list, "Save Game", MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_GAME);
+   }
+   else if (type == DISPLAYLIST_SHADER_PRESET_MANAGER)
+   {
+      stub_list_add(list, "Watch", MENU_ENUM_LABEL_SHADER_WATCH_FOR_CHANGES);
+      stub_list_add(list, "Preset File", MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_FILE_INFO);
+      stub_list_add(list, "Save As", MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_AS);
+      stub_list_add(list, "Save Global", MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_GLOBAL);
+   }
+   return (unsigned)list->size;
+}
+/* As in the menu's table: Watch is a value, the Save Game override an
+ * action setting */
+static rarch_setting_t stub_watch_setting;
+static rarch_setting_t stub_save_game_setting;
+/* The simulated input resolution's width and height: 16..1920 and
+ * 16..1080, 320x240 by default */
+static rarch_setting_t stub_sim_w_setting;
+static rarch_setting_t stub_sim_h_setting;
+bool menu_setting_reset_to_default(rarch_setting_t *setting)
+{
+   (void)setting;
+   return false;
+}
+rarch_setting_t *menu_setting_find_enum(enum msg_hash_enums enum_idx)
+{
+   stub_watch_setting.type     = ST_BOOL;
+   stub_save_game_setting.type = ST_ACTION;
+   stub_sim_w_setting.type     = ST_UINT;
+   stub_sim_w_setting.min      = 16;
+   stub_sim_w_setting.max      = 1920;
+   stub_sim_w_setting.default_value.unsigned_integer = 320;
+   stub_sim_h_setting.type     = ST_UINT;
+   stub_sim_h_setting.min      = 16;
+   stub_sim_h_setting.max      = 1080;
+   stub_sim_h_setting.default_value.unsigned_integer = 240;
+   if (enum_idx == MENU_ENUM_LABEL_SHADER_WATCH_FOR_CHANGES)
+      return &stub_watch_setting;
+   if (enum_idx == MENU_ENUM_LABEL_SAVE_CURRENT_CONFIG_OVERRIDE_GAME)
+      return &stub_save_game_setting;
+   if (enum_idx == MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_WIDTH)
+      return &stub_sim_w_setting;
+   if (enum_idx == MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_HEIGHT)
+      return &stub_sim_h_setting;
+   return NULL;
+}
+/* An action setting run by the setting itself, as the companion does */
+int stub_handle_setting_calls;
+int stub_handle_setting_save_game;
+int menu_action_handle_setting(rarch_setting_t *setting,
+      unsigned type, unsigned action, bool wraparound)
+{
+   (void)type; (void)wraparound;
+   if (action != MENU_ACTION_OK)
+      return -1;
+   stub_handle_setting_calls++;
+   stub_handle_setting_save_game = (setting == &stub_save_game_setting);
+   return 0;
+}
+char stub_remap_loaded[PATH_MAX_LENGTH];
+char stub_remap_saved_as[NAME_MAX_LENGTH];
+bool menu_remap_file_load(const char *path)
+{
+   strlcpy(stub_remap_loaded, path, sizeof(stub_remap_loaded));
+   return true;
+}
+int menu_remap_file_save_as(const char *name)
+{
+   strlcpy(stub_remap_saved_as, name, sizeof(stub_remap_saved_as));
+   return 0;
+}
+bool menu_override_file_load(const char *path)
+{
+   strlcpy(stub_override_loaded, path, sizeof(stub_override_loaded));
+   return true;
+}
+int menu_override_file_save_as(const char *name)
+{
+   strlcpy(stub_override_saved_as, name, sizeof(stub_override_saved_as));
+   return 1;
+}
+bool menu_shader_preset_save_as(const char *name)
+{
+   strlcpy(stub_preset_saved_as, name, sizeof(stub_preset_saved_as));
+   return true;
+}
 
 bool command_event(enum event_command cmd, void *data)
 {
@@ -183,6 +506,8 @@ bool command_event(enum event_command cmd, void *data)
       stub_calls_shader_apply++;
    return true;
 }
+
+void ui_companion_driver_notify_core_options(void) { }
 
 bool task_push_load_content_with_new_core_from_companion_ui(
       const char *core_path, const char *fullpath, const char *label,
@@ -208,11 +533,126 @@ bool task_push_load_content_with_current_core_from_companion_ui(
 
 bool task_push_start_current_core(content_ctx_info_t *ci) { (void)ci; stub_calls_start_core++; return true; }
 
-bool task_push_dbscan(const char *playlist_dir, const char *content_db,
-      const char *path, bool directory, bool show_hidden, retro_task_callback_t cb)
+bool task_push_dbscan(const char *path, retro_task_callback_t cb,
+      void *user_data)
 {
-   (void)playlist_dir; (void)content_db; (void)directory; (void)show_hidden; (void)cb;
+   (void)cb;
+   (void)user_data;
    stub_calls_dbscan++;
    strlcpy(stub_last_scan_dir, path ? path : "", sizeof(stub_last_scan_dir));
    return true;
 }
+
+bool task_dbscan_chain_is_running(void) { return false; }
+
+/* Entries and macros (input_driver.c): kept by number as their text. An
+ * entry reads when it has a colon, a macro when it has a digit, as a
+ * stand-in for the real parsers; sixteen of each at most. */
+char stub_entry_text[256][64];
+char stub_macro_text[256][64];
+
+static bool stub_shortcut_put(char (*t)[64], unsigned n, const char *spec,
+      bool (*reads)(const char *))
+{
+   unsigned i, had = 0;
+   if (!n || n > 255 || !reads(spec))
+      return false;
+   for (i = 1; i < 256; i++)
+      if (t[i][0] && i != n)
+         had++;
+   if (!t[n][0] && had >= 16)
+      return false;
+   strlcpy(t[n], spec, sizeof(t[n]));
+   return true;
+}
+
+static bool stub_entry_reads(const char *s) { return strchr(s, ':') != NULL; }
+static bool stub_macro_reads(const char *s) { return strpbrk(s, "0123456789") != NULL; }
+
+bool input_entry_add(unsigned number, const char *spec)
+{ return stub_shortcut_put(stub_entry_text, number, spec, stub_entry_reads); }
+bool input_entry_remove(unsigned number)
+{
+   if (!number || number > 255 || !stub_entry_text[number][0])
+      return false;
+   stub_entry_text[number][0] = '\0';
+   return true;
+}
+size_t input_entry_spec(unsigned number, char *s, size_t len)
+{
+   if (!number || number > 255 || !stub_entry_text[number][0])
+      return 0;
+   return strlcpy(s, stub_entry_text[number], len);
+}
+size_t input_entry_targets(char *s, size_t len)
+{ return strlcpy(s, "menu_toggle|quit|macro_1", len); }
+bool input_macro_set(unsigned number, const char *spec)
+{ return stub_shortcut_put(stub_macro_text, number, spec, stub_macro_reads); }
+bool input_macro_remove(unsigned number)
+{
+   if (!number || number > 255 || !stub_macro_text[number][0])
+      return false;
+   stub_macro_text[number][0] = '\0';
+   return true;
+}
+size_t input_macro_spec(unsigned number, char *s, size_t len)
+{
+   if (!number || number > 255 || !stub_macro_text[number][0])
+      return 0;
+   return strlcpy(s, stub_macro_text[number], len);
+}
+
+char stub_match_push_path[PATH_MAX_LENGTH];
+unsigned stub_match_pushes;
+unsigned stub_match_bare_pushes; /* without a parsed playlist */
+/* Opens the playlist in the store, as the task does */
+bool task_push_pl_thumbnail_match(const playlist_config_t *playlist_config,
+      playlist_t *playlist, const char *dir_thumbnails,
+      const char *dir_database, bool allow_non_png, bool other_regions)
+{
+   (void)dir_thumbnails;
+   (void)dir_database;
+   (void)allow_non_png;
+   (void)other_regions;
+   strlcpy(stub_match_push_path,
+         playlist_config ? playlist_config->path : "",
+         sizeof(stub_match_push_path));
+   stub_match_pushes++;
+   if (!playlist)
+      stub_match_bare_pushes++;
+   if (playlist_config)
+      gfx_thumbnail_results_open(playlist_config->path);
+   return true;
+}
+
+#ifdef HAVE_NETWORKING
+/* The thumbnail downloader: the transfer is recorded, and the test
+ * finishes it, writing the body where the stream would, then running
+ * the callback. */
+char stub_http_url[PATH_MAX_LENGTH];
+char stub_http_path[PATH_MAX_LENGTH];
+retro_task_callback_t stub_http_cb;
+void *stub_http_ud;
+
+void net_http_urlencode(char **dest, const char *source)
+{
+   *dest = strdup(source);
+}
+
+void *task_push_http_download_file_with_headers(const char *url,
+      const char *path, bool mute, const char *title, const char *headers,
+      retro_task_callback_t cb, void *user_data)
+{
+   (void)mute; (void)title; (void)headers;
+   strlcpy(stub_http_url, url, sizeof(stub_http_url));
+   strlcpy(stub_http_path, path, sizeof(stub_http_path));
+   stub_http_cb = cb;
+   stub_http_ud = user_data;
+   return &stub_http_cb;
+}
+
+void task_set_flags(retro_task_t *task, uint8_t flags, bool set)
+{
+   (void)task; (void)flags; (void)set;
+}
+#endif

@@ -38,6 +38,7 @@
 #include "../input_driver.h"
 #define BUILDING_BTDYNAMIC
 #include "../connect/joypad_connection.h"
+#include "../../verbosity.h"
 
 /* Length of a Bluetooth device address. */
 #define BD_ADDR_LEN        6
@@ -747,6 +748,16 @@ static sthread_t *btstack_thread;
 
 #ifdef __APPLE__
 static CFRunLoopSourceRef btstack_quit_source;
+/* The btstack thread's run loop, for waking it: signalling a source
+ * marks it ready but does not wake a run loop that is asleep. */
+static CFRunLoopRef btstack_run_loop;
+/* Armed when power-off is requested, so the thread ends even if the
+ * daemon never reports the power state that closes the connections
+ * and stops the loop. */
+static CFRunLoopTimerRef btstack_stop_timer;
+
+/* How long power-off is given before the thread stops regardless. */
+#define BTSTACK_POWER_OFF_TIMEOUT_S 2.0
 #endif
 
 static void *btstack_get_handle(void)
@@ -1272,21 +1283,42 @@ static bool btstack_try_load(void)
    return true;
 }
 
+#ifdef __APPLE__
+static void btstack_thread_stop_timeout(CFRunLoopTimerRef timer, void *info)
+{
+   RARCH_WARN("[BTstack] No power-off report; stopping the thread anyway.\n");
+   CFRunLoopStop(CFRunLoopGetCurrent());
+}
+
 static void btstack_thread_stop(void *data)
 {
    (void)data;
    bt_send_cmd_ptr(btstack_set_power_mode_ptr, HCI_POWER_OFF);
+   /* The power-off report closes the connections and stops the loop;
+    * this stops it after a bound if that report never comes. */
+   btstack_stop_timer = CFRunLoopTimerCreate(NULL,
+         CFAbsoluteTimeGetCurrent() + BTSTACK_POWER_OFF_TIMEOUT_S,
+         0, 0, 0, btstack_thread_stop_timeout, NULL);
+   if (btstack_stop_timer)
+      CFRunLoopAddTimer(CFRunLoopGetCurrent(), btstack_stop_timer,
+            kCFRunLoopCommonModes);
 }
+#endif
 
 static void btstack_thread_func(void* data)
 {
+#ifdef __APPLE__
+   CFRunLoopSourceContext ctx = { 0, 0, 0, 0, 0, 0, 0, 0, 0, btstack_thread_stop };
+#endif
+
    RARCH_LOG("[BTstack] Thread started.\n");
 
    if (bt_open_ptr())
       return;
 
 #ifdef __APPLE__
-   CFRunLoopSourceContext ctx = { 0, 0, 0, 0, 0, 0, 0, 0, 0, btstack_thread_stop };
+   /* Before the source: whoever sees the source can wake this loop. */
+   btstack_run_loop    = CFRunLoopGetCurrent();
    btstack_quit_source = CFRunLoopSourceCreate(0, 0, &ctx);
    CFRunLoopAddSource(CFRunLoopGetCurrent(), btstack_quit_source, kCFRunLoopCommonModes);
 #endif
@@ -1302,8 +1334,16 @@ static void btstack_thread_func(void* data)
    RARCH_LOG("[BTstack] Thread done.\n");
 
 #ifdef __APPLE__
+   if (btstack_stop_timer)
+   {
+      CFRunLoopTimerInvalidate(btstack_stop_timer);
+      CFRelease(btstack_stop_timer);
+      btstack_stop_timer = NULL;
+   }
    CFRunLoopSourceInvalidate(btstack_quit_source);
    CFRelease(btstack_quit_source);
+   btstack_quit_source = NULL;
+   btstack_run_loop    = NULL;
 #endif
 }
 
@@ -1314,10 +1354,14 @@ static void btstack_set_poweron(bool on)
 
    if (on && !btstack_thread)
       btstack_thread = sthread_create(btstack_thread_func, NULL);
-   else if (!on && btstack_thread && btstack_quit_source)
+   else if (!on && btstack_thread)
    {
 #ifdef __APPLE__
+      /* no source yet: the thread has not reached its run loop */
+      if (!btstack_quit_source)
+         return;
       CFRunLoopSourceSignal(btstack_quit_source);
+      CFRunLoopWakeUp(btstack_run_loop);
 #endif
       sthread_join(btstack_thread);
       btstack_thread = NULL;
@@ -1341,46 +1385,43 @@ static const char *btstack_hid_joypad_name(void *data, unsigned pad)
 static void btstack_hid_joypad_get_buttons(void *data, unsigned port,
       input_bits_t *state)
 {
-  btstack_hid_t        *hid   = (btstack_hid_t*)data;
-  if (hid)
-    pad_connection_get_buttons(&slots[port], port, state);
-  else
-    BIT256_CLEAR_ALL_PTR(state);
+   btstack_hid_t *hid = (btstack_hid_t*)data;
+   if (hid && port < MAX_USERS)
+      pad_connection_get_buttons(&slots[port], port, state);
+   else
+      BIT256_CLEAR_ALL_PTR(state);
 }
 
 static int16_t btstack_hid_joypad_button(void *data,
       unsigned port, uint16_t joykey)
 {
    input_bits_t buttons;
-   btstack_hid_joypad_get_buttons(data, port, &buttons);
-
-   /* Check hat. */
-   if (GET_HAT_DIR(joykey))
+   /* every one get_buttons() says: a home button's menu toggle is past
+    * the first 32; no hat, the handlers give theirs as the D-pad */
+   if (port >= MAX_USERS || GET_HAT_DIR(joykey) || joykey >= 256)
       return 0;
-   else if ((port < MAX_USERS) && (joykey < 32))
-      return (BIT256_GET(buttons, joykey) != 0);
-   return 0;
+   btstack_hid_joypad_get_buttons(data, port, &buttons);
+   return BIT256_GET(buttons, joykey) != 0;
 }
 
 static int16_t btstack_hid_joypad_axis(void *data,
       unsigned port, uint32_t joyaxis)
 {
-
-   if (AXIS_NEG_GET(joyaxis) < 4)
+   int16_t val;
+   (void)data;
+   if (port >= MAX_USERS)
+      return 0;
+   /* the sticks, then what a handler has past them: a DualShock 3's
+    * pressures */
+   if (AXIS_NEG_GET(joyaxis) < 16)
    {
-      int16_t val = pad_connection_get_axis(
-            &slots[port], port, AXIS_NEG_GET(joyaxis));
-
-      if (val < 0)
-         return val;
+      val = pad_connection_get_axis(&slots[port], port, AXIS_NEG_GET(joyaxis));
+      return (val < 0) ? val : 0;
    }
-   else if (AXIS_POS_GET(joyaxis) < 4)
+   if (AXIS_POS_GET(joyaxis) < 16)
    {
-      int16_t val = pad_connection_get_axis(
-            &slots[port], port, AXIS_POS_GET(joyaxis));
-
-      if (val > 0)
-         return val;
+      val = pad_connection_get_axis(&slots[port], port, AXIS_POS_GET(joyaxis));
+      return (val > 0) ? val : 0;
    }
    return 0;
 }
@@ -1389,12 +1430,12 @@ static int16_t btstack_hid_joypad_axis(void *data,
 static int16_t btstack_hid_joypad_state(
       void *data,
       rarch_joypad_info_t *joypad_info,
-      const void *binds_data,
+      const uint16_t *joykeys,
+      const uint32_t *joyaxes,
       unsigned port)
 {
    unsigned i;
    int16_t ret                          = 0;
-   const struct retro_keybind *binds    = (const struct retro_keybind*)binds_data;
    uint16_t port_idx                     = joypad_info->joy_idx;
    joypad_connection_t              *pad = &slots[port_idx];
 
@@ -1403,11 +1444,8 @@ static int16_t btstack_hid_joypad_state(
 
    for (i = 0; i < RARCH_FIRST_CUSTOM_BIND; i++)
    {
-      /* Auto-binds are per joypad, not per user. */
-      const uint64_t joykey  = (binds[i].joykey != NO_BTN)
-         ? binds[i].joykey  : joypad_info->auto_binds[i].joykey;
-      const uint32_t joyaxis = (binds[i].joyaxis != AXIS_NONE)
-         ? binds[i].joyaxis : joypad_info->auto_binds[i].joyaxis;
+      const uint64_t joykey  = joykeys[i];
+      const uint32_t joyaxis = joyaxes[i];
       if (
                (uint16_t)joykey != NO_BTN
             && btstack_hid_joypad_button(data, port_idx, (uint16_t)joykey))

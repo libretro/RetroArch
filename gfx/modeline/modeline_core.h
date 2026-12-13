@@ -24,6 +24,8 @@
 #include <boolean.h>
 #include <retro_common_api.h>
 
+#include "../video_defines.h"
+
 RETRO_BEGIN_DECLS
 
 /* Video modeline engine.
@@ -79,10 +81,17 @@ RETRO_BEGIN_DECLS
 #define MODELINE_CAPS_ADD              0x002
 #define MODELINE_CAPS_DESKTOP_EDITABLE 0x004
 #define MODELINE_CAPS_SCAN_EDITABLE    0x008
+#define MODELINE_CAPS_CSYNC            0x010
 
 /* Request flags for modeline_get() */
 #define MODELINE_REQ_INTERLACED   (1 << 0)
 #define MODELINE_REQ_ROTATED      (1 << 1)
+
+/* UNKNOWN: a listed mode whose polarity is ambiguous, never reused */
+#define MODELINE_CSYNC_OFF       0
+#define MODELINE_CSYNC_NEGATIVE  1
+#define MODELINE_CSYNC_POSITIVE  2
+#define MODELINE_CSYNC_UNKNOWN   3
 
 #define MODELINE_DUMMY_WIDTH      1234
 #define MODELINE_MAX_MODES        256
@@ -104,8 +113,9 @@ typedef struct video_modeline_result
 /* The full timing. Every field has a consumer after generation:
  * pclock/porches/totals are the mode itself, hsync/vsync/interlace/
  * doublescan become backend flags, vfreq/hfreq feed the runloop and
- * range checks, width/height/refresh are the labels the OS lists the
- * mode under (refresh is vfreq truncated toward zero on purpose),
+ * range checks, dims (VIDEO_SCALE_PACK) and refresh are the labels the
+ * OS lists the mode under (refresh is vfreq truncated toward zero on
+ * purpose),
  * result carries the scale factors for aspect and the compromise
  * bits, id/type/platform_data/range tie the entry to the backend's
  * list and to the range it was generated from. */
@@ -128,8 +138,8 @@ typedef struct video_modeline
    int      doublescan;
    int      hsync;
    int      vsync;
-   int      width;
-   int      height;
+   int      csync;
+   unsigned dims;
    int      refresh;
    int      refresh_label;
    int      id;
@@ -195,6 +205,7 @@ typedef struct video_modeline_gen
    video_modeline_disp_t disp;
    int      interlace;
    int      doublescan;
+   int      csync;
    int      super_width;
    int      h_shift;
    int      v_shift;

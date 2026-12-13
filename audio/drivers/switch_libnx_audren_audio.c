@@ -23,14 +23,36 @@
 
 #include <switch.h>
 
+#include <retro_inline.h>
+#include <retro_atomic.h>
+#include <rthreads/rthreads.h>
+
 #include "../audio_driver.h"
 #include "../../verbosity.h"
 
 #define BUFFER_COUNT 5
 
+/* audrenWaitFrame() is eventWait() with no timeout, so a renderer that
+ * has stopped signalling its frame event never returns from it. The
+ * waits here take the event themselves and bound it: never reached
+ * while the renderer runs - it signals every frame - so the value only
+ * decides how long a stopped one takes to be noticed. */
+#define AUDREN_STALL_TIMEOUT_NS 256000000ULL
+#define AUDREN_WAIT_LAPS        8
+
+/* Zero while the renderer keeps signalling, non-zero once it has gone
+ * quiet for the timeout. */
+static INLINE int libnx_audren_wait_frame_timeout(void)
+{
+   return R_FAILED(eventWait(audrenGetFrameEvent(), AUDREN_STALL_TIMEOUT_NS));
+}
+
 static const int sample_rate           = 48000;
 static const int num_channels          = 2;
-static const uint8_t sink_channels[]   = { 0, 1 };
+/* The device sink takes at most six, so 5.1 is the widest layout this
+ * renderer has; the ids are its inputs in order. */
+#define AUDREN_MAX_CHANNELS 6
+static const uint8_t sink_channels[AUDREN_MAX_CHANNELS] = { 0, 1, 2, 3, 4, 5 };
 
 static const AudioRendererConfig audio_renderer_config =
 {
@@ -52,11 +74,26 @@ typedef struct
    size_t current_size;
    size_t buffer_size;
    size_t samples;
-   /* Held for every call into the renderer and for the wave buffer
-    * states and the buffer being filled: write_avail() reads them on
-    * the frontend's thread while the writer, on the audio thread, adds
-    * and starts. */
-   Mutex update_lock;
+   /* The renderer and the wave buffer states belong to the thread that
+    * writes: write, wait_writable, start and stop all run there, under
+    * the audio thread wrapper or on the frontend's own thread without
+    * it. write_avail() is the one call the frontend also makes from
+    * another thread - rate control's fill, every frame - so the writer
+    * publishes the room after every change, and a caller that is not
+    * the writer reads that instead of calling into the renderer. */
+   retro_atomic_size_t room_cached;
+   /* sthread id of the thread that last wrote, started or stopped; 0
+    * before any. */
+   retro_atomic_size_t writer;
+   /* The renderer's own config, kept here rather than taken from the
+    * file-scope one: num_mix_buffers follows the channel count, and
+    * audrenInitialize() and audrvCreate() have to be handed the same
+    * one. */
+   AudioRendererConfig cfg;
+   /* The layout asked for, and the channels the sink was opened with.
+    * They agree unless the count was not one the renderer takes. */
+   uint32_t layout;
+   unsigned channels;
    bool nonblock;
 } libnx_audren_t;
 
@@ -65,6 +102,7 @@ static void *libnx_audren_audio_init(
       unsigned *new_rate)
 {
    unsigned i, j;
+   unsigned channels;
    libnx_audren_t *aud;
    Result rc;
    int mpid;
@@ -84,6 +122,18 @@ static void *libnx_audren_audio_init(
    real_latency = MAX(5, latency);
    RARCH_LOG("[Audren] real_latency is %u.\n", real_latency);
 
+   /* What the frontend wants, where the sink takes that many. Six is
+    * its ceiling, and a four channel mask is not a count it has, so
+    * either opens as stereo and layout() says so. */
+   aud->layout   = audio_driver_requested_layout();
+   channels      = audio_layout_channels(aud->layout);
+   if (channels != 2 && channels != AUDREN_MAX_CHANNELS)
+      channels   = (unsigned)num_channels;
+   aud->channels = channels;
+
+   aud->cfg                 = audio_renderer_config;
+   aud->cfg.num_mix_buffers = (int)channels;
+
    /* Blocking until the frontend says otherwise: it sets non-blocking
     * at init only when audio sync is off. */
    aud->nonblock     = false;
@@ -95,11 +145,11 @@ static void *libnx_audren_audio_init(
     * setting used as bytes: a quarter of the setting per buffer, five
     * of them in flight, and one of them reported. */
    aud->buffer_size  = ((size_t)real_latency * sample_rate / 1000)
-         * num_channels * sizeof(int16_t) / BUFFER_COUNT;
-   aud->buffer_size -= aud->buffer_size % (num_channels * sizeof(int16_t));
-   if (aud->buffer_size < 64 * num_channels * sizeof(int16_t))
-      aud->buffer_size = 64 * num_channels * sizeof(int16_t);
-   aud->samples      = (aud->buffer_size / num_channels / sizeof(int16_t));
+         * channels * sizeof(int16_t) / BUFFER_COUNT;
+   aud->buffer_size -= aud->buffer_size % (channels * sizeof(int16_t));
+   if (aud->buffer_size < 64 * channels * sizeof(int16_t))
+      aud->buffer_size = 64 * channels * sizeof(int16_t);
+   aud->samples      = (aud->buffer_size / channels / sizeof(int16_t));
    aud->current_size = 0;
    RARCH_LOG("[Audren] %u ms as %u wave buffers of %u frames (%u ms each).\n",
          real_latency, (unsigned)BUFFER_COUNT, (unsigned)aud->samples,
@@ -114,14 +164,14 @@ static void *libnx_audren_audio_init(
       goto fail;
    }
 
-   rc = audrenInitialize(&audio_renderer_config);
+   rc = audrenInitialize(&aud->cfg);
    if (R_FAILED(rc))
    {
       RARCH_ERR("[Audren] audrenInitialize: %x.\n", rc);
       goto fail;
    }
 
-   rc = audrvCreate(&aud->drv, &audio_renderer_config, num_channels);
+   rc = audrvCreate(&aud->drv, &aud->cfg, (int)channels);
    if (R_FAILED(rc))
    {
       RARCH_ERR("[Audren] audrvCreate: %x\n", rc);
@@ -141,7 +191,8 @@ static void *libnx_audren_audio_init(
    mpid = audrvMemPoolAdd(&aud->drv, aud->mempool, mempool_size);
    audrvMemPoolAttach(&aud->drv, mpid);
 
-   audrvDeviceSinkAdd(&aud->drv, AUDREN_DEFAULT_DEVICE_NAME, num_channels, sink_channels);
+   audrvDeviceSinkAdd(&aud->drv, AUDREN_DEFAULT_DEVICE_NAME,
+         (int)channels, sink_channels);
 
    rc = audrenStartAudioRenderer();
    if (R_FAILED(rc))
@@ -149,17 +200,19 @@ static void *libnx_audren_audio_init(
       RARCH_ERR("[Audren] audrenStartAudioRenderer: %x.\n", rc);
    }
 
-   audrvVoiceInit(&aud->drv, 0, num_channels, PcmFormat_Int16, sample_rate);
+   audrvVoiceInit(&aud->drv, 0, (int)channels, PcmFormat_Int16, sample_rate);
    audrvVoiceSetDestinationMix(&aud->drv, 0, AUDREN_FINAL_MIX_ID);
-   for(i = 0; i < num_channels; i++)
+   for(i = 0; i < channels; i++)
    {
-      for(j = 0; j < num_channels; j++)
+      for(j = 0; j < channels; j++)
       {
          audrvVoiceSetMixFactor(&aud->drv, 0, i == j ? 1.0f : 0.0f, i, j);
       }
    }
 
-   mutexInit(&aud->update_lock);
+   /* Every wave buffer is free before the first write. */
+   retro_atomic_size_init(&aud->room_cached, aud->buffer_size * BUFFER_COUNT);
+   retro_atomic_size_init(&aud->writer, 0);
    *new_rate = sample_rate;
 
    return aud;
@@ -180,17 +233,14 @@ fail:
 }
 
 /* Free wave buffers, in bytes, plus what is left of the one being
- * filled: the room the driver has across all its stages. States are
- * brought up to date first, as the renderer only reports a finished
- * buffer on an update. */
-static size_t libnx_audren_audio_room(libnx_audren_t *aud)
+ * filled: the room the driver has across all its stages, as the last
+ * update left the states. Published for write_avail() callers on
+ * other threads. Writer's thread only. */
+static size_t libnx_audren_audio_publish_room(libnx_audren_t *aud)
 {
    size_t   free_bufs = 0;
    size_t   room;
    unsigned i;
-
-   mutexLock(&aud->update_lock);
-   audrvUpdate(&aud->drv);
 
    for (i = 0; i < BUFFER_COUNT; i++)
       if (     aud->wavebufs[i].state == AudioDriverWaveBufState_Free
@@ -208,8 +258,24 @@ static size_t libnx_audren_audio_room(libnx_audren_t *aud)
    }
    else
       room = free_bufs * aud->buffer_size;
-   mutexUnlock(&aud->update_lock);
+   retro_atomic_store_release_size(&aud->room_cached, room);
    return room;
+}
+
+/* The same, with the states brought up to date first, as the renderer
+ * only reports a finished buffer on an update. Writer's thread only. */
+static size_t libnx_audren_audio_room(libnx_audren_t *aud)
+{
+   audrvUpdate(&aud->drv);
+   return libnx_audren_audio_publish_room(aud);
+}
+
+/* Taken by every call that touches the renderer, so write_avail() can
+ * tell whether its caller is the one thread allowed to. */
+static void libnx_audren_audio_claim(libnx_audren_t *aud)
+{
+   retro_atomic_store_release_size(&aud->writer,
+         (size_t)sthread_get_current_thread_id());
 }
 
 static size_t libnx_audren_audio_buffer_size(void *data)
@@ -239,34 +305,29 @@ static ssize_t libnx_audren_audio_get_free_wavebuf_idx(libnx_audren_t* aud)
    return -1;
 }
 
-static size_t libnx_audren_audio_append(
-      libnx_audren_t* aud, const void *s, size_t len)
+/* The wave buffer being filled, a free one taken if there is none */
+static bool libnx_audren_audio_current(libnx_audren_t *aud)
 {
-   void *dstbuf     = NULL;
    ssize_t free_idx = -1;
 
-   mutexLock(&aud->update_lock);
-   if (!aud->current_wavebuf)
-   {
-      free_idx = libnx_audren_audio_get_free_wavebuf_idx(aud);
-      if (free_idx == -1)
-      {
-         mutexUnlock(&aud->update_lock);
-         return 0;
-      }
+   if (aud->current_wavebuf)
+      return true;
 
-      aud->current_wavebuf = &aud->wavebufs[free_idx];
-      aud->current_pool_ptr = aud->mempool + (free_idx * aud->buffer_size);
-      aud->current_size = 0;
-   }
+   free_idx = libnx_audren_audio_get_free_wavebuf_idx(aud);
+   if (free_idx == -1)
+      return false;
 
-   if (len > aud->buffer_size - aud->current_size)
-      len = aud->buffer_size - aud->current_size;
+   aud->current_wavebuf = &aud->wavebufs[free_idx];
+   aud->current_pool_ptr = aud->mempool + (free_idx * aud->buffer_size);
+   aud->current_size = 0;
+   return true;
+}
 
-   dstbuf = aud->current_pool_ptr + aud->current_size;
-   memcpy(dstbuf, s, len);
-   armDCacheFlush(dstbuf, len);
-
+/* @len more bytes of the current buffer are written: flushed, and the
+ * buffer goes to the renderer once it is full. */
+static void libnx_audren_audio_advance(libnx_audren_t *aud, size_t len)
+{
+   armDCacheFlush(aud->current_pool_ptr + aud->current_size, len);
    aud->current_size += len;
 
    if (aud->current_size == aud->buffer_size)
@@ -277,9 +338,51 @@ static size_t libnx_audren_audio_append(
          audrvVoiceStart(&aud->drv, 0);
       aud->current_wavebuf = NULL;
    }
-   mutexUnlock(&aud->update_lock);
+   libnx_audren_audio_publish_room(aud);
+}
+
+static size_t libnx_audren_audio_append(
+      libnx_audren_t* aud, const void *s, size_t len)
+{
+   if (!libnx_audren_audio_current(aud))
+      return 0;
+
+   if (len > aud->buffer_size - aud->current_size)
+      len = aud->buffer_size - aud->current_size;
+
+   memcpy(aud->current_pool_ptr + aud->current_size, s, len);
+   libnx_audren_audio_advance(aud, len);
 
    return len;
+}
+
+static size_t libnx_audren_audio_write_begin(void *data, size_t len,
+      void **region)
+{
+   libnx_audren_t *aud = (libnx_audren_t*)data;
+   size_t span;
+   *region             = NULL;
+   if (!aud)
+      return 0;
+   libnx_audren_audio_claim(aud);
+   if (!libnx_audren_audio_current(aud))
+      return 0;
+   span = aud->buffer_size - aud->current_size;
+   if (span > len)
+      span = len;
+   span &= ~(size_t)3;
+   if (span)
+      *region = aud->current_pool_ptr + aud->current_size;
+   return span;
+}
+
+static ssize_t libnx_audren_audio_write_end(void *data, size_t len)
+{
+   libnx_audren_t *aud = (libnx_audren_t*)data;
+   len &= ~(size_t)3;
+   if (len && aud->current_wavebuf)
+      libnx_audren_audio_advance(aud, len);
+   return (ssize_t)len;
 }
 
 static ssize_t libnx_audren_audio_write(void *data,
@@ -291,28 +394,40 @@ static ssize_t libnx_audren_audio_write(void *data,
    if (!aud)
       return -1;
 
+   libnx_audren_audio_claim(aud);
    if (aud->nonblock)
    {
+      /* No buffer free as the last update saw it: one more update, as
+       * write_avail() used to make before every write, then whatever
+       * that frees. */
+      bool updated = false;
       while (_len < len)
       {
-         _len += libnx_audren_audio_append(
+         size_t n = libnx_audren_audio_append(
                aud, s + _len, len - _len);
-         if (_len != len)
+         _len += n;
+         if (n)
+            continue;
+         if (updated)
             break;
+         libnx_audren_audio_room(aud);
+         updated = true;
       }
    }
    else
    {
+      int laps = AUDREN_WAIT_LAPS;
       while (_len < len)
       {
          _len += libnx_audren_audio_append(
                aud, s + _len, len - _len);
          if (_len != len)
          {
-            mutexLock(&aud->update_lock);
-            audrvUpdate(&aud->drv);
-            mutexUnlock(&aud->update_lock);
-            audrenWaitFrame();
+            libnx_audren_audio_room(aud);
+            if (--laps < 0)
+               break;   /* Report what was taken */
+            if (libnx_audren_wait_frame_timeout())
+               break;
          }
       }
    }
@@ -327,24 +442,23 @@ static bool libnx_audren_audio_stop(void *data)
    if (!aud)
       return false;
 
-   mutexLock(&aud->update_lock);
+   libnx_audren_audio_claim(aud);
    audrvVoiceStop(&aud->drv, 0);
-   mutexUnlock(&aud->update_lock);
 
    return true;
 }
 
 static bool libnx_audren_audio_start(void *data, bool is_shutdown)
 {
-   (void)is_shutdown;
    libnx_audren_t *aud = (libnx_audren_t*)data;
+
+   (void)is_shutdown;
 
    if (!aud)
       return false;
 
-   mutexLock(&aud->update_lock);
+   libnx_audren_audio_claim(aud);
    audrvVoiceStart(&aud->drv, 0);
-   mutexUnlock(&aud->update_lock);
 
    return true;
 }
@@ -381,7 +495,9 @@ static void libnx_audren_audio_free(void *data)
 static bool libnx_audren_audio_use_float(void *data)
 {
    (void)data;
-   return false; /* force S16 */
+   /* audrvVoiceInit() takes PcmFormat_Int16 and PcmFormat_Adpcm and
+    * rejects everything else, PcmFormat_Float included. */
+   return false;
 }
 
 /* Waits, a renderer frame at a time, until the wave buffer being
@@ -391,9 +507,13 @@ static bool libnx_audren_audio_use_float(void *data)
 static size_t libnx_audren_audio_wait_writable(void *data, size_t len)
 {
    libnx_audren_t *aud = (libnx_audren_t*)data;
+   /* Each wait ends on a timeout; this ends the loop when the renderer
+    * keeps running but never frees enough. */
+   int laps            = AUDREN_WAIT_LAPS;
 
    if (!aud)
       return 0;
+   libnx_audren_audio_claim(aud);
    /* Capped at half the buffers, so the wait always has an end within
     * a playing renderer's reach. */
    if (len > aud->buffer_size * BUFFER_COUNT / 2)
@@ -404,10 +524,19 @@ static size_t libnx_audren_audio_wait_writable(void *data, size_t len)
       size_t room = libnx_audren_audio_room(aud);
       if (room >= len)
          return room;
-      audrenWaitFrame();
+      if (--laps < 0)
+         break;
+      if (libnx_audren_wait_frame_timeout())
+         break;
    }
+   return 0;
 }
 
+/* On the writer's thread - no wrapper, the frontend writing itself -
+ * the renderer is brought up to date as before. From any other, the
+ * room the writer last published: stale by at most one renderer frame
+ * while the writer runs, since its waits update every frame, and never
+ * long, since the update that frees a buffer publishes it. */
 static size_t libnx_audren_audio_write_avail(void *data)
 {
    libnx_audren_t *aud = (libnx_audren_t*)data;
@@ -415,7 +544,10 @@ static size_t libnx_audren_audio_write_avail(void *data)
    if (!aud)
       return 0;
 
-   return libnx_audren_audio_room(aud);
+   if (     retro_atomic_load_acquire_size(&aud->writer)
+         == (size_t)sthread_get_current_thread_id())
+      return libnx_audren_audio_room(aud);
+   return retro_atomic_load_acquire_size(&aud->room_cached);
 }
 
 static void libnx_audren_audio_set_nonblock_state(void *data, bool state)
@@ -426,6 +558,14 @@ static void libnx_audren_audio_set_nonblock_state(void *data, bool state)
       return;
 
    aud->nonblock    = state;
+}
+
+static uint32_t libnx_audren_audio_layout(void *data)
+{
+   libnx_audren_t *aud = (libnx_audren_t*)data;
+   if (!aud || aud->channels != audio_layout_channels(aud->layout))
+      return AUDIO_LAYOUT_STEREO;
+   return aud->layout;
 }
 
 audio_driver_t audio_switch_libnx_audren = {
@@ -443,5 +583,13 @@ audio_driver_t audio_switch_libnx_audren = {
    libnx_audren_audio_write_avail,
    libnx_audren_audio_buffer_size,
    NULL, /* write_raw */
-   libnx_audren_audio_wait_writable
+   libnx_audren_audio_wait_writable,
+   NULL, /* frames_consumed */
+   NULL, /* underruns */
+   libnx_audren_audio_layout,
+   NULL, /* frames_consumed_fallback */
+   NULL, /* device_clock_ppm */
+   NULL, /* thread_grant */
+   libnx_audren_audio_write_begin,
+   libnx_audren_audio_write_end
 };

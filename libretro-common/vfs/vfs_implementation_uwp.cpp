@@ -42,6 +42,7 @@
 
 #include <vfs/vfs.h>
 #include <vfs/vfs_implementation.h>
+#include <vfs/vfs_implementation_file.h>
 #include <libretro.h>
 #include <encodings/utf.h>
 #include <compat/strl.h>
@@ -166,6 +167,22 @@ int64_t retro_vfs_file_seek_impl(libretro_vfs_implementation_file* stream,
     return retro_vfs_file_seek_internal(stream, offset, seek_position);
 }
 
+int64_t retro_vfs_file_view_impl(libretro_vfs_implementation_file *stream,
+      uint64_t len, const uint8_t **ptr)
+{
+   /* Local files are never mapped here (see
+    * retro_vfs_file_get_mapped_ptr_impl), so only an smb:// stream's
+    * read-ahead window can be lent; anything else answers -1 and the
+    * caller reads. */
+   if (!stream || !ptr)
+      return -1;
+#ifdef HAVE_SMBCLIENT
+   if (stream->scheme == VFS_SCHEME_SMB)
+      return retro_vfs_file_view_smb(stream, len, ptr);
+#endif
+   return -1;
+}
+
 int64_t retro_vfs_file_read_impl(libretro_vfs_implementation_file* stream,
     void* s, uint64_t len)
 {
@@ -229,6 +246,53 @@ int64_t retro_vfs_file_write_impl(libretro_vfs_implementation_file* stream, cons
     return write(stream->fd, s, (size_t)len);
 }
 
+
+/* No gathered write here: one write per piece, as the C backend does
+ * where the platform has no writev() */
+int64_t retro_vfs_file_writev_impl(libretro_vfs_implementation_file *stream,
+      const struct retro_vfs_span *spans, size_t count)
+{
+   int64_t total = 0;
+   size_t  i;
+   if (!stream || (count && !spans))
+      return -1;
+   for (i = 0; i < count; i++)
+   {
+      int64_t one;
+      if (!spans[i].len)
+         continue;
+      if ((one = retro_vfs_file_write_impl(stream, spans[i].data,
+                  spans[i].len)) < 0)
+         return total ? total : -1;
+      total += one;
+      if ((uint64_t)one < spans[i].len)
+         break;
+   }
+   return total;
+}
+
+/* No positional I/O here: one handle, one position. The caller seeks and
+ * reads, as the C backend's callers do where it answers -1. */
+int64_t retro_vfs_file_read_at_impl(libretro_vfs_implementation_file *stream,
+      void *s, uint64_t len, int64_t offset)
+{
+   (void)stream;
+   (void)s;
+   (void)len;
+   (void)offset;
+   return -1;
+}
+
+int64_t retro_vfs_file_write_at_impl(libretro_vfs_implementation_file *stream,
+      const void *s, uint64_t len, int64_t offset)
+{
+   (void)stream;
+   (void)s;
+   (void)len;
+   (void)offset;
+   return -1;
+}
+
 int retro_vfs_file_flush_impl(libretro_vfs_implementation_file* stream)
 {
     if (stream && fflush(stream->fp) == 0)
@@ -272,6 +336,15 @@ libretro_vfs_implementation_file* retro_vfs_file_open_impl(
 
     if (!stream)
         return NULL;
+
+    /* A stable open promises what this backend can't keep (a handle no
+     * one else can write through, a regular file vouched for by its
+     * handle), so it is refused rather than quietly opened */
+    if (hints & RETRO_VFS_FILE_ACCESS_HINT_IMPL_STABLE)
+    {
+        free(stream);
+        return NULL;
+    }
 
     stream->fd        = 0;
     stream->hints     = hints;
@@ -488,12 +561,75 @@ int retro_vfs_mkdir_impl(const char* dir)
     return uwp_mkdir_impl(std::filesystem::path(dir));
 }
 
+/* Removes the empty directory @dir: 0 on success, -1 otherwise,
+ * including a directory that is not empty */
+int retro_vfs_rmdir_impl(const char *dir)
+{
+   BOOL ret;
+   wchar_t *dir_wide;
+
+   if (!dir || !*dir)
+      return -1;
+
+   if (!(dir_wide = utf8_to_utf16_string_alloc(dir)))
+      return -1;
+   windowsize_path(dir_wide);
+
+   ret = RemoveDirectoryFromAppW(dir_wide);
+   free(dir_wide);
+   return ret ? 0 : -1;
+}
+
 int retro_vfs_restrict_permissions_impl(const char* path)
 {
     /* UWP app data is already private to the package; there is no
      * per-user permission model to tighten. Nothing to do. */
     (void)path;
     return 0;
+}
+
+/* MoveFileFromAppW cannot replace an existing file, so a destination in
+ * the way is moved aside, the source moved into place, and the moved-aside
+ * copy deleted only then - or put back if the source could not be moved.
+ * A leftover aside from an interrupted run is removed only when it is in
+ * the way, and never if it is the source being restored. */
+static bool uwp_move_file_replacing(const std::wstring &old_path,
+      const std::wstring &new_path)
+{
+    WIN32_FILE_ATTRIBUTE_DATA target_info;
+    std::wstring aside;
+
+    /* Names differing only in case are one file here: moving it aside
+     * would take the source along. */
+    if (     _wcsicmp(old_path.c_str(), new_path.c_str()) != 0
+          && GetFileAttributesExFromAppW(new_path.c_str(),
+                GetFileExInfoStandard, &target_info)
+          && target_info.dwFileAttributes != INVALID_FILE_ATTRIBUTES
+          && target_info.dwFileAttributes != 0
+          && !(target_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+    {
+        aside = new_path + L".old";
+        if (_wcsicmp(aside.c_str(), old_path.c_str()) == 0)
+            aside += L"2";
+        /* All three return nonzero on success. */
+        if (     !MoveFileFromAppW(new_path.c_str(), aside.c_str())
+              && (     !DeleteFileFromAppW(aside.c_str())
+                    || !MoveFileFromAppW(new_path.c_str(), aside.c_str())))
+            return false;
+    }
+
+    if (!MoveFileFromAppW(old_path.c_str(), new_path.c_str()))
+    {
+        if (!aside.empty())
+            MoveFileFromAppW(aside.c_str(), new_path.c_str());
+        return false;
+    }
+
+    if (!aside.empty())
+        DeleteFileFromAppW(aside.c_str());
+    /* Set ACL */
+    uwp_set_acl(new_path.c_str(), L"S-1-15-2-1");
+    return true;
 }
 
 /* The first run parameter is used to avoid error checking
@@ -513,7 +649,7 @@ static int uwp_move_path(
 
     if (firstrun)
     {
-        WIN32_FILE_ATTRIBUTE_DATA lpFileInfo, targetfileinfo;
+        WIN32_FILE_ATTRIBUTE_DATA lpFileInfo;
         bool parent_dir_exists = false;
 
         /* Make sure that parent path exists */
@@ -552,31 +688,8 @@ static int uwp_move_path(
                 }
                 else
                 {
-                    /* The file that we want to move exists so we can copy it now
-                     * check if target file already exists. */
-                   if (GetFileAttributesExFromAppW(
-                            new_path.wstring().c_str(),
-                            GetFileExInfoStandard,
-                            &targetfileinfo))
-                    {
-                        if (
-                                 targetfileinfo.dwFileAttributes != INVALID_FILE_ATTRIBUTES
-                              && targetfileinfo.dwFileAttributes != 0
-                              && (!(targetfileinfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)))
-                        {
-                            /* DeleteFileFromAppW returns nonzero on
-                             * success; MoveFileFromAppW cannot replace
-                             * an existing destination. */
-                            if (!DeleteFileFromAppW(new_path.wstring().c_str()))
-                                return -1;
-                        }
-                    }
-
-                    if (!MoveFileFromAppW(old_path.wstring().c_str(),
-                             new_path.wstring().c_str()))
+                    if (!uwp_move_file_replacing(old_path.wstring(), new_path.wstring()))
                         return -1;
-                    /* Set ACL */
-                    uwp_set_acl(new_path.wstring().c_str(), L"S-1-15-2-1");
                 }
             }
             else
@@ -619,34 +732,8 @@ static int uwp_move_path(
                 }
                 else
                 {
-                   WIN32_FILE_ATTRIBUTE_DATA targetfileinfo;
-                   /* The file that we want to move exists so we can copy
-                    * it now.
-                    * Check if target file already exists. */
-                   if (GetFileAttributesExFromAppW(temp_new.wstring().c_str(),
-                            GetFileExInfoStandard, &targetfileinfo))
-                   {
-                      if (
-                               (targetfileinfo.dwFileAttributes !=
-                                INVALID_FILE_ATTRIBUTES)
-                            && (targetfileinfo.dwFileAttributes != 0)
-                            && (!(targetfileinfo.dwFileAttributes
-                                  & FILE_ATTRIBUTE_DIRECTORY)))
-                      {
-                         /* Nonzero is success. */
-                         if (!DeleteFileFromAppW(temp_new.wstring().c_str()))
-                            fail = true;
-                      }
-                   }
-
-                   if (!MoveFileFromAppW(temp_old.wstring().c_str(),
-                            temp_new.wstring().c_str()))
+                   if (!uwp_move_file_replacing(temp_old.wstring(), temp_new.wstring()))
                       fail = true;
-                   /* Set ACL - this step sucks or at least used to
-                    * before I made a whole function
-                    * Don't know if we actually "need" to set the ACL
-                    * though */
-                   uwp_set_acl(temp_new.wstring().c_str(), L"S-1-15-2-1");
                 }
              }
           } while (FindNextFile(searchResults, &findDataResult));
@@ -678,6 +765,23 @@ const char *retro_vfs_file_get_path_impl(libretro_vfs_implementation_file *strea
    if (!stream)
       abort();
    return stream->orig_path;
+}
+
+/* Neither is answerable from inside the app container. */
+int retro_vfs_file_get_real_path_impl(libretro_vfs_implementation_file *stream,
+      char *s, size_t len)
+{
+   (void)stream;
+   (void)s;
+   (void)len;
+   return -1;
+}
+
+int retro_vfs_resolve_path_impl(char *s, size_t len)
+{
+   (void)s;
+   (void)len;
+   return -1;
 }
 
 int64_t retro_vfs_file_get_sparse_granularity_impl(
@@ -732,6 +836,100 @@ const uint8_t *retro_vfs_file_get_mapped_ptr_impl(
    if (len)
       *len = 0;
    return NULL;
+}
+
+bool retro_vfs_file_identity_impl(libretro_vfs_implementation_file *stream,
+      struct retro_vfs_file_identity *id)
+{
+   /* Only a stable or descriptor-path stream has one, and this backend
+    * opens neither. Defined because it replaces vfs_implementation.c. */
+   (void)stream;
+   if (id)
+      memset(id, 0, sizeof(*id));
+   return false;
+}
+
+libretro_vfs_implementation_file *retro_vfs_file_open_stable_impl(
+      const char *path, struct retro_vfs_file_identity *id)
+{
+   /* No stable open on this backend: see retro_vfs_file_open_impl() */
+   (void)path;
+   if (id)
+      memset(id, 0, sizeof(*id));
+   return NULL;
+}
+
+int retro_vfs_stat_identity_impl(const char *path,
+      struct retro_vfs_file_identity *id)
+{
+   /* Not on this backend: it can't be told */
+   (void)path;
+   if (id)
+      memset(id, 0, sizeof(*id));
+   return -1;
+}
+
+bool retro_vfs_file_volume_impl(libretro_vfs_implementation_file *stream,
+      unsigned want, struct retro_vfs_volume *vol)
+{
+   /* Not on this backend */
+   (void)stream;
+   (void)want;
+   if (vol)
+      memset(vol, 0, sizeof(*vol));
+   return false;
+}
+
+int retro_vfs_stat_volume_impl(const char *path, unsigned want,
+      struct retro_vfs_volume *vol)
+{
+   (void)path;
+   (void)want;
+   if (vol)
+      memset(vol, 0, sizeof(*vol));
+   return -1;
+}
+
+size_t retro_vfs_file_verity_measure_impl(
+      libretro_vfs_implementation_file *stream, uint8_t *digest, size_t cap)
+{
+   /* No fs-verity here */
+   (void)stream;
+   (void)digest;
+   (void)cap;
+   return 0;
+}
+
+int retro_vfs_file_verity_enable_impl(
+      libretro_vfs_implementation_file *stream)
+{
+   return stream ? 0 : -1;
+}
+
+const uint8_t *retro_vfs_file_map_impl(libretro_vfs_implementation_file *stream,
+      int64_t *len)
+{
+   /* No mapping on this backend, as retro_vfs_file_get_mapped_ptr_impl */
+   (void)stream;
+   if (len)
+      *len = 0;
+   return NULL;
+}
+
+void retro_vfs_file_prefetch_impl(
+      libretro_vfs_implementation_file *stream, uint64_t offset,
+      uint64_t len)
+{
+   /* A hint, and one this backend has nothing to give: it never maps a
+    * file, so there is no mapping to make resident, and its handles
+    * come from the app's brokered file calls, which offer no read-ahead
+    * request. Doing nothing is the documented answer where the OS has
+    * none. Defined all the same, for the reason above:
+    * filestream_prefetch() calls it whenever no frontend VFS is
+    * installed. */
+   (void)stream;
+   (void)offset;
+   (void)len;
 }
 
 int retro_vfs_stat_64_impl(const char *path, int64_t *size)
@@ -992,7 +1190,7 @@ struct retro_vfs_copy_handle *retro_vfs_copy_begin_impl(
     if (!h->in)
         goto fail;
     h->out = retro_vfs_file_open_impl(dst, RETRO_VFS_FILE_ACCESS_WRITE,
-            RETRO_VFS_FILE_ACCESS_HINT_NONE);
+            RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
     if (!h->out)
         goto fail;
     return h;
@@ -1092,6 +1290,7 @@ struct libretro_vfs_implementation_dir
 #ifdef HAVE_SMBCLIENT
     smb_dir_handle* smb_handle;
     char smb_path[PATH_MAX_LENGTH];
+    bool smb_is_dir;
 #endif
 };
 
@@ -1120,7 +1319,7 @@ libretro_vfs_implementation_dir* retro_vfs_opendir_impl(
         name[3]==':' && name[4]=='/' && name[5]=='/' && name[6] != '\0')
     {
         smb_dir_handle *dh = retro_vfs_opendir_smb(name, include_hidden);
-        if (!dh || !dh->dir)
+        if (!dh)
         {
             free(rdir->orig_path);
             free(rdir);
@@ -1128,6 +1327,7 @@ libretro_vfs_implementation_dir* retro_vfs_opendir_impl(
         }
         rdir->smb_handle = dh;
         rdir->smb_path[0] = '\0';
+        rdir->smb_is_dir = false;
         return rdir;
     }
 #endif
@@ -1162,13 +1362,14 @@ libretro_vfs_implementation_dir* retro_vfs_opendir_impl(
 bool retro_vfs_readdir_impl(libretro_vfs_implementation_dir* rdir)
 {
 #ifdef HAVE_SMBCLIENT
-    if (rdir && rdir->smb_handle && rdir->smb_handle->dir != 0)
+    if (rdir && rdir->smb_handle)
     {
         struct smbc_dirent *de = retro_vfs_readdir_smb(rdir->smb_handle);
         if (!de)
             return false;
 
         strlcpy(rdir->smb_path, de->name, sizeof(rdir->smb_path));
+        rdir->smb_is_dir = (de->type == RETRO_SMB_DIRENT_DIR);
        return true;
     }
     /* If we opened an SMB path but failed, do not fall through to native readdir */
@@ -1188,7 +1389,7 @@ bool retro_vfs_readdir_impl(libretro_vfs_implementation_dir* rdir)
 const char* retro_vfs_dirent_get_name_impl(libretro_vfs_implementation_dir* rdir)
 {
 #ifdef HAVE_SMBCLIENT
-    if (rdir && rdir->smb_handle && rdir->smb_handle->dir != 0)
+    if (rdir && rdir->smb_handle)
        return rdir->smb_path;
 #endif
     char* name = utf16_to_utf8_string_alloc(rdir->entry.cFileName);
@@ -1202,23 +1403,53 @@ const char* retro_vfs_dirent_get_name_impl(libretro_vfs_implementation_dir* rdir
 bool retro_vfs_dirent_is_dir_impl(libretro_vfs_implementation_dir* rdir)
 {
 #ifdef HAVE_SMBCLIENT
-    if (rdir && rdir->smb_handle && rdir->smb_handle->dir != 0)
-    {
-       char full[PATH_MAX_LENGTH];
-       const char *name = retro_vfs_dirent_get_name_impl(rdir);
-
-       if (!name)
-          return false;
-
-       fill_pathname_join_special(full, rdir->orig_path, name, sizeof(full));
-       int64_t sz = 0;
-       int st = retro_vfs_stat_smb(full, &sz);
-
-       return (st & RETRO_VFS_STAT_IS_DIRECTORY) != 0;
-    }
+    if (rdir && rdir->smb_handle)
+       return rdir->smb_is_dir;
 #endif
     const WIN32_FIND_DATA* entry = (const WIN32_FIND_DATA*)&rdir->entry;
     return entry->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY;
+}
+
+/* A symbolic link or junction, by its reparse tag; another reparse
+ * point (a cloud placeholder) is the file itself. */
+#define UWP_REPARSE_TAG_SYMLINK     0xA000000CUL
+#define UWP_REPARSE_TAG_MOUNT_POINT 0xA0000003UL
+#define UWP_FIND_DATA_IS_LINK(fd) \
+   (   ((fd)->dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) \
+    && (   (unsigned long)(fd)->dwReserved0 == UWP_REPARSE_TAG_SYMLINK \
+        || (unsigned long)(fd)->dwReserved0 == UWP_REPARSE_TAG_MOUNT_POINT))
+
+bool retro_vfs_dirent_is_link_impl(libretro_vfs_implementation_dir *rdir)
+{
+   if (!rdir)
+      return false;
+#ifdef HAVE_SMBCLIENT
+   if (rdir->smb_handle)
+      return false;
+#endif
+   return UWP_FIND_DATA_IS_LINK(&rdir->entry);
+}
+
+bool retro_vfs_path_is_link_impl(const char *path)
+{
+   WIN32_FIND_DATAW fd;
+   HANDLE h;
+   wchar_t *path_wide;
+   bool link = false;
+   if (!path || !*path)
+      return false;
+   if (!(path_wide = utf8_to_utf16_string_alloc(path)))
+      return false;
+   windowsize_path(path_wide);
+   h = FindFirstFileExFromAppW(path_wide, FindExInfoBasic, &fd,
+         FindExSearchNameMatch, NULL, 0);
+   if (h != INVALID_HANDLE_VALUE)
+   {
+      link = UWP_FIND_DATA_IS_LINK(&fd);
+      FindClose(h);
+   }
+   free(path_wide);
+   return link;
 }
 
 int retro_vfs_dirent_stat_impl(libretro_vfs_implementation_dir* rdir,
@@ -1229,7 +1460,7 @@ int retro_vfs_dirent_stat_impl(libretro_vfs_implementation_dir* rdir,
     if (!rdir)
         return 0;
 #ifdef HAVE_SMBCLIENT
-    if (rdir->smb_handle && rdir->smb_handle->dir != 0)
+    if (rdir->smb_handle)
     {
        char full[PATH_MAX_LENGTH];
        const char *name = retro_vfs_dirent_get_name_impl(rdir);
@@ -1259,7 +1490,7 @@ int retro_vfs_closedir_impl(libretro_vfs_implementation_dir* rdir)
         return -1;
 
 #ifdef HAVE_SMBCLIENT
-    if (rdir->smb_handle && rdir->smb_handle->dir != 0)
+    if (rdir->smb_handle)
     {
         retro_vfs_closedir_smb(rdir->smb_handle);
         rdir->smb_handle = NULL;

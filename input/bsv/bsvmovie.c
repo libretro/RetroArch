@@ -23,7 +23,6 @@
 #include "../../state_manager.h"
 #include "../../tasks/task_content.h"
 #include "../../libretro-db/rmsgpack.h"
-#include "../../libretro-db/rmsgpack_dom.h"
 #include "../../verbosity.h"
 #ifdef HAVE_STATESTREAM
 #include "uint32s_index.h"
@@ -71,6 +70,18 @@ void bsv_movie_free(bsv_movie_t*);
 int64_t bsv_movie_write_deduped_state(bsv_movie_t *movie, uint8_t *state, size_t state_size, uint8_t *output, size_t output_capacity);
 bool bsv_movie_read_deduped_state(bsv_movie_t *movie, uint8_t *encoded, size_t encoded_size);
 #endif
+
+/* Skip @n bytes the file says follow.  @n is unsigned and comes from
+ * the file: refuse anything past the end of the stream, which also
+ * stops a value of 2^63 or more turning into a backwards seek. */
+static bool bsv_movie_skip_forward(intfstream_t *file, uint64_t n)
+{
+   int64_t pos  = intfstream_tell(file);
+   int64_t size = intfstream_get_size(file);
+   if (pos < 0 || size < pos || n > (uint64_t)(size - pos))
+      return false;
+   return intfstream_seek(file, (int64_t)n, SEEK_CUR) >= 0;
+}
 
 static void bsv_movie_scan_to(bsv_movie_t *movie, int64_t pos)
 {
@@ -143,7 +154,7 @@ static bool bsv_movie_peek_frame_info(bsv_movie_t *movie, uint8_t *token, uint64
          if (intfstream_read(movie->file, &(state_length), sizeof(uint64_t)) != sizeof(uint64_t))
             goto end;
          state_length = swap_if_big64(state_length);
-         if (intfstream_seek(movie->file, state_length, SEEK_CUR) < 0)
+         if (!bsv_movie_skip_forward(movie->file, state_length))
             goto end;
       }
       else if (tok == REPLAY_TOKEN_CHECKPOINT2_FRAME)
@@ -155,6 +166,7 @@ static bool bsv_movie_peek_frame_info(bsv_movie_t *movie, uint8_t *token, uint64
          /* Read compressed encoded size */
          if (intfstream_read(movie->file, &(state_length), sizeof(uint32_t)) != sizeof(uint32_t))
             goto end;
+         state_length = swap_if_big32(state_length);
          /* Seek past the state data */
          if (intfstream_seek(movie->file, state_length, SEEK_CUR) < 0)
             goto end;
@@ -163,7 +175,7 @@ static bool bsv_movie_peek_frame_info(bsv_movie_t *movie, uint8_t *token, uint64
       else if (tok == REPLAY_TOKEN_REGULAR_FRAME) { }
       else
       {
-         RARCH_LOG("[Replay] Unrecognized frame token type %c\n", token);
+         RARCH_LOG("[Replay] Unrecognized frame token type %c\n", tok);
          goto end;
       }
    }
@@ -207,8 +219,7 @@ static bool movie_find_checkpoint_before(bsv_movie_t *movie, int64_t frame,
 {
    uint8_t tok;
    uint64_t frame_len;
-   runloop_state_t *runloop_st = runloop_state_get_ptr();
-   bool paused = !!(runloop_st->flags & RUNLOOP_FLAG_PAUSED) || consider_paused;
+   bool paused = !!(runloop_get_flags() & RUNLOOP_FLAG_PAUSED) || consider_paused;
    /* Skip to prev would prefer to go back at least 30 frames
       if rewinding when not paused, but won't skip over more
       than one checkpoint while going backwards. */
@@ -252,9 +263,101 @@ static bool movie_find_checkpoint_before(bsv_movie_t *movie, int64_t frame,
    if (cp_frame_out)
       *cp_frame_out = cp_frame;
    intfstream_seek(movie->file, initial_pos, SEEK_SET);
-   return cp_frame;
+   /* Found or not; cp_frame is -1 when there is no checkpoint and 0
+    * for one on the first frame. */
+   return cp_frame >= 0;
 }
 
+
+/* cur_save with room for @need bytes. Grown, it is replaced rather
+ * than copied, and then holds no state. */
+static bool bsv_movie_cur_save_fit(bsv_movie_t *handle, size_t need)
+{
+   if (handle->cur_save && handle->cur_save_cap >= need)
+      return true;
+   free(handle->cur_save);
+   handle->cur_save       = (uint8_t*)malloc(need ? need : 1);
+   handle->cur_save_cap   = handle->cur_save ? need : 0;
+   handle->cur_save_size  = 0;
+   handle->cur_save_valid = false;
+   return handle->cur_save != NULL;
+}
+
+/* Whether the stream lends the @size bytes at its position, and moves
+ * past them; it is left there when it does not. */
+static bool bsv_movie_view(intfstream_t *file, uint64_t size,
+      const uint8_t **lent)
+{
+   int64_t got = intfstream_view(file, size, lent);
+   if (got == (int64_t)size && *lent)
+      return true;
+   if (got > 0)
+      intfstream_seek(file, -got, SEEK_CUR);
+   *lent = NULL;
+   return false;
+}
+
+/* The raw state of @size bytes at the stream position is the one the
+ * core takes next. Where the stream lends it, its place is noted and
+ * the core is given it from there (bsv_movie_checkpoint_to_core), with
+ * no copy in cur_save; otherwise the caller reads it. */
+static bool bsv_movie_lend_checkpoint(bsv_movie_t *handle, uint64_t size)
+{
+   const uint8_t *lent = NULL;
+   int64_t pos         = intfstream_tell(handle->file);
+   if (     pos < 0
+         || (uint64_t)(size_t)size != size
+         || !bsv_movie_view(handle->file, size, &lent))
+      return false;
+   handle->ckpt_lent_pos  = pos;
+   handle->ckpt_lent_size = (size_t)size;
+   handle->ckpt_lent      = true;
+   return true;
+}
+
+/* Hands the core the checkpoint that is ready. A lent one is viewed
+ * again where it lies: lent bytes last only until the next call on the
+ * stream, so nothing is asked of it until the core has them. */
+static bool bsv_movie_checkpoint_to_core(bsv_movie_t *handle)
+{
+   retro_ctx_serialize_info_t serial_info;
+   serial_info.data_const = handle->cur_save;
+   serial_info.size       = handle->cur_save_size;
+   if (handle->ckpt_lent)
+   {
+      bool ret;
+      const uint8_t *lent = NULL;
+      size_t size         = handle->ckpt_lent_size;
+      int64_t pos         = intfstream_tell(handle->file);
+      handle->ckpt_lent   = false;
+      if (     pos < 0
+            || intfstream_seek(handle->file, handle->ckpt_lent_pos,
+               SEEK_SET) < 0)
+         return false;
+      serial_info.size = size;
+      if (bsv_movie_view(handle->file, size, &lent))
+      {
+         serial_info.data_const = lent;
+         ret = core_unserialize(&serial_info);
+      }
+      else
+      {
+         handle->cur_save_valid = false;
+         ret =    bsv_movie_cur_save_fit(handle, size)
+               && intfstream_read(handle->file, handle->cur_save, size)
+                  == (int64_t)size;
+         if (ret)
+         {
+            handle->cur_save_size  = size;
+            serial_info.data_const = handle->cur_save;
+            ret = core_unserialize(&serial_info);
+         }
+      }
+      intfstream_seek(handle->file, pos, SEEK_SET);
+      return ret;
+   }
+   return core_unserialize(&serial_info);
+}
 
 static bool bsv_movie_skip_to_prev_checkpoint_impl(bsv_movie_t *movie)
 {
@@ -277,43 +380,49 @@ bool bsv_movie_reset_playback(bsv_movie_t *handle)
    intfstream_rewind(handle->file);
    if (intfstream_read(handle->file, header, REPLAY_HEADER_LEN_BYTES) < REPLAY_HEADER_LEN_BYTES)
       return false;
-   handle->frame_counter  = 0;
-   handle->cur_save_valid = false;
+   handle->frame_counter   = 0;
+   handle->cur_save_valid  = false;
+   handle->last_save_valid = false;
 
    state_size = swap_if_big32(header[REPLAY_HEADER_STATE_SIZE_INDEX]);
    if (state_size && vsn <= 1)
    {
-      size_t info_size;
       retro_ctx_serialize_info_t serial_info;
-      uint8_t *buf = (uint8_t*)malloc(state_size);
-
-      if (!buf)
-         return false;
+      const uint8_t *lent = NULL;
+      size_t info_size    = core_serialize_size();
 
       /* The header used to be six ints long */
       intfstream_seek(handle->file, REPLAY_HEADER_V0V1_LEN_BYTES, SEEK_SET);
 
-      if (intfstream_read(handle->file, buf, state_size) != state_size)
+      /* The core takes the initial state from where the stream lends
+       * it; one that is not lent is read into the checkpoint buffer,
+       * kept from one restart to the next. */
+      if (!bsv_movie_view(handle->file, state_size, &lent))
       {
-         RARCH_ERR("[Replay] %s\n", msg_hash_to_str(MSG_COULD_NOT_READ_STATE_FROM_MOVIE));
-         return false;
+         if (!bsv_movie_cur_save_fit(handle, state_size))
+            return false;
+         if (intfstream_read(handle->file, handle->cur_save, state_size) != state_size)
+         {
+            RARCH_ERR("[Replay] %s\n", msg_hash_to_str(MSG_COULD_NOT_READ_STATE_FROM_MOVIE));
+            return false;
+         }
+         handle->cur_save_size = state_size;
+         lent                  = handle->cur_save;
       }
-      info_size              = core_serialize_size();
       /* For cores like dosbox, the reported size is not always
          correct. So we just give a warning if they don't match up. */
-      serial_info.data_const = buf;
+      serial_info.data_const = lent;
       serial_info.size       = state_size;
       core_unserialize(&serial_info);
-      free(buf);
       if (info_size != state_size)
          RARCH_WARN("[Replay] %s\n",
                msg_hash_to_str(MSG_MOVIE_FORMAT_DIFFERENT_SERIALIZER_VERSION));
    }
    else if (vsn >= 2)
    {
-      uint8_t compression, encoding;
+      uint8_t scheme[2];
 #ifdef HAVE_STATESTREAM
-      uint32_t commit_settings = header[REPLAY_HEADER_CHECKPOINT_CONFIG_INDEX];
+      uint32_t commit_settings = swap_if_big32(header[REPLAY_HEADER_CHECKPOINT_CONFIG_INDEX]);
       uint32_t superblock_size = swap_if_big32(header[REPLAY_HEADER_SUPERBLOCK_SIZE_INDEX]);
       uint32_t block_size      = swap_if_big32(header[REPLAY_HEADER_BLOCK_SIZE_INDEX]);
       handle->commit_interval  = commit_settings >> 24;
@@ -321,23 +430,62 @@ bool bsv_movie_reset_playback(bsv_movie_t *handle)
       handle->checkpoint_compression = (commit_settings >> 8) & 0x000000FF;
       if (handle->superblocks)
          uint32s_index_free(handle->superblocks);
-      handle->superblocks = uint32s_index_new(superblock_size,handle->commit_interval,handle->commit_threshold);
       if (handle->blocks)
          uint32s_index_free(handle->blocks);
-      handle->blocks = uint32s_index_new(block_size/4,handle->commit_interval,handle->commit_threshold);
+      handle->superblocks = NULL;
+      handle->blocks      = NULL;
+      /* A recorder built without statestream writes both sizes as 0:
+       * its checkpoints are RAW and it has no block layout, so no index
+       * is built.  Otherwise both sizes come from the file.  The
+       * recorder writes 16 blocks of 128 or 16384 bytes; refuse a size
+       * the index cannot hold rather than allocating whatever the
+       * header asks for. */
+      if (block_size || superblock_size)
+      {
+         if (     block_size < 4 || block_size % 4 != 0
+               || block_size > REPLAY_MAX_BLOCK_SIZE
+               || superblock_size == 0
+               || superblock_size > REPLAY_MAX_SUPERBLOCK_SIZE)
+         {
+            RARCH_ERR("[Replay] Bad block sizes in header: %u, %u\n",
+                  (unsigned)block_size, (unsigned)superblock_size);
+            return false;
+         }
+         handle->superblocks = uint32s_index_new(superblock_size,handle->commit_interval,handle->commit_threshold);
+         handle->blocks = uint32s_index_new(block_size/4,handle->commit_interval,handle->commit_threshold);
+         if (!handle->superblocks || !handle->blocks)
+            return false;
+      }
 #endif
-      if (     intfstream_read(handle->file, &(compression), sizeof(uint8_t)) != sizeof(uint8_t)
-            || intfstream_read(handle->file, &(encoding), sizeof(uint8_t)) != sizeof(uint8_t))
+      /* the compression and the encoding */
+      if (intfstream_read(handle->file, scheme, sizeof(scheme))
+            != (int64_t)sizeof(scheme))
          return false;
-      if (!bsv_movie_load_checkpoint(handle, compression, encoding, REPLAY_CPBEHAVIOR_DESERIALIZE))
+      if (!bsv_movie_load_checkpoint(handle, scheme[0], scheme[1],
+               REPLAY_CPBEHAVIOR_DESERIALIZE))
          return false;
    }
+   /* A recording halted before its first frame is a header and a
+    * checkpoint with no frame after it.  That is what the recorder
+    * writes, so it is a valid replay of zero frames, not a short
+    * read: leave the checkpoint pending (the first frame restores it
+    * and then hits the end of the file, which ends playback the way
+    * every replay ends) instead of failing here with MOVIE_END raised
+    * for a handle that will never be installed. */
+   if (intfstream_tell(handle->file) >= intfstream_get_size(handle->file))
+      return true;
    return bsv_movie_read_next_events(handle, REPLAY_CPBEHAVIOR_DESERIALIZE, true);
 }
 
-bool bsv_movie_reset_recording(bsv_movie_t *handle)
+static int64_t bsv_movie_write_checkpoint_from_state(bsv_movie_t *handle,
+      uint8_t compression, uint8_t encoding, unsigned lead,
+      uint8_t **state, size_t *size);
+
+static bool bsv_movie_reset_recording_internal(bsv_movie_t *handle,
+      uint8_t **state, size_t *size)
 {
-   size_t state_size, state_size_;
+   int64_t checkpoint_size;
+   uint32_t state_size_;
    uint8_t compression   = handle->checkpoint_compression;
 #if HAVE_STATESTREAM
    uint8_t encoding      = REPLAY_CHECKPOINT2_ENCODING_STATESTREAM;
@@ -350,20 +498,46 @@ bool bsv_movie_reset_recording(bsv_movie_t *handle)
 #else
    uint8_t encoding       = REPLAY_CHECKPOINT2_ENCODING_RAW;
 #endif
-   handle->cur_save_valid = false;
+   handle->cur_save_valid  = false;
+   handle->last_save_valid = false;
+   /* Whatever the file held past here, the next frame cuts it off */
+   handle->write_end      = UINT64_MAX;
 
    intfstream_seek(handle->file, REPLAY_HEADER_LEN_BYTES, SEEK_SET);
-   intfstream_write(handle->file, &compression, 1);
-   intfstream_write(handle->file, &encoding, 1);
    handle->frame_counter = 0;
-   state_size = 2 + bsv_movie_write_checkpoint(handle, compression, encoding);
+   /* the compression and encoding bytes go with the sizes */
+   checkpoint_size = bsv_movie_write_checkpoint_from_state(handle,
+         compression, encoding, 2, state, size);
+   if (checkpoint_size < 0)
+   {
+      if (!state)
+         RARCH_ERR("[Replay] Failed to write the initial checkpoint\n");
+      return false;
+   }
    handle->min_file_pos = intfstream_tell(handle->file);
-   /* Have to write initial state size header too */
-   state_size_ = swap_if_big32(state_size);
-   intfstream_seek(handle->file, 3*sizeof(uint32_t), SEEK_SET);
+   /* The header's state size is the 32-bit field the reader takes:
+    * the compression and encoding bytes plus the checkpoint. */
+   state_size_ = swap_if_big32((uint32_t)(2 + checkpoint_size));
+   intfstream_seek(handle->file,
+         REPLAY_HEADER_STATE_SIZE_INDEX * sizeof(uint32_t), SEEK_SET);
    intfstream_write(handle->file, &state_size_, sizeof(uint32_t));
    intfstream_seek(handle->file, handle->min_file_pos, SEEK_SET);
    return true;
+}
+
+bool bsv_movie_reset_recording(bsv_movie_t *handle)
+{
+   return bsv_movie_reset_recording_internal(handle, NULL, NULL);
+}
+
+bool bsv_movie_reset_recording_from_state(bsv_movie_t *handle,
+      uint8_t **state, size_t *size)
+{
+   if (!state || !*state || !size || !*size ||
+         !bsv_movie_reset_recording_internal(handle, state, size))
+      return false;
+   handle->frame_pos[0] = handle->min_file_pos;
+   return intfstream_truncate(handle->file, handle->min_file_pos) == 0;
 }
 
 void bsv_movie_enqueue(input_driver_state_t *input_st,
@@ -390,9 +564,8 @@ void bsv_movie_deinit_full(input_driver_state_t *input_st)
    input_st->bsv_movie_state_next_handle = NULL;
 }
 
-void bsv_movie_frame_rewind(void)
+void bsv_movie_frame_rewind(input_driver_state_t *input_st)
 {
-   input_driver_state_t *input_st = input_state_get_ptr();
    bsv_movie_t          *handle   = input_st->bsv_movie_state_handle;
    bool recording = (input_st->bsv_movie_state.flags
          & BSV_FLAG_MOVIE_RECORDING) ? true : false;
@@ -400,8 +573,9 @@ void bsv_movie_frame_rewind(void)
    if (!handle)
       return;
 
-   handle->did_rewind     = true;
-   handle->cur_save_valid = false;
+   handle->did_rewind      = true;
+   handle->cur_save_valid  = false;
+   handle->last_save_valid = false;
    if (((handle->frame_counter & handle->frame_mask) <= 1)
          && (handle->frame_pos[0] == handle->min_file_pos))
    {
@@ -455,7 +629,8 @@ void bsv_movie_frame_rewind(void)
          bsv_movie_reset_playback(handle);
       else
       {
-         bsv_movie_reset_recording(handle);
+         if (!bsv_movie_reset_recording(handle))
+            input_st->bsv_movie_state.flags |= BSV_FLAG_MOVIE_END;
          intfstream_truncate(handle->file, intfstream_tell(handle->file));
       }
    }
@@ -464,34 +639,41 @@ void bsv_movie_frame_rewind(void)
 void bsv_movie_push_key_event(bsv_movie_t *movie,
       uint8_t down, uint16_t mod, uint32_t code, uint32_t character)
 {
-   bsv_key_data_t data;
-   data.down                                 = down;
-   data._padding                             = 0;
-   data.mod                                  = swap_if_big16(mod);
-   data.code                                 = swap_if_big32(code);
-   data.character                            = swap_if_big32(character);
-   movie->key_events[movie->key_event_count] = data;
-   movie->key_event_count++;
+   bsv_key_data_t *data;
+   /* A frame's events are staged in fixed arrays; drop what does not
+    * fit rather than write past them. */
+   if (movie->key_event_count >= ARRAY_SIZE(movie->key_events))
+      return;
+   data            = &movie->key_events[movie->key_event_count++];
+   data->down      = down;
+   data->_padding  = 0;
+   data->mod       = swap_if_big16(mod);
+   data->code      = swap_if_big32(code);
+   data->character = swap_if_big32(character);
 }
 
 void bsv_movie_push_input_event(bsv_movie_t *movie,
      uint8_t port, uint8_t dev, uint8_t idx, uint16_t id, int16_t val)
 {
-   bsv_input_data_t data;
-   data.port                          = port;
-   data.device                        = dev;
-   data.idx                           = idx;
-   data._padding                      = 0;
-   data.id                            = swap_if_big16(id);
-   data.value                         = swap_if_big16(val);
-   movie->input_events[movie->input_event_count] = data;
-   movie->input_event_count++;
+   bsv_input_data_t *data;
+   if (movie->input_event_count >= ARRAY_SIZE(movie->input_events))
+      return;
+   data           = &movie->input_events[movie->input_event_count++];
+   data->port     = port;
+   data->device   = dev;
+   data->idx      = idx;
+   data->_padding = 0;
+   data->id       = swap_if_big16(id);
+   data->value    = swap_if_big16(val);
 }
 
 bool bsv_movie_handle_read_input_event(bsv_movie_t *movie,
      uint8_t port, uint8_t dev, uint8_t idx, uint16_t id, int16_t* val)
 {
    int i;
+   /* Events hold their id little-endian: convert the query once
+    * rather than every event it is compared against. */
+   uint16_t id_le = swap_if_big16(id);
    /* if movie is old, just read two bytes and hope for the best */
    if (movie->version == 0)
    {
@@ -501,96 +683,165 @@ bool bsv_movie_handle_read_input_event(bsv_movie_t *movie,
    }
    for (i = 0; i < movie->input_event_count; i++)
    {
-      bsv_input_data_t evt = movie->input_events[i];
-      if (   (evt.port   == port)
-          && (evt.device == dev)
-          && (evt.idx    == idx)
-          && (evt.id     == id))
+      const bsv_input_data_t *evt = &movie->input_events[i];
+      /* id first: it is what differs most between a frame's events */
+      if (   (evt->id     == id_le)
+          && (evt->port   == port)
+          && (evt->device == dev)
+          && (evt->idx    == idx))
       {
-         *val = swap_if_big16(evt.value);
+         *val = swap_if_big16(evt->value);
          return true;
       }
    }
    return false;
 }
 
+/* A checkpoint's scratch buffer @i of at least @need bytes, kept for
+ * the next one. A replay records or plays back a checkpoint every few
+ * seconds, and a fresh state-sized allocation each time - zeroed, for
+ * the compressors' calloc - is a stall in the middle of the game. Its
+ * contents are not kept: grown, it is replaced rather than copied. */
+static uint8_t *bsv_movie_scratch(bsv_movie_t *handle, unsigned i,
+      size_t need)
+{
+   if (need > handle->ckpt_scratch_cap[i])
+   {
+      free(handle->ckpt_scratch[i]);
+      handle->ckpt_scratch_cap[i] = 0;
+      if (!(handle->ckpt_scratch[i] = (uint8_t*)malloc(need)))
+         return NULL;
+      handle->ckpt_scratch_cap[i] = need;
+   }
+   return handle->ckpt_scratch[i];
+}
+
+/* Never ends playback itself: on any failure it returns false and
+ * the caller decides.  Playback ends a movie that fails here; a seek
+ * plays on. */
 bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
       uint8_t encoding,replay_checkpoint_behavior checkpoint_behavior)
 {
    uint32_t compressed_encoded_size, encoded_size, size;
-   input_driver_state_t *input_st = input_state_get_ptr();
+   uint32_t sizes[3];
    uint8_t *compressed_data = NULL, *encoded_data = NULL;
+   const uint8_t *compressed_lent = NULL;
    bool ret = true;
-   if (intfstream_read(handle->file, &(size),
-               sizeof(uint32_t)) != sizeof(uint32_t))
+   /* The state size, the encoded size and the compressed size */
+   if (intfstream_read(handle->file, sizes, sizeof(sizes))
+         != (int64_t)sizeof(sizes))
    {
-      RARCH_ERR("[Replay] Replay truncated before uncompressed unencoded size\n");
+      RARCH_ERR("[Replay] Replay truncated before the checkpoint's sizes\n");
       ret = false;
       goto exit;
    }
-   if (intfstream_read(handle->file, &(encoded_size),
-               sizeof(uint32_t)) != sizeof(uint32_t))
+   size         = swap_if_big32(sizes[0]);
+   encoded_size = swap_if_big32(sizes[1]);
+   compressed_encoded_size = swap_if_big32(sizes[2]);
+   /* The three sizes come from the file.  Uncompressed data is read
+    * straight into its decode buffer, and a raw state is copied into
+    * cur_save, which holds 'size' bytes, so both must match what the
+    * writer produces. */
+   if (     (compression == REPLAY_CHECKPOINT2_COMPRESSION_NONE
+         && compressed_encoded_size != encoded_size)
+         || (encoding == REPLAY_CHECKPOINT2_ENCODING_RAW
+         && encoded_size != size))
    {
-      RARCH_ERR("[Replay] Replay truncated before uncompressed encoded size\n");
+      RARCH_ERR("[Replay] Checkpoint sizes do not agree\n");
       ret = false;
       goto exit;
    }
-   if (intfstream_read(handle->file, &(compressed_encoded_size),
-               sizeof(uint32_t)) != sizeof(uint32_t))
-   {
-      RARCH_ERR("[Replay] Replay truncated before compressed encoded size\n");
-      ret = false;
-      goto exit;
-   }
-   size         = swap_if_big32(size);
-   encoded_size = swap_if_big32(encoded_size);
-   compressed_encoded_size = swap_if_big32(compressed_encoded_size);
+   /* An update still decodes a statestream checkpoint: later ones name
+    * the blocks it adds, so the indexes must keep in step with the
+    * file.  A raw checkpoint adds none, and is skipped. */
    if (       checkpoint_behavior == REPLAY_CPBEHAVIOR_SKIP
          || ((checkpoint_behavior == REPLAY_CPBEHAVIOR_UPDATE)
          &&    encoding == REPLAY_CHECKPOINT2_ENCODING_RAW))
    {
-      intfstream_seek(handle->file, compressed_encoded_size, SEEK_CUR);
+      /* A skip that would run past the end is a cut-short
+       * checkpoint, as a short read is below. */
+      if (!bsv_movie_skip_forward(handle->file, compressed_encoded_size))
+      {
+         RARCH_ERR("[Replay] Truncated checkpoint\n");
+         ret = false;
+      }
       goto exit;
    }
 
-   if (handle->cur_save_size < size)
+   handle->ckpt_lent = false;
+   if (     compression == REPLAY_CHECKPOINT2_COMPRESSION_NONE
+         && encoding == REPLAY_CHECKPOINT2_ENCODING_RAW
+         && checkpoint_behavior == REPLAY_CPBEHAVIOR_DESERIALIZE
+         && bsv_movie_lend_checkpoint(handle, size))
    {
-      free(handle->cur_save);
-      handle->cur_save = NULL;
-   }
-   if (!handle->cur_save)
-   {
-      handle->cur_save_size  = size;
-      handle->cur_save       = (uint8_t*)malloc(size);
-      handle->cur_save_valid = false;
+      /* The core takes the state from the stream: cur_save is left as
+       * it was, and so is cur_save_valid. */
+      handle->checkpoint_ready = true;
+      goto exit;
    }
 
+   if (!bsv_movie_cur_save_fit(handle, size))
+   {
+      RARCH_ERR("[Replay] Out of memory for checkpoint\n");
+      ret = false;
+      goto exit;
+   }
+   /* Bytes past the state cur_save held are not that state's, and a
+    * raw state replaces all of them */
+   if (     size > handle->cur_save_size
+         || encoding == REPLAY_CHECKPOINT2_ENCODING_RAW)
+      handle->cur_save_valid = false;
+   handle->cur_save_size = size;
    if (  compression == REPLAY_CHECKPOINT2_COMPRESSION_NONE
          && encoding == REPLAY_CHECKPOINT2_ENCODING_RAW)
       compressed_data = handle->cur_save;
-   else
-      compressed_data = (uint8_t*)malloc(compressed_encoded_size);
-   if (intfstream_read(handle->file, compressed_data,
-       compressed_encoded_size) != (int64_t)compressed_encoded_size)
+   else if (compressed_encoded_size)
    {
-      RARCH_ERR("[Replay] Truncated checkpoint, terminating movie\n");
-      input_st->bsv_movie_state.flags |= BSV_FLAG_MOVIE_END;
-      ret = false;
-      goto exit;
+      /* Data that is decompressed or decoded from is only read: where
+       * the stream holds all of it (a mapped file, a memory stream,
+       * a read-ahead window) it is lent in place, not copied first.
+       * Nothing below calls on the stream before it is decoded. */
+      bsv_movie_view(handle->file, compressed_encoded_size,
+            &compressed_lent);
+   }
+   if (compressed_lent)
+      compressed_data = (uint8_t*)compressed_lent;
+   else
+   {
+      if (!compressed_data && !(compressed_data = bsv_movie_scratch(
+                  handle, 1,
+                  compressed_encoded_size ? compressed_encoded_size : 1)))
+      {
+         RARCH_ERR("[Replay] Out of memory for checkpoint\n");
+         ret = false;
+         goto exit;
+      }
+      if (intfstream_read(handle->file, compressed_data,
+          compressed_encoded_size) != (int64_t)compressed_encoded_size)
+      {
+         RARCH_ERR("[Replay] Truncated checkpoint\n");
+         ret = false;
+         goto exit;
+      }
    }
    switch (compression)
    {
       case REPLAY_CHECKPOINT2_COMPRESSION_NONE:
          encoded_data = compressed_data;
-         compressed_data = NULL;
          break;
 #ifdef HAVE_ZLIB
       case REPLAY_CHECKPOINT2_COMPRESSION_ZLIB:
          {
             uLongf uncompressed_size_zlib = encoded_size;
-            encoded_data = (uint8_t*)calloc(encoded_size, sizeof(uint8_t));
-            if (uncompress(encoded_data, &uncompressed_size_zlib,
-                compressed_data, compressed_encoded_size) != Z_OK)
+            /* A raw state decodes straight into cur_save */
+            encoded_data = (encoding == REPLAY_CHECKPOINT2_ENCODING_RAW)
+                  ? handle->cur_save
+                  : bsv_movie_scratch(handle, 0, encoded_size ? encoded_size : 1);
+            /* Decoded short of its header's size, the rest of the
+             * state would be whatever the buffer held */
+            if (!encoded_data || uncompress(encoded_data, &uncompressed_size_zlib,
+                compressed_data, compressed_encoded_size) != Z_OK
+                || uncompressed_size_zlib != encoded_size)
             {
                ret = false;
                goto exit;
@@ -602,16 +853,14 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
       case REPLAY_CHECKPOINT2_COMPRESSION_ZSTD:
          {
             size_t uncompressed_size_big;
-            /* TODO: figure out how to support in-place decompression to
-               avoid allocating a second buffer; would need to allocate
-               the compressed_data buffer to be decompressed size +
-               margin.  but, how could the margin be known without
-               calling the function that takes the compressed frames as
-               an input?  */
-            encoded_data          = (uint8_t*)calloc(encoded_size, sizeof(uint8_t));
-            if (rzstd_decode(encoded_data, encoded_size,
+            /* A raw state decodes straight into cur_save */
+            encoded_data = (encoding == REPLAY_CHECKPOINT2_ENCODING_RAW)
+                  ? handle->cur_save
+                  : bsv_movie_scratch(handle, 0, encoded_size ? encoded_size : 1);
+            if (!encoded_data || rzstd_decode(encoded_data, encoded_size,
                      compressed_data, compressed_encoded_size,
-                     &uncompressed_size_big) != RZSTD_PROCESS_END)
+                     &uncompressed_size_big) != RZSTD_PROCESS_END
+                  || uncompressed_size_big != encoded_size)
                {
                   ret = false;
                   goto exit;
@@ -627,17 +876,19 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
    switch (encoding)
    {
       case REPLAY_CHECKPOINT2_ENCODING_RAW:
-         size = encoded_size;
-         /* If decompression wasn't zerocopy, need to copy here;
-            otherwise decoding is also free */
-         if (handle->cur_save != encoded_data)
-            memcpy(handle->cur_save, encoded_data, size);
-         else
-            encoded_data = NULL;
+         /* Read or decompressed straight into cur_save */
+         if (encoded_data != handle->cur_save)
+         {
+            ret = false;
+            goto exit;
+         }
          break;
 #ifdef HAVE_STATESTREAM
       case REPLAY_CHECKPOINT2_ENCODING_STATESTREAM:
-         if (!bsv_movie_read_deduped_state(handle, encoded_data, encoded_size))
+         /* A version-1 header builds no indexes, but a CHECKPOINT2
+          * frame may still name this encoding. */
+         if (     !handle->blocks || !handle->superblocks
+               || !bsv_movie_read_deduped_state(handle, encoded_data, encoded_size))
          {
             RARCH_ERR("[STATESTREAM] Couldn't load incremental checkpoint");
             ret = false;
@@ -650,43 +901,67 @@ bool bsv_movie_load_checkpoint(bsv_movie_t *handle, uint8_t compression,
          ret = false;
          goto exit;
    }
+   /* cur_save now holds this checkpoint's state.  last_save_size stays:
+    * it describes last_save, which loading does not touch and the
+    * recorder later swaps back in. */
    if (checkpoint_behavior != REPLAY_CPBEHAVIOR_DESERIALIZE)
       goto exit;
    handle->checkpoint_ready = true;
  exit:
-   handle->cur_save_size = size;
-   handle->last_save_size = handle->cur_save_size;
-
-   if (compressed_data)
-      free(compressed_data);
-   if (encoded_data)
-      free(encoded_data);
+   /* Nothing here is freed: cur_save and the scratch buffers are the
+    * handle's, and bytes lent by the stream are the stream's, read
+    * only.  A checkpoint that failed part way may have been decoding
+    * into cur_save: it no longer holds a state. */
+   if (!ret)
+      handle->cur_save_valid = false;
    return ret;
 }
 
-int64_t bsv_movie_write_checkpoint(bsv_movie_t *handle, uint8_t compression, uint8_t encoding)
+/* With @state, the caller's buffer of *@size bytes holds the state and
+ * is taken as the checkpoint's own rather than copied: the caller is
+ * handed back the buffer it replaces, NULL or its own to free.
+ *
+ * @lead is what goes before the three sizes in the same write: 0
+ * nothing, 2 the compression and encoding bytes, 3 the CHECKPOINT2
+ * token and those two.  Nothing is written for a checkpoint that
+ * fails before its sizes are known.  The return counts neither. */
+static int64_t bsv_movie_write_checkpoint_from_state(bsv_movie_t *handle,
+      uint8_t compression, uint8_t encoding, unsigned lead,
+      uint8_t **state, size_t *size)
 {
    uint8_t *swap;
    size_t size_swap;
    int64_t ret = -1;
+   uint8_t head[3 + 3 * sizeof(uint32_t)];
+   size_t head_len = 0;
    uint32_t encoded_size = 0, compressed_encoded_size, size_ = 0;
    uint8_t *encoded_data = NULL, *compressed_encoded_data = NULL;
-   bool owns_encoded = false, owns_compressed_encoded = false;
    retro_ctx_serialize_info_t serial_info;
-   serial_info.size = core_serialize_size();
-   if (handle->cur_save_size < serial_info.size)
+   /* cur_save takes the new state: it matches the superblock sequence
+    * only once the statestream encoder has written it out */
+   handle->cur_save_valid = false;
+   if (state && *state)
    {
-      free(handle->cur_save);
-      handle->cur_save = NULL;
+      uint8_t *lent    = *state;
+      size_t lent_size = *size;
+      *state                = handle->cur_save;
+      *size                 = handle->cur_save ? handle->cur_save_cap : 0;
+      handle->cur_save      = lent;
+      handle->cur_save_cap  = lent_size;
+      handle->cur_save_size = lent_size;
+      serial_info.data      = lent;
+      serial_info.size      = lent_size;
    }
-   if (!handle->cur_save)
+   else
    {
-      handle->cur_save_size  = serial_info.size;
-      handle->cur_save       = (uint8_t*)malloc(serial_info.size);
-      handle->cur_save_valid = false;
+      serial_info.size = core_serialize_size();
+      if (!bsv_movie_cur_save_fit(handle, serial_info.size))
+         goto exit;
+      serial_info.data = handle->cur_save;
+      if (!core_serialize(&serial_info))
+         goto exit;
+      handle->cur_save_size = serial_info.size;
    }
-   serial_info.data = handle->cur_save;
-   core_serialize(&serial_info);
    switch (encoding)
    {
       case REPLAY_CHECKPOINT2_ENCODING_RAW:
@@ -697,11 +972,25 @@ int64_t bsv_movie_write_checkpoint(bsv_movie_t *handle, uint8_t compression, uin
 #ifdef HAVE_STATESTREAM
       case REPLAY_CHECKPOINT2_ENCODING_STATESTREAM:
          /* encoded size estimate or actual encoded state size should not exceed uint32 max */
-         encoded_size = (uint32_t)(serial_info.size + serial_info.size / 2);
-         encoded_data = (uint8_t*)malloc(encoded_size);
-         owns_encoded = true;
-         encoded_size = (uint32_t)bsv_movie_write_deduped_state(handle, (uint8_t*)serial_info.data,
-               serial_info.size, encoded_data, encoded_size);
+         {
+            int64_t deduped_size;
+            encoded_size = (uint32_t)(serial_info.size + serial_info.size / 2);
+            if (!(encoded_data = bsv_movie_scratch(handle, 0,
+                        encoded_size ? encoded_size : 1)))
+            {
+               ret = -1;
+               goto exit;
+            }
+            deduped_size = bsv_movie_write_deduped_state(handle,
+                  (uint8_t*)serial_info.data, serial_info.size,
+                  encoded_data, encoded_size);
+            if (deduped_size < 0)
+            {
+               ret = -1;
+               goto exit;
+            }
+            encoded_size = (uint32_t)deduped_size;
+         }
          break;
 #endif
       default:
@@ -719,8 +1008,12 @@ int64_t bsv_movie_write_checkpoint(bsv_movie_t *handle, uint8_t compression, uin
       case REPLAY_CHECKPOINT2_COMPRESSION_ZLIB:
       {
          uLongf zlib_compressed_encoded_size = compressBound(encoded_size);
-         compressed_encoded_data = (uint8_t*)calloc(zlib_compressed_encoded_size, sizeof(uint8_t));
-         owns_compressed_encoded = true;
+         if (!(compressed_encoded_data = bsv_movie_scratch(handle, 1,
+                     zlib_compressed_encoded_size)))
+         {
+            ret = -1;
+            goto exit;
+         }
          if (compress2(compressed_encoded_data, &zlib_compressed_encoded_size, encoded_data, encoded_size, 6) != Z_OK)
          {
             ret = -1;
@@ -734,8 +1027,12 @@ int64_t bsv_movie_write_checkpoint(bsv_movie_t *handle, uint8_t compression, uin
       case REPLAY_CHECKPOINT2_COMPRESSION_ZSTD:
       {
          size_t compressed_encoded_size_zstd = rzstd_compress_bound(encoded_size);
-         compressed_encoded_data = (uint8_t*)calloc(compressed_encoded_size_zstd, sizeof(uint8_t));
-         owns_compressed_encoded = true;
+         if (!(compressed_encoded_data = bsv_movie_scratch(handle, 1,
+                     compressed_encoded_size_zstd)))
+         {
+            ret = -1;
+            goto exit;
+         }
          if (rzstd_encode(compressed_encoded_data, compressed_encoded_size_zstd,
                   encoded_data, encoded_size, 3,
                   &compressed_encoded_size_zstd) != RZSTD_PROCESS_END)
@@ -753,23 +1050,24 @@ int64_t bsv_movie_write_checkpoint(bsv_movie_t *handle, uint8_t compression, uin
          ret = -1;
          goto exit;
    }
-   /* uncompressed, unencoded size */
+   if (lead == 3)
+      head[head_len++] = REPLAY_TOKEN_CHECKPOINT2_FRAME;
+   if (lead >= 2)
+   {
+      head[head_len++] = compression;
+      head[head_len++] = encoding;
+   }
+   /* uncompressed unencoded, uncompressed encoded, compressed encoded */
    size_ = swap_if_big32((uint32_t)serial_info.size);
-   if (intfstream_write(handle->file, &size_, sizeof(uint32_t)) < (int64_t)sizeof(uint32_t))
-   {
-      ret = -1;
-      goto exit;
-   }
-   /* uncompressed, encoded size */
+   memcpy(head + head_len, &size_, sizeof(uint32_t));
+   head_len += sizeof(uint32_t);
    size_ = swap_if_big32(encoded_size);
-   if (intfstream_write(handle->file, &size_, sizeof(uint32_t)) < (int64_t)sizeof(uint32_t))
-   {
-      ret = -1;
-      goto exit;
-   }
-   /* compressed, encoded size */
+   memcpy(head + head_len, &size_, sizeof(uint32_t));
+   head_len += sizeof(uint32_t);
    size_ = swap_if_big32(compressed_encoded_size);
-   if (intfstream_write(handle->file, &size_, sizeof(uint32_t)) < (int64_t)sizeof(uint32_t))
+   memcpy(head + head_len, &size_, sizeof(uint32_t));
+   head_len += sizeof(uint32_t);
+   if (intfstream_write(handle->file, head, head_len) < (int64_t)head_len)
    {
       ret = -1;
       goto exit;
@@ -785,32 +1083,37 @@ exit:
    size_swap              = handle->cur_save_size;
    handle->cur_save_size  = handle->last_save_size;
    handle->last_save_size = size_swap;
+   size_swap              = handle->cur_save_cap;
+   handle->cur_save_cap   = handle->last_save_cap;
+   handle->last_save_cap  = size_swap;
    swap                   = handle->cur_save;
    handle->cur_save       = handle->last_save;
    handle->last_save      = swap;
-   handle->cur_save_valid = handle->cur_save != NULL;
-   if (encoded_data && owns_encoded)
-      free(encoded_data);
-   if (compressed_encoded_data && owns_compressed_encoded)
-      free(compressed_encoded_data);
+   /* The state just written is last_save now, which the next
+    * checkpoint is compared against */
+   handle->last_save_valid = handle->cur_save_valid;
+   handle->cur_save_valid  = false;
    return ret;
+}
+
+int64_t bsv_movie_write_checkpoint(bsv_movie_t *handle,
+      uint8_t compression, uint8_t encoding)
+{
+   return bsv_movie_write_checkpoint_from_state(handle,
+         compression, encoding, 0, NULL, NULL);
 }
 
 bool bsv_movie_read_next_events(bsv_movie_t *handle,
       replay_checkpoint_behavior checkpoint_behavior, bool end_movie)
 {
-   input_driver_state_t *input_st  = input_state_get_ptr();
    if (handle->checkpoint_ready)
    {
-      retro_ctx_serialize_info_t serial_info;
       handle->checkpoint_ready = false;
-      serial_info.data_const = handle->cur_save;
-      serial_info.size       = handle->cur_save_size;
-      if (!core_unserialize(&serial_info))
+      if (!bsv_movie_checkpoint_to_core(handle))
       {
          RARCH_ERR("[Replay] Failed to deserialize checkpoint\n");
          if (end_movie)
-            input_st->bsv_movie_state.flags |= BSV_FLAG_MOVIE_END;
+            bsv_movie_set_end();
          return false;
       }
    }
@@ -820,7 +1123,7 @@ bool bsv_movie_read_next_events(bsv_movie_t *handle,
    /* Start by reading key event */
    if (intfstream_read(handle->file, &(handle->key_event_count), 1) == 1)
    {
-      int i;
+      size_t len;
       /* key_events is a fixed-size bsv_key_data_t[128] (input_driver.h
        * line ~259); key_event_count is uint8_t and read straight from
        * the .bsv file with no inherent bound (max 255).  Pre-this-patch
@@ -837,20 +1140,20 @@ bool bsv_movie_read_next_events(bsv_movie_t *handle,
                (unsigned)handle->key_event_count,
                (unsigned)ARRAY_SIZE(handle->key_events));
          if (end_movie)
-            input_st->bsv_movie_state.flags |= BSV_FLAG_MOVIE_END;
+            bsv_movie_set_end();
          return false;
       }
-      for (i = 0; i < handle->key_event_count; i++)
+      /* The array has the file's layout: read the events straight in */
+      len = handle->key_event_count * sizeof(bsv_key_data_t);
+      if (     len
+            && intfstream_read(handle->file, handle->key_events, len)
+               != (int64_t)len)
       {
-         if (intfstream_read(handle->file, &(handle->key_events[i]),
-                  sizeof(bsv_key_data_t)) != sizeof(bsv_key_data_t))
-         {
-            /* Unnatural EOF */
-            RARCH_ERR("[Replay] Keyboard replay ran out of keyboard inputs too early\n");
-            if (end_movie)
-               input_st->bsv_movie_state.flags |= BSV_FLAG_MOVIE_END;
-            return false;
-         }
+         /* Unnatural EOF */
+         RARCH_ERR("[Replay] Keyboard replay ran out of keyboard inputs too early\n");
+         if (end_movie)
+            bsv_movie_set_end();
+         return false;
       }
    }
    else
@@ -858,14 +1161,14 @@ bool bsv_movie_read_next_events(bsv_movie_t *handle,
       RARCH_LOG("[Replay] EOF after buttons\n");
       /* Natural(?) EOF */
       if (end_movie)
-         input_st->bsv_movie_state.flags |= BSV_FLAG_MOVIE_END;
+         bsv_movie_set_end();
       return false;
    }
    if (handle->version > 0)
    {
       if (intfstream_read(handle->file, &(handle->input_event_count), 2) == 2)
       {
-         int i;
+         size_t len;
          handle->input_event_count = swap_if_big16(handle->input_event_count);
          /* Same shape as the key_event_count check above: input_events
           * is bsv_input_data_t[512] (input_driver.h line ~260) but
@@ -885,20 +1188,19 @@ bool bsv_movie_read_next_events(bsv_movie_t *handle,
                   (unsigned)handle->input_event_count,
                   (unsigned)ARRAY_SIZE(handle->input_events));
             if (end_movie)
-               input_st->bsv_movie_state.flags |= BSV_FLAG_MOVIE_END;
+               bsv_movie_set_end();
             return false;
          }
-         for (i = 0; i < handle->input_event_count; i++)
+         len = handle->input_event_count * sizeof(bsv_input_data_t);
+         if (     len
+               && intfstream_read(handle->file, handle->input_events, len)
+                  != (int64_t)len)
          {
-            if (intfstream_read(handle->file, &(handle->input_events[i]),
-                     sizeof(bsv_input_data_t)) != sizeof(bsv_input_data_t))
-            {
-               /* Unnatural EOF */
-               RARCH_ERR("[Replay] Input replay ran out of inputs too early\n");
-               if (end_movie)
-                  input_st->bsv_movie_state.flags |= BSV_FLAG_MOVIE_END;
-               return false;
-            }
+            /* Unnatural EOF */
+            RARCH_ERR("[Replay] Input replay ran out of inputs too early\n");
+            if (end_movie)
+               bsv_movie_set_end();
+            return false;
          }
       }
       else
@@ -906,7 +1208,7 @@ bool bsv_movie_read_next_events(bsv_movie_t *handle,
          RARCH_LOG("[Replay] EOF after inputs\n");
          /* Natural(?) EOF */
          if (end_movie)
-            input_st->bsv_movie_state.flags |= BSV_FLAG_MOVIE_END;
+            bsv_movie_set_end();
          return false;
       }
    }
@@ -919,7 +1221,7 @@ bool bsv_movie_read_next_events(bsv_movie_t *handle,
          /* Unnatural EOF */
          RARCH_ERR("[Replay] Replay ran out of frames\n");
          if (end_movie)
-            input_st->bsv_movie_state.flags |= BSV_FLAG_MOVIE_END;
+            bsv_movie_set_end();
          return false;
       }
       else if (next_frame_type == REPLAY_TOKEN_CHECKPOINT_FRAME)
@@ -929,54 +1231,82 @@ bool bsv_movie_read_next_events(bsv_movie_t *handle,
          {
             RARCH_ERR("[Replay] Replay ran out of frames\n");
             if (end_movie)
-               input_st->bsv_movie_state.flags |= BSV_FLAG_MOVIE_END;
+               bsv_movie_set_end();
             return false;
          }
          size = swap_if_big64(size);
          if (checkpoint_behavior != REPLAY_CPBEHAVIOR_DESERIALIZE)
-            intfstream_seek(handle->file, size, SEEK_CUR);
-         else
          {
-            if (!handle->cur_save || handle->cur_save_size < size)
-            {
-               if (handle->cur_save)
-                  free(handle->cur_save);
-               handle->cur_save      = (uint8_t*)malloc(size);
-               handle->cur_save_size = size;
-            }
-            if (intfstream_read(handle->file, handle->cur_save, size) != (int64_t)size)
+            if (!bsv_movie_skip_forward(handle->file, size))
             {
                RARCH_ERR("[Replay] Replay checkpoint truncated\n");
                if (end_movie)
-                  input_st->bsv_movie_state.flags |= BSV_FLAG_MOVIE_END;
-               free(handle->cur_save);
-               handle->cur_save = NULL;
+                  bsv_movie_set_end();
                return false;
             }
-            handle->cur_save_size = size;
+         }
+         else
+         {
+            handle->ckpt_lent = false;
+            if (!bsv_movie_lend_checkpoint(handle, size))
+            {
+               /* The size is the file's; it may not fit a size_t, or
+                * memory. */
+               if (     (uint64_t)(size_t)size != size
+                     || !bsv_movie_cur_save_fit(handle, (size_t)size))
+               {
+                  RARCH_ERR("[Replay] Failed to allocate checkpoint\n");
+                  if (end_movie)
+                     bsv_movie_set_end();
+                  return false;
+               }
+               handle->cur_save_valid = false;
+               if (intfstream_read(handle->file, handle->cur_save, size) != (int64_t)size)
+               {
+                  RARCH_ERR("[Replay] Replay checkpoint truncated\n");
+                  if (end_movie)
+                     bsv_movie_set_end();
+                  free(handle->cur_save);
+                  handle->cur_save      = NULL;
+                  handle->cur_save_cap  = 0;
+                  handle->cur_save_size = 0;
+                  return false;
+               }
+               handle->cur_save_size = size;
+            }
             handle->checkpoint_ready = true;
          }
       }
       else if (next_frame_type == REPLAY_TOKEN_CHECKPOINT2_FRAME)
       {
-         uint8_t compression, encoding;
-         if (   intfstream_read(handle->file, &(compression), sizeof(uint8_t)) != sizeof(uint8_t)
-             || intfstream_read(handle->file, &(encoding), sizeof(uint8_t))    != sizeof(uint8_t))
+         /* the compression and the encoding */
+         uint8_t scheme[2];
+         if (intfstream_read(handle->file, scheme, sizeof(scheme))
+               != (int64_t)sizeof(scheme))
          {
             /* Unexpected EOF */
             RARCH_ERR("[Replay] Replay checkpoint truncated.\n");
             if (end_movie)
-               input_st->bsv_movie_state.flags |= BSV_FLAG_MOVIE_END;
+               bsv_movie_set_end();
             return false;
          }
-         if (!bsv_movie_load_checkpoint(handle, compression, encoding, checkpoint_behavior))
-            RARCH_WARN("[Replay] Failed to load movie checkpoint\n");
+         if (!bsv_movie_load_checkpoint(handle, scheme[0], scheme[1],
+                  checkpoint_behavior))
+         {
+            /* A statestream decode that failed has left the indexes
+             * out of step with the file; every later checkpoint would
+             * decode against them wrongly. */
+            RARCH_ERR("[Replay] Failed to load movie checkpoint\n");
+            if (end_movie)
+               bsv_movie_set_end();
+            return false;
+         }
       }
       else if (next_frame_type != REPLAY_TOKEN_REGULAR_FRAME)
       {
          RARCH_ERR("[Replay] Invalid replay token 0x%x\n", next_frame_type);
          if (end_movie)
-            input_st->bsv_movie_state.flags |= BSV_FLAG_MOVIE_END;
+            bsv_movie_set_end();
       }
    }
    return true;
@@ -999,15 +1329,16 @@ void bsv_movie_scan_from_start(bsv_movie_t *movie, int32_t len)
      return; /* Old movies don't store enough information to fixup the frame counters. */
    intfstream_seek(movie->file, movie->min_file_pos, SEEK_SET);
    movie->frame_counter  = 0;
-   movie->frame_pos[0]   = intfstream_tell(movie->file);
-   movie->cur_save_valid = false;
+   movie->frame_pos[0]    = intfstream_tell(movie->file);
+   movie->cur_save_valid  = false;
+   movie->last_save_valid = false;
    bsv_movie_scan_to(movie, len);
 }
 
-void bsv_movie_next_frame(input_driver_state_t *input_st)
+static void bsv_movie_next_frame_internal(input_driver_state_t *input_st,
+      unsigned checkpoint_interval, bool checkpoint_deserialize,
+      bool external_state, uint8_t **state, size_t *size)
 {
-   unsigned checkpoint_interval   = config_get_ptr()->uints.replay_checkpoint_interval;
-   unsigned checkpoint_deserialize= config_get_ptr()->bools.replay_checkpoint_deserialize;
    /* If bsv_movie_state_next_handle is not NULL, deinit and set
       bsv_movie_state_handle to bsv_movie_state_next_handle and clear
       next_handle */
@@ -1029,7 +1360,6 @@ void bsv_movie_next_frame(input_driver_state_t *input_st)
 
    if (!handle->playback && !(input_st->bsv_movie_state.flags & BSV_FLAG_MOVIE_SEEKING))
    {
-      int i;
       uint16_t evt_count     = swap_if_big16(handle->input_event_count);
       size_t last_pos        = handle->frame_pos[(MAX(handle->frame_counter,2)-2) & handle->frame_mask];
       size_t cur_pos         = intfstream_tell(handle->file);
@@ -1039,43 +1369,49 @@ void bsv_movie_next_frame(input_driver_state_t *input_st)
       intfstream_write(handle->file, &back_distance, sizeof(uint32_t));
       /* write key events, frame is over */
       intfstream_write(handle->file, &(handle->key_event_count), 1);
-      for (i = 0; i < handle->key_event_count; i++)
-         intfstream_write(handle->file, &(handle->key_events[i]),
-               sizeof(bsv_key_data_t));
+      if (handle->key_event_count)
+         intfstream_write(handle->file, handle->key_events,
+               handle->key_event_count * sizeof(bsv_key_data_t));
       /* Zero out key events when playing back or recording */
       handle->key_event_count = 0;
       /* write input events, frame is over */
       intfstream_write(handle->file, &evt_count, 2);
-      for (i = 0; i < handle->input_event_count; i++)
-         intfstream_write(handle->file, &(handle->input_events[i]),
-               sizeof(bsv_input_data_t));
+      if (handle->input_event_count)
+         intfstream_write(handle->file, handle->input_events,
+               handle->input_event_count * sizeof(bsv_input_data_t));
       /* Zero out input events when playing back or recording */
       handle->input_event_count = 0;
 
       /* Maybe record checkpoint */
-      if (     (input_st->bsv_movie_state.flags & BSV_FLAG_MOVIE_FORCE_CHECKPOINT)
+      if (external_state ? (state && *state) :
+            ((input_st->bsv_movie_state.flags & BSV_FLAG_MOVIE_FORCE_CHECKPOINT)
             || ((checkpoint_interval != 0)
             && (handle->frame_counter > 0)
-            && (handle->frame_counter % (checkpoint_interval*60) == 0)))
+            && (handle->frame_counter % (checkpoint_interval*60) == 0))))
       {
-         uint8_t frame_tok   = REPLAY_TOKEN_CHECKPOINT2_FRAME;
          uint8_t compression = handle->checkpoint_compression;
+         bool forced         = !external_state && (input_st->bsv_movie_state.flags
+               & BSV_FLAG_MOVIE_FORCE_CHECKPOINT) != 0;
 #if HAVE_STATESTREAM
          uint8_t encoding    = REPLAY_CHECKPOINT2_ENCODING_STATESTREAM;
 #else
          uint8_t encoding    = REPLAY_CHECKPOINT2_ENCODING_RAW;
 #endif
-         input_st->bsv_movie_state.flags &= ~BSV_FLAG_MOVIE_FORCE_CHECKPOINT;
-         /* "next frame is a checkpoint" */
-         intfstream_write(handle->file, (uint8_t *)(&frame_tok), sizeof(uint8_t));
-         /* compression and encoding schemes */
-         intfstream_write(handle->file, (uint8_t *)(&compression), sizeof(uint8_t));
-         intfstream_write(handle->file, (uint8_t *)(&encoding), sizeof(uint8_t));
-         if (bsv_movie_write_checkpoint(handle, compression, encoding) < 0)
+         if (!external_state)
+            input_st->bsv_movie_state.flags &= ~BSV_FLAG_MOVIE_FORCE_CHECKPOINT;
+         /* "next frame is a checkpoint", its compression and encoding
+          * schemes, and its sizes, in one write */
+         if (bsv_movie_write_checkpoint_from_state(handle,
+                  compression, encoding, 3, state, size) < 0)
          {
-            RARCH_ERR("[Replay] failed to write checkpoint, exiting record\n");
+            if (!external_state)
+               RARCH_ERR("[Replay] failed to write checkpoint, exiting record\n");
             input_st->bsv_movie_state.flags |= BSV_FLAG_MOVIE_END;
+            if (forced)
+               task_notify_fire(&input_st->bsv_movie_op, NULL, "Failed to write the checkpoint.");
          }
+         else if (forced)
+            task_notify_fire(&input_st->bsv_movie_op, NULL, NULL);
       }
       else
       {
@@ -1083,11 +1419,21 @@ void bsv_movie_next_frame(input_driver_state_t *input_st)
          /* write "next frame is not a checkpoint" */
          intfstream_write(handle->file, (uint8_t *)(&frame_tok), sizeof(uint8_t));
       }
-      /* To support seeking forwards during a paused replay, we would
-         need to *not* truncate here if we are in the "just paused,
-         running a frame to get the updated image, then will pause
-         again" state. */
-      intfstream_truncate(handle->file, intfstream_tell(handle->file));
+      /* What was recorded past this frame is cut off: only when the
+         write position is short of where the file reaches, after a
+         rewind, a seek or a state load. To support seeking forwards
+         during a paused replay, we would need to *not* truncate here
+         if we are in the "just paused, running a frame to get the
+         updated image, then will pause again" state. */
+      {
+         int64_t pos = intfstream_tell(handle->file);
+         if (pos >= 0)
+         {
+            if ((uint64_t)pos < handle->write_end)
+               intfstream_truncate(handle->file, (uint64_t)pos);
+            handle->write_end = (uint64_t)pos;
+         }
+      }
    }
    else /* either playback or seeking while recording */
    {
@@ -1105,12 +1451,14 @@ void bsv_movie_next_frame(input_driver_state_t *input_st)
          runloop_msg_queue_push(_msg, strlen(_msg), 10, 15, true, NULL,
                MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_SUCCESS);
          input_st->bsv_movie_state.flags |= BSV_FLAG_MOVIE_SEEKING;
+         task_notify_fire(&input_st->bsv_movie_op, NULL, NULL);
       }
       else
       {
          const char *_msg = msg_hash_to_str(MSG_REPLAY_SEEK_TO_FRAME_FAILED);
          runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
                MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+         task_notify_fire(&input_st->bsv_movie_op, NULL, _msg);
       }
       input_st->bsv_movie_state.flags &= ~BSV_FLAG_MOVIE_SEEK_TO_FRAME;
    }
@@ -1122,12 +1470,14 @@ void bsv_movie_next_frame(input_driver_state_t *input_st)
          runloop_msg_queue_push(_msg, strlen(_msg), 10, 15, true, NULL,
                MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_SUCCESS);
          input_st->bsv_movie_state.flags |= BSV_FLAG_MOVIE_SEEKING;
+         task_notify_fire(&input_st->bsv_movie_op, NULL, NULL);
       }
       else
       {
          const char *_msg = msg_hash_to_str(MSG_REPLAY_SEEK_TO_PREV_CHECKPOINT_FAILED);
          runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
                MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+         task_notify_fire(&input_st->bsv_movie_op, NULL, _msg);
       }
       input_st->bsv_movie_state.flags &= ~BSV_FLAG_MOVIE_PREV_CHECKPOINT;
    }
@@ -1139,30 +1489,49 @@ void bsv_movie_next_frame(input_driver_state_t *input_st)
          runloop_msg_queue_push(_msg, strlen(_msg), 10, 15, true, NULL,
                MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_SUCCESS);
          input_st->bsv_movie_state.flags |= BSV_FLAG_MOVIE_SEEKING;
+         task_notify_fire(&input_st->bsv_movie_op, NULL, NULL);
       }
       else
       {
          const char *_msg = msg_hash_to_str(MSG_REPLAY_SEEK_TO_NEXT_CHECKPOINT_FAILED);
          runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
                MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+         task_notify_fire(&input_st->bsv_movie_op, NULL, _msg);
       }
       input_st->bsv_movie_state.flags &= ~BSV_FLAG_MOVIE_NEXT_CHECKPOINT;
    }
 }
 
-size_t replay_get_serialize_size(void)
+void bsv_movie_next_frame(input_driver_state_t *input_st,
+      unsigned checkpoint_interval, bool checkpoint_deserialize)
 {
-   input_driver_state_t *input_st = input_state_get_ptr();
+   bsv_movie_next_frame_internal(input_st, checkpoint_interval,
+         checkpoint_deserialize, false, NULL, NULL);
+}
+
+void bsv_movie_next_frame_from_state(input_driver_state_t *input_st,
+      uint8_t **state, size_t *size)
+{
+   bsv_movie_next_frame_internal(input_st, 0, false, true, state, size);
+}
+
+size_t replay_get_serialize_size(input_driver_state_t *input_st)
+{
+   /* A netplay movie lags the core by its unconfirmed frames. */
+   if (     input_st->bsv_movie_state_handle
+         && BSV_MOVIE_IS_NETPLAY(input_st->bsv_movie_state_handle))
+      return 0;
    if (input_st->bsv_movie_state.flags & (BSV_FLAG_MOVIE_RECORDING | BSV_FLAG_MOVIE_PLAYBACK))
       return sizeof(int32_t)+intfstream_tell(input_st->bsv_movie_state_handle->file);
    return 0;
 }
 
-bool replay_get_serialized_data(void* buffer)
+bool replay_get_serialized_data(input_driver_state_t *input_st, void* buffer)
 {
-   input_driver_state_t *input_st = input_state_get_ptr();
    bsv_movie_t *handle            = input_st->bsv_movie_state_handle;
 
+   if (handle && BSV_MOVIE_IS_NETPLAY(handle))
+      return false;
    if (input_st->bsv_movie_state.flags & (BSV_FLAG_MOVIE_RECORDING | BSV_FLAG_MOVIE_PLAYBACK))
    {
       int32_t file_end        = (uint32_t)intfstream_tell(handle->file);
@@ -1181,35 +1550,69 @@ bool replay_get_serialized_data(void* buffer)
       /* Bounds checked above, this cast is safe */
       ((uint32_t *)buffer)[1+REPLAY_HEADER_FRAME_COUNT_INDEX] = swap_if_big32((uint32_t)(handle->frame_counter));
       if (read_amt != file_end)
+      {
          RARCH_ERR("[Replay] Failed to write correct number of replay bytes into state file: %d / %d.\n",
-               read_amt, file_end);
+               (int)read_amt, (int)file_end);
+         return false;
+      }
    }
    return true;
 }
 
+/* @len bytes at @f's position, lent in place where the stream holds
+ * them all, otherwise read into *@buf (allocated at @cap bytes on
+ * first use).  NULL when the stream has fewer. */
+static const uint8_t *bsv_movie_take(intfstream_t *f, uint8_t **buf,
+      size_t cap, size_t len)
+{
+   const uint8_t *lent = NULL;
+   int64_t        got;
+   if (!len)
+      return (const uint8_t*)"";
+   got = intfstream_view(f, len, &lent);
+   if (got == (int64_t)len && lent)
+      return lent;
+   if (got > 0)
+      intfstream_seek(f, -got, SEEK_CUR);
+   if (len > cap || (!*buf && !(*buf = (uint8_t*)malloc(cap))))
+      return NULL;
+   return intfstream_read(f, *buf, len) == (int64_t)len ? *buf : NULL;
+}
+
+/* The other replay is a savestate's, already in memory: it is read
+ * where it lies, and this movie's file where its stream lends it, so
+ * comparing copies nothing out of either unless the file must be
+ * read. */
 bool replay_check_same_timeline(bsv_movie_t *movie,
       uint8_t *other_movie, int64_t other_len)
 {
    int64_t check_limit = MIN(other_len, intfstream_tell(movie->file));
-   intfstream_t *check_stream = intfstream_open_memory(other_movie,
-         RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE,
-         other_len);
    uint64_t size1, size2;
    uint8_t keycount1, keycount2, frametok1, frametok2;
    uint16_t btncount1, btncount2;
+   const uint8_t *mine, *theirs;
    bool ret          = true;
-   int64_t check_cap = MAX(128 << 10, MAX(128 * sizeof(bsv_key_data_t),
+   size_t check_cap  = MAX(128 << 10, MAX(128 * sizeof(bsv_key_data_t),
             512 * sizeof(bsv_input_data_t)));
-   uint8_t *buf1     = (uint8_t*)calloc(check_cap,1);
-   uint8_t *buf2     = (uint8_t*)calloc(check_cap,1);
+   uint8_t *buf      = NULL;
    size_t movie_pos  = intfstream_tell(movie->file);
+   int64_t opos      = 0;
+   size_t count_at   = REPLAY_HEADER_FRAME_COUNT_INDEX * sizeof(uint32_t);
+/* @n bytes of the other replay at opos, NULL past its end */
+#define OTHER_TAKE(n) (((uint64_t)(n) <= (uint64_t)(other_len - opos)) \
+      ? (opos += (int64_t)(n), other_movie + opos - (int64_t)(n)) : NULL)
+#define MINE_TAKE(n) bsv_movie_take(movie->file, &buf, check_cap, (size_t)(n))
+   if (other_len < 0)
+      return false;
    intfstream_rewind(movie->file);
-   intfstream_read(movie->file, buf1, REPLAY_HEADER_LEN_BYTES);
-   intfstream_read(check_stream, buf2, REPLAY_HEADER_LEN_BYTES);
+   mine   = MINE_TAKE(REPLAY_HEADER_LEN_BYTES);
+   theirs = OTHER_TAKE(REPLAY_HEADER_LEN_BYTES);
    /* Don't want to compare frame counts */
-   ((uint32_t *)buf1)[REPLAY_HEADER_FRAME_COUNT_INDEX] = 0;
-   ((uint32_t *)buf2)[REPLAY_HEADER_FRAME_COUNT_INDEX] = 0;
-   if (memcmp(buf1, buf2, REPLAY_HEADER_LEN_BYTES) != 0)
+   if (     !mine || !theirs
+         || memcmp(mine, theirs, count_at) != 0
+         || memcmp(mine + count_at + sizeof(uint32_t),
+                   theirs + count_at + sizeof(uint32_t),
+                   REPLAY_HEADER_LEN_BYTES - count_at - sizeof(uint32_t)) != 0)
    {
       RARCH_ERR("[Replay] Headers of two movies differ, not same timeline\n");
       ret = false;
@@ -1217,17 +1620,18 @@ bool replay_check_same_timeline(bsv_movie_t *movie,
    }
    intfstream_seek(movie->file, movie->min_file_pos, SEEK_SET);
    /* assumption: both headers have the same state size */
-   intfstream_seek(check_stream, movie->min_file_pos, SEEK_SET);
+   opos = (int64_t)movie->min_file_pos <= other_len
+      ? (int64_t)movie->min_file_pos : other_len;
    if (movie->version == 0)
    {
       int64_t i;
       /* no choice but to memcmp the whole stream against the other */
-      for (i = 0; ret && i < check_limit; i+=check_cap)
+      for (i = 0; ret && i < check_limit; i += check_cap)
       {
-         int64_t read_end = MIN(check_limit - i, check_cap);
-         int64_t read1 = intfstream_read(movie->file, buf1, read_end);
-         int64_t read2 = intfstream_read(check_stream, buf2, read_end);
-         if (read1 != read_end || read2 != read_end || memcmp(buf1, buf2, read_end) != 0)
+         int64_t read_end = MIN(check_limit - i, (int64_t)check_cap);
+         mine   = MINE_TAKE(read_end);
+         theirs = OTHER_TAKE(read_end);
+         if (!mine || !theirs || memcmp(mine, theirs, (size_t)read_end) != 0)
          {
             RARCH_ERR("[Replay] One or the other replay checkpoint has different byte values\n");
             ret = false;
@@ -1237,9 +1641,9 @@ bool replay_check_same_timeline(bsv_movie_t *movie,
       goto exit;
    }
    while (  intfstream_tell(movie->file) < check_limit
-         && intfstream_tell(check_stream) < check_limit)
+         && opos < check_limit)
    {
-      if (intfstream_tell(movie->file) < 0 || intfstream_tell(check_stream) < 0)
+      if (intfstream_tell(movie->file) < 0)
       {
          RARCH_ERR("[Replay] One or the other replay checkpoint has ended prematurely\n");
          ret = false;
@@ -1249,50 +1653,53 @@ bool replay_check_same_timeline(bsv_movie_t *movie,
       if (movie->version > 1)
       {
          intfstream_seek(movie->file, sizeof(uint32_t), SEEK_CUR);
-         intfstream_seek(check_stream, sizeof(uint32_t), SEEK_CUR);
+         opos = MIN(opos + (int64_t)sizeof(uint32_t), other_len);
       }
       keycount1 = UINT8_MAX;
       keycount2 = UINT8_MAX;
-      if (intfstream_read(movie->file, &keycount1, 1) < 1 ||
-            intfstream_read(check_stream, &keycount2, 1) < 1 ||
-            keycount1 != keycount2)
+      if (     !(mine   = MINE_TAKE(1)) || !(theirs = OTHER_TAKE(1))
+            || (keycount1 = *mine) != (keycount2 = *theirs))
       {
          RARCH_ERR("[Replay] Replay checkpoints disagree on key count, %d vs %d (255 means read error)\n", keycount1, keycount2);
          ret = false;
          goto exit;
       }
-      if ((uint64_t)intfstream_read(movie->file, buf1, keycount1*sizeof(bsv_key_data_t)) < keycount1 * sizeof(bsv_key_data_t) ||
-            (uint64_t)intfstream_read(check_stream, buf2, keycount2*sizeof(bsv_key_data_t)) < keycount2*sizeof(bsv_key_data_t) ||
-            memcmp(buf1, buf2, keycount1*sizeof(bsv_key_data_t)) != 0)
+      if (     !(mine   = MINE_TAKE(keycount1 * sizeof(bsv_key_data_t)))
+            || !(theirs = OTHER_TAKE(keycount2 * sizeof(bsv_key_data_t)))
+            || memcmp(mine, theirs, keycount1 * sizeof(bsv_key_data_t)) != 0)
       {
          RARCH_ERR("[Replay] Replay checkpoints disagree on key data\n");
          ret = false;
          goto exit;
       }
-      if (intfstream_read(movie->file, &btncount1, 2) < 2 ||
-            intfstream_read(check_stream, &btncount2, 2) < 2 ||
-            btncount1 != btncount2)
+      if (     !(mine   = MINE_TAKE(2)) || !(theirs = OTHER_TAKE(2))
+            || memcmp(mine, theirs, 2) != 0)
       {
          RARCH_ERR("[Replay] Replay checkpoints disagree on input count\n");
          ret = false;
          goto exit;
       }
+      memcpy(&btncount1, mine, 2);
       btncount1 = swap_if_big16(btncount1);
-      btncount2 = swap_if_big16(btncount2);
-      if (
-               (uint64_t)intfstream_read(movie->file, buf1, btncount1*sizeof(bsv_input_data_t))
-               < btncount1 * sizeof(bsv_input_data_t)
-            || (uint64_t)intfstream_read(check_stream, buf2, btncount2*sizeof(bsv_input_data_t))
-               < btncount2 * sizeof(bsv_input_data_t)
-            || memcmp(buf1, buf2, btncount1 * sizeof(bsv_input_data_t)) != 0)
+      btncount2 = btncount1;
+      /* One frame's inputs at most, as the reader's own input_events
+       * bound does. */
+      if (btncount1 > ARRAY_SIZE(movie->input_events))
+      {
+         RARCH_ERR("[Replay] Replay frame has too many inputs\n");
+         ret = false;
+         goto exit;
+      }
+      if (     !(mine   = MINE_TAKE(btncount1 * sizeof(bsv_input_data_t)))
+            || !(theirs = OTHER_TAKE(btncount2 * sizeof(bsv_input_data_t)))
+            || memcmp(mine, theirs, btncount1 * sizeof(bsv_input_data_t)) != 0)
       {
          RARCH_ERR("[Replay] Replay checkpoints disagree on input data\n");
          ret = false;
          goto exit;
       }
-      if (intfstream_read(movie->file, &frametok1, 1) < 1 ||
-            intfstream_read(check_stream, &frametok2, 1) < 1 ||
-            frametok1 != frametok2)
+      if (     !(mine   = MINE_TAKE(1)) || !(theirs = OTHER_TAKE(1))
+            || (frametok1 = *mine) != (frametok2 = *theirs))
       {
          RARCH_ERR("[Replay] Replay checkpoints disagree on frame token\n");
          ret = false;
@@ -1307,41 +1714,53 @@ bool replay_check_same_timeline(bsv_movie_t *movie,
          case REPLAY_TOKEN_REGULAR_FRAME:
             break;
          case REPLAY_TOKEN_CHECKPOINT_FRAME:
-            if (     (uint64_t)intfstream_read(movie->file,  &size1, sizeof(uint64_t)) < sizeof(uint64_t)
-                  || (uint64_t)intfstream_read(check_stream, &size2, sizeof(uint64_t)) < sizeof(uint64_t)
-                  || size1 != size2)
+            if (     !(mine   = MINE_TAKE(sizeof(uint64_t)))
+                  || !(theirs = OTHER_TAKE(sizeof(uint64_t)))
+                  || memcmp(mine, theirs, sizeof(uint64_t)) != 0)
             {
                RARCH_ERR("[Replay] Replay checkpoints disagree on size or scheme\n");
                ret = false;
                goto exit;
             }
+            memcpy(&size1, mine, sizeof(uint64_t));
             size1 = swap_if_big64(size1);
-            intfstream_seek(movie->file, size1, SEEK_CUR);
-            intfstream_seek(check_stream, size1, SEEK_CUR);
+            size2 = size1;
+            if (     !bsv_movie_skip_forward(movie->file, size1)
+                  || size2 > (uint64_t)(other_len - opos))
+            {
+               RARCH_ERR("[Replay] Replay checkpoint size past the end\n");
+               ret = false;
+               goto exit;
+            }
+            opos += (int64_t)size2;
             break;
          case REPLAY_TOKEN_CHECKPOINT2_FRAME:
          {
-            uint32_t cpsize1, cpsize2;
+            uint32_t cpsize;
             /* read cp2 header:
                - one byte compression codec, one byte encoding scheme
                - 4 byte uncompressed unencoded size, 4 byte uncompressed encoded size
                - 4 byte compressed, encoded size
                - the data will follow
             */
-            if (intfstream_read(movie->file, buf1, 2 + sizeof(uint32_t)*3) != 2 + sizeof(uint32_t) * 3
-                  || intfstream_read(check_stream, buf2, 2 + sizeof(uint32_t)*3) != 2 + sizeof(uint32_t) * 3
-                  || memcmp(buf1, buf2, 2 + sizeof(uint32_t) * 3) != 0
-                )
+            if (     !(mine   = MINE_TAKE(2 + sizeof(uint32_t) * 3))
+                  || !(theirs = OTHER_TAKE(2 + sizeof(uint32_t) * 3))
+                  || memcmp(mine, theirs, 2 + sizeof(uint32_t) * 3) != 0)
             {
                ret = false;
                goto exit;
             }
-            memcpy(&cpsize1, buf1+10, sizeof(uint32_t));
-            memcpy(&cpsize2, buf2+10, sizeof(uint32_t));
-            cpsize1 = swap_if_big32(cpsize1);
-            cpsize2 = swap_if_big32(cpsize2);
-            intfstream_seek(movie->file, cpsize1, SEEK_CUR);
-            intfstream_seek(check_stream, cpsize2, SEEK_CUR);
+            memcpy(&cpsize, mine + 10, sizeof(uint32_t));
+            cpsize = swap_if_big32(cpsize);
+            /* The data is not compared, only stepped over, in both */
+            if (     !bsv_movie_skip_forward(movie->file, cpsize)
+                  || (uint64_t)cpsize > (uint64_t)(other_len - opos))
+            {
+               RARCH_ERR("[Replay] Replay checkpoint size past the end\n");
+               ret = false;
+               goto exit;
+            }
+            opos += (int64_t)cpsize;
             break;
          }
          default:
@@ -1351,18 +1770,17 @@ bool replay_check_same_timeline(bsv_movie_t *movie,
       }
    }
  exit:
-   free(buf1);
-   free(buf2);
-   intfstream_close(check_stream);
-   free(check_stream);
+#undef OTHER_TAKE
+#undef MINE_TAKE
+   free(buf);
    intfstream_seek(movie->file, movie_pos, SEEK_SET);
    return ret;
 }
 
-bool replay_set_serialized_data(void *buf)
+bool replay_set_serialized_data(input_driver_state_t *input_st, void *buf,
+      size_t len)
 {
    uint8_t *buffer                = (uint8_t*)buf;
-   input_driver_state_t *input_st = input_state_get_ptr();
    bsv_movie_t *handle            = input_st->bsv_movie_state_handle;
    bool playback                  = (input_st->bsv_movie_state.flags & BSV_FLAG_MOVIE_PLAYBACK)  ? true : false;
    bool recording                 = (input_st->bsv_movie_state.flags & BSV_FLAG_MOVIE_RECORDING) ? true : false;
@@ -1376,7 +1794,8 @@ bool replay_set_serialized_data(void *buf)
 
    if (!handle)
       return false;
-   handle->cur_save_valid = false;
+   handle->cur_save_valid  = false;
+   handle->last_save_valid = false;
    if (!buffer)
    {
       if (recording)
@@ -1391,7 +1810,7 @@ bool replay_set_serialized_data(void *buf)
       if (playback)
       {
          const char *_msg = msg_hash_to_str(MSG_REPLAY_LOAD_STATE_HALT_INCOMPAT);
-         runloop_msg_queue_push(_msg, sizeof(_msg), 1, 180, true, NULL,
+         runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
                MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
          RARCH_WARN("[Replay] %s.\n", _msg);
          movie_stop(input_st);
@@ -1403,6 +1822,13 @@ bool replay_set_serialized_data(void *buf)
       /* TODO: should factor the next few lines away, magic numbers ahoy */
       uint32_t *header         = (uint32_t *)(buffer + sizeof(uint32_t));
       int64_t *ident_spot      = (int64_t *)(header + REPLAY_HEADER_IDENTIFIER_INDEX);
+      /* @len is the savestate block's size, which the state loader has
+       * bounded; the length word and header must fit inside it. */
+      if (len < sizeof(uint32_t) + REPLAY_HEADER_LEN_BYTES)
+      {
+         RARCH_ERR("[Replay] Replay block in state too short\n");
+         return false;
+      }
       /* avoid unaligned 8-byte read */
       memcpy(&ident, ident_spot, sizeof(int64_t));
       ident = swap_if_big64(ident);
@@ -1410,8 +1836,26 @@ bool replay_set_serialized_data(void *buf)
       if (ident == handle->identifier) /* is compatible? */
       {
          int32_t loaded_len    = swap_if_big32(((int32_t *)buffer)[0]);
-         int64_t handle_idx    = intfstream_tell(handle->file);
-         bool same_timeline    = replay_check_same_timeline(handle, (uint8_t *)header, loaded_len);
+         int64_t handle_idx;
+         bool same_timeline;
+
+         /* loaded_len is the byte length of the entire embedded replay
+          * (header + body) as recorded by replay_get_serialized_data.
+          * A malicious save state can declare a negative length (which
+          * casts to huge size_t in the downstream intfstream_write)
+          * or a length smaller than the replay header itself. Refuse
+          * before any seek/write picks it up. */
+         if (     loaded_len < (int32_t)REPLAY_HEADER_LEN_BYTES
+               || (size_t)loaded_len > len - sizeof(uint32_t))
+         {
+            RARCH_ERR("[Replay] Refusing malformed replay state "
+                  "(loaded_len=%d, must be >= %d)\n",
+                  (int)loaded_len, (int)REPLAY_HEADER_LEN_BYTES);
+            return false;
+         }
+
+         handle_idx            = intfstream_tell(handle->file);
+         same_timeline         = replay_check_same_timeline(handle, (uint8_t *)header, loaded_len);
          /* If the state is part of this replay, go back to that state
             and fast forward/rewind the replay.
 
@@ -1455,6 +1899,7 @@ bool replay_set_serialized_data(void *buf)
 #endif
             intfstream_rewind(handle->file);
             intfstream_write(handle->file, header, loaded_len);
+            handle->write_end = UINT64_MAX;
             /* also need to update/reinit frame_pos,
                frame_counter--rewind won't work properly unless we do. */
             /* TODO: in the future, if same_timeline, don't clear
@@ -1478,6 +1923,7 @@ bool replay_set_serialized_data(void *buf)
             bsv_movie_scan_from_start(handle, loaded_len);
             if (recording)
                intfstream_truncate(handle->file, loaded_len);
+            handle->write_end = UINT64_MAX;
          }
       }
       else
@@ -1507,22 +1953,18 @@ bool replay_set_serialized_data(void *buf)
 
 void bsv_movie_poll(input_driver_state_t *input_st)
 {
-   runloop_state_t *runloop_st = runloop_state_get_ptr();
-   retro_keyboard_event_t *key_event = &runloop_st->key_event;
    bsv_movie_t *handle = input_st->bsv_movie_state_handle;
-   if (*key_event && *key_event == runloop_st->frontend_key_event)
+   if (runloop_key_event_is_frontend())
    {
       int i;
-      bsv_key_data_t k;
       for (i = 0; i < handle->key_event_count; i++)
       {
+         const bsv_key_data_t *k = &handle->key_events[i];
 #ifdef HAVE_CHEEVOS
          rcheevos_pause_hardcore();
 #endif
-         k = handle->key_events[i];
-         input_keyboard_event(k.down, swap_if_big32(k.code),
-               swap_if_big32(k.character), swap_if_big16(k.mod),
-               RETRO_DEVICE_KEYBOARD);
+         input_keyboard_event_core(k->down, swap_if_big32(k->code),
+               swap_if_big32(k->character), swap_if_big16(k->mod), true);
       }
       /* Have to clear here so we don't double-apply key events */
       /* Zero out key events when playing back or recording */
@@ -1546,56 +1988,72 @@ int16_t bsv_movie_read_state(input_driver_state_t *input_st,
 }
 
 #ifdef HAVE_STATESTREAM
+/* The movie's stream [@which: 0 the encoder's, 1 the decoder's] over
+ * @size bytes at @buf, from their start: one stream for the movie's
+ * life, pointed at each checkpoint's buffer in turn. */
+static intfstream_t *bsv_movie_mem_stream(bsv_movie_t *movie,
+      unsigned which, uint8_t *buf, size_t size, bool writable)
+{
+   intfstream_info_t info;
+   info.type             = INTFSTREAM_MEMORY;
+   info.memory.buf.data  = buf;
+   info.memory.buf.size  = size;
+   info.memory.writable  = writable;
+   if (     movie->mem_stream[which]
+         && intfstream_resize(movie->mem_stream[which], &info))
+      return movie->mem_stream[which];
+   return (movie->mem_stream[which] = intfstream_open_memory(buf,
+            writable ? RETRO_VFS_FILE_ACCESS_READ_WRITE
+                     : RETRO_VFS_FILE_ACCESS_READ,
+            RETRO_VFS_FILE_ACCESS_HINT_NONE, size));
+}
+
 int64_t bsv_movie_write_deduped_state(bsv_movie_t *movie, uint8_t *state,
       size_t state_size, uint8_t *output, size_t output_capacity)
 {
    uint32_t i;
    int64_t encoded_size;
    size_t superblock, block;
-   static uint32_t skipped_blocks     = 0;
-   static uint32_t memcmps            = 0, hashes = 0;
-   static uint32_t reused_blocks      = 0;
-   static uint32_t reused_superblocks = 0;
-   static uint32_t total_blocks       = 0;
-   static uint32_t total_superblocks  = 0;
-   static uint32_t total_checkpoints  = 0;
-   static uint32_t total_kbs_input    = 0;
-   static uint32_t total_kbs_written  = 0;
-   static retro_perf_tick_t total_encode_micros = 0;
-   retro_perf_tick_t start     = cpu_features_get_time_usec();
    size_t block_byte_size      = movie->blocks->object_size*4;
    size_t superblock_size      = movie->superblocks->object_size;
    size_t superblock_byte_size = superblock_size*block_byte_size;
    size_t superblock_count     = state_size / superblock_byte_size + (state_size % superblock_byte_size != 0);
    /* The superblock index list and the zero-padded tail block share one
-    * zeroed allocation per call; the padded block sits behind the list
-    * on a 64-byte boundary and is only touched by the final partial
+    * buffer the movie keeps; the padded block sits behind the list on a
+    * 64-byte boundary and is only touched by the final partial
     * superblock, if there is one. */
    size_t superblock_buf_bytes = ((superblock_size * sizeof(uint32_t)) + 63) & ~(size_t)63;
-   uint32_t *superblock_buf    = (uint32_t*)calloc(1, superblock_buf_bytes + block_byte_size);
+   uint32_t *superblock_buf    = (uint32_t*)bsv_movie_scratch(movie, 2,
+         superblock_buf_bytes + block_byte_size);
    uint8_t *padded_block       = (uint8_t*)superblock_buf + superblock_buf_bytes;
-   bool padded_block_used      = false;
-   intfstream_t *out_stream    = intfstream_open_memory(output,
-         RETRO_VFS_FILE_ACCESS_READ_WRITE, RETRO_VFS_FILE_ACCESS_HINT_NONE,
-         output_capacity);
-   bool can_compare_saves = movie->cur_save_valid && movie->last_save
+   intfstream_t *out_stream    = bsv_movie_mem_stream(movie, 0, output,
+         output_capacity, true);
+   bool can_compare_saves = movie->last_save_valid && movie->last_save
       && movie->last_save_size >= state_size;
-   if (movie->last_save_size < state_size)
+   /* A replay being played back may have sized the list for fewer
+    * superblocks. */
+   if (     movie->last_save_size < state_size
+         || movie->superblock_seq_len < superblock_count)
    {
       free(movie->superblock_seq);
-      movie->superblock_seq = NULL;
+      movie->superblock_seq     = NULL;
+      movie->superblock_seq_len = 0;
    }
    if (!movie->superblock_seq)
    {
-      movie->cur_save_valid = false;
-      movie->superblock_seq = (uint32_t*)calloc(superblock_count, sizeof(uint32_t));
+      movie->cur_save_valid     = false;
+      movie->last_save_valid    = false;
+      movie->superblock_seq     = (uint32_t*)calloc(superblock_count, sizeof(uint32_t));
+      movie->superblock_seq_len = movie->superblock_seq ? superblock_count : 0;
    }
+   if (!superblock_buf || !out_stream || !movie->superblock_seq)
+      goto fail;
    rmsgpack_write_int(out_stream, BSV_IFRAME_START_TOKEN);
    rmsgpack_write_int(out_stream, movie->frame_counter);
    for (superblock = 0; superblock < superblock_count; superblock++)
    {
       uint32s_insert_result_t found_block;
-      total_superblocks++;
+      movie->enc_superblocks++;
       for (block = 0; block < superblock_size; block++)
       {
          size_t block_start = superblock*superblock_byte_size+block*block_byte_size;
@@ -1607,12 +2065,12 @@ int64_t bsv_movie_write_deduped_state(bsv_movie_t *movie, uint8_t *state,
             found_block.is_new = false;
          }
          else if (   can_compare_saves
-                  && (++memcmps)
+                  && (++movie->enc_memcmps)
                   && memcmp(movie->last_save + block_start,
                          state + block_start,
                          block_end-block_start) == 0)
          {
-            skipped_blocks++;
+            movie->enc_skipped_blocks++;
             found_block.index = uint32s_index_get(movie->superblocks,
                   movie->superblock_seq[superblock])[block];
             found_block.is_new = false;
@@ -1621,24 +2079,24 @@ int64_t bsv_movie_write_deduped_state(bsv_movie_t *movie, uint8_t *state,
          }
          else if (block_start + block_byte_size > state_size)
          {
-            if (padded_block_used)
-               memset(padded_block + (state_size-block_start),
-                     0, block_byte_size-(state_size-block_start));
-            padded_block_used = true;
             memcpy(padded_block, state+block_start, state_size - block_start);
+            memset(padded_block + (state_size-block_start),
+                  0, block_byte_size-(state_size-block_start));
             found_block = uint32s_index_insert(movie->blocks,
                   (uint32_t*)padded_block,
                   movie->frame_counter);
-            hashes++;
+            movie->enc_hashes++;
          }
          else
          {
-            hashes++;
+            movie->enc_hashes++;
             found_block = uint32s_index_insert(movie->blocks,
                   (uint32_t*)(state+block_start),
                   movie->frame_counter);
          }
-         total_blocks++;
+         movie->enc_blocks++;
+         if (found_block.index == UINT32S_INDEX_NONE)
+            goto fail;
 
          if (found_block.is_new)
          {
@@ -1646,13 +2104,15 @@ int64_t bsv_movie_write_deduped_state(bsv_movie_t *movie, uint8_t *state,
             rmsgpack_write_int(out_stream, BSV_IFRAME_NEW_BLOCK_TOKEN);
             rmsgpack_write_int(out_stream, found_block.index);
             /* Cast is fine, a single block can't be super big */
-            rmsgpack_write_bin(out_stream, (uint8_t*)uint32s_index_get(movie->blocks, found_block.index), block_byte_size);
+            rmsgpack_write_bin(out_stream, (uint8_t*)uint32s_index_get(movie->blocks, found_block.index), (uint32_t)block_byte_size);
          }
          else
-            reused_blocks++;
+            movie->enc_reused_blocks++;
          superblock_buf[block] = found_block.index;
       }
       found_block = uint32s_index_insert(movie->superblocks, superblock_buf, movie->frame_counter);
+      if (found_block.index == UINT32S_INDEX_NONE)
+         goto fail;
       if (found_block.is_new)
       {
          /* write "here is a new superblock" and new superblock to file */
@@ -1664,7 +2124,7 @@ int64_t bsv_movie_write_deduped_state(bsv_movie_t *movie, uint8_t *state,
             rmsgpack_write_int(out_stream, superblock_buf[i]);
       }
       else
-         reused_superblocks++;
+         movie->enc_reused_superblocks++;
       movie->superblock_seq[superblock] = found_block.index;
    }
    uint32s_index_commit(movie->blocks);
@@ -1676,210 +2136,374 @@ int64_t bsv_movie_write_deduped_state(bsv_movie_t *movie, uint8_t *state,
    rmsgpack_write_array_header(out_stream, (uint32_t)superblock_count);
    for (i = 0; i < superblock_count; i++)
        rmsgpack_write_int(out_stream, movie->superblock_seq[i]);
-   free(superblock_buf);
    movie->cur_save_valid = true;
-   total_checkpoints++;
-   total_encode_micros += cpu_features_get_time_usec() - start;
-   total_kbs_input     += state_size / 1024;
-   encoded_size         = intfstream_tell(out_stream);
-   total_kbs_written   += encoded_size / 1024;
-   RARCH_DBG("[STATESTREAM] Encode stats at checkpoint %d: %d blocks (%d reused, %d skipped [%d checks], %d distinct [%d hashes])\n", total_checkpoints, total_blocks, reused_blocks, skipped_blocks, memcmps, uint32s_index_count(movie->blocks), hashes);
-   RARCH_DBG("[STATESTREAM] %d superblocks (%d reused, %d distinct); unencoded size (KB) %d, encoded size (KB) %d; net time (secs) %f\n", total_superblocks, reused_superblocks, uint32s_index_count(movie->superblocks), total_kbs_input, total_kbs_written, ((float)total_encode_micros) / (float)1000000.0);
-   intfstream_close(out_stream);
-   free(out_stream);
+   encoded_size          = intfstream_tell(out_stream);
+   movie->enc_checkpoints++;
+   movie->enc_bytes_in  += state_size;
+   movie->enc_bytes_out += encoded_size;
    return encoded_size;
+
+fail:
+   /* The indices may hold blocks this checkpoint never wrote out, so
+    * the recording cannot go on; the caller ends it. */
+   RARCH_ERR("[STATESTREAM] out of memory encoding checkpoint\n");
+   movie->cur_save_valid  = false;
+   movie->last_save_valid = false;
+   return -1;
+}
+
+/* One value of a statestream checkpoint, as rmsgpack_read() reports
+ * it: a number, or an array of numbers read into @dst. A block's
+ * payload is read by rmsgpack_read_bin_into() instead. */
+enum
+{
+   BSV_DEC_NONE = 0,
+   BSV_DEC_NUM,
+   BSV_DEC_ARRAY,
+   BSV_DEC_OTHER
+};
+
+struct bsv_dec_value
+{
+   uint64_t num;
+   uint32_t *dst;       /* an array's numbers land here */
+   bsv_movie_t *grow;   /* when set, @dst is its scratch, grown to fit */
+   size_t dst_len, n;
+   uint32_t len;        /* an array's length */
+   uint8_t type;
+};
+
+static int bsv_dec_num(uint64_t num, void *data)
+{
+   struct bsv_dec_value *v = (struct bsv_dec_value*)data;
+   if (v->type == BSV_DEC_ARRAY)
+   {
+      if (v->n >= v->dst_len)
+         return -1;
+      /* Block and superblock indices are 32-bit */
+      v->dst[v->n++] = (uint32_t)num;
+      return 0;
+   }
+   v->type = BSV_DEC_NUM;
+   v->num  = num;
+   return 0;
+}
+
+static int bsv_dec_int(int64_t num, void *data)
+{
+   return bsv_dec_num((uint64_t)num, data);
+}
+
+static int bsv_dec_array_start(uint32_t len, void *data)
+{
+   struct bsv_dec_value *v = (struct bsv_dec_value*)data;
+   if (v->type != BSV_DEC_NONE)
+      return -1;
+   v->type = BSV_DEC_ARRAY;
+   v->len  = len;
+   v->n    = 0;
+   if (v->grow && v->dst_len < len)
+   {
+      v->dst     = (uint32_t*)bsv_movie_scratch(v->grow, 2,
+            (size_t)len * sizeof(uint32_t));
+      v->dst_len = v->dst ? len : 0;
+   }
+   return len <= v->dst_len ? 0 : -1;
+}
+
+/* Anything else is no part of a checkpoint: taken as the wrong type,
+ * or an array's end. */
+static int bsv_dec_other(void *data)
+{
+   struct bsv_dec_value *v = (struct bsv_dec_value*)data;
+   if (v->type != BSV_DEC_NONE)
+      return -1;
+   v->type = BSV_DEC_OTHER;
+   return 0;
+}
+
+static int bsv_dec_bool(int b, void *data)
+{
+   (void)b;
+   return bsv_dec_other(data);
+}
+
+static int bsv_dec_string(char *s, uint32_t len, void *data)
+{
+   (void)len;
+   free(s);
+   return bsv_dec_other(data);
+}
+
+static int bsv_dec_bin(void *buf, uint32_t len, void *data)
+{
+   (void)len;
+   free(buf);
+   return bsv_dec_other(data);
+}
+
+static int bsv_dec_map_start(uint32_t len, void *data)
+{
+   (void)len;
+   bsv_dec_other(data);
+   return -1;
+}
+
+static struct rmsgpack_read_callbacks bsv_dec_callbacks = {
+   bsv_dec_other,
+   bsv_dec_bool,
+   bsv_dec_int,
+   bsv_dec_num,
+   bsv_dec_string,
+   bsv_dec_bin,
+   bsv_dec_map_start,
+   bsv_dec_array_start
+};
+
+/* The next value, an array's numbers into @dst_len at @dst (or into
+ * @grow's scratch). */
+static int bsv_dec_read(intfstream_t *stream, struct bsv_dec_value *v,
+      uint32_t *dst, size_t dst_len, bsv_movie_t *grow)
+{
+   int rv;
+   v->type    = BSV_DEC_NONE;
+   v->dst     = dst;
+   v->dst_len = dst_len;
+   v->grow    = grow;
+   v->n       = 0;
+   v->len     = 0;
+   rv = rmsgpack_read(stream, &bsv_dec_callbacks, v);
+   return rv;
 }
 
 bool bsv_movie_read_deduped_state(bsv_movie_t *movie, uint8_t *encoded, size_t encoded_size)
 {
-   size_t i;
-   struct rmsgpack_dom_value item;
-   static retro_perf_tick_t total_decode_micros = 0;
-   static retro_perf_tick_t total_decode_count  = 0;
-   retro_perf_tick_t start = cpu_features_get_time_usec();
-   bool ret                = false;
-   size_t state_size       = movie->cur_save_size;
-   struct rmsgpack_dom_reader_state *reader_state = rmsgpack_dom_reader_state_new();
+   size_t i, len;
+   int rv;
+   struct bsv_dec_value v;
+   bool ret                    = false;
+   size_t state_size           = movie->cur_save_size;
    size_t block_byte_size      = movie->blocks->object_size*4;
    size_t superblock_byte_size = movie->superblocks->object_size*block_byte_size;
-   intfstream_t *read_mem      = intfstream_open_memory(encoded,
-         RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE, encoded_size);
-   /* NULL-check reader_state: rmsgpack_dom_reader_state_new can
-    * now return NULL on OOM.  Bailing to 'exit' hits the
-    * rmsgpack_dom_reader_state_free call at the cleanup label
-    * (which now tolerates NULL) and returns false; the user-
-    * visible outcome is 'STATESTREAM decode failed' which
-    * matches the existing error paths for a malformed frame. */
-   if (!reader_state)
-   {
-      RARCH_ERR("[STATESTREAM] failed to allocate reader state\n");
-      goto exit;
-   }
-   if (state_size > movie->last_save_size && movie->superblock_seq)
-   {
-      free(movie->superblock_seq);
-      movie->superblock_seq = NULL;
-   }
+   uint32_t *slot;
+   uint32_t bin_len            = 0;
+   intfstream_t *read_mem      = NULL;
    if (!movie->cur_save) {
       RARCH_ERR("[STATESTREAM] movie has no current serialized save\n");
       goto exit;
    }
-   total_decode_count++;
-   rmsgpack_dom_read_with(read_mem, &item, reader_state);
-   if (item.type != RDT_INT && item.type != RDT_UINT)
+   /* The block layout comes from the replay header. */
+   if (!block_byte_size || !superblock_byte_size)
+   {
+      RARCH_ERR("[STATESTREAM] replay has no block layout\n");
+      goto exit;
+   }
+   if (!(read_mem = bsv_movie_mem_stream(movie, 1, encoded, encoded_size,
+               false)))
+   {
+      RARCH_ERR("[STATESTREAM] failed to open the checkpoint\n");
+      goto exit;
+   }
+   movie->dec_checkpoints++;
+   /* The sequence is about to describe this checkpoint, not last_save */
+   movie->last_save_valid = false;
+   if (bsv_dec_read(read_mem, &v, NULL, 0, NULL) < 0 || v.type != BSV_DEC_NUM)
    {
       RARCH_ERR("[STATESTREAM] start token type is wrong\n");
       goto exit;
    }
-   if (item.val.uint_ != BSV_IFRAME_START_TOKEN)
+   if (v.num != BSV_IFRAME_START_TOKEN)
    {
       RARCH_ERR("[STATESTREAM] start token value is wrong\n");
       goto exit;
    }
-   rmsgpack_dom_read_with(read_mem, &item, reader_state);
-   if (item.type != RDT_INT && item.type != RDT_UINT)
+   if (bsv_dec_read(read_mem, &v, NULL, 0, NULL) < 0 || v.type != BSV_DEC_NUM)
    {
       RARCH_ERR("[STATESTREAM] frame counter type is wrong\n");
       goto exit;
    }
-   /*frame_counter = item.val.uint_;*/
-   while (rmsgpack_dom_read_with(read_mem, &item, reader_state) >= 0)
+   /*frame_counter = v.num;*/
+   while (bsv_dec_read(read_mem, &v, NULL, 0, NULL) >= 0)
    {
-      size_t len;
-      uint32_t index, *superblock;
-      if (item.type != RDT_INT && item.type != RDT_UINT)
+      uint32_t index;
+      if (v.type != BSV_DEC_NUM)
       {
          RARCH_ERR("[STATESTREAM] state update chunk token type is wrong\n");
          goto exit;
       }
-      switch(item.val.uint_)
+      switch (v.num)
       {
          case BSV_IFRAME_NEW_BLOCK_TOKEN:
-            rmsgpack_dom_read_with(read_mem, &item, reader_state);
-            if (item.type != RDT_INT && item.type != RDT_UINT)
+            if (bsv_dec_read(read_mem, &v, NULL, 0, NULL) < 0
+                  || v.type != BSV_DEC_NUM)
             {
                RARCH_ERR("[STATESTREAM] new block index type is wrong\n");
                goto exit;
             }
             /* Block indexes must be 32bit */
-            index = (uint32_t)item.val.uint_;
-            rmsgpack_dom_read_with(read_mem, &item, reader_state);
-            if (item.type != RDT_BINARY)
+            index = (uint32_t)v.num;
+            /* The block is read into the slot the index keeps it in */
+            if (     !(slot = uint32s_index_slot(movie->blocks))
+                  || rmsgpack_read_bin_into(read_mem, slot,
+                     (uint32_t)block_byte_size, &bin_len) < 0)
             {
                RARCH_ERR("[STATESTREAM] new block value type is wrong\n");
-               rmsgpack_dom_value_free(&item);
                goto exit;
             }
-            if (item.val.binary.len != block_byte_size)
+            if (bin_len != block_byte_size)
             {
                RARCH_ERR("[STATESTREAM] new block binary length is wrong: %d vs %d\n",
-                     item.val.binary.len, block_byte_size);
-               rmsgpack_dom_value_free(&item);
+                     bin_len, block_byte_size);
                goto exit;
             }
             if (!uint32s_index_insert_exact(movie->blocks, index,
-                     (uint32_t *)item.val.binary.buff, movie->frame_counter))
+                     slot, movie->frame_counter))
             {
                RARCH_ERR("[STATESTREAM] couldn't insert new block at right index %d\n", index);
-               rmsgpack_dom_value_free(&item);
                goto exit;
             }
-            /* do not free binary rmsgpack item since insert_exact takes over its allocation */
             break;
          case BSV_IFRAME_NEW_SUPERBLOCK_TOKEN:
-            rmsgpack_dom_read_with(read_mem, &item, reader_state);
-            if (item.type != RDT_INT && item.type != RDT_UINT)
+            if (bsv_dec_read(read_mem, &v, NULL, 0, NULL) < 0
+                  || v.type != BSV_DEC_NUM)
             {
                RARCH_ERR("[STATESTREAM] new superblock index type is wrong\n");
                goto exit;
             }
             /* Block indices are 32-bit */
-            index = (uint32_t)item.val.uint_;
-            if (rmsgpack_dom_read_with(read_mem, &item, reader_state) < 0)
+            index = (uint32_t)v.num;
+            len   = movie->superblocks->object_size;
+            /* The numbers go straight into the slot the index keeps
+             * the superblock in. */
+            if (!(slot = uint32s_index_slot(movie->superblocks)))
             {
-               RARCH_ERR("[STATESTREAM] array read failed\n");
+               RARCH_ERR("[STATESTREAM] out of memory for superblock\n");
                goto exit;
             }
-            if (item.type != RDT_ARRAY)
+            rv = bsv_dec_read(read_mem, &v, slot, len, NULL);
+            if (v.type != BSV_DEC_ARRAY)
             {
-               RARCH_ERR("[STATESTREAM] new superblock contents type is wrong\n");
+               if (rv < 0)
+                  RARCH_ERR("[STATESTREAM] array read failed\n");
+               else
+                  RARCH_ERR("[STATESTREAM] new superblock contents type is wrong\n");
                goto exit;
             }
-            if (item.val.array.len != movie->superblocks->object_size)
+            if (v.len != len)
             {
                RARCH_ERR("[STATESTREAM] new superblock contents length is wrong\n");
                goto exit;
             }
-            len        = movie->superblocks->object_size;
-            superblock = (uint32_t*)calloc(len, sizeof(uint32_t));
-
-            for (i = 0; i < len; i++)
+            if (rv < 0)
             {
-               struct rmsgpack_dom_value inner_item = item.val.array.items[i];
-               /* assert(inner_item.type == RDT_INT || inner_item.type == RDT_UINT); */
-               /* Superblock indices are 32-bit */
-               superblock[i] = (uint32_t)inner_item.val.uint_;
-            }
-            if (!uint32s_index_insert_exact(movie->superblocks, index, superblock, movie->frame_counter))
-            {
-               RARCH_ERR("[STATESTREAM] new superblock couldn't be inserted at right index\n");
-               rmsgpack_dom_value_free(&item);
-               free(superblock);
+               RARCH_ERR("[STATESTREAM] array read failed\n");
                goto exit;
             }
-            /* Do not free superblock since insert_exact takes over its allocation */
-            rmsgpack_dom_value_free(&item);
+            if (!uint32s_index_insert_exact(movie->superblocks, index, slot, movie->frame_counter))
+            {
+               RARCH_ERR("[STATESTREAM] new superblock couldn't be inserted at right index\n");
+               goto exit;
+            }
             break;
          case BSV_IFRAME_SUPERBLOCK_SEQ_TOKEN:
-            rmsgpack_dom_read_with(read_mem, &item, reader_state);
-            if (item.type != RDT_ARRAY)
+            /* The sequence is read into the movie's scratch: the list
+             * it replaces is compared against below. */
+            if (     bsv_dec_read(read_mem, &v, NULL, 0, movie) < 0
+                  || v.type != BSV_DEC_ARRAY)
             {
                RARCH_ERR("[STATESTREAM] superblock seq type is wrong\n");
                goto exit;
             }
-            len = item.val.array.len;
-            if (!movie->superblock_seq)
-               movie->superblock_seq = (uint32_t*)calloc(len, sizeof(uint32_t));
+            len = v.len;
+            /* The list is indexed by position in this sequence. */
+            if (movie->superblock_seq && movie->superblock_seq_len < len)
+            {
+               free(movie->superblock_seq);
+               movie->superblock_seq     = NULL;
+               movie->superblock_seq_len = 0;
+            }
+            if (!movie->superblock_seq && len)
+            {
+               if (!(movie->superblock_seq = (uint32_t*)calloc(len, sizeof(uint32_t))))
+               {
+                  RARCH_ERR("[STATESTREAM] out of memory for superblock seq\n");
+                  goto exit;
+               }
+               movie->superblock_seq_len = len;
+               movie->cur_save_valid     = false;
+            }
             for (i = 0; i < len; i++)
             {
                size_t j;
-               uint32_t *superblock;
-               struct rmsgpack_dom_value inner_item = item.val.array.items[i];
-               /* assert(inner_item.type == RDT_INT || inner_item.type == RDT_UINT); */
-               /* Superblock indices are 32-bit */
-               uint32_t superblock_idx = (uint32_t)inner_item.val.uint_;
+               uint32_t *sb;
+               uint32_t *prev_sb       = NULL;
+               uint32_t superblock_idx = v.dst[i];
                /* if this superblock is the same as last time, no need to scan the blocks. */
                if (movie->cur_save_valid && movie->cur_save && superblock_idx == movie->superblock_seq[i])
                {
-                  superblock = uint32s_index_get(movie->superblocks, movie->superblock_seq[i]);
+                  sb = uint32s_index_get(movie->superblocks, movie->superblock_seq[i]);
+                  if (!sb)
+                  {
+                     RARCH_ERR("[STATESTREAM] superblock %u is not in the replay\n", superblock_idx);
+                     goto exit;
+                  }
                   uint32s_index_bump_count(movie->superblocks, movie->superblock_seq[i]);
                   /* We do need to increment all the involved block counts though */
                   for (j = 0; j < movie->superblocks->object_size; j++)
-                     uint32s_index_bump_count(movie->blocks, superblock[j]);
+                     uint32s_index_bump_count(movie->blocks, sb[j]);
                   continue;
                }
+               /* The superblock cur_save holds here: a block it has in
+                * the same place is in cur_save already.  Block indexes
+                * are only reused after the indexes are cut back, which
+                * clears cur_save_valid. */
+               if (movie->cur_save_valid)
+                  prev_sb = uint32s_index_get(movie->superblocks,
+                        movie->superblock_seq[i]);
                movie->superblock_seq[i] = superblock_idx;
-               superblock = uint32s_index_get(movie->superblocks, superblock_idx);
+               sb = uint32s_index_get(movie->superblocks, superblock_idx);
+               if (!sb)
+               {
+                  RARCH_ERR("[STATESTREAM] superblock %u is not in the replay\n", superblock_idx);
+                  goto exit;
+               }
                uint32s_index_bump_count(movie->superblocks, superblock_idx);
                for (j = 0; j < movie->superblocks->object_size; j++)
                {
                   uint8_t *block;
-                  uint32_t block_idx = superblock[j];
+                  uint32_t block_idx = sb[j];
                   size_t block_start = MIN(i*superblock_byte_size+j*block_byte_size, state_size);
                   size_t block_end = MIN(block_start+block_byte_size, state_size);
                   /* This (==) can only happen in the last superblock, if it was padded with extra blocks. */
                   if (block_end <= block_start)
                      break;
                   block = (uint8_t *)uint32s_index_get(movie->blocks, block_idx);
+                  if (!block)
+                  {
+                     RARCH_ERR("[STATESTREAM] block %u is not in the replay\n", block_idx);
+                     goto exit;
+                  }
                   uint32s_index_bump_count(movie->blocks, block_idx);
-                  memcpy(movie->cur_save+block_start, (uint8_t*)block, block_end-block_start);
+                  if (!prev_sb || prev_sb[j] != block_idx)
+                     memcpy(movie->cur_save+block_start, (uint8_t*)block, block_end-block_start);
                }
             }
-            rmsgpack_dom_value_free(&item);
+            /* Superblocks a short sequence leaves out are the zero one */
+            if (len < state_size / superblock_byte_size
+                  + (state_size % superblock_byte_size != 0))
+            {
+               memset(movie->cur_save + len * superblock_byte_size, 0,
+                     state_size - len * superblock_byte_size);
+               for (i = len; i < movie->superblock_seq_len; i++)
+                  movie->superblock_seq[i] = 0;
+            }
+            /* cur_save holds what the sequence describes: the next
+             * checkpoint copies only the superblocks it changes */
+            movie->cur_save_valid = true;
             ret = true;
             goto exit;
          default:
-            RARCH_ERR("[STATESTREAM] state update chunk token value is invalid: %d @ %x\n", item.val.uint_, intfstream_tell(read_mem));
+            RARCH_ERR("[STATESTREAM] state update chunk token value is invalid: %d @ %x\n", (int)v.num, (unsigned)intfstream_tell(read_mem));
             goto exit;
       }
    }
@@ -1887,16 +2511,13 @@ exit:
    uint32s_index_commit(movie->blocks);
    /* Superblocks are small enough that there's no real benefit to garbage collecting them */
    /* uint32s_index_commit(movie->superblocks); */
-   rmsgpack_dom_reader_state_free(reader_state);
-   intfstream_close(read_mem);
-   free(read_mem);
    if (!ret)
    {
       RARCH_ERR("[STATESTREAM] made it to end without superblock seq\n");
+      /* A failed decode can leave superblock_seq ahead of cur_save. */
+      movie->cur_save_valid = false;
       return false;
    }
-   total_decode_micros += cpu_features_get_time_usec() - start;
-   RARCH_DBG("[STATESTREAM] Total statestream decodes %d ; net time (secs): %f\n", total_decode_count, (double)total_decode_micros / (1000000.0));
    return ret;
 }
 #endif
@@ -1911,7 +2532,8 @@ bool movie_commit_checkpoint(input_driver_state_t *input_st)
 
 bool movie_seek_to_frame(input_driver_state_t *input_st, int64_t frame)
 {
-   if (!input_st->bsv_movie_state_handle)
+   if (!input_st->bsv_movie_state_handle
+         || BSV_MOVIE_IS_NETPLAY(input_st->bsv_movie_state_handle))
       return false;
 #ifdef HAVE_CHEEVOS
    if (rcheevos_hardcore_active())
@@ -1927,12 +2549,12 @@ bool movie_seek_to_frame(input_driver_state_t *input_st, int64_t frame)
 
 bool movie_skip_to_next_checkpoint(input_driver_state_t *input_st)
 {
-   runloop_state_t *runloop_st = runloop_state_get_ptr();
-   bool paused = !!(runloop_st->flags & RUNLOOP_FLAG_PAUSED);
+   bool paused = !!(runloop_get_flags() & RUNLOOP_FLAG_PAUSED);
    /* Can't skip forward in an unpaused recording replay. */
    if (      !input_st->bsv_movie_state_handle
          || (!input_st->bsv_movie_state_handle->playback && !paused)
-         || input_st->bsv_movie_state_handle->version == 0)
+         || input_st->bsv_movie_state_handle->version == 0
+         || BSV_MOVIE_IS_NETPLAY(input_st->bsv_movie_state_handle))
       return false;
 #ifdef HAVE_CHEEVOS
    if (rcheevos_hardcore_active())
@@ -1945,7 +2567,8 @@ bool movie_skip_to_next_checkpoint(input_driver_state_t *input_st)
 bool movie_skip_to_prev_checkpoint(input_driver_state_t *input_st)
 {
    if (  !input_st->bsv_movie_state_handle
-       || input_st->bsv_movie_state_handle->version == 0)
+       || input_st->bsv_movie_state_handle->version == 0
+       || BSV_MOVIE_IS_NETPLAY(input_st->bsv_movie_state_handle))
       return false;
 #ifdef HAVE_CHEEVOS
    if (rcheevos_hardcore_active())

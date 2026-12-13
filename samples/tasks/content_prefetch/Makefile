@@ -1,3 +1,5 @@
+include ../../sample_objdir.mk
+
 TARGET := content_prefetch_test
 
 # The unit under test is the shipping tasks/task_content_prefetch.c,
@@ -12,8 +14,9 @@ SOURCES := content_prefetch_test.c \
            $(REPO_ROOT)/tasks/task_content_prefetch.c \
            $(LIBRETRO_COMM_DIR)/queues/task_queue.c \
            $(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
+           $(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c \
            $(LIBRETRO_COMM_DIR)/features/features_cpu.c \
-           $(LIBRETRO_COMM_DIR)/formats/data_transfer.c \
+           $(LIBRETRO_COMM_DIR)/formats/data_transfer.c $(LIBRETRO_COMM_DIR)/streams/data_transfer_file.c \
            $(LIBRETRO_COMM_DIR)/memmap/memmap.c \
            $(LIBRETRO_COMM_DIR)/file/archive_file.c \
            $(LIBRETRO_COMM_DIR)/file/archive_file_zlib.c \
@@ -39,9 +42,9 @@ SOURCES := content_prefetch_test.c \
            $(LIBRETRO_COMM_DIR)/compat/compat_strldup.c \
            $(LIBRETRO_COMM_DIR)/compat/fopen_utf8.c
 
-OBJS := $(SOURCES:.c=.o)
+OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 
-CFLAGS  += -Wall -std=gnu99 -g -DHAVE_THREADS -DHAVE_COMPRESSION \
+CFLAGS  += -Wall -std=gnu99 -g1 -DHAVE_THREADS -DHAVE_COMPRESSION \
            -DHAVE_ZLIB -I$(LIBRETRO_COMM_DIR)/include -I$(REPO_ROOT)
 LDFLAGS += -lz -lpthread -lm
 
@@ -56,10 +59,15 @@ all: $(TARGET)
 %.o: %.c
 	$(CC) -c -o $@ $< $(CFLAGS)
 
+$(SAMPLE_OBJDIR)/%.o: $$(call sample_src,$$*).c
+	@mkdir -p $(@D)
+	$(CC) -c -o $@ $< $(CFLAGS)
+
 $(TARGET): $(OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
 clean:
+	rm -rf $(SAMPLE_OBJDIR)
 	rm -f $(TARGET) $(OBJS)
 
 .PHONY: clean all

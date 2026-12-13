@@ -66,6 +66,167 @@ static size_t frame_bytes(size_t stride, size_t rows)
    return stride * rows;
 }
 
+/* At most a quarter of the input's pixels are read: converting just
+ * those beats converting the whole input with SIMD. */
+static bool point_is_reduction(const struct scaler_ctx *ctx)
+{
+   return ctx->out_width     <= ctx->in_width
+      && ctx->out_height     <= ctx->in_height
+      && (uint64_t)ctx->out_width * ctx->out_height
+         <= (uint64_t)ctx->in_width * ctx->in_height / 4;
+}
+
+/* Into ABGR8888 reading more than that: the whole input is converted
+ * once (SIMD) into the input frame, and the selection is plain copies
+ * straight into the destination. */
+static bool point_abgr_preconvert(const struct scaler_ctx *ctx)
+{
+   return ctx->scaler_type == SCALER_TYPE_POINT
+      && ctx->out_fmt      == SCALER_FMT_ABGR8888
+      && (     ctx->in_fmt == SCALER_FMT_RGB565
+            || ctx->in_fmt == SCALER_FMT_ARGB8888)
+      && !point_is_reduction(ctx);
+}
+
+static bool point_can_convert_direct(const struct scaler_ctx *ctx)
+{
+   if (ctx->scaler_type != SCALER_TYPE_POINT)
+      return false;
+   /* Into ABGR8888 the selection writes the destination itself: no
+    * scaled output in the frame arena and no pass converting it. */
+   if (ctx->out_fmt == SCALER_FMT_ABGR8888)
+      return ctx->in_fmt == SCALER_FMT_ARGB8888
+         || ctx->in_fmt == SCALER_FMT_RGB565;
+   return point_is_reduction(ctx)
+      && ((ctx->in_fmt == SCALER_FMT_RGB565
+               && (ctx->out_fmt == SCALER_FMT_ARGB8888
+                  || ctx->out_fmt == SCALER_FMT_BGR24))
+            || (ctx->in_fmt == SCALER_FMT_ARGB8888
+               && ctx->out_fmt == SCALER_FMT_BGR24)
+            || (ctx->in_fmt == SCALER_FMT_BGR24
+               && (ctx->out_fmt == SCALER_FMT_ARGB8888
+                  || ctx->out_fmt == SCALER_FMT_RGB565)));
+}
+
+static void scaler_point_convert(const struct scaler_ctx *ctx,
+      void *output_, const void *input_,
+      int out_width, int out_height,
+      int in_width, int in_height,
+      int out_stride, int in_stride)
+{
+   int y, x;
+   uint8_t *output = (uint8_t*)output_;
+   const uint8_t *input = (const uint8_t*)input_;
+   int input_step = ctx->in_fmt == SCALER_FMT_BGR24 ? in_stride
+      : (ctx->in_fmt == SCALER_FMT_RGB565
+         ? (in_stride >> 1) * 2 : (in_stride >> 2) * 4);
+   int output_step = ctx->out_fmt == SCALER_FMT_BGR24 ? out_stride
+      : (ctx->out_fmt == SCALER_FMT_RGB565
+         ? (out_stride >> 1) * 2 : (out_stride >> 2) * 4);
+   bool copy32     = point_abgr_preconvert(ctx);
+
+   if (copy32)
+   {
+      if (ctx->in_fmt == SCALER_FMT_RGB565)
+         conv_rgb565_abgr8888(ctx->input.frame, input_, in_width, in_height,
+               ctx->input.stride, in_stride);
+      else
+         conv_argb8888_abgr8888(ctx->input.frame, input_, in_width, in_height,
+               ctx->input.stride, in_stride);
+      input      = (const uint8_t*)ctx->input.frame;
+      input_step = ctx->input.stride;
+   }
+
+   for (y = 0; y < out_height; y++, output += output_step)
+   {
+      const uint8_t *row = input
+         + (ptrdiff_t)ctx->vert.filter_pos[y] * input_step;
+      if (ctx->in_fmt == SCALER_FMT_BGR24)
+      {
+         if (ctx->out_fmt == SCALER_FMT_ARGB8888)
+         {
+            uint32_t *dst = (uint32_t*)output;
+            for (x = 0; x < out_width; x++)
+            {
+               const uint8_t *p = row + (size_t)ctx->horiz.filter_pos[x] * 3;
+               dst[x] = 0xff000000u | ((uint32_t)p[2] << 16)
+                  | ((uint32_t)p[1] << 8) | p[0];
+            }
+         }
+         else
+         {
+            uint16_t *dst = (uint16_t*)output;
+            for (x = 0; x < out_width; x++)
+            {
+               const uint8_t *p = row + (size_t)ctx->horiz.filter_pos[x] * 3;
+               dst[x] = (uint16_t)(((p[2] & 0xf8) << 8)
+                     | ((p[1] & 0xfc) << 3) | (p[0] >> 3));
+            }
+         }
+      }
+      else if (ctx->out_fmt == SCALER_FMT_ABGR8888)
+      {
+         uint32_t *dst = (uint32_t*)output;
+         if (copy32)
+         {
+            const uint32_t *src = (const uint32_t*)row;
+            for (x = 0; x < out_width; x++)
+               dst[x] = src[ctx->horiz.filter_pos[x]];
+         }
+         else if (ctx->in_fmt == SCALER_FMT_RGB565)
+         {
+            const uint16_t *src = (const uint16_t*)row;
+            for (x = 0; x < out_width; x++)
+               dst[x] = 0xff000000u | pixconv_rgb565_to_xbgr8888(
+                     src[ctx->horiz.filter_pos[x]]);
+         }
+         else
+         {
+            const uint32_t *src = (const uint32_t*)row;
+            for (x = 0; x < out_width; x++)
+            {
+               uint32_t p = src[ctx->horiz.filter_pos[x]];
+               dst[x] = (p & 0xff00ff00u) | ((p >> 16) & 0xffu)
+                  | ((p & 0xffu) << 16);
+            }
+         }
+      }
+      else if (ctx->out_fmt == SCALER_FMT_ARGB8888)
+      {
+         uint32_t *dst = (uint32_t*)output;
+         const uint16_t *src = (const uint16_t*)row;
+         for (x = 0; x < out_width; x++)
+            dst[x] = 0xff000000u | pixconv_rgb565_to_xrgb8888(
+                  src[ctx->horiz.filter_pos[x]]);
+      }
+      else if (ctx->in_fmt == SCALER_FMT_RGB565)
+      {
+         uint8_t *dst = output;
+         const uint16_t *src = (const uint16_t*)row;
+         for (x = 0; x < out_width; x++, dst += 3)
+         {
+            uint32_t p = pixconv_rgb565_to_xrgb8888(
+                  src[ctx->horiz.filter_pos[x]]);
+            dst[0] = (uint8_t)p;
+            dst[1] = (uint8_t)(p >> 8);
+            dst[2] = (uint8_t)(p >> 16);
+         }
+      }
+      else
+      {
+         uint8_t *dst = output;
+         const uint32_t *src = (const uint32_t*)row;
+         for (x = 0; x < out_width; x++, dst += 3)
+         {
+            uint32_t p = src[ctx->horiz.filter_pos[x]];
+            dst[0] = (uint8_t)p;
+            dst[1] = (uint8_t)(p >> 8);
+            dst[2] = (uint8_t)(p >> 16);
+         }
+      }
+   }
+}
+
 static bool allocate_frames(struct scaler_ctx *ctx)
 {
    size_t stride;
@@ -83,9 +244,15 @@ static bool allocate_frames(struct scaler_ctx *ctx)
                           * sizeof(uint64_t);
    if (!(scaled_bytes = frame_bytes(stride, (size_t)ctx->in_height)))
       return false;
-   ctx->scaled.stride     = (int)stride;
-   ctx->scaled.width      = ctx->out_width;
-   ctx->scaled.height     = ctx->in_height;
+   /* Point sampling reads the input directly, not the horizontal pass. */
+   if (ctx->scaler_type == SCALER_TYPE_POINT)
+      scaled_bytes = 0;
+   else
+   {
+      ctx->scaled.stride  = (int)stride;
+      ctx->scaled.width   = ctx->out_width;
+      ctx->scaled.height  = ctx->in_height;
+   }
 
    if (       ctx->in_fmt != SCALER_FMT_ARGB8888
            && ctx->in_fmt != SCALER_FMT_XRGB2101010)
@@ -107,6 +274,26 @@ static bool allocate_frames(struct scaler_ctx *ctx)
       ctx->output.stride  = (int)stride;
    }
 
+   if (!scaled_bytes && !input_bytes && !output_bytes)
+      return true;
+
+   /* Convert only the selected pixels, straight into the destination;
+    * a pre-converted input keeps only its input frame. */
+   if (point_can_convert_direct(ctx))
+   {
+      if (!point_abgr_preconvert(ctx))
+         return true;
+      output_bytes = 0;
+      if (!input_bytes)
+      {
+         stride           = (((size_t)ctx->in_width + 7) & ~(size_t)7)
+                          * sizeof(uint32_t);
+         if (!(input_bytes = frame_bytes(stride, (size_t)ctx->in_height)))
+            return false;
+         ctx->input.stride = (int)stride;
+      }
+   }
+
    /* One block for all three, laid out scaled | input | output with the
     * regions that are not needed given zero size. Each frame_bytes()
     * result is at most INT_MAX, so the running total cannot wrap a
@@ -123,7 +310,8 @@ static bool allocate_frames(struct scaler_ctx *ctx)
    memset(base, 0, total);
 
    ctx->frame_arena       = raw;
-   ctx->scaled.frame      = (uint64_t*)(base + off_scaled);
+   if (scaled_bytes)
+      ctx->scaled.frame   = (uint64_t*)(base + off_scaled);
    if (input_bytes)
       ctx->input.frame    = (uint32_t*)(base + off_input);
    if (output_bytes)
@@ -139,7 +327,13 @@ static bool scaler_ctx_gen_filter_internal(struct scaler_ctx *ctx)
    ctx->scaler_special = NULL;
    ctx->unscaled       = false;
 
-   if (!allocate_frames(ctx))
+   /* A conversion at one size runs straight between the caller's
+    * buffers, so only a scaled context gets the intermediate frames:
+    * a converter set up before its size is known (0 x 0) is unscaled
+    * and has nothing to allocate. */
+   if (     (   ctx->in_width  != ctx->out_width
+             || ctx->in_height != ctx->out_height)
+         && !allocate_frames(ctx))
       return false;
 
    if (     ctx->in_width  == ctx->out_width
@@ -147,8 +341,26 @@ static bool scaler_ctx_gen_filter_internal(struct scaler_ctx *ctx)
    {
       ctx->unscaled     = true; /* Only pixel format conversion ... */
 
+      /* The rows' own pixels: the output may be a rectangle inside a
+       * larger image, whose stride is more than the row */
       if (ctx->in_fmt == ctx->out_fmt)
-         ctx->direct_pixconv = conv_copy;
+      {
+         switch (ctx->in_fmt)
+         {
+            case SCALER_FMT_BGR24:
+               ctx->direct_pixconv = conv_copy_24;
+               break;
+            case SCALER_FMT_0RGB1555:
+            case SCALER_FMT_RGB565:
+            case SCALER_FMT_YUYV:
+            case SCALER_FMT_RGBA4444:
+               ctx->direct_pixconv = conv_copy_16;
+               break;
+            default:
+               ctx->direct_pixconv = conv_copy_32;
+               break;
+         }
+      }
       else
       {
          /* Bind a pixel converter callback function to the
@@ -205,6 +417,9 @@ static bool scaler_ctx_gen_filter_internal(struct scaler_ctx *ctx)
             case SCALER_FMT_ARGB8888:
                switch (ctx->out_fmt)
                {
+                  case SCALER_FMT_RGB565:
+                     ctx->direct_pixconv = conv_argb8888_rgb565;
+                     break;
                   case SCALER_FMT_0RGB1555:
                      ctx->direct_pixconv = conv_argb8888_0rgb1555;
                      break;
@@ -247,6 +462,10 @@ static bool scaler_ctx_gen_filter_internal(struct scaler_ctx *ctx)
             case SCALER_FMT_ABGR8888:
                switch (ctx->out_fmt)
                {
+                  case SCALER_FMT_ARGB8888:
+                     /* Swapping red and blue is its own inverse. */
+                     ctx->direct_pixconv = conv_argb8888_abgr8888;
+                     break;
                   case SCALER_FMT_BGR24:
                      ctx->direct_pixconv = conv_abgr8888_bgr24;
                      break;
@@ -320,6 +539,9 @@ static bool scaler_ctx_gen_filter_internal(struct scaler_ctx *ctx)
 
       switch (ctx->out_fmt)
       {
+         case SCALER_FMT_RGB565:
+            ctx->out_pixconv = conv_argb8888_rgb565;
+            break;
          case SCALER_FMT_ARGB8888:
             /* No need to convert :D */
             break;
@@ -347,6 +569,9 @@ static bool scaler_ctx_gen_filter_internal(struct scaler_ctx *ctx)
       if (!scaler_gen_filter(ctx))
          return false;
    }
+
+   if (!ctx->unscaled && point_can_convert_direct(ctx))
+      ctx->scaler_special = scaler_point_convert;
 
    return true;
 }
@@ -396,6 +621,56 @@ bool scaler_ctx_gen_filter(struct scaler_ctx *ctx)
    return false;
 }
 
+#define SCALER_STREAM_MAX_ROWS 64
+
+bool scaler_ctx_gen_filter_stream(struct scaler_ctx *ctx)
+{
+   size_t stride, bytes;
+   void *raw;
+   int y, previous = 0;
+   if (!ctx) return false;
+   scaler_ctx_gen_reset(ctx);
+   ctx->scaler_horiz = NULL;
+   ctx->scaler_vert = NULL;
+   ctx->scaler_special = NULL;
+   ctx->direct_pixconv = NULL;
+   ctx->in_pixconv = NULL;
+   ctx->out_pixconv = NULL;
+   ctx->unscaled = false;
+   if (ctx->in_fmt != SCALER_FMT_ARGB8888 || ctx->out_fmt != SCALER_FMT_ARGB8888
+         || (ctx->scaler_type != SCALER_TYPE_BILINEAR && ctx->scaler_type != SCALER_TYPE_SINC)
+         || ctx->in_width <= 0 || ctx->in_height <= 0 || ctx->out_width <= 0 || ctx->out_height <= 0
+         || ctx->in_width > INT_MAX / 65536 || ctx->in_height > INT_MAX / 65536
+         || ctx->out_width > INT_MAX / 65536 || ctx->out_height > INT_MAX / 65536
+         || (ctx->in_width == ctx->out_width && ctx->in_height == ctx->out_height)
+         || (ctx->scaler_type == SCALER_TYPE_SINC && ctx->in_width / ctx->out_width > 8))
+      return false;
+   if (!scaler_gen_filter(ctx)) goto fail;
+   if (ctx->vert.filter_len <= 0 || ctx->vert.filter_len > SCALER_STREAM_MAX_ROWS)
+      goto fail;
+   for (y = 0; y < ctx->out_height; y++)
+   {
+      int pos = ctx->vert.filter_pos[y];
+      if (pos < previous || pos > ctx->in_height - ctx->vert.filter_len) goto fail;
+      previous = pos;
+   }
+   stride = (((size_t)ctx->out_width + 7) & ~(size_t)7) * sizeof(uint64_t);
+   if (!(bytes = frame_bytes(stride, ctx->vert.filter_len))) goto fail;
+   if (!(raw = malloc(bytes + SCALER_ARENA_SLACK))) goto fail;
+   ctx->frame_arena = raw;
+   ctx->scaled.frame = (uint64_t*)SCALER_ARENA_BASE(raw);
+   ctx->scaled.width = ctx->out_width;
+   ctx->scaled.height = ctx->vert.filter_len;
+   ctx->scaled.stride = (int)stride;
+   ctx->scaler_horiz = scaler_argb8888_horiz;
+   ctx->scaler_vert = scaler_argb8888_vert;
+   ctx->streaming = true;
+   return true;
+fail:
+   scaler_ctx_gen_reset(ctx);
+   return false;
+}
+
 void scaler_ctx_gen_reset(struct scaler_ctx *ctx)
 {
    /* The typed buffer pointers are views into the two arenas. */
@@ -416,6 +691,7 @@ void scaler_ctx_gen_reset(struct scaler_ctx *ctx)
    ctx->vert.filter_stride  = 0;
    ctx->vert.filter_pos     = NULL;
 
+   ctx->streaming           = false;
    ctx->scaled.frame        = NULL;
    ctx->scaled.width        = 0;
    ctx->scaled.height       = 0;
@@ -436,6 +712,198 @@ void scaler_ctx_gen_reset(struct scaler_ctx *ctx)
  *
  * Scales an input image to an output image.
  **/
+static void scaler_ctx_deliver_rows(struct scaler_ctx *ctx, uint32_t *scratch,
+      scaler_row_callback_t callback, void *user)
+{
+   struct scaler_ctx row;
+   int y, stride;
+   stride = ctx->out_width * (int)sizeof(uint32_t);
+   row = *ctx;
+   row.out_height = 1;
+   row.out_stride = stride;
+   for (y = 0; y < ctx->out_height; y++)
+   {
+      row.vert.filter = ctx->vert.filter + (size_t)y * ctx->vert.filter_stride;
+      row.vert.filter_pos = ctx->vert.filter_pos + y;
+      row.scaler_vert(&row, scratch, stride);
+      callback(user, scratch, ctx->out_width, y);
+   }
+}
+
+bool scaler_ctx_scale_rows(struct scaler_ctx *ctx, uint32_t *scratch,
+      size_t scratch_bytes, const void *input,
+      scaler_row_callback_t callback, void *user)
+{
+   int y;
+   if (!ctx || ctx->streaming || !input || !callback || ctx->out_width <= 0
+         || ctx->out_width > INT_MAX / (int)sizeof(uint32_t) || ctx->out_height <= 0
+         || ctx->in_fmt != SCALER_FMT_ARGB8888 || ctx->out_fmt != SCALER_FMT_ARGB8888)
+      return false;
+   if (ctx->unscaled)
+   {
+      for (y = 0; y < ctx->out_height; y++)
+         callback(user, (const uint32_t*)((const uint8_t*)input
+                  + (ptrdiff_t)y * ctx->in_stride), ctx->out_width, y);
+      return true;
+   }
+   if (!scratch || ((uintptr_t)scratch & 3)
+         || (size_t)ctx->out_width > scratch_bytes / sizeof(*scratch)
+         || ctx->scaler_special || !ctx->scaler_horiz || !ctx->scaler_vert
+         || !ctx->scaled.frame || !ctx->vert.filter || !ctx->vert.filter_pos)
+      return false;
+   ctx->scaler_horiz(ctx, input, ctx->in_stride);
+   scaler_ctx_deliver_rows(ctx, scratch, callback, user);
+   return true;
+}
+
+/* Source lends last only through the horizontal pass for that row. All
+ * source rows are consumed before output loans begin, so one scratch buffer
+ * can serve both ends of a producer/filter/consumer pipeline. */
+bool scaler_ctx_scale_rows_from(struct scaler_ctx *ctx, uint32_t *scratch,
+      size_t scratch_bytes, scaler_row_source_t source, void *source_user,
+      scaler_row_callback_t callback, void *user)
+{
+   struct scaler_ctx row;
+   int y;
+   if (!ctx || ctx->streaming || !source || !callback || !scratch || ((uintptr_t)scratch & 3)
+         || ctx->in_width <= 0 || ctx->in_width > INT_MAX / 4 || ctx->in_height <= 0
+         || ctx->out_width <= 0 || ctx->out_width > INT_MAX / 4 || ctx->out_height <= 0
+         || (size_t)ctx->out_width > scratch_bytes / sizeof(*scratch)
+         || ctx->in_fmt != SCALER_FMT_ARGB8888 || ctx->out_fmt != SCALER_FMT_ARGB8888
+         || ctx->unscaled || ctx->scaler_special || !ctx->scaler_horiz || !ctx->scaler_vert
+         || !ctx->scaled.frame || !ctx->vert.filter || !ctx->vert.filter_pos)
+      return false;
+   row = *ctx;
+   row.in_height = row.scaled.height = 1;
+   for (y = 0; y < ctx->in_height; y++)
+   {
+      const uint32_t *pixels = source(source_user, y);
+      if (!pixels || ((uintptr_t)pixels & 3))
+         return false;
+      row.scaled.frame = (uint64_t*)((uint8_t*)ctx->scaled.frame
+            + (ptrdiff_t)y * ctx->scaled.stride);
+      row.scaler_horiz(&row, pixels, ctx->in_width * 4);
+   }
+   scaler_ctx_deliver_rows(ctx, scratch, callback, user);
+   return true;
+}
+
+void scaler_stream_init(struct scaler_stream *st)
+{
+   st->next    = 0;
+   st->y       = 0;
+   st->reverse = 0;
+}
+
+void scaler_stream_init_reverse(struct scaler_stream *st,
+      const struct scaler_ctx *ctx)
+{
+   st->next    = ctx->in_height - 1;
+   st->y       = ctx->out_height - 1;
+   st->reverse = 1;
+}
+
+bool scaler_stream_done(const struct scaler_stream *st,
+      const struct scaler_ctx *ctx)
+{
+   return st->reverse ? st->y < 0 : st->y >= ctx->out_height;
+}
+
+bool scaler_ctx_stream_push(struct scaler_ctx *ctx, struct scaler_stream *st,
+      const uint32_t *pixels, uint32_t *out, size_t out_stride,
+      scaler_row_callback_t callback, void *user)
+{
+   const uint64_t *rows[SCALER_STREAM_MAX_ROWS];
+   struct scaler_ctx row;
+   int taps, k;
+   if (!ctx || !st || !ctx->streaming || !pixels || ((uintptr_t)pixels & 3)
+         || !out || ((uintptr_t)out & 3) || !ctx->scaled.frame
+         || !ctx->scaler_horiz || ctx->out_width <= 0
+         || ctx->vert.filter_len <= 0
+         || ctx->vert.filter_len > SCALER_STREAM_MAX_ROWS)
+      return false;
+   taps = ctx->vert.filter_len;
+   /* Every output row is out, or (bottom up) none yet reads this row:
+    * nothing to do with it */
+   if (     scaler_stream_done(st, ctx)
+         || (     st->reverse
+               && st->next >= ctx->vert.filter_pos[st->y] + taps))
+   {
+      st->next += st->reverse ? -1 : 1;
+      return true;
+   }
+   row  = *ctx;
+   row.in_height = row.scaled.height = row.out_height = 1;
+   /* Into the slot of the row taps back, which no output row still to
+    * come reads: every row whose taps were all here went out on the
+    * push that completed them */
+   row.scaled.frame = (uint64_t*)((uint8_t*)ctx->scaled.frame
+         + (ptrdiff_t)(st->next % taps) * ctx->scaled.stride);
+   row.scaler_horiz(&row, pixels, ctx->in_width * 4);
+   if (st->reverse)
+   {
+      /* Bottom up: an output row is out once its first row is in, the
+       * rows above it having come before; its taps and their order are
+       * the top-down ones, so it is the same row.  The slot taken was
+       * row next + taps's, past every window still to come. */
+      while (st->y >= 0 && ctx->vert.filter_pos[st->y] >= st->next)
+      {
+         int       first = ctx->vert.filter_pos[st->y];
+         uint32_t *dst   = out + (size_t)st->y * out_stride;
+         for (k = 0; k < taps; k++)
+            rows[k] = (const uint64_t*)((const uint8_t*)ctx->scaled.frame
+                  + (ptrdiff_t)((first + k) % taps) * ctx->scaled.stride);
+         row.vert.filter = ctx->vert.filter
+            + (size_t)st->y * ctx->vert.filter_stride;
+         scaler_argb8888_vert_row(&row, rows, dst);
+         if (callback)
+            callback(user, dst, ctx->out_width, st->y);
+         st->y--;
+      }
+      st->next--;
+      return true;
+   }
+   st->next++;
+   while (     st->y < ctx->out_height
+         &&    ctx->vert.filter_pos[st->y] + taps <= st->next)
+   {
+      int       first = ctx->vert.filter_pos[st->y];
+      uint32_t *dst   = out + (size_t)st->y * out_stride;
+      for (k = 0; k < taps; k++)
+         rows[k] = (const uint64_t*)((const uint8_t*)ctx->scaled.frame
+               + (ptrdiff_t)((first + k) % taps) * ctx->scaled.stride);
+      row.vert.filter = ctx->vert.filter
+         + (size_t)st->y * ctx->vert.filter_stride;
+      scaler_argb8888_vert_row(&row, rows, dst);
+      if (callback)
+         callback(user, dst, ctx->out_width, st->y);
+      st->y++;
+   }
+   return true;
+}
+
+bool scaler_ctx_scale_stream_rows(struct scaler_ctx *ctx, uint32_t *scratch,
+      size_t scratch_bytes, scaler_row_source_t source, void *source_user,
+      scaler_row_callback_t callback, void *user)
+{
+   struct scaler_stream st;
+   if (!ctx || !ctx->streaming || !source || !callback || !scratch
+         || ((uintptr_t)scratch & 3) || !ctx->scaled.frame || !ctx->scaler_horiz
+         || ctx->out_width <= 0 || (size_t)ctx->out_width > scratch_bytes / sizeof(*scratch)
+         || ctx->vert.filter_len <= 0 || ctx->vert.filter_len > SCALER_STREAM_MAX_ROWS)
+      return false;
+   scaler_stream_init(&st);
+   while (st.y < ctx->out_height)
+   {
+      /* Every output row into the one scratch row, told as it is made */
+      const uint32_t *pixels = source(source_user, (unsigned)st.next);
+      if (     !scaler_ctx_stream_push(ctx, &st, pixels, scratch, 0,
+                  callback, user))
+         return false;
+   }
+   return true;
+}
+
 void scaler_ctx_scale(struct scaler_ctx *ctx,
       void *output, const void *input)
 {
@@ -443,6 +911,8 @@ void scaler_ctx_scale(struct scaler_ctx *ctx,
    void *output_frame      = output;
    int input_stride        = ctx->in_stride;
    int output_stride       = ctx->out_stride;
+
+   if (ctx->streaming) return;
 
    /* Source and destination are the same size: there is nothing to
     * filter, only a possible pixel format conversion.
@@ -472,6 +942,15 @@ void scaler_ctx_scale(struct scaler_ctx *ctx,
          && !ctx->scaler_horiz
          && !ctx->scaler_vert)
       return;
+
+   if (ctx->scaler_special == scaler_point_convert)
+   {
+      ctx->scaler_special(ctx, output, input,
+            ctx->out_width, ctx->out_height,
+            ctx->in_width, ctx->in_height,
+            ctx->out_stride, ctx->in_stride);
+      return;
+   }
 
    if (       ctx->in_fmt != SCALER_FMT_ARGB8888
            && ctx->in_fmt != SCALER_FMT_XRGB2101010)

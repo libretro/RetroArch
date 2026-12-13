@@ -1,3 +1,5 @@
+include ../../sample_objdir.mk
+
 TARGET := badge_cache_test
 
 # Links the real cheevos/cheevos_badge.c; everything it reaches for
@@ -14,16 +16,19 @@ SOURCES := badge_cache_test.c \
            $(LIBRETRO_COMM_DIR)/file/file_path.c \
            $(LIBRETRO_COMM_DIR)/string/stdstring.c \
            $(LIBRETRO_COMM_DIR)/encodings/encoding_utf.c \
-           $(LIBRETRO_COMM_DIR)/time/rtime.c
+           $(LIBRETRO_COMM_DIR)/time/rtime.c \
+           $(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
+           $(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c
 
-OBJECTS := $(SOURCES:.c=.o)
+OBJECTS := $(call sample_objs,$(SOURCES:.c=.o))
 
-CFLAGS  += -Wall -std=gnu99 -g -O1 -DHAVE_MENU -DHAVE_CHEEVOS -DRARCH_INTERNAL \
+CFLAGS  += -Wall -std=gnu99 -g1 -O1 -DHAVE_MENU -DHAVE_CHEEVOS -DHAVE_THREADS -DRARCH_INTERNAL \
            -I$(REPO_ROOT) -I$(LIBRETRO_COMM_DIR)/include \
            -I$(REPO_ROOT)/deps -I$(REPO_ROOT)/deps/rcheevos/include
-LDFLAGS += -lm
+LDFLAGS += -lm -lpthread
 
 CFLAGS  += $(EXTRA_CFLAGS)
+CFLAGS  += -include ../no_client_locks.h
 
 ifneq ($(SANITIZER),)
    CFLAGS  := -fsanitize=$(SANITIZER) -fno-omit-frame-pointer $(CFLAGS)
@@ -38,10 +43,15 @@ $(TARGET): $(OBJECTS)
 %.o: %.c
 	$(CC) -c -o $@ $< $(CFLAGS)
 
+$(SAMPLE_OBJDIR)/%.o: $$(call sample_src,$$*).c
+	@mkdir -p $(@D)
+	$(CC) -c -o $@ $< $(CFLAGS)
+
 check: $(TARGET)
 	./$(TARGET)
 
 clean:
+	rm -rf $(SAMPLE_OBJDIR)
 	rm -f $(TARGET) $(OBJECTS)
 
 .PHONY: all check clean

@@ -12,6 +12,18 @@ We do prefer to keep a professional and non-aggressive atmosphere around the pro
 with any disagreements to be settled professionally without insults, name calling, or otherwise.
 If there are any issues, we are willing to have discussions about it.
 
+## Core authors and upstream developers
+
+Libretro does not make statements about, endorse, or vet the personal
+views or conduct of core authors or upstream developers.
+
+Documentation in this repository describes the software only. Pull
+requests that add statements about the people behind a core, positive
+or negative, will not be accepted.
+
+Decisions about including or removing a core are based on licensing,
+technical, and maintenance criteria.
+
 ## Submitting Bug Reports
 
 Bug reports for _RetroArch_ may fall into a few categories:
@@ -37,7 +49,7 @@ When submitting a bug report, ensure that the report is submitted to the correct
  * For actual thumbnail images, submit an issue to
    [libretro-thumbnails](https://github.com/libretro-thumbnails/libretro-thumbnails) repo
    or ask in the _database_ channel on Discord.
- * For documentation, submit an issue to [libretro-docs](https://github.com/libretro/libretro-docs)
+ * For documentation, submit an issue to [libretro docs](https://github.com/libretro/docs)
    repo or ask in the _documentation_ channel.
  * For translations, please see [here](https://docs.libretro.com/development/retroarch/new-translations-crowdin/).
 

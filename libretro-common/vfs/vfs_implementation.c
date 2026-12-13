@@ -20,6 +20,8 @@
 * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 */
 
+#include <retro_posix_source.h>
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,6 +45,7 @@
 
 #    include <fcntl.h>
 #    include <direct.h>
+#    include <share.h>
 #    include <windows.h>
 #  endif
 #    include <io.h>
@@ -62,6 +65,10 @@
 #endif
 
 #include <fcntl.h>
+/* uClibc (OpenDingux GCW0) declares it only under _GNU_SOURCE */
+#ifndef O_CLOEXEC
+#define O_CLOEXEC 0
+#endif
 #if defined(__linux__)
 #include <linux/falloc.h>
 #endif
@@ -198,6 +205,10 @@
 #endif
 
 #include <vfs/vfs_implementation.h>
+#include <vfs/vfs_implementation_file.h>
+#ifdef VFS_HAVE_WRITEV
+#include <sys/uio.h>
+#endif
 #include <libretro.h>
 #if defined(HAVE_MMAP)
 #include <memmap.h>
@@ -207,6 +218,19 @@
 #include <compat/fopen_utf8.h>
 #include <file/file_path.h>
 #include <string/stdstring.h>
+#if defined(_WIN32) && !defined(_XBOX) && !defined(HAVE_MMAP) && defined(HAVE_THREADS)
+#include <retro_atomic.h>
+#include <rthreads/rthreads.h>
+#include <rthreads/retro_eventcount.h>
+#endif
+
+#if defined(_WIN32) && !defined(_XBOX) && !defined(HAVE_MMAP)
+static void vfs_win32_readahead(libretro_vfs_implementation_file *stream,
+      uint64_t pos, uint64_t len);
+#ifdef HAVE_THREADS
+static void vfs_win32_warm_free(void *data);
+#endif
+#endif
 
 /* VFS API v5 metadata operations (read-only state, modification time)
  * are implemented on the platforms whose libc exposes chmod()/utimes()
@@ -263,6 +287,25 @@
 #endif
 #endif
 
+/* Volume facts: statfs() where it tells the filesystem and its mount
+ * flags in one call, statvfs() for the flags elsewhere */
+#if defined(__linux__) && !defined(VITA) && !defined(PSP) && !defined(PS2) \
+   && !defined(ORBIS)
+#include <sys/vfs.h>
+#include <sys/statvfs.h>
+#include <sys/syscall.h>
+#include <sys/ioctl.h>
+#define VFS_VOLUME_MAGIC 1
+#elif (defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) \
+   || defined(__DragonFly__)) && !defined(ORBIS)
+#include <sys/param.h>
+#include <sys/mount.h>
+#define VFS_VOLUME_NAME 1
+#elif defined(__NetBSD__) || defined(__HAIKU__)
+#include <sys/statvfs.h>
+#define VFS_VOLUME_STATVFS 1
+#endif
+
 /* Windows FILETIME is 100 ns ticks since 1601-01-01; Unix time is
  * seconds since 1970-01-01.  Both conversions run in uint64_t so the
  * epoch offset can never be a signed-overflow UB site. */
@@ -309,6 +352,9 @@ static void vfs_unix_to_filetime(int64_t unix_s, FILETIME *ft)
 #ifdef HAVE_SMBCLIENT
 #include "vfs_implementation_smb.h"
 #endif
+#ifdef HAVE_NFSCLIENT
+#include "vfs_implementation_nfs.h"
+#endif
 
 #if (defined(_POSIX_C_SOURCE) && (_POSIX_C_SOURCE - 0) >= 200112) || (defined(__POSIX_VISIBLE) && __POSIX_VISIBLE >= 200112) || (defined(_POSIX_VERSION) && _POSIX_VERSION >= 200112) || (defined(__USE_LARGEFILE) && __USE_LARGEFILE) || (defined(_FILE_OFFSET_BITS) && _FILE_OFFSET_BITS == 64)
 #ifndef HAVE_64BIT_OFFSETS
@@ -317,6 +363,43 @@ static void vfs_unix_to_filetime(int64_t unix_s, FILETIME *ft)
 #endif
 
 #define RFILE_HINT_UNBUFFERED (1 << 8)
+/* opened both to read and to write ("w+b", "r+b") */
+#define RFILE_HINT_UPDATE     (1 << 12)
+/* mapped on demand by retro_vfs_file_map_impl(): the stream owns the
+ * mapping, and reads and seeks never look at it */
+#define RFILE_HINT_LENT_MAP   (1 << 13)
+/* written on the descriptor path since stream->size was last right: the
+ * size is asked of the file when wanted (vfs_descriptor_size) rather than
+ * the position before every write */
+#define RFILE_HINT_SIZE_STALE (1 << 14)
+
+/* A stream on Windows NT opens a handle of its own rather than a C
+ * runtime FILE, keeps its own position and a 64 KiB buffer, and reads
+ * and writes at offsets - with no CRT lock or buffer on the way, and its
+ * reads and writes at offsets on the same handle. The buffer holds what
+ * was last read or a run of writes not yet in the file, never both.
+ * VFS_WIN32_NO_NATIVE keeps the C runtime;
+ * samples/file/vfs/vfs_native_bench.c times the two. */
+#if !defined(VFS_WIN32_NO_NATIVE) && defined(_WIN32) && !defined(_XBOX) \
+   && !defined(__WINRT__) && defined(VFS_HAVE_AT_HANDLE)
+#define VFS_NATIVE 1
+#define RFILE_HINT_WIN32_NATIVE (1 << 9)
+#define RFILE_HINT_NATIVE_WRITE (1 << 10) /* opened to write */
+#define RFILE_HINT_NATIVE_READ  (1 << 11) /* opened to read */
+#ifndef INVALID_FILE_SIZE
+#define INVALID_FILE_SIZE ((DWORD)0xFFFFFFFF)
+#endif
+#define VFS_NATIVE_BUF          0x10000
+static bool    vfs_native_open(libretro_vfs_implementation_file *stream,
+      const char *path, unsigned mode);
+static int     vfs_native_flush(libretro_vfs_implementation_file *stream);
+static int64_t vfs_native_write(libretro_vfs_implementation_file *stream,
+      const void *s, uint64_t len);
+static int64_t vfs_native_seek(libretro_vfs_implementation_file *stream,
+      int64_t offset, int whence);
+static int64_t vfs_native_read(libretro_vfs_implementation_file *stream,
+      void *s, uint64_t len);
+#endif
 
 /* Largest count handed to one fread/fwrite/read/write call.  bionic's
  * stdio routes counts through an int-typed callback (aborting via
@@ -509,6 +592,21 @@ static int64_t retro_vfs_fp_tell64(FILE *fp)
 #endif
 }
 
+/* Before acting on a stdio stream's descriptor: the writes stdio holds
+ * into the file, the stream's position returned for the caller to seek
+ * back to after, which drops what was read ahead. ftell counts that
+ * read-ahead on every C runtime; fflush writes what is held, though on
+ * msvcrt it drops the read-ahead without seeking back, and glibc's fseek
+ * to where the stream already is can keep a buffer it then serves reads
+ * from - so neither alone. -1 when the stream cannot. */
+static int64_t retro_vfs_fp_settle(FILE *fp)
+{
+   int64_t pos = retro_vfs_fp_tell64(fp);
+   if (pos < 0 || fflush(fp) != 0)
+      return -1;
+   return pos;
+}
+
 static int64_t retro_vfs_fd_seek64(int fd, int64_t offset, int whence)
 {
 #if defined(_WIN32) && (!defined(WINAPI_FAMILY) || defined(_CRT_USE_WINAPI_FAMILY_DESKTOP_APP))
@@ -602,6 +700,15 @@ static int path_is_smb(const char *p)
          && p[6] != '\0');
 }
 #endif
+#ifdef HAVE_NFSCLIENT
+static int path_is_nfs(const char *p)
+{
+   return (p
+         && p[0] == 'n' && p[1] == 'f' && p[2] == 's'
+         && p[3] == ':' && p[4] == '/' && p[5] == '/'
+         && p[6] != '\0');
+}
+#endif
 
 #if defined(ANDROID) && defined(HAVE_SAF)
 static int path_is_saf(const char *p)
@@ -620,6 +727,10 @@ int64_t retro_vfs_file_seek_internal(
    if (!stream)
       return -1;
 
+#ifdef VFS_NATIVE
+   if (stream->hints & RFILE_HINT_WIN32_NATIVE)
+      return vfs_native_seek(stream, offset, whence);
+#endif
    if ((stream->hints & RFILE_HINT_UNBUFFERED) == 0)
    {
 #ifdef HAVE_CDROM
@@ -630,7 +741,22 @@ int64_t retro_vfs_file_seek_internal(
       if (stream->scheme == VFS_SCHEME_SMB)
          return retro_vfs_file_seek_smb(stream, offset, whence);
 #endif
-      return retro_vfs_fp_seek64(stream->fp, offset, whence);
+#ifdef HAVE_NFSCLIENT
+      if (stream->scheme == VFS_SCHEME_NFS)
+         return retro_vfs_file_seek_nfs(stream, offset, whence);
+#endif
+      if (retro_vfs_fp_seek64(stream->fp, offset, whence) != 0)
+      {
+         stream->stdio_pos = -1;
+         return -1;
+      }
+      if (whence == SEEK_SET)
+         stream->stdio_pos = offset;
+      else if (whence == SEEK_CUR && stream->stdio_pos >= 0)
+         stream->stdio_pos += offset;
+      else
+         stream->stdio_pos = -1;
+      return 0;
    }
 #ifdef VFS_HAVE_FILE_MAPPING
    /* Need to check stream->mapped because this function is
@@ -686,9 +812,628 @@ int64_t retro_vfs_file_seek_internal(
  * Returns a pointer to an RFILE if opened successfully, otherwise NULL.
  **/
 
-libretro_vfs_implementation_file *retro_vfs_file_open_impl(
-      const char *path, unsigned mode, unsigned hints)
+/* Where positional I/O is had: see retro_vfs_file_read_at_impl.
+ * pread()/pwrite() are POSIX.1-2001 and on every Unix host whether or
+ * not the build maps files (Android's does not), so the hosts are named
+ * here rather than read off HAVE_MMAP. The PS4 toolchain is FreeBSD-
+ * derived and named out. */
+#if defined(VFS_HAVE_FILE_MAPPING) && defined(HAVE_MMAP) && !defined(_WIN32)
+#define VFS_POSITIONAL_POSIX 1
+#elif (defined(__linux__) || defined(__ANDROID__) || defined(__APPLE__) \
+      || defined(__FreeBSD__) || defined(__NetBSD__) \
+      || defined(__OpenBSD__) || defined(__DragonFly__) \
+      || defined(__HAIKU__) || defined(__QNX__) || defined(__sun)) \
+   && !defined(ORBIS) && !defined(__ORBIS__) && !defined(__PS4__) \
+   && !defined(__EMSCRIPTEN__)
+#define VFS_POSITIONAL_POSIX 1
+#elif defined(VFS_HAVE_AT_HANDLE) && !defined(_XBOX) && !defined(__WINRT__)
+/* Every NT, whatever _WIN32_WINNT the build names: the second handle
+ * is found at run time (vfs_positional_handle) */
+#define VFS_POSITIONAL_WIN32 1
+#endif
+/* A glibc-derived C library declares pread() only under UNIX98 or
+ * POSIX.1-2008, which the profile in force may not ask for (uClibc on
+ * OpenDingux GCW0); positional I/O then reports -1 and the caller seeks */
+#if defined(VFS_POSITIONAL_POSIX) && defined(__GLIBC__) \
+   && !defined(__USE_UNIX98) && !defined(__USE_XOPEN2K8)
+#undef VFS_POSITIONAL_POSIX
+#endif
+
+#ifdef VFS_POSITIONAL_WIN32
+/* @len bytes read into, or written from, @s at @offset of @h: with @ev
+ * NULL a synchronous handle, its file pointer left to whatever ReadFile
+ * makes of it; else an overlapped one, a call that goes pending waited
+ * out on @ev. The bytes moved, short at the end of the file, or -1
+ * when none could be. */
+static int64_t vfs_win32_io(HANDLE h, HANDLE ev, void *s, uint64_t len,
+      uint64_t offset, bool write)
 {
+   uint8_t *p     = (uint8_t*)s;
+   uint64_t total = 0;
+   while (len != 0)
+   {
+      OVERLAPPED ov;
+      DWORD    _did   = 0;
+      DWORD    _chunk = (len > 0x40000000u) ? 0x40000000u : (DWORD)len;
+      uint64_t where  = offset + total;
+      BOOL     ok;
+      ov.Internal     = 0;
+      ov.InternalHigh = 0;
+      ov.Offset       = (DWORD)(where & 0xffffffffu);
+      ov.OffsetHigh   = (DWORD)(where >> 32);
+      ov.hEvent       = ev;
+      ok = write ? WriteFile(h, p, _chunk, &_did, &ov)
+                 : ReadFile(h, p, _chunk, &_did, &ov);
+      if (!ok && ev && GetLastError() == ERROR_IO_PENDING)
+         ok = GetOverlappedResult(h, &ov, &_did, TRUE);
+      if (!ok)
+      {
+         if (!write && GetLastError() == ERROR_HANDLE_EOF)
+            break;
+         return (total != 0) ? (int64_t)total : -1;
+      }
+      if (_did == 0)
+      {
+         if (write)
+            return (total != 0) ? (int64_t)total : -1;
+         break;
+      }
+      total += _did;
+      p     += _did;
+      len   -= _did;
+   }
+   return (int64_t)total;
+}
+#endif
+
+#if defined(_WIN32) && !defined(_XBOX) && (defined(VFS_NATIVE) \
+   || defined(VFS_POSITIONAL_WIN32) || !defined(LEGACY_WIN32) \
+   || defined(LEGACY_WIN32_RUNTIME))
+/* Room for a path in UTF-16 on the stack: MAX_PATH, so that a call
+ * takes little of a thread's stack, and every path but a long one fits */
+#define VFS_WIDE_STACK MAX_PATH
+
+/* @path in UTF-16 for the wide Win32 calls: in @buf (@n characters)
+ * where it fits, else in an allocation, so that opening, deleting or
+ * renaming a file allocates nothing for its name. As
+ * utf8_to_utf16_string_alloc: NULL for an empty path. Freed with
+ * vfs_wide_free. */
+static wchar_t *vfs_wide(const char *path, wchar_t *buf, int n)
+{
+   if (!path || !*path)
+      return NULL;
+   if (MultiByteToWideChar(CP_UTF8, 0, path, -1, buf, n))
+      return buf;
+   return utf8_to_utf16_string_alloc(path);
+}
+
+static void vfs_wide_free(wchar_t *wide, const wchar_t *buf)
+{
+   if (wide && wide != buf)
+      free(wide);
+}
+#endif
+
+#ifdef VFS_NATIVE
+/* Write streams as the C runtime opens them - "wb" and "w+b" create or
+ * truncate, "r+b" opens what is there - shared for reading and writing
+ * as it shares them; a read-only one also lets the file be renamed or
+ * deleted under it. Opened to read as well as write, so reads at offsets
+ * go through the handle itself. */
+static bool vfs_native_open(libretro_vfs_implementation_file *stream,
+      const char *path, unsigned mode)
+{
+   wchar_t  wide_buf[VFS_WIDE_STACK];
+   wchar_t *wide;
+   HANDLE   h;
+   DWORD    hi = 0, lo;
+   char    *buf;
+   bool     write   = mode != RETRO_VFS_FILE_ACCESS_READ;
+   DWORD    access  = write ? (GENERIC_READ | GENERIC_WRITE) : GENERIC_READ;
+   DWORD    share   = write ? (FILE_SHARE_READ | FILE_SHARE_WRITE)
+      : (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+   DWORD    create  = ((mode & RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING)
+         || !write) ? OPEN_EXISTING : CREATE_ALWAYS;
+   /* NT only: 9x's ReadFile takes no offset on a file */
+   if (     (GetVersion() & 0x80000000u)
+         || !(wide = vfs_wide(path, wide_buf, VFS_WIDE_STACK)))
+      return false;
+   h = CreateFileW(wide, access, share, NULL, create, FILE_ATTRIBUTE_NORMAL,
+         NULL);
+   vfs_wide_free(wide, wide_buf);
+   if (h == INVALID_HANDLE_VALUE)
+      return false;
+   lo = GetFileSize(h, &hi);
+   if (     (lo == INVALID_FILE_SIZE && GetLastError() != NO_ERROR)
+         || !(buf = (char*)malloc(VFS_NATIVE_BUF)))
+   {
+      CloseHandle(h);
+      return false;
+   }
+   stream->fh        = h;
+   stream->buf       = buf;
+   stream->size      = (int64_t)(((uint64_t)hi << 32) | lo);
+   stream->npos      = 0;
+   stream->nbuf_at   = 0;
+   stream->nbuf_len  = 0;
+   stream->nerr      = 0;
+   stream->ndirty    = 0;
+   stream->hints    |= RFILE_HINT_WIN32_NATIVE;
+   /* "wb" alone is the one the C runtime will not read from */
+   if (mode != RETRO_VFS_FILE_ACCESS_WRITE)
+      stream->hints |= RFILE_HINT_NATIVE_READ;
+   if (write)
+      stream->hints |= RFILE_HINT_NATIVE_WRITE;
+   return true;
+}
+
+/* The run of writes the buffer holds, into the file in one call. The
+ * buffer then holds those bytes as read; a run that does not all go in
+ * is dropped, and the stream's error set. */
+static int vfs_native_flush(libretro_vfs_implementation_file *stream)
+{
+   int64_t put;
+   if (!stream->ndirty)
+      return 0;
+   stream->ndirty = 0;
+   if (!stream->nbuf_len)
+      return 0;
+   put = vfs_win32_io(stream->fh, NULL, stream->buf, stream->nbuf_len,
+         stream->nbuf_at, true);
+   if (put == (int64_t)stream->nbuf_len)
+      return 0;
+   stream->nbuf_len = 0;
+   stream->nerr     = 1;
+   return -1;
+}
+
+/* Into the buffer where the write carries on from the run it holds,
+ * else the run goes to the file and a new one starts here; a write as
+ * large as the buffer goes straight to the file. */
+static int64_t vfs_native_write(libretro_vfs_implementation_file *stream,
+      const void *s, uint64_t len)
+{
+   const uint8_t *p     = (const uint8_t*)s;
+   uint64_t       total = 0;
+   if (!(stream->hints & RFILE_HINT_NATIVE_WRITE))
+   {
+      stream->nerr = 1;
+      return -1;
+   }
+   while (len != 0)
+   {
+      uint64_t at = stream->npos;
+      if (     stream->ndirty
+            && at == stream->nbuf_at + stream->nbuf_len
+            && stream->nbuf_len < VFS_NATIVE_BUF)
+      {
+         size_t n = VFS_NATIVE_BUF - stream->nbuf_len;
+         if ((uint64_t)n > len)
+            n = (size_t)len;
+         memcpy(stream->buf + stream->nbuf_len, p, n);
+         stream->nbuf_len += n;
+         stream->npos     += n;
+         p                += n;
+         total            += n;
+         len              -= n;
+         continue;
+      }
+      if (vfs_native_flush(stream) != 0)
+         break;
+      /* what was read from the buffer may be where this lands */
+      stream->nbuf_len = 0;
+      if (len >= VFS_NATIVE_BUF)
+      {
+         int64_t put = vfs_win32_io(stream->fh, NULL, (void*)p, len, at,
+               true);
+         if (put > 0)
+         {
+            stream->npos += (uint64_t)put;
+            total        += (uint64_t)put;
+            len          -= (uint64_t)put;
+         }
+         break;
+      }
+      stream->ndirty  = 1;
+      stream->nbuf_at = at;
+   }
+   if ((int64_t)stream->npos > stream->size)
+      stream->size = (int64_t)stream->npos;
+   if (len != 0)
+   {
+      stream->nerr = 1;
+      if (total == 0)
+         return -1;
+   }
+   return (int64_t)total;
+}
+
+/* As fseek: anywhere from 0, past the end included. The end counts the
+ * writes the buffer holds. */
+static int64_t vfs_native_seek(libretro_vfs_implementation_file *stream,
+      int64_t offset, int whence)
+{
+   int64_t base;
+   switch (whence)
+   {
+      case SEEK_SET:
+         base = 0;
+         break;
+      case SEEK_CUR:
+         base = (int64_t)stream->npos;
+         break;
+      case SEEK_END:
+         {
+            DWORD hi = 0, lo = GetFileSize(stream->fh, &hi);
+            if (lo == INVALID_FILE_SIZE && GetLastError() != NO_ERROR)
+               return -1;
+            base = (int64_t)(((uint64_t)hi << 32) | lo);
+            if (     stream->ndirty
+                  && (int64_t)(stream->nbuf_at + stream->nbuf_len) > base)
+               base = (int64_t)(stream->nbuf_at + stream->nbuf_len);
+         }
+         break;
+      default:
+         return -1;
+   }
+   if (     (offset < 0 && base + offset < 0)
+         || (offset > 0 && base > INT64_MAX - offset))
+      return -1;
+   stream->npos = (uint64_t)(base + offset);
+   return 0;
+}
+
+/* From the buffer where it holds the position, else a read at the
+ * position: straight into @s for a request as large as the buffer;
+ * into the buffer for a smaller one - all of it where the read carries
+ * on from the buffer's end or starts the file, and only the request,
+ * rounded up to 4 KiB, after a seek elsewhere, so a reader jumping about
+ * reads what it asks for and one that then reads on is sequential
+ * again from the next refill */
+static int64_t vfs_native_read(libretro_vfs_implementation_file *stream,
+      void *s, uint64_t len)
+{
+   uint8_t *p     = (uint8_t*)s;
+   uint64_t total = 0;
+   if (!(stream->hints & RFILE_HINT_NATIVE_READ))
+   {
+      stream->nerr = 1;
+      return -1;
+   }
+   /* what was written goes to the file before anything is read back */
+   if (stream->ndirty && vfs_native_flush(stream) != 0)
+      return -1;
+   while (len != 0)
+   {
+      uint64_t at = stream->npos;
+      int64_t  got;
+      if (at >= stream->nbuf_at && at - stream->nbuf_at < stream->nbuf_len)
+      {
+         size_t off = (size_t)(at - stream->nbuf_at);
+         size_t n   = stream->nbuf_len - off;
+         if ((uint64_t)n > len)
+            n = (size_t)len;
+         memcpy(p, stream->buf + off, n);
+         p            += n;
+         total        += n;
+         len          -= n;
+         stream->npos += n;
+         continue;
+      }
+      if (len >= VFS_NATIVE_BUF)
+      {
+         if ((got = vfs_win32_io(stream->fh, NULL, p, len, at, false)) < 0)
+            break;
+         stream->npos += (uint64_t)got;
+         total        += (uint64_t)got;
+         return (int64_t)total;
+      }
+      {
+         uint64_t fill = VFS_NATIVE_BUF;
+         if (     at != stream->nbuf_at + stream->nbuf_len
+               && (at != 0 || stream->nbuf_len))
+            fill = (len + 4095) & ~(uint64_t)4095;
+         got = vfs_win32_io(stream->fh, NULL, stream->buf, fill, at, false);
+      }
+      if (got <= 0)
+      {
+         if (got == 0)
+            return (int64_t)total;
+         break;
+      }
+      stream->nbuf_at  = at;
+      stream->nbuf_len = (size_t)got;
+   }
+   if (len != 0)
+   {
+      stream->nerr = 1;
+      if (total == 0)
+         return -1;
+   }
+   return (int64_t)total;
+}
+#endif
+
+#ifdef VFS_POSITIONAL_POSIX
+/* pread/pwrite at a 64-bit offset, as retro_vfs_fd_seek64 seeks:
+ * pread64 on 32-bit Android (off_t stays 32 bits there before API 24,
+ * and pread64 is declared from 21), otherwise off_t, refusing what a
+ * narrow one cannot hold - the caller then seeks, which reaches it. */
+#if defined(__ANDROID__) && !defined(__LP64__) \
+   && defined(__ANDROID_API__) && __ANDROID_API__ >= 21
+#define VFS_PREAD(fd, p, n, off)  pread64((fd), (p), (n), (off64_t)(off))
+#define VFS_PWRITE(fd, p, n, off) pwrite64((fd), (p), (n), (off64_t)(off))
+#define VFS_POSITIONAL_FITS(off, n) 1
+#else
+/* The offset's type on its way in; vfs_positional_off32_test builds
+ * this file with a 32-bit one to hold the refusal on a 64-bit host. */
+#ifndef VFS_POSITIONAL_OFF_T
+#define VFS_POSITIONAL_OFF_T off_t
+#endif
+#define VFS_PREAD(fd, p, n, off)  pread((fd), (p), (n), \
+   (VFS_POSITIONAL_OFF_T)(off))
+#define VFS_PWRITE(fd, p, n, off) pwrite((fd), (p), (n), \
+   (VFS_POSITIONAL_OFF_T)(off))
+#define VFS_POSITIONAL_FITS(off, n) \
+   (sizeof(VFS_POSITIONAL_OFF_T) >= sizeof(int64_t) \
+   || ((uint64_t)(off) <= (uint64_t)INT32_MAX \
+      && (uint64_t)(n) <= (uint64_t)INT32_MAX - (uint64_t)(off)))
+#endif
+#endif
+
+/* Hosts whose stdio streams and descriptors fstat() answers for: a
+ * console's C library may stub it, and keeps the seek-and-tell probe */
+#if (defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) \
+      || defined(__NetBSD__) || defined(__OpenBSD__) \
+      || defined(__DragonFly__) || defined(__HAIKU__)) \
+   && !defined(VITA) && !defined(PSP) && !defined(PS2) && !defined(ORBIS)
+#define VFS_OPEN_FSTAT 1
+#endif
+
+/* A file's size as just opened, in one system call or none: the native
+ * Windows stream read it opening, fstat() asks the descriptor. -1 where
+ * neither answers, and the caller seeks to the end and back. */
+static int64_t vfs_open_size(libretro_vfs_implementation_file *stream)
+{
+#ifdef VFS_NATIVE
+   if (stream->hints & RFILE_HINT_WIN32_NATIVE)
+      return stream->size;
+#endif
+#ifdef VFS_OPEN_FSTAT
+   if (stream->scheme == VFS_SCHEME_NONE)
+   {
+      struct stat st;
+      int         fd = stream->fd;
+      if (!(stream->hints & RFILE_HINT_UNBUFFERED))
+         fd = stream->fp ? fileno(stream->fp) : -1;
+#ifdef VFS_HAVE_FILE_MAPPING
+      /* a mapped stream's size is the mapping's */
+      else if (stream->hints & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS)
+         return -1;
+#endif
+      if (fd >= 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode))
+         return (int64_t)st.st_size;
+   }
+#endif
+   (void)stream;
+   return -1;
+}
+
+/* Where a descriptor's size can be asked of the file in one call, a
+ * descriptor write needn't track it by asking the position first */
+#if defined(VFS_OPEN_FSTAT) || (defined(_WIN32) && !defined(_XBOX))
+#define VFS_SIZE_LAZY 1
+
+/* A descriptor-path stream's size as the file has it now: one fstat()
+ * (_fstati64() on Windows), or a seek to the end and back if that
+ * fails. -1 when nothing answers. */
+static int64_t vfs_descriptor_size(libretro_vfs_implementation_file *stream)
+{
+   int64_t cur, end;
+#if defined(_WIN32)
+   struct _stati64 st;
+   if (_fstati64(stream->fd, &st) == 0)
+      return (int64_t)st.st_size;
+#else
+   struct stat st;
+   if (fstat(stream->fd, &st) == 0 && S_ISREG(st.st_mode))
+      return (int64_t)st.st_size;
+#endif
+   if ((cur = retro_vfs_file_tell_impl(stream)) < 0)
+      return -1;
+   end = retro_vfs_file_seek_internal(stream, 0, SEEK_END) == 0
+      ? retro_vfs_file_tell_impl(stream) : -1;
+   retro_vfs_file_seek_internal(stream, cur, SEEK_SET);
+   return end;
+}
+
+/* Any stream's size now. A descriptor writes straight to the file, so
+ * the file's size is it; stdio and the native Windows stream may still
+ * hold bytes of their own, so theirs is the larger of the file's and
+ * what their own writes reached. -1 when nothing answers. */
+static int64_t vfs_current_size(libretro_vfs_implementation_file *stream)
+{
+   int64_t file = -1;
+   int     fd;
+#ifdef VFS_NATIVE
+   if (stream->hints & RFILE_HINT_WIN32_NATIVE)
+   {
+      LARGE_INTEGER sz;
+      if (!GetFileSizeEx(stream->fh, &sz))
+         return -1;
+      return (int64_t)sz.QuadPart > stream->size
+         ? (int64_t)sz.QuadPart : stream->size;
+   }
+#endif
+   if (stream->hints & RFILE_HINT_UNBUFFERED)
+      return stream->fd >= 0 ? vfs_descriptor_size(stream) : -1;
+   if (!stream->fp || (fd = fileno(stream->fp)) < 0)
+      return -1;
+   {
+#if defined(_WIN32)
+      struct _stati64 st;
+      if (_fstati64(fd, &st) == 0)
+         file = (int64_t)st.st_size;
+#else
+      struct stat st;
+      if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode))
+         file = (int64_t)st.st_size;
+#endif
+   }
+   if (file < 0)
+      return -1;
+   return file > stream->size ? file : stream->size;
+}
+#endif
+
+#if defined(_WIN32) && !defined(_XBOX)
+/* FILE_BASIC_INFO and FILE_ID_INFO, which older SDKs lack */
+struct vfs_file_basic_info
+{
+   LARGE_INTEGER creation;
+   LARGE_INTEGER access;
+   LARGE_INTEGER write;
+   LARGE_INTEGER change;
+   DWORD attributes;
+};
+
+struct vfs_file_id_info
+{
+   ULONGLONG volume;
+   BYTE id[16];
+};
+
+/* GetFileInformationByHandleEx, Vista and later */
+typedef BOOL (WINAPI *vfs_file_info_ex_t)(HANDLE, int, LPVOID, DWORD);
+#define VFS_FILE_BASIC_INFO 0
+#define VFS_FILE_ID_INFO    18
+
+/* FILETIME ticks (100 ns from 1601) to seconds from 1970 */
+static void vfs_file_time(uint64_t ticks, int64_t *sec, uint32_t *nsec)
+{
+   *sec  = (int64_t)(ticks / 10000000) - (int64_t)11644473600LL;
+   *nsec = (uint32_t)(ticks % 10000000) * 100;
+}
+
+/* retro_vfs_file_identity_impl()'s answer for an open handle */
+static bool vfs_identity_handle(HANDLE h, struct retro_vfs_file_identity *id)
+{
+   BY_HANDLE_FILE_INFORMATION info;
+   struct vfs_file_basic_info basic;
+   struct vfs_file_id_info fid;
+   vfs_file_info_ex_t info_ex;
+   unsigned i;
+   if (!GetFileInformationByHandle(h, &info))
+      return false;
+   /* Only a file on a volume answers: a directory or a plain file */
+   id->type = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+      ? RETRO_VFS_IDENTITY_DIRECTORY : RETRO_VFS_IDENTITY_REGULAR;
+   id->dev  = info.dwVolumeSerialNumber;
+   id->size = ((uint64_t)info.nFileSizeHigh << 32) | info.nFileSizeLow;
+   for (i = 0; i < 4; i++)
+   {
+      id->id[8 + i]  = (uint8_t)(info.nFileIndexHigh >> (24 - 8 * i));
+      id->id[12 + i] = (uint8_t)(info.nFileIndexLow  >> (24 - 8 * i));
+   }
+   vfs_file_time(((uint64_t)info.ftLastWriteTime.dwHighDateTime << 32)
+         | info.ftLastWriteTime.dwLowDateTime, &id->mtime, &id->mtime_nsec);
+   if ((info_ex = (vfs_file_info_ex_t)GetProcAddress(
+               GetModuleHandleA("kernel32.dll"),
+               "GetFileInformationByHandleEx")))
+   {
+      /* 128-bit ids: ReFS can reuse a 64-bit index */
+      if (info_ex(h, VFS_FILE_ID_INFO, &fid, sizeof(fid)))
+      {
+         id->dev = fid.volume;
+         memcpy(id->id, fid.id, sizeof(id->id));
+      }
+      if (info_ex(h, VFS_FILE_BASIC_INFO, &basic, sizeof(basic)))
+         vfs_file_time((uint64_t)basic.change.QuadPart,
+               &id->ctime, &id->ctime_nsec);
+   }
+   return true;
+}
+#elif defined(VFS_OPEN_FSTAT)
+/* retro_vfs_file_identity_impl()'s answer from an fstat() */
+static void vfs_identity_stat(const struct stat *st,
+      struct retro_vfs_file_identity *id)
+{
+   uint64_t ino = (uint64_t)st->st_ino;
+   unsigned i;
+   id->dev   = (uint64_t)st->st_dev;
+   id->size  = (uint64_t)st->st_size;
+   id->mtime = (int64_t)st->st_mtime;
+   id->ctime = (int64_t)st->st_ctime;
+#if defined(__APPLE__)
+   id->mtime_nsec = (uint32_t)st->st_mtimespec.tv_nsec;
+   id->ctime_nsec = (uint32_t)st->st_ctimespec.tv_nsec;
+#elif defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__) \
+   || defined(__OpenBSD__) || defined(__DragonFly__)
+   id->mtime_nsec = (uint32_t)st->st_mtim.tv_nsec;
+   id->ctime_nsec = (uint32_t)st->st_ctim.tv_nsec;
+#endif
+   for (i = 0; i < 8; i++)
+      id->id[8 + i] = (uint8_t)(ino >> (56 - 8 * i));
+   id->uid   = (uint32_t)st->st_uid;
+   id->gid   = (uint32_t)st->st_gid;
+   id->perm  = (uint16_t)(st->st_mode & 07777);
+   id->flags = RETRO_VFS_IDENTITY_HAS_OWNER;
+   id->type  = S_ISREG(st->st_mode) ? RETRO_VFS_IDENTITY_REGULAR
+      : S_ISDIR(st->st_mode) ? RETRO_VFS_IDENTITY_DIRECTORY
+      : RETRO_VFS_IDENTITY_OTHER;
+}
+#endif
+
+/* A stable open's file size, or -1 unless it is a regular file: one
+ * fstat() on POSIX, GetFileType and a size query on Windows. The open
+ * takes its size from here rather than probing again. With id, the
+ * file's identity as well, from the same answer on POSIX and with the
+ * identity's own queries standing in for the size query on Windows. */
+static int64_t vfs_stable_size(libretro_vfs_implementation_file *stream,
+      struct retro_vfs_file_identity *id)
+{
+#if defined(_WIN32) && !defined(_XBOX)
+   HANDLE h = (HANDLE)_get_osfhandle(stream->fd);
+   if (h == INVALID_HANDLE_VALUE || GetFileType(h) != FILE_TYPE_DISK)
+      return -1;
+   if (id)
+      return vfs_identity_handle(h, id) ? (int64_t)id->size : -1;
+#if defined(LEGACY_WIN32)
+   {
+      DWORD hi = 0;
+      DWORD lo = GetFileSize(h, &hi);
+      if (lo == (DWORD)0xFFFFFFFF && GetLastError() != NO_ERROR)
+         return -1;
+      return (int64_t)(((uint64_t)hi << 32) | lo);
+   }
+#else
+   {
+      LARGE_INTEGER sz;
+      if (!GetFileSizeEx(h, &sz))
+         return -1;
+      return (int64_t)sz.QuadPart;
+   }
+#endif
+#elif defined(VFS_OPEN_FSTAT)
+   struct stat st;
+   if (fstat(stream->fd, &st) != 0 || !S_ISREG(st.st_mode))
+      return -1;
+   if (id)
+      vfs_identity_stat(&st, id);
+   return (int64_t)st.st_size;
+#else
+   /* No stable open where there is no fstat to vouch for the file */
+   (void)stream;
+   (void)id;
+   return -1;
+#endif
+}
+
+static libretro_vfs_implementation_file *vfs_file_open(
+      const char *path, unsigned mode, unsigned hints,
+      struct retro_vfs_file_identity *id)
+{
+   int64_t                      stable_size = -1;
    int                                flags = 0;
    const char                     *mode_str = NULL;
    libretro_vfs_implementation_file *stream =
@@ -741,6 +1486,10 @@ libretro_vfs_implementation_file *retro_vfs_file_open_impl(
       stream->scheme    = VFS_SCHEME_SMB;
    }
 #endif
+#ifdef HAVE_NFSCLIENT
+   if (path_is_nfs(path))
+      stream->scheme    = VFS_SCHEME_NFS;
+#endif
 
 #if defined(ANDROID) && defined(HAVE_SAF)
    if (path_is_saf(path))
@@ -753,7 +1502,17 @@ libretro_vfs_implementation_file *retro_vfs_file_open_impl(
       stream->orig_path = strdup(path);
 
 #ifdef VFS_HAVE_FILE_MAPPING
-   if (stream->hints & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS && mode == RETRO_VFS_FILE_ACCESS_READ)
+   /* Only a descriptor can be mapped: plain files, and SAF, which the
+    * descriptor branch opens. cdrom://, smb:// and nfs:// streams are
+    * opened by their own backends in the buffered branch and read
+    * through them, unmapped. */
+   if (     (stream->hints & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS)
+         && mode == RETRO_VFS_FILE_ACCESS_READ
+         && (     stream->scheme == VFS_SCHEME_NONE
+#if defined(ANDROID) && defined(HAVE_SAF)
+               || stream->scheme == VFS_SCHEME_SAF
+#endif
+            ))
       stream->hints |= RFILE_HINT_UNBUFFERED;
    else
 #endif
@@ -779,8 +1538,10 @@ libretro_vfs_implementation_file *retro_vfs_file_open_impl(
     * write arrives in one call, so a stdio buffer only adds a copy
     * and a flush. */
    if (     (stream->hints & RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK)
-         && (     mode == RETRO_VFS_FILE_ACCESS_WRITE
-               || mode == RETRO_VFS_FILE_ACCESS_READ_WRITE)
+         && (     (mode & ~RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING)
+                  == RETRO_VFS_FILE_ACCESS_WRITE
+               || (mode & ~RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING)
+                  == RETRO_VFS_FILE_ACCESS_READ_WRITE)
          && stream->scheme == VFS_SCHEME_NONE)
       stream->hints |= RFILE_HINT_UNBUFFERED;
 #endif
@@ -827,6 +1588,20 @@ libretro_vfs_implementation_file *retro_vfs_file_open_impl(
       default:
          goto error;
    }
+   if (     mode != RETRO_VFS_FILE_ACCESS_READ
+         && mode != RETRO_VFS_FILE_ACCESS_WRITE)
+      stream->hints |= RFILE_HINT_UPDATE;
+
+   /* A stable open is a plain file read on the descriptor path; any
+    * other mode or scheme opens as it always has */
+   if (stream->hints & RETRO_VFS_FILE_ACCESS_HINT_IMPL_STABLE)
+   {
+      if (     mode == RETRO_VFS_FILE_ACCESS_READ
+            && stream->scheme == VFS_SCHEME_NONE)
+         stream->hints |= RFILE_HINT_UNBUFFERED;
+      else
+         stream->hints &= ~RETRO_VFS_FILE_ACCESS_HINT_IMPL_STABLE;
+   }
 
    if ((stream->hints & RFILE_HINT_UNBUFFERED) == 0)
    {
@@ -837,7 +1612,7 @@ libretro_vfs_implementation_file *retro_vfs_file_open_impl(
          case VFS_SCHEME_CDROM:
             retro_vfs_file_open_cdrom(stream, path, mode, hints);
 #if defined(_WIN32) && !defined(_XBOX)
-            if (!stream->fh)
+            if (!stream->fh || stream->fh == INVALID_HANDLE_VALUE)
                goto error;
 #elif defined(__APPLE__)
             if (!stream->iokit_mmc)
@@ -852,6 +1627,12 @@ libretro_vfs_implementation_file *retro_vfs_file_open_impl(
 #ifdef HAVE_SMBCLIENT
          case VFS_SCHEME_SMB:
             if (!retro_vfs_file_open_smb(stream, path, mode, hints))
+               goto error;
+            break;
+#endif
+#ifdef HAVE_NFSCLIENT
+         case VFS_SCHEME_NFS:
+            if (!retro_vfs_file_open_nfs(stream, path, mode, hints))
                goto error;
             break;
 #endif
@@ -879,6 +1660,12 @@ libretro_vfs_implementation_file *retro_vfs_file_open_impl(
 #endif
 
          default:
+#ifdef VFS_NATIVE
+            if (     !(stream->hints
+                     & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS)
+                  && vfs_native_open(stream, path, mode))
+               break;
+#endif
             if (!(fp = (FILE*)fopen_utf8(path, mode_str)))
             {
 #if TARGET_OS_IPHONE
@@ -1011,31 +1798,60 @@ libretro_vfs_implementation_file *retro_vfs_file_open_impl(
          default:
             {
 #if defined(_WIN32) && !defined(_XBOX)
+               /* A stable open shares the file for reading only: while
+                * it is open nothing writes, truncates or deletes it */
+               bool stable = (stream->hints
+                     & RETRO_VFS_FILE_ACCESS_HINT_IMPL_STABLE) != 0;
+               int  sflags = flags | _O_NOINHERIT | _O_SEQUENTIAL;
 #if defined(LEGACY_WIN32_RUNTIME)
                if (win32_needs_local_encoding())
                {
                   char *path_local    = utf8_to_local_string_alloc(path);
-                  stream->fd          = open(path_local, flags, 0);
+                  if (stable)
+                     stream->fd       = path_local
+                        ? _sopen(path_local, sflags, _SH_DENYWR) : -1;
+                  else
+                     stream->fd       = open(path_local, flags,
+                        _S_IREAD | _S_IWRITE);
                   if (path_local)
                      free(path_local);
                }
                else
                {
-                  wchar_t * path_wide = utf8_to_utf16_string_alloc(path);
-                  stream->fd          = _wopen(path_wide, flags, 0);
-                  if (path_wide)
-                     free(path_wide);
+                  wchar_t   path_buf[VFS_WIDE_STACK];
+                  wchar_t * path_wide = vfs_wide(path, path_buf,
+                        VFS_WIDE_STACK);
+                  if (stable)
+                     stream->fd       = path_wide
+                        ? _wsopen(path_wide, sflags, _SH_DENYWR) : -1;
+                  else
+                     stream->fd       = _wopen(path_wide, flags,
+                        _S_IREAD | _S_IWRITE);
+                  vfs_wide_free(path_wide, path_buf);
                }
 #elif defined(LEGACY_WIN32)
                char *path_local    = utf8_to_local_string_alloc(path);
-               stream->fd          = open(path_local, flags, 0);
+               if (stable)
+                  stream->fd       = path_local
+                     ? _sopen(path_local, sflags, _SH_DENYWR) : -1;
+               else
+                  stream->fd       = open(path_local, flags,
+                     _S_IREAD | _S_IWRITE);
                if (path_local)
                   free(path_local);
 #else
-               wchar_t * path_wide = utf8_to_utf16_string_alloc(path);
-               stream->fd          = _wopen(path_wide, flags, 0);
-               if (path_wide)
-                  free(path_wide);
+               wchar_t   path_buf[VFS_WIDE_STACK];
+               wchar_t * path_wide = vfs_wide(path, path_buf, VFS_WIDE_STACK);
+               /* A file this creates is writable afterwards, as one
+                * fopen() makes is: without _S_IWRITE it would be made
+                * read-only */
+               if (stable)
+                  stream->fd       = path_wide
+                     ? _wsopen(path_wide, sflags, _SH_DENYWR) : -1;
+               else
+                  stream->fd       = _wopen(path_wide, flags,
+                     _S_IREAD | _S_IWRITE);
+               vfs_wide_free(path_wide, path_buf);
 #endif
 #elif defined(VITA)
                {
@@ -1067,13 +1883,34 @@ libretro_vfs_implementation_file *retro_vfs_file_open_impl(
                   stream->fd = (uid < 0) ? -1 : (int)uid;
                }
 #else
-               stream->fd          = open(path, flags, S_IRUSR | S_IWUSR);
+               /* A stable open never waits for a FIFO's writer, never
+                * takes a controlling terminal and stays out of a child */
+               if (stream->hints & RETRO_VFS_FILE_ACCESS_HINT_IMPL_STABLE)
+               {
+#ifdef O_NONBLOCK
+                  flags |= O_NONBLOCK;
+#endif
+#ifdef O_NOCTTY
+                  flags |= O_NOCTTY;
+#endif
+                  flags |= O_CLOEXEC;
+               }
+               /* What fopen() creates a file with, less the umask */
+               stream->fd          = open(path, flags,
+                     S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP
+                     | S_IROTH | S_IWOTH);
 #endif
             }
             break;
       }
 
       if (stream->fd == -1)
+         goto error;
+
+      /* A stable open is of a regular file only, its size taken from
+       * the same call that says so */
+      if (     (stream->hints & RETRO_VFS_FILE_ACCESS_HINT_IMPL_STABLE)
+            && (stable_size = vfs_stable_size(stream, id)) < 0)
          goto error;
 
 #ifdef VFS_HAVE_FILE_MAPPING
@@ -1157,12 +1994,29 @@ libretro_vfs_implementation_file *retro_vfs_file_open_impl(
    if (     mode != RETRO_VFS_FILE_ACCESS_WRITE
          && mode != RETRO_VFS_FILE_ACCESS_READ_WRITE)
    {
-      retro_vfs_file_seek_internal(stream, 0, SEEK_END);
+      int64_t known = stable_size >= 0 ? stable_size
+         : vfs_open_size(stream);
+      if (known >= 0)
+         stream->size = known;
+      else
+      {
+         retro_vfs_file_seek_internal(stream, 0, SEEK_END);
 
-      stream->size = retro_vfs_file_tell_impl(stream);
+         stream->size = retro_vfs_file_tell_impl(stream);
 
-      retro_vfs_file_seek_internal(stream, 0, SEEK_SET);
+         retro_vfs_file_seek_internal(stream, 0, SEEK_SET);
+      }
    }
+   /* Appends (retro_vfs_file_write_at_impl) start at the end as opened */
+   retro_atomic_size_init(&stream->append_end,
+         stream->size > 0 ? (size_t)stream->size : 0);
+   retro_atomic_int_init(&stream->size_grown, 0);
+#ifdef VFS_HAVE_AT_HANDLE
+   retro_atomic_ptr_init(&stream->at_handle, NULL);
+   retro_atomic_ptr_init(&stream->at_ovl, NULL);
+   retro_atomic_int_init(&stream->at_ev_busy, 0);
+   retro_atomic_int_init(&stream->at_sync_busy, 0);
+#endif
    return stream;
 
 error:
@@ -1170,15 +2024,41 @@ error:
    return NULL;
 }
 
+libretro_vfs_implementation_file *retro_vfs_file_open_impl(
+      const char *path, unsigned mode, unsigned hints)
+{
+   return vfs_file_open(path, mode, hints, NULL);
+}
+
+libretro_vfs_implementation_file *retro_vfs_file_open_stable_impl(
+      const char *path, struct retro_vfs_file_identity *id)
+{
+   libretro_vfs_implementation_file *stream;
+   if (!id)
+      return NULL;
+   memset(id, 0, sizeof(*id));
+   stream = vfs_file_open(path, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_IMPL_STABLE, id);
+   /* A scheme opened another way drops the hint, and fills no id */
+   if (stream && !(stream->hints & RETRO_VFS_FILE_ACCESS_HINT_IMPL_STABLE))
+   {
+      retro_vfs_file_close_impl(stream);
+      memset(id, 0, sizeof(*id));
+      return NULL;
+   }
+   return stream;
+}
+
 int retro_vfs_file_close_impl(libretro_vfs_implementation_file *stream)
 {
+   int result = 0;
    if (!stream)
       return -1;
 
 #ifdef HAVE_CDROM
    if (stream->scheme == VFS_SCHEME_CDROM)
    {
-      retro_vfs_file_close_cdrom(stream);
+      result = retro_vfs_file_close_cdrom(stream);
       goto end;
    }
 #endif
@@ -1187,23 +2067,65 @@ int retro_vfs_file_close_impl(libretro_vfs_implementation_file *stream)
    if (stream->scheme == VFS_SCHEME_SMB)
    {
       retro_vfs_file_close_smb(stream);
-      goto smbend;
+      goto netend;
+   }
+#endif
+#ifdef HAVE_NFSCLIENT
+   if (stream->scheme == VFS_SCHEME_NFS)
+   {
+      retro_vfs_file_close_nfs(stream);
+      goto netend;
    }
 #endif
 
+#ifdef VFS_POSITIONAL_WIN32
+   {
+      HANDLE at  = (HANDLE)retro_atomic_load_acquire_ptr(&stream->at_handle);
+      HANDLE ovl = (HANDLE)retro_atomic_load_acquire_ptr(&stream->at_ovl);
+      int    i;
+      /* a native stream's at_handle is its own, closed with it */
+      if (at && at != stream->fh)
+         CloseHandle(at);
+      if (ovl)
+         CloseHandle(ovl);
+      for (i = 0; i < 8; i++)
+         if (stream->at_ev[i])
+            CloseHandle(stream->at_ev[i]);
+   }
+#endif
+
+#ifdef VFS_NATIVE
+   if (stream->hints & RFILE_HINT_WIN32_NATIVE)
+   {
+      if (vfs_native_flush(stream) != 0)
+         result = -1;
+      if (!CloseHandle(stream->fh))
+         result = -1;
+      stream->fh = NULL;
+   }
+   else
+#endif
    if ((stream->hints & RFILE_HINT_UNBUFFERED) == 0)
    {
       if (stream->fp)
-         fclose(stream->fp);
+         if (fclose(stream->fp) != 0)
+            result = -1;
    }
    else
    {
 #ifdef VFS_HAVE_FILE_MAPPING
-      if (stream->mapped && (stream->hints & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS))
+      if (     stream->mapped
+            && (stream->hints & (RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS
+                  | RFILE_HINT_LENT_MAP)))
       {
 #if defined(HAVE_MMAP)
          munmap(stream->mapped, stream->mapsize);
 #else
+#ifdef HAVE_THREADS
+         if (stream->warm)
+            vfs_win32_warm_free(stream->warm);
+         stream->warm = NULL;
+#endif
          UnmapViewOfFile(stream->mapped);
          if (stream->map_handle)
          {
@@ -1218,9 +2140,14 @@ int retro_vfs_file_close_impl(libretro_vfs_implementation_file *stream)
    if (stream->fd >= 0)
    {
 #if defined(VITA)
-      sceIoClose((SceUID)stream->fd);
+      if (sceIoClose((SceUID)stream->fd) < 0)
+         result = -1;
 #else
-      close(stream->fd);
+      /* Only a negative return is a failure: on PS2, ps2sdk's close()
+       * passes iomanX's result through, which is the closed descriptor
+       * number on success. */
+      if (close(stream->fd) < 0)
+         result = -1;
 #endif
    }
 #ifdef HAVE_CDROM
@@ -1235,8 +2162,8 @@ end:
       stream->cdrom = NULL;
    }
 #endif
-#ifdef HAVE_SMBCLIENT
-smbend:
+#if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT)
+netend:
 #endif
 
    if (stream->buf)
@@ -1247,7 +2174,7 @@ smbend:
 
    free(stream);
 
-   return 0;
+   return result;
 }
 
 int retro_vfs_file_error_impl(libretro_vfs_implementation_file *stream)
@@ -1262,6 +2189,14 @@ int retro_vfs_file_error_impl(libretro_vfs_implementation_file *stream)
     if (stream->scheme == VFS_SCHEME_SMB)
         return retro_vfs_file_error_smb(stream);
 #endif
+#ifdef HAVE_NFSCLIENT
+    if (stream->scheme == VFS_SCHEME_NFS)
+        return retro_vfs_file_error_nfs(stream);
+#endif
+#ifdef VFS_NATIVE
+   if (stream->hints & RFILE_HINT_WIN32_NATIVE)
+      return stream->nerr;
+#endif
    if (!stream->fp)
       return -1;
    return ferror(stream->fp);
@@ -1269,9 +2204,27 @@ int retro_vfs_file_error_impl(libretro_vfs_implementation_file *stream)
 
 int64_t retro_vfs_file_size_impl(libretro_vfs_implementation_file *stream)
 {
-   if (stream)
-      return stream->size;
-   return 0;
+   if (!stream)
+      return 0;
+#ifdef VFS_SIZE_LAZY
+   if (     (stream->hints & RFILE_HINT_SIZE_STALE)
+         || retro_atomic_load_acquire_int(&stream->size_grown))
+   {
+      int64_t size;
+      /* Cleared before the file is asked: a positional write landing
+       * after this marks it again, so none is missed */
+      int grown = retro_atomic_fetch_and_int(&stream->size_grown, 0);
+      if ((size = (stream->hints & RFILE_HINT_SIZE_STALE)
+               ? vfs_descriptor_size(stream) : vfs_current_size(stream)) >= 0)
+      {
+         stream->size   = size;
+         stream->hints &= ~RFILE_HINT_SIZE_STALE;
+      }
+      else if (grown)
+         retro_atomic_fetch_or_int(&stream->size_grown, 1);
+   }
+#endif
+   return stream->size;
 }
 
 /* Deallocate a range without changing the file's length. See
@@ -1291,14 +2244,10 @@ int64_t retro_vfs_file_size_impl(libretro_vfs_implementation_file *stream)
  * The two control codes are the documented CTL_CODE expansions:
  *   FSCTL_SET_SPARSE    = CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 49, METHOD_BUFFERED, FILE_SPECIAL_ACCESS)
  *   FSCTL_SET_ZERO_DATA = CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 50, METHOD_BUFFERED, FILE_WRITE_DATA)
- * Each is guarded, so a translation unit that has already seen
- * winioctl.h through some other path keeps that header's definitions. */
-#ifndef FSCTL_SET_SPARSE
-#define FSCTL_SET_SPARSE 0x000900c4
-#endif
-#ifndef FSCTL_SET_ZERO_DATA
-#define FSCTL_SET_ZERO_DATA 0x000980c8
-#endif
+ * They carry their own names so a translation unit that also sees
+ * winioctl.h holds one definition of each. */
+#define RA_FSCTL_SET_SPARSE    0x000900c4
+#define RA_FSCTL_SET_ZERO_DATA 0x000980c8
 #ifndef FILE_ZERO_DATA_INFORMATION_DEFINED
 #define FILE_ZERO_DATA_INFORMATION_DEFINED
 typedef struct _RETRO_FILE_ZERO_DATA_INFORMATION
@@ -1309,16 +2258,745 @@ typedef struct _RETRO_FILE_ZERO_DATA_INFORMATION
 #endif
 #endif
 
-#if defined(_WIN32) && !defined(_XBOX)
-/* FILE_NAME_NORMALIZED came in with the Vista SDK, the same generation as
- * GetFinalPathNameByHandleW itself.  The function is resolved by name at
- * run time below precisely so that older toolchains still build this
- * file; the flag has to clear the same bar, so supply the documented
- * value when the SDK does not. */
-#ifndef FILE_NAME_NORMALIZED
-#define FILE_NAME_NORMALIZED 0x0
+#if defined(_WIN32) && !defined(__WINRT__) && !defined(_XBOX)
+/* ntdll's own, declared here: winternl.h is not in every SDK this
+ * builds with */
+typedef struct
+{
+   USHORT Length;
+   USHORT MaximumLength;
+   WCHAR *Buffer;
+} vfs_rp_string_t;
+typedef struct
+{
+   void *status;
+   void *information;
+} vfs_rp_iosb_t;
+typedef LONG (WINAPI *vfs_rp_query_object_t)(HANDLE, int, void*,
+      ULONG, ULONG*);
+typedef LONG (WINAPI *vfs_rp_query_file_t)(HANDLE, vfs_rp_iosb_t*,
+      void*, ULONG, int);
+typedef DWORD (WINAPI *vfs_rp_long_name_t)(LPCWSTR, LPWSTR, DWORD);
+typedef struct
+{
+   ULONG Length;
+   HANDLE RootDirectory;
+   vfs_rp_string_t *ObjectName;
+   ULONG Attributes;
+   void *SecurityDescriptor;
+   void *SecurityQualityOfService;
+} vfs_rp_attributes_t;
+typedef LONG (WINAPI *vfs_rp_open_link_t)(HANDLE*, ULONG,
+      vfs_rp_attributes_t*);
+typedef LONG (WINAPI *vfs_rp_query_link_t)(HANDLE, vfs_rp_string_t*,
+      ULONG*);
+typedef LONG (WINAPI *vfs_rp_close_t)(HANDLE);
+typedef LONG (WINAPI *vfs_rp_query_volume_t)(HANDLE, vfs_rp_iosb_t*,
+      void*, ULONG, int);
+typedef DWORD (WINAPI *vfs_rp_final_name_t)(HANDLE, LPWSTR, DWORD, DWORD);
+
+#define VFS_RP_OBJECT_NAME_INFORMATION     1
+#define VFS_RP_FILE_NORMALIZED_NAME_INFO  48
+#define VFS_RP_FS_SIZE_INFORMATION         3
+#define VFS_RP_FS_ATTRIBUTE_INFORMATION    5
+/* the kernel's "the buffer is too small", in the forms it comes in */
+#define VFS_RP_TOO_SMALL(st) ((st) == (LONG)0x80000005L \
+      || (st) == (LONG)0xC0000004L || (st) == (LONG)0xC0000023L)
+
+/* Each looked up once it is found; a word-sized store, so a thread
+ * reading one either sees it or looks it up again */
+static vfs_rp_query_object_t vfs_rp_query_object;
+static vfs_rp_query_file_t   vfs_rp_query_file;
+static vfs_rp_long_name_t       vfs_rp_long_name;
+static vfs_rp_open_link_t    vfs_rp_open_link;
+static vfs_rp_query_link_t   vfs_rp_query_link;
+static vfs_rp_close_t        vfs_rp_close;
+static vfs_rp_query_volume_t vfs_rp_query_volume;
+/* Vista and later; only for a volume without a drive letter */
+static vfs_rp_final_name_t   vfs_rp_final_name;
+/* The system has no normalized names at all (XP answers
+ * STATUS_INVALID_INFO_CLASS, Wine STATUS_NOT_IMPLEMENTED): not asked
+ * again.  A file system without them says so per file instead. */
+static int                    vfs_rp_no_normalized;
+
+/* The device drive @root ("C:") stands for, into @dev: "\??\C:" read
+ * as the symbolic link it is - what QueryDosDeviceW() answers, without
+ * the \?? directory it opens first.  QueryDosDeviceW() where these are
+ * missing. */
+static bool vfs_rp_drive_device(const WCHAR *root, WCHAR *dev, size_t cap)
+{
+   if (!vfs_rp_open_link)
+   {
+      HMODULE nt = GetModuleHandleA("ntdll.dll");
+      if (nt)
+      {
+         vfs_rp_query_link = (vfs_rp_query_link_t)(void (*)(void))
+            GetProcAddress(nt, "NtQuerySymbolicLinkObject");
+         vfs_rp_close      = (vfs_rp_close_t)(void (*)(void))
+            GetProcAddress(nt, "NtClose");
+         vfs_rp_open_link  = (vfs_rp_open_link_t)(void (*)(void))
+            GetProcAddress(nt, "NtOpenSymbolicLinkObject");
+      }
+   }
+   if (vfs_rp_open_link && vfs_rp_query_link && vfs_rp_close)
+   {
+      WCHAR name[7];
+      vfs_rp_string_t link, target;
+      vfs_rp_attributes_t attr;
+      HANDLE h = NULL;
+      ULONG got = 0;
+      LONG status;
+      name[0] = L'\\';
+      name[1] = L'?';
+      name[2] = L'?';
+      name[3] = L'\\';
+      name[4] = root[0];
+      name[5] = L':';
+      name[6] = L'\0';
+      link.Length              = 6 * sizeof(WCHAR);
+      link.MaximumLength       = 7 * sizeof(WCHAR);
+      link.Buffer              = name;
+      attr.Length              = sizeof(attr);
+      attr.RootDirectory       = NULL;
+      attr.ObjectName          = &link;
+      attr.Attributes          = 0x40; /* OBJ_CASE_INSENSITIVE */
+      attr.SecurityDescriptor  = NULL;
+      attr.SecurityQualityOfService = NULL;
+      /* SYMBOLIC_LINK_QUERY */
+      if (vfs_rp_open_link(&h, 1, &attr) >= 0)
+      {
+         target.Length        = 0;
+         target.MaximumLength = (USHORT)((cap - 1) * sizeof(WCHAR));
+         target.Buffer        = dev;
+         status = vfs_rp_query_link(h, &target, &got);
+         vfs_rp_close(h);
+         if (status >= 0)
+         {
+            dev[target.Length / sizeof(WCHAR)] = L'\0';
+            return true;
+         }
+         return false;
+      }
+   }
+   return QueryDosDeviceW(root, dev, (DWORD)cap) != 0;
+}
+
+/* The drive whose device the @n characters at @name are on, its
+ * device's length in @dev_len: @drive first, as it nearly always is;
+ * another only when a junction led off that volume */
+static WCHAR vfs_rp_drive_of(const WCHAR *name, size_t n, WCHAR drive,
+      size_t *dev_len)
+{
+   WCHAR dev[128];
+   WCHAR root[3];
+   DWORD mask = 0;
+   int i;
+   if (drive >= L'a' && drive <= L'z')
+      drive = (WCHAR)(drive - L'a' + L'A');
+   root[1] = L':';
+   root[2] = L'\0';
+   for (i = -1; i < 26; i++)
+   {
+      size_t dl;
+      if (i < 0)
+      {
+         if (drive < L'A' || drive > L'Z')
+            continue;
+         root[0] = drive;
+      }
+      else
+      {
+         /* the drives there are, asked only now: not cheap everywhere */
+         if (i == 0)
+            mask = GetLogicalDrives();
+         root[0] = (WCHAR)(L'A' + i);
+         if (!(mask & (1UL << i)) || root[0] == drive)
+            continue;
+      }
+      if (!vfs_rp_drive_device(root, dev, sizeof(dev) / sizeof(dev[0])))
+         continue;
+      dl = wcslen(dev);
+      if (dl && dl <= n && !_wcsnicmp(name, dev, dl)
+            && (dl == n || name[dl] == L'\\'))
+      {
+         *dev_len = dl;
+         return root[0];
+      }
+   }
+   return 0;
+}
+
+/* @prefix (ASCII) and then the @n UTF-16 characters at @w, as UTF-8
+ * into @s: the one conversion the name goes through */
+static size_t vfs_rp_emit(char *s, size_t len, const char *prefix,
+      const WCHAR *w, size_t n)
+{
+   size_t pl = strlen(prefix);
+   int    out = 0;
+   if (pl + 1 > len)
+      return 0;
+   memcpy(s, prefix, pl);
+   if (n)
+   {
+      out = WideCharToMultiByte(CP_UTF8, 0, w, (int)n, s + pl,
+            (int)(len - pl - 1), NULL, NULL);
+      if (out <= 0)
+         return 0;
+   }
+   s[pl + out] = '\0';
+   return pl + out;
+}
+
+/* Where the file @handle is open on really is, UTF-8, into @s: what
+ * GetFinalPathNameByHandleW() with FILE_NAME_NORMALIZED and
+ * VOLUME_NAME_DOS answers, without its "\\?\".  From ntdll: the object
+ * name, the normalized name where the file system has one, the drive's
+ * symbolic link - no device driver reached, and the name converted
+ * once, from where the kernel wrote it, into @s.  @drive is the letter
+ * it was opened through, or 0.  Returns the length, 0 where it cannot
+ * tell. */
+static size_t vfs_win32_handle_path(void *handle, wchar_t drive,
+      char *s, size_t len)
+{
+   static const WCHAR mup[]    = L"\\Device\\Mup\\";
+   static const WCHAR lanman[] = L"\\Device\\LanmanRedirector\\";
+   /* most names fit here; a pointer's alignment, as the kernel wants */
+   union { void *align; WCHAR w[512]; } stack_buf;
+   WCHAR *buf   = stack_buf.w;
+   size_t cap   = sizeof(stack_buf.w) / sizeof(WCHAR);
+   WCHAR *heap  = NULL;
+   const WCHAR *name;
+   vfs_rp_iosb_t iosb;
+   ULONG got    = 0;
+   size_t n;
+   size_t dev_len = 0;
+   size_t ret   = 0;
+   WCHAR letter;
+   LONG status;
+   char prefix[3];
+   if (!vfs_rp_query_object || !vfs_rp_query_file)
+   {
+      HMODULE nt = GetModuleHandleA("ntdll.dll");
+      if (!nt)
+         return 0;
+      vfs_rp_query_object = (vfs_rp_query_object_t)(void (*)(void))
+         GetProcAddress(nt, "NtQueryObject");
+      vfs_rp_query_file   = (vfs_rp_query_file_t)(void (*)(void))
+         GetProcAddress(nt, "NtQueryInformationFile");
+      if (!vfs_rp_query_object || !vfs_rp_query_file)
+         return 0;
+   }
+   if (!handle || handle == INVALID_HANDLE_VALUE || !s || len < 4)
+      return 0;
+
+   /* "\Device\HarddiskVolume2\dir\file", where any junction or symlink
+    * on the way led; left where the kernel writes it */
+   status = vfs_rp_query_object((HANDLE)handle,
+         VFS_RP_OBJECT_NAME_INFORMATION, buf, (ULONG)(cap * sizeof(WCHAR)),
+         &got);
+   if (VFS_RP_TOO_SMALL(status))
+   {
+      /* a name is at most 32767 characters */
+      cap  = 32768 + 16;
+      if (!(heap = (WCHAR*)malloc(cap * sizeof(WCHAR))))
+         return 0;
+      buf    = heap;
+      status = vfs_rp_query_object((HANDLE)handle,
+            VFS_RP_OBJECT_NAME_INFORMATION, buf,
+            (ULONG)(cap * sizeof(WCHAR)), &got);
+   }
+   if (status < 0)
+      goto end;
+   name = ((const vfs_rp_string_t*)buf)->Buffer;
+   n    = ((const vfs_rp_string_t*)buf)->Length / sizeof(WCHAR);
+
+   /* A share: "\\server\share\file" */
+   {
+      size_t rest = 0;
+      if (n > 12 && !_wcsnicmp(name, mup, 12))
+         rest = 12;
+      else if (n > 8 && !_wcsnicmp(name, L"\\??\\UNC\\", 8))
+         rest = 8;
+      else if (n > 25 && !_wcsnicmp(name, lanman, 25))
+      {
+         rest = 25;
+         /* XP names a mapped drive's share ";Z:0000000000012345\server" */
+         if (name[25] == L';')
+         {
+            while (rest < n && name[rest] != L'\\')
+               rest++;
+            if (++rest >= n)
+               goto end;
+         }
+      }
+      if (rest)
+      {
+         ret = vfs_rp_emit(s, len, "\\\\", name + rest, n - rest);
+         goto end;
+      }
+   }
+
+   /* "\??\C:\dir", already a drive's (Wine names files so) */
+   if (n >= 6 && name[0] == L'\\' && name[1] == L'?' && name[2] == L'?'
+         && name[3] == L'\\' && name[5] == L':'
+         && (n == 6 || name[6] == L'\\'))
+   {
+      letter  = name[4];
+      dev_len = 6;
+   }
+   else if (!(letter = vfs_rp_drive_of(name, n, drive, &dev_len)))
+   {
+      /* A volume mounted on a folder, not a letter: the mount manager
+       * knows where, so here the system's own call is asked */
+      if (!vfs_rp_final_name)
+         vfs_rp_final_name = (vfs_rp_final_name_t)(void (*)(void))
+            GetProcAddress(GetModuleHandleA("kernel32.dll"),
+                  "GetFinalPathNameByHandleW");
+      if (vfs_rp_final_name)
+      {
+         DWORD fl = vfs_rp_final_name((HANDLE)handle, buf, (DWORD)cap, 0);
+         if (fl && fl < cap)
+         {
+            if (!wcsncmp(buf, L"\\\\?\\UNC\\", 8))
+               ret = vfs_rp_emit(s, len, "\\\\", buf + 8, fl - 8);
+            else if (!wcsncmp(buf, L"\\\\?\\", 4))
+               ret = vfs_rp_emit(s, len, "", buf + 4, fl - 4);
+            else
+               ret = vfs_rp_emit(s, len, "", buf, fl);
+         }
+      }
+      goto end;
+   }
+   prefix[0] = (char)letter;
+   prefix[1] = ':';
+   prefix[2] = '\0';
+
+   /* On-disk case and long names, from the file system (Vista and
+    * later), asked into the room past the name, so that where the file
+    * system cannot tell, the name is still there */
+   {
+      size_t at  = ((size_t)(name + n - buf) + 2 + 1) & ~(size_t)1;
+      ULONG *nfi = (ULONG*)(buf + at);
+      status     = 0;
+      if (     !vfs_rp_no_normalized
+            && cap > at + 2 + 8
+            && (status = vfs_rp_query_file((HANDLE)handle, &iosb, nfi,
+               (ULONG)((cap - at) * sizeof(WCHAR)),
+               VFS_RP_FILE_NORMALIZED_NAME_INFO)) >= 0)
+      {
+         ret = vfs_rp_emit(s, len, prefix, (const WCHAR*)(nfi + 1),
+               *nfi / sizeof(WCHAR));
+         goto end;
+      }
+      if (status == (LONG)0xC0000002L || status == (LONG)0xC0000003L)
+         vfs_rp_no_normalized = 1;
+   }
+
+   /* Before Vista (and on Wine): the name as it was opened, its case
+    * included; an 8.3 name made long, which GetLongPathNameW() does by
+    * reading each component's directory, so only when one looks short */
+   if (n < dev_len)
+      goto end;
+   if (n == dev_len)
+   {
+      ret = vfs_rp_emit(s, len, prefix, L"\\", 1);
+      goto end;
+   }
+   {
+      const WCHAR *rest = name + dev_len;
+      size_t rn         = n - dev_len, k;
+      bool shrt         = false;
+      for (k = 0; k < rn; k++)
+         if (rest[k] == L'~')
+         {
+            shrt = true;
+            break;
+         }
+      if (shrt)
+      {
+         if (!vfs_rp_long_name)
+            vfs_rp_long_name = (vfs_rp_long_name_t)(void (*)(void))
+               GetProcAddress(GetModuleHandleA("kernel32.dll"),
+                     "GetLongPathNameW");
+         if (vfs_rp_long_name)
+         {
+            WCHAR *full = (WCHAR*)malloc((rn + 3 + 32768) * sizeof(WCHAR));
+            if (full)
+            {
+               DWORD ll;
+               full[0] = letter;
+               full[1] = L':';
+               memcpy(full + 2, rest, rn * sizeof(WCHAR));
+               full[rn + 2] = L'\0';
+               /* the same buffer for both is allowed */
+               ll = vfs_rp_long_name(full, full, (DWORD)(rn + 3 + 32768));
+               if (ll && ll < rn + 3 + 32768)
+                  ret = vfs_rp_emit(s, len, "", full, ll);
+               free(full);
+               if (ret)
+                  goto end;
+            }
+         }
+      }
+      ret = vfs_rp_emit(s, len, prefix, rest, rn);
+   }
+end:
+   free(heap);
+   return ret;
+}
+
+/* 95, 98 and ME: no links to follow, and none of the wide calls - they
+ * are stubs there, failing.  The path made absolute and each component
+ * that exists given its long name, in the case it has on disk, with the
+ * ANSI calls; FindFirstFileA() rather than GetLongPathNameA(), which 95
+ * does not have and which fails on a path that is not all there. */
+static bool vfs_win9x_resolve(char *s, size_t len)
+{
+   WIN32_FIND_DATAA fd;
+   wchar_t *w;
+   char *in, *full, *acc;
+   size_t i, n, root;
+   bool ok = false;
+   if (!(w = utf8_to_utf16_string_alloc(s)))
+      return false;
+   if (!(in = (char*)malloc(3 * MAX_PATH)))
+   {
+      free(w);
+      return false;
+   }
+   full = in + MAX_PATH;
+   acc  = full + MAX_PATH;
+   i    = WideCharToMultiByte(CP_ACP, 0, w, -1, in, MAX_PATH, NULL, NULL);
+   free(w);
+   if (!i)
+      goto end;
+   n = GetFullPathNameA(in, MAX_PATH, full, NULL);
+   if (!n || n >= MAX_PATH)
+      goto end;
+
+   /* The root stays as it is: "C:\" or "\\server\share\" */
+   if (full[0] && full[1] == ':')
+      root = (full[2] == '\\') ? 3 : 2;
+   else if (full[0] == '\\' && full[1] == '\\')
+   {
+      unsigned seps = 0;
+      for (root = 2; full[root]; root++)
+      {
+         if (IsDBCSLeadByte((BYTE)full[root]) && full[root + 1])
+            root++;
+         else if (full[root] == '\\' && ++seps == 2)
+         {
+            root++;
+            break;
+         }
+      }
+   }
+   else
+      goto end;
+   memcpy(acc, full, root);
+   acc[root] = '\0';
+
+   for (i = root; full[i]; )
+   {
+      size_t k, at = strlen(acc);
+      bool wild = false;
+      HANDLE h;
+      /* one component; a '\\' can be a DBCS trail byte */
+      for (k = i; full[k] && full[k] != '\\'; k++)
+      {
+         if (full[k] == '*' || full[k] == '?')
+            wild = true;
+         if (IsDBCSLeadByte((BYTE)full[k]) && full[k + 1])
+            k++;
+      }
+      if (at + (k - i) + 2 > MAX_PATH)
+         goto end;
+      memcpy(acc + at, full + i, k - i);
+      acc[at + (k - i)] = '\0';
+      if (    wild
+          || (h = FindFirstFileA(acc, &fd)) == INVALID_HANDLE_VALUE)
+      {
+         /* not there (yet): the rest as it was given */
+         if (at + strlen(full + i) + 1 > MAX_PATH)
+            goto end;
+         strcpy(acc + at, full + i);
+         break;
+      }
+      FindClose(h);
+      if (at + strlen(fd.cFileName) + 2 > MAX_PATH)
+         goto end;
+      strcpy(acc + at, fd.cFileName);
+      if (full[k] == '\\')
+      {
+         strcat(acc, "\\");
+         k++;
+      }
+      i = k;
+   }
+
+   {
+      int wn = MultiByteToWideChar(CP_ACP, 0, acc, -1, NULL, 0);
+      char *out;
+      if (wn <= 0 || !(w = (wchar_t*)malloc(wn * sizeof(wchar_t))))
+         goto end;
+      MultiByteToWideChar(CP_ACP, 0, acc, -1, w, wn);
+      out = utf16_to_utf8_string_alloc(w);
+      free(w);
+      if (out)
+      {
+         strlcpy(s, out, len);
+         free(out);
+         ok = true;
+      }
+   }
+end:
+   free(in);
+   return ok;
+}
 #endif
+
+
+static char *vfs_resolve_weak(char *s, size_t len)
+{
+/* No realpath() in these C libraries */
+#if defined(RARCH_CONSOLE) || defined(__WINRT__) || defined(_XBOX) \
+      || defined(PS2) || defined(PSP) || defined(VITA) \
+      || defined(__PS3__) || defined(__PSL1GHT__) || defined(ORBIS) \
+      || defined(_3DS) || defined(GEKKO) || defined(WIIU) \
+      || defined(HAVE_LIBNX)
+   (void)s;
+   (void)len;
+   return NULL;
+#elif defined(_WIN32)
+   /* in, full and head in one block; the resolved part is written
+    * straight into @s as UTF-8, the rest after it */
+   wchar_t *in;
+   wchar_t *full;
+   wchar_t *head;
+   size_t cut;
+   size_t r_len        = 0;
+   const wchar_t *tail = NULL;
+   bool ok             = false;
+   if (!s || !*s)
+      return NULL;
+   /* the high bit: 95, 98 or ME */
+   if (GetVersion() & 0x80000000UL)
+      return vfs_win9x_resolve(s, len) ? s : NULL;
+   if (!(in = (wchar_t*)malloc(3 * PATH_MAX_LENGTH * sizeof(wchar_t))))
+      return NULL;
+   full = in + PATH_MAX_LENGTH;
+   head = full + PATH_MAX_LENGTH;
+   if (!MultiByteToWideChar(CP_UTF8, 0, s, -1, in, PATH_MAX_LENGTH))
+      goto end;
+   /* Absolute and lexically resolved first: Windows resolves ".."
+    * before it reaches the file system anyway */
+   if (!_wfullpath(full, in, PATH_MAX_LENGTH))
+      goto end;
+   wcscpy(head, full);
+   cut = wcslen(full);
+   for (;;)
+   {
+      HANDLE h = CreateFileW(head, 0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+            OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+      if (h != INVALID_HANDLE_VALUE)
+      {
+         r_len = vfs_win32_handle_path(h,
+               (head[1] == L':') ? head[0] : 0, s, len);
+         CloseHandle(h);
+         if (r_len)
+            tail = full + cut;
+         break;
+      }
+      /* Drop the last component */
+      while (cut > 0 && (full[cut - 1] == L'\\' || full[cut - 1] == L'/'))
+         cut--;
+      while (cut > 0 && full[cut - 1] != L'\\' && full[cut - 1] != L'/')
+         cut--;
+      if (cut == 0)
+         break;
+      wcsncpy(head, full, cut);
+      head[cut] = L'\0';
+   }
+   if (!tail)
+   {
+      /* Nothing to resolve links with (a volume without a letter on
+       * XP): the absolute, lexically resolved path is the answer */
+      ok = vfs_rp_emit(s, len, "", full, wcslen(full)) != 0;
+      goto end;
+   }
+   if (*tail)
+   {
+      size_t tn = wcslen(tail);
+      if (s[r_len - 1] != '\\')
+      {
+         if (r_len + 2 > len)
+            goto end;
+         s[r_len++] = '\\';
+         s[r_len]   = '\0';
+      }
+      if (!vfs_rp_emit(s + r_len, len - r_len, "", tail, tn))
+         goto end;
+   }
+   ok = true;
+end:
+   free(in);
+   return ok ? s : NULL;
+#else
+   /* head and joined in one block on the heap: two paths are more than
+    * a thread's stack on the small targets can spare */
+   char *head;
+   char *joined;
+   char *ret       = NULL;
+   size_t cut;
+   char *real_path = NULL;
+   if (!s || !*s || !(head = (char*)malloc(2 * PATH_MAX_LENGTH)))
+      return NULL;
+   joined = head + PATH_MAX_LENGTH;
+   if (strlcpy(head, s, PATH_MAX_LENGTH) >= PATH_MAX_LENGTH)
+      goto end;
+   cut = strlen(head);
+   for (;;)
+   {
+      /* realpath() fails on a path that does not exist (yet): back
+       * one component at a time until a leading part does */
+      if ((real_path = realpath(head, NULL)))
+         break;
+      while (cut > 0 && s[cut - 1] == '/')
+         cut--;
+      while (cut > 0 && s[cut - 1] != '/')
+         cut--;
+      if (cut == 0)
+         break;
+      /* The leading part, without its closing slash unless it is the root */
+      head[cut > 1 ? cut - 1 : cut] = '\0';
+   }
+   if (!real_path)
+   {
+      /* No part of it exists: by its text alone */
+      if (strlcpy(joined, s, PATH_MAX_LENGTH) >= PATH_MAX_LENGTH)
+         goto end;
+   }
+   else
+   {
+      const char *tail = s + cut;
+      size_t _len      = strlcpy(joined, real_path, PATH_MAX_LENGTH);
+      free(real_path);
+      if (_len >= PATH_MAX_LENGTH)
+         goto end;
+      if (*tail)
+      {
+         if (_len + 1 + strlen(tail) >= PATH_MAX_LENGTH)
+            goto end;
+         if (_len == 0 || joined[_len - 1] != '/')
+            joined[_len++] = '/';
+         strlcpy(joined + _len, tail, PATH_MAX_LENGTH - _len);
+      }
+   }
+   if (!path_resolve_lexical(joined, PATH_MAX_LENGTH))
+      goto end;
+   strlcpy(s, joined, len);
+   ret = s;
+end:
+   free(head);
+   return ret;
 #endif
+}
+
+
+int retro_vfs_resolve_path_impl(char *s, size_t len)
+{
+   return vfs_resolve_weak(s, len) ? 0 : -1;
+}
+
+int retro_vfs_file_get_real_path_impl(libretro_vfs_implementation_file *stream,
+      char *s, size_t len)
+{
+   if (!stream || !s || !len || stream->scheme != VFS_SCHEME_NONE)
+      return -1;
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+   {
+      HANDLE handle = stream->fh;
+      const char *orig = stream->orig_path;
+      /* 95, 98 and ME: no links, and no name from a handle - the path
+       * it was opened by, made long and given its case on disk */
+      if (GetVersion() & 0x80000000UL)
+      {
+         if (!orig || strlcpy(s, orig, len) >= len)
+            return -1;
+         return vfs_win9x_resolve(s, len) ? 0 : -1;
+      }
+      if (!handle || handle == INVALID_HANDLE_VALUE)
+      {
+         if (!stream->fp)
+            return -1;
+         handle = (HANDLE)_get_osfhandle(_fileno(stream->fp));
+         if (handle == INVALID_HANDLE_VALUE)
+            return -1;
+      }
+      return vfs_win32_handle_path(handle,
+            (orig && orig[0] && orig[1] == ':')
+            ? (wchar_t)(unsigned char)orig[0] : 0, s, len) ? 0 : -1;
+   }
+#elif defined(_WIN32) || defined(RARCH_CONSOLE) || defined(PS2) \
+      || defined(PSP) || defined(VITA) || defined(__PS3__) \
+      || defined(__PSL1GHT__) || defined(ORBIS) || defined(_3DS) \
+      || defined(GEKKO) || defined(WIIU) || defined(HAVE_LIBNX)
+   return -1;
+#else
+   {
+      int fd = stream->fd;
+      if (fd < 0 && stream->fp)
+         fd = fileno(stream->fp);
+#if defined(__APPLE__) && defined(F_GETPATH)
+      /* the name the kernel has for the open file */
+      if (fd >= 0)
+      {
+         char *buf = (char*)malloc(PATH_MAX > 1024 ? PATH_MAX : 1024);
+         if (buf)
+         {
+            if (fcntl(fd, F_GETPATH, buf) != -1 && strlcpy(s, buf, len) < len)
+            {
+               free(buf);
+               return 0;
+            }
+            free(buf);
+         }
+      }
+#endif
+#if defined(__linux__)
+      /* /proc's link to the open file; a file since removed is named
+       * "... (deleted)" there, which is no path */
+      if (fd >= 0)
+      {
+         char link[32];
+         ssize_t r;
+         sprintf(link, "/proc/self/fd/%d", fd);
+         r = readlink(link, s, len - 1);
+         if (r > 0 && (size_t)r < len - 1 && s[0] == '/')
+         {
+            s[r] = '\0';
+            if (!(r > 10 && !strcmp(s + r - 10, " (deleted)")))
+               return 0;
+         }
+      }
+#endif
+      /* elsewhere, or with no /proc: the path it was opened by */
+      if (stream->orig_path)
+      {
+         char *r = realpath(stream->orig_path, NULL);
+         if (r)
+         {
+            size_t l = strlcpy(s, r, len);
+            free(r);
+            if (l < len)
+               return 0;
+         }
+      }
+      return -1;
+   }
+#endif
+}
 
 /* Allocation unit of the filesystem holding this file: the smallest span
  * retro_vfs_file_punch_hole_impl can actually free. 0 when unknown.
@@ -1347,60 +3025,41 @@ int64_t retro_vfs_file_get_sparse_granularity_impl(
  * system that cannot resolve these names. */
 #if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
    {
-      /* GetFinalPathNameByHandleW and GetVolumeInformationByHandleW are
-       * Vista and later. Importing them statically costs more than the
-       * feature is worth: the loader resolves imports before main, so a
-       * binary that names them will not start at all on 9x or XP, and
-       * mingw does not even declare them below _WIN32_WINNT 0x0600, which
-       * is what the i686 MXE build targets. Resolved by name instead, so
-       * older systems simply report "unknown" and skip sparse handling. */
-      typedef DWORD (WINAPI *final_path_t)(HANDLE, LPWSTR, DWORD, DWORD);
-      typedef BOOL  (WINAPI *vol_info_t)(HANDLE, LPWSTR, DWORD, LPDWORD,
-            LPDWORD, LPDWORD, LPWSTR, DWORD);
-      typedef BOOL  (WINAPI *vol_path_t)(LPCWSTR, LPWSTR, DWORD);
-      typedef BOOL  (WINAPI *disk_free_t)(LPCWSTR, LPDWORD, LPDWORD,
-            LPDWORD, LPDWORD);
-
-      static final_path_t p_final_path = NULL;
-      static vol_info_t   p_vol_info   = NULL;
-      static vol_path_t   p_vol_path   = NULL;
-      static disk_free_t  p_disk_free  = NULL;
-      static int          resolved     = 0;
-
-      DWORD    sectors_per_cluster = 0;
-      DWORD    bytes_per_sector    = 0;
-      DWORD    tmp1                = 0;
-      DWORD    tmp2                = 0;
-      DWORD    len;
-      HANDLE   handle              = stream->fh;
-      wchar_t *final_path;
-      wchar_t  root[MAX_PATH + 1];
-      wchar_t  fs_name[MAX_PATH + 1];
-      int64_t  cluster;
-
-      if (!resolved)
+      /* Both answers come from the volume the handle is on, through
+       * ntdll: its allocation unit and its file system's name.  No path
+       * to resolve first (a junction cannot mislead it, a volume mounted
+       * on a folder is no harder), nothing allocated, and from NT 4.0 on.
+       * 9x has no such call and reports "unknown". */
+      struct
       {
-         HMODULE k32 = GetModuleHandleA("kernel32.dll");
-
-         resolved = 1;
-         if (k32)
+         LARGE_INTEGER total;
+         LARGE_INTEGER available;
+         ULONG         sectors_per_unit;
+         ULONG         bytes_per_sector;
+      } size_info;
+      union
+      {
+         void *align;
+         struct
          {
-            p_final_path = (final_path_t)GetProcAddress(k32,
-                  "GetFinalPathNameByHandleW");
-            p_vol_info   = (vol_info_t)GetProcAddress(k32,
-                  "GetVolumeInformationByHandleW");
-            /* Wide GetVolumePathName is 2000 and later, and 9x does not
-             * export it at all -- a static import would stop the binary
-             * loading there, so every one of these is resolved by name. */
-            p_vol_path   = (vol_path_t)GetProcAddress(k32,
-                  "GetVolumePathNameW");
-            p_disk_free  = (disk_free_t)GetProcAddress(k32,
-                  "GetDiskFreeSpaceW");
-         }
-      }
+            ULONG attributes;
+            LONG  max_component;
+            ULONG name_bytes;
+            WCHAR name[32];
+         } info;
+      } fs;
+      vfs_rp_iosb_t iosb;
+      HANDLE        handle = stream->fh;
+      int64_t       cluster;
 
-      if (!p_final_path || !p_vol_path || !p_disk_free)
-         return 0;
+      if (!vfs_rp_query_volume)
+      {
+         HMODULE nt = GetModuleHandleA("ntdll.dll");
+         if (!nt || !(vfs_rp_query_volume = (vfs_rp_query_volume_t)
+                  (void (*)(void))GetProcAddress(nt,
+                     "NtQueryVolumeInformationFile")))
+            return 0;
+      }
 
       if (!handle || handle == INVALID_HANDLE_VALUE)
       {
@@ -1411,49 +3070,22 @@ int64_t retro_vfs_file_get_sparse_granularity_impl(
             return 0;
       }
 
-      /* The volume that matters is the one the file really lives on, so
-       * the path has to be resolved through any junctions first. */
-      len = p_final_path(handle, NULL, 0, FILE_NAME_NORMALIZED);
-      if (len == 0)
+      if (vfs_rp_query_volume(handle, &iosb, &size_info, sizeof(size_info),
+               VFS_RP_FS_SIZE_INFORMATION) < 0)
          return 0;
-
-      final_path = (wchar_t*)calloc(len + 1, sizeof(wchar_t));
-      if (!final_path)
-         return 0;
-
-      if (p_final_path(handle, final_path, len, FILE_NAME_NORMALIZED) == 0)
-      {
-         free(final_path);
-         return 0;
-      }
-
-      /* GetVolumePathNameW gives the mount point, which is what
-       * GetDiskFreeSpaceW wants, and unlike splitting the string by hand
-       * it copes with a path mounted on a folder rather than a letter. */
-      if (!p_vol_path(final_path, root, MAX_PATH))
-      {
-         free(final_path);
-         return 0;
-      }
-      free(final_path);
-
-      if (!p_disk_free(root, &sectors_per_cluster, &bytes_per_sector,
-               &tmp1, &tmp2))
-         return 0;
-
-      cluster = (int64_t)sectors_per_cluster * (int64_t)bytes_per_sector;
+      cluster = (int64_t)size_info.sectors_per_unit
+              * (int64_t)size_info.bytes_per_sector;
 
       /* On NTFS the cluster size is not the answer. A sparse file is
        * deallocated in compression units, which are 16 clusters, capped
        * at 64K -- so a 4K-cluster volume, the common case, frees in 64K
        * chunks and punching a single 4K cluster frees nothing at all.
        * Other filesystems deallocate by cluster, so the cluster size
-       * stands. Without the volume query, assume the conservative case. */
-      if (!p_vol_info)
-         return cluster;
-
-      if (p_vol_info(handle, NULL, 0, NULL, NULL, NULL, fs_name, MAX_PATH)
-            && !wcscmp(fs_name, L"NTFS"))
+       * stands.  A name longer than the room here is not "NTFS". */
+      if (     vfs_rp_query_volume(handle, &iosb, &fs.info, sizeof(fs.info),
+                  VFS_RP_FS_ATTRIBUTE_INFORMATION) >= 0
+            && fs.info.name_bytes == 4 * sizeof(WCHAR)
+            && !wcsncmp(fs.info.name, L"NTFS", 4))
       {
          const int64_t unit = cluster * 16;
          return (unit > 65536) ? 65536 : unit;
@@ -1477,14 +3109,11 @@ int64_t retro_vfs_file_get_sparse_granularity_impl(
 
       if (fstat(fd, &st) != 0)
          return 0;
-      if (st.st_blksize <= 0)
-         return 0;
-
-      return (int64_t)st.st_blksize;
+      if (st.st_blksize > 0)
+         return (int64_t)st.st_blksize;
    }
-#else
-   return 0;
 #endif
+   return 0;
 }
 
 int retro_vfs_file_punch_hole_impl(libretro_vfs_implementation_file *stream,
@@ -1498,14 +3127,30 @@ int retro_vfs_file_punch_hole_impl(libretro_vfs_implementation_file *stream,
       RETRO_FILE_ZERO_DATA_INFORMATION zero_info;
       DWORD                      returned = 0;
       HANDLE                     handle   = stream->fh;
+      int64_t                    fp_pos   = -1;
+      BOOL                       ok;
+#ifdef VFS_NATIVE
+      /* the range zeroed in the file, not in the buffer */
+      if (stream->hints & RFILE_HINT_WIN32_NATIVE)
+      {
+         if (vfs_native_flush(stream) != 0)
+            return -1;
+         stream->nbuf_len = 0;
+      }
+#endif
 
       if (!handle || handle == INVALID_HANDLE_VALUE)
       {
-         if (!stream->fp)
+         /* writes stdio still holds go in first, so the range is zero */
+         if (     !stream->fp
+               || (fp_pos = retro_vfs_fp_settle(stream->fp)) < 0)
             return -1;
          handle = (HANDLE)_get_osfhandle(_fileno(stream->fp));
          if (handle == INVALID_HANDLE_VALUE)
+         {
+            retro_vfs_fp_seek64(stream->fp, fp_pos, SEEK_SET);
             return -1;
+         }
       }
 
       /* The file has to be marked sparse before a zero-data range does
@@ -1513,16 +3158,17 @@ int retro_vfs_file_punch_hole_impl(libretro_vfs_implementation_file *stream,
        * zeroes, which is correct but saves nothing. Marking is idempotent. */
       {
          DWORD tmp = 0;
-         DeviceIoControl(handle, FSCTL_SET_SPARSE, NULL, 0, NULL, 0, &tmp, NULL);
+         DeviceIoControl(handle, RA_FSCTL_SET_SPARSE, NULL, 0, NULL, 0, &tmp, NULL);
       }
 
       zero_info.FileOffset.QuadPart      = offset;
       zero_info.BeyondFinalZero.QuadPart = offset + len;
 
-      if (!DeviceIoControl(handle, FSCTL_SET_ZERO_DATA, &zero_info,
-               sizeof(zero_info), NULL, 0, &returned, NULL))
-         return -1;
-      return 0;
+      ok = DeviceIoControl(handle, RA_FSCTL_SET_ZERO_DATA, &zero_info,
+            sizeof(zero_info), NULL, 0, &returned, NULL);
+      if (fp_pos >= 0)
+         retro_vfs_fp_seek64(stream->fp, fp_pos, SEEK_SET);
+      return ok ? 0 : -1;
    }
 /* fallocate() sits behind _GNU_SOURCE in glibc (it is gated on __USE_GNU),
  * so whether it is *declared* depends on the consumer's feature-test
@@ -1532,25 +3178,32 @@ int retro_vfs_file_punch_hole_impl(libretro_vfs_implementation_file *stream,
  * undeclared function -- a warning today, an error on stricter
  * compilers, and wrong argument passing for the off_t pair on 32-bit.
  * Require the declaration too, and fall through to the unsupported
- * path when it is absent. */
+ * path when it is absent. uClibc declares it only from uClibc-ng 1.0
+ * on, and only with its Linux-specific API enabled. */
 #elif defined(__linux__) && defined(FALLOC_FL_PUNCH_HOLE) \
-      && (defined(_GNU_SOURCE) || defined(__USE_GNU))
+      && (defined(_GNU_SOURCE) || defined(__USE_GNU)) \
+      && (!defined(__UCLIBC__) || (defined(__UCLIBC_LINUX_SPECIFIC__) \
+         && defined(__UCLIBC_MAJOR__) && __UCLIBC_MAJOR__ >= 1))
    {
-      int fd = stream->fd;
+      int     fd     = stream->fd;
+      int64_t fp_pos = -1;
+      int     ok;
 
       if (fd < 0)
       {
-         if (!stream->fp)
+         /* writes stdio holds go in first, so the range is zero */
+         if (     !stream->fp
+               || (fp_pos = retro_vfs_fp_settle(stream->fp)) < 0)
             return -1;
          fd = fileno(stream->fp);
-         if (fd < 0)
-            return -1;
       }
 
-      if (fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
-               (off_t)offset, (off_t)len) != 0)
-         return -1;
-      return 0;
+      ok =   fd >= 0
+          && fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+               (off_t)offset, (off_t)len) == 0;
+      if (fp_pos >= 0)
+         retro_vfs_fp_seek64(stream->fp, fp_pos, SEEK_SET);
+      return ok ? 0 : -1;
    }
 #else
    /* No hole punching on this platform. */
@@ -1562,6 +3215,53 @@ int retro_vfs_file_punch_hole_impl(libretro_vfs_implementation_file *stream,
 
 int64_t retro_vfs_file_truncate_impl(libretro_vfs_implementation_file *stream, int64_t len)
 {
+   /* The descriptor itself on the descriptor path, the stream's below */
+   int     fd     = -1;
+   int     done   = 0;
+   int64_t fp_pos = -1; /* the stdio stream's, to go back to */
+#ifdef VFS_NATIVE
+   /* The handle's end moved to @len, after the writes the buffer holds;
+    * what it held as read may lie past the new end */
+   if (stream && (stream->hints & RFILE_HINT_WIN32_NATIVE))
+   {
+      LONG hi = (LONG)((uint64_t)len >> 32);
+      if (     len < 0
+            || !(stream->hints & RFILE_HINT_NATIVE_WRITE)
+            || vfs_native_flush(stream) != 0)
+         return -1;
+      stream->nbuf_len = 0;
+      SetLastError(NO_ERROR);
+      if (     (SetFilePointer(stream->fh, (LONG)(DWORD)(len & 0xffffffff), &hi,
+                  FILE_BEGIN) == INVALID_SET_FILE_POINTER
+               && GetLastError() != NO_ERROR)
+            || !SetEndOfFile(stream->fh))
+         return -1;
+      stream->size = len;
+      return 0;
+   }
+#endif
+   if (stream)
+   {
+      if (stream->hints & RFILE_HINT_UNBUFFERED)
+      {
+#ifdef VFS_HAVE_FILE_MAPPING
+         /* A mapped stream is read only */
+         if (stream->hints & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS)
+            return -1;
+#endif
+         fd = stream->fd;
+      }
+      /* writes stdio still holds go in first, and are cut with the rest */
+      else if (stream->fp
+            && (fp_pos = retro_vfs_fp_settle(stream->fp)) >= 0)
+#ifdef _WIN32
+         fd = _fileno(stream->fp);
+#elif !defined(VITA) && !defined(PSP) && !defined(PS2) && !defined(ORBIS)
+         fd = fileno(stream->fp);
+#else
+         fd = -1;
+#endif
+   }
 #ifdef _WIN32
    /* _chsize takes a long and silently truncates lengths > LONG_MAX
     * (2 GiB on Windows) -- present on all Windows CRTs including
@@ -1572,27 +3272,23 @@ int64_t retro_vfs_file_truncate_impl(libretro_vfs_implementation_file *stream, i
     * an error for larger lengths rather than silently truncating
     * the file. */
 #if defined(_MSC_VER) && _MSC_VER >= 1400
-   if (stream && stream->fp && _chsize_s(_fileno(stream->fp), len) == 0)
-   {
-	   stream->size = len;
-	   return 0;
-   }
+   done = fd >= 0 && _chsize_s(fd, len) == 0;
 #else
-   if (stream && stream->fp && len >= 0 && len <= (int64_t)LONG_MAX
-         && _chsize(_fileno(stream->fp), (long)len) == 0)
-   {
-	   stream->size = len;
-	   return 0;
-   }
+   done =   fd >= 0 && len >= 0 && len <= (int64_t)LONG_MAX
+         && _chsize(fd, (long)len) == 0;
 #endif
-#elif !defined(VITA) && !defined(PSP) && !defined(PS2) && !defined(ORBIS) && (!defined(SWITCH) || defined(HAVE_LIBNX))
-   if (stream && stream->fp && ftruncate(fileno(stream->fp), (off_t)len) == 0)
-   {
-      stream->size = len;
-      return 0;
-   }
+#elif !defined(VITA) && !defined(PSP) && !defined(PS2) && !defined(ORBIS)
+   done = fd >= 0 && ftruncate(fd, (off_t)len) == 0;
+#else
+   (void)fd;
 #endif
-   return -1;
+   if (fp_pos >= 0)
+      retro_vfs_fp_seek64(stream->fp, fp_pos, SEEK_SET);
+   if (!done)
+      return -1;
+   stream->size   = len;
+   stream->hints &= ~RFILE_HINT_SIZE_STALE;
+   return 0;
 }
 
 int64_t retro_vfs_file_tell_impl(libretro_vfs_implementation_file *stream)
@@ -1600,6 +3296,10 @@ int64_t retro_vfs_file_tell_impl(libretro_vfs_implementation_file *stream)
    if (!stream)
       return -1;
 
+#ifdef VFS_NATIVE
+   if (stream->hints & RFILE_HINT_WIN32_NATIVE)
+      return (int64_t)stream->npos;
+#endif
    if ((stream->hints & RFILE_HINT_UNBUFFERED) == 0)
    {
 #ifdef HAVE_CDROM
@@ -1610,7 +3310,13 @@ int64_t retro_vfs_file_tell_impl(libretro_vfs_implementation_file *stream)
       if (stream->scheme == VFS_SCHEME_SMB)
          return retro_vfs_file_tell_smb(stream);
 #endif
-      return retro_vfs_fp_tell64(stream->fp);
+#ifdef HAVE_NFSCLIENT
+      if (stream->scheme == VFS_SCHEME_NFS)
+         return retro_vfs_file_tell_nfs(stream);
+#endif
+      if (stream->stdio_pos < 0)
+         stream->stdio_pos = retro_vfs_fp_tell64(stream->fp);
+      return stream->stdio_pos;
    }
 #ifdef VFS_HAVE_FILE_MAPPING
    /* Need to check stream->mapped because this function
@@ -1628,6 +3334,43 @@ int64_t retro_vfs_file_seek_impl(libretro_vfs_implementation_file *stream,
    return retro_vfs_file_seek_internal(stream, offset, seek_position);
 }
 
+int64_t retro_vfs_file_view_impl(libretro_vfs_implementation_file *stream,
+      uint64_t len, const uint8_t **ptr)
+{
+   if (!stream || !ptr || len > (uint64_t)INT64_MAX)
+      return -1;
+
+   if ((stream->hints & RFILE_HINT_UNBUFFERED) == 0)
+   {
+#ifdef HAVE_SMBCLIENT
+      if (stream->scheme == VFS_SCHEME_SMB)
+         return retro_vfs_file_view_smb(stream, len, ptr);
+#endif
+#ifdef HAVE_NFSCLIENT
+      if (stream->scheme == VFS_SCHEME_NFS)
+         return retro_vfs_file_view_nfs(stream, len, ptr);
+#endif
+      return -1;
+   }
+#ifdef VFS_HAVE_FILE_MAPPING
+   if (stream->mapped
+         && (stream->hints & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS))
+   {
+      if (stream->mappos >= stream->mapsize)
+         return stream->mappos == stream->mapsize ? 0 : -1;
+      if (len > stream->mapsize - stream->mappos)
+         len = stream->mapsize - stream->mappos;
+#if defined(_WIN32) && !defined(_XBOX) && !defined(HAVE_MMAP)
+      vfs_win32_readahead(stream, stream->mappos, len);
+#endif
+      *ptr             = &stream->mapped[stream->mappos];
+      stream->mappos  += len;
+      return (int64_t)len;
+   }
+#endif
+   return -1;
+}
+
 int64_t retro_vfs_file_read_impl(libretro_vfs_implementation_file *stream,
       void *s, uint64_t len)
 {
@@ -1643,6 +3386,10 @@ int64_t retro_vfs_file_read_impl(libretro_vfs_implementation_file *stream,
    if (len > (uint64_t)INT64_MAX)
       return -1;
 
+#ifdef VFS_NATIVE
+   if (stream->hints & RFILE_HINT_WIN32_NATIVE)
+      return vfs_native_read(stream, s, len);
+#endif
    if ((stream->hints & RFILE_HINT_UNBUFFERED) == 0)
    {
 #ifdef HAVE_CDROM
@@ -1652,6 +3399,10 @@ int64_t retro_vfs_file_read_impl(libretro_vfs_implementation_file *stream,
 #ifdef HAVE_SMBCLIENT
       if (stream->scheme == VFS_SCHEME_SMB)
          return retro_vfs_file_read_smb(stream, s, len);
+#endif
+#ifdef HAVE_NFSCLIENT
+      if (stream->scheme == VFS_SCHEME_NFS)
+         return retro_vfs_file_read_nfs(stream, s, len);
 #endif
       /* bionic's stdio dispatches fread through the FILE's int-typed
        * read callback: a single count above INT_MAX truncates to a
@@ -1669,10 +3420,17 @@ int64_t retro_vfs_file_read_impl(libretro_vfs_implementation_file *stream,
             size_t _got   = fread(p, 1, _chunk, stream->fp);
             total        += _got;
             if (_got < _chunk)
+            {
+               /* past an error, where it stands is stdio's to say */
+               if (ferror(stream->fp))
+                  stream->stdio_pos = -1;
                break;
+            }
             p            += _got;
             len          -= _got;
          }
+         if (stream->stdio_pos >= 0)
+            stream->stdio_pos += (int64_t)total;
          return (int64_t)total;
       }
    }
@@ -1700,6 +3458,9 @@ int64_t retro_vfs_file_read_impl(libretro_vfs_implementation_file *stream,
             len = remaining;
       }
 
+#if defined(_WIN32) && !defined(_XBOX) && !defined(HAVE_MMAP)
+      vfs_win32_readahead(stream, stream->mappos, len);
+#endif
       memcpy(s, &stream->mapped[stream->mappos], (size_t)len);
       stream->mappos += len;
 
@@ -1720,7 +3481,7 @@ int64_t retro_vfs_file_read_impl(libretro_vfs_implementation_file *stream,
 #if defined(VITA)
          ssize_t _got   = (ssize_t)sceIoRead((SceUID)stream->fd, p, (SceSize)_chunk);
 #else
-         ssize_t _got   = read(stream->fd, p, _chunk);
+         ssize_t _got   = read(stream->fd, p, (unsigned)_chunk);
 #endif
          if (_got < 0)
             return (total != 0) ? (int64_t)total : -1;
@@ -1742,8 +3503,22 @@ int64_t retro_vfs_file_write_impl(libretro_vfs_implementation_file *stream, cons
    if (!stream)
       return -1;
 
+#ifdef VFS_NATIVE
+   if (stream->hints & RFILE_HINT_WIN32_NATIVE)
+      return vfs_native_write(stream, s, len);
+#endif
    if ((stream->hints & RFILE_HINT_UNBUFFERED) == 0)
    {
+#ifdef HAVE_NFSCLIENT
+      if (stream->scheme == VFS_SCHEME_NFS)
+      {
+         pos = retro_vfs_file_tell_nfs(stream);
+         ret = retro_vfs_file_write_nfs(stream, s, len);
+         if (ret != -1 && pos + ret > stream->size)
+            stream->size = pos + ret;
+         return ret;
+      }
+#endif
 #ifdef HAVE_SMBCLIENT
       if (stream->scheme == VFS_SCHEME_SMB)
       {
@@ -1754,6 +3529,8 @@ int64_t retro_vfs_file_write_impl(libretro_vfs_implementation_file *stream, cons
          return ret;
       }
 #endif
+      /* the position kept, so no tell per write; stdio asked once
+       * where it is not known */
       pos = retro_vfs_file_tell_impl(stream);
       /* Same int-typed stdio callback contract as the read side:
        * chunk so no single fwrite count exceeds what bionic takes. */
@@ -1772,6 +3549,9 @@ int64_t retro_vfs_file_write_impl(libretro_vfs_implementation_file *stream, cons
             len          -= _put;
          }
          ret = (ssize_t)total;
+         /* a short write leaves stdio's position its own to say */
+         stream->stdio_pos = (len != 0 || pos < 0) ? -1
+            : pos + (int64_t)total;
       }
 
       if (ret > 0 && pos + ret > stream->size)
@@ -1784,7 +3564,9 @@ int64_t retro_vfs_file_write_impl(libretro_vfs_implementation_file *stream, cons
       return -1;
 #endif
 
+#ifndef VFS_SIZE_LAZY
    pos = retro_vfs_file_tell_impl(stream);
+#endif
    /* write() shares read()'s MAX_RW_COUNT clamp; loop for the full
     * count. */
    {
@@ -1797,7 +3579,7 @@ int64_t retro_vfs_file_write_impl(libretro_vfs_implementation_file *stream, cons
 #if defined(VITA)
          ssize_t _put   = (ssize_t)sceIoWrite((SceUID)stream->fd, p, (SceSize)_chunk);
 #else
-         ssize_t _put   = write(stream->fd, p, _chunk);
+         ssize_t _put   = write(stream->fd, p, (unsigned)_chunk);
 #endif
          if (_put < 0)
          {
@@ -1814,10 +3596,484 @@ int64_t retro_vfs_file_write_impl(libretro_vfs_implementation_file *stream, cons
       ret = (ssize_t)total;
    }
 
+#ifdef VFS_SIZE_LAZY
+   /* No position asked before every write: the size is asked of the
+    * file when someone wants it */
+   if (ret > 0)
+      stream->hints |= RFILE_HINT_SIZE_STALE;
+#else
    if (ret != -1 && pos + ret > stream->size)
       stream->size = pos + ret;
+#endif
 
    return ret;
+}
+
+/* Pieces handed to one writev(): within every POSIX IOV_MAX (16 at
+ * the least), and the stack array stays small */
+#define VFS_WRITEV_MAX 16
+
+int64_t retro_vfs_file_writev_impl(libretro_vfs_implementation_file *stream,
+      const struct retro_vfs_span *spans, size_t count)
+{
+   int64_t total = 0;
+   size_t  i     = 0;
+
+   if (!stream || (count && !spans))
+      return -1;
+
+#ifdef VFS_HAVE_WRITEV
+   if (     (stream->hints & RFILE_HINT_UNBUFFERED)
+         && stream->scheme == VFS_SCHEME_NONE)
+   {
+#ifndef VFS_SIZE_LAZY
+      int64_t pos = retro_vfs_file_tell_impl(stream);
+#endif
+      while (i < count)
+      {
+         struct iovec iov[VFS_WRITEV_MAX];
+         size_t  n    = 0;
+         size_t  want = 0;
+         ssize_t put;
+
+         /* Empty pieces carry nothing; a piece past the per-call
+          * clamp goes on its own, through the write loop */
+         while (     i + n < count && n < VFS_WRITEV_MAX
+               &&    spans[i + n].len <= VFS_STDIO_IO_CHUNK_MAX
+               &&    want + spans[i + n].len <= VFS_STDIO_IO_CHUNK_MAX)
+         {
+            iov[n].iov_base = (void*)spans[i + n].data;
+            iov[n].iov_len  = spans[i + n].len;
+            want           += spans[i + n].len;
+            n++;
+         }
+         if (!n)
+         {
+            int64_t one = retro_vfs_file_write_impl(stream,
+                  spans[i].data, spans[i].len);
+            if (one < 0)
+               return total ? total : -1;
+            total += one;
+            if ((uint64_t)one < spans[i].len)
+               return total;
+            i++;
+            continue;
+         }
+         do
+         {
+            put = writev(stream->fd, iov, (int)n);
+         } while (put < 0 && errno == EINTR);
+         if (put < 0)
+            return total ? total : -1;
+         total += put;
+#ifdef VFS_SIZE_LAZY
+         if (put > 0)
+            stream->hints |= RFILE_HINT_SIZE_STALE;
+#else
+         if (pos >= 0 && pos + total > stream->size)
+            stream->size = pos + total;
+#endif
+         if ((size_t)put < want)
+            return total;
+         i += n;
+      }
+      return total;
+   }
+#endif
+
+   /* One write per piece, through whatever this stream writes with */
+   for (; i < count; i++)
+   {
+      int64_t one;
+      if (!spans[i].len)
+         continue;
+      if ((one = retro_vfs_file_write_impl(stream, spans[i].data,
+                  spans[i].len)) < 0)
+         return total ? total : -1;
+      total += one;
+      if ((uint64_t)one < spans[i].len)
+         break;
+   }
+   return total;
+}
+
+/* Positional I/O: at an offset given with the call, leaving the stream's
+ * position alone, from any number of threads at once on one stream with
+ * no lock - pread()/pwrite() where there is one, a handle of the stream's
+ * own with OVERLAPPED offsets on Windows, the mapping where the stream is
+ * mapped. -1 where the platform or the stream's scheme (cdrom://, smb://,
+ * nfs://, SAF) has none: the caller seeks and reads under a lock of its
+ * own, as before. They act on the file itself: bytes written with
+ * retro_vfs_file_write_impl and not flushed yet are not seen. */
+#ifdef VFS_POSITIONAL_WIN32
+/* ntdll's NtCreateFile, as every NT exports it; the structures under
+ * names of their own, since not every SDK declares them */
+typedef struct
+{
+   USHORT  length;
+   USHORT  max_length;
+   wchar_t *buffer;
+} vfs_nt_name_t;
+
+typedef struct
+{
+   ULONG          length;
+   HANDLE         root;
+   vfs_nt_name_t *name;
+   ULONG          attributes;
+   void          *security;
+   void          *qos;
+} vfs_nt_attr_t;
+
+typedef struct
+{
+   void     *status;
+   ULONG_PTR information;
+} vfs_nt_iosb_t;
+
+typedef LONG (WINAPI *vfs_nt_create_file_t)(HANDLE*, DWORD, vfs_nt_attr_t*,
+      vfs_nt_iosb_t*, void*, ULONG, ULONG, ULONG, ULONG, void*, ULONG);
+
+/* True when @made is open on the same file as @base */
+static bool vfs_positional_same_file(HANDLE base, HANDLE made)
+{
+   BY_HANDLE_FILE_INFORMATION a, b;
+   return GetFileInformationByHandle(base, &a)
+      && GetFileInformationByHandle(made, &b)
+      && (a.nFileIndexHigh | a.nFileIndexLow)
+      && a.dwVolumeSerialNumber == b.dwVolumeSerialNumber
+      && a.nFileIndexHigh       == b.nFileIndexHigh
+      && a.nFileIndexLow        == b.nFileIndexLow;
+}
+
+#ifndef VFS_WIN32_FORCE_PATH_REOPEN
+/* The file @base is open on, opened again relative to @base itself with
+ * an empty name: read-write where it may be, else read-only */
+static HANDLE vfs_positional_reopen_handle(HANDLE base, bool overlapped)
+{
+   static wchar_t       empty[1];
+   vfs_nt_create_file_t create;
+   vfs_nt_name_t        name;
+   vfs_nt_attr_t        attr;
+   vfs_nt_iosb_t        iosb;
+   HMODULE              nt = GetModuleHandleA("ntdll.dll");
+   HANDLE               made;
+   ULONG                options;
+   if (!nt || !(create = (vfs_nt_create_file_t)(void (*)(void))
+            GetProcAddress(nt, "NtCreateFile")))
+      return INVALID_HANDLE_VALUE;
+   name.length     = 0;
+   name.max_length = sizeof(empty);
+   name.buffer     = empty;
+   attr.length     = sizeof(attr);
+   attr.root       = base;
+   attr.name       = &name;
+   attr.attributes = 0x40;                       /* OBJ_CASE_INSENSITIVE */
+   attr.security   = NULL;
+   attr.qos        = NULL;
+   /* FILE_OPEN, FILE_NON_DIRECTORY_FILE, and FILE_SYNCHRONOUS_IO_NONALERT
+    * unless overlapped */
+   options         = overlapped ? 0x40 : (0x40 | 0x20);
+   if (create(&made, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE
+            | FILE_READ_ATTRIBUTES, &attr, &iosb, NULL, 0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            1, options, NULL, 0) >= 0)
+      return made;
+   if (create(&made, GENERIC_READ | SYNCHRONIZE | FILE_READ_ATTRIBUTES,
+            &attr, &iosb, NULL, 0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            1, options, NULL, 0) >= 0)
+      return made;
+   return INVALID_HANDLE_VALUE;
+}
+#endif
+
+/* The file @base is open on, opened again by @path: refused unless the
+ * volume and file index say it is the same file, so a rename or a
+ * replacement since the stream opened is never read instead. */
+static HANDLE vfs_positional_reopen_path(HANDLE base, const char *path,
+      bool overlapped)
+{
+   DWORD    flags = FILE_ATTRIBUTE_NORMAL
+      | (overlapped ? FILE_FLAG_OVERLAPPED : 0);
+   HANDLE   made;
+   wchar_t  wide_buf[VFS_WIDE_STACK];
+   wchar_t *wide;
+   if (!(wide = vfs_wide(path, wide_buf, VFS_WIDE_STACK)))
+      return INVALID_HANDLE_VALUE;
+   made = CreateFileW(wide, GENERIC_READ | GENERIC_WRITE,
+         FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+         flags, NULL);
+   if (made == INVALID_HANDLE_VALUE)
+      made = CreateFileW(wide, GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+            flags, NULL);
+   vfs_wide_free(wide, wide_buf);
+   if (made != INVALID_HANDLE_VALUE && !vfs_positional_same_file(base, made))
+   {
+      CloseHandle(made);
+      return INVALID_HANDLE_VALUE;
+   }
+   return made;
+}
+
+/* The stream's second handle, made by whichever thread gets there
+ * first: opened relative to the stream's own handle on every NT, which
+ * from Vista on is what ReOpenFile does, and before it is kept only
+ * when it is the same file; else the stream's path, checked the same
+ * way. None on 9x/ME, whose ReadFile takes no offset on a file. */
+static HANDLE vfs_positional_handle(libretro_vfs_implementation_file *stream,
+      bool overlapped)
+{
+   retro_atomic_ptr_t *slot = overlapped ? &stream->at_ovl
+                                         : &stream->at_handle;
+   HANDLE base, made = INVALID_HANDLE_VALUE;
+   HANDLE at = (HANDLE)retro_atomic_load_acquire_ptr(slot);
+   DWORD  version = GetVersion();
+   int    fd;
+   if (at)
+      return at;
+   if (version & 0x80000000u)
+      return NULL;
+#ifdef VFS_NATIVE
+   /* its own handle is synchronous and reads at offsets already */
+   if ((stream->hints & RFILE_HINT_WIN32_NATIVE) && !overlapped)
+      return stream->fh;
+   if (stream->hints & RFILE_HINT_WIN32_NATIVE)
+      base = stream->fh;
+   else
+#endif
+   {
+      fd = (stream->hints & RFILE_HINT_UNBUFFERED) ? stream->fd
+         : (stream->fp ? _fileno(stream->fp) : -1);
+      if (fd < 0)
+         return NULL;
+      base = (HANDLE)_get_osfhandle(fd);
+   }
+   if (!base || base == INVALID_HANDLE_VALUE)
+      return NULL;
+#ifndef VFS_WIN32_FORCE_PATH_REOPEN
+   made = vfs_positional_reopen_handle(base, overlapped);
+   /* Vista's I/O manager is the one ReOpenFile was made for; an older
+    * one's answer is taken only for the same file */
+#ifndef VFS_WIN32_ALWAYS_VERIFY
+   if ((LOBYTE(LOWORD(version)) < 6)
+#else
+   if (1
+#endif
+         && made != INVALID_HANDLE_VALUE
+         && !vfs_positional_same_file(base, made))
+   {
+      CloseHandle(made);
+      made = INVALID_HANDLE_VALUE;
+   }
+#endif
+   if (made == INVALID_HANDLE_VALUE)
+      made = vfs_positional_reopen_path(base, stream->orig_path,
+            overlapped);
+   if (made == INVALID_HANDLE_VALUE)
+      return NULL;
+   if (retro_atomic_cas_ptr(slot, NULL, made))
+      return made;
+   /* Another thread's is in: this one is not needed */
+   CloseHandle(made);
+   return (HANDLE)retro_atomic_load_acquire_ptr(slot);
+}
+
+
+/* An event for one call on @stream's at_handle: a slot's, claimed by
+ * its bit, or a passing one when all eight are in use (*slot -1) */
+static HANDLE vfs_at_event_take(libretro_vfs_implementation_file *stream,
+      int *slot)
+{
+   int busy = retro_atomic_load_acquire_int(&stream->at_ev_busy);
+   for (;;)
+   {
+      int i;
+      for (i = 0; i < 8 && (busy & (1 << i)); i++) { }
+      if (i == 8)
+         break;
+      if (retro_atomic_cas_int(&stream->at_ev_busy, busy, busy | (1 << i)))
+      {
+         if (!stream->at_ev[i])
+            stream->at_ev[i] = CreateEventA(NULL, TRUE, FALSE, NULL);
+         if (stream->at_ev[i])
+         {
+            *slot = i;
+            return stream->at_ev[i];
+         }
+         retro_atomic_fetch_and_int(&stream->at_ev_busy, ~(1 << i));
+         break;
+      }
+      busy = retro_atomic_load_acquire_int(&stream->at_ev_busy);
+   }
+   *slot = -1;
+   return CreateEventA(NULL, TRUE, FALSE, NULL);
+}
+
+static void vfs_at_event_give(libretro_vfs_implementation_file *stream,
+      HANDLE ev, int slot)
+{
+   if (slot >= 0)
+      retro_atomic_fetch_and_int(&stream->at_ev_busy, ~(1 << slot));
+   else if (ev)
+      CloseHandle(ev);
+}
+
+/* @len bytes moved at @offset through the second handle: the
+ * synchronous one where no other call holds it, else the overlapped
+ * one, on an event of the call's own */
+static int64_t vfs_positional_io(libretro_vfs_implementation_file *stream,
+      void *s, uint64_t len, uint64_t offset, bool write)
+{
+   HANDLE  h, ev;
+   int     slot;
+   int64_t did;
+   if (retro_atomic_cas_int(&stream->at_sync_busy, 0, 1))
+   {
+      h = vfs_positional_handle(stream, false);
+      if (h)
+         did = vfs_win32_io(h, NULL, s, len, offset, write);
+      retro_atomic_store_release_int(&stream->at_sync_busy, 0);
+      if (h)
+         return did;
+   }
+   if (     !(h  = vfs_positional_handle(stream, true))
+         || !(ev = vfs_at_event_take(stream, &slot)))
+      return -1;
+   did = vfs_win32_io(h, ev, s, len, offset, write);
+   vfs_at_event_give(stream, ev, slot);
+   return did;
+}
+#endif
+
+int64_t retro_vfs_file_read_at_impl(libretro_vfs_implementation_file *stream,
+      void *s, uint64_t len, int64_t offset)
+{
+   if (!stream || !s || offset < 0 || len > (uint64_t)INT64_MAX)
+      return -1;
+   if (stream->scheme != VFS_SCHEME_NONE)
+      return -1;
+
+#ifdef VFS_HAVE_FILE_MAPPING
+   if (     (stream->hints & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS)
+         && stream->mapped)
+   {
+      if ((uint64_t)offset >= stream->mapsize)
+         return 0;
+      if (len > stream->mapsize - (uint64_t)offset)
+         len = stream->mapsize - (uint64_t)offset;
+      memcpy(s, &stream->mapped[offset], (size_t)len);
+      return (int64_t)len;
+   }
+#endif
+
+#if defined(VFS_POSITIONAL_POSIX)
+   {
+      uint8_t *p     = (uint8_t*)s;
+      uint64_t total = 0;
+      int fd         = (stream->hints & RFILE_HINT_UNBUFFERED) ? stream->fd
+         : (stream->fp ? fileno(stream->fp) : -1);
+      if (fd < 0 || !VFS_POSITIONAL_FITS(offset, len))
+         return -1;
+      while (len != 0)
+      {
+         size_t  _chunk = (len > VFS_STDIO_IO_CHUNK_MAX)
+               ? (size_t)VFS_STDIO_IO_CHUNK_MAX : (size_t)len;
+         ssize_t _got   = VFS_PREAD(fd, p, _chunk, offset + (int64_t)total);
+         if (_got < 0)
+            return (total != 0) ? (int64_t)total : -1;
+         if (_got == 0)
+            break;
+         total += (uint64_t)_got;
+         p     += _got;
+         len   -= (uint64_t)_got;
+      }
+      return (int64_t)total;
+   }
+#elif defined(VFS_POSITIONAL_WIN32)
+   return vfs_positional_io(stream, s, len, (uint64_t)offset, false);
+#else
+   return -1;
+#endif
+}
+
+#if defined(VFS_POSITIONAL_POSIX) || defined(VFS_POSITIONAL_WIN32)
+/* A positional write wrote: the size is asked of the file next time.
+ * Looked at first, so writers on many threads don't all store to it. */
+static void vfs_size_grown(libretro_vfs_implementation_file *stream)
+{
+#ifdef VFS_SIZE_LAZY
+   if (!retro_atomic_load_relaxed_int(&stream->size_grown))
+      retro_atomic_fetch_or_int(&stream->size_grown, 1);
+#else
+   (void)stream;
+#endif
+}
+#endif
+
+int64_t retro_vfs_file_write_at_impl(libretro_vfs_implementation_file *stream,
+      const void *s, uint64_t len, int64_t offset)
+{
+   if (!stream || !s || len > (uint64_t)INT64_MAX)
+      return -1;
+   if (stream->scheme != VFS_SCHEME_NONE)
+      return -1;
+#ifdef VFS_HAVE_FILE_MAPPING
+   /* A mapped stream is read-only */
+   if (     (stream->hints & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS)
+         && stream->mapped)
+      return -1;
+#endif
+
+#if defined(VFS_POSITIONAL_POSIX) || defined(VFS_POSITIONAL_WIN32)
+   if (offset < 0)
+   {
+      /* An append: its place taken with one atomic add, so appends from
+       * several threads land one after another, whole, in some order */
+      if (len > (uint64_t)((size_t)-1))
+         return -1;
+      offset = (int64_t)retro_atomic_fetch_add_size(&stream->append_end,
+            (size_t)len);
+   }
+#endif
+
+#if defined(VFS_POSITIONAL_POSIX)
+   {
+      const uint8_t *p = (const uint8_t*)s;
+      uint64_t total   = 0;
+      int fd           = (stream->hints & RFILE_HINT_UNBUFFERED) ? stream->fd
+         : (stream->fp ? fileno(stream->fp) : -1);
+      if (fd < 0 || !VFS_POSITIONAL_FITS(offset, len))
+         return -1;
+      while (len != 0)
+      {
+         size_t  _chunk = (len > VFS_STDIO_IO_CHUNK_MAX)
+               ? (size_t)VFS_STDIO_IO_CHUNK_MAX : (size_t)len;
+         ssize_t _put   = VFS_PWRITE(fd, p, _chunk, offset + (int64_t)total);
+         if (_put <= 0)
+            break;
+         total += (uint64_t)_put;
+         p     += _put;
+         len   -= (uint64_t)_put;
+      }
+      if (total == 0)
+         return -1;
+      vfs_size_grown(stream);
+      return (int64_t)total;
+   }
+#elif defined(VFS_POSITIONAL_WIN32)
+   {
+      int64_t put = vfs_positional_io(stream, (void*)s, len,
+            (uint64_t)offset, true);
+      if (put > 0)
+         vfs_size_grown(stream);
+      return put;
+   }
+#else
+   (void)offset;
+   return -1;
+#endif
 }
 
 int retro_vfs_file_flush_impl(libretro_vfs_implementation_file *stream)
@@ -1832,7 +4088,30 @@ int retro_vfs_file_flush_impl(libretro_vfs_implementation_file *stream)
    if (stream->scheme == VFS_SCHEME_SMB)
       return 0;
 #endif
-   if (stream->fp && fflush(stream->fp) == 0)
+#ifdef HAVE_NFSCLIENT
+   if (stream->scheme == VFS_SCHEME_NFS)
+      return 0;
+#endif
+   /* A descriptor holds no bytes of its own to flush: what was
+    * written is in the file already */
+#ifdef VFS_NATIVE
+   if (stream->hints & RFILE_HINT_WIN32_NATIVE)
+      return vfs_native_flush(stream);
+#endif
+   if (stream->hints & RFILE_HINT_UNBUFFERED)
+      return stream->fd >= 0 ? 0 : -1;
+   if (!stream->fp)
+      return -1;
+   /* A stream that reads too keeps its position: msvcrt's fflush drops
+    * what was read ahead without seeking back */
+   if (stream->hints & RFILE_HINT_UPDATE)
+   {
+      int64_t pos = retro_vfs_fp_settle(stream->fp);
+      if (pos < 0 || retro_vfs_fp_seek64(stream->fp, pos, SEEK_SET) != 0)
+         return -1;
+      return 0;
+   }
+   if (fflush(stream->fp) == 0)
       return 0;
    return -1;
 }
@@ -1874,15 +4153,16 @@ int retro_vfs_file_remove_impl(const char *path)
       }
       else
       {
+         wchar_t  path_buf[VFS_WIDE_STACK];
          wchar_t *path_wide = NULL;
-         if ((path_wide = utf8_to_utf16_string_alloc(path)))
+         if ((path_wide = vfs_wide(path, path_buf, VFS_WIDE_STACK)))
          {
             /* We need to check if path is a directory */
             if ((retro_vfs_stat_impl(path, NULL) & RETRO_VFS_STAT_IS_DIRECTORY) != 0)
                ret = _wrmdir(path_wide);
             else
                ret = _wremove(path_wide);
-            free(path_wide);
+            vfs_wide_free(path_wide, path_buf);
          }
       }
 #elif defined(LEGACY_WIN32)
@@ -1897,15 +4177,16 @@ int retro_vfs_file_remove_impl(const char *path)
          free(path_local);
       }
 #else
+      wchar_t  path_buf[VFS_WIDE_STACK];
       wchar_t *path_wide = NULL;
-      if ((path_wide = utf8_to_utf16_string_alloc(path)))
+      if ((path_wide = vfs_wide(path, path_buf, VFS_WIDE_STACK)))
       {
          /* We need to check if path is a directory */
          if ((retro_vfs_stat_impl(path, NULL) & RETRO_VFS_STAT_IS_DIRECTORY) != 0)
             ret = _wrmdir(path_wide);
          else
             ret = _wremove(path_wide);
-         free(path_wide);
+         vfs_wide_free(path_wide, path_buf);
       }
 #endif
 #else
@@ -1917,6 +4198,39 @@ int retro_vfs_file_remove_impl(const char *path)
    return -1;
 }
 
+/* The branches of retro_vfs_file_rename_impl that move the
+ * destination aside; a desktop Windows build takes the Windows branch
+ * whatever else is defined (a console define in a test build). */
+#if defined(_WIN32) && !defined(_XBOX)
+#if defined(LEGACY_WIN32_RUNTIME) || defined(LEGACY_WIN32)
+#define VFS_RENAME_ASIDE
+#endif
+#elif defined(_XBOX) || defined(VITA) || defined(PSP) || defined(_3DS) || defined(PS2) \
+ || defined(WIIU) || defined(GEKKO) || defined(__PSL1GHT__) || defined(__PS3__) || defined(SWITCH)
+#define VFS_RENAME_ASIDE
+#endif
+
+#ifdef VFS_RENAME_ASIDE
+/* Where to move @new_path while @old_path takes its place: "<new>.old",
+ * whose leftover from an interrupted run gets removed.  The source can
+ * be the file of that very name, as when a backup is restored, and must
+ * not be mistaken for a leftover.  Compared without regard to case for
+ * the FAT volumes most of these targets use. */
+static char *rename_aside_path(const char *old_path, const char *new_path)
+{
+   size_t _len = strlen(new_path);
+   char *aside = (char*)malloc(_len + sizeof(".old2"));
+
+   if (!aside)
+      return NULL;
+   memcpy(aside, new_path, _len);
+   memcpy(aside + _len, ".old", sizeof(".old"));
+   if (string_is_equal_case_insensitive(aside, old_path))
+      memcpy(aside + _len, ".old2", sizeof(".old2"));
+   return aside;
+}
+#endif
+
 #if defined(_WIN32) && !defined(_XBOX) && (defined(LEGACY_WIN32_RUNTIME) || defined(LEGACY_WIN32))
 /* Replace @new_local with @old_local where MoveFileEx() is not
  * available (Windows 9x): a destination in the way is moved aside,
@@ -1926,18 +4240,14 @@ int retro_vfs_file_remove_impl(const char *path)
 static int win32_rename_replace_local(const char *old_local,
       const char *new_local)
 {
-   size_t _len;
    char *aside;
    int ret;
 
    if (rename(old_local, new_local) == 0)
       return 0;
 
-   _len  = strlen(new_local);
-   if (!(aside = (char*)malloc(_len + sizeof(".old"))))
+   if (!(aside = rename_aside_path(old_local, new_local)))
       return -1;
-   memcpy(aside, new_local, _len);
-   memcpy(aside + _len, ".old", sizeof(".old"));
 
    ret = -1;
    remove(aside);                      /* a leftover from an earlier run */
@@ -2014,21 +4324,24 @@ int retro_vfs_file_rename_impl(const char *old_path, const char *new_path)
    }
    else
    {
-      wchar_t *old_path_wide = utf8_to_utf16_string_alloc(old_path);
+      wchar_t  old_buf[VFS_WIDE_STACK];
+      wchar_t  new_buf[VFS_WIDE_STACK];
+      wchar_t *old_path_wide = vfs_wide(old_path, old_buf, VFS_WIDE_STACK);
 
       if (old_path_wide)
       {
-         wchar_t *new_path_wide = utf8_to_utf16_string_alloc(new_path);
+         wchar_t *new_path_wide = vfs_wide(new_path, new_buf,
+               VFS_WIDE_STACK);
 
          if (new_path_wide)
          {
             if (MoveFileExW(old_path_wide, new_path_wide,
                   MOVEFILE_REPLACE_EXISTING))
                ret = 0;
-            free(new_path_wide);
+            vfs_wide_free(new_path_wide, new_buf);
          }
 
-         free(old_path_wide);
+         vfs_wide_free(old_path_wide, old_buf);
       }
    }
 #elif defined(LEGACY_WIN32)
@@ -2050,21 +4363,24 @@ int retro_vfs_file_rename_impl(const char *old_path, const char *new_path)
    }
 #else
    {
-      wchar_t *old_path_wide = utf8_to_utf16_string_alloc(old_path);
+      wchar_t  old_buf[VFS_WIDE_STACK];
+      wchar_t  new_buf[VFS_WIDE_STACK];
+      wchar_t *old_path_wide = vfs_wide(old_path, old_buf, VFS_WIDE_STACK);
 
       if (old_path_wide)
       {
-         wchar_t *new_path_wide = utf8_to_utf16_string_alloc(new_path);
+         wchar_t *new_path_wide = vfs_wide(new_path, new_buf,
+               VFS_WIDE_STACK);
 
          if (new_path_wide)
          {
             if (MoveFileExW(old_path_wide, new_path_wide,
                   MOVEFILE_REPLACE_EXISTING))
                ret = 0;
-            free(new_path_wide);
+            vfs_wide_free(new_path_wide, new_buf);
          }
 
-         free(old_path_wide);
+         vfs_wide_free(old_path_wide, old_buf);
       }
    }
 #endif
@@ -2077,7 +4393,6 @@ int retro_vfs_file_rename_impl(const char *old_path, const char *new_path)
     * moved-aside copy deleted only then - or put back if the second
     * move fails. */
    {
-      size_t _len;
       char *aside;
       int ret;
 
@@ -2087,11 +4402,8 @@ int retro_vfs_file_rename_impl(const char *old_path, const char *new_path)
       if (GetFileAttributes(new_path) == INVALID_FILE_ATTRIBUTES)
          return MoveFile(old_path, new_path) ? 0 : -1;
 
-      _len  = strlen(new_path);
-      if (!(aside = (char*)malloc(_len + sizeof(".old"))))
+      if (!(aside = rename_aside_path(old_path, new_path)))
          return -1;
-      memcpy(aside, new_path, _len);
-      memcpy(aside + _len, ".old", sizeof(".old"));
 
       ret = -1;
       DeleteFile(aside);               /* a leftover from an earlier run */
@@ -2128,7 +4440,6 @@ int retro_vfs_file_rename_impl(const char *old_path, const char *new_path)
     * the replacement cannot be. */
    {
       SceIoStat st;
-      size_t _len;
       char *aside;
       int ret;
 
@@ -2142,15 +4453,15 @@ int retro_vfs_file_rename_impl(const char *old_path, const char *new_path)
       if (sceIoGetstat(new_path, &st) < 0)
          return -1;
 
-      _len  = strlen(new_path);
-      if (!(aside = (char*)malloc(_len + sizeof(".old"))))
+      if (!(aside = rename_aside_path(old_path, new_path)))
          return -1;
-      memcpy(aside, new_path, _len);
-      memcpy(aside + _len, ".old", sizeof(".old"));
 
       ret = -1;
-      sceIoRemove(aside);              /* a leftover from an earlier run */
-      if (sceIoRename(new_path, aside) >= 0)
+      /* A leftover aside from an earlier run is removed only when it
+       * is in the way: a lookup of a missing name scans the directory. */
+      if (     sceIoRename(new_path, aside) >= 0
+            || (     sceIoRemove(aside) >= 0
+                  && sceIoRename(new_path, aside) >= 0))
       {
          if (sceIoRename(old_path, new_path) >= 0)
          {
@@ -2164,7 +4475,7 @@ int retro_vfs_file_rename_impl(const char *old_path, const char *new_path)
       free(aside);
       return ret;
    }
-#elif defined(_3DS) || defined(PS2) || defined(WIIU) || defined(GEKKO) || defined(__PSL1GHT__) || defined(__PS3__) || (defined(SWITCH) && defined(HAVE_LIBNX))
+#elif defined(_3DS) || defined(PS2) || defined(WIIU) || defined(GEKKO) || defined(__PSL1GHT__) || defined(__PS3__) || defined(SWITCH)
    /* The filesystems here refuse to rename onto an existing entry -
     * FS on 3DS and Switch, FatFs behind bdmfs_fatfs on PS2, libfat
     * on Wii and GameCube, LV2's sys_fs_rename on PS3 - and libnx,
@@ -2177,7 +4488,6 @@ int retro_vfs_file_rename_impl(const char *old_path, const char *new_path)
     * if the replacement cannot be. */
    {
       struct stat st;
-      size_t _len;
       char *aside;
       int ret;
 
@@ -2187,15 +4497,15 @@ int retro_vfs_file_rename_impl(const char *old_path, const char *new_path)
       if (stat(new_path, &st) != 0)
          return rename(old_path, new_path) == 0 ? 0 : -1;
 
-      _len  = strlen(new_path);
-      if (!(aside = (char*)malloc(_len + sizeof(".old"))))
+      if (!(aside = rename_aside_path(old_path, new_path)))
          return -1;
-      memcpy(aside, new_path, _len);
-      memcpy(aside + _len, ".old", sizeof(".old"));
 
       ret = -1;
-      remove(aside);                   /* a leftover from an earlier run */
-      if (rename(new_path, aside) == 0)
+      /* A leftover aside from an earlier run is removed only when it
+       * is in the way: a lookup of a missing name scans the directory. */
+      if (     rename(new_path, aside) == 0
+            || (     remove(aside) == 0
+                  && rename(new_path, aside) == 0))
       {
          if (rename(old_path, new_path) == 0)
          {
@@ -2225,6 +4535,315 @@ const char *retro_vfs_file_get_path_impl(
    return stream->orig_path;
 }
 
+#if defined(_WIN32) && !defined(_XBOX) && !defined(HAVE_MMAP)
+/* PrefetchVirtualMemory is Windows 8 and later; resolved by name so the
+ * binary still loads where it is absent. */
+typedef struct
+{
+   PVOID  VirtualAddress;
+   SIZE_T NumberOfBytes;
+} vfs_win32_memory_range_t;
+typedef BOOL (WINAPI *vfs_prefetch_t)(HANDLE, ULONG_PTR,
+      vfs_win32_memory_range_t*, ULONG);
+
+#ifdef VFS_WIN32_PREFETCH_HOOK
+/* A test build points the call at its own stand-in (see
+ * samples/file/vfs/vfs_prefetch_offthread_test.c); nothing else
+ * defines this. */
+static BOOL WINAPI vfs_win32_prefetch_hooked(HANDLE process,
+      ULONG_PTR count, vfs_win32_memory_range_t *ranges, ULONG flags)
+{
+   (void)process;
+   (void)count;
+   (void)flags;
+   return VFS_WIN32_PREFETCH_HOOK(ranges->VirtualAddress,
+         (size_t)ranges->NumberOfBytes);
+}
+#endif
+
+static vfs_prefetch_t vfs_win32_p_prefetch;
+/* 0 unresolved, 1 PrefetchVirtualMemory, 2 page toucher, 3 nothing.
+ * Either of the first two runs on the stream's read-ahead thread, never
+ * on the caller: PrefetchVirtualMemory is not documented to return
+ * before its reads complete, and the caller is usually a frame. */
+static int            vfs_win32_prefetch_mode;
+
+/* RETRO_VFS_PREFETCH=touch|none overrides the choice, for tests */
+static int vfs_win32_prefetch_resolve(void)
+{
+   if (!vfs_win32_prefetch_mode)
+   {
+      const char *force = getenv("RETRO_VFS_PREFETCH");
+      int         mode  = 2;
+
+      if (force && !*force)
+         force = NULL;
+      if (!force)
+      {
+#ifdef VFS_WIN32_PREFETCH_HOOK
+         vfs_win32_p_prefetch = vfs_win32_prefetch_hooked;
+#else
+         HMODULE k32 = GetModuleHandleA("kernel32.dll");
+         if (k32)
+            vfs_win32_p_prefetch = (vfs_prefetch_t)GetProcAddress(k32,
+                  "PrefetchVirtualMemory");
+#endif
+      }
+      if (vfs_win32_p_prefetch)
+         mode = 1;
+      if (force && !strcmp(force, "none"))
+         mode = 3;
+#ifndef HAVE_THREADS
+      /* no thread to run either on */
+      mode = 3;
+#endif
+      vfs_win32_prefetch_mode = mode;
+   }
+   return vfs_win32_prefetch_mode;
+}
+
+/* Distance read ahead of a sequential reader, how far past the last
+ * read's end the next read may start and still count as sequential,
+ * and the unit ranges are published and touched in. */
+#define VFS_RA_AHEAD (4u * 1024u * 1024u)
+#define VFS_RA_GAP   (256u * 1024u)
+#define VFS_WARM_UNIT (64u * 1024u)
+
+#ifdef HAVE_THREADS
+/* The stream's read-ahead thread. The caller publishes a range as unit
+ * indices and a generation and returns; the thread brings in what of it
+ * is not already done, with PrefetchVirtualMemory or, before Windows 8,
+ * by touching a byte per page so the fault brings each page into the
+ * process as a mapped read would. A torn pair only warms a stale range
+ * once, and is clamped. */
+typedef struct vfs_win32_warm
+{
+   uint64_t                size;
+   const volatile uint8_t *base;
+   sthread_t              *thread;
+   size_t                  page;
+   retro_eventcount_t      ec;
+   retro_atomic_int_t      lo;
+   retro_atomic_int_t      hi;
+   retro_atomic_int_t      gen;
+   retro_atomic_int_t      stop;
+   int                     mode;     /* 1 or 2, as resolved */
+   int                     req_lo;   /* reader side only */
+   int                     req_hi;
+} vfs_win32_warm_t;
+
+static void vfs_win32_warm_thread(void *data)
+{
+   vfs_win32_warm_t *w    = (vfs_win32_warm_t*)data;
+   int               seen = 0;
+   int               cur  = 0;
+   int               hi   = 0;
+   unsigned          sink = 0;
+
+   for (;;)
+   {
+      int g;
+
+      if (retro_atomic_load_acquire_int(&w->stop))
+         break;
+      g = retro_atomic_load_acquire_int(&w->gen);
+      if (g != seen)
+      {
+         int lo = retro_atomic_load_acquire_int(&w->lo);
+         seen   = g;
+         hi     = retro_atomic_load_acquire_int(&w->hi);
+         /* a range that goes on from the last continues where that one
+          * got to, so no byte is asked for twice */
+         if (cur < lo || cur >= hi)
+            cur = lo;
+      }
+      if (cur < hi)
+      {
+         uint64_t o   = (uint64_t)cur * VFS_WARM_UNIT;
+         uint64_t end = (uint64_t)hi * VFS_WARM_UNIT;
+         if (end > w->size)
+            end = w->size;
+         if (o >= end)
+         {
+            cur = hi;
+            continue;
+         }
+         if (w->mode == 1)
+         {
+            vfs_win32_memory_range_t range;
+            range.VirtualAddress = (PVOID)(w->base + o);
+            range.NumberOfBytes  = (SIZE_T)(end - o);
+            vfs_win32_p_prefetch(GetCurrentProcess(), 1, &range, 0);
+            cur = hi;
+         }
+         else
+         {
+            /* a unit at a time, so a new range is seen between units */
+            if (end > o + VFS_WARM_UNIT)
+               end = o + VFS_WARM_UNIT;
+            for (; o < end; o += w->page)
+               sink += w->base[o];
+            cur++;
+         }
+         continue;
+      }
+      {
+         int key = retro_eventcount_prepare_wait(&w->ec);
+         if (     retro_atomic_load_acquire_int(&w->stop)
+               || retro_atomic_load_acquire_int(&w->gen) != seen)
+            retro_eventcount_cancel_wait(&w->ec);
+         else
+            retro_eventcount_commit_wait(&w->ec, key);
+      }
+   }
+   (void)sink;
+}
+
+static void vfs_win32_warm_free(void *data)
+{
+   vfs_win32_warm_t *w = (vfs_win32_warm_t*)data;
+   if (w->thread)
+   {
+      retro_atomic_store_release_int(&w->stop, 1);
+      retro_eventcount_notify(&w->ec);
+      sthread_join(w->thread);
+      retro_eventcount_free(&w->ec);
+   }
+   free(w);
+}
+
+static void vfs_win32_warm(libretro_vfs_implementation_file *stream,
+      size_t lo_byte, size_t hi_byte, size_t page, int mode)
+{
+   vfs_win32_warm_t *w = (vfs_win32_warm_t*)stream->warm;
+   int               lo, hi;
+
+   if (!w)
+   {
+      if (!(w = (vfs_win32_warm_t*)calloc(1, sizeof(*w))))
+         return;
+      stream->warm = w;
+      w->base      = stream->mapped;
+      w->size      = stream->mapsize;
+      w->page      = page;
+      w->mode      = mode;
+      retro_atomic_int_init(&w->lo, 0);
+      retro_atomic_int_init(&w->hi, 0);
+      retro_atomic_int_init(&w->gen, 0);
+      retro_atomic_int_init(&w->stop, 0);
+      if (retro_eventcount_init(&w->ec))
+      {
+         if (!(w->thread = sthread_create(vfs_win32_warm_thread, w)))
+            retro_eventcount_free(&w->ec);
+      }
+   }
+   /* a failed start stays failed: the hint is dropped from then on */
+   if (!w->thread)
+      return;
+   lo = (int)(lo_byte / VFS_WARM_UNIT);
+   hi = (int)((hi_byte + VFS_WARM_UNIT - 1) / VFS_WARM_UNIT);
+   if (lo >= w->req_lo && hi <= w->req_hi)
+      return;
+   w->req_lo = lo;
+   w->req_hi = hi;
+   retro_atomic_store_release_int(&w->lo, lo);
+   retro_atomic_store_release_int(&w->hi, hi);
+   retro_atomic_fetch_add_int(&w->gen, 1);
+   retro_eventcount_notify(&w->ec);
+}
+#endif
+
+/* A mapped read that follows on from the last one hints the
+ * VFS_RA_AHEAD bytes past its end each time half of the hinted span is
+ * used up. The read's own bytes are not in the hint: the read is about
+ * to fault them in itself. The view starts no read-ahead on Windows. */
+static void vfs_win32_readahead(libretro_vfs_implementation_file *stream,
+      uint64_t pos, uint64_t len)
+{
+   uint64_t end = pos + len;
+   int      seq = pos >= stream->ra_last
+         && pos - stream->ra_last <= VFS_RA_GAP;
+
+   stream->ra_last = end;
+   /* a jump starts over, so the next read in order hints at once */
+   if (!seq)
+      stream->ra_next = 0;
+   /* nothing left ahead: a read to the end, a whole-file load */
+   if (!seq || end <= stream->ra_next || end >= stream->mapsize)
+      return;
+   stream->ra_next = end + VFS_RA_AHEAD / 2;
+   retro_vfs_file_prefetch_impl(stream, end, VFS_RA_AHEAD);
+}
+#endif
+
+void retro_vfs_file_prefetch_impl(
+      libretro_vfs_implementation_file *stream, uint64_t offset,
+      uint64_t len)
+{
+   if (!stream || !len)
+      return;
+   if (stream->scheme != VFS_SCHEME_NONE)
+      return;
+
+#ifdef VFS_HAVE_FILE_MAPPING
+   if (stream->mapped
+         && (stream->hints & RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS))
+   {
+      size_t page;
+      size_t lo, hi;
+
+      if (offset >= stream->mapsize)
+         return;
+      if (len > stream->mapsize - offset)
+         len = stream->mapsize - offset;
+#if defined(HAVE_MMAP)
+      {
+         long sz = sysconf(_SC_PAGESIZE);
+         page    = sz > 0 ? (size_t)sz : 0;
+      }
+#else
+      {
+         SYSTEM_INFO si;
+         GetSystemInfo(&si);
+         page = si.dwPageSize;
+      }
+#endif
+      if (!page)
+         return;
+      lo = (size_t)offset & ~(page - 1);
+      hi = (size_t)(offset + len);
+#if defined(HAVE_MMAP)
+      /* Older libc feature profiles may expose only the POSIX advice API.
+       * Prefetch is advisory: leave it a no-op if neither API is exposed. */
+#if defined(MADV_WILLNEED)
+      madvise(stream->mapped + lo, hi - lo, MADV_WILLNEED);
+#elif defined(POSIX_MADV_WILLNEED)
+      posix_madvise(stream->mapped + lo, hi - lo, POSIX_MADV_WILLNEED);
+#endif
+#else
+      {
+         const int mode = vfs_win32_prefetch_resolve();
+#ifdef HAVE_THREADS
+         if (mode == 1 || mode == 2)
+            vfs_win32_warm(stream, lo, hi, page, mode);
+#else
+         (void)mode;
+         (void)lo;
+         (void)hi;
+#endif
+      }
+#endif
+      return;
+   }
+#endif
+
+#if defined(POSIX_FADV_WILLNEED) && !defined(_WIN32)
+   if (stream->fd >= 0)
+      posix_fadvise(stream->fd, (off_t)offset, (off_t)len,
+            POSIX_FADV_WILLNEED);
+#endif
+}
+
 const uint8_t *retro_vfs_file_get_mapped_ptr_impl(
       libretro_vfs_implementation_file *stream, int64_t *len)
 {
@@ -2249,6 +4868,660 @@ const uint8_t *retro_vfs_file_get_mapped_ptr_impl(
    return NULL;
 }
 
+bool retro_vfs_file_identity_impl(libretro_vfs_implementation_file *stream,
+      struct retro_vfs_file_identity *id)
+{
+#if defined(_WIN32) && !defined(_XBOX)
+   HANDLE h;
+#elif defined(VFS_OPEN_FSTAT)
+   struct stat st;
+#endif
+   if (!id)
+      return false;
+   memset(id, 0, sizeof(*id));
+   if (     !stream
+         || stream->scheme != VFS_SCHEME_NONE
+         || !(stream->hints & RFILE_HINT_UNBUFFERED)
+         || stream->fd < 0)
+      return false;
+#if defined(_WIN32) && !defined(_XBOX)
+   return (h = (HANDLE)_get_osfhandle(stream->fd)) != INVALID_HANDLE_VALUE
+      && vfs_identity_handle(h, id);
+#elif defined(VFS_OPEN_FSTAT)
+   if (fstat(stream->fd, &st) != 0)
+      return false;
+   vfs_identity_stat(&st, id);
+   return true;
+#else
+   return false;
+#endif
+}
+
+int retro_vfs_stat_identity_impl(const char *path,
+      struct retro_vfs_file_identity *id)
+{
+#if defined(_WIN32) && !defined(_XBOX)
+   HANDLE h;
+   DWORD err;
+#if !defined(LEGACY_WIN32)
+   wchar_t *wpath;
+#endif
+#elif defined(VFS_OPEN_FSTAT)
+   struct stat st;
+#endif
+   if (!id)
+      return -1;
+   memset(id, 0, sizeof(*id));
+   if (!path || !*path)
+      return -1;
+#if defined(_WIN32) && !defined(_XBOX)
+   /* Opened only to be asked: no data access, shared with everyone, and
+    * a folder opens too */
+#if defined(LEGACY_WIN32)
+   h = CreateFileA(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+         OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+#else
+   if (!(wpath = utf8_to_utf16_string_alloc(path)))
+      return -1;
+   h = CreateFileW(wpath, FILE_READ_ATTRIBUTES,
+         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+         OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+   free(wpath);
+#endif
+   if (h == INVALID_HANDLE_VALUE)
+   {
+      err = GetLastError();
+      return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
+         ? 0 : -1;
+   }
+   if (GetFileType(h) != FILE_TYPE_DISK || !vfs_identity_handle(h, id))
+   {
+      CloseHandle(h);
+      memset(id, 0, sizeof(*id));
+      /* there, but not a file on a volume: a device or a pipe */
+      id->type = RETRO_VFS_IDENTITY_OTHER;
+      return 1;
+   }
+   CloseHandle(h);
+   return 1;
+#elif defined(VFS_OPEN_FSTAT)
+   if (stat(path, &st) != 0)
+      return errno == ENOENT ? 0 : -1;
+   vfs_identity_stat(&st, id);
+   return 1;
+#else
+   return -1;
+#endif
+}
+
+#if defined(VFS_VOLUME_MAGIC)
+/* ext2/3/4, xfs, btrfs, f2fs, tmpfs, zfs, bcachefs */
+static bool vfs_volume_ctime_kept(unsigned long f_type)
+{
+   static const unsigned long kept[] = { 0xEF53UL, 0x58465342UL,
+      0x9123683EUL, 0xF2F52010UL, 0x01021994UL, 0x2FC12FC1UL,
+      0xCA451A4EUL };
+   size_t i;
+   for (i = 0; i < sizeof(kept) / sizeof(kept[0]); i++)
+      if (f_type == kept[i])
+         return true;
+   return false;
+}
+
+/* statfs's f_flags holds the mount flags where ST_VALID says so
+ * (Linux 2.6.36 on): read-only from the same call as the filesystem */
+#ifndef ST_VALID
+#define ST_VALID 0x0020
+#endif
+/* The word is f_flags in glibc 2.13 on, musl and bionic; glibc 2.12
+ * has it as f_spare[0], where the kernel puts it. uClibc (which says
+ * it is glibc 2.2) is left to statvfs: not every release names it. */
+#if defined(__UCLIBC__)
+#define VFS_STATFS_FLAGS(fs) 0UL
+#elif defined(__GLIBC__) && defined(__GLIBC_PREREQ)
+#if __GLIBC_PREREQ(2, 13)
+#define VFS_STATFS_FLAGS(fs) ((unsigned long)(fs).f_flags)
+#else
+#define VFS_STATFS_FLAGS(fs) ((unsigned long)(fs).f_spare[0])
+#endif
+#else
+#define VFS_STATFS_FLAGS(fs) ((unsigned long)(fs).f_flags)
+#endif
+static void vfs_volume_statfs(const struct statfs *fs, unsigned long flags,
+      struct retro_vfs_volume *vol)
+{
+   if (vfs_volume_ctime_kept((unsigned long)fs->f_type))
+      vol->flags |= RETRO_VFS_VOLUME_CTIME_KEPT;
+   if (flags & ST_RDONLY)
+      vol->flags |= RETRO_VFS_VOLUME_READ_ONLY;
+}
+
+/* The mount an open descriptor is on: statx's STATX_MNT_ID (Linux 5.8,
+ * through syscall(), whose wrapper needs _GNU_SOURCE), else /proc's
+ * fdinfo. The layout is the kernel's, fixed. */
+struct vfs_statx_time { int64_t sec; uint32_t nsec; int32_t pad; };
+struct vfs_statx
+{
+   uint32_t mask, blksize;
+   uint64_t attributes;
+   uint32_t nlink, uid, gid;
+   uint16_t mode, pad0;
+   uint64_t ino, size, blocks, attributes_mask;
+   struct vfs_statx_time atime, btime, ctime, mtime;
+   uint32_t rdev_major, rdev_minor, dev_major, dev_minor;
+   uint64_t mnt_id;
+   uint64_t spare[13];
+};
+#define VFS_STATX_MNT_ID     0x1000U
+#define VFS_AT_EMPTY_PATH    0x1000
+
+static bool vfs_fdinfo_mount(int fd, uint64_t *mnt)
+{
+   static const char key[] = "mnt_id:";
+   char name[64];
+   char text[512];
+   const char *s = text;
+   ssize_t got;
+   int pfd;
+   snprintf(name, sizeof(name), "/proc/self/fdinfo/%d", fd);
+   if ((pfd = open(name, O_RDONLY | O_CLOEXEC)) < 0)
+      return false;
+   got = read(pfd, text, sizeof(text) - 1);
+   close(pfd);
+   if (got <= 0)
+      return false;
+   text[got] = '\0';
+   while (s && *s)
+   {
+      if (!strncmp(s, key, sizeof(key) - 1))
+      {
+         char *end;
+         unsigned long v;
+         s += sizeof(key) - 1;
+         while (*s == ' ' || *s == '\t')
+            s++;
+         if (*s < '0' || *s > '9')
+            return false;
+         v = strtoul(s, &end, 10);
+         if (*end != '\n' && *end != '\0')
+            return false;
+         *mnt = (uint64_t)v;
+         return true;
+      }
+      if ((s = strchr(s, '\n')))
+         s++;
+   }
+   return false;
+}
+
+static bool vfs_volume_mount(int dirfd, const char *path, int fd,
+      uint64_t *mnt)
+{
+#if defined(SYS_statx)
+   struct vfs_statx stx;
+   if (     syscall(SYS_statx, dirfd, path,
+               path[0] ? 0 : VFS_AT_EMPTY_PATH, VFS_STATX_MNT_ID, &stx) == 0
+         && (stx.mask & VFS_STATX_MNT_ID))
+   {
+      *mnt = stx.mnt_id;
+      return true;
+   }
+#else
+   (void)dirfd;
+   (void)path;
+#endif
+   return fd >= 0 && vfs_fdinfo_mount(fd, mnt);
+}
+#elif defined(VFS_VOLUME_NAME)
+static bool vfs_volume_ctime_kept(const char *name)
+{
+   static const char *const kept[] = { "apfs", "hfs", "ufs", "ffs", "zfs",
+      "tmpfs" };
+   size_t i;
+   for (i = 0; i < sizeof(kept) / sizeof(kept[0]); i++)
+      if (!strcmp(name, kept[i]))
+         return true;
+   return false;
+}
+
+static void vfs_volume_statfs(const struct statfs *fs,
+      struct retro_vfs_volume *vol)
+{
+   if (vfs_volume_ctime_kept(fs->f_fstypename))
+      vol->flags |= RETRO_VFS_VOLUME_CTIME_KEPT;
+   if (fs->f_flags & MNT_RDONLY)
+      vol->flags |= RETRO_VFS_VOLUME_READ_ONLY;
+}
+#endif
+
+#if defined(_WIN32) && !defined(_XBOX)
+/* The drive type of a path's drive letter (X:\ or \\?\X:\) */
+static uint8_t vfs_volume_kind(const char *path)
+{
+   char root[4];
+   if (!path)
+      return 0;
+   if (     (path[0] == '\\' || path[0] == '/')
+         && (path[1] == '\\' || path[1] == '/')
+         && path[2] == '?' && (path[3] == '\\' || path[3] == '/'))
+      path += 4;
+   if (     !(     (path[0] >= 'A' && path[0] <= 'Z')
+               ||  (path[0] >= 'a' && path[0] <= 'z'))
+         || path[1] != ':' || (path[2] != '\\' && path[2] != '/'))
+      return 0;
+   root[0] = path[0];
+   root[1] = ':';
+   root[2] = '\\';
+   root[3] = '\0';
+   switch (GetDriveTypeA(root))
+   {
+      case DRIVE_FIXED:     return RETRO_VFS_VOLUME_FIXED;
+      case DRIVE_REMOVABLE:
+      case DRIVE_CDROM:     return RETRO_VFS_VOLUME_REMOVABLE;
+      case DRIVE_REMOTE:    return RETRO_VFS_VOLUME_REMOTE;
+      case DRIVE_RAMDISK:   return RETRO_VFS_VOLUME_RAM;
+      default:              break;
+   }
+   return 0;
+}
+
+/* GetVolumeInformationByHandleW, Vista and later, by name; looked up
+ * once, lock-free: a caller that finds nothing published looks it up
+ * itself, and the first to claim the slot publishes */
+typedef BOOL (WINAPI *vfs_vol_info_t)(HANDLE, LPWSTR, DWORD, LPDWORD,
+      LPDWORD, LPDWORD, LPWSTR, DWORD);
+#define VFS_PROC_CLAIMED (1 << 0)
+#define VFS_PROC_READY   (1 << 1)
+static retro_atomic_int_t vfs_vol_info_state;
+static vfs_vol_info_t vfs_vol_info_cached;
+
+static vfs_vol_info_t vfs_vol_info(void)
+{
+   vfs_vol_info_t p;
+   if (retro_atomic_load_acquire_int(&vfs_vol_info_state) & VFS_PROC_READY)
+      return vfs_vol_info_cached;
+   p = (vfs_vol_info_t)GetProcAddress(GetModuleHandleA("kernel32.dll"),
+         "GetVolumeInformationByHandleW");
+   if (!(retro_atomic_fetch_or_int(&vfs_vol_info_state, VFS_PROC_CLAIMED)
+            & VFS_PROC_CLAIMED))
+   {
+      vfs_vol_info_cached = p;
+      retro_atomic_store_release_int(&vfs_vol_info_state,
+            VFS_PROC_CLAIMED | VFS_PROC_READY);
+   }
+   return p;
+}
+
+static bool vfs_volume_handle(HANDLE h, struct retro_vfs_volume *vol)
+{
+   DWORD fs_flags = 0;
+   vfs_vol_info_t info = vfs_vol_info();
+   if (!info || !info(h, NULL, 0, NULL, NULL, &fs_flags, NULL, 0))
+      return false;
+   /* ChangeTime is any writer's to set: never CTIME_KEPT */
+   if (fs_flags & FILE_READ_ONLY_VOLUME)
+      vol->flags |= RETRO_VFS_VOLUME_READ_ONLY;
+   return true;
+}
+#endif
+
+bool retro_vfs_file_volume_impl(libretro_vfs_implementation_file *stream,
+      unsigned want, struct retro_vfs_volume *vol)
+{
+#if defined(VFS_VOLUME_MAGIC) || defined(VFS_VOLUME_NAME)
+   struct statfs fs;
+#elif defined(VFS_VOLUME_STATVFS)
+   struct statvfs fs;
+#endif
+   if (!vol)
+      return false;
+   memset(vol, 0, sizeof(*vol));
+   if (     !stream
+         || stream->scheme != VFS_SCHEME_NONE
+         || !(stream->hints & RFILE_HINT_UNBUFFERED)
+         || stream->fd < 0)
+      return false;
+#if defined(_WIN32) && !defined(_XBOX)
+   if (want & RETRO_VFS_VOLUME_WANT_KIND)
+      vol->kind = vfs_volume_kind(stream->orig_path);
+   if (want & RETRO_VFS_VOLUME_WANT_MOUNT)
+      goto fail;
+   if (     (want & RETRO_VFS_VOLUME_WANT_FLAGS)
+         && !vfs_volume_handle((HANDLE)_get_osfhandle(stream->fd), vol))
+      goto fail;
+   return true;
+#else
+   if (want & RETRO_VFS_VOLUME_WANT_FLAGS)
+   {
+#if defined(VFS_VOLUME_MAGIC) || defined(VFS_VOLUME_NAME)
+      if (fstatfs(stream->fd, &fs) != 0)
+         goto fail;
+#if defined(VFS_VOLUME_MAGIC)
+      {
+         unsigned long flags = VFS_STATFS_FLAGS(fs);
+         if (!(flags & ST_VALID))
+         {
+            /* A kernel before 2.6.36, or a libc that does not name
+             * the word: the flags from statvfs */
+            struct statvfs svfs;
+            if (fstatvfs(stream->fd, &svfs) != 0)
+               goto fail;
+            flags = (svfs.f_flag & ST_RDONLY) ? ST_RDONLY : 0;
+         }
+         vfs_volume_statfs(&fs, flags, vol);
+      }
+#else
+      vfs_volume_statfs(&fs, vol);
+#endif
+#elif defined(VFS_VOLUME_STATVFS)
+      if (fstatvfs(stream->fd, &fs) != 0)
+         goto fail;
+      if (fs.f_flag & ST_RDONLY)
+         vol->flags |= RETRO_VFS_VOLUME_READ_ONLY;
+#else
+      goto fail;
+#endif
+   }
+   if (want & RETRO_VFS_VOLUME_WANT_MOUNT)
+   {
+#if defined(VFS_VOLUME_MAGIC)
+      if (!vfs_volume_mount(stream->fd, "", stream->fd, &vol->mount))
+         goto fail;
+      vol->flags |= RETRO_VFS_VOLUME_MOUNT;
+#else
+      goto fail;
+#endif
+   }
+   return true;
+#endif
+fail:
+   memset(vol, 0, sizeof(*vol));
+   return false;
+}
+
+int retro_vfs_stat_volume_impl(const char *path, unsigned want,
+      struct retro_vfs_volume *vol)
+{
+#if defined(_WIN32) && !defined(_XBOX)
+   HANDLE h;
+   DWORD err;
+#if !defined(LEGACY_WIN32)
+   wchar_t *wpath;
+#endif
+#elif defined(VFS_VOLUME_MAGIC) || defined(VFS_VOLUME_NAME)
+   struct statfs fs;
+#elif defined(VFS_VOLUME_STATVFS)
+   struct statvfs fs;
+#endif
+   if (!vol)
+      return -1;
+   memset(vol, 0, sizeof(*vol));
+   if (!path || !*path)
+      return -1;
+#if defined(_WIN32) && !defined(_XBOX)
+   if (want & RETRO_VFS_VOLUME_WANT_MOUNT)
+      return -1;
+#if defined(LEGACY_WIN32)
+   h = CreateFileA(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+         OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+#else
+   if (!(wpath = utf8_to_utf16_string_alloc(path)))
+      return -1;
+   h = CreateFileW(wpath, FILE_READ_ATTRIBUTES,
+         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+         OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+   free(wpath);
+#endif
+   if (h == INVALID_HANDLE_VALUE)
+   {
+      err = GetLastError();
+      return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
+         ? 0 : -1;
+   }
+   if ((want & RETRO_VFS_VOLUME_WANT_FLAGS) && !vfs_volume_handle(h, vol))
+   {
+      CloseHandle(h);
+      memset(vol, 0, sizeof(*vol));
+      return -1;
+   }
+   CloseHandle(h);
+   if (want & RETRO_VFS_VOLUME_WANT_KIND)
+      vol->kind = vfs_volume_kind(path);
+   return 1;
+#elif defined(VFS_VOLUME_MAGIC) || defined(VFS_VOLUME_NAME) \
+   || defined(VFS_VOLUME_STATVFS)
+   if (want & RETRO_VFS_VOLUME_WANT_FLAGS)
+   {
+#if defined(VFS_VOLUME_STATVFS)
+      if (statvfs(path, &fs) != 0)
+         return errno == ENOENT ? 0 : -1;
+      if (fs.f_flag & ST_RDONLY)
+         vol->flags |= RETRO_VFS_VOLUME_READ_ONLY;
+#else
+      if (statfs(path, &fs) != 0)
+         return errno == ENOENT ? 0 : -1;
+#if defined(VFS_VOLUME_MAGIC)
+      {
+         unsigned long flags = VFS_STATFS_FLAGS(fs);
+         if (!(flags & ST_VALID))
+         {
+            struct statvfs svfs;
+            if (statvfs(path, &svfs) != 0)
+               return errno == ENOENT ? 0 : -1;
+            flags = (svfs.f_flag & ST_RDONLY) ? ST_RDONLY : 0;
+         }
+         vfs_volume_statfs(&fs, flags, vol);
+      }
+#else
+      vfs_volume_statfs(&fs, vol);
+#endif
+#endif
+   }
+   if (want & RETRO_VFS_VOLUME_WANT_MOUNT)
+   {
+#if defined(VFS_VOLUME_MAGIC)
+      int fd = -1;
+      bool ok;
+#if defined(SYS_statx)
+      struct vfs_statx stx;
+      if (     syscall(SYS_statx, AT_FDCWD, path, 0, VFS_STATX_MNT_ID,
+                  &stx) == 0
+            && (stx.mask & VFS_STATX_MNT_ID))
+      {
+         vol->mount  = stx.mnt_id;
+         vol->flags |= RETRO_VFS_VOLUME_MOUNT;
+         return 1;
+      }
+#endif
+      /* Opened only to name it: O_PATH reaches a file we may only run */
+#ifdef O_PATH
+      fd = open(path, O_PATH | O_CLOEXEC);
+#else
+      fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+#endif
+      if (fd < 0)
+      {
+         int e = errno;
+         memset(vol, 0, sizeof(*vol));
+         return e == ENOENT ? 0 : -1;
+      }
+      ok = vfs_fdinfo_mount(fd, &vol->mount);
+      close(fd);
+      if (!ok)
+      {
+         memset(vol, 0, sizeof(*vol));
+         return -1;
+      }
+      vol->flags |= RETRO_VFS_VOLUME_MOUNT;
+#else
+      memset(vol, 0, sizeof(*vol));
+      return -1;
+#endif
+   }
+   return 1;
+#else
+   (void)want;
+   return -1;
+#endif
+}
+
+#if defined(VFS_VOLUME_MAGIC)
+/* <linux/fsverity.h>'s, which older NDKs lack; the ioctl numbers carry
+ * their sizes */
+struct vfs_verity_enable
+{
+   uint32_t version;
+   uint32_t hash_algorithm;
+   uint32_t block_size;
+   uint32_t salt_size;
+   uint64_t salt_ptr;
+   uint32_t sig_size;
+   uint32_t reserved1;
+   uint64_t sig_ptr;
+   uint64_t reserved2[11];
+};
+struct vfs_verity_head   { uint16_t algorithm; uint16_t size; };
+struct vfs_verity_digest
+{
+   struct vfs_verity_head head;
+   uint8_t digest[RETRO_VFS_VERITY_MAX];
+};
+typedef char vfs_verity_enable_size[
+      sizeof(struct vfs_verity_enable) == 128 ? 1 : -1];
+typedef char vfs_verity_head_size[
+      sizeof(struct vfs_verity_head) == 4 ? 1 : -1];
+#define VFS_VERITY_SHA256         1
+#define VFS_FS_IOC_ENABLE_VERITY  _IOW('f', 133, struct vfs_verity_enable)
+#define VFS_FS_IOC_MEASURE_VERITY _IOWR('f', 134, struct vfs_verity_head)
+#endif
+
+size_t retro_vfs_file_verity_measure_impl(
+      libretro_vfs_implementation_file *stream, uint8_t *digest, size_t cap)
+{
+#if defined(VFS_VOLUME_MAGIC)
+   struct vfs_verity_digest d;
+   if (     !stream || !digest
+         || stream->scheme != VFS_SCHEME_NONE
+         || !(stream->hints & RFILE_HINT_UNBUFFERED)
+         || stream->fd < 0)
+      return 0;
+   memset(&d, 0, sizeof(d));
+   d.head.size = RETRO_VFS_VERITY_MAX;
+   if (     ioctl(stream->fd, VFS_FS_IOC_MEASURE_VERITY, &d) != 0
+         || !d.head.size
+         || d.head.size > RETRO_VFS_VERITY_MAX
+         || d.head.size > cap)
+      return 0;
+   memcpy(digest, d.digest, d.head.size);
+   return d.head.size;
+#else
+   (void)stream;
+   (void)digest;
+   (void)cap;
+   return 0;
+#endif
+}
+
+int retro_vfs_file_verity_enable_impl(
+      libretro_vfs_implementation_file *stream)
+{
+#if defined(VFS_VOLUME_MAGIC)
+   struct vfs_verity_enable arg;
+   if (     !stream
+         || stream->scheme != VFS_SCHEME_NONE
+         || !(stream->hints & RFILE_HINT_UNBUFFERED)
+         || stream->fd < 0)
+      return -1;
+   memset(&arg, 0, sizeof(arg));
+   arg.version        = 1;
+   arg.hash_algorithm = VFS_VERITY_SHA256;
+   arg.block_size     = 4096;
+   if (ioctl(stream->fd, VFS_FS_IOC_ENABLE_VERITY, &arg) == 0
+         || errno == EEXIST)
+      return 1;
+   switch (errno)
+   {
+      /* Not this filesystem, mount or kernel, not ours (Play's
+       * nativeLibraryDir), or open for writing somewhere */
+      case EOPNOTSUPP:
+      case ENOTTY:
+      case EROFS:
+      case EACCES:
+      case EPERM:
+      case ETXTBSY:
+         return 0;
+      default:
+         break;
+   }
+   return -1;
+#else
+   return stream ? 0 : -1;
+#endif
+}
+
+const uint8_t *retro_vfs_file_map_impl(libretro_vfs_implementation_file *stream,
+      int64_t *len)
+{
+#ifdef VFS_HAVE_FILE_MAPPING
+   uint64_t size;
+#endif
+   if (len)
+      *len = 0;
+#ifdef VFS_HAVE_FILE_MAPPING
+   if (     !stream
+         || stream->scheme != VFS_SCHEME_NONE
+         || !(stream->hints & RFILE_HINT_UNBUFFERED)
+         || stream->fd < 0)
+      return NULL;
+   /* Mapped already, by the hint or by an earlier call */
+   if (stream->mapped && (stream->hints
+            & (RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS | RFILE_HINT_LENT_MAP)))
+   {
+      if (len)
+         *len = (int64_t)stream->mapsize;
+      return stream->mapped;
+   }
+   if (stream->mapped || retro_vfs_file_size_impl(stream) <= 0)
+      return NULL;
+   /* Its size now: a stable open's is as opened */
+   size = (uint64_t)stream->size;
+   if (size > (uint64_t)(size_t)-1)
+      return NULL;
+#if defined(HAVE_MMAP)
+   {
+      void *p = mmap(NULL, (size_t)size, PROT_READ, MAP_SHARED,
+            stream->fd, 0);
+      if (p == MAP_FAILED)
+         return NULL;
+      stream->mapped = (uint8_t*)p;
+   }
+#else
+   {
+      HANDLE fh = (HANDLE)_get_osfhandle(stream->fd);
+      HANDLE mh;
+      if (fh == INVALID_HANDLE_VALUE
+            || !(mh = CreateFileMapping(fh, NULL, PAGE_READONLY, 0, 0, NULL)))
+         return NULL;
+      if (!(stream->mapped = (uint8_t*)MapViewOfFile(mh, FILE_MAP_READ,
+                  0, 0, (SIZE_T)size)))
+      {
+         CloseHandle(mh);
+         return NULL;
+      }
+      stream->map_handle = mh;
+   }
+#endif
+   stream->mapsize = size;
+   stream->hints  |= RFILE_HINT_LENT_MAP;
+   if (len)
+      *len = (int64_t)size;
+   return stream->mapped;
+#else
+   (void)stream;
+   return NULL;
+#endif
+}
+
 #if defined(_WIN32) && !defined(VITA) && !defined(__PSL1GHT__) && !defined(__PS3__)
 #if defined(LEGACY_WIN32) || defined(LEGACY_WIN32_RUNTIME)
 /* Use _stat64 explicitly to match the struct _stat64 buffer the caller
@@ -2261,7 +5534,7 @@ const uint8_t *retro_vfs_file_get_mapped_ptr_impl(
 /* GetFileAttributesEx rather than GetFileAttributes: same availability
  * (Win98/NT4+), and it also hands back the last-write FILETIME, which
  * unlike the CRT's st_mtime can represent dates before 1970. */
-static int vfs_stat_win32_ansi(const char *path,
+static int vfs_stat_win32_ansi(const char *path, size_t trim,
       struct _stat64 *stat_buf, DWORD *file_info, FILETIME *mtime_ft)
 {
    WIN32_FILE_ATTRIBUTE_DATA ad;
@@ -2269,6 +5542,17 @@ static int vfs_stat_win32_ansi(const char *path,
 
    if (!path_local)
       return 0;
+
+   if (trim)
+   {
+      size_t length = strlen(path_local);
+      if (length < trim)
+      {
+         free(path_local);
+         return 0;
+      }
+      path_local[length - trim] = 0;
+   }
 
    if (!GetFileAttributesExA(path_local, GetFileExInfoStandard, &ad))
    {
@@ -2294,31 +5578,48 @@ static int vfs_stat_win32_ansi(const char *path,
 #endif
 
 #if !defined(LEGACY_WIN32) || defined(LEGACY_WIN32_RUNTIME)
-static int vfs_stat_win32_wide(const char *path,
+static int vfs_stat_win32_wide(const char *path, size_t trim,
       struct _stat64 *stat_buf, DWORD *file_info, FILETIME *mtime_ft)
 {
    WIN32_FILE_ATTRIBUTE_DATA ad;
-   wchar_t *path_wide = utf8_to_utf16_string_alloc(path);
+   /* The wide path on the stack where it fits - every path but a long
+    * one - instead of an allocation for each stat */
+   wchar_t  path_buf[VFS_WIDE_STACK];
+   wchar_t *path_wide = vfs_wide(path, path_buf, VFS_WIDE_STACK);
+   int      ok        = 1;
 
    if (!path_wide)
       return 0;
 
+   if (trim)
+   {
+      size_t length = wcslen(path_wide);
+      if (length < trim)
+      {
+         vfs_wide_free(path_wide, path_buf);
+         return 0;
+      }
+      path_wide[length - trim] = 0;
+   }
+
    if (!GetFileAttributesExW(path_wide, GetFileExInfoStandard, &ad))
+      ok = 0;
+   else
    {
-      free(path_wide);
-      return 0;
+      *file_info = ad.dwFileAttributes;
+      *mtime_ft  = ad.ftLastWriteTime;
+      /* The size from the same query: a second one (_wstat64) for it
+       * opened the path again. Only a link's own size is not its
+       * target's, so a reparse point still asks for the target. */
+      if (ad.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+         ok = _wstat64(path_wide, stat_buf) == 0;
+      else
+         stat_buf->st_size = (__int64)(((uint64_t)ad.nFileSizeHigh << 32)
+               | ad.nFileSizeLow);
    }
-   *file_info = ad.dwFileAttributes;
-   *mtime_ft  = ad.ftLastWriteTime;
 
-   if (_wstat64(path_wide, stat_buf) != 0)
-   {
-      free(path_wide);
-      return 0;
-   }
-
-   free(path_wide);
-   return 1;
+   vfs_wide_free(path_wide, path_buf);
+   return ok;
 }
 #endif
 #endif
@@ -2338,6 +5639,10 @@ static int retro_vfs_stat_full(const char *path, int64_t *size, int64_t *mtime)
 #ifdef HAVE_SMBCLIENT
    if (path_is_smb(path))
       return retro_vfs_stat_smb(path, size);
+#endif
+#ifdef HAVE_NFSCLIENT
+   if (path_is_nfs(path))
+      return retro_vfs_stat_nfs(path, size);
 #endif
 
 #if defined(ANDROID) && defined(HAVE_SAF)
@@ -2402,41 +5707,40 @@ static int retro_vfs_stat_full(const char *path, int64_t *size, int64_t *mtime)
        * with a trailing backslash */
       struct _stat64 stat_buf;
       FILETIME       mtime_ft;
-      char path_buf[PATH_MAX_LENGTH];
-      const char *stat_path = path;
       DWORD file_info;
-      size_t _len = strlcpy(path_buf, path, sizeof(path_buf));
+      size_t length = strlen(path);
+      size_t end = length;
 
-      if (_len > 0 && _len < sizeof(path_buf))
+      if (length < PATH_MAX_LENGTH)
       {
-         while (_len > 0 && 
-               (path_buf[_len - 1] == '\\' || path_buf[_len - 1] == '/'))
+         while (end > 0 && (path[end - 1] == '\\' || path[end - 1] == '/'))
          {
-            /* Keep drive roots like "C:\" intact */
-            if (_len == 3 &&
-                  ((((path_buf[0] >= 'A') && (path_buf[0] <= 'Z')) ||
-                    ((path_buf[0] >= 'a') && (path_buf[0] <= 'z'))) &&
-                   path_buf[1] == ':' && path_buf[2] == '\\'))
+            /* Keep drive roots intact. */
+            if (end == 3 &&
+                  ((((path[0] >= 'A') && (path[0] <= 'Z')) ||
+                    ((path[0] >= 'a') && (path[0] <= 'z'))) &&
+                   path[1] == ':' && path[2] == '\\'))
                break;
-
-            path_buf[--_len] = '\0';
+            end--;
          }
-
-         stat_path = path_buf;
       }
+      if (!end)
+         return 0;
+      /* Trim the owned converted path, not a second UTF-8 staging copy.
+       * Count separators before conversion: a DBCS trail byte may be 0x5c. */
 #if defined(LEGACY_WIN32_RUNTIME)
       if (win32_needs_local_encoding())
       {
-         if (!vfs_stat_win32_ansi(stat_path, &stat_buf, &file_info, &mtime_ft))
+         if (!vfs_stat_win32_ansi(path, length - end, &stat_buf, &file_info, &mtime_ft))
             return 0;
       }
-      else if (!vfs_stat_win32_wide(stat_path, &stat_buf, &file_info, &mtime_ft))
+      else if (!vfs_stat_win32_wide(path, length - end, &stat_buf, &file_info, &mtime_ft))
          return 0;
 #elif defined(LEGACY_WIN32)
-      if (!vfs_stat_win32_ansi(stat_path, &stat_buf, &file_info, &mtime_ft))
+      if (!vfs_stat_win32_ansi(path, length - end, &stat_buf, &file_info, &mtime_ft))
          return 0;
 #else
-      if (!vfs_stat_win32_wide(stat_path, &stat_buf, &file_info, &mtime_ft))
+      if (!vfs_stat_win32_wide(path, length - end, &stat_buf, &file_info, &mtime_ft))
          return 0;
 #endif
 
@@ -2646,6 +5950,69 @@ int retro_vfs_mkdir_impl(const char *dir)
    }
 }
 
+/* Removes the empty directory @dir.  0 on success, -1 otherwise -
+ * including a directory that is not empty, and platforms with no
+ * directory removal here, where an empty directory is simply left. */
+int retro_vfs_rmdir_impl(const char *dir)
+{
+   if (!dir || !*dir)
+      return -1;
+#if defined(ANDROID) && defined(HAVE_SAF)
+   if (path_is_saf(dir))
+   {
+      int ret;
+      struct libretro_vfs_implementation_saf_path_split_result saf_split_result;
+      if (!retro_vfs_path_split_saf(&saf_split_result, dir))
+         return -1;
+      ret = retro_vfs_file_remove_saf(saf_split_result.tree,
+            saf_split_result.path);
+      free(saf_split_result.path);
+      free(saf_split_result.tree);
+      return ret == 0 ? 0 : -1;
+   }
+#endif
+   {
+#if defined(_WIN32) && !defined(_XBOX)
+#if defined(LEGACY_WIN32_RUNTIME)
+      int ret = -1;
+
+      if (win32_needs_local_encoding())
+         ret  = _rmdir(dir);
+      else
+      {
+         wchar_t *dir_w = utf8_to_utf16_string_alloc(dir);
+         if (dir_w)
+         {
+            ret = _wrmdir(dir_w);
+            free(dir_w);
+         }
+      }
+#elif defined(LEGACY_WIN32)
+      int ret = _rmdir(dir);
+#else
+      int ret        = -1;
+      wchar_t *dir_w = utf8_to_utf16_string_alloc(dir);
+
+      if (dir_w)
+      {
+         ret = _wrmdir(dir_w);
+         free(dir_w);
+      }
+#endif
+#elif defined(VITA)
+      int ret = sceIoRmdir(dir);
+#elif defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) \
+   || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__) \
+   || defined(__HAIKU__) || defined(__QNX__) || defined(__EMSCRIPTEN__)
+      int ret = rmdir(dir);
+#else
+      /* No directory removal wired up for this platform yet */
+      int ret = -1;
+#endif
+      return ret < 0 ? -1 : 0;
+   }
+}
+
 #if defined(_WIN32)
 /* Worst-case UTF-8 for a find-data name, terminator included.
  *
@@ -2710,6 +6077,11 @@ struct libretro_vfs_implementation_dir
    smb_dir_handle* smb_handle;
    char smb_path[PATH_MAX_LENGTH];
    bool smb_is_dir;
+#endif
+#ifdef HAVE_NFSCLIENT
+   nfs_dir_handle* nfs_handle;
+   const char *nfs_name;
+   bool nfs_is_dir;
 #endif
 };
 
@@ -3050,7 +6422,7 @@ static int vfs_copy_open_portable(struct retro_vfs_copy_handle *h, bool resume)
    h->out = retro_vfs_file_open_impl(h->dst,
          resume ? (RETRO_VFS_FILE_ACCESS_READ_WRITE | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING)
                 : RETRO_VFS_FILE_ACCESS_WRITE,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+         RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
    if (!h->out)
       return -1;
    if (resume && h->done > 0)
@@ -3106,6 +6478,32 @@ static bool vfs_cfr_untrusted = false;
  * h->done with no state in the kernel between steps.  Returns 1 if it
  * is in use after this call, 0 if the kernel declined before any byte
  * moved (caller falls back to the portable path), -1 on error. */
+/* A descriptor for one end of a kernel copy. A SAF document is opened
+ * by its provider, which hands back a descriptor like any other: the
+ * kernel copies between it and the other end with no buffer here,
+ * and declines with an error the step turns into the portable path
+ * when the provider's descriptor is not a file (a pipe, a socket). */
+static int vfs_copy_open_fd(const char *path, bool write)
+{
+#if defined(ANDROID) && defined(HAVE_SAF)
+   if (path_is_saf(path))
+   {
+      struct libretro_vfs_implementation_saf_path_split_result split;
+      int fd;
+      if (!retro_vfs_path_split_saf(&split, path))
+         return -1;
+      fd = retro_vfs_file_open_saf(split.tree, split.path,
+            write ? RETRO_VFS_FILE_ACCESS_WRITE : RETRO_VFS_FILE_ACCESS_READ);
+      free(split.path);
+      free(split.tree);
+      return fd;
+   }
+#endif
+   return write
+      ? open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666)
+      : open(path, O_RDONLY | O_CLOEXEC);
+}
+
 static int vfs_copy_open_linux(struct retro_vfs_copy_handle *h)
 {
    if (vfs_cfr_untrusted)
@@ -3113,10 +6511,10 @@ static int vfs_copy_open_linux(struct retro_vfs_copy_handle *h)
       VFS_COPY_DBG("open: kernel path retired, portable\n");
       return 0;
    }
-   h->in_fd = open(h->src, O_RDONLY | O_CLOEXEC);
+   h->in_fd = vfs_copy_open_fd(h->src, false);
    if (h->in_fd < 0)
       return 0;
-   h->out_fd = open(h->dst, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+   h->out_fd = vfs_copy_open_fd(h->dst, true);
    if (h->out_fd < 0)
    {
       close(h->in_fd);
@@ -3232,8 +6630,8 @@ struct retro_vfs_copy_handle *retro_vfs_copy_begin_impl(
    struct retro_vfs_copy_handle *h = NULL;
    int64_t src_size = 0;
    int     sflags, dflags;
-   bool    native   = true;
-   char    dst_buf[PATH_MAX_LENGTH];
+   bool    native   = true; /* both ends are plain paths */
+   bool    kernel   = true; /* both ends have descriptors */
 
    if (!src || !*src || !dst || !*dst)
       return NULL;
@@ -3280,14 +6678,18 @@ struct retro_vfs_copy_handle *retro_vfs_copy_begin_impl(
       if (last && last > dst)
       {
          size_t n = (size_t)(last - dst);
-         if (n >= sizeof(dst_buf))
+         char  *dst_dir;
+         int    parent_ok;
+         if (n >= PATH_MAX_LENGTH || !(dst_dir = (char*)malloc(n + 1)))
             return NULL;
-         memcpy(dst_buf, dst, n);
-         dst_buf[n] = '\0';
+         memcpy(dst_dir, dst, n);
+         dst_dir[n] = '\0';
          /* mkdir reports "exists" for a file of that name too, so
           * confirm the parent really is a directory. */
-         if (     vfs_copy_mkdir_parents(dst_buf) != 0
-               || !(retro_vfs_stat_full(dst_buf, NULL, NULL) & RETRO_VFS_STAT_IS_DIRECTORY))
+         parent_ok =   vfs_copy_mkdir_parents(dst_dir) == 0
+                    && (retro_vfs_stat_full(dst_dir, NULL, NULL) & RETRO_VFS_STAT_IS_DIRECTORY);
+         free(dst_dir);
+         if (!parent_ok)
             return NULL;
       }
    }
@@ -3307,9 +6709,15 @@ struct retro_vfs_copy_handle *retro_vfs_copy_begin_impl(
    /* Fast paths only when both ends are native. */
 #if defined(HAVE_SMBCLIENT)
    if (path_is_smb(src) || path_is_smb(dst))
-      native = false;
+      native = kernel = false;
+#endif
+#if defined(HAVE_NFSCLIENT)
+   if (path_is_nfs(src) || path_is_nfs(dst))
+      native = kernel = false;
 #endif
 #if defined(ANDROID) && defined(HAVE_SAF)
+   /* SAF ends still reach the kernel path, through their provider's
+    * descriptors; only the path-based fast paths are out */
    if (path_is_saf(src) || path_is_saf(dst))
       native = false;
 #endif
@@ -3327,7 +6735,7 @@ struct retro_vfs_copy_handle *retro_vfs_copy_begin_impl(
    }
 #endif
 #if defined(VFS_HAVE_COPY_FILE_RANGE)
-   if (native)
+   if (kernel)
    {
       int r = vfs_copy_open_linux(h);
       if (r < 0)
@@ -3338,6 +6746,7 @@ struct retro_vfs_copy_handle *retro_vfs_copy_begin_impl(
    }
 #endif
    (void)native;
+   (void)kernel;
    if (vfs_copy_open_portable(h, false) != 0)
       goto fail;
    return h;
@@ -3439,7 +6848,7 @@ libretro_vfs_implementation_dir *retro_vfs_opendir_impl(
    if (path_is_smb(name))
    {
       smb_dir_handle *dh = retro_vfs_opendir_smb(name, include_hidden);
-      if (!dh || !dh->dir)
+      if (!dh)
       {
          free(rdir->orig_path);
          free(rdir);
@@ -3448,6 +6857,23 @@ libretro_vfs_implementation_dir *retro_vfs_opendir_impl(
       rdir->smb_handle  = dh;
       rdir->smb_path[0] = '\0';
       rdir->smb_is_dir  = false;
+      return rdir;
+   }
+#endif
+#ifdef HAVE_NFSCLIENT
+   rdir->nfs_handle = NULL;
+   if (path_is_nfs(name))
+   {
+      nfs_dir_handle *dh = retro_vfs_opendir_nfs(name, include_hidden);
+      if (!dh)
+      {
+         free(rdir->orig_path);
+         free(rdir);
+         return NULL;
+      }
+      rdir->nfs_handle = dh;
+      rdir->nfs_name   = "";
+      rdir->nfs_is_dir = false;
       return rdir;
    }
 #endif
@@ -3575,6 +7001,19 @@ bool retro_vfs_readdir_impl(libretro_vfs_implementation_dir *rdir)
    if (path_is_smb(rdir->orig_path))
       return false;
 #endif
+#ifdef HAVE_NFSCLIENT
+   if (rdir->nfs_handle)
+   {
+      struct nfs_dirent *de = retro_vfs_readdir_nfs(rdir->nfs_handle);
+      if (!de)
+         return false;
+      rdir->nfs_name   = de->name;
+      rdir->nfs_is_dir = (de->type == RETRO_NFS_DIRENT_DIR);
+      return true;
+   }
+   if (path_is_nfs(rdir->orig_path))
+      return false;
+#endif
 #if defined(ANDROID) && defined(HAVE_SAF)
    if (rdir->saf_directory != NULL)
       return retro_vfs_readdir_saf(rdir->saf_directory);
@@ -3664,6 +7103,10 @@ const char *retro_vfs_dirent_get_name_impl(libretro_vfs_implementation_dir *rdir
    if (rdir->smb_handle)
       return rdir->smb_path;
 #endif
+#ifdef HAVE_NFSCLIENT
+   if (rdir->nfs_handle)
+      return rdir->nfs_name;
+#endif
 #if defined(ANDROID) && defined(HAVE_SAF)
    if (rdir->saf_directory != NULL)
       return retro_vfs_dirent_get_name_saf(rdir->saf_directory);
@@ -3692,23 +7135,24 @@ const char *retro_vfs_dirent_get_name_impl(libretro_vfs_implementation_dir *rdir
 
 #if !defined(_WIN32) && !defined(VITA) && !defined(__PSL1GHT__) && !defined(__PS3__)
 /* Split out of retro_vfs_dirent_is_dir_impl() so that the d_type test
- * there does not have to carry this scratch buffer. Filesystems that
- * populate d_type - ext4, APFS, NTFS - answer from the dirent alone and
- * never reach this, but the array and the struct stat were declared in
- * the same scope as the test, so every entry paid a 2224-byte frame
- * plus, under -fstack-protector-strong, a canary written and re-read at
- * offset 2200 of a frame the fast path otherwise never touches. */
+ * there does not carry this one's frame. Filesystems that populate
+ * d_type - ext4, APFS, NTFS - answer from the dirent alone and never
+ * reach this. The joined path is on the heap: next to the stat it is
+ * cheap, and it keeps the frame within the 2 KiB thread-stack budget. */
 static VFS_NOINLINE bool retro_vfs_dirent_is_dir_stat(
       libretro_vfs_implementation_dir *rdir)
 {
    struct stat buf;
-   char path[PATH_MAX_LENGTH];
+   bool        is_dir;
+   char       *path = (char*)malloc(PATH_MAX_LENGTH);
 
-   fill_pathname_join_special(path, rdir->orig_path,
-         retro_vfs_dirent_get_name_impl(rdir), sizeof(path));
-   if (stat(path, &buf) < 0)
+   if (!path)
       return false;
-   return S_ISDIR(buf.st_mode);
+   fill_pathname_join_special(path, rdir->orig_path,
+         retro_vfs_dirent_get_name_impl(rdir), PATH_MAX_LENGTH);
+   is_dir = stat(path, &buf) == 0 && S_ISDIR(buf.st_mode);
+   free(path);
+   return is_dir;
 }
 #endif
 
@@ -3717,6 +7161,10 @@ bool retro_vfs_dirent_is_dir_impl(libretro_vfs_implementation_dir *rdir)
 #ifdef HAVE_SMBCLIENT
    if (rdir->smb_handle)
       return rdir->smb_is_dir;
+#endif
+#ifdef HAVE_NFSCLIENT
+   if (rdir->nfs_handle)
+      return rdir->nfs_is_dir;
 #endif
 #if defined(ANDROID) && defined(HAVE_SAF)
    if (rdir->saf_directory != NULL)
@@ -3748,23 +7196,197 @@ bool retro_vfs_dirent_is_dir_impl(libretro_vfs_implementation_dir *rdir)
    }
 }
 
+#if defined(_WIN32) && !defined(_XBOX)
+#ifndef FILE_ATTRIBUTE_REPARSE_POINT
+#define FILE_ATTRIBUTE_REPARSE_POINT 0x00000400
+#endif
+/* A symbolic link's and a junction's reparse tags. Other reparse
+ * points (a cloud file's placeholder, a deduplicated file) are the
+ * file or folder itself. */
+#define VFS_REPARSE_TAG_SYMLINK     0xA000000CUL
+#define VFS_REPARSE_TAG_MOUNT_POINT 0xA0000003UL
+#define VFS_FIND_DATA_IS_LINK(fd) \
+   (   ((fd)->dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) \
+    && (   (unsigned long)(fd)->dwReserved0 == VFS_REPARSE_TAG_SYMLINK \
+        || (unsigned long)(fd)->dwReserved0 == VFS_REPARSE_TAG_MOUNT_POINT))
+#endif
+
+#if !defined(_WIN32) && !defined(VITA) && !defined(__PSL1GHT__) \
+      && !defined(__PS3__) && !defined(VFS_HAVE_FSTATAT) \
+      && defined(VFS_HAVE_POSIX_METADATA)
+/* lstat on the joined path, where there is no fstatat; the path is on
+ * the heap to keep within the 2 KiB thread-stack budget. One that
+ * cannot be asked is not a folder to walk into. */
+static VFS_NOINLINE bool retro_vfs_dirent_is_link_slow(
+      libretro_vfs_implementation_dir *rdir)
+{
+   struct stat st;
+   char *path;
+   bool link                  = true;
+   const struct dirent *entry = (const struct dirent*)rdir->entry;
+   if (!rdir->orig_path || !(path = (char*)malloc(PATH_MAX_LENGTH)))
+      return true;
+   fill_pathname_join_special(path, rdir->orig_path, entry->d_name,
+         PATH_MAX_LENGTH);
+   if (lstat(path, &st) == 0)
+      link = S_ISLNK(st.st_mode) != 0;
+   free(path);
+   return link;
+}
+#endif
+
+/* Whether the current entry is a link of its own (a symbolic link, or
+ * on Windows a symbolic link or junction), which a walk that must stay
+ * in its tree does not descend into. dirent_is_dir follows links. */
+bool retro_vfs_dirent_is_link_impl(libretro_vfs_implementation_dir *rdir)
+{
+   if (!rdir)
+      return false;
+#ifdef HAVE_SMBCLIENT
+   if (rdir->smb_handle)
+      return false;
+#endif
+#ifdef HAVE_NFSCLIENT
+   if (rdir->nfs_handle)
+      return false;
+#endif
+#if defined(ANDROID) && defined(HAVE_SAF)
+   if (rdir->saf_directory != NULL)
+      return false;
+#endif
+#if defined(_WIN32) && !defined(_XBOX)
+#if defined(LEGACY_WIN32_RUNTIME)
+   if (win32_needs_local_encoding())
+      return VFS_FIND_DATA_IS_LINK(&rdir->entry.a);
+   return VFS_FIND_DATA_IS_LINK(&rdir->entry.w);
+#else
+   return VFS_FIND_DATA_IS_LINK(&rdir->entry);
+#endif
+#elif defined(_WIN32) || defined(VITA) || defined(__PSL1GHT__) || defined(__PS3__)
+   return false;
+#else
+   {
+      const struct dirent *entry = (const struct dirent*)rdir->entry;
+      if (!entry)
+         return false;
+#if defined(DT_DIR) && defined(DT_LNK)
+      if (entry->d_type == DT_LNK)
+         return true;
+      if (entry->d_type != DT_UNKNOWN)
+         return false;
+#endif
+#if defined(VFS_HAVE_FSTATAT)
+      {
+         struct stat st;
+         /* one that cannot be asked is not a folder to walk into */
+         if (fstatat(dirfd(rdir->directory), entry->d_name, &st,
+                  AT_SYMLINK_NOFOLLOW) < 0)
+            return true;
+         return S_ISLNK(st.st_mode) != 0;
+      }
+#elif defined(VFS_HAVE_POSIX_METADATA)
+      return retro_vfs_dirent_is_link_slow(rdir);
+#else
+      return false;
+#endif
+   }
+#endif
+}
+
+/* Whether @path names a link of its own, as dirent_is_link says of an
+ * entry. */
+bool retro_vfs_path_is_link_impl(const char *path)
+{
+   if (!path || !*path)
+      return false;
+#if defined(ANDROID) && defined(HAVE_SAF)
+   if (path_is_saf(path))
+      return false;
+#endif
+#if defined(_WIN32) && !defined(_XBOX)
+   {
+      HANDLE h  = INVALID_HANDLE_VALUE;
+      bool link = false;
+#if defined(LEGACY_WIN32_RUNTIME)
+      if (win32_needs_local_encoding())
+      {
+         WIN32_FIND_DATAA fd;
+         char *path_local = utf8_to_local_string_alloc(path);
+         if (path_local)
+         {
+            if ((h = FindFirstFileA(path_local, &fd)) != INVALID_HANDLE_VALUE)
+               link = VFS_FIND_DATA_IS_LINK(&fd);
+            free(path_local);
+         }
+      }
+      else
+      {
+         WIN32_FIND_DATAW fd;
+         wchar_t *path_wide = utf8_to_utf16_string_alloc(path);
+         if (path_wide)
+         {
+            if ((h = FindFirstFileW(path_wide, &fd)) != INVALID_HANDLE_VALUE)
+               link = VFS_FIND_DATA_IS_LINK(&fd);
+            free(path_wide);
+         }
+      }
+#elif defined(LEGACY_WIN32)
+      {
+         WIN32_FIND_DATA fd;
+         char *path_local = utf8_to_local_string_alloc(path);
+         if (path_local)
+         {
+            if ((h = FindFirstFile(path_local, &fd)) != INVALID_HANDLE_VALUE)
+               link = VFS_FIND_DATA_IS_LINK(&fd);
+            free(path_local);
+         }
+      }
+#else
+      {
+         WIN32_FIND_DATAW fd;
+         wchar_t *path_wide = utf8_to_utf16_string_alloc(path);
+         if (path_wide)
+         {
+            if ((h = FindFirstFileW(path_wide, &fd)) != INVALID_HANDLE_VALUE)
+               link = VFS_FIND_DATA_IS_LINK(&fd);
+            free(path_wide);
+         }
+      }
+#endif
+      if (h != INVALID_HANDLE_VALUE)
+         FindClose(h);
+      return link;
+   }
+#elif defined(VFS_HAVE_POSIX_METADATA)
+   {
+      struct stat st;
+      return lstat(path, &st) == 0 && S_ISLNK(st.st_mode);
+   }
+#else
+   return false;
+#endif
+}
+
 /* The join-and-stat fallback: one full-path stat per entry, which is
- * exactly what a caller without dirent_stat would do itself, so it is
- * never worse than today.  Split out so the PATH_MAX_LENGTH local
- * stays off the fast paths' stack.  Only compiled where some branch
- * of dirent_stat reaches it. */
-#if defined(HAVE_SMBCLIENT) || (defined(ANDROID) && defined(HAVE_SAF)) \
+ * exactly what a caller without dirent_stat would do itself.  Split out
+ * so the fast paths do not carry its frame, and the joined path is on
+ * the heap to keep this one within the 2 KiB thread-stack budget.  Only
+ * compiled where some branch of dirent_stat reaches it. */
+#if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT) || (defined(ANDROID) && defined(HAVE_SAF)) \
       || !(defined(_WIN32) || defined(VITA) \
             || defined(VFS_HAVE_FSTATAT))
 static VFS_NOINLINE int retro_vfs_dirent_stat_slow(
       libretro_vfs_implementation_dir *rdir, int64_t *size, int64_t *mtime)
 {
-   char path[PATH_MAX_LENGTH];
+   char       *path;
+   int         flags;
    const char *name = retro_vfs_dirent_get_name_impl(rdir);
-   if (!name || !rdir->orig_path)
+   if (!name || !rdir->orig_path || !(path = (char*)malloc(PATH_MAX_LENGTH)))
       return 0;
-   fill_pathname_join_special(path, rdir->orig_path, name, sizeof(path));
-   return retro_vfs_stat_full(path, size, mtime);
+   fill_pathname_join_special(path, rdir->orig_path, name, PATH_MAX_LENGTH);
+   flags = retro_vfs_stat_full(path, size, mtime);
+   free(path);
+   return flags;
 }
 #endif
 
@@ -3775,6 +7397,10 @@ int retro_vfs_dirent_stat_impl(libretro_vfs_implementation_dir *rdir,
       return 0;
 #ifdef HAVE_SMBCLIENT
    if (rdir->smb_handle)
+      return retro_vfs_dirent_stat_slow(rdir, size, mtime);
+#endif
+#ifdef HAVE_NFSCLIENT
+   if (rdir->nfs_handle)
       return retro_vfs_dirent_stat_slow(rdir, size, mtime);
 #endif
 #if defined(ANDROID) && defined(HAVE_SAF)
@@ -3850,6 +7476,13 @@ int retro_vfs_closedir_impl(libretro_vfs_implementation_dir *rdir)
    {
       retro_vfs_closedir_smb(rdir->smb_handle);
       rdir->smb_handle = NULL;
+   }
+#endif
+#ifdef HAVE_NFSCLIENT
+   if (rdir->nfs_handle)
+   {
+      retro_vfs_closedir_nfs(rdir->nfs_handle);
+      rdir->nfs_handle = NULL;
    }
 #endif
 

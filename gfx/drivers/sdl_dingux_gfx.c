@@ -26,7 +26,6 @@
 #include <string/stdstring.h>
 #include <memcpy_nt.h>
 #include <encodings/utf.h>
-#include <features/features_cpu.h>
 
 #ifdef HAVE_CONFIG_H
 #include "../../config.h"
@@ -36,7 +35,7 @@
 #include "../../menu/menu_driver.h"
 #endif
 
-#include "../../dingux/dingux_utils.h"
+#include "../../os/dingux/dingux_utils.h"
 
 #include "../../verbosity.h"
 #include "../bitmapfont.h"
@@ -79,6 +78,9 @@ typedef struct sdl_dingux_video
    bool was_in_menu;
    bool quitting;
    bool mode_valid;
+   /* The back buffer lent to the core, and its lock */
+   void *sw_lend;
+   bool sw_lend_locked;
    /* What the last frame said the IPU filter should be: set_filtering()
     * runs on the video thread under the threaded wrapper, and reading
     * the setting there races the menu writing it. */
@@ -327,6 +329,9 @@ static void sdl_dingux_gfx_free(void *data)
    if (!vid)
       return;
 
+   if (vid->sw_lend_locked)
+      SDL_UnlockSurface(vid->screen);
+
    /* It is good manners to leave IPU scaling
     * parameters in the default state when
     * shutting down */
@@ -346,75 +351,7 @@ static void sdl_dingux_gfx_free(void *data)
    free(vid);
 }
 
-static void sdl_dingux_input_driver_init(
-      const char *input_drv_name, const char *joypad_drv_name,
-      input_driver_t **input, void **input_data)
-{
-   /* Sanity check */
-   if (!input || !input_data)
-      return;
-
-   *input      = NULL;
-   *input_data = NULL;
-
-   /* If input driver name is empty, cannot
-    * initialise anything... */
-   if (!input_drv_name || !*input_drv_name)
-      return;
-
-   if (string_is_equal(input_drv_name, "sdl_dingux"))
-   {
-      *input_data = input_driver_init_wrap(&input_sdl_dingux,
-            joypad_drv_name);
-
-      if (*input_data)
-         *input = &input_sdl_dingux;
-
-      return;
-   }
-
-#if defined(HAVE_SDL) || defined(HAVE_SDL2)
-   if (string_is_equal(input_drv_name, "sdl"))
-   {
-      *input_data = input_driver_init_wrap(&input_sdl,
-            joypad_drv_name);
-
-      if (*input_data)
-         *input = &input_sdl;
-
-      return;
-   }
-#endif
-
-#if defined(HAVE_UDEV)
-   if (string_is_equal(input_drv_name, "udev"))
-   {
-      *input_data = input_driver_init_wrap(&input_udev,
-            joypad_drv_name);
-
-      if (*input_data)
-         *input = &input_udev;
-
-      return;
-   }
-#endif
-
-#if defined(__linux__)
-   if (string_is_equal(input_drv_name, "linuxraw"))
-   {
-      *input_data = input_driver_init_wrap(&input_linuxraw,
-            joypad_drv_name);
-
-      if (*input_data)
-         *input = &input_linuxraw;
-
-      return;
-   }
-#endif
-}
-
-static void *sdl_dingux_gfx_init(const video_info_t *video,
-      input_driver_t **input, void **input_data)
+static void *sdl_dingux_gfx_init(const video_info_t *video)
 {
    sdl_dingux_video_t *vid                       = NULL;
    uint32_t sdl_subsystem_flags                  = SDL_WasInit(0);
@@ -430,8 +367,6 @@ static void *sdl_dingux_gfx_init(const video_info_t *video,
 #endif
    enum dingux_ipu_filter_type ipu_filter_type   = (enum dingux_ipu_filter_type)
          settings->uints.video_dingux_ipu_filter_type;
-   const char *input_drv_name                    = settings->arrays.input_driver;
-   const char *joypad_drv_name                   = settings->arrays.input_joypad_driver;
    uint32_t surface_flags                        = (video->vsync)
          ? (SDL_HWSURFACE | SDL_TRIPLEBUF | SDL_FULLSCREEN)
          : (SDL_HWSURFACE | SDL_FULLSCREEN);
@@ -518,8 +453,10 @@ static void *sdl_dingux_gfx_init(const video_info_t *video,
 
    SDL_ShowCursor(SDL_DISABLE);
 
-   sdl_dingux_input_driver_init(input_drv_name,
-         joypad_drv_name, input, input_data);
+   /* No input driver of this driver's own: the frontend starts the
+    * one the setting names - which is what was done here, for the
+    * four it can be on these devices. */
+   input_driver_video_window(INPUT_WINDOW_OTHER, NULL);
 
    /* Initialise OSD font */
    sdl_dingux_init_font_color(vid);
@@ -754,11 +691,65 @@ static void sdl_dingux_blit_frame32(sdl_dingux_video_t *vid,
    }
 }
 
+/* Lends the back buffer itself where the frame is the surface: at
+ * its size and tight pitch, outside the menu. Write only, it is video
+ * memory. The surface stays locked until the frame comes. */
+static bool sdl_dingux_get_current_software_framebuffer(void *data,
+      struct retro_framebuffer *fb)
+{
+   sdl_dingux_video_t *vid = (sdl_dingux_video_t*)data;
+   unsigned bpp;
+
+   if (     !vid || !fb || !vid->screen
+         || (fb->access_flags & RETRO_MEMORY_ACCESS_READ)
+         || vid->menu_active || vid->was_in_menu || !vid->mode_valid)
+      return false;
+   bpp = vid->rgb32 ? 4 : 2;
+   if (     fb->width != vid->frame_width || fb->height != vid->frame_height
+         || (unsigned)vid->screen->pitch != fb->width * bpp)
+      return false;
+   if (SDL_MUSTLOCK(vid->screen) && !vid->sw_lend_locked)
+   {
+      if (SDL_LockSurface(vid->screen) < 0)
+         return false;
+      vid->sw_lend_locked = true;
+   }
+   vid->sw_lend     = (uint8_t*)vid->screen->pixels + vid->frame_padding_y * vid->screen->pitch;
+   fb->data         = vid->sw_lend;
+   fb->pitch        = vid->screen->pitch;
+   fb->format       = vid->rgb32
+      ? RETRO_PIXEL_FORMAT_XRGB8888 : RETRO_PIXEL_FORMAT_RGB565;
+   fb->memory_flags = 0;
+   return true;
+}
+
+/* The frame has come: true when it is the loan, already on the surface.
+ * The cached frame then names the back buffer, which is about to be
+ * flipped away from. */
+static bool sdl_dingux_sw_lend_take(sdl_dingux_video_t *vid, const void *frame,
+      unsigned pitch)
+{
+   bool lent = frame && frame == vid->sw_lend
+      && pitch == (unsigned)vid->screen->pitch;
+   if (vid->sw_lend_locked)
+   {
+      SDL_UnlockSurface(vid->screen);
+      vid->sw_lend_locked = false;
+   }
+   if (lent)
+      video_driver_cached_frame_retire();
+   vid->sw_lend = NULL;
+   return lent;
+}
+
 static bool sdl_dingux_gfx_frame(void *data, const void *frame,
-      unsigned width, unsigned height, uint64_t frame_count,
+      unsigned dims, uint64_t frame_count,
       unsigned pitch, const char *msg, video_frame_info_t *video_info)
 {
+   unsigned width = VIDEO_SCALE_W(dims);
+   unsigned height = VIDEO_SCALE_H(dims);
    sdl_dingux_video_t* vid = (sdl_dingux_video_t*)data;
+   bool lent               = false;
 #ifdef HAVE_MENU
    bool menu_is_alive      = (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE) ? true : false;
 
@@ -781,6 +772,8 @@ static bool sdl_dingux_gfx_frame(void *data, const void *frame,
    if (unlikely(!vid || (!frame && !vid->menu_active)))
       return true;
 
+   lent = sdl_dingux_sw_lend_take(vid, frame, pitch);
+
    /* If fast forward is currently active, we may
     * push frames at an 'unlimited' rate. Since the
     * display has a fixed refresh rate of 60 Hz (or
@@ -792,7 +785,8 @@ static bool sdl_dingux_gfx_frame(void *data, const void *frame,
     * will cause bad frame pacing) */
    if (unlikely(video_info->input_driver_nonblock_state))
    {
-      retro_time_t current_time = cpu_features_get_time_usec();
+      /* The frame's own reading */
+      retro_time_t current_time = video_info->frame_time;
 
       if ((current_time - vid->last_frame_time) <
             vid->ff_frame_time_min)
@@ -823,10 +817,10 @@ static bool sdl_dingux_gfx_frame(void *data, const void *frame,
       if (likely(vid->mode_valid))
       {
          /* Blit frame to SDL surface */
-         if (vid->rgb32)
+         if (!lent && vid->rgb32)
             sdl_dingux_blit_frame32(vid, (uint32_t*)frame,
                   width, height, pitch);
-         else
+         else if (!lent)
             sdl_dingux_blit_frame16(vid, (uint16_t*)frame,
                   width, height, pitch);
       }
@@ -889,18 +883,18 @@ static void sdl_dingux_set_texture_enable(void *data, bool state, bool full_scre
 }
 
 static void sdl_dingux_set_texture_frame(void *data, const void *frame, bool rgb32,
-      unsigned width, unsigned height, float alpha)
+      unsigned dims, float alpha)
 {
    sdl_dingux_video_t *vid = (sdl_dingux_video_t*)data;
 
    if (unlikely(
            !vid
          || rgb32
-         || (width > SDL_DINGUX_MENU_WIDTH)
-         || (height > SDL_DINGUX_MENU_HEIGHT)))
+         || (VIDEO_SCALE_W(dims) > SDL_DINGUX_MENU_WIDTH)
+         || (VIDEO_SCALE_H(dims) > SDL_DINGUX_MENU_HEIGHT)))
       return;
 
-   memcpy(vid->menu_texture, frame, width * height * sizeof(uint16_t));
+   memcpy(vid->menu_texture, frame, VIDEO_SCALE_AREA(dims) * sizeof(uint16_t));
 }
 
 static void sdl_dingux_gfx_set_nonblock_state(void *data, bool toggle,
@@ -989,10 +983,9 @@ static void sdl_dingux_gfx_viewport_info(void *data, struct video_viewport *vp)
    if (unlikely(!vid))
       return;
 
-   vp->x      = 0;
-   vp->y      = 0;
-   vp->width  = vp->full_width  = vid->frame_width;
-   vp->height = vp->full_height = vid->frame_height;
+   vp->pos    = VIDEO_POS_PACK(0, 0);
+   vp->dims   = vp->full_dims   = VIDEO_SCALE_PACK(vid->frame_width,
+         vid->frame_height);
 }
 
 static float sdl_dingux_get_refresh_rate(void *data)
@@ -1097,7 +1090,7 @@ static const video_poke_interface_t sdl_dingux_poke_interface = {
    NULL, /* sdl_show_mouse */
    NULL, /* sdl_grab_mouse_toggle */
    NULL, /* get_current_shader */
-   NULL, /* get_current_software_framebuffer */
+   sdl_dingux_get_current_software_framebuffer,
    NULL, /* get_hw_render_interface */
    NULL, /* set_hdr_menu_nits */
    NULL, /* set_hdr_paper_white_nits */
@@ -1132,7 +1125,6 @@ video_driver_t video_sdl_dingux = {
    NULL, /* set_rotation */
    sdl_dingux_gfx_viewport_info,
    NULL, /* read_viewport  */
-   NULL, /* read_frame_raw */
 #ifdef HAVE_OVERLAY
    NULL, /* get_overlay_interface */
 #endif

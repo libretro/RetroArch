@@ -37,6 +37,7 @@ ifeq ($(GRIFFIN_BUILD), 1)
 		   -DHAVE_RJPEG \
 		   -DHAVE_RBMP \
 		   -DHAVE_RTGA \
+		   -DHAVE_RGIF \
 		   -DHAVE_CC_RESAMPLER \
 		   -DHAVE_CORE_INFO_CACHE
 	ifeq ($(DEBUG), 1)
@@ -58,6 +59,7 @@ else
 	HAVE_RJPEG		:= 1
 	HAVE_RBMP		:= 1
 	HAVE_RTGA		:= 1
+	HAVE_RGIF		:= 1
 	HAVE_7ZIP		:= 1
 	HAVE_RZSTD		:= 1
    ifeq ($(HAVE_VITAGLES), 1)
@@ -75,10 +77,17 @@ else
 	HAVE_VITAGL		:= 0
    endif
 	HAVE_NETWORKING		:= 1
-	HAVE_BUILTINMBEDTLS	:= 1
+	# the cleanroom crypto, keychain and TLS client
+	HAVE_CRYPTO		:= 1
+	HAVE_KEYCHAIN		:= 1
+	HAVE_RETROSSL		:= 1
 	HAVE_IFINFO		:= 1
 	HAVE_NETPLAYDISCOVERY	:= 1
 	HAVE_SOCKET_LEGACY	:= 1
+	# the built-in NFS client (nfs://); it needs no crypto
+	HAVE_RETRONFS		:= 1
+	# the built-in SMB client (smb://), on the crypto above
+	HAVE_RETROSMB		:= 1
 	HAVE_MENU		:= 1
 	HAVE_MENU_COMMON	:= 1
 	HAVE_GFX_WIDGETS 	:= 1

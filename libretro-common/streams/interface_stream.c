@@ -83,11 +83,16 @@ static bool intfstream_buffered_fill(intfstream_internal_t *intf,
 
    if (len > intf->buffered.cap || pos + len > intf->buffered.size)
       return false;
-   if (filestream_seek(intf->buffered.fp, (int64_t)pos,
-            RETRO_VFS_SEEK_POSITION_START) < 0)
-      return false;
-   if ((got = filestream_read(intf->buffered.fp, intf->buffered.buf,
-               (int64_t)intf->buffered.cap)) <= 0)
+   if ((got = filestream_read_at(intf->buffered.fp, intf->buffered.buf,
+               (int64_t)intf->buffered.cap, (int64_t)pos)) < 0)
+   {
+      if (filestream_seek(intf->buffered.fp, (int64_t)pos,
+               RETRO_VFS_SEEK_POSITION_START) < 0)
+         return false;
+      got = filestream_read(intf->buffered.fp, intf->buffered.buf,
+            (int64_t)intf->buffered.cap);
+   }
+   if (got <= 0)
       return false;
 
    intf->buffered.lo = pos;
@@ -165,6 +170,17 @@ int64_t intfstream_get_size(intfstream_internal_t *intf)
    }
 
    return 0;
+}
+
+bool intfstream_resize(intfstream_internal_t *intf,
+      intfstream_info_t *info)
+{
+   if (     !intf || !info
+         || intf->type != INTFSTREAM_MEMORY || !intf->memory.fp)
+      return false;
+   memstream_set_buffer(intf->memory.fp, info->memory.buf.data,
+         info->memory.buf.size, info->memory.writable);
+   return true;
 }
 
 bool intfstream_open(intfstream_internal_t *intf, const char *path,
@@ -449,15 +465,18 @@ int64_t intfstream_read(intfstream_internal_t *intf, void *s, uint64_t len)
             if (n > intf->buffered.cap)
             {
                int64_t got;
-               if (filestream_seek(intf->buffered.fp, (int64_t)p,
-                        RETRO_VFS_SEEK_POSITION_START) < 0)
+               if ((got = filestream_read_at(intf->buffered.fp, s,
+                           (int64_t)n, (int64_t)p)) < 0)
+               {
+                  if (filestream_seek(intf->buffered.fp, (int64_t)p,
+                           RETRO_VFS_SEEK_POSITION_START) < 0)
+                     return -1;
+                  got = filestream_read(intf->buffered.fp, s, (int64_t)n);
+               }
+               if (got <= 0)
                   return -1;
-               if ((got = filestream_read(intf->buffered.fp, s,
-                           (int64_t)n)) <= 0)
-                  return -1;
-               /* The window no longer describes the file position. */
-               intf->buffered.lo  = 0;
-               intf->buffered.hi  = 0;
+               /* The window still holds what it held: only the logical
+                * position moves */
                intf->buffered.pos = p + (uint64_t)got;
                return got;
             }
@@ -478,6 +497,109 @@ int64_t intfstream_read(intfstream_internal_t *intf, void *s, uint64_t len)
 #else
          break;
 #endif
+   }
+
+   return -1;
+}
+
+int64_t intfstream_read_at(intfstream_internal_t *intf, void *s,
+      uint64_t len, int64_t offset)
+{
+   int64_t got, save;
+
+   if (!intf || offset < 0)
+      return -1;
+
+   switch (intf->type)
+   {
+      case INTFSTREAM_FILE:
+         if ((got = filestream_read_at(intf->file.fp, s, (int64_t)len,
+                     offset)) >= 0)
+            return got;
+         break;
+      case INTFSTREAM_MEMORY:
+         return memstream_read_at(intf->memory.fp, s, len, offset);
+      case INTFSTREAM_BUFFERED:
+         /* From the file: the window and the position are the
+          * sequential reader's, and its seeks are logical, so the
+          * file is the buffered reader's to move */
+         if ((got = filestream_read_at(intf->buffered.fp, s, (int64_t)len,
+                     offset)) >= 0)
+            return got;
+         if (filestream_seek(intf->buffered.fp, offset,
+                  RETRO_VFS_SEEK_POSITION_START) < 0)
+            return -1;
+         return filestream_read(intf->buffered.fp, s, (int64_t)len);
+      case INTFSTREAM_CHD:
+         break;
+      case INTFSTREAM_RZIP:
+         return -1;
+   }
+
+   /* Sought there and back */
+   if (     (save = intfstream_tell(intf)) < 0
+         || intfstream_seek(intf, offset, SEEK_SET) < 0)
+      return -1;
+   got = intfstream_read(intf, s, len);
+   if (intfstream_seek(intf, save, SEEK_SET) < 0)
+      return -1;
+   return got;
+}
+
+int64_t intfstream_read_at_direct(intfstream_internal_t *intf, void *s,
+      uint64_t len, int64_t offset)
+{
+   if (!intf || offset < 0)
+      return -1;
+   switch (intf->type)
+   {
+      case INTFSTREAM_FILE:
+         return filestream_read_at(intf->file.fp, s, (int64_t)len, offset);
+      case INTFSTREAM_MEMORY:
+         return memstream_read_at(intf->memory.fp, s, len, offset);
+      case INTFSTREAM_BUFFERED:
+         return filestream_read_at(intf->buffered.fp, s, (int64_t)len,
+               offset);
+      case INTFSTREAM_CHD:
+      case INTFSTREAM_RZIP:
+         break;
+   }
+   return -1;
+}
+
+int64_t intfstream_view(intfstream_internal_t *intf, uint64_t len,
+      const uint8_t **ptr)
+{
+   if (!intf || !ptr)
+      return -1;
+
+   switch (intf->type)
+   {
+      case INTFSTREAM_FILE:
+         return filestream_view(intf->file.fp, (int64_t)len, ptr);
+      case INTFSTREAM_BUFFERED:
+         {
+            uint64_t p = intf->buffered.pos;
+            uint64_t n = len;
+            if (p >= intf->buffered.size || !n)
+               return 0;
+            if (n > intf->buffered.size - p)
+               n = intf->buffered.size - p;
+            if (n > intf->buffered.cap)
+               n = intf->buffered.cap;
+            if (   !(p >= intf->buffered.lo && p < intf->buffered.hi)
+                && !intfstream_buffered_fill(intf, p, n))
+               return -1;
+            if (n > intf->buffered.hi - p)
+               n = intf->buffered.hi - p;
+            *ptr               = intf->buffered.buf + (p - intf->buffered.lo);
+            intf->buffered.pos = p + n;
+            return (int64_t)n;
+         }
+      case INTFSTREAM_MEMORY:
+         return memstream_view(intf->memory.fp, len, ptr);
+      default:
+         break;
    }
 
    return -1;
@@ -904,29 +1026,18 @@ int64_t intfstream_crc_step(intfstream_internal_t *intf,
    if (!step_len)
       return 0;
 
-   /* A file the VFS has mapped whole (opened with
-    * RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS) is hashed in place:
-    * no scratch, no copy, the page cache read straight into the CRC.
-    * Whole file or nothing, so the offsets below are file offsets. */
+   /* Hashed where it lies when the stream can lend it: a file the VFS
+    * has mapped (RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS), or a
+    * network stream's read-ahead window. */
    if (intf->type == INTFSTREAM_FILE && intf->file.fp)
    {
-      int64_t map_len    = 0;
-      const uint8_t *map = filestream_get_mapped_ptr(intf->file.fp, &map_len);
-      if (map && map_len == filestream_get_size(intf->file.fp))
+      const uint8_t *ptr = NULL;
+      if ((data_read = filestream_view(intf->file.fp,
+                  (int64_t)step_len, &ptr)) >= 0)
       {
-         int64_t pos = filestream_tell(intf->file.fp);
-         if (pos < 0)
-            return -1;
-         if (pos >= map_len)
-            return 0;
-         data_read = map_len - pos;
-         if (data_read > (int64_t)step_len)
-            data_read = (int64_t)step_len;
-         *accumulator = encoding_crc32(*accumulator, map + pos,
-               (size_t)data_read);
-         if (filestream_seek(intf->file.fp, pos + data_read,
-                  RETRO_VFS_SEEK_POSITION_START) < 0)
-            return -1;
+         if (data_read > 0)
+            *accumulator = encoding_crc32(*accumulator, ptr,
+                  (size_t)data_read);
          return data_read;
       }
    }

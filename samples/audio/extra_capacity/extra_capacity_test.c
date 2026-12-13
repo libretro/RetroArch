@@ -2,6 +2,18 @@
 #include <stdlib.h>
 #include <string.h>
 #include <audio/sinc_resampler.h>
+#include <file/config_file_userdata.h>
+
+/* audio_resampler.c's resampler_config points at these. Nothing here
+ * passes backend config userdata, so a call is a bug. Visible despite
+ * -fwhole-program: audio_resampler.o links against them. */
+#define CU_STUB __attribute__((externally_visible))
+CU_STUB int config_userdata_get_float(void *u, const char *k, float *v, float d) { abort(); return 0; }
+CU_STUB int config_userdata_get_int(void *u, const char *k, int *v, int d) { abort(); return 0; }
+CU_STUB int config_userdata_get_float_array(void *u, const char *k, float **v, unsigned *n, const float *d, unsigned c) { abort(); return 0; }
+CU_STUB int config_userdata_get_int_array(void *u, const char *k, int **v, unsigned *n, const int *d, unsigned c) { abort(); return 0; }
+CU_STUB int config_userdata_get_string(void *u, const char *k, char **v, const char *d) { abort(); return 0; }
+CU_STUB void config_userdata_free(void *p) { abort(); }
 #ifndef EXTRA_TEST_SIMD
 #define EXTRA_TEST_SIMD 0
 #endif
@@ -57,20 +69,37 @@ static size_t allocation_size(void *p)
    return 0;
 }
 static unsigned realloc_calls;
-static bool record_fail_alloc;
 static void *tracked_realloc(void *ptr, size_t bytes)
 {
    realloc_calls++;
-   if (record_fail_alloc) return NULL;
    return realloc(ptr, bytes);
 }
 #define realloc tracked_realloc
 #define malloc tracked_malloc
+#define AUDIO_DRIVER_PIPE_TEST 1
 #include "../../../audio/audio_driver.c"
 #undef malloc
 #undef realloc
 
 /* Only the resampler factory is stubbed; preparation and processing are real. */
+/* As with retro_resampler_realloc_hq() below: the harness supplies the
+ * resampler layer rather than linking it, and the lanes here drive sinc. */
+bool retro_resampler_int16_new(retro_resampler_int16_t *out,
+      const char *short_ident, enum resampler_quality quality,
+      double bw_ratio, bool hq_oversampling)
+{
+   (void)short_ident;
+   (void)quality;
+   memset(out, 0, sizeof(*out));
+   if (!(out->data = sinc_resampler_int16_init_hq(bw_ratio,
+               SINC_INT16_QUALITY_NORMAL, hq_oversampling)))
+      return false;
+   out->process = sinc_resampler_int16_process;
+   out->reset   = sinc_resampler_int16_reset;
+   out->free    = sinc_resampler_int16_free;
+   return true;
+}
+
 bool retro_resampler_realloc_hq(void **re, const retro_resampler_t **backend,
       const char *ident, enum resampler_quality quality, double ratio, bool hq)
 {
@@ -82,7 +111,10 @@ bool retro_resampler_realloc_hq(void **re, const retro_resampler_t **backend,
    *backend = &sinc_resampler;
    if (ident && strcmp(ident, "other") == 0)
    {
+      /* A backend that does not offer HQ oversampling, which is what
+       * the policy reads now rather than the identity of sinc. */
       alternate = sinc_resampler;
+      alternate.caps &= ~RESAMPLER_CAP_HQ_OVERSAMPLE;
       *backend = &alternate;
       hq = false;
    }
@@ -200,7 +232,7 @@ static void check_bypass(void)
       st.extra.pending = true;
       audio_driver_extra_resample(&st, 1.0, 256, true, false);
       CHECK(st.extra.out_frames == 256);
-      CHECK(memcmp(st.extra.out_f, st.extra.in_f, 256 * 4 * sizeof(float)) == 0);
+      CHECK(st.extra.read_f == st.extra.in_f);
       CHECK(reset_calls == 2);
    }
    memset(st.extra.in_f, 0, 256 * 4 * sizeof(float));
@@ -282,8 +314,12 @@ static void check_direct_bypass(void)
                audio_driver_extra_resample(&st, 1, counts[pass], true, integer != 0);
                CHECK(!st.extra.pending && st.extra.out_frames == n);
                CHECK(heap_calls == before);
-               if (integer) CHECK(memcmp(st.extra.out_i, expected_i, n * ch * sizeof(int16_t)) == 0);
-               else CHECK(memcmp(st.extra.out_f, expected_f, n * ch * sizeof(float)) == 0);
+               if (integer) CHECK(memcmp(st.extra.read_i, expected_i, n * ch * sizeof(int16_t)) == 0);
+               else CHECK(memcmp(st.extra.read_f, expected_f, n * ch * sizeof(float)) == 0);
+               /* The same format reads the input where it lies */
+               if (integer != source_float)
+                  CHECK(integer ? st.extra.read_i == st.extra.in_i
+                        : st.extra.read_f == st.extra.in_f);
                if (ch != 2)
                {
                   for (i = 0; !integer && i < 32 * 2 * sizeof(float); i++)
@@ -302,9 +338,9 @@ static void check_direct_bypass(void)
                   CHECK(!st.extra.pair_in && !st.extra.pair_out);
                   CHECK(!st.extra.pair_in_i && !st.extra.pair_out_i);
                }
-               for (i = (unsigned)(n * ch * sizeof(float)); i < 32 * ch * sizeof(float); i++)
+               for (i = (integer != source_float || integer) ? 0 : (unsigned)(n * ch * sizeof(float)); i < 32 * ch * sizeof(float); i++)
                   CHECK(((unsigned char*)st.extra.out_f)[i] == 0x5a);
-               for (i = (unsigned)(n * ch * sizeof(int16_t)); i < 32 * ch * sizeof(int16_t); i++)
+               for (i = (integer != source_float || !integer) ? 0 : (unsigned)(n * ch * sizeof(int16_t)); i < 32 * ch * sizeof(int16_t); i++)
                   CHECK(((unsigned char*)st.extra.out_i)[i] == 0x5a);
             }
             st.resampler = &sinc_resampler;
@@ -800,6 +836,11 @@ static void check_record_chunks(void)
             record_direct = !lane && from == to ? input : NULL;
             record_expected = expected;
             memset(&st, 0, sizeof(st));
+            /* Init carves the remap staging out of the int16 arena; the
+             * stand-up carves it here, and the push must never grow it. */
+            st.record_remap = (int16_t*)malloc(2 * AUDIO_RECORD_REMAP_INT16S * sizeof(int16_t));
+            st.record_remap_frames = AUDIO_RECORD_REMAP_INT16S;
+            before = realloc_calls;
             for (size = 0; size < 4; size++)
             {
                size_t frames = sizes[size];
@@ -810,26 +851,28 @@ static void check_record_chunks(void)
                audio_driver_record_push(&st, input, frames, channels, layouts[from], lane);
                CHECK(record_made == frames);
                CHECK(record_calls == (record_direct ? 1 : (frames + 1023) / 1024));
-               CHECK(st.record_remap_frames <= 1024 * (channels > record_state.channels ? channels : record_state.channels));
-               if (record_direct) CHECK(!st.record_remap);
+               CHECK(realloc_calls == before);
+               CHECK(st.record_remap_frames == AUDIO_RECORD_REMAP_INT16S);
             }
-            before = realloc_calls;
             record_made = record_calls = 0;
             audio_driver_record_push(&st, input, 5000, channels, layouts[from], lane);
             CHECK(realloc_calls == before && record_made == 5000);
             free(st.record_remap);
          }
+   /* No staging carved (a driver that never initialised): the push
+    * drops the audio rather than allocating on the callback. */
    memset(&st, 0, sizeof(st));
    record_state.layout = AUDIO_LAYOUT_STEREO; record_state.channels = 2;
    record_direct = NULL; record_made = record_calls = 0;
-   record_fail_alloc = true;
+   before = realloc_calls;
    audio_driver_record_push(&st, input_f, 5000, 2, AUDIO_LAYOUT_STEREO, true);
-   CHECK(!record_calls && !st.record_remap && !st.record_remap_frames);
-   record_fail_alloc = false;
-   convert_float_to_s16(expected, input_f, 10000);
-   audio_driver_record_push(&st, input_f, 5000, 2, AUDIO_LAYOUT_STEREO, true);
-   CHECK(record_made == 5000);
-   free(st.record_remap);
+   CHECK(!record_calls && !st.record_remap && !st.record_remap_frames && realloc_calls == before);
+   /* The int16 same-layout bypass needs no staging at all */
+   record_direct = input_i; record_limit = 5000;
+   audio_layout_remap_s16(expected, AUDIO_LAYOUT_STEREO, input_i, AUDIO_LAYOUT_STEREO, 5000);
+   audio_driver_record_push(&st, input_i, 5000, 2, AUDIO_LAYOUT_STEREO, false);
+   CHECK(record_made == 5000 && record_calls == 1);
+   record_direct = NULL;
    memset(&st, 0, sizeof(st));
    record_state.data = NULL;
    before = realloc_calls; record_calls = 0;

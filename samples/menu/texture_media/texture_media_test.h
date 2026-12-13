@@ -1,0 +1,805 @@
+/* Real menus/frontend/codecs: null mode uses a memory texture sink;
+ * explicit native mode presents and captures the fullscreen movie. */
+#if defined(TEST_MATERIALUI)
+#include "../../../menu/drivers/materialui.c"
+typedef materialui_handle_t test_viewer_t;
+#define TEST_IDENT "glui"
+static bool test_showing(test_viewer_t *v) { return (v->flags&MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)!=0; }
+static bool test_fade_ready(test_viewer_t *v) { return v->fullscreen_thumbnail_alpha>=0.9999f; }
+static gfx_thumbnail_t *test_thumbnail(test_viewer_t *v) { return &v->browser_thumbnail; }
+static void test_prepare(test_viewer_t *v)
+{
+   file_list_t *list = MENU_LIST_GET_SELECTION(menu_state_get_ptr()->entries.list, 0);
+   v->flags &= ~(MUI_FLAG_IS_PLAYLIST | MUI_FLAG_IS_EXPLORE_LIST);
+   v->flags |= MUI_FLAG_IS_FILE_LIST;
+   v->list_view_type = MUI_LIST_VIEW_DEFAULT;
+   v->first_onscreen_entry = 0;
+   v->last_onscreen_entry = list && list->size ? list->size - 1 : 0;
+}
+static enum menu_action test_action(test_viewer_t *v,enum menu_action a) { return materialui_parse_menu_entry_action(v,a); }
+static int test_release(test_viewer_t *v,unsigned x,unsigned y) { return materialui_pointer_up(v,x,y,0,MENU_INPUT_GESTURE_TAP,NULL,NULL,0); }
+#elif defined(TEST_XMB)
+#include "../../../menu/drivers/xmb.c"
+typedef xmb_handle_t test_viewer_t;
+#define TEST_IDENT "xmb"
+static bool test_showing(test_viewer_t *v) { return v->show_fullscreen_thumbnails; }
+static bool test_fade_ready(test_viewer_t *v) { return v->fullscreen_thumbnail_alpha>=0.9999f; }
+static gfx_thumbnail_t *test_thumbnail(test_viewer_t *v) { return (v->thumbnails.left.anim_sess||v->thumbnails.left.texture)?&v->thumbnails.left:&v->thumbnails.right; }
+static void test_prepare(test_viewer_t *v) { v->is_playlist=v->is_explore_list=false;v->is_file_list=true;v->depth=2; }
+static enum menu_action test_action(test_viewer_t *v,enum menu_action a) { return xmb_parse_menu_entry_action(v,a); }
+static int test_release(test_viewer_t *v,unsigned x,unsigned y) { return xmb_pointer_up(v,x,y,0,MENU_INPUT_GESTURE_TAP,NULL,NULL,0); }
+#else
+#include "../../../menu/drivers/ozone.c"
+typedef ozone_handle_t test_viewer_t;
+#define TEST_IDENT "ozone"
+static bool test_showing(test_viewer_t *v) { return (v->flags2&OZONE_FLAG2_SHOW_FULLSCREEN_THUMBNAILS)!=0; }
+static bool test_fade_ready(test_viewer_t *v) { return v->animations.fullscreen_thumbnail_alpha>=0.9999f; }
+static gfx_thumbnail_t *test_thumbnail(test_viewer_t *v) { return (v->thumbnails.left.anim_sess||v->thumbnails.left.texture)?&v->thumbnails.left:&v->thumbnails.right; }
+static void test_prepare(test_viewer_t *v) { v->flags&=~(OZONE_FLAG_IS_PLAYLIST|OZONE_FLAG_IS_EXPLORE_LIST|OZONE_FLAG_CURSOR_IN_SIDEBAR);v->flags|=OZONE_FLAG_IS_FILE_LIST;v->depth=2; }
+static enum menu_action test_action(test_viewer_t *v,enum menu_action a) { return ozone_parse_menu_entry_action(v,true,true,a); }
+static int test_release(test_viewer_t *v,unsigned x,unsigned y) { return ozone_pointer_up(v,x,y,0,MENU_INPUT_GESTURE_TAP,NULL,NULL,0); }
+#endif
+#include "../../../retroarch.h"
+#include "../../../tasks/task_content.h"
+#include "../../../paths.h"
+#include "../../../frontend/frontend.h"
+#include "../../../driver.h"
+#include <time/rtime.h>
+#ifdef _WIN32
+#include "../../../gfx/common/win32_common.h"
+#endif
+#include <retro_timers.h>
+#include "../../../gfx/gfx_surface.h"
+#include "../../../gfx/gfx_anim_preview.h"
+
+static unsigned test_hdr_transfer(void)
+{
+   const char *transfer=getenv("MEDIA_TEST_HDR_TRANSFER");
+   return transfer?(!strcmp(transfer,"18")?18:0):16;
+}
+
+static bool test_hdr_import_matches(test_viewer_t *viewer, unsigned cll, unsigned fall)
+{
+   gfx_surface_t *surface=(gfx_surface_t*)test_thumbnail(viewer)->anim_surface;
+   return surface&&surface->imported
+      &&(surface->import.pixfmt==IMAGE_PIXFMT_P010||surface->import.pixfmt==IMAGE_PIXFMT_YUV10_FP16)
+      &&surface->import.color.max_cll==cll&&surface->import.color.max_fall==fall
+      &&surface->import.color.transfer==test_hdr_transfer()&&surface->import.color.primaries==9
+      &&surface->import.color.matrix==9;
+}
+
+#include "archive_image_test.h"
+static unsigned failures, uploads;
+static uint32_t uploaded_pixels;
+static bool native_gpu;
+static uint32_t native_background[320 * 240];
+#define CHECK(message, cond) do { bool passed=(cond)!=0; \
+   printf("%s: %s\n",passed?"ok":"FAIL",message); if(!passed)failures++; } while(0)
+
+static uintptr_t memory_texture(void *video, void *data, bool threaded,
+      enum texture_filter_type filter)
+{
+   const struct texture_image *image = (const struct texture_image*)data;
+   size_t i;
+   (void)video; (void)threaded; (void)filter;
+   if (!image || !image->pixels || !image->width || !image->height) return 0;
+   media_archive_upload_hash = media_archive_hash(image->pixels, (size_t)image->width * image->height * 4);
+   for (i=0;i<(size_t)image->width*image->height;i++) uploaded_pixels|=image->pixels[i];
+   return ++uploads;
+}
+static void memory_unload(void *data, bool threaded, uintptr_t id)
+{ (void)data; (void)threaded; (void)id; }
+
+static void render(struct menu_state *menu_st)
+{
+   unsigned dims=native_gpu?video_driver_get_ui_dims():VIDEO_SCALE_PACK(640,480);
+   if(native_gpu)menu_st->current_time_us=cpu_features_get_time_usec();
+   else menu_st->current_time_us+=1000;
+   if(native_gpu || getenv("MEDIA_TEST_MUSIC_ART"))
+      gfx_animation_update(menu_st->current_time_us,false,1.0f,dims);
+   menu_st->driver_ctx->render(menu_st->userdata,dims,false);
+   if(native_gpu)
+   {
+      video_driver_state_t *video=video_state_get_ptr();
+      if(menu_st->driver_ctx->set_texture)
+         menu_st->driver_ctx->set_texture(menu_st->userdata);
+      if(video->poke&&video->poke->set_texture_enable)
+         video->poke->set_texture_enable(video->data,true,false);
+      video_driver_frame(native_background,320,240,320*sizeof(uint32_t));
+      if (config_get_ptr()->bools.audio_enable)
+         audio_driver_menu_sample(false);
+   }
+}
+
+static void render_subtitles(struct menu_state *menu_st)
+{
+   render(menu_st);
+   /* Null video has no frame callback; exercise the shared draw stage. */
+   if (!native_gpu)
+   {
+      test_viewer_t *viewer = (test_viewer_t*)menu_st->userdata;
+      menu_media_controls_frame(&viewer->media);
+      menu_media_controls_draw(&viewer->media, disp_get_ptr(), NULL,
+            VIDEO_SCALE_PACK(640, 480), NULL);
+   }
+}
+
+#include "native_media_capture.h"
+static uint32_t test_archive_picture(struct menu_state *menu_st)
+{
+   test_viewer_t *v = (test_viewer_t*)menu_st->userdata;
+   gfx_thumbnail_t *thumbnail = test_thumbnail(v);
+   uint32_t hash = 0;
+#if !defined(TEST_MATERIALUI)
+   const char *path = menu_st->thumbnail_path_data->content_path;
+   thumbnail = gfx_thumbnail_has_file(&v->thumbnails.left, path)
+      ? &v->thumbnails.left : &v->thumbnails.right;
+   if (!gfx_thumbnail_has_file(thumbnail, path)) return 0;
+#endif
+   if (retro_atomic_load_acquire_int(&thumbnail->status) == GFX_THUMBNAIL_STATUS_MISSING) return UINT32_MAX;
+   if (!test_showing(v) || (native_gpu && !test_fade_ready(v)) || !thumbnail->texture
+         || retro_atomic_load_acquire_int(&thumbnail->status) != GFX_THUMBNAIL_STATUS_AVAILABLE) return 0;
+   if (native_gpu) return media_native_capture(&hash, -1) ? hash : 0;
+   return media_archive_upload_hash;
+}
+
+#include "shader_media_test.h"
+#include "win32_modal_test.h"
+#include "subtitle_media_test.h"
+#include "audio_media_test.h"
+
+#include "folder_playback_test.h"
+#include "external_settings_test.h"
+#include "media_cadence_test.h"
+#include "statusbars_test.h"
+#include "wallpaper_pick_test.h"
+#include "history_image_test.h"
+#include "mixed_navigation_test.h"
+#ifdef _WIN32
+static bool test_current_visible(struct menu_state *menu_st)
+{
+   test_viewer_t *viewer = (test_viewer_t*)menu_st->userdata;
+   if (!test_showing(viewer) || !test_thumbnail(viewer)->texture)
+   {
+      file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+      fprintf(stderr, "modal image unavailable: shown=%u selection=%lu path=%s texture=%lu status=%u\n",
+            test_showing(viewer), (unsigned long)menu_st->selection_ptr,
+            menu_st->selection_ptr < list->size ? list->list[menu_st->selection_ptr].path : "none",
+            (unsigned long)test_thumbnail(viewer)->texture, test_thumbnail(viewer)->status);
+      return false;
+   }
+   return true;
+}
+#endif
+
+static bool test_current_target(struct menu_state *menu_st,
+      gfx_media_target_t *target)
+{
+   test_viewer_t *viewer = (test_viewer_t *)menu_st->userdata;
+   *target = viewer->media.controls.target;
+   return target->user && target->state;
+}
+
+#ifdef MEDIA_TEST_MUSIC
+static bool test_music_art_ready(struct menu_state *menu_st)
+{
+   test_viewer_t *v = (test_viewer_t*)menu_st->userdata;
+   gfx_thumbnail_t *t = test_thumbnail(v);
+#if !defined(TEST_MATERIALUI) && !defined(TEST_XMB)
+   /* Null video has no frame callback to publish bar visibility. */
+   if (!native_gpu)
+      v->show_thumbnail_bar = (v->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR) != 0;
+#endif
+   return !test_showing(v) && t->texture && !t->music_player && !t->anim_sess;
+}
+#endif
+#include "music_media_test.h"
+
+static int test_folder_stage(void *data)
+{
+   test_viewer_t *viewer = (test_viewer_t*)data;
+   gfx_thumbnail_t *thumbnail = test_thumbnail(viewer);
+   gfx_anim_preview_t *session = (gfx_anim_preview_t*)thumbnail->anim_sess;
+   if (thumbnail->flags & GFX_THUMB_FLAG_MEDIA_ENDED) return 2;
+   if (session && session->path && thumbnail->texture)
+   {
+      if (!strncmp(path_basename(session->path), "episode10.", 10)) return 1;
+      if (!strncmp(path_basename(session->path), "episode2.", 9)) return 3;
+   }
+   return thumbnail->anim_player ? 0 : 2;
+}
+static bool test_folder_shown(void *data)
+{
+   return test_showing((test_viewer_t*)data);
+}
+static bool test_history_ready(void *data)
+{
+   return test_thumbnail((test_viewer_t*)data)->texture != 0;
+}
+static const char *test_history_image(void *data)
+{
+#if defined(TEST_MATERIALUI)
+   return ((test_viewer_t*)data)->browser_path;
+#else
+   (void)data;
+   return menu_state_get_ptr()->thumbnail_path_data->content_path;
+#endif
+}
+#if !defined(TEST_MATERIALUI) && !defined(TEST_XMB)
+/* Ozone's Images tab: a sidebar tab at depth 1 */
+static bool test_history_tab(void *data)
+{
+   test_viewer_t *v = (test_viewer_t*)data;
+   size_t i;
+   for (i = 0; i <= v->system_tab_end; i++)
+      if (v->tabs[i] == OZONE_SYSTEM_TAB_IMAGES)
+      {
+         ozone_go_to_sidebar(v, true, (uintptr_t)v);
+         ozone_sidebar_goto(v, i);
+         return true;
+      }
+   return false;
+}
+#else
+#define test_history_tab NULL
+#endif
+
+/* The row @label (@enum_idx, @type) gets the pad icon */
+#if defined(TEST_MATERIALUI)
+static bool test_pad_icon(test_viewer_t *v, enum msg_hash_enums enum_idx,
+      const char *label, unsigned type)
+{
+   struct item_file item;
+   file_list_t list;
+   materialui_node_t *node;
+   bool pad;
+   test_viewer_t *mui = (test_viewer_t*)calloc(1, sizeof(*mui));
+   (void)v;
+   (void)enum_idx;
+   if (!mui)
+      return false;
+   memset(&item, 0, sizeof(item));
+   memset(&list, 0, sizeof(list));
+   list.list     = &item;
+   list.size     = 1;
+   list.capacity = 1;
+   materialui_list_insert(mui, &list, "", "", label, 0, type);
+   node = (materialui_node_t*)item.userdata;
+   pad  =   node
+         && node->icon_type          == MUI_ICON_TYPE_INTERNAL
+         && node->icon_texture_index == MUI_TEXTURE_CONTROLS;
+   free(node);
+   free(mui);
+   return pad;
+}
+#elif defined(TEST_XMB)
+static bool test_pad_icon(test_viewer_t *v, enum msg_hash_enums enum_idx,
+      const char *label, unsigned type)
+{
+   gfx_surface_t pad;
+   uintptr_t icon;
+   test_viewer_t *xmb = (test_viewer_t*)calloc(1, sizeof(*xmb));
+   (void)v;
+   if (!xmb)
+      return false;
+   memset(&pad, 0, sizeof(pad));
+   pad.handle = (uintptr_t)&pad;
+   xmb->textures.list[XMB_TEXTURE_INPUT_SETTINGS] = &pad;
+   icon = xmb_icon_get_id(xmb, NULL, NULL, enum_idx, "", label, type,
+         false, false, 0, 0);
+   free(xmb);
+   return icon == pad.handle;
+}
+#else
+static bool test_pad_icon(test_viewer_t *v, enum msg_hash_enums enum_idx,
+      const char *label, unsigned type)
+{
+   unsigned i;
+   uintptr_t icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_LAST];
+   for (i = 0; i < OZONE_ENTRIES_ICONS_TEXTURE_LAST; i++)
+      icons_tex[i] = i + 1;
+   return ozone_entries_icon_get_texture(v, icons_tex, enum_idx, "",
+         label, type, false)
+      == icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_INPUT_SETTINGS];
+}
+#endif
+
+int main(int argc,char **argv)
+{
+   struct menu_state *menu_st;
+   test_viewer_t *viewer;
+   video_driver_state_t *video;
+   const video_poke_interface_t *old_poke;
+   static video_poke_interface_t poke;
+   file_list_t *list,*stack;
+   char *rarch_argv[6];
+   static char directory[PATH_MAX_LENGTH];
+   gfx_media_playback_state_t state;
+   int tick;
+   unsigned x,y,selection;
+   bool seeking=true;
+   const char *first_video = getenv("MEDIA_TEST_FIRST_VIDEO_US");
+   int64_t first_video_us = first_video ? strtol(first_video, NULL, 10) : 0;
+   bool folder = getenv("MEDIA_TEST_CONTINUOUS") != NULL;
+   setvbuf(stdout, NULL, _IONBF, 0);
+   if(argc!=3)return 2;
+#ifdef MEDIA_TEST_MUSIC
+   if (getenv("MEDIA_TEST_SILENT_AUDIO")) media_music_silent_sink();
+#endif
+   native_gpu=getenv("MEDIA_TEST_GPU")!=NULL;
+   config_file_set_io_default(config_file_io_filestream());rtime_init();retroarch_config_init();
+   retroarch_ctl(RARCH_CTL_STATE_FREE,NULL);frontend_driver_init_first(NULL);
+   rarch_argv[0]=(char*)"retroarch";rarch_argv[1]=getenv("MEDIA_TEST_EXTERNAL")?argv[1]:(char*)"--menu";
+   rarch_argv[2]=(char*)"--config";rarch_argv[3]=argv[2];
+   if (getenv("MEDIA_TEST_SHADER_PRESET"))
+   {
+      rarch_argv[4] = (char*)"--set-shader";
+      rarch_argv[5] = getenv("MEDIA_TEST_SHADER_PRESET");
+   }
+   if(!retroarch_main_init(getenv("MEDIA_TEST_SHADER_PRESET") ? 6 : 4,rarch_argv))return 1;
+   if (!media_native_video_driver_ready())
+   {
+      main_exit(NULL);
+      return 1;
+   }
+#ifdef _WIN32
+   if (!media_native_modal_audio_ready())
+   {
+      main_exit(NULL);
+      return 1;
+   }
+#endif
+   retroarch_menu_running();menu_st=menu_state_get_ptr();
+   CHECK("actual texture menu initialized",menu_st->driver_ctx&&!strcmp(menu_st->driver_ctx->ident,TEST_IDENT));
+   if(failures){main_exit(NULL);return 1;}
+   viewer=(test_viewer_t*)menu_st->userdata;
+#if defined(TEST_MATERIALUI)
+   /* Material UI shows this row without the pad since f21d76e5. */
+   CHECK("Port N Controls' Controllers row keeps Material UI's plain icon",!test_pad_icon(viewer,MENU_ENUM_LABEL_INPUT_PORT_CONTROLLERS,MENU_ENUM_LABEL_INPUT_PORT_CONTROLLERS_STR,MENU_SETTING_ACTION));
+#else
+   CHECK("Port N Controls' Controllers row has the pad icon",test_pad_icon(viewer,MENU_ENUM_LABEL_INPUT_PORT_CONTROLLERS,MENU_ENUM_LABEL_INPUT_PORT_CONTROLLERS_STR,MENU_SETTING_ACTION));
+#endif
+   CHECK("Plays As controller row has the pad icon",test_pad_icon(viewer,MENU_ENUM_LABEL_INPUT_PLAYS_AS,MENU_ENUM_LABEL_INPUT_PLAYS_AS_STR,MENU_SETTINGS_INPUT_PLAYS_AS_BEGIN));
+   video=video_state_get_ptr();old_poke=video->poke;
+   if(!native_gpu)
+   { poke.load_texture=memory_texture;poke.unload_texture=memory_unload;video->poke=&poke; }
+   if (getenv("MEDIA_TEST_ARCHIVE_IMAGES"))
+   {
+#if defined(TEST_OZONE)
+      viewer->flags &= ~OZONE_FLAG_CURSOR_IN_SIDEBAR;
+#endif
+      CHECK("ZIP image navigation", media_archive_images(menu_st, argv[1], render, test_archive_picture));
+      goto media_test_done;
+   }
+   config_get_ptr()->bools.menu_thumbnail_preview_audio = getenv("MEDIA_TEST_MODAL_MODE") != NULL
+      || getenv("MEDIA_TEST_AUDIO_TRACKS") != NULL;
+#ifdef MEDIA_TEST_MUSIC
+   if (getenv("MEDIA_TEST_MUSIC"))
+   {
+      CHECK("music visualizer uses existing menu audio", media_test_music(menu_st,
+               argv[1], render, test_current_target, &viewer->media, test_music_art_ready));
+      goto media_test_done;
+   }
+#endif
+   if (getenv("MEDIA_TEST_HISTORY_IMAGE"))
+   {
+      fill_pathname_basedir(directory, argv[2], sizeof(directory));
+      CHECK("Images entry opens in the viewer and Back returns to the list",
+            media_history_image_check(menu_st, argv[1], directory,
+               test_folder_shown, test_history_ready, test_history_image,
+               test_history_tab,
+               render, &viewer->media));
+      video->poke = old_poke;
+      main_exit(NULL);
+      printf("history image: %u failure(s)\n", failures);
+      return failures ? 1 : 0;
+   }
+   if (getenv("MEDIA_TEST_WALLPAPER_PICK"))
+   {
+      CHECK("Background browser picks the image",
+            media_wallpaper_pick_check(menu_st, argv[1],
+               test_folder_shown, render));
+      video->poke = old_poke;
+      main_exit(NULL);
+      printf("wallpaper pick: %u failure(s)\n", failures);
+      return failures ? 1 : 0;
+   }
+   if (getenv("MEDIA_TEST_EXTERNAL") || getenv("MEDIA_TEST_BROWSER_IMAGE"))
+   {
+      bool image = image_texture_get_type(argv[1]) != IMAGE_TYPE_MP4
+         && image_texture_get_type(argv[1]) != IMAGE_TYPE_WEBM;
+      bool first_frame = getenv("MEDIA_TEST_FIRST_FRAME") != NULL;
+      bool startup_core_untouched = true;
+      bool startup_readback = true;
+      unsigned startup_frames = 0, startup_nonblack = 0;
+      int startup_token = menu_driver_media_startup_token();
+      if (getenv("MEDIA_TEST_STARTUP_FAILURE"))
+      {
+         CHECK("failed media releases startup presentation",
+               media_startup_failure_check(menu_st, render));
+         video->poke = old_poke;
+         main_exit(NULL);
+         return failures ? 1 : 0;
+      }
+      if (!getenv("MEDIA_TEST_EXTERNAL"))
+         CHECK("image browser request accepted", menu_driver_media_open(argv[1]));
+      if (first_frame)
+      {
+         /* Establish the first readable loading presentation before
+          * pumping tasks that may publish the ready viewer at once. */
+         for (tick = 0; tick < 32; tick++)
+         {
+            render(menu_st);
+            if (media_native_startup_black(&startup_nonblack)) break;
+            retro_sleep(1);
+         }
+         startup_readback = tick < 32;
+         startup_frames++;
+      }
+      for (tick = 0; tick < 4000; tick++)
+      {
+         task_queue_check();
+         viewer = (test_viewer_t *)menu_st->userdata;
+         video = video_state_get_ptr();
+         if (!native_gpu && video->poke != &poke)
+         {
+            old_poke = video->poke;
+            video->poke = &poke;
+         }
+         menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(),
+               config_get_ptr(), MENU_ACTION_NOOP, cpu_features_get_time_usec());
+         startup_core_untouched = !task_content_load_pending()
+            && runloop_state_get_ptr()->current_core_type == CORE_TYPE_DUMMY
+            && startup_core_untouched;
+         render(menu_st);
+         if (test_showing(viewer) && test_thumbnail(viewer)->texture
+               && (image || viewer->media.controls.target.user)
+               && (!first_frame || test_fade_ready(viewer))) break;
+         if (first_frame)
+         {
+            startup_readback = media_native_startup_black(&startup_nonblack)
+               && startup_readback;
+            startup_frames++;
+         }
+         retro_sleep(1);
+      }
+      CHECK("opened file reaches internal fullscreen view", tick < 4000);
+      CHECK("fullscreen statusbar modes", media_statusbars_check(menu_st, &viewer->media, render));
+      CHECK("fullscreen viewer title is the active filename",
+            string_is_equal(viewer->fullscreen_thumbnail_label, path_basename(argv[1])));
+      if (first_frame)
+      {
+         printf("startup presentation: frames=%u nonblack=%u readback=%u\n",
+               startup_frames, startup_nonblack, startup_readback);
+         CHECK("every loading frame can be captured", startup_readback);
+         CHECK("loading frames do not expose the browser", !startup_nonblack);
+      }
+      if (tick == 4000)
+      {
+         file_list_t *items = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+         file_list_t *frames = MENU_LIST_GET(menu_st->entries.list, 0);
+         size_t row;
+         printf("launch state: flags=%x selection=%lu shown=%u texture=%lu\n",
+               menu_st->flags, (unsigned long)menu_st->selection_ptr,
+               test_showing(viewer), (unsigned long)test_thumbnail(viewer)->texture);
+         for (row = 0; row < frames->size; row++)
+            printf("stack %lu: %s [%s]\n", (unsigned long)row,
+                  frames->list[row].path, frames->list[row].label);
+         for (row = 0; row < items->size && row < 20; row++)
+            printf("item %lu: %s type=%u\n", (unsigned long)row,
+                  items->list[row].path, items->list[row].type);
+      }
+      CHECK("external viewer never queues a content-core load", startup_core_untouched);
+      CHECK("opened file does not launch a content core",
+            runloop_state_get_ptr()->current_core_type == CORE_TYPE_DUMMY
+            && !*path_get(RARCH_PATH_CONTENT));
+      if (getenv("MEDIA_TEST_SHADER_PRESET"))
+      {
+         media_shader_check(menu_st, viewer);
+         goto media_test_done;
+      }
+#ifdef _WIN32
+      if (image && getenv("MEDIA_TEST_MODAL_MODE"))
+      {
+         CHECK("image remains visible through native resize and restore",
+               native_gpu && media_native_modal_image(menu_st, test_current_visible));
+         goto media_test_done;
+      }
+      if (image && native_gpu)
+      {
+         unsigned resize_tick;
+         ui_companion_driver_init_first(false, false, false);
+         ShowWindowAsync(win32_get_window(), SW_MAXIMIZE);
+         for (resize_tick = 0; resize_tick < 30; resize_tick++)
+         {
+            media_modal_normal_tick();
+            retro_sleep(1);
+         }
+         CHECK("maximizing retains image viewer",
+               IsZoomed(win32_get_window()) && test_showing(viewer));
+         ShowWindowAsync(win32_get_window(), SW_RESTORE);
+         for (resize_tick = 0; resize_tick < 30; resize_tick++)
+         {
+            media_modal_normal_tick();
+            retro_sleep(1);
+         }
+         CHECK("restoring retains image viewer",
+               !IsZoomed(win32_get_window()) && test_showing(viewer));
+      }
+#endif
+      if (image && getenv("MEDIA_TEST_STARTUP_WHEEL"))
+      {
+         CHECK("wheel navigation after image startup", media_startup_wheel_check(
+               menu_st, test_folder_shown, test_history_image, render));
+         goto media_test_done;
+      }
+      if (image)
+      {
+         menu_ctx_pointer_t point;
+         memset(&point, 0, sizeof(point));
+         point.x = 100;
+         point.y = -20;
+         point.gesture = MENU_INPUT_GESTURE_TAP;
+         menu_driver_ctl(RARCH_MENU_CTL_POINTER_UP, &point);
+         CHECK("non-client release retains image viewer", test_showing(viewer));
+      }
+      if (image)
+      {
+         menu_ctx_pointer_t point;
+         unsigned dims = menu_st->driver_ctx->set_texture
+            ? disp_get_ptr()->framebuf_dims : video_driver_get_ui_dims();
+         memset(&point, 0, sizeof(point));
+         point.x = VIDEO_SCALE_W(dims) + 4;
+         point.y = VIDEO_SCALE_H(dims) / 2;
+         menu_driver_ctl(RARCH_MENU_CTL_POINTER_DOWN, &point);
+         point.x = VIDEO_SCALE_W(dims) / 2;
+         point.gesture = MENU_INPUT_GESTURE_TAP;
+         menu_driver_ctl(RARCH_MENU_CTL_POINTER_UP, &point);
+         CHECK("non-client resize press cannot become an image-dismiss tap", test_showing(viewer));
+      }
+      if (image)
+         CHECK("image confirmation remains in internal view",
+               test_action(viewer, MENU_ACTION_OK) == MENU_ACTION_NOOP
+               && test_showing(viewer));
+#ifdef _WIN32
+      if (getenv("MEDIA_TEST_MODAL_MODE"))
+      {
+         CHECK(getenv("MEDIA_TEST_MODAL_AUDIO_ONLY")
+            ? "movie audio continues inside the native modal loop without capture"
+            : "movie pixels and audio continue inside the native modal loop",
+               native_gpu && media_native_modal_playback(menu_st, test_current_target));
+         goto media_test_done;
+      }
+#endif
+      if (getenv("MEDIA_TEST_EXTERNAL_SETTINGS"))
+         CHECK("external media survives settings, keeps preview pixels and returns to viewer",
+               media_external_settings_check(menu_st, viewer));
+      CHECK("Back closes internal view", test_action(viewer, MENU_ACTION_CANCEL)
+            == MENU_ACTION_NOOP && !test_showing(viewer));
+      CHECK("cancellation and stale startup acknowledgements stay isolated",
+            media_startup_cancellation_check(menu_st, argv[1], startup_token));
+      video->poke=old_poke;
+      main_exit(NULL);
+      printf("external media: %u failure(s)\n", failures);
+      return failures ? 1 : 0;
+   }
+   list=MENU_LIST_GET_SELECTION(menu_st->entries.list,0);stack=MENU_LIST_GET(menu_st->entries.list,0);
+   file_list_clear(list);file_list_clear(stack);fill_pathname_basedir(directory,argv[1],sizeof(directory));
+   CHECK("file-browser directory installed",menu_entries_append(stack,directory,MENU_ENUM_LABEL_FAVORITES_STR,MENU_ENUM_LABEL_FAVORITES,FILE_TYPE_DIRECTORY,0,0,NULL));
+   if (folder)
+      CHECK("folder movies installed", media_folder_install(menu_st, list, directory, argv[1]));
+   else
+   {
+      CHECK("movie entry installed",file_list_append(list,path_basename(argv[1]),"",FILE_TYPE_MOVIE,0,0));
+      menu_st->driver_ctx->list_insert(viewer,list,path_basename(argv[1]),directory,"",0,FILE_TYPE_MOVIE);
+   }
+   menu_st->selection_ptr=folder ? 1 : 0;menu_st->current_time_us=native_gpu?cpu_features_get_time_usec():1000000;
+   test_prepare(viewer);
+   config_get_ptr()->uints.gfx_thumbnails=0;
+   config_get_ptr()->uints.menu_left_thumbnails=0;
+#if defined(TEST_MATERIALUI)
+   materialui_browser_update(viewer,menu_st,false);
+   CHECK("browser thumbnail resolves in default list view",*viewer->browser_path);
+#endif
+   CHECK("closed browser does not upload hidden video",uploads==0);
+   CHECK("movie activation is consumed before core launch",
+         test_action(viewer,MENU_ACTION_OK)==MENU_ACTION_NOOP
+         &&test_showing(viewer));
+   if(failures)goto media_test_done;
+   for(tick=0;tick<2000;tick++)
+   {
+      render(menu_st);
+      if((native_gpu?test_thumbnail(viewer)->texture!=0:uploads!=0)
+            &&viewer->media.controls.target.user)break;
+      retro_sleep(1);
+   }
+   if(native_gpu)
+   {
+      gfx_surface_player_t *player=(gfx_surface_player_t*)test_thumbnail(viewer)->anim_player;
+      CHECK("real movie reaches the GPU texture",test_thumbnail(viewer)->texture!=0);
+      CHECK("preview uses the decoding worker",player&&player->threaded);
+      if(getenv("MEDIA_TEST_HDR_AV1"))
+      {
+         gfx_surface_t *surface=(gfx_surface_t*)test_thumbnail(viewer)->anim_surface;
+         CHECK("HDR AV1 preserves 10-bit samples at the importer",surface&&surface->imported
+               &&(surface->import.pixfmt==IMAGE_PIXFMT_P010
+                  ||surface->import.pixfmt==IMAGE_PIXFMT_YUV10_FP16));
+         CHECK("coded HDR metadata reaches the importer",surface
+               &&surface->import.color.max_cll==1000&&surface->import.color.max_fall==400
+               &&surface->import.color.transfer==test_hdr_transfer());
+      }
+      CHECK("preview uses the windowed file feeder",test_thumbnail(viewer)->anim_sess
+            &&gfx_anim_preview_windowed((gfx_anim_preview_t*)test_thumbnail(viewer)->anim_sess));
+   }
+   else CHECK("real movie pixels reach texture boundary",uploads&&uploaded_pixels);
+   CHECK("browser media controls are reachable",viewer->media.controls.target.user==test_thumbnail(viewer));
+   CHECK("fullscreen statusbar modes", media_statusbars_check(menu_st, &viewer->media, render));
+   if (getenv("MEDIA_TEST_MIXED_NAVIGATION"))
+   {
+      CHECK("mixed media browsing", media_mixed_navigation_check(menu_st,
+            argv[1], &viewer->media, test_folder_shown, test_history_ready,
+            test_history_image, render));
+      goto media_test_done;
+   }
+   if (getenv("MEDIA_TEST_CADENCE_HZ"))
+   {
+      CHECK("movie timestamps supply stable source cadence",
+            media_cadence_check(menu_st, &viewer->media, render));
+   }
+   if (folder)
+   {
+      CHECK("natural folder playback reaches next episode and stops",
+            media_folder_drive(menu_st, &viewer->media, render,
+                  test_folder_stage, test_folder_shown, viewer));
+      test_action(viewer, MENU_ACTION_CANCEL);
+      render(menu_st);
+      CHECK("Back cancels the folder queue", !test_showing(viewer) && !viewer->media.queue);
+#if defined(TEST_MATERIALUI)
+      gfx_thumbnail_reset(&viewer->browser_thumbnail);
+#else
+      gfx_thumbnail_reset(&viewer->thumbnails.left);
+      gfx_thumbnail_reset(&viewer->thumbnails.right);
+#endif
+      goto media_test_done;
+   }
+#ifdef _WIN32
+   if (getenv("MEDIA_TEST_MODAL_MODE"))
+   {
+      CHECK(getenv("MEDIA_TEST_MODAL_AUDIO_ONLY")
+            ? "movie audio continues inside the native modal loop without capture"
+            : "movie pixels and audio continue inside the native modal loop",
+            native_gpu && media_native_modal_playback(menu_st, test_current_target));
+      goto media_test_done;
+   }
+#endif
+   if (getenv("MEDIA_TEST_WINDOW_TOGGLE"))
+   {
+      CHECK("window fullscreen toggles retain seeking and updating pixels",
+            native_gpu && media_native_window_toggle(menu_st, render,
+               test_current_target));
+      goto media_test_done;
+   }
+   if (getenv("MEDIA_TEST_AUDIO_TRACKS"))
+   {
+      int selected;
+      CHECK("real menu audio selector preserves position and pause",
+            media_test_audio_tracks(&viewer->media, menu_st, render_subtitles));
+      selected = viewer->media.controls.target.audio_track_index;
+      driver_uninit(DRIVER_VIDEO_MASK, DRIVER_LIFETIME_RESET);
+      drivers_init(config_get_ptr(), DRIVER_VIDEO_MASK, DRIVER_LIFETIME_RESET, false);
+      viewer = (test_viewer_t*)menu_st->userdata;
+      CHECK("selected audio survives video reinit",
+            media_test_audio_restored(&viewer->media, selected, menu_st, render_subtitles));
+      goto media_test_done;
+   }
+   CHECK("confirm pauses through menu adapter",
+         test_action(viewer,MENU_ACTION_OK)==MENU_ACTION_NOOP
+         &&gfx_thumbnail_get_playback_state(test_thumbnail(viewer),menu_st->current_time_us,&state)&&state.paused);
+   CHECK("sidecar subtitle owner, delay and disable apply",
+         media_test_subtitles(&viewer->media, menu_st, render_subtitles));
+   if(native_gpu)
+   {
+      gfx_media_target_t target=viewer->media.controls.target;
+      uint32_t first=0,middle=0,again=0;
+      unsigned burst;
+      for(tick=0;tick<2000&&(test_thumbnail(viewer)->alpha<0.9999f||!test_fade_ready(viewer));tick++)
+      { render(menu_st);retro_sleep(1); }
+      CHECK("thumbnail fades complete before pixel comparison",test_thumbnail(viewer)->alpha>=0.9999f&&test_fade_ready(viewer));
+      CHECK("paused start picture reaches renderer",media_native_seek_capture(menu_st,render,&target,first_video_us,0,0,0,&first));
+      if(getenv("MEDIA_TEST_HDR_TIMELINE"))CHECK("start picture has initial HDR metadata",test_hdr_import_matches(viewer,1000,400));
+      CHECK("seek changes the rendered movie picture",media_native_seek_capture(menu_st,render,&target,first_video_us+375000,first,1,1,&middle));
+      if(getenv("MEDIA_TEST_HDR_TIMELINE"))CHECK("forward seek imports changed HDR metadata",test_hdr_import_matches(viewer,2000,600));
+      CHECK("backward seek restores the rendered picture",media_native_seek_capture(menu_st,render,&target,first_video_us,first,-1,2,&again));
+      if(getenv("MEDIA_TEST_HDR_TIMELINE"))CHECK("backward seek restores initial HDR metadata",test_hdr_import_matches(viewer,1000,400));
+      for(burst=0;burst<16;burst++)
+      {
+         CHECK("burst request accepted",target.seek(target.user,burst&1?first_video_us+375000:first_video_us,cpu_features_get_time_usec()));
+         render(menu_st);retro_sleep(1);
+      }
+      CHECK("latest burst target reaches renderer while paused",media_native_seek_capture(menu_st,render,&target,first_video_us+375000,first,1,3,&middle));
+      if(getenv("MEDIA_TEST_HDR_TIMELINE"))CHECK("latest burst imports changed HDR metadata",test_hdr_import_matches(viewer,2000,600));
+      printf("rendered media hashes: %08x %08x %08x\n",first,middle,again);
+   }
+   render(menu_st);
+   selection=(unsigned)menu_st->selection_ptr;
+   x=(unsigned)(viewer->media.controls.layout.timeline.x+viewer->media.controls.layout.timeline.w/2);
+   y=(unsigned)(viewer->media.controls.layout.timeline.y+1);
+   menu_st->input_state.pointer.type=MENU_POINTER_MOUSE;
+   menu_st->input_state.pointer.pos=VIDEO_POS_PACK(0,0);menu_st->input_state.pointer.flags=0;render(menu_st);
+   menu_st->input_state.pointer.pos=VIDEO_POS_PACK(x,y);menu_st->input_state.pointer.flags=MENU_INP_PTR_FLG_PRESSED;
+   render(menu_st);CHECK("timeline press captured",viewer->media.controls.dragging);
+   test_release(viewer,x,y);
+   CHECK("release keeps fullscreen and browser selection",
+         test_showing(viewer)&&menu_st->selection_ptr==selection);
+   menu_st->input_state.pointer.flags=0;
+   for(tick=0;tick<2000&&seeking;tick++)
+   {
+      render(menu_st);gfx_thumbnail_get_playback_state(test_thumbnail(viewer),menu_st->current_time_us,&state);
+      seeking=state.seeking;retro_sleep(1);
+   }
+   printf("texture seek: pending=%d paused=%d position_us=%ld ticks=%d\n",
+         (int)seeking,(int)state.paused,(long)state.position_us,tick);
+   CHECK("seek lands while user pause is preserved",!seeking&&state.paused&&state.position_us>0);
+   {
+      int64_t position = state.position_us;
+      bool restored = false;
+      driver_uninit(DRIVER_VIDEO_MASK, DRIVER_LIFETIME_RESET);
+      drivers_init(config_get_ptr(), DRIVER_VIDEO_MASK, DRIVER_LIFETIME_RESET, false);
+      viewer = (test_viewer_t*)menu_st->userdata;
+      old_poke = video->poke;
+      if (!native_gpu)
+         video->poke = &poke;
+      for (tick = 0; tick < 2000 && !restored; tick++)
+      {
+         render(menu_st);
+         restored = gfx_thumbnail_get_playback_state(test_thumbnail(viewer),
+               menu_st->current_time_us, &state)
+               && !state.seeking && state.paused
+               && state.position_us >= position - 100000
+               && state.position_us <= position + 100000;
+         if (!restored)
+            retro_sleep(1);
+      }
+      CHECK("video reinit preserves the paused movie position", restored);
+   }
+   CHECK("Stop is consumed by the transport",test_action(viewer,MENU_ACTION_START)==MENU_ACTION_NOOP);
+   seeking=true;
+   for(tick=0;tick<2000&&seeking;tick++)
+   {
+      render(menu_st);
+      gfx_thumbnail_get_playback_state(test_thumbnail(viewer),menu_st->current_time_us,&state);
+      seeking=state.seeking;retro_sleep(1);
+   }
+   CHECK("Stop lands at the start and stays paused",!seeking&&state.paused&&state.position_us==0);
+
+   test_action(viewer,MENU_ACTION_CANCEL);render(menu_st);
+   CHECK("Back closes the browser movie viewer",!test_showing(viewer));
+#if defined(TEST_MATERIALUI)
+   CHECK("closed browser movie is suspended",viewer->browser_suspended);
+   test_action(viewer,MENU_ACTION_OK);render(menu_st);
+   CHECK("reopening retains user pause",gfx_thumbnail_get_playback_state(test_thumbnail(viewer),
+         menu_st->current_time_us,&state)&&state.paused);
+#else
+   CHECK("disabled thumbnails do not keep a hidden movie running",
+         !viewer->thumbnails.left.anim_player&&!viewer->thumbnails.right.anim_player);
+   gfx_thumbnail_request_file(menu_st->thumbnail_path_data->content_path,&viewer->thumbnails.right,0);
+   gfx_thumbnail_set_paused(&viewer->thumbnails.right,true,menu_st->current_time_us);
+   test_action(viewer,MENU_ACTION_OK);render(menu_st);
+   CHECK("activation reuses an existing matching paused preview",
+         gfx_thumbnail_get_playback_state(test_thumbnail(viewer),menu_st->current_time_us,&state)&&state.paused);
+#endif
+#if defined(TEST_MATERIALUI)
+   CHECK("ordinary file installed",file_list_append(list,"notes.txt","",FILE_TYPE_PLAIN,0,0));
+   menu_st->driver_ctx->list_insert(viewer,list,"notes.txt",directory,"",1,FILE_TYPE_PLAIN);
+   menu_st->selection_ptr=1;render(menu_st);
+   CHECK("ordinary file retires browser movie and controls",!*viewer->browser_path&&!viewer->media.controls.target.user);
+   viewer->first_onscreen_entry=viewer->last_onscreen_entry=1;
+   CHECK("ordinary file retains existing activation action",test_action(viewer,MENU_ACTION_OK)==MENU_ACTION_OK&&!test_showing(viewer));
+   gfx_thumbnail_reset(test_thumbnail(viewer));
+#else
+   gfx_thumbnail_reset(&viewer->thumbnails.left);gfx_thumbnail_reset(&viewer->thumbnails.right);
+#endif
+media_test_done:
+   gfx_thumbnail_anim_worker_deinit();video->poke=old_poke;
+   main_exit(NULL);printf("texture menu media: %u failure(s)\n",failures);return failures?1:0;
+}

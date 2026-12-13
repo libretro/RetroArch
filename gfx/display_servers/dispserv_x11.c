@@ -17,6 +17,7 @@
 
 /* We are targeting XRandR 1.2 here. */
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <compat/strl.h>
@@ -24,6 +25,7 @@
 
 #include <sys/types.h>
 #include <unistd.h>
+#include <poll.h>
 #include <X11/Xlib.h>
 
 #ifdef HAVE_CONFIG_H
@@ -31,12 +33,24 @@
 #endif
 
 #ifdef HAVE_XRANDR
+#include <X11/Xlibint.h>
 #include <X11/extensions/Xrandr.h>
 #include <X11/extensions/randr.h>
 #include <X11/extensions/Xrender.h>
 #endif
 
+#ifdef HAVE_XCB
+/* The Present extension's vblank notifications, asked for with xcb's
+ * own request call: no libxcb-present to depend on */
+#include <sys/uio.h>
+#include <xcb/xcb.h>
+#include <xcb/xcbext.h>
+#include <features/features_cpu.h>
+#define X11_VBLANK_CLOCK
+#endif
+
 #include "../video_display_server.h"
+#include "../gfx_media_display.h"
 #include "../common/x11_common.h"
 #ifdef HAVE_XINERAMA
 #include "../common/xinerama_common.h"
@@ -44,10 +58,12 @@
 #include "../../retroarch.h"
 #include "../../verbosity.h"
 #include "edid_sysfs.h"
+#ifdef HAVE_XRANDR
+#include "../common/mutter_displayconfig.h"
+#endif
 
 enum dispserv_x11_flags
 {
-   DISPSERV_X11_FLAG_USING_GLOBAL_DPY  = (1 << 0),
    DISPSERV_X11_FLAG_DECORATIONS       = (1 << 2)
 };
 
@@ -91,17 +107,22 @@ typedef struct
 static void x11_display_server_modeline_close(void *data);
 #endif
 
+/* See x11_common.h. */
+retro_atomic_int_t g_x11_randr_state    = RETRO_ATOMIC_INT_INITIALIZER(0);
+retro_atomic_int_t g_x11_refresh_serial = RETRO_ATOMIC_INT_INITIALIZER(0);
+retro_atomic_int_t g_x11_refresh_bits   =
+   RETRO_ATOMIC_INT_INITIALIZER(X11_REFRESH_NONE);
+
 #ifdef HAVE_XRANDR
 static Display* x11_display_server_open_display(dispserv_x11_t *dispserv)
 {
+   /* Asked from the runloop and the video thread at once, so this
+    * writes nothing: g_x11_dpy is what close leaves open. */
    Display *dpy        = g_x11_dpy;
    if (!dispserv)
       return NULL;
    if (dpy)
-   {
-      dispserv->flags |= DISPSERV_X11_FLAG_USING_GLOBAL_DPY;
       return dpy;
-   }
    /* SDL might use X11 but doesn't use g_x11_dpy, so open it manually */
    return XOpenDisplay(0);
 }
@@ -111,7 +132,6 @@ static void x11_display_server_close_display(dispserv_x11_t *dispserv,
 {
    if (     !dpy
          || !dispserv
-         || (dispserv->flags & DISPSERV_X11_FLAG_USING_GLOBAL_DPY)
          || dpy == g_x11_dpy)
       return;
 
@@ -225,6 +245,7 @@ static void x11_display_server_set_screen_orientation(void *data,
    if (config)
       XRRFreeScreenConfigInfo(config);
    XCloseDisplay(dpy);
+   x11_refresh_invalidate();
 }
 
 static enum rotation x11_display_server_get_screen_orientation(void *data)
@@ -341,10 +362,10 @@ static int (*x11_ml_old_error_handler)(Display *, XErrorEvent *) = NULL;
 
 static int x11_ml_error_handler(Display *dpy, XErrorEvent *err)
 {
-   if (x11_ml_current)
-      x11_ml_current->xerrors |= x11_ml_current->xerrors_flag;
-   if (x11_ml_old_error_handler)
-      x11_ml_old_error_handler(dpy, err);
+   if (!x11_ml_current || dpy != x11_ml_current->dpy)
+      return x11_ml_old_error_handler
+         ? x11_ml_old_error_handler(dpy, err) : 0;
+   x11_ml_current->xerrors |= x11_ml_current->xerrors_flag;
    RARCH_ERR("[XRandR] Error code %d flags %02x\n", err->error_code,
          x11_ml_current ? x11_ml_current->xerrors : 0);
    return 0;
@@ -386,27 +407,6 @@ static bool x11_ml_find_mode(x11_modeline_t *ml, uint64_t xid,
    return found;
 }
 
-static bool x11_ml_find_mode_by_name(x11_modeline_t *ml, const char *name,
-      XRRModeInfo *out)
-{
-   int m;
-   bool found = false;
-   XRRScreenResources *resources = XRRGetScreenResourcesCurrent(ml->dpy, ml->root);
-   if (!resources)
-      return false;
-   for (m = 0; m < resources->nmode; m++)
-   {
-      if (strcmp(resources->modes[m].name, name) == 0)
-      {
-         *out  = resources->modes[m];
-         found = true;
-         break;
-      }
-   }
-   XRRFreeScreenResources(resources);
-   return found;
-}
-
 /* Switch the managed output to pxmode, relocating the other crtcs
  * and resizing the framebuffer as needed. flags selects crtc
  * relocation and the one-time desktop reordering pass. */
@@ -421,7 +421,7 @@ static bool x11_ml_set_timing(x11_modeline_t *ml,
    XRRCrtcInfo *crtc_info;
    XRRCrtcInfo *global_crtc;
    XRRCrtcInfo *original_crtc;
-   unsigned width, height, active_crtc, reordering_last_y;
+   unsigned width, height, reordering_last_y;
    bool ok;
 
    if (ml->desktop_output == -1)
@@ -496,7 +496,6 @@ static bool x11_ml_set_timing(x11_modeline_t *ml,
 
    width             = ml->min_width;
    height            = ml->min_height;
-   active_crtc       = 0;
    reordering_last_y = 0;
    ml->xerrors       = 0;
 
@@ -527,7 +526,6 @@ static bool x11_ml_set_timing(x11_modeline_t *ml,
          else
             reordering_last_y += XRANDR_REORDERING_MAXIMUM_HEIGHT;
          crtc_info1->timestamp |= XRANDR_SETMODE_UPDATE_REORDERING;
-         active_crtc++;
       }
       else if (resources->crtcs[c] == output_info->crtc)
       {
@@ -680,6 +678,9 @@ static bool x11_ml_set_timing(x11_modeline_t *ml,
    free(global_crtc);
 
    XUngrabServer(ml->dpy);
+   /* The pump sees the change too, a frame later; the next read must
+    * not answer from the mode this replaced. */
+   x11_refresh_invalidate();
 
    if (ml->xerrors & ml->xerrors_flag)
       RARCH_ERR("[XRandR] Error in XRRSetCrtcConfig\n");
@@ -737,8 +738,7 @@ static int x11_display_server_modeline_list_outputs(void *data,
          {
             out[n].x      = crtc->x;
             out[n].y      = crtc->y;
-            out[n].width  = crtc->width;
-            out[n].height = crtc->height;
+            out[n].dims = VIDEO_SCALE_PACK(crtc->width, crtc->height);
             XRRFreeCrtcInfo(crtc);
          }
          out[n].primary = (n == 0);
@@ -1017,7 +1017,7 @@ static void x11_display_server_modeline_close(void *data)
 
 static unsigned x11_display_server_modeline_caps(void *data)
 {
-   return MODELINE_CAPS_ADD;
+   return MODELINE_CAPS_ADD | MODELINE_CAPS_CSYNC;
 }
 
 static int x11_display_server_modeline_enum(void *data,
@@ -1067,6 +1067,17 @@ static int x11_display_server_modeline_enum(void *data,
          mode->doublescan = (pxmode->modeFlags & RR_DoubleScan) ? 1 : 0;
          mode->hsync      = (pxmode->modeFlags & RR_HSyncPositive) ? 1 : 0;
          mode->vsync      = (pxmode->modeFlags & RR_VSyncPositive) ? 1 : 0;
+         if (pxmode->modeFlags & RR_CSync)
+         {
+            if ((pxmode->modeFlags & RR_CSyncNegative)
+                  && !(pxmode->modeFlags & RR_CSyncPositive))
+               mode->csync = MODELINE_CSYNC_NEGATIVE;
+            else if ((pxmode->modeFlags & RR_CSyncPositive)
+                  && !(pxmode->modeFlags & RR_CSyncNegative))
+               mode->csync = MODELINE_CSYNC_POSITIVE;
+            else
+               mode->csync = MODELINE_CSYNC_UNKNOWN;
+         }
          /* Whole hertz for the line rate, the label the list uses. A
           * virtual or headless server lists its mode with the timing
           * left at zero; the mode is real, its rate is unknown, and
@@ -1077,8 +1088,7 @@ static int x11_display_server_modeline_enum(void *data,
             mode->vfreq   = mode->hfreq / mode->vtotal * (mode->interlace ? 2 : 1);
             mode->refresh = (int)mode->vfreq;
          }
-         mode->width      = pxmode->width;
-         mode->height     = pxmode->height;
+         mode->dims       = VIDEO_SCALE_PACK(pxmode->width, pxmode->height);
          mode->type      |= ml->crtc_flags;
          mode->type      |= MODELINE_TIMING_XRANDR;
          if (strncmp(pxmode->name, "SR-", 3) == 0 || strncmp(pxmode->name, "RA-", 3) == 0)
@@ -1175,13 +1185,90 @@ static bool x11_display_server_modeline_delete(void *data,
    return total_xerrors == 0;
 }
 
+static unsigned long x11_ml_mode_flags(const video_modeline_t *mode)
+{
+   return (mode->interlace ? RR_Interlace : 0)
+      | (mode->doublescan ? RR_DoubleScan : 0)
+      | (mode->hsync ? RR_HSyncPositive : RR_HSyncNegative)
+      | (mode->vsync ? RR_VSyncPositive : RR_VSyncNegative)
+      | (mode->csync == MODELINE_CSYNC_NEGATIVE
+         ? RR_CSync | RR_CSyncNegative : 0)
+      | (mode->csync == MODELINE_CSYNC_POSITIVE
+         ? RR_CSync | RR_CSyncPositive : 0);
+}
+
+static bool x11_ml_mode_matches(const XRRModeInfo *existing,
+      const video_modeline_t *mode)
+{
+   return existing->dotClock == mode->pclock
+      && existing->width      == (unsigned int)mode->hactive
+      && existing->hSyncStart == (unsigned int)mode->hbegin
+      && existing->hSyncEnd   == (unsigned int)mode->hend
+      && existing->hTotal     == (unsigned int)mode->htotal
+      && existing->height     == (unsigned int)mode->vactive
+      && existing->vSyncStart == (unsigned int)mode->vbegin
+      && existing->vSyncEnd   == (unsigned int)mode->vend
+      && existing->vTotal     == (unsigned int)mode->vtotal
+      && existing->modeFlags  == x11_ml_mode_flags(mode);
+}
+
+/* A same-named mode is reused only when its timing is identical;
+ * otherwise the new one gets a suffix. *reuse is 0 for a new mode. */
+static bool x11_ml_pick_name(const XRRScreenResources *res,
+      const video_modeline_t *mode, char *name, size_t len, RRMode *reuse)
+{
+   int m, suffix;
+   char base[48];
+
+   snprintf(base, sizeof(base), "RA-%dx%d@%.02f%s%s",
+         mode->hactive, mode->vactive, mode->vfreq,
+         mode->interlace ? "i" : "",
+         mode->csync == MODELINE_CSYNC_NEGATIVE ? "-cn" :
+         mode->csync == MODELINE_CSYNC_POSITIVE ? "-cp" : "");
+
+   *reuse = 0;
+   for (suffix = 0; suffix < 100; suffix++)
+   {
+      if (!suffix)
+         strlcpy(name, base, len);
+      else
+         snprintf(name, len, "%s-%d", base, suffix);
+      for (m = 0; m < res->nmode; m++)
+         if (!strcmp(res->modes[m].name, name))
+            break;
+      if (m == res->nmode)
+         return true;
+      if (x11_ml_mode_matches(&res->modes[m], mode))
+      {
+         *reuse = res->modes[m].id;
+         return true;
+      }
+   }
+   return false;
+}
+
+static bool x11_ml_output_has_mode(x11_modeline_t *ml,
+      XRRScreenResources *res, RRMode id)
+{
+   int m;
+   bool found = false;
+   XRROutputInfo *oi = XRRGetOutputInfo(ml->dpy, res,
+         res->outputs[ml->desktop_output]);
+   if (!oi)
+      return false;
+   for (m = 0; m < oi->nmode && !found; m++)
+      found = (oi->modes[m] == id);
+   XRRFreeOutputInfo(oi);
+   return found;
+}
+
 static bool x11_display_server_modeline_add(void *data,
       video_modeline_t *mode)
 {
-   char name[48];
+   char name[64];
    XRRModeInfo xmode;
    XRRModeInfo found;
-   RRMode gmid;
+   RRMode reuse;
    XRRScreenResources *resources;
    dispserv_x11_t *dispserv = (dispserv_x11_t*)data;
    x11_modeline_t *ml       = &dispserv->ml;
@@ -1194,57 +1281,68 @@ static bool x11_display_server_modeline_add(void *data,
       return false;
    }
 
-   if (x11_ml_find_mode(ml, mode->platform_data, &found))
+   if (mode->platform_data
+         && x11_ml_find_mode(ml, mode->platform_data, &found)
+         && x11_ml_mode_matches(&found, mode))
    {
       RARCH_DBG("[XRandR] Mode already exists\n");
       return true;
    }
 
-   snprintf(name, sizeof(name), "RA-%dx%d@%.02f%s", mode->hactive,
-         mode->vactive, mode->vfreq, mode->interlace ? "i" : "");
-
-   if (x11_ml_find_mode_by_name(ml, name, &found))
-   {
-      RARCH_DBG("[XRandR] Mode already exists (duplicate request)\n");
-      mode->platform_data = found.id;
-      return true;
-   }
-
-   RARCH_DBG("[XRandR] Create mode %s\n", name);
-
-   memset(&xmode, 0, sizeof(xmode));
-   xmode.name       = name;
-   xmode.nameLength = strlen(name);
-   xmode.dotClock   = mode->pclock;
-   xmode.width      = mode->hactive;
-   xmode.hSyncStart = mode->hbegin;
-   xmode.hSyncEnd   = mode->hend;
-   xmode.hTotal     = mode->htotal;
-   xmode.height     = mode->vactive;
-   xmode.vSyncStart = mode->vbegin;
-   xmode.vSyncEnd   = mode->vend;
-   xmode.vTotal     = mode->vtotal;
-   xmode.modeFlags  = (mode->interlace ? RR_Interlace : 0)
-      | (mode->doublescan ? RR_DoubleScan : 0)
-      | (mode->hsync ? RR_HSyncPositive : RR_HSyncNegative)
-      | (mode->vsync ? RR_VSyncPositive : RR_VSyncNegative);
-   xmode.hSkew      = 0;
-   mode->type      |= MODELINE_TIMING_XRANDR;
-
-   ml->xerrors = 0;
-   x11_ml_trap(ml, 0x01);
-   gmid = XRRCreateMode(ml->dpy, ml->root, &xmode);
-   x11_ml_untrap(ml);
-   if (ml->xerrors & ml->xerrors_flag)
-   {
-      RARCH_ERR("[XRandR] Error in XRRCreateMode\n");
-      return false;
-   }
-   mode->platform_data = gmid;
-
    resources = XRRGetScreenResourcesCurrent(ml->dpy, ml->root);
    if (!resources)
       return false;
+   if (!x11_ml_pick_name(resources, mode, name, sizeof(name), &reuse))
+   {
+      RARCH_ERR("[XRandR] No unused mode name for %s\n", name);
+      XRRFreeScreenResources(resources);
+      return false;
+   }
+   mode->type |= MODELINE_TIMING_XRANDR;
+
+   if (reuse)
+   {
+      RARCH_DBG("[XRandR] Reuse mode %s\n", name);
+      mode->platform_data = reuse;
+      if (x11_ml_output_has_mode(ml, resources, reuse))
+      {
+         XRRFreeScreenResources(resources);
+         return true;
+      }
+   }
+   else
+   {
+      RARCH_DBG("[XRandR] Create mode %s\n", name);
+
+      memset(&xmode, 0, sizeof(xmode));
+      xmode.name       = name;
+      xmode.nameLength = (unsigned)strlen(name);
+      xmode.dotClock   = mode->pclock;
+      xmode.width      = mode->hactive;
+      xmode.hSyncStart = mode->hbegin;
+      xmode.hSyncEnd   = mode->hend;
+      xmode.hTotal     = mode->htotal;
+      xmode.height     = mode->vactive;
+      xmode.vSyncStart = mode->vbegin;
+      xmode.vSyncEnd   = mode->vend;
+      xmode.vTotal     = mode->vtotal;
+      xmode.modeFlags  = x11_ml_mode_flags(mode);
+      xmode.hSkew      = 0;
+
+      ml->xerrors = 0;
+      x11_ml_trap(ml, 0x01);
+      mode->platform_data = XRRCreateMode(ml->dpy, ml->root, &xmode);
+      x11_ml_untrap(ml);
+      if (ml->xerrors & ml->xerrors_flag)
+      {
+         RARCH_ERR("[XRandR] Error in XRRCreateMode\n");
+         mode->platform_data = 0;
+         XRRFreeScreenResources(resources);
+         return false;
+      }
+   }
+
+   ml->xerrors = 0;
    x11_ml_trap(ml, 0x02);
    XRRAddOutputMode(ml->dpy, resources->outputs[ml->desktop_output],
          (RRMode)mode->platform_data);
@@ -1254,20 +1352,20 @@ static bool x11_display_server_modeline_add(void *data,
    if (ml->xerrors & ml->xerrors_flag)
    {
       RARCH_ERR("[XRandR] Error in XRRAddOutputMode\n");
-      if (mode->platform_data)
+      if (!reuse)
       {
          RARCH_ERR("[XRandR] Remove mode [%04llx]\n",
                (unsigned long long)mode->platform_data);
          XRRDestroyMode(ml->dpy, (RRMode)mode->platform_data);
-         mode->platform_data = 0;
       }
+      mode->platform_data = 0;
+      return false;
    }
-   else
-      RARCH_DBG("[XRandR] Mode %04llx %dx%d refresh %.6f added\n",
-            (unsigned long long)mode->platform_data, mode->hactive,
-            mode->vactive, mode->vfreq);
 
-   return ml->xerrors == 0;
+   RARCH_DBG("[XRandR] Mode %04llx %dx%d refresh %.6f added\n",
+         (unsigned long long)mode->platform_data, mode->hactive,
+         mode->vactive, mode->vfreq);
+   return true;
 }
 
 static bool x11_display_server_modeline_update(void *data,
@@ -1306,7 +1404,938 @@ static bool x11_display_server_modeline_flush(void *data)
       XSync(dispserv->ml.dpy, False);
    return true;
 }
+
+/* Screen Resolution: the mode list of one head and a switch among
+ * them. The head is the one under the RetroArch window, or under the
+ * Xinerama screen video_monitor_index names, else the primary output,
+ * else the first lit one - the same rule modeline_open uses, so the
+ * list and the switch always talk about the same output. */
+
+static int x11_res_xerror = 0;
+
+static int x11_res_error_handler(Display *dpy, XErrorEvent *err)
+{
+   x11_res_xerror = err->error_code ? err->error_code : 1;
+   return 0;
+}
+
+static const XRRModeInfo *x11_res_find_mode(const XRRScreenResources *res,
+      RRMode id)
+{
+   int m;
+   for (m = 0; m < res->nmode; m++)
+      if (res->modes[m].id == id)
+         return &res->modes[m];
+   return NULL;
+}
+
+/* Field rate: a doublescan mode sends every line twice, an interlaced
+ * one scans half its lines per field. 0 when the server lists the mode
+ * without timings (a virtual output). */
+static float x11_res_mode_rate(const XRRModeInfo *mi)
+{
+   double v = (double)mi->vTotal;
+   if (!mi->hTotal || !mi->vTotal)
+      return 0.0f;
+   if (mi->modeFlags & RR_DoubleScan)
+      v *= 2.0;
+   if (mi->modeFlags & RR_Interlace)
+      v /= 2.0;
+   return (float)((double)mi->dotClock / ((double)mi->hTotal * v));
+}
+
+static bool x11_res_pick_output(Display *dpy, XRRScreenResources *res,
+      Window root, int monitor_index,
+      XRROutputInfo **out_oi, XRRCrtcInfo **out_ci)
+{
+   int o;
+   int tx = 0, ty = 0;
+   RROutput primary      = XRRGetOutputPrimary(dpy, root);
+   bool have_target      = x11_ml_target_point(dpy,
+         monitor_index > 0 ? monitor_index - 1 : -1, &tx, &ty);
+   XRROutputInfo *fb_oi  = NULL;
+   XRRCrtcInfo   *fb_ci  = NULL;
+   bool fb_primary       = false;
+
+   *out_oi = NULL;
+   *out_ci = NULL;
+
+   for (o = 0; o < res->noutput; o++)
+   {
+      XRRCrtcInfo *ci;
+      XRROutputInfo *oi = XRRGetOutputInfo(dpy, res, res->outputs[o]);
+      if (!oi)
+         continue;
+      if (     oi->connection != RR_Connected
+            || !oi->crtc
+            || !(ci = XRRGetCrtcInfo(dpy, res, oi->crtc)))
+      {
+         XRRFreeOutputInfo(oi);
+         continue;
+      }
+      if (!ci->mode)
+      {
+         XRRFreeCrtcInfo(ci);
+         XRRFreeOutputInfo(oi);
+         continue;
+      }
+
+      if (     have_target
+            && tx >= ci->x && tx < ci->x + (int)ci->width
+            && ty >= ci->y && ty < ci->y + (int)ci->height)
+      {
+         if (fb_ci)
+            XRRFreeCrtcInfo(fb_ci);
+         if (fb_oi)
+            XRRFreeOutputInfo(fb_oi);
+         *out_oi = oi;
+         *out_ci = ci;
+         return true;
+      }
+
+      /* Fallback: the primary output, else the first lit one */
+      if (!fb_oi || (!fb_primary && res->outputs[o] == primary))
+      {
+         if (fb_ci)
+            XRRFreeCrtcInfo(fb_ci);
+         if (fb_oi)
+            XRRFreeOutputInfo(fb_oi);
+         fb_oi      = oi;
+         fb_ci      = ci;
+         fb_primary = (res->outputs[o] == primary);
+         continue;
+      }
+
+      XRRFreeCrtcInfo(ci);
+      XRRFreeOutputInfo(oi);
+   }
+
+   *out_oi = fb_oi;
+   *out_ci = fb_ci;
+   return fb_oi != NULL;
+}
+
+/* Width, then height (the packed word orders that way), then rate */
+static int x11_res_list_qsort(const void *pa, const void *pb)
+{
+   const video_display_config_t *a = (const video_display_config_t*)pa;
+   const video_display_config_t *b = (const video_display_config_t*)pb;
+   if (a->dims != b->dims)
+      return a->dims < b->dims ? -1 : 1;
+   if (a->interlaced != b->interlaced)
+      return a->interlaced ? 1 : -1;
+   if (a->refreshrate_float != b->refreshrate_float)
+      return a->refreshrate_float < b->refreshrate_float ? -1 : 1;
+   return 0;
+}
+
+/* XWayland lists every mode at the desktop's current rate and only
+ * scales a fullscreen window when "switched"; the real modes belong to
+ * the compositor. Under GNOME, Mutter's D-Bus interface has them.
+ *
+ * XWayland 23.1 and later advertise the XWAYLAND extension - the test
+ * xrandr makes too. Output names cannot be relied on: under a
+ * compositor that names its outputs (Mutter does) XWayland takes the
+ * connector's name, DP-1 or HDMI-1 like any X server; only older ones
+ * or unnamed outputs come out as XWAYLAND<n>, kept as the fallback. A
+ * real X server has neither, so on one nothing below talks to D-Bus. */
+static bool x11_res_is_xwayland(Display *dpy, const XRROutputInfo *oi)
+{
+   int opcode, event, error;
+   if (XQueryExtension(dpy, "XWAYLAND", &opcode, &event, &error))
+      return true;
+   return oi && oi->name && !strncmp(oi->name, "XWAYLAND", 8);
+}
+
+#ifdef RARCH_HAVE_MUTTER_DC
+
+/* The Mutter head to ask about: the one under the RetroArch window
+ * (XWayland's root coordinates are Mutter's logical layout), else the
+ * monitor index, else the primary */
+static void x11_res_mutter_target(Display *dpy, int monitor_index,
+      mutter_dc_target_t *t)
+{
+   memset(t, 0, sizeof(*t));
+   t->monitor_index = monitor_index;
+   t->have_point    = x11_ml_target_point(dpy,
+         monitor_index > 0 ? monitor_index - 1 : -1, &t->x, &t->y);
+}
+#endif
+
+static void *x11_display_server_get_resolution_list(void *data,
+      unsigned *len)
+{
+   int i;
+   unsigned j, n                 = 0;
+   dispserv_x11_t *dispserv      = (dispserv_x11_t*)data;
+   Display *dpy                  = x11_display_server_open_display(dispserv);
+   XRRScreenResources *res       = NULL;
+   XRROutputInfo *oi             = NULL;
+   XRRCrtcInfo *ci               = NULL;
+   video_display_config_t *conf  = NULL;
+
+   *len = 0;
+   if (!dpy)
+      return NULL;
+
+   if (     (res = XRRGetScreenResourcesCurrent(dpy,
+               RootWindow(dpy, DefaultScreen(dpy))))
+         && x11_res_pick_output(dpy, res,
+               RootWindow(dpy, DefaultScreen(dpy)), 0, &oi, &ci))
+   {
+#ifdef RARCH_HAVE_MUTTER_DC
+      if (x11_res_is_xwayland(dpy, oi))
+      {
+         mutter_dc_target_t t;
+         x11_res_mutter_target(dpy, 0, &t);
+         /* Mutter's answer stands, list or none; without Mutter the
+          * XWayland list below is what there is */
+         if (mutter_displayconfig_get_resolution_list(&t, &conf, &n)
+               != MUTTER_DC_UNAVAILABLE)
+            goto done;
+      }
+#endif
+      if (oi->nmode > 0)
+         conf = (video_display_config_t*)calloc(oi->nmode, sizeof(*conf));
+   }
+
+   if (conf)
+   {
+      for (i = 0; i < oi->nmode; i++)
+      {
+         video_display_config_t e;
+         const XRRModeInfo *mi = x11_res_find_mode(res, oi->modes[i]);
+         bool dup              = false;
+         if (!mi || !mi->width || !mi->height)
+            continue;
+
+         memset(&e, 0, sizeof(e));
+         e.dims              = VIDEO_SCALE_PACK(mi->width, mi->height);
+         e.bpp               = 32;
+         e.refreshrate_float = x11_res_mode_rate(mi);
+         /* Rates are never negative; the cast floors without libm */
+         e.refreshrate       = (unsigned)(e.refreshrate_float + 0.001f);
+         e.interlaced        = (mi->modeFlags & RR_Interlace)  ? true : false;
+         e.dblscan           = (mi->modeFlags & RR_DoubleScan) ? true : false;
+         e.current           = (mi->id == ci->mode);
+
+         /* The same size and rate under two names (a config Modeline
+          * beside the EDID entry) is one choice in the menu */
+         for (j = 0; j < n; j++)
+         {
+            float d = conf[j].refreshrate_float - e.refreshrate_float;
+            if (     conf[j].dims       == e.dims
+                  && conf[j].interlaced == e.interlaced
+                  && conf[j].dblscan    == e.dblscan
+                  && d < 0.005f && d > -0.005f)
+            {
+               conf[j].current = conf[j].current || e.current;
+               dup             = true;
+               break;
+            }
+         }
+         if (!dup)
+            conf[n++] = e;
+      }
+
+      qsort(conf, n, sizeof(*conf), x11_res_list_qsort);
+      for (j = 0; j < n; j++)
+         conf[j].idx = j;
+   }
+
+#ifdef RARCH_HAVE_MUTTER_DC
+done:
+#endif
+   if (ci)
+      XRRFreeCrtcInfo(ci);
+   if (oi)
+      XRRFreeOutputInfo(oi);
+   if (res)
+      XRRFreeScreenResources(res);
+   x11_display_server_close_display(dispserv, dpy);
+
+   if (!n)
+   {
+      free(conf);
+      return NULL;
+   }
+   *len = n;
+   return conf;
+}
+
+/* Switch the head to the listed mode of that size nearest the rate
+ * asked for. A zero width or height keeps the current one, which is
+ * how a refresh-rate-only switch arrives. The framebuffer grows before
+ * the crtc takes a larger mode and shrinks to the lit area after, so
+ * every step is a configuration the server accepts; other heads stay
+ * where they are. */
+static bool x11_display_server_set_resolution(void *data,
+      unsigned dims, int int_hz, float hz, int center,
+      int monitor_index, int xoffset, int padjust)
+{
+   int i, c;
+   int (*old_handler)(Display*, XErrorEvent*);
+   Window root, groot;
+   int gx, gy;
+   unsigned cur_w = 0, cur_h = 0, gb, gd;
+   unsigned want_w, want_h, new_w, new_h;
+   unsigned bbox_w = 0, bbox_h = 0, grow_w, grow_h;
+   int min_w = 0, min_h = 0, max_w = 0, max_h = 0;
+   int mm_w, mm_h, px_w, px_h, screen;
+   float best_diff               = 0.0f;
+   Status st                     = RRSetConfigFailed;
+   bool ok                       = false;
+   bool grew                     = false;
+   const XRRModeInfo *cur_mi     = NULL;
+   const XRRModeInfo *best       = NULL;
+   dispserv_x11_t *dispserv      = (dispserv_x11_t*)data;
+   Display *dpy                  = x11_display_server_open_display(dispserv);
+   XRRScreenResources *res       = NULL;
+   XRROutputInfo *oi             = NULL;
+   XRRCrtcInfo *ci               = NULL;
+
+   if (!dpy)
+      return false;
+
+   screen = DefaultScreen(dpy);
+   root   = RootWindow(dpy, screen);
+   if (     !(res = XRRGetScreenResourcesCurrent(dpy, root))
+         || !x11_res_pick_output(dpy, res, root, monitor_index, &oi, &ci))
+      goto end;
+
+#ifdef RARCH_HAVE_MUTTER_DC
+   if (x11_res_is_xwayland(dpy, oi))
+   {
+      mutter_dc_target_t t;
+      enum mutter_dc_result r;
+      x11_res_mutter_target(dpy, monitor_index, &t);
+      r = mutter_displayconfig_set_resolution(&t, dims, int_hz, hz);
+      if (r != MUTTER_DC_UNAVAILABLE)
+      {
+         ok = (r == MUTTER_DC_OK);
+         /* XWayland follows the compositor a moment later; the kept
+          * rate must not outlive the mode it was read from */
+         x11_refresh_invalidate();
+         goto end;
+      }
+   }
+#endif
+
+   cur_mi = x11_res_find_mode(res, ci->mode);
+   want_w = VIDEO_SCALE_W(dims);
+   want_h = VIDEO_SCALE_H(dims);
+   if (!want_w)
+      want_w = cur_mi ? cur_mi->width  : ci->width;
+   if (!want_h)
+      want_h = cur_mi ? cur_mi->height : ci->height;
+   if (hz <= 0.0f && int_hz > 0)
+      hz = (float)int_hz;
+   if (hz <= 0.0f && cur_mi)
+      hz = x11_res_mode_rate(cur_mi);
+
+   /* Nearest rate within half a hertz, or the whole-hertz label the
+    * list showed; progressive over interlaced or doublescan, the
+    * current mode on a tie */
+   for (i = 0; i < oi->nmode; i++)
+   {
+      float rate, diff;
+      const XRRModeInfo *mi = x11_res_find_mode(res, oi->modes[i]);
+      if (!mi || mi->width != want_w || mi->height != want_h)
+         continue;
+      rate = x11_res_mode_rate(mi);
+      diff = rate - hz;
+      if (diff < 0.0f)
+         diff = -diff;
+      if (     diff >= 0.5f
+            && !(int_hz > 0 && (int)(rate + 0.001f) == int_hz))
+         continue;
+      if (mi->modeFlags & (RR_Interlace | RR_DoubleScan))
+         diff += 1000.0f;
+      if (     !best
+            || diff < best_diff
+            || (diff == best_diff && mi->id == ci->mode))
+      {
+         best      = mi;
+         best_diff = diff;
+      }
+   }
+
+   if (!best)
+   {
+      RARCH_WARN("[XRandR] No listed mode %ux%u at %.3f Hz.\n",
+            want_w, want_h, hz);
+      goto end;
+   }
+   if (best->id == ci->mode)
+   {
+      ok = true;
+      goto end;
+   }
+
+   /* Extent of the head on the new mode, and of every lit head */
+   if (ci->rotation & (RR_Rotate_90 | RR_Rotate_270))
+   {
+      new_w = best->height;
+      new_h = best->width;
+   }
+   else
+   {
+      new_w = best->width;
+      new_h = best->height;
+   }
+   for (c = 0; c < res->ncrtc; c++)
+   {
+      unsigned r, b;
+      if (res->crtcs[c] == oi->crtc)
+      {
+         r = (unsigned)(ci->x + (int)new_w);
+         b = (unsigned)(ci->y + (int)new_h);
+      }
+      else
+      {
+         XRRCrtcInfo *oc = XRRGetCrtcInfo(dpy, res, res->crtcs[c]);
+         if (!oc)
+            continue;
+         r = oc->mode ? (unsigned)(oc->x + (int)oc->width)  : 0;
+         b = oc->mode ? (unsigned)(oc->y + (int)oc->height) : 0;
+         XRRFreeCrtcInfo(oc);
+      }
+      if (r > bbox_w)
+         bbox_w = r;
+      if (b > bbox_h)
+         bbox_h = b;
+   }
+
+   XRRGetScreenSizeRange(dpy, root, &min_w, &min_h, &max_w, &max_h);
+   if ((int)bbox_w > max_w || (int)bbox_h > max_h)
+   {
+      RARCH_WARN("[XRandR] %ux%u exceeds the maximum screen size %dx%d.\n",
+            bbox_w, bbox_h, max_w, max_h);
+      goto end;
+   }
+   if ((int)bbox_w < min_w)
+      bbox_w = (unsigned)min_w;
+   if ((int)bbox_h < min_h)
+      bbox_h = (unsigned)min_h;
+
+   /* The root window is resized by the server, so its geometry is the
+    * framebuffer size now; DisplayWidth() is only as fresh as the last
+    * RandR event Xlib processed. The DPI is kept. */
+   if (!XGetGeometry(dpy, root, &groot, &gx, &gy, &cur_w, &cur_h, &gb, &gd))
+      goto end;
+   px_w   = DisplayWidth(dpy, screen);
+   px_h   = DisplayHeight(dpy, screen);
+   mm_w   = DisplayWidthMM(dpy, screen);
+   mm_h   = DisplayHeightMM(dpy, screen);
+   grow_w = cur_w > bbox_w ? cur_w : bbox_w;
+   grow_h = cur_h > bbox_h ? cur_h : bbox_h;
+
+   XSync(dpy, False);
+   x11_res_xerror = 0;
+   old_handler    = XSetErrorHandler(x11_res_error_handler);
+
+#define X11_RES_MM(px, cur_px, cur_mm) \
+   (((cur_px) > 0 && (cur_mm) > 0) \
+    ? (int)((double)(px) * (double)(cur_mm) / (double)(cur_px) + 0.5) \
+    : (int)((25.4 * (double)(px)) / 96.0))
+
+   if (grow_w != cur_w || grow_h != cur_h)
+   {
+      XRRSetScreenSize(dpy, root, (int)grow_w, (int)grow_h,
+            X11_RES_MM(grow_w, px_w, mm_w), X11_RES_MM(grow_h, px_h, mm_h));
+      XSync(dpy, False);
+      grew = (x11_res_xerror == 0);
+   }
+
+   if (x11_res_xerror == 0)
+   {
+      st = XRRSetCrtcConfig(dpy, res, oi->crtc, CurrentTime,
+            ci->x, ci->y, best->id, ci->rotation, ci->outputs, ci->noutput);
+      XSync(dpy, False);
+      ok = (st == RRSetConfigSuccess && x11_res_xerror == 0);
+   }
+
+   /* Shrink to the lit area, or back to where it was on failure */
+   if (ok && (grow_w != bbox_w || grow_h != bbox_h))
+      XRRSetScreenSize(dpy, root, (int)bbox_w, (int)bbox_h,
+            X11_RES_MM(bbox_w, px_w, mm_w), X11_RES_MM(bbox_h, px_h, mm_h));
+   else if (!ok && grew)
+      XRRSetScreenSize(dpy, root, (int)cur_w, (int)cur_h,
+            X11_RES_MM(cur_w, px_w, mm_w), X11_RES_MM(cur_h, px_h, mm_h));
+
+#undef X11_RES_MM
+
+   XSync(dpy, False);
+   XSetErrorHandler(old_handler);
+
+   /* The kept refresh rate belongs to the mode just replaced */
+   x11_refresh_invalidate();
+
+   if (ok)
+      RARCH_LOG("[XRandR] Output switched to %ux%u %.3f Hz.\n",
+            best->width, best->height, x11_res_mode_rate(best));
+   else
+      RARCH_ERR("[XRandR] Switching to %ux%u failed (status %d, X error %d).\n",
+            best->width, best->height, (int)st, x11_res_xerror);
+
+end:
+   if (ci)
+      XRRFreeCrtcInfo(ci);
+   if (oi)
+      XRRFreeOutputInfo(oi);
+   if (res)
+      XRRFreeScreenResources(res);
+   x11_display_server_close_display(dispserv, dpy);
+   return ok;
+}
+typedef struct
+{
+   RROutput *outputs;
+   RRCrtc crtc;
+   RRMode original, applied;
+   int x, y, noutput;
+   Rotation rotation;
+} x11_media_refresh_t;
+
+static bool x11_media_mode_available(Display *dpy,
+      XRRScreenResources *res, const XRRCrtcInfo *ci, RRCrtc crtc,
+      RRMode mode)
+{
+   int o, m;
+   if (!ci->outputs || ci->noutput <= 0 || ci->noutput > res->noutput)
+      return false;
+   for (o = 0; o < ci->noutput; o++)
+   {
+      XRROutputInfo *oi = XRRGetOutputInfo(dpy, res, ci->outputs[o]);
+      bool found = false;
+      if (!oi)
+         return false;
+      if (oi->connection == RR_Connected && oi->crtc == crtc)
+         for (m = 0; m < oi->nmode; m++)
+            if (oi->modes[m] == mode)
+            {
+               found = true;
+               break;
+            }
+      XRRFreeOutputInfo(oi);
+      if (!found)
+         return false;
+   }
+   return true;
+}
+
+static Bool x11_media_wire_error(Display *dpy, XErrorEvent *error, xError *wire)
+{
+   (void)dpy;
+   (void)wire;
+   return error->request_code < 128 || error->minor_code != X_RRSetCrtcConfig;
+}
+
+static bool x11_media_apply(Display *dpy, XRRScreenResources *res,
+      RRCrtc crtc, const XRRCrtcInfo *ci, RRMode mode)
+{
+   Display *control = XOpenDisplay(DisplayString(dpy));
+   Status result;
+   int event, error, i;
+   if (!control)
+      return false;
+   if (!XRRQueryExtension(control, &event, &error))
+   {
+      XCloseDisplay(control);
+      return false;
+   }
+   /* A private connection keeps the error trap off the rendering thread. */
+   XESetWireToError(control, BadValue, x11_media_wire_error);
+   XESetWireToError(control, BadMatch, x11_media_wire_error);
+   XESetWireToError(control, BadAlloc, x11_media_wire_error);
+   XESetWireToError(control, BadAccess, x11_media_wire_error);
+   for (i = 0; i < RRNumberErrors; i++)
+      XESetWireToError(control, error + i, x11_media_wire_error);
+   result = XRRSetCrtcConfig(control, res, crtc, CurrentTime,
+         ci->x, ci->y, mode, ci->rotation, ci->outputs, ci->noutput);
+   XCloseDisplay(control);
+   x11_refresh_invalidate();
+   return result == RRSetConfigSuccess;
+}
+
+static bool x11_media_refresh_matches(const x11_media_refresh_t *lease,
+      const XRRCrtcInfo *ci)
+{
+   int i, j;
+   if (!ci || ci->mode != lease->applied || ci->x != lease->x
+         || ci->y != lease->y || ci->rotation != lease->rotation
+         || ci->noutput != lease->noutput || !ci->outputs)
+      return false;
+   for (i = 0; i < lease->noutput; i++)
+   {
+      for (j = 0; j < ci->noutput; j++)
+         if (lease->outputs[i] == ci->outputs[j])
+            break;
+      if (j == ci->noutput)
+         return false;
+   }
+   return true;
+}
+
+static void *x11_display_server_begin_media_refresh(void *data,
+      unsigned num, unsigned den)
+{
+   dispserv_x11_t *dispserv = (dispserv_x11_t *)data;
+   Display *dpy;
+   XRRScreenResources *res = NULL;
+   XRROutputInfo *oi = NULL;
+   XRRCrtcInfo *ci = NULL;
+   const XRRModeInfo *original, *best = NULL;
+   x11_media_refresh_t *lease = NULL;
+   video_display_config_t choices[2];
+   float selected, previous = 0.0f;
+   unsigned dims;
+   int i;
+   if (!dispserv || !num || !den)
+      return NULL;
+   dpy = x11_display_server_open_display(dispserv);
+   if (!dpy)
+      return NULL;
+   res = XRRGetScreenResourcesCurrent(dpy, RootWindow(dpy, DefaultScreen(dpy)));
+   if (!res || !x11_res_pick_output(dpy, res,
+            RootWindow(dpy, DefaultScreen(dpy)), 0, &oi, &ci)
+         || x11_res_is_xwayland(dpy, oi))
+      goto done;
+   original = x11_res_find_mode(res, ci->mode);
+   if (!original || !original->width || !original->height)
+      goto done;
+   dims = VIDEO_SCALE_PACK(original->width, original->height);
+   memset(choices, 0, sizeof(choices));
+   for (i = 0; i < oi->nmode; i++)
+   {
+      const XRRModeInfo *candidate = x11_res_find_mode(res, oi->modes[i]);
+      if (!candidate || candidate->width != original->width
+            || candidate->height != original->height
+            || (candidate->modeFlags & (RR_Interlace | RR_DoubleScan)))
+         continue;
+      choices[0].dims = dims;
+      choices[0].refreshrate_float = previous;
+      choices[1] = choices[0];
+      choices[1].refreshrate_float = x11_res_mode_rate(candidate);
+      selected = gfx_media_display_rate(choices, 2, dims, 0,
+            num, den, x11_res_mode_rate(original));
+      if (selected > 0.0f && selected != previous
+            && x11_media_mode_available(dpy, res, ci, oi->crtc, candidate->id))
+      {
+         best = candidate;
+         previous = selected;
+      }
+   }
+   if (!best || best->id == original->id
+         || (size_t)ci->noutput > (size_t)-1 / sizeof(RROutput))
+      goto done;
+   lease = (x11_media_refresh_t *)calloc(1, sizeof(*lease));
+   if (!lease)
+      goto done;
+   lease->outputs = (RROutput *)malloc((size_t)ci->noutput * sizeof(RROutput));
+   if (!lease->outputs)
+      goto failed;
+   memcpy(lease->outputs, ci->outputs, (size_t)ci->noutput * sizeof(RROutput));
+   lease->crtc = oi->crtc;
+   lease->original = original->id;
+   lease->applied = best->id;
+   lease->x = ci->x;
+   lease->y = ci->y;
+   lease->rotation = ci->rotation;
+   lease->noutput = ci->noutput;
+   if (x11_media_apply(dpy, res, lease->crtc, ci, best->id))
+      goto done;
+failed:
+   free(lease->outputs);
+   free(lease);
+   lease = NULL;
+done:
+   if (ci) XRRFreeCrtcInfo(ci);
+   if (oi) XRRFreeOutputInfo(oi);
+   if (res) XRRFreeScreenResources(res);
+   x11_display_server_close_display(dispserv, dpy);
+   return lease;
+}
+
+static void x11_display_server_end_media_refresh(void *data, void *handle)
+{
+   dispserv_x11_t *dispserv = (dispserv_x11_t *)data;
+   x11_media_refresh_t *lease = (x11_media_refresh_t *)handle;
+   Display *dpy;
+   XRRScreenResources *res = NULL;
+   XRRCrtcInfo *ci = NULL;
+   if (!lease)
+      return;
+   dpy = x11_display_server_open_display(dispserv);
+   if (dpy)
+   {
+      res = XRRGetScreenResourcesCurrent(dpy, RootWindow(dpy, DefaultScreen(dpy)));
+      if (res)
+         ci = XRRGetCrtcInfo(dpy, res, lease->crtc);
+      if (x11_media_refresh_matches(lease, ci)
+            && x11_res_find_mode(res, lease->original)
+            && x11_media_mode_available(dpy, res, ci, lease->crtc, lease->original))
+         x11_media_apply(dpy, res, lease->crtc, ci, lease->original);
+   }
+   if (ci) XRRFreeCrtcInfo(ci);
+   if (res) XRRFreeScreenResources(res);
+   x11_display_server_close_display(dispserv, dpy);
+   free(lease->outputs);
+   free(lease);
+}
+
+static bool x11_display_server_media_refresh_current(void *data, void *handle,
+      unsigned num, unsigned den)
+{
+   dispserv_x11_t *dispserv = (dispserv_x11_t *)data;
+   x11_media_refresh_t *lease = (x11_media_refresh_t *)handle;
+   Display *dpy;
+   XRRScreenResources *res = NULL;
+   XRROutputInfo *oi = NULL;
+   XRRCrtcInfo *ci = NULL;
+   const XRRModeInfo *applied;
+   video_display_config_t mode;
+   bool current = false;
+   if (!lease)
+      return false;
+   dpy = x11_display_server_open_display(dispserv);
+   if (!dpy)
+      return false;
+   res = XRRGetScreenResourcesCurrent(dpy, RootWindow(dpy, DefaultScreen(dpy)));
+   if (!res || !x11_res_pick_output(dpy, res,
+            RootWindow(dpy, DefaultScreen(dpy)), 0, &oi, &ci)
+         || oi->crtc != lease->crtc || !x11_media_refresh_matches(lease, ci))
+      goto done;
+   applied = x11_res_find_mode(res, lease->applied);
+   if (!applied)
+      goto done;
+   memset(&mode, 0, sizeof(mode));
+   mode.dims = VIDEO_SCALE_PACK(applied->width, applied->height);
+   mode.refreshrate_float = x11_res_mode_rate(applied);
+   mode.interlaced = (applied->modeFlags & RR_Interlace) != 0;
+   mode.dblscan = (applied->modeFlags & RR_DoubleScan) != 0;
+   current = gfx_media_display_rate(&mode, 1, mode.dims, 0,
+         num, den, mode.refreshrate_float) > 0.0f
+      && x11_media_mode_available(dpy, res, ci, lease->crtc, lease->applied);
+done:
+   if (ci) XRRFreeCrtcInfo(ci);
+   if (oi) XRRFreeOutputInfo(oi);
+   if (res) XRRFreeScreenResources(res);
+   x11_display_server_close_display(dispserv, dpy);
+   return current;
+}
+
 #endif /* HAVE_XRANDR */
+
+#ifdef X11_VBLANK_CLOCK
+/* The vblanks of the CRTC the window is on, from Present: a
+ * NotifyMSC asked for the count after the last one seen is answered
+ * as that vblank happens, with its count and its time on the
+ * monotonic clock. On a connection of its own, so a wait is a poll of
+ * its socket and no other thread's events are read. One caller. */
+#define X11_PRESENT_NOTIFY_MSC      2
+#define X11_PRESENT_SELECT_INPUT    3
+#define X11_PRESENT_COMPLETE_NOTIFY 1
+#define X11_PRESENT_COMPLETE_MASK   2
+#define X11_PRESENT_KIND_MSC        1
+#define X11_GENERIC_EVENT           35
+/* A stamp further than this from now is of another clock */
+#define X11_VBLANK_CLOCK_SLACK      5000000
+
+static xcb_extension_t   x11_vblank_ext = { "Present", 0 };
+static xcb_connection_t *x11_vblank_conn;
+static uint32_t          x11_vblank_window; /* asked about */
+static uint32_t          x11_vblank_refused; /* and one that cannot be */
+static uint32_t          x11_vblank_eid;
+static uint8_t           x11_vblank_opcode;
+static bool              x11_vblank_known;
+static bool              x11_vblank_queued;
+static uint64_t          x11_vblank_msc;
+static int64_t           x11_vblank_ust;
+
+static void x11_vblank_close(void)
+{
+   if (x11_vblank_conn)
+      xcb_disconnect(x11_vblank_conn);
+   x11_vblank_conn   = NULL;
+   x11_vblank_window = 0;
+   x11_vblank_known  = false;
+   x11_vblank_queued = false;
+}
+
+/* xcb fills in the four bytes every request starts with, and wants
+ * two vectors of its own ahead of the request's */
+static void x11_vblank_send(int minor, void *request, size_t len)
+{
+   struct iovec vec[3];
+   xcb_protocol_request_t req;
+   req.count         = 1;
+   req.ext           = &x11_vblank_ext;
+   req.opcode        = (uint8_t)minor;
+   req.isvoid        = 1;
+   vec[2].iov_base   = request;
+   vec[2].iov_len    = len;
+   xcb_send_request(x11_vblank_conn, 0, &vec[2], &req);
+}
+
+static bool x11_vblank_open(Display *dpy, uint32_t window)
+{
+   const xcb_query_extension_reply_t *ext;
+   struct { uint32_t header, eid, window, mask; } select;
+   uint32_t structure = XCB_EVENT_MASK_STRUCTURE_NOTIFY;
+
+   if (x11_vblank_conn && x11_vblank_window == window)
+      return true;
+   x11_vblank_close();
+   if (window == x11_vblank_refused)
+      return false;
+   x11_vblank_refused = window;
+
+   x11_vblank_conn = xcb_connect(DisplayString(dpy), NULL);
+   if (xcb_connection_has_error(x11_vblank_conn))
+      goto error;
+   ext = xcb_get_extension_data(x11_vblank_conn, &x11_vblank_ext);
+   if (!ext || !ext->present)
+      goto error;
+   x11_vblank_opcode = ext->major_opcode;
+   x11_vblank_eid    = xcb_generate_id(x11_vblank_conn);
+   select.header     = 0;
+   select.eid        = x11_vblank_eid;
+   select.window     = window;
+   select.mask       = X11_PRESENT_COMPLETE_MASK;
+   x11_vblank_send(X11_PRESENT_SELECT_INPUT, &select, sizeof(select));
+   /* a destroyed window's notifications are dropped unanswered */
+   xcb_change_window_attributes(x11_vblank_conn, window,
+         XCB_CW_EVENT_MASK, &structure);
+   x11_vblank_window  = window;
+   x11_vblank_refused = 0;
+   return true;
+error:
+   x11_vblank_close();
+   return false;
+}
+
+/* What has arrived; false once the connection or the window is no
+ * good, with the clock closed. */
+static bool x11_vblank_drain(void)
+{
+   xcb_generic_event_t *ev;
+   while ((ev = xcb_poll_for_event(x11_vblank_conn)))
+   {
+      const uint8_t *b = (const uint8_t*)ev;
+      uint8_t type     = ev->response_type & 0x7f;
+      if (!type || type == XCB_DESTROY_NOTIFY)
+      {
+         /* or an error: the window is gone, or not one to ask about */
+         uint32_t window = x11_vblank_window;
+         free(ev);
+         x11_vblank_close();
+         x11_vblank_refused = window;
+         return false;
+      }
+      if (type == X11_GENERIC_EVENT && b[1] == x11_vblank_opcode)
+      {
+         uint16_t evtype;
+         uint32_t eid;
+         memcpy(&evtype, b + 8, sizeof(evtype));
+         memcpy(&eid, b + 12, sizeof(eid));
+         if (     evtype == X11_PRESENT_COMPLETE_NOTIFY
+               && b[10]  == X11_PRESENT_KIND_MSC
+               && eid    == x11_vblank_eid)
+         {
+            /* past the 32 bytes of an event xcb puts its own full
+             * sequence number, and the rest after that */
+            memcpy(&x11_vblank_ust, b + 24, sizeof(x11_vblank_ust));
+            memcpy(&x11_vblank_msc, b + 36, sizeof(x11_vblank_msc));
+            x11_vblank_known  = true;
+            x11_vblank_queued = false;
+         }
+      }
+      free(ev);
+   }
+   if (xcb_connection_has_error(x11_vblank_conn))
+   {
+      x11_vblank_close();
+      return false;
+   }
+   return true;
+}
+
+/* The vblank after the last one seen, or where things stand now */
+static void x11_vblank_ask(void)
+{
+   struct
+   {
+      uint32_t header, window, serial, pad;
+      uint64_t target_msc, divisor, remainder;
+   } notify;
+   if (x11_vblank_queued)
+      return;
+   notify.header     = 0;
+   notify.window     = x11_vblank_window;
+   notify.serial     = 0;
+   notify.pad        = 0;
+   notify.target_msc = x11_vblank_known ? x11_vblank_msc + 1 : 0;
+   notify.divisor    = 0;
+   notify.remainder  = 0;
+   x11_vblank_send(X11_PRESENT_NOTIFY_MSC, &notify, sizeof(notify));
+   xcb_flush(x11_vblank_conn);
+   x11_vblank_queued = true;
+}
+
+static unsigned x11_display_server_wait_vblank(void *data, unsigned seen,
+      unsigned timeout_us, retro_time_t *at)
+{
+   cpu_features_bound_t bound;
+   retro_time_t now, left;
+   uint64_t before;
+   bool known;
+
+   if (     !g_x11_dpy || !g_x11_win
+         || !x11_vblank_open(g_x11_dpy, (uint32_t)g_x11_win)
+         || !x11_vblank_drain())
+      return 0;
+   x11_vblank_ask();
+
+   known    = x11_vblank_known;
+   before   = x11_vblank_msc;
+   cpu_features_bound_begin(&bound, (retro_time_t)timeout_us);
+   /* nothing known yet, or nothing new: until the answer or the time */
+   while (  (     !x11_vblank_known
+               || (     x11_vblank_msc == before
+                     && ((unsigned)before ? (unsigned)before : 1) == seen))
+         && (left = cpu_features_bound_left(&bound)) > 0)
+   {
+      struct pollfd pfd;
+      pfd.fd      = xcb_get_file_descriptor(x11_vblank_conn);
+      pfd.events  = POLLIN;
+      pfd.revents = 0;
+      if (poll(&pfd, 1, (int)((left + 999) / 1000)) < 0)
+         break;
+      if (!x11_vblank_drain())
+         return 0;
+   }
+   if (!x11_vblank_known)
+      return 0;
+   /* the next is asked for as each arrives, so one that comes while
+    * nobody waits is there to be read */
+   x11_vblank_ask();
+   /* the first answer says whether the stamps are of this clock: the
+    * one clock reading, taken once per window */
+   if (     !known
+         && (     x11_vblank_ust > (now = cpu_features_get_time_usec())
+                     + X11_VBLANK_CLOCK_SLACK
+               || x11_vblank_ust < now - X11_VBLANK_CLOCK_SLACK))
+   {
+      uint32_t window    = x11_vblank_window;
+      x11_vblank_close();
+      x11_vblank_refused = window;
+      return 0;
+   }
+   *at = (retro_time_t)x11_vblank_ust;
+   return (unsigned)x11_vblank_msc ? (unsigned)x11_vblank_msc : 1;
+}
+#endif
 
 static void* x11_display_server_init(void)
 {
@@ -1323,6 +2352,9 @@ static void x11_display_server_destroy(void *data)
 
    if (!dispserv)
       return;
+#ifdef X11_VBLANK_CLOCK
+   x11_vblank_close();
+#endif
 #ifdef HAVE_XRANDR
    x11_display_server_modeline_close(dispserv);
 #endif
@@ -1421,17 +2453,15 @@ static uint32_t x11_display_server_get_flags(void *data)
 }
 
 #ifdef HAVE_XRANDR
-static float x11_display_server_get_refresh_rate(void *data)
+/* The first connected output's current mode. */
+/* The refresh rate of the first connected output, or with @at, of the
+ * output whose CRTC holds that point in root coordinates. */
+static float x11_display_server_read_refresh_rate_at(Display *dpy,
+      const XPoint *at)
 {
-   float refresh_rate             = 0.0f;
-   dispserv_x11_t *dispserv       = (dispserv_x11_t*)data;
-   Display *dpy                   = x11_display_server_open_display(dispserv);
-   XRRScreenResources *screen     = NULL;
-
-   if (!dpy)
-      return 0.0f;
-
-   screen = XRRGetScreenResources(dpy, DefaultRootWindow(dpy));
+   float refresh_rate         = 0.0f;
+   XRRScreenResources *screen = XRRGetScreenResources(dpy,
+         DefaultRootWindow(dpy));
 
    if (screen)
    {
@@ -1440,10 +2470,24 @@ static float x11_display_server_get_refresh_rate(void *data)
       {
          XRROutputInfo *info = XRRGetOutputInfo(dpy, screen, screen->outputs[i]);
 
+         if (!info)
+            continue;
+
          if (info->connection == RR_Connected && info->crtc)
          {
             int j;
             XRRCrtcInfo *crtc = XRRGetCrtcInfo(dpy, screen, info->crtc);
+
+            if (     at && crtc
+                  && (   at->x <  crtc->x
+                      || at->y <  crtc->y
+                      || at->x >= crtc->x + (int)crtc->width
+                      || at->y >= crtc->y + (int)crtc->height))
+            {
+               XRRFreeCrtcInfo(crtc);
+               XRRFreeOutputInfo(info);
+               continue;
+            }
 
             if (crtc && crtc->mode)
             {
@@ -1472,49 +2516,195 @@ static float x11_display_server_get_refresh_rate(void *data)
       XRRFreeScreenResources(screen);
    }
 
-   x11_display_server_close_display(dispserv, dpy);
    return refresh_rate;
 }
 
+/* Once per process, on the connection the event pump drains: the
+ * RandR changes that drop the kept rate. RandR 1.2 is what the read
+ * above needs as well, and what the crtc and output masks need. */
+static void x11_display_server_watch_randr(Display *dpy)
+{
+   int event_base = 0;
+   int error_base = 0;
+   int major      = 0;
+   int minor      = 0;
+   int state      = X11_RANDR_UNAVAILABLE;
+
+   if (retro_atomic_load_acquire_int(&g_x11_randr_state))
+      return;
+
+   if (     XRRQueryExtension(dpy, &event_base, &error_base)
+         && XRRQueryVersion(dpy, &major, &minor)
+         && (major > 1 || (major == 1 && minor >= 2))
+         && event_base > 0
+         && event_base + RRNotify <= X11_RANDR_BASE_MASK)
+   {
+      XRRSelectInput(dpy, DefaultRootWindow(dpy),
+              RRScreenChangeNotifyMask
+            | RRCrtcChangeNotifyMask
+            | RROutputChangeNotifyMask);
+      state = event_base;
+   }
+
+   retro_atomic_cas_int(&g_x11_randr_state, 0, state);
+}
+
+/* Asked every frame by a core polling the throttle state and by the
+ * menu while it shows the rate. On g_x11_dpy, once the event pump
+ * drains it, the rate is read from the server once per display change
+ * and answered from memory in between. A reader that raced a change
+ * withdraws the rate it kept, so an old mode's rate never outlives the
+ * change that replaced it. */
+static float x11_display_server_read_refresh_rate(Display *dpy)
+{
+   return x11_display_server_read_refresh_rate_at(dpy, NULL);
+}
+
+/* The refresh rate of the output under the middle of the window: on a
+ * desktop of several monitors the first output is not necessarily the
+ * one the window is on. Not cached: the window moves. */
+static float x11_display_server_get_window_refresh_rate(void *data)
+{
+   XWindowAttributes attr;
+   Window   child;
+   int      rx, ry;
+   XPoint   at;
+   float    rate              = 0.0f;
+   dispserv_x11_t *dispserv   = (dispserv_x11_t*)data;
+   Display *dpy;
+
+   if (!g_x11_win)
+      return 0.0f;
+   if (!(dpy = x11_display_server_open_display(dispserv)))
+      return 0.0f;
+   if (     XGetWindowAttributes(dpy, g_x11_win, &attr)
+         && XTranslateCoordinates(dpy, g_x11_win, attr.root,
+            attr.width / 2, attr.height / 2, &rx, &ry, &child))
+   {
+      at.x = (short)rx;
+      at.y = (short)ry;
+      rate = x11_display_server_read_refresh_rate_at(dpy, &at);
+   }
+   x11_display_server_close_display(dispserv, dpy);
+   return rate;
+}
+
+static float x11_display_server_get_refresh_rate(void *data)
+{
+   union { float f; int i; } rate;
+   int serial;
+   bool keep                = false;
+   dispserv_x11_t *dispserv = (dispserv_x11_t*)data;
+   Display *dpy             = x11_display_server_open_display(dispserv);
+
+   if (!dpy)
+      return 0.0f;
+
+#ifdef RETRO_ATOMIC_HAS_CAS
+   if (dpy == g_x11_dpy)
+   {
+      x11_display_server_watch_randr(dpy);
+      keep = (retro_atomic_load_acquire_int(&g_x11_randr_state)
+            & X11_RANDR_PUMPED) != 0;
+   }
+   if (keep)
+   {
+      rate.i = retro_atomic_load_acquire_int(&g_x11_refresh_bits);
+      if (rate.i != X11_REFRESH_NONE)
+         return rate.f;
+   }
+#endif
+
+   serial = retro_atomic_load_acquire_int(&g_x11_refresh_serial);
+   rate.f = x11_display_server_read_refresh_rate(dpy);
+   x11_display_server_close_display(dispserv, dpy);
+
+#ifdef RETRO_ATOMIC_HAS_CAS
+   if (     keep
+         && rate.i != X11_REFRESH_NONE
+         && retro_atomic_cas_int(&g_x11_refresh_bits, X11_REFRESH_NONE, rate.i)
+         && retro_atomic_load_acquire_int(&g_x11_refresh_serial) != serial)
+      retro_atomic_cas_int(&g_x11_refresh_bits, rate.i, X11_REFRESH_NONE);
+#else
+   (void)serial;
+   (void)keep;
+#endif
+
+   return rate.f;
+}
+
 static void x11_display_server_get_video_output_size(void *data,
-      unsigned *width, unsigned *height, char *s, size_t len)
+      unsigned *dims, char *s, size_t len)
 {
    dispserv_x11_t *dispserv       = (dispserv_x11_t*)data;
    Display *dpy                   = x11_display_server_open_display(dispserv);
    XRRScreenResources *screen     = NULL;
+   int rx                        = 0;
+   int ry                        = 0;
 
+   if (dims)
+      *dims = 0;
+   if (s && len)
+      s[0] = '\0';
    if (!dpy)
       return;
 
+   if (g_x11_win)
+   {
+      XWindowAttributes attr;
+      Window child;
+      if (!XGetWindowAttributes(dpy, g_x11_win, &attr)
+            || !XTranslateCoordinates(dpy, g_x11_win, attr.root,
+               attr.width / 2, attr.height / 2, &rx, &ry, &child))
+      {
+         x11_display_server_close_display(dispserv, dpy);
+         return;
+      }
+   }
    screen = XRRGetScreenResources(dpy, DefaultRootWindow(dpy));
 
    if (screen)
    {
       int i;
-      for (i = 0; i < screen->noutput; i++)
+      for (i = 0; screen->outputs && i < screen->noutput; i++)
       {
          XRROutputInfo *info = XRRGetOutputInfo(dpy, screen, screen->outputs[i]);
+         bool found         = false;
 
+         if (!info)
+            continue;
          if (info->connection == RR_Connected && info->crtc)
          {
             XRRCrtcInfo *crtc = XRRGetCrtcInfo(dpy, screen, info->crtc);
 
             if (crtc)
             {
-               if (width)
-                  *width  = crtc->width;
-               if (height)
-                  *height = crtc->height;
+               /* Before window creation, use the first active output.
+                * Otherwise bind the name and geometry to its window center. */
+               found = crtc->width && crtc->height && (!g_x11_win
+                     || (rx >= crtc->x && ry >= crtc->y
+                        && (int64_t)rx - crtc->x < crtc->width
+                        && (int64_t)ry - crtc->y < crtc->height));
+               if (found)
+               {
+                  if (dims)
+                     *dims = VIDEO_SCALE_PACK(crtc->width, crtc->height);
+                  if (s && len && info->name && info->nameLen > 0)
+                  {
+                     size_t count = (size_t)info->nameLen;
+                     if (count >= len)
+                        count = len - 1;
+                     memcpy(s, info->name, count);
+                     s[count] = '\0';
+                  }
+               }
                XRRFreeCrtcInfo(crtc);
             }
-
-            XRRFreeOutputInfo(info);
-            break;
          }
-
          XRRFreeOutputInfo(info);
+         if (found)
+            break;
       }
-
       XRRFreeScreenResources(screen);
    }
 
@@ -1571,6 +2761,7 @@ static void x11_display_server_get_video_output_prev(void *data)
                               CurrentTime, crtc->x, crtc->y,
                               prev_mode, crtc->rotation,
                               crtc->outputs, crtc->noutput);
+                        x11_refresh_invalidate();
                         break;
                      }
                   }
@@ -1642,6 +2833,7 @@ static void x11_display_server_get_video_output_next(void *data)
                               CurrentTime, crtc->x, crtc->y,
                               next_mode, crtc->rotation,
                               crtc->outputs, crtc->noutput);
+                        x11_refresh_invalidate();
                         break;
                      }
                   }
@@ -1666,15 +2858,14 @@ static void x11_display_server_get_video_output_next(void *data)
 
 #ifndef HAVE_XRANDR
 static void x11_display_server_get_video_output_size(void *data,
-      unsigned *width, unsigned *height, char *s, size_t len)
+      unsigned *dims, char *s, size_t len)
 {
    Display *dpy = XOpenDisplay(NULL);
    if (!dpy)
       return;
-   if (width)
-      *width  = DisplayWidth(dpy, DefaultScreen(dpy));
-   if (height)
-      *height = DisplayHeight(dpy, DefaultScreen(dpy));
+   if (dims)
+      *dims = VIDEO_SCALE_PACK(DisplayWidth(dpy, DefaultScreen(dpy)),
+            DisplayHeight(dpy, DefaultScreen(dpy)));
    XCloseDisplay(dpy);
 }
 #endif
@@ -1688,30 +2879,10 @@ static bool x11_get_metrics(void *data,
    switch (type)
    {
       case DISPLAY_METRIC_PIXEL_WIDTH:
-         dpy    = (Display*)XOpenDisplay(NULL);
-         *value = (float)DisplayWidth(dpy, screen_no);
-         XCloseDisplay(dpy);
-         break;
       case DISPLAY_METRIC_PIXEL_HEIGHT:
-         dpy    = (Display*)XOpenDisplay(NULL);
-         *value = (float)DisplayHeight(dpy, screen_no);
-         XCloseDisplay(dpy);
-         break;
       case DISPLAY_METRIC_MM_WIDTH:
-         dpy    = (Display*)XOpenDisplay(NULL);
-         *value = (float)DisplayWidthMM(dpy, screen_no);
-         XCloseDisplay(dpy);
-         break;
       case DISPLAY_METRIC_MM_HEIGHT:
-         dpy    = (Display*)XOpenDisplay(NULL);
-         *value = (float)DisplayHeightMM(dpy, screen_no);
-         XCloseDisplay(dpy);
-         break;
       case DISPLAY_METRIC_DPI:
-         dpy    = (Display*)XOpenDisplay(NULL);
-         *value = ((((float)DisplayWidth  (dpy, screen_no)) * 25.4)
-               /  (  (float)DisplayWidthMM(dpy, screen_no)));
-         XCloseDisplay(dpy);
          break;
       case DISPLAY_METRIC_NONE:
       default:
@@ -1719,6 +2890,34 @@ static bool x11_get_metrics(void *data,
          return false;
    }
 
+   /* DISPLAY can be set with no server behind it */
+   if (!(dpy = (Display*)XOpenDisplay(NULL)))
+   {
+      *value = 0;
+      return false;
+   }
+
+   switch (type)
+   {
+      case DISPLAY_METRIC_PIXEL_WIDTH:
+         *value = (float)DisplayWidth(dpy, screen_no);
+         break;
+      case DISPLAY_METRIC_PIXEL_HEIGHT:
+         *value = (float)DisplayHeight(dpy, screen_no);
+         break;
+      case DISPLAY_METRIC_MM_WIDTH:
+         *value = (float)DisplayWidthMM(dpy, screen_no);
+         break;
+      case DISPLAY_METRIC_MM_HEIGHT:
+         *value = (float)DisplayHeightMM(dpy, screen_no);
+         break;
+      default:
+         *value = ((((float)DisplayWidth  (dpy, screen_no)) * 25.4)
+               /  (  (float)DisplayWidthMM(dpy, screen_no)));
+         break;
+   }
+
+   XCloseDisplay(dpy);
    return true;
 }
 
@@ -1818,14 +3017,37 @@ static int x11_display_server_get_edid(void *data, uint8_t *out, size_t max)
    return n;
 }
 
+/* Readiness of the X connection socket: a plain poll() on the fd, no
+ * Xlib call, so it is safe against a threaded video context using
+ * the same Display. Events a dispatcher already drained were its to
+ * act on. */
+static bool x11_display_server_idle_wait(void *data, unsigned ms)
+{
+   struct pollfd pfd;
+   Display *dpy = g_x11_dpy;
+   (void)data;
+   if (!dpy)
+      return false;
+   pfd.fd      = ConnectionNumber(dpy);
+   pfd.events  = POLLIN;
+   pfd.revents = 0;
+   poll(&pfd, 1, (int)ms);
+   return true;
+}
+
 const video_display_server_t dispserv_x11 = {
    x11_display_server_init,
    x11_display_server_destroy,
    x11_display_server_set_window_opacity,
    NULL, /* set_window_progress */
    x11_display_server_set_window_decorations,
+#ifdef HAVE_XRANDR
+   x11_display_server_set_resolution,
+   x11_display_server_get_resolution_list,
+#else
    NULL, /* set_resolution */
    NULL, /* get_resolution_list */
+#endif
    x11_display_server_get_output_options,
 #ifdef HAVE_XRANDR
    x11_display_server_set_screen_orientation,
@@ -1851,7 +3073,11 @@ const video_display_server_t dispserv_x11 = {
    x11_get_metrics,
    x11_display_server_get_flags,
    NULL, /* get_scanline */
+#ifdef X11_VBLANK_CLOCK
+   x11_display_server_wait_vblank,
+#else
    NULL, /* wait_vblank */
+#endif
 #ifdef HAVE_XRANDR
    x11_display_server_modeline_list_outputs,
    x11_display_server_modeline_open,
@@ -1876,5 +3102,17 @@ const video_display_server_t dispserv_x11 = {
    NULL, /* modeline_flush */
 #endif
    x11_display_server_get_edid,
-   "x11"
+   x11_display_server_idle_wait,
+   "x11",
+#ifdef HAVE_XRANDR
+   x11_display_server_get_window_refresh_rate,
+   x11_display_server_begin_media_refresh,
+   x11_display_server_end_media_refresh,
+   x11_display_server_media_refresh_current
+#else
+   NULL, /* get_window_refresh_rate */
+   NULL, /* begin_media_refresh */
+   NULL, /* end_media_refresh */
+   NULL  /* media_refresh_current */
+#endif
 };

@@ -12,7 +12,6 @@
 		053FC270214340F500D98D46 /* QtGui.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 053FC25321433F1700D98D46 /* QtGui.framework */; settings = {ATTRIBUTES = (Weak, ); }; };
 		053FC275214341F000D98D46 /* QtCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 053FC25421433F1700D98D46 /* QtCore.framework */; settings = {ATTRIBUTES = (Weak, ); }; };
 		05422E3E2140C8DB00F09961 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 089C165CFE840E0CC02AAC07 /* InfoPlist.strings */; };
-		05422E432140C8DB00F09961 /* griffin_glslang.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 05D7753420A5678400646447 /* griffin_glslang.cpp */; };
 		05422E452140C8DB00F09961 /* griffin_cpp.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 05D7753320A5678300646447 /* griffin_cpp.cpp */; };
 		05422E462140C8DB00F09961 /* griffin_objc.m in Sources */ = {isa = PBXBuildFile; fileRef = 509F0C9C1AA23AFC00619ECC /* griffin_objc.m */; };
 		05422E472140C8DB00F09961 /* griffin.c in Sources */ = {isa = PBXBuildFile; fileRef = 840222FB1A889EE2009AB261 /* griffin.c */; };
@@ -32,7 +31,6 @@
 		05A8E23A20A63CED0084ABDA /* IOSurface.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 05A8E23920A63CED0084ABDA /* IOSurface.framework */; };
 		05A8E23C20A63CF50084ABDA /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 05A8E23B20A63CF50084ABDA /* QuartzCore.framework */; };
 		05D7753520A567A400646447 /* griffin_cpp.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 05D7753320A5678300646447 /* griffin_cpp.cpp */; };
-		05D7753720A567A700646447 /* griffin_glslang.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 05D7753420A5678400646447 /* griffin_glslang.cpp */; };
 		0703E3292D76B6ED00D7B9BE /* CoreMedia.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0703E3282D76B6ED00D7B9BE /* CoreMedia.framework */; };
 		0703E32A2D76B6F400D7B9BE /* CoreMedia.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0703E3282D76B6ED00D7B9BE /* CoreMedia.framework */; };
 		0703E32B2D76B6FA00D7B9BE /* CoreMedia.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0703E3282D76B6ED00D7B9BE /* CoreMedia.framework */; };
@@ -43,7 +41,6 @@
 		070A88412A4E7A24003161C0 /* OpenAL.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 070A883F2A4E7A1B003161C0 /* OpenAL.framework */; };
 		0720993E29B1258C001642BB /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 089C165CFE840E0CC02AAC07 /* InfoPlist.strings */; };
 		0720994029B1258C001642BB /* assets.zip in Resources */ = {isa = PBXBuildFile; fileRef = 9254B33025FA0BA300A1E0DA /* assets.zip */; };
-		0720994429B1258C001642BB /* griffin_glslang.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 05D7753420A5678400646447 /* griffin_glslang.cpp */; };
 		0720994629B1258C001642BB /* griffin_cpp.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 05D7753320A5678300646447 /* griffin_cpp.cpp */; };
 		0720994729B1258C001642BB /* griffin_objc.m in Sources */ = {isa = PBXBuildFile; fileRef = 509F0C9C1AA23AFC00619ECC /* griffin_objc.m */; };
 		0720994829B1258C001642BB /* griffin.c in Sources */ = {isa = PBXBuildFile; fileRef = 840222FB1A889EE2009AB261 /* griffin.c */; settings = {COMPILER_FLAGS = "-include $(DERIVED_FILE_DIR)/git_version.h"; }; };
@@ -52,6 +49,7 @@
 		0720994C29B1258C001642BB /* OpenGL.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 072976DC296284F600D6E00C /* OpenGL.framework */; };
 		0720994D29B1258C001642BB /* GameController.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 074695362995C03900CCB7BD /* GameController.framework */; };
 		0720994F29B1258C001642BB /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D27C50872228360000113BC0 /* AVFoundation.framework */; };
+		C0DE20261019000000000000 /* CoreVideo.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 84DD5E9E1A88E45B007336C1 /* CoreVideo.framework */; };
 		0720995029B1258C001642BB /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 05A8E23B20A63CF50084ABDA /* QuartzCore.framework */; };
 		0720995129B1258C001642BB /* IOSurface.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 05A8E23920A63CED0084ABDA /* IOSurface.framework */; };
 		0720995229B1258C001642BB /* CoreHaptics.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0795A8C6299A095300D5035D /* CoreHaptics.framework */; };
@@ -90,7 +88,6 @@
 		07D851CD2CAF06E2005097EA /* CloudKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 075650242C488918004C5E7E /* CloudKit.framework */; };
 		07F2BBC62BE83A4700FD1295 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 089C165CFE840E0CC02AAC07 /* InfoPlist.strings */; };
 		07F2BBC82BE83A4700FD1295 /* assets.zip in Resources */ = {isa = PBXBuildFile; fileRef = 9254B33025FA0BA300A1E0DA /* assets.zip */; };
-		07F2BBCC2BE83A4700FD1295 /* griffin_glslang.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 05D7753420A5678400646447 /* griffin_glslang.cpp */; };
 		07F2BBCE2BE83A4700FD1295 /* griffin_cpp.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 05D7753320A5678300646447 /* griffin_cpp.cpp */; };
 		07F2BBCF2BE83A4700FD1295 /* griffin_objc.m in Sources */ = {isa = PBXBuildFile; fileRef = 509F0C9C1AA23AFC00619ECC /* griffin_objc.m */; };
 		07F2BBD02BE83A4700FD1295 /* griffin.c in Sources */ = {isa = PBXBuildFile; fileRef = 840222FB1A889EE2009AB261 /* griffin.c */; settings = {COMPILER_FLAGS = "-include $(DERIVED_FILE_DIR)/git_version.h"; }; };
@@ -99,6 +96,7 @@
 		07F2BBD42BE83A4700FD1295 /* OpenGL.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 072976DC296284F600D6E00C /* OpenGL.framework */; };
 		07F2BBD52BE83A4700FD1295 /* GameController.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 074695362995C03900CCB7BD /* GameController.framework */; };
 		07F2BBD72BE83A4700FD1295 /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D27C50872228360000113BC0 /* AVFoundation.framework */; };
+		C0DE20261019000000000001 /* CoreVideo.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 84DD5E9E1A88E45B007336C1 /* CoreVideo.framework */; };
 		07F2BBD82BE83A4700FD1295 /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 05A8E23B20A63CF50084ABDA /* QuartzCore.framework */; };
 		07F2BBD92BE83A4700FD1295 /* IOSurface.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 05A8E23920A63CED0084ABDA /* IOSurface.framework */; };
 		07F2BBDA2BE83A4700FD1295 /* CoreHaptics.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0795A8C6299A095300D5035D /* CoreHaptics.framework */; };
@@ -121,8 +119,10 @@
 		9254B33125FA0BA300A1E0DA /* assets.zip in Resources */ = {isa = PBXBuildFile; fileRef = 9254B33025FA0BA300A1E0DA /* assets.zip */; };
 		9254B33825FA72F100A1E0DA /* assets.zip in Resources */ = {isa = PBXBuildFile; fileRef = 9254B33025FA0BA300A1E0DA /* assets.zip */; };
 		D27C50882228360000113BC0 /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D27C50872228360000113BC0 /* AVFoundation.framework */; };
+		C0DE20261019000000000002 /* CoreVideo.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 84DD5E9E1A88E45B007336C1 /* CoreVideo.framework */; };
 		D27C508A2228360D00113BC0 /* AudioToolbox.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D27C50892228360D00113BC0 /* AudioToolbox.framework */; };
 		D27C508B2228361D00113BC0 /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D27C50872228360000113BC0 /* AVFoundation.framework */; };
+		C0DE20261019000000000003 /* CoreVideo.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 84DD5E9E1A88E45B007336C1 /* CoreVideo.framework */; };
 		D27C508C2228362700113BC0 /* AudioToolbox.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D27C50892228360D00113BC0 /* AudioToolbox.framework */; };
 /* End PBXBuildFile section */
 
@@ -264,69 +264,67 @@
 		05A8C5E720DB72F000FF7857 /* cocoa_gl_ctx.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = cocoa_gl_ctx.m; sourceTree = "<group>"; };
 		05A8C5F720DB72F000FF7857 /* metal.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = metal.m; sourceTree = "<group>"; };
 		05A8C5FF20DB72F000FF7857 /* vulkan.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = vulkan.c; sourceTree = "<group>"; };
-		05A8C60120DB72F000FF7857 /* pipeline_xmb_ribbon.glsl.frag.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = pipeline_xmb_ribbon.glsl.frag.h; sourceTree = "<group>"; };
-		05A8C60220DB72F000FF7857 /* shaders_common.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = shaders_common.h; sourceTree = "<group>"; };
-		05A8C60320DB72F000FF7857 /* pipeline_bokeh.glsl.frag.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = pipeline_bokeh.glsl.frag.h; sourceTree = "<group>"; };
-		05A8C60420DB72F000FF7857 /* core_pipeline_xmb_ribbon.glsl.frag.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = core_pipeline_xmb_ribbon.glsl.frag.h; sourceTree = "<group>"; };
-		05A8C60520DB72F000FF7857 /* pipeline_snow.glsl.frag.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = pipeline_snow.glsl.frag.h; sourceTree = "<group>"; };
-		05A8C60620DB72F000FF7857 /* pipeline_xmb_ribbon_simple.glsl.frag.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = pipeline_xmb_ribbon_simple.glsl.frag.h; sourceTree = "<group>"; };
-		05A8C60720DB72F000FF7857 /* core_alpha_blend.glsl.vert.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = core_alpha_blend.glsl.vert.h; sourceTree = "<group>"; };
-		05A8C60820DB72F000FF7857 /* modern_alpha_blend.glsl.frag.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = modern_alpha_blend.glsl.frag.h; sourceTree = "<group>"; };
-		05A8C60920DB72F000FF7857 /* pipeline_xmb_ribbon_simple.cg.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = pipeline_xmb_ribbon_simple.cg.h; sourceTree = "<group>"; };
-		05A8C60A20DB72F000FF7857 /* core_alpha_blend.glsl.frag.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = core_alpha_blend.glsl.frag.h; sourceTree = "<group>"; };
-		05A8C60B20DB72F000FF7857 /* modern_alpha_blend.glsl.vert.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = modern_alpha_blend.glsl.vert.h; sourceTree = "<group>"; };
-		05A8C60F20DB72F000FF7857 /* modern_opaque.glsl.vert.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = modern_opaque.glsl.vert.h; sourceTree = "<group>"; };
-		05A8C61020DB72F000FF7857 /* modern_opaque.glsl.frag.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = modern_opaque.glsl.frag.h; sourceTree = "<group>"; };
-		05A8C61320DB72F000FF7857 /* pipeline_snowflake.glsl.frag.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = pipeline_snowflake.glsl.frag.h; sourceTree = "<group>"; };
-		05A8C61420DB72F000FF7857 /* modern_pipeline_xmb_ribbon.glsl.vert.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = modern_pipeline_xmb_ribbon.glsl.vert.h; sourceTree = "<group>"; };
-		05A8C61520DB72F000FF7857 /* core_opaque.glsl.vert.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = core_opaque.glsl.vert.h; sourceTree = "<group>"; };
-		05A8C61620DB72F000FF7857 /* legacy_pipeline_xmb_ribbon.glsl.vert.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = legacy_pipeline_xmb_ribbon.glsl.vert.h; sourceTree = "<group>"; };
-		05A8C61720DB72F000FF7857 /* legacy_opaque.glsl.vert.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = legacy_opaque.glsl.vert.h; sourceTree = "<group>"; };
-		05A8C61820DB72F000FF7857 /* modern_pipeline_xmb_ribbon_simple.glsl.vert.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = modern_pipeline_xmb_ribbon_simple.glsl.vert.h; sourceTree = "<group>"; };
-		05A8C61920DB72F000FF7857 /* pipeline_snow.cg.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = pipeline_snow.cg.h; sourceTree = "<group>"; };
-		05A8C61A20DB72F000FF7857 /* legacy_pipeline_snow.glsl.vert.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = legacy_pipeline_snow.glsl.vert.h; sourceTree = "<group>"; };
-		05A8C61B20DB72F000FF7857 /* legacy_pipeline_xmb_ribbon_simple.glsl.vert.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = legacy_pipeline_xmb_ribbon_simple.glsl.vert.h; sourceTree = "<group>"; };
-		05A8C61C20DB72F000FF7857 /* legacy_opaque.glsl.frag.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = legacy_opaque.glsl.frag.h; sourceTree = "<group>"; };
-		05A8C61D20DB72F000FF7857 /* pipeline_snow_simple.glsl.frag.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = pipeline_snow_simple.glsl.frag.h; sourceTree = "<group>"; };
-		05A8C61E20DB72F000FF7857 /* core_opaque.glsl.frag.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = core_opaque.glsl.frag.h; sourceTree = "<group>"; };
-		05A8C62320DB72F000FF7857 /* pipeline_snow_simple.vert */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = pipeline_snow_simple.vert; sourceTree = "<group>"; };
-		05A8C62420DB72F000FF7857 /* opaque.vert */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = opaque.vert; sourceTree = "<group>"; };
-		05A8C62520DB72F000FF7857 /* alpha_blend.frag */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = alpha_blend.frag; sourceTree = "<group>"; };
-		05A8C62620DB72F000FF7857 /* pipeline_snow.frag */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = pipeline_snow.frag; sourceTree = "<group>"; };
-		05A8C62720DB72F000FF7857 /* pipeline_ribbon.vert */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = pipeline_ribbon.vert; sourceTree = "<group>"; };
-		05A8C62820DB72F000FF7857 /* opaque.vert.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = opaque.vert.inc; sourceTree = "<group>"; };
-		05A8C62920DB72F000FF7857 /* alpha_blend.frag.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = alpha_blend.frag.inc; sourceTree = "<group>"; };
-		05A8C62A20DB72F000FF7857 /* pipeline_ribbon.frag.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = pipeline_ribbon.frag.inc; sourceTree = "<group>"; };
-		05A8C62B20DB72F000FF7857 /* Makefile */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.make; path = Makefile; sourceTree = "<group>"; };
-		05A8C62C20DB72F000FF7857 /* pipeline_bokeh.frag.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = pipeline_bokeh.frag.inc; sourceTree = "<group>"; };
-		05A8C62D20DB72F000FF7857 /* font.frag.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = font.frag.inc; sourceTree = "<group>"; };
-		05A8C62E20DB72F000FF7857 /* pipeline_snow.frag.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = pipeline_snow.frag.inc; sourceTree = "<group>"; };
-		05A8C62F20DB72F000FF7857 /* pipeline_ribbon_simple.vert */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = pipeline_ribbon_simple.vert; sourceTree = "<group>"; };
-		05A8C63020DB72F000FF7857 /* pipeline_snow_simple.frag.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = pipeline_snow_simple.frag.inc; sourceTree = "<group>"; };
-		05A8C63120DB72F000FF7857 /* pipeline_ribbon_simple.frag.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = pipeline_ribbon_simple.frag.inc; sourceTree = "<group>"; };
-		05A8C63220DB72F000FF7857 /* pipeline_ribbon_simple.vert.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = pipeline_ribbon_simple.vert.inc; sourceTree = "<group>"; };
-		05A8C63320DB72F000FF7857 /* pipeline_ribbon.frag */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = pipeline_ribbon.frag; sourceTree = "<group>"; };
-		05A8C63420DB72F000FF7857 /* pipeline_snow_simple.vert.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = pipeline_snow_simple.vert.inc; sourceTree = "<group>"; };
-		05A8C63520DB72F000FF7857 /* font.frag */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = font.frag; sourceTree = "<group>"; };
-		05A8C63620DB72F000FF7857 /* alpha_blend.vert */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = alpha_blend.vert; sourceTree = "<group>"; };
-		05A8C63720DB72F000FF7857 /* pipeline_snow_simple.frag */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = pipeline_snow_simple.frag; sourceTree = "<group>"; };
-		05A8C63820DB72F000FF7857 /* opaque.frag */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = opaque.frag; sourceTree = "<group>"; };
-		05A8C63920DB72F000FF7857 /* pipeline_ribbon.vert.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = pipeline_ribbon.vert.inc; sourceTree = "<group>"; };
-		05A8C63A20DB72F000FF7857 /* alpha_blend.vert.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = alpha_blend.vert.inc; sourceTree = "<group>"; };
-		05A8C63B20DB72F000FF7857 /* opaque.frag.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = opaque.frag.inc; sourceTree = "<group>"; };
-		05A8C63C20DB72F000FF7857 /* pipeline_bokeh.frag */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = pipeline_bokeh.frag; sourceTree = "<group>"; };
-		05A8C63D20DB72F000FF7857 /* pipeline_ribbon_simple.frag */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = pipeline_ribbon_simple.frag; sourceTree = "<group>"; };
+		05A8C60120DB72F000FF7857 /* pipeline_xmb_ribbon.glsl.frag.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/gl2_glsl_shaders/effects/ribbon.glsl.frag.h"; sourceTree = SOURCE_ROOT; };
+		05A8C60220DB72F000FF7857 /* shaders_common.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/common/gl_shader_source.h"; sourceTree = SOURCE_ROOT; };
+		05A8C60320DB72F000FF7857 /* pipeline_bokeh.glsl.frag.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/gl2_glsl_shaders/effects/bokeh.glsl.frag.h"; sourceTree = SOURCE_ROOT; };
+		05A8C60420DB72F000FF7857 /* core_pipeline_xmb_ribbon.glsl.frag.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/gl3_glsl_shaders/effects/ribbon.glsl.frag.h"; sourceTree = SOURCE_ROOT; };
+		05A8C60520DB72F000FF7857 /* pipeline_snow.glsl.frag.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/gl2_glsl_shaders/effects/snow.glsl.frag.h"; sourceTree = SOURCE_ROOT; };
+		05A8C60620DB72F000FF7857 /* pipeline_xmb_ribbon_simple.glsl.frag.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/gl2_glsl_shaders/effects/ribbon_simple.glsl.frag.h"; sourceTree = SOURCE_ROOT; };
+		05A8C60720DB72F000FF7857 /* core_alpha_blend.glsl.vert.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/gl3_glsl_shaders/alpha_blend.glsl.vert.h"; sourceTree = SOURCE_ROOT; };
+		05A8C60820DB72F000FF7857 /* modern_alpha_blend.glsl.frag.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/gl2_glsl_shaders/alpha_blend.glsl.frag.h"; sourceTree = SOURCE_ROOT; };
+		05A8C60A20DB72F000FF7857 /* core_alpha_blend.glsl.frag.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/gl3_glsl_shaders/alpha_blend.glsl.frag.h"; sourceTree = SOURCE_ROOT; };
+		05A8C60B20DB72F000FF7857 /* modern_alpha_blend.glsl.vert.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/gl2_glsl_shaders/alpha_blend.glsl.vert.h"; sourceTree = SOURCE_ROOT; };
+		05A8C60F20DB72F000FF7857 /* modern_opaque.glsl.vert.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/gl2_glsl_shaders/opaque.glsl.vert.h"; sourceTree = SOURCE_ROOT; };
+		05A8C61020DB72F000FF7857 /* modern_opaque.glsl.frag.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/gl2_glsl_shaders/opaque.glsl.frag.h"; sourceTree = SOURCE_ROOT; };
+		05A8C61320DB72F000FF7857 /* pipeline_snowflake.glsl.frag.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/gl2_glsl_shaders/effects/snowflake.glsl.frag.h"; sourceTree = SOURCE_ROOT; };
+		05A8C61420DB72F000FF7857 /* modern_pipeline_xmb_ribbon.glsl.vert.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/gl3_glsl_shaders/effects/ribbon.glsl.vert.h"; sourceTree = SOURCE_ROOT; };
+		05A8C61520DB72F000FF7857 /* core_opaque.glsl.vert.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/gl3_glsl_shaders/opaque.glsl.vert.h"; sourceTree = SOURCE_ROOT; };
+		05A8C61620DB72F000FF7857 /* legacy_pipeline_xmb_ribbon.glsl.vert.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/gl2_glsl_shaders/effects/ribbon.glsl.vert.h"; sourceTree = SOURCE_ROOT; };
+		05A8C61720DB72F000FF7857 /* legacy_opaque.glsl.vert.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/gl2_glsl_shaders/opaque_fixed_function.glsl.vert.h"; sourceTree = SOURCE_ROOT; };
+		05A8C61820DB72F000FF7857 /* modern_pipeline_xmb_ribbon_simple.glsl.vert.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/gl3_glsl_shaders/effects/ribbon_simple.glsl.vert.h"; sourceTree = SOURCE_ROOT; };
+		05A8C61A20DB72F000FF7857 /* legacy_pipeline_snow.glsl.vert.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/gl2_glsl_shaders/effects/snow.glsl.vert.h"; sourceTree = SOURCE_ROOT; };
+		05A8C61B20DB72F000FF7857 /* legacy_pipeline_xmb_ribbon_simple.glsl.vert.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/gl2_glsl_shaders/effects/ribbon_simple.glsl.vert.h"; sourceTree = SOURCE_ROOT; };
+		05A8C61C20DB72F000FF7857 /* legacy_opaque.glsl.frag.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/gl2_glsl_shaders/opaque_fixed_function.glsl.frag.h"; sourceTree = SOURCE_ROOT; };
+		05A8C61D20DB72F000FF7857 /* pipeline_snow_simple.glsl.frag.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/gl2_glsl_shaders/effects/snow_simple.glsl.frag.h"; sourceTree = SOURCE_ROOT; };
+		05A8C61E20DB72F000FF7857 /* core_opaque.glsl.frag.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/gl3_glsl_shaders/opaque.glsl.frag.h"; sourceTree = SOURCE_ROOT; };
+		05A8C62320DB72F000FF7857 /* pipeline_snow_simple.vert */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = "../../../gfx/drivers/vulkan_shaders/effects/pipeline_snow_simple.vert"; sourceTree = SOURCE_ROOT; };
+		05A8C62420DB72F000FF7857 /* opaque.vert */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = "../../../gfx/drivers/vulkan_shaders/opaque.vert"; sourceTree = SOURCE_ROOT; };
+		05A8C62520DB72F000FF7857 /* alpha_blend.frag */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = "../../../gfx/drivers/vulkan_shaders/alpha_blend.frag"; sourceTree = SOURCE_ROOT; };
+		05A8C62620DB72F000FF7857 /* pipeline_snow.frag */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = "../../../gfx/drivers/vulkan_shaders/effects/pipeline_snow.frag"; sourceTree = SOURCE_ROOT; };
+		05A8C62720DB72F000FF7857 /* pipeline_ribbon.vert */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = "../../../gfx/drivers/vulkan_shaders/effects/pipeline_ribbon.vert"; sourceTree = SOURCE_ROOT; };
+		05A8C62820DB72F000FF7857 /* opaque.vert.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = "../../../gfx/drivers/vulkan_shaders/opaque.vert.inc"; sourceTree = SOURCE_ROOT; };
+		05A8C62920DB72F000FF7857 /* alpha_blend.frag.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = "../../../gfx/drivers/vulkan_shaders/alpha_blend.frag.inc"; sourceTree = SOURCE_ROOT; };
+		05A8C62A20DB72F000FF7857 /* pipeline_ribbon.frag.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = "../../../gfx/drivers/vulkan_shaders/effects/pipeline_ribbon.frag.inc"; sourceTree = SOURCE_ROOT; };
+		05A8C62B20DB72F000FF7857 /* Makefile */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.make; path = "../../../gfx/drivers/vulkan_shaders/Makefile"; sourceTree = SOURCE_ROOT; };
+		05A8C62C20DB72F000FF7857 /* pipeline_bokeh.frag.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = "../../../gfx/drivers/vulkan_shaders/effects/pipeline_bokeh.frag.inc"; sourceTree = SOURCE_ROOT; };
+		05A8C62D20DB72F000FF7857 /* font.frag.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = "../../../gfx/drivers/vulkan_shaders/font.frag.inc"; sourceTree = SOURCE_ROOT; };
+		05A8C62E20DB72F000FF7857 /* pipeline_snow.frag.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = "../../../gfx/drivers/vulkan_shaders/effects/pipeline_snow.frag.inc"; sourceTree = SOURCE_ROOT; };
+		05A8C62F20DB72F000FF7857 /* pipeline_ribbon_simple.vert */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = "../../../gfx/drivers/vulkan_shaders/effects/pipeline_ribbon_simple.vert"; sourceTree = SOURCE_ROOT; };
+		05A8C63020DB72F000FF7857 /* pipeline_snow_simple.frag.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = "../../../gfx/drivers/vulkan_shaders/effects/pipeline_snow_simple.frag.inc"; sourceTree = SOURCE_ROOT; };
+		05A8C63120DB72F000FF7857 /* pipeline_ribbon_simple.frag.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = "../../../gfx/drivers/vulkan_shaders/effects/pipeline_ribbon_simple.frag.inc"; sourceTree = SOURCE_ROOT; };
+		05A8C63220DB72F000FF7857 /* pipeline_ribbon_simple.vert.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = "../../../gfx/drivers/vulkan_shaders/effects/pipeline_ribbon_simple.vert.inc"; sourceTree = SOURCE_ROOT; };
+		05A8C63320DB72F000FF7857 /* pipeline_ribbon.frag */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = "../../../gfx/drivers/vulkan_shaders/effects/pipeline_ribbon.frag"; sourceTree = SOURCE_ROOT; };
+		05A8C63420DB72F000FF7857 /* pipeline_snow_simple.vert.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = "../../../gfx/drivers/vulkan_shaders/effects/pipeline_snow_simple.vert.inc"; sourceTree = SOURCE_ROOT; };
+		05A8C63520DB72F000FF7857 /* font.frag */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = "../../../gfx/drivers/vulkan_shaders/font.frag"; sourceTree = SOURCE_ROOT; };
+		05A8C63620DB72F000FF7857 /* alpha_blend.vert */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = "../../../gfx/drivers/vulkan_shaders/alpha_blend.vert"; sourceTree = SOURCE_ROOT; };
+		05A8C63720DB72F000FF7857 /* pipeline_snow_simple.frag */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = "../../../gfx/drivers/vulkan_shaders/effects/pipeline_snow_simple.frag"; sourceTree = SOURCE_ROOT; };
+		05A8C63820DB72F000FF7857 /* opaque.frag */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = "../../../gfx/drivers/vulkan_shaders/opaque.frag"; sourceTree = SOURCE_ROOT; };
+		05A8C63920DB72F000FF7857 /* pipeline_ribbon.vert.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = "../../../gfx/drivers/vulkan_shaders/effects/pipeline_ribbon.vert.inc"; sourceTree = SOURCE_ROOT; };
+		05A8C63A20DB72F000FF7857 /* alpha_blend.vert.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = "../../../gfx/drivers/vulkan_shaders/alpha_blend.vert.inc"; sourceTree = SOURCE_ROOT; };
+		05A8C63B20DB72F000FF7857 /* opaque.frag.inc */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.pascal; path = "../../../gfx/drivers/vulkan_shaders/opaque.frag.inc"; sourceTree = SOURCE_ROOT; };
+		05A8C63C20DB72F000FF7857 /* pipeline_bokeh.frag */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = "../../../gfx/drivers/vulkan_shaders/effects/pipeline_bokeh.frag"; sourceTree = SOURCE_ROOT; };
+		05A8C63D20DB72F000FF7857 /* pipeline_ribbon_simple.frag */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.glsl; path = "../../../gfx/drivers/vulkan_shaders/effects/pipeline_ribbon_simple.frag"; sourceTree = SOURCE_ROOT; };
 		05A8C63E20DB72F000FF7857 /* d3d10.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = d3d10.c; sourceTree = "<group>"; };
-		05A8C64220DB72F000FF7857 /* shaders_common.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = shaders_common.h; sourceTree = "<group>"; };
-		05A8C64420DB72F000FF7857 /* sprite_sm4.hlsl.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = sprite_sm4.hlsl.h; sourceTree = "<group>"; };
-		05A8C64520DB72F000FF7857 /* snow_sm4.hlsl.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = snow_sm4.hlsl.h; sourceTree = "<group>"; };
-		05A8C64620DB72F000FF7857 /* ribbon_sm4.hlsl.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ribbon_sm4.hlsl.h; sourceTree = "<group>"; };
-		05A8C64720DB72F000FF7857 /* bokeh_sm4.hlsl.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = bokeh_sm4.hlsl.h; sourceTree = "<group>"; };
-		05A8C64820DB72F000FF7857 /* opaque_sm5.hlsl.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = opaque_sm5.hlsl.h; sourceTree = "<group>"; };
-		05A8C64A20DB72F000FF7857 /* simple_snow_sm4.hlsl.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = simple_snow_sm4.hlsl.h; sourceTree = "<group>"; };
-		05A8C64B20DB72F000FF7857 /* ribbon_simple_sm4.hlsl.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ribbon_simple_sm4.hlsl.h; sourceTree = "<group>"; };
-		05A8C64C20DB72F000FF7857 /* snowflake_sm4.hlsl.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = snowflake_sm4.hlsl.h; sourceTree = "<group>"; };
-		05A8C64D20DB72F000FF7857 /* mipmapgen_sm5.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = mipmapgen_sm5.h; sourceTree = "<group>"; };
+		05A8C64220DB72F000FF7857 /* shaders_common.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/d3d_sm3_shaders/effects/shaders_common.h"; sourceTree = SOURCE_ROOT; };
+		05A8C64420DB72F000FF7857 /* sprite_sm4.hlsl.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/d3d_sm4_shaders/sprite_sm4.hlsl.h"; sourceTree = SOURCE_ROOT; };
+		05A8C64520DB72F000FF7857 /* snow_sm4.hlsl.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/d3d_sm4_shaders/effects/snow_sm4.hlsl.h"; sourceTree = SOURCE_ROOT; };
+		05A8C64620DB72F000FF7857 /* ribbon_sm4.hlsl.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/d3d_sm4_shaders/effects/ribbon_sm4.hlsl.h"; sourceTree = SOURCE_ROOT; };
+		05A8C64720DB72F000FF7857 /* bokeh_sm4.hlsl.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/d3d_sm4_shaders/effects/bokeh_sm4.hlsl.h"; sourceTree = SOURCE_ROOT; };
+		05A8C64820DB72F000FF7857 /* opaque_sm5.hlsl.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/d3d_sm5_shaders/opaque_sm5.hlsl.h"; sourceTree = SOURCE_ROOT; };
+		05A8C64A20DB72F000FF7857 /* simple_snow_sm4.hlsl.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/d3d_sm4_shaders/effects/simple_snow_sm4.hlsl.h"; sourceTree = SOURCE_ROOT; };
+		05A8C64B20DB72F000FF7857 /* ribbon_simple_sm4.hlsl.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/d3d_sm4_shaders/effects/ribbon_simple_sm4.hlsl.h"; sourceTree = SOURCE_ROOT; };
+		05A8C64C20DB72F000FF7857 /* snowflake_sm4.hlsl.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/d3d_sm4_shaders/effects/snowflake_sm4.hlsl.h"; sourceTree = SOURCE_ROOT; };
+		05A8C64D20DB72F000FF7857 /* mipmapgen_sm5.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "../../../gfx/drivers/d3d_sm5_shaders/mipmapgen_sm5.h"; sourceTree = SOURCE_ROOT; };
 		05A8C67520DB72F000FF7857 /* video_thread_wrapper.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = video_thread_wrapper.c; sourceTree = "<group>"; };
 		05A8C67620DB72F000FF7857 /* video_driver.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = video_driver.c; sourceTree = "<group>"; };
 		05A8C67720DB72F000FF7857 /* video_crt_switch.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = video_crt_switch.c; sourceTree = "<group>"; };
@@ -380,7 +378,8 @@
 		05BF821D20ED69D100D95B19 /* configuration.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = configuration.h; path = ../../configuration.h; sourceTree = "<group>"; };
 		05C5D53320E3DD0900654EE4 /* input_types.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = input_types.h; sourceTree = "<group>"; };
 		05C5D53820E3DD0900654EE4 /* cocoa_input.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = cocoa_input.h; sourceTree = "<group>"; };
-		05C5D54120E3DD0900654EE4 /* sdl_input.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = sdl_input.c; sourceTree = "<group>"; };
+		05C5D54120E3DD0900654EE4 /* sdl1_input.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = sdl1_input.c; sourceTree = "<group>"; };
+		05C5D54120E3DD0900654EE5 /* sdl2_input.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = sdl2_input.c; sourceTree = "<group>"; };
 		05C5D54C20E3DD0900654EE4 /* input_keymaps.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = input_keymaps.h; sourceTree = "<group>"; };
 		05C5D54E20E3DD0900654EE4 /* blissbox.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = blissbox.h; sourceTree = "<group>"; };
 		05C5D55420E3DD0900654EE4 /* GCExtendedGamepadSnapshot.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GCExtendedGamepadSnapshot.h; sourceTree = "<group>"; };
@@ -410,14 +409,14 @@
 		05C5D58120E3DD0900654EE4 /* input_x11_common.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = input_x11_common.h; sourceTree = "<group>"; };
 		05C5D58220E3DD0900654EE4 /* input_autodetect_builtin.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = input_autodetect_builtin.c; sourceTree = "<group>"; };
 		05C5D58320E3DD0900654EE4 /* input_keymaps.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = input_keymaps.c; sourceTree = "<group>"; };
-		05C5D58720E3DD0900654EE4 /* sdl_joypad.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = sdl_joypad.c; sourceTree = "<group>"; };
+		05C5D58720E3DD0900654EE4 /* sdl1_joypad.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = sdl1_joypad.c; sourceTree = "<group>"; };
+		05C5D58720E3DD0900654EE5 /* sdl2_joypad.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = sdl2_joypad.c; sourceTree = "<group>"; };
 		05C5D58820E3DD0900654EE4 /* sdl3_joypad.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = sdl3_joypad.c; sourceTree = "<group>"; };
 		05C5D58D20E3DD0900654EE4 /* mfi_joypad.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = mfi_joypad.m; sourceTree = "<group>"; };
 		05C5D59820E3DD0A00654EE4 /* hid_joypad.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = hid_joypad.c; sourceTree = "<group>"; };
 		05C5D5A320E3DD0A00654EE4 /* input_driver.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = input_driver.c; sourceTree = "<group>"; };
 		05D7753120A55D2700646447 /* BaseConfig.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = BaseConfig.xcconfig; sourceTree = "<group>"; };
 		05D7753320A5678300646447 /* griffin_cpp.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = griffin_cpp.cpp; path = ../../griffin/griffin_cpp.cpp; sourceTree = "<group>"; };
-		05D7753420A5678400646447 /* griffin_glslang.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = griffin_glslang.cpp; path = ../../griffin/griffin_glslang.cpp; sourceTree = "<group>"; };
 		05F2872F20F2BEEA00632D47 /* task_autodetect.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = task_autodetect.c; sourceTree = "<group>"; };
 		05F2873020F2BEEA00632D47 /* task_netplay_find_content.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = task_netplay_find_content.c; sourceTree = "<group>"; };
 		05F2873120F2BEEA00632D47 /* task_netplay_nat_traversal.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = task_netplay_nat_traversal.c; sourceTree = "<group>"; };
@@ -487,6 +486,7 @@
 				076E640E2BF30AA200681536 /* OpenAL.framework in Frameworks */,
 				D27C508A2228360D00113BC0 /* AudioToolbox.framework in Frameworks */,
 				D27C50882228360000113BC0 /* AVFoundation.framework in Frameworks */,
+				C0DE20261019000000000002 /* CoreVideo.framework in Frameworks */,
 				076E640D2BF30A9200681536 /* GameController.framework in Frameworks */,
 				053FC275214341F000D98D46 /* QtCore.framework in Frameworks */,
 				053FC270214340F500D98D46 /* QtGui.framework in Frameworks */,
@@ -513,6 +513,7 @@
 				0720994C29B1258C001642BB /* OpenGL.framework in Frameworks */,
 				0720994D29B1258C001642BB /* GameController.framework in Frameworks */,
 				0720994F29B1258C001642BB /* AVFoundation.framework in Frameworks */,
+				C0DE20261019000000000000 /* CoreVideo.framework in Frameworks */,
 				0703E3292D76B6ED00D7B9BE /* CoreMedia.framework in Frameworks */,
 				0720995029B1258C001642BB /* QuartzCore.framework in Frameworks */,
 				0720995129B1258C001642BB /* IOSurface.framework in Frameworks */,
@@ -541,6 +542,7 @@
 				074A924C2D76B18D0084364A /* Accelerate.framework in Frameworks */,
 				0703E32B2D76B6FA00D7B9BE /* CoreMedia.framework in Frameworks */,
 				07F2BBD72BE83A4700FD1295 /* AVFoundation.framework in Frameworks */,
+				C0DE20261019000000000001 /* CoreVideo.framework in Frameworks */,
 				07F2BBD82BE83A4700FD1295 /* QuartzCore.framework in Frameworks */,
 				07F2BBD92BE83A4700FD1295 /* IOSurface.framework in Frameworks */,
 				07F2BBDA2BE83A4700FD1295 /* CoreHaptics.framework in Frameworks */,
@@ -568,6 +570,7 @@
 				074A924B2D76B1850084364A /* Accelerate.framework in Frameworks */,
 				0703E32A2D76B6F400D7B9BE /* CoreMedia.framework in Frameworks */,
 				D27C508B2228361D00113BC0 /* AVFoundation.framework in Frameworks */,
+				C0DE20261019000000000003 /* CoreVideo.framework in Frameworks */,
 				05A8E23C20A63CF50084ABDA /* QuartzCore.framework in Frameworks */,
 				05A8E23A20A63CED0084ABDA /* IOSurface.framework in Frameworks */,
 				0795A8C7299A095300D5035D /* CoreHaptics.framework in Frameworks */,
@@ -870,10 +873,18 @@
 		05A8C5EC20DB72F000FF7857 /* drivers */ = {
 			isa = PBXGroup;
 			children = (
-				05A8C64120DB72F000FF7857 /* d3d_shaders */,
-				05A8C60020DB72F000FF7857 /* gl_shaders */,
+				DFA1C105635D3D2E7B70C5B7 /* d3d_sm3_shaders/effects */,
+				2635A8B5EA8B698B72F8C471 /* d3d_sm4_shaders */,
+				3C0A31A1C5FCEA234B3DC094 /* d3d_sm4_shaders/effects */,
+				DFA9C56205870805DB29E418 /* d3d_sm5_shaders */,
+				9E19FFB253514DC705303FD6 /* gfx/common */,
+				0FD20A117FAF11A88421DB8C /* gl2_glsl_shaders */,
+				2EE21EDFA4655E36EA564F50 /* gl2_glsl_shaders/effects */,
+				85EA02C31A1C1AA7BAFD0F75 /* gl3_glsl_shaders */,
+				BEC27285CE69EBECCB910EF2 /* gl3_glsl_shaders/effects */,
 				05A8C74520DB72F100FF7857 /* metal_shaders */,
-				05A8C62220DB72F000FF7857 /* vulkan_shaders */,
+				11A743203021FDFD0C218DD5 /* vulkan_shaders */,
+				D0A13F0849968CB7C50C80CC /* vulkan_shaders/effects */,
 				05A8C63E20DB72F000FF7857 /* d3d10.c */,
 				05A8C75120DB72F100FF7857 /* metal.h */,
 				05A8C5F720DB72F000FF7857 /* metal.m */,
@@ -882,89 +893,9 @@
 			path = drivers;
 			sourceTree = "<group>";
 		};
-		05A8C60020DB72F000FF7857 /* gl_shaders */ = {
-			isa = PBXGroup;
-			children = (
-				05A8C60120DB72F000FF7857 /* pipeline_xmb_ribbon.glsl.frag.h */,
-				05A8C60220DB72F000FF7857 /* shaders_common.h */,
-				05A8C60320DB72F000FF7857 /* pipeline_bokeh.glsl.frag.h */,
-				05A8C60420DB72F000FF7857 /* core_pipeline_xmb_ribbon.glsl.frag.h */,
-				05A8C60520DB72F000FF7857 /* pipeline_snow.glsl.frag.h */,
-				05A8C60620DB72F000FF7857 /* pipeline_xmb_ribbon_simple.glsl.frag.h */,
-				05A8C60720DB72F000FF7857 /* core_alpha_blend.glsl.vert.h */,
-				05A8C60820DB72F000FF7857 /* modern_alpha_blend.glsl.frag.h */,
-				05A8C60920DB72F000FF7857 /* pipeline_xmb_ribbon_simple.cg.h */,
-				05A8C60A20DB72F000FF7857 /* core_alpha_blend.glsl.frag.h */,
-				05A8C60B20DB72F000FF7857 /* modern_alpha_blend.glsl.vert.h */,
-				05A8C60F20DB72F000FF7857 /* modern_opaque.glsl.vert.h */,
-				05A8C61020DB72F000FF7857 /* modern_opaque.glsl.frag.h */,
-				05A8C61320DB72F000FF7857 /* pipeline_snowflake.glsl.frag.h */,
-				05A8C61420DB72F000FF7857 /* modern_pipeline_xmb_ribbon.glsl.vert.h */,
-				05A8C61520DB72F000FF7857 /* core_opaque.glsl.vert.h */,
-				05A8C61620DB72F000FF7857 /* legacy_pipeline_xmb_ribbon.glsl.vert.h */,
-				05A8C61720DB72F000FF7857 /* legacy_opaque.glsl.vert.h */,
-				05A8C61820DB72F000FF7857 /* modern_pipeline_xmb_ribbon_simple.glsl.vert.h */,
-				05A8C61920DB72F000FF7857 /* pipeline_snow.cg.h */,
-				05A8C61A20DB72F000FF7857 /* legacy_pipeline_snow.glsl.vert.h */,
-				05A8C61B20DB72F000FF7857 /* legacy_pipeline_xmb_ribbon_simple.glsl.vert.h */,
-				05A8C61C20DB72F000FF7857 /* legacy_opaque.glsl.frag.h */,
-				05A8C61D20DB72F000FF7857 /* pipeline_snow_simple.glsl.frag.h */,
-				05A8C61E20DB72F000FF7857 /* core_opaque.glsl.frag.h */,
-			);
-			path = gl_shaders;
-			sourceTree = "<group>";
-		};
-		05A8C62220DB72F000FF7857 /* vulkan_shaders */ = {
-			isa = PBXGroup;
-			children = (
-				05A8C62B20DB72F000FF7857 /* Makefile */,
-				05A8C62520DB72F000FF7857 /* alpha_blend.frag */,
-				05A8C63520DB72F000FF7857 /* font.frag */,
-				05A8C63820DB72F000FF7857 /* opaque.frag */,
-				05A8C63C20DB72F000FF7857 /* pipeline_bokeh.frag */,
-				05A8C63D20DB72F000FF7857 /* pipeline_ribbon_simple.frag */,
-				05A8C63320DB72F000FF7857 /* pipeline_ribbon.frag */,
-				05A8C63720DB72F000FF7857 /* pipeline_snow_simple.frag */,
-				05A8C62620DB72F000FF7857 /* pipeline_snow.frag */,
-				05A8C62920DB72F000FF7857 /* alpha_blend.frag.inc */,
-				05A8C63A20DB72F000FF7857 /* alpha_blend.vert.inc */,
-				05A8C62D20DB72F000FF7857 /* font.frag.inc */,
-				05A8C63B20DB72F000FF7857 /* opaque.frag.inc */,
-				05A8C62820DB72F000FF7857 /* opaque.vert.inc */,
-				05A8C62C20DB72F000FF7857 /* pipeline_bokeh.frag.inc */,
-				05A8C63120DB72F000FF7857 /* pipeline_ribbon_simple.frag.inc */,
-				05A8C63220DB72F000FF7857 /* pipeline_ribbon_simple.vert.inc */,
-				05A8C62A20DB72F000FF7857 /* pipeline_ribbon.frag.inc */,
-				05A8C63920DB72F000FF7857 /* pipeline_ribbon.vert.inc */,
-				05A8C63020DB72F000FF7857 /* pipeline_snow_simple.frag.inc */,
-				05A8C63420DB72F000FF7857 /* pipeline_snow_simple.vert.inc */,
-				05A8C62E20DB72F000FF7857 /* pipeline_snow.frag.inc */,
-				05A8C63620DB72F000FF7857 /* alpha_blend.vert */,
-				05A8C62420DB72F000FF7857 /* opaque.vert */,
-				05A8C62F20DB72F000FF7857 /* pipeline_ribbon_simple.vert */,
-				05A8C62720DB72F000FF7857 /* pipeline_ribbon.vert */,
-				05A8C62320DB72F000FF7857 /* pipeline_snow_simple.vert */,
-			);
-			path = vulkan_shaders;
-			sourceTree = "<group>";
-		};
-		05A8C64120DB72F000FF7857 /* d3d_shaders */ = {
-			isa = PBXGroup;
-			children = (
-				05A8C64220DB72F000FF7857 /* shaders_common.h */,
-				05A8C64420DB72F000FF7857 /* sprite_sm4.hlsl.h */,
-				05A8C64520DB72F000FF7857 /* snow_sm4.hlsl.h */,
-				05A8C64620DB72F000FF7857 /* ribbon_sm4.hlsl.h */,
-				05A8C64720DB72F000FF7857 /* bokeh_sm4.hlsl.h */,
-				05A8C64820DB72F000FF7857 /* opaque_sm5.hlsl.h */,
-				05A8C64A20DB72F000FF7857 /* simple_snow_sm4.hlsl.h */,
-				05A8C64B20DB72F000FF7857 /* ribbon_simple_sm4.hlsl.h */,
-				05A8C64C20DB72F000FF7857 /* snowflake_sm4.hlsl.h */,
-				05A8C64D20DB72F000FF7857 /* mipmapgen_sm5.h */,
-			);
-			path = d3d_shaders;
-			sourceTree = "<group>";
-		};
+
+
+
 		05A8C73A20DB72F100FF7857 /* common */ = {
 			isa = PBXGroup;
 			children = (
@@ -1067,7 +998,8 @@
 			children = (
 				E8EE1E942A2C6A26003C73F6 /* cocoa_input.m */,
 				05C5D53820E3DD0900654EE4 /* cocoa_input.h */,
-				05C5D54120E3DD0900654EE4 /* sdl_input.c */,
+				05C5D54120E3DD0900654EE4 /* sdl1_input.c */,
+				05C5D54120E3DD0900654EE5 /* sdl2_input.c */,
 			);
 			path = drivers;
 			sourceTree = "<group>";
@@ -1135,7 +1067,8 @@
 			children = (
 				05C5D59820E3DD0A00654EE4 /* hid_joypad.c */,
 				05C5D58D20E3DD0900654EE4 /* mfi_joypad.m */,
-				05C5D58720E3DD0900654EE4 /* sdl_joypad.c */,
+				05C5D58720E3DD0900654EE4 /* sdl1_joypad.c */,
+				05C5D58720E3DD0900654EE5 /* sdl2_joypad.c */,
 				05C5D58820E3DD0900654EE4 /* sdl3_joypad.c */,
 			);
 			path = drivers_joypad;
@@ -1287,7 +1220,6 @@
 				509F0C9C1AA23AFC00619ECC /* griffin_objc.m */,
 				840222FB1A889EE2009AB261 /* griffin.c */,
 				05D7753320A5678300646447 /* griffin_cpp.cpp */,
-				05D7753420A5678400646447 /* griffin_glslang.cpp */,
 			);
 			name = Core;
 			sourceTree = "<group>";
@@ -1298,6 +1230,143 @@
 				9254B33025FA0BA300A1E0DA /* assets.zip */,
 			);
 			name = Assets;
+			sourceTree = "<group>";
+		};
+		9E19FFB253514DC705303FD6 /* gfx/common */ = {
+			isa = PBXGroup;
+			children = (
+				05A8C60220DB72F000FF7857 /* gl_shader_source.h */,
+			);
+			name = "gfx/common";
+			sourceTree = "<group>";
+		};
+		0FD20A117FAF11A88421DB8C /* gl2_glsl_shaders */ = {
+			isa = PBXGroup;
+			children = (
+				05A8C60820DB72F000FF7857 /* alpha_blend.glsl.frag.h */,
+				05A8C60B20DB72F000FF7857 /* alpha_blend.glsl.vert.h */,
+				05A8C60F20DB72F000FF7857 /* opaque.glsl.vert.h */,
+				05A8C61020DB72F000FF7857 /* opaque.glsl.frag.h */,
+				05A8C61720DB72F000FF7857 /* opaque_fixed_function.glsl.vert.h */,
+				05A8C61C20DB72F000FF7857 /* opaque_fixed_function.glsl.frag.h */,
+			);
+			name = "gl2_glsl_shaders";
+			sourceTree = "<group>";
+		};
+		2EE21EDFA4655E36EA564F50 /* gl2_glsl_shaders/effects */ = {
+			isa = PBXGroup;
+			children = (
+				05A8C60120DB72F000FF7857 /* ribbon.glsl.frag.h */,
+				05A8C60320DB72F000FF7857 /* bokeh.glsl.frag.h */,
+				05A8C60520DB72F000FF7857 /* snow.glsl.frag.h */,
+				05A8C60620DB72F000FF7857 /* ribbon_simple.glsl.frag.h */,
+				05A8C61320DB72F000FF7857 /* snowflake.glsl.frag.h */,
+				05A8C61620DB72F000FF7857 /* ribbon.glsl.vert.h */,
+				05A8C61A20DB72F000FF7857 /* snow.glsl.vert.h */,
+				05A8C61B20DB72F000FF7857 /* ribbon_simple.glsl.vert.h */,
+				05A8C61D20DB72F000FF7857 /* snow_simple.glsl.frag.h */,
+			);
+			name = "gl2_glsl_shaders/effects";
+			sourceTree = "<group>";
+		};
+		85EA02C31A1C1AA7BAFD0F75 /* gl3_glsl_shaders */ = {
+			isa = PBXGroup;
+			children = (
+				05A8C60720DB72F000FF7857 /* alpha_blend.glsl.vert.h */,
+				05A8C60A20DB72F000FF7857 /* alpha_blend.glsl.frag.h */,
+				05A8C61520DB72F000FF7857 /* opaque.glsl.vert.h */,
+				05A8C61E20DB72F000FF7857 /* opaque.glsl.frag.h */,
+			);
+			name = "gl3_glsl_shaders";
+			sourceTree = "<group>";
+		};
+		BEC27285CE69EBECCB910EF2 /* gl3_glsl_shaders/effects */ = {
+			isa = PBXGroup;
+			children = (
+				05A8C60420DB72F000FF7857 /* ribbon.glsl.frag.h */,
+				05A8C61420DB72F000FF7857 /* ribbon.glsl.vert.h */,
+				05A8C61820DB72F000FF7857 /* ribbon_simple.glsl.vert.h */,
+			);
+			name = "gl3_glsl_shaders/effects";
+			sourceTree = "<group>";
+		};
+		DFA1C105635D3D2E7B70C5B7 /* d3d_sm3_shaders/effects */ = {
+			isa = PBXGroup;
+			children = (
+				05A8C64220DB72F000FF7857 /* shaders_common.h */,
+			);
+			name = "d3d_sm3_shaders/effects";
+			sourceTree = "<group>";
+		};
+		2635A8B5EA8B698B72F8C471 /* d3d_sm4_shaders */ = {
+			isa = PBXGroup;
+			children = (
+				05A8C64420DB72F000FF7857 /* sprite_sm4.hlsl.h */,
+			);
+			name = "d3d_sm4_shaders";
+			sourceTree = "<group>";
+		};
+		3C0A31A1C5FCEA234B3DC094 /* d3d_sm4_shaders/effects */ = {
+			isa = PBXGroup;
+			children = (
+				05A8C64520DB72F000FF7857 /* snow_sm4.hlsl.h */,
+				05A8C64620DB72F000FF7857 /* ribbon_sm4.hlsl.h */,
+				05A8C64720DB72F000FF7857 /* bokeh_sm4.hlsl.h */,
+				05A8C64A20DB72F000FF7857 /* simple_snow_sm4.hlsl.h */,
+				05A8C64B20DB72F000FF7857 /* ribbon_simple_sm4.hlsl.h */,
+				05A8C64C20DB72F000FF7857 /* snowflake_sm4.hlsl.h */,
+			);
+			name = "d3d_sm4_shaders/effects";
+			sourceTree = "<group>";
+		};
+		DFA9C56205870805DB29E418 /* d3d_sm5_shaders */ = {
+			isa = PBXGroup;
+			children = (
+				05A8C64820DB72F000FF7857 /* opaque_sm5.hlsl.h */,
+				05A8C64D20DB72F000FF7857 /* mipmapgen_sm5.h */,
+			);
+			name = "d3d_sm5_shaders";
+			sourceTree = "<group>";
+		};
+		11A743203021FDFD0C218DD5 /* vulkan_shaders */ = {
+			isa = PBXGroup;
+			children = (
+				05A8C62B20DB72F000FF7857 /* Makefile */,
+				05A8C62520DB72F000FF7857 /* alpha_blend.frag */,
+				05A8C63520DB72F000FF7857 /* font.frag */,
+				05A8C63820DB72F000FF7857 /* opaque.frag */,
+				05A8C62920DB72F000FF7857 /* alpha_blend.frag.inc */,
+				05A8C63A20DB72F000FF7857 /* alpha_blend.vert.inc */,
+				05A8C62D20DB72F000FF7857 /* font.frag.inc */,
+				05A8C63B20DB72F000FF7857 /* opaque.frag.inc */,
+				05A8C62820DB72F000FF7857 /* opaque.vert.inc */,
+				05A8C63620DB72F000FF7857 /* alpha_blend.vert */,
+				05A8C62420DB72F000FF7857 /* opaque.vert */,
+			);
+			name = "vulkan_shaders";
+			sourceTree = "<group>";
+		};
+		D0A13F0849968CB7C50C80CC /* vulkan_shaders/effects */ = {
+			isa = PBXGroup;
+			children = (
+				05A8C63C20DB72F000FF7857 /* pipeline_bokeh.frag */,
+				05A8C63D20DB72F000FF7857 /* pipeline_ribbon_simple.frag */,
+				05A8C63320DB72F000FF7857 /* pipeline_ribbon.frag */,
+				05A8C63720DB72F000FF7857 /* pipeline_snow_simple.frag */,
+				05A8C62620DB72F000FF7857 /* pipeline_snow.frag */,
+				05A8C62C20DB72F000FF7857 /* pipeline_bokeh.frag.inc */,
+				05A8C63120DB72F000FF7857 /* pipeline_ribbon_simple.frag.inc */,
+				05A8C63220DB72F000FF7857 /* pipeline_ribbon_simple.vert.inc */,
+				05A8C62A20DB72F000FF7857 /* pipeline_ribbon.frag.inc */,
+				05A8C63920DB72F000FF7857 /* pipeline_ribbon.vert.inc */,
+				05A8C63020DB72F000FF7857 /* pipeline_snow_simple.frag.inc */,
+				05A8C63420DB72F000FF7857 /* pipeline_snow_simple.vert.inc */,
+				05A8C62E20DB72F000FF7857 /* pipeline_snow.frag.inc */,
+				05A8C62F20DB72F000FF7857 /* pipeline_ribbon_simple.vert */,
+				05A8C62720DB72F000FF7857 /* pipeline_ribbon.vert */,
+				05A8C62320DB72F000FF7857 /* pipeline_snow_simple.vert */,
+			);
+			name = "vulkan_shaders/effects";
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -1607,7 +1676,6 @@
 			files = (
 				07ATRANS032025010700000003 /* AppleTranslateBackend.swift in Sources */,
 				07B9B97F2E49A7A3007E419E /* RetroArchAppShortcuts.swift in Sources */,
-				05422E432140C8DB00F09961 /* griffin_glslang.cpp in Sources */,
 				05422E452140C8DB00F09961 /* griffin_cpp.cpp in Sources */,
 				05422E462140C8DB00F09961 /* griffin_objc.m in Sources */,
 				05422E472140C8DB00F09961 /* griffin.c in Sources */,
@@ -1621,7 +1689,6 @@
 			files = (
 				07ATRANS042025010700000004 /* AppleTranslateBackend.swift in Sources */,
 				07B9B9812E49A7A3007E419E /* RetroArchAppShortcuts.swift in Sources */,
-				0720994429B1258C001642BB /* griffin_glslang.cpp in Sources */,
 				0720994629B1258C001642BB /* griffin_cpp.cpp in Sources */,
 				0720994729B1258C001642BB /* griffin_objc.m in Sources */,
 				0720994829B1258C001642BB /* griffin.c in Sources */,
@@ -1635,7 +1702,6 @@
 			files = (
 				07ATRANS052025010700000005 /* AppleTranslateBackend.swift in Sources */,
 				07B9B9802E49A7A3007E419E /* RetroArchAppShortcuts.swift in Sources */,
-				07F2BBCC2BE83A4700FD1295 /* griffin_glslang.cpp in Sources */,
 				07F2BBCE2BE83A4700FD1295 /* griffin_cpp.cpp in Sources */,
 				07F2BBCF2BE83A4700FD1295 /* griffin_objc.m in Sources */,
 				07F2BBD02BE83A4700FD1295 /* griffin.c in Sources */,
@@ -1649,7 +1715,6 @@
 			files = (
 				07ATRANS062025010700000006 /* AppleTranslateBackend.swift in Sources */,
 				07B9B9822E49A7A3007E419E /* RetroArchAppShortcuts.swift in Sources */,
-				05D7753720A567A700646447 /* griffin_glslang.cpp in Sources */,
 				05D7753520A567A400646447 /* griffin_cpp.cpp in Sources */,
 				509F0C9D1AA23AFC00619ECC /* griffin_objc.m in Sources */,
 				840222FC1A889EE2009AB261 /* griffin.c in Sources */,
@@ -1880,12 +1945,6 @@
 					"$(DEPS_DIR)/rcheevos/include",
 					"$(DEPS_DIR)/stb",
 					"$(DEPS_DIR)",
-					"$(DEPS_DIR)/SPIRV-Cross",
-					"$(DEPS_DIR)/glslang",
-					"$(DEPS_DIR)/glslang/glslang/glslang/Public",
-					"$(DEPS_DIR)/glslang/glslang/glslang/MachineIndependent",
-					"$(DEPS_DIR)/glslang/glslang/SPIRV",
-					"$(DEPS_DIR)/glslang/glslang/glslang/OSDependent/Unix",
 				);
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.games";
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -1962,12 +2021,6 @@
 					"$(DEPS_DIR)/rcheevos/include",
 					"$(DEPS_DIR)/stb",
 					"$(DEPS_DIR)",
-					"$(DEPS_DIR)/SPIRV-Cross",
-					"$(DEPS_DIR)/glslang",
-					"$(DEPS_DIR)/glslang/glslang/glslang/Public",
-					"$(DEPS_DIR)/glslang/glslang/glslang/MachineIndependent",
-					"$(DEPS_DIR)/glslang/glslang/SPIRV",
-					"$(DEPS_DIR)/glslang/glslang/glslang/OSDependent/Unix",
 				);
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.games";
 				LD_RUNPATH_SEARCH_PATHS = (

@@ -23,6 +23,7 @@
 
 #include <boolean.h>
 #include <retro_common_api.h>
+#include <retro_atomic.h>
 
 #include "dynamic.h"
 
@@ -33,7 +34,16 @@ enum state_manager_rewind_st_flags
    STATE_MGR_REWIND_ST_FLAG_FRAME_IS_REVERSED     = (1 << 0),
    STATE_MGR_REWIND_ST_FLAG_INIT_ATTEMPTED        = (1 << 1),
    STATE_MGR_REWIND_ST_FLAG_HOTKEY_WAS_CHECKED    = (1 << 2),
-   STATE_MGR_REWIND_ST_FLAG_HOTKEY_WAS_PRESSED    = (1 << 3)
+   STATE_MGR_REWIND_ST_FLAG_HOTKEY_WAS_PRESSED    = (1 << 3),
+   /* A load wants the buffer: it is set up on the frame after,
+    * before the core runs, rather than inside the load */
+   STATE_MGR_REWIND_ST_FLAG_INIT_PENDING          = (1 << 4),
+   /* Set by the runloop ahead of the check while the preemptive
+    * frames run: the frame's push is left for their save point, where
+    * one serialize serves both */
+   STATE_MGR_REWIND_ST_FLAG_DEFER_PUSH            = (1 << 5),
+   /* A push the check left for state_manager_push_deferred() */
+   STATE_MGR_REWIND_ST_FLAG_PUSH_PENDING          = (1 << 6)
 };
 
 struct state_manager
@@ -71,6 +81,14 @@ struct state_manager_rewind_state
    state_manager_t *state;
    size_t size;
    uint8_t flags;
+   /* Cross-thread mirror of FRAME_IS_REVERSED. The flags word is
+    * main-thread-only rewind logic; this atomic is what
+    * state_manager_frame_is_reversed() reads, because its callers
+    * include the video thread (every FrameDirection uniform, per
+    * frame) and the task worker (task_save), while the writer is
+    * check_rewind on main, per frame. Release-stored wherever the
+    * flag bit changes, acquire-loaded by the reader. */
+   retro_atomic_int_t frame_reversed_atomic;
 };
 
 bool state_manager_frame_is_reversed(void);
@@ -94,6 +112,42 @@ bool state_manager_check_rewind(
       bool pressed,
       unsigned rewind_granularity, bool is_paused,
       char *s, size_t len, unsigned *time);
+
+/**
+ * state_manager_rewind_steps:
+ * @rewind_st : the rewind state
+ * @count     : how many saved states to step back
+ *
+ * Steps back @count of the states the rewind buffer holds at once, as
+ * holding the rewind hotkey for that many frames does, and restores the
+ * one it reaches. A buffer holding fewer goes back to its oldest.
+ *
+ * Restoring re-enters the core, so only with the core off the stack.
+ *
+ * Returns: the states stepped back; 0 when rewind is off or the buffer
+ * is empty; -1 when the core refused the state reached, the states
+ * stepped over being gone from the buffer all the same.
+ **/
+int state_manager_rewind_steps(
+      struct state_manager_rewind_state *rewind_st,
+      unsigned count);
+
+/**
+ * state_manager_push_deferred:
+ * @core      : where the pushed state's core block is copied, or NULL.
+ * @core_size : the size @core takes.
+ *
+ * Makes the push the frame's check left pending, if any. The pushed
+ * state's core block is copied into @core when it is @core_size bytes,
+ * so a caller saving the same state at the same point needs no second
+ * serialize.
+ *
+ * Returns: true when @core holds the state, false when it does not and
+ * the caller serializes for itself.
+ **/
+bool state_manager_push_deferred(
+      struct state_manager_rewind_state *rewind_st,
+      void *core, size_t core_size);
 
 RETRO_END_DECLS
 

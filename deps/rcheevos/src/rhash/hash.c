@@ -10,6 +10,8 @@
 #include <share.h>
 #endif
 
+#include <retro_endianness.h>
+
 #include <ctype.h>
 #include <stdarg.h>
 
@@ -356,43 +358,13 @@ int rc_path_compare_extension(const char* path, const char* ext)
 
 /* ===================================================== */
 
-void rc_hash_byteswap16(uint8_t* buffer, const uint8_t* stop)
-{
-  uint32_t* ptr = (uint32_t*)buffer;
-  const uint32_t* stop32 = (const uint32_t*)stop;
-  while (ptr < stop32) {
-    uint32_t temp = *ptr;
-    temp = (temp & 0xFF00FF00) >> 8 |
-           (temp & 0x00FF00FF) << 8;
-    *ptr++ = temp;
-  }
-}
-
-void rc_hash_byteswap32(uint8_t* buffer, const uint8_t* stop)
-{
-  uint32_t* ptr = (uint32_t*)buffer;
-  const uint32_t* stop32 = (const uint32_t*)stop;
-  while (ptr < stop32) {
-    uint32_t temp = *ptr;
-    temp = (temp & 0xFF000000) >> 24 |
-           (temp & 0x00FF0000) >> 8 |
-           (temp & 0x0000FF00) << 8 |
-           (temp & 0x000000FF) << 24;
-    *ptr++ = temp;
-  }
-}
-
 int rc_hash_finalize(const rc_hash_iterator_t* iterator, md5_state_t* md5, char hash[33])
 {
   md5_byte_t digest[16];
 
   md5_finish(md5, digest);
 
-  /* NOTE: sizeof(hash) is 4 because it's still treated like a pointer, despite specifying a size */
-  snprintf(hash, 33, "%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x",
-    digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
-    digest[8], digest[9], digest[10], digest[11], digest[12], digest[13], digest[14], digest[15]
-  );
+  hash_digest_to_hex(hash, digest, sizeof(digest));
 
   rc_hash_iterator_verbose_formatted(iterator, "Generated hash %s", hash);
 
@@ -700,7 +672,7 @@ static int rc_hash_path_is_absolute(const char* path)
 static const char* rc_hash_get_first_item_from_playlist(const rc_hash_iterator_t* iterator) {
   char buffer[1024];
   char* disc_path;
-  char* ptr, *start, *next;
+  char* ptr, *start, *next, *label;
   size_t num_read, path_len, file_len;
   void* file_handle;
 
@@ -716,6 +688,11 @@ static const char* rc_hash_get_first_item_from_playlist(const rc_hash_iterator_t
   rc_file_close(iterator, file_handle);
 
   ptr = start = buffer;
+
+  /* skip a UTF-8 byte order mark */
+  if ((unsigned char)ptr[0] == 0xEF && (unsigned char)ptr[1] == 0xBB && (unsigned char)ptr[2] == 0xBF)
+    ptr += 3;
+
   do {
     /* ignore empty and commented lines */
     while (*ptr == '#' || *ptr == '\r' || *ptr == '\n') {
@@ -734,6 +711,21 @@ static const char* rc_hash_get_first_item_from_playlist(const rc_hash_iterator_t
     /* remove trailing whitespace - especially '\r' */
     while (ptr > start && isspace((unsigned char)ptr[-1]))
       --ptr;
+
+    /* RetroArch's "path|label" entries: the label is not part of the path */
+    for (label = start; label < ptr && *label != '|'; ++label)
+      continue;
+    if (label < ptr) {
+      ptr = label;
+      while (ptr > start && isspace((unsigned char)ptr[-1]))
+        --ptr;
+    }
+
+    /* and a path may be quoted */
+    if (ptr - start >= 2 && *start == '"' && ptr[-1] == '"') {
+      ++start;
+      --ptr;
+    }
 
     /* if we found a non-empty line, break out of the loop to process it */
     file_len = ptr - start;
@@ -1318,7 +1310,7 @@ static void rc_hash_initialize_iterator_from_path(rc_hash_iterator_t* iterator, 
       while (iterator->consoles[count])
         ++count;
 
-      rc_hash_iterator_verbose_formatted(iterator, "Found %d potential consoles for %s file extension", count, ext);
+      rc_hash_iterator_verbose_formatted(iterator, "Found %d potential consoles for %s file extension", count, search.ext);
     }
   }
   else {

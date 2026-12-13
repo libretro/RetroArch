@@ -63,10 +63,7 @@
 #include "asio_ring.h"
 #include <retro_spsc.h>
 
-#ifdef HAVE_THREADS
-#include <rthreads/rthreads.h>
 #include <rthreads/retro_eventcount.h>
-#endif
 
 #include "../audio_driver.h"
 #include "../../verbosity.h"
@@ -624,6 +621,9 @@ static INLINE void asio_thiscall_release(void *iface)
  *  Registry-based driver enumeration
  * ═══════════════════════════════════════════════════════════════════ */
 
+/* The ring room set aside for the frontend's whole-pass handover
+ * (ra_asio_set_pass_bytes): a core frame of audio at 30 Hz, 48 kHz */
+#define ASIO_PASS_FRAMES 1600
 #define ASIO_MAX_DRIVERS     32
 #define ASIO_REG_PATH        "SOFTWARE\\ASIO"
 
@@ -733,7 +733,6 @@ typedef struct ra_asio
     * internally because most callers know their own lifecycle. */
    retro_spsc_t       ring;
    bool               ring_initialized;
-#ifdef HAVE_THREADS
    /* Only the bounded wait a full ring puts the writer into; the ring
     * is a retro_spsc and the callback is a real-time one that must not
     * take a lock, so a lock here could never have guarded the
@@ -741,7 +740,10 @@ typedef struct ra_asio
     * prepare_wait registers before the re-check, so a callback that
     * drains from that point on cannot be slept through. */
    retro_eventcount_t park;
-#endif
+   /* The raw ring room a parked wait_writable() needs, 0 for any: the
+    * buffer switch notifies only once it is there, so a writer waiting
+    * for a pass is not woken at every period to find too little. */
+   retro_atomic_size_t park_want;
    ASIOBufferInfo     buf_info[8];  /* one per output channel played */
    unsigned           channels;     /* how many of them: the layout's */
    uint32_t           layout;       /* the frontend's mask across them */
@@ -802,8 +804,7 @@ typedef struct ra_asio
    double              clk_sxx;
    double              clk_sxy;
    double              clk_n;
-   retro_atomic_int_t  clk_ppm;
-   retro_atomic_int_t  clk_valid;
+   retro_atomic_int_t  clk_ppm;   /* AUDIO_CLOCK_PPM_NONE until known */
    /* Frames the device has taken: a period per callback, silence
     * included. Written by the callback thread, read by the writer, so
     * atomic: an aligned word is what the machine will not tear, which
@@ -811,6 +812,12 @@ typedef struct ra_asio
     * - and the underrun counter beside it is already atomic for the
     * same reason. */
    retro_atomic_size_t consumed;
+   /* The frontend's reinit latch, taken on the main thread at init.
+    * The ASIO callbacks run on the driver's own thread, where reaching
+    * for a frontend singleton is the thing the worker-read audit
+    * exists to catch; wasapi captures the same pointer at
+    * sthread_create. */
+   retro_atomic_int_t *reinit_request;
    /* Set by the message callback on kAsioResetRequest or
     * kAsioBufferSizeChange: the buffers are to be disposed and created
     * anew - the driver's preferred size may have changed - when the
@@ -827,6 +834,10 @@ typedef struct ra_asio
    long               out_channels;
    long               out_left;
    size_t             ring_size;
+   /* Room the writer may use past ring_size, for the frontend's whole
+    * pass at once (ra_asio_set_pass_bytes); set and read by the writer,
+    * the ring's producer, only. Left out of write_avail(). */
+   retro_atomic_size_t ring_pass_room;
    unsigned           sample_rate;
    /* Read by asio_cb_buffer_switch() on the driver's realtime thread
     * and written from the main thread; shutdown is also written from
@@ -869,6 +880,8 @@ static size_t asio_ring_frames(const ra_asio_t *ad, unsigned latency)
 static bool asio_size_ring(ra_asio_t *ad, unsigned latency)
 {
    size_t want = asio_ring_frames(ad, latency) * ad->channels * sizeof(float);
+   /* and a pass's worth on top, for set_pass_bytes() to allow */
+   size_t room = want + (size_t)ASIO_PASS_FRAMES * ad->channels * sizeof(float);
 
    /* retro_spsc rounds its capacity up to a power of two. The ring's
     * size for every purpose here - what is reported, what is written
@@ -879,8 +892,8 @@ static bool asio_size_ring(ra_asio_t *ad, unsigned latency)
     * physical ring is remade only when the request no longer fits it
     * or would leave more than half of it idle. */
    if (ad->ring_initialized
-         && want <= ad->ring.capacity
-         && want * 2 > ad->ring.capacity)
+         && room <= ad->ring.capacity
+         && room * 2 > ad->ring.capacity)
    {
       retro_spsc_clear(&ad->ring);
       ad->ring_size = want;
@@ -889,7 +902,7 @@ static bool asio_size_ring(ra_asio_t *ad, unsigned latency)
    if (ad->ring_initialized)
       retro_spsc_free(&ad->ring);
    ad->ring_initialized = false;
-   if (!retro_spsc_init(&ad->ring, want))
+   if (!retro_spsc_init(&ad->ring, room))
       return false;
    ad->ring_initialized = true;
    ad->ring_size        = want;
@@ -901,7 +914,8 @@ static bool asio_size_ring(ra_asio_t *ad, unsigned latency)
 static size_t asio_ring_room(const ra_asio_t *ad)
 {
    size_t room   = retro_spsc_write_avail(&ad->ring);
-   size_t excess = ad->ring.capacity - ad->ring_size;
+   size_t excess = ad->ring.capacity - ad->ring_size
+         - (size_t)retro_atomic_load_acquire_size(&ad->ring_pass_room);
    return room > excess ? room - excess : 0;
 }
 
@@ -934,6 +948,20 @@ static ra_asio_t *g_asio = NULL;
  * inside. Raised after the read, a callback preempted between the
  * two would be invisible to that wait. */
 static retro_atomic_int_t g_asio_in_callback;
+/* Notified by the last callback out. Never freed: a callback that
+ * outlives ASIOStop may notify it at any time up to exit. */
+static retro_eventcount_t g_asio_out;
+static bool               g_asio_out_ready;
+
+static void asio_callback_out(void)
+{
+#ifndef ASIO_TEST_NO_OUT_NOTIFY
+   if (retro_atomic_fetch_sub_int(&g_asio_in_callback, 1) == 1)
+      retro_eventcount_notify(&g_asio_out);
+#else
+   retro_atomic_fetch_sub_int(&g_asio_in_callback, 1);
+#endif
+}
 
 /* Persistent instance that survives free/init cycles (core switches).
  * ASIO4ALL crashes if we destroy and recreate its COM object, so we
@@ -1015,15 +1043,23 @@ static void asio_cb_buffer_switch(long index,
          if (ad->output_ready_supported)
             ASIO_CALL_OUTPUT_READY(ad->iasio);
       }
-      retro_atomic_fetch_sub_int(&g_asio_in_callback, 1);
+      asio_callback_out();
       return;
    }
 
    asio_deinterleave_to_buffers(ad, index, ad->buffer_frames);
 
-#ifdef HAVE_THREADS
-   retro_eventcount_notify(&ad->park);
-#endif
+   /* Only where a parked wait_writable() has the room it published, or
+    * where none published any. Fenced against the writer's store of
+    * what it needs and its look at the ring, so one of the two sees
+    * the other. */
+   {
+      size_t want;
+      retro_atomic_thread_fence_seq_cst();
+      want = retro_atomic_load_acquire_size(&ad->park_want);
+      if (!want || retro_spsc_write_avail(&ad->ring) >= want)
+         retro_eventcount_notify(&ad->park);
+   }
 
    /* After the last store to this half, and only on a driver that
     * said it wants it: a driver that copies its buffers to the device
@@ -1033,7 +1069,7 @@ static void asio_cb_buffer_switch(long index,
    if (ad->output_ready_supported)
       ASIO_CALL_OUTPUT_READY(ad->iasio);
 
-   retro_atomic_fetch_sub_int(&g_asio_in_callback, 1);
+   asio_callback_out();
 }
 
 static void asio_cb_sample_rate_changed(ASIOSampleRate rate)
@@ -1050,8 +1086,11 @@ static void asio_cb_sample_rate_changed(ASIOSampleRate rate)
    RARCH_WARN("[ASIO] The device changed its sample rate to %.0f Hz; audio will reinitialise.\n",
          (double)rate);
    if (g_asio)
+   {
       retro_atomic_store_release_int(&g_asio->rebuild_pending, 1);
-   retro_atomic_store_release_int(&audio_state_get_ptr()->reinit_request, 1);
+      if (g_asio->reinit_request)
+         retro_atomic_store_release_int(g_asio->reinit_request, 1);
+   }
 }
 
 static long asio_cb_message(long selector, long value,
@@ -1085,8 +1124,11 @@ static long asio_cb_message(long selector, long value,
          RARCH_WARN("[ASIO] Driver requests %s; audio will reinitialise.\n",
                selector == kAsioResetRequest ? "a reset" : "a buffer size change");
          if (g_asio)
+         {
             retro_atomic_store_release_int(&g_asio->rebuild_pending, 1);
-         retro_atomic_store_release_int(&audio_state_get_ptr()->reinit_request, 1);
+            if (g_asio->reinit_request)
+               retro_atomic_store_release_int(g_asio->reinit_request, 1);
+         }
          return 1L;
       case kAsioResyncRequest:
          /* The driver lost its place - a system pause, a clock that
@@ -1181,7 +1223,6 @@ static ASIOTime * asio_cb_buffer_switch_time_info(
                if (ppm > -100000.0 && ppm < 100000.0)
                {
                   retro_atomic_store_release_int(&ad->clk_ppm, (int)ppm);
-                  retro_atomic_store_release_int(&ad->clk_valid, 1);
                }
             }
          }
@@ -1224,43 +1265,26 @@ static ASIOCallbacks g_asio_callbacks = {
  * that point there is nothing left to do but proceed and say so. */
 static void asio_wait_callbacks_out(void)
 {
-   /* Yields before it sleeps. A callback in flight is part-way through
-    * one period and finishes in well under one, so yielding to it is
-    * all that is usually needed - and Sleep(1) is not one millisecond
-    * unless something has raised the timer resolution, it is the
-    * scheduler's tick, which is about fifteen. Sleeping first would
-    * have made the common case cost more than the Sleep(20) this
-    * replaces rather than less.
-    *
-    * The deadline is measured in time rather than counted in
-    * iterations, so it means 200 ms whatever either of those costs. */
-   /* cpu_features_get_time_usec(), which is this project's clock and
-    * is QueryPerformanceCounter on Windows: microseconds, monotonic,
-    * no wrap to reason about, and the same call the WASAPI pump
-    * already measures its lateness with. The tick counters are the
-    * wrong reach here - GetTickCount64 is Vista and not in the 32-bit
-    * mingw import library at all, and GetTickCount resolves to the
-    * scheduler tick, some fifteen milliseconds, which is most of a
-    * period. */
-   retro_time_t started = cpu_features_get_time_usec();
-   unsigned     yields  = 1000;
+   /* cpu_features_get_time_usec() is QueryPerformanceCounter here. */
+   retro_time_t deadline = cpu_features_get_time_usec() + 200 * 1000;
 
-   while (retro_atomic_load_acquire_int(&g_asio_in_callback) > 0)
+   for (;;)
    {
-      if (yields)
+      retro_time_t now;
+      int key = retro_eventcount_prepare_wait(&g_asio_out);
+      if (retro_atomic_load_seq_cst_int(&g_asio_in_callback) <= 0)
       {
-         yields--;
-         SwitchToThread();
+         retro_eventcount_cancel_wait(&g_asio_out);
+         return;
       }
-      else
+      if ((now = cpu_features_get_time_usec()) >= deadline)
       {
-         if (cpu_features_get_time_usec() - started >= 200 * 1000)
-         {
-            RARCH_WARN("[ASIO] A callback is still running after 200 ms; tearing down anyway.\n");
-            return;
-         }
-         Sleep(1);
+         retro_eventcount_cancel_wait(&g_asio_out);
+         RARCH_WARN("[ASIO] A callback is still running after 200 ms; tearing down anyway.\n");
+         return;
       }
+      retro_eventcount_commit_wait_timeout(&g_asio_out, key,
+            deadline - now);
    }
 }
 
@@ -1292,9 +1316,7 @@ static void asio_destroy(ra_asio_t *ad)
       ad->scratch = NULL;
    }
 
-#ifdef HAVE_THREADS
    retro_eventcount_free(&ad->park);
-#endif
 
    if (ad->com_initialized)
       CoUninitialize();
@@ -1464,7 +1486,6 @@ static bool asio_create_buffers(ra_asio_t *ad, unsigned latency)
       return false;
    }
 
-   memset(&ch_info, 0, sizeof(ch_info));
    ch_info.channel  = ad->out_left;
    ch_info.isInput  = ASIOFalse;
    if (ASIO_CALL_GET_CHANNEL_INFO(ad->iasio, &ch_info) != ASE_OK)
@@ -1492,7 +1513,6 @@ static bool asio_create_buffers(ra_asio_t *ad, unsigned latency)
       for (c = 0; c < ad->channels; c++)
       {
          ASIOChannelInfo other;
-         memset(&other, 0, sizeof(other));
          other.channel = ad->out_left + (long)c;
          other.isInput = ASIOFalse;
          if (ASIO_CALL_GET_CHANNEL_INFO(ad->iasio, &other) != ASE_OK)
@@ -1593,6 +1613,16 @@ static void *ra_asio_init(const char *device, unsigned rate,
       return NULL;
    }
 
+   if (!g_asio_out_ready)
+   {
+      if (!retro_eventcount_init(&g_asio_out))
+      {
+         RARCH_ERR("[ASIO] Failed to create sync primitives.\n");
+         return NULL;
+      }
+      g_asio_out_ready = true;
+   }
+
    /* Reclaim a parked instance from a previous free() call.
     * This avoids destroying and recreating the ASIO COM object,
     * which crashes ASIO4ALL whose audio thread doesn't terminate
@@ -1602,6 +1632,8 @@ static void *ra_asio_init(const char *device, unsigned rate,
       ra_asio_t *ad     = g_asio_persistent;
       bool rate_moved   = false;
       g_asio_persistent = NULL;
+
+      ad->reinit_request = &audio_state_get_ptr()->reinit_request;
 
       /* Nothing was freed when this was parked, so a callback still
        * in flight from then was harmless - it read a cleared g_asio
@@ -1625,8 +1657,7 @@ static void *ra_asio_init(const char *device, unsigned rate,
        * drift. */
       ad->clk_have_anchor = 0;
       ad->clk_n           = 0.0;
-      retro_atomic_store_release_int(&ad->clk_valid, 0);
-      retro_atomic_store_release_int(&ad->clk_ppm, 0);
+      retro_atomic_store_release_int(&ad->clk_ppm, AUDIO_CLOCK_PPM_NONE);
 
       /* The rate, settled before anything is sized from it.
        *
@@ -1727,9 +1758,10 @@ static void *ra_asio_init(const char *device, unsigned rate,
    ad = (ra_asio_t *)calloc(1, sizeof(ra_asio_t));
    if (!ad)
       return NULL;
+   /* Taken here, on the main thread, for the driver's callbacks. */
+   ad->reinit_request = &audio_state_get_ptr()->reinit_request;
    retro_atomic_size_init(&ad->underruns, 0);
-   retro_atomic_int_init(&ad->clk_ppm, 0);
-   retro_atomic_int_init(&ad->clk_valid, 0);
+   retro_atomic_int_init(&ad->clk_ppm, AUDIO_CLOCK_PPM_NONE);
    ad->clk_have_anchor = 0;
    retro_atomic_size_init(&ad->consumed, 0);
 
@@ -1842,13 +1874,13 @@ static void *ra_asio_init(const char *device, unsigned rate,
       *new_rate = ad->sample_rate;
 
    /* Query buffer size */
-#ifdef HAVE_THREADS
+   retro_atomic_store_release_size(&ad->ring_pass_room, 0);
+   retro_atomic_size_init(&ad->park_want, 0);
    if (!retro_eventcount_init(&ad->park))
    {
       RARCH_ERR("[ASIO] Failed to create sync primitives.\n");
       goto error;
    }
-#endif
 
    /* g_asio before the buffers: the driver may call back during
     * ASIOCreateBuffers. */
@@ -1889,9 +1921,7 @@ error:
       free(ad->scratch);
       ad->scratch = NULL;
    }
-#ifdef HAVE_THREADS
    retro_eventcount_free(&ad->park);
-#endif
    if (ad->com_initialized)
       CoUninitialize();
    free(ad);
@@ -1905,17 +1935,9 @@ error:
  * and shutdown is not raised for that. */
 #define ASIO_WAIT_LAPS 8
 
-static ssize_t ra_asio_write(void *data, const void *buf, size_t len)
+/* A latency change the driver announced, read from the writer's side */
+static void asio_pick_up_latencies(ra_asio_t *ad)
 {
-   ra_asio_t *ad      = (ra_asio_t *)data;
-   const char *src    = (const char *)buf;
-   size_t written     = 0;
-   int64_t wait_us    = 1000;
-   int laps           = ASIO_WAIT_LAPS;
-
-   if (!ad || retro_atomic_load_acquire_int(&ad->shutdown))
-      return -1;
-
    if (retro_atomic_load_acquire_int(&ad->latencies_changed))
    {
       long in_lat = 0, out_lat = 0;
@@ -1928,6 +1950,53 @@ static ssize_t ra_asio_write(void *data, const void *buf, size_t len)
          audio_driver_set_device_latency(asio_device_frames(ad));
       }
    }
+}
+
+static size_t ra_asio_write_begin(void *data, size_t len, void **region)
+{
+   ra_asio_t *ad = (ra_asio_t *)data;
+   void  *ptr    = NULL;
+   size_t room, span;
+   *region       = NULL;
+   if (!ad || retro_atomic_load_acquire_int(&ad->shutdown))
+      return 0;
+   asio_pick_up_latencies(ad);
+   room = asio_ring_room(ad);
+   span = retro_spsc_write_begin(&ad->ring, &ptr);
+   if (span > room)
+      span = room;
+   if (span > len)
+      span = len;
+   span = asio_ring_align_bytes(span, ad->channels);
+   if (!span || !ptr)
+   {
+      retro_spsc_write_end(&ad->ring, 0);
+      return 0;
+   }
+   *region = ptr;
+   return span;
+}
+
+static ssize_t ra_asio_write_end(void *data, size_t len)
+{
+   ra_asio_t *ad = (ra_asio_t *)data;
+   len = asio_ring_align_bytes(len, ad->channels);
+   retro_spsc_write_end(&ad->ring, len);
+   return (ssize_t)len;
+}
+
+static ssize_t ra_asio_write(void *data, const void *buf, size_t len)
+{
+   ra_asio_t *ad      = (ra_asio_t *)data;
+   const char *src    = (const char *)buf;
+   size_t written     = 0;
+   int64_t wait_us    = 1000;
+   int laps           = ASIO_WAIT_LAPS;
+
+   if (!ad || retro_atomic_load_acquire_int(&ad->shutdown))
+      return -1;
+
+   asio_pick_up_latencies(ad);
 
    /* Bound for the blocking wait below, one device period.  Both
     * operands are fixed for the lifetime of the COM object, so this is
@@ -1972,7 +2041,6 @@ static ssize_t ra_asio_write(void *data, const void *buf, size_t len)
           * the stream is started. */
          if (retro_atomic_load_acquire_int(&ad->is_paused))
             break;
-#ifdef HAVE_THREADS
          /* Registered before the ring and the two flags are read
           * again, so a callback that drains from here on either shows
           * up in the re-check or ends the park at once. The predicate
@@ -1999,9 +2067,6 @@ static ssize_t ra_asio_write(void *data, const void *buf, size_t len)
                retro_eventcount_commit_wait_timeout(&ad->park, key,
                      wait_us);
          }
-#else
-         Sleep(1);
-#endif
          /* And bounded overall: a driver that has stopped calling back
           * without shutting down ends the write with what went. */
          if (--laps < 0)
@@ -2048,6 +2113,7 @@ static void ra_asio_set_nonblock_state(void *data, bool state)
 
 static void ra_asio_free(void *data)
 {
+   int clk_ppm;
    ra_asio_t *ad = (ra_asio_t *)data;
    if (!ad)
       return;
@@ -2056,10 +2122,10 @@ static void ra_asio_free(void *data)
     * was doing, against the rate this driver asked for. Logged beside
     * the underrun count rather than acted on: until this has been read
     * off real interfaces it is a measurement, not an input. */
-   if (retro_atomic_load_acquire_int(&ad->clk_valid))
+   clk_ppm = retro_atomic_load_acquire_int(&ad->clk_ppm);
+   if (clk_ppm != AUDIO_CLOCK_PPM_NONE)
       RARCH_LOG("[ASIO] Device clock, from the driver's time information:"
-            " %+d ppm against %u Hz.\n",
-            retro_atomic_load_acquire_int(&ad->clk_ppm), ad->sample_rate);
+            " %+d ppm against %u Hz.\n", clk_ppm, ad->sample_rate);
    else
       RARCH_LOG("[ASIO] Device clock: the driver reported no usable time"
             " information.\n");
@@ -2067,9 +2133,7 @@ static void ra_asio_free(void *data)
    retro_atomic_store_release_int(&ad->shutdown, 1);
    retro_atomic_store_release_int(&ad->is_paused, 0);
 
-#ifdef HAVE_THREADS
    retro_eventcount_notify(&ad->park);
-#endif
 
    /* Park the instance for reuse on the next init() call.
     * ASIO4ALL's audio thread does not terminate synchronously
@@ -2137,7 +2201,24 @@ static size_t ra_asio_wait_writable(void *data, size_t len)
          wait_us = 1000;
    }
    if (len > ad->ring_size / 2)
-      len = ad->ring_size / 2;
+   {
+      size_t cap  = ad->ring_size / 2;
+      size_t pass = (size_t)retro_atomic_load_acquire_size(&ad->ring_pass_room);
+      /* a whole pass, where the frontend was allowed one */
+      if (pass > cap)
+         cap = pass;
+      if (len > cap)
+         len = cap;
+   }
+   /* A pass's room takes a pass to come, not a period: the bound is
+    * twice the time to free what is waited for, a period at the least */
+   if (ad->sample_rate && ad->channels)
+   {
+      int64_t need = (int64_t)(len / (ad->channels * sizeof(float)))
+            * 2000000 / ad->sample_rate;
+      if (need > wait_us)
+         wait_us = need;
+   }
 
    for (;;)
    {
@@ -2153,27 +2234,28 @@ static size_t ra_asio_wait_writable(void *data, size_t len)
        * back, and the pass is handed back rather than waited on. */
       if (--laps < 0)
          return 0;
-#ifdef HAVE_THREADS
       {
          /* Registered before the ring and the flags are read again, so
           * a callback that drains from here on cannot be slept
           * through. The two returns above are the reasons this stays
           * bounded: nothing notifies once shutdown or is_paused is
           * set. */
-         int key = retro_eventcount_prepare_wait(&ad->park);
+         int key;
+         /* What the ring must have free, raw, for this to return:
+          * published before the look below, so the gated notify in
+          * the buffer switch cannot be missed. */
+         retro_atomic_store_release_size(&ad->park_want, len
+               + (ad->ring.capacity - ad->ring_size
+                  - (size_t)retro_atomic_load_acquire_size(&ad->ring_pass_room)));
+         key = retro_eventcount_prepare_wait(&ad->park);
          if (     asio_ring_room(ad) >= len
                || retro_atomic_load_acquire_int(&ad->shutdown)
                || retro_atomic_load_acquire_int(&ad->is_paused))
             retro_eventcount_cancel_wait(&ad->park);
          else
             retro_eventcount_commit_wait_timeout(&ad->park, key, wait_us);
+         retro_atomic_store_release_size(&ad->park_want, 0);
       }
-#else
-      /* Nothing to wait on without threads, and nothing calls this
-       * without them either: the threaded pipeline is the only caller.
-       * Report that no wait is possible rather than spin. */
-      return 0;
-#endif
    }
 }
 
@@ -2187,9 +2269,13 @@ static size_t ra_asio_underruns(void *data)
 static bool ra_asio_device_clock_ppm(void *data, double *ppm)
 {
    ra_asio_t *ad = (ra_asio_t*)data;
-   if (!ad || !retro_atomic_load_acquire_int(&ad->clk_valid))
+   int v;
+   if (!ad)
       return false;
-   *ppm = (double)retro_atomic_load_acquire_int(&ad->clk_ppm);
+   v = retro_atomic_load_acquire_int(&ad->clk_ppm);
+   if (v == AUDIO_CLOCK_PPM_NONE)
+      return false;
+   *ppm = (double)v;
    return true;
 }
 
@@ -2202,9 +2288,33 @@ static size_t ra_asio_frames_consumed(void *data)
 static size_t ra_asio_write_avail(void *data)
 {
    ra_asio_t *ad = (ra_asio_t *)data;
+   size_t room, pass;
    if (!ad || !ad->ring_initialized)
       return 0;
-   return asio_ring_room(ad);
+   /* the ring as rate control knows it: without the pass room */
+   room = asio_ring_room(ad);
+   pass = (size_t)retro_atomic_load_acquire_size(&ad->ring_pass_room);
+   return room > pass ? room - pass : 0;
+}
+
+/* Lets the ring take a whole pass of the frontend's past ring_size: see
+ * set_pass_bytes in audio_driver.h. The buffer switch takes a period at
+ * a time whatever the ring holds, so this moves where the audio in
+ * flight waits, not how much there is. The writer, the ring's producer,
+ * is the only caller. */
+static size_t ra_asio_set_pass_bytes(void *data, size_t bytes)
+{
+   ra_asio_t *ad = (ra_asio_t *)data;
+   size_t frame, max;
+   if (!ad || !ad->ring_initialized || !ad->channels)
+      return 0;
+   frame = ad->channels * sizeof(float);
+   max   = (size_t)ASIO_PASS_FRAMES * frame;
+   if (bytes > max)
+      bytes = max;
+   bytes -= bytes % frame;
+   retro_atomic_store_release_size(&ad->ring_pass_room, bytes);
+   return bytes;
 }
 
 static size_t ra_asio_buffer_size(void *data)
@@ -2275,7 +2385,12 @@ audio_driver_t audio_asio = {
    ra_asio_underruns,
    asio_layout,
    NULL, /* frames_consumed_fallback */
-   ra_asio_device_clock_ppm
+   ra_asio_device_clock_ppm,
+   NULL, /* thread_grant */
+   ra_asio_write_begin,
+   ra_asio_write_end,
+   NULL, /* presentation_position */
+   ra_asio_set_pass_bytes
 };
 
 /* Called from the menu to open the ASIO driver's control panel.
@@ -2307,7 +2422,6 @@ bool audio_asio_output_channel_name(unsigned ch, char *buf, size_t len)
    ASIOChannelInfo info;
    if (!ad || !ad->iasio || (long)ch >= ad->out_channels)
       return false;
-   memset(&info, 0, sizeof(info));
    info.channel = (long)ch;
    info.isInput = ASIOFalse;
    if (ASIO_CALL_GET_CHANNEL_INFO(ad->iasio, &info) != ASE_OK)

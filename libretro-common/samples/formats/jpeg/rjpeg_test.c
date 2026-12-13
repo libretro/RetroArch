@@ -50,6 +50,15 @@
  *   sync_matches_iterative
  *     The monolithic and the iterative drivers must agree bit for bit.
  *
+ *   rows_match_image
+ *     rjpeg_decode_rows writes the rows rjpeg_process_image makes, byte
+ *     for byte, in either byte order, into the caller's rows, its own or
+ *     a mix, for each layout the decoder has a separate path for (4:2:0,
+ *     4:2:2, 4:4:4, grayscale, progressive, CMYK), with no byte written
+ *     past a row; a size the caller refuses writes nothing; and once each
+ *     image has been decoded, decoding them all again takes no memory
+ *     (counted where the linker can wrap malloc).
+ *
  * Build and run:  make && ./rjpeg_test
  */
 
@@ -60,6 +69,18 @@
 
 #include <formats/rjpeg.h>
 #include <formats/image.h>
+
+#include "rjpeg_rows_fixtures.h"
+
+/* The decoder's allocations, counted: the Makefile links with
+ * --wrap=malloc,--wrap=calloc where the linker has it */
+#ifdef RJPEG_TEST_COUNT_ALLOCS
+static unsigned long allocs;
+void *__real_malloc(size_t n);
+void *__real_calloc(size_t n, size_t m);
+void *__wrap_malloc(size_t n) { allocs++; return __real_malloc(n); }
+void *__wrap_calloc(size_t n, size_t m) { allocs++; return __real_calloc(n, m); }
+#endif
 
 static const unsigned char rjpeg_valid[] = {
    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
@@ -271,6 +292,35 @@ static const unsigned char rjpeg_bad_dc_progressive[] = {
    0x78, 0xc9, 0x98, 0xdb, 0xf7, 0x44, 0xfa, 0x67, 0xff, 0xd9,
 };
 
+/* 8x8 grayscale streams, every code one bit long.  All tables come
+ * before the first SOS so drop_segments() can remove them. */
+#define TINY_ONES8 1, 1, 1, 1, 1, 1, 1, 1
+#define TINY_DQT 0xff, 0xdb, 0x00, 0x43, 0x00, \
+   TINY_ONES8, TINY_ONES8, TINY_ONES8, TINY_ONES8, \
+   TINY_ONES8, TINY_ONES8, TINY_ONES8, TINY_ONES8
+#define TINY_SOF(m) 0xff, (m), 0x00, 0x0b, 0x08, 0x00, 0x08, 0x00, 0x08, \
+   0x01, 0x01, 0x11, 0x00
+#define TINY_DHT(tc) 0xff, 0xc4, 0x00, 0x14, (tc), \
+   1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00
+#define TINY_SOS(ss, se) 0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, \
+   (ss), (se), 0x00
+
+static const unsigned char rjpeg_tiny_baseline[] = {
+   0xff, 0xd8, TINY_DQT, TINY_SOF(0xc0), TINY_DHT(0x00), TINY_DHT(0x10),
+   TINY_SOS(0, 63), 0x3f, 0xff, 0xd9
+};
+
+static const unsigned char rjpeg_tiny_progressive[] = {
+   0xff, 0xd8, TINY_DQT, TINY_SOF(0xc2), TINY_DHT(0x00), TINY_DHT(0x10),
+   TINY_SOS(0, 0), 0x7f, TINY_SOS(1, 63), 0x7f, 0xff, 0xd9
+};
+
+/* No DC scan: every coefficient must read as zero. */
+static const unsigned char rjpeg_tiny_ac_only[] = {
+   0xff, 0xd8, TINY_DQT, TINY_SOF(0xc2), TINY_DHT(0x10),
+   TINY_SOS(1, 63), 0x7f, 0xff, 0xd9
+};
+
 static int failures;
 
 static void check(int cond, const char *what)
@@ -427,6 +477,158 @@ static void test_prefix_matches_whole(void)
    }
 }
 
+/* Decode with the file resident up to `frontier`, then all of it: the
+ * two-step feed a reader makes when one read stops anywhere in the
+ * entropy data.  The first step stalls at the frontier, the second
+ * retries the stalled row with the whole file in. */
+static uint64_t decode_two_step(const unsigned char *jpg, size_t len,
+      size_t frontier, unsigned *w, unsigned *h, int *ok)
+{
+   rjpeg_t  *r    = rjpeg_alloc();
+   uint32_t *data = NULL;
+   uint64_t  sum  = 0;
+   int       ret  = IMAGE_PROCESS_ERROR;
+
+   *ok = 0;
+   if (!r)
+      return 0;
+   rjpeg_set_buf_ptr(r, (void*)jpg, len);
+   rjpeg_set_out_rgba(r, true);
+   rjpeg_set_avail(r, frontier);
+   if (rjpeg_start(r))
+   {
+      while (rjpeg_iterate_image(r)) { }
+      rjpeg_set_avail(r, len);
+      while (rjpeg_iterate_image(r)) { }
+      /* The loader gives up on an image the iteration failed, so a
+       * failure must not be hidden by process_image's own decode. */
+      if (rjpeg_is_valid(r))
+      do
+      {
+         ret = rjpeg_process_image(r, (void**)&data, len, w, h, true);
+      } while (ret == IMAGE_PROCESS_NEXT);
+   }
+   if (ret == IMAGE_PROCESS_END && data)
+   {
+      sum = fnv((const unsigned char*)data, (size_t)*w * (size_t)*h * 4);
+      *ok = 1;
+   }
+   free(data);
+   rjpeg_free(r);
+   return sum;
+}
+
+/* Every frontier from the end of the header to the end of the file,
+ * on every fixture.  Two bugs lived here: the retry of a stalled row
+ * kept the stall flag once the whole file was in and failed the
+ * image; and an 0xFF as the last resident byte was taken for the end
+ * of data (or for stuffing), so the row completed on zero bits and
+ * was kept, and everything after it decoded wrong. */
+static void test_frontier_sweep(void)
+{
+   static const struct { const unsigned char *jpg; size_t len; const char *name; }
+   fx[] = {
+      { rjpeg_valid, sizeof(rjpeg_valid), "valid" },
+      { rows_420,    sizeof(rows_420),    "420"   },
+      { rows_422,    sizeof(rows_422),    "422"   },
+      { rows_444,    sizeof(rows_444),    "444"   },
+      { rows_gray,   sizeof(rows_gray),   "gray"  },
+      { rows_prog,   sizeof(rows_prog),   "prog"  },
+      { rows_cmyk,   sizeof(rows_cmyk),   "cmyk"  },
+      { rows_ff_edge, sizeof(rows_ff_edge), "ff_edge" },
+   };
+   size_t i;
+
+   printf("frontier_sweep\n");
+   for (i = 0; i < sizeof(fx) / sizeof(fx[0]); i++)
+   {
+      unsigned w = 0, h = 0;
+      int      ok = 0;
+      unsigned bad = 0;
+      size_t   f;
+      uint64_t ref = decode_whole(fx[i].jpg, fx[i].len, 1, &w, &h, &ok);
+      char     msg[96];
+
+      for (f = 1; f < fx[i].len; f++)
+      {
+         unsigned pw = 0, ph = 0;
+         int      pok = 0;
+         uint64_t got;
+         if (!rjpeg_header_ready(fx[i].jpg, f))
+            continue;
+         got = decode_two_step(fx[i].jpg, fx[i].len, f, &pw, &ph, &pok);
+         if (!(pok && got == ref && pw == w && ph == h))
+            bad++;
+      }
+      sprintf(msg, "%s: every frontier reproduces the whole-buffer output",
+            fx[i].name);
+      check(ok && !bad, msg);
+   }
+}
+
+/* A grayscale image's sampling factors say nothing (one component, its
+ * scans one block an MCU): 2x2, 2x1, 1x2 or 4x4, rows_gray must decode
+ * as its own 1x1 self - whole, fed in pieces, and from every frontier -
+ * which is what lets the decoder read them all as 1x1 and stream them */
+static void test_gray_sampling(void)
+{
+   static const unsigned char factors[] = { 0x22, 0x21, 0x12, 0x44 };
+   static const size_t        chunks[]  = { 1, 7, 97 };
+   unsigned char jpg[sizeof(rows_gray)];
+   unsigned  w = 0, h = 0;
+   int       ok = 0;
+   uint64_t  ref = decode_whole(rows_gray, sizeof(rows_gray), 1, &w, &h, &ok);
+   size_t    at, i, k, f;
+
+   printf("gray_sampling\n");
+   check(ok, "reference decode succeeds");
+   /* SOF: marker, length, precision, height, width, count, id, factors */
+   for (at = 2; at + 12 < sizeof(rows_gray); at++)
+      if (rows_gray[at] == 0xFF && (rows_gray[at + 1] & 0xFC) == 0xC0)
+         break;
+   check(at + 12 < sizeof(rows_gray) && rows_gray[at + 9] == 1
+         && rows_gray[at + 11] == 0x11, "rows_gray is one 1x1 component");
+
+   for (i = 0; i < sizeof(factors); i++)
+   {
+      unsigned bad = 0;
+      char     msg[96];
+      memcpy(jpg, rows_gray, sizeof(jpg));
+      jpg[at + 11] = factors[i];
+      {
+         unsigned pw = 0, ph = 0;
+         int      pok = 0;
+         if (     decode_whole(jpg, sizeof(jpg), 0, &pw, &ph, &pok) != ref
+               || !pok || pw != w || ph != h)
+            bad++;
+         if (     decode_whole(jpg, sizeof(jpg), 1, &pw, &ph, &pok) != ref
+               || !pok || pw != w || ph != h)
+            bad++;
+      }
+      for (k = 0; k < sizeof(chunks) / sizeof(chunks[0]); k++)
+      {
+         unsigned pw = 0, ph = 0;
+         int      pok = 0;
+         if (     decode_prefix(jpg, sizeof(jpg), chunks[k], &pw, &ph, &pok)
+                     != ref || !pok || pw != w || ph != h)
+            bad++;
+      }
+      for (f = 1; f < sizeof(jpg); f++)
+      {
+         unsigned pw = 0, ph = 0;
+         int      pok = 0;
+         if (!rjpeg_header_ready(jpg, f))
+            continue;
+         if (     decode_two_step(jpg, sizeof(jpg), f, &pw, &ph, &pok) != ref
+               || !pok || pw != w || ph != h)
+            bad++;
+      }
+      sprintf(msg, "factors %02x decode as 1x1, whole, in pieces and "
+            "from every frontier", factors[i]);
+      check(!bad, msg);
+   }
+}
+
 static void test_bad_dc_category(const unsigned char *jpg, size_t len,
       const char *label)
 {
@@ -469,15 +671,426 @@ static void test_truncation_never_faults(void)
          decoded, rejected, (int)len - 1);
 }
 
+/* Copy a stream without its segments of type marker, or only the one
+ * whose first payload byte is match when match >= 0. */
+static size_t drop_segments(unsigned char *dst, const unsigned char *src,
+      size_t len, unsigned char marker, int match)
+{
+   size_t in = 2, out = 2;
+
+   memcpy(dst, src, 2);
+   while (in + 4 <= len && src[in] == 0xff && src[in + 1] != 0xda)
+   {
+      size_t seg = 2 + (((size_t)src[in + 2] << 8) | src[in + 3]);
+      if (src[in + 1] != marker || (match >= 0 && src[in + 4] != match))
+      {
+         memcpy(dst + out, src + in, seg);
+         out += seg;
+      }
+      in += seg;
+   }
+   memcpy(dst + out, src + in, len - in);
+   return out + (len - in);
+}
+
+static void expect_decode(const unsigned char *jpg, size_t len, int want,
+      const char *what)
+{
+   int m;
+
+   for (m = 0; m <= 1; m++)
+   {
+      unsigned w = 0, h = 0;
+      int      ok = 0;
+      decode_whole(jpg, len, m, &w, &h, &ok);
+      check(ok == want, what);
+   }
+}
+
+static void test_tables_on(const unsigned char *jpg, size_t len)
+{
+   static unsigned char buf[4096];
+
+   expect_decode(jpg, len, 1, "complete stream decodes");
+   expect_decode(buf, drop_segments(buf, jpg, len, 0xdb, -1), 0,
+         "missing quantization table rejected");
+   expect_decode(buf, drop_segments(buf, jpg, len, 0xc4, 0x00), 0,
+         "missing DC Huffman table rejected");
+   expect_decode(buf, drop_segments(buf, jpg, len, 0xc4, 0x10), 0,
+         "missing AC Huffman table rejected");
+}
+
+static void test_undefined_tables(void)
+{
+   static unsigned char buf[4096];
+
+   printf("undefined_tables\n");
+   test_tables_on(rjpeg_tiny_baseline, sizeof(rjpeg_tiny_baseline));
+   test_tables_on(rjpeg_tiny_progressive, sizeof(rjpeg_tiny_progressive));
+   expect_decode(buf, drop_segments(buf, rjpeg_valid, sizeof(rjpeg_valid),
+         0xdb, -1), 0, "interleaved stream without DQT rejected");
+}
+
+static void test_unscanned_coefficients(void)
+{
+   uint32_t want[64];
+   uint64_t sum;
+   int      m;
+
+   printf("unscanned_coefficients\n");
+   for (m = 0; m < 64; m++)
+      want[m] = 0xff808080u;
+   sum = fnv((const unsigned char*)want, sizeof(want));
+   for (m = 0; m <= 1; m++)
+   {
+      unsigned w = 0, h = 0;
+      int      ok = 0;
+      uint64_t got = decode_whole(rjpeg_tiny_ac_only,
+            sizeof(rjpeg_tiny_ac_only), m, &w, &h, &ok);
+      check(ok && got == sum, "coefficients no scan wrote are zero");
+   }
+}
+
+/* The image rjpeg_process_image makes, in the order asked */
+static uint8_t *image_of(const unsigned char *jpg, size_t len, bool rgba,
+      unsigned *w, unsigned *h)
+{
+   rjpeg_t *r    = rjpeg_alloc();
+   void    *data = NULL;
+   int      ret  = IMAGE_PROCESS_ERROR;
+   if (r && rjpeg_set_buf_ptr(r, (void*)jpg, len))
+   {
+      rjpeg_set_out_rgba(r, rgba);
+      if (rjpeg_start(r))
+         while (rjpeg_iterate_image(r)) { }
+      do
+      {
+         ret = rjpeg_process_image(r, &data, len, w, h, rgba);
+      } while (ret == IMAGE_PROCESS_NEXT);
+   }
+   rjpeg_free(r);
+   if (ret != IMAGE_PROCESS_END)
+   {
+      free(data);
+      return NULL;
+   }
+   return (uint8_t*)data;
+}
+
+/* What the callbacks see */
+struct rows_ctx
+{
+   uint8_t **dst;      /* the caller's rows, one allocation each */
+   uint8_t  *img;      /* rows given to done(), gathered */
+   unsigned  w, h;
+   unsigned  next;     /* the row expected next */
+   int       mode;     /* 0: caller's rows, 1: rjpeg's, 2: every other */
+   int       refuse;   /* size() says no */
+   int       bad;      /* a row out of order, or written elsewhere */
+};
+
+static bool rows_size(void *user, unsigned w, unsigned h)
+{
+   struct rows_ctx *c = (struct rows_ctx*)user;
+   if (w != c->w || h != c->h)
+      c->bad = 1;
+   return !c->refuse;
+}
+
+static uint8_t *rows_row(void *user, unsigned y)
+{
+   struct rows_ctx *c = (struct rows_ctx*)user;
+   if (y != c->next || y >= c->h)
+   {
+      c->bad = 1;
+      return NULL;
+   }
+   if (c->mode == 1 || (c->mode == 2 && (y & 1)))
+      return NULL;
+   return c->dst[y];
+}
+
+static void rows_done(void *user, unsigned y, const uint8_t *px)
+{
+   struct rows_ctx *c = (struct rows_ctx*)user;
+   int mine = !(c->mode == 1 || (c->mode == 2 && (y & 1)));
+   if (y != c->next || y >= c->h || (mine && px != c->dst[y]))
+   {
+      c->bad = 1;
+      return;
+   }
+   memcpy(c->img + (size_t)4 * c->w * y, px, (size_t)4 * c->w);
+   c->next++;
+}
+
+static void test_rows_match_image(void)
+{
+   static const struct
+   {
+      const unsigned char *jpg;
+      size_t               len;
+      const char          *name;
+   } files[] = {
+      { rows_420,  sizeof(rows_420),  "4:2:0" },
+      { rows_422,  sizeof(rows_422),  "4:2:2" },
+      { rows_444,  sizeof(rows_444),  "4:4:4" },
+      { rows_gray, sizeof(rows_gray), "grayscale" },
+      { rows_prog, sizeof(rows_prog), "progressive" },
+      { rows_cmyk, sizeof(rows_cmyk), "CMYK" },
+      { rjpeg_valid, sizeof(rjpeg_valid), "reference" },
+      { rjpeg_tiny_progressive, sizeof(rjpeg_tiny_progressive), "tiny progressive" }
+   };
+   const struct rjpeg_rows cb = { rows_size, rows_row, rows_done, NULL };
+   rjpeg_t *r = rjpeg_alloc();
+   unsigned pass, f;
+
+   printf("rows_match_image\n");
+
+   for (pass = 0; pass < 2; pass++)
+   {
+#ifdef RJPEG_TEST_COUNT_ALLOCS
+      unsigned long before = allocs;
+#endif
+      for (f = 0; f < sizeof(files) / sizeof(files[0]); f++)
+      {
+         int mode, rgba;
+         for (rgba = 0; rgba < 2; rgba++)
+         for (mode = 0; mode < 3; mode++)
+         {
+            unsigned w = 0, h = 0, rw = 1, rh = 1, y;
+            uint8_t *want = image_of(files[f].jpg, files[f].len, rgba != 0, &w, &h);
+            struct rows_ctx c;
+            struct rjpeg_rows rows = cb;
+            char msg[128];
+            bool ok;
+            unsigned long n_before;
+
+            sprintf(msg, "%s decodes as an image", files[f].name);
+            check(want != NULL, msg);
+            if (!want)
+               continue;
+
+            memset(&c, 0, sizeof(c));
+            c.w    = w;
+            c.h    = h;
+            c.mode = mode;
+            c.img  = (uint8_t*)calloc((size_t)4 * w, h);
+            c.dst  = (uint8_t**)calloc(h, sizeof(*c.dst));
+            for (y = 0; y < h; y++)
+               c.dst[y] = (uint8_t*)malloc((size_t)4 * w);
+            rows.user = &c;
+
+#ifdef RJPEG_TEST_COUNT_ALLOCS
+            n_before = allocs;
+#else
+            n_before = 0;
+#endif
+            ok = rjpeg_decode_rows(r, files[f].jpg, files[f].len,
+                  rgba != 0, &rows, &rw, &rh);
+#ifdef RJPEG_TEST_COUNT_ALLOCS
+            if (pass == 1)
+            {
+               sprintf(msg, "%s again takes no memory", files[f].name);
+               check(allocs == n_before, msg);
+            }
+#endif
+            (void)n_before;
+            sprintf(msg, "%s, %s, %s rows: every row, in order, as the image",
+                  files[f].name, rgba ? "RGBA" : "BGRA",
+                  mode == 0 ? "caller's" : mode == 1 ? "rjpeg's" : "mixed");
+            check(ok && !c.bad && c.next == h && rw == w && rh == h
+                  && !memcmp(c.img, want, (size_t)4 * w * h), msg);
+
+            /* Refused: nothing written, the decoder still good */
+            if (pass == 0 && mode == 0)
+            {
+               c.refuse = 1;
+               c.next   = 0;
+               ok = rjpeg_decode_rows(r, files[f].jpg, files[f].len,
+                     rgba != 0, &rows, &rw, &rh);
+               sprintf(msg, "%s refused by size(): no row", files[f].name);
+               check(!ok && c.next == 0 && rw == w && rh == h, msg);
+            }
+
+            for (y = 0; y < h; y++)
+               free(c.dst[y]);
+            free(c.dst);
+            free(c.img);
+            free(want);
+         }
+      }
+#ifdef RJPEG_TEST_COUNT_ALLOCS
+      (void)before;
+#endif
+   }
+
+   /* Broken files fail cleanly and leave the decoder usable */
+   {
+      struct rows_ctx c;
+      struct rjpeg_rows rows = cb;
+      unsigned w = 0, h = 0, n;
+      memset(&c, 0, sizeof(c));
+      c.mode    = 1;
+      c.refuse  = 0;
+      rows.size = NULL;
+      rows.row  = NULL;
+      rows.done = NULL;
+      rows.user = &c;
+      check(!rjpeg_decode_rows(r, rjpeg_bad_dc_baseline,
+            sizeof(rjpeg_bad_dc_baseline), true, &rows, &w, &h),
+            "a broken file is refused");
+      for (n = 1; n < sizeof(rows_420); n += 37)
+         rjpeg_decode_rows(r, rows_420, n, true, &rows, &w, &h);
+      check(rjpeg_decode_rows(r, rows_420, sizeof(rows_420), true, &rows,
+            &w, &h) && w == 37 && h == 29,
+            "the decoder decodes after broken and cut files");
+   }
+
+   rjpeg_free(r);
+}
+
+/* rjpeg_set_rows: the stepped decode, over a whole file and over a
+ * prefix that grows, gives every row in order and no image; refused by
+ * size(), it makes the image as it would have, and gives no row */
+static int set_rows_decode(const unsigned char *jpg, size_t len, bool rgba,
+      size_t chunk, const struct rjpeg_rows *rows, uint8_t **image,
+      unsigned *w, unsigned *h)
+{
+   rjpeg_t *r     = rjpeg_alloc();
+   size_t   avail = chunk && chunk < len ? chunk : len;
+   int      ret   = IMAGE_PROCESS_ERROR;
+   void    *data  = NULL;
+
+   *image = NULL;
+   if (!r || !rjpeg_set_buf_ptr(r, (void*)jpg, len))
+   {
+      rjpeg_free(r);
+      return ret;
+   }
+   rjpeg_set_out_rgba(r, rgba);
+   if (chunk)
+   {
+      rjpeg_set_avail(r, avail);
+      while (!rjpeg_header_ready(jpg, avail) && avail < len)
+      {
+         avail = avail + chunk < len ? avail + chunk : len;
+         rjpeg_set_avail(r, avail);
+      }
+   }
+   rjpeg_set_rows(r, rows);
+   if (rjpeg_start(r))
+   {
+      for (;;)
+      {
+         while (rjpeg_iterate_image(r)) { }
+         if (!rjpeg_need_more(r) || avail >= len)
+            break;
+         avail = avail + chunk < len ? avail + chunk : len;
+         rjpeg_set_avail(r, avail);
+      }
+      do
+      {
+         ret = rjpeg_process_image(r, &data, len, w, h, rgba);
+      } while (ret == IMAGE_PROCESS_NEXT);
+   }
+   *image = (uint8_t*)data;
+   rjpeg_free(r);
+   return ret;
+}
+
+static void test_set_rows(void)
+{
+   static const struct
+   {
+      const unsigned char *jpg;
+      size_t               len;
+      const char          *name;
+   } files[] = {
+      { rows_420,  sizeof(rows_420),  "4:2:0" },
+      { rows_422,  sizeof(rows_422),  "4:2:2" },
+      { rows_444,  sizeof(rows_444),  "4:4:4" },
+      { rows_gray, sizeof(rows_gray), "grayscale" },
+      { rows_prog, sizeof(rows_prog), "progressive" },
+      { rows_cmyk, sizeof(rows_cmyk), "CMYK" },
+      { rjpeg_valid, sizeof(rjpeg_valid), "reference" },
+      { rjpeg_tiny_progressive, sizeof(rjpeg_tiny_progressive), "tiny progressive" }
+   };
+   static const size_t chunks[] = { 0, 23 };
+   unsigned f, k;
+   int rgba, refuse;
+
+   printf("set_rows\n");
+
+   for (f = 0; f < sizeof(files) / sizeof(files[0]); f++)
+      for (rgba = 0; rgba < 2; rgba++)
+         for (k = 0; k < 2; k++)
+            for (refuse = 0; refuse < 2; refuse++)
+            {
+               unsigned w = 0, h = 0, rw = 0, rh = 0, y;
+               uint8_t *want = image_of(files[f].jpg, files[f].len,
+                     rgba != 0, &w, &h);
+               uint8_t *got  = NULL;
+               struct rows_ctx   c;
+               struct rjpeg_rows rows;
+               char msg[160];
+               int  ret;
+
+               if (!want)
+                  continue;
+               memset(&c, 0, sizeof(c));
+               c.w      = w;
+               c.h      = h;
+               c.mode   = 2;
+               c.refuse = refuse;
+               c.img    = (uint8_t*)calloc((size_t)4 * w, h);
+               c.dst    = (uint8_t**)calloc(h, sizeof(*c.dst));
+               for (y = 0; y < h; y++)
+                  c.dst[y] = (uint8_t*)malloc((size_t)4 * w);
+               rows.size = rows_size;
+               rows.row  = rows_row;
+               rows.done = rows_done;
+               rows.user = &c;
+
+               ret = set_rows_decode(files[f].jpg, files[f].len, rgba != 0,
+                     chunks[k], &rows, &got, &rw, &rh);
+               sprintf(msg, "%s, %s, %s, set_rows%s", files[f].name,
+                     rgba ? "RGBA" : "BGRA",
+                     chunks[k] ? "prefix" : "whole",
+                     refuse ? " refused: the image, no row"
+                            : ": every row, no image");
+               if (refuse)
+                  check(ret == IMAGE_PROCESS_END && got && c.next == 0
+                        && rw == w && rh == h
+                        && !memcmp(got, want, (size_t)4 * w * h), msg);
+               else
+                  check(ret == IMAGE_PROCESS_END && !got && !c.bad
+                        && c.next == h
+                        && !memcmp(c.img, want, (size_t)4 * w * h), msg);
+
+               free(got);
+               for (y = 0; y < h; y++)
+                  free(c.dst[y]);
+               free(c.dst);
+               free(c.img);
+               free(want);
+            }
+}
+
 int main(void)
 {
    test_sync_matches_iterative();
    test_prefix_matches_whole();
+   test_frontier_sweep();
+   test_gray_sampling();
    test_bad_dc_category(rjpeg_bad_dc_baseline,
          sizeof(rjpeg_bad_dc_baseline), "bad_dc_category_baseline");
    test_bad_dc_category(rjpeg_bad_dc_progressive,
          sizeof(rjpeg_bad_dc_progressive), "bad_dc_category_progressive");
    test_truncation_never_faults();
+   test_undefined_tables();
+   test_unscanned_coefficients();
+   test_rows_match_image();
+   test_set_rows();
 
    if (failures)
       printf("\n%d check(s) failed\n", failures);

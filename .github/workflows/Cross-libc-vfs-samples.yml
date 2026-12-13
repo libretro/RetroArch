@@ -35,6 +35,9 @@ on:
       - 'libretro-common/include/vfs/**'
       - 'libretro-common/include/streams/file_stream.h'
       - 'libretro-common/samples/file/vfs/**'
+      - 'libretro-common/fastjmp/**'
+      - 'libretro-common/include/fastjmp.h'
+      - 'libretro-common/samples/fastjmp/**'
       - '.github/workflows/Cross-libc-vfs-samples.yml'
   pull_request:
     paths:
@@ -43,6 +46,9 @@ on:
       - 'libretro-common/include/vfs/**'
       - 'libretro-common/include/streams/file_stream.h'
       - 'libretro-common/samples/file/vfs/**'
+      - 'libretro-common/fastjmp/**'
+      - 'libretro-common/include/fastjmp.h'
+      - 'libretro-common/samples/fastjmp/**'
       - '.github/workflows/Cross-libc-vfs-samples.yml'
   workflow_dispatch:
 
@@ -81,6 +87,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Windows stat normalization and conversion ownership
+        shell: bash
+        working-directory: libretro-common/samples/file/vfs
+        env:
+          ASAN_OPTIONS: ${{ matrix.asan_opts }}
+        run: make win32-stat-contract-check SANITIZER=address,undefined
+
       - name: Build and run
         shell: bash
         working-directory: libretro-common/samples/file/vfs
@@ -94,6 +107,9 @@ jobs:
             ./vfs_seek_contract_test
             ./vfs_mapped_ptr_test
             ./vfs_v5_metadata_test
+            ./vfs_readahead_test
+            ./vfs_close_result_test
+            ./vfs_descriptor_rw_test
           }
           # Mapping on (what the platform actually ships), mapping off
           # with the descriptor path forced (what the consoles have),
@@ -135,14 +151,56 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: msys2/setup-msys2@v2
+      # The system upgrade runs in the action: an msys2-runtime update
+      # kills every MSYS2 process, which a run step's own shell would
+      # not survive.
+      - name: Set up MSYS2
+        id: msys2
+        continue-on-error: true
+        uses: msys2/setup-msys2@v2
         with:
           msystem: ${{ matrix.sys }}
           update: true
-          install: >-
-            base-devel
-          pacboy: >-
-            toolchain:p
+
+      # setup-msys2 has no retry of its own, and its system upgrade fails
+      # the job when mirror.msys2.org stalls ("Operation too slow") on the
+      # package databases. A failed attempt is run once more after a
+      # minute, into a folder of its own: setup-msys2 will not install
+      # over the msys64 the first attempt left behind, and that one's
+      # files can still be held by the processes it started.
+      - name: Wait before retrying MSYS2
+        if: steps.msys2.outcome == 'failure'
+        shell: bash
+        run: sleep 60
+
+      - name: Set up MSYS2 (retry)
+        if: steps.msys2.outcome == 'failure'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ matrix.sys }}
+          update: true
+          location: ${{ runner.temp }}/msys2-retry
+
+      - name: Install packages
+        shell: msys2 {0}
+        run: |
+          # A mirror that stalls or rate-limits (HTTP 429) fails pacman's
+          # whole transaction; what it fetched stays in the cache, so a
+          # retry fetches only the rest, one file at a time after a
+          # growing wait so a shared runner's rate limit can clear.
+          # pacman waits out a slow mirror instead of aborting;
+          # timeout-minutes bounds a hang.
+          p=$MINGW_PACKAGE_PREFIX
+          pkgs="base-devel $p-toolchain"
+          for i in 1 2 3 4 5; do
+            pacman -S --noconfirm --needed --disable-download-timeout $pkgs &&
+            exit 0
+            [ $i = 5 ] && break
+            echo "package install failed (attempt $i); retrying in $((30 * i))s, serial downloads"
+            sed -i -e '/^#*ParallelDownloads/d' -e '/^\[options\]/a ParallelDownloads = 1' /etc/pacman.conf
+            sleep $((30 * i))
+          done
+          exit 1
 
       - name: Build and run
         working-directory: libretro-common/samples/file/vfs
@@ -169,3 +227,63 @@ jobs:
           # Exercises the Win32 CreateFileMapping/MapViewOfFile
           # backend, which no other job in the tree reaches.
           ./vfs_mapped_ptr_test.exe
+          # Mapped read-ahead: PrefetchVirtualMemory, the pre-Windows 8
+          # toucher thread (forced) and neither.
+          ./vfs_readahead_test.exe
+          RETRO_VFS_PREFETCH=touch ./vfs_readahead_test.exe
+          RETRO_VFS_PREFETCH=none ./vfs_readahead_test.exe
+          # ... and never on, or stalling, the reader's thread.
+          ./vfs_prefetch_offthread_test.exe
+          # The descriptor path's close() result, with PS2's semantics.
+          ./vfs_close_result_test.exe
+          # Read-write descriptor streams on the Windows C runtimes,
+          # and that a file they create is writable afterwards.
+          ./vfs_descriptor_rw_test.exe
+          # Reads and appends at offsets from several threads through
+          # the second handle: opened relative to the stream's, the same
+          # checked as before Vista, and by the path; a -1 fails each.
+          ./vfs_positional_nommap_test.exe
+          ./vfs_positional_ntverify_test.exe
+          ./vfs_positional_pathreopen_test.exe
+          # twelve threads: more than a stream keeps events for
+          ./vfs_positional_wide_test.exe
+          # seeks and reads of every size, every byte checked, through
+          # the stream's own buffer
+          ./vfs_seek_read_mix_test.exe
+          # writes, seeks, reads, truncates and holes in every write
+          # mode through the stream's own buffer, checked against a copy
+          ./vfs_write_mix_test.exe
+          # a stable open shuts out writers; identity and mapping on demand
+          ./vfs_stable_test.exe
+          # a write stream's size, through every kind of write
+          ./vfs_size_contract_test.exe
+          # and after positional writes, four threads at once
+          ./vfs_positional_size_test.exe
+          # The same with streams on the C runtime (VFS_WIN32_NO_NATIVE):
+          # the stream contract, the path an open takes, large files,
+          # offsets from threads, writes.
+          make clean MMAP=0
+          make MMAP=0 VFS_NATIVE=0
+          ./vfs_bulk_read_test.exe
+          ./vfs_seek_contract_test.exe
+          ./vfs_large_file_test.exe
+          ./vfs_readahead_test.exe
+          ./vfs_descriptor_rw_test.exe
+          ./vfs_positional_test.exe
+          ./vfs_positional_nommap_test.exe
+          ./vfs_write_mix_test.exe
+          ./vfs_stable_test.exe
+          ./vfs_size_contract_test.exe
+          ./vfs_positional_size_test.exe
+
+      # The Win64 fastjmp_set stores xmm6-xmm15 with movaps and faults
+      # on a misaligned buffer. Linux has no such stores, so the Linux
+      # samples job cannot see a fastjmp_buf that lost its alignment;
+      # this is the only lane that can. Under a second to build and run.
+      - name: fastjmp on Win64
+        working-directory: libretro-common/samples/fastjmp/fastjmp_test
+        run: |
+          set -euo pipefail
+          make clean
+          make
+          ./fastjmp_test.exe

@@ -67,14 +67,19 @@ LDFLAGS="$(gnustep-config --gui-libs) -lpthread -lm -lz"
 
 # C sources shared with the core test (its stubs and fixtures included)
 CSRCS="ui/companion/companion_core.c \
+       gfx/gfx_thumbnail_results.c \
+       gfx/gfx_thumbnail_match.c \
        ui/companion/companion_thumbs.c \
        ui/companion/companion_dock.c \
        gfx/gfx_anim_preview.c \
        ui/companion/test/companion_core_stubs.c \
        ui/companion/test/companion_core_test.c \
        playlist.c core_option_manager.c $LC/lists/nested_list.c $LC/file/config_file_io.c \
-       $LC/formats/json/rjson.c $LC/formats/image_texture.c $LC/formats/image_transfer.c \
-       $LC/formats/data_transfer.c $LC/formats/png/rpng.c $LC/formats/png/rpng_apng.c \
+       $LC/formats/json/rjson.c $LC/formats/image_texture.c $LC/streams/image_texture_file.c $LC/formats/image_transfer.c \
+       $LC/formats/image_texture_scale.c $LC/formats/image/image_yuv_blit.c $LC/gfx/scaler/scaler.c $LC/gfx/scaler/scaler_filter.c \
+       $LC/gfx/scaler/scaler_int.c $LC/gfx/scaler/pixconv.c \
+       $LC/formats/video_player.c \
+       $LC/formats/data_transfer.c $LC/streams/data_transfer_file.c $LC/formats/png/rpng.c $LC/formats/png/rpng_apng.c \
        $LC/formats/png/rpng_encode.c $LC/file/rpng_file.c $LC/formats/tga/rtga.c $LC/memmap/memmap.c $LC/memory/mem_stats.c \
        $LC/streams/file_stream.c $LC/streams/file_stream_transforms.c $LC/streams/interface_stream.c \
        $LC/streams/memory_stream.c $LC/streams/rzip_stream.c $LC/streams/trans_stream.c \
@@ -85,16 +90,18 @@ CSRCS="ui/companion/companion_core.c \
        $LC/string/stdstring.c $LC/string/rstrtod.c $LC/compat/compat_strl.c $LC/compat/compat_strldup.c \
        $LC/compat/compat_posix_string.c $LC/compat/compat_strcasestr.c $LC/compat/fopen_utf8.c \
        $LC/encodings/encoding_utf.c $LC/encodings/encoding_crc32.c $LC/encodings/encoding_deflate.c \
-       $LC/hash/lrc_hash.c $LC/time/rtime.c $LC/features/features_cpu.c $LC/rthreads/rthreads.c"
+       $LC/hash/lrc_hash.c $LC/time/rtime.c $LC/features/features_cpu.c $LC/rthreads/rthreads.c \
+       $LC/rthreads/tpool.c \
+       $LC/rthreads/retro_eventcount.c"
 
 OBJS=""
 for f in $CSRCS; do
    o="$OUT/$(echo "$f" | tr '/' '_').o"
-   $CC -std=gnu99 -O1 -g -w $SAN $INC $DEFS -c "$f" -o "$o"
+   $CC -std=gnu99 -O1 -g1 -w $SAN $INC $DEFS -c "$f" -o "$o"
    OBJS="$OBJS $o"
 done
-$CC -x objective-c -O1 -g $OBJCFLAGS $INC $DEFS -c ui/drivers/ui_cocoa_companion.m -o "$OUT/driver.o"
-$CC -x objective-c -O1 -g $OBJCFLAGS $INC $DEFS -c ui/companion/test/companion_cocoa_test.m -o "$OUT/test.o"
+$CC -x objective-c -O1 -g1 $OBJCFLAGS $INC $DEFS -c ui/drivers/ui_cocoa_companion.m -o "$OUT/driver.o"
+$CC -x objective-c -O1 -g1 $OBJCFLAGS $INC $DEFS -c ui/companion/test/companion_cocoa_test.m -o "$OUT/test.o"
 $CC $SAN -o "$OUT/companion_cocoa_test" "$OUT/driver.o" "$OUT/test.o" $OBJS $LDFLAGS -lobjc -lgnustep-base -lgnustep-gui
 
 # Headless: GNUstep needs a display for AppKit; Xvfb provides one.

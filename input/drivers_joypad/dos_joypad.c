@@ -24,9 +24,7 @@
 #include "../../config.def.h"
 
 #include "../input_driver.h"
-#include "../input_keymaps.h"
 #include "../../tasks/tasks_internal.h"
-#include "../drivers_keyboard/keyboard_event_dos.h"
 
 static const char *dos_joypad_name(unsigned pad)
 {
@@ -37,23 +35,27 @@ static const char *dos_joypad_name(unsigned pad)
  * Actual joystick/gamepad input may be added later. */
 static void *dos_joypad_init(void *data) { return (void*)-1; }
 
-static int32_t dos_joypad_button_state(
-      uint16_t *buf, uint16_t joykey) { return 0; }
-
-static int32_t dos_joypad_button(unsigned port_num, uint16_t joykey)
-{
-   uint16_t *buf = dos_keyboard_state_get();
-
-   if (port_num >= DEFAULT_MAX_PADS)
-      return 0;
-   return dos_joypad_button_state(buf, joykey);
-}
+static int32_t dos_joypad_button(unsigned port_num, uint16_t joykey) { return 0; }
 
 static int16_t dos_joypad_axis(unsigned port_num, uint32_t joyaxis) { return 0; }
 
+/* No pad holds a button */
+static void dos_joypad_get_buttons(unsigned port_num, input_bits_t *state)
+{
+   BIT256_CLEAR_ALL_PTR(state);
+}
+
+/* Every pad as it is: nothing held, nothing moved */
+static const input_pad_view_t *dos_joypad_view(unsigned port_num)
+{
+   static const input_pad_view_t no_pad;
+   return &no_pad;
+}
+
 static int16_t dos_joypad_state(
       rarch_joypad_info_t *joypad_info,
-      const struct retro_keybind *binds,
+      const uint16_t *joykeys,
+      const uint32_t *joyaxes,
       unsigned port)
 {
    int16_t ret       = 0;
@@ -65,10 +67,7 @@ static void dos_joypad_poll(void)
 {
 }
 
-static bool dos_joypad_query_pad(unsigned pad)
-{
-   return (pad < MAX_USERS);
-}
+static bool dos_joypad_query_pad(unsigned pad) { return false; }
 
 static void dos_joypad_destroy(void)
 {
@@ -80,7 +79,7 @@ input_device_driver_t dos_joypad = {
    dos_joypad_destroy,
    dos_joypad_button,
    dos_joypad_state,
-   NULL,
+   dos_joypad_get_buttons,
    dos_joypad_axis,
    dos_joypad_poll,
    NULL, /* set_rumble */
@@ -89,4 +88,9 @@ input_device_driver_t dos_joypad = {
    NULL, /* get_sensor_input */
    dos_joypad_name,
    "dos",
+   NULL, /* get_bt_host */
+   NULL, /* set_bt_host */
+   NULL, /* survives_video */
+   NULL, /* set_player */
+   dos_joypad_view
 };

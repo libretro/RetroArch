@@ -35,15 +35,26 @@
 
 #include "gfx_display.h"
 #include "gfx_anim_preview.h"
+#include "gfx_media_player.h"
+#include "gfx_media_cpu.h"
 #include "gfx_animation.h"
 #include <formats/data_transfer.h>
 
+#include "gfx_surface.h"
+#include "gfx_instrument.h"
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+#include "gfx_music_player.h"
+#include "gfx_music_gpu.h"
+#include "gfx_music_visualizer.h"
+#endif
 #include "gfx_thumbnail.h"
+#include "gfx_thumbnail_results.h"
 #include "../frontend/frontend_driver.h"
 
 #if (defined(HAVE_RWEBM) || defined(HAVE_RMP4)) && \
       defined(HAVE_AUDIOMIXER) && \
-      (defined(HAVE_ROPUS) || defined(HAVE_RVORBIS) || defined(HAVE_RAAC))
+      (defined(HAVE_ROPUS) || defined(HAVE_RVORBIS) || defined(HAVE_RAAC) \
+       || defined(HAVE_RFLAC))
 #ifdef HAVE_RWEBM
 #include <formats/rwebm_audio.h>
 #endif
@@ -54,9 +65,8 @@
 #include "../audio/audio_driver.h"
 #endif
 
-#ifdef HAVE_THREADS
-#include <rthreads/rthreads.h>
-#endif
+/* Playback - pacing, loops, the decode worker - is video_player's;
+ * the surface side of it gfx_surface_player's. */
 
 #include "../configuration.h"
 #include "../msg_hash.h"
@@ -131,16 +141,131 @@ GFX_THUMB_STATUS_DIAG_POP
 #define GFX_THUMB_STATUS_STORE(ptr, val) gfx_thumb_status_store((ptr), (val))
 #define GFX_THUMB_STATUS_LOAD(ptr)       gfx_thumb_status_load((ptr))
 
+/* A still parked instead of uploaded (gfx_thumbnail_park_requests):
+ * the decoded image, kept for as long as content is loaded and
+ * uploaded from here, pixels borrowed, by every request for its path
+ * meanwhile. dying: dropped while an upload still reads it, so the
+ * completion frees it. */
+typedef struct
+{
+   struct texture_image img;
+   unsigned upscale_threshold;
+   unsigned downscale_cap;
+   char path[PATH_MAX_LENGTH];
+   uint8_t inflight;             /* uploads reading the pixels */
+   bool dying;
+} gfx_thumbnail_parked_t;
+
 /* Utility structure, sent as userdata when pushing
  * an image load */
 typedef struct
 {
    uint64_t list_id;
    gfx_thumbnail_t *thumbnail;
+   gfx_thumbnail_parked_t *parked; /* landing from this slot */
+   unsigned upscale_threshold;
    char path[PATH_MAX_LENGTH];
+   bool park;                    /* land parked, not uploaded */
 } gfx_thumbnail_tag_t;
 
+/* Stills asked for during a frame wait here for the frame's end, when
+ * they go to the task queue as sets of as many as there are cores to
+ * decode them at once (gfx_thumbnail_flush_requests) */
+#define GFX_THUMB_SET_MAX     8
+#define GFX_THUMB_PENDING_MAX 64
+static gfx_thumbnail_tag_t *gfx_thumb_pending[GFX_THUMB_PENDING_MAX];
+static unsigned             gfx_thumb_pending_n;
+
+
 static gfx_thumbnail_state_t gfx_thumb_st = {0}; /* uint64_t alignment */
+
+/* Stills requested while parking is on land here decoded instead of
+ * uploaded, the image moved in whole. Every later request for the same
+ * path uploads it from here, with no read or decode, until content
+ * is closed or the menu torn down. */
+#define GFX_THUMB_PARKED_MAX 4
+
+static gfx_thumbnail_parked_t gfx_thumb_parked[GFX_THUMB_PARKED_MAX];
+static unsigned gfx_thumb_parked_n;     /* slots holding a live image */
+static unsigned gfx_thumb_parked_next;
+static bool     gfx_thumb_parking;
+
+/* The thumbnail a live source feeds, one at a time, and what ends the
+ * source when the thumbnail resets; the quarter turns of the frame on
+ * its way, one at a time, as the surface takes no other until it
+ * lands. */
+static gfx_thumbnail_t           *gfx_thumb_live;
+static gfx_thumbnail_live_end_t   gfx_thumb_live_end;
+static void                      *gfx_thumb_live_user;
+static unsigned                   gfx_thumb_live_turns;
+
+#define GFX_THUMB_PARKED_LIVE(p) ((p)->img.pixels && !(p)->dying)
+
+static void gfx_thumbnail_parked_drop(gfx_thumbnail_parked_t *p)
+{
+   if (!GFX_THUMB_PARKED_LIVE(p))
+      return;
+   gfx_thumb_parked_n--;
+   if (p->inflight)
+   {
+      p->dying = true;
+      return;
+   }
+   image_texture_free(&p->img);
+   p->img.pixels = NULL;
+}
+
+/* An upload is done reading a parked image */
+static void gfx_thumbnail_parked_done(void *payload)
+{
+   gfx_thumbnail_parked_t *p = (gfx_thumbnail_parked_t*)payload;
+   if (--p->inflight || !p->dying)
+      return;
+   image_texture_free(&p->img);
+   p->img.pixels = NULL;
+   p->dying      = false;
+}
+
+/* Takes @img, the struct included. A path already parked is replaced,
+ * else a free slot is used, else the oldest. False, the image left
+ * with the caller, when the oldest is still being read. */
+static bool gfx_thumbnail_park_image(const gfx_thumbnail_tag_t *tag,
+      struct texture_image *img)
+{
+   unsigned i;
+   gfx_thumbnail_parked_t *p = NULL;
+   for (i = 0; i < GFX_THUMB_PARKED_MAX; i++)
+      if (     GFX_THUMB_PARKED_LIVE(&gfx_thumb_parked[i])
+            && string_is_equal(gfx_thumb_parked[i].path, tag->path))
+         p = &gfx_thumb_parked[i];
+   for (i = 0; !p && i < GFX_THUMB_PARKED_MAX; i++)
+      if (!gfx_thumb_parked[i].img.pixels)
+         p = &gfx_thumb_parked[i];
+   if (!p)
+      p = &gfx_thumb_parked[gfx_thumb_parked_next++ % GFX_THUMB_PARKED_MAX];
+   gfx_thumbnail_parked_drop(p);
+   if (p->img.pixels)
+      return false;
+   p->img               = *img;
+   p->upscale_threshold = tag->upscale_threshold;
+   p->downscale_cap     = gfx_thumbnail_downscale_cap();
+   strlcpy(p->path, tag->path, sizeof(p->path));
+   gfx_thumb_parked_n++;
+   free(img);
+   return true;
+}
+
+void gfx_thumbnail_park_requests(bool park)
+{
+   gfx_thumb_parking = park;
+}
+
+void gfx_thumbnail_parked_free(void)
+{
+   unsigned i;
+   for (i = 0; gfx_thumb_parked_n && i < GFX_THUMB_PARKED_MAX; i++)
+      gfx_thumbnail_parked_drop(&gfx_thumb_parked[i]);
+}
 
 gfx_thumbnail_state_t *gfx_thumb_get_ptr(void)
 {
@@ -195,6 +320,24 @@ static void gfx_thumbnail_fade_cb(void *userdata)
 }
 
 /* Initialises thumbnail 'fade in' animation */
+/* The channel order a decode should produce: what the driver that is
+ * up wants, asked through the surface layer rather than read from the
+ * display flag, so every producer has one place to ask. Main thread,
+ * beside the decode it is asked for. */
+static bool gfx_thumbnail_use_rgba(void)
+{
+   gfx_surface_requirements_t req;
+   if (!gfx_surface_query_requirements(0, &req))
+      return false;
+   return req.rgba;
+}
+
+/* A thumbnail's still is uploaded through its surface, which takes
+ * half floats where the driver offers them: an HDR video's still may
+ * come as linear scRGB (TASK_IMAGE_LOAD_HDR). */
+#define GFX_THUMBNAIL_LOAD_FLAGS ((gfx_thumbnail_use_rgba() \
+      ? TASK_IMAGE_LOAD_RGBA : 0) | TASK_IMAGE_LOAD_HDR)
+
 static void gfx_thumbnail_init_fade(
       gfx_thumbnail_state_t *p_gfx_thumb,
       gfx_thumbnail_t *thumbnail)
@@ -210,7 +353,11 @@ static void gfx_thumbnail_init_fade(
        || (p_gfx_thumb->fade_missing
        && (GFX_THUMB_STATUS_LOAD(&thumbnail->status) == GFX_THUMBNAIL_STATUS_MISSING)))
    {
-      if (p_gfx_thumb->fade_duration > 0.0f)
+      if (p_gfx_thumb->fade_duration > 0.0f && !runloop_is_content_switching()
+#ifdef HAVE_MENU
+            && !menu_driver_media_startup_token()
+#endif
+            )
       {
          gfx_animation_ctx_entry_t animation_entry;
 
@@ -243,27 +390,16 @@ static void gfx_thumbnail_init_fade(
  * load-new / unload-old sequence whose GPU side is serialised onto
  * the video thread by the texture command queue.
  *
- * In HAVE_THREADS builds the DECODE itself happens on a shared worker
- * thread (one per process, created lazily): each active animation owns
- * a job; the worker pops jobs from a FIFO, decodes one displayed frame
- * into the job's own upload-ready pixel buffer (including the ARGB
- * swizzle when the video driver needs it), and marks the job READY.
- * While a job is QUEUED or RUNNING, its stream belongs exclusively to
- * the worker; the main thread only inspects job state under the lock,
- * uploads READY frames, and re-enqueues. gfx_thumbnail_anim_close
- * unlinks QUEUED jobs and waits out RUNNING ones, so teardown can
- * never free a stream under the worker. Without HAVE_THREADS (or if
- * worker creation fails) the original synchronous, budget-limited
- * decode path is used instead. */
+ * The playback - the clock, loops, catch-up and the decode, on a
+ * shared worker where the build has one - is a gfx_surface_player's,
+ * which decodes into the thumbnail's surface. Closing the animation
+ * frees the player first, which takes its decodes back from the
+ * worker, so teardown never frees a stream under it. */
 
-/* Total decoded-animation frame budget per vsync, shared across all
- * animated thumbnails; keeps e.g. a grid of animations from stalling
- * the menu (they degrade to a lower animation rate instead). */
-#define GFX_THUMB_ANIM_BUDGET_US    8000
 /* Refuse to animate anything larger than this many canvas pixels or
  * a file larger than this (the file buffer is held for the lifetime
  * of the animation). Decode COST does not need a tight cap here: the
- * shared per-vsync budget above already makes large animations lower
+ * player's per-vsync budget already makes large animations lower
  * their own frame rate instead of stalling the menu, so the pixel cap
  * only bounds MEMORY (two full canvases are kept while animating).
  * Admit anything up to a full 4K canvas - which also covers tall
@@ -338,27 +474,12 @@ static void gfx_thumbnail_init_fade(
  * open with the clamp and let the decoder's bounded open decline:
  * a container whose metadata will not fit simply gets no audio. */
 #define GFX_THUMB_AUDIO_HEAD_MAX    (32 * 1024 * 1024)
-/* Frame-duration handling: <= 0 is undefined by the container spec
- * (browsers substitute 100 ms).
- *
- * The floor is a guard against a hostile file asking for thousands of
- * decodes per second, and nothing more.  It used to be 16 ms, which
- * silently assumed a 62.5 Hz presenter and, worse, was applied to the
- * duration BEFORE it was accumulated into the next-frame deadline: a
- * 120 fps source's 8.33 ms frames each became 16 ms, so a 60-second
- * clip played for 120.  Anything faster than the presenter is dropped
- * by the deadline comparison anyway - which adapts to whatever rate
- * the caller runs at, with no refresh-rate query needed - so the
- * floor only has to stop a zero or negative duration from spinning
- * the decoder. */
-#define GFX_THUMB_ANIM_DUR_DEFAULT  100
-#define GFX_THUMB_ANIM_DUR_MIN      1
-
 /* Preview audio: decode the animated thumbnail's audio track and loop
  * it through the audio mixer while the animation is shown. */
 #if (defined(HAVE_RWEBM) || defined(HAVE_RMP4)) && \
       defined(HAVE_AUDIOMIXER) && \
-      (defined(HAVE_ROPUS) || defined(HAVE_RVORBIS) || defined(HAVE_RAAC))
+      (defined(HAVE_ROPUS) || defined(HAVE_RVORBIS) || defined(HAVE_RAAC) \
+       || defined(HAVE_RFLAC))
 #define GFX_THUMB_PREVIEW_AUDIO 1
 /* The mixer streams the audio track and decodes on the flush, so no
  * PCM is buffered up front and the clip is not length-capped. */
@@ -368,318 +489,135 @@ static void gfx_thumbnail_init_fade(
 
 
 
-enum gfx_thumb_anim_job_status
+/* The threads the preview may use now: the setting, unless a core is
+ * running under the menu - content loaded and not paused - in which
+ * case one, so that a 4K preview does not take the cores the game is
+ * on. */
+unsigned gfx_thumbnail_anim_threads_wanted(void)
 {
-   GFX_THUMB_JOB_QUEUED = 0,   /* linked in the FIFO, not started      */
-   GFX_THUMB_JOB_RUNNING,      /* worker is decoding into job->frame   */
-   GFX_THUMB_JOB_READY,        /* frame decoded, awaiting upload       */
-   GFX_THUMB_JOB_FINISHED,     /* loops exhausted or stream error      */
-   GFX_THUMB_JOB_IDLE          /* not owned by the worker, no pending
-                                  frame (fresh, or consumed).  QUEUED
-                                  stays 0 so the calloc'd preview-audio
-                                  job, which is enqueued immediately,
-                                  keeps its meaning. */
-};
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   if (     (runloop_st->flags & RUNLOOP_FLAG_CORE_RUNNING)
+         && !(runloop_st->flags & RUNLOOP_FLAG_PAUSED))
+      return 1;
+   return config_get_ptr()->uints.menu_thumbnail_preview_threads;
+}
 
-/* The two jobs of an animation and their frame buffers come out of one
- * block: job A at its start, job B one cache line in (the worker and
- * the main thread hand the two back and forth, so they must not share
- * a line), then the two frames, each on a 64-byte boundary. Job A's
- * address is the block's; job B and both frame pointers are views. */
-#define GFX_THUMB_ANIM_JOB_STRIDE 64
-
-typedef struct gfx_thumb_anim_job
+typedef struct gfx_thumbnail_anim_lifetime
 {
-   struct gfx_thumb_anim_job *next;  /* FIFO link (owned by the queue) */
-   void     *stream;                 /* borrowed from the thumbnail    */
-   void     *sess;                   /* borrowed gfx_anim_preview_t,
-                                        NULL when not windowed        */
-   uint32_t *frame;                  /* job-owned upload-ready pixels  */
-   unsigned  width, height;
-   int       duration_ms;            /* of the READY frame             */
-   int32_t   loops_left;             /* worker-maintained, -1 infinite */
-   /* enum gfx_thumb_anim_job_status. Atomic: the per-vsync poll
-    * reads it with acquire loads and consumes with a plain store,
-    * no lock - the worker's READY/FINISHED store is a release made
-    * after the frame, duration and loops_left are written, so an
-    * acquire that sees READY sees the decode's results whole. Every
-    * other field of a job is owned by whichever side the status
-    * says may touch it: the worker between RUNNING and its release
-    * store, the main thread everywhere else. Queue membership and
-    * the release()'s wait-out-RUNNING rendezvous stay under
-    * gfx_thumb_worker_lock; status writes made there are atomic
-    * stores like the rest. */
-   retro_atomic_int_t status;
-   uint8_t   type;                   /* enum image_type_enum           */
-   bool      use_rgba;               /* output word format             */
-} gfx_thumb_anim_job_t;
+   struct gfx_thumbnail_anim_lifetime *next;
+   gfx_surface_player_t *player;
+   void *surface;
+   gfx_anim_preview_t *session;
+   void *stream;
+   void *buf;
+   struct data_transfer *dt;
+   enum image_type_enum type;
+} gfx_thumbnail_anim_lifetime_t;
 
-#ifdef HAVE_THREADS
-/* ---- Animated-thumbnail decode worker ---- */
+static gfx_thumbnail_anim_lifetime_t *gfx_thumb_retired;
 
-static slock_t               *gfx_thumb_worker_lock   = NULL;
-static scond_t               *gfx_thumb_worker_wake   = NULL; /* worker */
-static scond_t               *gfx_thumb_worker_done   = NULL; /* main   */
-static sthread_t             *gfx_thumb_worker_thread = NULL;
-static gfx_thumb_anim_job_t  *gfx_thumb_worker_head   = NULL;
-static gfx_thumb_anim_job_t  *gfx_thumb_worker_tail   = NULL;
-static bool                   gfx_thumb_worker_die    = false;
-
-/* Decode one displayed frame (handling end-of-pass loop/rewind) and
- * convert it into job->frame in its final upload format. Returns false
- * when the animation is over. Runs on the worker thread; the job is
- * RUNNING, so it owns the stream exclusively. */
-static bool gfx_thumbnail_anim_job_step(gfx_thumb_anim_job_t *job)
+static void gfx_thumbnail_anim_dispose(gfx_thumbnail_anim_lifetime_t *life)
 {
-   const uint32_t *frame;
-   enum image_type_enum type = (enum image_type_enum)job->type;
-   int duration_ms           = 0;
-   size_t i, n;
-   /* Ask the stream to emit the upload order directly - the video
-    * streams bake it in their blit, WEBP and APNG in their canvas -
-    * which removes the per-pixel R/B swizzle pass below.  Every
-    * stream type honours it now; the fallback stays for one that
-    * cannot (and must answer "yes" to a repeat ask for the order it
-    * already emits, since this is asked per frame). */
-   bool native_order         = image_transfer_anim_stream_set_argb(
-         job->stream, type, job->use_rgba ? 0 : 1);
-
-   /* The window feed runs HERE, on the thread that decodes, not on
-    * the poll.  It reads the demuxer's cursor and stores its bound,
-    * and the decoder writes the one and reads the other on every
-    * packet: from the poll those were unsynchronised accesses to the
-    * stream while a job was RUNNING (TSan, gfx_thumbnail_anim harness,
-    * the moment a windowed WEBP gave the feed a cursor to read).  On
-    * this thread the stream and its transfer have one owner, which is
-    * the window's contract.  An I/O failure while extending means the
-    * decoder would hit the wall and loop early: end the animation. */
-   if (job->sess && !gfx_anim_preview_feed((gfx_anim_preview_t*)job->sess))
-      return false;
-
-   if (!(frame = image_transfer_anim_stream_next(job->stream, type,
-         &duration_ms)))
-   {
-      /* End of one pass: honour the container loop count */
-      if (job->loops_left > 0)
-         job->loops_left--;
-      if (job->loops_left == 0)
-         return false;
-      image_transfer_anim_stream_rewind(job->stream, type);
-      if (!(frame = image_transfer_anim_stream_next(job->stream, type,
-            &duration_ms)))
-         return false;
-   }
-
-   n = (size_t)job->width * job->height;
-   if (job->use_rgba || native_order)
-      /* Frame is already in the upload order (RGBA requested, or the
-       * stream honoured the ARGB request); the copy just decouples the
-       * upload buffer from the decoder's canvas. */
-      memcpy(job->frame, frame, n * sizeof(uint32_t));
+   gfx_surface_player_free(life->player);
+   gfx_surface_free((gfx_surface_t*)life->surface);
+   gfx_anim_preview_release(life->session);
+   image_transfer_anim_stream_free(life->stream, life->type);
+   if (life->dt)
+      data_transfer_free(life->dt);
    else
+      free(life->buf);
+   free(life);
+}
+
+static void gfx_thumbnail_anim_reap(void)
+{
+   gfx_thumbnail_anim_lifetime_t **link = &gfx_thumb_retired;
+   gfx_media_cpu_reap();
+   while (*link)
    {
-      /* The stream emits memory-order R,G,B,A; swizzle to ARGB words
-       * here so the main thread only has to upload. */
-      for (i = 0; i < n; i++)
+      gfx_thumbnail_anim_lifetime_t *life = *link;
+      if (video_player_stop(life->player->vp))
       {
-         uint32_t px   = frame[i];
-         job->frame[i] = (px & 0xFF00FF00u)
-               | ((px & 0xFF) << 16) | ((px >> 16) & 0xFF);
+         *link = life->next;
+         gfx_thumbnail_anim_dispose(life);
       }
+      else
+         link = &life->next;
    }
-   job->duration_ms = duration_ms;
-   return true;
-}
-
-static void gfx_thumbnail_anim_worker(void *unused)
-{
-   (void)unused;
-   slock_lock(gfx_thumb_worker_lock);
-   for (;;)
-   {
-      gfx_thumb_anim_job_t *job;
-      bool alive;
-
-      while (!gfx_thumb_worker_die && !gfx_thumb_worker_head)
-         scond_wait(gfx_thumb_worker_wake, gfx_thumb_worker_lock);
-      if (gfx_thumb_worker_die)
-         break;
-
-      job                   = gfx_thumb_worker_head;
-      gfx_thumb_worker_head = job->next;
-      if (!gfx_thumb_worker_head)
-         gfx_thumb_worker_tail = NULL;
-      job->next             = NULL;
-      retro_atomic_store_relaxed_int(&job->status,
-            GFX_THUMB_JOB_RUNNING);
-
-      slock_unlock(gfx_thumb_worker_lock);
-      alive = gfx_thumbnail_anim_job_step(job);
-      slock_lock(gfx_thumb_worker_lock);
-
-      /* Release: publishes frame, duration_ms and loops_left to the
-       * poll's acquire load. The broadcast under the lock is for
-       * release()'s wait-out-RUNNING rendezvous. */
-      retro_atomic_store_release_int(&job->status,
-            alive ? GFX_THUMB_JOB_READY : GFX_THUMB_JOB_FINISHED);
-      scond_broadcast(gfx_thumb_worker_done);
-   }
-   slock_unlock(gfx_thumb_worker_lock);
-}
-
-/* Lazily creates the worker. Returns false if thread primitives could
- * not be allocated; callers then use the synchronous path. */
-static bool gfx_thumbnail_anim_worker_init(void)
-{
-   if (gfx_thumb_worker_thread)
-      return true;
-   if (!gfx_thumb_worker_lock && !(gfx_thumb_worker_lock = slock_new()))
-      goto fail;
-   if (!gfx_thumb_worker_wake && !(gfx_thumb_worker_wake = scond_new()))
-      goto fail;
-   if (!gfx_thumb_worker_done && !(gfx_thumb_worker_done = scond_new()))
-      goto fail;
-   gfx_thumb_worker_die = false;
-   if (!(gfx_thumb_worker_thread = sthread_create(
-         gfx_thumbnail_anim_worker, NULL)))
-      goto fail;
-   return true;
-fail:
-   if (gfx_thumb_worker_done)
-      scond_free(gfx_thumb_worker_done);
-   if (gfx_thumb_worker_wake)
-      scond_free(gfx_thumb_worker_wake);
-   if (gfx_thumb_worker_lock)
-      slock_free(gfx_thumb_worker_lock);
-   gfx_thumb_worker_done = NULL;
-   gfx_thumb_worker_wake = NULL;
-   gfx_thumb_worker_lock = NULL;
-   return false;
-}
-
-static void gfx_thumbnail_anim_job_enqueue(gfx_thumb_anim_job_t *job)
-{
-   slock_lock(gfx_thumb_worker_lock);
-   retro_atomic_store_relaxed_int(&job->status, GFX_THUMB_JOB_QUEUED);
-   job->next   = NULL;
-   if (gfx_thumb_worker_tail)
-      gfx_thumb_worker_tail->next = job;
-   else
-      gfx_thumb_worker_head       = job;
-   gfx_thumb_worker_tail          = job;
-   scond_signal(gfx_thumb_worker_wake);
-   slock_unlock(gfx_thumb_worker_lock);
-}
-
-/* Detach a job from the worker: unlink it if still queued, wait out the
- * decode if running. On return the worker holds no reference to it. */
-static void gfx_thumbnail_anim_job_release(gfx_thumb_anim_job_t *job)
-{
-   if (!gfx_thumb_worker_lock)
-      return;
-   slock_lock(gfx_thumb_worker_lock);
-   if (retro_atomic_load_relaxed_int(&job->status)
-         == GFX_THUMB_JOB_QUEUED)
-   {
-      gfx_thumb_anim_job_t **pp = &gfx_thumb_worker_head;
-      while (*pp && *pp != job)
-         pp = &(*pp)->next;
-      if (*pp)
-      {
-         *pp = job->next;
-         if (gfx_thumb_worker_tail == job)
-         {
-            gfx_thumb_anim_job_t *t = gfx_thumb_worker_head;
-            while (t && t->next)
-               t = t->next;
-            gfx_thumb_worker_tail = t;
-         }
-      }
-   }
-   while (retro_atomic_load_relaxed_int(&job->status)
-         == GFX_THUMB_JOB_RUNNING)
-      scond_wait(gfx_thumb_worker_done, gfx_thumb_worker_lock);
-   slock_unlock(gfx_thumb_worker_lock);
 }
 
 void gfx_thumbnail_anim_worker_deinit(void)
 {
-   if (!gfx_thumb_worker_thread)
-      return;
-   slock_lock(gfx_thumb_worker_lock);
-   gfx_thumb_worker_die  = true;
-   /* Orphan anything still queued: the jobs stay owned by their
-    * thumbnails (freed by gfx_thumbnail_reset); they simply never
-    * advance. Normal shutdown order resets thumbnails first, so the
-    * queue is expected to be empty here. */
-   gfx_thumb_worker_head = NULL;
-   gfx_thumb_worker_tail = NULL;
-   scond_signal(gfx_thumb_worker_wake);
-   slock_unlock(gfx_thumb_worker_lock);
-   sthread_join(gfx_thumb_worker_thread);
-   gfx_thumb_worker_thread = NULL;
-   scond_free(gfx_thumb_worker_done);
-   scond_free(gfx_thumb_worker_wake);
-   slock_free(gfx_thumb_worker_lock);
-   gfx_thumb_worker_done = NULL;
-   gfx_thumb_worker_wake = NULL;
-   gfx_thumb_worker_lock = NULL;
+   video_player_worker_deinit();
+   gfx_thumbnail_anim_reap();
 }
-#else
-void gfx_thumbnail_anim_worker_deinit(void) { }
-#endif
+
+static void gfx_thumbnail_anim_retired_release(void *user,
+      gfx_surface_t *surface, unsigned slot)
+{
+   gfx_thumbnail_anim_lifetime_t *life = (gfx_thumbnail_anim_lifetime_t*)user;
+   if (life && life->player)
+      video_player_slot_released(life->player->vp, slot);
+   if (surface->imported && surface->dropped && surface->import.abandon)
+      surface->import.abandon(surface->import.owner, surface->import.done,
+            surface->import.done_value);
+   gfx_thumbnail_anim_reap();
+}
 
 static void gfx_thumbnail_anim_close(gfx_thumbnail_t *thumbnail)
 {
-#ifdef HAVE_THREADS
-   /* Both jobs and their frames live in the block that anim_job
-    * addresses; pull each off the queue, then free once. */
-   if (thumbnail->anim_job2)
-      gfx_thumbnail_anim_job_release(
-            (gfx_thumb_anim_job_t*)thumbnail->anim_job2);
-   if (thumbnail->anim_job)
+   gfx_thumbnail_anim_lifetime_t *life =
+      (gfx_thumbnail_anim_lifetime_t*)thumbnail->anim_lifetime;
+   if (life)
    {
-      gfx_thumbnail_anim_job_release(
-            (gfx_thumb_anim_job_t*)thumbnail->anim_job);
-      free(thumbnail->anim_job);
+      life->player  = (gfx_surface_player_t*)thumbnail->anim_player;
+      life->session = (gfx_anim_preview_t*)thumbnail->anim_sess;
+      life->stream  = thumbnail->anim;
+      life->buf     = thumbnail->anim_buf;
+      life->dt      = thumbnail->anim_dt;
+      life->type    = (enum image_type_enum)thumbnail->anim_type;
+      gfx_anim_preview_audio_stop(life->session);
+      if (!life->player || video_player_stop(life->player->vp))
+         gfx_thumbnail_anim_dispose(life);
+      else
+      {
+         gfx_surface_t *surface = (gfx_surface_t*)thumbnail->anim_surface;
+         /* The decoder still borrows slots and its window feeder. */
+         life->surface = surface;
+         life->player->surface = &life->surface;
+         if (surface)
+         {
+            surface->release = gfx_thumbnail_anim_retired_release;
+            surface->user = life;
+         }
+         thumbnail->anim_surface = NULL;
+         thumbnail->texture = 0;
+         life->next = gfx_thumb_retired;
+         gfx_thumb_retired = life;
+      }
    }
-   thumbnail->anim_job  = NULL;
-   thumbnail->anim_job2 = NULL;
-   thumbnail->anim_job_upload = 0;
-#endif
-   /* The shared preview session (gfx_anim_preview) drives the window
-    * feeder and the preview audio; it borrows the stream and mapping
-    * owned below, so stop its audio and release just the session. */
-   if (thumbnail->anim_sess)
-   {
-      gfx_anim_preview_audio_stop((gfx_anim_preview_t*)thumbnail->anim_sess);
-      gfx_anim_preview_release((gfx_anim_preview_t*)thumbnail->anim_sess);
-      thumbnail->anim_sess = NULL;
-   }
-   if (thumbnail->anim)
-      image_transfer_anim_stream_free(thumbnail->anim,
-            (enum image_type_enum)thumbnail->anim_type);
-   /* Stream first, buffer second: the stream borrows the buffer.
-    * An adopted animation's buffer lives inside the nbio handle
-    * (possibly as a file mapping) and is released with it; only the
-    * open-by-path fallback malloc's anim_buf. */
-   if (thumbnail->anim_dt)
-      /* Deselected before the adopted read finished: the transfer
-       * cancels the in-flight read before releasing the handle - the
-       * rest of the file is never read. */
-      data_transfer_free(thumbnail->anim_dt);
-   else if (thumbnail->anim_buf)
-      free(thumbnail->anim_buf);
-   thumbnail->anim            = NULL;
-   thumbnail->anim_buf        = NULL;
-   thumbnail->anim_dt         = NULL;
-   thumbnail->anim_buf_len    = 0;
-   thumbnail->anim_next_us    = 0;
-   thumbnail->anim_loops_left = 0;
-   thumbnail->anim_type       = 0;
+   thumbnail->anim_player       = NULL;
+   thumbnail->anim_lifetime     = NULL;
+   thumbnail->anim_sess         = NULL;
+   thumbnail->anim              = NULL;
+   thumbnail->anim_buf          = NULL;
+   thumbnail->anim_dt           = NULL;
+   thumbnail->anim_buf_len      = 0;
+   thumbnail->anim_type         = 0;
    thumbnail->anim_read_pending = 0;
-   thumbnail->anim_windowed   = 0;
-   thumbnail->flags          &= ~GFX_THUMB_FLAG_ANIM_ACTIVE;
+   thumbnail->anim_windowed     = 0;
+   thumbnail->flags            &= ~(GFX_THUMB_FLAG_ANIM_ACTIVE
+         | GFX_THUMB_FLAG_MEDIA_COMPLETED | GFX_THUMB_FLAG_MEDIA_ENDED);
+}
+
+static gfx_surface_t *gfx_thumbnail_anim_surface(void *user,
+      unsigned dims, unsigned num_slots, uint32_t pixfmt);
+static void gfx_thumbnail_anim_shown(void *user, gfx_surface_t *s);
+
+/* The playback's window feed, on the thread that decodes. */
+static bool gfx_thumbnail_anim_feed(void *user)
+{
+   return gfx_anim_preview_feed((gfx_anim_preview_t*)user);
 }
 
 /* Install an open animation stream on the thumbnail, applying the
@@ -730,6 +668,10 @@ static bool gfx_thumbnail_anim_install(gfx_thumbnail_t *thumbnail,
          goto fail;
    }
 
+   if (!(thumbnail->anim_lifetime = calloc(1,
+               sizeof(gfx_thumbnail_anim_lifetime_t))))
+      goto fail;
+
    /* The task hands the buffer over as the data_transfer that owns
     * it - possibly with its fill still in flight. */
    thumbnail->anim_dt = xfer;
@@ -739,6 +681,8 @@ static bool gfx_thumbnail_anim_install(gfx_thumbnail_t *thumbnail,
        * must never feed the decoders - keep the still, drop the
        * animation */
       thumbnail->anim_dt = NULL;
+      free(thumbnail->anim_lifetime);
+      thumbnail->anim_lifetime = NULL;
       goto fail;
    }
 
@@ -751,8 +695,6 @@ static bool gfx_thumbnail_anim_install(gfx_thumbnail_t *thumbnail,
    thumbnail->anim_buf        = buf;
    thumbnail->anim_buf_len    = len;
    thumbnail->anim_type       = (uint8_t)type;
-   thumbnail->anim_loops_left = (loop_count == 0) ? -1 : loop_count;
-   thumbnail->anim_next_us    = 0;   /* first advance establishes timing */
    thumbnail->flags          |= GFX_THUMB_FLAG_ANIM_ACTIVE;
 
    /* The still's task can complete - and adoption run - while the
@@ -789,8 +731,35 @@ static bool gfx_thumbnail_anim_install(gfx_thumbnail_t *thumbnail,
    thumbnail->anim_sess = gfx_anim_preview_wrap(stream, type,
          thumbnail->anim_dt, (const uint8_t*)buf, len,
          windowed ? true : false, path);
-   if (thumbnail->anim_sess && !thumbnail->anim_read_pending)
-      gfx_anim_preview_audio_begin((gfx_anim_preview_t*)thumbnail->anim_sess);
+
+   {
+      gfx_surface_player_cbs_t cb;
+      cb.user    = thumbnail;
+      cb.surface = gfx_thumbnail_anim_surface;
+      cb.shown   = gfx_thumbnail_anim_shown;
+      cb.feed    = thumbnail->anim_sess ? gfx_thumbnail_anim_feed : NULL;
+      cb.feed_user = thumbnail->anim_sess;
+      /* frames decoded on the GPU where the stream and driver can */
+      if (!(thumbnail->anim_player = gfx_surface_player_new(stream, type,
+            loop_count, &thumbnail->anim_surface, &cb,
+            GFX_SURFACE_PLAYER_GPU | GFX_SURFACE_PLAYER_HOLD_CANVAS)))
+      {
+         gfx_thumbnail_anim_close(thumbnail);
+         return false;
+      }
+      /* Drawn no larger than the display, as a still is capped: a
+       * frame larger than that is made that size before it goes up -
+       * into pixels, or planes where the driver converts them - not
+       * converted or uploaded whole every frame to be minified */
+      gfx_surface_player_set_cap(
+            (gfx_surface_player_t*)thumbnail->anim_player,
+            gfx_thumbnail_downscale_cap());
+   }
+   if (thumbnail->anim_sess
+         && ((gfx_anim_preview_t*)thumbnail->anim_sess)->seekable)
+      video_player_set_seek_handler(
+            ((gfx_surface_player_t*)thumbnail->anim_player)->vp,
+            gfx_anim_preview_seek_step, thumbnail->anim_sess);
    return true;
 
 fail:
@@ -811,6 +780,9 @@ static void gfx_thumbnail_anim_open_probed(gfx_thumbnail_t *thumbnail,
       const char *path, int png_probe)
 {
    gfx_anim_preview_t *p;
+   settings_t *settings = config_get_ptr();
+   bool hardware = !settings
+      || settings->uints.video_hw_decode != VIDEO_HW_DECODE_OFF;
 
    gfx_thumbnail_anim_close(thumbnail);
 
@@ -821,7 +793,8 @@ static void gfx_thumbnail_anim_open_probed(gfx_thumbnail_t *thumbnail,
     * admission live in gfx_anim_preview (shared with the desktop
     * companions' preview panes). NULL: a still, or not admitted - keep
     * the static thumbnail. */
-   if (!(p = gfx_anim_preview_open(path, png_probe)))
+   if (!(p = hardware ? gfx_anim_preview_open_hw(path, png_probe)
+         : gfx_anim_preview_open(path, png_probe)))
       return;
 
    /* Hand the stream and the mapping to the thumbnail (install borrows
@@ -908,301 +881,465 @@ static bool gfx_thumbnail_try_video_open(gfx_thumbnail_t *thumbnail,
    return true;
 }
 
-/* Uploads one final-format animation frame as the thumbnail's texture.
- * 'pixels' must already be in the format the video driver expects
- * ('use_rgba' describes it). Runs on the main thread. */
-/* --- Asynchronous uploads ------------------------------------------
- * Under threaded video video_driver_texture_load() is a round trip to
- * the video thread that the main thread waits out - up to one present
- * per upload. Thumbnails are the most frequent upload the menu makes
- * (one per row while scrolling, one per frame for a playing preview),
- * so they go through video_driver_texture_load_async(): the image is
- * handed over, the handle comes back through a done() callback on the
- * main thread at a later frame. The ticket below is what done() gets.
- * It is validated against the list generation and the thumbnail's own
- * upload sequence, both bumped by the same events that would have made
- * the synchronous write wrong. Without the wrapper the same calls
- * complete synchronously and behave exactly as before. */
+/* --- Uploads -------------------------------------------------------
+ * A still and an animation frame both reach the GPU through the one
+ * surface the thumbnail owns. Under threaded video a submit hands the
+ * pixels to the video thread and the handle arrives with the release
+ * on a later frame - a round trip the main thread does not wait out,
+ * which matters because thumbnails are the most frequent upload the
+ * menu makes, one per row while scrolling. Without the wrapper the
+ * same submit uploads on the spot. */
 
-typedef struct
-{
-   gfx_thumbnail_t *thumbnail;
-   uint64_t list_id;
-   uint16_t upload_seq;
-   unsigned width;
-   unsigned height;
-   bool is_anim_frame;
-} gfx_thumbnail_upload_ticket_t;
 
-static void gfx_thumbnail_upload_release(void *img)
+/* --- Animation frames: the streaming surface -----------------------
+ * Every frame of a playing preview goes to one persistent GPU texture
+ * owned by a gfx_surface, whose slots the decoder writes into. The
+ * surface updates the texture in place where the driver can, and
+ * routes the update through the video thread without copying under
+ * threaded video; the thumbnail only learns, on the main thread, that
+ * a frame is showing and that a slot is free again. */
+
+/* The surface's texture is what the thumbnail draws: adopt it. On
+ * the first frame of a preview opened without a still decode this is
+ * also what makes the thumbnail drawable and starts its fade. */
+/* @s's texture shown at @turns quarter turns clockwise */
+static void gfx_thumbnail_surface_shown(gfx_thumbnail_t *thumbnail,
+      gfx_surface_t *s, unsigned turns)
 {
-   struct texture_image *ti = (struct texture_image*)img;
-   if (ti)
+   gfx_thumbnail_state_t *p_gfx_thumb = &gfx_thumb_st;
+
+   if (!s->handle)
+      return;
+   thumbnail->texture = s->handle;
+   thumbnail->dims    = (turns & 1)
+      ? VIDEO_SCALE_PACK(VIDEO_SCALE_H(s->dims), VIDEO_SCALE_W(s->dims))
+      : s->dims;
+   thumbnail->flags   = (uint8_t)((thumbnail->flags & ~GFX_THUMB_FLAG_TURNS)
+         | ((turns & 3) << GFX_THUMB_FLAG_TURNS_SHIFT));
+   /* Release-store pairs with the acquire-load in the draw path:
+    * texture and dims are visible before AVAILABLE is. */
+   if (GFX_THUMB_STATUS_LOAD(&thumbnail->status) ==
+         GFX_THUMBNAIL_STATUS_PENDING)
    {
-      image_texture_free(ti);
-      free(ti);
+      GFX_THUMB_STATUS_STORE(&thumbnail->status,
+            GFX_THUMBNAIL_STATUS_AVAILABLE);
+      gfx_thumbnail_init_fade(p_gfx_thumb, thumbnail);
    }
 }
 
-/* Main thread. Installs @handle on the ticket's thumbnail if the
- * upload is still wanted; unloads it otherwise. */
-static void gfx_thumbnail_upload_done(void *user, uintptr_t handle)
+static void gfx_thumbnail_anim_shown(void *user, gfx_surface_t *s)
 {
-   gfx_thumbnail_upload_ticket_t *t = (gfx_thumbnail_upload_ticket_t*)user;
+   gfx_thumbnail_surface_shown((gfx_thumbnail_t*)user, s, 0);
+}
+
+/* A still's upload has landed on the video thread: the image the
+ * load task decoded went to a still the thumbnail owns, which frees
+ * it once taken - also when the thumbnail reset or replaced the still
+ * meanwhile, which is when this never runs. */
+static void gfx_thumbnail_still_release(void *user, gfx_surface_t *s,
+      unsigned slot)
+{
+   gfx_thumbnail_t *thumbnail         = (gfx_thumbnail_t*)user;
    gfx_thumbnail_state_t *p_gfx_thumb = &gfx_thumb_st;
-   gfx_thumbnail_t *thumbnail;
-   bool wanted;
 
-   if (!t)
-      return;
-   thumbnail = t->thumbnail;
-   wanted    =    t->list_id    == p_gfx_thumb->list_id
-               && t->upload_seq == thumbnail->upload_seq;
-
-   if (t->is_anim_frame)
+   (void)slot;
+   if (!s->handle)
    {
-      /* Whatever happened, this frame is no longer in flight. Only
-       * clear it when the ticket is current: after a reset the flag
-       * already belongs to the next request. */
-      if (wanted)
-         thumbnail->anim_inflight = 0;
-      if (!wanted || !handle)
-      {
-         if (handle)
-            video_driver_texture_unload(&handle);
-         free(t);
-         return;
-      }
-      if (thumbnail->texture)
-         video_driver_texture_unload(&thumbnail->texture);
-      thumbnail->texture = handle;
-      thumbnail->width   = t->width;
-      thumbnail->height  = t->height;
-      if (GFX_THUMB_STATUS_LOAD(&thumbnail->status) ==
-            GFX_THUMBNAIL_STATUS_PENDING)
+      if (GFX_THUMB_STATUS_LOAD(&thumbnail->status)
+            == GFX_THUMBNAIL_STATUS_PENDING)
       {
          GFX_THUMB_STATUS_STORE(&thumbnail->status,
-               GFX_THUMBNAIL_STATUS_AVAILABLE);
+               GFX_THUMBNAIL_STATUS_MISSING);
          gfx_thumbnail_init_fade(p_gfx_thumb, thumbnail);
       }
-      free(t);
       return;
    }
-
-   /* The still. Wanted only while the request that posted it is the
-    * one still pending; an animation frame that got there first is
-    * newer than this still and keeps its texture. */
-   if (     !wanted
-         || GFX_THUMB_STATUS_LOAD(&thumbnail->status) != GFX_THUMBNAIL_STATUS_PENDING)
-   {
-      if (handle)
-         video_driver_texture_unload(&handle);
-      free(t);
-      return;
-   }
-   if (!handle)
-   {
-      GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_MISSING);
-      gfx_thumbnail_init_fade(p_gfx_thumb, thumbnail);
-      free(t);
-      return;
-   }
-   if (thumbnail->texture)
-   {
-      /* An animation frame landed first: newer, keep it. */
-      video_driver_texture_unload(&handle);
-   }
-   else
-   {
-      thumbnail->texture = handle;
-      thumbnail->width   = t->width;
-      thumbnail->height  = t->height;
-   }
-   /* Release-store: texture/width/height are visible before the video
-    * thread can see AVAILABLE in gfx_thumbnail_draw(). */
-   GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_AVAILABLE);
-   gfx_thumbnail_init_fade(p_gfx_thumb, thumbnail);
-   free(t);
+   gfx_thumbnail_anim_shown(thumbnail, s);
 }
 
-static gfx_thumbnail_upload_ticket_t *gfx_thumbnail_upload_ticket(
-      gfx_thumbnail_t *thumbnail, unsigned width, unsigned height,
-      bool is_anim_frame)
+static void gfx_thumbnail_live_release(void *user, gfx_surface_t *s,
+      unsigned slot)
 {
-   gfx_thumbnail_upload_ticket_t *t =
-      (gfx_thumbnail_upload_ticket_t*)malloc(sizeof(*t));
-   if (!t)
-      return NULL;
-   t->thumbnail     = thumbnail;
-   t->list_id       = gfx_thumb_st.list_id;
-   t->upload_seq    = thumbnail->upload_seq;
-   t->width         = width;
-   t->height        = height;
-   t->is_anim_frame = is_anim_frame;
-   return t;
+   gfx_thumbnail_t *thumbnail = (gfx_thumbnail_t*)user;
+   (void)slot;
+   if (thumbnail == gfx_thumb_live && thumbnail->anim_surface == s)
+      gfx_thumbnail_surface_shown(thumbnail, s, gfx_thumb_live_turns);
 }
 
-static void gfx_thumbnail_anim_upload(gfx_thumbnail_t *thumbnail,
-      const uint32_t *pixels, unsigned width, unsigned height,
-      bool use_rgba)
+/* The surface for frames of @dims in @pixfmt; a different size or
+ * format replaces it, and the thumbnail waits for its first frame. */
+static gfx_surface_t *gfx_thumbnail_live_surface(gfx_thumbnail_t *thumbnail,
+      unsigned dims, uint32_t pixfmt)
 {
-   struct texture_image img;
-   uintptr_t new_texture = 0;
-
-#ifdef HAVE_THREADS
-   /* Threaded video: the decoder's buffer is reused for the next
-    * frame, so the wrapper gets its own copy. One frame in flight per
-    * thumbnail; a frame decoded while one is still travelling is
-    * skipped, which is what a slow present would have shown anyway.
-    * The copy is a few hundred microseconds at most; the wait it
-    * replaces was up to a present. */
-   if (video_driver_thread_wrapper_active())
+   gfx_surface_t *s = (gfx_surface_t*)thumbnail->anim_surface;
+   if (s && (s->dims != dims || s->pixfmt != pixfmt))
    {
-      struct texture_image *heap;
-      gfx_thumbnail_upload_ticket_t *t;
-      size_t bytes = (size_t)width * (size_t)height * sizeof(uint32_t);
+      gfx_surface_free(s);
+      thumbnail->anim_surface = NULL;
+      thumbnail->texture      = 0;
+      GFX_THUMB_STATUS_STORE(&thumbnail->status,
+            GFX_THUMBNAIL_STATUS_PENDING);
+      s = NULL;
+   }
+   if (!s && (s = gfx_surface_new(dims, 1, pixfmt, TEXTURE_FILTER_LINEAR,
+               gfx_thumbnail_live_release, thumbnail)))
+      thumbnail->anim_surface = s;
+   return s;
+}
 
-      if (thumbnail->anim_inflight)
-         return;
-      if (!(heap = (struct texture_image*)calloc(1, sizeof(*heap))))
-         return;
-      if (!(heap->pixels = (uint32_t*)malloc(bytes)))
-      {
-         free(heap);
-         return;
-      }
-      memcpy(heap->pixels, pixels, bytes);
-      heap->width         = width;
-      heap->height        = height;
-      heap->supports_rgba = use_rgba;
-      if (!(t = gfx_thumbnail_upload_ticket(thumbnail, width, height, true)))
-      {
-         gfx_thumbnail_upload_release(heap);
-         return;
-      }
-      thumbnail->anim_inflight = 1;
-      if (!video_driver_texture_load_async(heap, TEXTURE_FILTER_LINEAR,
-               gfx_thumbnail_upload_done, t, gfx_thumbnail_upload_release))
-      {
-         thumbnail->anim_inflight = 0;
-         gfx_thumbnail_upload_release(heap);
-         free(t);
-      }
+static bool gfx_thumbnail_live_submitted(gfx_thumbnail_t *thumbnail,
+      gfx_surface_t *s, enum gfx_surface_submit_result r, unsigned turns)
+{
+   if (r == GFX_SURFACE_SUBMIT_QUEUED)
+      gfx_thumb_live_turns = turns;
+   else if (r == GFX_SURFACE_SUBMIT_DONE)
+      gfx_thumbnail_surface_shown(thumbnail, s, turns);
+   return r == GFX_SURFACE_SUBMIT_DONE || r == GFX_SURFACE_SUBMIT_QUEUED;
+}
+
+void gfx_thumbnail_live_begin(gfx_thumbnail_t *thumbnail,
+      gfx_thumbnail_live_end_t end, void *user)
+{
+   if (!thumbnail)
       return;
-   }
-#endif
-
-
-   img.width         = width;
-   img.height        = height;
-   img.supports_rgba = use_rgba;
-   img.pixels        = (uint32_t*)pixels;
-   img.compressed    = NULL; /* raw frame, not a loaded compressed texture */
-   img.pix10         = false;
-
-   /* Animated thumbnails re-upload every frame; always use
-    * plain linear filtering here to avoid per-frame mip-map
-    * generation regardless of the menu_texture_mipmapping
-    * setting. */
-   if (video_driver_texture_load(&img,
-         TEXTURE_FILTER_LINEAR, &new_texture) && new_texture)
-   {
-      if (thumbnail->texture)
-         video_driver_texture_unload(&thumbnail->texture);
-      thumbnail->texture = new_texture;
-      thumbnail->width   = width;
-      thumbnail->height  = height;
-      /* Anim-first bootstrap: the first frame of a video opened
-       * without a still decode makes the thumbnail drawable.
-       * Release-store pairs with the acquire-load in the draw path,
-       * as with the still upload. */
-      if (GFX_THUMB_STATUS_LOAD(&thumbnail->status) ==
-            GFX_THUMBNAIL_STATUS_PENDING)
-      {
-         GFX_THUMB_STATUS_STORE(&thumbnail->status,
-               GFX_THUMBNAIL_STATUS_AVAILABLE);
-         /* ...and start the fade the still upload would have started.
-          * gfx_thumbnail_reset zeroes alpha, and the request's end:
-          * label skips init_fade precisely because the status it sees
-          * is PENDING - so on this route nothing else ever raises it.
-          * The texture was live and the status correct, but every
-          * frame drew at zero opacity: a video preview that decoded
-          * perfectly and was invisible. */
-         gfx_thumbnail_init_fade(&gfx_thumb_st, thumbnail);
-      }
-   }
+   gfx_thumbnail_reset(thumbnail);
+   /* Another thumbnail's source ends with it. */
+   if (gfx_thumb_live)
+      gfx_thumbnail_reset(gfx_thumb_live);
+   gfx_thumb_live      = thumbnail;
+   gfx_thumb_live_end  = end;
+   gfx_thumb_live_user = user;
+   GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
 }
 
-/* Schedules the next animation frame. Accumulates from the previous
- * due time to keep long-term pacing, but never falls so far behind
- * that frames are decoded continuously to catch up. */
-static void gfx_thumbnail_anim_schedule(gfx_thumbnail_t *thumbnail,
-      int duration_ms, int64_t now)
+bool gfx_thumbnail_live_planes(gfx_thumbnail_t *thumbnail,
+      const uint8_t *const planes[3], const size_t strides[3],
+      unsigned chroma_step, unsigned dims, unsigned yuv,
+      unsigned rotation)
 {
-   if (duration_ms <= 0)
-      duration_ms = GFX_THUMB_ANIM_DUR_DEFAULT;
-   else if (duration_ms < GFX_THUMB_ANIM_DUR_MIN)
-      duration_ms = GFX_THUMB_ANIM_DUR_MIN;
-   /* Note the container's own duration goes into the deadline below
-    * unmodified for anything above the guard, so playback runs at the
-    * speed the file asks for whatever the presenter's cadence is. */
-
-   if (thumbnail->anim_next_us == 0)
-      thumbnail->anim_next_us = now + (int64_t)duration_ms * 1000;
-   else
+   gfx_surface_planes_t p;
+   gfx_surface_t *s;
+   unsigned i;
+   if (!thumbnail || thumbnail != gfx_thumb_live
+         || (chroma_step != 1 && chroma_step != 2)
+         || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
+      return false;
+   for (i = 0; i < 3; i++)
    {
-      thumbnail->anim_next_us += (int64_t)duration_ms * 1000;
-      if (thumbnail->anim_next_us < now)
-         thumbnail->anim_next_us = now + (int64_t)duration_ms * 1000;
+      p.planes[i]  = planes[i];
+      p.strides[i] = (unsigned)strides[i];
    }
+   p.chroma_step = chroma_step;
+   if (!(s = gfx_thumbnail_live_surface(thumbnail, dims,
+               chroma_step == 1 ? IMAGE_PIXFMT_I420 : IMAGE_PIXFMT_NV12)))
+      return false;
+   gfx_surface_set_yuv(s, yuv);
+   /* The planes are the source's again once this returns; the turn
+    * is the draw's, so the frame goes up as it came. */
+   return gfx_thumbnail_live_submitted(thumbnail, s,
+         gfx_surface_submit_planes(s, &p, gfx_surface_wants_rgba()),
+         (rotation % 90) ? 0 : (rotation / 90) & 3);
 }
 
-/* Advances an animated thumbnail by (at most) one frame once its
- * display duration has elapsed. With HAVE_THREADS the decode runs on
- * the shared worker and this function only uploads finished frames
- * (late frames simply appear a vsync or two later); without it the
- * frame is decoded inline under the shared per-vsync budget.
- * Runs on the main thread; called from the per-frame stream
- * request/process functions for on-screen entries. */
-/* Advances an animated thumbnail by at most one frame if its display
- * duration has elapsed and the shared per-vsync decode budget allows.
- *
- * MUST be called on the main thread, once per frame, for every visible
- * thumbnail (menu drivers do this from their main-thread iterate step).
- * For a still image the ANIM_ACTIVE flag is clear, so this returns
- * immediately after a single flag test - non-animated thumbnails, and
- * every image type without an animation decoder, pay nothing beyond
- * that. */
-/* 2 ms of this vsync and no more: the frame guard for the adopted
- * read inside gfx_thumbnail_animate. */
+bool gfx_thumbnail_live_pixels(gfx_thumbnail_t *thumbnail,
+      const uint32_t *pixels, unsigned dims, size_t pitch)
+{
+   gfx_surface_t *s;
+   unsigned w = VIDEO_SCALE_W(dims);
+   unsigned h = VIDEO_SCALE_H(dims);
+   unsigned y;
+   if (!thumbnail || thumbnail != gfx_thumb_live || !pixels || !w || !h
+         || pitch < (size_t)w * 4)
+      return false;
+   if (     !(s = gfx_thumbnail_live_surface(thumbnail, dims, IMAGE_PIXFMT_8888))
+         || !gfx_surface_slot_writable(s, 0))
+      return false;
+   /* The X of XRGB is no alpha: copied in opaque. */
+   for (y = 0; y < h; y++)
+   {
+      const uint32_t *src = (const uint32_t*)((const uint8_t*)pixels
+            + (size_t)y * pitch);
+      uint32_t       *dst = (uint32_t*)((uint8_t*)s->slots[0]
+            + (size_t)y * s->pitch[0]);
+      unsigned x;
+      for (x = 0; x < w; x++)
+         dst[x] = src[x] | 0xFF000000u;
+   }
+   return gfx_thumbnail_live_submitted(thumbnail, s,
+         gfx_surface_submit(s, 0, false), 0);
+}
+
+/* Main thread, from a later frame's poll: the video thread has taken
+ * the frame in @slot. The animation may have closed meanwhile, in
+ * which case the surface simply keeps its last frame. */
+static void gfx_thumbnail_anim_slot_release(void *user, gfx_surface_t *s,
+      unsigned slot)
+{
+   gfx_thumbnail_t *thumbnail = (gfx_thumbnail_t*)user;
+   if (gfx_surface_player_release(
+         (gfx_surface_player_t*)thumbnail->anim_player, s, slot))
+      return;
+   gfx_thumbnail_anim_shown(thumbnail, s);
+}
+
+/* The thumbnail's surface for a @dims animation with @num_slots
+ * producer slots in @pixfmt, or with none the still its images go to
+ * - or, in NV12, the imported surface GPU frames go to - made on first
+ * use. A surface of another shape - a different animation on a
+ * thumbnail that was not reset - is replaced; its texture goes with
+ * it, so it is only asked for when a frame is about to be shown. */
+static gfx_surface_t *gfx_thumbnail_anim_surface(void *user,
+      unsigned dims, unsigned num_slots, uint32_t pixfmt)
+{
+   gfx_thumbnail_t *thumbnail = (gfx_thumbnail_t*)user;
+   gfx_surface_t *s           = (gfx_surface_t*)thumbnail->anim_surface;
+   bool import                = !num_slots && pixfmt == IMAGE_PIXFMT_NV12;
+   if (     s
+         && (     (num_slots && s->dims != dims)
+               || s->num_slots < num_slots
+               || (!num_slots && s->num_slots)
+               || (num_slots && s->pixfmt != pixfmt)
+               || (s->imported ? 1 : 0) != (import ? 1 : 0)
+               || (import && s->dims != dims)))
+   {
+      thumbnail->texture = 0;
+      gfx_surface_free(s);
+      s = NULL;
+      thumbnail->anim_surface = NULL;
+   }
+   if (!s)
+   {
+      /* Animated thumbnails update every frame; always plain linear
+       * filtering here, so no per-frame mip-map generation regardless
+       * of the menu_texture_mipmapping setting. */
+      if (import)
+         s = gfx_surface_new_import(dims, TEXTURE_FILTER_LINEAR,
+               gfx_thumbnail_anim_slot_release, thumbnail);
+      else if (num_slots)
+         s = gfx_surface_new(dims, num_slots, pixfmt,
+               TEXTURE_FILTER_LINEAR,
+               gfx_thumbnail_anim_slot_release, thumbnail);
+      else if ((s = gfx_surface_new_still(gfx_display_texture_filter())))
+      {
+         s->release = gfx_thumbnail_still_release;
+         s->user    = thumbnail;
+      }
+      thumbnail->anim_surface = s;
+   }
+   return s;
+}
+
+/* The frame guard for the adopted read inside gfx_thumbnail_animate:
+ * while its bound has time left. */
 static bool gfx_thumb_frame_budget(void *ud, size_t avail, size_t len)
 {
    (void)avail;
    (void)len;
-   return cpu_features_get_time_usec() - *(int64_t*)ud < 2000;
+   return cpu_features_bound_left((const cpu_features_bound_t*)ud) > 0;
 }
 
+/* 64-bit FNV-1a; never 0 for a non-empty path, so 0 means "none". */
+static uint64_t gfx_thumbnail_file_hash(const char *path)
+{
+   uint64_t h = 0xcbf29ce484222325ULL;
+   if (!path || !*path)
+      return 0;
+   while (*path)
+      h = (h ^ (unsigned char)*path++) * 0x100000001b3ULL;
+   return h ? h : 1;
+}
+
+/* Whether @thumbnail already holds @path, shown or on its way.
+ *
+ * Asking only the animation session left out every still - and every
+ * animation the preview budget refused, which lands as a still - so
+ * opening the viewer on the image the file browser was showing reset
+ * the thumbnail and read and decoded the file all over again. */
+bool gfx_thumbnail_has_file(const gfx_thumbnail_t *thumbnail, const char *path)
+{
+   const gfx_anim_preview_t *session;
+   if (!thumbnail || !path || !*path)
+      return false;
+   if ((session = (const gfx_anim_preview_t*)thumbnail->anim_sess))
+      return string_is_equal(session->path, path);
+   if (!thumbnail->file_hash)
+      return false;
+   switch (GFX_THUMB_STATUS_LOAD(
+         (retro_atomic_int_t*)&thumbnail->status))
+   {
+      case GFX_THUMBNAIL_STATUS_AVAILABLE:
+         break;
+      case GFX_THUMBNAIL_STATUS_PENDING:
+         /* superseded: nothing will ever deliver it */
+         if (thumbnail->list_id != gfx_thumb_st.list_id)
+            return false;
+         break;
+      default:
+         return false;
+   }
+   return thumbnail->file_hash == gfx_thumbnail_file_hash(path);
+}
+
+/* Main-thread transport command; the audio mixer applies its request
+ * at a block boundary while video retains the current display slot. */
+bool gfx_thumbnail_set_repeat(gfx_thumbnail_t *thumbnail, bool repeat)
+{
+   gfx_surface_player_t *player;
+   if (!thumbnail || !(thumbnail->flags & GFX_THUMB_FLAG_ANIM_ACTIVE)
+         || !(player = (gfx_surface_player_t *)thumbnail->anim_player))
+      return false;
+   return gfx_media_player_set_repeat(
+         (gfx_anim_preview_t *)thumbnail->anim_sess, player->vp, repeat);
+}
+
+bool gfx_thumbnail_take_completed(gfx_thumbnail_t *thumbnail)
+{
+   if (!thumbnail || !(thumbnail->flags & GFX_THUMB_FLAG_MEDIA_COMPLETED))
+      return false;
+   thumbnail->flags &= ~GFX_THUMB_FLAG_MEDIA_COMPLETED;
+   return true;
+}
+
+bool gfx_thumbnail_set_paused(gfx_thumbnail_t *thumbnail, bool paused,
+      retro_time_t current_time)
+{
+   gfx_surface_player_t *player;
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+   if (thumbnail && thumbnail->music_player)
+      return gfx_music_player_pause((gfx_music_player_t*)thumbnail->music_player, paused);
+#endif
+   if (!thumbnail || !(thumbnail->flags & GFX_THUMB_FLAG_ANIM_ACTIVE)
+         || !(player = (gfx_surface_player_t*)thumbnail->anim_player))
+      return false;
+   if (!paused && (thumbnail->flags & GFX_THUMB_FLAG_MEDIA_ENDED)
+         && !gfx_thumbnail_seek(thumbnail, 0, current_time))
+      return false;
+   return gfx_media_player_set_paused((gfx_anim_preview_t*)thumbnail->anim_sess,
+         player->vp, paused, !thumbnail->anim_read_pending, (int64_t)current_time);
+}
+
+bool gfx_thumbnail_get_playback_state(gfx_thumbnail_t *thumbnail,
+      retro_time_t current_time, gfx_thumbnail_playback_state_t *state)
+{
+   gfx_anim_preview_t *session = NULL;
+   gfx_surface_player_t *player = NULL;
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+   if (thumbnail && thumbnail->music_player)
+      return gfx_music_player_state((gfx_music_player_t*)thumbnail->music_player, state);
+#endif
+   if (thumbnail && (thumbnail->flags & GFX_THUMB_FLAG_ANIM_ACTIVE))
+   {
+      session = (gfx_anim_preview_t*)thumbnail->anim_sess;
+      player = (gfx_surface_player_t*)thumbnail->anim_player;
+   }
+   return gfx_media_player_state(session, player ? player->vp : NULL,
+         (int64_t)current_time, state);
+}
+
+bool gfx_thumbnail_request_audio(gfx_thumbnail_t *thumbnail, int index)
+{
+   return thumbnail && gfx_anim_preview_audio_set_track(
+         (gfx_anim_preview_t*)thumbnail->anim_sess, index);
+}
+
+bool gfx_thumbnail_select_audio(gfx_thumbnail_t *thumbnail, int index,
+      retro_time_t current_time)
+{
+   gfx_surface_player_t *player;
+   gfx_anim_preview_t *session;
+   unsigned rate = 0;
+   bool s16 = false;
+   bool result;
+   if (!thumbnail || thumbnail->anim_read_pending
+         || !(thumbnail->flags & GFX_THUMB_FLAG_ANIM_ACTIVE)
+         || !(player = (gfx_surface_player_t*)thumbnail->anim_player)
+         || !(session = (gfx_anim_preview_t*)thumbnail->anim_sess)) return false;
+#ifdef GFX_THUMB_PREVIEW_AUDIO
+   if (config_get_ptr()->bools.menu_thumbnail_preview_audio)
+      audio_driver_mixer_prepare_format(&rate, &s16);
+#endif
+   result = gfx_media_player_select_audio(session, player->vp, index, rate,
+         s16, (int64_t)current_time);
+   if (result)
+      thumbnail->flags &= ~(GFX_THUMB_FLAG_MEDIA_ENDED | GFX_THUMB_FLAG_MEDIA_COMPLETED);
+   return result;
+}
+
+bool gfx_thumbnail_seek(gfx_thumbnail_t *thumbnail, int64_t target_us,
+      retro_time_t current_time)
+{
+   gfx_surface_player_t *player;
+   gfx_anim_preview_t *session;
+   unsigned rate = 0;
+   bool s16 = false;
+   bool result;
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+   if (thumbnail && thumbnail->music_player)
+      return gfx_music_player_seek((gfx_music_player_t*)thumbnail->music_player, target_us);
+#endif
+   if (!thumbnail || thumbnail->anim_read_pending
+         || !(thumbnail->flags & GFX_THUMB_FLAG_ANIM_ACTIVE)
+         || !(player = (gfx_surface_player_t*)thumbnail->anim_player)
+         || !(session = (gfx_anim_preview_t*)thumbnail->anim_sess)
+         || !session->seekable)
+      return false;
+#ifdef GFX_THUMB_PREVIEW_AUDIO
+   if (config_get_ptr()->bools.menu_thumbnail_preview_audio)
+      audio_driver_mixer_prepare_format(&rate, &s16);
+#endif
+   result = gfx_media_player_seek(session, player->vp, target_us, rate, s16,
+         (int64_t)current_time);
+   if (result)
+      thumbnail->flags &= ~(GFX_THUMB_FLAG_MEDIA_ENDED | GFX_THUMB_FLAG_MEDIA_COMPLETED);
+   return result;
+}
+
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+/* The music visualizer's size: the menu framebuffer's under Auto. */
+static unsigned gfx_thumbnail_music_dims(void)
+{
+   return gfx_music_visualizer_pick_dims(
+         config_get_ptr()->uints.media_player_visualizer_resolution,
+         disp_get_ptr()->framebuf_dims);
+}
+#endif
+
+/* Advances an animated thumbnail: at most one frame shown a call, once
+ * its duration has elapsed. The decode runs on video_player's worker
+ * where there is one, a frame ahead of the clock, and this only shows
+ * frames that are ready; without one it decodes here, under a budget
+ * shared by every animation in the tick.
+ *
+ * MUST be called on the main thread, once per frame, for every visible
+ * thumbnail (menu drivers do this from their main-thread iterate step).
+ * For a still image the ANIM_ACTIVE flag is clear, so this returns
+ * after a single flag test. */
 void gfx_thumbnail_animate(gfx_thumbnail_t *thumbnail,
       retro_time_t current_time)
 {
-   gfx_thumbnail_state_t *p_gfx_thumb = &gfx_thumb_st;
-   const uint32_t *frame              = NULL;
-   int64_t now                        = (int64_t)current_time;
-   int64_t decode_start;
-   int duration_ms                    = 0;
-   bool sync_use_rgba                 = false;
-   bool sync_native_order             = false;
+   int64_t now = (int64_t)current_time;
    enum image_type_enum type;
 
+   gfx_thumbnail_anim_reap();
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+   gfx_music_player_reap();
+   if (thumbnail && thumbnail->music_player)
+   {
+      gfx_music_player_poll((gfx_music_player_t*)thumbnail->music_player,
+            thumbnail, gfx_thumbnail_music_dims(), now);
+      return;
+   }
+#endif
    if (   !thumbnail
        || !(thumbnail->flags & GFX_THUMB_FLAG_ANIM_ACTIVE)
+       || (thumbnail->flags & GFX_THUMB_FLAG_MEDIA_ENDED)
        || !thumbnail->anim)
       return;
    {
       /* AVAILABLE is the normal running state.  PENDING with a stream
        * installed is the anim-first bootstrap for video files opened
        * over a window without a preceding still decode: the first
-       * uploaded frame flips the status in anim_upload. */
+       * frame shown flips the status in anim_shown. */
       enum gfx_thumbnail_status st = (enum gfx_thumbnail_status)
             GFX_THUMB_STATUS_LOAD(&thumbnail->status);
       if (   st != GFX_THUMBNAIL_STATUS_AVAILABLE
@@ -1213,17 +1350,15 @@ void gfx_thumbnail_animate(gfx_thumbnail_t *thumbnail,
    /* No clock is read here.  The runloop samples the monotonic
     * counter once per iteration and hands it to the frame's consumers
     * (gfx_animation_update takes it the same way), so every thumbnail
-    * advanced in a frame paces off one coherent "now" rather than its
-    * own read - and a harness can drive this with synthetic time,
-    * which a private clock read made impossible. */
+    * advanced in a frame paces off one coherent "now" - and a harness
+    * can drive this with synthetic time. */
    type = (enum image_type_enum)thumbnail->anim_type;
 
    /* Windowed playback: the shared session feeds the preview audio's
     * window from here (its own transfer, consumed by the mixer under
     * the mixer's lock).  The VIDEO window is fed by whichever thread
-    * decodes - the worker in gfx_thumbnail_anim_job_step, or this one
-    * in the synchronous path below - because the feed and the decoder
-    * share the demuxer's cursor and bound. */
+    * decodes, because the feed and the decoder share the demuxer's
+    * cursor and bound. */
    if (thumbnail->anim_sess)
       gfx_anim_preview_audio_feed((gfx_anim_preview_t*)thumbnail->anim_sess);
 
@@ -1231,27 +1366,14 @@ void gfx_thumbnail_animate(gfx_thumbnail_t *thumbnail,
    {
       /* The adopted file is still being read; finish it here, a small
        * time budget per vsync, holding the static frame meanwhile.
-       * Animation jobs and the audio decode only start on a complete
-       * buffer, so the decoders never see the partial-read wall.
-       *
-       * The 2 ms wall-clock cap is the frame guard, and it is handed
-       * to the fill so it lands between the fill's own reads.
-       *
-       * This was a do/while around iterate() with a byte budget, and
-       * that budget had to serve two masters pulling opposite ways.
-       * Filling is disk-read-bound (a warm 66 MB file iterates in
-       * ~44 ms of pure I/O), so a small chunk dribbled the read over
-       * dozens of vsyncs and the animation waited seconds behind the
-       * still; a large one moved far more per tick but coarsened the
-       * guard, since the cap was only re-checked between iterates and
-       * a whole chunk had to finish first.  2 MB was where the two
-       * met on warm storage - and only on warm storage, the balance
-       * being really about read latency.
-       *
-       * With the deadline inside the fill there is nothing to trade:
-       * no byte budget at all, and the cap is seen between reads. */
+       * Playback and the audio decode only start on a complete
+       * buffer, so the decoders never see the partial-read wall.  The
+       * fill gets 2 ms on marks, checked between its own reads rather
+       * than after a whole chunk. */
+      cpu_features_bound_t budget;
+      cpu_features_bound_begin(&budget, 2000);
       data_transfer_iterate_while(thumbnail->anim_dt, 0,
-            gfx_thumb_frame_budget, &now);
+            gfx_thumb_frame_budget, &budget);
       if (data_transfer_failed(thumbnail->anim_dt))
       {
          /* A read that ended short of the file (I/O error, the file
@@ -1264,280 +1386,46 @@ void gfx_thumbnail_animate(gfx_thumbnail_t *thumbnail,
          return;
       thumbnail->anim_read_pending = 0;
       /* The adopted stream's demuxer captured its byte wall when the
-       * still opened it (the still's task completed - and its
-       * completion callback died - before the read did); lift it to
-       * the full length, or the animation would treat the wall as the
-       * end of the file and loop there forever. */
+       * still opened it; lift it to the full length, or the animation
+       * would treat the wall as the end of the file and loop there. */
       image_transfer_anim_stream_set_avail(thumbnail->anim, type,
             thumbnail->anim_buf_len);
       /* ...and finish the WEBM timestamp pre-scan the walled open
        * truncated, so pacing matches a fully-read open exactly. */
       image_transfer_anim_stream_complete_scan(thumbnail->anim, type,
             thumbnail->anim_buf, thumbnail->anim_buf_len);
-      if (thumbnail->anim_sess)
-         gfx_anim_preview_audio_begin((gfx_anim_preview_t*)thumbnail->anim_sess);
    }
 
-#if defined(GFX_THUMB_PREVIEW_AUDIO)
-   /* Preview audio needs no per-poll handling: the mixer streams it
-    * from the container, so there is no decode to wait for and no
-    * finished blob to hand over. */
-#endif
-
-#ifdef HAVE_THREADS
-   /* Threaded path: decode happens on the shared worker; this thread
-    * only inspects job state, uploads READY frames, and re-enqueues.
-    * A frame that is not ready when due is simply uploaded on a later
-    * vsync - the menu never blocks on the decoder.
-    *
-    * Two jobs ping-pong over the stream so decoding runs one displayed
-    * frame ahead of the display clock: while the due frame waits in
-    * one job, the other is already decoding its successor.  A shown
-    * frame preceded by a burst of hidden frames (a VP9 alt-ref chain,
-    * an H.264 reorder run) then has a whole extra display interval to
-    * decode before it is late, where the single job started it only
-    * after the previous upload.  A job is enqueued only while its
-    * sibling is not QUEUED or RUNNING, so stream access stays strictly
-    * serialised in enqueue order - the decoded frame sequence is
-    * identical to the single-job scheme by construction - and the
-    * loop counter threads soundly from the job that just finished
-    * decoding (via thumbnail->anim_loops_left) into the next enqueue. */
-   if (gfx_thumbnail_anim_worker_init())
+   video_player_set_threads(gfx_thumbnail_anim_threads_wanted());
+   /* The last picture stays when playback ends. */
+   if (gfx_media_player_poll((gfx_anim_preview_t*)thumbnail->anim_sess,
+            ((gfx_surface_player_t*)thumbnail->anim_player)->vp, now)
+         == VIDEO_PLAYER_ENDED)
    {
-      gfx_thumb_anim_job_t *ju = (gfx_thumb_anim_job_t*)
-            (thumbnail->anim_job_upload ? thumbnail->anim_job2
-                                        : thumbnail->anim_job);
-      gfx_thumb_anim_job_t *jo = (gfx_thumb_anim_job_t*)
-            (thumbnail->anim_job_upload ? thumbnail->anim_job
-                                        : thumbnail->anim_job2);
-      int su, so;
-
-      if (!ju || !jo)
+      bool completed = video_player_completed(
+            ((gfx_surface_player_t*)thumbnail->anim_player)->vp);
+      if (completed)
       {
-         unsigned anim_w = 0, anim_h = 0;
-         int num_frames = 0, loop_count = 0;
-         gfx_thumb_anim_job_t *j0 = NULL;
-         gfx_thumb_anim_job_t *j1 = NULL;
-
-         image_transfer_anim_stream_get_info(thumbnail->anim, type,
-               &anim_w, &anim_h, &num_frames, &loop_count);
-         {
-            size_t frame_len = (((size_t)anim_w * anim_h * sizeof(uint32_t))
-                  + 63) & ~(size_t)63;
-            uint8_t *block   = (uint8_t*)calloc(1,
-                  2 * GFX_THUMB_ANIM_JOB_STRIDE + 2 * frame_len);
-            /* Retry on a later vsync; the pair is all or nothing. */
-            if (!block || sizeof(*j0) > GFX_THUMB_ANIM_JOB_STRIDE)
-            {
-               free(block);
-               return;
-            }
-            j0        = (gfx_thumb_anim_job_t*)block;
-            j1        = (gfx_thumb_anim_job_t*)(block + GFX_THUMB_ANIM_JOB_STRIDE);
-            j0->frame = (uint32_t*)(block + 2 * GFX_THUMB_ANIM_JOB_STRIDE);
-            j1->frame = (uint32_t*)(block + 2 * GFX_THUMB_ANIM_JOB_STRIDE + frame_len);
-         }
-         j0->stream     = thumbnail->anim;
-         j1->stream     = thumbnail->anim;
-         j0->sess       = thumbnail->anim_sess;
-         j1->sess       = thumbnail->anim_sess;
-         j0->type       = thumbnail->anim_type;
-         j1->type       = thumbnail->anim_type;
-         j0->width      = anim_w;
-         j1->width      = anim_w;
-         j0->height     = anim_h;
-         j1->height     = anim_h;
-         j0->loops_left = thumbnail->anim_loops_left;
-         j0->use_rgba   =
-               (video_driver_get_disp_flags() & VIDEO_FLAG_USE_RGBA)
-                     ? true : false;
-         retro_atomic_store_relaxed_int(&j1->status,
-               GFX_THUMB_JOB_IDLE);
-         thumbnail->anim_job        = j0;
-         thumbnail->anim_job2       = j1;
-         thumbnail->anim_job_upload = 0;
-         gfx_thumbnail_anim_job_enqueue(j0);
-         return;
+         gfx_media_player_set_paused((gfx_anim_preview_t*)thumbnail->anim_sess,
+               ((gfx_surface_player_t*)thumbnail->anim_player)->vp,
+               true, false, now);
+         thumbnail->flags |= GFX_THUMB_FLAG_MEDIA_COMPLETED | GFX_THUMB_FLAG_MEDIA_ENDED;
       }
-
-      /* Two independent acquire loads, no lock: each field's answer
-       * stands on its own. A job the poll sees as IDLE cannot be
-       * touched by the worker (it is not queued), and one seen as
-       * READY is done - the pair needs no joint snapshot. */
-      su = retro_atomic_load_acquire_int(&ju->status);
-      so = retro_atomic_load_acquire_int(&jo->status);
-
-      /* Decode-ahead: the due-side job holds its frame, its sibling is
-       * consumed - start the sibling on the following frame now, ahead
-       * of the display clock.  ju's decode is complete, so its
-       * loops_left is the current decode-side value to thread on. */
-      if (su == GFX_THUMB_JOB_READY && so == GFX_THUMB_JOB_IDLE)
-      {
-         thumbnail->anim_loops_left = ju->loops_left;
-         jo->loops_left             = ju->loops_left;
-         jo->use_rgba               =
-               (video_driver_get_disp_flags() & VIDEO_FLAG_USE_RGBA)
-                     ? true : false;
-         gfx_thumbnail_anim_job_enqueue(jo);
-      }
-
-      if ((thumbnail->anim_next_us != 0) && (now < thumbnail->anim_next_us))
-         return;
-
-      if (su == GFX_THUMB_JOB_FINISHED)
-      {
-         /* Decode exhausted the final loop (or errored): the last
-          * uploaded frame's texture stays, release the decoder and
-          * file buffer.  The sibling holds only an already-shown
-          * frame at this point, so nothing is dropped. */
+      else
          gfx_thumbnail_anim_close(thumbnail);
-         return;
-      }
-      if (su != GFX_THUMB_JOB_READY)
-         return;   /* still decoding; try again next vsync */
-
-      /* READY and not queued: the worker holds no reference, so the
-       * frame buffer can be read without the lock. */
-      gfx_thumbnail_anim_upload(thumbnail, ju->frame,
-            ju->width, ju->height, ju->use_rgba);
-      gfx_thumbnail_anim_schedule(thumbnail, ju->duration_ms, now);
-
-      retro_atomic_store_relaxed_int(&ju->status,
-            GFX_THUMB_JOB_IDLE);   /* consumed; worker holds no ref */
-      so = retro_atomic_load_acquire_int(&jo->status);
-      thumbnail->anim_job_upload ^= 1;
-
-      /* Keep the worker fed: if the sibling already banked the next
-       * frame, the just-consumed job can start on the one after it
-       * immediately (sibling's decode is complete, so its loops_left
-       * is current).  If the sibling is still QUEUED/RUNNING, the
-       * READY branch above banks this job on a later poll. */
-      if (so == GFX_THUMB_JOB_READY)
-      {
-         thumbnail->anim_loops_left = jo->loops_left;
-         ju->loops_left             = jo->loops_left;
-         ju->use_rgba               =
-               (video_driver_get_disp_flags() & VIDEO_FLAG_USE_RGBA)
-                     ? true : false;
-         gfx_thumbnail_anim_job_enqueue(ju);
-      }
-      return;
    }
-#endif
-
-   /* Synchronous path (no worker thread): nothing to do until the
-    * next frame is due.  The threaded path above keeps polling before
-    * the due time so it can bank the following frame; here the decode
-    * happens in-line at upload time, so an early poll has no work. */
-   if ((thumbnail->anim_next_us != 0) && (now < thumbnail->anim_next_us))
-      return;
-
-   /* Per-vsync decode budget (window resets after ~one 60 Hz frame) */
-   if (now - p_gfx_thumb->anim_budget_start_us > 15000)
-   {
-      p_gfx_thumb->anim_budget_start_us = now;
-      p_gfx_thumb->anim_budget_used_us  = 0;
-   }
-   if (p_gfx_thumb->anim_budget_used_us > GFX_THUMB_ANIM_BUDGET_US)
-      return;   /* try again next frame; animation just runs slower */
-
-   decode_start = now;
-
-   /* Sample the upload format once and ask the stream to emit it
-    * directly (every stream type honours it; the swizzle below is the
-    * fallback for one that cannot). */
-   sync_use_rgba     = (video_driver_get_disp_flags()
-         & VIDEO_FLAG_USE_RGBA) ? true : false;
-   sync_native_order = image_transfer_anim_stream_set_argb(
-         thumbnail->anim, type, sync_use_rgba ? 0 : 1);
-
-   /* Keep the window straddling the decoder (see the worker's step
-    * for why this sits next to the decode).  An I/O failure while
-    * extending means the decoder would hit the wall and loop early:
-    * keep the still. */
-   if (thumbnail->anim_sess && !gfx_anim_preview_feed(
-            (gfx_anim_preview_t*)thumbnail->anim_sess))
-   {
-      gfx_thumbnail_anim_close(thumbnail);
-      return;
-   }
-
-   if (!(frame = image_transfer_anim_stream_next(thumbnail->anim, type,
-         &duration_ms)))
-   {
-      /* End of one pass: honour the container loop count */
-      if (thumbnail->anim_loops_left > 0)
-         thumbnail->anim_loops_left--;
-      if (thumbnail->anim_loops_left == 0)
-      {
-         /* Finished: keep the last frame's texture, release the
-          * decoder and file buffer */
-         gfx_thumbnail_anim_close(thumbnail);
-         return;
-      }
-      image_transfer_anim_stream_rewind(thumbnail->anim, type);
-      frame = image_transfer_anim_stream_next(thumbnail->anim, type,
-            &duration_ms);
-      if (!frame)
-      {
-         gfx_thumbnail_anim_close(thumbnail);
-         return;
-      }
-   }
-
-   /* Upload the frame.  Every stream type honours the order request
-    * above, so the swap below is a fallback that no current stream
-    * reaches; it stays for one that cannot honour the request. */
-   {
-      static uint32_t *swap_scratch = NULL;
-      static size_t swap_scratch_px = 0;
-      unsigned anim_w               = 0;
-      unsigned anim_h               = 0;
-      int num_frames                = 0;
-      int loop_count                = 0;
-      const uint32_t *pixels        = frame;
-      bool use_rgba                 = sync_use_rgba;
-
-      image_transfer_anim_stream_get_info(thumbnail->anim, type,
-            &anim_w, &anim_h, &num_frames, &loop_count);
-
-      if (!use_rgba && !sync_native_order)
-      {
-         size_t i, n = (size_t)anim_w * anim_h;
-         if (swap_scratch_px < n)
-         {
-            uint32_t *tmp = (uint32_t*)realloc(swap_scratch,
-                  n * sizeof(uint32_t));
-            if (!tmp)
-               return;
-            swap_scratch    = tmp;
-            swap_scratch_px = n;
-         }
-         for (i = 0; i < n; i++)
-         {
-            uint32_t px      = frame[i];
-            swap_scratch[i]  = (px & 0xFF00FF00u)
-                  | ((px & 0xFF) << 16) | ((px >> 16) & 0xFF);
-         }
-         pixels = swap_scratch;
-      }
-
-      gfx_thumbnail_anim_upload(thumbnail, pixels, anim_w, anim_h,
-            use_rgba);
-   }
-
-   gfx_thumbnail_anim_schedule(thumbnail, duration_ms, now);
-
-   p_gfx_thumb->anim_budget_used_us +=
-         cpu_features_get_time_usec() - decode_start;
 }
 
-static void gfx_thumbnail_handle_upload(
-      retro_task_t *task, void *task_data, void *user_data, const char *err)
+/* A still's decode has come back, the image (NULL: nothing) the
+ * thumbnail's to upload or free, the tag to free. @task is the image
+ * task it came from, NULL for a set's, which holds no stream to adopt;
+ * @png_probe is its verdict on an animated PNG (-1: unknown). */
+static void gfx_thumbnail_still_landed(retro_task_t *task,
+      struct texture_image *img, gfx_thumbnail_tag_t *thumbnail_tag,
+      int png_probe)
 {
    gfx_thumbnail_state_t *p_gfx_thumb = &gfx_thumb_st;
-   struct texture_image *img          = (struct texture_image*)task_data;
-   gfx_thumbnail_tag_t *thumbnail_tag = (gfx_thumbnail_tag_t*)user_data;
+   struct texture_image *src          = NULL;
    bool fade_enabled                  = false;
 
    /* Sanity check */
@@ -1547,6 +1435,10 @@ static void gfx_thumbnail_handle_upload(
    /* Ensure that we are operating on the correct
     * thumbnail... */
    if (thumbnail_tag->list_id != p_gfx_thumb->list_id)
+      goto end;
+
+   /* An explicit music open supersedes a pending browser cover. */
+   if (thumbnail_tag->thumbnail->music_player)
       goto end;
 
    /* Only process image if we are waiting for it */
@@ -1560,8 +1452,14 @@ static void gfx_thumbnail_handle_upload(
    if (thumbnail_tag->thumbnail->texture)
       gfx_thumbnail_reset(thumbnail_tag->thumbnail);
 
+   /* The image: the task's, or the parked one the request found */
+   if (thumbnail_tag->parked)
+      src = &thumbnail_tag->parked->img;
+   else
+      src = img;
+
    /* Check we have a valid image */
-   if (!img || (img->width < 1) || (img->height < 1))
+   if (!src || (src->width < 1) || (src->height < 1))
    {
       GFX_THUMB_STATUS_STORE(&thumbnail_tag->thumbnail->status,
             GFX_THUMBNAIL_STATUS_MISSING);
@@ -1569,63 +1467,71 @@ static void gfx_thumbnail_handle_upload(
       goto end;
    }
 
-#ifdef HAVE_THREADS
-   /* Threaded video: hand the image over and keep the status PENDING
-    * until the handle comes back through gfx_thumbnail_upload_done(),
-    * which sets AVAILABLE (or MISSING) and starts the fade. The
-    * animation below is still opened now, from this task; if its first
-    * frame lands before the still, the still yields to it. */
-   if (video_driver_thread_wrapper_active())
+   /* Parked: kept decoded for the requests that show it, which
+    * upload from it. The thumbnail asks again from UNKNOWN. */
+   if (     thumbnail_tag->park && img && img->pixels && !img->compressed
+         && gfx_thumbnail_park_image(thumbnail_tag, img))
    {
-      gfx_thumbnail_upload_ticket_t *t = gfx_thumbnail_upload_ticket(
-            thumbnail_tag->thumbnail, img->width, img->height, false);
-      if (t && video_driver_texture_load_async(img,
-               gfx_display_texture_filter(),
-               gfx_thumbnail_upload_done, t, gfx_thumbnail_upload_release))
+      img = NULL;
+      GFX_THUMB_STATUS_STORE(&thumbnail_tag->thumbnail->status,
+            GFX_THUMBNAIL_STATUS_UNKNOWN);
+      goto end;
+   }
+
+   /* The still goes to a surface the thumbnail owns, which takes the
+    * image: under threaded video the status stays PENDING until the
+    * release installs the texture and starts the fade; without it the
+    * submit uploads here and now. The animation below is opened either
+    * way, and its first frame replaces the still if it arrives first.
+    * A driver that stopped sampling what was decoded (a reinit since)
+    * gets the image narrowed, or for half floats no still at all, and
+    * the animation brings the picture. */
+   {
+      gfx_thumbnail_parked_t *p = thumbnail_tag->parked;
+      gfx_surface_t *s = VIDEO_SCALE_FITS(src->width, src->height)
+         ? gfx_thumbnail_anim_surface(thumbnail_tag->thumbnail, 0, 0, 0)
+         : NULL;
+      /* Dimensions now, so layout does not wait for the handle. */
+      unsigned dims    = VIDEO_SCALE_PACK(src->width, src->height);
+      bool up          = false;
+
+      /* A parked image is lent to the upload and stays parked; one
+       * the surface will not take is dropped, and the thumbnail has
+       * nothing to show, as below. */
+      if (s && p)
       {
-         /* Dimensions now, so layout does not wait for the handle. */
-         thumbnail_tag->thumbnail->width  = img->width;
-         thumbnail_tag->thumbnail->height = img->height;
-         img = NULL; /* the wrapper's now */
+         p->inflight++;
+         if (!(up = gfx_surface_submit_image_borrowed(s, &p->img, p,
+                     gfx_thumbnail_parked_done)))
+         {
+            p->inflight--;
+            gfx_thumbnail_parked_drop(p);
+         }
+      }
+      else if (s)
+         up = gfx_surface_submit_image(s, img);
+
+      if (up)
+      {
+         thumbnail_tag->thumbnail->dims = dims;
+         if (!s->inflight)
+         {
+            fade_enabled = true;
+            gfx_thumbnail_anim_shown(thumbnail_tag->thumbnail, s);
+         }
+         img = NULL;
          goto open_anim;
       }
-      free(t);
-      /* Refused: synchronous below. */
+      if (s)
+         img = NULL;    /* refused: freed by the surface */
+      /* No surface, or the driver refused the upload: the thumbnail
+       * has nothing to show, and the fade below reports that. */
+      GFX_THUMB_STATUS_STORE(&thumbnail_tag->thumbnail->status,
+            GFX_THUMBNAIL_STATUS_MISSING);
+      fade_enabled = true;
    }
-#endif
 
-   /* Set thumbnail 'missing' status by default
-    * (saves a number of checks later)
-    * > Release-store ensures prior texture reset is
-    *   visible before status change */
-   GFX_THUMB_STATUS_STORE(&thumbnail_tag->thumbnail->status,
-         GFX_THUMBNAIL_STATUS_MISSING);
-
-   /* If we reach this stage, thumbnail 'fade in'
-    * animations should be applied (based on current
-    * thumbnail status and global configuration) */
-   fade_enabled = true;
-
-   /* Upload texture to GPU */
-   if (!video_driver_texture_load(
-            img, gfx_display_texture_filter(),
-            &thumbnail_tag->thumbnail->texture))
-      goto end;
-
-   /* Cache dimensions */
-   thumbnail_tag->thumbnail->width  = img->width;
-   thumbnail_tag->thumbnail->height = img->height;
-
-   /* Update thumbnail status
-    * > Release-store ensures texture/width/height writes
-    *   are visible to the video thread before it sees
-    *   AVAILABLE via acquire-load in gfx_thumbnail_draw() */
-   GFX_THUMB_STATUS_STORE(&thumbnail_tag->thumbnail->status,
-         GFX_THUMBNAIL_STATUS_AVAILABLE);
-
-#ifdef HAVE_THREADS
 open_anim:
-#endif
 
    /* If the file is an animation, open a streaming decoder for it;
     * frames are advanced by gfx_thumbnail_animate() while the
@@ -1677,8 +1583,7 @@ open_anim:
           * transfer, decode path without the buffer) falls back to
           * the probe inside the open, exactly as before. */
          gfx_thumbnail_anim_open_probed(thumbnail_tag->thumbnail,
-               thumbnail_tag->path,
-               task_image_png_probe(task));
+               thumbnail_tag->path, png_probe);
    }
 
 end:
@@ -1700,6 +1605,149 @@ end:
    }
 }
 
+static void gfx_thumbnail_handle_upload(
+      retro_task_t *task, void *task_data, void *user_data, const char *err)
+{
+   (void)err;
+   gfx_thumbnail_still_landed(task, (struct texture_image*)task_data,
+         (gfx_thumbnail_tag_t*)user_data, task_image_png_probe(task));
+}
+
+static void gfx_thumbnail_set_landed(struct texture_image *img,
+      int png_probe, void *item_ud)
+{
+   gfx_thumbnail_still_landed(NULL, img,
+         (gfx_thumbnail_tag_t*)item_ud, png_probe);
+}
+
+/* How many stills a set takes: the cores the decode can use, where
+ * the task queue runs on a thread of its own. One is no set at all. */
+static unsigned gfx_thumbnail_set_width(void)
+{
+   static unsigned cores;
+   if (!task_queue_is_threaded())
+      return 1;
+   if (!cores)
+   {
+      cores = cpu_features_get_core_amount();
+      if (cores > GFX_THUMB_SET_MAX)
+         cores = GFX_THUMB_SET_MAX;
+      if (!cores)
+         cores = 1;
+   }
+   return cores;
+}
+
+/* A request for a parked still lands it from the slot, uploaded now
+ * as a decode coming back would be, the image staying parked for the
+ * next request. One parked under other decode settings, or for a
+ * driver wanting the other channel order, is dropped and the still
+ * decoded again. False when nothing matched. */
+static bool gfx_thumbnail_unpark(gfx_thumbnail_tag_t *tag)
+{
+   unsigned i;
+   if (!gfx_thumb_parked_n || tag->park)
+      return false;
+   for (i = 0; i < GFX_THUMB_PARKED_MAX; i++)
+   {
+      gfx_thumbnail_parked_t *p = &gfx_thumb_parked[i];
+      if (!GFX_THUMB_PARKED_LIVE(p) || !string_is_equal(p->path, tag->path))
+         continue;
+      if (     p->img.supports_rgba    != gfx_thumbnail_use_rgba()
+            || p->upscale_threshold    != tag->upscale_threshold
+            || p->downscale_cap        != gfx_thumbnail_downscale_cap())
+      {
+         gfx_thumbnail_parked_drop(p);
+         return false;
+      }
+      tag->parked             = p;
+      tag->thumbnail->list_id = tag->list_id;
+      GFX_THUMB_STATUS_STORE(&tag->thumbnail->status,
+            GFX_THUMBNAIL_STATUS_PENDING);
+      gfx_thumbnail_still_landed(NULL, NULL, tag, -1);
+      return true;
+   }
+   return false;
+}
+
+/* The still at @tag's path, decoded on the task queue: held for the
+ * frame's set where one can be made, else a task of its own. A video
+ * always goes alone - only its task can hand the thumbnail the decoder
+ * stream the still came from. False when nothing was queued. */
+static bool gfx_thumbnail_push_still(gfx_thumbnail_tag_t *tag,
+      unsigned upscale_threshold)
+{
+   enum image_type_enum type = image_texture_get_type(tag->path);
+   tag->upscale_threshold    = upscale_threshold;
+   if (gfx_thumbnail_unpark(tag))
+      return false;
+   if (     type != IMAGE_TYPE_WEBM && type != IMAGE_TYPE_MP4
+         && gfx_thumbnail_set_width() > 1)
+   {
+      if (gfx_thumb_pending_n == GFX_THUMB_PENDING_MAX)
+         gfx_thumbnail_flush_requests();
+      gfx_thumb_pending[gfx_thumb_pending_n++] = tag;
+      return true;
+   }
+   return task_push_image_load_ex(tag->path, GFX_THUMBNAIL_LOAD_FLAGS,
+         upscale_threshold, gfx_thumbnail_downscale_cap(),
+         gfx_thumbnail_handle_upload, tag);
+}
+
+void gfx_thumbnail_flush_requests(void)
+{
+   unsigned width, cap, i = 0, n = gfx_thumb_pending_n;
+   gfx_thumbnail_anim_reap();
+   /* Parked stills are for the content's close; once it is closed
+    * whatever was not taken back goes. */
+   if (     gfx_thumb_parked_n
+         && !runloop_is_content_switching()
+         && !runloop_content_loaded())
+      gfx_thumbnail_parked_free();
+   if (!n)
+      return;
+   gfx_thumb_pending_n = 0;
+   width               = gfx_thumbnail_set_width();
+   cap                 = gfx_thumbnail_downscale_cap();
+   while (i < n)
+   {
+      const char *paths[GFX_THUMB_SET_MAX];
+      void *uds[GFX_THUMB_SET_MAX];
+      gfx_thumbnail_tag_t *first = gfx_thumb_pending[i];
+      unsigned j, count          = n - i;
+      bool queued;
+      if (count > width)
+         count = width;
+      /* One threshold to a set */
+      for (j = 1; j < count; j++)
+         if (gfx_thumb_pending[i + j]->upscale_threshold
+               != first->upscale_threshold)
+            break;
+      count = j;
+      if (count == 1)
+         queued = task_push_image_load_ex(first->path,
+               GFX_THUMBNAIL_LOAD_FLAGS, first->upscale_threshold, cap,
+               gfx_thumbnail_handle_upload, first);
+      else
+      {
+         for (j = 0; j < count; j++)
+         {
+            paths[j] = gfx_thumb_pending[i + j]->path;
+            uds[j]   = gfx_thumb_pending[i + j];
+         }
+         queued = task_push_image_load_set(paths, uds, count,
+               GFX_THUMBNAIL_LOAD_FLAGS, first->upscale_threshold, cap,
+               gfx_thumbnail_set_landed, first->list_id);
+      }
+      /* Nothing will come back for these: they land empty now */
+      if (!queued)
+         for (j = 0; j < count; j++)
+            gfx_thumbnail_still_landed(NULL, NULL,
+                  gfx_thumb_pending[i + j], -1);
+      i += count;
+   }
+}
+
 /* Core interface */
 
 /* When called, prevents the handling of any pending
@@ -1718,6 +1766,15 @@ static bool gfx_thumbnail_cancel_finder(retro_task_t *task, void *userdata)
    uint64_t             *current_id = (uint64_t*)userdata;
    gfx_thumbnail_tag_t  *tag;
 
+   uint64_t              set_tag;
+
+   /* A set of thumbnails carries the generation it was asked under */
+   if (task_image_set_tag(task, &set_tag))
+   {
+      if (set_tag != *current_id)
+         task_set_flags(task, RETRO_TASK_FLG_CANCELLED, true);
+      return false;
+   }
    /* Thumbnail loads are the ones that come back through our own
     * upload handler; other image loads (menu icons, savestate shots
     * pushed elsewhere) are not ours to cancel. */
@@ -1741,6 +1798,12 @@ void gfx_thumbnail_cancel_pending_requests(void)
    task_finder_data_t     find_data;
 
    p_gfx_thumb->list_id++;
+
+   /* Stills not yet sent are simply not sent; their thumbnails are
+    * PENDING under the old generation, which is what
+    * gfx_thumbnail_reset_if_orphaned looks for. */
+   while (gfx_thumb_pending_n)
+      free(gfx_thumb_pending[--gfx_thumb_pending_n]);
 
    /* Bumping the generation only makes the *results* unwanted; the
     * decodes themselves kept running to completion and were then thrown
@@ -1814,7 +1877,8 @@ static bool gfx_thumbnail_get_path(
  * NOTE 2: 'playlist' and 'idx' are only required here for
  *         on-demand thumbnail download support
  *         (an annoyance...) */
-/* The cap to hand task_push_image_load for a thumbnail: the display's
+/* The cap to hand task_push_image_load for a thumbnail, or any image
+ * drawn no larger than the display (a menu wallpaper): the display's
  * longest side.
  *
  * The sidebar thumbnail and the fullscreen view share one texture -
@@ -1827,12 +1891,11 @@ static bool gfx_thumbnail_get_path(
  * Falls back to 0 (no cap, previous behaviour) when the viewport is
  * not known yet, rather than guessing a size the display might
  * exceed and softening the fullscreen view. */
-static unsigned gfx_thumbnail_downscale_cap(void)
+unsigned gfx_thumbnail_downscale_cap(void)
 {
    struct video_viewport vp;
-   unsigned cap = 0;
-   unsigned w   = 0;
-   unsigned h   = 0;
+   unsigned cap  = 0;
+   unsigned dims = 0;
    char desc[64];
 
    desc[0] = '\0';
@@ -1845,21 +1908,23 @@ static unsigned gfx_thumbnail_downscale_cap(void)
     * display costs nothing while windowed (the extra texels are
     * simply downsampled) and keeps the fullscreen view sharp at any
     * window size the display can reach. */
-   if (     video_driver_get_video_output_size(&w, &h, desc, sizeof(desc))
-         && (w > 0) && (h > 0))
-      cap = (w > h) ? w : h;
+   if (     video_driver_get_video_output_size(&dims, desc, sizeof(desc))
+         && (VIDEO_SCALE_W(dims) > 0) && (VIDEO_SCALE_H(dims) > 0))
+      cap = (VIDEO_SCALE_W(dims) > VIDEO_SCALE_H(dims))
+         ? VIDEO_SCALE_W(dims) : VIDEO_SCALE_H(dims);
 
    /* The display size is not always available - it depends on the
     * driver and display server - so fall back to the viewport, and
     * take the larger of the two when both are known rather than
     * assuming either bounds the other. */
-   vp.width  = 0;
-   vp.height = 0;
+   vp.dims   = 0;
 
    if (     video_driver_get_viewport_info(&vp)
-         && (vp.width > 0) && (vp.height > 0))
+         && (VIDEO_SCALE_W(vp.dims) > 0) && (VIDEO_SCALE_H(vp.dims) > 0))
    {
-      unsigned v = (vp.width > vp.height) ? vp.width : vp.height;
+      unsigned vp_w = VIDEO_SCALE_W(vp.dims);
+      unsigned vp_h = VIDEO_SCALE_H(vp.dims);
+      unsigned v    = (vp_w > vp_h) ? vp_w : vp_h;
 
       if (v > cap)
          cap = v;
@@ -1896,9 +1961,12 @@ void gfx_thumbnail_request(
          if (gfx_thumbnail_get_path(path_data, thumbnail_id, &thumbnail_path))
          {
             /* Load thumbnail, if required */
-            if (path_is_valid(thumbnail_path))
+            if (path_contains_compressed_file(thumbnail_path) || path_is_valid(thumbnail_path))
             {
                gfx_thumbnail_tag_t *thumbnail_tag;
+
+               thumbnail->file_hash = gfx_thumbnail_file_hash(
+                     thumbnail_path);
 
                /* A WebM or MP4 that serves as its own thumbnail takes
                 * the sliding window rather than the whole-file still
@@ -1913,16 +1981,15 @@ void gfx_thumbnail_request(
                /* Configure user data */
                thumbnail_tag->thumbnail = thumbnail;
                thumbnail_tag->list_id   = p_gfx_thumb->list_id;
+               thumbnail_tag->park      = gfx_thumb_parking;
+               thumbnail_tag->parked    = NULL;
                strlcpy(thumbnail_tag->path, thumbnail_path,
                      sizeof(thumbnail_tag->path));
 
                /* Would like to cancel any existing image load tasks
                 * here, but can't see how to do it... */
-               if (task_push_image_load(
-                        thumbnail_path, (video_driver_get_disp_flags() & VIDEO_FLAG_USE_RGBA),
-                        gfx_thumbnail_upscale_threshold,
-                        gfx_thumbnail_downscale_cap(),
-                        gfx_thumbnail_handle_upload, thumbnail_tag))
+               if (gfx_thumbnail_push_still(thumbnail_tag,
+                        gfx_thumbnail_upscale_threshold))
                {
                   /* Not thumbnail_tag->list_id: the tag belongs to the
                    * task from the push on, and its callback frees it
@@ -2003,6 +2070,21 @@ end:
  *   set to MUI_THUMBNAIL_STATUS_PENDING
  * 'thumbnail' will be populated with texture info/metadata
  * once the image load is complete */
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+bool gfx_thumbnail_request_music_file(const char *path, gfx_thumbnail_t *thumbnail)
+{
+   gfx_music_player_t *player;
+   if (!thumbnail || !(player = gfx_music_player_new(path))) return false;
+   gfx_thumbnail_reset(thumbnail);
+   thumbnail->music_player = player;
+   thumbnail->file_hash = gfx_thumbnail_file_hash(path);
+   thumbnail->dims = gfx_thumbnail_music_dims();
+   GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_PENDING);
+   gfx_music_player_poll(player, thumbnail, thumbnail->dims, 0);
+   return true;
+}
+#endif
+
 void gfx_thumbnail_request_file(
       const char *file_path, gfx_thumbnail_t *thumbnail,
       unsigned gfx_thumbnail_upscale_threshold)
@@ -2020,8 +2102,10 @@ void gfx_thumbnail_request_file(
 
    /* Check if file path is valid */
    if (   (!file_path || !*file_path)
-       || !path_is_valid(file_path))
+       || (!path_contains_compressed_file(file_path) && !path_is_valid(file_path)))
       return;
+
+   thumbnail->file_hash = gfx_thumbnail_file_hash(file_path);
 
    /* Video containers take the sliding window before the still task
     * is ever queued; see gfx_thumbnail_try_video_open. */
@@ -2051,13 +2135,19 @@ void gfx_thumbnail_request_file(
     * stopped. */
    thumbnail_tag->thumbnail = thumbnail;
    thumbnail_tag->list_id   = p_gfx_thumb->list_id;
+   thumbnail_tag->upscale_threshold = gfx_thumbnail_upscale_threshold;
+   thumbnail_tag->park      = gfx_thumb_parking;
+   thumbnail_tag->parked    = NULL;
    strlcpy(thumbnail_tag->path, file_path,
          sizeof(thumbnail_tag->path));
 
+   if (gfx_thumbnail_unpark(thumbnail_tag))
+      return;
+
    /* Would like to cancel any existing image load tasks
     * here, but can't see how to do it... */
-   if (task_push_image_load(
-         file_path, (video_driver_get_disp_flags() & VIDEO_FLAG_USE_RGBA),
+   if (task_push_image_load_ex(
+         file_path, GFX_THUMBNAIL_LOAD_FLAGS,
          gfx_thumbnail_upscale_threshold,
          gfx_thumbnail_downscale_cap(),
          gfx_thumbnail_handle_upload, thumbnail_tag))
@@ -2097,12 +2187,36 @@ void gfx_thumbnail_reset(gfx_thumbnail_t *thumbnail)
    if (!thumbnail)
       return;
 
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+   if (thumbnail->music_player)
+   {
+      gfx_music_player_close((gfx_music_player_t*)thumbnail->music_player);
+      thumbnail->music_player = NULL;
+   }
+#endif
+
+   /* A live source ends with its thumbnail. */
+   if (thumbnail == gfx_thumb_live)
+   {
+      gfx_thumbnail_live_end_t end = gfx_thumb_live_end;
+      void *user                   = gfx_thumb_live_user;
+      gfx_thumb_live               = NULL;
+      gfx_thumb_live_end           = NULL;
+      gfx_thumb_live_user          = NULL;
+      if (end)
+         end(user);
+   }
+
    /* Release any animation state (decoder + file buffer) */
    gfx_thumbnail_anim_close(thumbnail);
 
-   /* Unload texture */
-   if (thumbnail->texture)
-      video_driver_texture_unload(&thumbnail->texture);
+   /* The texture goes with the surface, which also outlives any
+    * image of it still on its way to the video thread */
+   if (thumbnail->anim_surface)
+   {
+      gfx_surface_free((gfx_surface_t*)thumbnail->anim_surface);
+      thumbnail->anim_surface = NULL;
+   }
 
    /* Ensure any 'fade in' animation is killed */
    if (thumbnail->flags & GFX_THUMB_FLAG_FADE_ACTIVE)
@@ -2113,12 +2227,17 @@ void gfx_thumbnail_reset(gfx_thumbnail_t *thumbnail)
 
    /* Reset all parameters. Uploads still on their way to the video
     * thread learn on delivery that this reset happened. */
-   thumbnail->upload_seq++;
-   thumbnail->anim_inflight = 0;
    GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_UNKNOWN);
    thumbnail->texture     = 0;
-   thumbnail->width       = 0;
-   thumbnail->height      = 0;
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+   if (thumbnail->music_gpu)
+   {
+      gfx_music_gpu_retire((gfx_music_gpu_t*)thumbnail->music_gpu);
+      thumbnail->music_gpu = NULL;
+   }
+#endif
+   thumbnail->file_hash   = 0;
+   thumbnail->dims        = 0;
    thumbnail->alpha       = 0.0f;
    thumbnail->delay_timer = 0.0f;
    thumbnail->flags       = 0;
@@ -2511,20 +2630,24 @@ void gfx_thumbnail_process_streams(
  * scaling within a rectangle of (width x height) */
 void gfx_thumbnail_get_draw_dimensions(
       gfx_thumbnail_t *thumbnail,
-      unsigned width, unsigned height, float scale_factor,
+      unsigned dims, float scale_factor,
       float *draw_width, float *draw_height)
 {
-   float core_aspect;
-   float display_aspect;
+   float width                    = (float)VIDEO_SCALE_W(dims);
+   float height                   = (float)VIDEO_SCALE_H(dims);
+   float thumb_w, thumb_h, dw, dh;
    float thumbnail_aspect;
+   /* thumbnail_aspect / core_aspect: 1 when the core's aspect is not
+    * applied, which leaves the sizes below as they are. */
+   float core_ratio               = 1.0f;
    video_driver_state_t *video_st = video_state_get_ptr();
 
    /* Sanity check */
    if (   !thumbnail
-       || (width             < 1)
-       || (height            < 1)
-       || (thumbnail->width  < 1)
-       || (thumbnail->height < 1))
+       || (width  < 1.0f)
+       || (height < 1.0f)
+       || (VIDEO_SCALE_W(thumbnail->dims) < 1)
+       || (VIDEO_SCALE_H(thumbnail->dims) < 1))
    {
       *draw_width  = 0.0f;
       *draw_height = 0.0f;
@@ -2533,47 +2656,35 @@ void gfx_thumbnail_get_draw_dimensions(
 
    /* Account for display/thumbnail/core aspect ratio
     * differences */
-   display_aspect   = (float)width            / (float)height;
-   thumbnail_aspect = (float)thumbnail->width / (float)thumbnail->height;
-   core_aspect      = ((thumbnail->flags & GFX_THUMB_FLAG_CORE_ASPECT)
-         && video_st && video_st->av_info.geometry.aspect_ratio > 0)
-               ? video_st->av_info.geometry.aspect_ratio
-               : thumbnail_aspect;
+   thumb_w          = (float)VIDEO_SCALE_W(thumbnail->dims);
+   thumb_h          = (float)VIDEO_SCALE_H(thumbnail->dims);
+   thumbnail_aspect = thumb_w / thumb_h;
+   if (thumbnail->flags & GFX_THUMB_FLAG_CORE_ASPECT)
+      core_ratio    = (video_st && video_st->av_info.geometry.aspect_ratio > 0)
+         ? thumbnail_aspect / video_st->av_info.geometry.aspect_ratio
+         : 1.0f;
 
-   if (thumbnail_aspect > display_aspect)
+   if (thumbnail_aspect > width / height)
    {
-      *draw_width  = (float)width;
-      *draw_height = (float)thumbnail->height * (*draw_width / (float)thumbnail->width);
-
-      if (thumbnail->flags & GFX_THUMB_FLAG_CORE_ASPECT)
+      dw = width;
+      dh = thumb_h * (dw / thumb_w) * core_ratio;
+      if ((thumbnail->flags & GFX_THUMB_FLAG_CORE_ASPECT) && dh > height)
       {
-         *draw_height = *draw_height * (thumbnail_aspect / core_aspect);
-
-         if (*draw_height > height)
-         {
-            *draw_height = (float)height;
-            *draw_width  = (float)thumbnail->width * (*draw_height / (float)thumbnail->height);
-            *draw_width  = *draw_width / (thumbnail_aspect / core_aspect);
-         }
+         dh = height;
+         dw = thumb_w * (dh / thumb_h) / core_ratio;
       }
    }
    else
    {
-      *draw_height = (float)height;
-      *draw_width  = (float)thumbnail->width * (*draw_height / (float)thumbnail->height);
-
-      if (thumbnail->flags & GFX_THUMB_FLAG_CORE_ASPECT)
-         *draw_width  = *draw_width / (thumbnail_aspect / core_aspect);
+      dh = height;
+      dw = thumb_w * (dh / thumb_h) / core_ratio;
    }
 
    /* Final overwidth check */
-   if (*draw_width > width)
+   if (dw > width)
    {
-      *draw_width  = (float)width;
-      *draw_height = (float)thumbnail->height * (*draw_width / (float)thumbnail->width);
-
-      if (thumbnail->flags & GFX_THUMB_FLAG_CORE_ASPECT)
-         *draw_height = *draw_height * (thumbnail_aspect / core_aspect);
+      dw = width;
+      dh = thumb_h * (dw / thumb_w) * core_ratio;
    }
 
    /* Account for scale factor
@@ -2583,8 +2694,8 @@ void gfx_thumbnail_get_draw_dimensions(
     *   that extends beyond the bounding box. But even if
     *   it didn't, we can't get real screen dimensions
     *   without scaling manually... */
-   *draw_width  *= scale_factor;
-   *draw_height *= scale_factor;
+   *draw_width  = dw * scale_factor;
+   *draw_height = dh * scale_factor;
 }
 
 /* Draws specified thumbnail with specified alignment
@@ -2597,16 +2708,19 @@ void gfx_thumbnail_get_draw_dimensions(
  *       (width x height) rectangle (alignment + aspect
  *       correct scaling is preserved). Use with caution */
 
-void gfx_thumbnail_draw(
+static void gfx_thumbnail_draw_internal(
       void *userdata,
-      unsigned video_width,
-      unsigned video_height,
+      unsigned video_dims,
       gfx_thumbnail_t *thumbnail,
-      float x, float y, unsigned width, unsigned height,
+      float x, float y, unsigned dims,
       enum gfx_thumbnail_alignment alignment,
       float alpha, float scale_factor,
-      gfx_thumbnail_shadow_t *shadow)
+      gfx_thumbnail_shadow_t *shadow, bool shader)
 {
+   unsigned video_width              = VIDEO_SCALE_W(video_dims);
+   unsigned video_height             = VIDEO_SCALE_H(video_dims);
+   unsigned width                    = VIDEO_SCALE_W(dims);
+   unsigned height                   = VIDEO_SCALE_H(dims);
    gfx_display_t            *p_disp  = disp_get_ptr();
    gfx_display_ctx_driver_t *dispctx = p_disp->dispctx;
    /* Sanity check */
@@ -2635,13 +2749,13 @@ void gfx_thumbnail_draw(
       float draw_x;
       float draw_y;
 
-      /* Snapshot fields — read once, use local copies for the
+      /* Snapshot fields â€” read once, use local copies for the
        * remainder of this draw call.  The main thread may update
        * the live struct concurrently (upload callback, reset, or
        * animation tick on alpha), but these locals are stable. */
       uintptr_t thumb_texture = thumbnail->texture;
-      unsigned  thumb_width   = thumbnail->width;
-      unsigned  thumb_height  = thumbnail->height;
+      unsigned  thumb_width   = VIDEO_SCALE_W(thumbnail->dims);
+      unsigned  thumb_height  = VIDEO_SCALE_H(thumbnail->dims);
       float     thumb_alpha   = thumbnail->alpha;
       uint8_t   thumb_flags   = thumbnail->flags;
 
@@ -2666,8 +2780,7 @@ void gfx_thumbnail_draw(
       {
          gfx_thumbnail_t thumb_snapshot;
          thumb_snapshot.texture = thumb_texture;
-         thumb_snapshot.width   = thumb_width;
-         thumb_snapshot.height  = thumb_height;
+         thumb_snapshot.dims    = VIDEO_SCALE_PACK(thumb_width, thumb_height);
          thumb_snapshot.alpha   = thumb_alpha;
          thumb_snapshot.flags   = thumb_flags;
          /* Local snapshot: initialise the atomic-typed status
@@ -2678,7 +2791,7 @@ void gfx_thumbnail_draw(
          retro_atomic_int_init(&thumb_snapshot.status, GFX_THUMBNAIL_STATUS_AVAILABLE);
          thumb_snapshot.delay_timer = 0.0f;
          gfx_thumbnail_get_draw_dimensions(
-               &thumb_snapshot, width, height, scale_factor,
+               &thumb_snapshot, dims, scale_factor,
                &draw_width, &draw_height);
       }
 
@@ -2715,6 +2828,7 @@ void gfx_thumbnail_draw(
       draw.matrix_data     = &mymat;
       draw.texture         = thumb_texture;
       draw.pipeline_id     = 0;
+      draw.effect          = NULL;
 
       /* Set thumbnail alignment within bounding box */
       switch (alignment)
@@ -2797,32 +2911,87 @@ void gfx_thumbnail_draw(
 
             /* Apply shadow draw object configuration */
             coords.color = (const float*)shadow_color;
-            draw.width   = (unsigned)shadow_width;
-            draw.height  = (unsigned)shadow_height;
-            draw.x       = shadow_x;
-            draw.y       = shadow_y;
+            draw.dims    = VIDEO_SCALE_PACK((unsigned)shadow_width, (unsigned)shadow_height);
+            draw.pos     = VIDEO_POS_PACK(VIDEO_PX(shadow_x),
+                  VIDEO_PX(shadow_y));
 
             /* Draw shadow */
-            if (draw.height > 0 && draw.width > 0)
+            if (VIDEO_SCALE_H(draw.dims) > 0 && VIDEO_SCALE_W(draw.dims) > 0)
                gfx_display_draw(dispctx, &draw, userdata,
-                        video_width, video_height);
+                        VIDEO_SCALE_PACK(video_width, video_height));
          }
       }
 
       /* Final thumbnail draw object configuration */
       coords.color = (const float*)thumbnail_color;
-      draw.width   = (unsigned)draw_width;
-      draw.height  = (unsigned)draw_height;
-      draw.x       = draw_x;
-      draw.y       = draw_y;
+      draw.dims    = VIDEO_SCALE_PACK((unsigned)draw_width, (unsigned)draw_height);
+      draw.pos     = VIDEO_POS_PACK(VIDEO_PX(draw_x), VIDEO_PX(draw_y));
 
-      /* Draw thumbnail */
-      if (draw.height > 0 && draw.width > 0)
-         gfx_display_draw(dispctx, &draw, userdata,
-               video_width, video_height);
+      /* A turned texture: the quad's corners take the texture
+       * coordinates turned with it, as one strip in the order the
+       * display batch sends - bottom left, bottom right, top left, top
+       * right - over the whole screen */
+      if (     GFX_THUMB_TURNS(thumb_flags)
+            && dispctx->handles_vertex_strip
+            && VIDEO_SCALE_H(draw.dims) > 0 && VIDEO_SCALE_W(draw.dims) > 0)
+      {
+         /* Each corner's (u, v) by quarter turns clockwise */
+         static const float turned_uv[4][8] = {
+            { 0.0f, 1.0f,  1.0f, 1.0f,  0.0f, 0.0f,  1.0f, 0.0f },
+            { 1.0f, 1.0f,  1.0f, 0.0f,  0.0f, 1.0f,  0.0f, 0.0f },
+            { 1.0f, 0.0f,  0.0f, 0.0f,  1.0f, 1.0f,  0.0f, 1.0f },
+            { 0.0f, 0.0f,  0.0f, 1.0f,  1.0f, 0.0f,  1.0f, 1.0f }
+         };
+         float x0 = (float)VIDEO_POS_X(draw.pos) / (float)video_width;
+         float x1 = (float)(VIDEO_POS_X(draw.pos)
+               + (int)VIDEO_SCALE_W(draw.dims)) / (float)video_width;
+         float y0 = (float)VIDEO_POS_Y(draw.pos) / (float)video_height;
+         float y1 = (float)(VIDEO_POS_Y(draw.pos)
+               + (int)VIDEO_SCALE_H(draw.dims)) / (float)video_height;
+         float vertex[8];
+         vertex[0] = x0; vertex[1] = y0;
+         vertex[2] = x1; vertex[3] = y0;
+         vertex[4] = x0; vertex[5] = y1;
+         vertex[6] = x1; vertex[7] = y1;
+         coords.vertex    = vertex;
+         coords.tex_coord = turned_uv[GFX_THUMB_TURNS(thumb_flags)];
+         draw.pos         = VIDEO_POS_PACK(0, 0);
+         draw.dims        = video_dims;
+         draw.matrix_data = NULL;
+         gfx_display_draw(dispctx, &draw, userdata, video_dims);
+      }
+      /* The surface owns this texture through the draw, as for a plain quad. */
+      else if (VIDEO_SCALE_H(draw.dims) > 0 && VIDEO_SCALE_W(draw.dims) > 0
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+            && !gfx_music_gpu_draw(p_disp, userdata, video_dims, thumb_texture,
+               draw.pos, draw.dims, thumbnail_alpha, shader)
+#endif
+            && !(shader && dispctx->media_shader_draw && thumbnail_alpha >= 0.9999f
+               && gfx_display_draw_media_shader(dispctx, userdata, thumb_texture,
+                  VIDEO_SCALE_PACK(thumb_width, thumb_height), video_dims,
+                  draw.pos, draw.dims)))
+         gfx_display_draw(dispctx, &draw, userdata, video_dims);
 
       gfx_display_blend_end(dispctx, userdata);
    }
+}
+
+void gfx_thumbnail_draw(void *userdata, unsigned video_dims,
+      gfx_thumbnail_t *thumbnail, float x, float y, unsigned dims,
+      enum gfx_thumbnail_alignment alignment, float alpha, float scale_factor,
+      gfx_thumbnail_shadow_t *shadow)
+{
+   gfx_thumbnail_draw_internal(userdata, video_dims, thumbnail, x, y, dims,
+         alignment, alpha, scale_factor, shadow, false);
+}
+
+void gfx_thumbnail_draw_shader(void *userdata, unsigned video_dims,
+      gfx_thumbnail_t *thumbnail, float x, float y, unsigned dims,
+      enum gfx_thumbnail_alignment alignment, float alpha, float scale_factor,
+      gfx_thumbnail_shadow_t *shadow)
+{
+   gfx_thumbnail_draw_internal(userdata, video_dims, thumbnail, x, y, dims,
+         alignment, alpha, scale_factor, shadow, true);
 }
 
 /* Returns currently set thumbnail 'type' (Named_Snaps,
@@ -2924,6 +3093,7 @@ void gfx_thumbnail_path_reset(gfx_thumbnail_path_data_t *path_data)
    if (!path_data)
       return;
 
+   path_data->playlist_use_filename = false;
    path_data->system_len           = 0;
    path_data->system[0]            = '\0';
    path_data->content_path[0]      = '\0';
@@ -3138,6 +3308,7 @@ bool gfx_thumbnail_set_content(gfx_thumbnail_path_data_t *path_data, const char 
    path_data->playlist_right_mode  = PLAYLIST_THUMBNAIL_MODE_DEFAULT;
    path_data->playlist_left_mode   = PLAYLIST_THUMBNAIL_MODE_DEFAULT;
    path_data->playlist_index       = 0;
+   path_data->playlist_use_filename = false;
 
    if (!label || !*label)
       return false;
@@ -3189,6 +3360,7 @@ bool gfx_thumbnail_set_content_image(
    path_data->playlist_right_mode  = PLAYLIST_THUMBNAIL_MODE_DEFAULT;
    path_data->playlist_left_mode   = PLAYLIST_THUMBNAIL_MODE_DEFAULT;
    path_data->playlist_index       = 0;
+   path_data->playlist_use_filename = false;
 
    if ((!img_dir || !*img_dir) || (!img_name || !*img_name))
       return false;
@@ -3197,8 +3369,16 @@ bool gfx_thumbnail_set_content_image(
     * pipeline decodes like an animated WebP), can serve as their own
     * thumbnail */
    if (   (path_is_media_type(img_name) != RARCH_CONTENT_IMAGE)
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+       && (path_is_media_type(img_name) != RARCH_CONTENT_MUSIC)
+#endif
        && (image_texture_get_type(img_name) != IMAGE_TYPE_WEBM)
        && (image_texture_get_type(img_name) != IMAGE_TYPE_MP4))
+      return false;
+
+   /* Streamed media in archives keeps its content-core load path. */
+   if ((path_is_compressed_file(img_dir) || path_contains_compressed_file(img_dir))
+         && path_is_media_type(img_name) != RARCH_CONTENT_IMAGE)
       return false;
 
    /* Cache content image name */
@@ -3211,8 +3391,12 @@ bool gfx_thumbnail_set_content_image(
          sizeof(path_data->content_label));
 
    /* Set file path */
-   fill_pathname_join_special(path_data->content_path,
-      img_dir, img_name, sizeof(path_data->content_path));
+   if (path_is_compressed_file(img_dir))
+      fill_pathname_join_delim(path_data->content_path,
+            img_dir, img_name, '#', sizeof(path_data->content_path));
+   else
+      fill_pathname_join_special(path_data->content_path,
+            img_dir, img_name, sizeof(path_data->content_path));
 
    /* Set core name to "imageviewer" */
    strlcpy_lit(path_data->content_core_name,
@@ -3224,6 +3408,14 @@ bool gfx_thumbnail_set_content_image(
     * but not actually used...) */
    strlcpy_lit(path_data->content_db_name,
          "_images_", sizeof(path_data->content_db_name));
+
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+   if (path_is_media_type(img_name) == RARCH_CONTENT_MUSIC)
+   {
+      strlcpy_lit(path_data->content_core_name, "musicplayer", sizeof(path_data->content_core_name));
+      strlcpy_lit(path_data->content_db_name, "_music_", sizeof(path_data->content_db_name));
+   }
+#endif
 
    /* Redundant error check */
    return *path_data->content_path;
@@ -3266,6 +3458,7 @@ bool gfx_thumbnail_set_content_playlist(
    path_data->playlist_right_mode     = PLAYLIST_THUMBNAIL_MODE_DEFAULT;
    path_data->playlist_left_mode      = PLAYLIST_THUMBNAIL_MODE_DEFAULT;
    path_data->playlist_index          = 0;
+   path_data->playlist_use_filename   = false;
 
    if (!playlist)
       return false;
@@ -3279,6 +3472,8 @@ bool gfx_thumbnail_set_content_playlist(
    if (!entry)
       return false;
 
+   path_data->playlist_use_filename =
+         playlist_thumbnail_match_with_filename(playlist);
    content_path  = entry->path;
    content_label = entry->label;
    core_name     = entry->core_name;
@@ -3341,32 +3536,8 @@ bool gfx_thumbnail_set_content_playlist(
    if (!db_name || !*db_name)
       playlist_get_db_name(playlist, idx, &db_name);
    if (db_name && *db_name)
-   {
-      /* Hack: There is only one MAME thumbnail repo,
-       * so filter any input starting with 'MAME...' */
-      if (strncmp(db_name, "MAME", 4) == 0)
-      {
-         path_data->content_db_name[0] = path_data->content_db_name[2] = 'M';
-         path_data->content_db_name[1] = 'A';
-         path_data->content_db_name[3] = 'E';
-         path_data->content_db_name[4] = '\0';
-      }
-      else
-      {
-         char tmp_buf[NAME_MAX_LENGTH];
-         const char *pos      = strchr(db_name, '|');
-         /* If db_name comes from core info, and there are multiple
-          * databases mentioned separated by |, use only first one */
-         if (pos && (size_t) (pos - db_name) + 1 < sizeof(tmp_buf))
-            strlcpy(tmp_buf, db_name, (size_t)(pos - db_name) + 1);
-         else
-            strlcpy(tmp_buf, db_name, sizeof(tmp_buf));
-
-         fill_pathname(path_data->content_db_name,
-               tmp_buf, "",
-               sizeof(path_data->content_db_name));
-      }
-   }
+      gfx_thumbnail_system_name(path_data->content_db_name,
+            sizeof(path_data->content_db_name), db_name);
 
    /* Playlist entry is valid -> it is now 'safe' to
     * extract any remaining playlist metadata
@@ -3393,7 +3564,11 @@ void gfx_thumbnail_dir_config_capture(gfx_thumbnail_dir_config_t *cfg)
    settings_t *settings        = config_get_ptr();
    strlcpy(cfg->dir_thumbnails, settings->paths.directory_thumbnails,
          sizeof(cfg->dir_thumbnails));
+   cfg->playlist_use_filename  = settings->bools.playlist_use_filename;
    cfg->playlist_allow_non_png = settings->bools.playlist_allow_non_png;
+   cfg->playlist_thumbnail_other_regions =
+         settings->bools.playlist_thumbnail_other_regions;
+   cfg->use_results            = false;
    cfg->gfx_thumbnails         = settings->uints.gfx_thumbnails;
    cfg->menu_left_thumbnails   = settings->uints.menu_left_thumbnails;
    cfg->menu_icon_thumbnails   = settings->uints.menu_icon_thumbnails;
@@ -3405,6 +3580,7 @@ bool gfx_thumbnail_update_path(
 {
    gfx_thumbnail_dir_config_t cfg;
    gfx_thumbnail_dir_config_capture(&cfg);
+   cfg.use_results = true;
    return gfx_thumbnail_update_path_cfg(path_data, thumbnail_id, &cfg);
 }
 
@@ -3421,22 +3597,6 @@ bool gfx_thumbnail_update_path_cfg(
    unsigned gfx_thumbnails       = cfg->gfx_thumbnails;
    unsigned menu_left_thumbnails = cfg->menu_left_thumbnails;
    unsigned menu_icon_thumbnails = cfg->menu_icon_thumbnails;
-   /* Thumbnail extension order. The default (i.e. png) is always the first. */
-   const char* const SUPPORTED_THUMBNAIL_EXTENSIONS[] = { ".png", ".jpg", ".jpeg", ".bmp", ".tga",
-#ifdef HAVE_RWEBP
-         ".webp",
-#endif
-#ifdef HAVE_RWEBM
-         ".webm",
-#endif
-#ifdef HAVE_RMP4
-         ".mp4",
-#endif
-         0 };
-   /* Entries before the terminating null */
-#define MAX_SUPPORTED_THUMBNAIL_EXTENSIONS \
-   ((int)(sizeof(SUPPORTED_THUMBNAIL_EXTENSIONS) / \
-          sizeof(SUPPORTED_THUMBNAIL_EXTENSIONS[0])) - 1)
 
    if (!path_data)
       return false;
@@ -3460,7 +3620,9 @@ bool gfx_thumbnail_update_path_cfg(
    content_dir[0]    = '\0';
 
    /* Sundry error checking */
-   if (!dir_thumbnails || !*dir_thumbnails)
+   if ((!dir_thumbnails || !*dir_thumbnails)
+         && !string_is_equal(path_data->content_core_name, "imageviewer")
+         && !string_is_equal(path_data->content_core_name, "musicplayer"))
       return false;
 
    if (!gfx_thumbnail_is_enabled_values(path_data, thumbnail_id,
@@ -3502,10 +3664,12 @@ bool gfx_thumbnail_update_path_cfg(
    /* > Special case: thumbnail for imageviewer content
     *   is the image file itself */
    if (   memcmp(system_name, "images_history", sizeof("images_history")) == 0
-       || memcmp(path_data->content_core_name, "imageviewer", sizeof("imageviewer")) == 0)
+       || memcmp(path_data->content_core_name, "imageviewer", sizeof("imageviewer")) == 0
+       || string_is_equal(path_data->content_core_name, "musicplayer"))
    {
       /* imageviewer content is identical for left and right thumbnails */
-      if (path_is_media_type(path_data->content_path) == RARCH_CONTENT_IMAGE)
+      if (path_is_media_type(path_data->content_path) == RARCH_CONTENT_IMAGE
+            || path_is_media_type(path_data->content_path) == RARCH_CONTENT_MUSIC)
          strlcpy(thumbnail_path,
                path_data->content_path, PATH_MAX_LENGTH * sizeof(char));
       /* A WebM or MP4 file is likewise its own (animated) thumbnail.
@@ -3563,13 +3727,13 @@ bool gfx_thumbnail_update_path_cfg(
 
          if (playlist_allow_non_png && thumbnail_path && *thumbnail_path)
          {
-            for (i = 1; i < MAX_SUPPORTED_THUMBNAIL_EXTENSIONS && !thumbnail_found; i++)
+            for (i = 1; gfx_thumbnail_image_exts[i] && !thumbnail_found; i++)
             {
                if (!path_get_extension_mutable(thumbnail_path))
                   continue;
 
                strlcpy(path_get_extension_mutable(thumbnail_path),
-                     SUPPORTED_THUMBNAIL_EXTENSIONS[i], 6);
+                     gfx_thumbnail_image_exts[i], 6);
                thumbnail_found = path_is_valid(thumbnail_path);
             }
          }
@@ -3586,39 +3750,65 @@ bool gfx_thumbnail_update_path_cfg(
 
          if (playlist_allow_non_png && thumbnail_path && *thumbnail_path)
          {
-            for (i = 1; i < MAX_SUPPORTED_THUMBNAIL_EXTENSIONS && !thumbnail_found; i++)
+            for (i = 1; gfx_thumbnail_image_exts[i] && !thumbnail_found; i++)
             {
                if (!path_get_extension_mutable(thumbnail_path))
                   continue;
 
                strlcpy(path_get_extension_mutable(thumbnail_path),
-                     SUPPORTED_THUMBNAIL_EXTENSIONS[i], 6);
+                     gfx_thumbnail_image_exts[i], 6);
                thumbnail_found = path_is_valid(thumbnail_path);
             }
          }
       }
 
-      /* >> Add content image - third try with shortened name (title only) */
-      if (!thumbnail_found && *path_data->content_img_short)
+      /* Explicit filename matching also accepts a title-only local image. */
+      if (!thumbnail_found && (cfg->playlist_use_filename
+               || path_data->playlist_use_filename))
       {
-         thumbnail_path[0] = '\0';
-         fill_pathname_join_special(thumbnail_path, tmp_buf,
-               path_data->content_img_short, PATH_MAX_LENGTH * sizeof(char));
-         thumbnail_found = path_is_valid(thumbnail_path);
-
-         if (playlist_allow_non_png && thumbnail_path && *thumbnail_path)
+         const char *filename = *path_data->content_img_full
+            ? path_data->content_img_full : path_data->content_img;
+         const char *bracket = strstr(filename, " (");
+         if (bracket && bracket != filename)
          {
-            for (i = 1; i < MAX_SUPPORTED_THUMBNAIL_EXTENSIONS && !thumbnail_found; i++)
+            size_t title_len = bracket - filename;
+            size_t dir_len = fill_pathname_join_special(thumbnail_path,
+                  tmp_buf, "", PATH_MAX_LENGTH);
+            if (dir_len < PATH_MAX_LENGTH
+                  && title_len + sizeof(".png") <= PATH_MAX_LENGTH - dir_len)
             {
-               if (!path_get_extension_mutable(thumbnail_path))
-                  continue;
-
-               strlcpy(path_get_extension_mutable(thumbnail_path),
-                     SUPPORTED_THUMBNAIL_EXTENSIONS[i], 6);
+               memcpy(thumbnail_path + dir_len, filename, title_len);
+               memcpy(thumbnail_path + dir_len + title_len, ".png", sizeof(".png"));
                thumbnail_found = path_is_valid(thumbnail_path);
+               if (playlist_allow_non_png)
+                  for (i = 1; gfx_thumbnail_image_exts[i] && !thumbnail_found; i++)
+                  {
+                     char *extension = thumbnail_path + dir_len + title_len;
+                     size_t capacity = PATH_MAX_LENGTH - (extension - thumbnail_path);
+                     if (strlen(gfx_thumbnail_image_exts[i]) >= capacity)
+                        continue;
+                     strlcpy(extension, gfx_thumbnail_image_exts[i], capacity);
+                     thumbnail_found = path_is_valid(thumbnail_path);
+                  }
             }
+            else
+               thumbnail_path[0] = '\0';
          }
       }
+
+      /* >> Then the match the thumbnail task stored for this entry */
+      if (!thumbnail_found && cfg->use_results)
+      {
+         const char *match = gfx_thumbnail_results_lookup(
+               path_data->content_path, path_data->content_label,
+               system_name, gfx_thumbnail_result_type_of(type),
+               playlist_allow_non_png);
+         if (match && gfx_thumbnail_name_allowed(match,
+                  playlist_allow_non_png))
+            fill_pathname_join_special(thumbnail_path, tmp_buf,
+                  match, PATH_MAX_LENGTH * sizeof(char));
+      }
+
       /* This logic is valid for locally stored thumbnails. For optional downloads,
        * gfx_thumbnail_get_img_name() is used */
    }
@@ -3674,14 +3864,13 @@ void gfx_savestate_thumbnail_get_path(
 {
    size_t _len;
    playlist_t *playlist = playlist_get_cached();
+   /* Holds the path state_name points into, when it is built here */
+   void *owned          = NULL;
 
    if (!s || !len)
       return;
 
    s[0] = '\0';
-
-   if (!state_name || !*state_name)
-      return;
 
 #ifdef HAVE_MENU
    if (playlist)
@@ -3696,8 +3885,8 @@ void gfx_savestate_thumbnail_get_path(
       if (entry && *entry->path)
       {
          size_t _len;
-         /* Four path buffers in one heap block: even at the console
-          * PATH_MAX_LENGTH of 512 the set is a whole 2 KiB stack
+         /* Three path buffers in one heap block: even at the console
+          * PATH_MAX_LENGTH of 512 the set is most of a 2 KiB stack
           * budget, and this runs from the menu task path.  On
           * allocation failure the thumbnail path is simply not
           * resolved -- the caller already treats an empty result as
@@ -3706,42 +3895,81 @@ void gfx_savestate_thumbnail_get_path(
          {
             char new_path[PATH_MAX_LENGTH];
             char entry_basename[PATH_MAX_LENGTH];
-            char old_savefile_dir[PATH_MAX_LENGTH];
-            char old_savestate_dir[PATH_MAX_LENGTH];
+            char new_savestate_dir[PATH_MAX_LENGTH];
          } *pb = (struct gfx_ss_thumb_paths*)calloc(1, sizeof(*pb));
          char *new_path          = pb ? pb->new_path : NULL;
          char *entry_basename    = pb ? pb->entry_basename : NULL;
-         char *old_savefile_dir  = pb ? pb->old_savefile_dir : NULL;
-         char *old_savestate_dir = pb ? pb->old_savestate_dir : NULL;
+         char *new_savestate_dir = pb ? pb->new_savestate_dir : NULL;
+         settings_t *settings    = config_get_ptr();
+         const char *core        = runloop_st->system.info.library_name;
+         bool sorted             = false;
+         char *delim;
 
          if (!pb)
             return;
 
-         strlcpy(old_savefile_dir, runloop_st->savefile_dir, PATH_MAX_LENGTH);
-         strlcpy(old_savestate_dir, runloop_st->savestate_dir, PATH_MAX_LENGTH);
+         /* The configured folder, as a content load starts from: the
+          * current one is whatever the last content was redirected to,
+          * or empty when none has run. */
+         strlcpy(new_savestate_dir, dir_get_ptr(RARCH_DIR_SAVESTATE),
+               PATH_MAX_LENGTH);
 
-         strlcpy(new_path, entry->path, PATH_MAX_LENGTH);
+         fill_pathname_expand_special(new_path, entry->path, PATH_MAX_LENGTH);
+         if ((delim = (char*)path_get_archive_delim(new_path)))
+         {
+            *delim = '\0';
+            if (!runloop_st->system.info.block_extract)
+            {
+               path_basedir(new_path);
+               fill_pathname_dir(new_path, entry->path, "", PATH_MAX_LENGTH);
+            }
+         }
          path_remove_extension(new_path);
 
          _len = strlcpy(entry_basename, path_basename(new_path), PATH_MAX_LENGTH);
          _len = strlcpy_lit(entry_basename + _len, ".state", PATH_MAX_LENGTH - _len);
 
-         /* Set temporary save redirection paths */
-         runloop_path_set_redirect(config_get_ptr(), old_savefile_dir, old_savestate_dir);
+         if (settings->bools.savestates_in_content_dir || !*new_savestate_dir)
+            fill_pathname_basedir(new_savestate_dir, new_path, PATH_MAX_LENGTH);
+
+         _len = strcspn(new_path, "/\\");
+
+         if (     *new_savestate_dir
+               && core && *core
+               && !string_is_equal(core, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_CORE))
+               && !(   settings->bools.sort_savestates_by_content_enable
+                    && _len && new_path[_len - 1] == ':'
+                    && path_basename(new_path) == new_path + _len + 1))
+         {
+            if (settings->bools.sort_savestates_by_content_enable)
+            {
+               _len = fill_pathname_slash(new_savestate_dir, PATH_MAX_LENGTH);
+               fill_pathname_parent_dir_name(new_savestate_dir + _len,
+                     new_path, PATH_MAX_LENGTH - _len);
+            }
+            if (settings->bools.sort_savestates_enable)
+               fill_pathname_join(new_savestate_dir, new_savestate_dir,
+                     core, PATH_MAX_LENGTH);
+            sorted =    settings->bools.sort_savestates_enable
+                     || settings->bools.sort_savestates_by_content_enable;
+         }
+
+         /* A load creates a sorted folder; an unsorted one that is
+          * missing leaves states named after the content, beside it */
+         if (!sorted && !path_is_directory(new_savestate_dir))
+            fill_pathname_basedir(new_savestate_dir, new_path, PATH_MAX_LENGTH);
 
          fill_pathname_join_special(new_path,
-               runloop_st->savestate_dir, entry_basename, PATH_MAX_LENGTH);
+               new_savestate_dir, entry_basename, PATH_MAX_LENGTH);
 
-         /* Restore current save redirection paths */
-         dir_set(RARCH_DIR_CURRENT_SAVEFILE, old_savefile_dir);
-         dir_set(RARCH_DIR_CURRENT_SAVESTATE, old_savestate_dir);
-
-         state_name = strdup(new_path);
-      
-         free(pb);
+         state_name = new_path;
+         owned      = pb;
       }
    }
 #endif /* HAVE_MENU */
+
+   if (!state_name || !*state_name)
+      return;
 
    _len = strlcpy(s, state_name, len);
 
@@ -3767,7 +3995,10 @@ void gfx_savestate_thumbnail_get_path(
    {
       int n = snprintf(s + _len, len - _len, "%d", state_slot);
       if (n < 0)
+      {
+         free(owned);
          return;
+      }
       _len += (size_t)n;
       if (_len >= len)
          _len = len - 1;
@@ -3780,4 +4011,5 @@ void gfx_savestate_thumbnail_get_path(
    }
 
    strlcpy(s + _len, FILE_PATH_PNG_EXTENSION, len - _len);
+   free(owned);
 }

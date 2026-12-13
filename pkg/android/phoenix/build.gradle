@@ -23,6 +23,7 @@ allprojects {
 }
 
 apply plugin: 'com.android.application'
+apply from: 'native-build-jobs.gradle'
 
 android {
   namespace "com.retroarch"
@@ -44,11 +45,12 @@ android {
     targetSdkVersion 36
     externalNativeBuild {
       ndkBuild {
-        arguments "-j${Runtime.runtime.availableProcessors()}"
+        arguments "-j${retroarchNativeJobs}"
       }
     }
     versionCode = (System.currentTimeMillis() / 1000).toInteger()
     versionName "${getManifestAttribute("versionName")}_GIT"
+    buildConfigField "boolean", "META_QUEST_BUILD", "false"
   }
 
   android {
@@ -103,7 +105,7 @@ android {
 
       externalNativeBuild {
         ndkBuild {
-          arguments "-j${Runtime.runtime.availableProcessors()}", "PLAY_STORE_BUILD=1"
+          arguments "-j${retroarchNativeJobs}", "PLAY_STORE_BUILD=1"
         }
       }
     }
@@ -125,7 +127,26 @@ android {
 
       externalNativeBuild {
         ndkBuild {
-          arguments "-j${Runtime.runtime.availableProcessors()}", "PLAY_STORE_BUILD=1"
+          arguments "-j${retroarchNativeJobs}", "PLAY_STORE_BUILD=1"
+        }
+      }
+    }
+    quest {
+      minSdkVersion 23
+      targetSdkVersion 34
+      applicationIdSuffix '.quest'
+      resValue "string", "app_name", "RetroArch XR"
+      buildConfigField "boolean", "PLAY_STORE_BUILD", "true"
+      buildConfigField "boolean", "META_QUEST_BUILD", "true"
+
+      dimension "variant"
+      ndk {
+        abiFilters 'arm64-v8a'
+      }
+
+      externalNativeBuild {
+        ndkBuild {
+          arguments "-j${retroarchNativeJobs}", "HAVE_OPENXR=1", "PLAY_STORE_BUILD=1", "META_QUEST_BUILD=1", "GLES=3"
         }
       }
     }
@@ -139,6 +160,12 @@ android {
       jniLibs.srcDir '../phoenix-common/libs'
       jni.srcDirs = []
       res.srcDirs = ['res', '../phoenix-common/res']
+    }
+    debug {
+      manifest.srcFile 'src/debug/AndroidManifest.xml'
+    }
+    release {
+      manifest.srcFile 'src/release/AndroidManifest.xml'
     }
     normal {
       java.srcDirs += ['../play-core-stub']
@@ -155,6 +182,9 @@ android {
     }
     playStorePlus {
       java.srcDirs += ['../play-core-impl']
+    }
+    quest {
+      java.srcDirs += ['../play-core-stub']
     }
   }
 

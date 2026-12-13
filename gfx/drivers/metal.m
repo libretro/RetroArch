@@ -14,8 +14,10 @@
  */
 
 #include <Foundation/Foundation.h>
+#include "../../apple_runtime.h"
 #include <Metal/Metal.h>
 #include <MetalKit/MetalKit.h>
+#include <CoreVideo/CoreVideo.h>
 #include <QuartzCore/QuartzCore.h>
 
 #include <stdio.h>
@@ -32,10 +34,14 @@
 #include <gfx/scaler/scaler.h>
 #include <gfx/video_frame.h>
 #include <formats/image.h>
+#include <streams/image_texture_file.h>
+#include <formats/image_yuv_blit.h>
 #include <retro_inline.h>
 #include <retro_miscellaneous.h>
 #include <retro_math.h>
 #include <retro_assert.h>
+#include <retro_atomic.h>
+#include <features/features_cpu.h>
 #include <libretro.h>
 
 #ifdef HAVE_CONFIG_H
@@ -49,13 +55,19 @@
 #include "../gfx_widgets.h"
 #endif
 
+#include "../../record/drivers/record_metal.h"
 #include "../font_driver.h"
 #include "../video_driver.h"
+#include "../common/media_history.h"
+#include "../common/media_history_ring.h"
+#include "../gfx_instrument.h"
 #ifdef HAVE_THREADS
 #include "../video_thread_wrapper.h"
 #endif
 
 #include "metal.h"
+#include "../common/rgba16_pack.h"
+#include "../common/music_visualizer_shader.h"
 #include "../gfx_display.h"
 #include "../drivers_shader/slang_process.h"
 
@@ -90,6 +102,26 @@
  * called from earlier @implementations. */
 static MTLPixelFormat glslang_format_to_metal(glslang_format fmt);
 static MTLPixelFormat SelectOptimalPixelFormat(MTLPixelFormat fmt);
+
+/* When a drawable reached the display (macOS 10.15.4, iOS/tvOS 10.3).
+ * Declared here rather than taken from the SDK, so the driver builds
+ * against any SDK and decides at runtime whether to ask. */
+@protocol MetalPresentedDrawable
+- (void)addPresentedHandler:(void (^)(id<MTLDrawable> drawable))block;
+- (CFTimeInterval)presentedTime;
+@end
+
+#ifdef RETRO_ATOMIC_HAS_64
+/* When the last presented drawable reached the display, on the
+ * cpu_features_get_time_usec() clock, 0 for not known. Written by the
+ * presented handler on whatever thread Metal runs it, read on the video
+ * thread. File scope rather than on the Context, so the handler holds
+ * no reference to it: a Context torn down with a present in flight is
+ * still released on the thread that owns it. One layer presents at a
+ * time; a late report from a previous one is still a vblank of the same
+ * display. */
+static retro_atomic_64_t metal_presented_at;
+#endif
 
 #pragma mark - Pixel Formats
 
@@ -139,10 +171,59 @@ typedef NS_ENUM(NSUInteger, ViewportResetMode) {
 };
 
 /*! @brief Context contains the render state used by various components */
+/* HDR availability gate.
+ *
+ * Compile-time: the SDK must expose CAMetalLayer's
+ * wantsExtendedDynamicRangeContent property and the PQ colour space name.
+ * The PQ colour space name (kCGColorSpaceITUR_2100_PQ) is the binding
+ * constraint on macOS — introduced in 10.15.4 but gated to macOS 11.0 in
+ * the public headers.  On iOS the EDR surface area on CAMetalLayer was
+ * only exposed in the 16.x SDKs.  tvOS never got a public EDR path:
+ * wantsExtendedDynamicRangeContent / edrMetadata are not part of the
+ * public tvOS interface regardless of SDK version, so HDR is unsupported
+ * there and the driver stays in SDR.
+ *
+ * We key the compile gate off the Availability.h __MAC_... / __IPHONE_...
+ * version tokens rather than AvailabilityMacros.h MAC_OS_X_VERSION_*
+ * constants: the former are defined consistently across all recent SDKs,
+ * while the latter were phased out for newer point releases and checking
+ * them fails silently even when the APIs are in fact present.
+ *
+ * Runtime: the HDR paths are still guarded with cached runtime version
+ * checks (apple_runtime_available) because RetroArch's Apple deployment
+ * targets (macOS 10.13, iOS 11) are lower than the first HDR-capable OS
+ * release on each platform.  When the runtime gate is false the driver
+ * stays in SDR mode.
+ *
+ * METAL_HDR_AVAILABLE guards compile-time only. Whenever we touch an
+ * HDR-specific API inside those blocks, an apple_runtime_available
+ * check guards runtime dispatch. */
+#include <Availability.h>
+#include <TargetConditionals.h>
+#if defined(TARGET_OS_TV) && TARGET_OS_TV
+#  define METAL_HDR_AVAILABLE 0
+#elif TARGET_OS_OSX && defined(__MAC_11_0)
+#  define METAL_HDR_AVAILABLE 1
+#elif defined(HAVE_COCOATOUCH) && defined(__IPHONE_16_0)
+#  define METAL_HDR_AVAILABLE 1
+#else
+#  define METAL_HDR_AVAILABLE 0
+#endif
+
+#include "../common/menu_bloom.h"
+
 @interface Context : NSObject
 
+@property (nonatomic, readonly) unsigned bloomDims;
+- (unsigned)beginBloom:(unsigned)dims defer:(BOOL)defer;
+- (void)endBloom:(unsigned)dims defer:(BOOL)defer;
+- (void)compositeBloom:(unsigned)dims;
+- (BOOL)blurRect:(unsigned)videoDims x:(int)x y:(int)y dims:(unsigned)dims
+      alpha:(float)alpha dim:(float)dim;
 @property (nonatomic, readonly) id<MTLDevice> device;
 @property (nonatomic, readonly) id<MTLLibrary> library;
+@property (nonatomic, readonly) void *frameSDRPipeline;
+@property(nonatomic, readonly) BOOL movieHDRSupported;
 @property (nonatomic, readwrite) MTLClearColor clearColor;
 @property (nonatomic, readwrite) video_viewport_t *viewport;
 @property (nonatomic, readonly) Uniforms *uniforms;
@@ -169,12 +250,45 @@ typedef NS_ENUM(NSUInteger, ViewportResetMode) {
                        library:(id<MTLLibrary>)l;
 
 - (Texture *)newTexture:(struct texture_image)image filter:(enum texture_filter_type)filter;
+/* An RGBA8 texture the planar conversion writes, at @image's size; the
+ * frame is the caller's to put in (metal_planar_update). nil when the
+ * conversion cannot be had. */
+- (Texture *)newImportedTexture:(MTLPixelFormat)format width:(unsigned)width
+      height:(unsigned)height filter:(enum texture_filter_type)filter;
+- (Texture *)newPlanarTexture:(const struct texture_image *)image filter:(enum texture_filter_type)filter;
+/* The planar conversion, compiled the first time it is asked for; nil
+ * from then on when it did not compile */
+- (id<MTLComputePipelineState>)planarKernel;
+/* False once the planar conversion has failed to compile: a flag, read
+ * from any thread */
+- (bool)planarAvailable;
 #if TARGET_OS_OSX
 - (Texture *)newTextureCompressed:(const struct texture_compressed *)tc filter:(enum texture_filter_type)filter;
 #endif
 - (id<MTLTexture>)newTexture:(struct texture_image)image mipmapped:(bool)mipmapped;
 - (void)convertFormat:(RPixelFormat)fmt from:(id<MTLTexture>)src to:(id<MTLTexture>)dst;
 - (id<MTLRenderPipelineState>)getStockShader:(int)index blend:(bool)blend;
+/* A menu effect's pipelines, made from its desc: an object the context
+ * keeps until it goes, NULL when they cannot be had */
+- (void *)installEffect:(const gfx_display_effect_desc_t *)desc;
+/* An installed effect's pipeline for the target bound now */
+- (id<MTLRenderPipelineState>)effectState:(void *)effect blend:(bool)blend;
+/* The overlay pipeline for an RGBA16Float (linear scRGB) texture while
+ * HDR is on; nil otherwise. Takes the menu nits and the composite's
+ * ExpandGamut as a float4 at fragment buffer 0. */
+- (id<MTLRenderPipelineState>)linearShader;
+/* What the menu composite pass shows the UI at: the menu nits and the
+ * gamut expansion, for stock_fragment_linear's inverse */
+- (float)hdrMenuNits;
+- (unsigned)hdrExpandGamut;
+/* The pipeline format of whatever UI draws now target */
+- (id<MTLRenderPipelineState>)twinF16:(MTLRenderPipelineDescriptor *)psd;
+/* @psd's pipeline for BGRA8, whose blending keeps coverage in alpha */
+- (id<MTLRenderPipelineState>)sdrState:(MTLRenderPipelineDescriptor *)psd
+                                 error:(NSError **)err;
+/* What draws through rce lands in @tex, cleared, until endLayer */
+- (void)beginLayer:(id<MTLTexture>)tex;
+- (void)endLayer;
 
 /*! @brief resets the viewport for the main render encoder to \a mode */
 - (void)resetRenderViewport:(ViewportResetMode)mode;
@@ -193,10 +307,19 @@ typedef NS_ENUM(NSUInteger, ViewportResetMode) {
 
 /*! @brief end commits the command buffer */
 - (void)end;
+- (void)endWithRecording:(video_frame_info_t *)video_info;
 
 /*! @brief swapBuffers acquires the next drawable, blocking if needed for vsync.
  *  This should be called after end to match Vulkan's swap_buffers timing. */
 - (void)swapBuffers;
+
+/*! @brief Lets go of the drawable just presented without taking the next
+ *  one: the next frame acquires its own when it first draws. */
+- (void)releaseDrawable;
+
+/*! @brief When the last presented drawable reached the display, on the
+ *  cpu_features_get_time_usec() clock; 0 when the OS cannot say. */
+- (retro_time_t)lastPresentTime;
 
 - (void)setRotation:(unsigned)rotation;
 - (bool)readBackBuffer:(uint8_t *)buffer;
@@ -209,17 +332,19 @@ typedef NS_ENUM(NSUInteger, ViewportResetMode) {
  * them.  The composite pass does SDR->HDR10 inverse-tonemap / scRGB scale,
  * or passes through shader-emitted HDR content.
  *
- * hdrOutputMode is one of METAL_HDR_OUTPUT_{OFF,HDR10,SCRGB} — the public
- * settings value.  The composite shader itself also recognises mode 3
+ * hdrOutputMode is the negotiated output encoding, or OFF when colorspace
+ * setup failed. The composite shader itself also recognises mode 3
  * (PQ->scRGB) which is selected internally when the shader chain emits PQ
  * but the swapchain is scRGB.
  *
  * Viewport size is used to size the HDR offscreen + readback buffers. */
 @property (nonatomic, readonly) bool hdrEnabled;
 @property (nonatomic, readonly) unsigned hdrOutputMode;
+#if METAL_HDR_AVAILABLE
 - (void)setHDROutputMode:(unsigned)mode
              viewportWidth:(unsigned)w
             viewportHeight:(unsigned)h;
+#endif
 
 /* Composite the source texture into the current drawable via the HDR encode
  * pipeline (hdr_composite_fragment).  Must be called while a frame is in
@@ -236,9 +361,11 @@ typedef NS_ENUM(NSUInteger, ViewportResetMode) {
  * the current frame's mode / paper-white / expand-gamut state.  The
  * caller supplies the source explicitly: the shader-chain's last-pass RT
  * if a preset is active, or the raw frame texture for the no-shader path. */
+#if METAL_HDR_AVAILABLE
 - (void)hdrComposite:(const HDRUniforms *)uniforms
           fromSource:(id<MTLTexture>)source
-            rotation:(unsigned)rotation;
+            rotation:(unsigned)rotation movieLinear:(BOOL)movieLinear;
+#endif
 
 /* HDR-specific setters exposed for the poke interface. */
 - (void)setHDRPaperWhiteNits:(float)nits;
@@ -249,9 +376,11 @@ typedef NS_ENUM(NSUInteger, ViewportResetMode) {
 
 /* (Re)allocate HDR-mode offscreen textures (readback landing pad and
  * SDR UI overlay) to match a new drawable size.  Called from
- * setViewportWidth:height: on window resize; cheap no-op when the
+ * setViewportDims: on window resize; cheap no-op when the
  * current allocations already match. */
+#if METAL_HDR_AVAILABLE
 - (void)resizeHDRResourcesForWidth:(NSUInteger)w height:(NSUInteger)h;
+#endif
 
 /* Shader-emitted HDR path: set by FrameView after parsing a shader preset,
  * tells the composite fragment to pass the final pass through without
@@ -265,10 +394,12 @@ typedef NS_ENUM(NSUInteger, ViewportResetMode) {
  * readViewport:.  Reports the measured peak / average light levels and
  * which encoding the swapchain used.  Returns NO when HDR is off or
  * capture is unavailable; the caller then falls back to the SDR path. */
+#if METAL_HDR_AVAILABLE
 - (bool)readViewportHDR:(uint16_t *)buffer
                  maxCLL:(float *)outMaxCLL
                 maxFALL:(float *)outMaxFALL
                 isSCRGB:(bool *)outIsSCRGB;
+#endif
 
 /* Current HDRUniforms for composite pass — updated as settings change. */
 - (const HDRUniforms *)currentHDRUniforms;
@@ -299,6 +430,8 @@ typedef NS_ENUM(NSUInteger, ViewportResetMode) {
 - (instancetype)initWithContext:(Context *)context;
 - (void)drawPipeline:(gfx_display_ctx_draw_t *)draw;
 - (void)draw:(gfx_display_ctx_draw_t *)draw;
+- (BOOL)drawMesh:(const gfx_display_mesh_t *)mesh mvp:(const float *)mvp
+      texture:(uintptr_t)texture tint:(const float *)tint dims:(unsigned)video_dims;
 - (void)setScissorRect:(MTLScissorRect)rect;
 - (void)clearScissorRect;
 
@@ -344,11 +477,19 @@ typedef NS_ENUM(NSInteger, ViewDrawState)
 
 @end
 
+#include "../common/hdr_viewer_colour.h"
+
 #pragma mark - Driver Classes
+
+/* A view's copy of the preset's chain (makeViewChain) */
+typedef struct metal_view_chain metal_view_chain_t;
 
 @interface FrameView : NSObject
 
 @property(nonatomic, readonly) RPixelFormat format;
+@property(nonatomic, readonly) BOOL movieFrame;
+@property(nonatomic, readonly) BOOL movieHDR;
+- (enum video_texture_update)importMovieFrame:(const video_frame_import_t *)frame;
 @property(nonatomic, readonly) RTextureFilter filter;
 @property(nonatomic, readwrite) BOOL visible;
 @property(nonatomic, readwrite) CGRect frame;
@@ -363,6 +504,9 @@ typedef NS_ENUM(NSInteger, ViewDrawState)
 @property(nonatomic, readwrite) uint64_t swapCount;
 @property(nonatomic, readwrite) uint32_t totalSubframes;
 @property(nonatomic, readwrite) uint32_t currentSubframe;
+@property(nonatomic, readwrite) float hdrPaperWhiteNits;
+@property(nonatomic, readwrite) float hdrPeakNits;
+@property(nonatomic, readwrite) unsigned hdrExpandGamut;
 
 /* Final pass of the shader chain normally renders into the backbuffer
  * drawable.  When HDR is on, it must render into the HDR offscreen
@@ -386,11 +530,55 @@ typedef NS_ENUM(NSInteger, ViewDrawState)
 - (BOOL)setShaderFromPath:(NSString *)path;
 - (void)clearShader;
 - (void)updateFrame:(void const *)src pitch:(NSUInteger)pitch;
+/* A frame the preset may draw as views, put off until they are known.
+ * commitFrame writes it as updateFrame:pitch: would; the views' chains
+ * instead write each view straight in (renderViewChain:), and dropFrame
+ * lets it go. */
+- (bool)deferFrame:(void const *)src pitch:(NSUInteger)pitch;
+- (void)commitFrame;
+- (void)dropFrame;
+/* The frames from now on are in @format (a software filter changed
+ * it): the 16-bit staging texture is made again or dropped */
+- (void)setSourceFormat:(RPixelFormat)format;
+/* GET_CURRENT_SOFTWARE_FRAMEBUFFER: lend the core a buffer the GPU
+ * reads directly. See lendFramebuffer: in the implementation. */
+- (bool)lendFramebuffer:(struct retro_framebuffer *)fb;
+/* The threaded wrapper's frame buffers (frame_mem_alloc): shared
+ * storage a frame is blitted out of where it lies */
+- (void *)frameMemAlloc:(size_t)size id:(uintptr_t *)ident;
+- (bool)frameMemReady:(uintptr_t)ident;
+- (void)frameMemFree:(uintptr_t)ident;
 - (bool)readViewport:(uint8_t *)buffer isIdle:(bool)isIdle;
 - (bool)readViewportHDR:(uint16_t *)buffer
                  isIdle:(bool)isIdle
                    meta:(struct rpng_hdr_metadata *)meta;
+/* Where the frame is drawn, from the viewport */
+- (void)syncViewport;
+/* The frame made ready to be drawn from, without the preset */
+- (void)prepareFrame;
+- (metal_view_chain_t *)makeViewChain;
+- (metal_view_chain_t *)makeViewChainForMedia:(BOOL)media;
+- (BOOL)hasViewerShader;
+- (unsigned)viewerOutputMode;
+- (void)freeViewChain:(metal_view_chain_t *)c;
+- (void)renderViewChain:(metal_view_chain_t *)c
+                   view:(const struct retro_video_view *)v
+               viewport:(unsigned)vp_dims fresh:(bool)fresh;
+- (void)renderExternalViewChain:(metal_view_chain_t *)c source:(id<MTLTexture>)source
+                   view:(const struct retro_video_view *)v
+               viewport:(unsigned)vp_dims fresh:(bool)fresh;
+/* The last pass's render target, or nil when the last pass draws into
+ * each placement, bound by bindViewChainLast */
+- (id<MTLTexture>)viewChainFinal:(metal_view_chain_t *)c;
+- (BOOL)bindViewChainLast:(metal_view_chain_t *)c
+                  encoder:(id<MTLRenderCommandEncoder>)rce;
 
+@end
+
+@interface FrameView (MoviePlanes)
+/* A movie frame in memory converted into @texture, its RGBA8 front slot */
+- (enum video_texture_update)_convertMoviePlanes:(const video_frame_import_t *)frame
+      into:(id<MTLTexture>)texture;
 @end
 
 @interface MetalMenu : NSObject
@@ -401,10 +589,9 @@ typedef NS_ENUM(NSInteger, ViewDrawState)
 
 - (void)updateFrame:(void const *)source;
 
-- (void)updateWidth:(int)width
-                  height:(int)height
-                  format:(RPixelFormat)format
-                  filter:(RTextureFilter)filter;
+- (void)updateDims:(unsigned)dims
+                 format:(RPixelFormat)format
+                 filter:(RTextureFilter)filter;
 @end
 
 @interface Overlay : NSObject
@@ -412,6 +599,9 @@ typedef NS_ENUM(NSInteger, ViewDrawState)
 @property(nonatomic, readwrite) bool fullscreen;
 
 - (bool)loadImages:(const struct texture_image *)images count:(NSUInteger)count;
+/* A page of the overlay pack's textures (metal_load_texture handles):
+ * the array retains what it shows and nothing is uploaded. */
+- (bool)loadTextures:(const uintptr_t *)textures count:(NSUInteger)count;
 - (void)updateVertexX:(float)x y:(float)y w:(float)w h:(float)h index:(NSUInteger)index;
 - (void)updateTextureCoordsX:(float)x y:(float)y w:(float)w h:(float)h index:(NSUInteger)index;
 - (void)updateAlpha:(float)alpha index:(NSUInteger)index;
@@ -435,9 +625,7 @@ typedef NS_ENUM(NSInteger, ViewDrawState)
  * declared on Context, where nothing referred to it. */
 @property(nonatomic, readwrite) bool frameMenuLinearFilter;
 
-- (instancetype)initWithVideo:(const video_info_t *)video
-                                       input:(input_driver_t **)input
-                                  inputData:(void **)inputData;
+- (instancetype)initWithVideo:(const video_info_t *)video;
 
 - (void)setVideo:(const video_info_t *)video;
 - (bool)renderFrame:(const void *)frame
@@ -451,8 +639,12 @@ typedef NS_ENUM(NSInteger, ViewDrawState)
 
 /*! @brief setNeedsResize triggers a display resize */
 - (void)setNeedsResize;
-- (void)setViewportWidth:(unsigned)width height:(unsigned)height forceFull:(BOOL)forceFull allowRotate:(BOOL)allowRotate;
+- (void)setViewportDims:(unsigned)dims forceFull:(BOOL)forceFull allowRotate:(BOOL)allowRotate;
 - (void)setRotation:(unsigned)rotation;
+/*! @brief applyVideoMode sizes the window, or takes it full screen, on
+ * the main thread; a zero axis means the view's current size.  Returns
+ * the size applied. */
+- (unsigned)applyVideoMode:(unsigned)dims fullscreen:(bool)fullscreen;
 
 @end
 
@@ -460,6 +652,7 @@ typedef NS_ENUM(NSInteger, ViewDrawState)
 #include "../../configuration.h"
 
 #include "../../retroarch.h"
+#include "../../input/input_driver.h"
 #ifdef HAVE_REWIND
 #include "../../state_manager.h"
 #endif
@@ -467,54 +660,696 @@ typedef NS_ENUM(NSInteger, ViewDrawState)
 
 #include "../../ui/drivers/cocoa/apple_platform.h"
 #include "../../ui/drivers/cocoa/cocoa_common.h"
+#include <defines/cocoa_defines.h>
 
-#define STRUCT_ASSIGN(x, y) \
-{ \
-   NSObject * __y = y; \
-   if (x != nil) { \
-      __attribute__((unused)) NSObject * __foo = (__bridge_transfer NSObject *)(__bridge void *)(x); \
-      __foo = nil; \
-      x = (__bridge __typeof__(x))nil; \
-   } \
-   if (__y != nil) \
-      x = (__bridge __typeof__(x))(__bridge_retained void *)((NSObject *)__y); \
+/* Reference ownership in this file goes through the RARCH_* ARC/MRR
+ * layer in <defines/cocoa_defines.h> (RARCH_RETAIN,
+ * RARCH_AUTORELEASE_R, RARCH_RELEASE_NIL, RARCH_ASSIGN, the bridge
+ * transfer forms, RARCH_STRUCT_ASSIGN for the unretained engine and
+ * buffer-chain slots, RARCH_WEAK, RARCH_SUPER_DEALLOC,
+ * RARCH_RETURN_INIT_FAILURE); see that header for the semantics of
+ * each form and for why the file must compile under both modes. */
+
+/* METAL_FRAME_LEASE_BEGIN */
+#include "../common/metal_frame.h"
+#include <limits.h>
+
+/* Local protocols keep older SDK builds independent of shared-event types. */
+@protocol RArchMetalSharedEvent <NSObject>
+- (id<MTLDevice>)device;
+- (uint64_t)signaledValue;
+- (void)setSignaledValue:(uint64_t)value;
+- (void)notifyListener:(id)listener atValue:(uint64_t)value
+      block:(void (^)(id, uint64_t))block;
+@end
+
+@protocol RArchMetalEventCommandBuffer <MTLCommandBuffer>
+- (void)encodeWaitForEvent:(id)event value:(uint64_t)value;
+- (void)encodeSignalEvent:(id)event value:(uint64_t)value;
+@end
+
+@interface RArchMetalFrameLease : NSObject
+{
+@public
+   id<MTLDevice> device;
+   id<MTLTexture> planes[2];
+   id<RArchMetalSharedEvent> ready;
+   id<RArchMetalSharedEvent> done;
+   id listener;
+   CFTypeRef backing[3];
+   uint64_t ready_value, done_value;
+   metal_frame_view_t view;
+}
+@end
+
+@implementation RArchMetalFrameLease
+- (void)dealloc
+{
+   unsigned i;
+   for (i = 0; i < 3; i++)
+      if (backing[i])
+         CFRelease(backing[i]);
+#if !__has_feature(objc_arc)
+   [device release];
+   [planes[0] release];
+   [planes[1] release];
+   [ready release];
+   [done release];
+   [listener release];
+#endif
+   RARCH_SUPER_DEALLOC();
+}
+@end
+
+static void metal_frame_abandon(void *owner, uint64_t unused_done,
+      uint64_t unused_value)
+{
+   RArchMetalFrameLease *lease = (__bridge RArchMetalFrameLease *)owner;
+   (void)unused_done;
+   (void)unused_value;
+   [lease->ready notifyListener:lease->listener atValue:lease->ready_value
+      block:^(id event, uint64_t value) {
+         @autoreleasepool
+         {
+            RArchMetalFrameLease *finished =
+               RARCH_BRIDGE_TRANSFER(RArchMetalFrameLease *, owner);
+            (void)event;
+            (void)value;
+            [finished->done setSignaledValue:finished->done_value];
+         }
+      }];
+}
+
+static bool metal_frame_event_valid(id event, id device)
+{
+   return event
+      && [event respondsToSelector:@selector(device)]
+      && [event respondsToSelector:@selector(signaledValue)]
+      && [event respondsToSelector:@selector(setSignaledValue:)]
+      && [event respondsToSelector:@selector(notifyListener:atValue:block:)]
+      /* Shared events can span devices and report a nil device. */
+      && (![(id<RArchMetalSharedEvent>)event device]
+            || [(id<RArchMetalSharedEvent>)event device] == device);
+}
+
+static bool metal_frame_texture_valid(id<MTLTexture> texture, id device,
+      MTLPixelFormat format)
+{
+   return texture && texture.device == device
+      && texture.textureType == MTLTextureType2D
+      && texture.sampleCount == 1 && texture.arrayLength == 1
+      && texture.depth == 1 && texture.pixelFormat == format
+      && texture.width <= UINT_MAX && texture.height <= UINT_MAX;
+}
+
+bool metal_frame_create(const metal_frame_source_t *source,
+      video_hw_frame_t *output)
+{
+   id<MTLDevice> device;
+   id<MTLTexture> y, uv;
+   id<RArchMetalSharedEvent> ready, done;
+   MTLPixelFormat format, uv_format = MTLPixelFormatInvalid;
+   Class listener_class = NSClassFromString(@"MTLSharedEventListener");
+   bool planar;
+   unsigned i;
+   if (!source || !output || !source->device || !source->planes[0]
+         || !source->done_value || !listener_class
+         || ![(__bridge id)source->listener isKindOfClass:listener_class])
+      return false;
+   device = (__bridge id<MTLDevice>)source->device;
+   y      = (__bridge id<MTLTexture>)source->planes[0];
+   uv     = (__bridge id<MTLTexture>)source->planes[1];
+   ready  = (__bridge id<RArchMetalSharedEvent>)source->ready;
+   done   = (__bridge id<RArchMetalSharedEvent>)source->done;
+   planar = source->pixfmt == IMAGE_PIXFMT_NV12
+      || source->pixfmt == IMAGE_PIXFMT_P010;
+   if (source->chroma_position > 2 || (!planar && source->chroma_position))
+      return false;
+   switch (source->pixfmt)
+   {
+      case IMAGE_PIXFMT_8888:
+         format = y.pixelFormat;
+         if (format != MTLPixelFormatBGRA8Unorm
+               && format != MTLPixelFormatRGBA8Unorm)
+            return false;
+         break;
+      case IMAGE_PIXFMT_FP16:
+         format = MTLPixelFormatRGBA16Float;
+         break;
+      case IMAGE_PIXFMT_NV12:
+         format = MTLPixelFormatR8Unorm;
+         uv_format = MTLPixelFormatRG8Unorm;
+         break;
+      case IMAGE_PIXFMT_P010:
+         format = MTLPixelFormatR16Unorm;
+         uv_format = MTLPixelFormatRG16Unorm;
+         break;
+      default:
+         return false;
    }
+   if (!metal_frame_texture_valid(y, device, format)
+         || (planar ? !metal_frame_texture_valid(uv, device, uv_format) : !!uv)
+         || !metal_frame_geometry_valid(source->pixfmt,
+            source->width, source->height, source->crop_x, source->crop_y,
+            (unsigned)y.width, (unsigned)y.height,
+            planar ? (unsigned)uv.width : 0,
+            planar ? (unsigned)uv.height : 0)
+         || !metal_frame_event_valid(ready, device)
+         || !metal_frame_event_valid(done, device)
+         || done.signaledValue >= source->done_value
+         || (ready == done && source->done_value <= source->ready_value))
+      return false;
+   @autoreleasepool
+   {
+      RArchMetalFrameLease *lease = RARCH_AUTORELEASE_R([RArchMetalFrameLease new]);
+      video_hw_frame_t frame;
+      if (!lease)
+         return false;
+      lease->device = RARCH_RETAIN(device);
+      lease->planes[0] = RARCH_RETAIN(y);
+      lease->planes[1] = RARCH_RETAIN(uv);
+      lease->ready = RARCH_RETAIN(ready);
+      lease->done = RARCH_RETAIN(done);
+      lease->listener = RARCH_RETAIN((__bridge id)source->listener);
+      for (i = 0; i < 3; i++)
+         if (source->backing[i])
+            lease->backing[i] = CFRetain(source->backing[i]);
+      lease->ready_value = source->ready_value;
+      lease->done_value = source->done_value;
+      lease->view.planes[0] = source->planes[0];
+      lease->view.planes[1] = source->planes[1];
+      lease->view.color = source->color;
+      lease->view.pixfmt = source->pixfmt;
+      lease->view.width = source->width;
+      lease->view.height = source->height;
+      lease->view.crop_x = source->crop_x;
+      lease->view.crop_y = source->crop_y;
+      lease->view.yuv = source->yuv;
+      lease->view.chroma_position = source->chroma_position;
+      memset(&frame, 0, sizeof(frame));
+      frame.owner = RARCH_BRIDGE_RETAINED(lease);
+      frame.image = (uint64_t)(uintptr_t)frame.owner;
+      frame.wait = (uint64_t)(uintptr_t)source->ready;
+      frame.done = (uint64_t)(uintptr_t)source->done;
+      frame.wait_value = source->ready_value;
+      frame.done_value = source->done_value;
+      frame.abandon = metal_frame_abandon;
+      frame.width = source->width;
+      frame.height = source->height;
+      frame.crop_x = source->crop_x;
+      frame.crop_y = source->crop_y;
+      frame.pixfmt = source->pixfmt;
+      frame.yuv = source->yuv;
+      frame.color = source->color;
+      frame.api = VIDEO_HW_API_METAL;
+      *output = frame;
+   }
+   return true;
+}
 
-/* HDR availability gate.
- *
- * Compile-time: the SDK must expose CAMetalLayer's
- * wantsExtendedDynamicRangeContent property and the PQ colour space name.
- * The PQ colour space name (kCGColorSpaceITUR_2100_PQ) is the binding
- * constraint on macOS — introduced in 10.15.4 but gated to macOS 11.0 in
- * the public headers.  On iOS the EDR surface area on CAMetalLayer was
- * only exposed in the 16.x SDKs.  tvOS never got a public EDR path:
- * wantsExtendedDynamicRangeContent / edrMetadata are not part of the
- * public tvOS interface regardless of SDK version, so HDR is unsupported
- * there and the driver stays in SDR.
- *
- * We key the compile gate off the Availability.h __MAC_... / __IPHONE_...
- * version tokens rather than AvailabilityMacros.h MAC_OS_X_VERSION_*
- * constants: the former are defined consistently across all recent SDKs,
- * while the latter were phased out for newer point releases and checking
- * them fails silently even when the APIs are in fact present.
- *
- * Runtime: the HDR paths are still guarded with @available(...) checks
- * because RetroArch's Apple deployment targets (macOS 10.13, iOS 11) are
- * lower than the first HDR-capable OS release on each platform.  When
- * the runtime gate is false the driver stays in SDR mode.
- *
- * METAL_HDR_AVAILABLE guards compile-time only. Whenever we touch an HDR-specific
- * API inside those blocks, an @available check guards runtime dispatch. */
-#include <Availability.h>
-#include <TargetConditionals.h>
-#if defined(TARGET_OS_TV) && TARGET_OS_TV
-#  define METAL_HDR_AVAILABLE 0
-#elif TARGET_OS_OSX && defined(__MAC_11_0)
-#  define METAL_HDR_AVAILABLE 1
-#elif defined(HAVE_COCOATOUCH) && defined(__IPHONE_16_0)
-#  define METAL_HDR_AVAILABLE 1
-#else
-#  define METAL_HDR_AVAILABLE 0
+static RArchMetalFrameLease *metal_frame_validate(
+      const struct video_frame_import *frame, void *device, void *command_buffer)
+{
+   RArchMetalFrameLease *lease;
+   id<MTLCommandBuffer> buffer = (__bridge id<MTLCommandBuffer>)command_buffer;
+   if (!frame || frame->abandon != metal_frame_abandon || !frame->owner
+         || frame->image != (uint64_t)(uintptr_t)frame->owner
+         || !buffer)
+      return nil;
+   lease = (__bridge RArchMetalFrameLease *)frame->owner;
+   if ((__bridge void *)lease->device != device || buffer.device != lease->device
+         || buffer.status > MTLCommandBufferStatusEnqueued
+         || ![buffer respondsToSelector:@selector(encodeWaitForEvent:value:)]
+         || ![buffer respondsToSelector:@selector(encodeSignalEvent:value:)]
+         || frame->wait != (uint64_t)(uintptr_t)(__bridge void *)lease->ready
+         || frame->done != (uint64_t)(uintptr_t)(__bridge void *)lease->done
+         || frame->wait_value != lease->ready_value
+         || frame->done_value != lease->done_value
+         || frame->pixfmt != lease->view.pixfmt
+         || frame->dims != VIDEO_SCALE_PACK(lease->view.width, lease->view.height)
+         || frame->crop_x != lease->view.crop_x || frame->crop_y != lease->view.crop_y
+         || frame->layout || frame->array_slice || frame->plane_views[0] || frame->plane_views[1])
+      return nil;
+   return lease;
+}
+
+bool metal_frame_encode(const struct video_frame_import *frame,
+      void *device, void *command_buffer,
+      bool (*encode)(void *, const metal_frame_view_t *, void *), void *user)
+{
+   RArchMetalFrameLease *lease;
+   id<MTLCommandBuffer> buffer = (__bridge id<MTLCommandBuffer>)command_buffer;
+   void *owner;
+   if (!encode || !(lease = metal_frame_validate(frame, device, command_buffer)))
+      return false;
+   [(id<RArchMetalEventCommandBuffer>)buffer encodeWaitForEvent:(id)lease->ready value:lease->ready_value];
+   if (!encode(user, &lease->view, command_buffer))
+      return false;
+   owner = frame->owner;
+   [buffer addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+      @autoreleasepool
+      {
+         if (completed.status == MTLCommandBufferStatusCompleted)
+         {
+            RArchMetalFrameLease *finished =
+               RARCH_BRIDGE_TRANSFER(RArchMetalFrameLease *, owner);
+            (void)finished;
+         }
+         else
+            metal_frame_abandon(owner, 0, 0);
+      }
+   }];
+   [(id<RArchMetalEventCommandBuffer>)buffer encodeSignalEvent:(id)lease->done value:lease->done_value];
+   return true;
+}
+
+static bool metal_frame_copy_encode(void *user, const metal_frame_view_t *view,
+      void *commands)
+{
+   id<MTLCommandBuffer> buffer = (__bridge id<MTLCommandBuffer>)commands;
+   id<MTLBlitCommandEncoder> encoder = [buffer blitCommandEncoder];
+   if (!encoder)
+      return false;
+   [encoder copyFromTexture:(__bridge id<MTLTexture>)view->planes[0]
+      sourceSlice:0 sourceLevel:0
+      sourceOrigin:MTLOriginMake(view->crop_x, view->crop_y, 0)
+      sourceSize:MTLSizeMake(view->width, view->height, 1)
+      toTexture:(__bridge id<MTLTexture>)user destinationSlice:0
+      destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+   [encoder endEncoding];
+   return true;
+}
+
+bool metal_frame_copy(const struct video_frame_import *frame,
+      void *device, void *command_buffer, void *destination)
+{
+   RArchMetalFrameLease *lease = metal_frame_validate(frame, device, command_buffer);
+   id<MTLTexture> texture = (__bridge id<MTLTexture>)destination;
+   id<MTLCommandBuffer> buffer = (__bridge id<MTLCommandBuffer>)command_buffer;
+   unsigned output;
+   if (!lease || !texture || !buffer.retainedReferences)
+      return false;
+   output = frame->output_pixfmt ? frame->output_pixfmt : IMAGE_PIXFMT_8888;
+   if ((lease->view.pixfmt != IMAGE_PIXFMT_8888 && lease->view.pixfmt != IMAGE_PIXFMT_FP16)
+         || output != lease->view.pixfmt || texture == lease->planes[0]
+         || !metal_frame_texture_valid(texture, lease->device, lease->planes[0].pixelFormat)
+         || texture.width != lease->view.width || texture.height != lease->view.height
+         || texture.mipmapLevelCount != 1)
+      return false;
+   return metal_frame_encode(frame, device, command_buffer,
+         metal_frame_copy_encode, destination);
+}
+/* METAL_FRAME_LEASE_END */
+
+/* METAL_FRAME_SDR_PIPELINE_BEGIN */
+void *metal_frame_sdr_pipeline_create(void *device)
+{
+   static NSString *source = @
+      "#include <metal_stdlib>\n"
+      "using namespace metal;\n"
+      "struct FrameSDRParams { uint4 dims; float4 levels, k; uint4 mode; };\n"
+      "kernel void frame_sdr(texture2d<float, access::read> y [[texture(0)]],\n"
+      " texture2d<float, access::read> uv [[texture(1)]],\n"
+      " texture2d<float, access::write> out [[texture(2)]],\n"
+      " constant FrameSDRParams &p [[buffer(0)]], uint2 id [[thread_position_in_grid]])\n"
+      "{\n"
+      " if (any(id >= p.dims.xy)) return;\n"
+      " uint2 q = id + p.dims.zw;\n"
+      " float luma = y.read(q).r * p.levels.x + p.levels.y;\n"
+      " float2 chroma;\n"
+      " if (p.mode.y != 0u) {\n"
+      "    float2 at = float2(q) * 0.5f;\n"
+      "    if (p.mode.y == 1u) at.y -= 0.25f;\n"
+      "    int2 lo = int2(floor(at)); float2 f = fract(at);\n"
+      "    int2 hi = min(int2(uv.get_width(), uv.get_height()) - 1,\n"
+      "       int2((p.dims.xy + p.dims.zw - uint2(1)) >> 1));\n"
+      "    float2 a = uv.read(uint2(clamp(lo, int2(0), hi))).rg;\n"
+      "    float2 b = uv.read(uint2(clamp(lo + int2(1,0), int2(0), hi))).rg;\n"
+      "    float2 c = uv.read(uint2(clamp(lo + int2(0,1), int2(0), hi))).rg;\n"
+      "    float2 d = uv.read(uint2(clamp(lo + int2(1,1), int2(0), hi))).rg;\n"
+      "    chroma = mix(mix(a,b,f.x), mix(c,d,f.x), f.y);\n"
+      " } else chroma = uv.read(q >> 1).rg;\n"
+      " float2 c = chroma * p.levels.z + p.levels.w;\n"
+      " float3 rgb = saturate(float3(luma) + float3(p.k.x * c.y,\n"
+      "    p.k.y * c.x + p.k.z * c.y, p.k.w * c.x));\n"
+      " if (p.mode.x == 16u || p.mode.x == 18u) {\n"
+      "    float3 l;\n"
+      "    if (p.mode.x == 16u) {\n"
+      "       float3 v = pow(rgb, float3(1.0f / 78.84375f));\n"
+      "       l = 125.0f * pow(max(v - 0.8359375f, float3(0.0f)) /\n"
+      "          (18.8515625f - 18.6875f * v), float3(1.0f / 0.1593017578125f));\n"
+      "    } else {\n"
+      "       float3 scene = select((exp((rgb - 0.55991073f) / 0.17883277f) +\n"
+      "          0.28466892f) / 12.0f, rgb * rgb / 3.0f, rgb <= float3(0.5f));\n"
+      "       float luminance = dot(scene, float3(0.2627f, 0.6780f, 0.0593f));\n"
+      "       l = scene * (12.5f * pow(luminance, 0.2f));\n"
+      "    }\n"
+      "    rgb = float3(dot(l, float3(1.660491f, -0.587641f, -0.072850f)),\n"
+      "       dot(l, float3(-0.124550f, 1.132900f, -0.008349f)),\n"
+      "       dot(l, float3(-0.018151f, -0.100579f, 1.118730f)));\n"
+      " } else if (p.mode.x == 1u) {\n"
+      "    float3 l = select(pow((rgb + 0.099f) / 1.099f, float3(1.0f / 0.45f)),\n"
+      "       rgb / 4.5f, rgb < float3(0.081f));\n"
+      "    rgb = select(1.055f * pow(l, float3(1.0f / 2.4f)) - 0.055f,\n"
+      "       12.92f * l, l <= float3(0.0031308f));\n"
+      " }\n"
+      " out.write(float4(rgb, 1.0f), id);\n"
+      "}\n";
+   id<MTLDevice> dev = (__bridge id<MTLDevice>)device;
+   if (!dev)
+      return NULL;
+   @autoreleasepool
+   {
+      id<MTLLibrary> library = RARCH_AUTORELEASE_R([dev
+         newLibraryWithSource:source options:nil error:NULL]);
+      id<MTLFunction> function = RARCH_AUTORELEASE_R([library newFunctionWithName:@"frame_sdr"]);
+      id<MTLComputePipelineState> pipeline = function ? RARCH_AUTORELEASE_R([dev
+         newComputePipelineStateWithFunction:function error:NULL]) : nil;
+      if (!pipeline || pipeline.maxTotalThreadsPerThreadgroup < 64)
+         return NULL;
+      return (void *)RARCH_BRIDGE_RETAINED(pipeline);
+   }
+}
+/* METAL_FRAME_SDR_PIPELINE_END */
+
+/* METAL_FRAME_SDR_CONVERT_BEGIN */
+#include "../common/metal_frame_convert.h"
+
+typedef struct metal_frame_sdr_copy
+{
+   void *pipeline, *destination;
+   metal_frame_sdr_params_t params;
+} metal_frame_sdr_copy_t;
+
+static bool metal_frame_sdr_encode(void *user, const metal_frame_view_t *view,
+      void *commands)
+{
+   metal_frame_sdr_copy_t *copy = (metal_frame_sdr_copy_t *)user;
+   id<MTLCommandBuffer> buffer = (__bridge id<MTLCommandBuffer>)commands;
+   id<MTLComputeCommandEncoder> encoder = [buffer computeCommandEncoder];
+   if (!encoder)
+      return false;
+   [encoder setComputePipelineState:(__bridge id<MTLComputePipelineState>)copy->pipeline];
+   [encoder setTexture:(__bridge id<MTLTexture>)view->planes[0] atIndex:0];
+   [encoder setTexture:(__bridge id<MTLTexture>)view->planes[1] atIndex:1];
+   [encoder setTexture:(__bridge id<MTLTexture>)copy->destination atIndex:2];
+   [encoder setBytes:&copy->params length:sizeof(copy->params) atIndex:0];
+   [encoder dispatchThreadgroups:MTLSizeMake((view->width + 7u) / 8u,
+      (view->height + 7u) / 8u, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+   [encoder endEncoding];
+   return true;
+}
+
+static bool metal_frame_convert_planar(const struct video_frame_import *frame,
+      void *device, void *command_buffer, void *pipeline, void *destination, bool hdr)
+{
+   RArchMetalFrameLease *lease = metal_frame_validate(frame, device, command_buffer);
+   id<MTLCommandBuffer> buffer = (__bridge id<MTLCommandBuffer>)command_buffer;
+   id<MTLTexture> texture = (__bridge id<MTLTexture>)destination;
+   id<MTLComputePipelineState> kernel = (__bridge id<MTLComputePipelineState>)pipeline;
+   metal_frame_sdr_copy_t copy;
+   if (!lease || !texture || !kernel || !buffer.retainedReferences
+         || kernel.device != lease->device || kernel.maxTotalThreadsPerThreadgroup < 64
+         || (frame->output_pixfmt && frame->output_pixfmt != (hdr ? IMAGE_PIXFMT_FP16 : IMAGE_PIXFMT_8888))
+         || texture == lease->planes[0] || texture == lease->planes[1]
+         || !metal_frame_texture_valid(texture, lease->device, hdr ? MTLPixelFormatRGBA16Float : MTLPixelFormatRGBA8Unorm)
+         || texture.width != lease->view.width || texture.height != lease->view.height
+         || texture.mipmapLevelCount != 1 || !(texture.usage & MTLTextureUsageShaderWrite)
+         || !(hdr ? metal_frame_hdr_params(&lease->view, &copy.params)
+               : metal_frame_sdr_params(&lease->view, &copy.params)))
+      return false;
+   copy.pipeline = pipeline;
+   copy.destination = destination;
+   return metal_frame_encode(frame, device, command_buffer, metal_frame_sdr_encode, &copy);
+}
+bool metal_frame_convert_sdr(const struct video_frame_import *frame,
+      void *device, void *command_buffer, void *pipeline, void *destination)
+{
+   return metal_frame_convert_planar(frame, device, command_buffer, pipeline, destination, false);
+}
+bool metal_frame_convert_hdr(const struct video_frame_import *frame,
+      void *device, void *command_buffer, void *pipeline, void *destination)
+{
+   return metal_frame_convert_planar(frame, device, command_buffer, pipeline, destination, true);
+}
+/* METAL_FRAME_SDR_CONVERT_END */
+
+/* METAL_FRAME_CV_BEGIN */
+static bool metal_frame_cv_color(CVPixelBufferRef pixels,
+      video_color_metadata_t *color)
+{
+   struct
+   {
+      CFStringRef key, values[4];
+      unsigned codes[4];
+      unsigned *field;
+   } tags[] = {
+      { kCVImageBufferColorPrimariesKey,
+         { kCVImageBufferColorPrimaries_ITU_R_709_2,
+           kCVImageBufferColorPrimaries_ITU_R_2020, NULL, NULL },
+         { 1, 9, 0, 0 }, &color->primaries },
+      { kCVImageBufferTransferFunctionKey,
+         { kCVImageBufferTransferFunction_ITU_R_709_2,
+           kCVImageBufferTransferFunction_sRGB,
+           kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ,
+           kCVImageBufferTransferFunction_ITU_R_2100_HLG },
+         { 1, 13, 16, 18 }, &color->transfer },
+      { kCVImageBufferYCbCrMatrixKey,
+         { kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+           kCVImageBufferYCbCrMatrix_ITU_R_2020, NULL, NULL },
+         { 1, 9, 0, 0 }, &color->matrix }
+   };
+   unsigned i, j;
+   for (i = 0; i < (sizeof(tags) / sizeof(tags[0])); i++)
+   {
+      /* Borrowed reads preserve the pre-macOS 12 deployment floor. */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+      CFTypeRef value = CVBufferGetAttachment(pixels, tags[i].key, NULL);
+#pragma clang diagnostic pop
+      if (!value)
+         continue;
+      for (j = 0; j < (sizeof(tags[i].values) / sizeof(tags[i].values[0])); j++)
+         if (tags[i].values[j] && CFEqual(value, tags[i].values[j]))
+            break;
+      if (j == (sizeof(tags[i].values) / sizeof(tags[i].values[0]))
+            || (*tags[i].field && *tags[i].field != 2
+               && *tags[i].field != tags[i].codes[j]))
+         return false;
+      *tags[i].field = tags[i].codes[j];
+   }
+   return true;
+}
+
+bool metal_frame_create_cv(const metal_frame_source_t *source,
+      void *pixel_buffer, void *texture_cache, video_hw_frame_t *output)
+{
+   CVPixelBufferRef pixels = (CVPixelBufferRef)pixel_buffer;
+   CVMetalTextureCacheRef cache = (CVMetalTextureCacheRef)texture_cache;
+   CVMetalTextureRef views[2] = { NULL, NULL };
+   metal_frame_source_t local;
+   MTLPixelFormat formats[2];
+   unsigned range, pixfmt, i;
+   bool result = false;
+   if (!source || !pixels || !cache || !output || source->planes[0]
+         || source->planes[1] || source->backing[0] || source->backing[1]
+         || source->backing[2] || !CVPixelBufferIsPlanar(pixels)
+         || CVPixelBufferGetPlaneCount(pixels) != 2)
+      return false;
+   switch (CVPixelBufferGetPixelFormatType(pixels))
+   {
+      case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
+      case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
+         pixfmt = IMAGE_PIXFMT_NV12;
+         range = CVPixelBufferGetPixelFormatType(pixels)
+            == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ? 2 : 1;
+         formats[0] = MTLPixelFormatR8Unorm;
+         formats[1] = MTLPixelFormatRG8Unorm;
+         break;
+      case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange:
+      case kCVPixelFormatType_420YpCbCr10BiPlanarFullRange:
+         pixfmt = IMAGE_PIXFMT_P010;
+         range = CVPixelBufferGetPixelFormatType(pixels)
+            == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange ? 2 : 1;
+         formats[0] = MTLPixelFormatR16Unorm;
+         formats[1] = MTLPixelFormatRG16Unorm;
+         break;
+      default:
+         return false;
+   }
+   if (source->pixfmt != pixfmt
+         || (source->color.range && source->color.range != range))
+      return false;
+   local = *source;
+   local.color.range = range;
+   if (!metal_frame_cv_color(pixels, &local.color))
+      return false;
+   local.yuv = (local.yuv & ~IMAGE_YUV_FLAG_FULL_RANGE)
+      | (range == 2 ? IMAGE_YUV_FLAG_FULL_RANGE : 0);
+   local.backing[0] = pixels;
+   for (i = 0; i < 2; i++)
+   {
+      size_t width = CVPixelBufferGetWidthOfPlane(pixels, i);
+      size_t height = CVPixelBufferGetHeightOfPlane(pixels, i);
+      /* CoreVideo calls upper-left texture coordinates flipped. */
+      if (!width || !height || width > UINT_MAX || height > UINT_MAX
+            || CVMetalTextureCacheCreateTextureFromImage(NULL, cache, pixels,
+               NULL, formats[i], width, height, i, &views[i]) != kCVReturnSuccess
+            || !views[i] || !CVMetalTextureIsFlipped(views[i]))
+         goto done;
+      local.planes[i] = (__bridge void *)CVMetalTextureGetTexture(views[i]);
+      local.backing[i + 1] = views[i];
+   }
+   result = metal_frame_create(&local, output);
+done:
+   for (i = 0; i < 2; i++)
+      if (views[i])
+         CFRelease(views[i]);
+   return result;
+}
+/* METAL_FRAME_CV_END */
+
+/* METAL_FRAME_CV_POOL_BEGIN */
+struct metal_frame_cv_pool
+{
+   const void *device, *cache, *ready, *listener, *done[32];
+   uint64_t value[32];
+   unsigned count, next;
+};
+
+void metal_frame_cv_pool_free(metal_frame_cv_pool_t *pool)
+{
+   unsigned i;
+   if (!pool) return;
+   for (i = 0; i < pool->count; i++)
+      if (pool->done[i]) CFRelease(pool->done[i]);
+   if (pool->listener) CFRelease(pool->listener);
+   if (pool->ready) CFRelease(pool->ready);
+   if (pool->cache) CFRelease(pool->cache);
+   if (pool->device) CFRelease(pool->device);
+   free(pool);
+}
+
+metal_frame_cv_pool_t *metal_frame_cv_pool_new(void *device, void *cache,
+      void *ready, void *listener, void *const *done, unsigned count)
+{
+   metal_frame_cv_pool_t *pool;
+   unsigned i, j;
+   Class listener_class = NSClassFromString(@"MTLSharedEventListener");
+   if (!device || !cache || !listener_class || !listener || !done
+         || !count || count > 32
+         || ![(__bridge id)listener isKindOfClass:listener_class]
+         || !metal_frame_event_valid((__bridge id)ready, (__bridge id)device)
+         || [(id<RArchMetalSharedEvent>)(__bridge id)ready signaledValue] < 1)
+      return NULL;
+   for (i = 0; i < count; i++)
+   {
+      if (done[i] == ready
+            || !metal_frame_event_valid((__bridge id)done[i], (__bridge id)device)
+            || [(id<RArchMetalSharedEvent>)(__bridge id)done[i] signaledValue])
+         return NULL;
+      for (j = 0; j < i; j++) if (done[i] == done[j]) return NULL;
+   }
+   pool = (metal_frame_cv_pool_t*)calloc(1, sizeof(*pool));
+   if (!pool) return NULL;
+   pool->count = count;
+   pool->device = CFRetain(device); pool->cache = CFRetain(cache);
+   pool->ready = CFRetain(ready); pool->listener = CFRetain(listener);
+   for (i = 0; i < count; i++) pool->done[i] = CFRetain(done[i]);
+   return pool;
+}
+
+int metal_frame_cv_pool_export(metal_frame_cv_pool_t *pool,
+      const metal_frame_view_t *metadata, void *image, video_hw_frame_t *out)
+{
+   unsigned n;
+   if (!pool || !metadata || !image || !out
+         || metadata->planes[0] || metadata->planes[1]) return -1;
+   for (n = 0; n < pool->count; n++)
+   {
+      unsigned i = (pool->next + n) % pool->count;
+      id<RArchMetalSharedEvent> done = (__bridge id<RArchMetalSharedEvent>)pool->done[i];
+      metal_frame_source_t source;
+      if (pool->value[i] == ~(uint64_t)0 || done.signaledValue < pool->value[i])
+         continue;
+      memset(&source, 0, sizeof(source));
+      source.device = (void*)pool->device; source.ready = (void*)pool->ready;
+      source.done = (void*)pool->done[i]; source.listener = (void*)pool->listener;
+      source.ready_value = 1; source.done_value = pool->value[i] + 1;
+      source.pixfmt = metadata->pixfmt; source.width = metadata->width;
+      source.height = metadata->height; source.crop_x = metadata->crop_x;
+      source.crop_y = metadata->crop_y; source.yuv = metadata->yuv;
+      source.chroma_position = metadata->chroma_position;
+      source.color = metadata->color;
+      if (!metal_frame_create_cv(&source, image, (void*)pool->cache, out)) return -1;
+      pool->value[i] = source.done_value; pool->next = (i + 1) % pool->count;
+      return 0;
+   }
+   return 1;
+}
+/* METAL_FRAME_CV_POOL_END */
+
+/* METAL_FRAME_CV_POOL_SETUP_BEGIN */
+#include <dispatch/dispatch.h>
+@protocol RArchMetalPoolDevice <MTLDevice>
+- (id)newSharedEvent;
+@end
+@protocol RArchMetalPoolListener <NSObject>
+- (id)initWithDispatchQueue:(dispatch_queue_t)queue;
+@end
+
+metal_frame_cv_pool_t *metal_frame_cv_pool_create(void *opaque, unsigned count)
+{
+   @autoreleasepool
+   {
+      id<RArchMetalPoolDevice> device = (__bridge id<RArchMetalPoolDevice>)opaque;
+      Class listener_class = NSClassFromString(@"MTLSharedEventListener");
+      id<RArchMetalSharedEvent> ready = nil;
+      id events[32] = { nil }, listener = nil;
+      void *done[32];
+      CVMetalTextureCacheRef cache = NULL;
+      metal_frame_cv_pool_t *pool = NULL;
+      unsigned i;
+      if (!device || !count || count > 32 || !listener_class
+            || ![device respondsToSelector:@selector(newSharedEvent)]) return NULL;
+      ready = [device newSharedEvent];
+      listener = [(id<RArchMetalPoolListener>)[listener_class alloc]
+         initWithDispatchQueue:dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0)];
+      if (!ready || !listener
+            || CVMetalTextureCacheCreate(NULL, NULL, device, NULL, &cache) != kCVReturnSuccess
+            || !cache) goto done;
+      [ready setSignaledValue:1];
+      for (i = 0; i < count; i++)
+      {
+         events[i] = [device newSharedEvent];
+         if (!events[i]) goto done;
+         done[i] = (__bridge void*)events[i];
+      }
+      pool = metal_frame_cv_pool_new(opaque, cache, (__bridge void*)ready,
+            (__bridge void*)listener, done, count);
+done:
+      if (cache) CFRelease(cache);
+      for (i = 0; i < count; i++) RARCH_RELEASE(events[i]);
+      RARCH_RELEASE(ready); RARCH_RELEASE(listener);
+      return pool;
+   }
+}
+/* METAL_FRAME_CV_POOL_SETUP_END */
+
+#if (defined(HAVE_RMP4) || defined(HAVE_RWEBM)) && defined(HAVE_THREADS) \
+      && ((defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 101300) \
+         || (defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 110000) \
+         || (defined(__TV_OS_VERSION_MAX_ALLOWED) && __TV_OS_VERSION_MAX_ALLOWED >= 110000))
+#include "../common/metal_hevc_driver.h"
+#ifdef METAL_HEVC_DRIVER
+static bool metal_hevc_decode_enabled(void *unused)
+{
+   const settings_t *settings = config_get_ptr();
+   (void)unused;
+   return !settings || settings->uints.video_hw_decode == VIDEO_HW_DECODE_AUTO
+      || settings->uints.video_hw_decode == VIDEO_HW_DECODE_VIDEOTOOLBOX;
+}
+#endif
 #endif
 
 /* video_hdr_mode values — must match the rest of RetroArch. */
@@ -537,6 +1372,81 @@ typedef NS_ENUM(NSInteger, ViewDrawState)
  * the EDR APIs aren't available without a runtime check, so this function
  * no-ops on older OSes and leaves the layer as BGRA8.  The caller can
  * inspect the returned format to see what actually got applied. */
+/* Tell the display what luminances the frame carries, as the D3D and
+ * Vulkan drivers do with their own metadata: the peak is the display's
+ * where Use Display Peak supplies one, else the user's Peak Brightness.
+ * opticalOutputScale is nits per 1.0 of the layer's values - 10,000 for
+ * PQ, 80 for extended-linear scRGB, the SDR reference white the
+ * extended sRGB space is defined against. CAEDRMetadata is macOS 10.15
+ * and iOS 16, at or below this file's EDR floor, so the compile-time
+ * gate covers it; a display that ignores the metadata behaves as
+ * before. */
+/* The EDR calls on the layer, sent by selector: the deployment floor
+ * is below the OS that introduced them, and every caller sits behind
+ * the apple_runtime_available() check above. */
+/* kCGColorSpaceITUR_2100_PQ is in CoreGraphics from 10.15.4 but declared
+ * for macOS 11, so it is looked up by name. NULL where it is not
+ * exported: the callers then make no colour space, which they handle. */
+static CFStringRef metal_colorspace_name_pq(void)
+{
+   static CFStringRef name;
+   if (!name)
+   {
+      void **p = apple_rt_constant_addr("kCGColorSpaceITUR_2100_PQ");
+      if (p)
+         name = (CFStringRef)*p;
+   }
+   return name;
+}
+
+/* The main window's outcome: mode @made for ask @asked, a
+ * video_hdr_reason @why */
+static void metal_hdr_outcome_publish(unsigned made, unsigned asked,
+      unsigned why)
+{
+   video_driver_set_hdr_main_outcome(video_hdr_outcome_table(made, asked,
+         metal_colorspace_name_pq() ? 1 : 0, 2, why));
+}
+
+static void metal_layer_set_wants_edr(CAMetalLayer *layer, BOOL v)
+{
+   apple_rt_send_bool(layer, sel_registerName(
+         "setWantsExtendedDynamicRangeContent:"), v);
+}
+
+static void metal_layer_set_edr_metadata(CAMetalLayer *layer, id metadata)
+{
+   apple_rt_send_id(layer, sel_registerName("setEDRMetadata:"), metadata);
+}
+
+/* +[CAEDRMetadata HDR10MetadataWithMinLuminance:maxLuminance:opticalOutputScale:] */
+static id metal_hdr10_metadata(float min_nits, float max_nits, float scale)
+{
+   id cls = apple_rt_class("CAEDRMetadata");
+   if (!cls)
+      return nil;
+   return ((id (*)(id, SEL, float, float, float))objc_msgSend)(cls,
+         sel_registerName(
+            "HDR10MetadataWithMinLuminance:maxLuminance:opticalOutputScale:"),
+         min_nits, max_nits, scale);
+}
+
+static void metal_apply_hdr_metadata(CAMetalLayer *layer, unsigned hdr_mode)
+{
+   float peak;
+
+   if (!layer || hdr_mode == METAL_HDR_MODE_OFF)
+      return;
+   if (!apple_runtime_available(APPLE_RUNTIME_VER(10, 15, 0),
+            APPLE_RUNTIME_VER(16, 0, 0), APPLE_RUNTIME_VER(16, 0, 0)))
+      return;
+   if ((peak = video_driver_get_hdr_max_nits()) <= 0.0f)
+      return;
+
+   metal_layer_set_edr_metadata(layer, metal_hdr10_metadata(0.005f, peak,
+         (hdr_mode == METAL_HDR_MODE_SCRGB) ? 80.0f : 10000.0f));
+}
+
 static MTLPixelFormat metal_apply_hdr_layer_config(CAMetalLayer *layer,
       unsigned hdr_mode)
 {
@@ -546,7 +1456,7 @@ static MTLPixelFormat metal_apply_hdr_layer_config(CAMetalLayer *layer,
    if (hdr_mode == METAL_HDR_MODE_OFF)
    {
       layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-      if (@available(macOS 11.0, iOS 16.0, tvOS 16.0, *))
+      if (apple_runtime_available(APPLE_RUNTIME_VER(11, 0, 0), APPLE_RUNTIME_VER(16, 0, 0), APPLE_RUNTIME_VER(16, 0, 0)))
       {
          CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
          if (cs)
@@ -554,28 +1464,31 @@ static MTLPixelFormat metal_apply_hdr_layer_config(CAMetalLayer *layer,
             layer.colorspace = cs;
             CGColorSpaceRelease(cs);
          }
-         layer.wantsExtendedDynamicRangeContent = NO;
+         metal_layer_set_wants_edr(layer, NO);
+         /* Claim no luminance range in SDR */
+         metal_layer_set_edr_metadata(layer, nil);
       }
       return MTLPixelFormatBGRA8Unorm;
    }
 
-   if (@available(macOS 11.0, iOS 16.0, tvOS 16.0, *))
+   if (apple_runtime_available(APPLE_RUNTIME_VER(11, 0, 0), APPLE_RUNTIME_VER(16, 0, 0), APPLE_RUNTIME_VER(16, 0, 0)))
    {
       MTLPixelFormat fmt = (hdr_mode == METAL_HDR_MODE_SCRGB)
          ? MTLPixelFormatRGBA16Float
          : MTLPixelFormatRGB10A2Unorm;
       CFStringRef csName = (hdr_mode == METAL_HDR_MODE_SCRGB)
          ? kCGColorSpaceExtendedLinearSRGB
-         : kCGColorSpaceITUR_2100_PQ;
+         : metal_colorspace_name_pq();
 
       layer.pixelFormat = fmt;
-      CGColorSpaceRef cs = CGColorSpaceCreateWithName(csName);
+      CGColorSpaceRef cs = csName ? CGColorSpaceCreateWithName(csName) : NULL;
       if (cs)
       {
          layer.colorspace = cs;
          CGColorSpaceRelease(cs);
       }
-      layer.wantsExtendedDynamicRangeContent = YES;
+      metal_layer_set_wants_edr(layer, YES);
+      metal_apply_hdr_metadata(layer, hdr_mode);
       return fmt;
    }
 
@@ -593,15 +1506,17 @@ static MTLPixelFormat metal_apply_hdr_layer_config(CAMetalLayer *layer,
 static bool metal_display_supports_edr(void)
 {
 #if TARGET_OS_OSX
-   if (@available(macOS 10.15, *))
+   if (apple_runtime_available(APPLE_RUNTIME_VER(10, 15, 0), 0, 0))
    {
       NSScreen *screen = [NSScreen mainScreen];
       /* Potential, not current: the value reflects what the display *could*
        * produce if EDR were enabled, not what's being used right now.
        * That's the right signal for "is HDR an available mode".  SDR-only
        * displays return exactly 1.0. */
+      /* CGFloat, a double: Metal builds are 64-bit only */
       if (screen)
-         return screen.maximumPotentialExtendedDynamicRangeColorComponentValue > 1.0;
+         return apple_rt_get_double(screen, sel_registerName(
+                  "maximumPotentialExtendedDynamicRangeColorComponentValue")) > 1.0;
    }
 #elif defined(HAVE_COCOATOUCH)
    /* TARGET_OS_TV / TARGET_OS_IOS are always defined to 0 or 1, not
@@ -613,14 +1528,15 @@ static bool metal_display_supports_edr(void)
     * a deeper refactor.  Assume HDR is available when the tvOS gate
     * passes — the user has to opt in to enable it anyway, and tvOS 16
     * is only shipping on HDR-capable hardware (Apple TV 4K). */
-   if (@available(tvOS 16.0, *))
+   if (apple_runtime_available(0, 0, APPLE_RUNTIME_VER(16, 0, 0)))
       return true;
 #else
-   if (@available(iOS 16.0, *))
+   if (apple_runtime_available(0, APPLE_RUNTIME_VER(16, 0, 0), 0))
    {
       UIScreen *screen = [UIScreen mainScreen];
       if (screen)
-         return screen.potentialEDRHeadroom > 1.0;
+         return apple_rt_get_double(screen,
+               sel_registerName("potentialEDRHeadroom")) > 1.0;
    }
 #endif
 #endif
@@ -723,22 +1639,112 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
  * CONTEXT
  */
 
-@interface BufferNode : NSObject
-@property (nonatomic, readonly) id<MTLBuffer> src;
-@property (nonatomic, readwrite) NSUInteger allocated;
-@property (nonatomic, readwrite) BufferNode *next;
-@end
+/* Per-frame transient-buffer suballocator.
+ *
+ * Plain C89 aggregates rather than Objective-C classes: allocRange runs
+ * once per draw batch and the node walks run per frame, making this the
+ * one piece of driver-internal state whose accessor dispatch multiplies
+ * with scene complexity.  As C structs with static functions the
+ * allocator inlines into its callers, drops the per-node isa/refcount
+ * words, and (measured on arm64 -O2 against the class version) halves
+ * the instruction count and cuts total memory operations by more than a
+ * third -- objc_msgSend boundaries otherwise force the compiler to
+ * reload every field after each opaque call.  The MTLBuffer / MTLDevice
+ * references are owned through RARCH_STRUCT_ASSIGN, exactly like the engine's
+ * unretained slots, so the ownership discipline is identical in ARC and
+ * MRC builds. */
+typedef struct buffer_node
+{
+   __unsafe_unretained id<MTLBuffer> src; /* owned: one ref per node */
+   NSUInteger allocated;
+   struct buffer_node *next;
+} buffer_node_t;
 
-@interface BufferChain : NSObject
-- (instancetype)initWithDevice:(id<MTLDevice>)device blockLen:(NSUInteger)blockLen;
-- (bool)allocRange:(BufferRange *)range length:(NSUInteger)length;
-- (void)commitRanges;
-- (void)discard;
-@end
+typedef struct buffer_chain
+{
+   __unsafe_unretained id<MTLDevice> device; /* owned */
+   NSUInteger block_len;
+   buffer_node_t *head;
+   NSUInteger offset;                        /* offset into *cur */
+   buffer_node_t *cur;                       /* borrow into head list */
+   NSUInteger length;
+   NSUInteger allocated;
+} buffer_chain_t;
+
+static void buffer_chain_init(buffer_chain_t *chain,
+      id<MTLDevice> device, NSUInteger block_len);
+static void buffer_chain_destroy(buffer_chain_t *chain);
+static bool buffer_chain_alloc_range(buffer_chain_t *chain,
+      BufferRange *range, NSUInteger length);
+static void buffer_chain_commit_ranges(buffer_chain_t *chain);
+static void buffer_chain_discard(buffer_chain_t *chain);
+
+/* Staging slots per streaming texture: one per frame the GPU can
+ * have in flight, so a texture updated every frame finds a free slot
+ * rather than dropping every frame whose predecessor's blit has not
+ * finished yet. */
+#define METAL_STAGING_SLOTS MAX_INFLIGHT
 
 @interface Texture()
-@property (nonatomic, readwrite) id<MTLTexture> texture;
-@property (nonatomic, readwrite) id<MTLSamplerState> sampler;
+{
+@public
+   /* Slot i of the staging buffer is busy from the commit of a blit
+    * that reads it until that command buffer completes. Hazard
+    * tracking orders one GPU access against another; it says nothing
+    * about the CPU writing a slot the GPU still reads, so a frame
+    * whose next slot is busy is dropped. Set by the updating thread
+    * only when clear and cleared by the completed handler only when
+    * set, each through __atomic stores: the handler runs on whatever
+    * thread Metal finishes on. */
+   int      _stagingBusy[METAL_STAGING_SLOTS];
+   gfx_media_history_t _mediaHistory;
+   /* The producer and viewer share these immutable texture versions.
+    * Only the render owner touches the pool; staging lends stay separate. */
+   __unsafe_unretained id<MTLTexture> *_mediaTextures;
+   unsigned _mediaTextureCount;
+   bool _mediaBorrowable;
+   unsigned _stagingNext;
+   /* Slots lent to a producer (metal_texture_lend), which writes them
+    * itself: an update from other memory never uses them. Touched
+    * only on the thread that updates. */
+   unsigned _stagingLent;
+   /* Made by newPlanarTexture: its updates are planar frames */
+   bool     _planar;
+}
+@property (nonatomic, readwrite, strong) id<MTLTexture> texture;
+@property (nonatomic, readwrite, strong) id<MTLSamplerState> sampler;
+/* Staging for a streaming update: the pixels go here and the GPU
+ * copies them into the texture, so the copy is ordered against the
+ * draws that sample it (see metal_update_texture). One buffer of
+ * METAL_STAGING_SLOTS frame-sized slots, made on the first update and
+ * kept, since a streaming texture updates every frame. */
+@property (nonatomic, readwrite, strong) id<MTLBuffer> staging;
+@end
+
+/* An installed menu effect: [0] unblended, [1] blended, each for the
+ * BGRA8 targets and for the RGBA16Float HDR overlay and glow */
+@interface MetalEffect : NSObject
+{
+@public
+   id<MTLRenderPipelineState> _states[2];
+   id<MTLRenderPipelineState> _statesF16[2];
+   unsigned _flags;
+}
+@end
+
+@implementation MetalEffect
+#if !__has_feature(objc_arc)
+- (void)dealloc
+{
+   int i;
+   for (i = 0; i < 2; i++)
+   {
+      [(id)_states[i] release];
+      [(id)_statesF16[i] release];
+   }
+   [super dealloc];
+}
+#endif
 @end
 
 @interface Context()
@@ -751,6 +1757,30 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
 
 @implementation Context
 {
+   /* The installed menu effects, kept for as long as the context */
+   NSMutableArray *_effects;
+   MTLRenderPassDescriptor *_renderPass;
+   MTLRenderPassDescriptor *_bloomRestore;
+   id<MTLTexture> _bloomTex[2];
+   id<MTLRenderPipelineState> _bloomState;
+   id<MTLRenderPipelineState> _bloomSmallAddState;
+   id<MTLRenderPipelineState> _bloomAddState;
+   menu_bloom_pass_t _bloomPlan[MENU_BLOOM_PASSES];
+   unsigned _bloomPasses;
+   MTLPixelFormat _bloomFormat;
+   unsigned _bloomDims;
+   BOOL _bloomFailed;
+   /* The menu's backdrop blur: the rect halved into
+    * _blurTex[MENU_BLUR_COPY] from the target itself where it can be
+    * read and is drawn whole, else from _blurCopy; blurred between
+    * _blurTex[0] and [1], laid back over the rect by _blurMixState */
+   id<MTLTexture> _blurTex[3];
+   id<MTLTexture> _blurCopy;
+   id<MTLRenderPipelineState> _blurMixState;
+   MTLPixelFormat _blurMixFormat;
+   unsigned _blurDims;
+   BOOL _blurFailed;
+   void *_frameSDRPipeline;
    id<MTLCommandQueue> _commandQueue;
    CAMetalLayer *_layer;
    id<CAMetalDrawable> _drawable;
@@ -760,15 +1790,29 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
 
    /* Main render pass state */
    id<MTLRenderCommandEncoder> _rce;
+   /* The drawable has been drawn into this frame: a pass on it again
+    * loads it */
+   bool _drawableBegun;
 
    id<MTLCommandBuffer> _blitCommandBuffer;
 
+   /* The planar conversion (planarKernel) */
+   id<MTLComputePipelineState> _planarKernel;
+   volatile bool _planarFailed;
+
    NSUInteger _currentChain;
-   BufferChain *_chain[CHAIN_LENGTH];
+   buffer_chain_t _chain[CHAIN_LENGTH];
    MTLClearColor _clearColor;
 
-   id<MTLRenderPipelineState> _states[GFX_MAX_SHADERS][2];
+   id<MTLRenderPipelineState> _states[VIDEO_SHADER_PROGRAM_COUNT][2];
    id<MTLRenderPipelineState> _clearState;
+   /* The same for the HDR UI overlay, which is RGBA16Float: every UI
+    * draw goes there while HDR is on (see rce), and a pipeline's colour
+    * format must be its target's. getStockShader picks by hdrEnabled. */
+   id<MTLRenderPipelineState> _statesF16[VIDEO_SHADER_PROGRAM_COUNT][2];
+   id<MTLRenderPipelineState> _clearStateF16;
+   /* An RGBA16Float texture, linear scRGB, into the overlay */
+   id<MTLRenderPipelineState> _linearStateF16;
 
    bool _captureEnabled;
    id<MTLTexture> _backBuffer;
@@ -788,6 +1832,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
     * together — simpler to reason about. */
    bool _hdrEnabled;
    unsigned _hdrOutputMode;            /* METAL_HDR_OUTPUT_* */
+   unsigned _hdrActiveOutputMode;
    MTLPixelFormat _hdrOffscreenFormat; /* RGBA16Float / RGB10A2Unorm etc. */
    MTLPixelFormat _hdrDrawableFormat;  /* swapchain format when HDR on */
    id<MTLTexture> _hdrReadbackTex;     /* BGRA8 landing pad for screenshots */
@@ -815,6 +1860,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
     * the UI layer over the core.  Two variants per HDR output mode. */
    id<MTLRenderPipelineState> _hdrCompositeStateHDR10;
    id<MTLRenderPipelineState> _hdrCompositeStateSCRGB;
+   id<MTLRenderPipelineState> _hdrMovieCompositeStateHDR10, _hdrMovieCompositeStateSCRGB;
    id<MTLRenderPipelineState> _hdrMenuCompositeStateHDR10;
    id<MTLRenderPipelineState> _hdrMenuCompositeStateSCRGB;
    /* Tonemap ("run HDR offscreen back down to BGRA8 for readback"). */
@@ -837,16 +1883,22 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
    {
       int i;
 
-      _device                    = d;
-      _layer                     = layer;
+      _device                    = RARCH_RETAIN(d);
+      if (apple_runtime_available(APPLE_RUNTIME_VER(10, 14, 0), APPLE_RUNTIME_VER(12, 0, 0), APPLE_RUNTIME_VER(12, 0, 0)))
+         _frameSDRPipeline = metal_frame_sdr_pipeline_create((__bridge void *)d);
+      _layer                     = RARCH_RETAIN(layer);
+#ifdef RETRO_ATOMIC_HAS_64
+      retro_atomic_store_release_64(&metal_presented_at, 0);
+#endif
 #if TARGET_OS_OSX
       _layer.framebufferOnly     = NO;
       _layer.displaySyncEnabled  = YES;
 #endif
       /* Configure drawable pool for triple-buffering */
-      if (@available(iOS 13.0, macOS 10.15.4, tvOS 13.0, *))
-         _layer.maximumDrawableCount = MAX_INFLIGHT;
-      _library                   = l;
+      if (apple_runtime_available(APPLE_RUNTIME_VER(10, 15, 4), APPLE_RUNTIME_VER(13, 0, 0), APPLE_RUNTIME_VER(13, 0, 0)))
+         apple_rt_send_long(_layer,
+               sel_registerName("setMaximumDrawableCount:"), MAX_INFLIGHT);
+      _library                   = RARCH_RETAIN(l);
       _commandQueue              = [_device newCommandQueue];
       _clearColor                = MTLClearColorMake(0, 0, 0, 1);
       _uniforms.projectionMatrix = matrix_proj_ortho(0, 1, 0, 1);
@@ -857,7 +1909,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
       _mvp                       = matrix_proj_ortho(0, 1, 0, 1);
 
       {
-         MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
+         MTLSamplerDescriptor *sd = RARCH_AUTORELEASE_R([MTLSamplerDescriptor new]);
 
          sd.label = @"NEAREST";
          _samplers[TEXTURE_FILTER_NEAREST] = [d newSamplerStateWithDescriptor:sd];
@@ -878,16 +1930,16 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
       }
 
       if (![self _initConversionFilters])
-         return nil;
+         RARCH_RETURN_INIT_FAILURE();
 
       if (![self _initClearState])
-         return nil;
+         RARCH_RETURN_INIT_FAILURE();
 
       if (![self _initMenuStates])
-         return nil;
+         RARCH_RETURN_INIT_FAILURE();
 
       for (i = 0; i < CHAIN_LENGTH; i++)
-         _chain[i] = [[BufferChain alloc] initWithDevice:_device blockLen:65536];
+         buffer_chain_init(&_chain[i], _device, 65536);
 
 #if METAL_HDR_AVAILABLE
       /* HDR composite & tonemap pipelines are compiled lazily the first
@@ -895,6 +1947,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
        * HDR is never turned on.  Just set defaults. */
       _hdrEnabled         = false;
       _hdrOutputMode      = METAL_HDR_OUTPUT_OFF;
+      _hdrActiveOutputMode = METAL_HDR_OUTPUT_OFF;
       _hdrOffscreenFormat = MTLPixelFormatInvalid;
       _hdrDrawableFormat  = _layer.pixelFormat;
       _hdrUniforms.mvp             = _mvp_no_rot;
@@ -914,6 +1967,81 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
    return self;
 }
 
+- (void *)frameSDRPipeline { return _frameSDRPipeline; }
+- (BOOL)movieHDRSupported
+{
+#if METAL_HDR_AVAILABLE
+   return _hdrEnabled && _hdrMovieCompositeStateHDR10 && _hdrMovieCompositeStateSCRGB;
+#else
+   return NO;
+#endif
+}
+
+- (void)dealloc
+{
+   int i;
+   if (_frameSDRPipeline)
+      CFRelease(_frameSDRPipeline);
+   /* The buffer chains are C aggregates whose MTLBuffer references are
+    * owned through RARCH_STRUCT_ASSIGN; drop them explicitly in both modes. */
+   for (i = 0; i < CHAIN_LENGTH; i++)
+      buffer_chain_destroy(&_chain[i]);
+#if !__has_feature(objc_arc)
+   [_effects release];
+   {
+   int j;
+   for (i = 0; i < (int)(TEXTURE_FILTER_MIPMAP_NEAREST + 1); i++)
+      [(id)_samplers[i] release];
+   [(id)_planarKernel release];
+   for (i = 0; i < (int)RPixelFormatCount; i++)
+      [_filters[i] release];
+   for (i = 0; i < VIDEO_SHADER_PROGRAM_COUNT; i++)
+   {
+      for (j = 0; j < 2; j++)
+      {
+         [(id)_states[i][j] release];
+         [(id)_statesF16[i][j] release];
+      }
+   }
+   [_renderPass release];
+   [_bloomRestore release];
+   [_bloomTex[0] release];
+   [_bloomTex[1] release];
+   [_bloomState release];
+   [_bloomSmallAddState release];
+   [_bloomAddState release];
+   [_blurTex[0] release];
+   [_blurTex[1] release];
+   [_blurTex[2] release];
+   [_blurCopy release];
+   [_blurMixState release];
+   [(id)_clearState release];
+   [(id)_clearStateF16 release];
+   [(id)_linearStateF16 release];
+   [(id)_commandQueue release];
+   [(id)_layer release];
+   [(id)_device release];
+   [(id)_library release];
+   [(id)_drawable release];
+   [(id)_rce release];
+   [(id)_blitCommandBuffer release];
+   [(id)_commandBuffer release];
+   [(id)_backBuffer release];
+   [(id)_hdrReadbackTex release];
+   [(id)_sdrOverlayTex release];
+   [(id)_hdrCompositeStateHDR10 release];
+   [(id)_hdrCompositeStateSCRGB release];
+   [(id)_hdrMovieCompositeStateHDR10 release];
+   [(id)_hdrMovieCompositeStateSCRGB release];
+   [(id)_hdrMenuCompositeStateHDR10 release];
+   [(id)_hdrMenuCompositeStateSCRGB release];
+   [(id)_hdrTonemapState release];
+   [(id)_hdrSamplerLinear release];
+   }
+   RARCH_SUPER_DEALLOC();
+#endif
+}
+
 - (video_viewport_t *)viewport
 {
    return &_viewport;
@@ -922,7 +2050,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
 - (void)setViewport:(video_viewport_t *)viewport
 {
    _viewport            = *viewport;
-   _uniforms.outputSize = simd_make_float2(_viewport.full_width, _viewport.full_height);
+   _uniforms.outputSize = simd_make_float2(VIDEO_SCALE_W(_viewport.full_dims), VIDEO_SCALE_H(_viewport.full_dims));
 }
 
 - (Uniforms *)uniforms
@@ -949,7 +2077,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
 - (unsigned)hdrOutputMode
 {
 #if METAL_HDR_AVAILABLE
-   return _hdrOutputMode;
+   return _hdrActiveOutputMode;
 #else
    return METAL_HDR_OUTPUT_OFF;
 #endif
@@ -985,8 +2113,8 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
     * video paper-white (_hdrUniforms.BrightnessNits).  The composite
     * fragment scales the decoded sRGB overlay by PaperWhiteNits / 80 in
     * scRGB mode, and inverse-tonemaps the overlay to PaperWhiteNits
-    * before PQ encoding in HDR10 mode.  Matches Vulkan's hdr.ubo_menu
-    * uniform having its own brightness value. */
+    * before PQ encoding in HDR10 mode.  Matches Vulkan's menu composite
+    * pass having its own brightness value. */
    _hdrUniforms.PaperWhiteNits = nits;
 #else
    (void)nits;
@@ -1115,35 +2243,162 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
 
 - (id<MTLRenderPipelineState>)getStockShader:(int)index blend:(bool)blend
 {
-   assert(index > 0 && index < GFX_MAX_SHADERS);
+   assert(index > 0 && index < VIDEO_SHADER_PROGRAM_COUNT);
 
    switch (index)
    {
       case VIDEO_SHADER_STOCK_BLEND:
-      case VIDEO_SHADER_MENU:
-      case VIDEO_SHADER_MENU_2:
-      case VIDEO_SHADER_MENU_3:
-      case VIDEO_SHADER_MENU_4:
-      case VIDEO_SHADER_MENU_5:
-      case VIDEO_SHADER_MENU_6:
+      case VIDEO_SHADER_XMB_PLASTIC:
          break;
       default:
          index = VIDEO_SHADER_STOCK_BLEND;
          break;
    }
 
-   return _states[index][blend ? 1 : 0];
+   if (index == VIDEO_SHADER_XMB_PLASTIC)
+   {
+      blend = YES;
+      if (!_states[index][1] || (_hdrEnabled && !_statesF16[index][1]))
+         index = VIDEO_SHADER_STOCK_BLEND;
+   }
+   return _hdrEnabled && _statesF16[index][blend ? 1 : 0]
+      ? _statesF16[index][blend ? 1 : 0]
+      : _states[index][blend ? 1 : 0];
+}
+
+- (void *)installEffect:(const gfx_display_effect_desc_t *)desc
+{
+   NSError *err = nil;
+   unsigned i;
+   MetalEffect *fx;
+   MTLRenderPipelineDescriptor *psd;
+   MTLRenderPipelineColorAttachmentDescriptor *ca;
+   bool mesh;
+   if (!desc || !desc->metal_vertex || !desc->metal_fragment || !_library)
+      return NULL;
+   mesh = (desc->flags & GFX_EFFECT_MESH) != 0;
+   psd  = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
+   ca   = psd.colorAttachments[0];
+   /* As the stock pipelines: BGRA8Unorm, the SDR overlay or the drawable */
+   ca.pixelFormat                 = MTLPixelFormatBGRA8Unorm;
+   ca.sourceRGBBlendFactor        = MTLBlendFactorSourceAlpha;
+   ca.destinationRGBBlendFactor   = MTLBlendFactorOneMinusSourceAlpha;
+   ca.sourceAlphaBlendFactor      = MTLBlendFactorSourceAlpha;
+   ca.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+   psd.sampleCount                = 1;
+   psd.vertexDescriptor           = [self _spriteVertexDescriptor];
+   psd.label                      = [NSString stringWithUTF8String:desc->metal_fragment];
+   psd.vertexFunction             = RARCH_AUTORELEASE_R([_library
+         newFunctionWithName:[NSString stringWithUTF8String:desc->metal_vertex]]);
+   if (desc->metal_constant_count)
+   {
+      MTLFunctionConstantValues *vals = RARCH_AUTORELEASE_R([MTLFunctionConstantValues new]);
+      for (i = 0; i < desc->metal_constant_count; i++)
+         [vals setConstantValue:&desc->metal_constants[i] type:MTLDataTypeFloat
+            withName:[NSString stringWithUTF8String:desc->metal_constant_names[i]]];
+      psd.fragmentFunction = RARCH_AUTORELEASE_R([_library
+            newFunctionWithName:[NSString stringWithUTF8String:desc->metal_fragment]
+            constantValues:vals error:&err]);
+   }
+   else
+      psd.fragmentFunction = RARCH_AUTORELEASE_R([_library
+            newFunctionWithName:[NSString stringWithUTF8String:desc->metal_fragment]]);
+   if (!psd.vertexFunction || !psd.fragmentFunction || err != nil)
+      return NULL;
+
+   fx         = RARCH_AUTORELEASE_R([MetalEffect new]);
+   fx->_flags = desc->flags;
+   /* The mesh effects are drawn unblended too, and blended by adding;
+    * the others blended by their alpha only */
+   if (mesh)
+   {
+      ca.blendingEnabled      = NO;
+      fx->_states[0]          = [_device newRenderPipelineStateWithDescriptor:psd error:&err];
+      fx->_statesF16[0]       = [self twinF16:psd];
+      ca.sourceRGBBlendFactor      = MTLBlendFactorOne;
+      ca.destinationRGBBlendFactor = MTLBlendFactorOne;
+   }
+   ca.blendingEnabled         = YES;
+   fx->_states[1]             = [self sdrState:psd error:&err];
+   fx->_statesF16[1]          = [self twinF16:psd];
+   if (err != nil || !fx->_states[1])
+   {
+      RARCH_ERR("[Metal] Error creating a menu effect's pipeline state %s.\n",
+            err ? err.localizedDescription.UTF8String : "");
+      return NULL;
+   }
+   if (!_effects)
+      _effects = [NSMutableArray new];
+   [_effects addObject:fx];
+   return (__bridge void *)fx;
+}
+
+- (id<MTLRenderPipelineState>)effectState:(void *)effect blend:(bool)blend
+{
+   MetalEffect *fx = (__bridge MetalEffect *)effect;
+   unsigned i      = blend ? 1 : 0;
+   if (!fx)
+      return nil;
+   if (!fx->_states[i])
+      i = 1;
+   /* The glow's small images are RGBA16Float */
+   if (_bloomDims)
+      return fx->_statesF16[i];
+   return _hdrEnabled && fx->_statesF16[i] ? fx->_statesF16[i] : fx->_states[i];
+}
+
+- (id<MTLRenderPipelineState>)linearShader
+{
+   return _hdrEnabled ? _linearStateF16 : nil;
+}
+
+- (float)hdrMenuNits
+{
+   return _hdrUniforms.PaperWhiteNits;
+}
+
+- (unsigned)hdrExpandGamut
+{
+   return (unsigned)_hdrUniforms.ExpandGamut;
+}
+
+/* Alpha keeps coverage, which the views UI layer is composited by; the
+ * drawable's alpha is not shown. @psd is left as it was. */
+- (id<MTLRenderPipelineState>)sdrState:(MTLRenderPipelineDescriptor *)psd
+                                 error:(NSError **)err
+{
+   id<MTLRenderPipelineState> st;
+   MTLRenderPipelineColorAttachmentDescriptor *ca = psd.colorAttachments[0];
+   MTLBlendFactor was = ca.sourceAlphaBlendFactor;
+   if (ca.blendingEnabled)
+      ca.sourceAlphaBlendFactor = MTLBlendFactorOne;
+   st = [_device newRenderPipelineStateWithDescriptor:psd error:err];
+   ca.sourceAlphaBlendFactor = was;
+   return st;
+}
+
+/* @psd as made for BGRA8, made again for the RGBA16Float HDR overlay;
+ * @psd is left as it was. */
+- (id<MTLRenderPipelineState>)twinF16:(MTLRenderPipelineDescriptor *)psd
+{
+   NSError *err = nil;
+   id<MTLRenderPipelineState> st;
+   MTLPixelFormat was = psd.colorAttachments[0].pixelFormat;
+   psd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
+   st = [_device newRenderPipelineStateWithDescriptor:psd error:&err];
+   psd.colorAttachments[0].pixelFormat = was;
+   return st;
 }
 
 - (MTLVertexDescriptor *)_spriteVertexDescriptor
 {
-   MTLVertexDescriptor *vd = [MTLVertexDescriptor new];
+   MTLVertexDescriptor *vd = RARCH_AUTORELEASE_R([MTLVertexDescriptor new]);
    vd.attributes[0].offset = 0;
    vd.attributes[0].format = MTLVertexFormatFloat2;
    vd.attributes[1].offset = offsetof(SpriteVertex, texCoord);
    vd.attributes[1].format = MTLVertexFormatFloat2;
    vd.attributes[2].offset = offsetof(SpriteVertex, color);
-   vd.attributes[2].format = MTLVertexFormatFloat4;
+   vd.attributes[2].format = MTLVertexFormatUShort4Normalized;
    vd.layouts[0].stride    = sizeof(SpriteVertex);
    return vd;
 }
@@ -1152,7 +2407,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
 {
    NSError *err;
    MTLVertexDescriptor          *vd = [self _spriteVertexDescriptor];
-   MTLRenderPipelineDescriptor *psd = [MTLRenderPipelineDescriptor new];
+   MTLRenderPipelineDescriptor *psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
    psd.label                        = @"clear_state";
 
    MTLRenderPipelineColorAttachmentDescriptor *ca = psd.colorAttachments[0];
@@ -1161,8 +2416,8 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
    ca.pixelFormat       = MTLPixelFormatBGRA8Unorm;
 
    psd.vertexDescriptor = vd;
-   psd.vertexFunction   = [_library newFunctionWithName:@"stock_vertex"];
-   psd.fragmentFunction = [_library newFunctionWithName:@"stock_fragment_color"];
+   psd.vertexFunction   = RARCH_AUTORELEASE_R([_library newFunctionWithName:@"stock_vertex"]);
+   psd.fragmentFunction = RARCH_AUTORELEASE_R([_library newFunctionWithName:@"stock_fragment_color"]);
 
    if (!psd.vertexFunction || !psd.fragmentFunction)
    {
@@ -1171,6 +2426,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
    }
 
    _clearState = [_device newRenderPipelineStateWithDescriptor:psd error:&err];
+   _clearStateF16 = [self twinF16:psd];
    if (err != nil)
    {
       RARCH_ERR("[Metal] Error creating clear pipeline state %s.\n", err.localizedDescription.UTF8String);
@@ -1184,7 +2440,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
 {
    NSError *err;
    MTLVertexDescriptor          *vd = [self _spriteVertexDescriptor];
-   MTLRenderPipelineDescriptor *psd = [MTLRenderPipelineDescriptor new];
+   MTLRenderPipelineDescriptor *psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
    psd.label                      = @"stock";
 
    MTLRenderPipelineColorAttachmentDescriptor *ca = psd.colorAttachments[0];
@@ -1200,8 +2456,8 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
 
    psd.sampleCount      = 1;
    psd.vertexDescriptor = vd;
-   psd.vertexFunction   = [_library newFunctionWithName:@"stock_vertex"];
-   psd.fragmentFunction = [_library newFunctionWithName:@"stock_fragment"];
+   psd.vertexFunction   = RARCH_AUTORELEASE_R([_library newFunctionWithName:@"stock_vertex"]);
+   psd.fragmentFunction = RARCH_AUTORELEASE_R([_library newFunctionWithName:@"stock_fragment"]);
 
    if (!psd.vertexFunction || !psd.fragmentFunction)
    {
@@ -1210,6 +2466,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
    }
 
    _states[VIDEO_SHADER_STOCK_BLEND][0] = [_device newRenderPipelineStateWithDescriptor:psd error:&err];
+   _statesF16[VIDEO_SHADER_STOCK_BLEND][0] = [self twinF16:psd];
    if (err != nil)
    {
       RARCH_ERR("[Metal] Error creating pipeline state %s.\n", err.localizedDescription.UTF8String);
@@ -1218,120 +2475,33 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
 
    psd.label                            = @"stock_blend";
    ca.blendingEnabled                   = YES;
-   _states[VIDEO_SHADER_STOCK_BLEND][1] = [_device newRenderPipelineStateWithDescriptor:psd error:&err];
+   _states[VIDEO_SHADER_STOCK_BLEND][1] = [self sdrState:psd error:&err];
+   _statesF16[VIDEO_SHADER_STOCK_BLEND][1] = [self twinF16:psd];
+   {
+      /* The blended stock pipeline with stock_fragment_linear, for the
+       * HDR overlay only */
+      id<MTLFunction> stockFrag = psd.fragmentFunction;
+      psd.fragmentFunction = RARCH_AUTORELEASE_R([_library
+            newFunctionWithName:@"stock_fragment_linear"]);
+      if (psd.fragmentFunction)
+         _linearStateF16 = [self twinF16:psd];
+      psd.fragmentFunction = stockFrag;
+   }
    if (err != nil)
    {
       RARCH_ERR("[Metal] Error creating pipeline state %s.\n", err.localizedDescription.UTF8String);
       return NO;
    }
 
-   MTLFunctionConstantValues *vals;
-
-   psd.label          = @"snow_simple";
-   ca.blendingEnabled = YES;
+   psd.label = @"xmb_plastic";
+   psd.fragmentFunction = RARCH_AUTORELEASE_R([_library
+         newFunctionWithName:@"xmb_plastic_fragment"]);
+   if (psd.fragmentFunction)
    {
-      vals            = [MTLFunctionConstantValues new];
-      float values[3] = {
-         1.25f,   /* baseScale */
-         0.50f,   /* density   */
-         0.15f,   /* speed     */
-      };
-      [vals setConstantValue:&values[0] type:MTLDataTypeFloat withName:@"snowBaseScale"];
-      [vals setConstantValue:&values[1] type:MTLDataTypeFloat withName:@"snowDensity"];
-      [vals setConstantValue:&values[2] type:MTLDataTypeFloat withName:@"snowSpeed"];
+      _states[VIDEO_SHADER_XMB_PLASTIC][1] = [self sdrState:psd error:&err];
+      _statesF16[VIDEO_SHADER_XMB_PLASTIC][1] = [self twinF16:psd];
    }
-   psd.fragmentFunction = [_library newFunctionWithName:@"snow_fragment" constantValues:vals error:&err];
-   _states[VIDEO_SHADER_MENU_3][1] = [_device newRenderPipelineStateWithDescriptor:psd error:&err];
-   if (err != nil)
-   {
-      RARCH_ERR("[Metal] Error creating pipeline state %s.\n", err.localizedDescription.UTF8String);
-      return NO;
-   }
-
-   psd.label          = @"snow";
-   ca.blendingEnabled = YES;
-   {
-      vals            = [MTLFunctionConstantValues new];
-      float values[3] = {
-         3.50f,   /* baseScale */
-         0.70f,   /* density   */
-         0.25f,   /* speed     */
-      };
-      [vals setConstantValue:&values[0] type:MTLDataTypeFloat withName:@"snowBaseScale"];
-      [vals setConstantValue:&values[1] type:MTLDataTypeFloat withName:@"snowDensity"];
-      [vals setConstantValue:&values[2] type:MTLDataTypeFloat withName:@"snowSpeed"];
-   }
-   psd.fragmentFunction = [_library newFunctionWithName:@"snow_fragment" constantValues:vals error:&err];
-   _states[VIDEO_SHADER_MENU_4][1] = [_device newRenderPipelineStateWithDescriptor:psd error:&err];
-   if (err != nil)
-   {
-      RARCH_ERR("[Metal] Error creating pipeline state %s.\n", err.localizedDescription.UTF8String);
-      return NO;
-   }
-
-   psd.label                       = @"bokeh";
-   ca.blendingEnabled              = YES;
-   psd.fragmentFunction            = [_library newFunctionWithName:@"bokeh_fragment"];
-   _states[VIDEO_SHADER_MENU_5][1] = [_device newRenderPipelineStateWithDescriptor:psd error:&err];
-   if (err != nil)
-   {
-      RARCH_ERR("[Metal] Error creating pipeline state %s.\n", err.localizedDescription.UTF8String);
-      return NO;
-   }
-
-   psd.label                       = @"snowflake";
-   ca.blendingEnabled              = YES;
-   psd.fragmentFunction            = [_library newFunctionWithName:@"snowflake_fragment"];
-   _states[VIDEO_SHADER_MENU_6][1] = [_device newRenderPipelineStateWithDescriptor:psd error:&err];
-   if (err != nil)
-   {
-      RARCH_ERR("[Metal] Error creating pipeline state %s.\n", err.localizedDescription.UTF8String);
-      return NO;
-   }
-
-   psd.label                       = @"ribbon";
-   ca.blendingEnabled              = NO;
-   psd.vertexFunction              = [_library newFunctionWithName:@"ribbon_vertex"];
-   psd.fragmentFunction            = [_library newFunctionWithName:@"ribbon_fragment"];
-   _states[VIDEO_SHADER_MENU][0]   = [_device newRenderPipelineStateWithDescriptor:psd error:&err];
-   if (err != nil)
-   {
-      RARCH_ERR("[Metal] Error creating pipeline state %s.\n", err.localizedDescription.UTF8String);
-      return NO;
-   }
-
-   psd.label                       = @"ribbon_blend";
-   ca.blendingEnabled              = YES;
-   ca.sourceRGBBlendFactor         = MTLBlendFactorOne;
-   ca.destinationRGBBlendFactor    = MTLBlendFactorOne;
-   _states[VIDEO_SHADER_MENU][1]   = [_device newRenderPipelineStateWithDescriptor:psd error:&err];
-   if (err != nil)
-   {
-      RARCH_ERR("[Metal] Error creating pipeline state %s.\n", err.localizedDescription.UTF8String);
-      return NO;
-   }
-
-   psd.label                       = @"ribbon_simple";
-   ca.blendingEnabled              = NO;
-   psd.vertexFunction              = [_library newFunctionWithName:@"ribbon_simple_vertex"];
-   psd.fragmentFunction            = [_library newFunctionWithName:@"ribbon_simple_fragment"];
-   _states[VIDEO_SHADER_MENU_2][0] = [_device newRenderPipelineStateWithDescriptor:psd error:&err];
-   if (err != nil)
-   {
-      RARCH_ERR("[Metal] Error creating pipeline state %s.\n", err.localizedDescription.UTF8String);
-      return NO;
-   }
-
-   psd.label                       = @"ribbon_simple_blend";
-   ca.blendingEnabled              = YES;
-   ca.sourceRGBBlendFactor         = MTLBlendFactorOne;
-   ca.destinationRGBBlendFactor    = MTLBlendFactorOne;
-   _states[VIDEO_SHADER_MENU_2][1] = [_device newRenderPipelineStateWithDescriptor:psd error:&err];
-   if (err != nil)
-   {
-      RARCH_ERR("[Metal] Error creating pipeline state %s.\n", err.localizedDescription.UTF8String);
-      return NO;
-   }
+   err = nil;
 
    return YES;
 }
@@ -1387,9 +2557,10 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
       return YES;
 
    NSError *err = nil;
-   id<MTLFunction> vs = [_library newFunctionWithName:@"hdr_composite_vertex"];
-   id<MTLFunction> fsComp = [_library newFunctionWithName:@"hdr_composite_fragment"];
-   id<MTLFunction> fsTone = [_library newFunctionWithName:@"hdr_tonemap_fragment"];
+   id<MTLFunction> vs = RARCH_AUTORELEASE_R([_library newFunctionWithName:@"hdr_composite_vertex"]);
+   id<MTLFunction> fsComp = RARCH_AUTORELEASE_R([_library newFunctionWithName:@"hdr_composite_fragment"]);
+   id<MTLFunction> fsTone = RARCH_AUTORELEASE_R([_library newFunctionWithName:@"hdr_tonemap_fragment"]);
+   id<MTLFunction> fsMovie = RARCH_AUTORELEASE_R([_library newFunctionWithName:@"hdr_movie_fragment"]);
    if (!vs || !fsComp || !fsTone)
    {
       RARCH_ERR("[Metal] HDR pipelines: missing shader functions.\n");
@@ -1400,14 +2571,14 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
     * pixel format, label, and blend-enable flag.  Blend mode when
     * enabled matches Vulkan's HDR pipeline (SRC_ALPHA / ONE_MINUS_SRC_ALPHA
     * for both colour and alpha channels). */
-   id<MTLRenderPipelineState> (^makeComposite)(MTLPixelFormat, NSString *, BOOL) =
-   ^id<MTLRenderPipelineState>(MTLPixelFormat fmt, NSString *label, BOOL blend)
+   id<MTLRenderPipelineState> (^makeComposite)(MTLPixelFormat, NSString *, BOOL, id<MTLFunction>) =
+   ^id<MTLRenderPipelineState>(MTLPixelFormat fmt, NSString *label, BOOL blend, id<MTLFunction> fragment)
    {
       NSError *e = nil;
-      MTLRenderPipelineDescriptor *psd = [MTLRenderPipelineDescriptor new];
+      MTLRenderPipelineDescriptor *psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
       psd.label            = label;
       psd.vertexFunction   = vs;
-      psd.fragmentFunction = fsComp;
+      psd.fragmentFunction = fragment;
       MTLRenderPipelineColorAttachmentDescriptor *ca = psd.colorAttachments[0];
       ca.pixelFormat = fmt;
       if (blend)
@@ -1429,27 +2600,41 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
 
    _hdrCompositeStateHDR10     = makeComposite(MTLPixelFormatRGB10A2Unorm,
                                                @"HDR composite core (HDR10)",
-                                               NO);
+                                               NO, fsComp);
    if (!_hdrCompositeStateHDR10) return NO;
 
    _hdrCompositeStateSCRGB     = makeComposite(MTLPixelFormatRGBA16Float,
                                                @"HDR composite core (scRGB)",
-                                               NO);
+                                               NO, fsComp);
    if (!_hdrCompositeStateSCRGB) return NO;
 
    _hdrMenuCompositeStateHDR10 = makeComposite(MTLPixelFormatRGB10A2Unorm,
                                                @"HDR composite menu (HDR10)",
-                                               YES);
+                                               YES, fsComp);
    if (!_hdrMenuCompositeStateHDR10) return NO;
 
    _hdrMenuCompositeStateSCRGB = makeComposite(MTLPixelFormatRGBA16Float,
                                                @"HDR composite menu (scRGB)",
-                                               YES);
+                                               YES, fsComp);
    if (!_hdrMenuCompositeStateSCRGB) return NO;
+
+   /* Optional movie pipelines must not change the core HDR startup gate. */
+   if (fsMovie)
+   {
+      _hdrMovieCompositeStateHDR10 = makeComposite(MTLPixelFormatRGB10A2Unorm,
+            @"HDR movie (linear scRGB to PQ)", NO, fsMovie);
+      _hdrMovieCompositeStateSCRGB = makeComposite(MTLPixelFormatRGBA16Float,
+            @"HDR movie (linear scRGB)", NO, fsMovie);
+      if (!_hdrMovieCompositeStateHDR10 || !_hdrMovieCompositeStateSCRGB)
+      {
+         RARCH_RELEASE_NIL(_hdrMovieCompositeStateHDR10);
+         RARCH_RELEASE_NIL(_hdrMovieCompositeStateSCRGB);
+      }
+   }
 
    /* Tonemap (for screenshot/readback path). */
    {
-      MTLRenderPipelineDescriptor *psd = [MTLRenderPipelineDescriptor new];
+      MTLRenderPipelineDescriptor *psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
       psd.label                        = @"HDR tonemap (readback)";
       psd.vertexFunction               = vs;
       psd.fragmentFunction             = fsTone;
@@ -1467,7 +2652,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
     * reuse _samplers[TEXTURE_FILTER_LINEAR] but tying ownership to the HDR
     * block keeps the resources a single cohesive group. */
    {
-      MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
+      MTLSamplerDescriptor *sd = RARCH_AUTORELEASE_R([MTLSamplerDescriptor new]);
       sd.label                 = @"HDR composite/tonemap";
       sd.minFilter             = MTLSamplerMinMagFilterLinear;
       sd.magFilter             = MTLSamplerMinMagFilterLinear;
@@ -1511,9 +2696,12 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
       td.storageMode = MTLStorageModeShared;
 #endif
       td.usage       = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
-      id<MTLTexture> rb = [_device newTextureWithDescriptor:td];
+      id<MTLTexture> rb = RARCH_AUTORELEASE_R([_device newTextureWithDescriptor:td]);
       rb.label          = @"HDR readback";
-      STRUCT_ASSIGN(_hdrReadbackTex, rb);
+      /* Plain strong ivar: RARCH_ASSIGN, not RARCH_STRUCT_ASSIGN -- the
+       * bridge dance is for unretained struct slots and would pin an
+       * extra reference on a __strong ivar under ARC. */
+      RARCH_ASSIGN(_hdrReadbackTex, rb);
    }
 
    /* SDR overlay offscreen — BGRA8Unorm for direct compatibility with the
@@ -1524,15 +2712,18 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
    _sdrOverlayH = h;
    {
       MTLTextureDescriptor *td = [MTLTextureDescriptor
-                                   texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                   texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
                                                                 width:w
                                                                height:h
                                                             mipmapped:NO];
+      /* RGBA16Float: the UI's alpha keeps every step, and a linear
+       * texture's values above menu white reach the composite. The UI
+       * pipelines draw here through their F16 twins (getStockShader). */
       td.storageMode = MTLStorageModePrivate;
       td.usage       = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
-      id<MTLTexture> sdr = [_device newTextureWithDescriptor:td];
+      id<MTLTexture> sdr = RARCH_AUTORELEASE_R([_device newTextureWithDescriptor:td]);
       sdr.label          = @"SDR overlay (HDR)";
-      STRUCT_ASSIGN(_sdrOverlayTex, sdr);
+      RARCH_ASSIGN(_sdrOverlayTex, sdr);
    }
 
    _hdrUniforms.SourceSize = simd_make_float4((float)w, (float)h,
@@ -1556,6 +2747,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
    }
 
    bool wantEnable = (mode != METAL_HDR_OUTPUT_OFF);
+   unsigned output_mode;
 
    /* Pick drawable format + colourspace for the layer. */
    MTLPixelFormat newFmt    = _layer.pixelFormat;
@@ -1564,12 +2756,13 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
 
    if (wantEnable)
    {
-      if (@available(macOS 11.0, iOS 16.0, tvOS 16.0, *))
+      if (apple_runtime_available(APPLE_RUNTIME_VER(11, 0, 0), APPLE_RUNTIME_VER(16, 0, 0), APPLE_RUNTIME_VER(16, 0, 0)))
       {
          if (mode == METAL_HDR_OUTPUT_HDR10)
          {
+            CFStringRef pq = metal_colorspace_name_pq();
             newFmt   = MTLPixelFormatRGB10A2Unorm;
-            newCS    = CGColorSpaceCreateWithName(kCGColorSpaceITUR_2100_PQ);
+            newCS    = pq ? CGColorSpaceCreateWithName(pq) : NULL;
             wantEDR  = YES;
          }
          else /* scRGB */
@@ -1587,6 +2780,8 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
             {
                if (newCS) CGColorSpaceRelease(newCS);
                RARCH_ERR("[Metal] HDR enable failed: pipelines did not compile.\n");
+               metal_hdr_outcome_publish(0, mode,
+                     VIDEO_HDR_REASON_NOT_SUPPORTED);
                return;
             }
          }
@@ -1595,6 +2790,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
       {
          /* HDR requested but OS too old.  Refuse quietly. */
          RARCH_WARN("[Metal] HDR requested but the OS does not expose the required APIs.\n");
+         metal_hdr_outcome_publish(0, mode, VIDEO_HDR_REASON_NOT_SUPPORTED);
          return;
       }
    }
@@ -1611,19 +2807,28 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
     * treats sRGB 8-bit content as extended range. */
    _layer.pixelFormat = newFmt;
 #if METAL_HDR_AVAILABLE
-   if (@available(macOS 11.0, iOS 16.0, tvOS 16.0, *))
+   if (apple_runtime_available(APPLE_RUNTIME_VER(11, 0, 0), APPLE_RUNTIME_VER(16, 0, 0), APPLE_RUNTIME_VER(16, 0, 0)))
    {
       if (newCS)
          _layer.colorspace = newCS;
-      _layer.wantsExtendedDynamicRangeContent = wantEDR;
+      metal_layer_set_wants_edr(_layer, wantEDR);
+      if (wantEDR)
+         metal_apply_hdr_metadata(_layer, mode);
+      else
+         metal_layer_set_edr_metadata(_layer, nil);
    }
 #endif
+   output_mode = (!wantEnable || newCS) ? mode : 0;
+   _hdrActiveOutputMode = output_mode <= METAL_HDR_OUTPUT_SCRGB
+      ? output_mode : METAL_HDR_OUTPUT_OFF;
    if (newCS)
       CGColorSpaceRelease(newCS);
 
    _hdrDrawableFormat = newFmt;
    _hdrOutputMode     = mode;
    _hdrEnabled        = wantEnable;
+   video_driver_set_hdr_output_mode(output_mode);
+   metal_hdr_outcome_publish(output_mode, mode, VIDEO_HDR_REASON_NONE);
 
    if (wantEnable)
    {
@@ -1638,8 +2843,8 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
    else
    {
       _hdrOffscreenFormat = MTLPixelFormatInvalid;
-      STRUCT_ASSIGN(_hdrReadbackTex,  nil);
-      STRUCT_ASSIGN(_sdrOverlayTex,   nil);
+      RARCH_ASSIGN(_hdrReadbackTex,  nil);
+      RARCH_ASSIGN(_sdrOverlayTex,   nil);
       _hdrReadbackW = _hdrReadbackH = 0;
       _sdrOverlayW  = _sdrOverlayH  = 0;
       _hdrUniforms.HDRMode        = 0u;
@@ -1674,7 +2879,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
  * encoder), opens the drawable, runs both passes, leaves _rce = nil. */
 - (void)hdrComposite:(const HDRUniforms *)uniforms
           fromSource:(id<MTLTexture>)source
-            rotation:(unsigned)rotation
+            rotation:(unsigned)rotation movieLinear:(BOOL)movieLinear
 {
    if (!_hdrEnabled || !uniforms)
       return;
@@ -1686,7 +2891,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
    if (_rce)
    {
       [_rce endEncoding];
-      _rce = nil;
+      RARCH_RELEASE_NIL(_rce);
    }
 
    id<CAMetalDrawable> drawable = self.nextDrawable;
@@ -1696,7 +2901,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
       return;
    }
    if (_captureEnabled)
-      _backBuffer = drawable.texture;
+      RARCH_ASSIGN(_backBuffer, drawable.texture);
 
    const BOOL scRGB = (_hdrOutputMode == METAL_HDR_OUTPUT_SCRGB);
 
@@ -1708,26 +2913,26 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
     * uninitialised memory (visible as full green / blue on HDR). */
    if (source)
    {
-      MTLRenderPassDescriptor *rpd        = [MTLRenderPassDescriptor new];
+      MTLRenderPassDescriptor *rpd        = RARCH_AUTORELEASE_R([MTLRenderPassDescriptor new]);
       rpd.colorAttachments[0].texture     = drawable.texture;
       rpd.colorAttachments[0].loadAction  = MTLLoadActionClear;
       rpd.colorAttachments[0].clearColor  = _clearColor;
       rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
 
       id<MTLRenderPipelineState> state = scRGB
-         ? _hdrCompositeStateSCRGB
-         : _hdrCompositeStateHDR10;
+         ? (movieLinear ? _hdrMovieCompositeStateSCRGB : _hdrCompositeStateSCRGB)
+         : (movieLinear ? _hdrMovieCompositeStateHDR10 : _hdrCompositeStateHDR10);
 
       /* Patch CoreViewport into a local uniforms copy; caller's buffer
        * stays untouched. */
       HDRUniforms local  = *uniforms;
-      local.CoreViewport = simd_make_float4((float)_viewport.x,
-                                            (float)_viewport.y,
-                                            (float)_viewport.width,
-                                            (float)_viewport.height);
-      /* Core content rotation.  Nonzero only for the no-shader source;
-       * the slang path pre-rotates via mvp_last_pass. */
+      local.CoreViewport = simd_make_float4((float)VIDEO_POS_X(_viewport.pos),
+                                            (float)VIDEO_POS_Y(_viewport.pos),
+                                            (float)VIDEO_SCALE_W(_viewport.dims),
+                                            (float)VIDEO_SCALE_H(_viewport.dims));
+      /* Core content rotation.  Both sources arrive unrotated. */
       local.Rotation     = rotation & 3u;
+      if (movieLinear) local.HDRMode = scRGB ? 2u : 1u;
 
       id<MTLRenderCommandEncoder> cre = [_commandBuffer renderCommandEncoderWithDescriptor:rpd];
       cre.label = @"HDR composite (core)";
@@ -1743,7 +2948,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
       /* Clear-only pass.  MTLLoadActionClear with no draws gives us a
        * drawable filled with _clearColor, which pass 2's load=Load can
        * then alpha-blend the menu over. */
-      MTLRenderPassDescriptor *rpd        = [MTLRenderPassDescriptor new];
+      MTLRenderPassDescriptor *rpd        = RARCH_AUTORELEASE_R([MTLRenderPassDescriptor new]);
       rpd.colorAttachments[0].texture     = drawable.texture;
       rpd.colorAttachments[0].loadAction  = MTLLoadActionClear;
       rpd.colorAttachments[0].clearColor  = _clearColor;
@@ -1756,7 +2961,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
    /* --- Pass 2: menu composite (alpha blending, load) --- */
    if (_sdrOverlayTex && _sdrOverlayDirty)
    {
-      MTLRenderPassDescriptor *rpd        = [MTLRenderPassDescriptor new];
+      MTLRenderPassDescriptor *rpd        = RARCH_AUTORELEASE_R([MTLRenderPassDescriptor new]);
       rpd.colorAttachments[0].texture     = drawable.texture;
       rpd.colorAttachments[0].loadAction  = MTLLoadActionLoad;
       rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
@@ -1772,7 +2977,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
        * said about shader-emitted HDR — the overlay is always SDR.
        * BrightnessNits is replaced with PaperWhiteNits so UI brightness
        * is independent of core paper-white.  Mirrors Vulkan's
-       * vk->hdr.ubo_menu / is_menu_composite path. */
+       * is_menu_composite path. */
       HDRUniforms menuUni = *uniforms;
       menuUni.CoreViewport = simd_make_float4(0.0f, 0.0f,
                                               (float)drawable.texture.width,
@@ -1839,7 +3044,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
    id<MTLCommandBuffer> cb = [_commandQueue commandBuffer];
    cb.label = @"HDR tonemap (readback)";
 
-   MTLRenderPassDescriptor *rpd        = [MTLRenderPassDescriptor new];
+   MTLRenderPassDescriptor *rpd        = RARCH_AUTORELEASE_R([MTLRenderPassDescriptor new]);
    rpd.colorAttachments[0].texture     = dst;
    rpd.colorAttachments[0].loadAction  = MTLLoadActionDontCare;
    rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
@@ -1898,9 +3103,102 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
 
    BOOL mipmapped = filter == TEXTURE_FILTER_MIPMAP_LINEAR || filter == TEXTURE_FILTER_MIPMAP_NEAREST;
    Texture *tex   = [Texture new];
-   tex.texture    = [self newTexture:image mipmapped:mipmapped];
+   tex.texture    = RARCH_AUTORELEASE_R([self newTexture:image mipmapped:mipmapped]);
    tex.sampler    = _samplers[filter];
    return tex;
+}
+
+- (bool)planarAvailable
+{
+   return !_planarFailed;
+}
+
+- (id<MTLComputePipelineState>)planarKernel
+{
+   NSError *err = nil;
+   id<MTLLibrary> lib;
+   id<MTLFunction> fn;
+   id<MTLComputePipelineState> k;
+   /* 8-bit 4:2:0 from a staging slot, where the update wrote it, into
+    * RGBA: each pixel takes the chroma its 2x2 block shares */
+   static NSString *src = @
+      "#include <metal_stdlib>\n"
+      "using namespace metal;\n"
+      "struct PlanarParams { uint w, h, y_off, y_stride, cb_off, cr_off,"
+      " c_stride, c_step; float k[8]; };\n"
+      "kernel void planar_yuv420(device const uchar *src [[buffer(0)]],"
+      " constant PlanarParams &p [[buffer(1)]],"
+      " texture2d<float, access::write> out [[texture(0)]],"
+      " uint2 id [[thread_position_in_grid]])\n"
+      "{\n"
+      "   if (id.x >= p.w || id.y >= p.h) return;\n"
+      "   uint  co = (id.y >> 1) * p.c_stride + (id.x >> 1) * p.c_step;\n"
+      "   float y  = float(src[p.y_off + id.y * p.y_stride + id.x]) / 255.0;\n"
+      "   float cb = float(src[p.cb_off + co]) / 255.0 - 128.0 / 255.0;\n"
+      "   float cr = float(src[p.cr_off + co]) / 255.0 - 128.0 / 255.0;\n"
+      "   float3 rgb = float3(p.k[0] * y + p.k[1]) + float3(p.k[2] * cr,"
+      " p.k[3] * cb + p.k[4] * cr, p.k[5] * cb);\n"
+      "   out.write(float4(saturate(rgb), 1.0), id);\n"
+      "}\n";
+   if (_planarKernel || _planarFailed)
+      return _planarKernel;
+   _planarFailed = true;
+   if (     !(lib = RARCH_AUTORELEASE_R([_device newLibraryWithSource:src
+                  options:nil error:&err]))
+         || !(fn  = RARCH_AUTORELEASE_R([lib newFunctionWithName:
+                  @"planar_yuv420"]))
+         || !(k   = RARCH_AUTORELEASE_R([_device
+                  newComputePipelineStateWithFunction:fn error:&err])))
+   {
+      RARCH_WARN("[Metal] Planar conversion unavailable, frames are"
+            " converted on the CPU: %s.\n",
+            err ? err.localizedDescription.UTF8String : "");
+      return nil;
+   }
+   RARCH_ASSIGN(_planarKernel, k);
+   _planarFailed = false;
+   return _planarKernel;
+}
+
+- (Texture *)newPlanarTexture:(const struct texture_image *)image filter:(enum texture_filter_type)filter
+{
+   MTLTextureDescriptor *td;
+   id<MTLTexture>        t;
+   Texture              *tex;
+   if (!image->width || !image->height || ![self planarKernel])
+      return nil;
+   td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:
+         MTLPixelFormatRGBA8Unorm width:image->width height:image->height
+         mipmapped:NO];
+   td.usage       = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+   td.storageMode = MTLStorageModePrivate;
+   if (!(t = [_device newTextureWithDescriptor:td]))
+      return nil;
+   tex          = [Texture new];
+   tex.texture  = RARCH_AUTORELEASE_R(t);
+   tex.sampler  = _samplers[(filter == TEXTURE_FILTER_NEAREST
+         || filter == TEXTURE_FILTER_MIPMAP_NEAREST)
+      ? TEXTURE_FILTER_NEAREST : TEXTURE_FILTER_LINEAR];
+   tex->_planar = true;
+   return tex;
+}
+
+- (Texture *)newImportedTexture:(MTLPixelFormat)format width:(unsigned)width
+      height:(unsigned)height filter:(enum texture_filter_type)filter
+{
+   MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
+      width:width height:height mipmapped:NO];
+   desc.storageMode = MTLStorageModePrivate;
+   desc.usage = MTLTextureUsageShaderRead;
+   if (format == MTLPixelFormatRGBA8Unorm)
+      desc.usage |= MTLTextureUsageShaderWrite;
+   id<MTLTexture> image = RARCH_AUTORELEASE_R([_device newTextureWithDescriptor:desc]);
+   if (!image)
+      return nil;
+   Texture *texture = [Texture new];
+   texture.texture = image;
+   texture.sampler = _samplers[filter];
+   return texture;
 }
 
 - (id<MTLTexture>)newTexture:(struct texture_image)image mipmapped:(bool)mipmapped
@@ -1909,7 +3207,11 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
     * (R in the high 10 bits, B in the low) matches the ABI with no swizzle,
     * exactly as in the Metal source-frame path; otherwise BGRA8. Both are 4
     * bytes/pixel so the row stride is unchanged. */
-   MTLPixelFormat        pf = image.pix10
+   /* RGBA half floats (fp16) are RGBA16Float, 8 bytes a pixel in the
+    * same R,G,B,A order. */
+   MTLPixelFormat        pf = image.fp16
+         ? MTLPixelFormatRGBA16Float
+         : image.pix10
          ? MTLPixelFormatBGR10A2Unorm
          : MTLPixelFormatBGRA8Unorm;
    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf
@@ -1921,7 +3223,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
    [t replaceRegion:MTLRegionMake2D(0, 0, image.width, image.height)
         mipmapLevel:0
         withBytes:image.pixels
-        bytesPerRow:4 * image.width];
+        bytesPerRow:(image.fp16 ? 8 : 4) * image.width];
 
    if (mipmapped)
    {
@@ -1971,7 +3273,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
    }
 
    tex         = [Texture new];
-   tex.texture = t;
+   tex.texture = RARCH_AUTORELEASE_R(t);
    tex.sampler = _samplers[filter];
    return tex;
 }
@@ -1980,7 +3282,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
 - (id<CAMetalDrawable>)nextDrawable
 {
    if (_drawable == nil)
-      _drawable = _layer.nextDrawable;
+      RARCH_ASSIGN(_drawable, _layer.nextDrawable);
    return _drawable;
 }
 
@@ -2009,7 +3311,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
 {
    if (!_blitCommandBuffer)
    {
-      _blitCommandBuffer       = [_commandQueue commandBuffer];
+      RARCH_ASSIGN(_blitCommandBuffer, [_commandQueue commandBuffer]);
       _blitCommandBuffer.label = @"Blit command buffer";
    }
    return _blitCommandBuffer;
@@ -2018,7 +3320,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
 - (void)_nextChain
 {
    _currentChain = (_currentChain + 1) % CHAIN_LENGTH;
-   [_chain[_currentChain] discard];
+   buffer_chain_discard(&_chain[_currentChain]);
 }
 
 - (void)setCaptureEnabled:(bool)captureEnabled
@@ -2041,15 +3343,19 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
 {
    /* Read back the viewport region BGRA -> BGR and flip vertically.
     *
-    * We stream one row at a time from Metal into a small scratch
-    * buffer, converting as we go. Previously this allocated a
-    * full-frame BGRA copy (width * height * 4 bytes) via malloc(),
-    * which for a 4K capture is ~32 MiB of transient allocation
-    * pressure per screenshot. One row is typically a few KiB and
-    * fits comfortably on the stack (up to 16K width here; beyond
-    * that we fall back to heap for safety). */
+    * Rows are streamed from Metal in bounded chunks: each getBytes
+    * fetches as many whole rows as fit in the scratch buffer (up to
+    * METAL_READBACK_CHUNK bytes), and the BGRA->BGR conversion walks
+    * the chunk.  The previous per-row streaming issued one Metal API
+    * call per scanline -- 1000+ calls per frame at 1080p, and this
+    * path runs every frame while recording through read_viewport.
+    * Chunking cuts that to a handful of calls while keeping the
+    * transient allocation bounded (the original full-frame copy this
+    * replaced was ~32 MiB for a 4K capture; the chunk is at most
+    * 1 MiB, and small captures stay on the stack). */
+#define METAL_READBACK_CHUNK (1024 * 1024)
    size_t y;
-   NSUInteger rowBytes, dstStride;
+   NSUInteger rowBytes, dstStride, chunkRows, chunkBytes;
    uint8_t *dst;
    uint8_t  stackRow[16 * 1024];
    uint8_t *row        = stackRow;
@@ -2090,16 +3396,32 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
    }
 
    rowBytes  = srcTex.width * 4;
-   if (rowBytes > sizeof(stackRow))
+
+   /* Chunk geometry: whole rows only, at least one row, at most
+    * METAL_READBACK_CHUNK bytes.  Small captures fit the stack
+    * buffer outright; anything larger takes a single bounded heap
+    * allocation for the whole readback. */
+   chunkRows = 1;
+   if (rowBytes < METAL_READBACK_CHUNK)
+      chunkRows = METAL_READBACK_CHUNK / rowBytes;
+   chunkBytes = chunkRows * rowBytes;
+   if (chunkBytes > sizeof(stackRow))
    {
-      heapRow = (uint8_t *)malloc(rowBytes);
-      if (!heapRow)
-         return NO;
-      row     = heapRow;
+      heapRow = (uint8_t *)malloc(chunkBytes);
+      if (heapRow)
+         row = heapRow;
+      else
+      {
+         /* Degrade to whatever number of whole rows the stack
+          * buffer holds; fail only if not even one row fits. */
+         chunkRows = sizeof(stackRow) / rowBytes;
+         if (!chunkRows)
+            return NO;
+      }
    }
 
-   dstStride = _viewport.width * 3;
-   dst       = buffer + (_viewport.height - 1) * dstStride;
+   dstStride = VIDEO_SCALE_W(_viewport.dims) * 3;
+   dst       = buffer + (VIDEO_SCALE_H(_viewport.dims) - 1) * dstStride;
 
    /* With "Smart"/"Overscale" integer scaling the viewport deliberately
     * overscans the drawable: _viewport.x / _viewport.y may be negative and
@@ -2111,21 +3433,24 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
     * remainder black; the screenshot task crops the saved image back to the
     * on-screen size afterwards. */
    {
-      int texW     = (int)srcTex.width;
-      int texH     = (int)srcTex.height;
+      int texW      = (int)srcTex.width;
+      int texH      = (int)srcTex.height;
+      int chunkBase = 0;  /* first source row currently in the chunk */
+      int chunkEnd  = 0;  /* one past the last source row in the chunk */
       /* Output-column span [colStart, colEnd) whose source column
        * (_viewport.x + x) lands inside [0, texW). */
-      int colStart = -_viewport.x;
-      int colEnd   = texW - _viewport.x;
+      int colStart = -VIDEO_POS_X(_viewport.pos);
+      int colEnd   = texW - VIDEO_POS_X(_viewport.pos);
       if (colStart < 0)
          colStart = 0;
-      if (colEnd > (int)_viewport.width)
-         colEnd   = (int)_viewport.width;
+      if (colEnd > (int)VIDEO_SCALE_W(_viewport.dims))
+         colEnd   = (int)VIDEO_SCALE_W(_viewport.dims);
 
-      for (y = 0; y < _viewport.height; y++, dst -= dstStride)
+      for (y = 0; y < VIDEO_SCALE_H(_viewport.dims); y++, dst -= dstStride)
       {
          size_t x;
-         int    srcRow = _viewport.y + (int)y;
+         const uint8_t *src_row;
+         int    srcRow = VIDEO_POS_Y(_viewport.pos) + (int)y;
 
          /* Row entirely outside the texture (top/bottom overscan) or no
           * horizontally-visible columns: emit a black scanline. */
@@ -2135,22 +3460,34 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
             continue;
          }
 
-         [srcTex getBytes:row
-              bytesPerRow:rowBytes
-               fromRegion:MTLRegionMake2D(0, (NSUInteger)srcRow,
-                                          (NSUInteger)texW, 1)
-              mipmapLevel:0];
+         /* Refill the chunk when the needed row is outside it.  The
+          * visible source rows advance monotonically with y, so each
+          * row is fetched exactly once. */
+         if (srcRow < chunkBase || srcRow >= chunkEnd)
+         {
+            chunkBase = srcRow;
+            chunkEnd  = srcRow + (int)chunkRows;
+            if (chunkEnd > texH)
+               chunkEnd = texH;
+            [srcTex getBytes:row
+                 bytesPerRow:rowBytes
+                  fromRegion:MTLRegionMake2D(0, (NSUInteger)chunkBase,
+                                             (NSUInteger)texW,
+                                             (NSUInteger)(chunkEnd - chunkBase))
+                 mipmapLevel:0];
+         }
+         src_row = row + (size_t)(srcRow - chunkBase) * rowBytes;
 
          /* Black out left/right overscan before copying the visible span. */
-         if (colStart > 0 || colEnd < (int)_viewport.width)
+         if (colStart > 0 || colEnd < (int)VIDEO_SCALE_W(_viewport.dims))
             memset(dst, 0, dstStride);
 
          for (x = (size_t)colStart; x < (size_t)colEnd; x++)
          {
-            int srcCol     = _viewport.x + (int)x;
-            dst[3 * x + 0] = row[4 * srcCol + 0];
-            dst[3 * x + 1] = row[4 * srcCol + 1];
-            dst[3 * x + 2] = row[4 * srcCol + 2];
+            int srcCol     = VIDEO_POS_X(_viewport.pos) + (int)x;
+            dst[3 * x + 0] = src_row[4 * srcCol + 0];
+            dst[3 * x + 1] = src_row[4 * srcCol + 1];
+            dst[3 * x + 2] = src_row[4 * srcCol + 2];
          }
       }
    }
@@ -2158,6 +3495,7 @@ static matrix_float4x4 matrix_proj_ortho(float left, float right, float top, flo
    free(heapRow);
 
    return YES;
+#undef METAL_READBACK_CHUNK
 }
 
 #if METAL_HDR_AVAILABLE
@@ -2237,8 +3575,9 @@ static float metal_hdr_pq_to_nits(float pq)
                 maxFALL:(float *)outMaxFALL
                 isSCRGB:(bool *)outIsSCRGB
 {
+#define METAL_READBACK_CHUNK (1024 * 1024)
    size_t y;
-   NSUInteger rowBytes;
+   NSUInteger rowBytes, chunkRows, chunkBytes;
    uint16_t *dst;
    size_t dstStride;
    uint8_t  stackRow[32 * 1024];
@@ -2259,35 +3598,49 @@ static float metal_hdr_pq_to_nits(float pq)
    else
       return NO;
 
-   /* Native rows: 8 bytes/px for RGBA16F, 4 for RGB10A2. */
-   rowBytes = srcTex.width * (isSCRGB ? 8 : 4);
-   if (rowBytes > sizeof(stackRow))
+   /* Native rows: 8 bytes/px for RGBA16F, 4 for RGB10A2.  Fetched in
+    * bounded multi-row chunks like readBackBuffer: -- one Metal call
+    * per chunk instead of one per scanline. */
+   rowBytes  = srcTex.width * (isSCRGB ? 8 : 4);
+   chunkRows = 1;
+   if (rowBytes < METAL_READBACK_CHUNK)
+      chunkRows = METAL_READBACK_CHUNK / rowBytes;
+   chunkBytes = chunkRows * rowBytes;
+   if (chunkBytes > sizeof(stackRow))
    {
-      heapRow = (uint8_t *)malloc(rowBytes);
-      if (!heapRow)
-         return NO;
-      row     = heapRow;
+      heapRow = (uint8_t *)malloc(chunkBytes);
+      if (heapRow)
+         row = heapRow;
+      else
+      {
+         chunkRows = sizeof(stackRow) / rowBytes;
+         if (!chunkRows)
+            return NO;
+      }
    }
 
-   dstStride = (size_t)_viewport.width * 3;
-   dst       = buffer + (size_t)(_viewport.height - 1) * dstStride;
+   dstStride = (size_t)VIDEO_SCALE_W(_viewport.dims) * 3;
+   dst       = buffer + (size_t)(VIDEO_SCALE_H(_viewport.dims) - 1) * dstStride;
 
    /* Same overscan clamping as readViewport: (issue #19038): off-texture
     * rows / columns are written as black (PQ code 0). */
    {
-      int texW     = (int)srcTex.width;
-      int texH     = (int)srcTex.height;
-      int colStart = -_viewport.x;
-      int colEnd   = texW - _viewport.x;
+      int texW      = (int)srcTex.width;
+      int texH      = (int)srcTex.height;
+      int chunkBase = 0;
+      int chunkEnd  = 0;
+      int colStart  = -VIDEO_POS_X(_viewport.pos);
+      int colEnd    = texW - VIDEO_POS_X(_viewport.pos);
       if (colStart < 0)
          colStart = 0;
-      if (colEnd > (int)_viewport.width)
-         colEnd   = (int)_viewport.width;
+      if (colEnd > (int)VIDEO_SCALE_W(_viewport.dims))
+         colEnd   = (int)VIDEO_SCALE_W(_viewport.dims);
 
-      for (y = 0; y < _viewport.height; y++, dst -= dstStride)
+      for (y = 0; y < VIDEO_SCALE_H(_viewport.dims); y++, dst -= dstStride)
       {
          size_t x;
-         int    srcRow = _viewport.y + (int)y;
+         const uint8_t *src_row;
+         int    srcRow = VIDEO_POS_Y(_viewport.pos) + (int)y;
 
          if (srcRow < 0 || srcRow >= texH || colEnd <= colStart)
          {
@@ -2295,21 +3648,30 @@ static float metal_hdr_pq_to_nits(float pq)
             continue;
          }
 
-         [srcTex getBytes:row
-              bytesPerRow:rowBytes
-               fromRegion:MTLRegionMake2D(0, (NSUInteger)srcRow,
-                                          (NSUInteger)texW, 1)
-              mipmapLevel:0];
+         if (srcRow < chunkBase || srcRow >= chunkEnd)
+         {
+            chunkBase = srcRow;
+            chunkEnd  = srcRow + (int)chunkRows;
+            if (chunkEnd > texH)
+               chunkEnd = texH;
+            [srcTex getBytes:row
+                 bytesPerRow:rowBytes
+                  fromRegion:MTLRegionMake2D(0, (NSUInteger)chunkBase,
+                                             (NSUInteger)texW,
+                                             (NSUInteger)(chunkEnd - chunkBase))
+                 mipmapLevel:0];
+         }
+         src_row = row + (size_t)(srcRow - chunkBase) * rowBytes;
 
-         if (colStart > 0 || colEnd < (int)_viewport.width)
+         if (colStart > 0 || colEnd < (int)VIDEO_SCALE_W(_viewport.dims))
             memset(dst, 0, dstStride * sizeof(uint16_t));
 
          if (isSCRGB)
          {
-            const uint16_t *srcPx = (const uint16_t *)row;
+            const uint16_t *srcPx = (const uint16_t *)src_row;
             for (x = (size_t)colStart; x < (size_t)colEnd; x++)
             {
-               int   srcCol = _viewport.x + (int)x;
+               int   srcCol = VIDEO_POS_X(_viewport.pos) + (int)x;
                float r      = metal_hdr_half_to_float(srcPx[4 * srcCol + 0]);
                float g      = metal_hdr_half_to_float(srcPx[4 * srcCol + 1]);
                float b      = metal_hdr_half_to_float(srcPx[4 * srcCol + 2]);
@@ -2327,13 +3689,13 @@ static float metal_hdr_pq_to_nits(float pq)
          }
          else
          {
-            const uint32_t *srcPx = (const uint32_t *)row;
+            const uint32_t *srcPx = (const uint32_t *)src_row;
             for (x = (size_t)colStart; x < (size_t)colEnd; x++)
             {
                /* MTLPixelFormatRGB10A2Unorm: R[9:0] G[19:10] B[29:20]
                 * A[31:30] -- same placement as DXGI R10G10B10A2 and
                 * Vulkan A2B10G10R10. */
-               uint32_t w = srcPx[_viewport.x + (int)x];
+               uint32_t w = srcPx[VIDEO_POS_X(_viewport.pos) + (int)x];
                uint32_t r = (w      ) & 0x3FF;
                uint32_t g = (w >> 10) & 0x3FF;
                uint32_t b = (w >> 20) & 0x3FF;
@@ -2352,13 +3714,14 @@ static float metal_hdr_pq_to_nits(float pq)
    }
 
    free(heapRow);
+#undef METAL_READBACK_CHUNK
 
    if (outMaxCLL)
       *outMaxCLL  = maxCLL;
    if (outMaxFALL)
-      *outMaxFALL = (_viewport.width && _viewport.height)
-            ? (float)(sumFALL / ((double)_viewport.width
-                               * (double)_viewport.height))
+      *outMaxFALL = (VIDEO_SCALE_W(_viewport.dims) && VIDEO_SCALE_H(_viewport.dims))
+            ? (float)(sumFALL / ((double)VIDEO_SCALE_W(_viewport.dims)
+                               * (double)VIDEO_SCALE_H(_viewport.dims)))
             : 0.0f;
    if (outIsSCRGB)
       *outIsSCRGB = isSCRGB;
@@ -2371,7 +3734,7 @@ static float metal_hdr_pq_to_nits(float pq)
    if (_commandBuffer != nil)
    {
       RARCH_WARN("[Metal] begin called with active command buffer - resetting\n");
-      _commandBuffer = nil;
+      RARCH_RELEASE_NIL(_commandBuffer);
    }
 
    /* Don't use semaphore for frame pacing - let nextDrawable handle it.
@@ -2381,9 +3744,10 @@ static float metal_hdr_pq_to_nits(float pq)
     * the semaphore signals on presentation but the drawable isn't
     * released until the NEXT vsync. */
 
-   _commandBuffer = [_commandQueue commandBuffer];
+   RARCH_ASSIGN(_commandBuffer, [_commandQueue commandBuffer]);
    _commandBuffer.label = @"Frame command buffer";
-   _backBuffer = nil;
+   RARCH_RELEASE_NIL(_backBuffer);
+   _drawableBegun = false;
 }
 
 - (id<MTLRenderCommandEncoder>)rce
@@ -2410,14 +3774,15 @@ static float metal_hdr_pq_to_nits(float pq)
             RARCH_ERR("[Metal] HDR: SDR overlay offscreen missing.\n");
             return nil;
          }
-         MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor new];
+         MTLRenderPassDescriptor *rpd = RARCH_AUTORELEASE_R([MTLRenderPassDescriptor new]);
          /* Clear to fully-transparent black so the core video shows
           * through where no UI is drawn. */
          rpd.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
          rpd.colorAttachments[0].loadAction = MTLLoadActionClear;
          rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
          rpd.colorAttachments[0].texture    = _sdrOverlayTex;
-         _rce       = [_commandBuffer renderCommandEncoderWithDescriptor:rpd];
+         RARCH_ASSIGN(_renderPass, rpd);
+         RARCH_ASSIGN(_rce, [_commandBuffer renderCommandEncoderWithDescriptor:rpd]);
          _rce.label = @"SDR overlay encoder (HDR frame)";
          _sdrOverlayDirty = true;
          return _rce;
@@ -2431,26 +3796,395 @@ static float metal_hdr_pq_to_nits(float pq)
          return nil;
       }
 
-      MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor new];
+      MTLRenderPassDescriptor *rpd = RARCH_AUTORELEASE_R([MTLRenderPassDescriptor new]);
       rpd.colorAttachments[0].clearColor = _clearColor;
-      rpd.colorAttachments[0].loadAction = MTLLoadActionClear;
+      rpd.colorAttachments[0].loadAction = _drawableBegun
+         ? MTLLoadActionLoad : MTLLoadActionClear;
+      rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
       rpd.colorAttachments[0].texture = drawable.texture;
+      _drawableBegun = true;
       if (_captureEnabled)
-         _backBuffer = drawable.texture;
-      _rce       = [_commandBuffer renderCommandEncoderWithDescriptor:rpd];
+         RARCH_ASSIGN(_backBuffer, drawable.texture);
+      RARCH_ASSIGN(_renderPass, rpd);
+      RARCH_ASSIGN(_rce, [_commandBuffer renderCommandEncoderWithDescriptor:rpd]);
       _rce.label = @"Frame command encoder";
    }
    return _rce;
+}
+
+- (unsigned)bloomDims { return _bloomDims; }
+
+/* The additive glow into the target's format, made when it changes */
+- (BOOL)bloomAddStateFor:(MTLPixelFormat)format
+{
+   MTLRenderPipelineDescriptor *psd;
+   if (_bloomAddState && _bloomFormat == format)
+      return YES;
+   psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
+   psd.vertexFunction = RARCH_AUTORELEASE_R([_library newFunctionWithName:@"bloom_vertex"]);
+   psd.fragmentFunction = RARCH_AUTORELEASE_R([_library newFunctionWithName:@"bloom_fragment"]);
+   psd.colorAttachments[0].pixelFormat = format;
+   psd.colorAttachments[0].blendingEnabled = YES;
+   psd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
+   psd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOne;
+   psd.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorZero;
+   psd.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;
+   RARCH_RELEASE_NIL(_bloomAddState);
+   _bloomAddState = [_device newRenderPipelineStateWithDescriptor:psd error:nil];
+   if (!_bloomAddState)
+      return NO;
+   _bloomFormat = format;
+   return YES;
+}
+
+/* The passes into the small RGBA16Float images, plain and added; the
+ * backdrop blur draws with the first */
+- (BOOL)bloomSmallStates
+{
+   if (!_bloomState || !_bloomSmallAddState)
+   {
+      MTLRenderPipelineDescriptor *psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
+      psd.vertexFunction = RARCH_AUTORELEASE_R([_library newFunctionWithName:@"bloom_vertex"]);
+      psd.fragmentFunction = RARCH_AUTORELEASE_R([_library newFunctionWithName:@"bloom_fragment"]);
+      psd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
+      RARCH_RELEASE_NIL(_bloomState);
+      RARCH_RELEASE_NIL(_bloomSmallAddState);
+      _bloomState = [_device newRenderPipelineStateWithDescriptor:psd error:nil];
+      psd.colorAttachments[0].blendingEnabled = YES;
+      psd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
+      psd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOne;
+      psd.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorZero;
+      psd.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;
+      _bloomSmallAddState = [_device newRenderPipelineStateWithDescriptor:psd error:nil];
+   }
+   return _bloomState && _bloomSmallAddState;
+}
+
+/* Deferred, called before the frame's encoder exists: the small passes
+ * get encoders of their own and the frame's is not split */
+- (unsigned)beginBloom:(unsigned)dims defer:(BOOL)defer
+{
+   unsigned small_dims = menu_bloom_dims(dims);
+   if (!small_dims || _bloomFailed || !_commandBuffer)
+      return 0;
+   if (defer ? _rce != nil : !self.rce)
+      return 0;
+   if (![self bloomSmallStates])
+   {
+      _bloomFailed = YES;
+      return 0;
+   }
+   if (!defer && ![self bloomAddStateFor:
+         _renderPass.colorAttachments[0].texture.pixelFormat])
+   {
+      _bloomFailed = YES;
+      return 0;
+   }
+   if (!_bloomTex[0] || _bloomTex[0].width != VIDEO_SCALE_W(small_dims)
+         || _bloomTex[0].height != VIDEO_SCALE_H(small_dims)
+         || _bloomTex[0].pixelFormat != MTLPixelFormatRGBA16Float)
+   {
+      unsigned i;
+      MTLTextureDescriptor *td = [MTLTextureDescriptor
+         texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:VIDEO_SCALE_W(small_dims)
+         height:VIDEO_SCALE_H(small_dims) mipmapped:NO];
+      td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+      td.storageMode = MTLStorageModePrivate;
+      for (i = 0; i < 2; i++)
+      {
+         RARCH_RELEASE_NIL(_bloomTex[i]);
+         _bloomTex[i] = [_device newTextureWithDescriptor:td];
+         if (!_bloomTex[i])
+         {
+            _bloomFailed = YES;
+            return 0;
+         }
+      }
+      _bloomPasses = menu_bloom_plan(_bloomPlan, small_dims, true);
+   }
+   if (!defer)
+      RARCH_ASSIGN(_bloomRestore, _renderPass);
+   _bloomDims = small_dims;
+   [self beginLayer:_bloomTex[0]];
+   return small_dims;
+}
+
+- (void)endBloom:(unsigned)dims defer:(BOOL)defer
+{
+   unsigned i;
+   unsigned small_dims = _bloomDims;
+   [self endLayer];
+   for (i = 0; i < _bloomPasses; i++)
+   {
+      const menu_bloom_pass_t *pass = &_bloomPlan[i];
+      BOOL output = pass->dst == MENU_BLOOM_OUTPUT;
+      id<MTLRenderCommandEncoder> encoder;
+      MTLViewport vp = {0, 0, VIDEO_SCALE_W(small_dims), VIDEO_SCALE_H(small_dims), 0, 1};
+      if (output)
+      {
+         if (defer)
+            continue;
+         _bloomRestore.colorAttachments[0].loadAction = MTLLoadActionLoad;
+         RARCH_ASSIGN(_renderPass, _bloomRestore);
+         RARCH_ASSIGN(_rce, [_commandBuffer renderCommandEncoderWithDescriptor:_renderPass]);
+         vp.width = VIDEO_SCALE_W(dims);
+         vp.height = VIDEO_SCALE_H(dims);
+      }
+      else if (pass->add)
+      {
+         MTLRenderPassDescriptor *rpd = RARCH_AUTORELEASE_R([MTLRenderPassDescriptor new]);
+         rpd.colorAttachments[0].loadAction  = MTLLoadActionLoad;
+         rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+         rpd.colorAttachments[0].texture     = _bloomTex[pass->dst];
+         RARCH_ASSIGN(_renderPass, rpd);
+         RARCH_ASSIGN(_rce, [_commandBuffer renderCommandEncoderWithDescriptor:rpd]);
+      }
+      else
+         [self beginLayer:_bloomTex[pass->dst]];
+      encoder = _rce;
+      [encoder setViewport:vp];
+      [encoder setRenderPipelineState:output ? _bloomAddState
+         : (pass->add ? _bloomSmallAddState : _bloomState)];
+      [encoder setFragmentTexture:_bloomTex[pass->src] atIndex:0];
+      [encoder setFragmentBytes:pass->params length:sizeof(pass->params) atIndex:0];
+      [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+      /* The last one leaves the frame's encoder open, as begin found it */
+      if (!output || i + 1 < _bloomPasses)
+         [self endLayer];
+   }
+   _bloomDims = 0;
+   RARCH_RELEASE_NIL(_bloomRestore);
+}
+
+/* Deferred plans are float: one output pass, the last */
+- (void)compositeBloom:(unsigned)dims
+{
+   const menu_bloom_pass_t *pass;
+   id<MTLRenderCommandEncoder> encoder = self.rce;
+   MTLViewport vp = {0, 0, VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), 0, 1};
+   if (     !encoder || !_bloomPasses
+         || ![self bloomAddStateFor:
+            _renderPass.colorAttachments[0].texture.pixelFormat])
+      return;
+   pass = &_bloomPlan[_bloomPasses - 1];
+   [encoder setViewport:vp];
+   [encoder setRenderPipelineState:_bloomAddState];
+   [encoder setFragmentTexture:_bloomTex[pass->src] atIndex:0];
+   [encoder setFragmentBytes:pass->params length:sizeof(pass->params) atIndex:0];
+   [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+}
+
+/* A blur image of @dims, private to the GPU */
+- (id<MTLTexture>)blurImage:(unsigned)dims format:(MTLPixelFormat)format
+      usage:(MTLTextureUsage)usage
+{
+   MTLTextureDescriptor *td = [MTLTextureDescriptor
+      texture2DDescriptorWithPixelFormat:format width:VIDEO_SCALE_W(dims)
+      height:VIDEO_SCALE_H(dims) mipmapped:NO];
+   td.usage       = usage;
+   td.storageMode = MTLStorageModePrivate;
+   return [_device newTextureWithDescriptor:td];
+}
+
+/* One pass of the glow's shader from @src into @dst, a small image */
+- (void)blurPass:(id<MTLTexture>)src into:(id<MTLTexture>)dst
+      params:(const float *)params
+{
+   MTLViewport vp = {0, 0, dst.width, dst.height, 0, 1};
+   [self beginLayer:dst];
+   [_rce setViewport:vp];
+   [_rce setRenderPipelineState:_bloomState];
+   [_rce setFragmentTexture:src atIndex:0];
+   [_rce setFragmentBytes:params length:4 * sizeof(float) atIndex:0];
+   [_rce drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+   [self endLayer];
+}
+
+- (BOOL)blurRect:(unsigned)videoDims x:(int)x y:(int)y dims:(unsigned)dims
+      alpha:(float)alpha dim:(float)dim
+{
+   static const float still[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+   menu_bloom_pass_t plan[MENU_BLUR_PASSES];
+   MTLRenderPassDescriptor *restore;
+   id<MTLTexture> target, src;
+   id<MTLRenderCommandEncoder> encoder;
+   float params[4], c;
+   unsigned i, blur_size, rect;
+   int x0, y0, x1, y1;
+   if (_blurFailed || _bloomDims || !_commandBuffer || !_rce || !_renderPass)
+      return NO;
+   target = _renderPass.colorAttachments[0].texture;
+   if (!target || target.framebufferOnly || target.sampleCount > 1)
+      return NO;
+   /* Clipped to the output and the target; nothing left, nothing to
+    * blur */
+   x0 = x < 0 ? 0 : x;
+   y0 = y < 0 ? 0 : y;
+   x1 = x + (int)VIDEO_SCALE_W(dims);
+   y1 = y + (int)VIDEO_SCALE_H(dims);
+   if (x1 > (int)VIDEO_SCALE_W(videoDims)) x1 = (int)VIDEO_SCALE_W(videoDims);
+   if (y1 > (int)VIDEO_SCALE_H(videoDims)) y1 = (int)VIDEO_SCALE_H(videoDims);
+   if (x1 > (int)target.width)             x1 = (int)target.width;
+   if (y1 > (int)target.height)            y1 = (int)target.height;
+   if (x1 - x0 < 8 || y1 - y0 < 8)
+      return NO;
+   rect  = VIDEO_SCALE_PACK(x1 - x0, y1 - y0);
+   blur_size = menu_blur_dims(rect);
+   if (![self bloomSmallStates])
+   {
+      _blurFailed = YES;
+      return NO;
+   }
+   if (!_blurMixState || _blurMixFormat != target.pixelFormat)
+   {
+      MTLRenderPipelineDescriptor *psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
+      psd.vertexFunction = RARCH_AUTORELEASE_R([_library newFunctionWithName:@"bloom_vertex"]);
+      psd.fragmentFunction = RARCH_AUTORELEASE_R([_library newFunctionWithName:@"bloom_fragment"]);
+      psd.colorAttachments[0].pixelFormat = target.pixelFormat;
+      psd.colorAttachments[0].blendingEnabled = YES;
+      psd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
+      psd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusBlendColor;
+      psd.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorZero;
+      psd.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;
+      RARCH_RELEASE_NIL(_blurMixState);
+      _blurMixState = [_device newRenderPipelineStateWithDescriptor:psd error:nil];
+      if (!_blurMixState)
+      {
+         _blurFailed = YES;
+         return NO;
+      }
+      _blurMixFormat = target.pixelFormat;
+   }
+   if (blur_size != _blurDims)
+   {
+      for (i = 0; i < 3; i++)
+      {
+         RARCH_RELEASE_NIL(_blurTex[i]);
+         _blurTex[i] = [self blurImage:i == MENU_BLUR_COPY
+               ? MENU_BLUR_COPY_DIMS(blur_size) : blur_size
+            format:MTLPixelFormatRGBA16Float
+            usage:MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead];
+         if (!_blurTex[i])
+         {
+            _blurFailed = YES;
+            return NO;
+         }
+      }
+      _blurDims = blur_size;
+   }
+
+   restore = RARCH_RETAIN(_renderPass);
+   [self endLayer];
+   /* The target read in place where it can be and is drawn whole; else
+    * the rect copied out of it */
+   if (     (target.usage & MTLTextureUsageShaderRead)
+         && !x0 && !y0
+         && (NSUInteger)x1 == target.width && (NSUInteger)y1 == target.height)
+      src = target;
+   else
+   {
+      id<MTLBlitCommandEncoder> blit;
+      if (     !_blurCopy || _blurCopy.pixelFormat != target.pixelFormat
+            || _blurCopy.width != (NSUInteger)(x1 - x0)
+            || _blurCopy.height != (NSUInteger)(y1 - y0))
+      {
+         RARCH_RELEASE_NIL(_blurCopy);
+         _blurCopy = [self blurImage:rect format:target.pixelFormat
+            usage:MTLTextureUsageShaderRead];
+      }
+      if (!_blurCopy)
+         _blurFailed = YES;
+      else
+      {
+         blit = [_commandBuffer blitCommandEncoder];
+         [blit copyFromTexture:target sourceSlice:0 sourceLevel:0
+            sourceOrigin:MTLOriginMake(x0, y0, 0)
+            sourceSize:MTLSizeMake(x1 - x0, y1 - y0, 1)
+            toTexture:_blurCopy destinationSlice:0 destinationLevel:0
+            destinationOrigin:MTLOriginMake(0, 0, 0)];
+         [blit endEncoding];
+      }
+      src = _blurCopy;
+   }
+
+   if (src)
+   {
+      /* Halved at the source's texel centres, a 2x2 average; then the
+       * blur's passes */
+      [self blurPass:src into:_blurTex[MENU_BLUR_COPY] params:still];
+      menu_blur_plan(plan, blur_size);
+      for (i = 0; i < MENU_BLUR_PASSES; i++)
+         [self blurPass:_blurTex[plan[i].src] into:_blurTex[plan[i].dst]
+            params:plan[i].params];
+   }
+
+   /* Back into the frame's pass, which loads what it holds */
+   restore.colorAttachments[0].loadAction = MTLLoadActionLoad;
+   RARCH_ASSIGN(_renderPass, restore);
+   RARCH_ASSIGN(_rce, [_commandBuffer renderCommandEncoderWithDescriptor:_renderPass]);
+   RARCH_RELEASE(restore);
+   encoder = _rce;
+   if (src)
+   {
+      /* Over the rect: the gain darkens the blurred image and fades it
+       * in, the blend colour darkens what it is faded over -
+       * blurred * (1 - dim) * alpha + drawn * (1 - alpha) * (1 - dim) */
+      MTLViewport vp = {x0, y0, x1 - x0, y1 - y0, 0, 1};
+      params[0] = params[1] = params[2] = 0.0f;
+      params[3] = (1.0f - dim) * alpha;
+      c         = 1.0f - (1.0f - alpha) * (1.0f - dim);
+      [encoder setViewport:vp];
+      [encoder setRenderPipelineState:_blurMixState];
+      [encoder setBlendColorRed:c green:c blue:c alpha:c];
+      [encoder setFragmentTexture:_blurTex[0] atIndex:0];
+      [encoder setFragmentBytes:params length:sizeof(params) atIndex:0];
+      [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+   }
+   {
+      MTLViewport full = {0, 0, VIDEO_SCALE_W(videoDims), VIDEO_SCALE_H(videoDims), 0, 1};
+      [encoder setViewport:full];
+   }
+   return src != nil;
+}
+
+- (void)beginLayer:(id<MTLTexture>)tex
+{
+   MTLRenderPassDescriptor *rpd;
+   if (_commandBuffer == nil)
+      return;
+   if (_rce)
+   {
+      [_rce endEncoding];
+      RARCH_RELEASE_NIL(_rce);
+   }
+   rpd = RARCH_AUTORELEASE_R([MTLRenderPassDescriptor new]);
+   rpd.colorAttachments[0].clearColor  = MTLClearColorMake(0, 0, 0, 0);
+   rpd.colorAttachments[0].loadAction  = MTLLoadActionClear;
+   rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+   rpd.colorAttachments[0].texture     = tex;
+   RARCH_ASSIGN(_renderPass, rpd);
+   RARCH_ASSIGN(_rce, [_commandBuffer renderCommandEncoderWithDescriptor:rpd]);
+   _rce.label = @"Views UI layer";
+}
+
+- (void)endLayer
+{
+   if (_rce)
+   {
+      [_rce endEncoding];
+      RARCH_RELEASE_NIL(_rce);
+   }
+   RARCH_RELEASE_NIL(_renderPass);
 }
 
 - (void)resetRenderViewport:(ViewportResetMode)mode
 {
    bool fullscreen = mode == kFullscreenViewport;
    MTLViewport vp  = {
-      .originX = fullscreen ? 0 : _viewport.x,
-      .originY = fullscreen ? 0 : _viewport.y,
-      .width   = fullscreen ? _viewport.full_width : _viewport.width,
-      .height  = fullscreen ? _viewport.full_height : _viewport.height,
+      .originX = fullscreen ? 0 : VIDEO_POS_X(_viewport.pos),
+      .originY = fullscreen ? 0 : VIDEO_POS_Y(_viewport.pos),
+      .width   = fullscreen ? VIDEO_SCALE_W(_viewport.full_dims) : VIDEO_SCALE_W(_viewport.dims),
+      .height  = fullscreen ? VIDEO_SCALE_H(_viewport.full_dims) : VIDEO_SCALE_H(_viewport.dims),
       .znear   = 0,
       .zfar    = 1,
    };
@@ -2462,8 +4196,8 @@ static float metal_hdr_pq_to_nits(float pq)
    MTLScissorRect sr = {
       .x       = 0,
       .y       = 0,
-      .width   = _viewport.full_width,
-      .height  = _viewport.full_height,
+      .width   = VIDEO_SCALE_W(_viewport.full_dims),
+      .height  = VIDEO_SCALE_H(_viewport.full_dims),
    };
    [self.rce setScissorRect:sr];
 }
@@ -2472,33 +4206,43 @@ static float metal_hdr_pq_to_nits(float pq)
                 r:(float)r g:(float)g b:(float)b a:(float)a
 {
    SpriteVertex v[4];
+   float    rgba[4];
+   uint64_t color;
    v[0].position = simd_make_float2(x, y);
    v[1].position = simd_make_float2(x + w, y);
    v[2].position = simd_make_float2(x, y + h);
    v[3].position = simd_make_float2(x + w, y + h);
 
-   simd_float4 color = simd_make_float4(r, g, b, a);
+   rgba[0]    = r;
+   rgba[1]    = g;
+   rgba[2]    = b;
+   rgba[3]    = a;
+   color      = rgba16_pack(rgba);
    v[0].color = color;
    v[1].color = color;
    v[2].color = color;
    v[3].color = color;
 
    id<MTLRenderCommandEncoder> rce = self.rce;
-   [rce setRenderPipelineState:_clearState];
+   [rce setRenderPipelineState:(_hdrEnabled && _clearStateF16)
+      ? _clearStateF16 : _clearState];
    [rce setVertexBytes:&v length:sizeof(v) atIndex:BufferIndexPositions];
    [rce setVertexBytes:&_uniforms length:sizeof(_uniforms) atIndex:BufferIndexUniforms];
    [rce drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
 }
 
-- (void)end
+- (void)end { [self endWithRecording:NULL]; }
+
+- (void)endWithRecording:(video_frame_info_t *)video_info
 {
+   (void)video_info;
    if (_commandBuffer == nil)
    {
       RARCH_WARN("[Metal] end called without active command buffer\n");
       return;
    }
 
-   [_chain[_currentChain] commitRanges];
+   buffer_chain_commit_ranges(&_chain[_currentChain]);
 
    if (_blitCommandBuffer)
    {
@@ -2514,19 +4258,51 @@ static float metal_hdr_pq_to_nits(float pq)
        * Metal command queues guarantee commit-order execution, so we don't
        * need to block the CPU waiting for completion. */
       [_blitCommandBuffer commit];
-      _blitCommandBuffer = nil;
+      RARCH_RELEASE_NIL(_blitCommandBuffer);
    }
 
    if (_rce)
    {
       [_rce endEncoding];
-      _rce = nil;
+      RARCH_RELEASE_NIL(_rce);
    }
 
+   RARCH_RELEASE_NIL(_renderPass);
+
    id<CAMetalDrawable> drawable = self.nextDrawable;
+#ifdef HAVE_RECORD_METAL
+   /* Final render encoder is closed. Capture the negotiated drawable into
+    * the fixed encoder pool on this same retained-reference command buffer;
+    * normal presentation commits it. Native capture never enables readback. */
+   if (drawable && video_info && video_info->recording_gpu_capture)
+      record_metal_gpu_capture(video_info->recording_gpu,(__bridge void*)_commandBuffer,
+            (__bridge void*)drawable.texture,_viewport.pos,_viewport.dims,
+            video_info->recording_gpu_timestamp,self.hdrOutputMode);
+#endif
 
    if (drawable)
    {
+#ifdef RETRO_ATOMIC_HAS_64
+      /* When it reached the display, for the threaded presenter to lay
+       * its vblank grid on: presentedTime is on the host clock, bridged
+       * to the frontend's by one paired read, since CLOCK_MONOTONIC
+       * counts sleep and the host clock does not. 0 means the drawable
+       * was never shown. */
+      if (apple_runtime_available(APPLE_RUNTIME_VER(10, 15, 4),
+               APPLE_RUNTIME_VER(10, 3, 0), APPLE_RUNTIME_VER(10, 3, 0)))
+         [(id<MetalPresentedDrawable>)drawable addPresentedHandler:
+            ^(id<MTLDrawable> _Nonnull shown) {
+               CFTimeInterval at = [(id<MetalPresentedDrawable>)shown presentedTime];
+               if (at > 0.0)
+               {
+                  retro_time_t   now = cpu_features_get_time_usec();
+                  CFTimeInterval age = CACurrentMediaTime() - at;
+                  if (age >= 0.0)
+                     retro_atomic_store_release_64(&metal_presented_at,
+                           (int64_t)(now - (retro_time_t)(age * 1000000.0)));
+               }
+            }];
+#endif
       /* Use addScheduledHandler to present, following Apple's recommendation.
        * According to Apple (and used by MoltenVK), it is more performant to call
        * [drawable present] from within a scheduled-handler than to use
@@ -2540,7 +4316,7 @@ static float metal_hdr_pq_to_nits(float pq)
 
    [_commandBuffer commit];
 
-   _commandBuffer = nil;
+   RARCH_RELEASE_NIL(_commandBuffer);
    [self _nextChain];
 }
 
@@ -2553,83 +4329,115 @@ static float metal_hdr_pq_to_nits(float pq)
     * nextDrawable will block if no drawable is available (all 3 are
     * in-flight), which naturally paces us to the display refresh rate.
     * This blocking behavior is intentional for proper frame pacing. */
-   _drawable = nil;
-   _drawable = _layer.nextDrawable;
+   RARCH_RELEASE_NIL(_drawable);
+   RARCH_ASSIGN(_drawable, _layer.nextDrawable);
+}
+
+- (void)releaseDrawable
+{
+   RARCH_RELEASE_NIL(_drawable);
+}
+
+- (retro_time_t)lastPresentTime
+{
+#ifdef RETRO_ATOMIC_HAS_64
+   retro_time_t at = (retro_time_t)retro_atomic_load_acquire_64(&metal_presented_at);
+   if (at > 0)
+      return at;
+#endif
+#if TARGET_OS_OSX
+   /* No drawable has said when it was shown: the display's last vblank,
+    * from the view's display link, where there is one. */
+   {
+      retro_time_t cocoa_last_vblank_time(void);
+      return cocoa_last_vblank_time();
+   }
+#else
+   return 0;
+#endif
 }
 
 - (bool)allocRange:(BufferRange *)range length:(NSUInteger)length
 {
-   return [_chain[_currentChain] allocRange:range length:length];
+   return buffer_chain_alloc_range(&_chain[_currentChain], range, length);
 }
 
 @end
 
 @implementation Texture
-@end
 
-@implementation BufferNode
-
-- (instancetype)initWithBuffer:(id<MTLBuffer>)src
+- (void)dealloc
 {
-   if (self = [super init])
-      _src = src;
-   return self;
-}
-
-@end
-
-@implementation BufferChain
-{
-   id<MTLDevice> _device;
-   NSUInteger _blockLen;
-   BufferNode *_head;
-   NSUInteger _offset; /* offset into _current */
-   BufferNode *_current;
-   NSUInteger _length;
-   NSUInteger _allocated;
-}
-
-/* macOS requires constants in a buffer to have a 256 byte alignment. */
-#ifdef TARGET_OS_MAC
-static const NSUInteger kConstantAlignment = 256;
-#else
-static const NSUInteger kConstantAlignment = 4;
+   unsigned i;
+   for (i = 0; i < _mediaTextureCount; i++)
+      RARCH_STRUCT_ASSIGN(_mediaTextures[i], nil);
+   free(_mediaTextures);
+#if !__has_feature(objc_arc)
+   [(id)_texture release];
+   [(id)_sampler release];
+   [(id)_staging release];
+   [super dealloc];
 #endif
+}
 
-- (instancetype)initWithDevice:(id<MTLDevice>)device blockLen:(NSUInteger)blockLen
+@end
+
+static void buffer_chain_init(buffer_chain_t *chain,
+      id<MTLDevice> device, NSUInteger block_len)
 {
-   if (self = [super init])
+   memset(chain, 0, sizeof(*chain));
+   RARCH_STRUCT_ASSIGN(chain->device, device);
+   chain->block_len = block_len;
+}
+
+static void buffer_chain_destroy(buffer_chain_t *chain)
+{
+   buffer_node_t *n = chain->head;
+   while (n)
    {
-      _device   = device;
-      _blockLen = blockLen;
+      buffer_node_t *next = n->next;
+      RARCH_STRUCT_ASSIGN(n->src, nil);
+      free(n);
+      n = next;
    }
-   return self;
+   chain->head = NULL;
+   chain->cur  = NULL;
+   RARCH_STRUCT_ASSIGN(chain->device, nil);
 }
 
-- (NSString *)debugDescription
+static buffer_node_t *buffer_node_new(id<MTLBuffer> src)
 {
-   return [NSString stringWithFormat:@"length=%ld, allocated=%ld", _length, _allocated];
+   buffer_node_t *n = (buffer_node_t *)calloc(1, sizeof(*n));
+   if (!n || !src)
+   {
+      free(n);
+      return NULL;
+   }
+   RARCH_STRUCT_ASSIGN(n->src, src);
+   return n;
 }
 
-- (void)commitRanges
+static void buffer_chain_commit_ranges(buffer_chain_t *chain)
 {
 #if TARGET_OS_OSX
-   BufferNode *n;
-   for (n = _head; n != nil; n = n.next)
+   buffer_node_t *n;
+   for (n = chain->head; n; n = n->next)
    {
-      if (n.allocated > 0)
-         [n.src didModifyRange:NSMakeRange(0, n.allocated)];
+      if (n->allocated > 0)
+         [n->src didModifyRange:NSMakeRange(0, n->allocated)];
    }
 #endif
 }
 
-- (void)discard
+static void buffer_chain_discard(buffer_chain_t *chain)
 {
+   buffer_node_t *n;
+
    /* Trim the tail: any node that wasn't touched during this
     * chain's previous use (allocated == 0) is dropped. Nodes are
     * appended in alloc order, so once we see the first trailing
     * unused node the whole tail is unused. We only trim when the
-    * chain was actually used (_allocated > 0) so that a single
+    * chain was actually used (allocated > 0) so that a single
     * quiescent frame doesn't drop the entire chain and force
     * reallocation on the next use.
     *
@@ -2639,100 +4447,107 @@ static const NSUInteger kConstantAlignment = 4;
     * heavy shader pass or a brief geometry spike) kept its
     * oversized backing node alive for the lifetime of the driver,
     * across all CHAIN_LENGTH chains. */
-   if (_head && _allocated > 0)
+   if (chain->head && chain->allocated > 0)
    {
-      BufferNode *keep = _head;
-      BufferNode *n;
-      for (n = _head; n != nil; n = n.next)
+      buffer_node_t *keep = chain->head;
+      for (n = chain->head; n; n = n->next)
       {
-         if (n.allocated > 0)
+         if (n->allocated > 0)
             keep = n;
       }
-      if (keep.next)
+      if (keep->next)
       {
          NSUInteger dropped = 0;
-         for (n = keep.next; n != nil; n = n.next)
-            dropped += n.src.length;
-         _length -= dropped;
-         keep.next = nil;
+         buffer_node_t *t   = keep->next;
+         for (n = t; n; n = n->next)
+            dropped += n->src.length;
+         chain->length -= dropped;
+         keep->next     = NULL;
+         while (t)
+         {
+            n = t->next;
+            RARCH_STRUCT_ASSIGN(t->src, nil);
+            free(t);
+            t = n;
+         }
       }
    }
 
-   /* Reset per-node allocated so commitRanges on the next use of
+   /* Reset per-node allocated so commit_ranges on the next use of
     * this chain does not didModifyRange: a stale range from this
     * cycle into a node that gets partially refilled. */
-   {
-      BufferNode *n;
-      for (n = _head; n != nil; n = n.next)
-         n.allocated = 0;
-   }
+   for (n = chain->head; n; n = n->next)
+      n->allocated = 0;
 
-   _current   = _head;
-   _offset    = 0;
-   _allocated = 0;
+   chain->cur       = chain->head;
+   chain->offset    = 0;
+   chain->allocated = 0;
 }
 
-- (bool)allocRange:(BufferRange *)range length:(NSUInteger)length
+static BOOL buffer_chain_sub_alloc(buffer_chain_t *chain,
+      BufferRange *range, NSUInteger length)
 {
-   MTLResourceOptions opts = PLATFORM_METAL_RESOURCE_STORAGE_MODE;
-   memset(range, 0, sizeof(*range));
-
-   if (!_head)
+   NSUInteger next_offset = chain->offset + length;
+   id<MTLBuffer> src      = chain->cur->src;
+   if (next_offset <= src.length)
    {
-      _head    = [[BufferNode alloc] initWithBuffer:[_device newBufferWithLength:_blockLen options:opts]];
-      _length += _blockLen;
-      _current = _head;
-      _offset  = 0;
-   }
-
-   if ([self _subAllocRange:range length:length])
-      return YES;
-
-   while (_current.next)
-   {
-      [self _nextNode];
-      if ([self _subAllocRange:range length:length])
-         return YES;
-   }
-
-   NSUInteger blockLen = _blockLen;
-   if (length > blockLen)
-      blockLen = length;
-
-   _current.next = [[BufferNode alloc] initWithBuffer:[_device newBufferWithLength:blockLen options:opts]];
-   if (!_current.next)
-      return NO;
-
-   _length += blockLen;
-
-   [self _nextNode];
-   retro_assert([self _subAllocRange:range length:length]);
-   return YES;
-}
-
-- (void)_nextNode
-{
-   _current = _current.next;
-   _offset  = 0;
-}
-
-- (BOOL)_subAllocRange:(BufferRange *)range length:(NSUInteger)length
-{
-   NSUInteger nextOffset  = _offset + length;
-   if (nextOffset <= _current.src.length)
-   {
-      _current.allocated  = nextOffset;
-      _allocated         += length;
-      range->data         = _current.src.contents + _offset;
-      range->buffer       = _current.src;
-      range->offset       = _offset;
-      _offset             = MTL_ALIGN_BUFFER(nextOffset);
+      chain->cur->allocated = next_offset;
+      chain->allocated     += length;
+      range->data           = (uint8_t *)src.contents + chain->offset;
+      range->buffer         = src;
+      range->offset         = chain->offset;
+      chain->offset         = MTL_ALIGN_BUFFER(next_offset);
       return YES;
    }
    return NO;
 }
 
-@end
+static bool buffer_chain_alloc_range(buffer_chain_t *chain,
+      BufferRange *range, NSUInteger length)
+{
+   MTLResourceOptions opts = PLATFORM_METAL_RESOURCE_STORAGE_MODE;
+   memset(range, 0, sizeof(*range));
+
+   if (!chain->head)
+   {
+      chain->head = buffer_node_new(RARCH_AUTORELEASE_R(
+            [chain->device newBufferWithLength:chain->block_len options:opts]));
+      if (!chain->head)
+         return false;
+      chain->length += chain->block_len;
+      chain->cur     = chain->head;
+      chain->offset  = 0;
+   }
+
+   if (buffer_chain_sub_alloc(chain, range, length))
+      return true;
+
+   while (chain->cur->next)
+   {
+      chain->cur    = chain->cur->next;
+      chain->offset = 0;
+      if (buffer_chain_sub_alloc(chain, range, length))
+         return true;
+   }
+
+   {
+      NSUInteger block_len = chain->block_len;
+      if (length > block_len)
+         block_len = length;
+
+      chain->cur->next = buffer_node_new(RARCH_AUTORELEASE_R(
+            [chain->device newBufferWithLength:block_len options:opts]));
+      if (!chain->cur->next)
+         return false;
+
+      chain->length += block_len;
+   }
+
+   chain->cur    = chain->cur->next;
+   chain->offset = 0;
+   retro_assert(buffer_chain_sub_alloc(chain, range, length));
+   return true;
+}
 
 /*
  * FILTER
@@ -2749,18 +4564,28 @@ static const NSUInteger kConstantAlignment = 4;
 
 + (instancetype)newFilterWithFunctionName:(NSString *)name device:(id<MTLDevice>)device library:(id<MTLLibrary>)library error:(NSError **)error
 {
-   id<MTLFunction> function = [library newFunctionWithName:name];
-   id<MTLComputePipelineState> kernel = [device newComputePipelineStateWithFunction:function error:error];
+   id<MTLFunction> function = RARCH_AUTORELEASE_R([library newFunctionWithName:name]);
+   id<MTLComputePipelineState> kernel;
+   if (!function)
+   {
+      /* newComputePipelineStateWithFunction asserts (rather than errors)
+       * on a nil function, so guard it: return nil and let the caller
+       * degrade gracefully instead of aborting the process. */
+      RARCH_ERR("[Metal] Compute function \"%s\" not found (library %s).\n",
+            name.UTF8String, library ? "loaded" : "is NIL");
+      return nil;
+   }
+   kernel = RARCH_AUTORELEASE_R([device newComputePipelineStateWithFunction:function error:error]);
    if (*error != nil)
       return nil;
 
-   MTLSamplerDescriptor *sd    = [MTLSamplerDescriptor new];
+   MTLSamplerDescriptor *sd    = RARCH_AUTORELEASE_R([MTLSamplerDescriptor new]);
    sd.minFilter                = MTLSamplerMinMagFilterNearest;
    sd.magFilter                = MTLSamplerMinMagFilterNearest;
    sd.sAddressMode             = MTLSamplerAddressModeClampToEdge;
    sd.tAddressMode             = MTLSamplerAddressModeClampToEdge;
    sd.mipFilter                = MTLSamplerMipFilterNotMipmapped;
-   id<MTLSamplerState> sampler = [device newSamplerStateWithDescriptor:sd];
+   id<MTLSamplerState> sampler = RARCH_AUTORELEASE_R([device newSamplerStateWithDescriptor:sd]);
 
    return [[Filter alloc] initWithKernel:kernel sampler:sampler];
 }
@@ -2769,11 +4594,20 @@ static const NSUInteger kConstantAlignment = 4;
 {
    if (self = [super init])
    {
-      _kernel  = kernel;
-      _sampler = sampler;
+      _kernel  = RARCH_RETAIN(kernel);
+      _sampler = RARCH_RETAIN(sampler);
    }
    return self;
 }
+
+#if !__has_feature(objc_arc)
+- (void)dealloc
+{
+   [(id)_kernel release];
+   [(id)_sampler release];
+   [super dealloc];
+}
+#endif
 
 - (void)apply:(id<MTLCommandBuffer>)cb in:(id<MTLTexture>)tin out:(id<MTLTexture>)tout
 {
@@ -2825,18 +4659,68 @@ static const NSUInteger kConstantAlignment = 4;
    BOOL _useScissorRect;
    Uniforms _uniforms;
    bool _clearNextRender;
+   /* gfx_display meshes: the pipeline, and each mesh's buffers by id */
+   id<MTLRenderPipelineState> _meshState;
+   id<MTLRenderPipelineState> _meshStateF16; /* the HDR UI overlay's */
+   BOOL _meshStateFailed;
+   id<MTLRenderPipelineState> _musicState, _musicStateF16;
+   BOOL _musicStateFailed;
+   id<MTLBuffer> _meshVbo[4];
+   id<MTLBuffer> _meshIbo[4];
+   uint32_t _meshId[4];
+   uint64_t _meshLast[4];
+   uint64_t _meshDraws;
+   id<MTLBuffer> _ribbonVbo;
+   uint32_t _ribbonMeshId;
+   /* Sampled by a quad drawn with no texture: solid colour */
+   Texture *_white;
 }
 
 - (instancetype)initWithContext:(Context *)context
 {
    if (self = [super init])
    {
-      _context                   = context;
+      _context                   = RARCH_RETAIN(context);
       _clearColor                = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
       _uniforms.projectionMatrix = matrix_proj_ortho(0, 1, 0, 1);
       _useScissorRect            = NO;
    }
    return self;
+}
+
+#if !__has_feature(objc_arc)
+- (void)dealloc
+{
+   unsigned i;
+   for (i = 0; i < 4; i++)
+   {
+      [_meshVbo[i] release];
+      [_meshIbo[i] release];
+   }
+   [_ribbonVbo release];
+   [_musicState release];
+   [_musicStateF16 release];
+   [_meshState release];
+   [_meshStateF16 release];
+   [_white release];
+   [_context release];
+   [super dealloc];
+}
+#endif
+
+- (Texture *)_whiteTexture
+{
+   if (!_white)
+   {
+      static const uint32_t white = 0xffffffffu;
+      struct texture_image image;
+      memset(&image, 0, sizeof(image));
+      image.pixels = (uint32_t *)&white;
+      image.width  = 1;
+      image.height = 1;
+      _white = [_context newTexture:image filter:TEXTURE_FILTER_NEAREST];
+   }
+   return _white;
 }
 
 + (const float *)defaultVertices
@@ -2898,73 +4782,399 @@ static const NSUInteger kConstantAlignment = 4;
 - (void)drawPipeline:(gfx_display_ctx_draw_t *)draw
 {
    static struct video_coords blank_coords;
-   draw->x                 = 0;
-   draw->y                 = 0;
+   draw->pos               = VIDEO_POS_PACK(0, 0);
    draw->matrix_data       = NULL;
-   _uniforms.outputSize    = simd_make_float2(_context.viewport->full_width, _context.viewport->full_height);
+   _uniforms.outputSize    = simd_make_float2(VIDEO_SCALE_W(_context.viewport->full_dims), VIDEO_SCALE_H(_context.viewport->full_dims));
    draw->backend_data      = &_uniforms;
    draw->backend_data_size = sizeof(_uniforms);
 
-   switch (draw->pipeline_id)
+   if (!draw->effect)
+      return;
+   if (((__bridge MetalEffect *)draw->effect)->_flags & GFX_EFFECT_MESH)
    {
-      /* ribbon */
-      default:
-      case VIDEO_SHADER_MENU:
-      case VIDEO_SHADER_MENU_2:
-      {
-         gfx_display_t *p_disp   = disp_get_ptr();
-         video_coord_array_t *ca = &p_disp->dispca;
-         draw->coords            = (struct video_coords *)&ca->coords;
-         break;
-      }
-
-      case VIDEO_SHADER_MENU_3:
-      case VIDEO_SHADER_MENU_4:
-      case VIDEO_SHADER_MENU_5:
-      case VIDEO_SHADER_MENU_6:
-      {
-         draw->coords          = &blank_coords;
-         blank_coords.vertices = 4;
-         break;
-      }
+      if (!(draw->coords = gfx_display_effect_coords(disp_get_ptr())))
+         return;
+   }
+   else
+   {
+      draw->coords          = &blank_coords;
+      blank_coords.vertices = 4;
    }
 
-   _uniforms.time += 0.01;
-   /* Wrap at 65536 to keep fp32 increments precise. 0.01 stays
-    * exactly representable up to t ~ 167772 (where 0.5*ulp first
-    * exceeds 0.01), so 65536 has wide margin and wraps roughly
-    * every 30 h of cumulative menu time, making the discontinuity
-    * effectively unobservable. */
-   if (_uniforms.time > 65536.0f)
-      _uniforms.time -= 65536.0f;
+   _uniforms.time = disp_get_ptr()->effect_time;
+}
+
+/* gfx_display meshes. The shader is compiled here from its source
+ * rather than taken from the library the others come from, so a device
+ * or OS that cannot compile it draws its meshes streamed instead. */
+- (BOOL)_initMeshState
+{
+   NSError *err                     = nil;
+   id<MTLDevice> device             = _context.device;
+   id<MTLLibrary> lib;
+   MTLVertexDescriptor *vd;
+   MTLRenderPipelineDescriptor *psd;
+   MTLRenderPipelineColorAttachmentDescriptor *ca;
+   NSString *src = [NSString stringWithFormat:@
+      "#include <metal_stdlib>\n"
+      "using namespace metal;\n"
+      "struct MeshIn  { float3 position [[attribute(0)]];"
+      " float2 texCoord [[attribute(1)]]; float4 color [[attribute(2)]]; };\n"
+      "struct MeshUniforms { float4x4 mvp; float4 tint; };\n"
+      "struct MeshOut { float4 position [[position]]; float2 texCoord; float4 color; };\n"
+      "vertex MeshOut mesh_vertex(MeshIn in [[stage_in]],"
+      " constant MeshUniforms &u [[buffer(%d)]])\n"
+      "{ MeshOut out; out.position = u.mvp * float4(in.position, 1.0);"
+      " out.texCoord = in.texCoord; out.color = in.color * u.tint; return out; }\n"
+      "fragment float4 mesh_fragment(MeshOut in [[stage_in]],"
+      " texture2d<float> tex [[texture(%d)]], sampler samp [[sampler(%d)]])\n"
+      "{ return in.color * tex.sample(samp, in.texCoord); }\n",
+      (int)BufferIndexUniforms, (int)TextureIndexColor, (int)SamplerIndexDraw];
+
+   _meshStateFailed = YES;
+   if (!device)
+      return NO;
+   lib = RARCH_AUTORELEASE_R([device newLibraryWithSource:src options:nil error:&err]);
+   if (!lib)
+   {
+      RARCH_WARN("[Metal] Mesh shader unavailable, meshes are streamed: %s.\n",
+            err ? err.localizedDescription.UTF8String : "");
+      return NO;
+   }
+
+   /* Read as stored: three floats, then two 16-bit and four 8-bit
+    * normalised integers */
+   vd                                      = RARCH_AUTORELEASE_R([MTLVertexDescriptor new]);
+   vd.attributes[0].offset                 = 0;
+   vd.attributes[0].format                 = MTLVertexFormatFloat3;
+   vd.attributes[0].bufferIndex            = BufferIndexPositions;
+   vd.attributes[1].offset                 = 12;
+   vd.attributes[1].format                 = MTLVertexFormatUShort2Normalized;
+   vd.attributes[1].bufferIndex            = BufferIndexPositions;
+   vd.attributes[2].offset                 = 16;
+   vd.attributes[2].format                 = MTLVertexFormatUChar4Normalized;
+   vd.attributes[2].bufferIndex            = BufferIndexPositions;
+   vd.layouts[BufferIndexPositions].stride = sizeof(gfx_display_mesh_vertex_t);
+
+   psd                            = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
+   psd.label                      = @"mesh";
+   ca                             = psd.colorAttachments[0];
+   ca.pixelFormat                 = MTLPixelFormatBGRA8Unorm;
+   ca.blendingEnabled             = YES;
+   ca.sourceRGBBlendFactor        = MTLBlendFactorSourceAlpha;
+   ca.destinationRGBBlendFactor   = MTLBlendFactorOneMinusSourceAlpha;
+   ca.sourceAlphaBlendFactor      = MTLBlendFactorSourceAlpha;
+   ca.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+   psd.sampleCount                = 1;
+   psd.vertexDescriptor           = vd;
+   psd.vertexFunction             = RARCH_AUTORELEASE_R([lib newFunctionWithName:@"mesh_vertex"]);
+   psd.fragmentFunction           = RARCH_AUTORELEASE_R([lib newFunctionWithName:@"mesh_fragment"]);
+   if (!psd.vertexFunction || !psd.fragmentFunction)
+      return NO;
+   _meshState = [_context sdrState:psd error:&err];
+   _meshStateF16 = [_context twinF16:psd];
+   if (!_meshState)
+   {
+      RARCH_WARN("[Metal] Mesh pipeline unavailable, meshes are streamed: %s.\n",
+            err ? err.localizedDescription.UTF8String : "");
+      return NO;
+   }
+   _meshStateFailed = NO;
+   return YES;
+}
+
+/* The slot whose buffers hold @mesh, made the first time it is drawn;
+ * the one drawn longest ago gives way when all are taken. A command
+ * buffer keeps what it draws from alive, so letting go of a buffer here
+ * is safe while a frame still reads it. -1 when none can be had. */
+- (BOOL)_initMusicState
+{
+   NSError *err = nil;
+   char bindings[160];
+   static const char *const prefix_body[] = {
+      "#include <metal_stdlib>\nusing namespace metal;\n#define vec2 float2\n#define vec3 float3\n#define vec4 float4\n#define mod fmod\n",
+      "struct MusicUniforms { float4x4 mvp; float4 tint; float4 music; float4 music_view; };\n",
+      "#define M_PARAMS ,constant MusicUniforms &mu,texture2d<float> mt,sampler ms\n#define M_PASS ,mu,mt,ms\n#define M_FRAME mu.music\n#define M_VIEW mu.music_view\n#define M_SAMPLE(uv) mt.sample(ms,uv,metal::level(0.0))\n",
+      "struct MusicIn { float3 position [[attribute(0)]]; float2 grid [[attribute(1)]]; }; struct MusicOut { float4 position [[position]]; float2 source; float4 color; };\n", NULL };
+   static const char *const suffix[] = {
+      "vertex MusicOut music_vertex(MusicIn in [[stage_in]],constant MusicUniforms &mu [[buffer(MUSIC_UNIFORMS)]],texture2d<float> mt [[texture(MUSIC_TEXTURE)]],sampler ms [[sampler(MUSIC_SAMPLER)]]) { MusicVertex v=music_deform(in.position,in.grid,mu,mt,ms); MusicOut o; o.position=mu.mvp*float4(v.position,0,1); o.source=v.position; o.color=float4(v.color,1)*mu.tint; return o; }\n",
+      "fragment float4 music_fragment(MusicOut in [[stage_in]]) { if(any(abs(in.source)>1.0)) discard_fragment(); return in.color; }\n", NULL };
+   const char *prefix[7];
+   char *code;
+   NSString *src;
+   id<MTLLibrary> lib;
+   MTLVertexDescriptor *vd;
+   MTLRenderPipelineDescriptor *psd;
+   unsigned i;
+   _musicStateFailed = YES;
+   if (!_context.device) return NO;
+   snprintf(bindings, sizeof(bindings), "#define MUSIC_UNIFORMS %u\n#define MUSIC_TEXTURE %u\n#define MUSIC_SAMPLER %u\n",
+         (unsigned)BufferIndexUniforms, (unsigned)TextureIndexColor, (unsigned)SamplerIndexDraw);
+   prefix[0] = bindings;
+   for (i = 0; i < 5; i++) prefix[i + 1] = prefix_body[i];
+   prefix[6] = NULL;
+   code = gfx_music_deform_source(prefix, suffix);
+   if (!code) return NO;
+   src = [NSString stringWithUTF8String:code]; free(code);
+   lib = RARCH_AUTORELEASE_R([_context.device newLibraryWithSource:src options:nil error:&err]);
+   if (!lib) return NO;
+   vd = RARCH_AUTORELEASE_R([MTLVertexDescriptor new]);
+   vd.attributes[0].format = MTLVertexFormatFloat3; vd.attributes[0].offset = 0;
+   vd.attributes[0].bufferIndex = BufferIndexPositions;
+   vd.attributes[1].format = MTLVertexFormatUShort2Normalized; vd.attributes[1].offset = 12;
+   vd.attributes[1].bufferIndex = BufferIndexPositions;
+   vd.layouts[BufferIndexPositions].stride = sizeof(gfx_display_mesh_vertex_t);
+   psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
+   psd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+   psd.colorAttachments[0].blendingEnabled = YES;
+   psd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+   psd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+   psd.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorSourceAlpha;
+   psd.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+   psd.vertexDescriptor = vd;
+   psd.vertexFunction = RARCH_AUTORELEASE_R([lib newFunctionWithName:@"music_vertex"]);
+   psd.fragmentFunction = RARCH_AUTORELEASE_R([lib newFunctionWithName:@"music_fragment"]);
+   if (!psd.vertexFunction || !psd.fragmentFunction) return NO;
+   _musicState = [_context sdrState:psd error:&err];
+   _musicStateF16 = [_context twinF16:psd];
+   _musicStateFailed = _musicState == nil;
+   return _musicState != nil;
+}
+
+- (enum video_texture_update)updateMusicTexture:(Texture *)texture
+      row:(unsigned)row pixels:(const void *)pixels
+{
+   BufferRange range;
+   id<MTLBlitCommandEncoder> bce;
+   if (!_musicState && !_musicStateFailed) [self _initMusicState];
+   if (!_musicState || !texture || !pixels || row >= 256
+         || texture.texture.width != 484 || texture.texture.height != 256
+         || (texture.texture.pixelFormat != MTLPixelFormatBGRA8Unorm
+            && texture.texture.pixelFormat != MTLPixelFormatRGBA8Unorm)) return VIDEO_TEXTURE_UPDATE_REFUSED;
+   if (![_context allocRange:&range length:2048]) return VIDEO_TEXTURE_UPDATE_DROPPED;
+   memcpy(range.data, pixels, 484 * 4);
+   bce = [_context.blitCommandBuffer blitCommandEncoder];
+   if (!bce) return VIDEO_TEXTURE_UPDATE_DROPPED;
+   [bce copyFromBuffer:range.buffer sourceOffset:range.offset sourceBytesPerRow:2048
+         sourceBytesPerImage:2048 sourceSize:MTLSizeMake(484,1,1) toTexture:texture.texture
+         destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,row,0)];
+   [bce endEncoding];
+   return VIDEO_TEXTURE_UPDATE_DONE;
+}
+
+- (int)_meshSlot:(const gfx_display_mesh_t *)mesh
+{
+   id<MTLDevice> device = _context.device;
+   uint64_t oldest      = (uint64_t)-1;
+   int slot             = -1;
+   unsigned i;
+
+   for (i = 0; i < 4; i++)
+   {
+      if (_meshVbo[i] && _meshId[i] == mesh->id)
+         return (int)i;
+      if (!_meshVbo[i])
+      {
+         if (slot < 0 || _meshVbo[slot])
+            slot = (int)i;
+      }
+      else if ((slot < 0 || _meshVbo[slot]) && _meshLast[i] < oldest)
+      {
+         oldest = _meshLast[i];
+         slot   = (int)i;
+      }
+   }
+   if (slot < 0 || !device)
+      return -1;
+   RARCH_RELEASE(_meshVbo[slot]);
+   _meshVbo[slot] = nil;
+   RARCH_RELEASE(_meshIbo[slot]);
+   _meshIbo[slot] = nil;
+   _meshId[slot]  = 0;
+
+   _meshVbo[slot] = [device newBufferWithBytes:mesh->vertices
+      length:mesh->vertex_count * sizeof(gfx_display_mesh_vertex_t)
+      options:MTLResourceStorageModeShared];
+   if (!_meshVbo[slot])
+      return -1;
+   if (mesh->indices)
+   {
+      _meshIbo[slot] = [device newBufferWithBytes:mesh->indices
+         length:mesh->index_count * sizeof(uint16_t)
+         options:MTLResourceStorageModeShared];
+      if (!_meshIbo[slot])
+      {
+         RARCH_RELEASE(_meshVbo[slot]);
+         _meshVbo[slot] = nil;
+         return -1;
+      }
+   }
+   _meshId[slot] = mesh->id;
+   return slot;
+}
+
+- (BOOL)drawMesh:(const gfx_display_mesh_t *)mesh mvp:(const float *)mvp
+      texture:(uintptr_t)texture tint:(const float *)tint dims:(unsigned)video_dims
+{
+   /* The vertex stage's constants: a float4x4, then a float4 */
+   struct
+   {
+      matrix_float4x4 mvp;
+      vector_float4   tint;
+      vector_float4   music, music_view;
+   } u;
+   float flipped[16];
+   unsigned c;
+   int slot = -1;
+   id<MTLRenderPipelineState> state;
+   BufferRange range;
+   MTLPrimitiveType prim;
+   Texture *tex                    = texture
+      ? (__bridge Texture *)(void *)texture : [self _whiteTexture];
+   id<MTLRenderCommandEncoder> rce = _context.rce;
+
+   if (!mesh || tex == nil || !rce)
+      return NO;
+   if (mesh->music)
+   {
+      if (!_musicState && !_musicStateFailed) [self _initMusicState];
+      state = (_context.hdrEnabled && _musicStateF16) ? _musicStateF16 : _musicState;
+   }
+   else
+   {
+      if (!_meshState && !_meshStateFailed) [self _initMeshState];
+      state = (_context.hdrEnabled && _meshStateF16) ? _meshStateF16 : _meshState;
+   }
+   if (!state) return NO;
+   if (!mesh->id)
+   {
+      const gfx_display_mesh_stream_t *stream = (const gfx_display_mesh_stream_t*)mesh->vertices;
+      if (![_context allocRange:&range length:(NSUInteger)mesh->vertex_count * sizeof(gfx_display_mesh_vertex_t)]
+            || !gfx_display_mesh_stream_fill(stream, mesh->vertex_count,
+               (gfx_display_mesh_vertex_t*)range.data)) return NO;
+   }
+   else
+   {
+      if ((slot = [self _meshSlot:mesh]) < 0) return NO;
+      _meshLast[slot] = ++_meshDraws;
+      range.buffer = _meshVbo[slot];
+      range.offset = 0;
+   }
+
+   /* The display's 0..1 space is bottom-up, as draw: bakes it: y
+    * becomes w - y, the homogeneous 1 - y, before the projection */
+   memcpy(flipped, mvp, sizeof(flipped));
+   for (c = 0; c < 4; c++)
+      flipped[c * 4 + 1] = mvp[c * 4 + 3] - mvp[c * 4 + 1];
+   memset(&u, 0, sizeof(u));
+   u.mvp  = simd_mul(_uniforms.projectionMatrix, make_matrix_float4x4(flipped));
+   u.tint = simd_make_float4(tint[0], tint[1], tint[2], tint[3]);
+
+   if (mesh->music)
+   {
+      memcpy(&u.music, mesh->music, 8 * sizeof(float));
+      ((float*)&u.music_view)[3] = tex.texture.pixelFormat == MTLPixelFormatBGRA8Unorm ? 1.0f : 0.0f;
+      [rce setVertexTexture:tex.texture atIndex:TextureIndexColor];
+      [rce setVertexSamplerState:tex.sampler atIndex:SamplerIndexDraw];
+   }
+   if (_clearNextRender)
+   {
+      [_context resetRenderViewport:kFullscreenViewport];
+      [_context drawQuadX:0
+                        y:0
+                        w:1
+                        h:1
+                        r:(float)_clearColor.red
+                        g:(float)_clearColor.green
+                        b:(float)_clearColor.blue
+                        a:(float)_clearColor.alpha
+      ];
+      _clearNextRender = NO;
+   }
+   {
+      /* The whole display, as draw: sets it for a strip at the origin */
+      MTLViewport vp = {
+         .originX = 0,
+         .originY = VIDEO_SCALE_H(_context.viewport->full_dims)
+                  - VIDEO_SCALE_H(video_dims),
+         .width   = VIDEO_SCALE_W(video_dims),
+         .height  = VIDEO_SCALE_H(video_dims),
+         .znear   = 0,
+         .zfar    = 1,
+      };
+      [rce setViewport:vp];
+   }
+   if (_useScissorRect)
+      [rce setScissorRect:_scissorRect];
+
+   prim = (mesh->topology == GFX_MESH_TRIANGLE_STRIP)
+      ? MTLPrimitiveTypeTriangleStrip : MTLPrimitiveTypeTriangle;
+   [rce setRenderPipelineState:state];
+   [rce setVertexBytes:&u length:sizeof(u) atIndex:BufferIndexUniforms];
+   [rce setVertexBuffer:range.buffer offset:range.offset atIndex:BufferIndexPositions];
+   [rce setFragmentTexture:tex.texture atIndex:TextureIndexColor];
+   [rce setFragmentSamplerState:tex.sampler atIndex:SamplerIndexDraw];
+   if (mesh->id && mesh->indices)
+      [rce drawIndexedPrimitives:prim indexCount:mesh->index_count
+         indexType:MTLIndexTypeUInt16 indexBuffer:_meshIbo[slot]
+         indexBufferOffset:0];
+   else
+      [rce drawPrimitives:prim vertexStart:0 vertexCount:mesh->vertex_count];
+   return YES;
 }
 
 - (void)draw:(gfx_display_ctx_draw_t *)draw
 {
    unsigned i;
    BufferRange range;
-   NSUInteger vertex_count;
+   NSUInteger vertex_count = draw->coords->vertices;
    SpriteVertex *pv;
    const float *vertex    = draw->coords->vertex ?: MenuDisplay.defaultVertices;
    const float *tex_coord = draw->coords->tex_coord ?: MenuDisplay.defaultTexCoords;
    const float *color     = draw->coords->color ?: MenuDisplay.defaultColor;
-   NSUInteger needed      = draw->coords->vertices * sizeof(SpriteVertex);
-   if (![_context allocRange:&range length:needed])
-      return;
-
-   vertex_count           = draw->coords->vertices;
-   pv                     = (SpriteVertex *)range.data;
-
-   for (i = 0; i < draw->coords->vertices; i++, pv++)
+   NSUInteger needed      = vertex_count * sizeof(SpriteVertex);
+   if (     draw->effect
+         && (((__bridge MetalEffect *)draw->effect)->_flags & GFX_EFFECT_MESH))
    {
-      pv->position = simd_make_float2(vertex[0], 1.0f - vertex[1]);
-      vertex += 2;
-
-      pv->texCoord = simd_make_float2(tex_coord[0], tex_coord[1]);
-      tex_coord += 2;
-
-      pv->color = simd_make_float4(color[0], color[1], color[2], color[3]);
-      color += 4;
+      const gfx_display_mesh_t *mesh = disp_get_ptr()->effect_mesh;
+      if (!mesh)
+         return;
+      /* The whole mesh, once: effects draw the first vertex_count */
+      if (!_ribbonVbo || _ribbonMeshId != mesh->id)
+      {
+         RARCH_RELEASE_NIL(_ribbonVbo);
+         _ribbonVbo = [_context.device
+            newBufferWithLength:mesh->vertex_count * sizeof(SpriteVertex)
+            options:MTLResourceStorageModeShared];
+         if (!_ribbonVbo)
+            return;
+         pv     = (SpriteVertex *)_ribbonVbo.contents;
+         vertex = mesh->positions;
+         for (i = 0; i < mesh->vertex_count; i++, pv++, vertex += 2)
+         {
+            pv->position = simd_make_float2(vertex[0], 1.0f - vertex[1]);
+            pv->texCoord = simd_make_float2(0.0f, 0.0f);
+            pv->color = RGBA16_WHITE;
+         }
+         _ribbonMeshId = mesh->id;
+      }
+      range.buffer = _ribbonVbo;
+      range.offset = 0;
+   }
+   else
+   {
+      if (![_context allocRange:&range length:needed])
+         return;
+      pv = (SpriteVertex *)range.data;
+      for (i = 0; i < vertex_count; i++, pv++)
+      {
+         pv->position = simd_make_float2(vertex[0], 1.0f - vertex[1]);
+         vertex += 2;
+         pv->texCoord = simd_make_float2(tex_coord[0], tex_coord[1]);
+         tex_coord += 2;
+         pv->color = rgba16_pack(color);
+         color += 4;
+      }
    }
 
    id<MTLRenderCommandEncoder> rce = _context.rce;
@@ -2984,44 +5194,69 @@ static const NSUInteger kConstantAlignment = 4;
    }
 
    MTLViewport vp = {
-      .originX = draw->x,
-      .originY = _context.viewport->full_height - draw->y - draw->height,
-      .width   = draw->width,
-      .height  = draw->height,
+      .originX = VIDEO_POS_X(draw->pos),
+      .originY = _context.bloomDims ? 0 : VIDEO_POS_FLIP_Y(
+            VIDEO_SCALE_H(_context.viewport->full_dims), draw->pos, draw->dims),
+      .width   = VIDEO_SCALE_W(draw->dims),
+      .height  = VIDEO_SCALE_H(draw->dims),
       .znear   = 0,
       .zfar    = 1,
    };
    [rce setViewport:vp];
 
-   if (_useScissorRect)
+   if (_useScissorRect && !_context.bloomDims)
       [rce setScissorRect:_scissorRect];
 
-   switch (draw->pipeline_id)
+   switch (draw->effect ? 1 : 0)
    {
 #if HAVE_SHADERPIPELINE
-      case VIDEO_SHADER_MENU:
-      case VIDEO_SHADER_MENU_2:
-      case VIDEO_SHADER_MENU_3:
-      case VIDEO_SHADER_MENU_4:
-      case VIDEO_SHADER_MENU_5:
-      case VIDEO_SHADER_MENU_6:
-         [rce setRenderPipelineState:[_context getStockShader:draw->pipeline_id blend:_blend]];
+      case 1:
+      {
+         id<MTLRenderPipelineState> state = [_context effectState:draw->effect blend:_blend];
+         if (!state)
+            return;
+         [rce setRenderPipelineState:state];
          [rce setVertexBytes:draw->backend_data length:draw->backend_data_size atIndex:BufferIndexUniforms];
+         if (((__bridge MetalEffect *)draw->effect)->_flags & GFX_EFFECT_RIBBON)
+         {
+            /* Lent straight from gfx_display; Metal takes its copy here */
+            const float *ribbon = gfx_display_ribbon_data(disp_get_ptr());
+            if (!ribbon)
+               return;
+            [rce setVertexBytes:ribbon length:GFX_DISPLAY_RIBBON_BYTES atIndex:BufferIndexRibbon];
+         }
          [rce setVertexBuffer:range.buffer offset:range.offset atIndex:BufferIndexPositions];
          [rce setFragmentBytes:draw->backend_data length:draw->backend_data_size atIndex:BufferIndexUniforms];
          /* Menu draws use a triangle-strip layout. */
          [rce drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:vertex_count];
          return;
+      }
 #endif
       default:
          break;
    }
 
-   Texture *tex = (__bridge Texture *)(void *)draw->texture;
+   Texture *tex = draw->texture
+      ? (__bridge Texture *)(void *)draw->texture : [self _whiteTexture];
    if (tex == nil)
       return;
 
-   [rce setRenderPipelineState:[_context getStockShader:VIDEO_SHADER_STOCK_BLEND blend:_blend]];
+   /* A half-float texture is linear scRGB: into the HDR overlay through
+    * the inverse of the menu composite's encode */
+   if (     tex.texture.pixelFormat == MTLPixelFormatRGBA16Float
+         && [_context linearShader] != nil)
+   {
+      simd_float4 linParams = simd_make_float4(
+            [_context hdrMenuNits], (float)[_context hdrExpandGamut],
+            0.0f, 0.0f);
+      [rce setRenderPipelineState:[_context linearShader]];
+      [rce setFragmentBytes:&linParams length:sizeof(linParams) atIndex:0];
+   }
+   else
+      [rce setRenderPipelineState:[_context getStockShader:
+            draw->pipeline_id == VIDEO_SHADER_XMB_PLASTIC
+               ? VIDEO_SHADER_XMB_PLASTIC : VIDEO_SHADER_STOCK_BLEND
+            blend:_blend]];
 
    Uniforms uniforms = {
       .projectionMatrix = draw->matrix_data ? make_matrix_float4x4((const float *)draw->matrix_data)
@@ -3079,7 +5314,7 @@ static const NSUInteger kConstantAlignment = 4;
       _format       = d.format;
       _bpp          = RPixelFormatToBPP(_format);
       _filter       = d.filter;
-      _context      = c;
+      _context      = RARCH_RETAIN(c);
       _visible      = YES;
       if (   _format == RPixelFormatBGRA8Unorm
           || _format == RPixelFormatBGRX8Unorm
@@ -3092,6 +5327,16 @@ static const NSUInteger kConstantAlignment = 4;
    }
    return self;
 }
+
+#if !__has_feature(objc_arc)
+- (void)dealloc
+{
+   [_context release];
+   [(id)_texture release];
+   [(id)_src release];
+   [super dealloc];
+}
+#endif
 
 - (void)setSize:(CGSize)size
 {
@@ -3113,7 +5358,7 @@ static const NSUInteger kConstantAlignment = 4;
             height:(NSUInteger)size.height
             mipmapped:NO];
       td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-      _texture = [_context.device newTextureWithDescriptor:td];
+      RARCH_ASSIGN(_texture, RARCH_AUTORELEASE_R([_context.device newTextureWithDescriptor:td]));
    }
 
    if (   _format != RPixelFormatBGRA8Unorm
@@ -3124,7 +5369,7 @@ static const NSUInteger kConstantAlignment = 4;
                width:(NSUInteger)size.width
                height:(NSUInteger)size.height
                mipmapped:NO];
-      _src = [_context.device newTextureWithDescriptor:td];
+      RARCH_ASSIGN(_src, RARCH_AUTORELEASE_R([_context.device newTextureWithDescriptor:td]));
    }
 }
 
@@ -3246,32 +5491,84 @@ static void gfx_display_metal_blend_end(void *data)
 
 static void gfx_display_metal_draw(gfx_display_ctx_draw_t *draw,
       void *data,
-      unsigned video_width,
-      unsigned video_height)
+      unsigned video_dims)
 {
    MetalDriver *md = (__bridge MetalDriver *)data;
    if (md && draw)
       [md.display draw:draw];
 }
 
+static bool gfx_display_metal_mesh_draw_static(void *data, unsigned video_dims,
+      const gfx_display_mesh_t *mesh, const float *mvp,
+      uintptr_t texture, const float *tint)
+{
+   MetalDriver *md = (__bridge MetalDriver *)data;
+   if (!md || !md.display)
+      return false;
+   return [md.display drawMesh:mesh mvp:mvp texture:texture tint:tint
+      dims:video_dims] ? true : false;
+}
+static bool gfx_display_metal_mesh_draw(void *data, unsigned video_dims,
+      const gfx_display_mesh_t *mesh, const float *mvp,
+      uintptr_t texture, const float *tint)
+{
+   if (!mesh) return false;
+   return gfx_display_metal_mesh_draw_static(data, video_dims, mesh, mvp, texture, tint);
+}
+
+
+static unsigned gfx_display_metal_bloom_begin(void *data, unsigned dims,
+      bool defer)
+{
+   MetalDriver *md = (__bridge MetalDriver *)data;
+   return [md.context beginBloom:dims defer:defer];
+}
+
+static void gfx_display_metal_bloom_end(void *data, unsigned dims, bool defer)
+{
+   MetalDriver *md = (__bridge MetalDriver *)data;
+   [md.context endBloom:dims defer:defer];
+}
+
+static bool gfx_display_metal_blur_rect(void *data, unsigned video_dims,
+      int x, int y, unsigned dims, float alpha, float dim)
+{
+   MetalDriver *md = (__bridge MetalDriver *)data;
+   if (!md)
+      return false;
+   return [md.context blurRect:video_dims x:x y:y dims:dims alpha:alpha
+      dim:dim];
+}
+
+static void gfx_display_metal_bloom_composite(void *data, unsigned dims)
+{
+   MetalDriver *md = (__bridge MetalDriver *)data;
+   [md.context compositeBloom:dims];
+}
+
 static void gfx_display_metal_draw_pipeline(
       gfx_display_ctx_draw_t *draw,
       gfx_display_t *p_disp,
       void *data,
-      unsigned video_width,
-      unsigned video_height)
+      unsigned video_dims)
 {
    MetalDriver *md = (__bridge MetalDriver *)data;
    if (md && draw)
       [md.display drawPipeline:draw];
 }
 
-static void gfx_display_metal_scissor_begin(
-      void *data,
-      unsigned video_width,
-      unsigned video_height,
-      int x, int y, unsigned width, unsigned height)
+static void *gfx_display_metal_effect_install(void *data,
+      const gfx_display_effect_desc_t *desc)
 {
+   MetalDriver *md = (__bridge MetalDriver *)data;
+   return md ? [md.context installEffect:desc] : NULL;
+}
+
+static void gfx_display_metal_scissor_begin(void *data, unsigned video_dims,
+      int x, int y, unsigned dims)
+{
+   unsigned width        = VIDEO_SCALE_W(dims);
+   unsigned height       = VIDEO_SCALE_H(dims);
    MTLScissorRect r;
    MetalDriver *md = (__bridge MetalDriver *)data;
    if (!md)
@@ -3284,9 +5581,7 @@ static void gfx_display_metal_scissor_begin(
    [md.display setScissorRect:r];
 }
 
-static void gfx_display_metal_scissor_end(void *data,
-      unsigned video_width,
-      unsigned video_height)
+static void gfx_display_metal_scissor_end(void *data, unsigned video_dims)
 {
    MetalDriver *md = (__bridge MetalDriver *)data;
    if (md)
@@ -3299,18 +5594,19 @@ static void gfx_display_metal_scissor_end(void *data,
 
 @interface MetalRaster : NSObject
 {
-   __weak MetalDriver *_driver;
+   RARCH_WEAK MetalDriver *_driver;
    const font_renderer_driver_t *_font_driver;
    void *_font_data;
    struct font_atlas *_atlas;
 
-   NSUInteger _stride;
    /* Bytes per atlas coverage sample (1 for A8, 2 for A16) */
    size_t _esz;
-   id<MTLBuffer> _buffer;
    id<MTLTexture> _texture;
 
+   id<MTLRenderPipelineState> _plasticState;
+   id<MTLRenderPipelineState> _plasticStateF16;
    id<MTLRenderPipelineState> _state;
+   id<MTLRenderPipelineState> _stateF16; /* the HDR UI overlay's */
    id<MTLSamplerState> _sampler;
 
    Context *_context;
@@ -3321,6 +5617,7 @@ static void gfx_display_metal_scissor_end(void *data,
 }
 
 @property (readonly) struct font_atlas *atlas;
+@property (nonatomic) bool xmbPlastic;
 
 - (void)deinit;
 - (instancetype)initWithDriver:(MetalDriver *)driver fontPath:(const char *)font_path fontSize:(unsigned)font_size;
@@ -3336,6 +5633,26 @@ static void gfx_display_metal_scissor_end(void *data,
 {
    if (_font_driver && _font_data)
       _font_driver->free(_font_data);
+   _font_data   = NULL;
+   _font_driver = NULL;
+}
+
+- (void)dealloc
+{
+   /* Idempotent: metal_raster_font_free already ran deinit on the
+    * normal path; this covers the init-failure path where ARC (or the
+    * MRC release below) tears down a half-constructed instance. */
+   [self deinit];
+#if !__has_feature(objc_arc)
+   [_context release];
+   [(id)_texture release];
+   [(id)_plasticState release];
+   [(id)_plasticStateF16 release];
+   [(id)_state release];
+   [(id)_stateF16 release];
+   [(id)_sampler release];
+   RARCH_SUPER_DEALLOC();
+#endif
 }
 
 - (instancetype)initWithDriver:(MetalDriver *)driver fontPath:(const char *)font_path fontSize:(unsigned)font_size
@@ -3343,10 +5660,10 @@ static void gfx_display_metal_scissor_end(void *data,
    if (self = [super init])
    {
       if (driver == nil)
-         return nil;
+         RARCH_RETURN_INIT_FAILURE();
 
       _driver  = driver;
-      _context = driver.context;
+      _context = RARCH_RETAIN(driver.context);
       {
          /* When outputting HDR (scRGB or HDR10), ask the font
           * renderer for a higher-precision coverage atlas; same
@@ -3356,79 +5673,87 @@ static void gfx_display_metal_scissor_end(void *data,
                   &_font_data, font_path, font_size,
                   _context.hdrEnabled
                   ? FONT_ATLAS_FORMAT_A16 : FONT_ATLAS_FORMAT_A8))
-            return nil;
+            RARCH_RETURN_INIT_FAILURE();
       }
 
       _uniforms.projectionMatrix = matrix_proj_ortho(0, 1, 0, 1);
       _atlas  = _font_driver->get_atlas(_font_data);
-      _esz    = (_atlas->format == FONT_ATLAS_FORMAT_A16)
-            ? sizeof(uint16_t) : sizeof(uint8_t);
-      _stride = MTL_ALIGN_BUFFER(_atlas->width * _esz);
-
-      /* Allocate an uninitialized managed buffer and fill it through
-       * .contents. This collapses two previous branches (fast path
-       * via newBufferWithBytes:, slow path via row memcpy loop) into
-       * one: row memcpy handles both the aligned and padded cases
-       * and avoids the newBufferWithBytes: workaround (which had to
-       * manually didModifyRange: the whole buffer anyway because
-       * the initial copy was not correctly invalidated on macOS). */
-      _buffer = [_context.device newBufferWithLength:(NSUInteger)(_stride * _atlas->height)
-                                             options:PLATFORM_METAL_RESOURCE_STORAGE_MODE];
-      {
-         size_t i;
-         size_t row_bytes   = (size_t)_atlas->width * _esz;
-         uint8_t       *dst = (uint8_t *)_buffer.contents;
-         const uint8_t *src = (const uint8_t *)_atlas->buffer;
-         if (_stride == row_bytes)
-         {
-            memcpy(dst, src, (size_t)_stride * _atlas->height);
-         }
-         else
-         {
-            for (i = 0; i < _atlas->height; i++)
-            {
-               memcpy(dst, src, row_bytes);
-               dst += _stride;
-               src += row_bytes;
-            }
-         }
-      }
-#if !defined(HAVE_COCOATOUCH)
-      [_buffer didModifyRange:NSMakeRange(0, _buffer.length)];
-#endif
-
-      MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:
-                                        (_atlas->format == FONT_ATLAS_FORMAT_A16)
-                                              ? MTLPixelFormatR16Unorm
-                                              : MTLPixelFormatR8Unorm
-                                                                                    width:_atlas->width
-                                                                                   height:_atlas->height
-                                                                                mipmapped:NO];
-
-      _texture  = [_buffer newTextureWithDescriptor:td offset:0 bytesPerRow:_stride];
+      /* The atlas may grow, up to a texture every Metal GPU makes; the
+       * buffer and texture follow it (_followAtlas) */
+      _atlas->max_dims = VIDEO_SCALE_PACK(8192, 8192);
+      if (![self _makeAtlasTexture])
+         RARCH_RETURN_INIT_FAILURE();
 
       if (![self _initializeState])
-         return nil;
+         RARCH_RETURN_INIT_FAILURE();
    }
    return self;
+}
+
+/* A texture holding all of the atlas, at its size: at init, and when
+ * the atlas has grown. Filled from the CPU while no command buffer
+ * names it; a command buffer still drawing from the old one keeps that
+ * alive. When the new one cannot be made the old one stays, and the
+ * cells it holds keep being uploaded into it. */
+- (bool)_makeAtlasTexture
+{
+   id<MTLTexture> texture;
+   MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:
+                                     (_atlas->format == FONT_ATLAS_FORMAT_A16)
+                                           ? MTLPixelFormatR16Unorm
+                                           : MTLPixelFormatR8Unorm
+                                                                                 width:_atlas->width
+                                                                                height:_atlas->height
+                                                                             mipmapped:NO];
+   td.usage       = MTLTextureUsageShaderRead;
+#ifdef HAVE_COCOATOUCH
+   td.storageMode = MTLStorageModeShared;
+#else
+   td.storageMode = MTLStorageModeManaged;
+#endif
+   if (!(texture = [_context.device newTextureWithDescriptor:td]))
+      return false;
+   _esz = (_atlas->format == FONT_ATLAS_FORMAT_A16)
+         ? sizeof(uint16_t) : sizeof(uint8_t);
+   [texture replaceRegion:MTLRegionMake2D(0, 0, _atlas->width, _atlas->height)
+              mipmapLevel:0
+                withBytes:_atlas->buffer
+              bytesPerRow:(NSUInteger)_atlas->width * _esz];
+#if !__has_feature(objc_arc)
+   [(id)_texture release];
+#endif
+   _texture      = texture;
+   _atlas->dirty = false;
+   return true;
+}
+
+/* Asked for before a message is laid out: when the atlas has grown,
+ * the texture is made again at its size before any texture coordinate
+ * is taken from it */
+- (void)_followAtlas
+{
+   _atlas = _font_driver->get_atlas(_font_data);
+   if (     _atlas->width  != _texture.width
+         || _atlas->height != _texture.height)
+      [self _makeAtlasTexture];
 }
 
 - (bool)_initializeState
 {
    {
       NSError *err;
-      MTLVertexDescriptor *vd    = [MTLVertexDescriptor new];
+      MTLVertexDescriptor *vd    = RARCH_AUTORELEASE_R([MTLVertexDescriptor new]);
 
       vd.attributes[0].offset    = 0;
       vd.attributes[0].format    = MTLVertexFormatFloat2;
       vd.attributes[1].offset    = offsetof(SpriteVertex, texCoord);
       vd.attributes[1].format    = MTLVertexFormatFloat2;
       vd.attributes[2].offset    = offsetof(SpriteVertex, color);
-      vd.attributes[2].format    = MTLVertexFormatFloat4;
+      vd.attributes[2].format    = MTLVertexFormatUShort4Normalized;
       vd.layouts[0].stride       = sizeof(SpriteVertex);
       vd.layouts[0].stepFunction = MTLVertexStepFunctionPerVertex;
 
-      MTLRenderPipelineDescriptor *psd = [MTLRenderPipelineDescriptor new];
+      MTLRenderPipelineDescriptor *psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
       psd.label = @"font pipeline";
 
       MTLRenderPipelineColorAttachmentDescriptor *ca = psd.colorAttachments[0];
@@ -3447,22 +5772,30 @@ static void gfx_display_metal_scissor_end(void *data,
 
       psd.sampleCount                = 1;
       psd.vertexDescriptor           = vd;
-      psd.vertexFunction             = [_context.library newFunctionWithName:@"sprite_vertex"];
-      psd.fragmentFunction           = [_context.library newFunctionWithName:
+      psd.vertexFunction             = RARCH_AUTORELEASE_R([_context.library newFunctionWithName:@"sprite_vertex"]);
+      psd.fragmentFunction           = RARCH_AUTORELEASE_R([_context.library newFunctionWithName:
             (_atlas->format == FONT_ATLAS_FORMAT_A16)
                   ? @"sprite_fragment_a16"
-                  : @"sprite_fragment_a8"];
+                  : @"sprite_fragment_a8"]);
 
       if (!psd.vertexFunction || !psd.fragmentFunction)
          return NO;
 
-      _state                         = [_context.device newRenderPipelineStateWithDescriptor:psd error:&err];
+      _state                         = [_context sdrState:psd error:&err];
+      _stateF16                      = [_context twinF16:psd];
       if (err != nil)
          return NO;
+      psd.fragmentFunction = RARCH_AUTORELEASE_R([_context.library
+            newFunctionWithName:@"xmb_font_fragment"]);
+      if (psd.fragmentFunction)
+      {
+         _plasticState    = [_context sdrState:psd error:&err];
+         _plasticStateF16 = [_context twinF16:psd];
+      }
    }
 
    {
-      MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
+      MTLSamplerDescriptor *sd = RARCH_AUTORELEASE_R([MTLSamplerDescriptor new]);
       sd.minFilter             = MTLSamplerMinMagFilterLinear;
       sd.magFilter             = MTLSamplerMinMagFilterLinear;
       _sampler                 = [_context.device newSamplerStateWithDescriptor:sd];
@@ -3470,74 +5803,95 @@ static void gfx_display_metal_scissor_end(void *data,
    return YES;
 }
 
-- (void)updateGlyph:(const struct font_glyph *)glyph
+/* Copies the atlas's dirty region into the buffer the texture is made
+ * on. Whole cells go across, so no texel of a cell's earlier glyph is
+ * left beside a smaller one for filtering to pick up. */
+- (void)updateDirty
 {
    if (_atlas->dirty)
    {
-      unsigned row;
-      for (row = glyph->atlas_offset_y; row < (glyph->atlas_offset_y + glyph->height); row++)
+      unsigned i;
+      unsigned n = font_atlas_dirty_rects(_atlas);
+      id<MTLBlitCommandEncoder> bce = nil;
+      for (i = 0; i < n; i++)
       {
-         uint8_t *src = _atlas->buffer
-               + ((size_t)row * _atlas->width + glyph->atlas_offset_x) * _esz;
-         uint8_t *dst = (uint8_t *)_buffer.contents
-               + (size_t)row * _stride
-               + (size_t)glyph->atlas_offset_x * _esz;
-         memcpy(dst, src, (size_t)glyph->width * _esz);
+         unsigned row, xy0, xy1, x0, y0, x1, y1;
+         BufferRange range;
+         NSUInteger pitch;
+         font_atlas_dirty_rect(_atlas, i, &xy0, &xy1);
+         x0 = VIDEO_SCALE_W(xy0);
+         y0 = VIDEO_SCALE_H(xy0);
+         x1 = VIDEO_SCALE_W(xy1);
+         y1 = VIDEO_SCALE_H(xy1);
+         if (     x1 <= x0 || y1 <= y0
+               || x1 > _atlas->width || y1 > _atlas->height)
+            continue;
+         /* Within the texture as well: an atlas the texture could not
+          * follow is larger than it */
+         if (x1 > _texture.width)
+            x1 = (unsigned)_texture.width;
+         if (y1 > _texture.height)
+            y1 = (unsigned)_texture.height;
+         if (x1 <= x0 || y1 <= y0)
+            continue;
+         /* Staged in this frame's buffer ring and copied in by the blit
+          * the frame commits ahead of its drawing: the copy is ordered
+          * after the frames still in flight that sample the texture, so
+          * a cell a frame in flight draws is never written under it */
+         pitch = ((NSUInteger)(x1 - x0) * _esz + 3) & ~(NSUInteger)3;
+         if (![_context allocRange:&range length:pitch * (y1 - y0)])
+            break;
+         for (row = y0; row < y1; row++)
+            memcpy((uint8_t *)range.data + (size_t)(row - y0) * pitch,
+                  _atlas->buffer
+                     + ((size_t)row * _atlas->width + x0) * _esz,
+                  (size_t)(x1 - x0) * _esz);
+         if (!bce)
+            bce = [_context.blitCommandBuffer blitCommandEncoder];
+         [bce copyFromBuffer:range.buffer
+                sourceOffset:range.offset
+           sourceBytesPerRow:pitch
+         sourceBytesPerImage:pitch * (y1 - y0)
+                  sourceSize:MTLSizeMake(x1 - x0, y1 - y0, 1)
+                   toTexture:_texture
+            destinationSlice:0
+            destinationLevel:0
+           destinationOrigin:MTLOriginMake(x0, y0, 0)];
       }
-
-#if !defined(HAVE_COCOATOUCH)
-      /* didModifyRange takes a BYTE range, not a row index.
-       * Every other call site in this file (lines 958, 1664, 1681,
-       * 3082, 3550) passes bytes. Previously offset was the row
-       * index, which meant the invalidated range almost never
-       * overlapped the actually-modified rows on managed-storage
-       * devices, producing stale/garbled glyphs until the entire
-       * atlas was invalidated by some other path. */
-      NSUInteger offset = (NSUInteger)glyph->atlas_offset_y * _stride;
-      NSUInteger len    = (NSUInteger)glyph->height         * _stride;
-      [_buffer didModifyRange:NSMakeRange(offset, len)];
-#endif
-
-      _atlas->dirty = false;
+      [bce endEncoding];
+      /* Kept dirty while the ring has no room: the cells go next time */
+      if (i == n)
+         _atlas->dirty = false;
    }
 }
 
 - (int)getWidthForMessage:(const char *)msg length:(NSUInteger)length scale:(float)scale
 {
-   const char *walk     = msg;
-   const char *walk_end = msg + length;
-   int delta_x          = 0;
+   const struct font_glyph* (*get_glyph)(void*, uint32_t);
    const struct font_glyph* glyph_q;
+   void *font_data;
+   size_t msg_len = length;
+   int width      = 0;
 
    /* Validate font data before use - can become invalid during
     * video context reset or if font was freed while in use */
    if (!_font_driver || !_font_data)
       return 0;
 
-   glyph_q = _font_driver->get_glyph(_font_data, '?');
-   /* The fallback glyph can itself have just been rasterized after
-    * eviction; pair its lookup with an update like every other
-    * lookup so its cell is not stranded when an unrelated glyph
-    * clears the dirty flag. */
+   get_glyph = _font_driver->get_glyph;
+   font_data = _font_data;
+   glyph_q   = get_glyph(font_data, '?');
+   /* Every lookup, the fallback glyph's included (it can itself have
+    * just been rasterized after eviction), is paired with an update of
+    * its cell, so no cell is stranded when an unrelated glyph clears
+    * the dirty flag. */
    if (glyph_q)
-      [self updateGlyph:glyph_q];
-
-   /* Decode UTF-8 exactly like the render path does; walking bytes
-    * here made the measured width of multi-byte text disagree with
-    * what is actually drawn, skewing right/center alignment. */
-   while (walk < walk_end)
-   {
-      const struct font_glyph *glyph;
-      uint32_t code = utf8_walk(&walk);
-      if (!(glyph = _font_driver->get_glyph(_font_data, code)))
-         if (!(glyph = glyph_q))
-            continue;
-
-      [self updateGlyph:glyph];
-      delta_x += glyph->advance_x;
-   }
-
-   return (int)(delta_x * scale);
+      [self updateDirty];
+#define FONT_MEASURE_DIRTY(glyph) \
+   do { (void)(glyph); [self updateDirty]; } while (0)
+#define FONT_MEASURE_SUM width
+#include "../font_measure.h"
+   return (int)(width * scale);
 }
 
 - (const struct font_glyph *)getGlyph:(uint32_t)code
@@ -3547,7 +5901,7 @@ static void gfx_display_metal_scissor_end(void *data,
       return NULL;
    glyph = _font_driver->get_glyph(_font_data, code);
    if (glyph)
-      [self updateGlyph:glyph];
+      [self updateDirty];
    return glyph;
 }
 
@@ -3564,7 +5918,7 @@ static void gfx_display_metal_scissor_end(void *data,
 static INLINE void write_quad6(SpriteVertex *pv,
       float x, float y, float width, float height,
       float tex_x, float tex_y, float tex_width, float tex_height,
-      const vector_float4 *color)
+      uint64_t color)
 {
    int i;
    static const float strip[2 * 6] = {
@@ -3584,100 +5938,7 @@ static INLINE void write_quad6(SpriteVertex *pv,
       pv[i].texCoord = simd_make_float2(
             tex_x + strip[2 * i + 0] * tex_width,
             tex_y + strip[2 * i + 1] * tex_height);
-      pv[i].color    = *color;
-   }
-}
-
-- (void)_renderLine:(const char *)msg
-             length:(NSUInteger)length
-              scale:(float)scale
-              color:(vector_float4)color
-               posX:(float)posX
-               posY:(float)posY
-            aligned:(unsigned)aligned
-{
-   const struct font_glyph* glyph_q;
-   const char  *msg_end;
-   int                x;
-   int                y;
-   int          delta_x;
-   int          delta_y;
-   float inv_tex_size_x;
-   float inv_tex_size_y;
-   float inv_win_width;
-   float inv_win_height;
-
-   if (!_font_driver || !_font_data)
-      return;
-
-   msg_end          = msg + length;
-   x                = (int)roundf(posX * _driver.viewport->full_width);
-   y                = (int)roundf((1.0f - posY) * _driver.viewport->full_height);
-   delta_x          = 0;
-   delta_y          = 0;
-   inv_tex_size_x   = 1.0f / _texture.width;
-   inv_tex_size_y   = 1.0f / _texture.height;
-   inv_win_width    = 1.0f / _driver.viewport->full_width;
-   inv_win_height   = 1.0f / _driver.viewport->full_height;
-
-   switch (aligned)
-   {
-      case TEXT_ALIGN_RIGHT:
-         x -= [self getWidthForMessage:msg length:length scale:scale];
-         break;
-
-      case TEXT_ALIGN_CENTER:
-         x -= [self getWidthForMessage:msg length:length scale:scale] / 2;
-         break;
-
-      default:
-         break;
-   }
-
-   SpriteVertex *v = (SpriteVertex *)_range.data;
-   v              += _vertices;
-   glyph_q         = _font_driver->get_glyph(_font_data, '?');
-   /* Pair the fallback-glyph lookup with an update like every other
-    * lookup, in case '?' was just (re)rasterized after eviction. */
-   if (glyph_q)
-      [self updateGlyph:glyph_q];
-
-   while (msg < msg_end)
-   {
-      int off_x, off_y, tex_x, tex_y, width, height;
-      const struct font_glyph *glyph;
-      unsigned code = utf8_walk(&msg);
-
-      /* Do something smarter here .. */
-      if (!(glyph = _font_driver->get_glyph(_font_data, code)))
-         if (!(glyph = glyph_q))
-            continue;
-
-      [self updateGlyph:glyph];
-
-      off_x  = glyph->draw_offset_x;
-      off_y  = glyph->draw_offset_y;
-      tex_x  = glyph->atlas_offset_x;
-      tex_y  = glyph->atlas_offset_y;
-      width  = glyph->width;
-      height = glyph->height;
-
-      write_quad6(v,
-            (x + (off_x + delta_x) * scale) * inv_win_width,
-            (y + (off_y + delta_y) * scale) * inv_win_height,
-            width * scale * inv_win_width,
-            height * scale * inv_win_height,
-            tex_x * inv_tex_size_x,
-            tex_y * inv_tex_size_y,
-            width * inv_tex_size_x,
-            height * inv_tex_size_y,
-            &color);
-
-      _vertices += 6;
-      v         += 6;
-
-      delta_x   += glyph->advance_x;
-      delta_y   += glyph->advance_y;
+      pv[i].color    = color;
    }
 }
 
@@ -3690,7 +5951,16 @@ static INLINE void write_quad6(SpriteVertex *pv,
    [rce pushDebugGroup:@"render fonts"];
 
    [_context resetRenderViewport:kFullscreenViewport];
-   [rce setRenderPipelineState:_state];
+   id<MTLRenderPipelineState> state = (_context.hdrEnabled && _stateF16)
+      ? _stateF16 : _state;
+   if (self.xmbPlastic)
+   {
+      id<MTLRenderPipelineState> plastic = _context.hdrEnabled
+         ? _plasticStateF16 : _plasticState;
+      if (plastic)
+         state = plastic;
+   }
+   [rce setRenderPipelineState:state];
    [rce setVertexBytes:&_uniforms length:sizeof(Uniforms) atIndex:BufferIndexUniforms];
    [rce setVertexBuffer:_range.buffer offset:_range.offset atIndex:BufferIndexPositions];
    [rce setFragmentTexture:_texture atIndex:TextureIndexColor];
@@ -3701,47 +5971,115 @@ static INLINE void write_quad6(SpriteVertex *pv,
    _vertices = 0;
 }
 
+/* Lays a message out through gfx/font_layout.h, appending its glyph
+ * quads to the vertex range; every glyph lookup, the '?' stand-in's
+ * included, is paired with an update of that glyph's atlas cell, so a
+ * cell is never stranded when a later lookup clears the dirty flag. */
 - (void)renderMessage:(const char *)msg
+               length:(NSUInteger)msg_len
                height:(unsigned)height
                 scale:(float)scale
+               xScale:(float)x_scale
                 color:(vector_float4)color
                  posX:(float)posX
                  posY:(float)posY
               aligned:(unsigned)aligned
 {
-   int lines = 0;
    float line_height;
+   float inv_tex_size_x;
+   float inv_tex_size_y;
+   float inv_win_width;
+   float inv_win_height;
+   float rgba[4];
+   uint64_t packed;
+   float full_w;
+   unsigned full_h;
+   SpriteVertex *v;
    struct font_line_metrics *line_metrics = NULL;
+   const struct font_glyph *glyph_q       = NULL;
+   const struct font_glyph* (*get_glyph)(void*, uint32_t);
+   void *font_data;
+   int x                                  = 0;
+   int y                                  = 0;
+
+   /* Validate font data before use - can become invalid during
+    * video context reset or if font was freed while in use */
    if (!_font_driver || !_font_data)
       return;
+
+   [self _followAtlas];
+
+   get_glyph        = _font_driver->get_glyph;
+   font_data        = _font_data;
    _font_driver->get_line_metrics(_font_data, &line_metrics);
-   line_height = line_metrics->height * scale / height;
-   for (;;)
-   {
-      const char *delim = msg;
-      while (*delim && *delim != '\n')
-         delim++;
-      size_t msg_len = (size_t)(delim - msg);
-      /* Draw the line */
-      [self _renderLine:msg
-                 length:msg_len
-                  scale:scale
-                  color:color
-                   posX:posX
-                   posY:posY - (float)lines * line_height
-                aligned:aligned];
-      if (!*delim)
-         break;
-      msg += msg_len + 1;
-      lines++;
-   }
+   line_height      = line_metrics->height * scale / height;
+
+   rgba[0]          = color.x;
+   rgba[1]          = color.y;
+   rgba[2]          = color.z;
+   rgba[3]          = color.w;
+   packed           = rgba16_pack(rgba);
+   full_w           = VIDEO_SCALE_W(_driver.viewport->full_dims) / x_scale;
+   full_h           = VIDEO_SCALE_H(_driver.viewport->full_dims);
+   inv_tex_size_x   = 1.0f / _texture.width;
+   inv_tex_size_y   = 1.0f / _texture.height;
+   inv_win_width    = 1.0f / full_w;
+   inv_win_height   = 1.0f / full_h;
+
+   glyph_q          = get_glyph(font_data, '?');
+   if (glyph_q)
+      [self updateDirty];
+
+   v                = (SpriteVertex *)_range.data + _vertices;
+
+#define FONT_LAYOUT_ALIGNED (aligned == TEXT_ALIGN_RIGHT \
+      || aligned == TEXT_ALIGN_CENTER)
+#define FONT_LAYOUT_DIRTY(glyph) \
+   do { (void)(glyph); [self updateDirty]; } while (0)
+#define FONT_LAYOUT_LINE(line, line_width, count, bytes) \
+   do \
+   { \
+      (void)(count); \
+      x = (int)roundf(posX * full_w); \
+      y = (int)roundf((1.0f - (posY - (float)(line) * line_height)) \
+            * full_h); \
+      if (aligned == TEXT_ALIGN_RIGHT) \
+         x -= (int)((line_width) * scale); \
+      else if (aligned == TEXT_ALIGN_CENTER) \
+         x -= (int)((line_width) * scale) / 2; \
+   } while (0)
+#define FONT_LAYOUT_GLYPH(glyph, pen_x, pen_y) \
+   do \
+   { \
+      int off_x  = (glyph)->draw_offset_x; \
+      int off_y  = (glyph)->draw_offset_y; \
+      int tex_x  = VIDEO_SCALE_W((glyph)->atlas_pos); \
+      int tex_y  = VIDEO_SCALE_H((glyph)->atlas_pos); \
+      int g_w    = VIDEO_SCALE_W((glyph)->dims); \
+      int g_h    = VIDEO_SCALE_H((glyph)->dims); \
+      write_quad6(v, \
+            (x + (off_x + (pen_x)) * scale) * inv_win_width, \
+            (y + (off_y + (pen_y)) * scale) * inv_win_height, \
+            g_w * scale * inv_win_width, \
+            g_h * scale * inv_win_height, \
+            tex_x * inv_tex_size_x, \
+            tex_y * inv_tex_size_y, \
+            g_w * inv_tex_size_x, \
+            g_h * inv_tex_size_y, \
+            packed); \
+      _vertices += 6; \
+      v         += 6; \
+   } while (0)
+#include "../font_layout.h"
 }
 
 - (void)renderMessage:(const char *)msg
+               length:(NSUInteger)msg_len
                 width:(unsigned)width
                height:(unsigned)height
                params:(const struct font_params *)params
 {
+   font_params_resolved_t rp;
    float x, y, scale, drop_mod, drop_alpha;
    int drop_x, drop_y;
    enum text_alignment text_align;
@@ -3750,53 +6088,20 @@ static INLINE void write_quad6(SpriteVertex *pv,
    if (!msg || !*msg)
       return;
 
-   if (params)
+   font_driver_resolve_params(params, &rp);
+   x           = rp.x;
+   y           = rp.y;
+   scale       = rp.scale;
+   text_align  = rp.text_align;
+   drop_x      = rp.drop_x;
+   drop_y      = rp.drop_y;
+   drop_mod    = rp.drop_mod;
+   drop_alpha  = rp.drop_alpha;
    {
-      x          = params->x;
-      y          = params->y;
-      scale      = params->scale;
-      text_align = params->text_align;
-      drop_x     = params->drop_x;
-      drop_y     = params->drop_y;
-      drop_mod   = params->drop_mod;
-      drop_alpha = params->drop_alpha;
-
-      if (params->color_hp)
-         color   = simd_make_float4(
-               params->color_hp[0], params->color_hp[1],
-               params->color_hp[2], params->color_hp[3]);
-      else
-         color   = simd_make_float4(
-               FONT_COLOR_GET_RED(params->color) / 255.0f,
-               FONT_COLOR_GET_GREEN(params->color) / 255.0f,
-               FONT_COLOR_GET_BLUE(params->color) / 255.0f,
-               FONT_COLOR_GET_ALPHA(params->color) / 255.0f);
-
+      const float *c = rp.color_hp ? rp.color_hp : rp.color;
+      color          = simd_make_float4(c[0], c[1], c[2], c[3]);
    }
-   else
-   {
-      settings_t *settings     = config_get_ptr();
-      float video_msg_pos_x    = settings->floats.video_msg_pos_x;
-      float video_msg_pos_y    = settings->floats.video_msg_pos_y;
-      float video_msg_color_r  = settings->floats.video_msg_color_r;
-      float video_msg_color_g  = settings->floats.video_msg_color_g;
-      float video_msg_color_b  = settings->floats.video_msg_color_b;
-      x                        = video_msg_pos_x;
-      y                        = video_msg_pos_y;
-      scale                    = 1.0f;
-      text_align               = TEXT_ALIGN_LEFT;
 
-      color                    = simd_make_float4(
-            video_msg_color_r,
-            video_msg_color_g,
-            video_msg_color_b,
-            1.0f);
-
-      drop_x                   = -2;
-      drop_y                   = -2;
-      drop_mod                 = 0.3f;
-      drop_alpha               = 1.0f;
-   }
 
    @autoreleasepool
    {
@@ -3819,17 +6124,21 @@ static INLINE void write_quad6(SpriteVertex *pv,
          color_dark.w = color.w * drop_alpha;
 
          [self renderMessage:msg
+                      length:msg_len
                       height:height
                        scale:scale
+                      xScale:rp.x_scale
                        color:color_dark
-                        posX:x + scale * drop_x / width
+                        posX:x + scale * drop_x * rp.x_scale / width
                         posY:y + scale * drop_y / height
                      aligned:text_align];
       }
 
       [self renderMessage:msg
+                   length:msg_len
                    height:height
                     scale:scale
+                   xScale:rp.x_scale
                     color:color
                      posX:x
                      posY:y
@@ -3845,20 +6154,26 @@ static void *metal_raster_font_init(void *data,
       const char *font_path, float font_size,
       bool is_threaded)
 {
-   MetalRaster *r = [[MetalRaster alloc] initWithDriver:(__bridge MetalDriver *)data fontPath:font_path fontSize:(unsigned)font_size];
+   @autoreleasepool
+   {
+      MetalRaster *r = [[MetalRaster alloc] initWithDriver:(__bridge MetalDriver *)data fontPath:font_path fontSize:(unsigned)font_size];
 
-   if (!r)
-      return NULL;
+      if (!r)
+         return NULL;
 
-   return (__bridge_retained void *)r;
+      return RARCH_BRIDGE_RETAINED(RARCH_AUTORELEASE_R(r));
+   }
 }
 
 static void metal_raster_font_free(void *data, bool is_threaded)
 {
-   MetalRaster *r = (__bridge_transfer MetalRaster *)data;
+   @autoreleasepool
+   {
+      MetalRaster *r = RARCH_BRIDGE_TRANSFER(MetalRaster *, data);
 
-   [r deinit];
-   r = nil;
+      [r deinit];
+      r = nil;
+   }
 }
 
 static int metal_raster_font_get_message_width(void *data, const char *msg,
@@ -3866,6 +6181,13 @@ static int metal_raster_font_get_message_width(void *data, const char *msg,
 {
    MetalRaster *r = (__bridge MetalRaster *)data;
    return [r getWidthForMessage:msg length:(unsigned)msg_len scale:scale];
+}
+
+static void metal_raster_font_bind_block(void *data, void *userdata)
+{
+   MetalRaster *r = (__bridge MetalRaster *)data;
+   video_font_raster_block_t *block = (video_font_raster_block_t*)userdata;
+   r.xmbPlastic = block && block->xmb_plastic;
 }
 
 static void metal_raster_font_render_msg(
@@ -3876,9 +6198,10 @@ static void metal_raster_font_render_msg(
    MetalRaster *r       = (__bridge MetalRaster *)data;
    MetalDriver *d       = (__bridge MetalDriver *)userdata;
    video_viewport_t *vp = [d viewport];
-   unsigned width       = vp->full_width;
-   unsigned height      = vp->full_height;
-   [r renderMessage:msg width:width height:height params:params];
+   unsigned width       = VIDEO_SCALE_W(vp->full_dims);
+   unsigned height      = VIDEO_SCALE_H(vp->full_dims);
+   [r renderMessage:msg length:msg_len width:width height:height
+             params:params];
 }
 
 static const struct font_glyph *metal_raster_font_get_glyph(
@@ -3950,22 +6273,559 @@ struct metal_pull_cached_ctx
 
 static void metal_pull_cached_frame_cb(void *userdata,
       const void *data,
-      unsigned width, unsigned height, size_t pitch)
+      unsigned dims, size_t pitch)
 {
    struct metal_pull_cached_ctx *ctx
       = (struct metal_pull_cached_ctx*)userdata;
-   if (!ctx || !data || !width || !height || !pitch)
+   if (     !ctx || !data || !VIDEO_SCALE_W(dims)
+         || !VIDEO_SCALE_H(dims) || !pitch)
       return;
-   ctx->view.size = CGSizeMake(width, height);
+   ctx->view.size = CGSizeMake(VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
    [ctx->view updateFrame:data pitch:pitch];
    *ctx->uploaded_flag = true;
 }
+
+/* A texture the views draw into, owned through RARCH_STRUCT_ASSIGN */
+typedef struct metal_views_texture
+{
+   __unsafe_unretained id<MTLTexture> tex;
+} metal_views_texture_t;
+
+/* Views, drawn straight from the frame as the stock pipeline draws it,
+ * or each through its copy of the preset's chain. A view's stock chain
+ * is the views state itself. The canvas holds both eyes for anaglyph
+ * and interlaced, the UI layer the UI drawn once for both eyes. The
+ * objects the driver owns are referenced, the pipelines and textures
+ * owned through RARCH_STRUCT_ASSIGN. */
+typedef struct metal_views
+{
+   video_views_chains_t  chains;
+   metal_view_chain_t *media_chain;
+   bool media_shader_enabled, media_shader_attempted;
+   __unsafe_unretained id<MTLRenderPipelineState> media_rect16;
+   metal_views_texture_t canvas;
+   metal_views_texture_t ui;
+   video_views_target_t  canvas_target;
+   video_views_target_t  ui_target;
+   video_views_ui_dims_t saved;
+   __unsafe_unretained id<MTLDevice>               device;
+   __unsafe_unretained Context                    *context;
+   __unsafe_unretained FrameView                  *frameView;
+   __unsafe_unretained id<MTLSamplerState>         nearest;
+   __unsafe_unretained id<MTLSamplerState>         linear;
+   __unsafe_unretained id<MTLRenderPipelineState>  rect;
+   __unsafe_unretained id<MTLRenderPipelineState>  layer;
+   __unsafe_unretained id<MTLRenderPipelineState>  anaglyph;
+   __unsafe_unretained id<MTLRenderPipelineState>  interlaced;
+   /* For get_flags on the main thread: whether views may be drawn,
+    * and whether the last frame with a map was drawn whole. */
+   retro_atomic_int_t    allowed;
+   retro_atomic_int_t    fallback;
+   bool                  tried;
+   bool                  failed;
+   bool                  active;
+   bool                  direct_seen;
+} metal_views_t;
+
+/* The views shaders' constants */
+typedef struct
+{
+   matrix_float4x4 mvp;
+   simd_float4     rect;
+   simd_float4     clamp;
+} metal_views_ubo_t;
+
+/* What a frame's placement draws read: the frame, the encoder the
+ * placements go into and the sampler they read with */
+struct metal_views_draw
+{
+   const video_frame_info_t *video_info;
+   __unsafe_unretained id<MTLRenderCommandEncoder> rce;
+   __unsafe_unretained id<MTLSamplerState>         sampler;
+   unsigned src_dims;
+};
+
+static void metal_views_draw_direct(metal_views_t *vs,
+      const struct metal_views_draw *d, unsigned view,
+      const video_views_rect_t *dst, const video_views_rect_t *cut);
+static void metal_views_draw_pass(metal_views_t *vs,
+      const struct metal_views_draw *d, metal_view_chain_t *c,
+      const video_views_rect_t *dst, const video_views_rect_t *cut);
+static bool metal_views_make(metal_views_t *vs, metal_views_texture_t *t,
+      unsigned dims);
+static bool metal_views_retire(metal_views_t *vs, metal_views_texture_t *t);
+
+/* The views compositor, with these calls bound in. The stock chain's
+ * views are drawn straight from the frame, so their chain is the views
+ * state, never drawn; a preset's are copies of the main chain's, which
+ * read its parameters. */
+#define VV_FN(name)                     metal_vv_##name
+#define VV_DRV                          metal_views_t
+#define VV_CHAIN                        metal_view_chain_t
+#define VV_CREATE_STOCK(drv)            ((void*)(drv))
+#define VV_SYNC_PARAMS(drv, c)          ((void)0)
+#define VV_DRAW                         struct metal_views_draw
+#define VV_DIRECT(p, d, v, r, c)        metal_views_draw_direct(p, d, v, r, c)
+#define VV_PASS(p, d, f, r, c, a)       metal_views_draw_pass(p, d, f, r, c)
+#define VV_TARGET                       metal_views_texture_t
+#define VV_TARGET_MAKE(drv, t, dims)    metal_views_make(drv, t, dims)
+#define VV_TARGET_RETIRE(drv, t)        metal_views_retire(drv, t)
+#include "../video_views_draw.h"
+
+/* Views: not with HDR output, or without their shaders */
+static bool metal_views_allowed(const metal_views_t *vs)
+{
+   return !vs->failed && !vs->context.hdrEnabled;
+}
+
+static void metal_views_release(metal_views_t *vs)
+{
+   RARCH_STRUCT_ASSIGN(vs->media_rect16, nil);
+   RARCH_STRUCT_ASSIGN(vs->rect,       nil);
+   RARCH_STRUCT_ASSIGN(vs->layer,      nil);
+   RARCH_STRUCT_ASSIGN(vs->anaglyph,   nil);
+   RARCH_STRUCT_ASSIGN(vs->interlaced, nil);
+   RARCH_STRUCT_ASSIGN(vs->canvas.tex, nil);
+   RARCH_STRUCT_ASSIGN(vs->ui.tex,     nil);
+}
+
+/* @fn's pipeline into BGRA8, with blending premultiplied */
+static id<MTLRenderPipelineState> metal_views_pipeline_format(id<MTLDevice> device,
+      id<MTLLibrary> lib, NSString *fn, bool blend, MTLPixelFormat format)
+{
+   NSError *err = nil;
+   MTLRenderPipelineDescriptor *psd = RARCH_AUTORELEASE_R(
+         [MTLRenderPipelineDescriptor new]);
+   MTLRenderPipelineColorAttachmentDescriptor *ca = psd.colorAttachments[0];
+   psd.label                      = fn;
+   psd.vertexFunction             = RARCH_AUTORELEASE_R([lib
+         newFunctionWithName:@"views_vertex"]);
+   psd.fragmentFunction           = RARCH_AUTORELEASE_R([lib
+         newFunctionWithName:fn]);
+   ca.pixelFormat                 = format;
+   ca.blendingEnabled             = blend ? YES : NO;
+   ca.sourceRGBBlendFactor        = MTLBlendFactorOne;
+   ca.destinationRGBBlendFactor   = MTLBlendFactorOneMinusSourceAlpha;
+   ca.sourceAlphaBlendFactor      = MTLBlendFactorOne;
+   ca.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+   if (!psd.vertexFunction || !psd.fragmentFunction)
+      return nil;
+   return RARCH_AUTORELEASE_R([device
+         newRenderPipelineStateWithDescriptor:psd error:&err]);
+}
+
+static id<MTLRenderPipelineState> metal_views_pipeline(id<MTLDevice> device,
+      id<MTLLibrary> lib, NSString *fn, bool blend)
+{
+   return metal_views_pipeline_format(device, lib, fn, blend, MTLPixelFormatBGRA8Unorm);
+}
+
+/* The pipelines views draw with, made on first use: most sessions never
+ * draw views. */
+static void metal_views_init(metal_views_t *vs)
+{
+   /* Rect: the part of the texture drawn, top-left first. Clamp: its
+    * first and last texel centres, so filtering stops at its edge as at
+    * a texture's. The canvas holds the left eye on its left half, the
+    * right eye on its right; anaglyph is Dubois' least-squares red/cyan,
+    * interlaced takes even rows from the left half, odd from the right.
+    * The UI layer is premultiplied. */
+   static NSString *src = @
+      "#include <metal_stdlib>\n"
+      "using namespace metal;\n"
+      "struct ViewsUBO { float4x4 mvp; float4 rect; float4 clamp; };\n"
+      "struct ViewsOut { float4 position [[position]]; float2 texcoord; };\n"
+      "vertex ViewsOut views_vertex(uint vid [[vertex_id]],"
+      " constant ViewsUBO &u [[buffer(0)]])\n"
+      "{\n"
+      "   ViewsOut out;\n"
+      "   float2 p     = float2(float(vid & 1u), float(vid >> 1));\n"
+      "   out.position = u.mvp * float4(p, 0.0, 1.0);\n"
+      "   out.texcoord = mix(u.rect.xy, u.rect.zw, p);\n"
+      "   return out;\n"
+      "}\n"
+      "fragment float4 views_rect(ViewsOut in [[stage_in]],"
+      " constant ViewsUBO &u [[buffer(0)]],"
+      " texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]])\n"
+      "{\n"
+      "   return float4(t.sample(s,"
+      " clamp(in.texcoord, u.clamp.xy, u.clamp.zw)).rgb, 1.0);\n"
+      "}\n"
+      "fragment float4 views_media(ViewsOut in [[stage_in]],\n"
+      " constant ViewsUBO &u [[buffer(0)]], constant float4 *c [[buffer(1)]],\n"
+      " texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]])\n"
+      "{\n"
+      "   float4 v = t.sample(s, clamp(in.texcoord, u.clamp.xy, u.clamp.zw));\n"
+      "   if (c[3].x > 0.5)\n"
+      "   {\n"
+      "      float3 lin = v.rgb;\n"
+      "      if (c[3].x < 1.5)\n"
+      "      {\n"
+      "         float3 p = pow(max(lin, 0.0), 1.0 / 78.84375);\n"
+      "         float3 n = pow(max(p - 0.8359375, 0.0)\n"
+      "               / max(18.8515625 - 18.6875 * p, 0.000001),\n"
+      "               1.0 / 0.1593017578) * 125.0;\n"
+      "         lin = float3(dot(float3(1.660491,-0.5876411,-0.0728499),n),\n"
+      "               dot(float3(-0.1245505,1.1328999,-0.0083494),n),\n"
+      "               dot(float3(-0.0181508,-0.1005789,1.1187297),n));\n"
+      "      }\n"
+      "      float3 x = float3(dot(c[0].xyz,lin),dot(c[1].xyz,lin),dot(c[2].xyz,lin));\n"
+      "      v.rgb = sign(x) * pow(abs(x), c[1].w);\n"
+      "   }\n"
+      "   return float4(v.rgb, 1.0);\n"
+      "}\n"
+      "fragment float4 views_layer(ViewsOut in [[stage_in]],"
+      " texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]])\n"
+      "{\n"
+      "   return t.sample(s, in.texcoord);\n"
+      "}\n"
+      "fragment float4 views_anaglyph(ViewsOut in [[stage_in]],"
+      " texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]])\n"
+      "{\n"
+      "   float2 uv = float2(in.texcoord.x * 0.5, in.texcoord.y);\n"
+      "   float3 l  = t.sample(s, uv).rgb;\n"
+      "   float3 r  = t.sample(s, uv + float2(0.5, 0.0)).rgb;\n"
+      "   float3 c  = float3(\n"
+      "         dot(l, float3( 0.456100,  0.500484,  0.176381))\n"
+      "       + dot(r, float3(-0.0434706, -0.0879388, -0.00155529)),\n"
+      "         dot(l, float3(-0.0400822, -0.0378246, -0.0157589))\n"
+      "       + dot(r, float3( 0.378476,   0.73364,   -0.0184503)),\n"
+      "         dot(l, float3(-0.0152161, -0.0205971, -0.00546856))\n"
+      "       + dot(r, float3(-0.0721527, -0.112961,   1.2264)));\n"
+      "   return float4(saturate(c), 1.0);\n"
+      "}\n"
+      "fragment float4 views_interlaced(ViewsOut in [[stage_in]],"
+      " texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]])\n"
+      "{\n"
+      "   float row = floor(in.texcoord.y * float(t.get_height()));\n"
+      "   return float4(t.sample(s, float2(in.texcoord.x * 0.5"
+      " + 0.5 * fmod(row, 2.0), in.texcoord.y)).rgb, 1.0);\n"
+      "}\n";
+   NSError *err      = nil;
+   id<MTLLibrary> lib;
+
+   vs->tried = true;
+   lib       = RARCH_AUTORELEASE_R([vs->device newLibraryWithSource:src
+            options:nil error:&err]);
+   if (lib)
+   {
+      RARCH_STRUCT_ASSIGN(vs->rect, metal_views_pipeline(vs->device, lib,
+               @"views_rect", false));
+      RARCH_STRUCT_ASSIGN(vs->media_rect16, metal_views_pipeline_format(vs->device, lib,
+               @"views_media", false, MTLPixelFormatRGBA16Float));
+      RARCH_STRUCT_ASSIGN(vs->anaglyph, metal_views_pipeline(vs->device, lib,
+               @"views_anaglyph", false));
+      RARCH_STRUCT_ASSIGN(vs->interlaced, metal_views_pipeline(vs->device,
+               lib, @"views_interlaced", false));
+      RARCH_STRUCT_ASSIGN(vs->layer, metal_views_pipeline(vs->device, lib,
+               @"views_layer", true));
+   }
+   if (vs->rect && vs->anaglyph && vs->interlaced && vs->layer)
+      return;
+   RARCH_WARN("[Metal] Views can't be drawn: their shaders failed: %s.\n",
+         err ? err.localizedDescription.UTF8String : "");
+   metal_views_release(vs);
+   vs->failed = true;
+}
+
+static bool metal_views_retire(metal_views_t *vs, metal_views_texture_t *t)
+{
+   (void)vs;
+   RARCH_STRUCT_ASSIGN(t->tex, nil);
+   return true;
+}
+
+/* A render target of BGRA8 sized @dims, which the preset's last pass
+ * can draw into */
+static bool metal_views_make(metal_views_t *vs, metal_views_texture_t *t,
+      unsigned dims)
+{
+   MTLTextureDescriptor *td = [MTLTextureDescriptor
+      texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+      width:VIDEO_SCALE_W(dims) height:VIDEO_SCALE_H(dims) mipmapped:NO];
+   td.usage       = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+   td.storageMode = MTLStorageModePrivate;
+   RARCH_STRUCT_ASSIGN(t->tex, RARCH_AUTORELEASE_R([vs->device
+            newTextureWithDescriptor:td]));
+   if (t->tex)
+      return true;
+   RARCH_WARN("[Metal] Views can't draw into a %ux%u image. "
+         "Drawing without it.\n", VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
+   return false;
+}
+
+/* A top-left rectangle as a viewport, and as a scissor rectangle */
+static MTLViewport metal_views_vp(const video_views_rect_t *r)
+{
+   MTLViewport vp;
+   vp.originX = (double)VIDEO_POS_X(r->pos);
+   vp.originY = (double)VIDEO_POS_Y(r->pos);
+   vp.width   = (double)VIDEO_SCALE_W(r->dims);
+   vp.height  = (double)VIDEO_SCALE_H(r->dims);
+   vp.znear   = 0.0;
+   vp.zfar    = 1.0;
+   return vp;
+}
+
+static MTLScissorRect metal_views_sc(const video_views_rect_t *r)
+{
+   MTLScissorRect sc;
+   sc.x      = (NSUInteger)VIDEO_POS_X(r->pos);
+   sc.y      = (NSUInteger)VIDEO_POS_Y(r->pos);
+   sc.width  = VIDEO_SCALE_W(r->dims);
+   sc.height = VIDEO_SCALE_H(r->dims);
+   return sc;
+}
+
+/* The constants: @mvp, the part of the texture drawn and where its
+ * filtering stops */
+static void metal_views_ubo(id<MTLRenderCommandEncoder> rce,
+      const matrix_float4x4 *mvp, simd_float4 rect, simd_float4 clamp)
+{
+   metal_views_ubo_t u;
+   u.mvp   = *mvp;
+   u.rect  = rect;
+   u.clamp = clamp;
+   [rce setVertexBytes:&u length:sizeof(u) atIndex:0];
+   [rce setFragmentBytes:&u length:sizeof(u) atIndex:0];
+}
+
+/* View @view of the frame over @dst, cut to @cut, as the stock pipeline
+ * draws the frame: the same texels, the same filter, stopping at the
+ * view's edge as at a texture's. */
+static void metal_views_draw_direct(metal_views_t *vs,
+      const struct metal_views_draw *d, unsigned view,
+      const video_views_rect_t *dst, const video_views_rect_t *cut)
+{
+   simd_float4 rect, clamp;
+   const struct retro_video_view *v = &d->video_info->views.views[view];
+   float tw = (float)VIDEO_SCALE_W(d->src_dims);
+   float th = (float)VIDEO_SCALE_H(d->src_dims);
+
+   rect  = simd_make_float4((float)v->x / tw, (float)v->y / th,
+         (float)(v->x + v->width) / tw, (float)(v->y + v->height) / th);
+   clamp = simd_make_float4(rect.x + 0.5f / tw, rect.y + 0.5f / th,
+         rect.z - 0.5f / tw, rect.w - 0.5f / th);
+   metal_views_ubo(d->rce, &vs->context.uniforms->projectionMatrix,
+         rect, clamp);
+   [d->rce setViewport:metal_views_vp(dst)];
+   [d->rce setScissorRect:metal_views_sc(cut)];
+   [d->rce drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0
+              vertexCount:4];
+}
+
+/* A placement through its view's chain: its last pass drawn into the
+ * placement, or the render target it drew into placed there */
+static void metal_views_draw_pass(metal_views_t *vs,
+      const struct metal_views_draw *d, metal_view_chain_t *c,
+      const video_views_rect_t *dst, const video_views_rect_t *cut)
+{
+   id<MTLTexture> final = [vs->frameView viewChainFinal:c];
+
+   if (final)
+   {
+      float tw = (float)final.width;
+      float th = (float)final.height;
+      [d->rce setRenderPipelineState:vs->rect];
+      [d->rce setFragmentTexture:final atIndex:0];
+      [d->rce setFragmentSamplerState:d->sampler atIndex:0];
+      metal_views_ubo(d->rce, &vs->context.uniforms->projectionMatrix,
+            simd_make_float4(0.0f, 0.0f, 1.0f, 1.0f),
+            simd_make_float4(0.5f / tw, 0.5f / th,
+               1.0f - 0.5f / tw, 1.0f - 0.5f / th));
+   }
+   else if (![vs->frameView bindViewChainLast:c encoder:d->rce])
+      return;
+   [d->rce setViewport:metal_views_vp(dst)];
+   [d->rce setScissorRect:metal_views_sc(cut)];
+   [d->rce drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0
+              vertexCount:4];
+}
+
+/* @set's preset chains from index @first on freed */
+static void metal_views_free_chains(metal_views_t *vs, unsigned first)
+{
+   unsigned i;
+   if (!first) vs->media_shader_attempted = false;
+   if (!first && vs->media_chain)
+   {
+      [vs->frameView freeViewChain:vs->media_chain];
+      vs->media_chain = NULL;
+   }
+   for (i = first; i < RETRO_VIDEO_VIEWS_MAX; i++)
+   {
+      if (vs->chains.preset[i])
+         [vs->frameView freeViewChain:
+            (metal_view_chain_t *)vs->chains.preset[i]];
+      vs->chains.preset[i] = NULL;
+   }
+}
+
+/* A preset chain for each of views [0, count) that has none, copied
+ * from the main chain: nothing is compiled or read again. */
+static void metal_views_build_chains(metal_views_t *vs)
+{
+   unsigned i;
+   for (i = 0; i < vs->chains.count; i++)
+      if (     !vs->chains.preset[i]
+            && !(vs->chains.preset[i] = [vs->frameView makeViewChain]))
+         break;
+}
+
+static void metal_views_set_count(metal_views_t *vs, unsigned count)
+{
+   unsigned i;
+   vs->chains.count = MIN(count, RETRO_VIDEO_VIEWS_MAX);
+   for (i = vs->chains.count; i < RETRO_VIDEO_VIEWS_MAX; i++)
+      vs->chains.stock[i] = NULL;
+   metal_views_free_chains(vs, vs->chains.count);
+}
+
+/* Whether this frame draws its views, with each drawn view's chain
+ * picked and the rectangle its first placement takes; in *blend whether
+ * they draw into the canvas, in *direct whether straight from the frame
+ * (the stock pipeline). @frame_dims is the frame's size. */
+static bool metal_views_setup(metal_views_t *vs,
+      const video_frame_info_t *video_info, const void *frame,
+      unsigned frame_dims, bool *blend, bool *direct,
+      metal_view_chain_t **chains, video_views_rect_t *rects)
+{
+   bool views;
+   const video_views_layout_t *layout = &video_info->views_layout;
+   struct video_shader *shader        = vs->frameView.shader;
+   bool offscreen = video_info->views.num_views && layout->offscreen;
+   bool stock     = !video_info->shader_active || !shader || !shader->passes;
+
+   if (video_info->views.num_views && !vs->tried)
+      metal_views_init(vs);
+   /* Anaglyph and interlaced draw both eyes into the canvas, or without
+    * one only the left eye's area into the window. */
+   *blend = offscreen && !vs->failed
+      && metal_vv_target_ensure(vs, &vs->canvas_target, &vs->canvas,
+            layout->canvas_dims);
+   /* A real frame without the blend modes frees the canvas. */
+   if (frame && !offscreen)
+      metal_vv_target_drop(vs, &vs->canvas_target, &vs->canvas);
+   views = video_info->views.num_views
+      && metal_views_allowed(vs)
+      && video_views_fit_frame(&video_info->views, frame_dims);
+   if (views && !stock)
+      metal_views_build_chains(vs);
+   views = views
+      && metal_vv_pick_chains(vs, &vs->chains, &video_info->views, layout,
+            stock, *blend || !layout->offscreen,
+            *blend ? layout->canvas_dims : video_info->dims, chains, rects);
+   *blend  = views && *blend;
+   *direct = views && stock;
+   if (*direct && !vs->direct_seen)
+   {
+      vs->direct_seen = true;
+      RARCH_LOG("[Metal] Views drawn straight from the frame.\n");
+   }
+   return views;
+}
+
+/* Draws the views of the frame into the drawable, or with @blend into
+ * the canvas, whose halves one pass then blends into the drawable: with
+ * @direct straight from the frame, else each through its chain, whose
+ * passes are drawn first, for a @fresh frame from a new copy of its
+ * view. The canvas and the chains' passes go on the blit command buffer,
+ * which runs before the frame's. */
+static void metal_views_render(metal_views_t *vs,
+      const video_frame_info_t *video_info, metal_view_chain_t **chains,
+      const video_views_rect_t *rects, bool blend, bool direct, bool fresh,
+      bool smooth)
+{
+   unsigned i;
+   unsigned dims;
+   struct metal_views_draw d;
+   id<MTLRenderCommandEncoder> rce;
+   const video_views_layout_t *layout = &video_info->views_layout;
+   Context *ctx                       = vs->context;
+   id<MTLTexture> src                 = vs->frameView.frameTexture;
+   CGSize size                        = vs->frameView.size;
+
+   if (!src)
+      return;
+   for (i = 0; !direct && i < video_info->views.num_views; i++)
+      if (chains[i])
+         [vs->frameView renderViewChain:chains[i]
+                                   view:&video_info->views.views[i]
+                               viewport:rects[i].dims fresh:fresh];
+
+   if (blend)
+   {
+      MTLRenderPassDescriptor *rpd = RARCH_AUTORELEASE_R(
+            [MTLRenderPassDescriptor new]);
+      rpd.colorAttachments[0].clearColor  = MTLClearColorMake(0, 0, 0, 0);
+      rpd.colorAttachments[0].loadAction  = MTLLoadActionClear;
+      rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+      rpd.colorAttachments[0].texture     = vs->canvas.tex;
+      rce = [ctx.blitCommandBuffer renderCommandEncoderWithDescriptor:rpd];
+      rce.label = @"Views canvas";
+      dims      = layout->canvas_dims;
+   }
+   else
+   {
+      /* The drawable's own size: a threaded frame can carry a layout
+       * for a larger window, and a scissor rect must lie inside it. */
+      id<MTLTexture> t = ctx.nextDrawable.texture;
+      rce  = ctx.rce;
+      dims = t ? VIDEO_SCALE_PACK((unsigned)t.width, (unsigned)t.height)
+         : video_info->dims;
+   }
+   if (!rce)
+      return;
+
+   d.video_info = video_info;
+   d.rce        = rce;
+   d.sampler    = smooth ? vs->linear : vs->nearest;
+   d.src_dims   = VIDEO_SCALE_PACK((unsigned)size.width,
+         (unsigned)size.height);
+   [rce setRenderPipelineState:vs->rect];
+   [rce setFragmentTexture:src atIndex:0];
+   [rce setFragmentSamplerState:d.sampler atIndex:0];
+   metal_vv_draw_placements(vs, &d, layout, chains,
+         blend || !layout->offscreen, dims, direct);
+
+   if (blend)
+   {
+      MTLViewport vp;
+      [rce endEncoding];
+      if (!(rce = ctx.rce))
+         return;
+      vp.originX = 0.0;
+      vp.originY = 0.0;
+      vp.width   = (double)VIDEO_SCALE_W(video_info->dims);
+      vp.height  = (double)VIDEO_SCALE_H(video_info->dims);
+      vp.znear   = 0.0;
+      vp.zfar    = 1.0;
+      [rce setRenderPipelineState:
+         (layout->stereo_mode == VIDEO_STEREO_MODE_INTERLACED)
+         ? vs->interlaced : vs->anaglyph];
+      [rce setFragmentTexture:vs->canvas.tex atIndex:0];
+      [rce setFragmentSamplerState:vs->nearest atIndex:0];
+      metal_views_ubo(rce, &ctx.uniformsNoRotate->projectionMatrix,
+            simd_make_float4(0.0f, 0.0f, 1.0f, 1.0f),
+            simd_make_float4(0.0f, 0.0f, 1.0f, 1.0f));
+      [rce setViewport:vp];
+      [rce drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0
+                vertexCount:4];
+   }
+   else
+      [ctx resetScissorRect];
+}
+
+@interface MetalDriver()
+- (metal_views_t *)views;
+@end
 
 @implementation MetalDriver
 {
    FrameView *_frameView;
    MetalMenu *_menu;
    Overlay *_overlay;
+   metal_views_t _views;
 
    video_info_t _video;
 
@@ -3978,6 +6838,9 @@ static void metal_pull_cached_frame_cb(void *userdata,
    /* Render target layer state */
    id<MTLRenderPipelineState> _t_pipelineState;
    id<MTLRenderPipelineState> _t_pipelineStateNoAlpha;
+   /* The HDR UI overlay's */
+   id<MTLRenderPipelineState> _t_pipelineStateF16;
+   id<MTLRenderPipelineState> _t_pipelineStateNoAlphaF16;
 
    id<MTLSamplerState> _samplerStateLinear;
    id<MTLSamplerState> _samplerStateNearest;
@@ -4016,8 +6879,6 @@ static void metal_pull_cached_frame_cb(void *userdata,
 }
 
 - (instancetype)initWithVideo:(const video_info_t *)video
-                        input:(input_driver_t **)input
-                    inputData:(void **)inputData
 {
    if (self = [super init])
    {
@@ -4057,7 +6918,7 @@ static void metal_pull_cached_frame_cb(void *userdata,
             settings_t               *settings_ptr = config_get_ptr();
             int                       gpu_index    = settings_ptr
                ? settings_ptr->ints.metal_gpu_index : 0;
-            NSArray<id<MTLDevice>> *devices        = MTLCopyAllDevices();
+            NSArray<id<MTLDevice>> *devices        = RARCH_AUTORELEASE_R(MTLCopyAllDevices());
             NSUInteger                count        = devices ? [devices count] : 0;
             NSUInteger                i;
 
@@ -4074,10 +6935,15 @@ static void metal_pull_cached_frame_cb(void *userdata,
                }
             }
 
+            /* The device the index was chosen as, wherever the list
+             * now puts it */
+            gpu_index = video_driver_gpu_index_resolve(GFX_CTX_METAL_API,
+                  gpu_index, _gpu_list);
+
             if (count > 0 && gpu_index >= 0 && gpu_index < (int)count)
             {
                const char *picked_name;
-               _device     = [devices objectAtIndex:gpu_index];
+               _device     = RARCH_RETAIN([devices objectAtIndex:gpu_index]);
                picked_name = [[_device name] UTF8String];
                RARCH_LOG("[Metal] Using GPU #%d: \"%s\".\n",
                      gpu_index, picked_name ? picked_name : "Unknown");
@@ -4098,8 +6964,7 @@ static void metal_pull_cached_frame_cb(void *userdata,
 
       MetalView *view               = (MetalView *)apple_platform.renderView;
       view.device                   = _device;
-      view.delegate                 = self;
-      _layer                        = (CAMetalLayer *)view.layer;
+      _layer                        = RARCH_RETAIN((CAMetalLayer *)view.layer);
 
       /* Configure the layer for HDR (or SDR) BEFORE building any pipelines.
        * Pipelines compiled inside _initMetal / Context initWithDevice: bake
@@ -4107,37 +6972,22 @@ static void metal_pull_cached_frame_cb(void *userdata,
        * after the fact would leave them invalid.  All downstream pipeline
        * creation sees whatever metal_apply_hdr_layer_config picked.
        *
-       * We read video_hdr_mode from settings at init time and treat it as
+       * We read the main window's HDR mode at init time and treat it as
        * fixed for the lifetime of this driver instance — see comment on
        * metal_apply_hdr_layer_config. */
 #if METAL_HDR_AVAILABLE
       {
-         settings_t *settings        = config_get_ptr();
-         unsigned    initial_hdr_mode = settings
-            ? settings->uints.video_hdr_mode
-            : METAL_HDR_MODE_OFF;
+         unsigned initial_hdr_mode = video_driver_hdr_main()->mode;
          /* Clamp the request to the display before it configures the
-          * layer.  The capability announce further down correctly
-          * advertises no HDR on SDR displays, but two things trust the
-          * *setting* rather than the flags: SET_PIXEL_FORMAT's
-          * HDR10_2101010 gate (documented there: it runs too early in
-          * core init to test the flags, so "non-zero means requested
-          * and possible") and this very block, which would otherwise
-          * configure an EDR layer the display clamps.  The D3D and
-          * Vulkan paths already force the setting to 0 on unsupported
-          * displays; Metal was the one HDR driver that did not, so a
-          * stale mode on an SDR Mac accepted PQ frames from a core.
-          * Mirrors dxgi_check_display_hdr_support. */
+          * layer, which would otherwise be an EDR layer the display
+          * clamps, and latch the display SDR for the core-facing HDR
+          * gates, as dxgi_check_display_hdr_support does. */
          if (     initial_hdr_mode != METAL_HDR_MODE_OFF
                && !metal_display_supports_edr())
          {
             RARCH_WARN("[Metal] HDR requested but the display reports no EDR headroom; forcing HDR off.\n");
             initial_hdr_mode = METAL_HDR_MODE_OFF;
-            if (settings)
-            {
-               settings->flags               |= SETTINGS_FLG_MODIFIED;
-               settings->uints.video_hdr_mode = METAL_HDR_MODE_OFF;
-            }
+            video_driver_set_hdr_display(VIDEO_HDR_DISPLAY_SDR);
          }
          metal_apply_hdr_layer_config(_layer, initial_hdr_mode);
          _initial_hdr_mode           = initial_hdr_mode;
@@ -4147,7 +6997,7 @@ static void metal_pull_cached_frame_cb(void *userdata,
 #endif
 
       if (![self _initMetal])
-         return nil;
+         RARCH_RETURN_INIT_FAILURE();
 
       _video                        = *video;
       _viewport                     = (video_viewport_t *)calloc(1, sizeof(video_viewport_t));
@@ -4157,40 +7007,24 @@ static void metal_pull_cached_frame_cb(void *userdata,
        * the first _context.viewport = _viewport assignment
        * downstream in setVideoMode / show_mouse / frame.
        * Return nil to fail the init - matches the pattern
-       * used by the _initMetal bailout just above.  ARC will
-       * tear down the partial instance (Metal library/queue
-       * ref-counts, string_list _gpu_list) via dealloc. */
+       * used by the _initMetal bailout just above.  Returning through
+       * RARCH_RETURN_INIT_FAILURE tears down the partial instance
+       * (Metal library/queue ref-counts, string_list _gpu_list) via
+       * dealloc in both modes. */
       if (!_viewport)
-         return nil;
+         RARCH_RETURN_INIT_FAILURE();
       _viewportMVP.projectionMatrix = matrix_proj_ortho(0, 1, 0, 1);
 
       _keepAspect                   = _video.force_aspect;
+      /* Resize callbacks require the context and viewport to be ready. */
+      view.delegate                 = self;
 
-      gfx_ctx_mode_t mode = {
-         .width = _video.width,
-         .height = _video.height,
-         .fullscreen = _video.fullscreen,
-      };
-
-      if (mode.width == 0 || mode.height == 0)
-      {
-         /* 0 indicates full screen, so we'll use the view's dimensions,
-          * which should already be full screen
-          * If this turns out to be the wrong assumption, we can use NSScreen
-          * to query the dimensions */
-         CGSize size = view.frame.size;
-         mode.width  = (unsigned int)size.width;
-         mode.height = (unsigned int)size.height;
-      }
-
-      [apple_platform setVideoMode:mode];
-
-#ifdef HAVE_COCOATOUCH
-      [self mtkView:view drawableSizeWillChange:CGSizeMake(mode.width, mode.height)];
+#if METAL_HDR_AVAILABLE
+      unsigned mode_dims =
 #endif
+      [self applyVideoMode:_video.dims
+                fullscreen:_video.fullscreen];
 
-      *input         = NULL;
-      *inputData     = NULL;
       /* graphics display driver */
       _display       = [[MenuDisplay alloc] initWithContext:_context];
       /* menu view */
@@ -4198,11 +7032,11 @@ static void metal_pull_cached_frame_cb(void *userdata,
 
       /* Framebuffer view */
       {
-         ViewDescriptor *vd  = [ViewDescriptor new];
+         ViewDescriptor *vd  = RARCH_AUTORELEASE_R([ViewDescriptor new]);
          vd.format           = _video.source_10bit
                ? RPixelFormatBGR10A2Unorm
                : (_video.rgb32 ? RPixelFormatBGRX8Unorm : RPixelFormatB5G6R5Unorm);
-         vd.size             = CGSizeMake(video->width, video->height);
+         vd.size             = CGSizeMake(VIDEO_SCALE_W(video->dims), VIDEO_SCALE_H(video->dims));
          vd.filter           = _video.smooth ? RTextureFilterLinear : RTextureFilterNearest;
          _frameView          = [[FrameView alloc] initWithDescriptor:vd context:_context];
          _frameView.viewport = _viewport;
@@ -4212,6 +7046,12 @@ static void metal_pull_cached_frame_cb(void *userdata,
 
       /* Overlay view */
       _overlay = [[Overlay alloc] initWithContext:_context];
+
+      _views.device    = _device;
+      _views.context   = _context;
+      _views.frameView = _frameView;
+      _views.nearest   = _samplerStateNearest;
+      _views.linear    = _samplerStateLinear;
 
 
       /* Tell Context to allocate HDR offscreen + readback textures and
@@ -4227,6 +7067,8 @@ static void metal_pull_cached_frame_cb(void *userdata,
       {
          uint32_t hdr_flags  = 0;
          bool edr_supported  = metal_display_supports_edr();
+         video_driver_set_hdr_display(edr_supported
+               ? VIDEO_HDR_DISPLAY_HDR : VIDEO_HDR_DISPLAY_SDR);
          if (edr_supported)
          {
             /* Both modes map to the same Metal surface path (swap the
@@ -4242,6 +7084,11 @@ static void metal_pull_cached_frame_cb(void *userdata,
          RARCH_LOG("[Metal] HDR capability: display EDR %s, advertising HDR support %s.\n",
                edr_supported ? "detected" : "not detected",
                edr_supported ? "YES (HDR10 + scRGB)" : "NO");
+         /* An HDR ask publishes from setHDROutputMode below */
+         if (_initial_hdr_mode == METAL_HDR_MODE_OFF)
+            metal_hdr_outcome_publish(0, video_driver_hdr_main_mode(),
+                  video_hdr_outcome_why(edr_supported,
+                     video_driver_hdr_display()));
       }
 #else
       RARCH_LOG("[Metal] HDR support: compiled out (SDK too old for EDR APIs).\n");
@@ -4256,7 +7103,8 @@ static void metal_pull_cached_frame_cb(void *userdata,
           * will re-size if the viewport changes. */
          CGSize size = view.drawableSize;
          if (size.width == 0 || size.height == 0)
-            size = CGSizeMake(mode.width, mode.height);
+            size = CGSizeMake(VIDEO_SCALE_W(mode_dims),
+                  VIDEO_SCALE_H(mode_dims));
          [_context setHDROutputMode:_initial_hdr_mode
                     viewportWidth:(unsigned)size.width
                    viewportHeight:(unsigned)size.height];
@@ -4266,20 +7114,26 @@ static void metal_pull_cached_frame_cb(void *userdata,
          settings_t *settings = config_get_ptr();
          if (settings)
          {
-            [_context setHDRPaperWhiteNits:settings->floats.video_hdr_paper_white_nits];
-            [_context setHDRMenuNits:settings->floats.video_hdr_menu_nits];
+            [_context setHDRPaperWhiteNits:video_driver_hdr_main()->paper_white_nits];
+            [_context setHDRMenuNits:video_driver_hdr_main()->menu_nits];
             [_context setHDRExpandGamut:settings->uints.video_hdr_expand_gamut];
             [_context setHDRScanlines:settings->bools.video_hdr_scanlines];
             [_context setHDRSubpixelLayout:settings->uints.video_hdr_subpixel_layout];
          }
       }
 #endif
+      /* After HDR is set up: views are not drawn with it. */
+      retro_atomic_store_release_int(&_views.allowed,
+            metal_views_allowed(&_views) ? 1 : 0);
    }
    return self;
 }
 
 - (void)dealloc
 {
+   metal_views_free_chains(&_views, 0);
+   metal_views_release(&_views);
+
    if (_viewport)
    {
       free(_viewport);
@@ -4306,11 +7160,52 @@ static void metal_pull_cached_frame_cb(void *userdata,
          | VIDEO_FLAG_HDR10_SUPPORT
          | VIDEO_FLAG_SCRGB_SUPPORT);
 #endif
+
+#if !__has_feature(objc_arc)
+   [_frameView release];
+   [_menu release];
+   [_overlay release];
+   [_display release];
+   [_context release];
+   [(id)_t_pipelineState release];
+   [(id)_t_pipelineStateNoAlpha release];
+   [(id)_t_pipelineStateF16 release];
+   [(id)_t_pipelineStateNoAlphaF16 release];
+   [(id)_samplerStateLinear release];
+   [(id)_samplerStateNearest release];
+   [(id)_layer release];
+   [(id)_library release];
+   [(id)_device release];
+   RARCH_SUPER_DEALLOC();
+#endif
 }
 
 - (bool)_initMetal
 {
    _library = [_device newDefaultLibrary];
+   if (!_library)
+   {
+      /* newDefaultLibrary only resolves the metallib from inside a .app
+       * bundle's resources.  For a bare executable (CLI builds, non-.app
+       * installs, a dev build run in place) it returns nil, so fall back
+       * to loading default.metallib explicitly from the executable's own
+       * directory (where `make install` places it). */
+      NSString *exe = [[NSBundle mainBundle] executablePath];
+      if (exe)
+      {
+         NSString *path = [[exe stringByDeletingLastPathComponent]
+               stringByAppendingPathComponent:@"default.metallib"];
+         NSError  *lerr = nil;
+         _library       = [_device newLibraryWithURL:[NSURL fileURLWithPath:path]
+                                               error:&lerr];
+         if (_library)
+            RARCH_LOG("[Metal] Loaded shader library from \"%s\".\n",
+                  path.UTF8String);
+         else
+            RARCH_ERR("[Metal] Could not load \"%s\": %s.\n", path.UTF8String,
+                  lerr ? lerr.localizedDescription.UTF8String : "unknown error");
+      }
+   }
    _context = [[Context alloc] initWithDevice:_device
                                         layer:_layer
                                       library:_library];
@@ -4319,14 +7214,14 @@ static void metal_pull_cached_frame_cb(void *userdata,
       NSError *err;
       MTLRenderPipelineDescriptor *psd;
       MTLRenderPipelineColorAttachmentDescriptor *ca;
-      MTLVertexDescriptor *vd        = [MTLVertexDescriptor new];
+      MTLVertexDescriptor *vd        = RARCH_AUTORELEASE_R([MTLVertexDescriptor new]);
       vd.attributes[0].offset        = 0;
       vd.attributes[0].format        = MTLVertexFormatFloat3;
       vd.attributes[1].offset        = offsetof(Vertex, texCoord);
       vd.attributes[1].format        = MTLVertexFormatFloat2;
       vd.layouts[0].stride           = sizeof(Vertex);
 
-      psd                            = [MTLRenderPipelineDescriptor new];
+      psd                            = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
       psd.label                      = @"Pipeline+Alpha";
 
       ca                             = psd.colorAttachments[0];
@@ -4345,8 +7240,8 @@ static void metal_pull_cached_frame_cb(void *userdata,
 
       psd.sampleCount                = 1;
       psd.vertexDescriptor           = vd;
-      psd.vertexFunction             = [_library newFunctionWithName:@"basic_vertex_proj_tex"];
-      psd.fragmentFunction           = [_library newFunctionWithName:@"basic_fragment_proj_tex"];
+      psd.vertexFunction             = RARCH_AUTORELEASE_R([_library newFunctionWithName:@"basic_vertex_proj_tex"]);
+      psd.fragmentFunction           = RARCH_AUTORELEASE_R([_library newFunctionWithName:@"basic_fragment_proj_tex"]);
 
       if (!psd.vertexFunction || !psd.fragmentFunction)
       {
@@ -4354,7 +7249,8 @@ static void metal_pull_cached_frame_cb(void *userdata,
          return NO;
       }
 
-      _t_pipelineState = [_device newRenderPipelineStateWithDescriptor:psd error:&err];
+      _t_pipelineState = [_context sdrState:psd error:&err];
+      _t_pipelineStateF16 = [_context twinF16:psd];
       if (err != nil)
       {
          RARCH_ERR("[Metal] Error creating pipeline state %s.\n", err.localizedDescription.UTF8String);
@@ -4364,6 +7260,7 @@ static void metal_pull_cached_frame_cb(void *userdata,
       psd.label               = @"Pipeline+No Alpha";
       ca.blendingEnabled      = NO;
       _t_pipelineStateNoAlpha = [_device newRenderPipelineStateWithDescriptor:psd error:&err];
+      _t_pipelineStateNoAlphaF16 = [_context twinF16:psd];
       if (err != nil)
       {
          RARCH_ERR("[Metal] Error creating pipeline state (no alpha) %s.\n", err.localizedDescription.UTF8String);
@@ -4372,7 +7269,7 @@ static void metal_pull_cached_frame_cb(void *userdata,
    }
 
    {
-      MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
+      MTLSamplerDescriptor *sd = RARCH_AUTORELEASE_R([MTLSamplerDescriptor new]);
       _samplerStateNearest     = [_device newSamplerStateWithDescriptor:sd];
 
       sd.minFilter             = MTLSamplerMinMagFilterLinear;
@@ -4383,27 +7280,75 @@ static void metal_pull_cached_frame_cb(void *userdata,
    return YES;
 }
 
-- (void)setViewportWidth:(unsigned)width height:(unsigned)height forceFull:(BOOL)forceFull allowRotate:(BOOL)allowRotate
+- (void)setViewportDims:(unsigned)dims forceFull:(BOOL)forceFull allowRotate:(BOOL)allowRotate
 {
-   _viewport->full_width   = width;
-   _viewport->full_height  = height;
-   video_driver_set_output_size(_viewport->full_width, _viewport->full_height);
-   _layer.drawableSize     = CGSizeMake(width, height);
+   _viewport->full_dims    = dims;
+   video_driver_set_output_dims(_viewport->full_dims);
+   _layer.drawableSize     = CGSizeMake(VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
    video_driver_update_viewport(_viewport, forceFull, _keepAspect, YES);
    _context.viewport       = _viewport; /* Update matrix */
-   _viewportMVP.outputSize = simd_make_float2(_viewport->full_width, _viewport->full_height);
+   _viewportMVP.outputSize = simd_make_float2(VIDEO_SCALE_W(_viewport->full_dims), VIDEO_SCALE_H(_viewport->full_dims));
 
 #if METAL_HDR_AVAILABLE
    /* Keep the HDR offscreens matched to the drawable size on resize.
     * Cheap no-op when already the right size. */
    if (_context.hdrEnabled)
-      [_context resizeHDRResourcesForWidth:width height:height];
+      [_context resizeHDRResourcesForWidth:VIDEO_SCALE_W(dims)
+                                     height:VIDEO_SCALE_H(dims)];
 #endif
 }
 
 #pragma mark - video
 
 - (void)setVideo:(const video_info_t *)video { }
+
+- (metal_views_t *)views { return &_views; }
+
+/* Moves UI drawing into the UI layer, laid out at one eye's size */
+- (void)_viewsUIBegin:(video_frame_info_t *)video_info
+{
+   id<MTLRenderCommandEncoder> rce;
+   [_context beginLayer:_views.ui.tex];
+   /* Menus and widgets size from video_info->dims, fonts and the
+    * display from the viewport's full_dims. */
+   video_views_ui_enter(&_views.saved, &video_info->dims,
+         &_viewport->full_dims, video_info->views_layout.ui_dims);
+   _context.viewport = _viewport;
+   if ((rce = _context.rce))
+      [rce setVertexBytes:_context.uniforms length:sizeof(*_context.uniforms)
+                  atIndex:BufferIndexUniforms];
+}
+
+/* Back onto the drawable, and the UI layer into each eye's area. It was
+ * drawn over transparent black, so its colour is premultiplied. */
+- (void)_viewsUIEnd:(video_frame_info_t *)video_info
+{
+   unsigned a;
+   id<MTLRenderCommandEncoder> rce;
+   const video_views_layout_t *layout = &video_info->views_layout;
+
+   [_context endLayer];
+   video_views_ui_leave(&_views.saved, &video_info->dims,
+         &_viewport->full_dims);
+   _context.viewport = _viewport;
+   if (!(rce = _context.rce))
+      return;
+   [rce setRenderPipelineState:_views.layer];
+   [rce setFragmentTexture:_views.ui.tex atIndex:0];
+   /* Only full side by side places it unscaled. */
+   [rce setFragmentSamplerState:
+      (layout->stereo_mode == VIDEO_STEREO_MODE_SBS_FULL)
+      ? _samplerStateNearest : _samplerStateLinear atIndex:0];
+   metal_views_ubo(rce, &_context.uniformsNoRotate->projectionMatrix,
+         simd_make_float4(0.0f, 0.0f, 1.0f, 1.0f),
+         simd_make_float4(0.0f, 0.0f, 1.0f, 1.0f));
+   for (a = 0; a < layout->num_areas; a++)
+   {
+      [rce setViewport:metal_views_vp(&layout->areas[a])];
+      [rce drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0
+                vertexCount:4];
+   }
+}
 
 - (bool)renderFrame:(const void *)frame
                data:(void*)data
@@ -4417,6 +7362,7 @@ static void metal_pull_cached_frame_cb(void *userdata,
    /* Travels with the frame, for set_texture_frame() to read rather
     * than the setting the menu writes */
    self.frameMenuLinearFilter = video_info->menu_linear_filter;
+   _views.media_shader_enabled = video_info->shader_active;
 
    @autoreleasepool
    {
@@ -4424,15 +7370,28 @@ static void metal_pull_cached_frame_cb(void *userdata,
       bool menu_is_alive   = (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE) ? true : false;
       id<MTLRenderCommandEncoder> rce;
       bool hdrOn           = _context.hdrEnabled;
+      metal_view_chain_t *view_chains[RETRO_VIDEO_VIEWS_MAX];
+      video_views_rect_t view_rects[RETRO_VIDEO_VIEWS_MAX];
+      bool views;
+      bool views_blend     = false;
+      bool views_direct    = false;
+      bool views_per_eye;
+      bool views_ui;
+      bool statistics;
 
       /* Begin frame: re-evaluate viewport, push to context if it changed,
        * then begin the command buffer / render pass. */
       {
          video_viewport_t vp = *_viewport;
-         video_driver_update_viewport(_viewport, NO, _keepAspect, YES);
+         video_driver_update_viewport(_viewport, _views.active,
+               _keepAspect, YES);
          if (memcmp(&vp, _viewport, sizeof(vp)) != 0)
             _context.viewport = _viewport;
          [_context begin];
+#ifdef HAVE_SHADERPIPELINE
+         /* Before the frame's encoder: the glow splits no pass */
+         gfx_display_bloom_prepass((__bridge void*)self, video_info->frame_time);
+#endif
       }
 
       _frameView.frameCount      = frameCount;
@@ -4444,12 +7403,23 @@ static void metal_pull_cached_frame_cb(void *userdata,
       _frameView.totalSubframes  = video_info->shader_subframes > 1
                                  ? video_info->shader_subframes : 1;
       _frameView.currentSubframe = video_info->current_subframe + 1;
-      if (frame && width && height)
+      _frameView.hdrPaperWhiteNits = video_info->hdr_paper_white_nits;
+      _frameView.hdrPeakNits = video_info->hdr_max_nits;
+      _frameView.hdrExpandGamut = video_info->hdr_expand_gamut;
+      if (frame && frame != RETRO_HW_FRAME_BUFFER_VALID && width && height)
       {
+         struct video_shader *shader = _frameView.shader;
          _frameView.size      = CGSizeMake(width, height);
-         [_frameView updateFrame:frame pitch:pitch];
+         /* Views through the preset have each view written straight
+          * in: the frame waits until they are known */
+         if (!(   video_info->views.num_views && video_info->shader_active
+               && shader && shader->passes
+               && [_frameView deferFrame:frame pitch:pitch]))
+            [_frameView updateFrame:frame pitch:pitch];
          _frameEverUploaded   = true;
       }
+      else if (_frameView.movieFrame)
+         _frameEverUploaded = true;
       else if (!_frameEverUploaded)
       {
          /* Driver just came up (init or post-reinit).  The frontend
@@ -4473,6 +7443,28 @@ static void metal_pull_cached_frame_cb(void *userdata,
          video_driver_cached_frame_read(&ctx, metal_pull_cached_frame_cb);
       }
 
+      {
+         CGSize size = _frameView.size;
+         views = metal_views_setup(&_views, video_info, frame,
+               VIDEO_SCALE_PACK((unsigned)size.width, (unsigned)size.height),
+               &views_blend, &views_direct, view_chains, view_rects);
+      }
+      /* Drawn any other way, the frame is written now */
+      if (!views || views_direct)
+         [_frameView commitFrame];
+      /* The viewport is the whole window while views draw. */
+      if (views != _views.active)
+      {
+         _views.active = views;
+         video_driver_update_viewport(_viewport, views, _keepAspect, YES);
+         _context.viewport = _viewport;
+         [_frameView syncViewport];
+      }
+      retro_atomic_store_release_int(&_views.fallback,
+            (video_info->views.num_views && !views) ? 1 : 0);
+      retro_atomic_store_release_int(&_views.allowed,
+            metal_views_allowed(&_views) ? 1 : 0);
+
       /* Acquire the frame encoder.  In SDR mode this lazily opens a pass
        * on the drawable (BGRA8).  In HDR mode it lazily opens a pass on
        * the BGRA8 SDR overlay offscreen — menu / overlay / OSD / widgets
@@ -4482,7 +7474,16 @@ static void metal_pull_cached_frame_cb(void *userdata,
       rce = _context.rce;
 
       /* Draw core: back buffer + optional encoder pass. */
-      [_frameView drawWithContext:_context];
+      if (views)
+      {
+         [_frameView prepareFrame];
+         metal_views_render(&_views, video_info, view_chains, view_rects,
+               views_blend, views_direct, frame && width && height,
+               _frameView.filter != RTextureFilterNearest);
+         [_frameView dropFrame];
+      }
+      else
+         [_frameView drawWithContext:_context];
 
       /* Bind uniforms once for all subsequent encoder work on the main
        * command encoder. FrameView's shader passes can rebind vertex
@@ -4497,14 +7498,38 @@ static void metal_pull_cached_frame_cb(void *userdata,
        * pass at end-of-frame reads the core frame texture directly, so
        * we skip the blit here; the core never writes into the SDR
        * overlay. */
-      if (!hdrOn && (_frameView.drawState & ViewDrawStateEncoder) != 0)
+      if (!hdrOn && !views && (_frameView.drawState & ViewDrawStateEncoder) != 0)
       {
-         [rce setRenderPipelineState:_t_pipelineStateNoAlpha];
+         [rce setRenderPipelineState:(_context.hdrEnabled
+               && _t_pipelineStateNoAlphaF16)
+            ? _t_pipelineStateNoAlphaF16 : _t_pipelineStateNoAlpha];
          if (_frameView.filter == RTextureFilterNearest)
             [rce setFragmentSamplerState:_samplerStateNearest atIndex:SamplerIndexDraw];
          else
             [rce setFragmentSamplerState:_samplerStateLinear atIndex:SamplerIndexDraw];
          [_frameView drawWithEncoder:rce];
+      }
+
+      statistics = statistics_show && frame && width && height
+         && !menu_is_alive;
+
+      /* As the main thread laid the UI out, also in a frame drawn whole:
+       * it lays out later frames whole once it reads the fallback. */
+      views_per_eye = video_views_ui_per_eye(&video_info->views,
+            &video_info->views_layout, metal_views_allowed(&_views));
+      /* A real frame without it frees the UI layer. */
+      if (frame && !views_per_eye)
+         metal_vv_target_drop(&_views, &_views.ui_target, &_views.ui);
+      /* Drawn and composited only when there is UI; overlays are hidden. */
+      views_ui = VIDEO_VIEWS_UI_WANTED(views_per_eye, _menu.enabled, msg,
+            statistics,
+            video_info->widgets_visible)
+         && metal_vv_target_ensure(&_views, &_views.ui_target, &_views.ui,
+               video_info->views_layout.ui_dims);
+      if (views_ui)
+      {
+         [self _viewsUIBegin:video_info];
+         rce = _context.rce;
       }
 
       /* Draw menu: textured menu frame if present, otherwise delegate to
@@ -4514,11 +7539,29 @@ static void metal_pull_cached_frame_cb(void *userdata,
          if (_menu.hasFrame)
          {
             [_menu.view drawWithContext:_context];
-            [rce setRenderPipelineState:_t_pipelineState];
+            [rce setRenderPipelineState:(_context.hdrEnabled
+                  && _t_pipelineStateF16)
+               ? _t_pipelineStateF16 : _t_pipelineState];
             if (_menu.view.filter == RTextureFilterNearest)
                [rce setFragmentSamplerState:_samplerStateNearest atIndex:SamplerIndexDraw];
             else
                [rce setFragmentSamplerState:_samplerStateLinear atIndex:SamplerIndexDraw];
+            if (_views.active || views_ui)
+            {
+               /* The viewport is the whole window while views draw, so
+                * fit the menu to this pass's target here. */
+               video_viewport_t vp;
+               MTLViewport      menu_vp;
+               vp.full_dims     = _viewport->full_dims;
+               video_driver_update_viewport(&vp, false, _keepAspect, false);
+               menu_vp.originX  = (double)VIDEO_POS_X(vp.pos);
+               menu_vp.originY  = (double)VIDEO_POS_Y(vp.pos);
+               menu_vp.width    = (double)VIDEO_SCALE_W(vp.dims);
+               menu_vp.height   = (double)VIDEO_SCALE_H(vp.dims);
+               menu_vp.znear    = 0.0;
+               menu_vp.zfar     = 1.0;
+               [rce setViewport:menu_vp];
+            }
             [_menu.view drawWithEncoder:rce];
          }
 #if defined(HAVE_MENU)
@@ -4531,7 +7574,8 @@ static void metal_pull_cached_frame_cb(void *userdata,
       }
 
 #ifdef HAVE_OVERLAY
-      if (_overlay.enabled)
+      /* Touch overlays would straddle both eyes. */
+      if (_overlay.enabled && !views_per_eye)
       {
          [_context resetRenderViewport:_overlay.fullscreen ? kFullscreenViewport : kVideoViewport];
          [rce setRenderPipelineState:[_context getStockShader:VIDEO_SHADER_STOCK_BLEND blend:YES]];
@@ -4541,7 +7585,7 @@ static void metal_pull_cached_frame_cb(void *userdata,
 #endif
 
       /* Only show statistics when menu is not visible and content is running */
-      if (statistics_show && frame && width && height && !menu_is_alive)
+      if (statistics)
       {
          struct font_params *osd_params = (struct font_params *)&video_info->osd_stat_params;
          if (osd_params)
@@ -4557,6 +7601,9 @@ static void metal_pull_cached_frame_cb(void *userdata,
       if (msg && *msg)
          font_driver_render_msg(data, msg, strlen(msg), NULL, NULL);
 
+      if (views_ui)
+         [self _viewsUIEnd:video_info];
+
       /* End-of-frame HDR composite.  Menu / overlay / OSD / widgets have
        * rendered into the BGRA8 SDR overlay offscreen (_sdrOverlayTex);
        * the core source is either shaderOutputTexture (shader chain
@@ -4564,29 +7611,30 @@ static void metal_pull_cached_frame_cb(void *userdata,
        * yet).  Composite touches the drawable unconditionally to avoid
        * presenting uninitialised swapchain memory — when src is nil, a
        * clear-only pass runs in place of the core encode. */
+#if METAL_HDR_AVAILABLE
       if (hdrOn)
       {
          const HDRUniforms *u  = _context.currentHDRUniforms;
-         unsigned          rot = 0;
+         /* Both sources hold unrotated content, so the composite rotates
+          * the sampling.  Under HDR the last slang pass always owns an RT
+          * (it is the composite's input), and a pass that owns an RT
+          * renders with the unrotated mvp_last_pass. */
+         unsigned          rot = retroarch_get_rotation() & 3;
          id<MTLTexture>    src = _frameView.shaderOutputTexture;
          if (!src)
-         {
-            /* Raw frame texture: unrotated content, so the composite
-             * rotates the sampling.  The slang last pass (src != nil)
-             * already rendered rotated via mvp_last_pass. */
             src = _frameView.frameTexture;
-            rot = retroarch_get_rotation() & 3;
-         }
-         [_context hdrComposite:u fromSource:src rotation:rot];
+         [_context hdrComposite:u fromSource:src rotation:rot
+               movieLinear:(_frameView.movieHDR && !_frameView.shaderOutputTexture)];
       }
+#endif
 
-      [self _endFrame];
+      [self _endFrame:video_info];
    }
 
    return YES;
 }
 
-- (void)_endFrame { [_context end]; }
+- (void)_endFrame:(video_frame_info_t *)video_info { [_context endWithRecording:video_info]; }
 /* TODO/FIXME (sgc): resize*/
 - (void)setNeedsResize { }
 - (void)setRotation:(unsigned)rotation { [_context setRotation:rotation]; }
@@ -4594,13 +7642,44 @@ static void metal_pull_cached_frame_cb(void *userdata,
 
 #pragma mark - MTKViewDelegate
 
+- (unsigned)applyVideoMode:(unsigned)dims fullscreen:(bool)fullscreen
+{
+   gfx_ctx_mode_t mode;
+   MetalView *view = (MetalView *)apple_platform.renderView;
+
+   /* A zero axis asks for full screen, which the view already covers */
+   if (!VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
+   {
+      CGSize size  = view.frame.size;
+      dims         = VIDEO_SCALE_PACK(size.width, size.height);
+   }
+
+   mode.dims       = dims;
+   mode.fullscreen = fullscreen;
+   [apple_platform setVideoMode:mode];
+
+#ifdef HAVE_COCOATOUCH
+   [self mtkView:view drawableSizeWillChange:CGSizeMake(
+         VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims))];
+#else
+   /* Restored windows need not resize when the video mode is applied. */
+   [self mtkView:view drawableSizeWillChange:view.drawableSize];
+#endif
+
+   return dims;
+}
+
 - (void)mtkView:(MTKView *)view drawableSizeWillChange:(CGSize)size
 {
 #ifdef HAVE_COCOATOUCH
     CGFloat scale = [[UIScreen mainScreen] scale];
-    [self setViewportWidth:(unsigned int)view.bounds.size.width*scale height:(unsigned int)view.bounds.size.height*scale forceFull:NO allowRotate:YES];
+    [self setViewportDims:VIDEO_SCALE_PACK(
+          (unsigned)((unsigned int)view.bounds.size.width  * scale),
+          (unsigned)((unsigned int)view.bounds.size.height * scale))
+                forceFull:NO allowRotate:YES];
 #else
-   [self setViewportWidth:(unsigned int)size.width height:(unsigned int)size.height forceFull:NO allowRotate:YES];
+   [self setViewportDims:VIDEO_SCALE_PACK((unsigned int)size.width,
+         (unsigned int)size.height) forceFull:NO allowRotate:YES];
 #endif
 }
 
@@ -4617,9 +7696,18 @@ static void metal_pull_cached_frame_cb(void *userdata,
 - (instancetype)initWithContext:(Context *)context
 {
    if (self = [super init])
-      _context = context;
+      _context = RARCH_RETAIN(context);
    return self;
 }
+
+#if !__has_feature(objc_arc)
+- (void)dealloc
+{
+   [_context release];
+   [_view release];
+   [super dealloc];
+}
+#endif
 
 - (bool)hasFrame { return _view != nil; }
 
@@ -4633,24 +7721,23 @@ static void metal_pull_cached_frame_cb(void *userdata,
 
 - (bool)enabled { return _enabled; }
 
-- (void)updateWidth:(int)width
-             height:(int)height
-             format:(RPixelFormat)format
-             filter:(RTextureFilter)filter
+- (void)updateDims:(unsigned)dims
+            format:(RPixelFormat)format
+            filter:(RTextureFilter)filter
 {
-   CGSize size = CGSizeMake(width, height);
+   CGSize size = CGSizeMake(VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
 
    if (_view)
    {
       if (!(CGSizeEqualToSize(_view.size, size) &&
             _view.format == format &&
             _view.filter == filter))
-         _view = nil;
+         RARCH_RELEASE_NIL(_view);
    }
 
    if (!_view)
    {
-      ViewDescriptor *vd = [ViewDescriptor new];
+      ViewDescriptor *vd = RARCH_AUTORELEASE_R([ViewDescriptor new]);
       vd.format          = format;
       vd.filter          = filter;
       vd.size            = size;
@@ -4688,12 +7775,15 @@ typedef struct MTLALIGN(16)
 {
    matrix_float4x4 mvp;
    matrix_float4x4 mvp_last_pass;
+   gfx_media_history_ring_t *history_ring;
+   bool media;
 
    struct
    {
       texture_t texture[GFX_MAX_FRAME_HISTORY + 1];
       MTLViewport viewport;
       float4_t output_size;
+      bool valid;
    } frame;
 
    struct
@@ -4711,14 +7801,100 @@ typedef struct MTLALIGN(16)
       uint32_t total_subframes;
       uint32_t current_subframe;
       uint32_t swap_count;
+      uint32_t hdr_mode;
+      uint32_t passthrough;
+      float inverse_tonemap;
+      float hdr10;
+      float scanlines;
+      unsigned subpixel_layout;
+      float paper_white_nits;
+      float peak_nits;
+      float enable_hdr;
+      unsigned expand_gamut;
       pass_semantics_t semantics;
+      pass_semantics_t viewer_semantics;
+      float viewer_colour_rows[12];
       MTLViewport viewport;
       __unsafe_unretained id<MTLRenderPipelineState> _state;
+      __unsafe_unretained id<MTLRenderPipelineState> _viewerState;
    } pass[GFX_MAX_SHADERS];
 
    texture_t luts[GFX_MAX_TEXTURES];
 
 } engine_t;
+
+/* @e's passes reading sensors, counted as readers in *@counted */
+static void metal_sensor_readers_sync(const engine_t *e, unsigned *counted)
+{
+   unsigned i, n = 0;
+   for (i = 0; i < GFX_MAX_SHADERS; i++)
+      if (e->pass[i].semantics.reads_sensors)
+         n++;
+   input_driver_shader_sensors_sync(counted, n);
+}
+
+static const void *metal_history_data(engine_t *e, const void *data)
+{
+   return gfx_media_history_ring_data(e->history_ring, e->frame.texture,
+         sizeof(*e->frame.texture), data);
+}
+
+static texture_t *metal_history_texture(engine_t *e, unsigned index)
+{
+   return (texture_t*)metal_history_data(e, &e->frame.texture[index]);
+}
+
+/* Capture constants before CPU staging is reused by another draw. */
+static bool metal_bind_slang_constants(
+      id<MTLRenderCommandEncoder> rce, id<MTLDevice> device,
+      const cbuffer_sem_t *buffer_sem, id<MTLBuffer> buffer)
+{
+   const void *data;
+   id<MTLBuffer> snapshot;
+   NSUInteger size = buffer_sem->size;
+
+   if (!buffer_sem->stage_mask || !size)
+      return true;
+   if (!rce || !buffer || buffer.length < size || !(data = buffer.contents))
+      return false;
+   if (size < 4096)
+   {
+      if (buffer_sem->stage_mask & SLANG_STAGE_VERTEX_MASK)
+         [rce setVertexBytes:data length:size atIndex:buffer_sem->binding];
+      if (buffer_sem->stage_mask & SLANG_STAGE_FRAGMENT_MASK)
+         [rce setFragmentBytes:data length:size atIndex:buffer_sem->binding];
+      return true;
+   }
+
+   snapshot = RARCH_AUTORELEASE_R([device newBufferWithBytes:data
+         length:size options:PLATFORM_METAL_RESOURCE_STORAGE_MODE]);
+   if (!snapshot)
+      return false;
+#if !defined(HAVE_COCOATOUCH)
+   [snapshot didModifyRange:NSMakeRange(0, size)];
+#endif
+   if (buffer_sem->stage_mask & SLANG_STAGE_VERTEX_MASK)
+      [rce setVertexBuffer:snapshot offset:0 atIndex:buffer_sem->binding];
+   if (buffer_sem->stage_mask & SLANG_STAGE_FRAGMENT_MASK)
+      [rce setFragmentBuffer:snapshot offset:0 atIndex:buffer_sem->binding];
+   return true;
+}
+
+struct metal_view_chain
+{
+   engine_t engine;
+   /* A 16-bit view as written, converted from into history[0] */
+   texture_t src16;
+   unsigned rt_frame_dims;
+   unsigned rt_vp_dims;
+   /* Borrowed only while renderExternalViewChain encodes this image. */
+   gfx_media_history_t *media_history;
+   __unsafe_unretained Texture *media_owner;
+   bool history_borrowed;
+   uintptr_t media_source;
+   gfx_media_history_ring_t history_ring;
+   bool history_made;
+};
 
 @implementation FrameView
 {
@@ -4731,15 +7907,48 @@ typedef struct MTLALIGN(16)
    NSUInteger _bpp;
 
    id<MTLTexture> _src; /* source texture */
+   /* The staging the movie's planes are copied to for their conversion */
+   Texture *_moviePlanes;
    bool _srcDirty;
+   /* A frame put off by deferFrame:pitch:, and where it lies in frame
+    * memory (_pendingMem, -1 for none, at _pendingOff) */
+   void const *_pendingSrc;
+   NSUInteger  _pendingPitch;
+   int         _pendingMem;
+   NSUInteger  _pendingOff;
+   bool        _writtenSeen;
+
+   /* Frame memory: shared-storage buffers a frame pushed from is
+    * blitted out of, with no host copy - the threaded wrapper's frame
+    * buffers (frame_mem_alloc) and the framebuffers lent to the core.
+    * _memReader is the command buffer of the last blit out of each: the
+    * buffer is written again once it has completed, never waited for. */
+#define METAL_FRAME_MEM_MAX 12
+   id<MTLBuffer>        _mem[METAL_FRAME_MEM_MAX];
+   id<MTLCommandBuffer> _memReader[METAL_FRAME_MEM_MAX];
+   /* The framebuffers lent to the core (GET_CURRENT_SOFTWARE_FRAMEBUFFER):
+    * three of the frame memory's, by index plus one, at the frame's size
+    * and tight pitch. _loanLast is the index the last frame was pushed
+    * from, which the cached frame names; -1 for none. */
+#define METAL_LOAN_SLOTS 3
+   int                  _loanMem[METAL_LOAN_SLOTS];
+   int                  _loanLast;
+   unsigned             _loanNext;
+   NSUInteger           _loanStride;
+   NSUInteger           _loanWidth;
+   NSUInteger           _loanHeight;
 
    id<MTLSamplerState> _samplers[RARCH_FILTER_MAX][RARCH_WRAP_MAX][2];
    struct video_shader *_shader;
 
    engine_t _engine;
+   unsigned _sensorReaders;
+   texture_t _moviePrevious[GFX_MAX_FRAME_HISTORY + 1];
 
    bool resize_render_targets;
    bool init_history;
+   BOOL _movieFrame;
+   BOOL _movieHDR;
    video_viewport_t *_viewport;
 
    /* HDR state.
@@ -4761,6 +7970,8 @@ typedef struct MTLALIGN(16)
 }
 
 - (BOOL)hdrEnabled { return _hdrEnabled; }
+- (BOOL)movieFrame { return _movieFrame; }
+- (BOOL)movieHDR { return _movieFrame && _movieHDR; }
 - (id<MTLTexture>)frameTexture { return _engine.frame.texture[0].view; }
 
 - (id<MTLTexture>)shaderOutputTexture
@@ -4791,7 +8002,7 @@ typedef struct MTLALIGN(16)
    self = [super init];
    if (self)
    {
-      _context              = c;
+      _context              = RARCH_RETAIN(c);
       _format               = d.format;
       _bpp                  = RPixelFormatToBPP(_format);
       _filter               = d.filter;
@@ -4808,6 +8019,7 @@ typedef struct MTLALIGN(16)
       self.size             = d.size;
       self.frame            = CGRectMake(0, 0, 1, 1);
       resize_render_targets = YES;
+      _loanLast             = -1;
 
       /* Initialize slang vertex buffer */
       VertexSlang v[4]      = {
@@ -4821,10 +8033,59 @@ typedef struct MTLALIGN(16)
    return self;
 }
 
+- (void)dealloc
+{
+   int i;
+
+   /* The cached frame may point into frame memory, which goes with
+    * this view: retire it before the buffers do. (The GPU's own reads
+    * hold a buffer through their command buffer.) */
+   video_driver_cached_frame_retire();
+
+   /* The engine's unretained slots each own one reference placed there
+    * by RARCH_STRUCT_ASSIGN; they must be dropped explicitly in both modes.
+    * _freeVideoShader clears the per-pass slots and the LUTs and frees
+    * the C shader struct; the frame-history textures live outside the
+    * shader and are cleared here. */
+   [self _freeVideoShader:_shader];
+   _shader = NULL;
+   for (i = 0; i < GFX_MAX_FRAME_HISTORY + 1; i++)
+   {
+      RARCH_STRUCT_ASSIGN(_engine.frame.texture[i].view, nil);
+      RARCH_STRUCT_ASSIGN(_moviePrevious[i].view, nil);
+   }
+
+#if !__has_feature(objc_arc)
+   {
+      int w, m;
+      for (w = 0; w < RARCH_WRAP_MAX; w++)
+      {
+         for (m = 0; m < 2; m++)
+         {
+            /* The RARCH_FILTER_UNSPEC row aliases one of the two rows
+             * below (see setFilteringIndex:smooth:) and owns nothing. */
+            [(id)_samplers[RARCH_FILTER_LINEAR][w][m] release];
+            [(id)_samplers[RARCH_FILTER_NEAREST][w][m] release];
+         }
+      }
+   }
+   [_context release];
+   [(id)_texture release];
+   [(id)_src release];
+   [_moviePlanes release];
+   for (i = 0; i < METAL_FRAME_MEM_MAX; i++)
+   {
+      [(id)_mem[i] release];
+      [(id)_memReader[i] release];
+   }
+   RARCH_SUPER_DEALLOC();
+#endif
+}
+
 - (void)_initSamplers
 {
    int i;
-   MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
+   MTLSamplerDescriptor *sd = RARCH_AUTORELEASE_R([MTLSamplerDescriptor new]);
 
    /* Initialize samplers */
    for (i = 0; i < RARCH_WRAP_MAX; i++)
@@ -4914,11 +8175,26 @@ typedef struct MTLALIGN(16)
                                  width:(NSUInteger)size.width
                                  height:(NSUInteger)size.height
                                  mipmapped:NO];
-      _src = [_context.device newTextureWithDescriptor:td];
+      RARCH_ASSIGN(_src, RARCH_AUTORELEASE_R([_context.device newTextureWithDescriptor:td]));
    }
 }
 
 - (CGSize)size { return _size; }
+
+- (void)setSourceFormat:(RPixelFormat)format
+{
+   CGSize size = _size;
+   if (format == _format)
+      return;
+   _format   = format;
+   _bpp      = RPixelFormatToBPP(_format);
+   _srcDirty = NO;
+   RARCH_RELEASE_NIL(_src);
+   /* setSize: makes the staging texture a 16-bit format needs; a
+    * view that has had no frame yet gets it with its first */
+   _size     = CGSizeMake(0, 0);
+   [self setSize:size];
+}
 
 - (void)setFrame:(CGRect)frame
 {
@@ -4947,6 +8223,7 @@ typedef struct MTLALIGN(16)
 
 - (CGRect)frame { return _frame; }
 
+/* METAL_FRAME_HISTORY_BEGIN */
 - (void)_updateHistory
 {
    if (_shader)
@@ -4956,7 +8233,8 @@ typedef struct MTLALIGN(16)
          if (init_history)
          {
             int i;
-            MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+            MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:
+                     _movieFrame ? (_movieHDR ? MTLPixelFormatRGBA16Float : MTLPixelFormatRGBA8Unorm) : MTLPixelFormatBGRA8Unorm
                      width:(NSUInteger)_size.width
                      height:(NSUInteger)_size.height
                      mipmapped:false];
@@ -4981,19 +8259,26 @@ typedef struct MTLALIGN(16)
       }
    }
 
-   /* Either no history, or we moved a texture of a different size in the front slot */
+   [self _ensureFront];
+}
+/* METAL_FRAME_HISTORY_END */
+
+/* The front slot at the frame's size: no history, or one of another
+ * size moved there */
+/* METAL_FRAME_FRONT_BEGIN */
+- (void)_ensureFront
+{
+   MTLPixelFormat wanted = _movieFrame ? (_movieHDR ? MTLPixelFormatRGBA16Float : MTLPixelFormatRGBA8Unorm)
+      : _format == RPixelFormatBGR10A2Unorm ? MTLPixelFormatBGR10A2Unorm : MTLPixelFormatBGRA8Unorm;
    if (   _engine.frame.texture[0].size_data.x != _size.width
-       || _engine.frame.texture[0].size_data.y != _size.height)
+       || _engine.frame.texture[0].size_data.y != _size.height
+       || _engine.frame.texture[0].view.pixelFormat != wanted)
    {
       /* The front slot receives the uploaded source frame directly, so for a
        * native 10-bit source it must be BGR10A2 (which matches the ABI's
        * XRGB2101010 packing with no swizzle); all other formats upload into
        * or convert to BGRA8. */
-      MTLPixelFormat frameFmt =
-            (_format == RPixelFormatBGR10A2Unorm)
-            ? MTLPixelFormatBGR10A2Unorm
-            : MTLPixelFormatBGRA8Unorm;
-      MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:frameFmt
+      MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:wanted
                width:(NSUInteger)_size.width
                height:(NSUInteger)_size.height
                mipmapped:false];
@@ -5001,6 +8286,16 @@ typedef struct MTLALIGN(16)
       [self _initTexture:&_engine.frame.texture[0] withDescriptor:td];
    }
 }
+/* METAL_FRAME_FRONT_END */
+/* METAL_MOVIE_CLEAR_BEGIN */
+- (void)_clearMovieFrame
+{
+   if (_movieHDR) init_history = YES;
+   _movieFrame = NO;
+   _movieHDR = NO;
+}
+/* METAL_MOVIE_CLEAR_END */
+
 
 - (bool)readViewport:(uint8_t *)buffer isIdle:(bool)isIdle
 {
@@ -5080,54 +8375,390 @@ typedef struct MTLALIGN(16)
 #endif
 }
 
-- (void)updateFrame:(void const *)src pitch:(NSUInteger)pitch
+- (void)syncViewport
 {
-   if (_shader && (_engine.frame.output_size.x != _viewport->width
-               ||  _engine.frame.output_size.y != _viewport->height))
+   if (_shader && (_engine.frame.output_size.x != VIDEO_SCALE_W(_viewport->dims)
+               ||  _engine.frame.output_size.y != VIDEO_SCALE_H(_viewport->dims)))
       resize_render_targets       = YES;
 
-   _engine.frame.viewport.originX = _viewport->x;
-   _engine.frame.viewport.originY = _viewport->y;
-   _engine.frame.viewport.width   = _viewport->width;
-   _engine.frame.viewport.height  = _viewport->height;
+   _engine.frame.viewport.originX = VIDEO_POS_X(_viewport->pos);
+   _engine.frame.viewport.originY = VIDEO_POS_Y(_viewport->pos);
+   _engine.frame.viewport.width   = VIDEO_SCALE_W(_viewport->dims);
+   _engine.frame.viewport.height  = VIDEO_SCALE_H(_viewport->dims);
    _engine.frame.viewport.znear   = 0.0f;
    _engine.frame.viewport.zfar    = 1.0f;
-   _engine.frame.output_size.x    = _viewport->width;
-   _engine.frame.output_size.y    = _viewport->height;
-   _engine.frame.output_size.z    = 1.0f / _viewport->width;
-   _engine.frame.output_size.w    = 1.0f / _viewport->height;
+   _engine.frame.output_size.x    = VIDEO_SCALE_W(_viewport->dims);
+   _engine.frame.output_size.y    = VIDEO_SCALE_H(_viewport->dims);
+   _engine.frame.output_size.z    = 1.0f / VIDEO_SCALE_W(_viewport->dims);
+   _engine.frame.output_size.w    = 1.0f / VIDEO_SCALE_H(_viewport->dims);
 
    if (resize_render_targets)
       [self _updateRenderTargets];
+}
+
+- (bool)deferFrame:(void const *)src pitch:(NSUInteger)pitch
+{
+   [self _clearMovieFrame];
+   [self syncViewport];
+   [self _ensureFront];
+   _pendingSrc   = src;
+   _pendingPitch = pitch;
+   _pendingMem   = [self _frameMemFind:src pitch:pitch offset:&_pendingOff];
+   _loanLast     = _pendingMem;
+   return true;
+}
+
+- (void)commitFrame
+{
+   void const *src = _pendingSrc;
+   if (!src)
+      return;
+   _pendingSrc = NULL;
+   [self updateFrame:src pitch:_pendingPitch];
+}
+
+- (void)dropFrame
+{
+   _pendingSrc = NULL;
+}
+
+- (void)updateFrame:(void const *)src pitch:(NSUInteger)pitch
+{
+   [self _clearMovieFrame];
+   [self syncViewport];
 
    [self _updateHistory];
 
-   if (   _format == RPixelFormatBGRA8Unorm
-       || _format == RPixelFormatBGRX8Unorm
-       || _format == RPixelFormatBGR10A2Unorm)
    {
-      id<MTLTexture> tex = _engine.frame.texture[0].view;
-      [tex replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)_size.width, (NSUInteger)_size.height)
-             mipmapLevel:0 withBytes:src
-             bytesPerRow:pitch];
-   }
-   else
-   {
-      [_src replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)_size.width, (NSUInteger)_size.height)
-              mipmapLevel:0 withBytes:src
-              bytesPerRow:(NSUInteger)(pitch)];
-      _srcDirty = YES;
+      NSUInteger off;
+      int        mem    = [self _frameMemFind:src pitch:pitch offset:&off];
+      bool       direct = (   _format == RPixelFormatBGRA8Unorm
+                           || _format == RPixelFormatBGRX8Unorm
+                           || _format == RPixelFormatBGR10A2Unorm);
+      _loanLast         = mem;
+      /* In frame memory - a loan, a window into one, or a frame the
+       * threaded wrapper put there: already where the GPU reads it.
+       * Blit it into the texture the frame is sampled from (or
+       * converted from), on the blit command buffer the format
+       * conversion also uses, which the context commits ahead of the
+       * frame's own. */
+      if (mem >= 0)
+      {
+         id<MTLTexture> dst = direct ? _engine.frame.texture[0].view : _src;
+         id<MTLCommandBuffer> cb = _context.blitCommandBuffer;
+         id<MTLBlitCommandEncoder> bce = [cb blitCommandEncoder];
+         GFX_INSTR_INC(GFX_INSTR_FRAME_MEM);
+         [bce copyFromBuffer:_mem[mem]
+                sourceOffset:off
+           sourceBytesPerRow:pitch
+         sourceBytesPerImage:0
+                  sourceSize:MTLSizeMake((NSUInteger)_size.width, (NSUInteger)_size.height, 1)
+                   toTexture:dst
+            destinationSlice:0
+            destinationLevel:0
+           destinationOrigin:MTLOriginMake(0, 0, 0)];
+         [bce endEncoding];
+         RARCH_ASSIGN(_memReader[mem], cb);
+         if (!direct)
+            _srcDirty = YES;
+      }
+      else if (direct)
+      {
+         id<MTLTexture> tex = _engine.frame.texture[0].view;
+         GFX_INSTR_INC(GFX_INSTR_FRAME_COPY_HOST);
+         [tex replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)_size.width, (NSUInteger)_size.height)
+                mipmapLevel:0 withBytes:src
+                bytesPerRow:pitch];
+      }
+      else
+      {
+         GFX_INSTR_INC(GFX_INSTR_FRAME_COPY_HOST);
+         [_src replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)_size.width, (NSUInteger)_size.height)
+                 mipmapLevel:0 withBytes:src
+                 bytesPerRow:(NSUInteger)(pitch)];
+         _srcDirty = YES;
+      }
    }
 }
 
+/* METAL_MOVIE_FRAME_BEGIN */
+- (enum video_texture_update)importMovieFrame:(const video_frame_import_t *)frame
+{
+   @autoreleasepool
+   {
+      metal_frame_sdr_params_t params;
+      RArchMetalFrameLease *lease = NULL;
+      id<MTLCommandBuffer> buffer = nil;
+      BOOL previous_movie = _movieFrame, previous_hdr = _movieHDR;
+      bool hdr = false, previous_init = init_history, previous_resize = resize_render_targets;
+      bool cpu;
+      id<MTLTexture> previous_source;
+      CGSize previous_size = _size;
+      unsigned history_count, i, width, height;
+      enum video_texture_update result;
+      if (!frame)
+      {
+         [self _clearMovieFrame];
+         return VIDEO_TEXTURE_UPDATE_DONE;
+      }
+      /* Planes in memory are converted by the planar kernel: SDR, RGBA8 */
+      if ((cpu = VIDEO_FRAME_IMPORT_IS_CPU(frame)))
+      {
+         width  = VIDEO_SCALE_W(frame->dims);
+         height = VIDEO_SCALE_H(frame->dims);
+         if (!width || !height || ![_context planarAvailable]
+               || (frame->output_pixfmt && frame->output_pixfmt != IMAGE_PIXFMT_8888))
+            return VIDEO_TEXTURE_UPDATE_REFUSED;
+      }
+      else
+      {
+         buffer = _context.blitCommandBuffer;
+         lease = metal_frame_validate(frame, (__bridge void*)_context.device, (__bridge void*)buffer);
+         if (!lease || !_context.frameSDRPipeline)
+            return VIDEO_TEXTURE_UPDATE_REFUSED;
+         hdr = metal_frame_hdr_params(&lease->view, &params);
+         if ((hdr ? !_context.movieHDRSupported : !metal_frame_sdr_params(&lease->view, &params))
+               || (frame->output_pixfmt && frame->output_pixfmt != (hdr ? IMAGE_PIXFMT_FP16 : IMAGE_PIXFMT_8888)))
+            return VIDEO_TEXTURE_UPDATE_REFUSED;
+         width  = lease->view.width;
+         height = lease->view.height;
+      }
+      history_count = _shader && _shader->history_size > 0 ? (unsigned)_shader->history_size + 1u : 1u;
+      if (history_count > sizeof(_moviePrevious) / sizeof(_moviePrevious[0]))
+         return VIDEO_TEXTURE_UPDATE_REFUSED;
+      previous_source = RARCH_RETAIN(_src);
+      /* Persistent scratch avoids a history-sized frame allocation. Retain the
+       * old slots until all fallible destination/encoder setup has succeeded. */
+      for (i = 0; i < history_count; i++)
+      {
+         _moviePrevious[i].size_data = _engine.frame.texture[i].size_data;
+         RARCH_STRUCT_ASSIGN(_moviePrevious[i].view, _engine.frame.texture[i].view);
+      }
+      if (!_movieFrame || _movieHDR != hdr) init_history = YES;
+      _movieFrame = YES; _movieHDR = hdr;
+      self.size = CGSizeMake(width, height);
+      [self syncViewport];
+      [self _updateHistory];
+      if (cpu)
+         result = [self _convertMoviePlanes:frame
+               into:_engine.frame.texture[0].view];
+      else
+         result = (hdr ? metal_frame_convert_hdr(frame, (__bridge void*)_context.device,
+                  (__bridge void*)buffer, _context.frameSDRPipeline,
+                  (__bridge void*)_engine.frame.texture[0].view)
+               : metal_frame_convert_sdr(frame, (__bridge void*)_context.device,
+                  (__bridge void*)buffer, _context.frameSDRPipeline,
+                  (__bridge void*)_engine.frame.texture[0].view))
+            ? VIDEO_TEXTURE_UPDATE_DONE : VIDEO_TEXTURE_UPDATE_REFUSED;
+      if (result != VIDEO_TEXTURE_UPDATE_DONE)
+      {
+         _movieFrame = previous_movie; _movieHDR = previous_hdr;
+         self.size = previous_size; init_history = previous_init;
+         resize_render_targets = previous_resize;
+         RARCH_ASSIGN(_src, previous_source);
+         RARCH_RELEASE(previous_source);
+         for (i = 0; i < history_count; i++)
+         {
+            RARCH_STRUCT_ASSIGN(_engine.frame.texture[i].view, _moviePrevious[i].view);
+            _engine.frame.texture[i].size_data = _moviePrevious[i].size_data;
+            RARCH_STRUCT_ASSIGN(_moviePrevious[i].view, nil);
+         }
+         [self syncViewport];
+         return result;
+      }
+      RARCH_RELEASE(previous_source);
+      for (i = 0; i < history_count; i++)
+         RARCH_STRUCT_ASSIGN(_moviePrevious[i].view, nil);
+      _pendingSrc = NULL;
+      _srcDirty = NO;
+      _loanLast = -1;
+      /* The conversion copied the planes: the producer has them back */
+      if (cpu && frame->abandon)
+         frame->abandon(frame->owner, frame->done, frame->done_value);
+      return VIDEO_TEXTURE_UPDATE_DONE;
+   }
+}
+/* METAL_MOVIE_FRAME_END */
+
+/* Where a pushed frame lies in frame memory: the index of the buffer,
+ * with the frame's byte offset in it, when @src at @pitch with the
+ * view's size is inside one, on a texel and whole - the whole loan, a
+ * window into it at its pitch (an overscan crop by offset; beetle-psx
+ * does this), or a frame the threaded wrapper put there. -1 otherwise. */
+- (int)_frameMemFind:(const void *)src pitch:(NSUInteger)pitch
+              offset:(NSUInteger *)offset
+{
+   int        i;
+   uintptr_t  p   = (uintptr_t)src;
+   NSUInteger bpp = RPixelFormatToBPP(_format);
+   NSUInteger w   = (NSUInteger)_size.width;
+   NSUInteger h   = (NSUInteger)_size.height;
+
+   if (!p || !bpp || !w || !h || (pitch % bpp) || pitch < w * bpp)
+      return -1;
+   for (i = 0; i < METAL_FRAME_MEM_MAX; i++)
+   {
+      uintptr_t  base;
+      NSUInteger len, off;
+      if (!_mem[i])
+         continue;
+      base = (uintptr_t)_mem[i].contents;
+      len  = _mem[i].length;
+      if (p < base || p - base >= len)
+         continue;
+      off  = (NSUInteger)(p - base);
+      if (     (off % bpp)
+            || len - off < w * bpp
+            || (len - off - w * bpp) / pitch < h - 1)
+         return -1;
+      *offset = off;
+      return i;
+   }
+   return -1;
+}
+
+- (void *)frameMemAlloc:(size_t)size id:(uintptr_t *)ident
+{
+   int i;
+   if (!size)
+      return NULL;
+   for (i = 0; i < METAL_FRAME_MEM_MAX; i++)
+      if (!_mem[i])
+         break;
+   if (i == METAL_FRAME_MEM_MAX)
+      return NULL;
+   RARCH_ASSIGN(_mem[i], RARCH_AUTORELEASE_R([_context.device
+         newBufferWithLength:size
+                     options:MTLResourceStorageModeShared]));
+   if (!_mem[i])
+      return NULL;
+   RARCH_RELEASE_NIL(_memReader[i]);
+   *ident = (uintptr_t)i + 1;
+   return _mem[i].contents;
+}
+
+/* Never waits: the last blit out of the buffer has completed */
+- (bool)frameMemReady:(uintptr_t)ident
+{
+   NSUInteger i;
+   if (!ident || ident > METAL_FRAME_MEM_MAX)
+      return true;
+   i = (NSUInteger)ident - 1;
+   if (!_memReader[i])
+      return true;
+   if (_memReader[i].status < MTLCommandBufferStatusCompleted)
+      return false;
+   RARCH_RELEASE_NIL(_memReader[i]);
+   return true;
+}
+
+/* A blit still queued holds the buffer through its command buffer */
+- (void)frameMemFree:(uintptr_t)ident
+{
+   NSUInteger i;
+   if (!ident || ident > METAL_FRAME_MEM_MAX)
+      return;
+   i = (NSUInteger)ident - 1;
+   RARCH_RELEASE_NIL(_memReader[i]);
+   RARCH_RELEASE_NIL(_mem[i]);
+   if (_loanLast == (int)i)
+      _loanLast = -1;
+}
+
+/* Lend the core a framebuffer of the size it asks for, in the frame's
+ * pixel format, at the tight pitch: three buffers of frame memory,
+ * shared storage, so on Apple silicon the core writes the memory the
+ * GPU reads, and a frame pushed from one needs one blit and no host
+ * copy (updateFrame:pitch:). Never the buffer the last frame was pushed
+ * from, which the cached frame names, nor one a blit still reads; none
+ * is waited for, and the core keeps its own buffer meanwhile. Declined
+ * for a 10-bit source. A resize retires the cached frame first, as the
+ * pointer it holds is into a buffer about to go. */
+- (bool)lendFramebuffer:(struct retro_framebuffer *)fb
+{
+   NSUInteger bpp, stride;
+   unsigned   k;
+
+   if (!fb->width || !fb->height)
+      return false;
+   switch (_format)
+   {
+      case RPixelFormatBGRA8Unorm:
+      case RPixelFormatBGRX8Unorm:
+      case RPixelFormatB5G6R5Unorm:
+         break;
+      default:
+         return false;
+   }
+   bpp    = RPixelFormatToBPP(_format);
+   stride = (NSUInteger)fb->width * bpp;
+
+   if (     !_loanMem[0]
+         || _loanWidth  != fb->width
+         || _loanHeight != fb->height
+         || _loanStride != stride)
+   {
+      uintptr_t ident;
+      /* The cached frame may point into a buffer about to go */
+      video_driver_cached_frame_retire();
+      for (k = 0; k < METAL_LOAN_SLOTS; k++)
+      {
+         [self frameMemFree:(uintptr_t)_loanMem[k]];
+         _loanMem[k] = 0;
+      }
+      _loanWidth = _loanHeight = _loanStride = 0;
+      for (k = 0; k < METAL_LOAN_SLOTS; k++)
+      {
+         ident = 0;
+         if (![self frameMemAlloc:stride * fb->height id:&ident])
+         {
+            unsigned j;
+            for (j = 0; j < k; j++)
+            {
+               [self frameMemFree:(uintptr_t)_loanMem[j]];
+               _loanMem[j] = 0;
+            }
+            return false;
+         }
+         _loanMem[k] = (int)ident;
+      }
+      GFX_INSTR_INC(GFX_INSTR_FRAME_TEX_CREATE);
+      _loanWidth  = fb->width;
+      _loanHeight = fb->height;
+      _loanStride = stride;
+   }
+
+   for (k = 0; k < METAL_LOAN_SLOTS; k++)
+   {
+      unsigned s = (_loanNext + k) % METAL_LOAN_SLOTS;
+      int      i = _loanMem[s] - 1;
+      if (     i != _loanLast
+            && [self frameMemReady:(uintptr_t)_loanMem[s]])
+      {
+         _loanNext        = (s + 1) % METAL_LOAN_SLOTS;
+         fb->data         = _mem[i].contents;
+         fb->pitch        = stride;
+         fb->format       = (_format == RPixelFormatB5G6R5Unorm)
+            ? RETRO_PIXEL_FORMAT_RGB565 : RETRO_PIXEL_FORMAT_XRGB8888;
+         /* Shared storage is host-cached memory: the core may read it
+          * back. */
+         fb->memory_flags = RETRO_MEMORY_TYPE_CACHED;
+         return true;
+      }
+   }
+   return false;
+}
+
+/* METAL_FRAME_TEXTURE_BEGIN */
 - (void)_initTexture:(texture_t *)t withDescriptor:(MTLTextureDescriptor *)td
 {
-   STRUCT_ASSIGN(t->view, [_context.device newTextureWithDescriptor:td]);
+   RARCH_STRUCT_ASSIGN(t->view, RARCH_AUTORELEASE_R([_context.device newTextureWithDescriptor:td]));
    t->size_data.x = td.width;
    t->size_data.y = td.height;
    t->size_data.z = 1.0f / td.width;
    t->size_data.w = 1.0f / td.height;
 }
+/* METAL_FRAME_TEXTURE_END */
 
 - (void)drawWithEncoder:(id<MTLRenderCommandEncoder>)rce
 {
@@ -5140,10 +8771,9 @@ typedef struct MTLALIGN(16)
    }
 }
 
-- (void)drawWithContext:(Context *)ctx
+- (void)prepareFrame
 {
-   size_t i;
-   _texture = _engine.frame.texture[0].view;
+   RARCH_ASSIGN(_texture, _engine.frame.texture[0].view);
 
    if (     (_format != RPixelFormatBGRA8Unorm)
          && (_format != RPixelFormatBGRX8Unorm)
@@ -5153,138 +8783,18 @@ typedef struct MTLALIGN(16)
       [_context convertFormat:_format from:_src to:_texture];
       _srcDirty = NO;
    }
+}
+
+- (void)drawWithContext:(Context *)ctx
+{
+   [self prepareFrame];
 
    if (!_shader || _shader->passes == 0)
       return;
 
-   for (i = 0; i < _shader->passes; i++)
-   {
-      if (_shader->pass[i].feedback)
-      {
-         texture_t tmp            = _engine.pass[i].feedback;
-         _engine.pass[i].feedback = _engine.pass[i].rt;
-         _engine.pass[i].rt       = tmp;
-      }
-   }
-
-   id<MTLCommandBuffer> cb = ctx.blitCommandBuffer;
-
-   MTLRenderPassDescriptor *rpd        = [MTLRenderPassDescriptor new];
-   rpd.colorAttachments[0].loadAction  = MTLLoadActionDontCare;
-   rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
-
-   for (i = 0; i < _shader->passes; i++)
-   {
-      int j;
-      __unsafe_unretained id<MTLTexture> textures[SLANG_NUM_BINDINGS] = {NULL};
-      id<MTLSamplerState> samplers[SLANG_NUM_BINDINGS] = {NULL};
-      id<MTLRenderCommandEncoder> rce                  = nil;
-      BOOL backBuffer                                  = (_engine.pass[i].rt.view == nil);
-
-      if (backBuffer)
-         rce = _context.rce;
-      else
-      {
-         rpd.colorAttachments[0].texture = _engine.pass[i].rt.view;
-         rce = [cb renderCommandEncoderWithDescriptor:rpd];
-      }
-
-      [rce setRenderPipelineState:_engine.pass[i]._state];
-
-      NSURL *shaderPath = [NSURL fileURLWithPath:_engine.pass[i]._state.label];
-      rce.label = shaderPath.lastPathComponent.stringByDeletingPathExtension;
-
-      _engine.pass[i].frame_count = (uint32_t)_frameCount;
-      if (_shader->pass[i].frame_count_mod)
-         _engine.pass[i].frame_count %= _shader->pass[i].frame_count_mod;
-      /* Not modulo'd: SwapCount counts what the display was shown */
-      _engine.pass[i].swap_count       = (uint32_t)_swapCount;
-      _engine.pass[i].total_subframes  = _totalSubframes;
-      _engine.pass[i].current_subframe = _currentSubframe;
-
-#ifdef HAVE_REWIND
-      if (state_manager_frame_is_reversed())
-         _engine.pass[i].frame_direction = -1;
-      else
-#else
-      _engine.pass[i].frame_direction    = 1;
-#endif
-      _engine.pass[i].frame_time_delta   = (uint32_t)video_driver_get_frame_time_delta_usec();
-      _engine.pass[i].original_fps       = video_driver_get_original_fps();
-      _engine.pass[i].rotation           = retroarch_get_rotation();
-      _engine.pass[i].core_aspect        = video_driver_get_core_aspect();
-
-      /* OriginalAspectRotated: return 1 / aspect for 90 and 270 rotated content */
-      int rot                            = retroarch_get_rotation();
-      float core_aspect_rot              = video_driver_get_core_aspect();
-      if (rot == 1 || rot == 3)
-         core_aspect_rot                 = 1 / core_aspect_rot;
-      _engine.pass[i].core_aspect_rot    = core_aspect_rot;
-
-      for (j = 0; j < SLANG_CBUFFER_MAX; j++)
-      {
-         id<MTLBuffer> buffer      = _engine.pass[i].buffers[j];
-         cbuffer_sem_t *buffer_sem = &_engine.pass[i].semantics.cbuffers[j];
-
-         if (buffer_sem->stage_mask && buffer_sem->uniforms)
-         {
-            void             *data = buffer.contents;
-            uniform_sem_t *uniform = buffer_sem->uniforms;
-
-            while (uniform->size)
-            {
-               if (uniform->data)
-                  memcpy((uint8_t *)data + uniform->offset, uniform->data, uniform->size);
-               uniform++;
-            }
-
-            if (buffer_sem->stage_mask & SLANG_STAGE_VERTEX_MASK)
-               [rce setVertexBuffer:buffer offset:0 atIndex:buffer_sem->binding];
-
-            if (buffer_sem->stage_mask & SLANG_STAGE_FRAGMENT_MASK)
-               [rce setFragmentBuffer:buffer offset:0 atIndex:buffer_sem->binding];
-#if !defined(HAVE_COCOATOUCH)
-            [buffer didModifyRange:NSMakeRange(0, buffer.length)];
-#endif
-         }
-      }
-
-      texture_sem_t *texture_sem = _engine.pass[i].semantics.textures;
-      while (texture_sem->stage_mask)
-      {
-         int binding        = texture_sem->binding;
-         id<MTLTexture> tex = (__bridge id<MTLTexture>)*(void **)texture_sem->texture_data;
-         textures[binding]  = tex;
-         
-         samplers[binding]  = _samplers[texture_sem->filter][texture_sem->wrap][tex.mipmapLevelCount > 1 ? 1 : 0];
-         texture_sem++;
-      }
-
-      if (backBuffer)
-         [rce setViewport:_engine.frame.viewport];
-      else
-         [rce setViewport:_engine.pass[i].viewport];
-
-      [rce setFragmentTextures:textures withRange:NSMakeRange(0, SLANG_NUM_BINDINGS)];
-      [rce setFragmentSamplerStates:samplers withRange:NSMakeRange(0, SLANG_NUM_BINDINGS)];
-      [rce setVertexBytes:_vertex length:sizeof(_vertex) atIndex:4];
-      [rce drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-
-      if (!backBuffer)
-      {
-         [rce endEncoding];
-         
-         if (_engine.pass[i].rt.view.mipmapLevelCount > 1)
-         {
-            id<MTLBlitCommandEncoder> bce = [cb blitCommandEncoder];
-            [bce generateMipmapsForTexture:(_engine.pass[i].rt.view)];
-            [bce endEncoding];
-            bce = nil;
-         }
-      }
-
-      _texture = _engine.pass[i].rt.view;
-   }
+   [self _chainFeedback:&_engine];
+   RARCH_ASSIGN(_texture, [self _chainRender:&_engine context:ctx
+         backBuffer:YES]);
 
    if (_texture)
       _drawState = ViewDrawStateAll;
@@ -5292,27 +8802,242 @@ typedef struct MTLALIGN(16)
       _drawState = ViewDrawStateContext;
 }
 
-- (void)_updateRenderTargets
+- (void)_chainFeedback:(engine_t *)e
 {
    size_t i;
-   NSUInteger width, height;
+   for (i = 0; i < _shader->passes; i++)
+   {
+      if (_shader->pass[i].feedback)
+      {
+         texture_t tmp      = e->pass[i].feedback;
+         e->pass[i].feedback = e->pass[i].rt;
+         e->pass[i].rt       = tmp;
+      }
+   }
+}
+
+/* Pass @i of @e on @rce: its pipeline, constants, textures and quad */
+- (BOOL)_chainBind:(engine_t *)e pass:(size_t)i
+           encoder:(id<MTLRenderCommandEncoder>)rce
+{
+   int j;
+   const HDRUniforms *hdr = [_context currentHDRUniforms];
+   __unsafe_unretained id<MTLTexture> textures[SLANG_NUM_BINDINGS] = {NULL};
+   id<MTLSamplerState> samplers[SLANG_NUM_BINDINGS] = {NULL};
+
+   if (!rce)
+      return NO;
+   [rce setRenderPipelineState:e->pass[i]._state];
+
+   NSURL *shaderPath = [NSURL fileURLWithPath:e->pass[i]._state.label];
+   rce.label = shaderPath.lastPathComponent.stringByDeletingPathExtension;
+
+   e->pass[i].frame_count = (uint32_t)_frameCount;
+   if (_shader->pass[i].frame_count_mod)
+      e->pass[i].frame_count %= _shader->pass[i].frame_count_mod;
+   /* Not modulo'd: SwapCount counts what the display was shown */
+   e->pass[i].swap_count       = (uint32_t)_swapCount;
+   e->pass[i].total_subframes  = _totalSubframes;
+   e->pass[i].current_subframe = _currentSubframe;
+   e->pass[i].hdr_mode = _context.hdrOutputMode;
+   e->pass[i].passthrough = e->pass[i].hdr_mode
+      && (_shaderEmitsHDR10 || _shaderEmitsHDR16) ? 1 : 0;
+   e->pass[i].enable_hdr = e->pass[i].hdr_mode ? 1.0f : 0.0f;
+   e->pass[i].paper_white_nits = e->pass[i].hdr_mode
+      ? _hdrPaperWhiteNits : 0.0f;
+   e->pass[i].peak_nits = e->pass[i].hdr_mode
+      ? _hdrPeakNits : 0.0f;
+   e->pass[i].inverse_tonemap = e->pass[i].hdr_mode && hdr
+      ? hdr->InverseTonemap : 0.0f;
+   e->pass[i].hdr10 = e->pass[i].hdr_mode && hdr
+      ? hdr->HDR10 : 0.0f;
+   e->pass[i].scanlines = e->pass[i].hdr_mode && hdr
+      ? hdr->Scanlines : 0.0f;
+   e->pass[i].subpixel_layout = e->pass[i].hdr_mode && hdr
+      ? hdr->SubpixelLayout : 0;
+   e->pass[i].expand_gamut = e->pass[i].hdr_mode
+      ? _hdrExpandGamut : 0;
+
+#ifdef HAVE_REWIND
+   if (state_manager_frame_is_reversed())
+      e->pass[i].frame_direction = -1;
+   else
+#else
+   e->pass[i].frame_direction    = 1;
+#endif
+   e->pass[i].frame_time_delta   = (uint32_t)video_driver_get_frame_time_delta_usec();
+   e->pass[i].original_fps       = video_driver_get_original_fps();
+   e->pass[i].rotation           = retroarch_get_rotation();
+   e->pass[i].core_aspect        = video_driver_get_core_aspect();
+
+   /* OriginalAspectRotated: return 1 / aspect for 90 and 270 rotated content */
+   int rot                       = retroarch_get_rotation();
+   float core_aspect_rot         = video_driver_get_core_aspect();
+   if (rot == 1 || rot == 3)
+      core_aspect_rot            = 1 / core_aspect_rot;
+   e->pass[i].core_aspect_rot    = core_aspect_rot;
+   if (e->media)
+   {
+      const texture_t *original = metal_history_texture(e, 0);
+      e->pass[i].rotation = 0;
+      e->pass[i].frame_direction = 1;
+      e->pass[i].total_subframes = e->pass[i].current_subframe = 1;
+      e->pass[i].core_aspect = original->size_data.x
+         / original->size_data.y;
+      e->pass[i].core_aspect_rot = e->pass[i].core_aspect;
+   }
+
+   const float *sensors = e->pass[i].semantics.reads_sensors
+      ? input_driver_sensor_snapshot_borrow(_frameCount) : NULL;
+   for (j = 0; j < SLANG_CBUFFER_MAX; j++)
+   {
+      id<MTLBuffer> buffer      = e->pass[i].buffers[j];
+      cbuffer_sem_t *buffer_sem = &e->pass[i].semantics.cbuffers[j];
+
+      if (buffer_sem->size && buffer_sem->stage_mask && buffer_sem->uniforms)
+      {
+         void             *data = buffer.contents;
+         uniform_sem_t *uniform = buffer_sem->uniforms;
+
+         if (!data || buffer.length < buffer_sem->size)
+            return NO;
+         while (uniform->size)
+         {
+            if (uniform->param)
+            {
+               float v = video_shader_param_get(uniform->param);
+               memcpy((uint8_t *)data + uniform->offset, &v, sizeof(v));
+            }
+            else if (uniform->sensor)
+               memcpy((uint8_t *)data + uniform->offset,
+                     sensors + uniform->sensor - 1, uniform->size);
+            else if (uniform->data)
+               memcpy((uint8_t *)data + uniform->offset, metal_history_data(e, uniform->data), uniform->size);
+            uniform++;
+         }
+
+         if (!metal_bind_slang_constants(rce, _context.device,
+                  buffer_sem, buffer))
+            return NO;
+      }
+   }
+
+   texture_sem_t *texture_sem = e->pass[i].semantics.textures;
+   while (texture_sem->stage_mask)
+   {
+      int binding        = texture_sem->binding;
+      id<MTLTexture> tex = (__bridge id<MTLTexture>)*(void **)metal_history_data(e, texture_sem->texture_data);
+      textures[binding]  = tex;
+
+      samplers[binding]  = _samplers[texture_sem->filter][texture_sem->wrap][tex.mipmapLevelCount > 1 ? 1 : 0];
+      texture_sem++;
+   }
+
+   [rce setFragmentTextures:textures withRange:NSMakeRange(0, SLANG_NUM_BINDINGS)];
+   [rce setFragmentSamplerStates:samplers withRange:NSMakeRange(0, SLANG_NUM_BINDINGS)];
+   [rce setVertexBytes:_vertex length:sizeof(_vertex) atIndex:4];
+   return YES;
+}
+
+/* @e's passes drawn, each into its render target; a last pass that has
+ * none into the frame's encoder with @toBackBuffer, else left to the
+ * caller. Returns the last pass's render target, nil for none. */
+- (id<MTLTexture>)_chainRender:(engine_t *)e context:(Context *)ctx
+                    backBuffer:(BOOL)toBackBuffer
+{
+   size_t i;
+   id<MTLCommandBuffer> cb = ctx.blitCommandBuffer;
+
+   e->frame.valid = false;
+   MTLRenderPassDescriptor *rpd        = RARCH_AUTORELEASE_R([MTLRenderPassDescriptor new]);
+   rpd.colorAttachments[0].loadAction  = MTLLoadActionDontCare;
+   rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+   for (i = 0; i < _shader->passes; i++)
+   {
+      id<MTLRenderCommandEncoder> rce = nil;
+      BOOL backBuffer                 = (e->pass[i].rt.view == nil);
+
+      if (backBuffer)
+      {
+         if (!toBackBuffer)
+            break;
+         rce = _context.rce;
+      }
+      else
+      {
+         rpd.colorAttachments[0].texture = e->pass[i].rt.view;
+         rce = [cb renderCommandEncoderWithDescriptor:rpd];
+      }
+
+      if (![self _chainBind:e pass:i encoder:rce])
+      {
+         if (!backBuffer)
+            [rce endEncoding];
+         return nil;
+      }
+
+      if (backBuffer)
+         [rce setViewport:e->frame.viewport];
+      else
+         [rce setViewport:e->pass[i].viewport];
+
+      [rce drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+
+      if (!backBuffer)
+      {
+         [rce endEncoding];
+
+         if (e->pass[i].rt.view.mipmapLevelCount > 1)
+         {
+            id<MTLBlitCommandEncoder> bce = [cb blitCommandEncoder];
+            [bce generateMipmapsForTexture:(e->pass[i].rt.view)];
+            [bce endEncoding];
+            bce = nil;
+         }
+      }
+   }
+
+   e->frame.valid = true;
+   return e->pass[_shader->passes - 1].rt.view;
+}
+
+- (void)_updateRenderTargets
+{
    if (!_shader || !resize_render_targets)
       return;
+
+   [self _chainTargets:&_engine width:(NSUInteger)_size.width
+                height:(NSUInteger)_size.height viewport:_viewport->dims
+                   hdr:_hdrEnabled];
+
+   resize_render_targets = NO;
+}
+
+/* @e's render targets for a frame of @width x @height drawn at
+ * @vp_dims, the last pass's for HDR output with @hdr */
+- (void)_chainTargets:(engine_t *)e width:(NSUInteger)width
+               height:(NSUInteger)height viewport:(unsigned)vp_dims
+                  hdr:(BOOL)hdr
+{
+   size_t i;
+   NSUInteger src_w = width;
+   NSUInteger src_h = height;
 
    /* Release existing targets */
    for (i = 0; i < _shader->passes; i++)
    {
-      STRUCT_ASSIGN(_engine.pass[i].rt.view, nil);
-      STRUCT_ASSIGN(_engine.pass[i].feedback.view, nil);
-      memset(&_engine.pass[i].rt, 0, sizeof(_engine.pass[i].rt));
-      memset(&_engine.pass[i].feedback, 0, sizeof(_engine.pass[i].feedback));
+      RARCH_STRUCT_ASSIGN(e->pass[i].rt.view, nil);
+      RARCH_STRUCT_ASSIGN(e->pass[i].feedback.view, nil);
+      memset(&e->pass[i].rt, 0, sizeof(e->pass[i].rt));
+      memset(&e->pass[i].feedback, 0, sizeof(e->pass[i].feedback));
    }
 
-   _engine.mvp_last_pass = _context.uniformsNoRotate->projectionMatrix;
-   int rot = retroarch_get_rotation();
-   
-   width  = (NSUInteger)_size.width;
-   height = (NSUInteger)_size.height;
+   e->mvp_last_pass = _context.uniformsNoRotate->projectionMatrix;
+   int rot = e->media ? 0 : retroarch_get_rotation();
+
+   width  = src_w;
+   height = src_h;
 
    for (i = 0; i < _shader->passes; i++)
    {
@@ -5327,11 +9052,15 @@ typedef struct MTLALIGN(16)
                break;
 
             case RARCH_SCALE_VIEWPORT:
-               width = (NSUInteger)((rot % 2 ? _viewport->height : _viewport->width) * shader_pass->fbo.scale_x);
+               width = (NSUInteger)((rot % 2 ? VIDEO_SCALE_H(vp_dims) : VIDEO_SCALE_W(vp_dims)) * shader_pass->fbo.scale_x);
                break;
 
             case RARCH_SCALE_ABSOLUTE:
                width = shader_pass->fbo.abs_x;
+               break;
+
+            case RARCH_SCALE_ORIGINAL:
+               width = (NSUInteger)(src_w * shader_pass->fbo.scale_x);
                break;
 
             default:
@@ -5339,7 +9068,7 @@ typedef struct MTLALIGN(16)
          }
 
          if (!width)
-            width = _viewport->width;
+            width = VIDEO_SCALE_W(vp_dims);
 
          switch (shader_pass->fbo.type_y)
          {
@@ -5348,11 +9077,15 @@ typedef struct MTLALIGN(16)
                break;
 
             case RARCH_SCALE_VIEWPORT:
-               height = (NSUInteger)((rot % 2 ? _viewport->width : _viewport->height) * shader_pass->fbo.scale_y);
+               height = (NSUInteger)((rot % 2 ? VIDEO_SCALE_W(vp_dims) : VIDEO_SCALE_H(vp_dims)) * shader_pass->fbo.scale_y);
                break;
 
             case RARCH_SCALE_ABSOLUTE:
                height = shader_pass->fbo.abs_y;
+               break;
+
+            case RARCH_SCALE_ORIGINAL:
+               height = (NSUInteger)(src_h * shader_pass->fbo.scale_y);
                break;
 
             default:
@@ -5360,17 +9093,17 @@ typedef struct MTLALIGN(16)
          }
 
          if (!height)
-            height = _viewport->height;
+            height = VIDEO_SCALE_H(vp_dims);
       }
       else if (i == (_shader->passes - 1))
       {
-         width  = rot % 2 ? _viewport->height : _viewport->width;
-         height = rot % 2 ? _viewport->width : _viewport->height;
+         width  = rot % 2 ? VIDEO_SCALE_H(vp_dims) : VIDEO_SCALE_W(vp_dims);
+         height = rot % 2 ? VIDEO_SCALE_W(vp_dims) : VIDEO_SCALE_H(vp_dims);
       }
 
       /* Updating framebuffer size */
 
-      MTLPixelFormat fmt = SelectOptimalPixelFormat(glslang_format_to_metal(_engine.pass[i].semantics.format));
+      MTLPixelFormat fmt = SelectOptimalPixelFormat(glslang_format_to_metal(e->pass[i].semantics.format));
       /* When HDR is on, the last pass needs an explicit RT (the HDR
        * composite pass will later sample from it).  Force allocation
        * regardless of dimension/format match to the viewport.
@@ -5379,14 +9112,14 @@ typedef struct MTLALIGN(16)
        * otherwise RGBA16F gives comfortable precision for the composite. */
       BOOL lastPass = (i == (_shader->passes - 1));
       BOOL forceAllocForHDR = NO;
-      if (lastPass && _hdrEnabled)
+      if (lastPass && hdr)
       {
          forceAllocForHDR = YES;
          /* Must match the attachment format _initPipelines picks, which
           * only honours an HDR format the shader declared itself.  A
           * format derived from preset FBO flags is not an HDR encode, so
           * the composite input stays RGBA16F for it. */
-         if (!(   _engine.pass[i].semantics.explicit_format
+         if (!(   e->pass[i].semantics.explicit_format
                && (   fmt == MTLPixelFormatRGBA16Float
                    || fmt == MTLPixelFormatRGB10A2Unorm)))
             fmt = MTLPixelFormatRGBA16Float;
@@ -5395,15 +9128,15 @@ typedef struct MTLALIGN(16)
       if (   (!lastPass)
           || forceAllocForHDR
           || shader_pass->feedback
-          || (width  != _viewport->width)
-          || (height != _viewport->height)
+          || (width  != VIDEO_SCALE_W(vp_dims))
+          || (height != VIDEO_SCALE_H(vp_dims))
           || fmt != MTLPixelFormatBGRA8Unorm)
       {
-         _engine.pass[i].viewport.width  = width;
-         _engine.pass[i].viewport.height = height;
-         _engine.pass[i].viewport.znear  = 0.0;
-         _engine.pass[i].viewport.zfar   = 1.0;
-         
+         e->pass[i].viewport.width  = width;
+         e->pass[i].viewport.height = height;
+         e->pass[i].viewport.znear  = 0.0;
+         e->pass[i].viewport.zfar   = 1.0;
+
          bool useMipMap = false;
          if (!lastPass)
          {
@@ -5417,14 +9150,14 @@ typedef struct MTLALIGN(16)
         // td.storageMode = MTLStorageModePrivate;
          td.usage       = MTLTextureUsageShaderRead
                         | MTLTextureUsageRenderTarget;
-         
+
          if (useMipMap)
             td.mipmapLevelCount = [self getMipLevels:(unsigned)width height:(unsigned)height];
-         
-         [self _initTexture:&_engine.pass[i].rt withDescriptor:td];
+
+         [self _initTexture:&e->pass[i].rt withDescriptor:td];
 
          if (shader_pass->feedback)
-            [self _initTexture:&_engine.pass[i].feedback withDescriptor:td];
+            [self _initTexture:&e->pass[i].feedback withDescriptor:td];
       }
       else
       {
@@ -5434,16 +9167,375 @@ typedef struct MTLALIGN(16)
              width = height;
              height = tmp;
          }
-         
-         _engine.mvp_last_pass = _context.uniforms->projectionMatrix;
-         _engine.pass[i].rt.size_data.x = width;
-         _engine.pass[i].rt.size_data.y = height;
-         _engine.pass[i].rt.size_data.z = 1.0f / width;
-         _engine.pass[i].rt.size_data.w = 1.0f / height;
+
+         e->mvp_last_pass = _context.uniforms->projectionMatrix;
+         e->pass[i].rt.size_data.x = width;
+         e->pass[i].rt.size_data.y = height;
+         e->pass[i].rt.size_data.z = 1.0f / width;
+         e->pass[i].rt.size_data.w = 1.0f / height;
       }
    }
+}
 
-   resize_render_targets = NO;
+
+- (unsigned)viewerOutputMode
+{
+   enum glslang_format format = SLANG_FORMAT_UNKNOWN;
+   if (!_shader || !_shader->passes) return 0;
+   const pass_semantics_t *last = &_engine.pass[_shader->passes - 1].semantics;
+   if (last->explicit_format) format = last->format;
+   format = glslang_hdr_output_encoding(_shader, format);
+   return format == SLANG_FORMAT_A2B10G10R10_UNORM_PACK32 ? 1
+      : format == SLANG_FORMAT_R16G16B16A16_SFLOAT ? 2 : 0;
+}
+
+- (BOOL)hasViewerShader
+{
+   return _shader && _shader->passes && _engine.pass[0]._viewerState != nil;
+}
+
+/* A view's chain: the main chain's pipelines and lookup textures,
+ * referenced, with semantics that read this chain's own values and
+ * textures - where the main chain's point into it, these point at the
+ * same place in the copy - and constant buffers, render targets and
+ * history of its own. The preset is the main chain's, so its parameters
+ * are the ones edited. NULL when it can't be made. */
+- (metal_view_chain_t *)makeViewChain
+{
+   return [self makeViewChainForMedia:NO];
+}
+
+- (metal_view_chain_t *)makeViewChainForMedia:(BOOL)media
+{
+   size_t i;
+   int j;
+   const char *lo = (const char *)&_engine;
+   const char *hi = lo + sizeof(_engine);
+   metal_view_chain_t *c;
+   unsigned history = media && _shader && _shader->history_size
+      ? _shader->history_size + 1 : 0;
+   if (!_shader || !_shader->passes)
+      return NULL;
+   if (!(c = (metal_view_chain_t *)calloc(1, sizeof(*c) + history * 2 * sizeof(unsigned))))
+      return NULL;
+   gfx_media_history_ring_init(&c->history_ring, (unsigned*)(c + 1), history);
+   if (history) c->engine.history_ring = &c->history_ring;
+#define METAL_REBASE(ptr) (((const char *)(ptr) >= lo && (const char *)(ptr) < hi) \
+      ? (void *)((char *)&c->engine + ((const char *)(ptr) - lo)) : (void *)(ptr))
+
+   c->engine.mvp = _engine.mvp;
+   for (i = 0; i < _shader->luts; i++)
+   {
+      RARCH_STRUCT_ASSIGN(c->engine.luts[i].view, _engine.luts[i].view);
+      c->engine.luts[i].size_data = _engine.luts[i].size_data;
+   }
+   for (i = 0; i < _shader->passes; i++)
+   {
+      const pass_semantics_t *sp = media && _engine.pass[i]._viewerState
+         ? &_engine.pass[i].viewer_semantics : &_engine.pass[i].semantics;
+      pass_semantics_t       *dp = &c->engine.pass[i].semantics;
+      RARCH_STRUCT_ASSIGN(c->engine.pass[i]._state, media && _engine.pass[i]._viewerState
+            ? _engine.pass[i]._viewerState : _engine.pass[i]._state);
+      *dp          = *sp;
+      dp->textures = NULL;
+      for (j = 0; j < SLANG_CBUFFER_MAX; j++)
+         dp->cbuffers[j].uniforms = NULL;
+      if (sp->textures)
+      {
+         int k;
+         int n = sp->texture_count + 1;
+         if (!(dp->textures = (texture_sem_t *)malloc(n * sizeof(*dp->textures))))
+            goto error;
+         memcpy(dp->textures, sp->textures, n * sizeof(*dp->textures));
+         for (k = 0; k < n; k++)
+            dp->textures[k].texture_data = METAL_REBASE(dp->textures[k].texture_data);
+      }
+      for (j = 0; j < SLANG_CBUFFER_MAX; j++)
+      {
+         const cbuffer_sem_t *sb = &sp->cbuffers[j];
+         id<MTLBuffer> src       = _engine.pass[i].buffers[j];
+         if (sb->uniforms)
+         {
+            int k;
+            int n            = sb->uniform_count + 1;
+            uniform_sem_t *u = (uniform_sem_t *)malloc(n * sizeof(*u));
+            if (!u)
+               goto error;
+            memcpy(u, sb->uniforms, n * sizeof(*u));
+            for (k = 0; k < n; k++)
+               u[k].data = METAL_REBASE(u[k].data);
+            dp->cbuffers[j].uniforms = u;
+         }
+         if (src)
+         {
+            id<MTLBuffer> buf = RARCH_AUTORELEASE_R([_context.device
+                  newBufferWithLength:src.length
+                  options:PLATFORM_METAL_RESOURCE_STORAGE_MODE]);
+            if (!buf)
+               goto error;
+            RARCH_STRUCT_ASSIGN(c->engine.pass[i].buffers[j], buf);
+         }
+      }
+   }
+#undef METAL_REBASE
+   return c;
+
+error:
+   [self freeViewChain:c];
+   return NULL;
+}
+
+- (void)freeViewChain:(metal_view_chain_t *)c
+{
+   int i, j;
+   if (!c)
+      return;
+   for (i = 0; i < GFX_MAX_SHADERS; i++)
+   {
+      RARCH_STRUCT_ASSIGN(c->engine.pass[i].rt.view, nil);
+      RARCH_STRUCT_ASSIGN(c->engine.pass[i].feedback.view, nil);
+      RARCH_STRUCT_ASSIGN(c->engine.pass[i]._state, nil);
+      for (j = 0; j < SLANG_CBUFFER_MAX; j++)
+      {
+         RARCH_STRUCT_ASSIGN(c->engine.pass[i].buffers[j], nil);
+         free(c->engine.pass[i].semantics.cbuffers[j].uniforms);
+      }
+      free(c->engine.pass[i].semantics.textures);
+   }
+   for (i = 0; i < GFX_MAX_TEXTURES; i++)
+      RARCH_STRUCT_ASSIGN(c->engine.luts[i].view, nil);
+   for (i = 0; i < GFX_MAX_FRAME_HISTORY + 1; i++)
+      RARCH_STRUCT_ASSIGN(c->engine.frame.texture[i].view, nil);
+   RARCH_STRUCT_ASSIGN(c->src16.view, nil);
+   free(c);
+}
+
+/* View @v's chain made ready and its passes drawn into their render
+ * targets, but for a last pass that draws into each placement: the view
+ * put into the chain's history, behind the history the preset keeps for
+ * a @fresh frame - written straight out of a frame deferFrame:pitch: put
+ * off, else copied out of the frame. @vp_dims is the size its first
+ * placement is drawn at. */
+- (void)renderViewChain:(metal_view_chain_t *)c
+                   view:(const struct retro_video_view *)v
+               viewport:(unsigned)vp_dims fresh:(bool)fresh
+{
+   [self renderExternalViewChain:c source:nil view:v viewport:vp_dims fresh:fresh];
+}
+
+- (void)renderExternalViewChain:(metal_view_chain_t *)c source:(id<MTLTexture>)external
+                   view:(const struct retro_video_view *)v
+               viewport:(unsigned)vp_dims fresh:(bool)fresh
+{
+   unsigned dims      = VIDEO_SCALE_PACK(v->width, v->height);
+   id<MTLTexture> src = external ? external : _engine.frame.texture[0].view;
+   gfx_media_history_ring_t *history = external && _shader->history_size
+         && c->history_ring.count == _shader->history_size + 1
+      ? &c->history_ring : NULL;
+   bool borrow;
+   if (history && c->engine.history_ring != history)
+      c->history_made = false;
+   if (!history) c->history_ring.valid = false;
+   c->engine.history_ring = history;
+   c->engine.media = external != nil;
+   borrow = history && c->media_owner && c->media_owner->_mediaBorrowable;
+   if (borrow && !c->media_owner->_mediaTextureCount)
+   {
+      if (!c->media_owner->_mediaTextures)
+         c->media_owner->_mediaTextures = (__typeof__(c->media_owner->_mediaTextures))calloc(GFX_MAX_FRAME_HISTORY + 2,
+               sizeof(*c->media_owner->_mediaTextures));
+      if (!c->media_owner->_mediaTextures) borrow = false;
+      else
+      {
+         RARCH_STRUCT_ASSIGN(c->media_owner->_mediaTextures[0], src);
+         c->media_owner->_mediaTextureCount = 1;
+      }
+   }
+   if (c->history_borrowed != borrow) c->history_made = false;
+   c->history_borrowed = borrow;
+   if (external)
+      for (unsigned i = 0; i < _shader->passes; i++)
+         hdr_viewer_colour_rows(c->engine.pass[i].viewer_colour_rows,
+               _context.hdrEnabled && external.pixelFormat == MTLPixelFormatRGBA16Float,
+               _shaderEmitsHDR10 || _shaderEmitsHDR16 ? _hdrPaperWhiteNits : [_context hdrMenuNits],
+               _hdrExpandGamut);
+
+   c->engine.frame.valid = false;
+   if (external && !_shader->history_size)
+   {
+      RARCH_STRUCT_ASSIGN(c->engine.frame.texture[0].view, external);
+      c->engine.frame.texture[0].size_data.x = v->width;
+      c->engine.frame.texture[0].size_data.y = v->height;
+      c->engine.frame.texture[0].size_data.z = 1.0f / v->width;
+      c->engine.frame.texture[0].size_data.w = 1.0f / v->height;
+      c->history_made = true;
+   }
+   else if (src && (fresh || !c->history_made))
+   {
+      unsigned k;
+      unsigned n                     = _shader->history_size + 1;
+      id<MTLTexture> front           = c->engine.frame.texture[0].view;
+      id<MTLBlitCommandEncoder> bce;
+      texture_t *destination = &c->engine.frame.texture[0];
+      unsigned slot = 0;
+      bool repeated = false;
+      if (     !c->history_made
+            || !front
+            || front.width       != v->width
+            || front.height      != v->height
+            || front.pixelFormat != src.pixelFormat)
+      {
+         MTLTextureDescriptor *td = [MTLTextureDescriptor
+            texture2DDescriptorWithPixelFormat:src.pixelFormat
+            width:v->width height:v->height mipmapped:NO];
+         /* Written by a 16-bit format's conversion too */
+         td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+         for (k = 0; k < n; k++)
+            [self _initTexture:&c->engine.frame.texture[k] withDescriptor:td];
+         if (history)
+            gfx_media_history_ring_init(history, history->order, n);
+         c->history_made = true;
+         if (c->media_history) c->media_history->copies = 0;
+      }
+      else if (fresh && n > 1 && !history)
+      {
+         texture_t tmp = c->engine.frame.texture[n - 1];
+         for (k = n - 1; k > 0; k--)
+            c->engine.frame.texture[k] = c->engine.frame.texture[k - 1];
+         c->engine.frame.texture[0] = tmp;
+      }
+      if (history)
+      {
+         repeated = history->valid && !gfx_media_history_needed(c->media_history, 1);
+         slot = gfx_media_history_ring_target(history, repeated);
+         destination = &c->engine.frame.texture[slot];
+         if (!destination->view)
+         {
+            c->history_made = false;
+            if (c->media_history) c->media_history->copies = 0;
+         }
+      }
+      if (destination->view && fresh && !external && _pendingSrc)
+      {
+         id<MTLTexture> dst = destination->view;
+         NSUInteger at      = (NSUInteger)v->y * _pendingPitch
+            + (NSUInteger)v->x * _bpp;
+         bool convert       = (   _format != RPixelFormatBGRA8Unorm
+                               && _format != RPixelFormatBGRX8Unorm
+                               && _format != RPixelFormatBGR10A2Unorm);
+         /* A 16-bit view goes in as it is, then is converted as the
+          * frame would have been */
+         if (convert)
+         {
+            if (     !c->src16.view
+                  || c->src16.view.width  != v->width
+                  || c->src16.view.height != v->height)
+            {
+               MTLTextureDescriptor *td = [MTLTextureDescriptor
+                  texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Uint
+                  width:v->width height:v->height mipmapped:NO];
+               [self _initTexture:&c->src16 withDescriptor:td];
+            }
+            dst = c->src16.view;
+         }
+         if (_pendingMem >= 0)
+         {
+            /* Already where the GPU reads it: blitted out of there */
+            id<MTLCommandBuffer> cb = _context.blitCommandBuffer;
+            bce = [cb blitCommandEncoder];
+            [bce copyFromBuffer:_mem[_pendingMem]
+                   sourceOffset:_pendingOff + at
+              sourceBytesPerRow:_pendingPitch
+            sourceBytesPerImage:0
+                     sourceSize:MTLSizeMake(v->width, v->height, 1)
+                      toTexture:dst
+               destinationSlice:0
+               destinationLevel:0
+              destinationOrigin:MTLOriginMake(0, 0, 0)];
+            [bce endEncoding];
+            RARCH_ASSIGN(_memReader[_pendingMem], cb);
+         }
+         else
+            [dst replaceRegion:MTLRegionMake2D(0, 0, v->width, v->height)
+                   mipmapLevel:0
+                     withBytes:(const uint8_t*)_pendingSrc + at
+                   bytesPerRow:_pendingPitch];
+         if (convert)
+            [_context convertFormat:_format from:dst
+                                 to:destination->view];
+         if (!_writtenSeen)
+         {
+            _writtenSeen = true;
+            RARCH_LOG("[Metal] Views' presets have each view of a software "
+                  "frame written straight in.\n");
+         }
+      }
+      else if (borrow && destination->view && !repeated)
+      {
+         /* The pool refuses writes to every texture still held here.
+          * Logical aliases share this slot until the ring evicts them. */
+         RARCH_STRUCT_ASSIGN(destination->view, src);
+         destination->size_data.x = v->width;
+         destination->size_data.y = v->height;
+         destination->size_data.z = 1.0f / v->width;
+         destination->size_data.w = 1.0f / v->height;
+         gfx_media_history_written(c->media_history);
+         gfx_media_history_ring_advance(history, slot);
+      }
+      else if (destination->view && !repeated
+            && gfx_media_history_needed(c->media_history, history ? 1 : n))
+      {
+         bce = [_context.blitCommandBuffer blitCommandEncoder];
+         [bce copyFromTexture:src
+                  sourceSlice:0
+                  sourceLevel:0
+                 sourceOrigin:MTLOriginMake(v->x, v->y, 0)
+                   sourceSize:MTLSizeMake(v->width, v->height, 1)
+                    toTexture:destination->view
+             destinationSlice:0
+             destinationLevel:0
+            destinationOrigin:MTLOriginMake(0, 0, 0)];
+         [bce endEncoding];
+         if (bce)
+         {
+            gfx_media_history_written(c->media_history);
+            if (history) gfx_media_history_ring_advance(history, slot);
+         }
+      }
+      if (history && repeated)
+         gfx_media_history_ring_advance(history, slot);
+   }
+
+   if (c->rt_frame_dims != dims || c->rt_vp_dims != vp_dims)
+   {
+      [self _chainTargets:&c->engine width:v->width height:v->height
+                 viewport:vp_dims hdr:(external && _context.hdrEnabled)];
+      c->rt_frame_dims = dims;
+      c->rt_vp_dims    = vp_dims;
+   }
+   c->engine.frame.output_size.x = VIDEO_SCALE_W(vp_dims);
+   c->engine.frame.output_size.y = VIDEO_SCALE_H(vp_dims);
+   c->engine.frame.output_size.z = 1.0f / VIDEO_SCALE_W(vp_dims);
+   c->engine.frame.output_size.w = 1.0f / VIDEO_SCALE_H(vp_dims);
+
+   if (!metal_history_texture(&c->engine, 0)->view)
+      return;
+   [self _chainFeedback:&c->engine];
+   [self _chainRender:&c->engine context:_context backBuffer:NO];
+}
+
+- (id<MTLTexture>)viewChainFinal:(metal_view_chain_t *)c
+{
+   if (!c->engine.frame.valid)
+      return nil;
+   return c->engine.pass[_shader->passes - 1].rt.view;
+}
+
+- (BOOL)bindViewChainLast:(metal_view_chain_t *)c
+                  encoder:(id<MTLRenderCommandEncoder>)rce
+{
+   return c->engine.frame.valid
+      && [self _chainBind:&c->engine pass:_shader->passes - 1 encoder:rce];
 }
 
 - (void)_freeVideoShader:(struct video_shader *)shader
@@ -5455,23 +9547,34 @@ typedef struct MTLALIGN(16)
    for (i = 0; i < GFX_MAX_SHADERS; i++)
    {
       int j;
-      STRUCT_ASSIGN(_engine.pass[i].rt.view, nil);
-      STRUCT_ASSIGN(_engine.pass[i].feedback.view, nil);
+      RARCH_STRUCT_ASSIGN(_engine.pass[i].rt.view, nil);
+      RARCH_STRUCT_ASSIGN(_engine.pass[i].feedback.view, nil);
       memset(&_engine.pass[i].rt, 0, sizeof(_engine.pass[i].rt));
       memset(&_engine.pass[i].feedback, 0, sizeof(_engine.pass[i].feedback));
 
-      STRUCT_ASSIGN(_engine.pass[i]._state, nil);
+      RARCH_STRUCT_ASSIGN(_engine.pass[i]._state, nil);
+      RARCH_STRUCT_ASSIGN(_engine.pass[i]._viewerState, nil);
+      free(_engine.pass[i].semantics.textures);
+      free(_engine.pass[i].viewer_semantics.textures);
+      for (j = 0; j < SLANG_CBUFFER_MAX; j++)
+      {
+         free(_engine.pass[i].semantics.cbuffers[j].uniforms);
+         free(_engine.pass[i].viewer_semantics.cbuffers[j].uniforms);
+      }
+      memset(&_engine.pass[i].semantics, 0, sizeof(_engine.pass[i].semantics));
+      memset(&_engine.pass[i].viewer_semantics, 0, sizeof(_engine.pass[i].viewer_semantics));
 
       for (j = 0; j < SLANG_CBUFFER_MAX; j++)
       {
-         STRUCT_ASSIGN(_engine.pass[i].buffers[j], nil);
+         RARCH_STRUCT_ASSIGN(_engine.pass[i].buffers[j], nil);
       }
    }
 
    for (i = 0; i < GFX_MAX_TEXTURES; i++)
    {
-      STRUCT_ASSIGN(_engine.luts[i].view, nil);
+      RARCH_STRUCT_ASSIGN(_engine.luts[i].view, nil);
    }
+   metal_sensor_readers_sync(&_engine, &_sensorReaders);
 
    free(shader);
 }
@@ -5520,8 +9623,10 @@ typedef struct MTLALIGN(16)
    @try
    {
       unsigned i;
+      uint8_t lut_read[GFX_MAX_TEXTURES];
       texture_t *source = NULL;
-      if (!video_shader_load_preset_into_shader(path.UTF8String, shader))
+      if (!video_shader_load_preset_into_shader(path.UTF8String, shader)
+            || !video_shader_check_hdr_output(shader, _context.hdrOutputMode))
          return NO;
 
       source = &_engine.frame.texture[0];
@@ -5571,17 +9676,13 @@ typedef struct MTLALIGN(16)
                &_engine.pass[i].core_aspect_rot, /* OriginalAspectRotated */
                &_engine.pass[i].total_subframes, /* TotalSubFrames */
                &_engine.pass[i].current_subframe,/* CurrentSubFrame */
-               /* The HDR and sensor semantics have no Metal source yet;
-                * slang_process leaves an unwired slot at its zero
-                * default. The table is positional, so they are named
-                * here to keep SwapCount at its index. */
-               NULL,                             /* HDRMode */
-               NULL,                             /* BrightnessNits */
-               NULL,                             /* Scanlines */
-               NULL,                             /* SubpixelLayout */
-               NULL,                             /* ExpandGamut */
-               NULL,                             /* InverseTonemap */
-               NULL,                             /* HDR10 */
+               &_engine.pass[i].hdr_mode,         /* HDRMode */
+               &_engine.pass[i].paper_white_nits, /* BrightnessNits */
+               &_engine.pass[i].scanlines,        /* Scanlines */
+               &_engine.pass[i].subpixel_layout,  /* SubpixelLayout */
+               &_engine.pass[i].expand_gamut,     /* ExpandGamut */
+               &_engine.pass[i].inverse_tonemap, /* InverseTonemap */
+               &_engine.pass[i].hdr10,            /* HDR10 */
                NULL,                             /* Gyroscope */
                NULL,                             /* Accelerometer */
                NULL,                             /* AccelerometerRest */
@@ -5590,190 +9691,237 @@ typedef struct MTLALIGN(16)
          };
          /* clang-format on */
 
-         if (!slang_process(shader, i, RARCH_SHADER_METAL, 20000, &semantics_map, &_engine.pass[i].semantics))
-            return NO;
+         semantics_map.uniforms[SLANG_SEMANTIC_PAPER_WHITE_ALIAS] =
+               semantics_map.uniforms[SLANG_SEMANTIC_PAPER_WHITE_NITS];
+         semantics_map.uniforms[SLANG_SEMANTIC_PEAK_NITS] =
+               &_engine.pass[i].peak_nits;
+         semantics_map.uniforms[SLANG_SEMANTIC_MAX_NITS_ALIAS] =
+               semantics_map.uniforms[SLANG_SEMANTIC_PEAK_NITS];
+         semantics_map.uniforms[SLANG_SEMANTIC_PASSTHROUGH] =
+               &_engine.pass[i].passthrough;
+         semantics_map.uniforms[SLANG_SEMANTIC_ENABLE_HDR] =
+               &_engine.pass[i].enable_hdr;
+
+         unsigned variants = 1;
+#ifdef HAVE_RSLC
+         if (_hdrEnabled) variants = 2;
+#endif
+         for (unsigned variant = 0; variant < variants; variant++)
+         {
+            pass_semantics_t *sem = variant ? &_engine.pass[i].viewer_semantics
+               : &_engine.pass[i].semantics;
+            semantics_map.viewer_colour = variant != 0;
+            if (variant)
+            {
+               semantics_map.uniforms[SLANG_SEMANTIC_VIEWER_COLOUR0] = _engine.pass[i].viewer_colour_rows;
+               semantics_map.uniforms[SLANG_SEMANTIC_VIEWER_COLOUR1] = _engine.pass[i].viewer_colour_rows + 4;
+               semantics_map.uniforms[SLANG_SEMANTIC_VIEWER_COLOUR2] = _engine.pass[i].viewer_colour_rows + 8;
+            }
+            if (!slang_process(shader, i, RARCH_SHADER_METAL, 20000, &semantics_map, sem))
+               return NO;
 
 #ifdef DEBUG
-         bool save_msl    = true;
+            bool save_msl    = true;
 #else
-         bool save_msl    = false;
+            bool save_msl    = false;
 #endif
-         NSString *vs_src = [NSString stringWithUTF8String:shader->pass[i].source.string.vertex];
-         NSString *fs_src = [NSString stringWithUTF8String:shader->pass[i].source.string.fragment];
+            NSString *vs_src = [NSString stringWithUTF8String:shader->pass[i].source.string.vertex];
+            NSString *fs_src = [NSString stringWithUTF8String:shader->pass[i].source.string.fragment];
 
-         /* Vertex descriptor */
-         @try
-         {
-            NSError *err;
-            MTLVertexDescriptor *vd      = [MTLVertexDescriptor new];
-            vd.attributes[0].offset      = offsetof(VertexSlang, position);
-            vd.attributes[0].format      = MTLVertexFormatFloat4;
-            vd.attributes[0].bufferIndex = 4;
-            vd.attributes[1].offset      = offsetof(VertexSlang, texCoord);
-            vd.attributes[1].format      = MTLVertexFormatFloat2;
-            vd.attributes[1].bufferIndex = 4;
-            vd.layouts[4].stride         = sizeof(VertexSlang);
-            vd.layouts[4].stepFunction   = MTLVertexStepFunctionPerVertex;
-
-            MTLRenderPipelineDescriptor *psd = [MTLRenderPipelineDescriptor new];
-
-            psd.label = [[NSString stringWithUTF8String:shader->pass[i].source.path]
-                          stringByReplacingOccurrencesOfString:shadersPath withString:@""];
-
-            MTLRenderPipelineColorAttachmentDescriptor *ca = psd.colorAttachments[0];
-
-            /* Pipeline colour-attachment format must match the render target
-             * the pass will bind.  For intermediate passes this is whatever
-             * the shader asked for, optimised; for the last pass it's the
-             * drawable format in SDR mode, or the HDR offscreen format in
-             * HDR mode.
-             *
-             * Shader-emitted HDR: if the shader preset explicitly requested
-             * A2B10G10R10 (HDR10 PQ) or R16G16B16A16_SFLOAT (FP16 HDR16) as
-             * its last-pass format, honour that even when HDR is on — the
-             * composite fragment switches paths based on that via
-             * Context.setHDRShaderEmitsHDR10/emitsHDR16. */
-            BOOL lastPass = (i == shader->passes - 1);
-            MTLPixelFormat fmt = SelectOptimalPixelFormat(glslang_format_to_metal(_engine.pass[i].semantics.format));
-            BOOL passEmitsHDR10 = NO;
-            BOOL passEmitsHDR16 = NO;
-            if (lastPass)
+            /* Vertex descriptor */
+            @try
             {
-               /* Only a format the shader declared itself (#pragma format)
-                * means the shader performed its own HDR encode.  A format
-                * derived from preset FBO flags (float_framebuffer /
-                * rgb10_framebuffer) carries no such intent, so it must not
-                * put the composite pass into passthrough. */
-               if (_engine.pass[i].semantics.explicit_format)
+               NSError *err;
+               MTLVertexDescriptor *vd      = RARCH_AUTORELEASE_R([MTLVertexDescriptor new]);
+               vd.attributes[0].offset      = offsetof(VertexSlang, position);
+               vd.attributes[0].format      = MTLVertexFormatFloat4;
+               vd.attributes[0].bufferIndex = 4;
+               vd.attributes[1].offset      = offsetof(VertexSlang, texCoord);
+               vd.attributes[1].format      = MTLVertexFormatFloat2;
+               vd.attributes[1].bufferIndex = 4;
+               vd.layouts[4].stride         = sizeof(VertexSlang);
+               vd.layouts[4].stepFunction   = MTLVertexStepFunctionPerVertex;
+
+               MTLRenderPipelineDescriptor *psd = RARCH_AUTORELEASE_R([MTLRenderPipelineDescriptor new]);
+
+               psd.label = [[NSString stringWithUTF8String:shader->pass[i].source.path]
+                             stringByReplacingOccurrencesOfString:shadersPath withString:@""];
+
+               MTLRenderPipelineColorAttachmentDescriptor *ca = psd.colorAttachments[0];
+
+               /* Pipeline colour-attachment format must match the render target
+                * the pass will bind.  For intermediate passes this is whatever
+                * the shader asked for, optimised; for the last pass it's the
+                * drawable format in SDR mode, or the HDR offscreen format in
+                * HDR mode.
+                *
+                * Shader-emitted HDR: if the shader preset explicitly requested
+                * A2B10G10R10 (HDR10 PQ) or R16G16B16A16_SFLOAT (FP16 HDR16) as
+                * its last-pass format, honour that even when HDR is on — the
+                * composite fragment switches paths based on that via
+                * Context.setHDRShaderEmitsHDR10/emitsHDR16. */
+               BOOL lastPass = (i == shader->passes - 1);
+               MTLPixelFormat fmt = SelectOptimalPixelFormat(glslang_format_to_metal(_engine.pass[i].semantics.format));
+               BOOL passEmitsHDR10 = NO;
+               BOOL passEmitsHDR16 = NO;
+               if (lastPass)
                {
-                  if (   _engine.pass[i].semantics.format == SLANG_FORMAT_A2B10G10R10_UNORM_PACK32
-                      || _engine.pass[i].semantics.format == SLANG_FORMAT_A2B10G10R10_UINT_PACK32)
-                     passEmitsHDR10 = YES;
-                  else if (_engine.pass[i].semantics.format == SLANG_FORMAT_R16G16B16A16_SFLOAT)
-                     passEmitsHDR16 = YES;
+                  /* Only a format the shader declared itself (#pragma format)
+                   * means the shader performed its own HDR encode.  A format
+                   * derived from preset FBO flags (float_framebuffer /
+                   * rgb10_framebuffer) carries no such intent, so it must not
+                   * put the composite pass into passthrough. */
+                  if (_engine.pass[i].semantics.explicit_format)
+                  {
+                     if (   _engine.pass[i].semantics.format == SLANG_FORMAT_A2B10G10R10_UNORM_PACK32
+                         || _engine.pass[i].semantics.format == SLANG_FORMAT_A2B10G10R10_UINT_PACK32)
+                        passEmitsHDR10 = YES;
+                     else if (_engine.pass[i].semantics.format == SLANG_FORMAT_R16G16B16A16_SFLOAT)
+                        passEmitsHDR16 = YES;
+                  }
+
+                  if (video_shader_get_hdr_mode(shader) >= 0)
+                  {
+                     passEmitsHDR10 = video_shader_get_hdr_mode(shader) == 1;
+                     passEmitsHDR16 = video_shader_get_hdr_mode(shader) == 2;
+                  }
+
+                  /* Method-scope flags — will be pushed to Context after the loop. */
+                  _shaderEmitsHDR10 = passEmitsHDR10;
+                  _shaderEmitsHDR16 = passEmitsHDR16;
+
+                  if (_hdrEnabled)
+                  {
+                     /* Match RT format picked in _updateRenderTargets. */
+                     if (passEmitsHDR10)
+                        fmt = MTLPixelFormatRGB10A2Unorm;
+                     else
+                        fmt = MTLPixelFormatRGBA16Float;
+                  }
                }
+               ca.pixelFormat = fmt;
 
-               /* Method-scope flags — will be pushed to Context after the loop. */
-               _shaderEmitsHDR10 = passEmitsHDR10;
-               _shaderEmitsHDR16 = passEmitsHDR16;
+               /* TODO/FIXME (sgc): confirm we never need blending for render passes */
+               ca.blendingEnabled             = NO;
+               ca.sourceAlphaBlendFactor      = MTLBlendFactorSourceAlpha;
+               ca.sourceRGBBlendFactor        = MTLBlendFactorSourceAlpha;
+               ca.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+               ca.destinationRGBBlendFactor   = MTLBlendFactorOneMinusSourceAlpha;
 
-               if (_hdrEnabled)
-               {
-                  /* Match RT format picked in _updateRenderTargets. */
-                  if (passEmitsHDR10)
-                     fmt = MTLPixelFormatRGB10A2Unorm;
-                  else
-                     fmt = MTLPixelFormatRGBA16Float;
-               }
-            }
-            ca.pixelFormat = fmt;
+               psd.sampleCount                = 1;
+               psd.vertexDescriptor           = vd;
 
-            /* TODO/FIXME (sgc): confirm we never need blending for render passes */
-            ca.blendingEnabled             = NO;
-            ca.sourceAlphaBlendFactor      = MTLBlendFactorSourceAlpha;
-            ca.sourceRGBBlendFactor        = MTLBlendFactorSourceAlpha;
-            ca.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-            ca.destinationRGBBlendFactor   = MTLBlendFactorOneMinusSourceAlpha;
-
-            psd.sampleCount                = 1;
-            psd.vertexDescriptor           = vd;
-
-            id<MTLLibrary>             lib = [_context.device newLibraryWithSource:vs_src options:nil error:&err];
-            if (err != nil)
-            {
-               if (lib == nil)
-               {
-                  save_msl = true;
-                  RARCH_ERR("[Metal] Unable to compile vertex shader: %s.\n", err.localizedDescription.UTF8String);
-                  return NO;
-               }
-#if DEBUG
-               RARCH_WARN("[Metal] Warnings compiling vertex shader: %s.\n", err.localizedDescription.UTF8String);
-#endif
-            }
-
-            psd.vertexFunction = [lib newFunctionWithName:@"main0"];
-
-            lib = [_context.device newLibraryWithSource:fs_src options:nil error:&err];
-            if (err != nil)
-            {
-               if (lib == nil)
-               {
-                  save_msl = true;
-                  RARCH_ERR("[Metal] Unable to compile fragment shader: %s.\n", err.localizedDescription.UTF8String);
-                  return NO;
-               }
-#if DEBUG
-               RARCH_WARN("[Metal] Warnings compiling fragment shader: %s.\n", err.localizedDescription.UTF8String);
-#endif
-            }
-            psd.fragmentFunction = [lib newFunctionWithName:@"main0"];
-
-            STRUCT_ASSIGN(_engine.pass[i]._state,
-                          [_context.device newRenderPipelineStateWithDescriptor:psd error:&err]);
-            if (err != nil)
-            {
-               save_msl = true;
-               RARCH_ERR("[Metal] Error creating pipeline state for pass %d: %s.\n", i,
-                         err.localizedDescription.UTF8String);
-               return NO;
-            }
-
-            for (unsigned j = 0; j < SLANG_CBUFFER_MAX; j++)
-            {
-               unsigned int size = _engine.pass[i].semantics.cbuffers[j].size;
-               if (size == 0)
-                  continue;
-
-                id<MTLBuffer> buf = [_context.device newBufferWithLength:size options:PLATFORM_METAL_RESOURCE_STORAGE_MODE];
-               STRUCT_ASSIGN(_engine.pass[i].buffers[j], buf);
-            }
-         } @finally
-         {
-            if (save_msl)
-            {
-               NSError *err = nil;
-               NSString *basePath = [[NSString stringWithUTF8String:shader->pass[i].source.path] stringByDeletingPathExtension];
-
-               /* Saving Metal shader files... */
-
-               [vs_src writeToFile:[basePath stringByAppendingPathExtension:@"vs.metal"]
-                        atomically:NO
-                          encoding:NSStringEncodingConversionAllowLossy
-                             error:&err];
+               id<MTLLibrary>             lib = RARCH_AUTORELEASE_R([_context.device newLibraryWithSource:vs_src options:nil error:&err]);
                if (err != nil)
                {
-                  RARCH_ERR("[Metal] Unable to save vertex shader source: %s.\n", err.localizedDescription.UTF8String);
+                  if (lib == nil)
+                  {
+                     save_msl = true;
+                     RARCH_ERR("[Metal] Unable to compile vertex shader: %s.\n", err.localizedDescription.UTF8String);
+                     return NO;
+                  }
+#if DEBUG
+                  RARCH_WARN("[Metal] Warnings compiling vertex shader: %s.\n", err.localizedDescription.UTF8String);
+#endif
                }
 
-               err = nil;
-               [fs_src writeToFile:[basePath stringByAppendingPathExtension:@"fs.metal"]
-                        atomically:NO
-                          encoding:NSStringEncodingConversionAllowLossy
-                             error:&err];
+               psd.vertexFunction = RARCH_AUTORELEASE_R([lib newFunctionWithName:@"main0"]);
+
+               lib = RARCH_AUTORELEASE_R([_context.device newLibraryWithSource:fs_src options:nil error:&err]);
                if (err != nil)
                {
-                  RARCH_ERR("[Metal] Unable to save fragment shader source: %s.\n",
+                  if (lib == nil)
+                  {
+                     save_msl = true;
+                     RARCH_ERR("[Metal] Unable to compile fragment shader: %s.\n", err.localizedDescription.UTF8String);
+                     return NO;
+                  }
+#if DEBUG
+                  RARCH_WARN("[Metal] Warnings compiling fragment shader: %s.\n", err.localizedDescription.UTF8String);
+#endif
+               }
+               psd.fragmentFunction = RARCH_AUTORELEASE_R([lib newFunctionWithName:@"main0"]);
+
+               id<MTLRenderPipelineState> state = RARCH_AUTORELEASE_R(
+                     [_context.device newRenderPipelineStateWithDescriptor:psd error:&err]);
+               if (variant)
+                  RARCH_STRUCT_ASSIGN(_engine.pass[i]._viewerState, state);
+               else
+                  RARCH_STRUCT_ASSIGN(_engine.pass[i]._state, state);
+               if (err != nil)
+               {
+                  save_msl = true;
+                  RARCH_ERR("[Metal] Error creating pipeline state for pass %d: %s.\n", i,
                             err.localizedDescription.UTF8String);
+                  return NO;
                }
+
+            } @finally
+            {
+               if (save_msl)
+               {
+                  NSError *err = nil;
+                  NSString *basePath = [[NSString stringWithUTF8String:shader->pass[i].source.path] stringByDeletingPathExtension];
+
+                  /* Saving Metal shader files... */
+
+                  [vs_src writeToFile:[basePath stringByAppendingPathExtension:@"vs.metal"]
+                           atomically:NO
+                             encoding:NSStringEncodingConversionAllowLossy
+                                error:&err];
+                  if (err != nil)
+                  {
+                     RARCH_ERR("[Metal] Unable to save vertex shader source: %s.\n", err.localizedDescription.UTF8String);
+                  }
+
+                  err = nil;
+                  [fs_src writeToFile:[basePath stringByAppendingPathExtension:@"fs.metal"]
+                           atomically:NO
+                             encoding:NSStringEncodingConversionAllowLossy
+                                error:&err];
+                  if (err != nil)
+                  {
+                     RARCH_ERR("[Metal] Unable to save fragment shader source: %s.\n",
+                               err.localizedDescription.UTF8String);
+                  }
+               }
+
+               free(shader->pass[i].source.string.vertex);
+               free(shader->pass[i].source.string.fragment);
+
+               shader->pass[i].source.string.vertex   = NULL;
+               shader->pass[i].source.string.fragment = NULL;
             }
-
-            free(shader->pass[i].source.string.vertex);
-            free(shader->pass[i].source.string.fragment);
-
-            shader->pass[i].source.string.vertex   = NULL;
-            shader->pass[i].source.string.fragment = NULL;
+         }
+         for (unsigned j = 0; j < SLANG_CBUFFER_MAX; j++)
+         {
+            unsigned size = _engine.pass[i].semantics.cbuffers[j].size;
+            if (_engine.pass[i].viewer_semantics.cbuffers[j].size > size)
+               size = _engine.pass[i].viewer_semantics.cbuffers[j].size;
+            if (!size) continue;
+            id<MTLBuffer> buf = RARCH_AUTORELEASE_R([_context.device
+                  newBufferWithLength:size options:PLATFORM_METAL_RESOURCE_STORAGE_MODE]);
+            if (!buf) return NO;
+            RARCH_STRUCT_ASSIGN(_engine.pass[i].buffers[j], buf);
          }
       }
       
       id<MTLBlitCommandEncoder> bce = [_context.blitCommandBuffer blitCommandEncoder];
 
+      /* The LUTs some pass samples or takes the size of: one no pass
+       * reads is never decoded */
+      memset(lut_read, 0, sizeof(lut_read));
+      for (i = 0; i < shader->passes; i++)
+         slang_semantics_luts_read(&_engine.pass[i].semantics,
+               &_engine.luts[0].view, &_engine.luts[0].size_data,
+               sizeof(*_engine.luts), shader->luts, lut_read);
+
       for (i = 0; i < shader->luts; i++)
       {
          struct texture_image image;
-         image.pixels               = NULL;
-         image.width                = 0;
-         image.height               = 0;
+         if (!lut_read[i])
+            continue;
+         memset(&image, 0, sizeof(image));
          image.supports_rgba        = true;
 
          if (!image_texture_load(&image, shader->lut[i].path))
@@ -5811,6 +9959,7 @@ typedef struct MTLALIGN(16)
    {
       if (shader)
          [self _freeVideoShader:shader];
+      metal_sensor_readers_sync(&_engine, &_sensorReaders);
    }
 
    /* Tell Context what the shader chain's final output looks like.
@@ -5849,27 +9998,72 @@ typedef struct MTLALIGN(16)
 - (instancetype)initWithContext:(Context *)context
 {
    if (self = [super init])
-      _context = context;
+      _context = RARCH_RETAIN(context);
    return self;
 }
+
+#if !__has_feature(objc_arc)
+- (void)dealloc
+{
+   [_context release];
+   [_images release];
+   [(id)_vert release];
+   [super dealloc];
+}
+#endif
 
 - (bool)loadImages:(const struct texture_image *)images count:(NSUInteger)count
 {
    size_t i;
    [self _freeImages];
 
-   _images = [NSMutableArray arrayWithCapacity:count];
+   /* Factory result is autoreleased -- must be retained into the ivar
+    * or an MRC build reads a dead array on the next frame. */
+   RARCH_ASSIGN(_images, [NSMutableArray arrayWithCapacity:count]);
 
    NSUInteger needed = sizeof(SpriteVertex) * count * 4;
    if (!_vert || _vert.length < needed)
-      _vert = [_context.device newBufferWithLength:needed options:PLATFORM_METAL_RESOURCE_STORAGE_MODE];
+      RARCH_ASSIGN(_vert, RARCH_AUTORELEASE_R([_context.device newBufferWithLength:needed options:PLATFORM_METAL_RESOURCE_STORAGE_MODE]));
 
    for (i = 0; i < count; i++)
    {
-      _images[i] = [_context newTexture:images[i] mipmapped:NO];
+      /* nil into an NSMutableArray is an exception, not an empty
+       * slot: a texture that could not be made ends the page here,
+       * with the images before it and nothing after. */
+      id<MTLTexture> tex = RARCH_AUTORELEASE_R([_context newTexture:images[i] mipmapped:NO]);
+      if (!tex)
+         return NO;
+      _images[i] = tex;
       [self updateVertexX:0 y:0 w:1 h:1 index:i];
       [self updateTextureCoordsX:0 y:0 w:1 h:1 index:i];
-      [self _updateColorRed:1.0 green:1.0 blue:1.0 alpha:1.0 index:i];
+      [self _updateColor:RGBA16_WHITE index:i];
+   }
+
+   _vertDirty = YES;
+
+   return YES;
+}
+
+- (bool)loadTextures:(const uintptr_t *)textures count:(NSUInteger)count
+{
+   size_t i;
+   [self _freeImages];
+
+   RARCH_ASSIGN(_images, [NSMutableArray arrayWithCapacity:count]);
+
+   NSUInteger needed = sizeof(SpriteVertex) * count * 4;
+   if (!_vert || _vert.length < needed)
+      RARCH_ASSIGN(_vert, RARCH_AUTORELEASE_R([_context.device newBufferWithLength:needed options:PLATFORM_METAL_RESOURCE_STORAGE_MODE]));
+
+   for (i = 0; i < count; i++)
+   {
+      Texture *t = (__bridge Texture *)(void *)textures[i];
+      if (!t.texture)
+         return NO;
+      _images[i] = t.texture;
+      [self updateVertexX:0 y:0 w:1 h:1 index:i];
+      [self updateTextureCoordsX:0 y:0 w:1 h:1 index:i];
+      [self _updateColor:RGBA16_WHITE index:i];
    }
 
    _vertDirty = YES;
@@ -5899,16 +10093,23 @@ typedef struct MTLALIGN(16)
    }
 }
 
+/* The four vertices of sprite @index, or NULL when the buffer has no
+ * such sprite: no page loaded, a buffer that could not be made, an
+ * index off the end. The setters are called whenever the frontend
+ * likes, not only after a load that worked. */
 - (SpriteVertex *)_getForIndex:(NSUInteger)index
 {
    SpriteVertex *pv = (SpriteVertex *)_vert.contents;
+   if (!pv || (index + 1) * 4 * sizeof(SpriteVertex) > _vert.length)
+      return NULL;
    return &pv[index * 4];
 }
 
-- (void)_updateColorRed:(float)r green:(float)g blue:(float)b alpha:(float)a index:(NSUInteger)index
+- (void)_updateColor:(uint64_t)color index:(NSUInteger)index
 {
-   simd_float4 color = simd_make_float4(r, g, b, a);
    SpriteVertex *pv  = [self _getForIndex:index];
+   if (!pv)
+      return;
    pv[0].color       = color;
    pv[1].color       = color;
    pv[2].color       = color;
@@ -5918,12 +10119,14 @@ typedef struct MTLALIGN(16)
 
 - (void)updateAlpha:(float)alpha index:(NSUInteger)index
 {
-   [self _updateColorRed:1.0 green:1.0 blue:1.0 alpha:alpha index:index];
+   [self _updateColor:rgba16_white(alpha) index:index];
 }
 
 - (void)updateVertexX:(float)x y:(float)y w:(float)w h:(float)h index:(NSUInteger)index
 {
    SpriteVertex *pv = [self _getForIndex:index];
+   if (!pv)
+      return;
    pv[0].position   = simd_make_float2(x, y);
    pv[1].position   = simd_make_float2(x + w, y);
    pv[2].position   = simd_make_float2(x, y + h);
@@ -5934,6 +10137,8 @@ typedef struct MTLALIGN(16)
 - (void)updateTextureCoordsX:(float)x y:(float)y w:(float)w h:(float)h index:(NSUInteger)index
 {
    SpriteVertex *pv = [self _getForIndex:index];
+   if (!pv)
+      return;
    pv[0].texCoord   = simd_make_float2(x, y);
    pv[1].texCoord   = simd_make_float2(x + w, y);
    pv[2].texCoord   = simd_make_float2(x, y + h);
@@ -5941,7 +10146,7 @@ typedef struct MTLALIGN(16)
    _vertDirty       = YES;
 }
 
-- (void)_freeImages { _images = nil; }
+- (void)_freeImages { RARCH_RELEASE_NIL(_images); }
 
 @end
 
@@ -6020,9 +10225,12 @@ static void *metal_ctx_data = NULL;
 
 static void metal_ctx_swap_buffers(void *data)
 {
-   MetalDriver *md = (__bridge MetalDriver *)metal_ctx_data;
-   if (md)
-      [md.context swapBuffers];
+   @autoreleasepool
+   {
+      MetalDriver *md = (__bridge MetalDriver *)metal_ctx_data;
+      if (md)
+         [md.context swapBuffers];
+   }
 }
 
 static bool metal_set_shader(void *data,
@@ -6031,8 +10239,6 @@ static bool metal_set_shader(void *data,
 typedef struct
 {
    const video_info_t *video;
-   input_driver_t **input;
-   void **input_data;
    void *result;
 } metal_init_args_t;
 
@@ -6057,9 +10263,7 @@ static void metal_init_mainthread(void *userdata)
 
    [apple_platform setViewType:APPLE_VIEW_TYPE_METAL];
 
-   md = [[MetalDriver alloc] initWithVideo:args->video
-                                     input:args->input
-                                 inputData:args->input_data];
+   md = [[MetalDriver alloc] initWithVideo:args->video];
    if (md == nil)
    {
       args->result = NULL;
@@ -6068,20 +10272,20 @@ static void metal_init_mainthread(void *userdata)
 
    /* Store reference for context swap_buffers calls */
    metal_ctx_data = (__bridge void *)md;
+#ifdef METAL_HEVC_DRIVER
+   metal_hevc_start_supported((__bridge void*)md, (__bridge void*)md.context.device,
+         md.context.frameSDRPipeline, md.context.movieHDRSupported);
+#endif
 
-   args->result   = (__bridge_retained void *)md;
+   args->result   = RARCH_BRIDGE_RETAINED(RARCH_AUTORELEASE_R(md));
 }
 
 static void *metal_init(
-      const video_info_t *video,
-      input_driver_t **input,
-      void **input_data)
+      const video_info_t *video)
 {
    metal_init_args_t args;
 
    args.video      = video;
-   args.input      = input;
-   args.input_data = input_data;
    args.result     = NULL;
 
    cocoa_main_thread_sync(metal_init_mainthread, &args);
@@ -6097,11 +10301,13 @@ static bool metal_swap_interval_lock = false;
 static unsigned metal_swap_interval = 1;
 
 static bool metal_frame(void *data, const void *frame,
-      unsigned frame_width, unsigned frame_height,
+      unsigned dims,
       uint64_t frame_count,
       unsigned pitch, const char *msg,
       video_frame_info_t *video_info)
 {
+   unsigned frame_width = VIDEO_SCALE_W(dims);
+   unsigned frame_height = VIDEO_SCALE_H(dims);
    int j;
    MetalDriver *md = (__bridge MetalDriver *)data;
 
@@ -6117,8 +10323,22 @@ static bool metal_frame(void *data, const void *frame,
 
    /* Call swap_buffers to acquire next drawable. This moves the blocking
     * acquisition to AFTER presenting (like Vulkan), instead of BEFORE
-    * rendering. This is critical for proper 120Hz on ProMotion displays. */
-   metal_ctx_swap_buffers(NULL);
+    * rendering. This is critical for proper 120Hz on ProMotion displays.
+    * Under the threaded display pacer the push is already timed to the
+    * display, so the next drawable is taken when the next frame draws:
+    * held from here it would sit idle for a period, leave one drawable
+    * on screen and one queued, and block this thread until the next
+    * vblank on every frame - which the pacer reads as a frame queued
+    * behind another. */
+   if (video_info->threaded_display_pacing)
+   {
+      @autoreleasepool
+      {
+         [md.context releaseDrawable];
+      }
+   }
+   else
+      metal_ctx_swap_buffers(NULL);
 
    /* Frame duping for shader_subframes - present multiple times per core frame
     * to match high refresh rate displays (e.g., 60fps core on 120Hz display).
@@ -6136,7 +10356,7 @@ static bool metal_frame(void *data, const void *frame,
          /* Re-render and present with NULL frame data (reuse previous
           * frame); the index tells the shader which sub-frame this is */
          video_info->current_subframe = (unsigned)j;
-         if (!metal_frame(data, NULL, 0, 0, frame_count, 0, msg, video_info))
+         if (!metal_frame(data, NULL, 0, frame_count, 0, msg, video_info))
          {
             video_info->current_subframe = 0;
             metal_subframe_lock = false;
@@ -6163,7 +10383,7 @@ static bool metal_frame(void *data, const void *frame,
       metal_swap_interval_lock = true;
       for (j = 1; j < (int)metal_swap_interval; j++)
       {
-         if (!metal_frame(data, NULL, 0, 0, frame_count, 0, msg, video_info))
+         if (!metal_frame(data, NULL, 0, frame_count, 0, msg, video_info))
          {
             metal_swap_interval_lock = false;
             return false;
@@ -6180,7 +10400,10 @@ static void metal_set_nonblock_state(void *data, bool non_block,
 {
    MetalDriver *md = (__bridge MetalDriver *)data;
    md.context.displaySyncEnabled = !non_block;
-   metal_swap_interval = swap_interval;
+   /* Presenting a frame again only holds it for another display frame
+    * while presents wait on the display; without that it is a second,
+    * unpaced present. */
+   metal_swap_interval = non_block ? 1 : swap_interval;
 }
 
 static bool metal_alive(void *data) { return true; }
@@ -6199,25 +10422,31 @@ static bool metal_suppress_screensaver(void *data, bool disable)
 static bool metal_set_shader(void *data,
       enum rarch_shader_type type, const char *path)
 {
-#if defined(HAVE_SLANG) && defined(HAVE_SPIRV_CROSS)
-   MetalDriver *md = (__bridge MetalDriver *)data;
-   if (md)
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
+   @autoreleasepool
    {
-      if (type != RARCH_SHADER_SLANG)
+      MetalDriver *md = (__bridge MetalDriver *)data;
+      if (md)
       {
-         if (path && *path && type != RARCH_SHADER_SLANG)
-            RARCH_WARN("[Metal] Only Slang shaders are supported. Falling back to stock.\n");
-         path = NULL;
-      }
+         if (type != RARCH_SHADER_SLANG)
+         {
+            if (path && *path && type != RARCH_SHADER_SLANG)
+               RARCH_WARN("[Metal] Only Slang shaders are supported. Falling back to stock.\n");
+            path = NULL;
+         }
 
-      if (!path || !*path)
-      {
-         [md.frameView clearShader];
-         return true;
-      }
+         /* The views' chains read the preset */
+         metal_views_free_chains(md.views, 0);
 
-      if ([md.frameView setShaderFromPath:[NSString stringWithUTF8String:path]])
-         return true;
+         if (!path || !*path)
+         {
+            [md.frameView clearShader];
+            return true;
+         }
+
+         if ([md.frameView setShaderFromPath:[NSString stringWithUTF8String:path]])
+            return true;
+      }
    }
 #endif
    return false;
@@ -6225,17 +10454,23 @@ static bool metal_set_shader(void *data,
 
 static void metal_free(void *data)
 {
-   __attribute__((unused)) MetalDriver *md = (__bridge_transfer MetalDriver *)data;
-   metal_ctx_data = NULL;
-   md = nil;
+   @autoreleasepool
+   {
+      __attribute__((unused)) MetalDriver *md = RARCH_BRIDGE_TRANSFER(MetalDriver *, data);
+#ifdef METAL_HEVC_DRIVER
+      metal_hevc_stop((__bridge void*)md);
+#endif
+      metal_ctx_data = NULL;
+      md = nil;
+   }
 }
 
-static void metal_set_viewport(void *data, unsigned vp_width, unsigned vp_height,
+static void metal_set_viewport(void *data, unsigned dims,
       bool force_full, bool allow_rotate)
 {
    MetalDriver *md = (__bridge MetalDriver *)data;
    if (md)
-      [md setViewportWidth:vp_width height:vp_height forceFull:force_full allowRotate:allow_rotate];
+      [md setViewportDims:dims forceFull:force_full allowRotate:allow_rotate];
 }
 
 static void metal_set_rotation(void *data, unsigned rotation)
@@ -6253,15 +10488,21 @@ static void metal_viewport_info(void *data, struct video_viewport *vp)
 
 static bool metal_read_viewport(void *data, uint8_t *buffer, bool is_idle)
 {
-   MetalDriver *md = (__bridge MetalDriver *)data;
-   return [md.frameView readViewport:buffer isIdle:is_idle];
+   @autoreleasepool
+   {
+      MetalDriver *md = (__bridge MetalDriver *)data;
+      return [md.frameView readViewport:buffer isIdle:is_idle];
+   }
 }
 
 static bool metal_read_viewport_hdr(void *data, uint16_t *buffer,
       bool is_idle, struct rpng_hdr_metadata *out_meta)
 {
-   MetalDriver *md = (__bridge MetalDriver *)data;
-   return [md.frameView readViewportHDR:buffer isIdle:is_idle meta:out_meta];
+   @autoreleasepool
+   {
+      MetalDriver *md = (__bridge MetalDriver *)data;
+      return [md.frameView readViewportHDR:buffer isIdle:is_idle meta:out_meta];
+   }
 }
 
 #ifdef HAVE_THREADS
@@ -6287,6 +10528,9 @@ typedef struct
  * are explicitly documented as single-thread-only.  Concurrent
  * access from the main thread (mid-load) and the video thread
  * (mid-frame-end commit) is undefined behaviour. */
+static enum video_texture_update metal_planar_update(MetalDriver *md,
+      Texture *t, const struct texture_image *ti);
+
 static uintptr_t metal_load_texture_internal(void *video_data, void *data,
       enum texture_filter_type filter_type)
 {
@@ -6295,9 +10539,28 @@ static uintptr_t metal_load_texture_internal(void *video_data, void *data,
    if (!img)
       return 0;
 
-   struct texture_image image = *img;
-   Texture *t = [md.context newTexture:image filter:filter_type];
-   return (uintptr_t)(__bridge_retained void *)(t);
+   @autoreleasepool
+   {
+      struct texture_image image = *img;
+      Texture *t;
+      if (img->planar)
+      {
+         if (!(t = RARCH_AUTORELEASE_R([md.context newPlanarTexture:img
+                     filter:filter_type]))
+               || metal_planar_update(md, t, img) != VIDEO_TEXTURE_UPDATE_DONE)
+            return 0;
+         t->_mediaHistory.managed = true;
+         t->_mediaBorrowable = true;
+         return (uintptr_t)RARCH_BRIDGE_RETAINED(t);
+      }
+      t = [md.context newTexture:image filter:filter_type];
+      if (t)
+      {
+         t->_mediaHistory.managed = true;
+         t->_mediaBorrowable = true;
+      }
+      return (uintptr_t)RARCH_BRIDGE_RETAINED(RARCH_AUTORELEASE_R(t));
+   }
 }
 
 #ifdef HAVE_THREADS
@@ -6318,13 +10581,24 @@ static uintptr_t metal_load_texture(void *video_data, void *data,
       bool threaded, enum texture_filter_type filter_type)
 {
 #ifdef HAVE_THREADS
-   /* When threaded video is active, dispatch to the video
-    * thread so Context.blitCommandBuffer access is serialised
-    * with the video thread's frame-end commit.  This is only
-    * required for mipmapped filters (which encode into the
-    * blit buffer), but we dispatch unconditionally for
-    * consistency and simplicity. */
-   if (threaded)
+   /* When threaded video is active, mipmapped loads must run on the
+    * video thread: they encode mipmap generation into the shared
+    * Context.blitCommandBuffer, and MTLCommandBuffer / encoders are
+    * single-thread-only, so the encode has to be serialised with the
+    * video thread's frame-end commit.
+    *
+    * Non-mipmapped loads never touch the shared command buffer --
+    * they only call MTLDevice newTextureWithDescriptor: (MTLDevice is
+    * documented thread-safe), replaceRegion: on the freshly created
+    * texture, and read the immutable sampler table -- so they run
+    * inline.  Menu icon and thumbnail loads are all non-mipmapped;
+    * routing each of them through a video-thread round-trip was a
+    * per-icon latency tax on menu population. */
+   /* A planar frame is converted on the blit command buffer: there too */
+   if (      threaded
+         && (   filter_type == TEXTURE_FILTER_MIPMAP_LINEAR
+             || filter_type == TEXTURE_FILTER_MIPMAP_NEAREST
+             || (data && ((struct texture_image *)data)->planar)))
    {
       metal_texture_cmd_t cmd;
       cmd.video_data  = video_data;
@@ -6345,23 +10619,477 @@ static void metal_unload_texture(void *data,
    if (!handle)
       return;
    /* Metal command buffers retain their referenced resources,
-    * so ARC-releasing the handle here does not free the
+    * so releasing the handle here does not free the
     * underlying MTLTexture if the video thread's command
     * buffer is still using it -- the Metal runtime refcounts
     * resources across CPU and GPU.  No cross-thread
     * serialisation needed for unload. */
-   __attribute__((unused)) Texture *t = (__bridge_transfer Texture *)(void *)handle;
-   t = nil;
+   @autoreleasepool
+   {
+      __attribute__((unused)) Texture *t = RARCH_BRIDGE_TRANSFER(Texture *, handle);
+      t = nil;
+   }
 }
 
-/* TODO/FIXME - implement */
-static void metal_set_video_mode(void *data,
-                                 unsigned width, unsigned height,
-                                 bool fullscreen)
+/* Same-size contents into a texture metal_load_texture made, the way
+ * the menu frame and an animated preview stream into the one texture
+ * every frame.
+ *
+ * The pixels go through a staging buffer and a GPU blit rather than
+ * replaceRegion:. replaceRegion: writes from the CPU the moment it is
+ * called, while the command buffers already committed may still be
+ * sampling that texture - a command buffer retains what it samples,
+ * which keeps the object alive but says nothing about its contents.
+ * The other backends each refuse that: Vulkan checks its fences,
+ * D3D11 maps with DO_NOT_WAIT, D3D12 compares a fence tag, and each
+ * drops the frame. A blit on the shared blit command buffer needs no
+ * such rule - it executes in commit order with the draws around it,
+ * and Metal's hazard tracking orders the write against the reads - so
+ * the frame is neither raced nor dropped.
+ *
+ * A mipmapped texture would need its levels regenerated after the
+ * copy: refused, so the caller loads a replacement.
+ *
+ * Must run on the thread that owns Context.blitCommandBuffer (see
+ * metal_load_texture_internal): metal_update_texture routes it to
+ * the video thread when threaded video is up. */
+/* The texture's staging buffer, METAL_STAGING_SLOTS slots of @len
+ * bytes, made on first use and kept: a texture streams at one size,
+ * and lent slots point into it. */
+static bool metal_texture_staging(Texture *t, NSUInteger len)
 {
-   RARCH_DBG("[Metal] set_video_mode res=%dx%d fullscreen=%s\n",
-             width, height,
-             fullscreen ? "YES" : "NO");
+   id<MTLBuffer> buf;
+   if (t.staging.length >= len * METAL_STAGING_SLOTS)
+      return true;
+   /* Grown under a lent slot would leave the producer the old one */
+   if (t->_stagingLent)
+      return false;
+   if (!(buf = [t.texture.device newBufferWithLength:len * METAL_STAGING_SLOTS
+               options:PLATFORM_METAL_RESOURCE_STORAGE_MODE]))
+      return false;
+   t.staging = RARCH_AUTORELEASE_R(buf);
+   return true;
+}
+
+/* Same-format upload target for the bounded viewer pool. No wait and no
+ * copy of the old pixels: the pending upload supplies the entire image. */
+static id<MTLTexture> metal_media_new_texture(id<MTLTexture> source)
+{
+   MTLTextureDescriptor *td = [MTLTextureDescriptor
+      texture2DDescriptorWithPixelFormat:source.pixelFormat
+      width:source.width height:source.height mipmapped:NO];
+   td.usage = source.usage;
+   td.storageMode = source.storageMode;
+   return RARCH_AUTORELEASE_R([source.device newTextureWithDescriptor:td]);
+}
+
+static id<MTLTexture> metal_media_writable(MetalDriver *md, Texture *t)
+{
+   metal_view_chain_t *c;
+   unsigned i, j;
+   id<MTLTexture> tex;
+   if (!t->_mediaTextureCount || !md.views
+         || !(c = md.views->media_chain) || !c->history_borrowed)
+      return t.texture;
+   for (i = 0; i < t->_mediaTextureCount; i++)
+   {
+      tex = t->_mediaTextures[i];
+      for (j = 0; j < c->history_ring.count; j++)
+         if (c->engine.frame.texture[j].view == tex) break;
+      if (j == c->history_ring.count) return tex;
+   }
+   /* At most history-size + 1 versions are retained by the chain. One
+    * additional version lets uploads proceed without stealing a reader. */
+   if (t->_mediaTextureCount == GFX_MAX_FRAME_HISTORY + 2
+         || !(tex = metal_media_new_texture(t.texture)))
+      return nil;
+   RARCH_STRUCT_ASSIGN(t->_mediaTextures[t->_mediaTextureCount], tex);
+   t->_mediaTextureCount++;
+   return tex;
+}
+
+/* A planar frame into planar texture @t: its planes copied once into a
+ * staging slot no conversion is still reading, then converted there by
+ * the planar kernel straight into the texture, on the blit command
+ * buffer, in order with the draws around it. A slot still the GPU's
+ * drops the frame, as an RGBA update does. Must run on the thread that
+ * owns Context.blitCommandBuffer. */
+static enum video_texture_update metal_planar_encode(Context *context,
+      Texture *t, id<MTLTexture> tex, const struct texture_image *ti)
+{
+   const struct texture_planar *tp = ti->planar;
+   id<MTLComputePipelineState> kernel;
+   id<MTLCommandBuffer> cb;
+   id<MTLComputeCommandEncoder> ce;
+   struct
+   {
+      uint32_t w, h, y_off, y_stride, cb_off, cr_off, c_stride, c_step;
+      float k[8];
+   } params;
+   NSUInteger w  = ti->width;
+   NSUInteger h  = ti->height;
+   NSUInteger cw = (w + 1) / 2;
+   NSUInteger ch = (h + 1) / 2;
+   NSUInteger len, off, y, x, tw;
+   unsigned slot, k;
+   uint8_t *dst;
+
+   if (     !tp || !tex
+         || !tp->planes[0] || !tp->planes[1] || !tp->planes[2]
+         || (tp->chroma_step != 1 && tp->chroma_step != 2)
+         || tex.width != w || tex.height != h
+         || !(kernel = [context planarKernel]))
+      return VIDEO_TEXTURE_UPDATE_REFUSED;
+   /* Luma, then Cb and Cr planes, tightly packed; kept a multiple of
+    * four so each slot starts aligned */
+   len = (w * h + 2 * cw * ch + 3) & ~(NSUInteger)3;
+   if (!metal_texture_staging(t, len))
+      return VIDEO_TEXTURE_UPDATE_REFUSED;
+   for (k = 0; k < METAL_STAGING_SLOTS; k++)
+   {
+      slot = (t->_stagingNext + k) % METAL_STAGING_SLOTS;
+      if (!__atomic_load_n(&t->_stagingBusy[slot], __ATOMIC_ACQUIRE))
+         break;
+   }
+   if (k == METAL_STAGING_SLOTS)
+      return VIDEO_TEXTURE_UPDATE_DROPPED;
+   if (!(cb = context.blitCommandBuffer))
+      return VIDEO_TEXTURE_UPDATE_REFUSED;
+   t->_stagingNext = (slot + 1) % METAL_STAGING_SLOTS;
+   off = (NSUInteger)slot * len;
+   dst = (uint8_t *)t.staging.contents + off;
+   for (y = 0; y < h; y++)
+      memcpy(dst + y * w, tp->planes[0] + y * tp->strides[0], w);
+   for (y = 0; y < ch; y++)
+   {
+      const uint8_t *cbp = tp->planes[1] + y * tp->strides[1];
+      const uint8_t *crp = tp->planes[2] + y * tp->strides[2];
+      uint8_t *ob        = dst + w * h + y * cw;
+      uint8_t *oc        = dst + w * h + cw * ch + y * cw;
+      if (tp->chroma_step == 1)
+      {
+         memcpy(ob, cbp, cw);
+         memcpy(oc, crp, cw);
+      }
+      else
+         for (x = 0; x < cw; x++)
+         {
+            ob[x] = cbp[x * 2];
+            oc[x] = crp[x * 2];
+         }
+   }
+#if TARGET_OS_OSX
+   if (t.staging.storageMode == MTLStorageModeManaged)
+      [t.staging didModifyRange:NSMakeRange(off, len)];
+#endif
+   params.w        = (uint32_t)w;
+   params.h        = (uint32_t)h;
+   params.y_off    = 0;
+   params.y_stride = (uint32_t)w;
+   params.cb_off   = (uint32_t)(w * h);
+   params.cr_off   = (uint32_t)(w * h + cw * ch);
+   params.c_stride = (uint32_t)cw;
+   params.c_step   = 1;
+   image_yuv_coefficients(tp->yuv, params.k);
+   params.k[6]     = 0.0f;
+   params.k[7]     = 0.0f;
+
+   ce = [cb computeCommandEncoder];
+   ce.label = @"planar conversion";
+   [ce setComputePipelineState:kernel];
+   [ce setBuffer:t.staging offset:off atIndex:0];
+   [ce setBytes:&params length:sizeof(params) atIndex:1];
+   [ce setTexture:tex atIndex:0];
+   tw = kernel.threadExecutionWidth;
+   if (!tw)
+      tw = 8;
+   {
+      NSUInteger th = kernel.maxTotalThreadsPerThreadgroup / tw;
+      MTLSize size, count;
+      if (th > 8)
+         th = 8;
+      if (!th)
+         th = 1;
+      size  = MTLSizeMake(tw, th, 1);
+      count = MTLSizeMake((w + tw - 1) / tw, (h + th - 1) / th, 1);
+      [ce dispatchThreadgroups:count threadsPerThreadgroup:size];
+   }
+   [ce endEncoding];
+   __atomic_store_n(&t->_stagingBusy[slot], 1, __ATOMIC_RELEASE);
+   {
+      Texture *held = t;
+      [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+         (void)done;
+         __atomic_store_n(&held->_stagingBusy[slot], 0, __ATOMIC_RELEASE);
+      }];
+   }
+   return VIDEO_TEXTURE_UPDATE_DONE;
+}
+
+/* A planar frame into planar texture @t */
+static enum video_texture_update metal_planar_update(MetalDriver *md,
+      Texture *t, const struct texture_image *ti)
+{
+   enum video_texture_update result;
+   id<MTLTexture> tex;
+   if (!t->_planar)
+      return VIDEO_TEXTURE_UPDATE_REFUSED;
+   tex = metal_media_writable(md, t);
+   if (!tex) return VIDEO_TEXTURE_UPDATE_REFUSED;
+   result = metal_planar_encode(md.context, t, tex, ti);
+   if (result == VIDEO_TEXTURE_UPDATE_DONE)
+   {
+      t.texture = tex;
+      t->_mediaHistory.copies = 0;
+   }
+   return result;
+}
+
+@implementation FrameView (MoviePlanes)
+/* Through the planar kernel straight into the front slot, the planes
+ * copied once into staging of the view's own; on the blit command
+ * buffer, so ordered with the draws that sample the slot */
+- (enum video_texture_update)_convertMoviePlanes:(const video_frame_import_t *)frame
+      into:(id<MTLTexture>)texture
+{
+   struct texture_image img;
+   enum video_texture_update result;
+   if (!texture || texture.pixelFormat != MTLPixelFormatRGBA8Unorm)
+      return VIDEO_TEXTURE_UPDATE_REFUSED;
+   if (!_moviePlanes)
+      _moviePlanes = [Texture new];
+   /* The staging is made on the slot's device and kept across the
+    * sizes it fits; the slot is not held */
+   _moviePlanes.texture = texture;
+   memset(&img, 0, sizeof(img));
+   img.width  = VIDEO_SCALE_W(frame->dims);
+   img.height = VIDEO_SCALE_H(frame->dims);
+   img.planar = &frame->planar;
+   result = metal_planar_encode(_context, _moviePlanes, texture, &img);
+   _moviePlanes.texture = nil;
+   return result;
+}
+@end
+
+static enum video_texture_update metal_update_texture_internal(
+      void *video_data, uintptr_t handle, const struct texture_image *ti)
+{
+   MetalDriver *md = (__bridge MetalDriver *)video_data;
+   if (md && handle && ti && ti->planar)
+   {
+      @autoreleasepool
+      {
+         return metal_planar_update(md,
+               (__bridge Texture *)(void *)handle, ti);
+      }
+   }
+   if (!md || !handle || !ti || !ti->pixels)
+      return VIDEO_TEXTURE_UPDATE_REFUSED;
+
+   @autoreleasepool
+   {
+      Texture *t          = (__bridge Texture *)(void *)handle;
+      id<MTLTexture> tex  = t.texture;
+      if (     !tex
+            || tex.mipmapLevelCount > 1
+            || tex.width  != ti->width
+            || tex.height != ti->height)
+         return VIDEO_TEXTURE_UPDATE_REFUSED;
+      {
+         /* The texture's own texel size: RGBA16Float half floats are 8 */
+         NSUInteger bpp = (tex.pixelFormat == MTLPixelFormatRGBA16Float)
+            ? 8 : 4;
+         NSUInteger len = (NSUInteger)ti->width * ti->height * bpp;
+         unsigned slot  = METAL_STAGING_SLOTS;
+         unsigned k;
+         NSUInteger off;
+         id<MTLCommandBuffer> cb;
+         id<MTLBlitCommandEncoder> bce;
+
+         if (!metal_texture_staging(t, len))
+            return VIDEO_TEXTURE_UPDATE_REFUSED;
+         /* A lent slot holding the frame: the producer wrote it where
+          * the blit reads from, once the slot's last blit had run */
+         for (k = 0; k < METAL_STAGING_SLOTS; k++)
+            if (     (t->_stagingLent & (1u << k))
+                  && ti->pixels == (const void*)
+                     ((uint8_t *)t.staging.contents + (NSUInteger)k * len))
+               slot = k;
+         if (slot < METAL_STAGING_SLOTS)
+         {
+            if (__atomic_load_n(&t->_stagingBusy[slot], __ATOMIC_ACQUIRE))
+               /* written early: keep the last frame */
+               return VIDEO_TEXTURE_UPDATE_DROPPED;
+         }
+         else
+         {
+            /* Otherwise the next slot nobody writes but this path */
+            for (k = 0; k < METAL_STAGING_SLOTS; k++)
+            {
+               slot = (t->_stagingNext + k) % METAL_STAGING_SLOTS;
+               if (!(t->_stagingLent & (1u << slot)))
+                  break;
+            }
+            if (k == METAL_STAGING_SLOTS)
+               return VIDEO_TEXTURE_UPDATE_DROPPED;
+            /* The copy out of this slot from METAL_STAGING_SLOTS
+             * frames ago has not finished: the frame is dropped rather
+             * than written over the GPU's shoulder, which is the
+             * policy the other backends keep. */
+            if (__atomic_load_n(&t->_stagingBusy[slot], __ATOMIC_ACQUIRE))
+               return VIDEO_TEXTURE_UPDATE_DROPPED;
+            t->_stagingNext = (slot + 1) % METAL_STAGING_SLOTS;
+         }
+         off = (NSUInteger)slot * len;
+         if (!(cb = md.context.blitCommandBuffer))
+            return VIDEO_TEXTURE_UPDATE_REFUSED;
+         if (!(tex = metal_media_writable(md, t)))
+            return VIDEO_TEXTURE_UPDATE_REFUSED;
+         if (!(t->_stagingLent & (1u << slot)))
+            memcpy((uint8_t *)t.staging.contents + off, ti->pixels, len);
+#if TARGET_OS_OSX
+         if (t.staging.storageMode == MTLStorageModeManaged)
+            [t.staging didModifyRange:NSMakeRange(off, len)];
+#endif
+         if (!(bce = [cb blitCommandEncoder]))
+            return VIDEO_TEXTURE_UPDATE_REFUSED;
+         [bce copyFromBuffer:t.staging
+                sourceOffset:off
+           sourceBytesPerRow:bpp * ti->width
+         sourceBytesPerImage:len
+                  sourceSize:MTLSizeMake(ti->width, ti->height, 1)
+                   toTexture:tex
+            destinationSlice:0
+            destinationLevel:0
+           destinationOrigin:MTLOriginMake(0, 0, 0)];
+         [bce endEncoding];
+         t.texture = tex;
+         t->_mediaHistory.copies = 0;
+         __atomic_store_n(&t->_stagingBusy[slot], 1, __ATOMIC_RELEASE);
+         {
+            /* The slot is free again when this command buffer is done
+             * with it. The handler holds the Texture so the flag it
+             * clears is still there to clear. */
+            Texture *held = t;
+            [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+               (void)done;
+               __atomic_store_n(&held->_stagingBusy[slot], 0,
+                     __ATOMIC_RELEASE);
+            }];
+         }
+      }
+   }
+   return VIDEO_TEXTURE_UPDATE_DONE;
+}
+
+#ifdef HAVE_THREADS
+/* Runs on the video thread via CMD_CUSTOM_COMMAND; the outcome comes
+ * back as the command's return value. */
+static uintptr_t metal_texture_update_wrap(void *data)
+{
+   metal_texture_cmd_t *cmd = (metal_texture_cmd_t*)data;
+   return (uintptr_t)metal_update_texture_internal(cmd->video_data,
+         cmd->handle, cmd->image);
+}
+#endif
+
+static enum video_texture_update metal_update_texture(void *video_data,
+      uintptr_t handle, const struct texture_image *ti, bool threaded)
+{
+   if (!handle || !ti)
+      return VIDEO_TEXTURE_UPDATE_REFUSED;
+
+#ifdef HAVE_THREADS
+   /* The update encodes a blit into Context.blitCommandBuffer, which
+    * the video thread commits at frame end: the same single-thread
+    * rule metal_load_texture follows for mipmapped loads, so under
+    * threaded video it runs there too. */
+   if (threaded)
+   {
+      metal_texture_cmd_t cmd;
+      cmd.video_data  = video_data;
+      cmd.image       = (struct texture_image *)ti;
+      cmd.filter_type = TEXTURE_FILTER_LINEAR;
+      cmd.handle      = handle;
+      return (enum video_texture_update)video_thread_texture_handle(
+            &cmd, metal_texture_update_wrap);
+   }
+#endif
+
+   return metal_update_texture_internal(video_data, handle, ti);
+}
+
+/* On the driver's own thread (see texture_lend in video_driver.h):
+ * the slot's staging memory, where the update's blit reads from */
+static void *metal_texture_lend(void *video_data, uintptr_t handle,
+      unsigned slot, size_t pitch, size_t *out_pitch)
+{
+   void *mem = NULL;
+   if (!video_data || !handle || slot >= 2)
+      return NULL;
+   @autoreleasepool
+   {
+      Texture *t         = (__bridge Texture *)(void *)handle;
+      id<MTLTexture> tex = t.texture;
+      NSUInteger bpp, len;
+      if (!tex || tex.mipmapLevelCount > 1)
+         return NULL;
+      bpp = (tex.pixelFormat == MTLPixelFormatRGBA16Float) ? 8 : 4;
+      len = (NSUInteger)tex.width * tex.height * bpp;
+      if (     (NSUInteger)pitch != (NSUInteger)tex.width * bpp
+            || !metal_texture_staging(t, len))
+         return NULL;
+      t->_stagingLent |= 1u << slot;
+      mem = (uint8_t *)t.staging.contents + (NSUInteger)slot * len;
+   }
+   if (mem && out_pitch)
+      *out_pitch = pitch;
+   return mem;
+}
+
+static bool metal_texture_lend_ready(void *video_data, uintptr_t handle,
+      unsigned slot)
+{
+   Texture *t;
+   if (!video_data || !handle || slot >= METAL_STAGING_SLOTS)
+      return true;
+   t = (__bridge Texture *)(void *)handle;
+   if (!(t->_stagingLent & (1u << slot)))
+      return true;
+   return !__atomic_load_n(&t->_stagingBusy[slot], __ATOMIC_ACQUIRE);
+}
+
+typedef struct
+{
+   void    *data;
+   unsigned dims;
+   bool     fullscreen;
+} metal_set_video_mode_args_t;
+
+static void metal_set_video_mode_mainthread(void *userdata)
+{
+   metal_set_video_mode_args_t *args = (metal_set_video_mode_args_t*)userdata;
+   MetalDriver *md                   = (__bridge MetalDriver *)args->data;
+
+   [md applyVideoMode:args->dims fullscreen:args->fullscreen];
+   [apple_platform setCursorVisible:!args->fullscreen];
+}
+
+static void metal_set_video_mode(void *data, unsigned dims,
+      bool fullscreen)
+{
+   metal_set_video_mode_args_t args;
+
+   if (!data)
+      return;
+
+   args.data       = data;
+   args.dims       = dims;
+   args.fullscreen = fullscreen;
+
+   /* Window and full-screen surgery is AppKit/UIKit; with threaded
+    * video this is reached from the worker thread. */
+   cocoa_main_thread_sync(metal_set_video_mode_mainthread, &args);
 }
 
 static float metal_get_refresh_rate(void *data)
@@ -6393,7 +11121,7 @@ static void metal_apply_state_changes(void *data)
 }
 
 static void metal_set_texture_frame(void *data, const void *frame,
-      bool rgb32, unsigned width, unsigned height,
+      bool rgb32, unsigned dims,
       float alpha)
 {
    MetalDriver *md         = (__bridge MetalDriver *)data;
@@ -6404,10 +11132,9 @@ static void metal_set_texture_frame(void *data, const void *frame,
     * video thread applies this from thread_update_driver_state(). */
    menu_linear_filter      = md.frameMenuLinearFilter;
 
-   [md.menu updateWidth:width
-                 height:height
-                 format:rgb32 ? RPixelFormatBGRA8Unorm : RPixelFormatBGRA4Unorm
-                 filter:menu_linear_filter ? RTextureFilterLinear : RTextureFilterNearest];
+   [md.menu updateDims:dims
+                format:rgb32 ? RPixelFormatBGRA8Unorm : RPixelFormatBGRA4Unorm
+                filter:menu_linear_filter ? RTextureFilterLinear : RTextureFilterNearest];
    [md.menu updateFrame:frame];
    md.menu.alpha = alpha;
 }
@@ -6437,6 +11164,15 @@ static void metal_show_mouse(void *data, bool state)
          state ? (void*)1 : NULL);
 }
 
+static bool metal_get_current_sw_framebuffer(void *data,
+      struct retro_framebuffer *framebuffer)
+{
+   MetalDriver *md = (__bridge MetalDriver *)data;
+   if (!md)
+      return false;
+   return [md.frameView lendFramebuffer:framebuffer];
+}
+
 static struct video_shader *metal_get_current_shader(void *data)
 {
    MetalDriver *md = (__bridge MetalDriver *)data;
@@ -6448,28 +11184,40 @@ static struct video_shader *metal_get_current_shader(void *data)
 
 static uint32_t metal_get_flags(void *data)
 {
-   uint32_t flags = 0;
+   uint32_t flags  = 0;
+   MetalDriver *md = (__bridge MetalDriver *)data;
 
    BIT32_SET(flags, GFX_CTX_FLAGS_CUSTOMIZABLE_SWAPCHAIN_IMAGES);
    BIT32_SET(flags, GFX_CTX_FLAGS_MENU_FRAME_FILTERING);
    BIT32_SET(flags, GFX_CTX_FLAGS_SCREENSHOTS_SUPPORTED);
    BIT32_SET(flags, GFX_CTX_FLAGS_SCREEN_10BPC_SOURCE);
 
-#if defined(HAVE_SLANG) && defined(HAVE_SPIRV_CROSS)
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
    BIT32_SET(flags, GFX_CTX_FLAGS_SHADERS_SLANG);
 #endif
+   if (md && retro_atomic_load_acquire_int(&md.views->allowed))
+      BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_VIEWS);
+   if (md && retro_atomic_load_acquire_int(&md.views->fallback))
+      BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK);
 
    return flags;
 }
 
+static void metal_set_view_count(void *data, unsigned count)
+{
+   MetalDriver *md = (__bridge MetalDriver *)data;
+   if (md)
+      metal_views_set_count(md.views, count);
+}
+
 static void metal_get_video_output_size(void *data,
-      unsigned *width, unsigned *height, char *desc, size_t desc_len)
+      unsigned *dims, char *desc, size_t desc_len)
 {
    /* Body consolidated into cocoa_common.m.  Kept as a named
     * poke entry because video_thread_wrapper.c's
     * thread_get_video_output_size calls poke->get_video_output_size
     * directly, bypassing dispserv_apple. */
-   cocoa_get_video_output_size(width, height, desc, desc_len);
+   cocoa_get_video_output_size(dims, desc, desc_len);
 }
 
 /* HDR poke interface setters.
@@ -6519,9 +11267,38 @@ static void metal_set_hdr_subpixel_layout(void *data, unsigned subpixel_layout)
       [md.context setHDRSubpixelLayout:subpixel_layout];
 }
 
+static retro_time_t metal_get_last_present_time(void *data)
+{
+   MetalDriver *md = (__bridge MetalDriver *)data;
+   return md ? [md.context lastPresentTime] : 0;
+}
+
 static bool metal_supports_texture_format(void *video_data,
       enum texture_gpu_format fmt)
 {
+   /* A pix10 image loads as BGR10A2Unorm and updates as raw 32-bit
+    * words into it, on every Apple target. */
+   if (fmt == TEXTURE_GPU_FORMAT_RGB10A2)
+      return video_data != NULL;
+   /* RGBA16Float from half floats loads and updates on every Apple
+    * target */
+   if (fmt == TEXTURE_GPU_FORMAT_RGBA16F)
+      return video_data != NULL;
+   /* Converted by the planar kernel, which every Metal device runs */
+   if (fmt == TEXTURE_GPU_FORMAT_YUV420
+         || fmt == TEXTURE_GPU_FORMAT_YUV420_STRIDED)
+   {
+      MetalDriver *md = (__bridge MetalDriver *)video_data;
+      return md && [md.context planarAvailable];
+   }
+   /* stock_fragment_linear shows such a texture as linear scRGB in the
+    * RGBA16Float HDR overlay; in SDR there is no linear light */
+   if (fmt == TEXTURE_GPU_FORMAT_SCRGB)
+   {
+      MetalDriver *mdl = (__bridge MetalDriver *)video_data;
+      return mdl && mdl.context.hdrEnabled
+         && [mdl.context linearShader] != nil;
+   }
 #if TARGET_OS_OSX
    MetalDriver  *md = (__bridge MetalDriver *)video_data;
    id<MTLDevice> dev;
@@ -6538,8 +11315,9 @@ static bool metal_supports_texture_format(void *video_data,
          return false;
    }
    dev = md.context.device;
-   if (@available(macOS 11.0, *))
-      return dev.supportsBCTextureCompression ? true : false;
+   if (apple_runtime_available(APPLE_RUNTIME_VER(11, 0, 0), 0, 0))
+      return apple_rt_get_bool(dev,
+            sel_registerName("supportsBCTextureCompression")) ? true : false;
    return true; /* BC always available on pre-11 (Intel) Macs */
 #else
    (void)video_data;
@@ -6553,15 +11331,19 @@ static uintptr_t metal_load_texture_compressed(void *video_data,
       enum texture_filter_type filter_type)
 {
 #if TARGET_OS_OSX
-   MetalDriver *md = (__bridge MetalDriver *)video_data;
-   Texture     *t;
-   (void)threaded;
-   if (!md || !tc || tc->num_mips == 0)
-      return 0;
-   t = [md.context newTextureCompressed:tc filter:filter_type];
-   if (!t)
-      return 0;
-   return (uintptr_t)(__bridge_retained void *)(t);
+   @autoreleasepool
+   {
+      MetalDriver *md = (__bridge MetalDriver *)video_data;
+      Texture     *t;
+      (void)threaded;
+      if (!md || !tc || tc->num_mips == 0)
+         return 0;
+      t = [md.context newTextureCompressed:tc filter:filter_type];
+      if (!t)
+         return 0;
+      t->_mediaHistory.managed = true;
+      return (uintptr_t)RARCH_BRIDGE_RETAINED(RARCH_AUTORELEASE_R(t));
+   }
 #else
    (void)video_data;
    (void)tc;
@@ -6569,6 +11351,167 @@ static uintptr_t metal_load_texture_compressed(void *video_data,
    (void)filter_type;
    return 0;
 #endif
+}
+
+/* The frame texture is 32-bit whatever the source; a 16-bit source is
+ * converted into it from a staging texture. A new format changes only
+ * that, and the frames' size is taken per frame already. */
+/* The threaded wrapper's frame buffers, on the driver's own thread */
+static void *metal_frame_mem_alloc(void *data, size_t size, uintptr_t *ident,
+      bool *cached, unsigned *pitch_align)
+{
+   void *p = NULL;
+   @autoreleasepool
+   {
+      MetalDriver *md = (__bridge MetalDriver *)data;
+      if (md)
+         p = [md.frameView frameMemAlloc:size id:ident];
+   }
+   /* Shared storage is host-cached, and a blit reads rows at any pitch
+    * on a texel */
+   *cached      = true;
+   *pitch_align = 1;
+   return p;
+}
+
+static bool metal_frame_mem_ready(void *data, uintptr_t ident)
+{
+   MetalDriver *md = (__bridge MetalDriver *)data;
+   return !md || [md.frameView frameMemReady:ident];
+}
+
+static void metal_frame_mem_free(void *data, uintptr_t ident)
+{
+   @autoreleasepool
+   {
+      MetalDriver *md = (__bridge MetalDriver *)data;
+      if (md)
+         [md.frameView frameMemFree:ident];
+   }
+}
+
+static bool metal_set_frame_format(void *data, bool rgb32,
+      unsigned input_scale)
+{
+   @autoreleasepool
+   {
+      MetalDriver *md = (__bridge MetalDriver *)data;
+      (void)input_scale;
+      if (!md || md.frameView.format == RPixelFormatBGR10A2Unorm)
+         return false;
+      [md.frameView setSourceFormat:rgb32
+            ? RPixelFormatBGRX8Unorm : RPixelFormatB5G6R5Unorm];
+      return true;
+   }
+}
+
+/* METAL_FRAME_IMPORT_BEGIN */
+static enum video_texture_update metal_import_texture(void *data, uintptr_t *handle,
+      const video_frame_import_t *frame, enum texture_filter_type filter)
+{
+   MetalDriver *md = (__bridge MetalDriver *)data;
+   if (!md || !handle || !frame || (filter != TEXTURE_FILTER_LINEAR
+            && filter != TEXTURE_FILTER_NEAREST))
+      return VIDEO_TEXTURE_UPDATE_REFUSED;
+   @autoreleasepool
+   {
+      id<MTLDevice> device = md.context.device;
+      id<MTLCommandBuffer> buffer = md.context.blitCommandBuffer;
+      RArchMetalFrameLease *lease = metal_frame_validate(frame,
+            (__bridge void *)device, (__bridge void *)buffer);
+      Texture *texture = (__bridge Texture *)(void *)*handle;
+      Texture *target = texture;
+      bool planar = lease && (lease->view.pixfmt == IMAGE_PIXFMT_NV12
+            || lease->view.pixfmt == IMAGE_PIXFMT_P010);
+      MTLPixelFormat format;
+      bool hdr = false;
+      metal_frame_sdr_params_t params;
+      if (!lease || (texture && (texture->_planar || texture->_stagingLent)))
+         return VIDEO_TEXTURE_UPDATE_REFUSED;
+      if (planar)
+      {
+         hdr = metal_frame_hdr_params(&lease->view, &params);
+         if (!md.context.frameSDRPipeline
+               || (hdr ? (!md.context.hdrEnabled || ![md.context linearShader])
+                  : !metal_frame_sdr_params(&lease->view, &params))
+               || (frame->output_pixfmt && frame->output_pixfmt != (hdr ? IMAGE_PIXFMT_FP16 : IMAGE_PIXFMT_8888)))
+            return VIDEO_TEXTURE_UPDATE_REFUSED;
+         format = hdr ? MTLPixelFormatRGBA16Float : MTLPixelFormatRGBA8Unorm;
+      }
+      else
+      {
+         if ((lease->view.pixfmt != IMAGE_PIXFMT_8888
+                  && lease->view.pixfmt != IMAGE_PIXFMT_FP16)
+               || (frame->output_pixfmt ? frame->output_pixfmt : IMAGE_PIXFMT_8888) != lease->view.pixfmt
+               || lease->view.color.primaries != 1
+               || lease->view.color.transfer != (lease->view.pixfmt == IMAGE_PIXFMT_FP16 ? 8u : 13u)
+               || lease->view.color.matrix || lease->view.color.range != 2
+               || (lease->view.pixfmt == IMAGE_PIXFMT_FP16
+                  && (!md.context.hdrEnabled || ![md.context linearShader])))
+            return VIDEO_TEXTURE_UPDATE_REFUSED;
+         format = lease->planes[0].pixelFormat;
+      }
+      if (!target || target.texture.width != lease->view.width
+            || target.texture.height != lease->view.height
+            || target.texture.pixelFormat != format)
+         target = RARCH_AUTORELEASE_R([md.context newImportedTexture:format
+            width:lease->view.width height:lease->view.height filter:filter]);
+      if (!target)
+         return VIDEO_TEXTURE_UPDATE_REFUSED;
+      if (planar ? !(hdr ? metal_frame_convert_hdr(frame, (__bridge void *)device,
+               (__bridge void *)buffer, md.context.frameSDRPipeline,
+               (__bridge void *)target.texture) : metal_frame_convert_sdr(frame, (__bridge void *)device,
+               (__bridge void *)buffer, md.context.frameSDRPipeline,
+               (__bridge void *)target.texture))
+            : !metal_frame_copy(frame, (__bridge void *)device,
+               (__bridge void *)buffer, (__bridge void *)target.texture))
+         return VIDEO_TEXTURE_UPDATE_REFUSED;
+      if (!texture)
+         *handle = (uintptr_t)RARCH_BRIDGE_RETAINED(target);
+      else if (target != texture)
+      {
+         /* Encoded readers retain the old image; keep the public handle. */
+         texture.texture = target.texture;
+         texture.sampler = target.sampler;
+      }
+      return VIDEO_TEXTURE_UPDATE_DONE;
+   }
+}
+/* METAL_FRAME_IMPORT_END */
+
+static enum video_texture_update metal_import_movie_frame(void *data,
+      const video_frame_import_t *frame)
+{
+   MetalDriver *md = (__bridge MetalDriver*)data;
+   if (!md || !md.frameView) return VIDEO_TEXTURE_UPDATE_REFUSED;
+   return [md.frameView importMovieFrame:frame];
+}
+
+static bool metal_get_device(void *data, video_device_info_t *info)
+{
+   MetalDriver *md = (__bridge MetalDriver *)data;
+   id<MTLDevice> device = md.context.device;
+   if (!device || !info)
+      return false;
+   info->api                    = VIDEO_DEVICE_METAL;
+   info->instance               = NULL;
+   info->physical_device        = NULL;
+   info->device                 = (__bridge void *)device;
+   info->queue                  = NULL;
+   info->get_instance_proc_addr  = NULL;
+   info->queue_family           = 0;
+   info->import_formats         = 0;
+#ifdef METAL_HEVC_DRIVER
+   if (metal_hevc_owns((__bridge void*)md))
+   {
+      info->import_formats = IMAGE_PIXFMT_NV12 | IMAGE_PIXFMT_P010;
+      info->decode_backends = 1u << VIDEO_HW_DECODE_VIDEOTOOLBOX;
+   }
+#endif
+   /* Movie frames in memory, through the planar kernel */
+   if ([md.context planarAvailable])
+      info->import_formats |= IMAGE_PIXFMT_I420;
+   return true;
 }
 
 static const video_poke_interface_t metal_poke_interface = {
@@ -6591,7 +11534,7 @@ static const video_poke_interface_t metal_poke_interface = {
    metal_show_mouse,
    NULL, /* grab_mouse_toggle */
    metal_get_current_shader,
-   NULL, /* get_current_software_framebuffer */
+   metal_get_current_sw_framebuffer,
    NULL, /* get_hw_render_interface */
    metal_set_hdr_menu_nits,
    metal_set_hdr_paper_white_nits,
@@ -6599,7 +11542,36 @@ static const video_poke_interface_t metal_poke_interface = {
    metal_set_hdr_scanlines,
    metal_set_hdr_subpixel_layout,
    metal_supports_texture_format,
-   metal_load_texture_compressed
+   metal_load_texture_compressed,
+   NULL, /* present_last */
+   metal_get_last_present_time,
+   NULL, /* hw_ring_install */
+   NULL, /* hw_ring_fence_new */
+   NULL, /* hw_ring_fence_free */
+   NULL, /* hw_ring_fence_signal */
+   NULL, /* hw_ring_fence_wait */
+   NULL, /* hw_ring_capture */
+   NULL, /* hw_ring_present_slot */
+   NULL, /* hw_ring_context_new */
+   NULL, /* hw_ring_context_free */
+   NULL, /* hw_ring_framebuffer */
+   metal_update_texture,
+   NULL, /* get_swap_interval_cap */
+   metal_texture_lend,
+   metal_texture_lend_ready,
+   NULL, /* get_last_present_wait */
+   metal_set_view_count,
+   NULL, /* hw_context_destroying */
+   NULL, /* get_headset_refresh */
+   metal_set_frame_format,
+   metal_frame_mem_alloc,
+   metal_frame_mem_ready,
+   metal_frame_mem_free,
+   metal_get_device,
+   metal_import_texture,
+   NULL, /* get_last_present_sync */
+   NULL, /* record_read */
+   metal_import_movie_frame
 };
 
 static void metal_get_poke_interface(void *data,
@@ -6624,6 +11596,16 @@ static bool metal_overlay_load(void *data,
       return NO;
 
    return [md.overlay loadImages:(const struct texture_image *)images count:num_images];
+}
+
+static bool metal_overlay_load_textures(void *data,
+      const uintptr_t *textures, unsigned num_textures)
+{
+   MetalDriver *md = (__bridge MetalDriver *)data;
+   if (!md)
+      return NO;
+
+   return [md.overlay loadTextures:textures count:num_textures];
 }
 
 static void metal_overlay_tex_geom(void *data, unsigned index,
@@ -6659,6 +11641,7 @@ static void metal_overlay_set_alpha(void *data, unsigned index, float mod)
 static const video_overlay_interface_t metal_overlay_interface = {
    metal_overlay_enable,
    metal_overlay_load,
+   metal_overlay_load_textures,
    metal_overlay_tex_geom,
    metal_overlay_vertex_geom,
    metal_overlay_full_screen,
@@ -6682,7 +11665,7 @@ static font_renderer_t metal_raster_font = {
    metal_raster_font_render_msg,
    "metal",
    metal_raster_font_get_glyph,
-   NULL, /* bind_block  */
+   metal_raster_font_bind_block,
    NULL, /* flush_block */
    metal_raster_font_get_message_width,
    metal_get_line_metrics
@@ -6703,7 +11686,6 @@ video_driver_t video_metal = {
    metal_set_rotation,
    metal_viewport_info,
    metal_read_viewport,
-   NULL, /* read_frame_raw */
 #ifdef HAVE_OVERLAY
    metal_get_overlay_interface,
 #endif
@@ -6716,8 +11698,77 @@ video_driver_t video_metal = {
 #endif
    NULL, /* invalidate_hw_render_cache */
    metal_read_viewport_hdr,
-   &metal_raster_font
+   &metal_raster_font,
+#ifdef HAVE_OPENXR
+   NULL, /* set_vr_content_info */
+#endif
+   NULL, /* read_viewport_bgrx */
+   true /* max_geometry_in_place */
 };
+
+static bool gfx_display_metal_media_shader_draw(void *data, uintptr_t image,
+      unsigned source_dims, unsigned video_dims, unsigned pos, unsigned dims)
+{
+   MetalDriver *md = (__bridge MetalDriver *)data;
+   Texture *texture = (__bridge Texture *)(void *)image;
+   metal_views_t *vs = md.views;
+   struct retro_video_view view;
+   struct metal_views_draw draw;
+   video_views_rect_t rect;
+   float colour[16] = {0};
+   id<MTLRenderPipelineState> saved;
+   if (!md || !texture || !vs->media_shader_enabled || !md.frameView.shader)
+      return false;
+   if (md.context.hdrEnabled && texture.texture.pixelFormat == MTLPixelFormatRGBA16Float
+         && ![md.frameView hasViewerShader]) return false;
+   if (!vs->media_chain && !vs->media_shader_attempted)
+   {
+      vs->media_shader_attempted = true;
+      vs->media_chain = [md.frameView makeViewChainForMedia:YES];
+   }
+   if (!vs->media_chain) return false;
+   if (!vs->tried) metal_views_init(vs);
+   if (vs->failed || (md.context.hdrEnabled && !vs->media_rect16)) return false;
+   memset(&view, 0, sizeof(view));
+   view.width = VIDEO_SCALE_W(source_dims);
+   view.height = VIDEO_SCALE_H(source_dims);
+   gfx_media_history_begin(&texture->_mediaHistory, (uintptr_t)vs->media_chain,
+         vs->media_chain->media_source == image, vs->media_chain->history_made);
+   vs->media_chain->media_source = image;
+   vs->media_chain->media_history = &texture->_mediaHistory;
+   vs->media_chain->media_owner = texture;
+   [md.frameView renderExternalViewChain:vs->media_chain source:texture.texture
+         view:&view viewport:dims fresh:true];
+   vs->media_chain->media_history = NULL;
+   vs->media_chain->media_owner = nil;
+   draw.video_info = NULL;
+   draw.rce = md.context.rce;
+   draw.sampler = texture.sampler;
+   draw.src_dims = source_dims;
+   rect.pos = VIDEO_POS_PACK(VIDEO_POS_X(pos), (int)VIDEO_SCALE_H(video_dims)
+         - VIDEO_POS_Y(pos) - (int)VIDEO_SCALE_H(dims));
+   rect.dims = dims;
+   saved = vs->rect;
+   if (md.context.hdrEnabled)
+   {
+      vs->rect = vs->media_rect16;
+      hdr_viewer_colour_rows(colour, true, [md.context hdrMenuNits],
+            [md.context hdrExpandGamut]);
+      colour[12] = (float)[md.frameView viewerOutputMode];
+      [draw.rce setFragmentBytes:colour length:sizeof(colour) atIndex:1];
+   }
+   metal_views_draw_pass(vs, &draw, vs->media_chain, &rect, &rect);
+   vs->rect = saved;
+   return true;
+}
+
+static enum video_texture_update gfx_display_metal_music_upload(void *data,
+      uintptr_t texture, unsigned row, const void *pixels)
+{
+   MetalDriver *md = (__bridge MetalDriver*)data;
+   if (!md || !md.display || !texture) return VIDEO_TEXTURE_UPDATE_REFUSED;
+   return [md.display updateMusicTexture:(__bridge Texture*)(void*)texture row:row pixels:pixels];
+}
 
 gfx_display_ctx_driver_t gfx_display_ctx_metal = {
    gfx_display_metal_draw,
@@ -6741,5 +11792,13 @@ gfx_display_ctx_driver_t gfx_display_ctx_metal = {
     * compiler had been saying so for a while. */
    true,
    gfx_display_metal_scissor_begin,
-   gfx_display_metal_scissor_end
+   gfx_display_metal_scissor_end,
+   gfx_display_metal_mesh_draw,
+   gfx_display_metal_bloom_begin,
+   gfx_display_metal_bloom_end,
+   gfx_display_metal_bloom_composite,
+   gfx_display_metal_effect_install,
+   gfx_display_metal_media_shader_draw,
+   gfx_display_metal_blur_rect,
+   gfx_display_metal_music_upload,
 };

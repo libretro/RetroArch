@@ -31,6 +31,7 @@
 #include <retro_atomic.h>
 
 #include "gfx_animation.h"
+#include "gfx_media_state.h"
 
 #include "../playlist.h"
 
@@ -67,6 +68,7 @@ struct gfx_thumbnail_path_data
    enum playlist_thumbnail_mode playlist_icon_mode;
    size_t playlist_index;
    size_t system_len;
+   bool playlist_use_filename;
    char content_label[NAME_MAX_LENGTH];
    char content_core_name[NAME_MAX_LENGTH];
    char system[NAME_MAX_LENGTH];
@@ -148,7 +150,10 @@ bool gfx_thumbnail_update_path(gfx_thumbnail_path_data_t *path_data, enum gfx_th
 typedef struct gfx_thumbnail_dir_config
 {
    char dir_thumbnails[DIR_MAX_LENGTH];
+   bool playlist_use_filename;
    bool playlist_allow_non_png;
+   bool playlist_thumbnail_other_regions;
+   bool use_results; /* the match store: main thread only */
    unsigned gfx_thumbnails;
    unsigned menu_left_thumbnails;
    unsigned menu_icon_thumbnails;
@@ -203,8 +208,16 @@ enum gfx_thumbnail_flags
    GFX_THUMB_FLAG_FADE_ACTIVE = (1 << 0),
    GFX_THUMB_FLAG_CORE_ASPECT = (1 << 1),
    GFX_THUMB_FLAG_BG_ONLY     = (1 << 2),
-   GFX_THUMB_FLAG_ANIM_ACTIVE = (1 << 3)
+   GFX_THUMB_FLAG_ANIM_ACTIVE = (1 << 3),
+   GFX_THUMB_FLAG_MEDIA_COMPLETED = (1 << 4),
+   GFX_THUMB_FLAG_MEDIA_ENDED = (1 << 5),
+   /* Quarter turns clockwise the texture is drawn at: dims are the
+    * turned picture's, the texture keeps the source's axes */
+   GFX_THUMB_FLAG_TURNS       = (3 << 6)
 };
+#define GFX_THUMB_FLAG_TURNS_SHIFT 6
+#define GFX_THUMB_TURNS(flags) \
+   (((flags) & GFX_THUMB_FLAG_TURNS) >> GFX_THUMB_FLAG_TURNS_SHIFT)
 
 /* Holds all runtime parameters associated with
  * an entry thumbnail.
@@ -233,6 +246,7 @@ enum gfx_thumbnail_flags
  * happened; do not reintroduce it. */
 typedef struct
 {
+   /* The animation surface's, which owns and unloads it */
    uintptr_t texture;
    /* Animated thumbnail state (all main-thread only). 'anim' is a
     * streaming image_transfer handle which BORROWS 'anim_buf'; both
@@ -249,40 +263,42 @@ typedef struct
    void *anim_buf;
    struct data_transfer *anim_dt; /* transfer owning anim_buf (and the
                                       adopted nbio handle beneath it)   */
-   /* Decode-worker ping-pong job pair (HAVE_THREADS builds): while
-    * the frame held in one job waits for its due time, the other is
-    * already decoding its successor.  anim_job_upload selects which
-    * of the two uploads next. */
-   void *anim_job;
-   void *anim_job2;
+   /* The playback (gfx_surface_player_t*): its clock and loops, and
+    * the decode, a frame ahead on a worker where there is one. */
+   void *anim_player;
+   void *music_player; /* explicit fullscreen music only; never a preview */
+   void *music_gpu; /* main-owned hold on the displayed scene */
+   void *anim_lifetime;
+   /* The GPU surface (gfx_surface_t*) the still goes to, and the
+    * animation's frames are decoded into and shown from: one
+    * persistent texture updated per frame, kept after the animation
+    * ends so its last frame stays as the still. Freed by
+    * gfx_thumbnail_reset. */
+   void *anim_surface;
    size_t anim_buf_len;    /* size of anim_buf                         */
-   int64_t anim_next_us;   /* time the next frame is due (0 = at once) */
    /* Generation the in-flight request was issued under.  Only
     * meaningful while status is PENDING: if it no longer matches the
     * current generation, that request was superseded and nothing will
     * ever deliver it, so the slot must be re-requested rather than
     * waited on. */
    uint64_t list_id;
-   int32_t anim_loops_left; /* remaining loops, -1 = infinite */
-   unsigned width;
-   unsigned height;
+   /* 64-bit FNV-1a of the file this thumbnail was last requested
+    * from, 0 when none; cleared by gfx_thumbnail_reset.  Lets
+    * gfx_thumbnail_has_file recognise a still (or an animation that
+    * fell back to one) without keeping a path buffer per thumbnail,
+    * so the viewer takes what the browser already decoded. */
+   uint64_t file_hash;
+   /* Both axes in one word, VIDEO_SCALE_PACK's layout. */
+   unsigned dims;
    float alpha;
    float delay_timer;
    retro_atomic_int_t status;
    uint8_t flags;
    uint8_t anim_type;      /* enum image_type_enum of 'anim' */
-   uint8_t anim_job_upload; /* index of the next job to upload (0/1) */
    uint8_t anim_read_pending; /* adopted nbio read still in flight;
                                  animation/audio held at the static
                                  frame until it completes */
-   /* Asynchronous upload bookkeeping (threaded video). upload_seq is
-    * bumped by gfx_thumbnail_reset(); a completed upload whose seq no
-    * longer matches was superseded and is unloaded on delivery.
-    * anim_inflight is set while one animation frame is on its way to
-    * the video thread; further frames are skipped until it lands, so
-    * a slow present never queues frames faster than it shows them. */
-   uint16_t upload_seq;
-   uint8_t anim_inflight;
+
    uint8_t anim_windowed;  /* anim_dt is a sliding window fed from the
                               decoder frontier during playback, not a
                               buffer pumped to completion: residency is
@@ -315,24 +331,21 @@ static INLINE void gfx_thumbnail_init_blank(gfx_thumbnail_t *t)
    t->anim_buf        = NULL;
    t->anim_dt         = NULL;
    t->anim_sess       = NULL;
-   t->anim_job        = NULL;
-   t->anim_job2       = NULL;
+   t->anim_player     = NULL;
+   t->music_player    = NULL;
+   t->music_gpu       = NULL;
+   t->anim_lifetime   = NULL;
+   t->anim_surface    = NULL;
    t->anim_buf_len    = 0;
-   t->anim_next_us    = 0;
    t->list_id         = 0;
-   t->anim_loops_left = 0;
-   t->width           = 0;
-   t->height          = 0;
+   t->dims            = 0;
    t->alpha           = 0.0f;
    t->delay_timer     = 0.0f;
    retro_atomic_int_init(&t->status, 0 /* GFX_THUMBNAIL_STATUS_UNKNOWN */);
    t->flags           = 0;
    t->anim_type       = 0;
-   t->anim_job_upload = 0;
    t->anim_read_pending = 0;
    t->anim_windowed   = 0;
-   t->upload_seq      = 0;
-   t->anim_inflight   = 0;
 }
 
 /* Holds all configuration parameters associated
@@ -373,12 +386,6 @@ struct gfx_thumbnail_state
     * playlists), we delay loading until an entry has been on screen
     * for at least gfx_thumbnail_delay ms */
    float stream_delay;
-
-   /* Animated thumbnails: per-vsync frame-decode budget, so many
-    * simultaneously visible animations degrade to a lower frame rate
-    * instead of stalling the menu (main thread only) */
-   int64_t anim_budget_start_us;
-   int64_t anim_budget_used_us;
 
    /* Duration in ms of the thumbnail 'fade in' animation */
    float fade_duration;
@@ -426,6 +433,16 @@ void gfx_thumbnail_anim_worker_deinit(void);
  *    heap-use-after-free errors *will* occur */
 void gfx_thumbnail_cancel_pending_requests(void);
 
+/* While on, still requests land decoded and are held instead of
+ * uploaded (at most four, by path); the next request for the same
+ * path uploads the held image without reading or decoding the file.
+ * For a menu whose thumbnails are not shown while content runs:
+ * requested as content starts, they upload when shown or on close. */
+void gfx_thumbnail_park_requests(bool park);
+
+/* Frees the held images */
+void gfx_thumbnail_parked_free(void);
+
 /* True if 'thumbnail' is waiting on a request that has since been
  * superseded, i.e. it is PENDING with nothing behind it.  Resets the
  * thumbnail (returning it to UNKNOWN) and returns true in that case, so
@@ -447,6 +464,12 @@ bool gfx_thumbnail_reset_if_orphaned(gfx_thumbnail_t *thumbnail);
  * NOTE 2: 'playlist' and 'idx' are only required here for
  *         on-demand thumbnail download support
  *         (an annoyance...) */ 
+/* The size, longest side, to cap an image to that is drawn no larger
+ * than the display (a thumbnail, a menu wallpaper): the display's
+ * longest side, or the viewport's where that is larger; 0 (no cap)
+ * while neither is known. */
+unsigned gfx_thumbnail_downscale_cap(void);
+
 void gfx_thumbnail_request(
       gfx_thumbnail_path_data_t *path_data, enum gfx_thumbnail_id thumbnail_id,
       playlist_t *playlist, size_t idx, gfx_thumbnail_t *thumbnail,
@@ -461,13 +484,45 @@ void gfx_thumbnail_request(
  *   set to MUI_THUMBNAIL_STATUS_PENDING
  * 'thumbnail' will be populated with texture info/metadata
  * once the image load is complete */
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+bool gfx_thumbnail_request_music_file(const char *path, gfx_thumbnail_t *thumbnail);
+#endif
+
 void gfx_thumbnail_request_file(
       const char *file_path, gfx_thumbnail_t *thumbnail,
       unsigned gfx_thumbnail_upscale_threshold);
 
+/* Sends the stills asked for since the last call to the task queue,
+ * in sets decoded across the cores at once. Called by a menu driver
+ * at the end of a frame that may have asked for thumbnails; nothing
+ * to send is a no-op. */
+void gfx_thumbnail_flush_requests(void);
+
 /* Resets (and free()s the current texture of) the
  * specified thumbnail */
 void gfx_thumbnail_reset(gfx_thumbnail_t *thumbnail);
+
+/* A thumbnail fed frames by a live source - the camera preview - one
+ * thumbnail at a time. _begin resets @thumbnail (and any thumbnail
+ * fed before) and leaves it PENDING; each frame goes up from where it
+ * lies, and the first to reach the texture makes it AVAILABLE. The
+ * reset that ends the thumbnail calls @end(@user), which stops the
+ * source and must not reset the thumbnail itself. Main thread. */
+typedef void (*gfx_thumbnail_live_end_t)(void *user);
+void gfx_thumbnail_live_begin(gfx_thumbnail_t *thumbnail,
+      gfx_thumbnail_live_end_t end, void *user);
+/* A 4:2:0 frame of @dims in @yuv (IMAGE_YUV_FLAG_*) as luma, Cb and
+ * Cr planes, chroma samples @chroma_step bytes apart, shown turned
+ * @rotation degrees clockwise (0, 90, 180, 270) at draw time; or XRGB
+ * words rows @pitch bytes apart, copied in opaque. False when the
+ * frame was not taken - a thumbnail no longer live, or the last frame
+ * still on its way. */
+bool gfx_thumbnail_live_planes(gfx_thumbnail_t *thumbnail,
+      const uint8_t *const planes[3], const size_t strides[3],
+      unsigned chroma_step, unsigned dims, unsigned yuv,
+      unsigned rotation);
+bool gfx_thumbnail_live_pixels(gfx_thumbnail_t *thumbnail,
+      const uint32_t *pixels, unsigned dims, size_t pitch);
 
 /* Advances an animated thumbnail (animated WebP / WebM) by at most one frame,
  * if its frame duration has elapsed. Call once per frame, on the main
@@ -479,7 +534,38 @@ void gfx_thumbnail_reset(gfx_thumbnail_t *thumbnail);
  * this function reads no clock of its own, so every thumbnail
  * advanced in a frame paces off one coherent 'now', and a harness can
  * drive it with synthetic time. */
+unsigned gfx_thumbnail_anim_threads_wanted(void);
+
+/* Main-thread identity check for an installed preview session. */
+bool gfx_thumbnail_has_file(const gfx_thumbnail_t *thumbnail, const char *path);
+
 void gfx_thumbnail_animate(gfx_thumbnail_t *thumbnail,
+      retro_time_t current_time);
+
+/* Main-thread media command: retain the current picture and preview PCM.
+ * Uses the same monotonic clock as animate. False for a still or a
+ * thumbnail whose animation session has not been installed yet. */
+bool gfx_thumbnail_set_repeat(gfx_thumbnail_t *thumbnail, bool repeat);
+bool gfx_thumbnail_take_completed(gfx_thumbnail_t *thumbnail);
+bool gfx_thumbnail_set_paused(gfx_thumbnail_t *thumbnail, bool paused,
+      retro_time_t current_time);
+
+typedef gfx_media_playback_state_t gfx_thumbnail_playback_state_t;
+
+/* Main-thread UI snapshot using the same monotonic time as animate.
+ * Position follows mixed PCM when available. While seeking it shows
+ * the latest requested target. False for a still/non-media thumbnail. */
+bool gfx_thumbnail_get_playback_state(gfx_thumbnail_t *thumbnail,
+      retro_time_t current_time, gfx_thumbnail_playback_state_t *state);
+
+/* Main-thread absolute media seek, currently MP4. Latest request wins;
+ * decoding and audio preparation use the existing player worker.
+ * Keeps the last texture visible and preserves the user's pause state. */
+bool gfx_thumbnail_request_audio(gfx_thumbnail_t *thumbnail, int index);
+bool gfx_thumbnail_select_audio(gfx_thumbnail_t *thumbnail, int index,
+      retro_time_t current_time);
+
+bool gfx_thumbnail_seek(gfx_thumbnail_t *thumbnail, int64_t target_us,
       retro_time_t current_time);
 
 /* Stream processing */
@@ -595,7 +681,7 @@ void gfx_thumbnail_process_streams(
  * scaling within a rectangle of (width x height) */
 void gfx_thumbnail_get_draw_dimensions(
       gfx_thumbnail_t *thumbnail,
-      unsigned width, unsigned height, float scale_factor,
+      unsigned dims, float scale_factor,
       float *draw_width, float *draw_height);
 
 /* Draws specified thumbnail with specified alignment
@@ -607,12 +693,23 @@ void gfx_thumbnail_get_draw_dimensions(
  *       size of the thumbnail beyond the limits of the
  *       (width x height) rectangle (alignment + aspect
  *       correct scaling is preserved). Use with caution */
+/* @video_dims and @dims: the output size and the rectangle the
+ * thumbnail is fitted into, each with both axes in one word,
+ * VIDEO_SCALE_PACK's layout. */
 void gfx_thumbnail_draw(
       void *userdata,
-      unsigned video_width,
-      unsigned video_height,
+      unsigned video_dims,
       gfx_thumbnail_t *thumbnail,
-      float x, float y, unsigned width, unsigned height,
+      float x, float y, unsigned dims,
+      enum gfx_thumbnail_alignment alignment,
+      float alpha, float scale_factor,
+      gfx_thumbnail_shadow_t *shadow);
+
+void gfx_thumbnail_draw_shader(
+      void *userdata,
+      unsigned video_dims,
+      gfx_thumbnail_t *thumbnail,
+      float x, float y, unsigned dims,
       enum gfx_thumbnail_alignment alignment,
       float alpha, float scale_factor,
       gfx_thumbnail_shadow_t *shadow);

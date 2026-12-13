@@ -35,23 +35,14 @@
 #include <boolean.h>
 #include <retro_common_api.h>
 
+#include "../../gfx/video_defines.h"
+
 #include "../../command.h"
 #include "../../playlist.h"
 
 RETRO_BEGIN_DECLS
 
 typedef struct companion_core companion_core_t;
-
-enum companion_download_result
-{
-   COMPANION_DL_OK = 0,
-   COMPANION_DL_ERR_NETWORK,       /* HTTP failed / non-200 */
-   COMPANION_DL_ERR_WRITE,         /* could not write the file */
-   COMPANION_DL_ERR_RENAME,        /* could not rename .partial */
-   COMPANION_DL_ERR_ARCHIVE_EMPTY, /* pack held no files */
-   COMPANION_DL_ERR_DELETE,        /* could not replace an existing file */
-   COMPANION_DL_ERR_EXTRACT        /* decompression failed */
-};
 
 /* All callbacks are invoked on the main (UI) thread, from within the
  * request function that caused them or from companion_core_iterate().
@@ -79,13 +70,17 @@ typedef struct companion_callbacks
    void (*on_thumbnail_downloaded)(void *ud, const char *db_name,
          const char *label, const char *subdir, const char *path,
          bool success);
-   /* A thumbnail pack download + extraction finished. */
-   void (*on_thumbnail_pack_finished)(void *ud,
-         enum companion_download_result result);
    /* A companion_core_browse_open() finished: the listing is in place.
     * Fired from companion_core_iterate() on the UI thread. (Last, so
     * existing positional tables stay valid; NULL if unused.) */
    void (*on_browse_changed)(void *ud);
+   /* The shown playlist's stored thumbnail matches changed: a row
+    * found without a thumbnail may have one now. (Last, as above.) */
+   void (*on_thumbnails_changed)(void *ud);
+   /* A companion_core_browse_delete() finished: @path was removed, or
+    * not all of it (@ok false). Fired from companion_core_iterate()
+    * after the listing it re-made has landed. (Last, as above.) */
+   void (*on_delete_finished)(void *ud, const char *path, bool ok);
 } companion_callbacks_t;
 
 /* Lifecycle */
@@ -141,6 +136,11 @@ bool companion_core_select_playlist(companion_core_t *core, size_t i);
  * index becomes the matching entry of the file list, or (size_t)-1. */
 bool companion_core_select_playlist_path(companion_core_t *core,
       const char *path);
+/* Same, but the playlists loaded before @path keep their thumbnail
+ * matches, though only @path's entries stay: a listing of several,
+ * one after another. */
+bool companion_core_append_playlist_path(companion_core_t *core,
+      const char *path);
 /* Index of the selected playlist, or (size_t)-1 if none. */
 size_t companion_core_selected_playlist(companion_core_t *core);
 /* Path of the playlist currently selected / loading ("" if none). */
@@ -160,6 +160,17 @@ const struct playlist_entry *companion_core_entry(companion_core_t *core,
 bool companion_core_browse_open(companion_core_t *core, const char *path);
 /* The directory currently listed ("" before the first open). */
 const char *companion_core_browse_dir(companion_core_t *core);
+/* Every listing from now on is a search of its folder and everything
+ * under it (links not followed) for names holding each word of @text,
+ * case and kana folded; empty @text lists the folder as it is. Starts
+ * with the current folder. */
+bool companion_core_browse_search(companion_core_t *core, const char *text);
+/* The landed listing is a search: its rows come from many folders. */
+bool companion_core_browse_is_search(companion_core_t *core);
+/* Removes @path off the UI thread, a folder with everything in it and
+ * a link without what it points to, then lists the folder again;
+ * on_delete_finished says how it went. Refuses a file system's root. */
+bool companion_core_browse_delete(companion_core_t *core, const char *path);
 size_t companion_core_browse_count(companion_core_t *core);
 /* Whether a browse_open() is still enumerating (show "Loading..."). The
  * previous listing stays readable until the new one lands. */
@@ -265,13 +276,13 @@ size_t companion_core_playlist_default_core(companion_core_t *core,
       const char *name, char *s, size_t len);
 void companion_core_event_command(companion_core_t *core,
       enum event_command cmd);
-/* Scan @path (a directory when @directory, else a single file) against
- * the content databases into the playlist directory, on the task
- * queue. on_scan_finished fires when done, after the menu's horizontal
+/* Scan @path, a directory or a single file, against the content
+ * databases into the playlist directory, on the task queue. on_scan_finished fires when done, after the menu's horizontal
  * list has been reset. Returns false when no scan could be started
  * (no libretrodb in this build, or the task could not be pushed). */
-bool companion_core_request_scan(companion_core_t *core, const char *path,
-      bool directory, bool show_hidden_files);
+bool companion_core_request_scan(companion_core_t *core, const char *path);
+/* Why companion_core_request_scan() refused, for the status line. */
+const char *companion_core_scan_refusal(void);
 
 /* --- Companion settings (retroarch.cfg) ------------------------------- */
 
@@ -289,7 +300,6 @@ const char *companion_core_pref_thumbnail_subdir(companion_core_t *core);
 /* Playlist file to open at startup ("" = use History). */
 const char *companion_core_pref_initial_playlist(companion_core_t *core);
 bool companion_core_pref_suggest_loaded_core_first(companion_core_t *core);
-bool companion_core_pref_show_hidden_files(companion_core_t *core);
 /* Content-browser tab to restore: -1 when not remembering, else 0/1. */
 int companion_core_pref_last_tab(companion_core_t *core);
 void companion_core_pref_set_last_tab(companion_core_t *core, int tab);
@@ -324,16 +334,32 @@ size_t companion_core_folder_icon_path(companion_core_t *core,
 /* <thumbnails dir>/<db_name>/<subdir>. Returns the length written. */
 size_t companion_core_thumbnail_dir(companion_core_t *core,
       const char *db_name, const char *subdir, char *s, size_t len);
-/* Thumbnail file for an entry: the label with the characters the
- * thumbnail repository forbids replaced by '_', under
- * companion_core_thumbnail_dir(); the first of .png .jpg .jpeg .bmp .tga
- * that exists, else the .png name (the download / save target). When
- * @content_path is itself an image file it is returned as-is, so image
- * content shows as its own thumbnail. @db_name is the playlist name
- * without .lpl; @label has no extension. Returns the length written. */
+/* Thumbnail file for an entry, in the menu's order: the label, the
+ * content file name (both with the characters the thumbnail repository
+ * forbids replaced by '_', with the first image extension that exists
+ * under companion_core_thumbnail_dir()), then the match the thumbnail
+ * task stored; else companion_core_thumbnail_save_path(). A
+ * label that is empty, or the entry's path or file name, means none:
+ * the file name stands in. When @content_path is itself an image file
+ * it is returned as-is. @db_name is the entry's system:
+ * companion_core_entry_thumbnail_system(). Returns the length written. */
 size_t companion_core_thumbnail_path(companion_core_t *core,
       const char *db_name, const char *subdir, const char *label,
       const char *content_path, char *s, size_t len);
+/* Where a dropped thumbnail is saved: the .png of the name
+ * companion_core_thumbnail_path() looks up first, never another
+ * extension found there. Returns the length written; 0 (and "") when
+ * it does not fit in @len. */
+size_t companion_core_thumbnail_save_path(companion_core_t *core,
+      const char *db_name, const char *subdir, const char *label,
+      const char *content_path, char *s, size_t len);
+/* The thumbnails/<system> folder of entry @i, as the menu and the
+ * thumbnail task name it: its db_name, else its playlist's name; in
+ * history and favourites its core's first database, else its content's
+ * folder. The @db_name for the calls above and for
+ * companion_core_thumbnail_download(). Returns the length written. */
+size_t companion_core_entry_thumbnail_system(companion_core_t *core,
+      size_t i, char *s, size_t len);
 
 /* --- Running core -------------------------------------------------- */
 
@@ -377,18 +403,17 @@ size_t companion_core_launch_options(companion_core_t *core,
 
 /* --- Thumbnail downloads (HAVE_NETWORKING) -------------------------- */
 
-/* Fetch <db_name>/<subdir>/<label>.png from the thumbnail server into
- * the repository (written via a .partial file, then renamed). One
+/* Fetch <db_name>/<subdir>/<name>.png from the thumbnail server to
+ * companion_core_thumbnail_save_path(), <name> being its scrubbed key:
+ * the label, or the content file's stem for a label-less entry. It is
+ * streamed to disk; a file already there is replaced only by a download
+ * that finishes cleanly. One
  * download is in flight at a time; a caller wanting several queues
  * them off on_thumbnail_downloaded. Returns false if the transfer could
  * not be started (no networking, or one is already running). */
 bool companion_core_thumbnail_download(companion_core_t *core,
-      const char *db_name, const char *label, const char *subdir);
-/* Fetch the <db_name>.zip thumbnail pack and extract it over the
- * repository (existing files are replaced; ones that cannot be deleted
- * are renamed aside with .tmp). on_thumbnail_pack_finished reports. */
-bool companion_core_thumbnail_pack_download(companion_core_t *core,
-      const char *db_name);
+      const char *db_name, const char *label, const char *content_path,
+      const char *subdir);
 /* Cancel the transfer in flight, if any. */
 void companion_core_download_cancel(companion_core_t *core);
 bool companion_core_download_active(companion_core_t *core);
@@ -492,12 +517,14 @@ size_t companion_core_playlist_add_files(companion_core_t *core,
 /* Install an image dropped on a thumbnail pane as entry's thumbnail of
  * @type (COMPANION_THUMB_*), as Qt's changeThumbnail does: decoded,
  * downscaled to desktop_menu_thumbnail_max_size if set, written as
- * PNG under the repository path (directories created). Writes the
+ * PNG to companion_core_thumbnail_save_path() (directories created),
+ * @label and @content_path as the entry's. Writes the
  * file path to @out_path on success. @image_path is a file; the
  * caller's engine should forget() that path afterwards. */
 bool companion_core_thumbnail_install(companion_core_t *core,
       const char *db_name, const char *type, const char *label,
-      const char *image_path, char *out_path, size_t len);
+      const char *content_path, const char *image_path,
+      char *out_path, size_t len);
 
 /* --- Options (Qt's View > Options dialog) --------------------------------
  * The desktop-menu settings that dialog edits, as a typed table every
@@ -521,17 +548,61 @@ const char *companion_core_setting_get(companion_core_t *core, size_t i, char *s
 /* Set from text (a bool takes 0/1/true/false; a choice its label or
  * index); false when the text is not acceptable. */
 bool        companion_core_setting_set(companion_core_t *core, size_t i, const char *text);
+/* Row @i back to its default value (Qt's right-click Reset to Default) */
+bool        companion_core_setting_row_reset(companion_core_t *core, size_t i);
 size_t      companion_core_setting_choice_count(companion_core_t *core, size_t i);
 const char *companion_core_setting_choice(companion_core_t *core, size_t i, size_t c);
 
-/* --- Core Options (Qt's Core Options dialog) ---------------------------
- * The running core's options as a flat table: one row per visible
- * option with a description, its possible values (labels) and the
- * current one. Indices are into that table for this snapshot; refresh
- * after a core change. Nothing is toolkit-specific. */
-size_t      companion_core_option_count(companion_core_t *core);
-const char *companion_core_option_desc(companion_core_t *core, size_t i);
-const char *companion_core_option_info(companion_core_t *core, size_t i);
+/* --- Controller shortcuts (the hotkeys list's entries and macros) -----
+ * Combinations (input_combo_N) and macros (input_macro_N) as rows of
+ * text, each as the configuration writes it: every combination there
+ * is by its number and an empty row to add the next, then the same for
+ * macros. companion_core_shortcut_count() reads what there is; the
+ * other calls go by that reading, so call it again after a set. */
+size_t      companion_core_shortcut_count(companion_core_t *core);
+bool        companion_core_shortcut_is_macro(companion_core_t *core, size_t i);
+/* "Combination 3", "New combination", "Macro 1", "New macro" */
+const char *companion_core_shortcut_label(companion_core_t *core, size_t i,
+      char *s, size_t len);
+const char *companion_core_shortcut_get(companion_core_t *core, size_t i,
+      char *s, size_t len);
+/* Set from text; an empty text takes the row's number out. False when
+ * the text is not read as a combination or a macro, which is then left
+ * as it was. */
+bool        companion_core_shortcut_set(companion_core_t *core, size_t i,
+      const char *text);
+/* How a row is written, and for a combination what it can do. */
+const char *companion_core_shortcut_help(companion_core_t *core, bool macro,
+      char *s, size_t len);
+
+/* --- Core Options (the Core Options windows) ---------------------------
+ * The running core's visible options in the menu's order: a category
+ * is a heading row followed by its options. Row strings are borrowed
+ * from the option manager, valid while the serial
+ * companion_core_option_rows() gives stays the same; a row asked for
+ * after the layout moved on is refused. Value indices are per option,
+ * as companion_core_option_set() takes them. */
+enum companion_option_row_kind
+{
+   COMPANION_OPTION_ROW_OPTION = 0,
+   COMPANION_OPTION_ROW_CATEGORY
+};
+
+typedef struct companion_option_row
+{
+   const char *desc;
+   const char *info;    /* "" when none */
+   const char *key;     /* the option's or the category's */
+   size_t option;       /* option index, OPTION rows */
+   size_t heading;      /* row of its category, (size_t)-1 at the top */
+   enum companion_option_row_kind kind;
+} companion_option_row_t;
+
+/* Lays the rows out again when the options changed; *@serial (may be
+ * NULL) names this layout. */
+size_t      companion_core_option_rows(companion_core_t *core, unsigned *serial);
+bool        companion_core_option_row(companion_core_t *core, size_t r,
+      companion_option_row_t *row);
 size_t      companion_core_option_value_count(companion_core_t *core, size_t i);
 const char *companion_core_option_value_label(companion_core_t *core, size_t i, size_t v);
 size_t      companion_core_option_current(companion_core_t *core, size_t i);   /* value index */
@@ -539,11 +610,63 @@ size_t      companion_core_option_current(companion_core_t *core, size_t i);   /
  * the menu does); reset to its default. */
 void        companion_core_option_set(companion_core_t *core, size_t i, size_t v);
 void        companion_core_option_reset(companion_core_t *core, size_t i);
-void        companion_core_option_reset_all(companion_core_t *core);
+/* ui_companion_driver_notify_core_options() glue, from any thread:
+ * true when this is the first mark since the last take, so the
+ * frontend posts itself one wake for any number of changes. */
+bool        companion_core_option_mark_changed(companion_core_t *core);
+/* On the UI thread, in that wake, before reading the rows again. */
+void        companion_core_option_take_changed(companion_core_t *core);
 
-/* --- Shader parameters (Qt's Shader Parameters dialog) -----------------
- * The menu shader's parameters: description, range, step, current.
- * Edits apply through CMD_EVENT_SHADERS_APPLY_CHANGES. */
+/* --- Menu action lists ---------------------------------------------------
+ * Manage Core Options, the Overrides list, the shader preset manager
+ * and Manage Remap Files, built as the menu builds them: the same entries show under
+ * the same conditions and run the menu's own actions. Settings rows
+ * the lists carry are left out. Labels are borrowed from the built
+ * list until the next build. */
+enum companion_action_list
+{
+   COMPANION_ACTIONS_CORE_OPTIONS = 0,
+   COMPANION_ACTIONS_OVERRIDES,
+   COMPANION_ACTIONS_SHADER_PRESETS,
+   COMPANION_ACTIONS_REMAPS
+};
+
+enum companion_action_kind
+{
+   COMPANION_ACTION_RUN = 0,
+   COMPANION_ACTION_INFO,       /* no action: the file in use */
+   COMPANION_ACTION_OPEN_FILE,  /* runs with a file the user picks */
+   COMPANION_ACTION_NAME        /* runs with a name the user types */
+};
+
+size_t      companion_core_actions_build(companion_core_t *core,
+      enum companion_action_list which);
+/* Entry @i's label and kind. An INFO entry's value goes to @s (when
+ * given); otherwise @s gets the entry's help text. */
+const char *companion_core_action(companion_core_t *core, size_t i,
+      enum companion_action_kind *kind, char *s, size_t len);
+/* For OPEN_FILE: the folder to start in; returns the file extension
+ * to pick, without the dot. */
+const char *companion_core_action_browse(companion_core_t *core, size_t i,
+      char *dir, size_t len);
+/* Runs entry @i, with the picked file or typed name as @arg. The list
+ * may no longer apply afterwards: build it again. */
+bool        companion_core_action_run(companion_core_t *core, size_t i,
+      const char *arg);
+
+/* Override file @i of those in effect, in the order they were applied:
+ * *@s points into RetroArch's own record of them (valid until the
+ * next override load or unload) and the length is returned; 0 past the
+ * last. */
+size_t      companion_core_override_layer(companion_core_t *core, size_t i,
+      const char **s);
+
+/* --- Shader parameters (the Shader Parameters windows) -----------------
+ * The menu shader's parameters: description, range, step, current. A
+ * parameter with an empty range (min == max) is a section heading:
+ * presets name a group of parameters with one; it has no value to
+ * show. A value set or reset takes effect at once, as the menu's do;
+ * apply (CMD_EVENT_SHADERS_APPLY_CHANGES) is for changes to passes. */
 size_t      companion_core_shader_param_count(companion_core_t *core);
 const char *companion_core_shader_param_desc(companion_core_t *core, size_t i);
 bool        companion_core_shader_param_range(companion_core_t *core, size_t i,
@@ -551,9 +674,69 @@ bool        companion_core_shader_param_range(companion_core_t *core, size_t i,
 float       companion_core_shader_param_current(companion_core_t *core, size_t i);
 void        companion_core_shader_param_set(companion_core_t *core, size_t i, float v);
 void        companion_core_shader_param_reset(companion_core_t *core, size_t i);
-/* The shader preset's own path ("" when none), for the dialog's title. */
+/* The preset in effect ("" when none), as the menu names it. */
 const char *companion_core_shader_path(companion_core_t *core);
 void        companion_core_shader_apply(companion_core_t *core);
+
+/* The simulated input resolution's width and height, packed
+ * (VIDEO_SCALE_PACK): the current one, its default, or the least and
+ * most it takes. Set applies both at once, held to that range; it
+ * applies nothing when they are as they were. */
+enum companion_sim_res
+{
+   COMPANION_SIM_RES_CURRENT = 0,
+   COMPANION_SIM_RES_DEFAULT,
+   COMPANION_SIM_RES_MIN,
+   COMPANION_SIM_RES_MAX
+};
+unsigned    companion_core_shader_sim_res(companion_core_t *core,
+      enum companion_sim_res which);
+void        companion_core_shader_sim_res_set(companion_core_t *core,
+      unsigned dims);
+
+enum companion_shader_load
+{
+   COMPANION_SHADER_LOAD = 0,
+   COMPANION_SHADER_PREPEND,  /* the preset's passes before the ones in use */
+   COMPANION_SHADER_APPEND    /* and after */
+};
+
+/* --- Shader passes -----------------------------------------------------
+ * The menu shader's passes. Every edit changes the menu copy, keeps
+ * each parameter's value, and is applied as the menu's Apply Changes. */
+typedef struct companion_shader_pass
+{
+   const char *path;   /* its source, borrowed from the shader */
+   unsigned filter;    /* see companion_core_shader_filter_label() */
+   unsigned scale;     /* 0: don't care, else times its input */
+} companion_shader_pass_t;
+
+#define COMPANION_SHADER_SCALE_MAX 6
+
+size_t      companion_core_shader_pass_count(companion_core_t *core);
+bool        companion_core_shader_pass(companion_core_t *core, size_t i,
+      companion_shader_pass_t *pass);
+/* The name of filter value @filter; NULL past the last */
+const char *companion_core_shader_filter_label(unsigned filter);
+bool        companion_core_shader_pass_set(companion_core_t *core, size_t i,
+      unsigned filter, unsigned scale);
+/* Pass @i one place earlier (@up) or later */
+bool        companion_core_shader_pass_move(companion_core_t *core,
+      size_t i, bool up);
+/* Removes pass @i, or every pass for (size_t)-1 */
+bool        companion_core_shader_pass_remove(companion_core_t *core,
+      size_t i);
+/* Adds shader file @path as the last pass, remembering its folder */
+bool        companion_core_shader_pass_add(companion_core_t *core,
+      const char *path);
+
+/* The folder to pick a preset in (the last one used, as the menu
+ * keeps it) and the extensions the video driver takes, space
+ * separated without dots; with @pass, the same for a pass's shader. */
+void        companion_core_shader_preset_browse(companion_core_t *core,
+      bool pass, char *dir, size_t dir_len, char *exts, size_t exts_len);
+bool        companion_core_shader_preset_load(companion_core_t *core,
+      const char *path, enum companion_shader_load mode);
 
 /* Replace entry @index of playlist file @path with @entry and write. */
 bool companion_core_playlist_update_entry(companion_core_t *core,
@@ -590,9 +773,74 @@ bool companion_core_playlist_push(companion_core_t *core,
  * the cursor and leave fullscreen so the window can be reached. Every
  * backend's toggle does exactly this. */
 void companion_core_prepare_show_window(companion_core_t *core);
+void companion_core_prepare_show_window_no_fullscreen(companion_core_t *core);
+enum companion_cycle_window
+{
+   COMPANION_CYCLE_INACTIVE = 0,
+   COMPANION_CYCLE_MAIN,
+   COMPANION_CYCLE_CORE_OPTIONS,
+   COMPANION_CYCLE_CONTROLS,
+   COMPANION_CYCLE_SHADERS
+};
+#define COMPANION_CYCLE_MASK(window) (1u << (window))
+/* The toggle hotkey's window cycle (desktop_menu_toggle_cycle), the same
+ * in every backend: main window, Core Options, Controls, Shaders, main
+ * window again. */
+void companion_core_cycle_reset(companion_core_t *core);
+enum companion_cycle_window companion_core_cycle_current(companion_core_t *core);
+enum companion_cycle_window companion_core_cycle_next(companion_core_t *core);
+/* A toggle press: from_retroarch when the video window had it, windows
+ * the COMPANION_CYCLE_MASKs of the windows this backend has. False with
+ * the cycle off (the backend shows its window as it always has); else
+ * *show is the window to bring forward and *hide the quick menu window
+ * to close once it is up (COMPANION_CYCLE_INACTIVE: none). Leaving
+ * fullscreen is not done: from RetroArch the video stays as it is. The
+ * backend calls companion_core_cycle_step_done once both are done. */
+bool companion_core_cycle_step(companion_core_t *core, bool from_retroarch,
+      unsigned windows, enum companion_cycle_window *show,
+      enum companion_cycle_window *hide);
+void companion_core_cycle_step_done(companion_core_t *core);
+/* A key pressed or let go in a companion window (auto-repeats left out),
+ * as a RETROK_*: true when it is the toggle hotkey (with the enable
+ * hotkey held, where one is bound) and the cycle is on. */
+bool companion_core_cycle_key(companion_core_t *core, unsigned key, bool down);
+/* The application lost the focus: the cycle starts over. */
+void companion_core_cycle_deactivate(companion_core_t *core);
+#define COMPANION_CYCLE_RETURN_FOCUS (1u << 0) /* to the video window */
+#define COMPANION_CYCLE_LOWER_MAIN   (1u << 1) /* main window behind video */
+/* A quick menu window was hidden or closed (was_active: it had the
+ * focus): what the backend does next, COMPANION_CYCLE_* flags. The
+ * cycle starts over. Nothing while a step is under way. */
+unsigned companion_core_cycle_window_hidden(companion_core_t *core,
+      enum companion_cycle_window window, bool was_active);
+/* Request video focus only if the foreground still belongs to this handoff. */
+void companion_core_cycle_focus_video(uintptr_t main_window, uintptr_t dialog_window);
 /* True when RetroArch started in fullscreen (a companion may prefer to
  * stay behind the video window then). */
 bool companion_core_video_started_fullscreen(companion_core_t *core);
+float companion_core_quick_menu_opacity(void);
+struct rarch_setting;
+bool companion_core_setting_reset(struct rarch_setting *setting);
+enum companion_desktop_option
+{
+   COMPANION_DESKTOP_SAVE_GEOMETRY,
+   COMPANION_DESKTOP_SAVE_DOCK_POSITIONS,
+   COMPANION_DESKTOP_SAVE_LAST_TAB,
+   COMPANION_DESKTOP_TOGGLE_CYCLE,
+   COMPANION_DESKTOP_QUICK_MENU_OPACITY,
+   COMPANION_DESKTOP_SHOW_HIDDEN_FILES,
+   COMPANION_DESKTOP_SUGGEST_CORE,
+   COMPANION_DESKTOP_INITIAL_PLAYLIST,
+   COMPANION_DESKTOP_THUMBNAIL_CACHE,
+   COMPANION_DESKTOP_THUMBNAIL_SIZE,
+   COMPANION_DESKTOP_THEME,
+   COMPANION_DESKTOP_HIGHLIGHT_COLOR,
+   COMPANION_DESKTOP_CUSTOM_THEME,
+   COMPANION_DESKTOP_ALL_PLAYLISTS_LIST_MAX,
+   COMPANION_DESKTOP_ALL_PLAYLISTS_GRID_MAX,
+   COMPANION_DESKTOP_SCAN_FINISH_CONFIRM
+};
+bool companion_core_desktop_option_reset(enum companion_desktop_option option);
 
 /* --- Dock layout rows ----------------------------------------------- */
 
@@ -653,16 +901,15 @@ enum companion_dock_id
    COMPANION_DOCK_LOGO,
    COMPANION_DOCK_CORE_INFO,
    COMPANION_DOCK_LOG,
+   COMPANION_DOCK_SHORTCUTS,
    COMPANION_DOCK_COUNT
 };
 
 typedef struct companion_dock_state
 {
    enum companion_dock_area area;
-   int  width;
-   int  height;
-   int  x;               /* floating docks only */
-   int  y;
+   unsigned dims;        /* VIDEO_SCALE_PACK */
+   unsigned pos;         /* VIDEO_POS_PACK, floating docks only */
    int  order;           /* slot on its side, from the top / left */
    char tabbed_with[16]; /* empty when standing alone */
    bool shown;
@@ -684,13 +931,75 @@ size_t companion_dock_row_format(char *s, size_t len,
  * outside 2..32767 become 0 (default). */
 bool companion_dock_row_parse(const char *s, companion_dock_state_t *st);
 
+/* --- Shortcuts dock --------------------------------------------------
+ *
+ * A strip of icon buttons: one per utility window, and one per dock
+ * that reopens the dock while it is closed (a dock button is hidden
+ * while its dock is open). Every backend builds its strip from this
+ * table, in the order of desktop_menu_shortcuts_order, leaving out
+ * the keys in desktop_menu_shortcuts_removed. Both rows are comma
+ * lists of keys; a backend may add keys of its own to the order row
+ * (Qt's pinned settings pages, "settings:<id>"), which the others
+ * skip. Keys missing from the order row go at the end, in table
+ * order. */
+enum companion_window
+{
+   COMPANION_WINDOW_CORE_OPTIONS = 0,
+   COMPANION_WINDOW_CONTROLS,
+   COMPANION_WINDOW_SHADER_PARAMS,
+   COMPANION_WINDOW_COUNT
+};
+
+enum companion_shortcut_kind
+{
+   COMPANION_SHORTCUT_WINDOW = 0,
+   COMPANION_SHORTCUT_DOCK
+};
+
+typedef struct companion_shortcut
+{
+   const char *key;      /* its token in the order / removed rows */
+   const char *icon;     /* assets/xmb/monochrome/png/<icon>.png */
+   unsigned label;       /* enum msg_hash_enums: tooltip, menu text */
+   unsigned char kind;   /* enum companion_shortcut_kind */
+   unsigned char target; /* enum companion_window or companion_dock_id */
+} companion_shortcut_t;
+
+/* Every window, and every dock but Shortcuts itself. */
+#define COMPANION_SHORTCUT_COUNT (COMPANION_WINDOW_COUNT + COMPANION_DOCK_COUNT - 1)
+
+const companion_shortcut_t *companion_shortcut_get(size_t i);
+/* Shortcut @i's icon file; false when the assets directory is unset. */
+bool companion_shortcut_icon_path(const struct settings *settings,
+      size_t i, char *s, size_t len);
+/* The table in saved order: @out gets COMPANION_SHORTCUT_COUNT
+ * indices. */
+void companion_shortcuts_order(const struct settings *settings,
+      unsigned char *order);
+bool companion_shortcut_removed(const struct settings *settings, size_t i);
+
+/* Comma-list rows. companion_list_index() is the token's position
+ * (-1 when absent); companion_list_add() appends a missing token and
+ * fails when it does not fit; companion_list_remove() drops it. */
+int  companion_list_index(const char *list, const char *token);
+bool companion_list_add(char *list, size_t len, const char *token);
+void companion_list_remove(char *list, const char *token);
+/* Rewrite order row @list as @keys (the @n buttons a backend has, in
+ * its order), keeping every token of the old row that is not among
+ * @keys at its old position: another backend's tokens (Qt's pinned
+ * pages) survive a save from one that does not show them. */
+void companion_list_merge_order(char *list, size_t len,
+      const char * const *keys, size_t n);
+
+
 /* --- Secondary window placement ------------------------------------- */
 
-/* A rectangle in screen coordinates: x,y the top-left corner, w,h the
- * size. */
+/* A rectangle in screen coordinates: the top-left corner packed with
+ * VIDEO_POS_PACK, the size with VIDEO_SCALE_PACK. */
 typedef struct companion_rect
 {
-   int x, y, w, h;
+   unsigned pos;
+   unsigned dims;
 } companion_rect_t;
 
 /* Where a secondary window (the Load Core picker) goes: as large as it
@@ -702,8 +1011,21 @@ typedef struct companion_rect
  * opens at the same place and size for the same cores. Sizes and
  * positions are in the backend's own units (pixels or points). */
 void companion_place_window(const companion_rect_t *avail,
-      const companion_rect_t *owner, int need_w, int need_h,
-      int min_w, int min_h, companion_rect_t *out);
+      const companion_rect_t *owner, unsigned need_dims,
+      unsigned min_dims, companion_rect_t *out);
+
+/* --- Utility window rows ---------------------------------------------
+ *
+ * Where a utility window was, desktop_menu_<name>_window = "x,y,w,h"
+ * in logical pixels, honoured when desktop_menu_save_geometry is on.
+ * Negative x,y are kept: a monitor left of or above the primary has
+ * them. */
+char *companion_window_row(struct settings *settings,
+      enum companion_window id, size_t *len);
+size_t companion_window_row_format(char *s, size_t len,
+      const companion_rect_t *r);
+/* False when empty, malformed or zero-sized. */
+bool companion_window_row_parse(const char *s, companion_rect_t *r);
 
 /* --- Inbound notifications from RetroArch (called by the driver glue) */
 
@@ -711,6 +1033,9 @@ void companion_core_status_message(companion_core_t *core,
       const char *msg, unsigned prio, unsigned duration, bool flush);
 void companion_core_log_message(companion_core_t *core, const char *msg);
 void companion_core_notify_refresh(companion_core_t *core);
+/* Fires on_thumbnails_changed if @playlist_path is shown. */
+void companion_core_notify_thumbnails(companion_core_t *core,
+      const char *playlist_path);
 
 RETRO_END_DECLS
 

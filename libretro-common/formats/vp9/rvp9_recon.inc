@@ -197,14 +197,14 @@ static void rvp9_iadst8(const rvp9_tran *input, rvp9_tran *output)
    x3 = rvp9_round_shift(s3);
    x6 = rvp9_round_shift(s6);
    x7 = rvp9_round_shift(s7);
-   output[0] = x0;
-   output[1] = -x4;
-   output[2] = x6;
-   output[3] = -x2;
-   output[4] = x3;
-   output[5] = -x7;
-   output[6] = x5;
-   output[7] = -x1;
+   output[0] = (rvp9_tran)(x0);
+   output[1] = (rvp9_tran)(-x4);
+   output[2] = (rvp9_tran)(x6);
+   output[3] = (rvp9_tran)(-x2);
+   output[4] = (rvp9_tran)(x3);
+   output[5] = (rvp9_tran)(-x7);
+   output[6] = (rvp9_tran)(x5);
+   output[7] = (rvp9_tran)(-x1);
 }
 
 static void rvp9_idct16(const rvp9_tran *input, rvp9_tran *output) {
@@ -522,22 +522,22 @@ static void rvp9_iadst16(const rvp9_tran *input, rvp9_tran *output) {
   x14 = RVP9_WRAP(rvp9_round_shift(s14));
   x15 = RVP9_WRAP(rvp9_round_shift(s15));
 
-  output[0] = RVP9_WRAP(x0);
-  output[1] = RVP9_WRAP(-x8);
-  output[2] = RVP9_WRAP(x12);
-  output[3] = RVP9_WRAP(-x4);
-  output[4] = RVP9_WRAP(x6);
-  output[5] = RVP9_WRAP(x14);
-  output[6] = RVP9_WRAP(x10);
-  output[7] = RVP9_WRAP(x2);
-  output[8] = RVP9_WRAP(x3);
-  output[9] = RVP9_WRAP(x11);
-  output[10] = RVP9_WRAP(x15);
-  output[11] = RVP9_WRAP(x7);
-  output[12] = RVP9_WRAP(x5);
-  output[13] = RVP9_WRAP(-x13);
-  output[14] = RVP9_WRAP(x9);
-  output[15] = RVP9_WRAP(-x1);
+  output[0] = (rvp9_tran)(x0);
+  output[1] = (rvp9_tran)(-x8);
+  output[2] = (rvp9_tran)(x12);
+  output[3] = (rvp9_tran)(-x4);
+  output[4] = (rvp9_tran)(x6);
+  output[5] = (rvp9_tran)(x14);
+  output[6] = (rvp9_tran)(x10);
+  output[7] = (rvp9_tran)(x2);
+  output[8] = (rvp9_tran)(x3);
+  output[9] = (rvp9_tran)(x11);
+  output[10] = (rvp9_tran)(x15);
+  output[11] = (rvp9_tran)(x7);
+  output[12] = (rvp9_tran)(x5);
+  output[13] = (rvp9_tran)(-x13);
+  output[14] = (rvp9_tran)(x9);
+  output[15] = (rvp9_tran)(-x1);
 }
 
 static void rvp9_idct32(const rvp9_tran *input, rvp9_tran *output) {
@@ -1010,6 +1010,11 @@ static void rvp9_d135_predictor(RVP9_PIXEL *dst, int stride, int bs,
   RVP9_PIXEL border[32 + 32 - 1];  /* outer border from bottom-left to top-right */
 #endif
 
+  /* Blocks are at most 32 wide, so the border's last write is
+   * border[2 * 32 - 2]; said here so the compiler can see it. */
+  if (bs > 32)
+    return;
+
 /* dst(bs, bs - 2)[0], i.e., border starting at bottom-left */
   for (i = 0; i < bs - 2; ++i) {
     border[i] = RVP9_AVG3(left[bs - 3 - i], left[bs - 2 - i], left[bs - 1 - i]);
@@ -1388,7 +1393,8 @@ static const RVP9_PIXEL rvp9_extend_modes[10] = {
    RVP9_NEED_LEFT | RVP9_NEED_ABOVE    /* TM   */
 };
 
-static void rvp9_build_intra(rvp9_dec *d, const RVP9_PIXEL *ref, int ref_stride,
+/* Inlined predictors inflate reconstruction register spills. */
+static RVP9_NOINLINE void rvp9_build_intra(rvp9_dec *d, const RVP9_PIXEL *ref, int ref_stride,
       RVP9_PIXEL *dst, int dst_stride, int mode, int tx_size,
       int up_available, int left_available, int right_available,
       int x, int y, int plane, int mi_col, int mi_row)
@@ -1737,7 +1743,7 @@ static int rvp9_get_mode_context(const rvp9_dec *d, const int8_t (*search)[2],
 }
 
 /* assign_mv */
-static int rvp9_assign_mv(rvp9_dec *d, rvp9_br *r, int mode, rvp9_mv mv[2],
+static int rvp9_assign_mv(rvp9_dec *d, rvp9_br *r, int mode, rvp9_mv *mv,
       rvp9_mv ref_mv[2], rvp9_mv near_nearest[2], int is_compound,
       int allow_hp)
 {
@@ -2185,10 +2191,26 @@ static void rvp9_decode_block(rvp9_dec *d, int mi_row, int mi_col,
       rvp9_kf_uv_mode_prob + mi->mode * 9);
 
 modes_done:
-   /* replicate mi into the covered grid (context for later blocks) */
-   for (j = 0; j < y_mis; j++)
-      for (i = 0; i < x_mis; i++)
-         if (i || j) mi[j * d->mi_cols + i] = *mi;
+   /* Replicate mi into the covered grid (context for later blocks),
+    * and store the block's references and MVs for the next frame's
+    * prediction in the same pass: they are final here, and every cell
+    * of the frame is covered by exactly one block, so the grid needs no
+    * clearing each frame and no second pass over it at the end. */
+   {
+      rvp9_mv_ref  mr;
+      rvp9_mv_ref *cm = d->cur_mvs + mi_row * d->mi_cols + mi_col;
+      mr.ref_frame[0] = mi->ref_frame[0];
+      mr.ref_frame[1] = mi->ref_frame[1];
+      mr.mv[0]        = mi->mv[0];
+      mr.mv[1]        = mi->mv[1];
+      for (j = 0; j < y_mis; j++)
+         for (i = 0; i < x_mis; i++)
+         {
+            if (i || j)
+               mi[j * d->mi_cols + i] = *mi;
+            cm[j * d->mi_cols + i] = mr;
+         }
+   }
 
    /* --- inter blocks: motion compensation over whole block first --- */
    if (rvp9_is_inter(mi))
@@ -2434,11 +2456,83 @@ static void rvp9_decode_partition(rvp9_dec *d, int mi_row, int mi_col,
 #if RVP9_RECON_PART == 3
 static void rvp9_loop_filter_frame(rvp9_dec *d);
 
+/* One frame's tile columns [col_first, col_last] on one decoder state,
+ * every tile row of each, in raster order. The tile data is walked
+ * from its start: every tile but the frame's last carries a 4-byte
+ * big-endian size, so a thread finds its columns by skipping the
+ * others. The state is the frame's own or a shadow of it; only its
+ * tile-local fields are written. Returns 0, or the frame's error. */
+static int rvp9_decode_tile_cols(rvp9_dec *d, const uint8_t *tp,
+      const uint8_t *tend, int col_first, int col_last)
+{
+   const rvp9_hdr *hd = &d->hd;
+   int tile_cols      = 1 << hd->log2_tile_cols;
+   int tile_rows      = 1 << hd->log2_tile_rows;
+   int tr, tc, sb_row, sb_col;
+
+   for (tr = 0; tr < tile_rows; tr++)
+   {
+      int row_start = rvp9_tile_offset(tr,     d->mi_rows, hd->log2_tile_rows);
+      int row_end   = rvp9_tile_offset(tr + 1, d->mi_rows, hd->log2_tile_rows);
+      for (tc = 0; tc < tile_cols; tc++)
+      {
+         int last   = (tr == tile_rows - 1) && (tc == tile_cols - 1);
+         size_t tsz;
+         if (!last)
+         {
+            if (tend - tp < 4) return -12;
+            tsz = ((size_t)tp[0] << 24) | ((size_t)tp[1] << 16)
+                | ((size_t)tp[2] << 8)  |  (size_t)tp[3];
+            tp += 4;
+            if (tsz > (size_t)(tend - tp)) return -12;
+         }
+         else
+            tsz = (size_t)(tend - tp);
+
+         if (tc >= col_first && tc <= col_last)
+         {
+            d->tile_col_start = rvp9_tile_offset(tc,     d->mi_cols,
+                  hd->log2_tile_cols);
+            d->tile_col_end   = rvp9_tile_offset(tc + 1, d->mi_cols,
+                  hd->log2_tile_cols);
+
+            if (rvp9_br_init(&d->r, tp, tsz)) return -13;
+
+            for (sb_row = row_start; sb_row < row_end; sb_row += 8)
+            {
+               memset(d->left_seg, 0, sizeof d->left_seg);
+               memset(d->left_ctx, 0, sizeof d->left_ctx);
+               for (sb_col = d->tile_col_start; sb_col < d->tile_col_end;
+                     sb_col += 8)
+                  rvp9_decode_partition(d, sb_row, sb_col, 12, 4);
+            }
+         }
+         tp += tsz;
+      }
+   }
+   return 0;
+}
+
+#ifdef HAVE_THREADS
+static void rvp9_tile_job_run(void *arg)
+{
+   rvp9_tile_job *j = (rvp9_tile_job*)arg;
+   j->rc = rvp9_decode_tile_cols(j->d, j->tiles, j->end,
+         j->col_first, j->col_last);
+   if (j->group)
+   {
+      /* the last job to finish wakes the caller */
+      if (retro_atomic_fetch_sub_int(&j->group->left, 1) == 1)
+         retro_eventcount_notify(&rvp9_tile_ec);
+   }
+}
+#endif
+
 static int rvp9_decode_frame_impl(rvp9_dec *d, const uint8_t *data,
       size_t len, int *show_fb)
 {
    rvp9_hdr *hd = &d->hd;
-   int i, sb_row, sb_col;
+   int i;
    size_t tile_off;
 
 
@@ -2452,6 +2546,9 @@ static int rvp9_decode_frame_impl(rvp9_dec *d, const uint8_t *data,
          /* only same-size refs supported (no scaling) */
          if (d->fbs[fb].w != hd->w || d->fbs[fb].h != hd->h) return -6;
       }
+
+   /* Before anything is allocated or read from the payload. */
+   if (!rvp9_first_partition_fits(hd, len)) return -12;
 
    d->mi_cols = hd->mi_cols;
    d->mi_rows = hd->mi_rows;
@@ -2473,7 +2570,7 @@ static int rvp9_decode_frame_impl(rvp9_dec *d, const uint8_t *data,
        * it go with it, so the whole map is invalidated */
       for (i = 0; i < RVP9_FRAME_BUFS; i++)
       {
-         free(d->fbs[i].y); free(d->fbs[i].u); free(d->fbs[i].v);
+         rvp9_release_planes(d->fbs[i].y);
          d->fbs[i].y = d->fbs[i].u = d->fbs[i].v = NULL;
          d->fbs[i].valid = 0;
          d->fbs[i].ref_count = 0;
@@ -2493,11 +2590,9 @@ static int rvp9_decode_frame_impl(rvp9_dec *d, const uint8_t *data,
       uvsz = (size_t)d->uvs * (d->mi_rows * 4 + 32);
       for (i = 0; i < RVP9_FRAME_BUFS; i++)
       {
-         d->fbs[i].y = (uint8_t*)calloc(sizeof(RVP9_PIXEL), ysz);
-         d->fbs[i].u = (uint8_t*)calloc(sizeof(RVP9_PIXEL), uvsz);
-         d->fbs[i].v = (uint8_t*)calloc(sizeof(RVP9_PIXEL), uvsz);
+         if (!rvp9_picture_alloc(&d->fbs[i], ysz * sizeof(RVP9_PIXEL),
+                  uvsz * sizeof(RVP9_PIXEL))) return -7;
          d->fb_bit_depth = RVP9_RECON_HBD ? 10 : 8;
-         if (!d->fbs[i].y || !d->fbs[i].u || !d->fbs[i].v) return -7;
       }
       d->mi = (rvp9_mi*)calloc((size_t)d->mi_cols * d->mi_rows,
          sizeof(rvp9_mi));
@@ -2527,8 +2622,22 @@ static int rvp9_decode_frame_impl(rvp9_dec *d, const uint8_t *data,
    {
       int fb = -1;
       for (i = 0; i < RVP9_FRAME_BUFS; i++)
-         if (d->fbs[i].ref_count == 0 && i != d->new_fb) { fb = i; break; }
+         if (d->fbs[i].ref_count == 0 && i != d->new_fb)
+         {
+            if (fb < 0) fb = i;
+            /* Prefer reusable storage while uploads hold other pictures. */
+            if (rvp9_picture_unheld(&d->fbs[i])) { fb = i; break; }
+         }
       if (fb < 0) return -9;
+      if (!rvp9_picture_unheld(&d->fbs[fb]))
+      {
+         size_t ysz = (size_t)d->ys * (d->mi_rows * 8 + 64);
+         size_t uvsz = (size_t)d->uvs * (d->mi_rows * 4 + 32);
+         /* The codec slot is free but its old pixels remain leased. Replace
+          * them without copying or waiting for the consumer. */
+         if (!rvp9_picture_alloc(&d->fbs[fb], ysz * sizeof(RVP9_PIXEL),
+                  uvsz * sizeof(RVP9_PIXEL))) return -7;
+      }
       d->new_fb = fb;
       d->fbs[fb].w = hd->w;
       d->fbs[fb].h = hd->h;
@@ -2680,75 +2789,112 @@ static int rvp9_decode_frame_impl(rvp9_dec *d, const uint8_t *data,
     * every superblock row of every tile, which is what confines them
     * to the tile. */
    tile_off = hd->uncomp_size + hd->first_partition_size;
-   if (tile_off >= len) return -12;
 
    memset(d->above_seg, 0, d->mi_cols + 8);
    for (i = 0; i < 3; i++)
       memset(d->above_ctx[i], 0, d->mi_cols * 2 + 16);
-   memset(d->mi, 0, (size_t)d->mi_cols * d->mi_rows * sizeof(rvp9_mi));
+   /* d->mi is not cleared: every block writes its whole footprint
+    * before anything later reads it (rvp9_decode_block), and the
+    * neighbours a block reads were decoded earlier in this frame. */
 
    {
       const uint8_t *tp   = data + tile_off;
       const uint8_t *tend = data + len;
       int tile_cols       = 1 << hd->log2_tile_cols;
-      int tile_rows       = 1 << hd->log2_tile_rows;
-      int tr, tc;
+#ifdef HAVE_THREADS
+      int workers         = 1;
+#endif
+      int rc;
 
-      for (tr = 0; tr < tile_rows; tr++)
+#ifdef HAVE_THREADS
+      if (d->tile_pool && d->tile_threads > 1 && tile_cols > 1)
       {
-         int row_start = rvp9_tile_offset(tr,     d->mi_rows,
-               hd->log2_tile_rows);
-         int row_end   = rvp9_tile_offset(tr + 1, d->mi_rows,
-               hd->log2_tile_rows);
-         for (tc = 0; tc < tile_cols; tc++)
+         workers = (int)d->tile_threads;
+         if (workers > tile_cols)
+            workers = tile_cols;
+         if (workers > (int)d->num_shadows + 1)
+            workers = (int)d->num_shadows + 1;
+      }
+#endif
+
+#ifdef HAVE_THREADS
+      if (workers <= 1)
+#endif
+         rc = rvp9_decode_tile_cols(d, tp, tend, 0, tile_cols - 1);
+#ifdef HAVE_THREADS
+      else
+      {
+         /* Column ranges are contiguous and as even as they divide.
+          * Each shadow starts as this frame's header-configured
+          * state, decodes its columns into the shared buffers, and
+          * hands back what it counted and whether it hit corrupt
+          * data; the calling thread takes the first range itself. */
+         rvp9_tile_job jobs[RVP9_TILE_THREADS_MAX];
+         rvp9_tile_group group;
+         rvp9_dec *shadow = (rvp9_dec*)d->shadows;
+         int w, per = tile_cols / workers, extra = tile_cols % workers;
+         int col = 0;
+
+         retro_atomic_int_init(&group.left, workers - 1);
+         for (w = 0; w < workers; w++)
          {
-            int last   = (tr == tile_rows - 1) && (tc == tile_cols - 1);
-            size_t tsz;
-            if (!last)
-            {
-               if (tend - tp < 4) return -12;
-               tsz = ((size_t)tp[0] << 24) | ((size_t)tp[1] << 16)
-                   | ((size_t)tp[2] << 8)  |  (size_t)tp[3];
-               tp += 4;
-               if (tsz > (size_t)(tend - tp)) return -12;
-            }
+            int n = per + (w < extra ? 1 : 0);
+            jobs[w].d         = w ? &shadow[w - 1] : d;
+            jobs[w].tiles     = tp;
+            jobs[w].end       = tend;
+            jobs[w].col_first = col;
+            jobs[w].col_last  = col + n - 1;
+            jobs[w].rc        = 0;
+            jobs[w].group     = w ? &group : NULL;
+            col              += n;
+            if (w)
+               memcpy(&shadow[w - 1], d, sizeof(*d));
+         }
+         for (w = 1; w < workers; w++)
+            if (!tpool_add_work((tpool_t*)d->tile_pool, rvp9_tile_job_run,
+                     &jobs[w]))
+               rvp9_tile_job_run(&jobs[w]);
+         rvp9_tile_job_run(&jobs[0]);
+         /* the frame's own jobs, and only those; the caller takes
+          * queued work from the pool meanwhile rather than sit idle */
+         while (retro_atomic_load_acquire_int(&group.left) > 0)
+         {
+            int key;
+            if (tpool_help((tpool_t*)d->tile_pool))
+               continue;
+            key = retro_eventcount_prepare_wait(&rvp9_tile_ec);
+            if (retro_atomic_load_acquire_int(&group.left) > 0)
+               retro_eventcount_commit_wait(&rvp9_tile_ec, key);
             else
-               tsz = (size_t)(tend - tp);
+               retro_eventcount_cancel_wait(&rvp9_tile_ec);
+         }
 
-            d->tile_col_start = rvp9_tile_offset(tc,     d->mi_cols,
-                  hd->log2_tile_cols);
-            d->tile_col_end   = rvp9_tile_offset(tc + 1, d->mi_cols,
-                  hd->log2_tile_cols);
-
-            if (rvp9_br_init(&d->r, tp, tsz)) return -13;
-
-            for (sb_row = row_start; sb_row < row_end; sb_row += 8)
-            {
-               memset(d->left_seg, 0, sizeof d->left_seg);
-               memset(d->left_ctx, 0, sizeof d->left_ctx);
-               for (sb_col = d->tile_col_start; sb_col < d->tile_col_end;
-                     sb_col += 8)
-                  rvp9_decode_partition(d, sb_row, sb_col, 12, 4);
-            }
-            tp += tsz;
+         rc = jobs[0].rc;
+         for (w = 1; w < workers; w++)
+         {
+            const rvp9_dec *sd = &shadow[w - 1];
+            unsigned *dst      = (unsigned*)&d->cnt;
+            const unsigned *src = (const unsigned*)&sd->cnt;
+            size_t k, n = sizeof(d->cnt) / sizeof(unsigned);
+            for (k = 0; k < n; k++)
+               dst[k] += src[k];
+            d->corrupted |= sd->corrupted;
+            if (!rc && jobs[w].rc)
+               rc = jobs[w].rc;
          }
       }
+#endif
+      if (rc)
+         return rc;
    }
    if (d->corrupted) return -14;
 
    rvp9_loop_filter_frame(d);
 
-   /* store this frame's MVs for the next frame's prediction */
+   /* this frame's MVs, stored block by block as they were decoded,
+    * become the next frame's prediction */
    {
       rvp9_mv_ref *tmp = d->prev_mvs;
-      int n = d->mi_cols * d->mi_rows;
-      for (i = 0; i < n; i++)
-      {
-         d->cur_mvs[i].ref_frame[0] = d->mi[i].ref_frame[0];
-         d->cur_mvs[i].ref_frame[1] = d->mi[i].ref_frame[1];
-         d->cur_mvs[i].mv[0] = d->mi[i].mv[0];
-         d->cur_mvs[i].mv[1] = d->mi[i].mv[1];
-      }
       d->prev_mvs = d->cur_mvs;
       d->cur_mvs = tmp;
    }

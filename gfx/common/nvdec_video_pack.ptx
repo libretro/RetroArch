@@ -1,0 +1,39 @@
+.version 6.0
+.target sm_50
+.address_size 64
+.visible .entry nvdec_pack(.param .u64 source, .param .u64 destination,
+ .param .u32 pitch, .param .u32 width, .param .u32 height, .param .u32 depth)
+{
+ .reg .pred %p<4>;
+ .reg .b32 %r<30>;
+ .reg .b64 %a<10>;
+ .reg .f32 %f<4>;
+ .reg .b16 %h<4>;
+ ld.param.u64 %a0,[source]; ld.param.u64 %a1,[destination];
+ ld.param.u32 %r0,[pitch]; ld.param.u32 %r1,[width];
+ ld.param.u32 %r2,[height]; ld.param.u32 %r3,[depth];
+ mov.u32 %r4,%ctaid.x; mov.u32 %r5,%tid.x; mad.lo.u32 %r6,%r4,16,%r5;
+ mov.u32 %r4,%ctaid.y; mov.u32 %r5,%tid.y; mad.lo.u32 %r7,%r4,16,%r5;
+ setp.ge.u32 %p0,%r6,%r1; setp.ge.u32 %p1,%r7,%r2;
+ or.pred %p0,%p0,%p1; @%p0 bra done;
+ setp.eq.u32 %p2,%r3,10;
+ selp.u32 %r8,2,1,%p2;
+ mul.lo.u32 %r9,%r6,%r8; mad.lo.u32 %r10,%r7,%r0,%r9;
+ shr.u32 %r11,%r7,1; add.u32 %r11,%r11,%r2;
+ and.b32 %r12,%r6,0xfffffffe; mul.lo.u32 %r12,%r12,%r8;
+ mad.lo.u32 %r11,%r11,%r0,%r12;
+ cvt.u64.u32 %a2,%r10; add.u64 %a2,%a0,%a2;
+ cvt.u64.u32 %a3,%r11; add.u64 %a3,%a0,%a3;
+ @%p2 bra ten;
+ ld.global.u8 %r13,[%a2]; ld.global.u8 %r14,[%a3]; ld.global.u8 %r15,[%a3+1]; bra pack;
+ten:
+ ld.global.u16 %r13,[%a2]; ld.global.u16 %r14,[%a3]; ld.global.u16 %r15,[%a3+2];
+ shr.u32 %r13,%r13,6; shr.u32 %r14,%r14,6; shr.u32 %r15,%r15,6;
+pack:
+ cvt.rn.f32.u32 %f0,%r13; cvt.rn.f32.u32 %f1,%r14; cvt.rn.f32.u32 %f2,%r15;
+ cvt.rn.f16.f32 %h0,%f0; cvt.rn.f16.f32 %h1,%f1; cvt.rn.f16.f32 %h2,%f2;
+ mov.b16 %h3,0x3c00; shl.b32 %r16,%r6,3;
+ sust.b.2d.v4.b16.trap [%a1,{%r16,%r7}],{%h0,%h1,%h2,%h3};
+done:
+ ret;
+}

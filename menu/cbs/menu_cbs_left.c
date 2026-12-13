@@ -41,13 +41,17 @@
 #include "../../driver.h"
 #include "../../retroarch.h"
 #include "../../audio/audio_driver.h"
+#include "../../input/input_remapping.h"
 #include "../../msg_hash_lbl_str.h"
 #ifdef HAVE_NETWORKING
 #include "../../network/netplay/netplay.h"
 #endif
 #include "../../playlist.h"
 #include "../../manual_content_scan.h"
-#include "../misc/cpufreq/cpufreq.h"
+#include "../../os/lakka/cpufreq/cpufreq.h"
+#ifdef HAVE_LAKKA_SWITCH
+#include "../../os/lakka/reboot2payload/reboot2payload.h"
+#endif
 
 #ifndef BIND_ACTION_LEFT
 #define BIND_ACTION_LEFT(cbs, name) (cbs)->action_left = (name)
@@ -55,6 +59,9 @@
 
 /* Forward declarations */
 int action_ok_core_lock(const char *path, const char *label, unsigned type, size_t idx, size_t entry_idx);
+#ifdef HAVE_CORE_SIGNATURES
+int action_ok_core_signature_check(const char *path, const char *label, unsigned type, size_t idx, size_t entry_idx);
+#endif
 int action_ok_core_set_standalone_exempt(const char *path, const char *label, unsigned type, size_t idx, size_t entry_idx);
 
 extern struct key_desc key_descriptors[RARCH_MAX_KEYS];
@@ -64,9 +71,9 @@ static int generic_shader_action_parameter_left(
       struct video_shader_parameter *param,
       unsigned type, const char *label, bool wraparound)
 {
-   param->current -= param->step;
-   param->current  = MIN(MAX(param->minimum, param->current),
-         param->maximum);
+   float v = video_shader_param_get(param) - param->step;
+   video_shader_param_set(param, MIN(MAX(param->minimum, v),
+         param->maximum));
    return 0;
 }
 
@@ -76,7 +83,6 @@ static int shader_action_parameter_left_internal(unsigned type, const char *labe
    video_shader_ctx_t shader_info;
    struct video_shader *shader          = menu_shader_get();
    struct video_shader_parameter *param_menu = NULL;
-   struct video_shader_parameter *param_prev = NULL;
 
    int ret = 0;
 
@@ -87,16 +93,16 @@ static int shader_action_parameter_left_internal(unsigned type, const char *labe
    if (!shader_info.data || !param_menu)
       return -1;
 
-   /* See menu_cbs_right.c: step a local copy, submit through the
-    * owning-thread setter. */
+   /* See menu_cbs_right.c: step a local copy, set through the
+    * driver-level setter. */
    {
       struct video_shader_parameter param_copy =
          shader_info.data->parameters[type - offset];
       ret = generic_shader_action_parameter_left(&param_copy, type,
             label, wraparound);
       video_shader_driver_set_parameter(shader_info.data,
-            type - offset, param_copy.current);
-      param_menu->current = param_copy.current;
+            type - offset, video_shader_param_get(&param_copy));
+      video_shader_param_set(param_menu, video_shader_param_get(&param_copy));
    }
 
    shader->flags      |= SHDR_FLAG_MODIFIED;
@@ -144,6 +150,24 @@ static int action_left_cheat(unsigned type, const char *label,
 }
 #endif
 
+/* A controller's player, one down: Auto below 1, Max Users below Auto. */
+static int action_left_input_plays_as(unsigned type, const char *label,
+      bool wraparound)
+{
+   unsigned row       = type - MENU_SETTINGS_INPUT_PLAYS_AS_BEGIN;
+   unsigned max_users = config_get_ptr()->uints.input_max_users;
+   unsigned player    = (row < MAX_INPUT_DEVICES)
+      ? input_config_plays_as_player(row)
+      : input_config_plays_as_entry_player(row - MAX_INPUT_DEVICES);
+
+   if (max_users > MAX_USERS)
+      max_users = MAX_USERS;
+   if (player > max_users)
+      player = max_users + 1;
+   menu_input_plays_as_change(row, player ? player - 1 : max_users);
+   return 0;
+}
+
 static int action_left_input_desc(unsigned type, const char *label,
       bool wraparound)
 {
@@ -155,8 +179,11 @@ static int action_left_input_desc(unsigned type, const char *label,
       unsigned bind_idx;
       unsigned user_idx    = (type - MENU_SETTINGS_INPUT_DESC_BEGIN) / RARCH_ANALOG_BIND_LIST_END;
       unsigned btn_idx     = (type - MENU_SETTINGS_INPUT_DESC_BEGIN) - RARCH_ANALOG_BIND_LIST_END * user_idx;
-      unsigned mapped_port = settings->uints.input_remap_ports[user_idx];
+      unsigned mapped_port = input_remapping_user_port(user_idx);
       unsigned remap_idx   = settings->uints.input_remap_ids[user_idx][btn_idx];
+
+      if (mapped_port >= MAX_USERS)
+         return 0;
 
       for (bind_idx = 0; bind_idx < RARCH_ANALOG_BIND_LIST_END; bind_idx++)
       {
@@ -180,14 +207,14 @@ static int action_left_input_desc(unsigned type, const char *label,
       {
          bind_idx--;
          bind_idx = input_config_bind_order[bind_idx];
-         settings->uints.input_remap_ids[user_idx][btn_idx] = bind_idx;
+         input_config_set_remap_id(user_idx, btn_idx, bind_idx);
 
          /* Skip empty descs */
          if ((!sys_info->input_desc_btn[mapped_port][bind_idx] || !*sys_info->input_desc_btn[mapped_port][bind_idx]))
             return action_left_input_desc(type, NULL, wraparound);
       }
       else
-         settings->uints.input_remap_ids[user_idx][btn_idx] = RARCH_UNMAPPED;
+         input_config_set_remap_id(user_idx, btn_idx, RARCH_UNMAPPED);
    }
 
    return 0;
@@ -232,6 +259,9 @@ static int action_left_scroll(unsigned type, const char *label,
    size_t scroll_accel           = menu_st->scroll.acceleration;
    unsigned scroll_speed         = (unsigned)((MAX(scroll_accel, 2) - 2) / 4 + 1);
    unsigned fast_scroll_speed    = 10 * scroll_speed;
+
+   if (!config_get_ptr()->bools.menu_scroll_quick)
+      return 0;
 
    if (selection > fast_scroll_speed)
    {
@@ -335,6 +365,25 @@ static int action_left_shader_filter_pass(unsigned type, const char *label,
 
    return 0;
 }
+
+#ifdef HAVE_SLANG
+static int action_left_shader_simulated_res_pass(unsigned type,
+      const char *label, bool wraparound)
+{
+   unsigned pass = type - MENU_SETTINGS_SHADER_PASS_SIMULATED_RES_0;
+   struct video_shader *shader = menu_shader_get();
+   struct video_shader_pass *shader_pass = shader
+      ? &shader->pass[pass] : NULL;
+
+   if (!shader_pass)
+      return -1;
+
+   shader_pass->use_simulated_res = !shader_pass->use_simulated_res;
+   shader->flags                 |= SHDR_FLAG_MODIFIED;
+
+   return 0;
+}
+#endif
 
 static int action_left_shader_filter_default(unsigned type, const char *label,
       bool wraparound)
@@ -950,6 +999,17 @@ static int cpu_policy_freq_tweak(unsigned type, const char *label,
 }
 #endif
 
+#ifdef HAVE_LAKKA_SWITCH
+static int reboot_payload_left(unsigned type, const char *label,
+      bool wraparound)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   r2p_cycle_selection(config_get_ptr(), false);
+   menu_st->flags            |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   return 0;
+}
+#endif
+
 static int core_setting_left(unsigned type, const char *label,
       bool wraparound)
 {
@@ -966,6 +1026,14 @@ static int action_left_core_lock(unsigned type, const char *label,
    return action_ok_core_lock(label, label, type, 0, 0);
 }
 
+#ifdef HAVE_CORE_SIGNATURES
+static int action_left_core_signature_check(unsigned type, const char *label,
+      bool wraparound)
+{
+   return action_ok_core_signature_check(label, label, type, 0, 0);
+}
+#endif
+
 static int action_left_core_set_standalone_exempt(unsigned type, const char *label,
       bool wraparound)
 {
@@ -979,7 +1047,8 @@ static int disk_options_disk_idx_left(unsigned type, const char *label,
     * need to print info message to screen */
    bool print_log = false;
 
-   command_event(CMD_EVENT_DISK_PREV, &print_log);
+   if (menu_driver_disk_index_selectable())
+      command_event(CMD_EVENT_DISK_PREV, &print_log);
 
    return 0;
 }
@@ -996,7 +1065,7 @@ static int action_left_video_gpu_index(unsigned type, const char *label,
       {
          struct string_list *list = video_driver_get_gpu_api_devices(api);
 
-         if (list)
+         if (list && list->size)
          {
             settings_t *settings = config_get_ptr();
             int vulkan_gpu_index = settings->ints.vulkan_gpu_index;
@@ -1013,6 +1082,28 @@ static int action_left_video_gpu_index(unsigned type, const char *label,
                      settings->ints.vulkan_gpu_index,
                      (int)list->size - 1);
             }
+            video_driver_gpu_index_select(api,
+                  settings->ints.vulkan_gpu_index);
+         }
+
+         break;
+      }
+#endif
+#ifdef HAVE_EGL
+      case GFX_CTX_OPENGL_API:
+      case GFX_CTX_OPENGL_ES_API:
+      {
+         struct string_list *list = video_driver_get_gpu_api_devices(api);
+
+         if (list && list->size)
+         {
+            settings_t *settings = config_get_ptr();
+            int gl_gpu_index     = settings->ints.gl_gpu_index;
+            configuration_set_int(settings,
+                  settings->ints.gl_gpu_index,
+                  gl_gpu_index > 0 ? gl_gpu_index - 1 : (int)list->size - 1);
+            video_driver_gpu_index_select(api,
+                  settings->ints.gl_gpu_index);
          }
 
          break;
@@ -1023,7 +1114,7 @@ static int action_left_video_gpu_index(unsigned type, const char *label,
       {
          struct string_list *list = video_driver_get_gpu_api_devices(api);
 
-         if (list)
+         if (list && list->size)
          {
             settings_t *settings = config_get_ptr();
             int d3d10_gpu_index  = settings->ints.d3d10_gpu_index;
@@ -1037,8 +1128,10 @@ static int action_left_video_gpu_index(unsigned type, const char *label,
             {
                configuration_set_int(settings,
                      settings->ints.d3d10_gpu_index,
-                     list->size - 1);
+                     (int)list->size - 1);
             }
+            video_driver_gpu_index_select(api,
+                  settings->ints.d3d10_gpu_index);
          }
 
          break;
@@ -1049,7 +1142,7 @@ static int action_left_video_gpu_index(unsigned type, const char *label,
       {
          struct string_list *list = video_driver_get_gpu_api_devices(api);
 
-         if (list)
+         if (list && list->size)
          {
             settings_t *settings = config_get_ptr();
             int d3d11_gpu_index  = settings->ints.d3d11_gpu_index;
@@ -1063,8 +1156,10 @@ static int action_left_video_gpu_index(unsigned type, const char *label,
             {
                configuration_set_int(settings,
                      settings->ints.d3d11_gpu_index,
-                     list->size - 1);
+                     (int)list->size - 1);
             }
+            video_driver_gpu_index_select(api,
+                  settings->ints.d3d11_gpu_index);
          }
 
          break;
@@ -1075,7 +1170,7 @@ static int action_left_video_gpu_index(unsigned type, const char *label,
       {
          struct string_list *list = video_driver_get_gpu_api_devices(api);
 
-         if (list)
+         if (list && list->size)
          {
             settings_t *settings = config_get_ptr();
             int d3d12_gpu_index  = settings->ints.d3d12_gpu_index;
@@ -1089,8 +1184,10 @@ static int action_left_video_gpu_index(unsigned type, const char *label,
             {
                configuration_set_int(settings,
                      settings->ints.d3d12_gpu_index,
-                     list->size - 1);
+                     (int)list->size - 1);
             }
+            video_driver_gpu_index_select(api,
+                  settings->ints.d3d12_gpu_index);
          }
 
          break;
@@ -1101,7 +1198,7 @@ static int action_left_video_gpu_index(unsigned type, const char *label,
       {
          struct string_list *list = video_driver_get_gpu_api_devices(api);
 
-         if (list)
+         if (list && list->size)
          {
             settings_t *settings = config_get_ptr();
             int metal_gpu_index  = settings->ints.metal_gpu_index;
@@ -1117,6 +1214,8 @@ static int action_left_video_gpu_index(unsigned type, const char *label,
                      settings->ints.metal_gpu_index,
                      (int)list->size - 1);
             }
+            video_driver_gpu_index_select(api,
+                  settings->ints.metal_gpu_index);
          }
 
          break;
@@ -1215,6 +1314,11 @@ static int menu_cbs_init_bind_left_compare_label(menu_file_list_cbs_t *cbs,
                BIND_ACTION_LEFT(cbs, action_left_shader_filter_pass);
 #endif
                break;
+            case MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_RES_PASS:
+#if defined(HAVE_SLANG)
+               BIND_ACTION_LEFT(cbs, action_left_shader_simulated_res_pass);
+#endif
+               break;
             case MENU_ENUM_LABEL_VIDEO_SHADER_DEFAULT_FILTER:
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
                BIND_ACTION_LEFT(cbs, action_left_shader_filter_default);
@@ -1303,6 +1407,11 @@ static int menu_cbs_init_bind_left_compare_label(menu_file_list_cbs_t *cbs,
                BIND_ACTION_LEFT(cbs, cpu_policy_freq_managed_gov);
                break;
             #endif
+            #ifdef HAVE_LAKKA_SWITCH
+            case MENU_ENUM_LABEL_REBOOT_PAYLOAD:
+               BIND_ACTION_LEFT(cbs, reboot_payload_left);
+               break;
+            #endif
             default:
                return -1;
          }
@@ -1348,6 +1457,11 @@ static int menu_cbs_init_bind_left_compare_type(menu_file_list_cbs_t *cbs,
    {
       BIND_ACTION_LEFT(cbs, action_left_input_desc);
    }
+   else if (type >= MENU_SETTINGS_INPUT_PLAYS_AS_BEGIN
+         && type <= MENU_SETTINGS_INPUT_PLAYS_AS_END)
+   {
+      BIND_ACTION_LEFT(cbs, action_left_input_plays_as);
+   }
    else if (type >= MENU_SETTINGS_INPUT_DESC_KBD_BEGIN
       && type <= MENU_SETTINGS_INPUT_DESC_KBD_END)
    {
@@ -1383,6 +1497,7 @@ static int menu_cbs_init_bind_left_compare_type(menu_file_list_cbs_t *cbs,
          case FILE_TYPE_AUDIOFILTER:
          case FILE_TYPE_CONFIG:
          case FILE_TYPE_USE_DIRECTORY:
+         case FILE_TYPE_VULKAN_DRIVER_SYSTEM:
          case FILE_TYPE_PLAYLIST_ENTRY:
          case MENU_INFO_MESSAGE:
          case FILE_TYPE_DOWNLOAD_CORE:
@@ -1394,7 +1509,6 @@ static int menu_cbs_init_bind_left_compare_type(menu_file_list_cbs_t *cbs,
          case FILE_TYPE_PLAYLIST_COLLECTION:
          case FILE_TYPE_DOWNLOAD_CORE_CONTENT:
          case FILE_TYPE_DOWNLOAD_CORE_SYSTEM_FILES:
-         case FILE_TYPE_DOWNLOAD_THUMBNAIL_CONTENT:
          case FILE_TYPE_DOWNLOAD_URL:
          case FILE_TYPE_SCAN_DIRECTORY:
          case FILE_TYPE_MANUAL_SCAN_DIRECTORY:
@@ -1418,6 +1532,8 @@ static int menu_cbs_init_bind_left_compare_type(menu_file_list_cbs_t *cbs,
          case MENU_SETTING_ACTION_CORE_DISK_OPTIONS:
          case MENU_SETTING_ACTION_SCREENSHOT:
          case MENU_SETTING_ACTION_FAVORITES_DIR:
+         case MENU_SETTING_ACTION_CHEAT_USER_DIR:
+         case MENU_SETTING_ACTION_CHEAT_DOWNLOADED_DIR:
          case MENU_SETTING_ACTION_CORE_MANAGER_OPTIONS:
          case MENU_SETTING_DROPDOWN_ITEM_INPUT_DESCRIPTION:
          case MENU_SETTING_DROPDOWN_ITEM_INPUT_DESCRIPTION_KBD:
@@ -1430,6 +1546,11 @@ static int menu_cbs_init_bind_left_compare_type(menu_file_list_cbs_t *cbs,
          case MENU_SETTING_ACTION_CORE_LOCK:
             BIND_ACTION_LEFT(cbs, action_left_core_lock);
             break;
+#ifdef HAVE_CORE_SIGNATURES
+         case MENU_SETTING_ACTION_CORE_SIGNATURE_CHECK:
+            BIND_ACTION_LEFT(cbs, action_left_core_signature_check);
+            break;
+#endif
          case MENU_SETTING_ACTION_CORE_SET_STANDALONE_EXEMPT:
             BIND_ACTION_LEFT(cbs, action_left_core_set_standalone_exempt);
             break;

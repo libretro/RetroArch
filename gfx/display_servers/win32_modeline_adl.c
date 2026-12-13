@@ -21,7 +21,6 @@
 
 #include <windows.h>
 
-#include <compat/strl.h>
 
 #include "win32_modeline.h"
 #include "../../verbosity.h"
@@ -129,14 +128,12 @@ typedef struct ADLDisplayModeInfo
    ADLDetailedTiming sDetailedTiming;
 } ADLDisplayModeInfo;
 
+/* What ADL allocates per adapter; the adapter's index and names are
+ * read from lpAdapterInfo, which lives as long as this does */
 typedef struct AdapterList
 {
    ADLDisplayInfo *m_display_list;
-   int m_index;
-   int m_bus;
    int m_num_of_displays;
-   char m_name[ADL_MAX_PATH];
-   char m_display_name[ADL_MAX_PATH];
 } AdapterList;
 
 typedef void *ADL_CONTEXT_HANDLE;
@@ -178,8 +175,11 @@ typedef struct
    bool allow_hardware_refresh;
    bool refresh_required;
    bool have_last;
-   char m_display_name[32];
-   char m_device_key[128];
+   /* Borrowed from win32_modeline_t, which owns them for as long as
+    * this backend is open: modeline_close closes the backend before
+    * the modeline can be reopened and its strings rewritten */
+   const char *m_display_name;
+   const char *m_device_key;
 } adl_ctx_t;
 
 static void *__stdcall adl_memory_alloc(int size)
@@ -312,15 +312,12 @@ static bool adl_enum_displays(adl_ctx_t *c)
 
    for (i = 0; i < c->iNumberAdapters; i++)
    {
-      c->lpAdapter[i].m_index = c->lpAdapterInfo[i].iAdapterIndex;
-      c->lpAdapter[i].m_bus   = c->lpAdapterInfo[i].iBusNumber;
-      memcpy(c->lpAdapter[i].m_name, c->lpAdapterInfo[i].strAdapterName, ADL_MAX_PATH);
-      memcpy(c->lpAdapter[i].m_display_name, c->lpAdapterInfo[i].strDisplayName, ADL_MAX_PATH);
       c->lpAdapter[i].m_num_of_displays = 0;
       c->lpAdapter[i].m_display_list    = NULL;
       /* Display info only for the target adapter: the call is slow */
-      if (!strcmp(c->lpAdapter[i].m_display_name, c->m_display_name))
-         c->ADL2_Display_DisplayInfo_Get(c->m_adl, c->lpAdapter[i].m_index,
+      if (!strcmp(c->lpAdapterInfo[i].strDisplayName, c->m_display_name))
+         c->ADL2_Display_DisplayInfo_Get(c->m_adl,
+               c->lpAdapterInfo[i].iAdapterIndex,
                &c->lpAdapter[i].m_num_of_displays,
                &c->lpAdapter[i].m_display_list, 1);
    }
@@ -332,14 +329,15 @@ static bool adl_get_device_mapping(adl_ctx_t *c)
    int i, j;
    for (i = 0; i < c->iNumberAdapters; i++)
    {
-      if (strcmp(c->m_display_name, c->lpAdapter[i].m_display_name))
+      if (strcmp(c->m_display_name, c->lpAdapterInfo[i].strDisplayName))
          continue;
       for (j = 0; j < c->lpAdapter[i].m_num_of_displays; j++)
       {
          ADLDisplayInfo *d = &c->lpAdapter[i].m_display_list[j];
-         if (c->lpAdapter[i].m_index == d->displayID.iDisplayLogicalAdapterIndex)
+         if (c->lpAdapterInfo[i].iAdapterIndex
+               == d->displayID.iDisplayLogicalAdapterIndex)
          {
-            c->m_adapter_index = c->lpAdapter[i].m_index;
+            c->m_adapter_index = c->lpAdapterInfo[i].iAdapterIndex;
             c->m_display_index = d->displayID.iDisplayLogicalIndex;
             return true;
          }
@@ -369,8 +367,9 @@ static bool adl_mode_info_to_modeline(adl_ctx_t *c,
    m->hsync      = ((dt.sTimingFlags & ADL_DL_TIMINGFLAG_H_SYNC_POLARITY) ? 1 : 0) ^ adl_invert_pol(c, true);
    m->vsync      = ((dt.sTimingFlags & ADL_DL_TIMINGFLAG_V_SYNC_POLARITY) ? 1 : 0) ^ adl_invert_pol(c, true);
    m->pclock     = (uint64_t)dt.sPixelClock * 10000;
-   m->height     = m->height  ? m->height  : dmi->iPelsHeight;
-   m->width      = m->width   ? m->width   : dmi->iPelsWidth;
+   m->dims       = VIDEO_SCALE_PACK(
+         VIDEO_SCALE_W(m->dims) ? (int)VIDEO_SCALE_W(m->dims) : dmi->iPelsWidth,
+         VIDEO_SCALE_H(m->dims) ? (int)VIDEO_SCALE_H(m->dims) : dmi->iPelsHeight);
    m->refresh    = m->refresh ? m->refresh
       : dmi->iRefreshRate / adl_interlace_factor(c, m->interlace ? true : false, true);
    /* Whole hertz for the line rate, as the driver lists it */
@@ -392,7 +391,8 @@ static bool adl_get_timing_from_cache(adl_ctx_t *c, video_modeline_t *m)
    for (i = 0; i < c->m_num_of_adl_modes; i++)
    {
       ADLDisplayModeInfo *mode = &c->adl_mode[i];
-      if (mode->iPelsWidth == m->width && mode->iPelsHeight == m->height
+      if (   mode->iPelsWidth  == (int)VIDEO_SCALE_W(m->dims)
+          && mode->iPelsHeight == (int)VIDEO_SCALE_H(m->dims)
             && mode->iRefreshRate == m->refresh)
       {
          if (m->interlace
@@ -411,8 +411,8 @@ static bool adl_get_timing(void *ctx, video_modeline_t *m)
    ADLDisplayModeInfo mode_info_out;
    video_modeline_t m_temp = *m;
 
-   mode_in.iPelsHeight       = m->height;
-   mode_in.iPelsWidth        = m->width;
+   mode_in.iPelsHeight       = (int)VIDEO_SCALE_H(m->dims);
+   mode_in.iPelsWidth        = (int)VIDEO_SCALE_W(m->dims);
    mode_in.iBitsPerPel       = 32;
    mode_in.iDisplayFrequency = m->refresh
       * adl_interlace_factor(c, m->interlace ? true : false, true);
@@ -453,8 +453,8 @@ static bool adl_set_timing_override(adl_ctx_t *c, video_modeline_t *m,
    mode_info.iPossibleStandard = 0;
    mode_info.iRefreshRate      = m->refresh
       * adl_interlace_factor(c, m->interlace ? true : false, false);
-   mode_info.iPelsWidth        = m->width;
-   mode_info.iPelsHeight       = m->height;
+   mode_info.iPelsWidth        = (int)VIDEO_SCALE_W(m->dims);
+   mode_info.iPelsHeight       = (int)VIDEO_SCALE_H(m->dims);
 
    dt                   = &mode_info.sDetailedTiming;
    dt->sTimingFlags     = (short)((m->interlace ? ADL_DL_TIMINGFLAG_INTERLACED : 0)
@@ -552,8 +552,8 @@ bool win32_modeline_adl_create(win32_modeline_backend_t *b,
    if (!c)
       return false;
 
-   strlcpy(c->m_display_name, device_name, sizeof(c->m_display_name));
-   strlcpy(c->m_device_key, device_key, sizeof(c->m_device_key));
+   c->m_display_name = device_name;
+   c->m_device_key   = device_key;
    c->allow_hardware_refresh = ds->allow_hardware_refresh;
    c->adl_mode = (ADLDisplayModeInfo*)calloc(MODELINE_MAX_MODES, sizeof(ADLDisplayModeInfo));
    if (!c->adl_mode)

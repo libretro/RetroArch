@@ -26,6 +26,8 @@
 
 #include <libretro_dspfilter.h>
 
+#include "dsp_round.h"
+
 struct panning_data
 {
    float left[2];
@@ -81,8 +83,8 @@ static void panning_process_i16(void *data,
                     + (int64_t)right * pan->left_i[1];
       int64_t r     = (int64_t)left * pan->right_i[0]
                     + (int64_t)right * pan->right_i[1];
-      l = (l >= 0) ? ((l + 32768) >> 16) : -(((-l) + 32768) >> 16);
-      r = (r >= 0) ? ((r + 32768) >> 16) : -(((-r) + 32768) >> 16);
+      l = dsp_round_shift(l, 16);
+      r = dsp_round_shift(r, 16);
       if      (l >  32767) l =  32767;
       else if (l < -32768) l = -32768;
       if      (r >  32767) r =  32767;
@@ -90,6 +92,12 @@ static void panning_process_i16(void *data,
       out[0] = (int16_t)l;
       out[1] = (int16_t)r;
    }
+}
+
+/* Ordered so NaN, which compares false against everything, lands on lo. */
+static float panning_clampf(float x, float lo, float hi)
+{
+   return (x >= lo) ? ((x <= hi) ? x : hi) : lo;
 }
 
 static void *panning_init(const struct dspfilter_info *info,
@@ -104,6 +112,7 @@ static void *panning_init(const struct dspfilter_info *info,
    struct panning_data *pan           = (struct panning_data*)
       calloc(1, sizeof(*pan));
 
+   (void)info;
    if (!pan)
       return NULL;
 
@@ -116,6 +125,12 @@ static void *panning_init(const struct dspfilter_info *info,
          left :  default_left,  sizeof(pan->left));
    memcpy(pan->right, (num_right == 2) ?
          right : default_right, sizeof(pan->right));
+
+   /* Linear gains from the preset, quantized to Q16 below. */
+   pan->left[0]    = panning_clampf(pan->left[0],  -16.0f, 16.0f);
+   pan->left[1]    = panning_clampf(pan->left[1],  -16.0f, 16.0f);
+   pan->right[0]   = panning_clampf(pan->right[0], -16.0f, 16.0f);
+   pan->right[1]   = panning_clampf(pan->right[1], -16.0f, 16.0f);
 
    pan->left_i[0]  = (int32_t)floor((double)pan->left[0]  * 65536.0 + 0.5);
    pan->left_i[1]  = (int32_t)floor((double)pan->left[1]  * 65536.0 + 0.5);
@@ -147,6 +162,7 @@ static const struct dspfilter_implementation panning = {
 const struct dspfilter_implementation *
 dspfilter_get_implementation(dspfilter_simd_mask_t mask)
 {
+   (void)mask;
    return &panning;
 }
 

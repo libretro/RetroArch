@@ -66,6 +66,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <unistd.h>
+#include <signal.h>
 #include <time.h>
 
 #include <boolean.h>
@@ -163,12 +164,18 @@ static void *dev_thread(void *arg)
 
 static void *mdev_init(void)                 { static int h = 1; return &h; }
 static void  mdev_free(void *d)              { (void)d; }
-static void  mdev_set_nonblock(void *d, bool s) { (void)d; (void)s; }
 static bool  mdev_alive(const void *d, const void *m) { (void)d; (void)m; return true; }
-static bool  mdev_start(void *d, void *m)    { (void)d; (void)m; return true; }
-static bool  mdev_stop(void *d, void *m)     { (void)d; (void)m; return true; }
+/* Main thread only: the frontend starts and stops, the worker never does. */
+static unsigned n_mdev_start;
+static bool  mdev_start(void *d, void *m)    { (void)d; (void)m; n_mdev_start++; return true; }
+static unsigned n_mdev_stop;
+static bool  mdev_stop(void *d, void *m)     { (void)d; (void)m; n_mdev_stop++; return true; }
+/* What open reports - zero for the rate asked - and the device format;
+ * the resampler choice case is the only one to change them. */
+static unsigned mdev_rate;
+static bool     mdev_float;
 static bool  mdev_use_float(const void *d, const void *m)
-{ (void)d; (void)m; return false; }
+{ (void)d; (void)m; return mdev_float; }
 static void  mdev_close(void *d, void *m)    { (void)d; (void)m; }
 
 static void *mdev_open(void *d, const char *dev, unsigned rate,
@@ -176,15 +183,63 @@ static void *mdev_open(void *d, const char *dev, unsigned rate,
 {
    static int h = 2;
    (void)d; (void)dev; (void)latency;
-   if (new_rate) *new_rate = rate;
+   if (new_rate) *new_rate = mdev_rate ? mdev_rate : rate;
    return &h;
 }
+
+/* Set by the teardown case: read() then honours the header's "all reads
+ * should block until all requested frames are provided" instead of
+ * returning what is there. The measurement runs above leave it off, so
+ * their numbers are unchanged. */
+static bool mdev_blocking;
+
+/* The contract's read: it returns only once it has everything it was
+ * asked for, so the only thing that ends the wait is more samples. */
+static int mdev_read_blocking(void *buf, size_t size)
+{
+   size_t done = 0;
+   int16_t *out = (int16_t*)buf;
+
+   size -= size % sizeof(int16_t);
+   while (done < size)
+   {
+      size_t i;
+      size_t have = retro_atomic_load_acquire_size(&dev_avail);
+      size_t take = (have < size - done) ? have : size - done;
+
+      take -= take % sizeof(int16_t);
+      if (!take)
+      {
+         pthread_mutex_lock(&dev_lock);
+         pthread_cond_wait(&dev_cond, &dev_lock);
+         pthread_mutex_unlock(&dev_lock);
+         continue;
+      }
+      retro_atomic_fetch_sub_size(&dev_avail, take);
+      for (i = 0; i < take / sizeof(int16_t); i++)
+      {
+         if (++dev_pattern == 0)
+            dev_pattern = 1;
+         out[done / sizeof(int16_t) + i] = dev_pattern;
+      }
+      done += take;
+   }
+   retro_atomic_fetch_add_size(&cnt_reads, 1);
+   retro_atomic_fetch_add_size(&cnt_read_bytes, done);
+   return (int)done;
+}
+
+static void *last_read_buf;
 
 static int mdev_read(void *d, void *m, void *buf, size_t size)
 {
    size_t have, take, i;
    int16_t *out = (int16_t*)buf;
    (void)d; (void)m;
+
+   last_read_buf = buf;
+   if (mdev_blocking)
+      return mdev_read_blocking(buf, size);
 
    have = retro_atomic_load_acquire_size(&dev_avail);
    take = (have < size) ? have : size;
@@ -240,7 +295,7 @@ static size_t mdev_wait_readable(void *d, void *m, size_t len)
 }
 
 static microphone_driver_t clocked_mic = {
-   mdev_init, mdev_free, mdev_read, mdev_set_nonblock, "clocked",
+   mdev_init, mdev_free, mdev_read, "clocked",
    NULL /* device_list_new */, NULL /* device_list_free */,
    mdev_open, mdev_close, mdev_alive, mdev_start, mdev_stop,
    mdev_use_float, mdev_wait_readable
@@ -400,6 +455,336 @@ static void run_one(unsigned latency_ms, double seconds)
    mic_down();
 }
 
+/* Teardown while the worker is inside the device read.
+ *
+ * wait_readable() reports what the device has now, which is regularly
+ * less than the slice asked for - this device cannot hold a whole one,
+ * and alsa returns a period for the same reason. The worker used to
+ * take the report as a yes/no and read the full slice anyway, so it sat
+ * in a read that only more samples could end. Teardown joins the worker
+ * unconditionally, so a device that stopped delivering hung the join,
+ * and with it mic close, driver switch and shutdown. */
+static unsigned failures;
+
+static void teardown_alarm(int sig)
+{
+   /* Async-signal-safe, and the join it is firing on will not return. */
+   static const char msg[] = "FAIL mic teardown: join did not return;"
+         " the worker is blocked in read()\n";
+   (void)sig;
+   if (write(2, msg, sizeof(msg) - 1)) {}
+   _exit(1);
+}
+
+static void teardown_case(void)
+{
+   pthread_t dev;
+
+   mdev_blocking = true;
+   if (!mic_up(32))
+   {
+      printf("FAIL mic teardown: could not bring the microphone up\n");
+      failures++;
+      mdev_blocking = false;
+      return;
+   }
+
+   retro_atomic_store_release_int(&dev_running, 1);
+   pthread_create(&dev, NULL, dev_thread, NULL);
+   usleep(200 * 1000);
+
+   /* The device goes quiet first, so nothing can complete a read that
+    * asked for more than it had. */
+   retro_atomic_store_release_int(&dev_running, 0);
+   pthread_join(dev, NULL);
+   usleep(50 * 1000);
+
+   signal(SIGALRM, teardown_alarm);
+   alarm(5);
+   mic_down();
+   alarm(0);
+   signal(SIGALRM, SIG_DFL);
+
+   mdev_blocking = false;
+   printf("mic teardown: the worker leaves the device read and joins\n");
+}
+
+/* A menu round trip - microphone_driver_stop(), then _start() - must
+ * leave the microphone as the core set it. start() used to turn on one
+ * the core had off (melonds-ds#252). */
+static void resume_case(void)
+{
+   unsigned failed = failures;
+
+   if (!mic_up(32))
+   {
+      printf("FAIL mic resume: could not bring the microphone up\n");
+      failures++;
+      return;
+   }
+
+   microphone_driver_set_mic_state(the_mic, false);
+   n_mdev_start = 0;
+   microphone_driver_stop();
+   microphone_driver_start();
+   if (n_mdev_start || microphone_driver_get_mic_state(the_mic))
+   {
+      printf("FAIL mic resume: a microphone the core had off came back on"
+            " (%u device starts)\n", n_mdev_start);
+      failures++;
+   }
+
+   microphone_driver_set_mic_state(the_mic, true);
+   n_mdev_start = 0;
+   microphone_driver_stop();
+   microphone_driver_start();
+   if (n_mdev_start != 1 || !microphone_driver_get_mic_state(the_mic))
+   {
+      printf("FAIL mic resume: a microphone the core had on did not come back"
+            " (%u device starts)\n", n_mdev_start);
+      failures++;
+   }
+
+   mic_down();
+   if (failures == failed)
+      printf("mic resume: the menu leaves the microphone as the core set it\n");
+}
+
+/* The platform takes the application away: the runloop asks for it on
+ * every iteration while away, and an open microphone has to stop once
+ * and come back once on return. One the core had off is left alone
+ * both ways. */
+static void away_case(void)
+{
+   unsigned failed = failures;
+
+   if (!mic_up(32))
+   {
+      printf("FAIL mic away: could not bring the microphone up\n");
+      failures++;
+      return;
+   }
+
+   n_mdev_start = n_mdev_stop = 0;
+   audio_driver_set_away(true);
+   audio_driver_set_away(true);
+   if (n_mdev_stop != 1 || n_mdev_start)
+   {
+      printf("FAIL mic away: the microphone kept capturing while away"
+            " (%u device stops)\n", n_mdev_stop);
+      failures++;
+   }
+   audio_driver_set_away(false);
+   if (n_mdev_start != 1 || !microphone_driver_get_mic_state(the_mic))
+   {
+      printf("FAIL mic away: the microphone did not come back"
+            " (%u device starts)\n", n_mdev_start);
+      failures++;
+   }
+
+   microphone_driver_set_mic_state(the_mic, false);
+   n_mdev_start = n_mdev_stop = 0;
+   audio_driver_set_away(true);
+   audio_driver_set_away(false);
+   if (n_mdev_start || microphone_driver_get_mic_state(the_mic))
+   {
+      printf("FAIL mic away: a microphone the core had off came back on"
+            " (%u device starts)\n", n_mdev_start);
+      failures++;
+   }
+
+   mic_down();
+   if (failures == failed)
+      printf("mic away: stopped once while away, back as the core set it\n");
+}
+
+/* Only the resampler the flush will use is built: none when the device
+ * runs at the core's rate, the integer one for an int16 device at
+ * another, the float one for a float device. The int16 one still
+ * delivers. */
+static void resampler_choice_case(void)
+{
+   static const struct { unsigned rate; bool fl; bool i16; bool f32; } cases[] = {
+      { 0,     false, false, false },
+      { 44100, false, true,  false },
+      { 44100, true,  false, true  }
+   };
+   unsigned failed = failures;
+   size_t c;
+   for (c = 0; c < sizeof(cases) / sizeof(cases[0]); c++)
+   {
+      mdev_rate  = cases[c].rate;
+      mdev_float = cases[c].fl;
+      if (!mic_up(32))
+      {
+         printf("FAIL mic resampler: could not bring the microphone up\n");
+         failures++;
+         continue;
+      }
+      if (     (the_mic->resampler_data_int16 != NULL) != cases[c].i16
+            || (the_mic->resampler_data       != NULL) != cases[c].f32)
+      {
+         printf("FAIL mic resampler: %u Hz %s device built%s%s\n",
+               cases[c].rate ? cases[c].rate : CORE_RATE,
+               cases[c].fl ? "float" : "int16",
+               the_mic->resampler_data_int16 ? " integer" : "",
+               the_mic->resampler_data ? " float" : "");
+         failures++;
+      }
+      if (cases[c].i16)
+      {
+         pthread_t dev;
+         size_t    per_frame = (size_t)(CORE_RATE / FPS), heard = 0, i, j;
+         int16_t   buf[CORE_RATE / 30];
+         struct timespec next;
+         long      step_ns = (long)(1e9 / FPS);
+         core_want_bytes = per_frame * sizeof(int16_t);
+         retro_atomic_store_release_int(&dev_running, 1);
+         pthread_create(&dev, NULL, dev_thread, NULL);
+         clock_gettime(CLOCK_MONOTONIC, &next);
+         for (i = 0; i < 30; i++)
+         {
+            next.tv_nsec += step_ns;
+            next.tv_sec  += next.tv_nsec / 1000000000L;
+            next.tv_nsec %= 1000000000L;
+            clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
+            memset(buf, 0, per_frame * sizeof(int16_t));
+            microphone_driver_read(the_mic, buf, per_frame);
+            for (j = 0; i >= 10 && j < per_frame; j++)
+               if (buf[j])
+                  heard++;
+         }
+         retro_atomic_store_release_int(&dev_running, 0);
+         pthread_join(dev, NULL);
+         if (!heard)
+         {
+            printf("FAIL mic resampler: the integer path delivered nothing\n");
+            failures++;
+         }
+      }
+      mic_down();
+   }
+   mdev_rate  = 0;
+   mdev_float = false;
+   if (failures == failed)
+      printf("mic resampler: only the one the flush uses is built\n");
+}
+
+/* The flush's last stage writes the core's samples straight into the
+ * outgoing ring, in the one span or two its wrap leaves: at every
+ * place the head can be, both fills - narrowed float, and the left of
+ * int16 stereo - must leave in the ring exactly what the stage used to
+ * produce on its own and copy in, sample for sample, the samples it
+ * reports and no more. */
+/* 16-bit at the rate asked for: the device reads straight into the
+ * ring, a span at a time, and a full ring still drains it. */
+static void direct_read_case(void)
+{
+   static retro_microphone_t mic;
+   static int16_t scratch[256];
+   microphone_driver_state_t *mic_st = microphone_state_get_ptr();
+   int16_t got[32];
+   size_t frames, k;
+   unsigned bad = 0;
+   int16_t first;
+
+   memset(&mic, 0, sizeof(mic));
+   if (!retro_spsc_init(&mic.outgoing_samples, 64))
+      abort();
+   mic.outgoing_size            = 64;
+   mic.effective_params.rate    = 48000;
+   mic.actual_params.rate       = 48000;
+   mic.worker_sample_size       = sizeof(int16_t);
+   mic.microphone_context       = (void*)&mic;
+   mic_st->driver               = &clocked_mic;
+   mic_st->driver_context       = (void*)&mic;
+   mic_st->input_frames         = scratch;
+   mic_st->input_frames_length  = sizeof(scratch);
+
+   retro_atomic_store_release_size(&dev_avail, 4096);
+   first  = dev_pattern;
+   frames = microphone_driver_flush(mic_st, &mic, 16);
+   if (frames != 16 || last_read_buf == scratch)
+      bad++;
+   if (retro_spsc_read(&mic.outgoing_samples, got, 32) != 32)
+      bad++;
+   for (k = 0; k < 16; k++)
+      if (got[k] != (int16_t)(first + 1 + k))
+         bad++;
+
+   /* The ring full: read into the frontend's buffer, the device drained */
+   retro_spsc_write(&mic.outgoing_samples, got, 32);
+   retro_spsc_write(&mic.outgoing_samples, got, 32);
+   retro_atomic_store_release_size(&dev_avail, 32);
+   microphone_driver_flush(mic_st, &mic, 16);
+   if (last_read_buf != scratch
+         || retro_atomic_load_acquire_size(&dev_avail) != 0)
+      bad++;
+
+   mic_st->driver         = NULL;
+   mic_st->driver_context = NULL;
+   mic_st->input_frames   = NULL;
+   retro_spsc_free(&mic.outgoing_samples);
+   if (bad)
+   {
+      printf("FAIL: %u checks of the direct read\n", bad);
+      failures++;
+   }
+   else
+      printf("mic direct read: into the ring, and a full ring drains the device\n");
+}
+
+static void enqueue_case(void)
+{
+   retro_microphone_t mic;
+   float   fin[64];
+   int16_t sin_[128], want[64], got[64], junk[64];
+   unsigned bad = 0, at, n, k;
+
+   for (k = 0; k < 64; k++)
+      fin[k] = (float)sin((double)k * 0.7) * 1.3f; /* past full scale too */
+   for (k = 0; k < 128; k++)
+      sin_[k] = (int16_t)((k & 1) ? -7 * (int)k : 300 * (int)k - 9000);
+   memset(junk, 0, sizeof(junk));
+   for (at = 0; at < 64; at += 2)
+      for (n = 0; n <= 32; n += 3)
+      {
+         int fill;
+         for (fill = 0; fill < 2; fill++)
+         {
+            size_t sent;
+            memset(&mic, 0, sizeof(mic));
+            if (!retro_spsc_init(&mic.outgoing_samples, 64))
+               abort();
+            /* the head moved round to @at, the ring empty again */
+            retro_spsc_write(&mic.outgoing_samples, junk, at);
+            retro_spsc_read(&mic.outgoing_samples, junk, at);
+            if (fill == 0)
+               convert_float_to_s16(want, fin, n);
+            else
+               for (k = 0; k < n; k++)
+                  want[k] = sin_[k << 1];
+            sent = microphone_enqueue(&mic, fill == 0 ? (const void*)fin
+                  : (const void*)sin_, n,
+                  fill == 0 ? MIC_FILL_FLOAT : MIC_FILL_LEFT_S16);
+            if (     sent != n
+                  || retro_spsc_read_avail(&mic.outgoing_samples) != n * sizeof(int16_t)
+                  || retro_spsc_read(&mic.outgoing_samples, got, n * sizeof(int16_t))
+                        != n * sizeof(int16_t)
+                  || memcmp(got, want, n * sizeof(int16_t)))
+               bad++;
+            retro_spsc_free(&mic.outgoing_samples);
+         }
+      }
+   if (bad)
+   {
+      printf("FAIL: %u enqueues differ from what the stage produced\n", bad);
+      failures++;
+   }
+   else
+      printf("mic enqueue: every head position, both fills, the ring holds what the stage produced\n");
+}
+
 int main(int argc, char **argv)
 {
    static const unsigned sweep[] = { 8, 16, 32, 64 };
@@ -408,6 +793,9 @@ int main(int argc, char **argv)
 
    if (!(lat_us = (retro_time_t*)malloc(MAX_SAMPLES * sizeof(retro_time_t))))
       return 1;
+
+   enqueue_case();
+   direct_read_case();
 
    printf("threaded microphone capture against a clocked device,"
          " %.0f s per setting, %g fps core\n", seconds, FPS);
@@ -419,6 +807,10 @@ int main(int argc, char **argv)
       run_one(sweep[i], seconds);
 
    free(lat_us);
+   teardown_case();
+   resume_case();
+   away_case();
+   resampler_choice_case();
    printf("mic handshake: baseline taken\n");
-   return 0;
+   return failures ? 1 : 0;
 }

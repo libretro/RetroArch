@@ -10,7 +10,7 @@ static int16_t source_i[FRAMES * 2];
 static float captured[FRAMES * 2];
 static size_t captured_samples, device_bytes;
 static unsigned failures;
-extern unsigned pipeline_control_calls;
+extern bool pipeline_consumer_running;
 
 static void *test_init(const char *device, unsigned rate, unsigned latency,
       unsigned *new_rate)
@@ -38,6 +38,8 @@ static bool test_float(void *data) { (void)data; return true; }
 static bool test_start(void *data, bool shutdown)
 { (void)data; (void)shutdown; return true; }
 static void test_free(void *data) { (void)data; }
+static uint32_t scripted_layout = AUDIO_LAYOUT_STEREO;
+static uint32_t test_layout(void *data) { (void)data; return scripted_layout; }
 
 static void run_case(bool floating, bool threaded, unsigned latency)
 {
@@ -132,7 +134,10 @@ static void wide_then_float_case(void)
    video_state_get_ptr()->av_info.timing.fps         = 60.0;
    video_state_get_ptr()->av_info.timing.sample_rate = 48000;
 
-   /* A core that took the multi-channel entry and int16 output. */
+   /* A core that took the multi-channel entry and int16 output, in
+    * front of a 5.1 device: the ring carries the wide frame. */
+   audio_null.layout = test_layout;
+   scripted_layout   = AUDIO_LAYOUT_5POINT1;
    audio_driver_set_core_multi(true);
    audio_driver_set_core_float(false);
    if (!audio_driver_init_internal(settings, false))
@@ -144,17 +149,54 @@ static void wide_then_float_case(void)
             st->pipe_channels);
       failures++;
       audio_driver_set_core_multi(false);
+      audio_driver_deinit();
+      audio_null.layout = NULL;
       return;
    }
 
-   /* And the float entry lands afterwards, on an empty ring. */
+   /* And the float entry lands afterwards, on an empty ring, with the
+    * wrapper's consumer running: decided at once, and installed by the
+    * consumer before its next pass, the producer writing nothing until
+    * it has. A populated ring keeps its native format there too. */
    {
       audio_driver_t wrapper = *st->current_audio;
       const audio_driver_t *saved = st->current_audio;
+      float frame[AUDIO_PIPE_CANON_CHANNELS];
+      size_t head;
       wrapper.ident = "audio-thread";
       st->current_audio = &wrapper;
+      pipeline_consumer_running = true;
       audio_driver_set_core_float(true);
-      if (pipeline_control_calls != 1) failures++;
+      head = retro_atomic_load_relaxed_size(&st->pipe_ring.head);
+      memset(source_f, 0, sizeof(source_f));
+      audio_driver_sample_batch_float(source_f, 1);
+      if (     !audio_driver_format_pending(st) || st->pipe_float
+            || retro_atomic_load_relaxed_size(&st->pipe_ring.head) != head)
+      {
+         printf("wide+float: the format changed, or the producer wrote,"
+               " before the consumer's pass\n");
+         failures++;
+      }
+      audio_driver_pipeline_pause_apply(st, true);
+      if (audio_driver_format_pending(st) || !st->pipe_float)
+      {
+         printf("wide+float: the consumer's pass did not install the format\n");
+         failures++;
+      }
+      memset(frame, 0, sizeof(frame));
+      if (retro_spsc_write(&st->pipe_ring, frame, st->pipe_frame_bytes)
+            != st->pipe_frame_bytes) abort();
+      audio_driver_set_core_float(false);
+      audio_driver_pipeline_pause_apply(st, true);
+      if (!st->pipe_float)
+      {
+         printf("wide+float: the handed-over change reinterpreted queued samples\n");
+         failures++;
+      }
+      retro_spsc_skip(&st->pipe_ring, st->pipe_frame_bytes);
+      audio_driver_set_core_float(true);
+      audio_driver_pipeline_pause_apply(st, true);
+      pipeline_consumer_running = false;
       st->current_audio = saved;
    }
 
@@ -185,6 +227,349 @@ static void wide_then_float_case(void)
    }
    audio_driver_set_core_multi(false);
    audio_driver_set_core_float(false);
+   audio_driver_deinit();
+   audio_null.layout = NULL;
+}
+
+/* Rate control against a driver that reports a size but not a fill.
+ *
+ * write_avail() is optional: a driver that cannot measure its fill
+ * leaves it NULL rather than reporting a constant. buffer_size() is
+ * separate, and a driver may well have one and not the other - audioio
+ * does, on the platforms whose audio_prinfo carries no seek. The gate
+ * checked only buffer_size, so such a driver took the rate control
+ * flag anyway - and that flag is the only thing standing between
+ * audio_driver_compute_rate_adjust() and a null write_avail(), so the
+ * first batch past the DRC threshold called it. */
+static void control_gate_case(void)
+{
+   audio_driver_state_t *st = &audio_driver_st;
+   settings_t *settings     = config_get_ptr();
+   size_t (*saved_avail)(void*) = audio_null.write_avail;
+   unsigned pass;
+
+   /* pass 0: no write_avail, the flag must stay clear.
+    * pass 1: both present, it must still be set - a gate that refuses
+    * everything would pass the first half on its own. */
+   for (pass = 0; pass < 2; pass++)
+   {
+      audio_null.write_avail = pass ? saved_avail : NULL;
+
+      memset(settings, 0, sizeof(*settings));
+      settings->bools.audio_enable             = true;
+      settings->bools.audio_sync               = true;
+      settings->bools.audio_rate_control       = true;
+      settings->uints.audio_output_sample_rate = 48000;
+      settings->uints.audio_latency            = 64;
+      settings->floats.slowmotion_ratio        = 1.0f;
+      strcpy(settings->arrays.audio_resampler, "sinc");
+      settings->uints.audio_resampler_quality  = RESAMPLER_QUALITY_NORMAL;
+
+      st->input       = 48000;
+      st->volume_gain = 1.0f;
+      audio_driver_set_core_float(true);
+      video_state_get_ptr()->av_info.timing.fps         = 60.0;
+      video_state_get_ptr()->av_info.timing.sample_rate = 48000;
+      if (!audio_driver_init_internal(settings, false))
+         abort();
+
+      if (!!(AUDIO_FLAGS_GET(st) & AUDIO_FLAG_CONTROL) != !!pass)
+      {
+         printf("control gate: write_avail %s, rate control %s\n",
+               pass ? "present" : "absent",
+               (AUDIO_FLAGS_GET(st) & AUDIO_FLAG_CONTROL) ? "on" : "off");
+         failures++;
+      }
+
+      /* Past the DRC threshold, which is where the null call was. */
+      captured_samples = 0;
+      audio_driver_sample_batch_float(source_f, FRAMES);
+      audio_driver_deinit();
+   }
+
+   audio_null.write_avail = saved_avail;
+   printf("control gate: a driver without write_avail does not take rate control\n");
+}
+
+/* The integer front pair exists only behind the Resample to Fixed
+ * Integer hint, which reinits audio; nothing else reads it, so with the
+ * hint off no integer tables are built. A batch goes through either
+ * way. */
+static size_t counted_bytes;
+static ssize_t count_write(void *data, const void *buf, size_t len)
+{
+   (void)data; (void)buf;
+   counted_bytes += len;
+   return len;
+}
+
+static void fastpath_gate_case(void)
+{
+   audio_driver_state_t *st = &audio_driver_st;
+   settings_t *settings     = config_get_ptr();
+   ssize_t (*saved_write)(void*, const void*, size_t) = audio_null.write;
+   unsigned pass;
+   audio_null.write = count_write;
+   for (pass = 0; pass < 2; pass++)
+   {
+      memset(settings, 0, sizeof(*settings));
+      settings->bools.audio_enable             = true;
+      settings->bools.audio_sync               = true;
+      settings->bools.audio_fastpath_s16       = pass != 0;
+      settings->uints.audio_output_sample_rate = 48000;
+      settings->uints.audio_latency            = 64;
+      settings->floats.slowmotion_ratio        = 1.0f;
+      strcpy(settings->arrays.audio_resampler, "sinc");
+      settings->uints.audio_resampler_quality  = RESAMPLER_QUALITY_HIGHEST;
+
+      st->input       = 48000;
+      st->volume_gain = 1.0f;
+      audio_driver_set_core_float(false);
+      video_state_get_ptr()->av_info.timing.fps         = 60.0;
+      video_state_get_ptr()->av_info.timing.sample_rate = 48000;
+      if (!audio_driver_init_internal(settings, false))
+         abort();
+      if ((st->resampler_data_int16 != NULL) != (pass != 0)
+            || (st->input_data_int16 != NULL) != (pass != 0))
+      {
+         printf("fastpath gate: hint %s, integer front pair %s\n",
+               pass ? "on" : "off",
+               st->resampler_data_int16 ? "built" : "absent");
+         failures++;
+      }
+      counted_bytes = 0;
+      audio_driver_publish_runloop();
+      audio_driver_sample_batch(source_i, FRAMES);
+      if (!counted_bytes)
+      {
+         printf("fastpath gate: hint %s, nothing reached the device\n",
+               pass ? "on" : "off");
+         failures++;
+      }
+      audio_driver_deinit();
+   }
+   audio_null.write = saved_write;
+   printf("fastpath gate: the integer front pair follows the hint\n");
+}
+
+/* Rate control's fill on the threaded pipeline is the frame's, taken
+ * before its first publish: a later publish in the same frame must not
+ * count the earlier ones as pipe fill, and the frame end re-arms it. */
+static size_t quarter_avail(void *data) { (void)data; return device_bytes / 4; }
+
+static void first_publish_case(void)
+{
+   audio_driver_state_t *st = &audio_driver_st;
+   settings_t *settings     = config_get_ptr();
+   size_t (*saved_avail)(void*) = audio_null.write_avail;
+   int first, second, next;
+
+   audio_null.write_avail = quarter_avail;
+   memset(settings, 0, sizeof(*settings));
+   settings->bools.audio_enable             = true;
+   settings->bools.audio_sync               = true;
+   settings->bools.audio_rate_control       = true;
+   settings->bools.audio_threaded_pipeline  = true;
+   settings->uints.audio_output_sample_rate = 48000;
+   settings->uints.audio_latency            = 64;
+   settings->floats.slowmotion_ratio        = 1.0f;
+   strcpy(settings->arrays.audio_resampler, "sinc");
+   settings->uints.audio_resampler_quality  = RESAMPLER_QUALITY_NORMAL;
+
+   st->input       = 48000;
+   st->volume_gain = 1.0f;
+   audio_driver_set_core_float(false);
+   video_state_get_ptr()->av_info.timing.fps         = 60.0;
+   video_state_get_ptr()->av_info.timing.sample_rate = 48000;
+   if (!audio_driver_init_internal(settings, false))
+      abort();
+   if (     !st->pipe_threaded
+         || !(AUDIO_FLAGS_GET(st) & AUDIO_FLAG_CONTROL))
+   {
+      printf("first publish: no threaded pipeline under rate control\n");
+      failures++;
+      audio_driver_deinit();
+      audio_null.write_avail = saved_avail;
+      return;
+   }
+   st->pipe_priming = false;
+
+   audio_driver_publish_runloop();
+   audio_driver_sample_batch(source_i, FRAMES / 2);
+   first  = retro_atomic_load_acquire_int(&st->pipe_ctrl_avail);
+   audio_driver_sample_batch(source_i + FRAMES, FRAMES / 2);
+   second = retro_atomic_load_acquire_int(&st->pipe_ctrl_avail);
+   audio_driver_frame_end();
+   audio_driver_sample_batch(source_i, FRAMES / 2);
+   next   = retro_atomic_load_acquire_int(&st->pipe_ctrl_avail);
+
+   printf("first publish: fill %d, after a second publish %d,"
+         " next frame %d of %u\n",
+         first, second, next, (unsigned)st->buffer_size);
+   if (first <= 0 || first >= (int)st->buffer_size)
+   {
+      printf("first publish: the fill is clamped, the case proves nothing\n");
+      failures++;
+   }
+   else if (second != first)
+   {
+      printf("first publish: a later publish in the frame moved the fill\n");
+      failures++;
+   }
+   else if (next >= first)
+   {
+      printf("first publish: the frame end did not re-arm the sample\n");
+      failures++;
+   }
+   audio_driver_deinit();
+   audio_null.write_avail = saved_avail;
+}
+
+/* A single-sample core on an int16 stereo threaded pipeline writes into
+ * a span of the ring lent for the frame, published in place at the
+ * frame end. 0: a whole frame. 1: the ring goes float mid-frame, and
+ * the samples arrive through the accumulator, converted. 2: a ring with
+ * room for half the frame: the lend is that half, overflows, and the
+ * rest goes through the accumulator. */
+static void sample_lend_case(unsigned mode)
+{
+   audio_driver_state_t *st = &audio_driver_st;
+   settings_t *settings     = config_get_ptr();
+   size_t i, prefill = 0, mismatches = 0;
+   unsigned passes = 0;
+   bool lent_in_ring = false, hidden = true;
+   size_t lend_cap = 0;
+
+   memset(settings, 0, sizeof(*settings));
+   settings->bools.audio_enable             = true;
+   settings->bools.audio_threaded_pipeline  = true;
+   settings->uints.audio_output_sample_rate = 48000;
+   settings->uints.audio_latency            = 64;
+   settings->floats.slowmotion_ratio        = 1.0f;
+   strcpy(settings->arrays.audio_resampler, "sinc");
+   settings->uints.audio_resampler_quality  = RESAMPLER_QUALITY_NORMAL;
+
+   st->input       = 48000;
+   st->volume_gain = 1.0f;
+   audio_driver_set_core_float(false);
+   video_state_get_ptr()->av_info.timing.fps         = 60.0;
+   video_state_get_ptr()->av_info.timing.sample_rate = 48000;
+   if (!audio_driver_init_internal(settings, false))
+      abort();
+   st->pipe_priming = false;
+   captured_samples = 0;
+   memset(captured, 0, sizeof(captured));
+   audio_driver_publish_runloop();
+
+   if (mode == 2)
+   {
+      static const uint8_t zero[4096];
+      size_t room = (FRAMES / 2) * 2 * sizeof(int16_t);
+      prefill     = retro_spsc_write_avail(&st->pipe_ring) - room;
+      for (i = 0; i < prefill; )
+      {
+         size_t n = prefill - i > sizeof(zero) ? sizeof(zero) : prefill - i;
+         i += retro_spsc_write(&st->pipe_ring, zero, n);
+      }
+   }
+
+   for (i = 0; i < FRAMES; i++)
+   {
+      audio_driver_sample(source_i[2 * i], source_i[2 * i + 1]);
+      if (!i)
+      {
+         lend_cap     = st->sample_lent ? st->sample_out_cap : 0;
+         lent_in_ring = st->sample_lent
+            && (const uint8_t*)st->sample_out >= st->pipe_ring.buffer
+            && (const uint8_t*)st->sample_out
+               < st->pipe_ring.buffer + st->pipe_ring.capacity;
+         if (retro_spsc_read_avail(&st->pipe_ring) != prefill)
+            hidden = false;
+      }
+      if (mode == 1 && i == FRAMES / 4)
+         audio_driver_set_core_float(true);
+      if (mode == 2 && i == FRAMES / 2)
+         retro_spsc_skip(&st->pipe_ring, prefill);
+   }
+   audio_driver_frame_end();
+
+   while (retro_spsc_read_avail(&st->pipe_ring))
+   {
+      if (++passes > FRAMES)
+         abort();
+      audio_driver_pipeline_consume(st);
+   }
+   /* source_f is not this case's: an earlier one overwrites it. */
+   for (i = 0; i < FRAMES * 2; i++)
+      if (captured[i] != (float)source_i[i] / 32768.0f)
+         mismatches++;
+
+   printf("sample lend %u: lent %u samples in the ring %s, hidden %s,"
+         " ring %s, frames=%u mismatched_samples=%u\n",
+         mode, (unsigned)lend_cap, lent_in_ring ? "yes" : "no",
+         hidden ? "yes" : "no", st->pipe_float ? "float" : "int16",
+         (unsigned)(captured_samples / 2), (unsigned)mismatches);
+   if (     !lent_in_ring || !hidden || st->sample_lent
+         || lend_cap != (mode == 2 ? FRAMES : AUDIO_SAMPLE_ACCUM_INT16S)
+         || (mode == 1) != st->pipe_float
+         || captured_samples != FRAMES * 2 || mismatches)
+      failures++;
+   audio_driver_set_core_float(false);
+   audio_driver_deinit();
+}
+
+/* The ring's width for a multi-channel core follows the device: stereo
+ * where the core's channels are folded anyway, the canonical wide frame
+ * for a wider device or the virtual 5.1. On the stereo ring a 5.1 batch
+ * arrives as stereo frames. */
+static void ring_width_case(unsigned mode)
+{
+   static const char *what[] = { "stereo device", "5.1 device", "virtual 5.1" };
+   audio_driver_state_t *st  = &audio_driver_st;
+   settings_t *settings      = config_get_ptr();
+   uint32_t (*saved_layout)(void*) = audio_null.layout;
+   unsigned want = mode ? AUDIO_PIPE_CANON_CHANNELS : 2;
+   int16_t five[64 * 6];
+   size_t i, held;
+
+   audio_null.layout = test_layout;
+   scripted_layout   = mode == 1 ? AUDIO_LAYOUT_5POINT1 : AUDIO_LAYOUT_STEREO;
+   memset(settings, 0, sizeof(*settings));
+   settings->bools.audio_enable             = true;
+   settings->bools.audio_threaded_pipeline  = true;
+   settings->bools.audio_headphone_virtual_surround = mode == 2;
+   settings->uints.audio_output_sample_rate = 48000;
+   settings->uints.audio_latency            = 64;
+   settings->floats.slowmotion_ratio        = 1.0f;
+   strcpy(settings->arrays.audio_resampler, "sinc");
+   settings->uints.audio_resampler_quality  = RESAMPLER_QUALITY_NORMAL;
+
+   st->input       = 48000;
+   st->volume_gain = 1.0f;
+   audio_driver_set_core_float(false);
+   audio_driver_set_core_multi(true);
+   video_state_get_ptr()->av_info.timing.fps         = 60.0;
+   video_state_get_ptr()->av_info.timing.sample_rate = 48000;
+   if (!audio_driver_init_internal(settings, false))
+      abort();
+   st->pipe_priming = false;
+   audio_driver_publish_runloop();
+
+   for (i = 0; i < sizeof(five) / sizeof(five[0]); i++)
+      five[i] = (int16_t)(i * 37);
+   audio_driver_sample_batch_multi_int16(five, 64, 6, AUDIO_LAYOUT_5POINT1);
+   held = retro_spsc_read_avail(&st->pipe_ring);
+
+   printf("ring width, %s: %u channels, frame %u bytes, 64 frames held as %u bytes\n",
+         what[mode], st->pipe_channels, (unsigned)st->pipe_frame_bytes,
+         (unsigned)held);
+   if (     st->pipe_channels != want
+         || st->pipe_frame_bytes != want * sizeof(int16_t)
+         || held != 64 * st->pipe_frame_bytes)
+      failures++;
+   audio_driver_deinit();
+   audio_driver_set_core_multi(false);
+   audio_null.layout = saved_layout;
 }
 
 int main(void)
@@ -209,6 +594,15 @@ int main(void)
          for (i = 0; i < sizeof(latencies) / sizeof(latencies[0]); i++)
             run_case(format != 0, threaded != 0, latencies[i]);
    wide_then_float_case();
-   printf("36 cases plus the wide-then-float one, %u failures\n", failures);
+   control_gate_case();
+   fastpath_gate_case();
+   first_publish_case();
+   for (i = 0; i < 3; i++)
+      sample_lend_case(i);
+   for (i = 0; i < 3; i++)
+      ring_width_case(i);
+   printf("36 cases plus the wide-then-float, control-gate, fastpath-gate,"
+         " first-publish, sample-lend and ring-width ones, %u failures\n",
+         failures);
    return failures ? 1 : 0;
 }

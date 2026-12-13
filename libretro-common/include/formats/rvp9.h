@@ -91,6 +91,15 @@ typedef struct
    size_t uncomp_size;       /* bytes consumed by the uncompressed header */
 } rvp9_hdr;
 
+/* Parse one coded frame without allocating or reconstructing pixels.
+ * previous supplies sequence color/depth; NULL starts a new sequence.
+ * ref_dims contains eight logical-slot width/height pairs (zero if absent).
+ * Returns 0 for a coded frame, 1 for show_existing_frame, negative on error.
+ * Coded frames must include the compressed header and at least one tile byte.
+ * Output is scratch on failure; previous and out must be distinct. */
+int rvp9_parse_frame_header(const uint8_t *data, size_t len,
+      const rvp9_hdr *previous, const int *ref_dims, rvp9_hdr *out);
+
 typedef struct
 {
    const uint8_t *buf, *end;
@@ -266,7 +275,8 @@ typedef struct
     * 8 KiB thread stacks.  mc_scratch is the motion-compensation
     * edge-emulation buffer (worst case is the 10-bit path: a
     * 160x160 block of uint16 pixels, 50 KiB); iht_scratch holds the
-    * inverse-transform row-pass output for the largest transform. */
+    * inverse-transform row-pass output for the largest transform;
+    * coefficient decoding reuses it before each inverse transform. */
    uint16_t  mc_scratch[80 * 2 * 80 * 2];
    rvp9_tran iht_scratch[32 * 32];
    /* rvp9_convolve8's horizontal-pass intermediate; separate from
@@ -292,6 +302,18 @@ typedef struct
     * seg_update_map copies forward).  Swapped after every decoded
     * frame while segmentation is enabled. */
    uint8_t *seg_map, *seg_map_prev;
+
+   /* Tile-column threading (rvp9_set_tile_pool): the pool the extra
+    * columns are decoded on, how many threads may share a frame, and
+    * the per-thread shadows of this decoder - one rvp9_dec each, a
+    * shallow copy taken at every frame so the frame-level state and
+    * every buffer are shared and only the tile-local fields (bool
+    * decoder, left contexts, scratch, counts, edges) are private.
+    * NULL / 1 decodes every column on the calling thread. */
+   void    *tile_pool;
+   unsigned tile_threads;
+   void    *shadows;                 /* (tile_threads - 1) rvp9_dec  */
+   unsigned num_shadows;
 } rvp9_dec;
 
 /* Decode one coded VP9 frame (one WebM block / IVF frame payload).
@@ -303,9 +325,28 @@ typedef struct
 int rvp9_decode_frame(rvp9_dec *d, const uint8_t *data, size_t len,
       int *show_fb);
 
+/* Decode the tile columns of each frame on up to @threads threads:
+ * the calling thread takes the first column and @pool (an rthreads
+ * tpool_t of at least threads - 1 threads) the rest, joined before
+ * the loop filter. VP9 tile columns share nothing but the frame -
+ * no entropy state, no intra or motion-vector neighbours cross a
+ * column edge - so this changes when pixels are written, never what
+ * they are. Frames coded as a single tile column decode as before.
+ * NULL or threads <= 1 restores single-threaded decoding. The pool
+ * is the caller's and must outlive every decode made while it is
+ * set; the extra decoder state is freed by rvp9_free. */
+void rvp9_set_tile_pool(rvp9_dec *d, void *pool, unsigned threads);
+
 /* Release all buffers owned by the decoder.  The rvp9_dec itself is
  * caller-owned.  Safe on a zero-initialised or partially set-up state. */
 void rvp9_free(rvp9_dec *d);
+
+/* Acquire on the decode owner thread for a displayed software frame's Y
+ * pointer. Its planes remain immutable across later decoding, geometry
+ * changes and decoder free. Release each successful lease exactly once on
+ * any thread. Returns NULL when the decoder does not own that picture. */
+void *rvp9_retain_planes(const rvp9_dec *d, const uint8_t *y);
+void rvp9_release_planes(void *owner);
 
 RETRO_END_DECLS
 

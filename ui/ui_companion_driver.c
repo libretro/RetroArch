@@ -38,6 +38,9 @@ static ui_companion_driver_t ui_companion_null = {
    NULL, /* iterate */
    NULL, /* event_command */
    NULL, /* notify_refresh */
+   NULL, /* notify_thumbnails */
+   NULL, /* notify_core_updater_list */
+   NULL, /* notify_core_options */
    NULL, /* msg_queue_push */
    NULL, /* render_messagebox */
    NULL, /* get_main_window */
@@ -326,6 +329,58 @@ void ui_companion_driver_notify_refresh(void)
 #endif
 }
 
+void ui_companion_driver_notify_core_updater_list(void)
+{
+   uico_driver_state_t *uico_st    = &uico_driver_st;
+   const ui_companion_driver_t *ui = uico_st->drv;
+   if (!ui)
+      return;
+   if (ui->notify_core_updater_list)
+      ui->notify_core_updater_list(uico_st->data);
+
+#ifdef HAVE_COMPANION_WIMP
+   if (retro_atomic_load_relaxed_int(&uico_driver_st.desktop_menu_enable))
+      if (     (uico_st->flags & UICO_ST_FLAG_WIMP_IS_INITED)
+            && uico_st->wimp && uico_st->wimp->notify_core_updater_list)
+         uico_st->wimp->notify_core_updater_list(uico_st->wimp_data);
+#endif
+}
+
+void ui_companion_driver_notify_core_options(void)
+{
+   uico_driver_state_t *uico_st    = &uico_driver_st;
+   const ui_companion_driver_t *ui = uico_st->drv;
+   if (!ui)
+      return;
+   if (ui->notify_core_options)
+      ui->notify_core_options(uico_st->data);
+
+#ifdef HAVE_COMPANION_WIMP
+   if (retro_atomic_load_relaxed_int(&uico_driver_st.desktop_menu_enable))
+      if (     (uico_st->flags & UICO_ST_FLAG_WIMP_IS_INITED)
+            && uico_st->wimp && uico_st->wimp->notify_core_options)
+         uico_st->wimp->notify_core_options(uico_st->wimp_data);
+#endif
+}
+
+void ui_companion_driver_notify_thumbnails(const char *playlist_path)
+{
+   uico_driver_state_t *uico_st    = &uico_driver_st;
+   const ui_companion_driver_t *ui = uico_st->drv;
+   if (!ui)
+      return;
+   if (ui->notify_thumbnails)
+      ui->notify_thumbnails(uico_st->data, playlist_path);
+
+#ifdef HAVE_COMPANION_WIMP
+   if (retro_atomic_load_relaxed_int(&uico_driver_st.desktop_menu_enable))
+      if (     (uico_st->flags & UICO_ST_FLAG_WIMP_IS_INITED)
+            && uico_st->wimp && uico_st->wimp->notify_thumbnails)
+         uico_st->wimp->notify_thumbnails(uico_st->wimp_data,
+               playlist_path);
+#endif
+}
+
 const ui_msg_window_t *ui_companion_driver_get_msg_window_ptr(void)
 {
    uico_driver_state_t *uico_st    = &uico_driver_st;
@@ -396,14 +451,12 @@ bool ui_companion_driver_log_active(void)
 #ifdef HAVE_COMPANION_WIMP
    uico_driver_state_t *uico_st    = &uico_driver_st;
    const ui_companion_driver_t *ui = uico_st->wimp;
-   if (!retro_atomic_load_relaxed_int(&uico_driver_st.desktop_menu_enable))
-      return false;
-   return ui && ui->log_msg && uico_st->wimp_data
-      && (uico_st->flags & UICO_ST_FLAG_WIMP_IS_INITED)
-      && ui->is_active && ui->is_active(uico_st->wimp_data);
-#else
-   return false;
+   if (retro_atomic_load_relaxed_int(&uico_driver_st.desktop_menu_enable))
+      return ui && ui->log_msg && uico_st->wimp_data
+         && (uico_st->flags & UICO_ST_FLAG_WIMP_IS_INITED)
+         && ui->is_active && ui->is_active(uico_st->wimp_data);
 #endif
+   return false;
 }
 
 void ui_companion_driver_log_msg(const char *msg)

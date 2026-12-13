@@ -44,7 +44,6 @@
 #include <compat/strl.h>
 #include <file/file_path.h>
 #include <streams/file_stream.h>
-#include <lists/string_list.h>
 #include <retro_timers.h>
 #include <retro_miscellaneous.h>
 
@@ -66,9 +65,13 @@ struct http_handle
     * buffers the whole response either way, so unlike the native
     * backend this is not a memory optimisation -- it exists so the
     * two backends honour the same API contract: body on disk,
-    * data == NULL in the callback. */
+    * data == NULL in the callback unless the response was an error. */
    char                 *sink_path;
-   bool                  settled;
+   bool                  sink_in_place; /* the caller's staging file */
+   /* Set by the fetch callbacks on the thread that started the fetch,
+    * after the response; read by the handler, which may be on the
+    * task worker. */
+   retro_atomic_int_t    settled;
    /* Full request URL, owned; see the matching comment in
     * tasks/task_http.c.  A fixed buffer truncated the stored copy but
     * not the candidate task_http_finder() compares it against, so the
@@ -79,6 +82,14 @@ struct http_handle
 };
 
 typedef struct http_handle http_handle_t;
+
+/* Watchdog for a task waiting on its fetch, which wakes it. */
+#define HTTP_EMSCRIPTEN_PARK_USEC 1000000
+
+/* What a download's error response hands its callback; see
+ * task_push_http_download_file_with_headers(). */
+#define HTTP_EMSCRIPTEN_ERROR_BODY_MAX 4096
+#define HTTP_EMSCRIPTEN_ERR_WRITE "Download failed: cannot write the file."
 
 /* ------------------------------------------------------------------ */
 /* Header marshalling                                                  */
@@ -188,64 +199,34 @@ error:
    return NULL;
 }
 
-/* Turn the fetch's response headers into the same string_list of
- * "Name: Value" lines that net_http.c produces, so consumers such as
+/* Turn the fetch's response headers into the same header block of
+ * "Name: Value" lines that net_http.c produces (each NUL-terminated,
+ * an empty line at the end), so consumers such as
  * network/cloud_sync/webdav.c behave identically on both backends.
+ * The lines are compacted in the buffer the browser filled, by
+ * net_http_headers_compact(): one allocation, and the same code the
+ * native-side test exercises.
  *
  * Browsers normalise response header names to lower case, so these
  * arrive as "www-authenticate: Digest ..." where the native path
  * gives "WWW-Authenticate: ...".  Header names are case-insensitive
  * per RFC 9110, so the consumers were what needed fixing. */
-static struct string_list *http_response_headers(emscripten_fetch_t *fetch)
+static char *http_response_headers(emscripten_fetch_t *fetch)
 {
-   union string_list_elem_attr attr;
-   struct string_list *list;
    size_t  len;
    char   *raw;
-   char   *p;
 
    if (!(len = emscripten_fetch_get_response_headers_length(fetch)))
       return NULL;
 
-   if (!(raw = (char*)malloc(len + 1)))
+   /* +2: the browser's terminator and room for the closing empty line */
+   if (!(raw = (char*)malloc(len + 2)))
       return NULL;
 
    emscripten_fetch_get_response_headers(fetch, raw, len + 1);
    raw[len] = '\0';
-
-   if (!(list = string_list_new()))
-   {
-      free(raw);
-      return NULL;
-   }
-
-   attr.i = 0;
-   p      = raw;
-
-   while (*p)
-   {
-      char *eol = strchr(p, '\n');
-      char *end;
-
-      if (!eol)
-         eol = p + strlen(p);
-      end = eol;
-      while (end > p && (end[-1] == '\r' || end[-1] == ' '))
-         end--;
-
-      if (end > p)
-      {
-         char save = *end;
-         *end      = '\0';
-         string_list_append(list, p, attr);
-         *end      = save;
-      }
-
-      p = (*eol) ? eol + 1 : eol;
-   }
-
-   free(raw);
-   return list;
+   net_http_headers_compact(raw);
+   return raw;
 }
 
 /* ------------------------------------------------------------------ */
@@ -280,9 +261,11 @@ static void task_http_transfer_handler(retro_task_t *task)
    if ((flg & RETRO_TASK_FLG_CANCELLED) > 0)
       goto task_finished;
 
-   if (http->settled)
+   if (retro_atomic_load_acquire_int(&http->settled))
       goto task_finished;
 
+   /* The fetch's callbacks wake the task when it settles. */
+   task_queue_park(task, HTTP_EMSCRIPTEN_PARK_USEC);
    return;
 
 task_finished:
@@ -292,7 +275,7 @@ task_finished:
    {
       if ((flg & RETRO_TASK_FLG_CANCELLED) > 0)
       {
-         string_list_free(http->response->headers);
+         free(http->response->headers);
          free(http->response->data);
          free(http->response);
          http->response = NULL;
@@ -301,11 +284,52 @@ task_finished:
       }
       else
       {
-         bool mute      = ((task->flags & RETRO_TASK_FLG_MUTE) > 0);
-         int  status    = http->response->status;
-         task_set_data(task, http->response);
+         http_transfer_data_t *resp = http->response;
+         bool mute      = ((task_get_flags(task) & RETRO_TASK_FLG_MUTE) > 0);
+         bool failed    = false;
+         int  status;
+         /* Written here, past the cancel check.  Only a whole 2xx body
+          * replaces the file; it is written in place only when there
+          * is no file to lose, or it is the caller's staging file.  An
+          * error response keeps the start of its body for the callback,
+          * as the native backend does. */
+         if (http->sink_path)
+         {
+            if (resp->status >= 200 && resp->status <= 299)
+            {
+               const char *body = resp->data ? resp->data : "";
+               if (     http->sink_in_place
+                     || !filestream_write_file_atomic(http->sink_path, body,
+                        (int64_t)resp->len))
+               {
+                  if (!http->sink_in_place && path_is_valid(http->sink_path))
+                     failed = true;
+                  else if (!filestream_write_file(http->sink_path, body,
+                           (int64_t)resp->len))
+                  {
+                     filestream_delete(http->sink_path);
+                     failed = true;
+                  }
+               }
+               free(resp->data);
+               resp->data = NULL;
+               resp->len  = 0;
+            }
+            else if (resp->len > HTTP_EMSCRIPTEN_ERROR_BODY_MAX)
+               resp->len = HTTP_EMSCRIPTEN_ERROR_BODY_MAX;
+            if (failed)
+            {
+               RARCH_ERR("[HTTP] Failed writing %s\n", http->sink_path);
+               resp->status = -1;
+            }
+         }
+         status         = resp->status;
+         task_set_data(task, resp);
          http->response = NULL;
-         if (!mute && status >= 400)
+         if (failed)
+            task_set_error(task, strldup(HTTP_EMSCRIPTEN_ERR_WRITE,
+                  sizeof(HTTP_EMSCRIPTEN_ERR_WRITE)));
+         else if (!mute && status >= 400)
             task_set_error(task, strldup("Download failed.",
                sizeof("Download failed.")));
       }
@@ -323,10 +347,12 @@ task_finished:
     * note in tasks/task_http.c. */
 }
 
+/* A finished transfer is no longer in flight; see task_http.c. */
 static bool task_http_finder(retro_task_t *task, void *user_data)
 {
    http_handle_t *http = NULL;
-   if (task && (task->handler == task_http_transfer_handler) && user_data)
+   if (     task && (task->handler == task_http_transfer_handler) && user_data
+         && !(task_get_flags(task) & RETRO_TASK_FLG_FINISHED))
       if ((http = (http_handle_t*)task->state))
          return http->connection_url
              && string_is_equal(http->connection_url, (const char*)user_data);
@@ -340,7 +366,7 @@ static void task_http_transfer_cleanup(retro_task_t *task)
 
    if (data)
    {
-      string_list_free(data->headers);
+      free(data->headers);
       if (data->data)
          free(data->data);
       free(data);
@@ -372,41 +398,16 @@ static void http_fetch_settle(emscripten_fetch_t *fetch)
       resp->status  = (int)fetch->status;
       resp->headers = http_response_headers(fetch);
 
-      /* fetch->data belongs to the fetch and dies with
-       * emscripten_fetch_close(), so it has to be copied out.  The
-       * old wget2 path handed the callback's buffer straight to the
-       * caller, which worked only because wget2 transferred
-       * ownership; fetch does not. */
-      if (http->sink_path)
+      /* fetch->data is malloc()ed in this heap and freed by
+       * emscripten_fetch_close(), which skips a NULL one: the body is
+       * taken over rather than copied out.  A download's body is
+       * written by the handler, which sees a cancel. */
+      if (fetch->numBytes > 0 && fetch->data)
       {
-         /* Write straight through; the caller gets status and headers
-          * only.  A failed or non-2xx transfer leaves no file behind,
-          * matching the native backend. */
-         if (     fetch->status >= 200 && fetch->status <= 299
-               && fetch->numBytes > 0 && fetch->data)
-         {
-            if (!filestream_write_file(http->sink_path, fetch->data,
-                     (int64_t)fetch->numBytes))
-            {
-               RARCH_ERR("[HTTP] Failed writing %s\n", http->sink_path);
-               resp->status = -1;
-            }
-         }
-         else
-            filestream_delete(http->sink_path);
-      }
-      else if (fetch->numBytes > 0 && fetch->data)
-      {
-         if ((resp->data = (char*)malloc((size_t)fetch->numBytes)))
-         {
-            memcpy(resp->data, fetch->data, (size_t)fetch->numBytes);
-            resp->len = (size_t)fetch->numBytes;
-         }
-         else
-            /* Keep the status and headers so the caller still sees a
-             * coherent, if empty, response. */
-            RARCH_ERR("[HTTP] Out of memory buffering %llu byte response.\n",
-                  (unsigned long long)fetch->numBytes);
+         resp->data      = (char*)fetch->data;
+         resp->len       = (size_t)fetch->numBytes;
+         fetch->data     = NULL;
+         fetch->numBytes = 0;
       }
 
       http->response = resp;
@@ -414,7 +415,8 @@ static void http_fetch_settle(emscripten_fetch_t *fetch)
    else
       RARCH_ERR("[HTTP] Out of memory allocating response.\n");
 
-   http->settled = true;
+   retro_atomic_store_release_int(&http->settled, 1);
+   task_queue_wake(task->ident);
 
    /* Unconditional.  The old onload handler returned early on malloc
     * failure and leaked the entire response buffer. */
@@ -489,16 +491,15 @@ static void *task_push_http_transfer_generic(
 
    if (!(http = (http_handle_t*)calloc(1, sizeof(*http))))
       return NULL;
+   retro_atomic_int_init(&http->settled, 0);
 
    http->connection_url = strdup(url);
 
    /* Own a copy of the request body.  emscripten_fetch keeps the
     * pointer rather than copying it, so a caller's stack buffer, or
     * one it frees on return, would be read after the fact.  The
-    * length travels explicitly, which is the fix for
-    * task_push_webdav_put(): the old path passed put_data as a
-    * NUL-terminated string, truncating any binary payload at its
-    * first zero byte. */
+    * length travels explicitly so a binary body is sent whole, zero
+    * bytes included. */
    if (data && data_len)
    {
       if (!(http->req_data = (char*)malloc(data_len)))
@@ -563,7 +564,7 @@ static void *task_push_http_transfer_generic(
       /* Could not even start.  Mark it settled so the handler
        * finalises the task on its next tick; the task owns `http`
        * from here, so it must not be freed on this path. */
-      http->settled = true;
+      retro_atomic_store_release_int(&http->settled, 1);
 
    return t;
 
@@ -578,6 +579,15 @@ void* task_push_http_transfer(const char *url, bool mute,
 {
    return task_push_http_transfer_generic(url, type ? type : "GET",
          NULL, 0, NULL, NULL, mute, NULL, cb, user_data);
+}
+
+/* emscripten_fetch() always follows redirects, so a caller that
+ * needs them refused gets no transfer. */
+void *task_push_http_transfer_no_redirect(const char *url,
+      const char *method, const char *data, const char *headers, bool mute,
+      retro_task_callback_t cb, void *user_data)
+{
+   return NULL;
 }
 
 void *task_push_webdav_stat(const char *url, bool mute, const char *headers,
@@ -595,17 +605,6 @@ void* task_push_webdav_mkdir(const char *url, bool mute,
          headers, mute, NULL, cb, user_data);
 }
 
-void* task_push_webdav_put(const char *url,
-      const void *put_data, size_t len, bool mute,
-      const char *headers, retro_task_callback_t cb, void *user_data)
-{
-   /* No "Expect: 100-continue" here, unlike task_http.c: the browser
-    * owns the request/response dance and rejects the header as a
-    * forbidden name. */
-   return task_push_http_transfer_generic(url, "PUT", put_data, len, NULL,
-         headers, mute, NULL, cb, user_data);
-}
-
 void* task_push_webdav_delete(const char *url, bool mute,
       const char *headers,
       retro_task_callback_t cb, void *user_data)
@@ -614,22 +613,47 @@ void* task_push_webdav_delete(const char *url, bool mute,
          headers, mute, NULL, cb, user_data);
 }
 
+/* MOVE and COPY (RFC 4918 9.8, 9.9): the target in a Destination
+ * header, ahead of any caller headers. */
+static void *task_push_webdav_to_destination(const char *url,
+      const char *method, const char *dest, bool mute, const char *headers,
+      retro_task_callback_t cb, void *user_data)
+{
+   void  *t;
+   size_t d_len = strlen(dest);
+   size_t h_len = headers ? strlen(headers) : 0;
+   size_t _len  = STRLEN_CONST("Destination: ");
+   char  *h     = (char*)malloc(_len + d_len + 2 + h_len + 1);
+
+   if (!h)
+      return NULL;
+   memcpy(h, "Destination: ", _len);
+   memcpy(h + _len, dest, d_len);
+   _len      += d_len;
+   h[_len++]  = '\r';
+   h[_len++]  = '\n';
+   memcpy(h + _len, headers ? headers : "", h_len + 1);
+   /* Parsed into the request's own storage */
+   t = task_push_http_transfer_generic(url, method, NULL, 0, NULL,
+         h, mute, NULL, cb, user_data);
+   free(h);
+   return t;
+}
+
 void *task_push_webdav_move(const char *url,
       const char *dest, bool mute, const char *headers,
       retro_task_callback_t cb, void *user_data)
 {
-   size_t _len;
-   char dest_header[PATH_MAX_LENGTH + 512];
+   return task_push_webdav_to_destination(url, "MOVE", dest, mute,
+         headers, cb, user_data);
+}
 
-   _len  = strlcpy_lit(dest_header, "Destination: ", sizeof(dest_header));
-   _len += strlcpy(dest_header + _len, dest,   sizeof(dest_header) - _len);
-   _len += strlcpy_lit(dest_header + _len, "\r\n", sizeof(dest_header) - _len);
-
-   if (headers)
-      strlcpy(dest_header + _len, headers, sizeof(dest_header) - _len);
-
-   return task_push_http_transfer_generic(url, "MOVE", NULL, 0, NULL,
-         dest_header, mute, NULL, cb, user_data);
+void *task_push_webdav_copy(const char *url,
+      const char *dest, bool mute, const char *headers,
+      retro_task_callback_t cb, void *user_data)
+{
+   return task_push_webdav_to_destination(url, "COPY", dest, mute,
+         headers, cb, user_data);
 }
 
 void* task_push_http_transfer_file(const char* url, bool mute,
@@ -739,6 +763,14 @@ void *task_push_http_download_file(const char *url, const char *path,
       bool mute, const char *title,
       retro_task_callback_t cb, void *user_data)
 {
+   return task_push_http_download_file_with_headers(url, path, mute,
+         title, NULL, cb, user_data);
+}
+
+static void *task_push_http_download(const char *url,
+      const char *path, bool mute, const char *title, const char *headers,
+      bool in_place, retro_task_callback_t cb, void *user_data)
+{
    retro_task_t  *t;
    http_handle_t *http;
 
@@ -746,14 +778,33 @@ void *task_push_http_download_file(const char *url, const char *path,
       return NULL;
 
    if (!(t = (retro_task_t*)task_push_http_transfer_generic(url, "GET",
-               NULL, 0, NULL, NULL, mute, title, cb, user_data)))
+               NULL, 0, NULL, headers, mute, title, cb, user_data)))
       return NULL;
 
    /* Safe to reach into the handle here: the fetch cannot have
     * settled yet, since its callbacks only run once this function
     * yields to the browser event loop. */
    if ((http = (http_handle_t*)t->state))
-      http->sink_path = strdup(path);
+   {
+      http->sink_path     = strdup(path);
+      http->sink_in_place = in_place;
+   }
 
    return t;
+}
+
+void *task_push_http_download_file_with_headers(const char *url,
+      const char *path, bool mute, const char *title, const char *headers,
+      retro_task_callback_t cb, void *user_data)
+{
+   return task_push_http_download(url, path, mute, title, headers,
+         false, cb, user_data);
+}
+
+void *task_push_http_download_staged_file(const char *url,
+      const char *path, bool mute, const char *title, const char *headers,
+      retro_task_callback_t cb, void *user_data)
+{
+   return task_push_http_download(url, path, mute, title, headers,
+         true, cb, user_data);
 }

@@ -1,3 +1,5 @@
+include ../../sample_objdir.mk
+
 TARGET := save_state_io_test
 
 # Path back to the repo root from this sample dir.  The unit under
@@ -20,7 +22,8 @@ TARGET := save_state_io_test
 # protocol is identical either way and the locks only serialise it.
 #
 # HAVE_COMPRESSION stays undefined, so the plain intfstream path is
-# the one under test; the rzip path wraps the same handler loop.
+# the one under test; the rzip path wraps the same handler loop.  RZIP=1
+# below is the build with it.
 REPO_ROOT         := ../../..
 LIBRETRO_COMM_DIR := $(REPO_ROOT)/libretro-common
 
@@ -36,6 +39,7 @@ SOURCES := save_state_io_test.c \
            $(LIBRETRO_COMM_DIR)/lists/string_list.c \
            $(LIBRETRO_COMM_DIR)/queues/task_queue.c \
            $(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
+           $(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c \
            $(LIBRETRO_COMM_DIR)/streams/file_stream.c \
            $(LIBRETRO_COMM_DIR)/string/rstrtod.c \
            $(LIBRETRO_COMM_DIR)/streams/interface_stream.c \
@@ -44,8 +48,23 @@ SOURCES := save_state_io_test.c \
            $(LIBRETRO_COMM_DIR)/time/rtime.c \
            $(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.c
 
-CFLAGS  += -Wall -std=gnu99 -g -O1 \
-           -DHAVE_THREADS \
+# RZIP=1 builds the same oracle with HAVE_COMPRESSION, as the frontend
+# ships: states go through rzip, and the lanes that need it (a backup
+# of a compressed slot) run. Its objects go under their own directory.
+ifeq ($(RZIP),1)
+TARGET        := save_state_io_test_rzip
+SAMPLE_OBJDIR := obj_rzip
+SOURCES += $(LIBRETRO_COMM_DIR)/streams/rzip_stream.c \
+           $(LIBRETRO_COMM_DIR)/streams/trans_stream.c \
+           $(LIBRETRO_COMM_DIR)/streams/trans_stream_pipe.c \
+           $(LIBRETRO_COMM_DIR)/streams/trans_stream_deflate.c \
+           $(LIBRETRO_COMM_DIR)/encodings/encoding_deflate.c
+CFLAGS  += -DHAVE_COMPRESSION
+endif
+
+# Session consoles, as the shipping build has them
+CFLAGS  += -Wall -std=gnu99 -g1 -O1 \
+           -DHAVE_THREADS -DHAVE_RUNAHEAD -DHAVE_DYNAMIC \
            -I$(REPO_ROOT) \
            -I$(LIBRETRO_COMM_DIR)/include
 
@@ -54,13 +73,15 @@ CFLAGS  += -Wall -std=gnu99 -g -O1 \
 # to observe the undo snapshot reusing its buffer: the addresses are
 # identical either way, because a state-sized block is mmap'd and the
 # kernel hands back the same region on the next request.
-LDFLAGS += -Wl,--wrap=malloc -lpthread -lm
+# --wrap=calloc so a lane can fail the allocations a finishing task
+# would make, to show the notified caller is told regardless.
+LDFLAGS += -Wl,--wrap=malloc -Wl,--wrap=calloc -lpthread -lm
 
 # Extra flags for the caller; CFLAGS= on the command line would replace
 # everything set above instead of adding to it.
 CFLAGS += $(EXTRA_CFLAGS)
 
-OBJS := $(SOURCES:.c=.o)
+OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 
 ifneq ($(SANITIZER),)
    CFLAGS  := -fsanitize=$(SANITIZER) -fno-omit-frame-pointer $(CFLAGS)
@@ -70,6 +91,10 @@ endif
 all: $(TARGET)
 
 %.o: %.c
+	$(CC) -c -o $@ $< $(CFLAGS)
+
+$(SAMPLE_OBJDIR)/%.o: $$(call sample_src,$$*).c
+	@mkdir -p $(@D)
 	$(CC) -c -o $@ $< $(CFLAGS)
 
 $(TARGET): $(OBJS)
@@ -93,6 +118,7 @@ sweep:
 	@echo "sweep clean"
 
 clean:
+	rm -rf $(SAMPLE_OBJDIR)
 	rm -f $(TARGET) $(OBJS)
 
 .PHONY: all sweep clean

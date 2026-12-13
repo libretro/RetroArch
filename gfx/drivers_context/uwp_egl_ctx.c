@@ -36,7 +36,7 @@
 #include "../../config.h"
 #endif
 
-#include "../../uwp/uwp_func.h"
+#include "../../os/uwp/uwp_func.h"
 #include "gfx/common/win32_common.h"
 
 #include "../../configuration.h"
@@ -134,20 +134,20 @@ static gfx_ctx_proc_t gfx_ctx_uwp_get_proc_address(const char* symbol)
 
 static void gfx_ctx_uwp_swap_buffers(void *data) { egl_swap_buffers(&uwp_egl); }
 
-static bool gfx_ctx_uwp_set_resize(void *data,
-      unsigned width, unsigned height) { return false; }
+static bool gfx_ctx_uwp_set_resize(void *data, unsigned dims) { return false; }
 
 static void gfx_ctx_uwp_get_video_size(void *data,
-      unsigned *width, unsigned *height)
+      unsigned *dims)
 {
-   bool quit   = false;
-   bool resize = false;
-   win32_check_window(NULL, &quit, &resize, width, height);
+   bool quit          = false;
+   bool resize        = false;
+   unsigned win_dims  = 0;
+   win32_check_window(NULL, &quit, &resize, &win_dims);
+   *dims              = win_dims;
    if (is_running_on_xbox())
    {
       /* Match the output res to the display resolution */
-      width    = uwp_get_width();
-      height   = uwp_get_height();
+      *dims = VIDEO_SCALE_PACK(uwp_get_width(), uwp_get_height());
    }
 }
 
@@ -180,12 +180,12 @@ static void gfx_ctx_uwp_destroy(void *data)
 }
 
 static bool gfx_ctx_uwp_set_video_mode(void *data,
-      unsigned width, unsigned height,
+      unsigned dims,
       bool fullscreen)
 {
    gfx_ctx_uwp_data_t *uwp = (gfx_ctx_uwp_data_t*)data;
 
-   if (!win32_set_video_mode(NULL, width, height, fullscreen))
+   if (!win32_set_video_mode(NULL, dims, fullscreen))
    {
       RARCH_ERR("[UWP EGL] win32_set_video_mode failed.\n");
    }
@@ -202,25 +202,11 @@ static bool gfx_ctx_uwp_set_video_mode(void *data,
 }
 
 static void gfx_ctx_uwp_input_driver(void *data,
-      const char *joypad_name,
-      input_driver_t **input, void **input_data)
+      const char *joypad_name)
 {
-   settings_t *settings = config_get_ptr();
-
-   /* Plain xinput is supported on UWP, but it
-    * supports joypad only (uwp driver was added later) */
-   if (string_is_equal(settings->arrays.input_driver, "xinput"))
-   {
-      void* xinput = input_driver_init_wrap(&input_xinput, joypad_name);
-      *input       = xinput ? (input_driver_t*)&input_xinput : NULL;
-      *input_data  = xinput;
-   }
-   else
-   {
-      void* uwp   = input_driver_init_wrap(&input_uwp, joypad_name);
-      *input      = uwp ? (input_driver_t*)&input_uwp : NULL;
-      *input_data = uwp;
-   }
+   /* no input driver of this context's own: the frontend starts the
+    * platform's */
+   input_driver_video_window(INPUT_WINDOW_PLATFORM, NULL);
 }
 
 static enum gfx_ctx_api gfx_ctx_uwp_get_api(void *data)
@@ -243,7 +229,7 @@ static uint32_t gfx_ctx_uwp_get_flags(void *data)
 {
    uint32_t flags = 0;
 
-#if defined(HAVE_SLANG) && defined(HAVE_SPIRV_CROSS)
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
    BIT32_SET(flags, GFX_CTX_FLAGS_SHADERS_SLANG);
 #endif
 #ifdef HAVE_GLSL

@@ -24,8 +24,11 @@
 #include <stdint.h>
 #include <math.h>
 
+#include <retro_inline.h>
 #include <retro_miscellaneous.h>
 #include <libretro_dspfilter.h>
+
+#include "dsp_round.h"
 
 struct echo_channel
 {
@@ -118,6 +121,21 @@ static void echo_process(void *data, struct dspfilter_output *output,
  * with the delay lines and accumulation in Q16 fixed point (int64), the amp
  * and per-tap feedback gains as Q16, and round-half-away-from-zero on every
  * narrowing shift.  Only the final dry+echo sum is saturated to s16. */
+/* amp sits inside the feedback path, so amp * feedback is the loop gain
+ * and a preset can set it at or above 1. Hold the Q16 delay line to a
+ * magnitude whose product with amp stays inside int64; 2^36 is 2^20 times
+ * full scale, which a decaying setting never reaches. */
+#define ECHO_Q16_MAX ((int64_t)1 << 36)
+
+static INLINE int64_t echo_sat_q16(int64_t v)
+{
+   if (v >  ECHO_Q16_MAX)
+      return  ECHO_Q16_MAX;
+   if (v < -ECHO_Q16_MAX)
+      return -ECHO_Q16_MAX;
+   return v;
+}
+
 static void echo_process_i16(void *data,
       struct dspfilter_output_i16 *output,
       const struct dspfilter_input_i16 *input)
@@ -147,9 +165,9 @@ static void echo_process_i16(void *data,
 
       /* echo *= amp (Q16 * Q16 -> Q16). */
       p      = echo_l * echo->amp_q;
-      echo_l = (p >= 0) ? ((p + 32768) >> 16) : -(((-p) + 32768) >> 16);
+      echo_l = dsp_round_shift(p, 16);
       p      = echo_r * echo->amp_q;
-      echo_r = (p >= 0) ? ((p + 32768) >> 16) : -(((-p) + 32768) >> 16);
+      echo_r = dsp_round_shift(p, 16);
 
       left   = (int64_t)in0 * 65536 + echo_l;   /* Q16 */
       right  = (int64_t)in1 * 65536 + echo_r;
@@ -159,30 +177,34 @@ static void echo_process_i16(void *data,
          int32_t fbq = echo->channels[c].feedback_q;
          int64_t fl  = echo_l * fbq;   /* Q32 */
          int64_t fr  = echo_r * fbq;
-         fl = (fl >= 0) ? ((fl + 32768) >> 16) : -(((-fl) + 32768) >> 16); /* Q16 */
-         fr = (fr >= 0) ? ((fr + 32768) >> 16) : -(((-fr) + 32768) >> 16);
+         fl = dsp_round_shift(fl, 16); /* Q16 */
+         fr = dsp_round_shift(fr, 16);
 
          echo->channels[c].buffer_i[(echo->channels[c].ptr << 1) + 0] =
-               (int64_t)in0 * 65536 + fl;
+               echo_sat_q16((int64_t)in0 * 65536 + fl);
          echo->channels[c].buffer_i[(echo->channels[c].ptr << 1) + 1] =
-               (int64_t)in1 * 65536 + fr;
+               echo_sat_q16((int64_t)in1 * 65536 + fr);
 
          echo->channels[c].ptr =
                (echo->channels[c].ptr + 1) % echo->channels[c].frames;
       }
 
-      v = (left >= 0) ?  (int32_t)(( left + 32768) >> 16)
-                      : -(int32_t)((-left + 32768) >> 16);
+      v = (int32_t)dsp_round_shift(left, 16);
       if      (v >  32767) v =  32767;
       else if (v < -32768) v = -32768;
       out[0] = (int16_t)v;
 
-      v = (right >= 0) ?  (int32_t)(( right + 32768) >> 16)
-                       : -(int32_t)((-right + 32768) >> 16);
+      v = (int32_t)dsp_round_shift(right, 16);
       if      (v >  32767) v =  32767;
       else if (v < -32768) v = -32768;
       out[1] = (int16_t)v;
    }
+}
+
+/* Ordered so NaN, which compares false against everything, lands on lo. */
+static float echo_clampf(float x, float lo, float hi)
+{
+   return (x >= lo) ? ((x <= hi) ? x : hi) : lo;
 }
 
 static void *echo_init(const struct dspfilter_info *info,
@@ -202,15 +224,30 @@ static void *echo_init(const struct dspfilter_info *info,
 
    if (!echo)
       return NULL;
+   /* 0 is what the rate is when the audio device never opened. */
+   if (!info || info->input_rate < 1)
+   {
+      free(echo);
+      return NULL;
+   }
 
    config->get_float_array(userdata, "delay", &delay,
          &num_delay, default_delay, 1);
    config->get_float_array(userdata, "feedback", &feedback,
          &num_feedback, default_feedback, 1);
    config->get_float(userdata, "amp", &echo->amp, 0.2f);
+   echo->amp   = echo_clampf(echo->amp, -16.0f, 16.0f);
    echo->amp_q = (int32_t)floor((double)echo->amp * 65536.0 + 0.5);
 
    channels            = num_feedback = num_delay = MIN(num_delay, num_feedback);
+
+   /* Both arrays come from the preset: the delays size the lines, and a
+    * feedback at or past unity never decays. */
+   for (i = 0; i < channels; i++)
+   {
+      delay[i]    = echo_clampf(delay[i], 1.0f, 2000.0f);
+      feedback[i] = echo_clampf(feedback[i], -1.0f, 1.0f);
+   }
 
    /* Measure: the channel descriptors, then per channel a stereo float
     * delay line and its stereo int64 mirror. */
@@ -275,6 +312,7 @@ static const struct dspfilter_implementation echo_plug = {
 
 const struct dspfilter_implementation *dspfilter_get_implementation(dspfilter_simd_mask_t mask)
 {
+   (void)mask;
    return &echo_plug;
 }
 

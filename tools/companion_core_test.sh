@@ -25,8 +25,10 @@ LC=libretro-common
 INC="-I. -I$LC/include -Ideps -Igfx/include"
 # HAVE_GLSL: the fixture stubs menu_shader_get(); the core only compiles
 # its shader accessors when some shader stack is present.
-DEFS="-DRARCH_INTERNAL -DLIBRETRO_STRL_CHECK_OVERLAP -DHAVE_MENU -DHAVE_CONFIGFILE -DHAVE_THREADS -DHAVE_COMPANION_WIMP -DHAVE_RPNG -DHAVE_RTGA -DHAVE_GLSL -DCOMPANION_CORE_TESTING"
+DEFS="-DRARCH_INTERNAL -DLIBRETRO_STRL_CHECK_OVERLAP -DHAVE_MENU -DHAVE_CONFIGFILE -DHAVE_THREADS -DHAVE_COMPANION_WIMP -DHAVE_RPNG -DHAVE_RTGA -DHAVE_GLSL -DCOMPANION_CORE_TESTING -DHAVE_NETWORKING"
 SRCS="ui/companion/companion_core.c \
+      gfx/gfx_thumbnail_results.c \
+      gfx/gfx_thumbnail_match.c \
       ui/companion/companion_thumbs.c \
       ui/companion/companion_dock.c \
       gfx/gfx_anim_preview.c \
@@ -38,9 +40,13 @@ SRCS="ui/companion/companion_core.c \
       core_option_manager.c \
       $LC/lists/nested_list.c \
       $LC/formats/json/rjson.c \
-      $LC/formats/image_texture.c \
+      $LC/formats/image_texture.c $LC/streams/image_texture_file.c \
+      $LC/formats/image_texture_scale.c $LC/formats/image/image_yuv_blit.c $LC/gfx/scaler/scaler.c \
+      $LC/gfx/scaler/scaler_filter.c $LC/gfx/scaler/scaler_int.c \
+      $LC/gfx/scaler/pixconv.c \
       $LC/formats/image_transfer.c \
-      $LC/formats/data_transfer.c \
+      $LC/formats/video_player.c \
+      $LC/formats/data_transfer.c $LC/streams/data_transfer_file.c \
       $LC/formats/png/rpng.c \
       $LC/formats/png/rpng_apng.c \
       $LC/formats/png/rpng_encode.c \
@@ -79,9 +85,11 @@ SRCS="ui/companion/companion_core.c \
       $LC/hash/lrc_hash.c \
       $LC/time/rtime.c \
       $LC/features/features_cpu.c \
-      $LC/rthreads/rthreads.c"
+      $LC/rthreads/rthreads.c \
+      $LC/rthreads/tpool.c \
+      $LC/rthreads/retro_eventcount.c"
 
-$CC -std=gnu99 -O1 -g $SAN -Wall -Wno-unused-parameter -Wno-unused-function \
+$CC -std=gnu99 -O1 -g1 $SAN -Wall -Wno-unused-parameter -Wno-unused-function \
    $INC $DEFS $SRCS -o "$OUT/companion_core_test" -lpthread -lm -lz
 
 "$OUT/companion_core_test"

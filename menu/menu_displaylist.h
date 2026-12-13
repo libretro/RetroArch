@@ -60,6 +60,8 @@ enum menu_displaylist_ctl_state
    DISPLAYLIST_DROPDOWN_LIST,
    DISPLAYLIST_DROPDOWN_LIST_SPECIAL,
    DISPLAYLIST_DROPDOWN_LIST_RESOLUTION,
+   DISPLAYLIST_DROPDOWN_LIST_CRT_SUPER_RESOLUTION,
+   DISPLAYLIST_DROPDOWN_LIST_HEADSET_REFRESH_RATE,
    DISPLAYLIST_DROPDOWN_LIST_AUDIO_DEVICE,
    DISPLAYLIST_DROPDOWN_LIST_MIDI_DEVICE,
 #ifdef HAVE_MICROPHONE
@@ -84,6 +86,8 @@ enum menu_displaylist_ctl_state
    DISPLAYLIST_DROPDOWN_LIST_INPUT_DESCRIPTION,
    DISPLAYLIST_DROPDOWN_LIST_INPUT_DESCRIPTION_KBD,
    DISPLAYLIST_DROPDOWN_LIST_INPUT_SELECT_RESERVED_DEVICE,
+   DISPLAYLIST_DROPDOWN_LIST_INPUT_PLAYS_AS,
+   DISPLAYLIST_DROPDOWN_LIST_INPUT_PLAYS_AS_ADD,
 #ifdef ANDROID
    DISPLAYLIST_DROPDOWN_LIST_INPUT_SELECT_PHYSICAL_KEYBOARD,
 #endif
@@ -93,7 +97,6 @@ enum menu_displaylist_ctl_state
    DISPLAYLIST_CDROM_DETAIL_INFO,
    DISPLAYLIST_INFO,
    DISPLAYLIST_HELP,
-   DISPLAYLIST_HELP_SCREEN_LIST,
    DISPLAYLIST_MAIN_MENU,
    DISPLAYLIST_GENERIC,
    DISPLAYLIST_SETTINGS_ALL,
@@ -152,11 +155,14 @@ enum menu_displaylist_ctl_state
    DISPLAYLIST_AUDIO_FILTERS,
    DISPLAYLIST_VIDEO_FILTERS,
    DISPLAYLIST_CHEAT_FILES,
+   DISPLAYLIST_CHEAT_FILE_LOAD_LIST,
+   DISPLAYLIST_CHEAT_FILE_LOAD_APPEND_LIST,
    DISPLAYLIST_REMAP_FILE_MANAGER,
    DISPLAYLIST_REMAP_FILES,
    DISPLAYLIST_RECORD_CONFIG_FILES,
    DISPLAYLIST_STREAM_CONFIG_FILES,
    DISPLAYLIST_RGUI_THEME_PRESETS,
+   DISPLAYLIST_VULKAN_DRIVERS,
    DISPLAYLIST_CONFIG_FILES,
    DISPLAYLIST_IMAGES,
    DISPLAYLIST_FONTS,
@@ -172,9 +178,11 @@ enum menu_displaylist_ctl_state
    DISPLAYLIST_SYSTEM_INFO,
    DISPLAYLIST_DISPLAY_INFO,
    DISPLAYLIST_DISPLAY_EDID_INFO,
+   DISPLAYLIST_INPUT_INFO,
    DISPLAYLIST_ACHIEVEMENT_SUBMENU_LIST,
    DISPLAYLIST_ACHIEVEMENT_LIST,
    DISPLAYLIST_USER_BINDS_LIST,
+   DISPLAYLIST_INPUT_PORT_CONTROLLERS_LIST,
    DISPLAYLIST_ACCOUNTS_LIST,
    DISPLAYLIST_SUBSYSTEM_SETTINGS_LIST,
    DISPLAYLIST_MIXER_STREAM_SETTINGS_LIST,
@@ -183,8 +191,15 @@ enum menu_displaylist_ctl_state
    DISPLAYLIST_VIDEO_WINDOWED_MODE_SETTINGS_LIST,
    DISPLAYLIST_VIDEO_SYNCHRONIZATION_SETTINGS_LIST,
    DISPLAYLIST_VIDEO_OUTPUT_SETTINGS_LIST,
+   DISPLAYLIST_VIDEO_THREADING_SETTINGS_LIST,
    DISPLAYLIST_VIDEO_SCALING_SETTINGS_LIST,
    DISPLAYLIST_VIDEO_HDR_SETTINGS_LIST,
+   DISPLAYLIST_VIDEO_STEREO_SETTINGS_LIST,
+   DISPLAYLIST_VIDEO_GAME_SCREENS_SETTINGS_LIST,
+   DISPLAYLIST_VIDEO_HEADSET_SETTINGS_LIST,
+   DISPLAYLIST_VIDEO_SCREEN_SETTINGS_LIST,
+   DISPLAYLIST_VIDEO_HDR_DISPLAY_SETTINGS_LIST,
+   DISPLAYLIST_VIDEO_DLSS_NR_SETTINGS_LIST,
    DISPLAYLIST_CRT_SWITCHRES_SETTINGS_LIST,
    DISPLAYLIST_VIDEO_SETTINGS_LIST,
    DISPLAYLIST_CONFIGURATION_SETTINGS_LIST,
@@ -198,6 +213,7 @@ enum menu_displaylist_ctl_state
    DISPLAYLIST_CHEAT_SEARCH_SETTINGS_LIST,
    DISPLAYLIST_AUDIO_SETTINGS_LIST,
    DISPLAYLIST_AUDIO_OUTPUT_SETTINGS_LIST,
+   DISPLAYLIST_AUDIO_THREADING_SETTINGS_LIST,
 #ifdef HAVE_MICROPHONE
    DISPLAYLIST_MICROPHONE_SETTINGS_LIST,
 #endif
@@ -205,9 +221,13 @@ enum menu_displaylist_ctl_state
    DISPLAYLIST_AUDIO_MIXER_SETTINGS_LIST,
    DISPLAYLIST_CORE_SETTINGS_LIST,
    DISPLAYLIST_INPUT_SETTINGS_LIST,
+   DISPLAYLIST_INPUT_CONTROLLERS_LIST,
+   DISPLAYLIST_INPUT_HEADSET_CONTROLS_LIST,
    DISPLAYLIST_INPUT_TURBO_FIRE_SETTINGS_LIST,
    DISPLAYLIST_INPUT_HAPTIC_FEEDBACK_SETTINGS_LIST,
    DISPLAYLIST_INPUT_SENSOR_SETTINGS_LIST,
+   DISPLAYLIST_NETPLAY_REQUEST_DEVICES_LIST,
+   DISPLAYLIST_NETWORK_REMOTE_USERS_LIST,
    DISPLAYLIST_INPUT_MENU_SETTINGS_LIST,
    DISPLAYLIST_LATENCY_SETTINGS_LIST,
    DISPLAYLIST_INPUT_RETROPAD_BINDS_LIST,
@@ -222,11 +242,15 @@ enum menu_displaylist_ctl_state
 #ifdef HAVE_SMBCLIENT
    DISPLAYLIST_SMB_CLIENT_SETTINGS_LIST,
 #endif
+#ifdef HAVE_NFSCLIENT
+   DISPLAYLIST_NFS_CLIENT_SETTINGS_LIST,
+#endif
    DISPLAYLIST_ACCESSIBILITY_SETTINGS_LIST,
    DISPLAYLIST_ONSCREEN_DISPLAY_SETTINGS_LIST,
    DISPLAYLIST_ONSCREEN_NOTIFICATIONS_SETTINGS_LIST,
    DISPLAYLIST_ONSCREEN_NOTIFICATIONS_VIEWS_SETTINGS_LIST,
    DISPLAYLIST_MENU_FILE_BROWSER_SETTINGS_LIST,
+   DISPLAYLIST_MEDIA_PLAYER_SETTINGS_LIST,
    DISPLAYLIST_MENU_VIEWS_SETTINGS_LIST,
    DISPLAYLIST_QUICK_MENU_VIEWS_SETTINGS_LIST,
    DISPLAYLIST_SETTINGS_VIEWS_SETTINGS_LIST,
@@ -256,6 +280,7 @@ enum menu_displaylist_ctl_state
    DISPLAYLIST_DIRECTORY_SETTINGS_LIST,
    DISPLAYLIST_PRIVACY_SETTINGS_LIST,
    DISPLAYLIST_MIDI_SETTINGS_LIST,
+   DISPLAYLIST_CAMERA_SETTINGS_LIST,
    DISPLAYLIST_RECORDING_SETTINGS_LIST,
    DISPLAYLIST_PLAYLIST_SETTINGS_LIST,
    DISPLAYLIST_PLAYLIST_MANAGER_LIST,
@@ -271,6 +296,7 @@ enum menu_displaylist_ctl_state
    DISPLAYLIST_BROWSE_URL_START,
    DISPLAYLIST_LOAD_CONTENT_LIST,
    DISPLAYLIST_LOAD_CONTENT_SPECIAL,
+   DISPLAYLIST_MANUAL_CONTENT_SCAN_DIR_LIST,
    DISPLAYLIST_INFORMATION_LIST,
    DISPLAYLIST_INFORMATION,
    DISPLAYLIST_CONTENT_SETTINGS,
@@ -308,6 +334,9 @@ enum menu_displaylist_ctl_state
 #endif
 #ifdef HAVE_SMBCLIENT
    DISPLAYLIST_OPTIONS_SMB_CLIENT,
+#endif
+#ifdef HAVE_NFSCLIENT
+   DISPLAYLIST_OPTIONS_NFS_CLIENT,
 #endif
    DISPLAYLIST_PENDING_CLEAR
 };
@@ -384,9 +413,28 @@ bool menu_displaylist_ctl(enum menu_displaylist_ctl_state type, menu_displaylist
 
 bool menu_displaylist_has_subsystems(void);
 
+#ifdef HAVE_BLUETOOTH
+/* A Bluetooth scan, its list shown again when it ends. */
+bool menu_displaylist_bluetooth_scan(void);
+#endif
+
 #if defined(HAVE_LIBRETRODB)
 unsigned menu_displaylist_explore(file_list_t *list, settings_t *settings);
 #endif
+
+unsigned menu_displaylist_parse_online_updater(file_list_t *list,
+      settings_t *settings);
+
+bool menu_displaylist_online_updater_shown(settings_t *settings);
+
+/* The Manage Remap Files list for the loaded core: the active file,
+ * load, the saves and removals that apply, reset and update. */
+unsigned menu_displaylist_parse_remap_file_manager_list(file_list_t *list,
+      bool remap_save_on_exit);
+/* The Manage Core Options list: the options file in use, creating or
+ * removing the game and folder files, flush and reset. */
+unsigned menu_displaylist_parse_core_option_override_list(file_list_t *list,
+      bool show_core_options_flush);
 unsigned menu_displaylist_contentless_cores(file_list_t *list,
       enum menu_contentless_cores_display_type core_display_type);
 
@@ -396,6 +444,18 @@ enum filebrowser_enums filebrowser_get_type(void);
 /* Writes smb://<server>[/<share>][/<subdir>] into 's', returning false when
  * the client is disabled or no server is configured. */
 bool menu_displaylist_build_smb_root(char *s, size_t len);
+#endif
+#ifdef HAVE_NFSCLIENT
+bool menu_displaylist_build_nfs_root(char *s, size_t len);
+/* Writes 'path' for a title with the configured export after the server,
+ * returning false when 'path' is not under the configured server or no
+ * export is set. */
+bool menu_displaylist_nfs_title_path(char *s, size_t len, const char *path);
+#endif
+#if defined(HAVE_NFSCLIENT) || defined(HAVE_SMBCLIENT)
+/* True when 'path' is the configured NFS or SMB root without the subdir;
+ * nothing above it can be browsed. */
+bool menu_displaylist_is_network_root(const char *path);
 #endif
 
 void filebrowser_clear_type(void);

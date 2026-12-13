@@ -48,9 +48,9 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include "input/common/wayland_common_webos.h"
 #endif
 
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
@@ -78,6 +78,9 @@
 #ifdef HAVE_SMBCLIENT
 #include "libretro-common/vfs/vfs_implementation_smb.h"
 #endif
+#ifdef HAVE_NFSCLIENT
+#include "libretro-common/vfs/vfs_implementation_nfs.h"
+#endif
 
 #include <features/features_cpu.h>
 
@@ -101,12 +104,12 @@
 
 #ifdef HAVE_LIBNX
 #include <switch.h>
-#include "switch_performance_profiles.h"
+#include "os/libnx/switch_performance_profiles.h"
 #endif
 
 #if defined(ANDROID)
 #include <android/api-level.h>
-#include "play_feature_delivery/play_feature_delivery.h"
+#include "frontend/drivers/platform_unix.h"
 #endif
 
 #ifdef HAVE_PRESENCE
@@ -129,9 +132,19 @@
 #include "location_driver.h"
 
 #include "runloop.h"
+#ifdef HAVE_VULKAN
+#include "gfx/common/vulkan_common.h"
+#endif
+#if defined(HAVE_VULKAN_CUSTOM_DRIVER) && !defined(ANDROID)
+#include "gfx/common/vulkan_custom_driver.h"
+#endif
 #include "camera/camera_driver.h"
 #include "location_driver.h"
 #include "record/record_driver.h"
+#ifdef HAVE_PYROWAVE
+#include "record/record_pyrowave_receiver.h"
+#include "record/drivers/record_pyrowave.h"
+#endif
 
 #ifdef HAVE_MICROPHONE
 #include "audio/microphone_driver.h"
@@ -145,10 +158,16 @@
 #include <net/net_compat.h>
 #include <net/net_socket.h>
 #include <net/net_http.h>
+#ifdef HAVE_SSL
+#include <net/net_socket_ssl.h>
+#endif
 #endif
 
 #include <audio/audio_resampler.h>
 
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+#include "gfx/gfx_music_player.h"
+#endif
 #include "audio/audio_driver.h"
 
 #include "gfx/gfx_display.h"
@@ -158,6 +177,11 @@
 #endif
 
 #include "input/input_remapping.h"
+#include "input/drivers_hid/winusb_bind.h"
+#ifdef HAVE_OPENXR
+#include "input/common/input_openxr.h"
+#include "gfx/video_xr.h"
+#endif
 
 #ifdef HAVE_CHEEVOS
 #include "cheevos/cheevos.h"
@@ -182,6 +206,9 @@
 #include "network/cloud_sync_driver.h"
 #endif
 #endif
+#ifdef HAVE_MCP
+#include "network/mcp_server.h"
+#endif
 
 #ifdef HAVE_THREADS
 #include <rthreads/rthreads.h>
@@ -191,6 +218,7 @@
 #include "config.features.h"
 #include "content.h"
 #include "core_info.h"
+#include "core_session.h"
 #include "dynamic.h"
 #include "defaults.h"
 #include "driver.h"
@@ -201,20 +229,25 @@
 #include "verbosity.h"
 
 #include "gfx/video_driver.h"
+#ifdef HAVE_TEMPORAL_UPSCALER
+#include "gfx/video_upscaler.h"
+#endif
 #include "gfx/video_display_server.h"
 #ifdef HAVE_THREADS
 #include "gfx/video_thread_wrapper.h"
 #include "gfx/video_thread_hw.h"
+#include "frontend/thread_elevation.h"
 #endif
 #ifdef HAVE_BLUETOOTH
 #include "bluetooth/bluetooth_driver.h"
 #endif
-#include "misc/cpufreq/cpufreq.h"
+#include "os/lakka/cpufreq/cpufreq.h"
 #include "led/led_driver.h"
 #include "midi_driver.h"
 #include "core.h"
 #include "configuration.h"
 #include "list_special.h"
+#include "manual_content_scan.h"
 #ifdef HAVE_CHEATS
 #include "cheat_manager.h"
 #endif
@@ -225,11 +258,21 @@
 #include "version_git.h"
 
 #include "retroarch.h"
+#ifdef HAVE_FFMPEG
+#include "cores/internal_cores.h"
+#endif
 
 #include "accessibility.h"
 
 #ifdef HAVE_GAME_AI
 #include "ai/game_ai.h"
+#endif
+
+#ifdef HAVE_CORE_SIGNATURES
+#include "core_trust_runtime.h"
+#endif
+#ifdef HAVE_CORE_LOAD_CHECK
+#include "core_load_check.h"
 #endif
 
 /* RetroArch provides its own entry point (main, below) and runloop,
@@ -257,11 +300,49 @@
 #endif
 
 #ifdef HAVE_LAKKA
-#include "lakka.h"
+#include <retro_dirent.h>
+#include "os/lakka/lakka.h"
+#ifdef HAVE_LAKKA_SWITCH
+#include "os/lakka/reboot2payload/reboot2payload.h"
+#endif
 #include <systemd/sd-daemon.h>
 #endif
 
 #define _PSUPP(var, name, desc) printf("  %s:\n\t\t%s: %s\n", name, desc, var ? "yes" : "no")
+
+#ifdef HAVE_LAKKA
+static bool lakka_update_staged = false;
+
+bool lakka_update_pending(void)
+{
+   return lakka_update_staged;
+}
+
+void lakka_update_check(void)
+{
+   bool         found = false;
+   struct RDIR *dir   = retro_opendir(LAKKA_UPDATE_DIR);
+
+   lakka_update_staged = false;
+   if (!dir)
+      return;
+
+   while (!found && retro_readdir(dir))
+   {
+      const char *name = retro_dirent_get_name(dir);
+
+      if (retro_dirent_is_dir(dir, NULL))
+         continue;
+
+      found =    string_ends_with(name, ".tar")
+              || string_ends_with(name, ".img.gz")
+              || string_ends_with(name, ".img");
+   }
+
+   retro_closedir(dir);
+   lakka_update_staged = found;
+}
+#endif
 
 #define FAIL_CPU(simd_type) do { \
    RARCH_ERR(simd_type " code is compiled in, but CPU does not support this feature. Cannot continue.\n"); \
@@ -322,7 +403,9 @@ enum
    RA_OPT_XDELTA,
    RA_OPT_NO_PATCH,
    RA_OPT_RECORDCONFIG,
+   RA_OPT_PYROWAVE_RECEIVE,
    RA_OPT_SUBSYSTEM,
+   RA_OPT_SESSION,
    RA_OPT_SIZE,
    RA_OPT_FEATURES,
    RA_OPT_VERSION,
@@ -333,8 +416,24 @@ enum
    RA_OPT_MAX_FRAMES_SCREENSHOT_PATH,
    RA_OPT_SET_SHADER,
    RA_OPT_DATABASE_SCAN,
+   RA_OPT_SCAN_REFRESH,
+   RA_OPT_SCAN_REFRESH_ALL,
+   RA_OPT_SCAN_PLAYLIST,
+   RA_OPT_SCAN_DATABASE,
+   RA_OPT_SCAN_MATCH,
+   RA_OPT_SCAN_DAT,
+   RA_OPT_SCAN_CORE,
+   RA_OPT_SCAN_EXTS,
+   RA_OPT_SCAN_NO_RECURSIVE,
+   RA_OPT_SCAN_NO_ARCHIVES,
+   RA_OPT_SCAN_OVERWRITE,
+   RA_OPT_SCAN_VALIDATE,
+   RA_OPT_SCAN_OMIT_DB_REF,
    RA_OPT_ACCESSIBILITY,
-   RA_OPT_LOAD_MENU_ON_ERROR
+   RA_OPT_LOAD_MENU_ON_ERROR,
+   RA_OPT_CLOUDSYNC,
+   RA_OPT_MCP_STDIO,
+   RA_OPT_VULKAN_DRIVER
 };
 
 /* DRIVERS */
@@ -345,14 +444,21 @@ extern const bluetooth_driver_t *bluetooth_drivers[];
 /* MAIN GLOBAL VARIABLES */
 struct rarch_state
 {
+   /* retroarch_fail() lands here while retroarch_main_init runs
+    * (RARCH_FLAGS_INIT_IN_PROGRESS) */
+   jmp_buf error_sjlj_context;
+
    char *connect_host; /* Netplay hostname passed from CLI */
    char *connect_mitm_id; /* Netplay MITM address from CLI */
 
    struct retro_perf_counter *perf_counters_rarch[MAX_COUNTERS];
 
    unsigned perf_ptr_rarch;
+   /* Laser Pointer's mode before its toggle turned it Off; 0 is Auto. */
+   unsigned laser_last;
    uint32_t flags;
 
+   char error_string[NAME_MAX_LENGTH];
    char launch_arguments[4096];
    char path_default_shader_preset[PATH_MAX_LENGTH];
    char path_content[PATH_MAX_LENGTH];
@@ -368,15 +474,9 @@ struct rarch_state
    char dir_savestate[DIR_MAX_LENGTH];
 };
 
-/* Forward declarations */
-#ifdef HAVE_LIBNX
-void libnx_apply_overclock(void);
-#endif
-
-static struct rarch_state rarch_st        = {0};
+static struct rarch_state rarch_st;
 
 static access_state_t access_state_st     = {0};
-static struct global global_driver_st     = {0}; /* retro_time_t alignment */
 
 static void retro_frame_null(const void *data, unsigned width,
       unsigned height, size_t pitch) { }
@@ -395,11 +495,35 @@ void retroarch_smb_init(void)
    smb_global_cfg.password = settings->arrays.smb_client_password;
    smb_global_cfg.workgroup = settings->arrays.smb_client_workgroup;
    smb_global_cfg.timeout = settings->uints.smb_client_timeout;
+   smb_global_cfg.readahead = settings->uints.smb_client_readahead;
    smb_global_cfg.num_contexts = settings->uints.smb_client_num_contexts;
    smb_global_cfg.auth_mode = settings->uints.smb_client_auth_mode;
    smb_global_cfg.subdir = settings->arrays.smb_client_subdir;
+   smb_global_cfg.realm = settings->arrays.smb_client_realm;
+   smb_global_cfg.kdc = settings->arrays.smb_client_kdc;
 
    smb_init_cfg(&smb_global_cfg);
+}
+#endif
+
+#ifdef HAVE_NFSCLIENT
+static struct nfs_settings nfs_global_cfg;
+
+/* Settings for nfs://; a URL with its own export needs none of them. */
+void retroarch_nfs_init(void)
+{
+   settings_t *settings = config_get_ptr();
+
+   nfs_global_cfg.server_address = settings->arrays.nfs_server;
+   nfs_global_cfg.export_path    = settings->arrays.nfs_export;
+   nfs_global_cfg.timeout        = settings->uints.nfs_timeout;
+   nfs_global_cfg.num_contexts   = settings->uints.nfs_num_contexts;
+   nfs_global_cfg.nfs_port       = settings->uints.nfs_port;
+   nfs_global_cfg.mount_port     = settings->uints.nfs_mount_port;
+   nfs_global_cfg.version        = settings->uints.nfs_version;
+   nfs_global_cfg.readahead      = settings->uints.nfs_readahead;
+
+   nfs_init_cfg(&nfs_global_cfg);
 }
 #endif
 
@@ -589,6 +713,8 @@ static midi_event_t rarch_midi_drv_output_event; /* ptr alignment */
 static bool rarch_midi_drv_input_enabled;
 static bool rarch_midi_drv_output_enabled;
 static bool rarch_midi_drv_output_pending;
+static bool rarch_midi_drv_inited;
+static bool rarch_midi_drv_requested;
 
 static void null_midi_free(void *p) { }
 static void *null_midi_init(const char *input, const char *output) { return (void*)-1; }
@@ -651,13 +777,46 @@ static const void *midi_driver_find_handle(int index)
    return midi_drivers[index];
 }
 
+/* Not done at driver init: the first WinMM MIDI call after boot
+ * can block for seconds while Windows starts its MIDI service. */
+static bool midi_driver_enum_devices(void)
+{
+   union string_list_elem_attr attr = {0};
+
+   if (!rarch_midi_drv_inited)
+      return false;
+   if (rarch_midi_drv_inputs)
+      return true;
+
+   rarch_midi_drv_inputs  = string_list_new();
+   rarch_midi_drv_outputs = string_list_new();
+
+   if (     rarch_midi_drv_inputs
+         && rarch_midi_drv_outputs
+         && string_list_append_n(rarch_midi_drv_inputs, MIDI_DRIVER_OFF, STRLEN_CONST(MIDI_DRIVER_OFF), attr)
+         && string_list_append_n(rarch_midi_drv_outputs, MIDI_DRIVER_OFF, STRLEN_CONST(MIDI_DRIVER_OFF), attr)
+         && midi_drv->get_avail_inputs(rarch_midi_drv_inputs)
+         && midi_drv->get_avail_outputs(rarch_midi_drv_outputs))
+      return true;
+
+   if (rarch_midi_drv_inputs)
+      string_list_free(rarch_midi_drv_inputs);
+   if (rarch_midi_drv_outputs)
+      string_list_free(rarch_midi_drv_outputs);
+   rarch_midi_drv_inputs  = NULL;
+   rarch_midi_drv_outputs = NULL;
+   return false;
+}
+
 struct string_list *midi_driver_get_avail_inputs(void)
 {
+   midi_driver_enum_devices();
    return rarch_midi_drv_inputs;
 }
 
 struct string_list *midi_driver_get_avail_outputs(void)
 {
+   midi_driver_enum_devices();
    return rarch_midi_drv_outputs;
 }
 
@@ -670,25 +829,6 @@ bool midi_driver_set_all_sounds_off(void)
 
    if (!rarch_midi_drv_data || !rarch_midi_drv_output_enabled)
       return false;
-
-#ifdef HAVE_WASAPI
-   /* FIXME: Due to some mysterious reason Frame Delay does not
-    * work with WASAPI unless MIDI output is active, even when
-    * MIDI is not used. Frame Delay also breaks if MIDI sounds
-    * are "set off", which happens on menu toggle, therefore
-    * skip this if WASAPI is used and Frame Delay is active.. */
-   {
-      /* audio_driver_get_ident(), not current_audio->ident: with the
-       * threaded pipeline the latter is "audio-thread" and this check
-       * silently stopped applying. */
-      const char *ident = audio_driver_get_ident();
-      if (ident && memcmp(ident, "wasapi", 6) == 0)
-      {
-         if (video_state_get_ptr()->frame_delay_target > 0 || config_get_ptr()->bools.video_scanline_sync)
-            return false;
-      }
-   }
-#endif
 
    event.data       = data;
    event.data_size  = sizeof(data);
@@ -781,24 +921,15 @@ bool midi_driver_render_audio(float *out, size_t frames, unsigned rate)
    return midi_drv->render(rarch_midi_drv_data, out, frames, rate);
 }
 
-static void midi_driver_free(void)
+/* Closes the device and its I/O buffers. The driver stays selected
+ * and the device lists stay valid, so the menu can still offer
+ * another device and the next GET_MIDI_INTERFACE can retry. */
+static void midi_driver_close(void)
 {
    if (rarch_midi_drv_data)
    {
       midi_drv->free(rarch_midi_drv_data);
       rarch_midi_drv_data = NULL;
-   }
-
-   if (rarch_midi_drv_inputs)
-   {
-      string_list_free(rarch_midi_drv_inputs);
-      rarch_midi_drv_inputs = NULL;
-   }
-
-   if (rarch_midi_drv_outputs)
-   {
-      string_list_free(rarch_midi_drv_outputs);
-      rarch_midi_drv_outputs = NULL;
    }
 
    if (rarch_midi_drv_input_buffer)
@@ -817,87 +948,84 @@ static void midi_driver_free(void)
    rarch_midi_drv_output_enabled = false;
 }
 
-static bool midi_driver_init(void *data)
+static void midi_driver_free(void)
 {
-   union string_list_elem_attr
-      attr                        = {0};
-   bool ret                       = true;
-   settings_t *settings           = (settings_t*)data;
+   midi_driver_close();
 
-   rarch_midi_drv_inputs          = string_list_new();
-   rarch_midi_drv_outputs         = string_list_new();
+   if (rarch_midi_drv_inputs)
+   {
+      string_list_free(rarch_midi_drv_inputs);
+      rarch_midi_drv_inputs = NULL;
+   }
 
-   if (!rarch_midi_drv_inputs || !rarch_midi_drv_outputs)
-      ret = false;
-   else if (!string_list_append_n(rarch_midi_drv_inputs, MIDI_DRIVER_OFF, STRLEN_CONST(MIDI_DRIVER_OFF), attr) ||
-            !string_list_append_n(rarch_midi_drv_outputs, MIDI_DRIVER_OFF, STRLEN_CONST(MIDI_DRIVER_OFF), attr))
+   if (rarch_midi_drv_outputs)
+   {
+      string_list_free(rarch_midi_drv_outputs);
+      rarch_midi_drv_outputs = NULL;
+   }
+
+   rarch_midi_drv_inited         = false;
+}
+
+static bool midi_driver_open(settings_t *settings)
+{
+   bool ret = true;
+
+   if (rarch_midi_drv_data)
+      return true;
+
+   if (!midi_driver_enum_devices())
       ret = false;
    else
    {
       char * input  = NULL;
       char * output = NULL;
 
-      midi_drv      = midi_driver_find_driver(
-            settings->arrays.midi_driver);
-
-      if (strcmp(midi_drv->ident, settings->arrays.midi_driver))
+      if (string_is_not_equal(settings->arrays.midi_input, MIDI_DRIVER_OFF))
       {
-         configuration_set_string(settings,
-               settings->arrays.midi_driver, midi_drv->ident);
+         if (string_list_find_elem(rarch_midi_drv_inputs, settings->arrays.midi_input))
+            input = settings->arrays.midi_input;
+         else
+         {
+            RARCH_WARN("[MIDI] Input device \"%s\" unavailable.\n",
+                  settings->arrays.midi_input);
+            configuration_set_string(settings,
+                  settings->arrays.midi_input, MIDI_DRIVER_OFF);
+         }
       }
 
-      if (!midi_drv->get_avail_inputs(rarch_midi_drv_inputs))
-         ret = false;
-      else if (!midi_drv->get_avail_outputs(rarch_midi_drv_outputs))
+      if (string_is_not_equal(settings->arrays.midi_output, MIDI_DRIVER_OFF))
+      {
+         if (string_list_find_elem(rarch_midi_drv_outputs, settings->arrays.midi_output))
+            output = settings->arrays.midi_output;
+         else
+         {
+            RARCH_WARN("[MIDI] Output device \"%s\" unavailable.\n",
+                  settings->arrays.midi_output);
+            configuration_set_string(settings,
+                  settings->arrays.midi_output, MIDI_DRIVER_OFF);
+         }
+      }
+
+      rarch_midi_drv_data = midi_drv->init(input, output);
+      if (!rarch_midi_drv_data)
          ret = false;
       else
       {
-         if (string_is_not_equal(settings->arrays.midi_input, MIDI_DRIVER_OFF))
-         {
-            if (string_list_find_elem(rarch_midi_drv_inputs, settings->arrays.midi_input))
-               input = settings->arrays.midi_input;
-            else
-            {
-               RARCH_WARN("[MIDI] Input device \"%s\" unavailable.\n",
-                     settings->arrays.midi_input);
-               configuration_set_string(settings,
-                     settings->arrays.midi_input, MIDI_DRIVER_OFF);
-            }
-         }
+         rarch_midi_drv_input_enabled  = (input  != NULL);
+         rarch_midi_drv_output_enabled = (output != NULL);
 
-         if (string_is_not_equal(settings->arrays.midi_output, MIDI_DRIVER_OFF))
-         {
-            if (string_list_find_elem(rarch_midi_drv_outputs, settings->arrays.midi_output))
-               output = settings->arrays.midi_output;
-            else
-            {
-               RARCH_WARN("[MIDI] Output device \"%s\" unavailable.\n",
-                     settings->arrays.midi_output);
-               configuration_set_string(settings,
-                     settings->arrays.midi_output, MIDI_DRIVER_OFF);
-            }
-         }
-
-         rarch_midi_drv_data = midi_drv->init(input, output);
-         if (!rarch_midi_drv_data)
+         if (!midi_driver_init_io_buffers())
             ret = false;
          else
          {
-            rarch_midi_drv_input_enabled  = (input  != NULL);
-            rarch_midi_drv_output_enabled = (output != NULL);
+            if (input)
+               RARCH_LOG("[MIDI] Input device: \"%s\".\n", input);
 
-            if (!midi_driver_init_io_buffers())
-               ret = false;
-            else
+            if (output)
             {
-               if (input)
-                  RARCH_LOG("[MIDI] Input device: \"%s\".\n", input);
-
-               if (output)
-               {
-                  RARCH_LOG("[MIDI] Output device: \"%s\".\n", output);
-                  midi_driver_set_volume(settings->uints.midi_volume);
-               }
+               RARCH_LOG("[MIDI] Output device: \"%s\".\n", output);
+               midi_driver_set_volume(settings->uints.midi_volume);
             }
          }
       }
@@ -905,22 +1033,46 @@ static bool midi_driver_init(void *data)
 
    if (!ret)
    {
-      midi_driver_free();
+      midi_driver_close();
       RARCH_ERR("[MIDI] Initialization failed.\n");
       return false;
    }
    return true;
 }
 
+static bool midi_driver_init(void *data)
+{
+   settings_t *settings = (settings_t*)data;
+
+   midi_drv             = midi_driver_find_driver(
+         settings->arrays.midi_driver);
+
+   if (strcmp(midi_drv->ident, settings->arrays.midi_driver))
+   {
+      configuration_set_string(settings,
+            settings->arrays.midi_driver, midi_drv->ident);
+   }
+
+   rarch_midi_drv_inited = true;
+
+   if (rarch_midi_drv_requested)
+      return midi_driver_open(settings);
+   return true;
+}
+
+void midi_driver_request(bool requested)
+{
+   rarch_midi_drv_requested = requested;
+   if (requested && rarch_midi_drv_inited)
+      midi_driver_open(config_get_ptr());
+}
+
 bool midi_driver_set_input(const char *input)
 {
+   /* Not open yet: the setting is read when a core requests
+    * the interface, so there is nothing to apply now. */
    if (!rarch_midi_drv_data)
-   {
-#ifdef DEBUG
-      RARCH_ERR("[MIDI] midi_driver_set_input called on uninitialized driver.\n");
-#endif
-      return false;
-   }
+      return true;
 
    if (string_is_equal(input, MIDI_DRIVER_OFF))
       input = NULL;
@@ -946,13 +1098,10 @@ bool midi_driver_set_input(const char *input)
 
 bool midi_driver_set_output(void *settings_data, const char *output)
 {
+   /* Not open yet: the setting is read when a core requests
+    * the interface, so there is nothing to apply now. */
    if (!rarch_midi_drv_data)
-   {
-#ifdef DEBUG
-      RARCH_ERR("[MIDI] midi_driver_set_output called on uninitialized driver.\n");
-#endif
-      return false;
-   }
+      return true;
 
    if (string_is_equal(output, MIDI_DRIVER_OFF))
       output = NULL;
@@ -1417,46 +1566,37 @@ static float audio_driver_monitor_adjust_system_rates(
    return inp_sample_rate;
 }
 
-static bool video_driver_monitor_adjust_system_rates(
-      float timing_skew_hz,
-      float video_refresh_rate,
-      bool vrr_runloop_enable,
-      float audio_max_timing_skew,
-      unsigned video_swap_interval,
-      unsigned black_frame_insertion,
-      unsigned shader_subframes,
-      double input_fps)
+#ifdef HAVE_OPENXR
+/* Once per content and rate: a headset whose rate doesn't fit the core
+ * judders, and only its runtime can change the rate. */
+static void driver_headset_notice(runloop_state_t *runloop_st,
+      video_driver_state_t *video_st, unsigned fit, double input_fps)
 {
-   float target_video_sync_rate = timing_skew_hz;
-
-   /* Same concept as for audio driver adjust. */
-   float refresh_ratio                   = target_video_sync_rate/input_fps;
-   unsigned refresh_closest_multiple     = (unsigned)(refresh_ratio + 0.5f);
-   float timing_skew                     = 0.0f;
-
-   if (refresh_closest_multiple > 1)
-      target_video_sync_rate /= (((float)black_frame_insertion + 1.0f) * (float)video_swap_interval * (float)shader_subframes);
-
-   if (!vrr_runloop_enable)
-   {
-      timing_skew         =
-         fabs(1.0f - input_fps / target_video_sync_rate);
-      /* We don't want to adjust pitch too much. If we have extreme cases,
-       * just don't readjust at all. */
-      if (timing_skew <= audio_max_timing_skew)
-         return true;
-      RARCH_LOG("[Video] Timings deviate too much. Will not adjust."
-            " (Target = %.2f Hz, Game = %.2f Hz)\n",
-            target_video_sync_rate,
-            (float)input_fps);
-   }
-   return input_fps <= target_video_sync_rate;
+   char msg[512];
+   size_t _len;
+   unsigned hz = (unsigned)(video_st->headset_hz + 0.5f);
+   if (     fit || !hz || input_fps <= 0.0
+         || runloop_st->current_core_type == CORE_TYPE_DUMMY
+         || (     hz        == video_st->headset_notice_hz
+               && input_fps == video_st->headset_notice_fps))
+      return;
+   video_st->headset_notice_hz  = hz;
+   video_st->headset_notice_fps = input_fps;
+   _len = snprintf(msg, sizeof(msg),
+         msg_hash_to_str(MSG_OPENXR_RATE_MISFIT), hz, input_fps);
+   RARCH_WARN("[OpenXR] %s\n", msg);
+   runloop_msg_queue_push(msg, _len, 2, 480, false, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
 }
+#endif
 
+/* @audio_input, when set, receives the audio input rate instead of the
+ * audio driver: the caller hands it over itself. */
 static void driver_adjust_system_rates(
       runloop_state_t *runloop_st,
       video_driver_state_t *video_st,
-      settings_t *settings)
+      settings_t *settings,
+      double *audio_input, bool video_timing_changed)
 {
    double input_sample_rate               = video_st->av_info.timing.sample_rate;
    double input_fps                       = video_st->av_info.timing.fps;
@@ -1467,19 +1607,100 @@ static void driver_adjust_system_rates(
    unsigned shader_subframes              = settings->uints.video_shader_subframes;
    bool vrr_runloop_enable                = settings->bools.vrr_runloop_enable;
    bool video_adaptive_vsync              = settings->bools.video_adaptive_vsync;
+   unsigned sync_plan                     = RUNLOOP_SYNC_VSYNC_HOLDS
+         | (vrr_runloop_enable ? RUNLOOP_SYNC_EXACT_RATE : 0);
+   bool audio_exact                       = false;
+#ifdef HAVE_OPENXR
+   unsigned headset_fit                   = video_timing_changed
+      ? video_xr_pace_interval(video_st->headset_hz, (float)input_fps,
+            audio_max_timing_skew, MAXIMUM_SWAP_INTERVAL) : 0;
+#endif
 
    /* Update video swap interval if automatic
     * switching is enabled */
-   runloop_set_video_swap_interval(settings);
+   if (video_timing_changed)
+      runloop_set_video_swap_interval(settings);
    video_swap_interval = runloop_get_video_swap_interval(video_swap_interval);
+
+#ifdef HAVE_OPENXR
+   /* A headset whose rate fits the core paces it in the window's place:
+    * its rate and interval stand in for the display's. Not under
+    * threaded video, where the driver's frame, which waits for the
+    * headset, does not hold the core. */
+   if (video_timing_changed)
+   {
+      video_st->headset_vsync    = settings->bools.video_vsync;
+      video_st->headset_interval = (video_st->headset_vsync
+            && !video_driver_thread_wrapper_active()) ? headset_fit : 0;
+      /* A headset's own context begins and ends its frame in every core
+       * frame, so with no fit the core runs at the headset's rate; with a
+       * window, the window's vsync paces, and the wrapper holds the core
+       * at its own rate. */
+      video_st->headset_runloop_hz = (     !video_st->headset_interval
+            && !video_driver_thread_wrapper_active()
+            && video_context_driver_headset_inline())
+         ? video_st->headset_hz : 0.0f;
+   }
+   if (video_st->headset_interval)
+   {
+      video_refresh_rate    = video_st->headset_hz;
+      video_swap_interval   = video_st->headset_interval;
+      black_frame_insertion = 0;
+      shader_subframes      = 1;
+      vrr_runloop_enable    = false;
+      sync_plan             = RUNLOOP_SYNC_VSYNC_HOLDS;
+      if (video_timing_changed)
+         RARCH_LOG("[Video] The headset paces the core: %.2f Hz / %u.\n",
+               video_st->headset_hz, video_st->headset_interval);
+   }
+   if (video_timing_changed)
+      driver_headset_notice(runloop_st, video_st, headset_fit, input_fps);
+#endif
+
+   audio_exact = (sync_plan & RUNLOOP_SYNC_EXACT_RATE) != 0;
+
+   if (input_fps > 0.0)
+   {
+      float timing_skew_hz          = video_refresh_rate;
+
+      if (retro_atomic_load_acquire_int(&video_st->crt_switching_active))
+         timing_skew_hz             = input_fps;
+      if (video_timing_changed)
+         video_st->core_hz          = input_fps;
+
+      sync_plan = runloop_sync_plan_for(timing_skew_hz, (float)input_fps,
+            ((float)black_frame_insertion + 1.0f)
+            * (float)video_swap_interval * (float)shader_subframes,
+            audio_max_timing_skew, vrr_runloop_enable);
+      /* The display pacing hold releases the core at the content's
+       * rate: audio is skewed only where the display holds it back */
+      audio_exact = runloop_sync_audio_exact(timing_skew_hz,
+            (float)input_fps,
+            ((float)black_frame_insertion + 1.0f)
+            * (float)video_swap_interval * (float)shader_subframes,
+            audio_max_timing_skew, vrr_runloop_enable,
+            video_driver_thread_wrapper_active()
+            && settings->bools.video_threaded_display_pacing,
+            settings->bools.video_vsync);
+
+      if (video_timing_changed
+            && !(sync_plan & RUNLOOP_SYNC_WITHIN_SKEW) && !vrr_runloop_enable)
+         RARCH_LOG("[Video] Timings deviate too much. Will not adjust."
+               " (Display = %.2f Hz, Game = %.2f Hz)\n",
+               timing_skew_hz, (float)input_fps);
+      else if (video_timing_changed && vrr_runloop_enable
+            && (sync_plan & RUNLOOP_SYNC_VSYNC_HOLDS)
+            && !(sync_plan & RUNLOOP_SYNC_EXACT_RATE))
+         RARCH_LOG("[Video] Game FPS above what the display presents at "
+               "this interval; VSync paces it instead of the exact rate.\n");
+   }
 
    if (input_sample_rate > 0.0)
    {
       audio_driver_state_t *audio_st      = audio_state_get_ptr();
-      if (vrr_runloop_enable)
-         audio_st->input = input_sample_rate;
-      else
-         audio_st->input =
+      double input                        = input_sample_rate;
+      if (!audio_exact)
+         input =
             audio_driver_monitor_adjust_system_rates(
                   input_sample_rate,
                   input_fps,
@@ -1489,50 +1710,49 @@ static void driver_adjust_system_rates(
                   shader_subframes,
                   audio_max_timing_skew);
 
-      RARCH_LOG("[Audio] Set audio input rate to: %.2f Hz.\n",
-            audio_st->input);
+      if (audio_input)
+         *audio_input    = input;
+      else
+         audio_st->input = input;
+
+      if (video_timing_changed)
+         RARCH_LOG("[Audio] Set audio input rate to: %.2f Hz.\n", input);
    }
+
+   if (!video_timing_changed)
+      return;
 
    runloop_st->flags &= ~RUNLOOP_FLAG_FORCE_NONBLOCK;
 
-   if (input_fps > 0.0)
+   if (!(sync_plan & RUNLOOP_SYNC_VSYNC_HOLDS))
    {
-      float timing_skew_hz          = video_refresh_rate;
+      /* We won't be able to do VSync reliably
+         when game FPS > monitor FPS. */
+      runloop_st->flags |= RUNLOOP_FLAG_FORCE_NONBLOCK;
+      RARCH_LOG("[Video] Game FPS > Monitor FPS. Cannot rely on VSync.\n");
 
-      if (retro_atomic_load_acquire_int(&video_st->crt_switching_active))
-         timing_skew_hz             = input_fps;
-      video_st->core_hz             = input_fps;
-
-      if (!video_driver_monitor_adjust_system_rates(
-               timing_skew_hz,
-               video_refresh_rate,
-               vrr_runloop_enable,
-               audio_max_timing_skew,
-               video_swap_interval,
-               black_frame_insertion,
-               shader_subframes,
-               input_fps))
+      if (video_st->data)
       {
-         /* We won't be able to do VSync reliably
-            when game FPS > monitor FPS. */
-         runloop_st->flags |= RUNLOOP_FLAG_FORCE_NONBLOCK;
-         RARCH_LOG("[Video] Game FPS > Monitor FPS. Cannot rely on VSync.\n");
-
-         if (video_st->data)
-         {
-            if (video_st->current_video->set_nonblock_state)
-               video_st->current_video->set_nonblock_state(
-                     video_st->data, true,
-                     video_driver_test_all_flags(GFX_CTX_FLAGS_ADAPTIVE_VSYNC)
-                     && video_adaptive_vsync,
-                     video_swap_interval);
-         }
-         return;
+         if (video_st->current_video->set_nonblock_state)
+            video_st->current_video->set_nonblock_state(
+                  video_st->data, true,
+                  video_driver_test_all_flags(GFX_CTX_FLAGS_ADAPTIVE_VSYNC)
+                  && video_adaptive_vsync,
+                  video_swap_interval);
       }
+      return;
    }
 
    if (video_st->data)
       driver_set_nonblock_state();
+}
+
+bool driver_set_audio_input_rate(bool video_timing_changed)
+{
+   double input = 0.0;
+   driver_adjust_system_rates(runloop_state_get_ptr(), video_state_get_ptr(),
+         config_get_ptr(), &input, video_timing_changed);
+   return audio_driver_set_input_rate(input);
 }
 
 /**
@@ -1564,19 +1784,15 @@ void driver_set_nonblock_state(void)
    bool audio_driver_active    = (AUDIO_FLAGS_GET(audio_st)  & AUDIO_FLAG_ACTIVE) ? true : false;
    bool runloop_force_nonblock = (runloop_st->flags & RUNLOOP_FLAG_FORCE_NONBLOCK) ? true : false;
 
-   /* Only apply non-block-state for video if we're using vsync. */
    if (video_driver_active && video_st->data)
    {
       if (video_st->current_video->set_nonblock_state)
-      {
-         bool video_nonblock        = enable;
-         if (!video_vsync || runloop_force_nonblock)
-            video_nonblock = true;
          video_st->current_video->set_nonblock_state(video_st->data,
-               video_nonblock,
+               !runloop_vsync_blocks(video_vsync,
+                  settings->bools.video_scanline_sync,
+                  runloop_force_nonblock, enable),
                video_driver_test_all_flags(GFX_CTX_FLAGS_ADAPTIVE_VSYNC)
                && adaptive_vsync, swap_interval);
-      }
    }
 
    if (audio_driver_active && audio_st->context_audio_data)
@@ -1602,12 +1818,13 @@ void drivers_init(
       *location_st                = location_state_get_ptr();
    bool video_is_threaded         = VIDEO_DRIVER_IS_THREADED_INTERNAL(video_st);
    gfx_display_t *p_disp          = disp_get_ptr();
+   double carried_input           = 0.0;
 #if defined(HAVE_GFX_WIDGETS)
    bool video_font_enable         = settings->bools.video_font_enable;
    bool menu_enable_widgets       = settings->bools.menu_enable_widgets;
    dispgfx_widget_t *p_dispwidget = dispwidget_get_ptr();
    /* By default, we want display widgets to persist through driver reinits. */
-   p_dispwidget->flags           |= DISPGFX_WIDGET_FLAG_PERSISTING;
+   p_dispwidget->persisting       = true;
 #endif
 #ifdef HAVE_MENU
    /* By default, we want the menu to persist through driver reinits. */
@@ -1628,6 +1845,12 @@ void drivers_init(
 
       video_st->frame_time_count = 0;
 
+#ifdef HAVE_OPENXR
+      /* A video reinit ends edit mode; then video makes a headset
+       * session. */
+      input_openxr_edit_end();
+      input_openxr_register();
+#endif
       video_driver_lock_new();
 #ifdef HAVE_VIDEO_FILTER
       video_driver_filter_free();
@@ -1636,6 +1859,9 @@ void drivers_init(
       if (!video_driver_init_internal(&video_is_threaded,
                verbosity_enabled))
          retroarch_fail(1, "video_driver_init_internal()");
+      /* An input driver kept across the restart has been handed back
+       * by now; if nothing took it, it is not left behind. */
+      input_driver_drop_kept();
 
 #ifdef HAVE_THREADS
       /* An OpenGL core under the threaded wrapper renders on this
@@ -1644,9 +1870,35 @@ void drivers_init(
       if (video_driver_thread_wrapper_active())
          video_thread_hw_bind_core_context(video_state_get_ptr()->data);
 #endif
-      if (   !video_driver_cache_context_ack_test()
-            && hwr->context_reset)
+      if (video_driver_cache_context_ack_test())
+      {
+         /* The core asked for its context to be kept, it was, and the
+          * core is not told of the restart. The hardware render
+          * interface it holds has to be the one in front now, though:
+          * it is, brought up to date, unless the driver in front hands
+          * out another one altogether - and then the core cannot go on
+          * with what it has, and is reset after all, its objects
+          * destroyed first on the device that was kept. */
+         if (!video_driver_hw_render_interface_kept())
+         {
+            video_driver_invalidate_hw_render_cache();
+#ifdef HAVE_RUNAHEAD
+            serialization_clear_history();
+#endif
+            if (hwr->context_destroy)
+               hwr->context_destroy();
+            video_driver_hw_render_interface_note(NULL);
+            if (hwr->context_reset)
+               hwr->context_reset();
+         }
+      }
+      else if (hwr->context_reset)
          hwr->context_reset();
+#ifdef HAVE_THREADS
+      /* Taken for context_reset by video_thread_hw_bind_core_context;
+       * the core's next run takes it again. */
+      video_thread_core_context_release();
+#endif
       video_driver_cache_context_ack_clear();
       runloop_st->frame_time_last = 0;
    }
@@ -1682,16 +1934,37 @@ void drivers_init(
       }
    }
 
-   /* Adjust rates */
+   /* Adjust rates. Running audio carried across a content switch takes
+    * its new rate in place, below, instead of having it set under it. */
    if (flags & (DRIVER_VIDEO_MASK | DRIVER_AUDIO_MASK))
-      driver_adjust_system_rates(runloop_st, video_st, settings);
+      driver_adjust_system_rates(runloop_st, video_st, settings,
+            (lifetime_flags & DRIVER_LIFETIME_AUDIO_CARRIED)
+            ? &carried_input : NULL, true);
+
+   if (     (lifetime_flags & DRIVER_LIFETIME_AUDIO_CARRIED)
+         && !audio_driver_session_carry(carried_input))
+   {
+      /* Not in place after all: open it again for the new session,
+       * the device kept across when it can be */
+      audio_driver_keep_device(true);
+      audio_driver_deinit_for_reinit();
+      audio_st->context_audio_data = NULL;
+      AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_ACTIVE);
+      if (!audio_driver_find_driver(settings->arrays.audio_driver,
+               "audio driver", verbosity_enabled))
+         retroarch_fail(1, "audio_driver_find()");
+      if (carried_input > 0.0)
+         audio_st->input = (float)carried_input;
+      flags |= DRIVER_AUDIO_MASK;
+   }
 
    /* Initialize audio driver */
    if (flags & DRIVER_AUDIO_MASK)
    {
       audio_driver_init_internal(
             settings,
-            audio_st->callback.callback != NULL);
+            audio_driver_has_callback());
+      audio_driver_drop_kept();
       /* Whether or not init succeeded: the list is how the user gets
        * out of a failed device choice. */
       audio_driver_refresh_devices_list();
@@ -1715,6 +1988,8 @@ void drivers_init(
          /* Resource leaks will follow if camera is initialized twice. */
          if (!camera_st->data)
          {
+            /* The core's camera replaces a preview's own. */
+            camera_driver_preview_release();
             if (!camera_driver_find_driver("camera driver",
                      verbosity_enabled))
                retroarch_fail(1, "find_camera_driver()");
@@ -1725,10 +2000,13 @@ void drivers_init(
                      *settings->arrays.camera_device
                      ? settings->arrays.camera_device : NULL,
                      camera_st->cb.caps,
-                     settings->uints.camera_width
-                     ? settings->uints.camera_width  : camera_st->cb.width,
-                     settings->uints.camera_height
-                     ? settings->uints.camera_height : camera_st->cb.height);
+                     VIDEO_SCALE_PACK(
+                        VIDEO_SCALE_W(settings->uints.camera_dims)
+                        ? VIDEO_SCALE_W(settings->uints.camera_dims)
+                        : camera_st->cb.width,
+                        VIDEO_SCALE_H(settings->uints.camera_dims)
+                        ? VIDEO_SCALE_H(settings->uints.camera_dims)
+                        : camera_st->cb.height));
 
                if (!camera_st->data)
                {
@@ -1767,42 +2045,61 @@ void drivers_init(
       menu_st->input_pointer_hw_state.flags |= MENU_INP_PTR_FLG_RESET;
 #endif
 
-   core_info_init_current_core();
+   /* The running core's entry stays: its system info came from its
+    * own open, and nothing here reads the core again. One freed with
+    * the drivers is made anew, and CMD_EVENT_CORE_INFO_INIT below
+    * fills it in once it has rebuilt the list. */
+   {
+      core_info_t *current = NULL;
+      core_info_get_current_core(&current);
+      if (!current)
+         core_info_init_current_core();
+   }
 
+   if (flags & (DRIVER_VIDEO_MASK | DRIVER_MENU_MASK))
+   {
 #if defined(HAVE_GFX_WIDGETS)
-   /* Note that we only enable widgets if 'video_font_enable'
-    * is true. 'video_font_enable' corresponds to the generic
-    * 'On-Screen Notifications' setting, which should serve as
-    * a global notifications on/off toggle switch */
-   if (   video_font_enable
-       && menu_enable_widgets
-       && video_st->current_video
-       && video_st->current_video->gfx_widgets_enabled
-       && video_st->current_video->gfx_widgets_enabled(video_st->data))
-   {
-      bool rarch_force_fullscreen = ((uint32_t)retro_atomic_load_relaxed_int(&video_st->flags) &
-         VIDEO_FLAG_FORCE_FULLSCREEN) ? true : false;
-      bool video_is_fullscreen    = settings->bools.video_fullscreen
-                                 || rarch_force_fullscreen;
-      unsigned output_size        = VIDEO_DRIVER_OUTPUT_SIZE(video_st);
+      /* Note that we only enable widgets if 'video_font_enable'
+       * is true. 'video_font_enable' corresponds to the generic
+       * 'On-Screen Notifications' setting, which should serve as
+       * a global notifications on/off toggle switch */
+      if (   video_font_enable
+          && menu_enable_widgets
+          && video_st->data
+          && video_st->current_video
+          && video_st->current_video->gfx_widgets_enabled
+          && video_st->current_video->gfx_widgets_enabled(video_st->data))
+      {
+         bool rarch_force_fullscreen = ((uint32_t)retro_atomic_load_relaxed_int(&video_st->flags) &
+            VIDEO_FLAG_FORCE_FULLSCREEN) ? true : false;
+         bool video_is_fullscreen    = settings->bools.video_fullscreen
+                                    || rarch_force_fullscreen;
+         unsigned output_size        = VIDEO_DRIVER_OUTPUT_DIMS(video_st);
 
-      p_dispwidget->active= gfx_widgets_init(
-            p_disp,
-            anim_get_ptr(),
-            settings,
-            (uintptr_t)&p_dispwidget->active,
-            video_is_threaded,
-            VIDEO_DRIVER_OUTPUT_WIDTH(output_size),
-            VIDEO_DRIVER_OUTPUT_HEIGHT(output_size),
-            video_is_fullscreen,
-            settings->paths.directory_assets,
-            settings->paths.path_font);
-   }
-   else
+         p_dispwidget->active= gfx_widgets_init(
+               p_disp,
+               anim_get_ptr(),
+               settings,
+               (uintptr_t)&p_dispwidget->active,
+               video_is_threaded,
+               output_size,
+               video_is_fullscreen,
+               settings->paths.directory_assets,
+               settings->paths.path_font);
+      }
+      else
 #endif
-   {
-      gfx_display_init_first_driver(p_disp, video_is_threaded);
+      {
+         gfx_display_init_first_driver(p_disp, video_is_threaded);
+      }
    }
+
+#ifdef HAVE_LAKKA_SWITCH
+   /* Parse the Hekate boot entries and restore the saved reboot
+    * payload before the menu driver is initialised, so the first
+    * menu build already shows the right destination. */
+   r2p_load_selection(settings);
+#endif
 
 #ifdef HAVE_MENU
    if (flags & DRIVER_VIDEO_MASK)
@@ -1833,17 +2130,25 @@ void drivers_init(
    /* Initialising the menu driver will also initialise
     * core info - if we are not initialising the menu
     * driver, must initialise core info 'by hand' */
-   if (   !(flags & DRIVER_VIDEO_MASK)
-       || !(flags & DRIVER_MENU_MASK))
+   if (     (!(lifetime_flags & DRIVER_LIFETIME_RESET)
+               || (flags & DRIVER_MENU_MASK))
+         && (!(flags & DRIVER_VIDEO_MASK)
+               || !(flags & DRIVER_MENU_MASK)))
    {
       command_event(CMD_EVENT_CORE_INFO_INIT, NULL);
-      command_event(CMD_EVENT_LOAD_CORE_PERSIST, NULL);
+      if (!(runloop_st->current_core.flags & RETRO_CORE_FLAG_SYMBOLS_INITED))
+         command_event(CMD_EVENT_LOAD_CORE_PERSIST, NULL);
    }
 
 #else
    /* Qt uses core info, even if the menu is disabled */
-   command_event(CMD_EVENT_CORE_INFO_INIT, NULL);
-   command_event(CMD_EVENT_LOAD_CORE_PERSIST, NULL);
+   if (!(lifetime_flags & DRIVER_LIFETIME_RESET)
+         || (flags & DRIVER_MENU_MASK))
+   {
+      command_event(CMD_EVENT_CORE_INFO_INIT, NULL);
+      if (!(runloop_st->current_core.flags & RETRO_CORE_FLAG_SYMBOLS_INITED))
+         command_event(CMD_EVENT_LOAD_CORE_PERSIST, NULL);
+   }
 #endif
 
    /* Keep non-throttled state as good as possible. */
@@ -1879,8 +2184,12 @@ void driver_uninit(int flags, enum driver_lifetime_flags lifetime_flags)
 
    DRIVER_FLAGS_NORMALIZE(flags);
 
-   core_info_deinit_list();
-   core_info_free_current_core();
+   if (!(lifetime_flags & DRIVER_LIFETIME_RESET)
+         || (flags & DRIVER_MENU_MASK))
+   {
+      core_info_deinit_list();
+      core_info_free_current_core();
+   }
 
 #ifdef HAVE_THREADS
    /* Wait for the video thread to finish any pending frame before
@@ -1890,9 +2199,11 @@ void driver_uninit(int flags, enum driver_lifetime_flags lifetime_flags)
     * the in-flight frame still references, producing
     * use-after-free crashes on D3D12/Vulkan under threaded video.
     *
+    * The wrapper decides, not the setting: turning threaded video
+    * off clears the setting before this runs.
+    *
     * No-op when threaded video is not active. */
-   if (     (flags & DRIVER_VIDEO_AND_INPUT_MASK)
-         && VIDEO_DRIVER_IS_THREADED_INTERNAL(video_st)
+   if (     (flags & (DRIVER_VIDEO_AND_INPUT_MASK | DRIVER_MENU_MASK))
          && video_st->thread_wrapper_active)
       video_thread_wait_idle();
 #endif
@@ -1901,9 +2212,10 @@ void driver_uninit(int flags, enum driver_lifetime_flags lifetime_flags)
    /* This absolutely has to be done before video_driver_free_internal()
     * is called/completes, otherwise certain menu drivers
     * (e.g. Vulkan) will segfault */
-   if (p_dispwidget->flags & DISPGFX_WIDGET_FLAG_INITED)
+   if (     (flags & (DRIVER_VIDEO_MASK | DRIVER_MENU_MASK))
+         && (p_dispwidget->flags & DISPGFX_WIDGET_FLAG_INITED))
    {
-      gfx_widgets_deinit(p_dispwidget->flags & DISPGFX_WIDGET_FLAG_PERSISTING);
+      gfx_widgets_deinit(p_dispwidget->persisting);
       p_dispwidget->active = false;
    }
 #endif
@@ -1944,6 +2256,7 @@ void driver_uninit(int flags, enum driver_lifetime_flags lifetime_flags)
       if (     menu_st->driver_ctx
             && menu_st->driver_ctx->context_destroy)
          menu_st->driver_ctx->context_destroy(menu_st->userdata);
+      gfx_thumbnail_anim_worker_deinit();
    }
 #endif
 
@@ -1962,6 +2275,8 @@ void driver_uninit(int flags, enum driver_lifetime_flags lifetime_flags)
       }
 
       camera_st->data = NULL;
+      camera_driver_preview_release();
+      runloop_frame_work_set(RUNLOOP_WORK_CAMERA, false);
    }
 
 #ifdef HAVE_BLUETOOTH
@@ -1982,7 +2297,24 @@ void driver_uninit(int flags, enum driver_lifetime_flags lifetime_flags)
        * cached frame can point into (a lent software framebuffer),
        * so retire while that memory is still mapped. */
       video_driver_cached_frame_retire();
+      /* An input driver that can be left running stays, when the
+       * video driver is coming straight back: a restart, or content
+       * loaded or closed. */
+      input_driver_keep_for_video_restart(
+               (lifetime_flags & (DRIVER_LIFETIME_RESET
+                                | DRIVER_LIFETIME_SESSION_SWITCH))
+            && (flags & DRIVER_VIDEO_MASK),
+            video_st->data);
+      if (lifetime_flags & DRIVER_LIFETIME_SESSION_SWITCH)
+         video_driver_modify_disp_flags(VIDEO_FLAG_KEEP_VULKAN_SESSION, 0);
+#ifdef HAVE_RUNAHEAD
+      /* Managed states may hold objects of the hardware context the
+       * core is about to destroy. */
+      if (flags & DRIVER_VIDEO_MASK)
+         serialization_clear_history();
+#endif
       video_driver_free_internal();
+      video_driver_modify_disp_flags(0, VIDEO_FLAG_KEEP_VULKAN_SESSION);
 #ifdef HAVE_THREADS
 #ifndef RETRO_ATOMIC_HAS_PTR
       /* The volatile-backend title fallback's lock - the only
@@ -1995,9 +2327,21 @@ void driver_uninit(int flags, enum driver_lifetime_flags lifetime_flags)
    }
 
    if (flags & DRIVER_AUDIO_MASK)
-      audio_driver_deinit();
+   {
+      /* Content loaded or closed: the device is kept for drivers_init()
+       * to take back, when it would open the same one. */
+      audio_driver_keep_device(
+            (lifetime_flags & DRIVER_LIFETIME_SESSION_SWITCH) != 0);
+      if (lifetime_flags & (DRIVER_LIFETIME_RESET
+                         | DRIVER_LIFETIME_SESSION_SWITCH))
+         audio_driver_deinit_for_reinit();
+      else
+         audio_driver_deinit();
+   }
 
-   if ((flags & DRIVER_INPUT_MASK))
+   /* (a driver kept across the restart keeps its data) */
+   if (     (flags & DRIVER_INPUT_MASK)
+         && !input_state_get_ptr()->kept_driver)
       input_state_get_ptr()->current_data = NULL;
 
    if ((flags & DRIVER_AUDIO_MASK))
@@ -2008,11 +2352,17 @@ void driver_uninit(int flags, enum driver_lifetime_flags lifetime_flags)
       microphone_driver_deinit(lifetime_flags & DRIVER_LIFETIME_RESET);
 #endif
 
+   /* The core's request outlives this: a staged content load frees
+    * the drivers after the new core has asked, and drivers_init
+    * reopens for it. The request ends with the core's unload. */
    if (flags & DRIVER_MIDI_MASK)
       midi_driver_free();
 
 #ifdef HAVE_LAKKA
    cpu_scaling_driver_free();
+#endif
+#ifdef HAVE_LAKKA_SWITCH
+   r2p_deinit();
 #endif
 }
 
@@ -2032,8 +2382,11 @@ static void retroarch_deinit_drivers(struct retro_callbacks *cbs)
    dispgfx_widget_t *p_dispwidget  = dispwidget_get_ptr();
    if (p_dispwidget->flags & DISPGFX_WIDGET_FLAG_INITED)
    {
-      gfx_widgets_deinit(
-            p_dispwidget->flags & DISPGFX_WIDGET_FLAG_PERSISTING);
+#ifdef HAVE_THREADS
+      /* Same barrier as driver_uninit(): no frame still drawing them */
+      video_thread_wait_idle();
+#endif
+      gfx_widgets_deinit(p_dispwidget->persisting);
       p_dispwidget->active         = false;
    }
 #endif
@@ -2072,6 +2425,8 @@ static void retroarch_deinit_drivers(struct retro_callbacks *cbs)
       memset(&input_st->hold_btns, 0, sizeof(hold_buttons_t));
       memset(&input_st->analog_requested, 0,
          sizeof(input_st->analog_requested));
+      memset(&input_st->touchpad_requested, 0,
+         sizeof(input_st->touchpad_requested));
       input_st->current_driver           = NULL;
    }
 
@@ -2149,7 +2504,7 @@ bool driver_ctl(enum driver_ctl_state state, void *data)
                   && runloop_st->current_core_type == CORE_TYPE_DUMMY)
                video_st->av_info.timing.fps = *hz;
 
-            driver_adjust_system_rates(runloop_st, video_st, settings);
+            driver_adjust_system_rates(runloop_st, video_st, settings, NULL, true);
 
             /* Use the input rate adjusted for the new display timing. */
             audio_st->src_ratio_orig   =
@@ -2193,16 +2548,47 @@ access_state_t *access_state_get_ptr(void)
    return &access_state_st;
 }
 
-/* GLOBAL POINTER GETTERS */
-global_t *global_get_ptr(void)
-{
-   return &global_driver_st;
-}
-
 uint32_t retroarch_get_flags(void)
 {
    struct rarch_state *p_rarch = &rarch_st;
    return p_rarch->flags;
+}
+
+void retroarch_user_dirs_hold(void)
+{
+   rarch_st.flags |= RARCH_FLAGS_USER_DIRS_HELD;
+}
+
+void retroarch_user_dirs_release(void)
+{
+   settings_t *settings = config_get_ptr();
+
+   if (!(rarch_st.flags & RARCH_FLAGS_USER_DIRS_HELD))
+      return;
+   rarch_st.flags &= ~RARCH_FLAGS_USER_DIRS_HELD;
+   if (!settings)
+      return;
+
+   {
+      char new_path[PATH_MAX_LENGTH];
+      fill_pathname_join_special(new_path,
+            settings->paths.directory_playlist,
+            FILE_PATH_BUILTIN, sizeof(new_path));
+      if (!path_is_directory(new_path))
+         path_mkdir(new_path);
+   }
+
+#ifdef HAVE_MENU
+   retroarch_favorites_init();
+   command_event(CMD_EVENT_HISTORY_INIT, NULL);
+   {
+      struct menu_state *menu_st = menu_state_get_ptr();
+      if (menu_st->driver_ctx && menu_st->driver_ctx->environ_cb)
+         menu_st->driver_ctx->environ_cb(MENU_ENVIRON_RESET_HORIZONTAL_LIST,
+               NULL, menu_st->userdata);
+      menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   }
+#endif
 }
 
 struct retro_perf_counter **retro_get_perf_counter_rarch(void)
@@ -2959,6 +3345,10 @@ enum rarch_content_type path_is_media_type(const char *path)
       ext_lower[i] = '\0';
    }
 
+#if defined(HAVE_RWMA) && (defined(HAVE_WEBMPLAYER) || defined(HAVE_AUDIOMIXER))
+   if (string_is_equal(ext_lower, "wma") || string_is_equal(ext_lower, "xwma") || string_is_equal(ext_lower, "xma"))
+      return RARCH_CONTENT_MUSIC;
+#endif
    switch (msg_hash_to_file_type(ext_lower))
    {
 #if defined(HAVE_WEBMPLAYER) && !defined(HAVE_FFMPEG) && !defined(HAVE_MPV)
@@ -2995,6 +3385,15 @@ enum rarch_content_type path_is_media_type(const char *path)
       case FILE_TYPE_TS:
       case FILE_TYPE_MXF:
          return RARCH_CONTENT_MOVIE;
+      case FILE_TYPE_MOVIE_OTHER:
+      case FILE_TYPE_MUSIC_OTHER:
+#ifdef HAVE_FFMPEG
+         /* Only if this build's FFmpeg can open it. */
+         if (!libretro_ffmpeg_ffmpeg_core_supports_extension(ext_lower))
+            return RARCH_CONTENT_NONE;
+#endif
+         return (msg_hash_to_file_type(ext_lower) == FILE_TYPE_MOVIE_OTHER)
+            ? RARCH_CONTENT_MOVIE : RARCH_CONTENT_MUSIC;
       case FILE_TYPE_WMA:
       case FILE_TYPE_M4A:
 #endif
@@ -3040,12 +3439,13 @@ enum rarch_content_type path_is_media_type(const char *path)
 #endif
          return RARCH_CONTENT_MUSIC;
 #endif
-#ifdef HAVE_IMAGEVIEWER
+#if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
       case FILE_TYPE_JPEG:
       case FILE_TYPE_PNG:
       case FILE_TYPE_TGA:
       case FILE_TYPE_BMP:
       case FILE_TYPE_WEBP:
+      case FILE_TYPE_GIF:
          return RARCH_CONTENT_IMAGE;
 #endif
       default:
@@ -3283,6 +3683,108 @@ bool is_accessibility_enabled(bool accessibility_enable, bool accessibility_enab
  *
  * Every local is re-derived from its accessor rather than passed in,
  * so it carries no dependency on the caller's frame. */
+/* Closing content, in two halves around the wait for a save or load
+ * state task still inside the core: CMD_EVENT_CORE_DEINIT waits
+ * between them, a staged content load returns to the frame loop
+ * between them and asks core_deinit_pending() each frame. */
+static void command_event_core_deinit_begin(void)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   settings_t *settings        = config_get_ptr();
+
+   /* Persist core options before anything below calls
+    * back into the core (auto save-state, unload, deinit),
+    * so a crash there cannot lose them. */
+   runloop_core_options_save();
+
+   /* Restore unpaused state. The recursive command_event call
+    * here re-enters the dispatcher; the UNPAUSE branch is
+    * deliberately small (clears flags, resumes audio) and
+    * does not touch core state, so the self-call is safe.
+    * Any future addition to the UNPAUSE handler that would
+    * touch core state must consider that we're mid-deinit. */
+   runloop_st->paused_hotkey = false;
+   command_event(CMD_EVENT_UNPAUSE, NULL);
+
+   /* The platform that uses ram_state_save calls it when the content
+    * ends and writes it to a file */
+   ram_state_to_file();
+
+   /* Save auto state */
+   if (     (runloop_st->flags & RUNLOOP_FLAG_CORE_RUNNING)
+         && !(runloop_st->flags & RUNLOOP_FLAG_SHUTDOWN_INITIATED)
+         && settings->bools.savestate_auto_save)
+      command_event_save_auto_state();
+
+   /* Closing content starts here: retro_run() is not entered again
+    * (core_run's guard), whatever the frame loop does meanwhile. */
+   runloop_st->content_closing = true;
+
+   /* Say what a wait is for: an unexplained frozen frame and a frame
+    * that says "saving state" are very different experiences, and on
+    * slow storage this is seconds.  Only when there is something to
+    * wait for - a close with no save in flight shows nothing. */
+   if (content_save_state_in_progress(NULL))
+   {
+      const char *_msg = msg_hash_to_str(MSG_SAVING_STATE);
+      runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true,
+            NULL, MESSAGE_QUEUE_ICON_DEFAULT,
+            MESSAGE_QUEUE_CATEGORY_INFO);
+      video_driver_cached_frame();
+   }
+}
+
+/* A save or load state task still runs inside the core: both call
+ * into core function pointers (retro_serialize via
+ * content_get_serialized_data, retro_unserialize via core_unserialize)
+ * from the task worker, and the deinit below unloads the library they
+ * live in.  The auto-save just pushed is covered too: it runs against
+ * the same condition. */
+static bool command_event_core_deinit_pending(void)
+{
+   return content_save_state_in_progress(NULL)
+       || content_load_state_in_progress(NULL);
+}
+
+static void command_event_finish_content_deinit(void);
+
+#if defined(HAVE_SMBCLIENT) || defined(HAVE_NFSCLIENT)
+/* How much of what the content read over the network read-ahead had
+ * ready, so a user can tell whether a window size helps: logged once
+ * the core has closed its files, and only while read-ahead is on. */
+static void command_event_log_readahead(const char *proto,
+      unsigned window_kib, unsigned direct_kib)
+{
+   unsigned total = window_kib + direct_kib;
+   if (!total)
+      return;
+   RARCH_LOG("[%s] Read-ahead: %u of %u KiB read came from its window (%u%%).\n",
+         proto, window_kib, total,
+         (unsigned)(((uint64_t)window_kib * 100 + total / 2) / total));
+}
+#endif
+
+static void command_event_core_deinit_finish(void)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   command_event_finish_content_deinit();
+#ifdef HAVE_SMBCLIENT
+   {
+      unsigned w, d;
+      smb_take_readahead_stats(&w, &d);
+      command_event_log_readahead("SMB", w, d);
+   }
+#endif
+#ifdef HAVE_NFSCLIENT
+   {
+      unsigned w, d;
+      nfs_take_readahead_stats(&w, &d);
+      command_event_log_readahead("NFS", w, d);
+   }
+#endif
+   runloop_st->content_closing = false;
+}
+
 static void command_event_finish_content_deinit(void)
 {
    runloop_state_t *runloop_st          = runloop_state_get_ptr();
@@ -3354,11 +3856,150 @@ static void command_event_finish_content_deinit(void)
 
 }
 
+/* What the audio driver's teardown drops, put back once it is up again:
+ * the record that the core is held, the menu's entries, the system
+ * sounds the mixer lost. */
+static void retroarch_audio_restarted(runloop_state_t *runloop_st,
+      settings_t *settings)
+{
+   bool core_held = !!(runloop_st->flags & RUNLOOP_FLAG_PAUSED);
+#ifdef HAVE_MENU
+   struct menu_state *menu_st = menu_state_get_ptr();
+   if (     (menu_st->flags & MENU_ST_FLAG_ALIVE)
+         && settings->bools.menu_pause_libretro
+#ifdef HAVE_NETWORKING
+         && netplay_driver_ctl(RARCH_NETPLAY_CTL_ALLOW_PAUSE, NULL)
+#endif
+      )
+      core_held = true;
+#endif
+   (void)settings;
+   if (core_held)
+      audio_driver_pause_fade(true);
+#ifdef HAVE_MENU
+   menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+#endif
+#if defined(HAVE_AUDIOMIXER)
+   audio_driver_load_system_sounds();
+#endif
+}
+
+typedef struct
+{
+   int  cmd;
+   int  arg;
+   bool has_arg;
+} command_later_t;
+
+static void command_event_later_handler(retro_task_t *task)
+{
+   task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+/* on the main thread, where finished tasks are retired */
+static void command_event_later_callback(retro_task_t *task,
+      void *task_data, void *user_data, const char *error)
+{
+   command_later_t *later = (command_later_t*)task->state;
+   if (later)
+      command_event((enum event_command)later->cmd,
+            later->has_arg ? &later->arg : NULL);
+}
+
+static void command_event_later_cleanup(retro_task_t *task)
+{
+   free(task->state);
+   task->state = NULL;
+}
+
+bool command_event_later(enum event_command cmd, const int *arg)
+{
+   retro_task_t *task;
+   command_later_t *later = (command_later_t*)malloc(sizeof(*later));
+
+   if (!later)
+      return false;
+   later->cmd     = (int)cmd;
+   later->arg     = arg ? *arg : 0;
+   later->has_arg = arg != NULL;
+   if (!(task = task_init()))
+   {
+      free(later);
+      return false;
+   }
+   task->handler  = command_event_later_handler;
+   task->callback = command_event_later_callback;
+   task->cleanup  = command_event_later_cleanup;
+   task->state    = later;
+   task->flags   |= RETRO_TASK_FLG_MUTE;
+   task_queue_push(task);
+   return true;
+}
+
+#ifdef HAVE_BSV_MOVIE
+struct replay_record_prune
+{
+   retro_task_callback_t cb;
+   void *user_data;
+   unsigned max_keep;
+   bool show_hidden_files;
+};
+
+static void replay_record_prune_cb(retro_task_t *task, void *task_data,
+      void *user_data, const char *error)
+{
+   struct replay_record_prune *prune = (struct replay_record_prune*)user_data;
+   if (!error && task_data)
+      command_event_replay_prune((const char*)task_data, prune->max_keep,
+            prune->show_hidden_files);
+   if (prune->cb)
+      prune->cb(task, task_data, prune->user_data, error);
+   free(prune);
+}
+#endif
+
+#ifdef HAVE_NETWORKING
+/* A session refuses netplay before it starts anything and drops the
+ * request (--host, a lobby join) that asked for it. asked: the command
+ * itself is a request; every content load sends a plain INIT. */
+static bool core_session_netplay_refused(bool asked)
+{
+   const char *_msg;
+   if (!core_session_pending())
+      return false;
+   if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
+   {
+      netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+      asked = true;
+   }
+   if (asked)
+   {
+      _msg = msg_hash_to_str(MSG_SESSION_NETPLAY);
+      RARCH_WARN("[Netplay] %s\n", _msg);
+      runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+   }
+   return true;
+}
+#endif
+
+/* From the first packet: a state would move the consoles back without
+ * the link's own state */
+static bool core_session_states_refused(void)
+{
+   const char *_msg;
+   if (!core_session_linked())
+      return false;
+   _msg = msg_hash_to_str(MSG_SESSION_LINKED);
+   runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+   return true;
+}
+
 bool command_event(enum event_command cmd, void *data)
 {
    struct rarch_state *p_rarch     = &rarch_st;
    runloop_state_t *runloop_st     = runloop_state_get_ptr();
-   uico_driver_state_t *uico_st    = uico_state_get_ptr();
 #if defined(HAVE_ACCESSIBILITY) || defined(HAVE_TRANSLATE)
    access_state_t *access_st       = access_state_get_ptr();
 #endif
@@ -3391,8 +4032,10 @@ bool command_event(enum event_command cmd, void *data)
                false,
 #endif
 #ifdef HAVE_CHEATS
-               settings->paths.path_cheat_database
+               settings->paths.path_cheat_database,
+               settings->paths.path_cheat_user
 #else
+               NULL,
                NULL
 #endif
          );
@@ -3420,6 +4063,7 @@ bool command_event(enum event_command cmd, void *data)
             video_driver_pix_fmt       = video_st->pix_fmt;
          settings_t  *settings      = config_get_ptr();
          video_driver_init_filter(video_driver_pix_fmt, settings);
+         video_driver_filter_apply();
 #endif
          break;
       }
@@ -3661,19 +4305,19 @@ bool command_event(enum event_command cmd, void *data)
       case CMD_EVENT_SET_PER_GAME_RESOLUTION:
 #if defined(GEKKO)
          {
-            unsigned width = 0, height = 0;
+            unsigned dims = 0;
             char desc[64] = {0};
 
             command_event(CMD_EVENT_VIDEO_SET_ASPECT_RATIO, NULL);
 
-            if (video_driver_get_video_output_size(&width, &height, desc, sizeof(desc)))
+            if (video_driver_get_video_output_size(&dims, desc, sizeof(desc)))
             {
                size_t _len;
                char msg[128];
 
-               video_driver_set_video_mode(width, height, true);
+               video_driver_set_video_mode(dims, true);
 
-               if (width == 0 || height == 0)
+               if (!VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
                   _len = strlcpy(msg, msg_hash_to_str(MSG_SCREEN_RESOLUTION_DEFAULT), sizeof(msg));
                else
                {
@@ -3681,10 +4325,10 @@ bool command_event(enum event_command cmd, void *data)
                   if (*desc)
                      _len = snprintf(msg, sizeof(msg),
                         msg_hash_to_str(MSG_SCREEN_RESOLUTION_DESC),
-                        width, height, desc);
+                        VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), desc);
                   else
                      _len = snprintf(msg, sizeof(msg), msg_hash_to_str(MSG_SCREEN_RESOLUTION_NO_DESC),
-                        width, height);
+                        VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
                }
 
                runloop_msg_queue_push(msg, _len, 1, 100, true, NULL,
@@ -3732,7 +4376,8 @@ bool command_event(enum event_command cmd, void *data)
 #if defined(HAVE_RUNAHEAD) && (defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB))
       case CMD_EVENT_LOAD_SECOND_CORE:
          if (   !(runloop_st->flags & RUNLOOP_FLAG_CORE_RUNNING)
-             || !(runloop_st->flags & RUNLOOP_FLAG_RUNAHEAD_SECONDARY_CORE_AVAILABLE))
+             || !(runloop_st->flags & RUNLOOP_FLAG_RUNAHEAD_SECONDARY_CORE_AVAILABLE)
+             ||   core_session_pending())
             return false;
 
          if (!runloop_st->secondary_lib_handle)
@@ -3740,9 +4385,8 @@ bool command_event(enum event_command cmd, void *data)
             enum runahead_copy_status status =
                secondary_core_ensure_exists(runloop_st, settings);
             if (status == RUNAHEAD_COPY_PENDING)
-               /* Copy task still running: not loaded yet, but do
-                * not tear down - the task completes in the
-                * background and a later attempt succeeds. */
+               /* Not loaded yet, but do not tear down: a later
+                * attempt succeeds. */
                return false;
             if (status == RUNAHEAD_COPY_UNAVAILABLE)
             {
@@ -3765,6 +4409,8 @@ bool command_event(enum event_command cmd, void *data)
                return false;
             }
 #endif
+            if (core_session_states_refused())
+               return false;
 #ifdef HAVE_NETWORKING
             if (!netplay_driver_ctl(RARCH_NETPLAY_CTL_ALLOW_TIMESKIP, NULL))
                return false;
@@ -3786,18 +4432,28 @@ bool command_event(enum event_command cmd, void *data)
       case CMD_EVENT_UNDO_LOAD_STATE:
       case CMD_EVENT_UNDO_SAVE_STATE:
       case CMD_EVENT_LOAD_STATE_FROM_RAM:
+         if (core_session_states_refused())
+            return false;
          if (!command_event_main_state(cmd))
             return false;
          break;
       case CMD_EVENT_RAM_STATE_TO_FILE:
          if (!content_ram_state_to_file((char *) data))
             return false;
+         if (     settings->bools.savestate_auto_index
+               && settings->uints.savestate_max_keep > 0)
+            command_event_set_savestate_garbage_collect((const char*)data,
+                  settings->ints.state_slot, settings->uints.savestate_max_keep,
+                  settings->bools.show_hidden_files);
          break;
+      case CMD_EVENT_APPLY_WINDOWED_SCALE:
       case CMD_EVENT_RESIZE_WINDOWED_SCALE:
          if
             (!command_event_resize_windowed_scale
              (settings,
-              runloop_st->pending_windowed_scale))
+              cmd == CMD_EVENT_APPLY_WINDOWED_SCALE
+                 ? settings->uints.video_scale
+                 : runloop_st->pending_windowed_scale))
             return false;
          break;
       case CMD_VIDEO_FILTER_TOGGLE:
@@ -3815,25 +4471,32 @@ bool command_event(enum event_command cmd, void *data)
 
             runloop_msg_queue_push(_msg, strlen(_msg), 1, 60, true, NULL,
                   MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
-            /* The toggle is instant while the filter keeps the core's
-             * pixel format; one that changes it (ntsc_crt) needs the
-             * driver set up again for the frames it now receives */
-            if (video_driver_filter_changes_format())
-               command_event(CMD_EVENT_REINIT, NULL);
+            video_driver_filter_apply();
 #endif
          }
          break;
       case CMD_EVENT_MENU_TOGGLE:
 #ifdef HAVE_MENU
          if (menu_st->flags & MENU_ST_FLAG_ALIVE)
-            retroarch_menu_running_finished(false);
+         {
+            if (!menu_driver_dismiss_fullscreen())
+               retroarch_menu_running_finished(false);
+         }
          else
             retroarch_menu_running();
 #endif
          break;
       case CMD_EVENT_RESET:
+#ifdef HAVE_PYROWAVE
+         if (record_pyrowave_receiver_reset()) break;
+#endif
          {
             const char *_msg = msg_hash_to_str(MSG_RESET);
+#ifdef HAVE_COMMAND
+            /* steps queued for the game before the reset, however it
+             * came - hotkey, menu, command - would play on from it */
+            command_run_frames_forget();
+#endif
             RARCH_LOG("[Core] %s.\n", _msg);
             runloop_msg_queue_push(_msg, strlen(_msg), 1, 120, true, NULL,
                   MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
@@ -3843,7 +4506,9 @@ bool command_event(enum event_command cmd, void *data)
              * on the way. See audio_driver_jump_fade_begin(). */
             {
                bool ramped = audio_driver_jump_fade_begin();
+               video_driver_session_retire(0);
                core_reset();
+               core_session_reset();
                audio_driver_jump_fade_end(ramped);
             }
 #ifdef HAVE_CHEEVOS
@@ -3878,6 +4543,9 @@ bool command_event(enum event_command cmd, void *data)
          input_driver_state_t *input_st = input_state_get_ptr();
          char replay_path[PATH_MAX_LENGTH];
          bool res = true;
+         /* a replay holds console 0's input alone */
+         if (core_session_pending())
+            return false;
          /* TODO: Consider extending the current replay if we start recording during a playback */
          if (input_st->bsv_movie_state.flags & BSV_FLAG_MOVIE_RECORDING)
             res = false;
@@ -3907,6 +4575,8 @@ bool command_event(enum event_command cmd, void *data)
          bool res                       = true;
          input_driver_state_t *input_st = input_state_get_ptr();
          int replay_slot                = settings->ints.replay_slot;
+         if (core_session_pending())
+            return false;
          if (settings->bools.replay_auto_index)
             replay_slot += 1;
          /* TODO: Consider cloning and extending the current replay if we start recording during a recording */
@@ -3917,7 +4587,29 @@ bool command_event(enum event_command cmd, void *data)
          if (!runloop_get_replay_path(replay_path, sizeof(replay_path), replay_slot))
             res = false;
          if (res)
-            res = movie_start_record(input_st, replay_path);
+         {
+            const task_notify_t *n = (const task_notify_t*)data;
+            struct replay_record_prune *prune = NULL;
+            /* Past the limit, the oldest slot goes once the new one
+             * has started, by the policy of this request */
+            if (     settings->bools.replay_auto_index
+                  && settings->uints.replay_max_keep > 0
+                  && (prune = (struct replay_record_prune*)
+                     malloc(sizeof(*prune))))
+            {
+               prune->cb                = n ? n->cb : NULL;
+               prune->user_data         = n ? n->user_data : NULL;
+               prune->max_keep          = settings->uints.replay_max_keep;
+               prune->show_hidden_files = settings->bools.show_hidden_files;
+               res = movie_start_record_notify(input_st, replay_path,
+                     replay_record_prune_cb, prune);
+               if (!res)
+                  free(prune);
+            }
+            else
+               res = movie_start_record_notify(input_st, replay_path,
+                     n ? n->cb : NULL, n ? n->user_data : NULL);
+         }
          if (res && settings->bools.replay_auto_index)
             configuration_set_int(settings, settings->ints.replay_slot, replay_slot);
          if (!res)
@@ -3940,9 +4632,12 @@ bool command_event(enum event_command cmd, void *data)
       case CMD_EVENT_SAVE_STATE:
       case CMD_EVENT_SAVE_STATE_TO_RAM:
          {
+            int  prev_slot = settings->ints.state_slot;
+            bool advanced  = false;
+            if (core_session_states_refused())
+               return false;
             if (settings->bools.savestate_auto_index)
             {
-               int prev_slot = settings->ints.state_slot;
                int next_slot = command_event_get_next_savestate_auto_index(
                      settings);
                RARCH_LOG("[State] auto-index advance: slot %d -> %d "
@@ -3951,10 +4646,18 @@ bool command_event(enum event_command cmd, void *data)
                      settings->uints.savestate_max_keep);
                configuration_set_int(settings, settings->ints.state_slot,
                   next_slot);
+               advanced = true;
+            }
+            if (!command_event_main_state(cmd))
+            {
+               /* Turned away, the save wrote nothing to the slot moved
+                * to: the next load would have found it empty */
+               if (advanced)
+                  configuration_set_int(settings, settings->ints.state_slot,
+                     prev_slot);
+               return false;
             }
          }
-         if (!command_event_main_state(cmd))
-            return false;
          break;
       case CMD_EVENT_SAVE_STATE_DECREMENT:
          {
@@ -3975,18 +4678,24 @@ bool command_event(enum event_command cmd, void *data)
          }
          break;
       case CMD_EVENT_SAVE_REPLAY_CHECKPOINT:
-#ifdef HAVE_BSV_MOVIE
-         movie_commit_checkpoint(input_state_get_ptr());
-#endif
-         break;
       case CMD_EVENT_PREV_REPLAY_CHECKPOINT:
-#ifdef HAVE_BSV_MOVIE
-         movie_skip_to_prev_checkpoint(input_state_get_ptr());
-#endif
-         break;
       case CMD_EVENT_NEXT_REPLAY_CHECKPOINT:
 #ifdef HAVE_BSV_MOVIE
-         movie_skip_to_next_checkpoint(input_state_get_ptr());
+         {
+            const task_notify_t *n = (const task_notify_t*)data;
+            input_driver_state_t *input_st  = input_state_get_ptr();
+            bool res;
+            if (cmd == CMD_EVENT_SAVE_REPLAY_CHECKPOINT)
+               res = movie_commit_checkpoint(input_st);
+            else if (cmd == CMD_EVENT_PREV_REPLAY_CHECKPOINT)
+               res = movie_skip_to_prev_checkpoint(input_st);
+            else
+               res = movie_skip_to_next_checkpoint(input_st);
+            if (!res)
+               return false;
+            if (n)
+               task_notify_set(&input_st->bsv_movie_op, n->cb, n->user_data);
+         }
 #endif
          break;
       case CMD_EVENT_REPLAY_DECREMENT:
@@ -4029,11 +4738,15 @@ bool command_event(enum event_command cmd, void *data)
          {
             bool load_dummy_core            = data ? *(bool*)data : true;
             content_ctx_info_t content_info = {0};
-            video_driver_state_t *video_st  = video_state_get_ptr();
             rarch_system_info_t *sys_info   = &runloop_st->system;
             uint8_t flags                   = content_get_flags();
 
             runloop_st->flags              &= ~RUNLOOP_FLAG_CORE_RUNNING;
+
+            /* Persist core options before anything below calls
+             * back into the core (auto save-state, unload, deinit),
+             * so a crash there cannot lose them. */
+            runloop_core_options_save();
 
             /* The platform that uses ram_state_save calls it when the content
              * ends and writes it to a file */
@@ -4072,15 +4785,10 @@ bool command_event(enum event_command cmd, void *data)
                /* Reload the original config */
                config_unload_override();
 
+               /* an override that had asked for fullscreen is gone */
                if (!settings->bools.video_fullscreen)
-               {
-                  input_driver_state_t *input_st = input_state_get_ptr();
-                  if (     video_st->poke
-                        && video_st->poke->show_mouse)
-                     video_st->poke->show_mouse(video_st->data, true);
-                  if (input_driver_ungrab_mouse())
-                     input_st->flags &= ~INP_FLAG_GRAB_MOUSE_STATE;
-               }
+                  input_pointer_capture_release(INPUT_CAPTURE_FULLSCREEN
+                        | INPUT_CAPTURE_FULLSCREEN_CURSOR);
             }
 #endif
 
@@ -4120,7 +4828,17 @@ bool command_event(enum event_command cmd, void *data)
 #endif
 #ifdef HAVE_DYNAMIC
             path_clear(RARCH_PATH_CORE);
-            runloop_system_info_free();
+            /* A staged load closes the old core a frame from now, and
+             * that core's deinit may still save its remap file - it
+             * does when unloading an override above loaded the file
+             * again. The save keeps a disabled button only if the
+             * core described it, and those descriptions are system
+             * information: freed here, they were gone by then and
+             * every disabled button was dropped from the file. The
+             * core's deinit frees the system information itself,
+             * after it has saved. */
+            if (!runloop_st->content_switching)
+               runloop_system_info_free();
 #endif
             {
                audio_driver_state_t
@@ -4134,9 +4852,17 @@ bool command_event(enum event_command cmd, void *data)
                content_clear_subsystem();
             }
 #ifdef HAVE_CLOUDSYNC
-            /* Sync on core unload if in automatic mode */
+            /* Sync on core unload if in automatic mode.  With content
+             * running, its save RAM reaches disk, and stops belonging
+             * to a core, only when its deinit finishes, a frame or more
+             * from now; the sync is pushed from there. */
             if (settings->uints.cloud_sync_sync_mode == CLOUD_SYNC_MODE_AUTOMATIC)
-               task_push_cloud_sync();
+            {
+               if (flags & CONTENT_ST_FLAG_IS_INITED)
+                  rarch_st.flags |= RARCH_FLAGS_CLOUD_SYNC_ON_DEINIT;
+               else
+                  task_push_cloud_sync(NULL, NULL);
+            }
 #endif
          }
 
@@ -4148,6 +4874,9 @@ bool command_event(enum event_command cmd, void *data)
             menu_driver_ctl(MENU_NAVIGATION_CTL_CLEAR, &pending_push);
          }
 #endif
+         /* through already, unless it started the dummy core's load */
+         if (!task_content_load_pending())
+            task_content_load_notify_finish(NULL);
          break;
       case CMD_EVENT_CLOSE_CONTENT:
 #ifdef HAVE_MENU
@@ -4170,7 +4899,7 @@ bool command_event(enum event_command cmd, void *data)
 
 #if defined(HAVE_GFX_WIDGETS)
          /* Remove stale notifications after reinit */
-         dispwidget_get_ptr()->flags &= ~DISPGFX_WIDGET_FLAG_PERSISTING;
+         dispwidget_get_ptr()->persisting = false;
 #endif
 
 #else
@@ -4178,7 +4907,7 @@ bool command_event(enum event_command cmd, void *data)
 #endif
          break;
       case CMD_EVENT_QUIT:
-         if (!retroarch_main_quit())
+         if (!retroarch_main_quit_staged())
             return false;
          break;
       case CMD_EVENT_CHEEVOS_HARDCORE_MODE_TOGGLE:
@@ -4215,31 +4944,29 @@ bool command_event(enum event_command cmd, void *data)
                      VIDEO_FLAG_FORCE_FULLSCREEN) ? true : false;
                bool video_is_fullscreen = settings->bools.video_fullscreen
                      || force_fs;
-               unsigned output_size     = VIDEO_DRIVER_OUTPUT_SIZE(video_st);
+               unsigned output_size     = VIDEO_DRIVER_OUTPUT_DIMS(video_st);
                p_dispwidget->active     = gfx_widgets_init(
                      disp_get_ptr(),
                      anim_get_ptr(),
                      settings,
                      (uintptr_t)&p_dispwidget->active,
                      VIDEO_DRIVER_IS_THREADED_INTERNAL(video_st),
-                     VIDEO_DRIVER_OUTPUT_WIDTH(output_size),
-                     VIDEO_DRIVER_OUTPUT_HEIGHT(output_size),
+                     output_size,
                      video_is_fullscreen,
                      settings->paths.directory_assets,
                      settings->paths.path_font);
             }
             else if (!want_widgets && widgets_active)
             {
-#ifdef HAVE_THREADS
-               /* Same barrier as driver_uninit(): never free widget GPU
-                * resources while the video thread may still reference them. */
-               if (     VIDEO_DRIVER_IS_THREADED_INTERNAL(video_st)
-                     && video_st->thread_wrapper_active)
-                  video_thread_wait_idle();
-#endif
                /* Full teardown (not persisting): a real user toggle-off
-                * must clear INITED so a later toggle-on re-inits cleanly. */
+                * must clear INITED so a later toggle-on re-inits cleanly.
+                * Under the wrapper it runs once the video thread is past
+                * the frame in flight, not waiting for it. */
+#ifdef HAVE_THREADS
+               gfx_widgets_deinit_async();
+#else
                gfx_widgets_deinit(false);
+#endif
                p_dispwidget->active = false;
             }
          }
@@ -4258,14 +4985,22 @@ bool command_event(enum event_command cmd, void *data)
          /* this fallthrough is on purpose, it should do
             a CMD_EVENT_REINIT too */
       case CMD_EVENT_REINIT:
-         command_event_reinit(
-               data ? *(const int*)data : DRIVERS_CMD_ALL);
-
+         {
+            int reinit_flags = data ? *(const int*)data : DRIVERS_CMD_ALL;
+            if (command_event_reinit(reinit_flags))
+            {
+               /* Audio started over with the rest; what its own
+                * reinit restores after the teardown, this does. */
+               if (reinit_flags & DRIVER_AUDIO_MASK)
+                  retroarch_audio_restarted(runloop_st, settings);
 #if defined(HAVE_AUDIOMIXER) && defined(HAVE_MENU)
-         /* Menu sounds require audio reinit. */
-         if (settings->bools.audio_enable_menu)
-            command_event(CMD_EVENT_AUDIO_REINIT, NULL);
+               /* Menu sounds require audio reinit. */
+               else if (settings->bools.audio_enable_menu
+                     && (reinit_flags & DRIVER_MENU_MASK))
+                  command_event(CMD_EVENT_AUDIO_REINIT, NULL);
 #endif
+            }
+         }
 
          /* Recalibrate frame delay target if not pausing */
          if (settings->bools.video_frame_delay_auto && !video_st->frame_delay_pause)
@@ -4309,6 +5044,15 @@ bool command_event(enum event_command cmd, void *data)
             if (rcheevos_hardcore_active())
                return false;
 #endif
+            if (core_session_states_refused())
+               return false;
+            /* a session's buffer waits for every console */
+            if (core_session_pending() && !core_session_up())
+            {
+               runloop_st->rewind_st.flags |=
+                  STATE_MGR_REWIND_ST_FLAG_INIT_PENDING;
+               return false;
+            }
 #ifdef HAVE_NETWORKING
             if (!netplay_driver_ctl(RARCH_NETPLAY_CTL_ALLOW_TIMESKIP, NULL))
                return false;
@@ -4344,6 +5088,8 @@ bool command_event(enum event_command cmd, void *data)
 #ifdef HAVE_REWIND
          {
             bool rewind_enable        = settings->bools.rewind_enable;
+            if (core_session_states_refused())
+               return false;
             if (rewind_enable)
                command_event(CMD_EVENT_REWIND_INIT, NULL);
             else
@@ -4458,8 +5204,7 @@ bool command_event(enum event_command cmd, void *data)
                   ? settings->floats.input_osk_overlay_opacity
                   : settings->floats.input_overlay_opacity;
 
-            input_overlay_load_active(input_st->overlay_visibility,
-                  ol, input_overlay_opacity);
+            input_overlay_load_active(ol, input_overlay_opacity);
 
             ol->next_index                 =
                   (unsigned)((ol->index + 1) % ol->size);
@@ -4468,13 +5213,11 @@ bool command_event(enum event_command cmd, void *data)
             command_event(CMD_EVENT_VIDEO_SET_ASPECT_RATIO, NULL);
 
             /* Check orientation, if required */
-            output_size = VIDEO_DRIVER_OUTPUT_SIZE(video_st);
+            output_size = VIDEO_DRIVER_OUTPUT_DIMS(video_st);
             if (inp_overlay_auto_rotate)
                if (check_rotation)
                   if (*check_rotation)
-                     input_overlay_auto_rotate_(
-                           VIDEO_DRIVER_OUTPUT_WIDTH(output_size),
-                           VIDEO_DRIVER_OUTPUT_HEIGHT(output_size),
+                     input_overlay_auto_rotate_(output_size,
                            settings->bools.input_overlay_enable,
                            ol);
          }
@@ -4511,7 +5254,7 @@ bool command_event(enum event_command cmd, void *data)
 #endif
          break;
       case CMD_EVENT_RELOAD_CONFIG:
-         config_load(global_get_ptr());
+         config_load();
          break;
       case CMD_EVENT_DSP_FILTER_INIT:
 #ifdef HAVE_DSP_FILTER
@@ -4557,7 +5300,7 @@ bool command_event(enum event_command cmd, void *data)
          }
          g_defaults.music_history = NULL;
 
-#if defined(HAVE_FFMPEG) || defined(HAVE_MPV)
+#if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined(HAVE_WEBMPLAYER)
          if (g_defaults.video_history)
          {
             playlist_write_file(g_defaults.video_history);
@@ -4566,7 +5309,7 @@ bool command_event(enum event_command cmd, void *data)
          g_defaults.video_history = NULL;
 #endif
 
-#ifdef HAVE_IMAGEVIEWER
+#if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
          if (g_defaults.image_history)
          {
             playlist_write_file(g_defaults.image_history);
@@ -4582,10 +5325,10 @@ bool command_event(enum event_command cmd, void *data)
             bool history_list_enable               = settings->bools.history_list_enable;
             const char *path_content_history       = settings->paths.path_content_history;
             const char *path_content_music_history = settings->paths.path_content_music_history;
-#if defined(HAVE_FFMPEG) || defined(HAVE_MPV)
+#if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined(HAVE_WEBMPLAYER)
             const char *path_content_video_history = settings->paths.path_content_video_history;
 #endif
-#ifdef HAVE_IMAGEVIEWER
+#if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
             const char *path_content_image_history = settings->paths.path_content_image_history;
 #endif
             playlist_config.capacity               = settings->uints.content_history_size;
@@ -4597,7 +5340,9 @@ bool command_event(enum event_command cmd, void *data)
 
             command_event(CMD_EVENT_HISTORY_DEINIT, NULL);
 
-            if (!history_list_enable || !playlist_config.capacity)
+            if (     !history_list_enable
+                  || !playlist_config.capacity
+                  || (rarch_st.flags & RARCH_FLAGS_USER_DIRS_HELD))
                return false;
 
             _msg = msg_hash_to_str(MSG_LOADING_HISTORY_FILE);
@@ -4614,7 +5359,7 @@ bool command_event(enum event_command cmd, void *data)
                      g_defaults.content_history, PLAYLIST_SORT_MODE_OFF);
             }
 
-#ifdef HAVE_IMAGEVIEWER
+#if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
             if (path_content_image_history && *path_content_image_history)
             {
                RARCH_LOG("[Playlist] %s: \"%s\".\n", _msg,
@@ -4636,7 +5381,7 @@ bool command_event(enum event_command cmd, void *data)
                      g_defaults.music_history, PLAYLIST_SORT_MODE_OFF);
             }
 
-#if defined(HAVE_FFMPEG) || defined(HAVE_MPV)
+#if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined(HAVE_WEBMPLAYER)
             if (path_content_video_history && *path_content_video_history)
             {
                RARCH_LOG("[Playlist] %s: \"%s\".\n", _msg,
@@ -4668,6 +5413,10 @@ bool command_event(enum event_command cmd, void *data)
              * directory) is skipped. */
             bool force                     = data ? *(bool*)data : false;
 
+#ifdef HAVE_CORE_SIGNATURES
+            /* Also where a changed cores directory lands */
+            core_trust_runtime_set_cores_dir(dir_libretro);
+#endif
             if (  !force
                 && core_info_list_is_current(
                      path_libretro_info, dir_libretro,
@@ -4712,88 +5461,18 @@ bool command_event(enum event_command cmd, void *data)
          }
          break;
       case CMD_EVENT_CORE_DEINIT:
-         {
-            /* Restore unpaused state. The recursive command_event call
-             * here re-enters this dispatcher; the UNPAUSE branch is
-             * deliberately small (clears flags, resumes audio) and
-             * does not touch core state, so the self-call is safe.
-             * Any future addition to the UNPAUSE handler that would
-             * touch core state must consider that we're mid-deinit. */
-            runloop_st->paused_hotkey = false;
-            command_event(CMD_EVENT_UNPAUSE, NULL);
-
-            /* The platform that uses ram_state_save calls it when the content
-             * ends and writes it to a file */
-            ram_state_to_file();
-
-            /* Save auto state */
-            if (     runloop_st
-                  && (runloop_st->flags & RUNLOOP_FLAG_CORE_RUNNING)
-                  && !(runloop_st->flags & RUNLOOP_FLAG_SHUTDOWN_INITIATED)
-                  && settings->bools.savestate_auto_save)
-               command_event_save_auto_state();
-
-            /* Wait for any in-flight save / load state tasks before
-             * tearing down the core. Both task_save_handler and
-             * task_load_handler run on the threaded task worker and
-             * call into core function pointers (retro_serialize via
-             * content_get_serialized_data, retro_unserialize via
-             * core_unserialize). If a worker is mid-call when
-             * runloop_event_deinit_core runs uninit_libretro_symbols,
-             * the worker dispatches into a closed dylib.
-             *
-             * This covers the auto-state save conditionally kicked
-             * off just above as well: it runs unconditionally,
-             * against the same condition, with nothing in between
-             * that can push a task, so the auto-save path needs no
-             * wait of its own. It also covers what that one could
-             * not - a manually triggered save (menu / hotkey /
-             * netplay) already in flight when the user closed
-             * content with savestate_auto_save disabled. */
-            /* Say what the pause is for before blocking on it.
-             *
-             * This does not shorten the wait - the invariant above
-             * means it cannot be skipped - but an unexplained frozen
-             * frame and a frame that says "saving state" are very
-             * different experiences, and on slow storage this is
-             * seconds.  The message is pushed and one frame forced
-             * out first, because nothing draws once the wait starts.
-             *
-             * Only when there is actually something to wait for:
-             * content_save_state_in_progress() is the same condition
-             * the wait uses, so a close with no save in flight - the
-             * common case - is untouched and shows nothing. */
-            /* Closing content starts here.
-             *
-             * Set around the whole teardown, including the waits
-             * below: they are part of closing, and once the wait
-             * stops blocking they are the part that will still be
-             * running when the frame loop resumes. Nothing observes
-             * this yet - the main thread does not leave this block -
-             * which is the point of introducing it on its own. */
-            runloop_st->content_closing = true;
-
-            if (content_save_state_in_progress(NULL))
-            {
-               const char *_msg = msg_hash_to_str(MSG_SAVING_STATE);
-               runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true,
-                     NULL, MESSAGE_QUEUE_ICON_DEFAULT,
-                     MESSAGE_QUEUE_CATEGORY_INFO);
-               video_driver_cached_frame();
-            }
-
-            content_wait_for_save_state_task();
-            content_wait_for_load_state_task();
-
-            command_event_finish_content_deinit();
-
-            /* Closing content is finished.  One clear covers the
-             * whole block: it has a single exit, with no early
-             * return or goto between the set above and here. */
-            runloop_st->content_closing = false;
-
-            break;
-         }
+         command_event_core_deinit_begin();
+         /* A state task calls into the core this unloads.  Reached
+          * when an init fails, and from a staged load's core stage -
+          * after its close has waited the state tasks out from the
+          * frame loop, so there is nothing left to wait for.  The
+          * interactive close goes through retroarch_main_deinit_begin /
+          * _pending / _finish instead. */
+         /* An overwrite's backup load can start its save. */
+         content_wait_for_load_state_task();
+         content_wait_for_save_state_task();
+         command_event_core_deinit_finish();
+         break;
       case CMD_EVENT_CORE_INIT:
          {
             enum rarch_core_type *type     = (enum rarch_core_type*)data;
@@ -4834,10 +5513,18 @@ bool command_event(enum event_command cmd, void *data)
                   settings->uints.video_swap_interval);
             video_driver_state_t
                *video_st              = video_state_get_ptr();
+            input_driver_state_t
+               *input_st              = input_state_get_ptr();
 
-            if (video_st->current_video->set_nonblock_state)
+            if (     video_st->data
+                  && video_st->current_video
+                  && video_st->current_video->set_nonblock_state)
                video_st->current_video->set_nonblock_state(
-                     video_st->data, false,
+                     video_st->data,
+                     !runloop_vsync_blocks(settings->bools.video_vsync,
+                        settings->bools.video_scanline_sync,
+                        (runloop_st->flags & RUNLOOP_FLAG_FORCE_NONBLOCK) != 0,
+                        (input_st->flags & INP_FLAG_NONBLOCKING) != 0),
                      video_driver_test_all_flags(
                         GFX_CTX_FLAGS_ADAPTIVE_VSYNC)
                      && adaptive_vsync, swap_interval);
@@ -4883,11 +5570,8 @@ bool command_event(enum event_command cmd, void *data)
                layout_desc.auto_scale              = settings->bools.input_overlay_auto_scale;
             }
 
-            output_size = VIDEO_DRIVER_OUTPUT_SIZE(video_state_get_ptr());
-            input_overlay_set_scale_factor(ol,
-                  &layout_desc,
-                  VIDEO_DRIVER_OUTPUT_WIDTH(output_size),
-                  VIDEO_DRIVER_OUTPUT_HEIGHT(output_size));
+            output_size = VIDEO_DRIVER_OUTPUT_DIMS(video_state_get_ptr());
+            input_overlay_set_scale_factor(ol, &layout_desc, output_size);
          }
 #endif
          break;
@@ -4905,8 +5589,7 @@ bool command_event(enum event_command cmd, void *data)
                      ? settings->floats.input_osk_overlay_opacity
                      : settings->floats.input_overlay_opacity;
 
-               input_overlay_set_alpha_mod(input_st->overlay_visibility,
-                        ol, input_overlay_opacity);
+               input_overlay_set_alpha_mod(ol, input_overlay_opacity);
             }
          }
 #endif
@@ -4919,27 +5602,7 @@ bool command_event(enum event_command cmd, void *data)
       case CMD_EVENT_AUDIO_REINIT:
          driver_uninit(DRIVER_AUDIO_MASK, DRIVER_LIFETIME_RESET);
          drivers_init(settings, DRIVER_AUDIO_MASK, DRIVER_LIFETIME_RESET, verbosity_is_enabled());
-         /* The teardown drops the record that the core is held. */
-         {
-            bool core_held = !!(runloop_st->flags & RUNLOOP_FLAG_PAUSED);
-#ifdef HAVE_MENU
-            if (     (menu_st->flags & MENU_ST_FLAG_ALIVE)
-                  && settings->bools.menu_pause_libretro
-#ifdef HAVE_NETWORKING
-                  && netplay_driver_ctl(RARCH_NETPLAY_CTL_ALLOW_PAUSE, NULL)
-#endif
-               )
-               core_held = true;
-#endif
-            if (core_held)
-               audio_driver_pause_fade(true);
-         }
-#ifdef HAVE_MENU
-         menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
-#endif
-#if defined(HAVE_AUDIOMIXER)
-         audio_driver_load_system_sounds();
-#endif
+         retroarch_audio_restarted(runloop_st, settings);
          break;
 #ifdef HAVE_MICROPHONE
       case CMD_EVENT_MICROPHONE_REINIT:
@@ -4971,6 +5634,21 @@ bool command_event(enum event_command cmd, void *data)
          {
 #if defined(__linux__) && !defined(ANDROID)
             const char *_msg = msg_hash_to_str(MSG_VALUE_REBOOTING);
+#ifdef HAVE_LAKKA_SWITCH
+            /* Tell Hekate what to boot next via pmc_r2p. A staged
+             * update reboots back into the running Lakka entry
+             * (unless the user opted out) so the initramfs installs
+             * it. If arming fails this is a plain reboot. */
+            if (r2p_is_supported())
+            {
+               lakka_update_check();
+               if (     settings->bools.reboot_force_self_on_update
+                     && lakka_update_pending())
+                  r2p_arm_self();
+               else
+                  r2p_arm_selected();
+            }
+#endif
             if (settings->bools.config_save_on_exit)
                command_event(CMD_EVENT_MENU_SAVE_CURRENT_CONFIG, NULL);
             runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
@@ -4988,18 +5666,6 @@ bool command_event(enum event_command cmd, void *data)
 #ifdef HAVE_MENU
          retroarch_menu_running_finished(false);
 #endif
-         if (uico_st->flags & UICO_ST_FLAG_IS_ON_FOREGROUND)
-         {
-#ifdef HAVE_COMPANION_WIMP
-            bool desktop_menu_enable = settings->bools.desktop_menu_enable;
-            bool ui_companion_toggle = settings->bools.ui_companion_toggle;
-#else
-            bool desktop_menu_enable = false;
-            bool ui_companion_toggle = false;
-#endif
-            ui_companion_driver_toggle(desktop_menu_enable,
-                  ui_companion_toggle, false);
-         }
          break;
       case CMD_EVENT_ADD_TO_FAVORITES:
          {
@@ -5095,6 +5761,7 @@ bool command_event(enum event_command cmd, void *data)
                      const char *_msg = msg_hash_to_str(MSG_ADD_TO_PLAYLIST_FAILED);
                      runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
                            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+                     playlist_free(playlist);
                      return true;
                   }
 
@@ -5116,6 +5783,7 @@ bool command_event(enum event_command cmd, void *data)
                      runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
                            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
                   }
+                  playlist_free(playlist);
                   menu_st->flags                  |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
                   if (menu_st->driver_ctx->environ_cb)
                      menu_st->driver_ctx->environ_cb(MENU_ENVIRON_RESET_HORIZONTAL_LIST,
@@ -5164,7 +5832,7 @@ bool command_event(enum event_command cmd, void *data)
          break;
 #ifdef HAVE_CLOUDSYNC
       case CMD_EVENT_CLOUD_SYNC:
-         task_push_cloud_sync();
+         task_push_cloud_sync(NULL, NULL);
          break;
       case CMD_EVENT_CLOUD_SYNC_RESOLVE_KEEP_LOCAL:
          task_push_cloud_sync_resolve_keep_local();
@@ -5174,7 +5842,31 @@ bool command_event(enum event_command cmd, void *data)
          break;
 #endif
       case CMD_EVENT_MENU_RESET_TO_DEFAULT_CONFIG:
-         config_set_defaults(global_get_ptr(), config_get_ptr());
+         config_set_defaults(config_get_ptr());
+#ifdef ANDROID
+         /* The same drivers a fresh install on this device gets, not
+          * the built-in ones the oldest devices need. */
+         android_apply_device_defaults(config_get_ptr());
+#endif
+         /* a reset forgets the controllers too, which they get back
+          * when the joypad driver next starts */
+         input_config_forget_controllers();
+         input_driver_restart_with_next_video_restart();
+         break;
+      case CMD_EVENT_CORE_FIRMWARE_DOWNLOAD:
+#ifdef HAVE_MENU
+         task_content_firmware_download();
+#endif
+         break;
+      case CMD_EVENT_MENU_FIRST_RUN_DOWNLOAD:
+#if defined(HAVE_MENU) && defined(HAVE_ONLINE_UPDATER) && defined(HAVE_NETWORKING) && defined(HAVE_COMPRESSION) && defined(HAVE_CONFIGFILE)
+         menu_first_run_download_start();
+#endif
+         break;
+      case CMD_EVENT_CORE_SIGNATURE_CHECK_OFF:
+#ifdef HAVE_CORE_SIGNATURES
+         core_trust_runtime_set_checks(false);
+#endif
          break;
       case CMD_EVENT_MENU_SAVE_CURRENT_CONFIG:
          /* Same as at quit: the companion's live layout first. */
@@ -5375,6 +6067,8 @@ bool command_event(enum event_command cmd, void *data)
          break;
          /* init netplay manually */
       case CMD_EVENT_NETPLAY_INIT:
+         if (core_session_netplay_refused(false))
+            return false;
          {
             bool ret;
             char tmp_netplay_server[256];
@@ -5382,6 +6076,12 @@ bool command_event(enum event_command cmd, void *data)
             char *netplay_server  = NULL;
             char *netplay_session = NULL;
             unsigned netplay_port = 0;
+
+            /* Hosting through a relay whose address is still being
+             * asked for: set up once the answer is in, from the frame
+             * loop, rather than waiting for it here. */
+            if (netplay_host_setup_defer())
+               break;
 
             command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
 
@@ -5447,6 +6147,8 @@ bool command_event(enum event_command cmd, void *data)
          break;
          /* Initialize netplay via lobby when content is loaded */
       case CMD_EVENT_NETPLAY_INIT_DIRECT:
+         if (core_session_netplay_refused(true))
+            return false;
          {
             char netplay_server[256];
             char netplay_session[256];
@@ -5484,6 +6186,8 @@ bool command_event(enum event_command cmd, void *data)
          break;
          /* init netplay via lobby when content is not loaded */
       case CMD_EVENT_NETPLAY_INIT_DIRECT_DEFERRED:
+         if (core_session_netplay_refused(true))
+            return false;
          {
             char netplay_server[256];
             char netplay_session[256];
@@ -5520,6 +6224,8 @@ bool command_event(enum event_command cmd, void *data)
          }
          break;
       case CMD_EVENT_NETPLAY_ENABLE_HOST:
+         if (core_session_netplay_refused(true))
+            return false;
          {
             /* Ask the lobby server for the tunnel address now.
              *
@@ -5534,7 +6240,11 @@ bool command_event(enum event_command cmd, void *data)
              * asks exactly as it did before. */
             netplay_mitm_query_prefetch();
 
-            if (netplay_driver_ctl(RARCH_NETPLAY_CTL_USE_CORE_PACKET_INTERFACE, NULL))
+            /* A lockstep host starts on the running content, as a joiner
+             * does: joiners get its state, and reloading restarts the
+             * game, which a core as large as Dolphin may not survive */
+            if (     netplay_driver_ctl(RARCH_NETPLAY_CTL_USE_CORE_PACKET_INTERFACE, NULL)
+                  || netplay_driver_ctl(RARCH_NETPLAY_CTL_USE_LOCKSTEP, NULL))
             {
                netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_SERVER, NULL);
                command_event(CMD_EVENT_NETPLAY_INIT, NULL);
@@ -5606,22 +6316,26 @@ bool command_event(enum event_command cmd, void *data)
       case CMD_EVENT_NETPLAY_FADE_CHAT_TOGGLE:
          return false;
 #endif
+      case CMD_EVENT_FULLSCREEN_APPLY:
       case CMD_EVENT_FULLSCREEN_TOGGLE:
          {
             audio_driver_state_t
                *audio_st              = audio_state_get_ptr();
-            input_driver_state_t
-               *input_st              = input_state_get_ptr();
             bool *userdata            = (bool*)data;
             bool video_fullscreen     = settings->bools.video_fullscreen;
             bool ra_is_forced_fs      = ((uint32_t)retro_atomic_load_relaxed_int(&video_st->flags) &
                VIDEO_FLAG_FORCE_FULLSCREEN) ? true : false;
-            bool new_fullscreen_state = !video_fullscreen && !ra_is_forced_fs;
+            bool new_fullscreen_state = (cmd == CMD_EVENT_FULLSCREEN_APPLY)
+                  ? video_fullscreen : !video_fullscreen && !ra_is_forced_fs;
+            bool exclusive_fullscreen =
+                  video_driver_fullscreen_is_exclusive();
+            bool reinit_drivers;
+            bool audio_was_suspended = AUDIO_FLAGS_GET(audio_st)
+                  & AUDIO_FLAG_SUSPENDED;
 
             if (!video_driver_has_windowed())
                return false;
 
-            AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_SUSPENDED);
             video_driver_modify_disp_flags(VIDEO_FLAG_IS_SWITCHING_DISPLAY_MODE, 0);
 
             /* we toggled manually, write the new value to settings */
@@ -5634,33 +6348,43 @@ bool command_event(enum event_command cmd, void *data)
             if (ra_is_forced_fs)
                video_driver_modify_disp_flags(0, VIDEO_FLAG_FORCE_FULLSCREEN);
 
-            /* If we go fullscreen we drop all drivers and
-             * reinitialize to be safe. */
-            command_event(CMD_EVENT_REINIT, NULL);
-            if (video_fullscreen)
+            /* Where the window can change state in place - borderless
+             * or compositor-managed fullscreen - that is all a
+             * toggle is: the window is restyled and the video driver
+             * sees a resize. Device, shaders, audio and input drivers
+             * stay as they are.
+             *
+             * Unsupported or failed transitions rebuild video and input. */
+            reinit_drivers = (exclusive_fullscreen
+                  && !video_driver_test_all_flags(
+                        GFX_CTX_FLAGS_FULLSCREEN_EXCLUSIVE_IN_PLACE))
+                  || !video_driver_test_all_flags(
+                        GFX_CTX_FLAGS_FULLSCREEN_IN_PLACE)
+                  || !video_driver_set_video_mode(
+                        video_driver_window_dims(new_fullscreen_state),
+                        new_fullscreen_state);
+            if (reinit_drivers)
             {
-               if (     video_st->poke
-                     && video_st->poke->show_mouse)
-                  video_st->poke->show_mouse(video_st->data, false);
-               if (!settings->bools.video_windowed_fullscreen)
-                  if (input_driver_grab_mouse())
-                     input_st->flags |= INP_FLAG_GRAB_MOUSE_STATE;
+               int reinit_flags = DRIVER_VIDEO_AND_INPUT_MASK;
+               AUDIO_FLAGS_SET(audio_st, AUDIO_FLAG_SUSPENDED);
+               command_event(CMD_EVENT_REINIT, &reinit_flags);
             }
-            else
-            {
-               if (     video_st->poke
-                     && video_st->poke->show_mouse)
-                  video_st->poke->show_mouse(video_st->data, true);
-               if (!settings->bools.video_windowed_fullscreen)
-                  if (input_driver_ungrab_mouse())
-                     input_st->flags &= ~INP_FLAG_GRAB_MOUSE_STATE;
-            }
+            /* The key that asked for this is likely still down, and the
+             * window loses the focus for a moment either way: it is not
+             * to ask again when the focus is back. */
+            input_driver_hold_over_window_change();
+            /* fullscreen hides the cursor, and exclusive fullscreen
+             * grabs; leaving it lets go of that and of nothing else */
+            input_pointer_capture_set_fullscreen(video_fullscreen,
+                  exclusive_fullscreen);
+            input_pointer_capture_apply(true);
 #ifdef HAVE_OVERLAY
             input_overlay_check_mouse_cursor();
 #endif
 
             video_driver_modify_disp_flags(0, VIDEO_FLAG_IS_SWITCHING_DISPLAY_MODE);
-            AUDIO_FLAGS_CLEAR(audio_st, AUDIO_FLAG_SUSPENDED);
+            if (reinit_drivers && !audio_was_suspended)
+               AUDIO_FLAGS_CLEAR(audio_st, AUDIO_FLAG_SUSPENDED);
 
             if (userdata && *userdata == true)
                video_driver_cached_frame();
@@ -5697,6 +6421,7 @@ bool command_event(enum event_command cmd, void *data)
                bool eject                      = !disk_control_get_eject_state(
                                                   &sys_info->disk_control);
                bool verbose                    = true;
+               bool success;
 
                if (show_msg)
                   verbose                      = *show_msg;
@@ -5704,7 +6429,7 @@ bool command_event(enum event_command cmd, void *data)
                if (!settings->bools.notification_show_disk_control)
                   verbose                      = false;
 
-               disk_control_set_eject_state(
+               success = disk_control_set_eject_state(
                      &sys_info->disk_control, eject, verbose);
 
 #if defined(HAVE_MENU)
@@ -5713,6 +6438,7 @@ bool command_event(enum event_command cmd, void *data)
                menu_st->flags                 |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH
                                                |  MENU_ST_FLAG_PREVENT_POPULATE;
 #endif
+               return success;
             }
             else
             {
@@ -5741,6 +6467,10 @@ bool command_event(enum event_command cmd, void *data)
                   verbose     = false;
 
                disk_control_set_index_next(&sys_info->disk_control, verbose);
+#ifdef HAVE_MENU
+               menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                               | MENU_ST_FLAG_PREVENT_POPULATE;
+#endif
             }
             else
             {
@@ -5769,6 +6499,10 @@ bool command_event(enum event_command cmd, void *data)
                   verbose     = false;
 
                disk_control_set_index_prev(&sys_info->disk_control, verbose);
+#ifdef HAVE_MENU
+               menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                               | MENU_ST_FLAG_PREVENT_POPULATE;
+#endif
             }
             else
             {
@@ -5782,14 +6516,23 @@ bool command_event(enum event_command cmd, void *data)
          {
             rarch_system_info_t *sys_info = &runloop_st->system;
             unsigned *index               = (unsigned*)data;
+            bool success;
 
             if (!sys_info || !index)
                return false;
 
-            /* Note: Menu itself provides visual feedback - no
-             * need to print info message to screen */
             if (disk_control_enabled(&sys_info->disk_control))
-               disk_control_set_index(&sys_info->disk_control, *index, false);
+            {
+               /* Note: Menu itself provides visual feedback - no
+                * need to print info message to screen */
+               success = disk_control_set_index(&sys_info->disk_control,
+                     *index, false);
+#ifdef HAVE_MENU
+               menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                               | MENU_ST_FLAG_PREVENT_POPULATE;
+#endif
+               return success;
+            }
             else
             {
                const char *_msg = msg_hash_to_str(MSG_CORE_DOES_NOT_SUPPORT_DISK_OPTIONS);
@@ -5799,59 +6542,15 @@ bool command_event(enum event_command cmd, void *data)
          }
          break;
       case CMD_EVENT_RUMBLE_STOP:
-         {
-            unsigned i;
-            for (i = 0; i < MAX_USERS; i++)
-            {
-               unsigned joy_idx = settings->uints.input_joypad_index[i];
-               input_driver_set_rumble(i, joy_idx, RETRO_RUMBLE_STRONG, 0);
-               input_driver_set_rumble(i, joy_idx, RETRO_RUMBLE_WEAK, 0);
-            }
-         }
+         input_driver_stop_rumble();
          break;
       case CMD_EVENT_TURBO_FIRE_TOGGLE:
          configuration_set_bool(settings,
                settings->bools.input_turbo_enable, !settings->bools.input_turbo_enable);
          break;
       case CMD_EVENT_GRAB_MOUSE_TOGGLE:
-         {
-            bool ret              = false;
-            input_driver_state_t
-               *input_st          = input_state_get_ptr();
-            bool grab_mouse_state = !(input_st->flags &
-                  INP_FLAG_GRAB_MOUSE_STATE);
-
-            if (grab_mouse_state)
-            {
-               if ((ret = input_driver_grab_mouse()))
-                  input_st->flags |= INP_FLAG_GRAB_MOUSE_STATE;
-            }
-            else
-            {
-               if ((ret = input_driver_ungrab_mouse()))
-                  input_st->flags &= ~INP_FLAG_GRAB_MOUSE_STATE;
-            }
-
-            if (!ret)
-               return false;
-
-            RARCH_DBG("[Input] %s => %s\n",
-                  msg_hash_to_str(MSG_GRAB_MOUSE_STATE),
-                  grab_mouse_state ? "ON" : "OFF");
-
-            if (grab_mouse_state)
-            {
-               if (     video_st->poke
-                     && video_st->poke->show_mouse)
-                  video_st->poke->show_mouse(video_st->data, false);
-            }
-            else
-            {
-               if (     video_st->poke
-                     && video_st->poke->show_mouse)
-                  video_st->poke->show_mouse(video_st->data, true);
-            }
-         }
+         if (!input_pointer_capture_toggle())
+            return false;
          break;
       case CMD_EVENT_UI_COMPANION_TOGGLE:
          {
@@ -5868,9 +6567,6 @@ bool command_event(enum event_command cmd, void *data)
          break;
       case CMD_EVENT_GAME_FOCUS_TOGGLE:
          {
-            bool video_fullscreen                         =
-                  settings->bools.video_fullscreen
-               || ((uint32_t)retro_atomic_load_relaxed_int(&video_st->flags) & VIDEO_FLAG_FORCE_FULLSCREEN);
             enum input_game_focus_cmd_type game_focus_cmd = GAME_FOCUS_CMD_TOGGLE;
             input_driver_state_t
                *input_st                                  = input_state_get_ptr();
@@ -5930,31 +6626,29 @@ bool command_event(enum event_command cmd, void *data)
                input_driver_state_t
                   *input_st          = input_state_get_ptr();
 
+               /* game focus holds the pointer while it is on; off, the
+                * pointer stays captured for whatever else wants it */
                if (input_st->game_focus_state.enabled)
-               {
-                  if (input_driver_grab_mouse())
-                     input_st->flags |= INP_FLAG_GRAB_MOUSE_STATE;
-                  if (     video_st->poke
-                        && video_st->poke->show_mouse)
-                     video_st->poke->show_mouse(video_st->data, false);
-               }
-               /* Ungrab only if windowed and auto mouse grab is disabled */
-               else if (!video_fullscreen
-                     && !settings->bools.input_auto_mouse_grab)
-               {
-                  if (input_driver_ungrab_mouse())
-                     input_st->flags &= ~INP_FLAG_GRAB_MOUSE_STATE;
-                  if (     video_st->poke
-                        && video_st->poke->show_mouse)
-                     video_st->poke->show_mouse(video_st->data, true);
-               }
-
-               if (input_st->game_focus_state.enabled)
-                  input_st->flags |=  INP_FLAG_BLOCK_HOTKEY
-                                   |  INP_FLAG_KB_MAPPING_BLOCKED;
+                  input_pointer_capture_hold(INPUT_CAPTURE_GAME_FOCUS);
                else
-                  input_st->flags &= ~(INP_FLAG_BLOCK_HOTKEY
-                                     | INP_FLAG_KB_MAPPING_BLOCKED);
+                  input_pointer_capture_release(INPUT_CAPTURE_GAME_FOCUS);
+
+               /* ... and the keyboard, under its own name: a line of
+                * text or the menu's wait for a key may have it as
+                * well, and each lets go of its own */
+               if (input_st->game_focus_state.enabled)
+               {
+                  input_keyboard_capture_hold(INPUT_KEYBOARD_CAPTURE_GAME_FOCUS);
+                  input_st->flags |=  INP_FLAG_BLOCK_HOTKEY;
+               }
+               else
+               {
+                  input_keyboard_capture_release(INPUT_KEYBOARD_CAPTURE_GAME_FOCUS);
+                  /* the hotkeys are back unless someone else still
+                   * has the keyboard */
+                  if (!(input_st->flags & INP_FLAG_KB_MAPPING_BLOCKED))
+                     input_st->flags &= ~INP_FLAG_BLOCK_HOTKEY;
+               }
 
                if (show_message)
                {
@@ -6007,6 +6701,16 @@ bool command_event(enum event_command cmd, void *data)
                   runloop_get_fastforward_ratio(
                      settings,
                      &runloop_st->fastmotion_override.current));
+         }
+         break;
+      case CMD_EVENT_CAMERA_ALLOW_APPLY:
+         /* Allowing again does nothing by itself: the core has to call
+          * start() for the camera to come up, and that start raises
+          * the bit. Disallowing stops a camera that is running. */
+         if (!settings->bools.camera_allow)
+         {
+            driver_camera_stop();
+            camera_driver_preview_release();
          }
          break;
       case CMD_EVENT_DISCORD_INIT:
@@ -6112,6 +6816,109 @@ bool command_event(enum event_command cmd, void *data)
             runloop_msg_queue_push(_msg, strlen(_msg), 1, 100, false, NULL,
                   MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
          }
+         break;
+      case CMD_EVENT_HEADSET_RECENTER:
+#ifdef HAVE_OPENXR
+         /* A grab ends first, where the hand left its item. */
+         input_openxr_edit_release();
+#endif
+         video_driver_headset_recenter();
+         break;
+      case CMD_EVENT_HEADSET_VIEW_TOGGLE:
+         {
+            char msg[256];
+            size_t _len;
+            enum msg_hash_enums value;
+            switch (video_driver_headset_view_toggle())
+            {
+               case VIDEO_HEADSET_VIEW_LAST:
+                  return false;
+               case VIDEO_HEADSET_VIEW_STEREOSCOPIC:
+                  value = MSG_OPENXR_HEADSET_VIEW_STEREOSCOPIC;
+                  break;
+               case VIDEO_HEADSET_VIEW_FLAT:
+                  value = MSG_OPENXR_HEADSET_VIEW_FLAT;
+                  break;
+               default:
+                  value = MSG_OPENXR_HEADSET_VIEW_IMMERSIVE;
+                  break;
+            }
+            _len = snprintf(msg, sizeof(msg),
+                  msg_hash_to_str(MSG_OPENXR_HEADSET_VIEW),
+                  msg_hash_to_str(value));
+            RARCH_LOG("[OpenXR] %s\n", msg);
+            runloop_msg_queue_push(msg, _len, 1, 180, true, NULL,
+                  MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+         }
+         break;
+      case CMD_EVENT_BLANK_UNUSED_TOGGLE:
+         {
+            bool blanked     = false;
+            unsigned covered = 0;
+            const char *_msg;
+            if (!video_driver_blank_unused_toggle(&blanked, &covered))
+               return false;
+            _msg = msg_hash_to_str(!blanked
+                  ? MSG_BLANK_UNUSED_SCREENS_OFF
+                  : covered
+                  ? MSG_BLANK_UNUSED_SCREENS_ON
+                  : MSG_BLANK_UNUSED_SCREENS_NONE);
+            RARCH_LOG("[Video] %s\n", _msg);
+            runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true, NULL,
+                  MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+         }
+         break;
+      case CMD_EVENT_LASER_POINTER_TOGGLE:
+         {
+            char msg[256];
+            size_t _len;
+            enum msg_hash_enums value =
+               MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_LASER_AUTO;
+            unsigned laser            = settings->uints.video_openxr_laser;
+            if (laser != VIDEO_OPENXR_LASER_OFF)
+            {
+               p_rarch->laser_last = laser;
+               laser               = VIDEO_OPENXR_LASER_OFF;
+            }
+            else
+               laser               = p_rarch->laser_last;
+            configuration_set_uint(settings,
+                  settings->uints.video_openxr_laser, laser);
+            if (laser == VIDEO_OPENXR_LASER_ALWAYS)
+               value = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_LASER_ALWAYS;
+            else if (laser == VIDEO_OPENXR_LASER_OFF)
+               value = MENU_ENUM_LABEL_VALUE_VIDEO_OPENXR_LASER_OFF;
+            _len = snprintf(msg, sizeof(msg),
+                  msg_hash_to_str(MSG_OPENXR_LASER_POINTER),
+                  msg_hash_to_str(value));
+            RARCH_LOG("[OpenXR] %s\n", msg);
+            runloop_msg_queue_push(msg, _len, 1, 180, true, NULL,
+                  MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+#ifdef HAVE_MENU
+            /* As a menu setting change does: the list shows the value. */
+            menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                            | MENU_ST_FLAG_PREVENT_POPULATE;
+#endif
+         }
+         break;
+      case CMD_EVENT_HEADSET_EDIT_SCREENS:
+#ifdef HAVE_OPENXR
+         /* Edit mode starts here, between frames, as its pause draws a
+          * frame; the menu closes first. */
+         if (input_openxr_edit_toggle())
+         {
+#ifdef HAVE_MENU
+            if (menu_st->flags & MENU_ST_FLAG_ALIVE)
+               retroarch_menu_running_finished(false);
+#endif
+            input_openxr_edit_begin(
+                  settings->bools.video_openxr_edit_pause,
+                  settings->bools.video_openxr_edit_snap,
+                  settings->uints.video_openxr_edit_snap_angles,
+                  settings->uints.video_openxr_edit_hinge_gap,
+                  settings->uints.video_openxr_edit_smoothing);
+         }
+#endif
          break;
       case CMD_EVENT_NONE:
          return false;
@@ -6316,7 +7123,6 @@ static void retroarch_override_setting_free_state(void)
 
 static void global_free(struct rarch_state *p_rarch)
 {
-   global_t            *global = NULL;
    runloop_state_t *runloop_st = runloop_state_get_ptr();
 
    content_deinit();
@@ -6350,7 +7156,6 @@ static void global_free(struct rarch_state *p_rarch)
    runloop_st->current_core.flags &= ~(RETRO_CORE_FLAG_HAS_SET_INPUT_DESCRIPTORS
                                      | RETRO_CORE_FLAG_HAS_SET_SUBSYSTEMS);
 
-   global                                = global_get_ptr();
    path_clear_all();
    dir_clear_all();
 
@@ -6367,8 +7172,12 @@ static void global_free(struct rarch_state *p_rarch)
    *runloop_st->name.cheatfile           = '\0';
    *runloop_st->name.label               = '\0';
 
-   if (global)
-      memset(global, 0, sizeof(struct global));
+   p_rarch->flags                       &= ~(
+                          RARCH_FLAGS_ERR_ON_INIT
+                        | RARCH_FLAGS_LAUNCHED_FROM_CLI
+                        | RARCH_FLAGS_CLI_LOAD_MENU_ON_ERR
+                        | RARCH_FLAGS_INIT_IN_PROGRESS);
+   *p_rarch->error_string                = '\0';
    retroarch_override_setting_free_state();
 }
 
@@ -6386,6 +7195,78 @@ static void sdl_exit(void)
    }
 }
 #endif
+
+/* The platform is taking the application away and may not give it
+ * back - Android, when the activity is paused. Everything that would
+ * otherwise only be written by retroarch_main_quit() is written now:
+ * SRAM, core options and the main config. */
+void retroarch_save_for_suspend(void)
+{
+   settings_t *settings        = config_get_ptr();
+
+   /* Config subsystem is not up yet - nothing to persist. */
+   if (!settings)
+      return;
+
+   /* SRAM first: it is the more expensive of the two, and the more
+    * painful to lose. Non-SRAM cores make this a no-op.
+    *
+    * Only flush while content is actually loaded. APP_CMD_PAUSE can be
+    * delivered while frontend_unix_init() is still pumping events
+    * waiting for the window (activity created, then immediately
+    * backgrounded / screen locked), long before any core exists - and,
+    * worse, while a previous activity instance in the same process may
+    * still be mid-teardown, leaving runloop_state.current_core in a
+    * transient state. There is nothing to save in either case:
+    * CMD_EVENT_SAVE_FILES exists to persist SRAM and game-specific
+    * cheats, both of which require loaded content. */
+   if (runloop_content_loaded())
+   {
+      command_event(CMD_EVENT_SAVE_FILES, NULL);
+      runloop_runtime_log_save_state_slot(runloop_state_get_ptr(), settings);
+   }
+
+   /* Core options: written unconditionally on core unload, so not
+    * gated on config_save_on_exit here either. Without this, option
+    * changes are lost whenever the process is killed in the
+    * background, e.g. swiped away from Recents. No-op when no core
+    * with options is loaded. */
+   runloop_core_options_save();
+
+   if (settings->bools.config_save_on_exit)
+   {
+      const char *configured_driver = video_driver_get_configured_ident();
+      char live_driver[32];
+
+      live_driver[0] = '\0';
+
+      /* A core that forces its own renderer overwrites video_driver
+       * with the forced name and parks the configured one in
+       * cached_driver_id. Writing the config in that state persists the
+       * core's choice as the user's, so a driver picked from the menu
+       * is silently replaced by whatever the last loaded core wanted.
+       * main_exit() restores the cached name before it saves; do the
+       * same here.
+       *
+       * Unlike main_exit(), swap the live value back afterwards: the
+       * activity may be resumed, and the renderer actually in use does
+       * not change just because the app went to the background. */
+      if (configured_driver)
+      {
+         strlcpy(live_driver, settings->arrays.video_driver,
+               sizeof(live_driver));
+         configuration_set_string(settings,
+               settings->arrays.video_driver,
+               configured_driver);
+      }
+
+      command_event(CMD_EVENT_MENU_SAVE_CURRENT_CONFIG, NULL);
+
+      if (live_driver[0])
+         configuration_set_string(settings,
+               settings->arrays.video_driver, live_driver);
+   }
+}
 
 /**
  * main_exit:
@@ -6405,6 +7286,11 @@ static void sdl_exit(void)
  * 'when') do not hold the wait and are dropped as designed. */
 void retroarch_drain_tasks_for_exit(void)
 {
+#ifdef HAVE_AUDIOMIXER
+   /* Streaming feeders own the decoder windows until their sounds are
+    * released. Stop playback before waiting for those tasks to finish. */
+   audio_driver_mixer_shutdown();
+#endif
    task_queue_reset();
    task_queue_wait_timeout(NULL, NULL, 3 * 1000 * 1000);
 }
@@ -6419,26 +7305,24 @@ void main_exit(void *args)
    settings_t     *settings     = config_get_ptr();
 
    retroarch_drain_tasks_for_exit();
+#ifdef HAVE_CLOUDSYNC
+   /* A blocking cloud sync driver's worker: one bounded wait on the
+    * way out, so no driver call runs into the teardown below. */
+   cloud_sync_deinit(1000);
+#endif
+#ifdef HAVE_CORE_LOAD_CHECK
+   core_load_check_deinit();
+#endif
+#ifdef HAVE_CORE_SIGNATURES
+   core_trust_runtime_deinit();
+#endif
 
    video_driver_restore_cached(settings);
 
 #if defined(HAVE_GFX_WIDGETS)
-   /* Do not want display widgets to live any more.
-    *
-    * The widget flags are read by gfx_widgets_frame(), which runs on
-    * the video thread under threaded video, so the thread is brought
-    * to a stop first - clearing the bit under it is a write racing
-    * those reads, which ThreadSanitizer catches on the exit path about
-    * one run in three. No-op when the wrapper is not active. */
-#ifdef HAVE_THREADS
-   {
-      video_driver_state_t *video_st_exit = video_state_get_ptr();
-      if (     VIDEO_DRIVER_IS_THREADED_INTERNAL(video_st_exit)
-            && video_st_exit->thread_wrapper_active)
-         video_thread_wait_idle();
-   }
-#endif
-   dispwidget_get_ptr()->flags &= ~DISPGFX_WIDGET_FLAG_PERSISTING;
+   /* Do not want display widgets to live any more. Only this thread
+    * reads the flag. */
+   dispwidget_get_ptr()->persisting = false;
 #endif
 #ifdef HAVE_MENU
    /* Do not want menu context to live any more. */
@@ -6446,6 +7330,16 @@ void main_exit(void *args)
       menu_st->flags &= ~MENU_ST_FLAG_DATA_OWN;
 #endif
    retroarch_ctl(RARCH_CTL_MAIN_DEINIT, NULL);
+
+   /* After the core is unloaded: its deinit still closes the files it
+    * has open on a network share, and closing one needs the pool's
+    * connection. */
+#ifdef HAVE_SMBCLIENT
+   smb_shutdown();
+#endif
+#ifdef HAVE_NFSCLIENT
+   nfs_shutdown();
+#endif
 
    if (runloop_st->perfcnt_enable)
    {
@@ -6469,19 +7363,33 @@ void main_exit(void *args)
 
    p_rarch->flags                  &= ~RARCH_FLAGS_HAS_SET_USERNAME;
    runloop_is_inited_clear();
-   global_get_ptr()->flags         &= ~GLOB_FLG_ERR_ON_INIT;
+   rarch_st.flags         &= ~RARCH_FLAGS_ERR_ON_INIT;
 #ifdef HAVE_CONFIGFILE
    p_rarch->flags                  &= ~RARCH_FLAGS_BLOCK_CONFIG_READ;
 #endif
 
    runloop_msg_queue_deinit();
+#ifdef HAVE_DYNAMIC
+   runloop_core_probe_cache_free();
+#endif
    driver_uninit(DRIVERS_CMD_ALL, (enum driver_lifetime_flags)0);
+#ifdef HAVE_VULKAN
+   vulkan_context_session_cache_free();
+#endif
+#ifdef HAVE_TEMPORAL_UPSCALER
+   video_upscaler_async_shutdown();
+#endif
+   /* an input driver kept for drivers that then failed to start */
+   input_driver_drop_kept();
 
    retro_main_log_file_deinit();
 
    retroarch_ctl(RARCH_CTL_STATE_FREE,  NULL);
    global_free(p_rarch);
    task_queue_deinit();
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+   gfx_music_player_reap();
+#endif
 #ifdef HAVE_NETWORKING
    /* After task_queue_deinit(), so no transfer can still be holding a
     * pooled connection. */
@@ -6489,19 +7397,21 @@ void main_exit(void *args)
 #endif
 
    ui_companion_driver_deinit();
-   retroarch_config_deinit();
 
    frontend_driver_shutdown(false);
 
    retroarch_deinit_drivers(&runloop_st->retro_ctx);
+   /* After the drivers: tearing them down reads settings - the Win32
+    * display server restores the original display mode through
+    * win32_monitor_info(), which asks for the monitor index - and a
+    * freed settings object is a crash on the way out, seen on Windows
+    * as a segfault in win32_display_server_destroy() once a run had
+    * changed the mode. */
+   retroarch_config_deinit();
    uico_state_get_ptr()->drv = NULL;
    frontend_driver_free();
 
    rtime_deinit();
-
-#if defined(ANDROID)
-   play_feature_delivery_deinit();
-#endif
 
 #if defined(HAVE_MIST)
    steam_deinit();
@@ -6630,10 +7540,6 @@ int rarch_main(int argc, char *argv[], void *data)
 
    rtime_init();
 
-#if defined(ANDROID)
-   play_feature_delivery_init();
-#endif
-
 #if defined(HAVE_MIST)
    steam_init();
 #endif
@@ -6647,6 +7553,7 @@ int rarch_main(int argc, char *argv[], void *data)
    retroarch_deinit_drivers(&runloop_st->retro_ctx);
    retroarch_ctl(RARCH_CTL_STATE_FREE,  NULL);
    global_free(p_rarch);
+   p_rarch->flags &= ~RARCH_FLAGS_QUIT_FAILURE;
 
    frontend_driver_init_first(data);
 
@@ -6683,6 +7590,9 @@ int rarch_main(int argc, char *argv[], void *data)
 #ifdef HAVE_SMBCLIENT
    retroarch_smb_init();
 #endif
+#ifdef HAVE_NFSCLIENT
+   retroarch_nfs_init();
+#endif
 
    if (frontend_state_get_ptr()->current_frontend_ctx)
    {
@@ -6716,8 +7626,10 @@ int rarch_main(int argc, char *argv[], void *data)
          settings->bools.ui_companion_start_on_boot
          );
 #ifdef HAVE_CLOUDSYNC
-   if (settings->uints.cloud_sync_sync_mode == CLOUD_SYNC_MODE_AUTOMATIC)
-      task_push_cloud_sync();
+   if (rarch_st.flags & RARCH_FLAGS_CLOUD_SYNC_AT_INIT)
+      rarch_st.flags &= ~RARCH_FLAGS_CLOUD_SYNC_AT_INIT;
+   else if (settings->uints.cloud_sync_sync_mode == CLOUD_SYNC_MODE_AUTOMATIC)
+      task_push_cloud_sync(NULL, NULL);
 #endif
 #ifdef HAVE_LAKKA
    sd_notify(0, "READY=1");
@@ -6754,7 +7666,7 @@ int rarch_main(int argc, char *argv[], void *data)
    main_exit(data);
 #endif
 
-   return 0;
+   return (p_rarch->flags & RARCH_FLAGS_QUIT_FAILURE) ? 1 : 0;
 }
 
 #if defined(__EMSCRIPTEN__)
@@ -6869,7 +7781,18 @@ extern "C"
 #endif
 int main(int argc, char *argv[])
 {
+#ifdef HAVE_WINUSB_BIND
+   /* the copy started with administrator rights to move a DualShock 3
+    * to WinUSB or back (winusb_bind_request()), or an installer's */
+   int ret;
+   if (argc == 2 && winusb_bind_command(argv[1], &ret))
+      return ret;
+#endif
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+   return frontend_win32_main(argc, argv, rarch_main);
+#else
    return rarch_main(argc, argv, NULL);
+#endif
 }
 #endif
 
@@ -7008,6 +7931,9 @@ static void retroarch_print_features(void)
 #ifdef HAVE_RTGA
    _len += _PSUPP_BUF(buf, _len, SUPPORTS_RTGA,            "RTGA",            "TGA (RTGA) image loading/encoding");
 #endif
+#ifdef HAVE_RGIF
+   _len += _PSUPP_BUF(buf, _len, SUPPORTS_RGIF,            "RGIF",            "GIF (RGIF) image loading");
+#endif
 #ifdef HAVE_RWEBP
    _len += _PSUPP_BUF(buf, _len, SUPPORTS_RWEBP,           "RWEBP",           "WebP (RWEBP) image loading");
 #endif
@@ -7126,6 +8052,12 @@ static void retroarch_print_features(void)
 #endif
 #ifdef HAVE_RZSTD
    _len += _PSUPP_BUF(buf, _len, SUPPORTS_ZSTD,            "zstd",            "Zstandard support");
+#endif
+#ifdef HAVE_RBZIP2
+   _len += _PSUPP_BUF(buf, _len, SUPPORTS_BZIP2,           "bzip2",           "bzip2 support");
+#endif
+#ifdef HAVE_RRAR
+   _len += _PSUPP_BUF(buf, _len, SUPPORTS_RAR,             "rar",             "RAR support");
 #endif
 #ifdef HAVE_FFMPEG
    _len += _PSUPP_BUF(buf, _len, SUPPORTS_FFMPEG,          "FFmpeg",          "On-the-fly recording of gameplay with libavcodec");
@@ -7255,7 +8187,13 @@ static void retroarch_print_help(const char *arg0)
          "                                 "
          "  config selected in -c (or default). Multiple configs are\n"
          "                                 "
-         "  delimited by '|'.\n");
+         "  delimited by '|'. Their settings are written to the main\n"
+         "                                 "
+         "  config whenever it is saved, on exit included. To keep\n"
+         "                                 "
+         "  them out of it, put config_save_on_exit = \"false\" in\n"
+         "                                 "
+         "  the appended file.\n");
 #endif
 
    fputs(buf, stdout);
@@ -7268,7 +8206,8 @@ static void retroarch_print_help(const char *arg0)
          "                                 "
          "  files are loaded as multiple arguments. If a content\n"
          "                                 "
-         "  file is skipped, use a blank (\"\") command line argument.\n");
+         "  file is skipped, use a blank (\"\") command line argument.\n"
+         "      --session                  Runs one console per ROM given (2 to 4).\n");
 
 #ifdef HAVE_DYNAMIC
    strlcpy_append(buf, sizeof(buf), &_len,
@@ -7298,9 +8237,64 @@ static void retroarch_print_help(const char *arg0)
          "  how a particular subsystem wants content to be loaded.\n");
 
 #ifdef HAVE_LIBRETRODB
+   fputs(buf, stdout);
+   buf[0] = '\0';
+   _len   = 0;
+
    strlcpy_append(buf, sizeof(buf), &_len,
          "      --scan=PATH|FILE           "
-         "Import content from path.\n");
+         "Import content from path. Repeatable.\n"
+         "                                 "
+         "  The options from --scan-playlist on apply\n"
+         "                                 "
+         "  to the --scan, --scan-refresh or\n"
+         "                                 "
+         "  --scan-refresh-all before them. Without\n"
+         "                                 "
+         "  any, the scan is Fully Automatic.\n");
+   strlcpy_append(buf, sizeof(buf), &_len,
+         "      --scan-refresh=NAME|PATH   "
+         "Refresh a playlist by its saved scan settings.\n"
+         "      --scan-refresh-all         "
+         "Refresh each playlist that has saved settings.\n");
+   strlcpy_append(buf, sizeof(buf), &_len,
+         "      --scan-playlist=NAME       "
+         "Playlist to add to.\n"
+         "      --scan-database=NAME|first "
+         "Database to match: one by name, or the first\n"
+         "                                 "
+         "  that matches.\n"
+         "      --scan-match=MODE          "
+         "Database check: strict, loose or none.\n"
+         "      --scan-dat=FILE            "
+         "Arcade DAT file to match instead, strict unless\n"
+         "                                 "
+         "  --scan-match=loose.\n");
+   strlcpy_append(buf, sizeof(buf), &_len,
+         "      --scan-core=CORE           "
+         "Core: a path, a file name or a display name.\n"
+         "      --scan-exts=EXTS           "
+         "File extensions, separated by commas or spaces.\n"
+         "      --scan-no-recursive        "
+         "Do not scan subfolders.\n"
+         "      --scan-no-archives         "
+         "Do not look inside archives.\n");
+   strlcpy_append(buf, sizeof(buf), &_len,
+         "      --scan-overwrite           "
+         "Replace the playlist instead of adding to it.\n"
+         "      --scan-validate            "
+         "Drop entries for missing or unsupported files.\n"
+         "      --scan-omit-db-ref         "
+         "Look up thumbnails by the playlist name.\n");
+
+   fputs(buf, stdout);
+   buf[0] = '\0';
+   _len   = 0;
+#endif
+#ifdef HAVE_CLOUDSYNC
+   strlcpy_append(buf, sizeof(buf), &_len,
+         "      --cloudsync                "
+         "Run a cloud sync, then exit.\n");
 #endif
 
    strlcpy_append(buf, sizeof(buf), &_len,
@@ -7378,6 +8372,7 @@ static void retroarch_print_help(const char *arg0)
          "Path to record video file. Using mkv extension is recommended.\n"
          "      --recordconfig             "
          "Path to settings used during recording.\n"
+         "      --pyrowave-receive FILE     Receive a stream inside the frontend.\n"
          "      --size=WIDTHxHEIGHT        "
          "Overrides output video size when recording.\n");
 
@@ -7390,6 +8385,16 @@ static void retroarch_print_help(const char *arg0)
          "Detach program from the running console. Not relevant for all platforms.\n"
          "      --max-frames=NUMBER        "
          "Runs for the specified number of frames, then exits.\n");
+#ifdef HAVE_MCP
+   strlcpy_append(buf, sizeof(buf), &_len,
+         "      --mcp-stdio                "
+         "Serves MCP on stdin and stdout, for a client that starts RetroArch.\n");
+#endif
+#if defined(HAVE_VULKAN_CUSTOM_DRIVER) && !defined(ANDROID)
+   strlcpy_append(buf, sizeof(buf), &_len,
+         "      --vulkan-driver=system     "
+         "Starts with the system Vulkan driver, not the custom one, for this run.\n");
+#endif
 
 #ifdef HAVE_PATCH
    strlcpy_append(buf, sizeof(buf), &_len,
@@ -7621,6 +8626,283 @@ void handle_dbscan_finished(retro_task_t *task,
       void *task_data, void *user_data, const char *err);
 #endif
 
+#ifdef HAVE_LIBRETRODB
+/* Appends a @kind item for @arg; false if out of memory. */
+static bool retroarch_cli_scan_add(task_dbscan_item_t **items,
+      size_t *count, size_t *cap, enum task_dbscan_item_kind kind,
+      const char *arg)
+{
+   task_dbscan_item_t *item;
+
+   if (*count == *cap)
+   {
+      size_t n                  = *cap ? *cap * 2 : 4;
+      task_dbscan_item_t *grown = (task_dbscan_item_t*)realloc(*items,
+            n * sizeof(*grown));
+
+      if (!grown)
+         return false;
+      *items = grown;
+      *cap   = n;
+   }
+   item            = &(*items)[*count];
+   item->kind      = kind;
+   item->overrides = NULL;
+   item->arg       = NULL;
+   if (arg && !(item->arg = strdup(arg)))
+      return false;
+   (*count)++;
+   return true;
+}
+
+/* Sets scan option @c, one of @opts, on the latest of the @count
+ * items; a bad one ends the run before the config loads. */
+static void retroarch_cli_scan_option(task_dbscan_item_t *items,
+      size_t count, const struct option *opts, int c, const char *value)
+{
+   manual_content_scan_overrides_t *ov = NULL;
+   const char *err                     = NULL;
+   char **field                        = NULL;
+   char *copy                          = NULL;
+   size_t max_len                      = PATH_MAX_LENGTH - 1;
+
+   while (opts->val != c)
+      opts++;
+
+   if (!count)
+      err = "must follow a --scan";
+   else
+   {
+      if (!(ov = items[count - 1].overrides))
+         ov = items[count - 1].overrides =
+               manual_content_scan_overrides_new();
+      if (opts->has_arg)
+         copy = strdup(value);
+      if (!ov || (opts->has_arg && !copy))
+      {
+         fprintf(stderr, "out of memory\n");
+         exit(1);
+      }
+
+      switch (c)
+      {
+         case RA_OPT_SCAN_PLAYLIST:
+            /* A refresh writes its own playlist. */
+            if (items[count - 1].kind == TASK_DBSCAN_ITEM_REFRESH)
+               err     = "cannot follow --scan-refresh";
+            else if (items[count - 1].kind == TASK_DBSCAN_ITEM_REFRESH_ALL)
+               err     = "cannot follow --scan-refresh-all";
+            else
+            {
+               field   = &ov->playlist;
+               /* <name>.lpl.tmp fits a file name */
+               max_len = NAME_MAX_LENGTH - 9;
+            }
+            break;
+         case RA_OPT_SCAN_DATABASE:
+            if (string_is_equal(copy, "first"))
+            {
+               free(ov->database);
+               ov->database  = NULL;
+               ov->flags    |= MANUAL_CONTENT_SCAN_OVR_FIRST_DB;
+            }
+            else
+            {
+               ov->flags    &= ~MANUAL_CONTENT_SCAN_OVR_FIRST_DB;
+               field         = &ov->database;
+               max_len       = NAME_MAX_LENGTH - 1;
+            }
+            break;
+         case RA_OPT_SCAN_MATCH:
+            if (!*copy)
+               err       = "needs a value";
+            else if (string_is_equal(copy, "strict"))
+               ov->match = MANUAL_CONTENT_SCAN_USE_DB_STRICT;
+            else if (string_is_equal(copy, "loose"))
+               ov->match = MANUAL_CONTENT_SCAN_USE_DB_LOOSE;
+            else if (string_is_equal(copy, "none"))
+               ov->match = MANUAL_CONTENT_SCAN_USE_DB_NONE;
+            else
+               err       = "must be strict, loose or none";
+            ov->flags   |= MANUAL_CONTENT_SCAN_OVR_MATCH;
+            break;
+         case RA_OPT_SCAN_DAT:
+            field = &ov->dat;
+            break;
+         case RA_OPT_SCAN_CORE:
+            field = &ov->core;
+            break;
+         case RA_OPT_SCAN_EXTS:
+            {
+               /* Commas become spaces, runs of spaces one, ends trimmed */
+               char *out = copy;
+               const char *in;
+
+               for (in = copy; *in; in++)
+               {
+                  char ch = (*in == ',') ? ' ' : *in;
+                  if (ch != ' ' || (out > copy && out[-1] != ' '))
+                     *out++ = ch;
+               }
+               if (out > copy && out[-1] == ' ')
+                  out--;
+               *out  = '\0';
+               field = &ov->exts;
+            }
+            break;
+         case RA_OPT_SCAN_NO_RECURSIVE:
+            ov->flags |= MANUAL_CONTENT_SCAN_OVR_NO_RECURSIVE;
+            break;
+         case RA_OPT_SCAN_NO_ARCHIVES:
+            ov->flags |= MANUAL_CONTENT_SCAN_OVR_NO_ARCHIVES;
+            break;
+         case RA_OPT_SCAN_OVERWRITE:
+            ov->flags |= MANUAL_CONTENT_SCAN_OVR_OVERWRITE;
+            break;
+         case RA_OPT_SCAN_VALIDATE:
+            ov->flags |= MANUAL_CONTENT_SCAN_OVR_VALIDATE;
+            break;
+         case RA_OPT_SCAN_OMIT_DB_REF:
+            ov->flags |= MANUAL_CONTENT_SCAN_OVR_OMIT_DB_REF;
+            break;
+      }
+
+      if (field)
+      {
+         if (!*copy)
+            err = "needs a value";
+         else if (strlen(copy) > max_len)
+            err = "is too long";
+         else
+         {
+            free(*field);
+            *field = copy;
+            copy   = NULL;
+         }
+      }
+   }
+
+   free(copy);
+   if (err)
+   {
+      /* Before any --scan, no console yet on Windows. */
+      frontend_driver_attach_console();
+      fprintf(stderr, "--%s %s\n", opts->name, err);
+      exit(1);
+   }
+}
+
+/* What the chain told a run without --menu. */
+typedef struct
+{
+   task_dbscan_chain_result_t totals;
+   bool done;
+} retroarch_cli_scan_state_t;
+
+static void retroarch_cli_scan_done(
+      const task_dbscan_chain_result_t *res, void *user_data)
+{
+   retroarch_cli_scan_state_t *st = (retroarch_cli_scan_state_t*)user_data;
+
+   st->totals = *res;
+   st->done   = true;
+}
+
+static bool retroarch_cli_scan_running(void *data)
+{
+   return !((retroarch_cli_scan_state_t*)data)->done;
+}
+
+static void retroarch_cli_scan_menu_item(const char *name,
+      enum task_dbscan_outcome outcome,
+      const task_dbscan_result_t *res, void *user_data)
+{
+#ifdef HAVE_MENU
+   if (res)
+      handle_dbscan_finished(NULL, NULL, NULL, NULL);
+#endif
+}
+
+/* Runs the --scan @items through the scan chain, which owns them.
+ * With --menu the chain is pushed and the menu goes on.  Without, it
+ * is the whole run: the process exits 1 if any scan failed, else 0 if
+ * any added an entry, else 2. */
+static void retroarch_cli_scan(task_dbscan_item_t *items, size_t count,
+      bool menu, const char *content)
+{
+   retroarch_cli_scan_state_t st;
+   settings_t *settings = config_get_ptr();
+   int reinit_flags     = DRIVERS_CMD_ALL &
+         ~(DRIVER_VIDEO_MASK | DRIVER_AUDIO_MASK | DRIVER_MICROPHONE_MASK | DRIVER_INPUT_MASK | DRIVER_MIDI_MASK);
+
+   drivers_init(settings, reinit_flags, (enum driver_lifetime_flags)0, false);
+   retroarch_init_task_queue();
+
+   if (menu)
+   {
+      if (!task_push_dbscan_chain(items, count,
+            retroarch_cli_scan_menu_item, NULL, NULL))
+         fprintf(stderr, "out of memory\n");
+      return;
+   }
+
+#ifdef HAVE_THREADS
+   /* Threaded for this run whatever the setting: only there does the
+    * scan get its readers. */
+   if (!task_queue_is_threaded())
+   {
+      task_queue_set_threaded();
+      task_queue_check();
+   }
+#endif
+
+   if (content)
+      fprintf(stderr, "without --menu: ignoring \"%s\"\n",
+            content);
+
+   memset(&st, 0, sizeof(st));
+   if (task_push_dbscan_chain(items, count, NULL,
+         retroarch_cli_scan_done, &st))
+      task_queue_wait(retroarch_cli_scan_running, &st);
+   else
+      fprintf(stderr, "out of memory\n");
+
+   driver_uninit(DRIVERS_CMD_ALL, (enum driver_lifetime_flags)0);
+   task_queue_deinit();
+   exit((!st.done || st.totals.failed) ? 1 : st.totals.added ? 0 : 2);
+}
+#endif
+
+#ifdef HAVE_CLOUDSYNC
+/* The sync's verdict, where the waiting caller reads it. */
+static void retroarch_cloud_sync_finished(retro_task_t *task,
+      void *task_data, void *user_data, const char *err)
+{
+   *(int*)user_data = err ? EXIT_FAILURE : EXIT_SUCCESS;
+}
+
+/* Keeps task_queue_wait() going until the sync has reported */
+static bool retroarch_cloud_sync_pending(void *data)
+{
+   return *(const int*)data < 0;
+}
+
+/* Runs a cloud sync to its end on this thread. Returns EXIT_SUCCESS or
+ * EXIT_FAILURE, or -1 when no sync was queued. The queue's own wait
+ * blocks until a task finishes rather than polling on a clock; it also
+ * returns once the queue drains, by which time the sync's callback has
+ * run, so a result still unset there is a sync that never reported. */
+static int retroarch_cloud_sync_run(void)
+{
+   int result = -1;
+
+   if (!task_push_cloud_sync(retroarch_cloud_sync_finished, &result))
+      return -1;
+   task_queue_wait(retroarch_cloud_sync_pending, &result);
+   return (result < 0) ? EXIT_FAILURE : result;
+}
+#endif
+
 /**
  * retroarch_parse_input_and_config:
  * @argc                 : Count of (commandline) arguments.
@@ -7632,7 +8914,6 @@ void handle_dbscan_finished(retro_task_t *task,
  **/
 static bool retroarch_parse_input_and_config(
       struct rarch_state *p_rarch,
-      global_t *global,
       int argc, char *argv[])
 {
    unsigned i;
@@ -7643,6 +8924,7 @@ static bool retroarch_parse_input_and_config(
    bool                 cli_active = false;
    bool               cli_core_set = false;
    bool            cli_content_set = false;
+   bool                    session = false;
    recording_state_t *rec_st       = recording_state_get_ptr();
    runloop_state_t     *runloop_st = runloop_state_get_ptr();
    settings_t          *settings   = config_get_ptr();
@@ -7650,8 +8932,11 @@ static bool retroarch_parse_input_and_config(
    access_state_t *access_st       = access_state_get_ptr();
 #endif
 #ifdef HAVE_LIBRETRODB
-   retro_task_callback_t cb_task_dbscan
-                                   = NULL;
+   task_dbscan_item_t   *scan_items = NULL;
+   size_t                scan_count = 0;
+   size_t                  scan_cap = 0;
+   const char        *scan_conflict = NULL;
+   bool                    cli_scan = false;
 #endif
 
    const struct option opts[]      = {
@@ -7663,6 +8948,7 @@ static bool retroarch_parse_input_and_config(
       { "save",               1, NULL, 's' },
       { "fullscreen",         0, NULL, 'f' },
       { "record",             1, NULL, 'r' },
+      { "pyrowave-receive",   1, NULL, RA_OPT_PYROWAVE_RECEIVE },
       { "recordconfig",       1, NULL, RA_OPT_RECORDCONFIG },
       { "size",               1, NULL, RA_OPT_SIZE },
       { "verbose",            0, NULL, 'v' },
@@ -7703,6 +8989,7 @@ static bool retroarch_parse_input_and_config(
       { "detach",             0, NULL, 'D' },
       { "features",           0, NULL, RA_OPT_FEATURES },
       { "subsystem",          1, NULL, RA_OPT_SUBSYSTEM },
+      { "session",            0, NULL, RA_OPT_SESSION },
       { "max-frames",         1, NULL, RA_OPT_MAX_FRAMES },
       { "max-frames-ss",      0, NULL, RA_OPT_MAX_FRAMES_SCREENSHOT },
       { "max-frames-ss-path", 1, NULL, RA_OPT_MAX_FRAMES_SCREENSHOT_PATH },
@@ -7714,6 +9001,28 @@ static bool retroarch_parse_input_and_config(
       { "entryslot",          1, NULL, 'e' },
 #ifdef HAVE_LIBRETRODB
       { "scan",               1, NULL, RA_OPT_DATABASE_SCAN },
+      { "scan-refresh",       1, NULL, RA_OPT_SCAN_REFRESH },
+      { "scan-refresh-all",   0, NULL, RA_OPT_SCAN_REFRESH_ALL },
+      { "scan-playlist",      1, NULL, RA_OPT_SCAN_PLAYLIST },
+      { "scan-database",      1, NULL, RA_OPT_SCAN_DATABASE },
+      { "scan-match",         1, NULL, RA_OPT_SCAN_MATCH },
+      { "scan-dat",           1, NULL, RA_OPT_SCAN_DAT },
+      { "scan-core",          1, NULL, RA_OPT_SCAN_CORE },
+      { "scan-exts",          1, NULL, RA_OPT_SCAN_EXTS },
+      { "scan-no-recursive",  0, NULL, RA_OPT_SCAN_NO_RECURSIVE },
+      { "scan-no-archives",   0, NULL, RA_OPT_SCAN_NO_ARCHIVES },
+      { "scan-overwrite",     0, NULL, RA_OPT_SCAN_OVERWRITE },
+      { "scan-validate",      0, NULL, RA_OPT_SCAN_VALIDATE },
+      { "scan-omit-db-ref",   0, NULL, RA_OPT_SCAN_OMIT_DB_REF },
+#endif
+#ifdef HAVE_CLOUDSYNC
+      { "cloudsync",          0, NULL, RA_OPT_CLOUDSYNC },
+#endif
+#ifdef HAVE_MCP
+      { "mcp-stdio",          0, NULL, RA_OPT_MCP_STDIO },
+#endif
+#if defined(HAVE_VULKAN_CUSTOM_DRIVER) && !defined(ANDROID)
+      { "vulkan-driver",      1, NULL, RA_OPT_VULKAN_DRIVER },
 #endif
       { NULL, 0, NULL, 0 }
    };
@@ -7767,6 +9076,14 @@ static bool retroarch_parse_input_and_config(
       runloop_set_current_core_type(CORE_TYPE_DUMMY, false);
 
    path_clear(RARCH_PATH_SUBSYSTEM);
+   /* A load names its saves after its own content, or after the core
+    * when it has none: the content argument parsed below sets them
+    * again, and -s / -S override them after that. */
+   path_clear(RARCH_PATH_BASENAME);
+   *runloop_st->name.savefile      = '\0';
+   *runloop_st->name.savestate     = '\0';
+   *runloop_st->name.replay        = '\0';
+   *runloop_st->name.cheatfile     = '\0';
 
    retroarch_override_setting_free_state();
 
@@ -7782,7 +9099,7 @@ static bool retroarch_parse_input_and_config(
 #ifdef HAVE_CONFIGFILE
    runloop_st->flags              &= ~RUNLOOP_FLAG_OVERRIDES_ACTIVE;
 #endif
-   global->flags                  &= ~GLOB_FLG_CLI_LOAD_MENU_ON_ERR;
+   rarch_st.flags                  &= ~RARCH_FLAGS_CLI_LOAD_MENU_ON_ERR;
 
    /* Make sure we can call retroarch_parse_input several times ... */
    optind                          = 0;
@@ -7894,11 +9211,91 @@ static bool retroarch_parse_input_and_config(
                explicit_menu = true;
                break;
             case RA_OPT_DATABASE_SCAN:
+            case RA_OPT_SCAN_REFRESH:
+            case RA_OPT_SCAN_REFRESH_ALL:
 #ifdef HAVE_LIBRETRODB
-               verbosity_enable();
-               retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_DATABASE_SCAN, NULL);
+               {
+                  enum task_dbscan_item_kind kind = TASK_DBSCAN_ITEM_PATH;
+                  const char *arg                 = optarg;
+
+                  if (c == RA_OPT_SCAN_REFRESH)
+                  {
+                     if (!*arg)
+                     {
+                        frontend_driver_attach_console();
+                        fprintf(stderr, "--scan-refresh needs a value\n");
+                        exit(1);
+                     }
+                     kind = TASK_DBSCAN_ITEM_REFRESH;
+                  }
+                  else if (c == RA_OPT_SCAN_REFRESH_ALL)
+                  {
+                     kind = TASK_DBSCAN_ITEM_REFRESH_ALL;
+                     arg  = NULL;
+                  }
+                  /* Cut to fit the chain's path buffers, a path could
+                   * name a folder above the one asked for. */
+                  if (arg && strlen(arg) >= PATH_MAX_LENGTH)
+                  {
+                     frontend_driver_attach_console();
+                     fprintf(stderr, "--%s is too long\n",
+                           c == RA_OPT_SCAN_REFRESH ? "scan-refresh" : "scan");
+                     exit(1);
+                  }
+                  cli_scan = true;
+                  /* The totals and errors are the command's output: the
+                   * config's log_verbosity must not turn them off, which
+                   * on Windows detaches the console. */
+                  verbosity_enable();
+                  retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_VERBOSITY, NULL);
+                  retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_DATABASE_SCAN, NULL);
+                  if (!retroarch_cli_scan_add(&scan_items, &scan_count,
+                        &scan_cap, kind, arg))
+                  {
+                     fprintf(stderr, "out of memory\n");
+                     exit(1);
+                  }
+               }
 #endif
                break;
+            case RA_OPT_SCAN_PLAYLIST:
+            case RA_OPT_SCAN_DATABASE:
+            case RA_OPT_SCAN_MATCH:
+            case RA_OPT_SCAN_DAT:
+            case RA_OPT_SCAN_CORE:
+            case RA_OPT_SCAN_EXTS:
+            case RA_OPT_SCAN_NO_RECURSIVE:
+            case RA_OPT_SCAN_NO_ARCHIVES:
+            case RA_OPT_SCAN_OVERWRITE:
+            case RA_OPT_SCAN_VALIDATE:
+            case RA_OPT_SCAN_OMIT_DB_REF:
+#ifdef HAVE_LIBRETRODB
+               retroarch_cli_scan_option(scan_items, scan_count, opts, c,
+                     optarg);
+#endif
+               break;
+#if defined(HAVE_LIBRETRODB) && defined(HAVE_NETWORKING) && defined(HAVE_NETWORK_CMD) && defined(HAVE_COMMAND)
+            case RA_OPT_COMMAND:
+               scan_conflict = "--command";
+               break;
+#endif
+            case RA_OPT_CLOUDSYNC:
+#ifdef HAVE_CLOUDSYNC
+#ifdef HAVE_LIBRETRODB
+               scan_conflict = "--cloudsync";
+#endif
+               /* The sync's summary is the command's output. */
+               verbosity_enable();
+               retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_VERBOSITY, NULL);
+#endif
+               break;
+#ifdef HAVE_MCP
+            case RA_OPT_MCP_STDIO:
+               /* before anything else writes to stdout */
+               if (!command_mcp_stdio_claim())
+                  RARCH_ERR("[MCP] Could not take stdin and stdout.\n");
+               break;
+#endif
 
             /* Must handle '?' otherwise you get an infinite loop */
             case '?':
@@ -7913,6 +9310,21 @@ static bool retroarch_parse_input_and_config(
          }
       }
    }
+#ifdef HAVE_LIBRETRODB
+   /* Each of them is the whole run. */
+   if (cli_scan && scan_conflict)
+   {
+      const char *first = "--scan";
+
+      if (scan_items[0].kind == TASK_DBSCAN_ITEM_REFRESH)
+         first = "--scan-refresh";
+      else if (scan_items[0].kind == TASK_DBSCAN_ITEM_REFRESH_ALL)
+         first = "--scan-refresh-all";
+      fprintf(stderr, "%s cannot be combined with %s\n", first,
+            scan_conflict);
+      exit(1);
+   }
+#endif
    verbosity_enabled = verbosity_is_enabled();
    /* Enable logging to file if verbosity and log-file arguments were passed.
     * RARCH_OVERRIDE_SETTING_LOG_TO_FILE is set by the RA_OPT_LOG_FILE case above
@@ -7943,7 +9355,16 @@ static bool retroarch_parse_input_and_config(
 #if !defined(HAVE_DYNAMIC)
       config_load_file_salamander();
 #endif
-      config_load(global_get_ptr());
+      config_load();
+      /* The network clients took their settings before the file was
+       * read (the string fields point at the live buffers, the numeric
+       * ones were copied); hand them the loaded values. */
+#ifdef HAVE_SMBCLIENT
+      retroarch_smb_init();
+#endif
+#ifdef HAVE_NFSCLIENT
+      retroarch_nfs_init();
+#endif
 
       /* Remember the startup config path so "Save Main
        * Configuration" can find it after config_replace()
@@ -7964,6 +9385,16 @@ static bool retroarch_parse_input_and_config(
             settings->paths.log_dir);
 
    /* Second pass: All other arguments override the config file */
+#if defined(HAVE_VULKAN_CUSTOM_DRIVER) && !defined(ANDROID)
+   {
+      const char *env = getenv("RETROARCH_VULKAN_DRIVER");
+      if (string_is_equal(env, "system"))
+         vulkan_custom_driver_set_safe_mode(true);
+      else if (!string_is_empty(env))
+         RARCH_WARN("[Vulkan] Ignoring RETROARCH_VULKAN_DRIVER=%s: only \"system\" is known.\n",
+               env);
+   }
+#endif
    optind = 1;
 
    if (argc)
@@ -8155,10 +9586,7 @@ static bool retroarch_parse_input_and_config(
 #ifdef HAVE_NETWORK_CMD
             case RA_OPT_COMMAND:
 #ifdef HAVE_COMMAND
-               if (command_network_send((const char*)optarg))
-                  exit(0);
-               else
-                  retroarch_fail(1, "network_cmd_send()");
+               exit(command_network_send((const char*)optarg) ? 0 : 1);
 #endif
                break;
 #endif
@@ -8239,10 +9667,19 @@ static bool retroarch_parse_input_and_config(
                         retroarch_print_help(argv[0]);
                         retroarch_fail(1, "retroarch_parse_input()");
                      }
-                     rec_st->width  = (unsigned)w;
-                     rec_st->height = (unsigned)h;
+                     rec_st->out_dims = VIDEO_SCALE_PACK((unsigned)w,
+                           (unsigned)h);
                   }
                }
+               break;
+
+            case RA_OPT_PYROWAVE_RECEIVE:
+#ifdef HAVE_PYROWAVE
+               if (!record_pyrowave_receiver_start(optarg))
+                  retroarch_fail(1, "Could not start embedded PyroWave receiver.");
+#else
+               retroarch_fail(1, "PyroWave support is not enabled.");
+#endif
                break;
 
             case RA_OPT_RECORDCONFIG:
@@ -8272,6 +9709,10 @@ static bool retroarch_parse_input_and_config(
                      sizeof(runloop_st->subsystem_path));
                break;
 
+            case RA_OPT_SESSION:
+               session = true;
+               break;
+
             case RA_OPT_EOF_EXIT:
 #ifdef HAVE_BSV_MOVIE
                {
@@ -8293,6 +9734,9 @@ static bool retroarch_parse_input_and_config(
             case 'S':
             case 'v':
             case RA_OPT_LOG_FILE:
+#ifdef HAVE_MCP
+            case RA_OPT_MCP_STDIO:
+#endif
                break; /* Handled in the first pass */
 
             case '?':
@@ -8304,8 +9748,17 @@ static bool retroarch_parse_input_and_config(
 #endif
                break;
             case RA_OPT_LOAD_MENU_ON_ERROR:
-               global->flags |= GLOB_FLG_CLI_LOAD_MENU_ON_ERR;
+               rarch_st.flags |= RARCH_FLAGS_CLI_LOAD_MENU_ON_ERR;
                break;
+#if defined(HAVE_VULKAN_CUSTOM_DRIVER) && !defined(ANDROID)
+            case RA_OPT_VULKAN_DRIVER:
+               if (string_is_equal(optarg, "system"))
+                  vulkan_custom_driver_set_safe_mode(true);
+               else
+                  RARCH_WARN("[Vulkan] Ignoring --vulkan-driver=%s: only \"system\" is known.\n",
+                        optarg);
+               break;
+#endif
             case 'e':
                {
                   char *endptr;
@@ -8322,36 +9775,54 @@ static bool retroarch_parse_input_and_config(
                }
                break;
             case RA_OPT_DATABASE_SCAN:
-#ifdef HAVE_LIBRETRODB
+            case RA_OPT_SCAN_REFRESH:
+            case RA_OPT_SCAN_REFRESH_ALL:
+            case RA_OPT_SCAN_PLAYLIST:
+            case RA_OPT_SCAN_DATABASE:
+            case RA_OPT_SCAN_MATCH:
+            case RA_OPT_SCAN_DAT:
+            case RA_OPT_SCAN_CORE:
+            case RA_OPT_SCAN_EXTS:
+            case RA_OPT_SCAN_NO_RECURSIVE:
+            case RA_OPT_SCAN_NO_ARCHIVES:
+            case RA_OPT_SCAN_OVERWRITE:
+            case RA_OPT_SCAN_VALIDATE:
+            case RA_OPT_SCAN_OMIT_DB_REF:
+               /* Taken in the first pass. */
+               break;
+            case RA_OPT_CLOUDSYNC:
+#ifdef HAVE_CLOUDSYNC
                {
+                  int result                     = -1;
                   settings_t *settings           = config_get_ptr();
-                  bool show_hidden_files         = settings->bools.show_hidden_files;
-                  const char *directory_playlist = settings->paths.directory_playlist;
-                  const char *path_content_db    = settings->paths.path_content_database;
                   int reinit_flags               = DRIVERS_CMD_ALL &
                         ~(DRIVER_VIDEO_MASK | DRIVER_AUDIO_MASK | DRIVER_MICROPHONE_MASK | DRIVER_INPUT_MASK | DRIVER_MIDI_MASK);
 
-                  drivers_init(settings, reinit_flags, (enum driver_lifetime_flags)0, false);
-                  retroarch_init_task_queue();
-
-#ifdef HAVE_MENU
-                  if (explicit_menu)
-                     cb_task_dbscan = handle_dbscan_finished;
-#endif
-
-                  task_push_dbscan(
-                        directory_playlist,
-                        path_content_db,
-                        optarg, path_is_directory(optarg),
-                        show_hidden_files,
-                        cb_task_dbscan);
-
-                  if (!explicit_menu)
+                  if (!settings->bools.cloud_sync_enable)
                   {
-                     task_queue_wait(NULL, NULL);
-                     driver_uninit(DRIVERS_CMD_ALL, (enum driver_lifetime_flags)0);
+                     RARCH_WARN("[CloudSync] Cloud Sync is disabled, nothing to sync.\n");
                      exit(0);
                   }
+
+                  /* The sync is the whole run: what retroarch_main_init()
+                   * would set up for it, then the queue until it reports. */
+                  drivers_init(settings, reinit_flags, (enum driver_lifetime_flags)0, false);
+                  retroarch_init_task_queue();
+                  cloud_sync_find_driver(settings->arrays.cloud_sync_driver,
+                        "cloud sync driver", verbosity_is_enabled());
+
+                  if ((result = retroarch_cloud_sync_run()) < 0)
+                     result = EXIT_FAILURE;
+
+                  /* A blocking driver's worker, before what it calls
+                   * into is torn down. */
+                  cloud_sync_deinit(1000);
+                  driver_uninit(DRIVERS_CMD_ALL, (enum driver_lifetime_flags)0);
+                  task_queue_deinit();
+#ifdef HAVE_NETWORKING
+                  net_http_deinit();
+#endif
+                  exit(result);
                }
 #endif
                break;
@@ -8361,6 +9832,12 @@ static bool retroarch_parse_input_and_config(
          }
       }
    }
+
+#ifdef HAVE_LIBRETRODB
+   if (scan_items)
+      retroarch_cli_scan(scan_items, scan_count, explicit_menu,
+            (optind < argc) ? argv[optind] : NULL);
+#endif
 
 #ifdef HAVE_GIT_VERSION
    RARCH_LOG("RetroArch %s (Git %s)\n",
@@ -8387,6 +9864,19 @@ static bool retroarch_parse_input_and_config(
 #endif
    }
 
+   /* after the options: --host and --connect are known */
+   if (session)
+   {
+      enum msg_hash_enums why = MSG_UNKNOWN;
+      if (!core_session_request((const char *const*)(argv + optind),
+               (unsigned)(argc - optind),
+               !path_is_empty(RARCH_PATH_SUBSYSTEM), &why))
+      {
+         RARCH_ERR("%s\n", msg_hash_to_str(why));
+         retroarch_fail(1, "retroarch_parse_input()");
+      }
+   }
+
    if (optind < argc)
    {
       bool subsystem_path_is_empty = path_is_empty(RARCH_PATH_SUBSYSTEM);
@@ -8400,6 +9890,10 @@ static bool retroarch_parse_input_and_config(
          runloop_path_set_names();
          runloop_path_set_redirect(settings, p_rarch->dir_savefile,
                p_rarch->dir_savestate);
+         if (core_session_pending())
+            runloop_path_set_session_names(
+                  (const char *const*)(argv + optind),
+                  (unsigned)(argc - optind));
       }
       else
          runloop_path_set_special(argv + optind, argc - optind);
@@ -8433,9 +9927,9 @@ static bool retroarch_parse_input_and_config(
    /* Update global 'content launched from command
     * line' status flag */
    if (cli_active && (cli_core_set || cli_content_set))
-      global->flags |=  (GLOB_FLG_LAUNCHED_FROM_CLI);
+      rarch_st.flags |=  (RARCH_FLAGS_LAUNCHED_FROM_CLI);
    else
-      global->flags &= ~(GLOB_FLG_LAUNCHED_FROM_CLI);
+      rarch_st.flags &= ~(RARCH_FLAGS_LAUNCHED_FROM_CLI);
 
    /* Copy SRM/state dirs used, so they can be reused on reentrancy. */
    if (retroarch_override_setting_is_set(RARCH_OVERRIDE_SETTING_SAVE_PATH, NULL) &&
@@ -8499,7 +9993,207 @@ static bool retroarch_core_info_savestate_probe(void)
          && core_serialize_size() > 0;
 }
 
-bool retroarch_main_init(int argc, char *argv[])
+/* What a failed phase leaves behind: no core, no session, and the
+ * jmp_buf retroarch_fail() would land in dead. */
+static bool retroarch_main_init_fail(void)
+{
+   command_event(CMD_EVENT_CORE_DEINIT, NULL);
+   runloop_is_inited_clear();
+   rarch_st.flags &= ~RARCH_FLAGS_INIT_IN_PROGRESS;
+   return false;
+}
+
+/* Picks the driver of every kind from the configuration; the video,
+ * input and menu ones are required.  Reports through retroarch_fail(),
+ * so it runs under a live error_sjlj_context. */
+/* @audio: false when the running audio driver is carried across, so
+ * the table it runs on - the threaded wrapper's, say - is not swapped
+ * from under it. */
+static void retroarch_find_drivers(settings_t *settings,
+      bool verbosity_enabled, bool audio)
+{
+#ifdef HAVE_MENU
+   struct menu_state *menu_st    = menu_state_get_ptr();
+#endif
+   if (     audio
+         && !(audio_driver_find_driver(settings->arrays.audio_driver,
+               "audio driver", verbosity_enabled)))
+      retroarch_fail(1, "audio_driver_find()");
+   if (!video_driver_find_driver(settings,
+         "video driver", verbosity_enabled))
+      retroarch_fail(1, "video_driver_find_driver()");
+   if (!input_driver_find_driver(settings,
+         "input driver", verbosity_enabled))
+      retroarch_fail(1, "input_driver_find_driver()");
+
+   if (!camera_driver_find_driver("camera driver", verbosity_enabled))
+      retroarch_fail(1, "find_camera_driver()");
+
+#ifdef HAVE_BLUETOOTH
+   bluetooth_driver_ctl(RARCH_BLUETOOTH_CTL_FIND_DRIVER, NULL);
+#endif
+#ifdef HAVE_WIFI
+   wifi_driver_ctl(RARCH_WIFI_CTL_FIND_DRIVER, NULL);
+#endif
+#ifdef HAVE_CLOUDSYNC
+   cloud_sync_find_driver(settings->arrays.cloud_sync_driver,
+         "cloud sync driver", verbosity_enabled);
+#endif
+   location_driver_find_driver(settings->arrays.location_driver,
+         &location_driver_st,
+         "location driver", verbosity_enabled);
+#ifdef HAVE_MENU
+   {
+      const menu_ctx_driver_t *menu_ctx_new = menu_driver_find_driver(
+            settings, "menu driver", verbosity_enabled);
+      if (!menu_ctx_new)
+         retroarch_fail(1, "menu_driver_find_driver()");
+
+      /* If a menu driver instance is already allocated and the
+       * selected menu driver has changed since that instance was
+       * created - e.g. a configuration file specifying a different
+       * 'menu_driver' has just been loaded at runtime - the stale
+       * instance must be torn down here, while menu_st->driver_ctx
+       * still references the *old* driver (so that the correct
+       * free()/context_destroy() handlers are invoked on the old
+       * handle).
+       *
+       * Otherwise menu_driver_init() would skip (re)initialisation
+       * - because driver_data is non-NULL - and invoke the new
+       * driver's context_reset() on the old driver's handle,
+       * dereferencing it as the wrong type (crash). */
+      if (     menu_st->driver_data
+            &&  menu_st->driver_ctx
+            && (menu_st->driver_ctx != menu_ctx_new))
+      {
+         uint16_t menu_data_own = (menu_st->flags & MENU_ST_FLAG_DATA_OWN);
+#ifdef HAVE_THREADS
+         /* Same barrier as driver_uninit(): RARCH_MENU_CTL_DEINIT runs
+          * the old driver's context_destroy(), which frees the textures
+          * and fonts an in-flight threaded frame is still drawing with.
+          *
+          * No-op when threaded video is not active. */
+         video_thread_wait_idle();
+#endif
+         menu_st->flags        &= ~MENU_ST_FLAG_DATA_OWN;
+         menu_driver_ctl(RARCH_MENU_CTL_DEINIT, NULL);
+         menu_st->flags        |= menu_data_own;
+      }
+
+      menu_st->driver_ctx = menu_ctx_new;
+   }
+#endif
+}
+
+enum rarch_core_type retroarch_builtin_core_type(const char *fullpath)
+{
+   settings_t *settings              = config_get_ptr();
+   enum rarch_content_type cont_type = path_is_media_type(fullpath);
+#ifdef HAVE_IMAGEVIEWER
+   bool builtin_imageviewer          = settings->bools.multimedia_builtin_imageviewer_enable;
+#endif
+   bool builtin_mediaplayer          = settings->bools.multimedia_builtin_mediaplayer_enable;
+
+   switch (cont_type)
+   {
+      case RARCH_CONTENT_MOVIE:
+      case RARCH_CONTENT_MUSIC:
+         if (builtin_mediaplayer)
+         {
+            /* TODO/FIXME - it needs to become possible to
+             * switch between FFmpeg and MPV at runtime */
+#if defined(HAVE_MPV)
+            return CORE_TYPE_MPV;
+#elif defined(HAVE_FFMPEG)
+            return CORE_TYPE_FFMPEG;
+#elif defined(HAVE_WEBMPLAYER)
+            if (cont_type == RARCH_CONTENT_MOVIE
+#ifdef HAVE_RWMA
+                  || (cont_type == RARCH_CONTENT_MUSIC &&
+                     (string_is_equal_noncase(path_get_extension(fullpath), "wma") ||
+                      string_is_equal_noncase(path_get_extension(fullpath), "xwma") ||
+                      string_is_equal_noncase(path_get_extension(fullpath), "xma")))
+#endif
+               )
+               return CORE_TYPE_WEBM;
+#endif
+         }
+         break;
+#ifdef HAVE_IMAGEVIEWER
+      case RARCH_CONTENT_IMAGE:
+         if (builtin_imageviewer)
+            return CORE_TYPE_IMAGEVIEWER;
+         break;
+#endif
+      default:
+         break;
+   }
+   return CORE_TYPE_PLAIN;
+}
+
+#ifdef HAVE_DYNAMIC
+/* Content given without a core: the one installed core that supports
+ * it is used.  Otherwise the menu opens on the content and offers the
+ * cores that support it; with no menu, the log names the cores and the
+ * core init that follows fails. */
+static void retroarch_detect_cli_core(const char *content_path)
+{
+   core_info_list_t *list   = NULL;
+   const core_info_t *infos = NULL;
+   const core_info_t *found = NULL;
+   size_t count             = 0;
+   size_t installed         = 0;
+   size_t i;
+
+   command_event(CMD_EVENT_CORE_INFO_INIT, NULL);
+   if (core_info_get_list(&list) && list)
+      core_info_list_get_supported_cores(list, content_path,
+            &infos, &count);
+
+   /* An entry whose core file is gone keeps its info, not its path */
+   for (i = 0; i < count; i++)
+   {
+      if (!infos[i].path || !*infos[i].path)
+         continue;
+      if (!found)
+         found = &infos[i];
+      installed++;
+   }
+
+   if (installed == 1)
+   {
+      RARCH_LOG("[Core] \"%s\" is the one installed core supporting \"%s\".\n",
+            found->path, content_path);
+      path_set(RARCH_PATH_CORE, found->path);
+      retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_LIBRETRO, NULL);
+      return;
+   }
+
+#ifdef HAVE_MENU
+   if (menu_driver_detect_core_open(content_path))
+   {
+      path_clear(RARCH_PATH_CONTENT);
+      path_clear(RARCH_PATH_BASENAME);
+      runloop_set_current_core_type(CORE_TYPE_DUMMY, false);
+      return;
+   }
+#endif
+
+   if (!installed)
+      RARCH_ERR("[Core] No installed core supports \"%s\".\n", content_path);
+   else
+   {
+      RARCH_ERR("[Core] %u installed cores support \"%s\"; name one with -L:\n",
+            (unsigned)installed, content_path);
+      for (i = 0; i < count; i++)
+         if (infos[i].path && *infos[i].path)
+            RARCH_ERR("\t%s\n", infos[i].path);
+   }
+}
+#endif
+
+bool retroarch_main_init_core(int argc, char *argv[],
+      bool find_drivers, bool *verbosity)
 {
 #if defined(DEBUG) && defined(HAVE_DRMINGW)
    char log_file_name[128];
@@ -8508,11 +10202,7 @@ bool retroarch_main_init(int argc, char *argv[])
    bool           init_failed    = false;
    struct rarch_state *p_rarch   = &rarch_st;
    runloop_state_t *runloop_st   = runloop_state_get_ptr();
-   input_driver_state_t
-      *input_st                  = input_state_get_ptr();
    settings_t *settings          = config_get_ptr();
-   recording_state_t *rec_st     = recording_state_get_ptr();
-   global_t            *global   = global_get_ptr();
 #ifdef HAVE_ACCESSIBILITY
    access_state_t *access_st     = access_state_get_ptr();
    bool accessibility_enable     = false;
@@ -8524,31 +10214,47 @@ bool retroarch_main_init(int argc, char *argv[])
 
    core_info_set_savestate_probe(retroarch_core_info_savestate_probe);
 
-   input_st->osk_idx             = OSK_LOWERCASE_LATIN;
-   video_state_get_ptr()->main_flags |=  VIDEO_FLAG_ACTIVE;
-   AUDIO_FLAGS_SET(audio_state_get_ptr(), AUDIO_FLAG_ACTIVE);
+#ifdef HAVE_MENU
+   menu_st->osk_idx              = OSK_LOWERCASE_LATIN;
+#endif
+   /* The active bits answer the core's GET_AV_ENABLE during its init.
+    * Staged, the previous session's drivers are still up and present
+    * between stages, so the bits keep saying what those drivers can
+    * do (an audio driver that failed to start has none); the driver
+    * phase raises them for the new session. */
+   if (find_drivers)
+   {
+      video_state_get_ptr()->main_flags |=  VIDEO_FLAG_ACTIVE;
+      AUDIO_FLAGS_SET(audio_state_get_ptr(), AUDIO_FLAG_ACTIVE);
+   }
 
-   if (setjmp(global->error_sjlj_context) > 0)
+   if (setjmp(rarch_st.error_sjlj_context) > 0)
    {
       RARCH_ERR("%s: \"%s\"\n",
             msg_hash_to_str(MSG_FATAL_ERROR_RECEIVED_IN),
-            global_get_ptr()->error_string);
-      goto error;
+            rarch_st.error_string);
+      return retroarch_main_init_fail();
    }
 
    /* Mark error_sjlj_context as live. retroarch_fail checks this
     * before longjmp'ing; reinit-time driver_init failures that
     * reach retroarch_fail outside this function will log and
     * return rather than landing in a stale jmp_buf. */
-   global->flags |= GLOB_FLG_INIT_IN_PROGRESS;
+   rarch_st.flags |= RARCH_FLAGS_INIT_IN_PROGRESS;
 
-   global->flags |= GLOB_FLG_ERR_ON_INIT;
+   rarch_st.flags |= RARCH_FLAGS_ERR_ON_INIT;
 
    /* Have to initialise non-file logging once at the start... */
    retro_main_log_file_init(NULL, false);
 
    verbosity_enabled = retroarch_parse_input_and_config(p_rarch,
-         global_get_ptr(), argc, argv);
+         argc, argv);
+
+#if defined(HAVE_SSL) && defined(HAVE_NETWORKING)
+   /* Apply the persisted TLS certificate-verification policy to the active
+    * SSL backend before any HTTPS task (cloud sync, cheevos, updater) runs. */
+   ssl_socket_set_verify_mode(settings->uints.tls_verify_mode);
+#endif
 
 #ifdef __APPLE__
    /* This doesn't have to be apple specific but it's currently the only
@@ -8692,6 +10398,32 @@ bool retroarch_main_init(int argc, char *argv[])
             }
          }
       }
+#elif defined(HAVE_LIBNX)
+      {
+         frontend_state_t *frontend_st = frontend_state_get_ptr();
+         frontend_ctx_driver_t *frontend = frontend_st
+            ? frontend_st->current_frontend_ctx : NULL;
+
+         if (frontend && frontend->get_name && frontend->get_os)
+         {
+            char name[64];
+            char osbuf[64];
+            int major = 0, minor = 0;
+            frontend->get_name(name, sizeof(name));
+            frontend->get_os(osbuf, sizeof(osbuf), &major, &minor);
+            RARCH_LOG_OUTPUT(FILE_PATH_LOG_INFO
+                  " Running on: %s (%s %d.%d)\n",
+                  name, osbuf, major, minor);
+         }
+      }
+#endif
+#ifdef HAVE_OPENXR
+      {
+         char str_output[128];
+         strlcpy(str_output, "OpenXR support: enabled\n",
+               sizeof(str_output));
+         RARCH_LOG_OUTPUT("%s", str_output);
+      }
 #endif
       {
          char str_output[64];
@@ -8699,6 +10431,9 @@ bool retroarch_main_init(int argc, char *argv[])
             "===========================================================\n");
          RARCH_LOG_OUTPUT("%s", str_output);
       }
+#ifdef HAVE_LIBNX
+      libnx_log_boot_clocks();
+#endif
    }
 
 #if defined(DEBUG) && defined(HAVE_DRMINGW)
@@ -8710,131 +10445,90 @@ bool retroarch_main_init(int argc, char *argv[])
 #endif
 
    retroarch_validate_cpu_features();
-   retroarch_init_task_queue();
+   /* Startup builds the queue; a load onto a running session keeps
+    * it - and every task in flight - and applies the configuration. */
+   if (find_drivers)
+      retroarch_init_task_queue();
+   else
+      retroarch_task_queue_configure();
+#ifdef HAVE_CORE_SIGNATURES
+   /* Before the first core is opened, -L's and launcher intents' too */
+   {
+      char core_ext[16];
+#ifdef ANDROID
+      /* The app's own folder, never the one an intent extra names: none,
+       * and no seed this launch, when it couldn't be read */
+      const char *seed_dir = android_app_cores_dir();
+#else
+      const char *seed_dir = g_defaults.dirs[DEFAULT_DIR_CORE];
+#endif
+      if (!frontend_driver_get_core_extension(core_ext, sizeof(core_ext)))
+         core_ext[0] = '\0';
+      core_trust_runtime_init(NULL, seed_dir, core_ext);
+      core_trust_runtime_set_cores_dir(settings->paths.directory_libretro);
+   }
+#endif
 
    {
       const char    *fullpath  = p_rarch->path_content;
 
+#ifdef HAVE_MENU
+      menu_driver_media_open(NULL);
+#endif
       if (fullpath && *fullpath)
       {
-         enum rarch_content_type cont_type = path_is_media_type(fullpath);
-#ifdef HAVE_IMAGEVIEWER
-         bool builtin_imageviewer          = settings->bools.multimedia_builtin_imageviewer_enable;
-#endif
-         bool builtin_mediaplayer          = settings->bools.multimedia_builtin_mediaplayer_enable;
-
-         switch (cont_type)
+#ifdef HAVE_MENU
+         if (!(runloop_st->flags & RUNLOOP_FLAG_HAS_SET_CORE)
+               && !retroarch_override_setting_is_set(
+                  RARCH_OVERRIDE_SETTING_LIBRETRO, NULL)
+               && menu_driver_media_open(fullpath))
          {
-            case RARCH_CONTENT_MOVIE:
-            case RARCH_CONTENT_MUSIC:
-               if (builtin_mediaplayer)
-               {
-                  /* TODO/FIXME - it needs to become possible to
-                   * switch between FFmpeg and MPV at runtime */
-#if defined(HAVE_MPV)
-                  retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_LIBRETRO, NULL);
-                  runloop_set_current_core_type(CORE_TYPE_MPV, false);
-#elif defined(HAVE_FFMPEG)
-                  retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_LIBRETRO, NULL);
-                  runloop_set_current_core_type(CORE_TYPE_FFMPEG, false);
-#elif defined(HAVE_WEBMPLAYER)
-                  if (cont_type == RARCH_CONTENT_MOVIE)
-                  {
-                     retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_LIBRETRO, NULL);
-                     runloop_set_current_core_type(CORE_TYPE_WEBM, false);
-                  }
+            path_clear(RARCH_PATH_CONTENT);
+            path_clear(RARCH_PATH_BASENAME);
+            runloop_set_current_core_type(CORE_TYPE_DUMMY, false);
+         }
+         else
 #endif
-               }
-               break;
-#ifdef HAVE_IMAGEVIEWER
-            case RARCH_CONTENT_IMAGE:
-               if (builtin_imageviewer)
-               {
-                  retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_LIBRETRO, NULL);
-                  runloop_set_current_core_type(CORE_TYPE_IMAGEVIEWER, false);
-               }
-               break;
+         {
+            enum rarch_core_type builtin_type =
+               retroarch_builtin_core_type(fullpath);
+            if (builtin_type != CORE_TYPE_PLAIN)
+            {
+               retroarch_override_setting_set(RARCH_OVERRIDE_SETTING_LIBRETRO, NULL);
+               runloop_set_current_core_type(builtin_type, false);
+            }
+#ifdef HAVE_DYNAMIC
+            else if (   !(runloop_st->flags & RUNLOOP_FLAG_HAS_SET_CORE)
+                  && runloop_st->current_core_type == CORE_TYPE_PLAIN
+                  && path_is_empty(RARCH_PATH_CORE)
+                  && path_is_empty(RARCH_PATH_SUBSYSTEM))
+               retroarch_detect_cli_core(fullpath);
 #endif
-            default:
-               break;
          }
       }
    }
 
-   /* Pre-initialize all drivers
-    * Attempts to find a default driver for
-    * all driver types.
-    */
-   if (!(audio_driver_find_driver(settings->arrays.audio_driver,
-         "audio driver", verbosity_enabled)))
-      retroarch_fail(1, "audio_driver_find()");
-   if (!video_driver_find_driver(settings,
-         "video driver", verbosity_enabled))
-      retroarch_fail(1, "video_driver_find_driver()");
-   if (!input_driver_find_driver(settings,
-         "input driver", verbosity_enabled))
-      retroarch_fail(1, "input_driver_find_driver()");
+   /* Pre-initialize all drivers: find a driver of every kind.  The
+    * staged load has the previous session's drivers up at this point
+    * and finds after freeing them, in retroarch_main_init_drivers(). */
+   if (find_drivers)
+      retroarch_find_drivers(settings, verbosity_enabled, true);
 
-   if (!camera_driver_find_driver("camera driver", verbosity_enabled))
-      retroarch_fail(1, "find_camera_driver()");
-
-#ifdef HAVE_BLUETOOTH
-   bluetooth_driver_ctl(RARCH_BLUETOOTH_CTL_FIND_DRIVER, NULL);
-#endif
-#ifdef HAVE_WIFI
-   wifi_driver_ctl(RARCH_WIFI_CTL_FIND_DRIVER, NULL);
-#endif
 #ifdef HAVE_CLOUDSYNC
-   cloud_sync_find_driver(settings->arrays.cloud_sync_driver,
-         "cloud sync driver", verbosity_enabled);
-#endif
-   location_driver_find_driver(settings->arrays.location_driver,
-         &location_driver_st,
-         "location driver", verbosity_enabled);
-#ifdef HAVE_MENU
+   /* Content from the command line loads its save RAM below, before
+    * rarch_main() would push the startup sync. The sync runs first, so
+    * the core reads the save the server has. */
+   if (      find_drivers
+         && (rarch_st.flags & RARCH_FLAGS_LAUNCHED_FROM_CLI)
+         && !string_is_empty(p_rarch->path_content)
+         && settings->bools.cloud_sync_enable
+         && settings->uints.cloud_sync_sync_mode == CLOUD_SYNC_MODE_AUTOMATIC)
    {
-      const menu_ctx_driver_t *menu_ctx_new = menu_driver_find_driver(
-            settings, "menu driver", verbosity_enabled);
-      if (!menu_ctx_new)
-         retroarch_fail(1, "menu_driver_find_driver()");
-
-      /* If a menu driver instance is already allocated and the
-       * selected menu driver has changed since that instance was
-       * created - e.g. a configuration file specifying a different
-       * 'menu_driver' has just been loaded at runtime - the stale
-       * instance must be torn down here, while menu_st->driver_ctx
-       * still references the *old* driver (so that the correct
-       * free()/context_destroy() handlers are invoked on the old
-       * handle).
-       *
-       * Otherwise menu_driver_init() would skip (re)initialisation
-       * - because driver_data is non-NULL - and invoke the new
-       * driver's context_reset() on the old driver's handle,
-       * dereferencing it as the wrong type (crash). */
-      if (     menu_st->driver_data
-            &&  menu_st->driver_ctx
-            && (menu_st->driver_ctx != menu_ctx_new))
-      {
-         uint16_t menu_data_own = (menu_st->flags & MENU_ST_FLAG_DATA_OWN);
-#ifdef HAVE_THREADS
-         /* Same barrier as driver_uninit(): RARCH_MENU_CTL_DEINIT runs
-          * the old driver's context_destroy(), which frees the textures
-          * and fonts an in-flight threaded frame is still drawing with.
-          *
-          * No-op when threaded video is not active. */
-         video_driver_state_t *video_st = video_state_get_ptr();
-         if (     VIDEO_DRIVER_IS_THREADED_INTERNAL(video_st)
-               && video_st->thread_wrapper_active)
-            video_thread_wait_idle();
-#endif
-         menu_st->flags        &= ~MENU_ST_FLAG_DATA_OWN;
-         menu_driver_ctl(RARCH_MENU_CTL_DEINIT, NULL);
-         menu_st->flags        |= menu_data_own;
-      }
-
-      menu_st->driver_ctx = menu_ctx_new;
+      retroarch_cloud_sync_run();
+      rarch_st.flags |= RARCH_FLAGS_CLOUD_SYNC_AT_INIT;
    }
 #endif
+
    /* Enforce stored brightness if needed */
    if (frontend_driver_can_set_screen_brightness())
       frontend_driver_set_screen_brightness(settings->uints.screen_brightness);
@@ -8854,10 +10548,34 @@ bool retroarch_main_init(int argc, char *argv[])
    /* Handle core initialization failure */
    if (init_failed)
    {
+#ifdef HAVE_CORE_LOAD_CHECK
+      /* A startup core the check holds back falls back to the dummy
+       * core, parked to run again from there. Refused with no menu to
+       * ask on, it fails whatever --load-menu-on-error says. */
+      bool parked = false;
+      switch (core_load_check_startup_take())
+      {
+         case CORE_LOAD_STARTUP_NONE:
+            /* A marked load's refusal, before the dummy core's init
+             * probes that core: from a cached probe the menu would
+             * describe it as loaded */
+            task_content_load_refused(p_rarch->path_libretro);
+            break;
+         case CORE_LOAD_STARTUP_FAILED:
+            return retroarch_main_init_fail();
+         default:
+            parked = task_content_park_startup(p_rarch->path_libretro,
+                  p_rarch->path_content);
+            break;
+      }
+#endif
 #ifdef HAVE_DYNAMIC
       /* Check if menu was active prior to core initialization */
-      if (   (!(global->flags & GLOB_FLG_LAUNCHED_FROM_CLI))
-          ||   (global->flags & GLOB_FLG_CLI_LOAD_MENU_ON_ERR)
+      if (   (!(rarch_st.flags & RARCH_FLAGS_LAUNCHED_FROM_CLI))
+          ||   (rarch_st.flags & RARCH_FLAGS_CLI_LOAD_MENU_ON_ERR)
+#ifdef HAVE_CORE_LOAD_CHECK
+          ||   parked
+#endif
 #ifdef HAVE_MENU
           ||  (menu_st->flags & MENU_ST_FLAG_ALIVE)
 #endif
@@ -8896,11 +10614,11 @@ bool retroarch_main_init(int argc, char *argv[])
          /* Attempt initializing dummy core */
          runloop_st->current_core_type = CORE_TYPE_DUMMY;
          if (!command_event(CMD_EVENT_CORE_INIT, &runloop_st->current_core_type))
-            goto error;
+            return retroarch_main_init_fail();
       }
 #ifdef HAVE_DYNAMIC
       else /* Fall back to regular error handling */
-         goto error;
+         return retroarch_main_init_fail();
 #endif
    }
 
@@ -8909,17 +10627,78 @@ bool retroarch_main_init(int argc, char *argv[])
    command_event_init_cheats(
          settings->bools.apply_cheats_after_load,
          settings->paths.path_cheat_database,
+         settings->paths.path_cheat_user,
 #ifdef HAVE_BSV_MOVIE
-         input_st->bsv_movie_state_handle
+         input_state_get_ptr()->bsv_movie_state_handle
 #else
          NULL
 #endif
          );
 #endif
-   drivers_init(settings, DRIVERS_CMD_ALL, (enum driver_lifetime_flags)0, verbosity_enabled);
+   /* The jmp_buf dies with this frame; the next phase arms its own. */
+   rarch_st.flags &= ~RARCH_FLAGS_INIT_IN_PROGRESS;
+   *verbosity     = verbosity_enabled;
+   return true;
+}
+
+bool retroarch_main_init_drivers(bool staged,
+      bool verbosity_enabled)
+{
+   runloop_state_t *runloop_st   = runloop_state_get_ptr();
+   input_driver_state_t
+      *input_st                  = input_state_get_ptr();
+   settings_t *settings          = config_get_ptr();
+   recording_state_t *rec_st     = recording_state_get_ptr();
+   int init_flags                = DRIVERS_CMD_ALL;
+   int init_lifetime             = 0;
+
+   if (setjmp(rarch_st.error_sjlj_context) > 0)
+   {
+      RARCH_ERR("%s: \"%s\"\n",
+            msg_hash_to_str(MSG_FATAL_ERROR_RECEIVED_IN),
+            rarch_st.error_string);
+      return retroarch_main_init_fail();
+   }
+   rarch_st.flags |= RARCH_FLAGS_INIT_IN_PROGRESS;
+
+   if (staged)
+   {
+      /* The previous session's drivers go here, and the new core's
+       * hardware-render request goes around them: the request is for
+       * a context these drivers never built, so the teardown must
+       * not destroy it, and drivers_init builds it from the request
+       * once it is back. */
+      struct video_hw_request hw_request;
+      video_driver_hw_request_take(&hw_request);
+      /* Audio the next session would open the same way stays up
+       * through the stage, so what plays over the switch - the menu's
+       * sounds - is not paused for the rebuild of the rest. */
+      if (audio_driver_session_carry_ok())
+      {
+         init_flags     &= ~DRIVER_AUDIO_MASK;
+         init_lifetime   = DRIVER_LIFETIME_AUDIO_CARRIED;
+      }
+      /* drivers_init() is a few lines down: an input driver that can
+       * outlive the video driver is left running across the two */
+      driver_uninit(init_flags, DRIVER_LIFETIME_SESSION_SWITCH);
+      video_driver_hw_request_restore(&hw_request);
+
+      video_state_get_ptr()->main_flags |=  VIDEO_FLAG_ACTIVE;
+      AUDIO_FLAGS_SET(audio_state_get_ptr(), AUDIO_FLAG_ACTIVE);
+      retroarch_find_drivers(settings, verbosity_enabled,
+            (init_flags & DRIVER_AUDIO_MASK) != 0);
+   }
+
+   drivers_init(settings, init_flags,
+         (enum driver_lifetime_flags)init_lifetime, verbosity_enabled);
+#ifdef HAVE_CORE_SIGNATURES
+   core_trust_runtime_notify();
+#endif
+#ifdef HAVE_CORE_LOAD_CHECK
+   core_load_check_notify();
+#endif
 #ifdef HAVE_COMMAND
-   input_driver_deinit_command(input_st);
-   input_driver_init_command(input_st, settings);
+   input_driver_refresh_command(input_st, settings);
 #endif
 #ifdef HAVE_NETWORKGAMEPAD
    if (input_st->remote)
@@ -8935,7 +10714,9 @@ bool retroarch_main_init(int argc, char *argv[])
    command_event(CMD_EVENT_CONTROLLER_INIT, NULL);
 
 #ifdef HAVE_REWIND
-   command_event(CMD_EVENT_REWIND_INIT, NULL);
+   /* Set up on the frame after the load, before the core runs: the
+    * buffer is one full serialize of the core */
+   runloop_st->rewind_st.flags |= STATE_MGR_REWIND_ST_FLAG_INIT_PENDING;
 #endif
 
    if (*rec_st->path)
@@ -8943,7 +10724,7 @@ bool retroarch_main_init(int argc, char *argv[])
 
    command_event(CMD_EVENT_SET_PER_GAME_RESOLUTION, NULL);
 
-   global->flags                   &= ~GLOB_FLG_ERR_ON_INIT;
+   rarch_st.flags                   &= ~RARCH_FLAGS_ERR_ON_INIT;
    runloop_is_inited_set();
 
 #ifdef HAVE_DISCORD
@@ -8951,7 +10732,10 @@ bool retroarch_main_init(int argc, char *argv[])
       discord_state_t *discord_st = discord_state_get_ptr();
 
       if (command_event(CMD_EVENT_DISCORD_INIT, NULL))
-         discord_st->inited = true;
+      {
+         discord_st->inited       = true;
+         runloop_st->frame_work  |= RUNLOOP_WORK_DISCORD | RUNLOOP_WORK_PRESENCE;
+      }
    }
 #endif
 
@@ -8981,15 +10765,28 @@ bool retroarch_main_init(int argc, char *argv[])
    game_ai_init();
 #endif
 
-   global->flags &= ~GLOB_FLG_INIT_IN_PROGRESS;
+#if !defined(HAVE_DYNAMIC)
+   /* The first time this process's drivers are up, the core salamander
+    * launched has started. */
+   {
+      static bool salamander_cleared = false;
+      if (!salamander_cleared)
+      {
+         config_clear_salamander_pending();
+         salamander_cleared = true;
+      }
+   }
+#endif
+
+   rarch_st.flags &= ~RARCH_FLAGS_INIT_IN_PROGRESS;
    return true;
+}
 
-error:
-   command_event(CMD_EVENT_CORE_DEINIT, NULL);
-   runloop_is_inited_clear();
-   global->flags &= ~GLOB_FLG_INIT_IN_PROGRESS;
-
-   return false;
+bool retroarch_main_init(int argc, char *argv[])
+{
+   bool verbosity_enabled = false;
+   return retroarch_main_init_core(argc, argv, true, &verbosity_enabled)
+       && retroarch_main_init_drivers(false, verbosity_enabled);
 }
 
 #ifdef DEBUG
@@ -9007,6 +10804,12 @@ static void runloop_task_slow_handler(retro_task_t *task,
    static unsigned suppressed;
 
    if (!task)
+      return;
+
+   /* A content load's stages run the core's own load, unload and
+    * the driver rebuild: work the core and the drivers do, not task
+    * or list work, and no slicing can shorten retro_load_game. */
+   if (task_content_is_load_stage(task))
       return;
 
    if (task->handler == last_handler)
@@ -9030,6 +10833,97 @@ static void runloop_task_slow_handler(retro_task_t *task,
 }
 #endif
 
+/* Everything the queue takes from the configuration.  A session that
+ * comes up on the running queue - a content load - applies the
+ * settings here and leaves the queue itself alone: a change of
+ * Threaded Tasks takes effect at the next task_queue_check(), between
+ * frames, where the swap can join the worker without holding up a
+ * load. */
+#ifdef HAVE_THREADS
+/* The main thread runs the core and the menu, so the Games task: ahead
+ * of ordinary threads, never real time. */
+static thread_elevation_token_t retroarch_main_elevation;
+#endif
+
+void retroarch_main_thread_priority(bool raise)
+{
+#ifdef HAVE_THREADS
+   enum thread_elevation_result r = THREAD_ELEVATION_REFUSED;
+   if (!raise)
+      thread_elevation_lower_current(&retroarch_main_elevation);
+   else if ((r = thread_elevation_raise_current(THREAD_ELEVATION_TASK_GAMES,
+            &retroarch_main_elevation, NULL, NULL))
+         == THREAD_ELEVATION_GRANTED)
+      RARCH_LOG("[Core] Main thread priority raised.\n");
+   thread_elevation_note(THREAD_ELEVATION_SLOT_MAIN, r,
+         &retroarch_main_elevation, raise);
+#endif
+}
+
+void retroarch_task_queue_configure(void)
+{
+#ifdef HAVE_THREADS
+   settings_t *settings        = config_get_ptr();
+   bool threaded_enable        = settings->bools.threaded_data_runloop_enable;
+
+   /* Parallel tasks (shader stage compiles) get the cores left over
+    * once the main thread, the video thread and the one worker have
+    * theirs. */
+   {
+      unsigned cores = cpu_features_get_core_amount();
+      unsigned extra = cores > 3 ? cores - 3 : 0;
+#ifdef __EMSCRIPTEN__
+      /* these and the one worker fill PTHREAD_POOL_SIZE */
+      if (extra > 4)
+         extra = 4;
+#endif
+      task_queue_set_parallel_workers(extra);
+   }
+   if (threaded_enable)
+      task_queue_set_threaded();
+   else
+      task_queue_unset_threaded();
+   task_queue_set_prefer_fast_cores(settings->bools.thread_prefer_fast_cores);
+   /* The main thread runs the emulation loop; on a mixed-core part
+    * keep it off the slow cluster when asked. The task worker does the
+    * same for itself at start (task_queue_set_prefer_fast_cores above),
+    * the audio thread does in audio_thread_wrapper, the video thread
+    * in video_driver.c before video_init_thread(). */
+   if (settings->bools.thread_prefer_fast_cores)
+      sthread_prefer_fast_cores();
+   retroarch_main_thread_priority(settings->bools.main_thread_priority);
+#endif
+
+#ifdef DEBUG
+   /* Handlers that run on the thread that also drives the frame loop -
+    * every one with Threaded Tasks off, the main-thread ones with it
+    * on - are a visible stall when they do not return promptly, and
+    * the queue is the only place that can attribute one to a specific
+    * task rather than to "something in the frame".  Debug builds
+    * only: this exists to catch a regression during development, not
+    * to police release builds, and with no callback registered the
+    * queue reads no clock at all.
+    *
+    * The budget is a whole frame at 60Hz.  Handlers designed to be
+    * sliced (the budgeted directory walks, playlist parse and scan)
+    * aim far below it and consult the shared per-frame I/O window;
+    * anything crossing a full frame in one call is either
+    * unsliced work or a slice that has stopped honouring its
+    * budget. */
+   task_queue_set_slow_handler_cb(runloop_task_slow_handler, 16000);
+#endif
+
+   /* What one task_queue_check() may spend of the frame it runs in.
+    * Retirement: a burst of completions (a thumbnail scan, a bulk
+    * download) retires over several frames instead of one - at most
+    * 32 callbacks or 2 ms per check, whichever comes first. Handlers
+    * (unthreaded queue): 4 ms of handler time per check, the rest of
+    * the running list waits its turn. Both leave most of a 16.7 ms
+    * frame to the core; a blocking task_queue_wait() still loops
+    * until its condition holds. */
+   task_queue_set_budget(2000, 32, 4000);
+}
+
 void retroarch_init_task_queue(void)
 {
 #ifdef HAVE_THREADS
@@ -9048,38 +10942,120 @@ void retroarch_init_task_queue(void)
     * can each create one and then lock different objects. */
    net_http_init();
 #endif
+#ifdef HAVE_THREADS
+   task_queue_set_prefer_fast_cores(settings->bools.thread_prefer_fast_cores);
+#endif
    task_queue_init(threaded_enable, runloop_task_msg_queue_push);
 #ifdef HAVE_THREADS
    /* The queue falls back to running tasks on the caller's thread when
     * its worker or synchronisation primitives could not be created. */
    if (threaded_enable && !task_queue_is_threaded())
       RARCH_ERR("[Task] Threaded tasks were requested but could not be started; running tasks inline.\n");
-   /* The main thread runs the emulation loop; on a mixed-core part
-    * keep it off the slow cluster when asked. */
-   if (settings->bools.thread_prefer_fast_cores)
-      sthread_prefer_fast_cores();
+#endif
+   retroarch_task_queue_configure();
+}
+
+bool retroarch_main_deinit_begin(void)
+{
+   runloop_state_t     *runloop_st = runloop_state_get_ptr();
+   input_driver_state_t *input_st  = input_state_get_ptr();
+   if (!runloop_is_inited())
+   return false;
+   command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
+#ifdef HAVE_NETWORKING
+   /* Free netplay lobby state at shutdown. room_list and
+    * rooms_data are populated when browsing the netplay lobby
+    * and recycled on each refresh, but nothing frees them at
+    * exit, so the last-populated allocation leaks. This is the
+    * one-time teardown point: deinit_netplay() above runs on
+    * every session start/stop and must not free the lobby list
+    * (the menu may still be reading room_list to join a room). */
+   {
+      net_driver_state_t *net_st = networking_state_get_ptr();
+      netplay_rooms_free();
+      if (net_st->room_list)
+      {
+         free(net_st->room_list);
+         net_st->room_list  = NULL;
+      }
+      net_st->room_count = 0;
+#ifdef HAVE_NETPLAYDISCOVERY
+      /* Same story for the LAN discovery list, which is grown
+       * by the scan task and only ever truncated between
+       * scans. */
+      netplay_discovery_free_hosts();
+#endif
+   }
+#endif
+#ifdef HAVE_COMMAND
+   /* kept across a content load: the next session's driver init
+    * remakes them only if their settings changed */
+   if (!runloop_st->content_switching)
+      input_driver_deinit_command(input_st);
+#endif
+#ifdef HAVE_NETWORKGAMEPAD
+   if (input_st->remote)
+      input_remote_free(input_st->remote,
+            config_get_ptr()->uints.input_max_users);
+   input_st->remote = NULL;
+#endif
+   input_mapper_reset(&input_st->mapper);
+
+#ifdef HAVE_THREADS
+   if (runloop_st->flags & RUNLOOP_FLAG_USE_SRAM)
+      autosave_deinit();
 #endif
 
-#ifdef DEBUG
-   /* With Threaded Tasks off, task handlers run on the thread that
-    * also drives the frame loop, so a handler that does not return
-    * promptly is a visible stall - and the queue is the only place
-    * that can attribute one to a specific task rather than to
-    * "something in the frame".  Debug builds only: this exists to
-    * catch a regression during development, not to police release
-    * builds, and with no callback registered the queue reads no
-    * clock at all.
-    *
-    * The budget is a whole frame at 60Hz.  Handlers designed to be
-    * sliced (the budgeted directory walks, playlist parse and scan)
-    * aim far below it and consult the shared per-frame I/O window;
-    * anything crossing a full frame in one call is either
-    * unsliced work or a slice that has stopped honouring its
-    * budget. */
-   if (!threaded_enable)
-      task_queue_set_slow_handler_cb(runloop_task_slow_handler, 16000);
-   else
-      task_queue_set_slow_handler_cb(NULL, 0);
+#ifdef HAVE_PYROWAVE
+   if (!record_pyrowave_frontend_pause())
+#endif
+      command_event(CMD_EVENT_RECORD_DEINIT, NULL);
+
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+
+#ifdef HAVE_REWIND
+   command_event(CMD_EVENT_REWIND_DEINIT, NULL);
+#endif
+#ifdef HAVE_CHEATS
+   cheat_manager_state_free();
+#endif
+#ifdef HAVE_BSV_MOVIE
+   movie_stop(input_st);
+#endif
+   command_event_core_deinit_begin();
+   return true;
+}
+
+bool retroarch_main_deinit_pending(void)
+{
+   return command_event_core_deinit_pending()
+#ifdef HAVE_PYROWAVE
+      || (record_pyrowave_frontend_active() && record_pyrowave_reset_pending())
+#endif
+      ;
+}
+
+void retroarch_main_deinit_finish(void)
+{
+   command_event_core_deinit_finish();
+
+   content_deinit();
+
+   runloop_path_deinit_subsystem();
+   path_deinit_savefile();
+
+   runloop_is_inited_clear();
+
+#ifdef HAVE_CLOUDSYNC
+   /* The save RAM is on disk and no core owns it.  On the way out
+    * the task queue has already been drained, so a sync is not
+    * started there. */
+   if (rarch_st.flags & RARCH_FLAGS_CLOUD_SYNC_ON_DEINIT)
+   {
+      rarch_st.flags &= ~RARCH_FLAGS_CLOUD_SYNC_ON_DEINIT;
+      if (!(runloop_state_get_ptr()->flags & RUNLOOP_FLAG_SHUTDOWN_INITIATED))
+         task_push_cloud_sync(NULL, NULL);
+   }
 #endif
 }
 
@@ -9110,6 +11086,9 @@ bool retroarch_ctl(enum rarch_ctl_state state, void *data)
          break;
 #endif /* HAVE_XDELTA */
 #endif /* HAVE_PATCH */
+      case RARCH_CTL_UNSET_LAUNCHED_FROM_CLI:
+         p_rarch->flags &= ~RARCH_FLAGS_LAUNCHED_FROM_CLI;
+         break;
       case RARCH_CTL_IS_DUMMY_CORE:
          return runloop_st->current_core_type == CORE_TYPE_DUMMY;
       case RARCH_CTL_IS_CORE_LOADED:
@@ -9157,75 +11136,15 @@ bool retroarch_ctl(enum rarch_ctl_state state, void *data)
                &&  (runloop_st->secondary_lib_handle != NULL);
 #endif
       case RARCH_CTL_MAIN_DEINIT:
-         {
-            input_driver_state_t *input_st = input_state_get_ptr();
-            if (!runloop_is_inited())
-               return false;
-            command_event(CMD_EVENT_NETPLAY_DEINIT, NULL);
-#ifdef HAVE_NETWORKING
-            /* Free netplay lobby state at shutdown. room_list and
-             * rooms_data are populated when browsing the netplay lobby
-             * and recycled on each refresh, but nothing frees them at
-             * exit, so the last-populated allocation leaks. This is the
-             * one-time teardown point: deinit_netplay() above runs on
-             * every session start/stop and must not free the lobby list
-             * (the menu may still be reading room_list to join a room). */
-            {
-               net_driver_state_t *net_st = networking_state_get_ptr();
-               netplay_rooms_free();
-               if (net_st->room_list)
-               {
-                  free(net_st->room_list);
-                  net_st->room_list  = NULL;
-               }
-               net_st->room_count = 0;
-#ifdef HAVE_NETPLAYDISCOVERY
-               /* Same story for the LAN discovery list, which is grown
-                * by the scan task and only ever truncated between
-                * scans. */
-               netplay_discovery_free_hosts();
-#endif
-            }
-#endif
-#ifdef HAVE_COMMAND
-            input_driver_deinit_command(input_st);
-#endif
-#ifdef HAVE_NETWORKGAMEPAD
-            if (input_st->remote)
-               input_remote_free(input_st->remote,
-                     config_get_ptr()->uints.input_max_users);
-            input_st->remote = NULL;
-#endif
-            input_mapper_reset(&input_st->mapper);
-
-#ifdef HAVE_THREADS
-            if (runloop_st->flags & RUNLOOP_FLAG_USE_SRAM)
-               autosave_deinit();
-#endif
-
-            command_event(CMD_EVENT_RECORD_DEINIT, NULL);
-
-            command_event(CMD_EVENT_SAVE_FILES, NULL);
-
-#ifdef HAVE_REWIND
-            command_event(CMD_EVENT_REWIND_DEINIT, NULL);
-#endif
-#ifdef HAVE_CHEATS
-            cheat_manager_state_free();
-#endif
-#ifdef HAVE_BSV_MOVIE
-            movie_stop(input_st);
-#endif
-            command_event(CMD_EVENT_CORE_DEINIT, NULL);
-
-            content_deinit();
-
-            runloop_path_deinit_subsystem();
-            path_deinit_savefile();
-
-            runloop_is_inited_clear();
-
-         }
+         if (!retroarch_main_deinit_begin())
+            return false;
+         /* In one go: reached on exit and from the load at startup,
+          * before the first frame.  A load from the menu waits these
+          * out a frame at a time (task_content.c). */
+         /* An overwrite's backup load can start its save. */
+         content_wait_for_load_state_task();
+         content_wait_for_save_state_task();
+         retroarch_main_deinit_finish();
          break;
 #ifdef HAVE_CONFIGFILE
       case RARCH_CTL_SET_BLOCK_CONFIG_READ:
@@ -9244,6 +11163,8 @@ bool retroarch_ctl(enum rarch_ctl_state state, void *data)
          }
          break;
       case RARCH_CTL_CORE_OPTION_UPDATE_DISPLAY:
+         /* Asked after option value changes */
+         ui_companion_driver_notify_core_options();
          if (   runloop_st->core_options
              && runloop_st->core_options_callback.update_display)
          {
@@ -9319,6 +11240,8 @@ bool retroarch_ctl(enum rarch_ctl_state state, void *data)
 
             memset(&input_st->analog_requested, 0,
                   sizeof(input_st->analog_requested));
+            memset(&input_st->touchpad_requested, 0,
+                  sizeof(input_st->touchpad_requested));
          }
          break;
       case RARCH_CTL_SET_SHUTDOWN:
@@ -9535,9 +11458,8 @@ size_t retroarch_get_capabilities(enum rarch_capabilities type,
 
 void retroarch_fail(int err_code, const char *err)
 {
-   global_t *global                = global_get_ptr();
-   strlcpy(global->error_string, err,
-         sizeof(global->error_string));
+   strlcpy(rarch_st.error_string, err,
+         sizeof(rarch_st.error_string));
 
    /* Only longjmp if retroarch_main_init's setjmp is still live.
     * Outside that scope (e.g. when drivers_init runs from
@@ -9554,8 +11476,8 @@ void retroarch_fail(int err_code, const char *err)
     * than crashing. The caller (drivers_init) will see the
     * subsystem fail to init and that subsystem's downstream code
     * is expected to NULL-check its driver pointers. */
-   if (global->flags & GLOB_FLG_INIT_IN_PROGRESS)
-      longjmp(global->error_sjlj_context, err_code);
+   if (rarch_st.flags & RARCH_FLAGS_INIT_IN_PROGRESS)
+      longjmp(rarch_st.error_sjlj_context, err_code);
 
    RARCH_ERR("[Core] retroarch_fail outside retroarch_main_init: %s\n",
          err);
@@ -9566,10 +11488,9 @@ bool should_quit_on_close(void)
 {
 #ifdef HAVE_MENU
    settings_t *settings   = config_get_ptr();
-   global_t   *global     = global_get_ptr();
    if (       ((settings->uints.quit_on_close_content ==
                QUIT_ON_CLOSE_CONTENT_CLI)
-            && (global->flags & GLOB_FLG_LAUNCHED_FROM_CLI))
+            && (rarch_st.flags & RARCH_FLAGS_LAUNCHED_FROM_CLI))
             || (settings->uints.quit_on_close_content ==
                QUIT_ON_CLOSE_CONTENT_ENABLED)
       )
@@ -9578,21 +11499,34 @@ bool should_quit_on_close(void)
    return false;
 }
 
-/*
- * Also saves configuration files to disk,
- * and (optionally) autosave state.
- */
-bool retroarch_main_quit(void)
+/* Quitting, in two halves around the wait for the auto save-state the
+ * first half pushes: the state file is only whole once its task is
+ * through, and the runtime log, remaps and config written by the second
+ * half are the quit's last word.  retroarch_main_quit() waits between
+ * the halves in one go; a quit from inside the frame loop
+ * (retroarch_main_quit_staged()) returns to the loop between them, which
+ * presents the last frame and the "Saving state" notice while the state
+ * is written and finishes the quit once it is.
+ *
+ * Returns whether this is the quit's first pass, the one that saves
+ * what a quit saves; false once shutdown has already begun. */
+static bool retroarch_main_quit_begin(void)
 {
    runloop_state_t *runloop_st   = runloop_state_get_ptr();
    video_driver_state_t*video_st = video_state_get_ptr();
    settings_t *settings          = config_get_ptr();
+#if !defined(HAVE_DYNAMIC)
    bool config_save_on_exit      = settings->bools.config_save_on_exit;
+#endif
 
    /* Let the desktop companion snapshot its window/dock layout into
     * settings_t before the config is written below; its own
     * deinit runs only after the run loop has left, too late. */
    ui_companion_event_command(CMD_EVENT_QUIT);
+#ifdef HAVE_VIDEO_WINDOWS
+   /* And the bounds the screen windows were left at */
+   video_driver_take_window_bounds();
+#endif
 
    /* Restore video driver before saving */
    video_driver_restore_cached(settings);
@@ -9630,20 +11564,41 @@ bool retroarch_main_quit(void)
          discord_st->ready       = false;
       }
       discord_st->inited         = false;
+      runloop_st->frame_work    &= ~RUNLOOP_WORK_DISCORD;
+#ifndef HAVE_MIST
+      runloop_st->frame_work    &= ~RUNLOOP_WORK_PRESENCE;
+#endif
    }
 #endif
 
-   if (!(runloop_st->flags & RUNLOOP_FLAG_SHUTDOWN_INITIATED))
+   if (runloop_st->flags & RUNLOOP_FLAG_SHUTDOWN_INITIATED)
+      return false;
+#ifdef HAVE_PYROWAVE
+   /* quit_pending is published after begin returns; end a frontend stream
+    * now rather than treating this teardown as a content transition. */
+   record_pyrowave_stop();
+#endif
+   recording_gpu_stop();
+   if (recording_state_get_ptr()->start_pending)
+      command_event(CMD_EVENT_RECORD_DEINIT, NULL);
+   if (   settings->bools.savestate_auto_save
+       && runloop_st->current_core_type != CORE_TYPE_DUMMY)
+      command_event_save_auto_state();
+   return true;
+}
+
+/* The second half, once no state task is writing; first as
+ * retroarch_main_quit_begin() returned it. */
+static void retroarch_main_quit_finish(bool first)
+{
+   runloop_state_t *runloop_st   = runloop_state_get_ptr();
+   settings_t *settings          = config_get_ptr();
+#if defined(HAVE_DYNAMIC)
+   bool config_save_on_exit      = settings->bools.config_save_on_exit;
+#endif
+
+   if (first)
    {
-      if (   settings->bools.savestate_auto_save
-          && runloop_st->current_core_type != CORE_TYPE_DUMMY)
-         command_event_save_auto_state();
-
-      /* If any save states are in progress, wait
-       * until all tasks are complete (otherwise
-       * save state file may be truncated) */
-      content_wait_for_save_state_task();
-
       runloop_runtime_log_deinit(runloop_st,
             settings->bools.content_runtime_log,
             settings->bools.content_runtime_log_aggregate,
@@ -9705,15 +11660,108 @@ bool retroarch_main_quit(void)
    game_ai_shutdown();
 #endif
 
-#if defined(WEBOS) && defined(HAVE_WAYLAND)
-   shutdown_webos_contexts();
-#endif
+}
 
-#ifdef HAVE_SMBCLIENT
-   smb_shutdown();
-#endif
+/* A state task the quit has to see through: a save still writing, or
+ * the load a save over an existing file makes first, into the undo
+ * buffer - its callback pushes the save itself, so the save is not
+ * pending until that load is through.  The callback clears the one and
+ * sets the other in one go on this thread, so between the two flags
+ * there is no moment with neither. */
+static bool retroarch_quit_state_task_pending(void *data)
+{
+   (void)data;
+   return content_save_state_in_progress(NULL)
+       || content_load_state_in_progress(NULL);
+}
 
+/* Also saves configuration files to disk, and (optionally) the auto
+ * save-state, waiting for it to be written. */
+bool retroarch_main_quit(void)
+{
+   bool first = retroarch_main_quit_begin();
+   /* A state task still writing - the auto-save just pushed, or one
+    * the user started - would leave a truncated file behind the exit. */
+   if (first)
+      task_queue_wait(retroarch_quit_state_task_pending, NULL);
+   retroarch_main_quit_finish(first);
    return true;
+}
+
+/* CMD_EVENT_QUIT: a quit asked for from inside the frame loop - the
+ * menu, the quit hotkey, the window's close button, a platform's
+ * request handled there.  While a state is still being written the
+ * loop keeps presenting until it is (runloop_iterate() asks
+ * retroarch_main_quit_poll() each frame) instead of freezing on it.
+ *
+ * Blocks as retroarch_main_quit() does where the loop cannot carry
+ * the wait: with no window to present into, and on the consoles whose
+ * frame pumps the system's own messages (the applet and APT loops in
+ * runloop_check_state(), which a waiting frame does not reach).  A
+ * quit the operating system forces calls retroarch_main_quit()
+ * directly and blocks too: the process may end the moment it returns. */
+bool retroarch_main_quit_staged(void)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+#if !defined(HAVE_LIBNX) && !defined(_3DS)
+   video_driver_state_t *video_st = video_state_get_ptr();
+   bool first;
+#endif
+
+   if (runloop_st->quit_pending)
+      return true;
+#if defined(HAVE_LIBNX) || defined(_3DS)
+   return retroarch_main_quit();
+#else
+   if (    (!video_st->current_video
+         || !video_st->data
+         || !video_st->current_video->alive
+         || !video_st->current_video->alive(video_st->data))
+         && !recording_gpu_pending())
+      return retroarch_main_quit();
+
+   first = retroarch_main_quit_begin();
+   if (!first || (!retroarch_quit_state_task_pending(NULL) && !recording_gpu_pending()))
+   {
+      retroarch_main_quit_finish(first);
+      return true;
+   }
+
+   /* The core is not run again (core_run's guard): the state task may
+    * be serializing it, and the session ends with this quit. */
+   runloop_st->quit_pending    = true;
+   runloop_st->content_closing = true;
+   if (retroarch_quit_state_task_pending(NULL))
+   {
+      const char *_msg = msg_hash_to_str(MSG_SAVING_STATE);
+      runloop_msg_queue_push(_msg, strlen(_msg), 1, 180, true,
+            NULL, MESSAGE_QUEUE_ICON_DEFAULT,
+            MESSAGE_QUEUE_CATEGORY_INFO);
+   }
+   return true;
+#endif
+}
+
+/* Asked once a frame while a staged quit waits: true once the state is
+ * written and the quit finished, when the loop is to end. */
+bool retroarch_main_quit_poll(void)
+{
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+
+   if (!runloop_st->quit_pending)
+      return false;
+   recording_gpu_poll();
+   if (retroarch_quit_state_task_pending(NULL) || recording_gpu_pending())
+      return false;
+   runloop_st->quit_pending = false;
+   retroarch_main_quit_finish(true);
+   return true;
+}
+
+void retroarch_main_quit_failure(void)
+{
+   rarch_st.flags                 |= RARCH_FLAGS_QUIT_FAILURE;
+   runloop_state_get_ptr()->flags |= RUNLOOP_FLAG_SHUTDOWN_INITIATED;
 }
 
 enum retro_language retroarch_get_language_from_iso(const char *iso639)
@@ -9754,6 +11802,7 @@ enum retro_language retroarch_get_language_from_iso(const char *iso639)
       {"sk", RETRO_LANGUAGE_SLOVAK},
       {"fa", RETRO_LANGUAGE_PERSIAN},
       {"he", RETRO_LANGUAGE_HEBREW},
+      {"iw", RETRO_LANGUAGE_HEBREW}, /* Java and Android name Hebrew "iw" */
       {"ast", RETRO_LANGUAGE_ASTURIAN},
       {"fi", RETRO_LANGUAGE_FINNISH},
       {"id", RETRO_LANGUAGE_INDONESIAN},
@@ -9803,7 +11852,7 @@ void retroarch_favorites_init(void)
    playlist_config.fuzzy_archive_match = settings ? settings->bools.playlist_fuzzy_archive_match : false;
    playlist_config_set_base_content_directory(&playlist_config, NULL);
 
-   if (!settings)
+   if (!settings || (rarch_st.flags & RARCH_FLAGS_USER_DIRS_HELD))
       return;
 
    if (content_favorites_size >= 0)

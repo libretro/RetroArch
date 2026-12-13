@@ -1,29 +1,21 @@
+#include <retro_posix_source.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
 #include <formats/cdfs.h>
 
 #include <retro_miscellaneous.h>
 #include <compat/strl.h>
-#include <file/file_path.h>
-#include <string/stdstring.h>
 
-#ifdef HAVE_CHD
-#include <streams/chd_stream.h>
-#endif
 
-/* This TU is deliberately kept as a single translation unit but is
- * organised in two layers:
- *
- *  - the pure layer (everything through cdfs_parse_cue): ISO-9660
- *    sector/directory/file logic plus cue-sheet parsing.  It only ever
- *    reads through an already-open track->stream or a caller-supplied
- *    memory buffer, and never opens a path.  Entry points:
- *    cdfs_track_from_stream(), cdfs_parse_cue(), cdfs_open_file() and
- *    the read/seek family.
- *
- *  - the path adapter layer (cdfs_open_cue_track onward): resolves
- *    filenames, opens cue/bin/iso/chd files via intfstream, then hands
- *    the resulting stream to the pure layer.  file_path.h and the VFS
- *    are only used here.  Callers that already hold a stream (or an
- *    in-memory image) can skip this layer entirely. */
+/* ISO-9660 sector/directory/file logic plus cue-sheet parsing. It only
+ * ever reads through an already-open track->stream or a caller-supplied
+ * memory buffer, and never opens a path: streams/cdfs_file.c resolves
+ * filenames, opens cue/bin/iso/chd files and hands the stream in here.
+ * Entry points: cdfs_track_from_stream(), cdfs_parse_cue(),
+ * cdfs_open_file() and the read/seek family. */
 
 static void cdfs_determine_sector_size(cdfs_track_t* track)
 {
@@ -43,7 +35,9 @@ static void cdfs_determine_sector_size(cdfs_track_t* track)
     */
 
    /* The boot record or primary volume descriptor is always at sector 16 and will contain a "CD001" marker */
-   intfstream_seek(track->stream, toc_sector * 2352 + track->first_sector_offset, SEEK_SET);
+   if (intfstream_seek(track->stream, (int64_t)toc_sector * 2352
+            + track->first_sector_offset, SEEK_SET) < 0)
+      return;
    if (intfstream_read(track->stream, &buffer, sizeof(buffer)) != (int64_t)sizeof(buffer))
       return;
 
@@ -93,10 +87,12 @@ static void cdfs_determine_sector_size(cdfs_track_t* track)
    }
 }
 
-static void cdfs_determine_sector_size_from_file_size(cdfs_track_t* track)
+void cdfs_track_sector_size_from_length(cdfs_track_t* track)
 {
-   /* attempt to determine stream_sector_size from file size */
-   size_t _len = intfstream_get_size(track->stream);
+   /* attempt to determine stream_sector_size from the stream's length */
+   int64_t _len = intfstream_get_size(track->stream);
+   if (_len <= 0)
+      return;
 
    if ((_len % 2352) == 0)
    {
@@ -118,18 +114,26 @@ static void cdfs_determine_sector_size_from_file_size(cdfs_track_t* track)
    }
 }
 
-static void cdfs_seek_track_sector(cdfs_track_t* track, unsigned int sector)
+static bool cdfs_seek_track_sector(cdfs_track_t* track, unsigned int sector)
 {
-   intfstream_seek(track->stream,
-           sector * track->stream_sector_size
-         + track->stream_sector_header_size
-         + track->first_sector_offset, SEEK_SET);
+   uint64_t offset = (uint64_t)sector * track->stream_sector_size
+      + track->stream_sector_header_size + track->first_sector_offset;
+   if (offset > INT64_MAX)
+      return false;
+   return intfstream_seek(track->stream, (int64_t)offset, SEEK_SET) >= 0;
+}
+
+static bool cdfs_read_track_sector(cdfs_track_t* track,
+      unsigned int sector, void *buffer)
+{
+   return cdfs_seek_track_sector(track, sector)
+      && intfstream_read(track->stream, buffer, 2048) == 2048;
 }
 
 void cdfs_seek_sector(cdfs_file_t* file, unsigned int sector)
 {
    /* only allowed if open_file was called with a NULL path */
-   if (file->first_sector == 0)
+   if (file && file->first_sector == 0 && sector <= INT_MAX)
    {
       if (file->current_sector != (int)sector)
       {
@@ -137,21 +141,26 @@ void cdfs_seek_sector(cdfs_file_t* file, unsigned int sector)
          file->sector_buffer_valid = 0;
       }
 
-      file->pos                    = sector * 2048;
+      file->pos                    = (uint64_t)sector * 2048;
       file->current_sector_offset  = 0;
    }
 }
 
 uint32_t cdfs_get_num_sectors(cdfs_file_t* file)
 {
-   uint32_t frame_size = intfstream_get_frame_size(file->track->stream);
-   if (frame_size == 0)
-   {
+   uint32_t frame_size;
+   int64_t size;
+   uint64_t sectors;
+   if (!file || !file->track)
+      return 0;
+   frame_size = intfstream_get_frame_size(file->track->stream);
+   if (!frame_size)
       frame_size = file->track->stream_sector_size;
-      if (frame_size == 0)
-         frame_size = 1; /* prevent divide by 0 error if sector size is unknown */
-   }
-   return (uint32_t)(intfstream_get_size(file->track->stream) / frame_size);
+   size = intfstream_get_size(file->track->stream);
+   if (!frame_size || size < 0 || (uint64_t)size < file->track->first_sector_offset)
+      return 0;
+   sectors = ((uint64_t)size - file->track->first_sector_offset) / frame_size;
+   return sectors <= UINT32_MAX ? (uint32_t)sectors : 0;
 }
 
 uint32_t cdfs_get_first_sector(cdfs_file_t* file)
@@ -202,8 +211,8 @@ static int cdfs_find_file(cdfs_file_t* file, const char* path)
       int offset;
 
       /* find the CD information (always 16 frames in) */
-      cdfs_seek_track_sector(file->track, 16);
-      intfstream_read(file->track->stream, buffer, 2048);
+      if (!cdfs_read_track_sector(file->track, 16, buffer))
+         { free(buffer); return -1; }
 
       /* the directory_record starts at 156 bytes into the sector.
        * the sector containing the root directory contents is a
@@ -213,8 +222,8 @@ static int cdfs_find_file(cdfs_file_t* file, const char* path)
    }
 
    /* process the contents of the directory */
-   cdfs_seek_track_sector(file->track, sector);
-   intfstream_read(file->track->stream, buffer, 2048);
+   if (!cdfs_read_track_sector(file->track, sector, buffer))
+      { free(buffer); return -1; }
 
    path_length = strlen(path);
    tmp         = buffer;
@@ -279,7 +288,7 @@ static int cdfs_find_file(cdfs_file_t* file, const char* path)
               (tmp[10])
             | (tmp[11] << 8)
             | (tmp[12] << 16)
-            | (tmp[13] << 24);
+            | ((uint32_t)tmp[13] << 24);
 
          /* the file contents are in the sector identified
           * in bytes 2-4 of the record */
@@ -296,7 +305,9 @@ static int cdfs_find_file(cdfs_file_t* file, const char* path)
 
 int cdfs_open_file(cdfs_file_t* file, cdfs_track_t* track, const char* path)
 {
-   if (!file || !track)
+   if (!file || !track || !track->stream
+         || track->stream_sector_header_size > track->stream_sector_size
+         || track->stream_sector_size - track->stream_sector_header_size < 2048)
       return 0;
 
    memset(file, 0, sizeof(*file));
@@ -309,10 +320,16 @@ int cdfs_open_file(cdfs_file_t* file, cdfs_track_t* track, const char* path)
       file->first_sector = cdfs_find_file(file, path);
    else if (file->track->stream_sector_size)
    {
+      int64_t stream_size = intfstream_get_size(file->track->stream);
+      uint64_t sectors;
+      if (stream_size < 0 || (uint64_t)stream_size < track->first_sector_offset)
+         return 0;
+      sectors = ((uint64_t)stream_size - track->first_sector_offset)
+         / track->stream_sector_size;
+      if (sectors > INT_MAX)
+         return 0;
       file->first_sector = 0;
-      file->size         = (unsigned int)((intfstream_get_size(
-               file->track->stream) / file->track->stream_sector_size)
-         * 2048);
+      file->size = sectors * 2048;
       return 1;
    }
 
@@ -321,95 +338,64 @@ int cdfs_open_file(cdfs_file_t* file, cdfs_track_t* track, const char* path)
 
 int64_t cdfs_read_file(cdfs_file_t* file, void* buffer, uint64_t len)
 {
-   int bytes_read = 0;
-
+   uint64_t bytes_read = 0;
+   uint8_t *dst = (uint8_t*)buffer;
    if (!file || file->first_sector < 0 || !buffer)
       return 0;
-
+   if (file->pos >= file->size)
+      return 0;
    if (len > file->size - file->pos)
       len = file->size - file->pos;
-
-   if (len == 0)
-      return 0;
-
-   /* A seek that changed sectors leaves the position mid-sector with
-    * no cached data.  Refill the cache for the current sector first so
-    * the consume path below starts at current_sector_offset; without
-    * this the refill at the bottom of this function copies from the
-    * start of the sector regardless of the seek target. */
-   if (     !file->sector_buffer_valid
-         &&  file->current_sector_offset != 0
-         &&  file->current_sector >= file->first_sector)
+   if (len > SIZE_MAX)
+      len = SIZE_MAX;
+   if (file->current_sector < file->first_sector)
    {
-      cdfs_seek_track_sector(file->track, file->current_sector);
-      intfstream_read(file->track->stream, file->sector_buffer, 2048);
-      file->sector_buffer_valid = 1;
+      file->current_sector = file->first_sector;
+      file->current_sector_offset = 0;
+      file->sector_buffer_valid = 0;
    }
-
-   if (file->sector_buffer_valid)
+   while (bytes_read < len)
    {
-      size_t remaining = 2048 - file->current_sector_offset;
-      if (remaining > 0)
+      size_t n;
+      if (!file->current_sector_offset && !file->sector_buffer_valid
+            && len - bytes_read >= 2048)
       {
-         if (remaining >= len)
-         {
-            memcpy(buffer,
-                  &file->sector_buffer[file->current_sector_offset],
-                  (size_t)len);
-            file->current_sector_offset += len;
-            /* This early return previously skipped the position
-             * accounting at the bottom of the function, leaving
-             * file->pos (and thus cdfs_tell / SEEK_CUR) stale after
-             * any read served entirely from the sector cache. */
-            file->pos                   += (unsigned int)len;
-            return len;
-         }
-
-         memcpy(buffer,
-               &file->sector_buffer[file->current_sector_offset], remaining);
-         buffer      = (char*)buffer + remaining;
-         bytes_read += remaining;
-         len        -= remaining;
-
-         file->current_sector_offset += remaining;
+         file->sector_buffer_valid = 0;
+         if (!cdfs_read_track_sector(file->track, file->current_sector,
+                  dst + (size_t)bytes_read))
+            break;
+         n = 2048;
       }
-
-      ++file->current_sector;
-      file->current_sector_offset = 0;
-      file->sector_buffer_valid   = 0;
+      else
+      {
+         if (!file->sector_buffer_valid)
+         {
+            if (!cdfs_read_track_sector(file->track, file->current_sector,
+                     file->sector_buffer))
+               break;
+            file->sector_buffer_valid = 1;
+         }
+         n = 2048 - file->current_sector_offset;
+         if (n > len - bytes_read)
+            n = (size_t)(len - bytes_read);
+         memcpy(dst + (size_t)bytes_read,
+               file->sector_buffer + file->current_sector_offset, n);
+      }
+      bytes_read += n;
+      file->pos += n;
+      file->current_sector_offset += (unsigned int)n;
+      if (file->current_sector_offset == 2048)
+      {
+         file->current_sector++;
+         file->current_sector_offset = 0;
+         file->sector_buffer_valid = 0;
+      }
    }
-   else if (file->current_sector < file->first_sector)
-   {
-      file->current_sector        = file->first_sector;
-      file->current_sector_offset = 0;
-   }
-
-   while (len >= 2048)
-   {
-      cdfs_seek_track_sector(file->track, file->current_sector);
-      intfstream_read(file->track->stream, buffer, 2048);
-
-      buffer      = (char*)buffer + 2048;
-      bytes_read += 2048;
-
-      ++file->current_sector;
-
-      len        -= 2048;
-   }
-
-   if (len > 0)
-   {
-      cdfs_seek_track_sector(file->track, file->current_sector);
-      intfstream_read(file->track->stream, file->sector_buffer, 2048);
-      memcpy(buffer, file->sector_buffer, (size_t)len);
-      file->current_sector_offset = (unsigned int)len;
-      file->sector_buffer_valid   = 1;
-
-      bytes_read += len;
-   }
-
-   file->pos += bytes_read;
-   return bytes_read;
+   /* A failed sector is not published or advanced. A complete prefix
+    * is returned first; the next call retries the failed sector. */
+   if (!bytes_read && len)
+      return -1;
+   return (int64_t)bytes_read;
 }
 
 void cdfs_close_file(cdfs_file_t* file)
@@ -437,38 +423,36 @@ int64_t cdfs_tell(cdfs_file_t* file)
 
 int64_t cdfs_seek(cdfs_file_t* file, int64_t offset, int whence)
 {
-   int64_t new_pos;
+   int64_t base, new_pos;
    int new_sector;
-
-   if (!file || file->first_sector < 0)
+   uint64_t sector;
+   if (!file || file->first_sector < 0 || file->pos > INT64_MAX
+         || file->size > INT64_MAX)
       return -1;
-
    switch (whence)
    {
       case SEEK_SET:
-         new_pos = offset;
+         base = 0;
          break;
-
       case SEEK_CUR:
-         new_pos = file->pos + offset;
+         base = (int64_t)file->pos;
          break;
-
       case SEEK_END:
-         new_pos = file->size - offset;
+         base = (int64_t)file->size;
          break;
-
       default:
          return -1;
    }
-
-   if (new_pos < 0)
+   if (offset < -base || offset > INT64_MAX - base)
       return -1;
-   else if (new_pos > file->size)
+   new_pos = base + offset;
+   if ((uint64_t)new_pos > file->size)
       return -1;
-
-   file->pos = (unsigned int)new_pos;
-   file->current_sector_offset = file->pos % 2048;
-
+   sector = (uint64_t)file->first_sector + (uint64_t)new_pos / 2048;
+   if (sector > INT_MAX)
+      return -1;
+   file->pos = (uint64_t)new_pos;
+   file->current_sector_offset = (unsigned int)(file->pos % 2048);
    /* current_sector holds a disc-absolute sector index (it is handed
     * straight to cdfs_seek_track_sector by the read path), so the
     * byte position must be rebased onto the file's first sector.
@@ -477,7 +461,7 @@ int64_t cdfs_seek(cdfs_file_t* file, int64_t offset, int whence)
     * spaces: the subsequent read saw current_sector < first_sector,
     * clamped back to the start of the file and reset the intra-sector
     * offset, returning data from offset 0 instead of the seek target. */
-   new_sector = file->first_sector + file->pos / 2048;
+   new_sector = (int)sector;
    if (new_sector != file->current_sector)
    {
       file->current_sector      = new_sector;
@@ -690,163 +674,6 @@ bool cdfs_parse_cue(const char *cue_text, size_t len,
    }
 
    return false;
-}
-
-/* --- Path adapter layer ------------------------------------------------ */
-
-static cdfs_track_t* cdfs_open_cue_track(
-      const char* path, unsigned int track_index)
-{
-   cdfs_cue_info_t info;
-   char track_path[PATH_MAX_LENGTH];
-   int64_t _len;
-   bool parsed              = false;
-   char *cue_contents       = NULL;
-   cdfs_track_t *track      = NULL;
-   intfstream_t *cue_stream = intfstream_open_file(path,
-         RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
-
-   if (!cue_stream)
-      return NULL;
-
-   /* A cue sheet is a small text file: read it with one bulk read and
-    * release the handle before the (potentially slow) bin open below,
-    * instead of interleaving parsing with per-line stream reads. */
-   _len = intfstream_get_size(cue_stream);
-   if (_len > 0 && (cue_contents = (char*)malloc((size_t)_len)))
-      parsed = (intfstream_read(cue_stream, cue_contents, _len) == _len);
-
-   intfstream_close(cue_stream);
-   free(cue_stream);
-
-   if (parsed)
-      parsed = cdfs_parse_cue(cue_contents, (size_t)_len,
-            track_index, &info);
-
-   if (cue_contents)
-      free(cue_contents);
-
-   if (!parsed)
-      return NULL;
-
-   /* Resolve the FILE name from the cue against the cue's own
-    * directory unless it already carries a path. */
-   if (     strchr(info.bin_name, '/')
-         || strchr(info.bin_name, '\\'))
-      strlcpy(track_path, info.bin_name, sizeof(track_path));
-   else
-   {
-      fill_pathname_basedir(track_path, path, sizeof(track_path));
-      strlcat(track_path, info.bin_name, sizeof(track_path));
-   }
-
-   track = cdfs_track_from_stream(intfstream_open_file(
-            track_path, RETRO_VFS_FILE_ACCESS_READ,
-            RETRO_VFS_FILE_ACCESS_HINT_NONE),
-         info.first_sector_offset, info.first_sector_index);
-
-   if (track && track->stream_sector_size == 0)
-   {
-      track->stream_sector_size = info.sector_size;
-
-      if (info.sector_size == 2352)
-         track->stream_sector_header_size = 16;
-      else if (info.sector_size == 2336)
-         track->stream_sector_header_size = 8;
-   }
-
-   return track;
-}
-
-#ifdef HAVE_CHD
-static cdfs_track_t* cdfs_open_chd_track(const char* path, int32_t track_index)
-{
-   cdfs_track_t *track;
-   intfstream_t *intf_stream = intfstream_open_chd_track(path,
-         RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE,
-         track_index);
-   if (!intf_stream)
-      return NULL;
-
-   track = cdfs_track_from_stream(intf_stream,
-         intfstream_get_offset_to_start(intf_stream),
-         intfstream_get_first_sector(intf_stream));
-
-   if (track && track->stream_sector_header_size == 0)
-   {
-      track->stream_sector_size = intfstream_get_frame_size(intf_stream);
-
-      if (track->stream_sector_size == 2352)
-         track->stream_sector_header_size = 16;
-      else if (track->stream_sector_size == 2336)
-         track->stream_sector_header_size = 8;
-   }
-
-   return track;
-}
-#endif
-
-struct cdfs_track_t* cdfs_open_track(const char* path,
-      unsigned int track_index)
-{
-   const char* ext = path_get_extension(path);
-
-   if (string_is_equal_noncase(ext, "cue"))
-      return cdfs_open_cue_track(path, track_index);
-
-#ifdef HAVE_CHD
-   if (string_is_equal_noncase(ext, "chd"))
-      return cdfs_open_chd_track(path, track_index);
-#endif
-
-   /* if opening track 1, try opening as a raw track */
-   if (track_index == 1)
-      return cdfs_open_raw_track(path);
-
-   /* unsupported file type */
-   return NULL;
-}
-
-struct cdfs_track_t* cdfs_open_data_track(const char* path)
-{
-   const char* ext = path_get_extension(path);
-
-   if (string_is_equal_noncase(ext, "cue"))
-      return cdfs_open_cue_track(path, 0);
-
-#ifdef HAVE_CHD
-   if (string_is_equal_noncase(ext, "chd"))
-      return cdfs_open_chd_track(path, CHDSTREAM_TRACK_PRIMARY);
-#endif
-
-   /* unsupported file type - try opening as a raw track */
-   return cdfs_open_raw_track(path);
-}
-
-cdfs_track_t* cdfs_open_raw_track(const char* path)
-{
-   const char *ext     = path_get_extension(path);
-   cdfs_track_t *track = NULL;
-
-   if (     string_is_equal_noncase(ext, "bin")
-         || string_is_equal_noncase(ext, "iso"))
-   {
-      intfstream_t* file = intfstream_open_file(path,
-         RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
-
-      track = cdfs_track_from_stream(file, 0, 0);
-      if (track && track->stream_sector_size == 0)
-      {
-         cdfs_determine_sector_size_from_file_size(track);
-         if (track->stream_sector_size == 0)
-         {
-            cdfs_close_track(track);
-            track = NULL;
-         }
-      }
-   }
-
-   return track;
 }
 
 void cdfs_close_track(cdfs_track_t* track)

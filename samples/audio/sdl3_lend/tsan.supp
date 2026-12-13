@@ -1,0 +1,5 @@
+# libdbus, for SDL's own session-bus connection: SDL closes it at exit
+# while holding the connection lock and takes its I/O-path lock the
+# other way round, both on the main thread. No frame of the driver or
+# this test is in that report.
+deadlock:libdbus-1.so

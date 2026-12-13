@@ -138,9 +138,19 @@ enum runloop_flags
     * writes of this word would race that read.  Bit left reserved. */
 };
 
+/* runloop_state_t::consoles_wrapped: why calls into a console go through
+ * core_session_console_enter and leave; none on a normal launch */
+enum runloop_consoles_wrapped
+{
+   RUNLOOP_CONSOLES_SESSION = (1 << 0), /* a session pending */
+   RUNLOOP_CONSOLES_LINK    = (1 << 1)  /* its link alive */
+};
+
 /* Whether retroarch_main_init() has completed.  Written on the main
  * thread, readable from any thread. */
 void runloop_is_inited_set(void);
+
+void runloop_core_options_save(void);
 void runloop_is_inited_clear(void);
 bool runloop_is_inited(void);
 
@@ -176,20 +186,77 @@ typedef struct core_options_callbacks
    retro_core_options_update_display_callback_t update_display;
 } core_options_callbacks_t;
 
+/* Records for a session's consoles. Record 0 holds only what every
+ * console has; console 0's other state is runloop_state's own. A zeroed
+ * record is an unloaded console. */
+#define RUNLOOP_CONSOLES 4
+
+struct save_console;
+
+typedef struct runloop_console
+{
+   struct retro_core_t core;                     /* uint64_t alignment */
+   uint64_t serialization_quirks;
+   struct retro_system_av_info av_info;          /* double alignment */
+   struct retro_frame_time_callback frame_time;  /* int64_t alignment */
+   struct retro_callbacks callbacks;             /* ptr alignment */
+   rarch_system_info_t system;                   /* ptr alignment */
+   struct retro_audio_buffer_status_callback audio_buffer_status;
+   struct retro_netpacket_callback netpacket;
+   core_option_manager_t *core_options;
+   core_options_callbacks_t core_options_callback;
+   content_file_list_t *content;
+   struct save_console *save;
+   char *library_path;
+   char *savefile;
+   char *savefile_dir;
+   dylib_t lib_handle;
+   retro_keyboard_event_t key_event;
+   unsigned port_base;
+   unsigned port_count;
+   bool has_netpacket;
+   bool failed;
+} runloop_console_t;
+
+/* A console's .srm, its GET_SAVE_DIRECTORY answer and the root they
+ * were made from */
+typedef struct runloop_console_save
+{
+   char savefile[PATH_MAX_LENGTH];
+   char savefile_dir[DIR_MAX_LENGTH];
+   char save_root[DIR_MAX_LENGTH];
+} runloop_console_save_t;
+
 struct runloop
 {
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
    rarch_timer_t shader_delay_timer;            /* int64_t alignment */
 #endif
+   /* The iteration's one cpu_features_get_time_usec() reading, taken as
+    * runloop_iterate() starts, and its CPU_FEATURES_MARK_WITH(): every
+    * later "now" of the iteration is RUNLOOP_NOW() of them */
+   retro_time_t      iter_time;
+   retro_perf_tick_t iter_mark;
    retro_time_t core_runtime_last;
+   retro_time_t core_runtime_credit;
    retro_time_t core_runtime_usec;
    retro_time_t core_run_time;
+   /* GPU device-loss recovery: when the driver may next be rebuilt,
+    * and how many losses have come in quick succession. A loss long
+    * after the previous one starts the count over. */
+   retro_time_t gpu_lost_retry_at;
+   retro_time_t gpu_lost_last;
+   unsigned     gpu_lost_count;
    retro_time_t frame_limit_minimum_time;
    /* The same period and anchor in nanoseconds, for the gap limiter's
     * schedule: a period rounded to whole microseconds is 21 ppm off
     * at 59.94 Hz, which the schedule would carry into every frame. */
    int64_t      frame_limit_minimum_time_ns;
    int64_t      frame_limit_anchor_ns;
+   /* When the core running behind the menu at Menu Frame Rate
+    * 'Display Rate' is next due a frame, on the content's own clock;
+    * 0 = not running it on that clock. */
+   int64_t      menu_core_due_ns;
    /* How early the gap limiter's sleep is asked to return, so the
     * remainder can be spun to the deadline: the sleep's observed
     * overshoot, tracked by runloop_pace_margin_update(). */
@@ -202,7 +269,18 @@ struct runloop
     * content rate is not holding anything. */
    retro_time_t pace_iter_last;
    retro_time_t pace_period_usec;
+   /* The frame the low-latency backend last released, for its input
+    * and simulation markers; 0 while it is not releasing. Identities
+    * come from driver_pacing_next_id and only ever grow. */
+   uint64_t     driver_pacing_frame_id;
+   uint64_t     driver_pacing_next_id;
    unsigned     pace;                           /* enum runloop_pace_source bits */
+   /* Optional products with a per-frame hook in runloop_iterate().
+    * Each bit is raised when its product comes up and dropped when it
+    * goes down, so a build that has the product compiled in but not
+    * in use pays one bit test on this hot word - not a call into the
+    * product's own translation unit to find out it is idle. */
+   unsigned     frame_work;                     /* RUNLOOP_WORK_* bits */
    retro_usec_t frame_time_last;                /* int64_t alignment */
 
    /* Per-frame scalar state. Kept adjacent to the timing block above so the
@@ -229,6 +307,10 @@ struct runloop
    uint64_t runahead_last_frame_count;          /* uint64_t alignment */
 #if defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB)
    struct retro_core_t secondary_core;          /* uint64_t alignment */
+   runloop_console_t consoles[RUNLOOP_CONSOLES]; /* uint64_t alignment */
+   /* What console 0's frame-time callback got this iteration, which the
+    * other consoles get too */
+   retro_usec_t consoles_frame_time;             /* int64_t alignment */
 #endif
    retro_ctx_load_content_info_t *load_content_info;
 #if defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB)
@@ -241,7 +323,6 @@ struct runloop
     * per access, and a constructor/destructor function-pointer pair
     * for what amounts to alloc/free of a data buffer. */
    retro_ctx_serialize_info_t runahead_savestate_info;
-   my_list *input_state_list;
    preempt_t *preempt_data;
 #endif
 
@@ -272,8 +353,6 @@ struct runloop
    struct retro_callbacks secondary_callbacks;           /* ptr alignment */
 #endif
 #endif
-#ifdef HAVE_THREADS
-#endif
 
    content_state_t            content_st;                /* ptr alignment */
    struct retro_subsystem_rom_info
@@ -284,6 +363,9 @@ struct runloop
 
    retro_keyboard_event_t key_event;             /* ptr alignment */
    retro_keyboard_event_t frontend_key_event;    /* ptr alignment */
+   /* Run-ahead's second instance's keyboard callback: an event bound
+    * for the core goes to both instances */
+   retro_keyboard_event_t secondary_key_event;   /* ptr alignment */
 
    rarch_system_info_t system;                   /* ptr alignment */
    struct retro_frame_time_callback frame_time;  /* ptr alignment */
@@ -313,7 +395,6 @@ struct runloop
    unsigned pending_windowed_scale;
    unsigned max_frames;
    unsigned audio_latency;
-   unsigned fastforward_after_frames;
    unsigned perf_ptr_libretro;
    unsigned subsystem_current_count;
    unsigned video_swap_interval_auto;
@@ -334,6 +415,7 @@ struct runloop
    char current_valid_extensions[256];
    char subsystem_path[256];
    char current_library_version[64];
+   uint8_t perf_slot_libretro[MAX_COUNTERS];
 
    struct
    {
@@ -350,25 +432,56 @@ struct runloop
       char xdelta   [PATH_MAX_LENGTH];
    } name;
 
+   /* Main-thread state for deferred automatic state loading. */
+   bool auto_state_load_pending;
+   bool auto_state_load_attempted;
+   bool auto_state_load_ready;
+   bool auto_state_load_core_ran;
+   /* The auto state was asked for by name (Load State > Auto), so it
+    * loads whatever Auto Load State says. */
+   bool auto_state_load_asked;
+#ifdef HAVE_RUNAHEAD
+   bool runahead_state_owned;
+#if defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB)
+   /* consoles_frame_time is this iteration's */
+   bool consoles_frame_timed;
+   uint8_t consoles_wrapped;
+#endif
+#endif
+
    bool perfcnt_enable;
    bool paused_hotkey;
 
-   /* True from the moment closing content starts tearing the core
-    * down until the teardown is finished.
+   /* content_closing: true while the core is being torn down, from
+    * the first step of closing until the last.
     *
-    * Set and cleared around the existing synchronous teardown, so at
-    * present nothing can observe it as true: the main thread is
-    * inside that teardown for its whole duration and no frame runs.
-    * It is introduced separately, and deliberately inert, because
-    * the work that makes it observable - returning to the frame loop
-    * instead of blocking - is a lifecycle change, and this is the
-    * piece everything else will key off.
+    * content_switching: true while content is being replaced in
+    * stages from the frame loop (tasks/task_content.c): the old core
+    * is closed with the drivers left up, the new one is brought up
+    * behind them, and one driver reinit follows.  Core deinit keeps
+    * the drivers and a reinit the core asks for defers to that stage
+    * while this is set, and the frame loop presents instead of
+    * running a core.
     *
-    * A plain bool rather than a RUNLOOP_FLAG bit: bits 0-30 of that
+    * Plain bools rather than RUNLOOP_FLAG bits: bits 0-30 of that
     * word are taken and bit 31 was deliberately vacated to avoid a
-    * cross-thread race, so reusing it would undo that reasoning for
-    * no gain. This is main-thread only. */
+    * cross-thread race.  Both are main-thread only. */
    bool content_closing;
+   bool content_switching;
+   /* quit_pending: a quit from the frame loop is waiting for a state
+    * task to finish writing (retroarch_main_quit_staged()).  The loop
+    * presents the last frame and runs nothing else until it is through.
+    * Main-thread only. */
+   bool quit_pending;
+   /* The core running behind the menu was not due a frame this
+    * iteration (see menu_core_due_ns), so nothing that counts the
+    * core's frames - achievements - steps either. Main thread only. */
+   bool menu_core_skipped;
+   /* The core uses a tracking headset: a tracked map was accepted or it
+    * asked for a pose. It is sampled before each run until it unloads. */
+#ifdef HAVE_OPENXR
+   bool core_vr_content;
+#endif
 };
 
 /* Frame pacing sources.
@@ -411,11 +524,23 @@ enum runloop_pace_source
     * core then runs on the timer's schedule, the handover measures a
     * full period of "core time", reserves all of it, and holds for
     * nothing - which is what happened, and read as "Pacing: Timer" with
-    * display pacing on. */
-   RUNLOOP_PACE_DISPLAY  = (1 << 6)
+    * display pacing on. With RUNLOOP_PACE_DRIVER beside it the release
+    * is the driver's sleep, at the content's period, and the hold only
+    * places the frame on the display's vblank where it has one. */
+   RUNLOOP_PACE_DISPLAY  = (1 << 6),
+   /* The video driver's low-latency backend (NVIDIA Reflex through
+    * VK_NV_low_latency2) owns the release of the next frame: the loop
+    * holds on the driver's own signal, before input is sampled, and
+    * the frame delay and the gap limiter's sleep stand aside for it.
+    * The timer's period, when the timer would otherwise hold, is
+    * handed to the backend as the minimum present interval instead of
+    * being slept here, so there is still one clock; with nothing else
+    * holding the loop, the content's period is, so the release keeps
+    * the content's rate (runloop_pace_driver_interval). */
+   RUNLOOP_PACE_DRIVER   = (1 << 7)
 };
 
-/* The three pacing decisions the runloop makes every iteration, here
+/* The pacing decisions the runloop makes every iteration, here
  * rather than in runloop.c so samples/runloop/pacing can run the
  * shipping versions instead of a copy that drifts from them. Each is
  * pure: no state, no clock, nothing to mock. */
@@ -435,6 +560,52 @@ static INLINE retro_time_t runloop_content_frame_time_us(float core_hz)
    return period;
 }
 
+/* Whether the video driver presents with vsync blocking. Scanline
+ * Sync does its own waiting on the beam and runs the swap unsynced, so
+ * it and vsync never block together; a content rate vsync cannot hold
+ * (force_nonblock) and fast-forward (nonblocking) run unsynced too.
+ * Every place that hands the driver its blocking state asks this. */
+static INLINE bool runloop_vsync_blocks(bool vsync, bool scanline_sync,
+      bool force_nonblock, bool nonblocking)
+{
+   return vsync && !scanline_sync && !force_nonblock && !nonblocking;
+}
+
+/* One step of fast-forward's frameskip: whether the frame begun
+ * delta_us after the last one is presented, against a target period of
+ * presents. The first frame of a fast-forward only starts the clock, and
+ * a host that cannot keep up resets the backlog rather than carry it. */
+static INLINE bool runloop_ff_frameskip_step(int32_t *accumulator,
+      int8_t *active, uint16_t delta_us, uint16_t target_us)
+{
+   int32_t prev = *accumulator;
+   if (!*active)
+      *active = -1;
+   else if (*active < 0)
+      *active = 1;
+   if (*active > 0)
+      *accumulator += delta_us;
+   if (*accumulator < target_us)
+      return false;
+   *accumulator -= target_us;
+   /* Prevent external frame limiters from
+    * pushing fast forward ratio down to 1x */
+   if (prev - *accumulator >= delta_us)
+      *accumulator -= delta_us;
+   if (*accumulator < 0)
+      *accumulator = 0;
+   if (*accumulator > target_us)
+      *accumulator = 0;
+   return true;
+}
+
+/* Whether the core is asked not to render the frame: fast-forward drops
+ * it, and no real frame is owed from a turn that went to a dupe. */
+static INLINE bool runloop_ff_skips_render(bool skip, bool owed)
+{
+   return skip && !owed;
+}
+
 /* Whether the frame limiter should hold the loop to the display rate
  * because nothing else is: an empty pace record means no vsync, no
  * audio, no scanline lock, and no fast-forward limit to fall back on.
@@ -445,12 +616,14 @@ static INLINE retro_time_t runloop_content_frame_time_us(float core_hz)
  * than fighting it. Otherwise the content rate is what Sync to Exact
  * Content Framerate is for, and the loop runs unlimited as
  * configured. Never under fast-forward, where running unthrottled is
- * the point. */
+ * the point. The low-latency backend is not a clock: when it owns the
+ * release the timer's period goes to it as the minimum present
+ * interval, so it engages exactly as it would without it. */
 static INLINE bool runloop_pace_gap_engages(unsigned pace,
       bool nonblocking, bool fastmotion, bool scanline_sync,
       bool rate_control)
 {
-   return (pace == RUNLOOP_PACE_NONE)
+   return ((pace & ~RUNLOOP_PACE_DRIVER) == RUNLOOP_PACE_NONE)
       && !nonblocking && !fastmotion && (scanline_sync || rate_control);
 }
 
@@ -465,6 +638,25 @@ static INLINE int64_t runloop_content_frame_time_ns(float core_hz)
    if (period > 100000000)
       return 100000000;
    return period;
+}
+
+/* One period on for a schedule kept in microseconds: the whole
+ * microseconds of @period_ns, and one more whenever the parts under a
+ * microsecond, carried in @carry_ns, add up to one. The steps then sum
+ * to the period exactly over any span - 16666 us a frame for a 60 fps
+ * core is 40 parts in a million fast, which nothing but the audio's
+ * queue takes up. */
+static INLINE retro_time_t runloop_content_step_us(int64_t period_ns,
+      unsigned *carry_ns)
+{
+   retro_time_t step = (retro_time_t)(period_ns / 1000);
+   *carry_ns        += (unsigned)(period_ns % 1000);
+   if (*carry_ns >= 1000)
+   {
+      *carry_ns -= 1000;
+      step++;
+   }
+   return step;
 }
 
 /* The gap limiter's schedule, in nanoseconds so that a period that is
@@ -496,23 +688,34 @@ static INLINE retro_time_t runloop_pace_schedule(int64_t *anchor_ns,
    return 0;
 }
 
+/* The longest sleep overshoot the margin follows whatever the period:
+ * the coarsest timer a supported OS sleeps on, with headroom. */
+#define RUNLOOP_PACE_MARGIN_FLOOR_US 2000
+
 /* The gap limiter's sleep margin: how early the sleep is asked to
  * return, so the remainder can be spun to the deadline. It tracks the
  * sleep's observed overshoot - up at once, since one late sleep is a
  * frame late; down by a sixteenth a frame, so a single quiet sleep does
- * not unwind it - and never past a quarter of the period, so the spin
- * stays a fraction of the frame. */
+ * not unwind it. It is held to a quarter of the period, so the spin
+ * stays a fraction of the frame, except that it may follow the timer
+ * up to RUNLOOP_PACE_MARGIN_FLOOR_US, and at most a whole period: a
+ * period shorter than the OS can sleep - fast-forward at high ratios -
+ * is spun rather than slept past. */
 static INLINE retro_time_t runloop_pace_margin_update(retro_time_t margin,
       retro_time_t overshoot, retro_time_t period)
 {
+   retro_time_t cap = period / 4;
+   if (cap < RUNLOOP_PACE_MARGIN_FLOOR_US)
+      cap = (period < RUNLOOP_PACE_MARGIN_FLOOR_US)
+         ? period : RUNLOOP_PACE_MARGIN_FLOOR_US;
    if (overshoot < 0)
       overshoot = 0;
    if (overshoot > margin)
       margin = overshoot;
    else
       margin -= (margin - overshoot) / 16;
-   if (margin > period / 4)
-      margin = period / 4;
+   if (margin > cap)
+      margin = cap;
    return margin;
 }
 
@@ -524,6 +727,141 @@ static INLINE retro_time_t runloop_pace_margin_update(retro_time_t margin,
 static INLINE bool runloop_pace_sample_usable(retro_time_t delta_us)
 {
    return delta_us > 0 && delta_us < 250000;
+}
+
+/* A core running faster than real time must count only real time.
+ * Up to four frames of wall time bank in @credit, so frames that come
+ * unevenly but keep up - two at a time under audio sync - count in full. */
+static INLINE retro_time_t runloop_core_runtime_step(retro_time_t frame,
+      retro_time_t since, retro_time_t *credit)
+{
+   retro_time_t cap = 4 * frame;
+   retro_time_t tick;
+   if (since < 0)
+      since = 0;
+   *credit += since;
+   if (*credit > cap)
+      *credit = cap;
+   tick     = (frame < *credit) ? frame : *credit;
+   *credit -= tick;
+   return tick;
+}
+
+/* The swap interval 'Auto' derives for a display/content pair: the
+ * number of display frames one content frame is held for. Meaningful
+ * only as the whole multiple the display rate actually is of the
+ * content rate, within @max_timing_skew, and only up to @ceiling, which
+ * the display drivers present a frame that many times to honour.
+ *
+ * 1 for everything else, so vsync paces at the display rate and rate
+ * control absorbs the difference. A multiple that is short of the true
+ * one is worse than none: it holds each content frame for fewer display
+ * frames than the rate calls for and paces the loop fast, so a ratio
+ * past @ceiling falls back rather than clamping into range. */
+static INLINE unsigned runloop_video_swap_interval_for(float timing_fps,
+      float input_fps, float max_timing_skew, unsigned ceiling)
+{
+   float    swap_ratio;
+   float    timing_skew;
+   unsigned swap_integer;
+
+   if (     (input_fps  <= 0.0f)
+         || (timing_fps <= 0.0f)
+         || (input_fps   > timing_fps))
+      return 1;
+
+   swap_ratio   = timing_fps / input_fps;
+   swap_integer = (unsigned)(swap_ratio + 0.5f);
+
+   if ((swap_integer < 1) || (swap_integer > ceiling))
+      return 1;
+
+   timing_skew  = 1.0f - input_fps / (timing_fps / (float)swap_integer);
+   if (timing_skew < 0.0f)
+      timing_skew = -timing_skew;
+
+   return (timing_skew <= max_timing_skew) ? swap_integer : 1;
+}
+
+/* How a display/content pair is synced, decided whenever the rates are
+ * set. VSYNC_HOLDS: vsync can pace the content without the loop being
+ * forced nonblocking. EXACT_RATE: the content runs at its own rate, so
+ * audio takes the core's sample rate unskewed. WITHIN_SKEW: the content
+ * rate is within @max_timing_skew of the rate the display presents it
+ * at.
+ *
+ * @multiple is how many display frames one content frame occupies -
+ * black frame insertion, swap interval and shader subframes multiplied
+ * - and applies only when the display is near a whole multiple of the
+ * content rate, as the audio skew does.
+ *
+ * With Sync to Exact Content Framerate (@vrr) the content keeps its own
+ * rate while the display can present it. Past that but within the skew
+ * tolerance - a 60.0988 Hz core at swap interval 2 on a 120 Hz panel -
+ * vsync paces it and audio is skewed as it is without VRR: dropping
+ * vsync over a fraction of a percent tears, and where a driver emulates
+ * the interval by presenting a frame again, presents unpaced. Only a
+ * content rate beyond the tolerance keeps its own rate with vsync off. */
+enum runloop_sync_plan
+{
+   RUNLOOP_SYNC_VSYNC_HOLDS = (1 << 0),
+   RUNLOOP_SYNC_EXACT_RATE  = (1 << 1),
+   RUNLOOP_SYNC_WITHIN_SKEW = (1 << 2)
+};
+
+static INLINE unsigned runloop_sync_plan_for(float display_hz,
+      float input_fps, float multiple, float max_timing_skew, bool vrr)
+{
+   float    target = display_hz;
+   float    timing_skew;
+   unsigned plan   = 0;
+
+   if ((input_fps <= 0.0f) || (display_hz <= 0.0f) || (multiple <= 0.0f))
+      return RUNLOOP_SYNC_VSYNC_HOLDS | (vrr ? RUNLOOP_SYNC_EXACT_RATE : 0);
+
+   if ((unsigned)(display_hz / input_fps + 0.5f) > 1)
+      target /= multiple;
+
+   timing_skew = 1.0f - input_fps / target;
+   if (timing_skew < 0.0f)
+      timing_skew = -timing_skew;
+   if (timing_skew <= max_timing_skew)
+      plan |= RUNLOOP_SYNC_WITHIN_SKEW;
+
+   if (input_fps <= target)
+      plan |= RUNLOOP_SYNC_VSYNC_HOLDS
+            | (vrr ? RUNLOOP_SYNC_EXACT_RATE : 0);
+   else if (plan & RUNLOOP_SYNC_WITHIN_SKEW)
+      plan |= RUNLOOP_SYNC_VSYNC_HOLDS;
+   else if (vrr)
+      plan |= RUNLOOP_SYNC_EXACT_RATE;
+
+   return plan;
+}
+
+/* Whether audio takes the core's own sample rate, unskewed: the content
+ * runs at its own rate rather than the display's.
+ *
+ * Under the threaded video wrapper with Display Pacing (@hold) the core
+ * is released on the clock at the content's own period, whatever the
+ * display's rate, so it keeps that rate wherever the display does not
+ * hold it back: under what the display presents, or with @vsync off,
+ * where a frame too many replaces the one before it and nothing waits. A
+ * rate skewed to the display there is a rate the core never runs at,
+ * and the difference - a part in a thousand for 119.88 fps content on
+ * a 120 Hz panel - comes out of the audio as gaps. */
+static INLINE bool runloop_sync_audio_exact(float display_hz,
+      float input_fps, float multiple, float max_timing_skew, bool vrr,
+      bool hold, bool vsync)
+{
+   if (runloop_sync_plan_for(display_hz, input_fps, multiple,
+            max_timing_skew, vrr) & RUNLOOP_SYNC_EXACT_RATE)
+      return true;
+   if (!hold)
+      return false;
+   return   !vsync
+         || (runloop_sync_plan_for(display_hz, input_fps, multiple,
+                  max_timing_skew, true) & RUNLOOP_SYNC_EXACT_RATE) != 0;
 }
 
 /* Everything the pace decision reads, gathered once per iteration into
@@ -541,9 +879,9 @@ enum runloop_pace_fact
    PACE_FACT_PAUSED          = (1 << 4),  /* RUNLOOP_FLAG_PAUSED */
    PACE_FACT_FOCUSED         = (1 << 5),  /* RUNLOOP_FLAG_FOCUSED */
    PACE_FACT_MENU_ALIVE      = (1 << 6),
-   PACE_FACT_MENU_EARLY_EXIT = (1 << 7),  /* VRR on, menu throttle off: the
-                                             menu path returns before the
-                                             pace block */
+   PACE_FACT_MENU_CONTENT_RATE = (1 << 7),/* the menu is up over a paused
+                                             core with content loaded, at
+                                             Menu Frame Rate 'Content Rate' */
    PACE_FACT_VRR             = (1 << 8),  /* Sync to Exact Content Framerate */
    PACE_FACT_WRAPPER         = (1 << 9),  /* threaded video wrapper installed */
    PACE_FACT_DISPLAY_PACING  = (1 << 10), /* Threaded Video Display Pacing */
@@ -553,15 +891,26 @@ enum runloop_pace_fact
    PACE_FACT_SCANLINE_LOCKED = (1 << 13), /* a target scanline exists */
    PACE_FACT_RATE_CONTROL    = (1 << 14), /* audio rate control */
    PACE_FACT_PRESENTABLE     = (1 << 15), /* the context has a surface */
-   PACE_FACT_FRAME_LIMIT     = (1 << 17)  /* frame_limit_minimum_time != 0 */
+   PACE_FACT_MENU_DISPLAY_RATE = (1 << 16),/* the menu is up at Menu Frame
+                                             Rate 'Display Rate' */
+   PACE_FACT_FRAME_LIMIT     = (1 << 17), /* frame_limit_minimum_time != 0 */
+   PACE_FACT_DRIVER_PACING   = (1 << 18), /* the driver's low-latency backend
+                                             is up and took the mode */
+   PACE_FACT_CORE_RAN        = (1 << 19), /* this iteration ran the core */
+   PACE_FACT_DRIVER_PACING_MISSING = (1 << 20),/* Driver Pacing is on, but
+                                             the driver has no backend
+                                             that took it */
+   PACE_FACT_DUPE_SKIP       = (1 << 21)  /* Skip Duplicate Frames is
+                                             leaving the core's repeats
+                                             unpresented */
 };
 
 typedef unsigned runloop_pace_facts_t;
 
 /* The pace decision as one pure function of those facts: which sources
  * hold the loop this iteration, as RUNLOOP_PACE_* bits. It reproduces,
- * bit for bit, what runloop_iterate() decides across its paths - the
- * menu path's early return included - so that the decision can be
+ * bit for bit, what runloop_iterate() decides across its paths, so
+ * that the decision can be
  * tested as a table (samples/runloop/pacing) and, once the paths defer
  * to it, made in one place. Until then runloop_iterate() computes
  * both and asserts they agree in debug builds. */
@@ -569,17 +918,85 @@ typedef unsigned runloop_pace_facts_t;
  * which the caller applies after, because each has an effect beyond
  * the bits - the wait ends the iteration, the gap limiter sets the
  * period the timer sleeps to. */
+/* Whether the low-latency backend releases this iteration's successor:
+ * only a content frame the core produced, at normal speed, with the
+ * window focused and the menu down. Pause, the menu and fast-forward
+ * keep their existing pacing: a cached frame presented for them is
+ * not a frame the core made, and a sleep for it would be one too
+ * many. Under the threaded wrapper with display pacing on, the
+ * driver's sleep is the hold's release: the content's period, which
+ * the hold kept, goes to the driver as its minimum interval - one
+ * owner, one cadence - and the hold, standing aside otherwise, still
+ * places the frame on the display's vblank where it knows one. Scanline Sync paces the present to a
+ * scanline, a release of its own. Vsync and audio may still hold
+ * inside their own subsystems; the backend schedules the start of
+ * the frame, not its presentation. */
+static INLINE bool runloop_pace_driver_owns(runloop_pace_facts_t f,
+      unsigned pace)
+{
+   return    (f & PACE_FACT_DRIVER_PACING)
+          && (f & PACE_FACT_CORE_RAN)
+          && !(f & PACE_FACT_DUPE_SKIP)
+          && (f & PACE_FACT_FOCUSED)
+          && !(f & PACE_FACT_NONBLOCKING)
+          && !(f & PACE_FACT_FASTMOTION)
+          && !(f & PACE_FACT_PAUSED)
+          && !(f & PACE_FACT_MENU_ALIVE)
+          && !(pace & RUNLOOP_PACE_SCANLINE);
+}
+
+/* The minimum interval handed to the low-latency backend with a release
+ * it owns: the timer's period where the timer would hold; the
+ * content's under display pacing, whose hold kept it, and where
+ * nothing else holds the loop, which would otherwise run unthrottled;
+ * none where vsync, audio or a scanline already hold it. */
+static INLINE unsigned runloop_pace_driver_interval(unsigned pace,
+      retro_time_t timer_period, retro_time_t content_period)
+{
+   if (pace & RUNLOOP_PACE_TIMER)
+      return (unsigned)timer_period;
+   if (     !(pace & RUNLOOP_PACE_DISPLAY)
+         &&  (pace & (RUNLOOP_PACE_VSYNC | RUNLOOP_PACE_AUDIO
+                    | RUNLOOP_PACE_SCANLINE)))
+      return 0;
+   return (unsigned)content_period;
+}
+
+/* Driver Pacing on a driver with no backend for it (gl, glcore, a GPU
+ * without the extension): where the backend would have owned the
+ * release with nothing else holding the loop, the timer holds it to
+ * the content's period, the interval the backend would have kept. */
+static INLINE bool runloop_pace_driver_fallback(runloop_pace_facts_t f,
+      unsigned pace)
+{
+   return    (f & PACE_FACT_DRIVER_PACING_MISSING)
+          && pace == RUNLOOP_PACE_NONE
+          && runloop_pace_driver_owns(f | PACE_FACT_DRIVER_PACING, pace);
+}
+
+/* A repeat left unpresented by Skip Duplicate Frames reaches no present,
+ * so neither VSync nor the threaded hold can keep the loop on it, and the
+ * presents between repeats come at the content's rate, which a swapchain
+ * queues without blocking. Where audio, a scanline or the timer do not
+ * already hold the loop, the timer holds it to the content's period for
+ * as long as repeats are being skipped. The driver's release waits on a
+ * present, so it stands aside for that time (runloop_pace_driver_owns). */
+static INLINE bool runloop_pace_dupe_skip_engages(runloop_pace_facts_t f,
+      unsigned pace)
+{
+   return    (f & PACE_FACT_DUPE_SKIP)
+          && !(f & PACE_FACT_NONBLOCKING)
+          && !(f & PACE_FACT_FASTMOTION)
+          && !(pace & (RUNLOOP_PACE_AUDIO | RUNLOOP_PACE_SCANLINE
+                     | RUNLOOP_PACE_TIMER | RUNLOOP_PACE_NOWINDOW));
+}
+
 static INLINE unsigned runloop_pace_sources(runloop_pace_facts_t f)
 {
    unsigned pace = RUNLOOP_PACE_NONE;
    bool vsync_holds =    (f & PACE_FACT_VSYNC)
                       && !(f & PACE_FACT_NONBLOCKING)
                       && !(f & PACE_FACT_FORCE_NONBLOCK);
-
-   /* The menu path's early return: vsync if it is blocking, nothing
-    * else, and no timer. */
-   if ((f & PACE_FACT_MENU_ALIVE) && (f & PACE_FACT_MENU_EARLY_EXIT))
-      return vsync_holds ? RUNLOOP_PACE_VSYNC : RUNLOOP_PACE_NONE;
 
    if (vsync_holds)
       pace |= RUNLOOP_PACE_VSYNC;
@@ -593,14 +1010,32 @@ static INLINE unsigned runloop_pace_sources(runloop_pace_facts_t f)
       pace |= RUNLOOP_PACE_SCANLINE;
    {
       bool display_paces = (pace & RUNLOOP_PACE_DISPLAY) != 0;
+      /* The menu at the content's rate is held there by audio when
+       * audio blocks, by the display pacing hold - which then keeps the
+       * content's period - when that holds, and by the timer at the
+       * content's period when neither does; never by two of them, which
+       * would be two clocks beating. At the
+       * display's rate behind the threaded video wrapper, vsync blocks
+       * the video thread and not this one, so without the display
+       * pacing hold the timer holds the menu to the display's period. */
+      bool menu_content  = (f & PACE_FACT_MENU_CONTENT_RATE) != 0;
       if ((f & PACE_FACT_FRAME_LIMIT)
-            && (   (f & PACE_FACT_VRR)
+            && (   ((f & PACE_FACT_VRR)
+                     && !(f & PACE_FACT_MENU_DISPLAY_RATE))
                 || (f & PACE_FACT_FASTMOTION)
-                || (!display_paces && (f & PACE_FACT_MENU_ALIVE)
-                    && (!(f & PACE_FACT_VSYNC) || !(f & PACE_FACT_FOCUSED)))
+                || (menu_content && !(pace & RUNLOOP_PACE_AUDIO)
+                    && !display_paces)
+                || (!display_paces && !menu_content
+                    && (f & PACE_FACT_MENU_ALIVE)
+                    && (   !(f & (PACE_FACT_VSYNC | PACE_FACT_SCANLINE_SYNC))
+                        || !(f & PACE_FACT_FOCUSED)
+                        || (   (f & PACE_FACT_MENU_DISPLAY_RATE)
+                            && (f & PACE_FACT_WRAPPER))))
                 || (!display_paces && (f & PACE_FACT_PAUSED))))
          pace |= RUNLOOP_PACE_TIMER;
    }
+   if (runloop_pace_driver_owns(f, pace))
+      pace |= RUNLOOP_PACE_DRIVER;
    return pace;
 }
 
@@ -619,8 +1054,6 @@ static INLINE bool runloop_pace_no_window(unsigned sources,
 static INLINE unsigned runloop_pace_decide(runloop_pace_facts_t f)
 {
    unsigned pace = runloop_pace_sources(f);
-   if ((f & PACE_FACT_MENU_ALIVE) && (f & PACE_FACT_MENU_EARLY_EXIT))
-      return pace;
    if (runloop_pace_no_window(pace, f))
       return pace | RUNLOOP_PACE_NOWINDOW;
    if (runloop_pace_gap_engages(pace,
@@ -629,11 +1062,43 @@ static INLINE unsigned runloop_pace_decide(runloop_pace_facts_t f)
             (f & PACE_FACT_SCANLINE_SYNC) != 0,
             (f & PACE_FACT_RATE_CONTROL)  != 0))
       pace |= RUNLOOP_PACE_TIMER;
+   else if (runloop_pace_driver_fallback(f, pace))
+      pace |= RUNLOOP_PACE_TIMER;
+   else if (runloop_pace_dupe_skip_engages(f, pace))
+      pace |= RUNLOOP_PACE_TIMER;
    return pace;
 }
 
 
+/* An instant on cpu_features_get_time_usec()'s clock: the iteration's
+ * own reading moved on to @mark, a CPU_FEATURES_MARK() - no clock read
+ * where the perf counter is cheap */
+#define RUNLOOP_NOW(st, mark) ((st)->iter_time \
+      + CPU_FEATURES_MARK_TO_USEC((mark) - (st)->iter_mark))
+
 typedef struct runloop runloop_state_t;
+
+/* runloop_state_t::frame_work bits */
+enum runloop_frame_work
+{
+   RUNLOOP_WORK_DISCORD  = (1 << 0),  /* Discord RPC is up: pump it */
+   RUNLOOP_WORK_PRESENCE = (1 << 1),  /* a rich-presence sink is up */
+   RUNLOOP_WORK_CHEATS   = (1 << 2),  /* a cheat list is loaded */
+   RUNLOOP_WORK_CAMERA   = (1 << 3),  /* the core started the camera */
+   RUNLOOP_WORK_CHEEVOS  = (1 << 4),  /* achievements attached to content */
+   RUNLOOP_WORK_RUN_FRAMES = (1 << 5), /* RUN_FRAMES is advancing frames */
+   RUNLOOP_WORK_PAUSE_LOADED = (1 << 6), /* pause once the content has run */
+   RUNLOOP_WORK_FREE_FRAME = (1 << 7), /* a frame with no job to tell of */
+   RUNLOOP_WORK_CORE_PARK  = (1 << 8)  /* a core load the check parked */
+};
+
+/* Raise or drop one frame_work bit from the product that owns it.
+ * MAIN THREAD ONLY: frame_work is a plain word read by the iterate
+ * with no acquire; every caller runs on the thread that runs
+ * runloop_iterate() (init/deinit, a command, a setting handler, a
+ * task's *main-thread* callback). A worker thread must not call
+ * this - post a command or a main-thread callback instead. */
+void runloop_frame_work_set(unsigned bit, bool on);
 
 /* Runs deferred off-main message pushes; the main thread, once per
  * iterate. */
@@ -654,6 +1119,12 @@ void runloop_path_fill_names(void);
  * be performed, otherwise false (0).
  **/
 bool runloop_environment_cb(unsigned cmd, void *data);
+/* For the instance in @slot (core_instance.h); runloop_environment_cb
+ * is slot 0's. */
+bool runloop_environment_inst(unsigned slot, unsigned cmd, void *data);
+/* SET_SYSTEM_AV_INFO's body: takes @info into the driver's av_info,
+ * reinitialising what it has to. */
+bool runloop_set_system_av_info(const struct retro_system_av_info *info);
 
 void runloop_msg_queue_push(const char *msg, size_t len,
       unsigned prio, unsigned duration,
@@ -697,8 +1168,83 @@ bool libretro_get_system_info(
       struct retro_system_info *info,
       bool *load_no_content);
 
+/* A staged load opens the core's library on the task worker once the
+ * previous core is closed; the core stage then takes the handle.
+ * begin returns false when there is no worker to open it on (the core
+ * stage opens it itself), ready is true once no open is in flight,
+ * cancel drops an untaken handle. With a trust store the stage is the
+ * core's check, worker or not (core_load_check_stage_begin). */
+bool runloop_core_preload_begin(void);
+bool runloop_core_preload_ready(void);
+void runloop_core_preload_cancel(void);
+
+#ifdef HAVE_DYNAMIC
+/* dylib_load() for a core; on Android only from the app's own folders.
+ * Main thread only: the load check comes first. */
+dylib_t runloop_core_dylib_load(const char *path, bool quiet);
+/* As above, unchecked, on any thread.
+ * @quiet: a worker's open, whose refusal the main thread's open logs */
+dylib_t runloop_core_dylib_open(const char *path, bool quiet);
+
+/* Frees the records libretro_get_system_info() keeps of the cores it
+ * has asked; the next question reads them back from disk. */
+void runloop_core_probe_cache_free(void);
+
+/* Whether the core at @core_path takes content of extension @ext as a
+ * path, by its own declaration when last asked - need_fullpath, and
+ * the content info overrides it made then.  False if that core has not
+ * been asked this session, or its overrides are not known. */
+bool runloop_core_probe_need_fullpath(const char *core_path,
+      const char *ext, bool *need_fullpath);
+
+/* Whether the last libretro_get_system_info() asked the running core:
+ * its load_no_content is read back from the running state */
+bool runloop_core_probe_live(void);
+#endif
+
 void runloop_performance_counter_register(
       struct retro_perf_counter *perf);
+
+/* Drops what the instance in @slot registered: its perf counters and,
+ * on iOS, its EXEC_MEM blocks. Call it after that instance's deinit
+ * and before its library is closed. */
+void runloop_instance_release(unsigned slot);
+
+/* As core_get_memory, for a session's console */
+bool core_get_memory_console(unsigned console,
+      retro_ctx_memory_info_t *info);
+
+#if defined(HAVE_RUNAHEAD) && (defined(HAVE_DYNAMIC) || defined(HAVE_DYLIB))
+/* Each console's input callbacks, by console. */
+extern const retro_input_state_t core_input_state_console[RUNLOOP_CONSOLES];
+extern const retro_input_poll_t core_input_poll_console[RUNLOOP_CONSOLES];
+
+/* Gives console 0 the input_state and input_poll for its port layout:
+ * the session's while consoles[0].port_count is set, else the plain
+ * ones. */
+void runloop_session_input_state(void);
+
+/* A console's options, @defs as SET_* command @kind carries them, read
+ * from instance 0's option files. Never written: free it with
+ * core_option_manager_free. */
+core_option_manager_t *runloop_core_options_new(const void *defs,
+      unsigned kind);
+
+/* Console @console's save names as a single game of @content_path would
+ * have them from @save_root; a name console 0 or a lower console has
+ * takes the console's suffix. Reads no settings. False when the save
+ * folder cannot be made, or the suffixed name is taken too. */
+bool runloop_path_console_save(unsigned console, const char *content_path,
+      const char *save_root, bool sort_by_content, bool sort_by_core,
+      runloop_console_save_t *out);
+#endif
+
+void runloop_runtime_log_save_state_slot(runloop_state_t *runloop_st,
+      settings_t *settings);
+
+int runloop_runtime_log_state_slot(settings_t *settings,
+      const char *content_path, const char *core_path,
+      const char *name_savestate);
 
 void runloop_runtime_log_deinit(
       runloop_state_t *runloop_st,
@@ -726,9 +1272,22 @@ void runloop_pause_checks(void);
  * say what paces it where the overlay does not draw. */
 size_t runloop_pace_string(char *s, size_t len);
 
+/* The low-latency release's requested mode and why it is or is not in
+ * effect, for the statistics overlay and System Information. */
+size_t runloop_driver_pacing_string(char *s, size_t len);
+
 void runloop_set_frame_limit(
       const struct retro_system_av_info *av_info,
       float fastforward_ratio);
+
+/* Whether the menu is up at Menu Frame Rate 'Display Rate', where a
+ * core running behind it keeps its own clock rather than setting the
+ * menu's. */
+bool runloop_menu_display_rate(void);
+
+/* Whether the menu is up at Menu Frame Rate 'Content Rate', held to the
+ * content's period over a stopped core. */
+bool runloop_menu_content_rate(void);
 
 float runloop_get_fastforward_ratio(
       settings_t *settings,
@@ -747,9 +1306,10 @@ void runloop_task_msg_queue_push(
 
 /* Status of the asynchronous secondary-core binary copy. Only
  * RUNAHEAD_COPY_READY means the secondary instance exists and its
- * function pointers are safe to call; PENDING means the copy task
- * is still running (callers should skip quietly and retry later,
- * NOT tear the secondary state down). */
+ * function pointers are safe to call; PENDING means it cannot be
+ * made yet, with the copy task running or no core up (callers
+ * should skip quietly and retry later, NOT tear the secondary
+ * state down). */
 enum runahead_copy_status
 {
    RUNAHEAD_COPY_UNAVAILABLE = 0,
@@ -759,6 +1319,19 @@ enum runahead_copy_status
 
 enum runahead_copy_status secondary_core_ensure_exists(void *data,
       settings_t *settings);
+
+/* A session console's core for slot (2 and up), on the copy task with
+ * a result per slot: the first call pushes the task, PENDING until it
+ * lands. READY hands over the opened library and the copy's path (NULL
+ * for an instance of the core's own file); UNAVAILABLE sets
+ * *gnu_unique when the core was refused for a GNU-unique symbol. */
+enum runahead_copy_status runahead_console_load(unsigned slot,
+      const char *core_path, const char *dir_libretro,
+      function_t primary_run, char **out_path, dylib_t *out_lib,
+      bool *gnu_unique);
+/* Drops slot's result, deleting its copy, and makes one still loading
+ * drop itself */
+void runahead_console_load_cancel(unsigned slot);
 
 void runloop_log_counters(
       struct retro_perf_counter **counters, unsigned num);
@@ -773,11 +1346,38 @@ void runloop_path_set_names(void);
 
 uint32_t runloop_get_flags(void);
 
+bool runloop_set_fastmotion(bool enabled);
+
+bool runloop_set_slowmotion(bool enabled);
+
+/* The platform has taken the application away, or given it back:
+ * paused and idle while it is away. */
+void runloop_set_platform_paused(bool paused);
+
+/* Whether a core has content loaded. */
+bool runloop_content_loaded(void);
+
+/* Whether the keyboard callback in place is the frontend's own, which
+ * is the one a replay feeds its recorded keys to. */
+bool runloop_key_event_is_frontend(void);
+
 bool runloop_get_entry_state_path(char *path, size_t len, int slot);
 
 bool runloop_get_current_savestate_path(char *path, size_t len);
 
 bool runloop_get_savestate_path(char *path, size_t len, int slot);
+
+bool runloop_savestate_exists(int slot);
+
+bool runloop_savestate_name_exists(const char *name_savestate, int slot);
+
+bool runloop_savestate_name_slot_path(char *s, size_t len,
+      const char *name_savestate, int state_slot);
+
+/* Where @content_path's states would be named, as a load resolves
+ * it with the current core; changes no state and creates nothing. */
+void runloop_savestate_name_for_content(settings_t *settings,
+      const char *content_path, char *s, size_t len);
 
 bool runloop_get_replay_path(char *path, size_t len, int slot);
 
@@ -786,6 +1386,9 @@ void runloop_state_free(runloop_state_t *runloop_st);
 void runloop_path_set_redirect(settings_t *settings, const char *a, const char *b);
 
 void runloop_path_set_special(char **argv, unsigned num_content);
+
+void runloop_path_set_session_names(const char *const *roms,
+      unsigned count);
 
 void runloop_path_deinit_subsystem(void);
 
@@ -800,11 +1403,9 @@ void runloop_path_deinit_subsystem(void);
  * @return true on success, or false if symbols could not be loaded.
  **/
 bool runloop_init_libretro_symbols(
-      void *data,
       enum rarch_core_type type,
-      struct retro_core_t *current_core,
-      const char *lib_path,
-      void *_lib_handle_p);
+      struct retro_core_t *inst,
+      const char *lib_path);
 
 runloop_state_t *runloop_state_get_ptr(void);
 
@@ -812,10 +1413,17 @@ runloop_state_t *runloop_state_get_ptr(void);
  * runloop_is_content_closing:
  *
  * True while content is being closed, i.e. while the core is being
- * torn down.  Currently only ever true inside the synchronous
- * teardown, where nothing else runs to ask.
+ * torn down.
  */
 bool runloop_is_content_closing(void);
+
+/**
+ * runloop_is_content_switching:
+ *
+ * True while a staged content load is in flight, from the close of
+ * the old core to the driver reinit that follows the new one.
+ */
+bool runloop_is_content_switching(void);
 
 RETRO_END_DECLS
 

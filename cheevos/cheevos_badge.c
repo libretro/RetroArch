@@ -21,11 +21,13 @@
 #include <file/file_path.h>
 #include <formats/image.h>
 #include <queues/task_queue.h>
+#include <retro_atomic.h>
+#include <queues/mpsc_stack.h>
 
 #include "cheevos.h"
 
 #include "../gfx/gfx_display.h"
-#include "../gfx/video_driver.h"
+#include "../gfx/gfx_surface.h"
 #include "../tasks/tasks_internal.h"
 #include "../file_path_special.h"
 
@@ -37,202 +39,518 @@ void rcheevos_get_local_badge_filename(char badge_file[], size_t badge_file_size
    strlcpy(badge_file + _len, FILE_PATH_PNG_EXTENSION, badge_file_size - _len);
 }
 
-/* --- Badge textures ---------------------------------------------------
- * A badge used to be read, decoded and uploaded inline in
- * rcheevos_get_badge_texture(): a file read plus a PNG decode on the
- * thread that called, and under threaded video a present's worth of
- * waiting for the upload, all at the moment an achievement popped
- * during gameplay. Every caller already copes with 0 - the menu
- * re-asks after MENU_BADGE_RETRY_RELOAD_FRAMES frames, the widgets
- * every 250 ms, both written for badges still downloading - so the
- * load now happens off this thread: the first call for a badge posts
- * an image task (decode on a worker) whose completion posts the
- * upload (asynchronous under threaded video), and the call that finds
- * the handle ready takes it. Handles keep the old ownership: each one
- * handed out belongs to the caller, who unloads it.
- *
- * The table is small and round-robin; a slot evicted while loading
- * has its sequence bumped so the late delivery is discarded, and a
- * ready handle evicted unused is unloaded. Main thread only, as the
- * callers already are when they can accept a handle. */
-#define BADGE_SLOTS 16
-
-enum badge_slot_state
+/* Like mpsc_stack, targets without pointer atomics are single-context. */
+#ifdef RETRO_ATOMIC_HAS_PTR
+typedef retro_atomic_ptr_t badge_ptr_t;
+#define badge_ptr_load retro_atomic_load_acquire_ptr
+#define badge_ptr_store retro_atomic_store_release_ptr
+#define badge_ptr_exchange retro_atomic_exchange_ptr
+#define badge_ptr_cas retro_atomic_cas_ptr
+#else
+typedef void *badge_ptr_t;
+#define badge_ptr_load(p) (*(p))
+#define badge_ptr_store(p, v) (*(p) = (v))
+static void *badge_ptr_exchange(badge_ptr_t *p, void *value)
 {
-   BADGE_SLOT_EMPTY = 0,
-   BADGE_SLOT_LOADING,
-   BADGE_SLOT_READY,
-   BADGE_SLOT_FAILED
+   void *old = *p;
+   *p = value;
+   return old;
+}
+static bool badge_ptr_cas(badge_ptr_t *p, void *expected, void *value)
+{
+   if (*p != expected)
+      return false;
+   *p = value;
+   return true;
+}
+#endif
+
+static bool badge_claim_request(retro_atomic_int_t *asked)
+{
+#ifdef RETRO_ATOMIC_HAS_CAS
+   return retro_atomic_cas_int(asked, 0, 1) != 0;
+#else
+   if (*asked)
+      return false;
+   *asked = 1;
+   return true;
+#endif
+}
+
+/* Keys are immutable while published. Only the main thread changes the
+ * index; upload completions publish surfaces and producers queue requests. */
+#define RCHEEVOS_BADGE_SLOTS 16
+#define RCHEEVOS_BADGE_DEFAULT_SLOT RCHEEVOS_BADGE_SLOTS
+#define RCHEEVOS_BADGE_DEFAULT_NAME "00000"
+#define RCHEEVOS_BADGE_KEY_LEN 16
+
+enum
+{
+   BADGE_REQUESTED,
+   BADGE_FETCHING,
+   BADGE_LOADING,
+   BADGE_READY,
+   BADGE_FAILED
 };
+enum
+{
+   BADGE_ASK,
+   BADGE_DOWNLOADED,
+   BADGE_DONE
+};
+typedef struct rcheevos_badge_entry
+{
+   badge_ptr_t next;
+   badge_ptr_t surface;
+   retro_atomic_int_t state, retired, download, asked;
+   struct rcheevos_badge_entry *retire_next;
+   unsigned inflight;
+   int generation;
+   bool locked, shared;
+   char key[RCHEEVOS_BADGE_KEY_LEN];
+} rcheevos_badge_entry_t;
+
+typedef struct rcheevos_badge_message
+{
+   mpsc_stack_node_t node;
+   unsigned type;
+   int generation;
+   bool locked, download, shared;
+   char key[RCHEEVOS_BADGE_KEY_LEN];
+} rcheevos_badge_message_t;
 
 typedef struct
 {
-   char key[32];          /* badge file name: "NNNNN[_lock].png" */
-   uintptr_t handle;
-   uint32_t seq;
-   uint8_t state;
-} badge_slot_t;
+   rcheevos_badge_message_t message;
+   rcheevos_badge_entry_t *entry;
+   gfx_surface_t *surface;
+} rcheevos_badge_load_tag_t;
 
-typedef struct
+static mpsc_stack_t badge_messages;
+static badge_ptr_t badge_head;
+static retro_atomic_int_t badge_readers;
+static retro_atomic_int_t badge_generation;
+static rcheevos_badge_entry_t *badge_slots[RCHEEVOS_BADGE_SLOTS + 1];
+static rcheevos_badge_entry_t *badge_retired;
+static unsigned badge_next;
+static int badge_owned_generation;
+static bool badge_servicing, badge_work;
+
+static void badge_read_begin(void)
 {
-   unsigned slot;
-   uint32_t seq;
-} badge_load_tag_t;
-
-static badge_slot_t badge_slots[BADGE_SLOTS];
-static unsigned     badge_slot_next;
-
-static void badge_image_release(void *img)
-{
-   struct texture_image *ti = (struct texture_image*)img;
-   if (ti)
-   {
-      image_texture_free(ti);
-      free(ti);
-   }
+   /* Pairs with unlink/collect: reclamation cannot miss an active reader. */
+   retro_atomic_fetch_add_seq_cst_int(&badge_readers, 1);
 }
-
-/* Main thread: the upload finished (handle) or failed (0). */
-static void badge_upload_done(void *user, uintptr_t handle)
+static void badge_read_end(void)
 {
-   badge_load_tag_t *tag = (badge_load_tag_t*)user;
-   badge_slot_t *slot;
-   if (!tag)
-      return;
-   slot = &badge_slots[tag->slot];
-   if (slot->seq == tag->seq && slot->state == BADGE_SLOT_LOADING)
-   {
-      slot->handle = handle;
-      slot->state  = handle ? BADGE_SLOT_READY : BADGE_SLOT_FAILED;
-   }
-   else if (handle)
-      video_driver_texture_unload(&handle); /* evicted while in flight */
-   free(tag);
+   retro_atomic_fetch_add_seq_cst_int(&badge_readers, -1);
 }
-
-/* Main thread: the decode finished; hand the image to the uploader. */
-static void badge_decode_done(retro_task_t *task,
-      void *task_data, void *user_data, const char *error)
+static rcheevos_badge_entry_t *badge_find(const char *key, bool locked,
+                                          bool shared)
 {
-   struct texture_image *img = (struct texture_image*)task_data;
-   badge_load_tag_t     *tag = (badge_load_tag_t*)user_data;
-   (void)task; (void)error;
-
-   if (!tag)
-   {
-      badge_image_release(img);
-      return;
-   }
-   if (!img || img->width < 1 || img->height < 1 || !img->pixels)
-   {
-      badge_upload_done(tag, 0);   /* frees tag */
-      badge_image_release(img);
-      return;
-   }
-   if (!video_driver_texture_load_async(img,
-         gfx_display_texture_filter_latched(),
-            badge_upload_done, tag, badge_image_release))
-   {
-      badge_image_release(img);
-      badge_upload_done(tag, 0);
-   }
-}
-
-static badge_slot_t *badge_slot_find(const char *key)
-{
-   unsigned i;
-   for (i = 0; i < BADGE_SLOTS; i++)
-      if (badge_slots[i].state != BADGE_SLOT_EMPTY
-            && string_is_equal(badge_slots[i].key, key))
-         return &badge_slots[i];
+   rcheevos_badge_entry_t *e =
+       (rcheevos_badge_entry_t *)badge_ptr_load(&badge_head);
+   for (; e; e = (rcheevos_badge_entry_t *)badge_ptr_load(&e->next))
+      if (e->generation == retro_atomic_load_acquire_int(&badge_generation) &&
+          e->locked == locked && e->shared == shared &&
+          string_is_equal(e->key, key))
+         return e;
    return NULL;
 }
-
-static void badge_slot_clear(badge_slot_t *slot)
+static void badge_retire(rcheevos_badge_entry_t *entry)
 {
-   if (slot->state == BADGE_SLOT_READY && slot->handle)
-      video_driver_texture_unload(&slot->handle);
-   slot->handle = 0;
-   slot->state  = BADGE_SLOT_EMPTY;
-   slot->key[0] = '\0';
-   slot->seq++;             /* orphans any load still in flight */
+   badge_ptr_t *link = &badge_head;
+   rcheevos_badge_entry_t *e;
+   retro_atomic_store_release_int(&entry->retired, 1);
+   while ((e = (rcheevos_badge_entry_t *)badge_ptr_load(link)))
+   {
+      if (e == entry)
+      {
+         badge_ptr_store(link, badge_ptr_load(&e->next));
+         break;
+      }
+      link = &e->next;
+   }
+   entry->retire_next = badge_retired;
+   badge_retired = entry;
 }
-
-/* Drop every cached or in-flight badge: video context gone, or the
- * game unloaded. Ready handles are unloaded, loading ones orphaned. */
-void rcheevos_badge_cache_reset(void)
+static void badge_collect(void)
+{
+   rcheevos_badge_entry_t **link = &badge_retired;
+   retro_atomic_thread_fence_seq_cst();
+   if (retro_atomic_load_seq_cst_int(&badge_readers))
+      return;
+   while (*link)
+   {
+      rcheevos_badge_entry_t *e = *link;
+      gfx_surface_t *s = (gfx_surface_t *)badge_ptr_exchange(&e->surface, NULL);
+      if (s)
+         gfx_surface_free(s);
+      if (e->inflight)
+         link = &e->retire_next;
+      else
+      {
+         *link = e->retire_next;
+         free(e);
+      }
+   }
+}
+static bool badge_post(unsigned type, const char *key, bool locked,
+                       bool download, bool shared)
+{
+   rcheevos_badge_message_t *m =
+       (rcheevos_badge_message_t *)calloc(1, sizeof(*m));
+   if (!m)
+      return false;
+   m->generation = retro_atomic_load_acquire_int(&badge_generation);
+   m->type = type;
+   m->locked = locked;
+   m->download = download;
+   m->shared = shared;
+   if (key)
+      strlcpy(m->key, key, sizeof(m->key));
+   mpsc_stack_push(&badge_messages, &m->node);
+   return true;
+}
+static void badge_reset_owned(void)
 {
    unsigned i;
-   for (i = 0; i < BADGE_SLOTS; i++)
-      badge_slot_clear(&badge_slots[i]);
+   int generation = retro_atomic_load_acquire_int(&badge_generation);
+   for (i = 0; i < RCHEEVOS_BADGE_SLOTS + 1; i++)
+      if (badge_slots[i] && badge_slots[i]->generation != generation)
+      {
+         badge_retire(badge_slots[i]);
+         badge_slots[i] = NULL;
+      }
+   badge_owned_generation = generation;
+   badge_collect();
+}
+void rcheevos_badge_cache_reset(void)
+{
+   retro_atomic_fetch_add_seq_cst_int(&badge_generation, 1);
+   if (task_is_on_main_thread())
+      badge_reset_owned();
+}
+static void rcheevos_badge_load_done(rcheevos_badge_load_tag_t *tag,
+                                     bool landed)
+{
+   rcheevos_badge_entry_t *e = tag->entry;
+   if (landed && !retro_atomic_load_acquire_int(&e->retired))
+   {
+      badge_ptr_store(&e->surface, tag->surface);
+      tag->surface = NULL;
+      retro_atomic_store_release_int(&e->state, BADGE_READY);
+   }
+   else
+   {
+      if (tag->surface)
+         gfx_surface_free(tag->surface);
+      tag->surface = NULL;
+      retro_atomic_store_release_int(&e->state, BADGE_FAILED);
+   }
+   tag->message.type = BADGE_DONE;
+   mpsc_stack_push(&badge_messages, &tag->message.node);
+   rcheevos_badge_cache_service();
+}
+static void rcheevos_badge_landed(void *user, gfx_surface_t *s, unsigned slot)
+{
+   (void)slot;
+   rcheevos_badge_load_done((rcheevos_badge_load_tag_t *)user, s->handle != 0);
+}
+static void rcheevos_badge_decode_done(retro_task_t *task, void *task_data,
+                                       void *user_data, const char *error)
+{
+   struct texture_image *img = (struct texture_image *)task_data;
+   rcheevos_badge_load_tag_t *tag = (rcheevos_badge_load_tag_t *)user_data;
+   gfx_surface_t *s;
+   (void)task;
+   (void)error;
+   if (!tag)
+   {
+      if (img)
+      {
+         image_texture_free(img);
+         free(img);
+      }
+      return;
+   }
+   s = tag->surface;
+   s->release = rcheevos_badge_landed;
+   s->user = tag;
+   if (!gfx_surface_submit_image(s, img))
+      rcheevos_badge_load_done(tag, false);
+   else if (!s->inflight)
+      rcheevos_badge_load_done(tag, s->handle != 0);
+}
+static void badge_start_load(rcheevos_badge_entry_t *e)
+{
+   gfx_surface_requirements_t req;
+   char badge_file[RCHEEVOS_BADGE_KEY_LEN + 16];
+   char fullpath[PATH_MAX_LENGTH];
+   rcheevos_badge_load_tag_t *tag;
+   e->inflight++;
+   retro_atomic_store_release_int(&e->state, BADGE_LOADING);
+   fill_pathname_application_special(
+       fullpath, sizeof(fullpath),
+       APPLICATION_SPECIAL_DIRECTORY_THUMBNAILS_CHEEVOS_BADGES);
+   rcheevos_get_local_badge_filename(badge_file, sizeof(badge_file), e->key,
+                                     e->locked);
+   fill_pathname_join(fullpath, fullpath, badge_file, sizeof(fullpath));
+   if (!path_is_valid(fullpath))
+   {
+      bool download = retro_atomic_load_acquire_int(&e->download) != 0;
+      retro_atomic_store_release_int(&e->state,
+                                     download ? BADGE_FETCHING : BADGE_FAILED);
+      if (download)
+         rcheevos_badge_request_download(e->key, e->locked);
+      e->inflight--;
+      return;
+   }
+   tag = (rcheevos_badge_load_tag_t *)calloc(1, sizeof(*tag));
+   if (!tag)
+   {
+      retro_atomic_store_release_int(&e->state, BADGE_FAILED);
+      e->inflight--;
+      return;
+   }
+   tag->entry = e;
+   tag->surface = gfx_surface_new_still(gfx_display_texture_filter_latched());
+   gfx_surface_query_requirements(0, &req);
+   if (!tag->surface || !task_push_image_load(fullpath, req.rgba, 0, 0,
+                                              rcheevos_badge_decode_done, tag))
+      rcheevos_badge_load_done(tag, false);
+}
+static void badge_process(rcheevos_badge_message_t *m)
+{
+   rcheevos_badge_entry_t *e;
+   unsigned index;
+   int state;
+   if (m->type == BADGE_DONE)
+   {
+      rcheevos_badge_load_tag_t *tag = (rcheevos_badge_load_tag_t *)m;
+      tag->entry->inflight--;
+      free(tag);
+      return;
+   }
+   if (m->generation != retro_atomic_load_acquire_int(&badge_generation))
+   {
+      free(m);
+      return;
+   }
+   if (m->type == BADGE_DOWNLOADED)
+   {
+      for (index = 0; index < RCHEEVOS_BADGE_SLOTS + 1; index++)
+      {
+         e = badge_slots[index];
+         if (!e || e->generation != m->generation || e->locked != m->locked ||
+             !string_is_equal(e->key, m->key))
+            continue;
+         state = retro_atomic_load_acquire_int(&e->state);
+         if (state == BADGE_FETCHING || state == BADGE_FAILED)
+         {
+            retro_atomic_store_release_int(&e->download, 0);
+            retro_atomic_store_release_int(&e->state, BADGE_REQUESTED);
+            badge_work = true;
+         }
+      }
+      free(m);
+      return;
+   }
+   e = badge_find(m->key, m->locked, m->shared);
+   if (!e && m->type == BADGE_ASK)
+   {
+      e = (rcheevos_badge_entry_t *)calloc(1, sizeof(*e));
+      if (!e)
+      {
+         free(m);
+         return;
+      }
+      e->generation = m->generation;
+      strlcpy(e->key, m->key, sizeof(e->key));
+      e->locked = m->locked;
+      e->shared = m->shared;
+#ifdef RETRO_ATOMIC_HAS_PTR
+      retro_atomic_ptr_init(&e->surface, NULL);
+      retro_atomic_ptr_init(&e->next, NULL);
+#endif
+      retro_atomic_int_init(&e->state, BADGE_REQUESTED);
+      retro_atomic_int_init(&e->retired, 0);
+      retro_atomic_int_init(&e->download, m->download);
+      retro_atomic_int_init(&e->asked, 0);
+      index = m->shared ? RCHEEVOS_BADGE_DEFAULT_SLOT : badge_next;
+      if (!m->shared)
+         badge_next = (badge_next + 1) % RCHEEVOS_BADGE_SLOTS;
+      if (badge_slots[index])
+         badge_retire(badge_slots[index]);
+      badge_slots[index] = e;
+      badge_ptr_store(&e->next, badge_ptr_load(&badge_head));
+      badge_ptr_store(&badge_head, e);
+   }
+   if (e)
+   {
+      state = retro_atomic_load_acquire_int(&e->state);
+      if (m->type == BADGE_ASK)
+      {
+         if (state == BADGE_READY && !badge_ptr_load(&e->surface))
+            retro_atomic_store_release_int(&e->state, BADGE_REQUESTED);
+         if (m->download && !retro_atomic_load_acquire_int(&e->download))
+         {
+            retro_atomic_store_release_int(&e->download, 1);
+            if (state == BADGE_FAILED)
+               retro_atomic_store_release_int(&e->state, BADGE_REQUESTED);
+         }
+      }
+      retro_atomic_store_release_int(&e->asked, 0);
+      badge_work = true;
+   }
+   free(m);
+}
+void rcheevos_badge_cache_service(void)
+{
+   unsigned pass, i;
+   if (!task_is_on_main_thread() || badge_servicing)
+      return;
+   if (badge_owned_generation !=
+       retro_atomic_load_acquire_int(&badge_generation))
+      badge_reset_owned();
+   if (!badge_work && !badge_retired && mpsc_stack_empty(&badge_messages))
+      return;
+   badge_servicing = true;
+   for (pass = 0; pass < 2; pass++)
+   {
+      mpsc_stack_node_t *fifo =
+          mpsc_stack_reverse(mpsc_stack_drain(&badge_messages));
+      while (fifo)
+      {
+         mpsc_stack_node_t *n = fifo;
+         fifo = n->next;
+         badge_process((rcheevos_badge_message_t *)n);
+      }
+      if (!pass)
+      {
+         badge_work = false;
+         for (i = 0; i < RCHEEVOS_BADGE_SLOTS + 1; i++)
+            if (badge_slots[i] &&
+                retro_atomic_load_acquire_int(&badge_slots[i]->state) ==
+                    BADGE_REQUESTED)
+               badge_start_load(badge_slots[i]);
+      }
+   }
+   badge_collect();
+   badge_servicing = false;
+}
+static gfx_surface_t *rcheevos_badge_ask(const char *key, bool locked,
+                                         bool download, bool shared,
+                                         bool *pending)
+{
+   unsigned attempt;
+   if (pending)
+      *pending = false;
+   if (!key || !*key || strlen(key) >= RCHEEVOS_BADGE_KEY_LEN)
+      return NULL;
+   rcheevos_badge_cache_service();
+   for (attempt = 0; attempt < 2; attempt++)
+   {
+      rcheevos_badge_entry_t *e;
+      gfx_surface_t *surface = NULL;
+      bool request = false, waiting = true;
+      badge_read_begin();
+      e = badge_find(key, locked, shared);
+      if (e && !retro_atomic_load_acquire_int(&e->retired))
+      {
+         int state = retro_atomic_load_acquire_int(&e->state);
+         if (state == BADGE_READY)
+         {
+            surface = (gfx_surface_t *)badge_ptr_load(&e->surface);
+            if (surface && !shared &&
+                !badge_ptr_cas(&e->surface, surface, NULL))
+               surface = NULL;
+            if (surface && (retro_atomic_load_acquire_int(&e->retired) ||
+                            e->generation != retro_atomic_load_acquire_int(
+                                                 &badge_generation)))
+            {
+               if (!shared)
+                  gfx_surface_free(surface);
+               surface = NULL;
+            }
+            request = !surface;
+         }
+         else if (state == BADGE_FAILED)
+         {
+            waiting = download && !retro_atomic_load_acquire_int(&e->download);
+            request = waiting;
+         }
+         else
+         {
+            waiting = state == BADGE_REQUESTED || state == BADGE_LOADING;
+            if (download && !retro_atomic_load_acquire_int(&e->download))
+               request = true;
+         }
+         if (request && !badge_claim_request(&e->asked))
+            request = false;
+         if (request && !badge_post(BADGE_ASK, key, locked, download, shared))
+            retro_atomic_store_release_int(&e->asked, 0);
+      }
+      else
+         request = true;
+      if (!e && request)
+         badge_post(BADGE_ASK, key, locked, download, shared);
+      badge_read_end();
+      if (surface)
+         return surface;
+      if (pending)
+         *pending = waiting;
+      if (!task_is_on_main_thread() || !request)
+         return NULL;
+      rcheevos_badge_cache_service();
+   }
+   return NULL;
+}
+gfx_surface_t *rcheevos_get_badge_texture(const char *badge, bool locked,
+                                          bool download)
+{
+   return rcheevos_badge_ask(badge, locked, download, false, NULL);
+}
+gfx_surface_t *rcheevos_get_badge_texture_ex(const char *badge, bool locked,
+                                             bool download, bool *pending)
+{
+   return rcheevos_badge_ask(badge, locked, download, false, pending);
+}
+gfx_surface_t *rcheevos_get_default_badge_texture(void)
+{
+   return rcheevos_badge_ask(RCHEEVOS_BADGE_DEFAULT_NAME, false, false, true,
+                             NULL);
+}
+void rcheevos_update_badge_references(const char *badge)
+{
+   char key[RCHEEVOS_BADGE_KEY_LEN];
+   size_t len = badge ? strlen(badge) : 0;
+   bool locked = false;
+   if (!len)
+      return;
+   if (len > 5 && string_is_equal(badge + len - 5, "_lock"))
+   {
+      len -= 5;
+      locked = true;
+   }
+   if (len >= sizeof(key))
+      return;
+   memcpy(key, badge, len);
+   key[len] = 0;
+   badge_post(BADGE_DOWNLOADED, key, locked, false, false);
+   rcheevos_badge_cache_service();
 }
 
-uintptr_t rcheevos_get_badge_texture(const char* badge, bool locked, bool download_if_missing)
+bool rcheevos_is_badge_available(const char* badge, bool locked)
 {
    char badge_file[24];
    char fullpath[PATH_MAX_LENGTH];
-   badge_slot_t *slot;
-   badge_load_tag_t *tag;
-   uintptr_t tex;
-
-   if (!badge || !badge[0])
-      return 0;
-
-   /* The slot table and the task callbacks are main-thread only. A
-    * caller on another thread gets 0 and asks again from its draw
-    * path, exactly as it does for a badge still downloading. */
-   if (!task_is_on_main_thread())
-      return 0;
 
    rcheevos_get_local_badge_filename(badge_file, sizeof(badge_file), badge, locked);
-
-   if ((slot = badge_slot_find(badge_file)))
-   {
-      switch (slot->state)
-      {
-         case BADGE_SLOT_READY:
-            tex          = slot->handle;
-            slot->handle = 0;
-            slot->state  = BADGE_SLOT_EMPTY;
-            slot->key[0] = '\0';
-            return tex;    /* the caller's now */
-         case BADGE_SLOT_LOADING:
-            return 0;
-         default:          /* FAILED: fall through to the file check */
-            badge_slot_clear(slot);
-            break;
-      }
-   }
 
    fill_pathname_application_special(fullpath, sizeof(fullpath),
       APPLICATION_SPECIAL_DIRECTORY_THUMBNAILS_CHEEVOS_BADGES);
    fill_pathname_join(fullpath, fullpath, badge_file, sizeof(fullpath));
 
-   if (!path_is_valid(fullpath))
-   {
-      if (download_if_missing)
-         rcheevos_badge_request_download(badge, locked);
-      return 0;
-   }
-
-   if (!(tag = (badge_load_tag_t*)malloc(sizeof(*tag))))
-      return 0;
-
-   slot            = &badge_slots[badge_slot_next];
-   badge_slot_next = (badge_slot_next + 1) % BADGE_SLOTS;
-   badge_slot_clear(slot);
-   strlcpy(slot->key, badge_file, sizeof(slot->key));
-   slot->state = BADGE_SLOT_LOADING;
-   tag->slot   = (unsigned)(slot - badge_slots);
-   tag->seq    = slot->seq;
-
-   if (!task_push_image_load(fullpath,
-            (video_driver_get_disp_flags() & VIDEO_FLAG_USE_RGBA) != 0,
-            0, 0, badge_decode_done, tag))
-   {
-      free(tag);
-      badge_slot_clear(slot);
-      return 0;
-   }
-   return 0;   /* ready on a later call */
+   return path_is_valid(fullpath);
 }

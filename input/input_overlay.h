@@ -30,7 +30,6 @@
 #define OVERLAY_GET_KEY(state, key) (((state)->keys[(key) / 32] >> ((key) % 32)) & 1)
 #define OVERLAY_SET_KEY(state, key) (state)->keys[(key) / 32] |= 1 << ((key) % 32)
 
-#define MAX_VISIBILITY 32
 
 #define CUSTOM_BINDS_U32_COUNT ((RARCH_CUSTOM_BIND_LIST_END - 1) / 32 + 1)
 
@@ -86,13 +85,6 @@ enum overlay_image_transfer_status
    OVERLAY_IMAGE_TRANSFER_ERROR
 };
 
-enum overlay_visibility
-{
-   OVERLAY_VISIBILITY_DEFAULT = 0,
-   OVERLAY_VISIBILITY_VISIBLE,
-   OVERLAY_VISIBILITY_HIDDEN
-};
-
 enum overlay_orientation
 {
    OVERLAY_ORIENTATION_NONE = 0,
@@ -110,8 +102,12 @@ enum overlay_show_input_type
 
 enum OVERLAY_LOADER_FLAGS
 {
-   OVERLAY_LOADER_RGBA_SUPPORT = (1 << 0),
-   OVERLAY_LOADER_IS_OSK       = (1 << 1)
+   OVERLAY_LOADER_IS_OSK       = (1 << 1),
+   /* A desc of the pack names the LED its image shows (_led). */
+   OVERLAY_LOADER_HAS_LEDS     = (1 << 3),
+   /* The pack's images were decoded together before the first
+    * overlay was parsed (task_overlay_predecode) */
+   OVERLAY_LOADER_PREDECODED   = (1 << 4)
 };
 
 enum INPUT_OVERLAY_FLAGS
@@ -120,7 +116,18 @@ enum INPUT_OVERLAY_FLAGS
    INPUT_OVERLAY_ALIVE   = (1 << 1),
    INPUT_OVERLAY_BLOCKED = (1 << 2),
    INPUT_OVERLAY_IS_OSK  = (1 << 3),
-   INPUT_OVERLAY_GAMEPAD_HIDDEN = (1 << 4)
+   INPUT_OVERLAY_GAMEPAD_HIDDEN = (1 << 4),
+   /* The driver declined the pack's textures (load_textures): pages
+    * go through load() until the next enable. */
+   INPUT_OVERLAY_TEXTURES_DECLINED = (1 << 5),
+   /* The pack names its LED images (overlayN_descM_led): the overlay
+    * LED driver shows and hides those, and ledN_map is not used. */
+   INPUT_OVERLAY_HAS_LEDS = (1 << 6),
+   /* A stylus is in use: the overlay stays loaded but is not drawn,
+    * takes no touches and answers no pointer queries, so the pen
+    * reaches the core through the input driver. Level-triggered from
+    * the run loop. */
+   INPUT_OVERLAY_STYLUS_HIDDEN = (1 << 7)
 };
 
 enum OVERLAY_FLAGS
@@ -132,7 +139,11 @@ enum OVERLAY_FLAGS
    OVERLAY_AUTO_X_SEPARATION  = (1 << 4),
    OVERLAY_AUTO_Y_SEPARATION  = (1 << 5),
    OVERLAY_HAS_VIEWPORT       = (1 << 6),
-   OVERLAY_VIEWPORT_FILL      = (1 << 7)
+   OVERLAY_VIEWPORT_FILL      = (1 << 7),
+   /* At least one desc on the page does something when pressed. A
+    * page of nothing but "nul" buttons (an LED or decoration overlay)
+    * takes no input, so it has no claim on the menu's mouse. */
+   OVERLAY_TAKES_INPUT        = (1 << 8)
 };
 
 enum OVERLAY_DESC_FLAGS
@@ -187,6 +198,15 @@ typedef struct video_overlay_interface
    void (*enable)(void *data, bool state);
    bool (*load)(void *data,
          const void *images, unsigned num_images);
+   /* Show @num_textures textures video_driver_texture_load() made,
+    * in place of load(): the driver takes the same per-image
+    * geometry and alpha as for load() but uploads nothing and owns
+    * nothing - the textures are the overlay pack's, uploaded once
+    * for every page and unloaded by the frontend after enable(false).
+    * A page switch is then a pass over indices. Optional; a driver
+    * without it takes load() on every switch as before. */
+   bool (*load_textures)(void *data,
+         const uintptr_t *textures, unsigned num_textures);
    void (*tex_geom)(void *data, unsigned image,
          float x, float y, float w, float h);
    void (*vertex_geom)(void *data, unsigned image,
@@ -220,7 +240,14 @@ struct overlay_desc
    enum overlay_type type;
 
    unsigned next_index;
+   /* Index into the page's own image list (load_images / the page's
+    * textures). Every desc with an image gets its own entry, even when
+    * several share one file. */
    unsigned image_index;
+   /* Index into the pack's unique images (ol->images and the anim_*
+    * arrays), which are deduplicated by path. Only meaningful when the
+    * desc has an image. */
+   unsigned pack_image_index;
 
    float alpha_mod;
    float range_mod;
@@ -229,6 +256,9 @@ struct overlay_desc
    float range_x_mod, range_y_mod;
    float mod_x, mod_y, mod_w, mod_h;
    float delta_x, delta_y;
+   /* the delta its image was last drawn at: a movable desc's geometry
+    * goes to the driver only when it moves */
+   float sent_dx, sent_dy;
    float x;
    float y;
    /* These are 'raw' x/y values shifted
@@ -261,6 +291,9 @@ struct overlay_desc
    uint32_t touch_mask;
    uint32_t old_touch_mask;
 
+   /* The LED (1-based, as ledN_map counts) whose state this desc's
+    * image shows under the overlay LED driver; 0 for none. */
+   uint8_t led;
    uint8_t flags;
 };
 
@@ -268,6 +301,13 @@ struct overlay
 {
    struct overlay_desc *descs;
    struct texture_image *load_images;
+   /* The pack's texture handle of each load_images entry, valid while
+    * the overlay is enabled on a driver with load_textures; views
+    * into input_overlay_t::page_textures. */
+   uintptr_t *textures;
+   /* The pack's unique image behind each of those handles, alongside
+    * them in the same block. */
+   uint32_t *texture_images;
 
    struct texture_image image;
 
@@ -324,7 +364,7 @@ struct overlay
 
    char name[64];
 
-   uint8_t flags;
+   uint16_t flags;
 };
 
 typedef struct input_overlay_state
@@ -335,12 +375,8 @@ typedef struct input_overlay_state
    /* This is a bitmask of (1 << key_bind_id). */
    input_bits_t buttons;
 
-   /* Input pointers from input_state */
-   struct
-   {
-      int16_t x;
-      int16_t y;
-   } touch[OVERLAY_MAX_TOUCH];
+   /* Input pointers from input_state: x, y as VIDEO_POS_PACK */
+   uint32_t touch[OVERLAY_MAX_TOUCH];
    int touch_count;
 } input_overlay_state_t;
 
@@ -349,8 +385,7 @@ typedef struct input_overlay_mouse_state
    float scale_x;
    float scale_y;
 
-   int16_t prev_screen_x;
-   int16_t prev_screen_y;
+   uint32_t prev_screen_pos;   /* VIDEO_POS_PACK */
 
    /* Bits 0-2 used for LMB, RMB, MMB */
    uint8_t click;
@@ -360,17 +395,12 @@ typedef struct input_overlay_mouse_state
 /* Non-hitbox input state for pointer, mouse, and lightgun */
 typedef struct input_overlay_pointer_state
 {
-   /* Input pointers that missed every hitbox */
-   struct
-   {
-      int16_t x;
-      int16_t y;
-   } ptr[OVERLAY_MAX_TOUCH];
+   /* Input pointers that missed every hitbox: VIDEO_POS_PACK */
+   uint32_t ptr[OVERLAY_MAX_TOUCH];
    unsigned count;
 
-   /* Main pointer, full screen */
-   int16_t screen_x;
-   int16_t screen_y;
+   /* Main pointer, full screen: VIDEO_POS_PACK */
+   uint32_t screen_pos;
 
    struct input_overlay_lightgun_state
    {
@@ -385,6 +415,8 @@ typedef struct input_overlay_pointer_state
    uint8_t device_mask;
 } input_overlay_pointer_state_t;
 
+#define INPUT_OVERLAY_ST(ol) (&(ol)->overlay_states[(ol)->state_cur])
+
 struct input_overlay
 {
    struct overlay *overlays;
@@ -392,9 +424,62 @@ struct input_overlay
    char *path;
    void *iface_data;
    const video_overlay_interface_t *iface;
-   input_overlay_state_t overlay_state;
+   /* This poll's state and the last one's, flipped each poll, so the
+    * last is kept without a copy: INPUT_OVERLAY_ST() is this poll's */
+   input_overlay_state_t overlay_states[2];
+   unsigned state_cur;
    input_overlay_pointer_state_t pointer_state;
    struct texture_image **images;
+   /* One block: the pack's texture handle per unique image (the first
+    * num_images entries), then each page's handle list in page order,
+    * which overlay::textures point into. Built by the enable on a
+    * driver with load_textures, unloaded and freed by the disable. */
+   uintptr_t *page_textures;
+   /* An animated image's file bytes and its APNG stream, one entry per
+    * unique image, NULL for the still ones. The bytes are kept because
+    * the stream decodes from them frame by frame; a still image's
+    * bytes and pixels both go once its texture exists. */
+   void **anim_data;
+   size_t *anim_len;
+   void **anim_stream;
+   /* A looping image's playback (gfx_surface_player_t*) into its
+    * surface, made on its first tick once the pack is uploaded. */
+   void **anim_player;
+   /* Set while a looping image's slot holds a frame the driver dropped:
+    * it is sent again before the stream moves on. */
+   uint8_t *anim_resend;
+   /* A gfx_surface per unique image, holding that texture: the same
+    * ownership the animated previews use, so an overlay asset and a
+    * preview frame reach the GPU through one path. num_images of
+    * them, NULL until the pack is uploaded. */
+   void **surfaces;
+
+   /* Two-frame APNGs are treated as a pressed/unpressed pair rather
+    * than a looping animation. One entry per unique image; only valid
+    * when the corresponding anim_stream entry is non-NULL.
+    * INPUT_OVERLAY_2FRAME_ATLAS once both frames are one texture,
+    * stacked: a press is then the texture rectangle moved, nothing
+    * uploaded. */
+   uint8_t *anim_2frame;
+   uint8_t *anim_2frame_pressed;
+   uint8_t *anim_2frame_cur;
+   /* Both frames of each two-frame APNG, composed once at load and
+    * stacked as one image (INPUT_OVERLAY_2FRAME_ROWS rows of width):
+    * the first frame, its last row again, the second frame's first
+    * row, then the second frame - the repeated rows keep one frame's
+    * edge from filtering into the other's. NULL for every other image,
+    * and for an atlas once its texture is in. */
+   uint32_t **anim_2frame_pix;
+
+   /* The alpha last handed to the driver for each image of the active
+    * page, and the pass's scratch, alpha_cap entries each in one block
+    * (alpha_cap = the most images any page has). An image whose alpha
+    * has not changed is not set again. A page load forgets them all:
+    * the driver resets its own. NULL when the block could not be had;
+    * every alpha is then set every pass. */
+   float *alpha_sent;
+   float *alpha_want;
+   size_t alpha_cap;
 
    size_t num_images;
    size_t index;
@@ -448,6 +533,11 @@ typedef struct
    struct overlay *overlays;
    struct overlay *active;
    struct string_list *image_list;
+   /* Parallel to image_list: for an image that turned out to be an
+    * APNG, the file bytes its frames are composed from, as an
+    * overlay_anim_src_t in attr.p; NULL entries for the stills. The
+    * pack takes them over with the images. */
+   struct string_list *anim_list;
    size_t size;
    uint16_t overlay_types;
    uint8_t flags;
@@ -455,20 +545,135 @@ typedef struct
 
 void input_overlay_free_overlay(struct overlay *overlay);
 
-void input_overlay_set_visibility(int overlay_idx,enum overlay_visibility vis);
+/* The overlay LED driver's entry points: whether it is the LED
+ * driver, and a core's LED going on or off. */
+void input_overlay_leds_enable(bool enable);
+void input_overlay_set_led(int led, bool lit);
+
+/* Whether the LED driver hides image @image of the active page: the
+ * image of a desc naming an unlit LED (_led) when the pack names its
+ * LED images, else the image of a "nul" desc an unlit LED's @led_map
+ * entry points at - a button that does something is never an LED.
+ * @led_map is NULL when the overlay LED driver is not in use, and
+ * nothing is hidden. Bit n of @lit is LED n + 1. */
+bool input_overlay_image_hidden(const input_overlay_t *ol,
+      unsigned image, uint32_t lit, const unsigned *led_map);
+
+/* Sets alpha 0 on every image of the active page that
+ * input_overlay_image_hidden() would hide. */
+void input_overlay_hide_leds(input_overlay_t *ol,
+      uint32_t lit, const unsigned *led_map);
+
+/* Every image of the active page to its alpha: @mod, 0 for one the LED
+ * driver hides, and with @show_input a pressed desc's
+ * alpha_mod * @opacity. Only an image whose alpha differs from the
+ * last one handed to the driver is set. */
+void input_overlay_alpha_pass(input_overlay_t *ol, float mod,
+      bool show_input, float opacity,
+      uint32_t lit, const unsigned *led_map);
+
+/* The driver was handed a page: nothing it holds is known any more. */
+void input_overlay_alpha_forget(input_overlay_t *ol);
 
 /* Attempts to automatically rotate the specified overlay.
  * Depends upon proper naming conventions in overlay
  * config file. */
 void input_overlay_auto_rotate_(
-      unsigned video_driver_width,
-      unsigned video_driver_height,
+      unsigned output_dims,
       bool input_overlay_enable,
       input_overlay_t *ol);
 
-void input_overlay_load_active(
-      enum overlay_visibility *visibility,
-      input_overlay_t *ol, float opacity);
+/* The file bytes of one animated overlay image, handed from the
+ * loader to the pack, which frees them with the image. */
+typedef struct
+{
+   void  *data;
+   size_t len;
+} overlay_anim_src_t;
+
+/* Advance the pack's animated images to the frame due at @now, one
+ * per poll on the main thread; a pack with none is untouched. The
+ * frames update their textures in place, so the pages' handles stand
+ * and nothing is uploaded. */
+void input_overlay_animate(input_overlay_t *ol, retro_time_t now);
+
+/* Whether a page or a desc has an image, asked of its texture_image.
+ *
+ * By its size, never by its pixels. The pixels are released once the
+ * driver has the pack's textures (input_overlay_load_page), and the
+ * struct that release clears is not some private copy: the loader
+ * registers the address of the first overlay::image or
+ * overlay_desc::image to name a file as the pack's unique image
+ * (task_overlay_load_image_texture), so input_overlay::images[] points
+ * INTO the pages. A test on .pixels therefore turned false for exactly
+ * the descs that had just been given textures; their geometry was
+ * never set, and every image of the page was drawn over the whole
+ * screen. A desc or page without an image is calloc()ed and has no
+ * width; one with an image keeps its width for good. */
+#define OVERLAY_HAS_IMAGE(img) ((img)->width != 0)
+
+/* Unload the pack's textures (see video_overlay_interface::load_textures)
+ * and forget the page lists. Safe to call with none uploaded. */
+void input_overlay_release_textures(input_overlay_t *ol);
+
+/* Upload every unique image of the pack and build each page's list of
+ * handles. True when the pack has its textures, already or as of this
+ * call; false when it cannot be uploaded this way, or when the uploads
+ * are still with the video thread (input_overlay_promote_textures). */
+bool input_overlay_upload_textures(input_overlay_t *ol);
+
+/* Submit the frame in looping animated image @i's slot, or the one a
+ * driver dropped there before. False when nothing was taken. */
+bool input_overlay_anim_submit(input_overlay_t *ol, size_t i);
+
+#define INPUT_OVERLAY_2FRAME_PAIR  1
+#define INPUT_OVERLAY_2FRAME_ATLAS 2
+/* The rows of a two-frame APNG's stacked frames, each @h rows tall. */
+#define INPUT_OVERLAY_2FRAME_ROWS(h) (2 * (h) + 2)
+
+/* Point the active page's entries of two-frame image @image - every
+ * two-frame image when it is (size_t)-1 - at the frame each shows. */
+void input_overlay_atlas_frames(input_overlay_t *ol, size_t image);
+
+/* Stops every looping image's playback; the next tick starts each
+ * again from where its stream stands. */
+void input_overlay_anim_stop(input_overlay_t *ol);
+
+/* Whether the pack can still be shown: it has its textures, or the
+ * pixels to make them from. */
+bool input_overlay_has_source(const input_overlay_t *ol);
+
+/* What the driver holds after input_overlay_load_page(). */
+enum input_overlay_page
+{
+   /* Nothing of this page: the pack had nothing to show it from, or
+    * the driver could not load it. Whatever the driver held before -
+    * no page, or an older one with fewer images - is what the per-image
+    * setters (set_alpha, vertex_geom, tex_geom) would now write to,
+    * with this page's indices: the caller leaves them alone. */
+   INPUT_OVERLAY_PAGE_NONE = 0,
+   INPUT_OVERLAY_PAGE_PIXELS,    /* through load()          */
+   INPUT_OVERLAY_PAGE_TEXTURES   /* through load_textures() */
+};
+
+/* Hand the active page to the driver: as textures when the driver
+ * takes them, as pixels through load() otherwise. */
+enum input_overlay_page input_overlay_load_page(input_overlay_t *ol);
+
+/* Under threaded video the pack's uploads finish after the page was
+ * shown through load(). Once per poll: when the last handle is in,
+ * the active page is handed to the driver again as textures and the
+ * pixels go. True on the poll that happens, and the caller applies
+ * the page's alpha and geometry again, as after any load; false, at
+ * the cost of a few tests, on every other. */
+bool input_overlay_promote_textures(input_overlay_t *ol);
+
+/* Unload the textures of the active and the cached pack ahead of the
+ * video driver's teardown; they are uploaded again at the next enable
+ * on whatever driver comes up. */
+void input_overlay_video_teardown(void);
+
+void input_overlay_load_active(input_overlay_t *ol, float opacity);
 
 /**
  * input_overlay_next_move_touch_masks
@@ -483,14 +688,14 @@ void input_overlay_next_move_touch_masks(input_overlay_t *ol);
  * input_overlay_set_scale_factor:
  * @ol                    : Overlay handle.
  * @layout_desc           : Scale + offset factors.
+ * @output_dims           : Output size, packed with VIDEO_SCALE_PACK.
  *
  * Scales the overlay and applies any aspect ratio/
  * offset factors.
  **/
 void input_overlay_set_scale_factor(
       input_overlay_t *ol, const overlay_layout_desc_t *layout_desc,
-      unsigned video_driver_width,
-      unsigned video_driver_height);
+      unsigned output_dims);
 
 /**
  * input_overlay_set_alpha_mod:
@@ -500,9 +705,7 @@ void input_overlay_set_scale_factor(
  * Sets a modulating factor for alpha channel. Default is 1.0.
  * The alpha factor is applied for all overlays.
  **/
-void input_overlay_set_alpha_mod(
-      enum overlay_visibility *visibility,
-      input_overlay_t *ol, float mod);
+void input_overlay_set_alpha_mod(input_overlay_t *ol, float mod);
 
 /**
  * input_overlay_set_eightway_diagonal_sensitivity:

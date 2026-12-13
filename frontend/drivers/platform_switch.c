@@ -25,16 +25,11 @@
 
 #include <formats/image.h>
 
-#ifdef HAVE_LIBNX
 #include <switch.h>
-#include "../../switch_performance_profiles.h"
+#include "../../os/libnx/switch_performance_profiles.h"
 #include "../../configuration.h"
 #include <unistd.h>
 #include <malloc.h>
-#else
-#include <libtransistor/nx.h>
-#include <libtransistor/ipc_helpers.h>
-#endif
 
 #include <file/file_path.h>
 
@@ -52,6 +47,7 @@
 #include "../../defaults.h"
 #include "../../file_path_special.h"
 #include "../../paths.h"
+#include "../../command.h"
 #include "../../retroarch.h"
 #include "../../verbosity.h"
 
@@ -60,23 +56,26 @@
 #include "../../menu/menu_driver.h"
 #endif
 
-#if defined(HAVE_LIBNX) && defined(HAVE_NETWORKING)
+#ifdef HAVE_NETWORKING
 #include "../../network/netplay/netplay.h"
 #endif
 #endif
 
-#ifdef HAVE_LIBNX
 #define SD_PREFIX
 #include "../../gfx/common/switch_defines.h"
 #include <compat/strl.h>
-#else
-#define SD_PREFIX "/sd"
+
+#if defined(DEBUG) && defined(__SWITCH2__)
+void libnx_crash_handler_init(void);
 #endif
 
 static enum frontend_fork switch_fork_mode = FRONTEND_FORK_NONE;
+#ifdef HAVE_DYNAMIC
+/* The NRO this process runs, from argv[0]: what a restart loads */
+static char switch_app_path[PATH_MAX];
+#endif
 bool platform_switch_has_focus = true;
 
-#ifdef HAVE_LIBNX
 char *SWITCH_CPU_PROFILES[] = {
     "Maximum Performance",
     "High Performance",
@@ -87,6 +86,8 @@ char *SWITCH_CPU_PROFILES[] = {
     "Powersaving Mode 3",
     NULL
 };
+
+/* Switch 2 fills these in at runtime from the clkrst rate list */
 char *SWITCH_CPU_SPEEDS[] = {
     "1785 MHz",
     "1581 MHz",
@@ -112,12 +113,263 @@ static bool psmInitialized  = false;
 
 static AppletHookCookie applet_hook_cookie;
 
+#ifdef __SWITCH2__
+/* Profiles never go below this rate, even when the service lists lower ones */
+#define SWITCH2_MIN_CPU_HZ   599950000
+#define SWITCH2_MAX_RATES    128
+#define SWITCH2_PROFILES     7
+#define SWITCH2_STOCK_PROFILE 3
+
+static char switch2_speed_names[SWITCH2_PROFILES][16];
+static u32 switch2_boot_cpu_hz    = 0;
+static u32 switch2_boot_gpu_hz    = 0;
+static u32 switch2_boot_emc_hz    = 0;
+static u32 switch2_applied_cpu_hz = 0;
+static u32 switch2_cpu_min_hz     = 0;
+static u32 switch2_cpu_max_hz     = 0;
+static s32 switch2_cpu_rate_count = 0;
+static bool switch2_cpu_is_range  = false;
+
+static bool switch2_get_rate(PcvModuleId module, u32 *hz)
+{
+   bool ok;
+   ClkrstSession session = {0};
+
+   if (R_FAILED(clkrstOpenSession(&session, module, 3)))
+      return false;
+   ok = R_SUCCEEDED(clkrstGetClockRate(&session, hz));
+   clkrstCloseSession(&session);
+   return ok;
+}
+
+static u32 switch2_snap_rate(const u32 *rates, s32 count, u32 hz,
+      u32 floor_hz)
+{
+   s32 i;
+   u32 best = hz;
+   u32 d_best = 0xFFFFFFFFu;
+
+   for (i = 0; i < count; i++)
+   {
+      u32 d;
+      if (rates[i] < floor_hz)
+         continue;
+      d = rates[i] > hz ? rates[i] - hz : hz - rates[i];
+      if (d < d_best)
+      {
+         d_best = d;
+         best   = rates[i];
+      }
+   }
+   return best;
+}
+
+/* Profile 3 (stock) is the boot rate; 0-2 climb to the maximum
+ * and 4-6 fall to the minimum the clkrst service reports. */
+static void switch2_build_cpu_profiles(void)
+{
+   u32 rates[SWITCH2_MAX_RATES];
+   s32 count                    = 0;
+   s32 i;
+   u32 min_hz, max_hz, boot_hz;
+   PcvClockRatesListType type   = PcvClockRatesListType_Invalid;
+   ClkrstSession session        = {0};
+   bool is_range;
+   Result rc;
+
+   for (i = 0; i < SWITCH2_PROFILES; i++)
+   {
+      SWITCH_CPU_SPEEDS_VALUES[i] = 0;
+      strlcpy(switch2_speed_names[i], "N/A", sizeof(switch2_speed_names[i]));
+      SWITCH_CPU_SPEEDS[i]        = switch2_speed_names[i];
+   }
+
+   if (R_FAILED(clkrstOpenSession(&session, PcvModuleId_CpuBus, 3)))
+   {
+      RARCH_WARN("[Switch 2] Could not open CPU clock session\n");
+      return;
+   }
+   rc = clkrstGetPossibleClockRates(&session, rates,
+         SWITCH2_MAX_RATES, &type, &count);
+   clkrstCloseSession(&session);
+
+   if (R_FAILED(rc) || count <= 0 || !switch2_boot_cpu_hz)
+   {
+      RARCH_WARN("[Switch 2] Could not query CPU clock rates: 0x%08X\n", rc);
+      return;
+   }
+
+   if (count > SWITCH2_MAX_RATES)
+      count = SWITCH2_MAX_RATES;
+
+   is_range = (type == PcvClockRatesListType_Range && count == 2
+         && rates[1] > rates[0]);
+   min_hz   = rates[0];
+   max_hz   = rates[0];
+   for (i = 1; i < count; i++)
+   {
+      if (rates[i] < min_hz)
+         min_hz = rates[i];
+      if (rates[i] > max_hz)
+         max_hz = rates[i];
+   }
+
+   switch2_cpu_min_hz     = min_hz;
+   switch2_cpu_max_hz     = max_hz;
+   switch2_cpu_rate_count = count;
+   switch2_cpu_is_range   = is_range;
+
+   if (min_hz < SWITCH2_MIN_CPU_HZ && max_hz > SWITCH2_MIN_CPU_HZ)
+      min_hz = SWITCH2_MIN_CPU_HZ;
+
+   boot_hz = switch2_boot_cpu_hz;
+   if (boot_hz < min_hz)
+      boot_hz = min_hz;
+   if (boot_hz > max_hz)
+      boot_hz = max_hz;
+
+   for (i = 0; i < SWITCH2_PROFILES; i++)
+   {
+      u32 hz;
+      int step = i - SWITCH2_STOCK_PROFILE;
+
+      if (step < 0)
+         hz = boot_hz + (u32)(((u64)(max_hz - boot_hz) * (u64)(-step)) / 3);
+      else
+         hz = boot_hz - (u32)(((u64)(boot_hz - min_hz) * (u64)step) / 3);
+
+      if (!is_range && step != 0)
+         hz = switch2_snap_rate(rates, count, hz, min_hz);
+
+      SWITCH_CPU_SPEEDS_VALUES[i] = hz;
+      snprintf(switch2_speed_names[i], sizeof(switch2_speed_names[i]),
+            "%u MHz", hz / 1000000);
+   }
+}
+
+static void switch2_set_cpu_clock(u32 hz, bool force)
+{
+   ClkrstSession session = {0};
+
+   if (!hz || (!force && hz == switch2_applied_cpu_hz))
+      return;
+
+   /* Recorded before the attempt: libnx_apply_overclock runs every frame,
+    * and a refused rate must not be retried (and logged) on each call. */
+   switch2_applied_cpu_hz = hz;
+
+   if (R_FAILED(clkrstOpenSession(&session, PcvModuleId_CpuBus, 3)))
+   {
+      RARCH_WARN("[Switch 2] Could not open CPU clock session\n");
+      return;
+   }
+   if (R_SUCCEEDED(clkrstSetClockRate(&session, hz)))
+   {
+      u32 now = 0;
+      RARCH_LOG("[Switch 2] CPU clock set to %u Hz\n", hz);
+      if (R_SUCCEEDED(clkrstGetClockRate(&session, &now)) && now != hz)
+         RARCH_WARN("[Switch 2] CPU clock reads back %u Hz\n", now);
+   }
+   else
+      RARCH_WARN("[Switch 2] Failed to set CPU clock to %u Hz\n", hz);
+   clkrstCloseSession(&session);
+}
+#endif
+
 #ifdef NXLINK
 extern bool nxlink_connected;
 #endif
 
+/* Display metrics for the Switch's video contexts */
+bool switch_ctx_get_metrics(void *data,
+   enum display_metric_types type, float *value)
+{
+   switch (type)
+   {
+      case DISPLAY_METRIC_DPI:
+         /* FIXME: DPI values should be obtained by querying
+          * the hardware - these hard-coded values are a kludge */
+         switch (appletGetOperationMode())
+         {
+            case AppletOperationMode_Console:
+               /* Docked mode
+                * > Resolution:  1920x1080
+                * > Screen Size: 39 inch
+                *   - Have to make an assumption here. We select
+                *     a 'default' screen size of 39 inches which
+                *     corresponds to the optimal diagonal screen
+                *     size for HD television as reported in:
+                *       "HDTV displays: subjective effects of scanning
+                *       standards and domestic picture sizes,"
+                *       N. E. Tanton and M. A. Stone,
+                *       BBC Research Department Report 1989/09,
+                *       January 1989
+                *     This agrees with the median recorded TV
+                *     size in:
+                *       "A Survey of UK Television Viewing Conditions,"
+                *       Katy C. Noland and Louise H. Truong,
+                *       BBC R&D White Paper WHP 287 January 2015
+                * > DPI:         sqrt((1920 * 1920) + (1080 * 1080)) / 39
+                */
+               *value = 56.48480f;
+               break;
+            case AppletOperationMode_Handheld:
+            default:
+#ifdef __SWITCH2__
+               /* Handheld mode
+                * > Resolution:  1920x1080
+                * > Screen size: 7.9 inch
+                * > DPI:         sqrt((1920 * 1920) + (1080 * 1080)) / 7.9
+                */
+               *value = 278.8495f;
+#else
+               /* Handheld mode
+                * > Resolution:  1280x720
+                * > Screen size: 6.2 inch
+                * > DPI:         sqrt((1280 * 1280) + (720 * 720)) / 6.2
+                */
+               *value = 236.8717f;
+#endif
+               break;
+         }
+         return true;
+      default:
+         break;
+   }
+
+   return false;
+}
+
+/* Called from the build info block: init runs before logging is up */
+void libnx_log_boot_clocks(void)
+{
+#ifdef __SWITCH2__
+   RARCH_LOG_OUTPUT(FILE_PATH_LOG_INFO
+         " Clocks at boot: CPU %u Hz, GPU %u Hz, memory %u Hz\n",
+         switch2_boot_cpu_hz, switch2_boot_gpu_hz, switch2_boot_emc_hz);
+   RARCH_LOG_OUTPUT(FILE_PATH_LOG_INFO
+         " CPU clock %s: %u - %u Hz (%d entries)\n",
+         switch2_cpu_is_range ? "range" : "discrete",
+         switch2_cpu_min_hz, switch2_cpu_max_hz, (int)switch2_cpu_rate_count);
+   if (switch2_applied_cpu_hz)
+      RARCH_LOG_OUTPUT(FILE_PATH_LOG_INFO
+            " CPU clock requested: %u Hz\n", switch2_applied_cpu_hz);
+#endif
+}
+
 void libnx_apply_overclock(void)
 {
+#ifdef __SWITCH2__
+   settings_t *settings     = config_get_ptr();
+   unsigned libnx_overclock = settings->uints.libnx_overclock;
+
+   /* Out of focus the boot rate holds, so HOME and other applets
+    * never run at a raised profile */
+   if (!platform_switch_has_focus)
+      switch2_set_cpu_clock(switch2_boot_cpu_hz, false);
+   else if (libnx_overclock < SWITCH2_PROFILES)
+      switch2_set_cpu_clock(SWITCH_CPU_SPEEDS_VALUES[libnx_overclock], false);
+#else
    const size_t profiles_count = sizeof(SWITCH_CPU_PROFILES)
       / sizeof(SWITCH_CPU_PROFILES[1]) - 1;
    settings_t *settings        = config_get_ptr();
@@ -138,6 +390,7 @@ void libnx_apply_overclock(void)
          clkrstCloseSession(&session);
       }
    }
+#endif
 }
 
 static void on_applet_hook(AppletHookType hook, void *param)
@@ -156,6 +409,7 @@ static void on_applet_hook(AppletHookType hook, void *param)
          focus_state = appletGetFocusState();
          platform_switch_has_focus = focus_state == AppletFocusState_InFocus;
 
+#ifndef __SWITCH2__
          if (!platform_switch_has_focus)
          {
             if (hosversionBefore(8, 0, 0))
@@ -172,10 +426,16 @@ static void on_applet_hook(AppletHookType hook, void *param)
          }
          else
             libnx_apply_overclock();
+#else
+         libnx_apply_overclock();
+#endif
          break;
 
          /* Performance mode */
       case AppletHookType_OnPerformanceMode:
+#ifdef __SWITCH2__
+         switch2_applied_cpu_hz = 0;
+#endif
          libnx_apply_overclock();
          break;
 
@@ -183,8 +443,6 @@ static void on_applet_hook(AppletHookType hook, void *param)
          break;
    }
 }
-
-#endif /* HAVE_LIBNX */
 
 #ifdef IS_SALAMANDER
 static void get_first_valid_core(char *path_return, size_t len)
@@ -228,7 +486,7 @@ static void frontend_switch_get_env(
 #if defined(HAVE_LOGGER)
    logger_init();
 #elif defined(HAVE_FILE_LOGGER)
-   retro_main_log_file_init(SD_PREFIX "/retroarch-log.txt");
+   retro_main_log_file_init(SD_PREFIX "/retroarch-log.txt", false);
 #endif
 #endif
 
@@ -246,6 +504,19 @@ static void frontend_switch_get_env(
    fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_ASSETS], g_defaults.dirs[DEFAULT_DIR_PORT],
                       "assets", sizeof(g_defaults.dirs[DEFAULT_DIR_ASSETS]));
 
+#ifdef __SWITCH2__
+   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_SAVESTATE], g_defaults.dirs[DEFAULT_DIR_PORT],
+                      "states", sizeof(g_defaults.dirs[DEFAULT_DIR_SAVESTATE]));
+
+   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_SRAM], g_defaults.dirs[DEFAULT_DIR_PORT],
+                      "saves", sizeof(g_defaults.dirs[DEFAULT_DIR_SRAM]));
+
+   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_SYSTEM], g_defaults.dirs[DEFAULT_DIR_PORT],
+                      "system", sizeof(g_defaults.dirs[DEFAULT_DIR_SYSTEM]));
+
+   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_CHEATS], g_defaults.dirs[DEFAULT_DIR_PORT],
+                      "cheats", sizeof(g_defaults.dirs[DEFAULT_DIR_CHEATS]));
+#else
    fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_SAVESTATE], g_defaults.dirs[DEFAULT_DIR_CORE],
                       "savestates", sizeof(g_defaults.dirs[DEFAULT_DIR_SAVESTATE]));
 
@@ -254,6 +525,10 @@ static void frontend_switch_get_env(
 
    fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_SYSTEM], g_defaults.dirs[DEFAULT_DIR_CORE],
                       "system", sizeof(g_defaults.dirs[DEFAULT_DIR_SYSTEM]));
+
+   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_CHEATS], g_defaults.dirs[DEFAULT_DIR_PORT],
+                      "cheats", sizeof(g_defaults.dirs[DEFAULT_DIR_CHEATS]));
+#endif
 
    fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_MENU_CONFIG], g_defaults.dirs[DEFAULT_DIR_PORT],
                       "config", sizeof(g_defaults.dirs[DEFAULT_DIR_MENU_CONFIG]));
@@ -278,9 +553,6 @@ static void frontend_switch_get_env(
 
    fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_SHADER], g_defaults.dirs[DEFAULT_DIR_PORT],
                       "shaders", sizeof(g_defaults.dirs[DEFAULT_DIR_SHADER]));
-
-   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_CHEATS], g_defaults.dirs[DEFAULT_DIR_PORT],
-                      "cheats", sizeof(g_defaults.dirs[DEFAULT_DIR_CHEATS]));
 
    fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_OVERLAY], g_defaults.dirs[DEFAULT_DIR_PORT],
                       "overlays", sizeof(g_defaults.dirs[DEFAULT_DIR_OVERLAY]));
@@ -323,8 +595,9 @@ static void frontend_switch_deinit(void *data)
 {
    (void)data;
 
-#ifdef HAVE_LIBNX
+#ifndef __SWITCH2__
    nifmExit();
+#endif
 
    if (hosversionBefore(8, 0, 0))
    {
@@ -333,10 +606,14 @@ static void frontend_switch_deinit(void *data)
    }
    else
    {
+#ifndef __SWITCH2__
       ClkrstSession session = {0};
       clkrstOpenSession(&session, PcvModuleId_CpuBus, 3);
       clkrstSetClockRate(&session, 1020000000);
       clkrstCloseSession(&session);
+#else
+      switch2_set_cpu_clock(switch2_boot_cpu_hz, true);
+#endif
       clkrstExit();
    }
 
@@ -348,10 +625,8 @@ static void frontend_switch_deinit(void *data)
        psmExit();
 
    appletUnlockExit();
-#endif
 }
 
-#ifdef HAVE_LIBNX
 static void frontend_switch_exec(const char *path, bool should_load_game)
 {
    if (path && *path)
@@ -364,7 +639,7 @@ static void frontend_switch_exec(const char *path, bool should_load_game)
       if (should_load_game)
       {
          const char *content = path_get(RARCH_PATH_CONTENT);
-#ifdef HAVE_NETWORKING
+#if defined(HAVE_NETWORKING) && !defined(HAVE_DYNAMIC)
          char *arg_data[NETPLAY_FORK_MAX_ARGS];
          if (netplay_driver_ctl(RARCH_NETPLAY_CTL_GET_FORK_ARGS,
                (void*)arg_data))
@@ -403,6 +678,15 @@ static void frontend_switch_exec(const char *path, bool should_load_game)
 #ifndef IS_SALAMANDER
 static bool frontend_switch_set_fork(enum frontend_fork fork_mode)
 {
+#ifdef HAVE_DYNAMIC
+   /* Cores are modules of this process: only a restart forks */
+   if (fork_mode != FRONTEND_FORK_RESTART || !*switch_app_path)
+      return false;
+   path_set(RARCH_PATH_CORE, switch_app_path);
+   switch_fork_mode = FRONTEND_FORK_CORE;
+   command_event(CMD_EVENT_QUIT, NULL);
+   return true;
+#else
    switch (fork_mode)
    {
    case FRONTEND_FORK_CORE:
@@ -422,6 +706,7 @@ static bool frontend_switch_set_fork(enum frontend_fork fork_mode)
    }
 
    return true;
+#endif
 }
 #endif
 
@@ -584,11 +869,14 @@ error:
    return NULL;
 }
 
-#endif /* HAVE_LIBNX */
-
 static void frontend_switch_shutdown(bool unused)
 {
    (void)unused;
+
+#ifdef __SWITCH2__
+   /* nifm is shut down here: closing it in deinit crashes */
+   nifmExit();
+#endif
 }
 
 /* runloop_get_system_info isnt initialized that early.. */
@@ -596,9 +884,12 @@ extern void retro_get_system_info(struct retro_system_info *info);
 
 static void frontend_switch_init(void *data)
 {
-#ifdef HAVE_LIBNX
    Result rc;
    bool recording_supported      = false;
+
+#if defined(DEBUG) && defined(__SWITCH2__)
+   libnx_crash_handler_init();
+#endif
 
    nifmInitialize(NifmServiceType_User);
 
@@ -606,6 +897,13 @@ static void frontend_switch_init(void *data)
       pcvInitialize();
    else
       clkrstInitialize();
+
+#ifdef __SWITCH2__
+   switch2_get_rate(PcvModuleId_CpuBus, &switch2_boot_cpu_hz);
+   switch2_get_rate(PcvModuleId_GPU,    &switch2_boot_gpu_hz);
+   switch2_get_rate(PcvModuleId_EMC,    &switch2_boot_emc_hz);
+   switch2_build_cpu_profiles();
+#endif
 
    appletLockExit();
    appletHook(&applet_hook_cookie, on_applet_hook, NULL);
@@ -628,7 +926,6 @@ static void frontend_switch_init(void *data)
        psmInitialized = true;
    else
        RARCH_WARN("Error initializing psm.\n");
-#endif /* HAVE_LIBNX (splash) */
 }
 
 enum frontend_architecture frontend_switch_get_arch(void)
@@ -694,90 +991,32 @@ static size_t frontend_switch_get_os(
       char *s, size_t len, int *major, int *minor)
 {
    size_t _len;
-#ifdef HAVE_LIBNX
    u32 hosVersion;
-#else
-   int patch;
-   char firmware_version[0x100];
-   result_t r; /* used by LIB_ASSERT_OK macros */
-   ipc_object_t set_sys;
-   ipc_request_t rq;
-#endif
 
    _len       = strlcpy_lit(s, "Horizon OS", len);
 
-#ifdef HAVE_LIBNX
    *major     = 0;
    *minor     = 0;
 
    hosVersion = hosversionGet();
    *major     = HOSVER_MAJOR(hosVersion);
    *minor     = HOSVER_MINOR(hosVersion);
-#else
-   /* defaults in case we error out */
-   *major     = 0;
-   *minor     = 0;
-
-   LIB_ASSERT_OK(fail, sm_init());
-   LIB_ASSERT_OK(fail_sm, sm_get_service(&set_sys, "set:sys"));
-
-   rq                     = ipc_make_request(3);
-   ipc_buffer_t buffers[] = {
-      ipc_make_buffer(firmware_version, 0x100, 0x1a),
-   };
-   ipc_msg_set_buffers(rq, buffers, buffer_ptrs);
-
-   LIB_ASSERT_OK(fail_object, ipc_send(set_sys, &rq, &ipc_default_response_fmt));
-
-   /* Parse "<major>.<minor>.<patch>" without sscanf.
-    * Matches prior best-effort semantics: a field that fails to
-    * parse leaves itself and subsequent fields at their current
-    * values. */
-   {
-      const char *p = firmware_version + 0x68;
-      char       *endp;
-      long        v;
-
-      v = strtol(p, &endp, 10);
-      if (endp != p)
-      {
-         *major = (int)v;
-         if (*endp == '.')
-         {
-            p = endp + 1;
-            v = strtol(p, &endp, 10);
-            if (endp != p)
-            {
-               *minor = (int)v;
-               if (*endp == '.')
-               {
-                  p = endp + 1;
-                  v = strtol(p, &endp, 10);
-                  if (endp != p)
-                     patch = (int)v;
-               }
-            }
-         }
-      }
-   }
-
-fail_object:
-   ipc_close(set_sys);
-fail_sm:
-   sm_finalize();
-fail:
-#endif
    return _len;
 }
 
 static void frontend_switch_get_name(char *s, size_t len)
 {
    /* TODO/FIXME: Add Mariko at some point */
+#ifdef __SWITCH2__
+   strlcpy_lit(s, "Nintendo Switch 2", len);
+#else
    strlcpy_lit(s, "Nintendo Switch", len);
+#endif
 }
 
 void frontend_switch_process_args(int *argc, char *argv[])
 {
+#ifndef HAVE_DYNAMIC
    /* When launched through hbloader (hbmenu, a forwarder, or a
     * fork via envSetNextLoad), argv[0] is the path of the NRO
     * this process is running and is the authoritative core
@@ -790,6 +1029,11 @@ void frontend_switch_process_args(int *argc, char *argv[])
    if (     (*argc >= 1)
          && string_is_equal_noncase(path_get_extension(argv[0]), "nro"))
       path_set(RARCH_PATH_CORE, argv[0]);
+#else
+   if (     (*argc >= 1)
+         && string_is_equal_noncase(path_get_extension(argv[0]), "nro"))
+      strlcpy(switch_app_path, argv[0], sizeof(switch_app_path));
+#endif
 }
 
 frontend_ctx_driver_t frontend_ctx_switch =
@@ -797,7 +1041,6 @@ frontend_ctx_driver_t frontend_ctx_switch =
    frontend_switch_get_env,
    frontend_switch_init,
    frontend_switch_deinit,
-#ifdef HAVE_LIBNX
    frontend_switch_exitspawn,
    frontend_switch_process_args,
    frontend_switch_exec,
@@ -806,12 +1049,6 @@ frontend_ctx_driver_t frontend_ctx_switch =
 #else
    frontend_switch_set_fork,
 #endif
-#else /* HAVE_LIBNX */
-   NULL,
-   NULL,
-   NULL,
-   NULL,
-#endif /* HAVE_LIBNX */
    frontend_switch_shutdown,
    frontend_switch_get_name,
    frontend_switch_get_os,

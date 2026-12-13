@@ -24,6 +24,7 @@
 #include <retro_miscellaneous.h>
 
 #include <lists/file_list.h>
+#include <lists/string_list.h>
 
 #include "menu_setting.h"
 #include "menu_input.h"
@@ -81,7 +82,9 @@ enum menu_entry_flags
    MENU_ENTRY_FLAG_RICH_LABEL_ENABLED = (1 << 2),
    MENU_ENTRY_FLAG_VALUE_ENABLED      = (1 << 3),
    MENU_ENTRY_FLAG_SUBLABEL_ENABLED   = (1 << 4),
-   MENU_ENTRY_FLAG_CHECKED            = (1 << 5)
+   MENU_ENTRY_FLAG_CHECKED            = (1 << 5),
+   MENU_ENTRY_FLAG_BASELINE_ENABLED   = (1 << 6),
+   MENU_ENTRY_FLAG_BASELINE_DIFFERS   = (1 << 7)
 };
 
 typedef struct menu_ctx_list
@@ -103,6 +106,9 @@ typedef struct menu_ctx_list
 typedef struct menu_search_terms
 {
    size_t size;
+   /* The selection each term was entered at, restored when
+    * that term is removed */
+   size_t selection[MENU_SEARCH_FILTER_MAX_TERMS];
    char terms[MENU_SEARCH_FILTER_MAX_TERMS][MENU_SEARCH_FILTER_MAX_LENGTH];
 } menu_search_terms_t;
 
@@ -140,6 +146,13 @@ typedef struct menu_file_list_cbs
          size_t idx);
    int (*action_start)(const char *path, const char *label, unsigned type,
          size_t idx, size_t entry_idx);
+   /* @payload holds one or more local paths, one drop. 0 accepts,
+    * -1 refuses. action_drag only reports a hover; it must not act
+    * on @payload. */
+   int (*action_drag)(const char *path, const char *label, unsigned type,
+         size_t idx, size_t entry_idx, const struct string_list *payload);
+   int (*action_drop)(const char *path, const char *label, unsigned type,
+         size_t idx, size_t entry_idx, const struct string_list *payload);
    int (*action_info)(unsigned type,  const char *label);
    int (*action_left)(unsigned type, const char *label, bool wraparound);
    int (*action_right)(unsigned type, const char *label, bool wraparound);
@@ -173,6 +186,7 @@ typedef struct menu_file_list_cbs
    enum msg_hash_enums title_enum;
    uint8_t title_variant;
    bool checked;
+   uint8_t file_extension_state; /* enum menu_file_browser_extension_state */
 } menu_file_list_cbs_t;
 
 size_t menu_entries_get_title(char *s, size_t len);
@@ -199,7 +213,7 @@ bool menu_entries_append(file_list_t *list,
 
 bool menu_entries_clear(file_list_t *list);
 
-bool menu_entries_search_pop(void);
+bool menu_entries_search_pop(size_t *selection);
 
 menu_search_terms_t *menu_entries_search_get_terms(void);
 
@@ -228,11 +242,26 @@ bool menu_entries_list_search(const char *needle, size_t *idx);
  * Its only interaction back to the UI is to arrange for
  * notify_list_loaded on the UI companion.
  */
+/* A remembered @selection for @list: @selection while it is inside the
+ * list, or while the list is a placeholder ("Loading", Explore
+ * initialising) that a finished background read replaces, since it
+ * belongs to the full list; otherwise the list's last entry. */
+size_t menu_entries_restorable_selection(const file_list_t *list,
+      size_t selection);
+
 void menu_entry_get(menu_entry_t *entry, size_t stack_idx,
       size_t i, void *userdata, bool use_representation);
 
+size_t menu_file_browser_stem_length(const char *path);
+
 int menu_entry_action(
       menu_entry_t *entry, size_t i, enum menu_action action);
+
+/* Main thread only, outside platform event dispatch:
+ * a drop may reinitialise the drivers. */
+int menu_entry_drag(size_t i, const struct string_list *payload);
+
+int menu_entry_drop(size_t i, const struct string_list *payload);
 
 RETRO_END_DECLS
 

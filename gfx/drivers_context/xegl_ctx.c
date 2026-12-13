@@ -27,6 +27,7 @@
 #endif
 
 #include "../../frontend/frontend_driver.h"
+#include <lists/string_list.h>
 #include "../../configuration.h"
 #include "../../input/input_driver.h"
 #include "../../verbosity.h"
@@ -54,6 +55,11 @@ typedef struct
 #ifdef HAVE_XF86VM
    bool should_reset_mode;
 #endif
+   /* The GPUs the GL GPU index chooses from, as published to the menu */
+   struct string_list *gl_gpu_list;
+   /* Whether a swap goes past a compositor
+    * (gfx_ctx_xegl_present_immediate) */
+   bool uncomposed;
 } xegl_ctx_data_t;
 
 /* TODO/FIXME - static globals */
@@ -61,14 +67,169 @@ static enum gfx_ctx_api xegl_api = GFX_CTX_NONE;
 
 static int xegl_nul_handler(Display *dpy, XErrorEvent *event) { return 0; }
 
+#if defined(HAVE_EGL) && defined(HAVE_VIDEO_WINDOWS)
+/* A secondary window is drawn with the main window's context, on a
+ * surface of the same config; NULL puts the context back on the main
+ * window. */
+static bool gfx_ctx_xegl_window_bind_gl(void *data,
+      video_window_native_t *window)
+{
+   xegl_ctx_data_t *xegl     = (xegl_ctx_data_t*)data;
+   x11_video_window_t *state = window
+      ? (x11_video_window_t*)window->state : NULL;
+
+   if (!xegl)
+      return false;
+   if (!window)
+      return egl_window_surface_bind(&xegl->egl, EGL_NO_SURFACE, false);
+   if (     !state || state->common.owner != data || state->common.closed
+         || !state->drawable)
+      return false;
+   if (!egl_window_surface_bind(&xegl->egl, (EGLSurface)state->drawable,
+            !state->interval_set))
+   {
+      /* A surface that cannot be drawn to fails the window, and the
+       * main window's is current again */
+      gfx_ctx_xegl_window_bind_gl(data, NULL);
+      video_window_mark_closed(&state->common);
+      return false;
+   }
+   state->interval_set = true;
+   return true;
+}
+
+static bool gfx_ctx_xegl_window_present_gl(void *data,
+      video_window_native_t *window)
+{
+   xegl_ctx_data_t *xegl     = (xegl_ctx_data_t*)data;
+   x11_video_window_t *state = window
+      ? (x11_video_window_t*)window->state : NULL;
+   if (     !xegl || !state || state->common.owner != data
+         || state->common.closed || !state->drawable || !window->presentable)
+      return false;
+   if (egl_window_surface_swap(&xegl->egl, (EGLSurface)state->drawable))
+      return true;
+   video_window_mark_closed(&state->common);
+   return false;
+}
+
+/* The window's EGL surface gone, for its own teardown or a keep */
+static bool gfx_ctx_xegl_window_unbind(void *data,
+      video_window_native_t *window)
+{
+   xegl_ctx_data_t *xegl     = (xegl_ctx_data_t*)data;
+   x11_video_window_t *state = window
+      ? (x11_video_window_t*)window->state : NULL;
+   if (!xegl || !state || state->common.owner != data)
+      return false;
+   if (state->drawable)
+      egl_window_surface_free(&xegl->egl, (EGLSurface)state->drawable);
+   return true;
+}
+
+static void gfx_ctx_xegl_window_destroy(void *data,
+      video_window_native_t *window)
+{
+   if (gfx_ctx_xegl_window_unbind(data, window))
+      x11_video_window_destroy(data, window);
+}
+
+static void gfx_ctx_xegl_window_keep(void *data,
+      video_window_native_t *window)
+{
+   if (gfx_ctx_xegl_window_unbind(data, window))
+      x11_video_window_keep(data, window);
+}
+
+static bool gfx_ctx_xegl_window_create(void *data,
+      const video_window_request_t *request, video_window_native_t *window)
+{
+   XVisualInfo temp;
+   XVisualInfo *vi;
+   EGLSurface surface;
+   bool ok;
+   EGLint vid            = 0;
+   int count             = 0;
+   xegl_ctx_data_t *xegl = (xegl_ctx_data_t*)data;
+
+   if (     !xegl
+         || xegl->egl.surf == EGL_NO_SURFACE
+         || !egl_get_native_visual_id(&xegl->egl, &vid))
+      return false;
+   memset(&temp, 0, sizeof(temp));
+   temp.visualid = vid;
+   if (!(vi = XGetVisualInfo(g_x11_dpy, VisualIDMask, &temp, &count)))
+      return false;
+   ok = x11_video_window_create(data, request, window, vi->visual,
+         vi->depth);
+   XFree(vi);
+   if (!ok)
+      return false;
+   if ((surface = egl_window_surface_new(&xegl->egl, window->surface))
+         == EGL_NO_SURFACE)
+   {
+      x11_video_window_destroy(data, window);
+      return false;
+   }
+   x11_video_window_show(window, surface, None);
+   return true;
+}
+
+/* Kept by the last driver: adopted where it is on this config's visual */
+static bool gfx_ctx_xegl_window_take(void *data, unsigned screen,
+      video_window_native_t *window, unsigned *display)
+{
+   EGLSurface surface;
+   EGLint vid            = 0;
+   xegl_ctx_data_t *xegl = (xegl_ctx_data_t*)data;
+
+   if (     !xegl
+         || xegl->egl.surf == EGL_NO_SURFACE
+         || !egl_get_native_visual_id(&xegl->egl, &vid)
+         || !x11_video_window_take(data, screen, window, display,
+               (VisualID)vid))
+      return false;
+   if ((surface = egl_window_surface_new(&xegl->egl, window->surface))
+         == EGL_NO_SURFACE)
+   {
+      x11_video_window_destroy(data, window);
+      return false;
+   }
+   x11_video_window_drawable(window, surface, None);
+   x11_video_window_taken(window);
+   return true;
+}
+
+static const gfx_ctx_window_driver_t gfx_ctx_xegl_windows = {
+   gfx_ctx_xegl_window_create,
+   x11_video_window_update,
+   x11_video_window_poll,
+   gfx_ctx_xegl_window_bind_gl,
+   gfx_ctx_xegl_window_present_gl,
+   gfx_ctx_xegl_window_destroy,
+   gfx_ctx_xegl_window_keep,
+   gfx_ctx_xegl_window_take
+};
+#endif
+
 static void gfx_ctx_xegl_destroy(void *data)
 {
    xegl_ctx_data_t *xegl = (xegl_ctx_data_t*)data;
 
+#if defined(HAVE_EGL) && defined(HAVE_VIDEO_WINDOWS)
+   if (g_x11_dpy)
+      x11_video_windows_free(xegl, gfx_ctx_xegl_window_destroy);
+#endif
    x11_input_ctx_destroy();
 #ifdef HAVE_EGL
    egl_destroy(&xegl->egl);
 #endif
+   if (xegl->gl_gpu_list)
+   {
+      video_driver_set_gpu_api_devices(xegl_api, NULL);
+      string_list_free(xegl->gl_gpu_list);
+      xegl->gl_gpu_list = NULL;
+   }
 
    if (g_x11_win)
    {
@@ -174,12 +335,49 @@ static void *gfx_ctx_xegl_init(void *video_driver)
       goto error;
 
 #ifdef HAVE_EGL
-   if (!egl_init_context(&xegl->egl, EGL_PLATFORM_X11_KHR,
-       (EGLNativeDisplayType)g_x11_dpy, &major, &minor, &n,
-	    attrib_ptr, egl_default_accept_config_cb))
+   /* The GL GPU index picks one of EGL's devices, 0 leaving it to the
+    * implementation; a device that cannot drive this display gives way
+    * to the default. */
    {
-      egl_report_error();
-      goto error;
+      bool ok              = false;
+      void *device         = NULL;
+      settings_t *settings = config_get_ptr();
+      xegl->gl_gpu_list    = egl_gpu_list_new();
+      /* The device the index was chosen as, wherever the list now
+       * puts it */
+      if (xegl->gl_gpu_list && settings)
+         settings->ints.gl_gpu_index = video_driver_gpu_index_resolve(
+               xegl_api, settings->ints.gl_gpu_index, xegl->gl_gpu_list);
+      if (xegl->gl_gpu_list && settings && settings->ints.gl_gpu_index > 0)
+      {
+         if ((device = egl_gpu_device_at(settings->ints.gl_gpu_index)))
+            RARCH_LOG("[X/EGL] Using GPU #%d: \"%s\".\n",
+                  settings->ints.gl_gpu_index,
+                  xegl->gl_gpu_list->elems[settings->ints.gl_gpu_index].data);
+         else
+            RARCH_WARN("[X/EGL] GPU #%d not found; using the default.\n",
+                  settings->ints.gl_gpu_index);
+      }
+      egl_set_display_device(device);
+      ok = egl_init_context(&xegl->egl, EGL_PLATFORM_X11_KHR,
+            (EGLNativeDisplayType)g_x11_dpy, &major, &minor, &n,
+            attrib_ptr, egl_default_accept_config_cb);
+      if (!ok && device)
+      {
+         RARCH_WARN("[X/EGL] The chosen GPU cannot drive this display; using the default.\n");
+         egl_set_display_device(NULL);
+         ok = egl_init_context(&xegl->egl, EGL_PLATFORM_X11_KHR,
+               (EGLNativeDisplayType)g_x11_dpy, &major, &minor, &n,
+               attrib_ptr, egl_default_accept_config_cb);
+      }
+      egl_set_display_device(NULL);
+      if (!ok)
+      {
+         egl_report_error();
+         goto error;
+      }
+      if (xegl->gl_gpu_list)
+         video_driver_set_gpu_api_devices(xegl_api, xegl->gl_gpu_list);
    }
 
    if (n == 0 || !xegl->egl.config)
@@ -264,9 +462,11 @@ static EGLint *xegl_fill_attribs(xegl_ctx_data_t *xegl, EGLint *attr)
 static void gfx_ctx_xegl_set_swap_interval(void *data, int swap_interval);
 
 static bool gfx_ctx_xegl_set_video_mode(void *data,
-      unsigned width, unsigned height,
+      unsigned dims,
       bool fullscreen)
 {
+   unsigned width  = VIDEO_SCALE_W(dims);
+   unsigned height = VIDEO_SCALE_H(dims);
    XEvent event;
    EGLint egl_attribs[16];
    EGLint vid, num_visuals;
@@ -311,7 +511,8 @@ static bool gfx_ctx_xegl_set_video_mode(void *data,
 				     | ButtonReleaseMask
 				     | KeyReleaseMask
                                      | EnterWindowMask
-				     | LeaveWindowMask;
+				     | LeaveWindowMask
+                                     | FocusChangeMask;
    swa.override_redirect             = False;
 
 #ifdef HAVE_XF86VM
@@ -375,6 +576,11 @@ static bool gfx_ctx_xegl_set_video_mode(void *data,
          CWBorderPixel | CWColormap | CWEventMask | CWOverrideRedirect,
          &swa);
    XSetWindowBackground(g_x11_dpy, g_x11_win, 0);
+   XChangeProperty(g_x11_dpy, g_x11_win,
+         XInternAtom(g_x11_dpy, "_NET_WM_ICON", False),
+         XInternAtom(g_x11_dpy, "CARDINAL", False), 32, PropModeReplace,
+         (const unsigned char*)x11_retroarch_icon,
+         (int)x11_retroarch_icon_len);
 
    if (fullscreen && video_disable_composition)
    {
@@ -385,6 +591,9 @@ static bool gfx_ctx_xegl_set_video_mode(void *data,
       RARCH_LOG("[X/EGL] Requesting compositor bypass.\n");
       XChangeProperty(g_x11_dpy, g_x11_win, net_wm_bypass_compositor, cardinal, 32, PropModeReplace, (const unsigned char*)&value, 1);
    }
+
+   xegl->uncomposed = x11_window_uncomposed(
+         fullscreen && video_disable_composition);
 
    if (!egl_create_context(&xegl->egl, (attr != egl_attribs) ? egl_attribs : NULL))
    {
@@ -491,13 +700,11 @@ error:
 }
 
 static void gfx_ctx_xegl_input_driver(void *data,
-      const char *joypad_name,
-      input_driver_t **input, void **input_data)
+      const char *joypad_name)
 {
-   void *xinput = input_driver_init_wrap(&input_x, joypad_name);
-
-   *input       = xinput ? &input_x : NULL;
-   *input_data  = xinput;
+   /* no input driver of this context's own: the frontend starts the
+    * one that goes with an X11 window */
+   input_driver_video_window(INPUT_WINDOW_X11, NULL);
 }
 
 static enum gfx_ctx_api gfx_ctx_xegl_get_api(void *data) { return xegl_api; }
@@ -554,11 +761,35 @@ static void gfx_ctx_xegl_release_current(void *data)
 #endif
 }
 
+#ifdef HAVE_EGL
+static bool gfx_ctx_xegl_shared_context_new(void *data,
+      gfx_ctx_shared_context_t *out)
+{
+   xegl_ctx_data_t *xegl = (xegl_ctx_data_t*)data;
+   memset(out, 0, sizeof(*out));
+   if (!xegl || xegl_api != GFX_CTX_OPENGL_API)
+      return false;
+   return egl_shared_context_new(&xegl->egl, EGL_OPENGL_API, out);
+}
+#endif
+
 static void gfx_ctx_xegl_bind_hw_render(void *data, bool enable)
 {
 #ifdef HAVE_EGL
    xegl_ctx_data_t *xegl = (xegl_ctx_data_t*)data;
    egl_bind_hw_render(&xegl->egl, enable);
+#endif
+}
+
+/* A swap with no interval tears where no compositor shows it. */
+static bool gfx_ctx_xegl_present_immediate(void *data)
+{
+#ifdef HAVE_EGL
+   xegl_ctx_data_t *xegl = (xegl_ctx_data_t*)data;
+   return xegl && xegl->egl.interval == 0 && xegl->uncomposed;
+#else
+   (void)data;
+   return false;
 #endif
 }
 
@@ -593,11 +824,20 @@ static gfx_ctx_proc_t gfx_ctx_xegl_get_proc_address(const char *symbol)
 static uint32_t gfx_ctx_xegl_get_flags(void *data)
 {
    uint32_t flags = 0;
+#ifdef HAVE_EGL
+   xegl_ctx_data_t *xegl = (xegl_ctx_data_t*)data;
+   if (xegl && egl_no_shared_context(&xegl->egl))
+      BIT32_SET(flags, GFX_CTX_FLAGS_NO_SHARED_CONTEXT);
+#endif
 
    if (string_is_equal(video_driver_get_ident(), "glcore"))
    {
-#if defined(HAVE_SLANG) && defined(HAVE_SPIRV_CROSS)
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
       BIT32_SET(flags, GFX_CTX_FLAGS_SHADERS_SLANG);
+#endif
+#ifdef HAVE_GLSL
+      /* GLSL and Slang presets can share the same context. */
+      BIT32_SET(flags, GFX_CTX_FLAGS_SHADERS_GLSL);
 #endif
    }
    else
@@ -673,5 +913,21 @@ const gfx_ctx_driver_t gfx_ctx_x_egl =
    gfx_ctx_xegl_destroy_surface,
    x11_presentable,
    NULL, /* last_present_time */
-   gfx_ctx_xegl_release_current
+   gfx_ctx_xegl_release_current,
+#ifdef HAVE_EGL
+   gfx_ctx_xegl_shared_context_new,
+   egl_shared_context_bind,
+   egl_shared_context_free,
+#ifdef HAVE_VIDEO_WINDOWS
+   &gfx_ctx_xegl_windows,
+#else
+   NULL, /* windows */
+#endif
+#else
+   NULL, /* shared_context_new */
+   NULL, /* shared_context_bind */
+   NULL, /* shared_context_free */
+   NULL, /* windows */
+#endif
+   gfx_ctx_xegl_present_immediate
 };

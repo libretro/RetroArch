@@ -14,7 +14,10 @@
  */
 
 #include <string.h>
+#include <file/file_path.h>
+#include <file/archive_file.h>
 #include <formats/data_transfer.h>
+#include <streams/data_transfer_file.h>
 #include <features/features_cpu.h>
 #include <compat/strl.h>
 #include <retro_miscellaneous.h>
@@ -43,8 +46,8 @@ void task_window_progress_cb(retro_task_t *task)
 {
 #ifdef RARCH_INTERNAL
    if (task)
-      video_display_server_set_window_progress(task->progress,
-            ((task->flags & RETRO_TASK_FLG_FINISHED) > 0));
+      video_display_server_set_window_progress(task_get_progress(task),
+            ((task_get_flags(task) & RETRO_TASK_FLG_FINISHED) > 0));
 #endif
 }
 
@@ -129,7 +132,8 @@ void nbio_xfer_close(nbio_handle_t *nbio)
 
 static int task_file_transfer_iterate_transfer(nbio_handle_t *nbio)
 {
-   if (nbio->is_finished)
+   if (nbio->is_finished
+         || BIT32_GET(nbio->status_flags, NBIO_FLAG_IMAGE_SCAN_READY))
       return 0;
 
    {
@@ -143,6 +147,7 @@ static int task_file_transfer_iterate_transfer(nbio_handle_t *nbio)
                         || nbio->type == NBIO_TYPE_WEBP)
          ? (size_t)NBIO_XFER_TICK_BYTES : 0;
 
+      if (nbio->type == NBIO_TYPE_IMAGE_ART) bytes = 65536;
       task_nbio_slice_open(&b);
       data_transfer_iterate_while(nbio->xfer, bytes,
             task_nbio_slice_within_budget, &b);
@@ -171,6 +176,32 @@ static int task_file_transfer_iterate_parse(nbio_handle_t *nbio)
    return 0;
 }
 
+#ifdef HAVE_COMPRESSION
+static int64_t task_image_archive_read(void *user, uint8_t *dst, size_t bytes)
+{
+   return file_archive_entry_source_read((file_archive_entry_source_t*)user,
+         dst, (int64_t)bytes);
+}
+
+static void task_image_archive_close(void *user)
+{
+   file_archive_entry_source_close((file_archive_entry_source_t*)user);
+}
+
+static data_transfer_t *task_image_archive_open(const char *path)
+{
+   int64_t size = 0;
+   file_archive_entry_source_t *source = file_archive_entry_source_open(path, &size);
+   data_transfer_t *transfer = NULL;
+   if (!source) return NULL;
+   if (size > 0 && (uint64_t)size <= (size_t)-1)
+      transfer = data_transfer_open_source((size_t)size, task_image_archive_read, source);
+   if (transfer) data_transfer_set_release(transfer, task_image_archive_close);
+   else file_archive_entry_source_close(source);
+   return transfer;
+}
+#endif
+
 void task_file_load_handler(retro_task_t *task)
 {
    uint8_t flg;
@@ -182,7 +213,7 @@ void task_file_load_handler(retro_task_t *task)
          case NBIO_STATUS_INIT:
             if (nbio->path)
             {
-               /* Every path load travels the data_transfer prefix
+               /* Every path load travels the data_transfer
                 * spine: filestream/VFS routing, 64-bit lengths, the
                 * hardware guard behind avail, honest short reads.
                 *
@@ -217,7 +248,13 @@ void task_file_load_handler(retro_task_t *task)
                {
                   nbio_budget_t b;
                   task_nbio_slice_open(&b);
-                  nbio->xfer = data_transfer_open_prefix(nbio->path, 0);
+#ifdef HAVE_COMPRESSION
+                  if (BIT32_GET(nbio->status_flags, NBIO_FLAG_IMAGE_TASK)
+                        && path_contains_compressed_file(nbio->path))
+                     nbio->xfer = task_image_archive_open(nbio->path);
+                  else
+#endif
+                     nbio->xfer = data_transfer_open_prefix(nbio->path, 0);
                   task_nbio_slice_close(&b);
                }
                if (nbio->xfer)
@@ -331,13 +368,31 @@ do_transfer:
          case NBIO_TYPE_TGA:
          case NBIO_TYPE_BMP:
          case NBIO_TYPE_WEBP:
-         case NBIO_TYPE_WEBM:
          case NBIO_TYPE_MP4:
+         case NBIO_TYPE_GIF:
+         case NBIO_TYPE_IMAGE_ART:
             if (!task_image_load_handler(task))
                task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
             break;
-         case NBIO_TYPE_MP3:
          case NBIO_TYPE_FLAC:
+         case NBIO_TYPE_WEBM:
+            /* FLAC artwork and WebM video share their formats with
+             * sounds; the image task marks its own handle. */
+            if (BIT32_GET(nbio->status_flags, NBIO_FLAG_IMAGE_TASK))
+            {
+               if (!task_image_load_handler(task))
+                  task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+            }
+#ifdef HAVE_AUDIOMIXER
+            else if (!task_audio_mixer_load_handler(task))
+               task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+#else
+            else if (     nbio->is_finished
+                  || nbio->status == NBIO_STATUS_TRANSFER_FINISHED)
+               task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+#endif
+            break;
+         case NBIO_TYPE_MP3:
          case NBIO_TYPE_OGG:
          case NBIO_TYPE_MOD:
          case NBIO_TYPE_WAV:

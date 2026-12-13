@@ -26,6 +26,7 @@
 #include <boolean.h>
 #include <retro_common_api.h>
 #include <retro_miscellaneous.h>
+#include <queues/task_queue.h>
 
 #include "frontend/frontend_driver.h"
 
@@ -45,17 +46,33 @@ bool content_load_state_from_ram(void);
 /* Save a state to memory. */
 bool content_save_state_to_ram(void);
 
+/* Finishes a save written to filestream_atomic_temp_name(@path): moved
+ * over @path if @ok, deleted otherwise. A temporary file that could not
+ * be moved is kept only when it holds the one complete copy left. */
+bool content_finish_tmp(const char *path, bool ok);
+
 /* Save a ram state from memory to disk. */
 bool content_ram_state_to_file(const char *path);
 
 /* Load a state from disk to memory. */
 bool content_load_state(const char* path, bool load_to_backup_buffer, bool autoload);
 
+/* @cb, when this returns true, is told once the state is applied:
+ * task_data is its path, and error is set if it was not. */
+bool content_load_state_notify(const char* path, bool load_to_backup_buffer,
+      bool autoload, retro_task_callback_t cb, void *user_data);
+
 /* Save a state from memory to disk. */
 bool content_save_state(const char *path, bool save_to_disk);
 
+/* @cb, when this returns true having saved to disk, is told once the
+ * state is written: task_data is its path, and error is set if it was
+ * not. */
+bool content_save_state_notify(const char *path, bool save_to_disk,
+      retro_task_callback_t cb, void *user_data);
+
 /* Automatically save a state if the interval has elapsed. */
-bool content_save_state_automatic(void);
+bool content_save_state_automatic(retro_time_t now_us);
 
 /* Save an automatic savestate to disk. */
 bool content_auto_save_state(const char *path);
@@ -72,6 +89,12 @@ size_t content_get_serialized_size_rewind(void);
 /* Serializes the current state for rewinding. buffer must be at least content_get_serialized_size bytes */
 bool content_serialize_state_rewind(void* buffer, size_t buffer_size);
 
+/* The core's own block in a state content_serialize_state_rewind()
+ * wrote into @state, @len bytes; its size in @core_size. NULL when
+ * @state holds none. */
+const void *content_rewind_state_core(const void *state, size_t len,
+      size_t *core_size);
+
 /* Deserializes the current state. */
 bool content_deserialize_state(const void* serialized_data, size_t serialized_size);
 
@@ -83,6 +106,13 @@ bool content_save_state_in_progress(void* data);
 void content_wait_for_save_state_task(void);
 /* Waits for any in-progress load state tasks to finish */
 void content_wait_for_load_state_task(void);
+
+/* True from the moment a load state task is pushed until its
+ * main-thread callback has applied the state. */
+bool content_load_state_in_progress(void* data);
+
+/* Frame-thread query, including state tasks waiting for their callback. */
+bool content_state_file_in_use(const char *path);
 
 /* Copy a save state. */
 bool content_rename_state(const char *origin, const char *dest);
@@ -147,6 +177,10 @@ size_t content_get_subsystem_friendly_name(const char* subsystem_name, char *s, 
 /* Sets overrides which modify frontend handling of
  * specific content file types */
 bool content_file_override_set(const struct retro_system_content_info_override *overrides);
+
+struct content_file_list;
+/* A session console's list, its temporary files removed. */
+void content_console_list_free(struct content_file_list *list);
 
 RETRO_END_DECLS
 

@@ -1,4 +1,9 @@
+include ../../sample_objdir.mk
+
 TARGET := crc32_test
+# The ARM instruction path against the table and a bitwise reference:
+# encoding_crc32.c included whole
+TARGET_TEST := crc32_hw_test
 
 LIBRETRO_COMM_DIR := ../../..
 
@@ -15,7 +20,7 @@ SOURCES := \
 	$(LIBRETRO_COMM_DIR)/features/features_cpu.c \
 	$(LIBRETRO_COMM_DIR)/compat/compat_strl.c
 
-CFLAGS  += -Wall -pedantic -std=gnu99 -g -O2 -I$(LIBRETRO_COMM_DIR)/include
+CFLAGS  += -Wall -pedantic -std=gnu99 -g1 -O2 -I$(LIBRETRO_COMM_DIR)/include
 
 ifeq ($(HAVE_THREADS),1)
    CFLAGS  += -DHAVE_THREADS
@@ -26,22 +31,30 @@ ifeq ($(HAVE_THREADS),1)
    LDFLAGS += -lrt
 endif
 
-OBJS := $(SOURCES:.c=.o)
+OBJS := $(call sample_objs,$(SOURCES:.c=.o))
 
 ifneq ($(SANITIZER),)
    CFLAGS  := -fsanitize=$(SANITIZER) -fno-omit-frame-pointer $(CFLAGS)
    LDFLAGS := -fsanitize=$(SANITIZER) $(LDFLAGS)
 endif
 
-all: $(TARGET)
+all: $(TARGET) $(TARGET_TEST)
 
 %.o: %.c
+	$(CC) -c -o $@ $< $(CFLAGS)
+
+$(SAMPLE_OBJDIR)/%.o: $$(call sample_src,$$*).c
+	@mkdir -p $(@D)
 	$(CC) -c -o $@ $< $(CFLAGS)
 
 $(TARGET): $(OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
+$(TARGET_TEST): crc32_hw_test.o $(call sample_objs,$(LIBRETRO_COMM_DIR)/features/features_cpu.o $(LIBRETRO_COMM_DIR)/compat/compat_strl.o)
+	$(CC) -o $@ $^ $(LDFLAGS)
+
 clean:
-	rm -f $(TARGET) $(OBJS)
+	rm -rf $(SAMPLE_OBJDIR)
+	rm -f $(TARGET) $(OBJS) $(TARGET_TEST) crc32_hw_test.o
 
 .PHONY: clean

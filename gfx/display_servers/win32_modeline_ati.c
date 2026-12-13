@@ -21,7 +21,6 @@
 
 #include <windows.h>
 
-#include <compat/strl.h>
 
 #include "win32_modeline.h"
 #include "win32_modeline_ati_ids.h"
@@ -41,8 +40,11 @@
 typedef struct
 {
    int win_version;
-   char m_device_name[32];
-   char m_device_key[256];
+   /* Borrowed from win32_modeline_t, which owns them for as long as
+    * this backend is open: modeline_close closes the backend before
+    * the modeline can be reopened and its strings rewritten */
+   const char *m_device_name;
+   const char *m_device_key;
 } ati_ctx_t;
 
 static int ati_family(int vendor, int device)
@@ -164,16 +166,17 @@ static bool ati_get_timing(void *ctx, video_modeline_t *mode)
       return false;
    }
 
-   snprintf(lp_name, sizeof(lp_name), "DALDTMCRTBCD%dx%dx0x%d",
-         mode->width, mode->height, refresh_label);
+   snprintf(lp_name, sizeof(lp_name), "DALDTMCRTBCD%ux%ux0x%d",
+         VIDEO_SCALE_W(mode->dims), VIDEO_SCALE_H(mode->dims), refresh_label);
    length = sizeof(lp_data);
    if (RegQueryValueExA(hkey, lp_name, NULL, NULL, (LPBYTE)lp_data, &length)
          == ERROR_SUCCESS && length == sizeof(lp_data))
       found = true;
    else if (c->win_version > 5 && mode->interlace)
    {
-      snprintf(lp_name, sizeof(lp_name), "DALDTMCRTBCD%dx%dx0x%d",
-            mode->width, mode->height, refresh_label + 1);
+      snprintf(lp_name, sizeof(lp_name), "DALDTMCRTBCD%ux%ux0x%d",
+            VIDEO_SCALE_W(mode->dims), VIDEO_SCALE_H(mode->dims),
+            refresh_label + 1);
       length = sizeof(lp_data);
       if (RegQueryValueExA(hkey, lp_name, NULL, NULL, (LPBYTE)lp_data, &length)
             == ERROR_SUCCESS && length == sizeof(lp_data))
@@ -246,14 +249,15 @@ static bool ati_set_timing(ati_ctx_t *c, video_modeline_t *mode)
       return false;
    }
 
-   snprintf(lp_name, sizeof(lp_name), "DALDTMCRTBCD%dx%dx0x%d",
-         mode->width, mode->height, refresh_label);
+   snprintf(lp_name, sizeof(lp_name), "DALDTMCRTBCD%ux%ux0x%d",
+         VIDEO_SCALE_W(mode->dims), VIDEO_SCALE_H(mode->dims), refresh_label);
    if (RegQueryValueExA(hkey, lp_name, NULL, NULL, NULL, NULL) == ERROR_SUCCESS)
       found = true;
    else if (c->win_version > 5 && mode->interlace)
    {
-      snprintf(lp_name, sizeof(lp_name), "DALDTMCRTBCD%dx%dx0x%d",
-            mode->width, mode->height, refresh_label + 1);
+      snprintf(lp_name, sizeof(lp_name), "DALDTMCRTBCD%ux%ux0x%d",
+            VIDEO_SCALE_W(mode->dims), VIDEO_SCALE_H(mode->dims),
+            refresh_label + 1);
       if (RegQueryValueExA(hkey, lp_name, NULL, NULL, NULL, NULL) == ERROR_SUCCESS)
          found = true;
    }
@@ -299,8 +303,8 @@ bool win32_modeline_ati_create(win32_modeline_backend_t *b,
    if (!c)
       return false;
 
-   strlcpy(c->m_device_name, device_name, sizeof(c->m_device_name));
-   strlcpy(c->m_device_key, device_key, sizeof(c->m_device_key));
+   c->m_device_name = device_name;
+   c->m_device_key  = device_key;
 
    RARCH_DBG("[ATI] Legacy init\n");
    c->win_version = ati_os_version();

@@ -14,11 +14,21 @@ if [ "$PLATFORM_FAMILY_NAME" = "tvOS" ] ; then
     BASE_DIR="tvOS"
     SUFFIX="_tvos"
     PLATFORM="tvos"
+    if [ "$PLATFORM_NAME" = "appletvsimulator" ] ; then
+        VTOOL_PLATFORM="tvossim"
+    else
+        VTOOL_PLATFORM="tvos"
+    fi
     DEPLOYMENT_TARGET="${TVOS_DEPLOYMENT_TARGET}"
 elif [ "$PLATFORM_FAMILY_NAME" = "iOS" ] ; then
     BASE_DIR="iOS"
     SUFFIX="_ios"
     PLATFORM="ios"
+    if [ "$PLATFORM_NAME" = "iphonesimulator" ] ; then
+        VTOOL_PLATFORM="iossim"
+    else
+        VTOOL_PLATFORM="ios"
+    fi
     DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET}"
 elif [ "$PLATFORM_FAMILY_NAME" = "macOS" ] ; then
     BASE_DIR="OSX"
@@ -48,13 +58,30 @@ process_one() {
         intermediate="${intermediate/%$SUFFIX/}"
     fi
     fwName="${intermediate//_/.}"
+
+    # App Store Connect takes an iOS/tvOS binary only with an
+    # LC_ENCRYPTION_INFO_64 that is not yet encrypted (cryptid 0), which
+    # Apple's ld writes and other linkers do not; one core without it
+    # fails the whole upload (ITMS-90125). Leave such a core out of an
+    # App Store build and name it, rather than lose every other core.
+    if [ -n "$APPSTORE_BUILD" ] && [ "$PLATFORM_FAMILY_NAME" = "iOS" -o "$PLATFORM_FAMILY_NAME" = "tvOS" ] ; then
+        cryptid=$(otool -l "$dylib" | awk '/cmd LC_ENCRYPTION_INFO/ { f = 1 } f && $1 == "cryptid" { print $2; exit }')
+        if [ -z "$cryptid" ] ; then
+            echo "warning: leaving $fwName out of the App Store build: $(basename "$dylib") has no LC_ENCRYPTION_INFO_64 (not linked by Apple's ld)"
+            return 0
+        elif [ "$cryptid" != "0" ] ; then
+            echo "warning: leaving $fwName out of the App Store build: $(basename "$dylib") is already encrypted (cryptid $cryptid)"
+            return 0
+        fi
+    fi
+
     echo Making framework $fwName from $dylib
 
     fwDir="${OUTDIR}/${fwName}.framework"
     mkdir -p "$fwDir"
     if [ "$PLATFORM_FAMILY_NAME" = "iOS" -o "$PLATFORM_FAMILY_NAME" = "tvOS" ] ; then
         build_sdk=$(vtool -show-build "$dylib" | grep sdk | awk '{print $2}')
-        vtool -set-build-version "${PLATFORM}" "${DEPLOYMENT_TARGET}" "${build_sdk}" -set-build-tool "$PLATFORM" ld 1115.7.3 -set-source-version 0.0 -replace -output "$dylib" "$dylib"
+        vtool -set-build-version "${VTOOL_PLATFORM}" "${DEPLOYMENT_TARGET}" "${build_sdk}" -set-build-tool "$VTOOL_PLATFORM" ld 1115.7.3 -set-source-version 0.0 -replace -output "$dylib" "$dylib"
     fi
     lipo -create "$dylib" -output "$fwDir/$fwName"
     sed -e "s,%CORE%,$fwName," -e "s,%BUNDLE%,$fwName," -e "s,%IDENTIFIER%,$fwName," -e "s,%OSVER%,$DEPLOYMENT_TARGET," iOS/fw.tmpl > "$fwDir/Info.plist"
@@ -93,8 +120,8 @@ process_one() {
     fi
 }
 export -f process_one
-export OUTDIR DSYM_OUTDIR SUFFIX PLATFORM_FAMILY_NAME PLATFORM \
-       DEPLOYMENT_TARGET CODE_SIGN_IDENTITY_FOR_ITEMS
+export OUTDIR DSYM_OUTDIR SUFFIX PLATFORM_FAMILY_NAME PLATFORM VTOOL_PLATFORM \
+       DEPLOYMENT_TARGET CODE_SIGN_IDENTITY_FOR_ITEMS APPSTORE_BUILD
 
 JOBS=$(sysctl -n hw.ncpu)
 if [ "$JOBS" -gt 8 ] ; then JOBS=8 ; fi

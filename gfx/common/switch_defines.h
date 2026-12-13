@@ -3,21 +3,54 @@
 
 #include <switch.h>
 #include <gfx/scaler/scaler.h>
+#include <gfx/math/matrix_4x4.h>
 
 #ifdef HAVE_EGL
 #include "../common/egl_common.h"
 #endif
 
+/* An overlay image as the software driver draws it: its own copy of
+ * the page's pixels in the framebuffer's channel order, and the
+ * rectangles the frontend set, each x, y, w, h in 0..1. */
 typedef struct
 {
+   uint32_t *pixels;
+   /* The 2D engine's premultiplied copy, in its place when the GPU
+    * draws (switch_nx_gfx.c's sw_surf_t) */
+   void *surf;
+   /* Per image row, the first and one past the last column a texel
+    * shows in; equal for a row with nothing to draw. */
+   uint16_t *spans;
+   /* In VIDEO_SCALE_PACK's layout. */
+   unsigned dims;
+   float tex[4];
+   float vert[4];
+   float alpha;
+} switch_overlay_t;
+
+typedef struct
+{
+   /* The 2D engine and its memory (switch_nx_gfx.c's nxg_t); NULL when
+    * the CPU draws into fb */
+   void *gpu;
+   math_matrix_4x4 mvp;
+   /* The screen drawn to: the window's size, packed */
+   unsigned out_dims;
+   /* The menu's scissor, top-down, packed */
+   unsigned scissor_pos;
+   unsigned scissor_dims;
+   bool scissor_on;
+   bool blend;
+   bool vsync_changed;
    bool vsync;
    bool rgb32;
    bool smooth; /* bilinear */
-   unsigned width, height;
    unsigned rotation;
    struct video_viewport vp;
-   struct texture_image *overlay;
+   switch_overlay_t *overlays;
+   unsigned overlays_size;
    bool overlay_enabled;
+   bool overlay_full_screen;
 #ifdef HAVE_MENU
    bool in_menu;
 #endif
@@ -25,31 +58,35 @@ typedef struct
    {
       bool enable;
       bool fullscreen;
+      float alpha;
 
       uint32_t *pixels;
 
-      uint32_t width;
-      uint32_t height;
-
-      unsigned tgtw;
-      unsigned tgth;
+      /* The size the frame arrives at, and the size it is scaled
+       * to on screen, each packed. */
+      uint32_t dims;
+      unsigned tgt_dims;
 
       struct scaler_ctx scaler;
    } menu_texture;
 
    struct
    {
-      uint32_t width;
-      uint32_t height;
+      /* The window size the scaler asks the compositor for, packed;
+       * x_offset is where the frame sits inside it. */
+      uint32_t dims;
       uint32_t x_offset;
    } hw_scale;
 
-   uint32_t image[1280 * 720];
-   uint32_t tmp_image[1280 * 720];
+   /* The overlay image column each screen column samples, for the
+    * image being drawn */
+   uint16_t overlay_cols[1280];
+   /* The source column each column of a CPU draw samples */
+   uint16_t op_cols[1920];
    u32 cnt;
    struct scaler_ctx scaler;
-   uint32_t last_width;
-   uint32_t last_height;
+   /* The frame size the scaler was last built for, packed. */
+   uint32_t last_dims;
    bool keep_aspect;
    /* What the last frame said integer scaling should be:
     * set_aspect_ratio() runs on the video thread under the threaded
@@ -60,8 +97,8 @@ typedef struct
    bool is_threaded;
 
    bool o_size;
-   uint32_t o_height;
-   uint32_t o_width;
+   /* The original size o_size shows the frame at, packed. */
+   uint32_t o_dims;
 
    NWindow *win;
    Framebuffer fb;
@@ -77,13 +114,6 @@ typedef struct
     egl_ctx_data_t egl;
 #endif
 
-    struct
-    {
-        unsigned short width;
-        unsigned short height;
-    } native_window;
-    bool resize;
-    unsigned width, height;
     float refresh_rate;
     NWindow *win;
 } switch_ctx_data_t;

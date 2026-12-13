@@ -1,0 +1,295 @@
+name: CI Windows views under Wine
+
+# Views on the GDI, D3D8, D3D9 HLSL, D3D10, D3D11 and D3D12 drivers, end
+# to end: retroarch.exe cross-built with mingw-w64 runs the video_views
+# test core under Wine, on a virtual display through Mesa's software
+# rasterisers (D3D12 on Wine's vkd3d over lavapipe), and
+# samples/cores/video_views/e2e/run.py checks the screen in each stereo
+# mode, from the core's software frames and its D3D11 and D3D12
+# textures, with the menu laid out per eye and the pointer over it.
+# Wine's own shader compiler can't take the drivers' HLSL, so vkd3d's,
+# from its release, is put in as D3DCompiler_47.dll.
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - 'gfx/common/d3d9_*'
+      - 'gfx/drivers/gdi_gfx.c'
+      - 'gfx/common/gdi_defines.h'
+      - 'gfx/drivers/d3d8.c'
+      - 'gfx/drivers/d3d9hlsl.c'
+      - 'gfx/drivers/d3d10.c'
+      - 'gfx/drivers/d3d11.c'
+      - 'gfx/drivers/d3d12.c'
+      - 'gfx/drivers/d3d_sm*_shaders/views_sm*.hlsl.h'
+      - 'gfx/video_views.*'
+      - 'gfx/video_views_draw.h'
+      - 'gfx/video_driver.c'
+      - 'gfx/video_thread_wrapper.*'
+      - 'configuration.*'
+      - 'gfx/video_windows.*'
+      - 'gfx/common/win32_common.*'
+      - 'gfx/drivers_context/wgl_ctx.c'
+      - 'gfx/drivers_context/w_vk_ctx.c'
+      - 'samples/settings/video_screens/**'
+      - 'samples/cores/video_views/**'
+      - 'samples/gfx/d3d_hdr_menu/**'
+      - 'samples/gfx/d3d_hdr_views/**'
+      - 'record/*pyrowave*'
+      - 'record/drivers/record_pyrowave.*'
+      - 'record/record_gpu_queue.*'
+      - 'libretro-common/formats/pyrowave/**'
+      - 'samples/gfx/pyrowave_d3d11/**'
+      - 'gfx/common/dxgi_common.*'
+      - 'gfx/drivers/d3d_sm*_shaders/**'
+      - 'gfx/gfx_display.*'
+      - 'menu/drivers/xmb.c'
+      - 'menu/drivers/xmb_effects.h'
+      - '.github/workflows/Windows-wine-views.yml'
+  pull_request:
+    paths:
+      - 'gfx/common/d3d9_*'
+      - 'gfx/drivers/gdi_gfx.c'
+      - 'gfx/common/gdi_defines.h'
+      - 'gfx/drivers/d3d8.c'
+      - 'gfx/drivers/d3d9hlsl.c'
+      - 'gfx/drivers/d3d10.c'
+      - 'gfx/drivers/d3d11.c'
+      - 'gfx/drivers/d3d12.c'
+      - 'gfx/drivers/d3d_sm*_shaders/views_sm*.hlsl.h'
+      - 'gfx/video_views.*'
+      - 'gfx/video_views_draw.h'
+      - 'gfx/video_driver.c'
+      - 'gfx/video_thread_wrapper.*'
+      - 'configuration.*'
+      - 'gfx/video_windows.*'
+      - 'gfx/common/win32_common.*'
+      - 'gfx/drivers_context/wgl_ctx.c'
+      - 'gfx/drivers_context/w_vk_ctx.c'
+      - 'samples/settings/video_screens/**'
+      - 'samples/cores/video_views/**'
+      - 'samples/gfx/d3d_hdr_menu/**'
+      - 'samples/gfx/d3d_hdr_views/**'
+      - 'record/*pyrowave*'
+      - 'record/drivers/record_pyrowave.*'
+      - 'record/record_gpu_queue.*'
+      - 'libretro-common/formats/pyrowave/**'
+      - 'samples/gfx/pyrowave_d3d11/**'
+      - 'gfx/common/dxgi_common.*'
+      - 'gfx/drivers/d3d_sm*_shaders/**'
+      - 'gfx/gfx_display.*'
+      - 'menu/drivers/xmb.c'
+      - 'menu/drivers/xmb_effects.h'
+      - '.github/workflows/Windows-wine-views.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  windows-wine-views:
+    name: Views on GDI, D3D8, D3D9, D3D10, D3D11 and D3D12 under Wine
+    runs-on: ubuntu-24.04
+    env:
+      APT_PKGS: build-essential ccache gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 mingw-w64-tools wine64 xvfb xauth imagemagick libgl1-mesa-dri mesa-vulkan-drivers libvulkan1 autoconf automake libtool flex bison pkg-config libvulkan-dev spirv-headers python3
+    timeout-minutes: 150
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Apt cache key
+        id: apt
+        run: sh .github/workflows/scripts/apt-cache-key.sh "$APT_PKGS"
+
+      - name: Restore apt cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.apt-cache
+          key: ${{ steps.apt.outputs.key }}
+          restore-keys: ${{ steps.apt.outputs.prefix }}
+
+      - name: Install dependencies
+        timeout-minutes: 20
+        run: sh .github/workflows/scripts/apt-install.sh $APT_PKGS
+
+      - name: Save apt cache
+        if: env.APT_CACHE_SAVE == '1'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.apt-cache
+          key: ${{ steps.apt.outputs.key }}
+
+      - name: Link with lld
+        run: sh .github/workflows/scripts/use-lld.sh
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ github.workflow }}-${{ github.job }}-
+
+      - name: Build vkd3d's shader compiler for Windows
+        shell: bash
+        run: |
+          set -eu
+          . "$GITHUB_WORKSPACE/.github/workflows/scripts/wine-server.sh"
+          v="$RUNNER_TEMP/vkd3d"
+          git clone -q --depth 1 --branch vkd3d-2.1 \
+            https://gitlab.winehq.org/wine/vkd3d.git "$v"
+          cd "$v"
+          ./autogen.sh > /dev/null
+          # Its headers from the host; vulkan-1.dll is loaded at run
+          # time, so an import library naming it does.
+          mkdir -p inc lib build
+          ln -s /usr/include/vulkan inc/vulkan
+          ln -s /usr/include/vk_video inc/vk_video
+          ln -s /usr/include/spirv inc/spirv
+          printf 'LIBRARY vulkan-1.dll\nEXPORTS\nvkGetInstanceProcAddr\n' \
+            > lib/vulkan-1.def
+          x86_64-w64-mingw32-dlltool -d lib/vulkan-1.def \
+            -l lib/libvulkan-1.a
+          cd build
+          ../configure -q --host=x86_64-w64-mingw32 --disable-tests \
+            --disable-demos WIDL=x86_64-w64-mingw32-widl \
+            CPPFLAGS="-I$v/inc" LDFLAGS="-L$v/lib"
+          make -j$(nproc) > /dev/null
+          cp .libs/libvkd3d-utils-1.dll "$GITHUB_WORKSPACE/D3DCompiler_47.dll"
+          cp .libs/libvkd3d-shader-1.dll .libs/libvkd3d-1.dll \
+            "$GITHUB_WORKSPACE/"
+
+      - name: Build retroarch.exe with mingw-w64 (D3D8, D3D9, D3D10, D3D11, D3D12, Vulkan, slang)
+        shell: bash
+        run: |
+          set -eu
+          export CCACHE_DIR="$HOME/.ccache"
+          ccache -M 250M
+          # The screens' windows too, which video_screens_test runs.
+          # Vulkan for the Win32 Vulkan context's native windows below
+          ./configure --host=x86_64-w64-mingw32 \
+                      --disable-qt --disable-ffmpeg \
+                      --disable-cheevos --disable-discord --enable-d3d8 \
+                      --disable-sdl --disable-sdl2 --enable-video_windows
+          make -j$(nproc) CC="ccache x86_64-w64-mingw32-gcc" \
+                          CXX="ccache x86_64-w64-mingw32-g++"
+          ccache -s
+          # The C and C++ runtimes it was linked against
+          for f in libstdc++-6.dll libgcc_s_seh-1.dll; do
+            cp "$(ls /usr/lib/gcc/x86_64-w64-mingw32/*-win32/$f | head -n 1)" .
+          done
+          make -C samples/cores/video_views DLL=1 CC=x86_64-w64-mingw32-gcc
+
+      - name: Build and run video_screens_test under Wine
+        shell: bash
+        run: |
+          set -eu
+          WINEDEBUG=-all xvfb-run -a python3 samples/settings/video_screens/build.py \
+            --output-dir "$RUNNER_TEMP/video-screens" --runner wine
+
+      - name: Native windows under Wine (WGL, Vulkan, the D3D table)
+        shell: bash
+        run: |
+          set -eu
+          trap 'wineserver -k >/dev/null 2>&1 || true' EXIT
+          # Each context's secondary-screen windows through its table, on
+          # a real main window (for D3D, the main window D3D11 and D3D12
+          # make, with no device): events, placement, fullscreen, WGL
+          # binding and failures, titles, a restart. The fixture's own
+          # deadlines bound each step.
+          export WINEDEBUG=-all LIBGL_ALWAYS_SOFTWARE=1
+          export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
+          export WINEPREFIX="$RUNNER_TEMP/video-screens/wine-prefix"
+          cp libstdc++-6.dll libgcc_s_seh-1.dll "$RUNNER_TEMP/video-screens/"
+          cd "$RUNNER_TEMP/video-screens"
+          xvfb-run -a -s "-screen 0 1280x720x24" sh -c '
+             set -eu
+             for c in d3d wgl "wgl gl" vk_w; do
+                echo "== $c"
+                timeout 300 wine ./video_screens_test.exe --native-windows $c
+             done'
+
+      - name: PyroWave D3D11 compute and asynchronous ownership
+        shell: bash
+        run: |
+          set -eu
+          make -C samples/gfx/pyrowave_d3d11 all CC=x86_64-w64-mingw32-gcc
+          WINEDEBUG=-all xvfb-run -a make -C samples/gfx/pyrowave_d3d11 check RUNNER=wine
+
+      - name: Views on GDI, D3D8, D3D9, D3D10, D3D11 and D3D12, end to end (Wine, Xvfb, llvmpipe, lavapipe)
+        shell: bash
+        run: |
+          set -eu
+          trap 'wineserver -k >/dev/null 2>&1 || true' EXIT
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
+          # Initialize the prefix with a display and wait for setup to finish.
+          WINEDEBUG=-all timeout 120 xvfb-run -a sh -c 'wineboot -i && wineserver -w'
+          RA_E2E_WINE=1 python3 samples/cores/video_views/e2e/run.py \
+            ./retroarch.exe "$RUNNER_TEMP/views-e2e" gdi d3d8 d3d9_hlsl d3d10 d3d11 d3d12
+          # And d3d9_hlsl on the device of a system without Direct3D9Ex
+          RETROARCH_D3D9EX=0 RA_E2E_WINE=1 python3 samples/cores/video_views/e2e/run.py \
+            ./retroarch.exe "$RUNNER_TEMP/views-e2e-legacy" d3d9_hlsl
+
+      - name: XMB colours and effects under HDR on D3D11 and D3D12 (Wine, Xvfb, lavapipe)
+        shell: bash
+        run: |
+          set -eu
+          trap 'wineserver -k >/dev/null 2>&1 || true' EXIT
+          export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
+          # The XMB icons and font, nothing else of the assets
+          a="$RUNNER_TEMP/retroarch-assets"
+          git clone -q --depth 1 --filter=blob:none --sparse \
+            https://github.com/libretro/retroarch-assets.git "$a"
+          git -C "$a" sparse-checkout set xmb/monochrome
+          # The plastic icons and labels, and the snow, keep their place
+          # against the menu background with HDR10 out: under HDR the menu
+          # is a layer composited by its alpha, and a draw that lowered it
+          # showed darker than what is under it. The Ribbon and its glow
+          # show and hide nothing: a ribbon D3D12 could not draw left the
+          # glow's state bound, and the icons after it were lost.
+          python3 samples/gfx/d3d_hdr_menu/run.py ./retroarch.exe "$a" \
+            "$RUNNER_TEMP/d3d-hdr-menu"
+          # On an SDR display: Video > HDR saved, rebuilds bounded, SDR format
+          python3 samples/gfx/d3d_hdr_menu/sdr_display.py ./retroarch.exe \
+            "$RUNNER_TEMP/d3d-hdr-sdr"
+
+      - name: Views and screen windows under HDR on D3D11 and D3D12 (Wine, Xvfb, lavapipe)
+        shell: bash
+        run: |
+          set -eu
+          trap 'wineserver -k >/dev/null 2>&1 || true' EXIT
+          export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
+          # The DS map's screens drawn as views under HDR10 and scRGB, in
+          # the main window, and screen 2 in a window of its own through
+          # its own HDR pass, each in its own colour
+          python3 samples/gfx/d3d_hdr_views/run.py ./retroarch.exe \
+            "$RUNNER_TEMP/d3d-hdr-views"
+
+      - name: Preserve views logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-wine-views-logs
+          path: |
+            ${{ runner.temp }}/views-e2e/**/*.log
+            ${{ runner.temp }}/d3d-hdr-menu/*
+            ${{ runner.temp }}/d3d-hdr-sdr/*
+            ${{ runner.temp }}/d3d-hdr-views/*
+          if-no-files-found: ignore
+
+      - name: Save ccache
+        # Only master's pushes keep a cache: pull requests restore
+        # master's, so one push does not evict the next one's.
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ github.sha }}

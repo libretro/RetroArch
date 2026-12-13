@@ -918,7 +918,9 @@ static void inline_format_cases(void)
             audio_driver_publish_runloop();
             CHECK(audio_driver_transport_configure(settings), "format configure");
             saved = st->inline_transport;
-            st->sample_accum = accum;
+            st->sample_accum   = accum;
+            st->sample_out     = accum;
+            st->sample_out_cap = AUDIO_SAMPLE_ACCUM_INT16S;
             CHECK(saved && saved->channels == (wide ? 11u : 2u), "initial format width");
             for (f = 0; f < 17*2; f++)
                if (native) input.f[f] = 0.3f;
@@ -972,7 +974,10 @@ static void inline_format_cases(void)
             }
             st->last_flush_time = 123;
             CHECK(audio_driver_stop() && audio_stretch_stream_quiescent(saved->stream), "rebound stop");
-            CHECK(!st->last_flush_time, "rebound stop retained speed cadence");
+            /* Asked of the measuring thread: see audio_driver_ff_mult_invalidate(). */
+            CHECK(!st->last_flush_time
+                  || retro_atomic_load_acquire_int(&st->ff_reset_req),
+                  "rebound stop retained speed cadence");
             CHECK(audio_driver_start(false), "rebound restart");
             transport_fail_output = true;
             audio_driver_set_core_float(!native);
@@ -1114,7 +1119,9 @@ static void inline_callback_cases(void)
          audio_driver_publish_runloop();
          CHECK(audio_driver_transport_configure(settings), "callback prepare");
          saved = st->inline_transport;
-         st->sample_accum = accum;
+         st->sample_accum   = accum;
+         st->sample_out     = accum;
+         st->sample_out_cap = AUDIO_SAMPLE_ACCUM_INT16S;
          st->callback.callback = callbacks ? inline_source_callback : NULL;
          callback_native = native;
          callback_calls = 0;
@@ -1249,7 +1256,7 @@ static void menu_timing_cases(void)
       video_state_get_ptr()->av_info.timing.sample_rate = rates[i];
       video_state_get_ptr()->av_info.timing.fps = fps[i];
       menu_recorded_frames = menu_recorded_calls = 0;
-      audio_driver_menu_sample();
+      audio_driver_menu_sample(false);
       CHECK(menu_recorded_frames == expected && (i >= 5 ? menu_recorded_calls != 0 : menu_recorded_calls == 0),
             "invalid menu timing emitted audio, or valid timing changed");
    }
@@ -1260,7 +1267,7 @@ static void menu_timing_cases(void)
       memcpy(i < 2 ? &video_state_get_ptr()->av_info.timing.sample_rate
             : &video_state_get_ptr()->av_info.timing.fps, &invalid[i & 1], sizeof(double));
       menu_recorded_frames = menu_recorded_calls = 0;
-      audio_driver_menu_sample();
+      audio_driver_menu_sample(false);
       CHECK(!menu_recorded_calls, "nonfinite menu timing reached recorder");
    }
    record->data = NULL; record->driver = NULL;

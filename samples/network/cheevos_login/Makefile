@@ -1,3 +1,5 @@
+include ../../sample_objdir.mk
+
 compiler     := gcc
 TARGET       := cheevos_login_test
 
@@ -8,8 +10,9 @@ INCDIRS := -I$(LIBRETRO_COMM_DIR)/include -I$(CORE_DIR)
 CC      := $(compiler)
 flags   += -std=gnu99
 
-# SSL_BACKEND=bear (default, builtin BearSSL from deps/) or mbed
-# (system mbedTLS) - the two backends a Linux build can ship with.
+# SSL_BACKEND=bear (default, a system BearSSL: libbearssl-dev), mbed
+# (a system mbedTLS), or retro (the built-in client, RetroArch's
+# default).
 SSL_BACKEND ?= bear
 
 SOURCES_C := \
@@ -39,13 +42,29 @@ LDFLAGS += -lm
 
 ifeq ($(SSL_BACKEND),bear)
    SOURCES_C += bear_seed.c
-   BEAR_DIR   = $(CORE_DIR)/deps/bearssl-0.6
-   SOURCES_C += $(wildcard $(BEAR_DIR)/src/*/*.c) $(wildcard $(BEAR_DIR)/src/*.c)
    CFLAGS    += -DHAVE_BEARSSL -DTEST_SSL_BEAR
-   CFLAGS    += -I$(BEAR_DIR)/src -I$(BEAR_DIR)/inc
+   LDFLAGS   += -lbearssl
+else ifeq ($(SSL_BACKEND),retro)
+   # The built-in client (RetroArch's default), trusting the test CA
+   # through ssl_socket_retro_set_trust_pem().
+   SOURCES_C += $(LIBRETRO_COMM_DIR)/net/net_socket_ssl_retro.c \
+		$(LIBRETRO_COMM_DIR)/crypto/crypto.c \
+		$(LIBRETRO_COMM_DIR)/crypto/kdf.c \
+		$(LIBRETRO_COMM_DIR)/crypto/pk.c \
+		$(LIBRETRO_COMM_DIR)/crypto/x509.c \
+		$(LIBRETRO_COMM_DIR)/hash/lrc_hash.c \
+		$(LIBRETRO_COMM_DIR)/utils/md5.c
+   CFLAGS    += -DHAVE_RETROSSL -DHAVE_CRYPTO -DTEST_SSL_RETRO
 else
-   SOURCES_C += $(LIBRETRO_COMM_DIR)/net/net_socket_ssl_mbed.c
+   # mbed_seed.c #includes the real backend (see the file).
+   SOURCES_C += mbed_seed.c
    CFLAGS    += -DHAVE_MBEDTLS
+   # MBEDTLS_DIR=<built source tree> tests against that Mbed TLS instead
+   # of the system one; CI uses it for a TLS 1.3 capable 3.6.0.
+   ifneq ($(MBEDTLS_DIR),)
+      CFLAGS  += -I$(MBEDTLS_DIR)/include
+      LDFLAGS += -L$(MBEDTLS_DIR)/library
+   endif
    LDFLAGS   += -lmbedtls -lmbedx509 -lmbedcrypto
 endif
 
@@ -53,11 +72,11 @@ ifneq ($(SAN),)
    SANITIZER := $(SAN)
 endif
 ifneq ($(SANITIZER),)
-   CFLAGS  := -fsanitize=$(SANITIZER) -fno-omit-frame-pointer -g $(CFLAGS)
+   CFLAGS  := -fsanitize=$(SANITIZER) -fno-omit-frame-pointer -g1 $(CFLAGS)
    LDFLAGS := -fsanitize=$(SANITIZER) $(LDFLAGS)
 endif
 
-OBJS := $(SOURCES_C:.c=.o)
+OBJS := $(call sample_objs,$(SOURCES_C:.c=.o))
 
 all: $(TARGET)
 
@@ -79,6 +98,10 @@ fixtures/server.crt:
 %.o: %.c
 	$(CC) $(INCDIRS) $(CFLAGS) $(flags) -c -o$@ $<
 
+$(SAMPLE_OBJDIR)/%.o: $$(call sample_src,$$*).c
+	@mkdir -p $(@D)
+	$(CC) $(INCDIRS) $(CFLAGS) $(flags) -c -o$@ $<
+
 $(TARGET): $(OBJS)
 	$(CC) -o$@ $(OBJS) $(LDFLAGS)
 
@@ -88,7 +111,11 @@ check: $(TARGET) fixtures/server.crt
 	   fixtures/server.crt fixtures/server.key
 
 clean:
-	rm -f $(OBJS)
+	rm -rf $(SAMPLE_OBJDIR)
+	rm -f $(OBJS) bear_seed.o mbed_seed.o
 	rm -f $(TARGET)
 
 .PHONY: clean all check
+
+mbed_seed.o: $(LIBRETRO_COMM_DIR)/net/net_socket_ssl_mbed.c
+bear_seed.o: $(LIBRETRO_COMM_DIR)/net/net_socket_ssl_bear.c

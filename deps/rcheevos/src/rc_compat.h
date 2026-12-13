@@ -76,66 +76,6 @@ RC_BEGIN_C_DECLS
  #define gmtime_s rc_gmtime_s
 #endif
 
-#ifdef RC_NO_THREADS
- typedef int rc_mutex_t;
-
- #define rc_mutex_init(mutex)
- #define rc_mutex_destroy(mutex)
- #define rc_mutex_lock(mutex)
- #define rc_mutex_unlock(mutex)
-#else
- #if defined(_WIN32)
-   typedef struct rc_mutex_t {
-   #if defined(WINVER) && WINVER >= 0x0600
-     /* Windows Vista and later can use a slim reader/writer (SRW) lock */
-     SRWLOCK srw_lock;
-     /* Current thread owner needs to be tracked (for recursive mutex usage) */
-     DWORD owner;
-     DWORD count;
-   #else
-     /* Pre-Vista must use a critical section */
-     CRITICAL_SECTION critical_section;
-   #endif
-   } rc_mutex_t;
- #elif defined(GEKKO)
-  #include <ogcsys.h>
-  typedef struct rc_mutex_t {
-    mutex_t handle;
-  } rc_mutex_t;
- #elif defined(WIIU)
-  /* RetroArch-local: rthreads drives Cafe OS threads natively here, so
-   * rcheevos cannot use the pthread backend -- devkitPPC ships
-   * <pthread.h> but leaves pthread_mutex_t undefined without
-   * _POSIX_THREADS. OSMutex is the recursive primitive (OSFastMutex is
-   * not), which is what rcheevos' recursive usage needs. */
-  #if defined(__has_include) && __has_include(<wiiu/os/mutex.h>)
-   #include <wiiu/os/mutex.h>
-  #else
-   #include <coreinit/mutex.h>
-  #endif
-  typedef OSMutex rc_mutex_t;
- #elif defined(_3DS)
-  #include <3ds/synchronization.h>
-  typedef RecursiveLock rc_mutex_t;
- #elif defined(VITA)
-  #include <psp2/kernel/threadmgr.h>
-  typedef struct rc_mutex_t {
-    int handle;
-  } rc_mutex_t;
- #elif defined(__SWITCH__)
-  #include <switch.h>
-  typedef RMutex rc_mutex_t;
- #else
-  #include <pthread.h>
-  typedef pthread_mutex_t rc_mutex_t;
- #endif
-
- void rc_mutex_init(rc_mutex_t* mutex);
- void rc_mutex_destroy(rc_mutex_t* mutex);
- void rc_mutex_lock(rc_mutex_t* mutex);
- void rc_mutex_unlock(rc_mutex_t* mutex);
-#endif
-
 RC_END_C_DECLS
 
 #endif /* RC_COMPAT_H */

@@ -1,0 +1,2213 @@
+/* Vulkan retained-target failures use the real allocator, retirement and
+ * shared ensure policy. Only device allocation and logging are replaced.
+ * The XR draw and its slots run with the runtime's swapchains and the
+ * pass steps stubbed: what reaches the runtime's images, when a chain
+ * ends a frame, and when a repeat replays the last frame's final pass.
+ * The second outputs' render passes run against a fake device, and the
+ * headset's format pick against a fake runtime; a screen window's
+ * output is checked for whether it encodes HDR. */
+#include <stdio.h>
+#include <string.h>
+#include <vulkan/vulkan.h>
+#include <retro_miscellaneous.h>
+#include "gfx/video_views.h"
+#include "gfx/video_defines.h"
+#include "gfx/video_xr.h"
+#include "gfx/common/vulkan_surface_format.h"
+
+#define VULKAN_OPENXR_MAX_IMAGES 4
+#define OPENXR_PROJECTION_SLOT VIDEO_XR_MAX_SLOTS
+#define OPENXR_MAX_SLOTS (VIDEO_XR_MAX_SLOTS + 1)
+#define RGBA16_WHITE (~(uint64_t)0)
+#define VULKAN_DIRTY_DYNAMIC_BIT 0x0001
+#define VULKAN_HDR_SWAPCHAIN
+#define VK_CTX_FLAG_HDR_ENABLE 0x1
+#define VK_CTX_FLAG_HDR_SCRGB 0x2
+#define VK_CTX_FLAG_HDR_SUPPORT 0x4
+#define VK_WINDOW_FLAG_OUTPUT 0x1
+#define VK_WINDOW_FLAG_DROP 0x2
+#define VK_OUTPUT_FLAG_LOST 0x20
+#define VULKAN_OUTPUT_LISTS_HDR10 1
+#define VULKAN_OUTPUT_LISTS_SCRGB 2
+#define VULKAN_IMAGE_LAYOUT_TRANSITION(cmd, img, a, b, c, d, e, f) \
+   do { (void)(cmd); (void)(img); } while (0)
+
+struct vk_image
+{
+   VkImage image;
+   VkDeviceMemory memory;
+   VkFramebuffer framebuffer;
+};
+
+struct vk_vertex
+{
+   float x, y, tex_x, tex_y;
+   uint16_t color[4];
+};
+
+struct vk_effect_template
+{
+   VkGraphicsPipelineCreateInfo           pipe;
+   VkPipelineInputAssemblyStateCreateInfo input_assembly;
+   VkPipelineVertexInputStateCreateInfo   vertex_input;
+   VkVertexInputAttributeDescription      attributes[3];
+   VkVertexInputBindingDescription        binding;
+   VkPipelineRasterizationStateCreateInfo raster;
+   VkPipelineColorBlendAttachmentState    blend_attachment;
+   VkPipelineColorBlendStateCreateInfo    blend;
+   VkPipelineMultisampleStateCreateInfo   multisample;
+   VkPipelineViewportStateCreateInfo      vp;
+   VkPipelineDepthStencilStateCreateInfo  depth_stencil;
+   VkPipelineDynamicStateCreateInfo       dynamic;
+   bool                                   valid;
+};
+
+struct vk_target_pass
+{
+   VkRenderPass pass;
+   VkPipeline premult;
+   VkPipeline stock_rect;
+   VkFormat format;
+   VkRenderPass keep;
+   VkPipeline hdr_opaque, hdr;
+   VkPipeline stock_rect_hdr;
+};
+
+struct vk_hdr_handles
+{
+   VkRenderPass clear, keep;
+   VkPipeline hdr_opaque, hdr, stock_rect_hdr;
+};
+
+#define VK_VIEWS_TARGETS 4
+
+typedef struct { float data[16]; } math_matrix_4x4;
+
+struct vk_texture
+{
+   VkImage image;
+   VkImageView view;
+};
+
+struct vk_draw_quad
+{
+   struct vk_texture *texture;
+   const math_matrix_4x4 *mvp;
+   VkPipeline pipeline;
+   VkSampler sampler;
+   uint64_t color;
+};
+
+typedef struct
+{
+   struct { VkPhysicalDeviceLimits limits; } gpu_properties;
+   VkDevice device;
+   VkFormat swapchain_format;
+   VkColorSpaceKHR swapchain_colour_space;
+   struct { unsigned bit_depth; } swapchain_settings;
+   uint32_t flags;
+   struct vulkan_openxr *xr;
+} test_context_t;
+
+typedef test_context_t vulkan_context_t;
+
+typedef struct
+{
+   struct vk_image view_retired[2];
+} test_chain_t;
+
+typedef struct vulkan_filter_chain vulkan_filter_chain_t;
+
+struct vulkan_filter_chain_swapchain_info
+{
+   VkViewport vp;
+   VkFormat format;
+   VkRenderPass render_pass;
+   unsigned num_indices;
+};
+
+typedef struct
+{
+   test_context_t *context;
+   test_chain_t *chain;
+   vulkan_filter_chain_t *filter_chain;
+   vulkan_filter_chain_t *filter_chain_default;
+   VkRenderPass render_pass;
+   VkRenderPass sdr_render_pass;
+   VkRenderPass keep_render_pass;
+   float hdr_scanlines_latched;
+   unsigned hdr_subpixel_latched;
+   struct
+   {
+      struct
+      {
+         float paper_white_nits;
+         unsigned expand_gamut;
+         float inverse_tonemap;
+         float hdr10;
+      } ubo_values;
+   } hdr;
+   VkCommandBuffer cmd;
+   struct video_viewport vp;
+   VkViewport vk_vp;
+   math_matrix_4x4 mvp_no_rot;
+   struct { VkSampler linear, nearest; } samplers;
+   struct vk_per_frame
+   {
+      struct vk_texture view_images[RETRO_VIDEO_VIEWS_MAX];
+   } swapchain[2];
+   struct
+   {
+      VkImageView view;
+      VkSampler sampler;
+      VkPipeline pipeline;
+      unsigned dirty;
+      struct { float data[16]; } mvp;
+   } tracker;
+   struct
+   {
+      video_views_chains_t chains;
+      struct vk_image ui;
+      struct vk_image canvas;
+      VkFormat ui_format;
+      VkRenderPass ui_render_pass;
+      VkRenderPass render_pass;
+      char preset[64];
+      unsigned last_index;
+      unsigned copied;
+      bool fp16;
+      bool canvas_fp16;
+      bool scanlines_logged;
+      bool preset_hdr_logged;
+      struct vk_target_pass targets[VK_VIEWS_TARGETS];
+      unsigned passes_freed;
+   } views;
+   struct { struct vk_effect_template effect_tpl[2]; } display;
+   struct
+   {
+      VkPipeline alpha_premult;
+      VkPipeline stock_rect;
+      VkPipeline hdr;
+      VkPipeline hdr_opaque;
+      VkPipeline stock_rect_hdr;
+      VkPipelineCache cache;
+   } pipelines;
+   struct vk_image cached[3];
+   unsigned rotation_raw;
+   struct
+   {
+      struct
+      {
+         VkImage images[VULKAN_OPENXR_MAX_IMAGES][2];
+         VkImageView views[VULKAN_OPENXR_MAX_IMAGES][2];
+         VkFramebuffer framebuffers[VULKAN_OPENXR_MAX_IMAGES][2];
+         unsigned num_images;
+         unsigned dims;
+         unsigned layers;
+         unsigned failed_dims;
+         unsigned index[2];
+         bool drawn;
+         bool released;
+      } slots[OPENXR_MAX_SLOTS];
+      video_xr_quad_set_t set;
+      unsigned ui_dims;
+      unsigned proj_dims;
+      struct { float data[16]; } mvp;
+      VkFormat window_format;
+      bool window_hdr;
+      VkFormat format;
+      bool mutable_format;
+      VkFormat view_format;
+      VkRenderPass render_pass;
+      bool proj_shown;
+   } xr;
+} vk_t;
+
+typedef struct vulkan_openxr vulkan_openxr_t;
+
+typedef VkRenderPass (*vulkan_output_pass_t)(void *data, VkFormat format);
+
+typedef struct
+{
+   vulkan_output_pass_t pass_for;
+   void *pass_data;
+   PFN_vkSetHdrMetadataEXT set_hdr_metadata;
+   VkRenderPass render_pass;
+   VkFormat format;
+   VkColorSpaceKHR color_space;
+   unsigned dims;
+   unsigned flags;
+   float peak_nits;
+   unsigned hdr_mode_wanted;
+   uint8_t hdr_listed;
+   bool sdr_10bit;
+} vulkan_output_t;
+
+struct vk_window
+{
+   struct
+   {
+      void *display;
+      void *surface;
+      unsigned dims;
+      float peak_nits;
+   } native;
+   vulkan_output_t output;
+   struct vk_image hdr;
+   video_views_target_t hdr_target;
+   void *surface;
+   unsigned dims;
+   unsigned passes_freed;
+   unsigned hdr_wanted;
+   uint8_t flags;
+   uint8_t hdr_listed;
+   bool hdr_fp16;
+};
+
+typedef struct
+{
+   video_views_map_t views;
+   int headset_eye[2];
+   bool shader_active;
+   bool hdr_use_display_peak;
+   float hdr_display_peak;
+} video_frame_info_t;
+
+static unsigned allocations, destructions, warnings, failures;
+static unsigned fail_allocation;
+
+static void vulkan_init_render_target(struct vk_image *img, unsigned dims,
+      VkFormat format, VkRenderPass pass, test_context_t *context)
+{
+   (void)dims;
+   (void)format;
+   (void)pass;
+   (void)context;
+   allocations++;
+   img->image = (VkImage)(uintptr_t)allocations;
+   img->memory = fail_allocation == 1 ? VK_NULL_HANDLE
+      : (VkDeviceMemory)(uintptr_t)allocations;
+   img->framebuffer = fail_allocation == 2 ? VK_NULL_HANDLE
+      : (VkFramebuffer)(uintptr_t)allocations;
+}
+
+static void vulkan_destroy_hdr_buffer(VkDevice device, struct vk_image *img)
+{
+   (void)device;
+   destructions++;
+   memset(img, 0, sizeof(*img));
+}
+
+static void RARCH_WARN(const char *format, ...)
+{
+   (void)format;
+   warnings++;
+}
+
+static unsigned logs;
+
+static void RARCH_ERR(const char *format, ...)
+{
+   (void)format;
+}
+
+static void RARCH_LOG(const char *format, ...)
+{
+   (void)format;
+   logs++;
+}
+
+/* What the main chain's preset writes */
+static bool emits_hdr10, emits_hdr16;
+
+static bool vulkan_chain_emits_hdr10(vk_t *vk, vulkan_filter_chain_t *chain)
+{
+   (void)vk;
+   (void)chain;
+   return emits_hdr10;
+}
+
+static bool vulkan_chain_emits_hdr16(vk_t *vk, vulkan_filter_chain_t *chain)
+{
+   (void)vk;
+   (void)chain;
+   return emits_hdr16;
+}
+
+/* The HDR values last given a chain */
+static float set_paper_white, set_scanlines, set_inverse_tonemap, set_hdr10;
+static unsigned set_expand_gamut, set_subpixel;
+
+static void vulkan_filter_chain_set_paper_white_nits(
+      vulkan_filter_chain_t *chain, float paper_white_nits)
+{
+   (void)chain;
+   set_paper_white = paper_white_nits;
+}
+
+static void vulkan_filter_chain_set_expand_gamut(
+      vulkan_filter_chain_t *chain, unsigned expand_gamut)
+{
+   (void)chain;
+   set_expand_gamut = expand_gamut;
+}
+
+static void vulkan_filter_chain_set_scanlines(vulkan_filter_chain_t *chain,
+      float scanlines)
+{
+   (void)chain;
+   set_scanlines = scanlines;
+}
+
+static void vulkan_filter_chain_set_subpixel_layout(
+      vulkan_filter_chain_t *chain, unsigned subpixel_layout)
+{
+   (void)chain;
+   set_subpixel = subpixel_layout;
+}
+
+static void vulkan_filter_chain_set_inverse_tonemap(
+      vulkan_filter_chain_t *chain, float inverse_tonemap)
+{
+   (void)chain;
+   set_inverse_tonemap = inverse_tonemap;
+}
+
+/* The view chains whose final passes' other targets were forgotten */
+static unsigned targets_forgotten;
+static void vulkan_filter_chain_forget_final_targets(
+      vulkan_filter_chain_t *chain)
+{
+   (void)chain;
+   targets_forgotten++;
+}
+
+static void vulkan_filter_chain_set_hdr10(vulkan_filter_chain_t *chain,
+      float hdr10)
+{
+   (void)chain;
+   set_hdr10 = hdr10;
+}
+
+static void hdr_values_unset(void)
+{
+   set_paper_white  = set_scanlines = -1.0f;
+   set_inverse_tonemap = set_hdr10  = -1.0f;
+   set_expand_gamut = set_subpixel  = 99;
+}
+
+static video_xr_quad_set_t planned;
+static unsigned acquire_fails;
+
+static void vulkan_xr_plan(vk_t *vk, const video_frame_info_t *video_info,
+      bool views, bool eyes, unsigned frame_dims, unsigned src_dims,
+      unsigned ui_dims)
+{
+   (void)video_info;
+   (void)views;
+   (void)eyes;
+   (void)frame_dims;
+   (void)src_dims;
+   (void)ui_dims;
+   vk->xr.set = planned;
+}
+
+bool video_xr_shrinks(unsigned image_dims, unsigned source_dims,
+      unsigned rotation)
+{
+   (void)image_dims;
+   (void)source_dims;
+   (void)rotation;
+   return false;
+}
+
+static void vulkan_openxr_slot_forget(vulkan_openxr_t *xr, unsigned slot)
+{
+   (void)xr;
+   (void)slot;
+}
+
+
+/* What reached the runtime's images: offscreen runs, final passes,
+ * replays of the last frame's, the size of the last, the render passes
+ * into a swapchain framebuffer, and frames the chains ended. */
+static unsigned offscreen_passes, viewport_passes, replays;
+static unsigned last_pass_w, last_pass_h;
+static unsigned render_passes, frames_ended;
+static bool chain_drawn = true;
+/* The pass the last one began, and how many began another before it */
+static VkRenderPass began_pass;
+static unsigned mixed_passes;
+
+static void vulkan_filter_chain_build_offscreen_passes(
+      vulkan_filter_chain_t *chain, VkCommandBuffer cmd, const VkViewport *vp)
+{
+   (void)chain;
+   (void)cmd;
+   (void)vp;
+   offscreen_passes++;
+}
+
+static bool vulkan_filter_chain_replay_ready(
+      const vulkan_filter_chain_t *chain)
+{
+   (void)chain;
+   return chain_drawn;
+}
+
+static void vulkan_filter_chain_build_viewport_pass_replay(
+      vulkan_filter_chain_t *chain, VkCommandBuffer cmd,
+      const VkViewport *vp, const float *mvp)
+{
+   (void)chain;
+   (void)cmd;
+   (void)mvp;
+   replays++;
+   last_pass_w = (unsigned)vp->width;
+   last_pass_h = (unsigned)vp->height;
+}
+
+static void vulkan_filter_chain_build_viewport_pass(
+      vulkan_filter_chain_t *chain, VkCommandBuffer cmd,
+      const VkViewport *vp, const float *mvp)
+{
+   (void)chain;
+   (void)cmd;
+   (void)mvp;
+   viewport_passes++;
+   last_pass_w = (unsigned)vp->width;
+   last_pass_h = (unsigned)vp->height;
+}
+
+static void vulkan_filter_chain_end_frame(vulkan_filter_chain_t *chain,
+      VkCommandBuffer cmd)
+{
+   (void)chain;
+   (void)cmd;
+   frames_ended++;
+}
+
+static void test_begin_render_pass(VkCommandBuffer cmd,
+      const VkRenderPassBeginInfo *rp, VkSubpassContents contents)
+{
+   (void)cmd;
+   (void)contents;
+   if (rp->framebuffer)
+      render_passes++;
+   if (began_pass && rp->renderPass != began_pass)
+      mixed_passes++;
+   began_pass = rp->renderPass;
+}
+
+static void test_end_render_pass(VkCommandBuffer cmd)
+{
+   (void)cmd;
+}
+
+#define vkCmdBeginRenderPass test_begin_render_pass
+#define vkCmdEndRenderPass test_end_render_pass
+
+static unsigned slot_creates[OPENXR_MAX_SLOTS];
+static unsigned slot_refuses;
+
+static void vulkan_wait_own_submissions(vk_t *vk)
+{
+   (void)vk;
+}
+
+static void vulkan_xr_slot_free_views(vk_t *vk, unsigned s)
+{
+   memset(vk->xr.slots[s].views, 0, sizeof(vk->xr.slots[s].views));
+   memset(vk->xr.slots[s].framebuffers, 0,
+         sizeof(vk->xr.slots[s].framebuffers));
+}
+
+static void vulkan_xr_slot_free(vk_t *vk, unsigned s)
+{
+   memset(&vk->xr.slots[s], 0, sizeof(vk->xr.slots[s]));
+}
+
+/* The runtime's swapchains: a refused slot is left with none. */
+static bool vulkan_openxr_slot_create(vulkan_openxr_t *xr, unsigned slot,
+      VkFormat format, bool mutable_format, unsigned dims, unsigned layers,
+      VkImage (*images)[2], unsigned *num_images)
+{
+   (void)xr;
+   (void)format;
+   (void)mutable_format;
+   (void)dims;
+   (void)layers;
+   slot_creates[slot]++;
+   if (slot_refuses & (1u << slot))
+      return false;
+   images[0][0] = (VkImage)(uintptr_t)1;
+   images[1][0] = (VkImage)(uintptr_t)2;
+   *num_images  = 2;
+   return true;
+}
+
+/* The format the last image view was made in, and the pass the last
+ * framebuffer was made for */
+static VkFormat view_format_made;
+static VkRenderPass framebuffer_pass;
+
+static VkResult test_create_image_view(VkDevice device,
+      const VkImageViewCreateInfo *info, const VkAllocationCallbacks *alloc,
+      VkImageView *view)
+{
+   (void)device;
+   (void)alloc;
+   view_format_made = info->format;
+   *view = (VkImageView)(uintptr_t)1;
+   return VK_SUCCESS;
+}
+
+static VkResult test_create_framebuffer(VkDevice device,
+      const VkFramebufferCreateInfo *info, const VkAllocationCallbacks *alloc,
+      VkFramebuffer *framebuffer)
+{
+   (void)device;
+   (void)alloc;
+   framebuffer_pass = info->renderPass;
+   *framebuffer = (VkFramebuffer)(uintptr_t)1;
+   return VK_SUCCESS;
+}
+
+#define vkCreateImageView test_create_image_view
+#define vkCreateFramebuffer test_create_framebuffer
+
+static bool vulkan_openxr_slot_acquire(vulkan_openxr_t *xr, unsigned slot,
+      unsigned *index)
+{
+   (void)xr;
+   (void)index;
+   return !(acquire_fails & (1u << slot));
+}
+
+/* The UI layer and the tracked eyes: quads drawn, and the pipeline the
+ * last was drawn with and how many took another before it */
+static unsigned quads_drawn, mixed_quads;
+static VkPipeline quad_pipeline;
+static unsigned eye_dims;
+
+static void vulkan_views_texture(const struct vk_image *img,
+      unsigned dims, VkFormat format, struct vk_texture *tex)
+{
+   (void)dims;
+   (void)format;
+   memset(tex, 0, sizeof(*tex));
+   tex->image = img->image;
+}
+
+static void vulkan_draw_quad(vk_t *vk, const struct vk_draw_quad *quad)
+{
+   (void)vk;
+   if (quads_drawn && quad->pipeline != quad_pipeline)
+      mixed_quads++;
+   quad_pipeline = quad->pipeline;
+   quads_drawn++;
+}
+
+static unsigned vulkan_openxr_eye_dims(const vulkan_openxr_t *xr)
+{
+   (void)xr;
+   return eye_dims;
+}
+
+/* The runtime's swapchain formats, and what the pick did on a change */
+static VkFormat runtime_formats[4];
+static unsigned xr_frees, xr_retargets;
+
+static bool vulkan_openxr_supports_format(const vulkan_openxr_t *xr,
+      VkFormat format)
+{
+   unsigned i;
+   (void)xr;
+   for (i = 0; i < 4; i++)
+      if (runtime_formats[i] == format)
+         return true;
+   return false;
+}
+
+static void vulkan_xr_free(vk_t *vk)
+{
+   (void)vk;
+   xr_frees++;
+}
+
+static void vulkan_xr_retarget(vk_t *vk)
+{
+   (void)vk;
+   xr_retargets++;
+}
+
+/* The second outputs' render passes: what the device made and
+ * destroyed */
+static unsigned passes_made, passes_destroyed, pipes_made, pipes_destroyed;
+static int modules_live;
+static bool fail_pipeline;
+static VkFormat pass_format;
+/* Each pass's load op, by its number */
+static VkAttachmentLoadOp pass_loads[16];
+/* hdr.frag's and stock_rect_hdr.frag's modules while they live; the
+ * pipelines made with them, each one's pass and kind (bit 0 blend,
+ * bit 1 stock_rect_hdr), how many more may be made (-1 for any), and
+ * whether stock_rect_hdr's fails */
+static VkShaderModule hdr_module, stock_hdr_module;
+static unsigned hdr_pipes_made;
+static unsigned hdr_pipe_kinds[16];
+static VkRenderPass hdr_pipe_passes[16];
+static int hdr_pipes_left;
+static bool fail_stock_hdr;
+
+static const uint32_t spirv_alpha_blend_vert[] = { 0x07230203 };
+static const uint32_t spirv_alpha_blend_frag[] = { 0x07230203 };
+static const uint32_t spirv_stock_rect_frag[] = { 0x07230203 };
+static const uint32_t spirv_hdr_frag[] = { 0x07230203 };
+static const uint32_t stock_rect_hdr_frag[] = { 0x07230203 };
+#define spirv_alpha_blend_vert_size sizeof(spirv_alpha_blend_vert)
+#define spirv_alpha_blend_frag_size sizeof(spirv_alpha_blend_frag)
+#define spirv_stock_rect_frag_size sizeof(spirv_stock_rect_frag)
+#define spirv_hdr_frag_size sizeof(spirv_hdr_frag)
+/* The blend each pipeline made was made with, by its number */
+static bool pipe_blends[64];
+
+static VkResult test_create_render_pass(VkDevice device,
+      const VkRenderPassCreateInfo *info, const VkAllocationCallbacks *alloc,
+      VkRenderPass *pass)
+{
+   (void)device;
+   (void)alloc;
+   pass_format = info->pAttachments[0].format;
+   *pass       = (VkRenderPass)(uintptr_t)(0x100 + ++passes_made);
+   if (passes_made < 16)
+      pass_loads[passes_made] = info->pAttachments[0].loadOp;
+   return VK_SUCCESS;
+}
+
+static void test_destroy_render_pass(VkDevice device, VkRenderPass pass,
+      const VkAllocationCallbacks *alloc)
+{
+   (void)device;
+   (void)alloc;
+   if (pass != VK_NULL_HANDLE)
+      passes_destroyed++;
+}
+
+static VkResult test_create_shader_module(VkDevice device,
+      const VkShaderModuleCreateInfo *info, const VkAllocationCallbacks *alloc,
+      VkShaderModule *module)
+{
+   (void)device;
+   (void)alloc;
+   *module = (VkShaderModule)(uintptr_t)(0x200 + ++modules_live);
+   if (info->pCode == spirv_hdr_frag)
+      hdr_module = *module;
+   else if (info->pCode == stock_rect_hdr_frag)
+      stock_hdr_module = *module;
+   return VK_SUCCESS;
+}
+
+static void test_destroy_shader_module(VkDevice device,
+      VkShaderModule module, const VkAllocationCallbacks *alloc)
+{
+   (void)device;
+   (void)alloc;
+   if (module == hdr_module)
+      hdr_module = VK_NULL_HANDLE;
+   if (module == stock_hdr_module)
+      stock_hdr_module = VK_NULL_HANDLE;
+   modules_live--;
+}
+
+/* alpha_premult's state, against the pass just made; or hdr.frag's
+ * and stock_rect_hdr.frag's */
+static VkResult test_create_graphics_pipelines(VkDevice device,
+      VkPipelineCache cache, uint32_t count,
+      const VkGraphicsPipelineCreateInfo *info,
+      const VkAllocationCallbacks *alloc, VkPipeline *pipe)
+{
+   (void)device;
+   (void)cache;
+   (void)alloc;
+   if (     count == 1 && info->stageCount == 2
+         && info->pStages[1].module != VK_NULL_HANDLE
+         && (     info->pStages[1].module == hdr_module
+               || info->pStages[1].module == stock_hdr_module))
+   {
+      bool stock = info->pStages[1].module == stock_hdr_module;
+      if (!hdr_pipes_left || (stock && fail_stock_hdr))
+         return VK_ERROR_INITIALIZATION_FAILED;
+      if (hdr_pipes_left > 0)
+         hdr_pipes_left--;
+      if (hdr_pipes_made < 16)
+      {
+         hdr_pipe_passes[hdr_pipes_made] = info->renderPass;
+         hdr_pipe_kinds[hdr_pipes_made]  =
+              (info->pColorBlendState->pAttachments->blendEnable ? 1u : 0u)
+            | (stock ? 2u : 0u);
+      }
+      hdr_pipes_made++;
+      *pipe = (VkPipeline)(uintptr_t)(0x300 + ++pipes_made);
+      return VK_SUCCESS;
+   }
+   if (     fail_pipeline || count != 1
+         || info->renderPass != (VkRenderPass)(uintptr_t)(0x100 + passes_made)
+         || info->pInputAssemblyState->topology
+            != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST
+         || info->pColorBlendState->pAttachments->srcColorBlendFactor
+            != VK_BLEND_FACTOR_ONE)
+      return VK_ERROR_INITIALIZATION_FAILED;
+   *pipe = (VkPipeline)(uintptr_t)(0x300 + ++pipes_made);
+   if (pipes_made < 64)
+      pipe_blends[pipes_made] =
+         info->pColorBlendState->pAttachments->blendEnable != VK_FALSE;
+   return VK_SUCCESS;
+}
+
+static void test_destroy_pipeline(VkDevice device, VkPipeline pipe,
+      const VkAllocationCallbacks *alloc)
+{
+   (void)device;
+   (void)alloc;
+   if (pipe != VK_NULL_HANDLE)
+      pipes_destroyed++;
+}
+
+#define vkCreateRenderPass test_create_render_pass
+#define vkDestroyRenderPass test_destroy_render_pass
+#define vkCreateShaderModule test_create_shader_module
+#define vkDestroyShaderModule test_destroy_shader_module
+#define vkCreateGraphicsPipelines test_create_graphics_pipelines
+#define vkDestroyPipeline test_destroy_pipeline
+
+/* A screen window's output: each build counted with the mode it was
+ * asked for, on a surface listing surface_lists; each resize tried
+ * counted, which fails while resize_fails as with an image the
+ * presentation engine still holds */
+typedef struct { int wsi_type; } test_ctx_data_t;
+static test_ctx_data_t test_ctx_data;
+#define VULKAN_CTX_DATA_FROM_CONTEXT(ctx) (&test_ctx_data)
+static unsigned outputs_made, outputs_resized, output_built;
+static uint8_t surface_lists;
+static bool resize_fails;
+/* The next acquire or present makes the swapchain again, as on
+ * VK_ERROR_OUT_OF_DATE_KHR */
+static bool output_rebuilds;
+
+static VKAPI_ATTR void VKAPI_CALL test_set_hdr_metadata(VkDevice device,
+      uint32_t count, const VkSwapchainKHR *swapchains,
+      const VkHdrMetadataEXT *metadata)
+{
+   (void)device;
+   (void)count;
+   (void)swapchains;
+   (void)metadata;
+}
+
+/* The device's entry, and the main swapchain's, which has none, as
+ * under scRGB */
+static PFN_vkSetHdrMetadataEXT vulkan_hdr_metadata_device_entry(
+      test_ctx_data_t *data)
+{
+   (void)data;
+   return test_set_hdr_metadata;
+}
+
+static PFN_vkSetHdrMetadataEXT vulkan_hdr_metadata_entry(
+      test_ctx_data_t *data)
+{
+   (void)data;
+   return NULL;
+}
+
+static bool vulkan_output_create(vulkan_output_t *output,
+      test_context_t *owner, int type, void *display, void *surface,
+      unsigned dims)
+{
+   (void)owner;
+   (void)type;
+   (void)display;
+   (void)surface;
+   outputs_made++;
+   output_built       = output->hdr_mode_wanted;
+   output->hdr_listed = surface_lists;
+   output->dims       = dims;
+   return true;
+}
+
+static bool vulkan_output_resize(vulkan_output_t *output, unsigned dims)
+{
+   outputs_resized++;
+   if (resize_fails)
+      return false;
+   output_built       = output->hdr_mode_wanted;
+   output->hdr_listed = surface_lists;
+   output->dims       = dims;
+   return true;
+}
+
+static bool vulkan_output_acquire(vulkan_output_t *output)
+{
+   if (output_rebuilds)
+      vulkan_output_resize(output, output->dims);
+   output_rebuilds = false;
+   return true;
+}
+
+static bool vulkan_output_present(vulkan_output_t *output)
+{
+   return vulkan_output_acquire(output);
+}
+
+/* Done at once, as when the queue is idle: the output is cleared */
+static bool vulkan_output_retire(vulkan_output_t *output)
+{
+   memset(output, 0, sizeof(*output));
+   return true;
+}
+
+#include "driver_code.inc"
+
+#define CHECK(cond) do { if (!(cond)) { \
+   printf("FAIL line %u: %s\n", (unsigned)__LINE__, #cond); \
+   failures++; } } while (0)
+
+static void init(vk_t *vk, test_context_t *context, test_chain_t *chain)
+{
+   memset(vk, 0, sizeof(*vk));
+   memset(context, 0, sizeof(*context));
+   memset(chain, 0, sizeof(*chain));
+   context->gpu_properties.limits.maxImageDimension2D = 1024;
+   context->gpu_properties.limits.maxFramebufferWidth = 1024;
+   context->gpu_properties.limits.maxFramebufferHeight = 1024;
+   vk->context = context;
+   vk->chain = chain;
+   allocations = destructions = warnings = fail_allocation = 0;
+   offscreen_passes = viewport_passes = replays = 0;
+   last_pass_w = last_pass_h = 0;
+   render_passes = frames_ended = 0;
+   began_pass = VK_NULL_HANDLE;
+   mixed_passes = 0;
+   view_format_made = VK_FORMAT_UNDEFINED;
+   framebuffer_pass = VK_NULL_HANDLE;
+   quads_drawn = mixed_quads = eye_dims = 0;
+   quad_pipeline = VK_NULL_HANDLE;
+   memset(runtime_formats, 0, sizeof(runtime_formats));
+   xr_frees = xr_retargets = 0;
+   chain_drawn = true;
+   memset(slot_creates, 0, sizeof(slot_creates));
+   slot_refuses = 0;
+   logs = 0;
+   passes_made = passes_destroyed = pipes_made = pipes_destroyed = 0;
+   modules_live = 0;
+   fail_pipeline = false;
+   pass_format = VK_FORMAT_UNDEFINED;
+   memset(pass_loads, 0, sizeof(pass_loads));
+   hdr_module = stock_hdr_module = VK_NULL_HANDLE;
+   hdr_pipes_made = 0;
+   memset(hdr_pipe_kinds, 0, sizeof(hdr_pipe_kinds));
+   memset(hdr_pipe_passes, 0, sizeof(hdr_pipe_passes));
+   hdr_pipes_left = -1;
+   fail_stock_hdr = false;
+   emits_hdr10 = emits_hdr16 = false;
+   hdr_values_unset();
+}
+
+static void test_desktop_failure(bool ui)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   video_views_target_t target;
+   struct vk_image *image;
+   unsigned dims = VIDEO_SCALE_PACK(64, 32);
+   init(&vk, &context, &chain);
+   memset(&target, 0, sizeof(target));
+   image = ui ? &vk.views.ui : &vk.views.canvas;
+   fail_allocation = 1;
+   CHECK(!vulkan_vv_target_ensure(&vk, &target, image, dims));
+   CHECK(warnings == 1 && allocations == 1 && destructions == 1);
+   CHECK(!vulkan_vv_target_ensure(&vk, &target, image, dims));
+   CHECK(warnings == 1 && allocations == 1);
+}
+
+static void test_retirement_saturation(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   video_views_target_t targets[3];
+   unsigned i;
+   unsigned dims = VIDEO_SCALE_PACK(64, 32);
+   unsigned changed = VIDEO_SCALE_PACK(80, 32);
+   init(&vk, &context, &chain);
+   memset(targets, 0, sizeof(targets));
+   for (i = 0; i < 3; i++)
+      CHECK(vulkan_vv_target_ensure(&vk, &targets[i], &vk.cached[i], dims));
+   CHECK(vulkan_vv_target_ensure(&vk, &targets[0], &vk.cached[0], changed));
+   CHECK(vulkan_vv_target_ensure(&vk, &targets[1], &vk.cached[1], changed));
+   CHECK(chain.view_retired[0].image && chain.view_retired[1].image);
+   CHECK(!vulkan_vv_target_ensure(&vk, &targets[2], &vk.cached[2], changed));
+   CHECK(targets[2].dims == dims && targets[2].made);
+   CHECK(allocations == 5 && warnings == 0);
+   /* Model a completed frame slot freeing a retired image. */
+   vulkan_destroy_hdr_buffer(context.device, &chain.view_retired[0]);
+   CHECK(vulkan_vv_target_ensure(&vk, &targets[2], &vk.cached[2], changed));
+   CHECK(targets[2].dims == changed && targets[2].made);
+   CHECK(allocations == 6 && warnings == 0);
+}
+
+/* Second outputs' render passes: views.render_pass in the window's
+ * format, one per other format, the same one when asked again, each with
+ * alpha_premult's pipeline or neither, and each destroyed once */
+static void test_target_passes(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   VkRenderPass a, b;
+   init(&vk, &context, &chain);
+   context.swapchain_format       = VK_FORMAT_A2R10G10B10_UNORM_PACK32;
+   vk.views.render_pass           = (VkRenderPass)(uintptr_t)0x77;
+   vk.pipelines.alpha_premult     = (VkPipeline)(uintptr_t)0x78;
+   vk.display.effect_tpl[0].valid = true;
+   CHECK(vulkan_views_target_pass(&vk, context.swapchain_format, true)
+         == vk.views.render_pass);
+   CHECK(vulkan_views_target_premult(&vk, context.swapchain_format)
+         == vk.pipelines.alpha_premult);
+   CHECK(vulkan_views_target_pass(&vk, VK_FORMAT_B8G8R8A8_UNORM, false)
+         == VK_NULL_HANDLE);
+   CHECK(passes_made == 0);
+   a = vulkan_views_target_pass(&vk, VK_FORMAT_B8G8R8A8_UNORM, true);
+   CHECK(a != VK_NULL_HANDLE && pass_format == VK_FORMAT_B8G8R8A8_UNORM);
+   b = vulkan_views_target_pass(&vk, VK_FORMAT_R8G8B8A8_UNORM, true);
+   CHECK(b != VK_NULL_HANDLE && b != a
+         && pass_format == VK_FORMAT_R8G8B8A8_UNORM);
+   CHECK(vulkan_views_target_pass(&vk, VK_FORMAT_B8G8R8A8_UNORM, true) == a);
+   CHECK(vulkan_views_target_pass(&vk, VK_FORMAT_B8G8R8A8_UNORM, false) == a);
+   CHECK(passes_made == 2 && pipes_made == 4 && modules_live == 0);
+   CHECK(vulkan_views_target_premult(&vk, VK_FORMAT_B8G8R8A8_UNORM)
+         != VK_NULL_HANDLE);
+   /* Each with stock_rect beside alpha_premult, opaque */
+   vk.pipelines.stock_rect = (VkPipeline)(uintptr_t)0x79;
+   CHECK(vulkan_views_target_stock(&vk, context.swapchain_format)
+         == vk.pipelines.stock_rect);
+   CHECK(vulkan_views_target_stock(&vk, VK_FORMAT_B8G8R8A8_UNORM)
+         != VK_NULL_HANDLE);
+   CHECK(vulkan_views_target_stock(&vk, VK_FORMAT_B8G8R8A8_UNORM)
+         != vulkan_views_target_premult(&vk, VK_FORMAT_B8G8R8A8_UNORM));
+   CHECK(!pipe_blends[(uintptr_t)vulkan_views_target_stock(&vk,
+            VK_FORMAT_B8G8R8A8_UNORM) - 0x300]);
+   CHECK(pipe_blends[(uintptr_t)vulkan_views_target_premult(&vk,
+            VK_FORMAT_B8G8R8A8_UNORM) - 0x300]);
+   CHECK(vulkan_views_target_stock(&vk, VK_FORMAT_R16G16B16A16_SFLOAT)
+         == VK_NULL_HANDLE);
+   CHECK(vulkan_views_target_premult(&vk, VK_FORMAT_B8G8R8A8_UNORM)
+         != vulkan_views_target_premult(&vk, VK_FORMAT_R8G8B8A8_UNORM));
+   /* The view chains' final passes made for them go first */
+   vk.views.chains.preset[0] = (void*)&vk;
+   vk.views.chains.stock[1]  = (void*)&vk;
+   targets_forgotten         = 0;
+   vulkan_views_targets_free(&vk);
+   CHECK(targets_forgotten == 2);
+   vk.views.chains.preset[0] = NULL;
+   vk.views.chains.stock[1]  = NULL;
+   CHECK(passes_destroyed == 2 && pipes_destroyed == 4);
+   CHECK(vulkan_views_target_pass(&vk, VK_FORMAT_B8G8R8A8_UNORM, false)
+         == VK_NULL_HANDLE);
+   fail_pipeline = true;
+   CHECK(vulkan_views_target_pass(&vk, VK_FORMAT_B8G8R8A8_UNORM, true)
+         == VK_NULL_HANDLE);
+   CHECK(passes_made == 3 && passes_destroyed == 3 && modules_live == 0);
+   CHECK(vulkan_views_target_premult(&vk, VK_FORMAT_B8G8R8A8_UNORM)
+         == VK_NULL_HANDLE);
+
+   /* A full cache makes no more */
+   fail_pipeline = false;
+   CHECK(vulkan_views_target_pass(&vk, VK_FORMAT_B8G8R8A8_UNORM, true)
+         != VK_NULL_HANDLE);
+   CHECK(vulkan_views_target_pass(&vk, VK_FORMAT_R8G8B8A8_UNORM, true)
+         != VK_NULL_HANDLE);
+   CHECK(vulkan_views_target_pass(&vk, VK_FORMAT_B8G8R8A8_SRGB, true)
+         != VK_NULL_HANDLE);
+   CHECK(vulkan_views_target_pass(&vk, VK_FORMAT_A2B10G10R10_UNORM_PACK32,
+            true) != VK_NULL_HANDLE);
+   CHECK(passes_made == 7);
+   CHECK(vulkan_views_target_pass(&vk, VK_FORMAT_R8G8B8A8_SRGB, true)
+         == VK_NULL_HANDLE);
+   CHECK(passes_made == 7);
+   vulkan_views_targets_free(&vk);
+   CHECK(passes_destroyed == 7 && pipes_destroyed == 12);
+
+   /* Nor any without the menu effects' pipeline state */
+   vk.display.effect_tpl[0].valid = false;
+   CHECK(vulkan_views_target_pass(&vk, VK_FORMAT_B8G8R8A8_UNORM, true)
+         == VK_NULL_HANDLE);
+   CHECK(passes_made == 7 && pipes_made == 12 && modules_live == 0);
+}
+
+/* A screen window encodes HDR on an output in either HDR pair, whatever
+ * the main window's format or mode; an SDR output takes the copy */
+static void test_window_encodes(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   vulkan_output_t out;
+   unsigned mode = 0;
+   init(&vk, &context, &chain);
+   memset(&out, 0, sizeof(out));
+   context.flags            = VK_CTX_FLAG_HDR_ENABLE;
+   context.swapchain_format = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+
+   out.format      = VK_FORMAT_R16G16B16A16_SFLOAT;
+   out.color_space = VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
+   CHECK(vulkan_window_encodes(&out, &mode) && mode == 2);
+   out.format      = VK_FORMAT_A2R10G10B10_UNORM_PACK32;
+   out.color_space = VK_COLOR_SPACE_HDR10_ST2084_EXT;
+   mode            = 0;
+   CHECK(vulkan_window_encodes(&out, &mode) && mode == 1);
+   out.format      = VK_FORMAT_B8G8R8A8_SRGB;
+   out.color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+   CHECK(!vulkan_window_encodes(&out, &mode));
+
+   /* Beside an SDR main window */
+   context.flags            = 0;
+   context.swapchain_format = VK_FORMAT_B8G8R8A8_UNORM;
+   out.format               = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   out.color_space          = VK_COLOR_SPACE_HDR10_ST2084_EXT;
+   mode                     = 0;
+   CHECK(vulkan_window_encodes(&out, &mode) && mode == 1);
+}
+
+/* A screen window's screens draw into its own image first with HDR
+ * output, or where its output encodes; beside an SDR main window into an
+ * SDR output, straight in */
+static void test_window_needs_image(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   vulkan_output_t out;
+   init(&vk, &context, &chain);
+   memset(&out, 0, sizeof(out));
+   context.swapchain_format = VK_FORMAT_B8G8R8A8_UNORM;
+   out.format               = VK_FORMAT_B8G8R8A8_UNORM;
+   out.color_space          = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+   CHECK(!vulkan_window_needs_image(&vk, &out));
+   out.format               = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   out.color_space          = VK_COLOR_SPACE_HDR10_ST2084_EXT;
+   CHECK(vulkan_window_needs_image(&vk, &out));
+
+   context.flags            = VK_CTX_FLAG_HDR_ENABLE;
+   context.swapchain_format = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   out.format               = VK_FORMAT_B8G8R8A8_UNORM;
+   out.color_space          = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+   CHECK(vulkan_window_needs_image(&vk, &out));
+   out.format               = VK_FORMAT_R16G16B16A16_SFLOAT;
+   out.color_space          = VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
+   CHECK(vulkan_window_needs_image(&vk, &out));
+}
+
+/* Window UI goes straight into the window's pass only where its
+ * screens do, and laid out at the window's size */
+static void test_window_ui_direct_ok(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   vulkan_output_t out;
+   init(&vk, &context, &chain);
+   memset(&out, 0, sizeof(out));
+   context.swapchain_format = VK_FORMAT_B8G8R8A8_UNORM;
+   out.format               = VK_FORMAT_B8G8R8A8_UNORM;
+   out.color_space          = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+   out.dims                 = VIDEO_SCALE_PACK(800, 480);
+   CHECK(vulkan_window_ui_direct_ok(&vk, &out, out.dims));
+   CHECK(!vulkan_window_ui_direct_ok(&vk, &out, VIDEO_SCALE_PACK(640, 480)));
+   out.format               = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   out.color_space          = VK_COLOR_SPACE_HDR10_ST2084_EXT;
+   CHECK(!vulkan_window_ui_direct_ok(&vk, &out, out.dims));
+
+   context.flags            = VK_CTX_FLAG_HDR_ENABLE;
+   context.swapchain_format = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   out.format               = VK_FORMAT_B8G8R8A8_UNORM;
+   out.color_space          = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+   CHECK(!vulkan_window_ui_direct_ok(&vk, &out, out.dims));
+}
+
+/* A window that encodes draws its screens with the stock chains where
+ * the views' preset writes HDR, also beside an SDR main window, which
+ * does not swap that preset for stock; an SDR one as it is asked to */
+static void test_window_stock(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   vulkan_output_t out;
+   init(&vk, &context, &chain);
+   memset(&out, 0, sizeof(out));
+   context.swapchain_format = VK_FORMAT_B8G8R8A8_UNORM;
+   strcpy(vk.views.preset, "pass.slangp");
+   emits_hdr10              = true;
+   out.format               = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   out.color_space          = VK_COLOR_SPACE_HDR10_ST2084_EXT;
+   CHECK(vulkan_window_stock(&vk, &out, false));
+   CHECK(vulkan_window_stock(&vk, &out, true));
+   emits_hdr10              = false;
+   emits_hdr16              = true;
+   CHECK(vulkan_window_stock(&vk, &out, false));
+   emits_hdr16              = false;
+   CHECK(!vulkan_window_stock(&vk, &out, false));
+   emits_hdr10              = true;
+   out.format               = VK_FORMAT_B8G8R8A8_UNORM;
+   out.color_space          = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+   CHECK(!vulkan_window_stock(&vk, &out, false));
+   CHECK(vulkan_window_stock(&vk, &out, true));
+   out.format               = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   out.color_space          = VK_COLOR_SPACE_HDR10_ST2084_EXT;
+   vk.views.preset[0]       = '\0';
+   CHECK(!vulkan_window_stock(&vk, &out, false));
+
+   /* Beside an HDR main window: scRGB encodes too */
+   context.flags            = VK_CTX_FLAG_HDR_ENABLE;
+   context.swapchain_format = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   strcpy(vk.views.preset, "pass.slangp");
+   out.format               = VK_FORMAT_R16G16B16A16_SFLOAT;
+   out.color_space          = VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
+   CHECK(vulkan_window_stock(&vk, &out, false));
+   emits_hdr10              = false;
+   CHECK(!vulkan_window_stock(&vk, &out, false));
+}
+
+/* The slot of @format, NULL for none */
+static const struct vk_target_pass *target_slot(const vk_t *vk,
+      VkFormat format)
+{
+   unsigned i;
+   for (i = 0; i < VK_VIEWS_TARGETS; i++)
+      if (     vk->views.targets[i].pass != VK_NULL_HANDLE
+            && vk->views.targets[i].format == format)
+         return &vk->views.targets[i];
+   return NULL;
+}
+
+/* The HDR pass's render passes and pipelines for an output in a format
+ * of its own: its slot's pass, a LOAD twin of it, and hdr.frag's pair
+ * and stock_rect_hdr against the pass, made the first time and the same
+ * ones after, until the slot is freed; the main window's own in its
+ * format; none without HDR support or when an hdr.frag pipeline fails,
+ * the slot then kept as the views made it; the rest when only
+ * stock_rect_hdr fails */
+static void test_target_hdr(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   struct vk_hdr_handles h, h2;
+   const struct vk_target_pass *slot;
+   unsigned i;
+   const VkFormat ten = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   init(&vk, &context, &chain);
+   context.flags                  = VK_CTX_FLAG_HDR_SUPPORT;
+   context.swapchain_format       = VK_FORMAT_R16G16B16A16_SFLOAT;
+   vk.render_pass                 = (VkRenderPass)(uintptr_t)0x71;
+   vk.keep_render_pass            = (VkRenderPass)(uintptr_t)0x72;
+   vk.pipelines.hdr_opaque        = (VkPipeline)(uintptr_t)0x73;
+   vk.pipelines.hdr               = (VkPipeline)(uintptr_t)0x74;
+   vk.pipelines.stock_rect_hdr    = (VkPipeline)(uintptr_t)0x75;
+   vk.views.render_pass           = (VkRenderPass)(uintptr_t)0x77;
+   vk.pipelines.alpha_premult     = (VkPipeline)(uintptr_t)0x78;
+   vk.pipelines.stock_rect        = (VkPipeline)(uintptr_t)0x79;
+   vk.display.effect_tpl[0].valid = true;
+
+   memset(&h, 0, sizeof(h));
+   CHECK(vulkan_views_target_hdr(&vk, ten, &h));
+   CHECK(passes_made == 2 && pass_format == ten);
+   CHECK(h.clear == vulkan_views_target_pass(&vk, ten, false));
+   CHECK(h.clear != VK_NULL_HANDLE && h.keep != VK_NULL_HANDLE
+         && h.keep != h.clear);
+   CHECK(pass_loads[1] == VK_ATTACHMENT_LOAD_OP_CLEAR);
+   CHECK(pass_loads[2] == VK_ATTACHMENT_LOAD_OP_LOAD);
+   /* Opaque, blended, then stock_rect_hdr opaque, all against CLEAR */
+   CHECK(hdr_pipes_made == 3);
+   for (i = 0; i < 3; i++)
+      CHECK(hdr_pipe_passes[i] == h.clear);
+   CHECK(hdr_pipe_kinds[0] == 0 && hdr_pipe_kinds[1] == 1
+         && hdr_pipe_kinds[2] == 2);
+   CHECK(h.hdr_opaque != VK_NULL_HANDLE && h.hdr != VK_NULL_HANDLE
+         && h.stock_rect_hdr != VK_NULL_HANDLE);
+   CHECK(h.hdr_opaque != h.hdr && h.stock_rect_hdr != h.hdr_opaque
+         && h.stock_rect_hdr != h.hdr);
+   CHECK(h.stock_rect_hdr != vk.pipelines.stock_rect_hdr);
+   CHECK(vulkan_views_target_premult(&vk, ten) != VK_NULL_HANDLE);
+   CHECK(vulkan_views_target_stock(&vk, ten) != VK_NULL_HANDLE);
+   CHECK(pipes_made == 5 && modules_live == 0);
+
+   /* Asked again: the same, nothing made */
+   memset(&h2, 0, sizeof(h2));
+   CHECK(vulkan_views_target_hdr(&vk, ten, &h2));
+   CHECK(h2.clear == h.clear && h2.keep == h.keep
+         && h2.hdr_opaque == h.hdr_opaque && h2.hdr == h.hdr
+         && h2.stock_rect_hdr == h.stock_rect_hdr);
+   CHECK(passes_made == 2 && pipes_made == 5);
+
+   /* The main window's format: its own */
+   CHECK(vulkan_views_target_hdr(&vk, context.swapchain_format, &h2));
+   CHECK(h2.clear == vk.render_pass && h2.keep == vk.keep_render_pass
+         && h2.hdr_opaque == vk.pipelines.hdr_opaque
+         && h2.hdr == vk.pipelines.hdr
+         && h2.stock_rect_hdr == vk.pipelines.stock_rect_hdr);
+   CHECK(passes_made == 2 && pipes_made == 5);
+
+   /* Freed with the slot, LOAD twin included; made anew when asked */
+   vulkan_views_targets_free(&vk);
+   CHECK(passes_destroyed == 2 && pipes_destroyed == 5);
+   CHECK(vulkan_views_target_hdr(&vk, ten, &h2));
+   CHECK(passes_made == 4 && pipes_made == 10 && hdr_pipes_made == 6);
+   CHECK(h2.keep != VK_NULL_HANDLE && h2.hdr_opaque != VK_NULL_HANDLE
+         && h2.hdr != VK_NULL_HANDLE && h2.stock_rect_hdr != VK_NULL_HANDLE);
+   vulkan_views_targets_free(&vk);
+   CHECK(passes_destroyed == 4 && pipes_destroyed == 10);
+
+   /* Without HDR support */
+   context.flags = 0;
+   CHECK(!vulkan_views_target_hdr(&vk, ten, &h2));
+   CHECK(!vulkan_views_target_hdr(&vk, context.swapchain_format, &h2));
+   CHECK(passes_made == 4 && pipes_made == 10);
+
+   /* The second hdr.frag pipeline fails */
+   context.flags  = VK_CTX_FLAG_HDR_SUPPORT;
+   hdr_pipes_left = 1;
+   CHECK(!vulkan_views_target_hdr(&vk, ten, &h2));
+   slot = target_slot(&vk, ten);
+   CHECK(slot != NULL);
+   if (slot)
+      CHECK(     slot->premult != VK_NULL_HANDLE
+            && slot->stock_rect != VK_NULL_HANDLE
+            && slot->keep == VK_NULL_HANDLE
+            && slot->hdr_opaque == VK_NULL_HANDLE
+            && slot->hdr == VK_NULL_HANDLE
+            && slot->stock_rect_hdr == VK_NULL_HANDLE);
+   CHECK(passes_made == 6 && passes_destroyed == 5);
+   CHECK(pipes_made == 13 && pipes_destroyed == 11 && modules_live == 0);
+   vulkan_views_targets_free(&vk);
+   CHECK(passes_destroyed == 6 && pipes_destroyed == 13);
+
+   /* stock_rect_hdr alone fails: the rest, and it is not tried again
+    * until the slot is freed */
+   hdr_pipes_left = -1;
+   fail_stock_hdr = true;
+   CHECK(vulkan_views_target_hdr(&vk, ten, &h2));
+   CHECK(h2.keep != VK_NULL_HANDLE && h2.hdr_opaque != VK_NULL_HANDLE
+         && h2.hdr != VK_NULL_HANDLE
+         && h2.stock_rect_hdr == VK_NULL_HANDLE);
+   CHECK(passes_made == 8 && pipes_made == 17 && modules_live == 0);
+   fail_stock_hdr = false;
+   CHECK(vulkan_views_target_hdr(&vk, ten, &h2)
+         && h2.stock_rect_hdr == VK_NULL_HANDLE);
+   CHECK(passes_made == 8 && pipes_made == 17);
+   vulkan_views_targets_free(&vk);
+   CHECK(passes_destroyed == 8 && pipes_destroyed == 17);
+}
+
+/* stock_rect_hdr for an output in @format: the main window's in its
+ * format, a slot's own once its HDR pass is made, none for a format
+ * whose HDR pass was not asked for; looking makes nothing */
+static void test_target_stock_hdr(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   struct vk_hdr_handles h;
+   const VkFormat fp16 = VK_FORMAT_R16G16B16A16_SFLOAT;
+   init(&vk, &context, &chain);
+   context.flags                  = VK_CTX_FLAG_HDR_SUPPORT;
+   context.swapchain_format       = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   vk.pipelines.hdr_opaque        = (VkPipeline)(uintptr_t)0x73;
+   vk.pipelines.hdr               = (VkPipeline)(uintptr_t)0x74;
+   vk.pipelines.stock_rect_hdr    = (VkPipeline)(uintptr_t)0x75;
+   vk.views.render_pass           = (VkRenderPass)(uintptr_t)0x77;
+   vk.pipelines.alpha_premult     = (VkPipeline)(uintptr_t)0x78;
+   vk.display.effect_tpl[0].valid = true;
+
+   CHECK(vulkan_views_target_stock_hdr(&vk, context.swapchain_format)
+         == vk.pipelines.stock_rect_hdr);
+   CHECK(vulkan_views_target_stock_hdr(&vk, fp16) == VK_NULL_HANDLE);
+   CHECK(passes_made == 0 && pipes_made == 0);
+
+   /* A views slot whose HDR pass was not asked for */
+   CHECK(vulkan_views_target_pass(&vk, fp16, true) != VK_NULL_HANDLE);
+   CHECK(vulkan_views_target_stock_hdr(&vk, fp16) == VK_NULL_HANDLE);
+   CHECK(passes_made == 1 && pipes_made == 2);
+
+   memset(&h, 0, sizeof(h));
+   CHECK(vulkan_views_target_hdr(&vk, fp16, &h));
+   CHECK(passes_made == 2 && pipes_made == 5);
+   CHECK(h.stock_rect_hdr != VK_NULL_HANDLE
+         && h.stock_rect_hdr != vk.pipelines.stock_rect_hdr);
+   CHECK(vulkan_views_target_stock_hdr(&vk, fp16) == h.stock_rect_hdr);
+   CHECK(vulkan_views_target_stock_hdr(&vk, context.swapchain_format)
+         == vk.pipelines.stock_rect_hdr);
+   CHECK(vulkan_views_target_stock_hdr(&vk, VK_FORMAT_B8G8R8A8_UNORM)
+         == VK_NULL_HANDLE);
+   CHECK(passes_made == 2 && pipes_made == 5 && modules_live == 0);
+
+   vulkan_views_targets_free(&vk);
+   CHECK(vulkan_views_target_stock_hdr(&vk, fp16) == VK_NULL_HANDLE);
+   CHECK(passes_made == 2 && pipes_made == 5);
+}
+
+/* A swapchain rebuild remakes a screen window's output, also when the
+ * pass in the window's format comes back with the same handle */
+static void test_window_output_stale(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   struct vk_window win;
+   init(&vk, &context, &chain);
+   memset(&win, 0, sizeof(win));
+   context.swapchain_format       = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   vk.views.render_pass           = (VkRenderPass)(uintptr_t)0x77;
+   vk.pipelines.alpha_premult     = (VkPipeline)(uintptr_t)0x78;
+   vk.display.effect_tpl[0].valid = true;
+   win.surface                    = &win;
+   win.native.surface             = &win;
+   win.output.format              = context.swapchain_format;
+   win.output.render_pass         = vk.views.render_pass;
+   CHECK(!vulkan_window_output_stale(&vk, &win));
+   win.native.surface = &chain;
+   CHECK(vulkan_window_output_stale(&vk, &win));
+   win.native.surface = &win;
+
+   /* Another mode makes the swapchain again, not the output */
+   win.hdr_wanted = 1;
+   CHECK(!vulkan_window_output_stale(&vk, &win));
+   win.hdr_wanted = 0;
+
+   vulkan_views_targets_free(&vk);
+   CHECK(vulkan_window_output_stale(&vk, &win));
+
+   /* One in a format of its own */
+   memset(&win, 0, sizeof(win));
+   win.surface            = &win;
+   win.native.surface     = &win;
+   win.passes_freed       = vk.views.passes_freed;
+   win.output.format      = VK_FORMAT_B8G8R8A8_UNORM;
+   win.output.render_pass = vulkan_views_target_pass(&vk,
+         win.output.format, true);
+   CHECK(win.output.render_pass != VK_NULL_HANDLE);
+   CHECK(!vulkan_window_output_stale(&vk, &win));
+   vulkan_views_targets_free(&vk);
+   CHECK(vulkan_window_output_stale(&vk, &win));
+}
+
+/* What a window's surface is asked for: one value for each mode wanted
+ * and each main window's output, never 0 nor a multiple of 8 */
+static void test_window_buffers(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   unsigned i, hdr[3], sdr[3];
+   init(&vk, &context, &chain);
+   context.swapchain_format       = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   context.swapchain_colour_space = VK_COLOR_SPACE_HDR10_ST2084_EXT;
+   context.flags                 |= VK_CTX_FLAG_HDR_ENABLE;
+   for (i = 0; i < 3; i++)
+      hdr[i] = vulkan_window_buffers(&vk, i);
+   context.swapchain_colour_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+   context.flags                 &= ~VK_CTX_FLAG_HDR_ENABLE;
+   for (i = 0; i < 3; i++)
+      sdr[i] = vulkan_window_buffers(&vk, i);
+   for (i = 0; i < 3; i++)
+   {
+      CHECK(hdr[i] && hdr[i] % 8);
+      CHECK(sdr[i] && sdr[i] % 8);
+      CHECK(hdr[i] != hdr[(i + 1) % 3]);
+      CHECK(sdr[i] != sdr[(i + 1) % 3]);
+      CHECK(hdr[i] != sdr[i]);
+      CHECK(vulkan_window_buffers(&vk, i) == sdr[i]);
+   }
+}
+
+/* The mode a window's output and buffers go by: the one it was made for
+ * while its surface makes the same pair for the mode asked, so neither
+ * changes; else the one asked */
+static void test_window_kept_wanted(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   struct vk_window win;
+   init(&vk, &context, &chain);
+   memset(&win, 0, sizeof(win));
+   win.surface           = &win;
+   win.native.surface    = &win;
+   win.passes_freed      = vk.views.passes_freed;
+   win.hdr_wanted        = 1;
+   win.hdr_listed        = win.output.hdr_listed = VULKAN_OUTPUT_LISTS_SCRGB;
+   /* No output: the one asked, for the one to be made */
+   CHECK(vulkan_window_kept_wanted(&win, 2) == 2);
+
+   /* Made for HDR10 on a surface with scRGB only: scRGB either way */
+   win.flags = VK_WINDOW_FLAG_OUTPUT;
+   CHECK(vulkan_window_kept_wanted(&win, 2) == 1);
+   CHECK(vulkan_window_kept_wanted(&win, 1) == 1);
+   CHECK(vulkan_window_kept_wanted(&win, 0) == 0);
+
+   /* Both listed: each mode its own pair */
+   win.hdr_listed        = win.output.hdr_listed = VULKAN_OUTPUT_LISTS_HDR10
+                         | VULKAN_OUTPUT_LISTS_SCRGB;
+   CHECK(vulkan_window_kept_wanted(&win, 2) == 2);
+   CHECK(vulkan_window_kept_wanted(&win, 1) == 1);
+
+   /* Neither listed: SDR whatever is asked */
+   win.hdr_listed        = win.output.hdr_listed = 0;
+   CHECK(vulkan_window_kept_wanted(&win, 2) == 1);
+   CHECK(vulkan_window_kept_wanted(&win, 0) == 1);
+
+   /* Dropped, its output cleared by a retire done at once: the list
+    * the window keeps still decides */
+   win.flags      = VK_WINDOW_FLAG_OUTPUT | VK_WINDOW_FLAG_DROP;
+   win.hdr_listed = VULKAN_OUTPUT_LISTS_SCRGB;
+   memset(&win.output, 0, sizeof(win.output));
+   CHECK(vulkan_window_kept_wanted(&win, 0) == 0);
+   CHECK(vulkan_window_kept_wanted(&win, 2) == 1);
+}
+
+/* One frame of window @win, whose display asks HDR mode @asked */
+static int window_frame(vk_t *vk, struct vk_window *win, unsigned asked)
+{
+   video_frame_info_t info;
+   memset(&info, 0, sizeof(info));
+   return vulkan_window_output(vk, win, &info, asked);
+}
+
+/* A window's output, kept while the mode asked makes the same pair on
+ * its surface, is built in the mode asked each time it is built. When
+ * the pair changes its swapchain is made again on the same surface, on
+ * the first frame that can; only a new surface or freed passes make the
+ * output again, though the retire that drops it clears the output at
+ * once */
+static void test_window_output_kept(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   struct vk_window win;
+   init(&vk, &context, &chain);
+   memset(&win, 0, sizeof(win));
+   win.native.surface = &win;
+   win.native.dims    = VIDEO_SCALE_PACK(800, 480);
+   surface_lists      = VULKAN_OUTPUT_LISTS_SCRGB;
+   outputs_made       = outputs_resized = 0;
+   resize_fails       = false;
+
+   /* Made for HDR10 on a surface with scRGB only */
+   CHECK(window_frame(&vk, &win, 1) == 1);
+   CHECK(outputs_made == 1 && output_built == 1);
+   /* scRGB: kept, and built in scRGB from now on */
+   CHECK(window_frame(&vk, &win, 2) == 1);
+   CHECK(outputs_made == 1 && win.output.hdr_mode_wanted == 2);
+   win.native.dims = VIDEO_SCALE_PACK(640, 480);
+   CHECK(window_frame(&vk, &win, 2) == 1);
+   CHECK(outputs_resized == 1 && output_built == 2);
+
+   /* Off: its swapchain made again in SDR, on this frame */
+   CHECK(window_frame(&vk, &win, 0) == 1);
+   CHECK(outputs_made == 1 && outputs_resized == 2 && output_built == 0
+         && win.hdr_wanted == 0);
+   CHECK(window_frame(&vk, &win, 0) == 1);
+   CHECK(outputs_resized == 2);
+
+   /* HDR10 while the old swapchain can't be let go of: drawn as it is,
+    * then made again on the next frame; then scRGB, kept */
+   resize_fails = true;
+   CHECK(window_frame(&vk, &win, 1) == 1);
+   CHECK(outputs_resized == 3 && win.hdr_wanted == 0);
+   resize_fails = false;
+   CHECK(window_frame(&vk, &win, 1) == 1);
+   CHECK(outputs_resized == 4 && output_built == 1 && win.hdr_wanted == 1);
+   CHECK(window_frame(&vk, &win, 2) == 1);
+   CHECK(outputs_made == 1 && outputs_resized == 4 && win.hdr_wanted == 1);
+
+   /* Dropped for the views' passes: made again in scRGB, the mode
+    * asked, while its buffers keep going by HDR10 */
+   vk.views.passes_freed++;
+   CHECK(window_frame(&vk, &win, 2) == 0);
+   CHECK(window_frame(&vk, &win, 2) == 1);
+   CHECK(outputs_made == 2 && output_built == 2 && win.hdr_wanted == 1);
+   CHECK(window_frame(&vk, &win, 2) == 1);
+   CHECK(outputs_made == 2);
+
+   /* A new surface: made again on it */
+   win.native.surface = &chain;
+   CHECK(window_frame(&vk, &win, 2) == 0);
+   CHECK(window_frame(&vk, &win, 2) == 1);
+   CHECK(outputs_made == 3 && win.surface == (void*)&chain);
+}
+
+/* A swapchain an acquire or a present makes again reads its surface's
+ * list anew, and the window's copy follows at once, so the next frame
+ * goes by it */
+static void test_window_list_rebuilt(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   struct vk_window win;
+   init(&vk, &context, &chain);
+   memset(&win, 0, sizeof(win));
+   win.native.surface = &win;
+   win.native.dims    = VIDEO_SCALE_PACK(800, 480);
+   surface_lists      = VULKAN_OUTPUT_LISTS_SCRGB;
+   outputs_made       = outputs_resized = 0;
+   resize_fails       = false;
+
+   /* Made for HDR10 on a surface with scRGB only */
+   CHECK(window_frame(&vk, &win, 1) == 1);
+   /* The surface lists HDR10 too when an acquire makes it again */
+   surface_lists   = VULKAN_OUTPUT_LISTS_HDR10 | VULKAN_OUTPUT_LISTS_SCRGB;
+   output_rebuilds = true;
+   CHECK(vulkan_window_acquire(&win));
+   CHECK(win.hdr_listed == surface_lists);
+   /* scRGB is then a pair of its own: made again on the next frame */
+   CHECK(window_frame(&vk, &win, 2) == 1);
+   CHECK(outputs_resized == 2 && output_built == 2 && win.hdr_wanted == 2);
+
+   /* scRGB only again when a present makes it again: HDR10 asked then
+    * keeps it */
+   surface_lists   = VULKAN_OUTPUT_LISTS_SCRGB;
+   output_rebuilds = true;
+   CHECK(vulkan_window_present(&win));
+   CHECK(win.hdr_listed == surface_lists);
+   CHECK(window_frame(&vk, &win, 1) == 1);
+   CHECK(outputs_resized == 3 && win.hdr_wanted == 2);
+}
+
+/* A window's output sends its HDR10 metadata through the device's
+ * entry, also where the main swapchain's has none */
+static void test_window_output_metadata(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   struct vk_window win;
+   init(&vk, &context, &chain);
+   memset(&win, 0, sizeof(win));
+   win.native.surface = &win;
+   win.native.dims    = VIDEO_SCALE_PACK(800, 480);
+   surface_lists      = VULKAN_OUTPUT_LISTS_HDR10;
+   CHECK(!vulkan_hdr_metadata_entry(
+         VULKAN_CTX_DATA_FROM_CONTEXT(vk.context)));
+   CHECK(window_frame(&vk, &win, 1) == 1);
+   CHECK(win.output.set_hdr_metadata == test_set_hdr_metadata);
+}
+
+/* @screens screens drawn whole, then the menu. */
+static void xr_plan(unsigned dims, unsigned screens)
+{
+   unsigned s;
+   memset(&planned, 0, sizeof(planned));
+   for (s = 0; s < screens; s++)
+   {
+      planned.slots[s].dims    = dims;
+      planned.slots[s].layers  = 1;
+      planned.slots[s].view[0] = -1;
+      planned.quads[s].slot    = s;
+   }
+   planned.slots[VIDEO_XR_MENU_SLOT].dims   = dims;
+   planned.slots[VIDEO_XR_MENU_SLOT].layers = 1;
+   planned.quads[s].slot                    = VIDEO_XR_MENU_SLOT;
+   planned.num_quads                        = screens + 1;
+}
+
+/* Any chain: the pass steps are stubbed. */
+#define XR_FRAME_CHAIN ((vulkan_filter_chain_t*)(uintptr_t)1)
+
+static void xr_draw_frame(vk_t *vk, unsigned src_dims, bool new_frame)
+{
+   video_frame_info_t info;
+   memset(&info, 0, sizeof(info));
+   vulkan_xr_draw(vk, &info, new_frame, true, false, NULL, XR_FRAME_CHAIN,
+         NULL, src_dims, src_dims, src_dims, true);
+}
+
+static void xr_draw(vk_t *vk, unsigned src_dims)
+{
+   xr_draw_frame(vk, src_dims, true);
+}
+
+/* After the frame's submit, as vulkan_xr_release. */
+static void xr_release(vk_t *vk)
+{
+   unsigned s;
+   for (s = 0; s < VIDEO_XR_MAX_SLOTS; s++)
+      if (vk->xr.slots[s].drawn)
+      {
+         vk->xr.slots[s].drawn    = false;
+         vk->xr.slots[s].released = true;
+      }
+}
+
+/* A slot whose image isn't ready keeps its quads: the headset shows its
+ * last image, or the swapchains a resize keeps until the new ones have
+ * one. */
+static void test_xr_draw_unready(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   unsigned dims = VIDEO_SCALE_PACK(64, 32);
+   init(&vk, &context, &chain);
+   xr_plan(dims, 3);
+   acquire_fails = (1u << 0) | (1u << VIDEO_XR_MENU_SLOT);
+   xr_draw(&vk, dims);
+   CHECK(vk.xr.set.num_quads == 4);
+   CHECK(!vk.xr.slots[0].drawn && vk.xr.slots[1].drawn);
+   CHECK(!vk.xr.slots[VIDEO_XR_MENU_SLOT].drawn);
+   acquire_fails = 0;
+   xr_draw(&vk, dims);
+   CHECK(vk.xr.set.num_quads == 4);
+   CHECK(vk.xr.slots[0].drawn && vk.xr.slots[1].drawn);
+}
+
+/* A screen is drawn straight into the runtime's image: one final pass
+ * per layer, no image of the driver's own between, and no allocation.
+ * A new frame ends the chain's frame; a repeat whose image the runtime
+ * has draws nothing. */
+static void test_xr_draw_direct(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   unsigned dims = VIDEO_SCALE_PACK(64, 32);
+   init(&vk, &context, &chain);
+   acquire_fails = 0;
+   xr_plan(dims, 2);
+   xr_draw(&vk, dims);
+   CHECK(vk.xr.slots[0].drawn && vk.xr.slots[1].drawn);
+   CHECK(offscreen_passes == 2 && viewport_passes == 2);
+   /* and the UI layer drawn into its slot */
+   CHECK(render_passes == 3 && frames_ended == 2 && replays == 0);
+   CHECK(allocations == 0);
+   xr_release(&vk);
+   xr_draw_frame(&vk, dims, false);
+   CHECK(!vk.xr.slots[0].drawn && !vk.xr.slots[1].drawn);
+   CHECK(viewport_passes == 2 && frames_ended == 2);
+}
+
+/* A new frame with no frame data - a movie frame the driver imported -
+ * reaches the headset, as a core frame does. */
+static void test_xr_draw_movie_frame(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   unsigned dims = VIDEO_SCALE_PACK(64, 32);
+   init(&vk, &context, &chain);
+   acquire_fails = 0;
+   xr_plan(dims, 1);
+   xr_draw(&vk, dims);
+   xr_release(&vk);
+   viewport_passes = frames_ended = 0;
+   xr_draw_frame(&vk, dims, true);
+   CHECK(vk.xr.slots[0].drawn);
+   CHECK(viewport_passes == 1 && frames_ended == 1 && replays == 0);
+}
+
+/* Resized while paused: the last frame's final pass is replayed at the
+ * new size straight into the new image. No other pass runs and no frame
+ * ends, so shader feedback and history stay where that frame left them. */
+static void test_xr_draw_resize_repeat(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   unsigned dims    = VIDEO_SCALE_PACK(64, 32);
+   unsigned changed = VIDEO_SCALE_PACK(80, 40);
+   init(&vk, &context, &chain);
+   acquire_fails = 0;
+   xr_plan(dims, 1);
+   xr_draw(&vk, dims);
+   xr_release(&vk);
+   offscreen_passes = viewport_passes = render_passes = frames_ended = 0;
+   xr_plan(changed, 1);
+   xr_draw_frame(&vk, dims, false);
+   CHECK(vk.xr.slots[0].drawn && vk.xr.slots[0].dims == changed);
+   /* The screen's, and the UI's drawn to the menu's new size */
+   CHECK(replays == 1 && render_passes == 2);
+   CHECK(offscreen_passes == 0 && viewport_passes == 0);
+   CHECK(frames_ended == 0 && allocations == 0);
+   CHECK(last_pass_w == 80 && last_pass_h == 40);
+   CHECK(slot_creates[0] == 2);
+}
+
+/* A chain with no frame drawn since it was built - a preset loaded while
+ * paused - has nothing to replay: its passes run, and no frame ends. */
+static void test_xr_draw_repeat_unready(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   unsigned dims    = VIDEO_SCALE_PACK(64, 32);
+   unsigned changed = VIDEO_SCALE_PACK(80, 40);
+   init(&vk, &context, &chain);
+   acquire_fails = 0;
+   xr_plan(dims, 1);
+   xr_draw(&vk, dims);
+   xr_release(&vk);
+   offscreen_passes = viewport_passes = frames_ended = 0;
+   chain_drawn = false;
+   xr_plan(changed, 1);
+   xr_draw_frame(&vk, dims, false);
+   CHECK(offscreen_passes == 1 && viewport_passes == 1);
+   CHECK(replays == 0 && frames_ended == 0);
+}
+
+/* Model completed frame slots freeing the retire ring. */
+static void xr_retired(vk_t *vk)
+{
+   unsigned i;
+   for (i = 0; i < 2; i++)
+      if (vk->chain->view_retired[i].image)
+         vulkan_destroy_hdr_buffer(vk->context->device,
+               &vk->chain->view_retired[i]);
+}
+
+/* A size the runtime refused is not tried again. A resize back to it
+ * keeps the quad: the slot still has the swapchain it had. */
+static void test_xr_draw_slot_refused(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   unsigned dims    = VIDEO_SCALE_PACK(64, 32);
+   unsigned changed = VIDEO_SCALE_PACK(80, 32);
+   init(&vk, &context, &chain);
+   acquire_fails = 0;
+   xr_plan(dims, 1);
+   xr_draw(&vk, dims);
+   CHECK(vk.xr.set.num_quads == 2 && vk.xr.slots[0].drawn);
+   slot_refuses = 1u << 0;
+   xr_plan(changed, 1);
+   xr_draw(&vk, changed);
+   xr_retired(&vk);
+   CHECK(vk.xr.set.num_quads == 1);
+   CHECK(vk.xr.set.quads[0].slot == VIDEO_XR_MENU_SLOT);
+   CHECK(slot_creates[0] == 2);
+   slot_refuses = 0;
+   xr_plan(dims, 1);
+   xr_draw(&vk, dims);
+   xr_retired(&vk);
+   CHECK(vk.xr.set.num_quads == 2 && vk.xr.slots[0].drawn);
+   CHECK(slot_creates[0] == 3);
+   xr_plan(changed, 1);
+   xr_draw(&vk, changed);
+   xr_retired(&vk);
+   CHECK(vk.xr.set.num_quads == 2 && !vk.xr.slots[0].drawn);
+   CHECK(vk.xr.slots[0].dims == dims && slot_creates[0] == 3);
+}
+
+/* A slot the runtime never made is left out, and not tried again every
+ * frame. */
+static void test_xr_draw_slot_unmade(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   unsigned dims = VIDEO_SCALE_PACK(64, 32);
+   init(&vk, &context, &chain);
+   acquire_fails = 0;
+   slot_refuses  = 1u << 0;
+   xr_plan(dims, 1);
+   xr_draw(&vk, dims);
+   CHECK(vk.xr.set.num_quads == 1);
+   CHECK(vk.xr.set.quads[0].slot == VIDEO_XR_MENU_SLOT);
+   xr_draw(&vk, dims);
+   CHECK(vk.xr.set.num_quads == 1 && slot_creates[0] == 1);
+}
+
+/* Render passes the tests tell apart */
+#define TEST_RENDER_PASS     ((VkRenderPass)(uintptr_t)0x10)
+#define TEST_SDR_RENDER_PASS ((VkRenderPass)(uintptr_t)0x20)
+#define TEST_FP16            VK_FORMAT_R16G16B16A16_SFLOAT
+
+static bool chain_targets(vk_t *vk, bool preset, VkRenderPass pass,
+      VkFormat format)
+{
+   struct vulkan_filter_chain_swapchain_info info;
+   memset(&info, 0, sizeof(info));
+   vulkan_views_chain_target(vk, &info, preset);
+   return info.render_pass == pass && info.format == format;
+}
+
+/* With HDR output a view chain draws into FP16 for the HDR game pass to
+ * encode, unless it is a preset's and the preset writes the output's
+ * encoding, by the main window's rule. */
+static void test_view_chain_target(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   init(&vk, &context, &chain);
+   vk.render_pass     = TEST_RENDER_PASS;
+   vk.sdr_render_pass = TEST_SDR_RENDER_PASS;
+   vk.filter_chain    = XR_FRAME_CHAIN;
+
+   context.swapchain_format = VK_FORMAT_B8G8R8A8_UNORM;
+   strcpy(vk.views.preset, "pass.slangp");
+   CHECK(chain_targets(&vk, true, TEST_RENDER_PASS,
+            VK_FORMAT_B8G8R8A8_UNORM));
+   CHECK(chain_targets(&vk, false, TEST_RENDER_PASS,
+            VK_FORMAT_B8G8R8A8_UNORM));
+
+   context.flags            = VK_CTX_FLAG_HDR_ENABLE;
+   context.swapchain_format = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   vk.views.preset[0]       = '\0';
+   CHECK(chain_targets(&vk, false, TEST_SDR_RENDER_PASS, TEST_FP16));
+   strcpy(vk.views.preset, "pass.slangp");
+   CHECK(chain_targets(&vk, true, TEST_SDR_RENDER_PASS, TEST_FP16));
+   emits_hdr10 = true;
+   CHECK(chain_targets(&vk, true, TEST_RENDER_PASS,
+            VK_FORMAT_A2B10G10R10_UNORM_PACK32));
+   CHECK(chain_targets(&vk, false, TEST_SDR_RENDER_PASS, TEST_FP16));
+
+   context.flags            = VK_CTX_FLAG_HDR_ENABLE | VK_CTX_FLAG_HDR_SCRGB;
+   context.swapchain_format = VK_FORMAT_R16G16B16A16_SFLOAT;
+   CHECK(chain_targets(&vk, true, TEST_SDR_RENDER_PASS, TEST_FP16));
+   emits_hdr10 = false;
+   emits_hdr16 = true;
+   CHECK(chain_targets(&vk, true, TEST_RENDER_PASS,
+            VK_FORMAT_R16G16B16A16_SFLOAT));
+}
+
+#define TEST_VIEWS_PASS ((VkRenderPass)(uintptr_t)0x40)
+
+/* A screen window's image: FP16 under sdr_render_pass with HDR output,
+ * as the windows' chains are built for, also where the views' preset
+ * writes HDR; else the main window's format under views.render_pass.
+ * Made again when that changes, unless the old one can't be let go of
+ * yet. */
+static void test_window_image_format(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   struct vk_window win;
+   VkFormat format;
+   VkRenderPass pass;
+   unsigned dims = VIDEO_SCALE_PACK(800, 480);
+   init(&vk, &context, &chain);
+   memset(&win, 0, sizeof(win));
+   vk.render_pass           = TEST_RENDER_PASS;
+   vk.sdr_render_pass       = TEST_SDR_RENDER_PASS;
+   vk.views.render_pass     = TEST_VIEWS_PASS;
+   vk.filter_chain          = XR_FRAME_CHAIN;
+   context.flags            = VK_CTX_FLAG_HDR_ENABLE;
+   context.swapchain_format = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+
+   format = VK_FORMAT_UNDEFINED;
+   pass   = VK_NULL_HANDLE;
+   CHECK(vulkan_window_image_target(&vk, &format, &pass));
+   CHECK(format == TEST_FP16 && pass == TEST_SDR_RENDER_PASS);
+   strcpy(vk.views.preset, "pass.slangp");
+   emits_hdr10 = true;
+   vulkan_views_fp16_update(&vk);
+   CHECK(!vk.views.fp16);
+   format = VK_FORMAT_UNDEFINED;
+   pass   = VK_NULL_HANDLE;
+   CHECK(vulkan_window_image_target(&vk, &format, &pass));
+   CHECK(format == TEST_FP16 && pass == TEST_SDR_RENDER_PASS);
+   emits_hdr10        = false;
+   vk.views.preset[0] = '\0';
+
+   context.flags            = 0;
+   context.swapchain_format = VK_FORMAT_B8G8R8A8_UNORM;
+   CHECK(!vulkan_window_image_target(&vk, &format, &pass));
+   CHECK(format == VK_FORMAT_B8G8R8A8_UNORM && pass == TEST_VIEWS_PASS);
+
+   CHECK(vulkan_window_image_ensure(&vk, &win, dims));
+   CHECK(!win.hdr_fp16 && allocations == 1);
+   CHECK(vulkan_window_image_ensure(&vk, &win, dims));
+   CHECK(allocations == 1);
+   context.flags = VK_CTX_FLAG_HDR_ENABLE;
+   CHECK(vulkan_window_image_ensure(&vk, &win, dims));
+   CHECK(win.hdr_fp16 && allocations == 2);
+   CHECK(chain.view_retired[0].image != VK_NULL_HANDLE);
+   CHECK(vulkan_window_image_ensure(&vk, &win, dims));
+   CHECK(allocations == 2);
+
+   chain.view_retired[1] = chain.view_retired[0];
+   context.flags         = 0;
+   CHECK(!vulkan_window_image_ensure(&vk, &win, dims));
+   CHECK(win.hdr_fp16 && win.hdr_target.made && allocations == 2);
+}
+
+/* A view chain takes the main chain's HDR values but no scanlines, which
+ * views do not draw, and the log says so once. */
+static void test_view_chain_hdr_semantics(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   init(&vk, &context, &chain);
+   context.flags                      = VK_CTX_FLAG_HDR_ENABLE;
+   vk.hdr.ubo_values.paper_white_nits = 203.0f;
+   vk.hdr.ubo_values.expand_gamut     = 0;
+   vk.hdr_subpixel_latched            = 1;
+   vk.hdr.ubo_values.inverse_tonemap  = 1.0f;
+   vk.hdr.ubo_values.hdr10            = 1.0f;
+   vk.hdr_scanlines_latched           = 1.0f;
+   vulkan_views_hdr_semantics(&vk, XR_FRAME_CHAIN);
+   CHECK(set_paper_white == 203.0f);
+   CHECK(set_expand_gamut == 0);
+   CHECK(set_scanlines == 0.0f);
+   CHECK(set_subpixel == 1);
+   CHECK(set_inverse_tonemap == 1.0f);
+   CHECK(set_hdr10 == 1.0f);
+   CHECK(logs == 1);
+   vulkan_views_hdr_semantics(&vk, XR_FRAME_CHAIN);
+   CHECK(logs == 1);
+
+   /* Without HDR output the chain is left alone */
+   context.flags = 0;
+   hdr_values_unset();
+   vulkan_views_hdr_semantics(&vk, XR_FRAME_CHAIN);
+   CHECK(set_paper_white == -1.0f && set_hdr10 == -1.0f);
+}
+
+
+#define TEST_XR_PASS ((VkRenderPass)(uintptr_t)0x30)
+
+/* Under HDR output the headset stays SDR: its slots' image views take
+ * its own format, and their framebuffers its own pass. */
+static void test_xr_slots_sdr_under_hdr(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   unsigned dims = VIDEO_SCALE_PACK(64, 32);
+   init(&vk, &context, &chain);
+   context.flags            = VK_CTX_FLAG_HDR_ENABLE;
+   context.swapchain_format = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   vk.views.render_pass     = TEST_RENDER_PASS;
+   vk.xr.view_format        = VK_FORMAT_B8G8R8A8_UNORM;
+   vk.xr.render_pass        = TEST_XR_PASS;
+   CHECK(vulkan_xr_slot_ensure(&vk, 0, dims, 1));
+   CHECK(view_format_made == VK_FORMAT_B8G8R8A8_UNORM);
+   CHECK(framebuffer_pass == TEST_XR_PASS);
+}
+
+/* Everything the headset draws begins its own pass: the screens, the UI
+ * layer and the tracked eyes, the last two with the premultiplied
+ * pipeline made against it. */
+static void test_xr_draw_in_xr_pass(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   video_frame_info_t info;
+   VkRenderPass pass;
+   unsigned dims = VIDEO_SCALE_PACK(64, 32);
+   init(&vk, &context, &chain);
+   context.flags                  = VK_CTX_FLAG_HDR_ENABLE;
+   context.swapchain_format       = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   vk.views.render_pass           = TEST_RENDER_PASS;
+   vk.pipelines.alpha_premult     = (VkPipeline)(uintptr_t)0x78;
+   vk.display.effect_tpl[0].valid = true;
+   vk.xr.view_format              = VK_FORMAT_B8G8R8A8_UNORM;
+   vk.xr.render_pass = pass       = vulkan_views_target_pass(&vk,
+         VK_FORMAT_B8G8R8A8_UNORM, true);
+   CHECK(pass != VK_NULL_HANDLE && pass != TEST_RENDER_PASS);
+   acquire_fails = 0;
+   xr_plan(dims, 2);
+   eye_dims       = dims;
+   vk.views.copied = 3;
+   memset(&info, 0, sizeof(info));
+   info.views.views[0].width  = info.views.views[1].width  = 64;
+   info.views.views[0].height = info.views.views[1].height = 32;
+   info.headset_eye[0] = 0;
+   info.headset_eye[1] = 1;
+   vulkan_xr_draw(&vk, &info, true, true, true, NULL, XR_FRAME_CHAIN,
+         NULL, dims, dims, dims, true);
+   /* Two screens, the UI and two eyes */
+   CHECK(render_passes == 5);
+   CHECK(began_pass == pass && mixed_passes == 0);
+   CHECK(quads_drawn == 3 && mixed_quads == 0);
+   CHECK(quad_pipeline == vulkan_views_target_premult(&vk,
+            VK_FORMAT_B8G8R8A8_UNORM));
+   CHECK(quad_pipeline != vk.pipelines.alpha_premult);
+}
+
+/* A preset that writes HDR draws the headset's screens with its stock
+ * chains under HDR output, which its SDR images can't show, and with
+ * its own without. */
+static void test_xr_hdr_preset_falls_back(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   video_frame_info_t info;
+   init(&vk, &context, &chain);
+   memset(&info, 0, sizeof(info));
+   info.shader_active = true;
+   vk.filter_chain    = XR_FRAME_CHAIN;
+   strcpy(vk.views.preset, "hdr10.slangp");
+   emits_hdr10        = true;
+   context.flags            = VK_CTX_FLAG_HDR_ENABLE;
+   context.swapchain_format = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   CHECK(vulkan_xr_stock(&vk, &info));
+   context.flags = 0;
+   CHECK(!vulkan_xr_stock(&vk, &info));
+   /* Under scRGB too, though the window decodes it */
+   context.flags = VK_CTX_FLAG_HDR_ENABLE | VK_CTX_FLAG_HDR_SCRGB;
+   CHECK(vulkan_xr_stock(&vk, &info));
+   /* A preset that writes SDR keeps its own under HDR */
+   emits_hdr10   = false;
+   CHECK(!vulkan_xr_stock(&vk, &info));
+   context.flags = VK_CTX_FLAG_HDR_ENABLE;
+   CHECK(!vulkan_xr_stock(&vk, &info));
+}
+
+/* Screen windows and the headset take the stock chains for a preset
+ * that writes HDR in either encoding under HDR output, though under
+ * scRGB the main window draws an HDR10 preset in FP16 and decodes it;
+ * the log is armed again only once the preset stops. */
+static void test_views_preset_hdr(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   init(&vk, &context, &chain);
+   vk.filter_chain = XR_FRAME_CHAIN;
+   strcpy(vk.views.preset, "hdr10.slangp");
+   emits_hdr10     = true;
+   CHECK(!vulkan_views_preset_hdr(&vk));
+   context.flags   = VK_CTX_FLAG_HDR_ENABLE;
+   CHECK(vulkan_views_preset_hdr(&vk));
+
+   context.flags   = VK_CTX_FLAG_HDR_ENABLE | VK_CTX_FLAG_HDR_SCRGB;
+   CHECK(vulkan_views_preset_hdr(&vk));
+   vk.views.preset_hdr_logged = true;
+   vulkan_views_fp16_update(&vk);
+   CHECK(vk.views.fp16 && vk.views.preset_hdr_logged);
+   emits_hdr10     = false;
+   emits_hdr16     = true;
+   CHECK(vulkan_views_preset_hdr(&vk));
+   emits_hdr16     = false;
+   CHECK(!vulkan_views_preset_hdr(&vk));
+   vulkan_views_fp16_update(&vk);
+   CHECK(vk.views.fp16 && !vk.views.preset_hdr_logged);
+
+   /* Under an SDR main window too, where each resize runs the update */
+   context.flags              = 0;
+   emits_hdr10                = true;
+   vk.views.preset_hdr_logged = true;
+   vulkan_views_fp16_update(&vk);
+   CHECK(!vk.views.fp16 && vk.views.preset_hdr_logged);
+
+   /* No preset: the stock chains anyway */
+   context.flags      = VK_CTX_FLAG_HDR_ENABLE;
+   vk.views.preset[0] = '\0';
+   CHECK(!vulkan_views_preset_hdr(&vk));
+   vulkan_views_fp16_update(&vk);
+   CHECK(!vk.views.preset_hdr_logged);
+}
+
+/* The headset's format: the window's without HDR output, its sRGB twin
+ * first; with it 8-bit SDR of its own, sRGB first, in a pass of its own
+ * format. A new pass retargets the chains, a new format makes the
+ * swapchains again, and HDR turned off on the same format picks again. */
+static void test_xr_pick_format(void)
+{
+   vk_t vk;
+   test_context_t context;
+   test_chain_t chain;
+   VkRenderPass pass;
+   init(&vk, &context, &chain);
+   vk.views.render_pass           = TEST_RENDER_PASS;
+   vk.pipelines.alpha_premult     = (VkPipeline)(uintptr_t)0x78;
+   vk.display.effect_tpl[0].valid = true;
+   runtime_formats[0]             = VK_FORMAT_B8G8R8A8_SRGB;
+   runtime_formats[1]             = VK_FORMAT_B8G8R8A8_UNORM;
+   runtime_formats[2]             = VK_FORMAT_R8G8B8A8_UNORM;
+   runtime_formats[3]             = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+
+   context.swapchain_format = VK_FORMAT_B8G8R8A8_UNORM;
+   CHECK(vulkan_xr_pick_format(&vk));
+   CHECK(vk.xr.format == VK_FORMAT_B8G8R8A8_SRGB && vk.xr.mutable_format);
+   CHECK(vk.xr.view_format == VK_FORMAT_B8G8R8A8_UNORM);
+   CHECK(vk.xr.render_pass == TEST_RENDER_PASS);
+   CHECK(xr_retargets == 0 && xr_frees == 0);
+
+   context.flags            = VK_CTX_FLAG_HDR_ENABLE;
+   context.swapchain_format = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+   CHECK(vulkan_xr_pick_format(&vk));
+   CHECK(vk.xr.format == VK_FORMAT_B8G8R8A8_SRGB && vk.xr.mutable_format);
+   CHECK(vk.xr.view_format == VK_FORMAT_B8G8R8A8_UNORM);
+   pass = vk.xr.render_pass;
+   CHECK(pass != VK_NULL_HANDLE && pass != TEST_RENDER_PASS);
+   CHECK(pass_format == VK_FORMAT_B8G8R8A8_UNORM);
+   CHECK(xr_retargets == 1 && xr_frees == 0);
+   CHECK(vulkan_xr_pick_format(&vk) && xr_retargets == 1);
+
+   /* No sRGB format: the first 8-bit one, as it is */
+   runtime_formats[0]   = VK_FORMAT_UNDEFINED;
+   runtime_formats[1]   = VK_FORMAT_UNDEFINED;
+   vk.xr.window_format  = VK_FORMAT_UNDEFINED;
+   CHECK(vulkan_xr_pick_format(&vk));
+   CHECK(vk.xr.format == VK_FORMAT_R8G8B8A8_UNORM && !vk.xr.mutable_format);
+   CHECK(vk.xr.view_format == VK_FORMAT_R8G8B8A8_UNORM);
+   CHECK(vk.xr.render_pass != pass && vk.xr.render_pass != TEST_RENDER_PASS);
+   CHECK(xr_retargets == 2 && xr_frees == 1);
+
+   /* HDR off with the same window format */
+   context.flags = 0;
+   CHECK(vulkan_xr_pick_format(&vk));
+   CHECK(vk.xr.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32);
+   CHECK(vk.xr.view_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32);
+   CHECK(vk.xr.render_pass == TEST_RENDER_PASS);
+   CHECK(xr_retargets == 3 && xr_frees == 2);
+   vulkan_views_targets_free(&vk);
+}
+
+int main(void)
+{
+   test_desktop_failure(false);
+   test_desktop_failure(true);
+   test_retirement_saturation();
+   test_xr_draw_unready();
+   test_xr_draw_direct();
+   test_xr_draw_movie_frame();
+   test_xr_draw_resize_repeat();
+   test_xr_draw_repeat_unready();
+   test_xr_draw_slot_refused();
+   test_xr_draw_slot_unmade();
+   test_view_chain_target();
+   test_window_image_format();
+   test_view_chain_hdr_semantics();
+   test_target_passes();
+   test_window_encodes();
+   test_window_needs_image();
+   test_window_ui_direct_ok();
+   test_window_stock();
+   test_target_hdr();
+   test_target_stock_hdr();
+   test_window_output_stale();
+   test_window_buffers();
+   test_window_kept_wanted();
+   test_window_output_kept();
+   test_window_output_metadata();
+   test_window_list_rebuilt();
+   test_xr_slots_sdr_under_hdr();
+   test_xr_draw_in_xr_pass();
+   test_xr_hdr_preset_falls_back();
+   test_views_preset_hdr();
+   test_xr_pick_format();
+   printf("%u failed (31 Vulkan target cases)\n", failures);
+   return failures ? 1 : 0;
+}

@@ -23,13 +23,11 @@
 #include <defines/ps4_defines.h>
 
 #include "../input_driver.h"
+#include "../include/input_pad_view.h"
 
 #include "../../tasks/tasks_internal.h"
 #include "../../verbosity.h"
 
-#if 0
-#define LERP(p, f, t) ((((p * 10) * (t * 10)) / (f * 10)) / 10)
-#endif
 
 #if defined(ORBIS)
 #include <orbis/orbisPad.h>
@@ -52,13 +50,15 @@ typedef struct
 {
    SceUserServiceUserId userId;
    int handle[PS4_MAX_PAD_PORT_TYPES];
-   bool connected;
+   bool connected; /* the handle is open */
+   bool reporting; /* the last read came from a connected pad */
 } ds_joypad_state;
 
 /* TODO/FIXME - static globals */
 static ds_joypad_state ds_joypad_states[PS4_MAX_ORBISPADS];
-static uint64_t pad_state[PS4_MAX_ORBISPADS];
-static int16_t analog_state[PS4_MAX_ORBISPADS][2][2];
+/* each pad as its poll left it, lent to the readers (input_pad_view.h):
+ * the buttons as RetroPad ids, axes 0-3 the sticks' x and y */
+static input_pad_view_t ps4_pads[PS4_MAX_ORBISPADS];
 static int16_t num_players = 0;
 
 static INLINE int16_t convert_u8_to_s16(uint8_t val)
@@ -75,7 +75,7 @@ static const char *ps4_joypad_name(unsigned pad)
 
 static void *ps4_joypad_init(void *data)
 {
-   int result, handle;
+   int result;
    SceUserServiceLoginUserIdList user_id_list;
 
    num_players = 0;
@@ -107,19 +107,6 @@ static void *ps4_joypad_init(void *data)
                ds_joypad_states[num_players].handle[0] = scePadOpen(user_id, SCE_PAD_PORT_TYPE_STANDARD, 0, NULL);
                if (ds_joypad_states[num_players].handle[0] == SCE_ORBISPAD_ERROR_ALREADY_OPENED)
                   ds_joypad_states[num_players].handle[0] = confPad->padHandle;
-#if 0
-               scePadGetHandle(user_id, SCE_PAD_PORT_TYPE_STANDARD, 0);
-
-               ds_joypad_states[num_players].handle[1]    = scePadOpen(user_id, SCE_PAD_PORT_TYPE_SPECIAL, 0, NULL);
-               if (ds_joypad_states[num_players].handle[1] == SCE_ORBISPAD_ERROR_ALREADY_OPENED)
-                  ds_joypad_states[num_players].handle[1] =
-                     scePadGetHandle(user_id, SCE_PAD_PORT_TYPE_SPECIAL, 0);
-
-               ds_joypad_states[num_players].handle[2]    = scePadOpen(user_id, SCE_PAD_PORT_TYPE_REMOTE_CONTROL, 0, NULL);
-               if (ds_joypad_states[num_players].handle[2] == SCE_ORBISPAD_ERROR_ALREADY_OPENED)
-                  ds_joypad_states[num_players].handle[2] =
-                     scePadGetHandle(user_id, SCE_PAD_PORT_TYPE_REMOTE_CONTROL, 0);
-#endif
 
                if (  ds_joypad_states[num_players].handle[0] > 0 ||
                      ds_joypad_states[num_players].handle[1] > 0 ||
@@ -149,208 +136,114 @@ static int32_t ps4_joypad_button(unsigned port, uint16_t joykey)
 {
    if (port >= PS4_MAX_ORBISPADS)
       return 0;
-   return pad_state[port] & (UINT64_C(1) << joykey);
+   return input_pad_view_button(&ps4_pads[port], joykey);
 }
 
 static int16_t ps4_joypad_axis(unsigned port, uint32_t joyaxis)
 {
-   if (joyaxis == AXIS_NONE || port >= PS4_MAX_ORBISPADS)
+   if (port >= PS4_MAX_ORBISPADS)
       return 0;
-   if (AXIS_NEG_GET(joyaxis) < 4)
-   {
-      int16_t val  = 0;
-      int16_t axis = AXIS_NEG_GET(joyaxis);
-      switch (axis)
-      {
-         case 0:
-         case 1:
-            val = analog_state[port][0][axis];
-            break;
-         case 2:
-         case 3:
-            val = analog_state[port][1][axis - 2];
-            break;
-      }
-      if (val < 0)
-         return val;
-   }
-   else if (AXIS_POS_GET(joyaxis) < 4)
-   {
-      int16_t val  = 0;
-      int16_t axis = AXIS_POS_GET(joyaxis);
-      switch (axis)
-      {
-         case 0:
-         case 1:
-            val = analog_state[port][0][axis];
-            break;
-         case 2:
-         case 3:
-            val = analog_state[port][1][axis - 2];
-            break;
-      }
-      if (val > 0)
-         return val;
-   }
-   return 0;
+   return input_pad_view_axis(&ps4_pads[port], joyaxis);
 }
 
 static int16_t ps4_joypad_state(
       rarch_joypad_info_t *joypad_info,
-      const struct retro_keybind *binds,
+      const uint16_t *joykeys,
+      const uint32_t *joyaxes,
       unsigned port)
 {
-   int16_t ret                          = 0;
-   uint16_t port_idx                    = joypad_info->joy_idx;
-
-   if (port_idx < PS4_MAX_ORBISPADS)
-   {
-      int i;
-      for (i = 0; i < RARCH_FIRST_CUSTOM_BIND; i++)
-      {
-         /* Auto-binds are per joypad, not per user. */
-         const uint64_t joykey  = (binds[i].joykey != NO_BTN)
-            ? binds[i].joykey  : joypad_info->auto_binds[i].joykey;
-         if (
-               (uint16_t)joykey != NO_BTN
-               && pad_state[port_idx] & (UINT64_C(1) << (uint16_t)joykey)
-            )
-            ret |= ( 1 << i);
-      }
-   }
-
-   return ret;
+   uint16_t port_idx = joypad_info->joy_idx;
+   if (port_idx >= PS4_MAX_ORBISPADS)
+      return 0;
+   return input_pad_view_state(&ps4_pads[port_idx], joypad_info,
+         joykeys, joyaxes);
 }
 
 static void ps4_joypad_get_buttons(unsigned port_num, input_bits_t *state)
 {
    if (port_num < PS4_MAX_ORBISPADS)
-   {
-      BITS_COPY16_PTR( state, pad_state[port_num] );
-   }
+      *state = ps4_pads[port_num].buttons;
    else
       BIT256_CLEAR_ALL_PTR(state);
+}
+
+/* Read in the poll alone: the same until the next */
+static const input_pad_view_t *ps4_joypad_view(unsigned port)
+{
+   return (port < PS4_MAX_ORBISPADS) ? &ps4_pads[port] : NULL;
 }
 
 static void ps4_joypad_poll(void)
 {
    unsigned player;
    ScePadData buttons;
-   unsigned players_count = num_players;
 
    for (player = 0; player < SCE_USER_SERVICE_MAX_LOGIN_USERS; player++)
    {
       int ret;
-      unsigned j, k;
-      unsigned i  = player;
+      unsigned j;
+      input_pad_view_t *v = &ps4_pads[player];
 
       if (!ds_joypad_states[player].connected)
          continue;
 
       ret     = scePadReadState(ds_joypad_states[player].handle[0],&buttons);
 
-      if (!~buttons.connected)
-      {
-         ds_joypad_states[player].connected = false;
-         /* ps4_joypad_button() reads pad_state[] without checking
-          * the connected flag, so it must be cleared here or the
-          * buttons held at disconnect stay readable indefinitely. */
-         pad_state[i] = 0;
-         continue;
-      }
+      ds_joypad_states[player].reporting = (ret == 0 && buttons.connected);
 
-      if (ret == 0)
+      if (ds_joypad_states[player].reporting)
       {
          int32_t state_tmp = buttons.buttons;
-         pad_state[i] = 0;
+         uint64_t bits     = 0;
 
-         pad_state[i] |= (state_tmp & ORBISPAD_LEFT) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_LEFT) : 0;
-         pad_state[i] |= (state_tmp & ORBISPAD_DOWN) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_DOWN) : 0;
-         pad_state[i] |= (state_tmp & ORBISPAD_RIGHT) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_RIGHT) : 0;
-         pad_state[i] |= (state_tmp & ORBISPAD_UP) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_UP) : 0;
-         pad_state[i] |= (state_tmp & ORBISPAD_OPTIONS) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_START) : 0;
-         pad_state[i] |= (state_tmp & ORBISPAD_TOUCH_PAD) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_SELECT) : 0;
-         pad_state[i] |= (state_tmp & ORBISPAD_TRIANGLE) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_X) : 0;
-         pad_state[i] |= (state_tmp & ORBISPAD_SQUARE) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_Y) : 0;
-         pad_state[i] |= (state_tmp & ORBISPAD_CROSS) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_B) : 0;
-         pad_state[i] |= (state_tmp & ORBISPAD_CIRCLE) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_A) : 0;
-         pad_state[i] |= (state_tmp & ORBISPAD_R1) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_R) : 0;
-         pad_state[i] |= (state_tmp & ORBISPAD_L1) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_L) : 0;
-         pad_state[i] |= (state_tmp & ORBISPAD_R2) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_R2) : 0;
-         pad_state[i] |= (state_tmp & ORBISPAD_L2) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_L2) : 0;
-         pad_state[i] |= (state_tmp & ORBISPAD_R3) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_R3) : 0;
-         pad_state[i] |= (state_tmp & ORBISPAD_L3) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_L3) : 0;
-         analog_state[i][RETRO_DEVICE_INDEX_ANALOG_LEFT] [RETRO_DEVICE_ID_ANALOG_X] = convert_u8_to_s16(buttons.lx);
-         analog_state[i][RETRO_DEVICE_INDEX_ANALOG_LEFT] [RETRO_DEVICE_ID_ANALOG_Y] = convert_u8_to_s16(buttons.ly);
-         analog_state[i][RETRO_DEVICE_INDEX_ANALOG_RIGHT][RETRO_DEVICE_ID_ANALOG_X] = convert_u8_to_s16(buttons.rx);
-         analog_state[i][RETRO_DEVICE_INDEX_ANALOG_RIGHT][RETRO_DEVICE_ID_ANALOG_Y] = convert_u8_to_s16(buttons.ry);
+         bits |= (state_tmp & ORBISPAD_LEFT) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_LEFT) : 0;
+         bits |= (state_tmp & ORBISPAD_DOWN) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_DOWN) : 0;
+         bits |= (state_tmp & ORBISPAD_RIGHT) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_RIGHT) : 0;
+         bits |= (state_tmp & ORBISPAD_UP) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_UP) : 0;
+         bits |= (state_tmp & ORBISPAD_OPTIONS) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_START) : 0;
+         bits |= (state_tmp & ORBISPAD_TOUCH_PAD) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_SELECT) : 0;
+         bits |= (state_tmp & ORBISPAD_TRIANGLE) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_X) : 0;
+         bits |= (state_tmp & ORBISPAD_SQUARE) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_Y) : 0;
+         bits |= (state_tmp & ORBISPAD_CROSS) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_B) : 0;
+         bits |= (state_tmp & ORBISPAD_CIRCLE) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_A) : 0;
+         bits |= (state_tmp & ORBISPAD_R1) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_R) : 0;
+         bits |= (state_tmp & ORBISPAD_L1) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_L) : 0;
+         bits |= (state_tmp & ORBISPAD_R2) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_R2) : 0;
+         bits |= (state_tmp & ORBISPAD_L2) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_L2) : 0;
+         bits |= (state_tmp & ORBISPAD_R3) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_R3) : 0;
+         bits |= (state_tmp & ORBISPAD_L3) ? (UINT64_C(1) << RETRO_DEVICE_ID_JOYPAD_L3) : 0;
+         INPUT_PAD_VIEW_SET_BITS64(v, bits);
+         v->axes[0] = convert_u8_to_s16(buttons.lx);
+         v->axes[1] = convert_u8_to_s16(buttons.ly);
+         v->axes[2] = convert_u8_to_s16(buttons.rx);
+         v->axes[3] = convert_u8_to_s16(buttons.ry);
       }
       else
-         /* Read failed: drop the cached buttons rather than
-          * leaving the previous frame's state latched. */
-         pad_state[i] = 0;
-      for (j = 0; j < 2; j++)
-         for (k = 0; k < 2; k++)
-            if (analog_state[i][j][k] == -0x8000)
-               analog_state[i][j][k] = -0x7fff;
+      {
+         /* Unread or not reporting: the handle stays for when it does. */
+         INPUT_PAD_VIEW_SET_BITS64(v, 0);
+         for (j = 0; j < 4; j++)
+            v->axes[j] = 0;
+      }
+      for (j = 0; j < 4; j++)
+         if (v->axes[j] == -0x8000)
+            v->axes[j] = -0x7fff;
    }
 }
 
 static bool ps4_joypad_query_pad(unsigned pad)
 {
-   return pad < PS4_MAX_ORBISPADS && pad_state[pad];
+   return pad < PS4_MAX_ORBISPADS && ds_joypad_states[pad].reporting;
 }
 
 static bool ps4_joypad_rumble(unsigned pad,
       enum retro_rumble_effect effect, uint16_t strength)
 {
-#if 0
-   ScePadVibrationParam params;
-
-   switch (effect)
-   {
-      case RETRO_RUMBLE_WEAK:
-         params.smallMotor = LERP(strength, 0xffff, 0xff);
-         break;
-      case RETRO_RUMBLE_STRONG:
-         params.largeMotor = LERP(strength, 0xffff, 0xff);
-         break;
-   }
-
-   scePadSetVibration(ds_joypad_states[pad].handle[0], &params);
-
-   return true;
-#else
    return false;
-#endif
 }
 
 static void ps4_joypad_destroy(void)
 {
-#if 0
-   SceUserServiceUserId user_id;
-   SceUserServiceLoginUserIdList user_id_list;
-   if (sceUserServiceGetLoginUserIdList(&user_id_list) == 0)
-   {
-      int i;
-      for (i = 0; i < SCE_USER_SERVICE_MAX_LOGIN_USERS; i++)
-      {
-         user_id = user_id_list.userId[i];
-         if (user_id != SCE_USER_SERVICE_USER_ID_INVALID)
-         {
-            int handle = scePadGetHandle(user_id, SCE_PAD_PORT_TYPE_STANDARD, 0);
-            if (handle > 0)
-               scePadClose(handle);
-            if ((handle = scePadGetHandle(user_id, SCE_PAD_PORT_TYPE_SPECIAL, 0))
-                  > 0)
-               scePadClose(handle);
-            if ((handle = scePadGetHandle(user_id,
-                        SCE_PAD_PORT_TYPE_REMOTE_CONTROL, 0)) > 0)
-               scePadClose(handle);
-         }
-      }
-   }
-#endif
 }
 
 input_device_driver_t ps4_joypad = {
@@ -368,4 +261,9 @@ input_device_driver_t ps4_joypad = {
    NULL, /* get_sensor_input */
    ps4_joypad_name,
    "ps4",
+   NULL, /* get_bt_host */
+   NULL, /* set_bt_host */
+   NULL, /* survives_video */
+   NULL, /* set_player */
+   ps4_joypad_view
 };

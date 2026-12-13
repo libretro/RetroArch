@@ -27,6 +27,8 @@
 #include <compat/posix_string.h>
 #include <string/stdstring.h>
 #include <retro_miscellaneous.h>
+#include <retro_environment.h>
+#include <compat/intrinsics.h>
 #include <features/features_cpu.h>
 
 #ifdef HAVE_CONFIG_H
@@ -52,6 +54,20 @@
 
 /* TODO/FIXME - public global variables */
 cheat_manager_t cheat_manager_state;
+
+/* A map descriptor that cheats search and write: system RAM with
+ * memory behind it */
+#define CHEAT_DESC_IS_RAM(d) \
+   (((d)->flags & RETRO_MEMDESC_SYSTEM_RAM) && (d)->ptr && (d)->len > 0)
+
+/* The regions go, freed when they are an array of their own */
+#define CHEAT_MEMORY_REGIONS_FREE(st) \
+   do { \
+      if ((st)->memory_regions != &(st)->memory_region_one) \
+         free((st)->memory_regions); \
+      (st)->memory_regions     = NULL; \
+      (st)->num_memory_buffers = 0; \
+   } while (0)
 
 unsigned cheat_manager_get_buf_size(void)
 {
@@ -147,7 +163,8 @@ bool cheat_manager_save(
 {
    bool ret;
    unsigned i;
-   char cheats_file[PATH_MAX_LENGTH];
+   char cheats_buf[PATH_MAX_LENGTH];
+   const char *cheats_file     = path;
    config_file_t *conf         = NULL;
    cheat_manager_t *cheat_st   = &cheat_manager_state;
    unsigned int* data_ptrs[16] = { NULL};
@@ -173,19 +190,18 @@ bool cheat_manager_save(
    if (!cheat_st->cheats)
       return false;
 
-   if (!cheat_st->size)
+   if (cheat_database)
    {
-      filestream_delete(path);
-      return false;
+      size_t _len = fill_pathname_join_special(cheats_buf, cheat_database,
+             path, sizeof(cheats_buf));
+      strlcpy_lit(cheats_buf + _len, ".cht", sizeof(cheats_buf) - _len);
+      cheats_file = cheats_buf;
    }
 
-   if (!cheat_database)
-      strlcpy(cheats_file, path, sizeof(cheats_file));
-   else
+   if (!cheat_st->size)
    {
-      size_t _len = fill_pathname_join_special(cheats_file, cheat_database,
-             path, sizeof(cheats_file));
-      strlcpy_lit(cheats_file + _len, ".cht", sizeof(cheats_file) - _len);
+      filestream_delete(cheats_file);
+      return false;
    }
 
    if (!overwrite)
@@ -388,29 +404,21 @@ static void cheat_manager_free(void)
       free(cheat_st->cheats);
    }
 
-   if (cheat_st->prev_memory_buf)
-      free(cheat_st->prev_memory_buf);
+   /* matches lives in the same block */
+   free(cheat_st->prev_memory_buf);
 
-   if (cheat_st->matches)
-      free(cheat_st->matches);
-
-   if (cheat_st->memory_buf_list)
-      free(cheat_st->memory_buf_list);
-
-   if (cheat_st->memory_size_list)
-      free(cheat_st->memory_size_list);
+   CHEAT_MEMORY_REGIONS_FREE(cheat_st);
 
    cheat_st->cheats                    = NULL;
    cheat_st->size                      = 0;
    cheat_st->buf_size                  = 0;
    cheat_st->prev_memory_buf           = NULL;
    cheat_st->curr_memory_buf           = NULL;
-   cheat_st->memory_buf_list           = NULL;
-   cheat_st->memory_size_list          = NULL;
    cheat_st->matches                   = NULL;
    cheat_st->num_memory_buffers        = 0;
    cheat_st->total_memory_size         = 0;
    cheat_st->memory_initialized        = false;
+   runloop_frame_work_set(RUNLOOP_WORK_CHEATS, false);
 }
 
 static void cheat_manager_new(unsigned size)
@@ -431,8 +439,10 @@ static void cheat_manager_new(unsigned size)
       cheat_st->buf_size       = 0;
       cheat_st->size           = 0;
       cheat_st->cheats         = NULL;
+      runloop_frame_work_set(RUNLOOP_WORK_CHEATS, false);
       return;
    }
+   runloop_frame_work_set(RUNLOOP_WORK_CHEATS, true);
 
    for (i = 0; i < cheat_st->size; i++)
    {
@@ -445,26 +455,11 @@ static void cheat_manager_new(unsigned size)
    }
 }
 
-static void cheat_manager_load_cb_first_pass(char *key, char *value)
-{
-   cheat_manager_t *cheat_st   = &cheat_manager_state;
-
-   errno                       = 0;
-
-   if (string_is_equal(key, "cheats"))
-   {
-      cheat_st->loading_cheat_size = (unsigned)strtoul(value, NULL, 0);
-
-      if (errno != 0)
-         cheat_st->loading_cheat_size = 0;
-   }
-}
-
-static void cheat_manager_load_cb_second_pass(char *s, char *value)
+static void cheat_manager_load_entry(cheat_manager_t *cheat_st,
+      unsigned offset, const char *s, const char *value)
 {
    unsigned cheat_num, cheat_idx;
    char *numend                = NULL;
-   cheat_manager_t *cheat_st   = &cheat_manager_state;
 
    if (strncmp(s, "cheat", 5) != 0 || s[5] == '\0')
       return;
@@ -473,12 +468,12 @@ static void cheat_manager_load_cb_second_pass(char *s, char *value)
    if (numend == &s[5] || *numend == '\0')
       return;
 
-   if (cheat_num + cheat_st->loading_cheat_offset >= cheat_st->size)
+   if (cheat_num + offset >= cheat_st->size)
       return;
 
    s = numend + 1;
 
-   cheat_idx = cheat_num + cheat_st->loading_cheat_offset;
+   cheat_idx = cheat_num + offset;
 
    if (string_is_equal(s, "address"))
       cheat_st->cheats[cheat_idx].address = (unsigned)strtoul(value, NULL, 0);
@@ -530,29 +525,30 @@ static void cheat_manager_load_cb_second_pass(char *s, char *value)
 
 bool cheat_manager_load(const char *path, bool append)
 {
-   config_file_cb_t cb;
+   struct config_file_entry entry;
+   struct config_entry_list *list;
    unsigned          orig_size = 0;
    unsigned             cheats = 0;
    unsigned                  i = 0;
-   config_file_t         *conf = NULL;
    cheat_manager_t   *cheat_st = &cheat_manager_state;
-
-   cb.config_file_new_entry_cb = cheat_manager_load_cb_first_pass;
-
-   cheat_st->loading_cheat_size = 0;
-
-   conf = config_file_new_with_callback(path, &cb);
+   config_file_t         *conf = config_file_new_from_path_to_string(path);
 
    if (!conf)
       return false;
 
-   cheats = cheat_st->loading_cheat_size;
+   if ((list = config_get_entry(conf, "cheats")) && list->value)
+   {
+      errno  = 0;
+      cheats = (unsigned)strtoul(list->value, NULL, 0);
+      if (errno != 0)
+         cheats = 0;
+   }
 
    if (cheats == 0)
-      goto error;
-
-   config_file_free(conf);
-   conf = NULL;
+   {
+      config_file_free(conf);
+      return false;
+   }
 
    cheat_manager_alloc_if_empty();
 
@@ -584,21 +580,25 @@ bool cheat_manager_load(const char *path, bool append)
       cheat_st->cheats[i].memory_search_size = 3;
    }
 
-   cheat_st->loading_cheat_offset            = orig_size;
-   cb.config_file_new_entry_cb               =
-      cheat_manager_load_cb_second_pass;
-   conf = config_file_new_with_callback(path, &cb);
-
-   if (!conf)
-      return false;
+   /* The file's values are read straight from the one parse; a key
+    * given twice counts once, its first occurrence, as the lookup
+    * map holds it */
+   if (cheat_st->cheats && config_get_entry_list_head(conf, &entry))
+   {
+      do
+      {
+         if (     entry.key
+               && entry.value
+               && (list = config_get_entry(conf, entry.key))
+               && list->value == entry.value)
+            cheat_manager_load_entry(cheat_st, orig_size,
+                  entry.key, entry.value);
+      } while (config_get_entry_list_next(&entry));
+   }
 
    config_file_free(conf);
 
    return true;
-
-error:
-   config_file_free(conf);
-   return false;
 }
 
 bool cheat_manager_realloc(unsigned new_size, unsigned default_handler)
@@ -674,8 +674,10 @@ bool cheat_manager_realloc(unsigned new_size, unsigned default_handler)
    {
       cheat_st->buf_size = cheat_st->size = 0;
       cheat_st->cheats   = NULL;
+      runloop_frame_work_set(RUNLOOP_WORK_CHEATS, false);
       return false;
    }
+   runloop_frame_work_set(RUNLOOP_WORK_CHEATS, true);
 
    cheat_st->buf_size = new_size;
    cheat_st->size     = new_size;
@@ -803,11 +805,10 @@ bool cheat_manager_get_code_state(unsigned i)
    return cheat_st->cheats[i].state;
 }
 
+/* <root>/<core>/<game>, built in @s alone */
 static size_t cheat_manager_get_game_specific_filename(
-      char *s, size_t len,
-      const char *path_cheat_database, bool saving)
+      char *s, size_t len, const char *path_cheat_database)
 {
-   char s1[PATH_MAX_LENGTH];
    struct retro_system_info sysinfo;
    runloop_state_t *runloop_st = runloop_state_get_ptr();
    const char *core_name       = NULL;
@@ -820,43 +821,143 @@ static size_t cheat_manager_get_game_specific_filename(
          || (!core_name || !*core_name)
          || (!game_name || !*game_name))
       return 0;
-   fill_pathname_join_special(s1, path_cheat_database, core_name,
-         sizeof(s1));
-   if (saving)
-   {
-      /* Check if directory is valid, if not, create it */
-      if (!path_is_valid(s1))
-         path_mkdir(s1);
-   }
-   return fill_pathname_join_special(s, s1, game_name, len);
+   return fill_pathname_join_special_ext(s, path_cheat_database,
+         core_name, game_name, "", len);
 }
 
-void cheat_manager_load_game_specific_cheats(const char *path_cheat_database)
+/* Creates the <core> folder holding @s, in place */
+static void cheat_manager_game_specific_mkdir(char *s)
+{
+   char *slash = find_last_slash(s);
+   char c;
+   if (!slash)
+      return;
+   c      = *slash;
+   *slash = '\0';
+   if (!path_is_valid(s))
+      path_mkdir(s);
+   *slash = c;
+}
+
+bool cheat_manager_user_dir_active(const char *path_cheat_database,
+      const char *path_cheat_user)
+{
+   size_t i, user_len, db_len;
+   if (!path_cheat_user || !*path_cheat_user)
+      return false;
+   if (!path_cheat_database)
+      return true;
+   user_len = strlen(path_cheat_user);
+   db_len   = strlen(path_cheat_database);
+   while (user_len > 1 && PATH_CHAR_IS_SLASH(path_cheat_user[user_len - 1]))
+      user_len--;
+   while (db_len > 1 && PATH_CHAR_IS_SLASH(path_cheat_database[db_len - 1]))
+      db_len--;
+   if (user_len != db_len)
+      return true;
+   /* Either separator names the same folder; on Windows, so does
+    * either case */
+   for (i = 0; i < user_len; i++)
+   {
+      char u = path_cheat_user[i];
+      char d = path_cheat_database[i];
+      if (PATH_CHAR_IS_SLASH(u) && PATH_CHAR_IS_SLASH(d))
+         continue;
+#ifdef _WIN32
+      if (u >= 'A' && u <= 'Z')
+         u += 'a' - 'A';
+      if (d >= 'A' && d <= 'Z')
+         d += 'a' - 'A';
+#endif
+      if (u != d)
+         return true;
+   }
+   return false;
+}
+
+const char *cheat_manager_browse_dir(const char *path_cheat_database,
+      const char *path_cheat_user, bool user)
+{
+   const char *dir = user ? path_cheat_user : path_cheat_database;
+   if (dir && *dir && !path_is_directory(dir))
+      path_mkdir(dir);
+   return dir;
+}
+
+void cheat_manager_load_game_specific_cheats(const char *path_cheat_database,
+      const char *path_cheat_user)
 {
    char cheat_file[PATH_MAX_LENGTH];
 
-   if (cheat_manager_get_game_specific_filename(
-            cheat_file, sizeof(cheat_file),
-            path_cheat_database,
-            false))
+   if (cheat_manager_user_dir_active(path_cheat_database, path_cheat_user))
    {
-      if (cheat_manager_load(cheat_file, true))
-         RARCH_LOG("[Cheats] Load game-specific cheatfile: \"%s\".\n", cheat_file);
+      if (!cheat_manager_get_game_specific_filename(
+               cheat_file, sizeof(cheat_file), path_cheat_user))
+         return;
+      if (     !path_is_valid(cheat_file)
+            && (   !cheat_manager_get_game_specific_filename(
+                     cheat_file, sizeof(cheat_file), path_cheat_database)
+                || !path_is_valid(cheat_file)))
+         return;
    }
+   else if (!cheat_manager_get_game_specific_filename(
+            cheat_file, sizeof(cheat_file), path_cheat_database))
+      return;
+
+   if (cheat_manager_load(cheat_file, true))
+      RARCH_LOG("[Cheats] Load game-specific cheatfile: \"%s\".\n", cheat_file);
 }
 
-void cheat_manager_save_game_specific_cheats(const char *path_cheat_database)
+void cheat_manager_save_game_specific_cheats(const char *path_cheat_database,
+      const char *path_cheat_user)
 {
    char cheat_file[PATH_MAX_LENGTH];
+   cheat_manager_t *cheat_st = &cheat_manager_state;
 
-   if (cheat_manager_get_game_specific_filename(
-            cheat_file, sizeof(cheat_file),
-            path_cheat_database,
-            true))
+   if (cheat_manager_user_dir_active(path_cheat_database, path_cheat_user))
    {
-      if (cheat_manager_save(cheat_file, NULL, true))
-         RARCH_LOG("[Cheats] Save game-specific cheatfile: \"%s\".\n", cheat_file);
+      if (!cheat_st->cheats)
+         return;
+      /* No copy may be left in the other folder to load next time */
+      if (!cheat_st->size)
+      {
+         if (cheat_manager_get_game_specific_filename(
+                  cheat_file, sizeof(cheat_file), path_cheat_user))
+            filestream_delete(cheat_file);
+         if (cheat_manager_get_game_specific_filename(
+                  cheat_file, sizeof(cheat_file), path_cheat_database))
+            filestream_delete(cheat_file);
+         return;
+      }
+      /* Back to Cheat Files only when the game's file is there alone */
+      if (!cheat_manager_get_game_specific_filename(
+               cheat_file, sizeof(cheat_file), path_cheat_user))
+         return;
+      if (     !path_is_valid(cheat_file)
+            && cheat_manager_get_game_specific_filename(
+                  cheat_file, sizeof(cheat_file), path_cheat_database)
+            && !path_is_valid(cheat_file)
+            && !cheat_manager_get_game_specific_filename(
+                  cheat_file, sizeof(cheat_file), path_cheat_user))
+         return;
    }
+   else if (!cheat_manager_get_game_specific_filename(
+            cheat_file, sizeof(cheat_file), path_cheat_database))
+      return;
+
+   cheat_manager_game_specific_mkdir(cheat_file);
+   if (cheat_manager_save(cheat_file, NULL, true))
+      RARCH_LOG("[Cheats] Save game-specific cheatfile: \"%s\".\n", cheat_file);
+}
+
+bool cheat_manager_save_as(const char *name,
+      const char *path_cheat_database, const char *path_cheat_user)
+{
+   if (!cheat_manager_user_dir_active(path_cheat_database, path_cheat_user))
+      return cheat_manager_save(name, path_cheat_database, false);
+   if (!path_is_directory(path_cheat_user))
+      path_mkdir(path_cheat_user);
+   return cheat_manager_save(name, path_cheat_user, false);
 }
 
 void cheat_manager_state_free(void)
@@ -871,6 +972,52 @@ void cheat_manager_alloc_if_empty(void)
       cheat_manager_new(0);
 }
 
+/* The core memory region an address lies in, kept across a walk so
+ * that only a step out of it searches the region list again */
+typedef struct
+{
+   unsigned char *base;
+   unsigned       start;
+   unsigned       len;
+} cheat_region_t;
+
+/* Points @r at the region holding @size bytes from @address; false
+ * when they do not lie within one region. */
+static bool cheat_region_seek(cheat_region_t *r, unsigned address,
+      unsigned size)
+{
+   unsigned i;
+   unsigned start             = 0;
+   cheat_manager_t *cheat_st  = &cheat_manager_state;
+
+   if (     r->base
+         && address - r->start < r->len
+         && size <= r->len - (address - r->start))
+      return true;
+
+   for (i = 0; i < cheat_st->num_memory_buffers; i++)
+   {
+      unsigned len = cheat_st->memory_regions[i].size;
+      if (address - start < len)
+      {
+         if (size > len - (address - start))
+            return false;
+         r->base  = cheat_st->memory_regions[i].base;
+         r->start = start;
+         r->len   = len;
+         return true;
+      }
+      start += len;
+   }
+   return false;
+}
+
+static void cheat_manager_setup_search_meta(
+      unsigned int bitsize,
+      unsigned int *bytes_per_item,
+      unsigned int *mask,
+      unsigned int *bits);
+
 int cheat_manager_initialize_memory(rarch_setting_t *setting, size_t idx, bool wraparound)
 {
    unsigned i;
@@ -883,83 +1030,44 @@ int cheat_manager_initialize_memory(rarch_setting_t *setting, size_t idx, bool w
    struct menu_state *menu_st             = menu_state_get_ptr();
 #endif
 
-   cheat_st->num_memory_buffers           = 0;
+   CHEAT_MEMORY_REGIONS_FREE(cheat_st);
    cheat_st->total_memory_size            = 0;
    cheat_st->curr_memory_buf              = NULL;
 
-   if (cheat_st->memory_buf_list)
-   {
-      free(cheat_st->memory_buf_list);
-      cheat_st->memory_buf_list = NULL;
-   }
-
-   if (cheat_st->memory_size_list)
-   {
-      free(cheat_st->memory_size_list);
-      cheat_st->memory_size_list = NULL;
-   }
-
+   /* The map's system RAM, where its data starts: ptr + offset */
    if (sys_info && sys_info->mmaps.num_descriptors > 0)
    {
+      const struct retro_memory_descriptor *desc = sys_info->mmaps.descriptors;
+      unsigned count                             = 0;
+      struct cheat_memory_region *regions        = NULL;
+
       for (i = 0; i < sys_info->mmaps.num_descriptors; i++)
+         if (CHEAT_DESC_IS_RAM(&desc[i]))
+            count++;
+
+      if (count == 1)
+         regions = &cheat_st->memory_region_one;
+      else if (count > 1)
+         regions = (struct cheat_memory_region*)malloc(
+               count * sizeof(*regions));
+
+      /* on OOM, the core's RETRO_MEMORY_SYSTEM_RAM below */
+      if (regions)
       {
-         if ((sys_info->mmaps.descriptors[i].core.flags
-                  & RETRO_MEMDESC_SYSTEM_RAM) != 0
-               && sys_info->mmaps.descriptors[i].core.ptr
-               && sys_info->mmaps.descriptors[i].core.len > 0)
+         unsigned n = 0;
+         for (i = 0; i < sys_info->mmaps.num_descriptors; i++)
          {
-            /* Grow both lists atomically and bail on OOM.
-             * Pre-patch:
-             *   - num_memory_buffers++ was done first
-             *   - memory_buf_list = realloc(memory_buf_list, ...)
-             *     self-assigned on OOM (leak + NULL-deref at [i])
-             *   - memory_size_list used realloc-into-tmp with a
-             *     NULL-check but ignored the failure, which left
-             *     the array one element too small while
-             *     num_memory_buffers claimed the new size -
-             *     heap buffer overflow on the [num-1] write
-             *     below.
-             *
-             * Fix: compute new_count and grow both lists into
-             * temp pointers before incrementing num_memory_buffers.
-             * Skip this descriptor on OOM (continue outer loop);
-             * the loop's post-check 'if (cheat_st->num_memory_
-             * buffers == 0)' then falls through to the
-             * RETRO_MEMORY_SYSTEM_RAM fallback path below. */
-            unsigned new_count = cheat_st->num_memory_buffers + 1;
-            uint8_t **new_bufs;
-            unsigned *new_sizes;
-
-            if (!cheat_st->memory_buf_list)
-               new_bufs = (uint8_t**)calloc(1, sizeof(uint8_t *));
-            else
-               new_bufs = (uint8_t**)realloc(
-                     cheat_st->memory_buf_list,
-                     sizeof(uint8_t *) * new_count);
-
-            if (!new_bufs)
+            if (!CHEAT_DESC_IS_RAM(&desc[i]))
                continue;
-            cheat_st->memory_buf_list = new_bufs;
-
-            if (!cheat_st->memory_size_list)
-               new_sizes = (unsigned*)calloc(1, sizeof(unsigned));
-            else
-               new_sizes = (unsigned*)realloc(
-                     cheat_st->memory_size_list,
-                     sizeof(unsigned) * new_count);
-
-            if (!new_sizes)
-               continue;
-            cheat_st->memory_size_list = new_sizes;
-
-            cheat_st->num_memory_buffers                           = new_count;
-            cheat_st->memory_buf_list[new_count  - 1]              = (uint8_t*)sys_info->mmaps.descriptors[i].core.ptr;
-            cheat_st->memory_size_list[new_count - 1]              = (unsigned)sys_info->mmaps.descriptors[i].core.len;
-            cheat_st->total_memory_size                           += sys_info->mmaps.descriptors[i].core.len;
-
-            if (!cheat_st->curr_memory_buf)
-               cheat_st->curr_memory_buf = (uint8_t*)sys_info->mmaps.descriptors[i].core.ptr;
+            regions[n].base              = (uint8_t*)desc[i].ptr
+               + desc[i].offset;
+            regions[n].size              = (unsigned)desc[i].len;
+            cheat_st->total_memory_size += (unsigned)desc[i].len;
+            n++;
          }
+         cheat_st->memory_regions     = regions;
+         cheat_st->num_memory_buffers = count;
+         cheat_st->curr_memory_buf    = regions[0].base;
       }
    }
 
@@ -978,46 +1086,28 @@ int cheat_manager_initialize_memory(rarch_setting_t *setting, size_t idx, bool w
       if (meminfo.size == 0)
          return 0;
 
-      cheat_st->memory_buf_list     = (uint8_t**)
-            calloc(1, sizeof(uint8_t *));
-      cheat_st->memory_size_list    = (unsigned*)
-            calloc(1, sizeof(unsigned));
-      /* NULL-check both callocs: the [0] writes below NULL-deref
-       * on OOM.  If either failed, free whichever succeeded and
-       * bail out to MSG_CHEAT_INIT_FAIL with the same path as
-       * the meminfo failure above. */
-      if (!cheat_st->memory_buf_list || !cheat_st->memory_size_list)
-      {
-         char msg[128];
-         size_t _len = strlcpy(msg, msg_hash_to_str(MSG_CHEAT_INIT_FAIL), sizeof(msg));
-         free(cheat_st->memory_buf_list);
-         cheat_st->memory_buf_list = NULL;
-         free(cheat_st->memory_size_list);
-         cheat_st->memory_size_list = NULL;
-         runloop_msg_queue_push(msg, _len, 1, 180, true, NULL,
-               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
-         return 0;
-      }
-      cheat_st->num_memory_buffers  = 1;
-      cheat_st->memory_buf_list[0]  = (uint8_t*)meminfo.data;
-      cheat_st->memory_size_list[0] = (unsigned)meminfo.size;
-      cheat_st->total_memory_size   = (unsigned)meminfo.size;
-      cheat_st->curr_memory_buf     = (uint8_t*)meminfo.data;
-
+      cheat_st->memory_region_one.base = (uint8_t*)meminfo.data;
+      cheat_st->memory_region_one.size = (unsigned)meminfo.size;
+      cheat_st->memory_regions         = &cheat_st->memory_region_one;
+      cheat_st->num_memory_buffers     = 1;
+      cheat_st->total_memory_size      = (unsigned)meminfo.size;
+      cheat_st->curr_memory_buf        = (uint8_t*)meminfo.data;
    }
 
    cheat_st->num_matches = (cheat_st->total_memory_size * 8) / (1 << cheat_st->search_bit_size);
 
    if (is_search_initialization)
    {
-      if (cheat_st->prev_memory_buf)
-      {
-         free(cheat_st->prev_memory_buf);
-         cheat_st->prev_memory_buf = NULL;
-      }
+      free(cheat_st->prev_memory_buf);
+      cheat_st->matches = NULL;
 
-      cheat_st->prev_memory_buf = (uint8_t*)calloc(
-            cheat_st->total_memory_size, sizeof(uint8_t));
+      /* One block: the snapshot, filled from the core's memory below,
+       * then the match bytes, set to 0xFF below */
+      if (cheat_st->total_memory_size > (size_t)-1 / 2)
+         cheat_st->prev_memory_buf = NULL;
+      else
+         cheat_st->prev_memory_buf = (uint8_t*)malloc(
+               (size_t)cheat_st->total_memory_size * 2);
 
       if (!cheat_st->prev_memory_buf)
       {
@@ -1028,36 +1118,41 @@ int cheat_manager_initialize_memory(rarch_setting_t *setting, size_t idx, bool w
          return 0;
       }
 
-      if (cheat_st->matches)
-      {
-         free(cheat_st->matches);
-         cheat_st->matches = NULL;
-      }
-
-      cheat_st->matches = (uint8_t*)calloc(
-            cheat_st->total_memory_size, sizeof(uint8_t));
-
-      if (!cheat_st->matches)
-      {
-         char msg[128];
-         size_t _len = strlcpy(msg, msg_hash_to_str(MSG_CHEAT_INIT_FAIL), sizeof(msg));
-         free(cheat_st->prev_memory_buf);
-         cheat_st->prev_memory_buf = NULL;
-         runloop_msg_queue_push(msg, _len, 1, 180, true, NULL,
-               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
-         return 0;
-      }
+      cheat_st->matches = cheat_st->prev_memory_buf
+         + cheat_st->total_memory_size;
 
       memset(cheat_st->matches, 0xFF, cheat_st->total_memory_size);
+
+      /* an item crossing a region's end cannot be read: never a match */
+      {
+         cheat_region_t region = { NULL, 0, 0 };
+         unsigned bytes_per_item = 1;
+         unsigned mask           = 0;
+         unsigned bits           = 8;
+         unsigned addr;
+         cheat_manager_setup_search_meta(cheat_st->search_bit_size,
+               &bytes_per_item, &mask, &bits);
+         for (addr = 0; addr < cheat_st->total_memory_size;
+               addr += bytes_per_item)
+         {
+            if (cheat_region_seek(&region, addr, bytes_per_item))
+               continue;
+            memset(cheat_st->matches + addr, 0,
+                  MIN(bytes_per_item, cheat_st->total_memory_size - addr));
+            if (     addr + bytes_per_item <= cheat_st->total_memory_size
+                  && cheat_st->num_matches > 0)
+               cheat_st->num_matches--;
+         }
+      }
 
       offset = 0;
 
       for (i = 0; i < cheat_st->num_memory_buffers; i++)
       {
          memcpy(cheat_st->prev_memory_buf + offset,
-               cheat_st->memory_buf_list[i],
-               cheat_st->memory_size_list[i]);
-         offset += cheat_st->memory_size_list[i];
+               cheat_st->memory_regions[i].base,
+               cheat_st->memory_regions[i].size);
+         offset += cheat_st->memory_regions[i].size;
       }
 
       {
@@ -1077,26 +1172,6 @@ int cheat_manager_initialize_memory(rarch_setting_t *setting, size_t idx, bool w
 #endif
 
    return 0;
-}
-
-static unsigned translate_address(unsigned address, unsigned char **curr)
-{
-   unsigned             offset = 0;
-   unsigned                  i = 0;
-   cheat_manager_t   *cheat_st = &cheat_manager_state;
-
-   for (i = 0; i < cheat_st->num_memory_buffers; i++)
-   {
-      if ((address >= offset) && (address < offset + cheat_st->memory_size_list[i]))
-      {
-         *curr = cheat_st->memory_buf_list[i];
-         break;
-      }
-      else
-         offset += cheat_st->memory_size_list[i];
-   }
-
-   return offset;
 }
 
 static void cheat_manager_setup_search_meta(
@@ -1140,13 +1215,246 @@ static void cheat_manager_setup_search_meta(
    }
 }
 
+/* First address from @idx, stepping by @step, below @limit whose match
+ * byte is set; @limit when there is none. Clear bytes are scanned over
+ * a machine word at a time (16, 32 or 64 bytes with SSE2, AVX2 or
+ * AVX-512BW), since after a search or two nearly all of them are clear.
+ * An item is judged by its first match byte alone, as the search does,
+ * so a set byte part-way through an item rounds back to the item's
+ * start and is looked at there. */
+#if defined(__SSE2__) && (defined(__x86_64__) || defined(__i386__) \
+      || defined(_M_X64) || defined(_M_IX86))
+#include <emmintrin.h>
+#define CHEAT_SCAN_SSE2 1
+#if defined(_MSC_VER) && !defined(__clang__)
+#if _MSC_VER >= 1911
+#define CHEAT_SCAN_WIDE 1
+#define CHEAT_SCAN_TARGET_AVX2
+#define CHEAT_SCAN_TARGET_AVX512
+#endif
+#elif defined(__clang__) && (defined(__SCE__) || defined(_MSC_VER))
+/* PlayStation clang and clang-cl declare only the intrinsics of ISAs
+ * the whole build enables: a wide tier only where the baseline has it. */
+#if defined(__AVX2__) && defined(__AVX512F__) && defined(__AVX512BW__)
+#define CHEAT_SCAN_WIDE 1
+#define CHEAT_SCAN_TARGET_AVX2
+#define CHEAT_SCAN_TARGET_AVX512
+#endif
+#elif (defined(__clang__) && __clang_major__ >= 4) \
+   || (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 5)
+#define CHEAT_SCAN_WIDE 1
+#define CHEAT_SCAN_TARGET_AVX2   __attribute__((target("avx2")))
+#define CHEAT_SCAN_TARGET_AVX512 __attribute__((target("avx512f,avx512bw")))
+#endif
+#endif
+
+#ifdef CHEAT_SCAN_WIDE
+#include <immintrin.h>
+
+/* Index of the first set byte in [i, limit), or limit. */
+CHEAT_SCAN_TARGET_AVX2
+static unsigned cheat_scan_avx2(const uint8_t *m, unsigned i, unsigned limit)
+{
+   while (limit - i >= 32)
+   {
+      unsigned zero = (unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi8(
+               _mm256_loadu_si256((const __m256i*)(m + i)),
+               _mm256_setzero_si256()));
+      if (zero != 0xffffffffu)
+         return i + (unsigned)compat_ctz(~zero);
+      i += 32;
+   }
+   return i;
+}
+
+CHEAT_SCAN_TARGET_AVX512
+static unsigned cheat_scan_avx512(const uint8_t *m, unsigned i, unsigned limit)
+{
+   while (limit - i >= 64)
+   {
+      __mmask64 set = _mm512_test_epi8_mask(
+            _mm512_loadu_si512((const void*)(m + i)),
+            _mm512_set1_epi8((char)0xff));
+      if (set)
+         return i + (unsigned)compat_ctz_u64((uint64_t)set);
+      i += 64;
+   }
+   return i;
+}
+
+#ifdef CHEAT_SCAN_TEST_HOOKS
+/* -1 picks by CPU; otherwise caps the tier for a test. */
+int cheat_scan_tier_cap = -1;
+#endif
+
+/* 0 = SSE2, 1 = AVX2, 2 = AVX-512BW; looked up on the first search,
+ * which runs on the main thread like every search. */
+static int cheat_scan_tier(void)
+{
+   static int tier = -1;
+   if (tier < 0)
+   {
+      uint64_t cpu = cpu_features_get();
+      tier = (cpu & RETRO_SIMD_AVX512) ? 2 : (cpu & RETRO_SIMD_AVX2) ? 1 : 0;
+   }
+#ifdef CHEAT_SCAN_TEST_HOOKS
+   if (cheat_scan_tier_cap >= 0 && tier > cheat_scan_tier_cap)
+      return cheat_scan_tier_cap;
+#endif
+   return tier;
+}
+#endif
+
+static unsigned cheat_skip_unmatched(const uint8_t *m, unsigned idx,
+      unsigned limit, unsigned step)
+{
+   unsigned i = idx;
+   for (;;)
+   {
+      if (i >= limit)
+         return limit;
+#ifdef CHEAT_SCAN_WIDE
+      switch (cheat_scan_tier())
+      {
+         case 2:
+            i = cheat_scan_avx512(m, i, limit);
+            break;
+         case 1:
+            i = cheat_scan_avx2(m, i, limit);
+            break;
+         default:
+            break;
+      }
+#endif
+#ifdef CHEAT_SCAN_SSE2
+      while (limit - i >= 16)
+      {
+         unsigned zero = (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(
+                  _mm_loadu_si128((const __m128i*)(m + i)),
+                  _mm_setzero_si128()));
+         if (zero != 0xffffu)
+         {
+            i += (unsigned)compat_ctz(~zero & 0xffffu);
+            break;
+         }
+         i += 16;
+      }
+#else
+      while (limit - i >= sizeof(uint32_t))
+      {
+         uint32_t w;
+         memcpy(&w, m + i, sizeof(w));
+         if (w)
+            break;
+         i += sizeof(uint32_t);
+      }
+#endif
+      while (i < limit && !m[i])
+         i++;
+      if (i >= limit)
+         return limit;
+      /* Back to the start of the item holding byte i. */
+      i -= (i - idx) % step;
+      if (m[i])
+         return i;
+      i += step;
+   }
+}
+
+/* An item's value at byte, 16- or 32-bit size in the given order. */
+static INLINE unsigned cheat_read_item(const unsigned char *p,
+      unsigned bytes, bool big_endian)
+{
+   switch (bytes)
+   {
+      case 2:
+         return big_endian ? ((unsigned)p[0] << 8) | p[1]
+                           : p[0] | ((unsigned)p[1] << 8);
+      case 4:
+         return big_endian
+            ? ((unsigned)p[0] << 24) | ((unsigned)p[1] << 16)
+              | ((unsigned)p[2] << 8) | p[3]
+            : p[0] | ((unsigned)p[1] << 8)
+              | ((unsigned)p[2] << 16) | ((unsigned)p[3] << 24);
+      default:
+         break;
+   }
+   return p[0];
+}
+
+/* One region's items at byte size or wider, where an item is one
+ * match: the search type is chosen once, outside the loop. Same rule as
+ * the general path - an item still in the running that fails the test
+ * has its match bytes cleared and the count lowered. */
+#define CHEAT_SEARCH_ITEMS(COND) \
+   for (;; idx += bytes) \
+   { \
+      unsigned cs, ps; \
+      if (idx >= end || end - idx < bytes) \
+         break; \
+      if (!matches[idx]) \
+      { \
+         idx = cheat_skip_unmatched(matches, idx, end - bytes + 1, bytes); \
+         if (idx >= end || end - idx < bytes) \
+            break; \
+      } \
+      cs = cheat_read_item(curr + (idx - start), bytes, big_endian); \
+      ps = cheat_read_item(prev + idx, bytes, big_endian); \
+      (void)ps; /* unread by an exact-value search */ \
+      if (!(COND)) \
+      { \
+         switch (bytes) \
+         { \
+            case 4: \
+               matches[idx + 3] = 0; \
+               matches[idx + 2] = 0; \
+               /* fall through */ \
+            case 2: \
+               matches[idx + 1] = 0; \
+               /* fall through */ \
+            default: \
+               matches[idx]     = 0; \
+               break; \
+         } \
+         if (num > 0) \
+            num--; \
+      } \
+   }
+
+static void cheat_search_whole_items(enum cheat_search_type type,
+      const unsigned char *curr, unsigned start, unsigned end,
+      unsigned bytes, bool big_endian, uint8_t *matches,
+      const unsigned char *prev, unsigned *num_matches,
+      unsigned exact, unsigned plus, unsigned minus)
+{
+   unsigned idx = (start + bytes - 1) / bytes * bytes;
+   /* Counted in a local: stores through the uint8_t match array may
+    * alias anything, so the count would be reloaded every item. */
+   unsigned num = *num_matches;
+   switch (type)
+   {
+      case CHEAT_SEARCH_TYPE_EXACT:   CHEAT_SEARCH_ITEMS(cs == exact)      break;
+      case CHEAT_SEARCH_TYPE_LT:      CHEAT_SEARCH_ITEMS(cs <  ps)         break;
+      case CHEAT_SEARCH_TYPE_GT:      CHEAT_SEARCH_ITEMS(cs >  ps)         break;
+      case CHEAT_SEARCH_TYPE_LTE:     CHEAT_SEARCH_ITEMS(cs <= ps)         break;
+      case CHEAT_SEARCH_TYPE_GTE:     CHEAT_SEARCH_ITEMS(cs >= ps)         break;
+      case CHEAT_SEARCH_TYPE_EQ:      CHEAT_SEARCH_ITEMS(cs == ps)         break;
+      case CHEAT_SEARCH_TYPE_NEQ:     CHEAT_SEARCH_ITEMS(cs != ps)         break;
+      case CHEAT_SEARCH_TYPE_EQPLUS:  CHEAT_SEARCH_ITEMS(cs == ps + plus)  break;
+      case CHEAT_SEARCH_TYPE_EQMINUS: CHEAT_SEARCH_ITEMS(cs == ps - minus) break;
+   }
+   *num_matches = num;
+}
+
 static int cheat_manager_search(enum cheat_search_type search_type)
 {
    size_t _len;
    char msg[100];
    cheat_manager_t   *cheat_st = &cheat_manager_state;
-   unsigned char *curr         = cheat_st->curr_memory_buf;
+   unsigned char *curr         = NULL;
    unsigned char *prev         = cheat_st->prev_memory_buf;
+   unsigned int r              = 0;
+   unsigned int region_start   = 0;
    unsigned int idx            = 0;
    unsigned int curr_val       = 0;
    unsigned int prev_val       = 0;
@@ -1169,13 +1477,46 @@ static int cheat_manager_search(enum cheat_search_type search_type)
 
    cheat_manager_setup_search_meta(cheat_st->search_bit_size, &bytes_per_item, &mask, &bits);
 
-   /* little endian FF000000 = 256 */
-   for (idx = 0; idx < cheat_st->total_memory_size; idx = idx + bytes_per_item)
+   /* Region by region: an item is searched only where it lies whole
+    * inside one region, at addresses that are multiples of its size.
+    * An item whose match byte is clear was ruled out by an earlier
+    * search and cannot match again, so runs of them are stepped over
+    * by cheat_skip_unmatched rather than visited one at a time; after
+    * the first search or two that is nearly all of memory.
+    * little endian FF000000 = 256 */
+   for (r = 0, region_start = 0; r < cheat_st->num_memory_buffers;
+         region_start += cheat_st->memory_regions[r].size, r++)
    {
+      unsigned region_end = region_start + cheat_st->memory_regions[r].size;
+      curr   = cheat_st->memory_regions[r].base;
+      offset = region_start;
+      idx    = (region_start + bytes_per_item - 1)
+         / bytes_per_item * bytes_per_item;
+
+      if (bits == 8)
+      {
+         cheat_search_whole_items(search_type, curr, region_start,
+               region_end, bytes_per_item, cheat_st->big_endian,
+               cheat_st->matches, prev, &cheat_st->num_matches,
+               cheat_st->search_exact_value,
+               cheat_st->search_eqplus_value,
+               cheat_st->search_eqminus_value);
+         continue;
+      }
+
+      for (;; idx += bytes_per_item)
+      {
       unsigned byte_part;
 
-      offset = translate_address(idx, &curr);
-
+      if (region_end - idx < bytes_per_item || idx >= region_end)
+         break;
+      if (!cheat_st->matches[idx])
+      {
+         idx = cheat_skip_unmatched(cheat_st->matches, idx,
+               region_end - bytes_per_item + 1, bytes_per_item);
+         if (idx >= region_end || region_end - idx < bytes_per_item)
+            break;
+      }
       switch (bytes_per_item)
       {
          case 2:
@@ -1187,12 +1528,18 @@ static int cheat_manager_search(enum cheat_search_type search_type)
                *(prev + idx) + (*(prev + idx + 1) * 256);
             break;
          case 4:
+            /* Unsigned shifts: a top byte of 0x80 or more times 2^24 in
+             * int overflowed, which is undefined. Same value. */
             curr_val = cheat_st->big_endian ?
-               (*(curr + idx - offset) * 256 * 256 * 256) + (*(curr + idx + 1 - offset) * 256 * 256) + (*(curr + idx + 2 - offset) * 256) + *(curr + idx + 3 - offset) :
-               *(curr + idx - offset) + (*(curr + idx + 1 - offset) * 256) + (*(curr + idx + 2 - offset) * 256 * 256) + (*(curr + idx + 3 - offset) * 256 * 256 * 256);
+               ((unsigned)curr[idx - offset] << 24) | ((unsigned)curr[idx + 1 - offset] << 16)
+               | ((unsigned)curr[idx + 2 - offset] << 8) | curr[idx + 3 - offset] :
+               curr[idx - offset] | ((unsigned)curr[idx + 1 - offset] << 8)
+               | ((unsigned)curr[idx + 2 - offset] << 16) | ((unsigned)curr[idx + 3 - offset] << 24);
             prev_val = cheat_st->big_endian ?
-               (*(prev + idx) * 256 * 256 * 256) + (*(prev + idx + 1) * 256 * 256) + (*(prev + idx + 2) * 256) + *(prev + idx + 3) :
-               *(prev + idx) + (*(prev + idx + 1) * 256) + (*(prev + idx + 2) * 256 * 256) + (*(prev + idx + 3) * 256 * 256 * 256);
+               ((unsigned)prev[idx] << 24) | ((unsigned)prev[idx + 1] << 16)
+               | ((unsigned)prev[idx + 2] << 8) | prev[idx + 3] :
+               prev[idx] | ((unsigned)prev[idx + 1] << 8)
+               | ((unsigned)prev[idx + 2] << 16) | ((unsigned)prev[idx + 3] << 24);
             break;
          case 1:
          default:
@@ -1258,14 +1605,17 @@ static int cheat_manager_search(enum cheat_search_type search_type)
             }
          }
       }
+      }
    }
 
    offset = 0;
 
    for (i = 0; i < cheat_st->num_memory_buffers; i++)
    {
-      memcpy(cheat_st->prev_memory_buf + offset, cheat_st->memory_buf_list[i], cheat_st->memory_size_list[i]);
-      offset += cheat_st->memory_size_list[i];
+      memcpy(cheat_st->prev_memory_buf + offset,
+            cheat_st->memory_regions[i].base,
+            cheat_st->memory_regions[i].size);
+      offset += cheat_st->memory_regions[i].size;
    }
 
    _len = snprintf(msg, sizeof(msg), msg_hash_to_str(MSG_CHEAT_SEARCH_FOUND_MATCHES), cheat_st->num_matches);
@@ -1513,7 +1863,8 @@ int cheat_manager_add_matches(const char *path,
    unsigned       int curr_val = 0;
    unsigned         int offset = 0;
    cheat_manager_t   *cheat_st = &cheat_manager_state;
-   unsigned char         *curr = cheat_st->curr_memory_buf;
+   cheat_region_t       region = { NULL, 0, 0 };
+   unsigned char         *curr = NULL;
 #ifdef HAVE_MENU
    struct menu_state *menu_st  = menu_state_get_ptr();
 #endif
@@ -1529,7 +1880,10 @@ int cheat_manager_add_matches(const char *path,
 
    for (idx = 0; idx < cheat_st->total_memory_size; idx = idx + bytes_per_item)
    {
-      offset = translate_address(idx, &curr);
+      if (!cheat_region_seek(&region, idx, bytes_per_item))
+         continue;
+      curr   = region.base;
+      offset = region.start;
 
       switch (bytes_per_item)
       {
@@ -1685,6 +2039,7 @@ void cheat_manager_apply_retro_cheats(void)
 {
    unsigned i;
    unsigned int offset;
+   cheat_region_t region       = { NULL, 0, 0 };
    unsigned int mask           = 0;
    unsigned int bytes_per_item = 1;
    unsigned int bits           = 8;
@@ -1699,11 +2054,12 @@ void cheat_manager_apply_retro_cheats(void)
    if ((!cheat_st->cheats))
       return;
 
-   /* One reading for the whole pass: every cheat in it is applied at
-    * the same instant, and the clock is a syscall on more than one
-    * platform - a large cheat file would otherwise pay for one per
-    * entry, per frame. */
-   current_time = cpu_features_get_time_usec();
+   /* One reading for the whole pass, and the runloop iteration's own
+    * where there is one: every cheat in it is applied at the same
+    * instant, and the clock is a syscall on more than one platform. */
+   current_time = runloop_state_get_ptr()->iter_time;
+   if (!current_time)
+      current_time = cpu_features_get_time_usec();
 
    for (i = 0; i < cheat_st->size; i++)
    {
@@ -1731,10 +2087,17 @@ void cheat_manager_apply_retro_cheats(void)
       }
       cheat_manager_setup_search_meta(cheat_st->cheats[i].memory_search_size, &bytes_per_item, &mask, &bits);
 
-      curr   = cheat_st->curr_memory_buf;
       idx    = cheat_st->cheats[i].address;
 
-      offset = translate_address(idx, &curr);
+      if (!cheat_region_seek(&region, idx, bytes_per_item))
+      {
+         /* a condition that cannot be read does not hold */
+         if (cheat_st->cheats[i].cheat_type >= CHEAT_TYPE_RUN_NEXT_IF_EQ)
+            run_cheat = false;
+         continue;
+      }
+      curr   = region.base;
+      offset = region.start;
 
       switch (bytes_per_item)
       {
@@ -1796,6 +2159,11 @@ void cheat_manager_apply_retro_cheats(void)
 #endif
          for (repeat_iter = 1; repeat_iter <= cheat_st->cheats[i].repeat_count; repeat_iter++)
          {
+            if (!cheat_region_seek(&region, idx, bytes_per_item))
+               break;
+            curr   = region.base;
+            offset = region.start;
+
             switch (bytes_per_item)
             {
                case 2:
@@ -1877,8 +2245,6 @@ void cheat_manager_apply_retro_cheats(void)
                idx += (cheat_st->cheats[i].repeat_add_to_address * bytes_per_item);
 
             idx = idx % cheat_st->total_memory_size;
-
-            offset = translate_address(idx, &curr);
          }
       }
    }
@@ -1902,7 +2268,8 @@ void cheat_manager_match_action(enum cheat_match_action_type match_action, unsig
    unsigned int       prev_val = 0;
    unsigned int         offset = 0;
    cheat_manager_t   *cheat_st = &cheat_manager_state;
-   unsigned char         *curr = cheat_st->curr_memory_buf;
+   cheat_region_t       region = { NULL, 0, 0 };
+   unsigned char         *curr = NULL;
    unsigned char         *prev = cheat_st->prev_memory_buf;
    unsigned int curr_match_idx = 0;
 
@@ -1921,7 +2288,14 @@ void cheat_manager_match_action(enum cheat_match_action_type match_action, unsig
 
    for (idx = start_idx; idx < cheat_st->total_memory_size; idx = idx + bytes_per_item)
    {
-      offset = translate_address(idx, &curr);
+      if (!cheat_region_seek(&region, idx, bytes_per_item))
+      {
+         if (match_action == CHEAT_MATCH_ACTION_TYPE_BROWSE)
+            return;
+         continue;
+      }
+      curr   = region.base;
+      offset = region.start;
 
       switch (bytes_per_item)
       {

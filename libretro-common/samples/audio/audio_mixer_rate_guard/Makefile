@@ -1,3 +1,5 @@
+include ../../sample_objdir.mk
+
 TARGET := audio_mixer_rate_guard_test
 
 LIBRETRO_COMM_DIR := ../../..
@@ -13,6 +15,7 @@ COMMON_SOURCES := \
 	$(LIBRETRO_COMM_DIR)/audio/conversion/float_to_s16.c \
 	$(LIBRETRO_COMM_DIR)/audio/conversion/s16_to_float.c \
 	$(LIBRETRO_COMM_DIR)/audio/resampler/audio_resampler.c \
+	$(LIBRETRO_COMM_DIR)/audio/resampler/audio_resampler_int16.c \
 	$(LIBRETRO_COMM_DIR)/audio/resampler/drivers/nearest_resampler.c \
 	$(LIBRETRO_COMM_DIR)/audio/resampler/drivers/nearest_resampler_int16.c \
 	$(LIBRETRO_COMM_DIR)/audio/resampler/drivers/sinc_resampler.c \
@@ -38,10 +41,10 @@ COMMON_SOURCES := \
 	$(LIBRETRO_COMM_DIR)/time/rtime.c \
 	$(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.c
 
-COMMON_OBJS := $(COMMON_SOURCES:.c=.o)
+COMMON_OBJS := $(call sample_objs,$(COMMON_SOURCES:.c=.o))
 OBJS        := audio_mixer_rate_guard_test.o $(COMMON_OBJS)
 
-CFLAGS  += -Wall -pedantic -std=gnu99 -g -O0 -I$(LIBRETRO_COMM_DIR)/include \
+CFLAGS  += -Wall -pedantic -std=gnu99 -g1 -O0 -I$(LIBRETRO_COMM_DIR)/include \
 	$(DEFINES)
 LDFLAGS += -lm
 
@@ -50,15 +53,34 @@ ifneq ($(SANITIZER),)
    LDFLAGS := -fsanitize=$(SANITIZER) $(LDFLAGS)
 endif
 
-all: $(TARGET)
+all: $(TARGET) audio_mixer_pause_test audio_mixer_observer_test audio_mixer_wav_window_test
+
+audio_mixer_observer_test: audio_mixer_observer_test.o $(filter-out %/audio/audio_mixer.o,$(COMMON_OBJS))
+	$(CC) -o $@ $^ $(LDFLAGS)
+
+audio_mixer_observer_test.o: ../../../audio/audio_mixer.c
+
+audio_mixer_pause_test: audio_mixer_pause_test.o $(COMMON_OBJS)
+	$(CC) -o $@ $^ $(LDFLAGS)
 
 %.o: %.c
+	$(CC) -c -o $@ $< $(CFLAGS)
+
+$(SAMPLE_OBJDIR)/%.o: $$(call sample_src,$$*).c
+	@mkdir -p $(@D)
 	$(CC) -c -o $@ $< $(CFLAGS)
 
 $(TARGET): $(OBJS)
 	$(CC) -o $@ $^ $(LDFLAGS)
 
 clean:
+	rm -rf $(SAMPLE_OBJDIR)
 	rm -f $(TARGET) $(OBJS)
+	rm -f audio_mixer_pause_test audio_mixer_pause_test.o
+	rm -f audio_mixer_observer_test audio_mixer_observer_test.o
+	rm -f audio_mixer_wav_window_test audio_mixer_wav_window_test.o
 
 .PHONY: clean
+
+audio_mixer_wav_window_test: audio_mixer_wav_window_test.o $(COMMON_OBJS)
+	$(CC) -o $@ $^ $(LDFLAGS)

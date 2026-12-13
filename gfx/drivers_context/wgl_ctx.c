@@ -135,14 +135,6 @@ WINGDIAPI BOOL WINAPI wglSwapBuffers(HDC);
 #endif
 #endif
 
-/* Forward declarations */
-LRESULT CALLBACK wnd_proc_wgl_common(HWND hwnd, UINT message,
-      WPARAM wparam, LPARAM lparam);
-LRESULT CALLBACK wnd_proc_wgl_dinput(HWND hwnd, UINT message,
-      WPARAM wparam, LPARAM lparam);
-LRESULT CALLBACK wnd_proc_wgl_winraw(HWND hwnd, UINT message,
-      WPARAM wparam, LPARAM lparam);
-
 static BOOL (APIENTRY *p_swap_interval)(int);
 
 enum wgl_flags
@@ -160,7 +152,10 @@ static uint8_t wgl_flags;
 #ifdef HAVE_EGL
 static egl_ctx_data_t win32_egl;
 #endif
-static void             *dinput_wgl       = NULL;
+/* The attributes the window's context was made with, for contexts in its
+ * share group (gfx_ctx_wgl_shared_context_new); none for a legacy one */
+static int              wgl_ctx_attribs[16];
+static bool             wgl_ctx_attribs_used = false;
 static unsigned         win32_major       = 0;
 static unsigned         win32_minor       = 0;
 static int              win32_interval    = 0;
@@ -169,13 +164,29 @@ enum gfx_ctx_api win32_api                = GFX_CTX_NONE;
 static dylib_t          dll_handle        = NULL; /* Handle to OpenGL32.dll/libGLESv2.dll */
 #endif
 
+#ifndef __WINRT__
+#include "../common/win_wgl_dxgi.h"
+#endif
+
 typedef struct gfx_ctx_cgl_data
 {
-   void *empty;
+   void *dxgi;
+   unsigned dxgi_dims;
+   bool dxgi_requested;
+   bool dxgi_failed;
+   bool dxgi_fp16;
+   /* wglGetSwapIntervalEXT, for secondary windows */
+   int (APIENTRY *window_get_interval)(void);
+   /* Whether the driver keeps a swap interval per window: 0 not known
+    * yet, 1 per window, 2 one for the context */
+   unsigned char window_interval_mode;
+   /* A secondary window's swap interval was set since the main
+    * window's was last put back */
+   bool window_interval;
 } gfx_ctx_wgl_data_t;
 
 /* FORWARD DECLARATIONS */
-void win32_get_video_size(void *data, unsigned *width, unsigned *height);
+void win32_get_video_size(void *data, unsigned *dims);
 
 static gfx_ctx_proc_t gfx_ctx_wgl_get_proc_address(const char *symbol)
 {
@@ -197,20 +208,7 @@ static gfx_ctx_proc_t gfx_ctx_wgl_get_proc_address(const char *symbol)
 #if (defined(HAVE_OPENGL) || defined(HAVE_OPENGL1) || defined(HAVE_OPENGL_CORE)) && !defined(HAVE_OPENGLES)
 static bool wgl_has_extension(const char *ext, const char *exts)
 {
-   size_t _len;
-   if (!exts || !ext || *ext == '\0' || strchr(ext, ' '))
-      return false;
-   _len = strlen(ext);
-   {
-      const char *start;
-      for (start = exts; (start = strstr(start, ext)); start += _len)
-      {
-         if (   (start       == exts || start[-1]   == ' ')
-             && (start[_len] == ' '  || start[_len] == '\0'))
-            return true;
-      }
-   }
-   return false;
+   return string_has_token(exts, ' ', ext);
 }
 
 void create_gl_context(HWND hwnd, bool *quit)
@@ -222,6 +220,7 @@ void create_gl_context(HWND hwnd, bool *quit)
 #else
    bool debug                           = hwr->debug_context;
 #endif
+   bool cached                          = false;
 
 #ifdef __WINRT__
    win32_hdc                            = (HDC)(hwnd);
@@ -233,6 +232,7 @@ void create_gl_context(HWND hwnd, bool *quit)
 
    if (win32_hrc)
    {
+      cached = true;
       video_driver_cache_context_ack_set();
       RARCH_LOG("[WGL] Using cached GL context.\n");
    }
@@ -269,7 +269,8 @@ void create_gl_context(HWND hwnd, bool *quit)
       return;
    }
 
-   if (core_context || debug)
+   /* A kept context holds the core's objects: it is not made again */
+   if ((core_context || debug) && !cached)
    {
       unsigned i;
       int attribs[16];
@@ -366,6 +367,10 @@ void create_gl_context(HWND hwnd, bool *quit)
                   }
                }
 
+               for (i = 0; i < 16; i++)
+                  wgl_ctx_attribs[i] = attribs[i];
+               wgl_ctx_attribs_used = true;
+
                /* Found a suitable version that is high enough, we can stop now */
                break;
             }
@@ -436,6 +441,17 @@ void create_gl_context(HWND hwnd, bool *quit)
                VIDEO_FLAG_HDR_SUPPORT | VIDEO_FLAG_SCRGB_SUPPORT,
                VIDEO_FLAG_HDR10_SUPPORT);
          RARCH_LOG("[WGL] Display is in HDR mode; HDR settings available (scRGB).\n");
+      }
+      /* After the flags above: an Off ask's reason reads them */
+      {
+         unsigned made_mode = win32_backbuffer_is_scrgb() ? 2 : 0;
+         unsigned asked     = video_driver_hdr_main_mode();
+         video_driver_set_hdr_main_outcome(video_hdr_outcome_table(
+               made_mode, asked, 2, 2, video_hdr_outcome_why(asked
+                  ? made_mode == 2
+                  : (video_driver_get_disp_flags()
+                     & VIDEO_FLAG_HDR_SUPPORT) != 0,
+                  video_driver_hdr_display())));
       }
 #endif
    }
@@ -532,6 +548,52 @@ static void gfx_ctx_wgl_swap_buffers(void *data)
    switch (win32_api)
    {
       case GFX_CTX_OPENGL_API:
+#ifndef __WINRT__
+         {
+            gfx_ctx_wgl_data_t *wgl = (gfx_ctx_wgl_data_t *)data;
+            RECT rect;
+            if (wgl && wgl->dxgi_requested && !wgl->dxgi_failed
+                  && GetClientRect(win32_get_window(), &rect)
+                  && rect.right > 0 && rect.bottom > 0
+                  && !IsIconic(win32_get_window()))
+            {
+               unsigned dims = VIDEO_SCALE_PACK(rect.right, rect.bottom);
+               bool fp16 = win32_backbuffer_is_scrgb();
+               if (wgl->dxgi && (wgl->dxgi_dims != dims || wgl->dxgi_fp16 != fp16))
+               {
+                  if (ra_wgl_dxgi_resize((ra_wgl_dxgi_t *)wgl->dxgi,
+                           rect.right, rect.bottom, fp16 ? 10 : 28,
+                           fp16 ? 0x881A : 0x8058))
+                  {
+                     wgl->dxgi_dims = dims;
+                     wgl->dxgi_fp16 = fp16;
+                  }
+                  else
+                  {
+                     ra_wgl_dxgi_destroy((ra_wgl_dxgi_t *)wgl->dxgi);
+                     wgl->dxgi = NULL;
+                  }
+               }
+               if (!wgl->dxgi)
+               {
+                  wgl->dxgi = ra_wgl_dxgi_create(win32_get_window(),
+                        rect.right, rect.bottom, fp16 ? 10 : 28,
+                        fp16 ? 0x881A : 0x8058);
+                  wgl->dxgi_dims = dims;
+                  wgl->dxgi_fp16 = fp16;
+                  if (wgl->dxgi)
+                     RARCH_LOG("[WGL] DXGI presentation active.\n");
+               }
+               if (wgl->dxgi && ra_wgl_dxgi_present((ra_wgl_dxgi_t *)wgl->dxgi,
+                        win32_interval > 0 ? (unsigned)win32_interval : 0) != 0)
+                  return;
+               ra_wgl_dxgi_destroy((ra_wgl_dxgi_t *)wgl->dxgi);
+               wgl->dxgi = NULL;
+               wgl->dxgi_failed = true;
+               RARCH_WARN("[WGL] DXGI presentation unavailable; using native presentation.\n");
+            }
+         }
+#endif
          /* gdi32's SwapBuffers only locates and forwards to this, and
           * re-resolves it on every call. See the commit message. */
          wglSwapBuffers(win32_hdc);
@@ -547,13 +609,192 @@ static void gfx_ctx_wgl_swap_buffers(void *data)
    }
 }
 
-static bool gfx_ctx_wgl_set_resize(void *data,
-      unsigned width, unsigned height) { return false; }
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(__WINRT__) && (defined(HAVE_OPENGL) || defined(HAVE_OPENGL1) || defined(HAVE_OPENGL_CORE)) && !defined(HAVE_OPENGLES)
+#define WGL_VIDEO_WINDOWS
+/* A secondary window is drawn with the main window's context, on a DC
+ * of the main window's pixel format; NULL puts the context back on the
+ * main window. The extension sets the interval of the current window,
+ * but not every driver keeps one per window (Mesa's keeps one per
+ * context): so a secondary's is set to 0 where it reads otherwise, and
+ * the main window's is put back after that. */
+static bool gfx_ctx_wgl_window_bind_gl(void *data,
+      video_window_native_t *window)
+{
+   gfx_ctx_wgl_data_t *wgl     = (gfx_ctx_wgl_data_t*)data;
+   win32_video_window_t *state = window
+      ? (win32_video_window_t*)window->state : NULL;
+
+   if (!wgl || !win32_hrc || !win32_hdc)
+      return false;
+   if (!window)
+   {
+      if (!wglMakeCurrent(win32_hdc, win32_hrc))
+         return false;
+      if (wgl->window_interval && p_swap_interval)
+         p_swap_interval(win32_interval);
+      wgl->window_interval = false;
+      return true;
+   }
+   if (     !state || state->common.owner != data || state->common.closed
+         || !state->hdc)
+      return false;
+   if (!wglMakeCurrent(state->hdc, win32_hrc))
+   {
+      /* a failed make-current leaves no context current */
+      gfx_ctx_wgl_window_bind_gl(data, NULL);
+      video_window_mark_closed(&state->common);
+      return false;
+   }
+   if (!p_swap_interval)
+      return true;
+   /* Kept per window: set once, and the main window's is left alone */
+   if (wgl->window_interval_mode == 1 && state->interval_zero)
+      return true;
+   /* One for the context: set each time, without asking */
+   if (     wgl->window_interval_mode == 2
+         || !wgl->window_get_interval
+         || wgl->window_get_interval() != 0)
+   {
+      /* Set before, and the main window's put back since */
+      if (state->interval_zero && wgl->window_get_interval)
+         wgl->window_interval_mode = 2;
+      p_swap_interval(0);
+      wgl->window_interval = true;
+   }
+   else if (state->interval_zero && !wgl->window_interval_mode)
+      /* Still 0 after the main window's was put back */
+      wgl->window_interval_mode = 1;
+   state->interval_zero = true;
+   return true;
+}
+
+/* Plain SwapBuffers: the DXGI presenter is the main window's alone */
+static bool gfx_ctx_wgl_window_present_gl(void *data,
+      video_window_native_t *window)
+{
+   win32_video_window_t *state = window
+      ? (win32_video_window_t*)window->state : NULL;
+   if (     !data || !state || state->common.owner != data
+         || state->common.closed || !state->hdc || !window->presentable)
+      return false;
+   if (!wglSwapBuffers(state->hdc))
+   {
+      video_window_mark_closed(&state->common);
+      return false;
+   }
+   return true;
+}
+
+/* The window's device context let go of, for its own teardown or a
+ * keep */
+static bool gfx_ctx_wgl_window_unbind(void *data,
+      video_window_native_t *window)
+{
+   win32_video_window_t *state = window
+      ? (win32_video_window_t*)window->state : NULL;
+   if (!data || !state || state->common.owner != data)
+      return false;
+   if (state->hdc)
+   {
+      if (wglGetCurrentDC() == state->hdc)
+         gfx_ctx_wgl_window_bind_gl(data, NULL);
+      if (!state->destroyed)
+         ReleaseDC(state->hwnd, state->hdc);
+      state->hdc = NULL;
+   }
+   return true;
+}
+
+static void gfx_ctx_wgl_window_destroy(void *data,
+      video_window_native_t *window)
+{
+   if (gfx_ctx_wgl_window_unbind(data, window))
+      win32_video_window_destroy(data, window);
+}
+
+static void gfx_ctx_wgl_window_keep(void *data,
+      video_window_native_t *window)
+{
+   if (gfx_ctx_wgl_window_unbind(data, window))
+      win32_video_window_keep(data, window);
+}
+
+/* Taken only with the pixel format this context's main window has: a
+ * window's is set once */
+static bool gfx_ctx_wgl_window_take(void *data, unsigned screen,
+      video_window_native_t *window, unsigned *display)
+{
+   win32_video_window_t *state;
+   int format;
+   if (     !data || win32_api != GFX_CTX_OPENGL_API || !win32_hrc
+         || !win32_hdc || !(format = GetPixelFormat(win32_hdc))
+         || !win32_video_window_take(data, screen, window, display,
+            format))
+      return false;
+   state = (win32_video_window_t*)window->state;
+   if (!(state->hdc = GetDC(state->hwnd)))
+   {
+      gfx_ctx_wgl_window_destroy(data, window);
+      return false;
+   }
+   return true;
+}
+
+static bool gfx_ctx_wgl_window_create(void *data,
+      const video_window_request_t *request, video_window_native_t *window)
+{
+   PIXELFORMATDESCRIPTOR pfd;
+   win32_video_window_t *state;
+   int format;
+   gfx_ctx_wgl_data_t *wgl = (gfx_ctx_wgl_data_t*)data;
+
+   if (     !data || win32_api != GFX_CTX_OPENGL_API || !win32_hrc
+         || !win32_hdc || !(format = GetPixelFormat(win32_hdc)))
+      return false;
+   if (!win32_video_window_create(data, request, window))
+      return false;
+   if (p_swap_interval && !wgl->window_get_interval)
+      wgl->window_get_interval = (int (APIENTRY *)(void))
+         gfx_ctx_wgl_get_proc_address("wglGetSwapIntervalEXT");
+   state = (win32_video_window_t*)window->state;
+   memset(&pfd, 0, sizeof(pfd));
+   /* a window's pixel format can be set once; the descriptor is only
+    * informational, as for the main window's float format */
+   if ((state->hdc = GetDC(state->hwnd)))
+      DescribePixelFormat(win32_hdc, format, sizeof(pfd), &pfd);
+   if (!state->hdc || !SetPixelFormat(state->hdc, format, &pfd))
+   {
+      gfx_ctx_wgl_window_destroy(data, window);
+      return false;
+   }
+   win32_video_window_show(window);
+   return true;
+}
+
+static const gfx_ctx_window_driver_t gfx_ctx_wgl_windows = {
+   gfx_ctx_wgl_window_create,
+   win32_video_window_update,
+   win32_video_window_poll,
+   gfx_ctx_wgl_window_bind_gl,
+   gfx_ctx_wgl_window_present_gl,
+   gfx_ctx_wgl_window_destroy,
+   gfx_ctx_wgl_window_keep,
+   gfx_ctx_wgl_window_take
+};
+#endif
+
+static bool gfx_ctx_wgl_set_resize(void *data, unsigned dims) { return false; }
 
 static void gfx_ctx_wgl_destroy(void *data)
 {
    HWND            window  = win32_get_window();
    gfx_ctx_wgl_data_t *wgl = (gfx_ctx_wgl_data_t*)data;
+
+#ifdef WGL_VIDEO_WINDOWS
+   /* never kept with the main window */
+   if (wgl)
+      win32_video_windows_free(wgl, gfx_ctx_wgl_window_destroy);
+#endif
 
    switch (win32_api)
    {
@@ -567,6 +808,14 @@ static void gfx_ctx_wgl_destroy(void *data)
          {
             uint32_t video_st_flags;
             video_driver_state_t *video_st = video_state_get_ptr();
+#ifndef __WINRT__
+            if (wgl && wgl->dxgi)
+            {
+               wglMakeCurrent(win32_hdc, win32_hrc);
+               ra_wgl_dxgi_destroy((ra_wgl_dxgi_t *)wgl->dxgi);
+               wgl->dxgi = NULL;
+            }
+#endif
             gl_finish();
             wglMakeCurrent(NULL, NULL);
 
@@ -603,7 +852,13 @@ static void gfx_ctx_wgl_destroy(void *data)
    }
 
 #ifndef __WINRT__
-   if (window)
+   /* Left up for the next OpenGL driver, where it can be: it is taken
+    * back if the pixel format it has is still the one wanted
+    * (win32_window_keep()). Desktop OpenGL only; an EGL window goes
+    * as it did. */
+   if (     window
+         && !(   win32_api == GFX_CTX_OPENGL_API
+              && win32_window_keep()))
    {
       win32_monitor_from_window();
       win32_destroy_window();
@@ -647,6 +902,8 @@ static void *gfx_ctx_wgl_init(void *video_driver)
    if (!wgl)
       return NULL;
 
+   wgl->dxgi_requested = settings->bools.video_dxgi_present;
+
    if (win32_flags & WIN32_CMN_FLAG_INITED)
       gfx_ctx_wgl_destroy(NULL);
 
@@ -663,15 +920,11 @@ static void *gfx_ctx_wgl_init(void *video_driver)
    win32_monitor_init();
 
 
-   wndclass.lpfnWndProc    = wnd_proc_wgl_common;
-#ifdef HAVE_DINPUT
-   if (string_is_equal(settings->arrays.input_driver, "dinput"))
-	   wndclass.lpfnWndProc = wnd_proc_wgl_dinput;
-#endif
-#ifdef HAVE_WINRAWINPUT
-   if (string_is_equal(settings->arrays.input_driver, "raw"))
-	   wndclass.lpfnWndProc = wnd_proc_wgl_winraw;
-#endif
+   /* one window procedure for every video and input driver; the
+    * family says what creating the window sets up */
+   wndclass.lpfnWndProc = win32_window_proc;
+   win32_window_proc_setup(WIN32_WINDOW_WGL);
+   win32_window_tag_presentation(wgl->dxgi_requested);
 
    if (!win32_window_init(&wndclass, true, NULL))
    {
@@ -692,10 +945,16 @@ static void *gfx_ctx_wgl_init(void *video_driver)
 }
 
 static bool gfx_ctx_wgl_set_video_mode(void *data,
-      unsigned width, unsigned height,
+      unsigned dims,
       bool fullscreen)
 {
-   if (!win32_set_video_mode(NULL, width, height, fullscreen))
+#ifndef __WINRT__
+   /* Keep the context on live transitions; let the caller recover failures. */
+   if (win32_get_window())
+      return win32_window_set_fullscreen_exclusive(dims, fullscreen);
+#endif
+
+   if (!win32_set_video_mode(NULL, dims, fullscreen))
    {
       RARCH_ERR("[WGL] win32_set_video_mode failed.\n");
       gfx_ctx_wgl_destroy(data);
@@ -711,53 +970,11 @@ static bool gfx_ctx_wgl_set_video_mode(void *data,
 }
 
 static void gfx_ctx_wgl_input_driver(void *data,
-      const char *joypad_name,
-      input_driver_t **input, void **input_data)
+      const char *joypad_name)
 {
-   settings_t *settings     = config_get_ptr();
-
-#if _WIN32_WINNT >= 0x0501
-#ifdef HAVE_WINRAWINPUT
-   const char *input_driver = settings->arrays.input_driver;
-
-   /* winraw only available since XP */
-   if (string_is_equal(input_driver, "raw"))
-   {
-      *input_data = input_driver_init_wrap(&input_winraw, joypad_name);
-      if (*input_data)
-      {
-         *input     = &input_winraw;
-         dinput_wgl = NULL;
-         return;
-      }
-   }
-#endif
-#endif
-
-#ifdef HAVE_DINPUT
-   dinput_wgl  = input_driver_init_wrap(&input_dinput, joypad_name);
-   *input      = dinput_wgl ? &input_dinput : NULL;
-   *input_data = dinput_wgl;
-#elif defined(__WINRT__)
-   /* Plain xinput is supported on UWP, but it
-    * supports joypad only (uwp driver was added later) */
-   if (string_is_equal(settings->arrays.input_driver, "xinput"))
-   {
-      void* xinput = input_driver_init_wrap(&input_xinput, joypad_name);
-      *input = xinput ? (input_driver_t*)&input_xinput : NULL;
-      *input_data = xinput;
-   }
-   else
-   {
-      void* uwp = input_driver_init_wrap(&input_uwp, joypad_name);
-      *input = uwp ? (input_driver_t*)&input_uwp : NULL;
-      *input_data = uwp;
-   }
-#elif defined(_XBOX)
-   void* xinput = input_driver_init_wrap(&input_xinput, joypad_name);
-   *input = xinput ? (input_driver_t*)&input_xinput : NULL;
-   *input_data = xinput;
-#endif
+   /* no input driver of this driver's own: the frontend starts the
+    * one that goes with a Windows window */
+   input_driver_video_window(INPUT_WINDOW_WINDOWS, NULL);
 }
 
 static enum gfx_ctx_api gfx_ctx_wgl_get_api(void *data) { return win32_api; }
@@ -795,6 +1012,71 @@ static void gfx_ctx_wgl_release_current(void *data)
          break;
    }
 }
+
+#if (defined(HAVE_OPENGL) || defined(HAVE_OPENGL1) || defined(HAVE_OPENGL_CORE)) && !defined(HAVE_OPENGLES)
+/* A context in the share group of the one current on this thread - the
+ * core's, or the window's - with the window's attributes, for a thread
+ * of its own. It is made current on the window's device context: it
+ * draws into framebuffers of its own, never into the window. */
+static bool gfx_ctx_wgl_shared_context_new(void *data,
+      gfx_ctx_shared_context_t *out)
+{
+   typedef HGLRC (APIENTRY *wglCreateContextAttribsProc)
+      (HDC, HGLRC, const int*);
+   HGLRC share = wglGetCurrentContext();
+   HGLRC ctx   = NULL;
+
+   memset(out, 0, sizeof(*out));
+   if (win32_api != GFX_CTX_OPENGL_API || !win32_hdc || !win32_hrc)
+      return false;
+   if (!share)
+      share = win32_hw_hrc ? win32_hw_hrc : win32_hrc;
+
+   if (wgl_ctx_attribs_used)
+   {
+      wglCreateContextAttribsProc create = (wglCreateContextAttribsProc)
+         gfx_ctx_wgl_get_proc_address("wglCreateContextAttribsARB");
+      if (create)
+         ctx = create(win32_hdc, share, wgl_ctx_attribs);
+   }
+   else if ((ctx = wglCreateContext(win32_hdc)) && !wglShareLists(share, ctx))
+   {
+      wglDeleteContext(ctx);
+      ctx = NULL;
+   }
+   if (!ctx)
+   {
+      RARCH_ERR("[WGL] A shared context could not be made: 0x%08lx.\n",
+            (unsigned long)GetLastError());
+      return false;
+   }
+
+   out->kind             = GFX_CTX_SHARED_WGL;
+   out->context          = ctx;
+   out->get_proc_address = gfx_ctx_wgl_get_proc_address;
+   return true;
+}
+
+static bool gfx_ctx_wgl_shared_context_bind(gfx_ctx_shared_context_t *ctx,
+      bool bind)
+{
+   if (ctx->kind != GFX_CTX_SHARED_WGL)
+      return false;
+   if (!bind)
+      return wglMakeCurrent(NULL, NULL) ? true : false;
+   /* The window's, read now: a window made again has another one, of the
+    * same pixel format */
+   return wglMakeCurrent(win32_hdc, (HGLRC)ctx->context) ? true : false;
+}
+
+static void gfx_ctx_wgl_shared_context_free(gfx_ctx_shared_context_t *ctx)
+{
+   if (ctx->kind != GFX_CTX_SHARED_WGL)
+      return;
+   wglDeleteContext((HGLRC)ctx->context);
+   memset(ctx, 0, sizeof(*ctx));
+}
+#endif
 
 static void gfx_ctx_wgl_bind_hw_render(void *data, bool enable)
 {
@@ -844,6 +1126,14 @@ static uint32_t gfx_ctx_wgl_get_flags(void *data)
 #ifndef __WINRT__
          if (win32_backbuffer_is_scrgb())
             BIT32_SET(flags, GFX_CTX_FLAGS_SCRGB_FRAMEBUFFER);
+         /* a borderless fullscreen toggle restyles the window; see
+          * gfx_ctx_wgl_set_video_mode() */
+         if (win32_fullscreen_in_place())
+         {
+            BIT32_SET(flags, GFX_CTX_FLAGS_FULLSCREEN_IN_PLACE);
+            BIT32_SET(flags, GFX_CTX_FLAGS_WINDOW_RESIZE_IN_PLACE);
+            BIT32_SET(flags, GFX_CTX_FLAGS_FULLSCREEN_EXCLUSIVE_IN_PLACE);
+         }
 #endif
 
          if (wgl_flags & WGL_FLAG_CORE_HW_CTX_ENABLE)
@@ -852,8 +1142,12 @@ static uint32_t gfx_ctx_wgl_get_flags(void *data)
          if (string_is_equal(video_driver_get_ident(), "gl1")) { }
          else if (string_is_equal(video_driver_get_ident(), "glcore"))
          {
-#if defined(HAVE_SLANG) && defined(HAVE_SPIRV_CROSS)
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
             BIT32_SET(flags, GFX_CTX_FLAGS_SHADERS_SLANG);
+#endif
+#ifdef HAVE_GLSL
+            /* GLSL and Slang presets can share the same context. */
+            BIT32_SET(flags, GFX_CTX_FLAGS_SHADERS_GLSL);
 #endif
          }
          else
@@ -870,7 +1164,7 @@ static uint32_t gfx_ctx_wgl_get_flags(void *data)
          break;
 
       case GFX_CTX_OPENGL_ES_API:
-#if defined(HAVE_SLANG) && defined(HAVE_SPIRV_CROSS)
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
          BIT32_SET(flags, GFX_CTX_FLAGS_SHADERS_SLANG);
 #endif
 #ifdef HAVE_GLSL
@@ -927,13 +1221,14 @@ static bool gfx_ctx_wgl_destroy_surface(void *data)
 /* TODO: maybe create an uwp_mesa_common.c? */
 #ifdef __WINRT__
 static void win32_get_video_size(void* data,
-   unsigned* width, unsigned* height)
+   unsigned *dims)
 {
-   bool quit = false;
-   bool resize = false;
-   win32_check_window(NULL, &quit, &resize, width, height);
-   width = uwp_get_width();
-   height = uwp_get_height();
+   bool quit         = false;
+   bool resize       = false;
+   unsigned win_dims = 0;
+   win32_check_window(NULL, &quit, &resize, &win_dims);
+   /* Match the output res to the display resolution. */
+   *dims             = VIDEO_SCALE_PACK(uwp_get_width(), uwp_get_height());
 }
 
 bool win32_suspend_screensaver(void* data, bool enable)
@@ -966,11 +1261,33 @@ void win32_setup_pixel_format(HDC hdc, bool supports_gl) { }
  * context does not see; always presentable, as it was before. */
 static bool gfx_ctx_wgl_presentable(void *data)
 {
-   (void)data;
 #ifdef __WINRT__
+   (void)data;
    return true;
 #else
-   return !IsIconic(win32_get_window());
+   gfx_ctx_wgl_data_t *wgl = (gfx_ctx_wgl_data_t *)data;
+   return !IsIconic(win32_get_window())
+      && (!wgl || !wgl->dxgi || ra_wgl_dxgi_presentable((ra_wgl_dxgi_t *)wgl->dxgi));
+#endif
+}
+
+/* Only presented through DXGI can it tell: a swap of its own is the
+ * compositor's to show. */
+static bool gfx_ctx_wgl_present_immediate(void *data)
+{
+#ifdef __WINRT__
+   (void)data;
+   return false;
+#else
+   gfx_ctx_wgl_data_t *wgl = (gfx_ctx_wgl_data_t *)data;
+   return wgl && wgl->dxgi && win32_interval <= 0
+      && ra_wgl_dxgi_immediate((ra_wgl_dxgi_t *)wgl->dxgi,
+#ifdef HAVE_D3DKMT
+            win32_d3dkmt_generation()
+#else
+            0
+#endif
+            );
 #endif
 }
 
@@ -1024,5 +1341,20 @@ const gfx_ctx_driver_t gfx_ctx_wgl = {
    gfx_ctx_wgl_destroy_surface,
    gfx_ctx_wgl_presentable,
    gfx_ctx_wgl_last_present_time,
-   gfx_ctx_wgl_release_current
+   gfx_ctx_wgl_release_current,
+#if (defined(HAVE_OPENGL) || defined(HAVE_OPENGL1) || defined(HAVE_OPENGL_CORE)) && !defined(HAVE_OPENGLES)
+   gfx_ctx_wgl_shared_context_new,
+   gfx_ctx_wgl_shared_context_bind,
+   gfx_ctx_wgl_shared_context_free,
+#else
+   NULL, /* shared_context_new */
+   NULL, /* shared_context_bind */
+   NULL, /* shared_context_free */
+#endif
+#ifdef WGL_VIDEO_WINDOWS
+   &gfx_ctx_wgl_windows,
+#else
+   NULL, /* windows */
+#endif
+   gfx_ctx_wgl_present_immediate
 };

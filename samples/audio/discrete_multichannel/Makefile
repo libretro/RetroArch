@@ -1,3 +1,5 @@
+include ../../sample_objdir.mk
+
 compiler     := gcc
 TARGET       := discrete_multichannel_test
 
@@ -27,10 +29,8 @@ SOURCES_C := \
 	../../../audio/drivers_resampler/cc_resampler.c \
 	../../../audio/drivers_resampler/cc_resampler_int16.c \
 	../../../audio/audio_stretch.c \
-	../../../audio/audio_pipeline_stretch.c \
 	../../../audio/audio_speed_lpf.c \
 	../../../audio/audio_upmix.c \
-	../../../audio/audio_binaural.c \
 	$(LIBRETRO_COMM_DIR)/lists/string_list.c \
 	$(LIBRETRO_COMM_DIR)/lists/dir_list.c \
 	$(LIBRETRO_COMM_DIR)/file/file_path.c \
@@ -43,6 +43,7 @@ SOURCES_C := \
 	$(LIBRETRO_COMM_DIR)/audio/conversion/float_to_s16.c \
 	$(LIBRETRO_COMM_DIR)/audio/conversion/s16_to_float.c \
 	$(LIBRETRO_COMM_DIR)/audio/resampler/audio_resampler.c \
+ $(LIBRETRO_COMM_DIR)/audio/resampler/audio_resampler_int16.c \
 	$(LIBRETRO_COMM_DIR)/audio/resampler/drivers/sinc_resampler_int16.c \
 	$(LIBRETRO_COMM_DIR)/audio/resampler/drivers/nearest_resampler_int16.c \
 	$(LIBRETRO_COMM_DIR)/features/features_cpu.c \
@@ -60,7 +61,7 @@ SOURCES_C := \
 	$(LIBRETRO_COMM_DIR)/compat/fopen_utf8.c \
 	$(LIBRETRO_COMM_DIR)/encodings/encoding_utf.c
 
-CFLAGS += -Wall $(INCDIRS)
+CFLAGS += -O1 -Wall $(INCDIRS)
 CFLAGS += -I../wasapi_exclusive_pacing -DHAVE_WASAPI -DHAVE_RAC3 -DRARCH_INTERNAL -DHAVE_THREADS -DHAVE_AUDIOMIXER -DHAVE_MENU \
 	-DHAVE_CC_RESAMPLER -DHAVE_NEAREST_RESAMPLER -DHAVE_CONFIGFILE -DHAVE_REWIND -D_GNU_SOURCE
 LDFLAGS += -lm -lpthread
@@ -69,11 +70,11 @@ ifneq ($(SAN),)
    SANITIZER := $(SAN)
 endif
 ifneq ($(SANITIZER),)
-   CFLAGS  := -fsanitize=$(SANITIZER) -fno-omit-frame-pointer -g $(CFLAGS)
+   CFLAGS  := -fsanitize=$(SANITIZER) -fno-omit-frame-pointer -g1 $(CFLAGS)
    LDFLAGS := -fsanitize=$(SANITIZER) $(LDFLAGS)
 endif
 
-OBJS := $(SOURCES_C:.c=.o)
+OBJS := $(call sample_objs,$(SOURCES_C:.c=.o))
 
 all: $(TARGET)
 
@@ -91,9 +92,13 @@ $(GEN): $(WASAPI_SRC)
 %.o: %.c
 	$(CC) $(INCDIRS) $(CFLAGS) $(flags) -c -o$@ $<
 
+$(SAMPLE_OBJDIR)/%.o: $$(call sample_src,$$*).c
+	@mkdir -p $(@D)
+	$(CC) $(INCDIRS) $(CFLAGS) $(flags) -c -o$@ $<
+
 discrete_multichannel_test.o: producer_spans.h inline_wide.h transport_quality.h ../../../audio/audio_driver.c ../../../audio/audio_driver.h ../../../audio/audio_pipeline_layout.h ../../../state_manager.h
 
-../../../state_manager.o: ../../../state_manager.h
+$(call sample_objs,../../../state_manager.o): ../../../state_manager.h
 stubs_retroarch.o: ../../../state_manager.h ../../../core_info.h ../../../content.h
 
 $(TARGET): $(OBJS)
@@ -103,7 +108,9 @@ check: $(TARGET)
 	./$(TARGET)
 
 clean:
+	rm -rf $(SAMPLE_OBJDIR)
 	rm -f $(OBJS)
 	rm -f $(TARGET)
+	rm -f $(GEN)
 
 .PHONY: clean all check

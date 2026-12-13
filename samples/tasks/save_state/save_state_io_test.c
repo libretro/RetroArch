@@ -82,10 +82,11 @@
  *
  * What this test does NOT assert
  * ------------------------------
- * Nothing about compressed (rzip) states: HAVE_COMPRESSION is off for
- * this binary, so the uncompressed intfstream path is the one under
- * test.  Nothing about cheevos or replay blocks, which are compiled
- * out.
+ * Little about compressed (rzip) states: HAVE_COMPRESSION is off for
+ * the default binary, so the uncompressed intfstream path is the one
+ * under test.  The RZIP=1 build turns it on, runs every lane through
+ * rzip with compression off, and adds the one that needs it (13).
+ * Nothing about cheevos or replay blocks, which are compiled out.
  *
  * The clock
  * ---------
@@ -123,7 +124,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <assert.h>
 #include <stdarg.h>
+#include <compat/strl.h>
 
 #include <retro_common_api.h>
 #include <queues/message_queue.h>
@@ -137,6 +140,7 @@
 #include "../../../core.h"
 #include "../../../msg_hash.h"
 #include "../../../gfx/video_driver.h"
+#include "../../../core_session.h"
 
 /* Must match tasks/task_save.c.  Duplicated rather than exported: the
  * constants are an implementation detail of the handler and a test
@@ -164,10 +168,17 @@ static uint64_t clock_step = 0;
 
 retro_time_t cpu_features_get_time_usec(void)
 {
-   retro_time_t t = (retro_time_t)clock_now;
-   clock_now     += clock_step;
-   return t;
+   /* Atomic: with a task parked, the worker's queue reads the clock
+    * while this thread's gather may too. */
+   return (retro_time_t)__atomic_fetch_add(&clock_now,
+         __atomic_load_n(&clock_step, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
 }
+
+#ifdef HAVE_COMPRESSION
+/* rzip sizes its chunk compressor's pool from this; the rest of
+ * features_cpu.c is not linked, the clock above being the test's */
+unsigned cpu_features_get_core_amount(void) { return 2; }
+#endif
 
 /* The other half of not linking features_cpu.c.  intfstream_get_crc()
  * pulls in encoding_crc32.c, which dispatches on this; nothing on the
@@ -216,11 +227,18 @@ size_t core_serialize_size(void) { return core_len; }
 
 static int big_allocs     = 0;
 static int alloc_count_on = 0;
+/* Refuse the state's calloc (1) or task_init's malloc (2), once. */
+static int alloc_fail_at_push = 0;
 
 extern void *__real_malloc(size_t n);
 
 void *__wrap_malloc(size_t n)
 {
+   if (alloc_fail_at_push == 2 && n == sizeof(retro_task_t))
+   {
+      alloc_fail_at_push = 0;
+      return NULL;
+   }
    if (alloc_count_on && n >= BIG_ALLOC_BYTES)
       big_allocs++;
    return __real_malloc(n);
@@ -234,12 +252,33 @@ static void alloc_count_begin(void)
 
 static void alloc_count_end(void) { alloc_count_on = 0; }
 
+/* While set, every calloc() of a path-carrying size fails: what a
+ * save or load task allocating its result when it finishes would ask
+ * for.  The task's own state is allocated when it is pushed, before
+ * this is set. */
+static int calloc_fail_big = 0;
+
+extern void *__real_calloc(size_t n, size_t size);
+
+void *__wrap_calloc(size_t n, size_t size)
+{
+   if (alloc_fail_at_push == 1 && size && n >= PATH_MAX_LENGTH / size)
+   {
+      alloc_fail_at_push = 0;
+      return NULL;
+   }
+   if (calloc_fail_big && size && n >= PATH_MAX_LENGTH / size)
+      return NULL;
+   return __real_calloc(n, size);
+}
+
 static int ser_dest_calls = 0;
 
 static void ser_dest_reset(void) { ser_dest_calls = 0; }
 static void ser_dest_note(void *p) { (void)p; ser_dest_calls++; }
 
 static unsigned core_ser_calls;
+static unsigned core0_unser;
 
 bool core_serialize(retro_ctx_serialize_info_t *info)
 {
@@ -280,6 +319,7 @@ bool core_unserialize(retro_ctx_serialize_info_t *info)
    if (info->size != core_len)
       return false;
    memcpy(core_mem, src, core_len);
+   core0_unser++;
    return true;
 }
 
@@ -287,6 +327,65 @@ bool core_get_memory(retro_ctx_memory_info_t *info)
 {
    if (info) { info->data = NULL; info->size = 0; }
    return false;
+}
+
+bool core_get_memory_console(unsigned console,
+      retro_ctx_memory_info_t *info)
+{
+   (void)console;
+   return core_get_memory(info);
+}
+
+/* Consoles 1 and 2 of a session of session_pending consoles, answered
+ * as core_session.c answers them */
+/* core_session.h reads the count itself */
+#define session_pending core_session_count
+static size_t        session_len[3]        = { 0, 16, 24 };
+static const uint8_t session_fill[3]       = { 0, 0xA1, 0xA2 };
+static unsigned      session_ser[3];
+static unsigned      session_unser[3];
+/* Where each console's last accepted state call pointed */
+static uintptr_t     session_ser_at[3];
+static uintptr_t     session_unser_at[3];
+
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC)
+unsigned core_session_count;
+#endif
+
+/* runahead.c's: no managed serialization lifetime here */
+bool serialization_lifetime_active(void) { return false; }
+
+size_t core_session_serialize_size(unsigned console)
+{
+   if (!console || console >= session_pending || console >= 3)
+      return 0;
+   return session_len[console];
+}
+
+bool core_session_serialize(unsigned console, void *data, size_t len)
+{
+   size_t _len = core_session_serialize_size(console);
+   if (!_len || len < _len)
+      return false;
+   memset(data, session_fill[console], _len);
+   session_ser[console]++;
+   session_ser_at[console] = (uintptr_t)data;
+   return true;
+}
+
+bool core_session_unserialize(unsigned console, const void *data,
+      size_t len)
+{
+   const uint8_t *p = (const uint8_t*)data;
+   size_t i;
+   if (!len || len != core_session_serialize_size(console))
+      return false;
+   for (i = 0; i < len; i++)
+      if (p[i] != session_fill[console])
+         return false;
+   session_unser[console]++;
+   session_unser_at[console] = (uintptr_t)data;
+   return true;
 }
 
 bool core_info_current_supports_savestate(void) { return true; }
@@ -303,6 +402,10 @@ runloop_state_t *runloop_state_get_ptr(void) { return &stub_runloop; }
 video_driver_state_t *video_state_get_ptr(void) { return &stub_video; }
 bool video_driver_cached_frame_is_hw_render(void) { return false; }
 void *savefile_ptr_get(void) { return NULL; }
+void *savefile_ptr_get_console(unsigned console)
+{
+   return console ? NULL : savefile_ptr_get();
+}
 bool audio_driver_jump_fade_begin(void) { return false; }
 void audio_driver_jump_fade_end(bool ramped) { (void)ramped; }
 
@@ -314,13 +417,19 @@ bool runloop_get_savestate_path(char *path, size_t len, int slot)
 
 const char *msg_hash_to_str(enum msg_hash_enums msg)
 {
-   (void)msg;
+   if (msg == MSG_SAVED_STATE_TO_SLOT)
+      return "saved state %d";
    return "state message";
 }
 
 void RARCH_LOG(const char *fmt, ...)  { (void)fmt; }
 void RARCH_WARN(const char *fmt, ...) { (void)fmt; }
-void RARCH_ERR(const char *fmt, ...)  { (void)fmt; }
+static unsigned load_errors;
+void RARCH_ERR(const char *fmt, ...)
+{
+   if (strcmp(fmt, "[State] %s \"%s\".\n") == 0)
+      load_errors++;
+}
 
 static void msg_push_stub(retro_task_t *task, const char *msg,
       unsigned prio, unsigned dur, bool flush)
@@ -514,6 +623,75 @@ static void test_serialize_failure(void)
    if (file_size(path) == 0)
       printf("       (a zero-byte state file was left in the slot)\n");
 
+   filestream_delete(path);
+}
+
+/* -----------------------------------------------------------------
+ * A save is written beside its slot and moved in only once whole: a
+ * save that fails over an existing state leaves that state as it was,
+ * and none leaves its temporary file behind.
+ * ----------------------------------------------------------------- */
+static bool tmp_exists(const char *path)
+{
+   char tmp[256];
+   snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+   return file_size(tmp) >= 0;
+}
+
+/* The slot no longer holds @old: a write into it has begun. */
+static bool written_into(const char *path, const void *old, int64_t n_old)
+{
+   void   *now = NULL;
+   int64_t n   = 0;
+   bool    changed;
+   if (!filestream_read_file(path, &now, &n))
+      return true;
+   changed = n != n_old || memcmp(now, old, (size_t)n_old);
+   free(now);
+   return changed;
+}
+
+static void test_failed_save_keeps_old(void)
+{
+   const char *path = "sst_keep.state";
+   size_t   sz      = 12 * TEST_SAVE_STATE_CHUNK;
+   void    *before  = NULL, *after = NULL;
+   int64_t  n_before = 0, n_after = 0;
+
+   frontend_reset();
+   core_fill(sz);
+   filestream_delete(path);
+   content_save_state(path, true);
+   pump(1000);
+   okf(!tmp_exists(path), "a save leaves nothing beside its slot");
+   if (!filestream_read_file(path, &before, &n_before))
+      n_before = -1;
+
+   /* A quantum a tick, cancelled two ticks into the write: whatever
+    * the save does first (keeping the old state for undo), the write
+    * has begun once the slot is open, beside it or in it. */
+   memset(core_mem, 0x5A, sz);
+   clock_step = TEST_TICK_BUDGET_US;
+   content_save_state(path, true);
+   {
+      int i;
+      for (i = 0; i < 1000 && !tmp_exists(path) && !written_into(path, before, n_before); i++)
+         task_queue_check();
+   }
+   task_queue_check();
+   task_queue_check();
+   task_queue_reset();
+   pump(1000);
+   clock_step = 0;
+
+   if (!filestream_read_file(path, &after, &n_after))
+      n_after = -2;
+   okf(n_before > 0 && n_after == n_before && !memcmp(before, after, (size_t)n_before),
+       "a save cancelled part-way over a state leaves that state as it was");
+   okf(!tmp_exists(path), "a cancelled save leaves nothing beside its slot");
+
+   free(before);
+   free(after);
    filestream_delete(path);
 }
 
@@ -712,12 +890,13 @@ static void test_short_file(void)
  * 8. Mutual exclusion between save/load tasks.
  *
  *    Every task this file pushes is TASK_TYPE_BLOCKING, so the queue
- *    admits at most one of them at a time and refuses the rest.  Two
- *    of the fixes above rest on that rule and one of them is only
- *    severe because of it - a save task that retried a failed open
- *    forever did not merely fail to save, it held the single blocking
- *    slot for the rest of the session, so no state could be saved or
- *    loaded again without a restart.
+ *    admits at most one of them at a time.  The rest are held behind
+ *    it, in order, up to a bound, and refused past it.  Two of the
+ *    fixes above rest on that rule and one of them is only severe
+ *    because of it - a save task that retried a failed open forever
+ *    did not merely fail to save, it held the single blocking slot for
+ *    the rest of the session, so no state could be saved or loaded
+ *    again without a restart.
  *
  *    The refusal path is also where task_push_save_state has to undo
  *    everything it built - the task, its title, the state struct, and
@@ -729,7 +908,7 @@ static void test_blocking_exclusion(void)
 {
    const char *first  = "sst_excl_a.state";
    const char *second = "sst_excl_b.state";
-   int         i;
+   int         i, accepted;
 
    frontend_reset();
    core_fill(40 * TEST_SAVE_STATE_CHUNK);
@@ -745,22 +924,47 @@ static void test_blocking_exclusion(void)
 
    okf(queue_busy(), "the first blocking task is running");
 
-   /* Push several more while it runs.  Each must be refused, and each
-    * refusal must free everything it allocated. */
-   for (i = 0; i < 8; i++)
+   /* Push several more while it runs.  The first few are held behind
+    * it, the rest refused, and each refusal must free everything it
+    * allocated. */
+   for (i = 0, accepted = 0; i < 8; i++)
    {
-      content_save_state(second, true);
+      if (content_save_state(second, true))
+         accepted++;
       task_queue_check();
    }
 
+   okf(accepted > 0 && accepted < 8,
+       "saves behind one in flight are held up to a bound, then refused");
    okf(file_size(second) == -1,
-       "a second save is refused while one is in flight");
+       "a held save waits for the one in flight");
+
+   /* A load refused the same way leaves no load pending: left set, the
+    * flag held a content close and a movie recording waiting forever on
+    * a load that never comes. LeakSan covers what the refusal frees. */
+   {
+      const char *third = "sst_excl_c.state";
+      FILE       *f     = fopen(third, "wb");
+      bool        ok;
+      if (f)
+      {
+         fputs("not a state, never read", f);
+         fclose(f);
+      }
+      ok = content_load_state(third, false, false);
+      okf(!ok, "a load is refused while the hold is full");
+      okf(!content_load_state_in_progress(NULL),
+          "the refused load is not left pending");
+      filestream_delete(third);
+   }
 
    pump(1000);
 
    okf(!queue_busy(), "the queue drains after the refusals");
    okf(file_size(first) == (long)content_get_serialized_size(),
        "the admitted save completes intact despite the refusals");
+   okf(file_size(second) == (long)content_get_serialized_size(),
+       "the held saves run once the first is through");
 
    filestream_delete(first);
    filestream_delete(second);
@@ -1082,6 +1286,957 @@ static void test_close_waits_for_save(void)
    filestream_delete(path);
 }
 
+/* -----------------------------------------------------------------
+ * A caller of content_save_state_notify / content_load_state_notify
+ * is told how its task ended even when nothing more can be
+ * allocated by then: a finishing task hands its own state to the
+ * callback rather than allocating a copy that may fail.
+ * ----------------------------------------------------------------- */
+static unsigned told_calls;
+static int      told_error;
+static char     told_path[PATH_MAX_LENGTH];
+static int      told_slot;
+
+static void told_cb(retro_task_t *task, void *task_data,
+      void *user_data, const char *error)
+{
+   (void)task; (void)user_data;
+   told_calls++;
+   told_error = error != NULL;
+   strlcpy(told_path, task_data ? (const char*)task_data : "",
+         sizeof(told_path));
+}
+
+static void told_slot_cb(retro_task_t *task, void *task_data,
+      void *user_data, const char *error)
+{
+   const char *title = task ? task_get_title(task) : NULL;
+   told_cb(task, task_data, user_data, error);
+   if (title)
+      sscanf(title, "saved state %d", &told_slot);
+}
+
+static void test_overwrite_keeps_slot(bool threaded)
+{
+   const char *path = "sst_slot.state";
+   frontend_reset();
+   core_fill(3 * TEST_SAVE_STATE_CHUNK);
+   filestream_delete(path);
+   content_save_state(path, true);
+   if (threaded)
+      pump_threaded();
+   else
+      pump(1000);
+
+   stub_settings.bools.notification_show_save_state = true;
+   stub_settings.ints.state_slot = 7;
+   told_calls = 0;
+   told_slot = -1;
+   okf(content_save_state_notify(path, true, told_slot_cb, NULL),
+         "slot: the overwrite was accepted");
+   okf(content_load_state_in_progress(NULL),
+         "slot: its backup read is pending before the selection changes");
+   okf(content_state_file_in_use(path),
+         "slot: the pending backup protects the existing file");
+   stub_settings.ints.state_slot = 9;
+   if (threaded)
+      pump_threaded();
+   else
+      pump(20000);
+   okf(told_calls == 1 && !told_error && told_slot == 7,
+         "slot: the completed overwrite reports its original slot");
+   okf(!content_state_file_in_use(path),
+         "slot: completing the chained write releases the file");
+   filestream_delete(path);
+}
+
+static void test_notify_without_allocation(void)
+{
+   const char *path = "sst_notify.state";
+
+   frontend_reset();
+   core_fill(3 * TEST_SAVE_STATE_CHUNK);
+   filestream_delete(path);
+   clock_step = 0;
+
+   told_calls = 0;
+   okf(content_save_state_notify(path, true, told_cb, NULL),
+         "notified save is pushed");
+   calloc_fail_big = 1;
+   pump(1000);
+   calloc_fail_big = 0;
+   okf(told_calls == 1 && !told_error && !strcmp(told_path, path),
+         "notified save is told it was written, allocation failing");
+
+   told_calls = 0;
+   okf(content_load_state_notify(path, false, false, told_cb, NULL),
+         "notified load is pushed");
+   calloc_fail_big = 1;
+   pump(1000);
+   calloc_fail_big = 0;
+   okf(told_calls == 1 && !told_error && !strcmp(told_path, path),
+         "notified load is told it was applied, allocation failing");
+
+   filestream_delete(path);
+}
+
+/* -----------------------------------------------------------------
+ * Load State pressed while a save is still writing.
+ *
+ *    It was turned away by the queue and dropped without a word: the
+ *    hotkey did nothing. It is held behind the save now and runs when
+ *    the save is through - after it, so it loads what the save wrote,
+ *    not the file the save replaced.
+ * ----------------------------------------------------------------- */
+static void test_load_held_behind_save(void)
+{
+   const char *path = "sst_held.state";
+   size_t      n    = 40 * TEST_SAVE_STATE_CHUNK;
+
+   frontend_reset();
+   core_fill(n);
+   filestream_delete(path);
+   clock_step = 0;
+
+   /* an older state in the file, so the next save backs it up first */
+   content_save_state(path, true);
+   pump(1000);
+   okf(file_size(path) > 0, "held: the first save is written");
+
+   /* the save in flight for a while: one observation spends the budget */
+   clock_step = TEST_TICK_BUDGET_US;
+   memset(core_mem, 0x11, n);
+   okf(content_save_state(path, true), "held: the second save is pushed");
+   task_queue_check();
+   /* its backup read of the older state first, then the write */
+   okf(queue_busy(), "held: the second save is in flight");
+
+   memset(core_mem, 0x22, n);
+   told_calls = 0;
+   okf(content_load_state_notify(path, false, false, told_cb, NULL),
+       "held: Load State during the save is taken, not refused");
+   okf(content_load_state_in_progress(NULL),
+       "held: and counts as pending, for a close to wait on");
+
+   pump(20000);
+   okf(!queue_busy() && !content_load_state_in_progress(NULL)
+         && !content_save_state_in_progress(NULL),
+       "held: the save and the load both finish");
+   okf(told_calls == 1 && !told_error,
+       "held: the load is told it was applied");
+   okf(core_mem[0] == 0x11 && core_mem[n - 1] == 0x11,
+       "held: the load runs after the save and loads what it wrote");
+
+   clock_step = 0;
+   filestream_delete(path);
+}
+
+static void test_pending_file_ownership(void)
+{
+   char paths[6][64];
+   unsigned i;
+   frontend_reset();
+   core_fill(3 * TEST_SAVE_STATE_CHUNK);
+   for (i = 0; i < 6; i++)
+   {
+      bool accepted;
+      snprintf(paths[i], sizeof(paths[i]), "sst_pending%u.state", i);
+      filestream_delete(paths[i]);
+      accepted = content_save_state(paths[i], true);
+      okf(accepted == (i < 5), "pending: admission reaches the held-task limit");
+      okf(content_state_file_in_use(paths[i]) == accepted,
+            "pending: ownership includes accepted work only");
+   }
+   content_reset_savestate_backups();
+   okf(content_state_file_in_use(paths[0]),
+         "pending: resetting held work preserves the active file");
+   for (i = 1; i < 6; i++)
+      okf(!content_state_file_in_use(paths[i]),
+            "pending: discarded and refused work owns no file");
+   task_queue_reset();
+   pump(1000);
+   okf(!content_state_file_in_use(paths[0]),
+         "pending: the cancelled active task releases its file");
+   filestream_delete(paths[0]);
+}
+
+struct prune_fixture
+{
+   const char *path;
+   bool explicit_load;
+};
+
+static void prune_queued_backup_cb(retro_task_t *task, void *task_data,
+      void *user_data, const char *error)
+{
+   struct prune_fixture *fixture = (struct prune_fixture*)user_data;
+   (void)task; (void)task_data;
+   okf(!error, "queued: the preceding save committed");
+   okf(content_state_file_in_use(fixture->path) == fixture->explicit_load,
+         "queued: only a required consumer prevents retention");
+   if (!fixture->explicit_load)
+      filestream_delete(fixture->path);
+}
+
+static void test_pruned_queued_backup(void)
+{
+   unsigned explicit_load;
+   const char *preceding = "sst_preceding.state";
+   const char *older = "sst_older_backup.state";
+   struct prune_fixture fixture = {"sst_queued.state", false};
+   for (explicit_load = 0; explicit_load < 2; explicit_load++)
+   {
+      frontend_reset();
+      content_reset_savestate_backups();
+      core_fill(3 * TEST_SAVE_STATE_CHUNK);
+      fixture.explicit_load = explicit_load != 0;
+      filestream_delete(preceding);
+      filestream_delete(fixture.path);
+      filestream_delete(older);
+      memset(core_mem, 0x11, core_len);
+      content_save_state(fixture.path, true);
+      pump(1000);
+      /* A skipped backup leaves this earlier undo entry intact. */
+      memset(core_mem, 0x22, core_len);
+      content_save_state(older, true);
+      pump(1000);
+      memset(core_mem, 0x33, core_len);
+      content_save_state(older, true);
+      pump(1000);
+      content_save_state_notify(preceding, true, prune_queued_backup_cb, &fixture);
+      memset(core_mem, 0x66, core_len);
+      told_calls = load_errors = 0;
+      okf(content_save_state_notify(fixture.path, true, told_cb, NULL),
+            "queued: the overwrite waits behind the preceding save");
+      if (fixture.explicit_load)
+      {
+         stub_video.frame_count = 1;
+         okf(content_load_state(fixture.path, false, false),
+               "queued: an explicit load waits for that overwrite");
+      }
+      memset(core_mem, 0x88, core_len);
+      pump(10000);
+      okf(told_calls == 1 && !told_error && !load_errors,
+            "queued: optional pruning produces no failed backup read");
+      if (fixture.explicit_load)
+      {
+         okf(content_load_state_in_progress(NULL)
+               && content_state_file_in_use(fixture.path)
+               && core_mem[0] == 0x88,
+               "queued: the load still owns the file before frame two");
+         stub_video.frame_count = 2;
+         pump(1000);
+         okf(!content_load_state_in_progress(NULL)
+               && core_mem[0] == 0x66 && core_mem[core_len - 1] == 0x66,
+               "queued: frame two loads the completed overwrite");
+      }
+      memset(core_mem, 0x88, core_len);
+      content_load_state(fixture.path, false, false);
+      pump(1000);
+      okf(core_mem[0] == 0x66 && core_mem[core_len - 1] == 0x66,
+            "queued: the actual consumer receives the queued save");
+      okf(content_undo_save_state(), "queued: the previous backup remains undoable");
+      pump(1000);
+      memset(core_mem, 0x88, core_len);
+      content_load_state(fixture.explicit_load ? fixture.path : older, false, false);
+      pump(1000);
+      okf(core_mem[0] == (fixture.explicit_load ? 0x11 : 0x22)
+            && core_mem[core_len - 1] == core_mem[0],
+            "queued: undo restores the pinned backup or the older retained backup");
+      memset(core_mem, 0x88, core_len);
+      content_load_state(fixture.explicit_load ? older : fixture.path, false, false);
+      pump(1000);
+      okf(core_mem[0] == (fixture.explicit_load ? 0x33 : 0x66)
+            && core_mem[core_len - 1] == core_mem[0],
+            "queued: undo leaves the other file's completed save intact");
+   }
+   filestream_delete(preceding);
+   filestream_delete(fixture.path);
+   filestream_delete(older);
+}
+
+struct cycle_result
+{
+   unsigned calls;
+   unsigned errors;
+};
+
+static void cycle_done(retro_task_t *task, void *task_data,
+      void *user_data, const char *error)
+{
+   struct cycle_result *result = (struct cycle_result*)user_data;
+   (void)task; (void)task_data;
+   result->calls++;
+   if (error)
+      result->errors++;
+}
+
+static void drain_states(bool threaded)
+{
+   if (threaded)
+      pump_threaded();
+   else
+      pump(20000);
+   okf(!queue_busy() && !content_save_state_in_progress(NULL)
+         && !content_load_state_in_progress(NULL),
+         "cycles: tasks and both pending counts drain");
+}
+
+static void failed_conversion_cb(retro_task_t *task, void *task_data,
+      void *user_data, const char *error)
+{
+   told_cb(task, task_data, user_data, error);
+   calloc_fail_big = 0;
+}
+
+static void prune_and_fail_cb(retro_task_t *task, void *task_data,
+      void *user_data, const char *error)
+{
+   prune_queued_backup_cb(task, task_data, user_data, error);
+   calloc_fail_big = 1;
+}
+
+static void test_queued_conversion_failure(void)
+{
+   const char *first = "sst_conversion_first.state";
+   const char *other = "sst_conversion_other.state";
+   struct prune_fixture fixture = {"sst_conversion_target.state", false};
+   frontend_reset();
+   core_fill(3 * TEST_SAVE_STATE_CHUNK);
+   content_save_state(fixture.path, true);
+   pump(1000);
+   content_save_state_notify(first, true, prune_and_fail_cb, &fixture);
+   told_calls = 0;
+   okf(content_save_state_notify(fixture.path, true, failed_conversion_cb, NULL),
+         "conversion: the overwrite is held before allocation fails");
+   memset(core_mem, 0x77, core_len);
+   okf(content_save_state(other, true), "conversion: an unrelated save is held");
+   drain_states(false);
+   okf(told_calls == 1 && told_error && !calloc_fail_big,
+         "conversion: the failed transition reports once and clears the injection");
+   okf(!content_state_file_in_use(fixture.path),
+         "conversion: the failed transition releases ownership");
+   memset(core_mem, 0x88, core_len);
+   content_load_state(other, false, false);
+   drain_states(false);
+   okf(core_mem[0] == 0x77 && core_mem[core_len - 1] == 0x77,
+         "conversion: unrelated saved bytes still reach the consumer");
+   okf(content_save_state(fixture.path, true), "conversion: the failed target retries");
+   drain_states(false);
+   okf(file_size(fixture.path) > 0, "conversion: the retry writes its file");
+   filestream_delete(first);
+   filestream_delete(other);
+   filestream_delete(fixture.path);
+}
+
+static void test_state_task_cycles(bool threaded)
+{
+   const char *path = "sst_cycles.state";
+   const char *other = "sst_cycles_other.state";
+   struct cycle_result result;
+   unsigned round;
+   frontend_reset();
+   core_fill(3 * TEST_SAVE_STATE_CHUNK + 17);
+   set_save_state_in_background(false);
+   filestream_delete(path);
+   filestream_delete(other);
+   clock_step = TEST_TICK_BUDGET_US;
+   for (round = 0; round < 64; round++)
+   {
+      uint8_t value = (uint8_t)(round + 1);
+      memset(&result, 0, sizeof(result));
+      memset(core_mem, value, core_len);
+      okf(content_save_state_notify(path, true, cycle_done, &result),
+            "cycles: a new or overwritten save is accepted");
+      okf(content_load_state_notify(path, false, false, cycle_done, &result),
+            "cycles: a load behind the save is accepted");
+      okf(content_load_state_in_progress(NULL),
+            "cycles: the load is pending before callbacks run");
+      okf(content_save_state_notify(other, true, cycle_done, &result),
+            "cycles: another save is accepted behind the load");
+      memset(core_mem, 0xa5, core_len);
+      drain_states(threaded);
+      okf(result.calls == 3 && result.errors == 0,
+            "cycles: each accepted request completes once");
+      okf(core_mem[0] == value && core_mem[core_len - 1] == value,
+            "cycles: the load consumes the preceding save's bytes");
+      okf(!content_state_file_in_use(path) && !content_state_file_in_use(other),
+            "cycles: completed requests release both files");
+      if (round % 8 == 7)
+         content_reset_savestate_backups();
+   }
+   filestream_delete(path);
+   filestream_delete(other);
+}
+
+static void test_close_with_pending_load(bool threaded)
+{
+   const char *path = "sst_close_held.state";
+   struct cycle_result result = {0, 0};
+   frontend_reset();
+   core_fill(32 * TEST_SAVE_STATE_CHUNK);
+   filestream_delete(path);
+   clock_step = TEST_TICK_BUDGET_US;
+   okf(content_save_state_notify(path, true, cycle_done, &result),
+         "close: the save is accepted");
+   okf(content_load_state_notify(path, false, false, cycle_done, &result),
+         "close: a load is accepted behind it");
+   okf(content_save_state_in_progress(NULL) && content_load_state_in_progress(NULL),
+         "close: both requests are pending before the close waits");
+   content_wait_for_load_state_task();
+   content_wait_for_save_state_task();
+   drain_states(threaded);
+   okf(result.calls == 2 && !result.errors,
+         "close: the close waits complete the save and its held load");
+   content_reset_savestate_backups();
+   okf(!content_state_file_in_use(path), "close: the closed content owns no file");
+   filestream_delete(path);
+   test_state_task_cycles(threaded);
+}
+
+static void test_close_after_backup(bool threaded)
+{
+   const char *path = "sst_close_backup.state";
+   struct cycle_result result = {0, 0};
+   frontend_reset();
+   core_fill(32 * TEST_SAVE_STATE_CHUNK);
+   filestream_delete(path);
+   memset(core_mem, 0x11, core_len);
+   content_save_state(path, true);
+   drain_states(threaded);
+   memset(core_mem, 0x22, core_len);
+   clock_step = TEST_TICK_BUDGET_US;
+   okf(content_save_state_notify(path, true, cycle_done, &result),
+         "close backup: the overwrite is accepted");
+   okf(content_load_state_in_progress(NULL),
+         "close backup: its backup is pending before the waits");
+   content_wait_for_load_state_task();
+   content_wait_for_save_state_task();
+   okf(!content_save_state_in_progress(NULL) && !content_load_state_in_progress(NULL),
+         "close backup: both waits include the chained write");
+   okf(result.calls == 1 && !result.errors,
+         "close backup: the write completed before the core could close");
+   memset(core_mem, 0x33, core_len);
+   content_load_state(path, false, false);
+   drain_states(threaded);
+   okf(core_mem[0] == 0x22 && core_mem[core_len - 1] == 0x22,
+         "close backup: the consumer receives the completed replacement");
+   content_reset_savestate_backups();
+   filestream_delete(path);
+}
+
+static void test_task_failure_recovery(bool threaded)
+{
+   const char *path = "sst_recovery.state";
+   const char *missing = "sst_absent_review_directory/state";
+   struct cycle_result result;
+   unsigned attempt, allocation;
+   frontend_reset();
+   core_fill(3 * TEST_SAVE_STATE_CHUNK);
+   filestream_delete(path);
+   assert(!path_is_valid("sst_absent_review_directory"));
+   okf(content_save_state(path, true), "recovery: the initial save is accepted");
+   drain_states(threaded);
+   for (attempt = 0; attempt < 2; attempt++)
+   {
+      memset(&result, 0, sizeof(result));
+      okf(content_save_state_notify(missing, true, cycle_done, &result),
+            "recovery: the write which will fail is accepted");
+      okf(content_load_state_notify(path, false, false, cycle_done, &result),
+            "recovery: an unrelated load is accepted after it");
+      drain_states(threaded);
+      okf(result.calls == 2 && result.errors == 1,
+            "recovery: the write fails once and the unrelated load succeeds");
+      for (allocation = 0; allocation < 2; allocation++)
+      {
+         memset(core_mem, 0x44, core_len);
+         alloc_fail_at_push = (int)allocation + 1;
+         okf(!content_save_state(path, true) && !alloc_fail_at_push,
+               "recovery: each overwrite allocation failure refuses the request");
+         okf(!content_save_state_in_progress(NULL)
+               && !content_load_state_in_progress(NULL)
+               && !content_state_file_in_use(path),
+               "recovery: a refused overwrite owns no task or file");
+         okf(content_load_state(path, false, false),
+               "recovery: the earlier disk save remains loadable");
+         drain_states(threaded);
+         okf(core_mem[0] == 7
+               && core_mem[core_len - 1] == (uint8_t)((core_len - 1) * 31u + 7u),
+               "recovery: the consumer receives the earlier disk save's bytes");
+      }
+      okf(content_save_state(path, true), "recovery: a later save is accepted");
+      drain_states(threaded);
+   }
+   filestream_delete(path);
+}
+
+static void test_ram_flush_retry(bool threaded)
+{
+   const char *path = "sst_ram_flush.state";
+   frontend_reset();
+   core_fill(3 * TEST_SAVE_STATE_CHUNK);
+   memset(core_mem, 0x11, core_len);
+   filestream_delete(path);
+   okf(content_save_state(path, true), "RAM: an existing disk save is created");
+   drain_states(threaded);
+   memset(core_mem, 0x22, core_len);
+   okf(content_save_state_to_ram() && content_ram_state_pending(),
+         "RAM: a new snapshot is pending in memory");
+   okf(!content_ram_state_to_file("sst_absent_review_directory/state")
+         && content_ram_state_pending(),
+         "RAM: a failed flush preserves the pending snapshot");
+   memset(core_mem, 0x33, core_len);
+   content_load_state(path, false, false);
+   drain_states(threaded);
+   okf(core_mem[0] == 0x11 && core_mem[core_len - 1] == 0x11,
+         "RAM: the earlier disk save still reaches the consumer");
+   stub_settings.bools.save_file_compression = true;
+   okf(content_ram_state_to_file(path) && !content_ram_state_pending(),
+         "RAM: retry commits the pending snapshot");
+   content_load_state(path, false, false);
+   drain_states(threaded);
+   okf(core_mem[0] == 0x22 && core_mem[core_len - 1] == 0x22,
+         "RAM: the actual consumer receives the retried snapshot");
+   filestream_delete(path);
+}
+
+#ifdef HAVE_COMPRESSION
+/* -----------------------------------------------------------------
+ * 13. Undo puts back the file a save replaced, as it was.
+ *
+ *     A save over a slot first keeps the file there, for undo. That
+ *     backup used to be read through rzip - the old state inflated -
+ *     and an undo wrote it back through rzip again, deflated afresh
+ *     under whatever the compression setting had since become. It is
+ *     now the file's own bytes, read and written back as they are:
+ *     nothing inflated on every save over a slot, nothing deflated on
+ *     undo, and the slot comes back as it was. The setting is turned
+ *     between the save and the one over it, both ways, so a backup
+ *     that went through rzip would come back in the other form.
+ * ----------------------------------------------------------------- */
+static void test_undo_save_restores_file(bool threaded)
+{
+   const char *path = "sst_undo_file.state";
+   int z;
+
+   for (z = 0; z < 2; z++)
+   {
+      void   *was = NULL, *over = NULL, *back = NULL;
+      int64_t n_was = -1, n_over = -2, n_back = -3;
+
+      frontend_reset();
+      filestream_delete(path);
+      core_fill(3 * TEST_SAVE_STATE_CHUNK + 123);
+      stub_settings.bools.savestate_file_compression = z;
+      content_save_state(path, true);
+      drain_states(threaded);
+      if (!filestream_read_file(path, &was, &n_was))
+         n_was = -1;
+
+      stub_settings.bools.savestate_file_compression = !z;
+      memset(core_mem, 0x5A, core_len);
+      content_save_state(path, true);
+      drain_states(threaded);
+      if (!filestream_read_file(path, &over, &n_over))
+         n_over = -2;
+      okf(n_over > 0 && (n_over != n_was || memcmp(was, over, (size_t)n_was)),
+          z ? "a plain save over a compressed slot replaces it"
+            : "a compressed save over a plain slot replaces it");
+
+      okf(content_undo_save_state(), "the undo of that save is pushed");
+      okf(content_state_file_in_use(path) && content_save_state_in_progress(NULL),
+            "undo owns its file before completion");
+      drain_states(threaded);
+      okf(!content_state_file_in_use(path), "undo releases its completed file");
+      if (!filestream_read_file(path, &back, &n_back))
+         n_back = -3;
+      okf(n_was > 0 && n_back == n_was && !memcmp(was, back, (size_t)n_was),
+          z ? "undo puts the compressed slot back byte for byte"
+            : "undo puts the plain slot back byte for byte");
+
+      free(was);
+      free(over);
+      free(back);
+   }
+   filestream_delete(path);
+}
+#endif
+
+/* -----------------------------------------------------------------
+ * Backup ownership.
+ *
+ *     An undo takes the backup it writes with it when it is pushed,
+ *     and an overwrite's backup read is lent the allocation of the
+ *     backup it replaces.  An undo asked while that read is pending
+ *     used to borrow the very allocation the read's completion then
+ *     freed, and wrote and freed it again: with ASan here, a
+ *     use-after-free.  Steady overwrite saves allocate their
+ *     serialized state and nothing for the backup.
+ * ----------------------------------------------------------------- */
+static void test_backup_ownership(bool threaded)
+{
+   const char *path = "sst_backup_lend.state";
+   void   *before   = NULL, *back = NULL;
+   int64_t n_before = -1, n_back = -2;
+   int i;
+
+   frontend_reset();
+   content_reset_savestate_backups();
+   filestream_delete(path);
+#ifdef HAVE_COMPRESSION
+   stub_settings.bools.savestate_file_compression = 0;
+#endif
+   core_fill(3 * TEST_SAVE_STATE_CHUNK);
+   memset(core_mem, 0x11, core_len);
+   content_save_state(path, true);
+   drain_states(threaded);
+   memset(core_mem, 0x22, core_len);
+   content_save_state(path, true);
+   drain_states(threaded);
+   if (!filestream_read_file(path, &before, &n_before))
+      n_before = -1;
+
+   memset(core_mem, 0x33, core_len);
+   okf(content_save_state(path, true), "lend: the overwrite is pushed");
+   okf(!content_undo_save_state(),
+         "lend: no undo while its backup is lent to the pending read");
+   drain_states(threaded);
+   okf(content_undo_save_state(), "lend: the new backup is undoable");
+   okf(!content_undo_save_state(), "lend: a second undo finds nothing");
+   drain_states(threaded);
+   if (!filestream_read_file(path, &back, &n_back))
+      n_back = -2;
+   okf(n_before > 0 && n_back == n_before
+         && !memcmp(before, back, (size_t)n_before),
+         "lend: the undo put the overwritten file back");
+
+   /* one overwrite to have a backup to lend from */
+   memset(core_mem, 0x44, core_len);
+   content_save_state(path, true);
+   drain_states(threaded);
+   alloc_count_begin();
+   for (i = 0; i < 4; i++)
+   {
+      memset(core_mem, 0x50 + i, core_len);
+      content_save_state(path, true);
+      drain_states(threaded);
+   }
+   alloc_count_end();
+   if (big_allocs != 4)
+      printf("   %d state-sized allocations for 4 overwrite saves\n",
+            big_allocs);
+   okf(big_allocs == 4,
+         "reuse: an overwrite save allocates its state, its backup nothing");
+
+   free(before);
+   free(back);
+   filestream_delete(path);
+}
+
+/* -----------------------------------------------------------------
+ * A load into the core waits for the core's second frame.
+ *
+ *     Held on the frame thread, with a task of that thread's looking
+ *     at the frame count once a check: the load's own handler, on the
+ *     task thread, used to read the count itself as the frame loop
+ *     wrote it. Under either queue.
+ * ----------------------------------------------------------------- */
+static void gate_checks(bool threaded, int n)
+{
+   int i;
+   for (i = 0; i < n; i++)
+   {
+      task_queue_check();
+      /* time for a task thread to do what it should not */
+      if (threaded)
+         retro_sleep(1);
+   }
+}
+
+static void gate_settle(bool threaded)
+{
+   if (threaded)
+      pump_threaded();
+   else
+      pump(20000);
+}
+
+static void okl(int cond, const char *lane, const char *what)
+{
+   char msg[160];
+   snprintf(msg, sizeof(msg), "%s: %s", lane, what);
+   okf(cond, msg);
+}
+
+static void test_load_waits_for_frames(bool threaded)
+{
+   const char *path = "sst_gate.state";
+   const char *lane = threaded ? "threaded queue" : "queue";
+   size_t sz        = 3 * TEST_SAVE_STATE_CHUNK + 5;
+   uint8_t *expect;
+
+   frontend_reset();
+   core_fill(sz);
+   expect = (uint8_t*)malloc(sz);
+   memcpy(expect, core_mem, sz);
+   filestream_delete(path);
+
+   content_save_state(path, true);
+   gate_settle(threaded);
+   memset(core_mem, 0xA5, sz);
+
+   /* into the undo buffer is not into the core: no wait */
+   stub_video.frame_count = 0;
+   okl(content_load_state(path, true, false),
+       lane, "a load into the undo buffer is taken before the second frame");
+   gate_settle(threaded);
+   okl(!queue_busy() && !content_load_state_in_progress(NULL),
+       lane, "and does not wait for it");
+
+   told_calls = 0;
+   okl(content_load_state_notify(path, false, false, told_cb, NULL),
+       lane, "a load before the second frame is taken");
+   okl(content_load_state_in_progress(NULL),
+       lane, "and counts as pending");
+   gate_checks(threaded, 50);
+   okl(memcmp(expect, core_mem, sz) != 0 && !told_calls,
+       lane, "nothing is loaded before the first frame");
+   stub_video.frame_count = 1;
+   gate_checks(threaded, 50);
+   okl(memcmp(expect, core_mem, sz) != 0 && !told_calls
+         && content_load_state_in_progress(NULL),
+       lane, "nor before the second");
+
+   stub_video.frame_count = 2;
+   gate_settle(threaded);
+   okl(memcmp(expect, core_mem, sz) == 0,
+       lane, "the state loads once the second frame is in");
+   okl(told_calls == 1 && !told_error && !queue_busy()
+         && !content_load_state_in_progress(NULL),
+       lane, "its caller is told, and nothing is left waiting");
+
+   /* content closed while one waits: its caller is told it did not
+    * happen, and the next load is not kept waiting by what is left */
+   memset(core_mem, 0xA5, sz);
+   stub_video.frame_count = 0;
+   told_calls = 0;
+   okl(content_load_state_notify(path, false, false, told_cb, NULL),
+       lane, "a second load before the second frame is taken");
+   gate_checks(threaded, 5);
+   content_reset_savestate_backups();
+   okl(told_calls == 1 && told_error
+         && !content_load_state_in_progress(NULL),
+       lane, "a waiting load is told when the content goes");
+   stub_video.frame_count = 1000;
+   gate_settle(threaded);
+   okl(!queue_busy() && memcmp(expect, core_mem, sz) != 0,
+       lane, "and is not loaded afterwards");
+   told_calls = 0;
+   okl(content_load_state_notify(path, false, false, told_cb, NULL),
+       lane, "a load after that is taken");
+   gate_settle(threaded);
+   okl(told_calls == 1 && !told_error
+         && memcmp(expect, core_mem, sz) == 0,
+       lane, "and loads");
+
+   free(expect);
+   filestream_delete(path);
+}
+
+/* -----------------------------------------------------------------
+ * A session's state: console 0's MEM block first, then a CONS block
+ * per console 1..N-1, every one checked before any console loads.
+ * Each message names a failure, so only a failure prints it.
+ * ----------------------------------------------------------------- */
+static int session_failed;
+
+static void session_check(int cond, const char *msg)
+{
+   if (!cond)
+   {
+      fail(msg);
+      session_failed = 1;
+   }
+}
+
+static uint32_t session_le32(const uint8_t *p)
+{
+   return ((uint32_t)p[3] << 24) | ((uint32_t)p[2] << 16)
+        | ((uint32_t)p[1] <<  8) |  (uint32_t)p[0];
+}
+
+/* The end of console index's block at at, or 0 if it is not there */
+static size_t session_cons_end(const uint8_t *buf, size_t at,
+      unsigned index, size_t len, uint8_t fill)
+{
+   const uint8_t *p = buf + at;
+   size_t i;
+   if (     memcmp(p, "CONS", 4)
+         || session_le32(p + 4) != 8 + len
+         || session_le32(p + 8) != index
+         || session_le32(p + 12) != 0)
+      return 0;
+   for (i = 0; i < len; i++)
+      if (p[16 + i] != fill)
+         return 0;
+   return at + 8 + ((8 + len + 7) & ~(size_t)7);
+}
+
+/* p lies in base's len bytes at a multiple of 8 from base */
+static int session_at_8(uintptr_t p, const uint8_t *base, size_t len)
+{
+   return p >= (uintptr_t)base && p < (uintptr_t)base + len
+         && !((p - (uintptr_t)base) & 7);
+}
+
+static void test_session_blocks(void)
+{
+   const char *path      = "sst_session.state";
+   const char *auto_path = "sst_session_auto.state";
+   size_t   mem          = 36;
+   size_t   cons1        = 8 + 8 + ((mem + 7) & ~(size_t)7);
+   size_t   cons2        = cons1 + 8 + 24;
+   size_t   expect       = cons2 + 8 + 32 + 8;
+   size_t   at           = 0;
+   size_t   size, plain_len, cut_len, dup_len, big_len;
+   void    *file_buf     = NULL;
+   int64_t  written      = 0;
+   uint8_t *buf, *plain, *rw, *cut, *dup, *big, *raw;
+   unsigned ser_at_push;
+   int      ser_aligned;
+
+   frontend_reset();
+   core_fill(mem);
+   filestream_delete(path);
+   filestream_delete(auto_path);
+   memset(session_ser, 0, sizeof(session_ser));
+   memset(session_unser, 0, sizeof(session_unser));
+   core0_unser     = 0;
+   session_failed  = 0;
+   session_pending = 3;
+
+   size = content_get_serialized_size();
+   set_save_state_in_background(true);
+   content_save_state(path, true);
+   ser_at_push = session_ser[1] + session_ser[2];
+   set_save_state_in_background(false);
+   pump(1000);
+   session_check(ser_at_push == 2,
+         "session blocks: a console was not serialized at the push");
+   if (!filestream_read_file(path, &file_buf, &written))
+      written = 0;
+   buf = (uint8_t*)file_buf;
+
+   session_check(buf && (size_t)written == size
+         && !memcmp(buf + 8, "MEM ", 4),
+         "session blocks: MEM is not first");
+   session_check(buf && (size_t)written == expect
+         && session_le32(buf + 12) == mem
+         && (at = session_cons_end(buf, cons1, 1, 16, 0xA1)) == cons2
+         && (at = session_cons_end(buf, at, 2, 24, 0xA2)) != 0
+         && !memcmp(buf + at, "END ", 4) && at + 8 == expect,
+         "session blocks: the console blocks");
+   if (!buf)
+   {
+      session_pending = 0;
+      return;
+   }
+
+   rw = (uint8_t*)malloc((size_t)written);
+   session_check(content_get_serialized_size_rewind() == (size_t)written
+         && content_serialize_state_rewind(rw, (size_t)written)
+         && !memcmp(rw, buf, (size_t)written),
+         "session blocks: rewind's state is not the session's");
+   ser_aligned = session_at_8(session_ser_at[1], rw, (size_t)written)
+         && session_at_8(session_ser_at[2], rw, (size_t)written);
+   free(rw);
+
+   session_check(content_deserialize_state(buf, (size_t)written)
+         && session_unser[1] == 1 && session_unser[2] == 1
+         && core0_unser == 1,
+         "session blocks: a console's state did not load");
+   session_check(ser_aligned
+         && session_at_8(session_unser_at[1], buf, (size_t)written)
+         && session_at_8(session_unser_at[2], buf, (size_t)written),
+         "session blocks: a console's state is not 8-aligned");
+
+   session_pending = 0;
+   session_check(content_deserialize_state(buf, (size_t)written)
+         && core0_unser == 2 && session_unser[1] == 1,
+         "session blocks: today's reader did not load console 1's part");
+   plain_len = content_get_serialized_size();
+   plain     = (uint8_t*)malloc(plain_len);
+   content_serialize_state_rewind(plain, plain_len);
+
+   session_pending = 3;
+   cut_len = cons2 + 8 + 20;
+   if (cut_len > (size_t)written)
+      cut_len = (size_t)written;
+   cut = (uint8_t*)malloc(cut_len);
+   memcpy(cut, buf, cut_len);
+   session_check(!content_deserialize_state(cut, cut_len)
+         && core0_unser == 2 && session_unser[1] == 1,
+         "session blocks: a short state unserialized a console");
+   free(cut);
+
+   /* console 1's block in console 2's place: the count and sizes hold */
+   dup_len = (size_t)written;
+   dup     = (uint8_t*)malloc(dup_len);
+   memcpy(dup, buf, dup_len);
+   if (dup_len == expect)
+   {
+      memcpy(dup + cons2, buf + cons1, cons2 - cons1);
+      memcpy(dup + cons2 + (cons2 - cons1), "END \0\0\0\0", 8);
+      dup_len = cons2 + (cons2 - cons1) + 8;
+   }
+   session_check(!content_deserialize_state(dup, dup_len)
+         && core0_unser == 2 && session_unser[1] == 1,
+         "session blocks: a console's block loaded twice");
+   free(dup);
+
+   /* console 1's block holding 24 bytes where its state has 16 */
+   big_len = (size_t)written;
+   big     = (uint8_t*)malloc(big_len + 8);
+   memcpy(big, buf, big_len);
+   if (big_len == expect)
+   {
+      memcpy(big + cons1 + 16 + 24, buf + cons2, big_len - cons2);
+      memset(big + cons1 + 16, 0xA1, 24);
+      big[cons1 + 4] = 8 + 24;
+      big_len       += 8;
+   }
+   session_check(!content_deserialize_state(big, big_len)
+         && core0_unser == 2 && session_unser[1] == 1,
+         "session blocks: an oversized console block unserialized a console");
+   free(big);
+
+   raw = (uint8_t*)malloc(mem);
+   memcpy(raw, core_mem, mem);
+   session_check(!content_deserialize_state(plain, plain_len)
+         && !content_deserialize_state(raw, mem)
+         && core0_unser == 2,
+         "session blocks: a state without the console blocks loaded");
+   free(raw);
+   free(plain);
+
+   session_check(!content_auto_save_state(auto_path)
+         && file_size(auto_path) < 0,
+         "session blocks: an auto state was saved in a session");
+
+   session_len[2] = 0;
+   session_check(content_get_serialized_size() == 0,
+         "session blocks: states on with a console that cannot serialize");
+   session_len[2] = 24;
+
+   if (!session_failed)
+      ok("session blocks: consoles 1+ save, load and check as CONS blocks");
+
+   session_pending = 0;
+   free(file_buf);
+   filestream_delete(path);
+   filestream_delete(auto_path);
+}
+
 static int run_default_lane(void)
 {
    printf("== task_save.c I/O regression oracle ==\n");
@@ -1097,6 +2252,7 @@ static int run_default_lane(void)
          "round-trip is byte-exact at one quantum per tick");
    test_close_waits_for_save();
    test_serialize_failure();
+   test_failed_save_keeps_old();
    test_background_serialize_timing();
    test_open_failure();
    test_truncated_state();
@@ -1106,6 +2262,22 @@ static int run_default_lane(void)
    test_undo_snapshot_grows();
    test_undo_snapshot_failure_keeps_previous();
    test_undo_allocates_nothing();
+   test_notify_without_allocation();
+   test_overwrite_keeps_slot(false);
+   test_load_held_behind_save();
+   test_load_waits_for_frames(false);
+   test_pending_file_ownership();
+   test_pruned_queued_backup();
+   test_queued_conversion_failure();
+   test_close_with_pending_load(false);
+   test_close_after_backup(false);
+   test_task_failure_recovery(false);
+   test_ram_flush_retry(false);
+#ifdef HAVE_COMPRESSION
+   test_undo_save_restores_file(false);
+#endif
+   test_backup_ownership(false);
+   test_session_blocks();
 
    content_reset_savestate_backups();
    task_queue_deinit();
@@ -1121,6 +2293,16 @@ static int run_threaded_lane(void)
    task_queue_init(true, msg_push_stub);
 
    test_threaded_roundtrip();
+   test_load_waits_for_frames(true);
+   test_overwrite_keeps_slot(true);
+   test_close_with_pending_load(true);
+   test_close_after_backup(true);
+   test_task_failure_recovery(true);
+   test_ram_flush_retry(true);
+#ifdef HAVE_COMPRESSION
+   test_undo_save_restores_file(true);
+#endif
+   test_backup_ownership(true);
 
    content_reset_savestate_backups();
    task_queue_deinit();

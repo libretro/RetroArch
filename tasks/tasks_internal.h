@@ -50,6 +50,11 @@
 
 RETRO_BEGIN_DECLS
 
+#ifdef HAVE_BLUETOOTH
+bool task_push_bluetooth_scan(retro_task_callback_t cb);
+#endif
+
+
 typedef struct nbio_buf
 {
    void *buf;
@@ -96,15 +101,25 @@ bool task_nbio_slice_within_budget(void *ud, size_t avail, size_t len);
 void task_window_progress_cb(retro_task_t *task);
 
 #ifdef HAVE_NETWORKING
+#include <net/net_http.h>
 typedef struct
 {
    char *data;
-   struct string_list *headers;
+   /* Response headers, one block of NUL-terminated "Name: value"
+    * lines ending in an empty line; walk with net_http_header_next().
+    * Owned here, freed with free(). */
+   char *headers;
    size_t len;
    int status;
 } http_transfer_data_t;
 
 void *task_push_http_transfer(const char *url, bool mute, const char *type,
+      retro_task_callback_t cb, void *userdata);
+
+/* Like task_push_http_transfer, with request body and extra headers;
+ * a 3xx reply is returned to @cb as-is rather than followed. */
+void *task_push_http_transfer_no_redirect(const char *url,
+      const char *method, const char *data, const char *headers, bool mute,
       retro_task_callback_t cb, void *userdata);
 
 void *task_push_http_transfer_with_user_agent(const char *url, bool mute, const char *type,
@@ -127,18 +142,33 @@ void *task_push_http_transfer_with_content(const char *url, const char *method,
    bool headers_accept_err, const char *headers,
    retro_task_callback_t cb, void *user_data);
 
+/* The same with a body of @len bytes pulled from @source as the socket
+ * takes them, so the body is never held whole in memory. @rewind
+ * restarts it for a replay on a fresh connection; NULL means the
+ * request is never replayed. */
+void *task_push_http_transfer_with_source(const char *url, const char *method,
+   net_http_source_t source, net_http_source_rewind_t rewind,
+   void *source_data, size_t len, const char *content_type, bool mute,
+   bool headers_accept_err, const char *headers,
+   retro_task_callback_t cb, void *user_data);
+
 void *task_push_webdav_stat(const char *url, bool mute, const char *headers,
       retro_task_callback_t cb, void *userdata);
 void *task_push_webdav_mkdir(const char *url, bool mute, const char *headers,
       retro_task_callback_t cb, void *userdata);
-void *task_push_webdav_put(const char *url, const void *put_data, size_t len, bool mute, const char *headers,
-      retro_task_callback_t cb, void *userdata);
+/* PUT a body of @len bytes pulled from @source as the socket takes
+ * them, holding one send buffer rather than the whole file. @rewind
+ * restarts the body for a replay on a fresh connection; NULL means the
+ * request is never replayed. */
+void *task_push_webdav_put_stream(const char *url, net_http_source_t source,
+      net_http_source_rewind_t rewind, void *source_data, size_t len, bool mute,
+      const char *headers, retro_task_callback_t cb, void *user_data);
 void *task_push_webdav_delete(const char *url, bool mute, const char *headers,
       retro_task_callback_t cb, void *userdata);
 void *task_push_webdav_move(const char *url, const char *dest, bool mute, const char *headers,
       retro_task_callback_t cb, void *userdata);
-
-bool task_push_bluetooth_scan(retro_task_callback_t cb);
+void *task_push_webdav_copy(const char *url, const char *dest, bool mute, const char *headers,
+      retro_task_callback_t cb, void *userdata);
 
 bool task_push_wifi_scan(retro_task_callback_t cb);
 bool task_push_wifi_enable(retro_task_callback_t cb);
@@ -198,6 +228,13 @@ bool task_push_pl_thumbnail_download(
 
 #endif
 
+#if defined(HAVE_KEYCHAIN) && defined(HAVE_CRYPTO) && defined(HAVE_CONFIGFILE)
+/* Unlocks a keychain moved from another machine with @passphrase, or
+ * sets it as the keychain's passphrase; empty removes the passphrase.
+ * The key derivation runs as a task, the result is a notification. */
+bool task_push_keychain_passphrase(const char *passphrase);
+#endif
+
 /* Core backup/restore tasks */
 
 /* NOTE 1: If CRC is set to 0, CRC of core_path file will
@@ -206,21 +243,59 @@ bool task_push_pl_thumbnail_download(
  * name will be determined automatically
  * > core_display_name *must* be set to a non-empty
  *   string if task_push_core_backup() is *not* called
- *   on the main thread */
+ *   on the main thread
+ * NOTE 3: @cb, if set, is called with @user_data when the
+ * task retires, on the thread that retires the queue, once
+ * for every task this returns */
 void *task_push_core_backup(
       const char *core_path, const char *core_display_name,
       uint32_t crc, enum core_backup_mode backup_mode,
       size_t auto_backup_history_size,
-      const char *dir_core_assets, bool mute);
+      const char *dir_core_assets, bool mute,
+      retro_task_callback_t cb, void *user_data);
+
+/* An automatic backup that also installs a new core: @staged_path,
+ * extracted on the same volume as @core_path, replaces @core_path,
+ * and the core it replaces is moved into the backups as it is rather
+ * than compressed into them; where it cannot be moved it is copied as
+ * task_push_core_backup() would.  @cb gets an error exactly when the
+ * new core could not be installed. */
+void *task_push_core_backup_install(
+      const char *core_path, const char *staged_path,
+      const char *core_display_name, uint32_t crc,
+      size_t auto_backup_history_size,
+      const char *dir_core_assets, bool mute,
+      retro_task_callback_t cb, void *user_data);
+
+struct core_check;
 
 /* NOTE: If 'core_loaded' is true, menu stack should be
- * flushed if task_push_core_restore() returns true */
+ * flushed if task_push_core_restore() returns true.
+ * own_backup: from RetroArch's own backup list, so it may be an older
+ * build. warned: Install and Trust's check, which the core installed
+ * must still match; NULL otherwise. */
 bool task_push_core_restore(const char *backup_path,
       const char *dir_libretro,
-      bool *core_loaded);
+      bool *core_loaded, bool own_backup,
+      const struct core_check *warned);
 
 bool task_push_pl_manager_reset_cores(const playlist_config_t *playlist_config);
 bool task_push_pl_manager_clean_playlist(const playlist_config_t *playlist_config);
+
+/* Matches the playlist's entries to the thumbnails on disk, once a
+ * session, through <playlist>.lpl.thumbs. Main thread. @playlist is the
+ * caller's loaded copy, or NULL; history and favourites read core info
+ * from it for entries without a db_name. Nothing of it is kept. */
+bool task_push_pl_thumbnail_match(const playlist_config_t *playlist_config,
+      playlist_t *playlist, const char *dir_thumbnails,
+      const char *dir_database, bool allow_non_png, bool other_regions);
+/* An on-demand download saved under another name than the label:
+ * shown for the entry only if it matches it under @other_regions,
+ * while the store still matches under that rule. Main thread. */
+bool task_pl_thumbnail_match_note_download(const char *playlist_path,
+      const char *content_path, const char *label, const char *system,
+      unsigned type, const char *file_name, bool allow_non_png,
+      bool other_regions);
 
 /* downscale_cap: if non-zero, the decoded image is capped to this many
  * pixels on its longest side before upload, preserving aspect ratio.
@@ -232,6 +307,23 @@ bool task_push_pl_manager_clean_playlist(const playlist_config_t *playlist_confi
 bool task_push_image_load(const char *fullpath,
       bool supports_rgba, unsigned upscale_threshold,
       unsigned downscale_cap,
+      retro_task_callback_t cb, void *userdata);
+
+enum task_image_load_flags
+{
+   /* Decode in R,G,B,A memory order rather than ARGB words */
+   TASK_IMAGE_LOAD_RGBA = (1 << 0),
+   /* The caller uploads the image and takes RGBA half floats - linear
+    * scRGB, ->fp16 set - which an HDR video still is then decoded as
+    * wherever the driver offers IMAGE_PIXFMT_FP16. Such a still
+    * is never resampled: upscale_threshold and downscale_cap pass it
+    * by. Without the flag no load returns half floats. */
+   TASK_IMAGE_LOAD_HDR  = (1 << 1)
+};
+
+/* task_push_image_load with its options as TASK_IMAGE_LOAD_* bits. */
+bool task_push_image_load_ex(const char *fullpath, unsigned load_flags,
+      unsigned upscale_threshold, unsigned downscale_cap,
       retro_task_callback_t cb, void *userdata);
 
 /* For an image-load task whose file is a video (WEBM/MP4): take
@@ -259,26 +351,131 @@ bool task_image_detach_video_stream(retro_task_t *task,
  * already answer. */
 int task_image_png_probe(retro_task_t *task);
 
-/* Async icon/texture loading.  generation_ptr must point to a static
- * variable in the calling module (not a heap struct field). */
-bool task_push_icon_load(const char *fullpath,
-      bool supports_rgba,
-      uintptr_t *target_texture,
-      uint64_t generation,
-      uint64_t *generation_ptr);
+/* A set of stills decoded together, across the cores at once: @n
+ * whole files at @paths, decoded and resampled as
+ * task_push_image_load_ex does each. On the main thread @cb is then
+ * called once per file, in order, with the image (NULL when the file
+ * could not be decoded or the set was cancelled; the caller's to free
+ * otherwise), the PNG verdict task_image_png_probe would give, and
+ * that file's @item_uds entry. @tag is the caller's, for
+ * task_image_set_tag. Video files take task_push_image_load_ex: a set
+ * has no decoder stream to hand over. The set decodes in one go on the
+ * task worker, so it is for a threaded task queue only; without one it
+ * would hold the main thread for all of it. */
+typedef void (*task_image_set_cb_t)(struct texture_image *img,
+      int png_probe, void *item_ud);
+bool task_push_image_load_set(const char *const *paths,
+      void *const *item_uds, unsigned n, unsigned load_flags,
+      unsigned upscale_threshold, unsigned downscale_cap,
+      task_image_set_cb_t cb, uint64_t tag);
+
+/* The @tag an image set task was pushed with; false for any other
+ * task. Safe from a task_queue_find predicate. */
+bool task_image_set_tag(retro_task_t *task, uint64_t *tag);
+
+/* A content scan's outcome, handed to its callback as task_data and
+ * valid only during the call.  Counts cover every playlist the scan
+ * writes; errors are files it could not read. */
+typedef struct
+{
+   unsigned added;
+   unsigned duplicates;
+   unsigned unmatched;
+   unsigned errors;
+   bool     failed;
+} task_dbscan_result_t;
 
 #ifdef HAVE_LIBRETRODB
-bool task_push_dbscan(
-      const char *playlist_directory,
-      const char *content_database,
-      const char *fullpath,
-      bool directory, bool show_hidden_files,
-      retro_task_callback_t cb);
+/* Scans @fullpath, a directory or a single file, against the content
+ * databases; the database and playlist directories come from the
+ * settings.  @cb gets @user_data.  False while a chain runs. */
+bool task_push_dbscan(const char *fullpath, retro_task_callback_t cb,
+      void *user_data);
+
+/* As task_push_dbscan(), for a @fullpath known to be a folder
+ * (@is_dir) or a file. */
+bool task_push_dbscan_known(const char *fullpath, bool is_dir,
+      retro_task_callback_t cb, void *user_data);
 #endif
+
+struct manual_content_scan_overrides;
+
+enum task_dbscan_item_kind
+{
+   TASK_DBSCAN_ITEM_PATH = 0,     /* --scan */
+   TASK_DBSCAN_ITEM_REFRESH,      /* --scan-refresh */
+   TASK_DBSCAN_ITEM_REFRESH_ALL   /* --scan-refresh-all, Refresh All */
+};
+
+typedef struct
+{
+   char *arg;  /* as typed; NULL for REFRESH_ALL */
+   struct manual_content_scan_overrides *overrides; /* NULL: none */
+   enum task_dbscan_item_kind kind;
+} task_dbscan_item_t;
+
+enum task_dbscan_outcome
+{
+   TASK_DBSCAN_RAN = 0,   /* res holds the counts */
+   TASK_DBSCAN_FAILED,
+   TASK_DBSCAN_SKIPPED
+};
+
+typedef struct
+{
+   /* Each --scan and each playlist; a group counts all its members. */
+   unsigned ran;     /* ran and did not fail */
+   unsigned added;   /* of those, the ones that added an entry */
+   unsigned failed;
+   unsigned skipped;
+   bool     cancelled;
+} task_dbscan_chain_result_t;
+
+typedef void (*task_dbscan_item_cb_t)(const char *name,
+      enum task_dbscan_outcome outcome,
+      const task_dbscan_result_t *res, void *user_data);
+typedef void (*task_dbscan_chain_cb_t)(
+      const task_dbscan_chain_result_t *res, void *user_data);
+
+/* Runs @items in order, one task at a time: each step is pushed from
+ * the last one's callback, and a cancelled task ends the run.  The
+ * chain owns @items from the call, whatever it returns.  @item_cb: once
+ * per scan, failed item or skipped playlist; @done_cb: once at the end,
+ * from a task callback.  @res is valid during the call only.  False,
+ * calling neither, if out of memory or while a chain or a manual scan
+ * runs.  Main thread only. */
+bool task_push_dbscan_chain(task_dbscan_item_t *items, size_t count,
+      task_dbscan_item_cb_t item_cb, task_dbscan_chain_cb_t done_cb,
+      void *user_data);
+
+/* Main thread only. */
+bool task_dbscan_chain_is_running(void);
+
+/* False while task_push_dbscan_chain() would refuse: a chain or a
+ * manual scan runs.  Main thread only. */
+bool task_dbscan_chain_can_start(void);
+/* A scan asked for while a chain runs would use the settings the chain
+ * last loaded: true, with the message shown, when it must be refused. */
+bool task_dbscan_chain_refuse(void);
+/* The same for a new chain, which also waits for a running scan. */
+bool task_dbscan_chain_refuse_start(void);
 
 bool task_push_manual_content_scan(
       bool do_menu_refresh,
-      retro_task_callback_t user_cb);
+      retro_task_callback_t user_cb, void *user_data);
+
+#ifdef HAVE_LIBRETRODB
+/* One scan of the manual scan settings' folder for the playlists named
+ * in @group, each named after an installed database: only those
+ * databases are matched, each match goes to its database's playlist,
+ * and every member is cleared when overwriting, validated and given
+ * the settings, new entries or not.  False unless the settings are a
+ * strict database scan.  @group is copied; @cli_name labels the --scan
+ * lines, NULL for the folder.  @user_cb gets the whole group's counts.
+ * Main thread only. */
+bool task_push_manual_content_scan_group(const struct string_list *group,
+      const char *cli_name, retro_task_callback_t user_cb, void *user_data);
+#endif
 
 #ifdef HAVE_OVERLAY
 bool task_push_overlay_load_default(
@@ -330,6 +527,43 @@ void *task_push_decompress(
       void *frontend_userdata,
       bool mute);
 
+/* As task_push_decompress(), and members whose file is unchanged since
+ * the last extraction of this archive into @target_dir are not rewritten.
+ * Only for a .zip or .apk: any other source is extracted in full. */
+void *task_push_decompress_skip_unchanged(
+      const char *source_file,
+      const char *target_dir,
+      const char *target_file,
+      const char *subdir,
+      const char *valid_ext,
+      retro_task_callback_t cb,
+      void *user_data,
+      void *frontend_userdata,
+      bool mute);
+
+typedef struct decompress_manifest decompress_manifest_t;
+
+/* Only builds the path "<target_dir>/.<basename of archive_path>.crc": no I/O.
+ * NULL on an empty argument or no memory. */
+decompress_manifest_t *decompress_manifest_new(const char *target_dir,
+      const char *archive_path);
+/* NULL is fine; writes nothing */
+void decompress_manifest_free(decompress_manifest_t *m);
+
+/* True when a line has @name, @size and @crc and path_get_mtime(@path)
+ * now returns the line's mtime, or a value 1 second either side of it. */
+bool decompress_manifest_unchanged(decompress_manifest_t *m, const char *name,
+      const char *path, uint64_t size, uint32_t crc);
+/* The member now being written to @path; it has no line yet. */
+void decompress_manifest_begin(decompress_manifest_t *m, const char *name,
+      const char *path, uint64_t size, uint32_t crc);
+/* The walk stopped on a member that failed after it started: that
+ * member gets no line, and a later save is not clean. */
+void decompress_manifest_abort(decompress_manifest_t *m);
+/* @clean: the walk reached its end without an error.  False only when
+ * a write was needed and failed. */
+bool decompress_manifest_save(decompress_manifest_t *m, bool clean);
+
 void task_file_load_handler(retro_task_t *task);
 
 bool take_screenshot(
@@ -337,12 +571,46 @@ bool take_screenshot(
       const char *path, bool silence,
       bool has_valid_framebuffer, bool fullpath, bool use_thread);
 
+/* What take_screenshot_notify()'s callback is told, as its task_data */
+struct screenshot_result
+{
+   const char *path;
+   /* The PNG, base64, read back on the task's thread once written; NULL
+    * past SCREENSHOT_IMAGE_MAX, for another format, or written without a
+    * task */
+   const char *png_base64;
+   size_t      png_base64_len;
+   /* the picture's size */
+   unsigned    width;
+   unsigned    height;
+};
+
+/* The largest PNG handed back to the callback */
+#define SCREENSHOT_IMAGE_MAX (4 * 1024 * 1024)
+
+/* @cb, when it returns true, is told once the screenshot is written:
+ * task_data is a struct screenshot_result, and error is set if it could
+ * not be. Without @use_thread that is before this returns, with no task
+ * and no image. */
+bool take_screenshot_notify(
+      const char *screenshot_dir,
+      const char *path, bool silence,
+      bool has_valid_framebuffer, bool fullpath, bool use_thread,
+      retro_task_callback_t cb, void *user_data);
+
+/* The frame on screen, scaled to fit @max_width by @max_height and never
+ * up, as a PNG for @cb alone: struct screenshot_result's png_base64,
+ * with an empty path. Nothing is written and nothing shown; always a
+ * task, so @cb runs on a later frame. */
+bool take_frame_notify(unsigned max_width, unsigned max_height,
+      retro_task_callback_t cb, void *user_data);
+
 bool event_load_save_files(bool is_sram_load_disabled);
 
 bool content_savefile_is_live(const char *path);
 
 bool event_save_files(bool sram_used, bool compress_files,
-      const char *path_cheat_database);
+      const char *path_cheat_database, const char *path_cheat_user);
 
 void path_init_savefile_rtc(const char *savefile_path);
 
@@ -367,11 +635,21 @@ enum autoconfig_handle_flags
     *
     * This is used in the SDL3 driver, for instance, where mappings are provided directly.
     */
-   AUTOCONF_FLAG_HAS_STANDARD_MAPPING = (1 << 3)
+   AUTOCONF_FLAG_HAS_STANDARD_MAPPING = (1 << 3),
+   /**
+    * Device reported again while it stays connected: it keeps the Plays As
+    * entry it holds, or none, and takes no other.
+    *
+    * @see input_autoconfigure_reconnect()
+    */
+   AUTOCONF_FLAG_RECONNECT = (1 << 4)
 };
 
 void input_autoconfigure_blissbox_override_handler(
       int vid, int pid, char *device_name, size_t len);
+/* From a thread other than the main one, a connect or disconnect is
+ * handed to the main thread and returns true once it is queued; what
+ * it does is decided there. */
 bool input_autoconfigure_connect(
       const char *name,
       const char *display_name,
@@ -389,9 +667,33 @@ bool input_autoconfigure_connect_ex(
       unsigned vid,
       unsigned pid,
       uint8_t flags);
+/* As input_autoconfigure_connect(), from a driver that tells apart
+ * controllers of one model: @uniq is the controller's own serial or
+ * Bluetooth address, "" when it has none and @phys, where it is
+ * plugged in, tells it apart instead. */
+bool input_autoconfigure_connect_uniq(
+      const char *name,
+      const char *display_name,
+      const char *phys,
+      const char *uniq,
+      const char *driver,
+      unsigned port,
+      unsigned vid,
+      unsigned pid);
 bool input_autoconfigure_disconnect(
       unsigned port, const char *name);
 bool input_autoconfigure_reconnect(unsigned port);
+/* The controller in @slot placed again as its connect placed it, with
+ * any it pushes off a port; @slot MAX_USERS: those a change of Max
+ * Users moves. No driver restarted. Main thread. */
+void input_autoconfigure_reallocate_ports(unsigned slot);
+/* An override was loaded or unloaded from the menu: the controllers
+ * the reload moved are placed again at once, @before from
+ * input_config_plays_as_players() taken before it. Main thread. */
+void input_autoconfigure_plays_as_reread(const uint8_t *before);
+#if defined(HAVE_TEST_DRIVERS) || defined(HAVE_OPENXR)
+bool input_autoconfigure_pending(void);
+#endif
 
 void set_save_state_in_background(bool state);
 void set_save_state_disable_undo(bool disable);
@@ -419,7 +721,10 @@ extern const char* const input_builtin_autoconfs[];
 
 /* cloud sync tasks */
 void task_push_cloud_sync_update_driver(void);
-void task_push_cloud_sync(void);
+/* The cb parameter is the callback that's called when the sync is done.
+ * Its error argument is non-NULL when the sync failed or finished with
+ * failures or conflicts. Returns false if no sync was queued. */
+bool task_push_cloud_sync(retro_task_callback_t cb, void *user_data);
 void task_push_cloud_sync_resolve_keep_local(void);
 void task_push_cloud_sync_resolve_keep_server(void);
 

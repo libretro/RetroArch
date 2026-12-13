@@ -10,6 +10,12 @@ endif
 
 include config.mk
 
+# The absolute include paths configure found on the system
+# (/usr/local/include on the BSDs, /opt/vc/include, ...) are searched after
+# the tree's own; the relative ones (gfx/include/ANGLE) are the tree's.
+SYSTEM_INCLUDE_DIRS := $(filter -I/%,$(INCLUDE_DIRS))
+INCLUDE_DIRS        := $(filter-out -I/%,$(INCLUDE_DIRS))
+
 # Put your favorite compile flags in this file, if you want different defaults than upstream.
 # Do not attempt to create that file upstream.
 # (It'd be better to put this comment in that file, but .gitignore doesn't work on files that exist in the repo.)
@@ -72,6 +78,23 @@ endif
 
 include Makefile.common
 
+# Set shader include paths before sanitizer flags snapshot CFLAGS/CXXFLAGS.
+ifeq ($(HAVE_PYROWAVE),1)
+PYROWAVE_GENERATED_DIR := libretro-common/formats/pyrowave/shaders
+DEF_FLAGS += -I$(PYROWAVE_GENERATED_DIR)
+endif
+ifneq ($(filter 1,$(HAVE_D3D10) $(HAVE_D3D11) $(HAVE_D3D12)),)
+D3D_SHADER_GENERATED_DIR := gfx/common
+DEF_FLAGS += -I$(D3D_SHADER_GENERATED_DIR)
+endif
+
+# Only version_git.c reads the commit hash: on every other command
+# line it would make a new commit miss ccache's direct mode.
+ifneq ($(GIT_VERSION),)
+   DEFINES := $(filter-out -DGIT_VERSION=%,$(DEFINES))
+   $(OBJDIR)/version_git.o: DEFINES += -DGIT_VERSION=$(GIT_VERSION)
+endif
+
 ifeq ($(shell $(CC) -v 2>&1 | grep -c "clang"),1)
    DEF_FLAGS += -Wno-invalid-source-encoding -Wno-incompatible-ms-struct
 endif
@@ -79,7 +102,7 @@ endif
 ifeq ($(shell $(CC) -v 2>&1 | grep -c "tcc"),1)
    MD = -MD
 else
-   MD = -MMD
+   MD = -MMD -MP
 endif
 
 HEADERS = $(wildcard */*/*.h) $(wildcard */*.h) $(wildcard *.h)
@@ -113,11 +136,32 @@ endif
 
 ifneq ($(CXX_BUILD), 1)
    ifneq ($(C89_BUILD),)
-      # The shader sources built into gfx/drivers/gl_shaders are longer
+      # The shader sources built into gfx/drivers/gl*_shaders are longer
       # than the 509 characters C90 guarantees a compiler will take in a
       # string literal, which no declaration of ours can help: this lane
       # is here for declarations, comments and C99 syntax.
       CFLAGS += -std=c89 -ansi -pedantic -Werror=pedantic -Wno-long-long -Werror=declaration-after-statement -Wno-variadic-macros -Wno-overlength-strings
+      ifeq ($(OS), Darwin)
+         # Keep the SDK's long-long declarations visible in C89 mode.
+         CFLAGS += -U__STRICT_ANSI__
+         ifeq ($(shell $(CC) --version 2>&1 | head -n 1 | grep -c "clang"),1)
+            CFLAGS += -Wno-c99-extensions -Wno-c11-extensions
+         endif
+      endif
+      ifneq ($(findstring Win32,$(OS)),)
+         CFLAGS += -include libretro-common/include/compat/mingw_math.h
+      endif
+      ifeq ($(HAVE_PIPEWIRE), 1)
+         # The SPA headers are C99: read them as system headers, which
+         # takes them out of -pedantic, and give them __inline__. Newer
+         # ones declare in for loops, which no C89 compiler reads, so
+         # these three are built as gnu99 (the last -std given wins);
+         # their own declarations stay held before statements.
+         PIPEWIRE_C89_OBJ := $(addprefix $(OBJDIR)/,audio/drivers/pipewire.o \
+               audio/common/pipewire.o camera/drivers/pipewire.o)
+         $(PIPEWIRE_C89_OBJ): DEFINES += -std=gnu99 -Dinline=__inline__ \
+               $(patsubst -I%,-isystem %,$(filter -I%,$(PIPEWIRE_CFLAGS)))
+      endif
    else ifeq ($(HAVE_C99), 1)
       CFLAGS += $(C99_CFLAGS)
    endif
@@ -125,11 +169,18 @@ ifneq ($(CXX_BUILD), 1)
    CFLAGS += -D_GNU_SOURCE
 endif
 
-DEF_FLAGS += $(INCLUDE_DIRS) -Ideps
+# The tree's own headers come before any system or pkg-config path, so a
+# same-named header installed on the system cannot stand in for one of
+# ours.
+DEF_FLAGS := -I. $(INCLUDE_DIRS) -Ideps $(filter-out -I.,$(DEF_FLAGS)) \
+             $(SYSTEM_INCLUDE_DIRS)
 
 CFLAGS += $(DEF_FLAGS)
 CXXFLAGS += $(DEF_FLAGS) -D__STDC_CONSTANT_MACROS
 OBJCFLAGS :=  $(CFLAGS) -D__STDC_CONSTANT_MACROS
+ifneq ($(C89_BUILD),)
+   OBJCFLAGS := $(filter-out -std=c89 -ansi -pedantic -Werror=pedantic -Werror=declaration-after-statement,$(OBJCFLAGS)) $(C99_CFLAGS)
+endif
 
 ifeq ($(HAVE_CXX), 1)
    ifeq ($(CXX_BUILD), 1)
@@ -158,6 +209,15 @@ ifneq ($(SANITIZER),)
    CFLAGS   := -fsanitize=$(SANITIZER) $(CFLAGS)
    CXXFLAGS := -fsanitize=$(SANITIZER) $(CXXFLAGS)
    LDFLAGS  := -fsanitize=$(SANITIZER) $(LDFLAGS)
+endif
+
+# GFX_INSTRUMENT=1 counts what the image and surface paths do - uploads,
+# in-place updates, allocations, canvas copies, overlay pages - so the
+# budgets those paths are written to can be checked instead of argued.
+# Off by default: without it the counters do not exist and no call to
+# them survives the preprocessor.
+ifeq ($(GFX_INSTRUMENT), 1)
+   DEFINES += -DHAVE_GFX_INSTRUMENT
 endif
 
 ifneq ($(findstring $(GPERFTOOLS),profiler),)
@@ -217,7 +277,7 @@ $(foreach x,$(join $(addsuffix :,$(MOC_SRC)),$(MOC_HEADERS)),$(eval $x))
 
 $(MOC_OBJ):
 	@$(if $(Q), $(shell echo echo CXX $<),)
-	$(Q)$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(DEFINES) -MMD -c -o $@ $<
+	$(Q)$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(DEFINES) -MMD -MP -c -o $@ $<
 
 $(foreach x,$(join $(addsuffix :,$(MOC_OBJ)),$(MOC_SRC)),$(eval $x))
 
@@ -225,8 +285,15 @@ ifeq ($(MAKECMDGOALS),clean)
 config.mk:
 else
 -include $(RARCH_OBJ:.o=.d)
+# A header that dependency files from an older build still name, but
+# that has since been removed, rebuilds what named it instead of
+# stopping the build.
+%.h: ;
 ifeq ($(HAVE_CONFIG_MK),)
-config.mk: configure qb/*
+# The Wayland protocol sources are generated by configure, so a tree
+# configured before a protocol was added has no way to make the new
+# object: ask for the reconfigure rather than fail on a missing file.
+config.mk: configure qb/* gfx/common/wayland/generate_wayland_protos.sh
 	@echo "config.mk is outdated or non-existing. Run ./configure again."
 	@exit 1
 endif
@@ -234,9 +301,23 @@ endif
 
 SYMBOL_MAP := -Wl,-Map=output.map
 
+# Windows caps a command line at 32767 characters, which the object list
+# outgrew: it goes to the linker as a response file, written by make
+# itself rather than through a shell. $(file) is GNU make 4.0 and later;
+# an older make (macOS ships 3.81) keeps the plain command line, and
+# so does make -n: the sample harnesses rebuild the link from its
+# printed object list.
+LINK_DRY_RUN = $(findstring n,$(firstword -$(MAKEFLAGS)))
+ifeq ($(filter 1.% 2.% 3.%,$(MAKE_VERSION)),)
+$(TARGET): $(RARCH_OBJ)
+	@$(if $(Q), $(shell echo echo LD $@),)
+	$(if $(LINK_DRY_RUN),,$(file >$@.objs,$(RARCH_OBJ)))
+	$(Q)$(LINK) -o $@ $(if $(LINK_DRY_RUN),$(RARCH_OBJ),@$@.objs) $(LIBS) $(LDFLAGS) $(LIBRARY_DIRS)
+else
 $(TARGET): $(RARCH_OBJ)
 	@$(if $(Q), $(shell echo echo LD $@),)
 	$(Q)$(LINK) -o $@ $(RARCH_OBJ) $(LIBS) $(LDFLAGS) $(LIBRARY_DIRS)
+endif
 
 # Compile the Metal shader library used by gfx/drivers/metal.m via
 # [device newDefaultLibrary]. Xcode produces this automatically for the
@@ -263,12 +344,12 @@ $(OBJDIR)/%.o: %.c config.h config.mk
 $(OBJDIR)/%.o: %.cpp config.h config.mk
 	@mkdir -p $(dir $@)
 	@$(if $(Q), $(shell echo echo CXX $<),)
-	$(Q)$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(DEFINES) -MMD -c -o $@ $<
+	$(Q)$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(DEFINES) -MMD -MP -c -o $@ $<
 
 $(OBJDIR)/%.o: %.m
 	@mkdir -p $(dir $@)
 	@$(if $(Q), $(shell echo echo OBJC $<),)
-	$(Q)$(CXX) $(OBJCFLAGS) $(DEFINES) -MMD -c -o $@ $<
+	$(Q)$(CXX) $(OBJCFLAGS) $(DEFINES) -MMD -MP -c -o $@ $<
 
 # ARC (Automatic Reference Counting) overrides. These Objective-C
 # files use ARC-only constructs (__weak, __bridge*, no manual
@@ -279,6 +360,14 @@ $(OBJDIR)/%.o: %.m
 # per-file CLANG_ENABLE_OBJC_ARC=YES build settings.  ARC is a clang
 # feature; GCC (a PowerPC cross build, Xcode 3) has no such switch and
 # builds these files under MRC through the RARCH_* ownership macros.
+#
+# metal.m compiles correctly under BOTH ARC and MRC (its ownership
+# transfers go through the RARCH_* ownership layer in libretro-common's
+# defines/cocoa_defines.h, keyed on __has_feature(objc_arc)); it has to,
+# because the griffin_objc.m unity TU inherits whatever mode the
+# enclosing Xcode configuration uses. ARC is kept for the standalone
+# object as the preferred mode: it elides the autorelease-pool traffic
+# the MRC expansion pays on the per-frame paths.
 # --version rather than -v: the latter prints the configure line, and a
 # GCC configured with CC=clang would be taken for clang.
 ifeq ($(shell $(CC) --version 2>&1 | head -n 1 | grep -c "clang"),1)
@@ -340,6 +429,7 @@ install: $(TARGET)
 		if test $(HAVE_OZONE) = 1; then \
 			cp -r media/assets/ozone/ $(DESTDIR)$(ASSETS_DIR)/assets; \
 		fi; \
+		if test -d media/assets/pyrowave; then cp -r media/assets/pyrowave/ $(DESTDIR)$(ASSETS_DIR)/assets; fi; \
 		cp media/assets/COPYING $(DESTDIR)$(DOC_DIR)/COPYING.assets; \
 		echo "Asset copying done."; \
 	fi
@@ -361,7 +451,7 @@ uninstall:
 clean:
 	@$(if $(Q), echo $@,)
 	$(Q)rm -rf $(OBJDIR_BASE)
-	$(Q)rm -f $(TARGET)
+	$(Q)rm -f $(TARGET) $(TARGET).objs
 	$(Q)rm -f *.d
 	$(Q)rm -f default.metallib gfx/drivers/metal_shaders/*.air
 	$(Q)rm -rf $(BUNDLE)
@@ -489,3 +579,21 @@ endif
 
 print-%:
 	@echo '$*=$($*)'
+
+# Optional shader exports for development and standalone GPU samples.
+# Enabled PyroWave frontend builds embed their own shaders automatically.
+PYROWAVE_ASSET_DIR ?= media/assets/pyrowave
+PYTHON ?= python3
+pyrowave-assets:
+	$(PYTHON) tools/pyrowave_shaders.py --output $(OBJDIR)/pyrowave/exported/rpyrowave_shaders.h --export-glsl $(PYROWAVE_ASSET_DIR) --export-spirv $(PYROWAVE_ASSET_DIR) --export-hlsl $(PYROWAVE_ASSET_DIR)
+.PHONY: pyrowave-assets
+
+ifeq ($(HAVE_PYROWAVE),1)
+include Makefile.pyrowave
+$(OBJDIR)/record/record_pyrowave_source.o: $(PYROWAVE_GENERATED_HEADER)
+endif
+
+ifneq ($(filter 1,$(HAVE_D3D10) $(HAVE_D3D11) $(HAVE_D3D12)),)
+include Makefile.d3d_shaders
+$(OBJDIR)/gfx/common/d3d_builtin.o: $(D3D_SHADER_GENERATED_HEADER)
+endif

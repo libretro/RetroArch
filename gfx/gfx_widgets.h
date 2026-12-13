@@ -22,6 +22,7 @@
 
 #include <retro_common_api.h>
 #include <retro_atomic.h>
+#include <queues/mpsc_stack.h>
 #include <formats/image.h>
 #include <queues/task_queue.h>
 #include <queues/message_queue.h>
@@ -32,10 +33,14 @@
 
 #include "gfx_animation.h"
 #include "gfx_display.h"
+#include "gfx_surface.h"
 
 #define DEFAULT_BACKDROP               0.75f
 
 #define MSG_QUEUE_PENDING_MAX          32
+#if (MSG_QUEUE_PENDING_MAX & (MSG_QUEUE_PENDING_MAX - 1))
+#error "MSG_QUEUE_PENDING_MAX must be a power of two: the ring indexes by mask"
+#endif
 #define MSG_QUEUE_ONSCREEN_MAX         4
 
 #define MSG_QUEUE_ANIMATION_DURATION   330
@@ -125,8 +130,8 @@ enum disp_widget_flags_enum
    /* Size */
    DISPWIDG_FLAG_SMALL                     = (1 << 11),
    /* Was this widget spawned by a task? Sticky for the lifetime of
-    * the widget; unlike task_ptr, which is a liveness link that may
-    * legitimately be cleared while the widget is still on screen. */
+    * the widget; unlike task_key, which is cleared when the widget is
+    * cut loose from its task while still on screen. */
    DISPWIDG_FLAG_TASK                      = (1 << 12)
 };
 
@@ -135,7 +140,6 @@ enum disp_widget_flags_enum
 enum dispgfx_widget_flags
 {
    DISPGFX_WIDGET_FLAG_MSG_QUEUE_HAS_ICONS = (1 << 0),
-   DISPGFX_WIDGET_FLAG_PERSISTING          = (1 << 1),
    DISPGFX_WIDGET_FLAG_MOVING              = (1 << 2),
    DISPGFX_WIDGET_FLAG_INITED              = (1 << 3)
 };
@@ -172,9 +176,12 @@ typedef struct disp_widget_msg
 {
    char *msg;
    char *msg_new;
-   retro_task_t *task_ptr;
+   /* What a task's updates find this widget by: the value the task
+    * carries in frontend_userdata. Never a pointer to the task. */
+   uintptr_t task_key;
 
    uint32_t task_ident;
+   uint32_t seq;   /* arrival order, across plain and task messages */
    size_t   msg_len;
    unsigned duration;
    unsigned text_height;
@@ -196,65 +203,52 @@ typedef struct disp_widget_msg
 typedef struct dispgfx_widget
 {
 #ifdef HAVE_THREADS
-   /* Serialises producer and consumer access to msg_queue.
-    * Producers (gfx_widgets_msg_queue_push) can be called from
-    * any thread, and no caller holds any other lock across the
-    * call (the runloop message queue is main-thread state with no
-    * lock at all; its off-main producers ride a deferral).  The
-    * consumer is whichever thread owns the widgets: the threaded
-    * video worker when it draws them, the main thread otherwise.
-    * msg_queue_lock guards the pending ring (msg_queue[] /
-    * msg_queue_head / msg_queue_count) and is held across every
-    * push and pop of it.  The displayed messages (current_msgs[])
-    * belong to that same owning thread alone and take no lock. */
-   slock_t* msg_queue_lock;
-   /* Everything the widgets draw. With the threaded video wrapper the
-    * worker animates, iterates and draws it while the main thread's
-    * setters, task updates and relayout change it, so both sides hold
-    * this: the worker across its step and its draw, a writer across its
-    * change. Outermost of the widget locks. Recursive for
-    * its owner through state_owner/state_depth, and released for as
-    * long as its owner waits on the worker (gfx_widgets_state_yield()),
-    * so a writer that loads or frees a texture cannot deadlock against
-    * a draw waiting for it. Untouched without the wrapper. */
-   slock_t* state_lock;
-   retro_atomic_size_t state_owner;
-   unsigned state_depth;
-   /* The threaded video worker animates and lays out the widgets
-    * (gfx_widgets_worker_step()). Set at init and cleared at deinit,
-    * when neither thread is in the widgets; a field of its own rather
-    * than a bit in 'flags', which the main thread read-modify-writes
-    * while the worker would read this. */
    /* The video singleton's stable address, captured at
     * gfx_widgets_init on the main thread before the draw worker
-    * exists: the worker's step and the state-lock dispatch reach
-    * ra-video state through this, never through the getter. */
+    * exists: the worker's step reaches ra-video state through this,
+    * never through the getter. */
    void *video_st;
-   bool worker;
+   /* Under the threaded video wrapper the worker owns the widgets:
+    * it applies their commands, lays them out from the fonts the main
+    * thread hands it, animates and draws them
+    * (gfx_widgets_worker_step()). Set by the main thread at init, and
+    * cleared at deinit before the frames that saw it are waited out. */
+   retro_atomic_int_t worker;
 #endif
-   /* Messages pushed but not yet on screen: a ring of pointers,
-    * pushed from any thread (gfx_widgets_msg_queue_push), popped by
-    * the thread that owns the widgets, one per frame.  Was a
-    * fifo_buffer_t carrying sizeof(pointer)-byte records: a heap
-    * buffer, byte arithmetic and a write that silently wrapped when
-    * full, for what is a bounded array of MSG_QUEUE_PENDING_MAX
-    * pointers.  Several producers, so this is not an SPSC ring and
-    * stays under msg_queue_lock.  msg_queue_count is written only
-    * under it; the consumer reads it without, so a frame with nothing
-    * pending takes no lock at all. */
+   /* Messages pushed but not yet on screen: a ring of pointers with
+    * one producer and one consumer, so it takes no lock.  The
+    * producer is the main thread - every gfx_widgets_msg_queue_push()
+    * caller is main-thread code (runloop_msg_queue_push() defers
+    * off-main callers before it gets here, and the task queue's
+    * progress push runs from its main-thread gather) - and the
+    * consumer is the thread that owns the widgets: the threaded video
+    * worker when it draws them, the main thread otherwise.  The
+    * producer owns msg_queue_tail and the consumer msg_queue_head;
+    * both are free-running counts, indexed modulo
+    * MSG_QUEUE_PENDING_MAX (a power of two), published with a release
+    * store and read across with an acquire load, the retro_spsc
+    * pairing.  Full is tail - head == MSG_QUEUE_PENDING_MAX. */
    disp_widget_msg_t* msg_queue[MSG_QUEUE_PENDING_MAX];
-   unsigned msg_queue_head;
-   retro_atomic_int_t msg_queue_count;
+   retro_atomic_int_t msg_queue_head;
+   retro_atomic_int_t msg_queue_tail;
+   /* Task updates on their way to the widgets' owner: the main thread
+    * pushes, the owner takes the lot once a frame. */
+   mpsc_stack_t task_cmds;
+   retro_atomic_int_t task_cmds_count;
+   /* The owner's: task widgets waiting for room on screen. */
+   disp_widget_msg_t* task_pending[MSG_QUEUE_PENDING_MAX];
+   unsigned task_pending_size;
+   /* The main thread's: stamps messages in the order they are pushed,
+    * and the last key handed to a task. */
+   uint32_t msg_seq;
+   uintptr_t task_key_last;
    disp_widget_msg_t* current_msgs[MSG_QUEUE_ONSCREEN_MAX];
    gfx_widget_fonts_t gfx_widget_fonts; /* ptr alignment */
 
 #ifdef HAVE_TRANSLATE
-   uintptr_t ai_service_overlay_texture;
+   gfx_surface_t *ai_service_overlay_texture;
 #endif
-   uintptr_t msg_queue_icon;
-   uintptr_t msg_queue_icon_outline;
-   uintptr_t msg_queue_icon_rect;
-   uintptr_t gfx_widgets_icons_textures[
+   gfx_surface_t *gfx_widgets_icons_textures[
    MENU_WIDGETS_ICON_LAST];
    uintptr_t gfx_widgets_generic_tag;
 
@@ -268,8 +262,8 @@ typedef struct dispgfx_widget
     * type is not exposed in this header. */
 #endif
 
-   unsigned last_video_width;
-   unsigned last_video_height;
+   /* Both axes in one word, VIDEO_SCALE_PACK's layout. */
+   unsigned last_video_dims;
    unsigned msg_queue_kill;
    /* Count of messages bound to a task in current_msgs */
    unsigned msg_queue_tasks_count;
@@ -297,8 +291,7 @@ typedef struct dispgfx_widget
    float msg_queue_bg[16];
    float pure_white[16];
 #ifdef HAVE_TRANSLATE
-   unsigned ai_service_overlay_width;
-   unsigned ai_service_overlay_height;
+   unsigned ai_service_overlay_dims;
 #endif
 
    uint8_t flags;
@@ -314,6 +307,10 @@ typedef struct dispgfx_widget
     * reclaimed.  Its address is taken as an opaque animation tag in
     * retroarch.c -- only uniqueness matters there, not the value. */
    bool active;
+   /* Whether the widgets survive a driver reinit. Not in 'flags':
+    * the main thread sets it while the video thread is writing
+    * there. */
+   bool persisting;
 
    char gfx_widgets_status_text[NAME_MAX_LENGTH];
    /* Cached strlen of gfx_widgets_status_text, written by the
@@ -360,7 +357,7 @@ struct gfx_widget
    /* called when the graphics context is reset
     * -> (re)load the textures here */
    void (*context_reset)(bool is_threaded,
-      unsigned width, unsigned height, bool fullscreen,
+      unsigned dims, bool fullscreen,
       const char *dir_assets, char *font_path,
       char* menu_png_path,
       char* widgets_png_path);
@@ -377,7 +374,7 @@ struct gfx_widget
    /* called every frame on the main thread
     * -> update the widget logic here */
    void (*iterate)(void *user_data,
-      unsigned width, unsigned height, bool fullscreen,
+      unsigned dims, bool fullscreen,
       const char *dir_assets, char *font_path,
       bool is_threaded);
 
@@ -395,16 +392,13 @@ struct gfx_widget
 };
 
 float gfx_widgets_get_thumbnail_scale_factor(
-      const float dst_width, const float dst_height,
-      const float image_width, const float image_height);
+      unsigned dst_dims, unsigned image_dims);
 
 void gfx_widgets_draw_icon(
       void *userdata,
       void *data_disp,
-      unsigned video_width,
-      unsigned video_height,
-      unsigned icon_width,
-      unsigned icon_height,
+      unsigned video_dims,
+      unsigned icon_dims,
       uintptr_t texture,
       float x, float y,
       float radians,
@@ -412,17 +406,19 @@ void gfx_widgets_draw_icon(
       float sine,
       float *color);
 
+/* @dims: the output size, both axes in one word,
+ * VIDEO_SCALE_PACK's layout. */
 void gfx_widgets_draw_text(
       gfx_widget_font_data_t* font_data,
       const char *text,
       float x, float y,
-      int width, int height,
+      unsigned dims,
       uint32_t color,
       enum text_alignment text_align,
       bool draw_outside);
 
 void gfx_widgets_flush_text(
-      unsigned video_width, unsigned video_height,
+      unsigned video_dims,
       gfx_widget_font_data_t* font_data);
 
 typedef struct gfx_widget gfx_widget_t;
@@ -433,10 +429,29 @@ bool gfx_widgets_init(
       void *settings_data,
       uintptr_t widgets_active_ptr,
       bool video_is_threaded,
-      unsigned width, unsigned height, bool fullscreen,
+      unsigned dims, bool fullscreen,
       const char *dir_assets, char *font_path);
 
 void gfx_widgets_deinit(bool widgets_persisting);
+
+#ifdef HAVE_THREADS
+/* A full deinit that does not wait for a frame drawing the widgets:
+ * the main thread tears them down once the video thread is past it,
+ * from gfx_widgets_poll_teardown() */
+void gfx_widgets_deinit_async(void);
+
+/* Main thread, once a frame while the widgets are off: runs a teardown
+ * handed off by gfx_widgets_deinit_async() once it may. True when an
+ * init it put off is due again. */
+bool gfx_widgets_poll_teardown(void);
+#endif
+
+/* Reloads the widgets' icons and fonts from the assets directory, for
+ * when the files there have changed under a running video driver. */
+void gfx_widgets_reload_assets(void);
+
+/* Main thread: move an existing widget to a task with no frontend data. */
+void gfx_widgets_task_transfer(retro_task_t *from, retro_task_t *to);
 
 void gfx_widgets_msg_queue_push(
       retro_task_t *task, const char *msg,
@@ -454,7 +469,7 @@ void gfx_widget_volume_update_and_show(float new_volume,
 void gfx_widgets_iterate(
       void *data_disp,
       void *settings_data,
-      unsigned width, unsigned height, bool fullscreen,
+      unsigned dims, bool fullscreen,
       const char *dir_assets, char *font_path,
       bool is_threaded);
 
@@ -513,17 +528,12 @@ void gfx_widget_set_load_content_progress(int8_t progress);
 /* All the functions below should be called in
  * the video driver - once they are all added, set
  * enable_menu_widgets to true for that driver */
-#ifdef HAVE_THREADS
-void gfx_widgets_state_lock(void);
-void gfx_widgets_state_unlock(void);
-unsigned gfx_widgets_state_yield(void);
-void gfx_widgets_state_resume(unsigned depth);
-#else
-#define gfx_widgets_state_lock()     ((void)0)
-#define gfx_widgets_state_unlock()   ((void)0)
-#endif
 
 void gfx_widgets_frame(void *data);
+
+/* The idle logo: @texture centred at a quarter of the frame's shorter
+ * side. @data is the frame's video_frame_info_t. */
+void gfx_widgets_draw_idle_logo(void *data, uintptr_t texture);
 
 #ifdef HAVE_THREADS
 /* Threaded video worker, before the driver's frame: what the runloop
@@ -538,14 +548,18 @@ void gfx_widgets_worker_step(void *data,
 void gfx_widgets_status_text_to_frame(void *data, char *status_text);
 
 /* The main thread's part of gfx_widgets_iterate() while the worker
- * runs the rest: relayout on a screen, scale or font change. */
-void gfx_widgets_iterate_layout(
-      void *data_disp,
-      void *settings_data,
-      unsigned width, unsigned height, bool fullscreen,
-      const char *dir_assets, char *font_path,
-      bool is_threaded);
+ * runs the rest: what a relayout on the worker asks of it. */
+void gfx_widgets_iterate_main(void);
 #endif
+
+/* dims at display_aspect, same height: what the widgets lay out at
+ * at a super resolution; dims when display_aspect is 0 or dims is
+ * less than twice that wide */
+unsigned gfx_widgets_layout_dims(unsigned dims, float display_aspect);
+
+/* The scale the widgets lay out at, from the settings, for @dims */
+float gfx_widgets_scale_factor(void *data_disp, void *settings_data,
+      unsigned dims, bool fullscreen);
 
 bool gfx_widgets_visible(void *data);
 
@@ -559,6 +573,18 @@ extern const gfx_widget_t gfx_widget_generic_message;
 extern const gfx_widget_t gfx_widget_libretro_message;
 extern const gfx_widget_t gfx_widget_progress_message;
 extern const gfx_widget_t gfx_widget_load_content_animation;
+extern const gfx_widget_t gfx_widget_camera_pip;
+
+/* Main thread, once a frame: the camera's picture-in-picture over
+ * running content, fed while the settings ask for it and a widget pass
+ * is drawn - the widgets' own (@widgets_active), or one the video
+ * driver draws for the picture alone - stopped otherwise. */
+void gfx_widget_camera_pip_update(bool widgets_active);
+/* Whether the picture is up: any thread */
+bool gfx_widget_camera_pip_showing(void);
+/* Main thread: the picture and its camera gone, before the video
+ * driver its texture belongs to. */
+void gfx_widget_camera_pip_stop(void);
 
 #ifdef HAVE_NETWORKING
 extern const gfx_widget_t gfx_widget_netplay_chat;

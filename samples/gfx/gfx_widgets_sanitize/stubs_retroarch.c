@@ -73,6 +73,11 @@
 #include "../../../configuration.h"
 #include "../../../msg_hash.h"
 
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+bool stub_win32_modal_active;
+bool win32_message_modal_active(void) { return stub_win32_modal_active; }
+#endif
+
 /* --- singletons --- */
 static char s_video_state[1 << 16];
 video_driver_state_t *video_state_get_ptr(void)
@@ -118,12 +123,14 @@ const char *font_driver_language_font_file(void) { return NULL; }
 
 void font_driver_bind_block(void *font_data, void *block)
 { (void)font_data; (void)block; }
-void font_driver_free(font_data_t *font) { (void)font; }
-
-/* Retiring a font for a deferred release. No frame clock here and
- * nothing owning a GPU atlas, so this is the same no-op as the free
- * above. */
-void font_driver_free_deferred(font_data_t *font) { (void)font; }
+/* Counted, so a test can tell a font freed here from one handed to
+ * its owner. No GPU atlas behind either. */
+unsigned stub_fonts_freed;
+unsigned stub_fonts_retired;
+void font_driver_free(font_data_t *font)
+{ if (font) stub_fonts_freed++; }
+void font_driver_free_deferred(font_data_t *font)
+{ if (font) stub_fonts_retired++; }
 
 /* Whether the font already loaded is the one being asked for.
  * gfx_display_font_file() below never produces one, so the honest
@@ -134,31 +141,62 @@ bool font_driver_matches(const font_data_t *font,
 { (void)font; (void)path; (void)size; return false; }
 
 /* --- display: signatures copied from gfx/gfx_display.h --- */
+void gfx_display_set_output_dims(gfx_display_t *p_disp,
+      unsigned output_dims)
+{ (void)p_disp; (void)output_dims; }
+unsigned gfx_display_output_dims(const gfx_display_t *p_disp,
+      unsigned video_dims)
+{ (void)p_disp; return video_dims; }
+float video_driver_ui_display_aspect(void) { return 0.0f; }
 void gfx_display_draw_quad(gfx_display_t *p_disp, void *data,
-      unsigned video_width, unsigned video_height,
-      int x, int y, unsigned w, unsigned h,
-      unsigned width, unsigned height, float *color, uintptr_t *texture)
-{ (void)p_disp; (void)data; (void)video_width; (void)video_height;
+      unsigned video_dims,
+      int x, int y, unsigned dims,
+      unsigned ref_dims, float *color, uintptr_t *texture)
+{
+   unsigned video_width  = VIDEO_SCALE_W(video_dims);
+   unsigned video_height = VIDEO_SCALE_H(video_dims);
+   unsigned w            = VIDEO_SCALE_W(dims);
+   unsigned h            = VIDEO_SCALE_H(dims);
+   unsigned width        = VIDEO_SCALE_W(ref_dims);
+   unsigned height       = VIDEO_SCALE_H(ref_dims);
+ (void)p_disp; (void)data; (void)video_width; (void)video_height;
   (void)x; (void)y; (void)w; (void)h; (void)width; (void)height;
   (void)color; (void)texture; }
 
 void gfx_display_draw_text(const font_data_t *font, const char *text,
-      float x, float y, int width, int height, uint32_t color,
+      float x, float y, unsigned dims, uint32_t color,
       enum text_alignment text_align, float scale,
       bool shadows_enable, float shadow_offset, bool draw_outside)
-{ (void)font; (void)text; (void)x; (void)y; (void)width; (void)height;
+{ (void)font; (void)text; (void)x; (void)y; (void)dims;
   (void)color; (void)text_align; (void)scale; (void)shadows_enable;
   (void)shadow_offset; (void)draw_outside; }
 
 /* gfx_widgets_draw_icon() reaches this through the display driver's
  * own draw entry point, which the widget layer calls directly rather
- * than through one of the helpers above - so it needs its own stub
- * even though nothing here draws. */
+ * than through one of the helpers above.
+ *
+ * The size a draw asks for is recorded here: it travels to every
+ * display driver as one packed word, and a store and a load that
+ * disagree on which half holds which axis give every backend a
+ * transposed quad. Nothing renders in this suite, so the descriptor
+ * itself is what gets checked. */
+unsigned stub_draw_dims;
+unsigned stub_draw_count;
+
 void gfx_display_draw(gfx_display_ctx_driver_t *dispctx,
       gfx_display_ctx_draw_t *draw, void *data,
-      unsigned video_width, unsigned video_height)
-{ (void)dispctx; (void)draw; (void)data;
-  (void)video_width; (void)video_height; }
+      unsigned video_dims)
+{
+   unsigned video_width  = VIDEO_SCALE_W(video_dims);
+   unsigned video_height = VIDEO_SCALE_H(video_dims);
+   if (draw)
+   {
+      stub_draw_dims = draw->dims;
+      stub_draw_count++;
+   }
+   (void)dispctx; (void)data;
+   (void)video_width; (void)video_height;
+}
 
 /* The widgets turn blending on and off through gfx_display now, and
  * send its batch out at the end of their frame. None of that draws
@@ -166,7 +204,11 @@ void gfx_display_draw(gfx_display_ctx_driver_t *dispctx,
 static gfx_display_t stub_disp;
 gfx_display_t *disp_get_ptr(void) { return &stub_disp; }
 
-void gfx_display_flush_batch(gfx_display_t *p_disp) { (void)p_disp; }
+int stub_media_startup_token;
+unsigned stub_widget_flushes;
+int menu_driver_media_startup_token(void) { return stub_media_startup_token; }
+void gfx_display_flush_batch(gfx_display_t *p_disp)
+{ (void)p_disp; stub_widget_flushes++; }
 
 void gfx_display_blend_begin(gfx_display_ctx_driver_t *dispctx, void *data)
 { (void)dispctx; (void)data; }
@@ -179,10 +221,9 @@ void gfx_display_rotate_z(gfx_display_t *p_disp, math_matrix_4x4 *matrix,
 { (void)p_disp; (void)matrix; (void)cosine; (void)sine; (void)data; }
 
 void gfx_display_scissor_begin(gfx_display_t *p_disp, void *userdata,
-      unsigned video_width, unsigned video_height,
-      int x, int y, unsigned width, unsigned height)
-{ (void)p_disp; (void)userdata; (void)video_width; (void)video_height;
-  (void)x; (void)y; (void)width; (void)height; }
+      unsigned video_dims, int x, int y, unsigned dims)
+{ (void)p_disp; (void)userdata; (void)video_dims;
+  (void)x; (void)y; (void)dims; }
 
 enum texture_filter_type gfx_display_texture_filter(void)
 { return TEXTURE_FILTER_LINEAR; }
@@ -196,29 +237,23 @@ bool gfx_display_init_first_driver(gfx_display_t *p_disp,
 { (void)p_disp; (void)video_is_threaded; return true; }
 
 float gfx_display_get_dpi_scale(gfx_display_t *p_disp, void *settings_data,
-      unsigned width, unsigned height, bool fullscreen, bool is_widget)
-{ (void)p_disp; (void)settings_data; (void)width; (void)height;
+      unsigned dims, bool fullscreen, bool is_widget)
+{ (void)p_disp; (void)settings_data; (void)dims;
   (void)fullscreen; (void)is_widget; return 1.0f; }
 
-bool gfx_display_reset_textures_list_buffer(uintptr_t *item,
-      enum texture_filter_type filter_type, void *buffer,
-      unsigned buffer_len, enum image_type_enum image_type,
-      unsigned *width, unsigned *height)
-{
-   (void)item; (void)filter_type; (void)buffer; (void)buffer_len;
-   (void)image_type;
-   if (width)
-      *width = 0;
-   if (height)
-      *height = 0;
-   return false;
-}
-
-bool gfx_display_load_icon(const char *fullpath, bool supports_rgba,
-      uintptr_t *target_texture, uint64_t generation,
-      uint64_t *generation_ptr)
-{ (void)fullpath; (void)supports_rgba; (void)target_texture;
-  (void)generation; (void)generation_ptr; return false; }
+/* --- gfx_surface: no texture is ever made here --- */
+gfx_surface_t *gfx_surface_still(gfx_surface_t **slot,
+      enum texture_filter_type filter)
+{ (void)slot; (void)filter; return NULL; }
+bool gfx_surface_submit_path(gfx_surface_t *s, const char *path,
+      bool supports_rgba)
+{ (void)s; (void)path; (void)supports_rgba; return false; }
+bool gfx_surface_submit_buffer(gfx_surface_t *s,
+      enum image_type_enum type, const void *buf, size_t len,
+      bool supports_rgba)
+{ (void)s; (void)type; (void)buf; (void)len; (void)supports_rgba;
+  return false; }
+void gfx_surface_free(gfx_surface_t *s) { (void)s; }
 
 font_data_t *gfx_display_font_file(gfx_display_t *p_disp, char *fontpath,
       float font_size, bool is_threaded)
@@ -233,19 +268,34 @@ void gfx_animation_timer_start_widget(float *timer,
       gfx_timer_ctx_entry_t *timer_entry)
 { (void)timer_entry; if (timer) *timer = 0.0f; }
 void gfx_animation_widgets_own(bool worker) { (void)worker; }
+retro_time_t stub_widgets_anim_time;
 void gfx_animation_update_widgets(retro_time_t current_time,
-      float ticker_speed, unsigned video_width, unsigned video_height)
-{ (void)current_time; (void)ticker_speed; (void)video_width; (void)video_height; }
+      float ticker_speed, unsigned video_dims)
+{
+   stub_widgets_anim_time = current_time;
+   (void)ticker_speed; (void)video_dims;
+}
 
 /* --- the threaded video worker's widget step and its text handoff,
  *     which no test here drives --- */
 static settings_t s_settings;
 settings_t *config_get_ptr(void) { return &s_settings; }
-retro_time_t cpu_features_get_time_usec(void) { return 0; }
+unsigned stub_clock_reads;
+retro_time_t cpu_features_get_time_usec(void)
+{
+   stub_clock_reads++;
+   return 0;
+}
 void video_thread_status_text(const char *s) { (void)s; }
+bool video_driver_thread_wrapper_active(void) { return false; }
+bool video_thread_run_queued(custom_command_method_t func, void *data)
+{ (void)func; (void)data; return false; }
 
 /* --- video driver --- */
 uint32_t video_driver_get_disp_flags(void) { return 0; }
+unsigned video_frame_ui_layer_dims(const video_frame_info_t *video_info,
+      unsigned layer)
+{ (void)layer; return video_info->dims; }
 bool video_driver_get_viewport_info(struct video_viewport *vp)
 { (void)vp; return false; }
 void video_driver_monitor_reset(void) { }
@@ -261,7 +311,25 @@ STUB_WIDGET(gfx_widget_generic_message);
 STUB_WIDGET(gfx_widget_libretro_message);
 STUB_WIDGET(gfx_widget_progress_message);
 STUB_WIDGET(gfx_widget_load_content_animation);
+STUB_WIDGET(gfx_widget_camera_pip);
 STUB_WIDGET(gfx_widget_achievement_popup);
 STUB_WIDGET(gfx_widget_leaderboard_display);
 STUB_WIDGET(gfx_widget_netplay_chat);
 STUB_WIDGET(gfx_widget_netplay_ping);
+
+/* Producers ask the surface layer what the driver wants before they
+ * decode; with no driver here the answer is what a software path
+ * takes: ARGB words. */
+bool gfx_surface_wants_rgba(void)
+{
+   return false;
+}
+
+/* No frame here carries a core's views, so widgets lay out at the
+ * output size. */
+unsigned video_views_ui_dims(const video_views_layout_t *layout,
+      unsigned dims)
+{
+   (void)layout;
+   return dims;
+}

@@ -1,4 +1,4 @@
-/* Harness for the ALSA driver's stop/start and its blocking write.
+/* Harness for the ALSA driver's stop/start and its blocking paths.
  *
  * stop() and start() are the frontend's notion, and alive() must
  * follow them on every device: one that can pause, one that cannot,
@@ -10,7 +10,12 @@
  * The blocking write is exercised the same way: writei and wait are
  * scripted so the harness can count how often the driver waits, hand
  * it EAGAIN, and hand it an XRUN, and assert that the write returns.
- * A watchdog thread turns any unbounded wait into an abort. */
+ * The capture read runs against the same scripted wait, since it is
+ * the same contract on the other stream. Its stream state can be
+ * scripted too - an overrun, a suspend, a pause - with snd_pcm_start
+ * refusing a stream that is not prepared, as libasound does. Every wait the driver makes
+ * passes through the wrap, which fails the run on an unbounded one,
+ * and a watchdog thread turns a hang into an abort. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,8 +30,10 @@
 #include <retro_atomic.h>
 
 #include "../../../audio/audio_driver.h"
+#include "../../../audio/microphone_driver.h"
 
 extern audio_driver_t audio_alsa;
+extern microphone_driver_t microphone_alsa;
 
 static unsigned failures = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { printf("      FAIL: "); printf(__VA_ARGS__); printf("\n"); failures++; } } while (0)
@@ -95,8 +102,71 @@ int __wrap_snd_pcm_wait(snd_pcm_t *pcm, int timeout)
 {
    (void)pcm;
    n_wait++;
-   CHECK(timeout >= 0, "the blocking write waited without a bound (timeout %d)", timeout);
+   CHECK(timeout >= 0, "a blocking path waited without a bound (timeout %d)", timeout);
    return scr_wait_rc;
+}
+
+/* The stream state, scripted: -1 is the real one. snd_pcm_recover()
+ * prepares an overrun or suspended stream - or, when a resume is
+ * scripted, takes a suspended one straight back to running - and
+ * snd_pcm_start() refuses anything that is not prepared. */
+static int      scr_state = -1;
+static int      scr_resume_running;
+static unsigned n_start;
+
+snd_pcm_state_t __real_snd_pcm_state(snd_pcm_t *pcm);
+snd_pcm_state_t __wrap_snd_pcm_state(snd_pcm_t *pcm)
+{
+   if (scr_state >= 0)
+      return (snd_pcm_state_t)scr_state;
+   return __real_snd_pcm_state(pcm);
+}
+
+int __real_snd_pcm_start(snd_pcm_t *pcm);
+int __wrap_snd_pcm_start(snd_pcm_t *pcm)
+{
+   n_start++;
+   if (scr_state < 0)
+      return __real_snd_pcm_start(pcm);
+   if (scr_state != SND_PCM_STATE_PREPARED)
+      return -EBADFD;
+   scr_state = SND_PCM_STATE_RUNNING;
+   return 0;
+}
+
+/* The capture read: what readi returns, and how often it was called. */
+static int      scr_readi_rc = -EAGAIN;
+static unsigned n_readi;
+
+snd_pcm_sframes_t __real_snd_pcm_readi(snd_pcm_t *pcm, void *buffer, snd_pcm_uframes_t size);
+snd_pcm_sframes_t __wrap_snd_pcm_readi(snd_pcm_t *pcm, void *buffer, snd_pcm_uframes_t size)
+{
+   (void)pcm; (void)buffer;
+   n_readi++;
+   if (scr_readi_rc == 0)
+      return (snd_pcm_sframes_t)size;
+   /* An overrun stops the stream, as the device does. */
+   if (scr_readi_rc == -EPIPE && scr_state >= 0)
+      scr_state = SND_PCM_STATE_XRUN;
+   return scr_readi_rc;
+}
+
+/* Nonzero: the next avail returns it once, and an overrun stops the
+ * stream the way the device does. */
+static int scr_avail_rc;
+
+snd_pcm_sframes_t __real_snd_pcm_avail(snd_pcm_t *pcm);
+snd_pcm_sframes_t __wrap_snd_pcm_avail(snd_pcm_t *pcm)
+{
+   if (scr_avail_rc)
+   {
+      int rc       = scr_avail_rc;
+      scr_avail_rc = 0;
+      if (rc == -EPIPE && scr_state >= 0)
+         scr_state = SND_PCM_STATE_XRUN;
+      return rc;
+   }
+   return __real_snd_pcm_avail(pcm);
 }
 
 int __real_snd_pcm_recover(snd_pcm_t *pcm, int err, int silent);
@@ -104,6 +174,11 @@ int __wrap_snd_pcm_recover(snd_pcm_t *pcm, int err, int silent)
 {
    (void)pcm; (void)err; (void)silent;
    n_recover++;
+   if (scr_state == SND_PCM_STATE_XRUN)
+      scr_state = SND_PCM_STATE_PREPARED;
+   else if (scr_state == SND_PCM_STATE_SUSPENDED)
+      scr_state = scr_resume_running ? SND_PCM_STATE_RUNNING
+                                     : SND_PCM_STATE_PREPARED;
    return 0;
 }
 
@@ -124,7 +199,11 @@ static void *watchdog(void *arg)
 static void reset_counts(void)
 {
    n_pause_on = n_pause_off = n_drop = n_prepare = 0;
-   n_writei = n_wait = n_recover = 0;
+   n_writei = n_wait = n_recover = n_readi = n_start = 0;
+   scr_state = -1;
+   scr_resume_running = 0;
+   scr_readi_rc = -EAGAIN;
+   scr_avail_rc = 0;
    scr_writei_i = scr_writei_n = 0;
    scr_wait_rc = 1;
 }
@@ -244,6 +323,218 @@ static void s_blocking_write(void)
    audio_alsa.free(ctx);
 }
 
+/* The capture counterpart. A microphone that stops delivering must cost
+ * the caller a short read, not the thread: the wait is bounded and the
+ * laps run out. #13708 is the playback side of this, long since fixed;
+ * the capture read kept the unbounded wait. */
+static void s_blocking_read(void)
+{
+   void *drv, *mic;
+   uint8_t buf[2048];
+   unsigned new_rate = 0;
+   int      got;
+
+   printf("   the blocking capture read\n");
+   reset_counts();
+   if (!(drv = microphone_alsa.init()))
+   {
+      CHECK(false, "the microphone driver did not initialize");
+      return;
+   }
+   if (!(mic = microphone_alsa.open_mic(drv, "null", 48000, 64, &new_rate)))
+   {
+      /* No capture on the null PCM here; the bound is still asserted by
+       * every other lane's wrap, so this is not a failure. */
+      printf("      no capture device; skipped\n");
+      microphone_alsa.free(drv);
+      return;
+   }
+   microphone_alsa.start_mic(drv, mic);
+
+   /* The device never delivers: wait reports a timeout and readi keeps
+    * saying EAGAIN. The read has to come back anyway. */
+   reset_counts();
+   scr_wait_rc  = 0;
+   scr_readi_rc = -EAGAIN;
+   got = microphone_alsa.read(drv, mic, buf, sizeof(buf));
+   CHECK(got >= 0 && got < (int)sizeof(buf),
+         "a microphone that never delivers: read returned %d", got);
+   CHECK(n_wait >= 1 && n_wait <= 16,
+         "a microphone that never delivers was waited on %u times", n_wait);
+
+   /* Delivering again: the read fills and does not wait its laps out. */
+   reset_counts();
+   scr_wait_rc  = 1;
+   scr_readi_rc = 0;
+   got = microphone_alsa.read(drv, mic, buf, sizeof(buf));
+   CHECK(got > 0, "a delivering microphone: read returned %d", got);
+
+   microphone_alsa.close_mic(drv, mic);
+   microphone_alsa.free(drv);
+}
+
+/* A capture the caller did not read in time overruns and stops; a
+ * suspend stops it too. The read has to bring it back - recover, then
+ * start - rather than call snd_pcm_start() on it, which refuses, and
+ * fail every read from then on. A stream the frontend paused is left
+ * alone. */
+static void s_stopped_capture(void)
+{
+   void *drv, *mic;
+   uint8_t buf[2048];
+   unsigned new_rate = 0;
+   int      got;
+
+   printf("   a capture stopped by an overrun or a suspend\n");
+   reset_counts();
+   if (!(drv = microphone_alsa.init()))
+   {
+      CHECK(false, "the microphone driver did not initialize");
+      return;
+   }
+   if (!(mic = microphone_alsa.open_mic(drv, "null", 48000, 64, &new_rate)))
+   {
+      printf("      no capture device; skipped\n");
+      microphone_alsa.free(drv);
+      return;
+   }
+   microphone_alsa.start_mic(drv, mic);
+
+   /* Overrun: recovered, started, and the read delivers. */
+   reset_counts();
+   scr_state    = SND_PCM_STATE_XRUN;
+   scr_wait_rc  = 1;
+   scr_readi_rc = 0;
+   got = microphone_alsa.read(drv, mic, buf, sizeof(buf));
+   CHECK(got == (int)sizeof(buf), "after an overrun: read returned %d", got);
+   CHECK(n_recover == 1 && n_start == 1,
+         "after an overrun: %u recover(s), %u start(s)", n_recover, n_start);
+
+   /* And the next read is an ordinary one. */
+   n_recover = n_start = 0;
+   got = microphone_alsa.read(drv, mic, buf, sizeof(buf));
+   CHECK(got == (int)sizeof(buf) && n_recover == 0 && n_start == 0,
+         "the read after: returned %d, %u recover(s), %u start(s)", got, n_recover, n_start);
+
+   /* Suspended, prepared on recovery: started. */
+   reset_counts();
+   scr_state    = SND_PCM_STATE_SUSPENDED;
+   scr_readi_rc = 0;
+   got = microphone_alsa.read(drv, mic, buf, sizeof(buf));
+   CHECK(got == (int)sizeof(buf) && n_start == 1,
+         "after a suspend: read returned %d, %u start(s)", got, n_start);
+
+   /* Suspended, resumed straight to running: not started again. */
+   reset_counts();
+   scr_state          = SND_PCM_STATE_SUSPENDED;
+   scr_resume_running = 1;
+   scr_readi_rc       = 0;
+   got = microphone_alsa.read(drv, mic, buf, sizeof(buf));
+   CHECK(got == (int)sizeof(buf) && n_start == 0,
+         "after a suspend and a resume: read returned %d, %u start(s)", got, n_start);
+
+   /* Paused by the frontend: the read leaves it paused. */
+   reset_counts();
+   scr_state = SND_PCM_STATE_PAUSED;
+   got = microphone_alsa.read(drv, mic, buf, sizeof(buf));
+   CHECK(got < 0 && n_start == 0 && n_recover == 0,
+         "a paused capture: read returned %d, %u start(s)", got, n_start);
+
+   reset_counts();
+   microphone_alsa.close_mic(drv, mic);
+   microphone_alsa.free(drv);
+}
+
+/* The capture worker waits on the microphone whether or not the core
+ * has it on. A wait must not start a stream the core has off, or the
+ * host microphone records anyway (melonds-ds#252). A stream that
+ * overran must still restart, or capture stops for good. */
+static void s_capture_start(void)
+{
+   void *drv, *mic;
+   uint8_t buf[2048];
+   unsigned new_rate = 0;
+   size_t   ready;
+   int      got;
+
+   printf("   a capture wait starts only a stream that overran\n");
+   reset_counts();
+   if (!(drv = microphone_alsa.init()))
+   {
+      CHECK(false, "the microphone driver did not initialize");
+      return;
+   }
+   if (!(mic = microphone_alsa.open_mic(drv, "null", 48000, 64, &new_rate)))
+   {
+      printf("      no capture device; skipped\n");
+      microphone_alsa.free(drv);
+      return;
+   }
+
+   /* Opened and never started: the core has it off. */
+   reset_counts();
+   scr_wait_rc = 0;
+   ready = microphone_alsa.wait_readable(drv, mic, sizeof(buf));
+   CHECK(ready == 0, "a microphone the core has off had %zu bytes ready", ready);
+   CHECK(n_start == 0, "a wait started a microphone the core has off (%u start(s))", n_start);
+   CHECK(!microphone_alsa.mic_alive(drv, mic), "a wait left a microphone the core has off running");
+
+   /* On, and the wait finds an overrun: recovered and restarted. */
+   microphone_alsa.start_mic(drv, mic);
+   reset_counts();
+   scr_state    = SND_PCM_STATE_RUNNING;
+   scr_avail_rc = -EPIPE;
+   scr_wait_rc  = 0;
+   ready = microphone_alsa.wait_readable(drv, mic, sizeof(buf));
+   CHECK(n_recover == 1 && n_start == 1,
+         "an overrun in the wait: %u recover(s), %u start(s)", n_recover, n_start);
+   CHECK(microphone_alsa.mic_alive(drv, mic), "a microphone that overran in the wait is not running");
+
+   /* On, and the read finds an overrun: the same. */
+   reset_counts();
+   scr_state    = SND_PCM_STATE_RUNNING;
+   scr_wait_rc  = 1;
+   scr_readi_rc = -EPIPE;
+   got = microphone_alsa.read(drv, mic, buf, sizeof(buf));
+   CHECK(got >= 0, "an overrun in the read returned %d", got);
+   CHECK(n_recover == 1 && n_start == 1,
+         "an overrun in the read: %u recover(s), %u start(s)", n_recover, n_start);
+   CHECK(microphone_alsa.mic_alive(drv, mic), "a microphone that overran in the read is not running");
+
+   /* Off again: a signal or a suspend in the wait leaves it off. */
+   microphone_alsa.stop_mic(drv, mic);
+   reset_counts();
+   scr_state    = SND_PCM_STATE_PREPARED;
+   scr_avail_rc = -EINTR;
+   scr_wait_rc  = 0;
+   microphone_alsa.wait_readable(drv, mic, sizeof(buf));
+   CHECK(n_start == 0, "a signal in the wait started a microphone the core has off (%u start(s))", n_start);
+
+   reset_counts();
+   scr_state    = SND_PCM_STATE_SUSPENDED;
+   scr_avail_rc = -ESTRPIPE;
+   scr_wait_rc  = 0;
+   microphone_alsa.wait_readable(drv, mic, sizeof(buf));
+   CHECK(n_recover == 1 && n_start == 0,
+         "a suspend in the wait of a microphone the core has off: %u recover(s), %u start(s)",
+         n_recover, n_start);
+
+   /* On, suspended, and the device cannot resume: restarted. */
+   microphone_alsa.start_mic(drv, mic);
+   reset_counts();
+   scr_state    = SND_PCM_STATE_SUSPENDED;
+   scr_avail_rc = -ESTRPIPE;
+   scr_wait_rc  = 0;
+   microphone_alsa.wait_readable(drv, mic, sizeof(buf));
+   CHECK(n_recover == 1 && n_start == 1,
+         "a suspend in the wait of a microphone the core has on: %u recover(s), %u start(s)",
+         n_recover, n_start);
+
+   reset_counts();
+   microphone_alsa.close_mic(drv, mic);
+   microphone_alsa.free(drv);
+}
+
 int main(void)
 {
    pthread_t wd;
@@ -256,12 +547,15 @@ int main(void)
    s_stop_start(1, -EIO,  "a device that says it can pause and refuses: stop drops",      1, 1, 0, 1);
    s_repeated();
    s_blocking_write();
+   s_blocking_read();
+   s_stopped_capture();
+   s_capture_start();
 
    if (failures)
    {
       printf("%u failure(s)\n", failures);
       return 1;
    }
-   printf("alsa lifecycle: alive() follows stop and start on every device, and the blocking write waits only when told to, and never without a bound\n");
+   printf("alsa lifecycle: alive() follows stop and start on every device, and neither blocking path waits without a bound\n");
    return 0;
 }

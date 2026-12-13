@@ -238,6 +238,123 @@ int main(void)
             "layout_known is wrong at the edges");
    }
 
+   /* The vector arms (SSE2, NEON, AltiVec) against scalar forms kept
+    * here, over every layout and frame counts that leave each a tail:
+    * int16 to the bit, float to its rounding; nothing written past the
+    * last frame. make check-aarch64 / check-armhf / check-ppc run the
+    * same lane under qemu. */
+   printf("   downmix arms: every layout, int16 and int16 to float to the bit\n");
+   {
+      static const float g[11][2] = {
+         { 1.0f, 0.0f }, { 0.0f, 1.0f }, { 0.70710678f, 0.70710678f },
+         { 0.0f, 0.0f }, { 0.70710678f, 0.0f }, { 0.0f, 0.70710678f },
+         { 0.70710678f, 0.0f }, { 0.0f, 0.70710678f }, { 0.5f, 0.5f },
+         { 0.70710678f, 0.0f }, { 0.0f, 0.70710678f } };
+      static const size_t counts[10] = { 0, 1, 2, 3, 4, 5, 7, 8, 9, 2049 };
+      enum { MAXF = 2049 };
+      int16_t *i16 = (int16_t*)malloc(MAXF * 11 * sizeof(int16_t));
+      float   *f32 = (float*)malloc(MAXF * 11 * sizeof(float));
+      int16_t *o16 = (int16_t*)malloc((MAXF * 2 + 1) * sizeof(int16_t));
+      float   *of  = (float*)malloc((MAXF * 2 + 1) * sizeof(float));
+      float   *o2f = (float*)malloc((MAXF * 2 + 1) * sizeof(float));
+      static const float gains[3] = { 1.0f, 0.5f, 0.3f };
+      unsigned bad = 0, seed = 12345;
+      uint32_t layout;
+      for (i = 0; i < (size_t)MAXF * 11; i++)
+      {
+         seed   = seed * 1103515245u + 12345u;
+         i16[i] = (int16_t)(seed >> 16);
+         if (i % 37 == 0) i16[i] = -32768;
+         if (i % 41 == 0) i16[i] = 32767;
+         f32[i] = (float)i16[i] * (1.5f / 32768.0f);
+      }
+      for (layout = 1; layout < 0x800u && !bad; layout++)
+      {
+         float gl[11], gr[11];
+         int32_t ql[11], qr[11];
+         unsigned nc = 0, c, bit, ci;
+         for (bit = 0; bit < 11; bit++)
+            if (layout & (1u << bit))
+            {
+               gl[nc] = g[bit][0];
+               gr[nc] = g[bit][1];
+               nc++;
+            }
+         if (nc == 1)
+            gl[0] = gr[0] = 1.0f;
+         for (c = 0; c < nc; c++)
+         {
+            ql[c] = (int32_t)(gl[c] * 32768.0f + 0.5f);
+            qr[c] = (int32_t)(gr[c] * 32768.0f + 0.5f);
+         }
+         for (ci = 0; ci < 10 && !bad; ci++)
+         {
+            size_t frames = counts[ci], f;
+            const float gain = gains[ci % 3];
+            const float k    = gain / 0x8000;
+            o16[frames * 2] = 0x5a5a;
+            of[frames * 2]  = 12345.0f;
+            o2f[frames * 2] = 12345.0f;
+            audio_downmix_s16(o16, i16, frames, layout, nc);
+            audio_downmix_f32(of, f32, frames, layout, nc);
+            audio_downmix_s16_to_float(o2f, i16, frames, layout, nc, gain);
+            for (f = 0; f < frames && !bad; f++)
+            {
+               int64_t l = 16384, r = 16384;
+               double  dl = 0, dr = 0;
+               volatile float el, er;
+               const int16_t *a = i16 + f * nc;
+               const float   *b = f32 + f * nc;
+               for (c = 0; c < nc; c++)
+               {
+                  l  += (int64_t)a[c] * ql[c];
+                  r  += (int64_t)a[c] * qr[c];
+                  dl += (double)b[c] * gl[c];
+                  dr += (double)b[c] * gr[c];
+               }
+               l >>= 15;
+               r >>= 15;
+               l = l > 32767 ? 32767 : l < -32768 ? -32768 : l;
+               r = r > 32767 ? 32767 : r < -32768 ? -32768 : r;
+               /* stored, so an x87 build compares floats, not its
+                * wider registers */
+               el = (float)l * k;
+               er = (float)r * k;
+               if (o2f[f * 2] != el || o2f[f * 2 + 1] != er)
+               {
+                  CHECK(0, "int16 to float layout 0x%03x, %u frames at gain %g: frame %u is %g %g, expected %g %g",
+                        (unsigned)layout, (unsigned)frames, gain, (unsigned)f,
+                        o2f[f * 2], o2f[f * 2 + 1], (double)el, (double)er);
+                  bad++;
+               }
+               else if (o16[f * 2] != (int16_t)l || o16[f * 2 + 1] != (int16_t)r)
+               {
+                  CHECK(0, "int16 layout 0x%03x, %u frames: frame %u is %d %d, expected %d %d",
+                        (unsigned)layout, (unsigned)frames, (unsigned)f,
+                        o16[f * 2], o16[f * 2 + 1], (int)l, (int)r);
+                  bad++;
+               }
+               else if (fabs(of[f * 2] - dl) > 1e-5 * (1.0 + fabs(dl))
+                     || fabs(of[f * 2 + 1] - dr) > 1e-5 * (1.0 + fabs(dr)))
+               {
+                  CHECK(0, "float layout 0x%03x, %u frames: frame %u is %g %g, expected %g %g",
+                        (unsigned)layout, (unsigned)frames, (unsigned)f,
+                        of[f * 2], of[f * 2 + 1], dl, dr);
+                  bad++;
+               }
+            }
+            if (!bad && (o16[frames * 2] != 0x5a5a || of[frames * 2] != 12345.0f
+                     || o2f[frames * 2] != 12345.0f))
+            {
+               CHECK(0, "layout 0x%03x, %u frames: written past the last frame",
+                     (unsigned)layout, (unsigned)frames);
+               bad++;
+            }
+         }
+      }
+      free(i16); free(f32); free(o16); free(of); free(o2f);
+   }
+
    /* The remap the recorder's push uses: a batch of one layout to a
     * recording of another. */
    printf("   remap: a batch to a recording of another layout\n");
@@ -265,6 +382,52 @@ int main(void)
       audio_layout_remap_s16(out, AUDIO_LAYOUT_5POINT1, s51, AUDIO_LAYOUT_5POINT1_SURROUND, 1);
       CHECK(out[4] == 0 && out[5] == 0 && abs(out[0] - (1000 + (int)(0.70710678f * 5000))) <= 2,
             "sides into a back recording: back %d %d, left %d", out[4], out[5], out[0]);
+   }
+
+   printf("   a device's own channel order: the permutation into it\n");
+   {
+      static const uint32_t hda[6] = {
+         AUDIO_SPEAKER_FRONT_LEFT, AUDIO_SPEAKER_FRONT_RIGHT,
+         AUDIO_SPEAKER_BACK_LEFT,  AUDIO_SPEAKER_BACK_RIGHT,
+         AUDIO_SPEAKER_FRONT_CENTER, AUDIO_SPEAKER_LOW_FREQUENCY };
+      static const uint32_t dup[3] = {
+         AUDIO_SPEAKER_FRONT_LEFT, AUDIO_SPEAKER_FRONT_RIGHT, AUDIO_SPEAKER_FRONT_LEFT };
+      static const uint32_t two[2] = { 0x3u, AUDIO_SPEAKER_FRONT_RIGHT };
+      static const uint32_t far_[2] = { AUDIO_SPEAKER_FRONT_LEFT, 0x800u };
+      uint32_t layout = 0;
+      uint8_t  order[8];
+      bool     identity = true;
+      int16_t  s[12];
+      float    f[6];
+      unsigned k;
+      CHECK(audio_layout_order(hda, 6, &layout, order, &identity),
+            "FL FR RL RR FC LFE was refused");
+      CHECK(layout == AUDIO_LAYOUT_5POINT1 && !identity, "layout 0x%x, identity %d",
+            layout, identity);
+      CHECK(order[0] == 0 && order[1] == 1 && order[2] == 4 && order[3] == 5
+            && order[4] == 2 && order[5] == 3, "order %u %u %u %u %u %u",
+            order[0], order[1], order[2], order[3], order[4], order[5]);
+      CHECK(audio_layout_order(hda, 4, &layout, order, &identity)
+            && identity && layout == AUDIO_LAYOUT_QUAD, "quad is not the identity");
+      CHECK(!audio_layout_order(dup, 3, &layout, order, &identity), "a repeated position");
+      CHECK(!audio_layout_order(two, 2, &layout, order, &identity), "two positions in one");
+      CHECK(!audio_layout_order(far_, 2, &layout, order, &identity), "an unknown position");
+      CHECK(!audio_layout_order(hda, 0, &layout, order, &identity), "no channels");
+      audio_layout_order(hda, 6, &layout, order, &identity);
+      for (k = 0; k < 12; k++)
+         s[k] = (int16_t)(k + 1);
+      audio_layout_permute(s, s, 2, 6, order, sizeof(int16_t));
+      CHECK(s[0] == 1 && s[1] == 2 && s[2] == 5 && s[3] == 6 && s[4] == 3 && s[5] == 4
+            && s[6] == 7 && s[8] == 11 && s[10] == 9, "int16 in place: %d %d %d %d %d %d | %d %d %d",
+            s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[8], s[10]);
+      for (k = 0; k < 6; k++)
+         f[k] = (float)(k + 1);
+      {
+         float o[6];
+         audio_layout_permute(o, f, 1, 6, order, sizeof(float));
+         CHECK(o[2] == 5.0f && o[4] == 3.0f && o[5] == 4.0f && f[2] == 3.0f,
+               "float out of place: %g %g %g, source %g", o[2], o[4], o[5], f[2]);
+      }
    }
 
    if (failures)

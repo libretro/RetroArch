@@ -62,9 +62,48 @@ enum rjson_option
 typedef int (*rjson_io_t)(void* buf, int len, void *user_data);
 typedef struct rjson rjson_t;
 
+typedef struct rjson_span
+{
+   const char *data;
+   size_t length;
+   size_t count;
+   enum rjson_type type;
+} rjson_span_t;
+
+typedef bool (*rjson_span_member_t)(void *context,
+      const rjson_span_t *name, const rjson_span_t *value);
+
+/* Read one value without copying or modifying the input. Spans include quotes
+ * and container delimiters and stay valid while the caller retains the input.
+ * count is the number of immediate array elements or object members.
+ * An optional visitor receives only the root object's members; returning false
+ * aborts the scan. On failure discard all visited spans. Trailing input is left
+ * unread; length excludes leading whitespace and ends after the value. */
+bool rjson_read_span(const void *data, size_t length, rjson_span_t *value,
+      rjson_span_member_t member, void *context);
+
+/* Navigate values inside immutable input already accepted by rjson_read_span.
+ * No syntax or encoding validation is repeated. The input must start at a
+ * complete value (optionally preceded by whitespace) within that validated
+ * document; the entire supplied range must be inside a validated span.
+ * Span lifetimes and visitor behavior match rjson_read_span. */
+bool rjson_read_span_validated(const void *data, size_t length,
+      rjson_span_t *value, rjson_span_member_t member, void *context);
+
+/* Decode a quoted span directly into caller storage. Capacity must be at least
+ * length - 1 (the maximum decoded size plus NUL). written excludes the NUL. */
+bool rjson_decode_string(const char *data, size_t length,
+      char *output, size_t capacity, size_t *written);
+bool rjson_string_equal(const char *data, size_t length, const char *text);
+
 /* Create a new parser instance from various sources */
 rjson_t *rjson_open_buffer(const void *buffer, size_t len);
 rjson_t *rjson_open_string(const char *string, size_t len);
+
+/* Parses @buffer in place, copying none of it. It stays lent to the
+ * parser until rjson_free, which writes into it (string terminators),
+ * so it is the caller's to discard afterwards, not to parse again. */
+rjson_t *rjson_open_lent(void *buffer, size_t len);
 rjson_t *rjson_open_user(rjson_io_t io, void *user_data, int io_block_size);
 
 /* Free the parser instance created with rjson_open_* */
@@ -188,6 +227,13 @@ rjsonwriter_t *rjsonwriter_open_user(rjsonwriter_io_t io, void *user_data);
  * Returns NULL if writing ran out of memory or not opened from memory.
  * Returned buffer is only valid until writer is modified or freed. */
 char* rjsonwriter_get_memory_buffer(rjsonwriter_t *writer, int* len);
+
+/* When opened with rjsonwriter_open_memory, hands the generated JSON
+ * over rather than lending it: the caller owns the result and frees it
+ * with free(). It is null-terminated, so the byte past @len is the
+ * caller's to overwrite. The writer is left empty and still needs
+ * rjsonwriter_free. NULL where get_memory_buffer would give NULL. */
+char* rjsonwriter_take_memory_buffer(rjsonwriter_t *writer, int* len);
 
 /* When opened with rjsonwriter_open_memory, will return current length */
 int rjsonwriter_count_memory_buffer(rjsonwriter_t *writer);

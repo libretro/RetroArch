@@ -290,31 +290,39 @@ static size_t disk_control_get_index_set_msg(
    /* Check whether image was inserted or removed */
    if (index < num_images)
    {
-      char image_label[128];
       bool has_label = false;
-      image_label[0] = '\0';
-      disk_control_get_image_label(
-            disk_control, index, image_label, sizeof(image_label));
-      has_label      = *image_label;
+      int n;
+
+      _len = strlcpy(s,
+            success
+            ? msg_hash_to_str(MSG_SETTING_DISK_IN_TRAY)
+            : msg_hash_to_str(MSG_FAILED_TO_SET_DISK), len);
+      if (_len >= len)
+         _len = len - 1;
+
+      /* The core writes the label straight after the
+       * " - " separator, which is dropped if it has none */
+      n = snprintf(s + _len, len - _len, ": %u/%u - ",
+            index + 1, num_images);
+      if (n > 0 && (size_t)n < len - _len)
+      {
+         _len += (size_t)n;
+         disk_control_get_image_label(
+               disk_control, index, s + _len, len - _len);
+         s[len - 1] = '\0';
+         if ((has_label = (s[_len] != '\0')))
+            _len += strlen(s + _len);
+         else
+            s[_len -= 3] = '\0';
+      }
+      else
+         _len += strlen(s + _len);
 
       /* Get message duration
        * > Default is 60
        * > If a label is shown, then increase duration by 50%
        * > For errors, duration is always 180 */
       *msg_duration  = success ? (has_label ? 90 : 60) : 180;
-
-      _len = strlcpy(s,
-            success
-            ? msg_hash_to_str(MSG_SETTING_DISK_IN_TRAY)
-            : msg_hash_to_str(MSG_FAILED_TO_SET_DISK), len);
-      if (has_label)
-         _len += snprintf(
-               s + _len, len - _len, ": %u/%u - %s",
-               index + 1, num_images, image_label);
-      else
-         _len += snprintf(
-               s + _len, len - _len, ": %u/%u",
-               index + 1, num_images);
    }
    else
    {
@@ -347,9 +355,45 @@ bool disk_control_set_eject_state(
 
    /* Set eject state */
    if (disk_control->cb.set_eject_state(eject))
+   {
+      /* An explicit tray action replaces any scheduled insert */
+      runloop_state_get_ptr()->pending_disk_control_insert = 0;
       _len = strlcpy(msg,
             eject ? msg_hash_to_str(MSG_DISK_EJECTED) : msg_hash_to_str(MSG_DISK_CLOSED),
             sizeof(msg));
+      if (     !eject
+            && disk_control->cb.get_image_index
+            && disk_control->cb.get_num_images)
+      {
+         unsigned index = disk_control->cb.get_image_index();
+         /* Same "number: label" form as the Disc Index row; the
+          * core writes the label in place, leaving room for ')' */
+         if (     index < disk_control->cb.get_num_images()
+               && _len < sizeof(msg))
+         {
+            size_t base = _len;
+            int n       = snprintf(msg + _len, sizeof(msg) - _len,
+                  " (%u: ", index + 1);
+            if (n > 0 && (size_t)n + 1 < sizeof(msg) - _len)
+            {
+               _len += (size_t)n;
+               disk_control_get_image_label(disk_control, index,
+                     msg + _len, sizeof(msg) - _len - 1);
+               msg[sizeof(msg) - 2] = '\0';
+               if (msg[_len])
+               {
+                  _len       += strlen(msg + _len);
+                  msg[_len++] = ')';
+                  msg[_len]   = '\0';
+               }
+               else
+                  msg[_len = base] = '\0';
+            }
+            else
+               msg[_len = base] = '\0';
+         }
+      }
+   }
    else
    {
       err  = true;
@@ -404,7 +448,9 @@ bool disk_control_set_index(
    size_t _len;
    bool err              = false;
    unsigned num_images   = 0;
-   unsigned msg_duration = 0;
+   unsigned msg_duration       = 0;
+   bool insert                 = false;
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
    char msg[128];
 
    msg[0] = '\0';
@@ -420,14 +466,19 @@ bool disk_control_set_index(
    if (disk_control->cb.get_image_index() == index)
       return !err;
 
-   /* Do delayed disk insert if changing while not ejected */
+   /* An automatic insert already scheduled carries over to
+    * the new selection. A closed tray is ejected silently and
+    * closed again after a delay, so the core can observe the
+    * open tray; the delayed insert is kept even if the new
+    * selection fails, closing the tray on the disc still in. */
+   insert = runloop_st->pending_disk_control_insert != 0;
+   runloop_st->pending_disk_control_insert = 0;
+
    if (!disk_control->cb.get_eject_state())
    {
-      runloop_state_t *runloop_st = runloop_state_get_ptr();
-
-      if (     runloop_st
-            && disk_control_set_eject_state(disk_control, true, false))
-         runloop_st->pending_disk_control_insert = 100;
+      if (!disk_control_set_eject_state(disk_control, true, false))
+         return false;
+      insert = true;
    }
 
    /* Get current number of disk images */
@@ -435,6 +486,9 @@ bool disk_control_set_index(
 
    /* Perform 'set index' action */
    err = !disk_control->cb.set_image_index(index);
+
+   if (insert)
+      runloop_st->pending_disk_control_insert = 100;
 
    /* Get log/notification message */
    _len = disk_control_get_index_set_msg(
@@ -469,18 +523,19 @@ bool disk_control_set_index(
       if (   disk_control->cb.get_image_index
           && disk_control->cb.get_image_path)
       {
-         char new_image_path[PATH_MAX_LENGTH] = {0};
-         unsigned new_image_index = disk_control->cb.get_image_index();
-         bool image_path_valid    = disk_control->cb.get_image_path(
-               new_image_index, new_image_path, sizeof(new_image_path));
-
-         if (image_path_valid)
-            disk_index_file_set(
-                  &disk_control->index_record,
-                  new_image_index, new_image_path);
+         /* The index changed, so the record is modified whatever
+          * the path: the core writes the path into it in place */
+         disk_index_file_t *record = &disk_control->index_record;
+         record->image_index       = disk_control->cb.get_image_index();
+         record->modified          = true;
+         if (disk_control->cb.get_image_path(record->image_index,
+                  record->image_path, sizeof(record->image_path)))
+            record->image_path[sizeof(record->image_path) - 1] = '\0';
          else
-            disk_index_file_set(
-                  &disk_control->index_record, 0, NULL);
+         {
+            record->image_index   = 0;
+            record->image_path[0] = '\0';
+         }
       }
    }
 

@@ -20,6 +20,9 @@
 #include <math.h>
 
 #include <compat/strl.h>
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+#include <retro_timers.h>
+#endif
 #include <features/features_cpu.h>
 #include <memalign.h>
 #include <gfx/video_frame.h>
@@ -30,7 +33,12 @@
 #endif
 
 #include "video_driver.h"
+#include "video_display_server.h"
 #include "video_thread_wrapper.h"
+#include "gfx_instrument.h"
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+#include "gfx_music_gpu.h"
+#endif
 
 /* Float <-> bits for the overlay alpha atomics. */
 static INLINE int video_thread_float_bits(float f)
@@ -45,6 +53,52 @@ static INLINE float video_thread_bits_float(int b)
    memcpy(&f, &b, sizeof(f));
    return f;
 }
+
+/* The viewport the video thread just took from the driver, and the rate
+ * that came back with it. Video thread only, and that is the whole of
+ * the serialisation: no other thread writes either one. */
+static void video_thread_publish_vp(thread_video_t *thr,
+      const struct video_viewport *vp)
+{
+   retro_atomic_int_t *s = thr->vp_pub;
+   int seq               = retro_atomic_load_relaxed_int(&thr->vp_seq);
+
+   retro_atomic_store_relaxed_int(&thr->vp_seq, seq + 1);
+   retro_atomic_thread_fence_release();
+   retro_atomic_store_relaxed_int(&s[VIDEO_THREAD_VP_POS],
+         (int)vp->pos);
+   retro_atomic_store_relaxed_int(&s[VIDEO_THREAD_VP_WH],
+         (int)vp->dims);
+   retro_atomic_store_relaxed_int(&s[VIDEO_THREAD_VP_FULL_WH],
+         (int)vp->full_dims);
+   retro_atomic_thread_fence_release();
+   retro_atomic_store_release_int(&thr->vp_seq, seq + 2);
+}
+
+static void video_thread_read_vp(thread_video_t *thr,
+      struct video_viewport *vp)
+{
+   retro_atomic_int_t *s = thr->vp_pub;
+   for (;;)
+   {
+      unsigned wh;
+      unsigned full;
+      int s1 = retro_atomic_load_acquire_int(&thr->vp_seq);
+      if (s1 & 1)
+         continue;
+      wh              = (unsigned)retro_atomic_load_relaxed_int(
+            &s[VIDEO_THREAD_VP_WH]);
+      full            = (unsigned)retro_atomic_load_relaxed_int(
+            &s[VIDEO_THREAD_VP_FULL_WH]);
+      vp->pos         = (unsigned)retro_atomic_load_relaxed_int(
+            &s[VIDEO_THREAD_VP_POS]);
+      vp->dims        = wh;
+      vp->full_dims   = full;
+      retro_atomic_thread_fence_acquire();
+      if (retro_atomic_load_relaxed_int(&thr->vp_seq) == s1)
+         break;
+   }
+}
 #ifdef HAVE_GFX_WIDGETS
 #include "gfx_widgets.h"
 #endif
@@ -56,26 +110,30 @@ static INLINE float video_thread_bits_float(int b)
 #include "../retroarch.h"
 #include "../runloop.h"
 #include "../verbosity.h"
+#include "../frontend/thread_elevation.h"
 
 #include <retro_assert.h>
 
 #include "video_thread_hw.h"
-#include "video_record.h"
 
-/* cond_reply is woken with scond_signal() and carries one command's
- * reply, so at most one thread may wait on it; see the note in
- * video_thread_wrapper.h. Every wait on cond_reply is bracketed by
- * these; thr->lock is held across the wait, so the counter needs no
- * atomics. Ring waits use cond_ring, which is broadcast, and need no
- * bracket. */
+#include <retro_environment.h>
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+/* gfx/common/win32_common.c */
+void win32_window_release_kept(void);
+#endif
+
+/* The reply carries one command's answer, so at most one thread may
+ * wait for it; see the note in video_thread_wrapper.h. Every reply
+ * wait is bracketed by these; only the poster slot's owner waits, so
+ * the counter needs no atomics. */
 #ifdef DEBUG
 #define VIDEO_THREAD_CMD_WAIT_ENTER(thr) \
    do { \
       uintptr_t self_ = sthread_get_current_thread_id(); \
-      retro_assert(   (thr)->cond_reply_waiters == 0 \
-                   || (thr)->cond_reply_waiter  == self_); \
-      (thr)->cond_reply_waiter = self_; \
-      (thr)->cond_reply_waiters++; \
+      retro_assert(   (thr)->reply_waiters == 0 \
+                   || (thr)->reply_waiter  == self_); \
+      (thr)->reply_waiter = self_; \
+      (thr)->reply_waiters++; \
    } while (0)
 #else
 /* Release builds pay nothing; the fields exist unconditionally only so
@@ -84,20 +142,662 @@ static INLINE float video_thread_bits_float(int b)
 #endif
 #ifdef DEBUG
 #define VIDEO_THREAD_CMD_WAIT_LEAVE(thr) \
-   do { (thr)->cond_reply_waiters--; } while (0)
+   do { (thr)->reply_waiters--; } while (0)
 #else
 #define VIDEO_THREAD_CMD_WAIT_LEAVE(thr) do { } while (0)
 #endif
 
-static void *video_thread_init_never_call(const video_info_t *video,
-      input_driver_t **input, void **input_data)
+/* An instant on cpu_features_get_time_usec()'s clock: the frame's own
+ * reading moved on to now - no clock read where the perf counter is
+ * cheap */
+#define VIDEO_THREAD_NOW(info) ((info)->frame_time \
+      + CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - (info)->frame_mark))
+
+/* How old the video thread's clock reading may get before its "now"
+ * is read again rather than told from it: what a mark's rate is off by
+ * over this long is far under a microsecond */
+#define VIDEO_THREAD_VT_ANCHOR_USEC 250000
+
+/* Video thread: an instant on cpu_features_get_time_usec()'s clock,
+ * told from the thread's last reading and a mark; read, and kept as
+ * the reading, when that one is old or its mark's span is not known. */
+static retro_time_t video_thread_vt_now(thread_video_t *thr)
+{
+   retro_perf_tick_t marks = CPU_FEATURES_MARK() - thr->vt_mark;
+   retro_time_t span       = CPU_FEATURES_MARK_TO_USEC(marks);
+   /* No span is the reading's own microsecond where the rate is known */
+   if (span > 0 ? span < VIDEO_THREAD_VT_ANCHOR_USEC
+         : (thr->vt_usec_marks && marks <= thr->vt_usec_marks))
+      return thr->vt_time + span;
+   thr->vt_time       = cpu_features_get_time_usec();
+   thr->vt_mark       = CPU_FEATURES_MARK_WITH(thr->vt_time);
+   thr->vt_usec_marks = CPU_FEATURES_USEC_TO_MARK(1);
+   return thr->vt_time;
+}
+
+/* Main thread, in the handover of a frame: the same from the frame's
+ * own reading, a frame's time old at most. */
+static retro_time_t video_thread_frame_now(const video_frame_info_t *info)
+{
+   retro_time_t span = CPU_FEATURES_MARK_TO_USEC(
+         CPU_FEATURES_MARK() - info->frame_mark);
+   return span > 0 ? info->frame_time + span : cpu_features_get_time_usec();
+}
+
+/* The frame ring's word: the sole synchronisation between the push and
+ * the video thread's claim and completion. Every reader of the ring
+ * loads it once and derives tail, pending and busy from the copy. */
+static INLINE int video_thread_ring_load(thread_video_t *thr)
+{
+   return retro_atomic_load_acquire_int(&thr->frame.state);
+}
+
+/* One round of waiting for the ring to move on from 'state': parks on
+ * frame.ring unless the word has already changed, for at most
+ * timeout_us (negative: no bound). A caller loops on its own
+ * predicate; whichever thread moves the word notifies. */
+static VIDEO_NOINLINE void video_thread_ring_sleep(thread_video_t *thr, int state,
+      int64_t timeout_us)
+{
+   int key = retro_eventcount_prepare_wait(&thr->frame.ring);
+   if (retro_atomic_load_acquire_int(&thr->frame.state) != state)
+   {
+      retro_eventcount_cancel_wait(&thr->frame.ring);
+      return;
+   }
+   if (timeout_us < 0)
+      retro_eventcount_commit_wait(&thr->frame.ring, key);
+   else
+      retro_eventcount_commit_wait_timeout(&thr->frame.ring, key, timeout_us);
+}
+
+/* The hold's round of waiting: as video_thread_ring_sleep(), bounded,
+ * but parked at once. The hold waits for a time it already knows, and a
+ * ring wake only gives it a reason to look again (a re-aim), so the
+ * eventcount's spin before the kernel would only burn the main thread's
+ * CPU every frame. */
+static void video_thread_ring_sleep_until(thread_video_t *thr, int state,
+      int64_t timeout_us)
+{
+   int key = retro_eventcount_prepare_wait(&thr->frame.ring);
+   if (retro_atomic_load_acquire_int(&thr->frame.state) != state)
+   {
+      retro_eventcount_cancel_wait(&thr->frame.ring);
+      return;
+   }
+   retro_eventcount_commit_wait_deadline(&thr->frame.ring, key, timeout_us);
+}
+
+/* Main thread: waits until no frame is queued or being rendered. On the
+ * main thread of an Apple build the wait is sliced so the worker's
+ * marshalled main-thread jobs can run in between, as the reply waits
+ * do; a wait of one tick, and otherwise unbounded. */
+static bool video_thread_is_self(thread_video_t *thr);
+
+static VIDEO_NOINLINE void video_thread_ring_drain(thread_video_t *thr)
+{
+   /* The claimed frame completes only once the video thread has the
+    * one GL context: a caller holding it gives it up for the wait. */
+   bool held = video_thread_hw_ctx_held(thr)
+      && !video_thread_is_self(thr)
+      && video_thread_hw_ctx_release(thr, false);
+   for (;;)
+   {
+      int st = video_thread_ring_load(thr);
+      if (     !VIDEO_THREAD_RING_PENDING_OF(st)
+            && !VIDEO_THREAD_RING_BUSY_OF(st))
+         break;
+#ifdef __APPLE__
+      video_thread_ring_sleep(thr, st, 1000);
+      video_thread_main_pump();
+#else
+      video_thread_ring_sleep(thr, st, -1);
+#endif
+   }
+   if (held)
+      video_thread_hw_ctx_take(thr, false);
+}
+
+struct video_thread_rec;
+
+typedef struct video_thread_private
+{
+   thread_video_t base;
+   struct video_thread_rec *rec;
+   struct video_thread_rec *rec_retired;
+   struct video_thread_rec *rec_slot[2];
+   struct
+   {
+      video_frame_memory_t map;
+      retro_atomic_int_t ready;
+   } mapping[VIDEO_THREAD_FRAME_MEM];
+   struct
+   {
+      video_frame_memory_t map;
+      uintptr_t id;
+      unsigned align;
+      bool cached;
+      retro_atomic_int_t ready;
+   } mapping_pending[VIDEO_THREAD_FRAME_MEM_DRIVER];
+   unsigned mapping_mask;
+   size_t mapping_pitch;
+   video_poke_interface_t mapping_poke;
+   bool mapping_poke_ready;
+} video_thread_private_t;
+
+/* Host memory: cache-line aligned, and from the linear heap on 3DS. */
+static uint8_t *video_thread_host_alloc(size_t size)
+{
+   uint8_t *p;
+#ifdef _3DS
+   p = (uint8_t*)linearMemAlign(size, 0x80);
+#else
+   p = (uint8_t*)memalign_alloc(64, size);
+#endif
+   if (p)
+      memset(p, 0x80, size);
+   return p;
+}
+
+static void video_thread_host_free(uint8_t *p)
+{
+   if (!p)
+      return;
+#ifdef _3DS
+   linearFree(p);
+#else
+   memalign_free(p);
+#endif
+}
+
+static INLINE bool video_thread_mem_held(thread_video_t *thr, int i)
+{
+   return i == thr->frame.slot[0].mem || i == thr->frame.slot[1].mem
+       || i == thr->frame.spare_mem;
+}
+
+/* Main thread: whether frame buffer @i may be written now. One held
+ * twice is read through each holder: never written. */
+static INLINE bool video_thread_mem_writable(thread_video_t *thr, int i)
+{
+   return i >= 0 && !retro_atomic_load_acquire_int(&thr->frame.mem[i].busy)
+      && (i == thr->frame.slot[0].mem) + (i == thr->frame.slot[1].mem)
+         + (i == thr->frame.spare_mem) < 2;
+}
+
+/* Which frame buffers video_thread_mem_take_from() takes */
+#define VIDEO_THREAD_TAKE_ANY     0 /* the driver's before host memory */
+#define VIDEO_THREAD_TAKE_CACHED  1 /* cached memory only */
+#define VIDEO_THREAD_TAKE_DRIVER  2 /* the driver's only, none made */
+
+/* Main thread: take an unheld writable buffer, or retain @cached_cur.
+ * Allocate host storage only when neither is available. */
+static int video_thread_mem_take_from(thread_video_t *thr,
+      int take, int cached_cur)
+{
+   int i, host = -1, empty = -1;
+   /* Ownership stays fixed during this scan. Bit zero represents -1. */
+   unsigned held = (1U << (thr->frame.slot[0].mem + 1))
+      | (1U << (thr->frame.slot[1].mem + 1))
+      | (1U << (thr->frame.spare_mem + 1));
+   size_t size = thr->frame.buffer_size;
+   for (i = 0; i < VIDEO_THREAD_FRAME_MEM; i++)
+   {
+      if (!thr->frame.mem[i].ptr)
+      {
+         if (empty < 0)
+            empty = i;
+         continue;
+      }
+      if (     (held & (2U << i))
+            || thr->frame.mem[i].size < size
+            || !video_thread_mem_writable(thr, i))
+         continue;
+      if (thr->frame.mem[i].id)
+      {
+         if (take != VIDEO_THREAD_TAKE_CACHED || thr->frame.mem[i].cached)
+            return i;
+      }
+      else if (host < 0)
+         host = i;
+   }
+   if (take == VIDEO_THREAD_TAKE_DRIVER)
+      return -1;
+   if (cached_cur >= 0)
+      return cached_cur;
+   if (host >= 0)
+      return host;
+   if (     empty >= 0
+         && (thr->frame.mem[empty].ptr =
+            video_thread_host_alloc(thr->frame.buffer_size)))
+   {
+      thr->frame.mem[empty].size   = thr->frame.buffer_size;
+      thr->frame.mem[empty].id     = 0;
+      thr->frame.mem[empty].cached = true;
+      return empty;
+   }
+   return -1;
+}
+
+/* Prefer cached driver memory for reads, any driver memory for writes.
+ * Keep a writable cached host buffer before taking another host buffer. */
+static int video_thread_mem_writable_for(thread_video_t *thr, int cur, int take)
+{
+   int i;
+   bool ok = video_thread_mem_writable(thr, cur);
+   if (ok && thr->frame.mem[cur].id
+         && (take != VIDEO_THREAD_TAKE_CACHED || thr->frame.mem[cur].cached))
+      return cur;
+   if ((i = video_thread_mem_take_from(thr, take,
+               ok && take == VIDEO_THREAD_TAKE_CACHED
+               && thr->frame.mem[cur].cached
+               ? cur : -1)) >= 0)
+      return i;
+   if (ok)
+      return cur;
+   return video_thread_mem_take_from(thr, VIDEO_THREAD_TAKE_ANY, -1);
+}
+
+static bool video_thread_mapping_valid(thread_video_t *thr,
+      const video_frame_memory_t *map)
+{
+   size_t row;
+   unsigned bpp = map->format == RETRO_PIXEL_FORMAT_SCRGB_RGBA16F ? 8
+      : (map->format == RETRO_PIXEL_FORMAT_RGB565
+            || map->format == RETRO_PIXEL_FORMAT_0RGB1555 ? 2
+      : (map->format == RETRO_PIXEL_FORMAT_XRGB8888
+            || map->format == RETRO_PIXEL_FORMAT_XRGB2101010
+            || map->format == RETRO_PIXEL_FORMAT_HDR10_2101010 ? 4 : 0));
+   if (!map->data || ((uintptr_t)map->data & 15)
+         || map->size < thr->frame.buffer_size
+         || map->pitch != (size_t)(unsigned)map->pitch)
+      return false;
+   if (!map->pitch)
+      return bpp || map->format == RETRO_PIXEL_FORMAT_UNKNOWN;
+   if (!bpp || !map->width || !map->height || map->width > (size_t)-1 / bpp)
+      return false;
+   row = (size_t)map->width * bpp;
+   return row <= map->pitch && row <= map->size
+      && (size_t)(map->height - 1) <= (map->size - row) / map->pitch;
+}
+
+/* Cold: the producer is parked while initial mappings are installed. */
+static bool video_thread_mapping_create(thread_video_t *thr, unsigned i)
+{
+   video_thread_private_t *priv = (video_thread_private_t*)thr;
+   video_frame_memory_t *map = &priv->mapping[i].map;
+   if (!thr->frame.mem_poke->frame_mem_map(thr->driver_data,
+            thr->frame.mem[i].id, map) || !video_thread_mapping_valid(thr, map))
+      return false;
+   if (priv->mapping_mask && map->pitch != priv->mapping_pitch)
+   {
+      thr->frame.pitch_align = (unsigned)priv->mapping_pitch;
+      return false;
+   }
+   priv->mapping_pitch = map->pitch;
+   priv->mapping_mask |= 1u << i;
+   thr->frame.mem[i].ptr = (uint8_t*)map->data;
+   retro_atomic_store_relaxed_int(&priv->mapping[i].ready, 0);
+   return true;
+}
+
+/* The mapping is published separately; only the producer changes mem[].ptr. */
+static bool video_thread_mapping_publish(thread_video_t *thr, unsigned i)
+{
+   video_thread_private_t *priv = (video_thread_private_t*)thr;
+   video_frame_memory_t *map = &priv->mapping[i].map;
+   if (!thr->frame.mem_poke->frame_mem_map(thr->driver_data,
+            thr->frame.mem[i].id, map) || !video_thread_mapping_valid(thr, map)
+         || map->pitch != priv->mapping_pitch)
+      return false;
+   if (map->data == thr->frame.mem[i].ptr)
+      retro_atomic_store_release_int(&thr->frame.mem[i].busy, 0);
+   else
+      retro_atomic_store_release_int(&priv->mapping[i].ready, 1);
+   return true;
+}
+
+static void video_thread_mapping_forget(thread_video_t *thr, unsigned i)
+{
+   video_thread_private_t *priv = (video_thread_private_t*)thr;
+   priv->mapping_mask &= ~(1u << i);
+   if (!priv->mapping_mask)
+   {
+      priv->mapping_pitch = 0;
+   }
+   retro_atomic_store_relaxed_int(&priv->mapping[i].ready, 0);
+}
+
+/* Shader commands may prepare mappings without parking the producer. */
+static void video_thread_mapping_prepare(thread_video_t *thr)
+{
+   video_thread_private_t *priv = (video_thread_private_t*)thr;
+   const video_poke_interface_t *poke = thr->frame.mem_poke;
+   unsigned i;
+   if (!poke || !poke->frame_mem_map || !poke->frame_mem_alloc
+         || !poke->frame_mem_free || !poke->frame_mem_ready)
+      return;
+   for (i = 0; i < VIDEO_THREAD_FRAME_MEM_DRIVER; i++)
+   {
+      uintptr_t id = 0;
+      unsigned align = 1;
+      bool cached = false;
+      void *ptr;
+      if (retro_atomic_load_acquire_int(&priv->mapping_pending[i].ready))
+         continue;
+      ptr = poke->frame_mem_alloc(thr->driver_data, thr->frame.buffer_size,
+            &id, &cached, &align);
+      if (!ptr)
+         break;
+      if (!poke->frame_mem_map(thr->driver_data, id,
+               &priv->mapping_pending[i].map)
+            || !video_thread_mapping_valid(thr, &priv->mapping_pending[i].map))
+      {
+         poke->frame_mem_free(thr->driver_data, id);
+         break;
+      }
+      priv->mapping_pending[i].id = id;
+      priv->mapping_pending[i].align = align;
+      priv->mapping_pending[i].cached = cached;
+      retro_atomic_store_release_int(&priv->mapping_pending[i].ready, 1);
+   }
+}
+
+static void video_thread_mapping_pending_free(thread_video_t *thr)
+{
+   video_thread_private_t *priv = (video_thread_private_t*)thr;
+   unsigned i;
+   for (i = 0; i < VIDEO_THREAD_FRAME_MEM_DRIVER; i++)
+      if (retro_atomic_load_relaxed_int(&priv->mapping_pending[i].ready))
+      {
+         thr->frame.mem_poke->frame_mem_free(thr->driver_data,
+               priv->mapping_pending[i].id);
+         priv->mapping_pending[i].id = 0;
+         retro_atomic_store_relaxed_int(&priv->mapping_pending[i].ready, 0);
+      }
+}
+
+static void video_thread_mapping_install(thread_video_t *thr)
+{
+   video_thread_private_t *priv = (video_thread_private_t*)thr;
+   unsigned n, i;
+   for (n = 0; n < VIDEO_THREAD_FRAME_MEM_DRIVER; n++)
+   {
+      video_frame_memory_t *map;
+      if (!retro_atomic_load_acquire_int(&priv->mapping_pending[n].ready))
+         continue;
+      map = &priv->mapping_pending[n].map;
+      if (!video_thread_mapping_valid(thr, map)
+            || (priv->mapping_mask && map->pitch != priv->mapping_pitch))
+         continue;
+      for (i = 0; i < VIDEO_THREAD_FRAME_MEM; i++)
+         if (!thr->frame.mem[i].ptr)
+            break;
+      if (i == VIDEO_THREAD_FRAME_MEM)
+         break;
+      if (!priv->mapping_mask)
+      {
+         priv->mapping_pitch = map->pitch;
+         thr->frame.pitch_align = priv->mapping_pending[n].align;
+      }
+      priv->mapping[i].map = *map;
+      thr->frame.mem[i].ptr = (uint8_t*)map->data;
+      thr->frame.mem[i].size = thr->frame.buffer_size;
+      thr->frame.mem[i].id = priv->mapping_pending[n].id;
+      thr->frame.mem[i].cached = priv->mapping_pending[n].cached;
+      priv->mapping_mask |= 1u << i;
+      priv->mapping_pending[n].id = 0;
+      retro_atomic_store_release_int(&priv->mapping_pending[n].ready, 0);
+   }
+}
+
+static void video_thread_mapping_refresh(thread_video_t *thr)
+{
+   video_thread_private_t *priv = (video_thread_private_t*)thr;
+   unsigned i, s;
+   video_thread_mapping_install(thr);
+   for (i = 0; i < VIDEO_THREAD_FRAME_MEM; i++)
+      if ((priv->mapping_mask & (1u << i))
+            && retro_atomic_load_acquire_int(&priv->mapping[i].ready))
+      {
+         thr->frame.mem[i].ptr = (uint8_t*)priv->mapping[i].map.data;
+         for (s = 0; s < 2; s++)
+            if (thr->frame.slot[s].mem == (int)i)
+               thr->frame.slot[s].buffer = thr->frame.mem[i].ptr;
+         if (thr->frame.spare_mem == (int)i)
+            thr->frame.spare = thr->frame.mem[i].ptr;
+         retro_atomic_store_release_int(&priv->mapping[i].ready, 0);
+         retro_atomic_store_release_int(&thr->frame.mem[i].busy, 0);
+      }
+}
+
+/* Main thread: the spare, taken when a loan needs one, moved into the
+ * driver's frame memory where it can be, and away from a buffer a frame
+ * in flight still reads. Any frame buffer fits a slot, since a push
+ * swaps the spare into one. */
+static bool video_thread_spare_take(thread_video_t *thr, int take)
+{
+   int i = video_thread_mem_writable_for(thr, thr->frame.spare_mem, take);
+   if (i < 0)
+   {
+      thr->frame.spare_mem = -1;
+      thr->frame.spare     = NULL;
+      return false;
+   }
+   thr->frame.spare_mem = i;
+   thr->frame.spare     = thr->frame.mem[i].ptr;
+   return true;
+}
+
+/* Main thread: slot @s's buffer, moved as the spare is; false when it
+ * is read by a frame in flight and there is none to move to */
+static bool video_thread_slot_writable(thread_video_t *thr, unsigned s, int take)
+{
+   int i = video_thread_mem_writable_for(thr, thr->frame.slot[s].mem, take);
+   if (i < 0)
+      return false;
+   thr->frame.slot[s].mem    = i;
+   thr->frame.slot[s].buffer = thr->frame.mem[i].ptr;
+   return true;
+}
+
+/* Video thread: the busy frame buffers the driver has finished reading
+ * go back to the main thread */
+static void video_thread_mem_poll(thread_video_t *thr)
+{
+   unsigned m = thr->frame.mem_busy;
+   while (m)
+   {
+      unsigned i = 0;
+      while (!(m & (1u << i)))
+         i++;
+      m &= ~(1u << i);
+      if (thr->frame.mem_poke->frame_mem_ready(thr->driver_data,
+               thr->frame.mem[i].id))
+      {
+         thr->frame.mem_busy &= ~(1u << i);
+         retro_atomic_store_release_int(&thr->frame.mem[i].busy, 0);
+      }
+   }
+}
+
+static void video_thread_mem_poll_mapped(thread_video_t *thr)
+{
+   unsigned m = thr->frame.mem_busy;
+   while (m)
+   {
+      unsigned i = 0;
+      while (!(m & (1u << i)))
+         i++;
+      m &= ~(1u << i);
+      if (thr->frame.mem_poke->frame_mem_ready(thr->driver_data,
+               thr->frame.mem[i].id))
+      {
+         if (!video_thread_mapping_publish(thr, i))
+            continue;
+         thr->frame.mem_busy &= ~(1u << i);
+      }
+   }
+}
+
+static void video_thread_mem_release(thread_video_t *thr, int i)
+{
+   video_thread_mapping_forget(thr, (unsigned)i);
+   thr->frame.mem_poke->frame_mem_free(thr->driver_data,
+         thr->frame.mem[i].id);
+   thr->frame.mem_busy      &= ~(1u << i);
+   retro_atomic_store_release_int(&thr->frame.mem[i].busy, 0);
+   thr->frame.mem[i].ptr     = NULL;
+   thr->frame.mem[i].size    = 0;
+   thr->frame.mem[i].id      = 0;
+}
+
+/* Video thread, the main thread waiting on it: the slots move into the
+ * driver's frame memory, so a frame the push copied in, or the core
+ * rendered into, goes up from where it lies. What is too small for the
+ * slots goes first; the host buffers stay, for when every one of the
+ * driver's is in flight. A driver without frame memory keeps them. */
+static void video_thread_mem_provision(thread_video_t *thr)
+{
+   const video_poke_interface_t *poke = thr->frame.mem_poke;
+   unsigned have = 0;
+   int i, s;
+
+   if (     !thr->driver_data || !poke || !poke->frame_mem_alloc
+         || !poke->frame_mem_ready || !poke->frame_mem_free)
+      return;
+   if (poke->frame_mem_map)
+      video_thread_mapping_pending_free(thr);
+   thr->frame.rep.mem = -1;
+
+   for (i = 0; i < VIDEO_THREAD_FRAME_MEM; i++)
+   {
+      if (!thr->frame.mem[i].id)
+         continue;
+      if (     thr->frame.mem[i].size >= thr->frame.buffer_size
+            || video_thread_mem_held(thr, i))
+         have++;
+      else
+         video_thread_mem_release(thr, i);
+   }
+   for (i = 0; i < VIDEO_THREAD_FRAME_MEM
+         && have < VIDEO_THREAD_FRAME_MEM_DRIVER; i++)
+   {
+      uintptr_t id = 0;
+      bool cached  = false;
+      void *p;
+      if (thr->frame.mem[i].ptr)
+         continue;
+      if (!(p = poke->frame_mem_alloc(thr->driver_data,
+                  thr->frame.buffer_size, &id, &cached,
+                  &thr->frame.pitch_align)))
+         break;
+      thr->frame.mem[i].ptr    = (uint8_t*)p;
+      thr->frame.mem[i].size   = thr->frame.buffer_size;
+      thr->frame.mem[i].id     = id;
+      thr->frame.mem[i].cached = cached;
+      if (poke->frame_mem_map && !video_thread_mapping_create(thr, (unsigned)i))
+      {
+         video_thread_mem_release(thr, i);
+         break;
+      }
+      have++;
+   }
+   /* A slot lent to the core stays where the core is writing */
+   for (s = 0; s < 2; s++)
+   {
+      if (     thr->frame.mem[thr->frame.slot[s].mem].id
+            || s == thr->frame.lent)
+         continue;
+      for (i = 0; i < VIDEO_THREAD_FRAME_MEM; i++)
+         if (     thr->frame.mem[i].id
+               && thr->frame.mem[i].size >= thr->frame.buffer_size
+               && !video_thread_mem_held(thr, i))
+         {
+            thr->frame.slot[s].mem    = i;
+            thr->frame.slot[s].buffer = thr->frame.mem[i].ptr;
+            break;
+         }
+   }
+}
+
+/* Video thread, before the driver goes: its frame memory goes with it,
+ * and the slots back to host memory */
+static void video_thread_mem_unprovision(thread_video_t *thr)
+{
+   int i, s;
+   video_thread_mapping_pending_free(thr);
+   thr->frame.rep.mem = -1;
+   /* Two host buffers always remain (init, slots_fit), and with the
+    * spare let go neither is held unless a slot holds it */
+   thr->frame.spare_mem = -1;
+   thr->frame.spare     = NULL;
+   for (s = 0; s < 2; s++)
+   {
+      if (!thr->frame.mem[thr->frame.slot[s].mem].id)
+         continue;
+      for (i = 0; i < VIDEO_THREAD_FRAME_MEM; i++)
+         if (     thr->frame.mem[i].ptr && !thr->frame.mem[i].id
+               && !video_thread_mem_held(thr, i))
+         {
+            thr->frame.slot[s].mem    = i;
+            thr->frame.slot[s].buffer = thr->frame.mem[i].ptr;
+            break;
+         }
+   }
+   for (i = 0; i < VIDEO_THREAD_FRAME_MEM; i++)
+      if (thr->frame.mem[i].id)
+         video_thread_mem_release(thr, i);
+}
+
+static void *video_thread_init_never_call(const video_info_t *video)
 {
    (void)video;
-   (void)input;
-   (void)input_data;
    RARCH_ERR("Sanity check fail! Threaded mustn't be reinit.\n");
    abort();
    return NULL;
+}
+
+/* The async lists. On the volatile atomic backend, which has no pointer
+ * atomics, a push and a take are made under 'lock' instead. */
+#define VIDEO_THREAD_ASYNC_NEXT(n) \
+   ((video_thread_async_load_t*)(n)->link.next)
+
+static void video_thread_async_push(thread_video_t *thr, mpsc_stack_t *list,
+      video_thread_async_load_t *n)
+{
+#ifndef RETRO_ATOMIC_HAS_PTR
+   slock_lock(thr->lock);
+#endif
+   mpsc_stack_push(list, &n->link);
+#ifndef RETRO_ATOMIC_HAS_PTR
+   slock_unlock(thr->lock);
+#endif
+}
+
+/* The whole list, oldest first. */
+static video_thread_async_load_t *video_thread_async_take(
+      thread_video_t *thr, mpsc_stack_t *list)
+{
+   mpsc_stack_node_t *l;
+   mpsc_stack_node_t *oldest = NULL;
+   if (mpsc_stack_empty(list))
+      return NULL;
+#ifndef RETRO_ATOMIC_HAS_PTR
+   slock_lock(thr->lock);
+#endif
+   l = mpsc_stack_drain(list);
+#ifndef RETRO_ATOMIC_HAS_PTR
+   slock_unlock(thr->lock);
+#endif
+   while (l)
+   {
+      mpsc_stack_node_t *next = l->next;
+      l->next = oldest;
+      oldest  = l;
+      l       = next;
+   }
+   return (video_thread_async_load_t*)oldest;
 }
 
 /* thread -> user */
@@ -105,84 +805,69 @@ static void video_thread_reply(thread_video_t *thr, const thread_packet_t *pkt)
 {
    if (thr->inline_reply)
    {
-      *thr->inline_reply = *pkt;
+      if (thr->inline_reply != pkt)
+         *thr->inline_reply = *pkt;
       return;
    }
 
-   slock_lock(thr->lock);
-
+   /* The mailbox is this thread's until the reply is published, and
+    * the command is taken down before it is: the poster may send its
+    * next one the moment it sees the reply. */
    thr->cmd_data  = *pkt;
-
-   thr->reply_cmd = pkt->type;
-   thr->send_cmd  = CMD_VIDEO_NONE;
-
-   scond_signal(thr->cond_reply);
-   slock_unlock(thr->lock);
+   retro_atomic_store_relaxed_int(&thr->send_cmd, CMD_VIDEO_NONE);
+   retro_atomic_store_release_int(&thr->reply_cmd, pkt->type);
+   retro_eventcount_notify(&thr->reply_ec);
 }
 
-/* user -> thread */
+/* user -> thread. The poster slot is held: the mailbox is ours until
+ * the command is published. */
 static void video_thread_send_packet(thread_video_t *thr,
       const thread_packet_t *pkt)
 {
-   slock_lock(thr->lock);
-
    thr->cmd_data  = *pkt;
-
-   thr->send_cmd  = pkt->type;
-   thr->reply_cmd = CMD_VIDEO_NONE;
+   retro_atomic_store_relaxed_int(&thr->reply_cmd, CMD_VIDEO_NONE);
    /* Counted from the send, not from the wait that follows it: the
     * video thread may take the command and ask for a call on this
     * thread before this thread has reached its wait. */
-   thr->waiter_call.waiters++;
+   retro_atomic_fetch_add_int(&thr->waiter_call.waiters, 1);
+   /* Published last: the video thread tests it, then reads cmd_data */
+   retro_atomic_store_release_int(&thr->send_cmd, pkt->type);
 
-   scond_signal(thr->cond_thread);
-   slock_unlock(thr->lock);
-
+   retro_eventcount_notify(&thr->work);
 }
 
 /* As video_thread_send_packet(), but drops the packet and reports
- * failure once the worker takes no more commands (CMD_FREE).  Tested
- * inside the critical section that queues the packet, so the worker
- * cannot stop between the test and the queueing. */
+ * failure once the worker takes no more commands (CMD_FREE). The
+ * poster slot is held, and CMD_FREE is a command sent under it, so
+ * the worker cannot stop between the test and the send. */
 static bool video_thread_send_packet_if_running(thread_video_t *thr,
       const thread_packet_t *pkt)
 {
-   slock_lock(thr->lock);
-
    if (!retro_atomic_load_acquire_int(&thr->worker_running))
-   {
-      slock_unlock(thr->lock);
       return false;
-   }
-
-   thr->cmd_data  = *pkt;
-
-   thr->send_cmd  = pkt->type;
-   thr->reply_cmd = CMD_VIDEO_NONE;
-
-   scond_signal(thr->cond_thread);
-   slock_unlock(thr->lock);
-
+   video_thread_send_packet(thr, pkt);
    return true;
 }
 
-/* One condvar-wait iteration that lets a main-thread waiter drain the
- * cocoa main-thread trampoline, so work the worker marshals back via
- * cocoa_main_thread_sync() runs and the handshake does not deadlock (the
- * worker blocks on the main thread while the main thread blocks on the
- * reply).  Returns true if it fully handled this wait iteration; false if
- * the caller should perform a plain blocking scond_wait().  A no-op
- * returning false on non-Apple platforms. */
-static bool video_thread_pump_wait(scond_t *cond, slock_t *lock)
+/* Commits a wait prepared on @ec. A main-thread waiter on Apple comes
+ * up every millisecond to drain the cocoa main-thread trampoline, so
+ * work the worker marshals back via cocoa_main_thread_sync() runs and
+ * the handshake does not deadlock (the worker blocks on the main
+ * thread while the main thread blocks on the reply). Pumping only the
+ * trampoline's private mode keeps draw observers, timers and input
+ * sources from running reentrantly under the wait. */
+static void video_thread_commit_wait(retro_eventcount_t *ec, int key)
 {
 #ifdef __APPLE__
-   bool cocoa_main_thread_cond_wait_pump(scond_t *cond, slock_t *lock);
-   return cocoa_main_thread_cond_wait_pump(cond, lock);
-#else
-   (void)cond;
-   (void)lock;
-   return false;
+   if (sthread_is_main_thread())
+   {
+      void cocoa_main_thread_pump(void);
+      retro_eventcount_commit_wait_timeout(ec, key, 1000);
+      cocoa_main_thread_pump();
+      return;
+   }
 #endif
+   retro_eventcount_commit_wait(ec, key);
 }
 
 /* True when the caller is the video thread itself. A marshalled call
@@ -196,38 +881,45 @@ static bool video_thread_is_self(thread_video_t *thr)
        && sthread_get_thread_id(thr->thread) == sthread_get_current_thread_id();
 }
 
+static bool video_thread_reply_ready(thread_video_t *thr,
+      const thread_packet_t *pkt)
+{
+   return    retro_atomic_load_acquire_int(&thr->reply_cmd) == (int)pkt->type
+          || retro_atomic_load_acquire_int(&thr->waiter_call.pending);
+}
+
 /* user -> thread */
 static void video_thread_wait_reply(thread_video_t *thr, thread_packet_t *pkt)
 {
-   slock_lock(thr->lock);
-
    VIDEO_THREAD_CMD_WAIT_ENTER(thr);
-   while (pkt->type != thr->reply_cmd)
+   for (;;)
    {
-      if (thr->waiter_call.pending)
+      int key;
+      if (retro_atomic_load_acquire_int(&thr->reply_cmd) == (int)pkt->type)
+         break;
+      if (retro_atomic_load_acquire_int(&thr->waiter_call.pending))
       {
-         /* The video thread needs this thread: run its call here, with
-          * the lock dropped, and tell it. */
-         void (*fn)(void*) = thr->waiter_call.fn;
-         void *data        = thr->waiter_call.data;
-         thr->waiter_call.pending = false;
-         slock_unlock(thr->lock);
-         fn(data);
-         slock_lock(thr->lock);
-         thr->waiter_call.done = true;
-         scond_signal(thr->waiter_call.cond);
+         /* The video thread needs this thread: run its call here, and
+          * tell it. */
+         retro_atomic_store_relaxed_int(&thr->waiter_call.pending, 0);
+         thr->waiter_call.fn(thr->waiter_call.data);
+         retro_atomic_store_release_int(&thr->waiter_call.done, 1);
+         retro_eventcount_notify(&thr->reply_ec);
          continue;
       }
-      if (!video_thread_pump_wait(thr->cond_reply, thr->lock))
-         scond_wait(thr->cond_reply, thr->lock);
+      key = retro_eventcount_prepare_wait(&thr->reply_ec);
+      if (video_thread_reply_ready(thr, pkt))
+      {
+         retro_eventcount_cancel_wait(&thr->reply_ec);
+         continue;
+      }
+      video_thread_commit_wait(&thr->reply_ec, key);
    }
-   thr->waiter_call.waiters--;
+   retro_atomic_fetch_sub_int(&thr->waiter_call.waiters, 1);
    VIDEO_THREAD_CMD_WAIT_LEAVE(thr);
 
    *pkt               = thr->cmd_data;
    thr->cmd_data.type = CMD_VIDEO_NONE;
-
-   slock_unlock(thr->lock);
 }
 
 /* user -> thread: take the poster slot. Waits while another thread's
@@ -248,105 +940,81 @@ static void video_thread_wait_reply(thread_video_t *thr, thread_packet_t *pkt)
 static void video_thread_user_acquire(thread_video_t *thr)
 {
    uintptr_t self = sthread_get_current_thread_id();
-#ifdef HAVE_GFX_WIDGETS
-   /* A widget writer can land here - a texture freed from a tween
-    * callback - and the worker may be blocked on the widget state lock
-    * mid-draw, unable to reach this command. Drop the lock for the
-    * command's duration; user_release() takes it back. */
-   unsigned widgets_depth = gfx_widgets_state_yield();
-#endif
 
-   slock_lock(thr->lock);
-   while (thr->user_depth && thr->user_owner != self)
+   /* Only this thread ever stores its own id here. */
+   if ((uintptr_t)retro_atomic_load_acquire_size(&thr->user_owner) != self)
    {
-      if (!video_thread_pump_wait(thr->cond_user, thr->lock))
-         scond_wait(thr->cond_user, thr->lock);
+      for (;;)
+      {
+         int key;
+         if (retro_atomic_cas_int(&thr->user_busy, 0, 1))
+            break;
+         key = retro_eventcount_prepare_wait(&thr->user_ec);
+         if (!retro_atomic_load_acquire_int(&thr->user_busy))
+         {
+            retro_eventcount_cancel_wait(&thr->user_ec);
+            continue;
+         }
+         video_thread_commit_wait(&thr->user_ec, key);
+      }
+      retro_atomic_store_release_size(&thr->user_owner, (size_t)self);
    }
-   thr->user_owner = self;
    thr->user_depth++;
-#ifdef HAVE_GFX_WIDGETS
-   thr->user_widgets_depth += widgets_depth;
-#endif
-   slock_unlock(thr->lock);
 }
 
 static void video_thread_user_release(thread_video_t *thr)
 {
-#ifdef HAVE_GFX_WIDGETS
-   unsigned widgets_depth = 0;
-#endif
-   slock_lock(thr->lock);
    if (--thr->user_depth == 0)
    {
-      thr->user_owner = 0;
-#ifdef HAVE_GFX_WIDGETS
-      widgets_depth           = thr->user_widgets_depth;
-      thr->user_widgets_depth = 0;
-#endif
-      scond_broadcast(thr->cond_user);
+      retro_atomic_store_release_size(&thr->user_owner, 0);
+      retro_atomic_store_release_int(&thr->user_busy, 0);
+      retro_eventcount_notify(&thr->user_ec);
    }
-   slock_unlock(thr->lock);
-#ifdef HAVE_GFX_WIDGETS
-   gfx_widgets_state_resume(widgets_depth);
-#endif
 }
 
 /* user -> thread */
 static bool video_thread_handle_packet(thread_video_t *thr,
-      const thread_packet_t *incoming);
+      thread_packet_t *pkt);
+typedef struct video_thread_tex_retire video_thread_tex_retire_t;
 
-/* Queues a command the caller wants nothing back from, for the video
- * thread to run on its next pass. False when it could not be queued -
- * no thread to run it, or the queue is full - and the caller sends it
- * the waiting way instead. */
-static bool video_thread_defer_packet(thread_video_t *thr,
-      const thread_packet_t *pkt)
+static void video_thread_tex_retire_run(thread_video_t *thr,
+      video_thread_tex_retire_t *list);
+static void video_thread_lend_forget(thread_video_t *thr, uintptr_t id);
+
+/* The producer owns the unpublished slot until commit. Do not call out
+ * or reenter the queue while filling it. */
+static thread_packet_t *video_thread_defer_begin(thread_video_t *thr,
+      int *head, int *tail)
 {
-   int head, tail;
-
    if (     !thr->thread
          || sthread_get_thread_id(thr->thread)
             == sthread_get_current_thread_id())
-      return false;
+      return NULL;
 
-   /* The worker still takes commands, as for the waiting send: 'alive'
-    * is the window's answer and goes false while it still runs. */
    if (     !thr->deferred
          || !retro_atomic_load_acquire_int(&thr->worker_running))
-      return false;
+      return NULL;
 
-   /* This thread owns head, so it may read it plainly; tail is the
-    * video thread's and is read with an acquire. */
-   head = retro_atomic_load_acquire_int(&thr->deferred_head);
-   tail = retro_atomic_load_acquire_int(&thr->deferred_tail);
-   if (head - tail >= VIDEO_THREAD_DEFERRED_MAX)
-      return false;
+   *head = retro_atomic_load_acquire_int(&thr->deferred_head);
+   *tail = retro_atomic_load_acquire_int(&thr->deferred_tail);
+   if (*head - *tail >= VIDEO_THREAD_DEFERRED_MAX)
+      return NULL;
 
-   thr->deferred[head & (VIDEO_THREAD_DEFERRED_MAX - 1)] = *pkt;
-   /* The packet is written before the video thread is told it is
-    * there. */
-   retro_atomic_store_release_int(&thr->deferred_head, head + 1);
-
-   /* A ring that was empty may have a sleeping thread to wake, and the
-    * lock is what makes the wakeup safe against its wait. A ring that
-    * was not empty has a thread that cannot sleep before draining it,
-    * so a burst takes the lock once rather than once a packet. */
-   if (head == tail)
-   {
-      slock_lock(thr->lock);
-      scond_signal(thr->cond_thread);
-      slock_unlock(thr->lock);
-   }
-
-   return true;
+   return &thr->deferred[*head & (VIDEO_THREAD_DEFERRED_MAX - 1)];
 }
 
-/* Video thread: runs what was queued, with the replies going nowhere -
- * inline_reply is what the handlers write to, and no sender is waiting
- * on one. */
+static void video_thread_defer_commit(thread_video_t *thr, int head, int tail)
+{
+   retro_atomic_store_release_int(&thr->deferred_head, head + 1);
+
+   /* A nonempty ring cannot sleep before draining this packet. */
+   if (head == tail)
+      retro_eventcount_notify(&thr->work);
+}
+
+/* The consumer owns each packet and its reply until slot retirement. */
 static void video_thread_run_deferred(thread_video_t *thr)
 {
-   thread_packet_t sink;
    thread_packet_t *saved_reply;
    int head, tail;
 
@@ -360,13 +1028,14 @@ static void video_thread_run_deferred(thread_video_t *thr)
       return;
 
    saved_reply       = thr->inline_reply;
-   thr->inline_reply = &sink;
    /* Run where they lie: the producer cannot reuse a slot before tail
     * says it is free, which is after the packet has run. */
    for (; tail != head; tail++)
    {
-      video_thread_handle_packet(thr,
-            &thr->deferred[tail & (VIDEO_THREAD_DEFERRED_MAX - 1)]);
+      thread_packet_t *pkt =
+            &thr->deferred[tail & (VIDEO_THREAD_DEFERRED_MAX - 1)];
+      thr->inline_reply = pkt;
+      video_thread_handle_packet(thr, pkt);
       retro_atomic_store_release_int(&thr->deferred_tail, tail + 1);
    }
    thr->inline_reply = saved_reply;
@@ -374,6 +1043,7 @@ static void video_thread_run_deferred(thread_video_t *thr)
 
 static void video_thread_send_and_wait_user_to_thread(thread_video_t *thr, thread_packet_t *pkt)
 {
+   GFX_INSTR_INC(GFX_INSTR_WRAPPER_CMD);
    /* On the video thread already - a wrapper entry point reached from
     * inside driver->frame(), as the menu drivers do with set_viewport -
     * the command runs here and now. Sending it would wait for a reply
@@ -393,10 +1063,17 @@ static void video_thread_send_and_wait_user_to_thread(thread_video_t *thr, threa
       return;
    }
 
-   video_thread_user_acquire(thr);
-   video_thread_send_packet(thr, pkt);
-   video_thread_wait_reply(thr, pkt);
-   video_thread_user_release(thr);
+   {
+      /* The video thread may need the one context to answer; a main
+       * thread holding it would wait for a reply that waits for it. */
+      bool held = video_thread_hw_ctx_release(thr, false);
+      video_thread_user_acquire(thr);
+      video_thread_send_packet(thr, pkt);
+      video_thread_wait_reply(thr, pkt);
+      video_thread_user_release(thr);
+      if (held)
+         video_thread_hw_ctx_take(thr, false);
+   }
 }
 
 void video_thread_main_pump(void)
@@ -415,50 +1092,197 @@ void video_thread_main_pump(void)
  * the window in which the video thread exists. */
 static thread_video_t *video_thread_thr_capture;
 
+/* The core's thread takes the one context around the core's work and
+ * gives it up between, so the video thread can draw while the core is
+ * not running (the menu over a paused core). No-ops without a ring
+ * that hands off. */
+void video_thread_core_context_take(void)
+{
+   thread_video_t *thr = video_thread_thr_capture;
+   if (thr)
+      video_thread_hw_ctx_take(thr, false);
+}
+
+void video_thread_core_context_release(void)
+{
+   thread_video_t *thr = video_thread_thr_capture;
+   if (thr)
+      video_thread_hw_ctx_release(thr, false);
+}
+
+
+/* The instance video_thread_free() is tearing down, for the length of
+ * its CMD_FREE. The capture is cleared before that command is sent,
+ * but the command is where the driver and the hardware ring are freed,
+ * and both hand work back to the main thread from inside it - the ring
+ * gives up the core's GL context there, which only the thread holding
+ * it can do. With only the capture to go by, that call found no
+ * wrapper and was dropped without a word: the context stayed current
+ * on the main thread, and the video thread's own teardown then tried
+ * to take it - fatal on GLX (BadAccess), a failed wglMakeCurrent and a
+ * context that cannot be deleted on WGL. */
+static thread_video_t *video_thread_thr_freeing;
+
 void video_thread_call_on_waiter(void (*fn)(void *data), void *data)
 {
    thread_video_t *thr = video_thread_thr_capture;
-   if (!thr || !fn)
+   if (!fn)
       return;
+   if (!thr)
+      thr = video_thread_thr_freeing;
+   /* No wrapper at all: the call is the caller's to make, as it is in
+    * a build without threads. Never dropped. */
+   if (!thr)
+   {
+      fn(data);
+      return;
+   }
    if (!video_driver_thread_wrapper_active() || !video_thread_is_self(thr))
    {
       fn(data);
       return;
    }
-   slock_lock(thr->lock);
-   if (!thr->waiter_call.waiters)
+   /* A command in flight has a poster that waits for its reply, which
+    * only this thread gives: it stays in its wait until then. */
+   if (!retro_atomic_load_acquire_int(&thr->waiter_call.waiters))
    {
       /* No one to hand it to: the call runs here, as it always did. */
-      slock_unlock(thr->lock);
       fn(data);
       return;
    }
    thr->waiter_call.fn      = fn;
    thr->waiter_call.data    = data;
-   thr->waiter_call.done    = false;
-   thr->waiter_call.pending = true;
-   scond_signal(thr->cond_reply);
-   while (!thr->waiter_call.done)
-      scond_wait(thr->waiter_call.cond, thr->lock);
-   slock_unlock(thr->lock);
+   retro_atomic_store_relaxed_int(&thr->waiter_call.done, 0);
+   retro_atomic_store_release_int(&thr->waiter_call.pending, 1);
+   retro_eventcount_notify(&thr->reply_ec);
+   for (;;)
+   {
+      int key;
+      if (retro_atomic_load_acquire_int(&thr->waiter_call.done))
+         break;
+      key = retro_eventcount_prepare_wait(&thr->reply_ec);
+      if (retro_atomic_load_acquire_int(&thr->waiter_call.done))
+      {
+         retro_eventcount_cancel_wait(&thr->reply_ec);
+         break;
+      }
+      retro_eventcount_commit_wait(&thr->reply_ec, key);
+   }
 }
+
+#ifdef HAVE_MENU
+static void video_thread_menu_mem_update(thread_video_t *thr)
+{
+   const video_poke_interface_t *poke = thr->poke;
+   unsigned i;
+   unsigned align;
+   unsigned dims = (unsigned)retro_atomic_load_acquire_int(
+         &thr->texture.request_dims);
+   size_t width = VIDEO_SCALE_W(dims);
+   size_t height = VIDEO_SCALE_H(dims);
+   size_t need;
+   size_t row_pitch;
+
+   if (!thr->driver_data || !poke || !poke->menu_mem_alloc
+         || !poke->frame_mem_ready || !poke->frame_mem_free)
+      return;
+   if (!width || !height || width > (size_t)-1 / height / 4)
+      return;
+   align = poke->menu_mem_pitch_align ? poke->menu_mem_pitch_align : 1;
+   if (     (align & (align - 1))
+         || width * 4 > (size_t)-1 - (align - 1))
+      return;
+   row_pitch = (width * 4 + align - 1) & ~((size_t)align - 1);
+   if (row_pitch > (size_t)-1 / height)
+      return;
+   need = row_pitch * height;
+   if (thr->texture.refused_size != need)
+      thr->texture.refused_size = 0;
+   for (i = 0; i < VIDEO_THREAD_MENU_MEM; i++)
+   {
+      struct video_thread_menu_mem *m = &thr->texture.mem[i];
+      int state = retro_atomic_load_acquire_int(&m->state);
+      if (state == VIDEO_THREAD_MENU_GPU)
+      {
+         if (!poke->frame_mem_ready(thr->driver_data, m->id))
+            continue;
+         retro_atomic_store_release_int(&m->state, VIDEO_THREAD_MENU_READY);
+         state = VIDEO_THREAD_MENU_READY;
+      }
+      if (state != VIDEO_THREAD_MENU_EMPTY && state != VIDEO_THREAD_MENU_READY)
+         continue;
+      if (!retro_atomic_cas_int(&m->state, state, VIDEO_THREAD_MENU_BUILD))
+         continue;
+      if (m->size < need && thr->texture.refused_size != need)
+      {
+         if (m->ptr)
+            poke->frame_mem_free(thr->driver_data, m->id);
+         m->id = 0;
+         m->ptr = poke->menu_mem_alloc(thr->driver_data, need, &m->id);
+         m->size = m->ptr ? need : 0;
+         if (!m->ptr)
+            thr->texture.refused_size = need;
+      }
+      m->pitch_align = align;
+      retro_atomic_store_release_int(&m->state, m->ptr
+            ? VIDEO_THREAD_MENU_READY : VIDEO_THREAD_MENU_EMPTY);
+   }
+}
+
+/* CMD_FREE runs with the producer parked. */
+static void video_thread_menu_mem_free(thread_video_t *thr)
+{
+   unsigned i;
+   for (i = 0; i < VIDEO_THREAD_MENU_MEM; i++)
+   {
+      struct video_thread_menu_mem *m = &thr->texture.mem[i];
+      if (m->ptr)
+         thr->poke->frame_mem_free(thr->driver_data, m->id);
+      m->ptr = NULL;
+      m->size = 0;
+      m->id = 0;
+      retro_atomic_store_release_int(&m->state, VIDEO_THREAD_MENU_EMPTY);
+   }
+   for (i = 0; i < 3; i++)
+      thr->texture.slot[i].mem = 0;
+   retro_atomic_store_release_int(&thr->texture.request_dims, 0);
+}
+#endif
 
 static void thread_update_driver_state(thread_video_t *thr)
 {
-#ifdef HAVE_MENU
-   if (thr->texture.frame_updated)
+   if (retro_atomic_load_acquire_int(&thr->aspect_ratio_pending))
    {
-      if (thr->driver_data && thr->poke && thr->poke->set_texture_frame)
-         thr->poke->set_texture_frame(thr->driver_data,
-               thr->texture.frame, thr->texture.rgb32,
-               thr->texture.width, thr->texture.height,
-               thr->texture.alpha);
-      thr->texture.frame_updated = false;
+      int aspect = retro_atomic_exchange_int(&thr->aspect_ratio_pending, 0);
+      if (thr->driver_data && thr->poke && thr->poke->set_aspect_ratio)
+         thr->poke->set_aspect_ratio(thr->driver_data, (unsigned)(aspect - 1));
    }
-
-   if (thr->driver_data && thr->poke && thr->poke->set_texture_enable)
-      thr->poke->set_texture_enable(thr->driver_data,
-            thr->texture.enable, thr->texture.full_screen);
+#ifdef HAVE_MENU
+   {
+      struct video_thread_menu_texture *t;
+      int enable;
+      video_thread_menu_mem_update(thr);
+      t = (struct video_thread_menu_texture*)
+         retro_triple_buffer_take(&thr->texture.frames);
+      enable = retro_atomic_load_acquire_int(&thr->texture.enable);
+      if (t && thr->driver_data && thr->poke && thr->poke->set_texture_frame)
+      {
+         const void *pixels = t->frame;
+         if (t->mem)
+         {
+            struct video_thread_menu_mem *m = &thr->texture.mem[t->mem - 1];
+            pixels = m->ptr;
+            retro_atomic_store_release_int(&m->state, VIDEO_THREAD_MENU_GPU);
+            t->mem = 0;
+         }
+         thr->poke->set_texture_frame(thr->driver_data,
+               pixels, t->rgb32, t->dims, t->alpha);
+      }
+      if (thr->driver_data && thr->poke && thr->poke->set_texture_enable)
+         thr->poke->set_texture_enable(thr->driver_data,
+               (enable & VIDEO_THREAD_TEXTURE_ENABLE) != 0,
+               (enable & VIDEO_THREAD_TEXTURE_FULL_SCREEN) != 0);
+   }
 #endif
 
 #ifdef HAVE_OVERLAY
@@ -468,38 +1292,95 @@ static void thread_update_driver_state(thread_video_t *thr)
       if (thr->driver_data && thr->overlay && thr->overlay->set_alpha)
       {
          int i;
+         /* Only an image whose alpha changed is set: a driver may pay
+          * per set (D3D10/11/12 map the sprite buffer for each). */
          for (i = 0; i < (int)thr->alpha_mods; i++)
+         {
+            int bits = retro_atomic_load_relaxed_int(&thr->alpha_mod[i]);
+            if (thr->alpha_applied)
+            {
+               if (!thr->alpha_reset && thr->alpha_applied[i] == bits)
+                  continue;
+               thr->alpha_applied[i] = bits;
+            }
             thr->overlay->set_alpha(thr->driver_data, i,
-                  video_thread_bits_float(retro_atomic_load_relaxed_int(
-                        &thr->alpha_mod[i])));
+                  video_thread_bits_float(bits));
+         }
+         thr->alpha_reset = false;
       }
    }
 #endif
 
-   if (thr->apply_state_changes)
+   if (retro_atomic_exchange_int(&thr->apply_state_changes, 0))
    {
       if (thr->driver_data && thr->poke && thr->poke->apply_state_changes)
          thr->poke->apply_state_changes(thr->driver_data);
-      thr->apply_state_changes = false;
    }
 }
 
-/* returns true when video_thread_loop should quit */
+static void video_thread_views_apply(thread_video_t *thr, unsigned count)
+{
+   thr->views_count       = count;
+   thr->views_shrink_left = 0;
+   if (thr->driver_data && thr->poke && thr->poke->set_view_count)
+      thr->poke->set_view_count(thr->driver_data, count);
+}
+
+/* A frame queued before the count shrank draws with its own map's
+ * views, as it would unthreaded, so the driver takes a smaller count
+ * after the frames older than the command. The main thread pushes them
+ * and is waiting in the send: they are the one claimed and the ones
+ * pending. A grow parses the shader preset, which needs the main
+ * thread waiting, so it applies now. */
+static void video_thread_set_view_count(thread_video_t *thr,
+      unsigned count)
+{
+   int st         = video_thread_ring_load(thr);
+   unsigned older = VIDEO_THREAD_RING_BUSY_OF(st)
+      + VIDEO_THREAD_RING_PENDING_OF(st);
+   if (count < thr->views_count && older)
+   {
+      thr->views_shrink_to   = count;
+      thr->views_shrink_left = older;
+   }
+   else
+      video_thread_views_apply(thr, count);
+}
+
+/* The caller owns the packet until reply or deferred-slot retirement.
+ * Returns true when video_thread_loop should quit. */
 static bool video_thread_handle_packet(
       thread_video_t *thr,
-      const thread_packet_t *incoming)
+      thread_packet_t *pkt)
 {
-   thread_packet_t pkt = *incoming;
-
-   switch (pkt.type)
+   switch (pkt->type)
    {
       case CMD_INIT:
          if (thr->driver && thr->driver->init)
          {
-            thr->driver_data = thr->driver->init(&thr->info,
-                  thr->input, thr->input_data);
+            thr->driver_data = thr->driver->init(&thr->info);
+            video_driver_release_kept_windows();
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+            /* and a main window kept on this thread that init did not
+             * take: a driver of another kind (SDL) never takes it, and
+             * its own keep replaces the hook that would let it go. Not
+             * when a failed init kept its window and so held the thread:
+             * stopping it would join this one. */
+            if (!video_thread_host_is_held())
+               win32_window_release_kept();
+#endif
+            if (thr->driver_data && thr->driver->poke_interface)
+               thr->driver->poke_interface(thr->driver_data,
+                     &thr->frame.mem_poke);
+            video_thread_mem_provision(thr);
             if (thr->driver_data && thr->driver->viewport_info)
-               thr->driver->viewport_info(thr->driver_data, &thr->vp);
+            {
+               struct video_viewport vp;
+               vp.pos  = VIDEO_POS_PACK(0, 0);
+               vp.dims = vp.full_dims = 0;
+               thr->driver->viewport_info(thr->driver_data, &vp);
+               video_thread_publish_vp(thr, &vp);
+            }
 #ifdef HAVE_OVERLAY
             /* Taken here, on the thread that reads it: the frame path
              * and the overlay commands both run on this one, and a
@@ -523,40 +1404,98 @@ static bool video_thread_handle_packet(
          }
          else
             thr->driver_data = NULL;
-         pkt.data.b = (thr->driver_data != NULL);
-         video_thread_reply(thr, &pkt);
+         pkt->data.b = (thr->driver_data != NULL);
+         video_thread_reply(thr, pkt);
          break;
 
       case CMD_FREE:
+         video_thread_movie_discard(&thr->frame.slot[0].movie);
+         video_thread_movie_discard(&thr->frame.slot[1].movie);
          /* Before the driver goes: the font owns GPU objects created
           * against it, and this is the thread they belong to. */
          if (     thr->driver
                && thr->driver->font_backend)
             font_driver_free_osd_for(thr->driver_data);
+         /* No frame will age what this thread retired */
+         font_driver_free_pending(true);
+         /* Textures unloaded since the last frame are still waiting
+          * for a frame that will never come. The driver does not know
+          * them - a loaded texture is the caller's handle, not a
+          * driver object - so it would not take them with it: they
+          * go through the driver now, on its thread, while it is
+          * still here. No frame is in flight: this is the last
+          * command, after the ring drained. */
+         {
+            unsigned i;
+            video_thread_tex_retire_t *l;
+            for (i = 0; i < 2; i++)
+            {
+               l                             = (video_thread_tex_retire_t*)
+                  thr->frame.slot[i].tex_retire;
+               thr->frame.slot[i].tex_retire = NULL;
+               video_thread_tex_retire_run(thr, l);
+            }
+            l = (video_thread_tex_retire_t*)mpsc_stack_drain(&thr->tex_retire);
+            video_thread_tex_retire_run(thr, l);
+         }
+         /* Uploads that completed but were not delivered yet hold a
+          * texture of this driver's that nobody will ever unload:
+          * their done() is answered with 0 after the join, so the
+          * texture goes back to the driver here. An update names the
+          * poster's own texture and is left alone. */
+         {
+            /* Taken off the list and put back in the same order, for
+             * the main thread's delivery; this thread is out's only
+             * producer. */
+            video_thread_async_load_t *n = video_thread_async_take(thr,
+                  &thr->async.out);
+            while (n)
+            {
+               video_thread_async_load_t *next = VIDEO_THREAD_ASYNC_NEXT(n);
+               if (     (n->kind == VIDEO_THREAD_ASYNC_LOAD || n->made)
+                     && n->handle
+                     && thr->poke && thr->poke->unload_texture
+                     && thr->driver_data)
+                  thr->poke->unload_texture(thr->driver_data, false,
+                        n->handle);
+               n->handle = 0;
+               video_thread_async_push(thr, &thr->async.out, n);
+               n = next;
+            }
+         }
+         /* The lent memory goes with the driver, as does its frame
+          * memory */
+         video_thread_lend_forget(thr, 0);
+         video_thread_mem_unprovision(thr);
+#ifdef HAVE_MENU
+         video_thread_menu_mem_free(thr);
+#endif
          /* The hardware ring's fences belong to the device. */
          video_thread_hw_free(thr);
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+         gfx_music_gpu_lost();
+#endif
          if (thr->driver_data && thr->driver && thr->driver->free)
             thr->driver->free(thr->driver_data);
          thr->driver_data = NULL;
          /* The last command this thread takes */
          retro_atomic_store_release_int(&thr->worker_running, 0);
-         video_thread_reply(thr, &pkt);
+         video_thread_reply(thr, pkt);
          return true;
 
       case CMD_SET_ROTATION:
          if (thr->driver_data && thr->driver && thr->driver->set_rotation)
-            thr->driver->set_rotation(thr->driver_data, pkt.data.i);
-         video_thread_reply(thr, &pkt);
+            thr->driver->set_rotation(thr->driver_data, pkt->data.i);
+         video_thread_reply(thr, pkt);
          break;
 
       case CMD_SET_VIEWPORT:
          if (thr->driver_data && thr->driver && thr->driver->set_viewport)
             thr->driver->set_viewport(thr->driver_data,
-                  pkt.data.set_viewport.width,
-                  pkt.data.set_viewport.height,
-                  pkt.data.set_viewport.force_full,
-                  pkt.data.set_viewport.allow_rotate);
-         video_thread_reply(thr, &pkt);
+                  pkt->data.set_viewport.dims,
+                  pkt->data.set_viewport.force_full,
+                  pkt->data.set_viewport.allow_rotate);
+         video_thread_reply(thr, pkt);
          break;
 
       case CMD_SET_NONBLOCK:
@@ -564,27 +1503,32 @@ static bool video_thread_handle_packet(
           * adaptive vsync are its settings and have to be applied here. */
          if (thr->driver_data && thr->driver && thr->driver->set_nonblock_state)
             thr->driver->set_nonblock_state(thr->driver_data,
-                  pkt.data.nonblock.nonblock,
-                  pkt.data.nonblock.adaptive_vsync,
-                  pkt.data.nonblock.swap_interval);
-         video_thread_reply(thr, &pkt);
+                  pkt->data.nonblock.nonblock,
+                  pkt->data.nonblock.adaptive_vsync,
+                  pkt->data.nonblock.swap_interval);
+         video_thread_reply(thr, pkt);
          break;
 
       case CMD_READ_VIEWPORT:
-         if (thr->driver_data && thr->driver &&
-               thr->driver->viewport_info && thr->driver->read_viewport)
+      case CMD_READ_VIEWPORT_HDR:
+         if (thr->driver_data && thr->driver && thr->driver->viewport_info
+               && (pkt->type == CMD_READ_VIEWPORT_HDR
+                  ? thr->driver->read_viewport_hdr != NULL
+                  : thr->driver->read_viewport != NULL))
          {
             struct video_viewport vp;
 
-            vp.x           = 0;
-            vp.y           = 0;
-            vp.width       = 0;
-            vp.height      = 0;
-            vp.full_width  = 0;
-            vp.full_height = 0;
+            vp.pos         = VIDEO_POS_PACK(0, 0);
+            vp.dims        = 0;
+            vp.full_dims   = 0;
 
             thr->driver->viewport_info(thr->driver_data, &vp);
-            if (!memcmp(&vp, &thr->read_vp, sizeof(vp)))
+            if (     vp.pos == (unsigned)retro_atomic_load_acquire_int(
+                        &thr->read_vp[VIDEO_THREAD_VP_POS])
+                  && vp.dims == (unsigned)retro_atomic_load_acquire_int(
+                        &thr->read_vp[VIDEO_THREAD_VP_WH])
+                  && vp.full_dims == (unsigned)retro_atomic_load_acquire_int(
+                        &thr->read_vp[VIDEO_THREAD_VP_FULL_WH]))
             {
                /* We can read safely
                 *
@@ -598,57 +1542,109 @@ static bool video_thread_handle_packet(
                 *
                 * video_thread_frame() sees that it is on this thread
                 * and renders straight through. */
-               pkt.data.b = thr->driver->read_viewport(thr->driver_data,
-                     (uint8_t*)pkt.data.v, thr->is_idle);
+               if (pkt->type == CMD_READ_VIEWPORT_HDR)
+                  pkt->data.b = thr->driver->read_viewport_hdr(thr->driver_data,
+                        pkt->data.hdr_viewport.buffer, thr->is_idle,
+                        pkt->data.hdr_viewport.metadata);
+               else
+                  pkt->data.b = thr->driver->read_viewport(thr->driver_data,
+                        (uint8_t*)pkt->data.v, thr->is_idle);
             }
             else
             {
                /* Viewport dimensions changed right after main
                 * thread read the async value. Cannot read safely. */
-               pkt.data.b = false;
+               pkt->data.b = false;
             }
          }
          else
-            pkt.data.b = false;
-         video_thread_reply(thr, &pkt);
+            pkt->data.b = false;
+         video_thread_reply(thr, pkt);
          break;
 
       case CMD_SET_SHADER:
          if (thr->driver_data && thr->driver && thr->driver->set_shader)
-            pkt.data.b = thr->driver->set_shader(thr->driver_data,
-               pkt.data.set_shader.type, pkt.data.set_shader.path);
+            pkt->data.b = thr->driver->set_shader(thr->driver_data,
+               pkt->data.set_shader.type, pkt->data.set_shader.path);
          else
-            pkt.data.b = false;
-         video_thread_reply(thr, &pkt);
+            pkt->data.b = false;
+         if (pkt->data.b)
+            video_thread_mapping_prepare(thr);
+         video_thread_reply(thr, pkt);
          break;
 
-      case CMD_ALIVE:
-         if (thr->driver_data && thr->driver && thr->driver->alive)
-            pkt.data.b = thr->driver->alive(thr->driver_data);
+      case CMD_SHADER_LOAD_BEGIN:
+         {
+            shader_load_deferred_t *d = (shader_load_deferred_t*)pkt->data.v;
+            video_driver_shader_deferred_take(d, true);
+            pkt->data.b = thr->driver_data && thr->driver
+               && thr->driver->shader_load_begin
+               && thr->driver->shader_load_begin(thr->driver_data, d);
+         }
+         video_thread_reply(thr, pkt);
+         break;
+
+      case CMD_SHADER_LOAD_STEP:
+         {
+            shader_load_deferred_t *d = (shader_load_deferred_t*)pkt->data.v;
+            /* The main thread asked for the load to end: the writes the
+             * driver's step reads as that are made here, on its thread. */
+            if (retro_atomic_load_acquire_int(&d->cancel))
+            {
+               d->current_pass = d->total_passes;
+               d->state        = SHADER_LOAD_FAILED;
+            }
+            video_driver_shader_deferred_take(d, false);
+            if (thr->driver_data && thr->driver && thr->driver->shader_load_step)
+               pkt->data.b = thr->driver->shader_load_step(thr->driver_data, d);
+            else
+            {
+               d->state   = SHADER_LOAD_FAILED;
+               pkt->data.b = false;
+            }
+            if (!pkt->data.b)
+               video_driver_shader_deferred_take(d, true);
+            if (d->state == SHADER_LOAD_DONE)
+               video_thread_mapping_prepare(thr);
+            /* publishes the step's writes to the main thread's tick */
+            retro_atomic_store_release_int(&d->busy, 0);
+         }
+         video_thread_reply(thr, pkt);
+         break;
+
+      case CMD_SUPPRESS_SCREENSAVER:
+         /* The inhibit belongs to the window, and the window to this
+          * thread. */
+         if (thr->driver_data && thr->driver && thr->driver->suppress_screensaver)
+            pkt->data.b = thr->driver->suppress_screensaver(thr->driver_data,
+                  pkt->data.b);
          else
-            pkt.data.b = false;
-         /* Published as a frame's would be, so a caller that asked
-          * without waiting has it on its next pass. */
-         retro_atomic_store_release_int(&thr->alive, pkt.data.b);
-         video_thread_reply(thr, &pkt);
+            pkt->data.b = false;
+         video_thread_reply(thr, pkt);
          break;
 
 #ifdef HAVE_OVERLAY
       case CMD_OVERLAY_ENABLE:
          if (thr->driver_data && thr->overlay && thr->overlay->enable)
-            thr->overlay->enable(thr->driver_data, pkt.data.b);
-         video_thread_reply(thr, &pkt);
+            thr->overlay->enable(thr->driver_data, pkt->data.b);
+         video_thread_reply(thr, pkt);
          break;
 
       case CMD_OVERLAY_LOAD:
+      case CMD_OVERLAY_LOAD_TEXTURES:
          {
-            unsigned tmp_alpha_mods = pkt.data.image.num;
+            unsigned tmp_alpha_mods = pkt->data.image.num;
 
-            if (thr->driver_data && thr->overlay && thr->overlay->load)
-               pkt.data.b = thr->overlay->load(thr->driver_data,
-                  pkt.data.image.data, pkt.data.image.num);
+            if (!thr->driver_data || !thr->overlay)
+               pkt->data.b = false;
+            else if (pkt->type == CMD_OVERLAY_LOAD_TEXTURES)
+               pkt->data.b = thr->overlay->load_textures
+                  && thr->overlay->load_textures(thr->driver_data,
+                        pkt->data.image.textures, pkt->data.image.num);
             else
-               pkt.data.b = false;
+               pkt->data.b = thr->overlay->load
+                  && thr->overlay->load(thr->driver_data,
+                        pkt->data.image.data, pkt->data.image.num);
 
             if (tmp_alpha_mods > 0)
             {
@@ -665,86 +1661,117 @@ static bool video_thread_handle_packet(
                   thr->alpha_mods = tmp_alpha_mods;
                   thr->alpha_mod  = tmp_alpha_mod;
                }
+               free(thr->alpha_applied);
+               thr->alpha_applied = (int*)malloc(
+                     thr->alpha_mods * sizeof(int));
             }
             else
             {
                free((void*)thr->alpha_mod);
-               thr->alpha_mods = 0;
-               thr->alpha_mod  = NULL;
+               free(thr->alpha_applied);
+               thr->alpha_mods    = 0;
+               thr->alpha_mod     = NULL;
+               thr->alpha_applied = NULL;
             }
+            /* Whatever the driver holds now, it is not alpha_applied. */
+            thr->alpha_reset = true;
          }
-         video_thread_reply(thr, &pkt);
+         video_thread_reply(thr, pkt);
          break;
 
       case CMD_OVERLAY_TEX_GEOM:
          if (thr->driver_data && thr->overlay && thr->overlay->tex_geom)
             thr->overlay->tex_geom(thr->driver_data,
-                  pkt.data.rect.index,
-                  pkt.data.rect.x,
-                  pkt.data.rect.y,
-                  pkt.data.rect.w,
-                  pkt.data.rect.h);
-         video_thread_reply(thr, &pkt);
+                  pkt->data.rect.index,
+                  pkt->data.rect.x,
+                  pkt->data.rect.y,
+                  pkt->data.rect.w,
+                  pkt->data.rect.h);
+         video_thread_reply(thr, pkt);
          break;
 
       case CMD_OVERLAY_VERTEX_GEOM:
          if (thr->driver_data && thr->overlay && thr->overlay->vertex_geom)
             thr->overlay->vertex_geom(thr->driver_data,
-                  pkt.data.rect.index,
-                  pkt.data.rect.x,
-                  pkt.data.rect.y,
-                  pkt.data.rect.w,
-                  pkt.data.rect.h);
-         video_thread_reply(thr, &pkt);
+                  pkt->data.rect.index,
+                  pkt->data.rect.x,
+                  pkt->data.rect.y,
+                  pkt->data.rect.w,
+                  pkt->data.rect.h);
+         video_thread_reply(thr, pkt);
          break;
 
       case CMD_OVERLAY_FULL_SCREEN:
          if (thr->driver_data && thr->overlay && thr->overlay->full_screen)
-            thr->overlay->full_screen(thr->driver_data, pkt.data.b);
-         video_thread_reply(thr, &pkt);
+            thr->overlay->full_screen(thr->driver_data, pkt->data.b);
+         video_thread_reply(thr, pkt);
          break;
 #endif
 
       case CMD_POKE_SET_VIDEO_MODE:
          if (thr->driver_data && thr->poke && thr->poke->set_video_mode)
             thr->poke->set_video_mode(thr->driver_data,
-                  pkt.data.new_mode.width,
-                  pkt.data.new_mode.height,
-                  pkt.data.new_mode.fullscreen);
-         video_thread_reply(thr, &pkt);
+                  pkt->data.new_mode.dims,
+                  pkt->data.new_mode.fullscreen);
+         video_thread_reply(thr, pkt);
          break;
 
       case CMD_POKE_SET_FILTERING:
          if (thr->driver_data && thr->poke && thr->poke->set_filtering)
             thr->poke->set_filtering(thr->driver_data,
-                  pkt.data.filtering.index,
-                  pkt.data.filtering.smooth,
-                  pkt.data.filtering.ctx_scaling);
-         video_thread_reply(thr, &pkt);
+                  pkt->data.filtering.index,
+                  pkt->data.filtering.smooth,
+                  pkt->data.filtering.ctx_scaling);
+         video_thread_reply(thr, pkt);
          break;
 
-      case CMD_POKE_SET_ASPECT_RATIO:
-         if (thr->driver_data && thr->poke && thr->poke->set_aspect_ratio)
-            thr->poke->set_aspect_ratio(thr->driver_data, pkt.data.i);
-         video_thread_reply(thr, &pkt);
+      case CMD_POKE_SET_FRAME_FORMAT:
+         pkt->data.frame_format.ret =
+               thr->driver_data && thr->poke && thr->poke->set_frame_format
+            && thr->poke->set_frame_format(thr->driver_data,
+                  pkt->data.frame_format.rgb32,
+                  pkt->data.frame_format.input_scale);
+         /* The slots may have grown into host memory: back into the
+          * driver's, at the new size */
+         video_thread_mem_provision(thr);
+         video_thread_reply(thr, pkt);
+         break;
+
+      case CMD_POKE_SET_VIEW_COUNT:
+         video_thread_set_view_count(thr, (unsigned)pkt->data.i);
+         video_thread_reply(thr, pkt);
+         break;
+
+      case CMD_POKE_HW_CONTEXT_DESTROYING:
+         if (     thr->driver_data && thr->poke
+               && thr->poke->hw_context_destroying)
+            thr->poke->hw_context_destroying(thr->driver_data);
+         video_thread_reply(thr, pkt);
+         break;
+
+      case CMD_POKE_HW_CONTEXT_DESTROYED:
+         if (     thr->driver_data && thr->poke
+               && thr->poke->hw_context_destroyed)
+            thr->poke->hw_context_destroyed(thr->driver_data);
+         video_thread_reply(thr, pkt);
          break;
 
       case CMD_FONT_INIT:
-         if (pkt.data.font_init.method)
-            pkt.data.font_init.return_value = pkt.data.font_init.method(
-               pkt.data.font_init.font_driver,
-               pkt.data.font_init.font_handle,
-               pkt.data.font_init.video_data,
-               pkt.data.font_init.font_path,
-               pkt.data.font_init.font_size,
-               pkt.data.font_init.backend,
-               pkt.data.font_init.is_threaded
+         if (pkt->data.font_init.method)
+            pkt->data.font_init.return_value = pkt->data.font_init.method(
+               pkt->data.font_init.font_driver,
+               pkt->data.font_init.font_handle,
+               pkt->data.font_init.video_data,
+               pkt->data.font_init.font_path,
+               pkt->data.font_init.font_size,
+               pkt->data.font_init.backend,
+               pkt->data.font_init.is_threaded
             );
-         video_thread_reply(thr, &pkt);
+         video_thread_reply(thr, pkt);
          break;
 
       case CMD_CUSTOM_COMMAND:
-         if (pkt.data.custom_command.method)
+         if (pkt->data.custom_command.method)
          {
             /* The user thread is blocked in video_thread_wait_reply for
              * the whole of this call. On some platforms that waiter is a
@@ -755,23 +1782,23 @@ static bool video_thread_handle_packet(
              * unsupported), covering the heavy GPU uploads the custom
              * command path carries (texture/font resource commands). */
             void *qos_override = sthread_priority_override_begin();
-            pkt.data.custom_command.return_value =
-               pkt.data.custom_command.method(pkt.data.custom_command.data);
+            pkt->data.custom_command.return_value =
+               pkt->data.custom_command.method(pkt->data.custom_command.data);
             sthread_priority_override_end(qos_override);
          }
-         video_thread_reply(thr, &pkt);
+         video_thread_reply(thr, pkt);
          break;
 
       case CMD_POKE_SHOW_MOUSE:
          if (thr->driver_data && thr->poke && thr->poke->show_mouse)
-            thr->poke->show_mouse(thr->driver_data, pkt.data.b);
-         video_thread_reply(thr, &pkt);
+            thr->poke->show_mouse(thr->driver_data, pkt->data.b);
+         video_thread_reply(thr, pkt);
          break;
 
       case CMD_POKE_GRAB_MOUSE_TOGGLE:
          if (thr->driver_data && thr->poke && thr->poke->grab_mouse_toggle)
             thr->poke->grab_mouse_toggle(thr->driver_data);
-         video_thread_reply(thr, &pkt);
+         video_thread_reply(thr, pkt);
          break;
 
       case CMD_VIDEO_NONE:
@@ -783,9 +1810,9 @@ static bool video_thread_handle_packet(
          if (thr->driver_data && thr->poke && thr->poke->set_hdr_menu_nits)
             thr->poke->set_hdr_menu_nits(
                thr->driver_data,
-               pkt.data.hdr.menu_nits
+               pkt->data.hdr.menu_nits
             );
-         video_thread_reply(thr, &pkt);
+         video_thread_reply(thr, pkt);
          break;
 
       case CMD_POKE_SET_HDR_PAPER_WHITE_NITS:
@@ -793,45 +1820,247 @@ static bool video_thread_handle_packet(
                thr->poke && thr->poke->set_hdr_paper_white_nits)
             thr->poke->set_hdr_paper_white_nits(
                thr->driver_data,
-               pkt.data.hdr.paper_white_nits
+               pkt->data.hdr.paper_white_nits
             );
-         video_thread_reply(thr, &pkt);
+         video_thread_reply(thr, pkt);
          break;
 
       case CMD_POKE_SET_HDR_EXPAND_GAMUT:
          if (thr->driver_data && thr->poke && thr->poke->set_hdr_expand_gamut)
             thr->poke->set_hdr_expand_gamut(
                thr->driver_data,
-               pkt.data.hdr.expand_gamut
+               pkt->data.hdr.expand_gamut
             );
-         video_thread_reply(thr, &pkt);
+         video_thread_reply(thr, pkt);
          break;
 
       case CMD_POKE_SET_HDR_SCANLINES:
          if (thr->driver_data && thr->poke && thr->poke->set_hdr_scanlines)
             thr->poke->set_hdr_scanlines(
                thr->driver_data,
-               pkt.data.hdr.scanlines
+               pkt->data.hdr.scanlines
             );
-         video_thread_reply(thr, &pkt);
+         video_thread_reply(thr, pkt);
          break;
 
       case CMD_POKE_SET_HDR_SUBPIXEL_LAYOUT:
          if (thr->driver_data && thr->poke && thr->poke->set_hdr_subpixel_layout)
             thr->poke->set_hdr_subpixel_layout(
                thr->driver_data,
-               pkt.data.hdr.subpixel_layout
+               pkt->data.hdr.subpixel_layout
             );
 
-         video_thread_reply(thr, &pkt);
+         video_thread_reply(thr, pkt);
          break;
 
       default:
-         video_thread_reply(thr, &pkt);
+         video_thread_reply(thr, pkt);
          break;
    }
 
    return false;
+}
+
+/* A 64-bit value across two int-wide slots, low half first. */
+static void video_thread_stat_put64(retro_atomic_int_t *s, int lo, uint64_t v)
+{
+   retro_atomic_store_relaxed_int(&s[lo],     (int)(uint32_t)v);
+   retro_atomic_store_relaxed_int(&s[lo + 1], (int)(uint32_t)(v >> 32));
+}
+
+static uint64_t video_thread_stat_get64(retro_atomic_int_t *s, int lo)
+{
+   uint32_t l = (uint32_t)retro_atomic_load_relaxed_int(&s[lo]);
+   uint32_t h = (uint32_t)retro_atomic_load_relaxed_int(&s[lo + 1]);
+   return ((uint64_t)h << 32) | l;
+}
+
+/* Publishes the statistics snapshot the overlay reads, and the
+ * presenter's inputs display pacing takes from the same snapshot.
+ * Video thread only, which is what keeps two publishes from
+ * overlapping; it precedes the ring release, so a ring waiter that
+ * sees the slot free has seen this snapshot. The two the main thread
+ * feeds - core_time and display_pacing - are taken from the words it
+ * publishes them in, at one frame's lag. */
+static void video_thread_publish_stats(thread_video_t *thr)
+{
+   /* Even between publishes: this is publish seq / 2, into its copy */
+   int seq               = retro_atomic_load_relaxed_int(&thr->stats_seq);
+   retro_atomic_int_t *s = thr->stats[((unsigned)seq >> 1) & 1];
+   int flags             =
+        (thr->present_repeat       ? VIDEO_THREAD_STAT_F_PRESENT_REPEAT : 0)
+      | (thr->phase_from_display   ? VIDEO_THREAD_STAT_F_PHASE_DISPLAY  : 0)
+      | (thr->present_immediate    ? VIDEO_THREAD_STAT_F_PRESENT_IMMEDIATE : 0)
+      | (thr->latency_from_display ? VIDEO_THREAD_STAT_F_LAT_DISPLAY    : 0)
+      | (retro_atomic_load_relaxed_int(&thr->display_pacing_pub)
+                                   ? VIDEO_THREAD_STAT_F_DISPLAY_PACING : 0);
+
+   /* present_last() on the main thread answers with this */
+   retro_atomic_store_release_int(&thr->repeat_group,
+         thr->present_repeat ? (int)thr->present_group : 0);
+
+   retro_atomic_store_relaxed_int(&thr->stats_seq,
+         (int)((unsigned)seq + 1u));
+   retro_atomic_thread_fence_release();
+   retro_atomic_store_relaxed_int(&s[VIDEO_THREAD_STAT_FLAGS], flags);
+   video_thread_stat_put64(s, VIDEO_THREAD_STAT_REPEATS_LO,
+         thr->frames_repeated);
+   video_thread_stat_put64(s, VIDEO_THREAD_STAT_LAT_AVG_LO,
+         (uint64_t)thr->latency_avg);
+   video_thread_stat_put64(s, VIDEO_THREAD_STAT_LAT_MAX_LO,
+         (uint64_t)thr->latency_max);
+   video_thread_stat_put64(s, VIDEO_THREAD_STAT_INPUT_AVG_LO,
+         (uint64_t)thr->input_age_avg);
+   video_thread_stat_put64(s, VIDEO_THREAD_STAT_INPUT_MAX_LO,
+         (uint64_t)thr->input_age_max);
+   video_thread_stat_put64(s, VIDEO_THREAD_STAT_CORE_LO,
+         (uint64_t)(unsigned)retro_atomic_load_relaxed_int(&thr->core_time_us));
+   video_thread_stat_put64(s, VIDEO_THREAD_STAT_RENDER_LO,
+         (uint64_t)thr->render_time);
+   video_thread_stat_put64(s, VIDEO_THREAD_STAT_WAIT_LO,
+         (uint64_t)thr->present_wait);
+   video_thread_stat_put64(s, VIDEO_THREAD_STAT_FENCE_LO,
+         (uint64_t)thr->fence_wait);
+   video_thread_stat_put64(s, VIDEO_THREAD_STAT_LOCK_LO,
+         (uint64_t)thr->lock_wait);
+   video_thread_stat_put64(s, VIDEO_THREAD_STAT_SWAPS_LO,
+         thr->video_st->swap_count);
+   video_thread_stat_put64(s, VIDEO_THREAD_STAT_PERIOD_LO,
+         (uint64_t)thr->present_period);
+   video_thread_stat_put64(s, VIDEO_THREAD_STAT_NEXT_LO,
+         (uint64_t)thr->next_present);
+   retro_atomic_thread_fence_release();
+   retro_atomic_store_release_int(&thr->stats_seq,
+         (int)((unsigned)seq + 2u));
+}
+
+/* Video thread: the slot it was rendering is done with; the ring's
+ * waiters - a paced push, a drain, a hardware-ring fence - re-test. */
+static void video_thread_ring_complete(thread_video_t *thr)
+{
+   int st = video_thread_ring_load(thr);
+   while (!retro_atomic_cas_int(&thr->frame.state, st,
+            st & ~VIDEO_THREAD_RING_BUSY))
+      st = video_thread_ring_load(thr);
+   retro_eventcount_notify(&thr->frame.ring);
+}
+
+/* Read of the published statistics a caller asks for: the 64-bit
+ * values whose low slots @slots names, into @vals, and the flags,
+ * returned. Only those words are loaded - the display pacing hold reads
+ * three of them every frame.
+ *
+ * From the last finished copy: with stats_seq at 2m (m publishes done)
+ * or 2m + 1 (publish m being written to the other copy), that is
+ * publish m - 1, in stats[(m + 1) & 1]. Nothing in flight is ever
+ * waited out. The copy is next written by publish m + 1, which starts
+ * by setting stats_seq to 2m + 3, so the read stands if stats_seq is
+ * still at most 2m + 2 after it, and is taken again otherwise - only
+ * when the reader was held up across a whole frame. Unsigned
+ * differences, so the counter may wrap. Before any publish this reads
+ * the zeroed copy, as the single copy did. */
+static int video_thread_read_stats(thread_video_t *thr,
+      const unsigned char *slots, uint64_t *vals, unsigned count)
+{
+   for (;;)
+   {
+      unsigned i;
+      int flags;
+      unsigned s1           = (unsigned)retro_atomic_load_acquire_int(
+            &thr->stats_seq);
+      retro_atomic_int_t *s = thr->stats[((s1 >> 1) + 1) & 1];
+      flags = retro_atomic_load_relaxed_int(&s[VIDEO_THREAD_STAT_FLAGS]);
+      for (i = 0; i < count; i++)
+         vals[i] = video_thread_stat_get64(s, slots[i]);
+      retro_atomic_thread_fence_acquire();
+      if (   (unsigned)retro_atomic_load_relaxed_int(&thr->stats_seq)
+           - (s1 & ~1u) <= 2)
+         return flags;
+   }
+}
+
+/* Video thread: how much a frame had to spare, for a driver whose
+ * present waits for the vblank and comes back with the frame out.
+ *
+ * The hold aims the frame at its vblank with the drawing time and a
+ * margin in hand - an eighth of the drawing time, half a millisecond
+ * at least. For a present that queues, a frame a little late is seen
+ * by nobody here. For one that waits it is seen exactly: the wait is
+ * what the frame had to spare, and a wait of most of a period is a
+ * frame that arrived after its vblank and sat out the next - a period
+ * late on screen. Half a millisecond is not always there to be had: on
+ * a loaded machine the video thread is not woken that fast, and every
+ * frame missed.
+ *
+ * So the margin is learned from the waits:
+ * - a frame that missed adds a millisecond, at once;
+ * - while no frame misses, the least any frame had to spare over two
+ *   seconds says whether there is too much: over a millisecond and a
+ *   half, half of what is over a millisecond is given back.
+ * Never below nothing - the hold's own margin stays - and never over a
+ * quarter of a period. Only misses raise it, and only a present that
+ * waits can show one: a swap that does not wait, whatever it reports,
+ * is left as it was.
+ *
+ * And one miss does not end with itself. The thread sits in the missed
+ * frame's swap until the next vblank, the core's next frame arrives in
+ * that time and is drawn only when the swap comes back - just after
+ * the vblank it was meant for, so it misses too, and so does every
+ * frame after it: each one on time, each one a period late on screen,
+ * for good. No margin gets out of that; one skipped period does. The
+ * second miss in a row asks the hold for it, the way a queue that ran
+ * a frame deep does (drain_pending), and the frames after go out on
+ * their own vblank again. */
+static void video_thread_margin_learn(thread_video_t *thr, retro_time_t waited)
+{
+   retro_time_t period = thr->present_period;
+   retro_time_t now;
+   int extra;
+
+   /* Only while the hold is steering frames at the vblank. Without it
+    * a present that waits simply waits out each period, which is no
+    * miss. */
+   if (period <= 0 || !retro_atomic_load_relaxed_int(&thr->display_pacing_pub))
+      return;
+   extra = retro_atomic_load_relaxed_int(&thr->margin_extra_us);
+   now   = video_thread_vt_now(thr);
+
+   if (waited > period / 2)
+   {
+      /* missed its vblank: the first of a run for want of margin, the
+       * rest for being behind the first */
+      if (++thr->miss_run == 1)
+         extra += 1000;
+      else if (!thr->drain_cooldown)
+      {
+         retro_atomic_store_release_int(&thr->drain_pending, 1);
+         thr->drain_cooldown = 4;
+      }
+      thr->slack_min       = period;
+      thr->slack_window_at = now;
+   }
+   else
+   {
+      thr->miss_run = 0;
+      if (thr->slack_window_at <= 0)
+      {
+         thr->slack_min       = period;
+         thr->slack_window_at = now;
+      }
+      if (waited < thr->slack_min)
+         thr->slack_min = waited;
+      if (now - thr->slack_window_at < 2000000)
+         return;
+      if (thr->slack_min > 1500)
+         extra -= (int)((thr->slack_min - 1000) / 2);
+      thr->slack_min       = period;
+      thr->slack_window_at = now;
+   }
+   if (extra < 0)
+      extra = 0;
+   if (extra > (int)(period / 4))
+      extra = (int)(period / 4);
+   retro_atomic_store_release_int(&thr->margin_extra_us, extra);
 }
 
 /* Called on the video thread after a present. Sets when a repeat falls
@@ -840,13 +2069,22 @@ static bool video_thread_handle_packet(
  * so a stale or late report cannot make the next wait fire at once. */
 static void video_thread_schedule_next(thread_video_t *thr)
 {
-   retro_time_t now  = cpu_features_get_time_usec();
+   retro_time_t now;
    retro_time_t base = 0;
    retro_time_t next;
 
-   if (     thr->present_timing_ask
+   if (     (thr->present_timing_ask || thr->present_shown)
          && thr->driver_data && thr->poke && thr->poke->get_last_present_time)
       base = thr->poke->get_last_present_time(thr->driver_data);
+   /* The callback can cross a display tick: compare against its return
+    * time so a newly reported present is not mistaken for the future.
+    * Held against the driver's own timestamp to the microsecond, so
+    * this is the clock itself; and it is the reading the thread's
+    * other instants are told from until the next present. */
+   now                = cpu_features_get_time_usec();
+   thr->vt_time       = now;
+   thr->vt_mark       = CPU_FEATURES_MARK_WITH(now);
+   thr->vt_usec_marks = CPU_FEATURES_USEC_TO_MARK(1);
    thr->phase_from_display = base > 0 && base <= now;
    if (!thr->phase_from_display)
       base = now;
@@ -866,53 +2104,247 @@ static void video_thread_schedule_next(thread_video_t *thr)
     * does not block returns in well under a millisecond, and a number
     * measured to there says nothing about when the frame is seen. */
    thr->last_present_end = thr->present_period > 0 ? next : now;
+   /* Confirmed completion uses its display timestamp when available,
+    * otherwise the return time. Consume it before any repeat. */
+   if (thr->present_shown)
+   {
+      thr->last_present_end = thr->phase_from_display ? base : now;
+      thr->present_shown    = false;
+   }
 }
 
-/* Video thread: take the whole in list under the lock, upload each
+/* Video thread: the record of slot @slot of texture @id lent, or -1 */
+static int video_thread_lend_find(const thread_video_t *thr, uintptr_t id,
+      const void *mem)
+{
+   int i;
+   for (i = 0; i < VIDEO_THREAD_LEND_MAX; i++)
+      if (     thr->lend[i].used && thr->lend[i].id == id
+            && thr->lend[i].mem == mem)
+         return i;
+   return -1;
+}
+
+/* Video thread: an update from lent memory has left the GPU reading it */
+static void video_thread_lend_mark(thread_video_t *thr, uintptr_t id,
+      const void *pixels)
+{
+   int i = video_thread_lend_find(thr, id, pixels);
+   if (i < 0 || retro_atomic_load_relaxed_int(&thr->lend[i].busy))
+      return;
+   retro_atomic_store_release_int(&thr->lend[i].busy, 1);
+   if (thr->lend[i].refresh)
+      thr->lend[i].mem = NULL;
+   thr->lend_busy++;
+}
+
+/* Video thread: lend the slots an update asked for, now that the
+ * texture streams. Pitch-aware producers receive the backend's rows;
+ * other producers require packed rows. */
+static void video_thread_lend_slots(thread_video_t *thr,
+      video_thread_async_load_t *n, const struct texture_image *img)
+{
+   size_t pitch = (size_t)img->width * (img->fp16 ? 8 : 4);
+   unsigned slot;
+   n->lend_refresh = 0;
+   for (slot = 0; slot < 2; slot++)
+   {
+      int i;
+      void *mem;
+      size_t actual = pitch;
+      if (!(n->lend & (1u << slot)))
+         continue;
+      /* Asked again, as for a surface that took none of a partial
+       * lend: the record there is */
+      for (i = 0; i < VIDEO_THREAD_LEND_MAX; i++)
+         if (     thr->lend[i].used && thr->lend[i].id == n->handle
+               && thr->lend[i].slot == slot)
+            break;
+      if (i < VIDEO_THREAD_LEND_MAX)
+      {
+         if (!n->lend_padded && thr->lend[i].pitch != pitch)
+            continue;
+         n->lent_mem[slot] = thr->lend[i].mem;
+         n->lent_pitch[slot] = thr->lend[i].pitch;
+         n->lent_idx[slot] = (int8_t)i;
+         if (thr->lend[i].refresh)
+            n->lend_refresh |= (uint8_t)(1u << slot);
+         continue;
+      }
+      for (i = 0; i < VIDEO_THREAD_LEND_MAX && thr->lend[i].used; i++) ;
+      if (     i == VIDEO_THREAD_LEND_MAX
+            || !(mem = thr->poke->texture_lend(thr->driver_data,
+                  n->handle, slot, pitch, n->lend_padded ? &actual : NULL)))
+         continue;
+      thr->lend[i].mem  = mem;
+      thr->lend[i].pitch = actual;
+      thr->lend[i].row_pitch = pitch;
+      thr->lend[i].id   = n->handle;
+      thr->lend[i].slot = slot;
+      thr->lend[i].used = true;
+      thr->lend[i].refresh = thr->poke->texture_lend_per_write;
+      thr->lend[i].padded = n->lend_padded != 0;
+      retro_atomic_store_relaxed_int(&thr->lend[i].busy, 0);
+      n->lent_mem[slot] = mem;
+      n->lent_pitch[slot] = actual;
+      n->lent_idx[slot] = (int8_t)i;
+      if (thr->lend[i].refresh)
+         n->lend_refresh |= (uint8_t)(1u << slot);
+   }
+}
+
+/* Video thread: lent slots whose last update the GPU has finished
+ * reading may be written again. Only while some are busy. */
+static void video_thread_lend_poll(thread_video_t *thr)
+{
+   int i;
+   for (i = 0; i < VIDEO_THREAD_LEND_MAX; i++)
+      if (     thr->lend[i].used
+            && retro_atomic_load_relaxed_int(&thr->lend[i].busy)
+            && (     !thr->poke || !thr->poke->texture_lend_ready
+                  || !thr->driver_data
+                  || thr->poke->texture_lend_ready(thr->driver_data,
+                     thr->lend[i].id, thr->lend[i].slot)))
+      {
+         if (thr->lend[i].refresh)
+         {
+            size_t pitch = thr->lend[i].row_pitch;
+            thr->lend[i].mem = thr->poke && thr->poke->texture_lend
+               ? thr->poke->texture_lend(thr->driver_data,
+                     thr->lend[i].id, thr->lend[i].slot,
+                     thr->lend[i].row_pitch,
+                     thr->lend[i].padded ? &pitch : NULL) : NULL;
+            thr->lend[i].pitch = pitch;
+         }
+         retro_atomic_store_release_int(&thr->lend[i].busy, 0);
+         thr->lend_busy--;
+      }
+}
+
+/* Video thread: the texture @id is going, and its lent memory with it;
+ * 0 forgets every record (the driver is going) */
+static void video_thread_lend_forget(thread_video_t *thr, uintptr_t id)
+{
+   int i;
+   for (i = 0; i < VIDEO_THREAD_LEND_MAX; i++)
+      if (thr->lend[i].used && (!id || thr->lend[i].id == id))
+      {
+         if (retro_atomic_load_relaxed_int(&thr->lend[i].busy))
+            thr->lend_busy--;
+         retro_atomic_store_release_int(&thr->lend[i].busy, 0);
+         thr->lend[i].used = false;
+         thr->lend[i].mem  = NULL;
+         thr->lend[i].id   = 0;
+      }
+}
+
+/* Video thread: take the whole in list, upload each
  * node with the driver directly (this is the driver's thread), release
  * the image, and queue the handle for the main thread. */
 static void video_thread_async_run(thread_video_t *thr)
 {
    video_thread_async_load_t *n;
-   /* The driver to upload through, taken once under the lock that the
-    * list comes out of rather than read per node out from under it.
-    * The upload itself stays outside the lock, where it belongs - it
-    * is the driver talking to the GPU and can take as long as it
-    * likes - so what is held is a snapshot and not the pointer.
-    *
-    * This matters where the pair can be replaced while this thread
-    * runs, which is what the threaded-video harness does when it
-    * swaps a counting poke in around a batch of uploads. */
+   /* The driver to upload through, taken once for the batch. Both are
+    * this thread's: they change only on it, through a command. */
    const video_poke_interface_t *poke;
    void                         *driver_data;
 
-   slock_lock(thr->lock);
-   n                 = thr->async.in_head;
-   thr->async.in_head = thr->async.in_tail = NULL;
+   /* Nearly every pass has nothing posted */
+   if (!(n = video_thread_async_take(thr, &thr->async.in)))
+      return;
+
    poke              = thr->poke;
    driver_data       = thr->driver_data;
-   slock_unlock(thr->lock);
 
    while (n)
    {
-      video_thread_async_load_t *next = n->next;
-      n->handle = 0;
-      if (driver_data && poke && poke->load_texture)
-         n->handle = poke->load_texture(driver_data,
-               n->img, false, n->filter);
+      video_thread_async_load_t *next = VIDEO_THREAD_ASYNC_NEXT(n);
+      if (n->kind == VIDEO_THREAD_ASYNC_IMPORT)
+      {
+         enum video_texture_update r = VIDEO_TEXTURE_UPDATE_REFUSED;
+         uintptr_t id                = n->handle;
+         if (driver_data && poke && poke->import_texture)
+         {
+            r = VIDEO_TEXTURE_UPDATE_DONE;
+            if (id && poke->prepare_import_texture)
+               r = poke->prepare_import_texture(driver_data, id,
+                     (const video_frame_import_t*)n->img);
+            if (r == VIDEO_TEXTURE_UPDATE_DONE)
+               r = poke->import_texture(driver_data, &id,
+                     (const video_frame_import_t*)n->img, n->filter);
+         }
+         n->made    = (!n->handle && id && r != VIDEO_TEXTURE_UPDATE_REFUSED);
+         n->dropped = (r == VIDEO_TEXTURE_UPDATE_DROPPED);
+         n->handle  = (r == VIDEO_TEXTURE_UPDATE_REFUSED) ? 0 : id;
+      }
+      else if (n->kind == VIDEO_THREAD_ASYNC_UPDATE)
+      {
+         /* The handle is the poster's texture; it comes back as the
+          * result so done() sees the same value on success, 0 when
+          * the driver refused to update it in place. */
+         enum video_texture_update r = VIDEO_TEXTURE_UPDATE_REFUSED;
+         const struct texture_image *img =
+               (const struct texture_image*)n->img;
+         if (driver_data && poke && poke->update_texture)
+            r = poke->update_texture(driver_data, n->handle, img, false);
+         n->dropped = (r == VIDEO_TEXTURE_UPDATE_DROPPED);
+         if (r == VIDEO_TEXTURE_UPDATE_DONE)
+         {
+            /* An update from lent memory leaves the GPU reading it */
+            if (thr->lend_used)
+               video_thread_lend_mark(thr, n->handle, img->pixels);
+            if (n->lend && poke->texture_lend)
+            {
+               video_thread_lend_slots(thr, n, img);
+               thr->lend_used = true;
+            }
+         }
+         if (r == VIDEO_TEXTURE_UPDATE_REFUSED)
+         {
+            GFX_INSTR_INC(GFX_INSTR_TEX_UPDATE_REFUSED);
+            n->handle = 0;
+         }
+         else
+            GFX_INSTR_INC(n->dropped ? GFX_INSTR_TEX_UPDATE_DROPPED
+                  : GFX_INSTR_TEX_UPDATE);
+      }
+      else if (n->kind == VIDEO_THREAD_ASYNC_JOB)
+      {
+         const video_thread_async_job_t *job
+               = (const video_thread_async_job_t *)n->img;
+         n->handle = job && job->run
+               ? job->run(driver_data, poke, job->user) : 0;
+      }
+      else
+      {
+         const struct texture_image *ti =
+               (const struct texture_image*)n->img;
+         /* Counted here, on the thread that runs it: the synchronous
+          * entry point counts its own, and a load posted through the
+          * list never passes through it. */
+         GFX_INSTR_INC(GFX_INSTR_TEX_LOAD);
+         n->handle = 0;
+         /* A payload the driver samples as it is; 0 if it no longer
+          * does, and the poster decodes it */
+         if (ti && ti->compressed && !ti->pixels)
+         {
+            if (     driver_data && poke
+                  && poke->load_texture_compressed
+                  && poke->supports_texture_format
+                  && poke->supports_texture_format(driver_data,
+                        ti->compressed->format))
+               n->handle = poke->load_texture_compressed(driver_data,
+                     ti->compressed, false, n->filter);
+         }
+         else if (driver_data && poke && poke->load_texture)
+            n->handle = poke->load_texture(driver_data,
+                  n->img, false, n->filter);
+      }
       if (n->release)
          n->release(n->img);
       n->img  = NULL;
-      n->next = NULL;
 
-      slock_lock(thr->lock);
-      if (thr->async.out_tail)
-         thr->async.out_tail->next = n;
-      else
-         thr->async.out_head       = n;
-      thr->async.out_tail          = n;
-      retro_atomic_store_release_int(&thr->async.out_ready, 1);
-      slock_unlock(thr->lock);
+      video_thread_async_push(thr, &thr->async.out, n);
 
       n = next;
    }
@@ -926,21 +2358,17 @@ static void video_thread_async_deliver(thread_video_t *thr)
    video_thread_async_load_t *n;
 
    /* Nearly every frame has nothing to deliver */
-   if (!retro_atomic_load_acquire_int(&thr->async.out_ready))
+   if (!(n = video_thread_async_take(thr, &thr->async.out)))
       return;
-
-   slock_lock(thr->lock);
-   n                   = thr->async.out_head;
-   thr->async.out_head = thr->async.out_tail = NULL;
-   retro_atomic_store_release_int(&thr->async.out_ready, 0);
-   slock_unlock(thr->lock);
 
    while (n)
    {
-      video_thread_async_load_t *next = n->next;
+      video_thread_async_load_t *next = VIDEO_THREAD_ASYNC_NEXT(n);
+      /* done() may repost the node at once, which rewrites its link:
+       * nothing of the node is read after the call. */
+      GFX_INSTR_INC(GFX_INSTR_ASYNC_DONE);
       if (n->done)
          n->done(n->user, n->handle);
-      free(n);
       n = next;
    }
 }
@@ -950,72 +2378,93 @@ static void video_thread_async_deliver(thread_video_t *thr)
  * since any real one died with the driver. */
 static void video_thread_async_drop_all(thread_video_t *thr)
 {
-   video_thread_async_load_t *n = thr->async.in_head;
+   video_thread_async_load_t *n = video_thread_async_take(thr,
+         &thr->async.in);
    while (n)
    {
-      video_thread_async_load_t *next = n->next;
+      video_thread_async_load_t *next = VIDEO_THREAD_ASYNC_NEXT(n);
       if (n->release && n->img)
          n->release(n->img);
       if (n->done)
          n->done(n->user, 0);
-      free(n);
       n = next;
    }
-   n = thr->async.out_head;
+   n = video_thread_async_take(thr, &thr->async.out);
    while (n)
    {
-      video_thread_async_load_t *next = n->next;
+      video_thread_async_load_t *next = VIDEO_THREAD_ASYNC_NEXT(n);
       if (n->done)
          n->done(n->user, 0);
-      free(n);
       n = next;
    }
-   thr->async.in_head  = thr->async.in_tail  = NULL;
-   thr->async.out_head = thr->async.out_tail = NULL;
-   retro_atomic_store_release_int(&thr->async.out_ready, 0);
 }
 
-bool video_thread_texture_load_async(void *img,
-      enum texture_filter_type filter,
-      video_thread_async_done_t done, void *user,
-      video_thread_async_release_t release)
+bool video_thread_async_post(video_thread_async_load_t *n)
 {
    video_driver_state_t *video_st = video_state_get_ptr();
    thread_video_t *thr;
-   video_thread_async_load_t *n;
 
-   if (!video_st->thread_wrapper_active || !img)
+   if (!video_st->thread_wrapper_active || !n)
       return false;
    thr = (thread_video_t*)video_st->data;
    if (!thr || !thr->thread)
       return false;
-   /* On the video thread there is nothing to hand off to. */
    if (sthread_get_thread_id(thr->thread) == sthread_get_current_thread_id())
       return false;
-   if (!(n = (video_thread_async_load_t*)calloc(1, sizeof(*n))))
-      return false;
 
-   n->img     = img;
-   n->user    = user;
-   n->done    = done;
-   n->release = release;
-   n->filter  = filter;
+   GFX_INSTR_INC(GFX_INSTR_ASYNC_POST);
 
-   slock_lock(thr->lock);
-   if (!retro_atomic_load_acquire_int(&thr->alive))
-   {
-      slock_unlock(thr->lock);
-      free(n);
+   if (!(retro_atomic_load_acquire_int(&thr->win_flags)
+            & VIDEO_THREAD_WIN_ALIVE))
       return false;
-   }
-   if (thr->async.in_tail)
-      thr->async.in_tail->next = n;
-   else
-      thr->async.in_head       = n;
-   thr->async.in_tail          = n;
-   scond_signal(thr->cond_thread);
-   slock_unlock(thr->lock);
+   video_thread_async_push(thr, &thr->async.in, n);
+   retro_eventcount_notify(&thr->work);
    return true;
+}
+
+bool video_thread_lend_ready(int idx)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   thread_video_t *thr;
+   if (     idx < 0 || idx >= VIDEO_THREAD_LEND_MAX
+         || !video_st->thread_wrapper_active
+         || !(thr = (thread_video_t*)video_st->data))
+      return true;
+   return !retro_atomic_load_acquire_int(&thr->lend[idx].busy);
+}
+
+bool video_thread_lend_get(int idx, void **mem, size_t *pitch)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   thread_video_t *thr;
+   if (     idx < 0 || idx >= VIDEO_THREAD_LEND_MAX || !mem || !pitch
+         || !video_st->thread_wrapper_active
+         || !(thr = (thread_video_t*)video_st->data)
+         || retro_atomic_load_acquire_int(&thr->lend[idx].busy))
+      return false;
+   *mem = thr->lend[idx].mem;
+   *pitch = thr->lend[idx].pitch;
+   return true;
+}
+
+bool video_thread_texture_can_update(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   thread_video_t *thr;
+   if (!video_st->thread_wrapper_active)
+      return false;
+   thr = (thread_video_t*)video_st->data;
+   return thr && thr->poke && thr->poke->update_texture;
+}
+
+bool video_thread_is_video_thread(void)
+{
+   video_driver_state_t *video_st = video_state_get_ptr();
+   thread_video_t *thr;
+   if (!video_st->thread_wrapper_active)
+      return false;
+   thr = (thread_video_t*)video_st->data;
+   return thr && video_thread_is_self(thr);
 }
 
 void video_thread_async_poll(void)
@@ -1032,48 +2481,24 @@ void video_thread_async_poll(void)
    video_thread_async_deliver(thr);
 }
 
-/* Source pixel format conversion, on the thread that draws: a frame
- * staged by video_thread_defer_convert() arrives in the core's format.
- * The scaler and the narrowing scratch buffer hold still while frames
- * are in flight; the video driver deinit waits this thread idle before
- * freeing them. */
-static void video_thread_convert(thread_video_t *thr,
+static bool video_thread_convert(thread_video_t *thr,
       unsigned kind, const void **data,
-      unsigned width, unsigned height, unsigned *pitch)
+      unsigned dims, unsigned *pitch, bool allow_lend)
 {
-   video_driver_state_t *video_st = thr->video_st;
-
-   if (!*data)
-      return;
-
+   enum retro_pixel_format format;
    switch (kind)
    {
       case VIDEO_THREAD_CONVERT_0RGB1555:
-         if (video_st->scaler_ptr)
-         {
-            video_pixel_frame_scale(
-                  video_st->scaler_ptr->scaler,
-                  video_st->scaler_ptr->scaler_out,
-                  *data, width, height, *pitch);
-            *data  = video_st->scaler_ptr->scaler_out;
-            *pitch = video_st->scaler_ptr->scaler->out_stride;
-         }
+         format = RETRO_PIXEL_FORMAT_0RGB1555;
          break;
       case VIDEO_THREAD_CONVERT_XRGB2101010:
-         {
-            size_t      conv_pitch = *pitch;
-            const void *converted  = video_driver_convert_xrgb2101010(
-                  video_st, *data, width, height, *pitch, &conv_pitch);
-            if (converted)
-            {
-               *data  = converted;
-               *pitch = (unsigned)conv_pitch;
-            }
-         }
+         format = RETRO_PIXEL_FORMAT_XRGB2101010;
          break;
       default:
-         break;
+         return false;
    }
+   return video_driver_convert_frame(thr->video_st, thr->poke,
+         thr->driver_data, format, data, dims, pitch, allow_lend);
 }
 
 void video_thread_defer_convert(enum video_thread_convert kind)
@@ -1090,32 +2515,43 @@ void video_thread_defer_convert(enum video_thread_convert kind)
 
 #ifdef HAVE_VIDEO_FILTER
 /* The software filter, on the thread that draws: a frame staged by
- * video_thread_defer_filter() arrives raw, in the core's format. The
- * filter and its output buffer hold still while frames are in flight;
- * video_driver_init_filter() and video_driver_filter_free() wait this
- * thread idle first. */
-static void video_thread_filter(thread_video_t *thr,
-      const void **data,
-      unsigned *width, unsigned *height, unsigned *pitch)
+ * video_thread_defer_filter() arrives raw, in the core's format, with
+ * the filter it was staged with. One replaced since is retired behind
+ * the frames that name it (video_thread_retire_filter()). */
+static void video_thread_filter(thread_video_t *lend_thr, void *filter,
+      void *buffer, unsigned out_bpp, const void **data, unsigned *dims,
+      unsigned *pitch)
 {
-   video_driver_state_t *video_st = thr->video_st;
-   unsigned out_width             = 0;
-   unsigned out_height            = 0;
+   unsigned out_dims = 0;
    unsigned out_pitch;
+   void    *lent     = NULL;
 
-   if (!*data || !video_st->state_filter || !video_st->state_buffer)
+   if (!*data || !filter || !buffer)
       return;
 
-   rarch_softfilter_get_output_size(video_st->state_filter,
-         &out_width, &out_height, *width, *height);
-   out_pitch = out_width * video_st->state_out_bpp;
-   rarch_softfilter_process(video_st->state_filter,
-         video_st->state_buffer, out_pitch,
-         *data, *width, *height, *pitch);
+   rarch_softfilter_get_output_size((rarch_softfilter_t*)filter,
+         &out_dims, *dims);
+   out_pitch = VIDEO_SCALE_W(out_dims) * out_bpp;
+   /* A driver retires the cached frame as it remakes or copies out the
+    * memory it lends. That frame is the main thread's, and never in
+    * this memory: kept until the driver has the frame. */
+   if (lend_thr)
+   {
+      video_driver_state_t *video_st = lend_thr->video_st;
+      retro_atomic_store_release_size(&video_st->frame_cache_keeper,
+            VIDEO_CACHE_KEEPER);
+      lent = video_driver_filter_lend(lend_thr->poke, lend_thr->driver_data,
+            out_dims, out_bpp, &out_pitch);
+      if (!lent)
+         retro_atomic_store_release_size(&video_st->frame_cache_keeper, 0);
+   }
+   if (lent)
+      buffer = lent;
+   rarch_softfilter_process((rarch_softfilter_t*)filter, buffer,
+         out_pitch, *data, *dims, *pitch);
 
-   *data     = video_st->state_buffer;
-   *width    = out_width;
-   *height   = out_height;
+   *data     = buffer;
+   *dims     = out_dims;
    *pitch    = out_pitch;
 }
 
@@ -1154,59 +2590,42 @@ typedef struct video_thread_rec
 {
    struct video_thread_rec *next;  /* the main thread's retired list */
    uint8_t *buf[3];
-   unsigned width;
-   unsigned height;
+   bool (*read)(void *data, uint8_t *buffer, bool bgrx, bool *bottom_up);
+   uint8_t *source;
+   struct scaler_ctx scaler;
+   size_t source_size;
    /* The buffer holding the newest frame read back, with
     * VIDEO_THREAD_REC_FRESH until the main thread takes it */
    retro_atomic_int_t ready;
+   unsigned dims;
    unsigned back;                  /* the video thread's */
    unsigned front;                 /* the main thread's */
+   unsigned source_dims;
    bool taken;                     /* the main thread has taken one */
-   video_record_read_t read;
-   uint8_t *source;
-   size_t source_size;
-   unsigned source_width;
-   unsigned source_height;
-   struct scaler_ctx scaler;
+   bool bgrx;                      /* B,G,R,X rows, else BGR24 */
+   /* Each buffer's row order, written with it by the video thread */
+   bool bottom_up[3];
 } video_thread_rec_t;
 
-/* Keep the shared wrapper and frame-slot layouts unchanged. */
-typedef struct video_thread_private
-{
-   thread_video_t base;
-   video_thread_rec_t *rec;
-   video_thread_rec_t *rec_retired;
-   video_thread_rec_t *rec_slot[2];
-} video_thread_private_t;
-
 #ifdef VIDEO_THREAD_HAS_REC
-static video_record_read_t video_thread_record_reader(thread_video_t *thr)
-{
-#ifdef HAVE_OPENGL
-   if (thr->driver == &video_gl2)
-      return gl2_get_record_read();
-#endif
-#ifdef HAVE_VULKAN
-   if (thr->driver == &video_vulkan)
-      return vulkan_get_record_read();
-#endif
-   (void)thr;
-   return NULL;
-}
 
 /* Resize on the worker, preserving the encoder's dimensions and aspect. */
 static void video_thread_rec_read(thread_video_t *thr,
       video_thread_rec_t *rec, const struct video_viewport *vp)
 {
-   uint8_t *out = rec->buf[rec->back];
-   if (!vp->width || !vp->height || vp->width > INT_MAX / 4
-         || vp->height > INT_MAX
-         || (size_t)vp->width > (size_t)-1 / 3 / vp->height)
+   uint8_t *out   = rec->buf[rec->back];
+   bool *bottom_up = &rec->bottom_up[rec->back];
+   unsigned bpp   = rec->bgrx ? 4 : 3;
+   unsigned vp_w  = VIDEO_SCALE_W(vp->dims);
+   unsigned vp_h  = VIDEO_SCALE_H(vp->dims);
+   if (!vp_w || !vp_h || vp_w > INT_MAX / 4
+         || vp_h > INT_MAX
+         || (size_t)vp_w > (size_t)-1 / 4 / vp_h)
       return;
-   if (vp->width != rec->width || vp->height != rec->height)
+   if (vp->dims != rec->dims)
    {
       struct scaler_ctx *ctx = &rec->scaler;
-      size_t size = (size_t)vp->width * vp->height * 3;
+      size_t size = (size_t)vp_w * vp_h * bpp;
       unsigned x, y;
       if (size > rec->source_size)
       {
@@ -1216,66 +2635,91 @@ static void video_thread_rec_read(thread_video_t *thr,
          rec->source      = source;
          rec->source_size = size;
       }
-      if (rec->source_width != vp->width || rec->source_height != vp->height)
+      if (rec->source_dims != vp->dims)
       {
          unsigned width, height;
-         if ((uint64_t)vp->width * rec->height > (uint64_t)vp->height * rec->width)
+         if (  (uint64_t)vp_w * VIDEO_SCALE_H(rec->dims)
+             > (uint64_t)vp_h * VIDEO_SCALE_W(rec->dims))
          {
-            width  = rec->width;
-            height = (unsigned)((uint64_t)vp->height * width / vp->width);
+            width  = VIDEO_SCALE_W(rec->dims);
+            height = (unsigned)((uint64_t)vp_h * width / vp_w);
          }
          else
          {
-            height = rec->height;
-            width  = (unsigned)((uint64_t)vp->width * height / vp->height);
+            height = VIDEO_SCALE_H(rec->dims);
+            width  = (unsigned)((uint64_t)vp_w * height / vp_h);
          }
          scaler_ctx_gen_reset(ctx);
-         ctx->in_width    = vp->width;
-         ctx->in_height   = vp->height;
-         ctx->in_stride   = vp->width * 3;
+         ctx->in_width    = vp_w;
+         ctx->in_height   = vp_h;
+         ctx->in_stride   = vp_w * bpp;
          ctx->out_width   = width ? width : 1;
          ctx->out_height  = height ? height : 1;
-         ctx->out_stride  = rec->width * 3;
-         ctx->in_fmt      = SCALER_FMT_BGR24;
-         ctx->out_fmt     = SCALER_FMT_BGR24;
+         ctx->out_stride  = VIDEO_SCALE_W(rec->dims) * bpp;
+         /* B,G,R,X bytes are a little-endian ARGB8888 word */
+         ctx->in_fmt      = rec->bgrx ? SCALER_FMT_ARGB8888 : SCALER_FMT_BGR24;
+         ctx->out_fmt     = ctx->in_fmt;
          ctx->scaler_type = SCALER_TYPE_BILINEAR;
          /* A failed rebuild must also invalidate the previous dimensions. */
-         rec->source_width = rec->source_height = 0;
+         rec->source_dims = 0;
          if (!scaler_ctx_gen_filter(ctx))
             return;
-         rec->source_width  = vp->width;
-         rec->source_height = vp->height;
+         rec->source_dims   = vp->dims;
       }
-      if (!rec->read(thr->driver_data, rec->source))
+      /* The scaler keeps the row order the read left. */
+      if (!rec->read(thr->driver_data, rec->source, rec->bgrx, bottom_up))
          return;
-      x = (rec->width  - ctx->out_width)  / 2;
-      y = (rec->height - ctx->out_height) / 2;
-      memset(out, 0, (size_t)rec->width * rec->height * 3);
-      scaler_ctx_scale_direct(ctx, out + ((size_t)y * rec->width + x) * 3, rec->source);
+      x = (VIDEO_SCALE_W(rec->dims) - ctx->out_width)  / 2;
+      y = (VIDEO_SCALE_H(rec->dims) - ctx->out_height) / 2;
+      memset(out, 0, VIDEO_SCALE_AREA(rec->dims) * bpp);
+      scaler_ctx_scale_direct(ctx, out
+            + ((size_t)y * VIDEO_SCALE_W(rec->dims) + x) * bpp, rec->source);
    }
-   else if (!rec->read(thr->driver_data, out))
+   else if (!rec->read(thr->driver_data, out, rec->bgrx, bottom_up))
       return;
    rec->back = (unsigned)retro_atomic_exchange_int(&rec->ready,
          (int)(rec->back | VIDEO_THREAD_REC_FRESH)) & 3u;
 }
 #endif
 
-/* Main thread, under thr->lock: whether a slot the video thread is
- * drawing or will claim names rec. The pending slot is tail, both are
- * pending at two, and the one being drawn is tail ^ 1. */
+/* Main thread: whether a slot the video thread is drawing or will
+ * claim names rec, given the ring word 'st'. The pending slot is tail,
+ * both are pending at two, and the one being drawn is tail ^ 1. */
 static bool video_thread_rec_in_flight(const thread_video_t *thr,
-      const video_thread_rec_t *rec)
+      const video_thread_rec_t *rec, int st)
 {
    unsigned s;
+   unsigned tail    = VIDEO_THREAD_RING_TAIL_OF(st);
+   unsigned pending = VIDEO_THREAD_RING_PENDING_OF(st);
+   bool busy        = VIDEO_THREAD_RING_BUSY_OF(st);
    for (s = 0; s < 2; s++)
    {
       if (((video_thread_private_t*)thr)->rec_slot[s] != rec)
          continue;
-      if (     thr->frame.pending == 2
-            || (thr->frame.pending == 1 && s == thr->frame.tail)
-            || (thr->frame.busy && s == (thr->frame.tail ^ 1)))
+      if (     pending == 2
+            || (pending == 1 && s == tail)
+            || (busy && s == (tail ^ 1)))
          return true;
    }
+   return false;
+}
+
+bool video_thread_record_gpu_in_flight(void *data, const void *recorder)
+{
+   thread_video_t *thr = (thread_video_t*)data;
+   unsigned s, tail, pending;
+   bool busy;
+   int state;
+   if (!thr || !recorder) return false;
+   state = video_thread_ring_load(thr);
+   tail = VIDEO_THREAD_RING_TAIL_OF(state);
+   pending = VIDEO_THREAD_RING_PENDING_OF(state);
+   busy = VIDEO_THREAD_RING_BUSY_OF(state);
+   for (s = 0; s < 2; s++)
+      if ((pending == 2 || (pending == 1 && s == tail)
+               || (busy && s == (tail ^ 1)))
+            && thr->frame.slot[s].video_info.recording_gpu == recorder)
+         return true;
    return false;
 }
 
@@ -1292,10 +2736,12 @@ static void video_thread_rec_free_list(video_thread_rec_t *rec)
 }
 
 /* Main thread: frees the retired buffers no slot in flight names, once
- * a recording has stopped - taking thr->lock for the test only, never
- * around free(). Out of line and never inlined: video_thread_frame()
- * reaches it only through a pointer test, and it runs for a handful of
- * frames after a recording ends, not on the per-frame path. */
+ * a recording has stopped. The ring word is read once for the test: a
+ * slot the video thread completes after the read is freed on a later
+ * pass, and one it has not been handed cannot come into flight. Out of
+ * line and never inlined: video_thread_frame() reaches it only through
+ * a pointer test, and it runs for a handful of frames after a
+ * recording ends, not on the per-frame path. */
 #ifdef __GNUC__
 __attribute__((noinline))
 #endif
@@ -1303,11 +2749,11 @@ static void video_thread_rec_reap(thread_video_t *thr)
 {
    video_thread_rec_t *done = NULL;
    video_thread_rec_t **pp  = &((video_thread_private_t*)thr)->rec_retired;
-   slock_lock(thr->lock);
+   int st                   = video_thread_ring_load(thr);
    while (*pp)
    {
       video_thread_rec_t *rec = *pp;
-      if (video_thread_rec_in_flight(thr, rec))
+      if (video_thread_rec_in_flight(thr, rec, st))
          pp = &rec->next;
       else
       {
@@ -1316,7 +2762,6 @@ static void video_thread_rec_reap(thread_video_t *thr)
          done      = rec;
       }
    }
-   slock_unlock(thr->lock);
    video_thread_rec_free_list(done);
 }
 
@@ -1332,24 +2777,34 @@ void video_thread_record_stop(void *data)
    ((video_thread_private_t*)thr)->rec         = NULL;
 }
 
-int video_thread_record_take(void *data, unsigned width, unsigned height,
-      const uint8_t **frame)
+bool video_thread_record_has_reader(void *data)
+{
+#ifdef VIDEO_THREAD_HAS_REC
+   thread_video_t *thr = (thread_video_t*)data;
+   return thr && thr->poke && thr->poke->record_read;
+#else
+   (void)data;
+   return false;
+#endif
+}
+
+int video_thread_record_take(void *data, unsigned dims, bool bgrx,
+      const uint8_t **frame, bool *bottom_up)
 {
 #ifdef VIDEO_THREAD_HAS_REC
    thread_video_t     *thr = (thread_video_t*)data;
    video_thread_rec_t *rec;
-   video_record_read_t read = thr ? video_thread_record_reader(thr) : NULL;
-   if (!read)
+   if (!video_thread_record_has_reader(thr))
       return -2;
-   if (!width || !height || width > INT_MAX / 4
-         || height > INT_MAX
-         || (size_t)width > (((size_t)-1 - sizeof(*rec)) / 9) / height)
+   if (!VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims) || VIDEO_SCALE_W(dims) > INT_MAX / 4
+         || VIDEO_SCALE_H(dims) > INT_MAX
+         || (size_t)VIDEO_SCALE_W(dims) > (((size_t)-1 - sizeof(*rec)) / 12) / VIDEO_SCALE_H(dims))
       return -1;
    rec           = ((video_thread_private_t*)thr)->rec;
-   if (!rec || rec->width != width || rec->height != height)
+   if (!rec || rec->dims != dims || rec->bgrx != bgrx)
    {
       /* One allocation: the header, then the three buffers */
-      size_t size = (size_t)width * height * 3;
+      size_t size = VIDEO_SCALE_AREA(dims) * (bgrx ? 4 : 3);
       video_thread_record_stop(thr);
       if (!(rec = (video_thread_rec_t*)malloc(sizeof(*rec) + 3 * size)))
          return -1;
@@ -1358,13 +2813,13 @@ int video_thread_record_take(void *data, unsigned width, unsigned height,
       rec->buf[0] = (uint8_t*)(rec + 1);
       rec->buf[1] = rec->buf[0] + size;
       rec->buf[2] = rec->buf[1] + size;
-      rec->width  = width;
-      rec->height = height;
+      rec->dims   = dims;
       retro_atomic_int_init(&rec->ready, 0);
       rec->front  = 1;
       rec->back   = 2;
       rec->taken  = false;
-      rec->read   = read;
+      rec->bgrx   = bgrx;
+      rec->read   = thr->poke->record_read;
       ((video_thread_private_t*)thr)->rec    = rec;
       return -1;
    }
@@ -1375,12 +2830,14 @@ int video_thread_record_take(void *data, unsigned width, unsigned height,
          (int)rec->front) & 3u;
    rec->taken = true;
    *frame     = rec->buf[rec->front];
+   *bottom_up = rec->bottom_up[rec->front];
    return 1;
 #else
    (void)data;
-   (void)width;
-   (void)height;
+   (void)dims;
+   (void)bgrx;
    (void)frame;
+   (void)bottom_up;
    return -2;
 #endif
 }
@@ -1388,11 +2845,17 @@ int video_thread_record_take(void *data, unsigned width, unsigned height,
 /* A texture the frontend released, waiting for the video thread to free
  * it: the thread that holds the GPU context is the only one that may,
  * and only once every frame that could still name it has been drawn. */
-typedef struct video_thread_tex_retire
+struct video_thread_tex_retire
 {
-   struct video_thread_tex_retire *next;
+   mpsc_stack_node_t node;   /* first: the list link is the node */
    uintptr_t id;
-} video_thread_tex_retire_t;
+   video_thread_async_load_t *job;
+#ifdef HAVE_VIDEO_FILTER
+   /* Or a software filter and its output buffer, when set */
+   void *filter;
+   void *filter_buf;
+#endif
+};
 
 /* Video thread: frees the textures the frame just drawn carried. Called
  * with no lock held, after the frame, so the driver's delete runs on
@@ -1402,13 +2865,82 @@ static void video_thread_tex_retire_run(thread_video_t *thr,
 {
    while (list)
    {
-      video_thread_tex_retire_t *next = list->next;
+      video_thread_tex_retire_t *next =
+         (video_thread_tex_retire_t*)list->node.next;
+#ifdef HAVE_VIDEO_FILTER
+      if (list->filter || list->filter_buf)
+      {
+         if (list->filter)
+            rarch_softfilter_free((rarch_softfilter_t*)list->filter);
+         if (list->filter_buf)
+         {
+#ifdef _3DS
+            linearFree(list->filter_buf);
+#else
+            memalign_free(list->filter_buf);
+#endif
+         }
+         free(list);
+         list = next;
+         continue;
+      }
+#endif
+      if (list->job)
+      {
+         video_thread_async_load_t *n = list->job;
+         const video_thread_async_job_t *job = (const video_thread_async_job_t*)n->img;
+         n->handle = job && job->run ? job->run(thr->driver_data, thr->poke, job->user) : 0;
+         if (n->release) n->release(n->img);
+         n->img = NULL;
+         video_thread_async_push(thr, &thr->async.out, n);
+         free(list);
+         list = next;
+         continue;
+      }
+      if (thr->lend_used)
+         video_thread_lend_forget(thr, list->id);
       if (thr->poke && thr->poke->unload_texture && thr->driver_data)
          thr->poke->unload_texture(thr->driver_data, false, list->id);
       free(list);
       list = next;
    }
 }
+
+bool video_thread_async_retire(video_thread_async_load_t *n)
+{
+   video_driver_state_t *video = video_state_get_ptr();
+   thread_video_t *thr;
+   video_thread_tex_retire_t *node;
+   if (!n || n->kind != VIDEO_THREAD_ASYNC_JOB || !video->thread_wrapper_active
+         || !(thr = (thread_video_t*)video->data) || !thr->thread
+         || !(retro_atomic_load_acquire_int(&thr->win_flags) & VIDEO_THREAD_WIN_ALIVE)) return false;
+   node = (video_thread_tex_retire_t*)calloc(1, sizeof(*node));
+   if (!node) return false;
+   node->job = n;
+   mpsc_stack_push(&thr->tex_retire, &node->node);
+   return true;
+}
+
+#ifdef HAVE_VIDEO_FILTER
+bool video_thread_retire_filter(void *filter, void *buffer)
+{
+   video_driver_state_t      *video_st = video_state_get_ptr();
+   thread_video_t            *thr;
+   video_thread_tex_retire_t *node;
+
+   if (     !video_st->thread_wrapper_active
+         || !(thr = (thread_video_t*)video_st->data)
+         || !thr->thread
+         || !(node = (video_thread_tex_retire_t*)malloc(sizeof(*node))))
+      return false;
+   node->job        = NULL;
+   node->id         = 0;
+   node->filter     = filter;
+   node->filter_buf = buffer;
+   mpsc_stack_push(&thr->tex_retire, &node->node);
+   return true;
+}
+#endif
 
 #ifdef HAVE_GFX_WIDGETS
 /* Keeps a slot's copies of the widget paths in step with the main
@@ -1450,6 +2982,87 @@ static void video_thread_slot_widget_paths(
 }
 #endif
 
+static bool video_thread_prefer_fast_cores;
+static bool video_thread_raise_priority;
+
+void video_thread_set_prefer_fast_cores(bool prefer)
+{
+   video_thread_prefer_fast_cores = prefer;
+}
+
+void video_thread_set_raise_priority(bool raise)
+{
+   video_thread_raise_priority = raise;
+}
+
+/* Video thread: the window looked at again where the main thread asked,
+ * as a frame would, without one. Published to the word the frames
+ * publish to; this thread is its only writer. Alive takes focus with
+ * it: a pause drawn while another window had it would otherwise keep
+ * ignoring the keyboard. */
+static void video_thread_win_poll(thread_video_t *thr)
+{
+   int ask, f;
+   if (!retro_atomic_load_acquire_int(&thr->win_poll))
+      return;
+   ask = retro_atomic_exchange_int(&thr->win_poll, 0);
+   f   = retro_atomic_load_acquire_int(&thr->win_flags);
+   if (ask & VIDEO_THREAD_POLL_ALIVE)
+   {
+      f &= ~(VIDEO_THREAD_WIN_ALIVE | VIDEO_THREAD_WIN_FOCUS);
+      if (     thr->driver_data && thr->driver && thr->driver->alive
+            && thr->driver->alive(thr->driver_data))
+      {
+         f |= VIDEO_THREAD_WIN_ALIVE;
+         if (     thr->driver->focus
+               && thr->driver->focus(thr->driver_data))
+            f |= VIDEO_THREAD_WIN_FOCUS;
+      }
+   }
+   if (ask & VIDEO_THREAD_POLL_PRESENTABLE)
+   {
+      f &= ~VIDEO_THREAD_WIN_PRESENTABLE;
+      if (!thr->driver_data || video_context_driver_presentable_direct())
+         f |= VIDEO_THREAD_WIN_PRESENTABLE;
+   }
+   retro_atomic_store_release_int(&thr->win_flags, f);
+}
+
+/* Main thread: ask the video thread's next pass to look again. Only
+ * the ask that finds none pending wakes it. */
+static void video_thread_win_ask(thread_video_t *thr, int what)
+{
+   if (!retro_atomic_fetch_or_int(&thr->win_poll, what))
+      retro_eventcount_notify(&thr->work);
+}
+
+/* Video thread: whether this pass has anything to do. A repeat that has
+ * fallen due, or been asked for, counts; repeat_request is taken here
+ * with a fetch_and so an ask that lands mid-test is not lost. */
+static bool video_thread_work_due(thread_video_t *thr, int st,
+      bool *repeat_due)
+{
+   if (     retro_atomic_load_acquire_int(&thr->send_cmd) != CMD_VIDEO_NONE
+         || VIDEO_THREAD_RING_PENDING_OF(st)
+         || !mpsc_stack_empty(&thr->async.in)
+         || retro_atomic_load_acquire_int(&thr->deferred_head)
+            != retro_atomic_load_acquire_int(&thr->deferred_tail)
+         || retro_atomic_load_acquire_int(&thr->win_poll))
+      return true;
+   if (thr->present_repeat && thr->present_period > 0)
+   {
+      /* Taken whichever way the repeat falls due, so an ask that
+       * coincides with the deadline is not a second repeat */
+      bool asked = retro_atomic_fetch_and_int(&thr->repeat_request, 0) != 0;
+      if (asked || video_thread_vt_now(thr) >= thr->next_present)
+      {
+         *repeat_due = true;
+         return true;
+      }
+   }
+   return false;
+}
+
 static void video_thread_loop(void *data)
 {
    video_thread_tex_retire_t *tex_retire = NULL;
@@ -1457,85 +3070,143 @@ static void video_thread_loop(void *data)
    unsigned slot;
    bool claimed;
    bool have_cmd;
+   thread_elevation_token_t elevation;
    thread_video_t *thr = (thread_video_t*)data;
 
    sthread_setname("ra-video");
+   if (video_thread_prefer_fast_cores && sthread_prefer_fast_cores())
+      RARCH_LOG("[Video] Video thread placed on the performance cores.\n");
+   memset(&elevation, 0, sizeof(elevation));
+   {
+      enum thread_elevation_result r = THREAD_ELEVATION_REFUSED;
+      if (video_thread_raise_priority)
+         r = thread_elevation_raise_current(THREAD_ELEVATION_TASK_GAMES,
+               &elevation, NULL, NULL);
+      thread_elevation_note(THREAD_ELEVATION_SLOT_VIDEO, r, &elevation,
+            video_thread_raise_priority);
+      if (r == THREAD_ELEVATION_GRANTED)
+         RARCH_LOG("[Video] Video thread priority raised.\n");
+   }
 
    for (;;)
    {
       bool repeat_due = false;
+      int  st;
 
-      slock_lock(thr->lock);
-      /* The deferred ring belongs in this test as much as the rest: a
-       * packet queued while nothing else is due has no frame behind it
-       * to carry it, and this thread would wake on the signal, find
-       * nothing here to stop it and sleep again with the packet
-       * unrun - for as long as no frame arrives. */
-      while (     thr->send_cmd == CMD_VIDEO_NONE
-               && !thr->frame.pending
-               && !thr->async.in_head
-               && retro_atomic_load_acquire_int(&thr->deferred_head)
-                  == retro_atomic_load_acquire_int(&thr->deferred_tail))
+      /* Park until there is work: a frame in the ring, a command, an
+       * upload, a deferred packet, or - with a frame retained - the
+       * repeat deadline. The deferred ring belongs in this test as
+       * much as the rest: a packet queued while nothing else is due
+       * has no frame behind it to carry it. Each producer writes its
+       * work before it notifies, so the re-check between prepare and
+       * commit sees it. */
+      for (;;)
       {
+         int key;
+
+         st = video_thread_ring_load(thr);
+         if (video_thread_work_due(thr, st, &repeat_due))
+            break;
+
+         key = retro_eventcount_prepare_wait(&thr->work);
+         st  = video_thread_ring_load(thr);
+         if (video_thread_work_due(thr, st, &repeat_due))
+         {
+            retro_eventcount_cancel_wait(&thr->work);
+            break;
+         }
          /* With a frame retained, the wait has a deadline: the next
           * display period after the last present. Passing it with
           * nothing new is what a repeat is for. */
          if (thr->present_repeat && thr->present_period > 0)
          {
-            retro_time_t now      = cpu_features_get_time_usec();
-            retro_time_t deadline = thr->next_present;
-            if (now >= deadline || thr->repeat_request)
-            {
-               thr->repeat_request = false;
-               repeat_due          = true;
-               break;
-            }
-            scond_wait_timeout(thr->cond_thread, thr->lock, deadline - now);
+            retro_time_t now = video_thread_vt_now(thr);
+            if (thr->next_present > now)
+               retro_eventcount_commit_wait_timeout(&thr->work, key,
+                     thr->next_present - now);
+            else
+               retro_eventcount_cancel_wait(&thr->work);
          }
          else
-            scond_wait(thr->cond_thread, thr->lock);
+            retro_eventcount_commit_wait(&thr->work, key);
       }
 
-      /* Claim the oldest filled slot before releasing the lock: from
-       * here until completion the slot is this thread's and the main
-       * thread routes new frames to the other one. */
-      claimed = thr->frame.pending > 0;
-      slot    = thr->frame.tail;
+      /* Claim the oldest filled slot: from the claim until completion
+       * the slot is this thread's and the main thread routes new
+       * frames to the other one. The compare-and-swap is what keeps a
+       * push taking back this same slot from succeeding too. */
+      claimed = false;
+      slot    = 0;
+      for (;;)
+      {
+         unsigned pending = VIDEO_THREAD_RING_PENDING_OF(st);
+         if (!pending)
+            break;
+         slot = VIDEO_THREAD_RING_TAIL_OF(st);
+         if (retro_atomic_cas_int(&thr->frame.state, st,
+               VIDEO_THREAD_RING_MAKE(slot ^ 1, pending - 1, true)))
+         {
+            claimed = true;
+            break;
+         }
+         st = video_thread_ring_load(thr);
+      }
       if (claimed)
       {
-         thr->frame.tail    = slot ^ 1;
-         thr->frame.pending--;
-         thr->frame.busy    = true;
+         video_thread_hw_note_claim(thr, thr->frame.slot[slot].hw_slot);
          /* The paced wait in video_thread_frame() blocks on pending
           * dropping, which just happened; tell it now rather than a
           * whole render later at completion. */
-         scond_broadcast(thr->cond_ring);
+         retro_eventcount_notify(&thr->frame.ring);
       }
 
-      /* Whether there is a command to run is decided here, under the
-       * lock, together with the copy of it. cmd_data still holds the
-       * previous command's reply until the sender consumes it, and
-       * this thread now wakes on its own for repeats: dispatching on
-       * the copy alone would run that command a second time. */
-      have_cmd = thr->send_cmd != CMD_VIDEO_NONE;
-      pkt      = thr->cmd_data;
+      /* One GL context handed between the threads: this pass holds it
+       * from here, and gives it back at the end. After the claim, which
+       * needs no GL: a push waiting for ring space while it holds the
+       * context is answered by the claim, not by this wait. */
+      video_thread_hw_ctx_take(thr, true);
 
-      slock_unlock(thr->lock);
+      /* A command is in the mailbox for as long as send_cmd says so:
+       * the reply clears it, so a pass after the reply - this thread
+       * wakes on its own for repeats - does not run the command again
+       * off the reply still sitting in cmd_data. */
+      have_cmd = retro_atomic_load_acquire_int(&thr->send_cmd)
+         != CMD_VIDEO_NONE;
+      if (have_cmd)
+         pkt = thr->cmd_data;
 
       video_thread_run_deferred(thr);
+      video_thread_win_poll(thr);
 
-      if (have_cmd && video_thread_handle_packet(thr, &pkt))
+      /* A readback follows the frame claimed on this pass. */
+      if (have_cmd && (!claimed || (pkt.type != CMD_READ_VIEWPORT
+                  && pkt.type != CMD_READ_VIEWPORT_HDR))
+            && video_thread_handle_packet(thr, &pkt))
+      {
+         thread_elevation_lower_current(&elevation);
+         thread_elevation_note(THREAD_ELEVATION_SLOT_VIDEO,
+               THREAD_ELEVATION_REFUSED, NULL, false);
          return;
+      }
 
       video_thread_async_run(thr);
+      if (thr->lend_busy)
+         video_thread_lend_poll(thr);
+      if (thr->frame.mem_busy)
+      {
+         if (thr->frame.mem_poke->frame_mem_map)
+            video_thread_mem_poll_mapped(thr);
+         else
+            video_thread_mem_poll(thr);
+      }
 
       if (claimed)
       {
          struct video_viewport vp;
          uint64_t        presents = 0;
          float       refresh_rate = 0.0f;
-         retro_time_t render_start = 0;
-         retro_time_t render_took  = 0;
+         retro_perf_tick_t render_start = 0;
+         retro_time_t render_took       = 0;
          retro_time_t   new_period = 0;
          bool           new_repeat = false;
          bool              new_ask = false;
@@ -1546,25 +3217,30 @@ static void video_thread_loop(void *data)
          /* True unless the context says otherwise, so a driver without
           * the hook keeps pacing exactly as it did. */
          bool         presentable = true;
+         int            frame_mem = -1;
 
-         vp.x                     = 0;
-         vp.y                     = 0;
-         vp.width                 = 0;
-         vp.height                = 0;
-         vp.full_width            = 0;
-         vp.full_height           = 0;
+         vp.pos                   = VIDEO_POS_PACK(0, 0);
+         vp.dims                  = 0;
+         vp.full_dims             = 0;
 
-         slock_lock(thr->frame.lock);
-
+         /* The menu texture, its enable flags and a requested state
+          * apply arrive through a triple buffer and atomics, so the
+          * main thread's setters never wait on this thread. The driver
+          * copies the texture's pixels inside set_texture_frame() and
+          * keeps no pointer, so the slot taken here is free again by
+          * the next take. */
          thread_update_driver_state(thr);
+         video_thread_movie_apply(&thr->movie_state,
+               &thr->frame.slot[slot].movie,
+               thr->driver_data, thr->poke);
 
          if (thr->driver_data && thr->driver)
          {
             if (thr->driver->frame)
             {
+               unsigned out_dims_o;
                bool ret;
                video_frame_info_t *video_info = &thr->frame.slot[slot].video_info;
-               unsigned out_w = 0, out_h = 0;
 
                /* The frame info was built on the main thread when the
                 * frame was pushed, with the output size known then. A
@@ -1575,12 +3251,9 @@ static void video_thread_loop(void *data)
                 * from the frame info would rebuild them at the old size
                 * and draw the menu into a corner of the window. The size
                 * the driver reported last is what it must draw to now. */
-               video_driver_get_output_size(&out_w, &out_h);
-               if (out_w && out_h)
-               {
-                  video_info->width  = out_w;
-                  video_info->height = out_h;
-               }
+               out_dims_o = video_driver_get_output_dims();
+               if (VIDEO_SCALE_W(out_dims_o) && VIDEO_SCALE_H(out_dims_o))
+                  video_info->dims = out_dims_o;
 
                /* video_driver_build_info() resolves userdata from
                 * video_driver_st, and video_thread_free() clears
@@ -1594,6 +3267,12 @@ static void video_thread_loop(void *data)
                 * value carried from the main thread is whatever it read
                 * when the frame was built and is superseded here. */
                video_info->swap_count = thr->video_st->swap_count;
+#ifdef HAVE_VIDEO_WINDOWS
+               /* The snapshot the driver's window layouts are drawn
+                * from */
+               if (video_info->windows)
+                  thr->video_st->windows_drawn = video_info->windows->serial;
+#endif
                /* Retain what this frame puts on screen when the setting
                 * is on and the driver can put it there again. Shader
                 * sub-frames opt out: each is a different shader output
@@ -1604,27 +3283,42 @@ static void video_thread_loop(void *data)
                   && thr->poke && thr->poke->present_last
                   && video_info->shader_subframes <= 1;
 
-               render_start = cpu_features_get_time_usec();
+               render_start = CPU_FEATURES_MARK();
+               /* This thread draws the frame's text, so the glyph
+                * caches' frame begins here, and its own fonts follow a
+                * language change before they draw */
+               font_driver_frame_begin();
+               font_driver_follow_language();
+#ifdef HAVE_OPENXR
+               /* The eyes the core drew this frame from */
+               if (video_info->vr_give)
+                  video_driver_vr_give(video_info->vr_give - 1);
+#endif
 #ifdef HAVE_GFX_WIDGETS
                /* This thread draws the widgets, so it advances and lays
-                * them out too, before the driver's frame asks whether
-                * any are visible - where the runloop does it without
-                * the wrapper */
-               if (video_info->widgets_active)
+                * them out too, then answers whether any are visible -
+                * where the runloop does both without the wrapper */
+               if (video_info->camera_pip_only)
+                  video_info->widgets_visible = true;
+               else if (video_info->widgets_active)
+               {
                   gfx_widgets_worker_step(video_info,
                         thr->frame.slot[slot].status_text,
                         thr->frame.slot[slot].status_text_len);
+                  video_info->widgets_visible =
+                        gfx_widgets_visible(video_info);
+               }
 #endif
                if (thr->frame.slot[slot].hw_slot >= 0)
                {
                   /* A hardware frame: the driver reads the core's
                    * image and command buffers from its own state,
                    * which this thread now fills from the ring slot. */
-                  video_thread_hw_before_frame(thr, thr->frame.slot[slot].hw_slot);
+                  video_thread_hw_before_frame(thr, thr->frame.slot[slot].hw_slot,
+                        false);
                   ret = thr->driver->frame(thr->driver_data,
                      RETRO_HW_FRAME_BUFFER_VALID,
-                     thr->frame.slot[slot].width,
-                     thr->frame.slot[slot].height,
+                     thr->frame.slot[slot].dims,
                      thr->frame.slot[slot].count,
                      thr->frame.slot[slot].pitch,
                      *thr->frame.slot[slot].msg
@@ -1634,30 +3328,106 @@ static void video_thread_loop(void *data)
                }
                else
                {
-                  const void *fdata = thr->frame.slot[slot].buffer;
-                  unsigned fwidth   = thr->frame.slot[slot].width;
-                  unsigned fheight  = thr->frame.slot[slot].height;
+                  /* A dupe goes to the driver as the NULL the core
+                   * sent, exactly as it does without the wrapper. */
+                  const void *fdata = thr->frame.slot[slot].dupe
+                     ? NULL : thr->frame.slot[slot].buffer
+                            + thr->frame.slot[slot].offset;
+                  unsigned fdims    = thr->frame.slot[slot].dims;
                   unsigned fpitch   = thr->frame.slot[slot].pitch;
-                  if (thr->frame.slot[slot].convert)
-                     video_thread_convert(thr, thr->frame.slot[slot].convert,
-                           &fdata, fwidth, fheight, &fpitch);
+                  bool convert_lent = false;
+                  /* A dupe of a hardware frame draws the last presented
+                   * HW slot again, and on Vulkan so does a software
+                   * frame, so it is installed and fenced like the frame
+                   * that first drew it: the core's wait on the slot
+                   * then covers this read as well. */
+                  int dupe_hw_slot  = video_thread_hw_dupe_slot(thr,
+                        thr->frame.slot[slot].dupe);
+                  if (fdata && thr->frame.slot[slot].convert)
+                     convert_lent = video_thread_convert(thr,
+                           thr->frame.slot[slot].convert,
+                           &fdata, fdims, &fpitch,
 #ifdef HAVE_VIDEO_FILTER
-                  if (thr->frame.slot[slot].filter_bpp)
-                     video_thread_filter(thr, &fdata, &fwidth, &fheight, &fpitch);
+                           !thr->frame.slot[slot].filter_bpp
+#else
+                           true
 #endif
+                           );
+#ifdef HAVE_VIDEO_FILTER
+                  if (fdata && thr->frame.slot[slot].filter_bpp)
+                     video_thread_filter(thr, thr->frame.slot[slot].filter,
+                           thr->frame.slot[slot].filter_buf,
+                           thr->frame.slot[slot].filter_out_bpp,
+                           &fdata, &fdims, &fpitch);
+#endif
+                  if (dupe_hw_slot >= 0)
+                     video_thread_hw_before_frame(thr, dupe_hw_slot, true);
                   ret = thr->driver->frame(thr->driver_data,
-                     fdata, fwidth, fheight,
+                     fdata, fdims,
                      thr->frame.slot[slot].count,
                      fpitch,
                      *thr->frame.slot[slot].msg
                         ? thr->frame.slot[slot].msg : NULL,
                      video_info);
+                  if (convert_lent)
+                     retro_atomic_store_release_size(
+                           &thr->video_st->frame_cache_keeper, 0);
+#ifdef HAVE_VIDEO_FILTER
+                  if (thr->frame.slot[slot].filter_bpp)
+                     retro_atomic_store_release_size(
+                           &thr->video_st->frame_cache_keeper, 0);
+#endif
+                  if (dupe_hw_slot >= 0)
+                     video_thread_hw_after_frame(thr, dupe_hw_slot);
+                  /* Read from the driver's frame memory where it lies:
+                   * held from the main thread until the read is done */
+                  if (     fdata && fdata == thr->frame.slot[slot].buffer
+                           + thr->frame.slot[slot].offset
+                        && thr->frame.mem[thr->frame.slot[slot].mem].id)
+                     frame_mem = thr->frame.slot[slot].mem;
                }
 
-               slock_unlock(thr->frame.lock);
-
                ret_frame  = ret;
-               render_took = cpu_features_get_time_usec() - render_start;
+               render_took = CPU_FEATURES_MARK_TO_USEC(
+                     CPU_FEATURES_MARK() - render_start);
+               /* The fonts this thread retired come due behind the
+                * frames that drew with them */
+               font_driver_free_pending(false);
+               /* A present that waited for the display: the wait is
+                * not drawing, and is not held back for before the next
+                * vblank; and where the frame is out as the call
+                * returns, that is when it went out. A swap that waits
+                * for the vblank was counted whole as render time - so
+                * the hold started the core a wait earlier each frame,
+                * until it started a period early - and its frame was
+                * counted to the vblank after its own. */
+               thr->present_shown = false;
+               if (ret && thr->poke && thr->poke->get_last_present_wait)
+               {
+                  bool shown          = false;
+                  retro_time_t waited = thr->poke->get_last_present_wait(
+                        thr->driver_data, &shown);
+                  if (waited > render_took)
+                     waited = render_took;
+                  thr->present_shown = shown;
+                  if (waited > 0)
+                     render_took -= waited;
+                  if (shown)
+                     video_thread_margin_learn(thr, waited);
+                  /* for the statistics, averaged as the render time is */
+                  thr->present_wait = thr->present_wait
+                     ? (thr->present_wait * 7 + waited) / 8 : waited;
+               }
+               if (ret && thr->poke && thr->poke->get_last_present_sync)
+               {
+                  retro_time_t fence = 0, lock = 0;
+                  thr->poke->get_last_present_sync(thr->driver_data,
+                        &fence, &lock);
+                  thr->fence_wait = thr->fence_wait
+                     ? (thr->fence_wait * 7 + fence) / 8 : fence;
+                  thr->lock_wait  = thr->lock_wait
+                     ? (thr->lock_wait * 7 + lock) / 8 : lock;
+               }
                if (ret)
                {
                   /* The presenter's clock: this frame just went out,
@@ -1668,11 +3438,17 @@ static void video_thread_loop(void *data)
                   presents = video_driver_presents_per_frame(video_info);
                   /* A repeat replays the whole group, so it is due a
                    * group's worth of display periods later. Stored to
-                   * the shared fields below, under the lock. */
+                   * the presenter's fields below and published with
+                   * the snapshot. */
                   new_period = hz > 0.0f
                      ? (retro_time_t)(1000000.0f * (float)presents / hz) : 0;
                   new_repeat = video_info->retain_output;
                   new_ask    = video_info->present_timing_from_display;
+                  /* The driver's answer, or its context's */
+                  thr->present_immediate =
+                     (thr->poke && thr->poke->present_immediate)
+                     ? thr->poke->present_immediate(thr->driver_data)
+                     : video_context_driver_present_immediate_direct();
                }
                else
                   thr->present_repeat = false;
@@ -1693,8 +3469,6 @@ static void video_thread_loop(void *data)
                      refresh_rate = thr->poke->get_refresh_rate(thr->driver_data);
                }
             }
-            else
-               slock_unlock(thr->frame.lock);
 
             if (thr->driver->viewport_info)
                thr->driver->viewport_info(thr->driver_data, &vp);
@@ -1706,47 +3480,54 @@ static void video_thread_loop(void *data)
                      ((video_thread_private_t*)thr)->rec_slot[slot], &vp);
 #endif
          }
-         else
-            slock_unlock(thr->frame.lock);
 
-         slock_lock(thr->lock);
-         retro_atomic_store_release_int(&thr->alive,        alive);
-         retro_atomic_store_release_int(&thr->focus,        focus);
-         retro_atomic_store_release_int(&thr->presentable,  presentable);
-         retro_atomic_store_release_int(&thr->has_windowed, has_windowed);
-         thr->vp            = vp;
+         retro_atomic_store_release_int(&thr->win_flags,
+                 (alive        ? VIDEO_THREAD_WIN_ALIVE        : 0)
+               | (focus        ? VIDEO_THREAD_WIN_FOCUS        : 0)
+               | (presentable  ? VIDEO_THREAD_WIN_PRESENTABLE  : 0)
+               | (has_windowed ? VIDEO_THREAD_WIN_HAS_WINDOWED : 0));
+         video_thread_publish_vp(thr, &vp);
          /* Statistics. The viewport maths ran on this thread during
           * thr->driver->frame() above, so publish the result rather
           * than letting the main thread read video_driver_st. */
-         retro_atomic_store_release_int(&thr->scale_packed, (int)(
-                 ((thr->video_st->scale_width  & 0xFFFFu) << 16)
-               |  (thr->video_st->scale_height & 0xFFFFu)));
+         retro_atomic_store_release_int(&thr->scale_packed,
+               (int)thr->video_st->scale_dims);
          /* Under the wrapper this thread owns swap_count; every advance
-          * happens here, under lock, so the main thread can read it
-          * consistently through video_thread_swap_count(). */
+          * happens here and is published with the snapshot
+          * video_thread_swap_count() reads. */
          thr->video_st->swap_count += presents;
          thr->driver_refresh_rate = refresh_rate;
+         retro_atomic_store_release_int(&thr->refresh_rate_bits,
+               video_thread_float_bits(refresh_rate));
          if (ret_frame)
          {
-            /* The presenter's and the pacer's inputs, all under the
-             * lock the main thread reads them with. */
+            /* The presenter's and the pacer's inputs; the main thread
+             * takes them from the snapshot published below. */
             thr->present_period     = new_period;
             thr->present_repeat     = new_repeat;
             thr->present_group      = (unsigned)presents;
             thr->present_timing_ask = new_ask;
          }
-         /* Under the lock: the phase it records is read by the overlay
-          * from the main thread. */
          if (ret_frame)
          {
-            /* A frame handed over more than a period and a half before
-             * the vblank it went out on was queued behind another: its
-             * swap waited on that vblank, not on rendering. The wait is
-             * not render cost to reserve against - reserving it would
-             * release the core a period early and keep the queue full -
-             * and the frame behind is drained by holding the core one
-             * extra period, once. */
+            /* A frame handed over more than a content period and a
+             * half before the vblank it went out on was queued behind
+             * another: its swap waited on that vblank, not on
+             * rendering. The wait is not render cost to reserve
+             * against - reserving it would release the core a period
+             * early and keep the queue full - and the frame behind is
+             * drained by holding the core one extra period, once. The
+             * content's period, not the display's: a 60 fps frame on a
+             * 120 Hz display is due every other vblank, and against the
+             * display's 8 ms a render of a few milliseconds plus the
+             * wait to its vblank read as a queue, draining frames that
+             * were never queued. */
             bool early = false;
+            retro_time_t queue_period  = thr->present_period;
+            retro_time_t content_period = (retro_time_t)
+               retro_atomic_load_acquire_int(&thr->content_period_us);
+            if (content_period > queue_period)
+               queue_period = content_period;
 
             video_thread_schedule_next(thr);
             /* Latency: from the core's handover of this slot to the
@@ -1756,14 +3537,14 @@ static void video_thread_loop(void *data)
             {
                retro_time_t lat = thr->last_present_end - thr->frame.slot[slot].pushed_at;
                if (     thr->present_period > 0
-                     && lat >= thr->present_period * 3 / 2)
+                     && lat >= queue_period * 3 / 2)
                {
                   early = true;
                   /* Frames pushed before a drain still report the
                    * queue they were in; one drain per few presents. */
                   if (!thr->drain_cooldown)
                   {
-                     thr->drain_pending  = true;
+                     retro_atomic_store_release_int(&thr->drain_pending, 1);
                      thr->drain_cooldown = 4;
                   }
                }
@@ -1782,6 +3563,32 @@ static void video_thread_loop(void *data)
                   thr->latency_max_at = thr->last_present_end;
                }
                thr->latency_from_display = thr->phase_from_display;
+
+               /* The input's age: the same present, measured from the
+                * poll that read the devices for this frame rather than
+                * from the handover. A frame with no stamp - the
+                * statistics are off, so polls are not stamped - clears
+                * the figure. A stamp from long before the handover is
+                * not this frame's input (the core did not poll: a menu
+                * frame, a pause) and is left out. */
+               {
+                  retro_time_t in_at = thr->frame.slot[slot].input_at;
+                  retro_time_t at    = thr->frame.slot[slot].pushed_at;
+                  if (in_at <= 0)
+                     thr->input_age_avg = thr->input_age_max = 0;
+                  else if (in_at <= at && at - in_at < 1000000)
+                  {
+                     retro_time_t age   = thr->last_present_end - in_at;
+                     thr->input_age_avg = thr->input_age_avg
+                        ? (thr->input_age_avg * 7 + age) / 8 : age;
+                     if (     age > thr->input_age_max
+                           || thr->last_present_end - thr->input_age_max_at > 2000000)
+                     {
+                        thr->input_age_max    = age;
+                        thr->input_age_max_at = thr->last_present_end;
+                     }
+                  }
+               }
             }
             /* Moving average, weighted to the recent, of the render
              * with its swap; a swap that only waited for a queued
@@ -1790,21 +3597,36 @@ static void video_thread_loop(void *data)
                thr->render_time = thr->render_time
                   ? (thr->render_time * 7 + render_took) / 8 : render_took;
          }
-         thr->frame.busy    = false;
-         scond_broadcast(thr->cond_ring);
+         /* Before the release below, so a waiter that sees the ring
+          * free has seen this frame's numbers too. */
+         video_thread_publish_stats(thr);
          /* The textures this frame carried: every frame that could name
-          * one has been drawn now, so they can go. Taken here and freed
-          * below, with no lock held. */
+          * one has been drawn now, so they can go. Taken before the
+          * slot is released, freed after. */
          tex_retire         = (video_thread_tex_retire_t*)
             thr->frame.slot[slot].tex_retire;
          thr->frame.slot[slot].tex_retire = NULL;
-         slock_unlock(thr->lock);
+         if (frame_mem >= 0)
+         {
+            thr->frame.mem_busy |= 1u << frame_mem;
+            retro_atomic_store_release_int(&thr->frame.mem[frame_mem].busy, 1);
+         }
+         /* Before the slot goes: whoever waited for an idle ring may
+          * use the driver the moment it sees one */
+         if (thr->views_shrink_left && !--thr->views_shrink_left)
+            video_thread_views_apply(thr, thr->views_shrink_to);
+         video_thread_ring_complete(thr);
 
          if (tex_retire)
          {
             video_thread_tex_retire_run(thr, tex_retire);
             tex_retire = NULL;
          }
+#ifdef HAVE_OPENXR
+         /* The core's next frame is sampled here, past those queued */
+         video_driver_vr_publish(VIDEO_THREAD_RING_PENDING_OF(
+                  video_thread_ring_load(thr)));
+#endif
       }
       else if (repeat_due)
       {
@@ -1813,12 +3635,12 @@ static void video_thread_loop(void *data)
           * no menu texture is touched, so this is not a rendered frame
           * for the purposes of video_thread_wait_idle(). */
          unsigned swaps = 0;
-         slock_lock(thr->frame.lock);
+         /* The comment above is the reason this takes no lock: a repeat
+          * touches no menu texture, so there is no handoff to serialise
+          * against, and the main thread never calls the driver. */
          if (thr->driver_data && thr->poke && thr->poke->present_last)
             swaps = thr->poke->present_last(thr->driver_data);
-         slock_unlock(thr->frame.lock);
 
-         slock_lock(thr->lock);
          if (swaps)
          {
             thr->video_st->swap_count += swaps;
@@ -1827,9 +3649,197 @@ static void video_thread_loop(void *data)
          }
          else
             thr->present_repeat = false;
-         slock_unlock(thr->lock);
+         video_thread_publish_stats(thr);
       }
+      if (have_cmd && claimed && (pkt.type == CMD_READ_VIEWPORT
+               || pkt.type == CMD_READ_VIEWPORT_HDR))
+         video_thread_handle_packet(thr, &pkt);
+
+      video_thread_hw_ctx_release(thr, true);
    }
+}
+
+/* The thread a wrapper's loop runs on.
+ *
+ * It used to be made for one wrapper and joined when that wrapper was
+ * freed: a restart of the video driver ended one video thread and
+ * started another. That is still what happens - unless something on
+ * the thread asks for it to be held (video_thread_host_hold()), which
+ * the Windows window code does when it leaves its window up for the
+ * driver that comes next. A window belongs to the thread that made it
+ * and is destroyed when that thread ends, so a window can only be
+ * reused across a restart if the thread is.
+ *
+ * Held, the thread waits here between two wrappers; the next wrapper's
+ * loop runs on it. If no wrapper comes - the next driver is not
+ * threaded, or there is none - whoever holds it lets it go
+ * (video_thread_host_stop()), and the hook given with the hold runs on
+ * the thread before it ends, to take down what was left on it. */
+#define VIDEO_THREAD_HOST_JOB  (1 << 0) /* 'job' is to be run */
+#define VIDEO_THREAD_HOST_BUSY (1 << 1) /* a wrapper's loop is running */
+#define VIDEO_THREAD_HOST_HOLD (1 << 2) /* do not end when it returns */
+#define VIDEO_THREAD_HOST_QUIT (1 << 3)
+
+static struct
+{
+   retro_eventcount_t ec;
+   sthread_t *thread;
+   thread_video_t *job;     /* published by the release of JOB */
+   void (*on_exit)(void);   /* the host thread's own; run before it ends */
+#ifdef _WIN32
+   void (*cleanup)(void);
+#endif
+   retro_atomic_int_t flags;
+   bool ec_ready;
+} video_thread_host;
+
+/* Parks until one of @mask is set in the flags, or, with @clear, until
+ * none is. Returns the flags it woke on. */
+static int video_thread_host_wait(int mask, bool clear)
+{
+   for (;;)
+   {
+      int key;
+      int f = retro_atomic_load_acquire_int(&video_thread_host.flags);
+      if (clear ? !(f & mask) : (f & mask))
+         return f;
+      key = retro_eventcount_prepare_wait(&video_thread_host.ec);
+      f   = retro_atomic_load_acquire_int(&video_thread_host.flags);
+      if (clear ? !(f & mask) : (f & mask))
+      {
+         retro_eventcount_cancel_wait(&video_thread_host.ec);
+         return f;
+      }
+      retro_eventcount_commit_wait(&video_thread_host.ec, key);
+   }
+}
+
+static void video_thread_host_loop(void *data)
+{
+   (void)data;
+   for (;;)
+   {
+      int f = video_thread_host_wait(
+            VIDEO_THREAD_HOST_JOB | VIDEO_THREAD_HOST_QUIT, false);
+
+      if (!(f & VIDEO_THREAD_HOST_JOB))
+      {
+         void (*on_exit)(void)     = video_thread_host.on_exit;
+         video_thread_host.on_exit = NULL;
+         if (on_exit)
+            on_exit();
+#ifdef _WIN32
+         if (video_thread_host.cleanup)
+         {
+            void (*cleanup)(void) = video_thread_host.cleanup;
+            video_thread_host.cleanup = NULL;
+            cleanup();
+         }
+#endif
+         return;
+      }
+      retro_atomic_fetch_and_int(&video_thread_host.flags,
+            ~VIDEO_THREAD_HOST_JOB);
+
+      video_thread_loop(video_thread_host.job);
+
+      retro_atomic_fetch_and_int(&video_thread_host.flags,
+            ~VIDEO_THREAD_HOST_BUSY);
+      retro_eventcount_notify(&video_thread_host.ec);
+   }
+}
+
+/* Runs a wrapper's loop on the host thread, starting the thread if
+ * there is none. Returns the thread, or NULL. */
+static sthread_t *video_thread_host_run(thread_video_t *thr)
+{
+   if (!video_thread_host.ec_ready)
+   {
+      if (!retro_eventcount_init(&video_thread_host.ec))
+         return NULL;
+      video_thread_host.ec_ready = true;
+   }
+
+   video_thread_host.job = thr;
+   retro_atomic_store_release_int(&video_thread_host.flags,
+         VIDEO_THREAD_HOST_JOB | VIDEO_THREAD_HOST_BUSY);
+   retro_eventcount_notify(&video_thread_host.ec);
+
+   if (     !video_thread_host.thread
+         && !(video_thread_host.thread =
+               sthread_create(video_thread_host_loop, NULL)))
+   {
+      retro_atomic_store_release_int(&video_thread_host.flags, 0);
+      video_thread_host.job = NULL;
+      return NULL;
+   }
+   return video_thread_host.thread;
+}
+
+void video_thread_host_stop(void)
+{
+   sthread_t *thread = video_thread_host.thread;
+
+   if (!thread)
+      return;
+   retro_atomic_fetch_or_int(&video_thread_host.flags,
+         VIDEO_THREAD_HOST_QUIT);
+   retro_atomic_fetch_and_int(&video_thread_host.flags,
+         ~VIDEO_THREAD_HOST_HOLD);
+   retro_eventcount_notify(&video_thread_host.ec);
+   sthread_join(thread);
+   video_thread_host.thread  = NULL;
+   video_thread_host.on_exit = NULL;
+}
+
+/* A wrapper's loop has returned (CMD_FREE): waits for the thread to be
+ * back in its own loop, then ends it unless it is held. */
+static void video_thread_host_done(void)
+{
+   if (!(video_thread_host_wait(VIDEO_THREAD_HOST_BUSY, true)
+            & VIDEO_THREAD_HOST_HOLD))
+      video_thread_host_stop();
+}
+
+bool video_thread_host_hold(void (*on_exit)(void))
+{
+   if (     !video_thread_host.thread
+         || sthread_get_thread_id(video_thread_host.thread)
+            != sthread_get_current_thread_id())
+      return false;
+   for (;;)
+   {
+      int f = retro_atomic_load_acquire_int(&video_thread_host.flags);
+      if (f & VIDEO_THREAD_HOST_QUIT)
+         return false;
+      if (retro_atomic_cas_int(&video_thread_host.flags, f,
+               f | VIDEO_THREAD_HOST_HOLD))
+         break;
+   }
+   video_thread_host.on_exit = on_exit;
+   return true;
+}
+
+#ifdef _WIN32
+bool video_thread_host_set_cleanup(void (*cleanup)(void))
+{
+   if (!video_thread_host.thread
+         || sthread_get_thread_id(video_thread_host.thread)
+            != sthread_get_current_thread_id())
+      return false;
+   if (video_thread_host.cleanup && video_thread_host.cleanup != cleanup)
+      return false;
+   video_thread_host.cleanup = cleanup;
+   return true;
+}
+
+#endif
+
+bool video_thread_host_is_held(void)
+{
+   return video_thread_host.thread
+      && (retro_atomic_load_acquire_int(&video_thread_host.flags)
+         & VIDEO_THREAD_HOST_HOLD);
 }
 
 static bool video_thread_alive(void *data)
@@ -1844,25 +3854,13 @@ static bool video_thread_alive(void *data)
 
    /* Paused, the video thread draws nothing, and what it publishes
     * after a frame is where this answer comes from: without a frame it
-    * would never hear that the window had gone. So it is asked - but
-    * not waited on. The answer lands in the same word the frames
-    * publish to, and is read here on the next pass through, a frame
-    * later than a driver that drew would have said it. Waiting for it
-    * meant a round trip to the video thread for every iteration of a
-    * paused frontend. */
+    * would never hear that the window had gone. So it is asked - never
+    * waited on - and the answer is read here a pass later. */
    if (runloop_flags & RUNLOOP_FLAG_PAUSED)
-   {
-      thread_packet_t pkt;
-      pkt.type = CMD_ALIVE;
+      video_thread_win_ask(thr, VIDEO_THREAD_POLL_ALIVE);
 
-      if (!video_thread_defer_packet(thr, &pkt))
-      {
-         video_thread_send_and_wait_user_to_thread(thr, &pkt);
-         return pkt.data.b;
-      }
-   }
-
-   return retro_atomic_load_acquire_int(&thr->alive) != 0;
+   return (retro_atomic_load_acquire_int(&thr->win_flags)
+         & VIDEO_THREAD_WIN_ALIVE) != 0;
 }
 
 static bool video_thread_focus(void *data)
@@ -1872,17 +3870,22 @@ static bool video_thread_focus(void *data)
    if (!thr)
       return false;
 
-   return retro_atomic_load_acquire_int(&thr->focus) != 0;
+   return (retro_atomic_load_acquire_int(&thr->win_flags)
+         & VIDEO_THREAD_WIN_FOCUS) != 0;
 }
 
 static bool video_thread_suppress_screensaver(void *data, bool enable)
 {
+   thread_packet_t pkt;
    thread_video_t *thr = (thread_video_t*)data;
 
    if (!thr)
       return false;
 
-   return retro_atomic_load_acquire_int(&thr->suppress_screensaver) != 0;
+   pkt.type   = CMD_SUPPRESS_SCREENSAVER;
+   pkt.data.b = enable;
+   video_thread_send_and_wait_user_to_thread(thr, &pkt);
+   return pkt.data.b;
 }
 
 static bool video_thread_has_windowed(void *data)
@@ -1892,7 +3895,8 @@ static bool video_thread_has_windowed(void *data)
    if (!thr)
       return false;
 
-   return retro_atomic_load_acquire_int(&thr->has_windowed) != 0;
+   return (retro_atomic_load_acquire_int(&thr->win_flags)
+         & VIDEO_THREAD_WIN_HAS_WINDOWED) != 0;
 }
 
 /* The handoff statistics, off the push's own path: a window starts,
@@ -1979,7 +3983,215 @@ static VIDEO_NOINLINE void video_thread_handoff_latch(thread_video_t *thr,
    }
 }
 
-   /* Display pacing: hold the runloop here so the next core frame
+/* Frames held on the display's vblanks that earn a failure a second
+ * chance, and how long it stands aside before taking it. */
+#define VIDEO_THREAD_VBLANK_TRUST 256
+
+static void video_thread_vblank_stand_down(thread_video_t *thr)
+{
+   thr->vblank_off  = thr->vblank_held < VIDEO_THREAD_VBLANK_TRUST
+      ? ~0u : VIDEO_THREAD_VBLANK_TRUST;
+   thr->vblank_held = 0;
+   thr->vblank_late = 0;
+   thr->vblank_due  = 0;
+}
+
+/* With vsync off and a present that tears, when a frame starts adds no
+ * latency, so the display's vblanks release it in place of a timer:
+ * each frame on the vblank nearest its due time, which accumulates in
+ * the content's period on the clock. The wait is bounded; vblanks that
+ * stop, or keep no fixed grid (a variable refresh rate), stand the
+ * hold down - for good the second time running. False: the caller's
+ * schedule. */
+static VIDEO_NOINLINE bool video_thread_hold_vblank(thread_video_t *thr,
+      const video_frame_info_t *info,
+      retro_time_t now, retro_time_t content, retro_time_t period)
+{
+   retro_time_t bound;
+   retro_time_t at = 0;
+   bool waited     = false;
+   unsigned n;
+
+   /* Content faster than the display is due between vblanks, which
+    * only a timer can place */
+   if (content < period - period / 16)
+      return false;
+   if (thr->vblank_off)
+   {
+      if (thr->vblank_off != ~0u)
+         thr->vblank_off--;
+      return false;
+   }
+   n = thr->vblank_wait(0, 0, &at);
+   if (!n || now - at > period * 4)
+   {
+      /* None counted yet, none here, or the last one is old and the
+       * display is not scanning out: asked again shortly */
+      thr->vblank_off = 4;
+      thr->vblank_due = 0;
+      return false;
+   }
+   /* From the latest vblank at the start and after a stall: no backlog */
+   if (thr->vblank_due <= 0 || thr->vblank_due < now - content)
+      thr->vblank_due  = at;
+   else
+      thr->vblank_due += runloop_content_step_us(thr->content_period_ns,
+            &thr->content_carry_ns);
+   bound = now + content * 2;
+   /* A frame went out a period late for having queued behind another:
+    * a content period more, so the queue drains */
+   if (retro_atomic_fetch_and_int(&thr->drain_pending, 0))
+   {
+      thr->vblank_due += content;
+      bound           += content;
+      thr->handoff.drains++;
+   }
+   while (at + period / 2 < thr->vblank_due)
+   {
+      unsigned seen     = n;
+      retro_time_t left = bound - video_thread_frame_now(info);
+      if (left > 0)
+         n = thr->vblank_wait(seen, (unsigned)left, &at);
+      if (left <= 0 || !n || n == seen)
+      {
+         /* They stopped: the display is asleep, or gone */
+         video_thread_vblank_stand_down(thr);
+         thr->content_due = 0;
+         return true;
+      }
+      waited = true;
+   }
+   /* On a fixed grid the vblank waited for is within half a period of
+    * the due time */
+   if (waited && at > thr->vblank_due + period)
+   {
+      if (++thr->vblank_late >= 8)
+         video_thread_vblank_stand_down(thr);
+   }
+   else if (waited && thr->vblank_late)
+      thr->vblank_late--;
+   if (thr->vblank_held < VIDEO_THREAD_VBLANK_TRUST)
+      thr->vblank_held++;
+   /* The clock schedule starts over, should it pace again */
+   thr->content_due = 0;
+   return true;
+}
+
+/* What a hold placed on the display's grid aims at, so a fresh
+ * presenter snapshot arriving during the wait can re-aim it: the vblank
+ * aimed at, what is held back before it (render time, core time,
+ * margin), the latest the hold may run to, and the snapshot's raw next
+ * vblank the aim was taken from. */
+typedef struct
+{
+   retro_time_t vblank;
+   retro_time_t lead;
+   retro_time_t cap;
+   retro_time_t next;
+} video_thread_hold_aim_t;
+
+/* A presenter snapshot published since the hold took its aim: the
+ * video thread presented, and its next vblank is now measured rather
+ * than carried on the grid. The same vblank as before - the grid point
+ * of the fresh grid nearest the one aimed at, never another - with the
+ * target moved to where that measurement puts it, and still no later
+ * than the cap. */
+static retro_time_t video_thread_hold_reaim(thread_video_t *thr,
+      video_thread_hold_aim_t *aim, retro_time_t target)
+{
+   static const unsigned char reaim_slots[2] =
+   {
+      VIDEO_THREAD_STAT_PERIOD_LO,
+      VIDEO_THREAD_STAT_NEXT_LO
+   };
+   uint64_t     reaim_vals[2];
+   int          reaim_flags = video_thread_read_stats(thr, reaim_slots,
+         reaim_vals, 2);
+   retro_time_t period      = (retro_time_t)reaim_vals[0];
+   retro_time_t next        = (retro_time_t)reaim_vals[1];
+   retro_time_t span, steps, vblank;
+
+   if (     !(reaim_flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY)
+         || period <= 0 || next <= 0 || next == aim->next)
+      return target;
+   aim->next = next;
+   /* Whole periods from the fresh next vblank to the nearest grid
+    * point; floored by hand, as C89 leaves a negative quotient's
+    * rounding to the compiler */
+   span  = aim->vblank - next + period / 2;
+   steps = (span >= 0) ? span / period : -((period - 1 - span) / period);
+   vblank = next + steps * period;
+   if (     vblank - aim->vblank >  period / 2
+         || aim->vblank - vblank >  period / 2)
+      return target;
+   aim->vblank = vblank;
+   target      = vblank - aim->lead;
+   return (target > aim->cap) ? aim->cap : target;
+}
+
+/* The hold's wait, to @target on the clock. @now is from before the
+ * frame was handed over - its copy, a drain of the ring - and the wait
+ * is for what is left of it once that is done: where a mark costs no
+ * clock read, the instant is told again first, and is kept if it did
+ * not move on (the mark's rate not known yet).
+ *
+ * It waits on the frame ring, bounded by the target. A ring wake is the
+ * video thread claiming or presenting a frame; with @aim, a hold on the
+ * display's grid, a present is a measured vblank, and the hold re-aims
+ * on it (video_thread_hold_reaim); without, the wake only re-reads the
+ * clock. Where a bounded ring wait would end on the system timer's tick
+ * rather than at the target - Windows before 10 1803, 15.6 ms unless
+ * something in the process lowered it - the hold overshot to that tick,
+ * frames were dropped and the audio starved, so there it waits out the
+ * target with retro_sleep_us(), which lowers the timer period for its
+ * own wait. */
+static void video_thread_hold_until(thread_video_t *thr,
+      const video_frame_info_t *info,
+      retro_time_t now, retro_time_t target,
+      video_thread_hold_aim_t *aim)
+{
+#ifdef CPU_FEATURES_PERF_COUNTER_CHEAP
+   if (now < target)
+   {
+      retro_time_t at = VIDEO_THREAD_NOW(info);
+      if (at > now)
+         now = at;
+   }
+#endif
+   while (now < target)
+   {
+      int st;
+#if defined(_WIN32) && !defined(_XBOX) && !defined(__WINRT__)
+      if (!thr->ring_timeout_precise)
+      {
+         retro_sleep_us((unsigned)(target - now));
+         now = video_thread_frame_now(info);
+         continue;
+      }
+#endif
+      st = video_thread_ring_load(thr);
+      video_thread_ring_sleep_until(thr, st, target - now);
+      now = video_thread_frame_now(info);
+      if (aim && video_thread_ring_load(thr) != st)
+         target = video_thread_hold_reaim(thr, aim, target);
+   }
+}
+
+   /* The content's period for the hold, from its rate: kept with the rate
+ * it came from and divided out again only when that changes, which is
+ * a core's AV info change, not a frame. The same expressions as before,
+ * so the same values. */
+static void video_thread_pace_rate(thread_video_t *thr)
+{
+   double fps = thr->video_st->av_info.timing.fps;
+   if (fps == thr->pace_rate_fps)
+      return;
+   thr->pace_rate_fps = fps;
+   thr->pace_rate_us  = (fps > 1.0) ? (retro_time_t)(1000000.0 / fps) : 0;
+   thr->pace_rate_ns  = (fps > 1.0) ? (int64_t)(1000000000.0 / fps) : 0;
+}
+
+/* Display pacing: hold the runloop here so the next core frame
     * starts as late as its display slot allows. The frame just pushed
     * is due at next_present; the one after it at next_present + period.
     * Reserve the render time the video thread measures, the core time
@@ -1994,25 +4206,85 @@ static VIDEO_NOINLINE void video_thread_handoff_latch(thread_video_t *thr,
     * display's vblank with a non-blocking present is the point - the
     * frame goes out on the next scanout, and the core should have
     * started as late as that allowed. With this on nonblock, vsync off
-    * silently turned display pacing off. */
+    * silently turned display pacing off.
+    *
+    * A frame Driver Pacing released (@driver_released: its identity in
+    * the frame info) is the driver's to hold: the runloop sleeps on the
+    * driver before the next frame, at the content's period, which the
+    * runloop gives the driver as its minimum interval. That interval
+    * keeps the rate but not the phase: with the display's own vblank
+    * in hand the hold still places the frame on it, and the driver's
+    * sleep after it, a period from the last, has nothing left to wait.
+    * Without one - a grid laid from the clock - the hold stands aside
+    * rather than sleep a second time. */
 static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
-      retro_time_t now)
+      const video_frame_info_t *info,
+      retro_time_t now, bool driver_released, retro_time_t display_period)
 {
-   if (     thr->display_pacing
-         && !thr->fast_forward
-         && thr->present_period > 0
-         && thr->next_present > 0)
+   static const unsigned char pace_slots[3] =
    {
-      retro_time_t reserve = thr->render_time + thr->core_time;
+      VIDEO_THREAD_STAT_PERIOD_LO,
+      VIDEO_THREAD_STAT_NEXT_LO,
+      VIDEO_THREAD_STAT_RENDER_LO
+   };
+   uint64_t     pace_vals[3];
+   int          pace_flags;
+   retro_time_t pace_period, pace_next;
+
+   if (!thr->display_pacing || thr->fast_forward)
+      return;
+
+   video_thread_pace_rate(thr);
+
+   /* The presenter's period, next vblank and render time, as one
+    * snapshot from the video thread's last completion, and nothing
+    * else of it */
+   pace_flags  = video_thread_read_stats(thr, pace_slots, pace_vals, 3);
+   pace_period = (retro_time_t)pace_vals[0];
+   pace_next   = (retro_time_t)pace_vals[1];
+
+   if (     driver_released
+         && !(pace_flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY))
+   {
+      /* The video thread still judges a queued frame by the content's
+       * period. The schedule starts over when the hold holds again,
+       * and a drain asked for meanwhile went to a queue the driver
+       * keeps. */
+      if (thr->pace_rate_fps > 1.0)
+         retro_atomic_store_release_int(&thr->content_period_us,
+               (int)thr->pace_rate_us);
+      thr->content_due = 0;
+      retro_atomic_fetch_and_int(&thr->drain_pending, 0);
+      thr->driver_released++;
+      return;
+   }
+
+   if (     pace_period > 0
+         && pace_next > 0)
+   {
+      retro_time_t reserve = (retro_time_t)pace_vals[2] + thr->core_time;
       retro_time_t margin  = reserve / 8;
-      retro_time_t period  = thr->present_period;
+      retro_time_t period  = pace_period;
+      retro_time_t next    = pace_next;
       retro_time_t content;
       retro_time_t vblank;
       retro_time_t target;
+      retro_time_t limit;
       bool drained         = false;
-      double fps = thr->video_st->av_info.timing.fps;
+      double fps           = thr->pace_rate_fps;
       if (margin < 500)
          margin = 500;
+      /* and what a present that waits has been found to need */
+      margin += (retro_time_t)
+         retro_atomic_load_acquire_int(&thr->margin_extra_us);
+      /* The snapshot's vblank was the next one when the video thread
+       * last presented.  With nothing presented since - the loop
+       * stalled, or the display idled - it has passed, and a target
+       * measured from it releases every frame at once until the
+       * presenter catches up: the core ran at the display's rate after
+       * each hitch.  Carried forward on the display's grid instead. */
+      if (next <= now)
+         next += ((now - next) / period + 1) * period;
 
       /* The content's own period, not the display's: on a 120 Hz
        * display a 60 fps core is due every other vblank, and a hold
@@ -2023,62 +4295,316 @@ static VIDEO_NOINLINE void video_thread_pace_hold(thread_video_t *thr,
        * is where the target is measured from. After a stall the
        * schedule restarts from the presenter's next vblank rather than
        * carrying a backlog. */
-      content = (fps > 1.0) ? (retro_time_t)(1000000.0 / fps) : period;
+      content = (fps > 1.0) ? thr->pace_rate_us : period;
       /* With the core stopped - paused, or under a menu that pauses
        * it - the frames are the menu's or a repeat, not content, and
        * run at the display's rate. A core running under the menu keeps
        * the content's period: the display's ran it at the display's
        * rate, twice its speed on a 120 Hz panel. */
-      if (!thr->core_running)
+      /* ...unless the menu is held at the content's rate, Menu Frame
+       * Rate 'Content Rate': then this hold is what holds it there,
+       * with the timer standing aside for it (runloop_pace_sources). */
+      if (!thr->core_running && !thr->menu_content_rate)
+      {
          content = period;
+         fps     = 0.0;
+      }
+      thr->content_period    = content;
+      /* The due time moves by the period exactly, not by its whole
+       * microseconds */
+      thr->content_period_ns = (fps > 1.0)
+         ? thr->pace_rate_ns : (int64_t)content * 1000;
+      /* For the video thread, which judges a queued frame by it */
+      retro_atomic_store_release_int(&thr->content_period_us,
+            (int)content);
+      if (     thr->vblank_pacing
+            && thr->nonblock
+            && (pace_flags & VIDEO_THREAD_STAT_F_PRESENT_IMMEDIATE)
+            && video_thread_hold_vblank(thr, info, now, content, period))
+         return;
       if (thr->content_due <= 0 || thr->content_due < now - content)
-         thr->content_due = thr->next_present;
+         thr->content_due = next;
       else
-         thr->content_due += content;
+         thr->content_due += runloop_content_step_us(
+               thr->content_period_ns, &thr->content_carry_ns);
       /* Once after a frame went out a period late for having queued
        * behind another: skip a content period, so the queue drains and
        * the frames after go out on their own vblank. The due time
        * moves with it, or the cadence would catch straight back up. */
-      if (thr->drain_pending)
+      if (retro_atomic_fetch_and_int(&thr->drain_pending, 0))
       {
-         thr->drain_pending = false;
          thr->content_due  += content;
          drained            = true;
          thr->handoff.drains++;
       }
-      if (thr->content_due < thr->next_present)
-         thr->content_due = thr->next_present;
-      vblank = thr->next_present;
-      if (period > 0)
-         while (vblank < thr->content_due)
+      /* Not before the display's next vblank. A grid laid from the
+       * video thread's clock is only its last completion plus a
+       * period, late whenever that thread was: clamped to it, the
+       * schedule lost that lateness every frame on a busy machine. */
+      if (     thr->content_due < next
+            && (pace_flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY))
+         thr->content_due = next;
+      /* The vblank nearest the due time, not the first at or after it:
+       * the due time accumulates in the content's period and the grid
+       * in the display's, and a due time a hair past a vblank belongs
+       * to that vblank, not the next.  A grid the video thread laid
+       * from its own clock - vsync off, no timestamps - is no scanout
+       * at all, just its last completion plus a period: it sits a
+       * margin ahead of the due time every frame, and the frame is
+       * aimed at the due time itself. */
+      vblank = next;
+      if (!(pace_flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY))
+         vblank = thr->content_due;
+      else if (period > 0)
+         while (vblank + period / 2 < thr->content_due)
             vblank += period;
 
       target = vblank - reserve - margin;
-      /* Never hold longer than a content period: the estimate can be
-       * wrong. A drain holds one longer. */
-      if (target > now + content * (drained ? 2 : 1))
-         target = now + content * (drained ? 2 : 1);
-      while (now < target)
+      /* Never hold longer than a content period (plus one display period
+       * when rounding to a display vblank): the estimate can be wrong.
+       * A drain holds one content period longer. */
+      limit  = content * (drained ? 2 : 1);
+      if (pace_flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY)
+         limit += period;
+      if (target > now + limit)
+         target = now + limit;
+      if (pace_flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY)
       {
-         scond_wait_timeout(thr->cond_ring, thr->lock, target - now);
-         now = cpu_features_get_time_usec();
+         /* On the display's own grid: a present during the wait
+          * measures the vblank aimed at, and the hold re-aims on it */
+         video_thread_hold_aim_t aim;
+         aim.vblank = vblank;
+         aim.lead   = reserve + margin;
+         aim.cap    = now + limit;
+         aim.next   = pace_next;
+         video_thread_hold_until(thr, info, now, target, &aim);
       }
+      else
+         video_thread_hold_until(thr, info, now, target, NULL);
+   }
+   else if (thr->nonblock && thr->run_start)
+   {
+      /* Nothing presented yet, so no period or vblank from the
+       * presenter - and a present that does not wait holds nothing
+       * either: a content period from this frame's start, on the
+       * clock */
+      retro_time_t content = (thr->core_running || thr->menu_content_rate)
+            && thr->pace_rate_fps > 1.0 ? thr->pace_rate_us : display_period;
+      if (content > 0 && now - thr->run_start < content)
+         video_thread_hold_until(thr, info, now, thr->run_start + content,
+               NULL);
    }
 }
 
+/* A movie import or clear going into the ring with this frame; most
+ * frames carry neither, so it stays out of video_thread_frame. */
+static VIDEO_NOINLINE void video_thread_slot_movie(thread_video_t *thr,
+      unsigned slot)
+{
+   video_thread_movie_t *to = &thr->frame.slot[slot].movie;
+   video_thread_movie_move(to, &thr->movie_next);
+   thr->frame.slot[slot].movie_control = to->pending || to->reset;
+}
+
+/* Main thread: the slot the push fills. A slot is free when the worker
+ * neither renders it (tail ^ 1 while busy) nor will claim it next
+ * (tail). When both are taken, the newest unclaimed frame is taken
+ * back and replaced rather than the new one dropped, and the worker
+ * keeps rendering what it holds. Taking it back moves the ring word,
+ * and the worker may be claiming that same slot: the compare-and-swap
+ * decides who has it, and a lost exchange picks again from the new
+ * word. Out of line: the exchange loop is the push's one branchy
+ * stretch, and it runs once a frame. */
+static VIDEO_NOINLINE unsigned video_thread_ring_pick(thread_video_t *thr,
+      bool dupe, bool *dropped, bool *dupe_dropped)
+{
+   for (;;)
+   {
+      int st           = video_thread_ring_load(thr);
+      unsigned tail    = VIDEO_THREAD_RING_TAIL_OF(st);
+      unsigned pending = VIDEO_THREAD_RING_PENDING_OF(st);
+      bool busy        = VIDEO_THREAD_RING_BUSY_OF(st);
+      unsigned slot;
+
+      *dropped      = false;
+      *dupe_dropped = false;
+      if (!pending)
+         return tail;
+      if (pending == 1 && !busy)
+         return tail ^ 1;
+      slot     = (pending == 2) ? (tail ^ 1) : tail;
+      *dropped = true;
+      /* A dupe carries no image. Letting it replace a real frame the
+       * worker has not claimed yet would throw away the only new image
+       * the core produced (a 30 fps game sends real, dupe, real, dupe)
+       * and show the frame before it for two periods. Without the
+       * wrapper a NULL push never loses a frame; here the dupe is what
+       * gets dropped, and the real frame stays queued. */
+      if (dupe && (!thr->frame.slot[slot].dupe
+               || thr->frame.slot[slot].movie_control))
+      {
+         *dupe_dropped = true;
+         return slot;
+      }
+      if (retro_atomic_cas_int(&thr->frame.state, st,
+            VIDEO_THREAD_RING_MAKE(tail, pending - 1, busy)))
+         return slot;
+   }
+}
+
+/* Main thread: the picked slot is filled; the worker may claim it. */
+static VIDEO_NOINLINE void video_thread_ring_publish(thread_video_t *thr)
+{
+   int st = video_thread_ring_load(thr);
+   while (!retro_atomic_cas_int(&thr->frame.state, st,
+            st + (1 << VIDEO_THREAD_RING_PENDING_SHIFT)))
+      st = video_thread_ring_load(thr);
+   retro_eventcount_notify(&thr->work);
+}
+
+/* The rows of a frame this wide that fit a slot, and in *stride the
+ * row size they are kept at. A frame the worker filters travels in the
+ * core's format, filter_bpp bytes a pixel. */
+static unsigned video_thread_slot_rows(const thread_video_t *thr,
+      unsigned width, unsigned filter_bpp, unsigned *stride)
+{
+   unsigned s = width *
+      (thr->info.source_fp16 ? 8 :
+         (thr->info.rgb32 ? sizeof(uint32_t) : sizeof(uint16_t)));
+   if (filter_bpp)
+      s = width * filter_bpp;
+   if (stride)
+      *stride = s;
+   return s ? (unsigned)(thr->frame.buffer_size / s) : 0;
+}
+
+/* Cached-frame replay stays off the normal handoff path. */
+static VIDEO_NOINLINE bool video_thread_frame_replay(thread_video_t *thr,
+      const void *frame_, unsigned dims, uint64_t frame_count,
+      unsigned pitch, const char *msg, video_frame_info_t *video_info,
+      unsigned filter_bpp, unsigned convert)
+{
+   unsigned width  = VIDEO_SCALE_W(dims);
+   unsigned height = VIDEO_SCALE_H(dims);
+
+   thread_update_driver_state(thr);
+   if (video_info)
+   {
+      video_info->swap_count = thr->video_st->swap_count;
+#ifdef HAVE_GFX_WIDGETS
+      video_info->widgets_visible = gfx_widgets_visible(video_info);
+#endif
+   }
+
+   if (thr->driver_data && thr->driver && thr->driver->frame)
+   {
+      /* Cropped as a ring frame is, so a frame drawn again from
+       * here, as a screenshot's is, draws as it was shown. */
+      unsigned rows = video_thread_slot_rows(thr, width, filter_bpp,
+            NULL);
+      int hw_slot = video_thread_hw_dupe_slot(thr,
+            !frame_ || frame_ == RETRO_HW_FRAME_BUFFER_VALID);
+      /* cached_frame() represents a hardware replay as NULL. The
+       * ring installs that slot before frame(), whose HW marker
+       * advances GL onto the installed texture. */
+      if (hw_slot >= 0 && !frame_)
+         frame_ = RETRO_HW_FRAME_BUFFER_VALID;
+      if (frame_ && frame_ != RETRO_HW_FRAME_BUFFER_VALID && height > rows)
+         dims = VIDEO_SCALE_PACK(width, rows);
+      if (convert)
+         video_thread_convert(thr, convert, &frame_, dims, &pitch, false);
+#ifdef HAVE_VIDEO_FILTER
+      if (filter_bpp)
+         video_thread_filter(NULL, thr->video_st->state_filter,
+               thr->video_st->state_buffer, thr->video_st->state_out_bpp,
+               &frame_, &dims, &pitch);
+#endif
+      font_driver_frame_begin();
+#ifdef HAVE_OPENXR
+      if (video_info && video_info->vr_give)
+         video_driver_vr_give(video_info->vr_give - 1);
+#endif
+      /* A cached HW frame samples the retained slot again. The
+       * readback completes it before returning; a nested replay is
+       * covered by its enclosing frame's slot fence. */
+      if (hw_slot >= 0)
+         video_thread_hw_before_frame(thr, hw_slot, true);
+      return thr->driver->frame(thr->driver_data, frame_,
+         dims, frame_count, pitch, msg, video_info);
+   }
+
+   return false;
+}
+
+#ifdef HAVE_VIDEO_WINDOWS
+/* The screens' windows' frame into ring slot @slot; out of the frame's
+ * body, as they are off by default */
+static VIDEO_NOINLINE void video_thread_windows_slot(thread_video_t *thr,
+      unsigned slot, const video_windows_frame_t *windows)
+{
+   thr->frame.slot[slot].windows            = *windows;
+   thr->frame.slot[slot].video_info.windows =
+      &thr->frame.slot[slot].windows;
+}
+#endif
+
+/* Main thread: the buffer a slot holds that has @src's pixels already
+ * - a window into it, or this repeat's earlier copy - with where they
+ * start and their pitch; -1 for none */
+static VIDEO_NOINLINE int video_thread_frame_held(thread_video_t *thr,
+      const void *src,
+      unsigned dims, unsigned pitch, bool repeat, size_t *off,
+      unsigned *stride)
+{
+   unsigned s;
+   for (s = 0; s < 2; s++)
+   {
+      int       m = thr->frame.slot[s].mem;
+      uintptr_t f = (uintptr_t)src;
+      uintptr_t b = (uintptr_t)thr->frame.slot[s].buffer;
+      if (m < 0)
+         continue;
+      if (f >= b && f - b < thr->frame.buffer_size)
+      {
+         *off    = (size_t)(f - b);
+         *stride = pitch;
+         return m;
+      }
+      if (     repeat
+            && m     == thr->frame.rep.mem
+            && src   == thr->frame.rep.src
+            && dims  == thr->frame.rep.dims
+            && pitch == thr->frame.rep.pitch
+            && thr->frame.slot[s].buffer == thr->frame.rep.ptr)
+      {
+         *off    = 0;
+         *stride = thr->frame.rep.stride;
+         return m;
+      }
+   }
+   return -1;
+}
+
 static bool video_thread_frame(void *data, const void *frame_,
-      unsigned width, unsigned height, uint64_t frame_count,
+      unsigned dims, uint64_t frame_count,
       unsigned pitch, const char *msg, video_frame_info_t *video_info)
 {
+   unsigned width = VIDEO_SCALE_W(dims);
+   unsigned height = VIDEO_SCALE_H(dims);
    unsigned slot       = 0;
    int hw_slot         = -1;
+   unsigned taken_back = 0;
+   bool ctx_held       = false;
    bool dropped        = false;
+   bool dupe_dropped   = false;
    bool zero_copy      = false;
+   bool spare_in       = false;
    bool waited         = false;
-#ifdef HAVE_VIDEO_FILTER
+   size_t lent_off     = 0;
+   unsigned held_pitch = 0;
    unsigned filter_bpp = 0;
-#endif
    unsigned convert;
+   bool repeat;
    retro_time_t now;
    /* Handoff statistics, in cycles, only while the overlay shows them */
    bool         timed  = video_info && video_info->statistics_show;
@@ -2101,10 +4627,9 @@ static bool video_thread_frame(void *data, const void *frame_,
 #endif
    convert             = thr->convert_next;
    thr->convert_next   = 0;
-
-   /* Asynchronous uploads that finished since the last frame reach
-    * their owners before the frame that may draw with them. */
-   video_thread_async_deliver(thr);
+   /* Only a redraw of the cached frame repeats one the core made */
+   repeat              = video_info && video_info->frame_repeat
+      && !filter_bpp && !convert;
 
    /* Already on the video thread: render straight through rather than
     * hand off to a thread that is here.  Two callers arrive this way --
@@ -2117,23 +4642,14 @@ static bool video_thread_frame(void *data, const void *frame_,
     * the video thread sits in a modal loop, and a flag one thread sets
     * is a flag the other can read. */
    if (video_thread_is_self(thr))
-   {
-      thread_update_driver_state(thr);
+      return video_thread_frame_replay(thr, frame_, dims, frame_count,
+            pitch, msg, video_info, filter_bpp, convert);
 
-      if (thr->driver_data && thr->driver && thr->driver->frame)
-      {
-         if (convert)
-            video_thread_convert(thr, convert, &frame_, width, height, &pitch);
-#ifdef HAVE_VIDEO_FILTER
-         if (filter_bpp)
-            video_thread_filter(thr, &frame_, &width, &height, &pitch);
-#endif
-         return thr->driver->frame(thr->driver_data, frame_,
-            width, height, frame_count, pitch, msg, video_info);
-      }
-
-      return false;
-   }
+   /* Asynchronous uploads that finished since the last frame reach
+    * their owners before the frame that may draw with them. Their
+    * owners are main-thread code, so this is after the video thread's
+    * own way in above. */
+   video_thread_async_deliver(thr);
 
    if (timed)
    {
@@ -2143,14 +4659,12 @@ static bool video_thread_frame(void *data, const void *frame_,
    }
    thr->handoff.counting = timed;
 
-   slock_lock(thr->lock);
-
-   /* One clock read for the handover. Everything below that wants
-    * "now" - the core-time sample, the slot's push time, the hold's
-    * start - means this instant, unless the ring wait below ran, in
-    * which case it is read again once after. The clock is a syscall
-    * on more than one console, and this is the paced path. */
-   now = cpu_features_get_time_usec();
+   /* "now" - the core-time sample, the slot's push time, the hold's
+    * start - is the frame's own reading moved on to this instant
+    * (VIDEO_THREAD_NOW), taken again once after the ring wait below if
+    * it ran. The clock is a syscall on more than one console, and this
+    * is the paced path. */
+   now = VIDEO_THREAD_NOW(video_info);
    if (timed)
    {
       /* Paired with the clock read above: the window's tick rate */
@@ -2165,12 +4679,19 @@ static bool video_thread_frame(void *data, const void *frame_,
       retro_time_t took = now - thr->run_start;
       thr->core_time    = thr->core_time
          ? (thr->core_time * 7 + took) / 8 : took;
+      /* For the statistics snapshot the video thread publishes */
+      retro_atomic_store_relaxed_int(&thr->core_time_us,
+            (int)thr->core_time);
    }
    if (video_info)
    {
       thr->display_pacing = video_info->threaded_display_pacing;
       thr->fast_forward   = video_info->input_driver_nonblock_state;
       thr->core_running   = video_info->core_running;
+      thr->menu_content_rate = video_info->menu_content_rate;
+      thr->vblank_pacing  = video_info->threaded_pacing_vblank;
+      retro_atomic_store_relaxed_int(&thr->display_pacing_pub,
+            thr->display_pacing ? 1 : 0);
    }
 
    if (!thr->nonblock)
@@ -2182,24 +4703,35 @@ static bool video_thread_frame(void *data, const void *frame_,
       /* Pace against the worker claiming the previous frame, not
        * finishing it: the copy below then overlaps that render.
        * Ideally, use absolute time, but that is only a good idea on POSIX. */
-      while (thr->frame.pending)
+      retro_time_t slept_at          = 0;
+      for (;;)
       {
-         retro_time_t current = cpu_features_get_time_usec();
-         retro_time_t delta   = target - current;
-         waited               = true;
-
-         if (delta <= 0)
+         retro_time_t current;
+         retro_time_t delta;
+         int st = video_thread_ring_load(thr);
+         if (!VIDEO_THREAD_RING_PENDING_OF(st))
             break;
+         current = VIDEO_THREAD_NOW(video_info);
+         delta   = target - current;
 
-         if (!scond_wait_timeout(thr->cond_ring, thr->lock, delta))
+         /* An instant that did not move across a sleep is the frame's
+          * own, its mark's rate not known yet: the sleep was the wait */
+         if (delta <= 0 || (waited && current == slept_at))
+         {
+            waited = true;
             break;
+         }
+         waited   = true;
+         slept_at = current;
+
+         video_thread_ring_sleep(thr, st, delta);
       }
    }
    /* The push time and the hold's start are after the wait, if there
     * was one; otherwise the entry read still is now. */
    if (waited)
    {
-      now = cpu_features_get_time_usec();
+      now = VIDEO_THREAD_NOW(video_info);
       if (timed)
          c_wait = (uint64_t)cpu_features_get_perf_counter() - c_in;
    }
@@ -2210,77 +4742,140 @@ static bool video_thread_frame(void *data, const void *frame_,
    hw_slot = -1;
    if (frame_ == RETRO_HW_FRAME_BUFFER_VALID)
    {
-      hw_slot = video_thread_hw_publish(thr);
-      frame_  = NULL;
+      /* One GL context: the publish gives it up once the frame is
+       * captured, the present needs it; taken back after the hold
+       * below, before the core gets video_refresh() back. A push from
+       * outside the core's run (the menu's) held nothing and takes
+       * nothing back. */
+      ctx_held = video_thread_hw_ctx_held(thr);
+      hw_slot  = video_thread_hw_publish(thr, &taken_back);
+      video_thread_hw_ctx_release(thr, false);
+      frame_   = NULL;
       /* No ring: the driver cannot take a hardware frame from this
        * thread. frame_ is NULL now, which this function treats as a
        * dupe, rather than read as pixels. */
    }
 
-   /* A frame rendered straight into the lent slot: publish that slot,
-    * no copy. The loan kept it free, so it is still neither pending nor
-    * being rendered. Any other push means the core rendered elsewhere;
-    * the loan lapses and the slot is picked as usual. */
+   /* A frame rendered straight into the lent buffer: publish it, no
+    * copy. A lent ring slot was kept free by the loan, so it is still
+    * neither pending nor being rendered, and it is the slot. A lent
+    * spare goes to whichever slot the pick below chooses, swapped in by
+    * pointer; the buffer it displaces is the next spare. The frame may
+    * start anywhere inside the buffer and carry any pitch: a core that
+    * renders a whole surface into the loan and crops by pointer offset,
+    * or keeps its own stride, is still in place. Any other push means
+    * the core rendered elsewhere; the loan lapses and the slot is
+    * picked as usual. */
    if (thr->frame.lent >= 0)
    {
       unsigned l = (unsigned)thr->frame.lent;
+      /* Compared as integers: a core that rendered elsewhere pushes a
+       * pointer into some other object, and ordering two pointers into
+       * different objects with < is undefined in C. The subtraction
+       * cannot wrap once the address is known to be at or past the
+       * buffer's start. */
+      uintptr_t f = (uintptr_t)frame_;
+      uintptr_t b = (l == VIDEO_THREAD_LEND_SPARE)
+         ? (uintptr_t)thr->frame.spare
+         : (uintptr_t)thr->frame.slot[l].buffer;
       thr->frame.lent = -1;
-      if (frame_ && frame_ == thr->frame.slot[l].buffer)
+      if (f && f >= b && f - b < thr->frame.buffer_size)
       {
          zero_copy = true;
-         slot      = l;
+         lent_off  = (size_t)(f - b);
+         if (l == VIDEO_THREAD_LEND_SPARE)
+            spare_in = true;
+         else
+            slot   = l;
       }
       else
          thr->handoff.lapsed++;
    }
 
-   /* Pick the slot to fill. The worker renders tail ^ 1 while busy and
-    * claims tail next, so a slot is free when it is neither. When both
-    * are taken, the newest unclaimed frame is replaced rather than the
-    * new one dropped, and the worker keeps rendering what it holds. */
-   if (zero_copy)
-      ;
-   else if (!thr->frame.pending)
-      slot = thr->frame.tail;
-   else if (thr->frame.pending == 1 && !thr->frame.busy)
-      slot = thr->frame.tail ^ 1;
-   else
+   /* Pick the slot to fill; a zero-copy frame in a ring slot is
+    * already in it */
+   if (!(zero_copy && !spare_in))
    {
-      slot = (thr->frame.pending == 2) ? (thr->frame.tail ^ 1) : thr->frame.tail;
-      thr->frame.pending--;
+      slot = video_thread_ring_pick(thr, !frame_ && hw_slot < 0
+            && !thr->movie_next.pending && !thr->movie_next.reset,
+            &dropped, &dupe_dropped);
+      if (dropped)
+         thr->miss_count++;
+      if (dropped && !dupe_dropped)
+         video_thread_hw_drop(thr, thr->frame.slot[slot].hw_slot);
+   }
+   /* A push the hardware ring took frames back for counts as one that
+    * replaced a frame does: once. */
+   if (taken_back && !dropped)
+   {
       thr->miss_count++;
       dropped = true;
    }
 
-   slock_unlock(thr->lock);
+   /* The picked slot is unclaimed, so the worker holds no pointer into
+    * its buffer; it reads the new one after claiming it, which the
+    * publish below orders. */
+   if (spare_in)
+   {
+      int displaced                  = thr->frame.slot[slot].mem;
+      thr->frame.slot[slot].mem      = thr->frame.spare_mem;
+      thr->frame.slot[slot].buffer   = thr->frame.spare;
+      thr->frame.spare_mem           = displaced;
+      thr->frame.spare               = thr->frame.mem[displaced].ptr;
+   }
+   /* Already in a slot: the cached frame redrawn, out of the loan the
+    * core rendered into or this push's earlier copy. The picked slot
+    * reads it there; copied, it could be copied over itself. */
+   else if (!zero_copy && frame_ && !dupe_dropped)
+   {
+      int m = video_thread_frame_held(thr, frame_, dims, pitch, repeat,
+            &lent_off, &held_pitch);
+      if (m >= 0)
+      {
+         zero_copy                    = true;
+         thr->frame.slot[slot].mem    = m;
+         thr->frame.slot[slot].buffer = thr->frame.mem[m].ptr;
+      }
+   }
+   if (!repeat)
+      thr->frame.rep.mem = -1;
 
    /* Recording buffers stopped earlier that no slot in flight names */
    if (((video_thread_private_t*)thr)->rec_retired)
       video_thread_rec_reap(thr);
 
+   if (!dupe_dropped)
    {
       const uint8_t *src   = (const uint8_t*)frame_;
-      uint8_t       *dst   = thr->frame.slot[slot].buffer;
-      unsigned copy_stride = width *
-         (thr->info.rgb32 ? sizeof(uint32_t) : sizeof(uint16_t));
+      uint8_t       *dst;
+      unsigned copy_stride;
+      unsigned row_bytes;
+      unsigned rows;
+
+      /* A slot buffer a frame in flight still reads is swapped for a
+       * free one. With none to be had, which takes the GPU holding
+       * every one, the frame is not taken: the push stands as a dupe. */
+      if (     src && !zero_copy
+            && !video_thread_slot_writable(thr, slot, VIDEO_THREAD_TAKE_DRIVER))
+      {
+         thr->miss_count++;
+         src = NULL;
+      }
+      dst = thr->frame.slot[slot].buffer;
       /* The slot holds the maximum geometry the core declared at init.
        * A core is free to hand over a bigger frame than that, so publish
        * only the rows that fit: the worker renders slot height rows out
        * of this same buffer, so an unclamped height would be read past
        * the end of the allocation whether or not anything was copied
-       * into it. A stride too wide for a single row yields zero. */
-      unsigned rows;
+       * into it. A stride too wide for a single row yields zero. A
+       * hardware frame stays in the core's image and keeps its size. */
+      rows                 = video_thread_slot_rows(thr, width,
+            filter_bpp, &copy_stride);
 
-#ifdef HAVE_VIDEO_FILTER
-      /* A frame the worker filters travels in the core's format */
-      if (filter_bpp)
-         copy_stride       = width * filter_bpp;
-#endif
-      rows                 = copy_stride
-         ? (unsigned)(thr->frame.buffer_size / copy_stride)
-         : 0;
-
-      if (height > rows)
+      /* NULL repeats read no CPU slot pixels. In particular, a movie
+       * import refused after admission still repeats the previous GPU
+       * image at its original dimensions. */
+      if (src && hw_slot < 0 && !thr->movie_next.pending && height > rows)
       {
          if (!thr->clamp_logged)
          {
@@ -2292,16 +4887,39 @@ static bool video_thread_frame(void *data, const void *frame_,
          height            = rows;
       }
 
+      /* Into the driver's frame memory, rows at the pitch it reads in
+       * place (a copy pads them for free), where the slot has room */
+      row_bytes            = copy_stride;
+      if (     src && !zero_copy && !filter_bpp && hw_slot < 0
+            && thr->frame.pitch_align > 1
+            && thr->frame.mem[thr->frame.slot[slot].mem].id)
+      {
+         unsigned a      = thr->frame.pitch_align;
+         unsigned padded = (copy_stride + a - 1) / a * a;
+         if (padded && (size_t)height <= thr->frame.buffer_size / padded)
+            copy_stride  = padded;
+      }
+
       if (zero_copy)
       {
-         /* Already in place; the slot's pitch is the one the core was
-          * given, which is what it rendered with. Rows past the slot
-          * are cropped as for a copied frame. */
+         /* Already in place, at lent_off into the slot and with the
+          * pitch the core pushed (the one it was given, or its own).
+          * Rows past the slot are cropped as for a copied frame. */
          thr->frame.zero_copy_count++;
-         if (pitch)
+         if (held_pitch)
+            copy_stride = held_pitch;
+         else if (pitch)
             copy_stride = (unsigned)pitch;
-         if ((size_t)height * copy_stride > thr->frame.buffer_size)
-            height = (unsigned)(thr->frame.buffer_size / copy_stride);
+         /* Rows that fit between the offset and the end of the slot,
+          * without forming height * stride, which can wrap. */
+         if (copy_stride)
+         {
+            size_t room = (thr->frame.buffer_size - lent_off) / copy_stride;
+            if ((size_t)height > room)
+               height = (unsigned)room;
+         }
+         else
+            height = 0;
       }
       else if (src)
       {
@@ -2312,33 +4930,52 @@ static bool video_thread_frame(void *data, const void *frame_,
          {
             unsigned i;
             for (i = 0; i < height; i++, src += pitch, dst += copy_stride)
-               memcpy(dst, src, copy_stride);
+               memcpy(dst, src, row_bytes);
          }
          if (timed)
             c_copy = (uint64_t)cpu_features_get_perf_counter() - c0;
          copied = (size_t)height * copy_stride;
+         thr->frame.rep.mem = -1;
+         if (repeat && hw_slot < 0)
+         {
+            thr->frame.rep.src    = frame_;
+            thr->frame.rep.ptr    = thr->frame.slot[slot].buffer;
+            thr->frame.rep.pitch  = pitch;
+            thr->frame.rep.dims   = dims;
+            thr->frame.rep.stride = copy_stride;
+            thr->frame.rep.mem    = thr->frame.slot[slot].mem;
+         }
       }
 
-      thr->frame.slot[slot].width  = width;
-      thr->frame.slot[slot].height = height;
+      video_thread_slot_movie(thr, slot);
+      thr->frame.slot[slot].dims   = VIDEO_SCALE_PACK(width, height);
+      thr->frame.slot[slot].offset = zero_copy ? lent_off : 0;
       thr->frame.slot[slot].count  = frame_count;
       thr->frame.slot[slot].pushed_at = now;
+      thr->frame.slot[slot].input_at  = video_info ? video_info->input_poll_time : 0;
       thr->frame.slot[slot].hw_slot = hw_slot;
-      /* Textures released since the last handoff ride with this frame */
-      if (thr->tex_retire)
+      /* Nothing was put in the slot: not a lent slot the core filled,
+       * not a copy, not a hardware frame. What the buffer holds is the
+       * frame from some earlier push, and must not be shown as this
+       * one. */
+      thr->frame.slot[slot].dupe    = !zero_copy && !src && hw_slot < 0;
+      /* Textures released since the last handoff ride with this frame,
+       * ahead of any the slot still carries from a frame it held that
+       * was replaced before the video thread drew it */
+      if (!mpsc_stack_empty(&thr->tex_retire))
       {
+         video_thread_tex_retire_t *list =
+            (video_thread_tex_retire_t*)mpsc_stack_drain(&thr->tex_retire);
          video_thread_tex_retire_t *tail =
             (video_thread_tex_retire_t*)thr->frame.slot[slot].tex_retire;
          if (tail)
          {
-            video_thread_tex_retire_t *last =
-               (video_thread_tex_retire_t*)thr->tex_retire;
-            while (last->next)
-               last = last->next;
-            last->next = tail;
+            video_thread_tex_retire_t *last = list;
+            while (last->node.next)
+               last = (video_thread_tex_retire_t*)last->node.next;
+            last->node.next = &tail->node;
          }
-         thr->frame.slot[slot].tex_retire = thr->tex_retire;
-         thr->tex_retire                  = NULL;
+         thr->frame.slot[slot].tex_retire = list;
       }
       ((video_thread_private_t*)thr)->rec_slot[slot]     = ((video_thread_private_t*)thr)->rec;
       thr->frame.slot[slot].pitch  = copy_stride;
@@ -2350,6 +4987,23 @@ static bool video_thread_frame(void *data, const void *frame_,
       if (video_info)
       {
          thr->frame.slot[slot].video_info = *video_info;
+#ifdef HAVE_OZONE
+         if (video_info->menu.ozone_color_theme)
+            thr->frame.slot[slot].video_info.menu.ozone_color_theme =
+                  memcpy(thr->frame.slot[slot].menu_ozone_color_theme,
+                        video_info->menu.ozone_color_theme,
+                        sizeof(thr->frame.slot[slot].menu_ozone_color_theme));
+#endif
+#ifdef HAVE_MENU
+         if (video_info->menu.msgbox)
+         {
+            strlcpy(thr->frame.slot[slot].menu_msgbox,
+                  video_info->menu.msgbox,
+                  sizeof(thr->frame.slot[slot].menu_msgbox));
+            thr->frame.slot[slot].video_info.menu.msgbox =
+                  thr->frame.slot[slot].menu_msgbox;
+         }
+#endif
          /* The text belongs to the main thread's buffer, which it
           * rewrites next frame: this frame keeps its own copy. */
          if (video_info->stat_text_len)
@@ -2365,6 +5019,10 @@ static bool video_thread_frame(void *data, const void *frame_,
             thr->frame.slot[slot].stat_text[0]             = '\0';
          thr->frame.slot[slot].video_info.stat_text        =
             thr->frame.slot[slot].stat_text;
+#ifdef HAVE_VIDEO_WINDOWS
+         if (video_info->windows)
+            video_thread_windows_slot(thr, slot, video_info->windows);
+#endif
 #ifdef HAVE_GFX_WIDGETS
          /* The widget paths, for the same reason: this thread may write
           * the settings they point at while the frame is drawn. Copied
@@ -2384,6 +5042,12 @@ static bool video_thread_frame(void *data, const void *frame_,
 
 #ifdef HAVE_VIDEO_FILTER
       thr->frame.slot[slot].filter_bpp = filter_bpp;
+      if (filter_bpp)
+      {
+         thr->frame.slot[slot].filter         = thr->video_st->state_filter;
+         thr->frame.slot[slot].filter_buf     = thr->video_st->state_buffer;
+         thr->frame.slot[slot].filter_out_bpp = thr->video_st->state_out_bpp;
+      }
 #endif
       thr->frame.slot[slot].convert    = convert;
 #ifdef HAVE_GFX_WIDGETS
@@ -2395,9 +5059,10 @@ static bool video_thread_frame(void *data, const void *frame_,
 #endif
    }
 
-   slock_lock(thr->lock);
-   thr->frame.pending++;
-   scond_signal(thr->cond_thread);
+   /* Nothing was queued for a dropped dupe; the real frame it would
+    * have replaced is still pending. */
+   if (!dupe_dropped)
+      video_thread_ring_publish(thr);
 
    if (timed)
       video_thread_handoff_account(thr,
@@ -2406,30 +5071,33 @@ static bool video_thread_frame(void *data, const void *frame_,
             dropped);
 
 #ifdef HAVE_MENU
-   if (thr->texture.enable)
+   if (retro_atomic_load_relaxed_int(&thr->texture.enable)
+         & VIDEO_THREAD_TEXTURE_ENABLE)
    {
       /* Unbounded wait that may run on the main thread; the worker can
        * marshal main-thread-only work (e.g. Vulkan swapchain recreation
        * on resize) via cocoa_main_thread_sync() before completing the
-       * frame, so drain the trampoline while waiting. The timed
-       * frame-pacing wait above needs no such treatment: it breaks after
-       * at most one frame period and the main runloop then drains common
-       * modes. */
-      do
-      {
-         if (!video_thread_pump_wait(thr->cond_ring, thr->lock))
-            scond_wait(thr->cond_ring, thr->lock);
-      } while (thr->frame.pending || thr->frame.busy);
+       * frame, so the drain pumps the trampoline while waiting. The
+       * timed frame-pacing wait above needs no such treatment: it
+       * breaks after at most one frame period and the main runloop then
+       * drains common modes. */
+      video_thread_ring_drain(thr);
    }
 #endif
    if (!dropped)
       thr->hit_count++;
 
-   video_thread_pace_hold(thr, now);
+   video_thread_pace_hold(thr, video_info, now,
+         video_info->driver_pacing_id != 0,
+         video_info->refresh_rate > 0.0f
+         ? (retro_time_t)(1000000.0f / video_info->refresh_rate) : 0);
 
-   slock_unlock(thr->lock);
+   /* One GL context: the publish handed it to the video thread with
+    * the frame; taken back once that pass is done with it. */
+   if (ctx_held)
+      video_thread_hw_ctx_take(thr, false);
 
-   thr->last_time = cpu_features_get_time_usec();
+   thr->last_time = VIDEO_THREAD_NOW(video_info);
    thr->run_start = thr->last_time;
 
    if (timed)
@@ -2448,92 +5116,124 @@ static void video_thread_set_nonblock_state(void *data, bool state,
 
    if (thr)
    {
-      thread_packet_t pkt;
+      thread_packet_t fallback;
+      int head, tail;
+      thread_packet_t *pkt = video_thread_defer_begin(thr, &head, &tail);
+      bool queued = pkt != NULL;
+
       /* nonblock also drives this side's paced wait in
        * video_thread_frame(); the wrapped driver gets all three. */
-      thr->nonblock                    = state;
-      pkt.type                         = CMD_SET_NONBLOCK;
-      pkt.data.nonblock.nonblock       = state;
-      pkt.data.nonblock.adaptive_vsync = adaptive_vsync_enabled;
-      pkt.data.nonblock.swap_interval  = swap_interval;
-      video_thread_send_and_wait_user_to_thread(thr, &pkt);
+      thr->nonblock = state;
+      if (!queued)
+         pkt = &fallback;
+      pkt->type                         = CMD_SET_NONBLOCK;
+      pkt->data.nonblock.nonblock       = state;
+      pkt->data.nonblock.adaptive_vsync = adaptive_vsync_enabled;
+      pkt->data.nonblock.swap_interval  = swap_interval;
+      if (queued)
+         video_thread_defer_commit(thr, head, tail);
+      else
+         video_thread_send_and_wait_user_to_thread(thr, pkt);
    }
 }
 
 static bool video_thread_init(thread_video_t *thr,
-      const video_info_t info,
-      input_driver_t **input, void **input_data)
+      const video_info_t info)
 {
    thread_packet_t pkt;
 
    thr->video_st            = video_state_get_ptr();
    video_thread_thr_capture = thr;
+#ifndef RETRO_ATOMIC_HAS_PTR
    if (!(thr->lock        = slock_new()))
       return false;
-   if (!(thr->frame.lock  = slock_new()))
+#endif
+   retro_triple_buffer_init(&thr->texture.frames, &thr->texture.slot[0],
+         &thr->texture.slot[1], &thr->texture.slot[2]);
+   if (!retro_eventcount_init(&thr->reply_ec))
       return false;
-   if (!(thr->waiter_call.cond = scond_new()))
+   if (!retro_eventcount_init(&thr->user_ec))
       return false;
-   if (!(thr->cond_reply  = scond_new()))
+   if (!retro_eventcount_init(&thr->frame.ring))
       return false;
-   if (!(thr->cond_ring   = scond_new()))
+   thr->ring_timeout_precise = retro_eventcount_timeout_precise();
+   if (!retro_eventcount_init(&thr->work))
       return false;
-   if (!(thr->cond_thread = scond_new()))
-      return false;
-   if (!(thr->cond_user   = scond_new()))
-      return false;
+   mpsc_stack_init(&thr->tex_retire);
 
    {
       unsigned i;
+      video_thread_private_t *priv = (video_thread_private_t*)thr;
       size_t max_size        = info.input_scale * RARCH_SCALE_BASE;
       max_size              *= max_size;
-      max_size              *= info.rgb32 ?
-         sizeof(uint32_t) : sizeof(uint16_t);
+      max_size              *= info.source_fp16 ? 8 :
+         (info.rgb32 ? sizeof(uint32_t) : sizeof(uint16_t));
 
       /* The main thread copies core frames in here and the video
        * thread reads them back for upload; a cache-line start keeps
        * both copies on aligned rows for the usual pitches. Two slots so
        * the copy of one frame overlaps the upload of the other. */
+      for (i = 0; i < VIDEO_THREAD_FRAME_MEM; i++)
+      {
+         retro_atomic_int_init(&thr->frame.mem[i].busy, 0);
+         retro_atomic_int_init(&priv->mapping[i].ready, 0);
+      }
+      for (i = 0; i < VIDEO_THREAD_FRAME_MEM_DRIVER; i++)
+         retro_atomic_int_init(&priv->mapping_pending[i].ready, 0);
       for (i = 0; i < 2; i++)
       {
-#ifdef _3DS
-         thr->frame.slot[i].buffer = linearMemAlign(max_size, 0x80);
-#else
-         thr->frame.slot[i].buffer = (uint8_t*)memalign_alloc(64, max_size);
-#endif
-         if (!thr->frame.slot[i].buffer)
+         if (!(thr->frame.slot[i].buffer = video_thread_host_alloc(max_size)))
             return false;
-
-         memset(thr->frame.slot[i].buffer, 0x80, max_size);
+         thr->frame.mem[i].ptr     = thr->frame.slot[i].buffer;
+         thr->frame.mem[i].size    = max_size;
+         thr->frame.mem[i].cached  = true;
+         thr->frame.slot[i].mem    = (int)i;
       }
 
+      thr->frame.spare_mem   = -1;
       thr->frame.buffer_size = max_size;
+      thr->frame.pixel_capacity = max_size
+         >> (info.source_fp16 ? 3 : (info.rgb32 ? 2 : 1));
       thr->frame.lent        = -1;
+      thr->frame.rep.mem     = -1;
+      retro_atomic_int_init(&thr->frame.state, VIDEO_THREAD_RING_MAKE(0, 0, false));
    }
 
-   thr->input                = input;
-   thr->input_data           = input_data;
    thr->info                 = info;
-   retro_atomic_int_init(&thr->alive, 1);
+   /* PRESENTABLE is the default the video thread applies when the
+    * context has no answer, so the runloop is not told there is nothing
+    * to present to during the frames before the first one completes. */
+   retro_atomic_int_init(&thr->win_flags, VIDEO_THREAD_WIN_ALIVE
+         | VIDEO_THREAD_WIN_FOCUS | VIDEO_THREAD_WIN_PRESENTABLE
+         | VIDEO_THREAD_WIN_HAS_WINDOWED);
+   retro_atomic_int_init(&thr->win_poll, 0);
    retro_atomic_int_init(&thr->worker_running, 1);
+   retro_atomic_int_init(&thr->frame.hw_handoff, 0);
    retro_atomic_int_init(&thr->deferred_head,  0);
    retro_atomic_int_init(&thr->deferred_tail,  0);
+   retro_atomic_int_init(&thr->aspect_ratio_pending, 0);
    /* A ring that cannot be allocated is simply never used: every
     * setter then sends the waiting way, as it did before. */
    thr->deferred = (thread_packet_t*)calloc(VIDEO_THREAD_DEFERRED_MAX,
          sizeof(*thr->deferred));
-   retro_atomic_int_init(&thr->focus, 1);
-   /* Same default the video thread applies when the context has no
-    * answer, so the runloop is not told there is nothing to present to
-    * during the frames before the first one completes. */
-   retro_atomic_int_init(&thr->presentable, 1);
-   retro_atomic_int_init(&thr->has_windowed, 1);
-   retro_atomic_int_init(&thr->suppress_screensaver, 1);
    retro_atomic_int_init(&thr->scale_packed, 0);
-   retro_atomic_int_init(&thr->async.out_ready, 0);
+   mpsc_stack_init(&thr->async.in);
+   mpsc_stack_init(&thr->async.out);
+   retro_atomic_int_init(&thr->send_cmd, CMD_VIDEO_NONE);
+   retro_atomic_int_init(&thr->repeat_request, 0);
+   retro_atomic_int_init(&thr->repeat_group, 0);
+   retro_atomic_int_init(&thr->drain_pending, 0);
+   thr->vblank_wait = video_display_server_wait_vblank;
+   thr->vblank_held = VIDEO_THREAD_VBLANK_TRUST;
+   retro_atomic_int_init(&thr->movie_capable, 0);
+   video_thread_movie_state_init(&thr->movie_state);
+   retro_atomic_int_init(&thr->core_time_us, 0);
+   retro_atomic_int_init(&thr->display_pacing_pub, 0);
+   retro_atomic_int_init(&thr->content_period_us, 0);
+   retro_atomic_int_init(&thr->margin_extra_us, 0);
    thr->last_time            = cpu_features_get_time_usec();
 
-   if (!(thr->thread = sthread_create(video_thread_loop, thr)))
+   if (!(thr->thread = video_thread_host_run(thr)))
       return false;
 
    pkt.type                  = CMD_INIT;
@@ -2541,6 +5241,73 @@ static bool video_thread_init(thread_video_t *thr,
    video_thread_send_and_wait_user_to_thread(thr, &pkt);
 
    return pkt.data.b;
+}
+
+/* The deferred load's begin and step run where the driver's chain
+ * lives.  begin waits: it is short and the main thread needs its
+ * answer.  A step is posted and runs between frames with the load
+ * marked busy, so the main thread's tick returns at once and asks
+ * again next frame; one it means as a cancel waits, since the caller
+ * frees the driver, or starts another load, when it returns. */
+static bool video_thread_shader_load_begin(void *data,
+      shader_load_deferred_t *deferred)
+{
+   thread_packet_t pkt;
+   thread_video_t *thr = (thread_video_t*)data;
+
+   if (!thr || !thr->driver || !thr->driver->shader_load_begin
+         || !thr->driver->shader_load_step)
+      return false;
+
+   pkt.type   = CMD_SHADER_LOAD_BEGIN;
+   pkt.data.v = deferred;
+   video_thread_send_and_wait_user_to_thread(thr, &pkt);
+   return pkt.data.b;
+}
+
+static bool video_thread_shader_load_step(void *data,
+      shader_load_deferred_t *deferred)
+{
+   thread_packet_t fallback;
+   thread_packet_t *pkt;
+   int head, tail;
+   thread_video_t *thr = (thread_video_t*)data;
+
+   if (!thr || !thr->driver || !thr->driver->shader_load_step)
+   {
+      deferred->state = SHADER_LOAD_FAILED;
+      return false;
+   }
+
+   if (retro_atomic_load_acquire_int(&deferred->cancel))
+   {
+      /* after any step still queued, which ends the load itself */
+      fallback.type   = CMD_SHADER_LOAD_STEP;
+      fallback.data.v = deferred;
+      video_thread_send_and_wait_user_to_thread(thr, &fallback);
+      return fallback.data.b;
+   }
+
+   /* the step before this one is still running, or ended the load */
+   if (retro_atomic_load_acquire_int(&deferred->busy))
+      return true;
+   if (deferred->state != SHADER_LOAD_COMPILING)
+      return false;
+
+   retro_atomic_store_release_int(&deferred->busy, 1);
+   pkt = video_thread_defer_begin(thr, &head, &tail);
+   if (!pkt)
+      pkt = &fallback;
+   pkt->type   = CMD_SHADER_LOAD_STEP;
+   pkt->data.v = deferred;
+   if (pkt != &fallback)
+   {
+      video_thread_defer_commit(thr, head, tail);
+      return true;
+   }
+   /* no thread to post to: run it the waiting way, as set_shader does */
+   video_thread_send_and_wait_user_to_thread(thr, pkt);
+   return pkt->data.b;
 }
 
 static bool video_thread_set_shader(void *data,
@@ -2561,8 +5328,8 @@ static bool video_thread_set_shader(void *data,
    return pkt.data.b;
 }
 
-static void video_thread_set_viewport(void *data, unsigned width,
-      unsigned height, bool force_full, bool video_allow_rotate)
+static void video_thread_set_viewport(void *data, unsigned dims,
+      bool force_full, bool video_allow_rotate)
 {
    thread_video_t *thr = (thread_video_t*)data;
 
@@ -2570,8 +5337,7 @@ static void video_thread_set_viewport(void *data, unsigned width,
    {
       thread_packet_t pkt;
       pkt.type                         = CMD_SET_VIEWPORT;
-      pkt.data.set_viewport.width      = width;
-      pkt.data.set_viewport.height     = height;
+      pkt.data.set_viewport.dims       = dims;
       pkt.data.set_viewport.force_full = force_full;
       pkt.data.set_viewport.allow_rotate = video_allow_rotate;
       video_thread_send_and_wait_user_to_thread(thr, &pkt);
@@ -2603,14 +5369,28 @@ static void video_thread_viewport_info(void *data, struct video_viewport *vp)
 
    if (thr)
    {
-      slock_lock(thr->lock);
+      video_thread_read_vp(thr, vp);
 
-      *vp = thr->vp;
-
-      /* Explicitly mem-copied so we can use memcmp correctly later. */
-      memcpy(&thr->read_vp, &thr->vp, sizeof(thr->read_vp));
-
-      slock_unlock(thr->lock);
+      /* read_vp is what CMD_READ_VIEWPORT compares the driver's own
+       * viewport against on the video thread, so it has to follow what
+       * was last reported. It changes only when the viewport does - a
+       * resize - so an input driver asking every poll takes no lock.
+       * Every reporter writes the same published value, so a compare
+       * that races another's write converges on it either way. */
+      if (     (unsigned)retro_atomic_load_relaxed_int(
+                  &thr->read_vp[VIDEO_THREAD_VP_POS]) != vp->pos
+            || (unsigned)retro_atomic_load_relaxed_int(
+                  &thr->read_vp[VIDEO_THREAD_VP_WH]) != vp->dims
+            || (unsigned)retro_atomic_load_relaxed_int(
+                  &thr->read_vp[VIDEO_THREAD_VP_FULL_WH]) != vp->full_dims)
+      {
+         retro_atomic_store_release_int(&thr->read_vp[VIDEO_THREAD_VP_POS],
+               (int)vp->pos);
+         retro_atomic_store_release_int(&thr->read_vp[VIDEO_THREAD_VP_WH],
+               (int)vp->dims);
+         retro_atomic_store_release_int(&thr->read_vp[VIDEO_THREAD_VP_FULL_WH],
+               (int)vp->full_dims);
+      }
    }
 }
 
@@ -2632,6 +5412,21 @@ static bool video_thread_read_viewport(void *data,
    return pkt.data.b;
 }
 
+static bool video_thread_read_viewport_hdr(void *data,
+      uint16_t *buffer, bool is_idle, struct rpng_hdr_metadata *metadata)
+{
+   thread_packet_t pkt;
+   thread_video_t *thr = (thread_video_t*)data;
+   if (!thr || !buffer)
+      return false;
+   pkt.type = CMD_READ_VIEWPORT_HDR;
+   pkt.data.hdr_viewport.buffer = buffer;
+   pkt.data.hdr_viewport.metadata = metadata;
+   thr->is_idle = is_idle;
+   video_thread_send_and_wait_user_to_thread(thr, &pkt);
+   return pkt.data.b;
+}
+
 static void video_thread_free(void *data)
 {
    thread_video_t *thr = (thread_video_t*)data;
@@ -2643,19 +5438,30 @@ static void video_thread_free(void *data)
 
    if (thr)
    {
+      video_thread_movie_discard(&thr->movie_next);
       if (thr->thread)
       {
          thread_packet_t pkt;
          pkt.type = CMD_FREE;
 
+         video_thread_thr_freeing = thr;
          video_thread_send_and_wait_user_to_thread(thr, &pkt);
+         video_thread_thr_freeing = NULL;
 
-         sthread_join(thr->thread);
+         /* the thread ends here, as it always did, unless something on
+          * it asked for it to be held for the next driver */
+         video_thread_host_done();
+         thr->thread = NULL;
       }
       else
       {
+         video_thread_movie_discard(&thr->frame.slot[0].movie);
+         video_thread_movie_discard(&thr->frame.slot[1].movie);
          /* If we don't have a thread,
             we must call the driver's free function ourselves. */
+#if defined(HAVE_MENU) && defined(HAVE_AUDIOMIXER)
+         gfx_music_gpu_lost();
+#endif
          if (thr->driver_data && thr->driver && thr->driver->free)
             thr->driver->free(thr->driver_data);
       }
@@ -2668,8 +5474,10 @@ static void video_thread_free(void *data)
        * while its thread is still presenting. */
       video_state_get_ptr()->thread_wrapper_active = false;
 
-      /* Textures still waiting to be freed: the driver is gone, and
-       * with it the textures themselves, so only the nodes are left. */
+      /* Textures still waiting to be freed: the worker ran every
+       * retire list through the driver before freeing it (CMD_FREE),
+       * so only nodes posted since, if any, are left, and there is
+       * no driver to send them to. */
       {
          unsigned i;
          video_thread_tex_retire_t *l;
@@ -2680,16 +5488,29 @@ static void video_thread_free(void *data)
             thr->frame.slot[i].tex_retire = NULL;
             while (l)
             {
-               video_thread_tex_retire_t *next = l->next;
+               video_thread_tex_retire_t *next =
+                  (video_thread_tex_retire_t*)l->node.next;
+               if (l->job)
+               {
+                  if (l->job->release && l->job->img) l->job->release(l->job->img);
+                  l->job->img = NULL;
+                  if (l->job->done) l->job->done(l->job->user, 0);
+               }
                free(l);
                l = next;
             }
          }
-         l               = (video_thread_tex_retire_t*)thr->tex_retire;
-         thr->tex_retire = NULL;
+         l = (video_thread_tex_retire_t*)mpsc_stack_drain(&thr->tex_retire);
          while (l)
          {
-            video_thread_tex_retire_t *next = l->next;
+            video_thread_tex_retire_t *next =
+               (video_thread_tex_retire_t*)l->node.next;
+            if (l->job)
+            {
+               if (l->job->release && l->job->img) l->job->release(l->job->img);
+               l->job->img = NULL;
+               if (l->job->done) l->job->done(l->job->user, 0);
+            }
             free(l);
             l = next;
          }
@@ -2703,23 +5524,26 @@ static void video_thread_free(void *data)
       free(thr->deferred);
       thr->deferred = NULL;
 
-      free(thr->texture.frame);
-#ifdef _3DS
-      linearFree(thr->frame.slot[0].buffer);
-      linearFree(thr->frame.slot[1].buffer);
-#else
-      memalign_free(thr->frame.slot[0].buffer);
-      memalign_free(thr->frame.slot[1].buffer);
-#endif
+      free(thr->texture.slot[0].frame);
+      free(thr->texture.slot[1].frame);
+      free(thr->texture.slot[2].frame);
+      /* Host frame buffers: the driver's went with it (CMD_FREE) */
+      {
+         unsigned i;
+         for (i = 0; i < VIDEO_THREAD_FRAME_MEM; i++)
+            if (!thr->frame.mem[i].id)
+               video_thread_host_free(thr->frame.mem[i].ptr);
+      }
       free((void*)thr->alpha_mod);
+      free(thr->alpha_applied);
 
-      slock_free(thr->frame.lock);
+#ifndef RETRO_ATOMIC_HAS_PTR
       slock_free(thr->lock);
-      scond_free(thr->cond_reply);
-      scond_free(thr->waiter_call.cond);
-      scond_free(thr->cond_ring);
-      scond_free(thr->cond_thread);
-      scond_free(thr->cond_user);
+#endif
+      retro_eventcount_free(&thr->reply_ec);
+      retro_eventcount_free(&thr->user_ec);
+      retro_eventcount_free(&thr->frame.ring);
+      retro_eventcount_free(&thr->work);
 
       RARCH_LOG(
          "Threaded video stats: Frames pushed: %u, Frames dropped: %u, Frames repeated: %llu, Zero-copy: %llu.\n",
@@ -2746,14 +5570,22 @@ static void thread_overlay_enable(void *data, bool state)
 
    if (thr)
    {
-      thread_packet_t pkt;
-      pkt.type   = CMD_OVERLAY_ENABLE;
-      pkt.data.b = state;
+      thread_packet_t fallback;
+      int head, tail;
+      thread_packet_t *pkt = video_thread_defer_begin(thr, &head, &tail);
+      bool queued = pkt != NULL;
+
+      if (!queued)
+         pkt = &fallback;
+      pkt->type   = CMD_OVERLAY_ENABLE;
+      pkt->data.b = state;
 
       /* Nothing comes back from this, so it does not wait for the
        * video thread: queued, and run before the next frame. */
-      if (!video_thread_defer_packet(thr, &pkt))
-         video_thread_send_and_wait_user_to_thread(thr, &pkt);
+      if (queued)
+         video_thread_defer_commit(thr, head, tail);
+      else
+         video_thread_send_and_wait_user_to_thread(thr, pkt);
    }
 }
 
@@ -2775,6 +5607,25 @@ static bool thread_overlay_load(void *data,
    return pkt.data.b;
 }
 
+static bool thread_overlay_load_textures(void *data,
+      const uintptr_t *textures, unsigned num_textures)
+{
+   thread_packet_t pkt;
+   thread_video_t *thr = (thread_video_t*)data;
+
+   if (!thr)
+      return false;
+
+   pkt.type                = CMD_OVERLAY_LOAD_TEXTURES;
+   pkt.data.image.data     = NULL;
+   pkt.data.image.textures = textures;
+   pkt.data.image.num      = num_textures;
+
+   video_thread_send_and_wait_user_to_thread(thr, &pkt);
+
+   return pkt.data.b;
+}
+
 static void thread_overlay_tex_geom(void *data,
       unsigned idx, float x, float y, float w, float h)
 {
@@ -2782,18 +5633,26 @@ static void thread_overlay_tex_geom(void *data,
 
    if (thr)
    {
-      thread_packet_t pkt;
-      pkt.type            = CMD_OVERLAY_TEX_GEOM;
-      pkt.data.rect.index = idx;
-      pkt.data.rect.x     = x;
-      pkt.data.rect.y     = y;
-      pkt.data.rect.w     = w;
-      pkt.data.rect.h     = h;
+      thread_packet_t fallback;
+      int head, tail;
+      thread_packet_t *pkt = video_thread_defer_begin(thr, &head, &tail);
+      bool queued = pkt != NULL;
+
+      if (!queued)
+         pkt = &fallback;
+      pkt->type            = CMD_OVERLAY_TEX_GEOM;
+      pkt->data.rect.index = idx;
+      pkt->data.rect.x     = x;
+      pkt->data.rect.y     = y;
+      pkt->data.rect.w     = w;
+      pkt->data.rect.h     = h;
 
       /* Nothing comes back from this, so it does not wait for the
        * video thread: queued, and run before the next frame. */
-      if (!video_thread_defer_packet(thr, &pkt))
-         video_thread_send_and_wait_user_to_thread(thr, &pkt);
+      if (queued)
+         video_thread_defer_commit(thr, head, tail);
+      else
+         video_thread_send_and_wait_user_to_thread(thr, pkt);
    }
 }
 
@@ -2804,18 +5663,26 @@ static void thread_overlay_vertex_geom(void *data,
 
    if (thr)
    {
-      thread_packet_t pkt;
-      pkt.type            = CMD_OVERLAY_VERTEX_GEOM;
-      pkt.data.rect.index = idx;
-      pkt.data.rect.x     = x;
-      pkt.data.rect.y     = y;
-      pkt.data.rect.w     = w;
-      pkt.data.rect.h     = h;
+      thread_packet_t fallback;
+      int head, tail;
+      thread_packet_t *pkt = video_thread_defer_begin(thr, &head, &tail);
+      bool queued = pkt != NULL;
+
+      if (!queued)
+         pkt = &fallback;
+      pkt->type            = CMD_OVERLAY_VERTEX_GEOM;
+      pkt->data.rect.index = idx;
+      pkt->data.rect.x     = x;
+      pkt->data.rect.y     = y;
+      pkt->data.rect.w     = w;
+      pkt->data.rect.h     = h;
 
       /* Nothing comes back from this, so it does not wait for the
        * video thread: queued, and run before the next frame. */
-      if (!video_thread_defer_packet(thr, &pkt))
-         video_thread_send_and_wait_user_to_thread(thr, &pkt);
+      if (queued)
+         video_thread_defer_commit(thr, head, tail);
+      else
+         video_thread_send_and_wait_user_to_thread(thr, pkt);
    }
 }
 
@@ -2825,14 +5692,22 @@ static void thread_overlay_full_screen(void *data, bool enable)
 
    if (thr)
    {
-      thread_packet_t pkt;
-      pkt.type   = CMD_OVERLAY_FULL_SCREEN;
-      pkt.data.b = enable;
+      thread_packet_t fallback;
+      int head, tail;
+      thread_packet_t *pkt = video_thread_defer_begin(thr, &head, &tail);
+      bool queued = pkt != NULL;
+
+      if (!queued)
+         pkt = &fallback;
+      pkt->type   = CMD_OVERLAY_FULL_SCREEN;
+      pkt->data.b = enable;
 
       /* Nothing comes back from this, so it does not wait for the
        * video thread: queued, and run before the next frame. */
-      if (!video_thread_defer_packet(thr, &pkt))
-         video_thread_send_and_wait_user_to_thread(thr, &pkt);
+      if (queued)
+         video_thread_defer_commit(thr, head, tail);
+      else
+         video_thread_send_and_wait_user_to_thread(thr, pkt);
    }
 }
 
@@ -2855,6 +5730,7 @@ static void thread_overlay_set_alpha(void *data, unsigned idx, float mod)
 static const video_overlay_interface_t thread_overlay = {
    thread_overlay_enable,
    thread_overlay_load,
+   thread_overlay_load_textures,
    thread_overlay_tex_geom,
    thread_overlay_vertex_geom,
    thread_overlay_full_screen,
@@ -2877,7 +5753,7 @@ static void video_thread_get_overlay_interface(void *data,
 #endif
 
 static void thread_set_video_mode(void *data,
-      unsigned width, unsigned height, bool video_fullscreen)
+      unsigned dims, bool video_fullscreen)
 {
    thread_video_t *thr = (thread_video_t*)data;
 
@@ -2885,8 +5761,7 @@ static void thread_set_video_mode(void *data,
    {
       thread_packet_t pkt;
       pkt.type                     = CMD_POKE_SET_VIDEO_MODE;
-      pkt.data.new_mode.width      = width;
-      pkt.data.new_mode.height     = height;
+      pkt.data.new_mode.dims       = dims;
       pkt.data.new_mode.fullscreen = video_fullscreen;
 
       video_thread_send_and_wait_user_to_thread(thr, &pkt);
@@ -2900,15 +5775,23 @@ static void thread_set_filtering(void *data,
 
    if (thr)
    {
-      thread_packet_t pkt;
-      pkt.type                  = CMD_POKE_SET_FILTERING;
-      pkt.data.filtering.index  = idx;
-      pkt.data.filtering.smooth = smooth;
+      thread_packet_t fallback;
+      int head, tail;
+      thread_packet_t *pkt = video_thread_defer_begin(thr, &head, &tail);
+      bool queued = pkt != NULL;
+
+      if (!queued)
+         pkt = &fallback;
+      pkt->type                  = CMD_POKE_SET_FILTERING;
+      pkt->data.filtering.index  = idx;
+      pkt->data.filtering.smooth = smooth;
 
       /* Nothing comes back from this, so it does not wait for the
        * video thread: queued, and run before the next frame. */
-      if (!video_thread_defer_packet(thr, &pkt))
-         video_thread_send_and_wait_user_to_thread(thr, &pkt);
+      if (queued)
+         video_thread_defer_commit(thr, head, tail);
+      else
+         video_thread_send_and_wait_user_to_thread(thr, pkt);
    }
 }
 
@@ -2918,14 +5801,22 @@ static void thread_set_hdr_menu_nits(void *data, float menu_nits)
 
    if (thr)
    {
-      thread_packet_t pkt;
-      pkt.type               = CMD_POKE_SET_HDR_MENU_NITS;
-      pkt.data.hdr.menu_nits = menu_nits;
+      thread_packet_t fallback;
+      int head, tail;
+      thread_packet_t *pkt = video_thread_defer_begin(thr, &head, &tail);
+      bool queued = pkt != NULL;
+
+      if (!queued)
+         pkt = &fallback;
+      pkt->type               = CMD_POKE_SET_HDR_MENU_NITS;
+      pkt->data.hdr.menu_nits = menu_nits;
 
       /* Nothing comes back from this, so it does not wait for the
        * video thread: queued, and run before the next frame. */
-      if (!video_thread_defer_packet(thr, &pkt))
-         video_thread_send_and_wait_user_to_thread(thr, &pkt);
+      if (queued)
+         video_thread_defer_commit(thr, head, tail);
+      else
+         video_thread_send_and_wait_user_to_thread(thr, pkt);
    }
 }
 
@@ -2935,14 +5826,22 @@ static void thread_set_hdr_paper_white_nits(void *data, float paper_white_nits)
 
    if (thr)
    {
-      thread_packet_t pkt;
-      pkt.type                      = CMD_POKE_SET_HDR_PAPER_WHITE_NITS;
-      pkt.data.hdr.paper_white_nits = paper_white_nits;
+      thread_packet_t fallback;
+      int head, tail;
+      thread_packet_t *pkt = video_thread_defer_begin(thr, &head, &tail);
+      bool queued = pkt != NULL;
+
+      if (!queued)
+         pkt = &fallback;
+      pkt->type                      = CMD_POKE_SET_HDR_PAPER_WHITE_NITS;
+      pkt->data.hdr.paper_white_nits = paper_white_nits;
 
       /* Nothing comes back from this, so it does not wait for the
        * video thread: queued, and run before the next frame. */
-      if (!video_thread_defer_packet(thr, &pkt))
-         video_thread_send_and_wait_user_to_thread(thr, &pkt);
+      if (queued)
+         video_thread_defer_commit(thr, head, tail);
+      else
+         video_thread_send_and_wait_user_to_thread(thr, pkt);
    }
 }
 
@@ -2952,14 +5851,22 @@ static void thread_set_hdr_expand_gamut(void *data, unsigned expand_gamut)
 
    if (thr)
    {
-      thread_packet_t pkt;
-      pkt.type                  = CMD_POKE_SET_HDR_EXPAND_GAMUT;
-      pkt.data.hdr.expand_gamut = expand_gamut;
+      thread_packet_t fallback;
+      int head, tail;
+      thread_packet_t *pkt = video_thread_defer_begin(thr, &head, &tail);
+      bool queued = pkt != NULL;
+
+      if (!queued)
+         pkt = &fallback;
+      pkt->type                  = CMD_POKE_SET_HDR_EXPAND_GAMUT;
+      pkt->data.hdr.expand_gamut = expand_gamut;
 
       /* Nothing comes back from this, so it does not wait for the
        * video thread: queued, and run before the next frame. */
-      if (!video_thread_defer_packet(thr, &pkt))
-         video_thread_send_and_wait_user_to_thread(thr, &pkt);
+      if (queued)
+         video_thread_defer_commit(thr, head, tail);
+      else
+         video_thread_send_and_wait_user_to_thread(thr, pkt);
    }
 }
 
@@ -2969,14 +5876,22 @@ static void thread_set_hdr_scanlines(void *data, bool hdr_scanlines)
 
    if (thr)
    {
-      thread_packet_t pkt;
-      pkt.type                = CMD_POKE_SET_HDR_SCANLINES;
-      pkt.data.hdr.scanlines  = hdr_scanlines;
+      thread_packet_t fallback;
+      int head, tail;
+      thread_packet_t *pkt = video_thread_defer_begin(thr, &head, &tail);
+      bool queued = pkt != NULL;
+
+      if (!queued)
+         pkt = &fallback;
+      pkt->type                = CMD_POKE_SET_HDR_SCANLINES;
+      pkt->data.hdr.scanlines  = hdr_scanlines;
 
       /* Nothing comes back from this, so it does not wait for the
        * video thread: queued, and run before the next frame. */
-      if (!video_thread_defer_packet(thr, &pkt))
-         video_thread_send_and_wait_user_to_thread(thr, &pkt);
+      if (queued)
+         video_thread_defer_commit(thr, head, tail);
+      else
+         video_thread_send_and_wait_user_to_thread(thr, pkt);
    }
 }
 
@@ -2986,27 +5901,35 @@ static void thread_set_hdr_subpixel_layout(void *data, unsigned hdr_subpixel_lay
 
    if (thr)
    {
-      thread_packet_t pkt;
-      pkt.type                        = CMD_POKE_SET_HDR_SUBPIXEL_LAYOUT;
-      pkt.data.hdr.subpixel_layout    = hdr_subpixel_layout;
+      thread_packet_t fallback;
+      int head, tail;
+      thread_packet_t *pkt = video_thread_defer_begin(thr, &head, &tail);
+      bool queued = pkt != NULL;
+
+      if (!queued)
+         pkt = &fallback;
+      pkt->type                        = CMD_POKE_SET_HDR_SUBPIXEL_LAYOUT;
+      pkt->data.hdr.subpixel_layout    = hdr_subpixel_layout;
 
       /* Nothing comes back from this, so it does not wait for the
        * video thread: queued, and run before the next frame. */
-      if (!video_thread_defer_packet(thr, &pkt))
-         video_thread_send_and_wait_user_to_thread(thr, &pkt);
+      if (queued)
+         video_thread_defer_commit(thr, head, tail);
+      else
+         video_thread_send_and_wait_user_to_thread(thr, pkt);
    }
 }
 
 
 static void thread_get_video_output_size(void *data,
-      unsigned *width, unsigned *height, char *desc, size_t desc_len)
+      unsigned *dims, char *desc, size_t desc_len)
 {
    thread_video_t *thr = (thread_video_t*)data;
 
    if (thr && thr->driver_data &&
          thr->poke && thr->poke->get_video_output_size)
       thr->poke->get_video_output_size(thr->driver_data,
-         width, height, desc, desc_len);
+         dims, desc, desc_len);
 }
 
 static void thread_get_video_output_prev(void *data)
@@ -3033,104 +5956,478 @@ static void thread_set_aspect_ratio(void *data, unsigned aspect_ratio_idx)
 
    if (thr)
    {
-      thread_packet_t pkt;
-      pkt.type   = CMD_POKE_SET_ASPECT_RATIO;
-      pkt.data.i = aspect_ratio_idx;
-
-      /* Nothing comes back from this, so it does not wait for the
-       * video thread: queued, and run before the next frame. */
-      if (!video_thread_defer_packet(thr, &pkt))
-         video_thread_send_and_wait_user_to_thread(thr, &pkt);
-   }
-}
-
-static void thread_set_texture_frame(void *data, const void *frame,
-      bool rgb32, unsigned width, unsigned height, float alpha)
-{
-   thread_video_t *thr = (thread_video_t*)data;
-   size_t required     = width * height *
-      (rgb32 ? sizeof(uint32_t) : sizeof(uint16_t));
-
-   if (!thr)
-      return;
-
-   slock_lock(thr->frame.lock);
-
-   if (!thr->texture.frame || required > thr->texture.frame_cap)
-   {
-      void *tmp_frame = realloc(thr->texture.frame, required);
-
-      if (!tmp_frame)
+      if (     !thr->thread
+            || sthread_get_thread_id(thr->thread)
+               == sthread_get_current_thread_id())
       {
-         slock_unlock(thr->frame.lock);
+         if (thr->driver_data && thr->poke && thr->poke->set_aspect_ratio)
+            thr->poke->set_aspect_ratio(thr->driver_data, aspect_ratio_idx);
          return;
       }
 
-      thr->texture.frame     = tmp_frame;
-      thr->texture.frame_cap = required;
+      /* Like apply_state_changes: taken before the next frame. */
+      retro_atomic_store_release_int(&thr->aspect_ratio_pending,
+            (int)aspect_ratio_idx + 1);
    }
+}
 
-   memcpy(thr->texture.frame, frame, required);
+static void thread_set_view_count(void *data, unsigned count)
+{
+   thread_video_t *thr = (thread_video_t*)data;
 
-   thr->texture.rgb32         = rgb32;
-   thr->texture.width         = width;
-   thr->texture.height        = height;
-   thr->texture.alpha         = alpha;
-   thr->texture.frame_updated = true;
+   if (thr)
+   {
+      thread_packet_t pkt;
+      pkt.type   = CMD_POKE_SET_VIEW_COUNT;
+      pkt.data.i = (int)count;
 
-   slock_unlock(thr->frame.lock);
+      /* Waits: the driver parses its shader preset here, which reads
+       * settings the main thread must not be writing meanwhile. */
+      video_thread_send_and_wait_user_to_thread(thr, &pkt);
+   }
+}
+
+/* The ring slots hold a frame of the new format and scale, grown here
+ * on the main thread with the worker idle and no slot lent. The slots
+ * take new host buffers and the old host buffers go; the driver's frame
+ * memory too small for the new size is let go on the video thread
+ * (CMD_POKE_SET_FRAME_FORMAT), which provisions the slots from it again.
+ * The spare is taken again the next time a loan needs it. */
+static bool video_thread_frame_slots_fit(thread_video_t *thr,
+      bool rgb32, unsigned input_scale)
+{
+   unsigned i;
+   uint8_t *buf[2];
+   size_t size = (size_t)input_scale * RARCH_SCALE_BASE;
+   size       *= size;
+   size       *= thr->info.source_fp16 ? 8 :
+      (rgb32 ? sizeof(uint32_t) : sizeof(uint16_t));
+
+   if (size <= thr->frame.buffer_size)
+      return true;
+   if (thr->frame.lent >= 0)
+      return false;
+
+   buf[0] = video_thread_host_alloc(size);
+   buf[1] = buf[0] ? video_thread_host_alloc(size) : NULL;
+   if (!buf[1])
+   {
+      video_thread_host_free(buf[0]);
+      return false;
+   }
+   /* The cached frame may name a buffer about to go */
+   video_driver_cached_frame_retire();
+   thr->frame.rep.mem = -1;
+   for (i = 0; i < VIDEO_THREAD_FRAME_MEM; i++)
+      if (thr->frame.mem[i].ptr && !thr->frame.mem[i].id)
+      {
+         video_thread_host_free(thr->frame.mem[i].ptr);
+         thr->frame.mem[i].ptr  = NULL;
+         thr->frame.mem[i].size = 0;
+      }
+   thr->frame.spare_mem   = -1;
+   thr->frame.spare       = NULL;
+   thr->frame.slot[0].mem = -1;
+   thr->frame.slot[1].mem = -1;
+   for (i = 0; i < 2; i++)
+   {
+      int e = 0;
+      /* Two entries are free: the driver holds at most
+       * VIDEO_THREAD_FRAME_MEM_DRIVER */
+      while (thr->frame.mem[e].ptr)
+         e++;
+      thr->frame.mem[e].ptr     = buf[i];
+      thr->frame.mem[e].size    = size;
+      thr->frame.mem[e].cached  = true;
+      thr->frame.slot[i].mem    = e;
+      thr->frame.slot[i].buffer = buf[i];
+   }
+   thr->frame.buffer_size = size;
+   thr->frame.pixel_capacity = size
+      >> (thr->info.source_fp16 ? 3 : (thr->info.rgb32 ? 2 : 1));
+   return true;
+}
+
+static bool thread_set_frame_format(void *data, bool rgb32,
+      unsigned input_scale)
+{
+   thread_packet_t pkt;
+   thread_video_t *thr = (thread_video_t*)data;
+
+   if (!thr || !thr->poke || !thr->poke->set_frame_format)
+      return false;
+
+   /* No frame in flight reads a slot or the driver's textures */
+   video_thread_ring_drain(thr);
+   if (!video_thread_frame_slots_fit(thr, rgb32, input_scale))
+      return false;
+
+   pkt.type                          = CMD_POKE_SET_FRAME_FORMAT;
+   pkt.data.frame_format.rgb32       = rgb32;
+   pkt.data.frame_format.input_scale = input_scale;
+   pkt.data.frame_format.ret         = false;
+   video_thread_send_and_wait_user_to_thread(thr, &pkt);
+   if (!pkt.data.frame_format.ret)
+      return false;
+
+   thr->info.rgb32       = rgb32;
+   thr->info.input_scale = input_scale;
+   thr->frame.pixel_capacity = thr->frame.buffer_size
+      >> (thr->info.source_fp16 ? 3 : (rgb32 ? 2 : 1));
+   return true;
+}
+
+static void thread_hw_context_destroying(void *data)
+{
+   thread_video_t *thr = (thread_video_t*)data;
+
+   if (thr)
+   {
+      thread_packet_t pkt;
+      pkt.type = CMD_POKE_HW_CONTEXT_DESTROYING;
+
+      /* Waits: the core's context_destroy runs when this returns. */
+      video_thread_send_and_wait_user_to_thread(thr, &pkt);
+   }
+}
+
+static void thread_hw_context_destroyed(void *data)
+{
+   thread_video_t *thr = (thread_video_t*)data;
+
+   if (thr)
+   {
+      thread_packet_t pkt;
+      pkt.type = CMD_POKE_HW_CONTEXT_DESTROYED;
+
+      /* Waits: the core's library closes when this returns. */
+      video_thread_send_and_wait_user_to_thread(thr, &pkt);
+   }
+}
+
+/* Direct, as the runloop asks every iteration: the driver answers from
+ * what its headset thread publishes and from what only init and free
+ * change, which this thread waits out. */
+static float thread_get_headset_refresh(void *data, float *rates,
+      unsigned cap, unsigned *count)
+{
+   thread_video_t *thr = (thread_video_t*)data;
+
+   if (     thr && thr->driver_data
+         && thr->poke && thr->poke->get_headset_refresh)
+      return thr->poke->get_headset_refresh(thr->driver_data, rates, cap,
+            count);
+   return 0.0f;
+}
+
+static struct video_thread_menu_texture *thread_menu_texture_back(
+      thread_video_t *thr, bool rgb32, unsigned dims)
+{
+   size_t width  = VIDEO_SCALE_W(dims);
+   size_t height = VIDEO_SCALE_H(dims);
+   size_t bpp    = rgb32 ? sizeof(uint32_t) : sizeof(uint16_t);
+
+   if (!thr || !width || !height || width > (size_t)-1 / height / bpp)
+      return NULL;
+
+   /* The back slot is the main thread's alone until it is published. */
+   return (struct video_thread_menu_texture*)
+      retro_triple_buffer_back(&thr->texture.frames);
+}
+
+/* Dimensions have already been checked by thread_menu_texture_back. */
+static INLINE void *thread_menu_texture_host(struct video_thread_menu_texture *t,
+      size_t required)
+{
+   if (!t->frame || required > t->frame_cap)
+   {
+      void *tmp_frame = realloc(t->frame, required);
+      if (!tmp_frame)
+         return NULL;
+      t->frame     = tmp_frame;
+      t->frame_cap = required;
+   }
+   return t->frame;
+}
+
+void *video_thread_get_menu_framebuffer(unsigned dims, bool rgb32,
+      size_t *pitch)
+{
+   struct video_thread_menu_texture *t;
+   thread_video_t *thr = video_thread_thr_capture;
+
+   if (!thr || !video_driver_thread_wrapper_active())
+      return NULL;
+   t = thread_menu_texture_back(thr, rgb32, dims);
+   if (t)
+   {
+      unsigned i;
+      size_t tight_pitch = (size_t)VIDEO_SCALE_W(dims)
+         * (rgb32 ? sizeof(uint32_t) : sizeof(uint16_t));
+      size_t height = VIDEO_SCALE_H(dims);
+      if (pitch)
+         *pitch = tight_pitch;
+      if (t->mem)
+      {
+         retro_atomic_store_release_int(&thr->texture.mem[t->mem - 1].state,
+               VIDEO_THREAD_MENU_READY);
+         t->mem = 0;
+      }
+      retro_atomic_store_release_int(&thr->texture.request_dims, (int)dims);
+      for (i = 0; i < VIDEO_THREAD_MENU_MEM; i++)
+      {
+         struct video_thread_menu_mem *m = &thr->texture.mem[i];
+         size_t row_pitch;
+         if (!retro_atomic_cas_int(&m->state,
+                  VIDEO_THREAD_MENU_READY, VIDEO_THREAD_MENU_CPU))
+            continue;
+         row_pitch = (tight_pitch + m->pitch_align - 1)
+            & ~((size_t)m->pitch_align - 1);
+         if (     row_pitch && row_pitch <= (size_t)-1 / height
+               && m->size >= row_pitch * height
+               && (pitch || row_pitch == tight_pitch))
+         {
+            if (pitch)
+               *pitch = row_pitch;
+            t->mem = i + 1;
+            t->dims = dims;
+            t->rgb32 = rgb32;
+            return m->ptr;
+         }
+         retro_atomic_store_release_int(&m->state, VIDEO_THREAD_MENU_READY);
+      }
+      return thread_menu_texture_host(t, tight_pitch * height);
+   }
+   return NULL;
+}
+
+static void thread_set_texture_frame(void *data, const void *frame,
+      bool rgb32, unsigned dims, float alpha)
+{
+   thread_video_t *thr = (thread_video_t*)data;
+   struct video_thread_menu_texture *t;
+
+   if (!frame || !(t = thread_menu_texture_back(thr, rgb32, dims)))
+      return;
+   if (t->mem)
+   {
+      struct video_thread_menu_mem *m = &thr->texture.mem[t->mem - 1];
+      if (frame != m->ptr || dims != t->dims || rgb32 != t->rgb32)
+      {
+         bool stale = frame == m->ptr;
+         retro_atomic_store_release_int(&m->state, VIDEO_THREAD_MENU_READY);
+         t->mem = 0;
+         if (stale)
+            return;
+      }
+   }
+   if (!t->mem)
+   {
+      size_t size = ((size_t)VIDEO_SCALE_W(dims) * VIDEO_SCALE_H(dims))
+         << (rgb32 ? 2 : 1);
+      if (!t->frame || size > t->frame_cap)
+      {
+         if (frame == t->frame || !thread_menu_texture_host(t, size))
+            return;
+      }
+      if (frame != t->frame)
+         memcpy(t->frame, frame, size);
+   }
+   t->rgb32 = rgb32;
+   t->dims  = dims;
+   t->alpha = alpha;
+   retro_triple_buffer_publish(&thr->texture.frames);
 }
 
 /* The core asks for a buffer to render the next frame into. Lend it a
- * ring slot that neither side holds, so the frame lands where the video
- * thread will read it and the push copies nothing. Declined when no
- * slot is free (the push then copies as before), when the core wants
- * to read back (the slot last held the frame before the previous one,
- * not the previous one, so the contents are not what a reading core
- * expects), or when the geometry does not fit the slot. A core that
+ * ring slot that neither side holds, or the spare when both slots are
+ * taken, so the frame lands where the video thread will read it and
+ * the push copies nothing. Declined when the geometry does not fit a
+ * slot, or when the spare cannot be allocated (the push then copies).
+ * The buffer may be the driver's frame memory, which the GPU reads
+ * where it lies; memory_flags says whether a core that reads its frame
+ * back - a wipe, a screenshot - reads it at cached speed. A core that
  * never asks is unaffected. */
 static bool thread_get_current_software_framebuffer(void *data,
       struct retro_framebuffer *fb)
 {
    thread_video_t *thr = (thread_video_t*)data;
-   unsigned bpp, slot;
-   size_t   need;
+   unsigned slot;
+   int      mem, take;
 
    if (!thr || !fb)
       return false;
 
-   /* The slots are ordinary cached host memory, so a core that wants
-    * to read its frame back - a wipe, a screenshot - can have it */
    thr->handoff.asked++;
-   bpp  = thr->info.rgb32 ? sizeof(uint32_t) : sizeof(uint16_t);
-   need = (size_t)fb->width * bpp * fb->height;
-   if (!fb->width || !fb->height || need > thr->frame.buffer_size)
+   /* The wide product cannot wrap; subtracting one also rejects zero. */
+   if ((uint64_t)fb->width * fb->height - 1 >= thr->frame.pixel_capacity)
    {
       thr->handoff.declined_size++;
       return false;
    }
 
-   slock_lock(thr->lock);
-   if (!thr->frame.pending)
-      slot = thr->frame.tail;
-   else if (thr->frame.pending == 1 && !thr->frame.busy)
-      slot = thr->frame.tail ^ 1;
-   else
+   take = (fb->access_flags & RETRO_MEMORY_ACCESS_READ)
+      ? VIDEO_THREAD_TAKE_CACHED : VIDEO_THREAD_TAKE_DRIVER;
+
+   /* A slot that is neither queued nor being rendered stays free until
+    * this thread publishes it: the video thread only ever moves a slot
+    * from queued to rendered, so one read of the ring word suffices. */
    {
-      slock_unlock(thr->lock);
+      int st           = video_thread_ring_load(thr);
+      unsigned tail    = VIDEO_THREAD_RING_TAIL_OF(st);
+      unsigned pending = VIDEO_THREAD_RING_PENDING_OF(st);
+      if (!pending)
+         slot = tail;
+      else if (pending == 1 && !VIDEO_THREAD_RING_BUSY_OF(st))
+         slot = tail ^ 1;
+      else
+         slot = VIDEO_THREAD_LEND_SPARE;
+   }
+   /* A buffer a frame in flight still reads is swapped for one that is
+    * free, never waited on */
+   if (!(slot == VIDEO_THREAD_LEND_SPARE
+            ? video_thread_spare_take(thr, take)
+            : video_thread_slot_writable(thr, slot, take)))
+   {
       thr->handoff.declined_ring++;
       return false;
    }
    thr->frame.lent        = (int)slot;
-   slock_unlock(thr->lock);
+   thr->frame.rep.mem     = -1;
    thr->handoff.lent++;
 
-   fb->data         = thr->frame.slot[slot].buffer;
-   fb->pitch        = (size_t)fb->width * bpp;
-   fb->format       = thr->info.rgb32
-      ? RETRO_PIXEL_FORMAT_XRGB8888 : RETRO_PIXEL_FORMAT_RGB565;
-   fb->memory_flags = RETRO_MEMORY_TYPE_CACHED;
+   mem              = (slot == VIDEO_THREAD_LEND_SPARE)
+      ? thr->frame.spare_mem : thr->frame.slot[slot].mem;
+   fb->data         = thr->frame.mem[mem].ptr;
+   fb->pitch        = (size_t)fb->width * (thr->info.source_fp16 ? 8 :
+      (thr->info.rgb32 ? sizeof(uint32_t) : sizeof(uint16_t)));
+   fb->format       = thr->info.source_fp16
+      ? RETRO_PIXEL_FORMAT_SCRGB_RGBA16F : (thr->info.source_hdr10
+      ? RETRO_PIXEL_FORMAT_HDR10_2101010 : (thr->info.source_10bit
+      ? RETRO_PIXEL_FORMAT_XRGB2101010 : (thr->info.rgb32
+      ? RETRO_PIXEL_FORMAT_XRGB8888 : RETRO_PIXEL_FORMAT_RGB565)));
+   /* Driver frame memory may be write-combined: a core that reads its
+    * frame back is told so */
+   fb->memory_flags = thr->frame.mem[mem].cached
+      ? RETRO_MEMORY_TYPE_CACHED : 0;
    return true;
+}
+
+static bool thread_get_mapped_framebuffer(void *data,
+      struct retro_framebuffer *fb)
+{
+   thread_video_t *thr = (thread_video_t*)data;
+   video_thread_private_t *priv = (video_thread_private_t*)thr;
+   unsigned slot, bpp, st, i, pass;
+   int cur, chosen = -1, empty = -1;
+   size_t tight;
+   enum retro_pixel_format format;
+   if (!thr || !fb)
+      return false;
+   if (video_thread_is_self(thr))
+   {
+      const video_poke_interface_t *poke = thr->frame.mem_poke;
+      return poke && poke->get_current_software_framebuffer
+         && poke->get_current_software_framebuffer(thr->driver_data, fb);
+   }
+   if (!priv->mapping_mask)
+      return thread_get_current_software_framebuffer(data, fb);
+   video_thread_mapping_refresh(thr);
+   thr->handoff.asked++;
+   if ((uint64_t)fb->width * fb->height - 1 >= thr->frame.pixel_capacity)
+   {
+      thr->handoff.declined_size++;
+      return false;
+   }
+   bpp = thr->info.source_fp16 ? 8 : (thr->info.rgb32 ? 4 : 2);
+   format = thr->info.source_fp16 ? RETRO_PIXEL_FORMAT_SCRGB_RGBA16F
+      : (thr->info.source_hdr10 ? RETRO_PIXEL_FORMAT_HDR10_2101010
+      : (thr->info.source_10bit ? RETRO_PIXEL_FORMAT_XRGB2101010
+      : (thr->info.rgb32 ? RETRO_PIXEL_FORMAT_XRGB8888 : RETRO_PIXEL_FORMAT_RGB565)));
+   tight = (size_t)fb->width * bpp;
+   st = (unsigned)video_thread_ring_load(thr);
+   slot = !VIDEO_THREAD_RING_PENDING_OF(st) ? VIDEO_THREAD_RING_TAIL_OF(st)
+      : (VIDEO_THREAD_RING_PENDING_OF(st) == 1 && !VIDEO_THREAD_RING_BUSY_OF(st)
+         ? VIDEO_THREAD_RING_TAIL_OF(st) ^ 1 : VIDEO_THREAD_LEND_SPARE);
+   cur = slot == VIDEO_THREAD_LEND_SPARE ? thr->frame.spare_mem
+      : thr->frame.slot[slot].mem;
+   /* Prefer a compatible driver mapping, then cached host storage. A padded
+    * GPU mapping is not offered to cores which may ignore fb->pitch. */
+   for (pass = 0; pass < 2 && chosen < 0; pass++)
+      for (i = 0; i <= VIDEO_THREAD_FRAME_MEM; i++)
+      {
+         int idx = i ? (int)i - 1 : cur;
+         if (idx < 0 || (i && idx == cur))
+            continue;
+         if (!thr->frame.mem[idx].ptr)
+         {
+            if (empty < 0) empty = idx;
+            continue;
+         }
+         if ((idx != cur && video_thread_mem_held(thr, idx))
+               || thr->frame.mem[idx].size < thr->frame.buffer_size
+               || !video_thread_mem_writable(thr, idx))
+            continue;
+         if (!pass)
+         {
+            const video_frame_memory_t *map = &priv->mapping[idx].map;
+            if (!(priv->mapping_mask & (1u << idx))
+                  || ((uintptr_t)map->data & 63)
+                  || (map->format != RETRO_PIXEL_FORMAT_UNKNOWN && map->format != format)
+                  || ((fb->access_flags & RETRO_MEMORY_ACCESS_READ)
+                     && !thr->frame.mem[idx].cached)
+                  || (map->pitch && (map->pitch != tight
+                        || fb->width > map->width || fb->height > map->height)))
+               continue;
+         }
+         else if (thr->frame.mem[idx].id)
+            continue;
+         chosen = idx;
+         break;
+      }
+   if (chosen < 0 && empty >= 0)
+      if ((thr->frame.mem[empty].ptr = video_thread_host_alloc(thr->frame.buffer_size)))
+      {
+         thr->frame.mem[empty].size = thr->frame.buffer_size;
+         thr->frame.mem[empty].cached = true;
+         chosen = empty;
+      }
+   if (chosen < 0)
+   {
+      thr->handoff.declined_ring++;
+      return false;
+   }
+   if (slot == VIDEO_THREAD_LEND_SPARE)
+   {
+      thr->frame.spare_mem = chosen;
+      thr->frame.spare = thr->frame.mem[chosen].ptr;
+   }
+   else
+   {
+      thr->frame.slot[slot].mem = chosen;
+      thr->frame.slot[slot].buffer = thr->frame.mem[chosen].ptr;
+   }
+   if ((priv->mapping_mask & (1u << chosen))
+         && priv->mapping[chosen].map.cache_exposed)
+      retro_atomic_store_release_int(priv->mapping[chosen].map.cache_exposed, 1);
+   thr->frame.lent = (int)slot;
+   thr->frame.rep.mem = -1;
+   thr->handoff.lent++;
+   fb->data = thr->frame.mem[chosen].ptr;
+   fb->pitch = tight;
+   fb->format = format;
+   fb->memory_flags = thr->frame.mem[chosen].cached ? RETRO_MEMORY_TYPE_CACHED : 0;
+   return true;
+}
+
+static bool video_thread_frame_mapped(void *data, const void *frame,
+      unsigned dims, uint64_t count, unsigned pitch, const char *msg,
+      video_frame_info_t *info)
+{
+   thread_video_t *thr = (thread_video_t*)data;
+   if (thr && !video_thread_is_self(thr))
+      video_thread_mapping_refresh(thr);
+   return video_thread_frame(data, frame, dims, count, pitch, msg, info);
 }
 
 /* Proc addresses are properties of the driver's API, not of a thread. */
@@ -3148,10 +6445,9 @@ static void thread_set_texture_enable(void *data, bool state, bool full_screen)
 
    if (thr)
    {
-      slock_lock(thr->frame.lock);
-      thr->texture.enable      = state;
-      thr->texture.full_screen = full_screen;
-      slock_unlock(thr->frame.lock);
+      retro_atomic_store_release_int(&thr->texture.enable,
+              (state       ? VIDEO_THREAD_TEXTURE_ENABLE      : 0)
+            | (full_screen ? VIDEO_THREAD_TEXTURE_FULL_SCREEN : 0));
    }
 }
 
@@ -3173,14 +6469,22 @@ static void thread_show_mouse(void *data, bool state)
 
    if (thr)
    {
-      thread_packet_t pkt;
-      pkt.type   = CMD_POKE_SHOW_MOUSE;
-      pkt.data.b = state;
+      thread_packet_t fallback;
+      int head, tail;
+      thread_packet_t *pkt = video_thread_defer_begin(thr, &head, &tail);
+      bool queued = pkt != NULL;
+
+      if (!queued)
+         pkt = &fallback;
+      pkt->type   = CMD_POKE_SHOW_MOUSE;
+      pkt->data.b = state;
 
       /* Nothing comes back from this, so it does not wait for the
        * video thread: queued, and run before the next frame. */
-      if (!video_thread_defer_packet(thr, &pkt))
-         video_thread_send_and_wait_user_to_thread(thr, &pkt);
+      if (queued)
+         video_thread_defer_commit(thr, head, tail);
+      else
+         video_thread_send_and_wait_user_to_thread(thr, pkt);
    }
 }
 
@@ -3190,13 +6494,21 @@ static void thread_grab_mouse_toggle(void *data)
 
    if (thr)
    {
-      thread_packet_t pkt;
-      pkt.type = CMD_POKE_GRAB_MOUSE_TOGGLE;
+      thread_packet_t fallback;
+      int head, tail;
+      thread_packet_t *pkt = video_thread_defer_begin(thr, &head, &tail);
+      bool queued = pkt != NULL;
+
+      if (!queued)
+         pkt = &fallback;
+      pkt->type = CMD_POKE_GRAB_MOUSE_TOGGLE;
 
       /* Nothing comes back from this, so it does not wait for the
        * video thread: queued, and run before the next frame. */
-      if (!video_thread_defer_packet(thr, &pkt))
-         video_thread_send_and_wait_user_to_thread(thr, &pkt);
+      if (queued)
+         video_thread_defer_commit(thr, head, tail);
+      else
+         video_thread_send_and_wait_user_to_thread(thr, pkt);
    }
 }
 
@@ -3240,15 +6552,19 @@ static void thread_unload_texture(void *data,
                == sthread_get_current_thread_id()
             || !(node = (video_thread_tex_retire_t*)malloc(sizeof(*node))))
       {
+         if (thr->lend_used)
+            video_thread_lend_forget(thr, id);
          thr->poke->unload_texture(thr->driver_data, threaded, id);
          return;
       }
 
-      slock_lock(thr->lock);
-      node->id        = id;
-      node->next      = (video_thread_tex_retire_t*)thr->tex_retire;
-      thr->tex_retire = node;
-      slock_unlock(thr->lock);
+      node->id = id;
+      node->job = NULL;
+#ifdef HAVE_VIDEO_FILTER
+      node->filter     = NULL;
+      node->filter_buf = NULL;
+#endif
+      mpsc_stack_push(&thr->tex_retire, &node->node);
    }
 }
 
@@ -3258,14 +6574,14 @@ static void thread_apply_state_changes(void *data)
 
    if (thr)
    {
-      slock_lock(thr->frame.lock);
-      thr->apply_state_changes = true;
-      slock_unlock(thr->frame.lock);
+      retro_atomic_store_release_int(&thr->apply_state_changes, 1);
    }
 }
 
-/* This is read-only state which should not
- * have any kind of race condition. */
+/* Fields other than the parameters' values change only inside
+ * set_shader's blocking window, and the values are atomic
+ * (video_shader_param_get()/_set()), so the frontend reads the
+ * driver's own. */
 static struct video_shader *thread_get_current_shader(void *data)
 {
    thread_video_t *thr = (thread_video_t*)data;
@@ -3298,10 +6614,54 @@ static bool thread_supports_texture_format(void *video_data,
    return false;
 }
 
+/* The handles stand for the driver's life, which the main thread
+ * starts and ends: read from here. */
+bool video_thread_movie_supported(void)
+{
+   thread_video_t *thr = video_thread_thr_capture;
+   return thr && retro_atomic_load_acquire_int(&thr->movie_capable)
+      && video_thread_movie_ready(&thr->movie_state);
+}
+
+static enum video_texture_update thread_import_movie_frame(void *data,
+      const video_frame_import_t *frame)
+{
+   thread_video_t *thr = (thread_video_t*)data;
+   if (!thr)
+      return VIDEO_TEXTURE_UPDATE_REFUSED;
+   if (!frame && !video_thread_is_self(thr))
+      return video_thread_movie_stage(&thr->movie_state, &thr->movie_next, NULL);
+   if (!retro_atomic_load_acquire_int(&thr->movie_capable))
+      return VIDEO_TEXTURE_UPDATE_REFUSED;
+   if (video_thread_is_self(thr))
+      return thr->driver_data && thr->poke && thr->poke->import_movie_frame
+         ? thr->poke->import_movie_frame(thr->driver_data, frame)
+         : VIDEO_TEXTURE_UPDATE_REFUSED;
+   return video_thread_movie_stage(&thr->movie_state, &thr->movie_next, frame);
+}
+
+static bool thread_get_device(void *video_data, video_device_info_t *info)
+{
+   thread_video_t *thr = (thread_video_t*)video_data;
+   if (thr && thr->driver_data && thr->poke && thr->poke->get_device)
+      return thr->poke->get_device(thr->driver_data, info);
+   return false;
+}
+
 /* Forward the compressed upload with 'threaded' passed through, exactly as
  * thread_load_texture does. The underlying driver decides whether to marshal
  * the GPU work onto the video thread; the descriptor stays alive because
  * video_thread_texture_handle is synchronous. */
+static enum video_texture_update thread_update_texture(void *video_data,
+      uintptr_t id, const struct texture_image *ti, bool threaded)
+{
+   thread_video_t *thr = (thread_video_t*)video_data;
+
+   if (thr && thr->driver_data && thr->poke && thr->poke->update_texture)
+      return thr->poke->update_texture(thr->driver_data, id, ti, threaded);
+   return VIDEO_TEXTURE_UPDATE_REFUSED;
+}
+
 static uintptr_t thread_load_texture_compressed(void *video_data,
       const struct texture_compressed *tc, bool threaded,
       enum texture_filter_type filter_type)
@@ -3318,14 +6678,11 @@ static uintptr_t thread_load_texture_compressed(void *video_data,
 
 static float thread_get_refresh_rate(void *data)
 {
-   float ret;
    thread_video_t *thr = (thread_video_t*)data;
    if (!thr)
       return 0.0f;
-   slock_lock(thr->lock);
-   ret = thr->driver_refresh_rate;
-   slock_unlock(thr->lock);
-   return ret;
+   return video_thread_bits_float(
+         retro_atomic_load_acquire_int(&thr->refresh_rate_bits));
 }
 
 /* Asks the video thread to show the retained frame again as soon as it
@@ -3337,15 +6694,55 @@ static unsigned thread_present_last(void *data)
    thread_video_t *thr = (thread_video_t*)data;
    if (!thr)
       return 0;
-   slock_lock(thr->lock);
-   if (thr->present_repeat)
+   /* The group the video thread published with its last present, 0
+    * while repeats are not armed */
+   ret = (unsigned)retro_atomic_load_acquire_int(&thr->repeat_group);
+   if (ret)
    {
-      thr->repeat_request = true;
-      scond_signal(thr->cond_thread);
-      ret = thr->present_group;
+      retro_atomic_store_release_int(&thr->repeat_request, 1);
+      retro_eventcount_notify(&thr->work);
    }
-   slock_unlock(thr->lock);
    return ret;
+}
+
+/* Driver Pacing's three, straight to the driver on this thread: the
+ * contract (gfx/video_driver.h) has the driver keep them safe beside
+ * its own frame on the video thread, and the frame's identity and
+ * interval ride in the slot's video_frame_info_t. */
+static unsigned thread_driver_pacing_set(void *data, unsigned mode)
+{
+   thread_video_t *thr = (thread_video_t*)data;
+   if (thr && thr->driver_data && thr->poke && thr->poke->driver_pacing_set)
+      return thr->poke->driver_pacing_set(thr->driver_data, mode);
+   return VIDEO_DRIVER_PACING_REASON_DRIVER;
+}
+
+static bool thread_driver_pacing_wait(void *data, uint64_t frame_id,
+      uint64_t next_id, unsigned max_wait_us)
+{
+   thread_video_t *thr = (thread_video_t*)data;
+   if (thr && thr->driver_data && thr->poke && thr->poke->driver_pacing_wait)
+      return thr->poke->driver_pacing_wait(thr->driver_data, frame_id,
+            next_id, max_wait_us);
+   return false;
+}
+
+static void thread_driver_pacing_mark(void *data, uint64_t frame_id,
+      unsigned marker)
+{
+   thread_video_t *thr = (thread_video_t*)data;
+   if (thr && thr->driver_data && thr->poke && thr->poke->driver_pacing_mark)
+      thr->poke->driver_pacing_mark(thr->driver_data, frame_id, marker);
+}
+
+/* Fixed by the driver at init, so read here directly */
+static unsigned thread_get_swap_interval_cap(void *data)
+{
+   thread_video_t *thr = (thread_video_t*)data;
+   if (     thr && thr->driver_data
+         && thr->poke && thr->poke->get_swap_interval_cap)
+      return thr->poke->get_swap_interval_cap(thr->driver_data);
+   return 0;
 }
 
 static const video_poke_interface_t thread_poke = {
@@ -3378,8 +6775,64 @@ static const video_poke_interface_t thread_poke = {
    thread_supports_texture_format,
    thread_load_texture_compressed,
    thread_present_last,
-   NULL  /* get_last_present_time: consumed on the video thread */
+   NULL, /* get_last_present_time: consumed on the video thread */
+   NULL, /* hw_ring_install */
+   NULL, /* hw_ring_fence_new */
+   NULL, /* hw_ring_fence_free */
+   NULL, /* hw_ring_fence_signal */
+   NULL, /* hw_ring_fence_wait */
+   NULL, /* hw_ring_capture */
+   NULL, /* hw_ring_present_slot */
+   NULL, /* hw_ring_context_new */
+   NULL, /* hw_ring_context_free */
+   NULL, /* hw_ring_framebuffer */
+   thread_update_texture,
+   thread_get_swap_interval_cap,
+   NULL, /* texture_lend */
+   NULL, /* texture_lend_ready */
+   NULL, /* get_last_present_wait: read on the video thread */
+   thread_set_view_count,
+   thread_hw_context_destroying,
+   thread_get_headset_refresh,
+   thread_set_frame_format,
+   NULL, /* frame_mem_alloc: the video thread's */
+   NULL, /* frame_mem_ready */
+   NULL, /* frame_mem_free */
+   thread_get_device,
+   NULL, /* import_texture: a node (VIDEO_THREAD_ASYNC_IMPORT) */
+   NULL, /* get_last_present_sync: read on the video thread */
+   NULL, /* record_read: read on the video thread */
+   thread_import_movie_frame,
+   NULL, /* get_menu_framebuffer */
+   NULL, /* menu_mem_alloc */
+   0,    /* menu_mem_pitch_align */
+   false, /* texture_lend_per_write */
+   thread_driver_pacing_set,
+   thread_driver_pacing_wait,
+   thread_driver_pacing_mark,
+   NULL, /* prepare_import_texture */
+   NULL, /* frame_mem_map */
+   NULL, /* present_immediate: the driver's, read on the video thread */
+   thread_hw_context_destroyed
 };
+
+/* Video thread, for video_thread_get_poke_interface(): installs the
+ * wrapped driver's poke table on the thread that reads it every pass. */
+typedef struct
+{
+   thread_video_t *thr;
+   const video_poke_interface_t *poke;
+} video_thread_set_poke_t;
+
+static uintptr_t video_thread_set_poke(void *data)
+{
+   video_thread_set_poke_t *set = (video_thread_set_poke_t*)data;
+   set->thr->poke               = set->poke;
+   video_thread_hw_prepare_context(set->thr);
+   retro_atomic_store_release_int(&set->thr->movie_capable,
+         set->poke && set->poke->import_movie_frame ? 1 : 0);
+   return 0;
+}
 
 static void video_thread_get_poke_interface(void *data,
       const video_poke_interface_t **iface)
@@ -3389,8 +6842,29 @@ static void video_thread_get_poke_interface(void *data,
    if (thr && thr->driver_data &&
          thr->driver && thr->driver->poke_interface)
    {
-      thr->driver->poke_interface(thr->driver_data, &thr->poke);
-      *iface = &thread_poke;
+      /* The main thread asks for this while the video thread is
+       * already running and reading thr->poke on every pass, so the
+       * pointer is installed on that thread, through a blocking
+       * command: the frame path then reads a field only it writes,
+       * and this thread's own reads follow the reply. */
+      video_thread_set_poke_t set;
+      set.thr  = thr;
+      set.poke = NULL;
+      thr->driver->poke_interface(thr->driver_data, &set.poke);
+      video_thread_run_blocking(video_thread_set_poke, &set);
+      if (thr->frame.mem_poke && thr->frame.mem_poke->frame_mem_map)
+      {
+         video_thread_private_t *priv = (video_thread_private_t*)thr;
+         if (!priv->mapping_poke_ready)
+         {
+            priv->mapping_poke = thread_poke;
+            priv->mapping_poke.get_current_software_framebuffer = thread_get_mapped_framebuffer;
+            priv->mapping_poke_ready = true;
+         }
+         *iface = &priv->mapping_poke;
+      }
+      else
+         *iface = &thread_poke;
    }
    else
       *iface = NULL;
@@ -3409,6 +6883,38 @@ static bool video_thread_wrapper_gfx_widgets_enabled(void *data)
 }
 #endif
 
+#ifdef HAVE_OPENXR
+typedef struct
+{
+   thread_video_t *thr;
+   const video_vr_content_info_t *info;
+} video_thread_vr_call_t;
+
+static uintptr_t video_thread_set_vr_content_info_cb(void *data)
+{
+   video_thread_vr_call_t *call = (video_thread_vr_call_t*)data;
+   return call->thr->driver->set_vr_content_info(call->thr->driver_data,
+         call->info);
+}
+
+/* On the video thread: the stereo state it sets is the frame's. */
+static bool video_thread_set_vr_content_info(void *data,
+      const video_vr_content_info_t *info)
+{
+   video_thread_vr_call_t call;
+   thread_video_t *thr = (thread_video_t*)data;
+
+   if (     !thr || !thr->driver_data || !thr->driver
+         || !thr->driver->set_vr_content_info)
+      return false;
+   call.thr   = thr;
+   call.info  = info;
+   return video_thread_run_blocking(video_thread_set_vr_content_info_cb,
+         &call) != 0;
+}
+
+#endif
+
 static const video_driver_t video_thread = {
    video_thread_init_never_call, /* Should never be called directly. */
    video_thread_frame,
@@ -3424,16 +6930,24 @@ static const video_driver_t video_thread = {
    video_thread_set_rotation,
    video_thread_viewport_info,
    video_thread_read_viewport,
-   NULL, /* read_frame_raw */
 #ifdef HAVE_OVERLAY
    video_thread_get_overlay_interface,
 #endif
    video_thread_get_poke_interface,
    NULL, /* wrap_type_to_enum */
-   NULL, /* shader_load_begin */
-   NULL, /* shader_load_step */
+   video_thread_shader_load_begin,
+   video_thread_shader_load_step,
 #ifdef HAVE_GFX_WIDGETS
-   video_thread_wrapper_gfx_widgets_enabled
+   video_thread_wrapper_gfx_widgets_enabled,
+#endif
+   /* Without this the runloop's invalidate stopped at the wrapper: the
+    * driver kept the core's image across a reset, and the ring kept
+    * handing it back across a close. */
+   video_thread_invalidate_hw_render_cache,
+   video_thread_read_viewport_hdr,
+   NULL, /* font_backend: CMD_INIT/CMD_FREE read the driver's */
+#ifdef HAVE_OPENXR
+   video_thread_set_vr_content_info,
 #endif
 };
 
@@ -3448,6 +6962,8 @@ static void video_thread_set_callbacks(thread_video_t *thr,
       /* Disable optional features if not present. */
       if (!drv->read_viewport)
          thr->video_thread.read_viewport     = NULL;
+      if (!drv->read_viewport_hdr)
+         thr->video_thread.read_viewport_hdr = NULL;
       if (!drv->set_viewport)
          thr->video_thread.set_viewport      = NULL;
       if (!drv->set_rotation)
@@ -3478,7 +6994,6 @@ static void video_thread_set_callbacks(thread_video_t *thr,
  * Returns: true (1) if successful, otherwise false (0).
  **/
 bool video_init_thread(const video_driver_t **out_driver, void **out_data,
-      input_driver_t **input, void **input_data,
       const video_driver_t *drv, const video_info_t info)
 {
    thread_video_t *thr = (thread_video_t*)calloc(1, sizeof(video_thread_private_t));
@@ -3499,7 +7014,7 @@ bool video_init_thread(const video_driver_t **out_driver, void **out_data,
     * resolve to "Thread wrapper" instead of the wrapped driver ("glcore"),
     * causing shader-backend detection to fail. */
    video_state_get_ptr()->thread_wrapper_active = true;
-   if (!video_thread_init(thr, info, input, input_data))
+   if (!video_thread_init(thr, info))
    {
       /* video_thread is a member of thr, not a static vtable, so leaving
        * it published hands the caller freed memory once thr goes.
@@ -3511,6 +7026,9 @@ bool video_init_thread(const video_driver_t **out_driver, void **out_data,
       *out_data   = NULL;
       return false;
    }
+
+   if (thr->frame.mem_poke && thr->frame.mem_poke->frame_mem_map)
+      thr->video_thread.frame = video_thread_frame_mapped;
 
    return true;
 }
@@ -3530,6 +7048,14 @@ bool video_thread_font_init(const void **font_driver, void **font_handle,
    if (!thr)
       return false;
 
+   /* Already on the video thread - a font the worker rebuilds while
+    * it initialises the driver, or a command handler that reloads
+    * one. A command from the thread that answers commands would wait
+    * on itself; the backend runs here, where the context is. */
+   if (video_thread_is_self(thr))
+      return func(font_driver, font_handle, data, font_path,
+            video_font_size, backend, is_threaded);
+
    pkt.type                       = CMD_FONT_INIT;
    pkt.data.font_init.method      = func;
    pkt.data.font_init.font_driver = font_driver;
@@ -3543,6 +7069,23 @@ bool video_thread_font_init(const void **font_driver, void **font_handle,
    video_thread_send_and_wait_user_to_thread(thr, &pkt);
 
    return pkt.data.font_init.return_value;
+}
+
+bool video_thread_run_queued(custom_command_method_t func, void *data)
+{
+   int head, tail;
+   thread_packet_t *pkt;
+   thread_video_t *thr = video_thread_thr_capture;
+
+   if (!thr)
+      return false;
+   if (!(pkt = video_thread_defer_begin(thr, &head, &tail)))
+      return false;
+   pkt->type                       = CMD_CUSTOM_COMMAND;
+   pkt->data.custom_command.method = func;
+   pkt->data.custom_command.data   = data;
+   video_thread_defer_commit(thr, head, tail);
+   return true;
 }
 
 /* Runs func(data) on the video thread as a blocking round trip -
@@ -3578,8 +7121,8 @@ uintptr_t video_thread_run_blocking(custom_command_method_t func, void *data)
    /* The worker runs func() for as long as it takes commands - also
     * while its window is closing, when the context it holds is still
     * current to it and cannot be made current here. Only once it has
-    * handled CMD_FREE does func() run on this thread; tested inside the
-    * send, under the lock it already takes. */
+    * handled CMD_FREE does func() run on this thread; tested with the
+    * poster slot held, which CMD_FREE is sent under too. */
    video_thread_user_acquire(thr);
    if (!video_thread_send_packet_if_running(thr, &pkt))
    {
@@ -3621,20 +7164,37 @@ bool video_thread_presentable(void)
    if (!(thr = (thread_video_t*)video_st->data) || !thr->thread)
       return true;
 
-   /* The video thread publishes this value under thr->lock at the end
-    * of each frame; it reads its own context directly. */
+   /* The video thread publishes this value at the end of each frame;
+    * it reads its own context directly. */
    if (sthread_get_thread_id(thr->thread) == sthread_get_current_thread_id())
       return video_context_driver_presentable_direct();
 
-   return retro_atomic_load_acquire_int(&thr->presentable) != 0;
+   if (retro_atomic_load_acquire_int(&thr->win_flags)
+         & VIDEO_THREAD_WIN_PRESENTABLE)
+      return true;
+
+   /* Not presentable as of the last frame. The runloop waits a frame on
+    * that and asks again; the video thread is asked to look again in
+    * the meantime, so the next answer is the context's own and not the
+    * last frame's - a window that came back is seen whether or not a
+    * frame comes. Asked, never waited on, and only on this path: a
+    * presentable window costs the load above and nothing else. */
+   video_thread_win_ask(thr, VIDEO_THREAD_POLL_PRESENTABLE);
+   return false;
 }
 
 /* Presenter statistics for the overlay: repeats made this session, and
- * whether their cadence is phase-locked to the display. Under the lock;
- * false/0 without the wrapper. Returns whether repeats are armed. */
+ * whether their cadence is phase-locked to the display. From the
+ * published snapshot; false/0 without the wrapper. Returns whether
+ * repeats are armed. */
 bool video_thread_presenter_stats(uint64_t *repeats, bool *display_phase)
 {
-   bool armed;
+   static const unsigned char stat_slots[1] =
+   {
+      VIDEO_THREAD_STAT_REPEATS_LO
+   };
+   uint64_t stat_vals[1];
+   int      stat_flags;
    video_driver_state_t *video_st = video_state_get_ptr();
    thread_video_t       *thr;
    *repeats       = 0;
@@ -3643,17 +7203,43 @@ bool video_thread_presenter_stats(uint64_t *repeats, bool *display_phase)
       return false;
    if (!(thr = (thread_video_t*)video_st->data) || !thr->thread)
       return false;
-   slock_lock(thr->lock);
-   armed          = thr->present_repeat;
-   *repeats       = thr->frames_repeated;
-   *display_phase = thr->phase_from_display;
-   slock_unlock(thr->lock);
-   return armed;
+   stat_flags = video_thread_read_stats(thr, stat_slots, stat_vals, 1);
+   *repeats       = stat_vals[0];
+   *display_phase = (stat_flags & VIDEO_THREAD_STAT_F_PHASE_DISPLAY) != 0;
+   return (stat_flags & VIDEO_THREAD_STAT_F_PRESENT_REPEAT) != 0;
+}
+
+bool video_thread_input_age_stats(retro_time_t *avg, retro_time_t *worst)
+{
+   static const unsigned char stat_slots[2] =
+   {
+      VIDEO_THREAD_STAT_INPUT_AVG_LO,
+      VIDEO_THREAD_STAT_INPUT_MAX_LO
+   };
+   uint64_t stat_vals[2];
+   thread_video_t *thr;
+   video_driver_state_t *video_st = video_state_get_ptr();
+   *avg = *worst = 0;
+   if (!video_st->thread_wrapper_active)
+      return false;
+   if (!(thr = (thread_video_t*)video_st->data) || !thr->thread)
+      return false;
+   video_thread_read_stats(thr, stat_slots, stat_vals, 2);
+   *avg   = (retro_time_t)stat_vals[0];
+   *worst = (retro_time_t)stat_vals[1];
+   return *avg > 0;
 }
 
 bool video_thread_latency_stats(retro_time_t *avg, retro_time_t *worst,
       bool *from_display)
 {
+   static const unsigned char stat_slots[2] =
+   {
+      VIDEO_THREAD_STAT_LAT_AVG_LO,
+      VIDEO_THREAD_STAT_LAT_MAX_LO
+   };
+   uint64_t stat_vals[2];
+   int      stat_flags;
    thread_video_t *thr;
    video_driver_state_t *video_st = video_state_get_ptr();
    *avg = *worst = 0;
@@ -3662,17 +7248,67 @@ bool video_thread_latency_stats(retro_time_t *avg, retro_time_t *worst,
       return false;
    if (!(thr = (thread_video_t*)video_st->data) || !thr->thread)
       return false;
-   slock_lock(thr->lock);
-   *avg          = thr->latency_avg;
-   *worst        = thr->latency_max;
-   *from_display = thr->latency_from_display;
-   slock_unlock(thr->lock);
+   stat_flags = video_thread_read_stats(thr, stat_slots, stat_vals, 2);
+   *avg          = (retro_time_t)stat_vals[0];
+   *worst        = (retro_time_t)stat_vals[1];
+   *from_display = (stat_flags & VIDEO_THREAD_STAT_F_LAT_DISPLAY) != 0;
    return *avg > 0;
+}
+
+bool video_thread_present_sync_stats(retro_time_t *fence_wait,
+      retro_time_t *lock_wait)
+{
+   static const unsigned char stat_slots[2] =
+   {
+      VIDEO_THREAD_STAT_FENCE_LO,
+      VIDEO_THREAD_STAT_LOCK_LO
+   };
+   uint64_t stat_vals[2];
+   video_driver_state_t *video_st = video_state_get_ptr();
+   thread_video_t       *thr;
+   *fence_wait = 0;
+   *lock_wait  = 0;
+   if (!video_st->thread_wrapper_active)
+      return false;
+   if (     !(thr = (thread_video_t*)video_st->data) || !thr->thread
+         || !thr->poke || !thr->poke->get_last_present_sync)
+      return false;
+   video_thread_read_stats(thr, stat_slots, stat_vals, 2);
+   *fence_wait = (retro_time_t)stat_vals[0];
+   *lock_wait  = (retro_time_t)stat_vals[1];
+   return true;
+}
+
+bool video_thread_present_wait_stats(retro_time_t *wait)
+{
+   static const unsigned char stat_slots[1] =
+   {
+      VIDEO_THREAD_STAT_WAIT_LO
+   };
+   uint64_t stat_vals[1];
+   video_driver_state_t *video_st = video_state_get_ptr();
+   thread_video_t       *thr;
+   *wait = 0;
+   if (!video_st->thread_wrapper_active)
+      return false;
+   if (     !(thr = (thread_video_t*)video_st->data) || !thr->thread
+         || !thr->poke || !thr->poke->get_last_present_wait)
+      return false;
+   video_thread_read_stats(thr, stat_slots, stat_vals, 1);
+   *wait = (retro_time_t)stat_vals[0];
+   return true;
 }
 
 bool video_thread_pacing_stats(bool *display_pacing,
       retro_time_t *core_time, retro_time_t *render_time)
 {
+   static const unsigned char stat_slots[2] =
+   {
+      VIDEO_THREAD_STAT_CORE_LO,
+      VIDEO_THREAD_STAT_RENDER_LO
+   };
+   uint64_t stat_vals[2];
+   int      stat_flags;
    video_driver_state_t *video_st = video_state_get_ptr();
    thread_video_t       *thr;
    *display_pacing = false;
@@ -3682,11 +7318,10 @@ bool video_thread_pacing_stats(bool *display_pacing,
       return false;
    if (!(thr = (thread_video_t*)video_st->data) || !thr->thread)
       return false;
-   slock_lock(thr->lock);
-   *display_pacing = thr->display_pacing;
-   *core_time      = thr->core_time;
-   *render_time    = thr->render_time;
-   slock_unlock(thr->lock);
+   stat_flags = video_thread_read_stats(thr, stat_slots, stat_vals, 2);
+   *display_pacing = (stat_flags & VIDEO_THREAD_STAT_F_DISPLAY_PACING) != 0;
+   *core_time      = (retro_time_t)stat_vals[0];
+   *render_time    = (retro_time_t)stat_vals[1];
    return true;
 }
 
@@ -3698,13 +7333,18 @@ bool video_thread_get_handoff_stats(video_thread_handoff_stats_t *out)
       return false;
    if (!(thr = (thread_video_t*)video_st->data))
       return false;
-   *out = thr->handoff.last;
+   *out        = thr->handoff.last;
+   out->pushed = thr->hit_count;
    return true;
 }
 
 uint64_t video_thread_swap_count(void)
 {
-   uint64_t ret;
+   static const unsigned char stat_slots[1] =
+   {
+      VIDEO_THREAD_STAT_SWAPS_LO
+   };
+   uint64_t stat_vals[1];
    video_driver_state_t *video_st = video_state_get_ptr();
    thread_video_t       *thr;
    if (!video_st->thread_wrapper_active)
@@ -3713,10 +7353,8 @@ uint64_t video_thread_swap_count(void)
       return video_st->swap_count;
    if (sthread_get_thread_id(thr->thread) == sthread_get_current_thread_id())
       return video_st->swap_count;
-   slock_lock(thr->lock);
-   ret = video_st->swap_count;
-   slock_unlock(thr->lock);
-   return ret;
+   video_thread_read_stats(thr, stat_slots, stat_vals, 1);
+   return stat_vals[0];
 }
 
 #ifdef HAVE_GFX_WIDGETS
@@ -3736,13 +7374,38 @@ void video_thread_status_text(const char *s)
 }
 #endif
 
+static uintptr_t video_thread_invalidate_hw_cb(void *data)
+{
+   thread_video_t *thr = (thread_video_t*)data;
+   if (thr->driver && thr->driver->invalidate_hw_render_cache)
+      thr->driver->invalidate_hw_render_cache(thr->driver_data);
+   return 0;
+}
+
+void video_thread_invalidate_hw_render_cache(void *data)
+{
+   thread_video_t *thr = (thread_video_t*)data;
+
+   if (!thr || !thr->thread)
+      return;
+   /* From the video thread the frame in progress is the caller's own. */
+   if (sthread_get_thread_id(thr->thread) == sthread_get_current_thread_id())
+      return;
+   if (!video_thread_hw_holds_frame(thr))
+      return;
+
+   /* In this order: nothing queued or being drawn, then the driver
+    * waits out what it submitted and lets go of the image on the
+    * thread that owns its state, then the ring stops offering it. */
+   video_thread_ring_drain(thr);
+   video_thread_run_blocking(video_thread_invalidate_hw_cb, thr);
+   video_thread_hw_forget(thr);
+}
+
 void video_thread_wait_idle(void)
 {
    video_driver_state_t *video_st = video_state_get_ptr();
    thread_video_t       *thr;
-#ifdef HAVE_GFX_WIDGETS
-   unsigned widgets_depth;
-#endif
 
    /* Only safe to interpret video_st->data as a thread_video_t*
     * when the threaded video wrapper is actually active.  With
@@ -3760,16 +7423,5 @@ void video_thread_wait_idle(void)
    if (sthread_get_thread_id(thr->thread) == sthread_get_current_thread_id())
       return;
 
-#ifdef HAVE_GFX_WIDGETS
-   /* Reached from a widget writer unloading a texture: the frame being
-    * waited out may be blocked on the widget state lock mid-draw */
-   widgets_depth = gfx_widgets_state_yield();
-#endif
-   slock_lock(thr->lock);
-   while (thr->frame.pending || thr->frame.busy)
-      scond_wait(thr->cond_ring, thr->lock);
-   slock_unlock(thr->lock);
-#ifdef HAVE_GFX_WIDGETS
-   gfx_widgets_state_resume(widgets_depth);
-#endif
+   video_thread_ring_drain(thr);
 }

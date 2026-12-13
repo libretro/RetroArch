@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Exercise Vulkan's shipping target allocation, shared retry policy
+and the XR draw: what it draws straight into the runtime's images, the
+slots it cannot draw, and the format and pass it draws them in."""
+from pathlib import Path
+import re
+import sys
+
+root = Path(__file__).resolve().parents[3]
+driver = (root / 'gfx/drivers/vulkan.c').read_text()
+shared = (root / 'gfx/video_views_draw.h').read_text()
+
+
+def function(source, name):
+    masked = re.sub(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"',
+                    lambda m: ' ' * len(m[0]), source, flags=re.S)
+    match = re.search(r'static (?:bool|void|int|unsigned|VkRenderPass|VkPipeline) '
+                      + re.escape(name)
+                      + r'\([^;]*?\)\s*\{', masked)
+    if not match:
+        raise RuntimeError('function missing: ' + name)
+    end = masked.index('{', match.start()) + 1
+    depth = 1
+    while depth:
+        depth += (masked[end] == '{') - (masked[end] == '}')
+        end += 1
+    return source[match.start():end]
+
+
+parts = [function(driver, name) for name in
+         ('vulkan_views_retire', 'vulkan_window_image_target',
+          'vulkan_views_make',
+          'vulkan_views_hdr_direct', 'vulkan_views_preset_hdr',
+          'vulkan_views_fp16_update', 'vulkan_views_chain_target',
+          'vulkan_views_hdr_semantics', 'vulkan_hdr_pipelines_make',
+          'vulkan_target_render_pass', 'vulkan_views_target_make',
+          'vulkan_views_target_pass', 'vulkan_views_target_premult',
+          'vulkan_views_target_stock', 'vulkan_views_target_hdr',
+          'vulkan_views_target_stock_hdr',
+          'vulkan_views_targets_free', 'vulkan_window_encodes',
+          'vulkan_window_needs_image', 'vulkan_window_ui_direct_ok',
+          'vulkan_window_stock',
+          'vulkan_window_output_stale', 'vulkan_window_buffers',
+          'vulkan_window_kept_wanted', 'vulkan_window_pass_for',
+          'vulkan_window_output', 'vulkan_window_acquire',
+          'vulkan_window_present')]
+for name in ('VV_FN', 'VV_DRV', 'VV_TARGET', 'VV_TARGET_MAKE',
+             'VV_TARGET_RETIRE'):
+    match = re.search(r'^#define ' + name + r'(?:\(|\s).*$', driver, re.M)
+    if not match:
+        raise RuntimeError('binding missing: ' + name)
+    parts.append(match[0])
+parts.append(function(shared, 'VV_FN(target_ensure)'))
+parts.append(function(shared, 'VV_FN(target_drop)'))
+parts.append(function(driver, 'vulkan_window_image_ensure'))
+parts.append(function(driver, 'vulkan_xr_draw_screen'))
+parts.append(function(driver, 'vulkan_xr_slot_ensure'))
+parts.append(function(driver, 'vulkan_xr_copy_ui'))
+parts.append(function(driver, 'vulkan_xr_draw_projection'))
+parts.append(function(driver, 'vulkan_xr_draw'))
+parts.append(function(driver, 'vulkan_xr_stock'))
+parts.append(function(driver, 'vulkan_xr_pick_format'))
+# The test's stock_rect_hdr_frag stands in for the shader the maker holds
+blob = ('   static const uint32_t stock_rect_hdr_frag[] =\n'
+        '#include "vulkan_shaders/stock_rect_hdr.frag.inc"\n'
+        '      ;\n')
+if sum(part.count(blob) for part in parts) != 1:
+    raise RuntimeError('stock_rect_hdr_frag missing')
+parts = [part.replace(blob, '') for part in parts]
+Path(sys.argv[1]).write_text('\n\n'.join(parts) + '\n')

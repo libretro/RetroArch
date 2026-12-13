@@ -20,6 +20,9 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+#include <retro_posix_source.h>
+
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,18 +48,55 @@
  * to every entry of every list. */
 static char file_list_empty_str[1] = "";
 
+/* Read-only string tables registered by file_list_add_static_strings():
+ * an entry string inside one is lent to the list rather than copied.
+ * One unsigned compare per range, so a pointer below a range's start
+ * wraps past its length and falls outside it too. */
+#define FILE_LIST_STATIC_RANGES 4
+static uintptr_t file_list_static_lo [FILE_LIST_STATIC_RANGES];
+static size_t    file_list_static_len[FILE_LIST_STATIC_RANGES];
+static unsigned  file_list_static_count;
+
+static INLINE bool file_list_is_static(const char *s)
+{
+   unsigned i;
+   uintptr_t p = (uintptr_t)s;
+   for (i = 0; i < file_list_static_count; i++)
+      if (p - file_list_static_lo[i] < file_list_static_len[i])
+         return true;
+   return false;
+}
+
+bool file_list_add_static_strings(const char *s, size_t len)
+{
+   unsigned i;
+   if (!s || !len)
+      return false;
+   for (i = 0; i < file_list_static_count; i++)
+      if (file_list_static_lo[i] == (uintptr_t)s)
+         return true;
+   if (file_list_static_count >= FILE_LIST_STATIC_RANGES)
+      return false;
+   file_list_static_lo [file_list_static_count] = (uintptr_t)s;
+   file_list_static_len[file_list_static_count] = len;
+   file_list_static_count++;
+   return true;
+}
+
 static char *file_list_strdup(const char *s)
 {
    if (!s)
       return NULL;
    if (!*s)
       return file_list_empty_str;
+   if (file_list_is_static(s))
+      return (char*)s;
    return strdup(s);
 }
 
 static void file_list_strfree(char *s)
 {
-   if (s && s != file_list_empty_str)
+   if (s && s != file_list_empty_str && !file_list_is_static(s))
       free(s);
 }
 
@@ -90,6 +130,8 @@ bool file_list_reserve(file_list_t *list, size_t nitems)
 
    if (nitems < list->capacity || nitems > (size_t)-1/item_size)
       return false;
+   if (nitems == list->capacity)
+      return true;
 
    if (!(new_data = (struct item_file*)realloc(list->list, nitems * item_size)))
       return false;
@@ -103,7 +145,7 @@ bool file_list_reserve(file_list_t *list, size_t nitems)
 }
 
 /* Helper function to initialize item_file structure */
-static INLINE void init_item_file(struct item_file *item,
+static INLINE bool init_item_file(struct item_file *item,
     const char *path, const char *label, unsigned type,
     size_t directory_ptr, size_t entry_idx)
 {
@@ -115,12 +157,19 @@ static INLINE void init_item_file(struct item_file *item,
      * language handler recognises. */
     item->path          = file_list_strdup(path);
     item->label         = file_list_strdup(label);
+    if ((path && !item->path) || (label && !item->label))
+    {
+       file_list_strfree(item->path);
+       file_list_strfree(item->label);
+       return false;
+    }
     item->alt           = NULL;
     item->type          = type;
-    item->directory_ptr = directory_ptr;
+    item->directory_ptr = (uint32_t)directory_ptr;
     item->entry_idx     = entry_idx;
     item->userdata      = NULL;
     item->actiondata    = NULL;
+    return true;
 }
 
 bool file_list_insert(file_list_t *list,
@@ -129,20 +178,31 @@ bool file_list_insert(file_list_t *list,
       size_t entry_idx,
       size_t idx)
 {
+   struct item_file item;
+
+   if (idx > list->size)
+      return false;
+
    /* Expand file list if needed */
    if (list->size >= list->capacity)
    {
-      size_t new_capacity = list->capacity > 0 ? list->capacity * 2 : 1;
+      size_t new_capacity;
+      if (list->capacity > ((size_t)-1 - 1) / 2)
+         return false;
+      new_capacity = list->capacity * 2 + 1;
       if (!file_list_reserve(list, new_capacity))
          return false;
    }
+
+   if (!init_item_file(&item, path, label, type, directory_ptr, entry_idx))
+      return false;
 
    /* Shift elements to the right using memmove */
    if (idx < list->size)
       memmove(&list->list[idx + 1], &list->list[idx],
             (list->size - idx) * sizeof(struct item_file));
 
-   init_item_file(&list->list[idx], path, label, type, directory_ptr, entry_idx);
+   list->list[idx] = item;
    list->size++;
 
    return true;
@@ -153,23 +213,19 @@ bool file_list_append(file_list_t *list,
       unsigned type, size_t directory_ptr,
       size_t entry_idx)
 {
-   unsigned idx = (unsigned)list->size;
+   size_t idx = list->size;
    /* Expand file list if needed */
    if (idx >= list->capacity)
+   {
+      if (list->capacity > ((size_t)-1 - 1) / 2)
+         return false;
       if (!file_list_reserve(list, list->capacity * 2 + 1))
          return false;
+   }
 
-   list->list[idx].path          = NULL;
-   list->list[idx].label         = NULL;
-   list->list[idx].alt           = NULL;
-   list->list[idx].type          = type;
-   list->list[idx].directory_ptr = directory_ptr;
-   list->list[idx].entry_idx     = entry_idx;
-   list->list[idx].userdata      = NULL;
-   list->list[idx].actiondata    = NULL;
-
-   list->list[idx].label         = file_list_strdup(label);
-   list->list[idx].path          = file_list_strdup(path);
+   if (!init_item_file(&list->list[idx], path, label,
+            type, directory_ptr, entry_idx))
+      return false;
 
    list->size++;
 
@@ -318,12 +374,14 @@ static int file_list_type_cmp(const void *a_, const void *b_)
 
 void file_list_sort_on_alt(file_list_t *list)
 {
-   qsort(list->list, list->size, sizeof(list->list[0]), file_list_alt_cmp);
+   if (list && list->size > 1)
+      qsort(list->list, list->size, sizeof(list->list[0]), file_list_alt_cmp);
 }
 
 void file_list_sort_on_type(file_list_t *list)
 {
-   qsort(list->list, list->size, sizeof(list->list[0]), file_list_type_cmp);
+   if (list && list->size > 1)
+      qsort(list->list, list->size, sizeof(list->list[0]), file_list_type_cmp);
 }
 
 void *file_list_get_userdata_at_offset(const file_list_t *list, size_t idx)

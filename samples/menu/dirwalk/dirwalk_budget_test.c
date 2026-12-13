@@ -62,16 +62,22 @@
 #define PACING_SLACK_MULTIPLIER 4
 
 /* Wall-clock to a consumed result vs blocking walk + sort, both
- * sides warmed and taken as the best of three so the page cache and
- * the scheduler stop voting.  The incremental path's honest cost at
+ * sides warmed.  Each bench round times a blocking walk immediately
+ * followed by a deferred one, and the gate takes the best per-pair
+ * ratio: a regression is slow in every pair, while runner noise (a
+ * preempted vCPU, a neighbour flushing the page cache) only has to
+ * miss one pair.  Timing the blocking side once up front and the
+ * deferred side much later let drift between the two moments vote -
+ * a CI run measured 24.0ms vs 17.1ms (1.40) on unchanged code.  The incremental path's honest cost at
  * 40k entries - per-entry budget checks, slice bookkeeping, task
  * scheduling, and a mergesort in place of qsort - measures ~10-15%;
  * the factor rejects a mechanism that regresses to a second
  * enumeration or a quadratic anywhere (those measure 2x and up),
  * while the pacing lane, not this one, owns the interactivity
  * claim. */
-#define BENCH_FACTOR 1.35
-#define BENCH_ROUNDS 3
+#define BENCH_FACTOR 1.5
+#define BENCH_ROUNDS 5
+#define PACED_ROUNDS 3
 
 static char fixture_root[256];
 
@@ -88,17 +94,19 @@ static char fixture_root[256];
  * With clock_frozen set, the instrument stands still: no budget
  * check ever sees the window exhaust, so the deferred machinery
  * (iterator, task hand-off, resumable mergesort, callback) runs in
- * as few invocations as the queue allows.  That is the bench lane's
- * instrument.  Under the real clock the window admits 4ms of work
- * per 16.67ms period and then one item per task_queue_check() until
- * the period rolls over, so wall-clock to a result is quantised to
- * whole periods: on the CI runner a 22ms blocking walk landed the
- * deferred path across three periods (34ms, ratio 1.57) while a
- * slower box measured 27ms blocking against the same 34ms (ratio
- * 1.27) - the ratio was grading the runner's speed against the
- * period length, not the mechanism.  Holding the window open
- * removes the period from the measurement; the pacing assertion
- * keeps the real clock.
+ * as few invocations as the queue allows.  That is the instrument
+ * of the bench lane and of the fast-path and sort-only deferral
+ * lanes, whose inline-versus-deferred outcome must not depend on
+ * how fast the machine walks the small tree.  Under the real clock
+ * the window admits 4ms of work per 16.67ms period and then one
+ * item per task_queue_check() until the period rolls over, so
+ * wall-clock to a result is quantised to whole periods: on the CI
+ * runner a 22ms blocking walk landed the deferred path across
+ * three periods (34ms, ratio 1.57) while a slower box measured
+ * 27ms blocking against the same 34ms (ratio 1.27) - the ratio was
+ * grading the runner's speed against the period length, not the
+ * mechanism.  Holding the window open removes the period from the
+ * measurement; the pacing assertion keeps the real clock.
  *
  * The test's own stopwatch is real_clock_usec(), independent of
  * whatever the instrument is doing. */
@@ -466,10 +474,9 @@ int main(int argc, char *argv[])
       goto out;
    }
 
-   /* Blocking reference timing: one unmeasured warmup walk, then
-    * best of BENCH_ROUNDS, before any queue exists. */
+   /* One unmeasured blocking warmup walk before any queue exists;
+    * the timed blocking walks are paired with the bench rounds. */
    {
-      int round;
       struct string_list *warm = reference_list(big_dir, NULL, true,
             false, true, MENU_DIRWALK_SORT_DIR_FIRST);
       if (!warm)
@@ -478,23 +485,6 @@ int main(int argc, char *argv[])
          goto out;
       }
       string_list_free(warm);
-
-      for (round = 0; round < BENCH_ROUNDS; round++)
-      {
-         retro_time_t t0 = real_clock_usec();
-         retro_time_t dt;
-         struct string_list *ref = reference_list(big_dir, NULL, true,
-               false, true, MENU_DIRWALK_SORT_DIR_FIRST);
-         dt = real_clock_usec() - t0;
-         if (!ref)
-         {
-            fprintf(stderr, "blocking reference failed\n");
-            goto out;
-         }
-         string_list_free(ref);
-         if (!blocking_usec || dt < blocking_usec)
-            blocking_usec = dt;
-      }
    }
 
    task_queue_init(false, msgq_push);
@@ -503,7 +493,17 @@ int main(int argc, char *argv[])
    /* Fast path: the small tree completes on the first request.
     * SORT_NONE, because the build shrinks MENU_DIRWALK_SORT_SYNC_MAX
     * to 64 so that sort-only deferral is testable below; an unsorted
-    * request is the one whose fast path is size-independent. */
+    * request is the one whose fast path is size-independent.
+    *
+    * This lane and the sort-only deferral lane run with the window
+    * held open.  What they pin is the mechanism - a walk that fits
+    * the window completes inline with no task and no refresh, and a
+    * completed walk too large to sort inline hands only the sort to
+    * the task - not whether 200-odd entries fit 4ms of wall-clock.
+    * Under TSan on a CI runner they do not, and the lane would be
+    * grading the runner.  The pacing lane owns the wall-clock
+    * claim. */
+   clock_frozen = true;
    {
       struct string_list *out = NULL;
       unsigned had_fired      = refresh_fired;
@@ -522,8 +522,8 @@ int main(int argc, char *argv[])
    }
    fprintf(stderr, "[pass] fast path lane\n");
 
-   /* Sort-only deferral: under the real clock the small tree's walk
-    * fits one window, but with the shrunken threshold its 200+
+   /* Sort-only deferral: with the window held open the small tree's
+    * walk fits one window, but with the shrunken threshold its 200+
     * entries are "too many to sort inline".  The request must go
     * PENDING carrying a completed walk, the task must do nothing but
     * the resumable sort, and the consumed listing must have full
@@ -558,6 +558,7 @@ int main(int argc, char *argv[])
       }
    }
    fprintf(stderr, "[pass] sort-only deferral lane\n");
+   clock_frozen = false;
 
    if (!check_parity(small_dir, "parity/small"))
       goto out_queue;
@@ -672,13 +673,14 @@ int main(int argc, char *argv[])
     * every round.  Pacing rounds run the real clock: worst stall
     * across all rounds (pacing must hold in every round, not the
     * friendliest one).  Bench rounds run with the window held open:
-    * best-of-rounds total against the best blocking reference. */
+    * best per-pair ratio of deferred total to blocking walk. */
    {
       struct string_list *ref = NULL;
       retro_time_t max_stall  = 0;
       retro_time_t paced      = 0;
       retro_time_t total      = 0;
       bool deferred           = false;
+      int paced_rounds, bench_rounds;
       int round;
 
       ref = reference_list(big_dir, NULL, true, false, true,
@@ -686,14 +688,40 @@ int main(int argc, char *argv[])
       if (!ref)
          goto out_queue;
 
-      /* 2 x BENCH_ROUNDS: the first half paced, the second frozen. */
-      for (round = 0; round < 2 * BENCH_ROUNDS; round++)
+      /* PACED_ROUNDS on the real clock, then BENCH_ROUNDS frozen,
+       * each frozen round paired with a blocking walk just before. */
+      /* Under a sanitizer the wall-clock asserts are skipped, so the
+       * rounds only check parity: one of each does that, and the 40k
+       * fixture walked eight times is most of this job's sanitizer
+       * time. */
+      paced_rounds = sanitize ? 1 : PACED_ROUNDS;
+      bench_rounds = sanitize ? 1 : BENCH_ROUNDS;
+      for (round = 0; round < paced_rounds + bench_rounds; round++)
       {
          struct string_list *got = NULL;
          retro_time_t t0, dt;
+         retro_time_t bdt        = 0;
          bool this_deferred      = false;
-         bool frozen             = (round >= BENCH_ROUNDS);
+         bool frozen             = (round >= paced_rounds);
          bool equal;
+
+         if (frozen)
+         {
+            struct string_list *blk;
+            t0  = real_clock_usec();
+            blk = reference_list(big_dir, NULL, true, false, true,
+                  MENU_DIRWALK_SORT_DIR_FIRST);
+            bdt = real_clock_usec() - t0;
+            if (!blk)
+            {
+               fprintf(stderr, "blocking reference failed\n");
+               string_list_free(ref);
+               goto out_queue;
+            }
+            string_list_free(blk);
+            if (bdt < 1)
+               bdt = 1;
+         }
 
          clock_frozen = frozen;
          t0  = real_clock_usec();
@@ -717,8 +745,13 @@ int main(int argc, char *argv[])
          }
          if (frozen)
          {
-            if (!total || dt < total)
-               total = dt;
+            /* Keep the pair with the best ratio. */
+            if (!total || (double)dt * (double)blocking_usec
+                  < (double)total * (double)bdt)
+            {
+               total         = dt;
+               blocking_usec = bdt;
+            }
          }
          else
          {
@@ -734,7 +767,7 @@ int main(int argc, char *argv[])
        * stall is bounded by the window either way; the frozen
        * rounds always defer the sort (the fixture exceeds
        * MENU_DIRWALK_SORT_SYNC_MAX) and their total may not regress
-       * past the blocking baseline.  The deterministic deferred
+       * past the paired blocking baseline.  The deterministic deferred
        * coverage lives in the virtual-clock lanes above. */
       fprintf(stderr,
             "[metrics] big=%u files path=%s paced=%.1fms "

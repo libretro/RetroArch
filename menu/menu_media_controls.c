@@ -1,0 +1,681 @@
+/*  RetroArch - A frontend for libretro.
+ *  Copyright (C) 2026 - The RetroArch team
+ *
+ *  RetroArch is free software: you can redistribute it and/or modify it under the terms
+ *  of the GNU General Public License as published by the Free Software Found-
+ *  ation, either version 3 of the License, or (at your option) any later version.
+ *
+ *  RetroArch is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+ *  without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR
+ *  PURPOSE.  See the GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License along with RetroArch.
+ *  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <string/stdstring.h>
+
+#include "menu_media_controls.h"
+#include "../gfx/gfx_anim_preview.h"
+#include "menu_media_browser.h"
+#include "menu_dirwalk.h"
+#include "menu_cbs.h"
+#include "../gfx/video_defines.h"
+#include "../configuration.h"
+#include "../gfx/gfx_media_display.h"
+
+static gfx_media_mailbox_t menu_media_display_mailbox;
+static gfx_media_view_t menu_media_display_view;
+static menu_media_controls_t *menu_media_display_owner;
+static const void *menu_media_display_identity;
+static gfx_media_playback_state_t menu_media_display_source_state;
+
+static void menu_media_display_publish(menu_media_controls_t *media, bool clear)
+{
+   settings_t *settings = config_get_ptr();
+   bool desktop = settings->bools.media_player_refresh_rate
+      && !settings->uints.crt_switch_resolution;
+   if (!clear && (settings->bools.media_player_crt_switch || desktop)
+         && (media->controls.target.user || media->queue))
+   {
+      gfx_media_controls_t request;
+      const gfx_media_playback_state_t *state = &media->controls.playback;
+      unsigned dims;
+      float hz, previous_hz;
+      if (menu_media_display_owner != media
+            || (!media->queue
+               && (menu_media_display_identity != media->controls.target.identity
+                  || menu_media_display_source_state.dims != state->dims))
+            || state->seek_failed || state->cadence_unstable)
+      {
+         video_display_server_media_refresh(0, 0);
+         memset(&menu_media_display_source_state, 0,
+               sizeof(menu_media_display_source_state));
+      }
+      menu_media_display_owner = media;
+      menu_media_display_identity = media->controls.target.identity;
+      if (gfx_media_display_source(state, &dims, &hz)
+            && (!gfx_media_display_source(&menu_media_display_source_state,
+                  NULL, &previous_hz)
+               || dims != menu_media_display_source_state.dims
+               || hz < previous_hz * 0.9991f || hz > previous_hz * 1.0009f))
+         menu_media_display_source_state = *state;
+      video_display_server_media_refresh(
+            desktop ? menu_media_display_source_state.cadence_num : 0,
+            desktop ? menu_media_display_source_state.cadence_den : 0);
+      memset(&request, 0, sizeof(request));
+      request.target.user = media;
+      request.playback = menu_media_display_source_state;
+      gfx_media_controls_publish(&request, &menu_media_display_mailbox);
+   }
+   else if (menu_media_display_owner == media)
+   {
+      video_display_server_media_refresh(0, 0);
+      menu_media_display_owner = NULL;
+      menu_media_display_identity = NULL;
+      gfx_media_controls_publish(NULL, &menu_media_display_mailbox);
+   }
+}
+
+bool menu_media_controls_display(unsigned *dims, float *hz)
+{
+   gfx_media_controls_consume(&menu_media_display_mailbox,
+         &menu_media_display_view);
+   return gfx_media_display_source(&menu_media_display_view.playback, dims, hz);
+}
+
+bool menu_media_controls_continuous(menu_media_controls_t *media, bool shown)
+{
+   if (!shown && !menu_media_controls_settings_active(media))
+   {
+      menu_media_queue_free(media->queue);
+      media->queue = NULL;
+      return false;
+   }
+   if (!media->queue)
+      media->queue = menu_media_queue_new(menu_state_get_ptr());
+   return media->queue && config_get_ptr()->bools.media_player_continuous;
+}
+
+bool menu_media_controls_complete(menu_media_controls_t *media)
+{
+   return config_get_ptr()->bools.media_player_continuous && media->queue
+         && menu_media_queue_step(media->queue, menu_state_get_ptr(), 1);
+}
+
+static bool menu_media_controls_step(void *user, int direction)
+{
+   menu_media_controls_t *media = (menu_media_controls_t*)user;
+   return menu_media_queue_step(media->queue, menu_state_get_ptr(), direction);
+}
+
+static bool menu_media_controls_open_settings(void *user, bool shaders)
+{
+   menu_media_controls_t *media = (menu_media_controls_t*)user;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   void (*hide)(void *) = media->settings_hide;
+   void *hide_user = media->settings_user;
+   file_list_t *stack = menu_st->entries.list
+      ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
+   if (!stack || !stack->size || !media->settings_show)
+      return false;
+   media->settings_depth = stack->size;
+   media->settings_selection = menu_st->selection_ptr;
+   media->settings_parent = (uintptr_t)stack->list[stack->size - 1].path;
+   media->settings_open = true;
+   media->statusbars_active = false;
+   if (generic_action_ok_displaylist_push(NULL, NULL,
+            shaders ? msg_hash_to_str(MENU_ENUM_LABEL_SHADER_OPTIONS) : "", 0,
+            menu_st->selection_ptr, 0, shaders ? ACTION_OK_DL_PUSH_DEFAULT
+               : ACTION_OK_DL_MEDIA_PLAYER_SETTINGS_LIST) != 0)
+   {
+      media->settings_open = false;
+      return false;
+   }
+   menu_media_display_publish(media, true);
+   gfx_media_controls_reset(&media->controls);
+   media->controls.settings_preview = true;
+   gfx_media_controls_publish(&media->controls, &media->mailbox);
+   if (hide)
+      hide(hide_user);
+   return true;
+}
+
+static bool menu_media_controls_settings(void *user)
+{
+   return menu_media_controls_open_settings(user, false);
+}
+
+static bool menu_media_controls_shaders(void *user)
+{
+   return menu_media_controls_open_settings(user, true);
+}
+
+bool menu_media_controls_settings_active(const menu_media_controls_t *media)
+{
+   return media->settings_open || media->settings_returning;
+}
+
+void menu_media_controls_settings_iterate(menu_media_controls_t *media)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   file_list_t *stack;
+   if (!media->settings_open) return;
+   stack = menu_st->entries.list ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
+   if (!stack || stack->size < media->settings_depth)
+      media->settings_open = false;
+   else if (stack->size == media->settings_depth)
+   {
+      if (menu_dirwalk_pending() || MENU_ENTRIES_NEEDS_REFRESH(menu_st)) return;
+      media->settings_open = false;
+      if (stack->size && media->settings_show
+            && (uintptr_t)stack->list[stack->size - 1].path == media->settings_parent
+            && menu_st->selection_ptr == media->settings_selection)
+      {
+         media->settings_returning = true;
+         media->settings_show(media->settings_user);
+      }
+   }
+}
+
+void menu_media_controls_resume(menu_media_controls_t *media,
+      const gfx_media_target_t *target, int64_t now)
+{
+   gfx_media_playback_state_t state;
+   if (!media->resume_path || !target || !target->user
+         || !target->source_path || !*target->source_path)
+      return;
+   if (string_is_equal(media->resume_path, target->source_path))
+   {
+      if (!target->state || !target->pause || !target->seek
+            || !target->state(target->user, now, &state)
+            || !state.seekable || state.seeking
+            || !target->pause(target->user, media->resume.paused, now))
+         return;
+      if (media->resume_audio_track && target->request_audio && target->audio_tracks)
+      {
+         unsigned i;
+         int index = (int)(media->resume_audio_track - 1);
+         for (i = 0; i < target->audio_track_count; i++)
+            if (target->audio_tracks[i].supported
+                  && target->audio_tracks[i].info.index == index) break;
+         if (i < target->audio_track_count && !target->request_audio(target->user, index))
+            return;
+      }
+      if (!target->seek(target->user, media->resume.position_us, now)) return;
+   }
+   free(media->resume_path);
+   media->resume_path = NULL;
+}
+
+/* Independent of transport visibility: paused media and still pictures also
+ * auto-hide their bars. Use the menu clock, never query a clock here. */
+static bool menu_media_statusbars_update(menu_media_controls_t *media,
+      const gfx_media_target_t *target, const menu_input_pointer_t *pointer,
+      int64_t now)
+{
+   settings_t *settings = config_get_ptr();
+   bool active = media->fullscreen || (target && target->user);
+   bool valid = pointer && pointer->type != MENU_POINTER_DISABLED
+      && !(pointer->flags & MENU_INP_PTR_FLG_RESET);
+   bool hidden;
+   unsigned mode = settings->uints.media_player_statusbars;
+   if (!active || !media->statusbars_active || now < media->statusbars_activity
+         || (valid && (!media->statusbars_pointer_valid
+               || pointer->pos != media->statusbars_pointer
+               || (pointer->flags & MENU_INP_PTR_FLG_PRESSED))))
+      media->statusbars_activity = now;
+   media->statusbars_active = active;
+   media->statusbars_pointer_valid = valid;
+   if (valid) media->statusbars_pointer = pointer->pos;
+   hidden = active && !media->settings_open && (mode == 2
+      || (mode != 1 && (now - media->statusbars_activity >= 3000000
+            || (settings->bools.media_player_statusbars_windowed_hide
+               && !settings->bools.video_fullscreen))));
+   if (hidden == media->controls.statusbars_hidden) return false;
+   media->controls.statusbars_hidden = hidden;
+   return true;
+}
+
+bool menu_media_controls_update(menu_media_controls_t *media,
+      const gfx_media_target_t *target, unsigned width, unsigned height,
+      const menu_input_pointer_t *pointer, int64_t now)
+{
+   settings_t *settings = config_get_ptr();
+   gfx_media_target_t active;
+   bool subtitle_changed = false;
+   bool bars_hidden, bars_changed;
+   menu_media_controls_resume(media, target, now);
+   if (media->settings_open) return false;
+   bars_changed = menu_media_statusbars_update(media, target, pointer, now);
+   bars_hidden = media->controls.statusbars_hidden;
+   if (!bars_hidden)
+   {
+      width = width > media->statusbar_width ? width - media->statusbar_width : 0;
+      height = height > media->statusbar_height ? height - media->statusbar_height : 0;
+   }
+   memset(&active, 0, sizeof(active));
+   if (target)
+   {
+      enum image_type_enum type;
+      active = *target;
+      if (!settings->bools.menu_thumbnail_preview_audio) active.select_audio = NULL;
+      type = target->source_path ? image_texture_get_type(target->source_path) : IMAGE_TYPE_NONE;
+      active.subtitle_tracks = settings->bools.media_player_subtitles
+         && (type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM);
+      active.settings_user = media;
+      active.settings = active.user ? menu_media_controls_settings : NULL;
+      active.shaders = active.user && disp_get_ptr()->dispctx
+         && disp_get_ptr()->dispctx->media_shader_draw
+         ? menu_media_controls_shaders : NULL;
+      if (media->queue && active.user)
+      {
+         active.navigation_user = media;
+         active.step = menu_media_controls_step;
+         active.directions = menu_media_queue_directions(media->queue);
+      }
+   }
+   gfx_media_controls_configure(&media->controls,
+         settings->uints.media_player_seek_seconds,
+         settings->uints.media_player_controls_timeout);
+   if (gfx_media_controls_update(&media->controls, &active, width, height, now))
+   {
+      bool valid = pointer && pointer->type != MENU_POINTER_DISABLED
+         && !(pointer->flags & MENU_INP_PTR_FLG_RESET);
+      if (pointer && (pointer->flags & MENU_INP_PTR_FLG_RESET))
+         gfx_media_controls_cancel(&media->controls);
+      gfx_media_controls_pointer(&media->controls,
+            pointer ? VIDEO_POS_X(pointer->pos) : 0,
+            pointer ? VIDEO_POS_Y(pointer->pos) : 0,
+            pointer && (pointer->flags & MENU_INP_PTR_FLG_PRESSED), valid, now);
+   }
+   {
+      bool changed = false;
+      bool seeking = media->controls.playback.seeking;
+      const char *path = media->controls.target.source_path;
+      enum image_type_enum type = path ? image_texture_get_type(path) : IMAGE_TYPE_NONE;
+      bool enabled = settings->bools.media_player_subtitles
+         && (type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM || !path);
+      if (enabled && active.subtitle_tracks && !media->subtitle)
+         media->subtitle = gfx_media_subtitle_new();
+      if (media->subtitle)
+         changed = gfx_media_subtitle_update(media->subtitle, media->controls.target.identity,
+               path, media->controls.playback.position_us,
+               (int64_t)settings->ints.media_player_subtitle_delay * 1000, enabled);
+      if (media->controls.subtitle_requested)
+      {
+         media->controls.subtitle_requested = false;
+         if (enabled)
+            gfx_media_subtitle_next(media->subtitle);
+      }
+      subtitle_changed = changed || seeking != media->subtitle_seeking;
+      if (subtitle_changed)
+         gfx_media_subtitle_publish(&media->subtitle_mailbox,
+               seeking ? NULL : gfx_media_subtitle_view(media->subtitle));
+      media->subtitle_seeking = seeking;
+      if (media->controls.target.identity)
+      {
+         media->context_reset = false;
+         media->settings_returning = false;
+      }
+   }
+   media->controls.statusbars_hidden = bars_hidden;
+   gfx_media_controls_publish(&media->controls, &media->mailbox);
+   menu_media_display_publish(media, false);
+   return bars_changed || subtitle_changed;
+}
+
+void menu_media_controls_thumbnail(menu_media_controls_t *media,
+      gfx_thumbnail_t *primary, gfx_thumbnail_t *secondary, bool shown,
+      unsigned width, unsigned height, const menu_input_pointer_t *pointer,
+      int64_t now)
+{
+   gfx_media_target_t target;
+   gfx_media_playback_state_t state;
+   bool once, completed;
+   if (media->resume_path)
+   {
+      gfx_media_controls_thumbnail_target(primary, &target);
+      if (!target.source_path
+            || !string_is_equal(media->resume_path, target.source_path))
+         gfx_media_controls_thumbnail_target(secondary, &target);
+      menu_media_controls_resume(media, &target, now);
+   }
+   if (media->settings_open) return;
+   media->fullscreen = shown;
+   once = menu_media_controls_continuous(media, shown);
+   completed = gfx_thumbnail_take_completed(primary);
+   completed = gfx_thumbnail_take_completed(secondary) || completed;
+   memset(&target, 0, sizeof(target));
+   if (once && completed)
+      menu_media_controls_complete(media);
+   if (shown)
+   {
+      if (gfx_thumbnail_get_playback_state(primary, now, &state))
+      {
+         gfx_thumbnail_set_repeat(primary, !once);
+         gfx_media_controls_thumbnail_target(primary, &target);
+      }
+      else if (gfx_thumbnail_get_playback_state(secondary, now, &state))
+      {
+         gfx_thumbnail_set_repeat(secondary, !once);
+         gfx_media_controls_thumbnail_target(secondary, &target);
+      }
+   }
+   else
+   {
+      gfx_thumbnail_set_repeat(primary, true);
+      gfx_thumbnail_set_repeat(secondary, true);
+   }
+   menu_media_controls_update(media, &target, width, height, pointer, now);
+}
+
+bool menu_media_controls_action(
+      menu_media_controls_t *media, enum menu_action action, int64_t now)
+{
+   enum gfx_media_action command;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   bool file_navigation = media->fullscreen && menu_st->scroll.steps
+      && (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN);
+   bool image_navigation = (!media->controls.target.user
+         || media->controls.target.image)
+      && (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN
+         || action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT);
+   /* Browsing pictures keeps an already unobstructed view unobstructed.
+    * A still image need not have a transport/shader toolbar target. */
+   if (action != MENU_ACTION_NOOP
+         && !((image_navigation || file_navigation) && media->controls.statusbars_hidden))
+      media->statusbars_activity = now;
+   if (file_navigation && !menu_input_dialog_get_display_kb())
+   {
+      /* Held directions and wheel notches browse the list, including pictures
+       * beside movies. Keep each repeat to one item rather than skipping
+       * files with the list's accelerated scrolling. */
+      menu_st->scroll.steps = 1;
+      media->controls.row_focus = false;
+      return false;
+   }
+   if (!media->controls.target.user || menu_input_dialog_get_display_kb())
+      return false;
+   /* Still images keep the viewer's directional file navigation. */
+   if (image_navigation)
+      return false;
+   switch (action)
+   {
+      case MENU_ACTION_OK: command = GFX_MEDIA_ACTIVATE; break;
+      case MENU_ACTION_LEFT: command = GFX_MEDIA_PREVIOUS; break;
+      case MENU_ACTION_RIGHT: command = GFX_MEDIA_NEXT; break;
+      case MENU_ACTION_DOWN: command = GFX_MEDIA_FOCUS; break;
+      case MENU_ACTION_UP: command = GFX_MEDIA_UNFOCUS; break;
+      case MENU_ACTION_START: command = GFX_MEDIA_STOP; break;
+      case MENU_ACTION_SCROLL_UP: command = GFX_MEDIA_SEEK_BACK; break;
+      case MENU_ACTION_SCROLL_DOWN: command = GFX_MEDIA_SEEK_FORWARD; break;
+      case MENU_ACTION_CANCEL:
+      case MENU_ACTION_SELECT:
+         menu_media_display_publish(media, true);
+         gfx_media_controls_cancel(&media->controls);
+         return false;
+      default: return true;
+   }
+   gfx_media_controls_action(&media->controls, command, now);
+   gfx_media_controls_publish(&media->controls, &media->mailbox);
+   return true;
+}
+
+bool menu_media_controls_release(menu_media_controls_t *media,
+      unsigned x, unsigned y, int64_t now)
+{
+   if (!media->controls.target.user) return false;
+   gfx_media_controls_release(&media->controls, (int)x, (int)y, now);
+   gfx_media_controls_publish(&media->controls, &media->mailbox);
+   return true;
+}
+
+void menu_media_controls_context_reset(menu_media_controls_t *media, bool preserve)
+{
+   gfx_media_target_t *target = &media->controls.target;
+   if (!preserve)
+   {
+      free(media->resume_path);
+      media->resume_path = NULL;
+   }
+   else if (!media->resume_path && target->user && target->state
+         && target->source_path && *target->source_path
+         && target->state(target->user, menu_state_get_ptr()->current_time_us,
+               &media->resume) && media->resume.seekable)
+   {
+      if (media->resume.seeking)
+         media->resume.position_us = media->resume.seek_target_us;
+      media->resume_audio_track = target->audio_track_index >= 0
+         ? (unsigned)target->audio_track_index + 1 : 0;
+      media->resume_path = strdup(target->source_path);
+   }
+   gfx_media_subtitle_suspend(media->subtitle);
+   media->context_reset = true;
+   media->subtitle_seeking = false;
+   gfx_media_subtitle_publish(&media->subtitle_mailbox, NULL);
+   gfx_media_controls_reset(&media->controls);
+   media->controls.settings_preview = media->settings_open;
+   gfx_media_controls_publish(&media->controls, &media->mailbox);
+}
+
+void menu_media_controls_subtitle_caption(const gfx_media_subtitle_view_t *view,
+      char *text, size_t size)
+{
+   const char *track;
+   if (!size)
+      return;
+   text[0] = '\0';
+   if (!view->track_count && !view->discovering)
+      return;
+   track = view->off ? msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISABLED)
+      : view->discovering ? msg_hash_to_str(MSG_LOADING)
+      : view->track;
+   snprintf(text, size, "CC: %s", track);
+}
+
+void menu_media_controls_cancel(menu_media_controls_t *media)
+{
+   free(media->resume_path);
+   media->resume_path = NULL;
+   menu_media_display_publish(media, true);
+   menu_media_queue_free(media->queue);
+   media->queue = NULL;
+   gfx_media_subtitle_free(media->subtitle);
+   media->subtitle = NULL;
+   media->context_reset = false;
+   media->settings_open = media->settings_returning = false;
+   media->fullscreen = media->statusbars_active = false;
+   media->statusbars_pointer_valid = false;
+   media->subtitle_seeking = false;
+   gfx_media_subtitle_publish(&media->subtitle_mailbox, NULL);
+   gfx_media_controls_reset(&media->controls);
+   gfx_media_controls_publish(NULL, &media->mailbox);
+}
+
+static void menu_media_quad(gfx_display_t *display, void *userdata,
+      unsigned dims, const gfx_media_rect_t *rect, float r, float g,
+      float b, float a)
+{
+   float color[16];
+   unsigned i;
+   if (rect->w <= 0 || rect->h <= 0) return;
+   for (i = 0; i < 4; i++)
+   {
+      color[4*i] = r; color[4*i+1] = g;
+      color[4*i+2] = b; color[4*i+3] = a;
+   }
+   gfx_display_draw_quad(display, userdata, dims, rect->x, rect->y,
+         VIDEO_SCALE_PACK(rect->w, rect->h), dims, color, NULL);
+}
+
+void menu_media_controls_time(char *out, size_t size, int64_t us)
+{
+   uint64_t seconds = us > 0 ? (uint64_t)us / 1000000 : 0;
+   snprintf(out, size, "%u:%02u:%02u", (unsigned)(seconds / 3600),
+         (unsigned)((seconds / 60) % 60), (unsigned)(seconds % 60));
+}
+
+static void menu_media_subtitle_draw(menu_media_controls_t *media,
+      gfx_display_t *display, void *userdata, unsigned dims,
+      const font_data_t *font)
+{
+   char wrapped[GFX_MEDIA_SUBTITLE_TEXT_SIZE];
+   char *lines[8];
+   char *line;
+   unsigned count = 0, i;
+   int width = VIDEO_SCALE_W(dims);
+   int height = VIDEO_SCALE_H(dims);
+   int line_height, glyph_width, max_width, bottom;
+   float scale;
+   gfx_media_subtitle_consume(&media->subtitle_mailbox, &media->subtitle_view);
+   if (!media->subtitle_view.text[0] || !font || font->size <= 0.0f
+         || width < 96 || height < 96)
+      return;
+   line_height = height / 28;
+   if (line_height < 12)
+      line_height = 12;
+   scale = line_height * 0.8f / font->size;
+   glyph_width = font_driver_get_message_width((void*)font, "M", 1, scale);
+   if (glyph_width <= 0)
+      return;
+   max_width = width * 4 / 5;
+   wrapped[0] = '\0';
+   word_wrap_wideglyph(wrapped, sizeof(wrapped), media->subtitle_view.text,
+         strlen(media->subtitle_view.text), max_width / glyph_width, 200, 8);
+   line = wrapped;
+   while (*line && count < ARRAY_SIZE(lines))
+   {
+      char *next = strchr(line, '\n');
+      lines[count++] = line;
+      if (!next)
+         break;
+      *next = '\0';
+      line = next + 1;
+   }
+   bottom = media->view.visible ? media->view.layout.panel.y - line_height / 2
+      : height - line_height;
+   for (i = 0; i < count; i++)
+   {
+      gfx_media_rect_t background;
+      int text_width = font_driver_get_message_width((void*)font, lines[i],
+            strlen(lines[i]), scale);
+      int y = bottom - ((int)count - (int)i) * line_height;
+      float line_scale = scale;
+      if (y < line_height)
+         continue;
+      if (text_width > max_width)
+      {
+         line_scale *= (float)max_width / text_width;
+         text_width = max_width;
+      }
+      background.x = (width - text_width) / 2 - line_height / 4;
+      background.y = y;
+      background.w = text_width + line_height / 2;
+      background.h = line_height;
+      menu_media_quad(display, userdata, dims, &background,
+            0.0f, 0.0f, 0.0f, 0.75f);
+      gfx_display_draw_text(font, lines[i], width * 0.5f,
+            y + line_height * 0.8f, dims, 0xffffffffU,
+            TEXT_ALIGN_CENTER, line_scale, false, 0.0f, false);
+   }
+}
+
+void menu_media_controls_frame(menu_media_controls_t *media)
+{
+   gfx_media_controls_consume(&media->mailbox, &media->view);
+}
+
+void menu_media_controls_draw(menu_media_controls_t *media,
+      gfx_display_t *display, void *userdata, unsigned dims,
+      const font_data_t *font)
+{
+   const gfx_media_view_t *view;
+   gfx_media_rect_t bar;
+   char elapsed[24], duration[24], caption[128];
+   char seek_back[16], seek_forward[16], audio_label[16];
+   const char *labels[10];
+   unsigned i;
+   int64_t position;
+   float scale;
+   view = &media->view;
+   menu_media_subtitle_draw(media, display, userdata, dims, font);
+   if (!view->visible || !view->layout.unit) return;
+   menu_media_quad(display, userdata, dims, &view->layout.panel, 0.025f, 0.025f, 0.025f, 0.92f);
+   bar = view->layout.timeline;
+   if (!view->image)
+      menu_media_quad(display, userdata, dims, &bar, 0.3f, 0.3f, 0.3f, 1.0f);
+   position = view->dragging ? view->drag_us : view->playback.position_us;
+   if (view->playback.duration_us > 0)
+   {
+      double fraction = (double)position / (double)view->playback.duration_us;
+      if (fraction < 0.0) fraction = 0.0;
+      if (fraction > 1.0) fraction = 1.0;
+      bar.w = (int)(bar.w * fraction);
+      menu_media_quad(display, userdata, dims, &bar, 0.1f, 0.8f, 0.8f, 1.0f);
+   }
+   if (!font || font->size <= 0.0f) return;
+   scale = view->layout.unit * 0.75f / font->size;
+   menu_media_controls_time(elapsed, sizeof(elapsed), position);
+   menu_media_controls_time(duration, sizeof(duration), view->playback.duration_us);
+   snprintf(caption, sizeof(caption), "%s / %s", elapsed, duration);
+   if (view->audio_track_number)
+      snprintf(caption, sizeof(caption), "%s / %s | A%u %s", elapsed, duration,
+            view->audio_track_number, view->audio_language);
+   if (!view->image)
+      gfx_display_draw_text(font, caption, (float)view->layout.timeline.x,
+         (float)(view->layout.panel.y + view->layout.unit), dims,
+         0xffffffffU, TEXT_ALIGN_LEFT, scale, false, 0.0f, false);
+   labels[0] = view->playback.paused ? ">" : "||";
+   snprintf(seek_back, sizeof(seek_back), "-%u", view->seek_seconds);
+   snprintf(seek_forward, sizeof(seek_forward), "+%u", view->seek_seconds);
+   labels[1] = seek_back; labels[2] = seek_forward; labels[3] = "[]";
+   labels[4] = "|<";
+   labels[5] = ">|";
+   labels[6] = "...";
+   if (view->audio_tracks)
+   {
+      snprintf(audio_label, sizeof(audio_label), "A%u", view->audio_track_number);
+      labels[view->layout.button_count - (view->subtitle_tracks ? 2 : 1) - (view->shaders ? 1 : 0)] = audio_label;
+   }
+   if (view->subtitle_tracks)
+      labels[view->layout.button_count - 1 - (view->shaders ? 1 : 0)] = "CC";
+   if (view->shaders)
+      labels[view->layout.button_count - 1] = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SHADER_OPTIONS);
+   for (i = 0; i < view->layout.button_count; i++)
+   {
+      const gfx_media_rect_t *button = &view->layout.buttons[i];
+      bool enabled = (view->audio_tracks
+            && i + (view->subtitle_tracks ? 2 : 1) + (view->shaders ? 1 : 0) == view->layout.button_count)
+            || (view->subtitle_tracks && i + 1 + (view->shaders ? 1 : 0) == view->layout.button_count)
+            || (view->shaders && i + 1 == view->layout.button_count)
+            || i == 6 || (i >= 4
+            ? (view->directions & (i == 4 ? 1u : 2u)) != 0
+            : !i || view->playback.seekable);
+      bool focused = (view->row_focus && view->focus == i) || view->hover == (int)i;
+      menu_media_quad(display, userdata, dims, button,
+            focused ? 0.05f : 0.16f, focused ? 0.45f : 0.16f,
+            focused ? 0.45f : 0.16f, 1.0f);
+      gfx_display_draw_text(font, labels[i], button->x + button->w * 0.5f,
+            button->y + button->h * 0.8f, dims,
+            enabled ? 0xffffffffU : 0x808080ffU, TEXT_ALIGN_CENTER,
+            scale, false, 0.0f, false);
+   }
+   if (view->subtitle_tracks)
+   {
+      char track[160];
+      int text_width;
+      float track_scale = scale * 0.8f;
+      menu_media_controls_subtitle_caption(&media->subtitle_view, track, sizeof(track));
+      text_width = font_driver_get_message_width((void*)font, track, strlen(track), track_scale);
+      if (text_width > view->layout.timeline.w)
+         track_scale *= (float)view->layout.timeline.w / text_width;
+      gfx_display_draw_text(font, track, (float)view->layout.timeline.x,
+            (float)(view->layout.panel.y + 4 * view->layout.unit), dims,
+            0xffffffffU, TEXT_ALIGN_LEFT, track_scale, false, 0.0f, false);
+   }
+
+}

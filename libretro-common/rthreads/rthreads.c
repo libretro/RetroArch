@@ -28,6 +28,13 @@
 #endif
 #endif
 
+/* Affinity: cpu_set_t, CPU_SET and pthread_setaffinity_np are GNU
+ * extensions, exposed only when this is set before the first system
+ * header. */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -49,13 +56,120 @@
 #endif
 #include <windows.h>
 #endif
-#elif defined(GEKKO)
+#elif defined(GEKKO) && !defined(GEKKO_NATIVE)
 #define USE_GX_THREADS
 #include <gccore.h>
 #include <ogc/lwp.h>
 #include <ogc/mutex.h>
 #include <ogc/cond.h>
 #define STACKSIZE (8 * 1024)
+#elif defined(GEKKO_NATIVE)
+/* os/gekko's own threads under the pthread names used below, so this
+ * builds on every devkitPPC: newlib's pthreads only came with r49. */
+#define USE_GEKKO_THREADS
+#include <errno.h>
+#include <gekko/gekko.h>
+#include <gekko/thread.h>
+#include <retro_inline.h>
+
+typedef gk_thread_t *rthreads_gk_thread_t;
+typedef struct
+{
+   size_t stack_size;
+} rthreads_gk_attr_t;
+
+static INLINE int rthreads_gk_attr_init(rthreads_gk_attr_t *attr)
+{
+   attr->stack_size = 0;
+   return 0;
+}
+
+static INLINE int rthreads_gk_attr_setstacksize(rthreads_gk_attr_t *attr,
+      size_t stack_size)
+{
+   attr->stack_size = stack_size;
+   return 0;
+}
+
+static INLINE int rthreads_gk_create(gk_thread_t **t,
+      const rthreads_gk_attr_t *attr, void *(*fn)(void*), void *arg)
+{
+   *t = gk_thread_create(fn, arg, NULL,
+         (attr && attr->stack_size) ? attr->stack_size : 64 * 1024,
+         GK_PRIO_DEFAULT);
+   return *t ? 0 : EAGAIN;
+}
+
+static INLINE int rthreads_gk_join(gk_thread_t *t)
+{
+   gk_thread_join(t);
+   return 0;
+}
+
+static INLINE int rthreads_gk_detach(gk_thread_t *t)
+{
+   gk_thread_detach(t);
+   return 0;
+}
+
+static INLINE int rthreads_gk_mutex_init(gk_mutex_t *m)
+{
+   m->word = 0;
+   return 0;
+}
+
+static INLINE int rthreads_gk_mutex_lock(gk_mutex_t *m)
+{
+   gk_mutex_lock(m);
+   return 0;
+}
+
+static INLINE int rthreads_gk_mutex_unlock(gk_mutex_t *m)
+{
+   gk_mutex_unlock(m);
+   return 0;
+}
+
+static INLINE int rthreads_gk_cond_init(gk_cond_t *c)
+{
+   c->seq = 0;
+   return 0;
+}
+
+static INLINE int rthreads_gk_cond_signal(gk_cond_t *c)
+{
+   gk_cond_signal(c);
+   return 0;
+}
+
+static INLINE int rthreads_gk_cond_broadcast(gk_cond_t *c)
+{
+   gk_cond_broadcast(c);
+   return 0;
+}
+
+#define pthread_t                       rthreads_gk_thread_t
+#define pthread_attr_t                  rthreads_gk_attr_t
+#define pthread_mutex_t                 gk_mutex_t
+#define pthread_cond_t                  gk_cond_t
+#define pthread_attr_init(a)            rthreads_gk_attr_init(a)
+#define pthread_attr_destroy(a)         ((void)(a))
+#define pthread_attr_setstacksize(a, n) rthreads_gk_attr_setstacksize(a, n)
+#define pthread_create(t, a, fn, arg)   rthreads_gk_create(t, a, fn, arg)
+#define pthread_join(t, r)              rthreads_gk_join(t)
+#define pthread_detach(t)               rthreads_gk_detach(t)
+#define pthread_self()                  gk_thread_self()
+#define pthread_equal(a, b)             ((a) == (b))
+#define pthread_mutex_init(m, a)        rthreads_gk_mutex_init(m)
+#define pthread_mutex_destroy(m)        ((void)(m))
+#define pthread_mutex_lock(m)           rthreads_gk_mutex_lock(m)
+#define pthread_mutex_trylock(m)        gk_mutex_trylock(m)
+#define pthread_mutex_unlock(m)         rthreads_gk_mutex_unlock(m)
+#define pthread_cond_init(c, a)         rthreads_gk_cond_init(c)
+#define pthread_cond_destroy(c)         ((void)(c))
+#define pthread_cond_wait(c, m)         gk_cond_wait(c, m, GK_WAIT_FOREVER)
+#define pthread_cond_signal(c)          rthreads_gk_cond_signal(c)
+#define pthread_cond_broadcast(c)       rthreads_gk_cond_broadcast(c)
 #elif defined(_3DS)
 #define USE_CTR_THREADS
 #include <3ds/thread.h>
@@ -106,6 +220,7 @@
 #elif defined(__SWITCH__)
 #define USE_SWITCH_THREADS
 #include <switch.h>
+#include <retro_horizon.h>
 #define STACKSIZE (128 * 1024)
 #elif defined(VITA)
 #define USE_VITA_THREADS
@@ -131,6 +246,12 @@
 #else
 #include <pthread.h>
 #include <time.h>
+#if (defined(__FreeBSD__) && !defined(__ORBIS__) && !defined(ORBIS)) \
+      || defined(__OpenBSD__) || defined(__DragonFly__)
+/* pthread_set_name_np() lives here, not in pthread.h.  The PS4 toolchain
+ * defines __FreeBSD__ but Sony's libc ships no pthread_np.h. */
+#include <pthread_np.h>
+#endif
 #endif
 
 #if defined(USE_CTR_THREADS) && !defined(USE_CTRULIB_2)
@@ -271,6 +392,7 @@ typedef sys_lwcond_attr_t rthreads_ps3_lwcond_attr_t;
 #define rthreads_ps3_thread_exit        sysThreadExit
 #define rthreads_ps3_thread_get_id      sysThreadGetId
 #define rthreads_ps3_thread_get_prio    sysThreadGetPriority
+#define rthreads_ps3_thread_yield       sysThreadYield
 #define rthreads_ps3_thread_set_prio    sysThreadSetPriority
 #define rthreads_ps3_lwmutex_create     sysLwMutexCreate
 #define rthreads_ps3_lwmutex_destroy    sysLwMutexDestroy
@@ -293,6 +415,7 @@ typedef sys_lwcond_attribute_t rthreads_ps3_lwcond_attr_t;
 
 #define RTHREADS_PS3_JOINABLE           SYS_PPU_THREAD_CREATE_JOINABLE
 #define rthreads_ps3_thread_create      sys_ppu_thread_create
+#define rthreads_ps3_thread_yield       sys_ppu_thread_yield
 #define rthreads_ps3_thread_join        sys_ppu_thread_join
 #define rthreads_ps3_thread_detach      sys_ppu_thread_detach
 #define rthreads_ps3_thread_exit        sys_ppu_thread_exit
@@ -327,9 +450,12 @@ typedef sys_lwcond_attribute_t rthreads_ps3_lwcond_attr_t;
 #include <sys/prctl.h>
 #endif
 
-#if defined(__ANDROID__)
+#if defined(__linux__) && !defined(USE_WIN32_THREADS)
 #include <sys/resource.h>
 #include <unistd.h>
+#if !defined(__ANDROID__) && defined(RLIMIT_RTPRIO) && defined(RLIMIT_NICE)
+#define RTHREADS_HAVE_PRIO_RLIMITS 1
+#endif
 #endif
 
 /* Linux: scond goes straight to the futex. The case for it on Android
@@ -378,6 +504,7 @@ extern long syscall(long number, ...);
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <mach/thread_policy.h>
+#include <sys/sysctl.h> /* sthread_get_core_topology */
 #include <TargetConditionals.h>
 #include <AvailabilityMacros.h> /* MAC_OS_X_VERSION_MIN_REQUIRED (since 10.2) */
 /* The pthread QoS override API (pthread_override_qos_class_start_np, used by
@@ -488,16 +615,24 @@ struct sthread
 #endif
 };
 
+#if defined(USE_WIN32_THREADS)
+#define SLOCK_LOCKED 1
+#define SLOCK_QUEUED 2   /* waiters may be on the list: unlock looks */
+#endif
+
 struct slock
 {
 #if defined(USE_WIN32_THREADS)
-   CRITICAL_SECTION lock;
+   /* A lock word and a list of parked waiters, each a block on its
+    * waiter's stack, woken one at a time and slept on as scond's are */
+   retro_atomic_ptr_t head;   /* struct scond_waiter * | SCOND_HEAD_LOCK */
+   retro_atomic_int_t state;  /* SLOCK_LOCKED | SLOCK_QUEUED */
 #elif defined(USE_GX_THREADS)
    mutex_t lock;
 #elif defined(USE_CTR_THREADS)
    LightLock lock;
 #elif defined(USE_PSP_THREADS)
-   SceUID lock;
+   SceLwMutexWorkarea lock;   /* taken in user mode unless contended */
 #elif defined(USE_VITA_THREADS)
    SceKernelLwMutexWork lock;
 #elif defined(USE_WIIU_THREADS)
@@ -505,7 +640,12 @@ struct slock
 #elif defined(USE_SWITCH_THREADS)
    Mutex lock;
 #elif defined(USE_PS2_THREADS)
-   s32 lock;   /* binary semaphore */
+   /* A lock word and a FIFO of sleeping waiters, all moved with
+    * interrupts masked: the uncontended paths make no syscall, and an
+    * unlock hands the lock straight to the first waiter */
+   struct ps2_cond_waiter *head;
+   struct ps2_cond_waiter *tail;
+   int locked;
 #elif defined(USE_PS3_THREADS)
    sys_lwmutex_t lock;
 #else
@@ -576,12 +716,22 @@ enum scond_spin_kind
    SCOND_SPIN_UMWAIT
 };
 
-typedef LONG (NTAPI *scond_nt_wait_alert_t)(void *hint, LARGE_INTEGER *timeout);
+typedef LONG (NTAPI *scond_nt_wait_alert_t)(volatile void *hint,
+      LARGE_INTEGER *timeout);
 typedef LONG (NTAPI *scond_nt_alert_tid_t)(HANDLE tid);
 typedef LONG (NTAPI *scond_nt_keyed_t)(HANDLE h, void *key, BOOLEAN alertable,
       LARGE_INTEGER *timeout);
 typedef LONG (NTAPI *scond_nt_create_keyed_t)(HANDLE *h, ULONG access,
       void *attr, ULONG flags);
+
+typedef HANDLE (WINAPI *scond_create_timer_ex_t)(LPSECURITY_ATTRIBUTES,
+      LPCWSTR, DWORD, DWORD);
+/* The APC routine and its argument are always NULL here, so they are
+ * typed as LPVOID rather than depending on PTIMERAPCROUTINE */
+typedef BOOL (WINAPI *scond_set_timer_t)(HANDLE, const LARGE_INTEGER*, LONG,
+      LPVOID, LPVOID, BOOL);
+#define SCOND_TIMER_HIGH_RESOLUTION 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */
+#define SCOND_TIMER_ALL_ACCESS      0x001F0003 /* TIMER_ALL_ACCESS */
 
 static struct
 {
@@ -596,9 +746,21 @@ static struct
    unsigned spin_cycles;       /* TSC bound for the hardware waits */
    unsigned spin_iters;        /* iteration bound for the pause loop */
    DWORD tls_event;
+   /* Bounded waits: a kernel timeout ends on the system timer's tick,
+    * 15.6 ms unless something in the process has lowered it, so a
+    * bounded wait also sleeps on a high resolution waitable timer, one
+    * per thread, together with the thread's event. Unset where the
+    * timer cannot be had (before Windows 10 1803): the kernel timeout
+    * then bounds the wait, as before. */
+   scond_create_timer_ex_t create_timer_ex;
+   scond_set_timer_t       set_timer;
+   DWORD                   tls_timer;
+   bool                    hires;
 } scond_g;
 
 static void scond_global_init(void);
+static void slock_lock_slow(slock_t *lock);
+static void slock_unlock_slow(slock_t *lock);
 #endif
 
 #ifdef USE_WIIU_THREADS
@@ -639,8 +801,8 @@ struct scond
 #elif defined(USE_CTR_THREADS)
    CondVar cond;
 #elif defined(USE_PSP_THREADS)
-   SceUID gate;   /* binary semaphore guarding waiters */
-   SceUID sema;   /* wait tokens, one credit per wake  */
+   SceLwMutexWorkarea gate;   /* guards waiters */
+   SceUID sema;               /* wait tokens, one credit per wake */
    int waiters;
 #elif defined(USE_VITA_THREADS)
    SceKernelLwCondWork work;
@@ -772,6 +934,73 @@ static bool ps2_cond_withdraw(scond_t *cond, struct ps2_cond_waiter *w)
    EIntr();
    return cur != NULL;
 }
+
+/* Queues w behind the holder; false if the lock came free first and
+ * was taken instead. */
+static bool ps2_slock_enqueue(slock_t *lock, struct ps2_cond_waiter *w)
+{
+   int ie;
+   w->next  = NULL;
+   w->fired = 0;
+   w->tid   = GetThreadId();
+   ie       = DIntr();
+   if (!lock->locked)
+   {
+      lock->locked = 1;
+      if (ie)
+         EIntr();
+      return false;
+   }
+   if (lock->tail)
+      lock->tail->next = w;
+   else
+      lock->head       = w;
+   lock->tail          = w;
+   if (ie)
+      EIntr();
+   return true;
+}
+
+/* Sleeps until an unlock has handed the caller the lock. Every
+ * handoff issues exactly one wakeup, so at least one sleep is always
+ * taken even with the flag already set: that wakeup is never left
+ * banked to end a later sleep early. The fired flag, not the wakeup,
+ * is the handoff, so a stray banked by anything else costs one more
+ * sleep. */
+static void ps2_slock_lock_slow(slock_t *lock)
+{
+   struct ps2_cond_waiter w;
+   if (ps2_slock_enqueue(lock, &w))
+      do
+      {
+         SleepThread();
+      } while (!w.fired);
+}
+
+/* The lock stays held across a handoff: the first waiter is unlinked,
+ * marked and woken as its new owner. */
+static void ps2_slock_unlock(slock_t *lock)
+{
+   struct ps2_cond_waiter *w;
+   s32 tid = -1;
+   int ie  = DIntr();
+   if ((w = lock->head))
+   {
+      tid        = w->tid;
+      lock->head = w->next;
+      if (!lock->head)
+         lock->tail = NULL;
+      /* The node vanishes with its waiter once marked; the id was
+       * taken first. */
+      w->fired   = 1;
+   }
+   else
+      lock->locked = 0;
+   if (ie)
+      EIntr();
+   if (tid >= 0)
+      WakeupThread(tid);
+}
 #endif
 
 #ifdef USE_SWITCH_THREADS
@@ -783,6 +1012,36 @@ static bool ps2_cond_withdraw(scond_t *cond, struct ps2_cond_waiter *w)
  * call. */
 static Mutex     switch_reap_lock;
 static sthread_t *switch_reap_list;
+
+static retro_atomic_int_t switch_next_core;
+
+/* A core the process may run on other than the creator's, in turn, so
+ * a worker never waits behind the thread that runs the emulator flat
+ * out; -2 (the default core) when there is no other. */
+static int switch_worker_core(void)
+{
+   uint64_t mask = 0;
+   uint32_t rc;
+   int self;
+   int n    = 0;
+   int pick;
+   int i;
+   RETRO_HORIZON_CORE_MASK(rc, mask);
+   if (rc)
+      return -2;
+   RETRO_HORIZON_CURRENT_CORE(self);
+   mask &= ~((uint64_t)1 << self);
+   for (i = 0; i < 64; i++)
+      n += (int)((mask >> i) & 1);
+   if (!n)
+      return -2;
+   pick = (int)((unsigned)retro_atomic_fetch_add_int(
+            &switch_next_core, 1) % (unsigned)n);
+   for (i = 0; i < 64; i++)
+      if (((mask >> i) & 1) && !pick--)
+         return i;
+   return -2;
+}
 
 static void switch_reap(void)
 {
@@ -891,9 +1150,22 @@ static void *thread_wrap(void *data_)
 }
 #endif
 
+static sthread_t *sthread_create_ex(void (*thread_func)(void*),
+      void *userdata, int thread_priority, size_t stack_size);
+
 sthread_t *sthread_create(void (*thread_func)(void*), void *userdata)
 {
-   return sthread_create_with_priority(thread_func, userdata, 0);
+   return sthread_create_ex(thread_func, userdata, 0, 0);
+}
+
+sthread_t *sthread_create_with_priority(void (*thread_func)(void*), void *userdata, int thread_priority)
+{
+   return sthread_create_ex(thread_func, userdata, thread_priority, 0);
+}
+
+sthread_t *sthread_create_with_stack_size(void (*thread_func)(void*), void *userdata, size_t stack_size)
+{
+   return sthread_create_ex(thread_func, userdata, 0, stack_size);
 }
 
 #if !defined(USE_WIN32_THREADS) && !defined(USE_GX_THREADS) \
@@ -905,8 +1177,15 @@ sthread_t *sthread_create(void (*thread_func)(void*), void *userdata)
 #define HAVE_THREAD_ATTR
 #endif
 
-sthread_t *sthread_create_with_priority(void (*thread_func)(void*), void *userdata, int thread_priority)
+static sthread_t *sthread_create_ex(void (*thread_func)(void*),
+      void *userdata, int thread_priority, size_t stack_size)
 {
+#if defined(STACKSIZE)
+   /* 0 keeps the backend's own default. This is the console case: each
+    * takes a size at create, and STACKSIZE is its default. Windows takes
+    * stack_size directly and pthread takes it through the attr. */
+   const size_t stack       = stack_size ? stack_size : (size_t)STACKSIZE;
+#endif
 #ifdef HAVE_THREAD_ATTR
    pthread_attr_t thread_attr;
    bool thread_attr_needed  = false;
@@ -933,7 +1212,7 @@ sthread_t *sthread_create_with_priority(void (*thread_func)(void*), void *userda
 
 #if defined(USE_WIN32_THREADS)
    thread->id               = 0;
-   thread->thread           = CreateThread(NULL, 0, thread_wrap,
+   thread->thread           = CreateThread(NULL, stack_size, thread_wrap,
          data, 0, &thread->id);
    thread_created           = !!thread->thread;
 #elif defined(USE_GX_THREADS)
@@ -945,7 +1224,7 @@ sthread_t *sthread_create_with_priority(void (*thread_func)(void*), void *userda
          prio        = (u8)(1 + ((thread_priority - 1) * 126) / 99);
       thread->id     = LWP_THREAD_NULL;
       thread_created = LWP_CreateThread(&thread->id, thread_wrap,
-            data, NULL, STACKSIZE, prio) == 0;
+            data, NULL, stack, prio) == 0;
    }
 #elif defined(USE_CTR_THREADS)
    {
@@ -974,7 +1253,7 @@ sthread_t *sthread_create_with_priority(void (*thread_func)(void*), void *userda
          prio        = 0x3F;
 
       thread->id     = threadCreate(thread_wrap, data,
-            STACKSIZE, prio, core_id, false);
+            stack, prio, core_id, false);
       thread_created = !!thread->id;
    }
 #elif defined(USE_PSP_THREADS)
@@ -1008,7 +1287,7 @@ sthread_t *sthread_create_with_priority(void (*thread_func)(void*), void *userda
 
       thread->start   = start;
       thread->id      = sceKernelCreateThread("rarch_thread",
-            psp_thread_wrap, prio, STACKSIZE,
+            psp_thread_wrap, prio, stack,
             PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU, NULL);
       if (thread->id >= 0)
       {
@@ -1039,7 +1318,7 @@ sthread_t *sthread_create_with_priority(void (*thread_func)(void*), void *userda
       thread->id       = -1;
       thread->done     = -1;
       retro_atomic_int_init(&thread->state, 0);
-      thread->stack    = memalign(16, STACKSIZE);
+      thread->stack    = memalign(16, stack);
       if (!thread->stack)
       {
          free(thread);
@@ -1064,7 +1343,7 @@ sthread_t *sthread_create_with_priority(void (*thread_func)(void*), void *userda
       memset(&th, 0, sizeof(th));
       th.func             = (void*)ps2_thread_wrap;
       th.stack            = thread->stack;
-      th.stack_size       = STACKSIZE;
+      th.stack_size       = stack;
       th.gp_reg           = &_gp;
       th.initial_priority = prio;
       if (thread->done >= 0)
@@ -1089,11 +1368,14 @@ sthread_t *sthread_create_with_priority(void (*thread_func)(void*), void *userda
        * within whatever band the process is allowed; 0x2C is where
        * the main thread runs. Workers inherit the creator's priority,
        * and an explicit rthreads priority maps across 0x1C..0x3F,
-       * falling back to inheriting if the kernel refuses it. libnx
-       * allocates and maps the stack itself, so the thread lands on
-       * the process's default core. */
+       * falling back to inheriting if the kernel refuses it. Equal
+       * priorities do not time-slice on a core, so a worker sharing
+       * the creator's would wait for it to block: it goes to another
+       * core the process may use. libnx allocates and maps the stack
+       * itself. */
       s32 prio = 0x2C;
       Result rc;
+      int core = switch_worker_core();
 
       switch_reap();
       svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
@@ -1101,14 +1383,17 @@ sthread_t *sthread_create_with_priority(void (*thread_func)(void*), void *userda
       {
          s32 want = 0x3F - ((thread_priority - 1) * (0x3F - 0x1C)) / 99;
          rc       = threadCreate(&thread->t, thread_wrap, data,
-               NULL, STACKSIZE, want, -2);
+               NULL, stack, want, core);
          if (R_FAILED(rc))
             rc    = threadCreate(&thread->t, thread_wrap, data,
-                  NULL, STACKSIZE, prio, -2);
+                  NULL, stack, prio, core);
       }
       else
          rc       = threadCreate(&thread->t, thread_wrap, data,
-               NULL, STACKSIZE, prio, -2);
+               NULL, stack, prio, core);
+      if (R_FAILED(rc) && core != -2)
+         rc = threadCreate(&thread->t, thread_wrap, data,
+               NULL, stack, prio, -2);
 
       if (R_SUCCEEDED(rc))
       {
@@ -1128,7 +1413,7 @@ sthread_t *sthread_create_with_priority(void (*thread_func)(void*), void *userda
        * top, since PowerPC stacks grow down. */
       int32_t prio;
       uint8_t *block = (uint8_t*)memalign(16,
-            sizeof(OSThread) + STACKSIZE);
+            sizeof(OSThread) + stack);
 
       if (!block)
       {
@@ -1148,7 +1433,7 @@ sthread_t *sthread_create_with_priority(void (*thread_func)(void*), void *userda
 
       thread->id = (OSThread*)block;
       if (OSCreateThread(thread->id, thread_wrap, 0, (char*)data,
-            block + sizeof(OSThread) + STACKSIZE, STACKSIZE, prio,
+            block + sizeof(OSThread) + stack, stack, prio,
             OS_THREAD_ATTRIB_AFFINITY_ANY))
       {
          OSSetThreadDeallocator(thread->id, wiiu_thread_dealloc);
@@ -1189,7 +1474,7 @@ sthread_t *sthread_create_with_priority(void (*thread_func)(void*), void *userda
 
       thread->start   = start;
       thread->id      = sceKernelCreateThread("rarch_thread",
-            psp_thread_wrap, prio, STACKSIZE, 0, 0, NULL);
+            psp_thread_wrap, prio, stack, 0, 0, NULL);
       if (thread->id >= 0)
       {
          if (sceKernelStartThread(thread->id, sizeof(start), &start) >= 0)
@@ -1226,7 +1511,7 @@ sthread_t *sthread_create_with_priority(void (*thread_func)(void*), void *userda
 #else
             (uint64_t)(uintptr_t)data,
 #endif
-            prio, STACKSIZE, RTHREADS_PS3_JOINABLE,
+            prio, stack, RTHREADS_PS3_JOINABLE,
             (char*)"rarch_thread") == 0;
    }
 #else
@@ -1234,6 +1519,8 @@ sthread_t *sthread_create_with_priority(void (*thread_func)(void*), void *userda
 #ifdef HAVE_THREAD_ATTR
    pthread_attr_init(&thread_attr);
 
+   /* os/gekko's threads take no scheduling policy. */
+#ifndef GEKKO_NATIVE
    if ((thread_priority >= 1) && (thread_priority <= 100))
    {
       struct sched_param sp;
@@ -1244,12 +1531,20 @@ sthread_t *sthread_create_with_priority(void (*thread_func)(void*), void *userda
 
       thread_attr_needed = true;
    }
+#endif
 
 #if defined(__APPLE__)
    /* Default stack size on Apple is 512Kb;
-    * for PS2 disc scanning and other reasons, we'd like 2MB. */
-   pthread_attr_setstacksize(&thread_attr , 0x200000 );
+    * for PS2 disc scanning and other reasons, we'd like 2MB. A caller
+    * asking for more than that gets it below. */
+   pthread_attr_setstacksize(&thread_attr, stack_size > 0x200000 ? stack_size : 0x200000);
    thread_attr_needed = true;
+#else
+   if (stack_size)
+   {
+      pthread_attr_setstacksize(&thread_attr, stack_size);
+      thread_attr_needed = true;
+   }
 #endif
 
    if (thread_attr_needed)
@@ -1273,19 +1568,84 @@ sthread_t *sthread_create_with_priority(void (*thread_func)(void*), void *userda
 }
 
 #ifdef RTHREADS_HAVE_AFFINITY
-/* The set of CPUs whose maximum frequency matches the highest in the
- * system, intersected with what this thread may already run on.
- * Computed once; on a homogeneous part it comes out equal to the
- * allowed set and the pin is skipped. */
-static unsigned long rthreads_fast_mask[4];
+/* The fast cores of an asymmetric part, intersected with what this
+ * thread may already run on. Computed once; on a homogeneous part it
+ * comes out equal to the allowed set and the pin is skipped.
+ *
+ * The class of each processor comes from cpu_class.h, the same read
+ * cpu_features_get_processor_order() ranks by, so a thread pinned
+ * here and one a core pins to "the strongest processor" agree on
+ * which silicon that is. */
+#if defined(RTHREADS_CPU_SYSFS) && !defined(CPU_CLASS_SYSFS)
+#define CPU_CLASS_SYSFS RTHREADS_CPU_SYSFS
+#endif
+#include "../features/cpu_class.h"
+
+#define RTHREADS_MASK_WORDS 4
+#define RTHREADS_MASK_BITS  (RTHREADS_MASK_WORDS * 8 * (int)sizeof(unsigned long))
+
+static unsigned long rthreads_fast_mask[RTHREADS_MASK_WORDS];
 static int           rthreads_fast_state; /* 0 unknown, 1 pin, -1 no-op */
+
+#define RTHREADS_MASK_TEST(m, i) \
+   (((m)[(i) / (8 * sizeof(unsigned long))] >> ((i) % (8 * sizeof(unsigned long)))) & 1ul)
+#define RTHREADS_MASK_SET(m, i) \
+   ((m)[(i) / (8 * sizeof(unsigned long))] |= 1ul << ((i) % (8 * sizeof(unsigned long))))
+
+/* Marks in cls every processor of the highest class; returns whether
+ * the platform published any class at all. */
+static bool rthreads_read_fast_class(unsigned long *cls)
+{
+   unsigned char klass[CPU_CLASS_MAX_IDS];
+   unsigned char best = 0;
+   size_t        i, n = cpu_class_read(klass, sizeof(klass));
+
+   memset(cls, 0, RTHREADS_MASK_WORDS * sizeof(unsigned long));
+   if (!n)
+      return false;
+   for (i = 0; i < n; i++)
+      if (klass[i] > best)
+         best = klass[i];
+   for (i = 0; i < n && i < (size_t)RTHREADS_MASK_BITS; i++)
+      if (klass[i] == best)
+         RTHREADS_MASK_SET(cls, i);
+   return true;
+}
+
+/* Classifies the system's cores into fast, intersects with allowed,
+ * and stores the result in fast. Returns 1 when the thread should be
+ * pinned to fast and -1 when it should be left alone: nothing was
+ * readable, every allowed CPU is a fast one (a homogeneous part, or
+ * an affinity already inside the fast set), or none is. */
+static int rthreads_classify_fast_cores(const unsigned long *allowed,
+      unsigned long *fast)
+{
+   unsigned long cls[RTHREADS_MASK_WORDS];
+   unsigned      i;
+   bool          any = false, all = true;
+
+   memset(fast, 0, RTHREADS_MASK_WORDS * sizeof(unsigned long));
+   if (!rthreads_read_fast_class(cls))
+      return -1;
+
+   for (i = 0; i < (unsigned)RTHREADS_MASK_BITS; i++)
+   {
+      if (!RTHREADS_MASK_TEST(allowed, i))
+         continue;
+      if (RTHREADS_MASK_TEST(cls, i))
+      {
+         RTHREADS_MASK_SET(fast, i);
+         any = true;
+      }
+      else
+         all = false;
+   }
+   return (any && !all) ? 1 : -1;
+}
 
 static void rthreads_find_fast_cores(void)
 {
-   unsigned long allowed[4];
-   unsigned long best = 0;
-   unsigned      i;
-   int           ncpu = (int)(sizeof(allowed) * 8);
+   unsigned long allowed[RTHREADS_MASK_WORDS];
 
    memset(allowed, 0, sizeof(allowed));
    if (syscall(__NR_sched_getaffinity, 0, sizeof(allowed), allowed) <= 0)
@@ -1293,37 +1653,54 @@ static void rthreads_find_fast_cores(void)
       rthreads_fast_state = -1;
       return;
    }
-   memset(rthreads_fast_mask, 0, sizeof(rthreads_fast_mask));
-   for (i = 0; i < (unsigned)ncpu; i++)
+   rthreads_fast_state = rthreads_classify_fast_cores(allowed, rthreads_fast_mask);
+}
+
+/* Counts the physical cores in allowed, split by class. A core is the
+ * set in its thread_siblings_list; without topology files every CPU
+ * is its own core. Without a readable class every core is fast.
+ * Returns whether any allowed CPU was found. */
+static bool rthreads_count_cores_masked(const unsigned long *allowed,
+      unsigned *fast, unsigned *slow)
+{
+   unsigned long cls[RTHREADS_MASK_WORDS];
+   unsigned long seen[RTHREADS_MASK_WORDS];
+   bool          have_cls = rthreads_read_fast_class(cls);
+   unsigned      i, n = 0;
+
+   *fast = *slow = 0;
+   memset(seen, 0, sizeof(seen));
+   for (i = 0; i < (unsigned)RTHREADS_MASK_BITS; i++)
    {
-      char path[96];
-      FILE *f;
-      unsigned long khz = 0;
-      if (!(allowed[i / (8 * sizeof(unsigned long))]
-               & (1ul << (i % (8 * sizeof(unsigned long))))))
+      char          path[512];
+      unsigned char sibs[CPU_CLASS_MAX_IDS];
+      unsigned      j;
+      bool          core_fast = false;
+
+      if (!RTHREADS_MASK_TEST(allowed, i) || RTHREADS_MASK_TEST(seen, i))
          continue;
-      sprintf(path, RTHREADS_CPU_SYSFS "/cpu%u/cpufreq/cpuinfo_max_freq", i);
-      f = fopen(path, "r");
-      if (!f)
-         continue;
-      if (fscanf(f, "%lu", &khz) != 1)
-         khz = 0;
-      fclose(f);
-      if (khz > best)
+      n++;
+      /* The core is fast if any of its allowed threads is. */
+      memset(sibs, 0, sizeof(sibs));
+      snprintf(path, sizeof(path),
+            CPU_CLASS_SYSFS "/cpu%u/topology/thread_siblings_list", i);
+      if (!cpu_class_sysfs_cpulist(path, sibs, sizeof(sibs)))
+         sibs[i] = 1;
+      for (j = 0; j < (unsigned)RTHREADS_MASK_BITS && j < CPU_CLASS_MAX_IDS; j++)
       {
-         best = khz;
-         memset(rthreads_fast_mask, 0, sizeof(rthreads_fast_mask));
+         if (!sibs[j])
+            continue;
+         RTHREADS_MASK_SET(seen, j);
+         if (RTHREADS_MASK_TEST(allowed, j)
+               && (!have_cls || RTHREADS_MASK_TEST(cls, j)))
+            core_fast = true;
       }
-      if (khz && khz == best)
-         rthreads_fast_mask[i / (8 * sizeof(unsigned long))]
-            |= 1ul << (i % (8 * sizeof(unsigned long)));
+      if (core_fast)
+         (*fast)++;
+      else
+         (*slow)++;
    }
-   /* Nothing readable, or every allowed CPU is a fast one: leave the
-    * thread where the scheduler puts it. */
-   if (!best || !memcmp(rthreads_fast_mask, allowed, sizeof(allowed)))
-      rthreads_fast_state = -1;
-   else
-      rthreads_fast_state = 1;
+   return n > 0;
 }
 #endif
 
@@ -1401,22 +1778,151 @@ static void rthreads_find_fast_cores(void)
 }
 #endif
 
+#ifdef USE_WIN32_THREADS
+/* Physical cores by class. CPU Sets carry CoreIndex (offset 15) and
+ * EfficiencyClass (offset 18) per logical processor: one core per
+ * (Group, CoreIndex), fast when its class is the highest present.
+ * Before CPU Sets (Windows 10 1607) GetLogicalProcessorInformation
+ * counts cores and every one is fast. */
+static bool rthreads_win32_core_topology(unsigned *fast, unsigned *slow)
+{
+   HMODULE k32                    = GetModuleHandleA("kernel32.dll");
+   rthreads_get_cpusets_t getinfo = NULL;
+   unsigned char *buf             = NULL;
+   ULONG len                      = 0;
+   ULONG off;
+   BYTE  best                     = 0;
+   unsigned short key[256];
+   BYTE           keycls[256];
+   unsigned       nkey            = 0, i;
+
+   *fast = *slow = 0;
+   if (k32)
+      getinfo = (rthreads_get_cpusets_t)(void (*)(void))
+         GetProcAddress(k32, "GetSystemCpuSetInformation");
+   if (getinfo)
+   {
+      getinfo(NULL, 0, &len, GetCurrentProcess(), 0);
+      if (len && (buf = (unsigned char*)malloc(len))
+            && getinfo(buf, len, &len, GetCurrentProcess(), 0))
+      {
+         for (off = 0; off + 20 <= len; )
+         {
+            DWORD size = *(DWORD*)(buf + off);
+            if (size < 20)
+               break;
+            if (*(DWORD*)(buf + off + 4) == 0)
+            {
+               unsigned short k = (unsigned short)
+                  ((*(WORD*)(buf + off + 12) << 8) | buf[off + 15]);
+               BYTE cls         = buf[off + 18];
+               for (i = 0; i < nkey; i++)
+                  if (key[i] == k)
+                     break;
+               if (i == nkey && nkey < sizeof(key) / sizeof(key[0]))
+               {
+                  key[nkey]    = k;
+                  keycls[nkey] = cls;
+                  nkey++;
+               }
+               else if (i < nkey && cls > keycls[i])
+                  keycls[i] = cls;
+               if (cls > best)
+                  best = cls;
+            }
+            off += size;
+         }
+      }
+      if (buf)
+         free(buf);
+      if (nkey)
+      {
+         for (i = 0; i < nkey; i++)
+         {
+            if (keycls[i] == best)
+               (*fast)++;
+            else
+               (*slow)++;
+         }
+         return true;
+      }
+   }
+   /* Windows 7 to 10 1511: no core classes. */
+   {
+      SYSTEM_LOGICAL_PROCESSOR_INFORMATION *info = NULL;
+      DWORD n = 0;
+      GetLogicalProcessorInformation(NULL, &n);
+      if (n && (info = (SYSTEM_LOGICAL_PROCESSOR_INFORMATION*)malloc(n)))
+      {
+         if (GetLogicalProcessorInformation(info, &n))
+         {
+            DWORD c;
+            for (c = 0; c < n / sizeof(*info); c++)
+               if (info[c].Relationship == RelationProcessorCore)
+                  (*fast)++;
+         }
+         free(info);
+      }
+   }
+   return *fast > 0;
+}
+#endif
+
+bool sthread_get_core_topology(unsigned *fast, unsigned *slow)
+{
+#if defined(RTHREADS_HAVE_AFFINITY)
+   unsigned long allowed[RTHREADS_MASK_WORDS];
+   memset(allowed, 0, sizeof(allowed));
+   if (syscall(__NR_sched_getaffinity, 0, sizeof(allowed), allowed) <= 0)
+      return false;
+   return rthreads_count_cores_masked(allowed, fast, slow);
+#elif defined(USE_WIN32_THREADS)
+   return rthreads_win32_core_topology(fast, slow);
+#elif defined(__APPLE__)
+   /* macOS 12 / iOS 15 publish the per-level physical counts on Apple
+    * silicon (level 0 is the performance cluster); older systems and
+    * Intel Macs have only the total, and every core is fast. */
+   int    p = 0, e = 0, t = 0;
+   size_t l = sizeof(int);
+   if (   sysctlbyname("hw.perflevel0.physicalcpu", &p, &l, NULL, 0) == 0
+       && p > 0)
+   {
+      l = sizeof(int);
+      if (sysctlbyname("hw.perflevel1.physicalcpu", &e, &l, NULL, 0) != 0)
+         e = 0;
+      *fast = (unsigned)p;
+      *slow = (unsigned)(e > 0 ? e : 0);
+      return true;
+   }
+   l = sizeof(int);
+   if (sysctlbyname("hw.physicalcpu", &t, &l, NULL, 0) == 0 && t > 0)
+   {
+      *fast = (unsigned)t;
+      *slow = 0;
+      return true;
+   }
+   return false;
+#else
+   (void)fast;
+   (void)slow;
+   return false;
+#endif
+}
+
 bool sthread_prefer_fast_cores(void)
 {
 #if defined(RTHREADS_HAVE_AFFINITY)
    if (!rthreads_fast_state)
       rthreads_find_fast_cores();
-   if (rthreads_fast_state < 0)
-      return false;
-   return syscall(__NR_sched_setaffinity, 0,
-         sizeof(rthreads_fast_mask), rthreads_fast_mask) == 0;
+   if (rthreads_fast_state >= 0)
+      return syscall(__NR_sched_setaffinity, 0,
+            sizeof(rthreads_fast_mask), rthreads_fast_mask) == 0;
 #elif defined(USE_WIN32_THREADS)
    if (!rthreads_fast_state)
       rthreads_find_fast_cores();
-   if (rthreads_fast_state < 0)
-      return false;
-   return rthreads_set_cpusets(GetCurrentThread(),
-         rthreads_fast_ids, rthreads_fast_count) != 0;
+   if (rthreads_fast_state >= 0)
+      return rthreads_set_cpusets(GetCurrentThread(),
+            rthreads_fast_ids, rthreads_fast_count) != 0;
 #elif defined(RTHREADS_HAVE_QOS_OVERRIDE)
    /* Apple silicon offers no affinity; quality of service is what
     * steers a thread onto the performance cores. */
@@ -1427,9 +1933,8 @@ bool sthread_prefer_fast_cores(void)
     * application thread there. */
    return OSSetThreadAffinity(OSGetCurrentThread(),
          OS_THREAD_ATTRIB_AFFINITY_CPU1) != FALSE;
-#else
-   return false;
 #endif
+   return false;
 }
 
 bool sthread_raise_current_priority(void)
@@ -1536,19 +2041,62 @@ bool sthread_raise_current_priority(void)
    /* Real-time round-robin at a middling priority: above every
     * time-shared thread, below anything the system runs at the top of
     * the band. Distributions that grant the audio group an rtprio
-    * limit allow this without root; where it is refused the thread
+    * limit allow this without root. Linux then falls back to what the
+    * process's rlimits allow; where nothing is granted the thread
     * simply keeps its default, which is the caller's contract. */
-   struct sched_param sp;
-   int lo  = sched_get_priority_min(SCHED_RR);
-   int hi  = sched_get_priority_max(SCHED_RR);
-   memset(&sp, 0, sizeof(sp));
-   if (lo < 0 || hi < lo)
-      return false;
-   sp.sched_priority = lo + (hi - lo) / 2;
-   return pthread_setschedparam(pthread_self(), SCHED_RR, &sp) == 0;
-#else
-   return false;
+   {
+      struct sched_param sp;
+      int lo  = sched_get_priority_min(SCHED_RR);
+      int hi  = sched_get_priority_max(SCHED_RR);
+#if defined(RTHREADS_HAVE_PRIO_RLIMITS)
+      struct rlimit rl;
+      int nice_floor;
+      int nice_now;
 #endif
+      memset(&sp, 0, sizeof(sp));
+      if (lo >= 0 && hi >= lo)
+      {
+         sp.sched_priority = lo + (hi - lo) / 2;
+         if (pthread_setschedparam(pthread_self(), SCHED_RR, &sp) == 0)
+            return true;
+#if defined(RTHREADS_HAVE_PRIO_RLIMITS)
+         /* Without CAP_SYS_NICE a thread may take any real-time
+          * priority up to its RLIMIT_RTPRIO, so a limit below the
+          * middle of the band is asked for as it stands. */
+         if (     getrlimit(RLIMIT_RTPRIO, &rl) == 0
+               && rl.rlim_cur != RLIM_INFINITY
+               && rl.rlim_cur >= (rlim_t)lo
+               && rl.rlim_cur <  (rlim_t)sp.sched_priority)
+         {
+            sp.sched_priority = (int)rl.rlim_cur;
+            if (pthread_setschedparam(pthread_self(), SCHED_RR, &sp) == 0)
+               return true;
+         }
+#endif
+      }
+#if defined(RTHREADS_HAVE_PRIO_RLIMITS)
+      /* With real time refused, a thread may still lower its own nice
+       * value as far as 20 - RLIMIT_NICE; on Linux the nice value
+       * belongs to the thread, named by its tid. -11 is the level a
+       * sound server takes when it cannot have real time. */
+      if (getrlimit(RLIMIT_NICE, &rl) != 0 || rl.rlim_cur == 0)
+         return false;
+      nice_floor = -11;
+      if (rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur < 31)
+         nice_floor = 20 - (int)rl.rlim_cur;
+      errno    = 0;
+      nice_now = getpriority(PRIO_PROCESS,
+            (id_t)syscall(__NR_gettid));
+      if (nice_now == -1 && errno)
+         return false;
+      if (nice_floor >= nice_now)
+         return false;
+      return setpriority(PRIO_PROCESS,
+            (id_t)syscall(__NR_gettid), nice_floor) == 0;
+#endif
+   }
+#endif
+   return false;
 }
 
 void sthread_setname(const char *name)
@@ -1740,6 +2288,147 @@ void sthread_join(sthread_t *thread)
    free(thread);
 }
 
+/* Affinity. A mask of 0 means "any CPU", which is how a caller undoes a
+ * pin. Windows takes the mask directly; glibc takes a cpu_set built from
+ * it; Bionic has no pthread_setaffinity_np, so the thread's kernel id is
+ * used with sched_setaffinity instead. Darwin has no hard affinity, only
+ * a scheduler hint, and reports false rather than pretend; so does every
+ * console and every other backend. */
+#if defined(USE_WIN32_THREADS)
+static bool sthread_set_affinity_handle(HANDLE h, uint64_t mask)
+{
+   if (mask == 0)
+      mask = ~mask;
+   return SetThreadAffinityMask(h, (DWORD_PTR)mask) != 0;
+}
+#elif defined(__ANDROID__)
+/* bionic declares cpu_set_t and sched_setaffinity under _GNU_SOURCE
+ * only, which has to be set before the first system header - not
+ * something a unity build's include order provides. The kernel call
+ * takes a plain bit mask, so it is made directly. */
+static bool sthread_set_tid_affinity(pid_t tid, uint64_t mask)
+{
+   unsigned long bits[64 / (8 * sizeof(unsigned long))];
+   unsigned i;
+   memset(bits, 0, sizeof(bits));
+   if (!mask)
+   {
+      long n = sysconf(_SC_NPROCESSORS_CONF);
+      for (i = 0; (long)i < n && i < 64; i++)
+         mask |= (uint64_t)1 << i;
+   }
+   for (i = 0; i < 64; i++)
+      if (mask & ((uint64_t)1 << i))
+         bits[i / (8 * sizeof(unsigned long))] |=
+            1UL << (i % (8 * sizeof(unsigned long)));
+   return syscall(__NR_sched_setaffinity, tid, sizeof(bits), bits) == 0;
+}
+#elif defined(__linux__) && !defined(USE_GX_THREADS) && !defined(USE_CTR_THREADS) \
+   && !defined(USE_PSP_THREADS) && !defined(USE_PS2_THREADS) && !defined(USE_PS3_THREADS) \
+   && !defined(USE_SWITCH_THREADS) && !defined(USE_WIIU_THREADS) && !defined(USE_VITA_THREADS)
+#include <sched.h>
+static void sthread_mask_to_set(uint64_t mask, cpu_set_t *set)
+{
+   unsigned i;
+   CPU_ZERO(set);
+   if (mask)
+   {
+      for (i = 0; i < 64; i++)
+         if (mask & ((uint64_t)1 << i))
+            CPU_SET(i, set);
+   }
+   else
+   {
+      long n = sysconf(_SC_NPROCESSORS_CONF);
+      for (i = 0; (long)i < n && i < CPU_SETSIZE; i++)
+         CPU_SET(i, set);
+   }
+}
+#endif
+
+bool sthread_set_affinity(sthread_t *thread, uint64_t mask)
+{
+#if defined(USE_WIN32_THREADS)
+   return thread && sthread_set_affinity_handle(thread->thread, mask);
+#elif defined(__ANDROID__)
+#if __ANDROID_API__ >= 21
+   return thread && sthread_set_tid_affinity(pthread_gettid_np(thread->id), mask);
+#else
+   /* No pthread_gettid_np before API 21 and no other way to name
+    * another thread to sched_setaffinity; only the calling thread can
+    * pin itself there (sthread_set_current_affinity). */
+   (void)thread; (void)mask;
+   return false;
+#endif
+#elif defined(__linux__) && !defined(USE_GX_THREADS) && !defined(USE_CTR_THREADS) \
+   && !defined(USE_PSP_THREADS) && !defined(USE_PS2_THREADS) && !defined(USE_PS3_THREADS) \
+   && !defined(USE_SWITCH_THREADS) && !defined(USE_WIIU_THREADS) && !defined(USE_VITA_THREADS)
+   cpu_set_t set;
+   if (thread)
+   {
+      sthread_mask_to_set(mask, &set);
+      return pthread_setaffinity_np(thread->id, sizeof(set), &set) == 0;
+   }
+#else
+   (void)thread; (void)mask;
+#endif
+   return false;
+}
+
+bool sthread_set_current_affinity(uint64_t mask)
+{
+#if defined(USE_WIN32_THREADS)
+   return sthread_set_affinity_handle(GetCurrentThread(), mask);
+#elif defined(__ANDROID__)
+   return sthread_set_tid_affinity(0, mask);
+#elif defined(__linux__) && !defined(USE_GX_THREADS) && !defined(USE_CTR_THREADS) \
+   && !defined(USE_PSP_THREADS) && !defined(USE_PS2_THREADS) && !defined(USE_PS3_THREADS) \
+   && !defined(USE_SWITCH_THREADS) && !defined(USE_WIIU_THREADS) && !defined(USE_VITA_THREADS)
+   cpu_set_t set;
+   sthread_mask_to_set(mask, &set);
+   return sched_setaffinity(0, sizeof(set), &set) == 0;
+#else
+   (void)mask;
+   return false;
+#endif
+}
+
+/* Yield the rest of this timeslice to any runnable thread. What a
+ * bounded spin does when its bound is reached and it is not yet ready to
+ * park: the signal-safe alternative to a lock, for the one place a lock
+ * cannot go (a fault handler), and the backoff between polls of a
+ * condition that has no waiter list. Every backend has one. */
+void sthread_yield(void)
+{
+#if defined(USE_WIN32_THREADS)
+   SwitchToThread();
+#elif defined(USE_GX_THREADS)
+   LWP_YieldThread();
+#elif defined(USE_CTR_THREADS)
+   svcSleepThread(0);
+#elif defined(USE_PSP_THREADS) || defined(USE_VITA_THREADS)
+   sceKernelDelayThread(0);
+#elif defined(USE_WIIU_THREADS)
+   OSYieldThread();
+#elif defined(USE_SWITCH_THREADS)
+   svcSleepThread(0);
+#elif defined(USE_PS2_THREADS)
+   {
+      /* The rotation names a priority level, and only the caller's
+       * own level puts it behind its peers */
+      ee_thread_status_t st;
+      if (ReferThreadStatus(TH_SELF, &st) >= 0)
+         RotateThreadReadyQueue(st.current_priority);
+   }
+#elif defined(USE_PS3_THREADS)
+   rthreads_ps3_thread_yield();
+#elif defined(USE_GEKKO_THREADS)
+   gk_thread_yield();
+#else
+   sched_yield();
+#endif
+}
+
 bool sthread_isself(sthread_t *thread)
 {
 #if defined(USE_WIN32_THREADS)
@@ -1775,7 +2464,9 @@ slock_t *slock_new(void)
    if (!lock)
       return NULL;
 #if defined(USE_WIN32_THREADS)
-   InitializeCriticalSection(&lock->lock);
+   scond_global_init();
+   retro_atomic_ptr_init(&lock->head, NULL);
+   retro_atomic_int_init(&lock->state, 0);
 #elif defined(USE_GX_THREADS)
    if (LWP_MutexInit(&lock->lock, false) != 0)
    {
@@ -1785,7 +2476,7 @@ slock_t *slock_new(void)
 #elif defined(USE_CTR_THREADS)
    LightLock_Init(&lock->lock);
 #elif defined(USE_PSP_THREADS)
-   if ((lock->lock = sceKernelCreateSema("rarch_lock", 0, 1, 1, NULL)) < 0)
+   if (sceKernelCreateLwMutex(&lock->lock, "rarch_lock", 0, 0, NULL) < 0)
    {
       free(lock);
       return NULL;
@@ -1811,17 +2502,7 @@ slock_t *slock_new(void)
 #elif defined(USE_SWITCH_THREADS)
    mutexInit(&lock->lock);
 #elif defined(USE_PS2_THREADS)
-   {
-      ee_sema_t sema;
-      memset(&sema, 0, sizeof(sema));
-      sema.init_count = 1;
-      sema.max_count  = 1;
-      if ((lock->lock = CreateSema(&sema)) < 0)
-      {
-         free(lock);
-         return NULL;
-      }
-   }
+   /* head, tail and locked start zeroed from calloc */
 #else
    if (pthread_mutex_init(&lock->lock, NULL) != 0)
    {
@@ -1838,19 +2519,17 @@ void slock_free(slock_t *lock)
       return;
 
 #if defined(USE_WIN32_THREADS)
-   DeleteCriticalSection(&lock->lock);
+   /* nothing to destroy */
 #elif defined(USE_GX_THREADS)
    LWP_MutexDestroy(lock->lock);
 #elif defined(USE_CTR_THREADS)
    /* nothing to destroy */
-#elif defined(USE_PSP_THREADS)
-   sceKernelDeleteSema(lock->lock);
-#elif defined(USE_VITA_THREADS)
+#elif defined(USE_PSP_THREADS) || defined(USE_VITA_THREADS)
    sceKernelDeleteLwMutex(&lock->lock);
 #elif defined(USE_WIIU_THREADS) || defined(USE_SWITCH_THREADS)
    /* nothing to destroy */
 #elif defined(USE_PS2_THREADS)
-   DeleteSema(lock->lock);
+   /* nothing to destroy: waiter nodes live on their threads' stacks */
 #elif defined(USE_PS3_THREADS)
    rthreads_ps3_lwmutex_destroy(&lock->lock);
 #else
@@ -1864,21 +2543,32 @@ void slock_lock(slock_t *lock)
    if (!lock)
       return;
 #if defined(USE_WIN32_THREADS)
-   EnterCriticalSection(&lock->lock);
+   if (!retro_atomic_cas_int(&lock->state, 0, SLOCK_LOCKED))
+      slock_lock_slow(lock);
 #elif defined(USE_GX_THREADS)
    LWP_MutexLock(lock->lock);
 #elif defined(USE_CTR_THREADS)
    LightLock_Lock(&lock->lock);
-#elif defined(USE_PSP_THREADS)
-   sceKernelWaitSema(lock->lock, 1, NULL);
-#elif defined(USE_VITA_THREADS)
+#elif defined(USE_PSP_THREADS) || defined(USE_VITA_THREADS)
    sceKernelLockLwMutex(&lock->lock, 1, NULL);
 #elif defined(USE_WIIU_THREADS)
    OSFastMutex_Lock(&lock->lock);
 #elif defined(USE_SWITCH_THREADS)
    mutexLock(&lock->lock);
 #elif defined(USE_PS2_THREADS)
-   WaitSema(lock->lock);
+   {
+      int ie = DIntr();
+      if (!lock->locked)
+      {
+         lock->locked = 1;
+         if (ie)
+            EIntr();
+         return;
+      }
+      if (ie)
+         EIntr();
+      ps2_slock_lock_slow(lock);
+   }
 #elif defined(USE_PS3_THREADS)
    rthreads_ps3_lwmutex_lock(&lock->lock, RTHREADS_PS3_NO_TIMEOUT);
 #else
@@ -1889,21 +2579,39 @@ void slock_lock(slock_t *lock)
 bool slock_try_lock(slock_t *lock)
 {
 #if defined(USE_WIN32_THREADS)
-   return lock && TryEnterCriticalSection(&lock->lock);
+   int st;
+   if (!lock)
+      return false;
+   while (!((st = retro_atomic_load_acquire_int(&lock->state)) & SLOCK_LOCKED))
+      if (retro_atomic_cas_int(&lock->state, st, st | SLOCK_LOCKED))
+         return true;
+   return false;
 #elif defined(USE_GX_THREADS)
    return lock && (LWP_MutexTryLock(lock->lock) == 0);
 #elif defined(USE_CTR_THREADS)
    return lock && (LightLock_TryLock(&lock->lock) == 0);
-#elif defined(USE_PSP_THREADS)
-   return lock && (sceKernelPollSema(lock->lock, 1) == 0);
-#elif defined(USE_VITA_THREADS)
+#elif defined(USE_PSP_THREADS) || defined(USE_VITA_THREADS)
    return lock && (sceKernelTryLockLwMutex(&lock->lock, 1) == 0);
 #elif defined(USE_WIIU_THREADS)
    return lock && OSFastMutex_TryLock(&lock->lock);
 #elif defined(USE_SWITCH_THREADS)
    return lock && mutexTryLock(&lock->lock);
 #elif defined(USE_PS2_THREADS)
-   return lock && (PollSema(lock->lock) >= 0);
+   {
+      int ie;
+      bool taken = false;
+      if (!lock)
+         return false;
+      ie = DIntr();
+      if (!lock->locked)
+      {
+         lock->locked = 1;
+         taken        = true;
+      }
+      if (ie)
+         EIntr();
+      return taken;
+   }
 #elif defined(USE_PS3_THREADS)
    return lock && (rthreads_ps3_lwmutex_trylock(&lock->lock) == 0);
 #else
@@ -1916,21 +2624,20 @@ void slock_unlock(slock_t *lock)
    if (!lock)
       return;
 #if defined(USE_WIN32_THREADS)
-   LeaveCriticalSection(&lock->lock);
+   if (!retro_atomic_cas_int(&lock->state, SLOCK_LOCKED, 0))
+      slock_unlock_slow(lock);
 #elif defined(USE_GX_THREADS)
    LWP_MutexUnlock(lock->lock);
 #elif defined(USE_CTR_THREADS)
    LightLock_Unlock(&lock->lock);
-#elif defined(USE_PSP_THREADS)
-   sceKernelSignalSema(lock->lock, 1);
-#elif defined(USE_VITA_THREADS)
+#elif defined(USE_PSP_THREADS) || defined(USE_VITA_THREADS)
    sceKernelUnlockLwMutex(&lock->lock, 1);
 #elif defined(USE_WIIU_THREADS)
    OSFastMutex_Unlock(&lock->lock);
 #elif defined(USE_SWITCH_THREADS)
    mutexUnlock(&lock->lock);
 #elif defined(USE_PS2_THREADS)
-   SignalSema(lock->lock);
+   ps2_slock_unlock(lock);
 #elif defined(USE_PS3_THREADS)
    rthreads_ps3_lwmutex_unlock(&lock->lock);
 #else
@@ -2006,14 +2713,16 @@ scond_t *scond_new(void)
    CondVar_Init(&cond->cond);
 #elif defined(USE_PSP_THREADS)
    cond->waiters = 0;
-   cond->gate    = sceKernelCreateSema("rarch_cond_gate", 0, 1, 1, NULL);
-   cond->sema    = sceKernelCreateSema("rarch_cond", 0, 0, 0x7FFFFFFF, NULL);
-   if (cond->gate < 0 || cond->sema < 0)
+   if (sceKernelCreateLwMutex(&cond->gate, "rarch_cond_gate", 0, 0,
+            NULL) < 0)
    {
-      if (cond->gate >= 0)
-         sceKernelDeleteSema(cond->gate);
-      if (cond->sema >= 0)
-         sceKernelDeleteSema(cond->sema);
+      free(cond);
+      return NULL;
+   }
+   if ((cond->sema = sceKernelCreateSema("rarch_cond", 0, 0, 0x7FFFFFFF,
+               NULL)) < 0)
+   {
+      sceKernelDeleteLwMutex(&cond->gate);
       free(cond);
       return NULL;
    }
@@ -2056,7 +2765,7 @@ void scond_free(scond_t *cond)
    /* nothing to destroy */
 #elif defined(USE_PSP_THREADS)
    sceKernelDeleteSema(cond->sema);
-   sceKernelDeleteSema(cond->gate);
+   sceKernelDeleteLwMutex(&cond->gate);
 #elif defined(USE_VITA_THREADS)
    if (retro_atomic_load_acquire_int(&cond->bound))
       sceKernelDeleteLwCond(&cond->work);
@@ -2094,6 +2803,13 @@ void scond_free(scond_t *cond)
 #define SCOND_HAVE_UMWAIT 1
 #endif
 
+/* Core builds can require an iteration-only spin, including when a user
+ * requests a hardware timed-wait mode through the diagnostic environment. */
+#if defined(RTHREADS_SCOND_FIXED_SPIN)
+#undef SCOND_HAVE_MWAITX
+#undef SCOND_HAVE_UMWAIT
+#endif
+
 #if defined(SCOND_HAVE_X86_INTRIN) || defined(SCOND_HAVE_X86_ASM)
 #define SCOND_HAVE_X86 1
 #endif
@@ -2113,6 +2829,7 @@ static void scond_cpuid(unsigned leaf, unsigned sub, unsigned r[4])
 #endif
 }
 
+#if !defined(RTHREADS_SCOND_FIXED_SPIN)
 static INLINE unsigned __int64 scond_tsc(void)
 {
 #if defined(SCOND_HAVE_X86_INTRIN)
@@ -2123,6 +2840,7 @@ static INLINE unsigned __int64 scond_tsc(void)
    return ((unsigned __int64)hi << 32) | lo;
 #endif
 }
+#endif
 
 static INLINE void scond_pause(void)
 {
@@ -2136,7 +2854,7 @@ static INLINE void scond_pause(void)
 #if defined(SCOND_HAVE_MWAITX)
 /* AMD: park on the line holding *addr until it is written or ticks
  * TSC cycles pass (ECX bit 1 enables the timer) */
-static INLINE void scond_monitorx(const void *addr)
+static INLINE void scond_monitorx(const volatile void *addr)
 {
 #if defined(SCOND_HAVE_X86_INTRIN)
    _mm_monitorx((void*)addr, 0, 0);
@@ -2160,7 +2878,7 @@ static INLINE void scond_mwaitx(unsigned ticks)
 #if defined(SCOND_HAVE_UMWAIT)
 /* Intel WAITPKG: park on the line until written or the absolute TSC
  * deadline; control 1 asks for the lighter C0.1 state */
-static INLINE void scond_umonitor(const void *addr)
+static INLINE void scond_umonitor(const volatile void *addr)
 {
 #if defined(SCOND_HAVE_X86_INTRIN)
    _umonitor((void*)addr);
@@ -2258,6 +2976,43 @@ static void scond_global_resolve(void)
    if (scond_g.sleep == SCOND_SLEEP_EVENT)
       scond_g.tls_event = TlsAlloc();
 
+   /* The high resolution timer for bounded waits, on every tier. It
+    * needs the thread's event to wait on beside it, so that slot is
+    * taken here on the tiers that do not otherwise use one. Probed
+    * rather than version-checked: the flag is refused before Windows 10
+    * 1803. RTHREADS_SCOND_HIRES=0 keeps the kernel timeout alone, for
+    * measuring against it. */
+   scond_g.hires     = false;
+   scond_g.tls_timer = TLS_OUT_OF_INDEXES;
+#if !defined(RETRO_DISABLE_HOST_CLOCK) && !defined(_XBOX) && !defined(__WINRT__) && !(defined(WINAPI_FAMILY) && WINAPI_FAMILY == WINAPI_FAMILY_PHONE_APP)
+   env = getenv("RTHREADS_SCOND_HIRES");
+   if (!(env && !strcmp(env, "0")))
+   {
+      HMODULE k32 = GetModuleHandleA("kernel32.dll");
+      if (k32)
+      {
+         scond_g.create_timer_ex = (scond_create_timer_ex_t)(void (*)(void))
+            GetProcAddress(k32, "CreateWaitableTimerExW");
+         scond_g.set_timer       = (scond_set_timer_t)(void (*)(void))
+            GetProcAddress(k32, "SetWaitableTimer");
+      }
+      if (scond_g.create_timer_ex && scond_g.set_timer)
+      {
+         HANDLE probe = scond_g.create_timer_ex(NULL, NULL,
+               SCOND_TIMER_HIGH_RESOLUTION, SCOND_TIMER_ALL_ACCESS);
+         if (probe)
+         {
+            CloseHandle(probe);
+            if (scond_g.sleep != SCOND_SLEEP_EVENT)
+               scond_g.tls_event = TlsAlloc();
+            scond_g.tls_timer = TlsAlloc();
+            scond_g.hires     = scond_g.tls_event != TLS_OUT_OF_INDEXES
+                             && scond_g.tls_timer != TLS_OUT_OF_INDEXES;
+         }
+      }
+   }
+#endif
+
 #if defined(_XBOX)
    /* the 360 has six hardware threads, the original Xbox one core */
 #if defined(_M_PPC) || defined(_XENON)
@@ -2317,6 +3072,12 @@ static void scond_global_resolve(void)
    scond_g.spin_iters  = cycles / 128u;
    if (!scond_g.spin_iters)
       scond_g.spin_iters = 1;
+#if defined(RTHREADS_SCOND_FIXED_SPIN)
+   if (scond_g.spin != SCOND_SPIN_NONE)
+      scond_g.spin = RTHREADS_SCOND_FIXED_SPIN ? SCOND_SPIN_PAUSE : SCOND_SPIN_NONE;
+   scond_g.spin_iters = RTHREADS_SCOND_FIXED_SPIN;
+   scond_g.spin_cycles = 0;
+#endif
 }
 
 static void scond_global_init(void)
@@ -2356,74 +3117,170 @@ static bool scond_sleep(struct scond_waiter *w, LARGE_INTEGER *timeout)
    }
 }
 
+/* This thread's event and high resolution timer, made on first use and
+ * kept for the thread's life, as the event tier keeps its event. NULL
+ * when either cannot be had, and the wait falls back to the kernel
+ * timeout. */
+static HANDLE scond_thread_event(void)
+{
+   HANDLE event = (HANDLE)TlsGetValue(scond_g.tls_event);
+   if (!event)
+   {
+      if (!(event = CreateEvent(NULL, FALSE, FALSE, NULL)))
+         return NULL;
+      if (!TlsSetValue(scond_g.tls_event, event))
+      {
+         CloseHandle(event);
+         return NULL;
+      }
+   }
+   return event;
+}
+
+static HANDLE scond_thread_timer(void)
+{
+   HANDLE timer = (HANDLE)TlsGetValue(scond_g.tls_timer);
+   if (!timer)
+   {
+      if (!(timer = scond_g.create_timer_ex(NULL, NULL,
+                  SCOND_TIMER_HIGH_RESOLUTION, SCOND_TIMER_ALL_ACCESS)))
+         return NULL;
+      if (!TlsSetValue(scond_g.tls_timer, timer))
+      {
+         CloseHandle(timer);
+         return NULL;
+      }
+   }
+   return timer;
+}
+
+/* A bounded sleep on the waiter's event and the high resolution timer:
+ * false when the timer fired first. Setting the timer clears whatever
+ * an earlier wait left signalled on it. */
+static bool scond_sleep_hires(struct scond_waiter *w, HANDLE timer,
+      int64_t timeout_us)
+{
+   HANDLE        handles[2];
+   LARGE_INTEGER due;
+   DWORD         rc;
+
+   due.QuadPart = -(LONGLONG)timeout_us * 10;
+   if (!scond_g.set_timer(timer, &due, 0, NULL, NULL, FALSE))
+   {
+      LONGLONG ms = (timeout_us + 999) / 1000;
+      rc = WaitForSingleObject(w->event,
+            ms >= (LONGLONG)INFINITE ? INFINITE - 1 : (DWORD)ms);
+      return rc != WAIT_TIMEOUT;
+   }
+   handles[0] = w->event;
+   handles[1] = timer;
+   /* The timer is set and will fire; the bound is only there so a
+    * timer that somehow does not cannot make this wait forever */
+   rc = WaitForMultipleObjects(2, handles, FALSE,
+         (DWORD)(timeout_us / 1000) + 100);
+   if (rc == WAIT_OBJECT_0)
+      return true;
+   if (rc == WAIT_OBJECT_0 + 1 || rc == WAIT_TIMEOUT)
+      return false;
+   /* An unusable handle: a wake after a millisecond, the caller
+    * re-checks its own predicate */
+   Sleep(1);
+   return true;
+}
+
 static void scond_wake_one(struct scond_waiter *w)
 {
-   /* copies taken first: the waiter may leave as soon as it sees WOKEN */
-   DWORD  tid   = w->tid;
+   /* Copies taken first: the waiter may leave as soon as it sees WOKEN */
    HANDLE event = w->event;
    int prev     = retro_atomic_fetch_or_int(&w->flags, SCOND_W_WOKEN);
    if (!(prev & SCOND_W_ASLEEP))
       return;   /* still spinning: it sees the flag, no syscall */
-   switch (scond_g.sleep)
+   /* A waiter that sleeps on its event - every waiter on the event
+    * tier, and bounded ones on the others - is woken through it */
+   if (!event)
    {
-      case SCOND_SLEEP_ALERT:
-         scond_g.alert_tid((HANDLE)(uintptr_t)tid);
-         break;
-      case SCOND_SLEEP_KEYED:
-         scond_g.release_keyed(scond_g.keyed, w, FALSE, NULL);
-         break;
-      default:
-         SetEvent(event);
-         break;
+      switch (scond_g.sleep)
+      {
+         case SCOND_SLEEP_ALERT:
+            scond_g.alert_tid((HANDLE)(uintptr_t)w->tid);
+            return;
+            break;
+         case SCOND_SLEEP_KEYED:
+            scond_g.release_keyed(scond_g.keyed, w, FALSE, NULL);
+            return;
+         default:
+            break;
+      }
    }
+
+   SetEvent(event);
 }
 
 /* ---- the list ------------------------------------------------------ */
 
-static INLINE uintptr_t scond_head(scond_t *cond)
+/* The lists, a condition variable's and a lock's alike: a head pointer
+ * whose low bit is held for the instructions of one link */
+static INLINE uintptr_t scond_head(retro_atomic_ptr_t *head)
 {
-   return (uintptr_t)retro_atomic_load_acquire_ptr(&cond->head);
+   return (uintptr_t)retro_atomic_load_acquire_ptr(head);
 }
 
-static void scond_lock(scond_t *cond)
+static void scond_lock(retro_atomic_ptr_t *head)
 {
+#if defined(SCOND_HAVE_X86)
+   unsigned i = 0;
+#endif
    for (;;)
    {
-      uintptr_t old = scond_head(cond);
+      uintptr_t old = scond_head(head);
       if (!(old & SCOND_HEAD_LOCK)
-            && retro_atomic_cas_ptr(&cond->head, (void*)old,
+            && retro_atomic_cas_ptr(head, (void*)old,
                (void*)(old | SCOND_HEAD_LOCK)))
          return;
 #if defined(SCOND_HAVE_X86)
-      scond_pause();
-#else
-      Sleep(0);
+      /* a holder taken off its CPU is let back on one */
+      if (++i & 63)
+         scond_pause();
+      else
 #endif
+         Sleep(0);
    }
 }
 
-static void scond_unlock(scond_t *cond)
+static void scond_unlock(retro_atomic_ptr_t *head)
 {
    for (;;)
    {
-      uintptr_t old = scond_head(cond);
-      if (retro_atomic_cas_ptr(&cond->head, (void*)old,
+      uintptr_t old = scond_head(head);
+      if (retro_atomic_cas_ptr(head, (void*)old,
                (void*)(old & SCOND_HEAD_MASK)))
          return;
    }
 }
 
+/* push w, keeping the lock bit as it is */
+static void scond_push(retro_atomic_ptr_t *head, struct scond_waiter *w)
+{
+   uintptr_t old;
+   do
+   {
+      old     = scond_head(head);
+      w->next = (struct scond_waiter*)(old & SCOND_HEAD_MASK);
+   } while (!retro_atomic_cas_ptr(head, (void*)old,
+            (void*)((uintptr_t)w | (old & SCOND_HEAD_LOCK))));
+}
+
 /* unlink w if it is still on the list; the lock must be held. A block
  * that is not there any more has been taken by a waker. */
-static bool scond_unlink(scond_t *cond, struct scond_waiter *w)
+static bool scond_unlink(retro_atomic_ptr_t *head, struct scond_waiter *w)
 {
    for (;;)
    {
-      uintptr_t old = scond_head(cond);
+      uintptr_t old = scond_head(head);
       struct scond_waiter *n = (struct scond_waiter*)(old & SCOND_HEAD_MASK);
       if (n == w)
       {
-         if (retro_atomic_cas_ptr(&cond->head, (void*)old,
+         if (retro_atomic_cas_ptr(head, (void*)old,
                   (void*)((uintptr_t)w->next | SCOND_HEAD_LOCK)))
             return true;
          continue;   /* a push landed in front of it: look again */
@@ -2437,42 +3294,10 @@ static bool scond_unlink(scond_t *cond, struct scond_waiter *w)
    }
 }
 
-/* Block on the caller's own flag word until signalled or dwMilliseconds
- * have passed. Returns false only on timeout. */
-static bool scond_wait_win32(scond_t *cond, slock_t *lock, DWORD dwMilliseconds)
+/* Spin on the flag word before committing to the kernel: true once a
+ * waker has taken the block */
+static bool scond_spin(struct scond_waiter *w)
 {
-   struct scond_waiter w;
-   LARGE_INTEGER timeout;
-   uintptr_t old;
-   bool woken = true;
-
-   w.event = NULL;
-   w.tid   = GetCurrentThreadId();
-   retro_atomic_int_init(&w.flags, 0);
-   if (scond_g.sleep == SCOND_SLEEP_EVENT)
-   {
-      w.event = (HANDLE)TlsGetValue(scond_g.tls_event);
-      if (!w.event)
-      {
-         /* one auto-reset event per thread, kept for the thread's life */
-         w.event = CreateEvent(NULL, FALSE, FALSE, NULL);
-         if (!w.event)
-            return true;   /* nothing to wait on: a spurious wake-up */
-         TlsSetValue(scond_g.tls_event, w.event);
-      }
-   }
-
-   /* push, keeping the lock bit as it is */
-   do
-   {
-      old    = scond_head(cond);
-      w.next = (struct scond_waiter*)(old & SCOND_HEAD_MASK);
-   } while (!retro_atomic_cas_ptr(&cond->head, (void*)old,
-            (void*)((uintptr_t)&w | (old & SCOND_HEAD_LOCK))));
-
-   LeaveCriticalSection(&lock->lock);
-
-   /* spin on the flag word before committing to the kernel */
    switch (scond_g.spin)
    {
 #if defined(SCOND_HAVE_X86)
@@ -2485,9 +3310,9 @@ static bool scond_wait_win32(scond_t *cond, slock_t *lock, DWORD dwMilliseconds)
                unsigned __int64 now;
                /* arm first, then check: a write between the check and
                 * the wait is then seen by the wait itself */
-               scond_monitorx(&w.flags);
-               if (scond_flags_peek(&w) & SCOND_W_WOKEN)
-                  goto done;
+               scond_monitorx(&w->flags);
+               if (scond_flags_peek(w) & SCOND_W_WOKEN)
+                  return true;
                now = scond_tsc();
                if (now >= deadline)
                   break;
@@ -2502,9 +3327,9 @@ static bool scond_wait_win32(scond_t *cond, slock_t *lock, DWORD dwMilliseconds)
             unsigned __int64 deadline = scond_tsc() + scond_g.spin_cycles;
             for (;;)
             {
-               scond_umonitor(&w.flags);
-               if (scond_flags_peek(&w) & SCOND_W_WOKEN)
-                  goto done;
+               scond_umonitor(&w->flags);
+               if (scond_flags_peek(w) & SCOND_W_WOKEN)
+                  return true;
                if (scond_tsc() >= deadline)
                   break;
                scond_umwait(deadline);
@@ -2518,8 +3343,8 @@ static bool scond_wait_win32(scond_t *cond, slock_t *lock, DWORD dwMilliseconds)
             unsigned i;
             for (i = 0; i < scond_g.spin_iters; i++)
             {
-               if (scond_flags_peek(&w) & SCOND_W_WOKEN)
-                  goto done;
+               if (scond_flags_peek(w) & SCOND_W_WOKEN)
+                  return true;
 #if defined(SCOND_HAVE_X86)
                scond_pause();
 #else
@@ -2532,25 +3357,155 @@ static bool scond_wait_win32(scond_t *cond, slock_t *lock, DWORD dwMilliseconds)
          break;
    }
 
+   return false;
+}
+
+/* The event tier's per-thread auto-reset event, kept for the thread's
+ * life; NULL when none can be had */
+static HANDLE scond_event_tier_event(void)
+{
+   HANDLE event = (HANDLE)TlsGetValue(scond_g.tls_event);
+   if (!event && (event = CreateEvent(NULL, FALSE, FALSE, NULL)))
+      TlsSetValue(scond_g.tls_event, event);
+   return event;
+}
+
+/* ---- the lock ------------------------------------------------------ */
+
+/* Queue on the lock while it is held, park until an unlock takes the
+ * block, then try for it again. QUEUED is set under the list's bit with
+ * LOCKED seen still set, so an unlock either finds the block or has
+ * already let the lock go, which the waiter then sees. */
+static void slock_lock_slow(slock_t *lock)
+{
+   struct scond_waiter w;
+   for (;;)
+   {
+      int st = retro_atomic_load_acquire_int(&lock->state);
+      if (!(st & SLOCK_LOCKED))
+      {
+         if (retro_atomic_cas_int(&lock->state, st, st | SLOCK_LOCKED))
+            return;
+         continue;
+      }
+      w.event = NULL;
+      w.tid   = GetCurrentThreadId();
+      retro_atomic_int_init(&w.flags, 0);
+      if (     scond_g.sleep == SCOND_SLEEP_EVENT
+            && !(w.event = scond_event_tier_event()))
+      {
+         Sleep(0);   /* nothing to sleep on: give the holder the CPU */
+         continue;
+      }
+      scond_lock(&lock->head);
+      if (!(retro_atomic_fetch_or_int(&lock->state, SLOCK_QUEUED)
+               & SLOCK_LOCKED))
+      {
+         scond_unlock(&lock->head);
+         continue;
+      }
+      scond_push(&lock->head, &w);
+      scond_unlock(&lock->head);
+      /* Once committed, the unlock that takes the block wakes it, and
+       * that wake has to be slept off even if WOKEN shows first: a keyed
+       * release left unconsumed holds the unlocker in the kernel, and an
+       * alert or event left set wakes this thread's next wait early */
+      if (     !scond_spin(&w)
+            && !(retro_atomic_fetch_or_int(&w.flags, SCOND_W_ASLEEP)
+               & SCOND_W_WOKEN))
+         do
+            scond_sleep(&w, NULL);
+         while (!(retro_atomic_load_acquire_int(&w.flags) & SCOND_W_WOKEN));
+   }
+}
+
+/* Let the lock go and wake the oldest waiter, which then tries for it
+ * beside anyone arriving */
+static void slock_unlock_slow(slock_t *lock)
+{
+   struct scond_waiter *w, *prev = NULL;
+   scond_lock(&lock->head);
+   w = (struct scond_waiter*)(scond_head(&lock->head) & SCOND_HEAD_MASK);
+   if (w)
+   {
+      while (w->next)
+      {
+         prev = w;
+         w    = w->next;
+      }
+      if (prev)
+         prev->next = NULL;
+      else
+         retro_atomic_store_release_ptr(&lock->head, (void*)SCOND_HEAD_LOCK);
+   }
+   retro_atomic_fetch_and_int(&lock->state,
+         prev ? ~SLOCK_LOCKED : ~(SLOCK_LOCKED | SLOCK_QUEUED));
+   scond_unlock(&lock->head);
+   if (w)
+      scond_wake_one(w);
+}
+
+/* Block on the caller's own flag word until signalled or timeout_us
+ * have passed, -1 for never. Returns false only on timeout. */
+static bool scond_wait_win32(scond_t *cond, slock_t *lock, int64_t timeout_us)
+{
+   struct scond_waiter w;
+   LARGE_INTEGER timeout;
+   HANDLE timer = NULL;
+   bool woken = true;
+
+   w.event = NULL;
+   w.tid   = GetCurrentThreadId();
+   retro_atomic_int_init(&w.flags, 0);
+   /* A bounded wait sleeps on the thread's event and its high
+    * resolution timer, whatever the tier, so it ends when it should
+    * rather than on the system timer's tick. Decided before the block
+    * is listed: the waker reads w.event to know how to wake it. */
+   if (     timeout_us > 0 && scond_g.hires
+         && (timer = scond_thread_timer()))
+   {
+      if (!(w.event = scond_thread_event()))
+         timer = NULL;
+   }
+   if (     !w.event && scond_g.sleep == SCOND_SLEEP_EVENT
+         && !(w.event = scond_event_tier_event()))
+      return true;   /* nothing to wait on: a spurious wake-up */
+
+   scond_push(&cond->head, &w);
+   slock_unlock(lock);
+
+   if (scond_spin(&w))
+      goto done;
+
    /* commit: after this a waker that takes the block must wake us */
    if (retro_atomic_fetch_or_int(&w.flags, SCOND_W_ASLEEP) & SCOND_W_WOKEN)
       goto done;
 
-   if (dwMilliseconds != INFINITE)
-      timeout.QuadPart = -(LONGLONG)dwMilliseconds * 10000;
-   if (!scond_sleep(&w, dwMilliseconds != INFINITE ? &timeout : NULL))
+   /* Without the timer the bound is in whole milliseconds, as it
+    * always was: under one is one, and over it rounds down */
+   if (timeout_us >= 0 && !timer)
+      timeout.QuadPart = -(LONGLONG)(timeout_us < 1000
+            ? 1 : timeout_us / 1000) * 10000;
+   if (timer ? !scond_sleep_hires(&w, timer, timeout_us)
+             : !scond_sleep(&w, timeout_us >= 0 ? &timeout : NULL))
    {
       /* timed out: unless a waker has already taken the block, in which
-       * case its wake is on the way and has to be consumed */
-      scond_lock(cond);
-      woken = !scond_unlink(cond, &w);
-      scond_unlock(cond);
+       * case its wake is on the way and has to be consumed - on the
+       * event, where the block slept on one */
+      scond_lock(&cond->head);
+      woken = !scond_unlink(&cond->head, &w);
+      scond_unlock(&cond->head);
       if (woken)
-         scond_sleep(&w, NULL);
+      {
+         if (timer)
+            WaitForSingleObject(w.event, INFINITE);
+         else
+            scond_sleep(&w, NULL);
+      }
    }
 
 done:
-   EnterCriticalSection(&lock->lock);
+   slock_lock(lock);
    return woken;
 }
 #endif
@@ -2558,15 +3513,15 @@ done:
 void scond_wait(scond_t *cond, slock_t *lock)
 {
 #if defined(USE_WIN32_THREADS)
-   scond_wait_win32(cond, lock, INFINITE);
+   scond_wait_win32(cond, lock, -1);
 #elif defined(USE_GX_THREADS)
    LWP_CondWait(cond->cond, lock->lock);
 #elif defined(USE_CTR_THREADS)
    CondVar_Wait(&cond->cond, &lock->lock);
 #elif defined(USE_PSP_THREADS)
-   sceKernelWaitSema(cond->gate, 1, NULL);
+   sceKernelLockLwMutex(&cond->gate, 1, NULL);
    cond->waiters++;
-   sceKernelSignalSema(cond->gate, 1);
+   sceKernelUnlockLwMutex(&cond->gate, 1);
    slock_unlock(lock);
    sceKernelWaitSema(cond->sema, 1, NULL);
    slock_lock(lock);
@@ -2619,13 +3574,13 @@ int scond_broadcast(scond_t *cond)
 #if defined(USE_WIN32_THREADS)
    struct scond_waiter *w;
    uintptr_t old;
-   if (!(scond_head(cond) & SCOND_HEAD_MASK))
+   if (!(scond_head(&cond->head) & SCOND_HEAD_MASK))
       return 0;
-   scond_lock(cond);
+   scond_lock(&cond->head);
    /* take the whole list, dropping the lock in the same swap */
    do
    {
-      old = scond_head(cond);
+      old = scond_head(&cond->head);
    } while (!retro_atomic_cas_ptr(&cond->head, (void*)old, NULL));
    w = (struct scond_waiter*)(old & SCOND_HEAD_MASK);
    while (w)
@@ -2642,12 +3597,12 @@ int scond_broadcast(scond_t *cond)
    return 0;
 #elif defined(USE_PSP_THREADS)
    int n;
-   sceKernelWaitSema(cond->gate, 1, NULL);
+   sceKernelLockLwMutex(&cond->gate, 1, NULL);
    n             = cond->waiters;
    cond->waiters = 0;
    if (n > 0)
       sceKernelSignalSema(cond->sema, n);
-   sceKernelSignalSema(cond->gate, 1);
+   sceKernelUnlockLwMutex(&cond->gate, 1);
    return 0;
 #elif defined(USE_VITA_THREADS)
    if (retro_atomic_load_acquire_int(&cond->bound))
@@ -2710,13 +3665,13 @@ void scond_signal(scond_t *cond)
 {
 #if defined(USE_WIN32_THREADS)
    struct scond_waiter *w;
-   if (!(scond_head(cond) & SCOND_HEAD_MASK))
+   if (!(scond_head(&cond->head) & SCOND_HEAD_MASK))
       return;
-   scond_lock(cond);
+   scond_lock(&cond->head);
    /* the oldest waiter is at the end: pushes go on the front */
    for (;;)
    {
-      uintptr_t old = scond_head(cond);
+      uintptr_t old = scond_head(&cond->head);
       w = (struct scond_waiter*)(old & SCOND_HEAD_MASK);
       if (!w)
          break;
@@ -2736,7 +3691,7 @@ void scond_signal(scond_t *cond)
       }
       break;
    }
-   scond_unlock(cond);
+   scond_unlock(&cond->head);
    if (w)
       scond_wake_one(w);
 #elif defined(USE_GX_THREADS)
@@ -2744,13 +3699,13 @@ void scond_signal(scond_t *cond)
 #elif defined(USE_CTR_THREADS)
    CondVar_Signal(&cond->cond);
 #elif defined(USE_PSP_THREADS)
-   sceKernelWaitSema(cond->gate, 1, NULL);
+   sceKernelLockLwMutex(&cond->gate, 1, NULL);
    if (cond->waiters > 0)
    {
       cond->waiters--;
       sceKernelSignalSema(cond->sema, 1);
    }
-   sceKernelSignalSema(cond->gate, 1);
+   sceKernelUnlockLwMutex(&cond->gate, 1);
 #elif defined(USE_VITA_THREADS)
    if (retro_atomic_load_acquire_int(&cond->bound))
       sceKernelSignalLwCond(&cond->work);
@@ -2800,6 +3755,7 @@ void scond_signal(scond_t *cond)
 }
 
 
+#ifndef RETRO_DISABLE_HOST_CLOCK
 bool scond_wait_timeout(scond_t *cond, slock_t *lock, int64_t timeout_us)
 {
 #if defined(USE_WIN32_THREADS)
@@ -2817,45 +3773,22 @@ bool scond_wait_timeout(scond_t *cond, slock_t *lock, int64_t timeout_us)
     */
    if (timeout_us == 0)
       return false;
-   else if (timeout_us < 1000)
-      return scond_wait_win32(cond, lock, 1);
-   /* Someone asking for 1000 or 1001 timeout shouldn't
-    * accidentally get 2ms. */
-   return scond_wait_win32(cond, lock, timeout_us / 1000);
+   /* A deadline already past waits the shortest bound it always did,
+    * and is never taken for the unbounded wait */
+   if (timeout_us < 0)
+      timeout_us = 1000;
+   /* In microseconds: the wait rounds to whole milliseconds itself
+    * where it has no high resolution timer, as this did */
+   return scond_wait_win32(cond, lock, timeout_us);
 #elif defined(USE_GX_THREADS)
-#ifdef INTERNAL_LIBOGC
-   /* The in-tree libogc takes an absolute deadline and compares it
-    * against its RTC-based single-argument clock_gettime, so the
-    * deadline has to come from that same clock. Its prototype clashes
-    * with newlib's POSIX clock_gettime, hence the asm binding. A zero
-    * timeout is treated as always timing out, as on Win32. */
-   struct timespec dl;
-   if (timeout_us <= 0)
-      return false;
-   {
-      extern int ogc_rtc_gettime(struct timespec *tp)
-            __asm__("clock_gettime");
-      if (ogc_rtc_gettime(&dl) != 0)
-         return false;
-   }
-   dl.tv_sec  += (time_t)(timeout_us / INT64_C(1000000));
-   dl.tv_nsec += (long)(timeout_us % INT64_C(1000000)) * 1000L;
-   if (dl.tv_nsec >= 1000000000L)
-   {
-      dl.tv_sec  += 1;
-      dl.tv_nsec -= 1000000000L;
-   }
-   return LWP_CondTimedWait(cond->cond, lock->lock, &dl) == 0;
-#else
-   /* Upstream libogc takes the timeout as a relative timespec; a zero
-    * timeout is treated as always timing out, as on Win32. */
+   /* libogc takes the timeout as a relative timespec; a zero timeout
+    * is treated as always timing out, as on Win32. */
    struct timespec rel;
    if (timeout_us <= 0)
       return false;
    rel.tv_sec  = (time_t)(timeout_us / INT64_C(1000000));
    rel.tv_nsec = (long)(timeout_us % INT64_C(1000000)) * 1000L;
    return LWP_CondTimedWait(cond->cond, lock->lock, &rel) == 0;
-#endif
 #elif defined(USE_CTR_THREADS)
    if (timeout_us <= 0)
       return false;
@@ -2868,9 +3801,9 @@ bool scond_wait_timeout(scond_t *cond, slock_t *lock, int64_t timeout_us)
       return false;
    to = (timeout_us > INT64_C(0xFFFFFFFF))
          ? 0xFFFFFFFFu : (SceUInt)timeout_us;
-   sceKernelWaitSema(cond->gate, 1, NULL);
+   sceKernelLockLwMutex(&cond->gate, 1, NULL);
    cond->waiters++;
-   sceKernelSignalSema(cond->gate, 1);
+   sceKernelUnlockLwMutex(&cond->gate, 1);
    slock_unlock(lock);
    woken = sceKernelWaitSema(cond->sema, 1, &to) == 0;
    if (!woken)
@@ -2878,12 +3811,12 @@ bool scond_wait_timeout(scond_t *cond, slock_t *lock, int64_t timeout_us)
       /* Timed out: withdraw the registration, unless a wake credit
        * arrived in the meantime, in which case consume it and report
        * the wake. */
-      sceKernelWaitSema(cond->gate, 1, NULL);
+      sceKernelLockLwMutex(&cond->gate, 1, NULL);
       if (sceKernelPollSema(cond->sema, 1) == 0)
          woken = true;
       else
          cond->waiters--;
-      sceKernelSignalSema(cond->gate, 1);
+      sceKernelUnlockLwMutex(&cond->gate, 1);
    }
    slock_lock(lock);
    return woken;
@@ -3004,6 +3937,11 @@ bool scond_wait_timeout(scond_t *cond, slock_t *lock, int64_t timeout_us)
    }
    slock_lock(lock);
    return woken;
+#elif defined(USE_GEKKO_THREADS)
+   if (timeout_us <= 0)
+      return false;
+   return gk_cond_wait(&cond->cond, &lock->lock,
+         GK_US_TO_TICKS(timeout_us)) != GK_ETIMEDOUT;
 #elif defined(RTHREADS_FUTEX_SCOND)
    /* FUTEX_WAIT_BITSET takes an absolute CLOCK_MONOTONIC deadline, so
     * a spurious wake never shortens or stretches the wait. */
@@ -3046,16 +3984,24 @@ bool scond_wait_timeout(scond_t *cond, slock_t *lock, int64_t timeout_us)
    now.tv_nsec = mts.tv_nsec;
 #endif
 #elif defined(RETRO_WIN32_USE_PTHREADS)
-   _ftime64_s(&now);
+   {
+      /* _ftime64_s fills a __timeb64, not a timespec: seconds and
+       * milliseconds, which pthread_cond_timedwait wants as seconds
+       * and nanoseconds since the epoch. */
+      struct __timeb64 tb;
+      _ftime64_s(&tb);
+      now.tv_sec  = (time_t)tb.time;
+      now.tv_nsec = (long)tb.millitm * 1000000L;
+   }
 #else
    clock_gettime(CLOCK_REALTIME, &now);
 #endif
 
-   seconds              = timeout_us / INT64_C(1000000);
-   remainder            = timeout_us % INT64_C(1000000);
+   seconds              = timeout_us / 1000000;
+   remainder            = timeout_us % 1000000;
 
    now.tv_sec          += seconds;
-   now.tv_nsec         += remainder * INT64_C(1000);
+   now.tv_nsec         += remainder * 1000;
 
    if (now.tv_nsec >= 1000000000)
    {
@@ -3066,6 +4012,7 @@ bool scond_wait_timeout(scond_t *cond, slock_t *lock, int64_t timeout_us)
    return (pthread_cond_timedwait(&cond->cond, &lock->lock, &now) == 0);
 #endif
 }
+#endif /* RETRO_DISABLE_HOST_CLOCK */
 
 #ifdef HAVE_THREAD_STORAGE
 bool sthread_tls_create(sthread_tls_t *tls)
@@ -3175,7 +4122,8 @@ bool sthread_is_main_thread(void)
       && !defined(USE_CTR_THREADS) && !defined(USE_PSP_THREADS) \
       && !defined(USE_VITA_THREADS) && !defined(USE_WIIU_THREADS) \
       && !defined(USE_SWITCH_THREADS) && !defined(USE_PS2_THREADS) \
-      && !defined(USE_PS3_THREADS) && !defined(__ANDROID__)
+      && !defined(USE_PS3_THREADS) && !defined(USE_GEKKO_THREADS) \
+      && !defined(__ANDROID__)
 #define RTHREADS_HAVE_CANCEL 1
 #endif
 

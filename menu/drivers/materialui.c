@@ -37,10 +37,14 @@
 #include "../../config.h"
 #endif
 
+#include "../../gfx/gfx_surface.h"
 #include "../../frontend/frontend_driver.h"
 #include "../../ui/ui_companion_driver.h"
 
 #include "../menu_driver.h"
+#include "../menu_value_color.h"
+#include "../menu_media_browser.h"
+#include "../menu_media_controls.h"
 #include "../menu_screensaver.h"
 
 #include "../../gfx/gfx_animation.h"
@@ -175,7 +179,6 @@
 #define MUI_NAV_BAR_NUM_ACTION_TABS 2
 
 #define MUI_BATTERY_PERCENT_MAX_LENGTH 12
-#define MUI_TIMEDATE_MAX_LENGTH        255
 
 /* Maximum number of playlist tabs whose last-selected
  * entry index can be cached in mui->playlist_selection[].
@@ -247,7 +250,6 @@ enum
    MUI_TEXTURE_MUSIC,
    MUI_TEXTURE_VIDEO,
    MUI_TEXTURE_QUIT,
-   MUI_TEXTURE_HELP,
    MUI_TEXTURE_HISTORY,
    MUI_TEXTURE_INFO,
    MUI_TEXTURE_ADD,
@@ -544,8 +546,9 @@ typedef struct
 {
    int battery_percent_width;
    int timedate_width;
+   /* The clock text timedate_width was measured for; 0 for none */
+   unsigned timedate_gen;
    char battery_percent_str[MUI_BATTERY_PERCENT_MAX_LENGTH];
-   char timedate_str[MUI_TIMEDATE_MAX_LENGTH];
 } materialui_sys_bar_cache_t;
 
 /* This structure holds all runtime parameters
@@ -571,7 +574,7 @@ typedef struct
 {
    char *playlist_file;
    char *image_file;
-   uintptr_t image;
+   gfx_surface_t *image;
 } materialui_playlist_icon_t;
 
 /* Contains icon data for all installed
@@ -622,6 +625,12 @@ typedef struct materialui_handle
 {
    /* Pointer info */
    menu_input_pointer_t pointer;                      /* int64_t alignment */
+   menu_media_controls_t media;
+   gfx_thumbnail_t browser_thumbnail;
+   char browser_path[PATH_MAX_LENGTH];
+   char browser_directory[PATH_MAX_LENGTH];
+   char browser_name[PATH_MAX_LENGTH];
+   bool browser_suspended, browser_resume_paused;
    /* Use common tickers for all text
     * > Simplifies configuration and
     *   improves performance */
@@ -645,6 +654,7 @@ typedef struct materialui_handle
    struct
    {
       gfx_thumbnail_t savestate;   /* uintptr_t alignment */
+      gfx_thumbnail_t camera;      /* Settings > Camera > Preview */
    } thumbnails;
 
    size_t (*word_wrap)(
@@ -655,8 +665,8 @@ typedef struct materialui_handle
    struct
    {
       materialui_playlist_icons_t playlist;  /* ptr alignment */
-      uintptr_t bg;
-      uintptr_t list[MUI_TEXTURE_LAST];
+      gfx_surface_t *bg;
+      gfx_surface_t *list[MUI_TEXTURE_LAST];
    } textures;
 
    menu_screensaver_t *screensaver;
@@ -675,8 +685,9 @@ typedef struct materialui_handle
     *   its thumbnails while waiting for next
     *   to load after the selection has changed */
    size_t desktop_thumbnail_last_selection;
-   unsigned last_width;
-   unsigned last_height;
+   /* The video size this was last laid out for, one word,
+    * VIDEO_SCALE_PACK's layout. */
+   unsigned last_dims;
    unsigned sys_bar_height;
    unsigned title_bar_height;
    unsigned header_shadow_height;
@@ -694,8 +705,8 @@ typedef struct materialui_handle
     * height for all other menu elements - e.g. when
     * navigation bar is at the bottom of the screen
     * nav_bar_screen_width is zero */
-   unsigned nav_bar_layout_width;
-   unsigned nav_bar_layout_height;
+   /* The nav bar's laid-out size, one word. */
+   unsigned nav_bar_layout_dims;
 
    unsigned ticker_x_offset;
    unsigned ticker_str_width;
@@ -721,10 +732,11 @@ typedef struct materialui_handle
    /* Scrollbar parameters */
    materialui_scrollbar_t scrollbar;   /* int alignment */
    int cursor_size;
-   int osk_textbox_x;
-   int osk_textbox_y;
-   int osk_textbox_w;
-   int osk_textbox_h;
+   /* The on-screen keyboard's text box, as VIDEO_POS_PACK's origin
+    * and VIDEO_SCALE_PACK's size. Written as a unit when the box is
+    * drawn and read as a unit by the pointer hit test. */
+   unsigned osk_textbox_pos;
+   unsigned osk_textbox_dims;
    /* Cached system bar data */
    materialui_sys_bar_cache_t sys_bar_cache; /* int alignment */
    float last_scale_factor;
@@ -740,8 +752,7 @@ typedef struct materialui_handle
    float touch_feedback_alpha;
    float overscroll_velocity;
    float overscroll_target;
-   int16_t pointer_start_x;
-   int16_t pointer_start_y;
+   uint32_t pointer_start_pos;   /* VIDEO_POS_PACK */
    bool transition_alpha_lock;
    /* Set when a pending MUI_FLAG_NEED_COMPUTE was raised by something that
     * did not change the list contents - only entry geometry. The compute
@@ -751,6 +762,9 @@ typedef struct materialui_handle
 
    /* Colour theme parameters */
    enum materialui_color_theme color_theme;
+   unsigned changed_setting_color;
+   /* Unselected, then selected or touched */
+   struct menu_value_tint_cache changed_tint[2];
 
    enum materialui_landscape_layout_optimization_type
          last_landscape_layout_optimization;
@@ -759,7 +773,30 @@ typedef struct materialui_handle
    char entry_index_str[32];
    char entry_index_offset;
 
-   char msgbox[1024];
+   /* The box's button labels as last measured */
+   menu_dialog_label_widths_t label_widths;
+
+   /* The message box's text as last wrapped and measured, by the
+    * thread that draws it: a box whose text and font are unchanged
+    * draws from here. len is 0 when it holds nothing. */
+   struct
+   {
+      const char *lines[64];
+      int lengths[64];
+      font_data_t *font;
+      size_t len;
+      size_t wrapped_len;
+      uint32_t font_generation;
+      unsigned columns;
+      unsigned wideglyph_width;
+      int line_count;
+      int rule_line; /* where the heading's rule goes; 0 for none */
+      int longest_width;
+      bool heading;
+      char text[MENU_LABEL_MAX_LENGTH];
+      char wrapped[MENU_LABEL_MAX_LENGTH];
+   } box_wrap;
+
    char menu_title[NAME_MAX_LENGTH];
    char fullscreen_thumbnail_label[NAME_MAX_LENGTH];
    char sysicons_path[PATH_MAX_LENGTH];
@@ -2011,10 +2048,57 @@ static const materialui_theme_t *materialui_get_theme(enum materialui_color_them
    return &materialui_theme_blue;
 }
 
+typedef struct
+{
+   uint16_t dst;   /* byte offset into materialui_colors_t */
+   uint8_t  src;   /* byte offset into materialui_theme_t  */
+   uint8_t  alpha;
+} materialui_color_map_t;
+
+#define MUI_COLOR_MAP(s, d, a) \
+   { (uint16_t)offsetof(materialui_colors_t, d), \
+     (uint8_t)offsetof(materialui_theme_t, s), (a) }
+
+typedef char materialui_color_map_src_check[
+   (sizeof(materialui_theme_t) <= 256) ? 1 : -1];
+
+static const materialui_color_map_t materialui_color_map[] = {
+   MUI_COLOR_MAP(sys_bar_background, sys_bar_background, 1),
+   MUI_COLOR_MAP(title_bar_background, title_bar_background, 1),
+   MUI_COLOR_MAP(list_background, list_background, 1),
+   MUI_COLOR_MAP(list_highlighted_background, list_highlighted_background, 1),
+   MUI_COLOR_MAP(nav_bar_background, nav_bar_background, 1),
+   MUI_COLOR_MAP(surface_background, surface_background, 1),
+   MUI_COLOR_MAP(thumbnail_background, thumbnail_background, 1),
+   MUI_COLOR_MAP(side_bar_background, side_bar_background, 1),
+   MUI_COLOR_MAP(status_bar_background, status_bar_background, 1),
+   MUI_COLOR_MAP(on_sys_bar, sys_bar_icon, 1),
+   MUI_COLOR_MAP(on_header, header_icon, 1),
+   MUI_COLOR_MAP(list_icon, list_icon, 1),
+   MUI_COLOR_MAP(list_switch_on, list_switch_on, 1),
+   MUI_COLOR_MAP(list_switch_on_background, list_switch_on_background, 1),
+   MUI_COLOR_MAP(list_switch_off, list_switch_off, 1),
+   MUI_COLOR_MAP(list_switch_off_background, list_switch_off_background, 1),
+   MUI_COLOR_MAP(nav_bar_icon_active, nav_bar_icon_active, 1),
+   MUI_COLOR_MAP(nav_bar_icon_passive, nav_bar_icon_passive, 1),
+   MUI_COLOR_MAP(nav_bar_icon_disabled, nav_bar_icon_disabled, 1),
+   MUI_COLOR_MAP(header_shadow, header_shadow, 0),
+   MUI_COLOR_MAP(landscape_border_shadow, landscape_border_shadow_left, 0),
+   MUI_COLOR_MAP(landscape_border_shadow, landscape_border_shadow_right, 0),
+   MUI_COLOR_MAP(status_bar_shadow, status_bar_shadow, 0),
+   MUI_COLOR_MAP(selection_marker_shadow, selection_marker_shadow_top, 0),
+   MUI_COLOR_MAP(selection_marker_shadow, selection_marker_shadow_bottom, 0),
+   MUI_COLOR_MAP(scrollbar, scrollbar, 1),
+   MUI_COLOR_MAP(divider, divider, 1),
+   MUI_COLOR_MAP(divider, entry_divider, 1),
+   MUI_COLOR_MAP(missing_thumbnail_icon, missing_thumbnail_icon, 1),
+};
+
 static void materialui_prepare_colors(
       materialui_handle_t *mui, enum materialui_color_theme color_theme)
 {
    const materialui_theme_t *current_theme = materialui_get_theme(color_theme);
+   size_t i;
 
    /* Parse theme colours */
 
@@ -2029,102 +2113,14 @@ static void materialui_prepare_colors(
    /* Disabled color */
    mui->colors.disabled_text              = (current_theme->list_text                  << 8) | 0x7F;
 
-   /* > Background colours */
-   hex32_to_rgba_normalized(
-            current_theme->sys_bar_background,
-            mui->colors.sys_bar_background, 1.0f);
-   hex32_to_rgba_normalized(
-            current_theme->title_bar_background,
-            mui->colors.title_bar_background, 1.0f);
-   hex32_to_rgba_normalized(
-            current_theme->list_background,
-            mui->colors.list_background, 1.0f);
-   hex32_to_rgba_normalized(
-            current_theme->list_highlighted_background,
-            mui->colors.list_highlighted_background, 1.0f);
-   hex32_to_rgba_normalized(
-            current_theme->nav_bar_background,
-            mui->colors.nav_bar_background, 1.0f);
-   hex32_to_rgba_normalized(
-            current_theme->surface_background,
-            mui->colors.surface_background, 1.0f);
-   hex32_to_rgba_normalized(
-            current_theme->thumbnail_background,
-            mui->colors.thumbnail_background, 1.0f);
-   hex32_to_rgba_normalized(
-            current_theme->side_bar_background,
-            mui->colors.side_bar_background, 1.0f);
-   hex32_to_rgba_normalized(
-            current_theme->status_bar_background,
-            mui->colors.status_bar_background, 1.0f);
-
-   /* > System bar + header icon colours */
-   hex32_to_rgba_normalized(
-            current_theme->on_sys_bar,
-            mui->colors.sys_bar_icon, 1.0f);
-   hex32_to_rgba_normalized(
-            current_theme->on_header,
-            mui->colors.header_icon, 1.0f);
-
-   /* > List icon colours */
-   hex32_to_rgba_normalized(
-            current_theme->list_icon,
-            mui->colors.list_icon, 1.0f);
-   hex32_to_rgba_normalized(
-            current_theme->list_switch_on,
-            mui->colors.list_switch_on, 1.0f);
-   hex32_to_rgba_normalized(
-            current_theme->list_switch_on_background,
-            mui->colors.list_switch_on_background, 1.0f);
-   hex32_to_rgba_normalized(
-            current_theme->list_switch_off,
-            mui->colors.list_switch_off, 1.0f);
-   hex32_to_rgba_normalized(
-            current_theme->list_switch_off_background,
-            mui->colors.list_switch_off_background, 1.0f);
-
-   /* > Navigation bar icon colours */
-   hex32_to_rgba_normalized(
-            current_theme->nav_bar_icon_active,
-            mui->colors.nav_bar_icon_active, 1.0f);
-   hex32_to_rgba_normalized(
-            current_theme->nav_bar_icon_passive,
-            mui->colors.nav_bar_icon_passive, 1.0f);
-   hex32_to_rgba_normalized(
-            current_theme->nav_bar_icon_disabled,
-            mui->colors.nav_bar_icon_disabled, 1.0f);
-
-   /* > Misc. colours */
-   hex32_to_rgba_normalized(
-            current_theme->header_shadow,
-            mui->colors.header_shadow, 0.0f);
-   hex32_to_rgba_normalized(
-            current_theme->landscape_border_shadow,
-            mui->colors.landscape_border_shadow_left, 0.0f);
-   hex32_to_rgba_normalized(
-            current_theme->landscape_border_shadow,
-            mui->colors.landscape_border_shadow_right, 0.0f);
-   hex32_to_rgba_normalized(
-            current_theme->status_bar_shadow,
-            mui->colors.status_bar_shadow, 0.0f);
-   hex32_to_rgba_normalized(
-            current_theme->selection_marker_shadow,
-            mui->colors.selection_marker_shadow_top, 0.0f);
-   hex32_to_rgba_normalized(
-            current_theme->selection_marker_shadow,
-            mui->colors.selection_marker_shadow_bottom, 0.0f);
-   hex32_to_rgba_normalized(
-            current_theme->scrollbar,
-            mui->colors.scrollbar, 1.0f);
-   hex32_to_rgba_normalized(
-            current_theme->divider,
-            mui->colors.divider, 1.0f);
-   hex32_to_rgba_normalized(
-            current_theme->divider,
-            mui->colors.entry_divider, 1.0f);
-   hex32_to_rgba_normalized(
-            current_theme->missing_thumbnail_icon,
-            mui->colors.missing_thumbnail_icon, 1.0f);
+   for (i = 0; i < ARRAY_SIZE(materialui_color_map); i++)
+   {
+      const materialui_color_map_t *m = &materialui_color_map[i];
+      hex32_to_rgba_normalized(
+            *(const uint32_t*)((const char*)current_theme + m->src),
+            (float*)((char*)&mui->colors + m->dst),
+            (float)m->alpha);
+   }
 
    /* Have to record nominal screen fade opacity,
     * since the actual value is set dynamically
@@ -2202,8 +2198,6 @@ static const char *materialui_texture_path(unsigned id)
          return "archive.png";
       case MUI_TEXTURE_QUIT:
          return "quit.png";
-      case MUI_TEXTURE_HELP:
-         return "help.png";
       case MUI_TEXTURE_NETPLAY:
          return "netplay.png";
       case MUI_TEXTURE_CORES:
@@ -2319,17 +2313,17 @@ static void materialui_context_destroy_playlist_icons(materialui_handle_t *mui)
 {
    size_t i;
    for (i = 0; i < mui->textures.playlist.size; i++)
-      video_driver_texture_unload(&mui->textures.playlist.icons[i].image);
+   {
+      gfx_surface_free(mui->textures.playlist.icons[i].image);
+      mui->textures.playlist.icons[i].image = NULL;
+   }
 }
-
-/* File-static generation counter for async icon loads */
-static uint64_t mui_icon_load_gen = 0;
 
 static void materialui_context_reset_playlist_icons(
       materialui_handle_t *mui)
 {
    size_t i;
-   bool supports_rgba = (video_driver_get_disp_flags() & VIDEO_FLAG_USE_RGBA);
+   bool supports_rgba = gfx_surface_wants_rgba();
    if (!*mui->sysicons_path)
       return;
 
@@ -2345,23 +2339,19 @@ static void materialui_context_reset_playlist_icons(
       fill_pathname_join_special(texpath,
             mui->sysicons_path, image_file,
             sizeof(texpath));
-      gfx_display_load_icon(texpath, supports_rgba,
-            &mui->textures.playlist.icons[i].image,
-            mui_icon_load_gen, &mui_icon_load_gen);
+      gfx_surface_submit_path(
+            gfx_surface_still(&mui->textures.playlist.icons[i].image,
+                  gfx_display_texture_filter()),
+            texpath, supports_rgba);
    }
 }
 
 static void materialui_free_playlist_icon_list(materialui_handle_t *mui)
 {
    size_t i;
+   materialui_context_destroy_playlist_icons(mui);
    for (i = 0; i < mui->textures.playlist.size; i++)
    {
-      /* Ensure that any textures are unloaded
-       * > Note: This should never be required.
-       *   Loaded icons will always be 'freed' by
-       *   materialui_context_destroy_playlist_icons() */
-      if (mui->textures.playlist.icons[i].image)
-         video_driver_texture_unload(&mui->textures.playlist.icons[i].image);
 
       /* Free file names */
       if (mui->textures.playlist.icons[i].playlist_file)
@@ -2436,7 +2426,7 @@ static void materialui_refresh_playlist_icon_list(
        * correctly initialised */
       mui->textures.playlist.icons[i].playlist_file = NULL;
       mui->textures.playlist.icons[i].image_file    = NULL;
-      mui->textures.playlist.icons[i].image         = 0;
+      mui->textures.playlist.icons[i].image         = NULL;
 
       /* dir_list_new_special() is 'well behaved'.
        * - It will only return file paths, not
@@ -2504,10 +2494,11 @@ static uintptr_t materialui_get_playlist_icon(
    /* Always use MUI_TEXTURE_PLAYLIST as
     * a fallback */
    if (texture_index >= mui->textures.playlist.size)
-      return mui->textures.list[MUI_TEXTURE_PLAYLIST];
-   if ((playlist_icon = mui->textures.playlist.icons[texture_index].image))
+      return GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_PLAYLIST]);
+   if ((playlist_icon = GFX_SURFACE_HANDLE(
+               mui->textures.playlist.icons[texture_index].image)))
       return playlist_icon;
-   return mui->textures.list[MUI_TEXTURE_PLAYLIST];
+   return GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_PLAYLIST]);
 }
 
 /* ==============================
@@ -2520,6 +2511,13 @@ static void materialui_update_fullscreen_thumbnail_label(
    struct menu_state *menu_st  = menu_state_get_ptr();
    size_t selection            = menu_st->selection_ptr;
    menu_entry_t selected_entry;
+
+   if (*mui->browser_path)
+   {
+      strlcpy(mui->fullscreen_thumbnail_label, mui->browser_name,
+            sizeof(mui->fullscreen_thumbnail_label));
+      return;
+   }
 
    /* Cache selected entry label
     * (used as menu title when fullscreen thumbnails
@@ -2642,28 +2640,25 @@ static void materialui_update_savestate_thumbnail_image(void *data)
    mui->thumbnails.savestate.flags |= GFX_THUMB_FLAG_CORE_ASPECT | GFX_THUMB_FLAG_BG_ONLY;
 }
 
+static void materialui_texture_file_path(unsigned i, void *ud, char *buf,
+      size_t len)
+{
+   fill_pathname_join_special(buf, (const char*)ud,
+         materialui_texture_path(i), len);
+}
+
 static void materialui_context_reset_textures(materialui_handle_t *mui)
 {
-   int i;
-
-   /* Loop through all textures */
-   for (i = 0; i < MUI_TEXTURE_LAST; i++)
-   {
-      char texpath[PATH_MAX_LENGTH];
-      fill_pathname_join_special(texpath,
-            mui->icons_path, materialui_texture_path(i),
-            sizeof(texpath));
-      gfx_display_reset_icon_texture(texpath,
-         &mui->textures.list[i], gfx_display_texture_filter(),
-         NULL, NULL);
-   }
+   /* The set decoded across the cores, then up in order */
+   gfx_surface_submit_named(mui->textures.list, MUI_TEXTURE_LAST,
+         gfx_display_texture_filter(), materialui_texture_file_path,
+         mui->icons_path, gfx_surface_wants_rgba());
 }
 
 static void materialui_draw_icon(
       void *userdata,
       gfx_display_t *p_disp,
-      unsigned video_width,
-      unsigned video_height,
+      unsigned video_dims,
       unsigned icon_size,
       uintptr_t texture,
       float x, float y,
@@ -2671,6 +2666,7 @@ static void materialui_draw_icon(
       const float *color,
       math_matrix_4x4 *mymat)
 {
+   unsigned video_height = VIDEO_SCALE_H(video_dims);
    gfx_display_ctx_draw_t draw;
    struct video_coords coords;
    gfx_display_ctx_driver_t *dispctx = p_disp->dispctx;
@@ -2688,23 +2684,23 @@ static void materialui_draw_icon(
    coords.lut_tex_coord = NULL;
    coords.color         = (const float*)color;
 
-   draw.x               = x;
-   draw.y               = video_height - y - icon_size;
-   draw.width           = icon_size;
-   draw.height          = icon_size;
+   draw.pos             = VIDEO_POS_PACK(VIDEO_PX(x),
+         VIDEO_PX(video_height - y - icon_size));
+   draw.dims            = VIDEO_SCALE_PACK(icon_size, icon_size);
    draw.scale_factor    = scale_factor;
    draw.rotation        = rotation;
    draw.coords          = &coords;
    draw.matrix_data     = mymat;
    draw.texture         = texture;
    draw.pipeline_id     = 0;
+   draw.effect          = NULL;
 
    if (dispctx)
    {
       if (dispctx->draw)
-         if (draw.height > 0 && draw.width > 0)
+         if (VIDEO_SCALE_H(draw.dims) > 0 && VIDEO_SCALE_W(draw.dims) > 0)
             gfx_display_draw(dispctx, &draw, userdata,
-                  video_width, video_height);
+                  video_dims);
       gfx_display_blend_end(dispctx, userdata);
    }
 }
@@ -2715,8 +2711,7 @@ static void materialui_draw_thumbnail(
       settings_t *settings,
       gfx_display_t *p_disp,
       void *userdata,
-      unsigned video_width,
-      unsigned video_height,
+      unsigned video_dims,
       float x, float y,
       float scale_factor,
       math_matrix_4x4 *mymat)
@@ -2750,14 +2745,11 @@ static void materialui_draw_thumbnail(
             gfx_display_draw_quad(
                   p_disp,
                   userdata,
-                  video_width,
-                  video_height,
+                  video_dims,
                   bg_x,
                   bg_y,
-                  (unsigned)bg_width,
-                  (unsigned)bg_height,
-                  video_width,
-                  video_height,
+                  VIDEO_SCALE_PACK((unsigned)bg_width, (unsigned)bg_height),
+                  video_dims,
                   mui->colors.thumbnail_background,
                   NULL);
 
@@ -2770,10 +2762,9 @@ static void materialui_draw_thumbnail(
 
             materialui_draw_icon(
                   userdata, p_disp,
-                  video_width,
-                  video_height,
+                  video_dims,
                   (unsigned)icon_size,
-                  mui->textures.list[MUI_TEXTURE_IMAGE],
+                  GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_IMAGE]),
                   bg_x + (bg_width - icon_size) / 2.0f,
                   bg_y + (bg_height - icon_size) / 2.0f,
                   0.0f,
@@ -2812,14 +2803,12 @@ static void materialui_draw_thumbnail(
                gfx_display_draw_quad(
                      p_disp,
                      userdata,
-                     video_width,
-                     video_height,
+                     video_dims,
                      (int)bg_x,
                      (int)bg_y,
-                     (unsigned)(bg_width + 0.5f),
-                     (unsigned)(bg_height + 1.5f),
-                     video_width,
-                     video_height,
+                     VIDEO_SCALE_PACK((unsigned)(bg_width + 0.5f),
+                           (unsigned)(bg_height + 1.5f)),
+                     video_dims,
                      mui->colors.thumbnail_background,
                      NULL);
             }
@@ -2827,10 +2816,10 @@ static void materialui_draw_thumbnail(
             /* Thumbnail */
             gfx_thumbnail_draw(
                   userdata,
-                  video_width,
-                  video_height,
+                  video_dims,
                   thumbnail,
-                  x, y, mui->thumbnail_width_max, mui->thumbnail_height_max,
+                  x, y, VIDEO_SCALE_PACK(mui->thumbnail_width_max,
+                        mui->thumbnail_height_max),
                   GFX_THUMBNAIL_ALIGN_CENTRE,
                   mui->transition_alpha, scale_factor, NULL);
          }
@@ -2841,31 +2830,33 @@ static void materialui_draw_thumbnail(
    }
 }
 
-static void materialui_get_message(void *data, const char *msg)
+/* The message box's height with n lines of text; with buttons, their
+ * row and stack_h of buttons stacked under it */
+static int materialui_messagebox_h(const materialui_handle_t *mui, int n,
+      bool buttons, int stack_h)
 {
-   materialui_handle_t *mui   = (materialui_handle_t*)data;
-
-   if (!mui || !msg || !*msg)
-      return;
-
-   mui->msgbox[0] = '\0';
-
-   if (msg && *msg)
-      strlcpy(mui->msgbox, msg, sizeof(mui->msgbox));
+   int h  = mui->font_data.list.line_height * n + mui->margin * 4.0;
+   if (buttons)
+   {
+      h  += (mui->font_data.list.line_height + mui->margin) * 2;
+      h  += stack_h;
+   }
+   return h;
 }
 
 static void materialui_render_messagebox(
       materialui_handle_t *mui,
       gfx_display_t *p_disp,
       void *userdata,
-      unsigned video_width,
-      unsigned video_height,
+      unsigned video_dims,
       int y_centre,
       const char *msg,
       bool draw_caret,
       bool draw_focus,
       math_matrix_4x4 *mymat)
 {
+   unsigned video_width  = VIDEO_SCALE_W(video_dims);
+   unsigned video_height = VIDEO_SCALE_H(video_dims);
    int i;
    int x                      = 0;
    int y                      = 0;
@@ -2876,149 +2867,359 @@ static void materialui_render_messagebox(
    int slice_y                = 0;
    int slice_w                = 0;
    int slice_h                = 0;
+   unsigned kb_state   = draw_caret ? input_driver_keyboard_line_state() : 0;
+   bool draw_selection = (kb_state & INPUT_KEYBOARD_LINE_SELECTED) != 0;
+   unsigned selection_first_line = 1;
+   float selection_color[16] = {
+      0.20f, 0.40f, 0.80f, 0.35f,
+      0.20f, 0.40f, 0.80f, 0.35f,
+      0.20f, 0.40f, 0.80f, 0.35f,
+      0.20f, 0.40f, 0.80f, 0.35f,
+   };
    unsigned cursor_line       = 0;
    int cursor_x               = 0;
    size_t wrapped_len         = 0;
-   char wrapped_msg[MENU_LABEL_MAX_LENGTH];
-   const char *lines[64];
-   int lengths[64];
+   size_t msg_len             = 0;
+   unsigned columns           = 0;
+   char wrapped_buf[MENU_LABEL_MAX_LENGTH];
+   const char *lines_buf[64];
+   int lengths_buf[64];
+   char *wrapped_msg          = wrapped_buf;
+   const char **lines         = lines_buf;
+   int *lengths               = lengths_buf;
+   bool keep_wrap             = false;
    struct menu_state *menu_st = menu_state_get_ptr();
-   bool confirm_dialog        = (menu_st->dialog_st.confirm_cmd) ? true : false;
+   bool landscape             = video_width >= video_height;
+   menu_dialog_buttons_t buttons;
+   int button_w[MENU_DIALOG_BUTTONS_MAX];
+   int button_x[MENU_DIALOG_BUTTONS_MAX];
+   const int *label_w          = NULL;
+   int row_h                  = 0;
+   int row_y                  = 0;
+   int stack_h                = 0;
+   bool text_only             = false;
+   bool stacked               = false;
+   int rule_line              = 0;
+   bool add_row               = false;
+   bool heading               = false;
 
-   wrapped_msg[0] = '\0';
+   wrapped_buf[0] = '\0';
+   menu_dialog_get_buttons(menu_st, &buttons);
 
    /* Sanity check */
    if (  (!msg || !*msg)
        || !mui
        || !mui->font_data.list.font)
       return;
-   if ((usable_width = (int)video_width - (mui->margin * 4.0)) < 1)
-      return;
-   /* Split message into lines */
-   wrapped_len = (mui->word_wrap)(
-         wrapped_msg, sizeof(wrapped_msg),
-         msg, strlen(msg),
-         usable_width / (int)mui->font_data.list.glyph_width,
-         mui->font_data.list.wideglyph_width, 0);
-   if (wrapped_len == 0)
-      return;
-   /* Replace newlines with null terminators,
-    * record line pointers and lengths */
+
+   /* The input dialog's label is no heading */
+   if (!draw_caret)
+      heading = menu_st->dialog_st.heading;
+
+   usable_width = (int)video_width - (mui->margin * (landscape ? 4.0 : 1.0));
+   if (usable_width < 1)
+      usable_width = video_width;
+
+   msg_len = strlen(msg);
+   columns = (unsigned)(usable_width / (int)mui->font_data.list.glyph_width);
+
+   /* A box's text is wrapped and measured again only when it or the
+    * font changes */
+   if (msg_len < sizeof(mui->box_wrap.text))
    {
-      char *s          = wrapped_msg;
-      size_t remaining = wrapped_len;
-      lines[0] = wrapped_msg;
-      while (remaining > 0)
+      wrapped_msg = mui->box_wrap.wrapped;
+      lines       = mui->box_wrap.lines;
+      lengths     = mui->box_wrap.lengths;
+      keep_wrap   = true;
+      if (     mui->box_wrap.len == msg_len
+            && mui->box_wrap.font == mui->font_data.list.font
+            && mui->box_wrap.font_generation
+               == mui->font_data.list.metrics_generation
+            && mui->box_wrap.columns == columns
+            && mui->box_wrap.wideglyph_width
+               == mui->font_data.list.wideglyph_width
+            && mui->box_wrap.heading == heading
+            && !memcmp(mui->box_wrap.text, msg, msg_len))
       {
-         char *nl = (char *)memchr(s, '\n', remaining);
-         if (nl)
-         {
-            lengths[line_count] = (int)(nl - s);
-            *nl = '\0';
-            if (++line_count >= 64)
-               break;
-            lines[line_count] = nl + 1;
-            remaining         = wrapped_len - (size_t)(nl + 1 - wrapped_msg);
-            s                 = nl + 1;
-         }
-         else
-         {
-            lengths[line_count] = (int)remaining;
-            line_count++;
-            break;
-         }
-      }
-   }
-   /* Get coordinates of message box centre */
-   x = video_width / 2;
-   y = (int)(y_centre - (line_count * mui->font_data.list.line_height) / 2);
-   /* TODO/FIXME: Reduce text scale if width or height
-    * are too large to fit on screen */
-   /* Find the longest line width */
-   for (i = 0; i < line_count; i++)
-   {
-      if (lengths[i] > 0)
-      {
-         int msg_width     = font_driver_get_message_width(
-               mui->font_data.list.font,
-               lines[i], lengths[i], 1.0f);
-         longest_width = (msg_width > longest_width)
-               ? msg_width : longest_width;
+         line_count    = mui->box_wrap.line_count;
+         rule_line     = mui->box_wrap.rule_line;
+         wrapped_len   = mui->box_wrap.wrapped_len;
+         longest_width = mui->box_wrap.longest_width;
       }
    }
 
-   /* Narrow font can make the box too narrow for Back & OK */
-   if (confirm_dialog && longest_width < (int)video_width / 4)
-      longest_width = video_width / 4;
+   if (!line_count)
+   {
+      if (keep_wrap)
+         mui->box_wrap.len = 0;
+      /* Split message into lines */
+      wrapped_len = (mui->word_wrap)(
+            wrapped_msg, MENU_LABEL_MAX_LENGTH,
+            msg, msg_len, columns,
+            mui->font_data.list.wideglyph_width, 0);
+      if (wrapped_len == 0)
+         return;
+      /* Replace newlines with null terminators,
+       * record line pointers and lengths */
+      {
+         char *s          = wrapped_msg;
+         size_t remaining = wrapped_len;
+         lines[0] = wrapped_msg;
+         while (remaining > 0)
+         {
+            char *nl = (char *)memchr(s, '\n', remaining);
+            if (nl)
+            {
+               lengths[line_count] = (int)(nl - s);
+               *nl = '\0';
+               if (++line_count >= 64)
+                  break;
+               lines[line_count] = nl + 1;
+               remaining         = wrapped_len - (size_t)(nl + 1 - wrapped_msg);
+               s                 = nl + 1;
+            }
+            else
+            {
+               lengths[line_count] = (int)remaining;
+               line_count++;
+               break;
+            }
+         }
+      }
+      /* TODO/FIXME: Reduce text scale if width or height
+       * are too large to fit on screen */
+      /* Find the longest line width */
+      for (i = 0; i < line_count; i++)
+      {
+         if (lengths[i] > 0)
+         {
+            int msg_width     = font_driver_get_message_width(
+                  mui->font_data.list.font,
+                  lines[i], lengths[i], 1.0f);
+            longest_width = (msg_width > longest_width)
+                  ? msg_width : longest_width;
+         }
+      }
+
+      if (heading)
+         rule_line = (int)menu_dialog_rule_line(msg, wrapped_msg,
+               wrapped_len, (unsigned)line_count);
+
+      if (keep_wrap)
+      {
+         /* The input dialog may hand back the kept text itself, and
+          * the box measures what it is handed by its terminator */
+         if (msg != mui->box_wrap.text)
+            memcpy(mui->box_wrap.text, msg, msg_len + 1);
+         mui->box_wrap.font            = mui->font_data.list.font;
+         mui->box_wrap.font_generation = mui->font_data.list.metrics_generation;
+         mui->box_wrap.columns         = columns;
+         mui->box_wrap.wideglyph_width = mui->font_data.list.wideglyph_width;
+         mui->box_wrap.heading         = heading;
+         mui->box_wrap.line_count      = line_count;
+         mui->box_wrap.rule_line       = rule_line;
+         mui->box_wrap.wrapped_len     = wrapped_len;
+         mui->box_wrap.longest_width   = longest_width;
+         mui->box_wrap.len             = msg_len;
+      }
+   }
+
+   /* Get coordinates of message box centre */
+   x = video_width / 2;
+
+   if (buttons.count)
+   {
+      float icon_size    = 50 * mui->last_scale_factor;
+      float icon_padding = 10 * mui->last_scale_factor;
+      int row_max        = (int)video_width - (int)(mui->margin * 6.0);
+      int row_need;
+      unsigned b;
+      /* Text wider than that makes the box as wide */
+      if (row_max < longest_width)
+         row_max = longest_width;
+      label_w            = menu_dialog_label_widths(&mui->label_widths,
+            &buttons, mui->font_data.list.font,
+            (float)mui->font_data.list.line_height);
+      for (b = 0; b < buttons.count; b++)
+      {
+         /* Every button keeps room for an icon */
+         button_w[b]     = label_w[b] + (int)(icon_padding * 4)
+            + (int)icon_size;
+      }
+      row_need = menu_dialog_buttons_layout(button_w, buttons.count,
+            (int)(icon_padding * 4), 0, 0, NULL);
+      /* Named buttons too wide with their icons go without */
+      if (row_need > row_max && !buttons.classic)
+      {
+         text_only       = true;
+         for (b = 0; b < buttons.count; b++)
+            button_w[b]  = label_w[b] + (int)(icon_padding * 4);
+         row_need = menu_dialog_buttons_layout(button_w, buttons.count,
+               (int)(icon_padding * 4), 0, 0, NULL);
+         /* Too wide even so: one under another, as wide as the text
+          * column can be, with their icons unless a label would then
+          * end past its button */
+         if (row_need > row_max)
+         {
+            text_only    = false;
+            stacked      = true;
+            row_need     = 0;
+            if (row_max < usable_width)
+               row_max   = usable_width;
+            for (b = 0; b < buttons.count; b++)
+               if (label_w[b] + icon_padding * 2 + icon_size > row_max)
+                  text_only = true;
+            for (b = 0; b < buttons.count; b++)
+            {
+               button_w[b] = label_w[b] + (int)(icon_padding * 4)
+                  + (text_only ? 0 : (int)icon_size);
+               if (row_need < button_w[b])
+                  row_need = button_w[b];
+            }
+         }
+      }
+      row_h              = (int)(icon_size + icon_padding * 2);
+      if (stacked)
+         stack_h         = row_h * (int)(buttons.count - 1);
+      /* A row wider than the screen packs from the left instead of
+       * pushing the box and the text off it */
+      if (row_need > row_max)
+         row_need = row_max;
+      /* Narrow font can make the box too narrow for Back & OK */
+      if (longest_width < (int)video_width / 4)
+         longest_width = video_width / 4;
+      if (longest_width < row_need)
+         longest_width = row_need;
+   }
+
+   /* The heading's rule, in the blank line under it or in a row added
+    * there, only while the box fits the screen with it */
+   if (rule_line)
+   {
+      bool blank = rule_line < line_count && !lengths[rule_line];
+      if (     buttons.count
+            && materialui_messagebox_h(mui, line_count + !blank, true, stack_h)
+               > (int)video_height)
+         rule_line = 0;
+      add_row    = rule_line && !blank;
+   }
+
+   y = (int)(y_centre - ((line_count + add_row)
+         * mui->font_data.list.line_height) / 2);
 
    if (draw_caret)
    {
-      input_driver_state_t *input_st = input_state_get_ptr();
-      input_keyboard_line_t *line    = &input_st->keyboard_line;
+      size_t line_cursor             = 0;
+      const char *line_text          = input_driver_keyboard_line_view(&line_cursor);
       const char *input              = strchr(msg, '\n');
 
       draw_caret = false;
 
-      if (input && line->buffer
-            && ((menu_driver_get_current_time() / 500000) & 1))
+      if (input && line_text
+            && (draw_selection || ((menu_driver_get_current_time() / 500000) & 1)))
       {
-         char cursor_src[MENU_LABEL_MAX_LENGTH];
-         char cursor_msg[MENU_LABEL_MAX_LENGTH];
          size_t len = (size_t)(input - msg + 1);
-         size_t ptr = line->ptr;
+         size_t at  = len + line_cursor;
+         size_t d;
+         int l;
 
-         if (ptr > line->size)
-            ptr = line->size;
-         if (len < sizeof(cursor_src))
+         if (at > msg_len)
+            at = msg_len;
+         if (draw_selection)
          {
-            if (ptr >= sizeof(cursor_src) - len)
-               ptr = sizeof(cursor_src) - len - 1;
+            d = word_wrap_offset(msg, len, wrapped_msg, wrapped_len);
+            for (l = line_count - 1;
+                  l > 0 && (size_t)(lines[l] - wrapped_msg) > d; l--);
+            selection_first_line = l ? (unsigned)l : 1;
+         }
+         d = word_wrap_offset(msg, at, wrapped_msg, wrapped_len);
+         for (l = line_count - 1;
+               l > 0 && (size_t)(lines[l] - wrapped_msg) > d; l--);
+         d -= (size_t)(lines[l] - wrapped_msg);
+         if (d > (size_t)lengths[l])
+            d = (size_t)lengths[l];
+         cursor_line = (unsigned)l;
+         /* Among Hebrew or Arabic, where the caret lands as drawn */
+         cursor_x    = (kb_state & INPUT_KEYBOARD_LINE_RTL)
+            ? font_driver_get_caret_x(mui->font_data.list.font, lines[l],
+                  (size_t)lengths[l], d, 1.0f)
+            : font_driver_get_message_width(
+                  mui->font_data.list.font, lines[l], d, 1.0f);
 
-            /* word_wrap()/word_wrap_wideglyph() require
-             * non-overlapping source and destination
-             * buffers, so stage the source separately */
-            memcpy(cursor_src, msg, len);
-            memcpy(cursor_src + len, line->buffer, ptr);
-            cursor_src[len + ptr] = '\0';
+         draw_caret  = !draw_selection;
+      }
+   }
 
-            (mui->word_wrap)(
-                  cursor_msg, sizeof(cursor_msg),
-                  cursor_src, len + ptr,
-                  usable_width / (int)mui->font_data.list.glyph_width,
-                  mui->font_data.list.wideglyph_width, 0);
+   slice_x                 = x - longest_width / 2.0 - mui->margin * (landscape ? 2.0 : 4.0);
+   slice_y                 = y - mui->margin * 2.0;
+   slice_w                 = longest_width + mui->margin * (landscape ? 4.0 : 8.0);
+   slice_h                 = materialui_messagebox_h(mui, line_count + add_row,
+         buttons.count > 0, stack_h);
 
-            input = cursor_msg;
-            while ((input = strchr(input, '\n')))
+   /* Extra room for confirm buttons */
+   if (buttons.count)
+   {
+      int lift;
+      /* Centred with its buttons, but not above the top */
+      lift                 = slice_y + slice_h / 2 - y_centre;
+      if (lift > slice_y)
+         lift              = slice_y;
+      y                   -= lift;
+      slice_y             -= lift;
+      row_y                = slice_y + slice_h - row_h - stack_h
+            - (int)mui->margin;
+      /* Still taller than the screen: as tall as the screen, the row
+       * at its bottom and the text stopped above the row */
+      if (slice_h > (int)video_height)
+      {
+         int all           = line_count;
+         row_y            -= slice_h - (int)video_height;
+         slice_h           = (int)video_height;
+         while (line_count
+               && y + line_count * mui->font_data.list.line_height > row_y)
+            line_count--;
+         /* Only whole paragraphs: back to the blank line above the
+          * cut, or the first paragraph cut short with "..." */
+         if (line_count < all && lengths[line_count])
+         {
+            int keep       = line_count;
+            while (keep && lengths[keep - 1])
+               keep--;
+            if (keep > 1)
+               line_count  = keep - 1;
+            else if (line_count)
             {
-               cursor_line++;
-               input++;
+               char *s     = wrapped_msg
+                     + (lines[line_count - 1] - wrapped_msg);
+               int len     = lengths[line_count - 1];
+               int dots_w  = font_driver_get_message_width(
+                     mui->font_data.list.font, "...", 3, 1.0f);
+               /* The kept lines are cut: wrap again next frame */
+               mui->box_wrap.len = 0;
+               while (len && font_driver_get_message_width(
+                     mui->font_data.list.font, s, len, 1.0f) + dots_w
+                     > longest_width)
+               {
+                  len--;
+                  while (len && (s[len] & 0xC0) == 0x80)
+                     len--;
+               }
+               while (len && s[len - 1] == ' ')
+                  len--;
+               if ((size_t)(s - wrapped_msg) + len + 4 <= MENU_LABEL_MAX_LENGTH)
+               {
+                  memcpy(s + len, "...", 4);
+                  lengths[line_count - 1] = len + 3;
+               }
             }
-            input    = strrchr(cursor_msg, '\n');
-            input    = input ? input + 1 : cursor_msg;
-            cursor_x = font_driver_get_message_width(
-                  mui->font_data.list.font,
-                  input, strlen(input), 1.0f);
-
-            draw_caret = true;
          }
       }
    }
 
-   slice_x                 = x - longest_width / 2.0 - mui->margin * 2.0;
-   slice_y                 = y - mui->margin * 2.0;
-   slice_w                 = longest_width + mui->margin * 4.0;
-   slice_h                 = mui->font_data.list.line_height * line_count + mui->margin * 4.0;
-
-   /* Extra room for confirm buttons */
-   if (confirm_dialog)
-      slice_h             += (mui->font_data.list.line_height + mui->margin) * 2;
-
    if (draw_focus)
    {
-      mui->osk_textbox_x = slice_x;
-      mui->osk_textbox_y = slice_y;
-      mui->osk_textbox_w = slice_w;
-      mui->osk_textbox_h = slice_h;
+      mui->osk_textbox_pos  = VIDEO_POS_PACK(slice_x, slice_y);
+      mui->osk_textbox_dims = VIDEO_SCALE_PACK(slice_w, slice_h);
    }
 
    /* Draw message box background */
@@ -3027,18 +3228,15 @@ static void materialui_render_messagebox(
    gfx_display_draw_quad(
          p_disp,
          userdata,
-         video_width,
-         video_height,
+         video_dims,
          slice_x,
          slice_y,
-         slice_w,
-         slice_h,
-         video_width,
-         video_height,
+         VIDEO_SCALE_PACK(slice_w, slice_h),
+         video_dims,
          mui->colors.surface_background,
          NULL);
 
-   if (draw_focus && input_state_get_ptr()->osk_textbox_focus)
+   if (draw_focus && input_driver_keyboard_textbox_focus())
    {
       int cursor_s = ((int)(mui->last_scale_factor * 4.0f) < 3)
             ? 3 : (int)(mui->last_scale_factor * 4.0f);
@@ -3054,29 +3252,73 @@ static void materialui_render_messagebox(
          gfx_display_draw_quad(
             p_disp, 
             userdata, 
-            video_width, 
-            video_height,
+            video_dims,
             cursor_x, 
             cursor_y, 
-            cursor_w, 
-            cursor_h,
-            video_width, 
-            video_height, 
+            VIDEO_SCALE_PACK(cursor_w, cursor_h),
+            video_dims,
             mui->colors.list_icon, 
             NULL);
       }
    }
 
+   /* What sits under the text, gathered into the background's strip
+    * ahead of it */
+   if (draw_selection)
+      for (i = (int)selection_first_line; i < line_count; i++)
+      {
+         int row = (add_row && i >= rule_line) ? i + 1 : i;
+         if (lengths[i] > 0)
+            gfx_display_draw_quad(p_disp, userdata, video_dims,
+                  x - longest_width / 2.0f,
+                  y + (row * mui->font_data.list.line_height),
+                  VIDEO_SCALE_PACK(font_driver_get_message_width(
+                        mui->font_data.list.font, lines[i], lengths[i],
+                        1.0f), mui->font_data.list.line_ascender),
+                  video_dims, selection_color, NULL);
+      }
+
+   if (heading)
+   {
+      unsigned firmware_line_state = 0;
+
+      for (i = 0; i < line_count; i++)
+      {
+         int row = (add_row && i >= rule_line) ? i + 1 : i;
+         menu_dialog_draw_path_underline(menu_st, &firmware_line_state,
+               lines[i], mui->font_data.list.font, p_disp, userdata,
+               video_dims, x - longest_width / 2.0f,
+               y + (row * mui->font_data.list.line_height)
+                  + mui->font_data.list.line_ascender,
+               mui->colors.list_text);
+      }
+
+      if (rule_line)
+         gfx_display_draw_quad(
+               p_disp,
+               userdata,
+               video_dims,
+               x - longest_width / 2.0f,
+               y + (rule_line + 0.5f) * mui->font_data.list.line_height
+                  - mui->entry_divider_width / 2,
+               VIDEO_SCALE_PACK((unsigned)longest_width,
+                  mui->entry_divider_width),
+               video_dims,
+               mui->colors.entry_divider,
+               NULL);
+   }
+
    /* Print each line of the message */
    for (i = 0; i < line_count; i++)
    {
+      int row = (add_row && i >= rule_line) ? i + 1 : i;
       if (lengths[i] > 0)
          gfx_display_draw_text(
                mui->font_data.list.font, lines[i],
                x - longest_width / 2.0f,
-               y + (i * mui->font_data.list.line_height)
+               y + (row * mui->font_data.list.line_height)
                   + mui->font_data.list.line_ascender,
-               video_width, video_height, mui->colors.list_text,
+               video_dims, mui->colors.list_text,
                TEXT_ALIGN_LEFT, 1.0f, false, 0.0f, true);
    }
 
@@ -3084,18 +3326,15 @@ static void materialui_render_messagebox(
       gfx_display_draw_quad(
             p_disp,
             userdata,
-            video_width,
-            video_height,
+            video_dims,
             x - longest_width / 2.0f + cursor_x,
             y + (cursor_line * mui->font_data.list.line_height),
-            2,
-            mui->font_data.list.line_ascender,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK(2, mui->font_data.list.line_ascender),
+            video_dims,
             mui->colors.list_icon,
             NULL);
 
-   if (confirm_dialog)
+   if (buttons.count)
    {
       float frame_color[16]                  = {
             0.5f, 0.5f, 0.5f, 0.1f,
@@ -3103,142 +3342,110 @@ static void materialui_render_messagebox(
             0.5f, 0.5f, 0.5f, 0.1f,
             0.5f, 0.5f, 0.5f, 0.1f,
       };
-      gfx_display_ctx_driver_t *dispctx      = p_disp->dispctx;
-      const char *str_back                   = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK);
-      const char *str_ok                     = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_OK);
-      unsigned str_back_width                = font_driver_get_message_width(mui->font_data.list.font, str_back, strlen(str_back), 1.0f);
-      unsigned str_ok_width                  = font_driver_get_message_width(mui->font_data.list.font, str_ok, strlen(str_ok), 1.0f);
-      float scale_factor                     = mui->last_scale_factor;
-      float icon_size                        = 50 * scale_factor;
-      float icon_padding                     = 10 * scale_factor;
-      float icon_x                           = x - (slice_w / 2) + icon_size + (icon_padding * 2);
-      float icon_y                           = video_height - y + (slice_h / 2) - icon_size - (icon_padding * 2);
-      float label_y                          = icon_y + ((mui->font_data.list.line_height + mui->margin) / 1.75f);
-      int cursor_x                           = icon_x - icon_padding;
-      int cursor_y                           = icon_y - icon_padding;
-      int cursor_w                           = icon_size + (icon_padding * 4) + str_back_width;
-      int cursor_h                           = icon_size + (icon_padding * 2);
+      gfx_display_ctx_driver_t *dispctx = p_disp->dispctx;
+      float scale_factor = mui->last_scale_factor;
+      float icon_size    = 50 * scale_factor;
+      float icon_padding = 10 * scale_factor;
+      float label_y      = row_y + icon_padding
+            + ((mui->font_data.list.line_height + mui->margin) / 1.75f);
+      int hover          = -1;
+      unsigned b;
+
+      if (stacked)
+         for (b = 0; b < buttons.count; b++)
+         {
+            button_x[b] = x - longest_width / 2;
+            button_w[b] = longest_width;
+         }
+      else
+         menu_dialog_buttons_layout(button_w, buttons.count,
+               (int)(icon_padding * 4), x - longest_width / 2,
+               longest_width, button_x);
 
       gfx_display_set_alpha(mui->colors.list_icon, 0.25f);
 
-      /* Back */
-      if (     mui->pointer.x >= cursor_x
-            && mui->pointer.x <= cursor_x + cursor_w
-            && mui->pointer.y >= cursor_y
-            && mui->pointer.y <= cursor_y + cursor_h)
+      for (b = 0; b < buttons.count; b++)
       {
-         menu_st->dialog_st.confirm_hover_back = true;
+         const char *str = msg_hash_to_str(
+               (enum msg_hash_enums)buttons.label[b]);
+         float label_x   = button_x[b] + icon_padding * 2;
+         float icon_x    = button_x[b] + icon_padding;
+         int dy          = stacked ? row_h * (int)b : 0;
+         bool lit        = ((int)b == buttons.highlight);
 
-         gfx_display_draw_quad(
-               p_disp,
-               userdata,
-               video_width,
-               video_height,
-               cursor_x,
-               cursor_y,
-               cursor_w,
-               cursor_h,
-               video_width,
-               video_height,
-               frame_color,
-               NULL);
+         /* Icon and label centred on what shows: the ink of Cancel's
+          * back.png starts 64/192 of its width in from the left, of the
+          * others' menu_check.png 52/192. Stacked, the labels line up */
+         if (!buttons.classic && !text_only && !stacked)
+         {
+            float inset  = icon_size * (b ? 52.0f : 64.0f) / 192.0f;
+            icon_x       = button_x[b] + (button_w[b] - label_w[b]
+                  - icon_size - icon_padding - inset) / 2.0f;
+            label_x      = icon_x + icon_padding;
+         }
+
+         if (     VIDEO_POS_X(mui->pointer.pos) >= button_x[b]
+               && VIDEO_POS_X(mui->pointer.pos) <= button_x[b] + button_w[b]
+               && VIDEO_POS_Y(mui->pointer.pos) >= row_y + dy
+               && VIDEO_POS_Y(mui->pointer.pos) <= row_y + dy + row_h)
+            hover = (int)b;
+
+         /* The highlighted button, and the one under the pointer */
+         if (lit || (int)b == hover)
+            gfx_display_draw_quad(
+                  p_disp,
+                  userdata,
+                  video_dims,
+                  button_x[b],
+                  row_y + dy,
+                  VIDEO_SCALE_PACK(button_w[b], row_h),
+                  video_dims,
+                  lit ? mui->colors.list_highlighted_background : frame_color,
+                  NULL);
+
+         gfx_display_blend_begin(dispctx, userdata);
+
+         if (buttons.icon[b] && !text_only)
+         {
+            gfx_display_set_alpha(mui->colors.list_icon,
+                  (buttons.icon[b] == MENU_DIALOG_ICON_OK_DIM)
+                  ? 0.125f : 0.25f);
+            materialui_draw_icon(
+                  userdata, p_disp,
+                  video_dims,
+                  (unsigned)icon_size,
+                  GFX_SURFACE_HANDLE(mui->textures.list[
+                        (buttons.icon[b] == MENU_DIALOG_ICON_CANCEL)
+                        ? MUI_TEXTURE_BACK : MUI_TEXTURE_CHECKMARK]),
+                  icon_x,
+                  row_y + dy + icon_padding,
+                  0.0f,
+                  1.0f,
+                  mui->colors.list_icon,
+                  mymat);
+         }
+         if (!text_only)
+            label_x += icon_size;
+
+         gfx_display_draw_text(
+               mui->font_data.list.font,
+               str,
+               label_x,
+               label_y + dy,
+               video_dims,
+               lit ? mui->colors.list_text_highlighted : mui->colors.list_text,
+               TEXT_ALIGN_LEFT,
+               1.0f,
+               false,
+               1.0f,
+               false);
+
+         gfx_display_blend_end(dispctx, userdata);
       }
-      else
-         menu_st->dialog_st.confirm_hover_back = false;
-
-      gfx_display_blend_begin(dispctx, userdata);
-
-      materialui_draw_icon(
-            userdata, p_disp,
-            video_width,
-            video_height,
-            (unsigned)icon_size,
-            mui->textures.list[MUI_TEXTURE_BACK],
-            icon_x,
-            icon_y,
-            0.0f,
-            1.0f,
-            mui->colors.list_icon,
-            mymat);
-
-      gfx_display_draw_text(
-            mui->font_data.list.font,
-            str_back,
-            icon_x + icon_size + icon_padding,
-            label_y,
-            video_width,
-            video_height,
-            mui->colors.list_text,
-            TEXT_ALIGN_LEFT,
-            1.0f,
-            false,
-            1.0f,
-            false);
-
-      gfx_display_blend_end(dispctx, userdata);
-
-      /* OK */
-      icon_x  += slice_w - (icon_size * 2) - (icon_padding * 8) - mui->margin - str_ok_width;
-
-      cursor_x = icon_x - icon_padding;
-      cursor_w = icon_size + (icon_padding * 4) + str_ok_width;
-
-      if (     mui->pointer.x >= cursor_x
-            && mui->pointer.x <= cursor_x + cursor_w
-            && mui->pointer.y >= cursor_y
-            && mui->pointer.y <= cursor_y + cursor_h)
-      {
-         menu_st->dialog_st.confirm_hover_ok = true;
-
-         gfx_display_draw_quad(
-               p_disp,
-               userdata,
-               video_width,
-               video_height,
-               cursor_x,
-               cursor_y,
-               cursor_w,
-               cursor_h,
-               video_width,
-               video_height,
-               frame_color,
-               NULL);
-      }
-      else
-         menu_st->dialog_st.confirm_hover_ok = false;
-
-      gfx_display_blend_begin(dispctx, userdata);
-
-      materialui_draw_icon(
-            userdata, p_disp,
-            video_width,
-            video_height,
-            (unsigned)icon_size,
-            mui->textures.list[MUI_TEXTURE_CHECKMARK],
-            icon_x,
-            icon_y,
-            0.0f,
-            1.0f,
-            mui->colors.list_icon,
-            mymat);
-
-      gfx_display_draw_text(
-            mui->font_data.list.font,
-            str_ok,
-            icon_x + icon_size + icon_padding,
-            label_y,
-            video_width,
-            video_height,
-            mui->colors.list_text,
-            TEXT_ALIGN_LEFT,
-            1.0f,
-            false,
-            1.0f,
-            false);
 
       gfx_display_set_alpha(mui->colors.list_icon, mui->transition_alpha);
 
-      gfx_display_blend_end(dispctx, userdata);
+      menu_dialog_set_hover(menu_st, hover);
    }
 }
 
@@ -3246,18 +3453,21 @@ static bool materialui_osk_pointer_over_textbox(
       void *data,
       int x,
       int y,
-      unsigned width,
-      unsigned height)
+      unsigned dims)
 {
    materialui_handle_t *mui = (materialui_handle_t*)data;
 
-   if (     mui
-         && menu_input_dialog_get_display_kb()
-         && x > mui->osk_textbox_x
-         && x < mui->osk_textbox_x + mui->osk_textbox_w
-         && y > mui->osk_textbox_y
-         && y < mui->osk_textbox_y + mui->osk_textbox_h)
-      return true;
+   if (mui && menu_input_dialog_get_display_kb())
+   {
+      int box_x = VIDEO_POS_X(mui->osk_textbox_pos);
+      int box_y = VIDEO_POS_Y(mui->osk_textbox_pos);
+
+      if (     x > box_x
+            && x < box_x + (int)VIDEO_SCALE_W(mui->osk_textbox_dims)
+            && y > box_y
+            && y < box_y + (int)VIDEO_SCALE_H(mui->osk_textbox_dims))
+         return true;
+   }
 
    return false;
 }
@@ -3265,14 +3475,14 @@ static bool materialui_osk_pointer_over_textbox(
 /* Initialises scrollbar parameters (width/height) */
 static void materialui_scrollbar_init(
       materialui_handle_t* mui,
-      unsigned width, unsigned height, unsigned header_height)
+      unsigned dims, unsigned header_height)
 {
-   int view_height = (int)height - (int)header_height -
-         (int)mui->nav_bar_layout_height - (int)mui->status_bar.height;
+   int view_height = (int)VIDEO_SCALE_H(dims) - (int)header_height -
+         (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - (int)mui->status_bar.height;
    int scrollbar_height;
 
    /* Set initial defaults */
-   mui->scrollbar.width   = mui->dip_base_unit_size / 36;
+   mui->scrollbar.width   = VIDEO_PX(mui->dip_base_unit_size / 36);
    mui->scrollbar.height  = 0;
    mui->scrollbar.x       = 0;
    mui->scrollbar.y       = 0;
@@ -3380,15 +3590,15 @@ static uint8_t materialui_count_sublabel_lines(
  * > MUI_LIST_VIEW_DEFAULT */
 static void materialui_compute_entries_box_default(
       materialui_handle_t* mui,
-      unsigned width, unsigned height, unsigned header_height)
+      unsigned dims, unsigned header_height)
 {
    size_t i;
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
    file_list_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
-   float node_entry_width     = (float)width -
+   float node_entry_width     = (float)VIDEO_SCALE_W(dims) -
          (float)(mui->landscape_optimization.border_width * 2) -
-         (float)mui->nav_bar_layout_width;
+         (float)VIDEO_SCALE_W(mui->nav_bar_layout_dims);
    float node_x               = (float)mui->landscape_optimization.border_width;
    int usable_width           = node_entry_width -
          (int)(mui->margin * 2) -
@@ -3411,7 +3621,7 @@ static void materialui_compute_entries_box_default(
       switch (node->icon_type)
       {
          case MUI_ICON_TYPE_INTERNAL:
-            has_icon = mui->textures.list[node->icon_texture_index] != 0;
+            has_icon = GFX_SURFACE_HANDLE(mui->textures.list[node->icon_texture_index]) != 0;
             break;
          case MUI_ICON_TYPE_MENU_EXPLORE:
          case MUI_ICON_TYPE_MENU_CONTENTLESS_CORE:
@@ -3446,7 +3656,7 @@ static void materialui_compute_entries_box_default(
    mui->content_height = sum;
 
    /* Total height is now known - can initialise scrollbar */
-   materialui_scrollbar_init(mui, width, height, header_height);
+   materialui_scrollbar_init(mui, dims, header_height);
 }
 
 /* Used for playlist 'list view' (with and without
@@ -3457,16 +3667,16 @@ static void materialui_compute_entries_box_default(
  * > MUI_LIST_VIEW_PLAYLIST_THUMB_LIST_LARGE */
 static void materialui_compute_entries_box_playlist_list(
       materialui_handle_t* mui,
-      unsigned width, unsigned height, unsigned header_height)
+      unsigned dims, unsigned header_height)
 {
    size_t i;
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
    file_list_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
    size_t entries_end         = list ? list->size : 0;
-   float node_entry_width     = (float)width -
+   float node_entry_width     = (float)VIDEO_SCALE_W(dims) -
          (float)(mui->landscape_optimization.border_width * 2) -
-         (float)mui->nav_bar_layout_width;
+         (float)VIDEO_SCALE_W(mui->nav_bar_layout_dims);
    float node_x               = (float)mui->landscape_optimization.border_width;
    int usable_width           = node_entry_width - (int)(mui->margin * 2);
    float sum                  = 0;
@@ -3534,23 +3744,23 @@ static void materialui_compute_entries_box_playlist_list(
    mui->content_height = sum;
 
    /* Total height is now known - can initialise scrollbar */
-   materialui_scrollbar_init(mui, width, height, header_height);
+   materialui_scrollbar_init(mui, dims, header_height);
 }
 
 /* Used for playlist 'dual icon' entries
  * > MUI_LIST_VIEW_PLAYLIST_THUMB_DUAL_ICON */
 static void materialui_compute_entries_box_playlist_dual_icon(
       materialui_handle_t* mui,
-      unsigned width, unsigned height, unsigned header_height)
+      unsigned dims, unsigned header_height)
 {
    size_t i;
    struct menu_state *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list     = menu_st->entries.list;
    file_list_t *list          = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
    size_t entries_end         = list ? list->size : 0;
-   float node_entry_width     = (float)width -
+   float node_entry_width     = (float)VIDEO_SCALE_W(dims) -
          (float)(mui->landscape_optimization.border_width * 2) -
-         (float)mui->nav_bar_layout_width;
+         (float)VIDEO_SCALE_W(mui->nav_bar_layout_dims);
    float node_x               = (float)mui->landscape_optimization.border_width;
    /* Entry height is constant:
     * > One line of list text */
@@ -3582,14 +3792,14 @@ static void materialui_compute_entries_box_playlist_dual_icon(
    mui->content_height = sum;
 
    /* Total height is now known - can initialise scrollbar */
-   materialui_scrollbar_init(mui, width, height, header_height);
+   materialui_scrollbar_init(mui, dims, header_height);
 }
 
 /* Used for playlist 'desktop'-layout entries
  * > MUI_LIST_VIEW_PLAYLIST_THUMB_DESKTOP */
 static void materialui_compute_entries_box_playlist_desktop(
       materialui_handle_t* mui,
-      unsigned width, unsigned height, unsigned header_height)
+      unsigned dims, unsigned header_height)
 {
    size_t i;
    struct menu_state *menu_st = menu_state_get_ptr();
@@ -3601,9 +3811,9 @@ static void materialui_compute_entries_box_playlist_desktop(
     * > Note: If landscape optimisations are enabled,
     *   need to allow space for a second divider at
     *   the left hand edge of the sidebar */
-   float node_entry_width  = (float)width -
+   float node_entry_width  = (float)VIDEO_SCALE_W(dims) -
          (float)(mui->landscape_optimization.border_width * 2) -
-         (float)mui->nav_bar_layout_width -
+         (float)VIDEO_SCALE_W(mui->nav_bar_layout_dims) -
          (float)mui->thumbnail_width_max -
          (float)(mui->margin * 2) -
          (float)(mui->entry_divider_width *
@@ -3650,14 +3860,14 @@ static void materialui_compute_entries_box_playlist_desktop(
    mui->content_height = sum;
 
    /* Total height is now known - can initialise scrollbar */
-   materialui_scrollbar_init(mui, width, height, header_height);
+   materialui_scrollbar_init(mui, dims, header_height);
 }
 
 /* Used for savestate layout entries
  * > MUI_LIST_VIEW_SAVESTATE */
 static void materialui_compute_entries_box_savestate_list(
       materialui_handle_t* mui,
-      unsigned width, unsigned height, unsigned header_height)
+      unsigned dims, unsigned header_height)
 {
    size_t i;
    struct menu_state *menu_st = menu_state_get_ptr();
@@ -3669,9 +3879,9 @@ static void materialui_compute_entries_box_savestate_list(
     * > Note: If landscape optimisations are enabled,
     *   need to allow space for a second divider at
     *   the left hand edge of the sidebar */
-   float node_entry_width     = (float)width -
+   float node_entry_width     = (float)VIDEO_SCALE_W(dims) -
          (float)(mui->landscape_optimization.border_width * 2) -
-         (float)mui->nav_bar_layout_width -
+         (float)VIDEO_SCALE_W(mui->nav_bar_layout_dims) -
          ((mui->flags & MUI_FLAG_IS_PORTRAIT) ? 0 : (float)(mui->thumbnail_width_max) + (float)(mui->margin * 2)) -
          (float)(mui->entry_divider_width * (mui->landscape_optimization.enabled ? 2 : 1));
    float node_x               = (float)mui->landscape_optimization.border_width +
@@ -3710,12 +3920,12 @@ static void materialui_compute_entries_box_savestate_list(
    mui->content_height = sum;
 
    /* Total height is now known - can initialise scrollbar */
-   materialui_scrollbar_init(mui, width, height, header_height);
+   materialui_scrollbar_init(mui, dims, header_height);
 }
 
 static void (*materialui_compute_entries_box)(
       materialui_handle_t* mui,
-      unsigned width, unsigned height, unsigned header_height) = materialui_compute_entries_box_default;
+      unsigned dims, unsigned header_height) = materialui_compute_entries_box_default;
 
 /* ==============================
  * materialui_compute_entries_box() END
@@ -3738,16 +3948,19 @@ static float materialui_get_scroll(materialui_handle_t *mui,
 
    if (!mui || !list || !list->size)
       return 0;
+   /* scroll to the last entry, as a selection past the end would be */
+   if (selection >= list->size)
+      selection = list->size - 1;
 
    /* Read cached size from mui rather than locking video_st via
-    * video_driver_get_output_size: mui->last_{width,height} is updated
+    * video_driver_get_output_dims: mui->last_{width,height} is updated
     * every frame in materialui_render. */
-   height = mui->last_height;
+   height = VIDEO_SCALE_H(mui->last_dims);
 
    /* Get the vertical midpoint of the actual
     * list view - i.e. account for header +
     * navigation bar */
-   view_centre = (float)(height - header_height - mui->nav_bar_layout_height -
+   view_centre = (float)(height - header_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims) -
          mui->status_bar.height) / 2.0f;
 
    /* Get the vertical midpoint of the currently
@@ -3815,7 +4028,7 @@ static INLINE float materialui_get_scroll_y_max(
       unsigned header_height)
 {
    float scroll_y_max = mui->content_height - (float)height +
-         (float)header_height + (float)mui->nav_bar_layout_height +
+         (float)header_height + (float)VIDEO_SCALE_H(mui->nav_bar_layout_dims) +
          (float)mui->status_bar.height;
 
    return (scroll_y_max > 0.0f) ? scroll_y_max : 0.0f;
@@ -3826,7 +4039,7 @@ static INLINE float materialui_get_overscroll_max(
       unsigned header_height)
 {
    float view_height = (float)height - (float)header_height -
-         (float)mui->nav_bar_layout_height - (float)mui->status_bar.height;
+         (float)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - (float)mui->status_bar.height;
 
    return (view_height > 0.0f) ?
          view_height * MUI_OVERSCROLL_MAX_FRACTION : 0.0f;
@@ -3925,6 +4138,9 @@ static size_t materialui_auto_select_onscreen_entry(
    struct menu_state *menu_st = menu_state_get_ptr();
    size_t selection           = menu_st->selection_ptr;
 
+   /* Navigation in the viewer follows its file, not the covered list. */
+   if (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+      return selection;
    /* Check whether selected item is already on screen */
    if (materialui_entry_onscreen(mui, selection))
       return selection;
@@ -4364,15 +4580,136 @@ static void materialui_layout(
       settings_t *settings,
       bool video_is_threaded);
 
+static void materialui_hide_fullscreen_thumbnails(materialui_handle_t *mui, bool animate);
+
+static void materialui_show_fullscreen_thumbnails(materialui_handle_t *data,
+      struct menu_state *menu_st, size_t selection);
+
+static void materialui_media_settings_show(void *user)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   materialui_handle_t *mui = (materialui_handle_t*)user;
+   materialui_show_fullscreen_thumbnails(mui, menu_st, menu_st->selection_ptr);
+   mui->flags |= MUI_FLAG_NEED_COMPUTE;
+}
+
+static void materialui_media_settings_hide(void *user)
+{
+   materialui_handle_t *mui = (materialui_handle_t*)user;
+   materialui_hide_fullscreen_thumbnails(mui, false);
+   mui->flags |= MUI_FLAG_NEED_COMPUTE;
+}
+
+static void materialui_browser_update(materialui_handle_t *mui,
+      struct menu_state *menu_st, bool open_history)
+{
+   file_list_t *list = menu_st->entries.list
+      ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
+   file_list_t *stack = menu_st->entries.list
+      ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
+   const char *directory = NULL, *name = NULL;
+   char history_dir[DIR_MAX_LENGTH];
+   gfx_media_playback_state_t state;
+   bool music_view;
+   if (menu_media_controls_settings_active(&mui->media))
+   {
+      gfx_thumbnail_animate(&mui->browser_thumbnail, menu_driver_get_current_time());
+      return;
+   }
+   if ((mui->flags & MUI_FLAG_IS_FILE_LIST) && list && stack && stack->size
+         && menu_st->selection_ptr < list->size)
+   {
+      const struct item_file *item = &list->list[menu_st->selection_ptr];
+      enum image_type_enum type = image_texture_get_type(item->path);
+      if (item->type == FILE_TYPE_IMAGE || item->type == FILE_TYPE_IMAGEVIEWER
+            || type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM
+            || menu_media_music_supported(item->path))
+      {
+         const char *parent = stack->list[stack->size - 1].path;
+         if ((!path_is_compressed_file(parent) && !path_contains_compressed_file(parent))
+               || (type != IMAGE_TYPE_NONE && type != IMAGE_TYPE_MP4 && type != IMAGE_TYPE_WEBM))
+         {
+            directory = parent;
+            name = item->path;
+         }
+      }
+   }
+   /* An image history entry is viewed while the viewer is open */
+   else if ((mui->flags & MUI_FLAG_IS_PLAYLIST)
+         && (open_history || (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS))
+         && (name = menu_media_selected_history_image(menu_st)))
+   {
+      fill_pathname_basedir(history_dir, name, sizeof(history_dir));
+      directory = history_dir;
+      name = path_basename(name);
+   }
+   if (!directory || !*directory || !name || !*name)
+   {
+      if (*mui->browser_path)
+      {
+         gfx_thumbnail_reset(&mui->browser_thumbnail);
+         materialui_hide_fullscreen_thumbnails(mui, false);
+      }
+      mui->browser_path[0] = mui->browser_directory[0] = mui->browser_name[0] = '\0';
+      return;
+   }
+   music_view = (open_history || (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS))
+      && menu_media_music_supported(name);
+   if (!string_is_equal(directory, mui->browser_directory)
+         || !string_is_equal(name, mui->browser_name)
+         || mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_UNKNOWN
+         || music_view != (mui->browser_thumbnail.music_player != NULL))
+   {
+      gfx_thumbnail_reset(&mui->browser_thumbnail);
+      mui->browser_suspended = false;
+      strlcpy(mui->browser_directory, directory, sizeof(mui->browser_directory));
+      strlcpy(mui->browser_name, name, sizeof(mui->browser_name));
+      if (path_is_compressed_file(directory))
+         fill_pathname_join_delim(mui->browser_path, directory, name, '#', sizeof(mui->browser_path));
+      else
+         fill_pathname_join_special(mui->browser_path, directory, name, sizeof(mui->browser_path));
+#ifdef HAVE_AUDIOMIXER
+      if (music_view)
+         gfx_thumbnail_request_music_file(mui->browser_path, &mui->browser_thumbnail);
+      else
+#endif
+         gfx_thumbnail_request_file(mui->browser_path, &mui->browser_thumbnail,
+               config_get_ptr()->uints.gfx_thumbnail_upscale_threshold);
+   }
+   if (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+   {
+      if (mui->browser_suspended)
+      {
+         gfx_thumbnail_set_paused(&mui->browser_thumbnail, mui->browser_resume_paused,
+               menu_driver_get_current_time());
+         mui->browser_suspended = false;
+      }
+      gfx_thumbnail_animate(&mui->browser_thumbnail, menu_driver_get_current_time());
+   }
+   else if (!mui->browser_suspended && gfx_thumbnail_get_playback_state(
+            &mui->browser_thumbnail, menu_driver_get_current_time(), &state))
+   {
+      mui->browser_resume_paused = state.paused;
+      gfx_thumbnail_set_paused(&mui->browser_thumbnail, true, menu_driver_get_current_time());
+      mui->browser_suspended = true;
+   }
+}
+
+static bool materialui_get_selected_thumbnails(
+      materialui_handle_t *mui, size_t selection,
+      gfx_thumbnail_t **primary_thumbnail,
+      gfx_thumbnail_t **secondary_thumbnail);
+
 /* Called on each frame. We use this callback to:
  * - Determine current scroll position
  * - Determine index of first/last on-screen entries
  * - Handle dynamic pointer input
  * - Handle streaming thumbnails */
 static void materialui_render(void *data,
-      unsigned width, unsigned height,
-      bool is_idle)
+      unsigned dims, bool is_idle)
 {
+   unsigned dims_w = VIDEO_SCALE_W(dims);
+   unsigned dims_h = VIDEO_SCALE_H(dims);
    size_t i;
    float scroll_y_max;
    float overscroll_max;
@@ -4413,14 +4750,15 @@ static void materialui_render(void *data,
    if (!mui || !list)
       return;
 
+   menu_media_controls_settings_iterate(&mui->media);
+
    /* Check whether screen dimensions, menu scale
     * factor or layout optimisation settings have changed */
    scale_factor = gfx_display_get_dpi_scale(p_disp, settings,
-         width, height, false, false);
+         dims, false, false);
 
    if (   (scale_factor != mui->last_scale_factor)
-       || (width != mui->last_width)
-       || (height != mui->last_height)
+       || (dims != mui->last_dims)
        || ((enum materialui_landscape_layout_optimization_type)
             landscape_layout_optimization !=
                   mui->last_landscape_layout_optimization)
@@ -4430,8 +4768,7 @@ static void materialui_render(void *data,
    {
       mui->dip_base_unit_size                 = scale_factor * MUI_DIP_BASE_UNIT_SIZE;
       mui->last_scale_factor                  = scale_factor;
-      mui->last_width                         = width;
-      mui->last_height                        = height;
+      mui->last_dims                          = dims;
       mui->last_landscape_layout_optimization =
             (enum materialui_landscape_layout_optimization_type)
                   landscape_layout_optimization;
@@ -4479,7 +4816,8 @@ static void materialui_render(void *data,
       }
 
       if (mui->font_data.list.font && mui->font_data.hint.font)
-         materialui_compute_entries_box(mui, width, height, header_height);
+         materialui_compute_entries_box(mui, mui->media.settings_open
+               ? VIDEO_SCALE_PACK(dims_w - dims_w / 4, dims_h) : dims, header_height);
 
       if (preserve)
       {
@@ -4511,11 +4849,28 @@ static void materialui_render(void *data,
 
    /* Need to update this each frame, otherwise touchscreen
     * input breaks when changing orientation */
-   p_disp->framebuf_width  = width;
-   p_disp->framebuf_height = height;
+   p_disp->framebuf_dims   = dims;
 
    /* Read pointer state */
    menu_input_get_pointer_state(&mui->pointer);
+   materialui_browser_update(mui, menu_st, false);
+   {
+      gfx_thumbnail_t *primary = NULL, *secondary = NULL;
+      bool shown = (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+         && !(mui->flags & MUI_FLAG_SHOW_SCREENSAVER)
+         && !menu_input_dialog_get_display_kb();
+      if (shown)
+         materialui_get_selected_thumbnails(mui, menu_st->selection_ptr,
+               &primary, &secondary);
+      mui->media.settings_user = mui;
+      mui->media.settings_hide = materialui_media_settings_hide;
+      mui->media.settings_show = materialui_media_settings_show;
+      mui->media.statusbar_width = VIDEO_SCALE_W(mui->nav_bar_layout_dims);
+      mui->media.statusbar_height = VIDEO_SCALE_H(mui->nav_bar_layout_dims);
+      menu_media_controls_thumbnail(&mui->media, primary, secondary, shown,
+            dims_w, dims_h,
+            &mui->pointer, menu_driver_get_current_time());
+   }
 
    /* If menu screensaver is active, update
     * screensaver and return */
@@ -4527,7 +4882,7 @@ static void materialui_render(void *data,
             (enum menu_screensaver_effect)settings->uints.menu_screensaver_animation,
             settings->floats.menu_screensaver_animation_speed,
             mui->colors.screensaver_tint,
-            width, height,
+            dims,
             settings->paths.directory_assets);
       return;
    }
@@ -4535,8 +4890,8 @@ static void materialui_render(void *data,
    /* Need to adjust/range-check scroll position first,
     * otherwise cannot determine correct entry index for
     * MENU_ENTRIES_CTL_SET_START */
-   scroll_y_max    = materialui_get_scroll_y_max(mui, height, header_height);
-   overscroll_max  = materialui_get_overscroll_max(mui, height, header_height);
+   scroll_y_max    = materialui_get_scroll_y_max(mui, dims_h, header_height);
+   overscroll_max  = materialui_get_overscroll_max(mui, dims_h, header_height);
    list_drag_active =
             (mui->pointer.type != MENU_POINTER_DISABLED)
          && (!(mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED))
@@ -4551,9 +4906,9 @@ static void materialui_render(void *data,
        * y position */
       if (mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED)
       {
-         float view_height  = (float)height - (float)header_height -
-               (float)mui->nav_bar_layout_height - (float)mui->status_bar.height;
-         float view_y       = (float)mui->pointer.y - (float)header_height;
+         float view_height  = (float)dims_h - (float)header_height -
+               (float)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - (float)mui->status_bar.height;
+         float view_y       = (float)VIDEO_POS_Y(mui->pointer.pos) - (float)header_height;
          float y_scroll_max = mui->content_height - view_height;
 
          /* Scroll position is just fraction of view height
@@ -4582,7 +4937,8 @@ static void materialui_render(void *data,
             mui->overscroll_velocity = 0.0f;
             mui->scroll_y = materialui_apply_overscroll(
                   mui->pointer_start_scroll_y -
-                  (float)(mui->pointer.y - mui->pointer_start_y),
+                  (float)(VIDEO_POS_Y(mui->pointer.pos)
+                     - VIDEO_POS_Y(mui->pointer_start_pos)),
                   scroll_y_max, overscroll_max);
          }
          else
@@ -4602,7 +4958,7 @@ static void materialui_render(void *data,
 
    if (   !list_drag_active
        && (!(mui->flags & MUI_FLAG_OVERSCROLL_ACTIVE))
-       && (mui->content_height < (height - header_height - mui->nav_bar_layout_height - mui->status_bar.height)))
+       && (mui->content_height < (dims_h - header_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height)))
       mui->scroll_y = 0.0f;
 
    /* Loop over all entries */
@@ -4635,7 +4991,7 @@ static void materialui_render(void *data,
       /* Check whether this is the last on screen entry */
       else if (!last_entry_found)
       {
-         if (entry_y > ((int)height - (int)mui->nav_bar_layout_height - (int)mui->status_bar.height))
+         if (entry_y > ((int)dims_h - (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - (int)mui->status_bar.height))
          {
             /* Current entry is off screen - get index
              * of previous entry */
@@ -4654,16 +5010,16 @@ static void materialui_render(void *data,
           && (!(mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED))
           && (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)))
       {
-         int16_t pointer_x = mui->pointer.x;
-         int16_t pointer_y = mui->pointer.y;
+         int16_t pointer_x = VIDEO_POS_X(mui->pointer.pos);
+         int16_t pointer_y = VIDEO_POS_Y(mui->pointer.pos);
 
          /* Check if pointer is within the 'list' region of
           * the window (i.e. exclude header, navigation bar,
           * landscape borders) */
          if (((unsigned)pointer_x >  mui->landscape_optimization.border_width) &&
-             ((unsigned)pointer_x <  width - mui->landscape_optimization.border_width - mui->nav_bar_layout_width) &&
+             ((unsigned)pointer_x <  dims_w - mui->landscape_optimization.border_width - VIDEO_SCALE_W(mui->nav_bar_layout_dims)) &&
              ((unsigned)pointer_y >= header_height) &&
-             ((unsigned)pointer_y <= height - mui->nav_bar_layout_height - mui->status_bar.height))
+             ((unsigned)pointer_y <= dims_h - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height))
          {
             /* Check if pointer is within the bounds of the
              * current entry */
@@ -4730,7 +5086,10 @@ static void materialui_render(void *data,
                   list->list[entry_idx].type, &mui->playlist, &playlist_entry, list, &entry_idx, &list_size);
 
             if (list_idx > -1)
+            {
                playlist_idx = list_idx;
+               menu_explore_push_thumbnail_match(mui->playlist);
+            }
          }
 
          if (!materialui_render_process_entry(
@@ -4757,6 +5116,9 @@ static void materialui_render(void *data,
    }
 
    menu_st->entries.begin = mui->first_onscreen_entry;
+
+   /* The frame's thumbnail requests go out together */
+   gfx_thumbnail_flush_requests();
 }
 
 /* ==============================
@@ -4787,7 +5149,7 @@ static enum materialui_entry_value_type materialui_get_entry_value_type(
          if (   string_is_equal(entry_value, msg_hash_to_str(MENU_ENUM_LABEL_DISABLED))
              || string_is_equal(entry_value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF)))
          {
-            if (mui->textures.list[MUI_TEXTURE_SWITCH_OFF])
+            if (GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_SWITCH_OFF]))
                value_type = MUI_ENTRY_VALUE_SWITCH_OFF;
             else
                value_type = MUI_ENTRY_VALUE_TEXT;
@@ -4796,7 +5158,7 @@ static enum materialui_entry_value_type materialui_get_entry_value_type(
          else if (   string_is_equal(entry_value, msg_hash_to_str(MENU_ENUM_LABEL_ENABLED))
                   || string_is_equal(entry_value, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_ON)))
          {
-            if (mui->textures.list[MUI_TEXTURE_SWITCH_ON])
+            if (GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_SWITCH_ON]))
                value_type = MUI_ENTRY_VALUE_SWITCH_ON;
             else
                value_type = MUI_ENTRY_VALUE_TEXT;
@@ -4851,11 +5213,11 @@ static void materialui_render_switch_icon(
       materialui_node_t *node,
       gfx_display_t *p_disp,
       void *userdata,
-      unsigned video_width,
-      unsigned video_height,
+      unsigned video_dims,
       float y,
       int x_offset,
       bool on,
+      bool changed,
       math_matrix_4x4 *mymat)
 {
    unsigned switch_texture_index = on ?
@@ -4864,18 +5226,35 @@ static void materialui_render_switch_icon(
          mui->colors.list_switch_on_background : mui->colors.list_switch_off_background;
    float *switch_color           = on ?
          mui->colors.list_switch_on : mui->colors.list_switch_off;
+   float changed_color[16];
    int x                         = x_offset + node->x + node->entry_width -
          (int)mui->landscape_optimization.entry_margin -
          (int)mui->margin - (int)mui->icon_size;
 
+   if (changed)
+   {
+      unsigned i;
+      uint32_t tint = menu_value_changed_tint(&mui->changed_tint[0],
+            mui->colors.list_text, mui->changed_setting_color);
+      for (i = 0; i < 16; i += 4)
+      {
+         float brightness = MAX(switch_color[i], MAX(switch_color[i + 1],
+                  switch_color[i + 2]));
+         changed_color[i]     = ((tint >> 24) & 0xff) * (1.0f / 255.0f) * brightness;
+         changed_color[i + 1] = ((tint >> 16) & 0xff) * (1.0f / 255.0f) * brightness;
+         changed_color[i + 2] = ((tint >>  8) & 0xff) * (1.0f / 255.0f) * brightness;
+         changed_color[i + 3] = switch_color[i + 3];
+      }
+      switch_color = changed_color;
+   }
+
    /* Draw background */
-   if (mui->textures.list[MUI_TEXTURE_SWITCH_BG])
+   if (GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_SWITCH_BG]))
       materialui_draw_icon(
             userdata, p_disp,
-            video_width,
-            video_height,
+            video_dims,
             mui->icon_size,
-            mui->textures.list[MUI_TEXTURE_SWITCH_BG],
+            GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_SWITCH_BG]),
             x,
             y,
             0,
@@ -4884,13 +5263,12 @@ static void materialui_render_switch_icon(
             mymat);
 
    /* Draw switch */
-   if (mui->textures.list[switch_texture_index])
+   if (GFX_SURFACE_HANDLE(mui->textures.list[switch_texture_index]))
       materialui_draw_icon(
             userdata, p_disp,
-            video_width,
-            video_height,
+            video_dims,
             mui->icon_size,
-            mui->textures.list[switch_texture_index],
+            GFX_SURFACE_HANDLE(mui->textures.list[switch_texture_index]),
             x,
             y,
             0,
@@ -4904,8 +5282,7 @@ static void materialui_render_switch_icon(
 static void materialui_render_menu_entry_default(
       materialui_handle_t *mui,
       void *userdata,
-      unsigned video_width,
-      unsigned video_height,
+      unsigned video_dims,
       materialui_node_t *node,
       menu_entry_t *entry,
       bool entry_selected,
@@ -4982,7 +5359,7 @@ static void materialui_render_menu_entry_default(
       case MUI_ICON_TYPE_INTERNAL:
          /* Note: Checked entries never have icons */
          if (!(entry->flags & MENU_ENTRY_FLAG_CHECKED))
-            icon_texture = mui->textures.list[node->icon_texture_index];
+            icon_texture = GFX_SURFACE_HANDLE(mui->textures.list[node->icon_texture_index]);
          break;
 #if defined(HAVE_LIBRETRODB)
       case MUI_ICON_TYPE_MENU_EXPLORE:
@@ -5004,8 +5381,7 @@ static void materialui_render_menu_entry_default(
             /* draw the icon ourselves - the draw_icon below tints it to match the theme */
             materialui_draw_icon(
                   userdata, p_disp,
-                  video_width,
-                  video_height,
+                  video_dims,
                   mui->icon_size,
                   (uintptr_t)icon_texture,
                   entry_x + (int)mui->landscape_optimization.entry_margin,
@@ -5026,12 +5402,12 @@ static void materialui_render_menu_entry_default(
             if (!rcheevos_menu_get_state(node->icon_texture_index, buffer, sizeof(buffer)))
             {
                /* no state means its a header - show the info icon */
-               icon_texture = mui->textures.list[MUI_TEXTURE_INFO];
+               icon_texture = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_INFO]);
             }
             else
             {
                /* placeholder badge image was not found, show generic menu icon */
-               icon_texture = mui->textures.list[MUI_TEXTURE_IMAGE];
+               icon_texture = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_IMAGE]);
             }
          }
          break;
@@ -5045,8 +5421,7 @@ static void materialui_render_menu_entry_default(
                /* draw the icon ourselves - the draw_icon below tints it to match the theme */
                materialui_draw_icon(
                      userdata, p_disp,
-                     video_width,
-                     video_height,
+                     video_dims,
                      mui->icon_size,
                      (uintptr_t)icon_texture,
                      entry_x + (int)mui->landscape_optimization.entry_margin,
@@ -5073,10 +5448,10 @@ static void materialui_render_menu_entry_default(
                 * means it would otherwise get incorrectly identified as
                 * an archive file... */
                if (entry_type == FILE_TYPE_CARCHIVE)
-                  icon_texture = mui->textures.list[MUI_TEXTURE_ARCHIVE];
+                  icon_texture = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_ARCHIVE]);
                break;
             case FILE_TYPE_IMAGE:
-               icon_texture = mui->textures.list[MUI_TEXTURE_IMAGE];
+               icon_texture = GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_IMAGE]);
                break;
             default:
                break;
@@ -5088,8 +5463,7 @@ static void materialui_render_menu_entry_default(
    {
       materialui_draw_icon(
             userdata, p_disp,
-            video_width,
-            video_height,
+            video_dims,
             mui->icon_size,
             (uintptr_t)icon_texture,
             entry_x + (int)mui->landscape_optimization.entry_margin,
@@ -5148,7 +5522,7 @@ static void materialui_render_menu_entry_default(
       gfx_display_draw_text(mui->font_data.hint.font, wrapped_sublabel,
             entry_x + entry_margin,
             sublabel_y,
-            video_width, video_height,
+            video_dims,
             (entry_selected || touch_feedback_active) ?
                   mui->colors.list_hint_text_highlighted : mui->colors.list_hint_text,
             TEXT_ALIGN_LEFT, 1.0f, false, 0.0f,
@@ -5235,12 +5609,22 @@ static void materialui_render_menu_entry_default(
             if (     string_is_equal(value_buf, "null")
                   || string_is_equal(value_buf, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF)))
                entry_value_color = mui->colors.disabled_text;
+            if (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
+            {
+               bool on = entry_selected || touch_feedback_active;
+               entry_value_color = (menu_value_changed_tint(
+                        &mui->changed_tint[on ? 1 : 0],
+                        on ? mui->colors.list_text_highlighted
+                           : mui->colors.list_text,
+                        mui->changed_setting_color)
+                     & 0xffffff00) | (entry_value_color & 0xff);
+            }
 
             /* Draw value string */
             gfx_display_draw_text(mui->font_data.list.font, value_buf,
                   entry_x + value_x_offset + node->entry_width - (int)mui->margin - (int)mui->landscape_optimization.entry_margin,
                   label_y,
-                  video_width, video_height,
+                  video_dims,
                   entry_value_color,
                   TEXT_ALIGN_RIGHT, 1.0f, false, 0.0f, draw_text_outside);
          }
@@ -5248,8 +5632,9 @@ static void materialui_render_menu_entry_default(
       case MUI_ENTRY_VALUE_SWITCH_ON:
          {
             materialui_render_switch_icon(mui, node, p_disp, userdata,
-                  video_width, video_height, value_icon_y, x_offset,
+                  video_dims, value_icon_y, x_offset,
                   true,
+                  (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS) != 0,
                   &mymat);
             entry_value_width = mui->icon_size;
          }
@@ -5257,8 +5642,9 @@ static void materialui_render_menu_entry_default(
       case MUI_ENTRY_VALUE_SWITCH_OFF:
          {
             materialui_render_switch_icon(mui, node, p_disp, userdata,
-                  video_width, video_height, value_icon_y, x_offset,
+                  video_dims, value_icon_y, x_offset,
                   false,
+                  (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS) != 0,
                   &mymat);
             entry_value_width = mui->icon_size;
          }
@@ -5266,13 +5652,12 @@ static void materialui_render_menu_entry_default(
       case MUI_ENTRY_VALUE_CHECKMARK:
          {
             /* Draw checkmark */
-            if (mui->textures.list[MUI_TEXTURE_CHECKMARK])
+            if (GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_CHECKMARK]))
                materialui_draw_icon(
                      userdata, p_disp,
-                     video_width,
-                     video_height,
+                     video_dims,
                      mui->icon_size,
-                     mui->textures.list[MUI_TEXTURE_CHECKMARK],
+                     GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_CHECKMARK]),
                      entry_x + node->entry_width - (int)mui->margin - (int)mui->landscape_optimization.entry_margin - (int)mui->icon_size,
                      value_icon_y,
                      0,
@@ -5330,7 +5715,7 @@ static void materialui_render_menu_entry_default(
          gfx_display_draw_text(mui->font_data.list.font, label_buf,
                (int)mui->ticker_x_offset + entry_x + entry_margin,
                label_y,
-               video_width, video_height,
+               video_dims,
                (entry_selected || touch_feedback_active) ?
                      mui->colors.list_text_highlighted : mui->colors.list_text,
                TEXT_ALIGN_LEFT, 1.0f, false, 0.0f, draw_text_outside);
@@ -5347,8 +5732,7 @@ static void materialui_render_menu_entry_default(
 static void materialui_render_menu_entry_playlist_list(
       materialui_handle_t *mui,
       void *userdata,
-      unsigned video_width,
-      unsigned video_height,
+      unsigned video_dims,
       materialui_node_t *node,
       menu_entry_t *entry,
       bool entry_selected,
@@ -5356,6 +5740,7 @@ static void materialui_render_menu_entry_playlist_list(
       unsigned header_height,
       int x_offset)
 {
+   unsigned video_height = VIDEO_SCALE_H(video_dims);
    bool draw_divider;
    math_matrix_4x4 mymat    = {{ 0.0f }};
    const char *entry_label    = NULL;
@@ -5442,8 +5827,7 @@ static void materialui_render_menu_entry_playlist_list(
             settings,
             p_disp,
             userdata,
-            video_width,
-            video_height,
+            video_dims,
             (float)(entry_x + thumbnail_margin),
             thumbnail_y,
             1.0f,
@@ -5461,8 +5845,7 @@ static void materialui_render_menu_entry_playlist_list(
                settings,
                p_disp,
                userdata,
-               video_width,
-               video_height,
+               video_dims,
                (float)(entry_x + node->entry_width - thumbnail_margin - (int)mui->thumbnail_width_max),
                thumbnail_y,
                1.0f,
@@ -5511,7 +5894,7 @@ static void materialui_render_menu_entry_playlist_list(
       gfx_display_draw_text(mui->font_data.hint.font, wrapped_sublabel,
             entry_x + entry_margin,
             sublabel_y,
-            video_width, video_height,
+            video_dims,
             (entry_selected || touch_feedback_active) ?
                   mui->colors.list_hint_text_highlighted : mui->colors.list_hint_text,
             TEXT_ALIGN_LEFT, 1.0f, false, 0.0f,
@@ -5557,7 +5940,7 @@ static void materialui_render_menu_entry_playlist_list(
          gfx_display_draw_text(mui->font_data.list.font, label_buf,
                (int)mui->ticker_x_offset + entry_x + entry_margin,
                label_y,
-               video_width, video_height,
+               video_dims,
                (entry_selected || touch_feedback_active) ?
                      mui->colors.list_text_highlighted : mui->colors.list_text,
                TEXT_ALIGN_LEFT, 1.0f, false, 0.0f,
@@ -5582,20 +5965,17 @@ static void materialui_render_menu_entry_playlist_list(
          && (!(mui->flags & MUI_FLAG_COL_DIVIDER_IS_LIST_BG))
          && (usable_width > 0)
          && ((divider_y + (mui->entry_divider_width * 2)) <
-             (video_height - mui->nav_bar_layout_height - mui->status_bar.height));
+             (video_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height));
 
    if (draw_divider)
       gfx_display_draw_quad(
             p_disp,
             userdata,
-            video_width,
-            video_height,
+            video_dims,
             (float)(entry_x + entry_margin),
             (float)divider_y,
-            (unsigned)usable_width,
-            mui->entry_divider_width,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK((unsigned)usable_width, mui->entry_divider_width),
+            video_dims,
             mui->colors.entry_divider,
             NULL);
 }
@@ -5605,8 +5985,7 @@ static void materialui_render_menu_entry_playlist_list(
 static void materialui_render_menu_entry_playlist_dual_icon(
       materialui_handle_t *mui,
       void *userdata,
-      unsigned video_width,
-      unsigned video_height,
+      unsigned video_dims,
       materialui_node_t *node,
       menu_entry_t *entry,
       bool entry_selected,
@@ -5614,6 +5993,7 @@ static void materialui_render_menu_entry_playlist_dual_icon(
       unsigned header_height,
       int x_offset)
 {
+   unsigned video_height = VIDEO_SCALE_H(video_dims);
    math_matrix_4x4 mymat    = {{ 0.0f }};
    const char *entry_label = NULL;
    float entry_x           = (float)x_offset + node->x;
@@ -5632,7 +6012,7 @@ static void materialui_render_menu_entry_playlist_dual_icon(
    bool draw_divider       = (usable_width > 0)
          && (!(mui->flags & MUI_FLAG_COL_DIVIDER_IS_LIST_BG))
          && ((divider_y + (mui->entry_divider_width * 2)) <
-            (video_height - mui->nav_bar_layout_height - mui->status_bar.height));
+            (video_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height));
    gfx_display_t *p_disp   = disp_get_ptr();
    settings_t *settings    = config_get_ptr();
 
@@ -5670,8 +6050,7 @@ static void materialui_render_menu_entry_playlist_dual_icon(
          settings,
          p_disp,
          userdata,
-         video_width,
-         video_height,
+         video_dims,
          entry_x + (float)mui->margin + entry_center,
          thumbnail_y,
          1.0f,
@@ -5685,8 +6064,7 @@ static void materialui_render_menu_entry_playlist_dual_icon(
          settings,
          p_disp,
          userdata,
-         video_width,
-         video_height,
+         video_dims,
          entry_x + node->entry_width
          - (float)mui->margin - (float)mui->thumbnail_width_max,
          thumbnail_y,
@@ -5749,7 +6127,7 @@ static void materialui_render_menu_entry_playlist_dual_icon(
          gfx_display_draw_text(mui->font_data.list.font, label_buf,
                label_x,
                label_y,
-               video_width, video_height,
+               video_dims,
                (entry_selected || touch_feedback_active) ?
                      mui->colors.list_text_highlighted : mui->colors.list_text,
                TEXT_ALIGN_LEFT, 1.0f, false, 0.0f,
@@ -5762,14 +6140,11 @@ static void materialui_render_menu_entry_playlist_dual_icon(
       gfx_display_draw_quad(
             p_disp,
             userdata,
-            video_width,
-            video_height,
+            video_dims,
             entry_x + (float)mui->margin,
             divider_y,
-            (unsigned)usable_width,
-            mui->entry_divider_width,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK((unsigned)usable_width, mui->entry_divider_width),
+            video_dims,
             mui->colors.entry_divider,
             NULL);
 }
@@ -5779,8 +6154,7 @@ static void materialui_render_menu_entry_playlist_dual_icon(
 static void materialui_render_menu_entry_playlist_desktop(
       materialui_handle_t *mui,
       void *userdata,
-      unsigned video_width,
-      unsigned video_height,
+      unsigned video_dims,
       materialui_node_t *node,
       menu_entry_t *entry,
       bool entry_selected,
@@ -5788,6 +6162,7 @@ static void materialui_render_menu_entry_playlist_desktop(
       unsigned header_height,
       int x_offset)
 {
+   unsigned video_height = VIDEO_SCALE_H(video_dims);
    const char *entry_label = NULL;
    gfx_display_t *p_disp   = disp_get_ptr();
    int entry_x             = x_offset + node->x;
@@ -5803,7 +6178,7 @@ static void materialui_render_menu_entry_playlist_desktop(
    bool draw_divider = (usable_width > 0)
          && (!(mui->flags & MUI_FLAG_COL_DIVIDER_IS_LIST_BG))
          && ((divider_y + (mui->entry_divider_width * 2)) <
-               (video_height - mui->nav_bar_layout_height - mui->status_bar.height));
+               (video_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height));
 
    /* Read entry parameters */
    if (*entry->rich_label)
@@ -5852,7 +6227,7 @@ static void materialui_render_menu_entry_playlist_desktop(
          gfx_display_draw_text(mui->font_data.list.font, label_buf,
                (int)mui->ticker_x_offset + entry_x + entry_margin,
                label_y,
-               video_width, video_height,
+               video_dims,
                (entry_selected || touch_feedback_active) ?
                mui->colors.list_text_highlighted : mui->colors.list_text,
                TEXT_ALIGN_LEFT, 1.0f, false, 0.0f,
@@ -5865,14 +6240,12 @@ static void materialui_render_menu_entry_playlist_desktop(
       gfx_display_draw_quad(
             p_disp,
             userdata,
-            video_width,
-            video_height,
+            video_dims,
             (float)entry_x,
             (float)divider_y,
-            (unsigned)node->entry_width,
-            mui->entry_divider_width,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK((unsigned)node->entry_width,
+                  mui->entry_divider_width),
+            video_dims,
             mui->colors.entry_divider,
             NULL);
 }
@@ -5882,8 +6255,7 @@ static void materialui_render_menu_entry_playlist_desktop(
 static void materialui_render_menu_entry_savestate_list(
       materialui_handle_t *mui,
       void *userdata,
-      unsigned video_width,
-      unsigned video_height,
+      unsigned video_dims,
       materialui_node_t *node,
       menu_entry_t *entry,
       bool entry_selected,
@@ -5891,6 +6263,7 @@ static void materialui_render_menu_entry_savestate_list(
       unsigned header_height,
       int x_offset)
 {
+   unsigned video_height = VIDEO_SCALE_H(video_dims);
    math_matrix_4x4 mymat   = {{ 0.0f }};
    const char *entry_value  = NULL;
    const char *entry_label  = NULL;
@@ -5920,7 +6293,7 @@ static void materialui_render_menu_entry_savestate_list(
    bool draw_divider = (usable_width > 0)
          && (!(mui->flags & MUI_FLAG_COL_DIVIDER_IS_LIST_BG))
          && ((divider_y + (mui->entry_divider_width * 2)) <
-               (video_height - mui->nav_bar_layout_height - mui->status_bar.height));
+               (video_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height));
 
    if (p_disp->dispctx && !p_disp->dispctx->handles_transform)
    {
@@ -5948,7 +6321,7 @@ static void materialui_render_menu_entry_savestate_list(
    switch (node->icon_type)
    {
       case MUI_ICON_TYPE_INTERNAL:
-         icon_texture = mui->textures.list[node->icon_texture_index];
+         icon_texture = GFX_SURFACE_HANDLE(mui->textures.list[node->icon_texture_index]);
          break;
       default:
          break;
@@ -5958,8 +6331,7 @@ static void materialui_render_menu_entry_savestate_list(
    {
       materialui_draw_icon(
             userdata, p_disp,
-            video_width,
-            video_height,
+            video_dims,
             mui->icon_size,
             (uintptr_t)icon_texture,
             entry_x + (int)mui->landscape_optimization.entry_margin,
@@ -6018,7 +6390,7 @@ static void materialui_render_menu_entry_savestate_list(
       gfx_display_draw_text(mui->font_data.hint.font, wrapped_sublabel,
             entry_x + entry_margin,
             sublabel_y,
-            video_width, video_height,
+            video_dims,
             (entry_selected || touch_feedback_active) ?
                   mui->colors.list_hint_text_highlighted : mui->colors.list_hint_text,
             TEXT_ALIGN_LEFT, 1.0f, false, 0.0f,
@@ -6037,66 +6409,40 @@ static void materialui_render_menu_entry_savestate_list(
    {
       case MUI_ENTRY_VALUE_TEXT:
          {
-            int value_x_offset             = 0;
             uint32_t entry_value_color     = 0;
             unsigned entry_value_width_max = (usable_width / 2) - mui->margin;
             char value_buf[NAME_MAX_LENGTH];
+            unsigned glyph_width           = mui->font_data.list.glyph_width;
+            size_t entry_value_len         = utf8len(entry_value);
+            size_t entry_value_len_max     =
+                  (size_t)(entry_value_width_max / glyph_width);
 
             value_buf[0] = '\0';
 
-            /* Apply ticker */
-            if (0 && mui->flags & MUI_FLAG_USE_SMOOTH_TICKER)
-            {
-               mui->ticker_smooth.field_width = entry_value_width_max;
-               mui->ticker_smooth.src_str     = entry_value;
-               mui->ticker_smooth.dst_str     = value_buf;
-               mui->ticker_smooth.dst_str_len = sizeof(value_buf);
+            /* Apply ticker. The smooth ticker is not used for a value:
+             * it reads the width back in pixels, which a right-aligned
+             * value would then have to offset itself by, and the plain
+             * ticker's character count is enough for a field this
+             * narrow. */
+            if (entry_value_len_max > 0)
+               entry_value_len_max  = entry_value_len_max - 1;
+            if (entry_value_len > entry_value_len_max)
+               entry_value_len      = entry_value_len_max;
 
-               if (gfx_animation_ticker_smooth(&mui->ticker_smooth))
-               {
-                  /* If ticker is active, then value text is effectively
-                   * entry_value_width_max pixels wide... */
-                  entry_value_width = entry_value_width_max;
-                  /* ...and since value text is right aligned, have to
-                   * offset x position by the 'padding' width at the
-                   * end of the ticker string */
-                  value_x_offset =
-                        (int)(mui->ticker_x_offset + mui->ticker_str_width) -
-                              (int)entry_value_width_max;
-               }
-               /* If ticker is inactive, width of value string is
-                * exactly mui->ticker_str_width pixels, and no x offset
-                * is required */
-               else
-                  entry_value_width = mui->ticker_str_width;
-            }
-            else
-            {
-               size_t entry_value_len     = utf8len(entry_value);
-               size_t entry_value_len_max =
-                     (size_t)(entry_value_width_max / mui->font_data.list.glyph_width);
+            mui->ticker.s           = value_buf;
+            mui->ticker.s_len       = sizeof(value_buf);
+            mui->ticker.len         = entry_value_len;
+            mui->ticker.str         = entry_value;
 
-               /* Limit length of value string */
-               if (entry_value_len_max > 0)
-                  entry_value_len_max  = entry_value_len_max - 1;
-               if (entry_value_len > entry_value_len_max)
-                  entry_value_len      = entry_value_len_max;
+            gfx_animation_ticker(&mui->ticker);
 
-               mui->ticker.s           = value_buf;
-               mui->ticker.s_len       = sizeof(value_buf);
-               mui->ticker.len         = entry_value_len;
-               mui->ticker.str         = entry_value;
-
-               gfx_animation_ticker(&mui->ticker);
-
-               /* Get effective width of value string
-                * > Approximate value - only the smooth ticker
-                *   returns the actual width in pixels, and any
-                *   platform too slow to run the smooth ticker
-                *   won't appreciate the overheads of using
-                *   font_driver_get_message_width() here... */
-               entry_value_width = (entry_value_len + 1) * mui->font_data.list.glyph_width;
-            }
+            /* Get effective width of value string
+             * > Approximate value - only the smooth ticker
+             *   returns the actual width in pixels, and any
+             *   platform too slow to run the smooth ticker
+             *   won't appreciate the overheads of using
+             *   font_driver_get_message_width() here... */
+            entry_value_width = (entry_value_len + 1) * glyph_width;
 
             entry_value_color = (entry_selected || touch_feedback_active)
                   ? mui->colors.list_text_highlighted : mui->colors.list_text;
@@ -6105,12 +6451,23 @@ static void materialui_render_menu_entry_savestate_list(
             if (     string_is_equal(value_buf, "null")
                   || string_is_equal(value_buf, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF)))
                entry_value_color = mui->colors.disabled_text;
+            if (entry->flags & MENU_ENTRY_FLAG_BASELINE_DIFFERS)
+            {
+               bool on = entry_selected || touch_feedback_active;
+               entry_value_color = (menu_value_changed_tint(
+                        &mui->changed_tint[on ? 1 : 0],
+                        on ? mui->colors.list_text_highlighted
+                           : mui->colors.list_text,
+                        mui->changed_setting_color)
+                     & 0xffffff00) | (entry_value_color & 0xff);
+            }
 
             /* Draw value string */
             gfx_display_draw_text(mui->font_data.list.font, value_buf,
-                  entry_x + value_x_offset + node->entry_width - (int)mui->margin - (int)mui->landscape_optimization.entry_margin,
+                  entry_x + node->entry_width - (int)mui->margin
+                        - (int)mui->landscape_optimization.entry_margin,
                   label_y,
-                  video_width, video_height,
+                  video_dims,
                   entry_value_color,
                   TEXT_ALIGN_RIGHT, 1.0f, false, 0.0f, draw_text_outside);
          }
@@ -6118,13 +6475,12 @@ static void materialui_render_menu_entry_savestate_list(
       case MUI_ENTRY_VALUE_CHECKMARK:
          {
             /* Draw checkmark */
-            if (mui->textures.list[MUI_TEXTURE_CHECKMARK])
+            if (GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_CHECKMARK]))
                materialui_draw_icon(
                      userdata, p_disp,
-                     video_width,
-                     video_height,
+                     video_dims,
                      mui->icon_size,
-                     mui->textures.list[MUI_TEXTURE_CHECKMARK],
+                     GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_CHECKMARK]),
                      entry_x + node->entry_width - (int)mui->margin - (int)mui->landscape_optimization.entry_margin - (int)mui->icon_size,
                      value_icon_y,
                      0,
@@ -6180,7 +6536,7 @@ static void materialui_render_menu_entry_savestate_list(
          gfx_display_draw_text(mui->font_data.list.font, label_buf,
                (int)mui->ticker_x_offset + entry_x + entry_margin,
                label_y,
-               video_width, video_height,
+               video_dims,
                (entry_selected || touch_feedback_active) ?
                      mui->colors.list_text_highlighted : mui->colors.list_text,
                TEXT_ALIGN_LEFT, 1.0f, false, 0.0f,
@@ -6193,14 +6549,12 @@ static void materialui_render_menu_entry_savestate_list(
       gfx_display_draw_quad(
             p_disp,
             userdata,
-            video_width,
-            video_height,
+            video_dims,
             (float)entry_x,
             (float)divider_y,
-            (unsigned)node->entry_width,
-            mui->entry_divider_width,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK((unsigned)node->entry_width,
+                  mui->entry_divider_width),
+            video_dims,
             mui->colors.entry_divider,
             NULL);
 }
@@ -6208,8 +6562,7 @@ static void materialui_render_menu_entry_savestate_list(
 static void (*materialui_render_menu_entry)(
       materialui_handle_t *mui,
       void *userdata,
-      unsigned video_width,
-      unsigned video_height,
+      unsigned video_dims,
       materialui_node_t *node,
       menu_entry_t *entry,
       bool entry_selected,
@@ -6234,10 +6587,12 @@ static void (*materialui_render_menu_entry)(
  * > MUI_LIST_VIEW_PLAYLIST_THUMB_DESKTOP */
 static void materialui_render_selected_entry_aux_playlist_desktop(
       materialui_handle_t *mui, void *userdata,
-      unsigned video_width, unsigned video_height,
+      unsigned video_dims,
       unsigned header_height, int x_offset,
       file_list_t *list, size_t selection)
 {
+   unsigned video_width  = VIDEO_SCALE_W(video_dims);
+   unsigned video_height = VIDEO_SCALE_H(video_dims);
    math_matrix_4x4 mymat    = {{ 0.0f }};
    materialui_node_t *node = (materialui_node_t*)list->list[selection].userdata;
    float background_x      = (float)(x_offset + (int)mui->landscape_optimization.border_width);
@@ -6249,7 +6604,7 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
          (mui->entry_divider_width * (mui->landscape_optimization.enabled ?
                2 : 1));
    int background_height   = (int)video_height - (int)header_height -
-         (int)mui->nav_bar_layout_height - (int)mui->status_bar.height;
+         (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - (int)mui->status_bar.height;
    float thumbnail_x       = background_x + (float)mui->margin +
          (mui->landscape_optimization.enabled ? mui->entry_divider_width : 0);
    float thumbnail_y       = background_y + (float)mui->margin;
@@ -6273,14 +6628,12 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
    gfx_display_draw_quad(
          p_disp,
          userdata,
-         video_width,
-         video_height,
+         video_dims,
          background_x,
          background_y,
-         (unsigned)background_width,
-         (unsigned)background_height,
-         video_width,
-         video_height,
+         VIDEO_SCALE_PACK((unsigned)background_width,
+               (unsigned)background_height),
+         video_dims,
          mui->colors.side_bar_background,
          NULL);
 
@@ -6288,14 +6641,12 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
    gfx_display_draw_quad(
          p_disp,
          userdata,
-         video_width,
-         video_height,
+         video_dims,
          background_x + (float)background_width - (float)mui->entry_divider_width,
          background_y,
-         mui->entry_divider_width,
-         (unsigned)background_height,
-         video_width,
-         video_height,
+         VIDEO_SCALE_PACK(mui->entry_divider_width,
+               (unsigned)background_height),
+         video_dims,
          mui->colors.entry_divider,
          NULL);
 
@@ -6304,14 +6655,12 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
       gfx_display_draw_quad(
             p_disp,
             userdata,
-            video_width,
-            video_height,
+            video_dims,
             background_x,
             background_y,
-            mui->entry_divider_width,
-            (unsigned)background_height,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK(mui->entry_divider_width,
+                  (unsigned)background_height),
+            video_dims,
             mui->colors.entry_divider,
             NULL);
 
@@ -6346,8 +6695,7 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
             settings,
             p_disp,
             userdata,
-            video_width,
-            video_height,
+            video_dims,
             thumbnail_x,
             thumbnail_y,
             1.0f,
@@ -6361,8 +6709,7 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
             settings,
             p_disp,
             userdata,
-            video_width,
-            video_height,
+            video_dims,
             thumbnail_x,
             thumbnail_y
             + (float)mui->thumbnail_height_max + (float)mui->margin,
@@ -6374,9 +6721,9 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
    if (mui->flags & MUI_FLAG_STATUSBAR_ENABLED)
    {
       float status_bar_x   = background_x;
-      float status_bar_y   = (float)(video_height - mui->nav_bar_layout_height - mui->status_bar.height);
+      float status_bar_y   = (float)(video_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height);
       int status_bar_width = (int)video_width - (int)(mui->landscape_optimization.border_width * 2) -
-            (int)mui->nav_bar_layout_width;
+            (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims);
       int text_width       = status_bar_width - (int)(mui->margin * 2);
 
       /* Sanity check */
@@ -6386,21 +6733,19 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
       /* Status bar overlaps list entries
        * > Must flush list font before attempting
        *   to draw it */
-      font_flush(video_width, video_height, &mui->font_data.list);
+      font_flush(video_dims, &mui->font_data.list);
 
       /* Background
        * > Surface */
       gfx_display_draw_quad(
             p_disp,
             userdata,
-            video_width,
-            video_height,
+            video_dims,
             status_bar_x,
             status_bar_y,
-            (unsigned)status_bar_width,
-            mui->status_bar.height,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK((unsigned)status_bar_width,
+                  mui->status_bar.height),
+            video_dims,
             mui->colors.status_bar_background,
             NULL);
 
@@ -6410,14 +6755,12 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
       gfx_display_draw_quad(
             p_disp,
             userdata,
-            video_width,
-            video_height,
+            video_dims,
             status_bar_x,
             status_bar_y,
-            (unsigned)status_bar_width,
-            mui->header_shadow_height,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK((unsigned)status_bar_width,
+                  mui->header_shadow_height),
+            video_dims,
             mui->colors.status_bar_shadow,
             NULL);
 
@@ -6476,7 +6819,7 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
                text_x,
                status_bar_y + ((float)mui->status_bar.height * 0.5f) +
                      (float)mui->font_data.hint.line_centre_offset,
-               video_width, video_height,
+               video_dims,
                text_color,
                TEXT_ALIGN_LEFT, 1.0f, false, 0.0f,
                draw_text_outside);
@@ -6517,10 +6860,12 @@ static bool materialui_is_savestate_slot(materialui_handle_t *mui)
  * > MUI_LIST_VIEW_SAVESTATE */
 static void materialui_render_selected_entry_aux_savestate_list(
       materialui_handle_t *mui, void *userdata,
-      unsigned video_width, unsigned video_height,
+      unsigned video_dims,
       unsigned header_height, int x_offset,
       file_list_t *list, size_t selection)
 {
+   unsigned video_width  = VIDEO_SCALE_W(video_dims);
+   unsigned video_height = VIDEO_SCALE_H(video_dims);
    math_matrix_4x4 mymat    = {{ 0.0f }};
    materialui_node_t *node = (materialui_node_t*)list->list[selection].userdata;
    float background_x      = (float)(x_offset + (int)mui->landscape_optimization.border_width) + node->entry_width;
@@ -6532,7 +6877,7 @@ static void materialui_render_selected_entry_aux_savestate_list(
          (mui->entry_divider_width * (mui->landscape_optimization.enabled ?
                2 : 1));
    int background_height   = (int)video_height - (int)header_height -
-         (int)mui->nav_bar_layout_height - (int)mui->status_bar.height;
+         (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - (int)mui->status_bar.height;
    float thumbnail_x       = background_x + (float)mui->margin +
          (mui->landscape_optimization.enabled ? mui->entry_divider_width : 0);
    float thumbnail_y       = background_y + (background_height - mui->thumbnail_height_max) / 2;
@@ -6544,7 +6889,7 @@ static void materialui_render_selected_entry_aux_savestate_list(
    {
       background_x      = (float)(x_offset + (int)mui->landscape_optimization.border_width);
       background_y      = video_height - mui->thumbnail_height_max - (mui->margin * 2) -
-            (int)mui->nav_bar_layout_height - (int)mui->status_bar.height;
+            (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - (int)mui->status_bar.height;
       background_width  = video_width;
       background_height = mui->thumbnail_height_max + (mui->margin * 2);
       thumbnail_x       = background_x + (background_width - mui->thumbnail_width_max) / 2;
@@ -6568,14 +6913,12 @@ static void materialui_render_selected_entry_aux_savestate_list(
    gfx_display_draw_quad(
          p_disp,
          userdata,
-         video_width,
-         video_height,
+         video_dims,
          background_x,
          background_y,
-         (unsigned)background_width,
-         (unsigned)background_height,
-         video_width,
-         video_height,
+         VIDEO_SCALE_PACK((unsigned)background_width,
+               (unsigned)background_height),
+         video_dims,
          mui->colors.side_bar_background,
          NULL);
 
@@ -6583,14 +6926,12 @@ static void materialui_render_selected_entry_aux_savestate_list(
    gfx_display_draw_quad(
          p_disp,
          userdata,
-         video_width,
-         video_height,
+         video_dims,
          background_x + (float)background_width - (float)mui->entry_divider_width,
          background_y,
-         mui->entry_divider_width,
-         (unsigned)background_height,
-         video_width,
-         video_height,
+         VIDEO_SCALE_PACK(mui->entry_divider_width,
+               (unsigned)background_height),
+         video_dims,
          mui->colors.entry_divider,
          NULL);
 
@@ -6599,14 +6940,12 @@ static void materialui_render_selected_entry_aux_savestate_list(
       gfx_display_draw_quad(
             p_disp,
             userdata,
-            video_width,
-            video_height,
+            video_dims,
             background_x,
             background_y,
-            mui->entry_divider_width,
-            (unsigned)background_height,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK(mui->entry_divider_width,
+                  (unsigned)background_height),
+            video_dims,
             mui->colors.entry_divider,
             NULL);
 
@@ -6625,8 +6964,7 @@ static void materialui_render_selected_entry_aux_savestate_list(
             settings,
             p_disp,
             userdata,
-            video_width,
-            video_height,
+            video_dims,
             thumbnail_x,
             thumbnail_y,
             1.0f,
@@ -6636,7 +6974,7 @@ static void materialui_render_selected_entry_aux_savestate_list(
 
 static void (*materialui_render_selected_entry_aux)(
       materialui_handle_t *mui, void *userdata,
-      unsigned video_width, unsigned video_height,
+      unsigned video_dims,
       unsigned header_height, int x_offset,
       file_list_t *list, size_t selection) = NULL;
 
@@ -6648,7 +6986,7 @@ static void (*materialui_render_selected_entry_aux)(
 MUI_NOINLINE static void materialui_render_menu_list(
       materialui_handle_t *mui, gfx_display_t *p_disp,
       void *userdata, size_t selection,
-      unsigned video_width, unsigned video_height,
+      unsigned video_dims,
       int x_offset)
 {
    size_t i;
@@ -6695,7 +7033,8 @@ MUI_NOINLINE static void materialui_render_menu_list(
       entry.flags    |= MENU_ENTRY_FLAG_LABEL_ENABLED
                       | MENU_ENTRY_FLAG_RICH_LABEL_ENABLED;
       if (entry_value_enabled)
-         entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED;
+         entry.flags |= MENU_ENTRY_FLAG_VALUE_ENABLED
+                      | MENU_ENTRY_FLAG_BASELINE_ENABLED;
       if (entry_sublabel_enabled)
          entry.flags |= MENU_ENTRY_FLAG_SUBLABEL_ENABLED;
 
@@ -6705,8 +7044,7 @@ MUI_NOINLINE static void materialui_render_menu_list(
       materialui_render_menu_entry(
             mui,
             userdata,
-            video_width,
-            video_height,
+            video_dims,
             node,
             &entry,
             entry_selected,
@@ -6717,10 +7055,10 @@ MUI_NOINLINE static void materialui_render_menu_list(
 
    /* Draw any auxiliary items required for the
     * currently selected entry */
-   if (materialui_render_selected_entry_aux)
+   if (materialui_render_selected_entry_aux && selection < list->size)
       materialui_render_selected_entry_aux(
             mui, userdata,
-            video_width, video_height,
+            video_dims,
             header_height, x_offset,
             list, selection);
 
@@ -6729,14 +7067,11 @@ MUI_NOINLINE static void materialui_render_menu_list(
       gfx_display_draw_quad(
             p_disp,
             userdata,
-            video_width,
-            video_height,
+            video_dims,
             mui->scrollbar.x,
             mui->scrollbar.y,
-            mui->scrollbar.width,
-            mui->scrollbar.height,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK(mui->scrollbar.width, mui->scrollbar.height),
+            video_dims,
             mui->colors.scrollbar,
             NULL);
 }
@@ -6771,7 +7106,7 @@ MUI_NOINLINE static void materialui_render_background(
       uintptr_t tex_bg,
       gfx_display_t *p_disp,
       void *userdata,
-      unsigned video_width, unsigned video_height,
+      unsigned video_dims,
       bool libretro_running,
       float menu_wallpaper_opacity,
       float menu_framebuffer_opacity)
@@ -6788,16 +7123,15 @@ MUI_NOINLINE static void materialui_render_background(
    gfx_display_ctx_driver_t *dispctx = p_disp->dispctx;
 
    /* Configure draw object */
-   draw.x                     = 0;
-   draw.y                     = 0;
-   draw.width                 = video_width;
-   draw.height                = video_height;
+   draw.pos                   = VIDEO_POS_PACK(0, 0);
+   draw.dims                  = video_dims;
    draw.coords                = NULL;
    draw.matrix_data           = NULL;
    draw.vertex                = NULL;
    draw.tex_coord             = NULL;
    draw.vertex_count          = 4;
    draw.pipeline_id           = 0;
+   draw.effect                = NULL;
    draw.backend_data          = NULL;
    draw.color                 = draw_color;
    draw.texture               = 0;
@@ -6834,9 +7168,9 @@ MUI_NOINLINE static void materialui_render_background(
       gfx_display_draw_bg(p_disp, &draw, &coords, userdata,
             add_opacity, opacity_override);
       if (dispctx->draw)
-         if (draw.height > 0 && draw.width > 0)
+         if (VIDEO_SCALE_H(draw.dims) > 0 && VIDEO_SCALE_W(draw.dims) > 0)
             gfx_display_draw(dispctx, &draw, userdata,
-                  video_width, video_height);
+                  video_dims);
       gfx_display_blend_end(dispctx, userdata);
    }
 }
@@ -6845,16 +7179,17 @@ MUI_NOINLINE static void materialui_render_landscape_border(
       materialui_handle_t *mui,
       gfx_display_t *p_disp,
       void *userdata,
-      unsigned video_width,
-      unsigned video_height,
+      unsigned video_dims,
       unsigned header_height, int x_offset)
 {
+   unsigned video_width  = VIDEO_SCALE_W(video_dims);
+   unsigned video_height = VIDEO_SCALE_H(video_dims);
    if (mui->landscape_optimization.enabled)
    {
-      unsigned border_height = video_height - header_height - mui->nav_bar_layout_height;
+      unsigned border_height = video_height - header_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims);
       int left_x             = x_offset;
       int right_x            = x_offset + (int)video_width -
-            (int)mui->nav_bar_layout_width -
+            (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims) -
             (int)mui->landscape_optimization.border_width;
       int y                  = (int)header_height;
 
@@ -6862,14 +7197,12 @@ MUI_NOINLINE static void materialui_render_landscape_border(
       gfx_display_draw_quad(
             p_disp,
             userdata,
-            video_width,
-            video_height,
+            video_dims,
             left_x,
             y,
-            mui->landscape_optimization.border_width,
-            border_height,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK(mui->landscape_optimization.border_width,
+                  border_height),
+            video_dims,
             mui->colors.landscape_border_shadow_left,
             NULL);
 
@@ -6877,14 +7210,12 @@ MUI_NOINLINE static void materialui_render_landscape_border(
       gfx_display_draw_quad(
             p_disp,
             userdata,
-            video_width,
-            video_height,
+            video_dims,
             right_x,
             y,
-            mui->landscape_optimization.border_width,
-            border_height,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK(mui->landscape_optimization.border_width,
+                  border_height),
+            video_dims,
             mui->colors.landscape_border_shadow_right,
             NULL);
    }
@@ -6893,7 +7224,7 @@ MUI_NOINLINE static void materialui_render_landscape_border(
 static void materialui_render_selection_highlight(
       materialui_handle_t *mui,
       gfx_display_t *p_disp, void *userdata,
-      unsigned video_width, unsigned video_height,
+      unsigned video_dims,
       unsigned header_height, int x_offset,
       size_t selection, float *highlight_color,
       float *shadow_top_colour, float *shadow_bottom_colour)
@@ -6930,14 +7261,12 @@ static void materialui_render_selection_highlight(
       gfx_display_draw_quad(
             p_disp,
             userdata,
-            video_width,
-            video_height,
+            video_dims,
             highlight_x,
             highlight_y,
-            (unsigned)highlight_width,
-            (unsigned)highlight_height,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK((unsigned)highlight_width,
+                  (unsigned)highlight_height),
+            video_dims,
             highlight_color,
             NULL);
 
@@ -6947,29 +7276,25 @@ static void materialui_render_selection_highlight(
          gfx_display_draw_quad(
                p_disp,
                userdata,
-               video_width,
-               video_height,
+               video_dims,
                highlight_x,
                highlight_y,
-               (unsigned)highlight_width,
-               mui->selection_marker_shadow_height,
-               video_width,
-               video_height,
+               VIDEO_SCALE_PACK((unsigned)highlight_width,
+                     mui->selection_marker_shadow_height),
+               video_dims,
                shadow_top_colour,
                NULL);
 
          gfx_display_draw_quad(
                p_disp,
                userdata,
-               video_width,
-               video_height,
+               video_dims,
                highlight_x,
                highlight_y + highlight_height -
                      (int)mui->selection_marker_shadow_height,
-               (unsigned)highlight_width,
-               mui->selection_marker_shadow_height,
-               video_width,
-               video_height,
+               VIDEO_SCALE_PACK((unsigned)highlight_width,
+                     mui->selection_marker_shadow_height),
+               video_dims,
                shadow_bottom_colour,
                NULL);
       }
@@ -6980,10 +7305,12 @@ MUI_NOINLINE static void materialui_render_entry_touch_feedback(
       materialui_handle_t *mui,
       gfx_display_t *p_disp, void *userdata,
       menu_input_t *menu_input,
-      unsigned video_width, unsigned video_height,
+      unsigned video_dims,
       unsigned header_height, int x_offset,
       size_t current_selection)
 {
+   unsigned video_width  = VIDEO_SCALE_W(video_dims);
+   unsigned video_height = VIDEO_SCALE_H(video_dims);
    /* Check whether pointer is currently
     * held and stationary */
    bool pointer_active =
@@ -7000,10 +7327,10 @@ MUI_NOINLINE static void materialui_render_entry_touch_feedback(
    if (pointer_active)
       pointer_active =
          (mui->touch_feedback_selection == menu_input->ptr)
-         && ((unsigned)mui->pointer.x >  mui->landscape_optimization.border_width)
-         && ((unsigned)mui->pointer.x <  video_width - mui->landscape_optimization.border_width - mui->nav_bar_layout_width)
-         && ((unsigned)mui->pointer.y >= header_height)
-         && ((unsigned)mui->pointer.y <= video_height - mui->nav_bar_layout_height - mui->status_bar.height);
+         && ((unsigned)VIDEO_POS_X(mui->pointer.pos) >  mui->landscape_optimization.border_width)
+         && ((unsigned)VIDEO_POS_X(mui->pointer.pos) <  video_width - mui->landscape_optimization.border_width - VIDEO_SCALE_W(mui->nav_bar_layout_dims))
+         && ((unsigned)VIDEO_POS_Y(mui->pointer.pos) >= header_height)
+         && ((unsigned)VIDEO_POS_Y(mui->pointer.pos) <= video_height - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height);
 
    /* Touch feedback highlight fades in when pointer
     * is held stationary on a menu entry */
@@ -7071,7 +7398,7 @@ MUI_NOINLINE static void materialui_render_entry_touch_feedback(
 
       /* Draw highlight */
       materialui_render_selection_highlight(
-            mui, p_disp, userdata, video_width, video_height,
+            mui, p_disp, userdata, video_dims,
             header_height, x_offset,
             mui->touch_feedback_selection,
             highlight_color,
@@ -7090,12 +7417,13 @@ MUI_NOINLINE static void materialui_render_header(
       video_frame_info_t *video_info,
       gfx_display_t *p_disp,
       void *userdata,
-      unsigned video_width, unsigned video_height,
+      unsigned video_dims,
       math_matrix_4x4 *mymat)
 {
+   unsigned video_width  = VIDEO_SCALE_W(video_dims);
    char menu_title_buf[NAME_MAX_LENGTH];
    size_t menu_title_margin              = 0;
-   int usable_sys_bar_width              = (int)video_width - (int)mui->nav_bar_layout_width;
+   int usable_sys_bar_width              = (int)video_width - (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims);
    int usable_title_bar_width            = usable_sys_bar_width;
    size_t sys_bar_battery_width          = 0;
    size_t sys_bar_clock_width            = 0;
@@ -7116,7 +7444,7 @@ MUI_NOINLINE static void materialui_render_header(
    bool menu_timedate_enable             = video_info->timedate_enable;
    unsigned menu_timedate_style          = video_info->menu.timedate_style;
    unsigned menu_timedate_date_separator = video_info->menu.timedate_date_separator;
-   bool menu_core_enable                 = video_info->menu.core_enable;
+   bool menu_core_enable                 = ((video_info->menu.flags & VIDEO_MENU_FLAG_CORE_ENABLE) ? true : false);
 
    menu_title_buf[0]  = '\0';
 
@@ -7128,14 +7456,11 @@ MUI_NOINLINE static void materialui_render_header(
    gfx_display_draw_quad(
          p_disp,
          userdata,
-         video_width,
-         video_height,
+         video_dims,
          0,
          mui->sys_bar_height + mui->title_bar_height,
-         video_width,
-         mui->header_shadow_height,
-         video_width,
-         video_height,
+         VIDEO_SCALE_PACK(video_width, mui->header_shadow_height),
+         video_dims,
          mui->colors.header_shadow,
          NULL);
 
@@ -7143,14 +7468,12 @@ MUI_NOINLINE static void materialui_render_header(
    gfx_display_draw_quad(
          p_disp,
          userdata,
-         video_width,
-         video_height,
+         video_dims,
          0,
          0,
-         video_width,
-         mui->sys_bar_height + mui->title_bar_height,
-         video_width,
-         video_height,
+         VIDEO_SCALE_PACK(video_width,
+               mui->sys_bar_height + mui->title_bar_height),
+         video_dims,
          mui->colors.title_bar_background,
          NULL);
 
@@ -7158,14 +7481,11 @@ MUI_NOINLINE static void materialui_render_header(
    gfx_display_draw_quad(
          p_disp,
          userdata,
-         video_width,
-         video_height,
+         video_dims,
          0,
          0,
-         video_width,
-         mui->sys_bar_height,
-         video_width,
-         video_height,
+         VIDEO_SCALE_PACK(video_width, mui->sys_bar_height),
+         video_dims,
          mui->colors.sys_bar_background,
          NULL);
 
@@ -7230,15 +7550,14 @@ MUI_NOINLINE static void materialui_render_header(
 
             materialui_draw_icon(
                   userdata, p_disp,
-                  video_width,
-                  video_height,
+                  video_dims,
                   mui->sys_bar_icon_size,
                   (uintptr_t)texture_battery,
                   (int)video_width - (
                      (int)mui->sys_bar_cache.battery_percent_width +
                      (int)mui->sys_bar_margin                      +
                      (int)mui->sys_bar_icon_size                   +
-                     (int)mui->nav_bar_layout_width),
+                     (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims)),
                   0,
                   0,
                   1,
@@ -7248,9 +7567,9 @@ MUI_NOINLINE static void materialui_render_header(
             /* Draw percent text */
             gfx_display_draw_text(mui->font_data.hint.font,
                   mui->sys_bar_cache.battery_percent_str,
-                  (int)video_width - ((int)mui->sys_bar_cache.battery_percent_width + (int)mui->sys_bar_margin + (int)mui->nav_bar_layout_width),
+                  (int)video_width - ((int)mui->sys_bar_cache.battery_percent_width + (int)mui->sys_bar_margin + (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims)),
                   sys_bar_text_y,
-                  video_width, video_height, mui->colors.sys_bar_text,
+                  video_dims, mui->colors.sys_bar_text,
                   TEXT_ALIGN_LEFT, 1.0f, false, 0.0f, false);
 
             sys_bar_battery_width = mui->sys_bar_cache.battery_percent_width +
@@ -7263,29 +7582,17 @@ MUI_NOINLINE static void materialui_render_header(
    /* > Draw clock (if required) */
    if (menu_timedate_enable)
    {
-      gfx_display_ctx_datetime_t datetime;
-      char timedate_str[MUI_TIMEDATE_MAX_LENGTH];
-      datetime.time_mode      = menu_timedate_style;
-      datetime.date_separator = menu_timedate_date_separator;
+      size_t timedate_len;
+      unsigned timedate_gen;
+      const char *timedate_str = menu_display_timedate(menu_timedate_style,
+            menu_timedate_date_separator, &timedate_len, &timedate_gen);
 
-      menu_display_timedate(&datetime, timedate_str, sizeof(timedate_str));
-
-      /* Need to determine pixel width of time string
-       * > This is somewhat expensive, so utilise a cache
-       *   and only update when the string actually changes */
-      if (!string_is_equal(timedate_str, mui->sys_bar_cache.timedate_str))
+      /* Measuring is expensive: only when the text changes */
+      if (timedate_gen != mui->sys_bar_cache.timedate_gen)
       {
-         /* Cache new string */
-         size_t _len = strlcpy(mui->sys_bar_cache.timedate_str, timedate_str,
-               MUI_TIMEDATE_MAX_LENGTH * sizeof(char));
-
-         /* Cache width */
-         mui->sys_bar_cache.timedate_width
-            = font_driver_get_message_width(
-               mui->font_data.hint.font,
-               mui->sys_bar_cache.timedate_str,
-               _len,
-               1.0f);
+         mui->sys_bar_cache.timedate_gen   = timedate_gen;
+         mui->sys_bar_cache.timedate_width = font_driver_get_message_width(
+               mui->font_data.hint.font, timedate_str, timedate_len, 1.0f);
       }
 
       /* Draw time string */
@@ -7298,13 +7605,13 @@ MUI_NOINLINE static void materialui_render_header(
             sys_bar_clock_width += mui->sys_bar_margin;
 
          gfx_display_draw_text(mui->font_data.hint.font,
-               mui->sys_bar_cache.timedate_str,
+               timedate_str,
                (int)video_width - (
                     (int)sys_bar_clock_width
                   + (int)sys_bar_battery_width
-                  + (int)mui->nav_bar_layout_width),
+                  + (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims)),
                sys_bar_text_y,
-               video_width, video_height, mui->colors.sys_bar_text,
+               video_dims, mui->colors.sys_bar_text,
                TEXT_ALIGN_LEFT, 1.0f, false, 0.0f, false);
 
          usable_sys_bar_width -= sys_bar_clock_width;
@@ -7351,7 +7658,7 @@ MUI_NOINLINE static void materialui_render_header(
       gfx_display_draw_text(mui->font_data.hint.font, core_title_buf,
             (int)mui->ticker_x_offset + (int)mui->sys_bar_margin,
             sys_bar_text_y,
-            video_width, video_height, mui->colors.sys_bar_text,
+            video_dims, mui->colors.sys_bar_text,
             TEXT_ALIGN_LEFT, 1.0f, false, 0.0f, false);
    }
 
@@ -7369,7 +7676,7 @@ MUI_NOINLINE static void materialui_render_header(
             mui->entry_index_str,
             str_x,
             sys_bar_text_y,
-            video_width, video_height, mui->colors.sys_bar_text,
+            video_dims, mui->colors.sys_bar_text,
             TEXT_ALIGN_LEFT, 1.0f, false, 0.0f, false);
    }
 
@@ -7384,8 +7691,7 @@ MUI_NOINLINE static void materialui_render_header(
 
       materialui_draw_icon(
             userdata, p_disp,
-            video_width,
-            video_height,
+            video_dims,
             mui->icon_size,
             tex_list[MUI_TEXTURE_BACK],
             0,
@@ -7403,11 +7709,10 @@ MUI_NOINLINE static void materialui_render_header(
    {
       materialui_draw_icon(
             userdata, p_disp,
-            video_width,
-            video_height,
+            video_dims,
             mui->icon_size,
             tex_list[MUI_TEXTURE_SEARCH],
-            (int)video_width - (int)mui->icon_size - (int)mui->nav_bar_layout_width,
+            (int)video_width - (int)mui->icon_size - (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims),
             (int)mui->sys_bar_height,
             0,
             1,
@@ -7424,12 +7729,11 @@ MUI_NOINLINE static void materialui_render_header(
       {
          materialui_draw_icon(
                userdata, p_disp,
-               video_width,
-               video_height,
+               video_dims,
                mui->icon_size,
                tex_list[MUI_TEXTURE_SWITCH_VIEW],
                (int)video_width - (2 * (int)mui->icon_size)
-               - (int)mui->nav_bar_layout_width,
+               - (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims),
                (int)mui->sys_bar_height,
                0,
                1,
@@ -7520,7 +7824,7 @@ MUI_NOINLINE static void materialui_render_header(
    gfx_display_draw_text(mui->font_data.title.font, menu_title_buf,
          title_x,
          (int)(mui->sys_bar_height + (mui->title_bar_height / 2.0f) + mui->font_data.title.line_centre_offset),
-         video_width, video_height, mui->colors.header_text,
+         video_dims, mui->colors.header_text,
          TEXT_ALIGN_LEFT, 1.0f, false, 0.0f, false);
 }
 
@@ -7531,8 +7835,10 @@ MUI_NOINLINE static void materialui_render_header(
 static void materialui_render_nav_bar_bottom(materialui_handle_t *mui,
       const uintptr_t *tex_list,
       gfx_display_t *p_disp, void *userdata,
-      unsigned video_width, unsigned video_height, math_matrix_4x4 *mymat)
+      unsigned video_dims, math_matrix_4x4 *mymat)
 {
+   unsigned video_width  = VIDEO_SCALE_W(video_dims);
+   unsigned video_height = VIDEO_SCALE_H(video_dims);
    size_t i;
    unsigned nav_bar_width           = video_width;
    unsigned nav_bar_height          = mui->nav_bar.width;
@@ -7551,14 +7857,11 @@ static void materialui_render_nav_bar_bottom(materialui_handle_t *mui,
    gfx_display_draw_quad(
          p_disp,
          userdata,
-         video_width,
-         video_height,
+         video_dims,
          nav_bar_x,
          nav_bar_y,
-         nav_bar_width,
-         nav_bar_height,
-         video_width,
-         video_height,
+         VIDEO_SCALE_PACK(nav_bar_width, nav_bar_height),
+         video_dims,
          mui->colors.nav_bar_background,
          NULL);
 
@@ -7566,14 +7869,11 @@ static void materialui_render_nav_bar_bottom(materialui_handle_t *mui,
    gfx_display_draw_quad(
          p_disp,
          userdata,
-         video_width,
-         video_height,
+         video_dims,
          nav_bar_x,
          nav_bar_y,
-         nav_bar_width,
-         mui->nav_bar.divider_width,
-         video_width,
-         video_height,
+         VIDEO_SCALE_PACK(nav_bar_width, mui->nav_bar.divider_width),
+         video_dims,
          mui->colors.divider,
          NULL);
 
@@ -7582,8 +7882,7 @@ static void materialui_render_nav_bar_bottom(materialui_handle_t *mui,
    /* > Back - left hand side */
    materialui_draw_icon(
          userdata, p_disp,
-         video_width,
-         video_height,
+         video_dims,
          mui->icon_size,
          tex_list[mui->nav_bar.back_tab.texture_index],
          (int)((0.5f * tab_width) - ((float)mui->icon_size / 2.0f)),
@@ -7598,8 +7897,7 @@ static void materialui_render_nav_bar_bottom(materialui_handle_t *mui,
    /* > Resume - right hand side */
    materialui_draw_icon(
          userdata, p_disp,
-         video_width,
-         video_height,
+         video_dims,
          mui->icon_size,
          tex_list[mui->nav_bar.resume_tab.texture_index],
          (int)((((float)num_tabs - 0.5f) * tab_width) - ((float)mui->icon_size / 2.0f)),
@@ -7621,8 +7919,7 @@ static void materialui_render_nav_bar_bottom(materialui_handle_t *mui,
       /* Draw icon */
       materialui_draw_icon(
             userdata, p_disp,
-            video_width,
-            video_height,
+            video_dims,
             mui->icon_size,
             tex_list[tab->texture_index],
             (((float)i + 1.5f) * tab_width)
@@ -7637,14 +7934,11 @@ static void materialui_render_nav_bar_bottom(materialui_handle_t *mui,
       gfx_display_draw_quad(
             p_disp,
             userdata,
-            video_width,
-            video_height,
+            video_dims,
             (int)((i + 1) * tab_width_int),
             selection_marker_y,
-            selection_marker_width,
-            selection_marker_height,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK(selection_marker_width, selection_marker_height),
+            video_dims,
             draw_color,
             NULL);
    }
@@ -7653,9 +7947,11 @@ static void materialui_render_nav_bar_bottom(materialui_handle_t *mui,
 static void materialui_render_nav_bar_right(materialui_handle_t *mui,
       const uintptr_t *tex_list,
       gfx_display_t *p_disp, void *userdata,
-      unsigned video_width, unsigned video_height,
+      unsigned video_dims,
       math_matrix_4x4 *mymat)
 {
+   unsigned video_width  = VIDEO_SCALE_W(video_dims);
+   unsigned video_height = VIDEO_SCALE_H(video_dims);
    size_t i;
    unsigned nav_bar_width           = mui->nav_bar.width;
    unsigned nav_bar_height          = video_height;
@@ -7674,14 +7970,11 @@ static void materialui_render_nav_bar_right(materialui_handle_t *mui,
    gfx_display_draw_quad(
          p_disp,
          userdata,
-         video_width,
-         video_height,
+         video_dims,
          nav_bar_x,
          nav_bar_y,
-         nav_bar_width,
-         nav_bar_height,
-         video_width,
-         video_height,
+         VIDEO_SCALE_PACK(nav_bar_width, nav_bar_height),
+         video_dims,
          mui->colors.nav_bar_background,
          NULL);
 
@@ -7689,14 +7982,11 @@ static void materialui_render_nav_bar_right(materialui_handle_t *mui,
    gfx_display_draw_quad(
          p_disp,
          userdata,
-         video_width,
-         video_height,
+         video_dims,
          nav_bar_x,
          nav_bar_y,
-         mui->nav_bar.divider_width,
-         nav_bar_height,
-         video_width,
-         video_height,
+         VIDEO_SCALE_PACK(mui->nav_bar.divider_width, nav_bar_height),
+         video_dims,
          mui->colors.divider,
          NULL);
 
@@ -7705,8 +7995,7 @@ static void materialui_render_nav_bar_right(materialui_handle_t *mui,
    /* > Back - bottom */
    materialui_draw_icon(
          userdata, p_disp,
-         video_width,
-         video_height,
+         video_dims,
          mui->icon_size,
          tex_list[mui->nav_bar.back_tab.texture_index],
          nav_bar_x,
@@ -7721,8 +8010,7 @@ static void materialui_render_nav_bar_right(materialui_handle_t *mui,
    /* > Resume - top */
    materialui_draw_icon(
          userdata, p_disp,
-         video_width,
-         video_height,
+         video_dims,
          mui->icon_size,
          tex_list[mui->nav_bar.resume_tab.texture_index],
          nav_bar_x,
@@ -7745,8 +8033,7 @@ static void materialui_render_nav_bar_right(materialui_handle_t *mui,
       /* Draw icon */
       materialui_draw_icon(
             userdata, p_disp,
-            video_width,
-            video_height,
+            video_dims,
             mui->icon_size,
             tex_list[tab->texture_index],
             nav_bar_x,
@@ -7761,14 +8048,11 @@ static void materialui_render_nav_bar_right(materialui_handle_t *mui,
       gfx_display_draw_quad(
             p_disp,
             userdata,
-            video_width,
-            video_height,
+            video_dims,
             selection_marker_x,
             (int)((i + 1) * tab_height_int),
-            selection_marker_width,
-            selection_marker_height,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK(selection_marker_width, selection_marker_height),
+            video_dims,
             draw_color,
             NULL);
    }
@@ -7777,14 +8061,14 @@ static void materialui_render_nav_bar_right(materialui_handle_t *mui,
 MUI_NOINLINE static void materialui_render_nav_bar(materialui_handle_t *mui,
       const uintptr_t *tex_list,
       gfx_display_t *p_disp, void *userdata,
-      unsigned video_width, unsigned video_height,
+      unsigned video_dims,
       math_matrix_4x4 *mymat)
 {
    switch (mui->nav_bar.location)
    {
       case MUI_NAV_BAR_LOCATION_RIGHT:
          materialui_render_nav_bar_right(
-            mui, tex_list, p_disp, userdata, video_width, video_height,
+            mui, tex_list, p_disp, userdata, video_dims,
             mymat);
          break;
       case MUI_NAV_BAR_LOCATION_HIDDEN:
@@ -7794,7 +8078,7 @@ MUI_NOINLINE static void materialui_render_nav_bar(materialui_handle_t *mui,
       case MUI_NAV_BAR_LOCATION_BOTTOM:
       default:
          materialui_render_nav_bar_bottom(
-            mui, tex_list, p_disp, userdata, video_width, video_height,
+            mui, tex_list, p_disp, userdata, video_dims,
             mymat);
          break;
    }
@@ -7815,6 +8099,12 @@ static bool materialui_get_selected_thumbnails(
    struct menu_state   *menu_st = menu_state_get_ptr();
    menu_list_t *menu_list       = menu_st->entries.list;
 
+   if (*mui->browser_path)
+   {
+      *primary_thumbnail = *secondary_thumbnail = &mui->browser_thumbnail;
+      return true;
+   }
+
    /* Ensure selection is on screen
     * > Special case: When viewing 'desktop'-layout
     *   playlists skip this check, since thumbnails
@@ -7827,7 +8117,7 @@ static bool materialui_get_selected_thumbnails(
 
    /* Get currently selected node */
    list = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
-   if (!list)
+   if (!list || selection >= list->size)
       return false;
 
    node = (materialui_node_t*)list->list[selection].userdata;
@@ -7850,6 +8140,12 @@ static void materialui_hide_fullscreen_thumbnails(
       materialui_handle_t *mui, bool animate)
 {
    uintptr_t alpha_tag = (uintptr_t)&mui->fullscreen_thumbnail_alpha;
+
+#ifdef HAVE_AUDIOMIXER
+   if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS) && mui->browser_thumbnail.music_player
+         && !menu_media_controls_settings_active(&mui->media))
+      gfx_thumbnail_reset(&mui->browser_thumbnail);
+#endif
 
    /* Kill any existing fade in/out animations */
    gfx_animation_kill_by_tag(&alpha_tag);
@@ -7899,8 +8195,9 @@ static void materialui_show_fullscreen_thumbnails(
 
    /* Sanity check: Return immediately if this is a view
     * mode without thumbnails */
-   if (     (mui->list_view_type == MUI_LIST_VIEW_DEFAULT)
-         || (mui->list_view_type == MUI_LIST_VIEW_PLAYLIST))
+   if (!*mui->browser_path
+         && ((mui->list_view_type == MUI_LIST_VIEW_DEFAULT)
+            || (mui->list_view_type == MUI_LIST_VIEW_PLAYLIST)))
       return;
 
    /* Get thumbnails */
@@ -7927,7 +8224,13 @@ static void materialui_show_fullscreen_thumbnails(
    animation_entry.userdata     = NULL;
 
    /* Push animation */
-   gfx_animation_push(&animation_entry);
+   if (menu_driver_media_startup_token())
+   {
+      gfx_animation_kill_by_tag(&alpha_tag);
+      mui->fullscreen_thumbnail_alpha = 1.0f;
+   }
+   else
+      gfx_animation_push(&animation_entry);
 
    /* Enable fullscreen thumbnails */
    mui->fullscreen_thumbnail_selection = selection;
@@ -7938,14 +8241,14 @@ MUI_NOINLINE static void materialui_draw_no_thumbnail_available(
       materialui_handle_t *mui,
       gfx_display_t *p_disp,
       void *userdata,
-      unsigned video_width,
-      unsigned video_height,
+      unsigned video_dims,
       unsigned x_position,
       unsigned y_position,
       unsigned view_width,
       unsigned view_height,
       math_matrix_4x4 *mymat)
 {
+   unsigned video_height = VIDEO_SCALE_H(video_dims);
    gfx_display_ctx_driver_t *dispctx = p_disp->dispctx;
    unsigned icon_size                = (unsigned)mui->icon_size * 2.00f;
    uint8_t a8                        = 0xFF * mui->fullscreen_thumbnail_alpha;
@@ -7960,10 +8263,9 @@ MUI_NOINLINE static void materialui_draw_no_thumbnail_available(
       if (dispctx->draw)
          materialui_draw_icon(
                userdata, p_disp,
-               video_width,
-               video_height,
+               video_dims,
                (unsigned)icon_size,
-               mui->textures.list[MUI_TEXTURE_IMAGE],
+               GFX_SURFACE_HANDLE(mui->textures.list[MUI_TEXTURE_IMAGE]),
                x_position + ((view_width - icon_size) / 2),
                video_height - y_position - icon_size - ((view_height - icon_size) / 2),
                0.0f,
@@ -7978,8 +8280,7 @@ MUI_NOINLINE static void materialui_draw_no_thumbnail_available(
          msg_hash_to_str(MSG_NO_THUMBNAIL_AVAILABLE),
          x_position + (view_width / 2),
          video_height - y_position - ((view_height - icon_size * 1.50f) / 2),
-         video_width,
-         video_height,
+         video_dims,
          mui->colors.list_text | (a8 << 0),
          TEXT_ALIGN_CENTER,
          1.0f,
@@ -7990,9 +8291,25 @@ MUI_NOINLINE static void materialui_draw_no_thumbnail_available(
 
 MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_handle_t *mui,
       gfx_display_t *p_disp, void *userdata,
-      unsigned video_width, unsigned video_height,
+      unsigned video_dims,
       unsigned header_height, size_t selection)
 {
+   unsigned video_width  = VIDEO_SCALE_W(video_dims);
+   unsigned video_height = VIDEO_SCALE_H(video_dims);
+   int startup_token = menu_driver_media_startup_token();
+   unsigned margin = mui->media.view.statusbars_hidden ? 0 : mui->margin;
+   if (mui->media.view.statusbars_hidden) header_height = 0;
+   if (startup_token
+         && (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+         && mui->fullscreen_thumbnail_alpha >= 0.9999f
+         && mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_AVAILABLE
+         && mui->browser_thumbnail.alpha >= 0.9999f)
+      menu_driver_media_startup_ready(startup_token);
+
+   if (startup_token
+         && mui->browser_thumbnail.status == GFX_THUMBNAIL_STATUS_MISSING)
+      menu_driver_media_startup_ready(startup_token);
+
    /* Check whether fullscreen thumbnails are visible */
    if (mui->fullscreen_thumbnail_alpha > 0.0f)
    {
@@ -8015,15 +8332,18 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
       float secondary_thumbnail_draw_height = 0.0f;
 
       /* Get dimensions of list view */
-      view_width  = (int)video_width  - (int)mui->nav_bar_layout_width;
-      view_height = (int)video_height - (int)mui->nav_bar_layout_height - (int)header_height;
+      view_width  = (int)video_width - (mui->media.view.statusbars_hidden
+            ? 0 : (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims));
+      view_height = (int)video_height - (mui->media.view.statusbars_hidden
+            ? 0 : (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims)) - (int)header_height;
 
       /* Sanity check: Return immediately if this is a view
        * mode without thumbnails
        * > Note: Baring inexplicable internal errors, this
        *   can never happen... */
-      if (     (mui->list_view_type == MUI_LIST_VIEW_DEFAULT)
-            || (mui->list_view_type == MUI_LIST_VIEW_PLAYLIST))
+      if (!*mui->browser_path
+         && ((mui->list_view_type == MUI_LIST_VIEW_DEFAULT)
+            || (mui->list_view_type == MUI_LIST_VIEW_PLAYLIST)))
          goto error;
 
       /* Get thumbnails */
@@ -8035,7 +8355,9 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
       show_primary_thumbnail =
             (primary_thumbnail->status != GFX_THUMBNAIL_STATUS_MISSING);
       show_secondary_thumbnail =
-               !(mui->flags & MUI_FLAG_SECONDARY_THUMBNAIL_BLOCKED)
+               !(mui->flags & MUI_FLAG_IS_FILE_LIST)
+            && !*mui->browser_path
+            && !(mui->flags & MUI_FLAG_SECONDARY_THUMBNAIL_BLOCKED)
             && (mui->flags & MUI_FLAG_SECONDARY_THUMBNAIL_ENABLED)
             && (secondary_thumbnail->status != GFX_THUMBNAIL_STATUS_MISSING);
 
@@ -8053,48 +8375,48 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
       if (mui->flags & MUI_FLAG_IS_PORTRAIT)
       {
          /* Thumbnail bounding box width is fixed */
-         thumbnail_box_width = view_width - (int)(mui->margin * 4);
+         thumbnail_box_width = view_width - (int)(margin * 4);
 
          /* Thumbnail x position is fixed */
-         primary_thumbnail_x   = (int)(mui->margin * 2);
+         primary_thumbnail_x   = (int)(margin * 2);
          secondary_thumbnail_x = primary_thumbnail_x;
 
          /* Thumbnail bounding box height and y position
           * depend upon number of active thumbnails */
          if (num_thumbnails == 2)
          {
-            thumbnail_box_height  = (view_height - (int)(mui->margin * 4)) >> 1;
-            primary_thumbnail_y   = (int)header_height + (int)(mui->margin);
-            secondary_thumbnail_y = primary_thumbnail_y + thumbnail_box_height + (int)(mui->margin);
+            thumbnail_box_height  = (view_height - (int)(margin * 4)) >> 1;
+            primary_thumbnail_y   = (int)header_height + (int)(margin);
+            secondary_thumbnail_y = primary_thumbnail_y + thumbnail_box_height + (int)(margin);
          }
          else
          {
-            thumbnail_box_height  = view_height - (int)(mui->margin * 4);
-            primary_thumbnail_y   = (int)header_height + (int)(mui->margin * 2);
+            thumbnail_box_height  = view_height - (int)(margin * 4);
+            primary_thumbnail_y   = (int)header_height + (int)(margin * 2);
             secondary_thumbnail_y = primary_thumbnail_y;
          }
       }
       else
       {
          /* Thumbnail bounding box height is fixed */
-         thumbnail_box_height = view_height - (int)(mui->margin * 2);
+         thumbnail_box_height = view_height - (int)(margin * 2);
 
          /* Thumbnail y position is fixed */
-         primary_thumbnail_y   = (int)header_height + (int)(mui->margin * 1);
+         primary_thumbnail_y   = (int)header_height + (int)(margin * 1);
          secondary_thumbnail_y = primary_thumbnail_y;
 
          /* Thumbnail bounding box width and x position
           * depend upon number of active thumbnails */
          if (num_thumbnails == 2)
          {
-            thumbnail_box_width   = (view_width - (int)(mui->margin * 4)) >> 1;
-            primary_thumbnail_x   = (int)(mui->margin);
-            secondary_thumbnail_x = primary_thumbnail_x + thumbnail_box_width + (int)(mui->margin * 2);
+            thumbnail_box_width   = (view_width - (int)(margin * 4)) >> 1;
+            primary_thumbnail_x   = (int)(margin);
+            secondary_thumbnail_x = primary_thumbnail_x + thumbnail_box_width + (int)(margin * 2);
          }
          else
          {
-            thumbnail_box_width   = view_width - (int)(mui->margin * 4);
-            primary_thumbnail_x   = (int)(mui->margin);
+            thumbnail_box_width   = view_width - (int)(margin * 4);
+            primary_thumbnail_x   = (int)(margin);
             secondary_thumbnail_x = primary_thumbnail_x;
          }
       }
@@ -8117,7 +8439,8 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
       {
          gfx_thumbnail_get_draw_dimensions(
                primary_thumbnail,
-               thumbnail_box_width, thumbnail_box_height, 1.0f,
+               VIDEO_SCALE_PACK(thumbnail_box_width,
+                     thumbnail_box_height), 1.0f,
                &primary_thumbnail_draw_width, &primary_thumbnail_draw_height);
       }
 
@@ -8125,7 +8448,8 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
       {
          gfx_thumbnail_get_draw_dimensions(
                secondary_thumbnail,
-               thumbnail_box_width, thumbnail_box_height, 1.0f,
+               VIDEO_SCALE_PACK(thumbnail_box_width,
+                     thumbnail_box_height), 1.0f,
                &secondary_thumbnail_draw_width, &secondary_thumbnail_draw_height);
       }
 
@@ -8171,14 +8495,12 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
       gfx_display_draw_quad(
             p_disp,
             userdata,
-            video_width,
-            video_height,
+            video_dims,
             0,
-            header_height,
-            (unsigned)view_width,
-            (unsigned)view_height,
-            video_width,
-            video_height,
+            mui->media.view.statusbars_hidden ? 0 : header_height,
+            mui->media.view.statusbars_hidden ? video_dims
+               : VIDEO_SCALE_PACK((unsigned)view_width, (unsigned)view_height),
+            video_dims,
             mui->colors.screen_fade,
             NULL);
 
@@ -8187,32 +8509,33 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
       if (show_primary_thumbnail)
       {
          /* Background */
-         gfx_display_draw_quad(
-               p_disp,
-               userdata,
-               video_width,
-               video_height,
-               primary_thumbnail_x - (int)(mui->margin >> 2) +
-                     ((thumbnail_box_width - (int)primary_thumbnail_draw_width) >> 1),
-               primary_thumbnail_y - (int)(mui->margin >> 2) +
-                     ((thumbnail_box_height - (int)primary_thumbnail_draw_height) >> 1),
-               (unsigned)primary_thumbnail_draw_width + (int)(mui->margin >> 1),
-               (unsigned)primary_thumbnail_draw_height + (int)(mui->margin >> 1),
-               video_width,
-               video_height,
-               mui->colors.surface_background,
-               NULL);
+         if (!mui->media.view.statusbars_hidden)
+            gfx_display_draw_quad(
+                  p_disp,
+                  userdata,
+                  video_dims,
+                  primary_thumbnail_x - (int)(margin >> 2) +
+                        ((thumbnail_box_width - (int)primary_thumbnail_draw_width) >> 1),
+                  primary_thumbnail_y - (int)(margin >> 2) +
+                        ((thumbnail_box_height - (int)primary_thumbnail_draw_height) >> 1),
+                  VIDEO_SCALE_PACK(
+                     (unsigned)primary_thumbnail_draw_width
+                        + (int)(margin >> 1),
+                     (unsigned)primary_thumbnail_draw_height
+                        + (int)(margin >> 1)),
+                  video_dims,
+                  mui->colors.surface_background,
+                  NULL);
 
          /* Thumbnail */
-         gfx_thumbnail_draw(
+         gfx_thumbnail_draw_shader(
                userdata,
-               video_width,
-               video_height,
+               video_dims,
                primary_thumbnail,
                primary_thumbnail_x,
                primary_thumbnail_y,
-               (unsigned)thumbnail_box_width,
-               (unsigned)thumbnail_box_height,
+               VIDEO_SCALE_PACK((unsigned)thumbnail_box_width,
+                     (unsigned)thumbnail_box_height),
                GFX_THUMBNAIL_ALIGN_CENTRE,
                mui->fullscreen_thumbnail_alpha,
                1.0f,
@@ -8223,32 +8546,33 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
       if (show_secondary_thumbnail)
       {
          /* Background */
-         gfx_display_draw_quad(
-               p_disp,
-               userdata,
-               video_width,
-               video_height,
-               secondary_thumbnail_x - (int)(mui->margin >> 2) +
-                     ((thumbnail_box_width - (int)secondary_thumbnail_draw_width) >> 1),
-               secondary_thumbnail_y - (int)(mui->margin >> 2) +
-                     ((thumbnail_box_height - (int)secondary_thumbnail_draw_height) >> 1),
-               (unsigned)secondary_thumbnail_draw_width + (int)(mui->margin >> 1),
-               (unsigned)secondary_thumbnail_draw_height + (int)(mui->margin >> 1),
-               video_width,
-               video_height,
-               mui->colors.surface_background,
-               NULL);
+         if (!mui->media.view.statusbars_hidden)
+            gfx_display_draw_quad(
+                  p_disp,
+                  userdata,
+                  video_dims,
+                  secondary_thumbnail_x - (int)(margin >> 2) +
+                        ((thumbnail_box_width - (int)secondary_thumbnail_draw_width) >> 1),
+                  secondary_thumbnail_y - (int)(margin >> 2) +
+                        ((thumbnail_box_height - (int)secondary_thumbnail_draw_height) >> 1),
+                  VIDEO_SCALE_PACK(
+                     (unsigned)secondary_thumbnail_draw_width
+                        + (int)(margin >> 1),
+                     (unsigned)secondary_thumbnail_draw_height
+                        + (int)(margin >> 1)),
+                  video_dims,
+                  mui->colors.surface_background,
+                  NULL);
 
          /* Thumbnail */
-         gfx_thumbnail_draw(
+         gfx_thumbnail_draw_shader(
                userdata,
-               video_width,
-               video_height,
+               video_dims,
                secondary_thumbnail,
                secondary_thumbnail_x,
                secondary_thumbnail_y,
-               (unsigned)thumbnail_box_width,
-               (unsigned)thumbnail_box_height,
+               VIDEO_SCALE_PACK((unsigned)thumbnail_box_width,
+                     (unsigned)thumbnail_box_height),
                GFX_THUMBNAIL_ALIGN_CENTRE,
                mui->fullscreen_thumbnail_alpha,
                1.0f,
@@ -8269,14 +8593,11 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
          gfx_display_draw_quad(
                p_disp,
                userdata,
-               video_width,
-               video_height,
+               video_dims,
                (video_width - bg_w) / 2.0f,
                video_height - bg_h - (video_height - bg_h) / 2.0f,
-               bg_w,
-               bg_h,
-               video_width,
-               video_height,
+               VIDEO_SCALE_PACK(bg_w, bg_h),
+               video_dims,
                mui->colors.thumbnail_background,
                NULL);
 
@@ -8284,8 +8605,7 @@ MUI_NOINLINE static void materialui_render_fullscreen_thumbnails(materialui_hand
                mui,
                p_disp,
                userdata,
-               video_width,
-               video_height,
+               video_dims,
                (video_width - bg_w) / 2.0f,
                video_height - bg_h - (video_height - bg_h) / 2.0f,
                bg_w,
@@ -8447,18 +8767,18 @@ static void materialui_colors_reset_transition_alpha(materialui_handle_t *mui)
 
 /* Updates scrollbar draw position */
 static void materialui_update_scrollbar(materialui_handle_t *mui,
-      unsigned width, unsigned height,
-      unsigned header_height, int x_offset)
+      unsigned video_dims, unsigned header_height, int x_offset)
 {
-   int view_height = (int)height - (int)header_height -
-      (int)mui->nav_bar_layout_height - (int)mui->status_bar.height;
+   int view_height = (int)VIDEO_SCALE_H(video_dims) - (int)header_height -
+      (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - (int)mui->status_bar.height;
    int y_max       = view_height + (int)header_height -
       (int)(mui->scrollbar.width + mui->scrollbar.height);
 
    /* Get X position */
-   mui->scrollbar.x = x_offset + (int)width - (int)mui->scrollbar.width -
+   mui->scrollbar.x = x_offset + (int)VIDEO_SCALE_W(video_dims)
+      - (int)mui->scrollbar.width -
       (int)mui->landscape_optimization.border_width -
-      (int)mui->nav_bar_layout_width;
+      (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims);
 
    /* Get Y position */
    mui->scrollbar.y = (int)header_height + (int)(mui->scroll_y * (float)view_height / mui->content_height);
@@ -8511,13 +8831,13 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    unsigned header_height         = p_disp->header_height;
    enum gfx_animation_ticker_type
       menu_ticker_type            = (enum gfx_animation_ticker_type)video_info->menu.ticker_type;
-   bool menu_ticker_smooth        = video_info->menu.ticker_smooth;
+   bool menu_ticker_smooth        = ((video_info->menu.flags & VIDEO_MENU_FLAG_TICKER_SMOOTH) ? true : false);
    bool libretro_running          = video_info->libretro_running;
    float menu_wallpaper_opacity   = video_info->menu_wallpaper_opacity;
    float menu_framebuffer_opacity = video_info->menu_framebuffer_opacity;
    void *userdata                 = video_info->userdata;
-   unsigned video_width           = video_info->width;
-   unsigned video_height          = video_info->height;
+   unsigned video_width           = VIDEO_SCALE_W(video_info->dims);
+   unsigned video_height          = VIDEO_SCALE_H(video_info->dims);
    unsigned
       materialui_color_theme      = video_info->materialui_color_theme;
    bool video_fullscreen          = video_info->fullscreen;
@@ -8527,6 +8847,8 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
 
    if (!mui)
       return;
+
+   mui->changed_setting_color = video_info->menu.changed_setting_color;
 
    /* Snapshot context generation — if materialui_context_destroy()
     * runs on the main thread while we are mid-render on the
@@ -8542,8 +8864,10 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
     * snapshots for rendering this frame. */
    {
       uintptr_t tex_list[MUI_TEXTURE_LAST];
-      uintptr_t tex_bg = mui->textures.bg;
-      memcpy(tex_list, mui->textures.list, sizeof(tex_list));
+      uintptr_t tex_bg = GFX_SURFACE_HANDLE(mui->textures.bg);
+      unsigned tex_i;
+      for (tex_i = 0; tex_i < MUI_TEXTURE_LAST; tex_i++)
+         tex_list[tex_i] = GFX_SURFACE_HANDLE(mui->textures.list[tex_i]);
 
    /* If menu screensaver is active, draw
     * screensaver and return */
@@ -8563,7 +8887,9 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
 
    if (video_st->current_video && video_st->current_video->set_viewport)
       video_st->current_video->set_viewport(
-            video_st->data, video_width, video_height, true, false);
+            video_st->data, video_info->dims, true, false);
+
+   menu_media_controls_frame(&mui->media);
 
    /* Guard: bail if context was destroyed after we started */
    if (ctx_gen != mui->context_generation)
@@ -8627,13 +8953,12 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
 
    /* Get x offset for list items, required by
     * menu transition 'slide' animations */
-   list_x_offset = (int)(mui->transition_x_offset * (float)((int)video_width - (int)mui->nav_bar_layout_width));
+   list_x_offset = (int)(mui->transition_x_offset * (float)((int)video_width - (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims)));
 
    /* Draw background */
    materialui_render_background(mui, tex_bg, p_disp,
          userdata,
-         video_width,
-         video_height,
+         video_info->dims,
          libretro_running,
          menu_wallpaper_opacity,
          menu_framebuffer_opacity);
@@ -8644,19 +8969,20 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
    materialui_render_landscape_border(mui,
          p_disp,
          userdata,
-         video_width, video_height,
+         video_info->dims,
          header_height, list_x_offset);
 
    /* Draw 'short press' touch feedback highlight */
    materialui_render_entry_touch_feedback(
-         mui, p_disp, userdata, menu_input, video_width, video_height,
+         mui, p_disp, userdata, menu_input, VIDEO_SCALE_PACK(video_width,
+               video_height),
          header_height, list_x_offset, selection);
 
    /* Draw 'highlighted entry' selection box */
    materialui_render_selection_highlight(
          mui,
          p_disp,
-         userdata, video_width, video_height,
+         userdata, video_info->dims,
          header_height, list_x_offset, selection,
          mui->colors.list_highlighted_background,
          mui->colors.selection_marker_shadow_top,
@@ -8670,47 +8996,90 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
     *   position in order to enable fast navigation
     *   via scrollbar 'dragging' */
    if (mui->flags & MUI_FLAG_SCROLLBAR_ACTIVE)
-      materialui_update_scrollbar(mui, video_width, video_height,
+      materialui_update_scrollbar(mui, video_info->dims,
             header_height, list_x_offset);
 
    if (list && list->size)
       materialui_render_menu_list(mui, p_disp,
             userdata, selection,
-            video_width, video_height, list_x_offset);
+            video_info->dims, list_x_offset);
 
    /* Flush first layer of text
     * > Menu list only uses list and hint fonts */
-   font_flush(video_width, video_height, &mui->font_data.list);
-   font_flush(video_width, video_height, &mui->font_data.hint);
+   font_flush(VIDEO_SCALE_PACK(video_width,
+         video_height), &mui->font_data.list);
+   font_flush(VIDEO_SCALE_PACK(video_width,
+         video_height), &mui->font_data.hint);
 
    /* Draw fullscreen thumbnails, if currently active
     * > Must be done *after* we flush the first layer
     *   of text */
    materialui_render_fullscreen_thumbnails(mui, p_disp, userdata,
-         video_width, video_height, header_height, selection);
+         video_info->dims, header_height, selection);
+   menu_media_controls_draw(&mui->media, p_disp, userdata,
+         video_info->dims, mui->font_data.hint.font);
+   if (mui->media.view.settings_preview)
+   {
+      unsigned preview_width = video_width / 4;
+      unsigned preview_height = video_height / 4;
+      unsigned right = video_width > VIDEO_SCALE_W(mui->nav_bar_layout_dims)
+         ? video_width - VIDEO_SCALE_W(mui->nav_bar_layout_dims) : video_width;
+      gfx_thumbnail_draw_shader(userdata, video_info->dims, &mui->browser_thumbnail,
+            (float)(right > preview_width ? right - preview_width : 0),
+            (float)(video_height - preview_height) / 2.0f,
+            VIDEO_SCALE_PACK(preview_width, preview_height), GFX_THUMBNAIL_ALIGN_CENTRE,
+            1.0f, 1.0f, NULL);
+   }
+
+   /* The camera preview, at the foot of the entries clear of the
+    * navigation bar: the camera page is a few entries tall. */
+   if (menu_camera_preview_update(&mui->thumbnails.camera))
+   {
+      unsigned right  = video_width;
+      unsigned bottom = video_height;
+      unsigned w      = (video_height > video_width)
+         ? video_width * 3 / 4 : video_width * 2 / 5;
+      unsigned h      = w * 3 / 4;
+      unsigned margin = mui->margin;
+      if (mui->nav_bar.location == MUI_NAV_BAR_LOCATION_RIGHT)
+         right  -= MIN(right, mui->nav_bar.width);
+      else if (mui->nav_bar.location == MUI_NAV_BAR_LOCATION_BOTTOM)
+         bottom -= MIN(bottom, mui->nav_bar.width);
+      menu_camera_preview_draw(&mui->thumbnails.camera, userdata,
+            video_info->dims,
+            (float)((int)right - (int)w - (int)margin),
+            (float)((int)bottom - (int)h - (int)margin),
+            VIDEO_SCALE_PACK(w, h));
+   }
 
    /* Draw title + system bar */
-   materialui_render_header(mui, tex_list, menu_st, menu_list,
-         video_info, p_disp, userdata,
-         video_width, video_height, &mymat);
+   if (!mui->media.view.statusbars_hidden)
+   {
+      materialui_render_header(mui, tex_list, menu_st, menu_list,
+            video_info, p_disp, userdata,
+            video_info->dims, &mymat);
 
-   /* Draw navigation bar */
-   materialui_render_nav_bar(mui, tex_list, p_disp, userdata,
-         video_width, video_height, &mymat);
+      /* Draw navigation bar */
+      materialui_render_nav_bar(mui, tex_list, p_disp, userdata,
+            video_info->dims, &mymat);
+   }
 
    /* Flush second layer of text
     * > Title + system bar only use title and hint fonts */
-   font_flush(video_width, video_height, &mui->font_data.title);
-   font_flush(video_width, video_height, &mui->font_data.hint);
+   font_flush(VIDEO_SCALE_PACK(video_width,
+         video_height), &mui->font_data.title);
+   font_flush(VIDEO_SCALE_PACK(video_width,
+         video_height), &mui->font_data.hint);
 
    /* Handle onscreen keyboard */
    if (menu_input_dialog_get_display_kb())
    {
       size_t _len;
-      char msg[NAME_MAX_LENGTH];
-      input_driver_state_t *input_st = input_state_get_ptr();
+      /* As long as the text the box wraps and keeps */
+      char msg[MENU_LABEL_MAX_LENGTH];
+      const char *text;
       const char *str                = menu_input_dialog_get_buffer();
-      const char *label              = menu_st->input_dialog_kb_label;
+      const char *label              = input_driver_text_entry_label();
 
       /* Darken screen */
       gfx_display_set_alpha(
@@ -8718,23 +9087,31 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
       gfx_display_draw_quad(
             p_disp,
             userdata,
-            video_width,
-            video_height,
+            video_info->dims,
             0, 0,
-            video_width, video_height,
-            video_width, video_height,
+            video_info->dims,
+            video_info->dims,
             mui->colors.screen_fade,
             NULL);
 
-      /* Draw message box */
-      _len = 0;
-      strlcpy_append(msg, sizeof(msg), &_len, label);
-      strlcpy_append(msg, sizeof(msg), &_len, "\n");
-      strlcpy_append(msg, sizeof(msg), &_len, (str && *str) ? str : " ");
+      /* Draw message box: from the text last wrapped while it is
+       * unchanged */
+      if (     mui->box_wrap.len
+            && menu_input_dialog_text_is(mui->box_wrap.text,
+               mui->box_wrap.len, label, str))
+         text = mui->box_wrap.text;
+      else
+      {
+         _len = 0;
+         strlcpy_append(msg, sizeof(msg), &_len, label);
+         strlcpy_append(msg, sizeof(msg), &_len, "\n");
+         strlcpy_append(msg, sizeof(msg), &_len, (str && *str) ? str : " ");
+         text = msg;
+      }
       materialui_render_messagebox(mui,
             p_disp,
-            userdata, video_width, video_height,
-            video_height / 4, msg, true, true,
+            userdata, video_info->dims,
+            video_height / 4, text, true, true,
             &mymat);
 
       /* Draw onscreen keyboard */
@@ -8742,22 +9119,22 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
          gfx_display_draw_keyboard(
                p_disp,
                userdata,
-               video_width,
-               video_height,
+               video_info->dims,
                tex_list[MUI_TEXTURE_KEY_HOVER],
                mui->font_data.list.font,
-               input_st->osk_grid,
-               input_st->osk_textbox_focus ? 44 : input_st->osk_ptr,
+               menu_st->osk_grid,
+               input_driver_keyboard_textbox_focus() ? 44 : menu_st->osk_ptr,
                0xFFFFFFFF);
       }
 
       /* Flush message box & osk text
        * > Message box & osk only use list font */
-      font_flush(video_width, video_height, &mui->font_data.list);
+      font_flush(VIDEO_SCALE_PACK(video_width,
+            video_height), &mui->font_data.list);
    }
 
    /* Draw message box */
-   if (*mui->msgbox)
+   if (video_info->menu.msgbox)
    {
       /* Darken screen */
       gfx_display_set_alpha(
@@ -8765,25 +9142,24 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
       gfx_display_draw_quad(
             p_disp,
             userdata,
-            video_width,
-            video_height,
+            video_info->dims,
             0, 0,
-            video_width, video_height,
-            video_width, video_height,
+            video_info->dims,
+            video_info->dims,
             mui->colors.screen_fade,
             NULL);
 
       /* Draw message box */
       materialui_render_messagebox(mui,
             p_disp,
-            userdata, video_width, video_height,
-            video_height / 2, mui->msgbox, false, false,
+            userdata, video_info->dims,
+            video_height / 2, video_info->menu.msgbox, false, false,
             &mymat);
-      mui->msgbox[0] = '\0';
 
       /* Flush message box text
        * > Message box only uses list font */
-      font_flush(video_width, video_height, &mui->font_data.list);
+      font_flush(VIDEO_SCALE_PACK(video_width,
+            video_height), &mui->font_data.list);
    }
 
    /* Draw mouse cursor */
@@ -8803,16 +9179,13 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
          gfx_display_draw_cursor(
                p_disp,
                userdata,
-               video_width,
-               video_height,
+               video_info->dims,
                cursor_visible,
                color_white,
                mui->cursor_size,
                tex_list[MUI_TEXTURE_POINTER],
-               mui->pointer.x,
-               mui->pointer.y,
-               video_width,
-               video_height);
+               VIDEO_POS_X(mui->pointer.pos),
+               VIDEO_POS_Y(mui->pointer.pos));
    }
 
    /* Undo any transparency adjustments caused
@@ -8835,7 +9208,7 @@ static void materialui_frame(void *data, video_frame_info_t *video_info)
 
    if (video_st->current_video && video_st->current_video->set_viewport)
       video_st->current_video->set_viewport(
-            video_st->data, video_width, video_height, false, true);
+            video_st->data, video_info->dims, false, true);
 
 ctx_destroyed:
    ; /* no-op — reached if context was destroyed mid-frame */
@@ -9038,8 +9411,8 @@ static void materialui_set_landscape_optimisations_enable(
        * best results */
       const float base_aspect = 4.0f / 3.0f;
       float landscape_margin  =
-            ((float)(mui->last_width - mui->nav_bar_layout_width) -
-                  (base_aspect * (float)mui->last_height)) / 2.0f;
+            ((float)(VIDEO_SCALE_W(mui->last_dims) - VIDEO_SCALE_W(mui->nav_bar_layout_dims)) -
+                  (base_aspect * (float)VIDEO_SCALE_H(mui->last_dims))) / 2.0f;
 
       if (landscape_margin > 1.0f)
       {
@@ -9185,9 +9558,9 @@ static void materialui_set_thumbnail_dimensions(materialui_handle_t *mui)
              *   (list view width minus padding between
              *   and either side of thumbnails) */
             int usable_width =
-                  (int)mui->last_width - (int)(mui->margin * 3) -
+                  (int)VIDEO_SCALE_W(mui->last_dims) - (int)(mui->margin * 3) -
                   (int)(mui->landscape_optimization.border_width * 2) -
-                  (int)mui->nav_bar_layout_width;
+                  (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims);
 
             /* Sanity check */
             if (usable_width < 2)
@@ -9220,8 +9593,8 @@ static void materialui_set_thumbnail_dimensions(materialui_handle_t *mui)
              *    between thumbnails minus status bar height) */
             gfx_display_t *p_disp  = disp_get_ptr();
             unsigned header_height = p_disp->header_height;
-            int usable_height      = (int)mui->last_height - (int)header_height -
-                  (int)(mui->margin * 3) - (int)mui->nav_bar_layout_height -
+            int usable_height      = (int)VIDEO_SCALE_H(mui->last_dims) - (int)header_height -
+                  (int)(mui->margin * 3) - (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims) -
                   (int)mui->status_bar.height;
 
             /* Sanity check */
@@ -9257,14 +9630,14 @@ static void materialui_set_thumbnail_dimensions(materialui_handle_t *mui)
           * and vice versa */
          {
             unsigned usable_width  =
-                  (int)(mui->last_width) -
+                  (int)(VIDEO_SCALE_W(mui->last_dims)) -
                   (int)(mui->margin * 3) -
                   (int)(mui->landscape_optimization.border_width * 2) -
-                  (int)mui->nav_bar_layout_width;
+                  (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims);
 
             unsigned usable_height =
-                  (int)mui->last_height - (int)disp_get_ptr()->header_height -
-                  (int)(mui->margin * 2) - (int)mui->nav_bar_layout_height -
+                  (int)VIDEO_SCALE_H(mui->last_dims) - (int)disp_get_ptr()->header_height -
+                  (int)(mui->margin * 2) - (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims) -
                   (int)mui->status_bar.height;
 
             if (mui->flags & MUI_FLAG_IS_PORTRAIT)
@@ -9409,9 +9782,9 @@ static void materialui_set_secondary_thumbnail_enable(materialui_handle_t *mui,
              * width to display them */
 
             /* > Get total usable width */
-            usable_width = (int)mui->last_width - (int)(mui->margin * 2) -
+            usable_width = (int)VIDEO_SCALE_W(mui->last_dims) - (int)(mui->margin * 2) -
                   (int)(mui->landscape_optimization.border_width * 2) -
-                  (int)mui->nav_bar_layout_width;
+                  (int)VIDEO_SCALE_W(mui->nav_bar_layout_dims);
 
             /* > Account for additional padding (margins) when
              *   using portrait orientations */
@@ -9609,39 +9982,39 @@ static void materialui_layout(materialui_handle_t *mui,
    int hint_font_size;
    unsigned new_header_height;
 
-   if (mui->last_height >= mui->last_width)
+   if (VIDEO_SCALE_H(mui->last_dims) >= VIDEO_SCALE_W(mui->last_dims))
       mui->flags            |=  MUI_FLAG_IS_PORTRAIT;
    else
       mui->flags            &= ~MUI_FLAG_IS_PORTRAIT;
 
-   mui->cursor_size          = mui->dip_base_unit_size / 3;
+   mui->cursor_size          = VIDEO_PX(mui->dip_base_unit_size / 3);
 
-   mui->sys_bar_height       = mui->dip_base_unit_size / 7;
-   mui->title_bar_height     = mui->dip_base_unit_size / 3;
+   mui->sys_bar_height       = VIDEO_PX(mui->dip_base_unit_size / 7);
+   mui->title_bar_height     = VIDEO_PX(mui->dip_base_unit_size / 3);
    new_header_height         = mui->sys_bar_height + mui->title_bar_height;
 
-   title_font_size           = mui->dip_base_unit_size / 7;
-   list_font_size            = mui->dip_base_unit_size / 9;
-   hint_font_size            = mui->dip_base_unit_size / 11;
+   title_font_size           = VIDEO_PX(mui->dip_base_unit_size / 7);
+   list_font_size            = VIDEO_PX(mui->dip_base_unit_size / 9);
+   hint_font_size            = VIDEO_PX(mui->dip_base_unit_size / 11);
 
-   mui->header_shadow_height           = mui->dip_base_unit_size / 36;
-   mui->selection_marker_shadow_height = mui->dip_base_unit_size / 30;
+   mui->header_shadow_height           = VIDEO_PX(mui->dip_base_unit_size / 36);
+   mui->selection_marker_shadow_height = VIDEO_PX(mui->dip_base_unit_size / 30);
 
-   mui->margin               = mui->dip_base_unit_size / 9;
-   mui->icon_size            = mui->dip_base_unit_size / 3;
+   mui->margin               = VIDEO_PX(mui->dip_base_unit_size / 9);
+   mui->icon_size            = VIDEO_PX(mui->dip_base_unit_size / 3);
 
-   mui->sys_bar_margin       = mui->dip_base_unit_size / 12;
-   mui->sys_bar_icon_size    = mui->dip_base_unit_size / 7;
+   mui->sys_bar_margin       = VIDEO_PX(mui->dip_base_unit_size / 12);
+   mui->sys_bar_icon_size    = VIDEO_PX(mui->dip_base_unit_size / 7);
 
    mui->entry_divider_width  = (mui->last_scale_factor > 1.0f)
          ? (unsigned)(mui->last_scale_factor + 0.5f) : 1;
 
    /* Additional vertical spacing between label and
     * sublabel text */
-   mui->sublabel_gap         = mui->dip_base_unit_size / 42;
+   mui->sublabel_gap         = VIDEO_PX(mui->dip_base_unit_size / 42);
    /* Additional horizontal padding inserted at the
     * end of sublabel text to prevent line overflow */
-   mui->sublabel_padding     = mui->dip_base_unit_size / 20;
+   mui->sublabel_padding     = VIDEO_PX(mui->dip_base_unit_size / 20);
 
    /* Note: We used to set scrollbar width here, but
     * since we now have several scrollbar parameters
@@ -9654,28 +10027,27 @@ static void materialui_layout(materialui_handle_t *mui,
     *   on the right hand side
     * > When navigation bar is hidden, just set layout
     *   width and height to zero */
-   mui->nav_bar.width                  = mui->dip_base_unit_size / 3;
+   mui->nav_bar.width                  = VIDEO_PX(mui->dip_base_unit_size / 3);
    mui->nav_bar.divider_width          = mui->entry_divider_width;
    mui->nav_bar.selection_marker_width = mui->nav_bar.width / 16;
 
    if (!(mui->flags & MUI_FLAG_LAST_SHOW_NAVBAR))
    {
       mui->nav_bar.location            = MUI_NAV_BAR_LOCATION_HIDDEN;
-      mui->nav_bar_layout_width        = 0;
-      mui->nav_bar_layout_height       = 0;
+      mui->nav_bar_layout_dims         = VIDEO_SCALE_PACK(0, 0);
    }
    else if ((!(mui->flags & MUI_FLAG_IS_PORTRAIT))
          &&   (mui->flags & MUI_FLAG_LAST_AUTO_ROTATE_NAVBAR))
    {
       mui->nav_bar.location            = MUI_NAV_BAR_LOCATION_RIGHT;
-      mui->nav_bar_layout_width        = mui->nav_bar.width;
-      mui->nav_bar_layout_height       = 0;
+      mui->nav_bar_layout_dims         = VIDEO_SCALE_PACK(mui->nav_bar.width,
+            0);
    }
    else
    {
       mui->nav_bar.location            = MUI_NAV_BAR_LOCATION_BOTTOM;
-      mui->nav_bar_layout_width        = 0;
-      mui->nav_bar_layout_height       = mui->nav_bar.width;
+      mui->nav_bar_layout_dims         = VIDEO_SCALE_PACK(0,
+            mui->nav_bar.width);
    }
 
    p_disp->header_height = new_header_height;
@@ -9689,7 +10061,7 @@ static void materialui_layout(materialui_handle_t *mui,
     * size will change) */
    mui->sys_bar_cache.battery_percent_str[0] = '\0';
    mui->sys_bar_cache.battery_percent_width  = 0;
-   mui->sys_bar_cache.timedate_str[0]        = '\0';
+   mui->sys_bar_cache.timedate_gen           = 0;
    mui->sys_bar_cache.timedate_width         = 0;
 
    materialui_update_list_view(mui, menu_st, settings);
@@ -9732,7 +10104,7 @@ static void materialui_init_nav_bar(materialui_handle_t *mui)
 }
 
 static void materialui_menu_animation_update_time(float *s,
-      unsigned video_width, unsigned video_height)
+      unsigned video_dims)
 {
    gfx_display_t *p_disp      = disp_get_ptr();
    settings_t *settings       = config_get_ptr();
@@ -9743,12 +10115,12 @@ static void materialui_menu_animation_update_time(float *s,
     *   default scroll speed equal to that of the
     *   non-smooth ticker */
    *(s) *= gfx_display_get_dpi_scale(p_disp, settings,
-         video_width, video_height, false, false) * 0.8f;
+         video_dims, false, false) * 0.8f;
 }
 
 static void *materialui_init(void **userdata, bool video_is_threaded)
 {
-   unsigned width, height;
+   unsigned out_dims;
    settings_t *settings                   = config_get_ptr();
    gfx_animation_t     *p_anim            = anim_get_ptr();
    materialui_handle_t *mui               = NULL;
@@ -9771,16 +10143,16 @@ static void *materialui_init(void **userdata, bool video_is_threaded)
    if (!(mui = (materialui_handle_t*)calloc(1, sizeof(materialui_handle_t))))
       goto error;
 
+   gfx_thumbnail_init_blank(&mui->browser_thumbnail);
    *userdata = mui;
 
    /* Get DPI/screen-size-aware base unit size for
     * UI elements */
-   video_driver_get_output_size(&width, &height);
+   out_dims = video_driver_get_output_dims();
 
-   mui->last_width                        = width;
-   mui->last_height                       = height;
+   mui->last_dims                         = out_dims;
    mui->last_scale_factor                 = gfx_display_get_dpi_scale(
-         p_disp, settings, width, height,
+         p_disp, settings, out_dims,
          false, false);
    mui->dip_base_unit_size                = mui->last_scale_factor
       * MUI_DIP_BASE_UNIT_SIZE;
@@ -9825,9 +10197,6 @@ static void *materialui_init(void **userdata, bool video_is_threaded)
 
    mui->scroll_animation_selection        = 0;
    mui->transition_alpha_lock             = false;
-
-   /* Ensure message box string is empty */
-   mui->msgbox[0]                         = '\0';
 
    mui->mainmenu_selection_ptr            = 0;
    mui->settings_selection_ptr            = 0;
@@ -9890,6 +10259,25 @@ error:
    return NULL;
 }
 
+static void materialui_context_bg_destroy(materialui_handle_t *mui)
+{
+   if (!mui)
+      return;
+
+   gfx_surface_free(mui->textures.bg);
+   mui->textures.bg = NULL;
+}
+
+static void materialui_free_textures(materialui_handle_t *mui)
+{
+   size_t i;
+   for (i = 0; i < MUI_TEXTURE_LAST; i++)
+   {
+      gfx_surface_free(mui->textures.list[i]);
+      mui->textures.list[i] = NULL;
+   }
+}
+
 static void materialui_free(void *data)
 {
    materialui_handle_t *mui    = (materialui_handle_t*)data;
@@ -9898,14 +10286,14 @@ static void materialui_free(void *data)
    if (!mui)
       return;
 
-   /* Invalidate in-flight async icon loads */
-   mui_icon_load_gen++;
+   menu_media_controls_cancel(&mui->media);
+   gfx_thumbnail_reset(&mui->browser_thumbnail);
+   materialui_free_textures(mui);
+   materialui_context_bg_destroy(mui);
 
    video_coord_array_free(&mui->font_data.title.raster_block.carr);
    video_coord_array_free(&mui->font_data.list.raster_block.carr);
    video_coord_array_free(&mui->font_data.hint.raster_block.carr);
-
-   gfx_display_deinit_white_texture();
 
    materialui_free_playlist_icon_list(mui);
 
@@ -9914,14 +10302,6 @@ static void materialui_free(void *data)
    menu_screensaver_free(mui->screensaver);
 }
 
-static void materialui_context_bg_destroy(materialui_handle_t *mui)
-{
-   if (!mui)
-      return;
-
-   video_driver_texture_unload(&mui->textures.bg);
-   gfx_display_deinit_white_texture();
-}
 
 static void materialui_reset_thumbnails(materialui_handle_t *mui)
 {
@@ -9946,12 +10326,12 @@ static void materialui_reset_thumbnails(materialui_handle_t *mui)
    }
 
    gfx_thumbnail_reset(&mui->thumbnails.savestate);
+   gfx_thumbnail_reset(&mui->thumbnails.camera);
 }
 
 static void materialui_context_destroy(void *data)
 {
    materialui_handle_t *mui = (materialui_handle_t*)data;
-   size_t i;
 
    if (!mui)
       return;
@@ -9959,14 +10339,12 @@ static void materialui_context_destroy(void *data)
    /* Signal the render path to stop using textures/fonts.
     * Under threaded video, materialui_frame() may be mid-render
     * on the video thread when this runs on the main thread. */
+   menu_media_controls_context_reset(&mui->media, true);
    mui->context_generation++;
-
-   /* Invalidate in-flight async icon loads before freeing targets */
-   mui_icon_load_gen++;
+   gfx_thumbnail_reset(&mui->browser_thumbnail);
 
    /* Free standard menu textures */
-   for (i = 0; i < MUI_TEXTURE_LAST; i++)
-      video_driver_texture_unload(&mui->textures.list[i]);
+   materialui_free_textures(mui);
 
    /* Free playlist icons */
    materialui_context_destroy_playlist_icons(mui);
@@ -10003,13 +10381,10 @@ static bool materialui_load_image(void *userdata,
    materialui_handle_t *mui = (materialui_handle_t*)userdata;
 
    if (type == MENU_IMAGE_WALLPAPER)
-   {
-      materialui_context_bg_destroy(mui);
-      video_driver_texture_load(data,
-            gfx_display_texture_filter(), &mui->textures.bg);
-      gfx_display_deinit_white_texture();
-      gfx_display_init_white_texture();
-   }
+      /* Replaces the one up, once it is loaded */
+      gfx_surface_take_image(gfx_surface_still(&mui->textures.bg,
+            gfx_display_texture_filter()),
+            (struct texture_image*)data);
 
    return true;
 }
@@ -10077,7 +10452,7 @@ static bool materialui_wheel_scroll(void *data, int notches)
          || (mui->flags & MUI_FLAG_SCROLLBAR_DRAGGED))
       return false;
 
-   scroll_y_max = materialui_get_scroll_y_max(mui, mui->last_height,
+   scroll_y_max = materialui_get_scroll_y_max(mui, VIDEO_SCALE_H(mui->last_dims),
          p_disp->header_height);
 
    /* Three rows a notch, a row being about a third of the base
@@ -10134,7 +10509,8 @@ static void materialui_navigation_set(void *data, bool scroll)
    }
 
    if (show_sublabels && current_sel_only)
-      materialui_compute_entries_box(mui, mui->last_width, mui->last_height, p_disp->header_height);
+      materialui_compute_entries_box(mui, mui->last_dims,
+            p_disp->header_height);
 
    /* Update entry index text */
    mui->entry_index_str[0] = '\0';
@@ -10480,6 +10856,8 @@ static void materialui_populate_entries(void *data, const char *path,
                || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_MUSIC_LIST_STR)
                || string_is_equal(label, MENU_ENUM_LABEL_LOAD_CONTENT_LIST_STR)
                || string_is_equal(label, MENU_ENUM_LABEL_FAVORITES_STR)
+               || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_STR)
+               || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_DETECT_CORE_STR)
                || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_STR)
                || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_SHADER_PASS_STR)
                || string_is_equal(label, MENU_ENUM_LABEL_CHEAT_FILE_LOAD_STR)
@@ -10493,6 +10871,8 @@ static void materialui_populate_entries(void *data, const char *path,
          if (     string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_STR)
                || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_SPECIAL_STR)
                || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_RESOLUTION_STR)
+               || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_CRT_SUPER_RESOLUTION_STR)
+               || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_HEADSET_REFRESH_RATE_STR)
                || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_VIDEO_SHADER_PARAMETER_STR)
                || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_VIDEO_SHADER_PRESET_PARAMETER_STR)
                || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_DROPDOWN_BOX_LIST_VIDEO_SHADER_NUM_PASSES_STR)
@@ -10725,14 +11105,12 @@ static void materialui_context_reset(void *data, bool is_threaded)
 
    materialui_layout(mui, menu_st, p_disp, settings, is_threaded);
    materialui_context_bg_destroy(mui);
-   gfx_display_deinit_white_texture();
-   gfx_display_init_white_texture();
    materialui_context_reset_textures(mui);
 
    if (path_is_valid(path_menu_wallpaper))
       task_push_image_load(path_menu_wallpaper,
-            (video_driver_get_disp_flags() & VIDEO_FLAG_USE_RGBA), 0,
-            0,
+            gfx_surface_wants_rgba(), 0,
+            menu_display_wallpaper_cap(),
             menu_display_handle_wallpaper_upload, NULL);
 
    if (mui->textures.playlist.size >= 1)
@@ -10755,6 +11133,8 @@ static int materialui_environ(enum menu_environ_cb type, void *data,
 
    switch (type)
    {
+      case MENU_ENVIRON_QUERY_FULLSCREEN_THUMBNAILS:
+         return (mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS) ? 0 : -1;
       case MENU_ENVIRON_ENABLE_MOUSE_CURSOR:
          mui->flags     |=  MUI_FLAG_SHOW_MOUSE;
          break;
@@ -10845,28 +11225,25 @@ static bool materialui_preswitch_tabs(materialui_handle_t *mui,
    if (stack_size < 1)
       return false;
 
-   /* Delete existing label */
-   file_list_free_label(menu_stack, stack_size - 1);
-
    /* Assign new label/type */
    switch (target_tab->type)
    {
       case MUI_NAV_BAR_MENU_TAB_PLAYLISTS:
-         menu_stack->list[stack_size - 1].label =
-            strdup(MENU_ENUM_LABEL_PLAYLISTS_TAB_STR);
+         file_list_set_label_at_offset(menu_stack, stack_size - 1,
+            MENU_ENUM_LABEL_PLAYLISTS_TAB_STR);
          menu_stack->list[stack_size - 1].type =
             MENU_PLAYLISTS_TAB;
          break;
       case MUI_NAV_BAR_MENU_TAB_SETTINGS:
-         menu_stack->list[stack_size - 1].label =
-            strdup(MENU_ENUM_LABEL_SETTINGS_TAB_STR);
+         file_list_set_label_at_offset(menu_stack, stack_size - 1,
+            MENU_ENUM_LABEL_SETTINGS_TAB_STR);
          menu_stack->list[stack_size - 1].type =
             MENU_SETTINGS;
          break;
       case MUI_NAV_BAR_MENU_TAB_MAIN:
       default:
-         menu_stack->list[stack_size - 1].label =
-            strdup(MENU_ENUM_LABEL_MAIN_MENU_STR);
+         file_list_set_label_at_offset(menu_stack, stack_size - 1,
+            MENU_ENUM_LABEL_MAIN_MENU_STR);
          menu_stack->list[stack_size - 1].type =
             MENU_SETTINGS;
          break;
@@ -11056,6 +11433,33 @@ static enum menu_action materialui_parse_menu_entry_action(
    enum menu_action new_action = action;
    struct menu_state *menu_st  = menu_state_get_ptr();
 
+   if (!(mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+         && (((mui->flags & MUI_FLAG_IS_FILE_LIST)
+               && (action == MENU_ACTION_OK || action == MENU_ACTION_SELECT || action == MENU_ACTION_START)
+               && menu_media_selected_is_viewable(menu_st))
+            || ((mui->flags & MUI_FLAG_IS_PLAYLIST)
+               && action == MENU_ACTION_OK
+               && menu_media_selected_in_history(menu_st))))
+   {
+      materialui_browser_update(mui, menu_st, true);
+      if (*mui->browser_path)
+      {
+         materialui_show_fullscreen_thumbnails(mui, menu_st, menu_st->selection_ptr);
+         return MENU_ACTION_NOOP;
+      }
+   }
+
+   if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+         && menu_media_controls_action(&mui->media, action,
+            menu_driver_get_current_time()))
+      return MENU_ACTION_NOOP;
+   if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+         && action == MENU_ACTION_OK
+         && (((mui->flags & MUI_FLAG_IS_FILE_LIST)
+               && menu_media_selected_is_viewable(menu_st))
+            || ((mui->flags & MUI_FLAG_IS_PLAYLIST) && *mui->browser_path)))
+      return MENU_ACTION_NOOP;
+
    /* Scan user inputs */
    switch (action)
    {
@@ -11174,19 +11578,7 @@ static enum menu_action materialui_parse_menu_entry_action(
 
             if (mui->flags & MUI_FLAG_IS_PLAYLISTS_TAB)
             {
-               size_t selection_total     = menu_st->entries.list ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0)->size : 0;
-               size_t selection           = menu_st->selection_ptr;
-               size_t new_selection       = random_range(0, (unsigned)(selection_total - 1));
-               menu_entry_t entry_new;
-
-               MENU_ENTRY_INITIALIZE(entry_new);
-               menu_entry_get(&entry_new, 0, new_selection, NULL, false);
-               /* Keep randomizing until selection is a fresh playlist */
-               while (new_selection == selection || entry_new.type != FILE_TYPE_PLAYLIST_COLLECTION)
-               {
-                  new_selection = random_range(0, (unsigned)(selection_total - 1));
-                  menu_entry_get(&entry_new, 0, new_selection, NULL, false);
-               }
+               size_t new_selection = menu_playlists_tab_random_selection(selection);
 
                if (new_selection != selection)
                {
@@ -11514,13 +11906,20 @@ static int materialui_pointer_down(void *userdata,
    if (!mui)
       return -1;
 
+   if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+         && mui->media.controls.target.user)
+   {
+      gfx_media_controls_pointer(&mui->media.controls, (int)x, (int)y,
+            true, true, menu_driver_get_current_time());
+      return 0;
+   }
+
    /* Any active scroll animation would otherwise fight
     * direct list dragging */
    materialui_kill_scroll_animation(mui, menu_st);
 
    /* Get initial pointer location and scroll position */
-   mui->pointer_start_x        = x;
-   mui->pointer_start_y        = y;
+   mui->pointer_start_pos      = VIDEO_POS_PACK(x, y);
    mui->pointer_start_scroll_y = mui->scroll_y;
 
    /* Initialise touch feedback animation
@@ -11545,12 +11944,12 @@ static int materialui_pointer_down(void *userdata,
       int drag_margin_vert;
       gfx_display_t *p_disp  = disp_get_ptr();
       unsigned header_height = p_disp->header_height;
-      unsigned height        = mui->last_height;
+      unsigned height        = VIDEO_SCALE_H(mui->last_dims);
 
       /* Check whether pointer down event is within
        * vertical list region */
       if (   (y < header_height)
-          || (y > height - mui->nav_bar_layout_height - mui->status_bar.height))
+          || (y > height - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height))
          return 0;
 
       /* Determine horizontal width of scrollbar
@@ -11623,7 +12022,7 @@ static int materialui_pointer_up_swipe_horz_plain_list(
    {
       float content_height_fraction = mui->content_height * 0.1f;
       float display_height          = (int)height - (int)header_height -
-            (int)mui->nav_bar_layout_height - (int)mui->status_bar.height;
+            (int)VIDEO_SCALE_H(mui->nav_bar_layout_dims) - (int)mui->status_bar.height;
       float scroll_offset           = (display_height > content_height_fraction) ?
             display_height : content_height_fraction;
 
@@ -11777,8 +12176,16 @@ static int materialui_pointer_up(void *userdata,
       return -1;
 
    /* Read cached size from mui rather than locking video_st via
-    * video_driver_get_output_size: mui->last_{width,height} is updated
+    * video_driver_get_output_dims: mui->last_{width,height} is updated
     * every frame in materialui_render. */
+
+   if ((mui->flags & MUI_FLAG_SHOW_FULLSCREEN_THUMBNAILS)
+         && menu_media_controls_release(&mui->media, x, y,
+            menu_driver_get_current_time()))
+   {
+      menu_input->pointer.y_accel = 0.0f;
+      return 0;
+   }
 
    /* All input is ignored if user was previously
     * dragging the scrollbar */
@@ -11810,8 +12217,8 @@ static int materialui_pointer_up(void *userdata,
       return 0;
    }
 
-   width  = mui->last_width;
-   height = mui->last_height;
+   width  = VIDEO_SCALE_W(mui->last_dims);
+   height = VIDEO_SCALE_H(mui->last_dims);
 
    scroll_y_max    = materialui_get_scroll_y_max(mui, height, header_height);
    scroll_y_target = materialui_clamp_scroll(mui->scroll_y, scroll_y_max);
@@ -11839,8 +12246,8 @@ static int materialui_pointer_up(void *userdata,
       case MENU_INPUT_GESTURE_SHORT_PRESS:
          {
             /* Tap/press navigation bar: perform tab-specific action */
-            if (   (y > height - mui->nav_bar_layout_height)
-                || (x > width  - mui->nav_bar_layout_width))
+            if (   (y > height - VIDEO_SCALE_H(mui->nav_bar_layout_dims))
+                || (x > width  - VIDEO_SCALE_W(mui->nav_bar_layout_dims)))
                return materialui_pointer_up_nav_bar(
                      mui, x, y, width, height, selection, cbs, entry, action);
             /* Tap/press header: Menu back/cancel, or search/switch view */
@@ -11860,14 +12267,14 @@ static int materialui_pointer_up(void *userdata,
                   unsigned back_x_threshold =
                         width -
                         ((switch_view_enabled ? 3 : 2) * mui->icon_size) -
-                         mui->nav_bar_layout_width;
+                         VIDEO_SCALE_W(mui->nav_bar_layout_dims);
 
                   /* Check if user has touched search icon */
-                  if (x > width - mui->icon_size - mui->nav_bar_layout_width)
+                  if (x > width - mui->icon_size - VIDEO_SCALE_W(mui->nav_bar_layout_dims))
                      return menu_input_dialog_start_search() ? 0 : -1;
                   /* Check if user has touched switch view icon */
                   else if (switch_view_enabled &&
-                           x > width - (2 * mui->icon_size) - mui->nav_bar_layout_width)
+                           x > width - (2 * mui->icon_size) - VIDEO_SCALE_W(mui->nav_bar_layout_dims))
                   {
                      settings_t *settings = config_get_ptr();
                      if (settings)
@@ -11885,10 +12292,10 @@ static int materialui_pointer_up(void *userdata,
                   return materialui_menu_entry_action(mui, entry, selection, MENU_ACTION_CANCEL);
             }
             /* Tap/press menu item: Activate and/or select item */
-            else if ((y   < height - mui->nav_bar_layout_height - mui->status_bar.height) &&
+            else if ((y   < height - VIDEO_SCALE_H(mui->nav_bar_layout_dims) - mui->status_bar.height) &&
                      (ptr < entries_end) &&
                      (x   > mui->landscape_optimization.border_width) &&
-                     (x   < width - mui->landscape_optimization.border_width - mui->nav_bar_layout_width))
+                     (x   < width - mui->landscape_optimization.border_width - VIDEO_SCALE_W(mui->nav_bar_layout_dims)))
             {
                int entry_x;
                int entry_y;
@@ -12170,6 +12577,8 @@ static void materialui_list_insert(void *userdata,
          case MENU_SETTING_ACTION_CORE_MANAGER_OPTIONS:
          case MENU_SETTING_ACTION_CORE_LOCK:
          case MENU_SETTING_ACTION_CORE_SET_STANDALONE_EXEMPT:
+         case MENU_SETTING_ACTION_CORE_SIGNATURE_CHECK:
+         case MENU_SETTING_ACTION_CORE_TRUST:
          case MENU_CONTENTLESS_CORES_TAB:
             node->icon_texture_index = MUI_TEXTURE_CORES;
             node->icon_type          = MUI_ICON_TYPE_INTERNAL;
@@ -12183,7 +12592,6 @@ static void materialui_list_insert(void *userdata,
             node->icon_texture_index = MUI_TEXTURE_SETTINGS;
             node->icon_type          = MUI_ICON_TYPE_INTERNAL;
             break;
-         case FILE_TYPE_DOWNLOAD_THUMBNAIL_CONTENT:
          case FILE_TYPE_DOWNLOAD_PL_THUMBNAIL_CONTENT:
             node->icon_texture_index = MUI_TEXTURE_IMAGE;
             node->icon_type          = MUI_ICON_TYPE_INTERNAL;
@@ -12193,6 +12601,7 @@ static void materialui_list_insert(void *userdata,
             node->icon_type          = MUI_ICON_TYPE_INTERNAL;
             break;
          case FILE_TYPE_USE_DIRECTORY:
+         case FILE_TYPE_VULKAN_DRIVER_SYSTEM:
             node->icon_texture_index = MUI_TEXTURE_CHECKMARK;
             node->icon_type          = MUI_ICON_TYPE_INTERNAL;
             break;
@@ -12321,6 +12730,8 @@ static void materialui_list_insert(void *userdata,
          case FILE_TYPE_RPL_ENTRY:
          case MENU_SETTING_DROPDOWN_ITEM:
          case MENU_SETTING_DROPDOWN_ITEM_RESOLUTION:
+         case MENU_SETTING_DROPDOWN_ITEM_CRT_SUPER_RESOLUTION:
+         case MENU_SETTING_DROPDOWN_ITEM_HEADSET_REFRESH_RATE:
          case MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_PARAM:
          case MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_PRESET_PARAM:
          case MENU_SETTING_DROPDOWN_ITEM_VIDEO_SHADER_NUM_PASS:
@@ -12389,6 +12800,7 @@ static void materialui_list_insert(void *userdata,
             }
             else if (
                      string_is_equal(label, MENU_ENUM_LABEL_GOTO_IMAGES_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_DISPLAY_INFORMATION_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_DOWNLOAD_PL_ENTRY_THUMBNAILS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_PL_THUMBNAILS_UPDATER_LIST_STR)
                   )
@@ -12420,11 +12832,6 @@ static void materialui_list_insert(void *userdata,
                node->icon_texture_index = MUI_TEXTURE_HISTORY;
                node->icon_type          = MUI_ICON_TYPE_INTERNAL;
             }
-            else if (string_is_equal(label, MENU_ENUM_LABEL_HELP_LIST_STR))
-            {
-               node->icon_texture_index = MUI_TEXTURE_HELP;
-               node->icon_type          = MUI_ICON_TYPE_INTERNAL;
-            }
             else if (string_is_equal(label, MENU_ENUM_LABEL_RESTART_CONTENT_STR))
             {
                node->icon_texture_index = MUI_TEXTURE_RESTART;
@@ -12449,7 +12856,9 @@ static void materialui_list_insert(void *userdata,
                node->icon_type          = MUI_ICON_TYPE_INTERNAL;
             }
             else if (string_is_equal(label, MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS_STR)
-                  || string_is_equal(label, MENU_ENUM_LABEL_INPUT_RETROPAD_BINDS_STR))
+                  || string_is_equal(label, MENU_ENUM_LABEL_INPUT_RETROPAD_BINDS_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_INPUT_CONTROLLERS_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_INPUT_PLAYS_AS_STR))
             {
                node->icon_texture_index = MUI_TEXTURE_CONTROLS;
                node->icon_type          = MUI_ICON_TYPE_INTERNAL;
@@ -12686,6 +13095,7 @@ static void materialui_list_insert(void *userdata,
                   || string_is_equal(label, MENU_ENUM_LABEL_UPDATE_GLSL_SHADERS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_UPDATE_SLANG_SHADERS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_PLAYLIST_MANAGER_REFRESH_PLAYLIST_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_PLAYLIST_MANAGER_REFRESH_ALL_PLAYLISTS_STR)
                   )
                   {
                      node->icon_texture_index = MUI_TEXTURE_UPDATER;
@@ -12705,6 +13115,7 @@ static void materialui_list_insert(void *userdata,
                      || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_PREPEND_STR)
                      || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_APPEND_STR)
                      || string_is_equal(label, MENU_ENUM_LABEL_DISK_IMAGE_APPEND_STR)
+                     || string_is_equal(label, MENU_ENUM_LABEL_INPUT_PLAYS_AS_ADD_STR)
                   )
             {
                node->icon_texture_index = MUI_TEXTURE_ADD;
@@ -12728,16 +13139,23 @@ static void materialui_list_insert(void *userdata,
              * all this manually inside this menu driver */
             else if (
                      string_is_equal(label, MENU_ENUM_LABEL_MENU_FILE_BROWSER_SETTINGS_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_MEDIA_PLAYER_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_DRIVER_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_OUTPUT_SETTINGS_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_THREADING_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_SYNCHRONIZATION_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_FULLSCREEN_MODE_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_WINDOWED_MODE_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_SCALING_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_HDR_SETTINGS_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_STEREO_SETTINGS_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_GAME_SCREENS_SETTINGS_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_HEADSET_SETTINGS_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_DLSS_NR_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_AUDIO_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_AUDIO_OUTPUT_SETTINGS_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_AUDIO_THREADING_SETTINGS_STR)
 #ifdef HAVE_MICROPHONE
                   || string_is_equal(label, MENU_ENUM_LABEL_MICROPHONE_SETTINGS_STR)
 #endif
@@ -12745,9 +13163,11 @@ static void materialui_list_insert(void *userdata,
                   || string_is_equal(label, MENU_ENUM_LABEL_AUDIO_MIXER_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_MENU_SOUNDS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_INPUT_SETTINGS_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_INPUT_INFORMATION_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_INPUT_MENU_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_INPUT_SENSOR_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_INPUT_HAPTIC_FEEDBACK_SETTINGS_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_INPUT_HEADSET_CONTROLS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_INPUT_TURBO_FIRE_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_LATENCY_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_INPUT_HOTKEY_BINDS_STR)
@@ -12765,6 +13185,9 @@ static void materialui_list_insert(void *userdata,
                   || string_is_equal(label, MENU_ENUM_LABEL_AI_SERVICE_SETTINGS_STR)
 #ifdef HAVE_SMBCLIENT
                   || string_is_equal(label, MENU_ENUM_LABEL_SMB_CLIENT_SETTINGS_STR)
+#endif
+#ifdef HAVE_NFSCLIENT
+                  || string_is_equal(label, MENU_ENUM_LABEL_NFS_CLIENT_SETTINGS_STR)
 #endif
                   || string_is_equal(label, MENU_ENUM_LABEL_ACCESSIBILITY_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_POWER_MANAGEMENT_SETTINGS_STR)
@@ -12784,6 +13207,7 @@ static void materialui_list_insert(void *userdata,
                   || string_is_equal(label, MENU_ENUM_LABEL_DIRECTORY_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_PRIVACY_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_MIDI_SETTINGS_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_CAMERA_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_MENU_VIEWS_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_QUICK_MENU_VIEWS_SETTINGS_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_SETTINGS_VIEWS_SETTINGS_STR)
@@ -12818,6 +13242,7 @@ static void materialui_list_insert(void *userdata,
                   || string_is_equal(label, MENU_ENUM_LABEL_PLAYLIST_MANAGER_LIST_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_CORE_MANAGER_LIST_STR)
                   || string_is_equal(label, MENU_ENUM_LABEL_SETTINGS_STR)
+                  || string_is_equal(label, MENU_ENUM_LABEL_SHOW_WIMP_STR)
                   )
                   {
                      node->icon_texture_index = MUI_TEXTURE_SETTINGS;
@@ -12868,6 +13293,26 @@ static void materialui_list_insert(void *userdata,
                   }
                }
             }
+#if defined(HAVE_VIDEO_WINDOWS) && !defined(VIDEO_WINDOWS_PLACED)
+            else if (string_starts_with_size(label, "video_screen",
+                     STRLEN_CONST("video_screen"))
+                  && menu_setting_video_screen_page(label)
+                  < RETRO_VIDEO_VIEWS_MAX)
+            {
+               node->icon_texture_index = MUI_TEXTURE_SETTINGS;
+               node->icon_type          = MUI_ICON_TYPE_INTERNAL;
+            }
+#endif
+#ifdef HAVE_VIDEO_WINDOWS
+            else if (string_starts_with_size(label, "video_hdr_display",
+                     STRLEN_CONST("video_hdr_display"))
+                  && string_ends_with_size(label, "_settings",
+                     strlen(label), STRLEN_CONST("_settings")))
+            {
+               node->icon_texture_index = MUI_TEXTURE_SETTINGS;
+               node->icon_type          = MUI_ICON_TYPE_INTERNAL;
+            }
+#endif
             /* Playlist manager icons */
             else if (string_is_equal(fullpath, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PLAYLIST_MANAGER_LIST)))
             {
@@ -13026,7 +13471,7 @@ static void materialui_toggle(void *userdata, bool menu_on)
 
 menu_ctx_driver_t menu_ctx_mui = {
    NULL,
-   materialui_get_message,
+   NULL,                         /* render_messagebox */
    materialui_render,
    materialui_frame,
    materialui_init,

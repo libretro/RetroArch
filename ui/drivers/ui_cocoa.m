@@ -14,11 +14,14 @@
  * If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <objc/objc-runtime.h>
+#import <objc/objc-runtime.h>
+#include "../../apple_runtime.h"
+#include <dlfcn.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
 
 #include <mach/task.h>
 #include <mach/mach_init.h>
@@ -27,6 +30,7 @@
 #include <boolean.h>
 #include <file/file_path.h>
 #include <string/stdstring.h>
+#include <encodings/utf.h>
 #include <queues/task_queue.h>
 #include <retro_timers.h>
 
@@ -74,6 +78,30 @@
 #include "../../steam/steam.h"
 #endif
 
+#ifdef HAVE_MENU
+#include "../../menu/menu_driver.h"
+#endif
+
+/* Selectors this file names with @selector() for methods newer than an
+ * old SDK (each call is behind -respondsToSelector: or a version
+ * check): declared for -Wundeclared-selector only where the SDK has
+ * none, and never implemented, so @selector() stays a constant. */
+#if !defined(MAC_OS_X_VERSION_10_6) || MAC_OS_X_VERSION_MAX_ALLOWED < MAC_OS_X_VERSION_10_6
+@interface NSObject (RetroArchSelectors106)
+- (void)setDirectoryURL:(NSURL *)url;
+- (void)setActivationPolicy:(NSInteger)policy;
+@end
+#endif
+@interface NSObject (RetroArchSelectors107)
+- (void)toggleFullScreen:(id)sender;
+@end
+#if !defined(MAC_OS_X_VERSION_10_9) || MAC_OS_X_VERSION_MAX_ALLOWED < MAC_OS_X_VERSION_10_9
+@interface NSObject (RetroArchSelectors109)
+- (id)beginActivityWithOptions:(unsigned long long)options reason:(NSString *)reason;
+- (void)endActivity:(id)activity;
+@end
+#endif
+
 typedef struct ui_application_cocoa
 {
    void *empty;
@@ -82,8 +110,17 @@ typedef struct ui_application_cocoa
 /* TODO/FIXME - static global variables */
 static int waiting_argc;
 static char **waiting_argv;
+static bool cocoa_termination_pending;
+static bool cocoa_window_restored;
+static bool cocoa_started;
+static bool cocoa_launching;
+static bool cocoa_documents_probed;
+/* Written once before the probe thread starts, read only by it. */
+static char cocoa_documents_dir[PATH_MAX_LENGTH];
 
 extern id<ApplePlatform> apple_platform;
+
+bool frontend_darwin_documents_dir(char *s, size_t len);
 
 static void* ui_window_cocoa_init(void)
 {
@@ -119,7 +156,7 @@ static void ui_window_cocoa_set_visible(void *data,
  * so it is cast straight to the view. The other entry points in this
  * table expect the wrapper; only Win32 calls them, with its own struct,
  * and nothing calls them here. */
-static void ui_window_cocoa_set_title(void *data, char *buf)
+static void ui_window_cocoa_set_title(void *data, const char *buf)
 {
    CocoaView *cocoa_view = (BRIDGE CocoaView*)data;
    NSString  *title;
@@ -127,8 +164,8 @@ static void ui_window_cocoa_set_title(void *data, char *buf)
    if (!cocoa_view || !buf)
       return;
 
-   /* buf is video_st->window_title, shared and rewritten by the next
-    * frame, so the string is made here, on the calling thread. Owned
+   /* buf is lent only until the video thread takes the next title,
+    * so the string is made here, on the calling thread. Owned
     * rather than autoreleased: under threaded video this runs on the
     * video thread, which has no autorelease pool, and an autoreleased
     * object there is simply leaked under MRC. The title is content and
@@ -205,16 +242,28 @@ static bool ui_browser_window_cocoa_open(ui_browser_window_state_t *state)
 {
    NSOpenPanel *panel = [NSOpenPanel openPanel];
 
+   /* filters is the one extension to allow; filters_title labels it
+    * where a picker shows filter names, which this panel does not. */
    if (state->filters && *state->filters)
    {
-      /* Spelled out rather than as an @[...] literal so the file
-       * builds with GCC as well as clang; the +1 from alloc/init is
-       * released once the panel has taken its own reference (a no-op
-       * under ARC, required under MRC or the array leaks every time
-       * the picker opens with a filter). */
-      NSArray *filetypes = [[NSArray alloc] initWithObjects:BOXSTRING(state->filters), BOXSTRING(state->filters_title), nil];
-      [panel setAllowedFileTypes:filetypes];
-      RARCH_RELEASE(filetypes);
+      NSString *ext = BOXSTRING(state->filters);
+      id utt;
+      /* -setAllowedFileTypes: (10.3) is deprecated in 12.0 for
+       * -setAllowedContentTypes: and UTTypes (11.0): 11 on gives the
+       * panel a content type, earlier releases the extension; both by
+       * selector. */
+      if (     apple_runtime_available(APPLE_RUNTIME_VER(11, 0, 0), 0, 0)
+            && (utt = apple_rt_class("UTType")))
+      {
+         id t = apple_rt_get_id_arg(utt,
+               sel_registerName("typeWithFilenameExtension:"), ext);
+         if (t)
+            apple_rt_send_id(panel, sel_registerName("setAllowedContentTypes:"),
+                  [NSArray arrayWithObject:t]);
+      }
+      else
+         apple_rt_send_id(panel, sel_registerName("setAllowedFileTypes:"),
+               [NSArray arrayWithObject:ext]);
    }
 
    /* The panel's directory and result moved from paths to URLs in 10.6
@@ -230,7 +279,7 @@ static bool ui_browser_window_cocoa_open(ui_browser_window_state_t *state)
       NSString *path     = nil;
       NSInteger response;
 
-      [panel setTitle:NSLocalizedString(BOXSTRING(state->title), BOXSTRING("open panel"))];
+      [panel setTitle:NSLocalizedString(BOXSTRING(state->title), @"open panel")];
       [panel setCanChooseDirectories:NO];
       [panel setCanChooseFiles:YES];
       [panel setAllowsMultipleSelection:NO];
@@ -285,20 +334,20 @@ static enum ui_msg_window_response ui_msg_window_cocoa_dialog(ui_msg_window_stat
    switch (state->buttons)
    {
       case UI_MSG_WINDOW_OK:
-         [alert addButtonWithTitle:BOXSTRING("OK")];
+         [alert addButtonWithTitle:@"OK"];
          break;
       case UI_MSG_WINDOW_YESNO:
-         [alert addButtonWithTitle:BOXSTRING("Yes")];
-         [alert addButtonWithTitle:BOXSTRING("No")];
+         [alert addButtonWithTitle:@"Yes"];
+         [alert addButtonWithTitle:@"No"];
          break;
       case UI_MSG_WINDOW_OKCANCEL:
-         [alert addButtonWithTitle:BOXSTRING("OK")];
-         [alert addButtonWithTitle:BOXSTRING("Cancel")];
+         [alert addButtonWithTitle:@"OK"];
+         [alert addButtonWithTitle:@"Cancel"];
          break;
       case UI_MSG_WINDOW_YESNOCANCEL:
-         [alert addButtonWithTitle:BOXSTRING("Yes")];
-         [alert addButtonWithTitle:BOXSTRING("No")];
-         [alert addButtonWithTitle:BOXSTRING("Cancel")];
+         [alert addButtonWithTitle:@"Yes"];
+         [alert addButtonWithTitle:@"No"];
+         [alert addButtonWithTitle:@"Cancel"];
          break;
    }
 
@@ -341,7 +390,7 @@ static enum ui_msg_window_response ui_msg_window_cocoa_dialog(ui_msg_window_stat
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
       [alert beginSheetModalForWindow:main_window
                         modalDelegate:apple_platform
-                       didEndSelector:@selector(alertDidEnd:returnCode:contextInfo:)
+                       didEndSelector:sel_registerName("alertDidEnd:returnCode:contextInfo:")
                           contextInfo:nil];
 #pragma GCC diagnostic pop
       response = [[NSApplication sharedApplication] runModalForWindow:[alert window]];
@@ -465,6 +514,8 @@ static ui_application_t ui_application_cocoa = {
  * full-screen RAWindow made by -[RetroArch_OSX
  * enterBorderlessFullScreen] needs it to receive keystrokes. */
 - (BOOL)canBecomeKeyWindow { return YES; }
+/* Likewise main: -makeMainWindow asserts on a window that cannot. */
+- (BOOL)canBecomeMainWindow { return YES; }
 
 #define CONVERT_POINT() [[apple_platform renderView] convertPoint:[event locationInWindow] fromView:nil]
 
@@ -488,18 +539,36 @@ static ui_application_t ui_application_cocoa = {
 
    [super sendEvent:event];
 
+   if (!cocoa_started)
+      return;
+
    switch ((int32_t)event_type)
    {
       case NSEventTypeKeyDown:
       case NSEventTypeKeyUp:
          {
-            uint32_t i;
+            /* A key event carries one character, a few after a dead
+             * key; past what fits here the rest is dropped. */
+            uint16_t units[16];
+            uint32_t chars[16];
+            size_t i, n;
             NSString* ch              = [event characters];
+            NSUInteger len            = [ch length];
             uint32_t mod              = 0;
-            const char *inputTextUTF8 = [ch UTF8String];
-            uint32_t character        = inputTextUTF8[0];
+            bool down                 = (event_type == NSEventTypeKeyDown);
             NSUInteger mods           = [event modifierFlags];
             uint16_t keycode          = [event keyCode];
+
+            if (len > sizeof(units) / sizeof(units[0]))
+               len = sizeof(units) / sizeof(units[0]);
+            [ch getCharacters:units range:NSMakeRange(0, len)];
+            n = utf16_conv_utf32(chars, sizeof(chars) / sizeof(chars[0]),
+                  units, len);
+            /* Function keys (arrows, F1-F35, forward delete...) report a
+             * private-use character, U+F700-U+F8FF; they type nothing. */
+            for (i = 0; i < n; i++)
+               if (chars[i] >= 0xF700 && chars[i] <= 0xF8FF)
+                  chars[i] = 0;
 
             if (mods & NSEventModifierFlagCapsLock)
                mod |= RETROKMOD_CAPSLOCK;
@@ -514,15 +583,19 @@ static ui_application_t ui_application_cocoa = {
             if (mods & NSEventModifierFlagNumericPad)
                mod |=  RETROKMOD_NUMLOCK;
 
-            for (i = 1; i < [ch length]; i++)
-               apple_input_keyboard_event(event_type == NSEventTypeKeyDown,
-                     0, inputTextUTF8[i], mod, RETRO_DEVICE_KEYBOARD);
-
-            apple_input_keyboard_event(event_type == NSEventTypeKeyDown,
-                  keycode, character, mod, RETRO_DEVICE_KEYBOARD);
-            if ((mod & RETROKMOD_META) && (event_type == NSEventTypeKeyDown))
+            /* The key with the first character, then the rest in text
+             * order as character-only events. Key code 0 is the A key
+             * here, so those go past apple_input_keyboard_event. */
+            apple_input_keyboard_event(down,
+                  keycode, n ? chars[0] : 0, mod, RETRO_DEVICE_KEYBOARD);
+            if ((mod & RETROKMOD_META) && down)
                apple_input_keyboard_event(false,
-                     keycode, character, mod, RETRO_DEVICE_KEYBOARD);
+                     keycode, n ? chars[0] : 0, mod, RETRO_DEVICE_KEYBOARD);
+
+            for (i = 1; i < n; i++)
+               if (chars[i])
+                  input_keyboard_event(down, RETROK_UNKNOWN,
+                        chars[i], mod, RETRO_DEVICE_KEYBOARD);
          }
          break;
       case NSEventTypeFlagsChanged:
@@ -573,29 +646,8 @@ static ui_application_t ui_application_cocoa = {
             CGFloat delta_x             = [event deltaX];
             CGFloat delta_y             = [event deltaY];
             NSPoint pos                 = CONVERT_POINT();
-            cocoa_input_data_t
-               *apple                   = (cocoa_input_data_t*)
-               input_state_get_ptr()->current_data;
-            if (!apple)
-               return;
-            /* Relative */
-            apple->mouse_rel_x         += (int16_t)delta_x;
-            apple->mouse_rel_y         += (int16_t)delta_y;
-
-            /* Absolute */
-            apple->touches[0].screen_x  = (int16_t)pos.x;
-            apple->touches[0].screen_y  = (int16_t)pos.y;
-
-            if (apple->mouse_grabbed)
-            {
-               apple->window_pos_x      += (int16_t)delta_x;
-               apple->window_pos_y      += (int16_t)delta_y;
-            }
-            else
-            {
-               apple->window_pos_x       = (int16_t)pos.x;
-               apple->window_pos_y       = (int16_t)pos.y;
-            }
+            cocoa_input_mouse_moved((int16_t)delta_x, (int16_t)delta_y,
+                  (int16_t)pos.x, (int16_t)pos.y);
          }
          break;
       case NSEventTypeScrollWheel:
@@ -607,13 +659,9 @@ static ui_application_t ui_application_cocoa = {
        {
            NSInteger number      = [event buttonNumber];
            NSPoint pos           = CONVERT_POINT();
-           cocoa_input_data_t
-              *apple             = (cocoa_input_data_t*)
-              input_state_get_ptr()->current_data;
-           if (!apple || pos.y < 0)
+           if (pos.y < 0)
                return;
-           apple->mouse_buttons |= (1 << number);
-           apple->touch_count    = 1;
+           cocoa_input_mouse_button((unsigned)number, true, true);
        }
            break;
       case NSEventTypeLeftMouseUp:
@@ -622,13 +670,9 @@ static ui_application_t ui_application_cocoa = {
          {
             NSInteger number      = [event buttonNumber];
             NSPoint pos           = CONVERT_POINT();
-            cocoa_input_data_t
-              *apple              = (cocoa_input_data_t*)
-              input_state_get_ptr()->current_data;
-            if (!apple || pos.y < 0)
+            if (pos.y < 0)
                return;
-            apple->mouse_buttons &= ~(1 << number);
-            apple->touch_count    = 0;
+            cocoa_input_mouse_button((unsigned)number, false, true);
          }
          break;
       default:
@@ -652,8 +696,8 @@ static ui_application_t ui_application_cocoa = {
 /* Another window of this app took the keyboard - the desktop companion,
  * a panel. Every key that is down right now will be released into that
  * window, so this window never sees the key-up: the key stays "held" in
- * apple_key_state, and a held key is exactly what the menu's flush-and-
- * wait-for-release (menu_st->input_driver_flushing_input) waits on -
+ * the input driver's key state, and a held key is exactly what the menu's flush-and-
+ * wait-for-release (input_driver_hold_held_input()) waits on -
  * for ever, since the release never arrives. That was the desktop
  * companion's "keyboard does not come back after closing it": the hotkey
  * that opened it was still down when the companion took the keyboard.
@@ -689,10 +733,12 @@ static ui_application_t ui_application_cocoa = {
       return;
 
    contentRect                            = [_window contentRectForFrameRect:[_window frame]];
-   settings->uints.window_position_x      = (unsigned)contentRect.origin.x;
-   settings->uints.window_position_y      = (unsigned)contentRect.origin.y;
-   settings->uints.window_position_width  = (unsigned)contentRect.size.width;
-   settings->uints.window_position_height = (unsigned)contentRect.size.height;
+   settings->uints.window_position_pos    = VIDEO_POS_PACK(
+         (int)contentRect.origin.x,
+         (int)contentRect.origin.y);
+   settings->uints.window_position_dims   = VIDEO_SCALE_PACK(
+         (unsigned)contentRect.size.width,
+         (unsigned)contentRect.size.height);
 }
 
 - (void)windowDidMove:(NSNotification *)notification   { [self rememberWindowGeometry]; }
@@ -702,6 +748,23 @@ static ui_application_t ui_application_cocoa = {
 
 
 @implementation RetroArch_OSX
+
+#if defined(__BLOCKS__)
++ (void)restoreWindowWithIdentifier:(NSString *)identifier
+                             state:(NSCoder *)state
+                 completionHandler:(void (^)(NSWindow *, NSError *))completionHandler
+{
+   RetroArch_OSX *delegate = (RetroArch_OSX *)[NSApp delegate];
+   (void)state;
+   if ([identifier isEqualToString:@"RetroArchMainWindow"] && delegate.window)
+   {
+      cocoa_window_restored = true;
+      completionHandler(delegate.window, nil);
+   }
+   else
+      completionHandler(nil, nil);
+}
+#endif
 
 /* Written out rather than synthesized: a synthesized retain property
  * calls objc_setProperty / objc_getProperty, which the 10.4 runtime
@@ -755,50 +818,47 @@ static ui_application_t ui_application_cocoa = {
 
 #define NS_WINDOW_COLLECTION_BEHAVIOR_FULLSCREEN_PRIMARY (1 << 7)
 
-- (void)applicationDidFinishLaunching:(NSNotification *)aNotification
+- (void)probeDocuments:(id)unused
 {
-   int i;
-   apple_platform   = self;
-   [self.window setAcceptsMouseMovedEvents: YES];
+   DIR *dir;
+   RARCH_AUTORELEASEPOOL_BEGIN
+   if ((dir = opendir(cocoa_documents_dir)))
+      closedir(dir);
+   [self performSelectorOnMainThread:@selector(documentsProbed)
+                          withObject:nil
+                       waitUntilDone:NO];
+   RARCH_AUTORELEASEPOOL_END
+}
 
-   /* Full-screen-primary is 10.7; the property is on NSWindow from
-    * 10.5, so ask whether this system knows the behaviour rather than
-    * whether the build SDK declared the constant, which is spelled out
-    * above. Setting it on 10.5 or 10.6 would leave a window the system
-    * cannot full-screen anyway; there the bit is left alone. */
-   /* NSAppKitVersionNumber10_6 is 1038; 10.7 is 1138. */
-   if (     [self.window respondsToSelector:@selector(setCollectionBehavior:)]
-         && NSAppKitVersionNumber >= 1138.0)
-      [self.window setCollectionBehavior:
-            NS_WINDOW_COLLECTION_BEHAVIOR_FULLSCREEN_PRIMARY];
+- (void)startRetroArch
+{
+   cocoa_launching = true;
 
    _listener = [WindowListener new];
    [_listener setWindow:self.window];
 
    [self.window setNextResponder:_listener];
    [self.window setDelegate:_listener];
-   [[self.window contentView] setAutoresizesSubviews:YES];
 
-   for (i = 0; i < waiting_argc; i++)
-   {
-      if (string_is_equal(waiting_argv[i], "-NSDocumentRevisionsDebugMode"))
-      {
-         waiting_argv[i]   = NULL;
-         waiting_argv[i+1] = NULL;
-         waiting_argc     -= 2;
-      }
-   }
    if (rarch_main(waiting_argc, waiting_argv, NULL))
+   {
+      /* AppKit ends the process with exit(0); the flag makes
+       * -applicationWillTerminate: report the failure instead. */
+      retroarch_main_quit_failure();
       [[NSApplication sharedApplication] terminate:nil];
+      return;
+   }
+   cocoa_started         = true;
 
+   cocoa_window_restored = false;
    waiting_argc = 0;
 
    [self setupMainWindow];
 
 #if HAVE_SWIFT
-   if (@available(macOS 13.0, *)) {
-      [RetroArchAppShortcuts updateAppShortcuts];
-   }
+   if (apple_runtime_available(APPLE_RUNTIME_VER(13, 0, 0), 0, 0))
+      apple_rt_send_void(apple_rt_class("RetroArchAppShortcuts"),
+            sel_registerName("updateAppShortcuts"));
 #endif
 
 #ifdef HAVE_QT
@@ -810,12 +870,86 @@ static ui_application_t ui_application_cocoa = {
 #endif
 }
 
+- (void)documentsProbed
+{
+   cocoa_documents_probed = true;
+   if (cocoa_launching)
+      retroarch_user_dirs_release();
+   else
+   {
+      [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                               selector:@selector(startWhileProbing)
+                                                 object:nil];
+      [self startRetroArch];
+   }
+}
+
+/* The probe is still out, so the access prompt is up: start without
+ * the user directories and let the probe's return release them. */
+- (void)startWhileProbing
+{
+   if (cocoa_launching || cocoa_documents_probed)
+      return;
+   retroarch_user_dirs_hold();
+   [self startRetroArch];
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)aNotification
+{
+   int i;
+   apple_platform   = self;
+   [self.window setAcceptsMouseMovedEvents: YES];
+
+   if (!cocoa_window_restored)
+      [self.window makeKeyAndOrderFront:nil];
+   [NSApp activateIgnoringOtherApps:YES];
+
+   [[self.window contentView] setAutoresizesSubviews:YES];
+
+   /* Xcode's flag and its value, wherever they sit, closed up in
+    * place so the arguments around them stay contiguous. */
+   for (i = 0; i < waiting_argc; )
+   {
+      if (string_is_equal(waiting_argv[i], "-NSDocumentRevisionsDebugMode"))
+      {
+         int drop = (i + 1 < waiting_argc) ? 2 : 1;
+         memmove(&waiting_argv[i], &waiting_argv[i + drop],
+               (waiting_argc - i - drop) * sizeof(*waiting_argv));
+         waiting_argc              -= drop;
+         waiting_argv[waiting_argc] = NULL;
+      }
+      else
+         i++;
+   }
+
+   /* The first touch of Documents raises the system's access prompt
+    * and blocks the touching thread until it is answered, so it is
+    * made on a thread of its own while the main one keeps running. */
+   if (frontend_darwin_documents_dir(cocoa_documents_dir,
+            sizeof(cocoa_documents_dir)))
+   {
+      [NSThread detachNewThreadSelector:@selector(probeDocuments:)
+                               toTarget:self
+                             withObject:nil];
+      [self performSelector:@selector(startWhileProbing)
+                 withObject:nil
+                 afterDelay:0.25];
+   }
+   else
+      [self startRetroArch];
+}
+
 #pragma mark - ApplePlatform
 
 - (void)setupMainWindow
 {
-   [self.window makeMainWindow];
-   [self.window makeKeyWindow];
+   /* The borderless window in full screen; the titled one is not on
+    * screen then, and -makeMainWindow on it is an assertion. */
+   NSWindow *host = [self hostWindow];
+   if ([host canBecomeMainWindow])
+      [host makeMainWindow];
+   if ([host canBecomeKeyWindow])
+      [host makeKeyWindow];
 }
 
 - (NSWindow *)hostWindow
@@ -1008,6 +1142,10 @@ static ui_application_t ui_application_cocoa = {
 {
    BOOL is_fullscreen = [self isFullScreen];
 
+   /* AppKit owns the restored frame and full-screen transition at launch. */
+   if (cocoa_window_restored)
+      return;
+
    if (mode.fullscreen)
    {
       if (!is_fullscreen)
@@ -1039,9 +1177,11 @@ static ui_application_t ui_application_cocoa = {
    }
 
    /* HACK(sgc): ensure MTKView posts a drawable resize event */
-   if (mode.width > 0)
-       [self.window setContentSize:NSMakeSize(mode.width-1, mode.height)];
-   [self.window setContentSize:NSMakeSize(mode.width, mode.height)];
+   if (VIDEO_SCALE_W(mode.dims) > 0)
+       [self.window setContentSize:NSMakeSize(VIDEO_SCALE_W(mode.dims) - 1,
+             VIDEO_SCALE_H(mode.dims))];
+   [self.window setContentSize:NSMakeSize(VIDEO_SCALE_W(mode.dims),
+         VIDEO_SCALE_H(mode.dims))];
    [self.window displayIfNeeded];
 }
 
@@ -1059,15 +1199,30 @@ static ui_application_t ui_application_cocoa = {
    {
       NSRect contentRect;
       NSRect frame;
-      contentRect.origin.x    = settings->uints.window_position_x;
-      contentRect.origin.y    = settings->uints.window_position_y;
-      contentRect.size.width  = settings->uints.window_position_width;
-      contentRect.size.height = settings->uints.window_position_height;
+      contentRect.origin.x    =
+            VIDEO_POS_X(settings->uints.window_position_pos);
+      contentRect.origin.y    =
+            VIDEO_POS_Y(settings->uints.window_position_pos);
+      /* A window fitted to the display keeps the fitted size; only
+       * its position is remembered */
+      if (settings->bools.video_window_fit_display)
+      {
+         contentRect.size.width  = VIDEO_SCALE_W(mode.dims);
+         contentRect.size.height = VIDEO_SCALE_H(mode.dims);
+      }
+      else
+      {
+         contentRect.size.width  =
+               VIDEO_SCALE_W(settings->uints.window_position_dims);
+         contentRect.size.height =
+               VIDEO_SCALE_H(settings->uints.window_position_dims);
+      }
       frame                   = [self.window frameRectForContentRect:contentRect];
       [self.window setFrame:frame display:YES];
    }
    else
-      [self.window setContentSize:NSMakeSize(mode.width, mode.height)];
+      [self.window setContentSize:NSMakeSize(VIDEO_SCALE_W(mode.dims),
+            VIDEO_SCALE_H(mode.dims))];
 }
 
 - (void)setCursorVisible:(bool)v
@@ -1179,13 +1334,29 @@ void cocoa_publish_focus(bool focused);
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)theApplication { return YES; }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender
 {
-   NSApplicationTerminateReply reply = NSTerminateNow;
+   /* Before startup completes no draw observer runs the quit, and
+    * nothing would ever reply to NSTerminateLater. */
+   if (!cocoa_started || !runloop_is_inited())
+      return NSTerminateNow;
 
-   command_event(CMD_EVENT_QUIT, NULL);
+   if (!cocoa_termination_pending)
+   {
+      cocoa_termination_pending = true;
+      command_event(CMD_EVENT_QUIT, NULL);
+#ifdef HAVE_QT
+      /* AppKit's pending termination runs a modal loop, not the Qt loop. */
+      rarch_start_draw_observer();
+#endif
+   }
 
-   rarch_stop_draw_observer();
+   return NSTerminateLater;
+}
 
-   return reply;
+/* AppKit ends a quit with exit(0) */
+- (void)applicationWillTerminate:(NSNotification *)notification
+{
+   if (retroarch_get_flags() & RARCH_FLAGS_QUIT_FAILURE)
+      exit(1);
 }
 
 - (void)application:(NSApplication *)sender openFiles:(NSArray *)filenames
@@ -1216,13 +1387,13 @@ void cocoa_publish_focus(bool focused);
          ui_companion_driver_get_msg_window_ptr();
       if (msg_window)
       {
+         /* The dialog only reads the strings, so they are lent. */
          ui_msg_window_state msg_window_state;
-         msg_window_state.text  = strdup("Cannot open multiple files");
-         msg_window_state.title = strdup(msg_hash_to_str(MSG_PROGRAM));
+         msg_window_state.buttons = UI_MSG_WINDOW_OK;
+         msg_window_state.text    = (char*)"Cannot open multiple files";
+         msg_window_state.title   = (char*)msg_hash_to_str(MSG_PROGRAM);
+         msg_window_state.window  = NULL;
          msg_window->information(&msg_window_state);
-
-         free(msg_window_state.text);
-         free(msg_window_state.title);
       }
       [sender replyToOpenOrPrint:NSApplicationDelegateReplyFailure];
    }
@@ -1230,16 +1401,25 @@ void cocoa_publish_focus(bool focused);
 
 static void open_core_handler(ui_browser_window_state_t *state, bool result)
 {
+#ifndef HAVE_CORE_LOAD_CHECK
    rarch_system_info_t *sys_info    = &runloop_state_get_ptr()->system;
    settings_t           *settings   = config_get_ptr();
    bool set_supports_no_game_enable =
       settings->bools.set_supports_no_game_enable;
+#endif
    if (!state || !state->result || !*state->result)
       return;
    if (!result)
       return;
+#ifdef HAVE_CORE_LOAD_CHECK
+   if (task_content_warning_waits(state->result))
+      return;
+#endif
 
    path_set(RARCH_PATH_CORE, state->result);
+#ifdef HAVE_CORE_LOAD_CHECK
+   task_content_load_core_start(state->result);
+#else
    ui_companion_event_command(CMD_EVENT_LOAD_CORE);
 
    if (     sys_info
@@ -1254,6 +1434,7 @@ static void open_core_handler(ui_browser_window_state_t *state, bool result)
             CORE_TYPE_PLAIN,
             NULL, NULL);
    }
+#endif
 }
 
 static void open_document_handler(
@@ -1267,12 +1448,17 @@ static void open_document_handler(
    if (!result)
       return;
 
-#ifdef HAVE_LIBRETRODB
-   if (filebrowser_get_type() == FILEBROWSER_SCAN_FILE)
-      action_scan_file(state->result, NULL, 0, 0);
+#ifdef HAVE_MENU
+   if (     (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE)
+         && action_ok_manual_content_scan_dir_browsing())
+      action_ok_manual_content_scan_set_dir(state->result);
    else
 #endif
    {
+#ifdef HAVE_CORE_LOAD_CHECK
+      if (task_content_warning_waits(state->result))
+         return;
+#endif
       path_set(RARCH_PATH_CONTENT, state->result);
 
       if (core_name && *core_name)
@@ -1296,23 +1482,22 @@ static void open_document_handler(
 
    if (browser)
    {
-      ui_browser_window_state_t browser_state;
+      /* The picker only reads its inputs, so they are lent; it
+       * hands back result allocated. */
+      ui_browser_window_state_t
+         browser_state              = {NULL};
       bool result                   = false;
       settings_t *settings          = config_get_ptr();
-      const char *path_dir_libretro = settings->paths.directory_libretro;
 
-      browser_state.filters         = strdup("dylib");
-      browser_state.filters_title   = strdup(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_SETTINGS));
-      browser_state.title           = strdup(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_LIST));
-      browser_state.startdir        = strdup(path_dir_libretro);
+      browser_state.filters         = (char*)"dylib";
+      browser_state.filters_title   = (char*)msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_SETTINGS);
+      browser_state.title           = (char*)msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_LIST);
+      browser_state.startdir        = settings->paths.directory_libretro;
 
       result                        = browser->open(&browser_state);
       open_core_handler(&browser_state, result);
 
-      free(browser_state.filters);
-      free(browser_state.filters_title);
-      free(browser_state.title);
-      free(browser_state.startdir);
+      free(browser_state.result);
    }
 }
 
@@ -1323,26 +1508,29 @@ static void open_document_handler(
 
    if (browser)
    {
+      /* Lent inputs, allocated result, as in -openCore:. */
       ui_browser_window_state_t
          browser_state                  = {NULL};
       bool result                       = false;
       settings_t *settings              = config_get_ptr();
-      const char *path_dir_menu_content = settings->paths.directory_menu_content;
-      NSString *startdir                = BOXSTRING(path_dir_menu_content);
+      char *path_dir_menu_content       = settings->paths.directory_menu_content;
 
-      if (!startdir.length)
-         startdir                      = BOXSTRING("/");
-
-      browser_state.title               = strdup(msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_LOAD_CONTENT_LIST));
-      browser_state.startdir            = strdup([startdir UTF8String]);
+      browser_state.title               = (char*)msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_LOAD_CONTENT_LIST);
+      browser_state.startdir            = *path_dir_menu_content
+            ? path_dir_menu_content : (char*)"/";
 
       result                            = browser->open(&browser_state);
       open_document_handler(&browser_state, result);
 
-      free(browser_state.startdir);
-      free(browser_state.title);
+      free(browser_state.result);
    }
+}
+
+/* The menu bar's actions need the settings rarch_main sets up. */
+- (BOOL)validateMenuItem:(NSMenuItem *)item
+{
+   return cocoa_started;
 }
 
 - (void)unloadingCore { }
@@ -1352,7 +1540,9 @@ static void open_document_handler(
 {
    settings_t          *settings = config_get_ptr();
    const char *path_dir_libretro = settings->paths.directory_libretro;
-   [[NSWorkspace sharedWorkspace] openFile:BOXSTRING(path_dir_libretro)];
+   /* -openFile: is deprecated in 11.0; -openURL: with a file URL opens
+    * the folder the same way on every release. */
+   [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:BOXSTRING(path_dir_libretro)]];
 }
 
 - (IBAction)basicEvent:(id)sender
@@ -1631,8 +1821,9 @@ static NSMenu *cocoa_create_help_menu(void)
     * help menu still appears in the menu bar via setMainMenu; this
     * call is only about telling AppKit which one to route Spotlight-
     * for-Help into. */
-   if ([NSApp respondsToSelector:@selector(setHelpMenu:)])
-      [NSApp setHelpMenu:menu];
+   if ([NSApp respondsToSelector:sel_registerName("setHelpMenu:")])
+      ((void (*)(id, SEL, id))objc_msgSend)(NSApp,
+            sel_registerName("setHelpMenu:"), menu);
    RARCH_AUTORELEASE(menu);
    return menu;
 }
@@ -1702,6 +1893,32 @@ static NSWindow *cocoa_create_main_window(void)
    [window setReleasedWhenClosed:NO];
    [window setAllowsToolTipsWhenApplicationIsInactive:NO];
    [window center];
+   /* Set before AppKit restores a native full-screen window (10.7+). */
+   if (     [window respondsToSelector:@selector(setCollectionBehavior:)]
+         && NSAppKitVersionNumber >= 1138.0)
+      [window setCollectionBehavior:
+            NS_WINDOW_COLLECTION_BEHAVIOR_FULLSCREEN_PRIMARY];
+#if defined(__BLOCKS__)
+   SEL set_identifier = sel_registerName("setIdentifier:");
+   SEL set_restoration = sel_registerName("setRestorationClass:");
+   if (     [window respondsToSelector:set_identifier]
+         && [window respondsToSelector:set_restoration])
+   {
+      Protocol *(*get_protocol)(const char *) =
+            (Protocol *(*)(const char *))dlsym(RTLD_DEFAULT, "objc_getProtocol");
+      BOOL (*add_protocol)(Class, Protocol *) =
+            (BOOL (*)(Class, Protocol *))dlsym(RTLD_DEFAULT, "class_addProtocol");
+      Protocol *protocol = get_protocol
+            ? get_protocol("NSWindowRestoration") : nil;
+      Class restoration_class = [RetroArch_OSX class];
+      apple_rt_send_id(window, set_identifier, @"RetroArchMainWindow");
+      if (protocol && ([restoration_class conformsToProtocol:protocol]
+               || (add_protocol && add_protocol(restoration_class, protocol))))
+         apple_rt_send_id(window, set_restoration, restoration_class);
+      else
+         RARCH_WARN("[Cocoa] Window restoration protocol unavailable.\n");
+   }
+#endif
    return window;
 }
 
@@ -1757,8 +1974,6 @@ int main(int argc, char *argv[])
 
       cocoa_create_menu_bar(delegate);
 
-      [window makeKeyAndOrderFront:nil];
-      [NSApp activateIgnoringOtherApps:YES];
       [NSApp run];
    RARCH_AUTORELEASEPOOL_END
    return 0;
@@ -1766,7 +1981,13 @@ int main(int argc, char *argv[])
 
 static void ui_companion_cocoa_deinit(void *data)
 {
-   [[NSApplication sharedApplication] terminate:nil];
+   if (cocoa_termination_pending)
+   {
+      cocoa_termination_pending = false;
+      [[NSApplication sharedApplication] replyToApplicationShouldTerminate:YES];
+   }
+   else
+      [[NSApplication sharedApplication] terminate:nil];
 }
 
 static void *ui_companion_cocoa_init(void) { return (void*)-1; }
@@ -1802,6 +2023,9 @@ ui_companion_driver_t ui_companion_cocoa = {
    NULL, /* iterate */
    ui_companion_cocoa_event_command,
    NULL, /* notify_refresh */
+   NULL, /* notify_thumbnails */
+   NULL, /* notify_core_updater_list */
+   NULL, /* notify_core_options */
    NULL, /* msg_queue_push */
    NULL, /* render_messagebox */
    ui_companion_cocoa_get_main_window,

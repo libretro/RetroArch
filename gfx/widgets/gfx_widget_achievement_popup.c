@@ -26,14 +26,15 @@
 #define CHEEVO_QUEUE_SIZE 8
 
 static mpsc_stack_t gfx_widget_achievement_pending;
+/* Set from any thread: the owner rereads the appearance settings */
+static retro_atomic_int_t gfx_widget_achievement_appearance_dirty;
 
 typedef struct cheevo_popup
 {
    char* title;
    char* subtitle;
    char* badge_name;
-   uintptr_t badge;
-   retro_time_t badge_retry;
+   gfx_surface_t *badge;
 } cheevo_popup;
 
 enum
@@ -63,7 +64,7 @@ struct cheevo_popup_msg
    char *title;
    char *subtitle;
    char *badge_name;
-   uintptr_t badge;
+   gfx_surface_t *badge;
 };
 
 struct gfx_widget_achievement_popup_state
@@ -122,6 +123,7 @@ static void gfx_widget_achievement_popup_drain_free(void)
       free(node->title);
       free(node->subtitle);
       free(node->badge_name);
+      gfx_surface_free(node->badge);
       free(node);
    }
 }
@@ -169,8 +171,8 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
          1.00, 1.00, 1.00, 1.00,
       };
       const video_frame_info_t* video_info = (const video_frame_info_t*)data;
-      const unsigned video_width           = video_info->width;
-      const unsigned video_height          = video_info->height;
+      const unsigned video_width           = VIDEO_SCALE_W(video_info->dims);
+      const unsigned video_height          = VIDEO_SCALE_H(video_info->dims);
       gfx_display_t* p_disp                = (gfx_display_t*)video_info->disp_userdata;
       gfx_display_ctx_driver_t* dispctx    = p_disp->dispctx;
       dispgfx_widget_t* p_dispwidget       = (dispgfx_widget_t*)userdata;
@@ -228,19 +230,12 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
       gfx_display_set_alpha(p_dispwidget->backdrop_orig, DEFAULT_BACKDROP);
       gfx_display_set_alpha(pure_white, 1.0f);
 
-      /* badge wasn't ready, periodically see if it's become available */
+      /* Badge wasn't ready. See if it's become available */
       if (!state->queue[state->queue_read_index].badge &&
          state->queue[state->queue_read_index].badge_name)
       {
-         const retro_time_t next_try = state->queue[state->queue_read_index].badge_retry;
-         const retro_time_t now      = cpu_features_get_time_usec();
-         if (next_try == 0 || now > next_try)
-         {
-            /* try again in 250ms */
-            state->queue[state->queue_read_index].badge_retry = now + 250000;
-            state->queue[state->queue_read_index].badge =
-               rcheevos_get_badge_texture(state->queue[state->queue_read_index].badge_name, false, false);
-         }
+         state->queue[state->queue_read_index].badge =
+            rcheevos_get_badge_texture(state->queue[state->queue_read_index].badge_name, false, false);
       }
 
       /* Default Badge */
@@ -250,31 +245,26 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
          gfx_display_draw_quad(
             p_disp,
             video_info->userdata,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK(video_width, video_height),
             screen_pos_x,
             screen_pos_y,
-            state->height,
-            state->height,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK(state->height, state->height),
+            VIDEO_SCALE_PACK(video_width, video_height),
             p_dispwidget->backdrop_orig,
             NULL);
 
          /* Icon */
-         if (p_dispwidget->gfx_widgets_icons_textures[MENU_WIDGETS_ICON_ACHIEVEMENT])
+         if (GFX_SURFACE_HANDLE(p_dispwidget->gfx_widgets_icons_textures[MENU_WIDGETS_ICON_ACHIEVEMENT]))
          {
             gfx_display_blend_begin(dispctx, video_info->userdata);
 
             gfx_widgets_draw_icon(
                video_info->userdata,
                p_disp,
-               video_width,
-               video_height,
-               state->height,
-               state->height,
-               p_dispwidget->gfx_widgets_icons_textures[
-                  MENU_WIDGETS_ICON_ACHIEVEMENT],
+               VIDEO_SCALE_PACK(video_width, video_height),
+               VIDEO_SCALE_PACK(state->height, state->height),
+               GFX_SURFACE_HANDLE(p_dispwidget->gfx_widgets_icons_textures[
+                  MENU_WIDGETS_ICON_ACHIEVEMENT]),
                screen_pos_x,
                screen_pos_y,
                0.0f, /* rad */
@@ -292,14 +282,11 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
          gfx_display_draw_quad(
             p_disp,
             video_info->userdata,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK(video_width, video_height),
             screen_pos_x,
             screen_pos_y,
-            state->height,
-            state->height,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK(state->height, state->height),
+            VIDEO_SCALE_PACK(video_width, video_height),
             p_dispwidget->backdrop_orig,
             NULL);
 
@@ -308,11 +295,9 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
          gfx_widgets_draw_icon(
             video_info->userdata,
             p_disp,
-            video_width,
-            video_height,
-            state->height,
-            state->height,
-            state->queue[state->queue_read_index].badge,
+            VIDEO_SCALE_PACK(video_width, video_height),
+            VIDEO_SCALE_PACK(state->height, state->height),
+            GFX_SURFACE_HANDLE(state->queue[state->queue_read_index].badge),
             screen_pos_x,
             screen_pos_y,
             0.0f, /* rad */
@@ -328,26 +313,23 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
          gfx_display_scissor_begin(
             p_disp,
             video_info->userdata,
-            video_width,
-            video_height,
+            VIDEO_SCALE_PACK(video_width, video_height),
             screen_pos_x + state->height,
             screen_pos_y,
-            (unsigned)((float)(state->width) * state->unfold),
-            state->height);
+            VIDEO_SCALE_PACK(
+                  (unsigned)((float)(state->width) * state->unfold),
+                  state->height));
       }
 
       /* Backdrop */
       gfx_display_draw_quad(
          p_disp,
          video_info->userdata,
-         video_width,
-         video_height,
+         VIDEO_SCALE_PACK(video_width, video_height),
          screen_pos_x + state->height,
          screen_pos_y,
-         state->width,
-         state->height,
-         video_width,
-         video_height,
+         VIDEO_SCALE_PACK(state->width, state->height),
+         VIDEO_SCALE_PACK(video_width, video_height),
          p_dispwidget->backdrop_orig,
          NULL);
 
@@ -360,8 +342,7 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
          screen_pos_y
          + p_dispwidget->gfx_widget_fonts.regular.line_height
          + p_dispwidget->gfx_widget_fonts.regular.line_ascender,
-         video_width,
-         video_height,
+         VIDEO_SCALE_PACK(video_width, video_height),
          TEXT_COLOR_FAINT,
          TEXT_ALIGN_LEFT,
          true);
@@ -377,20 +358,20 @@ static void gfx_widget_achievement_popup_frame(void* data, void* userdata)
          screen_pos_y + state->height
          - p_dispwidget->gfx_widget_fonts.regular.line_height
          - p_dispwidget->gfx_widget_fonts.regular.line_descender,
-         video_width,
-         video_height,
+         VIDEO_SCALE_PACK(video_width, video_height),
          TEXT_COLOR_INFO,
          TEXT_ALIGN_LEFT,
          true);
 
       if (is_folding)
       {
-         gfx_widgets_flush_text(video_width, video_height,
+         gfx_widgets_flush_text(VIDEO_SCALE_PACK(video_width, video_height),
             &p_dispwidget->gfx_widget_fonts.regular);
 
          if (dispctx && dispctx->scissor_end)
             dispctx->scissor_end(video_info->userdata,
-               video_width, video_height);
+               gfx_display_output_dims(p_disp,
+                  VIDEO_SCALE_PACK(video_width, video_height)));
       }
    }
 
@@ -417,11 +398,8 @@ static void gfx_widget_achievement_popup_free_current(
       state->queue[state->queue_read_index].badge_name = NULL;
    }
 
-   if (state->queue[state->queue_read_index].badge)
-   {
-      video_driver_texture_unload(&state->queue[state->queue_read_index].badge);
-      state->queue[state->queue_read_index].badge = 0;
-   }
+   gfx_surface_free(state->queue[state->queue_read_index].badge);
+   state->queue[state->queue_read_index].badge = NULL;
 
    state->queue_read_index = (state->queue_read_index + 1) % ARRAY_SIZE(state->queue);
 }
@@ -570,9 +548,8 @@ static void gfx_widgets_update_cheevos_appearance_state(void)
 
 void gfx_widgets_update_cheevos_appearance(void)
 {
-   gfx_widgets_state_lock();
-   gfx_widgets_update_cheevos_appearance_state();
-   gfx_widgets_state_unlock();
+   retro_atomic_store_release_int(
+         &gfx_widget_achievement_appearance_dirty, 1);
 }
 
 static void gfx_widget_achievement_popup_start(
@@ -597,7 +574,9 @@ static void gfx_widget_achievement_popup_start(
    state->slide_v = 0.0f;
 
    /* Store settings to prevent lookup every _frame */
-   gfx_widgets_update_cheevos_appearance();
+   retro_atomic_store_relaxed_int(
+         &gfx_widget_achievement_appearance_dirty, 0);
+   gfx_widgets_update_cheevos_appearance_state();
 
    /* Slide vertical onto screen */
    anim_slide.cb = gfx_widget_achievement_popup_unfold;
@@ -615,16 +594,17 @@ static void gfx_widgets_push_achievement_state(const char* title, const char* su
 {
    struct cheevo_popup_msg *node;
 
-   /* The badge texture fetch may itself round-trip to the video
-    * thread, so it happens here, before anything queue-shaped. */
-   uintptr_t badge_id = rcheevos_get_badge_texture(badge, false, true);
+   gfx_surface_t *badge_s = rcheevos_get_badge_texture(badge, false, true);
 
    if (!(node = (struct cheevo_popup_msg *)malloc(sizeof(*node))))
+   {
+      gfx_surface_free(badge_s);
       return;
+   }
    node->title      = strdup(title);
    node->subtitle   = strdup(subtitle);
-   node->badge      = badge_id;
-   node->badge_name = badge_id ? NULL : strdup(badge);
+   node->badge      = badge_s;
+   node->badge_name = badge_s ? NULL : strdup(badge);
 
    mpsc_stack_push(&gfx_widget_achievement_pending, &node->link);
 }
@@ -641,12 +621,18 @@ void gfx_widgets_push_achievement(const char* title, const char* subtitle, const
  * start for a ring that was empty - the one thread animation state
  * may be touched from. */
 static void gfx_widget_achievement_popup_iterate(void *user_data,
-      unsigned width, unsigned height, bool fullscreen,
+      unsigned dims, bool fullscreen,
       const char *dir_assets, char *font_path, bool is_threaded)
 {
    gfx_widget_achievement_popup_state_t *state = &p_w_achievement_popup_st;
    mpsc_stack_node_t *link =
          mpsc_stack_reverse(mpsc_stack_drain(&gfx_widget_achievement_pending));
+
+   if (     retro_atomic_load_relaxed_int(
+               &gfx_widget_achievement_appearance_dirty)
+         && retro_atomic_cas_int(
+               &gfx_widget_achievement_appearance_dirty, 1, 0))
+      gfx_widgets_update_cheevos_appearance_state();
 
    while (link)
    {
@@ -668,6 +654,7 @@ static void gfx_widget_achievement_popup_iterate(void *user_data,
             free(node->title);
             free(node->subtitle);
             free(node->badge_name);
+            gfx_surface_free(node->badge);
             free(node);
             continue;
          }
@@ -679,7 +666,6 @@ static void gfx_widget_achievement_popup_iterate(void *user_data,
       state->queue[state->queue_write_index].title       = node->title;
       state->queue[state->queue_write_index].subtitle    = node->subtitle;
       state->queue[state->queue_write_index].badge_name  = node->badge_name;
-      state->queue[state->queue_write_index].badge_retry = 0;
       free(node);
 
       state->queue_write_index =

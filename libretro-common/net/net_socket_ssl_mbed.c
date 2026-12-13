@@ -24,23 +24,14 @@
 #include <net/net_compat.h>
 #include <net/net_socket.h>
 #include <net/net_socket_ssl.h>
+#include <retro_atomic.h>
 
 #ifdef _3DS
 #include <3ds/types.h>
 #include <3ds/services/ps.h>
 #endif
 
-#if defined(HAVE_BUILTINMBEDTLS)
-#include "../../deps/mbedtls/mbedtls/config.h"
-#include "../../deps/mbedtls/mbedtls/version.h"
-#include "../../deps/mbedtls/mbedtls/certs.h"
-#include "../../deps/mbedtls/mbedtls/debug.h"
-#include "../../deps/mbedtls/mbedtls/platform.h"
-#include "../../deps/mbedtls/mbedtls/net_sockets.h"
-#include "../../deps/mbedtls/mbedtls/ssl.h"
-#include "../../deps/mbedtls/mbedtls/ctr_drbg.h"
-#include "../../deps/mbedtls/mbedtls/entropy.h"
-#else
+/* A system Mbed TLS: 2.x, 3.x and 4.x are all taken. */
 #include <mbedtls/version.h>
 #if MBEDTLS_VERSION_MAJOR < 3
 #include <mbedtls/config.h>
@@ -52,12 +43,16 @@
 #include <mbedtls/platform.h>
 #include <mbedtls/net_sockets.h>
 #include <mbedtls/ssl.h>
+#if MBEDTLS_VERSION_MAJOR == 3 && MBEDTLS_VERSION_MINOR == 0
+#define SSL_MBED_FD(ctx) ((ctx)->MBEDTLS_PRIVATE(fd))
+#else
+#define SSL_MBED_FD(ctx) ((ctx)->fd)
+#endif
 #if MBEDTLS_VERSION_MAJOR >= 4
 #include <psa/crypto.h>
 #else
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
-#endif
 #endif
 
 /* Mbed TLS 4.x moved the crypto code out into TF-PSA-Crypto and dropped
@@ -66,11 +61,27 @@
  * parameters were removed from every function that took them.  All
  * randomness comes from the PSA subsystem instead, which just needs a
  * one-time psa_crypto_init(). */
-#if !defined(HAVE_BUILTINMBEDTLS) && defined(MBEDTLS_VERSION_MAJOR) \
+#if defined(MBEDTLS_VERSION_MAJOR) \
  && MBEDTLS_VERSION_MAJOR >= 4
 #define SSL_MBED_LEGACY_RNG 0
 #else
 #define SSL_MBED_LEGACY_RNG 1
+#endif
+
+/* Mbed TLS 3.x keeps the legacy RNG but runs TLS 1.3 (and everything
+ * else once MBEDTLS_USE_PSA_CRYPTO is set) on top of PSA, and leaves
+ * psa_crypto_init() to the application.  Without it the client cannot
+ * even build its ClientHello key share and every handshake fails with
+ * MBEDTLS_ERR_SSL_INTERNAL_ERROR.  3.6 compiles TLS 1.3 in by default,
+ * so a system 3.6 build hits this on every connection. */
+#if SSL_MBED_LEGACY_RNG \
+ && defined(MBEDTLS_VERSION_MAJOR) && MBEDTLS_VERSION_MAJOR == 3 \
+ && defined(MBEDTLS_PSA_CRYPTO_C) \
+ && (defined(MBEDTLS_SSL_PROTO_TLS1_3) || defined(MBEDTLS_USE_PSA_CRYPTO))
+#include <psa/crypto.h>
+#define SSL_MBED_LEGACY_PSA_INIT 1
+#else
+#define SSL_MBED_LEGACY_PSA_INIT 0
 #endif
 
 #if defined(VITA)
@@ -98,6 +109,12 @@ struct ssl_state
   /* Last mbedtls return code that made init/connect fail; 0 when the
    * failure was not the library's. */
   int last_err;
+  /* Length of a non-blocking write that returned WANT_WRITE: mbedtls
+   * holds that record half-sent and must be called again with the same
+   * buffer and length to finish it. */
+  size_t wpend;
+  int handshake_state; /* 0: setup, 1: active, 2: complete,
+                        * 3: close_notify sent, -1: failed */
 };
 
 static void ssl_debug(void *ctx, int level,
@@ -117,7 +134,7 @@ static int platform_entropy_func(void *data, unsigned char *s, size_t len)
 }
 #elif defined(VITA) && SSL_MBED_LEGACY_RNG
 /* The Vita has no platform entropy source mbedtls can poll (see
- * MBEDTLS_NO_PLATFORM_ENTROPY in deps/mbedtls/mbedtls/config.h), so
+ * MBEDTLS_NO_PLATFORM_ENTROPY in an mbedtls built for it), so
  * seed CTR_DRBG straight from the kernel RNG.  A single
  * sceKernelGetRandomNumber() call is limited to 64 bytes. */
 static int platform_entropy_func(void *data, unsigned char *s, size_t len)
@@ -170,7 +187,7 @@ void* ssl_socket_init(int fd, const char *domain)
    mbedtls_entropy_init(&state->entropy);
 #endif
 
-   state->net_ctx.fd = fd;
+   SSL_MBED_FD(&state->net_ctx) = fd;
 
 #if SSL_MBED_LEGACY_RNG
    if (mbedtls_ctr_drbg_seed(&state->ctr_drbg,
@@ -181,6 +198,11 @@ void* ssl_socket_init(int fd, const char *domain)
 #endif
       &state->entropy, (const unsigned char*)pers, strlen(pers)) != 0)
       goto error;
+#if SSL_MBED_LEGACY_PSA_INIT
+   /* Idempotent - safe to call once per socket. */
+   if (psa_crypto_init() != PSA_SUCCESS)
+      goto error;
+#endif
 #else
    /* Idempotent - safe to call once per socket. */
    if (psa_crypto_init() != PSA_SUCCESS)
@@ -188,8 +210,35 @@ void* ssl_socket_init(int fd, const char *domain)
 #endif
 
 #if defined(MBEDTLS_X509_CRT_PARSE_C)
-   if (mbedtls_x509_crt_parse(&state->ca, (const unsigned char*)cacert_pem, sizeof(cacert_pem) / sizeof(cacert_pem[0])) < 0)
-      goto error;
+   {
+      /* the bundle's parts, each a run of DER certificates, into one
+       * chain; a part is walked by each certificate's SEQUENCE length */
+      unsigned i;
+      for (i = 0; i < CACERT_DER_PARTS; i++)
+      {
+         const unsigned char *p   = cacert_der_parts[i];
+         const unsigned char *end = p + cacert_der_sizes[i];
+         while (p < end)
+         {
+            size_t len;
+            if (end - p < 4 || p[0] != 0x30)
+               goto error;
+            if (p[1] < 0x80)
+               len = 2 + p[1];
+            else if (p[1] == 0x81)
+               len = 3 + p[2];
+            else if (p[1] == 0x82)
+               len = 4 + ((size_t)p[2] << 8 | p[3]);
+            else
+               goto error;
+            if (len > (size_t)(end - p))
+               goto error;
+            if (mbedtls_x509_crt_parse_der(&state->ca, p, len) < 0)
+               goto error;
+            p += len;
+         }
+      }
+   }
 #endif
 
    return state;
@@ -205,7 +254,7 @@ error:
     * Mirrors the normal-teardown path in ssl_socket_free below
     * (lines 355-361) in reverse of init order.  mbedtls_net_free
     * is intentionally not called for net_ctx (line 111):
-    *   - init sets state->net_ctx.fd from the caller's fd
+    *   - init borrows the caller's descriptor
     *     parameter at line 120, and the caller still owns that
     *     fd on this error exit.
     *   - ssl_socket_free similarly never calls mbedtls_net_free;
@@ -231,26 +280,55 @@ error:
    return NULL;
 }
 
-int ssl_socket_connect(void *state_data,
-      void *data, bool timeout_enable, bool nonblock)
+/* --- TLS certificate-verification policy --------------------------------
+ * A single module-scope mode selects the mbedtls authmode used by every
+ * ssl_socket_connect. REQUIRED (fail-closed) is the default so an unset
+ * value is safe. It is written from the settings/startup thread and read
+ * once per handshake on whichever thread connects, so the accesses are
+ * atomic: `volatile` promises nothing about visibility between threads
+ * and is a data race under the C memory model. A mid-flight toggle
+ * simply applies to the *next* connection. retro_atomic.h keeps this
+ * C89-clean on the console toolchains that lack <stdatomic.h>. */
+static retro_atomic_int_t ssl_authmode = MBEDTLS_SSL_VERIFY_REQUIRED;
+
+void ssl_socket_set_verify_mode(unsigned mode)
 {
-   int ret, flags;
-   struct ssl_state *state = (struct ssl_state*)state_data;
-
-   if (timeout_enable)
+   int authmode;
+   /* mode is a tls_verify_mode value (0 required / 1 optional / 2 disabled);
+    * translate to the mbedtls authmode constant. */
+   switch (mode)
    {
-      if (!socket_connect_with_timeout(state->net_ctx.fd, data, 5000))
-         return -1;
-      /* socket_connect_with_timeout makes the socket non-blocking. */
-      if (!socket_set_block(state->net_ctx.fd, true))
-         return -1;
+      case 1:  authmode = MBEDTLS_SSL_VERIFY_OPTIONAL; break;
+      case 2:  authmode = MBEDTLS_SSL_VERIFY_NONE;     break;
+      default: authmode = MBEDTLS_SSL_VERIFY_REQUIRED; break;
    }
-   else
-   {
-      if (socket_connect(state->net_ctx.fd, data))
-         return -1;
-   }
+   retro_atomic_store_release_int(&ssl_authmode, authmode);
+}
 
+/* Weak no-op logging hooks; RetroArch overrides these in network/tls_log.c.
+ * Kept weak so libretro-common still builds/links standalone. Toolchains
+ * without __attribute__((weak)) (e.g. MSVC) rely on the RA strong symbol
+ * always being linked in the RetroArch build. Unity (griffin) builds compile
+ * network/tls_log.c's strong definitions into the same translation unit,
+ * where a weak twin would be a redefinition error. */
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(HAVE_GRIFFIN)
+__attribute__((weak))
+void ssl_socket_log_verify_fail(int mode_required, const char *domain,
+      const char *verify_info)
+{
+   (void)mode_required; (void)domain; (void)verify_info;
+}
+
+__attribute__((weak))
+void ssl_socket_log_verify_disabled(const char *domain)
+{
+   (void)domain;
+}
+#endif
+
+static int ssl_mbed_start(struct ssl_state *state)
+{
+   int ret, authmode;
    state->last_err = 0;
 
    if ((ret = mbedtls_ssl_config_defaults(&state->conf,
@@ -262,7 +340,10 @@ int ssl_socket_connect(void *state_data,
       return -1;
    }
 
-   mbedtls_ssl_conf_authmode(&state->conf, MBEDTLS_SSL_VERIFY_OPTIONAL);
+   authmode = retro_atomic_load_acquire_int(&ssl_authmode);
+   mbedtls_ssl_conf_authmode(&state->conf, (int)authmode);
+   if (authmode == MBEDTLS_SSL_VERIFY_NONE)
+      ssl_socket_log_verify_disabled(state->domain);
 #if MBEDTLS_VERSION_MAJOR < 3
    /* The 2.x default preset floors the client at TLS 1.0 whichever
     * protocol versions are compiled in, so name the floor that matches
@@ -294,22 +375,113 @@ int ssl_socket_connect(void *state_data,
 
    mbedtls_ssl_set_bio(&state->ctx, &state->net_ctx, mbedtls_net_send, mbedtls_net_recv, NULL);
 
-   while ((ret = mbedtls_ssl_handshake(&state->ctx)) != 0)
+   if (!socket_set_block(SSL_MBED_FD(&state->net_ctx), false))
+      return -1;
+   state->handshake_state = 1;
+   return 0;
+}
+
+static void ssl_mbed_report_verify(struct ssl_state *state, bool required)
+{
+   char info[512];
+   uint32_t flags = mbedtls_ssl_get_verify_result(&state->ctx);
+   mbedtls_x509_crt_verify_info(info, sizeof(info), "  ! ", flags);
+   ssl_socket_log_verify_fail(required ? 1 : 0, state->domain, info);
+}
+
+int ssl_socket_handshake_step(void *state_data, bool *read, bool *write)
+{
+   struct ssl_state *state = (struct ssl_state*)state_data;
+   int result;
+   bool complete;
+   if (read)
+      *read = false;
+   if (write)
+      *write = false;
+   if (!state || state->handshake_state < 0)
+      return -1;
+   if (state->handshake_state >= 2)
+      return 1;
+   if (!state->handshake_state && ssl_mbed_start(state) != 0)
    {
-      if (ret != MBEDTLS_ERR_SSL_WANT_READ && ret != MBEDTLS_ERR_SSL_WANT_WRITE)
+      state->handshake_state = -1;
+      return -1;
+   }
+   result = mbedtls_ssl_handshake_step(&state->ctx);
+   if (result == MBEDTLS_ERR_SSL_WANT_READ)
+   {
+      if (read)
+         *read = true;
+      return 0;
+   }
+   if (result == MBEDTLS_ERR_SSL_WANT_WRITE)
+   {
+      if (write)
+         *write = true;
+      return 0;
+   }
+#ifdef MBEDTLS_ERR_SSL_ASYNC_IN_PROGRESS
+   if (result == MBEDTLS_ERR_SSL_ASYNC_IN_PROGRESS)
+      return 0;
+#endif
+#ifdef MBEDTLS_ERR_SSL_CRYPTO_IN_PROGRESS
+   if (result == MBEDTLS_ERR_SSL_CRYPTO_IN_PROGRESS)
+      return 0;
+#endif
+   if (result)
+   {
+      state->last_err = result;
+      state->handshake_state = -1;
+      if (result == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED)
+         ssl_mbed_report_verify(state, true);
+      return -1;
+   }
+#if MBEDTLS_VERSION_NUMBER >= 0x03020000
+   complete = mbedtls_ssl_is_handshake_over(&state->ctx) != 0;
+#elif MBEDTLS_VERSION_MAJOR >= 3
+   /* 3.0/3.1 predate the completion accessor. */
+   complete = state->ctx.MBEDTLS_PRIVATE(state) == MBEDTLS_SSL_HANDSHAKE_OVER;
+#else
+   complete = state->ctx.state == MBEDTLS_SSL_HANDSHAKE_OVER;
+#endif
+   if (!complete)
+      return 0;
+   state->handshake_state = 2;
+   if (mbedtls_ssl_get_verify_result(&state->ctx))
+      ssl_mbed_report_verify(state, false);
+   return 1;
+}
+
+int ssl_socket_connect(void *state_data,
+      void *data, bool timeout_enable, bool nonblock)
+{
+   struct ssl_state *state = (struct ssl_state*)state_data;
+   int result;
+   bool read, write;
+   (void)nonblock;
+   if (!state)
+      return -1;
+   if (timeout_enable)
+   {
+      if (!socket_connect_with_timeout(SSL_MBED_FD(&state->net_ctx), data, 5000))
+         return -1;
+   }
+   else if (socket_connect(SSL_MBED_FD(&state->net_ctx), data))
+      return -1;
+   while ((result = ssl_socket_handshake_step(state, &read, &write)) == 0)
+   {
+      if ((read || write)
+            && (!socket_wait(SSL_MBED_FD(&state->net_ctx), &read, &write, SSL_SOCKET_IO_TIMEOUT_MS)
+               || !(read || write)))
       {
-         state->last_err = ret;
+         state->last_err = MBEDTLS_ERR_SSL_TIMEOUT;
+         state->handshake_state = -1;
          return -1;
       }
    }
-
-   if ((flags = mbedtls_ssl_get_verify_result(&state->ctx)) != 0)
-   {
-      char vrfy_buf[512];
-      mbedtls_x509_crt_verify_info(vrfy_buf, sizeof(vrfy_buf), "  ! ", flags);
-   }
-
-   return state->net_ctx.fd;
+   if (result < 0 || !socket_set_block(SSL_MBED_FD(&state->net_ctx), true))
+      return -1;
+   return SSL_MBED_FD(&state->net_ctx);
 }
 
 int ssl_socket_last_error(void *state_data)
@@ -360,6 +532,11 @@ ssize_t ssl_socket_receive_all_nonblocking(void *state_data,
          *err = true;
          return -1;
       }
+#ifdef MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET
+      /* TLS 1.3 servers send tickets after the handshake; not an error */
+      else if (ret == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET)
+         continue;
+#endif
       else if (isagain((int)ret) || ret == MBEDTLS_ERR_SSL_WANT_READ)
       {
          /* Would block - return what we have so far */
@@ -397,6 +574,11 @@ int ssl_socket_receive_all_blocking(void *state_data,
       if (     ret == MBEDTLS_ERR_SSL_WANT_READ
             || ret == MBEDTLS_ERR_SSL_WANT_WRITE)
          continue;
+
+#ifdef MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET
+      if (ret == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET)
+         continue;
+#endif
 
       if (ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY)
          break;
@@ -443,27 +625,63 @@ int ssl_socket_send_all_blocking(void *state_data,
    return true;
 }
 
+/* Bytes written, 0 when the socket is full (the caller must come back
+ * with the same buffer, at least as long), -1 on error.  It used to
+ * treat WANT_WRITE as an error and report the whole length as written
+ * whatever mbedtls_ssl_write() had actually taken.  A positive return
+ * from mbedtls means those bytes' records are on the wire, so there is
+ * never anything left for ssl_socket_flush_nonblocking() to do. */
 ssize_t ssl_socket_send_all_nonblocking(void *state_data,
       const void *data_, size_t len, bool no_signal)
 {
    int ret;
-   ssize_t __len = len;
    struct ssl_state *state = (struct ssl_state*)state_data;
-   const uint8_t     *data = (const uint8_t*)data_;
+   (void)no_signal;
+
    mbedtls_net_set_nonblock(&state->net_ctx);
-   ret = mbedtls_ssl_write(&state->ctx, data, len);
-   if (ret <= 0)
+   if (state->wpend && len > state->wpend)
+      len = state->wpend;
+   ret = mbedtls_ssl_write(&state->ctx, (const unsigned char*)data_, len);
+   if (ret >= 0)
+   {
+      state->wpend = 0;
+      return ret;
+   }
+   if (ret == MBEDTLS_ERR_SSL_WANT_WRITE || ret == MBEDTLS_ERR_SSL_WANT_READ)
+   {
+      state->wpend = len;
+      return 0;
+   }
+   return -1;
+}
+
+int ssl_socket_flush_nonblocking(void *state_data)
+{
+   struct ssl_state *state = (struct ssl_state*)state_data;
+   return state->wpend ? 0 : 1;
+}
+
+int ssl_socket_close_notify(void *state_data)
+{
+   struct ssl_state *state = (struct ssl_state*)state_data;
+   if (     !state || SSL_MBED_FD(&state->net_ctx) < 0
+         || state->handshake_state != 2
+         || !socket_set_block(SSL_MBED_FD(&state->net_ctx), false))
       return -1;
-   return __len;
+   /* Sent: no second one at the close */
+   state->handshake_state = 3;
+   return mbedtls_ssl_close_notify(&state->ctx) == 0 ? 0 : -1;
 }
 
 void ssl_socket_close(void *state_data)
 {
    struct ssl_state *state = (struct ssl_state*)state_data;
-
-   mbedtls_ssl_close_notify(&state->ctx);
-
-   socket_close(state->net_ctx.fd);
+   if (!state || SSL_MBED_FD(&state->net_ctx) < 0)
+      return;
+   ssl_socket_close_notify(state);
+   socket_close(SSL_MBED_FD(&state->net_ctx));
+   SSL_MBED_FD(&state->net_ctx) = -1;
+   state->handshake_state = -1;
 }
 
 void ssl_socket_free(void *state_data)

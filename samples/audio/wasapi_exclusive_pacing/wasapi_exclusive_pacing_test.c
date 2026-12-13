@@ -17,8 +17,10 @@
 #include <stdlib.h>
 
 #include <math.h>
+#include <sys/resource.h>
 #include <formats/rac3.h>
 #include <formats/iec61937.h>
+#include <features/features_cpu.h>
 #include "fake_wasapi.h"
 #include "../../../audio/audio_driver.h"
 #include "../../../configuration.h"
@@ -35,7 +37,9 @@
 extern audio_driver_t audio_wasapi;
 
 static unsigned failures = 0;
-#define CHECK(cond, ...) do { if (!(cond)) { printf("FAIL: "); printf(__VA_ARGS__); printf("\n"); failures++; } } while (0)
+/* "miss" on a pacing attempt that will be re-run. */
+static const char *fail_tag = "FAIL";
+#define CHECK(cond, ...) do { if (!(cond)) { printf("%s: ", fail_tag); printf(__VA_ARGS__); printf("\n"); failures++; } } while (0)
 
 typedef struct
 {
@@ -59,11 +63,12 @@ typedef struct
    size_t frame_bytes;
 } result_t;
 
-static void sleep_until(struct timespec *t, long ns)
+/* *t is a deadline in nanoseconds on cpu_features_get_time_usec()'s
+ * clock, advanced by ns and slept to. */
+static void sleep_until(int64_t *t, long ns)
 {
-   t->tv_nsec += ns;
-   while (t->tv_nsec >= 1000000000L) { t->tv_sec++; t->tv_nsec -= 1000000000L; }
-   clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, t, NULL);
+   *t += ns;
+   retro_sleep_until_us((retro_time_t)((*t + 999) / 1000));
 }
 
 static bool run(const scenario_t *sc, result_t *r)
@@ -76,7 +81,7 @@ static bool run(const scenario_t *sc, result_t *r)
    long     write_interval   = 16683000L;         /* ns */
    unsigned writes           = sc->seconds * 60;
    unsigned i;
-   struct timespec t;
+   int64_t t;
    void *buf;
 
    memset(r, 0, sizeof(*r));
@@ -102,7 +107,7 @@ static bool run(const scenario_t *sc, result_t *r)
    if (!sc->no_start)
       audio_wasapi.start(ctx, false);
 
-   clock_gettime(CLOCK_MONOTONIC, &t);
+   t = (int64_t)cpu_features_get_time_usec() * 1000;
    for (i = 0; i < writes; i++)
    {
       ssize_t n = audio_wasapi.write(ctx, buf, frames_per_write * frame_bytes);
@@ -378,7 +383,8 @@ static void ac3_bitstream_case(void)
    }
    /* let the pump drain the last bursts */
    {
-      struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); sleep_until(&t, 150000000L);
+      int64_t t = (int64_t)cpu_features_get_time_usec() * 1000;
+      sleep_until(&t, 150000000L);
    }
    audio_wasapi.stop(ctx);
    fake_device_stats(&st);
@@ -474,6 +480,196 @@ done:
    fake_device_configure_channels(0, false);
 }
 
+/* One pacing scenario, checked. */
+static void scenario_case(unsigned i, const scenario_t *sc, unsigned seconds)
+{
+   result_t r;
+   double dropped_pct, unanswered_pct;
+   if (!run(sc, &r))
+   {
+      CHECK(false, "scenario %u: init failed", i);
+      return;
+   }
+   report(sc->name, sc, &r);
+   /* What the driver reports is the setting, within the engine's
+    * rounding, once the setting exceeds the floor the writer's burst
+    * needs. The floor is the driver's rule, restated here so a change
+    * to either side fails this rather than passing by accident. This
+    * writer has audio sync off and does not block, so it gets the
+    * non-blocking floor: a frame at 50 fps plus the 2% rate control
+    * can stretch it plus one frame of slack, never below two periods.
+    * The blocking writer - sync on, frame-synchronous pipeline - gets
+    * a frame plus a period, never below the engine buffer; it is not
+    * exercised here. The period is the one the engine actually runs
+    * at, so an IAudioClient3 stream at 3 ms is floored by the frame,
+    * not by the default period. */
+   if (!sc->exclusive && sc->sh_buffer_length == 0)
+   {
+      unsigned reported_ms  = (unsigned)(r.reported_buffer / r.frame_bytes * 1000 / 48000);
+      unsigned engine_ms    = r.dev.buffer_frames * 1000 / 48000;
+      unsigned period       = r.dev.period_frames;
+      unsigned floor_frames = 48000 / 50 + 48000 / 2000 + 1;
+      unsigned floor_ms;
+      unsigned expect_ms;
+      if (floor_frames < period * 2)
+         floor_frames = period * 2;
+      floor_ms  = floor_frames * 1000 / 48000 + engine_ms;
+      expect_ms = sc->latency_ms > floor_ms ? sc->latency_ms : floor_ms;
+      CHECK(reported_ms <= expect_ms + 4,
+            "scenario %u: reports %u ms against a %u ms setting (floor %u)", i, reported_ms, sc->latency_ms, expect_ms);
+   }
+   if (sc->engine_min_frames)
+   {
+      unsigned want = sc->locked_period_frames ? sc->locked_period_frames : sc->engine_min_frames;
+      CHECK(r.dev.period_frames == want,
+            "scenario %u: engine period %u frames, expected %u (IAudioClient3 path not taken)",
+            i, r.dev.period_frames, want);
+   }
+   dropped_pct    = 100.0 * (double)(r.offered - r.taken) / (double)r.offered;
+   unanswered_pct = r.dev.periods ? 100.0 * r.dev.periods_unanswered / r.dev.periods : 100.0;
+
+   if (sc->no_start)
+   {
+      /* The point is that the device is fed at all without start():
+       * every period answered. An 8 ms fifo against 16.7 ms bursts
+       * drops the remainder of each frame by arithmetic, as the
+       * under-a-frame case above; that is not what is tested here. */
+      CHECK(unanswered_pct < 1.0, "scenario %u (no start): %.2f%% of periods unanswered - the pump is not running", i, unanswered_pct);
+      return;
+   }
+
+   if (sc->exclusive && sc->latency_ms < 20)
+   {
+      /* A buffer smaller than the writer's frame, with audio sync
+       * off: 16 ms against 16.7. The remainder of each frame is
+       * dropped - 4%, by arithmetic - and for the 0.7 ms of each
+       * frame the fifo stands empty a period that lands there goes
+       * unanswered, an underrun any driver would have. The init
+       * log says to set 20 ms or more. Bounded here, not zero. */
+      CHECK(dropped_pct < 6.0, "scenario %u: %.2f%% dropped", i, dropped_pct);
+      CHECK(unanswered_pct < 3.0, "scenario %u: %.2f%% of periods unanswered", i, unanswered_pct);
+      return;
+   }
+
+   /* Once the buffer holds a frame: no period goes unanswered - the
+    * pump's job in exclusive mode, the drain-first write's in shared,
+    * and 3-75% before them - and nothing is dropped past a start-up
+    * transient.
+    *
+    * The bound is not zero, for the harness's own sake: on a loaded
+    * sanitizer box the pump thread is an ordinary thread that can
+    * be held past a period, where on Windows it runs at
+    * time-critical priority. Nor is it a flat percentage, which is
+    * what it was: one scheduling hiccup holds the thread for about
+    * a quantum whatever the period, so it costs one period at
+    * 10 ms and four at 3 ms - and a flat percentage therefore
+    * asks a short-period scenario to survive four times the
+    * scheduling noise. The 3 ms scenarios failed on this box for
+    * that reason and not for any property of the driver.
+    *
+    * So the allowance is stated in hiccups: four of them over the
+    * run, each costing however many periods a quantum spans. That
+    * is the same physical tolerance at every period length. */
+   {
+      double period_ms = r.dev.periods
+            ? (double)seconds * 1000.0 / r.dev.periods : 10.0;
+      double per_hiccup = 15.0 / (period_ms > 0.1 ? period_ms : 0.1);
+      double allow_pct  = r.dev.periods
+            ? 100.0 * (4.0 * per_hiccup) / r.dev.periods : 1.0;
+      if (allow_pct < 1.0)
+         allow_pct = 1.0;
+      CHECK(unanswered_pct < allow_pct,
+            "scenario %u: %.2f%% of periods unanswered, against %.2f%% for four scheduling hiccups at a %.1f ms period",
+            i, unanswered_pct, allow_pct, period_ms);
+      CHECK(dropped_pct < allow_pct,
+            "scenario %u: %.2f%% dropped, against %.2f%%",
+            i, dropped_pct, allow_pct);
+   }
+}
+
+/* The threaded pipeline's consumer against a small exclusive fifo,
+ * audio sync and rate control off: a quarter of the fifo a pass, as
+ * the consumer caps it, against the whole 120 Hz core frame that
+ * set_pass_bytes() lets it hand over. The writer always has audio
+ * here, so the fifo runs deeper with the pass room than without - in
+ * the pipeline priming fixes what is in flight and the room only moves
+ * where it waits. What this measures is the writer's thread: its
+ * passes, its context switches, and that the pump's gated notify
+ * neither loses a wake nor lets a period go unanswered. */
+static void pass_case(unsigned seconds)
+{
+   settings_t *settings = config_get_ptr();
+   int mode;
+   size_t passes[2] = { 0, 0 }, csw[2] = { 0, 0 }, unanswered[2] = { 0, 0 };
+   size_t short_waits[2] = { 0, 0 };
+   printf("pass size, exclusive 8 ms, audio sync off:\n");
+   for (mode = 0; mode < 2; mode++)
+   {
+      unsigned new_rate = 0;
+      size_t   fb, chunk;
+      void    *ctx, *buf;
+      struct rusage ru0, ru1;
+      fake_device_stats_t st;
+      retro_time_t end;
+      fake_device_configure_engine(0, 0);
+      settings->bools.audio_wasapi_exclusive_mode   = true;
+      settings->uints.audio_wasapi_sh_buffer_length = 0;
+      settings->uints.audio_output_sample_rate      = 48000;
+      if (!(ctx = audio_wasapi.init(NULL, 48000, 8, &new_rate)))
+      {
+         CHECK(0, "pass: init failed");
+         return;
+      }
+      fb    = audio_wasapi.use_float(ctx) ? 8 : 4;
+      chunk = audio_wasapi.buffer_size(ctx) / 4;
+      if (chunk < 32 * fb)
+         chunk = 32 * fb;
+      if (mode)
+      {
+         size_t got;
+         CHECK(audio_wasapi.set_pass_bytes != NULL, "pass: no set_pass_bytes");
+         got = audio_wasapi.set_pass_bytes(ctx, 400 * fb);
+         CHECK(got == 400 * fb, "pass: allowed %u bytes of %u", (unsigned)got, (unsigned)(400 * fb));
+         chunk = got;
+      }
+      buf = calloc(1, chunk);
+      audio_wasapi.set_nonblock_state(ctx, true);
+      audio_wasapi.start(ctx, false);
+      getrusage(RUSAGE_THREAD, &ru0);
+      end = cpu_features_get_time_usec() + (retro_time_t)seconds * 1000000;
+      while (cpu_features_get_time_usec() < end)
+      {
+         size_t room = audio_wasapi.wait_writable(ctx, chunk);
+         if (room < chunk)
+         {
+            short_waits[mode]++;
+            continue;
+         }
+         audio_wasapi.write(ctx, buf, chunk);
+         passes[mode]++;
+      }
+      getrusage(RUSAGE_THREAD, &ru1);
+      fake_device_stats(&st);
+      csw[mode]        = (size_t)(ru1.ru_nvcsw - ru0.ru_nvcsw);
+      unanswered[mode] = st.periods_unanswered;
+      if (mode)
+         audio_wasapi.set_pass_bytes(ctx, 0);
+      audio_wasapi.stop(ctx);
+      audio_wasapi.free(ctx);
+      free(buf);
+      printf("   %-13s | %4u frames a pass, %5.0f passes/s, %5.0f writer switches/s, %u short waits, %u of %u periods unanswered\n",
+            mode ? "whole pass" : "fifo quarter", (unsigned)(chunk / fb),
+            passes[mode] / (double)seconds, csw[mode] / (double)seconds,
+            (unsigned)short_waits[mode], st.periods_unanswered, st.periods);
+   }
+   CHECK(passes[1] * 3 < passes[0], "pass: %u passes against %u", (unsigned)passes[1], (unsigned)passes[0]);
+   CHECK(csw[1] * 2 < csw[0], "pass: the writer switched %u times against %u", (unsigned)csw[1], (unsigned)csw[0]);
+   CHECK(!unanswered[1] || unanswered[1] <= unanswered[0], "pass: %u periods unanswered against %u",
+         (unsigned)unanswered[1], (unsigned)unanswered[0]);
+}
+
+static void pass_case_3(void) { pass_case(3); }
+
 int main(int argc, char **argv)
 {
    /* A device like the reporter's Topping: 3 ms minimum period, 10 ms
@@ -501,7 +697,24 @@ int main(int argc, char **argv)
       { 8,  seconds, true,  0,   0,   0,   "exclusive, no start()", true },
       { 64, seconds, false, 0,   0,   0,   "shared, no start()", true },
    };
+   /* PACING_SCENARIO=<n> runs scenario n alone and PACING_SCENARIO=rest
+    * the cases after them, so a runner can take them in parallel: each
+    * runs in real time on next to no CPU. Unset, all of them run. */
+   const char *only = getenv("PACING_SCENARIO");
+   bool        rest = !only || !strcmp(only, "rest");
    unsigned i;
+   const unsigned n_sc = (unsigned)(sizeof(sc) / sizeof(sc[0]));
+   /* PACING_SCENARIO=count prints how many there are, for the runner */
+   if (only && !strcmp(only, "count"))
+   {
+      printf("%u\n", n_sc);
+      return 0;
+   }
+   if (only && !rest && (*only < '0' || *only > '9' || (unsigned)atoi(only) >= n_sc))
+   {
+      printf("PACING_SCENARIO=%s: no such scenario\n", only);
+      return 1;
+   }
    fake_device_configure(48000, 30000, 100000, false);
    /* The endpoint offers both clocks, so frames_consumed() takes the
     * device's position rather than the events the pump saw - which is
@@ -509,121 +722,62 @@ int main(int argc, char **argv)
     * pointer outlived it. */
    fake_device_configure_clock(1, 1);
 
-   for (i = 0; i < sizeof(sc) / sizeof(sc[0]); i++)
+   /* The scenarios run on the wall clock, and a host that holds the
+    * fake device past its deadlines makes it catch up on periods back
+    * to back, which nobody could answer. A scenario that misses its
+    * budget runs again, and fails when three runs in a row miss: the
+    * defects these catch miss on every run. */
+   for (i = 0; i < n_sc; i++)
    {
-      result_t r;
-      double dropped_pct, unanswered_pct;
-      if (!run(&sc[i], &r))
-      {
-         CHECK(false, "scenario %u: init failed", i);
+      unsigned attempt;
+      if (only && (rest || (unsigned)atoi(only) != i))
          continue;
-      }
-      report(sc[i].name, &sc[i], &r);
-      /* What the driver reports is the setting, within the engine's
-       * rounding, once the setting exceeds the floor the writer's burst
-       * needs. The floor is the driver's rule, restated here so a change
-       * to either side fails this rather than passing by accident. This
-       * writer has audio sync off and does not block, so it gets the
-       * non-blocking floor: a frame at 50 fps plus the 2% rate control
-       * can stretch it plus one frame of slack, never below two periods.
-       * The blocking writer - sync on, frame-synchronous pipeline - gets
-       * a frame plus a period, never below the engine buffer; it is not
-       * exercised here. The period is the one the engine actually runs
-       * at, so an IAudioClient3 stream at 3 ms is floored by the frame,
-       * not by the default period. */
-      if (!sc[i].exclusive && sc[i].sh_buffer_length == 0)
+      for (attempt = 1; attempt <= 3; attempt++)
       {
-         unsigned reported_ms  = (unsigned)(r.reported_buffer / r.frame_bytes * 1000 / 48000);
-         unsigned engine_ms    = r.dev.buffer_frames * 1000 / 48000;
-         unsigned period       = r.dev.period_frames;
-         unsigned floor_frames = 48000 / 50 + 48000 / 2000 + 1;
-         unsigned floor_ms;
-         unsigned expect_ms;
-         if (floor_frames < period * 2)
-            floor_frames = period * 2;
-         floor_ms  = floor_frames * 1000 / 48000 + engine_ms;
-         expect_ms = sc[i].latency_ms > floor_ms ? sc[i].latency_ms : floor_ms;
-         CHECK(reported_ms <= expect_ms + 4,
-               "scenario %u: reports %u ms against a %u ms setting (floor %u)", i, reported_ms, sc[i].latency_ms, expect_ms);
-      }
-      if (sc[i].engine_min_frames)
-      {
-         unsigned want = sc[i].locked_period_frames ? sc[i].locked_period_frames : sc[i].engine_min_frames;
-         CHECK(r.dev.period_frames == want,
-               "scenario %u: engine period %u frames, expected %u (IAudioClient3 path not taken)",
-               i, r.dev.period_frames, want);
-      }
-      dropped_pct    = 100.0 * (double)(r.offered - r.taken) / (double)r.offered;
-      unanswered_pct = r.dev.periods ? 100.0 * r.dev.periods_unanswered / r.dev.periods : 100.0;
-
-      if (sc[i].no_start)
-      {
-         /* The point is that the device is fed at all without start():
-          * every period answered. An 8 ms fifo against 16.7 ms bursts
-          * drops the remainder of each frame by arithmetic, as the
-          * under-a-frame case above; that is not what is tested here. */
-         CHECK(unanswered_pct < 1.0, "scenario %u (no start): %.2f%% of periods unanswered - the pump is not running", i, unanswered_pct);
-         continue;
-      }
-
-      if (sc[i].exclusive && sc[i].latency_ms < 20)
-      {
-         /* A buffer smaller than the writer's frame, with audio sync
-          * off: 16 ms against 16.7. The remainder of each frame is
-          * dropped - 4%, by arithmetic - and for the 0.7 ms of each
-          * frame the fifo stands empty a period that lands there goes
-          * unanswered, an underrun any driver would have. The init
-          * log says to set 20 ms or more. Bounded here, not zero. */
-         CHECK(dropped_pct < 6.0, "scenario %u: %.2f%% dropped", i, dropped_pct);
-         CHECK(unanswered_pct < 3.0, "scenario %u: %.2f%% of periods unanswered", i, unanswered_pct);
-         continue;
-      }
-
-      /* Once the buffer holds a frame: no period goes unanswered - the
-       * pump's job in exclusive mode, the drain-first write's in shared,
-       * and 3-75% before them - and nothing is dropped past a start-up
-       * transient.
-       *
-       * The bound is not zero, for the harness's own sake: on a loaded
-       * sanitizer box the pump thread is an ordinary thread that can
-       * be held past a period, where on Windows it runs at
-       * time-critical priority. Nor is it a flat percentage, which is
-       * what it was: one scheduling hiccup holds the thread for about
-       * a quantum whatever the period, so it costs one period at
-       * 10 ms and four at 3 ms - and a flat percentage therefore
-       * asks a short-period scenario to survive four times the
-       * scheduling noise. The 3 ms scenarios failed on this box for
-       * that reason and not for any property of the driver.
-       *
-       * So the allowance is stated in hiccups: four of them over the
-       * run, each costing however many periods a quantum spans. That
-       * is the same physical tolerance at every period length. */
-      {
-         double period_ms = r.dev.periods
-               ? (double)seconds * 1000.0 / r.dev.periods : 10.0;
-         double per_hiccup = 15.0 / (period_ms > 0.1 ? period_ms : 0.1);
-         double allow_pct  = r.dev.periods
-               ? 100.0 * (4.0 * per_hiccup) / r.dev.periods : 1.0;
-         if (allow_pct < 1.0)
-            allow_pct = 1.0;
-         CHECK(unanswered_pct < allow_pct,
-               "scenario %u: %.2f%% of periods unanswered, against %.2f%% for four scheduling hiccups at a %.1f ms period",
-               i, unanswered_pct, allow_pct, period_ms);
-         CHECK(dropped_pct < allow_pct,
-               "scenario %u: %.2f%% dropped, against %.2f%%",
-               i, dropped_pct, allow_pct);
+         unsigned before = failures;
+         fail_tag        = attempt < 3 ? "miss" : "FAIL";
+         scenario_case(i, &sc[i], seconds);
+         if (failures == before)
+            break;
+         if (attempt < 3)
+         {
+            printf("   scenario %u: re-running (attempt %u of 3)\n", i, attempt + 1);
+            failures = before;
+         }
       }
    }
+   fail_tag = "FAIL";
 
    /* The whole point of reading the device's clock: a pump held past
     * its periods stops counting the frames the device played, and a
     * clock does not. The engine keeps playing here while its event
     * goes unsignalled, and frames_consumed() has to follow the
     * device rather than the events nobody received. */
-   clock_vs_events_case();
-   device_clock_case();
-
-   ac3_bitstream_case();
+   if (rest)
+   {
+      /* On the wall clock too, so the same three runs */
+      static void (*const rest_cases[])(void) =
+         { clock_vs_events_case, device_clock_case, ac3_bitstream_case,
+           pass_case_3 };
+      for (i = 0; i < sizeof(rest_cases) / sizeof(rest_cases[0]); i++)
+      {
+         unsigned attempt;
+         for (attempt = 1; attempt <= 3; attempt++)
+         {
+            unsigned before = failures;
+            fail_tag        = attempt < 3 ? "miss" : "FAIL";
+            rest_cases[i]();
+            if (failures == before)
+               break;
+            if (attempt < 3)
+            {
+               printf("   re-running (attempt %u of 3)\n", attempt + 1);
+               failures = before;
+            }
+         }
+      }
+      fail_tag = "FAIL";
+   }
 
    /* Every init took COM up on its thread and every free put it back. */
    CHECK(fake_com_refs() == 0, "COM references left after free: %d", fake_com_refs());

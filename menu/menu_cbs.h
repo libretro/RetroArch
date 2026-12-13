@@ -39,6 +39,8 @@ enum
    ACTION_OK_DL_DROPDOWN_BOX_LIST,
    ACTION_OK_DL_DROPDOWN_BOX_LIST_SPECIAL,
    ACTION_OK_DL_DROPDOWN_BOX_LIST_RESOLUTION,
+   ACTION_OK_DL_DROPDOWN_BOX_LIST_CRT_SUPER_RESOLUTION,
+   ACTION_OK_DL_DROPDOWN_BOX_LIST_HEADSET_REFRESH_RATE,
    ACTION_OK_DL_DROPDOWN_BOX_LIST_AUDIO_DEVICE,
    ACTION_OK_DL_DROPDOWN_BOX_LIST_MIDI_DEVICE,
 #ifdef HAVE_MICROPHONE
@@ -63,6 +65,8 @@ enum
    ACTION_OK_DL_DROPDOWN_BOX_LIST_INPUT_DESCRIPTION,
    ACTION_OK_DL_DROPDOWN_BOX_LIST_INPUT_DESCRIPTION_KBD,
    ACTION_OK_DL_DROPDOWN_BOX_LIST_INPUT_SELECT_RESERVED_DEVICE,
+   ACTION_OK_DL_DROPDOWN_BOX_LIST_INPUT_PLAYS_AS,
+   ACTION_OK_DL_DROPDOWN_BOX_LIST_INPUT_PLAYS_AS_ADD,
 #ifdef ANDROID
    ACTION_OK_DL_DROPDOWN_BOX_LIST_INPUT_SELECT_PHYSICAL_KEYBOARD,
 #endif
@@ -103,9 +107,13 @@ enum
    ACTION_OK_DL_FILE_BROWSER_SELECT_FILE,
    ACTION_OK_DL_FILE_BROWSER_SELECT_DIR,
    ACTION_OK_DL_INPUT_SETTINGS_LIST,
+   ACTION_OK_DL_INPUT_CONTROLLERS_LIST,
+   ACTION_OK_DL_INPUT_HEADSET_CONTROLS_LIST,
    ACTION_OK_DL_INPUT_TURBO_FIRE_SETTINGS_LIST,
    ACTION_OK_DL_INPUT_HAPTIC_FEEDBACK_SETTINGS_LIST,
    ACTION_OK_DL_INPUT_SENSOR_SETTINGS_LIST,
+   ACTION_OK_DL_NETPLAY_REQUEST_DEVICES_LIST,
+   ACTION_OK_DL_NETWORK_REMOTE_USERS_LIST,
    ACTION_OK_DL_REMAPPINGS_PORT_LIST,
    ACTION_OK_DL_INPUT_MENU_SETTINGS_LIST,
    ACTION_OK_DL_DRIVER_SETTINGS_LIST,
@@ -114,11 +122,19 @@ enum
    ACTION_OK_DL_VIDEO_WINDOWED_MODE_SETTINGS_LIST,
    ACTION_OK_DL_VIDEO_SYNCHRONIZATION_SETTINGS_LIST,
    ACTION_OK_DL_VIDEO_OUTPUT_SETTINGS_LIST,
+   ACTION_OK_DL_VIDEO_THREADING_SETTINGS_LIST,
    ACTION_OK_DL_VIDEO_SCALING_SETTINGS_LIST,
    ACTION_OK_DL_VIDEO_HDR_SETTINGS_LIST,
+   ACTION_OK_DL_VIDEO_STEREO_SETTINGS_LIST,
+   ACTION_OK_DL_VIDEO_GAME_SCREENS_SETTINGS_LIST,
+   ACTION_OK_DL_VIDEO_HEADSET_SETTINGS_LIST,
+   ACTION_OK_DL_VIDEO_SCREEN_SETTINGS_LIST,
+   ACTION_OK_DL_VIDEO_HDR_DISPLAY_SETTINGS_LIST,
+   ACTION_OK_DL_VIDEO_DLSS_NR_SETTINGS_LIST,
    ACTION_OK_DL_CRT_SWITCHRES_SETTINGS_LIST,
    ACTION_OK_DL_AUDIO_SETTINGS_LIST,
    ACTION_OK_DL_AUDIO_OUTPUT_SETTINGS_LIST,
+   ACTION_OK_DL_AUDIO_THREADING_SETTINGS_LIST,
 #ifdef HAVE_MICROPHONE
    ACTION_OK_DL_MICROPHONE_SETTINGS_LIST,
 #endif
@@ -152,6 +168,7 @@ enum
    ACTION_OK_DL_ACCOUNTS_FACEBOOK_LIST,
    ACTION_OK_DL_ACCOUNTS_KICK_LIST,
    ACTION_OK_DL_USER_BINDS_LIST,
+   ACTION_OK_DL_INPUT_PORT_CONTROLLERS_LIST,
    ACTION_OK_DL_CONTENT_LIST,
    ACTION_OK_DL_REMAP_FILE,
    ACTION_OK_DL_OVERRIDE_FILE,
@@ -208,6 +225,9 @@ enum
 #ifdef HAVE_SMBCLIENT
    ACTION_OK_DL_SMB_CLIENT_SETTINGS_LIST,
 #endif
+#ifdef HAVE_NFSCLIENT
+   ACTION_OK_DL_NFS_CLIENT_SETTINGS_LIST,
+#endif
    ACTION_OK_DL_ACCESSIBILITY_SETTINGS_LIST,
    ACTION_OK_DL_USER_INTERFACE_SETTINGS_LIST,
    ACTION_OK_DL_POWER_MANAGEMENT_SETTINGS_LIST,
@@ -215,6 +235,7 @@ enum
    ACTION_OK_DL_CPU_POLICY_SETTINGS_LIST,
    ACTION_OK_DL_MENU_SOUNDS_LIST,
    ACTION_OK_DL_MENU_FILE_BROWSER_SETTINGS_LIST,
+   ACTION_OK_DL_MEDIA_PLAYER_SETTINGS_LIST,
    ACTION_OK_DL_RETRO_ACHIEVEMENTS_SETTINGS_LIST,
    ACTION_OK_DL_CHEEVOS_APPEARANCE_SETTINGS_LIST,
    ACTION_OK_DL_CHEEVOS_VISIBILITY_SETTINGS_LIST,
@@ -235,6 +256,7 @@ enum
    ACTION_OK_DL_DIRECTORY_SETTINGS_LIST,
    ACTION_OK_DL_PRIVACY_SETTINGS_LIST,
    ACTION_OK_DL_MIDI_SETTINGS_LIST,
+   ACTION_OK_DL_CAMERA_SETTINGS_LIST,
    ACTION_OK_DL_LOAD_DISC_LIST,
    ACTION_OK_DL_DUMP_DISC_LIST,
 #ifdef HAVE_LAKKA
@@ -244,6 +266,7 @@ enum
    ACTION_OK_DL_CONTENT_SETTINGS,
    ACTION_OK_DL_CDROM_INFO_DETAIL_LIST,
    ACTION_OK_DL_RGUI_MENU_THEME_PRESET,
+   ACTION_OK_DL_VULKAN_DRIVER,
    ACTION_OK_DL_MANUAL_CONTENT_SCAN_LIST,
    ACTION_OK_DL_MANUAL_CONTENT_SCAN_DAT_FILE,
    ACTION_OK_DL_CORE_RESTORE_BACKUP_LIST,
@@ -276,25 +299,31 @@ int generic_action_cheat_toggle(size_t idx, unsigned type, const char *label,
 int action_ok_path_use_directory(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx);
 
-/**
- * @brief Open a Content Downloader category list
- *
- * Fetches the remote 'cores/.index-dirs' index and pushes the list of
- * content sub-folders to the menu.
- *
- * @param path Path of the originating menu entry (unused for this list)
- * @param label Label of the originating menu entry (unused for this list)
- * @param type Type of the originating menu entry
- * @param idx Index of the originating menu entry
- * @param entry_idx Entry index of the originating menu entry
- * @return 0 on success
- */
-int action_ok_core_content_dirs_list(const char *path,
-      const char *label, unsigned type, size_t idx, size_t entry_idx);
+void action_ok_manual_content_scan_set_dir(const char *content_dir);
+
+bool action_ok_manual_content_scan_dir_browsing(void);
 
 void input_keyboard_mapping_bits(unsigned mode, unsigned key);
 
 unsigned libretro_device_get_size(unsigned *devices, size_t devices_size, unsigned port);
+
+/* Loads the remap file at @path, handing the core the device types it
+ * sets. */
+bool menu_remap_file_load(const char *path);
+
+/* Saves the remaps as @name in the core's remap folder. */
+int menu_remap_file_save_as(const char *name);
+
+/* Loads override file @path in place of the overrides in effect,
+ * keeping which pad plays as which player. */
+bool menu_override_file_load(const char *path);
+
+/* Saves the settings that differ from the config as override @name,
+ * telling the outcome as the menu does: 1 saved, 0 or -1 not. */
+int menu_override_file_save_as(const char *name);
+
+/* Saves the menu shader as preset @name, telling the outcome. */
+bool menu_shader_preset_save_as(const char *name);
 
 /* End of function callbacks */
 
@@ -336,6 +365,12 @@ int menu_cbs_init_bind_info(menu_file_list_cbs_t *cbs,
 int menu_cbs_init_bind_start(menu_file_list_cbs_t *cbs,
       const char *path, const char *label, unsigned type, size_t idx);
 
+int menu_cbs_init_bind_drag(menu_file_list_cbs_t *cbs,
+      const char *path, const char *label, unsigned type, size_t idx);
+
+int menu_cbs_init_bind_drop(menu_file_list_cbs_t *cbs,
+      const char *path, const char *label, unsigned type, size_t idx);
+
 int menu_cbs_init_bind_cancel(menu_file_list_cbs_t *cbs,
       const char *path,
       const char *label, size_t lbl_len,
@@ -368,12 +403,21 @@ int action_scan_file(const char *path,
       const char *label, unsigned type, size_t idx);
 #endif
 
+/* Loads menu->scratch2_buf (directory) + menu->scratch_buf (file),
+ * detecting the core. */
+int action_ok_load_archive_detect_core(const char *path,
+      const char *label, unsigned type, size_t idx, size_t entry_idx);
+
 int action_ok_core_option_dropdown_list(const char *path,
       const char *label, unsigned type, size_t idx, size_t entry_idx);
 
 void cb_generic_download(retro_task_t *task,
       void *task_data,
       void *user_data, const char *err);
+
+#ifdef HAVE_NETWORKING
+int action_ok_download_bundle(enum msg_hash_enums enum_idx);
+#endif
 
 RETRO_END_DECLS
 

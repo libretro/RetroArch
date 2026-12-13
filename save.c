@@ -24,6 +24,9 @@
 #include <streams/file_stream.h>
 #include <streams/rzip_stream.h>
 #include <rthreads/rthreads.h>
+#ifdef HAVE_THREADS
+#include <rthreads/retro_eventcount.h>
+#endif
 #include <retro_atomic.h>
 #include <file/file_path.h>
 #include <string/stdstring.h>
@@ -36,6 +39,7 @@
 #include "content.h"
 #include "core.h"
 #include "core_info.h"
+#include "core_instance.h"
 #include "file_path_special.h"
 #include "msg_hash.h"
 #include "runloop.h"
@@ -61,190 +65,167 @@ struct autosave_st
 {
    autosave_t **list;
    unsigned num;
-};
-
-enum autosave_flags
-{
-   AUTOSAVE_FLAG_COMPRESS_FILES = (1 << 1),
-   AUTOSAVE_FLAG_DIRTY          = (1 << 2)
+   unsigned depth;
 };
 
 struct autosave
 {
-   /* The core's frame, published rather than locked: the main thread
-    * makes this odd before retro_run() and even after the post-core
-    * work, with a plain release store - no mutex, no read-modify-write
-    * - and the worker reads it either side of its snapshot. A snapshot
-    * that overlaps a frame may be torn, and the sequence is how that
-    * is noticed; it is dropped and retried. The main thread used to
-    * take every handle's mutex around retro_run(): a lock held across
-    * core execution, whose cache line moved between the emulation
-    * thread and the storage worker every frame. */
-   retro_atomic_size_t frame_seq;
    void *buffer;
+   void *snapshot;
    const void *retro_buffer;
    char *path;
-   slock_t *lock;
-   slock_t *cond_lock;
-   scond_t *cond;
    sthread_t *thread;
    size_t bufsize;
+   /* What the worker sleeps on: the copy it asked for, the end of its
+    * interval, or quit. */
+   retro_eventcount_t ec;
    unsigned interval;
-   /* Guarded by 'lock'.  AUTOSAVE_FLAG_QUIT is deliberately NOT kept
-    * here: it is guarded by cond_lock, and two locks protecting
-    * different bits of one byte do not protect the byte -- the
-    * read-modify-write covers all of it. */
-   uint8_t flags;
-   /* Guarded by cond_lock. */
-   uint8_t quit;
+   /* Only the main thread reads live SRAM. The worker requests a copy
+    * and waits until autosave_check() has made it and cleared this. */
+   retro_atomic_int_t snapshot_requested;
+   retro_atomic_int_t quit;
+   bool compress;
+   bool ec_inited;
 };
 
 static struct autosave_st autosave_state;
+#endif
 
+/* A console's saves: console 0's are the statics */
+struct save_console
+{
+   struct string_list **files;
+#ifdef HAVE_THREADS
+   struct autosave_st *autosave;
+#endif
+};
 
-/**
- * autosave_thread:
- * @data            : pointer to autosave object
- *
- * Callback function for (threaded) autosave.
- *
- * Performance notes:
- *  - The dirty flag allows an early-out when the core
- *    has not touched SRAM since last check, avoiding a
- *    full memcmp on every wake-up.
- *  - When a comparison is needed we scan word-at-a-time
- *    to locate the first differing region, then only
- *    memcmp/memcpy from that point onward.
- *  - The file write happens entirely outside the lock,
- *    so the core is never stalled on disk I/O.
- **/
+/* Consoles 1+: the record and what it points at */
+struct save_console_own
+{
+   struct save_console save;
+   struct string_list *files;
+#ifdef HAVE_THREADS
+   struct autosave_st autosave;
+#endif
+};
+
+static struct save_console save_console_main = {
+   &task_save_files
+#ifdef HAVE_THREADS
+   , &autosave_state
+#endif
+};
+
+/* Records of consoles 1+: none outside a session */
+static unsigned save_console_records;
+
+/* The loops' end: console 0 alone outside a session */
+static unsigned save_console_end(void)
+{
+   return save_console_records ? RUNLOOP_CONSOLES : 1;
+}
+
+/* NULL for a console that is not up */
+static struct save_console *save_console_get(unsigned console)
+{
+   if (!console)
+      return &save_console_main;
+#ifdef CORE_INSTANCE_HAVE_CONSOLES
+   if (console < RUNLOOP_CONSOLES)
+      return runloop_state_get_ptr()->consoles[console].save;
+#endif
+   return NULL;
+}
+
+static struct string_list **save_console_files(unsigned console)
+{
+   struct save_console *save = save_console_get(console);
+   return save ? save->files : NULL;
+}
+
+#ifdef HAVE_THREADS
+static bool autosave_quitting(autosave_t *save)
+{
+   return retro_atomic_load_acquire_int(&save->quit) != 0;
+}
+
 static void autosave_thread(void *data)
 {
    autosave_t *save = (autosave_t*)data;
+   bool retry_write = false;
 
-   for (;;)
+   while (!autosave_quitting(save))
    {
-      bool differ       = false;
-      bool compress     = false;
-      size_t seq_before = 0;
-
-      /* Taken outside the frame, without the main thread's help: read
-       * the sequence, take the snapshot, read it again. Odd means the
-       * core is running now; a change means a frame began or ended
-       * while it was taken. */
-      seq_before = retro_atomic_load_acquire_size(&save->frame_seq);
-
-      slock_lock(save->lock);
-
-      /* Fast path: if the core hasn't signalled a write
-       * since our last check, skip the expensive memcmp.
-       * Falls back to full comparison if the dirty flag
-       * was never set (conservative default). */
-      if (!(seq_before & 1) && (save->flags & AUTOSAVE_FLAG_DIRTY))
+      /* Ask for a copy and wait until the main thread has made it. */
+      retro_atomic_store_release_int(&save->snapshot_requested, 1);
+      for (;;)
       {
-         const size_t word_size = sizeof(size_t);
-         const size_t aligned   = save->bufsize / word_size;
-         const size_t remainder = save->bufsize % word_size;
-         const size_t *src_w    = (const size_t*)save->retro_buffer;
-         const size_t *dst_w    = (const size_t*)save->buffer;
-         size_t offset          = 0;
-         size_t i;
-
-         /* Word-at-a-time scan to find first difference.
-          * Avoids touching the entire buffer when only
-          * a small region changed (common for SRAM). */
-         for (i = 0; i < aligned; i++)
+         int key;
+         if (     autosave_quitting(save)
+               || !retro_atomic_load_acquire_int(&save->snapshot_requested))
+            break;
+         key = retro_eventcount_prepare_wait(&save->ec);
+         if (     autosave_quitting(save)
+               || !retro_atomic_load_acquire_int(&save->snapshot_requested))
          {
-            if (src_w[i] != dst_w[i])
-            {
-               differ = true;
-               offset = i * word_size;
-               break;
-            }
+            retro_eventcount_cancel_wait(&save->ec);
+            break;
          }
-
-         /* Check trailing bytes if no word-level diff found */
-         if (!differ && remainder > 0)
-         {
-            const unsigned char *src_b =
-               (const unsigned char*)save->retro_buffer + aligned * word_size;
-            const unsigned char *dst_b =
-               (const unsigned char*)save->buffer + aligned * word_size;
-            if (memcmp(dst_b, src_b, remainder) != 0)
-            {
-               differ = true;
-               offset = aligned * word_size;
-            }
-         }
-
-         /* Only copy from first difference onward */
-         if (differ)
-            memcpy((unsigned char*)save->buffer + offset,
-                   (const unsigned char*)save->retro_buffer + offset,
-                   save->bufsize - offset);
-
-         /* Clear dirty flag regardless — we've checked */
-         save->flags &= ~AUTOSAVE_FLAG_DIRTY;
+         retro_eventcount_commit_wait(&save->ec, key);
       }
 
-      /* COMPRESS_FILES never changes after autosave_new(), but it
-       * shares the byte with DIRTY, which the main thread sets under
-       * this lock.  Sample it here rather than reading save->flags
-       * again once the lock is dropped. */
-      compress = (save->flags & AUTOSAVE_FLAG_COMPRESS_FILES) != 0;
+      if (autosave_quitting(save))
+         break;
 
-      slock_unlock(save->lock);
-
-      /* A frame began or ended while the snapshot was taken: part of
-       * it may be from before that frame and part from after. Drop it
-       * and leave the buffer dirty, so the next interval retries; the
-       * file is only ever written from a snapshot known whole. */
-      if (differ && retro_atomic_load_acquire_size(&save->frame_seq) != seq_before)
-      {
-         differ = false;
-         slock_lock(save->lock);
-         save->flags |= AUTOSAVE_FLAG_DIRTY;
-         slock_unlock(save->lock);
-      }
-
-      if (differ)
+      /* The snapshot remains ours until the next request. Keep the
+       * last written image unchanged if opening or writing fails. */
+      if (retry_write ||
+            memcmp(save->buffer, save->snapshot, save->bufsize) != 0)
       {
          intfstream_t *file = NULL;
+         retry_write = true;
 
-         if (compress)
+         if (save->compress)
             file = intfstream_open_rzip_file(save->path,
                   RETRO_VFS_FILE_ACCESS_WRITE);
          else
             file = intfstream_open_file(save->path,
-                  RETRO_VFS_FILE_ACCESS_WRITE, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+                  RETRO_VFS_FILE_ACCESS_WRITE, RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
 
          if (file)
          {
-            intfstream_write(file, save->buffer, save->bufsize);
-            intfstream_flush(file);
-            intfstream_close(file);
+            bool written = intfstream_write(file, save->snapshot,
+                  save->bufsize) == (int64_t)save->bufsize;
+            if (intfstream_flush(file) != 0)
+               written = false;
+            if (intfstream_close(file) != 0)
+               written = false;
             free(file);
+            if (written)
+            {
+               memcpy(save->buffer, save->snapshot, save->bufsize);
+               retry_write = false;
+            }
          }
       }
 
-      slock_lock(save->cond_lock);
-
-      if (save->quit)
+      /* Rest an interval. Nothing but quit notifies while no copy is
+       * asked for, so a wake before it runs out is quit's. */
+      if (save->interval)
       {
-         slock_unlock(save->cond_lock);
-         break;
-      }
-
-      scond_wait_timeout(save->cond,
-            save->cond_lock,
+         int key = retro_eventcount_prepare_wait(&save->ec);
+         if (autosave_quitting(save))
+            retro_eventcount_cancel_wait(&save->ec);
+         else
+            retro_eventcount_commit_wait_timeout(&save->ec, key,
 #if defined(_MSC_VER) && _MSC_VER <= 1200
-            save->interval * 1000000
+                  save->interval * 1000000
 #else
-            save->interval * 1000000LL
+                  save->interval * 1000000LL
 #endif
-            );
-
-      slock_unlock(save->cond_lock);
+                  );
+      }
    }
 }
 
@@ -269,18 +250,16 @@ static autosave_t *autosave_new(const char *path,
    if (!handle)
       return NULL;
 
-   handle->flags                 = AUTOSAVE_FLAG_DIRTY;
-   handle->quit                  = 0;
+   handle->compress              = compress;
+   handle->ec_inited             = false;
+   retro_atomic_int_init(&handle->quit, 0);
+   retro_atomic_int_init(&handle->snapshot_requested, 0);
    handle->bufsize               = len;
    handle->interval              = interval;
    handle->buffer                = NULL;
-   handle->lock                  = NULL;
-   handle->cond_lock             = NULL;
-   handle->cond                  = NULL;
+   handle->snapshot              = NULL;
    handle->thread                = NULL;
 
-   if (compress)
-      handle->flags             |= AUTOSAVE_FLAG_COMPRESS_FILES;
    handle->retro_buffer          = data;
    /* Own the path string rather than borrowing it. The caller's
     * path comes from task_save_files->elems[i].data, freed by
@@ -306,19 +285,16 @@ static autosave_t *autosave_new(const char *path,
 
    memcpy(handle->buffer, handle->retro_buffer, handle->bufsize);
 
-   handle->lock                  = slock_new();
-   handle->cond_lock             = slock_new();
-   handle->cond                  = scond_new();
+   handle->snapshot              = malloc(len);
+   if (handle->snapshot)
+      handle->ec_inited          = retro_eventcount_init(&handle->ec);
 
-   if (!handle->lock || !handle->cond_lock || !handle->cond)
+   if (!handle->snapshot || !handle->ec_inited)
    {
       RARCH_ERR("[SRAM] Failed to initialize autosave synchronization primitives.\n");
-      if (handle->lock)
-         slock_free(handle->lock);
-      if (handle->cond_lock)
-         slock_free(handle->cond_lock);
-      if (handle->cond)
-         scond_free(handle->cond);
+      free(handle->snapshot);
+      if (handle->ec_inited)
+         retro_eventcount_free(&handle->ec);
       free(handle->path);
       free(handle->buffer);
       free(handle);
@@ -330,9 +306,8 @@ static autosave_t *autosave_new(const char *path,
    if (!handle->thread)
    {
       RARCH_ERR("[SRAM] Failed to create autosave thread.\n");
-      slock_free(handle->lock);
-      slock_free(handle->cond_lock);
-      scond_free(handle->cond);
+      free(handle->snapshot);
+      retro_eventcount_free(&handle->ec);
       free(handle->path);
       free(handle->buffer);
       free(handle);
@@ -350,15 +325,12 @@ static autosave_t *autosave_new(const char *path,
  **/
 static void autosave_free(autosave_t *handle)
 {
-   slock_lock(handle->cond_lock);
-   handle->quit  = 1;
-   slock_unlock(handle->cond_lock);
-   scond_signal(handle->cond);
+   retro_atomic_store_release_int(&handle->quit, 1);
+   retro_eventcount_notify(&handle->ec);
    sthread_join(handle->thread);
 
-   slock_free(handle->lock);
-   slock_free(handle->cond_lock);
-   scond_free(handle->cond);
+   free(handle->snapshot);
+   retro_eventcount_free(&handle->ec);
 
    if (handle->buffer)
       free(handle->buffer);
@@ -371,32 +343,36 @@ static void autosave_free(autosave_t *handle)
    free(handle);
 }
 
-bool autosave_init(bool compress_files, unsigned autosave_interval)
+static bool autosave_init_console(unsigned console,
+      struct save_console *save,
+      bool compress_files, unsigned autosave_interval)
 {
    unsigned i;
    autosave_t **list          = NULL;
+   struct string_list *files  = *save->files;
+   struct autosave_st *st     = save->autosave;
 
-   if (autosave_interval < 1 || !task_save_files)
+   if (autosave_interval < 1 || !files)
       return false;
 
    if (!(list = (autosave_t**)
-      calloc(task_save_files->size,
-            sizeof(*autosave_state.list))))
+      calloc(files->size,
+            sizeof(*st->list))))
       return false;
 
-   autosave_state.list = list;
-   autosave_state.num  = (unsigned)task_save_files->size;
+   st->list = list;
+   st->num  = (unsigned)files->size;
 
-   for (i = 0; i < task_save_files->size; i++)
+   for (i = 0; i < files->size; i++)
    {
       retro_ctx_memory_info_t mem_info;
       autosave_t *auto_st = NULL;
-      const char *path    = task_save_files->elems[i].data;
-      unsigned    type    = task_save_files->elems[i].attr.i;
+      const char *path    = files->elems[i].data;
+      unsigned    type    = files->elems[i].attr.i;
 
       mem_info.id         = type;
 
-      core_get_memory(&mem_info);
+      core_get_memory_console(console, &mem_info);
 
       if (mem_info.size == 0)
          continue;
@@ -411,113 +387,119 @@ bool autosave_init(bool compress_files, unsigned autosave_interval)
          continue;
       }
 
-      autosave_state.list[i] = auto_st;
+      st->list[i] = auto_st;
    }
 
    return true;
 }
 
-void autosave_deinit(void)
+bool autosave_init(bool compress_files, unsigned autosave_interval)
+{
+   unsigned console;
+   struct save_console *save;
+   bool ret = autosave_init_console(0, &save_console_main,
+         compress_files, autosave_interval);
+
+   for (console = 1; ret && console < save_console_end(); console++)
+      if ((save = save_console_get(console)))
+         autosave_init_console(console, save, compress_files,
+               autosave_interval);
+   return ret;
+}
+
+static void autosave_deinit_console(struct autosave_st *st)
 {
    unsigned i;
 
-   for (i = 0; i < autosave_state.num; i++)
+   for (i = 0; i < st->num; i++)
    {
-      autosave_t *handle = autosave_state.list[i];
+      autosave_t *handle = st->list[i];
       if (handle)
          autosave_free(handle);
-      autosave_state.list[i] = NULL;
+      st->list[i] = NULL;
    }
 
-   free(autosave_state.list);
+   free(st->list);
 
-   autosave_state.list     = NULL;
-   autosave_state.num      = 0;
+   st->list     = NULL;
+   st->num      = 0;
 }
 
-/**
- * autosave_lock:
- *
- * Lock autosave.
- **/
+void autosave_deinit(void)
+{
+   unsigned console;
+   struct save_console *save;
+
+   for (console = 0; console < save_console_end(); console++)
+      if ((save = save_console_get(console)))
+         autosave_deinit_console(save->autosave);
+}
+
 void autosave_lock(void)
 {
+   unsigned console;
+   struct save_console *save;
+
+   for (console = 0; console < save_console_end(); console++)
+      if ((save = save_console_get(console)))
+         save->autosave->depth++;
+}
+
+static void autosave_check_console(struct autosave_st *st)
+{
    unsigned i;
 
-   for (i = 0; i < autosave_state.num; i++)
+   if (st->depth)
+      return;
+
+   for (i = 0; i < st->num; i++)
    {
-      autosave_t *handle = autosave_state.list[i];
-      if (handle)
-      {
-         /* Odd: the core is running, and any snapshot overlapping
-          * this window is discarded by the worker. */
-         size_t seq = retro_atomic_load_acquire_size(&handle->frame_seq);
-         retro_atomic_store_release_size(&handle->frame_seq, seq + 1);
-      }
+      autosave_t *handle = st->list[i];
+      if (!handle)
+         continue;
+      /* The worker asked and is waiting: the snapshot is ours to fill
+       * until the flag clears. */
+      if (!retro_atomic_load_acquire_int(&handle->snapshot_requested))
+         continue;
+      memcpy(handle->snapshot, handle->retro_buffer, handle->bufsize);
+      retro_atomic_store_release_int(&handle->snapshot_requested, 0);
+      retro_eventcount_notify(&handle->ec);
    }
 }
 
-/**
- * autosave_unlock:
- *
- * Unlocks autosave.
- * Also marks all buffers as dirty, since the core
- * may have written to SRAM while holding the lock.
- **/
+void autosave_check(void)
+{
+   unsigned console;
+   struct save_console *save;
+
+   for (console = 0; console < save_console_end(); console++)
+      if ((save = save_console_get(console)))
+         autosave_check_console(save->autosave);
+}
+
 void autosave_unlock(void)
 {
-   unsigned i;
+   unsigned console;
+   struct save_console *save;
 
-   for (i = 0; i < autosave_state.num; i++)
-   {
-      autosave_t *handle = autosave_state.list[i];
-      if (handle)
-      {
-         /* Even: the frame is over and the buffer is stable until the
-          * next one begins. The dirty bit is set here without the
-          * mutex - the worker only clears it, and a lost update costs
-          * one more comparison, never a missed save: the write below
-          * is driven by the comparison, not by the bit. */
-         size_t seq = retro_atomic_load_acquire_size(&handle->frame_seq);
-         handle->flags |= AUTOSAVE_FLAG_DIRTY;
-         retro_atomic_store_release_size(&handle->frame_seq, seq + 1);
-      }
-   }
+   for (console = 0; console < save_console_end(); console++)
+      if (     (save = save_console_get(console))
+            && save->autosave->depth && !--save->autosave->depth)
+         autosave_check_console(save->autosave);
 }
 
-/**
- * autosave_mark_dirty:
- *
- * Marks all autosave buffers as dirty so the
- * autosave thread will compare and flush on
- * next wake-up.  Call after any SRAM write
- * that does not go through autosave_lock/unlock.
- **/
-void autosave_mark_dirty(void)
-{
-   unsigned i;
-
-   for (i = 0; i < autosave_state.num; i++)
-   {
-      autosave_t *handle = autosave_state.list[i];
-      if (handle)
-      {
-         slock_lock(handle->lock);
-         handle->flags |= AUTOSAVE_FLAG_DIRTY;
-         slock_unlock(handle->lock);
-      }
-   }
-}
 #endif
 
-static bool content_get_memory(retro_ctx_memory_info_t *mem_info,
-      struct ram_type *ram, unsigned slot)
+static bool content_get_memory(unsigned console,
+      retro_ctx_memory_info_t *mem_info, struct ram_type *ram, unsigned slot)
 {
-   ram->type     = task_save_files->elems[slot].attr.i;
-   ram->path     = task_save_files->elems[slot].data;
+   struct string_list *files = *save_console_files(console);
+
+   ram->type     = files->elems[slot].attr.i;
+   ram->path     = files->elems[slot].data;
    mem_info->id  = ram->type;
 
-   core_get_memory(mem_info);
+   core_get_memory_console(console, mem_info);
 
    if (!mem_info->data || mem_info->size == 0)
       return false;
@@ -527,11 +509,12 @@ static bool content_get_memory(retro_ctx_memory_info_t *mem_info,
 
 /**
  * content_load_ram_file:
- * @slot             : index into task_save_files
+ * @console          : session console, 0 without a session
+ * @slot             : index into its save list
  *
  * Load a RAM state from disk to memory.
  */
-static bool content_load_ram_file(unsigned slot)
+static bool content_load_ram_file(unsigned console, unsigned slot)
 {
    int64_t rc;
    struct ram_type ram;
@@ -539,7 +522,7 @@ static bool content_load_ram_file(unsigned slot)
    void *buf        = NULL;
    bool success     = false;
 
-   if (!content_get_memory(&mem_info, &ram, slot))
+   if (!content_get_memory(console, &mem_info, &ram, slot))
       return false;
 
    /* On first run of content, SRAM file will
@@ -604,6 +587,8 @@ static bool dump_to_file_desperate(const void *data,
       time_t time_;
       struct tm tm_;
 
+      /* rtime_localtime leaves tm_ unwritten when localtime() fails */
+      memset(&tm_, 0, sizeof(tm_));
       time(&time_);
       rtime_localtime(&time_, &tm_);
       _len += strlcpy_lit(path  + _len, "/RetroArch-recovery-", sizeof(path) - _len);
@@ -632,19 +617,21 @@ static bool dump_to_file_desperate(const void *data,
 
 /**
  * content_save_ram_file:
- * @slot             : index into task_save_files
+ * @console          : session console, 0 without a session
+ * @slot             : index into its save list
  * @compress         : whether to use rzip compression
  *
  * Save a RAM state from memory to disk.
  * Skips the write if the on-disk content already
  * matches memory (common when autosave has been active).
  */
-static bool content_save_ram_file(unsigned slot, bool compress)
+static bool content_save_ram_file(unsigned console, unsigned slot,
+      bool compress)
 {
    struct ram_type ram;
    retro_ctx_memory_info_t mem_info;
 
-   if (!content_get_memory(&mem_info, &ram, slot))
+   if (!content_get_memory(console, &mem_info, &ram, slot))
       return false;
 
    /* Quick check: if the file already exists and matches
@@ -688,17 +675,21 @@ static bool content_save_ram_file(unsigned slot, bool compress)
          msg_hash_to_str(MSG_TO),
          ram.path);
 
+   /* Write via a temporary file, so a crash or power loss mid-save
+    * leaves the previous save intact instead of a truncated one. */
 #if defined(HAVE_COMPRESSION)
    if (compress)
    {
-      if (!rzipstream_write_file(
-            ram.path, mem_info.data, mem_info.size))
+      char tmp_path[PATH_MAX_LENGTH];
+      if (     !filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), ram.path)
+            || !content_finish_tmp(ram.path, rzipstream_write_file(
+                  tmp_path, mem_info.data, mem_info.size)))
          goto fail;
    }
    else
 #endif
    {
-      if (!filestream_write_file(
+      if (!filestream_write_file_atomic(
             ram.path, mem_info.data, mem_info.size))
          goto fail;
    }
@@ -724,22 +715,45 @@ fail:
 }
 
 bool event_save_files(bool is_sram_used, bool compress_files,
-      const char *path_cheat_database)
+      const char *path_cheat_database, const char *path_cheat_user)
 {
    unsigned i;
+   unsigned console;
+   struct string_list **files;
+   bool ret = true;
 #ifdef HAVE_CHEATS
-   cheat_manager_save_game_specific_cheats(path_cheat_database);
+   cheat_manager_save_game_specific_cheats(path_cheat_database,
+         path_cheat_user);
 #endif
    if (!task_save_files || !is_sram_used)
       return false;
-   for (i = 0; i < task_save_files->size; i++)
-      content_save_ram_file(i, compress_files);
-   return true;
+   for (console = 0; console < save_console_end(); console++)
+      if ((files = save_console_files(console)) && *files)
+         for (i = 0; i < (*files)->size; i++)
+            if (!content_save_ram_file(console, i, compress_files))
+               ret = false;
+   return ret;
+}
+
+bool event_load_save_files_console(unsigned console,
+      bool is_sram_load_disabled)
+{
+   unsigned i;
+   bool ret                   = false;
+   struct string_list **files = save_console_files(console);
+
+   if (!files || !*files || is_sram_load_disabled)
+      return false;
+
+   for (i = 0; i < (*files)->size; i++)
+      ret |= content_load_ram_file(console, i);
+
+   return ret;
 }
 
 bool event_load_save_files(bool is_sram_load_disabled)
 {
-   unsigned i;
+   unsigned console;
    bool ret = false;
 
    if (!task_save_files || is_sram_load_disabled)
@@ -748,8 +762,8 @@ bool event_load_save_files(bool is_sram_load_disabled)
    /* Report a successful load operation if
     * any type of RAM file is found and
     * processed correctly */
-   for (i = 0; i < task_save_files->size; i++)
-      ret |= content_load_ram_file(i);
+   for (console = 0; console < save_console_end(); console++)
+      ret |= event_load_save_files_console(console, false);
 
    return ret;
 }
@@ -777,13 +791,17 @@ bool event_load_save_files(bool is_sram_load_disabled)
 bool content_savefile_is_live(const char *path)
 {
    size_t i;
+   unsigned console;
+   struct string_list **files;
 
    if (!task_save_files || string_is_empty(path))
       return false;
 
-   for (i = 0; i < task_save_files->size; i++)
-      if (string_is_equal_noncase(task_save_files->elems[i].data, path))
-         return true;
+   for (console = 0; console < save_console_end(); console++)
+      if ((files = save_console_files(console)) && *files)
+         for (i = 0; i < (*files)->size; i++)
+            if (string_is_equal_noncase((*files)->elems[i].data, path))
+               return true;
 
    return false;
 }
@@ -819,5 +837,78 @@ void path_init_savefile_new(void)
 void *savefile_ptr_get(void)
 {
    return task_save_files;
+}
+
+struct save_console *save_console_new(void)
+{
+   struct save_console_own *own = (struct save_console_own*)
+      calloc(1, sizeof(*own));
+
+   if (!own)
+      return NULL;
+   own->save.files    = &own->files;
+#ifdef HAVE_THREADS
+   own->save.autosave = &own->autosave;
+#endif
+   save_console_records++;
+   return &own->save;
+}
+
+void save_console_free(struct save_console *save)
+{
+   if (!save)
+      return;
+#ifdef HAVE_THREADS
+   autosave_deinit_console(save->autosave);
+#endif
+   string_list_free(*save->files);
+   save_console_records--;
+   /* the first member of its save_console_own */
+   free(save);
+}
+
+void *savefile_ptr_get_console(unsigned console)
+{
+   struct string_list **files = save_console_files(console);
+   return files ? *files : NULL;
+}
+
+void path_init_savefile_new_console(unsigned console)
+{
+   struct string_list **files = save_console_files(console);
+   if (files)
+      *files = string_list_new();
+}
+
+void path_init_savefile_rtc_console(unsigned console,
+      const char *savefile_path)
+{
+   union string_list_elem_attr attr;
+   char savefile_name_rtc[PATH_MAX_LENGTH];
+   struct string_list *files = (struct string_list*)
+      savefile_ptr_get_console(console);
+
+   if (!files)
+      return;
+
+   attr.i = RETRO_MEMORY_SAVE_RAM;
+   string_list_append(files, savefile_path, attr);
+
+   /* Infer .rtc save path from save RAM path. */
+   attr.i = RETRO_MEMORY_RTC;
+   fill_pathname(savefile_name_rtc,
+         savefile_path, ".rtc",
+         sizeof(savefile_name_rtc));
+   string_list_append(files, savefile_name_rtc, attr);
+}
+
+void path_deinit_savefile_console(unsigned console)
+{
+   struct string_list **files = save_console_files(console);
+   if (files)
+   {
+      string_list_free(*files);
+      *files = NULL;
+   }
 }
 

@@ -22,7 +22,6 @@
 #include <windows.h>
 
 #include <compat/strl.h>
-#include <retro_timers.h>
 
 #include "win32_modeline.h"
 #include "../../verbosity.h"
@@ -69,7 +68,6 @@ typedef struct
    video_modeline_t user_mode;
    ps_timing_t timing_backup;
    int monitor_index;
-   char m_device_name[32];
    char m_ps_timing[256];
 } pstrip_ctx_t;
 
@@ -128,8 +126,7 @@ static void ps_pstiming_to_modeline(const ps_timing_t *t, video_modeline_t *m)
    m->vbegin  = m->vactive + t->VerticalFrontPorch;
    m->vend    = m->vbegin + t->VerticalSyncWidth;
    m->vtotal  = m->vend + t->VerticalBackPorch;
-   m->width   = m->hactive;
-   m->height  = m->vactive;
+   m->dims    = VIDEO_SCALE_PACK(m->hactive, m->vactive);
    m->pclock  = (uint64_t)t->PixelClockInKiloHertz * 1000;
    if (!(t->TimingFlags & PS_NEGATIVE_H_POLARITY))
       m->hsync = 1;
@@ -263,7 +260,7 @@ static bool pstrip_get_timing(void *ctx, video_modeline_t *mode)
    /* A custom_timing string locks every mode that does not match it */
    if (c->user_mode.hactive)
    {
-      if (mode->width != c->user_mode.width || mode->height != c->user_mode.height)
+      if (mode->dims != c->user_mode.dims)
       {
          mode->type |= MODELINE_DISABLED;
          return false;
@@ -277,7 +274,7 @@ static bool pstrip_get_timing(void *ctx, video_modeline_t *mode)
    ps_pstiming_to_modeline(&t, &m_temp);
 
    /* Only the current desktop mode's timing is readable */
-   if (m_temp.width == mode->width && m_temp.height == mode->height
+   if (m_temp.dims == mode->dims
          && m_temp.refresh == mode->refresh)
       *mode = m_temp;
    mode->type |= MODELINE_TIMING_POWERSTRIP;
@@ -292,8 +289,10 @@ static bool pstrip_update_mode(void *ctx, video_modeline_t *mode)
       ok = ps_set_monitor_timing_string(c, c->m_ps_timing);
    else
       ok = ps_set_modeline(c, mode);
-   /* PowerStrip applies asynchronously; give it its settle time */
-   retro_sleep(100);
+   /* No settle wait: SendMessage returns once PowerStrip's window
+    * procedure has taken the timing (the atom is PowerStrip's to free
+    * by then), and the mode switch that follows is synchronous with
+    * the driver */
    if (!ok)
       return false;
    mode->type |= MODELINE_TIMING_POWERSTRIP;
@@ -322,9 +321,8 @@ bool win32_modeline_pstrip_create(win32_modeline_backend_t *b,
    if (!c)
       return false;
 
-   strlcpy(c->m_device_name, device_name, sizeof(c->m_device_name));
    strlcpy(c->m_ps_timing, ds->custom_timing, sizeof(c->m_ps_timing));
-   c->monitor_index = ps_monitor_index(c->m_device_name);
+   c->monitor_index = ps_monitor_index(device_name);
 
    c->hwnd = FindWindowA("TPShidden", NULL);
    if (!c->hwnd)

@@ -14,8 +14,11 @@
  *  You should have received a copy of the GNU General Public License along with RetroArch.
  *  If not, see <http://www.gnu.org/licenses/>.
  */
+#include <stdlib.h>
+
 #include <compat/strl.h>
 #include <string/stdstring.h>
+#include <queues/mpsc_stack.h>
 
 #include "../gfx_widgets.h"
 #include "../gfx_animation.h"
@@ -208,12 +211,28 @@ static void gfx_widget_set_libretro_message_state(
    state->message_updated = true;
 }
 
+/* A message from any thread, applied by the widgets' owner in
+ * iterate() */
+struct libretro_message_cmd
+{
+   mpsc_stack_node_t link;  /* first: the stack's, from push to drain */
+   unsigned duration;
+   char     msg[512];
+};
+
+static mpsc_stack_t libretro_message_pending;
+
 void gfx_widget_set_libretro_message(
       const char *msg, unsigned duration)
 {
-   gfx_widgets_state_lock();
-   gfx_widget_set_libretro_message_state(msg, duration);
-   gfx_widgets_state_unlock();
+   struct libretro_message_cmd *cmd;
+   if (!msg || !*msg)
+      return;
+   if (!(cmd = (struct libretro_message_cmd*)malloc(sizeof(*cmd))))
+      return;
+   cmd->duration = duration;
+   strlcpy(cmd->msg, msg, sizeof(cmd->msg));
+   mpsc_stack_push(&libretro_message_pending, &cmd->link);
 }
 
 /* Widget layout() */
@@ -225,7 +244,7 @@ static void gfx_widget_libretro_message_layout(
    dispgfx_widget_t *p_dispwidget             = (dispgfx_widget_t*)data;
    gfx_widget_libretro_message_state_t *state = &p_w_libretro_message_st;
 
-   unsigned last_video_height                 = p_dispwidget->last_video_height;
+   unsigned last_video_height                 = VIDEO_SCALE_H(p_dispwidget->last_video_dims);
    unsigned divider_width                     = p_dispwidget->divider_width_1px;
    gfx_widget_font_data_t *font_msg_queue     = &p_dispwidget->gfx_widget_fonts.msg_queue;
 
@@ -256,11 +275,21 @@ static void gfx_widget_libretro_message_layout(
 /* Widget iterate() */
 
 static void gfx_widget_libretro_message_iterate(void *user_data,
-      unsigned width, unsigned height, bool fullscreen,
+      unsigned dims, bool fullscreen,
       const char *dir_assets, char *font_path,
       bool is_threaded)
 {
    gfx_widget_libretro_message_state_t *state = &p_w_libretro_message_st;
+   mpsc_stack_node_t *link                    =
+         mpsc_stack_reverse(mpsc_stack_drain(&libretro_message_pending));
+
+   while (link)
+   {
+      struct libretro_message_cmd *cmd = (struct libretro_message_cmd*)link;
+      link                             = link->next;
+      gfx_widget_set_libretro_message_state(cmd->msg, cmd->duration);
+      free(cmd);
+   }
 
    if (state->message_updated)
    {
@@ -356,8 +385,8 @@ static void gfx_widget_libretro_message_frame(void *data, void *user_data)
       gfx_display_t *p_disp                  = (gfx_display_t*)video_info->disp_userdata;
       dispgfx_widget_t *p_dispwidget         = (dispgfx_widget_t*)user_data;
 
-      unsigned video_width                   = video_info->width;
-      unsigned video_height                  = video_info->height;
+      unsigned video_width                   = VIDEO_SCALE_W(video_info->dims);
+      unsigned video_height                  = VIDEO_SCALE_H(video_info->dims);
       void *userdata                         = video_info->userdata;
 
       gfx_widget_font_data_t *font_msg_queue = &p_dispwidget->gfx_widget_fonts.msg_queue;
@@ -418,14 +447,11 @@ static void gfx_widget_libretro_message_frame(void *data, void *user_data)
          gfx_display_draw_quad(
                p_disp,
                userdata,
-               video_width,
-               video_height,
+               VIDEO_SCALE_PACK(video_width, video_height),
                state->bg_x,
                bg_y,
-               state->bg_width,
-               state->bg_height,
-               video_width,
-               video_height,
+               VIDEO_SCALE_PACK(state->bg_width, state->bg_height),
+               VIDEO_SCALE_PACK(video_width, video_height),
                bg_color, 
                NULL);
 
@@ -433,42 +459,34 @@ static void gfx_widget_libretro_message_frame(void *data, void *user_data)
          gfx_display_draw_quad(
                p_disp,
                userdata,
-               video_width,
-               video_height,
+               VIDEO_SCALE_PACK(video_width, video_height),
                state->bg_x,
                bg_y,
-               state->frame_width,
-               state->bg_height,
-               video_width,
-               video_height,
+               VIDEO_SCALE_PACK(state->frame_width, state->bg_height),
+               VIDEO_SCALE_PACK(video_width, video_height),
                state->frame_color,
                NULL);
 
          gfx_display_draw_quad(
                p_disp,
                userdata,
-               video_width,
-               video_height,
+               VIDEO_SCALE_PACK(video_width, video_height),
                state->bg_x,
                bg_y - (float)state->frame_width,
-               state->bg_width + state->frame_width,
-               state->frame_width,
-               video_width,
-               video_height,
+               VIDEO_SCALE_PACK(state->bg_width + state->frame_width,
+                     state->frame_width),
+               VIDEO_SCALE_PACK(video_width, video_height),
                state->frame_color,
                NULL);
 
          gfx_display_draw_quad(
                p_disp,
                userdata,
-               video_width,
-               video_height,
+               VIDEO_SCALE_PACK(video_width, video_height),
                state->bg_x + (float)state->bg_width,
                bg_y,
-               state->frame_width,
-               state->bg_height,
-               video_width,
-               video_height,
+               VIDEO_SCALE_PACK(state->frame_width, state->bg_height),
+               VIDEO_SCALE_PACK(video_width, video_height),
                state->frame_color,
                NULL);
       }
@@ -486,8 +504,7 @@ static void gfx_widget_libretro_message_frame(void *data, void *user_data)
                state->message,
                state->text_x,
                text_y,
-               video_width,
-               video_height,
+               VIDEO_SCALE_PACK(video_width, video_height),
                text_color,
                TEXT_ALIGN_LEFT,
                true);
@@ -495,7 +512,7 @@ static void gfx_widget_libretro_message_frame(void *data, void *user_data)
          /* If the message queue is active, must flush the
           * text here to avoid overlaps */
          if (msg_queue_size > 0)
-            gfx_widgets_flush_text(video_width, video_height,
+            gfx_widgets_flush_text(VIDEO_SCALE_PACK(video_width, video_height),
                   font_msg_queue);
       }
    }
@@ -505,6 +522,13 @@ static void gfx_widget_libretro_message_frame(void *data, void *user_data)
 
 static void gfx_widget_libretro_message_free(void)
 {
+   mpsc_stack_node_t *link = mpsc_stack_drain(&libretro_message_pending);
+   while (link)
+   {
+      mpsc_stack_node_t *next = link->next;
+      free(link);
+      link                    = next;
+   }
    gfx_widget_libretro_message_reset(true);
 }
 

@@ -63,9 +63,15 @@
  * shows up as output identical to the input.
  */
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <dirent.h>
+#include <sys/stat.h>
 
 #include <xf86drm.h>
 #include <xf86drmMode.h>
@@ -101,6 +107,97 @@ void video_monitor_set_refresh_rate(float hz) { (void)hz; }
 void RARCH_DBG(const char *fmt, ...) { (void)fmt; }
 
 int g_drm_fd = -1;
+uint32_t g_crtc_id = 0;
+
+/* Line 0 of the current frame s_seq_offset_ns before the real clock,
+ * so get_scanline's own clock read lands microseconds later - well
+ * inside one of seq_mode()'s 10 ms lines. get_scanline issues
+ * drmCrtcGetSequence()'s ioctl itself. */
+static int     s_seq_fail;
+static int     s_seq_zero;
+static int64_t s_seq_offset_ns;
+/* wait_vblank's side of it: the count, whether the CRTC is active,
+ * and what a queued sequence event does - arrives at once through the
+ * device's own description, as the kernel would write it, or not at
+ * all. s_vb_queue_fd is the description it was queued on. */
+static uint64_t s_seq_count = 1000;
+static int      s_seq_inactive;
+static int      s_vb_deliver;
+static int      s_vb_queue_fail;
+static int      s_vb_queue_fd = -1;
+static unsigned s_vb_queues;
+
+static int64_t mono_ns(void)
+{
+   struct timespec now;
+   clock_gettime(CLOCK_MONOTONIC, &now);
+   return (int64_t)now.tv_sec * 1000000000 + (int64_t)now.tv_nsec;
+}
+
+static void vb_arrive(uint64_t sequence)
+{
+   struct drm_event_crtc_sequence e;
+   memset(&e, 0, sizeof(e));
+   e.base.type   = DRM_EVENT_CRTC_SEQUENCE;
+   e.base.length = sizeof(e);
+   e.time_ns     = mono_ns();
+   e.sequence    = sequence;
+   if (write(g_drm_fd, &e, sizeof(e)) != (ssize_t)sizeof(e))
+      abort();
+}
+
+int drmIoctl(int fd, unsigned long request, void *arg)
+{
+   struct drm_crtc_get_sequence *get_seq = (struct drm_crtc_get_sequence*)arg;
+   if (request == DRM_IOCTL_CRTC_QUEUE_SEQUENCE)
+   {
+      struct drm_crtc_queue_sequence *queue =
+         (struct drm_crtc_queue_sequence*)arg;
+      if (     s_vb_queue_fail
+            || queue->crtc_id != g_crtc_id
+            || queue->flags != DRM_CRTC_SEQUENCE_RELATIVE
+            || queue->sequence != 1)
+      {
+         errno = EINVAL;
+         return -1;
+      }
+      s_vb_queues++;
+      s_vb_queue_fd = fd;
+      if (s_vb_deliver)
+         vb_arrive(++s_seq_count);
+      return 0;
+   }
+   if (     request != DRM_IOCTL_CRTC_GET_SEQUENCE
+         || s_seq_fail || get_seq->crtc_id != g_crtc_id)
+   {
+      errno = EINVAL;
+      return -1;
+   }
+   get_seq->active   = !s_seq_inactive;
+   get_seq->sequence = s_seq_count;
+   if (s_seq_zero)
+   {
+      get_seq->sequence_ns = 0;
+      return 0;
+   }
+   get_seq->sequence_ns = mono_ns() - s_seq_offset_ns;
+   return 0;
+}
+
+/* The CRTC's properties: ACTIVE, and VRR_ENABLED as s_crtc_vrr says */
+static int      s_crtc_vrr;
+static uint32_t s_crtc_props[2]     = { 21, 22 };
+static uint64_t s_crtc_prop_vals[2];
+static drmModeObjectProperties s_crtc_propset;
+static drmModePropertyRes      s_crtc_propres[2];
+static unsigned s_crtc_gets, s_crtc_frees_prop, s_crtc_frees_set;
+
+static int s_log_vrr;
+void RARCH_LOG(const char *fmt, ...)
+{
+   if (strstr(fmt, "Variable refresh"))
+      s_log_vrr++;
+}
 
 /* The connector property walk get_edid does: one fabricated
  * property list holding a non-blob, a blob that is not the EDID,
@@ -119,6 +216,18 @@ static unsigned s_edid_frees_prop, s_edid_frees_blob, s_edid_frees_set;
 drmModeObjectPropertiesPtr drmModeObjectGetProperties(int fd,
       uint32_t object_id, uint32_t object_type)
 {
+   if (object_type == DRM_MODE_OBJECT_CRTC)
+   {
+      if (object_id != g_crtc_id)
+         return NULL;
+      s_crtc_gets++;
+      s_crtc_prop_vals[0]         = 1;
+      s_crtc_prop_vals[1]         = (uint64_t)s_crtc_vrr;
+      s_crtc_propset.count_props  = 2;
+      s_crtc_propset.props        = s_crtc_props;
+      s_crtc_propset.prop_values  = s_crtc_prop_vals;
+      return &s_crtc_propset;
+   }
    if (fd < 0 || object_type != DRM_MODE_OBJECT_CONNECTOR
          || !g_drm_connector || object_id != g_drm_connector->connector_id)
       return NULL;
@@ -132,12 +241,23 @@ void drmModeFreeObjectProperties(drmModeObjectPropertiesPtr ptr)
 {
    if (ptr == &s_edid_propset)
       s_edid_frees_set++;
+   else if (ptr == &s_crtc_propset)
+      s_crtc_frees_set++;
 }
 
 drmModePropertyPtr drmModeGetProperty(int fd, uint32_t propertyId)
 {
    drmModePropertyRes *r;
    (void)fd;
+   if (propertyId == 21 || propertyId == 22)
+   {
+      r = &s_crtc_propres[propertyId - 21];
+      memset(r, 0, sizeof(*r));
+      r->prop_id = propertyId;
+      r->flags   = DRM_MODE_PROP_RANGE;
+      strcpy(r->name, propertyId == 21 ? "ACTIVE" : "VRR_ENABLED");
+      return r;
+   }
    if (propertyId < 11 || propertyId > 13)
       return NULL;
    r = &s_edid_propres[propertyId - 11];
@@ -156,6 +276,8 @@ void drmModeFreeProperty(drmModePropertyPtr ptr)
 {
    if (ptr >= s_edid_propres && ptr < s_edid_propres + 3)
       s_edid_frees_prop++;
+   else if (ptr >= s_crtc_propres && ptr < s_crtc_propres + 2)
+      s_crtc_frees_prop++;
 }
 
 drmModePropertyBlobPtr drmModeGetPropertyBlob(int fd, uint32_t blob_id)
@@ -194,9 +316,11 @@ video_driver_state_t *video_state_get_ptr(void)
    return &s_video_st;
 }
 
-bool video_driver_set_video_mode(unsigned width, unsigned height,
+bool video_driver_set_video_mode(unsigned dims,
       bool fullscreen)
 {
+   unsigned width  = VIDEO_SCALE_W(dims);
+   unsigned height = VIDEO_SCALE_H(dims);
    s_set_video_mode_calls++;
    s_set_video_mode_w  = width;
    s_set_video_mode_h  = height;
@@ -377,8 +501,8 @@ static int test_all_modes_reported(void)
    {
       int found = 0;
       for (j = 0; j < n; j++)
-         if (     list[j].width  == specs[i].w
-               && list[j].height == specs[i].h)
+         if (     VIDEO_SCALE_W(list[j].dims)  == specs[i].w
+               && VIDEO_SCALE_H(list[j].dims) == specs[i].h)
             found++;
       if (found != 1)
       {
@@ -435,14 +559,14 @@ static int test_list_is_sorted(void)
 
    for (i = 1; i < n; i++)
    {
-      if (list[i - 1].width <= list[i].width)
+      if (VIDEO_SCALE_W(list[i - 1].dims) <= VIDEO_SCALE_W(list[i].dims))
          continue;
       fprintf(stderr,
             "FAIL: entry %d (%ux%u) sorts after entry %d (%ux%u);"
             " the list came back in connector order, so the qsort"
             " ran over the wrong element count\n",
-            i - 1, list[i - 1].width, list[i - 1].height,
-            i,     list[i].width,     list[i].height);
+            i - 1, VIDEO_SCALE_W(list[i - 1].dims), VIDEO_SCALE_H(list[i - 1].dims),
+            i,     VIDEO_SCALE_W(list[i].dims),     VIDEO_SCALE_H(list[i].dims));
       free(list);
       return 1;
    }
@@ -493,10 +617,10 @@ static int test_current_mode_flagged(void)
       if (list[i].current)
       {
          current++;
-         if (list[i].width != specs[1].w || list[i].height != specs[1].h)
+         if (VIDEO_SCALE_W(list[i].dims) != specs[1].w || VIDEO_SCALE_H(list[i].dims) != specs[1].h)
          {
             fprintf(stderr, "FAIL: %ux%u flagged current, want %ux%u\n",
-                  list[i].width, list[i].height, specs[1].w, specs[1].h);
+                  VIDEO_SCALE_W(list[i].dims), VIDEO_SCALE_H(list[i].dims), specs[1].w, specs[1].h);
             free(list);
             free_connector(g_drm_connector);
             g_drm_connector = NULL;
@@ -549,35 +673,80 @@ static int test_modeline_ops(void)
    strcpy(ds.screen, "dummy");
 
    if (dispserv_kms.modeline_list_outputs(data, outputs, 4) != 1
-         || outputs[0].id != 77 || outputs[0].width != 1920 || !outputs[0].primary)
+         || outputs[0].id != 77 || VIDEO_SCALE_W(outputs[0].dims) != 1920 || !outputs[0].primary)
    {
       fprintf(stderr, "FAIL: list_outputs did not report the live connector\n");
-      return 1;
+      goto fail;
    }
    if (!dispserv_kms.modeline_open(data, &ds))
    {
       fprintf(stderr, "FAIL: modeline_open\n");
-      return 1;
+      goto fail;
    }
    if (dispserv_kms.modeline_caps(data) != MODELINE_CAPS_ADD)
    {
       fprintf(stderr, "FAIL: KMS caps must be ADD only\n");
-      return 1;
+      goto fail;
    }
-   if (dispserv_kms.modeline_enum(data, listed, 4) != 0)
+   /* The connector's own modes, whole timing included, so the engine
+    * can score one of them when generation is off (#19619) */
+   if (dispserv_kms.modeline_enum(data, listed, 4) != 1)
    {
-      fprintf(stderr, "FAIL: KMS must list nothing: the engine generates\n");
-      return 1;
+      fprintf(stderr, "FAIL: KMS must list the connector's modes\n");
+      goto fail;
+   }
+   {
+      const drmModeModeInfo *dm = &g_drm_connector->modes[0];
+      if (     VIDEO_SCALE_W(listed[0].dims) != 1920
+            || VIDEO_SCALE_H(listed[0].dims) != 1080
+            || listed[0].pclock  != (uint64_t)dm->clock * 1000
+            || listed[0].hactive != dm->hdisplay
+            || listed[0].hbegin  != dm->hsync_start
+            || listed[0].hend    != dm->hsync_end
+            || listed[0].htotal  != dm->htotal
+            || listed[0].vactive != dm->vdisplay
+            || listed[0].vbegin  != dm->vsync_start
+            || listed[0].vend    != dm->vsync_end
+            || listed[0].vtotal  != dm->vtotal)
+      {
+         fprintf(stderr, "FAIL: the listed mode is not the connector's timing\n");
+         goto fail;
+      }
+      /* It is g_drm_mode, so it is the desktop mode, and its timing
+       * came from DRM */
+      if (     !(listed[0].type & MODELINE_TIMING_DRMKMS)
+            || !(listed[0].type & MODELINE_DESKTOP))
+      {
+         fprintf(stderr, "FAIL: the listed mode is not tagged DRM/KMS desktop (type 0x%x)\n",
+               listed[0].type);
+         goto fail;
+      }
+   }
+
+   /* Between a context teardown and the reinit there is no connector:
+    * an empty list, not a failure, so a generated mode still goes
+    * through */
+   {
+      drmModeConnector *saved = g_drm_connector;
+      g_drm_connector         = NULL;
+      if (dispserv_kms.modeline_enum(data, listed, 4) != 0)
+      {
+         g_drm_connector = saved;
+         fprintf(stderr, "FAIL: no connector must list nothing\n");
+         goto fail;
+      }
+      g_drm_connector = saved;
    }
 
    /* A generated 15 kHz timing */
    memset(&mode, 0, sizeof(mode));
    mode.pclock     = 6514560;
-   mode.width      = mode.hactive = 320;
+   mode.dims       = VIDEO_SCALE_PACK(320, 240);
+   mode.hactive    = 320;
    mode.hbegin     = 333;
    mode.hend       = 364;
    mode.htotal     = 416;
-   mode.height     = mode.vactive = 240;
+   mode.vactive    = 240;
    mode.vbegin     = 242;
    mode.vend       = 245;
    mode.vtotal     = 261;
@@ -595,23 +764,23 @@ static int test_modeline_ops(void)
          || !dispserv_kms.modeline_flush(data))
    {
       fprintf(stderr, "FAIL: KMS add/update/delete/flush must be no-op successes\n");
-      return 1;
+      goto fail;
    }
    if (!(mode.type & MODELINE_TIMING_DRMKMS))
    {
       fprintf(stderr, "FAIL: add did not tag the mode as a DRM timing\n");
-      return 1;
+      goto fail;
    }
    if (s_set_video_mode_calls != 0 || mirror->vdisplay != 0)
    {
       fprintf(stderr, "FAIL: staging touched the mirror or the driver\n");
-      return 1;
+      goto fail;
    }
 
    if (!dispserv_kms.modeline_set(data, &mode))
    {
       fprintf(stderr, "FAIL: modeline_set\n");
-      return 1;
+      goto fail;
    }
    /* The mirror carries the timing the way drmModeModeInfo wants it:
     * clock in kHz, sync counts as given, flags as separate ints */
@@ -628,7 +797,7 @@ static int test_modeline_ops(void)
             mirror->htotal, mirror->vdisplay, mirror->vsync_start, mirror->vsync_end,
             mirror->vtotal, mirror->vrefresh, mirror->interlace, mirror->doublescan,
             mirror->hsync, mirror->vsync);
-      return 1;
+      goto fail;
    }
    if (s_set_video_mode_calls != 1 || s_set_video_mode_w != 320
          || s_set_video_mode_h != 240 || !s_set_video_mode_fs)
@@ -636,12 +805,13 @@ static int test_modeline_ops(void)
       fprintf(stderr, "FAIL: set made %u mode set(s), last %ux%u fs=%d\n",
             s_set_video_mode_calls, s_set_video_mode_w, s_set_video_mode_h,
             s_set_video_mode_fs);
-      return 1;
+      goto fail;
    }
 
    /* A second set: the mirror is rewritten, never REINIT'd around */
    mode.interlace = 1;
-   mode.vactive   = mode.height = 480;
+   mode.vactive   = 480;
+   mode.dims      = VIDEO_SCALE_PACK(VIDEO_SCALE_W(mode.dims), 480);
    mode.vbegin    = 483;
    mode.vend      = 489;
    mode.vtotal    = 523;
@@ -651,7 +821,7 @@ static int test_modeline_ops(void)
          || s_set_video_mode_calls != 2)
    {
       fprintf(stderr, "FAIL: second set did not rewrite the mirror\n");
-      return 1;
+      goto fail;
    }
 
    dispserv_kms.modeline_close(data);
@@ -662,6 +832,14 @@ static int test_modeline_ops(void)
 
    printf("[pass] modeline set mirrors the timing for the DRM context and requests one mode set\n");
    return 0;
+
+fail:
+   /* So a failing check reports itself rather than a leak behind it */
+   dispserv_kms.destroy(data);
+   free_connector(g_drm_connector);
+   g_drm_connector = NULL;
+   g_drm_mode      = NULL;
+   return 1;
 }
 
 /* ------------------------------------------------------------------
@@ -749,8 +927,433 @@ static int test_get_edid(void)
    return 0;
 }
 
+/* ------------------------------------------------------------------
+ * The beam estimate
+ * ------------------------------------------------------------------ */
+
+/* A 100 ms frame of 100 lines: one line per millisecond. */
+#define SEQ_FRAME_NS 100000000
+#define SEQ_LINES    100
+
+static int expect_line(const char *what, int got, int want)
+{
+   if (got == want)
+      return 0;
+   fprintf(stderr, "FAIL: %s: line %d, want %d\n", what, got, want);
+   return 1;
+}
+
+static int test_scanline_from_time(void)
+{
+   int fails = 0;
+
+   fails += expect_line("line 0 at the timestamp",
+         video_display_server_scanline_from_time(0, SEQ_FRAME_NS, SEQ_LINES), 0);
+   fails += expect_line("mid-frame",
+         video_display_server_scanline_from_time(50500000, SEQ_FRAME_NS, SEQ_LINES), 50);
+   fails += expect_line("last line",
+         video_display_server_scanline_from_time(99999999, SEQ_FRAME_NS, SEQ_LINES), 99);
+   fails += expect_line("one frame on",
+         video_display_server_scanline_from_time(100000000, SEQ_FRAME_NS, SEQ_LINES), 0);
+   fails += expect_line("two and a half frames on",
+         video_display_server_scanline_from_time(250500000, SEQ_FRAME_NS, SEQ_LINES), 50);
+   fails += expect_line("half a line before the timestamp",
+         video_display_server_scanline_from_time(-500000, SEQ_FRAME_NS, SEQ_LINES), 99);
+   fails += expect_line("5.5 lines before the timestamp",
+         video_display_server_scanline_from_time(-5500000, SEQ_FRAME_NS, SEQ_LINES), 94);
+   fails += expect_line("no frame period",
+         video_display_server_scanline_from_time(0, 0, SEQ_LINES), -1);
+   fails += expect_line("no lines",
+         video_display_server_scanline_from_time(0, SEQ_FRAME_NS, 0), -1);
+
+   if (fails)
+      return 1;
+   puts("[pass] the beam estimate maps time since line 0 onto lines, before it and across frames");
+   return 0;
+}
+
+/* 1000 x 100 total at 100 kHz: 10 ms lines, 1 s frames, 90 visible,
+ * so a run stalled for milliseconds still reads the line it meant. */
+static drmModeModeInfo seq_mode(uint32_t flags)
+{
+   drmModeModeInfo m;
+   memset(&m, 0, sizeof(m));
+   m.hdisplay = 800;
+   m.vdisplay = 90;
+   m.htotal   = 1000;
+   m.vtotal   = SEQ_LINES;
+   m.clock    = 100;
+   m.flags    = flags;
+   return m;
+}
+
+static int total_lines(void)
+{
+   float v = 0.0f;
+   if (!dispserv_kms.get_metrics(NULL, DISPLAY_METRIC_TOTAL_LINES, &v))
+      return -1;
+   return (int)v;
+}
+
+static int scanline_at(int64_t offset_ns)
+{
+   s_seq_offset_ns = offset_ns;
+   return dispserv_kms.get_scanline(NULL);
+}
+
+static int test_get_scanline(void)
+{
+   drmModeModeInfo mode  = seq_mode(0);
+   drmModeModeInfo laced = seq_mode(DRM_MODE_FLAG_INTERLACE);
+   drmModeModeInfo dbl   = seq_mode(DRM_MODE_FLAG_DBLSCAN);
+   int fails             = 0;
+
+   if (!dispserv_kms.get_scanline)
+   {
+      fputs("FAIL: dispserv_kms has no get_scanline\n", stderr);
+      return 1;
+   }
+
+   s_seq_fail = 0;
+   g_drm_mode = NULL;
+   g_crtc_id  = 7;
+   fails += expect_line("no mode", scanline_at(5000000), -1);
+
+   g_drm_mode = &mode;
+   g_crtc_id  = 0;
+   fails += expect_line("no CRTC", scanline_at(5000000), -1);
+
+   g_crtc_id  = 7;
+   fails += expect_line("half a line in", scanline_at(5000000), 0);
+   fails += expect_line("mid-frame", scanline_at(505000000), 50);
+   fails += expect_line("in blanking", scanline_at(955000000), 95);
+   fails += expect_line("timestamp in the future", scanline_at(-55000000), 94);
+   fails += expect_line("timestamp a frame old", scanline_at(1505000000), 50);
+
+   s_seq_fail = 1;
+   fails += expect_line("failed query", scanline_at(5000000), -1);
+   s_seq_fail = 0;
+
+   s_seq_zero = 1;
+   fails += expect_line("zero vblank timestamp", scanline_at(5000000), -1);
+   s_seq_zero = 0;
+
+   /* VRR_ENABLED is read with the line count, outside the wait */
+   s_crtc_vrr = 1;
+   fails += expect_line("VRR on, line count not asked yet", scanline_at(5000000), 0);
+   fails += expect_line("  line count", total_lines(), SEQ_LINES);
+   fails += expect_line("VRR on", scanline_at(5000000), -1);
+   fails += expect_line("  line count again", total_lines(), SEQ_LINES);
+   if (s_crtc_gets != 2 || s_log_vrr != 1)
+   {
+      fprintf(stderr, "FAIL: CRTC properties read %u times, VRR logged %d times, want 2 and 1\n",
+            s_crtc_gets, s_log_vrr);
+      fails++;
+   }
+   s_crtc_vrr = 0;
+   fails += expect_line("VRR off, line count not asked yet", scanline_at(5000000), -1);
+   fails += expect_line("  line count", total_lines(), SEQ_LINES);
+   fails += expect_line("VRR off", scanline_at(505000000), 50);
+   if (     s_crtc_gets != 3
+         || s_crtc_frees_set != s_crtc_gets
+         || s_crtc_frees_prop != 2 * s_crtc_gets)
+   {
+      fprintf(stderr, "FAIL: CRTC property lists %u read, %u freed; %u properties freed\n",
+            s_crtc_gets, s_crtc_frees_set, s_crtc_frees_prop);
+      fails++;
+   }
+
+   g_drm_mode = &laced;
+   fails += expect_line("interlaced mode", scanline_at(5000000), -1);
+   g_drm_mode = &dbl;
+   fails += expect_line("doublescan mode", scanline_at(5000000), -1);
+
+   g_drm_mode = NULL;
+   g_crtc_id  = 0;
+   if (fails)
+      return 1;
+   puts("[pass] get_scanline reads the beam from the vblank timestamp and the mode, and -1 without them or under VRR");
+   return 0;
+}
+
+static int test_total_lines_metric(void)
+{
+   drmModeModeInfo mode  = seq_mode(0);
+   drmModeModeInfo laced = seq_mode(DRM_MODE_FLAG_INTERLACE);
+   float value           = 0.0f;
+   int fails             = 0;
+
+   if (!dispserv_kms.get_metrics)
+   {
+      fputs("FAIL: dispserv_kms has no get_metrics\n", stderr);
+      return 1;
+   }
+
+   g_drm_mode = &mode;
+   if (     !dispserv_kms.get_metrics(NULL, DISPLAY_METRIC_TOTAL_LINES, &value)
+         || value != (float)SEQ_LINES)
+   {
+      fprintf(stderr, "FAIL: total lines %.0f, want %d\n", value, SEQ_LINES);
+      fails++;
+   }
+   if (dispserv_kms.get_metrics(NULL, DISPLAY_METRIC_DPI, &value))
+   {
+      fputs("FAIL: get_metrics answered DPI\n", stderr);
+      fails++;
+   }
+   g_drm_mode = &laced;
+   if (dispserv_kms.get_metrics(NULL, DISPLAY_METRIC_TOTAL_LINES, &value))
+   {
+      fputs("FAIL: total lines answered for an interlaced mode\n", stderr);
+      fails++;
+   }
+   g_drm_mode = NULL;
+   if (dispserv_kms.get_metrics(NULL, DISPLAY_METRIC_TOTAL_LINES, &value))
+   {
+      fputs("FAIL: total lines answered without a mode\n", stderr);
+      fails++;
+   }
+
+   if (fails)
+      return 1;
+   puts("[pass] DISPLAY_METRIC_TOTAL_LINES is the mode's vtotal, and only for a timed mode");
+   return 0;
+}
+
+/* Issue #20061: the menu's DPI comes from here under KMS, and a DPI
+ * of 0 turns off pointer drag, swipe and press direction. A 1024x600
+ * panel 154 x 86 mm wide reports about 169 DPI. */
+static int test_geometry_metrics(void)
+{
+   static const mode_spec_t specs[] = { { 1024, 600, 60 } };
+   float value = 0.0f;
+   float want  = 1024.0f * 25.4f / 154.0f;
+   int fails   = 0;
+
+   if (!(g_drm_connector = make_connector(specs, 1)))
+      return 1;
+   g_drm_connector->mmWidth  = 154;
+   g_drm_connector->mmHeight = 86;
+   g_drm_mode                = &g_drm_connector->modes[0];
+
+   if (     !dispserv_kms.get_metrics(NULL, DISPLAY_METRIC_DPI, &value)
+         || value < want - 0.01f || value > want + 0.01f)
+   {
+      fprintf(stderr, "FAIL: DPI %.2f, want %.2f\n", value, want);
+      fails++;
+   }
+   if (     !dispserv_kms.get_metrics(NULL, DISPLAY_METRIC_MM_WIDTH, &value)
+         || value != 154.0f
+         || !dispserv_kms.get_metrics(NULL, DISPLAY_METRIC_MM_HEIGHT, &value)
+         || value != 86.0f)
+   {
+      fputs("FAIL: physical size not the connector's\n", stderr);
+      fails++;
+   }
+   if (     !dispserv_kms.get_metrics(NULL, DISPLAY_METRIC_PIXEL_WIDTH, &value)
+         || value != 1024.0f
+         || !dispserv_kms.get_metrics(NULL, DISPLAY_METRIC_PIXEL_HEIGHT, &value)
+         || value != 600.0f)
+   {
+      fputs("FAIL: pixel size not the live mode's\n", stderr);
+      fails++;
+   }
+
+   /* A sink that reports no size: no DPI and no mm, pixels still */
+   g_drm_connector->mmWidth  = 0;
+   g_drm_connector->mmHeight = 0;
+   if (     dispserv_kms.get_metrics(NULL, DISPLAY_METRIC_DPI, &value)
+         || dispserv_kms.get_metrics(NULL, DISPLAY_METRIC_MM_WIDTH, &value)
+         || dispserv_kms.get_metrics(NULL, DISPLAY_METRIC_MM_HEIGHT, &value))
+   {
+      fputs("FAIL: answered a size the connector does not report\n", stderr);
+      fails++;
+   }
+   if (!dispserv_kms.get_metrics(NULL, DISPLAY_METRIC_PIXEL_WIDTH, &value))
+   {
+      fputs("FAIL: pixel width tied to the physical size\n", stderr);
+      fails++;
+   }
+
+   /* After a context teardown neither global is there to read */
+   free_connector(g_drm_connector);
+   g_drm_connector = NULL;
+   g_drm_mode      = NULL;
+   if (     dispserv_kms.get_metrics(NULL, DISPLAY_METRIC_DPI, &value)
+         || dispserv_kms.get_metrics(NULL, DISPLAY_METRIC_MM_WIDTH, &value)
+         || dispserv_kms.get_metrics(NULL, DISPLAY_METRIC_PIXEL_WIDTH, &value)
+         || dispserv_kms.get_metrics(NULL, DISPLAY_METRIC_NONE, &value))
+   {
+      fputs("FAIL: geometry answered with no connector or mode\n", stderr);
+      fails++;
+   }
+
+   if (fails)
+      return 1;
+   puts("[pass] DPI, mm and pixel size come from the connector and live mode");
+   return 0;
+}
+
+/* ------------------------------------------------------------------
+ * wait_vblank: the CRTC's sequence counted and timed, and the next one
+ * waited for, with a bound, as an event on a description of its own.
+ * A FIFO stands in for the device: the driver's second description of
+ * it is where the test's events arrive.
+ * ------------------------------------------------------------------ */
+
+static unsigned open_fds(void)
+{
+   unsigned n = 0;
+   DIR *d     = opendir("/proc/self/fd");
+   if (d)
+   {
+      while (readdir(d))
+         n++;
+      closedir(d);
+   }
+   return n;
+}
+
+static int expect_vb(const char *what, unsigned got, unsigned want)
+{
+   if (got == want)
+      return 0;
+   fprintf(stderr, "FAIL: wait_vblank, %s: %u, want %u\n", what, got, want);
+   return 1;
+}
+
+static int test_wait_vblank(void)
+{
+   char dir[]      = "/tmp/kms-vblank-XXXXXX";
+   char path[64];
+   retro_time_t at = 0;
+   int64_t t0, took;
+   unsigned fds, n;
+   void *server;
+   int fails       = 0;
+
+   if (!dispserv_kms.wait_vblank)
+   {
+      fputs("FAIL: dispserv_kms has no wait_vblank\n", stderr);
+      return 1;
+   }
+   if (!mkdtemp(dir))
+      return 1;
+   snprintf(path, sizeof(path), "%s/card", dir);
+   if (mkfifo(path, 0600) != 0)
+      return 1;
+
+   fds        = open_fds();
+   server     = dispserv_kms.init();
+   s_crtc_vrr = 0;
+   g_crtc_id  = 0;
+   g_drm_fd   = -1;
+   fails += expect_vb("no device", dispserv_kms.wait_vblank(server, 0, 0, &at), 0);
+   g_drm_fd   = open(path, O_RDWR);
+   fails += expect_vb("no CRTC", dispserv_kms.wait_vblank(server, 0, 0, &at), 0);
+   g_crtc_id  = 7;
+
+   /* the count and its time, without waiting or queueing */
+   fails += expect_vb("the count", dispserv_kms.wait_vblank(server, 0, 0, &at), 1000);
+   fails += expect_vb("  asked without a wait, nothing queued", s_vb_queues, 0);
+   if (at <= 0 || mono_ns() / 1000 - at > 1000000)
+   {
+      fputs("FAIL: wait_vblank's time is not the vblank's\n", stderr);
+      fails++;
+   }
+   fails += expect_vb("already past what was seen",
+         dispserv_kms.wait_vblank(server, 999, 100000, &at), 1000);
+   fails += expect_vb("  nothing queued", s_vb_queues, 0);
+
+   /* the next one, as an event on a description that is not the
+    * context's */
+   s_vb_deliver = 1;
+   fails += expect_vb("the next vblank",
+         dispserv_kms.wait_vblank(server, 1000, 100000, &at), 1001);
+   fails += expect_vb("  one event queued", s_vb_queues, 1);
+   if (s_vb_queue_fd == g_drm_fd || s_vb_queue_fd < 0)
+   {
+      fputs("FAIL: the event was queued among the context's page flips\n", stderr);
+      fails++;
+   }
+
+   /* none comes: the wait is bounded, and the event still pending is
+    * not queued a second time */
+   s_vb_deliver = 0;
+   t0   = mono_ns();
+   n    = dispserv_kms.wait_vblank(server, 1001, 30000, &at);
+   took = (mono_ns() - t0) / 1000;
+   fails += expect_vb("no vblank within the bound", n, 1001);
+   if (took < 25000 || took > 500000)
+   {
+      fprintf(stderr, "FAIL: a 30 ms bound waited %ld us\n", (long)took);
+      fails++;
+   }
+   fails += expect_vb("still none", dispserv_kms.wait_vblank(server, 1001, 10000, &at), 1001);
+   fails += expect_vb("  queued once for both", s_vb_queues, 2);
+
+   /* it arrives late, behind a page flip that is not ours to read */
+   {
+      struct drm_event_vblank flip;
+      memset(&flip, 0, sizeof(flip));
+      flip.base.type   = DRM_EVENT_FLIP_COMPLETE;
+      flip.base.length = sizeof(flip);
+      if (write(g_drm_fd, &flip, sizeof(flip)) != (ssize_t)sizeof(flip))
+         return 1;
+   }
+   vb_arrive(++s_seq_count);
+   fails += expect_vb("arrived since", dispserv_kms.wait_vblank(server, 1001, 0, &at), 1002);
+   fails += expect_vb("then none", dispserv_kms.wait_vblank(server, 1002, 10000, &at), 1002);
+   fails += expect_vb("  and that wait queued its own", s_vb_queues, 3);
+   vb_arrive(++s_seq_count);
+
+   /* nothing to count */
+   s_seq_inactive = 1;
+   fails += expect_vb("inactive CRTC", dispserv_kms.wait_vblank(server, 0, 0, &at), 0);
+   s_seq_inactive = 0;
+   s_seq_zero     = 1;
+   fails += expect_vb("no vblank stamp", dispserv_kms.wait_vblank(server, 0, 0, &at), 0);
+   s_seq_zero     = 0;
+   s_seq_fail     = 1;
+   fails += expect_vb("failed query", dispserv_kms.wait_vblank(server, 0, 0, &at), 0);
+   s_seq_fail     = 0;
+   s_vb_queue_fail = 1;
+   fails += expect_vb("an event that cannot be queued",
+         dispserv_kms.wait_vblank(server, (unsigned)s_seq_count, 10000, &at), 0);
+   s_vb_queue_fail = 0;
+
+   /* a variable refresh rate has no grid, asked when the CRTC changes */
+   s_crtc_vrr = 1;
+   g_crtc_id  = 8;
+   fails += expect_vb("VRR on", dispserv_kms.wait_vblank(server, 0, 0, &at), 0);
+   s_crtc_vrr = 0;
+   g_crtc_id  = 7;
+   fails += expect_vb("VRR off again", dispserv_kms.wait_vblank(server, 0, 0, &at),
+         (unsigned)s_seq_count);
+
+   close(g_drm_fd);
+   g_drm_fd  = -1;
+   g_crtc_id = 0;
+   dispserv_kms.destroy(server);
+   fails += expect_vb("descriptors left open", open_fds(), fds);
+   unlink(path);
+   rmdir(dir);
+   if (fails)
+      return 1;
+   puts("[pass] wait_vblank counts the CRTC's sequence, waits for the next with a bound on a description of its own, and counts nothing inactive or under VRR");
+   return 0;
+}
+
 int main(void)
 {
+   if (test_scanline_from_time())
+      return 1;
+   if (test_get_scanline())
+      return 1;
+   if (test_total_lines_metric())
+      return 1;
+   if (test_geometry_metrics())
+      return 1;
    if (test_get_edid())
       return 1;
    if (test_null_connector())
@@ -764,6 +1367,8 @@ int main(void)
    if (test_list_is_sorted())
       return 1;
    if (test_current_mode_flagged())
+      return 1;
+   if (test_wait_vblank())
       return 1;
 
    puts("ALL OK");

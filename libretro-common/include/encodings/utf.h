@@ -49,6 +49,47 @@ size_t utf8_conv_utf32(uint32_t *out, size_t out_chars,
       const char *in, size_t in_size);
 
 /**
+ * utf8_conv_utf16:
+ * @out       : the UTF-16 units written
+ * @out_units : room at @out, in units
+ * @in        : UTF-8 text
+ * @in_size   : its size in bytes
+ *
+ * Converts @in to UTF-16, a character past U+FFFF as a surrogate pair.
+ * Stops at the end of @in, at a character that would not fit whole in
+ * what is left of @out, at a character cut off by the end of @in, and
+ * at what is not UTF-8 (a stray continuation byte, a lead byte of five
+ * or more, or a code point past U+10FFFF). A NUL is converted like any
+ * other character. Writes no terminator.
+ *
+ * Leaf function.
+ *
+ * @return the number of units written.
+ **/
+size_t utf8_conv_utf16(uint16_t *out, size_t out_units,
+      const char *in, size_t in_size);
+
+/**
+ * utf16_conv_utf32:
+ * @out       : the code points written
+ * @out_chars : room at @out, in code points
+ * @in        : UTF-16 units
+ * @in_units  : their count
+ *
+ * Converts @in to UTF-32, a surrogate pair to the one code point it
+ * encodes. A surrogate without its partner (a high one not followed by
+ * a low one, a low one on its own) becomes U+FFFD and the unit after it
+ * is converted as it stands. Stops at the end of @in or when @out is
+ * full. Writes no terminator.
+ *
+ * Leaf function.
+ *
+ * @return the number of code points written.
+ **/
+size_t utf16_conv_utf32(uint32_t *out, size_t out_chars,
+      const uint16_t *in, size_t in_units);
+
+/**
  * utf16_conv_utf8:
  *
  * Leaf function.
@@ -100,6 +141,34 @@ const char *utf8skip(const char *str, size_t chars);
  **/
 uint32_t utf8_walk(const char **string);
 
+/* utf8_walk with its ASCII case inline, for loops that walk text a
+ * codepoint at a time every frame: a call per character is most of
+ * what such a loop costs when the text is ASCII. */
+static INLINE uint32_t utf8_walk_inline(const char **string)
+{
+   const uint8_t *s = (const uint8_t*)*string;
+   if (*s < 0x80)
+   {
+      *string = (const char*)(s + 1);
+      return *s;
+   }
+   return utf8_walk(string);
+}
+
+/**
+ * utf8_put:
+ * @s                 : Out: at least 4 bytes, not terminated.
+ * @cp                : A codepoint.
+ *
+ * Writes @cp as UTF-8, the inverse of utf8_walk.
+ *
+ * Leaf function.
+ *
+ * @return The bytes written: 1 to 4, or 0 for a surrogate or
+ * anything past U+10FFFF, which UTF-8 has no form for.
+ **/
+size_t utf8_put(char *s, uint32_t cp);
+
 /**
  * utf16_to_char_string:
  **/
@@ -125,6 +194,7 @@ char *local_to_utf8_string_alloc(const char *str);
  * Same conversion as local_to_utf8_string_alloc(), into a caller buffer.
  * Targets where the local codepage needs no conversion - Xbox, and any
  * UNICODE build - copy rather than allocate.  Truncates like strlcpy().
+ * @in may be @s, converting in place; a failure then leaves @s as it was.
  *
  * @return false only if the conversion itself failed.
  **/
@@ -250,6 +320,12 @@ char *utf16_to_utf8_string_alloc(const wchar_t *str);
  * windows.h define, so this pulls it in only where a translation unit
  * has not already. */
 #ifndef _WINDOWS_
+#ifndef NOMINMAX
+#define NOMINMAX   /* MSVC defines min/max as macros in C++ too */
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
 #endif
 

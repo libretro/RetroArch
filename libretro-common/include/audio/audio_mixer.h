@@ -64,13 +64,32 @@ enum audio_mixer_type
     * source may be a window rather than the file.  AUDIO_MIXER_TYPE_WAV
     * remains the right choice for the short sounds - menu clicks and
     * the like - that want their PCM ready before the first mix. */
-   AUDIO_MIXER_TYPE_WAV_STREAM
+   AUDIO_MIXER_TYPE_WAV_STREAM,
+   AUDIO_MIXER_TYPE_WMA
 };
 
 typedef struct audio_mixer_sound audio_mixer_sound_t;
 typedef struct audio_mixer_voice audio_mixer_voice_t;
 
 typedef void (*audio_mixer_stop_cb_t)(audio_mixer_sound_t* sound, unsigned reason);
+
+typedef struct audio_mixer_observer
+{
+   void *user;
+   void (*samples)(void *user, const void *pcm, size_t frames, bool floating);
+   void (*retain)(void *user);
+   void (*release)(void *user);
+   /* Stream format during play setup, before the caller gets the voice.
+    * Source PCM frames and Hz; frames is zero for unknown duration. */
+   void (*format)(void *user, unsigned rate, uint64_t frames);
+} audio_mixer_observer_t;
+
+/* Before play only. PCM is borrowed read-only before gain/mixing;
+ * the samples callback must not retain it or block. Paired retain/release
+ * callbacks keep the observer
+ * alive until sound destruction; leave both NULL for static userdata. */
+void audio_mixer_sound_set_observer(audio_mixer_sound_t *sound,
+      const audio_mixer_observer_t *observer);
 
 /* Reasons passed to the stop callback. */
 #define AUDIO_MIXER_SOUND_FINISHED 0
@@ -95,11 +114,20 @@ audio_mixer_sound_t* audio_mixer_load_mod(void *buffer, size_t size);
 audio_mixer_sound_t* audio_mixer_load_flac(void *buffer, size_t size);
 audio_mixer_sound_t* audio_mixer_load_mp3(void *buffer, size_t size);
 audio_mixer_sound_t* audio_mixer_load_m4a(void *buffer, size_t size);
+/* Immutable container choice for this sound: -1 automatic, otherwise a
+ * zero-based demux index. MP4 supports AAC and AC-3 here. Explicit invalid/wrong-codec
+ * choices fail at voice open; prepared transfers must match this index.
+ * The encoded source retains the ordinary load/borrow ownership contract. */
+audio_mixer_sound_t* audio_mixer_load_m4a_track_avail(void *buffer, size_t size,
+      size_t avail, int track);
+audio_mixer_sound_t* audio_mixer_load_m4a_track(void *buffer, size_t size,
+      int track);
 audio_mixer_sound_t* audio_mixer_load_ac3(void *buffer, size_t size);
+audio_mixer_sound_t* audio_mixer_load_wma(void *buffer, size_t size);
 audio_mixer_sound_t* audio_mixer_load_lpcm(void *buffer, size_t size);
 audio_mixer_sound_t* audio_mixer_load_opus(void *buffer, size_t size);
 /* WebM audio (.weba): identifies the track's codec and returns a sound
- * of the matching existing type (OPUS or OGG), or NULL when the
+ * of the matching existing type (OPUS/OGG/M4A/FLAC), or NULL when the
  * container carries no supported track. */
 audio_mixer_sound_t* audio_mixer_load_weba(void *buffer, size_t size);
 /* As above, but the codec sniff reads no further than 'avail' bytes.
@@ -107,10 +135,19 @@ audio_mixer_sound_t* audio_mixer_load_weba(void *buffer, size_t size);
  * with the file's whole length, which is not resident. */
 audio_mixer_sound_t* audio_mixer_load_weba_avail(void *buffer, size_t size,
       size_t avail);
+/* Same borrowed bytes and resident-prefix sniff, restricted to a demux index.
+ * -1 retains automatic selection. Missing/non-audio/uncompiled-codec choices
+ * return NULL; decoder/profile admission still belongs to voice open. */
+audio_mixer_sound_t* audio_mixer_load_weba_track(void *buffer, size_t size,
+      size_t avail, int track);
 
-/* Compressed-byte read position of a stream voice's decoder (0 when
- * not a live buffer-mode stream voice).  Thread-safe. */
+/* Compressed-byte read position of a stream voice's decoder as of the
+ * last mix (0 when not a live buffer-mode stream voice).  Takes no
+ * lock; one thread per voice, the one that calls
+ * audio_mixer_voice_set_avail. */
 size_t audio_mixer_voice_buffer_tell(audio_mixer_voice_t *voice);
+/* Lock-free snapshot for this play only. Never inspects the live decoder. */
+size_t audio_mixer_voice_buffer_read_end(audio_mixer_voice_t *voice, size_t serial);
 
 void audio_mixer_destroy(audio_mixer_sound_t* sound);
 
@@ -129,13 +166,38 @@ void audio_mixer_sound_set_data_owner(audio_mixer_sound_t *sound,
 void audio_mixer_sound_set_end_granule(audio_mixer_sound_t *sound,
       int64_t end_granule);
 
+/* The caller's word for a sound, for its stop callback: set before
+ * the play, read by the callback on the mixing thread. */
+void audio_mixer_sound_set_tag(audio_mixer_sound_t *sound, unsigned tag);
+unsigned audio_mixer_sound_tag(const audio_mixer_sound_t *sound);
+
 /* Resident prefix of a windowed sound's source buffer: bounds the
  * decoder's container header parse at open.  0 = fully resident. */
 void audio_mixer_sound_set_avail(audio_mixer_sound_t *sound, size_t avail);
 
-/* Raise a live stream voice's resident prefix as the window slides.
- * Takes the voice lock, like audio_mixer_voice_buffer_tell. */
+/* Exclusive sound owner: attach a started audio_transfer context for
+ * this sound's codec, already positioned by a worker. Success takes
+ * ownership. The next matching play consumes it once; output-rate or
+ * float/S16 changes refuse the play without consuming it. Keep its
+ * borrowed source alive through the sound's usual source ownership. */
+bool audio_mixer_sound_set_prepared_transfer(audio_mixer_sound_t *sound,
+      void *transfer, unsigned mix_rate, bool s16);
+/* Applied before a new voice becomes visible to the mixer. */
+void audio_mixer_sound_set_initial_paused(audio_mixer_sound_t *sound,
+      bool paused);
+
+/* Set a live stream voice's resident prefix as the window slides.
+ * Takes no lock: the mix applies it before its next decode.  A bound
+ * set after audio_mixer_voice_buffer_tell belongs to the position
+ * that call returned, and is dropped if the decoder has rewound since
+ * - call both again.  One set with no tell before it stands across
+ * rewinds. */
 void audio_mixer_voice_set_avail(audio_mixer_voice_t *voice, size_t avail);
+
+/* A retained session's bound: requests for a retired play are ignored
+ * by a reused voice. serial is captured with audio_mixer_voice_clock. */
+void audio_mixer_voice_set_avail_bound(audio_mixer_voice_t *voice,
+      size_t avail, size_t serial);
 
 audio_mixer_voice_t* audio_mixer_play(audio_mixer_sound_t* sound,
       bool repeat, float volume,
@@ -144,6 +206,27 @@ audio_mixer_voice_t* audio_mixer_play(audio_mixer_sound_t* sound,
       audio_mixer_stop_cb_t stop_cb);
 
 void audio_mixer_stop(audio_mixer_voice_t* voice);
+
+/* The owner of a live voice may change its repeat policy without restarting
+ * it. The mixer samples the request at the next end of the source. */
+void audio_mixer_voice_set_repeat(audio_mixer_voice_t *voice, bool repeat);
+
+/* Retain the exact decoder/resampler/PCM position while paused. Applied
+ * at the next mix block boundary; an already mixing block may finish.
+ * The caller owns this live voice until stopped, as for gain/volume.
+ * NULL is harmless. A new voice uses the sound's initial pause setting. */
+void audio_mixer_voice_set_paused(audio_mixer_voice_t *voice, bool paused);
+
+/* PCM frames contributed to the mix, at the output sample rate. This
+ * advances only for actual PCM, not pauses, starvation or decode-ahead,
+ * and continues across loops. The count wraps modulo SIZE_MAX+1; poll
+ * often enough to accumulate unsigned deltas across a wrap. One live
+ * voice per caller, as for pause/gain. False for an idle/NULL voice.
+ * serial distinguishes separate plays, including voice/slot reuse and
+ * mixer restart. False during a reset; retry next poll, never spin.
+ * This is a mix clock, not a physical audio-device play cursor. */
+bool audio_mixer_voice_clock(audio_mixer_voice_t *voice,
+      size_t *frames, unsigned *rate, size_t *serial);
 
 float audio_mixer_voice_get_volume(audio_mixer_voice_t *voice);
 
@@ -173,12 +256,20 @@ void audio_mixer_mix(float* buffer, size_t num_frames, float volume_override, bo
 void audio_mixer_mix_s16(int16_t* buffer, size_t num_frames,
       int32_t gain_override, bool override);
 
+/* The same, with @base (num_frames * 2 samples) in place of what @dst
+ * holds: the sum lands in @dst, and @base is not copied there first.
+ * @base and @dst may not overlap. */
+void audio_mixer_mix_s16_over(int16_t *dst, const int16_t *base,
+      size_t num_frames, int32_t gain_override, bool override);
+
 bool audio_mixer_has_float_voices(void);
 
 bool audio_mixer_has_s16_voices(void);
 
 audio_mixer_voice_t* audio_mixer_play_s16(audio_mixer_sound_t* sound,
-      bool repeat, int32_t gain, enum resampler_quality quality,
+      bool repeat, int32_t gain,
+      const char *resampler_ident,
+      enum resampler_quality quality,
       audio_mixer_stop_cb_t stop_cb);
 
 RETRO_END_DECLS

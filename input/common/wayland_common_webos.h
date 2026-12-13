@@ -35,6 +35,6 @@ enum webos_wl_special_keymap
 };
 
 extern uint8_t webos_wl_special_keymap[webos_wl_key_size];
-extern void shutdown_webos_contexts();
+extern void webos_screensaver_publish(void);
 
 #endif

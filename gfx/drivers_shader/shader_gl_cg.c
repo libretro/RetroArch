@@ -34,22 +34,17 @@
 
 #ifdef HAVE_OPENGL
 #include "../common/gl2_common.h"
+#if defined(HAVE_OPENGLES) && !defined(CGGL_NO_OPENGL)
+#define CGGL_NO_OPENGL
+#endif
 #include "../include/Cg/cgGL.h"
 #endif
 
-#ifdef HAVE_SHADERPIPELINE
-#include "../drivers/gl_shaders/pipeline_xmb_ribbon_simple.cg.h"
-#include "../drivers/gl_shaders/pipeline_xmb_ribbon.cg.h"
-#include "../drivers/gl_shaders/pipeline_snow_simple.cg.h"
-#include "../drivers/gl_shaders/pipeline_snow_heavy.cg.h"
-#include "../drivers/gl_shaders/pipeline_snow.cg.h"
-#include "../drivers/gl_shaders/pipeline_bokeh.cg.h"
-#include "../drivers/gl_shaders/pipeline_snowflake.cg.h"
-#endif
-
 #include "../include/Cg/cg.h"
+#include "shader_gl_cg.h"
 
 #include "../video_shader_parse.h"
+#include "../common/xmb_plastic.h"
 #include "../../core.h"
 #include "../../retroarch.h"
 #include "../../verbosity.h"
@@ -184,9 +179,10 @@ typedef struct cg_shader_data
    CGparameter attribs_elems[32 * PREV_TEXTURES + 2 + 4 + GFX_MAX_SHADERS];
    CGprofile cgVProf;
    CGprofile cgFProf;
-   struct shader_program_cg prg[GFX_MAX_SHADERS];
+   struct shader_program_cg prg[VIDEO_SHADER_PROGRAM_COUNT];
    size_t attribs_index;
    GLuint lut_textures[GFX_MAX_TEXTURES];
+   unsigned media_source_dims;
    unsigned active_idx;
    char alias_define[GFX_MAX_SHADERS][128];
 } cg_shader_data_t;
@@ -278,7 +274,10 @@ static void gl_cg_set_uniform_parameter(
          cgGLSetParameter3fv(location, param->result.floatv);
          break;
       case UNIFORM_4FV:
-         cgGLSetParameter3fv(location, param->result.floatv);
+         if (param->count)
+            cgGLSetParameterArray4f(location, 0, param->count, param->result.floatv);
+         else
+            cgGLSetParameter4fv(location, param->result.floatv);
          break;
       case UNIFORM_1I:
          /* Unimplemented - Cg limitation */
@@ -388,12 +387,12 @@ static void gl_cg_set_params(void *dat, void *shader_data)
    float originalaspectrotated;
    video_shader_ctx_params_t          *params =
       (video_shader_ctx_params_t*)dat;
-   unsigned width                             = params->width;
-   unsigned height                            = params->height;
-   unsigned tex_width                         = params->tex_width;
-   unsigned tex_height                        = params->tex_height;
-   unsigned out_width                         = params->out_width;
-   unsigned out_height                        = params->out_height;
+   unsigned width                             = VIDEO_SCALE_W(params->dims);
+   unsigned height                            = VIDEO_SCALE_H(params->dims);
+   unsigned tex_width                         = VIDEO_SCALE_W(params->tex_dims);
+   unsigned tex_height                        = VIDEO_SCALE_H(params->tex_dims);
+   unsigned out_width                         = VIDEO_SCALE_W(params->out_dims);
+   unsigned out_height                        = VIDEO_SCALE_H(params->out_dims);
    unsigned frame_count                       = params->frame_counter;
    const void *_info                          = params->info;
    const void *_prev_info                     = params->prev_info;
@@ -417,31 +416,35 @@ static void gl_cg_set_params(void *dat, void *shader_data)
    set_param_2f(cg->prg[cg->active_idx].out_size_f, out_width, out_height);
 
 #ifdef HAVE_REWIND
-   if (state_manager_frame_is_reversed())
+   if (!cg->media_source_dims && state_manager_frame_is_reversed())
    {
-      cg_gl_set_param_1f(cg->prg[cg->active_idx].frame_dir_f,
-            -1.0);
-      cg_gl_set_param_1f(cg->prg[cg->active_idx].frame_dir_v,
-            -1.0);
+      cg_gl_set_param_1f(cg->prg[cg->active_idx].frame_dir_f, -1.0);
+      cg_gl_set_param_1f(cg->prg[cg->active_idx].frame_dir_v, -1.0);
    }
    else
-#else
-   {
-      cg_gl_set_param_1f(cg->prg[cg->active_idx].frame_dir_f,
-            1.0);
-      cg_gl_set_param_1f(cg->prg[cg->active_idx].frame_dir_v,
-            1.0);
-   }
 #endif
-   cg_gl_set_param_1f(cg->prg[cg->active_idx].rotation_f, (float)retroarch_get_rotation());
-   cg_gl_set_param_1f(cg->prg[cg->active_idx].rotation_v, (float)retroarch_get_rotation());
+   {
+      cg_gl_set_param_1f(cg->prg[cg->active_idx].frame_dir_f, 1.0);
+      cg_gl_set_param_1f(cg->prg[cg->active_idx].frame_dir_v, 1.0);
+   }
+   cg_gl_set_param_1f(cg->prg[cg->active_idx].rotation_f, (float)(cg->media_source_dims
+            ? 0 : video_driver_get_rotation_snapshot()));
+   cg_gl_set_param_1f(cg->prg[cg->active_idx].rotation_v, (float)(cg->media_source_dims
+            ? 0 : video_driver_get_rotation_snapshot()));
 
-   cg_gl_set_param_1f(cg->prg[cg->active_idx].originalaspect_f, (float)video_driver_get_core_aspect());
-   cg_gl_set_param_1f(cg->prg[cg->active_idx].originalaspect_v, (float)video_driver_get_core_aspect());
+   cg_gl_set_param_1f(cg->prg[cg->active_idx].originalaspect_f, (float)(cg->media_source_dims
+            ? (float)VIDEO_SCALE_W(cg->media_source_dims) / VIDEO_SCALE_H(cg->media_source_dims)
+            : video_driver_get_core_aspect()));
+   cg_gl_set_param_1f(cg->prg[cg->active_idx].originalaspect_v, (float)(cg->media_source_dims
+            ? (float)VIDEO_SCALE_W(cg->media_source_dims) / VIDEO_SCALE_H(cg->media_source_dims)
+            : video_driver_get_core_aspect()));
 
    /* OriginalAspectRotated: return 1/aspect for 90 and 270 rotated content */
-   rot = retroarch_get_rotation();
-   originalaspectrotated = video_driver_get_core_aspect();
+   rot = (cg->media_source_dims
+            ? 0 : video_driver_get_rotation_snapshot());
+   originalaspectrotated = (cg->media_source_dims
+            ? (float)VIDEO_SCALE_W(cg->media_source_dims) / VIDEO_SCALE_H(cg->media_source_dims)
+            : video_driver_get_core_aspect());
    if (rot == 1 || rot == 3)
       originalaspectrotated = 1/originalaspectrotated;
    cg_gl_set_param_1f(cg->prg[cg->active_idx].originalaspectrotated_f, (float)originalaspectrotated);
@@ -505,8 +508,9 @@ static void gl_cg_set_params(void *dat, void *shader_data)
             cg->prg[cg->active_idx].vprg, cg->shader->parameters[i].id);
       CGparameter param_f = cgGetNamedParameter(
             cg->prg[cg->active_idx].fprg, cg->shader->parameters[i].id);
-      cg_gl_set_param_1f(param_v, cg->shader->parameters[i].current);
-      cg_gl_set_param_1f(param_f, cg->shader->parameters[i].current);
+      float v = video_shader_param_get(&cg->shader->parameters[i]);
+      cg_gl_set_param_1f(param_v, v);
+      cg_gl_set_param_1f(param_f, v);
    }
 }
 
@@ -523,7 +527,7 @@ static void gl_cg_deinit_progs(void *data)
    cgGLUnbindProgram(cg->cgVProf);
 
    /* Programs may alias [0]. */
-   for (i = 1; i < GFX_MAX_SHADERS; i++)
+   for (i = 1; i < VIDEO_SHADER_PROGRAM_COUNT; i++)
    {
       if (cg->prg[i].fprg && cg->prg[i].fprg != cg->prg[0].fprg)
          cgDestroyProgram(cg->prg[i].fprg);
@@ -988,67 +992,6 @@ static void gl_cg_set_program_attributes(void *data, unsigned i)
    }
 }
 
-static void gl_cg_init_menu_shaders(void *data)
-{
-   struct shader_program_info shader_prog_info;
-   cg_shader_data_t *cg = (cg_shader_data_t*)data;
-
-   if (!cg)
-      return;
-
-#ifdef HAVE_SHADERPIPELINE
-   shader_prog_info.is_file  = false;
-
-   shader_prog_info.combined = stock_xmb_ribbon;
-   gl_cg_compile_program(
-         cg,
-         VIDEO_SHADER_MENU,
-         &cg->prg[VIDEO_SHADER_MENU],
-         &shader_prog_info);
-   gl_cg_set_program_attributes(cg, VIDEO_SHADER_MENU);
-
-   shader_prog_info.combined = stock_xmb_ribbon_simple;
-   gl_cg_compile_program(
-         cg,
-         VIDEO_SHADER_MENU_2,
-         &cg->prg[VIDEO_SHADER_MENU_2],
-         &shader_prog_info);
-   gl_cg_set_program_attributes(cg, VIDEO_SHADER_MENU_2);
-
-   shader_prog_info.combined = stock_xmb_simple_snow;
-   gl_cg_compile_program(
-         cg,
-         VIDEO_SHADER_MENU_3,
-         &cg->prg[VIDEO_SHADER_MENU_3],
-         &shader_prog_info);
-   gl_cg_set_program_attributes(cg, VIDEO_SHADER_MENU_3);
-
-   shader_prog_info.combined = stock_xmb_snow_heavy;
-   gl_cg_compile_program(
-         cg,
-         VIDEO_SHADER_MENU_4,
-         &cg->prg[VIDEO_SHADER_MENU_4],
-         &shader_prog_info);
-   gl_cg_set_program_attributes(cg, VIDEO_SHADER_MENU_4);
-
-   shader_prog_info.combined = stock_xmb_bokeh;
-   gl_cg_compile_program(
-         cg,
-         VIDEO_SHADER_MENU_5,
-         &cg->prg[VIDEO_SHADER_MENU_5],
-         &shader_prog_info);
-   gl_cg_set_program_attributes(cg, VIDEO_SHADER_MENU_5);
-
-   shader_prog_info.combined = stock_xmb_snowflake;
-   gl_cg_compile_program(
-         cg,
-         VIDEO_SHADER_MENU_6,
-         &cg->prg[VIDEO_SHADER_MENU_6],
-         &shader_prog_info);
-   gl_cg_set_program_attributes(cg, VIDEO_SHADER_MENU_6);
-#endif
-}
-
 static void *gl_cg_init(void *data, const char *path)
 {
    unsigned i;
@@ -1132,6 +1075,36 @@ static void *gl_cg_init(void *data, const char *path)
 
    /* No need to apply Android hack in Cg. */
    cg->prg[VIDEO_SHADER_STOCK_BLEND] = cg->prg[0];
+   for (i = VIDEO_SHADER_XMB_PLASTIC; i < VIDEO_SHADER_PROGRAM_COUNT; i++)
+   {
+      char source[2048];
+      struct shader_program_info info;
+      const char *prefix =
+         "#define vec2 float2\n#define vec3 float3\n#define vec4 float4\n"
+         "#define mix lerp\n#define XMB_SAMPLE(p) tex2D(s0,p)\n"
+         "#define dFdx ddx\n#define dFdy ddy\n"
+         "#define XMB_COVERAGE(p) XMB_SAMPLE(p).a\n"
+         "struct input{float2 tex_coord;float4 color;float4 vertex_coord;"
+         "uniform float4x4 mvp_matrix;};"
+         "struct vertex_data{float2 tex;float4 color;};"
+         "float4 main_fragment(input IN,vertex_data vert,"
+         "uniform sampler2D s0:TEXUNIT0):COLOR{"
+         "float2 uv=vert.tex;float4 tint=vert.color;";
+      const char *suffix =
+         "return plastic;}void main_vertex(out float4 oPosition:POSITION,"
+         "input IN,out vertex_data vert){"
+         "oPosition=mul(IN.mvp_matrix,IN.vertex_coord);"
+         "vert=vertex_data(IN.tex_coord,IN.color);}";
+      if (xmb_plastic_source(source, sizeof(source), prefix, suffix,
+               i == VIDEO_SHADER_XMB_FONT_PLASTIC))
+      {
+         info.combined = source;
+         info.is_file = false;
+         if (gl_cg_compile_program(cg, i,
+                  &cg->prg[i], &info))
+            gl_cg_set_program_attributes(cg, i);
+      }
+   }
 
    gl_cg_set_shaders(cg->prg[1].fprg, cg->prg[1].vprg);
 
@@ -1149,6 +1122,10 @@ error:
 static void gl_cg_use(void *data, void *shader_data, unsigned idx, bool set_active)
 {
    cg_shader_data_t *cg = (cg_shader_data_t*)shader_data;
+   if (cg && (idx == VIDEO_SHADER_XMB_PLASTIC
+         || idx == VIDEO_SHADER_XMB_FONT_PLASTIC)
+         && (!cg->prg[idx].vprg || !cg->prg[idx].fprg))
+      idx = VIDEO_SHADER_STOCK_BLEND;
    if (cg && cg->prg[idx].vprg && cg->prg[idx].fprg)
    {
       if (set_active)
@@ -1248,9 +1225,128 @@ static void gl_cg_get_flags(uint32_t *flags)
    BIT32_SET(*flags, GFX_CTX_FLAGS_SHADERS_CG);
 }
 
+#ifdef HAVE_SHADERPIPELINE
+/* The varying input a vertex program reads its position from */
+static CGparameter gl_cg_position_param(CGprogram prg)
+{
+   CGparameter param = cgGetFirstLeafParameter(prg, CG_PROGRAM);
+   for (; param; param = cgGetNextLeafParameter(param))
+   {
+      const char *semantic;
+      if (     cgGetParameterDirection(param)   != CG_IN
+            || cgGetParameterVariability(param) != CG_VARYING)
+         continue;
+      if (     (semantic = cgGetParameterSemantic(param))
+            && (!strcmp(semantic, "POSITION") || !strcmp(semantic, "POSITION0")))
+         return param;
+   }
+   return 0;
+}
+
+/* A uniform of either program, named plainly or in the IN struct */
+static CGparameter gl_cg_effect_param(CGprogram prg, const char *name,
+      const char *in_name)
+{
+   CGparameter param = cgGetNamedParameter(prg, name);
+   if (!param && in_name)
+      param = cgGetNamedParameter(prg, in_name);
+   return param;
+}
+
+/* The effects' own context: they outlive the backend's, which a preset
+ * change remakes, and go with the video driver */
+static CGcontext gl_cg_effect_ctx;
+static unsigned  gl_cg_effect_count;
+
+bool gl_cg_effect_compile(void *shader_data, gl_cg_effect_t *fx,
+      const char *source)
+{
+   cg_shader_data_t *cg = (cg_shader_data_t*)shader_data;
+   memset(fx, 0, sizeof(*fx));
+   if (!cg || !cg->cgCtx || !source)
+      return false;
+   if (!gl_cg_effect_ctx && !(gl_cg_effect_ctx = cgCreateContext()))
+      return false;
+   gl_cg_effect_count++;
+   fx->fprg = cgCreateProgram(gl_cg_effect_ctx, CG_SOURCE, source,
+         cg->cgFProf, "main_fragment", NULL);
+   fx->vprg = cgCreateProgram(gl_cg_effect_ctx, CG_SOURCE, source,
+         cg->cgVProf, "main_vertex", NULL);
+   if (     !fx->fprg || !fx->vprg
+         || !(fx->position = gl_cg_position_param(fx->vprg)))
+   {
+      RARCH_ERR("[Cg] Could not compile a menu effect: %s.\n",
+            cgGetErrorString(cgGetError()));
+      gl_cg_effect_free(fx);
+      return false;
+   }
+   cgGLLoadProgram(fx->fprg);
+   cgGLLoadProgram(fx->vprg);
+   fx->mvp           = cgGetNamedParameter(fx->vprg, "modelViewProj");
+   fx->ribbon        = cgGetNamedParameter(fx->vprg, "Ribbon");
+   fx->time_v        = gl_cg_effect_param(fx->vprg, "time", "IN.time");
+   fx->time_f        = gl_cg_effect_param(fx->fprg, "time", "IN.time");
+   fx->output_size_v = gl_cg_effect_param(fx->vprg, "OutputSize",
+         "IN.OutputSize");
+   fx->output_size_f = gl_cg_effect_param(fx->fprg, "OutputSize",
+         "IN.OutputSize");
+   return true;
+}
+
+void gl_cg_effect_begin(void *shader_data, const gl_cg_effect_t *fx,
+      const float *mvp, float time, const float *ribbon, float output_w,
+      float output_h, unsigned stride)
+{
+   /* The arrays the backend's own program left on: one of them may be
+    * the attribute the effect's position aliases, which would win */
+   if (shader_data)
+      gl_cg_reset_attrib(shader_data);
+   gl_cg_set_shaders(fx->fprg, fx->vprg);
+   if (fx->mvp && mvp)
+      cgGLSetMatrixParameterfc(fx->mvp, mvp);
+   if (fx->time_v)
+      cgGLSetParameter1f(fx->time_v, time);
+   if (fx->time_f)
+      cgGLSetParameter1f(fx->time_f, time);
+   if (fx->ribbon && ribbon)
+      cgGLSetParameterArray4f(fx->ribbon, 0, 50, ribbon);
+   if (fx->output_size_v)
+      cgGLSetParameter2f(fx->output_size_v, output_w, output_h);
+   if (fx->output_size_f)
+      cgGLSetParameter2f(fx->output_size_f, output_w, output_h);
+   cgGLSetParameterPointer(fx->position, 2, GL_FLOAT, (GLsizei)stride,
+         NULL);
+   cgGLEnableClientState(fx->position);
+}
+
+void gl_cg_effect_end(const gl_cg_effect_t *fx)
+{
+   cgGLDisableClientState(fx->position);
+}
+
+void gl_cg_effect_free(gl_cg_effect_t *fx)
+{
+   if (fx->fprg)
+      cgDestroyProgram(fx->fprg);
+   if (fx->vprg)
+      cgDestroyProgram(fx->vprg);
+   memset(fx, 0, sizeof(*fx));
+   /* The last one takes the context with it */
+   if (gl_cg_effect_count && !--gl_cg_effect_count && gl_cg_effect_ctx)
+   {
+      cgDestroyContext(gl_cg_effect_ctx);
+      gl_cg_effect_ctx = NULL;
+   }
+}
+#endif
+
+static void gl_cg_set_media_source(void *data, unsigned dims)
+{
+   ((cg_shader_data_t*)data)->media_source_dims = dims;
+}
+
 const shader_backend_t gl_cg_backend = {
    gl_cg_init,
-   gl_cg_init_menu_shaders,
    gl_cg_deinit,
    gl_cg_set_params,
    gl_cg_set_uniform_parameter,
@@ -1269,5 +1365,7 @@ const shader_backend_t gl_cg_backend = {
    gl_cg_get_flags,
 
    RARCH_SHADER_CG,
-   "cg"
+   "cg",
+   gl_cg_set_media_source,
+   NULL
 };

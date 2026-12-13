@@ -56,12 +56,21 @@ typedef struct
    EGLContext ctx;
    EGLContext hw_ctx;
    EGLSurface surf;
+   /* The core's context is current with this, on a thread that does
+    * not hold the window surface, where the display has no surfaceless
+    * contexts; see egl_bind_hw_render(). */
+   EGLSurface hw_surf;
    EGLDisplay dpy;
    EGLConfig config;
    int interval;
 
    unsigned major;
    unsigned minor;
+
+   /* egl_create_context's attributes, for a shared context of the same
+    * kind; ctx_attribs_ok is false when they did not fit. */
+   EGLint ctx_attribs[32];
+   bool ctx_attribs_ok;
 
    /* egl "private" */
    bool use_hw_ctx;
@@ -87,11 +96,22 @@ void egl_bind_hw_render(egl_ctx_data_t *egl, bool enable);
  * gfx_ctx_driver_t::release_current. */
 void egl_release_current(egl_ctx_data_t *egl);
 
+bool egl_no_shared_context(const egl_ctx_data_t *egl);
+
+/* gfx_ctx_driver_t's shared context: in egl->ctx's share group, made
+ * with egl_create_context's attributes for client API 'api', and
+ * surfaceless where the display allows it, else with a pbuffer of its
+ * own - never the window's surface or the core's. */
+bool egl_shared_context_new(egl_ctx_data_t *egl, EGLenum api,
+      gfx_ctx_shared_context_t *out);
+bool egl_shared_context_bind(gfx_ctx_shared_context_t *ctx, bool bind);
+void egl_shared_context_free(gfx_ctx_shared_context_t *ctx);
+
 void egl_swap_buffers(void *data);
 
 void egl_set_swap_interval(egl_ctx_data_t *egl, int interval);
 
-void egl_get_video_size(egl_ctx_data_t *egl, unsigned *width, unsigned *height);
+void egl_get_video_size(egl_ctx_data_t *egl, unsigned *dims);
 
 typedef bool (*egl_accept_config_cb_t)(void *display_data, EGLDisplay dpy, EGLConfig config);
 bool egl_default_accept_config_cb(void *display_data, EGLDisplay dpy, EGLConfig config);
@@ -123,6 +143,20 @@ bool egl_create_surface(egl_ctx_data_t *egl, void *native_window);
 
 bool egl_destroy_surface(egl_ctx_data_t *egl);
 
+#ifdef HAVE_VIDEO_WINDOWS
+/* A secondary window's surface on egl's config, with the main window's
+ * attributes. Bind makes egl->ctx current on it, giving it swap interval
+ * 0 when 'interval' is set (once is enough, the interval is the
+ * surface's), or on egl->surf for EGL_NO_SURFACE. Free puts the context
+ * back on egl->surf first where the surface is current. None of them
+ * log. */
+EGLSurface egl_window_surface_new(egl_ctx_data_t *egl, void *native_window);
+bool egl_window_surface_bind(egl_ctx_data_t *egl, EGLSurface surf,
+      bool interval);
+bool egl_window_surface_swap(egl_ctx_data_t *egl, EGLSurface surf);
+void egl_window_surface_free(egl_ctx_data_t *egl, EGLSurface surf);
+#endif
+
 bool egl_get_native_visual_id(egl_ctx_data_t *egl, EGLint *value);
 
 bool egl_get_config_attrib(EGLDisplay dpy, EGLConfig config,
@@ -131,6 +165,34 @@ bool egl_get_config_attrib(EGLDisplay dpy, EGLConfig config,
 void egl_report_error(void);
 
 bool egl_has_config(egl_ctx_data_t *egl);
+
+/* Whether the display has an RGBA16F window config for desktop GL
+ * (EGL_EXT_pixel_format_float), as scRGB output needs; with 'apply' it
+ * becomes the context's config. */
+bool egl_choose_scrgb_config(egl_ctx_data_t *egl, bool apply);
+
+struct string_list;
+
+/* The GPUs a GL GPU index can choose, as menu labels: entry 0 is the
+ * implementation's own choice, the rest EGL's hardware devices.
+ * NULL where EGL cannot enumerate devices or make a display on one. */
+struct string_list *egl_gpu_list_new(void);
+
+/* The device behind entry 'index' of the last list, NULL for entry 0. */
+void *egl_gpu_device_at(int index);
+
+/* The DRM card node of entry 'index' (EGL_EXT_device_drm), NULL for
+ * entry 0 or a device that does not report one. */
+const char *egl_gpu_device_file(int index);
+
+/* The device the next display is made on, NULL for the default; a
+ * display the device cannot make falls back to the default. */
+void egl_set_display_device(void *device);
+
+/* The next window surface is presented opaque (EGL_EXT_present_opaque)
+ * where the display supports it: for a config with alpha the frame
+ * does not mean as transparency. */
+void egl_set_surface_opaque(bool opaque);
 
 RETRO_END_DECLS
 

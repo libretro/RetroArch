@@ -20,6 +20,12 @@
 #include <time.h>
 
 #ifdef __APPLE__
+/* Apple marks all of OpenAL deprecated from macOS 10.15 / iOS 13 but
+ * still ships it on every release; the headers take an empty marker,
+ * as the GL ones take GL_SILENCE_DEPRECATION. */
+#ifndef OPENAL_DEPRECATED
+#define OPENAL_DEPRECATED
+#endif
 #include <OpenAL/al.h>
 #include <OpenAL/alc.h>
 #else
@@ -36,7 +42,7 @@
 #include <lists/string_list.h>
 #include <string/stdstring.h>
 #ifdef HAVE_THREADS
-#include <rthreads/rthreads.h>
+#include <rthreads/retro_eventcount.h>
 #endif
 
 #include "../audio_driver.h"
@@ -44,9 +50,9 @@
 
 /* AL_SOFT_events, declared here rather than through alext.h, which
  * Apple's framework does not ship. Resolved through alGetProcAddress()
- * at init, so a library without it (that framework, older builds)
- * takes the sleep-poll path below and nothing here refers to a symbol
- * it lacks. The mixer thread raises BUFFER_COMPLETED the moment a
+ * at init, so a library without it (that framework, which has its own
+ * notification below; older builds) does without and nothing here
+ * refers to a symbol it lacks. The mixer thread raises BUFFER_COMPLETED the moment a
  * queued buffer has played, which is the wake this driver otherwise
  * has to poll for. */
 #define AL_EVENT_TYPE_BUFFER_COMPLETED_SOFT 0x19A4
@@ -58,6 +64,20 @@ typedef void (AL_APIENTRY *al_event_control_t)(ALsizei count,
 typedef void (AL_APIENTRY *al_event_callback_t)(al_event_proc_t callback,
       void *user);
 
+/* AL_EXT_SOURCE_NOTIFICATIONS, Apple's (MacOSX_OALExtensions.h, Mac OS
+ * X 10.7 on): a procedure OpenAL calls on its own thread as a source
+ * finishes with a buffer - the wake its framework gives in place of
+ * AL_SOFT_events. Resolved through alGetProcAddress() the same way, so
+ * nothing here refers to a symbol a library lacks. */
+typedef ALvoid (*al_source_notification_proc_t)(ALuint sid,
+      ALuint notification, ALvoid *user);
+typedef ALenum (*al_source_add_notification_t)(ALuint sid,
+      ALuint notification, al_source_notification_proc_t proc,
+      ALvoid *user);
+typedef ALvoid (*al_source_remove_notification_t)(ALuint sid,
+      ALuint notification, al_source_notification_proc_t proc,
+      ALvoid *user);
+
 /* ALC_SOFT_device_clock, declared here for the same reason and
  * resolved the same way: the device's own clock, in nanoseconds. Core
  * OpenAL has nothing of the kind and Apple's framework does not carry
@@ -67,6 +87,14 @@ typedef void (AL_APIENTRY *al_event_callback_t)(al_event_proc_t callback,
 typedef int64_t al_clock_int64_t;
 typedef void (ALC_APIENTRY *al_get_integer64v_t)(ALCdevice *device,
       ALCenum pname, ALsizei size, al_clock_int64_t *values);
+
+/* AL_EXT_STATIC_BUFFER: a buffer that plays the application's memory
+ * where it is, instead of a copy AL makes of it. OpenAL Soft has it
+ * from 1.22 on and Apple's framework has long had it; resolved through
+ * alGetProcAddress() like the others, so nothing here refers to a
+ * symbol a library lacks. */
+typedef void (AL_APIENTRY *al_buffer_data_static_t)(const ALuint buffer,
+      ALenum format, ALvoid *data, ALsizei size, ALsizei freq);
 
 /* The unit queued to the source: 1024 bytes for stereo, as it always
  * was, made a multiple of the frame for a wider layout (3072 for six
@@ -82,16 +110,40 @@ typedef struct al
    ALCdevice *handle;
    ALCcontext *ctx;
 #ifdef HAVE_THREADS
-   /* Signalled from the mixer thread's event callback; waited on in
-    * al_get_buffer() and al_wait_writable() when events are present. */
-   slock_t *lock;
-   scond_t *cond;
-   /* Bumped by the callback under lock; the waiter sleeps only while
-    * it is unchanged, and never holds the lock across an AL call. */
-   unsigned completed;
+   /* Notified from the mixer thread's event callback; parked on in
+    * al_wait_free() when events are present. The old generation
+    * counter is gone: the eventcount's own epoch is that generation,
+    * and its prepare/commit window is the read-then-wait-if-unchanged
+    * protocol this file used to spell out with a mutex. No AL call is
+    * ever made inside the window. */
+   retro_eventcount_t park;
+   /* What al_wait_free() parks on: park, or al_notify_park while Apple's
+    * source notification is the wake */
+   retro_eventcount_t *wait_park;
+   /* Set by the callback on AL_EVENT_TYPE_DISCONNECTED_SOFT, read by
+    * the waiter: release/acquire atomic, no lock. */
+   retro_atomic_int_t disconnected_atomic;
 #endif
    al_event_control_t  event_control;
    al_event_callback_t event_callback;
+   /* Set while Apple's source notification is registered */
+   al_source_remove_notification_t notify_remove;
+   /* AL_EXT_STATIC_BUFFER, where the library has it: every buffer
+    * plays its own slice of static_mem, allocated once at init, in
+    * the order of buffers[], and write() copies into the slice - the
+    * one copy alBufferData() makes - so AL keeps no storage of its
+    * own. alBufferData() in OpenAL Soft allocates a buffer new
+    * storage, zero-filled, copies the old over and frees it, each
+    * time a write's size differs from the buffer's last, which the
+    * short last chunk of every write that is not whole buffers sees.
+    * NULL without the extension: alBufferData().
+    *
+    * Not lent to the frontend: OpenAL is fed a buffer at a time, and
+    * the queueing and source calls per buffer cost a few hundred ns
+    * against the tens the copy of one does - a lend measured no
+    * cheaper. */
+   al_buffer_data_static_t static_data;
+   uint8_t *static_mem;
    size_t res_ptr;
    ALsizei num_buffers;
    int rate;
@@ -131,11 +183,42 @@ typedef struct al
    int          clk_valid;
    /* Raised by the DISCONNECTED event: the device is not coming back,
     * so no wait for it has anything to wait for. */
-   bool disconnected;
    /* Frames the source has finished playing, for the sink rate
     * estimate; see al_frames_consumed(). */
    retro_atomic_size_t consumed;
+   /* The frames in each buffer on the source, oldest first: a ring of
+    * num_buffers counts, pushed as write() queues a buffer and popped
+    * as al_unqueue_buffers() takes it back, which the source does in
+    * the order they were queued. What a buffer played is what went
+    * into it - the short last chunk of a write included - not a full
+    * buffer's worth. The writer's thread alone touches it. */
+   uint32_t *queued_frames;
+   size_t    queued_head;
+   size_t    queued_count;
+   /* Times the source was found STOPPED with a write to make: it had
+    * played its queue out and the device went quiet for want of
+    * audio. INITIAL is the first write, which has not started it. */
+   retro_atomic_size_t underruns;
 } al_t;
+
+#ifdef HAVE_THREADS
+/* What Apple's source notification wakes. Its removal is not said to
+ * wait for a call already on its way, so the call touches nothing the
+ * driver frees: this lives as long as the process, made once. */
+static retro_eventcount_t al_notify_park;
+static bool               al_notify_park_live;
+
+/* Apple's source notification, on OpenAL's own thread: only wakes
+ * whoever is waiting for a buffer, as al_event_cb does */
+static ALvoid al_source_notify_cb(ALuint sid, ALuint notification,
+      ALvoid *user)
+{
+   (void)sid;
+   (void)user;
+   if (notification == AL_BUFFERS_PROCESSED)
+      retro_eventcount_notify(&al_notify_park);
+}
+#endif
 
 static void al_free(void *data)
 {
@@ -154,6 +237,11 @@ static void al_free(void *data)
     * until the callback is cleared. */
    if (al->events && al->event_callback)
       al->event_callback(NULL, NULL);
+#ifdef HAVE_THREADS
+   if (al->notify_remove)
+      al->notify_remove(al->source, AL_BUFFERS_PROCESSED,
+            al_source_notify_cb, NULL);
+#endif
 
    alSourceStop(al->source);
    alDeleteSources(1, &al->source);
@@ -161,8 +249,11 @@ static void al_free(void *data)
    if (al->buffers)
       alDeleteBuffers(al->num_buffers, al->buffers);
 
+   /* After the buffers that pointed into it */
+   free(al->static_mem);
    free(al->buffers);
    free(al->res_buf);
+   free(al->queued_frames);
    alcMakeContextCurrent(NULL);
 
    if (al->ctx)
@@ -170,10 +261,7 @@ static void al_free(void *data)
    if (al->handle)
       alcCloseDevice(al->handle);
 #ifdef HAVE_THREADS
-   if (al->lock)
-      slock_free(al->lock);
-   if (al->cond)
-      scond_free(al->cond);
+   retro_eventcount_free(&al->park);
 #endif
    free(al);
 }
@@ -191,12 +279,9 @@ static void AL_APIENTRY al_event_cb(ALenum event_type, ALuint object,
          && event_type != AL_EVENT_TYPE_DISCONNECTED_SOFT)
       return;
 
-   slock_lock(al->lock);
    if (event_type == AL_EVENT_TYPE_DISCONNECTED_SOFT)
-      al->disconnected = true;
-   al->completed++;
-   scond_signal(al->cond);
-   slock_unlock(al->lock);
+      retro_atomic_store_release_int(&al->disconnected_atomic, 1);
+   retro_eventcount_notify(&al->park);
 }
 
 /* Resolves and arms AL_SOFT_events on the current context. Leaves
@@ -214,13 +299,13 @@ static void al_init_events(al_t *al)
    cb.p  = alGetProcAddress("alEventCallbackSOFT");
    if (!ctl.p || !cb.p)
       return;
-   if (!(al->lock = slock_new()))
-      return;
-   if (!(al->cond = scond_new()))
+   retro_atomic_int_init(&al->disconnected_atomic, 0);
+   if (!retro_eventcount_init(&al->park))
       return;
 
    al->event_control  = ctl.f;
    al->event_callback = cb.f;
+   al->wait_park      = &al->park;
    types[0] = AL_EVENT_TYPE_BUFFER_COMPLETED_SOFT;
    types[1] = AL_EVENT_TYPE_DISCONNECTED_SOFT;
    alGetError();
@@ -234,6 +319,35 @@ static void al_init_events(al_t *al)
    }
    al->events = true;
    RARCH_LOG("[OpenAL] Buffer completion events available; waiting on them rather than polling.\n");
+}
+
+/* Where AL_SOFT_events is not offered, Apple's source notification on
+ * the source once it exists: the same wake, through the same park. */
+static void al_init_source_notification(al_t *al)
+{
+   union { void *p; al_source_add_notification_t    f; } add;
+   union { void *p; al_source_remove_notification_t f; } rem;
+
+   if (al->events)
+      return;
+   add.p = alGetProcAddress("alSourceAddNotification");
+   rem.p = alGetProcAddress("alSourceRemoveNotification");
+   if (!add.p || !rem.p)
+      return;
+   retro_atomic_int_init(&al->disconnected_atomic, 0);
+   if (!al_notify_park_live)
+   {
+      if (!retro_eventcount_init(&al_notify_park))
+         return;
+      al_notify_park_live = true;
+   }
+   if (add.f(al->source, AL_BUFFERS_PROCESSED, al_source_notify_cb, NULL)
+         != AL_NO_ERROR)
+      return;
+   al->notify_remove = rem.f;
+   al->wait_park     = &al_notify_park;
+   al->events        = true;
+   RARCH_LOG("[OpenAL] Source notifications available; waiting on them rather than polling.\n");
 }
 #endif
 
@@ -332,8 +446,14 @@ static void *al_init(const char *device, unsigned rate, unsigned latency,
     * OpenAL Soft extension, so asked for rather than assumed: core
     * OpenAL has nothing of the kind and Apple's does not carry it. */
    if (alcIsExtensionPresent(al->handle, "ALC_SOFT_device_clock"))
-      al->clk_get = (al_get_integer64v_t)alcGetProcAddress(
-            al->handle, "alcGetInteger64vSOFT");
+   {
+      /* Through a union, as al_init_events() resolves its own: an
+       * object pointer cast to a function pointer is not legal C. */
+      union { void *p; al_get_integer64v_t f; } clk;
+      clk.p = alcGetProcAddress(al->handle, "alcGetInteger64vSOFT");
+      if (clk.p)
+         al->clk_get = clk.f;
+   }
    RARCH_LOG("[OpenAL] Device clock: %s.\n",
          al->clk_get ? "reported by the implementation (ALC_SOFT_device_clock)"
                      : "not offered by this implementation");
@@ -419,16 +539,35 @@ static void *al_init(const char *device, unsigned rate, unsigned latency,
 
    al->buffers = (ALuint*)calloc(al->num_buffers, sizeof(ALuint));
    al->res_buf = (ALuint*)calloc(al->num_buffers, sizeof(ALuint));
-   if (!al->buffers || !al->res_buf)
+   al->queued_frames = (uint32_t*)calloc(al->num_buffers, sizeof(uint32_t));
+   if (!al->buffers || !al->res_buf || !al->queued_frames)
       goto error;
 
    alGenSources(1, &al->source);
    alSourcei(al->source, AL_LOOPING, AL_FALSE);
    alGenBuffers(al->num_buffers, al->buffers);
+#ifdef HAVE_THREADS
+   al_init_source_notification(al);
+#endif
 
    memcpy(al->res_buf, al->buffers, al->num_buffers * sizeof(ALuint));
 
    al->res_ptr = al->num_buffers;
+
+   /* Static buffers, where the library has them: their memory is
+    * taken here, once. A library without them, or no memory, keeps
+    * alBufferData(). */
+   if (alIsExtensionPresent("AL_EXT_STATIC_BUFFER"))
+   {
+      union { void *p; al_buffer_data_static_t f; } sd;
+      sd.p = alGetProcAddress("alBufferDataStatic");
+      if (sd.p && (al->static_mem = (uint8_t*)malloc(
+                  (size_t)al->num_buffers * OPENAL_BUFSIZE)))
+         al->static_data = sd.f;
+   }
+   RARCH_LOG("[OpenAL] Buffers: %s.\n", al->static_data
+         ? "static, played in place (AL_EXT_STATIC_BUFFER)"
+         : "copied by the library");
 
    return al;
 
@@ -439,8 +578,8 @@ error:
 
 /* The device may have gone (a disconnected default device, a lost
  * context), in which case AL_BUFFERS_PROCESSED is never delivered.
- * Bound the sleep-poll in al_get_buffer() so a write against such a
- * device returns short rather than never. */
+ * Bound the wait in al_get_buffer() so a write against such a device
+ * returns short rather than never. */
 #define OPENAL_GET_BUFFER_WAIT_MS 200
 /* Granularity of the event wait: an event ends it early, so this is
  * only how often a device that sends none is re-checked. */
@@ -472,20 +611,32 @@ static bool al_unqueue_buffers(al_t *al)
    al->res_ptr += val;
    /* Buffers the source has finished with are frames the device has
     * played. Counted here, where they are collected, rather than from
-    * a callback OpenAL does not offer. */
-   retro_atomic_fetch_add_size(&al->consumed,
-         (size_t)val * (OPENAL_BUFSIZE / al->frame_size));
+    * a callback OpenAL does not offer - as many frames as each held. */
+   {
+      size_t frames = 0;
+      while (val-- > 0 && al->queued_count)
+      {
+         frames          += al->queued_frames[al->queued_head];
+         al->queued_head  = (al->queued_head + 1) % (size_t)al->num_buffers;
+         al->queued_count--;
+      }
+      retro_atomic_fetch_add_size(&al->consumed, frames);
+   }
    return true;
 }
 
-/* Sleep until at least want buffers are free in res_buf, or until the
- * bound. With events the mixer thread wakes this the moment a buffer
- * completes; without them there is nothing to wake on, so it sleeps a
- * millisecond and asks again. Returns false on the bound, on a
+/* Until at least want buffers are free in res_buf, or until the bound.
+ * With AL_SOFT_events or Apple's source notification, OpenAL's thread
+ * wakes this the moment a buffer completes. A library with neither -
+ * OpenAL Soft before 1.21, Creative's old drivers - offers nothing to
+ * wake on: the one exception, it sleeps out what is left of the buffer
+ * playing, the only way there. Returns false on the bound, on a
  * disconnected device, or at once in non-blocking mode. */
 static bool al_wait_free(al_t *al, size_t want)
 {
+#ifdef HAVE_THREADS
    int waited_ms = 0;
+#endif
 
    if (al->res_ptr >= want)
       return true;
@@ -500,46 +651,68 @@ static bool al_wait_free(al_t *al, size_t want)
    {
       for (;;)
       {
-         unsigned gen;
-         bool gone;
-
-         /* Read the generation, then ask the device with the lock
-          * released: no AL call is ever made under it. An event that
-          * lands after the read and before the wait changes the
-          * generation, so the wait below is skipped rather than
-          * missed. */
-         slock_lock(al->lock);
-         gen  = al->completed;
-         gone = al->disconnected;
-         slock_unlock(al->lock);
+         /* The eventcount's prepare/commit window is the old
+          * read-generation-then-wait-if-unchanged protocol without
+          * the mutex: an event landing after prepare bumps the epoch
+          * and the commit falls straight through instead of being
+          * missed. The AL calls happen inside the window, which is
+          * fine - the window is bookkeeping, not a lock, and rule 2
+          * of the eventcount's contract only asks that it be
+          * answered. */
+         int key = retro_eventcount_prepare_wait(al->wait_park);
 
          al_unqueue_buffers(al);
          if (al->res_ptr >= want)
-            return true;
-         if (gone || waited_ms >= OPENAL_GET_BUFFER_WAIT_MS)
-            return false;
-
-         slock_lock(al->lock);
-         if (al->completed == gen && !al->disconnected)
          {
-            if (!scond_wait_timeout(al->cond, al->lock,
-                     (int64_t)OPENAL_WAIT_STEP_MS * 1000))
-               waited_ms += OPENAL_WAIT_STEP_MS;
+            retro_eventcount_cancel_wait(al->wait_park);
+            return true;
          }
-         slock_unlock(al->lock);
+         if (   retro_atomic_load_acquire_int(&al->disconnected_atomic)
+             || waited_ms >= OPENAL_GET_BUFFER_WAIT_MS)
+         {
+            retro_eventcount_cancel_wait(al->wait_park);
+            return false;
+         }
+
+         if (!retro_eventcount_commit_wait_timeout(al->wait_park, key,
+                  (int64_t)OPENAL_WAIT_STEP_MS * 1000))
+            waited_ms += OPENAL_WAIT_STEP_MS;
       }
    }
 #endif
 
-   /* No events: sleep-poll. A device that processes nothing within
-    * the bound has stopped, and the caller gets what it managed. */
-   while (al->res_ptr < want)
+   /* No events to wait on. What frees a buffer is the source reaching
+    * the end of the one it is playing, and how far it has to go is
+    * known: the offset into that buffer against its length, at the
+    * rate. Sleep exactly that long, then look - instead of looking
+    * every millisecond. A device that processes nothing within the
+    * bound has stopped, and the caller gets what it managed. */
    {
-      if (waited_ms >= OPENAL_GET_BUFFER_WAIT_MS)
-         return false;
-      retro_sleep(1);
-      waited_ms++;
-      al_unqueue_buffers(al);
+      ALint   buf_frames = (ALint)(OPENAL_BUFSIZE / al->frame_size);
+      int64_t waited_us  = 0;
+
+      while (al->res_ptr < want)
+      {
+         ALint   offset = 0;
+         int64_t wait_us;
+
+         if (waited_us >= (int64_t)OPENAL_GET_BUFFER_WAIT_MS * 1000)
+            return false;
+
+         alGetSourcei(al->source, AL_SAMPLE_OFFSET, &offset);
+         if (offset < 0 || offset >= buf_frames)
+            offset = 0;
+         wait_us = ((int64_t)(buf_frames - offset) * 1000000)
+            / (al->rate ? al->rate : 48000);
+         if (wait_us < 1)
+            wait_us = 1;
+         if (waited_us + wait_us > (int64_t)OPENAL_GET_BUFFER_WAIT_MS * 1000)
+            wait_us = (int64_t)OPENAL_GET_BUFFER_WAIT_MS * 1000 - waited_us;
+
+         retro_sleep_us((unsigned)wait_us);
+         waited_us += wait_us;
+         al_unqueue_buffers(al);
+      }
    }
    return true;
 }
@@ -550,6 +723,17 @@ static bool al_get_buffer(al_t *al, ALuint *buffer)
       return false;
    *buffer = al->res_buf[--al->res_ptr];
    return true;
+}
+
+/* A buffer's slice of static_mem: its place in buffers[], which holds
+ * a latency's worth of names - a handful - so a scan */
+static uint8_t *al_static_slice(al_t *al, ALuint buffer)
+{
+   ALsizei i;
+   for (i = 0; i < al->num_buffers; i++)
+      if (al->buffers[i] == buffer)
+         return al->static_mem + (size_t)i * OPENAL_BUFSIZE;
+   return NULL;
 }
 
 static ssize_t al_write(void *data, const void *s, size_t len)
@@ -566,8 +750,20 @@ static ssize_t al_write(void *data, const void *s, size_t len)
       if (!al_get_buffer(al, &buffer))
          break;
 
-      alBufferData(buffer, al->format, buf, (ALsizei)rc, al->rate);
+      if (al->static_data)
+      {
+         /* One copy, into the buffer's own slice: the copy
+          * alBufferData() would make, without its storage */
+         uint8_t *slice = al_static_slice(al, buffer);
+         memcpy(slice, buf, rc);
+         al->static_data(buffer, al->format, slice, (ALsizei)rc, al->rate);
+      }
+      else
+         alBufferData(buffer, al->format, buf, (ALsizei)rc, al->rate);
       alSourceQueueBuffers(al->source, 1, &buffer);
+      if (al->queued_count < (size_t)al->num_buffers)
+         al->queued_frames[(al->queued_head + al->queued_count++)
+               % (size_t)al->num_buffers] = (uint32_t)(rc / al->frame_size);
 
       _len           += rc;
       buf            += rc;
@@ -585,7 +781,11 @@ static ssize_t al_write(void *data, const void *s, size_t len)
       ALint val;
       alGetSourcei(al->source, AL_SOURCE_STATE, &val);
       if (val != AL_PLAYING)
+      {
+         if (val == AL_STOPPED)
+            retro_atomic_fetch_add_size(&al->underruns, 1);
          alSourcePlay(al->source);
+      }
    }
 
    return _len;
@@ -765,6 +965,12 @@ static void al_device_list_free(void *u, void *slp)
       string_list_free(sl);
 }
 
+static size_t al_underruns(void *data)
+{
+   al_t *al = (al_t*)data;
+   return al ? retro_atomic_load_acquire_size(&al->underruns) : 0;
+}
+
 audio_driver_t audio_openal = {
    al_init,
    al_write,
@@ -782,7 +988,7 @@ audio_driver_t audio_openal = {
    NULL, /* write_raw */
    al_wait_writable,
    al_frames_consumed,
-   NULL, /* underruns */
+   al_underruns,
    al_layout,
    NULL, /* frames_consumed_fallback */
    al_device_clock_ppm

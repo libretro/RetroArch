@@ -121,6 +121,7 @@ id<ApplePlatform> apple_platform = nil;
  * companion stays "down" for RetroArch's menu. */
 int stub_keyboard_resets;
 void apple_input_keyboard_reset(void) { stub_keyboard_resets++; }
+unsigned apple_input_keycode_to_retrok(unsigned code) { (void)code; return RETROK_UNKNOWN; }
 
 /* CocoaView: the driver reaches for +get; return a view in no window,
  * exactly the situation on a Metal build that broke focus before. */
@@ -162,8 +163,8 @@ struct wimp_peek { companion_core_t *core; void *controller; };
  * controller's -paneViews:into:max:. */
 static NSView *pane_view(id ctrl, int pane)
 {
-   NSView *vs[8];
-   int n = [ctrl paneViews:pane into:vs max:8];
+   NSView *vs[32];
+   int n = [ctrl paneViews:pane into:vs max:32];
    return n > 0 ? vs[0] : nil;
 }
 
@@ -330,6 +331,48 @@ int main(int argc, char **argv)
       ui_companion_wimp_cocoa.toggle(data, true);
       pump(data, 200);
       CHECK(stub_keyboard_resets > before, "showing the companion resets RetroArch's keyboard state (apple_input_keyboard_reset)");
+   }
+
+   /* The toggle hotkey's window cycle (companion_core_cycle_*): main,
+    * Core Options, Shader Parameters (no Controls window here), main.
+    * Each step shows the next window before the last goes out. */
+   {
+      NSWindow *opts, *shp;
+      test_settings.bools.desktop_menu_toggle_cycle = true;
+      ui_companion_wimp_cocoa.toggle(data, true);
+      pump(data, 100);
+      CHECK([win isVisible], "cycle: first press shows the main window");
+      CHECK([ctrl cycleStep:NO], "cycle: a press in the companion steps");
+      pump(data, 100);
+      opts = [ctrl valueForKey:@"optsWindow"];
+      CHECK(opts && [opts isVisible], "cycle: Core Options next");
+      CHECK([ctrl cycleStep:NO], "cycle: steps again");
+      pump(data, 100);
+      shp = [ctrl valueForKey:@"shpWindow"];
+      CHECK(shp && [shp isVisible] && ![opts isVisible],
+            "cycle: Shader Parameters next, Core Options out");
+      CHECK([ctrl cycleStep:NO], "cycle: back round");
+      pump(data, 100);
+      CHECK([win isVisible] && ![shp isVisible], "cycle: main window again, Shaders out");
+      CHECK(companion_core_cycle_current(peek->core) == COMPANION_CYCLE_MAIN,
+            "cycle: the core agrees");
+      test_settings.bools.desktop_menu_toggle_cycle = false;
+      CHECK(![ctrl cycleStep:NO], "cycle off: the plain toggle");
+   }
+
+   /* Options: Reset to Default on a row (the window cycle's row) */
+   {
+      NSTableView *table;
+      [ctrl performSelector:@selector(showOptions:) withObject:nil];
+      pump(data, 50);
+      table = [ctrl valueForKey:@"setTable"];
+      CHECK(table && [table menu] && [[table menu] numberOfItems] == 1,
+            "options table has a Reset to Default menu");
+      test_settings.bools.desktop_menu_toggle_cycle = true;
+      [table selectRowIndexes:[NSIndexSet indexSetWithIndex:13] byExtendingSelection:NO];
+      [ctrl performSelector:@selector(settingResetToDefault:) withObject:nil];
+      CHECK(!test_settings.bools.desktop_menu_toggle_cycle, "Reset to Default resets the row");
+      [[ctrl valueForKey:@"setWindow"] orderOut:nil];
    }
 
    /* Playlist lands through iterate */
@@ -723,7 +766,7 @@ int main(int argc, char **argv)
       pump(data, 200);
       ow = [ctrl valueForKey:@"setWindow"]; ot = [ctrl valueForKey:@"setTable"];
       CHECK(ow && [ow isVisible] && ot, "Options window shown");
-      CHECK([ot numberOfRows] == 13, "13 settings listed (%ld)", (long)[ot numberOfRows]);
+      CHECK([ot numberOfRows] == 15, "15 settings listed (%ld)", (long)[ot numberOfRows]);
       ds = [ot dataSource];
       test_settings.bools.desktop_menu_save_geometry = false;
       [ot selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
@@ -737,6 +780,32 @@ int main(int argc, char **argv)
       CHECK(test_settings.uints.desktop_menu_thumbnail_cache_limit == 512, "editing a number sets it");
       [ds tableView:ot setObjectValue:@"Dark" forTableColumn:[ot tableColumnWithIdentifier:@"sval"] row:2];
       CHECK(test_settings.uints.desktop_menu_theme == 1, "theme set by label");
+      [ow orderOut:nil];
+   }
+
+   /* --- Controller Shortcuts window: an empty row of each kind; text
+    * typed on the first sets combination 1, and its row follows --- */
+   {
+      extern char stub_entry_text[256][64];
+      NSWindow *ow; NSTableView *ot; id ds;
+      NSTableColumn *tc;
+      memset(stub_entry_text, 0, sizeof(stub_entry_text));
+      [ctrl performSelector:NSSelectorFromString(@"showShortcuts:") withObject:nil];
+      pump(data, 200);
+      ow = [ctrl valueForKey:@"scWindow"]; ot = [ctrl valueForKey:@"scTable"];
+      CHECK(ow && [ow isVisible] && ot, "Controller Shortcuts window shown");
+      CHECK([ot numberOfRows] == 2, "an empty combination and macro row (%ld)", (long)[ot numberOfRows]);
+      ds = [ot dataSource];
+      tc = [ot tableColumnWithIdentifier:@"sctext"];
+      [ds tableView:ot setObjectValue:@"l3+r3 : menu_toggle" forTableColumn:tc row:0];
+      CHECK(!strcmp(stub_entry_text[1], "l3+r3 : menu_toggle"), "editing the row sets combination 1");
+      CHECK([ot numberOfRows] == 3, "its row and a new empty one (%ld)", (long)[ot numberOfRows]);
+      {
+         id v = [ds tableView:ot objectValueForTableColumn:[ot tableColumnWithIdentifier:@"sclabel"] row:0];
+         CHECK([[v description] isEqualToString:@"Combination 1"], "row label (got %s)", [[v description] UTF8String]);
+      }
+      [ds tableView:ot setObjectValue:@"" forTableColumn:tc row:0];
+      CHECK(!stub_entry_text[1][0] && [ot numberOfRows] == 2, "an empty text takes it out");
       [ow orderOut:nil];
    }
 
@@ -987,10 +1056,9 @@ int main(int argc, char **argv)
       strlcpy(test_settings.arrays.desktop_menu_dock_core_info,  "right,0,0,0,-,0,3", 64);
       strlcpy(test_settings.arrays.desktop_menu_dock_log,        "bottom,1,0,150,-,0,0", 64);
       test_settings.bools.desktop_menu_save_geometry = true;
-      test_settings.uints.desktop_menu_window_x      = 20;
-      test_settings.uints.desktop_menu_window_y      = 30;
-      test_settings.uints.desktop_menu_window_width  = 1000;
-      test_settings.uints.desktop_menu_window_height = 700;
+      test_settings.uints.desktop_menu_window_pos    = VIDEO_POS_PACK(20, 30);
+      test_settings.uints.desktop_menu_window_dims   =
+            VIDEO_SCALE_PACK(1000, 700);
       d2 = ui_companion_wimp_cocoa.init();
       CHECK(d2 != NULL, "second driver init from a saved layout");
       if (d2)
@@ -1038,8 +1106,15 @@ int main(int argc, char **argv)
                && strstr(test_settings.arrays.desktop_menu_dock_log, ",150,-,0,0") != NULL,
                "log row re-saved shown at 150 (%s)", test_settings.arrays.desktop_menu_dock_log);
          [c2 performSelector:NSSelectorFromString(@"geometryStore")];
-         CHECK(test_settings.uints.desktop_menu_window_width == 1000 && abs((int)test_settings.uints.desktop_menu_window_height - want_h) <= 1,
-               "window geometry re-saved (%ux%u, wanted %d)", test_settings.uints.desktop_menu_window_width, test_settings.uints.desktop_menu_window_height, want_h);
+         CHECK(VIDEO_SCALE_W(
+                     test_settings.uints.desktop_menu_window_dims) == 1000
+               && abs((int)VIDEO_SCALE_H(
+                     test_settings.uints.desktop_menu_window_dims)
+                           - want_h) <= 1,
+               "window geometry re-saved (%ux%u, wanted %d)",
+               VIDEO_SCALE_W(test_settings.uints.desktop_menu_window_dims),
+               VIDEO_SCALE_H(test_settings.uints.desktop_menu_window_dims),
+               want_h);
          /* Core Info back on: below the thumbnails, in the slot its row
           * kept for it. */
          [c2 performSelector:NSSelectorFromString(@"toggleInfo:") withObject:nil];
@@ -1154,6 +1229,52 @@ int main(int argc, char **argv)
                pump(d2, 50);
                CHECK(![pane_view(c2, 4) isHidden] && strncmp(test_settings.arrays.desktop_menu_dock_title, "right,1,", 8) == 0,
                      "Closed Docks shows it again (%s)", test_settings.arrays.desktop_menu_dock_title);
+            }
+            /* Shortcuts (the shared table): a button per window and
+             * dock but Controls, which has no window here; a dock's
+             * button only while that dock is closed, and it reopens
+             * it; Remove and Add to Shortcuts go through the shared
+             * rows. */
+            {
+               NSView *sv[32];
+               NSButton *tb = nil;
+               size_t ti = COMPANION_SHORTCUT_COUNT, k;
+               int n = [c2 paneViews:COMPANION_DOCK_SHORTCUTS into:sv max:32], j;
+               NSMenuItem *add;
+               for (k = 0; k < COMPANION_SHORTCUT_COUNT; k++)
+                  if (!strcmp(companion_shortcut_get(k)->key, "title"))
+                     ti = k;
+               for (j = 0; j < n; j++)
+                  if ((size_t)[(NSButton*)sv[j] tag] == ti)
+                     tb = (NSButton*)sv[j];
+               CHECK(n == COMPANION_SHORTCUT_COUNT - 1 && tb,
+                     "Shortcuts: %d buttons, no Controls", n);
+               CHECK(tb && [tb isHidden], "Shortcuts: an open dock's button is hidden");
+               [c2 showPane:4 shown:NO];
+               pump(d2, 20);
+               CHECK(tb && ![tb isHidden] && !NSIsEmptyRect([tb frame]),
+                     "Shortcuts: a closed dock's button shows");
+               [c2 shortcutClicked:tb];
+               pump(d2, 20);
+               CHECK(![pane_view(c2, 4) isHidden] && [tb isHidden],
+                     "Shortcuts: the button reopens its dock");
+               [c2 shortcutRemove:tb];
+               pump(d2, 20);
+               CHECK([c2 paneViews:COMPANION_DOCK_SHORTCUTS into:sv max:32] == n - 1
+                     && companion_list_index(test_settings.arrays.desktop_menu_shortcuts_removed, "title") >= 0
+                     && companion_list_index(test_settings.arrays.desktop_menu_shortcuts_order, "title") < 0,
+                     "Shortcuts: Remove (removed '%s', order '%s')",
+                     test_settings.arrays.desktop_menu_shortcuts_removed,
+                     test_settings.arrays.desktop_menu_shortcuts_order);
+               add = [[[NSMenuItem alloc] initWithTitle:@"" action:NULL keyEquivalent:@""] autorelease];
+               [add setTag:(NSInteger)ti];
+               [c2 shortcutAdd:add];
+               pump(d2, 20);
+               CHECK([c2 paneViews:COMPANION_DOCK_SHORTCUTS into:sv max:32] == n
+                     && test_settings.arrays.desktop_menu_shortcuts_removed[0] == '\0'
+                     && companion_list_index(test_settings.arrays.desktop_menu_shortcuts_order, "title") >= 0,
+                     "Shortcuts: Add to Shortcuts (order '%s')",
+                     test_settings.arrays.desktop_menu_shortcuts_order);
             }
          }
          [w2 close];

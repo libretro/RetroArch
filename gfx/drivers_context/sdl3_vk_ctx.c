@@ -51,12 +51,10 @@ static void sdl3_vk_ctx_destroy(void *data)
    if (!sdl)
       return;
 
-   vulkan_context_destroy(&sdl->vk, sdl->win != NULL);
-
-#if defined(HAVE_THREADS)
-   if (sdl->vk.context.queue_lock)
-      slock_free(sdl->vk.context.queue_lock);
+#ifdef HAVE_VIDEO_WINDOWS
+   sdl3_video_windows_free(sdl, sdl3_video_window_destroy);
 #endif
+   vulkan_context_destroy(&sdl->vk, sdl->win != NULL);
 
    if (sdl->win)
    {
@@ -95,6 +93,9 @@ static void *sdl3_vk_ctx_init(void *video_driver)
       free(sdl);
       return NULL;
    }
+#ifdef HAVE_VIDEO_WINDOWS
+   sdl3_video_windows_probe();
+#endif
 
    /* Load SDL's Vulkan support up front: instance creation queries
     * SDL_Vulkan_GetInstanceExtensions before any window exists. */
@@ -166,7 +167,7 @@ static void sdl3_vk_ctx_swap_buffers(void *data)
 }
 
 static void sdl3_vk_ctx_check_window(void *data, bool *quit,
-      bool *resize, unsigned *width, unsigned *height)
+      bool *resize, unsigned *dims)
 {
    gfx_ctx_sdl3_vk_data_t *sdl = (gfx_ctx_sdl3_vk_data_t*)data;
 
@@ -175,18 +176,17 @@ static void sdl3_vk_ctx_check_window(void *data, bool *quit,
    if (sdl->vk.flags & VK_DATA_FLAG_NEED_NEW_SWAPCHAIN)
       *resize = true;
 
-   sdl3_ctx_check_window(data, quit, resize, width, height);
+   sdl3_ctx_check_window(data, quit, resize, dims);
 }
 
-static bool sdl3_vk_ctx_set_resize(void *data,
-      unsigned width, unsigned height)
+static bool sdl3_vk_ctx_set_resize(void *data, unsigned dims)
 {
    gfx_ctx_sdl3_vk_data_t *sdl = (gfx_ctx_sdl3_vk_data_t*)data;
 
    if (!sdl)
       return false;
 
-   if (!vulkan_create_swapchain(&sdl->vk, width, height, sdl->interval))
+   if (!vulkan_create_swapchain(&sdl->vk, dims, sdl->interval))
    {
       RARCH_ERR("[SDL3 Vulkan] Failed to update swapchain.\n");
       sdl->vk.swapchain           = VK_NULL_HANDLE;
@@ -194,32 +194,49 @@ static bool sdl3_vk_ctx_set_resize(void *data,
    }
 
    if (sdl->vk.flags & VK_DATA_FLAG_CREATED_NEW_SWAPCHAIN)
+   {
       vulkan_acquire_next_image(&sdl->vk);
-   sdl->vk.context.flags         |=  VK_CTX_FLAG_INVALID_SWAPCHAIN;
+      sdl->vk.context.flags      |=  VK_CTX_FLAG_INVALID_SWAPCHAIN;
+   }
    sdl->vk.flags                 &= ~VK_DATA_FLAG_NEED_NEW_SWAPCHAIN;
    return true;
 }
 
 static bool sdl3_vk_ctx_set_video_mode(void *data,
-      unsigned width, unsigned height,
+      unsigned dims,
       bool fullscreen)
 {
    gfx_ctx_sdl3_vk_data_t *sdl = (gfx_ctx_sdl3_vk_data_t*)data;
-   unsigned win_width = 0;
-   unsigned win_height = 0;
+   unsigned win_dims           = 0;
+#ifdef HAVE_VIDEO_WINDOWS
+   bool had_window;
+#endif
 
    if (!sdl)
       return false;
+#ifdef HAVE_VIDEO_WINDOWS
+   had_window = sdl->win != NULL;
+#endif
 
-   if (!sdl3_window_set_video_mode(&sdl->win, width, height, fullscreen,
+   if (!sdl3_window_set_video_mode(&sdl->win, dims, fullscreen,
             SDL_WINDOW_VULKAN))
       goto error;
+#ifdef HAVE_VIDEO_WINDOWS
+   /* Before the first frame lays the screens out */
+   sdl3_video_monitors_publish(sdl->win, !had_window);
+#endif
 
-   sdl3_window_get_video_size(sdl->win, &win_width, &win_height);
+   /* The window was restyled in place; its surface stays valid. */
+   if (sdl->vk.vk_surface != VK_NULL_HANDLE)
+   {
+      sdl->vk.flags |= VK_DATA_FLAG_NEED_NEW_SWAPCHAIN;
+      return true;
+   }
+
+   sdl3_window_get_video_size(sdl->win, &win_dims);
 
    if (!vulkan_surface_create(&sdl->vk, VULKAN_WSI_SDL3,
-            NULL, sdl->win,
-            win_width, win_height, sdl->interval))
+            NULL, sdl->win, win_dims, sdl->interval))
       goto error;
 
    return true;
@@ -262,8 +279,15 @@ static uint32_t sdl3_vk_ctx_get_flags(void *data)
          && retro_atomic_load_acquire_int(
             &sdl->vk.context.supports_adaptive_vsync))
       BIT32_SET(flags, GFX_CTX_FLAGS_ADAPTIVE_VSYNC);
+   /* set_video_mode restyles the window it has, and keeps its surface */
+   BIT32_SET(flags, GFX_CTX_FLAGS_FULLSCREEN_IN_PLACE);
+   BIT32_SET(flags, GFX_CTX_FLAGS_WINDOW_RESIZE_IN_PLACE);
+   /* As w_vk: the emulated mailbox's thread presents to the swapchain
+    * a mode change rebuilds */
+   if (sdl && sdl->vk.mailbox.swapchain == VK_NULL_HANDLE)
+      BIT32_SET(flags, GFX_CTX_FLAGS_FULLSCREEN_EXCLUSIVE_IN_PLACE);
 
-#if defined(HAVE_SLANG) && defined(HAVE_SPIRV_CROSS)
+#if defined(HAVE_SLANG) && (defined(HAVE_SPIRV_CROSS) || defined(HAVE_RSLC))
    BIT32_SET(flags, GFX_CTX_FLAGS_SHADERS_SLANG);
 #endif
 
@@ -271,6 +295,33 @@ static uint32_t sdl3_vk_ctx_get_flags(void *data)
 }
 
 static void sdl3_vk_ctx_set_flags(void *data, uint32_t flags) { }
+
+#ifdef HAVE_VIDEO_WINDOWS
+static bool sdl3_vk_ctx_window_create(void *data,
+      const video_window_request_t *request, video_window_native_t *window)
+{
+   return sdl3_video_window_create(data, SDL_WINDOW_VULKAN, request, window);
+}
+
+static bool sdl3_vk_ctx_window_take(void *data, unsigned screen,
+      video_window_native_t *window, unsigned *display)
+{
+   return sdl3_video_window_take(data, screen, window, display,
+         SDL_WINDOW_VULKAN);
+}
+
+static const gfx_ctx_window_driver_t sdl3_vk_ctx_windows = {
+   sdl3_vk_ctx_window_create,
+   sdl3_video_window_update,
+   sdl3_video_window_poll,
+   NULL, /* bind_gl */
+   NULL, /* present_gl */
+   sdl3_video_window_destroy,
+   sdl3_video_window_keep,
+   sdl3_vk_ctx_window_take,
+   sdl3_video_windows_supported
+};
+#endif
 
 const gfx_ctx_driver_t gfx_ctx_sdl3_vk = {
    sdl3_vk_ctx_init,
@@ -309,5 +360,15 @@ const gfx_ctx_driver_t gfx_ctx_sdl3_vk = {
    NULL,
    NULL, /* create_surface */
    NULL  /* destroy_surface */,
-   sdl3_vk_ctx_presentable
+   sdl3_vk_ctx_presentable,
+   NULL, /* last_present_time */
+   NULL, /* release_current */
+   NULL, /* shared_context_new */
+   NULL, /* shared_context_bind */
+   NULL, /* shared_context_free */
+#ifdef HAVE_VIDEO_WINDOWS
+   &sdl3_vk_ctx_windows
+#else
+   NULL  /* windows */
+#endif
 };

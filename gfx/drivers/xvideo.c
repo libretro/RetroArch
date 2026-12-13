@@ -28,6 +28,7 @@
 #include <X11/extensions/Xv.h>
 #include <X11/extensions/Xvlib.h>
 
+#include <retro_atomic.h>
 #include <retro_inline.h>
 
 #ifdef HAVE_CONFIG_H
@@ -38,7 +39,11 @@
 #include "../../menu/menu_driver.h"
 #endif
 
+#include <encodings/utf.h>
+
 #include "../font_driver.h"
+#include "../video_views.h"
+#include "../video_views_cpu.h"
 
 #include "../../configuration.h"
 #include "../../frontend/frontend_driver.h"
@@ -49,14 +54,39 @@
 
 /* Adapted from bSNES and MPlayer source. */
 
+/* Images drawn in turn: the adaptor may still be reading the last one
+ * put while the next frame is drawn */
+#define XV_IMAGES 2
+
+struct xv_image
+{
+   XShmSegmentInfo shm;
+   XvImage *image;
+   /* The placements a core's views were last drawn at in this image, to
+    * clear it only when they move: (unsigned)-1 when it is to be
+    * cleared */
+   video_views_placement_t views_last[VIDEO_VIEWS_MAX_PLACEMENTS];
+   unsigned views_last_count;
+   /* Put, and the server not yet done reading it */
+   bool pending;
+};
+
 typedef struct xv
 {
+   struct xv_image images[XV_IMAGES];
+   /* The image drawn this frame */
+   struct xv_image *cur;
+   XvImage *image;
+   /* The images' own connection, whose completion events nothing else
+    * reads, and its GC for the window */
+   Display *dpy;
    GC gc;
-   XShmSegmentInfo shminfo;
+   int completion;
+   unsigned shown;
+   /* The server took no images: nothing is shown, nothing tried again */
+   bool images_failed;
 
    XvPortID port;
-
-   XvImage *image;
 
    struct video_viewport vp;
 
@@ -92,12 +122,35 @@ typedef struct xv
    uint8_t font_u;
    uint8_t font_v;
    bool keep_aspect;
+   /* The core's frames are XRGB8888, not RGB565 */
+   bool rgb32;
 
    void *tex_frame;
    unsigned tex_width;
    unsigned tex_height;
    unsigned tex_pitch;
    unsigned tex_rgb32;
+   float tex_alpha;
+
+   /* Anaglyph's eyes side by side and the row they blend to, and the
+    * menu scaled over the views */
+   video_views_cpu_t views_cpu;
+   uint32_t *views_row;
+   size_t views_row_size;
+   uint32_t *views_canvas;
+   size_t views_canvas_size;
+   uint32_t *menu_scaled;
+   size_t menu_scaled_size;
+
+   /* The window's size, which the views are laid out on */
+   unsigned out_dims;
+   /* The part of the image last put to the window */
+   unsigned put_width;
+   unsigned put_height;
+   /* For get_flags: the last frame with a map was drawn whole */
+   retro_atomic_int_t views_fallback;
+   bool views_on;
+   bool views_seen;
 } xv_t;
 
 static void xv_set_nonblock_state(void *data, bool state, bool c, unsigned d)
@@ -196,6 +249,13 @@ static void xv_init_font(xv_t *xv, const char *font_path, unsigned font_size)
 
       xv_calculate_yuv(&xv->font_y, &xv->font_u, &xv->font_v,
             r, g, b);
+      /* The atlas may grow when a message needs more glyphs than it holds;
+       * the glyphs are blitted from it in memory, so there is no texture
+       * to make again */
+      {
+         struct font_atlas *grow = xv->font_driver->get_atlas(xv->font);
+         grow->max_dims = VIDEO_SCALE_PACK(2048, 2048);
+      }
    }
    else
       RARCH_LOG("[XVideo] Could not initialize fonts.\n");
@@ -274,7 +334,6 @@ static void render32_yuv12(xv_t *xv, const void *input_,
       for (x = 0; x < width; x++)
       {
          uint8_t y0, u, v;
-         unsigned img_width;
          uint32_t p = *input++;
          p = ((p >> 8) & 0xf800) | ((p >> 5) & 0x07e0)
             | ((p >> 3) & 0x1f); /* ARGB -> RGB16 */
@@ -335,12 +394,18 @@ static void render16_yuv12(xv_t *xv, const void *input_,
    }
 }
 
+/* Two glyph texels at a time, one chroma sample for the pair; a pair
+ * with no coverage changes nothing and is passed over. Past an odd
+ * width the second texel is clear. */
 static INLINE void render_glyph_yuv12(xv_t *xv, int base_x, int base_y,
-				      const uint8_t *glyph, int atlas_width,
-				      int glyph_width, int glyph_height)
+      const uint8_t *glyph, int atlas_width,
+      int glyph_width, int glyph_height)
 {
    uint8_t *out_luma, *out_u, *out_v;
-   int x, y, i;
+   int x, y;
+   unsigned font_y = xv->font_y;
+   unsigned font_u = xv->font_u;
+   unsigned font_v = xv->font_v;
 
    out_luma = (uint8_t*)xv->image->data + base_y * xv->width + (base_x);
    out_u = (uint8_t*)xv->image->data + xv->width * xv->height + (base_y / 2) * xv->width / 2 + (base_x / 2);
@@ -348,63 +413,51 @@ static INLINE void render_glyph_yuv12(xv_t *xv, int base_x, int base_y,
 
    for (y = 0; y < glyph_height; y++, glyph += atlas_width, out_luma += xv->width)
    {
-      /* 2 input pixels => 4 bytes (2Y, 1U, 1V). */
-
+      int chroma = y & 1;
       for (x = 0; x < glyph_width; x += 2)
       {
-	 unsigned alpha[2], alpha_sub, blended;
+         unsigned a0 = glyph[x];
+         unsigned a1 = (x + 1 < glyph_width) ? glyph[x + 1] : 0;
+         unsigned as;
 
-	 alpha[0] = glyph[x + 0];
-	 alpha[1] = 0;
+         if (!(a0 | a1))
+            continue;
 
-	 if (x + 1 < glyph_width)
-	    alpha[1] = glyph[x + 1];
+         out_luma[x] = (font_y * a0 + (256 - a0) * out_luma[x]) >> 8;
+         if (a1)
+            out_luma[x + 1] = (font_y * a1
+                  + (256 - a1) * out_luma[x + 1]) >> 8;
 
-	 /* Blended alpha for the sub-sampled U/V channels. */
-	 alpha_sub = (alpha[0] + alpha[1]) >> 1;
-
-	 for (i = 0; i < 2; i++)
-	 {
-	    unsigned blended = (xv->font_y * alpha[i]
-				+ ((256 - alpha[i]) * out_luma[x+i])) >> 8;
-	    out_luma[x+i] = blended;
-	 }
-
-	 /* Blend chroma channels */
-	 if (y & 1)
-	 {
-	    blended = (xv->font_u * alpha_sub
-		       + ((256 - alpha_sub) * out_u[x/2])) >> 8;
-	    out_u[x / 2] = blended;
-
-	    blended = (xv->font_v * alpha_sub
-		       + ((256 - alpha_sub) * out_v[x/2])) >> 8;
-	    out_v[x/2] = blended;
-	 }
+         if (chroma)
+         {
+            as         = (a0 + a1) >> 1;
+            out_u[x/2] = (font_u * as + (256 - as) * out_u[x/2]) >> 8;
+            out_v[x/2] = (font_v * as + (256 - as) * out_v[x/2]) >> 8;
+         }
       }
 
-      if (y & 1)
+      if (chroma)
       {
-	 out_u += xv->width / 2;
-	 out_v += xv->width / 2;
+         out_u += xv->width / 2;
+         out_v += xv->width / 2;
       }
    }
 }
 
 static INLINE void render_glyph_yuv_packed(xv_t *xv, int base_x, int base_y,
-					   const uint8_t *glyph, int atlas_width,
-					   int glyph_width, int glyph_height)
+      const uint8_t *glyph, int atlas_width,
+      int glyph_width, int glyph_height)
 {
-   uint8_t *out                   = NULL;
-   int x, y, i;
-   unsigned luma_index[2], pitch;
-   unsigned chroma_u_index, chroma_v_index;
-
-   luma_index[0]  = xv->luma_index[0];
-   luma_index[1]  = xv->luma_index[1];
-
-   chroma_u_index = xv->chroma_u_index;
-   chroma_v_index = xv->chroma_v_index;
+   uint8_t *out;
+   int x, y;
+   unsigned pitch;
+   unsigned luma0    = xv->luma_index[0];
+   unsigned luma1    = xv->luma_index[1];
+   unsigned chroma_u = xv->chroma_u_index;
+   unsigned chroma_v = xv->chroma_v_index;
+   unsigned font_y   = xv->font_y;
+   unsigned font_u   = xv->font_u;
+   unsigned font_v   = xv->font_v;
 
    pitch          = xv->width << 1; /* YUV formats used are 16 bpp. */
    out = (uint8_t*)xv->image->data + base_y * pitch + (base_x << 1);
@@ -412,36 +465,21 @@ static INLINE void render_glyph_yuv_packed(xv_t *xv, int base_x, int base_y,
    for (y = 0; y < glyph_height; y++, glyph += atlas_width, out += pitch)
    {
       /* 2 input pixels => 4 bytes (2Y, 1U, 1V). */
-
       for (x = 0; x < glyph_width; x += 2)
       {
-	 unsigned alpha[2], alpha_sub, blended;
-	 int out_x = x << 1;
+         uint8_t *o  = out + (x << 1);
+         unsigned a0 = glyph[x];
+         unsigned a1 = (x + 1 < glyph_width) ? glyph[x + 1] : 0;
+         unsigned as;
 
-	 alpha[0] = glyph[x + 0];
-	 alpha[1] = 0;
+         if (!(a0 | a1))
+            continue;
 
-	 if (x + 1 < glyph_width)
-	    alpha[1] = glyph[x + 1];
-
-	 /* Blended alpha for the sub-sampled U/V channels. */
-	 alpha_sub = (alpha[0] + alpha[1]) >> 1;
-
-	 for (i = 0; i < 2; i++)
-	 {
-	    unsigned blended = (xv->font_y * alpha[i]
-				+ ((256 - alpha[i]) * out[out_x + luma_index[i]])) >> 8;
-	    out[out_x + luma_index[i]] = blended;
-	 }
-
-	 /* Blend chroma channels */
-	 blended = (xv->font_u * alpha_sub
-		    + ((256 - alpha_sub) * out[out_x + chroma_u_index])) >> 8;
-	 out[out_x + chroma_u_index] = blended;
-
-	 blended = (xv->font_v * alpha_sub
-		    + ((256 - alpha_sub) * out[out_x + chroma_v_index])) >> 8;
-	 out[out_x + chroma_v_index] = blended;
+         as          = (a0 + a1) >> 1;
+         o[luma0]    = (font_y * a0 + (256 - a0) * o[luma0]) >> 8;
+         o[luma1]    = (font_y * a1 + (256 - a1) * o[luma1]) >> 8;
+         o[chroma_u] = (font_u * as + (256 - as) * o[chroma_u]) >> 8;
+         o[chroma_v] = (font_v * as + (256 - as) * o[chroma_v]) >> 8;
       }
    }
 }
@@ -516,7 +554,7 @@ static bool xv_adaptor_set_format(xv_t *xv, Display *dpy,
       for (j = 0; j < ARRAY_SIZE(formats); j++)
       {
          if (format[i].type == XvYUV
-               && format[i].bits_per_pixel == formats[j].bits
+               && (unsigned)format[i].bits_per_pixel == formats[j].bits
                && format[i].format == formats[j].format)
          {
             if (format[i].component_order[0] == formats[j].components[0] &&
@@ -549,19 +587,17 @@ static void xv_calc_out_rect(bool keep_aspect,
       struct video_viewport *vp,
       unsigned vp_width, unsigned vp_height)
 {
-   vp->full_width  = vp_width;
-   vp->full_height = vp_height;
+   vp->full_dims   = VIDEO_SCALE_PACK(vp_width, vp_height);
    video_driver_update_viewport(vp, false, keep_aspect, true);
 }
 
-static void *xv_init(const video_info_t *video,
-      input_driver_t **input, void **input_data)
+static void *xv_init(const video_info_t *video)
 {
    unsigned i;
    int ret;
    XEvent event;
    XWindowAttributes target;
-   char title[128]                        = {0};
+   const char *title;
    XSetWindowAttributes attributes        = {0};
    XVisualInfo visualtemplate             = {0};
    unsigned width                         = 0;
@@ -569,12 +605,8 @@ static void *xv_init(const video_info_t *video,
    unsigned adaptor_count                 = 0;
    int visualmatches                      = 0;
    Atom atom                              = 0;
-   void *xinput                           = NULL;
    XVisualInfo *visualinfo                = NULL;
    XvAdaptorInfo *adaptor_info            = NULL;
-   const struct retro_game_geometry *geom = NULL;
-   video_driver_state_t *video_st         = video_state_get_ptr();
-   struct retro_system_av_info *av_info   = &video_st->av_info;
    settings_t *settings                   = config_get_ptr();
    bool video_disable_composition         = settings->bools.video_disable_composition;
    xv_t                               *xv = (xv_t*)calloc(1, sizeof(*xv));
@@ -583,6 +615,10 @@ static void *xv_init(const video_info_t *video,
 
    XInitThreads();
 
+#ifdef HAVE_VIDEO_WINDOWS
+   /* Kept screen windows go on the connection they were made on */
+   x11_video_windows_release_kept();
+#endif
    g_x11_dpy = XOpenDisplay(NULL);
 
    if (!g_x11_dpy)
@@ -592,16 +628,23 @@ static void *xv_init(const video_info_t *video,
       goto error;
    }
 
-   if (av_info)
-      geom        = &av_info->geometry;
 
    if (!XShmQueryExtension(g_x11_dpy))
    {
       RARCH_ERR("[XVideo] XShm extension not found.\n");
       goto error;
    }
+   /* The images go out on a connection of their own: their completion
+    * events say when one may be drawn into again, read as they come */
+   if (!(xv->dpy = XOpenDisplay(NULL)))
+   {
+      RARCH_ERR("[XVideo] Cannot open the images' connection.\n");
+      goto error;
+   }
+   xv->completion = XShmGetEventBase(xv->dpy) + ShmCompletion;
 
    xv->keep_aspect = video->force_aspect;
+   xv->rgb32       = video->rgb32;
 
    /* Find an appropriate Xv port. */
    xv->port = 0;
@@ -682,13 +725,19 @@ static void *xv_init(const video_info_t *video,
 
    if (video->fullscreen)
    {
-      width      = (((video->width  == 0) && geom) ? geom->base_width : video->width);
-      height     = (((video->height == 0) && geom) ? geom->base_height : video->height);
+      /* Fullscreen at the desktop's size is asked for as 0x0 */
+      width      = VIDEO_SCALE_W(video->dims);
+      height     = VIDEO_SCALE_H(video->dims);
+      if (!width || !height)
+      {
+         width   = DisplayWidth(g_x11_dpy,  DefaultScreen(g_x11_dpy));
+         height  = DisplayHeight(g_x11_dpy, DefaultScreen(g_x11_dpy));
+      }
    }
    else
    {
-      width      = video->width;
-      height     = video->height;
+      width      = VIDEO_SCALE_W(video->dims);
+      height     = VIDEO_SCALE_H(video->dims);
    }
    g_x11_win  = XCreateWindow(g_x11_dpy, DefaultRootWindow(g_x11_dpy),
          0, 0, width, height,
@@ -720,9 +769,7 @@ static void *xv_init(const video_info_t *video,
 
    XMapWindow(g_x11_dpy, g_x11_win);
 
-   video_driver_get_window_title(title, sizeof(title));
-
-   if (title[0])
+   if ((title = video_driver_lend_window_title(NULL, false)))
       XStoreName(g_x11_dpy, g_x11_win, title);
 
    x11_set_window_attr(g_x11_dpy, g_x11_win);
@@ -738,42 +785,14 @@ static void *xv_init(const video_info_t *video,
       x11_show_mouse(xv, false);
    }
 
-   xv->gc = XCreateGC(g_x11_dpy, g_x11_win, 0, 0);
+   xv->gc = XCreateGC(xv->dpy, g_x11_win, 0, 0);
 
    /* Set colorkey to auto paint, so that Xv video output is always visible. */
    atom = XInternAtom(g_x11_dpy, "XV_AUTOPAINT_COLORKEY", true);
    if (atom != None)
       XvSetPortAttribute(g_x11_dpy, xv->port, atom, 1);
 
-   if (geom)
-   {
-      xv->width  = geom->max_width;
-      xv->height = geom->max_height;
-   }
-
-   xv->image = XvShmCreateImage(g_x11_dpy, xv->port, xv->fourcc,
-         NULL, xv->width, xv->height, &xv->shminfo);
-
-   if (!xv->image)
-   {
-      RARCH_ERR("[XVideo] XShmCreateImage failed.\n");
-      goto error;
-   }
-
-   xv->width            = xv->image->width;
-   xv->height           = xv->image->height;
-   xv->shminfo.shmid    = shmget(IPC_PRIVATE, xv->image->data_size, IPC_CREAT | 0777);
-   xv->shminfo.shmaddr  = xv->image->data = (char*)shmat(xv->shminfo.shmid, NULL, 0);
-   xv->shminfo.readOnly = false;
-
-   if (!XShmAttach(g_x11_dpy, &xv->shminfo))
-   {
-      RARCH_ERR("[XVideo] XShmAttach failed.\n");
-      goto error;
-   }
-   XSync(g_x11_dpy, False);
-   memset(xv->image->data, 128, xv->image->data_size);
-
+   /* The images are made at the first frame's size */
    x11_install_quit_atom();
 
    frontend_driver_install_signal_handler();
@@ -784,202 +803,765 @@ static void *xv_init(const video_info_t *video,
    if (!x11_input_ctx_new(true))
       goto error;
 
-   if (input && input_data)
-   {
-      xinput = input_driver_init_wrap(&input_x,
-            settings->arrays.input_joypad_driver);
-      if (xinput)
-      {
-         *input = &input_x;
-         *input_data = xinput;
-      }
-      else
-         *input = NULL;
-   }
+   /* no input driver of this driver's own: the frontend starts the
+    * one that goes with an X11 window */
+   input_driver_video_window(INPUT_WINDOW_X11, NULL);
 
    XGetWindowAttributes(g_x11_dpy, g_x11_win, &target);
    xv_calc_out_rect(xv->keep_aspect, &xv->vp, target.width, target.height);
-   xv->vp.full_width = target.width;
-   xv->vp.full_height = target.height;
+   xv->vp.full_dims  = VIDEO_SCALE_PACK(target.width, target.height);
 
    return xv;
 
 error:
    if (visualinfo)
       XFree(visualinfo);
+   if (xv->dpy)
+      XCloseDisplay(xv->dpy);
    free(xv);
    return NULL;
 }
 
-static bool xv_check_resize(xv_t *xv, unsigned width, unsigned height)
+static void xv_views_clear(xv_t *xv);
+
+static void xv_images_free(xv_t *xv)
 {
-   /* We render @ 2x scale to combat chroma downsampling. */
-   if (xv->width != (width << 1) || xv->height != (height << 1))
+   unsigned i;
+   bool attached = false;
+   for (i = 0; i < XV_IMAGES; i++)
    {
-      xv->width  = width << 1;
-      xv->height = height << 1;
-
-      XShmDetach(g_x11_dpy, &xv->shminfo);
-      shmdt(xv->shminfo.shmaddr);
-      shmctl(xv->shminfo.shmid, IPC_RMID, NULL);
-      XFree(xv->image);
-
-      memset(&xv->shminfo, 0, sizeof(xv->shminfo));
-      xv->image = XvShmCreateImage(g_x11_dpy, xv->port, xv->fourcc,
-            NULL, xv->width, xv->height, &xv->shminfo);
-
-      if (xv->image == None)
+      if (xv->images[i].image && xv->images[i].shm.shmaddr)
       {
-         RARCH_ERR("[XVideo] Failed to create image.\n");
-         return false;
+         XShmDetach(xv->dpy, &xv->images[i].shm);
+         attached = true;
       }
-
-      xv->width  = xv->image->width;
-      xv->height = xv->image->height;
-
-      xv->shminfo.shmid =
-         shmget(IPC_PRIVATE, xv->image->data_size, IPC_CREAT | 0777);
-
-      if (xv->shminfo.shmid < 0)
-      {
-         RARCH_ERR("[XVideo] Failed to init SHM.\n");
-         return false;
-      }
-
-      xv->shminfo.shmaddr  = xv->image->data =
-         (char*)shmat(xv->shminfo.shmid, NULL, 0);
-      xv->shminfo.readOnly = false;
-
-      if (!XShmAttach(g_x11_dpy, &xv->shminfo))
-      {
-         RARCH_ERR("[XVideo] Failed to reattch XvShm image.\n");
-         return false;
-      }
-      XSync(g_x11_dpy, False);
-      memset(xv->image->data, 128, xv->image->data_size);
    }
+   /* The server lets the segments go before they are unmapped */
+   if (attached)
+      XSync(xv->dpy, False);
+   for (i = 0; i < XV_IMAGES; i++)
+   {
+      struct xv_image *im = &xv->images[i];
+      if (im->shm.shmaddr)
+         shmdt(im->shm.shmaddr);
+      if (im->image)
+         XFree(im->image);
+      memset(im, 0, sizeof(*im));
+   }
+   xv->cur    = NULL;
+   xv->image  = NULL;
+   xv->width  = 0;
+   xv->height = 0;
+}
+
+/* The X server's answer to attaching a segment: a remote server cannot
+ * map it */
+static bool xv_attach_failed;
+
+static int xv_attach_error(Display *dpy, XErrorEvent *event)
+{
+   xv_attach_failed = true;
+   return 0;
+}
+
+/* The images at @width x @height, black, or as near as the adaptor
+ * makes them: xv->width and xv->height say */
+static bool xv_images_make(xv_t *xv, unsigned width, unsigned height)
+{
+   unsigned i;
+   int (*old)(Display*, XErrorEvent*);
+   xv_images_free(xv);
+   xv_attach_failed = false;
+   old              = XSetErrorHandler(xv_attach_error);
+   for (i = 0; i < XV_IMAGES; i++)
+   {
+      struct xv_image *im = &xv->images[i];
+      im->image = XvShmCreateImage(xv->dpy, xv->port, xv->fourcc, NULL,
+            (int)width, (int)height, &im->shm);
+      if (!im->image)
+         break;
+      im->shm.shmid = shmget(IPC_PRIVATE, im->image->data_size,
+            IPC_CREAT | 0600);
+      if (im->shm.shmid < 0)
+         break;
+      im->shm.shmaddr = im->image->data =
+         (char*)shmat(im->shm.shmid, NULL, 0);
+      /* Gone with the last detach, whatever happens to this process */
+      shmctl(im->shm.shmid, IPC_RMID, NULL);
+      if (im->shm.shmaddr == (char*)-1)
+      {
+         im->shm.shmaddr = NULL;
+         break;
+      }
+      im->shm.readOnly = False;
+      if (!XShmAttach(xv->dpy, &im->shm))
+         break;
+      im->views_last_count = (unsigned)-1;
+   }
+   /* Made once a size: the attaches answered before an image is used */
+   XSync(xv->dpy, False);
+   if (i < XV_IMAGES || xv_attach_failed)
+   {
+      RARCH_ERR("[XVideo] Failed to make the images.\n");
+      /* Detaching what never attached is answered here too */
+      xv_images_free(xv);
+      xv->images_failed = true;
+      XSetErrorHandler(old);
+      return false;
+   }
+   XSetErrorHandler(old);
+   xv->width  = (unsigned)xv->images[0].image->width;
+   xv->height = (unsigned)xv->images[0].image->height;
+   for (i = 0; i < XV_IMAGES; i++)
+   {
+      xv->cur   = &xv->images[i];
+      xv->image = xv->cur->image;
+      xv_views_clear(xv);
+   }
+   xv->shown = 0;
    return true;
 }
 
-/* TODO: Is there some way to render directly like GL?
- * Hacky C code is hacky. */
+/* The image to draw this frame into, at twice @width x @height: one the
+ * server is done reading, the other than the one shown when it can be.
+ * False while the server reads every one: the frame is not shown, never
+ * waited for. */
+static bool xv_check_resize(xv_t *xv, unsigned width, unsigned height)
+{
+   unsigned i;
+   XEvent event;
+   if (xv->images_failed)
+      return false;
+   if (     (xv->width != (width << 1) || xv->height != (height << 1))
+         && !xv_images_make(xv, width << 1, height << 1))
+      return false;
+   /* What the server has finished, as it comes */
+   while (XCheckTypedEvent(xv->dpy, xv->completion, &event))
+   {
+      const XShmCompletionEvent *done = (const XShmCompletionEvent*)&event;
+      for (i = 0; i < XV_IMAGES; i++)
+         if (xv->images[i].shm.shmseg == done->shmseg)
+            xv->images[i].pending = false;
+   }
+   for (i = 1; i <= XV_IMAGES; i++)
+   {
+      struct xv_image *im = &xv->images[(xv->shown + i) % XV_IMAGES];
+      if (!im->pending)
+      {
+         xv->cur   = im;
+         xv->image = im->image;
+         return true;
+      }
+   }
+   return false;
+}
+
+/* @msg blended into the @width x @height rectangle of the image at @x0,
+ * @y0 (@x0 even), at @pos_x, @pos_y of it from its bottom left */
 static void xv_render_msg(xv_t *xv, const char *msg,
-      unsigned width, unsigned height)
+      int x0, int y0, int width, int height, float pos_x, float pos_y)
 {
    int msg_base_x, msg_base_y;
    const struct font_atlas *atlas = NULL;
-   settings_t           *settings = config_get_ptr();
-   float video_msg_pos_x          = settings->floats.video_msg_pos_x;
-   float video_msg_pos_y          = settings->floats.video_msg_pos_y;
 
-   if (!xv->font)
+   if (!xv->font || !msg || !*msg || width <= 0 || height <= 0)
       return;
 
    atlas          = xv->font_driver->get_atlas(xv->font);
 
-   msg_base_x     = video_msg_pos_x * width;
-   msg_base_y     = height * (1.0f - video_msg_pos_y);
+   msg_base_x     = x0 + (int)(pos_x * width);
+   msg_base_y     = y0 + (int)(height * (1.0f - pos_y));
 
-   for (; *msg; msg++)
    {
-      int base_x, base_y, glyph_width, glyph_height, max_width, max_height;
-      const uint8_t *src             = NULL;
-      const struct font_glyph *glyph =
-         xv->font_driver->get_glyph(xv->font, (uint8_t)*msg);
+      const struct font_glyph* (*get_glyph)(void*, uint32_t)
+                                             = xv->font_driver->get_glyph;
+      void *font_data                        = xv->font;
+      const struct font_glyph *glyph_q       = get_glyph(font_data, '?');
+      struct font_line_metrics *line_metrics = NULL;
+      size_t msg_len                         = strlen(msg);
+      int line_h                             = 0;
+      int line_x                             = msg_base_x;
+      int line_y                             = msg_base_y;
 
-      if (!glyph)
-         continue;
+      xv->font_driver->get_line_metrics(font_data, &line_metrics);
+      if (line_metrics)
+         line_h = (int)line_metrics->height;
 
-      /* Make sure we always start on the correct boundary
-       * so the indices are correct. */
-      base_x          = (msg_base_x + glyph->draw_offset_x + 1) & ~1;
-      base_y          = msg_base_y + glyph->draw_offset_y;
-
-      glyph_width     = glyph->width;
-      glyph_height    = glyph->height;
-
-      src             = atlas->buffer + glyph->atlas_offset_x +
-                        glyph->atlas_offset_y * atlas->width;
-
-      if (base_x < 0)
-      {
-         src          -= base_x;
-         glyph_width  += base_x;
-         base_x = 0;
-      }
-
-      if (base_y < 0)
-      {
-         src          -= base_y * (int)atlas->width;
-         glyph_height += base_y;
-         base_y = 0;
-      }
-
-      max_width        = width - base_x;
-      max_height       = height - base_y;
-
-      if (max_width <= 0 || max_height <= 0)
-         continue;
-
-      if (glyph_width > max_width)
-         glyph_width   = max_width;
-      if (glyph_height > max_height)
-         glyph_height  = max_height;
-
-      xv->render_glyph(xv, base_x, base_y, src, atlas->width, glyph_width, glyph_height);
-
-      msg_base_x += glyph->advance_x;
-      msg_base_y += glyph->advance_y;
+      /* UTF-8, each line one line height below the last */
+#define FONT_LAYOUT_ALIGNED 0
+#define FONT_LAYOUT_LINE(line, line_width, count, bytes) \
+      do \
+      { \
+         (void)(line_width); \
+         (void)(count); \
+         (void)(bytes); \
+         line_x = msg_base_x; \
+         line_y = msg_base_y + (line) * line_h; \
+      } while (0)
+#define FONT_LAYOUT_GLYPH(glyph, pen_x, pen_y) \
+      do \
+      { \
+         int base_x, base_y, glyph_width, glyph_height, max_width, max_height; \
+         const uint8_t *src             = NULL; \
+         /* Make sure we always start on the correct boundary \
+          * so the indices are correct. */ \
+         base_x          = ((line_x + (pen_x)) + glyph->draw_offset_x + 1) & ~1; \
+         base_y          = (line_y + (pen_y)) + glyph->draw_offset_y; \
+         glyph_width     = VIDEO_SCALE_W(glyph->dims); \
+         glyph_height    = VIDEO_SCALE_H(glyph->dims); \
+         src             = atlas->buffer + VIDEO_SCALE_W(glyph->atlas_pos) + \
+                           VIDEO_SCALE_H(glyph->atlas_pos) * atlas->width; \
+         if (base_x < x0) \
+         { \
+            src          += x0 - base_x; \
+            glyph_width  -= x0 - base_x; \
+            base_x        = x0; \
+         } \
+         if (base_y < y0) \
+         { \
+            src          += (y0 - base_y) * (int)atlas->width; \
+            glyph_height -= y0 - base_y; \
+            base_y        = y0; \
+         } \
+         max_width        = x0 + width  - base_x; \
+         max_height       = y0 + height - base_y; \
+         if (     max_width <= 0 || max_height <= 0 \
+               || glyph_width <= 0 || glyph_height <= 0) \
+            break; \
+         if (glyph_width > max_width) \
+            glyph_width   = max_width; \
+         if (glyph_height > max_height) \
+            glyph_height  = max_height; \
+         xv->render_glyph(xv, base_x, base_y, src, atlas->width, glyph_width, glyph_height); \
+      } while (0)
+#include "../font_layout.h"
    }
 }
 
-static bool xv_frame(void *data, const void *frame, unsigned width,
-      unsigned height, uint64_t frame_count,
+/* BT.601 limited range, from eight bits a channel */
+#define XV_RGB_TO_YUV(r, g, b, y, u, v) \
+   do \
+   { \
+      (y) = (( 66 * (r) + 129 * (g) +  25 * (b) + 128) >> 8) +  16; \
+      (u) = ((-38 * (r) -  74 * (g) + 112 * (b) + 128) >> 8) + 128; \
+      (v) = ((112 * (r) -  94 * (g) -  18 * (b) + 128) >> 8) + 128; \
+   } while (0)
+
+/* Grows *@buf to at least @size bytes */
+static bool xv_grow(uint32_t **buf, size_t *have, size_t size)
+{
+   uint32_t *grown;
+   if (size <= *have)
+      return true;
+   if (!(grown = (uint32_t*)realloc(*buf, size)))
+      return false;
+   *buf  = grown;
+   *have = size;
+   return true;
+}
+
+/* One pixel of the frame in the image's format: for packed formats the
+ * whole macropixel, both luma slots the same; for planar Y, U, V. At
+ * 32 bits a pixel from all eight bits a channel, not through the 16-bit
+ * table. */
+static INLINE uint32_t xv_views_pixel(const xv_t *xv,
+      const uint8_t *row, unsigned x, bool rgb32)
+{
+   uint32_t e;
+   uint8_t *b = (uint8_t*)&e;
+   int r, g, bl, y, u, v;
+   if (!rgb32)
+      return xv->yuv_table[((const uint16_t*)row)[x]];
+   {
+      uint32_t p = ((const uint32_t*)row)[x];
+      r  = (int)((p >> 16) & 0xff);
+      g  = (int)((p >>  8) & 0xff);
+      bl = (int)( p        & 0xff);
+   }
+   XV_RGB_TO_YUV(r, g, bl, y, u, v);
+   if (xv->fmt_format == XvPlanar)
+   {
+      b[0] = (uint8_t)y;
+      b[1] = (uint8_t)u;
+      b[2] = (uint8_t)v;
+      b[3] = 0;
+   }
+   else
+   {
+      b[xv->luma_index[0]] = (uint8_t)y;
+      b[xv->luma_index[1]] = (uint8_t)y;
+      b[xv->chroma_u_index] = (uint8_t)u;
+      b[xv->chroma_v_index] = (uint8_t)v;
+   }
+   return e;
+}
+
+/* The image black */
+static void xv_views_clear(xv_t *xv)
+{
+   size_t i;
+   uint8_t *img = (uint8_t*)xv->image->data;
+   size_t luma  = (size_t)xv->width * xv->height;
+   if (xv->fmt_format == XvPlanar)
+   {
+      memset(img, 16, luma);
+      memset(img + luma, 128, luma / 2);
+   }
+   else
+   {
+      uint32_t black = xv->yuv_table[0];
+      for (i = 0; i < luma / 2; i++)
+         memcpy(img + i * 4, &black, sizeof(black));
+   }
+}
+
+/* View @v into the image where @cut of @dst, both in the canvas's
+ * pixels less @shift_x, lies: each canvas pixel a 2x2 block of the
+ * image, nearest sampled straight from the frame. With @parity 0 or 1
+ * only the canvas rows of that parity. */
+static void xv_views_place(xv_t *xv, const void *frame, unsigned pitch,
+      bool rgb32, const struct retro_video_view *v,
+      const video_views_rect_t *dst, const video_views_rect_t *cut,
+      int shift_x, int parity)
+{
+   int cx, cy;
+   int dx        = VIDEO_POS_X(dst->pos);
+   int dy        = VIDEO_POS_Y(dst->pos);
+   unsigned dw   = VIDEO_SCALE_W(dst->dims);
+   unsigned dh   = VIDEO_SCALE_H(dst->dims);
+   int x0        = VIDEO_POS_X(cut->pos);
+   int y0        = VIDEO_POS_Y(cut->pos);
+   int x1        = x0 + (int)VIDEO_SCALE_W(cut->dims);
+   int y1        = y0 + (int)VIDEO_SCALE_H(cut->dims);
+   uint8_t *img  = (uint8_t*)xv->image->data;
+   size_t iw     = xv->width;
+   size_t luma   = iw * xv->height;
+   uint32_t step = (uint32_t)(((uint64_t)v->width << 16) / dw);
+   uint32_t fx0  = (uint32_t)(((uint64_t)(x0 - dx) * v->width << 16) / dw);
+
+   for (cy = y0; cy < y1; cy++)
+   {
+      uint32_t fx      = fx0;
+      unsigned sy      = v->y + (unsigned)(((uint64_t)(cy - dy)
+               * v->height) / dh);
+      const uint8_t *row = (const uint8_t*)frame + (size_t)sy * pitch;
+      if (parity >= 0 && (cy & 1) != parity)
+         continue;
+      if (xv->fmt_format == XvPlanar)
+      {
+         uint8_t *l0 = img + (size_t)(2 * cy) * iw + 2 * (x0 - shift_x);
+         uint8_t *l1 = l0 + iw;
+         uint8_t *ou = img + luma + (size_t)cy * (iw / 2) + (x0 - shift_x);
+         uint8_t *ov = img + luma + luma / 4 + (size_t)cy * (iw / 2)
+            + (x0 - shift_x);
+         for (cx = x0; cx < x1; cx++, fx += step)
+         {
+            unsigned sx    = fx >> 16;
+            uint32_t e;
+            const uint8_t *b = (const uint8_t*)&e;
+            if (sx >= v->width)
+               sx = v->width - 1;
+            e     = xv_views_pixel(xv, row, v->x + sx, rgb32);
+            l0[0] = l0[1] = l1[0] = l1[1] = b[0];
+            *ou++ = b[1];
+            *ov++ = b[2];
+            l0   += 2;
+            l1   += 2;
+         }
+      }
+      else
+      {
+         uint8_t *o0 = img + (size_t)(2 * cy) * iw * 2
+            + (size_t)(x0 - shift_x) * 4;
+         uint8_t *o1 = o0 + iw * 2;
+         for (cx = x0; cx < x1; cx++, fx += step)
+         {
+            unsigned sx = fx >> 16;
+            uint32_t e;
+            if (sx >= v->width)
+               sx = v->width - 1;
+            e = xv_views_pixel(xv, row, v->x + sx, rgb32);
+            memcpy(o0, &e, sizeof(e));
+            memcpy(o1, &e, sizeof(e));
+            o0 += 4;
+            o1 += 4;
+         }
+      }
+   }
+}
+
+/* The menu's texture scaled over the @w x @h rectangle of the canvas
+ * at @x0, @y0 and blended by its alpha into the image, each canvas
+ * pixel a 2x2 block of it */
+static void xv_views_blend_menu(xv_t *xv, int x0, int y0, int w, int h,
+      unsigned cdims)
+{
+   int x, y;
+   struct scaler_ctx *ctx;
+   unsigned alpha  = (unsigned)(xv->tex_alpha * 256.0f);
+   uint8_t *img    = (uint8_t*)xv->image->data;
+   size_t iw       = xv->width;
+   size_t luma     = iw * xv->height;
+   int cx0         = x0 < 0 ? 0 : x0;
+   int cy0         = y0 < 0 ? 0 : y0;
+   int cx1         = x0 + w > (int)VIDEO_SCALE_W(cdims)
+      ? (int)VIDEO_SCALE_W(cdims) : x0 + w;
+   int cy1         = y0 + h > (int)VIDEO_SCALE_H(cdims)
+      ? (int)VIDEO_SCALE_H(cdims) : y0 + h;
+
+   if (     !xv->tex_frame || w <= 0 || h <= 0 || cx1 <= cx0 || cy1 <= cy0
+         || !xv_grow(&xv->menu_scaled, &xv->menu_scaled_size,
+            (size_t)w * h * sizeof(uint32_t))
+         || !(ctx = video_views_cpu_scaler(&xv->views_cpu,
+               xv->tex_rgb32 ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGBA4444,
+               SCALER_TYPE_BILINEAR, (int)xv->tex_width,
+               (int)xv->tex_height, (int)xv->tex_pitch, w, h,
+               w * (int)sizeof(uint32_t))))
+      return;
+   scaler_ctx_scale_direct(ctx, xv->menu_scaled, xv->tex_frame);
+   if (alpha > 256)
+      alpha = 256;
+   for (y = cy0; y < cy1; y++)
+   {
+      const uint32_t *src = xv->menu_scaled + (size_t)(y - y0) * w
+         + (cx0 - x0);
+      for (x = cx0; x < cx1; x++, src++)
+      {
+         int sy, su, sv;
+         int a = (int)(((*src >> 24) * alpha) >> 8);
+         if (!a)
+            continue;
+         XV_RGB_TO_YUV((int)((*src >> 16) & 0xff),
+               (int)((*src >> 8) & 0xff), (int)(*src & 0xff), sy, su, sv);
+#define XV_BLEND(p, val) (p) = (uint8_t)(((val) * a + (p) * (255 - a)) / 255)
+         if (xv->fmt_format == XvPlanar)
+         {
+            uint8_t *l = img + (size_t)(2 * y) * iw + 2 * x;
+            size_t   c = (size_t)y * (iw / 2) + x;
+            XV_BLEND(l[0], sy);
+            XV_BLEND(l[1], sy);
+            XV_BLEND(l[iw], sy);
+            XV_BLEND(l[iw + 1], sy);
+            XV_BLEND(img[luma + c], su);
+            XV_BLEND(img[luma + luma / 4 + c], sv);
+         }
+         else
+         {
+            unsigned r;
+            uint8_t *m = img + (size_t)(2 * y) * iw * 2 + (size_t)x * 4;
+            for (r = 0; r < 2; r++, m += iw * 2)
+            {
+               XV_BLEND(m[xv->luma_index[0]], sy);
+               XV_BLEND(m[xv->luma_index[1]], sy);
+               XV_BLEND(m[xv->chroma_u_index], su);
+               XV_BLEND(m[xv->chroma_v_index], sv);
+            }
+         }
+#undef XV_BLEND
+      }
+   }
+}
+
+/* The menu over the views: where the game's viewport would be in the
+ * window or, laid out at one eye's UI size, in each eye */
+static void xv_views_menu(xv_t *xv, const video_frame_info_t *info,
+      unsigned cdims)
+{
+   unsigned a;
+   struct video_viewport fit;
+   const video_views_layout_t *layout = &info->views_layout;
+   bool per_eye = video_views_ui_per_eye(&info->views, layout, true);
+
+   memset(&fit, 0, sizeof(fit));
+   fit.full_dims = per_eye ? layout->ui_dims : cdims;
+   video_driver_update_viewport(&fit, false, true, true);
+   if (!per_eye)
+   {
+      xv_views_blend_menu(xv, VIDEO_POS_X(fit.pos), VIDEO_POS_Y(fit.pos),
+            (int)VIDEO_SCALE_W(fit.dims), (int)VIDEO_SCALE_H(fit.dims),
+            cdims);
+      return;
+   }
+   for (a = 0; a < layout->num_areas; a++)
+   {
+      const video_views_rect_t *r = &layout->areas[a];
+      double sx = (double)VIDEO_SCALE_W(r->dims)
+         / VIDEO_SCALE_W(layout->ui_dims);
+      double sy = (double)VIDEO_SCALE_H(r->dims)
+         / VIDEO_SCALE_H(layout->ui_dims);
+      xv_views_blend_menu(xv,
+            VIDEO_POS_X(r->pos) + (int)(VIDEO_POS_X(fit.pos) * sx),
+            VIDEO_POS_Y(r->pos) + (int)(VIDEO_POS_Y(fit.pos) * sy),
+            (int)(VIDEO_SCALE_W(fit.dims) * sx + 0.5),
+            (int)(VIDEO_SCALE_H(fit.dims) * sy + 0.5), cdims);
+   }
+}
+
+/* A core's views: laid out on the window, at the scale that draws no
+ * view larger than it is - the window's own with @menu over them -
+ * converted into the image at twice that, which the adaptor scales to
+ * the window. Each view straight from the frame, interlaced's into its
+ * eye's rows; anaglyph's eyes drawn side by side and blended a row at a
+ * time into the image.
+ * Returns the canvas's size, 0 when the frame is to be drawn whole. */
+static unsigned xv_views_frame(xv_t *xv, const void *frame,
+      unsigned dims, unsigned pitch, bool rgb32,
+      const video_frame_info_t *info, bool menu, bool *skip)
+{
+   unsigned i, cdims;
+   float scale;
+   const video_views_layout_t *layout = &info->views_layout;
+   bool views = frame && info->views.num_views && xv->yuv_table
+      && video_views_fit_frame(&info->views, dims);
+
+   retro_atomic_store_release_int(&xv->views_fallback,
+         (info->views.num_views && !views) ? 1 : 0);
+   xv->views_on = views;
+   if (!views)
+      return 0;
+
+   scale = menu ? 1.0f : video_views_cpu_scale(&info->views, layout);
+   cdims = video_views_cpu_dims(info->dims, scale);
+   if (!xv_check_resize(xv, VIDEO_SCALE_W(cdims), VIDEO_SCALE_H(cdims)))
+   {
+      /* Every image still read: this frame is not shown */
+      *skip = xv->width != 0;
+      return 0;
+   }
+   /* An adaptor that gave a smaller image draws the frame whole */
+   if (     xv->width  != VIDEO_SCALE_W(cdims) << 1
+         || xv->height != VIDEO_SCALE_H(cdims) << 1)
+   {
+      retro_atomic_store_release_int(&xv->views_fallback, 1);
+      xv->views_on = false;
+      return 0;
+   }
+   if (!xv->views_seen)
+   {
+      xv->views_seen = true;
+      RARCH_LOG("[XVideo] Views drawn straight from the frame.\n");
+   }
+
+   /* Interlaced: each eye's placements straight into its own rows */
+   if (layout->stereo_mode == VIDEO_STEREO_MODE_INTERLACED)
+   {
+      if (     menu
+            || xv->cur->views_last_count != layout->num_placements + 1
+            || memcmp(xv->cur->views_last, layout->placements,
+               layout->num_placements * sizeof(*layout->placements)))
+      {
+         xv_views_clear(xv);
+         xv->cur->views_last_count = menu
+            ? (unsigned)-1 : layout->num_placements + 1;
+         memcpy(xv->cur->views_last, layout->placements,
+               layout->num_placements * sizeof(*layout->placements));
+      }
+      for (i = 0; i < layout->num_placements; i++)
+      {
+         video_views_rect_t dst, cut;
+         const video_views_placement_t *p = &layout->placements[i];
+         if (video_views_cpu_cut(layout, p, scale, cdims, true, &dst, &cut))
+            xv_views_place(xv, frame, pitch, rgb32,
+                  &info->views.views[p->view], &dst, &cut,
+                  p->area ? (int)VIDEO_SCALE_W(cdims) : 0, (int)p->area);
+      }
+      return cdims;
+   }
+
+   /* Anaglyph mixes both eyes' channels: the eyes drawn side by side,
+    * then blended a row at a time straight into the image */
+   if (layout->offscreen)
+   {
+      struct retro_video_view row;
+      video_views_rect_t at;
+      unsigned y, w = VIDEO_SCALE_W(cdims);
+      size_t size   = (size_t)VIDEO_SCALE_AREA(cdims) * sizeof(uint32_t);
+      if (     !xv_grow(&xv->views_canvas, &xv->views_canvas_size,
+               2 * size)
+            || !xv_grow(&xv->views_row, &xv->views_row_size,
+               w * sizeof(uint32_t)))
+         return 0;
+      video_views_cpu_draw_placements(&xv->views_cpu, &info->views, layout,
+            frame, pitch, rgb32 ? SCALER_FMT_ARGB8888 : SCALER_FMT_RGB565,
+            info->video_smooth ? SCALER_TYPE_BILINEAR : SCALER_TYPE_POINT,
+            scale, cdims, true, xv->views_canvas, 2 * w);
+      memset(&row, 0, sizeof(row));
+      row.width  = w;
+      row.height = 1;
+      for (y = 0; y < VIDEO_SCALE_H(cdims); y++)
+      {
+         video_views_blend_xrgb8888(xv->views_canvas + (size_t)y * 2 * w,
+               2 * w, xv->views_row, w, VIDEO_SCALE_PACK(w, 1),
+               layout->stereo_mode);
+         at.pos  = VIDEO_POS_PACK(0, y);
+         at.dims = VIDEO_SCALE_PACK(w, 1);
+         xv_views_place(xv, xv->views_row, w * 4, true, &row, &at, &at,
+               0, -1);
+      }
+      /* Laid out anew when the eyes are no longer blended */
+      xv->cur->views_last_count = (unsigned)-1;
+      return cdims;
+   }
+
+   /* Cleared where the placements move, and under the menu, which is
+    * blended into it */
+   if (     menu
+         || xv->cur->views_last_count != layout->num_placements
+         || memcmp(xv->cur->views_last, layout->placements,
+            layout->num_placements * sizeof(*layout->placements)))
+   {
+      xv_views_clear(xv);
+      xv->cur->views_last_count = menu ? (unsigned)-1 : layout->num_placements;
+      memcpy(xv->cur->views_last, layout->placements,
+            layout->num_placements * sizeof(*layout->placements));
+   }
+   for (i = 0; i < layout->num_placements; i++)
+   {
+      video_views_rect_t dst, cut;
+      const video_views_placement_t *p = &layout->placements[i];
+      if (video_views_cpu_cut(layout, p, scale, cdims, false, &dst, &cut))
+         xv_views_place(xv, frame, pitch, rgb32,
+               &info->views.views[p->view], &dst, &cut, 0, -1);
+   }
+   return cdims;
+}
+
+/* The messages, the statistics and, per eye where the UI is, in each
+ * eye's area. @views_dims is the canvas's size while views draw, the
+ * image twice it. */
+static void xv_frame_text(xv_t *xv, const char *msg,
+      const video_frame_info_t *info, unsigned views_dims,
+      unsigned width, unsigned height)
+{
+   unsigned a;
+   const video_views_layout_t *layout = &info->views_layout;
+   bool per_eye = views_dims && video_views_ui_per_eye(&info->views,
+         layout, true);
+
+   if (info->statistics_show && info->stat_text && *info->stat_text)
+   {
+      xv_render_msg(xv, info->stat_text, 0, 0, (int)width << 1,
+            (int)height << 1, info->osd_stat_params.x,
+            info->osd_stat_params.y);
+      xv->cur->views_last_count = (unsigned)-1;
+   }
+   if (!msg || !*msg)
+      return;
+   xv->cur->views_last_count = (unsigned)-1;
+   if (!per_eye)
+   {
+      xv_render_msg(xv, msg, 0, 0, (int)width << 1, (int)height << 1,
+            info->font_msg_pos_x, info->font_msg_pos_y);
+      return;
+   }
+   for (a = 0; a < layout->num_areas; a++)
+   {
+      /* The area in the window, then in the image */
+      video_views_rect_t r, cut;
+      double s = (double)VIDEO_SCALE_W(views_dims)
+         / VIDEO_SCALE_W(xv->out_dims);
+      video_views_cpu_rect(&layout->areas[a], (float)s, &r);
+      if (!video_views_clip(&r, views_dims, &cut))
+         continue;
+      xv_render_msg(xv, msg, VIDEO_POS_X(cut.pos) * 2,
+            VIDEO_POS_Y(cut.pos) * 2, (int)VIDEO_SCALE_W(cut.dims) * 2,
+            (int)VIDEO_SCALE_H(cut.dims) * 2, info->font_msg_pos_x,
+            info->font_msg_pos_y);
+   }
+}
+
+static bool xv_frame(void *data, const void *frame,
+      unsigned dims, uint64_t frame_count,
       unsigned pitch, const char *msg, video_frame_info_t *video_info)
 {
-   XWindowAttributes target;
+   unsigned width            = VIDEO_SCALE_W(dims);
+   unsigned height           = VIDEO_SCALE_H(dims);
+   unsigned window           = 0;
+   unsigned views_dims       = 0;
+   bool menu                 = false;
+   bool skip                 = false;
    xv_t *xv                  = (xv_t*)data;
-   bool rgb32                = (video_info->video_st_flags & VIDEO_FLAG_USE_RGBA) ? true : false;
+   bool rgb32                = xv->rgb32;
 #ifdef HAVE_MENU
    bool menu_is_alive        = (video_info->menu_st_flags & MENU_ST_FLAG_ALIVE) ? true : false;
 
    menu_driver_frame(menu_is_alive, video_info);
-
-   if (menu_is_alive && xv->tex_frame)
-   {
-      frame  = xv->tex_frame;
-      width  = xv->tex_width;
-      height = xv->tex_height;
-      pitch  = xv->tex_pitch;
-      rgb32  = xv->tex_rgb32;
-   }
+   menu                      = menu_is_alive && xv->tex_frame;
 #endif
 
-   if (!frame)
+   if (!frame && !menu)
       return true;
 
-   if (!xv_check_resize(xv, width, height))
-      return false;
+   /* The window's size as its events last said: no round trip */
+   x11_get_video_size(xv, &window);
+   if (!VIDEO_SCALE_W(window) || !VIDEO_SCALE_H(window))
+      return true;
+   /* What views are laid out on */
+   if (xv->out_dims != window)
+   {
+      xv->out_dims = window;
+      video_driver_set_output_dims(window);
+   }
 
-   XGetWindowAttributes(g_x11_dpy, g_x11_win, &target);
+   views_dims = xv_views_frame(xv, frame, dims, pitch, rgb32, video_info,
+         menu, &skip);
+   if (skip)
+      return true;
 
-   if (rgb32)
-      xv->render_func32(xv, frame, width, height, pitch);
+   if (views_dims)
+   {
+      if (menu)
+         xv_views_menu(xv, video_info, views_dims);
+      /* The whole window */
+      width              = VIDEO_SCALE_W(views_dims);
+      height             = VIDEO_SCALE_H(views_dims);
+      xv->vp.pos         = VIDEO_POS_PACK(0, 0);
+      xv->vp.dims        = window;
+      xv->vp.full_dims   = window;
+   }
    else
-      xv->render_func16(xv, frame, width, height, pitch);
+   {
+      /* The menu blended over the game's frame, or over black */
+      bool alone = menu && !(frame && width && height);
+      if (alone)
+      {
+         width  = xv->tex_width;
+         height = xv->tex_height;
+      }
+      if (!width || !height)
+         return true;
+      if (!xv_check_resize(xv, width, height))
+         return true;
+      /* The views' image is laid out anew when they come back */
+      xv->cur->views_last_count = (unsigned)-1;
 
-   xv_calc_out_rect(xv->keep_aspect, &xv->vp, target.width, target.height);
-   xv->vp.full_width  = target.width;
-   xv->vp.full_height = target.height;
+      if (alone)
+         xv_views_clear(xv);
+      else if (rgb32)
+         xv->render_func32(xv, frame, width, height, pitch);
+      else
+         xv->render_func16(xv, frame, width, height, pitch);
+      if (menu)
+         xv_views_blend_menu(xv, 0, 0, (int)width, (int)height,
+               VIDEO_SCALE_PACK(width, height));
 
-   if (msg)
-      xv_render_msg(xv, msg, width << 1, height << 1);
+      xv_calc_out_rect(xv->keep_aspect, &xv->vp,
+            VIDEO_SCALE_W(window), VIDEO_SCALE_H(window));
+      xv->vp.full_dims   = window;
+   }
 
-   XvShmPutImage(g_x11_dpy, xv->port, g_x11_win, xv->gc, xv->image,
+   xv_frame_text(xv, msg, video_info, views_dims, width, height);
+
+   xv->put_width  = width << 1;
+   xv->put_height = height << 1;
+   /* Its completion says when it may be drawn into again */
+   XvShmPutImage(xv->dpy, xv->port, g_x11_win, xv->gc, xv->image,
          0, 0, width << 1, height << 1,
-         xv->vp.x, xv->vp.y, xv->vp.width, xv->vp.height,
-         true);
-   XSync(g_x11_dpy, False);
+         VIDEO_POS_X(xv->vp.pos), VIDEO_POS_Y(xv->vp.pos),
+         VIDEO_SCALE_W(xv->vp.dims), VIDEO_SCALE_H(xv->vp.dims), True);
+   XFlush(xv->dpy);
+   xv->cur->pending = true;
+   xv->shown        = (unsigned)(xv->cur - xv->images);
 
    x11_update_title(NULL);
 
@@ -997,10 +1579,13 @@ static void xv_free(void *data)
 
    x11_input_ctx_destroy();
 
-   XShmDetach(g_x11_dpy, &xv->shminfo);
-   shmdt(xv->shminfo.shmaddr);
-   shmctl(xv->shminfo.shmid, IPC_RMID, NULL);
-   XFree(xv->image);
+   if (xv->dpy)
+   {
+      xv_images_free(xv);
+      if (xv->gc)
+         XFreeGC(xv->dpy, xv->gc);
+      XCloseDisplay(xv->dpy);
+   }
 
    x11_window_destroy(true);
    x11_colormap_destroy();
@@ -1008,11 +1593,66 @@ static void xv_free(void *data)
    XCloseDisplay(g_x11_dpy);
 
    free(xv->yuv_table);
+   video_views_cpu_free(&xv->views_cpu);
+   free(xv->views_row);
+   free(xv->views_canvas);
+   free(xv->menu_scaled);
 
    if (xv->font)
       xv->font_driver->free(xv->font);
 
    free(xv);
+}
+
+/* The viewport as the adaptor shows it: the part of the image last put,
+ * scaled to it nearest-sampled and taken back to RGB, BGR24 bottom-up */
+static bool xv_read_viewport(void *data, uint8_t *buffer, bool is_idle)
+{
+   int x, y;
+   unsigned vw, vh;
+   size_t iw, luma;
+   const uint8_t *img;
+   xv_t *xv = (xv_t*)data;
+
+   if (     !xv || !xv->images[xv->shown].image
+         || !xv->put_width || !xv->put_height)
+      return false;
+   vw   = VIDEO_SCALE_W(xv->vp.dims);
+   vh   = VIDEO_SCALE_H(xv->vp.dims);
+   img  = (const uint8_t*)xv->images[xv->shown].image->data;
+   iw   = xv->width;
+   luma = iw * xv->height;
+   for (y = (int)vh - 1; y >= 0; y--)
+   {
+      unsigned sy = (unsigned)(((uint64_t)y * xv->put_height) / vh);
+      for (x = 0; x < (int)vw; x++)
+      {
+         int c, d, e, r, g, b;
+         unsigned sx = (unsigned)(((uint64_t)x * xv->put_width) / vw);
+         if (xv->fmt_format == XvPlanar)
+         {
+            size_t ci = (size_t)(sy >> 1) * (iw >> 1) + (sx >> 1);
+            c = img[(size_t)sy * iw + sx] - 16;
+            d = img[luma + ci] - 128;
+            e = img[luma + luma / 4 + ci] - 128;
+         }
+         else
+         {
+            const uint8_t *m = img + (size_t)sy * iw * 2 + (sx >> 1) * 4;
+            c = m[xv->luma_index[sx & 1]] - 16;
+            d = m[xv->chroma_u_index] - 128;
+            e = m[xv->chroma_v_index] - 128;
+         }
+         r = (298 * c + 409 * e + 128) >> 8;
+         g = (298 * c - 100 * d - 208 * e + 128) >> 8;
+         b = (298 * c + 516 * d + 128) >> 8;
+         *buffer++ = (uint8_t)(b < 0 ? 0 : (b > 255 ? 255 : b));
+         *buffer++ = (uint8_t)(g < 0 ? 0 : (g > 255 ? 255 : g));
+         *buffer++ = (uint8_t)(r < 0 ? 0 : (r > 255 ? 255 : r));
+      }
+   }
+   (void)is_idle;
+   return true;
 }
 
 static void xv_viewport_info(void *data, struct video_viewport *vp)
@@ -1023,19 +1663,28 @@ static void xv_viewport_info(void *data, struct video_viewport *vp)
 
 static uint32_t xv_poke_get_flags(void *data)
 {
-   return 0;
+   uint32_t flags = 0;
+   xv_t *xv       = (xv_t*)data;
+   if (xv)
+   {
+      BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_VIEWS);
+      if (retro_atomic_load_acquire_int(&xv->views_fallback))
+         BIT32_SET(flags, GFX_CTX_FLAGS_VIDEO_VIEWS_FALLBACK);
+   }
+   return flags;
 }
 
 static void xv_poke_set_texture_frame(void *data,
       const void *frame, bool rgb32,
-      unsigned width, unsigned height, float alpha)
+      unsigned dims, float alpha)
 {
    xv_t *xv  = (xv_t*)data;
    xv->tex_frame = (void*)frame;
    xv->tex_rgb32 = rgb32;
-   xv->tex_width = width;
-   xv->tex_height = height;
-   xv->tex_pitch = width * (rgb32 ? 4 : 2);
+   xv->tex_width = VIDEO_SCALE_W(dims);
+   xv->tex_height = VIDEO_SCALE_H(dims);
+   xv->tex_pitch = VIDEO_SCALE_W(dims) * (rgb32 ? 4 : 2);
+   xv->tex_alpha = alpha;
 }
 
 static video_poke_interface_t xv_video_poke_interface = {
@@ -1059,7 +1708,7 @@ static video_poke_interface_t xv_video_poke_interface = {
    xv_poke_set_texture_frame,
    NULL, /* set_texture_enable */
    NULL, /* set_osd_msg */
-   NULL, /* show_mouse */
+   x11_show_mouse,
    NULL, /* grab_mouse_toggle */
    NULL, /* get_current_shader */
    NULL, /* get_current_software_framebuffer */
@@ -1102,8 +1751,7 @@ video_driver_t video_xvideo = {
    NULL, /* set_viewport */
    NULL, /* set_rotation */
    xv_viewport_info,
-   NULL, /* read_viewport */
-   NULL, /* read_frame_raw */
+   xv_read_viewport,
 #ifdef HAVE_OVERLAY
    NULL, /* get_overlay_interface */
 #endif

@@ -42,6 +42,8 @@
 #include "../content.h"
 #include "../core.h"
 #include "../core_info.h"
+#include "../core_session.h"
+#include "../core_session_bus.h"
 #include "../file_path_special.h"
 #include "../configuration.h"
 #include "../audio/audio_driver.h"
@@ -49,7 +51,11 @@
 #include "../msg_hash.h"
 #include "../runloop.h"
 #include "../verbosity.h"
+#include "../autosave.h"
 #include "tasks_internal.h"
+#ifdef HAVE_RUNAHEAD
+#include "../runahead.h"
+#endif
 
 #ifdef __EMSCRIPTEN__
 /* Use huge chunks since each read/write is a possible suspend to
@@ -74,6 +80,19 @@
 #define SAVE_STATE_CHUNK 100 * 1024
 #endif
 
+/* The quantum for a compressed save: two whole rzip chunks, so each
+ * write is compressed straight from the state, the two chunks across
+ * the worker pool, instead of being copied into the stream's buffer
+ * and compressed one chunk at a time. What it writes to the device is
+ * the compressed size, which for a savestate is well under the
+ * uncompressed quantum above. */
+#ifdef __EMSCRIPTEN__
+/* Already a multiple of the chunk there */
+#define SAVE_STATE_RZIP_CHUNK SAVE_STATE_CHUNK
+#else
+#define SAVE_STATE_RZIP_CHUNK (2 * RZIP_DEFAULT_CHUNK_SIZE)
+#endif
+
 /* Wall-clock budget for one save/load tick, in microseconds.
    The handler keeps transferring SAVE_STATE_CHUNK quanta until this
    is exhausted, then yields.  ~12% of a 60Hz frame.
@@ -92,6 +111,8 @@
 
 #define RASTATE_VERSION 1
 #define RASTATE_MEM_BLOCK "MEM "
+#define RASTATE_CONSOLE_BLOCK "CONS"
+#define RASTATE_LINK_BLOCK "LINK"
 #define RASTATE_CHEEVOS_BLOCK "ACHV"
 #define RASTATE_REPLAY_BLOCK "RPLY"
 #define RASTATE_END_BLOCK "END "
@@ -120,6 +141,7 @@ struct sram_block
    void *data;
    size_t size;
    unsigned type;
+   unsigned console;
 };
 
 enum save_task_state_flags
@@ -134,11 +156,20 @@ enum save_task_state_flags
    SAVE_TASK_FLAG_COMPRESS_FILES        = (1 << 7)
 };
 
-typedef struct
+typedef struct save_task_state
 {
+   struct save_task_state *next;
    intfstream_t *file;
    void *data;
    void *undo_data;
+   /* A backup load's destination lent by the backup it replaces
+    * (spare_size bytes held, spare_capacity allocated); data takes it
+    * when large enough, and one not taken goes back still holding
+    * that backup */
+   void *spare;
+   size_t spare_size;
+   size_t spare_capacity;
+   size_t capacity;   /* bytes allocated at data */
    ssize_t size;
    ssize_t undo_size;
    ssize_t written;
@@ -159,7 +190,7 @@ typedef struct
     * never through the video singleton - task workers reach no
     * getter. The read stays a single benign per-tick poll of a
     * monotonic counter. */
-   const uint64_t *frame_count;
+   retro_task_callback_t done_cb; /* the caller's */
    char path[PATH_MAX_LENGTH];
 } save_task_state_t;
 
@@ -195,13 +226,218 @@ static struct
 static struct ram_save_state_buf ram_buf;
 
 static bool save_state_in_background       = false;
-/* See content_load_state_in_progress() for why this is a flag and
- * not a task_queue_find(). */
-static bool load_state_task_pending        = false;
+/* See content_load_state_in_progress() for why these are counts and
+ * not a task_queue_find().  State tasks are TASK_TYPE_BLOCKING, so at
+ * most one is in flight; the rest of a count is held behind it. */
+static unsigned load_state_tasks_pending   = 0;
+static unsigned save_state_tasks_pending   = 0;
 static bool save_state_disable_undo        = false;
 
+/* State tasks the queue turned away while another state task ran,
+ * held here in order and pushed as each one ahead of them finishes.
+ * Dropped, Load State pressed while a save was still writing did
+ * nothing at all, nor Save State during a load or an automatic save.
+ * Frame thread only: every state push and every state callback runs
+ * there.  Bounded: past it a request is refused, as all were before. */
+#define STATE_TASKS_HELD_MAX 4
+static retro_task_t *state_tasks_held[STATE_TASKS_HELD_MAX];
+static unsigned      state_tasks_held_count     = 0;
+/* Frame-thread ownership outlives worker completion and includes held tasks. */
+static save_task_state_t *state_tasks_pending;
+
+static void content_load_and_save_state_cb(retro_task_t *task,
+      void *task_data, void *user_data, const char *error);
+static bool task_push_save_state(const char *path, void *data, size_t len,
+      bool autosave, bool first, int slot,
+      retro_task_callback_t cb, void *user_data);
+
+/* A lent backup allocation the load did not take is still that
+ * backup: it goes back, unless a later one has arrived meanwhile. */
+static void state_task_return_spare(save_task_state_t *state)
+{
+   if (!state->spare)
+      return;
+   if (undo_save_buf.data)
+      free(state->spare);
+   else
+   {
+      undo_save_buf.data     = state->spare;
+      undo_save_buf.size     = state->spare_size;
+      undo_save_buf.capacity = state->spare_capacity;
+   }
+   state->spare = NULL;
+}
+
+static bool state_task_record(retro_task_t *task)
+{
+   save_task_state_t *state = (save_task_state_t*)task->state;
+   state->next = state_tasks_pending;
+   state_tasks_pending = state;
+   return true;
+}
+
+static void state_task_forget(save_task_state_t *state)
+{
+   save_task_state_t **link = &state_tasks_pending;
+   while (*link && *link != state)
+      link = &(*link)->next;
+   if (*link)
+      *link = state->next;
+}
+
+bool content_state_file_in_use(const char *path)
+{
+   const save_task_state_t *state;
+   for (state = state_tasks_pending; state; state = state->next)
+      if (strcmp(state->path, path) == 0)
+      {
+         unsigned i;
+         bool required = true;
+         for (i = 0; i < state_tasks_held_count; i++)
+            if (     state_tasks_held[i]->state == state
+                  && state_tasks_held[i]->callback == content_load_and_save_state_cb)
+            {
+               required = false;
+               break;
+            }
+         if (required)
+            return true;
+      }
+   return false;
+}
+
+/* A state task pushed whose callback has yet to run. The queue does
+ * not say: one finished on its thread no longer blocks a push, while
+ * the next of its chain - the save after its backup load - is only
+ * pushed from its callback. */
+static bool state_task_in_flight(void)
+{
+   return   save_state_tasks_pending + load_state_tasks_pending
+          > state_tasks_held_count;
+}
+
+static void task_load_handler(retro_task_t *task);
+static void state_tasks_release(void);
+
+/* A core takes a state from its second frame on (Dolphin's CLI
+ * autoload asks sooner), so a load into the core is held until then.
+ * The frame loop wakes nothing as it counts frames: a task of its own
+ * thread's looks once a check, and no other thread reads the count. */
+static bool state_tasks_gated = false;
+
+static void state_gate_handler(retro_task_t *task)
+{
+   if (video_state_get_ptr()->frame_count >= 2)
+      task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+}
+
+static void state_gate_cb(retro_task_t *task,
+      void *task_data, void *user_data, const char *error)
+{
+   state_tasks_gated = false;
+   state_tasks_release();
+}
+
+/* Whether @task is to stay held for the second frame, with the task
+ * that looks for it in the queue. */
+static bool state_task_waits_frames(retro_task_t *task)
+{
+   retro_task_t *gate;
+   save_task_state_t *state = (save_task_state_t*)task->state;
+   if (     task->handler != task_load_handler
+         || (state->flags & SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF)
+         || video_state_get_ptr()->frame_count >= 2)
+      return false;
+   if (state_tasks_gated)
+      return true;
+   /* without the one that looks, the load is not kept waiting */
+   if (!(gate = task_init()))
+      return false;
+   gate->type     = TASK_TYPE_NONE;
+   gate->handler  = state_gate_handler;
+   gate->callback = state_gate_cb;
+   gate->flags   |= RETRO_TASK_FLG_MAIN_THREAD | RETRO_TASK_FLG_MUTE;
+   if (!task_queue_push(gate))
+   {
+      free(gate);
+      return false;
+   }
+   state_tasks_gated = true;
+   return true;
+}
+
+/* Pushes @task, or holds it behind the state task in flight; false
+ * only when the hold is full. Anything already held goes first. */
+static bool state_task_push(retro_task_t *task)
+{
+   if (     !state_tasks_held_count
+         && !state_task_in_flight()
+         && !state_task_waits_frames(task)
+         && task_queue_push(task))
+      return state_task_record(task);
+   if (state_tasks_held_count >= STATE_TASKS_HELD_MAX)
+      return false;
+   state_tasks_held[state_tasks_held_count++] = task;
+   return state_task_record(task);
+}
+
+/* As state_task_push(), ahead of anything held: a callback chaining
+ * its own next task, the save after its backup load. */
+static bool state_task_push_first(retro_task_t *task)
+{
+   unsigned i;
+   if (task_queue_push(task))
+      return state_task_record(task);
+   if (state_tasks_held_count >= STATE_TASKS_HELD_MAX)
+      return false;
+   for (i = state_tasks_held_count; i > 0; i--)
+      state_tasks_held[i] = state_tasks_held[i - 1];
+   state_tasks_held[0] = task;
+   state_tasks_held_count++;
+   return state_task_record(task);
+}
+
+/* At the end of a state task's callback: the next held one goes in. */
+static void state_tasks_release(void)
+{
+   unsigned i;
+   while (state_tasks_held_count && !state_task_in_flight())
+   {
+      retro_task_t *task = state_tasks_held[0];
+      save_task_state_t *state = (save_task_state_t*)task->state;
+      /* A preceding committed save may have pruned this optional backup. */
+      bool skip_backup = task->callback == content_load_and_save_state_cb
+            && !path_is_valid(state->path);
+      if (!skip_backup && (state_task_waits_frames(task)
+            || !task_queue_push(task)))
+         return;
+      for (i = 1; i < state_tasks_held_count; i++)
+         state_tasks_held[i - 1] = state_tasks_held[i];
+      state_tasks_held[--state_tasks_held_count] = NULL;
+      if (skip_backup)
+      {
+         bool queued;
+         state_task_forget(state);
+         load_state_tasks_pending--;
+         queued = task_push_save_state(state->path, state->undo_data,
+               state->undo_size, state->flags & SAVE_TASK_FLAG_AUTOSAVE,
+               true, state->state_slot, state->done_cb, task->user_data);
+         if (!queued && state->done_cb)
+            state->done_cb(NULL, state->path, task->user_data,
+                  msg_hash_to_str(MSG_FAILED_TO_SAVE_STATE_TO));
+         task_free_title(task);
+         state_task_return_spare(state);
+         free(state);
+         free(task);
+         if (!queued)
+            continue;
+      }
+      return;
+   }
+}
+
 /* Time tracking for automatic savestate interval */
-static time_t last_savestate_automatic_time = 0;
+static retro_time_t last_savestate_automatic_time = 0;
 
 typedef struct rastate_size_info
 {
@@ -212,6 +448,12 @@ typedef struct rastate_size_info
 #endif
 #ifdef HAVE_BSV_MOVIE
    size_t replay_size;
+#endif
+   /* A session's consoles 1..consoles-1 */
+   unsigned consoles;
+   size_t console_size[CORE_SESSION_MAX];
+#ifdef CORE_SESSION_BUS
+   size_t bus_size;
 #endif
 } rastate_size_info_t;
 
@@ -259,15 +501,29 @@ bool content_undo_load_state(void)
          && savefile_list->size
          && config_get_ptr()->bools.block_sram_overwrite)
    {
+      unsigned console;
+      struct string_list *list;
+      size_t count = 0;
+
       RARCH_LOG("[SRAM] %s.\n",
             msg_hash_to_str(MSG_BLOCKING_SRAM_OVERWRITE));
 
+      /* every console's */
+      for (console = 0; console < RUNLOOP_CONSOLES; console++)
+         if ((list = (struct string_list*)
+               savefile_ptr_get_console(console)))
+            count += list->size;
       if ((blocks = (struct sram_block*)
-         calloc(savefile_list->size, sizeof(*blocks))))
+         calloc(count, sizeof(*blocks))))
       {
-         num_blocks = (unsigned)savefile_list->size;
-         for (i = 0; i < num_blocks; i++)
-            blocks[i].type = savefile_list->elems[i].attr.i;
+         for (console = 0; console < RUNLOOP_CONSOLES; console++)
+            if ((list = (struct string_list*)
+                  savefile_ptr_get_console(console)))
+               for (i = 0; i < list->size; i++, num_blocks++)
+               {
+                  blocks[num_blocks].type    = list->elems[i].attr.i;
+                  blocks[num_blocks].console = console;
+               }
       }
    }
 
@@ -276,7 +532,7 @@ bool content_undo_load_state(void)
       retro_ctx_memory_info_t    mem_info;
 
       mem_info.id = blocks[i].type;
-      core_get_memory(&mem_info);
+      core_get_memory_console(blocks[i].console, &mem_info);
 
       blocks[i].size = mem_info.size;
    }
@@ -295,7 +551,7 @@ bool content_undo_load_state(void)
 
          mem_info.id = blocks[i].type;
 
-         core_get_memory(&mem_info);
+         core_get_memory_console(blocks[i].console, &mem_info);
 
          if ((ptr = mem_info.data))
             memcpy(blocks[i].data, ptr, blocks[i].size);
@@ -363,7 +619,7 @@ bool content_undo_load_state(void)
 
          mem_info.id = blocks[i].type;
 
-         core_get_memory(&mem_info);
+         core_get_memory_console(blocks[i].console, &mem_info);
 
          if ((ptr = mem_info.data))
             memcpy(ptr, blocks[i].data, blocks[i].size);
@@ -393,18 +649,27 @@ static void undo_save_state_cb(retro_task_t *task,
       void *user_data, const char *error)
 {
    save_task_state_t *state = (save_task_state_t*)task_data;
+   state_task_forget(state);
 
-   /* Wipe the save file buffer as it's intended to be one use only */
-   undo_save_buf.path[0]  = '\0';
-   undo_save_buf.size     = 0;
-   undo_save_buf.capacity = 0;
-   if (undo_save_buf.data)
-   {
-      free(undo_save_buf.data);
-      undo_save_buf.data = NULL;
-   }
+   if (save_state_tasks_pending)
+      save_state_tasks_pending--;
 
+   /* The undo took the backup with it at its push; whatever
+    * undo_save_buf holds now is a later save's */
    free(state);
+   state_tasks_release();
+}
+
+bool content_finish_tmp(const char *path, bool ok)
+{
+   int  ret;
+   char tmp_path[PATH_MAX_LENGTH];
+   if (!filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), path))
+      return filestream_finish_atomic(path, ok) == 0;
+   ret = filestream_finish_atomic_temp(path, tmp_path, ok);
+   if (ret == 1 && path_is_valid(path))
+      filestream_delete(tmp_path);
+   return ret == 0;
 }
 
 /**
@@ -418,7 +683,6 @@ static void task_save_handler_finished(retro_task_t *task,
       save_task_state_t *state)
 {
    uint8_t flg;
-   save_task_state_t *task_data = NULL;
 
    task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
 
@@ -426,8 +690,15 @@ static void task_save_handler_finished(retro_task_t *task,
     * (serialize failure, or the open itself). */
    if (state->file)
    {
-      intfstream_close(state->file);
+      /* rzip writes its last chunk at close, and a buffered write
+       * reports a full disk there, so a failed close is a failed save
+       * and the temporary file must not replace the old state. */
+      if (     intfstream_close(state->file) != 0
+            && !task_get_error(task))
+         task_set_error(task, strdup(
+               msg_hash_to_str(MSG_FAILED_TO_SAVE_STATE_TO)));
       free(state->file);
+      state->file = NULL;
    }
 
    flg = task_get_flags(task);
@@ -435,31 +706,40 @@ static void task_save_handler_finished(retro_task_t *task,
    if (!task_get_error(task) && ((flg & RETRO_TASK_FLG_CANCELLED) > 0))
       task_set_error(task, strdup("Task canceled"));
 
-   task_data = (save_task_state_t*)calloc(1, sizeof(*task_data));
-   /* NULL-check: the memcpy below NULL-derefs on OOM.  The
-    * completion callbacks save_state_cb / undo_save_state_cb
-    * are NULL-tolerant to match this code path.  On OOM we leave
-    * task_data unset (NULL); task_set_data is skipped and the
-    * completion callback receives NULL for its task_data
-    * parameter. */
-   if (task_data)
+   /* The state was written to "<path>.tmp", so a crash, cancel or
+    * short write leaves the existing file intact. Move it into place
+    * on success, discard it otherwise. */
    {
-      memcpy(task_data, state, sizeof(*state));
-      task_set_data(task, task_data);
+      char tmp_path[PATH_MAX_LENGTH];
+
+      if (!filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), state->path))
+      {
+         /* Nothing was written: the open refused the same path. */
+         if (!task_get_error(task))
+            task_set_error(task, strdup(
+                  msg_hash_to_str(MSG_FAILED_TO_SAVE_STATE_TO)));
+      }
+      else if (!content_finish_tmp(state->path, !task_get_error(task))
+            && !task_get_error(task))
+         task_set_error(task, strdup(
+               msg_hash_to_str(MSG_FAILED_TO_SAVE_STATE_TO)));
    }
 
+   /* An undo's data was moved out of undo_save_buf at its push, so
+    * every save owns what it writes */
    if (state->data)
    {
-      if (     (state->flags & SAVE_TASK_FLAG_UNDO_SAVE)
-            && (state->data == undo_save_buf.data))
-         undo_save_buf.data = NULL;
       free(state->data);
       state->data = NULL;
    }
    free(state->fe_replay);
    free(state->fe_cheevos);
+   state->fe_replay  = NULL;
+   state->fe_cheevos = NULL;
 
-   free(state);
+   /* The state itself is the callback's task_data, which frees it:
+    * nothing is allocated here, so the callback always has it. */
+   task_set_data(task, state);
 }
 
 /* Align to 8-byte boundary */
@@ -487,14 +767,39 @@ typedef struct rastate_captured
    size_t      cheevos_size;
 } rastate_captured_t;
 
+#ifdef CORE_SESSION_BUS
+/* A session's link alive: no call into the bus without one */
+static bool content_rastate_has_bus(unsigned consoles)
+{
+   return    consoles > 1
+          && (runloop_state_get_ptr()->consoles_wrapped
+             & RUNLOOP_CONSOLES_LINK);
+}
+#endif
+
 static size_t content_get_rastate_size(rastate_size_info_t* size, bool rewind)
 {
+   unsigned k;
    size_t info_size = core_serialize_size();
    if (!info_size)
       return 0;
    size->coremem_size = info_size;
    /* 8-byte identifier, 8-byte block header, content, 8-byte terminator */
    size->total_size   = 8 + 8 + CONTENT_ALIGN_SIZE(info_size) + 8;
+   size->consoles     = core_session_pending();
+   for (k = 1; k < size->consoles; k++)
+   {
+      if (!(size->console_size[k] = core_session_serialize_size(k)))
+         return 0;
+      /* 8-byte block header, 8-byte console index, content */
+      size->total_size += 8 + CONTENT_ALIGN_SIZE(8 + size->console_size[k]);
+   }
+#ifdef CORE_SESSION_BUS
+   size->bus_size = content_rastate_has_bus(size->consoles)
+      ? core_session_bus_state_size(rewind) : 0;
+   if (size->bus_size)
+      size->total_size += 8 + CONTENT_ALIGN_SIZE(size->bus_size);
+#endif
 #ifdef HAVE_CHEEVOS
    /* 8-byte block header + content */
    if ((size->cheevos_size = rcheevos_get_serialize_size()) > 0)
@@ -504,7 +809,7 @@ static size_t content_get_rastate_size(rastate_size_info_t* size, bool rewind)
    /* 8-byte block header + content */
    if (!rewind)
    {
-      size->replay_size = replay_get_serialize_size();
+      size->replay_size = replay_get_serialize_size(input_state_get_ptr());
       if (size->replay_size > 0)
          size->total_size += 8 + CONTENT_ALIGN_SIZE(size->replay_size);
    }
@@ -564,6 +869,7 @@ static bool content_write_serialized_state(void* buffer,
                                            rastate_size_info_t* size,
                                            bool rewind)
 {
+   unsigned k;
    retro_ctx_serialize_info_t serial_info;
    unsigned char* output = (unsigned char*)buffer;
 
@@ -583,12 +889,13 @@ static bool content_write_serialized_state(void* buffer,
        bool frame_is_reversed         = false;
 #endif
        if (    !rewind
+             && size->replay_size
              && input_st->bsv_movie_state.flags & (BSV_FLAG_MOVIE_RECORDING | BSV_FLAG_MOVIE_PLAYBACK)
              && !frame_is_reversed)
        {
           content_write_block_header(output,
              RASTATE_REPLAY_BLOCK, size->replay_size);
-          if (replay_get_serialized_data(output + 8))
+          if (replay_get_serialized_data(input_st, output + 8))
           {
             CONTENT_ZERO_PADDING(output + 8, size->replay_size);
             output += CONTENT_ALIGN_SIZE(size->replay_size) + 8;
@@ -609,6 +916,30 @@ static bool content_write_serialized_state(void* buffer,
 
    CONTENT_ZERO_PADDING(output, size->coremem_size);
    output += CONTENT_ALIGN_SIZE(size->coremem_size);
+
+   for (k = 1; k < size->consoles; k++)
+   {
+      size_t _len = 8 + size->console_size[k];
+      content_write_block_header(output, RASTATE_CONSOLE_BLOCK, _len);
+      /* A 32-bit index padded to 8, so the state is aligned as MEM's */
+      memset(output + 8, 0, 8);
+      output[8] = (unsigned char)k;
+      if (!core_session_serialize(k, output + 16, size->console_size[k]))
+         return false;
+      CONTENT_ZERO_PADDING(output + 8, _len);
+      output += 8 + CONTENT_ALIGN_SIZE(_len);
+   }
+
+#ifdef CORE_SESSION_BUS
+   if (size->bus_size)
+   {
+      content_write_block_header(output, RASTATE_LINK_BLOCK, size->bus_size);
+      if (!core_session_bus_state_save(output + 8, size->bus_size))
+         return false;
+      CONTENT_ZERO_PADDING(output + 8, size->bus_size);
+      output += 8 + CONTENT_ALIGN_SIZE(size->bus_size);
+   }
+#endif
 
 #ifdef HAVE_CHEEVOS
    if (size->cheevos_size)
@@ -695,6 +1026,27 @@ bool content_serialize_state_rewind(void* buffer, size_t buffer_size)
       return false;
    }
    return content_write_serialized_state(buffer, &size, true);
+}
+
+const void *content_rewind_state_core(const void *state, size_t len,
+      size_t *core_size)
+{
+   /* A rewind state carries no replay block: the identifier, then the
+    * core's block */
+   const unsigned char *p = (const unsigned char*)state;
+   size_t block_size;
+   if (     !p || len < 16
+         || memcmp(p, "RASTATE", 7)
+         || memcmp(p + 8, RASTATE_MEM_BLOCK, 4))
+      return NULL;
+   block_size = (size_t)(  ((uint32_t)p[15] << 24)
+                         | ((uint32_t)p[14] << 16)
+                         | ((uint32_t)p[13] <<  8)
+                         |  (uint32_t)p[12]);
+   if (block_size > len - 16)
+      return NULL;
+   *core_size = block_size;
+   return p + 16;
 }
 
 static void *content_get_serialized_data(size_t *serial_size)
@@ -830,7 +1182,7 @@ static void task_save_handler(retro_task_t *task)
        * the user a 'state saved' notification and an empty slot. */
       if (!state->data || state->size <= 0)
       {
-         RARCH_ERR("[State] save task could not serialize core state "
+         RARCH_ERR("[State] Save task could not serialize core state "
                "for slot %d, path \"%s\".\n",
                state->state_slot, state->path);
          task_set_error(task, strdup(
@@ -842,13 +1194,21 @@ static void task_save_handler(retro_task_t *task)
 
    if (!state->file)
    {
-      if (state->flags & SAVE_TASK_FLAG_COMPRESS_FILES)
+      char tmp_path[PATH_MAX_LENGTH];
+
+      /* Write to "<path>.tmp"; task_save_handler_finished moves it
+       * into place on success or deletes it on failure or cancel.
+       * A path too long to take the suffix is refused rather than
+       * written in place. */
+      if (!filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), state->path))
+         state->file   = NULL;
+      else if (state->flags & SAVE_TASK_FLAG_COMPRESS_FILES)
          state->file   = intfstream_open_rzip_file(
-               state->path, RETRO_VFS_FILE_ACCESS_WRITE);
+               tmp_path, RETRO_VFS_FILE_ACCESS_WRITE);
       else
          state->file   = intfstream_open_file(
-               state->path, RETRO_VFS_FILE_ACCESS_WRITE,
-               RETRO_VFS_FILE_ACCESS_HINT_NONE);
+               tmp_path, RETRO_VFS_FILE_ACCESS_WRITE,
+               RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
 
       if (!state->file)
       {
@@ -859,7 +1219,7 @@ static void task_save_handler(retro_task_t *task)
           * blocking task for the rest of the session.  An open that
           * failed once (read-only medium, bad path, no space) is not
           * going to succeed on retry; fail it. */
-         RARCH_ERR("[State] save task could not open \"%s\" for writing "
+         RARCH_ERR("[State] Save task could not open \"%s\" for writing "
                "(slot %d). The auto-index slot was already advanced, so "
                "this leaves an advanced slot with no save file.\n",
                state->path, state->state_slot);
@@ -878,7 +1238,9 @@ static void task_save_handler(retro_task_t *task)
          + SAVE_STATE_TICK_BUDGET_US;
       do
       {
-         remaining = MIN(state->size - state->written, SAVE_STATE_CHUNK);
+         remaining = MIN(state->size - state->written,
+               (state->flags & SAVE_TASK_FLAG_COMPRESS_FILES)
+               ? SAVE_STATE_RZIP_CHUNK : SAVE_STATE_CHUNK);
          written   = (int)intfstream_write(state->file,
                (uint8_t*)state->data + state->written, remaining);
          if (written != remaining)
@@ -901,7 +1263,7 @@ static void task_save_handler(retro_task_t *task)
          const char *failed_undo_str = msg_hash_to_str(
                MSG_FAILED_TO_UNDO_SAVE_STATE);
          RARCH_ERR("[State] %s \"%s\".\n", failed_undo_str,
-               undo_save_buf.path);
+               state->path);
          snprintf(msg, sizeof(msg), "%s \"RAM\".", failed_undo_str);
       }
       else
@@ -915,7 +1277,7 @@ static void task_save_handler(retro_task_t *task)
       }
 
       task_set_error(task, strdup(msg));
-      RARCH_ERR("[State] save task FAILED for slot %d, path \"%s\" "
+      RARCH_ERR("[State] Save task FAILED for slot %d, path \"%s\" "
             "(wrote %d of %d bytes%s).\n",
             state->state_slot, state->path,
             (int)state->written, (int)state->size,
@@ -926,7 +1288,7 @@ static void task_save_handler(retro_task_t *task)
    {
       char       *msg      = NULL;
 
-      RARCH_LOG("[State] save task COMPLETED for slot %d, path \"%s\" "
+      RARCH_LOG("[State] Save task COMPLETED for slot %d, path \"%s\" "
             "(%d bytes).\n",
             state->state_slot, state->path, (int)state->size);
 
@@ -983,10 +1345,8 @@ static bool task_push_undo_save_state(const char *path, void *data, size_t len)
       state->state_slot     = settings->ints.state_slot;
       if (video_driver_cached_frame_is_hw_render())
          state->flags      |= SAVE_TASK_FLAG_HAS_VALID_FB;
-#if defined(HAVE_COMPRESSION)
-      if (settings->bools.savestate_file_compression)
-         state->flags      |= SAVE_TASK_FLAG_COMPRESS_FILES;
-#endif
+      /* The data is the file the save replaced, byte for byte -
+       * compressed or not, as it was: written back as it is */
       if (!settings->bools.notification_show_save_state)
          state->flags      |= SAVE_TASK_FLAG_MUTE;
 
@@ -1001,13 +1361,19 @@ static bool task_push_undo_save_state(const char *path, void *data, size_t len)
       else
          task->flags       &= ~RETRO_TASK_FLG_MUTE;
 
-      task_queue_push(task);
+      if (state_task_push(task))
+      {
+         save_state_tasks_pending++;
+         return true;
+      }
 
-      return true;
+      /* The hold is full: this one never runs; @data goes back to
+       * the caller */
+      task_free_title(task);
+      free(task);
+      task = NULL;
    }
 
-   if (data)
-      free(data);
    if (state)
       free(state);
    if (task)
@@ -1025,10 +1391,25 @@ static bool task_push_undo_save_state(const char *path, void *data, size_t len)
 bool content_undo_save_state(void)
 {
    if (core_info_current_supports_savestate())
-      return task_push_undo_save_state(
-            undo_save_buf.path,
-            undo_save_buf.data,
-            undo_save_buf.size);
+   {
+      /* The backup moves into the task: a backup load finishing
+       * before it runs replaces undo_save_buf without touching what
+       * the task writes, and the backup is one use only */
+      void *data = undo_save_buf.data;
+      if (!data || !undo_save_buf.size)
+         return false;
+      undo_save_buf.data     = NULL;
+      if (task_push_undo_save_state(undo_save_buf.path, data,
+               undo_save_buf.size))
+      {
+         undo_save_buf.size     = 0;
+         undo_save_buf.capacity = 0;
+         return true;
+      }
+      /* Turned away: the backup is still the one to undo with */
+      undo_save_buf.data = data;
+      return false;
+   }
    RARCH_LOG("[State] %s\n",
          msg_hash_to_str(MSG_CORE_DOES_NOT_SUPPORT_SAVESTATES));
    return false;
@@ -1045,7 +1426,6 @@ static void task_load_handler_finished(retro_task_t *task,
       save_task_state_t *state)
 {
    uint8_t flg;
-   load_task_data_t *task_data = NULL;
 
    task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
 
@@ -1053,6 +1433,7 @@ static void task_load_handler_finished(retro_task_t *task,
    {
       intfstream_close(state->file);
       free(state->file);
+      state->file = NULL;
    }
 
    flg = task_get_flags(task);
@@ -1060,26 +1441,10 @@ static void task_load_handler_finished(retro_task_t *task,
    if (!task_get_error(task) && ((flg & RETRO_TASK_FLG_CANCELLED) > 0))
       task_set_error(task, strdup("Task canceled"));
 
-   if (!(task_data = (load_task_data_t*)calloc(1, sizeof(*task_data))))
-   {
-      /* On OOM: set a task error (so the user sees 'load state
-       * failed' rather than silent failure), free state - an early
-       * return without the free leaks it - and return.  The completion
-       * callbacks handle NULL task_data via their own NULL-
-       * checks. */
-      if (!task_get_error(task))
-         task_set_error(task, strdup("Out of memory"));
-      if (state->data)
-         free(state->data);
-      free(state);
-      return;
-   }
-
-   memcpy(task_data, state, sizeof(*task_data));
-
-   task_set_data(task, task_data);
-
-   free(state);
+   /* The state, with the data read into it, is the callback's
+    * task_data, which frees both: nothing is allocated here, so the
+    * callback always has it. */
+   task_set_data(task, state);
 }
 
 /**
@@ -1094,34 +1459,23 @@ static void task_load_handler(retro_task_t *task)
    ssize_t remaining, bytes_read;
    save_task_state_t *state = (save_task_state_t*)task->state;
 
-   /* Ensure the core is ready for loading states (Dolphin CLI).
-    *
-    * A spin here (while (...) retro_sleep(1)) cannot work.  When
-    * the task queue is not threaded the handler runs on the same
-    * thread that advances frame_count, so the condition it would
-    * wait on can never become true and the spin is an unconditional
-    * hang - masked interactively only because frame_count is already
-    * past 2 by the time a user loads a state, and CLI autoload is
-    * the one path that reaches here early.  When it IS threaded, a
-    * spin is a hot unsynchronised read of a counter the video thread
-    * writes - a data race, and TSan reports it.
-    *
-    * Yielding does both jobs: the task stays queued and is re-entered
-    * on the next tick, by which time the runloop has advanced the
-    * counter.  The read stays unsynchronised, but as a single benign
-    * poll of a monotonic counter per tick, with no progress depending
-    * on this thread observing it promptly. */
-   if (*state->frame_count < 2)
-      return;
-
    if (!state->file)
    {
 #if defined(HAVE_COMPRESSION)
-      /* Always use RZIP interface when reading state
+      /* The backup a save takes for undo is the file as it is, and an
+       * undo puts it back as it was: nothing to inflate now, nor to
+       * deflate again then */
+      if (state->flags & SAVE_TASK_FLAG_LOAD_TO_BACKUP_BUFF)
+         state->file = intfstream_open_file(state->path,
+               RETRO_VFS_FILE_ACCESS_READ,
+               RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      /* Otherwise always use RZIP interface when reading state
        * files - this will automatically handle uncompressed
        * data */
-      if (!(state->file = intfstream_open_rzip_file(state->path,
-                  RETRO_VFS_FILE_ACCESS_READ)))
+      else
+         state->file = intfstream_open_rzip_file(state->path,
+               RETRO_VFS_FILE_ACCESS_READ);
+      if (!state->file)
          goto not_found;
 #else
       if (!(state->file = intfstream_open_file(state->path,
@@ -1133,7 +1487,19 @@ static void task_load_handler(retro_task_t *task)
       if ((state->size = intfstream_get_size(state->file)) < 0)
          goto end;
 
-      if (!(state->data = malloc(state->size + 1)))
+      /* A backup reads into the allocation of the one it replaces
+       * when that is large enough */
+      if (     state->spare
+            && state->spare_capacity >= (size_t)state->size + 1)
+      {
+         state->data           = state->spare;
+         state->capacity       = state->spare_capacity;
+         state->spare          = NULL;
+         state->spare_capacity = 0;
+      }
+      else if ((state->data = malloc(state->size + 1)))
+         state->capacity = (size_t)state->size + 1;
+      else
          goto end;
    }
 
@@ -1149,7 +1515,12 @@ static void task_load_handler(retro_task_t *task)
          + SAVE_STATE_TICK_BUDGET_US;
       do
       {
-         remaining  = MIN(state->size - state->bytes_read, SAVE_STATE_CHUNK);
+         /* A compressed file in whole chunks, inflated straight
+          * into the state; what is read from the device is the
+          * compressed size */
+         remaining  = MIN(state->size - state->bytes_read,
+               intfstream_is_compressed(state->file)
+               ? SAVE_STATE_RZIP_CHUNK : SAVE_STATE_CHUNK);
          bytes_read = intfstream_read(state->file,
                (uint8_t*)state->data + state->bytes_read, remaining);
          if (bytes_read != remaining)
@@ -1228,10 +1599,77 @@ end:
    task_load_handler_finished(task, state);
 }
 
+static uint32_t content_read_le32(const unsigned char *p)
+{
+   return ((uint32_t)p[3] << 24) | ((uint32_t)p[2] << 16)
+        | ((uint32_t)p[1] <<  8) |  (uint32_t)p[0];
+}
+
+/* Console 0's block and one block for each console 1..consoles-1, at
+ * its console's size, before any console's state is touched. With bus,
+ * at most one LINK block, handed back; with bus NULL, LINK blocks are
+ * skipped. */
+static bool content_rastate_consoles_check(const unsigned char *input,
+      const unsigned char *stop, unsigned consoles,
+      const unsigned char **bus, size_t *bus_len)
+{
+   unsigned seen   = 0;
+   unsigned blocks = 0;
+   bool mem        = false;
+
+   while (input + 8 <= stop)
+   {
+      size_t block_size           = content_read_le32(input + 4);
+      const unsigned char *marker = input;
+      size_t avail;
+      size_t advance;
+
+      input += 8;
+      if (memcmp(marker, RASTATE_END_BLOCK, 4) == 0)
+         break;
+      avail = (size_t)(stop - input);
+      if (block_size > avail)
+         return false;
+      if (memcmp(marker, RASTATE_CONSOLE_BLOCK, 4) == 0)
+      {
+         uint32_t k;
+         size_t _len;
+         if (block_size < 8)
+            return false;
+         k = content_read_le32(input);
+         if (     !k
+               || k >= consoles
+               || (seen & (1u << k))
+               || !(_len = core_session_serialize_size(k))
+               || block_size - 8 != _len)
+            return false;
+         seen |= 1u << k;
+         blocks++;
+      }
+      else if (memcmp(marker, RASTATE_MEM_BLOCK, 4) == 0)
+         mem = true;
+      else if (bus && memcmp(marker, RASTATE_LINK_BLOCK, 4) == 0)
+      {
+         if (*bus)
+            return false;
+         *bus     = input;
+         *bus_len = block_size;
+      }
+      if ((advance = CONTENT_ALIGN_SIZE(block_size)) > avail)
+         advance = avail;
+      input += advance;
+   }
+   return mem && blocks == consoles - 1;
+}
+
 static bool content_load_rastate1(unsigned char* input, size_t len)
 {
    unsigned char *stop = input + len;
+   unsigned consoles   = core_session_pending();
    bool seen_core      = false;
+   const unsigned char *bus = NULL;
+   size_t bus_len           = 0;
+   bool has_bus             = false;
 #ifdef HAVE_CHEEVOS
    bool seen_cheevos   = false;
 #endif
@@ -1245,6 +1683,30 @@ static bool content_load_rastate1(unsigned char* input, size_t len)
       return false;
 
    input += 8;
+
+#ifdef CORE_SESSION_BUS
+   has_bus = content_rastate_has_bus(consoles);
+#endif
+   if (consoles && !content_rastate_consoles_check(input, stop, consoles,
+            has_bus ? &bus : NULL, &bus_len))
+   {
+      RARCH_ERR("[State] The state does not hold this session's consoles.\n");
+      return false;
+   }
+#ifdef CORE_SESSION_BUS
+   /* saved with no link: by a build without one, or a session without */
+   if (has_bus && !bus)
+   {
+      RARCH_ERR("[State] The state holds no link bus.\n");
+      return false;
+   }
+   /* after every check, before any core */
+   if (bus && !core_session_bus_state_load(bus, bus_len))
+   {
+      RARCH_ERR("[State] The state's link bus was refused.\n");
+      return false;
+   }
+#endif
 
    /* input + 8 <= stop, not input < stop.  The old bound let the loop
     * body run with as little as one byte remaining and then read the
@@ -1333,10 +1795,16 @@ static bool content_load_rastate1(unsigned char* input, size_t len)
 
          seen_core = true;
       }
+      else if (consoles && memcmp(marker, RASTATE_CONSOLE_BLOCK, 4) == 0)
+      {
+         if (!core_session_unserialize(content_read_le32(input),
+                  input + 8, block_size - 8))
+            return false;
+      }
 #ifdef HAVE_CHEEVOS
       else if (memcmp(marker, RASTATE_CHEEVOS_BLOCK, 4) == 0)
       {
-         if (rcheevos_set_serialized_data((void*)input))
+         if (rcheevos_set_serialized_data(input, block_size))
             seen_cheevos = true;
       }
 #endif
@@ -1348,7 +1816,8 @@ static bool content_load_rastate1(unsigned char* input, size_t len)
 #else
          bool frame_is_reversed         = false;
 #endif
-         if (frame_is_reversed || replay_set_serialized_data((void*)input))
+         if (frame_is_reversed || replay_set_serialized_data(input_state_get_ptr(), (void*)input,
+               block_size))
             seen_replay = true;
          else
             return false;
@@ -1366,7 +1835,7 @@ static bool content_load_rastate1(unsigned char* input, size_t len)
 
 #ifdef HAVE_CHEEVOS
    if (!seen_cheevos)
-      rcheevos_set_serialized_data(NULL);
+      rcheevos_set_serialized_data(NULL, 0);
 #endif
 #ifdef HAVE_BSV_MOVIE
    {
@@ -1376,7 +1845,7 @@ static bool content_load_rastate1(unsigned char* input, size_t len)
       bool frame_is_reversed = false;
 #endif
       if (!seen_replay && !frame_is_reversed)
-         replay_set_serialized_data(NULL);
+         replay_set_serialized_data(input_state_get_ptr(), NULL, 0);
    }
 #endif
 
@@ -1396,12 +1865,14 @@ bool content_deserialize_state(const void *s, size_t len)
    {
       /* old format is just core data, load it directly */
       retro_ctx_serialize_info_t serial_info;
+      if (core_session_pending())
+         return false;
       serial_info.data_const = s;
       serial_info.size       = len;
       if (!core_unserialize(&serial_info))
          return false;
 #ifdef HAVE_CHEEVOS
-      rcheevos_set_serialized_data(NULL);
+      rcheevos_set_serialized_data(NULL, 0);
 #endif
 #ifdef HAVE_BSV_MOVIE
       {
@@ -1411,7 +1882,7 @@ bool content_deserialize_state(const void *s, size_t len)
          bool frame_is_reversed = false;
 #endif
          if (!frame_is_reversed)
-            replay_set_serialized_data(NULL);
+            replay_set_serialized_data(input_state_get_ptr(), NULL, 0);
       }
 #endif
    }
@@ -1437,7 +1908,7 @@ bool content_deserialize_state(const void *s, size_t len)
  * Load a state from disk to memory.
  *
  **/
-static void content_load_state_cb(retro_task_t *task,
+static void content_load_state_apply(retro_task_t *task,
       void *task_data,
       void *user_data, const char *error)
 {
@@ -1452,15 +1923,10 @@ static void content_load_state_cb(retro_task_t *task,
 
    /* The state is applied below; the load is no longer pending
     * whichever way this callback exits. */
-   load_state_task_pending     = false;
-
-   /* NULL-check load_data: task_load_handler_finished may fail
-    * to allocate the task_data copy on OOM and leave it NULL.
-    * Skip all processing - the emulator state is unchanged and
-    * the task error (set by the handler) surfaces the failure
-    * to the user. */
-   if (!load_data)
-      return;
+   if (load_state_tasks_pending)
+      load_state_tasks_pending--;
+   state_task_forget(load_data);
+   state_task_return_spare(load_data);
 
    _len = load_data->size;
    buf  = load_data->data;
@@ -1490,9 +1956,11 @@ static void content_load_state_cb(retro_task_t *task,
 
       undo_save_buf.data     = buf;
       undo_save_buf.size     = _len;
-      undo_save_buf.capacity = (size_t)_len;
+      undo_save_buf.capacity = load_data->capacity;
       strlcpy(undo_save_buf.path, load_data->path, sizeof(undo_save_buf.path));
 
+      if (load_data->done_cb)
+         load_data->done_cb(task, load_data->path, user_data, NULL);
       free(load_data);
       return;
    }
@@ -1502,15 +1970,29 @@ static void content_load_state_cb(retro_task_t *task,
          && config_get_ptr()->bools.block_sram_overwrite
       )
    {
+      unsigned console;
+      struct string_list *list;
+      size_t count = 0;
+
       RARCH_LOG("[SRAM] %s.\n",
             msg_hash_to_str(MSG_BLOCKING_SRAM_OVERWRITE));
 
+      /* every console's */
+      for (console = 0; console < RUNLOOP_CONSOLES; console++)
+         if ((list = (struct string_list*)
+               savefile_ptr_get_console(console)))
+            count += list->size;
       if ((blocks = (struct sram_block*)
-         calloc(savefile_list->size, sizeof(*blocks))))
+         calloc(count, sizeof(*blocks))))
       {
-         num_blocks = (unsigned)savefile_list->size;
-         for (i = 0; i < num_blocks; i++)
-            blocks[i].type = savefile_list->elems[i].attr.i;
+         for (console = 0; console < RUNLOOP_CONSOLES; console++)
+            if ((list = (struct string_list*)
+                  savefile_ptr_get_console(console)))
+               for (i = 0; i < list->size; i++, num_blocks++)
+               {
+                  blocks[num_blocks].type    = list->elems[i].attr.i;
+                  blocks[num_blocks].console = console;
+               }
       }
    }
 
@@ -1519,7 +2001,7 @@ static void content_load_state_cb(retro_task_t *task,
       retro_ctx_memory_info_t mem_info;
 
       mem_info.id    = blocks[i].type;
-      core_get_memory(&mem_info);
+      core_get_memory_console(blocks[i].console, &mem_info);
 
       blocks[i].size = mem_info.size;
    }
@@ -1538,7 +2020,7 @@ static void content_load_state_cb(retro_task_t *task,
 
          mem_info.id     = blocks[i].type;
 
-         core_get_memory(&mem_info);
+         core_get_memory_console(blocks[i].console, &mem_info);
 
          if ((ptr = mem_info.data))
             memcpy(blocks[i].data, ptr, blocks[i].size);
@@ -1570,7 +2052,7 @@ static void content_load_state_cb(retro_task_t *task,
 
          mem_info.id = blocks[i].type;
 
-         core_get_memory(&mem_info);
+         core_get_memory_console(blocks[i].console, &mem_info);
 
          if ((ptr = mem_info.data))
             memcpy(ptr, blocks[i].data, blocks[i].size);
@@ -1584,6 +2066,8 @@ static void content_load_state_cb(retro_task_t *task,
    if (!ret)
       goto error;
 
+   if (load_data->done_cb)
+      load_data->done_cb(task, load_data->path, user_data, NULL);
    free(buf);
    free(load_data);
 
@@ -1593,9 +2077,25 @@ error:
    RARCH_ERR("[State] %s \"%s\".\n",
          msg_hash_to_str(MSG_FAILED_TO_LOAD_STATE),
          load_data->path);
+   if (load_data->done_cb)
+   {
+      char msg[PATH_MAX_LENGTH + 64];
+      snprintf(msg, sizeof(msg), "%s \"%s\".",
+            msg_hash_to_str(MSG_FAILED_TO_LOAD_STATE), load_data->path);
+      load_data->done_cb(task, load_data->path, user_data,
+            error ? error : msg);
+   }
    if (buf)
       free(buf);
    free(load_data);
+}
+
+static void content_load_state_cb(retro_task_t *task,
+      void *task_data,
+      void *user_data, const char *error)
+{
+   content_load_state_apply(task, task_data, user_data, error);
+   state_tasks_release();
 }
 
 /**
@@ -1608,12 +2108,13 @@ static void save_state_cb(retro_task_t *task,
       void *user_data, const char *error)
 {
    save_task_state_t *state   = (save_task_state_t*)task_data;
-   /* NULL-check: task_save_handler_finished may fail to alloc
-    * the task_data copy on OOM and leave it NULL.  Skip the
-    * screenshot hook and free(state) on NULL - free(NULL) is a
-    * no-op but we can't read state->path / state->flags. */
-   if (!state)
-      return;
+   state_task_forget(state);
+
+   /* Out of the core whichever way this callback exits. */
+   if (save_state_tasks_pending)
+      save_state_tasks_pending--;
+   if (state->done_cb)
+      state->done_cb(task, state->path, user_data, error);
 #ifdef HAVE_SCREENSHOTS
    {
       char               *path   = strdup(state->path);
@@ -1626,6 +2127,7 @@ static void save_state_cb(retro_task_t *task,
 #endif
 
    free(state);
+   state_tasks_release();
 }
 
 #if defined(HAVE_BSV_MOVIE) || defined(HAVE_CHEEVOS)
@@ -1647,10 +2149,10 @@ static void content_capture_frontend_blocks(save_task_state_t *state)
                & (BSV_FLAG_MOVIE_RECORDING | BSV_FLAG_MOVIE_PLAYBACK))
           && !frame_is_reversed)
       {
-         size_t _len = replay_get_serialize_size();
+         size_t _len = replay_get_serialize_size(input_st);
          if (_len > 0 && (state->fe_replay = malloc(_len)))
          {
-            if (replay_get_serialized_data(state->fe_replay))
+            if (replay_get_serialized_data(input_st, state->fe_replay))
                state->fe_replay_size = _len;
             else
             {
@@ -1687,7 +2189,9 @@ static void content_capture_frontend_blocks(save_task_state_t *state)
  *
  * Create a new task to save the content state.
  **/
-static void task_push_save_state(const char *path, void *data, size_t len, bool autosave)
+static bool task_push_save_state(const char *path, void *data, size_t len,
+      bool autosave, bool first, int slot,
+      retro_task_callback_t cb, void *user_data)
 {
    settings_t     *settings        = config_get_ptr();
    retro_task_t       *task        = task_init();
@@ -1718,7 +2222,7 @@ static void task_push_save_state(const char *path, void *data, size_t len, bool 
       runloop_st->msg_queue_delay = 12;
       state->flags               |= SAVE_TASK_FLAG_THUMBNAIL_ENABLE;
    }
-   state->state_slot             = settings->ints.state_slot;
+   state->state_slot             = slot;
    if (video_driver_cached_frame_is_hw_render())
       state->flags              |= SAVE_TASK_FLAG_HAS_VALID_FB;
 #if defined(HAVE_COMPRESSION)
@@ -1732,6 +2236,8 @@ static void task_push_save_state(const char *path, void *data, size_t len, bool 
    task->state                   = state;
    task->handler                 = task_save_handler;
    task->callback                = save_state_cb;
+   task->user_data               = user_data;
+   state->done_cb                = cb;
    task->title                   = strdup(msg_hash_to_str(MSG_SAVING_STATE));
 
    if (state->flags & SAVE_TASK_FLAG_MUTE)
@@ -1739,9 +2245,14 @@ static void task_push_save_state(const char *path, void *data, size_t len, bool 
    else
       task->flags               &= ~RETRO_TASK_FLG_MUTE;
 
-   if (!task_queue_push(task))
+   if (first ? state_task_push_first(task) : state_task_push(task))
    {
-      /* Another blocking task is already active. */
+      save_state_tasks_pending++;
+      return true;
+   }
+   else
+   {
+      /* The hold is full. */
       if (data)
          free(data);
       if (task->title)
@@ -1750,7 +2261,7 @@ static void task_push_save_state(const char *path, void *data, size_t len, bool 
       free(state);
    }
 
-   return;
+   return false;
 
 error:
    if (data)
@@ -1763,6 +2274,7 @@ error:
          task_free_title(task);
       free(task);
    }
+   return false;
 }
 
 /**
@@ -1779,29 +2291,35 @@ static void content_load_and_save_state_cb(retro_task_t *task,
    char                  *path;
    void                  *data;
    size_t                 size;
+   int                    slot;
    bool               autosave;
-
-   /* NULL-check load_data: task_load_handler_finished may have
-    * failed to allocate the task_data copy on OOM.  Delegate the
-    * NULL-safe no-op to content_load_state_cb (which already
-    * handles NULL via its own guard) and skip the subsequent
-    * save push which would NULL-deref ->path / ->undo_data. */
-   if (!load_data)
-   {
-      content_load_state_cb(task, task_data, user_data, error);
-      return;
-   }
+   retro_task_callback_t done_cb;
 
    path     = strdup(load_data->path);
    data     = load_data->undo_data;
    size     = load_data->undo_size;
+   slot     = load_data->state_slot;
    autosave = (load_data->flags & SAVE_TASK_FLAG_AUTOSAVE) ? true : false;
+   /* the caller asked about the save, not this backup load */
+   done_cb  = load_data->done_cb;
+   load_data->done_cb = NULL;
 
-   content_load_state_cb(task, task_data, user_data, error);
+   content_load_state_apply(task, task_data, user_data, error);
 
-   task_push_save_state(path, data, size, autosave);
+   /* The save this backup load was for goes ahead of anything held: a
+    * Load State held behind it loads what it writes. */
+   if (     !task_push_save_state(path, data, size, autosave, true, slot,
+               done_cb, user_data)
+         && done_cb)
+   {
+      char msg[PATH_MAX_LENGTH + 64];
+      snprintf(msg, sizeof(msg), "%s \"%s\".",
+            msg_hash_to_str(MSG_FAILED_TO_SAVE_STATE_TO), path);
+      done_cb(NULL, path, user_data, msg);
+   }
 
    free(path);
+   state_tasks_release();
 }
 
 /**
@@ -1814,8 +2332,9 @@ static void content_load_and_save_state_cb(retro_task_t *task,
  * Create a new task to load current state first into a backup buffer (for undo)
  * and then save the content state.
  **/
-static void task_push_load_and_save_state(const char *path, void *data,
-      size_t len, bool load_to_backup_buffer, bool autosave)
+static bool task_push_load_and_save_state(const char *path, void *data,
+      size_t len, bool load_to_backup_buffer, bool autosave,
+      retro_task_callback_t cb, void *user_data)
 {
    retro_task_t      *task        = NULL;
    settings_t        *settings    = config_get_ptr();
@@ -1823,14 +2342,10 @@ static void task_push_load_and_save_state(const char *path, void *data,
       calloc(1, sizeof(*state));
 
    if (!state)
-      return;
+      goto error;
 
    if (!(task = task_init()))
-   {
-      free(state);
-      return;
-   }
-
+      goto error;
 
    strlcpy(state->path, path, sizeof(state->path));
    if (load_to_backup_buffer)
@@ -1853,32 +2368,53 @@ static void task_push_load_and_save_state(const char *path, void *data,
    if (!settings->bools.notification_show_save_state)
       state->flags             |= SAVE_TASK_FLAG_MUTE;
 
-   state->frame_count           = &video_state_get_ptr()->frame_count;
    task->state                  = state;
    task->type                   = TASK_TYPE_BLOCKING;
    task->handler                = task_load_handler;
    task->callback               = content_load_and_save_state_cb;
+   task->user_data              = user_data;
+   state->done_cb               = cb;
    task->title                  = strdup(msg_hash_to_str(MSG_LOADING_STATE));
-
-   load_state_task_pending      = true;
 
    if (state->flags & SAVE_TASK_FLAG_MUTE)
       task->flags              |=  RETRO_TASK_FLG_MUTE;
    else
       task->flags              &= ~RETRO_TASK_FLG_MUTE;
 
-   if (!task_queue_push(task))
+   /* The backup this one replaces lends its allocation: the read
+    * lands there instead of in a fresh state-sized buffer, and the
+    * two are never held at once */
+   if (load_to_backup_buffer && undo_save_buf.data)
    {
-      /* Another blocking task is already active.  No callback will
-       * run for this task, so clear the flag here. */
-      load_state_task_pending   = false;
-      if (data)
-         free(data);
+      state->spare_size      = undo_save_buf.size;
+      state->spare           = undo_save_buf.data;
+      state->spare_capacity  = undo_save_buf.capacity;
+      undo_save_buf.data     = NULL;
+      undo_save_buf.size     = 0;
+      undo_save_buf.capacity = 0;
+   }
+
+   if (state_task_push(task))
+   {
+      load_state_tasks_pending++;
+      return true;
+   }
+
+   /* Turned away: the backup is still the one to undo with */
+   state_task_return_spare(state);
+
+error:
+   /* No callback will run for a request that was not accepted. */
+   if (data)
+      free(data);
+   if (task)
+   {
       if (task->title)
          task_free_title(task);
       free(task);
-      free(state);
    }
+   free(state);
+   return false;
 }
 
 /**
@@ -1893,9 +2429,14 @@ static void task_push_load_and_save_state(const char *path, void *data,
 bool content_auto_save_state(const char *path)
 {
    size_t _len;
+   int _close_ret;
    settings_t *settings = config_get_ptr();
    void *serial_data    = NULL;
    intfstream_t *file   = NULL;
+   char tmp_path[PATH_MAX_LENGTH];
+
+   if (core_session_pending())
+      return false;
 
    if (!core_info_current_supports_savestate())
    {
@@ -1912,13 +2453,21 @@ bool content_auto_save_state(const char *path)
    if (!serial_data)
       return false;
 
+   /* Write to "<path>.tmp" and move it into place, so a crash or power
+    * loss mid-save leaves the previous state intact. */
+   if (!filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), path))
+   {
+      free(serial_data);
+      return false;
+   }
+
 #if defined(HAVE_COMPRESSION)
    if (settings->bools.savestate_file_compression)
-      file = intfstream_open_rzip_file(path, RETRO_VFS_FILE_ACCESS_WRITE);
+      file = intfstream_open_rzip_file(tmp_path, RETRO_VFS_FILE_ACCESS_WRITE);
    else
 #endif
-      file = intfstream_open_file(path, RETRO_VFS_FILE_ACCESS_WRITE,
-                                  RETRO_VFS_FILE_ACCESS_HINT_NONE);
+      file = intfstream_open_file(tmp_path, RETRO_VFS_FILE_ACCESS_WRITE,
+                                  RETRO_VFS_FILE_ACCESS_HINT_SEQUENTIAL_BULK);
 
    if (!file)
    {
@@ -1931,12 +2480,17 @@ bool content_auto_save_state(const char *path)
       intfstream_close(file);
       free(serial_data);
       free(file);
+      filestream_delete(tmp_path);
       return false;
    }
 
-   intfstream_close(file);
+   /* A failed close (rzip's last chunk, a full disk) is a failed save. */
+   _close_ret = intfstream_close(file);
    free(serial_data);
    free(file);
+
+   if (!content_finish_tmp(path, _close_ret == 0))
+      return false;
 
 #ifdef HAVE_SCREENSHOTS
    if (settings->bools.savestate_thumbnail_enable)
@@ -1960,6 +2514,12 @@ bool content_auto_save_state(const char *path)
  * Returns: true if successful, false otherwise.
  **/
 bool content_save_state(const char *path, bool save_to_disk)
+{
+   return content_save_state_notify(path, save_to_disk, NULL, NULL);
+}
+
+bool content_save_state_notify(const char *path, bool save_to_disk,
+      retro_task_callback_t cb, void *user_data)
 {
    size_t _len;
    void *data  = NULL;
@@ -2026,7 +2586,14 @@ bool content_save_state(const char *path, bool save_to_disk)
       return true;
    }
 
-   if (!save_state_in_background)
+   /* Managed serialization uses the core thread's context and lifetime.
+    * Capture ordinary slot states there too; only file I/O is deferred. */
+   if (!save_state_in_background
+         || core_session_pending()
+#ifdef HAVE_RUNAHEAD
+         || serialization_lifetime_active()
+#endif
+      )
    {
       if (!(data = content_get_serialized_data(&_len)))
       {
@@ -2050,12 +2617,11 @@ bool content_save_state(const char *path, bool save_to_disk)
       /* TODO/FIXME - Use msg_hash_to_str here */
       RARCH_LOG("[State] %s...\n",
             msg_hash_to_str(MSG_FILE_ALREADY_EXISTS_SAVING_TO_BACKUP_BUFFER));
-      task_push_load_and_save_state(path, data, _len, true, false);
+      return task_push_load_and_save_state(path, data, _len, true, false,
+            cb, user_data);
    }
-   else
-      task_push_save_state(path, data, _len, false);
-
-   return true;
+   return task_push_save_state(path, data, _len, false, false,
+         config_get_ptr()->ints.state_slot, cb, user_data);
 }
 
 /**
@@ -2069,26 +2635,19 @@ bool content_ram_state_pending(void)
    return ram_buf.to_write_file;
 }
 
-static bool task_save_state_finder(retro_task_t *task, void *user_data)
-{
-   return (task && task->handler == task_save_handler);
-}
-
-/* Returns true if a save state task is in progress */
-/* True while a save state task is in progress.
- *
- * Public because closing content needs to know whether the wait
- * below is going to block before it blocks, so it can say so. */
+/* True from the moment a save state task is pushed until its
+ * main-thread callback has run: the task is inside the core until
+ * then.  A flag, not a finder, for the reason given at
+ * content_load_state_in_progress() below - the close asks from
+ * inside a task handler, where a finder cannot see the save. */
 bool content_save_state_in_progress(void* data)
 {
-   task_finder_data_t find_data;
-
-   find_data.func     = task_save_state_finder;
-   find_data.userdata = data;
-
-   return task_queue_find(&find_data);
+   (void)data;
+   return save_state_tasks_pending != 0;
 }
 
+/* Blocks until the state task is through.  For the exit, startup and
+ * init-failure paths only; CI keeps it out of menu/ and tasks/. */
 void content_wait_for_save_state_task(void)
 {
    task_queue_wait(content_save_state_in_progress, NULL);
@@ -2117,9 +2676,10 @@ void content_wait_for_save_state_task(void)
  * callback), so neither window exists. */
 bool content_load_state_in_progress(void* data)
 {
-   return load_state_task_pending;
+   return load_state_tasks_pending != 0;
 }
 
+/* As content_wait_for_save_state_task(), for a load. */
 void content_wait_for_load_state_task(void)
 {
    task_queue_wait(content_load_state_in_progress, NULL);
@@ -2135,6 +2695,14 @@ void content_wait_for_load_state_task(void)
  **/
 bool content_load_state(const char *path,
       bool load_to_backup_buffer, bool autoload)
+{
+   return content_load_state_notify(path, load_to_backup_buffer, autoload,
+         NULL, NULL);
+}
+
+bool content_load_state_notify(const char *path,
+      bool load_to_backup_buffer, bool autoload,
+      retro_task_callback_t cb, void *user_data)
 {
    retro_task_t       *task        = NULL;
    save_task_state_t *state        = NULL;
@@ -2177,21 +2745,34 @@ bool content_load_state(const char *path,
    if (!settings->bools.notification_show_save_state)
       state->flags             |= SAVE_TASK_FLAG_MUTE;
 
-   state->frame_count           = &video_state_get_ptr()->frame_count;
    task->type                   = TASK_TYPE_BLOCKING;
    task->state                  = state;
    task->handler                = task_load_handler;
    task->callback               = content_load_state_cb;
+   task->user_data              = user_data;
+   state->done_cb               = cb;
    task->title                  = strdup(msg_hash_to_str(MSG_LOADING_STATE));
-
-   load_state_task_pending      = true;
 
    if (state->flags & SAVE_TASK_FLAG_MUTE)
       task->flags               |=  RETRO_TASK_FLG_MUTE;
    else
       task->flags               &= ~RETRO_TASK_FLG_MUTE;
 
-   task_queue_push(task);
+   /* Held behind a state task in flight rather than dropped: Load State
+    * pressed while a save was still writing did nothing. */
+   if (state_task_push(task))
+      load_state_tasks_pending++;
+   else
+   {
+      /* The hold is full. No callback will run for this task, so the
+       * load is not pending - counted, it would hold a content close
+       * and a movie recording waiting on a load that never comes - and
+       * nothing else frees what it holds. */
+      task_free_title(task);
+      free(task);
+      free(state);
+      return false;
+   }
 
    return true;
 
@@ -2222,8 +2803,50 @@ bool content_rename_state(const char *origin, const char *dest)
 * As it is, when e.g. closing Gambatte, we get the
 * same printf message 4 times.
 */
+/* Anything still held when the content goes: the waits ahead of a
+ * close run them, so this is only what a reset met without one. The
+ * caller of each is told it did not happen. */
+static void state_tasks_discard_held(void)
+{
+   while (state_tasks_held_count)
+   {
+      retro_task_t      *task  = state_tasks_held[--state_tasks_held_count];
+      save_task_state_t *state = (save_task_state_t*)task->state;
+      bool is_load             =    task->callback == content_load_state_cb
+                                 || task->callback == content_load_and_save_state_cb;
+      state_tasks_held[state_tasks_held_count] = NULL;
+      if (is_load)
+      {
+         if (load_state_tasks_pending)
+            load_state_tasks_pending--;
+      }
+      else if (save_state_tasks_pending)
+         save_state_tasks_pending--;
+      if (state)
+      {
+         state_task_forget(state);
+         if (state->done_cb)
+            state->done_cb(NULL, state->path, task->user_data,
+                  msg_hash_to_str(is_load
+                     ? MSG_FAILED_TO_LOAD_STATE
+                     : MSG_FAILED_TO_SAVE_STATE_TO));
+         free(state->data);
+         state_task_return_spare(state);
+         free(state->undo_data);
+         free(state->fe_replay);
+         free(state->fe_cheevos);
+         free(state);
+      }
+      task_free_title(task);
+      free(task);
+   }
+}
+
 void content_reset_savestate_backups(void)
 {
+   state_tasks_discard_held();
+   state_tasks_gated = false;
+
    if (undo_save_buf.data)
    {
       free(undo_save_buf.data);
@@ -2398,21 +3021,25 @@ bool content_ram_state_to_file(const char *path)
          && ram_buf.state_buf.data
          && ram_buf.to_write_file)
    {
+      /* Write via a temporary file, so a crash or power loss mid-save
+       * leaves the previous file intact instead of a truncated one. */
+      bool written = false;
 #if defined(HAVE_COMPRESSION)
       settings_t *settings = config_get_ptr();
       if (settings->bools.save_file_compression)
       {
-         if (rzipstream_write_file(
-               path, ram_buf.state_buf.data, ram_buf.state_buf.size))
-            goto success;
+         char tmp_path[PATH_MAX_LENGTH];
+         if (filestream_atomic_temp_name(tmp_path, sizeof(tmp_path), path))
+            written = content_finish_tmp(path, rzipstream_write_file(tmp_path,
+                  ram_buf.state_buf.data, ram_buf.state_buf.size));
       }
       else
 #endif
-      {
-         if (filestream_write_file(
-               path, ram_buf.state_buf.data, ram_buf.state_buf.size))
-            goto success;
-      }
+         written = filestream_write_file_atomic(path,
+               ram_buf.state_buf.data, ram_buf.state_buf.size);
+
+      if (written)
+         goto success;
    }
 
    return false;
@@ -2432,24 +3059,22 @@ void set_save_state_disable_undo(bool disable)
    save_state_disable_undo = disable;
 }
 
-bool content_save_state_automatic(void)
+bool content_save_state_automatic(retro_time_t now_us)
 {
-   time_t current_time;
    char savestate_path[PATH_MAX_LENGTH];
    settings_t *settings = config_get_ptr();
-   unsigned savestate_automatic_interval = 
+   unsigned savestate_automatic_interval =
       settings->uints.savestate_automatic_interval;
-   
+
    /* Return early if automatic savestate is disabled,
       safety checks already happen in content_auto_save_state() */
    if (savestate_automatic_interval == 0)
       return false;
-   
-   current_time = time(NULL);
-   
-   /* Check how long since last autosavestate */
-   if ((current_time - last_savestate_automatic_time) < 
-       (time_t)savestate_automatic_interval)
+
+   /* Check how long since last autosavestate, against the clock the
+    * frame already read - no time() call of its own per frame. */
+   if ((now_us - last_savestate_automatic_time)
+         < (retro_time_t)savestate_automatic_interval * 1000000)
       return false;
    
    /* Generate the savestate path */
@@ -2467,7 +3092,7 @@ bool content_save_state_automatic(void)
          savestate_path);
    
    /* Update the last savestate time, rinse/repeat */
-   last_savestate_automatic_time = current_time;
+   last_savestate_automatic_time = now_us;
    
    return content_auto_save_state(savestate_path);
 }

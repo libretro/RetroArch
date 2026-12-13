@@ -36,6 +36,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
 
 #include <boolean.h>
 #include <lists/file_list.h>
@@ -49,6 +50,7 @@
 #include "../../../menu/menu_driver.h"
 #include "../../../menu/menu_entries.h"
 #include "../../../menu/menu_displaylist.h"
+#include "../../../input/input_driver.h"
 #include "../../../playlist.h"
 #include "../../../configuration.h"
 #include "../../../retroarch.h"
@@ -74,6 +76,7 @@ static char path_n64[640];
 static char path_nes[640];
 static char path_based[640];
 static char path_lvw[640];
+static char path_hist[640];
 
 /* ------------------------------------------------------------------ */
 /* SAF stand-in: short reads, so a playlist read yields               */
@@ -345,6 +348,250 @@ static void lane_never_empty(void)
             (unsigned)n);
 }
 
+/* A selection past the end of the list - a list rebuilt shorter
+ * before the selection is re-clamped - reads nothing. */
+static void lane_entry_past_end(void)
+{
+   unsigned had     = failures;
+   file_list_t *buf = selection_buf();
+   menu_entry_t entry;
+
+   CHECK(buf && buf->size > 0, "no entry list to read past");
+   if (buf && buf->size > 0)
+   {
+      MENU_ENTRY_INITIALIZE(entry);
+      menu_entry_get(&entry, 0, buf->size, NULL, true);
+      CHECK(entry.idx == 0,
+            "menu_entry_get filled entry %u of a %u-entry list",
+            entry.idx, (unsigned)buf->size);
+   }
+   if (failures == had)
+      fprintf(stderr, "[pass] entry-past-end lane\n");
+}
+
+/* Builds @type under @label the way opening that screen does, the
+ * label pushed on the stack as the entry that opened it. */
+static size_t open_screen(enum menu_displaylist_ctl_state type,
+      const char *label, enum msg_hash_enums enum_idx, const char *path)
+{
+   menu_displaylist_info_t info;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   file_list_t *buf           = selection_buf();
+   file_list_t *menu_stack    = MENU_LIST_GET(menu_st->entries.list, 0);
+
+   if (!buf || !menu_stack)
+      return 0;
+   menu_entries_clear(buf);
+   menu_entries_append(menu_stack, path, label, enum_idx,
+         MENU_SETTING_ACTION, 0, 0, NULL);
+   menu_displaylist_info_init(&info);
+   info.list          = buf;
+   info.path          = strdup(path);
+   info.label         = strdup(label);
+   info.enum_idx      = enum_idx;
+   info.type          = MENU_SETTING_ACTION;
+   info.directory_ptr = 0;
+   menu_displaylist_ctl(type, &info, config_get_ptr());
+   menu_displaylist_process(&info);
+   menu_displaylist_info_free(&info);
+   return buf->size;
+}
+
+/* What a selection change does: the menu driver records it. */
+static void set_selection(size_t i)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_st->selection_ptr     = i;
+   if (menu_st->driver_ctx && menu_st->driver_ctx->navigation_set)
+      menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
+}
+
+/* RGUI remembers a selection per playlist, by the playlist's row in the
+ * Playlists screen, in an array of NAME_MAX_LENGTH slots that the
+ * History selection follows. A playlist in a row past the last slot is
+ * not remembered: it used to write its selection over History's, so
+ * picking an entry in it moved where History reopens. */
+static void lane_many_playlists_keep_history(void)
+{
+   unsigned had               = failures;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   settings_t *settings       = config_get_ptr();
+   char path[700];
+   size_t i, n, row = 0;
+
+   for (i = 0; i < NAME_MAX_LENGTH + 8; i++)
+   {
+      snprintf(path, sizeof(path), "%s/pl%04u.lpl", fixture_dir, (unsigned)i);
+      if (!write_playlist(path, "/games/many", 3))
+         return;
+   }
+   settings->uints.menu_remember_selection = MENU_REMEMBER_SELECTION_ALWAYS;
+
+   /* History, remembered on its second entry; the history file is read
+    * in the background like any playlist */
+   open_screen(DISPLAYLIST_HISTORY,
+         MENU_ENUM_LABEL_LOAD_CONTENT_HISTORY_STR,
+         MENU_ENUM_LABEL_LOAD_CONTENT_HISTORY, path_hist);
+   run_until_loaded();
+   CHECK(selection_buf() && selection_buf()->size >= 3,
+         "History did not list the fixture's entries");
+   set_selection(1);
+
+   /* the playlist in the first row past the last slot: an entry in it */
+   n = open_playlists_screen();
+   if (n > NAME_MAX_LENGTH)
+      row = NAME_MAX_LENGTH;
+   CHECK(row && selection_buf()->list[row].path
+         && strstr(selection_buf()->list[row].path, ".lpl"),
+         "row %u of %u is not a playlist", (unsigned)NAME_MAX_LENGTH,
+         (unsigned)n);
+   if (!row)
+      return;
+   set_selection(row);
+   CHECK(press_ok_on_match(selection_buf()->list[row].path, false),
+         "could not open the playlist at row %u", (unsigned)row);
+   run_until_loaded();
+   CHECK(selection_buf() && selection_buf()->size >= 3,
+         "the playlist at row %u did not open", (unsigned)row);
+   set_selection(2);
+
+   /* History reopens where it was */
+   open_screen(DISPLAYLIST_HISTORY,
+         MENU_ENUM_LABEL_LOAD_CONTENT_HISTORY_STR,
+         MENU_ENUM_LABEL_LOAD_CONTENT_HISTORY, path_hist);
+   run_until_loaded();
+   CHECK(menu_st->selection_ptr == 1,
+         "History reopened on entry %u, not 1: the playlist at row %u "
+         "wrote its selection over History's",
+         (unsigned)menu_st->selection_ptr, (unsigned)row);
+
+   for (i = 0; i < NAME_MAX_LENGTH + 8; i++)
+   {
+      snprintf(path, sizeof(path), "%s/pl%04u.lpl", fixture_dir, (unsigned)i);
+      unlink(path);
+   }
+   if (failures == had)
+      fprintf(stderr, "[pass] many-playlists-keep-history lane\n");
+}
+
+/* What the back button does, and the frame that rebuilds the list. */
+static void press_back(void)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   size_t sel                 = menu_st->selection_ptr;
+   menu_entry_t entry;
+   MENU_ENTRY_INITIALIZE(entry);
+   entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED | MENU_ENTRY_FLAG_LABEL_ENABLED;
+   menu_entry_get(&entry, 0, sel, NULL, true);
+   menu_entry_action(&entry, sel, MENU_ACTION_CANCEL);
+   run_frame();
+}
+
+/* The row of @leaf in the list on screen. */
+static size_t row_of(const char *leaf)
+{
+   file_list_t *buf = selection_buf();
+   size_t i;
+   for (i = 0; buf && i < buf->size; i++)
+      if (buf->list[i].path && strstr(buf->list[i].path, leaf))
+         return i;
+   return (size_t)-1;
+}
+
+/* Opens @leaf from the Playlists screen on screen, as a tap does. */
+static bool open_from_playlists(const char *leaf)
+{
+   size_t row = row_of(leaf);
+   if (row == (size_t)-1)
+      return false;
+   set_selection(row);
+   return press_ok_on_match(leaf, false);
+}
+
+/* RGUI restores a playlist's selection from its row's slot. When the
+ * row now holds a shorter playlist, the selection lands on its last
+ * entry instead of past the end. */
+static void lane_restored_selection_clamped(void)
+{
+   unsigned had               = failures;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   char big[700], small[700];
+   size_t row;
+
+   config_get_ptr()->uints.menu_remember_selection = MENU_REMEMBER_SELECTION_ALWAYS;
+   snprintf(big,   sizeof(big),   "%s/aa_big.lpl",   fixture_dir);
+   snprintf(small, sizeof(small), "%s/ab_small.lpl", fixture_dir);
+   if (!write_playlist(big, "/games/big", 1500)
+         || !write_playlist(small, "/games/small", 10))
+      return;
+
+   open_playlists_screen();
+   row = row_of("aa_big.lpl");
+   CHECK(open_from_playlists("aa_big.lpl"), "could not open aa_big");
+   run_until_loaded();
+   CHECK(selection_buf() && selection_buf()->size > 1200, "aa_big did not load");
+   set_selection(1200);
+   press_back();
+
+   /* the big playlist goes; the small one moves up into its row */
+   unlink(big);
+   menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   run_frame();
+   CHECK(row_of("ab_small.lpl") == row, "ab_small.lpl is in row %u, not %u",
+         (unsigned)row_of("ab_small.lpl"), (unsigned)row);
+   CHECK(open_from_playlists("ab_small.lpl"), "could not open ab_small");
+   run_until_loaded();
+   CHECK(selection_buf() && selection_buf()->size == 10, "ab_small did not load");
+   CHECK(menu_st->selection_ptr == 9,
+         "the 10-entry playlist opened on entry %lu",
+         (unsigned long)menu_st->selection_ptr);
+   press_back();
+
+   unlink(small);
+   if (failures == had)
+      fprintf(stderr, "[pass] restored-selection-clamped lane\n");
+}
+
+/* A selection restored while the playlist is still being read - the
+ * list a "Loading" placeholder - is kept for the full list. */
+static void lane_restored_selection_kept_through_load(void)
+{
+   unsigned had               = failures;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   char keep[700];
+
+   config_get_ptr()->uints.menu_remember_selection = MENU_REMEMBER_SELECTION_ALWAYS;
+   snprintf(keep, sizeof(keep), "%s/ac_keep.lpl", fixture_dir);
+   if (!write_playlist(keep, "/games/keep", 1500))
+      return;
+
+   open_playlists_screen();
+   CHECK(open_from_playlists("ac_keep.lpl"), "could not open ac_keep");
+   run_until_loaded();
+   set_selection(700);
+   press_back();
+
+   /* another playlist in between, so the next open reads again */
+   CHECK(open_from_playlists("n64.lpl"), "could not open n64");
+   run_until_loaded();
+   press_back();
+
+   CHECK(open_from_playlists("ac_keep.lpl"), "could not reopen ac_keep");
+   CHECK(playlist_init_cached_pending(),
+         "the reopen did not read in the background, so this lane does "
+         "not reach the placeholder it exists for");
+   run_until_loaded();
+   CHECK(selection_buf() && selection_buf()->size > 700, "ac_keep did not load");
+   CHECK(menu_st->selection_ptr == 700,
+         "ac_keep reopened on entry %lu, not 700",
+         (unsigned long)menu_st->selection_ptr);
+   press_back();
+
+   unlink(keep);
+   if (failures == had)
+      fprintf(stderr, "[pass] restored-selection-kept-through-load lane\n");
+}
+
 /* Report 3: a read that yields must finish on frames alone, with no
  * input at all. */
 static void lane_frames_alone_finish_the_read(void)
@@ -548,6 +795,257 @@ static void lane_saved_view_opens_explore(void)
 
 /* ------------------------------------------------------------------ */
 
+
+/* Searches the list on screen for @term, as typing it into the search
+ * box and pressing Enter does, and lets the list rebuild. */
+static bool search_for(const char *term)
+{
+   if (!menu_input_dialog_start_search())
+      return false;
+   input_driver_keyboard_line_type(term, strlen(term));
+   input_keyboard_event(true, RETROK_RETURN, '\r', 0, RETRO_DEVICE_KEYBOARD);
+   input_keyboard_event(false, RETROK_RETURN, 0, 0, RETRO_DEVICE_KEYBOARD);
+   run_frame();
+   run_until_loaded();
+   return true;
+}
+
+/* The title of the selected entry. */
+static const char *selected_title(void)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   file_list_t *buf           = selection_buf();
+   if (!buf || menu_st->selection_ptr >= buf->size)
+      return "";
+   return buf->list[menu_st->selection_ptr].path
+      ? buf->list[menu_st->selection_ptr].path : "";
+}
+
+/* Searches stack: each term narrows the list the last one left.
+ * Cancelling a term goes back to the entry that was selected when
+ * the term was entered, one level at a time. */
+static void lane_search_cancel_restores_selection(unsigned remember)
+{
+   unsigned had               = failures;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   size_t full, narrowed;
+   char before[256], middle[256];
+
+   config_get_ptr()->uints.menu_remember_selection = remember;
+
+   open_playlists_screen();
+   CHECK(open_from_playlists("n64.lpl"), "could not open n64.lpl");
+   run_until_loaded();
+   full = selection_buf() ? selection_buf()->size : 0;
+   CHECK(full == 1500, "n64.lpl listed %u entries, not 1500",
+         (unsigned)full);
+   if (failures != had)
+      return;
+   set_selection(1234);
+   strlcpy(before, selected_title(), sizeof(before));
+
+   CHECK(search_for("01"), "the search box did not open");
+   narrowed = selection_buf() ? selection_buf()->size : 0;
+   CHECK(narrowed > 0 && narrowed < full,
+         "searching for \"01\" left %u of %u entries",
+         (unsigned)narrowed, (unsigned)full);
+   CHECK(menu_st->selection_ptr == 0,
+         "a new search started on entry %u, not the first",
+         (unsigned)menu_st->selection_ptr);
+   if (failures != had)
+      return;
+   set_selection(narrowed / 2);
+   strlcpy(middle, selected_title(), sizeof(middle));
+
+   CHECK(search_for("012"), "the search box did not open");
+   CHECK(selection_buf() && selection_buf()->size < narrowed,
+         "the second term did not narrow the list");
+
+   press_back();
+   run_until_loaded();
+   CHECK(selection_buf() && selection_buf()->size == narrowed,
+         "cancelling the second term listed %u entries, not %u",
+         selection_buf() ? (unsigned)selection_buf()->size : 0,
+         (unsigned)narrowed);
+   CHECK(string_is_equal(selected_title(), middle),
+         "cancelling the second term selected \"%s\" (entry %u), not "
+         "\"%s\" (entry %u)", selected_title(),
+         (unsigned)menu_st->selection_ptr, middle,
+         (unsigned)(narrowed / 2));
+
+   press_back();
+   run_until_loaded();
+   CHECK(selection_buf() && selection_buf()->size == full,
+         "cancelling the first term listed %u entries, not %u",
+         selection_buf() ? (unsigned)selection_buf()->size : 0,
+         (unsigned)full);
+   CHECK(string_is_equal(selected_title(), before),
+         "cancelling the first term selected \"%s\" (entry %u), not "
+         "\"%s\" (entry 1234)", selected_title(),
+         (unsigned)menu_st->selection_ptr, before);
+
+   press_back();
+   if (failures == had)
+      fprintf(stderr, "[pass] search-cancel-restores-selection lane "
+            "(remember selection %u)\n", remember);
+}
+
+
+/* A playlist whose entries name a core, for the inline core name. */
+static bool write_core_playlist(const char *path, unsigned mode,
+      const char *long_label)
+{
+   FILE *f = fopen(path, "wb");
+   if (!f)
+      return false;
+   fprintf(f, "{\n  \"version\": \"1.5\",\n"
+              "  \"label_display_mode\": %u,\n"
+              "  \"items\": [\n", mode);
+   fprintf(f, "    { \"path\": \"/games/core/a.bin\", \"label\": "
+              "\"Title (USA)\", \"core_path\": \"/cores/x_libretro.so\","
+              " \"core_name\": \"Core\", \"crc32\": \"00000000|crc\","
+              " \"db_name\": \"t.lpl\" },\n");
+   fprintf(f, "    { \"path\": \"/games/core/b.bin\", \"label\": \"%s\","
+              " \"core_path\": \"/cores/x_libretro.so\","
+              " \"core_name\": \"Core\", \"crc32\": \"00000000|crc\","
+              " \"db_name\": \"t.lpl\" },\n", long_label);
+   fprintf(f, "    { \"crc32\": \"00000000|crc\", \"db_name\": \"t.lpl\" }\n");
+   fprintf(f, "  ]\n}\n");
+   fclose(f);
+   return true;
+}
+
+/* The title of the entry for the content at @path - the list keeps
+ * the content path in each entry's label, and an entry without
+ * content (@path NULL) has the playlist's in its place. The playlist
+ * is sorted, so the rows are not in the order it was written in. */
+static const char *title_for(const char *path)
+{
+   file_list_t *buf = selection_buf();
+   size_t i;
+   for (i = 0; buf && i < buf->size; i++)
+   {
+      const char *label = buf->list[i].label;
+      bool content      = label && strstr(label, "/games/core/");
+      if (path ? (content && string_is_equal(label, path)) : !content)
+         return buf->list[i].path;
+   }
+   return NULL;
+}
+
+/* With the core name shown after each title, it follows the label as
+ * the playlist's display mode leaves it, a label too long for a title
+ * is cut without anything written past it, and an entry with neither
+ * content, label nor core comes up as an empty title. */
+static void lane_inline_core_name(void)
+{
+   unsigned had         = failures;
+   settings_t *settings = config_get_ptr();
+   bool sublabels       = settings->bools.playlist_show_sublabels;
+   unsigned inline_core = settings->uints.playlist_show_inline_core_name;
+   char plain[700], parens[700], long_label[301];
+   const char *t;
+
+   memset(long_label, 'L', 300);
+   long_label[300] = '\0';
+   snprintf(plain,  sizeof(plain),  "%s/core_plain.lpl",  fixture_dir);
+   snprintf(parens, sizeof(parens), "%s/core_parens.lpl", fixture_dir);
+   if (   !write_core_playlist(plain, LABEL_DISPLAY_MODE_DEFAULT, long_label)
+       || !write_core_playlist(parens, LABEL_DISPLAY_MODE_REMOVE_PARENTHESES,
+            long_label))
+      return;
+   settings->bools.playlist_show_sublabels        = false;
+   settings->uints.playlist_show_inline_core_name =
+         PLAYLIST_INLINE_CORE_DISPLAY_ALWAYS;
+
+   open_playlists_screen();
+   CHECK(open_from_playlists("core_plain.lpl"), "could not open core_plain");
+   run_until_loaded();
+   t = title_for("/games/core/a.bin");
+   CHECK(t && string_is_equal(t, "Title (USA) | Core"),
+         "the first title is \"%s\", not \"Title (USA) | Core\"",
+         t ? t : "(none)");
+   t = title_for("/games/core/b.bin");
+   CHECK(t && strlen(t) == NAME_MAX_LENGTH - 1 && !strstr(t, "Core"),
+         "a 300-byte label came up as a %u-byte title",
+         t ? (unsigned)strlen(t) : 0);
+   t = title_for(NULL);
+   CHECK(t && !*t, "an entry with nothing to show is titled \"%s\"",
+         t ? t : "(none)");
+   press_back();
+
+   open_playlists_screen();
+   CHECK(open_from_playlists("core_parens.lpl"), "could not open core_parens");
+   run_until_loaded();
+   t = title_for("/games/core/a.bin");
+   CHECK(t && string_is_equal(t, "Title | Core"),
+         "with parentheses removed the first title is \"%s\", not "
+         "\"Title | Core\"", t ? t : "(none)");
+   press_back();
+
+   settings->bools.playlist_show_sublabels        = sublabels;
+   settings->uints.playlist_show_inline_core_name = inline_core;
+   unlink(plain);
+   unlink(parens);
+   if (failures == had)
+      fprintf(stderr, "[pass] inline-core-name lane\n");
+}
+
+/* Content information for a playlist entry that has no path - a
+ * playlist line written without one, for a core that needs content:
+ * the Path row says Not Available. It used to read the first byte of
+ * the NULL path. */
+static void lane_info_entry_without_path(void)
+{
+   unsigned had               = failures;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   file_list_t *buf;
+   playlist_config_t cfg;
+   char lpl[700];
+   char want[256];
+   size_t i, rows;
+   bool found                 = false;
+   FILE *f;
+
+   snprintf(lpl, sizeof(lpl), "%s/nopath.lpl", fixture_dir);
+   if ((f = fopen(lpl, "wb")))
+   {
+      fprintf(f, "{\n  \"version\": \"1.5\",\n  \"items\": [\n"
+                 "    { \"label\": \"No Path\","
+                 " \"core_path\": \"/cores/none_libretro.so\","
+                 " \"core_name\": \"None\","
+                 " \"crc32\": \"00000000|crc\", \"db_name\": \"t.lpl\" }\n"
+                 "  ]\n}\n");
+      fclose(f);
+   }
+
+   memset(&cfg, 0, sizeof(cfg));
+   cfg.capacity = 16;
+   playlist_config_set_path(&cfg, lpl);
+   CHECK(playlist_init_cached(&cfg), "the path-less playlist did not load");
+   CHECK(menu_st->driver_data != NULL, "no menu handle");
+   if (failures != had)
+      return;
+   menu_st->driver_data->rpl_entry_selection_ptr = 0;
+
+   rows = open_screen(DISPLAYLIST_INFORMATION,
+         msg_hash_to_str(MENU_ENUM_LABEL_INFORMATION),
+         MENU_ENUM_LABEL_INFORMATION, "No Path");
+   buf  = selection_buf();
+   snprintf(want, sizeof(want), "%s: %s",
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CONTENT_INFO_PATH),
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE));
+   for (i = 0; buf && i < buf->size; i++)
+      if (buf->list[i].path && string_is_equal(buf->list[i].path, want))
+         found = true;
+   CHECK(found, "no '%s' row among the %u rows of the entry's information",
+         want, (unsigned)rows);
+
+   playlist_free_cached();
+   if (failures == had)
+      fprintf(stderr, "[pass] info-entry-without-path lane\n");
+}
+
 int main(int argc, char *argv[])
 {
    char cmd[700];
@@ -566,10 +1064,17 @@ int main(int argc, char *argv[])
    snprintf(path_nes, sizeof(path_nes), "%s/nes.lpl", fixture_dir);
    snprintf(path_based, sizeof(path_based), "%s/based.lpl", fixture_dir);
    snprintf(path_lvw, sizeof(path_lvw), "%s/Metroidvania.lvw", fixture_dir);
+   /* where the frontend keeps the history under this playlist
+    * directory: read once at startup */
+   snprintf(path_hist, sizeof(path_hist), "%s/builtin", fixture_dir);
+   mkdir(path_hist, 0755);
+   snprintf(path_hist, sizeof(path_hist), "%s/builtin/content_history.lpl",
+         fixture_dir);
    if (   !write_playlist(path_n64, "/games/n64", 1500)
        || !write_playlist(path_nes, "/games/nes", 1500)
        || !write_playlist_with_base(path_based, "/games/based", 1500)
-       || !write_view(path_lvw))
+       || !write_view(path_lvw)
+       || !write_playlist(path_hist, "/games/hist", 5))
       return 1;
 
 
@@ -627,10 +1132,18 @@ int main(int argc, char *argv[])
    saf_vfs_install();
 
    lane_never_empty();
+   lane_entry_past_end();
    lane_frames_alone_finish_the_read();
    lane_switch_shows_requested();
    lane_based_playlist_loads_once();
    lane_saved_view_opens_explore();
+   lane_many_playlists_keep_history();
+   lane_restored_selection_clamped();
+   lane_restored_selection_kept_through_load();
+   lane_search_cancel_restores_selection(MENU_REMEMBER_SELECTION_OFF);
+   lane_search_cancel_restores_selection(MENU_REMEMBER_SELECTION_ALWAYS);
+   lane_inline_core_name();
+   lane_info_entry_without_path();
 
    CHECK(saf_read_calls > 0,
          "the short-read VFS was never used - this run did not "

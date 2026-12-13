@@ -18,7 +18,12 @@
 #endif
 
 #include <stdlib.h>
+#include <string/stdstring.h>
+#include <stdio.h>
 #include <string.h>
+
+#include <lists/string_list.h>
+#include <compat/strl.h>
 
 #ifdef HAVE_CONFIG_H
 #include "../../config.h"
@@ -86,6 +91,10 @@ typedef EGLBoolean(*PFN_EGL_GET_CONFIG_ATTRIB) (EGLDisplay dpy,
 					EGLint attribute, EGLint * value);
 typedef EGLBoolean(*PFN_EGL_SWAP_BUFFERS) (EGLDisplay dpy, EGLSurface surface);
 typedef EGLBoolean(*PFN_EGL_SWAP_INTERVAL) (EGLDisplay dpy, EGLint interval);
+typedef EGLSurface(*PFN_EGL_GET_CURRENT_SURFACE) (EGLint readdraw);
+typedef EGLSurface(*PFN_EGL_CREATE_PBUFFER_SURFACE) (EGLDisplay dpy,
+					     EGLConfig config,
+					     const EGLint * attrib_list);
 
 static PFN_EGL_QUERY_SURFACE             _egl_query_surface;
 static PFN_EGL_GET_PROC_ADDRESS          _egl_get_proc_address;
@@ -106,6 +115,8 @@ static PFN_EGL_QUERY_STRING              _egl_query_string;
 static PFN_EGL_GET_CONFIG_ATTRIB         _egl_get_config_attrib;
 static PFN_EGL_SWAP_BUFFERS              _egl_swap_buffers;
 static PFN_EGL_SWAP_INTERVAL             _egl_swap_interval;
+static PFN_EGL_GET_CURRENT_SURFACE       _egl_get_current_surface;
+static PFN_EGL_CREATE_PBUFFER_SURFACE    _egl_create_pbuffer_surface;
 
 #else
 #define _egl_query_surface(a, b, c, d) eglQuerySurface(a, b, c, d)
@@ -127,6 +138,8 @@ static PFN_EGL_SWAP_INTERVAL             _egl_swap_interval;
 #define _egl_get_config_attrib(a, b, c, d) eglGetConfigAttrib(a, b, c, d)
 #define _egl_swap_buffers(a, b) eglSwapBuffers(a, b)
 #define _egl_swap_interval(a, b) eglSwapInterval(a, b)
+#define _egl_get_current_surface(a) eglGetCurrentSurface(a)
+#define _egl_create_pbuffer_surface(a, b, c) eglCreatePbufferSurface(a, b, c)
 #endif
 
 bool egl_init_dll(void)
@@ -176,6 +189,10 @@ bool egl_init_dll(void)
                egl_dll, "eglSwapBuffers");
          _egl_swap_interval         = (PFN_EGL_SWAP_INTERVAL)dylib_proc(
                egl_dll, "eglSwapInterval");
+         _egl_get_current_surface   = (PFN_EGL_GET_CURRENT_SURFACE)dylib_proc(
+               egl_dll, "eglGetCurrentSurface");
+         _egl_create_pbuffer_surface = (PFN_EGL_CREATE_PBUFFER_SURFACE)dylib_proc(
+               egl_dll, "eglCreatePbufferSurface");
       }
    }
 
@@ -338,6 +355,9 @@ void egl_destroy(egl_ctx_data_t *egl)
       if (egl->hw_ctx != EGL_NO_CONTEXT)
          _egl_destroy_context(egl->dpy, egl->hw_ctx);
 
+      if (egl->hw_surf != EGL_NO_SURFACE)
+         _egl_destroy_surface(egl->dpy, egl->hw_surf);
+
       if (egl->surf != EGL_NO_SURFACE)
          _egl_destroy_surface(egl->dpy, egl->surf);
       egl_terminate(egl->dpy);
@@ -351,6 +371,7 @@ void egl_destroy(egl_ctx_data_t *egl)
 
    egl->ctx      = EGL_NO_CONTEXT;
    egl->hw_ctx   = EGL_NO_CONTEXT;
+   egl->hw_surf  = EGL_NO_SURFACE;
    egl->surf     = EGL_NO_SURFACE;
    egl->dpy      = EGL_NO_DISPLAY;
    egl->config   = 0;
@@ -359,17 +380,138 @@ void egl_destroy(egl_ctx_data_t *egl)
    frontend_driver_destroy_signal_handler_state();
 }
 
+static bool egl_display_has_extension(EGLDisplay dpy, const char *ext)
+{
+   return string_has_token(_egl_query_string(dpy, EGL_EXTENSIONS),
+         ' ', ext);
+}
+
+#ifndef __EMSCRIPTEN__
+/* A 1x1 pbuffer the core's context can be made current with: on the
+ * context's own config where that config has pbuffers, else on one
+ * with the same buffers, which is what eglMakeCurrent asks of a
+ * surface and a context. */
+static EGLSurface egl_create_hw_pbuffer(egl_ctx_data_t *egl)
+{
+   static const EGLint keys[] = {
+      EGL_RED_SIZE, EGL_GREEN_SIZE, EGL_BLUE_SIZE, EGL_ALPHA_SIZE,
+      EGL_DEPTH_SIZE, EGL_STENCIL_SIZE, EGL_RENDERABLE_TYPE
+   };
+   static const EGLint pbuffer_attribs[] = {
+      EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE
+   };
+   EGLConfig configs[64];
+   EGLint want[7];
+   EGLint attribs[17];
+   EGLint surface_type = 0;
+   EGLint count        = 0;
+   EGLint i;
+   unsigned k;
+
+   if (     _egl_get_config_attrib(egl->dpy, egl->config,
+               EGL_SURFACE_TYPE, &surface_type)
+         && (surface_type & EGL_PBUFFER_BIT))
+      return _egl_create_pbuffer_surface(egl->dpy, egl->config,
+            pbuffer_attribs);
+
+   for (k = 0; k < 7; k++)
+   {
+      want[k] = 0;
+      _egl_get_config_attrib(egl->dpy, egl->config, keys[k], &want[k]);
+      attribs[k * 2]     = keys[k];
+      attribs[k * 2 + 1] = want[k];
+   }
+   attribs[14] = EGL_SURFACE_TYPE;
+   attribs[15] = EGL_PBUFFER_BIT;
+   attribs[16] = EGL_NONE;
+
+   if (!_egl_choose_config(egl->dpy, attribs, configs, 64, &count))
+      return EGL_NO_SURFACE;
+
+   /* The sizes asked for are minimums; the buffers have to match. */
+   for (i = 0; i < count; i++)
+   {
+      for (k = 0; k < 6; k++)
+      {
+         EGLint have = 0;
+         if (     !_egl_get_config_attrib(egl->dpy, configs[i], keys[k], &have)
+               || have != want[k])
+            break;
+      }
+      if (k == 6)
+         return _egl_create_pbuffer_surface(egl->dpy, configs[i],
+               pbuffer_attribs);
+   }
+   return EGL_NO_SURFACE;
+}
+#endif
+
+/* The core's context, current on a thread that does not hold the
+ * window surface. No surface at all where the display allows it - a
+ * hardware core renders into the framebuffer objects the driver hands
+ * it - and a pbuffer of its own where it does not. */
+static bool egl_bind_hw_offscreen(egl_ctx_data_t *egl, EGLContext ctx)
+{
+   if (     egl_display_has_extension(egl->dpy, "EGL_KHR_surfaceless_context")
+         && _egl_make_current(egl->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx))
+      return true;
+#ifndef __EMSCRIPTEN__
+   if (egl->hw_surf == EGL_NO_SURFACE)
+      egl->hw_surf = egl_create_hw_pbuffer(egl);
+   if (     egl->hw_surf != EGL_NO_SURFACE
+         && _egl_make_current(egl->dpy, egl->hw_surf, egl->hw_surf, ctx))
+      return true;
+#endif
+   return false;
+}
+
 void egl_bind_hw_render(egl_ctx_data_t *egl, bool enable)
 {
-   egl->use_hw_ctx     = enable;
+   /* Whether a shared context is made is decided before the context
+    * exists; a bind after that is a bind, not a change of mind. */
+   if (egl->ctx == EGL_NO_CONTEXT)
+      egl->use_hw_ctx  = enable;
 
    if (egl->dpy  == EGL_NO_DISPLAY)
       return;
    if (egl->surf == EGL_NO_SURFACE)
       return;
+
+   /* The threaded wrapper's hardware ring takes the core's context on
+    * the main thread while the driver's own holds the window surface
+    * on the video thread. GLX and WGL bind one drawable on two threads;
+    * EGL does not - eglMakeCurrent fails with EGL_BAD_ACCESS, the core
+    * is left with no context, and its first glGetString returns NULL.
+    * So a thread that does not hold the window surface gets the core's
+    * context without it. */
+   /* The core's context is the shared one where there is one; where the
+    * platform has none (GFX_CTX_FLAGS_NO_SHARED_CONTEXT) the ring hands
+    * the driver's own context to the core's thread, off the surface, and
+    * takes it back for the present with the surface. */
+   if (     enable
+         && _egl_get_current_surface(EGL_DRAW) != egl->surf)
+   {
+      if (!egl_bind_hw_offscreen(egl, egl->hw_ctx != EGL_NO_CONTEXT
+               ? egl->hw_ctx : egl->ctx))
+      {
+         RARCH_ERR("[EGL] The core's context could not be made current off the window surface.\n");
+         egl_report_error();
+      }
+      return;
+   }
+
    _egl_make_current(egl->dpy, egl->surf,
          egl->surf,
-         enable ? egl->hw_ctx : egl->ctx);
+         (enable && egl->hw_ctx != EGL_NO_CONTEXT) ? egl->hw_ctx : egl->ctx);
+}
+
+/* True when a shared context was asked for and could not be made: the
+ * driver then reports GFX_CTX_FLAGS_NO_SHARED_CONTEXT and the ring
+ * hands the one context between the threads. */
+bool egl_no_shared_context(const egl_ctx_data_t *egl)
+{
+   return egl && egl->use_hw_ctx && egl->ctx != EGL_NO_CONTEXT
+      && egl->hw_ctx == EGL_NO_CONTEXT;
 }
 
 void egl_release_current(egl_ctx_data_t *egl)
@@ -377,6 +519,76 @@ void egl_release_current(egl_ctx_data_t *egl)
    if (!egl || egl->dpy == EGL_NO_DISPLAY)
       return;
    _egl_make_current(egl->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+}
+
+bool egl_shared_context_new(egl_ctx_data_t *egl, EGLenum api,
+      gfx_ctx_shared_context_t *out)
+{
+   EGLContext ctx;
+   EGLSurface surf = EGL_NO_SURFACE;
+
+   memset(out, 0, sizeof(*out));
+   if (     egl->dpy == EGL_NO_DISPLAY
+         || egl->ctx == EGL_NO_CONTEXT
+         || !egl->ctx_attribs_ok)
+      return false;
+   /* A context is of the thread's bound client API. */
+   if (!_egl_bind_api(api))
+      return false;
+   if ((ctx = _egl_create_context(egl->dpy, egl->config, egl->ctx,
+               egl->ctx_attribs)) == EGL_NO_CONTEXT)
+   {
+      RARCH_ERR("[EGL] A shared context could not be made.\n");
+      egl_report_error();
+      return false;
+   }
+   if (!egl_display_has_extension(egl->dpy, "EGL_KHR_surfaceless_context"))
+   {
+#ifndef __EMSCRIPTEN__
+      surf = egl_create_hw_pbuffer(egl);
+#endif
+      if (surf == EGL_NO_SURFACE)
+      {
+         RARCH_ERR("[EGL] A shared context has no surface of its own.\n");
+         _egl_destroy_context(egl->dpy, ctx);
+         return false;
+      }
+   }
+   out->kind             = GFX_CTX_SHARED_EGL;
+   out->display          = egl->dpy;
+   out->config           = egl->config;
+   out->context          = ctx;
+   out->surface          = surf;
+   out->api              = api;
+   out->get_proc_address = egl_get_proc_address;
+   return true;
+}
+
+bool egl_shared_context_bind(gfx_ctx_shared_context_t *ctx, bool bind)
+{
+   EGLSurface surf;
+   if (ctx->kind != GFX_CTX_SHARED_EGL)
+      return false;
+   if (!bind)
+      return _egl_make_current(ctx->display, EGL_NO_SURFACE,
+            EGL_NO_SURFACE, EGL_NO_CONTEXT);
+   /* A new thread starts on EGL_OPENGL_ES_API. */
+   if (!_egl_bind_api((EGLenum)ctx->api))
+      return false;
+   surf = ctx->surface ? (EGLSurface)ctx->surface : EGL_NO_SURFACE;
+   return _egl_make_current(ctx->display, surf, surf,
+         (EGLContext)ctx->context);
+}
+
+void egl_shared_context_free(gfx_ctx_shared_context_t *ctx)
+{
+   if (ctx->kind != GFX_CTX_SHARED_EGL)
+      return;
+   if (ctx->surface)
+      _egl_destroy_surface(ctx->display, (EGLSurface)ctx->surface);
+   if (ctx->context)
+      _egl_destroy_context(ctx->display, (EGLContext)ctx->context);
+   memset(ctx, 0, sizeof(*ctx));
 }
 
 void egl_swap_buffers(void *data)
@@ -409,10 +621,9 @@ void egl_set_swap_interval(egl_ctx_data_t *egl, int interval)
    }
 }
 
-void egl_get_video_size(egl_ctx_data_t *egl, unsigned *width, unsigned *height)
+void egl_get_video_size(egl_ctx_data_t *egl, unsigned *dims)
 {
-   *width  = 0;
-   *height = 0;
+   *dims = VIDEO_SCALE_PACK(0, 0);
 
    if (egl->dpy != EGL_NO_DISPLAY && egl->surf != EGL_NO_SURFACE)
    {
@@ -420,8 +631,7 @@ void egl_get_video_size(egl_ctx_data_t *egl, unsigned *width, unsigned *height)
 
       _egl_query_surface(egl->dpy, egl->surf, EGL_WIDTH, &gl_width);
       _egl_query_surface(egl->dpy, egl->surf, EGL_HEIGHT, &gl_height);
-      *width  = gl_width;
-      *height = gl_height;
+      *dims = VIDEO_SCALE_PACK(gl_width, gl_height);
    }
 }
 
@@ -480,6 +690,25 @@ static bool check_egl_client_extension(const char *name, size_t name_len)
 }
 #endif
 
+#ifndef EGL_DEVICE_EXT
+#define EGL_DEVICE_EXT               0x322C
+#endif
+#ifndef EGL_DRM_DEVICE_FILE_EXT
+#define EGL_DRM_DEVICE_FILE_EXT      0x3233
+#endif
+#ifndef EGL_RENDERER_EXT
+#define EGL_RENDERER_EXT             0x335F
+#endif
+
+/* The EGL device the next display is made on (EGL_EXT_explicit_device),
+ * or NULL for the implementation's own choice. */
+static void *egl_display_device = NULL;
+
+void egl_set_display_device(void *device)
+{
+   egl_display_device = device;
+}
+
 static EGLDisplay get_egl_display(EGLenum platform, void *native)
 {
    if (platform != EGL_NONE)
@@ -500,7 +729,21 @@ static EGLDisplay get_egl_display(EGLenum platform, void *native)
 
          if (ptr_eglGetPlatformDisplay)
          {
-            EGLDisplay dpy = ptr_eglGetPlatformDisplay(platform, native, NULL);
+            EGLDisplay dpy;
+            if (     egl_display_device
+                  && check_egl_client_extension("EGL_EXT_explicit_device",
+                     (sizeof("EGL_EXT_explicit_device")-1)))
+            {
+               EGLAttrib attribs[3];
+               attribs[0] = EGL_DEVICE_EXT;
+               attribs[1] = (EGLAttrib)egl_display_device;
+               attribs[2] = EGL_NONE;
+               if ((dpy = ptr_eglGetPlatformDisplay(platform, native,
+                           attribs)) != EGL_NO_DISPLAY)
+                  return dpy;
+               RARCH_WARN("[EGL] The chosen GPU cannot make this display; using the default.\n");
+            }
+            dpy = ptr_eglGetPlatformDisplay(platform, native, NULL);
             if (dpy != EGL_NO_DISPLAY)
                return dpy;
          }
@@ -670,6 +913,23 @@ bool egl_init_context(egl_ctx_data_t *egl,
    return true;
 }
 
+/* Kept for egl_shared_context_new, whole or not at all. */
+static void egl_keep_context_attribs(egl_ctx_data_t *egl,
+      const EGLint *attribs)
+{
+   size_t i = 0;
+   egl->ctx_attribs_ok = false;
+   for (; attribs && attribs[i] != EGL_NONE; i += 2)
+   {
+      if (i + 2 >= ARRAY_SIZE(egl->ctx_attribs))
+         return;
+      egl->ctx_attribs[i]     = attribs[i];
+      egl->ctx_attribs[i + 1] = attribs[i + 1];
+   }
+   egl->ctx_attribs[i] = EGL_NONE;
+   egl->ctx_attribs_ok = true;
+}
+
 bool egl_create_context(egl_ctx_data_t *egl, const EGLint *egl_attribs)
 {
    EGLContext ctx = _egl_create_context(egl->dpy, egl->config, EGL_NO_CONTEXT,
@@ -678,31 +938,64 @@ bool egl_create_context(egl_ctx_data_t *egl, const EGLint *egl_attribs)
    if (ctx == EGL_NO_CONTEXT)
       return false;
 
-   egl->ctx    = ctx;
-   egl->hw_ctx = NULL;
+   egl_keep_context_attribs(egl, egl_attribs);
+   egl->ctx     = ctx;
+   egl->hw_ctx  = NULL;
+   egl->hw_surf = EGL_NO_SURFACE;
 
    if (egl->use_hw_ctx)
    {
       egl->hw_ctx = _egl_create_context(egl->dpy, egl->config, egl->ctx,
             egl_attribs);
-      RARCH_LOG("[EGL] Created shared context: %p.\n", (void*)egl->hw_ctx);
-
+      /* Without one the driver still comes up: it reports that it
+       * cannot share, and a hardware core is handed this context. */
       if (egl->hw_ctx == EGL_NO_CONTEXT)
-         return false;
+         RARCH_WARN("[EGL] No shared context: the core will be handed the driver's.\n");
+      else
+         RARCH_LOG("[EGL] Created shared context: %p.\n", (void*)egl->hw_ctx);
    }
 
    return true;
 }
 
+#ifndef EGL_PRESENT_OPAQUE_EXT
+#define EGL_PRESENT_OPAQUE_EXT 0x31DF
+#endif
+
+/* Set by a context whose config has alpha it does not mean as
+ * transparency: the next window surface is presented opaque. */
+static bool egl_surface_opaque = false;
+
+void egl_set_surface_opaque(bool opaque)
+{
+   egl_surface_opaque = opaque;
+}
+
+/* A window surface's attributes, five of them, for the main window and
+ * secondary ones alike. */
+static void egl_window_attribs(egl_ctx_data_t *egl, EGLint *window_attribs)
+{
+   window_attribs[0] = EGL_RENDER_BUFFER;
+   window_attribs[1] = EGL_BACK_BUFFER;
+   window_attribs[2] = EGL_NONE;
+   window_attribs[3] = EGL_NONE;
+   window_attribs[4] = EGL_NONE;
+   if (     egl_surface_opaque
+         && egl_display_has_extension(egl->dpy, "EGL_EXT_present_opaque"))
+   {
+      window_attribs[2] = EGL_PRESENT_OPAQUE_EXT;
+      window_attribs[3] = EGL_TRUE;
+   }
+}
+
 bool egl_create_surface(egl_ctx_data_t *egl, void *native_window)
 {
-   EGLint window_attribs[] = {
-	   EGL_RENDER_BUFFER, EGL_BACK_BUFFER,
-	   EGL_NONE,
-   };
+   EGLint window_attribs[5];
 
    if (!egl_destroy_surface(egl))
       return false;
+
+   egl_window_attribs(egl, window_attribs);
 
    egl->surf = _egl_create_window_surface(egl->dpy, egl->config, (NativeWindowType)native_window, window_attribs);
 
@@ -735,4 +1028,190 @@ bool egl_destroy_surface(egl_ctx_data_t *egl)
 
    egl->surf = EGL_NO_SURFACE;
    return true;
+}
+
+#ifdef HAVE_VIDEO_WINDOWS
+EGLSurface egl_window_surface_new(egl_ctx_data_t *egl, void *native_window)
+{
+   EGLint window_attribs[5];
+   if (egl->dpy == EGL_NO_DISPLAY || egl->ctx == EGL_NO_CONTEXT)
+      return EGL_NO_SURFACE;
+   egl_window_attribs(egl, window_attribs);
+   return _egl_create_window_surface(egl->dpy, egl->config,
+         (NativeWindowType)native_window, window_attribs);
+}
+
+bool egl_window_surface_bind(egl_ctx_data_t *egl, EGLSurface surf,
+      bool interval)
+{
+   EGLSurface target = surf != EGL_NO_SURFACE ? surf : egl->surf;
+   if (     egl->dpy == EGL_NO_DISPLAY
+         || egl->ctx == EGL_NO_CONTEXT
+         || target   == EGL_NO_SURFACE
+         || !_egl_make_current(egl->dpy, target, target, egl->ctx))
+      return false;
+   /* The interval is the current draw surface's own */
+   if (interval && surf != EGL_NO_SURFACE)
+      _egl_swap_interval(egl->dpy, 0);
+   return true;
+}
+
+bool egl_window_surface_swap(egl_ctx_data_t *egl, EGLSurface surf)
+{
+   return _egl_swap_buffers(egl->dpy, surf) == EGL_TRUE;
+}
+
+void egl_window_surface_free(egl_ctx_data_t *egl, EGLSurface surf)
+{
+   if (_egl_get_current_surface(EGL_DRAW) == surf)
+      egl_window_surface_bind(egl, EGL_NO_SURFACE, false);
+   _egl_destroy_surface(egl->dpy, surf);
+}
+#endif
+
+#ifndef EGL_COLOR_COMPONENT_TYPE_EXT
+#define EGL_COLOR_COMPONENT_TYPE_EXT       0x3339
+#endif
+#ifndef EGL_COLOR_COMPONENT_TYPE_FLOAT_EXT
+#define EGL_COLOR_COMPONENT_TYPE_FLOAT_EXT 0x333B
+#endif
+
+bool egl_choose_scrgb_config(egl_ctx_data_t *egl, bool apply)
+{
+   static const EGLint attribs[] = {
+      EGL_SURFACE_TYPE,             EGL_WINDOW_BIT,
+      EGL_RENDERABLE_TYPE,          EGL_OPENGL_BIT,
+      EGL_COLOR_COMPONENT_TYPE_EXT, EGL_COLOR_COMPONENT_TYPE_FLOAT_EXT,
+      EGL_RED_SIZE,                 16,
+      EGL_GREEN_SIZE,               16,
+      EGL_BLUE_SIZE,                16,
+      EGL_ALPHA_SIZE,               16,
+      EGL_NONE
+   };
+   EGLConfig config;
+   EGLint n         = 0;
+   const char *exts = NULL;
+
+   if (!egl || !egl->dpy)
+      return false;
+   exts = _egl_query_string(egl->dpy, EGL_EXTENSIONS);
+   /* An RGBA16F surface carries alpha a compositor blends by; without a
+    * way to present it opaque, what the frame leaves undrawn shows
+    * whatever is behind the window. */
+   if (     !exts
+         || !string_has_token(exts, ' ', "EGL_EXT_pixel_format_float")
+         || !string_has_token(exts, ' ', "EGL_EXT_present_opaque"))
+      return false;
+   if (     !_egl_choose_config(egl->dpy, attribs, &config, 1, &n)
+         || n < 1)
+      return false;
+   if (apply)
+      egl->config = config;
+   return true;
+}
+
+/* EGL devices, as the GL GPU index lists them: index 0 is the
+ * implementation's own choice, the rest the hardware devices
+ * EGL_EXT_device_enumeration reports - under glvnd, every vendor's. */
+#define EGL_GPU_MAX 16
+static void    *egl_gpu_devices[EGL_GPU_MAX];
+static char     egl_gpu_files[EGL_GPU_MAX][64];
+static unsigned egl_gpu_count;
+
+struct string_list *egl_gpu_list_new(void)
+{
+#if defined(EGL_VERSION_1_5)
+   typedef EGLBoolean (EGLAPIENTRY *pfn_query_devices)(EGLint max,
+         void **devices, EGLint *num);
+   typedef const char *(EGLAPIENTRY *pfn_query_device_string)(
+         void *device, EGLint name);
+   void *found[EGL_GPU_MAX];
+   union string_list_elem_attr attr;
+   EGLint i, n                  = 0;
+   struct string_list *list     = NULL;
+   pfn_query_devices query      = NULL;
+   pfn_query_device_string qstr = NULL;
+
+   egl_gpu_count = 0;
+   attr.i        = 0;
+   if (     !check_egl_client_extension("EGL_EXT_device_enumeration",
+               (sizeof("EGL_EXT_device_enumeration")-1))
+         || !check_egl_client_extension("EGL_EXT_explicit_device",
+               (sizeof("EGL_EXT_explicit_device")-1)))
+      return NULL;
+   query = (pfn_query_devices)_egl_get_proc_address("eglQueryDevicesEXT");
+   qstr  = (pfn_query_device_string)_egl_get_proc_address(
+         "eglQueryDeviceStringEXT");
+   if (     !query || !qstr
+         || !query(EGL_GPU_MAX, found, &n) || n <= 0
+         || !(list = string_list_new()))
+      return NULL;
+
+   egl_gpu_devices[0]  = NULL;
+   egl_gpu_files[0][0] = '\0';
+   egl_gpu_count       = 1;
+   string_list_append(list, "System default", attr);
+
+   for (i = 0; i < n && egl_gpu_count < EGL_GPU_MAX; i++)
+   {
+      char label[256];
+      const char *exts = qstr(found[i], EGL_EXTENSIONS);
+      const char *file = NULL;
+
+      /* A software rasteriser is not a GPU to choose */
+      if (string_has_token(exts, ' ', "EGL_MESA_device_software"))
+         continue;
+
+      label[0] = '\0';
+      if (string_has_token(exts, ' ', "EGL_EXT_device_query_name"))
+      {
+         const char *vendor   = qstr(found[i], EGL_VENDOR);
+         const char *renderer = qstr(found[i], EGL_RENDERER_EXT);
+         /* NVIDIA's renderer string already starts with the vendor */
+         if (     vendor && renderer
+               && !strncmp(renderer, vendor, strlen(vendor)))
+            vendor = NULL;
+         snprintf(label, sizeof(label), "%s%s%s",
+               vendor   ? vendor   : "",
+               vendor && renderer ? " " : "",
+               renderer ? renderer : "");
+      }
+      if (string_has_token(exts, ' ', "EGL_EXT_device_drm"))
+         file = qstr(found[i], EGL_DRM_DEVICE_FILE_EXT);
+      if (file)
+      {
+         size_t _len = strlen(label);
+         snprintf(label + _len, sizeof(label) - _len, "%s(%s)",
+               _len ? " " : "", file);
+      }
+      if (!label[0])
+         snprintf(label, sizeof(label), "EGL device %d", (int)i);
+
+      if (file)
+         strlcpy(egl_gpu_files[egl_gpu_count], file,
+               sizeof(egl_gpu_files[egl_gpu_count]));
+      else
+         egl_gpu_files[egl_gpu_count][0] = '\0';
+      egl_gpu_devices[egl_gpu_count++] = found[i];
+      string_list_append(list, label, attr);
+   }
+   return list;
+#else
+   return NULL;
+#endif
+}
+
+void *egl_gpu_device_at(int index)
+{
+   if (index <= 0 || (unsigned)index >= egl_gpu_count)
+      return NULL;
+   return egl_gpu_devices[index];
+}
+
+const char *egl_gpu_device_file(int index)
+{
+   if (     index <= 0 || (unsigned)index >= egl_gpu_count
+         || !egl_gpu_files[index][0])
+      return NULL;
+   return egl_gpu_files[index];
 }

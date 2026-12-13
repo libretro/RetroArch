@@ -30,14 +30,15 @@
       retro_task_t   *task = task_init(); \
       if (!task) \
          return false; \
-      task->type           = TASK_TYPE_BLOCKING; \
-      task->state          = NULL; \
+      task->type           = TASK_TYPE_NONE; \
       task->handler        = handlerfunc; \
-      task->callback       = cb; \
       task->title          = strdup(msg_hash_to_str( \
                               message)); \
-      task_queue_push(task); \
-      return true; \
+      if (task_wifi_push(task, cb)) \
+         return true; \
+      task_free_title(task); \
+      free(task); \
+      return false; \
    }
 
 static void task_wifi_scan_handler(retro_task_t *task)
@@ -100,6 +101,85 @@ static void task_wifi_connect_handler(retro_task_t *task)
    task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
 }
 
+/* One Wi-Fi task at a time, the driver being used by one at a time,
+ * and among themselves only. The rest are held, in order, and pushed
+ * as the one ahead of them finishes. Turned away, Connect, Disconnect
+ * and the Wi-Fi Enabled toggle did nothing while the networks list's
+ * periodic scan ran - the toggle leaving the setting and the driver
+ * apart. A scan behind a scan is refused: it would find the same.
+ * Frame thread only: the menu pushes them and their callbacks run
+ * there. Bounded: past it a task is refused, as all were. */
+#define WIFI_TASKS_HELD_MAX 4
+static retro_task_t *wifi_tasks_held[WIFI_TASKS_HELD_MAX];
+static unsigned      wifi_tasks_held_count = 0;
+/* the handler of the Wi-Fi task in flight, or NULL */
+static retro_task_handler_t wifi_task_live = NULL;
+
+/* the caller's callback, run from task_wifi_done() */
+typedef struct
+{
+   retro_task_callback_t cb;
+} task_wifi_state_t;
+
+static void task_wifi_done(retro_task_t *task, void *task_data,
+      void *user_data, const char *error)
+{
+   task_wifi_state_t *st = (task_wifi_state_t*)task->state;
+   task->state           = NULL;
+   wifi_task_live        = NULL;
+   if (st)
+   {
+      if (st->cb)
+         st->cb(task, task_data, user_data, error);
+      free(st);
+   }
+   if (wifi_tasks_held_count)
+   {
+      unsigned i;
+      retro_task_t *next = wifi_tasks_held[0];
+      for (i = 1; i < wifi_tasks_held_count; i++)
+         wifi_tasks_held[i - 1] = wifi_tasks_held[i];
+      wifi_tasks_held[--wifi_tasks_held_count] = NULL;
+      wifi_task_live = next->handler;
+      task_queue_push(next);
+   }
+}
+
+/* Pushes @task, or holds it behind the Wi-Fi task in flight; false
+ * when the hold is full, or for a scan already running or held, with
+ * @task left for the caller to free. */
+static bool task_wifi_push(retro_task_t *task, retro_task_callback_t cb)
+{
+   task_wifi_state_t *st;
+   unsigned i;
+
+   if (task->handler == task_wifi_scan_handler)
+   {
+      if (wifi_task_live == task_wifi_scan_handler)
+         return false;
+      for (i = 0; i < wifi_tasks_held_count; i++)
+         if (wifi_tasks_held[i]->handler == task_wifi_scan_handler)
+            return false;
+   }
+   if (     (wifi_task_live || wifi_tasks_held_count)
+         && wifi_tasks_held_count >= WIFI_TASKS_HELD_MAX)
+      return false;
+   if (!(st = (task_wifi_state_t*)malloc(sizeof(*st))))
+      return false;
+   st->cb         = cb;
+   task->state    = st;
+   task->callback = task_wifi_done;
+
+   if (wifi_task_live || wifi_tasks_held_count)
+   {
+      wifi_tasks_held[wifi_tasks_held_count++] = task;
+      return true;
+   }
+   wifi_task_live = task->handler;
+   task_queue_push(task);
+   return true;
+}
+
 bool task_push_wifi_connect(retro_task_callback_t cb, void *netptr)
 {
    char msg[128];
@@ -110,10 +190,8 @@ bool task_push_wifi_connect(retro_task_callback_t cb, void *netptr)
 
    snprintf(msg, sizeof(msg), msg_hash_to_str(MSG_WIFI_CONNECTING_TO), netinfo->ssid);
 
-   task->type           = TASK_TYPE_BLOCKING;
-   task->state          = NULL;
+   task->type           = TASK_TYPE_NONE;
    task->handler        = task_wifi_connect_handler;
-   task->callback       = cb;
    task->title          = strdup(msg);
    task->user_data      = malloc(sizeof(*netinfo));
    /* NULL-check: the memcpy on the next line NULL-derefs on OOM.
@@ -128,8 +206,13 @@ bool task_push_wifi_connect(retro_task_callback_t cb, void *netptr)
       return false;
    }
    memcpy(task->user_data, netinfo, sizeof(*netinfo));
-   task_queue_push(task);
-   return true;
+   if (task_wifi_push(task, cb))
+      return true;
+
+   free(task->user_data);
+   task_free_title(task);
+   free(task);
+   return false;
 }
 
 FUNC_PUSH_TASK(task_push_wifi_scan,       task_wifi_scan_handler,       MSG_SCANNING_WIRELESS_NETWORKS)

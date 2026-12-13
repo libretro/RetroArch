@@ -1,3 +1,5 @@
+include ../../sample_objdir.mk
+
 compiler     := gcc
 TARGET       := audio_transfer_ac3_test
 
@@ -25,15 +27,19 @@ ifneq ($(SAN),)
    SANITIZER := $(SAN)
 endif
 ifneq ($(SANITIZER),)
-   CFLAGS  := -fsanitize=$(SANITIZER) -fno-omit-frame-pointer -g $(CFLAGS)
+   CFLAGS  := -fsanitize=$(SANITIZER) -fno-omit-frame-pointer -g1 $(CFLAGS)
    LDFLAGS := -fsanitize=$(SANITIZER) $(LDFLAGS)
 endif
 
-OBJS := $(SOURCES_C:.c=.o)
+OBJS := $(call sample_objs,$(SOURCES_C:.c=.o))
 
 all: $(TARGET)
 
 %.o: %.c
+	$(CC) $(INCDIRS) $(CFLAGS) $(flags) -c -o$@ $<
+
+$(SAMPLE_OBJDIR)/%.o: $$(call sample_src,$$*).c
+	@mkdir -p $(@D)
 	$(CC) $(INCDIRS) $(CFLAGS) $(flags) -c -o$@ $<
 
 $(TARGET): $(OBJS)
@@ -44,7 +50,17 @@ check: $(TARGET)
 	./$(TARGET)
 
 clean:
+	rm -rf $(SAMPLE_OBJDIR)
 	rm -f $(OBJS)
+	rm -f mp4_test mp4_test.exe
 	rm -f $(TARGET)
 
 .PHONY: clean all check
+
+MP4_SOURCES := mp4_test.c $(filter-out audio_transfer_ac3_test.c,$(SOURCES_C)) $(LIBRETRO_COMM_DIR)/formats/mp4/rmp4.c
+mp4_test$(EXE): $(MP4_SOURCES)
+	$(CC) $(CFLAGS) $(flags) -DHAVE_RMP4 $(MP4_SOURCES) -o $@ $(LDFLAGS)
+check: mp4-check
+mp4-check: mp4_test$(EXE)
+	python3 mp4_test.py --test ./mp4_test$(EXE) --runner "$(RUNNER)"
+.PHONY: mp4-check

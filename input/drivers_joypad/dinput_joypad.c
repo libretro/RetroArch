@@ -33,12 +33,10 @@
 #include "../../tasks/tasks_internal.h"
 #include "../input_keymaps.h"
 #include "../../retroarch.h"
-#include <features/features_cpu.h>
 
 #include "../../verbosity.h"
 
 #include <queues/task_queue.h>
-#include <retro_timers.h>
 
 #include "dinput_joypad.h"
 
@@ -55,15 +53,179 @@ unsigned g_joypad_cnt;
  * released in dinput_joypad_destroy(). */
 LPDIRECTINPUT8 g_dinput_joypad_ctx   = NULL;
 
-/* True while a pad enumeration task is in flight. Written on the
- * main thread at task push and cleared at the end of the task's
- * main-thread callback, so main-thread waiters pumping
- * task_queue_check() observe the transition without extra
- * synchronization. */
+/* True while this generation's pad enumeration is in flight. Set on
+ * the main thread when its job is pushed; cleared on the main thread
+ * when the job publishes or destroy() abandons it. */
 volatile bool g_dinput_enum_inflight = false;
+
+/* The current generation's job, or NULL. Main thread only. */
+struct dinput_enum_job *g_dinput_enum_job = NULL;
 
 /* Defined in dinput.c / dinput_input.c */
 extern LPDIRECTINPUT8 g_dinput_ctx;
+
+/* Shared by this driver and xinput_hybrid_joypad.c, which links
+ * against this file (both are built only with HAVE_DINPUT). */
+
+void dinput_pad_rebind_rumble(struct dinput_joypad_data *pad)
+{
+   pad->rumble_props.rgdwAxes              = &pad->rumble_axis;
+   pad->rumble_props.rglDirection          = &pad->rumble_direction;
+   pad->rumble_props.lpEnvelope            = &pad->rumble_envelope;
+   pad->rumble_props.lpvTypeSpecificParams = &pad->rumble_force;
+}
+
+void dinput_pad_release(struct dinput_joypad_data *pad)
+{
+   unsigned r;
+
+   for (r = 0; r < 2; r++)
+   {
+      if (pad->rumble_iface[r])
+      {
+         IDirectInputEffect_Stop(pad->rumble_iface[r]);
+         IDirectInputEffect_Release(pad->rumble_iface[r]);
+      }
+   }
+
+   if (pad->joypad)
+   {
+      IDirectInputDevice8_Unacquire(pad->joypad);
+      IDirectInputDevice8_Release(pad->joypad);
+   }
+
+   free(pad->joy_name);
+   free(pad->joy_friendly_name);
+   memset(pad, 0, sizeof(*pad));
+}
+
+void dinput_pad_report_rumble(unsigned port,
+      const struct dinput_joypad_data *pad)
+{
+   if (!pad->joypad)
+      return;
+   if (!pad->rumble_iface[0])
+      RARCH_WARN("[DInput] Pad %u: strong rumble unavailable.\n", port);
+   if (!pad->rumble_iface[1])
+      RARCH_WARN("[DInput] Pad %u: weak rumble unavailable.\n", port);
+}
+
+struct dinput_enum_job *dinput_enum_job_new(void)
+{
+   unsigned i;
+   struct dinput_enum_job *job = NULL;
+
+   if (!g_dinput_joypad_ctx)
+      return NULL;
+   if (!(job = (struct dinput_enum_job*)calloc(1, sizeof(*job))))
+      return NULL;
+
+   job->ctx  = g_dinput_joypad_ctx;
+   IDirectInput8_AddRef(job->ctx);
+   job->hwnd = (HWND)video_driver_window_get();
+   for (i = 0; i < MAX_USERS; i++)
+      job->xuser[i] = -1;
+   retro_atomic_store_release_int(&job->walk_done, 0);
+   retro_atomic_store_release_int(&job->abandoned, 0);
+   retro_atomic_store_release_int(&job->refs, 2);
+   return job;
+}
+
+/* Frees the job and whatever pads it still holds. From whichever
+ * thread drops the last reference: the walk's, if it outlived the
+ * driver, which releases the COM objects it created itself. */
+static void dinput_enum_job_unref(struct dinput_enum_job *job)
+{
+   unsigned i;
+
+   if (retro_atomic_fetch_sub_int(&job->refs, 1) != 1)
+      return;
+   for (i = 0; i < MAX_USERS; i++)
+      dinput_pad_release(&job->pads[i]);
+   if (job->ctx)
+      IDirectInput8_Release(job->ctx);
+   free(job);
+}
+
+void dinput_enum_job_poll(void)
+{
+   unsigned i;
+   struct dinput_enum_job *job = g_dinput_enum_job;
+
+   if (!job || !retro_atomic_load_acquire_int(&job->walk_done))
+      return;
+
+   g_dinput_enum_job      = NULL;
+   g_dinput_enum_inflight = false;
+
+   /* g_pads[] is empty: init() zeroed it and nothing else fills it.
+    * Move the pads over whole; the job gives up ownership. */
+   memcpy(g_pads, job->pads, sizeof(g_pads));
+   for (i = 0; i < MAX_USERS; i++)
+      dinput_pad_rebind_rumble(&g_pads[i]);
+   g_joypad_cnt = job->cnt;
+   memset(job->pads, 0, sizeof(job->pads));
+   job->cnt     = 0;
+
+   job->done(job);
+   dinput_enum_job_unref(job);
+}
+
+void dinput_enum_job_abandon(void)
+{
+   /* No wait. The walk holds its own references and writes only into
+    * the job; it stops at its next device and frees the job itself. */
+   struct dinput_enum_job *job = g_dinput_enum_job;
+
+   g_dinput_enum_job      = NULL;
+   g_dinput_enum_inflight = false;
+   if (!job)
+      return;
+   retro_atomic_store_release_int(&job->abandoned, 1);
+   dinput_enum_job_unref(job);
+}
+
+static void dinput_enum_job_walk(struct dinput_enum_job *job)
+{
+   job->run(job);
+   retro_atomic_store_release_int(&job->walk_done, 1);
+   dinput_enum_job_unref(job);
+}
+
+static void dinput_enum_job_task_handler(retro_task_t *task)
+{
+   struct dinput_enum_job *job = (struct dinput_enum_job*)task->user_data;
+   task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+   dinput_enum_job_walk(job);
+}
+
+void dinput_enum_job_start(struct dinput_enum_job *job,
+      dinput_enum_fn run, dinput_enum_fn done)
+{
+   retro_task_t *task = NULL;
+
+   job->run               = run;
+   job->done              = done;
+   g_dinput_enum_job      = job;
+   g_dinput_enum_inflight = true;
+
+   if (!(task = task_init()))
+   {
+      /* Allocation failure: walk synchronously, as before the task
+       * queue took this over. */
+      dinput_enum_job_walk(job);
+      dinput_enum_job_poll();
+      return;
+   }
+
+   /* Detachable: EnumDevices() can block in the device stack for as
+    * long as it likes, and the walk touches nothing but the job and
+    * this task's flags, so the task queue may stop waiting for it. */
+   task->handler   = dinput_enum_job_task_handler;
+   task->user_data = job;
+   task->flags    |= RETRO_TASK_FLG_MUTE | RETRO_TASK_FLG_DETACHABLE;
+   task_queue_push(task);
+}
 
 #ifndef __DINPUT_JOYPAD_INL_H
 #define __DINPUT_JOYPAD_INL_H
@@ -123,7 +285,7 @@ static void dinput_create_rumble_effects(struct dinput_joypad_data *pad,
    if (IDirectInputDevice8_CreateEffect(dev, &GUID_ConstantForce,
          &pad->rumble_props, &pad->rumble_iface[0], NULL) != DI_OK)
 #endif
-      RARCH_WARN("[DInput] Strong rumble unavailable.\n");
+      pad->rumble_iface[0] = NULL;
 
    /* --- weak motor (Y axis) --- */
    pad->rumble_axis = DIJOFS_Y;
@@ -134,7 +296,7 @@ static void dinput_create_rumble_effects(struct dinput_joypad_data *pad,
    if (IDirectInputDevice8_CreateEffect(dev, &GUID_ConstantForce,
          &pad->rumble_props, &pad->rumble_iface[1], NULL) != DI_OK)
 #endif
-      RARCH_WARN("[DInput] Weak rumble unavailable.\n");
+      pad->rumble_iface[1] = NULL;
 }
 
 static BOOL CALLBACK enum_axes_cb(
@@ -154,175 +316,43 @@ static BOOL CALLBACK enum_axes_cb(
    return DIENUM_CONTINUE;
 }
 
-/* Offset table for DIJOYSTATE2 axis fields — single bounds-check + indexed
- * load instead of a switch/jump-table.  All target fields are LONG. */
-static const size_t dinput_axis_offsets[8] = {
-   offsetof(DIJOYSTATE2, lX),
-   offsetof(DIJOYSTATE2, lY),
-   offsetof(DIJOYSTATE2, lZ),
-   offsetof(DIJOYSTATE2, lRx),
-   offsetof(DIJOYSTATE2, lRy),
-   offsetof(DIJOYSTATE2, lRz),
-   offsetof(DIJOYSTATE2, rglSlider[0]),
-   offsetof(DIJOYSTATE2, rglSlider[1]),
-};
-
-static int16_t dinput_joypad_get_axis_val(
-      const struct dinput_joypad_data *pad, unsigned axis)
+/* The pad on @port's view; NULL with none there */
+static const input_pad_view_t *dinput_joypad_view(unsigned port)
 {
-   if (axis < 8)
-      return (int16_t)(*(const LONG*)
-            ((const char*)&pad->joy_state + dinput_axis_offsets[axis]));
-   return 0;
-}
-
-/* Pre-computed diagonal POV values (hundredths of degrees).
- * Avoids repeated arithmetic in the hot path. */
-#define DINPUT_POV_NE  (JOY_POVRIGHT   / 2)                  /*  4500 */
-#define DINPUT_POV_SE  (JOY_POVRIGHT   + JOY_POVRIGHT / 2)   /* 13500 */
-#define DINPUT_POV_SW  (JOY_POVBACKWARD + JOY_POVRIGHT / 2)  /* 22500 */
-#define DINPUT_POV_NW  (JOY_POVLEFT    + JOY_POVRIGHT / 2)   /* 31500 */
-
-static int32_t dinput_joypad_button_state(
-      const struct dinput_joypad_data *pad,
-      uint16_t joykey)
-{
-   unsigned hat_dir = GET_HAT_DIR(joykey);
-
-   if (hat_dir)
-   {
-      unsigned h = GET_HAT(joykey);
-
-      if (h < 4)
-      {
-         /* 0xFFFFFFFF == centred, no direction active */
-         unsigned pov = pad->joy_state.rgdwPOV[h];
-         if (pov == DINPUT_POV_CENTERED)
-            return 0;
-
-         switch (hat_dir)
-         {
-            case HAT_UP_MASK:
-               return (pov == JOY_POVFORWARD)
-                   || (pov == DINPUT_POV_NE)
-                   || (pov == DINPUT_POV_NW);
-
-            case HAT_RIGHT_MASK:
-               return (pov == JOY_POVRIGHT)
-                   || (pov == DINPUT_POV_NE)
-                   || (pov == DINPUT_POV_SE);
-
-            case HAT_DOWN_MASK:
-               return (pov == JOY_POVBACKWARD)
-                   || (pov == DINPUT_POV_SE)
-                   || (pov == DINPUT_POV_SW);
-
-            case HAT_LEFT_MASK:
-               return (pov == JOY_POVLEFT)
-                   || (pov == DINPUT_POV_SW)
-                   || (pov == DINPUT_POV_NW);
-
-            default:
-               break;
-         }
-      }
-      /* hat requested but index out of range */
-      return 0;
-   }
-
-   if (joykey < ARRAY_SIZE_RGB_BUTTONS)
-      return pad->joy_state.rgbButtons[joykey] ? 1 : 0;
-
-   return 0;
-}
-
-static int16_t dinput_joypad_axis_state(
-      const struct dinput_joypad_data *pad,
-      uint32_t joyaxis)
-{
-   unsigned axis;
-   int16_t  val;
-
-   if (AXIS_NEG_GET(joyaxis) <= 7)
-   {
-      axis = (unsigned)AXIS_NEG_GET(joyaxis);
-      val  = dinput_joypad_get_axis_val(pad, axis);
-      if (val < 0)
-         return val;
-   }
-   else if (AXIS_POS_GET(joyaxis) <= 7)
-   {
-      axis = (unsigned)AXIS_POS_GET(joyaxis);
-      val  = dinput_joypad_get_axis_val(pad, axis);
-      if (val > 0)
-         return val;
-   }
-
-   return 0;
+   if (port >= MAX_USERS || !g_pads[port].joypad)
+      return NULL;
+   return &g_pads[port].view;
 }
 
 static int32_t dinput_joypad_button(unsigned port, uint16_t joykey)
 {
-   if (port >= MAX_USERS)
-      return 0;
-   if (!g_pads[port].joypad)
-      return 0;
-   return dinput_joypad_button_state(&g_pads[port], joykey);
+   const input_pad_view_t *v = dinput_joypad_view(port);
+   return v ? input_pad_view_button(v, joykey) : 0;
+}
+
+static void dinput_joypad_get_buttons(unsigned port, input_bits_t *state)
+{
+   const input_pad_view_t *v = dinput_joypad_view(port);
+   if (v)
+      *state = v->buttons;
+   else
+      BIT256_CLEAR_ALL_PTR(state);
 }
 
 static int16_t dinput_joypad_axis(unsigned port, uint32_t joyaxis)
 {
-   if (port >= MAX_USERS)
-      return 0;
-   if (!g_pads[port].joypad)
-      return 0;
-   return dinput_joypad_axis_state(&g_pads[port], joyaxis);
+   const input_pad_view_t *v = dinput_joypad_view(port);
+   return v ? input_pad_view_axis(v, joyaxis) : 0;
 }
 
 static int16_t dinput_joypad_state(
       rarch_joypad_info_t *joypad_info,
-      const struct retro_keybind *binds,
+      const uint16_t *joykeys,
+      const uint32_t *joyaxes,
       unsigned port)
 {
-   unsigned i;
-   int16_t  ret;
-   uint16_t port_idx;
-   const struct dinput_joypad_data *pad;
-   /* Pre-convert the floating-point threshold to an integer value once,
-    * eliminating a float cast + division per bind per frame. */
-   int32_t  axis_thresh_abs;
-
-   (void)port; /* joy_idx from joypad_info is authoritative */
-
-   port_idx = joypad_info->joy_idx;
-   if (port_idx >= MAX_USERS)
-      return 0;
-
-   pad = &g_pads[port_idx];
-   if (!pad->joypad)
-      return 0;
-
-   axis_thresh_abs = (int32_t)(joypad_info->axis_threshold * 0x8000);
-
-   ret = 0;
-   for (i = 0; i < RARCH_FIRST_CUSTOM_BIND; i++)
-   {
-      /* Auto-binds are per joypad, not per user. */
-      const uint64_t joykey  = (binds[i].joykey  != NO_BTN)
-         ? binds[i].joykey   : joypad_info->auto_binds[i].joykey;
-      const uint32_t joyaxis = (binds[i].joyaxis  != AXIS_NONE)
-         ? binds[i].joyaxis  : joypad_info->auto_binds[i].joyaxis;
-
-      if (     (uint16_t)joykey != NO_BTN
-            && dinput_joypad_button_state(pad, (uint16_t)joykey))
-         ret |= (1 << i);
-      else if (joyaxis != AXIS_NONE
-            && abs(dinput_joypad_axis_state(pad, joyaxis))
-                  > axis_thresh_abs)
-         ret |= (1 << i);
-   }
-
-   return ret;
+   const input_pad_view_t *v = dinput_joypad_view(joypad_info->joy_idx);
+   return v ? input_pad_view_state(v, joypad_info, joykeys, joyaxes) : 0;
 }
 
 static bool dinput_joypad_query_pad(unsigned port)
@@ -375,102 +405,28 @@ static bool dinput_joypad_ctx_create(void)
    return true;
 }
 
-/* Blocks until any in-flight pad enumeration task has fully
- * finished, including its main-thread callback. Must be called from
- * the main thread. IDirectInput8_EnumDevices() cannot be cancelled,
- * so teardown joins it; the stall this can incur only occurs if the
- * user quits or hotplugs while an enumeration is still running,
- * instead of unconditionally blocking startup as the old
- * synchronous enumeration did.
- *
- * The wait is a poll rather than a wait on a primitive because the
- * flag is cleared by the task's own main-thread callback: nothing
- * will clear it unless this loop keeps servicing the task queue. It
- * is also deliberately unbounded. EnumDevices() walks the HID/PnP
- * tree and a wedged driver stack can hold it for seconds; giving up
- * and returning would let the caller free the pad state and the
- * DirectInput context that the enumeration is still walking, trading
- * a slow exit for a crash. The one thing that was missing is any
- * sign of it: a user whose Bluetooth stack is stuck saw the frontend
- * freeze on exit with nothing in the log. Now it says so, once after
- * a second and then every five, so a report of "hangs on quit" comes
- * with the reason attached. */
-static void dinput_joypad_enum_wait(void)
-{
-   retro_time_t start;
-   unsigned reported = 0;
-
-   if (!g_dinput_enum_inflight)
-      return;
-
-   start = cpu_features_get_time_usec();
-
-   while (g_dinput_enum_inflight)
-   {
-      retro_time_t waited;
-      /* Pump first: on the frame the task finished, its callback runs
-       * here and the loop leaves without sleeping at all, so the common
-       * case costs nothing beyond the pump itself. */
-      task_queue_check();
-      if (!g_dinput_enum_inflight)
-         break;
-
-      waited = cpu_features_get_time_usec() - start;
-      if (waited > (retro_time_t)(1000000 + reported * 5000000))
-      {
-         RARCH_WARN("[DInput] Still waiting for pad enumeration to "
-               "finish after %u s; a device driver stack may be "
-               "stalled.\n", (unsigned)(waited / 1000000));
-         reported++;
-      }
-
-      retro_sleep(1);
-   }
-}
-
 static void dinput_joypad_destroy(void)
 {
    unsigned i;
 
-   /* Join any in-flight enumeration before touching pad state. */
-   dinput_joypad_enum_wait();
+   /* An enumeration still walking the device tree is let go rather
+    * than joined: it fills its own job, not g_pads[], and releases
+    * what it found when it ends. Nothing here waits on it. */
+   dinput_enum_job_abandon();
 
+   /* No input_config_clear_device_name() here. Disconnects are
+    * announced from poll() - joypad_driver_reinit() runs it once
+    * more before destroy() for exactly that - and
+    * input_autoconfigure_disconnect() clears the whole port record.
+    * Clearing just the name here left vid, pid and the
+    * autoconfigured flag behind, and blanked the field that
+    * input_autoconfigure_connect_ex() compares against to suppress
+    * a repeat 'configured in port' notification. No other joypad
+    * driver does this. */
    for (i = 0; i < MAX_USERS; i++)
-   {
-      if (g_pads[i].joypad)
-      {
-         unsigned r;
-         for (r = 0; r < 2; r++)
-         {
-            if (g_pads[i].rumble_iface[r])
-            {
-               IDirectInputEffect_Stop(g_pads[i].rumble_iface[r]);
-               IDirectInputEffect_Release(g_pads[i].rumble_iface[r]);
-            }
-         }
-
-         IDirectInputDevice8_Unacquire(g_pads[i].joypad);
-         IDirectInputDevice8_Release(g_pads[i].joypad);
-      }
-
-      free(g_pads[i].joy_name);
-      g_pads[i].joy_name = NULL;
-      free(g_pads[i].joy_friendly_name);
-      g_pads[i].joy_friendly_name = NULL;
-
-      /* No input_config_clear_device_name() here. Disconnects are
-       * announced from poll() - joypad_driver_reinit() runs it once
-       * more before destroy() for exactly that - and
-       * input_autoconfigure_disconnect() clears the whole port record.
-       * Clearing just the name here left vid, pid and the
-       * autoconfigured flag behind, and blanked the field that
-       * input_autoconfigure_connect_ex() compares against to suppress
-       * a repeat 'configured in port' notification. No other joypad
-       * driver does this. */
-   }
+      dinput_pad_release(&g_pads[i]);
 
    g_joypad_cnt = 0;
-   memset(g_pads, 0, sizeof(g_pads));
 
    if (g_dinput_joypad_ctx)
    {
@@ -499,6 +455,8 @@ static const char *dinput_joypad_name(unsigned port)
 #include <dinput.h>
 #include <mmsystem.h>
 
+#include "../common/input_ignore_devices.h"
+
 /* ---------------------------------------------------------------------------
  * dinput_joypad_cleanup_pad
  *
@@ -508,24 +466,18 @@ static const char *dinput_joypad_name(unsigned port)
  * --------------------------------------------------------------------------*/
 static void dinput_joypad_cleanup_pad(unsigned idx)
 {
-   struct dinput_joypad_data *pad = &g_pads[idx];
-
-   if (pad->joypad)
-   {
-      IDirectInputDevice8_Unacquire(pad->joypad);
-      IDirectInputDevice8_Release(pad->joypad);
-   }
-
-   free(pad->joy_name);
-   free(pad->joy_friendly_name);
-
-   ZeroMemory(pad, sizeof(*pad));
+   /* Also stops and releases the rumble effects, which a disconnect
+    * used to leave behind. */
+   dinput_pad_release(&g_pads[idx]);
 }
 
 
 static void dinput_joypad_poll(void)
 {
    unsigned i;
+
+   /* Publishes the pads of a walk that has ended since last frame. */
+   dinput_enum_job_poll();
    /* Only iterate connected pad slots — avoids touching empty entries.
     * Note: disconnect via cleanup_pad zeroes the slot but does not compact
     * the array, so mid-array gaps have pad->joypad == NULL and are skipped
@@ -533,7 +485,6 @@ static void dinput_joypad_poll(void)
    for (i = 0; i < g_joypad_cnt; i++)
    {
       HRESULT ret;
-      unsigned h;
       struct dinput_joypad_data *pad = &g_pads[i];
 
       if (!pad->joypad)
@@ -551,11 +502,7 @@ static void dinput_joypad_poll(void)
          if (  FAILED(IDirectInputDevice8_Acquire(pad->joypad))
             || FAILED(IDirectInputDevice8_Poll(pad->joypad)))
          {
-            memset(&pad->joy_state, 0, sizeof(pad->joy_state));
-            /* Centre all hats - zero is a valid POV direction
-             * (north), so memset alone would report 'up' held */
-            for (h = 0; h < ARRAY_SIZE(pad->joy_state.rgdwPOV); h++)
-               pad->joy_state.rgdwPOV[h] = DINPUT_POV_CENTERED;
+            dinput_pad_release_state(pad);
             continue;
          }
 
@@ -567,6 +514,8 @@ static void dinput_joypad_poll(void)
          input_autoconfigure_disconnect(i, g_pads[i].joy_friendly_name);
          dinput_joypad_cleanup_pad(i);
       }
+      else
+         dinput_pad_make_view(pad);
       /* GetDeviceState writes the full DIJOYSTATE2 on success, so no
        * pre-zeroing is needed.  On failure the pad is cleaned up above,
        * which zeroes the entire slot including joy_state. */
@@ -615,29 +564,23 @@ static char *dinput_joypad_tchar_to_str(const TCHAR *src)
 
 static BOOL CALLBACK enum_joypad_cb(const DIDEVICEINSTANCE *inst, void *p)
 {
-   /* May run on a task queue worker thread while the main thread is
-    * polling: create and configure the device through a local
-    * pointer, fill the g_pads[] entry, and only then publish the
-    * device pointer (which gates the main-thread accessors) and the
-    * pad count (which gates poll), each behind a barrier. */
+   /* Runs on the task queue. Fills the job only; the main thread
+    * sees none of it until the job's callback moves it over. */
+   struct dinput_enum_job *job    = (struct dinput_enum_job*)p;
    LPDIRECTINPUTDEVICE8 dev       = NULL;
    struct dinput_joypad_data *pad = NULL;
-   unsigned idx;
 
-   (void)p; /* unused */
-
-   if (g_joypad_cnt == MAX_USERS)
+   if (retro_atomic_load_acquire_int(&job->abandoned) || job->cnt == MAX_USERS)
       return DIENUM_STOP;
 
-   idx = g_joypad_cnt;
-   pad = &g_pads[idx];
+   pad = &job->pads[job->cnt];
 
 #ifdef __cplusplus
    if (FAILED(IDirectInput8_CreateDevice(
-               g_dinput_joypad_ctx, inst->guidInstance, &dev, NULL)))
+               job->ctx, inst->guidInstance, &dev, NULL)))
 #else
    if (FAILED(IDirectInput8_CreateDevice(
-               g_dinput_joypad_ctx, &inst->guidInstance, &dev, NULL)))
+               job->ctx, &inst->guidInstance, &dev, NULL)))
 #endif
       return DIENUM_CONTINUE;
 
@@ -653,14 +596,22 @@ static BOOL CALLBACK enum_joypad_cb(const DIDEVICEINSTANCE *inst, void *p)
    pad->vid = (int32_t)(inst->guidProduct.Data1 & 0xFFFFu);
    pad->pid = (int32_t)(inst->guidProduct.Data1 >> 16);
 
+   /* Another program reads it and stands in for it (Steam Input) */
+   if (input_device_ignored((uint16_t)pad->vid, (uint16_t)pad->pid))
+      goto cfg_failed;
+
+   /* A pad already listed, on its other link */
+   pad->link_addr = dinput_pad_link_addr(dev, pad->vid, pad->pid);
+   if (dinput_pad_is_link(job->pads, job->cnt, pad->link_addr))
+      goto cfg_failed;
+
    /* Set data format to extended joystick state.
     * If either SetDataFormat or SetCooperativeLevel fails the device
     * is unusable - release everything and move on to the next pad. */
    if (FAILED(IDirectInputDevice8_SetDataFormat(dev, &c_dfDIJoystick2)))
       goto cfg_failed;
 
-   if (FAILED(IDirectInputDevice8_SetCooperativeLevel(dev,
-         (HWND)video_driver_window_get(),
+   if (FAILED(IDirectInputDevice8_SetCooperativeLevel(dev, job->hwnd,
          DISCL_EXCLUSIVE | DISCL_BACKGROUND)))
       goto cfg_failed;
 
@@ -669,23 +620,15 @@ static BOOL CALLBACK enum_joypad_cb(const DIDEVICEINSTANCE *inst, void *p)
 
    dinput_create_rumble_effects(pad, dev);
 
-   /* Publish: entry fields first, then the device pointer, then the
-    * count. Autoconfiguration happens later, on the main thread, in
-    * the enumeration task callback. */
-   MemoryBarrier();
    pad->joypad = dev;
-   MemoryBarrier();
-   g_joypad_cnt = idx + 1;
+   job->cnt++;
    return DIENUM_CONTINUE;
 
 cfg_failed:
-   /* The device is unusable - release everything and move on to the
-    * next pad. The g_pads[] entry was never published (joypad still
-    * NULL), so main-thread readers never saw it. */
    IDirectInputDevice8_Release(dev);
    free(pad->joy_name);
    free(pad->joy_friendly_name);
-   ZeroMemory(pad, sizeof(*pad));
+   memset(pad, 0, sizeof(*pad));
    return DIENUM_CONTINUE;
 }
 
@@ -707,54 +650,43 @@ static void dinput_joypad_autoconf_flush(void)
    }
 }
 
-static void dinput_joypad_enum_task_handler(retro_task_t *task)
+static void dinput_joypad_enum_run(struct dinput_enum_job *job)
 {
    /* EnumDevices() walks the whole HID/PnP tree synchronously and
     * can stall for seconds if a device driver stack (e.g. Bluetooth)
     * is still coming up after a fresh boot - which is exactly why it
-    * runs here, on the task queue, instead of blocking startup. */
-   IDirectInput8_EnumDevices(g_dinput_joypad_ctx, DI8DEVCLASS_GAMECTRL,
-         enum_joypad_cb, NULL, DIEDFL_ATTACHEDONLY);
-   task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+    * runs on the task queue instead of blocking startup. */
+   IDirectInput8_EnumDevices(job->ctx, DI8DEVCLASS_GAMECTRL,
+         enum_joypad_cb, job, DIEDFL_ATTACHEDONLY);
 }
 
-static void dinput_joypad_enum_task_cb(retro_task_t *task,
-      void *task_data, void *user_data, const char *err)
+static void dinput_joypad_enum_done(struct dinput_enum_job *job)
 {
-   /* Main thread: fire autoconfiguration for the published pads,
-    * then mark the enumeration as complete for waiters. */
+   unsigned i;
+   for (i = 0; i < g_joypad_cnt; i++)
+      dinput_pad_report_rumble(i, &g_pads[i]);
    dinput_joypad_autoconf_flush();
-   g_dinput_enum_inflight = false;
 }
 
 static void *dinput_joypad_init(void *data)
 {
-   retro_task_t *task = NULL;
+   struct dinput_enum_job *job = NULL;
 
    if (!dinput_joypad_ctx_create())
       return NULL;
    /* Zero the pad array; dinput_joypad_destroy() uses memset() on the same
     * region, so we stay consistent and avoid partial-initialisation bugs. */
    ZeroMemory(g_pads, sizeof(g_pads));
+   g_joypad_cnt = 0;
 
-   if (!(task = task_init()))
+   if (!(job = dinput_enum_job_new()))
    {
-      /* Allocation failure: fall back to the old synchronous
-       * enumeration. */
-      IDirectInput8_EnumDevices(g_dinput_joypad_ctx, DI8DEVCLASS_GAMECTRL,
-            enum_joypad_cb, NULL, DIEDFL_ATTACHEDONLY);
-      dinput_joypad_autoconf_flush();
+      RARCH_ERR("[DInput] Could not allocate pad enumeration.\n");
       return (void*)-1;
    }
 
-   g_dinput_enum_inflight = true;
-   task->handler  = dinput_joypad_enum_task_handler;
-   task->state    = NULL;
-   task->title    = NULL;
-   task->callback = dinput_joypad_enum_task_cb;
-   task->cleanup  = NULL;
-   task->flags   |= RETRO_TASK_FLG_MUTE;
-   task_queue_push(task);
+   dinput_enum_job_start(job, dinput_joypad_enum_run,
+         dinput_joypad_enum_done);
 
    return (void*)-1;
 }
@@ -767,7 +699,7 @@ input_device_driver_t dinput_joypad = {
    dinput_joypad_destroy,
    dinput_joypad_button,
    dinput_joypad_state,
-   NULL,
+   dinput_joypad_get_buttons,
    dinput_joypad_axis,
    dinput_joypad_poll,
    dinput_joypad_set_rumble,
@@ -776,4 +708,9 @@ input_device_driver_t dinput_joypad = {
    NULL, /* get_sensor_input */
    dinput_joypad_name,
    "dinput",
+   NULL, /* get_bt_host */
+   NULL, /* set_bt_host */
+   NULL, /* survives_video */
+   NULL, /* set_player */
+   dinput_joypad_view
 };

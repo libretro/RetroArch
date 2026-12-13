@@ -24,6 +24,38 @@
 
 using namespace metal;
 
+struct BloomVertex
+{
+   float4 position [[position]];
+   float2 uv;
+};
+
+vertex BloomVertex bloom_vertex(uint id [[vertex_id]])
+{
+   BloomVertex out;
+   out.uv = float2(id & 1, id >> 1);
+   out.position = float4(out.uv * float2(2, -2) + float2(-1, 1), 0, 1);
+   return out;
+}
+
+fragment float4 bloom_fragment(BloomVertex in [[stage_in]],
+      texture2d<float> tex [[texture(0)]], constant float4 &p [[buffer(0)]])
+{
+   constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge,
+         filter::linear);
+   float3 c = max(tex.sample(linearSampler, in.uv).rgb - p.z, 0.0);
+   if (dot(p.xy, p.xy) > 0.0)
+   {
+      c *= 0.227027;
+      c += (max(tex.sample(linearSampler, in.uv + p.xy * 1.384615).rgb - p.z, 0.0)
+          + max(tex.sample(linearSampler, in.uv - p.xy * 1.384615).rgb - p.z, 0.0)) * 0.316216;
+      c += (max(tex.sample(linearSampler, in.uv + p.xy * 3.230769).rgb - p.z, 0.0)
+          + max(tex.sample(linearSampler, in.uv - p.xy * 3.230769).rgb - p.z, 0.0)) * 0.0702703;
+   }
+   return float4(c * p.w, 0);
+}
+
+
 #pragma mark - functions using projected coordinates
 
 vertex ColorInOut basic_vertex_proj_tex(const Vertex in [[ stage_in ]],
@@ -92,6 +124,44 @@ fragment float4 stock_fragment(FontFragmentIn  in  [[ stage_in ]],
     return colorSample * in.color;
 }
 
+#include "../xmb_plastic.h"
+#define vec2 float2
+#define vec3 float3
+#define vec4 float4
+#define XMB_SAMPLE(p) tex.sample(samp, p)
+fragment float4 xmb_plastic_fragment(FontFragmentIn in [[stage_in]],
+      texture2d<float> tex [[texture(TextureIndexColor)]],
+      sampler samp [[sampler(SamplerIndexDraw)]])
+{
+   float2 uv = in.texCoord.xy;
+   float4 tint = in.color;
+   XMB_PLASTIC_SAMPLE
+   XMB_PLASTIC_LIGHT
+   XMB_PLASTIC_COLOR
+   return plastic;
+}
+#define dFdx dfdx
+#define dFdy dfdy
+#define XMB_COVERAGE(p) XMB_SAMPLE(p).r
+fragment float4 xmb_font_fragment(FontFragmentIn in [[stage_in]],
+      texture2d<float> tex [[texture(TextureIndexColor)]],
+      sampler samp [[sampler(SamplerIndexDraw)]])
+{
+   float2 uv = in.texCoord.xy;
+   float4 tint = in.color;
+   XMB_FONT_SAMPLE
+   XMB_FONT_LIGHT
+   XMB_FONT_COLOR
+   return plastic;
+}
+#undef XMB_COVERAGE
+#undef dFdx
+#undef dFdy
+#undef XMB_SAMPLE
+#undef vec2
+#undef vec3
+#undef vec4
+
 fragment half4 stock_fragment_color(FontFragmentIn in [[ stage_in ]])
 {
     return half4(in.color);
@@ -150,11 +220,6 @@ float noise(float3 x)
                  mix(iqhash(n + 170.0), iqhash(n + 171.0), f.x), f.y), f.z);
 }
 
-float xmb_noise2(float3 x, const device Uniforms &constants)
-{
-  return cos(x.z * 4.0) * cos(x.z + constants.time / 10.0 + x.x);
-}
-
 }
 
 #pragma mark - ribbon simple
@@ -186,46 +251,37 @@ fragment float4 ribbon_simple_fragment()
 typedef struct
 {
    vector_float4 position [[position]];
-   vector_float3 vEC;
+   vector_float4 vEC;
 } RibbonOutIn;
 
-vertex RibbonOutIn ribbon_vertex(const SpriteVertex in [[ stage_in ]], const device Uniforms &constants [[ buffer(BufferIndexUniforms) ]])
+#include "../menu_ribbon_shader.h"
+#define vec2 float2
+#define vec3 float3
+#define vec4 float4
+#define RIBBON_PARAMS constant float4 *Ribbon,
+#define RIBBON_OUT thread float4 &
+RIBBON_VERTEX
+RIBBON_FRAGMENT
+#undef RIBBON_OUT
+#undef RIBBON_PARAMS
+#undef vec2
+#undef vec3
+#undef vec4
+
+vertex RibbonOutIn ribbon_vertex(const SpriteVertex in [[ stage_in ]],
+      constant float4 *ribbon [[ buffer(BufferIndexRibbon) ]])
 {
-   float4 t = (constants.projectionMatrix * float4(in.position, 0, 1));
-
-   float3 v = float3(t.x, 0.0, 1.0-t.y);
-   float3 v2 = v;
-   float3 v3 = v;
-
-   v.y = ribbon::xmb_noise2(v2, constants) / 8.0;
-
-   v3.x -= constants.time / 5.0;
-   v3.x /= 4.0;
-
-   v3.z -= constants.time / 10.0;
-   v3.y -= constants.time / 100.0;
-
-   v.z -= ribbon::noise(v3 * 7.0) / 15.0;
-   v.y -= ribbon::noise(v3 * 7.0) / 15.0 + cos(v.x * 2.0 - constants.time / 2.0) / 5.0 - 0.3;
-   v.y = -v.y;
-
    RibbonOutIn out;
-   out.vEC = v;
-   out.position = float4(v, 1.0);
+   ribbon_vertex(float2(in.position.x, 1.0-in.position.y),
+         ribbon, out.position, out.vEC);
    return out;
 }
 
 fragment float4 ribbon_fragment(RibbonOutIn in [[ stage_in ]])
 {
-   const float3 up = float3(0.0, 0.0, 1.0);
-   float3 x = dfdx(in.vEC);
-   float3 y = dfdy(in.vEC);
-   y = -y; /* Flip Y derivative to match Vulkan's yflip */
-   float3 normal = normalize(cross(x, y));
-   float c = 1.0 - dot(normal, up);
-   c = (1.0 - cos(c * c)) / 3.0;
-   return float4(c, c, c, 1.0);
+   return ribbon_fragment(in.vEC);
 }
+
 
 #pragma mark - snow constants
 
@@ -254,6 +310,7 @@ float random_dots(float2 co)
 {
    float part = 1.0 / 20.0;
    float2 cd = floor(co / part);
+   cd -= 256.0 * floor(cd / 256.0);
    float p = rand(cd);
 
    if (p > 0.005 * (snowDensity * 40.0))
@@ -271,8 +328,11 @@ float snow(float2 pos, float time, float scale)
 {
    // add wobble
    pos.x += cos(pos.y * 1.2 + time * 3.14159 * 2.0 + 1.0 / scale) / (8.0 / scale) * 4.0;
-   // add gravity
-   pos += time * scale * float2(-0.5, 1.0) * 4.0;
+   // add gravity: the cells repeat every 256 (12.8 of
+   // pos / scale), so the fall wraps there without a seam,
+   // and the offset stays small however long it has run
+   float2 fall = time * float2(-0.5, 1.0) * 4.0;
+   pos += (fall - 12.8 * floor(fall / 12.8)) * scale;
    return random_dots(pos / scale) * (scale * 0.5 + 0.5);
 }
 
@@ -809,6 +869,43 @@ inline float4 hdr_sample_sdr_linear(texture2d<float> src,
    return float4(sdr_linear, sdr.a);
 }
 
+
+/* An RGBA16Float texture is linear scRGB: 1.0 is 80 nits, the 709
+ * primaries. Drawn into the HDR UI overlay, which the menu composite
+ * pass shows as To2020(v^2.4) at PaperWhiteNits (the menu nits), scRGB
+ * and HDR10 alike: this writes the exact inverse of that, so the
+ * composite shows the texture at the luminance it was graded at; above
+ * menu white v is above 1.0, which the RGBA16Float overlay keeps. The
+ * composite's To2020 clamps at zero, so a colour outside the chosen
+ * gamut is clamped to it. params.x is the menu nits, params.y the
+ * composite's ExpandGamut. The inverse matrices are those of To2020,
+ * stored as columns as hdr:: stores its own. */
+fragment float4 stock_fragment_linear(FontFragmentIn  in     [[ stage_in ]],
+                                      texture2d<float> tex   [[ texture(TextureIndexColor) ]],
+                                      sampler samp           [[ sampler(SamplerIndexDraw) ]],
+                                      constant float4 &params [[ buffer(0) ]])
+{
+   const float3x3 kExpanded2020to709 = float3x3(
+      float3( 1.635346f,  -0.0794803f,  0.0034352f),
+      float3(-0.5705700f,  1.0898049f, -0.0202070f),
+      float3(-0.0647755f, -0.0103244f,  1.0167713f));
+   const float3x3 k2020toP3 = float3x3(
+      float3( 1.3435784f, -0.0652977f,  0.0028213f),
+      float3(-0.2821792f,  1.0757882f, -0.0195987f),
+      float3(-0.0613991f, -0.0104905f,  1.0167763f));
+   float4 smp   = tex.sample(samp, in.texCoord.xy);
+   float3 lin   = in.color.rgb * smp.rgb;
+   float  a     = in.color.a * smp.a;
+   float3 c2020 = hdr::k709to2020
+      * (lin * (hdr::kscRGBWhiteNits / max(params.x, 1.0f)));
+   uint   g     = (uint)params.y;
+   float3 x     = (g == 0u) ? hdr::k2020to709 * c2020
+                : (g == 1u) ? kExpanded2020to709 * c2020
+                : (g == 2u) ? k2020toP3 * c2020
+                : c2020;
+   return float4(pow(max(x, float3(0.0f)), float3(1.0f / 2.4f)), a);
+}
+
 /* Forward HDR composite.
  *
  * Covers the FULL drawable with a quad.  Inside the core-video viewport
@@ -846,6 +943,54 @@ inline float4 hdr_sample_sdr_linear(texture2d<float> src,
  *   2 — swapchain is scRGB; source is SDR (inverse_tonemap+hdr10 off) or HDR16
  *   1 — swapchain is HDR10 PQ; source is SDR (inverse_tonemap+hdr10 on) or PQ
  */
+/* Movie sources are linear scRGB independently of core/shader HDR flags.
+ * Existing HDRUniforms layout and core composite semantics remain unchanged. */
+fragment float4 hdr_movie_fragment(
+      HDRVertexOut in [[ stage_in ]],
+      constant HDRUniforms &u [[ buffer(0) ]],
+      texture2d<float> src [[ texture(0) ]],
+      sampler samp [[ sampler(0) ]])
+{
+   float2 frag_px    = in.position.xy;
+   float2 vp_origin  = u.CoreViewport.xy;
+   float2 vp_size    = u.CoreViewport.zw;
+   float2 core_uv    = (frag_px - vp_origin) / vp_size;
+   bool   in_rect    =    all(core_uv >= float2(0.0f))
+                       && all(core_uv <= float2(1.0f));
+
+   if (!in_rect)
+      return float4(0.0f, 0.0f, 0.0f, 0.0f);
+
+   /* Rotate sampling coordinates for rotated content (TATE / vertical
+    * games).  Nonzero only on the core pass; the menu pass is never
+    * rotated.  The rect test above stays in screen space (the viewport
+    * already has the rotated aspect); only the sampling rotates.
+    * Mapping is corner-exact with what the SDR blit's rotated MVP
+    * (matrix_rotate_z * matrix_proj_ortho, y-negating ortho) displays:
+    *   rot 1: uv' = (1-v, u)   rot 2: uv' = (1-u, 1-v)
+    *   rot 3: uv' = (v, 1-u) */
+   switch (u.Rotation)
+   {
+      default:
+         break;
+      case 1u:
+         core_uv = float2(1.0f - core_uv.y, core_uv.x);
+         break;
+      case 2u:
+         core_uv = float2(1.0f - core_uv.x, 1.0f - core_uv.y);
+         break;
+      case 3u:
+         core_uv = float2(core_uv.y, 1.0f - core_uv.x);
+         break;
+   }
+
+   float4 value = src.sample(samp, core_uv);
+   if (u.HDRMode == 2u)
+      return value;
+   float3 linear2020 = hdr::k709to2020 * value.rgb * (80.0f / 10000.0f);
+   return float4(hdr::LinearToST2084(clamp(linear2020, float3(0.0f), float3(1.0f))), value.a);
+}
+
 fragment float4 hdr_composite_fragment(
       HDRVertexOut            in       [[ stage_in ]],
       constant HDRUniforms    &u       [[ buffer(0) ]],
@@ -867,8 +1012,7 @@ fragment float4 hdr_composite_fragment(
       return float4(0.0f, 0.0f, 0.0f, 0.0f);
 
    /* Rotate sampling coordinates for rotated content (TATE / vertical
-    * games).  Nonzero only on the core pass of the no-shader path: the
-    * slang path pre-rotates via mvp_last_pass and the menu pass is never
+    * games).  Nonzero only on the core pass; the menu pass is never
     * rotated.  The rect test above stays in screen space (the viewport
     * already has the rotated aspect); only the sampling rotates.
     * Mapping is corner-exact with what the SDR blit's rotated MVP

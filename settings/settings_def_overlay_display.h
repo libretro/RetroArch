@@ -6,6 +6,11 @@
  * h2json.py parses these rows for the Crowdin source upload. */
 
 #ifdef HAVE_OVERLAY
+S_BOOL(input_overlay_touch_screen, INPUT_OVERLAY_TOUCH_SCREEN,
+      "input_overlay_touch_screen",
+      DEFAULT_OVERLAY_TOUCH_SCREEN, SD_FLAG_NONE, 0, 0,
+      "Overlay on Touch Screen",
+      "Draw the overlay on the device's own touch screen, such as the 3DS's bottom screen, where it takes that screen's touches, instead of over the game.")
 S_BOOL_CH(input_overlay_hide_in_menu, INPUT_OVERLAY_HIDE_IN_MENU,
       "input_overlay_hide_in_menu",
       DEFAULT_OVERLAY_HIDE_IN_MENU, SD_FLAG_NONE, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, 0, overlay_enable_toggle_change_handler,

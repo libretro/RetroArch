@@ -14,6 +14,8 @@
  */
 
 #include <stdint.h>
+#include <math.h>
+#include "../../apple_runtime.h"
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,6 +45,7 @@
 #include "cocoa/cocoa_audio_session.h"
 #endif
 #include "../../gfx/video_display_server.h"
+#include "../../gfx/gfx_surface.h"
 #include "../../configuration.h"
 #include "../../frontend/frontend.h"
 #include "../../input/drivers/cocoa_input.h"
@@ -75,8 +78,20 @@
 #import <AVFoundation/AVFoundation.h>
 #import <CoreFoundation/CoreFoundation.h>
 
+/* MetricKit (iOS 13) and pointer interactions (iOS 13.4) need an SDK
+ * that has them; built against an older one, the app has neither and
+ * does not register for them. */
+#if (defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 130000) \
+   || (defined(__TV_OS_VERSION_MAX_ALLOWED) && __TV_OS_VERSION_MAX_ALLOWED >= 130000)
+#define RARCH_SDK_METRICKIT 1
+#define RARCH_SDK_SCENES 1
 #import <MetricKit/MetricKit.h>
 #import <MetricKit/MXMetricManager.h>
+#endif
+#if (defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 130400) \
+   || (defined(__TV_OS_VERSION_MAX_ALLOWED) && __TV_OS_VERSION_MAX_ALLOWED >= 130400)
+#define RARCH_SDK_POINTER 1
+#endif
 
 #import "../../pkg/apple/WebServer/WebServer.h"
 
@@ -153,7 +168,10 @@ static void ui_companion_cocoatouch_set_app_icon(const char *iconName)
    NSString *str = nil;
    if (!string_is_equal(iconName, "Default"))
       str = [NSString stringWithCString:iconName encoding:NSUTF8StringEncoding];
-   [[UIApplication sharedApplication] setAlternateIconName:str completionHandler:nil];
+   /* Alternate icons are iOS 10.3 / tvOS 10.2 */
+   if (apple_runtime_available(0, APPLE_RUNTIME_VER(10, 3, 0), APPLE_RUNTIME_VER(10, 2, 0)))
+      ((void (*)(id, SEL, id, id))objc_msgSend)([UIApplication sharedApplication],
+            sel_registerName("setAlternateIconName:completionHandler:"), str, nil);
 }
 
 /* Main thread only: the sole caller is materialui's icon draw, which
@@ -177,7 +195,10 @@ static void ui_companion_cocoatouch_set_app_icon(const char *iconName)
  * lifetime deliberately, as the dock indicator in dispserv_apple.m is. */
 static uintptr_t ui_companion_cocoatouch_get_app_icon_texture(const char *icon)
 {
-   static NSMutableDictionary<NSString *, NSNumber *> *textures = nil;
+   /* Each icon's still, kept for the process lifetime; its texture is
+    * read at every call, since an upload under threaded video lands a
+    * frame after the submit */
+   static NSMutableDictionary<NSString *, NSValue *> *textures = nil;
    NSString *iconName;
 
    if (!textures)
@@ -199,14 +220,15 @@ static uintptr_t ui_companion_cocoatouch_get_app_icon_texture(const char *icon)
          return 0;
       }
 
-      uintptr_t item;
-      gfx_display_reset_textures_list_buffer(&item, TEXTURE_FILTER_MIPMAP_LINEAR,
-                                             (void*)[png bytes], (unsigned int)[png length], IMAGE_TYPE_PNG,
-                                             NULL, NULL);
-      textures[iconName] = [NSNumber numberWithUnsignedLong:item];
+      gfx_surface_t *s = gfx_surface_new_still(TEXTURE_FILTER_MIPMAP_LINEAR);
+      if (!s)
+         return 0;
+      gfx_surface_submit_buffer(s, IMAGE_TYPE_PNG, [png bytes],
+            (size_t)[png length], gfx_surface_wants_rgba());
+      textures[iconName] = [NSValue valueWithPointer:s];
    }
 
-   return [textures[iconName] unsignedLongValue];
+   return GFX_SURFACE_HANDLE((gfx_surface_t*)[textures[iconName] pointerValue]);
 }
 
 void get_ios_version(int *major, int *minor)
@@ -227,32 +249,33 @@ void get_ios_version(int *major, int *minor)
 
 bool ios_running_on_ipad(void)
 {
-   return (UI_USER_INTERFACE_IDIOM() == UIUserInterfaceIdiomPad);
+   return ([[UIDevice currentDevice] userInterfaceIdiom] == UIUserInterfaceIdiomPad);
 }
 
 /* Input helpers: This is kept here because it needs ObjC */
+/* Main thread only; the next layout pass applies the current settings */
+void cocoa_request_layout(void)
+{
+   [[CocoaView get].view setNeedsLayout];
+}
+
 static void handle_touch_event(NSArray* touches)
 {
 #if !TARGET_OS_TV
    unsigned i;
-   cocoa_input_data_t *apple = (cocoa_input_data_t*)
-      input_state_get_ptr()->current_data;
-   float scale               = cocoa_screen_get_native_scale();
+   UIView *renderView        = [apple_platform renderView];
+   float scale               = [renderView contentScaleFactor];
 
-   if (!apple)
-      return;
+   cocoa_input_touches_begin();
 
-   apple->touch_count = 0;
-
-   for (i = 0; i < touches.count && (apple->touch_count < MAX_TOUCHES); i++)
+   for (i = 0; i < touches.count; i++)
    {
       UITouch      *touch = [touches objectAtIndex:i];
-      CGPoint       coord = [touch locationInView:[touch view]];
+      CGPoint       coord = [touch locationInView:renderView];
       if (touch.phase != UITouchPhaseEnded && touch.phase != UITouchPhaseCancelled)
-      {
-         apple->touches[apple->touch_count   ].screen_x = coord.x * scale;
-         apple->touches[apple->touch_count ++].screen_y = coord.y * scale;
-      }
+         if (!cocoa_input_touch_add((int16_t)(coord.x * scale),
+                  (int16_t)(coord.y * scale)))
+            break;
    }
 #endif
 }
@@ -322,7 +345,7 @@ enum
     if (!event._hidEvent)
        return [super handleKeyUIEvent:event];
 
-    /* apple_input_keyboard_event() indexes apple_key_state with the
+    /* apple_input_keyboard_event() indexes its key state with the
      * keycode and ignores anything outside it. */
     code = event._keyCode;
     if (code <= 0 || code >= MAX_KEYS)
@@ -456,10 +479,11 @@ enum
    uint32_t character = 0;
    uint32_t mod       = 0;
    NSUInteger mods    = 0;
-   if (@available(iOS 13.4, tvOS 13.4, *))
+   if (apple_runtime_available(0, APPLE_RUNTIME_VER(13, 4, 0), APPLE_RUNTIME_VER(13, 4, 0)))
    {
       ch = (NSString*)press.key.characters;
-      mods = event.modifierFlags;
+      /* -[UIEvent modifierFlags], iOS / tvOS 13.4 */
+      mods = (NSUInteger)apple_rt_get_long(event, sel_registerName("modifierFlags"));
    }
 
    if (mods & UIKeyModifierAlphaShift)
@@ -490,7 +514,7 @@ enum
                                     RETRO_DEVICE_KEYBOARD);
    }
 
-   if (@available(iOS 13.4, tvOS 13.4, *))
+   if (apple_runtime_available(0, APPLE_RUNTIME_VER(13, 4, 0), APPLE_RUNTIME_VER(13, 4, 0)))
       apple_input_keyboard_event(down,
                                  (uint32_t)press.key.keyCode, character, mod,
                                  RETRO_DEVICE_KEYBOARD);
@@ -525,7 +549,7 @@ enum
    /* UIKit delivers pressesCancelled instead of pressesEnded when the
     * system interrupts a press (incoming call, app switcher, keyboard
     * shortcut HUD, ...). Without treating it as a release the key stays
-    * latched in apple_key_state until it is pressed again. */
+    * latched in the input driver's key state until it is pressed again. */
    if (ios_keyboard_active())
       return [super pressesCancelled:presses withEvent:event];
 
@@ -541,9 +565,10 @@ enum
 - (void)sendEvent:(UIEvent *)event
 {
    [super sendEvent:event];
-   if (@available(iOS 13.4, tvOS 13.4, *))
+   if (apple_runtime_available(0, APPLE_RUNTIME_VER(13, 4, 0), APPLE_RUNTIME_VER(13, 4, 0)))
    {
-      if (event.type == UIEventTypeHover)
+      /* UIEventTypeHover (iOS / tvOS 13.4), by value */
+      if (event.type == (UIEventType)11)
          return;
    }
    if (event.allTouches.count)
@@ -614,16 +639,45 @@ enum
 @end
 #endif
 
+/* Scenes need an iOS 13 SDK; an app built against an older one is run
+ * by UIKit without them, through the app delegate. */
+#ifdef RARCH_SDK_SCENES
 API_AVAILABLE(ios(13.0), tvos(13.0))
 @interface RetroArchSceneDelegate : UIResponder <UIWindowSceneDelegate>
 @end
 @implementation RetroArchSceneDelegate
 
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions {
-   RetroArch_iOS *app = [RetroArch_iOS get];
-   app.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+   RetroArch_iOS *app      = [RetroArch_iOS get];
+   UIWindowScene *ws       = (UIWindowScene *)scene;
+   UIWindow      *previous = app.window;
 
+   /* The window made at launch, before any scene existed, does not
+    * follow the scene's interface orientation: in landscape it still
+    * reports the portrait safe area (a bar across the top, nothing
+    * clear at the sides). Give the scene a window of its own and move
+    * the game view onto it, so what was running carries over; the
+    * same happens when the scene reconnects with a new window scene. */
+   if (!previous || previous.windowScene != ws)
+   {
+      UIViewController *root = previous ? previous.rootViewController : nil;
+      UIWindow         *win  = [[UIWindow alloc] initWithWindowScene:ws];
+      RARCH_AUTORELEASE(win);
+      if (previous)
+      {
+         previous.rootViewController = nil;
+         previous.hidden             = YES;
+      }
+      win.rootViewController = root;
+      app.window             = win;
+   }
    [app.window makeKeyAndVisible];
+
+   /* A URL that launched the app comes here, not to
+    * scene:openURLContexts:; RetroArch is up by now
+    * (applicationDidFinishLaunching ran rarch_main) */
+   for (UIOpenURLContext *urlContext in connectionOptions.URLContexts)
+      [app application:[UIApplication sharedApplication] openURL:urlContext.URL options:@{}];
 }
 
 - (void)sceneDidBecomeActive:(UIScene *)scene {
@@ -643,15 +697,19 @@ API_AVAILABLE(ios(13.0), tvos(13.0))
 
 - (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)URLContexts {
    RetroArch_iOS *app = [RetroArch_iOS get];
-   for (UIOpenURLContext *urlContext in URLContexts) {
-      [app application:(UIApplication *)app openURL:urlContext.URL options:@{}];
-   }
+   for (UIOpenURLContext *urlContext in URLContexts)
+      [app application:[UIApplication sharedApplication] openURL:urlContext.URL options:@{}];
 }
 
 @end
+#endif
 
-#if TARGET_OS_IOS
-@interface RetroArch_iOS () <MXMetricManagerSubscriber, UIPointerInteractionDelegate>
+#if TARGET_OS_IOS && defined(RARCH_SDK_METRICKIT)
+@interface RetroArch_iOS () <MXMetricManagerSubscriber>
+@end
+#endif
+#if TARGET_OS_IOS && defined(RARCH_SDK_POINTER)
+@interface RetroArch_iOS () <UIPointerInteractionDelegate>
 @end
 #endif
 
@@ -738,8 +796,8 @@ API_AVAILABLE(ios(13.0), tvos(13.0))
 
    UIView *rootView = [CocoaView get].view;
    [rootView addSubview:_renderView];
-#if TARGET_OS_IOS
-   if (@available(iOS 13.4, *))
+#if TARGET_OS_IOS && defined(RARCH_SDK_POINTER)
+   if (apple_runtime_available(0, APPLE_RUNTIME_VER(13, 4, 0), 0))
    {
       /* +[UIPointerInteraction alloc] initWithDelegate: returns +1.
        * -addInteraction: retains internally, so autorelease our own
@@ -748,31 +806,88 @@ API_AVAILABLE(ios(13.0), tvos(13.0))
        * statement-only macro (it expands to ((void)0) under ARC)
        * so it must appear on its own line rather than wrapping the
        * rvalue. */
-      UIPointerInteraction *interaction = [[UIPointerInteraction alloc] initWithDelegate:self];
+      id interaction = apple_rt_init_id(
+            apple_rt_get_id(apple_rt_class("UIPointerInteraction"), @selector(alloc)),
+            sel_registerName("initWithDelegate:"), self);
       RARCH_AUTORELEASE(interaction);
-      [_renderView addInteraction:interaction];
+      apple_rt_send_id(_renderView, sel_registerName("addInteraction:"),
+            interaction);
       _renderView.userInteractionEnabled = YES;
    }
 #endif
+#if TARGET_OS_IOS
+   _renderView.autoresizingMask = UIViewAutoresizingNone;
+   [self layoutRenderView];
+#else
    /* Layout anchors are iOS 9; the view is asked whether it has them
-    * and pinned to the container's edges either way. */
-#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 90000 || __TV_OS_VERSION_MAX_ALLOWED >= 90000
-   if ([_renderView respondsToSelector:@selector(topAnchor)])
+    * and pinned to the container's edges either way. The anchors, the
+    * constraint between them and its activation (iOS 8) go by selector,
+    * so any SDK builds this. */
+   if ([_renderView respondsToSelector:sel_registerName("topAnchor")])
    {
+      static const char *const edges[4] = {
+         "topAnchor", "bottomAnchor", "leadingAnchor", "trailingAnchor" };
+      SEL set_active = sel_registerName("setActive:");
+      SEL equal_to   = sel_registerName("constraintEqualToAnchor:");
+      int i;
       _renderView.translatesAutoresizingMaskIntoConstraints = NO;
-      [[_renderView.topAnchor constraintEqualToAnchor:rootView.topAnchor] setActive:YES];
-      [[_renderView.bottomAnchor constraintEqualToAnchor:rootView.bottomAnchor] setActive:YES];
-      [[_renderView.leadingAnchor constraintEqualToAnchor:rootView.leadingAnchor] setActive:YES];
-      [[_renderView.trailingAnchor constraintEqualToAnchor:rootView.trailingAnchor] setActive:YES];
+      for (i = 0; i < 4; i++)
+      {
+         SEL edge = sel_registerName(edges[i]);
+         id  c    = apple_rt_get_id_arg(apple_rt_get_id(_renderView, edge),
+               equal_to, apple_rt_get_id(rootView, edge));
+         apple_rt_send_bool(c, set_active, YES);
+      }
    }
    else
-#endif
    {
       _renderView.frame            = rootView.bounds;
       _renderView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
    }
+#endif
    [_renderView layoutIfNeeded];
 }
+
+#if TARGET_OS_IOS
+/* Whole device pixels, so the layer is not resampled at a fractional
+ * position or size. Config files are not range checked; clamp here. */
+static CGFloat cocoa_margin_points(float percent, CGFloat extent, CGFloat scale)
+{
+   return round(extent * fminf(fmaxf(percent, 0), 25) / 100 * scale) / scale;
+}
+
+- (void)layoutRenderView
+{
+   CGRect bounds;
+   UIEdgeInsets safe;
+   CGFloat scale, left, right, top, bottom;
+   settings_t *settings = config_get_ptr();
+   CocoaView *cv        = [CocoaView get];
+   if (!_renderView || !settings)
+      return;
+   /* The root view fills the window; the render view keeps clear of
+    * the notch / Dynamic Island, and the screen margins are taken
+    * from what is left */
+   bounds = cv.view.bounds;
+   safe   = [cv renderViewSafeAreaInsets];
+   bounds.origin.x    += safe.left;
+   bounds.origin.y    += safe.top;
+   bounds.size.width  -= safe.left + safe.right;
+   bounds.size.height -= safe.top  + safe.bottom;
+   if (bounds.size.width <= 0 || bounds.size.height <= 0)
+      return;
+   scale  = [_renderView contentScaleFactor];
+   if (scale <= 0)
+      scale = 1;
+   left   = cocoa_margin_points(settings->floats.video_ios_margin_left,   bounds.size.width,  scale);
+   right  = cocoa_margin_points(settings->floats.video_ios_margin_right,  bounds.size.width,  scale);
+   top    = cocoa_margin_points(settings->floats.video_ios_margin_top,    bounds.size.height, scale);
+   bottom = cocoa_margin_points(settings->floats.video_ios_margin_bottom, bounds.size.height, scale);
+   _renderView.frame = CGRectMake(bounds.origin.x + left,
+         bounds.origin.y + top, bounds.size.width - left - right,
+         bounds.size.height - top - bottom);
+}
+#endif
 
 - (apple_view_type_t)viewType { return _vt; }
 
@@ -826,8 +941,11 @@ bool cocoa_audio_session_begin_record(unsigned preferred_rate,
 {
    AVAudioSession *session = [AVAudioSession sharedInstance];
    NSError *error = nil;
+   /* AVAudioSessionCategoryOptionAllowBluetoothA2DP (0x20) is iOS /
+    * tvOS 10; an older system is not handed a bit it does not know. */
    AVAudioSessionCategoryOptions options =
-      AVAudioSessionCategoryOptionAllowBluetoothA2DP;
+      apple_runtime_available(0, APPLE_RUNTIME_VER(10, 0, 0), APPLE_RUNTIME_VER(10, 0, 0))
+      ? (AVAudioSessionCategoryOptions)0x20 : (AVAudioSessionCategoryOptions)0;
 
 #if TARGET_OS_IOS
    /* PlayAndRecord routes output to the receiver on iPhone unless
@@ -962,6 +1080,8 @@ bool cocoa_audio_session_begin_record(unsigned preferred_rate,
    config.enableMemoryIntrospection = YES;
    config.enableQueueNameSearch = YES;
    config.addConsoleLogToReport = YES;
+   /* The __cxa_throw rebinding breaks exceptions cores catch themselves. */
+   config.enableSwapCxaThrow = NO;
 
    /* Install KSCrash without any network sink */
    NSError *installError = nil;
@@ -1134,7 +1254,11 @@ bool cocoa_audio_session_begin_record(unsigned preferred_rate,
       const char *icon_name;
 
       appicon_setting->default_value.string = icons->elems[0].data;
-      icon_name = [[application alternateIconName] cStringUsingEncoding:NSUTF8StringEncoding]; /* need to ask uico_st for this */
+      /* need to ask uico_st for this; alternate icons are iOS 10.3 / tvOS 10.2 */
+      icon_name = apple_runtime_available(0, APPLE_RUNTIME_VER(10, 3, 0), APPLE_RUNTIME_VER(10, 2, 0))
+         ? [(NSString *)apple_rt_get_id(application, sel_registerName("alternateIconName"))
+               cStringUsingEncoding:NSUTF8StringEncoding]
+         : NULL;
       for (i = 0; i < (int)icons->size; i++)
       {
          _len += strlen(icons->elems[i].data) + 1;
@@ -1143,9 +1267,9 @@ bool cocoa_audio_session_begin_record(unsigned preferred_rate,
       }
       options = (char*)calloc(_len, sizeof(char));
       string_list_join_concat(options, _len, icons, "|");
-      if (appicon_setting->values)
-         free((void*)appicon_setting->values);
-      appicon_setting->values = options;
+      if (appicon_setting->aux.values)
+         free((void*)appicon_setting->aux.values);
+      appicon_setting->aux.values = options;
    }
 
 #if TARGET_OS_TV
@@ -1153,56 +1277,54 @@ bool cocoa_audio_session_begin_record(unsigned preferred_rate,
 #endif
 
 #if HAVE_SWIFT
-   if (@available(iOS 16.0, tvOS 16.0, *)) {
-      [RetroArchAppShortcuts updateAppShortcuts];
-   }
+   if (apple_runtime_available(0, APPLE_RUNTIME_VER(16, 0, 0), APPLE_RUNTIME_VER(16, 0, 0)))
+      apple_rt_send_void(apple_rt_class("RetroArchAppShortcuts"),
+            sel_registerName("updateAppShortcuts"));
 #endif
 
-#if TARGET_OS_IOS
-   if (@available(iOS 13.0, *))
-      [MXMetricManager.sharedManager addSubscriber:self];
+#if TARGET_OS_IOS && defined(RARCH_SDK_METRICKIT)
+   if (apple_runtime_available(0, APPLE_RUNTIME_VER(13, 0, 0), 0))
+      apple_rt_send_id(apple_rt_get_id(apple_rt_class("MXMetricManager"),
+               sel_registerName("sharedManager")),
+            sel_registerName("addSubscriber:"), self);
 #endif
 
 #ifdef HAVE_MFI
    extern void *apple_gamecontroller_joypad_init(void *data);
    apple_gamecontroller_joypad_init(NULL);
-   if (@available(macOS 11, iOS 14, tvOS 14, *))
    {
-      [[NSNotificationCenter defaultCenter] addObserverForName:GCMouseDidConnectNotification
-                                                        object:nil
-                                                         queue:[NSOperationQueue mainQueue]
-                                                    usingBlock:^(NSNotification *note)
-       {
-         GCMouse *mouse = note.object;
-         mouse.mouseInput.mouseMovedHandler = ^(GCMouseInput * _Nonnull mouse, float delta_x, float delta_y)
-         {
-            cocoa_input_data_t *apple = (cocoa_input_data_t*) input_state_get_ptr()->current_data;
-            if (!apple)
-               return;
-            apple->window_pos_x      += (int16_t)delta_x;
-            apple->window_pos_y      -= (int16_t)delta_y;
-         };
-         mouse.mouseInput.leftButton.pressedChangedHandler = ^(GCControllerButtonInput * _Nonnull button, float value, BOOL pressed)
-         {
-            cocoa_input_data_t *apple = (cocoa_input_data_t*) input_state_get_ptr()->current_data;
-            if (!apple)
-               return;
-            if (pressed)
-                apple->mouse_buttons |= (1 << 0);
-            else
-                apple->mouse_buttons &= ~(1 << 0);
-         };
-         mouse.mouseInput.rightButton.pressedChangedHandler = ^(GCControllerButtonInput * _Nonnull button, float value, BOOL pressed)
-         {
-            cocoa_input_data_t *apple = (cocoa_input_data_t*) input_state_get_ptr()->current_data;
-            if (!apple)
-               return;
-            if (pressed)
-                apple->mouse_buttons |= (1 << 1);
-            else
-                apple->mouse_buttons &= ~(1 << 1);
-         };
-      }];
+      /* GCMouse is macOS 11 / iOS 14: its notification is looked up by
+       * name, and the mouse is driven by selector; the buttons are plain
+       * GCControllerButtonInputs. */
+      void **mouse_note = apple_rt_constant_addr("GCMouseDidConnectNotification");
+      if (mouse_note && apple_runtime_available(APPLE_RUNTIME_VER(11, 0, 0), APPLE_RUNTIME_VER(14, 0, 0), APPLE_RUNTIME_VER(14, 0, 0)))
+      {
+         [[NSNotificationCenter defaultCenter] addObserverForName:apple_rt_obj_at(mouse_note)
+                                                           object:nil
+                                                            queue:[NSOperationQueue mainQueue]
+                                                       usingBlock:^(NSNotification *note)
+          {
+            id mouse_input = apple_rt_get_id(note.object, sel_registerName("mouseInput"));
+            /* GCMouseMoved: (GCMouseInput *, float, float) */
+            apple_rt_send_id(mouse_input, sel_registerName("setMouseMovedHandler:"),
+                  ^(id mouse, float delta_x, float delta_y)
+            {
+               cocoa_input_mouse_moved_by((int16_t)delta_x, -(int16_t)delta_y);
+            });
+            ((GCControllerButtonInput *)apple_rt_get_id(mouse_input,
+                  sel_registerName("leftButton"))).pressedChangedHandler =
+               ^(GCControllerButtonInput * _Nonnull button, float value, BOOL pressed)
+            {
+               cocoa_input_mouse_button(0, pressed, false);
+            };
+            ((GCControllerButtonInput *)apple_rt_get_id(mouse_input,
+                  sel_registerName("rightButton"))).pressedChangedHandler =
+               ^(GCControllerButtonInput * _Nonnull button, float value, BOOL pressed)
+            {
+               cocoa_input_mouse_button(1, pressed, false);
+            };
+         }];
+      }
    }
 #endif
 }
@@ -1241,12 +1363,7 @@ bool cocoa_audio_session_begin_record(unsigned preferred_rate,
 #endif
 
    /* Clear any stuck or stale touches when backgrounding */
-   cocoa_input_data_t *apple = (cocoa_input_data_t*)input_state_get_ptr()->current_data;
-   if (apple)
-   {
-      apple->touch_count = 0;
-      memset(apple->touches, 0, sizeof(apple->touches));
-   }
+   cocoa_input_touches_reset();
 }
 
 - (void)applicationDidReceiveMemoryWarning:(UIApplication *)application
@@ -1267,12 +1384,7 @@ bool cocoa_audio_session_begin_record(unsigned preferred_rate,
    rarch_stop_draw_observer();
 
    /* Clear any stuck or stale touches when losing focus */
-   cocoa_input_data_t *apple = (cocoa_input_data_t*)input_state_get_ptr()->current_data;
-   if (apple)
-   {
-      apple->touch_count = 0;
-      memset(apple->touches, 0, sizeof(apple->touches));
-   }
+   cocoa_input_touches_reset();
 
    /* Hardware keyboard keys held while losing focus never get their
     * release event; drop them like the macOS port does (ui_cocoa.m). */
@@ -1312,7 +1424,7 @@ bool cocoa_audio_session_begin_record(unsigned preferred_rate,
       if (   [[NSDate date] timeIntervalSinceDate:self.bgDate] > 60.0f
           && (   !(runloop_get_flags() & RUNLOOP_FLAG_CORE_RUNNING)
               || retroarch_ctl(RARCH_CTL_IS_DUMMY_CORE, NULL)))
-         task_push_cloud_sync();
+         task_push_cloud_sync(NULL, NULL);
       self.bgDate = nil;
    }
 #endif
@@ -1330,7 +1442,9 @@ bool cocoa_audio_session_begin_record(unsigned preferred_rate,
 #endif
 }
 
--(BOOL)openRetroArchURL:(NSURL *)url
+/* NSURLComponents' query items are iOS 8; the one caller checks the
+ * OS before it hands a URL here. */
+-(BOOL)openRetroArchURL:(NSURL *)url API_AVAILABLE(ios(8.0), tvos(9.0))
 {
    RARCH_LOG("RetroArch URL received: %s\n", [[url absoluteString] UTF8String]);
 
@@ -1421,7 +1535,14 @@ bool cocoa_audio_session_begin_record(unsigned preferred_rate,
       }
 
       RARCH_LOG("Returning game library to '%s'\n", [caller_scheme UTF8String]);
-      [[UIApplication sharedApplication] openURL:replyURL options:@{} completionHandler:nil];
+      /* -openURL:options:completionHandler: is iOS 10; -openURL: before it */
+      if (apple_runtime_available(0, APPLE_RUNTIME_VER(10, 0, 0), APPLE_RUNTIME_VER(10, 0, 0)))
+         ((void (*)(id, SEL, id, id, id))objc_msgSend)([UIApplication sharedApplication],
+               sel_registerName("openURL:options:completionHandler:"),
+               replyURL, [NSDictionary dictionary], nil);
+      else
+         ((BOOL (*)(id, SEL, id))objc_msgSend)([UIApplication sharedApplication],
+               sel_registerName("openURL:"), replyURL);
       return YES;
    }
 #endif
@@ -1430,9 +1551,12 @@ bool cocoa_audio_session_begin_record(unsigned preferred_rate,
    return NO;
 }
 
--(BOOL)application:(UIApplication *)app openURL:(NSURL *)url options:(NSDictionary<UIApplicationOpenURLOptionsKey, id> *)options {
+-(BOOL)application:(UIApplication *)app openURL:(NSURL *)url options:(NSDictionary *)options {
     if ([[url scheme] isEqualToString:@"retroarch"])
-        return [self openRetroArchURL:url];
+        return apple_runtime_available(0, APPLE_RUNTIME_VER(8, 0, 0), APPLE_RUNTIME_VER(9, 0, 0))
+           ? ((BOOL (*)(id, SEL, id))objc_msgSend)(self,
+                 @selector(openRetroArchURL:), url)
+           : NO;
 
    NSFileManager *manager = [NSFileManager defaultManager];
    NSString     *filename = (NSString*)url.path.lastPathComponent;
@@ -1443,20 +1567,21 @@ bool cocoa_audio_session_begin_record(unsigned preferred_rate,
    NSString  *destination = [NSString stringWithUTF8String:fullpath];
    /* Copy file to documents directory if it's not already
     * inside Documents directory */
-   if ([url startAccessingSecurityScopedResource])
+   /* Security-scoped access is iOS 8; before it the file is plain */
    {
-      if (![[url path] containsString: self.documentsDirectory])
-         if (![manager fileExistsAtPath:destination])
-            [manager copyItemAtPath:[url path] toPath:destination error:&error];
-      [url stopAccessingSecurityScopedResource];
+      bool scoped = apple_runtime_available(0, APPLE_RUNTIME_VER(8, 0, 0), APPLE_RUNTIME_VER(9, 0, 0));
+      if (!scoped || apple_rt_get_bool(url,
+               sel_registerName("startAccessingSecurityScopedResource")))
+      {
+         if ([[url path] rangeOfString:self.documentsDirectory].location == NSNotFound)
+            if (![manager fileExistsAtPath:destination])
+               [manager copyItemAtPath:[url path] toPath:destination error:&error];
+         if (scoped)
+            apple_rt_send_void(url,
+                  sel_registerName("stopAccessingSecurityScopedResource"));
+      }
    }
-   task_push_dbscan(
-      settings->paths.directory_playlist,
-      settings->paths.path_content_database,
-      fullpath,
-      false,
-      false,
-      NULL);
+   task_push_dbscan(fullpath, NULL, NULL);
    return true;
 }
 
@@ -1493,9 +1618,13 @@ bool cocoa_audio_session_begin_record(unsigned preferred_rate,
       self.keyboardTextField.autocapitalizationType = UITextAutocapitalizationTypeNone;
       self.keyboardTextField.autocorrectionType = UITextAutocorrectionTypeNo;
       self.keyboardTextField.spellCheckingType = UITextSpellCheckingTypeNo;
-      self.keyboardTextField.smartQuotesType = UITextSmartQuotesTypeNo;
-      self.keyboardTextField.smartDashesType = UITextSmartDashesTypeNo;
-      self.keyboardTextField.smartInsertDeleteType = UITextSmartInsertDeleteTypeNo;
+      /* The smart-text traits are iOS 11; 1 is each type's ...No */
+      if (apple_runtime_available(0, APPLE_RUNTIME_VER(11, 0, 0), APPLE_RUNTIME_VER(11, 0, 0)))
+      {
+         apple_rt_send_long(self.keyboardTextField, sel_registerName("setSmartQuotesType:"), 1);
+         apple_rt_send_long(self.keyboardTextField, sel_registerName("setSmartDashesType:"), 1);
+         apple_rt_send_long(self.keyboardTextField, sel_registerName("setSmartInsertDeleteType:"), 1);
+      }
       self.keyboardTextField.returnKeyType = UIReturnKeyDone;
       [[CocoaView get].view addSubview:self.keyboardTextField];
    }
@@ -1507,7 +1636,7 @@ bool cocoa_audio_session_begin_record(unsigned preferred_rate,
 
 - (void)supportOtherAudioSessions { }
 
-#if TARGET_OS_IOS
+#if TARGET_OS_IOS && defined(RARCH_SDK_METRICKIT)
 - (void)didReceiveMetricPayloads:(NSArray<MXMetricPayload *> *)payloads API_AVAILABLE(ios(13.0))
 {
     for (MXMetricPayload *payload in payloads)
@@ -1534,12 +1663,12 @@ bool cocoa_audio_session_begin_record(unsigned preferred_rate,
     }
 }
 
+#endif
+
+#if TARGET_OS_IOS && defined(RARCH_SDK_POINTER)
 - (UIPointerStyle *)pointerInteraction:(UIPointerInteraction *)interaction styleForRegion:(UIPointerRegion *)region API_AVAILABLE(ios(13.4))
 {
-   cocoa_input_data_t *apple = (cocoa_input_data_t*) input_state_get_ptr()->current_data;
-   if (!apple)
-      return nil;
-   if (apple->mouse_grabbed)
+   if (cocoa_input_mouse_grabbed())
       return [UIPointerStyle hiddenPointerStyle];
    return nil;
 }
@@ -1548,14 +1677,15 @@ bool cocoa_audio_session_begin_record(unsigned preferred_rate,
                        regionForRequest:(UIPointerRegionRequest *)request
                           defaultRegion:(UIPointerRegion *)defaultRegion API_AVAILABLE(ios(13.4))
 {
-   cocoa_input_data_t *apple = (cocoa_input_data_t*) input_state_get_ptr()->current_data;
-   if (!apple || apple->mouse_grabbed)
+   CGPoint location;
+   CGFloat scale;
+   if (cocoa_input_mouse_grabbed())
       return nil;
-   CGPoint location = [apple_platform.renderView convertPoint:[request location] fromView:nil];
-   apple->touches[0].screen_x = (int16_t)(location.x * [[UIScreen mainScreen] scale]);
-   apple->touches[0].screen_y = (int16_t)(location.y * [[UIScreen mainScreen] scale]);
-   apple->window_pos_x = (int16_t)(location.x * [[UIScreen mainScreen] scale]);
-   apple->window_pos_y = (int16_t)(location.y * [[UIScreen mainScreen] scale]);
+   location = [request location];
+   scale    = [apple_platform.renderView contentScaleFactor];
+   cocoa_input_pointer_at(
+         (int16_t)(location.x * scale),
+         (int16_t)(location.y * scale));
    return [UIPointerRegion regionWithRect:[apple_platform.renderView bounds] identifier:@"game view"];
 }
 #endif
@@ -1575,12 +1705,13 @@ bool cocoa_audio_session_begin_record(unsigned preferred_rate,
    if (utf8Text)
    {
       size_t newLen;
-      strlcpy(self.keyboardAllocatedBuffer, utf8Text, 512);
+      strlcpy(self.keyboardAllocatedBuffer, utf8Text, INPUT_NATIVE_KEYBOARD_BUFFER_SIZE);
       newLen = strlen(self.keyboardAllocatedBuffer);
       *self.keyboardSizePtr = newLen;
       /* Keep ptr in sync with size to prevent buffer overrun when appending */
       if (self.keyboardPtrPtr)
          *self.keyboardPtrPtr = newLen;
+      input_driver_keyboard_line_changed();
    }
 
    return YES;
@@ -1597,11 +1728,12 @@ bool cocoa_audio_session_begin_record(unsigned preferred_rate,
          if (finalText)
          {
             size_t finalLen;
-            strlcpy(self.keyboardAllocatedBuffer, finalText, 512);
+            strlcpy(self.keyboardAllocatedBuffer, finalText, INPUT_NATIVE_KEYBOARD_BUFFER_SIZE);
             finalLen = strlen(self.keyboardAllocatedBuffer);
             *self.keyboardSizePtr = finalLen;
             if (self.keyboardPtrPtr)
                *self.keyboardPtrPtr = finalLen;
+            input_driver_keyboard_line_changed();
          }
       }
 
@@ -1688,6 +1820,9 @@ ui_companion_driver_t ui_companion_cocoatouch = {
    NULL, /* iterate */
    ui_companion_cocoatouch_event_command,
    NULL, /* notify_refresh */
+   NULL, /* notify_thumbnails */
+   NULL, /* notify_core_updater_list */
+   NULL, /* notify_core_options */
    NULL, /* msg_queue_push */
    NULL, /* render_messagebox */
    NULL, /* get_main_window */
@@ -1714,15 +1849,17 @@ bool ios_keyboard_start(char **buffer_ptr, size_t *size_ptr, size_t *ptr_ptr,
       return false;
 
    /* Allocate a fixed-size buffer for keyboard input */
-   char *allocated_buffer = (char *)malloc(512);
+   char *allocated_buffer = (char *)malloc(INPUT_NATIVE_KEYBOARD_BUFFER_SIZE);
    if (!allocated_buffer)
       return false;
 
    /* Initialize buffer with existing content if any */
    if (*buffer_ptr && **buffer_ptr)
-      strlcpy(allocated_buffer, *buffer_ptr, 512);
+      strlcpy(allocated_buffer, *buffer_ptr, INPUT_NATIVE_KEYBOARD_BUFFER_SIZE);
    else
       allocated_buffer[0] = '\0';
+
+   free(*buffer_ptr);
 
    /* Update the keyboard_line buffer pointer to point to our allocated buffer */
    *buffer_ptr = allocated_buffer;
@@ -1747,22 +1884,18 @@ bool ios_keyboard_start(char **buffer_ptr, size_t *size_ptr, size_t *ptr_ptr,
 
    /* Store the completion callback */
    app.keyboardCompletionCallback = ^(const char *text) {
-      input_driver_state_t *input_st = input_state_get_ptr();
-
       if (callback)
          callback(userdata, text);
 
       /* Clean up RetroArch's keyboard state, mirroring what the built-in keyboard does */
-      if (input_st)
-      {
-         RARCH_LOG("[iOS KB] cleaning up input state\n");
-         input_keyboard_line_free(input_st);
-         input_st->flags &= ~INP_FLAG_KB_MAPPING_BLOCKED;
-      }
+      RARCH_LOG("[iOS KB] cleaning up input state\n");
+      input_driver_keyboard_line_end();
    };
 
    /* Show the keyboard */
    [app.keyboardTextField becomeFirstResponder];
+   if (len)
+      [app.keyboardTextField selectAll:nil];
    return true;
 }
 

@@ -41,15 +41,23 @@ RETRO_BEGIN_DECLS
 #define FILE_PATH_REMAP_EXTENSION ".rmp"
 #define FILE_PATH_CHT_EXTENSION ".cht"
 #define FILE_PATH_SRM_EXTENSION ".srm"
+/* A session console's, by console + 1: the stem's suffix on a clash,
+ * and its save folder */
+#define FILE_PATH_CONSOLE_SAVE_SUFFIX " (P%u)"
+#define FILE_PATH_CONSOLE_SAVE_DIR "player%u"
 #define FILE_PATH_STATE_EXTENSION ".state"
 #define FILE_PATH_LPL_EXTENSION ".lpl"
+#define FILE_PATH_THUMBS_EXTENSION ".thumbs"
 #define FILE_PATH_PNG_EXTENSION ".png"
 #define FILE_PATH_RDB_EXTENSION ".rdb"
 #define FILE_PATH_INDEX_URL ".index"
 #define FILE_PATH_INDEX_DIRS_URL ".index-dirs"
 #define FILE_PATH_LOBBY_LIBRETRO_URL "http://lobby.libretro.com/"
+#if defined(HAVE_SSL)
+#define FILE_PATH_CORE_THUMBNAILS_URL "https://thumbnails.libretro.com"
+#else
 #define FILE_PATH_CORE_THUMBNAILS_URL "http://thumbnails.libretro.com"
-#define FILE_PATH_CORE_THUMBNAILPACKS_URL "http://thumbnailpacks.libretro.com"
+#endif
 #define FILE_PATH_SHADERS_GLSL_ZIP "shaders_glsl.zip"
 #define FILE_PATH_SHADERS_SLANG_ZIP "shaders_slang.zip"
 #define FILE_PATH_SHADERS_CG_ZIP "shaders_cg.zip"
@@ -72,6 +80,10 @@ RETRO_BEGIN_DECLS
 #define FILE_PATH_MAIN_CONFIG "retroarch.cfg"
 #define FILE_PATH_SALAMANDER_CONFIG "retroarch-salamander.cfg"
 #endif
+/* Salamander config key: the core salamander last launched, until that
+ * core's frontend has started. Still set at the next boot, it names a
+ * core that never came up. */
+#define SALAMANDER_CONFIG_PENDING_KEY "libretro_path_pending"
 #define FILE_PATH_BACKGROUND_IMAGE "bg.png"
 #define FILE_PATH_TTF_FONT "font.ttf"
 #define FILE_PATH_RUNTIME_EXTENSION ".lrtl"
@@ -91,7 +103,12 @@ RETRO_BEGIN_DECLS
 #define FILE_PATH_DEFAULT_OSK_OVERLAY "keyboards/US-101/US-101.cfg"
 #endif
 #define FILE_PATH_CORE_INFO_CACHE "core_info.cache"
+#define FILE_PATH_CORE_PROBE_CACHE "core_probe.cache"
 #define FILE_PATH_CORE_INFO_CACHE_REFRESH "core_info.refresh"
+
+/* sizes of zip plus decompression space required rounded up to nearest 50MB */
+#define ASSETS_ZIP_PLUS_DECOMPRESSION_SIZE 209715200 /* 200MB */
+#define DATABASE_RDB_ZIP_PLUS_DECOMPRESSION_SIZE 262144000 /* 250MB */
 
 #ifdef HAVE_LAKKA
  #ifdef HAVE_LAKKA_SERVER

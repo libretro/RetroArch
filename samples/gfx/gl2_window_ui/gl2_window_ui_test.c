@@ -1,0 +1,426 @@
+/* The gl2 driver's UI layers in another window, against a scripted GL
+ * and window context. Laid out at the window's size, the menu is drawn
+ * on that window's back buffer, with no offscreen image made and the
+ * main window's viewport left as it was. Laid out at another size, or
+ * with the window not drawn after all, the image carries it, and the
+ * menu's frame still runs once.
+ *
+ * Also a software frame's views through a preset with a screen in its
+ * own window: each view, the window's too, is written straight in, and
+ * the window draws what was written, with no copy out of the frame,
+ * and a view's texture takes its filter and wrap only when they move.
+ *
+ * And the overlay as a window's UI layer (Overlay on Touch Screen): it
+ * leaves the main window and is drawn in the window, once, with the
+ * window bound. */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../../../gfx/drivers/gl2.c"
+
+extern unsigned stub_menu_frames;
+extern unsigned stub_menu_bound;
+extern unsigned stub_bound_window;
+extern bool     stub_in_place_ok;
+extern unsigned stub_in_place_begins;
+extern unsigned stub_in_place_ends;
+extern bool     stub_in_place_flipped;
+extern unsigned stub_in_place_pos[8];
+extern unsigned stub_in_place_dims[8];
+extern unsigned stub_in_place_frame_h;
+extern unsigned stub_in_place_tex_dims;
+
+/* The scripted GL: framebuffers counted, the rest accepted */
+static unsigned fbos_made;
+
+static void fake_gen_framebuffers(GLsizei n, GLuint *ids)
+{
+   GLsizei i;
+   for (i = 0; i < n; i++)
+      ids[i] = 100 + ++fbos_made;
+}
+static void fake_delete_framebuffers(GLsizei n, const GLuint *ids)
+{ (void)n; (void)ids; }
+static void fake_bind_framebuffer(GLenum t, GLuint id) { (void)t; (void)id; }
+static void fake_framebuffer_texture_2d(GLenum a, GLenum b, GLenum c,
+      GLuint d, GLint e) { (void)a; (void)b; (void)c; (void)d; (void)e; }
+static GLenum fake_check_framebuffer_status(GLenum t)
+{ (void)t; return GL_FRAMEBUFFER_COMPLETE; }
+static void fake_use_program(GLuint p) { (void)p; }
+static void fake_uniform_matrix_4fv(GLint l, GLsizei c, GLboolean t,
+      const GLfloat *v) { (void)l; (void)c; (void)t; (void)v; }
+static void fake_uniform_1i(GLint l, GLint v) { (void)l; (void)v; }
+static void fake_bind_buffer(GLenum t, GLuint id) { (void)t; (void)id; }
+static void fake_buffer_data(GLenum t, GLsizeiptr s, const void *d,
+      GLenum u) { (void)t; (void)s; (void)d; (void)u; }
+static void fake_vertex_attrib_array(GLuint i) { (void)i; }
+static void fake_vertex_attrib_pointer(GLuint i, GLint s, GLenum t,
+      GLboolean n, GLsizei st, const void *p)
+{ (void)i; (void)s; (void)t; (void)n; (void)st; (void)p; }
+static void fake_blend_equation(GLenum m) { (void)m; }
+static void fake_blend_func_separate(GLenum a, GLenum b, GLenum c,
+      GLenum d) { (void)a; (void)b; (void)c; (void)d; }
+static void fake_active_texture(GLenum t) { (void)t; }
+static void fake_uniform_4f(GLint l, GLfloat a, GLfloat b, GLfloat c,
+      GLfloat d) { (void)l; (void)a; (void)b; (void)c; (void)d; }
+
+/* The preset: no earlier frames read */
+static void fake_shader_use(void *data, void *shader_data, unsigned index,
+      bool set_active)
+{ (void)data; (void)shader_data; (void)index; (void)set_active; }
+static unsigned fake_prev_textures(void *data) { (void)data; return 0; }
+
+#include "../gl2_pbo_readback/gl11_fakes.h"
+
+/* The scripted window context: what is bound, and what was presented */
+static unsigned presents;
+
+static bool fake_bind_gl(void *owner, video_window_native_t *window)
+{
+   (void)owner;
+   stub_bound_window = window ? (unsigned)(uintptr_t)window->state : 0;
+   return true;
+}
+static bool fake_present_gl(void *owner, video_window_native_t *window)
+{
+   (void)owner; (void)window;
+   presents++;
+   return true;
+}
+static void fake_destroy(void *owner, video_window_native_t *window)
+{ (void)owner; (void)window; }
+
+static gfx_ctx_window_driver_t test_windows;
+static gfx_ctx_driver_t        test_ctx;
+
+static int fails;
+
+#define CHECK(cond, what) do { \
+   if (cond) printf("  [ok]   %s\n", what); \
+   else { printf("  [FAIL] %s\n", what); fails++; } \
+} while (0)
+
+#define WIN_DIMS   VIDEO_SCALE_PACK(320, 240)
+#define OTHER_DIMS VIDEO_SCALE_PACK(400, 300)
+#define MAIN_DIMS  VIDEO_SCALE_PACK(640, 480)
+
+static gl2_t                 gl;
+static video_frame_info_t    vi;
+static video_windows_frame_t frame;
+
+/* Window 1 up at WIN_DIMS, the menu open and laid out for it at @dims */
+static void setup(unsigned dims, bool wait)
+{
+   struct gl2_window *win;
+   gl2_vv_target_drop(&gl, &gl.windows.ui_target, &gl.windows.ui);
+   memset(&gl, 0, sizeof(gl));
+   memset(&vi, 0, sizeof(vi));
+   memset(&frame, 0, sizeof(frame));
+   gl.ctx_driver               = &test_ctx;
+   gl.views.tried              = true;
+   gl.flags                   |= GL2_FLAG_MENU_TEXTURE_ENABLE
+      | GL2_FLAG_HAVE_FBO;
+   gl.vp.pos                   = VIDEO_POS_PACK(7, 9);
+   gl.vp.dims                  = VIDEO_SCALE_PACK(500, 400);
+   gl.windows.held.live        = 1u << 1;
+   win                         = &gl.windows.win[1];
+   win->native.state           = (void*)(uintptr_t)1;
+   win->native.configured      = true;
+   win->native.presentable     = true;
+   win->native.dims            = WIN_DIMS;
+   frame.ui[VIDEO_WINDOW_UI_MENU].window = 1;
+   frame.ui[VIDEO_WINDOW_UI_MENU].dims   = dims;
+   frame.ui[VIDEO_WINDOW_UI_MENU].wait   = wait;
+   frame.window_ui[1]          = VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU);
+   vi.windows                  = &frame;
+   vi.dims                     = MAIN_DIMS;
+   vi.menu_st_flags            = MENU_ST_FLAG_ALIVE;
+   fbos_made                   = 0;
+   presents                    = 0;
+   stub_menu_frames            = 0;
+   stub_menu_bound             = 0;
+   stub_bound_window           = 0;
+}
+
+/* The overlay's draws: how many, and with which window bound */
+static unsigned overlay_draws, overlay_window;
+static bool fake_overlay_coords(void *shader_data,
+      const struct video_coords *coords)
+{ (void)shader_data; (void)coords; return true; }
+static bool fake_overlay_mvp(void *shader_data, const void *mat)
+{
+   (void)shader_data; (void)mat;
+   overlay_draws++;
+   overlay_window = stub_bound_window;
+   return true;
+}
+
+static void test_overlay_layer(void)
+{
+   static shader_backend_t shader;
+   static GLfloat coords[8];
+   GLuint tex = 77;
+   unsigned away, draw;
+   bool in_main;
+
+   printf("[gl2_window_ui] the overlay as a window's layer\n");
+   setup(WIN_DIMS, false);
+   memset(&frame.ui[VIDEO_WINDOW_UI_MENU], 0, sizeof(frame.ui[0]));
+   frame.ui[VIDEO_WINDOW_UI_OVERLAY].window = 1;
+   frame.ui[VIDEO_WINDOW_UI_OVERLAY].dims   = WIN_DIMS;
+   frame.window_ui[1]       = VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY);
+   gl.flags                &= ~GL2_FLAG_MENU_TEXTURE_ENABLE;
+   shader.use               = fake_shader_use;
+   shader.set_coords        = fake_overlay_coords;
+   shader.set_mvp           = fake_overlay_mvp;
+   gl.shader                = &shader;
+   gl.overlays              = 1;
+   gl.overlay_tex           = &tex;
+   gl.overlay_vertex_coord  = coords;
+   gl.overlay_tex_coord     = coords;
+   gl.overlay_color_coord   = coords;
+   overlay_draws            = 0;
+
+   /* hidden: nothing to draw away */
+   away = gl2_window_ui_prepare(&gl, &vi, NULL, &draw, &in_main);
+   CHECK(away == VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY)
+         && !gl.windows.ui_direct && !draw,
+         "a hidden overlay is routed away with nothing drawn");
+
+   gl.flags |= GL2_FLAG_OVERLAY_ENABLE;
+   away = gl2_window_ui_prepare(&gl, &vi, NULL, &draw, &in_main);
+   CHECK(away == VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY),
+         "the overlay leaves the main window");
+   CHECK(gl.windows.ui_direct == VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_OVERLAY)
+         && !draw && !in_main, "it goes straight to the window");
+   CHECK(gl2_window_draw(&gl, &vi, 1, true), "the window is drawn");
+   CHECK(overlay_draws == 1 && overlay_window == 1,
+         "the overlay drawn once, with the window bound");
+   CHECK(!(gl.flags & GL2_FLAG_OVERLAY_FULLSCREEN),
+         "the overlay's own full-screen flag as it was");
+   CHECK(!stub_menu_frames, "no menu frame for it");
+   gl.overlays     = 0;
+   gl.overlay_tex  = NULL;
+}
+
+/* Two 16x16 views side by side, screen 1's in its own window */
+static void test_views_written(void)
+{
+   static uint32_t sw[32 * 16];
+   static shader_backend_t       shader;
+   static gl2_renderchain_data_t chain;
+   static video_views_layout_t   layout;
+   void *main_chains[RETRO_VIDEO_VIEWS_MAX];
+   void *win_chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   unsigned i;
+
+   printf("[gl2_window_ui] views written straight in, one in a window\n");
+   setup(WIN_DIMS, false);
+   shader.use               = fake_shader_use;
+   shader.get_prev_textures = fake_prev_textures;
+   gl.shader                = &shader;
+   gl.renderchain_data      = &chain;
+   gl.views.preset          = true;
+   gl.base_size             = 4;
+   vi.shader_active         = true;
+   vi.views.num_views       = 2;
+   for (i = 0; i < 2; i++)
+   {
+      vi.views.views[i].x      = i * 16;
+      vi.views.views[i].width  = 16;
+      vi.views.views[i].height = 16;
+      vi.views.views[i].screen = i;
+   }
+   frame.plan.separate_mask = 1u << 1;
+   memset(main_chains, 0, sizeof(main_chains));
+   memset(win_chains, 0, sizeof(win_chains));
+   memset(rects, 0, sizeof(rects));
+   main_chains[0] = &chain;
+   win_chains[1]  = &chain;
+
+   CHECK(gl2_views_write_wanted(&gl, &chain, &vi, false),
+         "a screen in its own window keeps the views written straight in");
+   gl.views.written = 0;
+   gl2_views_render(&gl, &vi, &layout, MAIN_DIMS, &gl.views.canvas,
+         main_chains, rects, false, false, true, sw, 32 * 4, false, 1);
+   CHECK(gl.views.written == 3u,
+         "the main window's draw writes the window's view too");
+   gl2_views_render(&gl, &vi, &layout, WIN_DIMS, &gl.views.canvas,
+         win_chains, rects, false, false, true, NULL, 0, false, 1);
+   CHECK(!gl.views.copy_fbo && !fbos_made,
+         "the window draws it as written, no copy out of the frame");
+   CHECK(gl.tex_info.tex == gl.texture[gl.tex_index],
+         "the frame's texture is the frame's again");
+
+   /* Not written: the window copies it out of the frame */
+   gl.views.written = 0;
+   gl2_views_render(&gl, &vi, &layout, WIN_DIMS, &gl.views.canvas,
+         win_chains, rects, false, false, true, NULL, 0, false, 1);
+   CHECK(gl.views.copy_fbo && fbos_made == 1,
+         "a view not written is copied out of the frame");
+
+   /* A slot's filter and wrap go in when made or when they move only */
+   gl.tex_min_filter = GL_LINEAR;
+   gl.tex_mag_filter = GL_LINEAR;
+   gl.wrap_mode      = GL_CLAMP_TO_EDGE;
+   gl2_views_slot(&gl, 0, &vi.views.views[0], 1, false, true);
+   gl11_tex_params = 0;
+   gl2_views_slot(&gl, 0, &vi.views.views[0], 1, false, true);
+   CHECK(!gl11_tex_params, "a slot's filter is not set again unchanged");
+   gl.tex_min_filter = GL_NEAREST;
+   gl.tex_mag_filter = GL_NEAREST;
+   gl2_views_slot(&gl, 0, &vi.views.views[0], 1, false, true);
+   CHECK(gl11_tex_params == 4, "it is set again once the preset's moves");
+}
+
+/* A hardware frame's two views through a GLSL preset whose first pass
+ * reads them in place: each drawn from the frame itself, no copy */
+static void test_views_in_place(void)
+{
+   static gl2_renderchain_data_t chain;
+   static video_views_layout_t   layout;
+   void *chains[RETRO_VIDEO_VIEWS_MAX];
+   video_views_rect_t rects[RETRO_VIDEO_VIEWS_MAX];
+   unsigned i;
+
+   printf("[gl2_window_ui] a hardware frame's views read in place\n");
+   setup(WIN_DIMS, false);
+   gl.shader                 = &gl_glsl_backend;
+   gl.renderchain_data       = &chain;
+   gl.views.preset           = true;
+   gl.base_size              = 4;
+   gl.flags                 |= GL2_FLAG_HW_RENDER_FBO_INIT;
+   gl.vertex_ptr             = vertexes;
+   gl.tex_info.tex           = 77;
+   gl.tex_info.input_size[0] = 32;
+   gl.tex_info.input_size[1] = 32;
+   gl.tex_info.tex_size[0]   = 64;
+   gl.tex_info.tex_size[1]   = 64;
+   vi.shader_active          = true;
+   vi.views.num_views        = 2;
+   for (i = 0; i < 2; i++)
+   {
+      vi.views.views[i].y      = i * 16;
+      vi.views.views[i].width  = 32;
+      vi.views.views[i].height = 16;
+      vi.views.views[i].screen = i;
+   }
+   memset(chains, 0, sizeof(chains));
+   memset(rects, 0, sizeof(rects));
+   chains[0] = chains[1] = &chain;
+   stub_in_place_ok     = true;
+   stub_in_place_begins = stub_in_place_ends = 0;
+
+   gl2_views_render(&gl, &vi, &layout, MAIN_DIMS, &gl.views.canvas,
+         chains, rects, false, false, true, NULL, 0, false, 1);
+   CHECK(stub_in_place_begins == 2 && stub_in_place_ends == 2,
+         "each view's draw reads in place, and gives the pass back");
+   CHECK(stub_in_place_pos[0] == VIDEO_POS_PACK(0, 0)
+         && stub_in_place_pos[1] == VIDEO_POS_PACK(0, 16)
+         && stub_in_place_dims[1] == VIDEO_SCALE_PACK(32, 16),
+         "at each view's rectangle");
+   CHECK(stub_in_place_flipped && stub_in_place_frame_h == 32
+         && stub_in_place_tex_dims == VIDEO_SCALE_PACK(64, 64),
+         "of the frame bottom up, in its texture");
+   CHECK(!gl.views.copy_fbo && !fbos_made && !gl.views.copies,
+         "no copy is made");
+   CHECK(!gl.views.in_place_tex && gl.tex_info.tex == 77,
+         "the frame's texture is the frame's again");
+
+   /* Without it, the copies */
+   stub_in_place_ok     = false;
+   stub_in_place_begins = 0;
+   gl2_views_render(&gl, &vi, &layout, MAIN_DIMS, &gl.views.canvas,
+         chains, rects, false, false, true, NULL, 0, false, 1);
+   CHECK(!stub_in_place_begins && gl.views.copy_fbo,
+         "a pass that can't read in place has its views copied");
+}
+
+int main(void)
+{
+   unsigned away, draw;
+   bool in_main;
+   struct video_viewport vp;
+
+   __rglgen_glGenFramebuffers         = fake_gen_framebuffers;
+   __rglgen_glDeleteFramebuffers      = fake_delete_framebuffers;
+   __rglgen_glBindFramebuffer         = fake_bind_framebuffer;
+   __rglgen_glFramebufferTexture2D    = fake_framebuffer_texture_2d;
+   __rglgen_glCheckFramebufferStatus  = fake_check_framebuffer_status;
+   __rglgen_glUseProgram              = fake_use_program;
+   __rglgen_glUniformMatrix4fv        = fake_uniform_matrix_4fv;
+   __rglgen_glUniform1i               = fake_uniform_1i;
+   __rglgen_glBindBuffer              = fake_bind_buffer;
+   __rglgen_glBufferData              = fake_buffer_data;
+   __rglgen_glEnableVertexAttribArray = fake_vertex_attrib_array;
+   __rglgen_glDisableVertexAttribArray = fake_vertex_attrib_array;
+   __rglgen_glVertexAttribPointer     = fake_vertex_attrib_pointer;
+   __rglgen_glBlendEquation           = fake_blend_equation;
+   __rglgen_glBlendFuncSeparate       = fake_blend_func_separate;
+   __rglgen_glUniform4f               = fake_uniform_4f;
+   __rglgen_glActiveTexture           = fake_active_texture;
+   test_windows.bind_gl               = fake_bind_gl;
+   test_windows.present_gl            = fake_present_gl;
+   test_windows.destroy               = fake_destroy;
+   test_ctx.windows                   = &test_windows;
+
+   printf("[gl2_window_ui] menu laid out at its window's size\n");
+   setup(WIN_DIMS, false);
+   away = gl2_window_ui_prepare(&gl, &vi, NULL, &draw, &in_main);
+   CHECK(away == VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU),
+         "the menu leaves the main window");
+   CHECK(!draw && !in_main, "no image is drawn for it");
+   CHECK(gl.windows.ui_direct == VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU),
+         "it goes straight to the window");
+   CHECK(!fbos_made && !gl.windows.ui.fbo, "no offscreen image is made");
+   vp = gl.vp;
+   CHECK(gl2_window_draw(&gl, &vi, 1, true), "the window is drawn");
+   CHECK(stub_menu_frames == 1, "the menu's frame ran once");
+   CHECK(stub_menu_bound == 1, "with the window bound");
+   CHECK(presents == 1 && !stub_bound_window,
+         "the window presented, the main window bound again");
+   CHECK(!memcmp(&vp, &gl.vp, sizeof(vp)),
+         "the main window's viewport is as it was");
+   CHECK(!gl.windows.ui_window && !gl.windows.ui_direct,
+         "nothing is left for a fallback");
+   CHECK(!fbos_made, "still no offscreen image");
+
+   printf("[gl2_window_ui] menu laid out at another size\n");
+   setup(OTHER_DIMS, false);
+   away = gl2_window_ui_prepare(&gl, &vi, NULL, &draw, &in_main);
+   CHECK(draw == VIDEO_WINDOW_UI_BIT(VIDEO_WINDOW_UI_MENU) && !in_main,
+         "the image carries it");
+   CHECK(!gl.windows.ui_direct, "not drawn straight to the window");
+   CHECK(fbos_made == 1, "the image is made");
+
+   printf("[gl2_window_ui] window not drawn after all\n");
+   setup(WIN_DIMS, false);
+   gl2_window_ui_prepare(&gl, &vi, NULL, &draw, &in_main);
+   CHECK(gl2_window_ui_fallback(&gl, &vi),
+         "the main window shows the menu instead");
+   CHECK(stub_menu_frames == 1 && !stub_menu_bound,
+         "its frame ran once, on the main window's image");
+   CHECK(fbos_made == 1, "the image is made only now");
+   CHECK(!gl.windows.ui_direct, "the direct layers are spent");
+
+   printf("[gl2_window_ui] window not drawn, its layer waiting\n");
+   setup(WIN_DIMS, true);
+   gl2_window_ui_prepare(&gl, &vi, NULL, &draw, &in_main);
+   CHECK(!gl2_window_ui_fallback(&gl, &vi), "nothing goes to the main window");
+   CHECK(!stub_menu_frames && !fbos_made, "nor is anything drawn");
+
+   test_overlay_layer();
+   gl2_vv_target_drop(&gl, &gl.windows.ui_target, &gl.windows.ui);
+   test_views_written();
+   test_views_in_place();
+   if (fails)
+   {
+      printf("[gl2_window_ui] %d failure(s)\n", fails);
+      return 1;
+   }
+   printf("[gl2_window_ui] all passed\n");
+   return 0;
+}
