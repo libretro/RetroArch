@@ -5018,6 +5018,8 @@ static struct
    uint16_t halves;                /* bit u: user u's touchpad halves are buttons */
    uint16_t work;                  /* ... or a macro playing, or halves: the poll has remap work for user u */
    uint16_t ident16[MAX_USERS];    /* bit n: the RetroPad's n-th is mapped to itself */
+   uint16_t moved16[MAX_USERS];    /* bit n: ... is mapped onto another button or an axis */
+   uint8_t  axes_moved[MAX_USERS]; /* bit n: axis n is mapped onto another axis or a button */
 } input_remap_kept;
 
 INPUT_NOINLINE static void input_remap_kept_make(void)
@@ -5036,14 +5038,29 @@ INPUT_NOINLINE static void input_remap_kept_make(void)
    {
       const unsigned *row = settings->uints.input_remap_ids[user];
       uint16_t ident      = 0;
+      uint16_t moved      = 0;
+      uint8_t  axes_moved = 0;
       if (memcmp(row, unmapped_row, sizeof(unmapped_row)))
          differ |= (uint16_t)(1u << user);
       if (settings->uints.input_touchpad[user] == INPUT_TOUCHPAD_HALVES)
          halves |= (uint16_t)(1u << user);
       for (id = 0; id < RARCH_FIRST_CUSTOM_BIND; id++)
+      {
          if (row[id] == id)
             ident |= (uint16_t)(1u << id);
-      input_remap_kept.ident16[user] = ident;
+         else if (row[id] != RARCH_UNMAPPED)
+            moved |= (uint16_t)(1u << id);
+      }
+      for (id = 0; id < 8; id++)
+      {
+         unsigned to = row[RARCH_FIRST_CUSTOM_BIND + id];
+         if (     to != RARCH_FIRST_CUSTOM_BIND + id
+               && to != RARCH_UNMAPPED)
+            axes_moved |= (uint8_t)(1u << id);
+      }
+      input_remap_kept.ident16[user]    = ident;
+      input_remap_kept.moved16[user]    = moved;
+      input_remap_kept.axes_moved[user] = axes_moved;
    }
    input_remap_kept.rows_differ = differ;
    input_remap_kept.halves      = halves;
@@ -19470,10 +19487,34 @@ void input_driver_poll(void)
                if (joypad)
                {
                   unsigned k;
-                  /* Only the gamepad mapper reads a button's pressure;
-                   * the keyboard mapper takes the presses alone. */
-                  bool remap_pressure = (device != RETRO_DEVICE_KEYBOARD);
-                  int32_t ret = input_state_wrap(
+                  /* What the mapper below reads of the pad besides the
+                   * presses: a button's pressure only where it is
+                   * remapped (the keyboard mapper takes the presses
+                   * alone), a stick's axes only where one is. A
+                   * stick nothing reads is not read. */
+                  uint16_t remap_pressure = 0;
+                  uint8_t  remap_axes     = 0;
+                  int32_t ret;
+
+                  if (device == RETRO_DEVICE_KEYBOARD)
+                  {
+                     const unsigned *keys =
+                        settings->uints.input_keymapper_ids[i];
+                     for (k = 0; k < 8; k++)
+                        if (keys[RARCH_FIRST_CUSTOM_BIND + k] != RETROK_UNKNOWN)
+                           remap_axes |= (uint8_t)(1u << k);
+                  }
+                  else
+                  {
+                     /* (made already, unless an accessibility
+                      * override answered for the work first) */
+                     if (!input_remap_kept.valid)
+                        input_remap_kept_make();
+                     remap_pressure = input_remap_kept.moved16[i];
+                     remap_axes     = input_remap_kept.axes_moved[i];
+                  }
+
+                  ret = input_state_wrap(
                         input_st->current_driver,
                         input_st->current_data,
                         joypad,
@@ -19488,8 +19529,6 @@ void input_driver_poll(void)
                      bool pressed = (ret & (1 << k)) != 0;
                      const struct retro_keybind *bind =
                         &input_config_binds[i][k];
-                     unsigned remap_k =
-                        settings->uints.input_remap_ids[i][k];
 
                      if (pressed)
                         BIT256_SET_PTR(p_new_state, k);
@@ -19497,18 +19536,13 @@ void input_driver_poll(void)
                      /* A button bound to an axis (a trigger) has a
                       * pressure before it counts as pressed, which is
                       * past the axis threshold: a remap carries it
-                      * from 0, as the button's own read does. Short
-                      * of the press only the remap reads it, so the
-                      * axis is read only for a button that is
-                      * remapped. */
-                     if (     remap_pressure
+                      * from 0, as the button's own read does. */
+                     if (     ((remap_pressure >> k) & 1)
                            && RETRO_KEYBIND_VALID(bind)
                            && (pressed
-                              || (     (remap_k != k)
-                                    && (remap_k != RARCH_UNMAPPED)
-                                    && (     bind->joyaxis != AXIS_NONE
-                                          || joypad_info[i].auto_binds[k].joyaxis
-                                             != AXIS_NONE))))
+                              || bind->joyaxis != AXIS_NONE
+                              || joypad_info[i].auto_binds[k].joyaxis
+                                 != AXIS_NONE))
                      {
                         int16_t   val =
                            input_joypad_analog_button(
@@ -19531,6 +19565,8 @@ void input_driver_poll(void)
                   {
                      int16_t stick_x = 0;
                      int16_t stick_y = 0;
+                     if (!((remap_axes >> (k * 4)) & 0x0F))
+                        continue;
                      if (input_joypad_analog_stick(
                               input_analog_dpad_mode,
                               input_st->port_deadzone[i][0],
