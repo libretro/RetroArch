@@ -561,6 +561,8 @@ typedef struct gl3
     * thread_update_driver_state(), and reading the setting there races
     * the menu writing it. */
    bool frame_menu_linear_filter;
+   /* 1 << TEXTURE_GPU_FORMAT_BCn for each one uploadable as-is */
+   uint16_t texture_bc_formats;
 } gl3_t;
 
 typedef struct gl3_video_shader_ctx_init
@@ -4478,6 +4480,17 @@ static void *gl3_init(const video_info_t *video)
 #endif
    RARCH_LOG("[GLCore] Views copied by %s.\n", gl->views.copy_image
          ? "glCopyImageSubData" : "framebuffer blits");
+
+   /* Block-compressed upload support, asked of the extension list once
+    * here rather than walked again for every DDS image loaded */
+   if (gl_check_capability(GL_CAPS_TEX_BC1))
+      gl->texture_bc_formats |= 1u << TEXTURE_GPU_FORMAT_BC1;
+   if (gl_check_capability(GL_CAPS_TEX_BC2))
+      gl->texture_bc_formats |= 1u << TEXTURE_GPU_FORMAT_BC2;
+   if (gl_check_capability(GL_CAPS_TEX_BC3))
+      gl->texture_bc_formats |= 1u << TEXTURE_GPU_FORMAT_BC3;
+   if (gl_check_capability(GL_CAPS_TEX_BC7))
+      gl->texture_bc_formats |= 1u << TEXTURE_GPU_FORMAT_BC7;
 
 #ifdef _WIN32
    if (   string_is_equal(vendor,   "Microsoft Corporation"))
@@ -10281,12 +10294,9 @@ static bool gl3_supports_texture_format(void *data,
       case TEXTURE_GPU_FORMAT_BC1:
       case TEXTURE_GPU_FORMAT_BC2:
       case TEXTURE_GPU_FORMAT_BC3:
-         return gl_query_extension("EXT_texture_compression_s3tc")
-             || gl_query_extension("ANGLE_texture_compression_dxt5")
-             || gl_query_extension("EXT_texture_compression_dxt1");
       case TEXTURE_GPU_FORMAT_BC7:
-         return gl_query_extension("ARB_texture_compression_bptc")
-             || gl_query_extension("EXT_texture_compression_bptc");
+         return data && (((const gl3_t*)data)->texture_bc_formats
+               & (1u << fmt));
       default:
          break;
    }

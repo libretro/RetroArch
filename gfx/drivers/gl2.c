@@ -9432,6 +9432,17 @@ static void *gl2_init(const video_info_t *video)
       }
    }
 
+   /* Block-compressed upload support, asked of the extension list once
+    * here rather than walked again for every DDS image loaded */
+   if (gl_check_capability(GL_CAPS_TEX_BC1))
+      gl->texture_bc_formats |= 1u << TEXTURE_GPU_FORMAT_BC1;
+   if (gl_check_capability(GL_CAPS_TEX_BC2))
+      gl->texture_bc_formats |= 1u << TEXTURE_GPU_FORMAT_BC2;
+   if (gl_check_capability(GL_CAPS_TEX_BC3))
+      gl->texture_bc_formats |= 1u << TEXTURE_GPU_FORMAT_BC3;
+   if (gl_check_capability(GL_CAPS_TEX_BC7))
+      gl->texture_bc_formats |= 1u << TEXTURE_GPU_FORMAT_BC7;
+
    if (!renderchain_gl2_init_first(&gl->renderchain_data))
    {
       RARCH_ERR("[GL] Renderchain could not be initialized.\n");
@@ -10954,12 +10965,8 @@ static bool gl2_supports_texture_format(void *data,
       case TEXTURE_GPU_FORMAT_BC1:
       case TEXTURE_GPU_FORMAT_BC2:
       case TEXTURE_GPU_FORMAT_BC3:
-         return gl_query_extension("EXT_texture_compression_s3tc")
-             || gl_query_extension("ANGLE_texture_compression_dxt5")
-             || gl_query_extension("EXT_texture_compression_dxt1");
       case TEXTURE_GPU_FORMAT_BC7:
-         return gl_query_extension("ARB_texture_compression_bptc")
-             || gl_query_extension("EXT_texture_compression_bptc");
+         return gl && (gl->texture_bc_formats & (1u << fmt));
       default:
          break;
    }

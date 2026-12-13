@@ -162,6 +162,8 @@ struct gl2
    struct gl_media_shader *media_shader;
    struct gl_media_pool *media_pool;
    unsigned media_pool_capabilities;
+   /* 1 << TEXTURE_GPU_FORMAT_BCn for each one uploadable as-is */
+   uint16_t texture_bc_formats;
    uintptr_t media_last_texture;
    uint64_t media_shader_frame;
    bool media_shader_enabled;
