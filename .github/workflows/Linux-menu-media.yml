@@ -64,6 +64,13 @@ jobs:
         run: |
           python3 samples/menu/rgui_media/run.py --c89 --video-decoder 0 samples/menu/rgui_media/fixture.mp4
           python3 samples/menu/rgui_media/run.py --c89 --video-decoder 3 samples/menu/rgui_media/fixture.mp4
+      - name: PIX16 file-browser movies, pictures and external launches
+        run: |
+          python3 samples/menu/rgui_media/run.py --c89 --driver pix16 samples/menu/rgui_media/fixture.mp4
+          python3 samples/menu/rgui_media/run.py --c89 --external --external-settings --driver pix16 samples/menu/rgui_media/fixture.mp4
+          python3 samples/menu/rgui_media/run.py --c89 --continuous --driver pix16 samples/menu/rgui_media/fixture.mp4
+          ffmpeg -v error -y -f lavfi -i color=c=orange:s=64x64 -frames:v 1 -threads 1 "$RUNNER_TEMP/pix16.png"
+          python3 samples/menu/rgui_media/run.py --c89 --browser-image --driver pix16 "$RUNNER_TEMP/pix16.png"
       - name: Real MaterialUI file-browser playback controls
         run: python3 samples/menu/rgui_media/run.py --c89 --cadence-hz 30 --driver materialui samples/menu/rgui_media/fixture.mp4
       - name: Real XMB file-browser playback controls
@@ -352,7 +359,7 @@ jobs:
           cp libretro-common/samples/formats/audio_transfer_tracks/fixtures/aac-mp4.bin samples/menu/rgui_media/audio-tracks.mp4
           cp libretro-common/samples/formats/audio_transfer_tracks/fixtures/flac.bin samples/menu/rgui_media/audio-tracks.webm
           for movie in samples/menu/rgui_media/audio-tracks.mp4 samples/menu/rgui_media/audio-tracks.webm; do
-            for driver in rgui ozone materialui xmb; do
+            for driver in rgui ozone materialui xmb pix16; do
               MEDIA_TEST_AUDIO_TRACKS=1 python3 samples/menu/rgui_media/run.py --driver "$driver" "$movie"
             done
           done
@@ -384,6 +391,7 @@ jobs:
           ffmpeg -v error -y -f lavfi -i color=c=red:s=64x64 -frames:v 1 -threads 1 "$RUNNER_TEMP/cover.png"
           ffmpeg -v error -y -i "$RUNNER_TEMP/music.flac" -i "$RUNNER_TEMP/cover.png" -map 0:a -map 1:v -c copy -disposition:v attached_pic "$RUNNER_TEMP/music-art.flac"
           python3 samples/menu/texture_media/music_art_fixtures.py "$RUNNER_TEMP/music.wav" "$RUNNER_TEMP/cover.png" "$RUNNER_TEMP"
+          python3 samples/menu/rgui_media/run.py --driver pix16 "$RUNNER_TEMP/music.flac"
           for driver in rgui ozone materialui xmb; do
             MEDIA_TEST_MUSIC=1 python3 samples/menu/rgui_media/run.py --driver "$driver" "$RUNNER_TEMP/music.wav"
             MEDIA_TEST_MUSIC=1 MEDIA_TEST_MUSIC_ART=1 python3 samples/menu/rgui_media/run.py --driver "$driver" "$RUNNER_TEMP/music-art.flac"

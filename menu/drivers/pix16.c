@@ -45,6 +45,10 @@
 
 #include "../menu_driver.h"
 #include "../menu_input.h"
+#include "../menu_media_controls.h"
+#include "../menu_media_browser.h"
+#include "../menu_dirwalk.h"
+#include "../../gfx/font_driver.h"
 #include "../../gfx/gfx_animation.h"
 #include "../../gfx/gfx_display.h"
 #include "../../msg_hash_lbl_str.h"
@@ -421,6 +425,15 @@ typedef struct
    bool resume;                       /* reopen after the core downloader */
 } pix16_wiz_t;
 
+typedef struct pix16_media_view
+{
+   uintptr_t texture;
+   unsigned dims;
+   uint8_t flags;
+   bool active, available, missing;
+   char title[NAME_MAX_LENGTH];
+} pix16_media_view_t;
+
 typedef struct
 {
    /* long labels: still for a second, then they scroll left */
@@ -436,6 +449,14 @@ typedef struct
    retro_time_t logo_t0;
    retro_time_t boot_go_t0;   /* button pressed on the logo: flash, then go */
 
+   menu_media_controls_t media;
+   gfx_thumbnail_t media_image, media_secondary;
+   font_data_t *media_font;
+   pix16_media_view_t media_views[3], media_view;
+   retro_atomic_int_t media_states[3];
+   unsigned media_dims;
+   bool media_active, media_reopen, media_blank;
+   char media_title[NAME_MAX_LENGTH];
    uint16_t *fb;              /* PIX16_FB_WIDTH * PIX16_FB_HEIGHT */
    uint16_t *slide_old;       /* the tab being left */
    uint16_t *upload;          /* packed view when it is narrower; the
@@ -9341,6 +9362,193 @@ static void pix16_launch_effect(pix16_t *pix, float t)
    pix->launch_fx_in_upload = true;
 }
 
+/* The polling owner publishes values; the render thread never reads a
+ * thumbnail session or a menu path while it can be replaced. */
+static void pix16_media_publish(pix16_t *pix)
+{
+   pix16_media_view_t view;
+   unsigned slot, i;
+   memset(&view, 0, sizeof(view));
+   view.active = pix->media_active;
+   view.available = retro_atomic_load_acquire_int(&pix->media_image.status)
+      == GFX_THUMBNAIL_STATUS_AVAILABLE;
+   view.missing = retro_atomic_load_acquire_int(&pix->media_image.status) == GFX_THUMBNAIL_STATUS_MISSING;
+   view.texture = pix->media_image.texture;
+   view.dims = pix->media_image.dims;
+   view.flags = pix->media_image.flags;
+   strlcpy(view.title, pix->media_title, sizeof(view.title));
+   for (slot = 0; slot < 3; slot++)
+      if (retro_atomic_cas_int(&pix->media_states[slot], 0, 1)) break;
+   if (slot == 3) return;
+   pix->media_views[slot] = view;
+   for (i = 0; i < 3; i++)
+      if (i != slot) retro_atomic_cas_int(&pix->media_states[i], 2, 0);
+   retro_atomic_store_release_int(&pix->media_states[slot], 2);
+}
+
+static void pix16_media_close(pix16_t *pix, bool reset)
+{
+   menu_media_controls_context_reset(&pix->media, reset);
+   if (retro_atomic_load_acquire_int(&pix->media_image.status) == GFX_THUMBNAIL_STATUS_PENDING
+         || retro_atomic_load_acquire_int(&pix->media_secondary.status) == GFX_THUMBNAIL_STATUS_PENDING)
+      gfx_thumbnail_cancel_pending_requests();
+   gfx_thumbnail_reset(&pix->media_image);
+   gfx_thumbnail_reset(&pix->media_secondary);
+   if (!reset) pix->media_active = false;
+   pix16_media_publish(pix);
+   pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+}
+
+static bool pix16_media_open(pix16_t *pix)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   if (!menu_media_open_selected_file(menu_st, &pix->media_image,
+            &pix->media_secondary, pix->media_title, sizeof(pix->media_title)))
+      return false;
+   if (!*pix->media_title && menu_st->thumbnail_path_data)
+      strlcpy(pix->media_title, path_basename(menu_st->thumbnail_path_data->content_path), sizeof(pix->media_title));
+   pix->media_active = true;
+   pix->media_reopen = false;
+   pix->boot_active = false;
+   pix->screen_prompt = false;
+   pix->flags &= ~PIX16_FLAG_BOOT_PENDING;
+   pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+   return true;
+}
+
+static void pix16_media_settings_show(void *user)
+{
+   pix16_t *pix = (pix16_t*)user;
+   pix->media_active = true;
+   pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+}
+
+static void pix16_media_settings_hide(void *user)
+{
+   pix16_t *pix = (pix16_t*)user;
+   pix->media_active = false;
+   pix16_media_publish(pix);
+   pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+}
+
+static void pix16_media_update(pix16_t *pix, unsigned dims)
+{
+   menu_input_pointer_t pointer;
+   int64_t now = menu_driver_get_current_time();
+   struct menu_state *menu_st = menu_state_get_ptr();
+   /* Pix16 has no list cache to restore the cursor after the settings
+    * page's asynchronous browser refresh. */
+   if (pix->media.settings_open && !menu_dirwalk_pending()
+         && !MENU_ENTRIES_NEEDS_REFRESH(menu_st))
+   {
+      file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+      file_list_t *list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+      if (stack && stack->size == pix->media.settings_depth && list
+            && pix->media.settings_selection < list->size
+            && (uintptr_t)stack->list[stack->size - 1].path == pix->media.settings_parent)
+         menu_st->selection_ptr = pix->media.settings_selection;
+   }
+   menu_media_controls_settings_iterate(&pix->media);
+   if (pix->media_reopen && pix->media_active) pix16_media_open(pix);
+   if (!pix->media_active && !pix->media.settings_open) return;
+   if (!VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
+      dims = VIDEO_SCALE_PACK(PIX16_FB_WIDTH, PIX16_FB_HEIGHT);
+   pix->media_dims = dims;
+   menu_input_get_pointer_state(&pointer);
+   pointer.pos = VIDEO_POS_PACK(VIDEO_POS_X(pointer.pos) * VIDEO_SCALE_W(dims) / PIX16_FB_WIDTH,
+         VIDEO_POS_Y(pointer.pos) * VIDEO_SCALE_H(dims) / PIX16_FB_HEIGHT);
+   pix->media.settings_user = pix;
+   pix->media.settings_show = pix16_media_settings_show;
+   pix->media.settings_hide = pix16_media_settings_hide;
+   pix->media.statusbar_height = VIDEO_SCALE_H(dims) / 20;
+   menu_media_controls_thumbnail(&pix->media, &pix->media_image,
+         &pix->media_secondary, pix->media_active,
+         VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims), &pointer, now);
+   gfx_thumbnail_animate(&pix->media_image, now);
+   gfx_thumbnail_animate(&pix->media_secondary, now);
+   gfx_thumbnail_flush_requests();
+   pix16_media_publish(pix);
+}
+
+static void pix16_media_quad(gfx_display_t *display, void *userdata,
+      unsigned dims, int y, unsigned height, float level)
+{
+   float color[16];
+   unsigned i;
+   for (i = 0; i < 16; i++) color[i] = i % 4 == 3 ? 1.0f : level;
+   gfx_display_draw_quad(display, userdata, dims, 0, y,
+         VIDEO_SCALE_PACK(VIDEO_SCALE_W(dims), height), dims, color, NULL);
+}
+
+static bool pix16_media_frame(pix16_t *pix, video_frame_info_t *info)
+{
+   gfx_display_t *display = disp_get_ptr();
+   video_driver_state_t *video = video_state_get_ptr();
+   pix16_media_view_t *view = &pix->media_view;
+   gfx_thumbnail_t image;
+   unsigned i, dims = info->dims, w = VIDEO_SCALE_W(dims), h = VIDEO_SCALE_H(dims);
+   unsigned bar;
+   bool bars;
+   for (i = 0; i < 3; i++)
+      if (retro_atomic_cas_int(&pix->media_states[i], 2, 3))
+      {
+         *view = pix->media_views[i];
+         retro_atomic_store_release_int(&pix->media_states[i], 0);
+         break;
+      }
+   if (!view->active) return false;
+   menu_media_controls_frame(&pix->media);
+   if (view->missing) menu_driver_media_startup_ready(menu_driver_media_startup_token());
+   if (!display->dispctx) return true;
+   if (video->current_video && video->current_video->set_viewport)
+      video->current_video->set_viewport(video->data, dims, true, false);
+   if (display->dispctx->blend_begin) display->dispctx->blend_begin(info->userdata);
+   pix16_media_quad(display, info->userdata, dims, 0, h, 0.0f);
+   bars = !pix->media.view.statusbars_hidden;
+   bar = bars ? h / 20 : 0;
+   if (view->available && view->texture)
+   {
+      gfx_thumbnail_init_blank(&image);
+      image.texture = view->texture; image.dims = view->dims;
+      image.flags = view->flags; image.alpha = 1.0f;
+      retro_atomic_store_release_int(&image.status, GFX_THUMBNAIL_STATUS_AVAILABLE);
+      gfx_thumbnail_draw_shader(info->userdata, dims, &image, 0, (float)bar,
+            VIDEO_SCALE_PACK(w, h - 2 * bar), GFX_THUMBNAIL_ALIGN_CENTRE,
+            1.0f, 1.0f, NULL);
+      menu_driver_media_startup_ready(menu_driver_media_startup_token());
+   }
+   if (bars)
+   {
+      pix16_media_quad(display, info->userdata, dims, 0, bar, 0.12f);
+      pix16_media_quad(display, info->userdata, dims, (int)(h - bar), bar, 0.12f);
+      if (pix->media_font)
+         gfx_display_draw_text(pix->media_font, view->title,
+               (float)bar, bar * 0.8f, dims, 0xffffffffU,
+               TEXT_ALIGN_LEFT, bar * 0.65f / pix->media_font->size,
+               false, 0.0f, false);
+   }
+   menu_media_controls_draw(&pix->media, display, info->userdata, dims, pix->media_font);
+   if (display->dispctx->blend_end) display->dispctx->blend_end(info->userdata);
+   if (video->current_video && video->current_video->set_viewport)
+      video->current_video->set_viewport(video->data, dims, false, true);
+   return true;
+}
+
+static bool pix16_media_wheel(void *data, int notches)
+{
+   pix16_t *pix = (pix16_t*)data;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_entry_t entry;
+   unsigned steps;
+   if (!pix || !pix->media_active || !notches) return false;
+   steps = notches < 0 ? (unsigned)(-(notches + 1)) + 1 : (unsigned)notches;
+   MENU_ENTRY_INITIALIZE(entry);
+   while (steps--)
+      generic_menu_entry_action(pix, &entry, menu_st->selection_ptr,
+            notches > 0 ? MENU_ACTION_UP : MENU_ACTION_DOWN);
+   return true;
+}
+
 static void pix16_render(void *data, unsigned dims, bool is_idle)
 {
    pix16_t *pix               = (pix16_t*)data;
@@ -9353,11 +9561,19 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
 
    if (!pix || !pix->fb)
       return;
+   pix16_media_update(pix, dims);
+   if (pix->media_active)
+   {
+      pix16_apply_size(pix);
+      pix->view_x = pix->view_y = 0;
+      pix->view_w = PIX16_FB_WIDTH; pix->view_h = PIX16_FB_HEIGHT;
+      return;
+   }
    pix16_load_settings(pix);
 
    /* first run: the question comes up over the first thing drawn,
     * a first-run asset prompt included */
-   if (!pix->screen_asked)
+   if (!pix->screen_asked && !pix->media.settings_open)
       pix->screen_prompt = true;
 
    /* First time the menu comes up with nothing running: open the
@@ -9855,6 +10071,19 @@ static void pix16_set_texture(void *data)
    if (!pix || !pix->fb)
       return;
 
+   if (pix->media_active)
+   {
+      static const uint32_t transparent = 0;
+      if (!pix->media_blank && video_st->poke && video_st->poke->set_texture_frame)
+      {
+         video_st->poke->set_texture_frame(video_st->data, &transparent, true,
+               VIDEO_SCALE_PACK(1, 1), 1.0f);
+         pix->media_blank = true;
+      }
+      return;
+   }
+   pix->media_blank = false;
+
    if (menu_driver_media_startup_token())
    {
       memset(pix->fb, 0, PIX16_FB_WIDTH * PIX16_FB_HEIGHT * sizeof(uint16_t));
@@ -9912,7 +10141,7 @@ static void pix16_frame(void *data, video_frame_info_t *video_info)
 {
    pix16_t *pix                   = (pix16_t*)data;
    video_driver_state_t *video_st = video_state_get_ptr();
-   (void)video_info;
+   if (pix && pix16_media_frame(pix, video_info)) return;
    /* widescreen with no game: the menu fills the whole screen whatever
     * the aspect ratio setting is (that one is for the games) */
    if (     pix && pix->wide_cfg && !pix16_content_running()
@@ -9960,6 +10189,11 @@ static void *pix16_init(void **userdata, bool video_is_threaded)
       pix->boot_enabled = settings && settings->bools.menu_pix16_boot_screen;
       pix16_load_settings(pix);
    }
+   gfx_thumbnail_init_blank(&pix->media_image);
+   gfx_thumbnail_init_blank(&pix->media_secondary);
+   retro_atomic_int_init(&pix->media_states[0], 0);
+   retro_atomic_int_init(&pix->media_states[1], 0);
+   retro_atomic_int_init(&pix->media_states[2], 0);
    pix16_groups_load();
    pix->picker_host = PIX16_TOP_NONE;
    pix16_clip_reset(pix);
@@ -10005,6 +10239,9 @@ static void pix16_free(void *data)
    pix16_t *pix = (pix16_t*)data;
    if (!pix)
       return;
+   pix16_media_close(pix, false);
+   font_driver_free(pix->media_font);
+   pix->media_font = NULL;
    pix16_art_free_all(pix);
    free(pix->grid_map);
    pix->grid_map = NULL;
@@ -10043,6 +10280,9 @@ static void pix16_context_reset(void *data, bool is_threaded)
 
    if (!p_disp->dispctx)
       gfx_display_init_first_driver(p_disp, is_threaded);
+   pix->media_font = gfx_display_font_file(p_disp, config_get_ptr()->paths.path_font,
+         24.0f, is_threaded);
+   if (pix->media_active) pix->media_reopen = true;
    video_driver_monitor_reset();
    p_disp->framebuf_dims  = VIDEO_SCALE_PACK(PIX16_FB_WIDTH, PIX16_FB_HEIGHT);
    p_disp->framebuf_pitch = PIX16_FB_WIDTH * sizeof(uint16_t);
@@ -10055,7 +10295,12 @@ static void pix16_context_reset(void *data, bool is_threaded)
 
 static void pix16_context_destroy(void *data)
 {
-   (void)data;
+   pix16_t *pix = (pix16_t*)data;
+   if (!pix) return;
+   pix16_media_close(pix, true);
+   pix->media_blank = false;
+   font_driver_free(pix->media_font);
+   pix->media_font = NULL;
 }
 
 static void pix16_populate_entries(void *data, const char *path,
@@ -10076,6 +10321,8 @@ static int pix16_environ(enum menu_environ_cb type, void *data,
    pix16_t *pix = (pix16_t*)userdata;
    if (!pix)
       return -1;
+   if (type == MENU_ENVIRON_QUERY_FULLSCREEN_THUMBNAILS)
+      return pix->media_active ? 0 : -1;
    if (type == MENU_ENVIRON_RESET_HORIZONTAL_LIST)
    {
       RARCH_LOG("[pix16] Playlists changed: rebuilding the systems screen.\n");
@@ -10117,7 +10364,11 @@ static void pix16_navigation_set(void *data, bool scroll)
 {
    pix16_t *pix = (pix16_t*)data;
    if (pix)
+   {
+      if (pix->media_active && !menu_media_controls_settings_active(&pix->media))
+         pix16_media_open(pix);
       pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+   }
 }
 
 /* ------------------------------------------------------------------
@@ -10482,6 +10733,24 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
       size_t i, enum menu_action action)
 {
    pix16_t *pix = (pix16_t*)userdata;
+
+   if (pix && pix->media_active)
+   {
+      if (action == MENU_ACTION_CANCEL || action == MENU_ACTION_SELECT)
+      {
+         pix16_media_close(pix, false);
+         return MENU_ACTION_NOOP;
+      }
+      if (menu_media_controls_action(&pix->media, action, menu_driver_get_current_time()))
+         return MENU_ACTION_NOOP;
+      if (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN
+            || action == MENU_ACTION_LEFT || action == MENU_ACTION_RIGHT)
+         return generic_menu_entry_action(userdata, entry, i, action);
+      return MENU_ACTION_NOOP;
+   }
+   if (pix && !menu_media_controls_settings_active(&pix->media)
+         && (action == MENU_ACTION_OK || action == MENU_ACTION_SELECT || action == MENU_ACTION_START)
+         && pix16_media_open(pix)) return MENU_ACTION_NOOP;
 
    /* the launch swirl owns the screen until it hands over */
    if (pix && pix->swirl_active)
@@ -11326,6 +11595,15 @@ static int pix16_pointer_up(void *data, unsigned x, unsigned y, unsigned ptr,
    (void)entry;
    (void)action;
 
+   if (pix && pix->media_active)
+   {
+      unsigned dims = pix->media_dims;
+      if (menu_media_controls_release(&pix->media,
+               x * VIDEO_SCALE_W(dims) / PIX16_FB_WIDTH,
+               y * VIDEO_SCALE_H(dims) / PIX16_FB_HEIGHT, menu_driver_get_current_time()))
+         return 0;
+      return -1;
+   }
    if (!pix || !pix->empty_show)
       return -1;
    if (     gesture != MENU_INPUT_GESTURE_TAP
@@ -11386,5 +11664,5 @@ menu_ctx_driver_t menu_ctx_pix16 = {   pix16_set_texture,
    NULL,                               /* pointer_down */
    pix16_pointer_up,                   /* pointer_up */
    pix16_menu_entry_action,
-   NULL                                /* wheel_scroll */
+   pix16_media_wheel                    /* wheel_scroll */
 };

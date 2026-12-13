@@ -470,3 +470,6 @@ samples/record/nvenc_frontend/resolve_fragment.c
 samples/gfx/gfx_thumbnail_preview/preview_audio_feed_test_ac3
 
 /samples/gfx/gfx_thumbnail_preview/preview_m4a_load.h
+
+/samples/menu/pix16_media/pix16_media_test
+/samples/menu/pix16_media/pix16_media_test.exe

@@ -9612,7 +9612,8 @@ bool menu_driver_media_can_open(const char *path)
          && !strstr(path, "://") && !path_contains_compressed_file(path)
          && audio_driver_mixer_extension_supported(path_get_extension(path))
          && (string_is_equal(ident, "ozone") || string_is_equal(ident, "xmb")
-            || string_is_equal(ident, "rgui") || string_is_equal(ident, "glui"));
+            || string_is_equal(ident, "rgui") || string_is_equal(ident, "glui")
+            || string_is_equal(ident, "pix16"));
 #endif
    type = image_texture_get_type(path);
    return !(type == IMAGE_TYPE_NONE || type == IMAGE_TYPE_DDS
@@ -9621,7 +9622,8 @@ bool menu_driver_media_can_open(const char *path)
             ? !settings->bools.multimedia_builtin_mediaplayer_enable
             : !settings->bools.multimedia_builtin_imageviewer_enable)
          || (!string_is_equal(ident, "ozone") && !string_is_equal(ident, "xmb")
-            && !string_is_equal(ident, "rgui") && !string_is_equal(ident, "glui")));
+            && !string_is_equal(ident, "rgui") && !string_is_equal(ident, "glui")
+            && !string_is_equal(ident, "pix16")));
 }
 
 /* Queues @path to be shown selected in its directory once the menu is

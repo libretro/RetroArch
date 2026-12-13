@@ -3736,6 +3736,14 @@ static void gdi_set_texture_frame(void *data,
    if (!gdi || !frame || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims) || !pitch)
       return;
 
+   /* A software menu can yield composition to its textured media viewer
+    * with an empty overlay. Do not opaque-blit that pixel over the view. */
+   if (rgb32 && dims == VIDEO_SCALE_PACK(1, 1) && !*(const uint32_t*)frame)
+   {
+      gdi->menu_source = NULL;
+      return;
+   }
+
    if ((size_t)pitch > (size_t)-1 / VIDEO_SCALE_H(dims))
       return;
    required = (size_t)pitch * (size_t)VIDEO_SCALE_H(dims);
