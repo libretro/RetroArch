@@ -179,6 +179,22 @@ static bool adv(unsigned c, retro_link_port_t *h, uint64_t local, uint64_t safe,
    return true;
 }
 
+/* Whether console c's one-entry advance is not grantable, held at bound by
+ * a port of console peer */
+static bool fx_blocked(unsigned c, retro_link_port_t *h, uint64_t local, uint64_t safe,
+      uint64_t request, uint64_t bound, unsigned peer)
+{
+   struct retro_link_wait w;
+   struct retro_link_wait *list = &w;
+   struct link_bus_blocker why;
+   fx_wait(&w, h, local, safe, request, false);
+   if (advm(c, &w, 1))
+      return false;
+   memset(&why, 0xff, sizeof(why));
+   return    link_bus_blocked_by(fx_bus, c, &list, 1, &why)
+          && why.bound == bound && why.peer_console == peer;
+}
+
 static uint64_t fx_max(uint64_t a, uint64_t b) { return a > b ? a : b; }
 
 /* Every port of console c at tick t of its own (the frame-end tick when end) */
@@ -5233,6 +5249,202 @@ static void reply_only_grows_past_reserve(void)
    fx_free();
 }
 
+static void reply_only_peer_runs_to_own_promise(void)
+{
+   uint64_t g = 0;
+   fx_two(61440, 61440);
+   fx_begin();
+   fx_starts();
+   CHECK(fx_blocked(0, fx_h[0][0], 0, 1000, 900, 0, 1));
+   fx_free();
+
+   fx_reply_two();
+   fx_begin();
+   fx_starts();
+   CHECK(adv(0, fx_h[0][0], 0, 1000, 900, &g, NULL) && g == 900);
+   fx_free();
+}
+
+static void reply_only_bound_at_unanswered_stamp(void)
+{
+   struct link_bus_sent j[3];
+   uint64_t g = 0;
+   fx_reply_two();
+   fx_begin();
+   fx_starts();
+   CHECK(adv(0, fx_h[0][0], 0, 500, 0, NULL, NULL));
+   CHECK(snd(0, 0, 500, 1, "q", 1));
+   CHECK(fx_blocked(0, fx_h[0][0], 0, 1000, 800, 500, 1));
+   CHECK(adv(0, fx_h[0][0], 0, 1000, 500, &g, NULL) && g == 500);
+   CHECK(adv(1, fx_h[1][0], 0, 600, 501, NULL, NULL));
+   CHECK(rcv(1, 0));
+   CHECK(snd(1, 0, 501, 0, "a", 1));
+   CHECK(link_bus_journal(fx_bus, j, 3) == 2 && j[1].stamp == 600);
+   CHECK(adv(0, fx_h[0][0], 500, 1000, 800, &g, NULL) && g == 800);
+   fx_free();
+}
+
+/* Questions stamped 200, 100 and 300, sent in that order: the earliest
+ * holds console 0, and once console 1 is handed it and answers, the next */
+static void reply_only_bound_at_earliest_owed(void)
+{
+   uint64_t g = 0;
+   fx_reply_two();
+   fx_begin();
+   fx_starts();
+   CHECK(adv(0, fx_h[0][0], 0, 100, 0, NULL, NULL));
+   CHECK(snd(0, 0, 200, 1, "q", 1));
+   CHECK(snd(0, 0, 100, 1, "r", 1));
+   CHECK(snd(0, 0, 300, 1, "s", 1));
+   CHECK(fx_blocked(0, fx_h[0][0], 0, 1000, 150, 100, 1));
+   CHECK(adv(1, fx_h[1][0], 0, 150, 101, NULL, NULL));
+   CHECK(rcv(1, 0));
+   CHECK(snd(1, 0, 101, 0, "a", 1));
+   CHECK(adv(0, fx_h[0][0], 0, 1000, 200, &g, NULL) && g == 200);
+   CHECK(fx_blocked(0, fx_h[0][0], 200, 1000, 201, 200, 1));
+   fx_free();
+}
+
+/* The question at 100 lies below console 1's promise, which holds */
+static void reply_only_bound_never_below_promise(void)
+{
+   uint64_t g = 0;
+   fx_reply_two();
+   fx_begin();
+   fx_starts();
+   CHECK(adv(0, fx_h[0][0], 0, 100, 0, NULL, NULL));
+   CHECK(snd(0, 0, 100, 1, "q", 1));
+   CHECK(adv(1, fx_h[1][0], 0, 700, 0, NULL, NULL));
+   CHECK(adv(0, fx_h[0][0], 0, 1000, 700, &g, NULL) && g == 700);
+   CHECK(fx_blocked(0, fx_h[0][0], 700, 1000, 701, 700, 1));
+   fx_free();
+}
+
+/* Console 1 owes console 2 alone, so it holds console 2 and not console 0 */
+static void reply_only_bound_per_sender(void)
+{
+   uint64_t g = 0;
+   fx_reply_three();
+   fx_begin();
+   fx_starts();
+   CHECK(adv(2, fx_h[2][0], 0, 300, 0, NULL, NULL));
+   CHECK(snd(2, 0, 300, 1, "q", 1));
+   CHECK(adv(2, fx_h[2][0], 0, 1000, 0, NULL, NULL));
+   CHECK(adv(0, fx_h[0][0], 0, 1000, 0, NULL, NULL));
+   CHECK(adv(0, fx_h[0][0], 0, 1000, 900, &g, NULL) && g == 900);
+   CHECK(fx_blocked(2, fx_h[2][0], 0, 1000, 900, 300, 1));
+   fx_free();
+}
+
+/* Console 1 is handed five questions. With all five answered it holds
+ * console 0 no more; with one left, at its promise, as without the flag. */
+static void reply_only_unanswered_bounds_as_today(void)
+{
+   uint64_t g = 0;
+   unsigned answers, i;
+   for (answers = 5; answers >= 4; answers--)
+   {
+      fx_reply_two();
+      fx_begin();
+      fx_starts();
+      CHECK(adv(0, fx_h[0][0], 0, 100, 0, NULL, NULL));
+      for (i = 1; i <= 5; i++)
+         CHECK(snd(0, 0, i * 100, 1, "q", 1));
+      CHECK(adv(0, fx_h[0][0], 0, 1000, 0, NULL, NULL));
+      CHECK(adv(1, fx_h[1][0], 0, 600, 501, NULL, NULL));
+      for (i = 0; i < 5; i++)
+         CHECK(rcv(1, 0));
+      for (i = 0; i < answers; i++)
+         CHECK(snd(1, 0, 501, 0, "a", 1));
+      if (answers == 5)
+         CHECK(adv(0, fx_h[0][0], 0, 1000, 900, &g, NULL) && g == 900);
+      else
+      {
+         CHECK(fx_blocked(0, fx_h[0][0], 0, 1000, 900, 600, 1));
+         CHECK(adv(1, fx_h[1][0], 0, 800, 0, NULL, NULL));
+         CHECK(fx_blocked(0, fx_h[0][0], 0, 1000, 900, 800, 1));
+      }
+      fx_free();
+   }
+}
+
+/* An answer never lands below a peer's grant, even when the replier's
+ * promise instant fell behind the owed question's: after renumbering
+ * past a first-frame grant, after a non-conforming safe < local, or
+ * after a skipped frame-end publish. */
+static void reply_only_answer_never_lands_below_grant(void)
+{
+   uint64_t g = 0, t = 0;
+
+   /* 1. Renumbering after a past-edge grant (first frame, span_valid false) */
+   fx_reply_two();
+   fx_begin();
+   fx_starts();
+   CHECK(adv(0, fx_h[0][0], 0, 1500, 0, NULL, NULL));
+   CHECK(snd(0, 0, 1500, 1, "q", 1));
+   CHECK(adv(0, fx_h[0][0], 0, 1501, 0, NULL, NULL));
+   CHECK(adv(1, fx_h[1][0], 0, 1501, 1501, &g, NULL) && g == 1501);
+   CHECK(rcv(1, 0));
+   frame();
+   link_bus_renumbered(fx_bus, 1);
+   fx_begin();
+   CHECK(adv(0, fx_h[0][0], 1024, 1501, 1500, &g, NULL) && g == 1500);
+   CHECK(adv(1, fx_h[1][0], 100, 100, 100, NULL, NULL));
+   CHECK(snd(1, 0, 100, 0, "a", 1));
+   CHECK(!rcv(0, 0));
+   CHECK(adv(0, fx_h[0][0], 1500, 1501, 1501, &g, NULL) && g == 1501);
+   CHECK(link_bus_recv(fx_bus, 0, fx_h[0][0], &t, NULL, NULL, NULL) && t == 1500);
+   CHECK(counts().low_stamp == 1);
+   fx_free();
+
+   /* 2. Non-conforming safe_tick < local_tick: grant passes promise */
+   fx_reply_two();
+   fx_begin();
+   fx_starts();
+   CHECK(adv(0, fx_h[0][0], 0, 500, 0, NULL, NULL));
+   CHECK(snd(0, 0, 500, 1, "q", 1));
+   CHECK(adv(0, fx_h[0][0], 0, 500, 500, &g, NULL) && g == 500);
+   CHECK(adv(1, fx_h[1][0], 0, 400, 0, NULL, NULL));
+   CHECK(adv(1, fx_h[1][0], 600, 400, 600, &g, NULL) && g == 600);
+   CHECK(rcv(1, 0));
+   CHECK(snd(1, 0, 400, 0, "a", 1));
+   CHECK(!rcv(0, 0));
+   CHECK(adv(0, fx_h[0][0], 500, 501, 501, &g, NULL) && g == 501);
+   CHECK(link_bus_recv(fx_bus, 0, fx_h[0][0], &t, NULL, NULL, NULL) && t == 500);
+   CHECK(counts().low_stamp == 1);
+   fx_free();
+
+   /* 3. Skipped frame-end publish after a past-edge grant */
+   fx_reply_two();
+   fx_run_frame();
+   fx_begin();
+   fx_starts();
+   CHECK(adv(0, fx_h[0][0], 2048, 2048, 2048, NULL, NULL));
+   link_bus_frame_end(fx_bus, 0);
+   link_bus_frame_end(fx_bus, 1); /* console 1 skips frame-end publish */
+   link_bus_step_end(fx_bus);
+   fx_begin();
+   CHECK(adv(0, fx_h[0][0], 2048, 3500, 2048, NULL, NULL));
+   CHECK(snd(0, 0, 3500, 1, "q", 1));
+   CHECK(adv(0, fx_h[0][0], 2048, 3501, 2048, NULL, NULL));
+   CHECK(adv(1, fx_h[1][0], 2048, 3501, 3501, &g, NULL) && g == 3501);
+   CHECK(rcv(1, 0));
+   CHECK(adv(1, fx_h[1][0], 3500, 3600, 3501, NULL, NULL));
+   CHECK(adv(0, fx_h[0][0], 3072, 3501, 3072, NULL, NULL));
+   link_bus_frame_end(fx_bus, 0);
+   link_bus_frame_end(fx_bus, 1); /* skips again with anchor 3500, promise 3600 */
+   link_bus_step_end(fx_bus);
+   fx_begin();
+   CHECK(adv(0, fx_h[0][0], 3072, 3501, 3500, &g, NULL) && g == 3500);
+   CHECK(adv(1, fx_h[1][0], 3500, 3600, 3500, NULL, NULL));
+   CHECK(snd(1, 0, 3600, 0, "a", 1));
+   CHECK(!rcv(0, 0));
+   CHECK(adv(0, fx_h[0][0], 3500, 3501, 3501, &g, NULL) && g == 3501);
+   CHECK(link_bus_recv(fx_bus, 0, fx_h[0][0], &t, NULL, NULL, NULL) && t == 3500);
+   CHECK(counts().low_stamp == 1);
+   fx_free();
+}
+
 static const struct
 {
    const char *name;
@@ -5364,7 +5576,14 @@ static const struct
    { "reply_only_answers_earliest_first",    reply_only_answers_earliest_first },
    { "reply_only_refuses_other_port",        reply_only_refuses_other_port },
    { "reply_only_refuses_broadcast_on_three", reply_only_refuses_broadcast_on_three },
-   { "reply_only_grows_past_reserve",        reply_only_grows_past_reserve }
+   { "reply_only_grows_past_reserve",        reply_only_grows_past_reserve },
+   { "reply_only_peer_runs_to_own_promise",  reply_only_peer_runs_to_own_promise },
+   { "reply_only_bound_at_unanswered_stamp", reply_only_bound_at_unanswered_stamp },
+   { "reply_only_bound_at_earliest_owed",    reply_only_bound_at_earliest_owed },
+   { "reply_only_bound_never_below_promise", reply_only_bound_never_below_promise },
+   { "reply_only_bound_per_sender",          reply_only_bound_per_sender },
+   { "reply_only_unanswered_bounds_as_today", reply_only_unanswered_bounds_as_today },
+   { "reply_only_answer_never_lands_below_grant", reply_only_answer_never_lands_below_grant }
 };
 
 int main(void)

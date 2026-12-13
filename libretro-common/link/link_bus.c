@@ -1038,7 +1038,9 @@ static const struct retro_link_port *link_bus_next_peer(const struct retro_link_
  * RETRO_LINK_UNBOUNDED when no peer bounds p. A peer whose tick at its edge
  * is not known holds p at that edge's instant, or at its promise's if a
  * frame that ended with no frame-end publish left it earlier; a held or
- * silent one holds nobody. A peer bounds p from the pair's join instant and
+ * silent one holds nobody. A reply-only peer holds p only while it owes p
+ * an answer, and no earlier than the earliest message from p it has not
+ * answered, handed or not. A peer bounds p from the pair's join instant and
  * before its cut. */
 static uint64_t link_bus_bound(const struct retro_link_port *p,
       const struct retro_link_port **by)
@@ -1061,6 +1063,17 @@ static uint64_t link_bus_bound(const struct retro_link_port *p,
          uint64_t was = link_bus_when(q->last_since, q->last_anchor, q->promise);
          if (was < at)
             at = was;
+      }
+      if (link_bus_replies(q))
+      {
+         unsigned which;
+         if (!link_bus_first_asked(q, p, LINK_BUS_ASKED_HANDED | LINK_BUS_ASKED_UNHANDED, &which))
+            continue;
+         if (link_bus_instant_before(at, rate, q->asked[which].at, q->asked[which].rate))
+         {
+            at   = q->asked[which].at;
+            rate = q->asked[which].rate;
+         }
       }
       early = (k->flags & LINK_BUS_LINK_JOIN)
          && link_bus_instant_before(at, rate, k->join, k->join_rate);
@@ -2177,6 +2190,7 @@ bool link_bus_send(link_bus_t *b, unsigned console, retro_link_port_t *h, uint64
    unsigned cell = 0, n, index, which = 0;
    uint64_t at, from_at;
    size_t i;
+   bool raised = false;
    if (b)
       p = link_bus_call(b, console, h);
    if (!p || len > RETRO_LINK_MAX_PAYLOAD || (!buf && len))
@@ -2189,8 +2203,6 @@ bool link_bus_send(link_bus_t *b, unsigned console, retro_link_port_t *h, uint64
    }
    if (to != RETRO_LINK_BROADCAST && (to > p->seen || to == link_bus_index(b, p)))
       return false;
-   /* No landing check: a message handed out landed below the grant, which
-    * never passes the promise, and the stamp is raised to the promise */
    if (     link_bus_replies(p) && (!(q = link_bus_target(b, p, to))
          || !link_bus_first_asked(p, q, LINK_BUS_ASKED_HANDED, &which)))
    {
@@ -2215,14 +2227,27 @@ bool link_bus_send(link_bus_t *b, unsigned console, retro_link_port_t *h, uint64
 
    if (p->promise_valid && tick < p->promise)
    {
-      tick = p->promise;
-      b->counts.low_stamp++;
+      tick   = p->promise;
+      raised = true;
    }
+   /* Keep an answer at or after the question's instant, which bounded the
+    * peer; renumbering, a skipped publish or safe < local can put p->promise
+    * earlier than that instant. */
+   if (link_bus_replies(p))
+   {
+      const struct link_bus_asked *a = &p->asked[which];
+      if (link_bus_instant_before(link_bus_instant(p, tick), p->rate, a->at, a->rate))
+      {
+         tick   = link_bus_onto(p, a->at, a->rate, true);
+         raised = true;
+      }
+      link_bus_unask(p, which);
+   }
+   if (raised)
+      b->counts.low_stamp++;
    if (!p->sent || tick > p->last_stamp)
       p->last_stamp = tick;
    p->sent = true;
-   if (link_bus_replies(p))
-      link_bus_unask(p, which);
    at      = link_bus_instant(p, tick);
    from_at = link_bus_instant(p, p->local);
 

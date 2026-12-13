@@ -49,7 +49,7 @@ typedef struct link_bus link_bus_t;
 struct link_bus_counts            /* per call; blocks is never saved or compared */
 {
    uint64_t lowered_promise;        /* repair: a lower promise ignored */
-   uint64_t low_stamp;              /* repair: a stamp raised to the promise */
+   uint64_t low_stamp;              /* repair: a stamp raised to the promise or answered message */
    uint64_t request_past_promise;   /* repair: request granted as the promise */
    uint64_t request_past_frame_end; /* repair: request granted as the frame-end tick */
    uint64_t request_past_earliest;  /* repair: request granted as an advance_multi's earliest promise */
