@@ -7866,6 +7866,7 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
          }
          break;
       case RARCH_MENU_CTL_DEINIT:
+         menu_displaylist_filebrowser_deinit();
          if (menu_media_launch_browsing || (menu_driver_media_startup_token() & 1))
             menu_driver_media_open(NULL);
          if (     menu_st->driver_ctx
@@ -9345,7 +9346,8 @@ int generic_menu_entry_action(
          break;
    }
 
-   if (MENU_ENTRIES_NEEDS_REFRESH(menu_st) && selection_buf_size)
+   if (MENU_ENTRIES_NEEDS_REFRESH(menu_st) && selection_buf_size
+         && !menu_displaylist_filebrowser_busy())
    {
       /* The action handler dispatched above is free to tear the menu
        * down and build it again from scratch - a menu or video reinit,
@@ -9393,7 +9395,7 @@ int generic_menu_entry_action(
                   selection_buf->list[old_selection].path);
             keep_cursor = true;
          }
-         if (menu_dirwalk_preview_active()
+         if ((menu_dirwalk_preview_active() || menu_displaylist_filebrowser_pending())
                && old_selection < old_size
                && selection_buf->list[old_selection].path)
          {
@@ -9767,7 +9769,8 @@ static enum menu_action menu_driver_media_launch(struct menu_state *menu_st,
          menu_media_launch_browsing = true;
       return MENU_ACTION_NOOP;
    }
-   if (menu_dirwalk_pending() || MENU_ENTRIES_NEEDS_REFRESH(menu_st))
+   if (menu_dirwalk_pending() || menu_displaylist_filebrowser_pending()
+         || MENU_ENTRIES_NEEDS_REFRESH(menu_st))
       return action;
    if (menu_st->driver_ctx->populate_entries)
    {
@@ -9976,6 +9979,7 @@ bool menu_driver_iterate(
    gfx_music_player_reap();
 #endif
    menu_dirwalk_poll();
+   menu_displaylist_filebrowser_poll();
    if (menu_st->frame_work)
       menu_driver_frame_work(menu_st, p_disp, settings, current_time);
    action = menu_driver_media_launch(menu_st, action);

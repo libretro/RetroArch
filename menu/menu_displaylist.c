@@ -211,6 +211,39 @@ static struct menu_displaylist_state menu_displist_st = {
    FILEBROWSER_NONE /* filebrowser_types */
 };
 
+/* Main-thread owner of an unfinished SMB menu. Publication moves the list;
+ * driver nodes and callbacks are never built or released on a worker. */
+typedef struct menu_filebrowser_rows
+{
+   struct menu_filebrowser_rows *next;
+   struct string_list source;
+   file_list_t list;
+   struct menu_file_browser_stem *stems;
+   size_t stem_cap;
+   size_t index;
+   size_t depth;
+   char *path;
+   char *exts;
+   char *label;
+   menu_search_terms_t search;
+   unsigned type_default;
+   unsigned type_data;
+   unsigned extension_mode;
+   unsigned count;
+   enum filebrowser_enums browser_type;
+   bool hidden;
+   bool media;
+   bool images;
+   bool filter;
+   bool requested;
+   bool seeded;
+   bool ready;
+   bool extensions;
+} menu_filebrowser_rows_t;
+
+static menu_filebrowser_rows_t *menu_filebrowser_rows;
+static menu_filebrowser_rows_t *menu_filebrowser_retired;
+
 extern struct key_desc key_descriptors[RARCH_MAX_KEYS];
 
 enum filebrowser_enums filebrowser_get_type(void)
@@ -454,7 +487,13 @@ static bool menu_displaylist_playlist_within_budget(void *ud)
 static void menu_displaylist_dirwalk_refresh(unsigned tag)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
-   (void)tag;
+   if (tag == MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE
+         && menu_filebrowser_rows && !menu_filebrowser_rows->seeded
+         && menu_dirwalk_result_size() > MENU_FILEBROWSER_ROW_BATCH * 2)
+   {
+      menu_filebrowser_rows->requested = true;
+      return;
+   }
    menu_st->flags            |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH
                               |  MENU_ST_FLAG_PREVENT_POPULATE;
 }
@@ -599,6 +638,380 @@ static void filebrowser_prepend_vulkan_driver_system(file_list_t *list)
 }
 #endif
 
+static int filebrowser_append_row(file_list_t *info_list,
+      const char *source_path, int attr, unsigned type_default,
+      enum menu_displaylist_ctl_state type,
+      enum filebrowser_enums filebrowser_type, bool path_is_compressed,
+      bool builtin_mediaplayer_enable, bool builtin_imageviewer_enable,
+      const menu_search_terms_t *search_terms)
+{
+   bool dir_only_mode;
+   enum msg_hash_enums enum_idx      = MSG_UNKNOWN;
+   enum rarch_content_type path_type = RARCH_CONTENT_NONE;
+   enum msg_file_type file_type      = FILE_TYPE_NONE;
+   const char *file_path             = source_path;
+
+   if (!file_path || !*file_path)
+      return 0;
+
+   dir_only_mode      = (   filebrowser_type == FILEBROWSER_SELECT_DIR
+                         || filebrowser_type == FILEBROWSER_SCAN_DIR);
+
+   if (dir_only_mode && attr != RARCH_DIRECTORY)
+      return 0;
+
+   if (!path_is_compressed)
+   {
+      file_path = path_basename_nocompression(file_path);
+      if (!file_path || !*file_path)
+         return 0;
+   }
+
+   if (search_terms)
+   {
+      size_t j;
+      bool skip_entry = false;
+
+      for (j = 0; j < search_terms->size; j++)
+      {
+         const char *search_term = search_terms->terms[j];
+         if (search_term && *search_term
+             && !compat_strcasestr(file_path, search_term))
+         {
+            skip_entry = true;
+            break;
+         }
+      }
+
+      if (skip_entry)
+         return 0;
+   }
+
+   if (attr == RARCH_DIRECTORY)
+   {
+      return menu_entries_append(info_list, file_path, "",
+            MENU_ENUM_LABEL_FILE_BROWSER_DIRECTORY,
+            FILE_TYPE_DIRECTORY, 0, 0, NULL) ? 1 : -1;
+   }
+
+   /* Resolve base file type */
+   switch (attr)
+   {
+      case RARCH_COMPRESSED_ARCHIVE:
+         file_type = FILE_TYPE_CARCHIVE;
+         break;
+      case RARCH_COMPRESSED_FILE_IN_ARCHIVE:
+         file_type = FILE_TYPE_IN_CARCHIVE;
+         break;
+      case RARCH_PLAIN_FILE:
+      default:
+         file_type = (filebrowser_type == FILEBROWSER_SELECT_VIDEO_FONT)
+               ? FILE_TYPE_VIDEO_FONT
+               : (enum msg_file_type)type_default;
+
+         if (   type == DISPLAYLIST_CORES_DETECTED
+             && path_is_compressed_file(file_path))
+            file_type = FILE_TYPE_CARCHIVE;
+         break;
+   }
+
+   path_type = path_is_media_type(file_path);
+
+   if (filebrowser_type == FILEBROWSER_SELECT_COLLECTION)
+      file_type = FILE_TYPE_PLAYLIST_COLLECTION;
+
+   /* Content Location picks media files as scan content */
+   if (     (builtin_mediaplayer_enable || builtin_imageviewer_enable)
+         && filebrowser_type != FILEBROWSER_MANUAL_SCAN_DIR)
+   {
+      switch (path_type)
+      {
+         case RARCH_CONTENT_MUSIC:
+#if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined(HAVE_AUDIOMIXER)
+            if (builtin_mediaplayer_enable)
+               file_type = FILE_TYPE_MUSIC;
+#endif
+            break;
+         case RARCH_CONTENT_MOVIE:
+#if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined(HAVE_WEBMPLAYER)
+            if (builtin_mediaplayer_enable)
+               file_type = FILE_TYPE_MOVIE;
+#endif
+            break;
+         case RARCH_CONTENT_IMAGE:
+#if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
+            if (builtin_imageviewer_enable && type != DISPLAYLIST_IMAGES)
+               file_type = FILE_TYPE_IMAGEVIEWER;
+            else
+               file_type = FILE_TYPE_IMAGE;
+#endif
+            if (filebrowser_type == FILEBROWSER_SELECT_IMAGE)
+               file_type = FILE_TYPE_IMAGE;
+            break;
+         default:
+            break;
+      }
+   }
+
+   switch (file_type)
+   {
+      case FILE_TYPE_MOVIE:
+         enum_idx = MENU_ENUM_LABEL_FILE_BROWSER_MOVIE_OPEN;
+         break;
+      case FILE_TYPE_MUSIC:
+         enum_idx = MENU_ENUM_LABEL_FILE_BROWSER_MUSIC_OPEN;
+         break;
+      case FILE_TYPE_IMAGE:
+         enum_idx = MENU_ENUM_LABEL_FILE_BROWSER_IMAGE;
+         break;
+      case FILE_TYPE_IMAGEVIEWER:
+         enum_idx = MENU_ENUM_LABEL_FILE_BROWSER_IMAGE_OPEN_WITH_VIEWER;
+         break;
+      default:
+         break;
+   }
+
+   return menu_entries_append(info_list, file_path, "",
+         enum_idx, file_type, 0, 0, NULL) ? 1 : -1;
+}
+
+static void menu_filebrowser_rows_free(menu_filebrowser_rows_t *rows)
+{
+   free(rows->source.elems);
+   file_list_deinitialize(&rows->list);
+   free(rows->stems);
+   free(rows->path);
+   free(rows->exts);
+   free(rows->label);
+   free(rows);
+}
+
+void menu_displaylist_filebrowser_cancel(void)
+{
+   menu_filebrowser_rows_t *rows = menu_filebrowser_rows;
+   if (!rows)
+      return;
+   menu_filebrowser_rows = NULL;
+   rows->next = menu_filebrowser_retired;
+   menu_filebrowser_retired = rows;
+}
+
+static void menu_filebrowser_rows_reap(void)
+{
+   menu_filebrowser_rows_t *rows = menu_filebrowser_retired;
+   unsigned n = 0;
+   retro_perf_tick_t mark;
+   if (!rows)
+      return;
+   mark = CPU_FEATURES_MARK();
+   while (n++ < MENU_FILEBROWSER_ROW_BATCH)
+   {
+      if (!(n & 15) && CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - mark) >= 1000)
+         break;
+      if (rows->index < rows->source.size)
+         free(rows->source.elems[rows->index++].data);
+      else if (rows->list.size)
+         file_list_pop(&rows->list, NULL);
+      else
+      {
+         menu_filebrowser_retired = rows->next;
+         menu_filebrowser_rows_free(rows);
+         break;
+      }
+   }
+}
+
+void menu_displaylist_filebrowser_deinit(void)
+{
+   menu_displaylist_filebrowser_cancel();
+   while (menu_filebrowser_retired)
+      menu_filebrowser_rows_reap();
+}
+
+static bool menu_filebrowser_search_matches(const menu_search_terms_t *a,
+      const menu_search_terms_t *b)
+{
+   size_t i;
+   if (a->size != (b ? b->size : 0))
+      return false;
+   for (i = 0; i < a->size; i++)
+      if (strcmp(a->terms[i], b->terms[i]))
+         return false;
+   return true;
+}
+
+static bool menu_filebrowser_rows_current(void)
+{
+   menu_filebrowser_rows_t *rows = menu_filebrowser_rows;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   file_list_t *stack = menu_st->entries.list
+      ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
+   settings_t *settings = config_get_ptr();
+   if (!rows)
+      return false;
+   if (!stack || !stack->size || stack->size != rows->depth
+         || !string_is_equal(stack->list[stack->size - 1].path, rows->path)
+         || !string_is_equal(stack->list[stack->size - 1].label, rows->label)
+         || filebrowser_get_type() != rows->browser_type
+         || settings->uints.menu_file_browser_extension_display != rows->extension_mode
+         || !menu_filebrowser_search_matches(&rows->search, menu_entries_search_get_terms()))
+   {
+      menu_displaylist_filebrowser_cancel();
+      return false;
+   }
+   return true;
+}
+
+bool menu_displaylist_filebrowser_busy(void)
+{
+   return menu_filebrowser_rows_current() && menu_filebrowser_rows->requested
+      && !menu_filebrowser_rows->ready;
+}
+
+bool menu_displaylist_filebrowser_pending(void)
+{
+   return menu_filebrowser_rows && menu_filebrowser_rows->requested;
+}
+
+static bool menu_filebrowser_rows_match(menu_filebrowser_rows_t *rows,
+      const char *path, const char *exts, const char *label,
+      unsigned type_default, unsigned type_data, bool hidden,
+      bool media, bool images, bool filter, const menu_search_terms_t *search)
+{
+   return rows && string_is_equal(rows->path, path)
+      && string_is_equal(rows->exts ? rows->exts : "", exts ? exts : "")
+      && string_is_equal(rows->label, label)
+      && rows->type_default == type_default && rows->type_data == type_data
+      && rows->hidden == hidden && rows->media == media
+      && rows->images == images && rows->filter == filter
+      && rows->browser_type == filebrowser_get_type()
+      && rows->extension_mode == config_get_ptr()->uints.menu_file_browser_extension_display
+      && menu_filebrowser_search_matches(&rows->search, search);
+}
+
+static void menu_filebrowser_rows_remember(const char *path, const char *exts,
+      const char *label, unsigned type_default, unsigned type_data,
+      bool hidden, bool media, bool images, bool filter,
+      const menu_search_terms_t *search)
+{
+   menu_filebrowser_rows_t *rows;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   const file_list_t *stack = menu_st->entries.list
+      ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
+   if (menu_filebrowser_rows_match(menu_filebrowser_rows, path, exts, label,
+            type_default, type_data, hidden, media, images, filter, search))
+      return;
+   menu_displaylist_filebrowser_cancel();
+   if (!path || !string_starts_with(path, "smb://") || path_is_compressed_file(path))
+      return;
+   rows = (menu_filebrowser_rows_t*)calloc(1, sizeof(*rows));
+   if (!rows)
+      return;
+   rows->path = strdup(path);
+   rows->exts = exts ? strdup(exts) : NULL;
+   rows->label = strdup(label);
+   if (!rows->path || (exts && !rows->exts) || !rows->label)
+   {
+      menu_filebrowser_rows_free(rows);
+      return;
+   }
+   if (search)
+      rows->search = *search;
+   rows->depth = stack ? stack->size : 0;
+   rows->type_default = type_default;
+   rows->type_data = type_data;
+   rows->browser_type = filebrowser_get_type();
+   rows->extension_mode = config_get_ptr()->uints.menu_file_browser_extension_display;
+   rows->hidden = hidden;
+   rows->media = media;
+   rows->images = images;
+   rows->filter = filter;
+   menu_filebrowser_rows = rows;
+}
+
+/* The table borrows paths and callbacks from the staged menu. Duplicate
+ * hints are resolved as rows arrive, without a final whole-list sort. */
+static void menu_filebrowser_row_extension(menu_filebrowser_rows_t *rows)
+{
+   size_t idx = rows->list.size - 1;
+   menu_file_browser_stem_t stem;
+   size_t bucket, k;
+   uint32_t hash = 2166136261u;
+   if (!rows->extensions || !menu_file_browser_entry_is_file(&rows->list, idx))
+      return;
+   stem.cbs = (menu_file_list_cbs_t*)rows->list.list[idx].actiondata;
+   if (rows->extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_NEVER)
+   {
+      stem.cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
+      return;
+   }
+   if (!rows->stems)
+      return;
+   stem.path = rows->list.list[idx].path;
+   stem.len = menu_file_browser_stem_length(stem.path);
+   stem.cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HIDDEN;
+   for (k = 0; k < stem.len; k++)
+      hash = (hash ^ (uint8_t)TOLOWER(stem.path[k])) * 16777619u;
+   bucket = hash & (rows->stem_cap - 1);
+   while (rows->stems[bucket].cbs)
+   {
+      if (!menu_file_browser_compare_stems(&stem, &rows->stems[bucket]))
+      {
+         stem.cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
+         rows->stems[bucket].cbs->file_extension_state = MENU_FILE_BROWSER_EXTENSION_STATE_HINT;
+         return;
+      }
+      bucket = (bucket + 1) & (rows->stem_cap - 1);
+   }
+   rows->stems[bucket] = stem;
+}
+
+static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
+{
+   unsigned n = 0;
+   /* This runs on the main thread even with a threaded task queue. */
+   retro_perf_tick_t mark = CPU_FEATURES_MARK();
+   while (rows->index < rows->source.size && n < MENU_FILEBROWSER_ROW_BATCH)
+   {
+      int appended;
+      struct string_list_elem *elem = &rows->source.elems[rows->index];
+      if (n && !(n & 15)
+            && CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - mark) >= 2000)
+         break;
+      appended = filebrowser_append_row(&rows->list, elem->data, elem->attr.i,
+            rows->type_default, (enum menu_displaylist_ctl_state)rows->type_data,
+            rows->browser_type, false, rows->media, rows->images, &rows->search);
+      free(elem->data);
+      elem->data = NULL;
+      rows->index++;
+      n++;
+      if (appended > 0)
+      {
+         rows->count++;
+         menu_filebrowser_row_extension(rows);
+      }
+      else if (appended < 0)
+      {
+         menu_displaylist_filebrowser_cancel();
+         menu_displaylist_dirwalk_refresh(0);
+         break;
+      }
+   }
+   if (menu_filebrowser_rows != rows || rows->index != rows->source.size)
+      return;
+   free(rows->source.elems);
+   memset(&rows->source, 0, sizeof(rows->source));
+   rows->index = 0;
+   free(rows->stems);
+   rows->stems = NULL;
+   if (!rows->count)
+      menu_entries_append(&rows->list, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NO_ITEMS),
+            MENU_ENUM_LABEL_NO_ITEMS_STR, MENU_ENUM_LABEL_NO_ITEMS,
+            MENU_SETTING_NO_ITEM, 0, 0, NULL);
+   rows->ready = true;
+   menu_displaylist_dirwalk_refresh(0);
+}
+
 static int filebrowser_parse(
       file_list_t *info_list,
       const char *path,
@@ -636,6 +1049,29 @@ static int filebrowser_parse(
 #else
    const char *full_path = path;
 #endif
+
+   if (!menu_filebrowser_rows || info_list != &menu_filebrowser_rows->list)
+   {
+      menu_filebrowser_rows_t *rows = menu_filebrowser_rows;
+      if (rows && rows->ready
+            && menu_filebrowser_rows_match(rows, path, exts, label,
+               type_default, type_data, show_hidden_files,
+               builtin_mediaplayer_enable, builtin_imageviewer_enable,
+               filter_ext, search_terms))
+      {
+         count = rows->count;
+         menu_entries_clear(info_list);
+         file_list_deinitialize(info_list);
+         *info_list = rows->list;
+         memset(&rows->list, 0, sizeof(rows->list));
+         menu_filebrowser_rows = NULL;
+         menu_filebrowser_rows_free(rows);
+         return count;
+      }
+      menu_filebrowser_rows_remember(path, exts, label, type_default, type_data,
+            show_hidden_files, builtin_mediaplayer_enable,
+            builtin_imageviewer_enable, filter_ext, search_terms);
+   }
 
 #define RESOLVE_SUBSYSTEM(runloop_st, sys_info)                              \
    do {                                                                      \
@@ -813,141 +1249,44 @@ static int filebrowser_parse(
 
    list_size = str_list.size;
 
-   for (i = 0; i < list_size; i++)
+   if (menu_filebrowser_rows && info_list == &menu_filebrowser_rows->list)
    {
-      bool dir_only_mode;
-      enum msg_hash_enums enum_idx      = MSG_UNKNOWN;
-      enum rarch_content_type path_type = RARCH_CONTENT_NONE;
-      enum msg_file_type file_type      = FILE_TYPE_NONE;
-      const char *file_path             = str_list.elems[i].data;
-      int attr                          = str_list.elems[i].attr.i; /* [8] cache attr â€” read twice below */
-
-      if (!file_path || !*file_path)
-         continue;
-
-      dir_only_mode      = (   filebrowser_type == FILEBROWSER_SELECT_DIR
-                            || filebrowser_type == FILEBROWSER_SCAN_DIR);
-
-      if (dir_only_mode && attr != RARCH_DIRECTORY)
-         continue;
-
-      if (!path_is_compressed)
+      menu_filebrowser_rows_t *rows = menu_filebrowser_rows;
+      rows->source = str_list;
+      rows->extensions = (type == DISPLAYLIST_DEFAULT || type == DISPLAYLIST_CORES_DETECTED)
+         && filebrowser_type != FILEBROWSER_SELECT_OVERLAY
+         && filebrowser_type != FILEBROWSER_SELECT_IMAGE
+         && filebrowser_type != FILEBROWSER_SELECT_VIDEO_FONT
+         && filebrowser_type != FILEBROWSER_SELECT_COLLECTION;
+      if (rows->extensions
+            && rows->extension_mode == MENU_FILE_BROWSER_EXTENSION_DISPLAY_DUPLICATES_ONLY)
       {
-         file_path = path_basename_nocompression(file_path);
-         if (!file_path || !*file_path)
-            continue;
-      }
-
-      if (search_terms)
-      {
-         size_t j;
-         bool skip_entry = false;
-
-         for (j = 0; j < search_terms->size; j++)
+         size_t cap = 512;
+         while (cap / 2 < list_size && cap <= (size_t)-1 / 2)
+            cap *= 2;
+         if (cap / 2 >= list_size && cap <= (size_t)-1 / sizeof(*rows->stems))
          {
-            const char *search_term = search_terms->terms[j];
-            if (search_term && *search_term
-                && !compat_strcasestr(file_path, search_term))
-            {
-               skip_entry = true;
-               break;
-            }
-         }
-
-         if (skip_entry)
-            continue;
-      }
-
-      if (attr == RARCH_DIRECTORY)
-      {
-         count++;
-         menu_entries_append(info_list, file_path, "",
-               MENU_ENUM_LABEL_FILE_BROWSER_DIRECTORY,
-               FILE_TYPE_DIRECTORY, 0, 0, NULL);
-         continue;
-      }
-
-      /* Resolve base file type */
-      switch (attr)
-      {
-         case RARCH_COMPRESSED_ARCHIVE:
-            file_type = FILE_TYPE_CARCHIVE;
-            break;
-         case RARCH_COMPRESSED_FILE_IN_ARCHIVE:
-            file_type = FILE_TYPE_IN_CARCHIVE;
-            break;
-         case RARCH_PLAIN_FILE:
-         default:
-            file_type = (filebrowser_type == FILEBROWSER_SELECT_VIDEO_FONT)
-                  ? FILE_TYPE_VIDEO_FONT
-                  : (enum msg_file_type)type_default;
-
-            if (   type == DISPLAYLIST_CORES_DETECTED
-                && path_is_compressed_file(file_path))
-               file_type = FILE_TYPE_CARCHIVE;
-            break;
-      }
-
-      path_type = path_is_media_type(file_path);
-
-      if (filebrowser_type == FILEBROWSER_SELECT_COLLECTION)
-         file_type = FILE_TYPE_PLAYLIST_COLLECTION;
-
-      /* Content Location picks media files as scan content */
-      if (     (builtin_mediaplayer_enable || builtin_imageviewer_enable)
-            && filebrowser_type != FILEBROWSER_MANUAL_SCAN_DIR)
-      {
-         switch (path_type)
-         {
-            case RARCH_CONTENT_MUSIC:
-#if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined(HAVE_AUDIOMIXER)
-               if (builtin_mediaplayer_enable)
-                  file_type = FILE_TYPE_MUSIC;
-#endif
-               break;
-            case RARCH_CONTENT_MOVIE:
-#if defined(HAVE_FFMPEG) || defined(HAVE_MPV) || defined(HAVE_WEBMPLAYER)
-               if (builtin_mediaplayer_enable)
-                  file_type = FILE_TYPE_MOVIE;
-#endif
-               break;
-            case RARCH_CONTENT_IMAGE:
-#if defined(HAVE_IMAGEVIEWER) || defined(HAVE_MENU)
-               if (builtin_imageviewer_enable && type != DISPLAYLIST_IMAGES)
-                  file_type = FILE_TYPE_IMAGEVIEWER;
-               else
-                  file_type = FILE_TYPE_IMAGE;
-#endif
-               if (filebrowser_type == FILEBROWSER_SELECT_IMAGE)
-                  file_type = FILE_TYPE_IMAGE;
-               break;
-            default:
-               break;
+            rows->stems = (menu_file_browser_stem_t*)calloc(cap, sizeof(*rows->stems));
+            rows->stem_cap = cap;
          }
       }
-
-      switch (file_type)
-      {
-         case FILE_TYPE_MOVIE:
-            enum_idx = MENU_ENUM_LABEL_FILE_BROWSER_MOVIE_OPEN;
-            break;
-         case FILE_TYPE_MUSIC:
-            enum_idx = MENU_ENUM_LABEL_FILE_BROWSER_MUSIC_OPEN;
-            break;
-         case FILE_TYPE_IMAGE:
-            enum_idx = MENU_ENUM_LABEL_FILE_BROWSER_IMAGE;
-            break;
-         case FILE_TYPE_IMAGEVIEWER:
-            enum_idx = MENU_ENUM_LABEL_FILE_BROWSER_IMAGE_OPEN_WITH_VIEWER;
-            break;
-         default:
-            break;
-      }
-
-      count++;
-      menu_entries_append(info_list, file_path, "",
-            enum_idx, file_type, 0, 0, NULL);
+      if (allow_parent_directory)
+         menu_entries_prepend(info_list,
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PARENT_DIRECTORY), path,
+               MENU_ENUM_LABEL_PARENT_DIRECTORY, FILE_TYPE_PARENT_DIRECTORY, 0, 0);
+#ifdef HAVE_VULKAN_CUSTOM_DRIVER
+      if (type == DISPLAYLIST_VULKAN_DRIVERS)
+         filebrowser_prepend_vulkan_driver_system(info_list);
+#endif
+      return 0;
    }
+
+   for (i = 0; i < list_size; i++)
+      if (filebrowser_append_row(info_list, str_list.elems[i].data,
+               str_list.elems[i].attr.i, type_default, type, filebrowser_type,
+               path_is_compressed, builtin_mediaplayer_enable,
+               builtin_imageviewer_enable, search_terms) > 0)
+         count++;
 
    if (!walk_preview)
       dir_list_deinitialize(&str_list);
@@ -1021,6 +1360,30 @@ end:
       filebrowser_prepend_vulkan_driver_system(info_list);
 #endif
    return count;
+}
+
+void menu_displaylist_filebrowser_poll(void)
+{
+   menu_filebrowser_rows_t *rows;
+   menu_filebrowser_rows_reap();
+   if (!menu_filebrowser_rows_current())
+      return;
+   rows = menu_filebrowser_rows;
+   if (!rows->requested || rows->ready)
+      return;
+   if (!rows->seeded)
+   {
+      if (menu_dirwalk_result_size() <= MENU_FILEBROWSER_ROW_BATCH * 2)
+      {
+         menu_displaylist_filebrowser_cancel();
+         return;
+      }
+      rows->seeded = true;
+      filebrowser_parse(&rows->list, rows->path, rows->exts, rows->label,
+            rows->type_default, rows->type_data, rows->hidden,
+            rows->media, rows->images, rows->filter);
+   }
+   menu_filebrowser_rows_step(rows);
 }
 
 static int menu_core_info_md5_parse(core_info_t *core_info, unsigned i, unsigned *j_ret)

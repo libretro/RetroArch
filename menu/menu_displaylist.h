@@ -440,6 +440,14 @@ unsigned menu_displaylist_contentless_cores(file_list_t *list,
 
 enum filebrowser_enums filebrowser_get_type(void);
 
+/* Main-thread SMB row construction, while the initial view stays usable. */
+#define MENU_FILEBROWSER_ROW_BATCH 512
+void menu_displaylist_filebrowser_poll(void);
+bool menu_displaylist_filebrowser_busy(void);
+bool menu_displaylist_filebrowser_pending(void);
+void menu_displaylist_filebrowser_cancel(void);
+void menu_displaylist_filebrowser_deinit(void);
+
 #ifdef HAVE_SMBCLIENT
 /* Writes smb://<server>[/<share>][/<subdir>] into 's', returning false when
  * the client is disabled or no server is configured. */

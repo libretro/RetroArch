@@ -13,7 +13,9 @@
 #include <queues/task_queue.h>
 
 #define PREVIEW_FIXTURE_PATH "smb://preview.test/share"
+#ifndef PREVIEW_FIXTURE_COUNT
 #define PREVIEW_FIXTURE_COUNT 1024
+#endif
 
 static retro_eventcount_t preview_fixture_event;
 static retro_atomic_int_t preview_fixture_blocked;
@@ -21,6 +23,7 @@ static retro_atomic_int_t preview_fixture_release;
 static retro_atomic_int_t preview_fixture_closed;
 static retro_atomic_int_t preview_fixture_timeout;
 static struct retro_vfs_interface preview_fixture_vfs;
+static bool preview_fixture_duplicate_names;
 static struct
 {
    unsigned pos;
@@ -69,6 +72,9 @@ static bool RETRO_CALLCONV preview_fixture_read(struct retro_vfs_dir_handle *dir
    if (pos >= PREVIEW_FIXTURE_COUNT) return false;
    snprintf(preview_fixture_dir.name, sizeof(preview_fixture_dir.name),
          "%c_%04u.rom", pos < 256 ? 'z' : 'a', pos);
+   if (preview_fixture_duplicate_names && pos >= PREVIEW_FIXTURE_COUNT - 2)
+      snprintf(preview_fixture_dir.name, sizeof(preview_fixture_dir.name),
+            "a_same.%s", pos == PREVIEW_FIXTURE_COUNT - 2 ? "rom" : "bin");
    preview_fixture_dir.pos++;
    return true;
 }
@@ -97,6 +103,7 @@ static bool preview_fixture_start(void)
 {
    struct retro_vfs_interface_info info;
    memset(&preview_fixture_vfs, 0, sizeof(preview_fixture_vfs));
+   preview_fixture_duplicate_names = false;
    retro_atomic_store_release_int(&preview_fixture_blocked, 0);
    retro_atomic_store_release_int(&preview_fixture_release, 0);
    retro_atomic_store_release_int(&preview_fixture_closed, 0);

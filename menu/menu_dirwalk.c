@@ -693,6 +693,12 @@ bool menu_dirwalk_preview_active(void)
    return dirwalk_st.preview_active;
 }
 
+size_t menu_dirwalk_result_size(void)
+{
+   return dirwalk_st.ready && dirwalk_st.done_list
+      ? dirwalk_st.done_list->size : 0;
+}
+
 void menu_dirwalk_set_refresh_cb(void (*cb)(unsigned tag))
 {
    dirwalk_st.refresh_cb = cb;

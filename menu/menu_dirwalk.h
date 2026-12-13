@@ -146,6 +146,9 @@ void menu_dirwalk_poll(void);
 /* A preview has been consumed and its final listing is still outstanding. */
 bool menu_dirwalk_preview_active(void);
 
+/* Main-thread size of a successful, unconsumed result; zero otherwise. */
+size_t menu_dirwalk_result_size(void);
+
 /**
  * menu_dirwalk_set_refresh_cb:
  *
