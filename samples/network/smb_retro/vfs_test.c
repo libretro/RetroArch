@@ -164,6 +164,23 @@ static int check_urls(void)
    return 0;
 }
 
+/* Reach discovery through the same VFS dispatch as the file browser. */
+static int discovery_root(void)
+{
+   libretro_vfs_implementation_dir *dir = retro_vfs_opendir_impl("smb://", false);
+   if (!dir)
+   {
+      if (dir)
+         retro_vfs_closedir_impl(dir);
+      fprintf(stderr, "FAIL: VFS did not open the SMB discovery root\n");
+      return 1;
+   }
+   while (retro_vfs_readdir_impl(dir))
+      puts(retro_vfs_dirent_get_name_impl(dir));
+   retro_vfs_closedir_impl(dir);
+   return 0;
+}
+
 int main(int argc, char **argv)
 {
    struct smb_settings cfg;
@@ -178,6 +195,8 @@ int main(int argc, char **argv)
    int found = 0;
    int i;
 
+   if (getenv("SMB_DISCOVERY_TEST"))
+      return discovery_root();
    if (getenv("SMB_CHECK_URLS"))
       return check_urls();
    if (argc < 5)

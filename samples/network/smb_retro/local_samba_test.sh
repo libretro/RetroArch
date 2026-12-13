@@ -6,7 +6,8 @@
 set -e
 cd "$(dirname "$0")"
 # directory pages and names from hostile replies: needs no server
-make -s smb_dir_bounds_test smb_cfg_race_test
+make -s smb_dir_bounds_test smb_cfg_race_test vfs_test
+SMB_DISCOVERY_TEST=1 ${RUNNER:-} ./vfs_test${EXE:-}
 ${RUNNER:-} ./smb_dir_bounds_test${EXE:-}
 # settings handed over while threads resolve: needs no server
 ${RUNNER:-} ./smb_cfg_race_test${EXE:-}

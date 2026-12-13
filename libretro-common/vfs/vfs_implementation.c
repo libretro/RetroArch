@@ -696,8 +696,7 @@ static int path_is_smb(const char *p)
 {
    return (p
          && p[0] == 's' && p[1] == 'm' && p[2] == 'b'
-         && p[3] == ':' && p[4] == '/' && p[5] == '/'
-         && p[6] != '\0');
+         && p[3] == ':' && p[4] == '/' && p[5] == '/');
 }
 #endif
 #ifdef HAVE_NFSCLIENT

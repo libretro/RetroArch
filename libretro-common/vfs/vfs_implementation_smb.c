@@ -2001,8 +2001,8 @@ int retro_vfs_stat_smb(const char *path, int64_t *size)
 
    smb_effective_share(path, share, sizeof(share));
 
-   /* The server root, and every share reached from it, is a directory */
-   if (!*share)
+   /* The discovery root, server root and shares are directories. */
+   if (!*share || string_is_equal(path, SMB_PREFIX))
    {
       if (size)
          *size = 0;
