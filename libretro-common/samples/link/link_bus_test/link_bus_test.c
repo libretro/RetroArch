@@ -2685,19 +2685,27 @@ static size_t fx_record_at(const unsigned char *blob, size_t k, size_t *first)
 }
 
 /* blob, n bytes, copied to out with one link more on record 0: to record
- * 255, of flags f (1 on one bus, 2 in view) */
+ * other, of flags f (1 on one bus, 2 in view) */
 static void fx_link_added(unsigned char *out, const unsigned char *blob, size_t n,
-      unsigned f)
+      unsigned other, unsigned f)
 {
    size_t first, at = fx_record_at(blob, 0, &first) + FX_BLOB_PORT, end;
    at += 4 + fx_u32(blob + at);
    end = at + 4 + fx_u32(blob + at) * FX_BLOB_LINK;
    memcpy(out, blob, end);
    memset(out + end, 0, FX_BLOB_LINK);
-   out[end]     = 255;
+   out[end]     = (unsigned char)other;
    out[end + 4] = (unsigned char)f;
    memcpy(out + end + FX_BLOB_LINK, blob + end, n - end);
    out[at]++; /* a link count below 255 */
+}
+
+/* Where link i of record k of blob starts */
+static size_t fx_link_at(const unsigned char *blob, size_t k, size_t i)
+{
+   size_t first, at = fx_record_at(blob, k, &first) + FX_BLOB_PORT;
+   at += 4 + fx_u32(blob + at);
+   return at + 4 + i * FX_BLOB_LINK;
 }
 
 static void load_refuses_bad_input(void)
@@ -2758,10 +2766,10 @@ static void load_refuses_bad_input(void)
    CHECK(blob && more && link_bus_save(fx_wide, blob, n));
    if (blob && more)
    {
-      fx_link_added(more, blob, n, 2);
+      fx_link_added(more, blob, n, 255, 2);
       CHECK(!link_bus_load(fx_wide, more, n + FX_BLOB_LINK));
       CHECK(link_bus_hash(fx_wide) == hash_b);
-      fx_link_added(more, blob, n, 1);
+      fx_link_added(more, blob, n, 255, 1);
       CHECK(!link_bus_load(fx_wide, more, n + FX_BLOB_LINK));
       CHECK(link_bus_hash(fx_wide) == hash_b);
       CHECK(link_bus_load(fx_wide, blob, n));
@@ -2831,6 +2839,101 @@ static void load_checks_cables_and_reports(void)
    fx_blob[cables + 20] = 0;
    CHECK(!link_bus_load(fx_bus, fx_blob, n));
    CHECK(link_bus_hash(fx_bus) == hash_b);
+   fx_free();
+}
+
+/* TOGETHER pairs no session saves, each refused with the bus left as it
+ * was: one way only, either way, or on two pairs at once; a link named
+ * twice, on the bus and off it; two ports on one bus with a third, last or
+ * first, but not with each other; six on a bus, each with only the two
+ * beside it on the ring 0-2-1-3-5-4 */
+static void load_refuses_split_buses(void)
+{
+   /* each record's two on the ring, as bits */
+   static const unsigned char ring[6] = { 0x14, 0x0c, 0x03, 0x22, 0x21, 0x18 };
+   static unsigned char bad[sizeof(fx_blob) + FX_BLOB_LINK];
+   uint64_t hash;
+   size_t n;
+   unsigned c, k, count = 0;
+
+   fx_two(61440, 61440);
+   fx_run_frame();
+   n    = fx_save();
+   hash = link_bus_hash(fx_bus);
+   for (c = 0; c < 2; c++)
+   {
+      memcpy(bad, fx_blob, n);
+      bad[fx_link_at(bad, c, 0) + 4] &= ~1;
+      CHECK(!link_bus_load(fx_bus, bad, n));
+      CHECK(link_bus_hash(fx_bus) == hash);
+   }
+   fx_link_added(bad, fx_blob, n, 1, 2);
+   CHECK(!link_bus_load(fx_bus, bad, n + FX_BLOB_LINK));
+   CHECK(link_bus_hash(fx_bus) == hash);
+   CHECK(link_bus_load(fx_bus, fx_blob, n));
+   CHECK(link_bus_hash(fx_bus) == hash);
+   fx_free();
+
+   fx_new(4);
+   for (c = 0; c < 4; c++)
+   {
+      fx_port(c, 0, "test-cable", 61440, 2, 0);
+      fx_attach(c);
+   }
+   CHECK(link_bus_cable(fx_bus, 0, 0, 1, 0));
+   CHECK(link_bus_cable(fx_bus, 2, 0, 3, 0));
+   fx_run_frame();
+   n    = fx_save();
+   hash = link_bus_hash(fx_bus);
+   memcpy(bad, fx_blob, n);
+   bad[fx_link_at(bad, 0, 0) + 4] &= ~1; /* 1 to 0 and 2 to 3 left */
+   bad[fx_link_at(bad, 3, 0) + 4] &= ~1;
+   CHECK(!link_bus_load(fx_bus, bad, n));
+   CHECK(link_bus_hash(fx_bus) == hash);
+   CHECK(link_bus_load(fx_bus, fx_blob, n));
+   CHECK(link_bus_hash(fx_bus) == hash);
+   fx_free();
+
+   fx_new(3);
+   for (c = 0; c < 3; c++)
+   {
+      fx_port(c, 0, "test-radio", 61440, 0, RETRO_LINK_PORT_SHARED_MEDIUM);
+      fx_attach(c);
+   }
+   fx_run_frame();
+   CHECK(link_bus_peers(fx_bus, 0, fx_h[0][0], &count) == 0 && count == 3);
+   n    = fx_save();
+   hash = link_bus_hash(fx_bus);
+   for (c = 0; c < 2; c++)
+   {
+      memcpy(bad, fx_blob, n);
+      bad[fx_link_at(bad, c, c) + 4]     &= ~1; /* consoles c and c + 1 apart */
+      bad[fx_link_at(bad, c + 1, c) + 4] &= ~1;
+      CHECK(!link_bus_load(fx_bus, bad, n));
+      CHECK(link_bus_hash(fx_bus) == hash);
+   }
+   CHECK(link_bus_load(fx_bus, fx_blob, n));
+   CHECK(link_bus_hash(fx_bus) == hash);
+   fx_free();
+
+   fx_new(3);
+   for (c = 0; c < 6; c++)
+      fx_port(c / 2, c % 2, "test-radio", 61440, 0, RETRO_LINK_PORT_SHARED_MEDIUM);
+   for (c = 0; c < 3; c++)
+      fx_attach(c);
+   fx_run_frame();
+   CHECK(link_bus_peers(fx_bus, 2, fx_h[2][1], &count) == 5 && count == 6);
+   n    = fx_save();
+   hash = link_bus_hash(fx_bus);
+   memcpy(bad, fx_blob, n);
+   for (c = 0; c < 6; c++)
+      for (k = 0; k < 5; k++)
+         if (!((ring[c] >> (k < c ? k : k + 1)) & 1))
+            bad[fx_link_at(bad, c, k) + 4] &= ~1;
+   CHECK(!link_bus_load(fx_bus, bad, n));
+   CHECK(link_bus_hash(fx_bus) == hash);
+   CHECK(link_bus_load(fx_bus, fx_blob, n));
+   CHECK(link_bus_hash(fx_bus) == hash);
    fx_free();
 }
 
@@ -4784,6 +4887,7 @@ static const struct
    { "save_load_roundtrip",                  save_load_roundtrip },
    { "load_refuses_bad_input",               load_refuses_bad_input },
    { "load_checks_cables_and_reports",       load_checks_cables_and_reports },
+   { "load_refuses_split_buses",             load_refuses_split_buses },
    { "load_caps_cables",                     load_caps_cables },
    { "load_resets_unlisted_records",         load_resets_unlisted_records },
    { "hash_ignores_numbering",               hash_ignores_numbering },

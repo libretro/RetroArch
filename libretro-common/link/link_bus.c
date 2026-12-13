@@ -3109,7 +3109,11 @@ struct link_bus_in    /* a blob being read by link_bus_load */
    const unsigned char *at, *end;
    const unsigned char *table; /* the records' consoles and ports, 8 bytes each */
    const unsigned char *cons;  /* each console's LINK_BUS_CON_ bits */
+   const unsigned char *ports; /* the first record */
+   const unsigned char *link_at; /* the last record read's links */
    size_t recs;
+   size_t links, together;      /* how many those are, and how many TOGETHER */
+   size_t firsts, others;       /* CHECK: links of first records, records after */
    size_t need[LINK_BUS_POOLS]; /* CHECK: pool items its queues take */
    enum link_bus_pass pass;
    bool bad;                    /* it ended early */
@@ -3307,7 +3311,7 @@ static bool link_bus_read_port(link_bus_t *b, struct link_bus_in *in, size_t k)
    uint64_t view_at   = link_bus_get_u(in, 8);
    uint64_t frame[4]  = { 0, 0, 0, 0 }; /* start_local, local, request, target */
    const unsigned char *protocol, *link_at;
-   size_t plen, links, n, i, views = 0, together = 0;
+   size_t plen, links, n, i, views = 0, together = 0, was = 0;
    unsigned console, port;
    link_bus_row(in, k, &console, &port);
    if (bits & LINK_BUS_REC_PUBLISHED)
@@ -3329,9 +3333,11 @@ static bool link_bus_read_port(link_bus_t *b, struct link_bus_in *in, size_t k)
       join_r = link_bus_get_u(in, 8);
       link_bus_get_u(in, 8);
       cut_r  = link_bus_get_u(in, 8);
-      if (     in->bad || other >= in->recs || other == k || !lflags || lflags > LINK_BUS_LINK_BITS
+      if (     in->bad || other >= in->recs || other == k || (i && other <= was)
+            || !lflags || lflags > LINK_BUS_LINK_BITS
             || ((lflags & LINK_BUS_LINK_JOIN) && !join_r) || ((lflags & LINK_BUS_LINK_CUT) && !cut_r))
          return false;
+      was = other;
       if (lflags & LINK_BUS_LINK_VIEW)
          views++;
       if (lflags & LINK_BUS_LINK_TOGETHER)
@@ -3342,6 +3348,9 @@ static bool link_bus_read_port(link_bus_t *b, struct link_bus_in *in, size_t k)
          || memchr(protocol, '\0', plen)
          || views >= LINK_BUS_MAX_BUS_PORTS || together >= LINK_BUS_MAX_BUS_PORTS)
       return false;
+   in->link_at  = link_at;
+   in->links    = links;
+   in->together = together;
    if (in->pass == LINK_BUS_MAKE)
    {
       p = link_bus_find(b, console, port);
@@ -3435,6 +3444,57 @@ static bool link_bus_read_port(link_bus_t *b, struct link_bus_in *in, size_t k)
    return true;
 }
 
+/* The next record the links at t name TOGETHER, passing over skip; none
+ * after the last */
+static size_t link_bus_together_next(struct link_bus_in *t, size_t skip, size_t none)
+{
+   while (t->at < t->end)
+   {
+      size_t other = (size_t)link_bus_get_u(t, 4);
+      unsigned f   = (unsigned)link_bus_get_u(t, 2);
+      link_bus_get_bytes(t, LINK_BUS_LINK_RECORD - 6);
+      if ((f & LINK_BUS_LINK_TOGETHER) && other != skip)
+         return other;
+   }
+   return none;
+}
+
+/* Record k, just read, is the first record on its bus, or on one bus with
+ * the records the first is on one with and no others. With the firsts'
+ * TOGETHER links as many as the records after them, the blob's TOGETHER
+ * pairs are the pairs of the buses link_bus_heads makes from them. */
+static bool link_bus_one_bus(link_bus_t *b, struct link_bus_in *in, size_t k)
+{
+   struct link_bus_in mine, first;
+   size_t m, i, x;
+   mine.at  = in->link_at;
+   mine.end = mine.at + in->links * LINK_BUS_LINK_RECORD;
+   mine.bad = false;
+   if ((m = link_bus_together_next(&mine, in->recs, in->recs)) > k)
+   {
+      in->firsts += in->together;
+      return true;
+   }
+   first    = *in;
+   first.at = in->ports;
+   for (i = 0; i <= m; i++)
+      if (!link_bus_read_port(b, &first, i))
+         return false;
+   if (first.together != in->together)
+      return false;
+   mine.at   = in->link_at;
+   first.at  = first.link_at;
+   first.end = first.at + first.links * LINK_BUS_LINK_RECORD;
+   do
+   {
+      x = link_bus_together_next(&first, k, in->recs);
+      if (x != link_bus_together_next(&mine, m, in->recs))
+         return false;
+   } while (x != in->recs);
+   in->others++;
+   return true;
+}
+
 /* One pass over the blob; see link_bus_pass */
 static bool link_bus_read(link_bus_t *b, struct link_bus_in *in, const void *buf, size_t len)
 {
@@ -3516,10 +3576,13 @@ static bool link_bus_read(link_bus_t *b, struct link_bus_in *in, const void *buf
    }
    if (in->pass == LINK_BUS_CHECK && !link_bus_distinct(b, pairs, cables))
       return false;
+   in->ports = in->at;
    for (i = 0; i < in->recs; i++)
-      if (!link_bus_read_port(b, in, i))
+      if (     !link_bus_read_port(b, in, i)
+            || (in->pass == LINK_BUS_CHECK && !link_bus_one_bus(b, in, i)))
          return false;
-   if (in->bad || in->at != in->end)
+   if (     in->bad || in->at != in->end
+         || (in->pass == LINK_BUS_CHECK && in->firsts != in->others))
       return false;
    if (in->pass == LINK_BUS_APPLY)
    {
