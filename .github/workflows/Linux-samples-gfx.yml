@@ -1240,6 +1240,17 @@ jobs:
           timeout 60 ./vulkan_extension_count_test
           echo "[pass] vulkan_extension_count_test"
 
+      - name: Build and run gl_query_extension_test (ASan+UBSan)
+        shell: bash
+        working-directory: samples/gfx/gl_query_extension
+        run: |
+          set -eu
+          # gl_query_extension() must match whole extension names, on
+          # both the GL_EXTENSIONS string and the glGetStringi() list:
+          # a substring match let EXT_sRGB answer for
+          # GL_EXT_sRGB_write_control. Links the real gl_capabilities.c.
+          make clean && timeout 120 make check SANITIZER=address,undefined
+
       - name: Build and run video_views_test (ASan+UBSan)
         shell: bash
         working-directory: samples/gfx/video_views
