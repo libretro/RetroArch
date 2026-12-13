@@ -86,7 +86,8 @@ unsigned core_session_bus_cable(void);
 void core_session_bus_end(void);
 
 /* As the session comes up, nothing in flight: rewind's ceiling on the
- * blob, the empty bus plus an allowance per port that joins a bus */
+ * blob, the empty bus plus an allowance per port that joins a bus and
+ * room for what each reply-only one owes, up to its reserve */
 void core_session_bus_up(void);
 size_t core_session_bus_ceiling(void);
 /* Off by default: the sends of this bus and every bus made after are

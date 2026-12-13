@@ -502,16 +502,23 @@ void core_session_bus_end(void)
 void core_session_bus_up(void)
 {
    size_t ports = 0;
+   size_t reply = 0;
    unsigned k;
    unsigned i;
 
    for (k = 0; k < core_session_bus_consoles; k++)
       for (i = 0; i < core_session_bus_port_count[k]; i++)
          if (core_session_bus_ports[k][i].max_ports != 1)
+         {
             ports++;
+            if (core_session_bus_ports[k][i].flags
+                  & RETRO_LINK_PORT_REPLY_ONLY)
+               reply++;
+         }
    core_session_bus_ceiling_bytes = link_bus_save_size(core_session_bus_link)
       + ports * CORE_SESSION_BUS_ALLOWANCE
-      * (CORE_SESSION_BUS_QUEUED + RETRO_LINK_MAX_PAYLOAD);
+      * (CORE_SESSION_BUS_QUEUED + RETRO_LINK_MAX_PAYLOAD)
+      + reply * LINK_BUS_ASKED_ROOM;
    /* rewind's allowance in flight, and as much again for a load beside
     * it, each to every other console: play within it allocates nothing.
     * Past it the bus still grows as it must. */
