@@ -4703,6 +4703,290 @@ static unsigned menu_displaylist_parse_system_info(file_list_t *list)
    return count;
 }
 
+typedef struct menu_playlist_row_ctx
+{
+   const char *label_spacer;
+   const char *path_playlist;
+   const menu_search_terms_t *search_terms;
+   size_t (*sanitization)(char*);
+   bool show_inline_core_name;
+} menu_playlist_row_ctx_t;
+
+/* One playlist entry as a menu row: 1 appended, 0 filtered out by the
+ * search terms, -1 when the append failed. */
+static int menu_displaylist_playlist_row(file_list_t *info_list,
+      playlist_t *playlist, size_t i, const menu_playlist_row_ctx_t *ctx)
+{
+  char menu_entry_lbl[NAME_MAX_LENGTH];
+   const struct playlist_entry *entry = NULL;
+   const char *entry_path             = NULL;
+   const char *lbl                    = "";
+   bool entry_valid                   = true;
+
+   /* Read playlist entry */
+   playlist_get_index(playlist, i, &entry);
+
+   if (entry->path && *entry->path)
+   {
+      /* Standard playlist entry
+       * > Base menu entry label is always playlist label
+       *   > If playlist label is NULL, fallback to playlist entry file name
+       * > If required, add currently associated core (if any)
+       * > A label shown as it is stands on the playlist's own
+       *   string: the list takes its own copy on append */
+      bool add_core = ctx->show_inline_core_name
+            && entry->core_name
+            && strcmp(entry->core_name, FILE_PATH_DETECT)
+            && entry->core_path
+            && strcmp(entry->core_path, FILE_PATH_DETECT);
+
+      if (entry->label && *entry->label && !ctx->sanitization && !add_core)
+         lbl = entry->label;
+      else
+      {
+         size_t _len;
+
+         if (!entry->label || !*entry->label)
+            _len = fill_pathname(menu_entry_lbl,
+                  path_basename(entry->path), "",
+                  sizeof(menu_entry_lbl));
+         else
+            _len = strlcpy(menu_entry_lbl,
+                  entry->label,
+                  sizeof(menu_entry_lbl));
+
+         if (ctx->sanitization)
+            _len = (*ctx->sanitization)(menu_entry_lbl);
+
+         if (add_core && _len < sizeof(menu_entry_lbl))
+         {
+            _len += strlcpy(
+                  menu_entry_lbl           + _len,
+                  ctx->label_spacer,
+                  sizeof(menu_entry_lbl)   - _len);
+            if (_len < sizeof(menu_entry_lbl))
+               strlcpy(menu_entry_lbl      + _len,
+                     entry->core_name,
+                     sizeof(menu_entry_lbl) - _len);
+         }
+
+         lbl = menu_entry_lbl;
+      }
+
+      entry_path = entry->path;
+   }
+   else
+   {
+      /* Playlist entry without content...
+       * This is useless/broken, but have to include
+       * it otherwise synchronisation between the menu
+       * and the underlying playlist will be lost...
+       * > Use label if available, otherwise core name
+       * > If both are missing, add an empty menu entry */
+      if (entry->label && *entry->label)
+         lbl = entry->label;
+      else if (entry->core_name && *entry->core_name)
+         lbl = entry->core_name;
+
+      entry_path = ctx->path_playlist;
+   }
+
+   /* Check whether entry matches search terms,
+    * if required */
+   if (ctx->search_terms)
+   {
+      size_t j;
+
+      for (j = 0; j < ctx->search_terms->size; j++)
+      {
+         const char *search_term = ctx->search_terms->terms[j];
+
+         if (   (search_term && *search_term)
+             && !compat_strcasestr(lbl, search_term))
+         {
+            entry_valid = false;
+            break;
+         }
+      }
+   }
+
+   /* Add menu entry */
+   if (!entry_valid)
+      return 0;
+   return menu_entries_append(info_list, lbl, entry_path,
+         MENU_ENUM_LABEL_PLAYLIST_ENTRY, FILE_TYPE_RPL_ENTRY, 0, i, NULL)
+         ? 1 : -1;
+}
+
+/* A playlist over twice MENU_FILEBROWSER_ROW_BATCH entries shown in the
+ * live menu builds its rows in steps, like a large folder: the view
+ * shows the first batch at once, the rest is built a time budget per
+ * frame into a staged list, which then takes the old one's place by
+ * ownership transfer - no row is copied.  Row i is entry i in both, so
+ * the cursor stays where it was.  Any other rebuild of the view starts
+ * the staging over, so an edit to the playlist is never swapped in
+ * stale. */
+typedef struct menu_playlist_rows
+{
+   file_list_t list;
+   menu_playlist_row_ctx_t ctx;
+   menu_search_terms_t search;
+   playlist_t *playlist;
+   char *path_playlist;
+   char *stack_path;
+   char *stack_label;
+   size_t depth;
+   size_t size;
+   size_t index;
+   unsigned count;
+   bool ready;
+} menu_playlist_rows_t;
+
+static menu_playlist_rows_t *menu_playlist_rows;
+static file_list_t *menu_playlist_rows_retired;
+
+static void menu_playlist_rows_retire(void)
+{
+   menu_playlist_rows_t *rows = menu_playlist_rows;
+   if (!rows)
+      return;
+   menu_playlist_rows = NULL;
+   /* A list too large to free in a frame goes back a batch a frame. */
+   if (!menu_playlist_rows_retired && rows->list.size)
+   {
+      file_list_t *list = (file_list_t*)malloc(sizeof(*list));
+      if (list)
+      {
+         *list = rows->list;
+         menu_playlist_rows_retired = list;
+         memset(&rows->list, 0, sizeof(rows->list));
+      }
+   }
+   file_list_deinitialize(&rows->list);
+   free(rows->path_playlist);
+   free(rows->stack_path);
+   free(rows->stack_label);
+   free(rows);
+}
+
+static void menu_playlist_rows_reap(void)
+{
+   file_list_t *list = menu_playlist_rows_retired;
+   retro_perf_tick_t mark;
+   unsigned n = 0;
+   if (!list)
+      return;
+   mark = CPU_FEATURES_MARK();
+   while (list->size && n++ < MENU_FILEBROWSER_ROW_FRAME_MAX)
+   {
+      if (!(n & 15) && CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - mark) >= 1000)
+         return;
+      file_list_pop(list, NULL);
+   }
+   if (!list->size)
+   {
+      file_list_deinitialize(list);
+      free(list);
+      menu_playlist_rows_retired = NULL;
+   }
+}
+
+/* The stack entry the staged rows were started for is still on top. */
+static bool menu_playlist_rows_current(const menu_playlist_rows_t *rows)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   const file_list_t *stack   = menu_st->entries.list
+      ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
+   return stack && stack->size && stack->size == rows->depth
+      && string_is_equal(stack->list[stack->size - 1].path, rows->stack_path)
+      && string_is_equal(stack->list[stack->size - 1].label, rows->stack_label)
+      && playlist_get_cached() == rows->playlist
+      && playlist_size(rows->playlist) == rows->size;
+}
+
+static bool menu_playlist_rows_start(playlist_t *playlist, size_t size,
+      const menu_playlist_row_ctx_t *ctx)
+{
+   menu_playlist_rows_t *rows;
+   struct menu_state *menu_st = menu_state_get_ptr();
+   const file_list_t *stack   = menu_st->entries.list
+      ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
+   if (!stack || !stack->size)
+      return false;
+   if (!(rows = (menu_playlist_rows_t*)calloc(1, sizeof(*rows))))
+      return false;
+   menu_playlist_rows   = rows;
+   rows->ctx            = *ctx;
+   rows->playlist       = playlist;
+   rows->size           = size;
+   rows->depth          = stack->size;
+   rows->path_playlist  = strdup(ctx->path_playlist ? ctx->path_playlist : "");
+   rows->stack_path     = strdup(stack->list[stack->size - 1].path
+         ? stack->list[stack->size - 1].path : "");
+   rows->stack_label    = strdup(stack->list[stack->size - 1].label
+         ? stack->list[stack->size - 1].label : "");
+   if (ctx->search_terms)
+   {
+      rows->search           = *ctx->search_terms;
+      rows->ctx.search_terms = &rows->search;
+   }
+   rows->ctx.path_playlist = rows->path_playlist;
+   if (     !rows->path_playlist || !rows->stack_path || !rows->stack_label
+         || !file_list_reserve(&rows->list, size))
+   {
+      menu_playlist_rows_retire();
+      return false;
+   }
+   return true;
+}
+
+static void menu_playlist_rows_step(menu_playlist_rows_t *rows)
+{
+   unsigned n = 0;
+   retro_perf_tick_t mark = CPU_FEATURES_MARK();
+   while (rows->index < rows->size && n++ < MENU_FILEBROWSER_ROW_FRAME_MAX)
+   {
+      if (!(n & 15)
+            && CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - mark) >= 2000)
+         break;
+      if (menu_displaylist_playlist_row(&rows->list, rows->playlist,
+               rows->index++, &rows->ctx) > 0)
+         rows->count++;
+   }
+   if (rows->index < rows->size)
+      return;
+   rows->ready = true;
+   menu_state_get_ptr()->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH
+                               |  MENU_ST_FLAG_PREVENT_POPULATE;
+}
+
+void menu_displaylist_playlist_poll(void)
+{
+   menu_playlist_rows_t *rows = menu_playlist_rows;
+   menu_playlist_rows_reap();
+   if (!rows || rows->ready)
+      return;
+   if (!menu_playlist_rows_current(rows))
+   {
+      menu_playlist_rows_retire();
+      return;
+   }
+   menu_playlist_rows_step(rows);
+}
+
+/* Rows are being built, or are built and wait for their swap. */
+bool menu_displaylist_playlist_pending(void)
+{
+   return menu_playlist_rows != NULL;
+}
+
+void menu_displaylist_playlist_deinit(void)
+{
+   menu_playlist_rows_retire();
+   while (menu_playlist_rows_retired)
+      menu_playlist_rows_reap();
+}
+
 static int menu_displaylist_parse_playlist(
       file_list_t *info_list,
       const char *info_path, playlist_t *playlist,
@@ -4773,9 +5057,6 @@ static int menu_displaylist_parse_playlist(
       }
    }
 
-   /* Preallocate the file list */
-   file_list_reserve(info_list, list_size);
-
    switch (playlist_get_label_display_mode(playlist))
    {
       case LABEL_DISPLAY_MODE_REMOVE_PARENTHESES :
@@ -4800,106 +5081,51 @@ static int menu_displaylist_parse_playlist(
          break;
    }
 
-   for (i = 0; i < list_size; i++)
    {
-      char menu_entry_lbl[NAME_MAX_LENGTH];
-      const struct playlist_entry *entry = NULL;
-      const char *entry_path             = NULL;
-      const char *lbl                    = "";
-      bool entry_valid                   = true;
+      menu_playlist_row_ctx_t ctx;
+      menu_playlist_rows_t *rows = menu_playlist_rows;
+      const file_list_t *live    = menu_st->entries.list
+         ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
+      ctx.label_spacer          = label_spacer;
+      ctx.path_playlist         = path_playlist;
+      ctx.search_terms          = search_terms;
+      ctx.sanitization          = sanitization;
+      ctx.show_inline_core_name = show_inline_core_name;
 
-      /* Read playlist entry */
-      playlist_get_index(playlist, i, &entry);
-
-      if (entry->path && *entry->path)
+      if (info_list == live)
       {
-         /* Standard playlist entry
-          * > Base menu entry label is always playlist label
-          *   > If playlist label is NULL, fallback to playlist entry file name
-          * > If required, add currently associated core (if any)
-          * > A label shown as it is stands on the playlist's own
-          *   string: the list takes its own copy on append */
-         bool add_core = show_inline_core_name
-               && entry->core_name
-               && strcmp(entry->core_name, FILE_PATH_DETECT)
-               && entry->core_path
-               && strcmp(entry->core_path, FILE_PATH_DETECT);
-
-         if (entry->label && *entry->label && !sanitization && !add_core)
-            lbl = entry->label;
-         else
+         /* The staged rows are complete: they become the list. */
+         if (rows && rows->ready && menu_playlist_rows_current(rows))
          {
-            size_t _len;
-
-            if (!entry->label || !*entry->label)
-               _len = fill_pathname(menu_entry_lbl,
-                     path_basename(entry->path), "",
-                     sizeof(menu_entry_lbl));
-            else
-               _len = strlcpy(menu_entry_lbl,
-                     entry->label,
-                     sizeof(menu_entry_lbl));
-
-            if (sanitization)
-               _len = (*sanitization)(menu_entry_lbl);
-
-            if (add_core && _len < sizeof(menu_entry_lbl))
-            {
-               _len += strlcpy(
-                     menu_entry_lbl           + _len,
-                     label_spacer,
-                     sizeof(menu_entry_lbl)   - _len);
-               if (_len < sizeof(menu_entry_lbl))
-                  strlcpy(menu_entry_lbl      + _len,
-                        entry->core_name,
-                        sizeof(menu_entry_lbl) - _len);
-            }
-
-            lbl = menu_entry_lbl;
+            count = rows->count;
+            menu_entries_clear(info_list);
+            file_list_deinitialize(info_list);
+            *info_list = rows->list;
+            memset(&rows->list, 0, sizeof(rows->list));
+            menu_playlist_rows_retire();
+            return count;
          }
-
-         entry_path = entry->path;
+         menu_playlist_rows_retire();
       }
-      else
+
+      if (     info_list == live
+            && list_size > MENU_FILEBROWSER_ROW_BATCH * 2
+            && menu_playlist_rows_start(playlist, list_size, &ctx))
       {
-         /* Playlist entry without content...
-          * This is useless/broken, but have to include
-          * it otherwise synchronisation between the menu
-          * and the underlying playlist will be lost...
-          * > Use label if available, otherwise core name
-          * > If both are missing, add an empty menu entry */
-         if (entry->label && *entry->label)
-            lbl = entry->label;
-         else if (entry->core_name && *entry->core_name)
-            lbl = entry->core_name;
-
-         entry_path = path_playlist;
+         /* The first batch now, the rest a budget a frame. */
+         file_list_reserve(info_list, MENU_FILEBROWSER_ROW_BATCH + 1);
+         for (i = 0; i < MENU_FILEBROWSER_ROW_BATCH; i++)
+            if (menu_displaylist_playlist_row(info_list, playlist, i, &ctx) > 0)
+               count++;
+         menu_entries_append(info_list, msg_hash_to_str(MSG_LOADING), "",
+               MSG_UNKNOWN, MENU_SETTING_NO_ITEM, 0, 0, NULL);
+         return count + 1;
       }
 
-      /* Check whether entry matches search terms,
-       * if required */
-      if (search_terms)
-      {
-         size_t j;
-
-         for (j = 0; j < search_terms->size; j++)
-         {
-            const char *search_term = search_terms->terms[j];
-
-            if (   (search_term && *search_term)
-                && !compat_strcasestr(lbl, search_term))
-            {
-               entry_valid = false;
-               break;
-            }
-         }
-      }
-
-      /* Add menu entry */
-      if (entry_valid && menu_entries_append(info_list,
-            lbl, entry_path,
-            MENU_ENUM_LABEL_PLAYLIST_ENTRY, FILE_TYPE_RPL_ENTRY, 0, i, NULL))
-         count++;
+      file_list_reserve(info_list, list_size);
+      for (i = 0; i < list_size; i++)
+         if (menu_displaylist_playlist_row(info_list, playlist, i, &ctx) > 0)
+            count++;
    }
 
    return count;

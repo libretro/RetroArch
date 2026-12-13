@@ -7973,6 +7973,7 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
          break;
       case RARCH_MENU_CTL_DEINIT:
          menu_displaylist_filebrowser_deinit();
+         menu_displaylist_playlist_deinit();
          if (menu_media_launch_browsing || (menu_driver_media_startup_token() & 1))
             menu_driver_media_open(NULL);
          if (     menu_st->driver_ctx
@@ -9490,6 +9491,9 @@ int generic_menu_entry_action(
          unsigned old_type     = 0;
          uint32_t old_hash     = 0;
          bool keep_cursor      = false;
+         /* Staged playlist rows keep their places: row i stays entry i
+          * as the list grows, so the cursor holds across the size. */
+         bool rows_in_place    = menu_displaylist_playlist_pending();
          char *preview_path    = NULL;
 
          if (     action == MENU_ACTION_NOOP
@@ -9547,7 +9551,8 @@ int generic_menu_entry_action(
             if (     new_buf
                   && new_stack
                   && new_stack->size == old_depth
-                  && new_buf->size   == old_size
+                  && (new_buf->size == old_size
+                     || (rows_in_place && old_selection < new_buf->size))
                   && new_buf->list[old_selection].type == old_type
                   && new_buf->list[old_selection].path
                   && djb2_calculate(new_buf->list[old_selection].path)
@@ -10086,6 +10091,7 @@ bool menu_driver_iterate(
 #endif
    menu_dirwalk_poll();
    menu_displaylist_filebrowser_poll();
+   menu_displaylist_playlist_poll();
    if (menu_st->frame_work)
       menu_driver_frame_work(menu_st, p_disp, settings, current_time);
    action = menu_driver_media_launch(menu_st, action);

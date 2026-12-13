@@ -580,6 +580,102 @@ restore:
 
 #ifdef HAVE_CLOUDSYNC
 /* Opens Settings > Cloud Sync with @driver as the Cloud Sync driver. */
+/* A playlist over twice the row batch opens on its first batch and a
+ * loading row, fills in a time budget a frame, and is published by
+ * moving the built rows into place: the cursor stays on its entry. */
+#define LARGE_PLAYLIST_ENTRIES 6000
+static void large_playlist_progressive(const char *fixture_dir, bool leave)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   settings_t *settings       = config_get_ptr();
+   menu_ctx_driver_t *driver  = NULL;
+   file_list_t *buf;
+   char lpl[600];
+   unsigned i, frames, max_inserts = 0;
+   bool previewed = false, order = true;
+   FILE *f;
+
+   snprintf(lpl, sizeof(lpl), "%s/Large.lpl", fixture_dir);
+   if (!(f = fopen(lpl, "wb")))
+   {
+      CHECK(false, "large playlist fixture written");
+      return;
+   }
+   fprintf(f, "{\n  \"version\": \"1.5\",\n  \"items\": [\n");
+   for (i = 0; i < LARGE_PLAYLIST_ENTRIES; i++)
+      fprintf(f, "    {\"path\": \"/roms/g%05u.sfc\", \"label\": \"Game %05u\","
+            " \"core_path\": \"DETECT\", \"core_name\": \"DETECT\","
+            " \"crc32\": \"DETECT\", \"db_name\": \"Large.lpl\"}%s\n",
+            i, i, i + 1 < LARGE_PLAYLIST_ENTRIES ? "," : "");
+   fprintf(f, "  ]\n}\n");
+   fclose(f);
+
+   driver = (menu_ctx_driver_t*)malloc(sizeof(*driver));
+   if (!driver)
+      return;
+   rows_test_driver    = menu_st->driver_ctx;
+   *driver             = *rows_test_driver;
+   driver->list_insert = rows_test_insert;
+   menu_st->driver_ctx = driver;
+
+   generic_action_ok_displaylist_push(lpl, NULL,
+         MENU_ENUM_LABEL_PLAYLIST_COLLECTION_ENTRY_STR,
+         FILE_TYPE_PLAYLIST_COLLECTION, 0, 0, ACTION_OK_DL_PLAYLIST_COLLECTION);
+   for (frames = 0; frames < 2000; frames++)
+   {
+      rows_test_inserts = 0;
+      menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,
+            MENU_ACTION_NOOP, cpu_features_get_time_usec());
+      if (menu_displaylist_playlist_pending() && rows_test_inserts > max_inserts)
+         max_inserts = rows_test_inserts;
+      buf = selection_buf();
+      if (!previewed && menu_displaylist_playlist_pending() && buf)
+      {
+         previewed = true;
+         CHECK(buf->size == MENU_FILEBROWSER_ROW_BATCH + 1
+               && string_is_equal(buf->list[buf->size - 1].path,
+                  msg_hash_to_str(MSG_LOADING)),
+               "large playlist opens on its first batch and a loading row");
+         menu_st->selection_ptr = 17;
+         if (leave)
+         {
+            file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+            file_list_pop(stack, NULL);
+            menu_displaylist_playlist_poll();
+            CHECK(!menu_displaylist_playlist_pending(),
+                  "leaving a large playlist cancels its unfinished rows");
+            goto finish;
+         }
+      }
+      if (previewed && !menu_displaylist_playlist_pending()
+            && !(menu_st->frame_work & MENU_FRAME_WORK_PLAYLIST)
+            && !MENU_ENTRIES_NEEDS_REFRESH(menu_st))
+         break;
+   }
+   buf = selection_buf();
+   CHECK(previewed && frames > 1 && max_inserts <= MENU_FILEBROWSER_ROW_FRAME_MAX + 1,
+         "large playlist rows are built in bounded steps");
+   CHECK(buf && buf->size == LARGE_PLAYLIST_ENTRIES,
+         "large playlist ends with every entry and no loading row");
+   for (i = 0; buf && i < buf->size && order; i++)
+   {
+      char want[32];
+      snprintf(want, sizeof(want), "Game %05u", i);
+      order = string_is_equal(buf->list[i].path, want)
+         && buf->list[i].entry_idx == i;
+   }
+   CHECK(order, "large playlist rows are in playlist order");
+   CHECK(buf && buf->list == rows_test_items,
+         "large playlist is published by ownership transfer without copying rows");
+   CHECK(menu_st->selection_ptr == 17,
+         "large playlist keeps the cursor on its entry when complete");
+finish:
+   menu_st->driver_ctx = (menu_ctx_driver_t*)rows_test_driver;
+   free(driver);
+   menu_displaylist_playlist_deinit();
+   remove(lpl);
+}
+
 static size_t open_cloud_sync(const char *driver)
 {
    strlcpy(config_get_ptr()->arrays.cloud_sync_driver, driver,
@@ -951,6 +1047,8 @@ int main(int argc, char *argv[])
 #endif
    media_settings(cfg_path);
    camera_settings();
+   large_playlist_progressive(fixture_dir, false);
+   large_playlist_progressive(fixture_dir, true);
 
    /* the labels the deferred lists are pushed with must be identifiers */
 #ifdef HAVE_SMBCLIENT
