@@ -642,7 +642,7 @@ typedef struct
 #ifdef HAVE_LANGEXTRA
    bitmapfont_lut_t *sheet[7];  /* PIX16_SHEET_*, loaded on first use */
    uint8_t sheet_tried;
-   uint8_t sheet_6x10;        /* sheets loaded from the 6x10 set */         /* one bit per sheet */
+   uint8_t sheet_6x10;        /* sheets loaded from the 6x10 set, one bit each */
 #endif
 } pix16_t;
 
@@ -1218,6 +1218,8 @@ static uint32_t pix16_utf8_next(const char **sp)
 #define PIX16_UNIT_W 4
 static int pix16_cp_units(uint32_t cp)
 {
+   if (cp < 0x80)
+      return 2;   /* nearly every character drawn */
    if (     (cp >= 0x200B && cp <= 0x200F)
          || cp == 0x2060 || cp == 0xFEFF)
       return 0;   /* zero-width spaces and marks */
@@ -1472,30 +1474,29 @@ static unsigned char pix16_cp_ascii(uint32_t cp)
    return 0;
 }
 
-/* One character; returns the units it took */
-static int pix16_cp_glyph(pix16_t *pix, int x, int y, uint32_t cp,
-      uint16_t color, int scale)
+/* One character, units wide (pix16_cp_units) */
+static void pix16_cp_glyph(pix16_t *pix, int x, int y, uint32_t cp,
+      int units, uint16_t color, int scale)
 {
 #ifdef HAVE_LANGEXTRA
    enum pix16_sheet sh;
    bitmapfont_lut_t *f;
 #endif
-   int units = pix16_cp_units(cp);
    if (cp < 0x80)
    {
       pix16_glyph(pix, x, y, (unsigned char)cp, color, scale);
-      return 1;
+      return;
    }
    if (units == 0)
-      return 0;
+      return;
    if (pix16_latin_composed(pix, x, y, cp, color, scale))
-      return units;
+      return;
    if (cp == 0x2026)
    {
       /* an ellipsis in one cell */
       static const uint8_t dots[2] = { 0xDB, 0xDB };
       pix16_glyph_rows(pix, x, y, 5, dots, 2, 0, color, scale);
-      return units;
+      return;
    }
    {
       unsigned char a = pix16_cp_ascii(cp);
@@ -1503,7 +1504,7 @@ static int pix16_cp_glyph(pix16_t *pix, int x, int y, uint32_t cp,
       {
          pix16_glyph(pix, x + (units * PIX16_UNIT_W - PIX16_GLYPH_W) / 2 * scale,
                y, a, color, scale);
-         return units;
+         return;
       }
    }
 #ifdef HAVE_LANGEXTRA
@@ -1537,11 +1538,10 @@ static int pix16_cp_glyph(pix16_t *pix, int x, int y, uint32_t cp,
                pix16_fill(pix, x + (dx + i) * scale,
                      y + (dy + (int)j) * scale, scale, scale, color);
       }
-      return units;
+      return;
    }
 #endif
    pix16_glyph(pix, x, y, '?', color, scale);
-   return units;
 }
 
 /* Draws what fits in max_chars columns of PIX16_GLYPH_W (0 =
@@ -1562,9 +1562,9 @@ static int pix16_text(pix16_t *pix, int x, int y, const char *s,
          break;
       s = next;
       if (pix->text_shadow)
-         pix16_cp_glyph(pix, x + scale, y + scale, cp,
+         pix16_cp_glyph(pix, x + scale, y + scale, cp, units,
                pix->colors[PIX16_C_J_SHADOW], scale);
-      pix16_cp_glyph(pix, x, y, cp, color, scale);
+      pix16_cp_glyph(pix, x, y, cp, units, color, scale);
       x += PIX16_UNIT_W * scale * units;
       n += (size_t)units;
    }
@@ -2893,6 +2893,10 @@ static size_t pix16_wrap_line(const char *s, size_t cols)
       if (used + units > cols * 2)
       {
          full = true;
+         /* a character wider than the whole line still takes it,
+          * or the text would never move on */
+         if (n == 0)
+            n = (size_t)(p - s);
          break;
       }
       if (cp == ' ')
