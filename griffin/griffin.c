@@ -2014,7 +2014,7 @@ MENU
 #endif
 #endif
 
-#if defined(HAVE_RGUI) || defined(HAVE_PIX16)
+#if defined(HAVE_RGUI) || (defined(HAVE_PIX16) && defined(HAVE_LANGEXTRA))
 #include "../menu/drivers/rgui_bitmapfont.c"
 #endif
 #ifdef HAVE_RGUI

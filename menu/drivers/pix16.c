@@ -1232,6 +1232,7 @@ static int pix16_cp_units(uint32_t cp)
    return 2;
 }
 
+#ifdef HAVE_LANGEXTRA
 static enum pix16_sheet pix16_cp_sheet(uint32_t cp)
 {
    if (cp >= 0x80   && cp <= 0xFF)   return PIX16_SHEET_LATIN1;
@@ -1244,7 +1245,6 @@ static enum pix16_sheet pix16_cp_sheet(uint32_t cp)
    return PIX16_SHEET_NONE;
 }
 
-#ifdef HAVE_LANGEXTRA
 static bitmapfont_lut_t *pix16_sheet_get(pix16_t *pix, enum pix16_sheet sh)
 {
    if (!(pix->sheet_tried & (1 << sh)))

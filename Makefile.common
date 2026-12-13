@@ -1046,8 +1046,10 @@ ifeq ($(HAVE_MENU), 1)
       OBJ += menu/drivers/pix16.o
       DEFINES += -DHAVE_PIX16
       # pix16 draws characters past ASCII with RGUI's bitmap fonts
-      ifneq ($(HAVE_RGUI), 1)
-         OBJ += menu/drivers/rgui_bitmapfont.o
+      ifeq ($(HAVE_LANGEXTRA), 1)
+         ifneq ($(HAVE_RGUI), 1)
+            OBJ += menu/drivers/rgui_bitmapfont.o
+         endif
       endif
    endif
 
