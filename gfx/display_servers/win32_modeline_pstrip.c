@@ -22,7 +22,6 @@
 #include <windows.h>
 
 #include <compat/strl.h>
-#include <retro_timers.h>
 
 #include "win32_modeline.h"
 #include "../../verbosity.h"
@@ -290,8 +289,10 @@ static bool pstrip_update_mode(void *ctx, video_modeline_t *mode)
       ok = ps_set_monitor_timing_string(c, c->m_ps_timing);
    else
       ok = ps_set_modeline(c, mode);
-   /* PowerStrip applies asynchronously; give it its settle time */
-   retro_sleep(100);
+   /* No settle wait: SendMessage returns once PowerStrip's window
+    * procedure has taken the timing (the atom is PowerStrip's to free
+    * by then), and the mode switch that follows is synchronous with
+    * the driver */
    if (!ok)
       return false;
    mode->type |= MODELINE_TIMING_POWERSTRIP;
