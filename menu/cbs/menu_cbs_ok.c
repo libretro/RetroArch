@@ -1768,6 +1768,15 @@ int generic_action_ok_displaylist_push(
          dl_type            = DISPLAYLIST_GENERIC;
          break;
       case ACTION_OK_DL_DIRECTORY_PUSH:
+#ifdef HAVE_SMBCLIENT
+         if (string_is_equal(menu_path, "smb://") && path && *path
+               && !strchr(path, '/') && !strchr(path, '\\'))
+         {
+            strlcpy(settings->arrays.smb_client_server_address, path,
+                  sizeof(settings->arrays.smb_client_server_address));
+            retroarch_smb_init();
+         }
+#endif
          if (path && *path)
          {
             if (menu_path && *menu_path)
@@ -10334,7 +10343,7 @@ static int action_ok_smb_browse(const char *path,
    {
       runloop_msg_queue_push(
             "SMB is not enabled. Enable it in Network Settings.",
-            0, 100, 180, true, NULL,
+            STRLEN_CONST("SMB is not enabled. Enable it in Network Settings."), 100, 180, true, NULL,
             MESSAGE_QUEUE_ICON_DEFAULT,
             MESSAGE_QUEUE_CATEGORY_INFO);
       return -1;
@@ -10343,8 +10352,8 @@ static int action_ok_smb_browse(const char *path,
    if (!menu_displaylist_build_smb_root(smb_path, sizeof(smb_path)))
    {
       runloop_msg_queue_push(
-            "SMB server address not configured.",
-            0, 100, 180, true, NULL,
+            "Cannot open SMB browser: the configured path is too long.",
+            STRLEN_CONST("Cannot open SMB browser: the configured path is too long."), 100, 180, true, NULL,
             MESSAGE_QUEUE_ICON_DEFAULT,
             MESSAGE_QUEUE_CATEGORY_ERROR);
       return -1;

@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <file/file_path.h>
 
 #include <boolean.h>
 #include <lists/file_list.h>
@@ -46,8 +47,10 @@
 #include "../../../gfx/video_driver.h"
 
 static unsigned failures;
-#define CHECK(cond, what) do { if (cond) fprintf(stderr, "ok:   %s\n", what); \
-   else { fprintf(stderr, "FAIL: %s\n", what); failures++; } } while (0)
+static FILE *test_output;
+#define TEST_OUTPUT (test_output ? test_output : stderr)
+#define CHECK(cond, what) do { if (cond) fprintf(TEST_OUTPUT, "ok:   %s\n", what); \
+   else { fprintf(TEST_OUTPUT, "FAIL: %s\n", what); failures++; } } while (0)
 
 static file_list_t *selection_buf(void)
 {
@@ -381,19 +384,33 @@ static void camera_settings(void)
    settings->bools.camera_allow = allow;
 }
 
+#if defined(_WIN32) && !defined(__WINRT__)
+int frontend_win32_main(int argc, char *argv[], int (*entry)(int, char *[], void *));
+static int network_settings_main(int argc, char **argv, void *unused);
+int main(int argc, char **argv)
+{
+   return frontend_win32_main(argc, argv, network_settings_main);
+}
+static int network_settings_main(int argc, char **argv, void *unused)
+#else
 int main(int argc, char *argv[])
+#endif
 {
    static char cfg_path[640];
-   char fixture_dir[128], cmd[300];
+   char fixture_dir[512];
    char *rarch_argv[8];
    int rarch_argc = 0;
    const char *menu_driver = argc > 1 ? argv[1] : "rgui";
    size_t n;
 
 
+#ifdef _WIN32
+   snprintf(fixture_dir, sizeof(fixture_dir), "%s/menu_net_%ld",
+         getenv("TEMP") ? getenv("TEMP") : ".", (long)getpid());
+#else
    snprintf(fixture_dir, sizeof(fixture_dir), "/tmp/menu_net_%ld", (long)getpid());
-   snprintf(cmd, sizeof(cmd), "mkdir -p %s", fixture_dir);
-   if (system(cmd) != 0)
+#endif
+   if (!path_mkdir(fixture_dir))
       return 1;
    snprintf(cfg_path, sizeof(cfg_path), "%s/harness.cfg", fixture_dir);
    {
@@ -421,12 +438,20 @@ int main(int argc, char *argv[])
    frontend_driver_init_first(NULL);
    if (!retroarch_main_init(rarch_argc, rarch_argv))
    {
-      fprintf(stderr, "FAIL: retroarch_main_init failed\n");
+      fprintf(TEST_OUTPUT, "FAIL: retroarch_main_init failed\n");
       return 1;
    }
+#ifdef _WIN32
+   if (getenv("MENU_NETWORK_TEST_LOG"))
+   {
+      test_output = fopen(getenv("MENU_NETWORK_TEST_LOG"), "w");
+      if (test_output)
+         setvbuf(test_output, NULL, _IONBF, 0);
+   }
+#endif
    if (!selection_buf())
    {
-      fprintf(stderr, "FAIL: the menu came up without an entry list\n");
+      fprintf(TEST_OUTPUT, "FAIL: the menu came up without an entry list\n");
       return 1;
    }
 
@@ -436,6 +461,19 @@ int main(int argc, char *argv[])
 
    /* the labels the deferred lists are pushed with must be identifiers */
 #ifdef HAVE_SMBCLIENT
+   {
+      char root[64];
+      settings_t *settings = config_get_ptr();
+      settings->arrays.smb_client_server_address[0] = '\0';
+      settings->arrays.smb_client_share[0] = '\0';
+      CHECK(menu_displaylist_build_smb_root(root, sizeof(root))
+            && string_is_equal(root, "smb://")
+            && menu_displaylist_is_network_root(root),
+            "blank SMB server opens the discovery root");
+      fill_pathname_join_special(root, "smb://", "192.0.2.1", sizeof(root));
+      CHECK(string_is_equal(root, "smb://192.0.2.1"),
+            "discovered SMB server keeps the URL scheme");
+   }
    CHECK(string_is_equal(msg_hash_to_str(MENU_ENUM_LABEL_DEFERRED_SMB_CLIENT_SETTINGS_LIST),
             MENU_ENUM_LABEL_DEFERRED_SMB_CLIENT_SETTINGS_LIST_STR),
          "deferred SMB settings list label resolves");
@@ -631,13 +669,13 @@ int main(int argc, char *argv[])
    CHECK(!list_has_label(MENU_ENUM_LABEL_NFS_CLIENT_SETTINGS_STR), "NFS Network Settings is not in the Quick Menu");
 #endif
 
-   snprintf(cmd, sizeof(cmd), "rm -rf %s", fixture_dir);
-   if (system(cmd) != 0) { }
+   remove(cfg_path);
+   rmdir(fixture_dir);
    if (failures)
    {
-      fprintf(stderr, "FAIL menu_network_settings_test: %u failures\n", failures);
+      fprintf(TEST_OUTPUT, "FAIL menu_network_settings_test: %u failures\n", failures);
       return 1;
    }
-   fprintf(stderr, "PASS menu_network_settings_test\n");
+   fprintf(TEST_OUTPUT, "PASS menu_network_settings_test\n");
    return 0;
 }

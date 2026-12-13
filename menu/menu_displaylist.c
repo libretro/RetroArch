@@ -260,8 +260,10 @@ bool menu_displaylist_build_smb_root(char *s, size_t len)
    const char *share    = settings->arrays.smb_client_share;
    const char *subdir   = settings->arrays.smb_client_subdir;
 
-   if (!settings->bools.smb_client_enable || !*server)
+   if (!settings->bools.smb_client_enable)
       return false;
+   if (!*server)
+      return strlcpy_lit(s, "smb://", len) < len;
 
    _len = strlcpy_lit(s, "smb://", len);
    if (_len >= len)
@@ -321,6 +323,8 @@ bool menu_displaylist_is_network_root(const char *path)
             settings->arrays.nfs_server);
 #endif
 #ifdef HAVE_SMBCLIENT
+   if (settings->bools.smb_client_enable && string_is_equal(path, "smb://"))
+      return true;
    if (     settings->bools.smb_client_enable
          && *settings->arrays.smb_client_server_address
          && string_starts_with_size(path, "smb://", STRLEN_CONST("smb://")))

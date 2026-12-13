@@ -43,6 +43,10 @@
 
 #define SMB_PREFIX "smb://"
 
+#include "vfs_smb_discovery.h"
+
+#include "vfs_smb_discovery.h"
+
 #include <retro_atomic.h>
 #if defined(HAVE_THREADS) && !defined(HAVE_RETROSMB)
 #include <rthreads/rthreads.h>
@@ -1843,12 +1847,20 @@ smb_dir_handle* retro_vfs_opendir_smb(const char *path, bool include_hidden)
 
    /* Nothing to resolve a path against: the listing is the set of shares
     * the server exports. */
-   if (!*share)
+   if (!*share || string_is_equal(path, SMB_PREFIX))
    {
       char **shares  = NULL;
       unsigned count = 0;
 
-      if (!smb_enum_shares(&shares, &count))
+      if (string_is_equal(path, SMB_PREFIX))
+      {
+         if (!smb_discover_servers(&shares, &count))
+         {
+            smb_note_error("SMB server discovery failed", NULL);
+            return NULL;
+         }
+      }
+      else if (!smb_enum_shares(&shares, &count))
          return NULL;
 
       if (!(handle = (smb_dir_handle*)malloc(sizeof(smb_dir_handle))))
