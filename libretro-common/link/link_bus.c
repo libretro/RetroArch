@@ -77,6 +77,9 @@
 #define LINK_BUS_LOAD_FIRSTS   16  /* buses whose first record's links a load keeps */
 #define LINK_BUS_FNV_BASIS     ((((uint64_t)0xCBF29CE4UL) << 32) | 0x84222325UL)
 #define LINK_BUS_FNV_PRIME     ((((uint64_t)0x100UL) << 32) | 0x1B3UL)
+/* Which of a reply-only port's unanswered messages link_bus_first_asked takes */
+#define LINK_BUS_ASKED_HANDED   1
+#define LINK_BUS_ASKED_UNHANDED 2
 
 enum link_bus_repair
 {
@@ -139,6 +142,14 @@ struct link_bus_entry /* one receiver's copy of a message */
    unsigned from_index;
    unsigned char state;
    bool seen;            /* receivable at its port's last grant */
+   bool asked;           /* its receiver has an unhanded entry for it */
+};
+
+struct link_bus_asked /* a message a reply-only port has not answered */
+{
+   const struct retro_link_port *from;
+   uint64_t at, rate;    /* its stamp's instant, as ticks of rate */
+   bool handed;          /* its core has been handed it */
 };
 
 struct link_bus_link
@@ -181,6 +192,8 @@ struct retro_link_port
    uint32_t pending;     /* reports not yet given */
    struct link_bus_entry *queue, *queue_tail;     /* landed, in the order recv takes them */
    struct link_bus_entry *waiting, *waiting_tail; /* landing not known yet; send order per index at send */
+   struct link_bus_asked *asked; /* reply-only: what it has not answered, in the order it came */
+   unsigned asked_len, asked_cap;
    uint64_t limit;       /* latest grant: what lands below it is receivable */
    uint64_t idle;        /* the port list's idle_ticks */
    uint64_t last_stamp;  /* highest stamp sent */
@@ -790,6 +803,108 @@ static void link_bus_wait(struct retro_link_port *p, struct link_bus_entry *e)
    else
       p->waiting            = e;
    p->waiting_tail = e;
+}
+
+static bool link_bus_replies(const struct retro_link_port *p)
+{
+   return (p->flags & RETRO_LINK_PORT_REPLY_ONLY) != 0;
+}
+
+/* Room in q's set for one more message; false when out of memory */
+static bool link_bus_asked_room(link_bus_t *b, struct retro_link_port *q)
+{
+   struct link_bus_asked *asked;
+   unsigned cap;
+   if (q->asked_len < q->asked_cap)
+      return true;
+   cap   = q->asked_cap ? q->asked_cap * 2 : LINK_BUS_ASKED_RESERVE;
+   asked = (struct link_bus_asked*)link_bus_alloc(b, q->asked, cap * sizeof(*asked));
+   if (!asked)
+      return false;
+   q->asked     = asked;
+   q->asked_cap = cap;
+   return true;
+}
+
+static void link_bus_ask(struct retro_link_port *q, const struct retro_link_port *from,
+      uint64_t at, uint64_t rate)
+{
+   struct link_bus_asked *a = &q->asked[q->asked_len++];
+   a->from   = from;
+   a->at     = at;
+   a->rate   = rate;
+   a->handed = false;
+}
+
+/* Of q's messages from "from" that want names, the one stamped earliest,
+ * the first on a tie; false for none */
+static bool link_bus_first_asked(const struct retro_link_port *q,
+      const struct retro_link_port *from, unsigned want, unsigned *which)
+{
+   bool found = false;
+   unsigned i;
+   for (i = 0; i < q->asked_len; i++)
+   {
+      const struct link_bus_asked *a = &q->asked[i];
+      if (     a->from != from
+            || !(want & (a->handed ? LINK_BUS_ASKED_HANDED : LINK_BUS_ASKED_UNHANDED)))
+         continue;
+      if (!found || link_bus_instant_before(a->at, a->rate,
+               q->asked[*which].at, q->asked[*which].rate))
+         *which = i;
+      found = true;
+   }
+   return found;
+}
+
+/* The rest keep the order they came in: the save holds it */
+static void link_bus_unask(struct retro_link_port *q, unsigned which)
+{
+   q->asked_len--;
+   memmove(q->asked + which, q->asked + which + 1,
+         (q->asked_len - which) * sizeof(*q->asked));
+}
+
+/* p's core is handed e. The queue hands out by landing, so the earliest
+ * unhanded message from e's sender is e or one that lands on e's tick */
+static void link_bus_hand(struct retro_link_port *p, struct link_bus_entry *e)
+{
+   unsigned which;
+   if (!e->asked)
+      return;
+   e->asked = false;
+   if (link_bus_first_asked(p, e->msg->from, LINK_BUS_ASKED_UNHANDED, &which))
+      p->asked[which].handed = true;
+}
+
+/* The next port a send from p to "to" reaches, or NULL, walking the
+ * records from *i; *n counts p and the ports in its view walked, which
+ * is their index. Both start at 0. */
+static struct retro_link_port *link_bus_receiver(const link_bus_t *b,
+      const struct retro_link_port *p, unsigned to, size_t *i, unsigned *n)
+{
+   while (*i < b->recs_len)
+   {
+      struct retro_link_port *q = b->recs[(*i)++];
+      unsigned index;
+      if (q != p && !(link_bus_link(p, q)->flags & LINK_BUS_LINK_VIEW))
+         continue;
+      index = (*n)++;
+      if (q != p && (to == RETRO_LINK_BROADCAST || index == to))
+         return q;
+   }
+   return NULL;
+}
+
+/* The one port a send from p to "to" reaches, or NULL */
+static struct retro_link_port *link_bus_target(const link_bus_t *b,
+      const struct retro_link_port *p, unsigned to)
+{
+   size_t i   = 0;
+   unsigned n = 0;
+   if (to == RETRO_LINK_BROADCAST && p->seen != 1)
+      return NULL;
+   return link_bus_receiver(b, p, to, &i, &n);
 }
 
 static void link_bus_retire(link_bus_t *b, struct link_bus_entry *e)
@@ -1473,8 +1588,8 @@ static void link_bus_known(link_bus_t *b, struct retro_link_port *p)
 
 /* e, from p to q, stamped at the instant at and sent from the instant
  * sent_at (both ticks of p's rate), goes on its way: landed, waiting for
- * what it needs, or dropped */
-static void link_bus_route(link_bus_t *b, struct retro_link_port *p,
+ * what it needs, or dropped, when it returns false */
+static bool link_bus_route(link_bus_t *b, struct retro_link_port *p,
       struct retro_link_port *q, struct link_bus_entry *e, uint64_t at, uint64_t sent_at)
 {
    const struct link_bus_link *k = link_bus_link(p, q);
@@ -1516,8 +1631,11 @@ static void link_bus_route(link_bus_t *b, struct retro_link_port *p,
    /* Dropped when sent, it lands nowhere: its landing would hang on
     * whether q's tick at its edge is known yet */
    if (!q->live || !link_bus_carries(k, at, p->rate, land, q->rate))
+   {
       link_bus_retire(b, e);
-   else if (e->state == LINK_BUS_LANDED)
+      return false;
+   }
+   if (e->state == LINK_BUS_LANDED)
    {
       if (e->journal_gen == b->journal_gen)
          b->journal[e->journal].landing = e->landing;
@@ -1525,6 +1643,7 @@ static void link_bus_route(link_bus_t *b, struct retro_link_port *p,
    }
    else
       link_bus_wait(q, e);
+   return true;
 }
 
 /* The latest join instant of p's links to placed new peers */
@@ -1880,6 +1999,7 @@ void link_bus_free(link_bus_t *b)
    {
       free(b->recs[i]->protocol);
       free(b->recs[i]->links);
+      free(b->recs[i]->asked);
       free(b->recs[i]);
    }
    for (c = 0; c < b->console_count; c++)
@@ -1933,6 +2053,7 @@ retro_link_port_t *link_bus_attach(link_bus_t *b, unsigned console, unsigned por
 {
    const struct retro_link_port_info *e = NULL;
    struct retro_link_port *p;
+   struct link_bus_asked *asked         = NULL;
    char *protocol                       = NULL;
    if (!b || console >= b->console_count || !protocol_id || !clock_rate)
       return NULL;
@@ -1955,9 +2076,20 @@ retro_link_port_t *link_bus_attach(link_bus_t *b, unsigned console, unsigned por
          return NULL;
       memcpy(protocol, protocol_id, len);
    }
+   if (     e && (e->flags & RETRO_LINK_PORT_REPLY_ONLY)
+         && (!p || p->asked_cap < LINK_BUS_ASKED_RESERVE))
+   {
+      if (!(asked = (struct link_bus_asked*)link_bus_alloc(b, p ? p->asked : NULL,
+            LINK_BUS_ASKED_RESERVE * sizeof(*asked))))
+      {
+         free(protocol);
+         return NULL;
+      }
+   }
    if (!p && !(p = link_bus_new_port(b, console, port)))
    {
       free(protocol);
+      free(asked);
       return NULL;
    }
    if (protocol)
@@ -1965,8 +2097,13 @@ retro_link_port_t *link_bus_attach(link_bus_t *b, unsigned console, unsigned por
       free(p->protocol);
       p->protocol = protocol;
    }
+   if (asked)
+   {
+      p->asked     = asked;
+      p->asked_cap = LINK_BUS_ASKED_RESERVE;
+   }
    p->rate      = clock_rate;
-   p->flags     = e ? (e->flags & RETRO_LINK_PORT_SHARED_MEDIUM) : 0;
+   p->flags     = e ? (e->flags & (RETRO_LINK_PORT_SHARED_MEDIUM | RETRO_LINK_PORT_REPLY_ONLY)) : 0;
    p->max_ports = e ? e->max_ports : 0;
    p->idle      = e ? e->idle_ticks : 0;
    p->attached  = true;
@@ -2035,9 +2172,9 @@ int link_bus_peers(link_bus_t *b, unsigned console, retro_link_port_t *h, unsign
 bool link_bus_send(link_bus_t *b, unsigned console, retro_link_port_t *h, uint64_t tick,
       unsigned to, const void *buf, size_t len)
 {
-   struct retro_link_port *p = NULL;
+   struct retro_link_port *p = NULL, *q;
    struct link_bus_msg *m;
-   unsigned cell = 0, n, index = 0;
+   unsigned cell = 0, n, index, which = 0;
    uint64_t at, from_at;
    size_t i;
    if (b)
@@ -2052,6 +2189,14 @@ bool link_bus_send(link_bus_t *b, unsigned console, retro_link_port_t *h, uint64
    }
    if (to != RETRO_LINK_BROADCAST && (to > p->seen || to == link_bus_index(b, p)))
       return false;
+   /* No landing check: a message handed out landed below the grant, which
+    * never passes the promise, and the stamp is raised to the promise */
+   if (     link_bus_replies(p) && (!(q = link_bus_target(b, p, to))
+         || !link_bus_first_asked(p, q, LINK_BUS_ASKED_HANDED, &which)))
+   {
+      b->counts.refused_reply++;
+      return false;
+   }
    n = to == RETRO_LINK_BROADCAST ? p->seen : 1;
    cell = link_bus_cell_class(len);
    if (     link_bus_cell_pick(b, cell) == LINK_BUS_CELLS
@@ -2062,6 +2207,11 @@ bool link_bus_send(link_bus_t *b, unsigned console, retro_link_port_t *h, uint64
          || !link_bus_reserve(b, &b->pools[LINK_BUS_POOL_ENTRY], n)
          || (b->journaling && !link_bus_journal_room(b, n)))
       return false;
+   i     = 0;
+   index = 0;
+   while ((q = link_bus_receiver(b, p, to, &i, &index)))
+      if (link_bus_replies(q) && !link_bus_asked_room(b, q))
+         return false;
 
    if (p->promise_valid && tick < p->promise)
    {
@@ -2071,6 +2221,8 @@ bool link_bus_send(link_bus_t *b, unsigned console, retro_link_port_t *h, uint64
    if (!p->sent || tick > p->last_stamp)
       p->last_stamp = tick;
    p->sent = true;
+   if (link_bus_replies(p))
+      link_bus_unask(p, which);
    at      = link_bus_instant(p, tick);
    from_at = link_bus_instant(p, p->local);
 
@@ -2085,23 +2237,18 @@ bool link_bus_send(link_bus_t *b, unsigned console, retro_link_port_t *h, uint64
       memcpy(m->cell, buf, len);
 
    /* To the ports in its view, a silent or held one included */
-   for (i = 0; i < b->recs_len; i++)
+   i     = 0;
+   index = 0;
+   while ((q = link_bus_receiver(b, p, to, &i, &index)))
    {
-      struct retro_link_port *q    = b->recs[i];
-      const struct link_bus_link *k = link_bus_link(p, q);
       struct link_bus_entry *e;
       struct link_bus_sent *j;
-      if (q == p)
-         index++;
-      if (q == p || !(k->flags & LINK_BUS_LINK_VIEW))
-         continue;
-      if (to != RETRO_LINK_BROADCAST && index++ != to)
-         continue;
       e              = (struct link_bus_entry*)link_bus_take(&b->pools[LINK_BUS_POOL_ENTRY]);
       e->msg         = m;
       e->landing     = RETRO_LINK_UNBOUNDED;
       e->seq         = b->sends;
       e->seen        = false;
+      e->asked       = false;
       /* unrecorded: a generation the journal never has */
       e->journal_gen = b->journal_gen - 1;
       e->journal     = 0;
@@ -2120,7 +2267,11 @@ bool link_bus_send(link_bus_t *b, unsigned console, retro_link_port_t *h, uint64
          memset(j->head, 0, sizeof(j->head));
          memcpy(j->head, m->cell, len < sizeof(j->head) ? len : sizeof(j->head));
       }
-      link_bus_route(b, p, q, e, at, from_at);
+      if (link_bus_route(b, p, q, e, at, from_at) && link_bus_replies(q))
+      {
+         link_bus_ask(q, p, at, p->rate);
+         e->asked = true;
+      }
    }
    b->sends++;
    link_bus_changed(b, p);
@@ -2158,6 +2309,7 @@ bool link_bus_recv(link_bus_t *b, unsigned console, retro_link_port_t *h, uint64
       *tick = e->landing;
    if (from)
       *from = e->from_index;
+   link_bus_hand(p, e);
    link_bus_pop(b, p);
    b->consoles[console].activity++;
    return true;
@@ -2166,8 +2318,8 @@ bool link_bus_recv(link_bus_t *b, unsigned console, retro_link_port_t *h, uint64
 const void *link_bus_peek(link_bus_t *b, unsigned console, retro_link_port_t *h,
       uint64_t *tick, unsigned *from, size_t *len)
 {
-   struct retro_link_port *p;
-   const struct link_bus_entry *e = NULL;
+   struct retro_link_port *p = NULL;
+   struct link_bus_entry *e  = NULL;
    if (b && (p = link_bus_call(b, console, h)))
       e = link_bus_next(p);
    if (len)
@@ -2178,6 +2330,7 @@ const void *link_bus_peek(link_bus_t *b, unsigned console, retro_link_port_t *h,
       *tick = e->landing;
    if (from)
       *from = e->from_index;
+   link_bus_hand(p, e);
    return e->msg->cell;
 }
 
@@ -3297,6 +3450,7 @@ static bool link_bus_read_entry(link_bus_t *b, struct link_bus_in *in,
       e->msg         = m;
       e->state       = (unsigned char)state;
       e->seen        = seen != 0;
+      e->asked       = false;
       e->from_index  = index;
       e->seq         = rank;
       e->landing     = state == LINK_BUS_LANDED ? p->anchor + landed : RETRO_LINK_UNBOUNDED;

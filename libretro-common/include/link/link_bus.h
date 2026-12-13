@@ -42,6 +42,7 @@ RETRO_BEGIN_DECLS
 
 #define LINK_BUS_MAX_BUS_PORTS 255
 #define LINK_BUS_IDLE_SPANS    30
+#define LINK_BUS_ASKED_RESERVE 16 /* unanswered messages a reply-only port holds before the bus allocates */
 
 typedef struct link_bus link_bus_t;
 
@@ -55,6 +56,7 @@ struct link_bus_counts            /* per call; blocks is never saved or compared
    uint64_t skipped_publish;        /* breach: a frame ended with no frame-end publish */
    uint64_t left_out;               /* breach: an attached port missing from an advance */
    uint64_t misplaced_call;         /* breach: a call made where the header allows none, or on another console's handle */
+   uint64_t refused_reply;          /* breach: a reply-only port's send that answers no owed handed message */
    uint64_t blocks;                 /* mallocs since link_bus_new */
 };
 

@@ -97,6 +97,31 @@ static void fx_two(uint64_t rate0, uint64_t rate1)
    CHECK(link_bus_cable(fx_bus, 0, 0, 1, 0));
 }
 
+/* fx_two at 61440 with console 1's port reply-only */
+static void fx_reply_two(void)
+{
+   fx_new(2);
+   fx_port(0, 0, "test-cable", 61440, 2, 0);
+   fx_port(1, 0, "test-cable", 61440, 2, RETRO_LINK_PORT_REPLY_ONLY);
+   fx_attach(0);
+   fx_attach(1);
+   CHECK(link_bus_cable(fx_bus, 0, 0, 1, 0));
+}
+
+/* Consoles 0 to 2 on one cable bus, console 1's port reply-only */
+static void fx_reply_three(void)
+{
+   unsigned c;
+   fx_new(3);
+   for (c = 0; c < 3; c++)
+   {
+      fx_port(c, 0, "test-cable", 61440, 3, c == 1 ? RETRO_LINK_PORT_REPLY_ONLY : 0);
+      fx_attach(c);
+   }
+   CHECK(link_bus_cable(fx_bus, 0, 0, 1, 0));
+   CHECK(link_bus_cable(fx_bus, 1, 0, 2, 0));
+}
+
 static void fx_note_safe(unsigned c, retro_link_port_t *h, uint64_t safe)
 {
    unsigned p;
@@ -272,6 +297,12 @@ static bool snd(unsigned c, unsigned p, uint64_t tick, unsigned to,
       const void *buf, size_t len)
 {
    return link_bus_send(fx_bus, c, fx_h[c][p], tick, to, buf, len);
+}
+
+/* Console c's port p takes a message; true if it took one */
+static bool rcv(unsigned c, unsigned p)
+{
+   return link_bus_recv(fx_bus, c, fx_h[c][p], NULL, NULL, NULL, NULL);
 }
 
 static struct link_bus_counts counts(void)
@@ -5007,6 +5038,201 @@ static void hold_and_join_survive_load(void)
    CHECK(!memcmp(out[0], out[1], sizeof(out[0])));
 }
 
+static void reply_only_refuses_unprompted(void)
+{
+   struct link_bus_sent j[4];
+   fx_reply_two(); fx_begin(); fx_starts();
+   CHECK(!snd(1, 0, 0, 0, "r", 1));                    /* nothing asked */
+   CHECK(!snd(1, 0, 0, RETRO_LINK_BROADCAST, "r", 1));
+   CHECK(adv(0, fx_h[0][0], 0, 100, 0, NULL, NULL));
+   CHECK(snd(0, 0, 100, 1, "q", 1));                   /* lands on console 1 at 100 */
+   CHECK(!snd(1, 0, 100, 0, "a", 1));                  /* not handed yet */
+   CHECK(adv(0, fx_h[0][0], 0, 200, 0, NULL, NULL));
+   CHECK(adv(1, fx_h[1][0], 0, 101, 101, NULL, NULL));
+   CHECK(rcv(1, 0));
+   CHECK(snd(1, 0, 100, 0, "a", 1));                   /* raised to 101 */
+   CHECK(!snd(1, 0, 200, 0, "a", 1));                  /* answered once */
+   CHECK(link_bus_journal(fx_bus, j, 4) == 2 && j[1].stamp == 101);
+   CHECK(counts().refused_reply == 4);
+   fx_free();
+   /* the same session with no flag sends unprompted */
+   fx_two(61440, 61440); fx_begin(); fx_starts();
+   CHECK(snd(1, 0, 0, 0, "r", 1));
+   CHECK(counts().refused_reply == 0);
+   fx_free();
+}
+
+/* Console 1 is handed nothing whether its send comes before or after the
+ * question reaches it */
+static void reply_only_refusal_ignores_send_order(void)
+{
+   struct link_bus_sent j[2];
+   unsigned order;
+   for (order = 0; order < 2; order++)
+   {
+      fx_reply_two();
+      fx_begin();
+      fx_starts();
+      CHECK(adv(0, fx_h[0][0], 0, 500, 0, NULL, NULL));
+      if (order)
+         CHECK(!snd(1, 0, 600, 0, "x", 1));
+      CHECK(snd(0, 0, 500, 1, "q", 1));
+      if (!order)
+         CHECK(!snd(1, 0, 600, 0, "x", 1));
+      CHECK(link_bus_journal(fx_bus, j, 2) == 1 && j[0].from_console == 0);
+      CHECK(counts().refused_reply == 1);
+      fx_free();
+   }
+}
+
+static void reply_only_peek_hands(void)
+{
+   fx_reply_two();
+   fx_begin();
+   fx_starts();
+   CHECK(adv(0, fx_h[0][0], 0, 100, 0, NULL, NULL));
+   CHECK(snd(0, 0, 100, 1, "q", 1));
+   CHECK(snd(0, 0, 300, 1, "r", 1));
+   CHECK(adv(0, fx_h[0][0], 0, 200, 0, NULL, NULL));
+   CHECK(adv(1, fx_h[1][0], 0, 101, 101, NULL, NULL));
+   CHECK(link_bus_peek(fx_bus, 1, fx_h[1][0], NULL, NULL, NULL) != NULL);
+   CHECK(snd(1, 0, 101, 0, "a", 1));
+   CHECK(rcv(1, 0));
+   CHECK(!snd(1, 0, 101, 0, "a", 1)); /* the peek and the recv handed one */
+   CHECK(counts().refused_reply == 1);
+   fx_free();
+}
+
+static void reply_only_answers_after_handing(void)
+{
+   struct link_bus_sent j[3];
+   fx_reply_two();
+   fx_begin();
+   fx_starts();
+   CHECK(adv(0, fx_h[0][0], 0, 500, 0, NULL, NULL));
+   CHECK(snd(0, 0, 500, 1, "q", 1));
+   CHECK(adv(0, fx_h[0][0], 0, 1000, 0, NULL, NULL));
+   CHECK(!snd(1, 0, 500, 0, "a", 1)); /* at the landing, but not handed */
+   CHECK(adv(1, fx_h[1][0], 0, 600, 501, NULL, NULL));
+   CHECK(rcv(1, 0));
+   CHECK(snd(1, 0, 100, 0, "a", 1));
+   CHECK(link_bus_journal(fx_bus, j, 3) == 2);
+   CHECK(j[0].landing == 500 && j[1].stamp == 600);
+   CHECK(counts().refused_reply == 1);
+   fx_free();
+}
+
+static void reply_only_answers_earliest_first(void)
+{
+   struct link_bus_sent j[5];
+   fx_reply_two();
+   fx_begin();
+   fx_starts();
+   CHECK(adv(0, fx_h[0][0], 0, 100, 0, NULL, NULL));
+   CHECK(snd(0, 0, 100, 1, "q", 1));
+   CHECK(snd(0, 0, 300, 1, "r", 1));
+   CHECK(adv(0, fx_h[0][0], 0, 1000, 0, NULL, NULL));
+   CHECK(adv(1, fx_h[1][0], 0, 200, 101, NULL, NULL));
+   CHECK(rcv(1, 0));
+   CHECK(snd(1, 0, 200, 0, "a", 1));
+   CHECK(!snd(1, 0, 250, 0, "a", 1)); /* the question at 300 is not handed */
+   CHECK(adv(1, fx_h[1][0], 0, 400, 301, NULL, NULL));
+   CHECK(rcv(1, 0));
+   CHECK(snd(1, 0, 300, 0, "b", 1));
+   CHECK(!snd(1, 0, 400, 0, "b", 1));
+   CHECK(link_bus_journal(fx_bus, j, 5) == 4);
+   CHECK(j[2].stamp == 200 && j[3].stamp == 400);
+   CHECK(counts().refused_reply == 2);
+   fx_free();
+}
+
+static void reply_only_refuses_other_port(void)
+{
+   fx_reply_three();
+   fx_begin();
+   fx_starts();
+   CHECK(adv(0, fx_h[0][0], 0, 100, 0, NULL, NULL));
+   CHECK(snd(0, 0, 100, 1, "q", 1));
+   CHECK(adv(0, fx_h[0][0], 0, 1000, 0, NULL, NULL));
+   CHECK(adv(2, fx_h[2][0], 0, 200, 0, NULL, NULL));
+   CHECK(adv(1, fx_h[1][0], 0, 101, 101, NULL, NULL));
+   CHECK(rcv(1, 0));
+   CHECK(!snd(1, 0, 101, 2, "a", 1));
+   CHECK(snd(1, 0, 101, 0, "a", 1));
+   CHECK(snd(2, 0, 200, 1, "r", 1));
+   CHECK(adv(2, fx_h[2][0], 0, 1000, 0, NULL, NULL));
+   CHECK(adv(1, fx_h[1][0], 0, 201, 201, NULL, NULL));
+   CHECK(rcv(1, 0));
+   CHECK(!snd(1, 0, 201, 0, "b", 1));
+   CHECK(snd(1, 0, 201, 2, "b", 1));
+   CHECK(counts().refused_reply == 2);
+   fx_free();
+}
+
+/* Console 0 asks console 1, which takes the question; a broadcast answers
+ * it only where console 0 is the one other port */
+static void fx_reply_asked(void)
+{
+   fx_begin();
+   fx_starts();
+   CHECK(adv(0, fx_h[0][0], 0, 100, 0, NULL, NULL));
+   CHECK(snd(0, 0, 100, 1, "q", 1));
+   CHECK(adv(0, fx_h[0][0], 0, 1000, 0, NULL, NULL));
+   if (fx_consoles > 2)
+      CHECK(adv(2, fx_h[2][0], 0, 1000, 0, NULL, NULL));
+   CHECK(adv(1, fx_h[1][0], 0, 101, 101, NULL, NULL));
+   CHECK(rcv(1, 0));
+}
+
+static void reply_only_refuses_broadcast_on_three(void)
+{
+   struct link_bus_sent j[3];
+   fx_reply_three();
+   fx_reply_asked();
+   CHECK(!snd(1, 0, 101, RETRO_LINK_BROADCAST, "a", 1));
+   CHECK(snd(1, 0, 101, 0, "a", 1));
+   CHECK(counts().refused_reply == 1);
+   fx_free();
+
+   fx_reply_two();
+   fx_reply_asked();
+   CHECK(snd(1, 0, 101, RETRO_LINK_BROADCAST, "a", 1));
+   CHECK(link_bus_journal(fx_bus, j, 3) == 2 && j[1].to_console == 0);
+   CHECK(counts().refused_reply == 0);
+   fx_free();
+}
+
+static void reply_only_grows_past_reserve(void)
+{
+   uint64_t blocks;
+   unsigned i;
+
+   fx_reply_two();
+   link_bus_set_journal(fx_bus, false);
+   CHECK(link_bus_reserve_messages(fx_bus, 64, 1));
+   blocks = counts().blocks;
+   fx_begin();
+   fx_starts();
+   CHECK(adv(0, fx_h[0][0], 0, 100, 0, NULL, NULL));
+   for (i = 0; i < 16; i++)
+      CHECK(snd(0, 0, 100 + i, 1, "q", 1));
+   CHECK(counts().blocks == blocks);
+   CHECK(snd(0, 0, 100 + i, 1, "q", 1));
+   CHECK(counts().blocks == blocks + 1);
+   for (i++; i < 20; i++)
+      CHECK(snd(0, 0, 100 + i, 1, "q", 1));
+   CHECK(adv(0, fx_h[0][0], 0, 1000, 0, NULL, NULL));
+   CHECK(adv(1, fx_h[1][0], 0, 120, 120, NULL, NULL));
+   for (i = 0; i < 20; i++)
+      CHECK(rcv(1, 0));
+   for (i = 0; i < 20; i++)
+      CHECK(snd(1, 0, 120, 0, "a", 1));
+   CHECK(!snd(1, 0, 120, 0, "a", 1));
+   CHECK(counts().blocks == blocks + 1);
+   CHECK(counts().refused_reply == 1);
+   fx_free();
+}
+
 static const struct
 {
    const char *name;
@@ -5130,7 +5356,15 @@ static const struct
    { "parked_save_repaired_request",         parked_save_repaired_request },
    { "save_right_after_load_equal",          save_right_after_load_equal },
    { "load_ends_release",                    load_ends_release },
-   { "hold_and_join_survive_load",           hold_and_join_survive_load }
+   { "hold_and_join_survive_load",           hold_and_join_survive_load },
+   { "reply_only_refuses_unprompted",        reply_only_refuses_unprompted },
+   { "reply_only_refusal_ignores_send_order", reply_only_refusal_ignores_send_order },
+   { "reply_only_peek_hands",                reply_only_peek_hands },
+   { "reply_only_answers_after_handing",     reply_only_answers_after_handing },
+   { "reply_only_answers_earliest_first",    reply_only_answers_earliest_first },
+   { "reply_only_refuses_other_port",        reply_only_refuses_other_port },
+   { "reply_only_refuses_broadcast_on_three", reply_only_refuses_broadcast_on_three },
+   { "reply_only_grows_past_reserve",        reply_only_grows_past_reserve }
 };
 
 int main(void)
