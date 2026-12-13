@@ -1350,7 +1350,7 @@ void retro_init(void)
       lt_port_info[p].max_ports   = lt_cfg.max_ports[p];
       lt_port_info[p].flags       = lt_cfg.shared[p] ? RETRO_LINK_PORT_SHARED_MEDIUM : 0;
       if (lt_cfg.extra_flags)
-         lt_port_info[p].flags   |= ~(unsigned)RETRO_LINK_PORT_SHARED_MEDIUM;
+         lt_port_info[p].flags   |= ~(unsigned)(RETRO_LINK_PORT_SHARED_MEDIUM | RETRO_LINK_PORT_REPLY_ONLY);
       lt_port_list[p]             = &lt_port_info[p];
    }
    memset(&lt_link, 0, sizeof(lt_link));

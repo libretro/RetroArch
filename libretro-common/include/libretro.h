@@ -4435,11 +4435,12 @@ struct retro_memory_status
  *   frame edge or, if its core set #RETRO_LINK_SAVE_IN_ADVANCE, inside an
  *   advance. Beside the cores' states it saves the contents of the bus, which
  *   are the messages in flight, each port's published ticks, the span each
- *   port showed (see \c retro_link_advance_t) and the reports pending for each
- *   port, and, for a console inside an advance, that advance and the start of
- *   its frame. It restores them together, matching ports to the restored bus
- *   by console and port number. A \c retro_run that finishes a frame saved
- *   inside an advance gets that frame's input.
+ *   port showed (see \c retro_link_advance_t), the reports pending for each
+ *   port and the messages each port that sets #RETRO_LINK_PORT_REPLY_ONLY has
+ *   not answered, and, for a console inside an advance, that advance and the
+ *   start of its frame. It restores them together, matching ports to the
+ *   restored bus by console and port number. A \c retro_run that finishes a
+ *   frame saved inside an advance gets that frame's input.
  * - It loads the state of a session only when every console in it is at a
  *   frame edge. To get there it may abandon the frames in progress: it
  *   releases the session (below), each core finishes its frame, and the
@@ -4624,6 +4625,43 @@ struct retro_memory_status
 #define RETRO_LINK_PORT_SHARED_MEDIUM (1u << 0)
 
 /**
+ * Flag of \c retro_link_port_info for a port that sends only to answer.
+ * Each message it sends answers one message the port received, and goes to
+ * that message's sender alone: \c to names the sender, or is
+ * #RETRO_LINK_BROADCAST on a bus where the sender is the only other port.
+ * It answers the earliest message from that sender the port has received
+ * and not answered, and its stamp, after any raise to the promise, is at or
+ * after that message's landing tick. A message is answered once at most,
+ * and may be left unanswered. The port keeps its promise as any port does.
+ *
+ * Such a port holds a peer back only while it has a message from that peer
+ * it has not answered, and then to the later of the bound any port sets (see
+ * \c retro_link_advance_t) and the instant the earliest such message was
+ * stamped at. A message the port leaves unanswered keeps holding that peer
+ * back, as a port without the flag would, until the peer leaves the port's
+ * bus. The frontend refuses a send from the port that would reach a port
+ * other than the sender, or that answers no message the core has been
+ * handed (see \c retro_link_recv_t and \c retro_link_peek_t):
+ * \c retro_link_send_t returns \c false. The messages a port has not
+ * answered are part of the bus contents a session state holds. A port
+ * forgets those from a peer when it sees that peer leave its bus, including
+ * one that left and joined again since the port's last frame edge (it
+ * forgets those sent before the peer left), and all of them when it leaves;
+ * a send that would answer only forgotten messages is refused as one that
+ * answers none.
+ *
+ * A frontend may decline the flag for a port, but only as it attaches the
+ * port: it then holds peers back by the port's promise and refuses none of
+ * its sends, as for a port without the flag. Once it honours the flag for a
+ * port it does so until the port is detached, however many messages the
+ * port leaves unanswered, and a session state holds whether it does. The
+ * flag changes when consoles run, never what they compute, so ports that set
+ * it and ports that do not join under the same protocol id. A frontend that
+ * does not know the flag holds peers back by the port's promise.
+ */
+#define RETRO_LINK_PORT_REPLY_ONLY (1u << 1)
+
+/**
  * Flag of the \c flags member of \c retro_link_interface, set by a core whose
  * \c retro_serialize_size and \c retro_serialize may be called while one of
  * its advances has not returned (see \c retro_link_advance_t). Its state then
@@ -4775,9 +4813,10 @@ typedef int (RETRO_CALLCONV *retro_link_peers_t)(retro_link_port_t *handle, unsi
  * the port's cabling; otherwise \c true on a port that is cabled to nothing or
  * has been released, whatever index \c to names, and the message is dropped, as
  * on a cable with nothing at its other end; otherwise \c false if \c to is an
- * index that names no other port on the bus. The call may also return \c false
- * when the frontend is out of memory. Nothing is queued when the call returns
- * \c false.
+ * index that names no other port on the bus, or if the port sets
+ * #RETRO_LINK_PORT_REPLY_ONLY and the message answers none as that flag says.
+ * The call may also return \c false when the frontend is out of memory. Nothing
+ * is queued when the call returns \c false.
  */
 typedef bool (RETRO_CALLCONV *retro_link_send_t)(retro_link_port_t *handle, uint64_t tick,
       unsigned to, const void *buf, size_t len);
@@ -4896,24 +4935,27 @@ typedef bool (RETRO_CALLCONV *retro_link_recv_t)(retro_link_port_t *handle, uint
  * #RETRO_LINK_SAVE_IN_ADVANCE, on the thread that runs its entry points while
  * the advance waits; those make no link call.
  *
- * The grant depends only on the ticks the running consoles have published and
- * on which consoles are held, with no wall-clock input and no timeout.
- * Consoles that are running are always in step: whether or not the bus is idle
- * (see \c idle_ticks of \c retro_link_port_info), a port's grant never passes
- * the promise of a peer whose console is running, except a peer whose core has
- * detached it. A held console counts as silent, so a running console's advance
- * waits only for the other running consoles (see \c retro_link_detach_t for a
- * port whose peers are all silent). Ticks of different clock rates compare as
- * instants on the session's timeline (see
+ * The grant depends only on the ticks the running consoles have published, on
+ * which consoles are held and on the messages that ports setting
+ * #RETRO_LINK_PORT_REPLY_ONLY have not answered, with no wall-clock input and
+ * no timeout. Consoles that are running are always in step: whether or not the
+ * bus is idle (see \c idle_ticks of \c retro_link_port_info), a port's grant
+ * never passes the promise of a peer whose console is running, except a peer
+ * whose core has detached it or that sets #RETRO_LINK_PORT_REPLY_ONLY, which
+ * holds it back only as that flag says. A held console counts as silent, so a
+ * running console's advance waits only for the other running consoles (see
+ * \c retro_link_detach_t for a port whose peers are all silent). Ticks of
+ * different clock rates compare as instants on the session's timeline (see
  * #RETRO_ENVIRONMENT_GET_LINK_INTERFACE); a bound taken onto another clock
  * rounds down, so no grant passes it, and a landing tick rounds up, so no
  * message lands before its instant. A port whose tick at its console's current
  * frame edge the frontend does not know (in the first \c retro_run after an
  * attach, after \c retro_unserialize, \c retro_reset or a hold, or after a
  * \c retro_run with no frame-end publish) bounds every peer's grant at that
- * edge's instant until its frame-start advance gives the tick. The tick is
- * known in a \c retro_run that finishes a frame saved inside an advance: the
- * session state holds it.
+ * edge's instant until its frame-start advance gives the tick; one that sets
+ * #RETRO_LINK_PORT_REPLY_ONLY does so only as that flag says. The tick is known
+ * in a \c retro_run that finishes a frame saved inside an advance: the session
+ * state holds it.
  *
  * @param handle The handle returned by \c retro_link_attach_t.
  * @param local_tick Where the core is now on this port's clock, counted as
