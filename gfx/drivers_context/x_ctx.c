@@ -993,7 +993,7 @@ static bool gfx_ctx_x_set_video_mode(void *data,
                            x->glx_win, x->glx_win, x->ctx);
 
                      version = (const char*)glGetString(GL_VERSION);
-                     if (strstr(version, " Mesa ") || !x->core_es)
+                     if (!version || strstr(version, " Mesa ") || !x->core_es)
                      {
                         /* we are done, break switch case */
                         XSetErrorHandler(old_handler);
