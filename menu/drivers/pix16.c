@@ -341,7 +341,8 @@ enum pix16_flags
 struct pix16_art
 {
    char *name;
-   uint16_t *px;              /* converted pixels */
+   uint16_t *px;              /* converted pixels; one allocation that
+                               * mask and shine point into */
    uint8_t *mask;             /* 1 = opaque */
    uint8_t *shine;            /* 1 = light artwork a glint may cross;
                                * NULL: the whole opaque area */
@@ -437,7 +438,8 @@ typedef struct
 
    uint16_t *fb;              /* PIX16_FB_WIDTH * PIX16_FB_HEIGHT */
    uint16_t *slide_old;       /* the tab being left */
-   uint16_t *upload;          /* packed view when it is narrower */
+   uint16_t *upload;          /* packed view when it is narrower; the
+                               * launch effects' output */
    uint16_t (*conv)(uint32_t argb);
    uint32_t win_top, win_bot; /* themed JRPG window gradient (ARGB) */
    uint32_t sel_top, sel_bot; /* themed selected-window gradient (ARGB) */
@@ -568,6 +570,7 @@ typedef struct
    bool confirm_exit;         /* ...it is the EXIT (close RetroArch) one */
    bool opt_back;             /* options screen: glove is on the BACK button */
    bool slide_active;
+   bool launch_fx_in_upload;  /* this frame's launch effect is in upload */
    bool prev_opt;
    bool rec_on;
    bool scr_key_valid;
@@ -955,6 +958,22 @@ static size_t pix16_strlen_glyphs(const char *s)
    for (; *s; s++)
       if ((((unsigned char)*s) & 0xC0) != 0x80)
          n++;
+   return n;
+}
+
+/* Glyphs pix16_text draws for the first len bytes of s: one per byte,
+ * a byte from 0x80 up drawn as one '?' with the continuation bytes
+ * after it */
+static size_t pix16_glyphs_in(const char *s, size_t len)
+{
+   size_t i = 0, n = 0;
+   while (i < len)
+   {
+      if (((unsigned char)s[i++]) >= 0x80)
+         while (i < len && (((unsigned char)s[i]) & 0xC0) == 0x80)
+            i++;
+      n++;
+   }
    return n;
 }
 
@@ -2014,14 +2033,14 @@ static void pix16_draw_list(pix16_t *pix, int x, int y, int w, int h,
 }
 
 /* Word-wrapped text block; returns number of lines drawn */
+#define PIX16_WRAP_MAX_COLS 127
 static int pix16_wrap(pix16_t *pix, int x, int y, const char *s,
       uint16_t color, size_t cols, int max_lines, int line_h)
 {
-   char line[128];
    int lines = 0;
 
-   if (cols >= sizeof(line))
-      cols = sizeof(line) - 1;
+   if (cols > PIX16_WRAP_MAX_COLS)
+      cols = PIX16_WRAP_MAX_COLS;
    if (cols == 0)
       return 0;
 
@@ -2037,16 +2056,18 @@ static int pix16_wrap(pix16_t *pix, int x, int y, const char *s,
       if (s[n] && s[n] != '\n' && n == cols && cut > 0)
          n = cut;
 
-      memcpy(line, s, n);
-      line[n] = '\0';
-
       if (!pix)
          ; /* counting only */
       else if (lines == max_lines - 1 && s[n] && s[n] != '\n'
             && strlen(s + n) > 0)
          pix16_text_fit(pix, x, y, s, color, cols); /* last line: ".." */
       else
-         pix16_text(pix, x, y, line, color, 1, 0);
+      {
+         /* drawn from the string itself, the line's glyphs only */
+         size_t glyphs = pix16_glyphs_in(s, n);
+         if (glyphs)
+            pix16_text(pix, x, y, s, color, 1, glyphs);
+      }
 
       s += n;
       /* one newline ends the line; a second one is a blank line */
@@ -2076,9 +2097,7 @@ static void pix16_art_free_all(pix16_t *pix)
    for (i = 0; i < pix->art_count; i++)
    {
       free(pix->arts[i].name);
-      free(pix->arts[i].px);
-      free(pix->arts[i].mask);
-      free(pix->arts[i].shine);
+      free(pix->arts[i].px);       /* mask and shine are in its block */
    }
    free(pix->arts);
    pix->arts      = NULL;
@@ -2093,15 +2112,16 @@ static void pix16_art_free_all(pix16_t *pix)
  * largest whole number that fits the tile's icon area */
 #define PIX16_DOT 32
 static bool pix16_art_from_dot_art(pix16_t *pix, struct pix16_art *art,
-      const struct texture_image *ti)
+      struct texture_image *ti)
 {
-   uint32_t *icon32;
+   /* the 32x32 picture is averaged down inside the decoded image: block
+    * (x, y) is stored at y * 32 + x, never past the first of its own
+    * source pixels, so nothing still to be read is overwritten */
+   uint32_t *icon32 = ti->pixels;
    unsigned bw = ti->width / PIX16_DOT, bh = ti->height / PIX16_DOT;
    unsigned x, y, x0 = PIX16_DOT, y0 = PIX16_DOT, x1 = 0, y1 = 0, w, h;
 
    if (!bw || !bh)
-      return false;
-   if (!(icon32 = (uint32_t*)malloc(PIX16_DOT * PIX16_DOT * sizeof(uint32_t))))
       return false;
    for (y = 0; y < PIX16_DOT; y++)
       for (x = 0; x < PIX16_DOT; x++)
@@ -2135,23 +2155,18 @@ static bool pix16_art_from_dot_art(pix16_t *pix, struct pix16_art *art,
             y1 = y;
       }
    if (x1 < x0)
-   {
-      free(icon32);
       return false;
-   }
    w = x1 - x0 + 1;
    h = y1 - y0 + 1;
    /* kept at the size it was drawn: the blit fits it to the tile, so a
     * wide flat console and a tall one end up the same visual size */
    art->w    = w;
    art->h    = h;
-   art->px   = (uint16_t*)malloc(art->w * art->h * sizeof(uint16_t));
-   art->mask = (uint8_t*)malloc(art->w * art->h);
-   if (!art->px || !art->mask)
-   {
-      free(icon32);
+   /* one block: the pixels, then the mask */
+   if (!(art->px = (uint16_t*)malloc(art->w * art->h
+               * (sizeof(uint16_t) + 1))))
       return false;
-   }
+   art->mask = (uint8_t*)(art->px + art->w * art->h);
    for (y = 0; y < art->h; y++)
       for (x = 0; x < art->w; x++)
       {
@@ -2159,7 +2174,6 @@ static bool pix16_art_from_dot_art(pix16_t *pix, struct pix16_art *art,
          art->mask[y * art->w + x] = c != 0;
          art->px[y * art->w + x]   = pix->conv(c | 0xFF000000u);
       }
-   free(icon32);
    return true;
 }
 
@@ -2231,12 +2245,13 @@ static const struct pix16_art *pix16_art_get(pix16_t *pix,
    else
    {
       n          = (size_t)ti.width * ti.height;
-      art->px    = (uint16_t*)malloc(n * sizeof(uint16_t));
-      art->mask  = (uint8_t*)malloc(n);
-      art->shine = (uint8_t*)malloc(n);
-      ok         = art->px && art->mask && art->shine;
+      /* one block: the pixels, then the mask, then the shine */
+      art->px    = (uint16_t*)malloc(n * (sizeof(uint16_t) + 2));
+      ok         = art->px != NULL;
       if (ok)
       {
+         art->mask  = (uint8_t*)(art->px + n);
+         art->shine = art->mask + n;
          for (i = 0; i < n; i++)
          {
             uint32_t c   = ti.pixels[i];
@@ -2256,9 +2271,8 @@ static const struct pix16_art *pix16_art_get(pix16_t *pix,
    image_texture_free(&ti);
    if (!ok)
    {
+      /* mask and shine are in px's block */
       free(art->px);
-      free(art->mask);
-      free(art->shine);
       art->px    = NULL;
       art->mask  = NULL;
       art->shine = NULL;
@@ -6945,17 +6959,15 @@ static void pix16_draw_bios_panel(pix16_t *pix, int ms, int x, int y, int w,
          n = len;
       /* key dim, value bright */
       {
-         char part[96];
+         /* drawn from the line itself, so many glyphs of each part */
          int kn = n < rkw ? n : rkw;
-         memcpy(part, line, (size_t)kn);
-         part[kn] = '\0';
-         pix16_text(pix, x + 8, ry, part, dim, 1, 0);
-         if (n > rkw)
-         {
-            memcpy(part, line + rkw, (size_t)(n - rkw));
-            part[n - rkw] = '\0';
-            pix16_text(pix, x + 8 + rkw * PIX16_GLYPH_W, ry, part, green, 1, 0);
-         }
+         size_t glyphs = pix16_glyphs_in(line, (size_t)kn);
+         if (glyphs)
+            pix16_text(pix, x + 8, ry, line, dim, 1, glyphs);
+         if (n > rkw && (glyphs = pix16_glyphs_in(line + rkw,
+                     (size_t)(n - rkw))))
+            pix16_text(pix, x + 8 + rkw * PIX16_GLYPH_W, ry, line + rkw,
+                  green, 1, glyphs);
       }
       t += len * PIX16_INFO_CHAR_MS + 90;
    }
@@ -7557,8 +7569,7 @@ static void pix16_tab_slide(pix16_t *pix)
    int bw   = PIX16_FB_WIDTH - 2 * PIX16_SAFE;
    int y0   = PIX16_SAFE + PIX16_J_BAR_H + 2;
    int y1   = PIX16_FB_HEIGHT - PIX16_SAFE - PIX16_FOOTER_H - 4;
-   int off, x, y;
-   uint16_t row[PIX16_FB_MAX_W];
+   int off, y;
 
    if (t >= 1.0f || pix->reduced_motion)
    {
@@ -7571,19 +7582,19 @@ static void pix16_tab_slide(pix16_t *pix)
    {
       uint16_t *dst       = pix->fb + (size_t)y * PIX16_FB_WIDTH + x0;
       const uint16_t *old = pix->slide_old + (size_t)y * PIX16_FB_WIDTH + x0;
-      memcpy(row, dst, sizeof(uint16_t) * bw);         /* the new tab */
-      for (x = 0; x < bw; x++)
+      /* dst holds the new tab: its part that shows moves over first,
+       * then the old tab's part that shows is copied beside it */
+      if (pix->slide_dir > 0)
       {
-         if (pix->slide_dir > 0)
-         {
-            int p = x + off;                            /* moving left */
-            dst[x] = (p < bw) ? old[p] : row[p - bw];
-         }
-         else
-         {
-            int p = x - off;                            /* moving right */
-            dst[x] = (p >= 0) ? old[p] : row[p + bw];
-         }
+         /* moving left: old[off..bw), then new[0..off) */
+         memmove(dst + (bw - off), dst, sizeof(uint16_t) * (size_t)off);
+         memcpy(dst, old + off, sizeof(uint16_t) * (size_t)(bw - off));
+      }
+      else
+      {
+         /* moving right: new[bw - off..bw), then old[0..bw - off) */
+         memmove(dst, dst + (bw - off), sizeof(uint16_t) * (size_t)off);
+         memcpy(dst + off, old, sizeof(uint16_t) * (size_t)(bw - off));
       }
    }
    pix->flags |= PIX16_FLAG_FORCE_REDRAW;
@@ -8814,11 +8825,6 @@ static void pix16_battle_swirl(pix16_t *pix, float t)
    uint16_t empty  = pix->colors[PIX16_C_J_BG];
    int x, y;
 
-   if (!pix->upload)
-      return;
-
-   memcpy(pix->upload, pix->fb, (size_t)w * (size_t)h * sizeof(uint16_t));
-
    if (t > PIX16_SWIRL_FLASH)
    {
       float f = (t - PIX16_SWIRL_FLASH) / (1.0f - PIX16_SWIRL_FLASH);
@@ -8886,8 +8892,6 @@ static void pix16_launch_mosaic(pix16_t *pix, float t)
    if (t > 0.55f)
       dim = (unsigned)((t - 0.55f) / 0.45f * 255.0f);
 
-   memcpy(pix->upload, pix->fb, (size_t)w * (size_t)h * sizeof(uint16_t));
-
    for (y = 0; y < h; y += block)
    {
       for (x = 0; x < w; x += block)
@@ -8928,7 +8932,6 @@ static void pix16_launch_crt(pix16_t *pix, float t)
    y0 = (h - hb) / 2;
    x0 = (w - wb) / 2;
 
-   memcpy(pix->upload, pix->fb, n * sizeof(uint16_t));
    for (i = 0; i < n; i++)
       pix->fb[i] = black;
 
@@ -8966,8 +8969,6 @@ static void pix16_launch_zoom(pix16_t *pix, float t)
 
    if (t > 0.6f)
       flash = (unsigned)((t - 0.6f) / 0.4f * 255.0f);
-   memcpy(pix->upload, pix->fb, (size_t)w * (size_t)h * sizeof(uint16_t));
-
    for (y = 0; y < h; y++)
    {
       uint16_t *drow = pix->fb + (size_t)y * (size_t)w;
@@ -9015,7 +9016,6 @@ static void pix16_launch_iris(pix16_t *pix, float t)
    uint16_t empty = pix->colors[PIX16_C_J_BG];
    int x, y;
 
-   memcpy(pix->upload, pix->fb, (size_t)w * (size_t)h * sizeof(uint16_t));
    for (y = 0; y < h; y++)
    {
       float dy = (float)(y - cy);
@@ -9044,7 +9044,6 @@ static void pix16_launch_wipe(pix16_t *pix, float t)
    uint16_t empty = pix->colors[PIX16_C_J_BG];
    int x, y;
 
-   memcpy(pix->upload, pix->fb, (size_t)w * (size_t)h * sizeof(uint16_t));
    for (y = 0; y < h; y++)
    {
       float d = line - (float)y;
@@ -9095,7 +9094,6 @@ static void pix16_launch_split(pix16_t *pix, float t)
    uint16_t rim   = pix->conv(0xFFFFFFFF);
    int x, y;
 
-   memcpy(pix->upload, pix->fb, (size_t)w * (size_t)h * sizeof(uint16_t));
    for (y = 0; y < h; y++)
    {
       uint16_t *row = pix->fb + (size_t)y * (size_t)w;
@@ -9136,7 +9134,6 @@ static void pix16_launch_blast(pix16_t *pix, float t)
    uint16_t glow  = pix->conv(0xFFE8F0FF);
    int x, y;
 
-   memcpy(pix->upload, pix->fb, (size_t)w * (size_t)h * sizeof(uint16_t));
    for (y = 0; y < h; y++)
    {
       float dy = (float)(y - cy);
@@ -9165,7 +9162,6 @@ static void pix16_launch_roll(pix16_t *pix, float t)
    uint16_t empty = pix->colors[PIX16_C_J_BG];
    int x, y;
 
-   memcpy(pix->upload, pix->fb, (size_t)w * (size_t)h * sizeof(uint16_t));
    for (y = 0; y < h; y++)
    {
       int sy = (y + shift) % h;
@@ -9208,6 +9204,28 @@ static void pix16_launch_static(pix16_t *pix, float t)
 
 static void pix16_launch_effect(pix16_t *pix, float t)
 {
+   uint16_t *drawn;
+
+   /* dissolve and static only overwrite pixels: in place */
+   if (     pix->launch_kind == PIX16_TRANSITION_DISSOLVE
+         || pix->launch_kind == PIX16_TRANSITION_STATIC)
+   {
+      if (pix->launch_kind == PIX16_TRANSITION_DISSOLVE)
+         pix16_launch_dissolve(pix, t);
+      else
+         pix16_launch_static(pix, t);
+      return;
+   }
+   if (!pix->upload)
+      return;
+
+   /* the others move pixels: they read the frame just drawn from upload
+    * and write the result to fb, so the buffers trade places around the
+    * effect, the result is sent from upload and fb keeps the frame */
+   drawn       = pix->fb;
+   pix->fb     = pix->upload;
+   pix->upload = drawn;
+
    switch (pix->launch_kind)
    {
       case PIX16_TRANSITION_MOSAIC:
@@ -9225,9 +9243,6 @@ static void pix16_launch_effect(pix16_t *pix, float t)
       case PIX16_TRANSITION_WIPE:
          pix16_launch_wipe(pix, t);
          break;
-      case PIX16_TRANSITION_DISSOLVE:
-         pix16_launch_dissolve(pix, t);
-         break;
       case PIX16_TRANSITION_SPLIT:
          pix16_launch_split(pix, t);
          break;
@@ -9237,13 +9252,14 @@ static void pix16_launch_effect(pix16_t *pix, float t)
       case PIX16_TRANSITION_ROLL:
          pix16_launch_roll(pix, t);
          break;
-      case PIX16_TRANSITION_STATIC:
-         pix16_launch_static(pix, t);
-         break;
       default:
          pix16_battle_swirl(pix, t);
          break;
    }
+
+   pix->upload              = pix->fb;
+   pix->fb                  = drawn;
+   pix->launch_fx_in_upload = true;
 }
 
 static void pix16_render(void *data, unsigned dims, bool is_idle)
@@ -9728,6 +9744,7 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
    pix->text_shadow = false;
 
    /* the launch effect post-processes the frame that was just drawn */
+   pix->launch_fx_in_upload = false;
    if (pix->swirl_active)
    {
       float t = pix16_swirl_progress(pix);
@@ -9762,6 +9779,7 @@ static void pix16_set_texture(void *data)
    if (menu_driver_media_startup_token())
    {
       memset(pix->fb, 0, PIX16_FB_WIDTH * PIX16_FB_HEIGHT * sizeof(uint16_t));
+      pix->launch_fx_in_upload = false;   /* the blank frame is sent */
       p_disp->flags |= GFX_DISP_FLAG_FB_DIRTY;
    }
    else if (!(p_disp->flags & GFX_DISP_FLAG_FB_DIRTY))
@@ -9771,19 +9789,25 @@ static void pix16_set_texture(void *data)
 
    if (video_st->poke && video_st->poke->set_texture_frame)
    {
+      /* a launch effect's result is in upload, the frame otherwise */
+      const uint16_t *frame = (pix->launch_fx_in_upload && pix->upload)
+            ? pix->upload : pix->fb;
       /* full-width rows are contiguous: hand them over in place */
-      const uint16_t *src = pix->fb + (size_t)pix->view_y * PIX16_FB_WIDTH;
+      const uint16_t *src   = frame + (size_t)pix->view_y * PIX16_FB_WIDTH;
       /* a narrower view has a different stride and the poke interface
-       * takes no pitch, so it is packed */
+       * takes no pitch, so it is packed into upload; rows only move
+       * toward the start, so upload can be packed onto itself */
       if (     pix->view_w && pix->view_w != PIX16_FB_WIDTH
             && pix->view_h && pix->upload)
       {
          int y;
          for (y = 0; y < pix->view_h; y++)
-            memcpy(pix->upload + (size_t)y * pix->view_w,
-                  pix->fb + (size_t)(pix->view_y + y) * PIX16_FB_WIDTH + pix->view_x,
+            memmove(pix->upload + (size_t)y * pix->view_w,
+                  frame + (size_t)(pix->view_y + y) * PIX16_FB_WIDTH + pix->view_x,
                   pix->view_w * sizeof(uint16_t));
          src = pix->upload;
+         /* packed over: the effect's frame is gone from upload */
+         pix->launch_fx_in_upload = false;
       }
       video_st->poke->set_texture_frame(video_st->data, src, false,
             p_disp->framebuf_dims, 1.0f);
