@@ -135,6 +135,7 @@ static INLINE void wayland_seat_release(struct wl_seat *s)
 #include "../../gfx/common/wayland/content-type-v1.h"
 #include "../../gfx/common/wayland/cursor-shape-v1.h"
 #include "../../gfx/common/wayland/fractional-scale-v1.h"
+#include "../../gfx/common/wayland/xdg-output-unstable-v1.h"
 #include "../../gfx/common/wayland/idle-inhibit-unstable-v1.h"
 #include "../../gfx/common/wayland/pointer-constraints-unstable-v1.h"
 #include "../../gfx/common/wayland/relative-pointer-unstable-v1.h"
@@ -202,6 +203,9 @@ typedef struct output_info
    uint32_t global_id;
    /* The mode the output is running, packed. */
    unsigned dims;
+   /* Logical size from xdg_output, packed; 0 if unavailable. */
+   unsigned logical_dims;
+   struct zxdg_output_v1 *xdg_output;
    unsigned scale;
    /* wl_output v4's name, as gfx_ctx_wl_connector_code() has it */
    unsigned connector;
@@ -328,6 +332,8 @@ typedef struct gfx_ctx_wayland_data
    struct wl_compositor *compositor;
    struct wp_viewporter *viewporter;
    struct wp_fractional_scale_manager_v1 *fractional_scale_manager;
+   struct zxdg_output_manager_v1 *xdg_output_manager;
+   uint32_t xdg_output_manager_id;
    struct wl_surface *surface;
    struct xdg_surface *xdg_surface;
    struct wp_viewport *viewport;

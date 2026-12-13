@@ -450,7 +450,30 @@ void gfx_ctx_wl_get_video_size_common(void *data, unsigned *dims)
       if (!oi)
          return;
 
-      *dims = oi->dims;
+      /* wl_output mode is in hardware units; callers expect a logical
+       * (surface-local) size. Prefer xdg_output logical_size, else
+       * derive logical = mode / scale. Returning the raw mode made
+       * fullscreen treat physical pixels as logical and multiply by
+       * buffer_scale a second time (double scaling). */
+      if (oi->logical_dims)
+         *dims = oi->logical_dims;
+      else if (wl->fractional_scale && wl->pending_fractional_scale_num)
+      {
+         unsigned logical_width  = (VIDEO_SCALE_W(oi->dims) *
+               FRACTIONAL_SCALE_V1_DEN +
+               wl->pending_fractional_scale_num / 2) /
+               wl->pending_fractional_scale_num;
+         unsigned logical_height = (VIDEO_SCALE_H(oi->dims) *
+               FRACTIONAL_SCALE_V1_DEN +
+               wl->pending_fractional_scale_num / 2) /
+               wl->pending_fractional_scale_num;
+         *dims = VIDEO_SCALE_PACK(logical_width, logical_height);
+      }
+      else if (oi->scale > 1)
+         *dims = VIDEO_SCALE_PACK(VIDEO_SCALE_W(oi->dims) / oi->scale,
+               VIDEO_SCALE_H(oi->dims) / oi->scale);
+      else
+         *dims = oi->dims;
    }
    else
       *dims = wl_scaled_dims(wl->dims, wl->fractional_scale != NULL,

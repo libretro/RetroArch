@@ -1084,6 +1084,57 @@ static bool wl_setup_data_device(gfx_ctx_wayland_data_t *wl)
    return false;
 }
 
+/* xdg_output: logical size in surface-local coordinates (optional protocol). */
+static void xdg_output_handle_logical_position(void *data,
+      struct zxdg_output_v1 *xdg_output, int32_t x, int32_t y)
+{
+   (void)data; (void)xdg_output; (void)x; (void)y;
+}
+
+static void xdg_output_handle_logical_size(void *data,
+      struct zxdg_output_v1 *xdg_output, int32_t width, int32_t height)
+{
+   output_info_t *oi = (output_info_t*)data;
+   (void)xdg_output;
+   if (width > 0 && height > 0)
+      oi->logical_dims = VIDEO_SCALE_PACK((unsigned)width, (unsigned)height);
+}
+
+static void xdg_output_handle_done(void *data, struct zxdg_output_v1 *xdg_output)
+{
+   (void)data; (void)xdg_output;
+}
+
+static void xdg_output_handle_name(void *data,
+      struct zxdg_output_v1 *xdg_output, const char *name)
+{
+   (void)data; (void)xdg_output; (void)name;
+}
+
+static const struct zxdg_output_v1_listener xdg_output_listener = {
+   xdg_output_handle_logical_position,
+   xdg_output_handle_logical_size,
+   xdg_output_handle_done,
+   xdg_output_handle_name,
+};
+
+static void wl_setup_xdg_output(gfx_ctx_wayland_data_t *wl, output_info_t *oi)
+{
+   if (!wl->xdg_output_manager || oi->xdg_output)
+      return;
+   oi->xdg_output = zxdg_output_manager_v1_get_xdg_output(
+         wl->xdg_output_manager, oi->output);
+   if (oi->xdg_output)
+      zxdg_output_v1_add_listener(oi->xdg_output, &xdg_output_listener, oi);
+}
+
+static void wl_setup_xdg_outputs(gfx_ctx_wayland_data_t *wl)
+{
+   display_output_t *od;
+   wl_list_for_each(od, &wl->all_outputs, link)
+      wl_setup_xdg_output(wl, od->output);
+}
+
 /* Registry callbacks. */
 static void wl_registry_handle_global(void *data, struct wl_registry *reg,
       uint32_t id, const char *interface, uint32_t version)
@@ -1138,7 +1189,15 @@ static void wl_registry_handle_global(void *data, struct wl_registry *reg,
                   (uint32_t)wl_output_interface.version)));
          wl_output_add_listener(oi->output, &output_listener, oi);
          wl_list_insert(&wl->all_outputs, &od->link);
+         wl_setup_xdg_output(wl, oi);
       }
+   }
+   else if (string_is_equal(interface, zxdg_output_manager_v1_interface.name) && found++)
+   {
+      wl->xdg_output_manager = (struct zxdg_output_manager_v1*)
+         wl_registry_bind(reg, id, &zxdg_output_manager_v1_interface, MIN(version, 1));
+      wl->xdg_output_manager_id = id;
+      wl_setup_xdg_outputs(wl);
    }
    else if (string_is_equal(interface, xdg_wm_base_interface.name) && found++)
       wl->xdg_shell = (struct xdg_wm_base*)
@@ -1225,6 +1284,21 @@ static void wl_registry_handle_global_remove(void *data,
    gfx_ctx_wayland_data_t *wl = (gfx_ctx_wayland_data_t*)data;
    bool surface_output_removed = false;
 
+   if (id == wl->xdg_output_manager_id && wl->xdg_output_manager)
+   {
+      wl_list_for_each(od, &wl->all_outputs, link)
+      {
+         if (od->output->xdg_output)
+         {
+            zxdg_output_v1_destroy(od->output->xdg_output);
+            od->output->xdg_output = NULL;
+         }
+      }
+      zxdg_output_manager_v1_destroy(wl->xdg_output_manager);
+      wl->xdg_output_manager = NULL;
+      wl->xdg_output_manager_id = 0;
+   }
+
    wl_list_for_each_safe(od, tmp, &wl->all_outputs, link)
    {
       if (od->output->global_id == id)
@@ -1246,6 +1320,8 @@ static void wl_registry_handle_global_remove(void *data,
           * to go back; freeing only the output_info_t leaks it on
           * every hotplug.  The teardown in
           * gfx/common/wayland_common.c does destroy it. */
+         if (od->output->xdg_output)
+            zxdg_output_v1_destroy(od->output->xdg_output);
          if (od->output->output)
             wayland_output_release(od->output->output);
          free(od->output->make);
