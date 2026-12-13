@@ -156,12 +156,37 @@ static void test_span(void)
    CHECK(!rsmb_span_ok(4, (size_t)-2, 100), "length whose sum would wrap");
 }
 
+static void test_page_size(void)
+{
+   struct rsmb_ctx c;
+   memset(&c, 0, sizeof(c));
+   c.max_transact = 256 * 1024;
+   c.io_size = SMB2_LARGE_IO;
+   c.credits = 8;
+   CHECK(rsmb_dir_page_size(&c) == (SMB2_LARGE_IO < 256 * 1024
+            ? SMB2_LARGE_IO : 256 * 1024), "directory page uses negotiated capacity");
+   c.credits = 1;
+   CHECK(rsmb_dir_page_size(&c) == SMB2_MAX_IO, "one credit limits the page");
+   c.credits = 2;
+   CHECK(rsmb_dir_page_size(&c) == (SMB2_LARGE_IO < 128 * 1024
+            ? SMB2_LARGE_IO : 128 * 1024), "two credits limit the page");
+   c.max_transact = 32768;
+   CHECK(rsmb_dir_page_size(&c) == 32768, "small server transaction limit");
+   c.max_transact = SMB2_MAX_IO;
+   c.credits = 64;
+   CHECK(rsmb_dir_page_size(&c) == SMB2_MAX_IO, "legacy transaction limit");
+   c.max_transact = 256 * 1024;
+   c.io_size = SMB2_MAX_IO;
+   CHECK(rsmb_dir_page_size(&c) == SMB2_MAX_IO, "small connection buffer fallback");
+}
+
 int main(void)
 {
    test_bad_entries();
    test_good_page();
    test_utf16();
    test_span();
+   test_page_size();
    if (failures)
    {
       printf("smb_dir_bounds_test: %d failure(s)\n", failures);

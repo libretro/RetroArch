@@ -146,6 +146,7 @@ struct rsmb_dir
    uint8_t  *buf;       /* one QUERY_DIRECTORY response's entries */
    size_t    buf_len;
    size_t    buf_off;
+   uint32_t  buf_cap;
    uint8_t   fid[16];
    uint8_t   done;
 };
@@ -168,6 +169,7 @@ struct rsmb_ctx
    uint32_t readahead;          /* window per file, 0 = off */
    uint8_t  readahead_set;      /* the caller chose; keep it at negotiate */
    uint32_t max_write;
+   uint32_t max_transact;
    uint32_t io_size;            /* largest single read or write */
    size_t   buf_size;           /* rx and tx capacity */
    int      credits;            /* granted by the server, unspent */
@@ -952,7 +954,7 @@ static int rsmb_negotiate(struct rsmb_ctx *c)
    smb_put16(b, 36);
    smb_put16(b + 2, 5);                        /* DialectCount */
    smb_put16(b + 4, 1);                        /* SecurityMode: signing enabled */
-   smb_put32(b + 8, 0x40);                     /* Capabilities: ENCRYPTION */
+   smb_put32(b + 8, 0x44);                     /* LARGE_MTU | ENCRYPTION */
    crypto_random_bytes(b + 12, 16);        /* ClientGuid */
    for (i = 0; i < 5; i++)
       smb_put16(b + 36 + 2 * i, dialects[i]);
@@ -995,6 +997,18 @@ static int rsmb_negotiate(struct rsmb_ctx *c)
    if (!c->readahead_set)
       c->readahead = SMB2_LARGE_IO;
    c->max_write = smb_get32(r + 36);
+   c->max_transact = smb_get32(r + 28);
+   {
+      uint32_t cap = c->dialect == DIALECT_202
+            || !(smb_get32(r + 24) & 4) ? SMB2_MAX_IO : 256 * 1024;
+      if (!c->max_transact)
+      {
+         rsmb_err(c, "invalid transaction limit");
+         return -1;
+      }
+      if (c->max_transact > cap)
+         c->max_transact = cap;
+   }
    /* Large I/O needs multi-credit requests, which 2.0.2 does not have. */
    {
       uint32_t cap = c->dialect == DIALECT_202 ? SMB2_MAX_IO : SMB2_LARGE_IO;
@@ -2237,6 +2251,20 @@ int rsmb_rename(struct rsmb_ctx *c, const char *from, const char *to)
 
 /* ---- directories -------------------------------------------------- */
 
+static uint32_t rsmb_dir_page_size(struct rsmb_ctx *c)
+{
+   uint32_t len = c->max_transact;
+   uint32_t credit_len = c->credits > 0 && c->credits < 4
+         ? (uint32_t)c->credits * SMB2_MAX_IO : SMB2_MAX_IO;
+   if (c->credits >= 4)
+      credit_len = 4 * SMB2_MAX_IO;
+   if (len > c->io_size)
+      len = c->io_size;
+   if (len > credit_len)
+      len = credit_len;
+   return len;
+}
+
 struct rsmb_dir *rsmb_opendir(struct rsmb_ctx *c, const char *path)
 {
    struct rsmb_dir *d = (struct rsmb_dir*)calloc(1, sizeof(*d));
@@ -2248,7 +2276,13 @@ struct rsmb_dir *rsmb_opendir(struct rsmb_ctx *c, const char *path)
       free(d);
       return NULL;
    }
-   d->buf = (uint8_t*)malloc(SMB2_MAX_IO);
+   d->buf_cap = rsmb_dir_page_size(c);
+   d->buf = (uint8_t*)malloc(d->buf_cap);
+   if (!d->buf && d->buf_cap > SMB2_MAX_IO)
+   {
+      d->buf_cap = SMB2_MAX_IO;
+      d->buf = (uint8_t*)malloc(d->buf_cap);
+   }
    if (!d->buf)
    {
       rsmb_close_fid(c, d->fid);
@@ -2261,11 +2295,16 @@ struct rsmb_dir *rsmb_opendir(struct rsmb_ctx *c, const char *path)
 /* One QUERY_DIRECTORY round: FileDirectoryInformation entries. */
 static int rsmb_query_dir(struct rsmb_ctx *c, struct rsmb_dir *d)
 {
-   uint8_t *b = rsmb_begin(c, SMB2_QUERY_DIRECTORY);
+   uint32_t len = rsmb_dir_page_size(c);
+   uint8_t *b;
    uint8_t *r;
    size_t   rlen;
    uint32_t ooff, olen;
 
+   if (len > d->buf_cap)
+      len = d->buf_cap;
+   c->charge = (len + SMB2_MAX_IO - 1) / SMB2_MAX_IO;
+   b = rsmb_begin(c, SMB2_QUERY_DIRECTORY);
    memset(b, 0, 32);
    smb_put16(b, 33);
    b[2] = 0x01;                              /* FileDirectoryInformation */
@@ -2273,7 +2312,7 @@ static int rsmb_query_dir(struct rsmb_ctx *c, struct rsmb_dir *d)
    memcpy(b + 8, d->fid, 16);
    smb_put16(b + 24, SMB2_HDR_SIZE + 32);
    smb_put16(b + 26, 2);
-   smb_put32(b + 28, SMB2_MAX_IO);
+   smb_put32(b + 28, len);
    smb_put16(b + 32, '*');
    if (rsmb_call(c, 34, &r, &rlen, 0) != 0)
       return -1;
@@ -2289,11 +2328,13 @@ static int rsmb_query_dir(struct rsmb_ctx *c, struct rsmb_dir *d)
    }
    ooff = smb_get16(r + 2);
    olen = smb_get32(r + 4);
-   if (ooff < SMB2_HDR_SIZE || ooff + olen > rlen + SMB2_HDR_SIZE || olen > SMB2_MAX_IO)
+   if (ooff < SMB2_HDR_SIZE
+         || !rsmb_span_ok(ooff, olen, rlen + SMB2_HDR_SIZE) || olen > len)
    {
       rsmb_err(c, "bad directory reply");
       return -1;
    }
+   /* The connection's receive buffer is reused by other open handles. */
    memcpy(d->buf, c->rx + ooff, olen);
    d->buf_len = olen;
    d->buf_off = 0;

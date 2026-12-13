@@ -42,6 +42,8 @@ int main(int argc, char **argv)
    static uint8_t back[200000];
    char small[64];
    unsigned i, n = 0, found = 0;
+   unsigned page_entries = 0;
+   uint8_t page_seen[64];
 
    if (argc < 5)
       return 2;
@@ -131,14 +133,27 @@ int main(int argc, char **argv)
 
    d = rsmb_opendir(c, "");
    CHECK(d, "opendir");
+   memset(page_seen, 0, sizeof(page_seen));
    while ((e = rsmb_readdir(c, d)))
    {
       n++;
       if (strcmp(e->name, "rsmb_test.bin") == 0 && e->st.size == sizeof(big) && !e->st.is_dir)
          found = 1;
+      if (getenv("SMB_LARGE_DIRECTORY")
+            && sscanf(e->name, "rsmb_page_%u_", &i) == 1)
+      {
+         CHECK(i < 512, "directory fixture index");
+         CHECK(!(page_seen[i / 8] & (1u << (i % 8))), "no duplicate directory entries");
+         page_seen[i / 8] |= (uint8_t)(1u << (i % 8));
+         page_entries++;
+         if (!(page_entries % 64))
+            CHECK(rsmb_echo(c) == 0, "connection reused between directory entries");
+      }
    }
    rsmb_closedir(c, d);
    CHECK(found, "readdir sees the file");
+   CHECK(!getenv("SMB_LARGE_DIRECTORY") || page_entries == 512,
+         "all entries across directory pages");
    CHECK(!rsmb_open(c, "no_such_file", RSMB_O_RDONLY), "open missing");
 
    rsmb_disconnect(c);
