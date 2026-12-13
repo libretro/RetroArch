@@ -8783,6 +8783,46 @@ static uint16_t pix16_toward_white(uint16_t c, unsigned f, bool fmt_565)
    }
 }
 
+/* pix16_toward_white for one lift amount, as tables: each channel's
+ * lifted value already in place, so a pixel is a few loads and ORs */
+typedef struct pix16_lift
+{
+   uint16_t ch[4][64];        /* 565: r, g, b; 4444: one per nibble */
+   bool fmt_565;
+} pix16_lift_t;
+
+static void pix16_lift_init(pix16_lift_t *l, unsigned f, bool fmt_565)
+{
+   unsigned v;
+   l->fmt_565 = fmt_565;
+   if (fmt_565)
+   {
+      for (v = 0; v < 32; v++)
+      {
+         l->ch[0][v] = (uint16_t)((v + ((31u - v) * f) / 255u) << 11);
+         l->ch[2][v] = (uint16_t)( v + ((31u - v) * f) / 255u);
+      }
+      for (v = 0; v < 64; v++)
+         l->ch[1][v] = (uint16_t)((v + ((63u - v) * f) / 255u) << 5);
+   }
+   else
+   {
+      int k;
+      for (k = 0; k < 4; k++)
+         for (v = 0; v < 16; v++)
+            l->ch[k][v] = (uint16_t)((v + ((15u - v) * f) / 255u)
+                  << (12 - 4 * k));
+   }
+}
+
+static INLINE uint16_t pix16_lift_px(const pix16_lift_t *l, uint16_t c)
+{
+   if (l->fmt_565)
+      return l->ch[0][c >> 11] | l->ch[1][(c >> 5) & 0x3F] | l->ch[2][c & 0x1F];
+   return l->ch[0][c >> 12] | l->ch[1][(c >> 8) & 0xF]
+        | l->ch[2][(c >> 4) & 0xF] | l->ch[3][c & 0xF];
+}
+
 /* Fills the whole framebuffer with one colour */
 static void pix16_fill_flat(pix16_t *pix, uint16_t c)
 {
@@ -8810,9 +8850,23 @@ static void pix16_draw_handover(pix16_t *pix)
    pix16_fill_flat(pix, pix16_toward_white(0, f, pix->fmt_565));
 }
 
-/* Spins the finished frame into a vortex, in place */
+/* Spins the finished frame into a vortex. A pixel at distance r turns
+ * by phi(r) and moves in by the shrink: from dx, dy straight, with no
+ * angle to find. A pixel and its mirror through the centre are as far
+ * out, so they share one sine and cosine. */
+#define PIX16_SWIRL_PUT(px, py, ddx, ddy) \
+   do { \
+      int sx_ = cx + (int)(shrink * ((ddx) * pc - (ddy) * ps) + 0.5f); \
+      int sy_ = cy + (int)(shrink * ((ddy) * pc + (ddx) * ps) + 0.5f); \
+      uint16_t c_ = (sx_ < 0 || sx_ >= w || sy_ < 0 || sy_ >= h) \
+            ? empty : src[(size_t)sy_ * (size_t)w + sx_]; \
+      if (flash) \
+         c_ = pix16_lift_px(&lift, c_); \
+      dst[(size_t)(py) * (size_t)w + (px)] = c_; \
+   } while (0)
 static void pix16_battle_swirl(pix16_t *pix, float t)
 {
+   pix16_lift_t lift;
    int w = PIX16_FB_WIDTH;
    int h = PIX16_FB_HEIGHT;
    int cx = w / 2;
@@ -8821,8 +8875,12 @@ static void pix16_battle_swirl(pix16_t *pix, float t)
    float spin   = t * t * PIX16_SWIRL_TURNS * 6.28318531f;
    float twist  = PIX16_SWIRL_TWIST * t;
    float shrink = 1.0f + PIX16_SWIRL_SHRINK * t;
+   float phi0   = twist - spin;        /* the turn at the centre */
+   float phi_r  = twist / rmax;        /* less of the twist further out */
    unsigned flash = 0;
-   uint16_t empty  = pix->colors[PIX16_C_J_BG];
+   uint16_t empty = pix->colors[PIX16_C_J_BG];
+   const uint16_t *src = pix->upload;
+   uint16_t *dst       = pix->fb;
    int x, y;
 
    if (t > PIX16_SWIRL_FLASH)
@@ -8831,32 +8889,40 @@ static void pix16_battle_swirl(pix16_t *pix, float t)
       flash = (unsigned)(f * f * 255.0f);
       if (flash > 255)
          flash = 255;
+      if (flash)
+         pix16_lift_init(&lift, flash, pix->fmt_565);
    }
 
-   for (y = 0; y < h; y++)
+   /* the top half and the centre row's left half, each with its mirror */
+   for (y = 0; y <= cy && y < h; y++)
    {
       float dy = (float)(y - cy);
-      uint16_t *dst = pix->fb + (size_t)y * (size_t)w;
-      for (x = 0; x < w; x++)
+      int ym   = 2 * cy - y;
+      int xe   = (y == cy) ? cx : w - 1;
+      for (x = 0; x <= xe; x++)
       {
-         float dx = (float)(x - cx);
-         float r  = sqrtf(dx * dx + dy * dy);
-         float a  = atan2f(dy, dx) - spin
-                  + twist * (1.0f - r / rmax);
-         float sr = r * shrink;
-         int sx   = cx + (int)(sr * cosf(a) + 0.5f);
-         int sy   = cy + (int)(sr * sinf(a) + 0.5f);
-         uint16_t c;
-         if (sx < 0 || sx >= w || sy < 0 || sy >= h)
-            c = empty;
-         else
-            c = pix->upload[(size_t)sy * (size_t)w + sx];
-         if (flash)
-            c = pix16_toward_white(c, flash, pix->fmt_565);
-         dst[x] = c;
+         float dx  = (float)(x - cx);
+         float phi = phi0 - phi_r * sqrtf(dx * dx + dy * dy);
+         float pc  = cosf(phi);
+         float ps  = sinf(phi);
+         int xm    = 2 * cx - x;
+         PIX16_SWIRL_PUT(x, y, dx, dy);
+         if (xm < w && ym < h && (xm != x || ym != y))
+            PIX16_SWIRL_PUT(xm, ym, -dx, -dy);
       }
    }
+   /* column 0 below the centre: its mirror would be at x = w */
+   for (y = cy + 1; y < h; y++)
+   {
+      float dy  = (float)(y - cy);
+      float dx  = (float)-cx;
+      float phi = phi0 - phi_r * sqrtf(dx * dx + dy * dy);
+      float pc  = cosf(phi);
+      float ps  = sinf(phi);
+      PIX16_SWIRL_PUT(0, y, dx, dy);
+   }
 }
+#undef PIX16_SWIRL_PUT
 
 /* Dims a packed pixel toward black */
 static uint16_t pix16_toward_black(uint16_t c, unsigned f, bool fmt_565)
@@ -8946,12 +9012,14 @@ static void pix16_launch_crt(pix16_t *pix, float t)
    if (t > 0.55f)
    {
       /* the phosphor brightens as it collapses */
-      unsigned glow = (unsigned)((t - 0.55f) / 0.45f * 255.0f);
+      pix16_lift_t lift;
+      pix16_lift_init(&lift,
+            (unsigned)((t - 0.55f) / 0.45f * 255.0f), pix->fmt_565);
       for (y = 0; y < hb; y++)
       {
          uint16_t *row = pix->fb + (size_t)(y0 + y) * (size_t)w;
          for (x = 0; x < wb; x++)
-            row[x0 + x] = pix16_toward_white(row[x0 + x], glow, pix->fmt_565);
+            row[x0 + x] = pix16_lift_px(&lift, row[x0 + x]);
       }
    }
 }
@@ -8965,10 +9033,13 @@ static void pix16_launch_zoom(pix16_t *pix, float t)
    int cy = h / 2;
    float s = 1.0f + 3.0f * t * t;
    unsigned flash = 0;
+   pix16_lift_t lift;
    int x, y;
 
    if (t > 0.6f)
       flash = (unsigned)((t - 0.6f) / 0.4f * 255.0f);
+   if (flash)
+      pix16_lift_init(&lift, flash, pix->fmt_565);
    for (y = 0; y < h; y++)
    {
       uint16_t *drow = pix->fb + (size_t)y * (size_t)w;
@@ -8982,7 +9053,7 @@ static void pix16_launch_zoom(pix16_t *pix, float t)
          else
             c = pix->upload[(size_t)sy * (size_t)w + sx];
          if (flash)
-            c = pix16_toward_white(c, flash, pix->fmt_565);
+            c = pix16_lift_px(&lift, c);
          drow[x] = c;
       }
    }
@@ -8994,13 +9065,15 @@ static void pix16_launch_flashout(pix16_t *pix, float t)
 {
    size_t i, n = (size_t)PIX16_FB_WIDTH * (size_t)PIX16_FB_HEIGHT;
    unsigned f;
+   pix16_lift_t lift;
    if (t <= 0.85f)
       return;
    f = (unsigned)((t - 0.85f) / 0.15f * 255.0f);
    if (f > 255)
       f = 255;
+   pix16_lift_init(&lift, f, pix->fmt_565);
    for (i = 0; i < n; i++)
-      pix->fb[i] = pix16_toward_white(pix->fb[i], f, pix->fmt_565);
+      pix->fb[i] = pix16_lift_px(&lift, pix->fb[i]);
 }
 
 /* The picture closes down to a point behind a bright iris */
@@ -9047,17 +9120,23 @@ static void pix16_launch_wipe(pix16_t *pix, float t)
    for (y = 0; y < h; y++)
    {
       float d = line - (float)y;
-      uint16_t *row = pix->fb + (size_t)y * (size_t)w;
-      for (x = 0; x < w; x++)
+      uint16_t *row       = pix->fb + (size_t)y * (size_t)w;
+      const uint16_t *src = pix->upload + (size_t)y * (size_t)w;
+      if (d > 8.0f)                    /* behind the line */
       {
-         uint16_t c = pix->upload[(size_t)y * (size_t)w + x];
-         if (d > 8.0f)
-            c = empty;
-         else if (d > 0.0f)
-            c = pix16_toward_white(c, (unsigned)(d / 8.0f * 255.0f),
-                  pix->fmt_565);
-         row[x] = c;
+         for (x = 0; x < w; x++)
+            row[x] = empty;
       }
+      else if (d > 0.0f)               /* the line itself, lifted */
+      {
+         pix16_lift_t lift;
+         pix16_lift_init(&lift, (unsigned)(d / 8.0f * 255.0f),
+               pix->fmt_565);
+         for (x = 0; x < w; x++)
+            row[x] = pix16_lift_px(&lift, src[x]);
+      }
+      else                             /* not reached yet */
+         memcpy(row, src, sizeof(uint16_t) * (size_t)w);
    }
    pix16_launch_flashout(pix, t);
 }
