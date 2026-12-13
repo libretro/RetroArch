@@ -10487,6 +10487,21 @@ static int pix16_environ(enum menu_environ_cb type, void *data,
    pix16_t *pix = (pix16_t*)userdata;
    if (!pix)
       return -1;
+   if (type == MENU_ENVIRON_ENABLE_MOUSE_CURSOR)
+   {
+      pix->mouse_cursor = true;
+      pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+      return 0;
+   }
+   if (type == MENU_ENVIRON_DISABLE_MOUSE_CURSOR)
+   {
+      /* The shared inactivity timer hands control back to the selected
+       * element. Start its glove there, without a slide from the mouse. */
+      pix->mouse_cursor = false;
+      pix->glove_valid = false;
+      pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+      return 0;
+   }
    if (type == MENU_ENVIRON_QUERY_FULLSCREEN_THUMBNAILS)
       return pix->media_active ? 0 : -1;
    if (type == MENU_ENVIRON_RESET_HORIZONTAL_LIST)

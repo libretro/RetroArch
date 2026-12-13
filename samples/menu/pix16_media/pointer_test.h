@@ -36,6 +36,23 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
    render(menu_st);
    CHECK("mouse movement selects settings", pix->gear_focus);
    CHECK("mouse movement enables upward hand", pix->mouse_cursor);
+   {
+      size_t selected = menu_st->selection_ptr;
+      CHECK("shared cursor timeout is handled", menu_st->driver_ctx->environ_cb(
+            MENU_ENVIRON_DISABLE_MOUSE_CURSOR, NULL, pix) == 0);
+      CHECK("timeout restores D-pad mode", !pix->mouse_cursor && !pix->glove_valid);
+      render(menu_st);
+      CHECK("timeout snaps hand to the selected element", pix->gear_focus
+            && menu_st->selection_ptr == selected && pix->glove_valid
+            && pix->glove_from_x == pix->glove_to_x
+            && pix->glove_from_y == pix->glove_to_y);
+      render(menu_st);
+      CHECK("stationary mouse stays inactive after timeout", !pix->mouse_cursor);
+      pointer->pos = VIDEO_POS_PACK((x + 1 - pix->view_x) * 2, (y - pix->view_y) * 2);
+      render(menu_st);
+      CHECK("moving mouse wakes upward cursor again", pix->mouse_cursor);
+   }
+
    MENU_ENTRY_INITIALIZE(pix->entry);
    pix16_menu_entry_action(pix, &pix->entry, menu_st->selection_ptr, MENU_ACTION_DOWN);
    CHECK("D-pad restores selection hand", !pix->mouse_cursor);
