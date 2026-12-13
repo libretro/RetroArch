@@ -4213,20 +4213,16 @@ static bool d3d9_cg_init_internal(d3d9_video_t *d3d,
    input_driver_video_window(INPUT_WINDOW_WINDOWS, NULL);
 
    {
-      char version_str[128];
       D3DADAPTER_IDENTIFIER9 ident = {0};
 
       IDirect3D9_GetAdapterIdentifier(d3d->d3d9, 0, 0, &ident);
 
-      version_str[0] = '\0';
-
-      snprintf(version_str, sizeof(version_str), "%u.%u.%u.%u",
+      RARCH_LOG("[D3D9 Cg] Using GPU: \"%s\".\n", ident.Description);
+      RARCH_LOG("[D3D9 Cg] GPU API Version: %u.%u.%u.%u.\n",
             HIWORD(ident.DriverVersion.HighPart),
             LOWORD(ident.DriverVersion.HighPart),
             HIWORD(ident.DriverVersion.LowPart),
             LOWORD(ident.DriverVersion.LowPart));
-      RARCH_LOG("[D3D9 Cg] Using GPU: \"%s\".\n", ident.Description);
-      RARCH_LOG("[D3D9 Cg] GPU API Version: %s.\n", version_str);
    }
 
    return true;
