@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <retro_timers.h>
 #include <file/file_path.h>
 
 #include <boolean.h>
@@ -32,6 +33,7 @@
 #include "../../../menu/menu_defines.h"
 #include "../../../menu/menu_driver.h"
 #include "../../../menu/menu_entries.h"
+#include "../../../menu/menu_dirwalk.h"
 #include "../../../menu/menu_displaylist.h"
 #include "../../../configuration.h"
 #include "../../../retroarch.h"
@@ -463,6 +465,9 @@ int main(int argc, char *argv[])
 #ifdef HAVE_SMBCLIENT
    {
       char root[64];
+      struct string_list *discovered = NULL;
+      retro_time_t started;
+      enum menu_dirwalk_status status;
       settings_t *settings = config_get_ptr();
       settings->arrays.smb_client_server_address[0] = '\0';
       settings->arrays.smb_client_share[0] = '\0';
@@ -470,6 +475,34 @@ int main(int argc, char *argv[])
             && string_is_equal(root, "smb://")
             && menu_displaylist_is_network_root(root),
             "blank SMB server opens the discovery root");
+      started = cpu_features_get_time_usec();
+      status = menu_dirwalk_request("smb://", NULL, true, false, false,
+            MENU_DIRWALK_SORT_DIR_FIRST, MENU_DIRWALK_TAG_FILEBROWSER, &discovered);
+      CHECK(status == MENU_DIRWALK_PENDING
+            && cpu_features_get_time_usec() - started < 50000,
+            "SMB discovery request returns pending without waiting for replies");
+      started = cpu_features_get_time_usec();
+      task_queue_check();
+      CHECK(cpu_features_get_time_usec() - started < 50000,
+            "SMB discovery task poll does not wait for replies");
+      menu_dirwalk_cancel();
+      CHECK(!menu_dirwalk_pending(), "Back cancels pending SMB discovery immediately");
+      started = cpu_features_get_time_usec();
+      do
+      {
+         status = menu_dirwalk_request("smb://", NULL, true, false, false,
+               MENU_DIRWALK_SORT_DIR_FIRST, MENU_DIRWALK_TAG_FILEBROWSER, &discovered);
+         task_queue_check();
+         if (status != MENU_DIRWALK_PENDING) break;
+         retro_sleep(1);
+      } while (cpu_features_get_time_usec() - started < 5000000);
+      CHECK(status == MENU_DIRWALK_DONE && discovered,
+            "SMB discovery completes through the scheduled menu task");
+      if (getenv("MENU_NETWORK_REQUIRE_DISCOVERY"))
+         CHECK(discovered && discovered->size > 0,
+               "scheduled menu discovery returns the responder's server");
+      if (discovered) string_list_free(discovered);
+      menu_dirwalk_cancel();
       fill_pathname_join_special(root, "smb://", "192.0.2.1", sizeof(root));
       CHECK(string_is_equal(root, "smb://192.0.2.1"),
             "discovered SMB server keeps the URL scheme");

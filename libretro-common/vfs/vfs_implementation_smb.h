@@ -106,6 +106,15 @@ int64_t retro_vfs_file_seek_smb(libretro_vfs_implementation_file *stream,
 int64_t retro_vfs_file_tell_smb(libretro_vfs_implementation_file *stream);
 int     retro_vfs_file_close_smb(libretro_vfs_implementation_file *stream);
 
+/* Nonblocking discovery. Time is supplied in monotonic microseconds.
+ * Poll returns true when complete; host strings are borrowed until free. */
+struct smb_discovery;
+struct smb_discovery *smb_discovery_new(void);
+bool smb_discovery_poll(struct smb_discovery *d, uint64_t now);
+unsigned smb_discovery_count(const struct smb_discovery *d);
+const char *smb_discovery_host(const struct smb_discovery *d, unsigned i);
+void smb_discovery_free(struct smb_discovery *d);
+
 /* Directory operations */
 smb_dir_handle* retro_vfs_opendir_smb(const char *path, bool include_hidden);
 struct smbc_dirent* retro_vfs_readdir_smb(smb_dir_handle* dh);

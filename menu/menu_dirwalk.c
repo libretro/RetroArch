@@ -17,6 +17,11 @@
 #include <string.h>
 
 #include <compat/strl.h>
+#ifdef HAVE_SMBCLIENT
+#include <features/features_cpu.h>
+#include <file/file_path.h>
+#include "../libretro-common/vfs/vfs_implementation_smb.h"
+#endif
 #include <lists/dir_list.h>
 #include <lists/string_list.h>
 #include <queues/task_queue.h>
@@ -75,6 +80,9 @@ typedef struct
 typedef struct
 {
    dir_list_iter_t *iter;           /* NULL for a sort-only task */
+#ifdef HAVE_SMBCLIENT
+   struct smb_discovery *discovery;
+#endif
    struct string_list *list;
    dir_list_sort_cmp_t cmp;         /* NULL when sort_mode is NONE */
    struct string_list_elem *scratch;
@@ -88,6 +96,9 @@ typedef struct
    unsigned sort_mode;
    unsigned tag;
    unsigned generation;
+#ifdef HAVE_SMBCLIENT
+   bool discover;
+#endif
    bool src_is_scratch;             /* which buffer holds the runs */
    bool ok;
 } menu_dirwalk_task_state_t;
@@ -311,6 +322,47 @@ static void menu_dirwalk_task_handler(retro_task_t *task)
       return;
    }
 
+#ifdef HAVE_SMBCLIENT
+   if (state->discover)
+   {
+      /* External discovery has a protocol deadline; sample it on this
+       * scheduled task, never wait on the menu's request/render path. */
+      retro_time_t now = cpu_features_get_time_usec();
+      if (!state->discovery)
+         state->discovery = smb_discovery_new();
+      if (!state->discovery)
+      {
+         task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+         return;
+      }
+      if (!smb_discovery_poll(state->discovery, (uint64_t)now))
+      {
+         task->when = now + 10000;
+         return;
+      }
+      {
+         unsigned i, count = smb_discovery_count(state->discovery);
+         union string_list_elem_attr attr;
+         attr.i = RARCH_DIRECTORY;
+         state->ok = true;
+         for (i = 0; i < count; i++)
+         {
+            char path[64];
+            strlcpy_lit(path, "smb://", sizeof(path));
+            strlcat(path, smb_discovery_host(state->discovery, i), sizeof(path));
+            if (!string_list_append(state->list, path, attr))
+            {
+               state->ok = false;
+               break;
+            }
+         }
+         menu_dirwalk_sort(state->list, state->sort_mode);
+      }
+      task_set_flags(task, RETRO_TASK_FLG_FINISHED, true);
+      return;
+   }
+#endif
+
    if (task_queue_is_threaded())
    {
       /* Off the main thread: the shared window exists to protect
@@ -416,6 +468,9 @@ static void menu_dirwalk_task_free(retro_task_t *task)
       return;
 
    dir_list_iter_free(state->iter);
+#ifdef HAVE_SMBCLIENT
+   smb_discovery_free(state->discovery);
+#endif
    if (state->list)
       string_list_free(state->list);
    if (state->scratch)
@@ -442,6 +497,9 @@ static bool menu_dirwalk_task_push(dir_list_iter_t *iter,
    }
 
    state->iter       = iter;   /* NULL: sort-only task */
+#ifdef HAVE_SMBCLIENT
+   state->discover   = string_is_equal(dirwalk_st.ident.dir, "smb://");
+#endif
    state->list       = list;
    state->cmp        = menu_dirwalk_cmp(sort_mode);
    state->phase      = MENU_DIRWALK_PHASE_WALK;
@@ -545,6 +603,13 @@ enum menu_dirwalk_status menu_dirwalk_request(
    if (!(list = string_list_new()))
       return MENU_DIRWALK_FAILED;
 
+#ifdef HAVE_SMBCLIENT
+   /* Even opendir waits for network replies. Discovery must start on
+    * the scheduled task, including with the non-threaded task queue. */
+   if (string_is_equal(dir, "smb://"))
+      goto defer;
+#endif
+
    /* NULL under the same condition dir_list_new() returns NULL:
     * unreadable directory (or allocation failure).  The caller's
     * existing error entry covers it. */
@@ -585,6 +650,9 @@ enum menu_dirwalk_status menu_dirwalk_request(
       return MENU_DIRWALK_FAILED;
    }
 
+#ifdef HAVE_SMBCLIENT
+defer:
+#endif
    /* Too large for the window: record the identity and hand the
     * remaining work (walk and/or sort) to a task. */
    dirwalk_st.ident.dir                = strldup(dir, strlen(dir) + 1);
