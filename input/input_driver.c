@@ -17122,7 +17122,12 @@ static INPUT_FORCEINLINE void input_keys_pressed(
              * pressed: F held through a change to fullscreen changed
              * it back. Not the enabler, which is held to reach the
              * others. */
-            if (input_st->flags & INP_FLAG_WAIT_INPUT_RELEASE)
+            /* A captured controller button must not block a new quit
+             * press. The runloop's per-control hold still suppresses
+             * a quit key held across a menu/window transition. Bind
+             * capture keeps its blanket wait until it has finished. */
+            if ((input_st->flags & INP_FLAG_WAIT_INPUT_RELEASE)
+                  && (i != RARCH_QUIT_KEY || kb_blocked))
             {
 #ifdef HAVE_MENU
                /* kept in the hold's own byte, which the wait is armed
@@ -21367,7 +21372,14 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
                /* Wait for release when closing dialogs with Escape,
                 * otherwise quit hotkey will also get triggered */
                if (ids[i][0] == RETROK_ESCAPE && ids[19][1] != RARCH_BIND_LIST_END_NULL)
+               {
                   input_st->flags |= INP_FLAG_WAIT_INPUT_RELEASE;
+                  /* Escape answers this dialog, even if an unrelated
+                   * controller button keeps the release wait armed. */
+                  BIT256_CLEAR_PTR(current_bits, RARCH_QUIT_KEY);
+                  if (ids[i][1] == RARCH_QUIT_KEY)
+                     continue;
+               }
 
                BIT256_SET_PTR(current_bits, ids[i][1]);
             }

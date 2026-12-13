@@ -9168,8 +9168,8 @@ static enum runloop_state_enum runloop_check_state(
          command_event(CMD_EVENT_CLOSE_CONTENT, NULL);
    }
 
-   /* Check quit hotkey */
-   if (!(input_st->flags & INP_FLAG_WAIT_INPUT_RELEASE))
+   /* Quit has passed the per-control hold above. A controller button
+    * still waiting for release must not suppress a new quit key. */
    {
       static bool quit_key       = false;
       static bool old_quit_key   = false;
