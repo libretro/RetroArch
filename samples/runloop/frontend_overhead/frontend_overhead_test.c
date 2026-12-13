@@ -16352,7 +16352,7 @@ static void lane_link_release(void)
 }
 
 /* The thread case's message once the bus has released: it names the
- * console whose code ran last when a link call came from another thread */
+ * console whose port the first link call from another thread was on */
 static char lane_link_thread_text[256];
 
 /* One iteration, then the thread case's messages counted */
@@ -16385,7 +16385,7 @@ static void lane_link_thread_to(unsigned frame, unsigned *seen)
 /* The thread case, a b, each core's emulation on a thread of its own
  * that makes its link calls itself from frame 20: the scheduler refuses
  * them and the bus releases there, with one message naming console 1,
- * whose code ran last. Play goes on unlinked; a state saved before the
+ * whose worker made the first refused call. Play goes on unlinked; a state saved before the
  * release links the consoles again until the next refused call, which
  * is told once more. */
 static void lane_link_thread(void)

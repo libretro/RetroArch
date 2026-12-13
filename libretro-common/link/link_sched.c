@@ -88,6 +88,7 @@ struct link_sched
    retro_atomic_size_t home;       /* the thread that last made it active */
    retro_atomic_size_t foreign_calls;
    retro_atomic_int_t foreign;     /* set by a refused call, taken by a run's next pass */
+   retro_atomic_ptr_t foreign_port; /* the first refused call's handle, or NULL */
 #endif
    int last_ran;                   /* the console whose code ran last */
    int foreign_console;
@@ -144,7 +145,8 @@ static bool link_sched_waiting(const struct link_sched_console *k)
  * each counts as misplaced. A call from another thread, refused, reads
  * only atomics: the run releases the bus at its next pass, or with none
  * active the next run of the scheduler last made active. */
-static bool link_sched_caller(link_sched_t **s, unsigned *console)
+static bool link_sched_caller(link_sched_t **s, unsigned *console,
+      retro_link_port_t *h)
 {
    link_sched_t *a = link_sched_get_active();
    int c;
@@ -155,9 +157,13 @@ static bool link_sched_caller(link_sched_t **s, unsigned *console)
          != retro_atomic_load_acquire_size(&t->home))
    {
       retro_atomic_fetch_add_size(&t->foreign_calls, 1);
+      if (h)
+         retro_atomic_cas_ptr(&t->foreign_port, NULL, h);
       retro_atomic_store_release_int(&t->foreign, 1);
       return false;
    }
+#else
+   (void)h;
 #endif
    c = link_sched_console(a);
    if (c < 0)
@@ -269,7 +275,7 @@ static retro_link_port_t *RETRO_CALLCONV link_sched_attach(unsigned port,
 {
    link_sched_t *s;
    unsigned c;
-   if (!link_sched_caller(&s, &c))
+   if (!link_sched_caller(&s, &c, NULL))
       return NULL;
    return link_bus_attach(s->bus, c, port, protocol_id, clock_rate);
 }
@@ -278,7 +284,7 @@ static void RETRO_CALLCONV link_sched_detach(retro_link_port_t *handle)
 {
    link_sched_t *s;
    unsigned c;
-   if (link_sched_caller(&s, &c))
+   if (link_sched_caller(&s, &c, handle))
       link_bus_detach(s->bus, c, handle);
 }
 
@@ -286,7 +292,7 @@ static int RETRO_CALLCONV link_sched_peers(retro_link_port_t *handle, unsigned *
 {
    link_sched_t *s;
    unsigned c;
-   if (link_sched_caller(&s, &c))
+   if (link_sched_caller(&s, &c, handle))
       return link_bus_peers(s->bus, c, handle, count);
    if (count)
       *count = 0;
@@ -298,7 +304,7 @@ static bool RETRO_CALLCONV link_sched_send(retro_link_port_t *handle, uint64_t t
 {
    link_sched_t *s;
    unsigned c;
-   if (!link_sched_caller(&s, &c))
+   if (!link_sched_caller(&s, &c, handle))
       return false;
    return link_bus_send(s->bus, c, handle, tick, to, buf, len);
 }
@@ -308,7 +314,7 @@ static bool RETRO_CALLCONV link_sched_recv(retro_link_port_t *handle, uint64_t *
 {
    link_sched_t *s;
    unsigned c;
-   if (link_sched_caller(&s, &c))
+   if (link_sched_caller(&s, &c, handle))
       return link_bus_recv(s->bus, c, handle, tick, from, buf, len);
    if (len)
       *len = 0;
@@ -320,7 +326,7 @@ static const void *RETRO_CALLCONV link_sched_peek(retro_link_port_t *handle,
 {
    link_sched_t *s;
    unsigned c;
-   if (link_sched_caller(&s, &c))
+   if (link_sched_caller(&s, &c, handle))
       return link_bus_peek(s->bus, c, handle, tick, from, len);
    if (len)
       *len = 0;
@@ -332,7 +338,7 @@ static void RETRO_CALLCONV link_sched_advance_multi(struct retro_link_wait *cons
 {
    link_sched_t *s;
    unsigned c, i;
-   if (link_sched_caller(&s, &c))
+   if (link_sched_caller(&s, &c, count ? waits[0]->handle : NULL))
    {
       link_sched_advance(s, c, waits, count);
       return;
@@ -572,6 +578,23 @@ static void link_sched_finish(link_sched_t *s, unsigned c, bool released)
 }
 
 /* Runs to each console's target */
+#ifdef LINK_SCHED_THREADS
+/* A refused call's release, naming its port's console, else the one
+ * whose code ran last */
+static bool link_sched_take_foreign(link_sched_t *s)
+{
+   retro_link_port_t *h = (retro_link_port_t*)
+      retro_atomic_exchange_ptr(&s->foreign_port, NULL);
+   int k;
+   if (link_bus_released(s->bus))
+      return false;
+   link_sched_release(s);
+   k                  = link_bus_port_console(s->bus, h);
+   s->foreign_console = k >= 0 ? k : s->last_ran;
+   return true;
+}
+#endif
+
 static enum link_sched_frame link_sched_go(link_sched_t *s)
 {
    unsigned c;
@@ -593,12 +616,8 @@ static enum link_sched_frame link_sched_go(link_sched_t *s)
 #ifdef LINK_SCHED_THREADS
       if (     retro_atomic_load_acquire_int(&s->foreign)
             && retro_atomic_exchange_int(&s->foreign, 0)
-            && !link_bus_released(s->bus))
-      {
-         link_sched_release(s);
-         s->foreign_console = s->last_ran;
-         released           = true;
-      }
+            && link_sched_take_foreign(s))
+         released = true;
 #endif
       if ((next = link_sched_pick_next(s)) >= 0)
       {
@@ -644,6 +663,7 @@ link_sched_t *link_sched_new(link_bus_t *bus)
    retro_atomic_size_init(&s->home, 0);
    retro_atomic_size_init(&s->foreign_calls, 0);
    retro_atomic_int_init(&s->foreign, 0);
+   retro_atomic_ptr_init(&s->foreign_port, NULL);
 #endif
    return s;
 }

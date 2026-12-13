@@ -108,8 +108,9 @@ void link_sched_targets_to(const link_sched_t *s, unsigned ref, uint64_t *target
 void link_sched_abandon(link_sched_t *s);
 unsigned link_sched_stuck_report(const link_sched_t *s, struct link_sched_stuck *out, unsigned cap); /* returns the total */
 void link_sched_get_stats(const link_sched_t *s, struct link_sched_stats *out);
-/* After a run that returned LINK_SCHED_FRAME_RELEASED: the console whose
- * code ran last when a refused call released the bus, or -1 */
+/* After a run that returned LINK_SCHED_FRAME_RELEASED: the console of the
+ * first refused call's port, else the console whose code ran last when a
+ * refused call released the bus, or -1 */
 int link_sched_foreign_console(const link_sched_t *s);
 
 RETRO_END_DECLS

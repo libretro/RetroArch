@@ -2091,9 +2091,17 @@ static void abandon_forgets_foreign_console(void)
    fx_free();
 }
 
+static void foreign_attach(void *data)
+{
+   struct fx_console *k = (struct fx_console*)data;
+   if (fx_linked(&k->link))
+      foreign.attached = k->link.attach(1, "test-cable", FX_RATE);
+}
+
 /* Between runs, with no scheduler active, the one last made active takes
  * the call: refused, counted, and its next run releases naming the
- * console whose code ran last. A freed scheduler takes none. */
+ * console of the call's port, not console 1, whose code ran last. A
+ * freed scheduler takes none. */
 static void foreign_call_with_none_active(void)
 {
    memset(&foreign, 0, sizeof(foreign));
@@ -2103,10 +2111,34 @@ static void foreign_call_with_none_active(void)
    CHECK(!foreign.sent);
    CHECK(fx_stats().foreign_calls == 1);
    CHECK(link_sched_run_frame(fx_sched) == LINK_SCHED_FRAME_RELEASED);
-   CHECK(link_sched_foreign_console(fx_sched) == 1);
+   CHECK(link_sched_foreign_console(fx_sched) == 0);
    fx_free();
    foreign_on_thread(foreign_send, &fx_c[0]);
    CHECK(!foreign.sent);
+}
+
+/* Refused calls on console 0's port, then console 1's: the first names
+ * the console, not console 1, whose code ran last. An attach, which has
+ * no port yet, names the console whose code ran last. */
+static void foreign_call_names_its_port(void)
+{
+   memset(&foreign, 0, sizeof(foreign));
+   fx_session(2, fx_plain_run);
+   CHECK(link_sched_run_frame(fx_sched) == LINK_SCHED_FRAME_DONE);
+   foreign_on_thread(foreign_send, &fx_c[0]);
+   foreign_on_thread(foreign_send, &fx_c[1]);
+   CHECK(fx_stats().foreign_calls == 2);
+   CHECK(link_sched_run_frame(fx_sched) == LINK_SCHED_FRAME_RELEASED);
+   CHECK(link_sched_foreign_console(fx_sched) == 0);
+   fx_free();
+   memset(&foreign, 0, sizeof(foreign));
+   fx_session(2, fx_plain_run);
+   CHECK(link_sched_run_frame(fx_sched) == LINK_SCHED_FRAME_DONE);
+   foreign_on_thread(foreign_attach, &fx_c[0]);
+   CHECK(!foreign.attached);
+   CHECK(link_sched_run_frame(fx_sched) == LINK_SCHED_FRAME_RELEASED);
+   CHECK(link_sched_foreign_console(fx_sched) == 1);
+   fx_free();
 }
 #endif
 
@@ -2152,7 +2184,8 @@ static const struct
    { "foreign_calls_refused",             foreign_calls_refused },
    { "foreign_call_while_entered",        foreign_call_while_entered },
    { "abandon_forgets_foreign_console",   abandon_forgets_foreign_console },
-   { "foreign_call_with_none_active",     foreign_call_with_none_active }
+   { "foreign_call_with_none_active",     foreign_call_with_none_active },
+   { "foreign_call_names_its_port",       foreign_call_names_its_port }
 #endif
 };
 

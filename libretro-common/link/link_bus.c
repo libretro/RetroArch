@@ -2693,6 +2693,17 @@ bool link_bus_is_held(const link_bus_t *b, unsigned console)
    return b && console < b->console_count && b->consoles[console].held;
 }
 
+int link_bus_port_console(const link_bus_t *b, const retro_link_port_t *h)
+{
+   size_t i;
+   if (!b || !h)
+      return -1;
+   for (i = 0; i < b->recs_len; i++)
+      if (b->recs[i] == h)
+         return (int)h->console;
+   return -1;
+}
+
 void link_bus_renumbered(link_bus_t *b, unsigned console)
 {
    size_t i;
