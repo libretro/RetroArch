@@ -232,6 +232,47 @@ bool file_list_append(file_list_t *list,
    return true;
 }
 
+bool file_list_append_owned(file_list_t *list,
+      char *path, const char *label,
+      unsigned type, size_t directory_ptr,
+      size_t entry_idx)
+{
+   struct item_file *item;
+   size_t idx = list->size;
+   if (!path)
+      return file_list_append(list, NULL, label, type,
+            directory_ptr, entry_idx);
+   if (!*path)
+   {
+      /* Empty paths share one static string; the buffer goes now. */
+      if (!file_list_append(list, "", label, type, directory_ptr, entry_idx))
+         return false;
+      free(path);
+      return true;
+   }
+   if (idx >= list->capacity)
+   {
+      if (list->capacity > ((size_t)-1 - 1) / 2)
+         return false;
+      if (!file_list_reserve(list, list->capacity * 2 + 1))
+         return false;
+   }
+   item        = &list->list[idx];
+   item->label = file_list_strdup(label);
+   if (label && !item->label)
+      return false;
+   /* The heap string is the entry's from here: no copy made. */
+   item->path          = path;
+   item->alt           = NULL;
+   item->type          = type;
+   item->directory_ptr = (uint32_t)directory_ptr;
+   item->entry_idx     = entry_idx;
+   item->userdata      = NULL;
+   item->actiondata    = NULL;
+   list->size++;
+   return true;
+}
+
 void file_list_pop(file_list_t *list, size_t *directory_ptr)
 {
    if (!list)

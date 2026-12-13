@@ -120,6 +120,18 @@ bool file_list_append(file_list_t *userdata, const char *path,
       const char *label, unsigned type, size_t current_directory_ptr,
       size_t entry_index);
 
+/**
+ * file_list_append_owned:
+ *
+ * As file_list_append(), but a non-empty @path is a heap string
+ * (malloc/strdup) the list takes over instead of copying: on success
+ * the list frees it with the entry.  On failure @path stays the
+ * caller's.
+ **/
+bool file_list_append_owned(file_list_t *list, char *path,
+      const char *label, unsigned type, size_t current_directory_ptr,
+      size_t entry_index);
+
 bool file_list_insert(file_list_t *list,
       const char *path, const char *label,
       unsigned type, size_t directory_ptr,
