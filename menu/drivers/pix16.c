@@ -9873,20 +9873,34 @@ static void pix16_set_texture(void *data)
             ? pix->upload : pix->fb;
       /* full-width rows are contiguous: hand them over in place */
       const uint16_t *src   = frame + (size_t)pix->view_y * PIX16_FB_WIDTH;
-      /* a narrower view has a different stride and the poke interface
-       * takes no pitch, so it is packed into upload; rows only move
-       * toward the start, so upload can be packed onto itself */
+      /* a narrower view has a different stride and set_texture_frame
+       * takes no pitch, so its rows are packed: straight into the menu
+       * memory the video driver lends, at the driver's own pitch, which
+       * it then takes without copying; else into upload, whose rows
+       * only move toward the start, so it can be packed onto itself */
       if (     pix->view_w && pix->view_w != PIX16_FB_WIDTH
             && pix->view_h && pix->upload)
       {
+         size_t view_row   = (size_t)pix->view_w * sizeof(uint16_t);
+         size_t lend_pitch = view_row;
+         uint16_t *pack    = (uint16_t*)video_driver_get_menu_framebuffer(
+               p_disp->framebuf_dims, false, &lend_pitch);
+         size_t pack_stride;
          int y;
+         if (pack && lend_pitch >= view_row && !(lend_pitch & 1))
+            pack_stride = lend_pitch / sizeof(uint16_t);
+         else
+         {
+            pack        = pix->upload;
+            pack_stride = (size_t)pix->view_w;
+            /* packed over: the effect's frame is gone from upload */
+            pix->launch_fx_in_upload = false;
+         }
          for (y = 0; y < pix->view_h; y++)
-            memmove(pix->upload + (size_t)y * pix->view_w,
+            memmove(pack + (size_t)y * pack_stride,
                   frame + (size_t)(pix->view_y + y) * PIX16_FB_WIDTH + pix->view_x,
-                  pix->view_w * sizeof(uint16_t));
-         src = pix->upload;
-         /* packed over: the effect's frame is gone from upload */
-         pix->launch_fx_in_upload = false;
+                  view_row);
+         src = pack;
       }
       video_st->poke->set_texture_frame(video_st->data, src, false,
             p_disp->framebuf_dims, 1.0f);
