@@ -7800,7 +7800,7 @@ static void pix16_draw_quit_confirm(pix16_t *pix, bool jrpg)
       bool sel = ((unsigned)k == pix->quit_sel);
       pix16_hit_add(pix, ox, oy - 3, 64, 15, PIX16_HIT_QUIT, k);
       pix16_text(pix, ox + 18, oy, opt,
-            jrpg ? pix->colors[PIX16_C_J_TEXT]
+            jrpg ? pix->colors[sel ? PIX16_C_J_GOLD : PIX16_C_J_TEXT]
                  : (sel ? pix->colors[PIX16_C_TEXT] : pix->colors[PIX16_C_TEXT_DIM]),
             1, 0);
       if (sel)
