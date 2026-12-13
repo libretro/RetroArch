@@ -2782,10 +2782,11 @@ static void fx_wide_bus(void)
 }
 
 /* The save blob's layout, for checks that corrupt one field */
-#define FX_BLOB_HEAD  85 /* magic, version, consoles, records, cables, counts, held_back */
+#define FX_BLOB_HEAD  93 /* magic, version, consoles, records, cables, counts, held_back */
 #define FX_BLOB_PORT  103 /* a record, up to its protocol's length */
 #define FX_BLOB_LINK  38  /* a link to another record */
 #define FX_BLOB_ENTRY 59  /* a message, up to its payload */
+#define FX_BLOB_OWED  21  /* an entry of a reply-only record's set */
 
 static size_t fx_u32(const unsigned char *s)
 {
@@ -2816,7 +2817,20 @@ static size_t fx_record_at(const unsigned char *blob, size_t k, size_t *first)
       }
       for (i = 0; i < n; i++)
          at += FX_BLOB_ENTRY + fx_u32(blob + at + FX_BLOB_ENTRY - 4);
+      if (fx_u32(blob + rec + 3) & RETRO_LINK_PORT_REPLY_ONLY)
+         at += 4 + fx_u32(blob + at) * FX_BLOB_OWED;
    }
+}
+
+/* Where the set of record k of blob starts, at its count */
+static size_t fx_owed_at(const unsigned char *blob, size_t k)
+{
+   size_t first, at, n;
+   fx_record_at(blob, k, &first);
+   at = first;
+   for (n = fx_u32(blob + first - 4); n; n--)
+      at += FX_BLOB_ENTRY + fx_u32(blob + at + FX_BLOB_ENTRY - 4);
+   return at;
 }
 
 /* blob, n bytes, copied to out with one link more on record 0: to record
@@ -3257,22 +3271,31 @@ static void hash_ignores_numbering(void)
    CHECK(hc[0] != ha[0]);
 }
 
-/* Lines of text that start with prefix */
-static unsigned fx_lines(const char *text, const char *prefix)
+/* Lines of text that start with prefix and end with end */
+static unsigned fx_lines_ending(const char *text, const char *prefix, const char *end)
 {
-   unsigned n      = 0;
-   size_t plen     = strlen(prefix);
+   unsigned n       = 0;
+   size_t plen      = strlen(prefix);
+   size_t elen      = strlen(end);
    const char *line = text;
    while (*line)
    {
-      const char *end = strchr(line, '\n');
-      if (!strncmp(line, prefix, plen))
+      const char *stop = strchr(line, '\n');
+      size_t len       = stop ? (size_t)(stop - line) : strlen(line);
+      if (     len >= plen + elen && !strncmp(line, prefix, plen)
+            && !strncmp(line + len - elen, end, elen))
          n++;
-      if (!end)
+      if (!stop)
          break;
-      line = end + 1;
+      line = stop + 1;
    }
    return n;
+}
+
+/* Lines of text that start with prefix */
+static unsigned fx_lines(const char *text, const char *prefix)
+{
+   return fx_lines_ending(text, prefix, "");
 }
 
 static void dump_lists_ports_and_messages(void)
@@ -3789,6 +3812,9 @@ static void blob_v2_since(void)
       CHECK(link_bus_attach(b, c, 0, "test-cable", fx_list[c][0].clock_rate) != NULL);
    }
    hash = link_bus_hash(b);
+   CHECK(!link_bus_load(b, old, len));
+   CHECK(link_bus_hash(b) == hash);
+   old[4] = 4;                   /* version 4 */
    CHECK(!link_bus_load(b, old, len));
    CHECK(link_bus_hash(b) == hash);
    CHECK(link_bus_load(b, fx_blob, len));
@@ -5226,33 +5252,49 @@ static void reply_only_refuses_broadcast_on_three(void)
 
 static void reply_only_grows_past_reserve(void)
 {
-   uint64_t blocks;
-   unsigned i;
+   uint64_t blocks, at;
+   unsigned i, reload;
 
-   fx_reply_two();
-   link_bus_set_journal(fx_bus, false);
-   CHECK(link_bus_reserve_messages(fx_bus, 64, 1));
-   blocks = counts().blocks;
-   fx_begin();
-   fx_starts();
-   CHECK(adv(0, fx_h[0][0], 0, 100, 0, NULL, NULL));
-   for (i = 0; i < 16; i++)
+   for (reload = 0; reload < 2; reload++)
+   {
+      fx_reply_two();
+      link_bus_set_journal(fx_bus, false);
+      CHECK(link_bus_reserve_messages(fx_bus, 64, 1));
+      blocks = counts().blocks;
+      fx_begin();
+      fx_starts();
+      CHECK(adv(0, fx_h[0][0], 0, 100, 0, NULL, NULL));
+      for (i = 0; i < 16; i++)
+         CHECK(snd(0, 0, 100 + i, 1, "q", 1));
+      CHECK(counts().blocks == blocks);
       CHECK(snd(0, 0, 100 + i, 1, "q", 1));
-   CHECK(counts().blocks == blocks);
-   CHECK(snd(0, 0, 100 + i, 1, "q", 1));
-   CHECK(counts().blocks == blocks + 1);
-   for (i++; i < 20; i++)
-      CHECK(snd(0, 0, 100 + i, 1, "q", 1));
-   CHECK(adv(0, fx_h[0][0], 0, 1000, 0, NULL, NULL));
-   CHECK(adv(1, fx_h[1][0], 0, 120, 120, NULL, NULL));
-   for (i = 0; i < 20; i++)
-      CHECK(rcv(1, 0));
-   for (i = 0; i < 20; i++)
-      CHECK(snd(1, 0, 120, 0, "a", 1));
-   CHECK(!snd(1, 0, 120, 0, "a", 1));
-   CHECK(counts().blocks == blocks + 1);
-   CHECK(counts().refused_reply == 1);
-   fx_free();
+      CHECK(counts().blocks == blocks + 1);
+      for (i++; i < 20; i++)
+         CHECK(snd(0, 0, 100 + i, 1, "q", 1));
+      CHECK(adv(0, fx_h[0][0], 0, 1000, 0, NULL, NULL));
+      CHECK(adv(1, fx_h[1][0], 0, 120, 120, NULL, NULL));
+      for (i = 0; i < 10; i++)
+         CHECK(rcv(1, 0));
+      CHECK(counts().blocks == blocks + 1);
+      at = 120;
+      if (reload)
+      {
+         frame();
+         CHECK(fx_reloads());
+         fx_reload_bus();
+         fx_begin();
+         fx_starts();
+         at = 1024;
+      }
+      for (i = 0; i < 10; i++)
+         CHECK(rcv(1, 0));
+      for (i = 0; i < 20; i++)
+         CHECK(snd(1, 0, at, 0, "a", 1));
+      CHECK(!snd(1, 0, at, 0, "a", 1));
+      CHECK(reload || counts().blocks == blocks + 1);
+      CHECK(counts().refused_reply == 1);
+      fx_free();
+   }
 }
 
 static void reply_only_peer_runs_to_own_promise(void)
@@ -5346,6 +5388,7 @@ static void reply_only_bound_per_sender(void)
  * console 0 no more; with one left, at its promise, as without the flag. */
 static void reply_only_unanswered_bounds_as_today(void)
 {
+   static char text[4096];
    uint64_t g = 0;
    unsigned answers, i;
    for (answers = 5; answers >= 4; answers--)
@@ -5362,6 +5405,8 @@ static void reply_only_unanswered_bounds_as_today(void)
          CHECK(rcv(1, 0));
       for (i = 0; i < answers; i++)
          CHECK(snd(1, 0, 501, 0, "a", 1));
+      CHECK(link_bus_dump(fx_bus, text, sizeof(text)) < sizeof(text));
+      CHECK(fx_lines(text, "owed 1:0 ") == 5 - answers);
       if (answers == 5)
          CHECK(adv(0, fx_h[0][0], 0, 1000, 900, &g, NULL) && g == 900);
       else
@@ -5765,6 +5810,504 @@ static void reply_only_join_answer_lands_after_grant(void)
    CHECK(!memcmp(out[0], out[1], sizeof(out[0])));
 }
 
+/* Console 1 refuses a send, is asked at 100 and 300 and takes the first.
+ * Its set and the refusal are saved at the edge, and on the loaded bus it
+ * holds console 0, answers once, and once more after taking the second. */
+static void reply_only_set_saved_and_hashed(void)
+{
+   uint64_t hash;
+   fx_reply_two();
+   fx_begin();
+   fx_starts();
+   CHECK(!snd(1, 0, 0, 0, "r", 1));
+   CHECK(adv(0, fx_h[0][0], 0, 100, 0, NULL, NULL));
+   CHECK(snd(0, 0, 100, 1, "q", 1));
+   CHECK(snd(0, 0, 300, 1, "s", 1));
+   CHECK(adv(0, fx_h[0][0], 0, 1024, 0, NULL, NULL));
+   CHECK(adv(1, fx_h[1][0], 0, 1024, 101, NULL, NULL));
+   CHECK(rcv(1, 0));
+   frame();
+   hash = link_bus_hash(fx_bus);
+   CHECK(fx_reloads());
+   fx_reload_bus();
+   CHECK(link_bus_hash(fx_bus) == hash);
+   CHECK(counts().refused_reply == 1);
+   fx_begin();
+   fx_starts();
+   CHECK(fx_blocked(0, fx_h[0][0], 1024, 2048, 1500, 1024, 1));
+   CHECK(snd(1, 0, 1024, 0, "a", 1));
+   CHECK(!snd(1, 0, 1024, 0, "b", 1));
+   CHECK(rcv(1, 0));
+   CHECK(snd(1, 0, 1024, 0, "b", 1));
+   CHECK(counts().refused_reply == 2);
+   fx_free();
+}
+
+/* Consoles 0 and 2 ask console 1 at 100, in either order: one save */
+static void reply_only_saved_set_ignores_send_order(void)
+{
+   static unsigned char blob[2][sizeof(fx_blob)];
+   static char text[4096];
+   uint64_t hash[2];
+   size_t n[2];
+   unsigned order, k;
+   for (order = 0; order < 2; order++)
+   {
+      fx_reply_three();
+      fx_begin();
+      fx_starts();
+      CHECK(adv(0, fx_h[0][0], 0, 100, 0, NULL, NULL));
+      CHECK(adv(2, fx_h[2][0], 0, 100, 0, NULL, NULL));
+      for (k = 0; k < 2; k++)
+         CHECK(snd(k == order ? 0 : 2, 0, 100, 1, "q", 1));
+      for (k = 0; k < 3; k++)
+         fx_far(k);
+      frame();
+      n[order]    = fx_save();
+      hash[order] = link_bus_hash(fx_bus);
+      memcpy(blob[order], fx_blob, n[order]);
+      CHECK(link_bus_dump(fx_bus, text, sizeof(text)) < sizeof(text));
+      CHECK(fx_lines(text, "owed 1:0 <- ") == 2);
+      fx_free();
+   }
+   CHECK(n[0] == n[1] && !memcmp(blob[0], blob[1], n[0]));
+   CHECK(hash[0] == hash[1]);
+}
+
+/* fx_two's save as version 2, with no refusal count, and console 1's
+ * reply-only flag set: it loads with the flag off. In version 3 that flag
+ * wants a set, which the blob does not have. */
+static void blob_v2_loads_reply_only_off(void)
+{
+   static unsigned char old[sizeof(fx_blob)], bad[sizeof(fx_blob)];
+   const size_t refusals = FX_BLOB_HEAD - 9; /* the 9th count, before held_back */
+   struct fx_session a;
+   uint64_t hash_a, hash_b;
+   size_t n, flags, first;
+
+   fx_two(61440, 61440);
+   fx_run_frame();
+   n      = fx_save();
+   hash_a = link_bus_hash(fx_bus);
+   flags  = fx_record_at(fx_blob, 1, &first) + 3;
+   memcpy(old, fx_blob, refusals);
+   memcpy(old + refusals, fx_blob + refusals + 8, n - refusals - 8);
+   old[4]          = 2;
+   old[flags - 8] |= RETRO_LINK_PORT_REPLY_ONLY;
+   memcpy(bad, fx_blob, n);
+   bad[flags]     |= RETRO_LINK_PORT_REPLY_ONLY;
+   memset(&a, 0, sizeof(a));
+   fx_swap(&a);
+   fx_reply_two();
+   fx_begin();
+   fx_starts();
+   CHECK(!snd(1, 0, 0, 0, "r", 1));
+   frame();
+   hash_b = link_bus_hash(fx_bus);
+   CHECK(!link_bus_load(fx_bus, bad, n));
+   CHECK(link_bus_hash(fx_bus) == hash_b);
+   CHECK(link_bus_load(fx_bus, old, n - 8));
+   CHECK(link_bus_hash(fx_bus) == hash_a);
+   CHECK(counts().refused_reply == 0);
+   fx_begin();
+   fx_starts();
+   CHECK(snd(1, 0, 1024, 0, "r", 1));
+   fx_free();
+   link_bus_free(a.bus);
+}
+
+/* Console 1 owes console 0 a question it has not taken and console 2 one
+ * it has; console 2 has also sent console 0 a message. Each corrupt copy of
+ * that is refused with nothing applied; marking the question and its entry
+ * flipped together is not corrupt. */
+static void load_refuses_bad_reply_set(void)
+{
+   static unsigned char bad[sizeof(fx_blob)];
+   struct fx_session a;
+   uint64_t hash_a, hash_b;
+   size_t n, m0, m1, owed, e0, e1;
+   unsigned c;
+
+   fx_reply_three();
+   fx_begin();
+   fx_starts();
+   CHECK(adv(2, fx_h[2][0], 0, 100, 0, NULL, NULL));
+   CHECK(snd(2, 0, 100, 1, "r", 1));
+   CHECK(snd(2, 0, 100, 0, "m", 1));
+   CHECK(adv(0, fx_h[0][0], 0, 200, 0, NULL, NULL));
+   CHECK(snd(0, 0, 200, 1, "q", 1));
+   for (c = 0; c < 3; c += 2)
+      CHECK(adv(c, fx_h[c][0], 0, 1024, 0, NULL, NULL));
+   CHECK(adv(1, fx_h[1][0], 0, 1024, 101, NULL, NULL));
+   CHECK(rcv(1, 0));
+   frame();
+   n      = fx_save();
+   hash_a = link_bus_hash(fx_bus);
+   CHECK(fx_reloads());
+   fx_record_at(fx_blob, 0, &m0); /* console 0's one message, m */
+   fx_record_at(fx_blob, 1, &m1); /* console 1's, q */
+   owed = fx_owed_at(fx_blob, 1);
+   e0   = owed + 4;               /* q's entry, not handed */
+   e1   = e0 + FX_BLOB_OWED;      /* r's, handed */
+   CHECK(e1 + FX_BLOB_OWED <= n);
+   if (e1 + FX_BLOB_OWED > n)
+   {
+      fx_free();
+      return;
+   }
+   CHECK(fx_u32(fx_blob + owed) == 2 && fx_blob[m0 + 1] == 1 && fx_blob[m1 + 1] == 3);
+   CHECK(fx_u32(fx_blob + e0) == 0 && fx_blob[e0 + 20] == 0);
+   CHECK(fx_u32(fx_blob + e1) == 2 && fx_blob[e1 + 20] == 1);
+   memset(&a, 0, sizeof(a));
+   fx_swap(&a);
+   fx_reply_three();
+   hash_b = link_bus_hash(fx_bus);
+   CHECK(hash_b != hash_a);
+   memcpy(bad, fx_blob, n);
+   memset(bad + owed, 0, 4);
+   bad[owed + 3] = 0x10;          /* more entries than bytes left */
+   CHECK(!link_bus_load(fx_bus, bad, n));
+   CHECK(link_bus_hash(fx_bus) == hash_b);
+   memcpy(bad, fx_blob, n);
+   bad[e1] = 3;                   /* no such record */
+   CHECK(!link_bus_load(fx_bus, bad, n));
+   CHECK(link_bus_hash(fx_bus) == hash_b);
+   memcpy(bad, fx_blob, n);
+   bad[e1] = 1;                   /* console 1 itself */
+   CHECK(!link_bus_load(fx_bus, bad, n));
+   CHECK(link_bus_hash(fx_bus) == hash_b);
+   memcpy(bad, fx_blob, n);
+   memset(bad + e0 + 12, 0, 8);   /* rate 0 */
+   CHECK(!link_bus_load(fx_bus, bad, n));
+   CHECK(link_bus_hash(fx_bus) == hash_b);
+   memcpy(bad, fx_blob, n);
+   bad[e0 + 20] = 4;              /* neither handed nor flipped */
+   CHECK(!link_bus_load(fx_bus, bad, n));
+   CHECK(link_bus_hash(fx_bus) == hash_b);
+   memcpy(bad, fx_blob, n);
+   memcpy(bad + e0, fx_blob + e1, FX_BLOB_OWED);
+   memcpy(bad + e1, fx_blob + e0, FX_BLOB_OWED);
+   CHECK(!link_bus_load(fx_bus, bad, n));
+   CHECK(link_bus_hash(fx_bus) == hash_b);
+   memcpy(bad, fx_blob, n);
+   bad[m0 + 1] |= 2;              /* asked of console 0, which only sends */
+   CHECK(!link_bus_load(fx_bus, bad, n));
+   CHECK(link_bus_hash(fx_bus) == hash_b);
+   memcpy(bad, fx_blob, n);
+   bad[m0 + 1] |= 4;              /* flipped and not asked */
+   CHECK(!link_bus_load(fx_bus, bad, n));
+   CHECK(link_bus_hash(fx_bus) == hash_b);
+   memcpy(bad, fx_blob, n);
+   bad[e0 + 20] = 1;              /* q asked, its entry handed */
+   CHECK(!link_bus_load(fx_bus, bad, n));
+   CHECK(link_bus_hash(fx_bus) == hash_b);
+   memcpy(bad, fx_blob, n);
+   bad[m1 + 1] = 1;               /* q's entry not handed, q not asked */
+   CHECK(!link_bus_load(fx_bus, bad, n));
+   CHECK(link_bus_hash(fx_bus) == hash_b);
+   memcpy(bad, fx_blob, n);
+   bad[m1 + 1] |= 4;
+   bad[e0 + 20] = 2;              /* q and its entry flipped */
+   CHECK(link_bus_load(fx_bus, bad, n));
+   CHECK(link_bus_hash(fx_bus) != hash_a);
+   bad[e0 + 20] = 0;              /* q flipped, its entry not */
+   hash_b = link_bus_hash(fx_bus);
+   CHECK(!link_bus_load(fx_bus, bad, n));
+   CHECK(link_bus_hash(fx_bus) == hash_b);
+   CHECK(link_bus_load(fx_bus, fx_blob, n));
+   CHECK(link_bus_hash(fx_bus) == hash_a);
+   fx_free();
+   link_bus_free(a.bus);
+}
+
+/* A reply-only port owing as many as its reserve saves LINK_BUS_ASKED_ROOM
+ * more than a port without the flag */
+static void reply_only_room_covers_reserve(void)
+{
+   size_t size[2];
+   unsigned flagged, i;
+   for (flagged = 0; flagged < 2; flagged++)
+   {
+      if (flagged)
+         fx_reply_two();
+      else
+         fx_two(61440, 61440);
+      fx_begin();
+      fx_starts();
+      CHECK(adv(0, fx_h[0][0], 0, 100, 0, NULL, NULL));
+      for (i = 0; i < LINK_BUS_ASKED_RESERVE; i++)
+         CHECK(snd(0, 0, 100 + i, 1, "q", 1));
+      size[flagged] = link_bus_save_size(fx_bus);
+      fx_free();
+   }
+   CHECK(size[1] > size[0] && size[1] - size[0] == LINK_BUS_ASKED_ROOM);
+}
+
+/* Console 1 is asked at 100, 200 and 300, takes the first two and answers
+ * once: the earliest. It owes the one at 200, handed, and the one at 300. */
+static void dump_lists_owed(void)
+{
+   static char text[4096];
+   fx_reply_two();
+   fx_begin();
+   fx_starts();
+   CHECK(adv(0, fx_h[0][0], 0, 100, 0, NULL, NULL));
+   CHECK(snd(0, 0, 100, 1, "q", 1));
+   CHECK(snd(0, 0, 200, 1, "r", 1));
+   CHECK(snd(0, 0, 300, 1, "s", 1));
+   CHECK(adv(0, fx_h[0][0], 0, 1000, 0, NULL, NULL));
+   CHECK(adv(1, fx_h[1][0], 0, 201, 201, NULL, NULL));
+   CHECK(rcv(1, 0) && rcv(1, 0));
+   CHECK(snd(1, 0, 201, 0, "a", 1));
+   CHECK(link_bus_dump(fx_bus, text, sizeof(text)) < sizeof(text));
+   CHECK(fx_lines(text, "owed ") == 2);
+   CHECK(fx_lines_ending(text, "owed ", " handed 1") == 1);
+   CHECK(strstr(text, "owed 1:0 <- 0:0 at 00000000000000c8 rate 61440 handed 1\n") != NULL);
+   CHECK(fx_lines_ending(text, "msg ", " asked 1") == 1);
+   CHECK(fx_lines_ending(text, "msg 1:0 <- 0:0 ", " asked 1") == 1);
+   fx_free();
+}
+
+/* reply_only_flip_forgets_queued_question, saved and loaded between
+ * console 2's rejoin and console 1's edge: the marks are kept, so the edge
+ * forgets the old question and keeps the new one */
+static void reply_only_flip_marks_saved(void)
+{
+   static char text[4096];
+   char buf[2];
+   size_t len = sizeof(buf);
+   unsigned c;
+
+   fx_reply_three();
+   fx_begin();
+   fx_starts();
+   CHECK(adv(2, fx_h[2][0], 0, 1500, 0, NULL, NULL));
+   CHECK(snd(2, 0, 1500, 1, "0", 1));
+   frame();
+   fx_own_start(1, 0);
+   fx_own_frame(0, FX_FAR);
+   fx_own_frame(2, 0);            /* edge 2048 */
+   CHECK(link_bus_uncable(fx_bus, 2, 0));
+   CHECK(link_bus_cable(fx_bus, 1, 0, 2, 0));
+   link_bus_set_flags(fx_bus, 1, RETRO_LINK_SAVE_IN_ADVANCE);
+   CHECK(link_bus_dump(fx_bus, text, sizeof(text)) < sizeof(text));
+   CHECK(fx_lines_ending(text, "owed 1:0 <- 2:0 ", " handed 0 flipped 1") == 1);
+   CHECK(fx_lines_ending(text, "msg 1:0 <- 2:0 ", " asked 1 flipped 1") == 1);
+   CHECK(fx_reloads());
+   fx_reload_bus();
+   for (c = 0; c < 3; c++)
+      link_bus_set_flags(fx_bus, c, RETRO_LINK_SAVE_IN_ADVANCE);
+   CHECK(link_bus_resume_pending(fx_bus, 1));
+   link_bus_frame_resume(fx_bus, 1);
+   CHECK(adv(1, fx_h[1][0], 1024, 2048, 1024, NULL, NULL));
+   fx_open(2, 2100);
+   CHECK(fx_blocked(2, fx_h[2][0], 2048, 2100, 2100, 2048, 1));
+   CHECK(snd(2, 0, 2100, 1, "2", 1));
+   CHECK(adv(2, fx_h[2][0], 2048, 3000, 2048, NULL, NULL));
+   fx_own_end(1);
+   CHECK(link_bus_dump(fx_bus, text, sizeof(text)) < sizeof(text));
+   CHECK(fx_lines(text, "owed 1:0 <- 2:0 ") == 1 && fx_lines(text, "msg 1:0 <- 2:0 ") == 2);
+   CHECK(fx_lines_ending(text, "msg 1:0 <- 2:0 ", " asked 1") == 1);
+   CHECK(fx_lines_ending(text, "msg 1:0 <- 2:0 ", " flipped 1") == 0);
+   CHECK(fx_reloads());
+   fx_own_start(0, FX_FAR);
+   fx_open(1, 2101);
+   CHECK(adv(1, fx_h[1][0], 2048, 2101, 2101, NULL, NULL));
+   CHECK(link_bus_recv(fx_bus, 1, fx_h[1][0], NULL, NULL, buf, &len) && buf[0] == '0');
+   CHECK(!snd(1, 0, 2101, 2, "a", 1));
+   len = sizeof(buf);
+   CHECK(link_bus_recv(fx_bus, 1, fx_h[1][0], NULL, NULL, buf, &len) && buf[0] == '2');
+   CHECK(snd(1, 0, 2101, 2, "a", 1));
+   fx_free();
+}
+
+/* Console 2, at twice console 1's rate, asks it at 6146, then is off and
+ * on again while console 1 is inside its frame from 2048 and asks at 6145.
+ * Both land on console 1's tick 3073, the old question first, which console
+ * 1 is granted past its frame end, its frame before having no frame-end
+ * publish. Taking it marks its own entry, not the new one stamped before. */
+static void reply_only_hand_marks_own_kind(void)
+{
+   static char text[4096];
+   char buf[2];
+   size_t len = sizeof(buf);
+   unsigned c;
+
+   fx_new(3);
+   for (c = 0; c < 3; c++)
+   {
+      fx_port(c, 0, "test-cable", c == 2 ? 122880 : 61440, 3,
+            c == 1 ? RETRO_LINK_PORT_REPLY_ONLY : 0);
+      fx_attach(c);
+      link_bus_set_flags(fx_bus, c, RETRO_LINK_SAVE_IN_ADVANCE);
+   }
+   CHECK(link_bus_cable(fx_bus, 0, 0, 1, 0));
+   CHECK(link_bus_cable(fx_bus, 1, 0, 2, 0));
+   fx_run_frame();
+   fx_own_start(0, FX_FAR);
+   fx_own_start(2, 0);
+   link_bus_frame_start(fx_bus, 1);
+   CHECK(adv(1, fx_h[1][0], 1024, 2048, 1024, NULL, NULL));
+   fx_own_end(0);
+   fx_own_end(2);
+   link_bus_frame_end(fx_bus, 1);
+   fx_tick[1][0] += 1024;
+   link_bus_step_end(fx_bus);
+   link_bus_frame_start(fx_bus, 1);
+   CHECK(adv(1, fx_h[1][0], 2048, 3072, 2048, NULL, NULL));
+   fx_own_start(0, FX_FAR);
+   fx_own_start(2, 0);
+   CHECK(snd(2, 0, 6146, 1, "o", 1));
+   fx_own_end(2);                 /* edge 6144 */
+   CHECK(link_bus_uncable(fx_bus, 2, 0));
+   CHECK(link_bus_cable(fx_bus, 1, 0, 2, 0));
+   link_bus_frame_start(fx_bus, 2);
+   CHECK(adv(2, fx_h[2][0], 6144, 6145, 6144, NULL, NULL));
+   CHECK(snd(2, 0, 6145, 1, "n", 1));
+   CHECK(adv(2, fx_h[2][0], 6144, 8192, 6144, NULL, NULL));
+   CHECK(adv(1, fx_h[1][0], 2048, 3074, 3074, NULL, NULL));
+   CHECK(link_bus_recv(fx_bus, 1, fx_h[1][0], NULL, NULL, buf, &len) && buf[0] == 'o');
+   CHECK(link_bus_dump(fx_bus, text, sizeof(text)) < sizeof(text));
+   CHECK(strstr(text, "owed 1:0 <- 2:0 at 0000000000001802 rate 122880 handed 1 flipped 1\n") != NULL);
+   CHECK(strstr(text, "owed 1:0 <- 2:0 at 0000000000001801 rate 122880 handed 0\n") != NULL);
+   CHECK(fx_reloads());
+   fx_free();
+}
+
+/* Console 1, asked a question, is detached inside the frame and attached
+ * again. From a port list without the flag it owes nothing and its save
+ * loads; with the flag kept it owes the question until its leave at the
+ * edge. From the next frame it sends as an ordinary port, or a reply-only
+ * one. */
+static void reply_only_reattach_without_flag_forgets(void)
+{
+   static char text[4096];
+   unsigned keep, c;
+   for (keep = 0; keep < 2; keep++)
+   {
+      fx_reply_two();
+      for (c = 0; c < 2; c++)
+         link_bus_set_flags(fx_bus, c, RETRO_LINK_SAVE_IN_ADVANCE);
+      fx_begin();
+      fx_starts();
+      CHECK(adv(0, fx_h[0][0], 0, 100, 0, NULL, NULL));
+      CHECK(snd(0, 0, 100, 1, "q", 1));
+      link_bus_detach(fx_bus, 1, fx_h[1][0]);
+      if (!keep)
+      {
+         fx_list[1][0].flags = 0;
+         CHECK(link_bus_set_ports(fx_bus, 1, fx_ptrs[1]));
+      }
+      CHECK(link_bus_attach(fx_bus, 1, 0, "test-cable", 61440) == fx_h[1][0]);
+      CHECK(link_bus_dump(fx_bus, text, sizeof(text)) < sizeof(text));
+      CHECK(fx_lines(text, "owed 1:0 ") == keep);
+      CHECK(fx_lines(text, "msg 1:0 ") == 1);
+      CHECK(fx_lines_ending(text, "msg 1:0 ", " asked 1") == keep);
+      CHECK(fx_reloads());
+      frame();
+      fx_begin();
+      fx_starts();
+      CHECK(snd(1, 0, 1024, 0, "r", 1) == !keep);
+      CHECK(counts().refused_reply == keep);
+      fx_free();
+   }
+}
+
+/* A hub cabled to four reply-only consoles with untaken questions loads
+ * with no malloc once its pools are made; a set past LINK_BUS_ASKED_RESERVE
+ * still loads and refuses a mismatch. */
+static void reply_only_load_in_place(void)
+{
+   static unsigned char blob[65536], bad[sizeof(fx_blob)];
+   struct retro_link_port_info info;
+   const struct retro_link_port_info *ptrs[2];
+   retro_link_port_t *h[5][4];
+   struct retro_link_wait w[4], *list[4];
+   struct link_bus_counts k;
+   link_bus_t *b = link_bus_new(5);
+   uint64_t blocks, hash;
+   size_t n, owed;
+   unsigned c, i, p;
+
+   CHECK(b != NULL);
+   memset(&info, 0, sizeof(info));
+   info.port        = 0;
+   info.protocol_id = "test-cable";
+   info.desc        = "Link";
+   info.clock_rate  = 61440;
+   info.max_ports   = 2;
+   info.flags       = RETRO_LINK_PORT_REPLY_ONLY;
+   ptrs[0]          = &info;
+   ptrs[1]          = NULL;
+   for (c = 0; c < 4; c++)
+      CHECK((h[0][c] = link_bus_attach(b, 0, c, "test-cable", 61440)) != NULL);
+   for (c = 1; c < 5; c++)
+   {
+      CHECK(link_bus_set_ports(b, c, ptrs));
+      CHECK((h[c][0] = link_bus_attach(b, c, 0, "test-cable", 61440)) != NULL);
+      CHECK(link_bus_cable(b, 0, c - 1, c, 0));
+   }
+   link_bus_step_end(b);
+   for (c = 0; c < 5; c++)
+   {
+      unsigned count = c ? 1 : 4;
+      link_bus_frame_start(b, c);
+      for (p = 0; p < count; p++)
+      {
+         fx_wait(&w[p], h[c][p], 0, 100, 0, false);
+         list[p] = &w[p];
+      }
+      link_bus_publish(b, c, list, count);
+      CHECK(link_bus_grantable(b, c, list, count));
+      link_bus_grant(b, c, list, count);
+   }
+   for (c = 0; c < 4; c++)
+      CHECK(link_bus_send(b, 0, h[0][c], 100, 1, "q", 1));
+   for (c = 0; c < 5; c++)
+   {
+      unsigned count = c ? 1 : 4;
+      for (p = 0; p < count; p++)
+      {
+         fx_wait(&w[p], h[c][p], 1024, 1024, 1024, false);
+         list[p] = &w[p];
+      }
+      link_bus_publish(b, c, list, count);
+      CHECK(link_bus_grantable(b, c, list, count));
+      link_bus_grant(b, c, list, count);
+      link_bus_frame_end(b, c);
+   }
+   link_bus_step_end(b);
+   n = link_bus_save_blob(b, blob, sizeof(blob));
+   CHECK(n > 0 && link_bus_load(b, blob, n));
+   link_bus_get_counts(b, &k);
+   blocks = k.blocks;
+   for (i = 0; i < 4; i++)
+      CHECK(link_bus_load(b, blob, n));
+   link_bus_get_counts(b, &k);
+   CHECK(k.blocks == blocks);
+   link_bus_free(b);
+
+   fx_reply_two();
+   fx_begin();
+   fx_starts();
+   CHECK(adv(0, fx_h[0][0], 0, 100, 0, NULL, NULL));
+   for (i = 0; i < LINK_BUS_ASKED_RESERVE + 4; i++)
+      CHECK(snd(0, 0, 100 + i, 1, "q", 1));
+   frame();
+   n    = fx_save();
+   hash = link_bus_hash(fx_bus);
+   CHECK(fx_reloads());
+   owed = fx_owed_at(fx_blob, 1) + 4 + (LINK_BUS_ASKED_RESERVE + 3) * FX_BLOB_OWED;
+   CHECK(owed + FX_BLOB_OWED <= n);
+   memcpy(bad, fx_blob, n);
+   bad[owed + 20] = 1; /* one fewer unhanded entry than asked messages */
+   CHECK(!link_bus_load(fx_bus, bad, n) && link_bus_hash(fx_bus) == hash);
+   memcpy(bad, fx_blob, n);
+   bad[owed + 20] = 2; /* same count, mismatched flip mark */
+   CHECK(!link_bus_load(fx_bus, bad, n) && link_bus_hash(fx_bus) == hash);
+   fx_free();
+}
+
 static const struct
 {
    const char *name;
@@ -5914,7 +6457,17 @@ static const struct
    { "reply_only_leave_forgets_unseen_asker", reply_only_leave_forgets_unseen_asker },
    { "reply_only_renumber_keeps_set",        reply_only_renumber_keeps_set },
    { "reply_only_held_holds_nobody",         reply_only_held_holds_nobody },
-   { "reply_only_join_answer_lands_after_grant", reply_only_join_answer_lands_after_grant }
+   { "reply_only_join_answer_lands_after_grant", reply_only_join_answer_lands_after_grant },
+   { "reply_only_set_saved_and_hashed",      reply_only_set_saved_and_hashed },
+   { "reply_only_saved_set_ignores_send_order", reply_only_saved_set_ignores_send_order },
+   { "blob_v2_loads_reply_only_off",         blob_v2_loads_reply_only_off },
+   { "load_refuses_bad_reply_set",           load_refuses_bad_reply_set },
+   { "reply_only_room_covers_reserve",       reply_only_room_covers_reserve },
+   { "dump_lists_owed",                      dump_lists_owed },
+   { "reply_only_flip_marks_saved",          reply_only_flip_marks_saved },
+   { "reply_only_hand_marks_own_kind",       reply_only_hand_marks_own_kind },
+   { "reply_only_reattach_without_flag_forgets", reply_only_reattach_without_flag_forgets },
+   { "reply_only_load_in_place",             reply_only_load_in_place }
 };
 
 int main(void)

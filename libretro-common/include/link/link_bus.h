@@ -43,6 +43,9 @@ RETRO_BEGIN_DECLS
 #define LINK_BUS_MAX_BUS_PORTS 255
 #define LINK_BUS_IDLE_SPANS    30
 #define LINK_BUS_ASKED_RESERVE 16 /* unanswered messages a reply-only port holds before the bus allocates */
+#define LINK_BUS_OWED_RECORD   21 /* an owed entry's bytes: sender, at, rate, handed */
+/* Bytes a reply-only port's set adds to a save, up to the reserve */
+#define LINK_BUS_ASKED_ROOM    (4 + LINK_BUS_ASKED_RESERVE * LINK_BUS_OWED_RECORD)
 
 typedef struct link_bus link_bus_t;
 
