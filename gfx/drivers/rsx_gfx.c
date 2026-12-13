@@ -2729,6 +2729,12 @@ static void rsx_update_screen(rsx_t* gcm)
    rsx_flip(gcm->context, buffer->id);
    rsxSetSurface(gcm->context, &gcm->surface[gcm->nextBuffer]);
 #ifdef HAVE_SYSUTILS
+#ifdef __PSL1GHT__
+   {
+      extern volatile unsigned ps3_heartbeat;
+      ps3_heartbeat++;
+   }
+#endif
    cellSysutilCheckCallback();
 #endif
 }

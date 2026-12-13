@@ -601,7 +601,7 @@
 
 
 #if defined(HAVE_THREADS)
-#if defined(GEKKO) || defined(PSP) || defined(PS2)
+#if defined(GEKKO) || defined(PSP) || defined(PS2) || defined(__PSL1GHT__)
 /* For single-core consoles right now it's best to have this be disabled. */
 #define DEFAULT_THREADED_DATA_RUNLOOP_ENABLE false
 #else
@@ -1819,7 +1819,7 @@
 
 /* When creating save state files, compress
  * written data */
-#if defined(WINAPI_FAMILY) && WINAPI_FAMILY == WINAPI_FAMILY_PHONE_APP
+#if (defined(WINAPI_FAMILY) && WINAPI_FAMILY == WINAPI_FAMILY_PHONE_APP) || defined(__PSL1GHT__)
 #define DEFAULT_SAVESTATE_FILE_COMPRESSION false
 #else
 #define DEFAULT_SAVESTATE_FILE_COMPRESSION true
