@@ -655,18 +655,26 @@ GENERIC_DEFERRED_PUSH_GENERAL(deferred_push_dropdown_box_list_netplay_mitm_serve
 GENERIC_DEFERRED_PUSH(deferred_push_add_to_playlist_list,          DISPLAYLIST_ADD_TO_PLAYLIST_LIST)
 GENERIC_DEFERRED_PUSH(deferred_push_add_to_playlist_quickmenu,     DISPLAYLIST_ADD_TO_PLAYLIST_QUICKMENU)
 
+typedef struct menu_cbs_deferred_info
+{
+   enum msg_hash_enums type;
+   int (*cb)(menu_displaylist_info_t *info);
+} menu_cbs_deferred_info_t;
+
+static enum msg_hash_enums menu_cbs_deferred_info_row(const void *rows, size_t i)
+{
+   return ((const menu_cbs_deferred_info_t*)rows)[i].type;
+}
+
 static int menu_cbs_init_bind_deferred_push_compare_label(
       menu_file_list_cbs_t *cbs,
       const char *label)
 {
-   unsigned i;
-   typedef struct deferred_info_list
-   {
-      enum msg_hash_enums type;
-      int (*cb)(menu_displaylist_info_t *info);
-   } deferred_info_list_t;
+   static uint16_t slots[512];
+   static menu_label_index_t ix = MENU_LABEL_INDEX(slots);
+   int row;
 
-   static const deferred_info_list_t info_list[] = {
+   static const menu_cbs_deferred_info_t info_list[] = {
       {MENU_ENUM_LABEL_DEFERRED_DUMP_DISC_LIST, deferred_push_dump_disk_list},
 #ifdef HAVE_LAKKA
       {MENU_ENUM_LABEL_DEFERRED_EJECT_DISC, deferred_push_eject_disc},
@@ -1188,13 +1196,11 @@ static int menu_cbs_init_bind_deferred_push_compare_label(
     * not matched by enum_idx (e.g. dynamically generated labels) */
    if (strcmp(label, "null") != 0)
    {
-      for (i = 0; i < ARRAY_SIZE(info_list); i++)
+      if ((row = menu_label_index_find(&ix, info_list,
+               ARRAY_SIZE(info_list), menu_cbs_deferred_info_row, label)) >= 0)
       {
-         if (string_is_equal(label, msg_hash_to_str(info_list[i].type)))
-         {
-            BIND_ACTION_DEFERRED_PUSH(cbs, info_list[i].cb);
-            return 0;
-         }
+         BIND_ACTION_DEFERRED_PUSH(cbs, info_list[row].cb);
+         return 0;
       }
 
       /* MENU_ENUM_LABEL_DEFERRED_RDB_ENTRY_DETAIL requires special

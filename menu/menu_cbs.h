@@ -17,6 +17,7 @@
 #define MENU_CBS_H__
 
 #include <stdlib.h>
+#include <stdint.h>
 
 #include <boolean.h>
 #include <retro_common_api.h>
@@ -32,6 +33,30 @@
 #include "../msg_hash.h"
 
 RETRO_BEGIN_DECLS
+
+/* Label to table-row lookup for the bind tables, whose rows name a
+ * label by its msg_hash id and were matched by a linear string_is_equal
+ * against msg_hash_to_str() of every row - for every entry appended,
+ * though nearly all entries (files, playlist rows) match no row.  The
+ * index hashes each row's string once per msg_hash generation into
+ * caller-owned slots; a lookup is one hash of @label and a probe.
+ * Same answers as the scan: the first row whose string equals @label. */
+typedef struct menu_label_index
+{
+   uint16_t *slots;       /* @cap entries: row + 1, 0 = empty    */
+   size_t    cap;         /* power of two, at least twice the rows */
+   unsigned  generation;  /* msg_hash generation slots were built for */
+} menu_label_index_t;
+
+#define MENU_LABEL_INDEX(slots_array) \
+   { (slots_array), sizeof(slots_array) / sizeof((slots_array)[0]), 0 }
+
+/* @row_id returns the msg_hash id row @i of @rows names.
+ * Returns the first matching row, or -1. */
+int menu_label_index_find(menu_label_index_t *ix,
+      const void *rows, size_t count,
+      enum msg_hash_enums (*row_id)(const void *rows, size_t i),
+      const char *label);
 
 enum
 {

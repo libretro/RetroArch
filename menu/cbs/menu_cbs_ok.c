@@ -10392,6 +10392,18 @@ static int action_ok_smb_browse(const char *path,
 }
 #endif
 
+typedef struct menu_cbs_ok_label
+{
+   enum msg_hash_enums type;
+   int (*cb)(const char *path, const char *label, unsigned type,
+         size_t idx, size_t entry_idx);
+} menu_cbs_ok_label_t;
+
+static enum msg_hash_enums menu_cbs_ok_label_row(const void *rows, size_t i)
+{
+   return ((const menu_cbs_ok_label_t*)rows)[i].type;
+}
+
 static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
       const char *label)
 {
@@ -10775,15 +10787,10 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
    }
    else
    {
-      unsigned i;
-      typedef struct temp_ok_list
-      {
-         enum msg_hash_enums type;
-         int (*cb)(const char *path, const char *label, unsigned type,
-               size_t idx, size_t entry_idx);
-      } temp_ok_list_t;
-
-      static const temp_ok_list_t ok_list[] = {
+      static uint16_t slots[128];
+      static menu_label_index_t ix = MENU_LABEL_INDEX(slots);
+      int row;
+      static const menu_cbs_ok_label_t ok_list[] = {
          {MENU_ENUM_LABEL_OPEN_ARCHIVE_DETECT_CORE,            action_ok_open_archive_detect_core},
          {MENU_ENUM_LABEL_OPEN_ARCHIVE,                        action_ok_open_archive},
          {MENU_ENUM_LABEL_LOAD_ARCHIVE_DETECT_CORE,            action_ok_load_archive_detect_core},
@@ -10826,13 +10833,11 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          {MENU_ENUM_LABEL_MANUAL_CONTENT_SCAN_DAT_FILE,        action_ok_manual_content_scan_dat_file},
       };
 
-      for (i = 0; i < ARRAY_SIZE(ok_list); i++)
+      if ((row = menu_label_index_find(&ix, ok_list, ARRAY_SIZE(ok_list),
+               menu_cbs_ok_label_row, label)) >= 0)
       {
-         if (string_is_equal(label, msg_hash_to_str(ok_list[i].type)))
-         {
-            BIND_ACTION_OK(cbs, ok_list[i].cb);
-            return 0;
-         }
+         BIND_ACTION_OK(cbs, ok_list[row].cb);
+         return 0;
       }
    }
 

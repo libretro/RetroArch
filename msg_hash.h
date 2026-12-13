@@ -35552,6 +35552,11 @@ unsigned *msg_hash_get_uint(enum msg_hash_action type);
 
 void msg_hash_set_uint(enum msg_hash_action type, unsigned val);
 
+/* Changes whenever msg_hash_to_str() may return other strings for the
+ * same ids (a language switch); never zero.  Lets a cache keyed by
+ * those strings know when to rebuild. */
+unsigned msg_hash_get_generation(void);
+
 /* Latin languages typically consist of regular
  * alpha numeric characters with a 'standard'
  * on-screen pixel width.

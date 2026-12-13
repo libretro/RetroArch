@@ -2559,6 +2559,66 @@ error:
  * Sublabel: each entry has a sublabel, which consists of one or more lines of additional information.
  * This function callback lets us render that text.
  */
+static uint32_t menu_label_index_hash(const char *s)
+{
+   uint32_t hash = 2166136261u;
+   while (*s)
+      hash = (hash ^ (uint8_t)*s++) * 16777619u;
+   return hash;
+}
+
+int menu_label_index_find(menu_label_index_t *ix,
+      const void *rows, size_t count,
+      enum msg_hash_enums (*row_id)(const void *rows, size_t i),
+      const char *label)
+{
+   size_t i, b, mask = ix->cap - 1;
+   unsigned generation = msg_hash_get_generation();
+
+   if (!label)
+      return -1;
+
+   /* Too many rows for the slots: the plain scan stays exact. */
+   if (count > ix->cap / 2 || count > 0xFFFF)
+   {
+      for (i = 0; i < count; i++)
+         if (string_is_equal(label, msg_hash_to_str(row_id(rows, i))))
+            return (int)i;
+      return -1;
+   }
+
+   if (ix->generation != generation)
+   {
+      memset(ix->slots, 0, ix->cap * sizeof(*ix->slots));
+      for (i = 0; i < count; i++)
+      {
+         const char *s = msg_hash_to_str(row_id(rows, i));
+         b = menu_label_index_hash(s) & mask;
+         while (ix->slots[b])
+         {
+            /* An equal string already holds the earlier row. */
+            if (string_is_equal(s,
+                     msg_hash_to_str(row_id(rows, ix->slots[b] - 1))))
+               break;
+            b = (b + 1) & mask;
+         }
+         if (!ix->slots[b])
+            ix->slots[b] = (uint16_t)(i + 1);
+      }
+      ix->generation = generation;
+   }
+
+   b = menu_label_index_hash(label) & mask;
+   while (ix->slots[b])
+   {
+      size_t row = ix->slots[b] - 1;
+      if (string_is_equal(label, msg_hash_to_str(row_id(rows, row))))
+         return (int)row;
+      b = (b + 1) & mask;
+   }
+   return -1;
+}
+
 static void menu_cbs_init(
       struct menu_state *menu_st,
       const menu_ctx_driver_t *menu_driver_ctx,

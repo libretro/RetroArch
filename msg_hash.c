@@ -38,6 +38,7 @@
 
 /* TODO/FIXME - static public global variable */
 static unsigned uint_user_language;
+static unsigned msg_hash_generation = 1;
 
 int msg_hash_get_help_enum(enum msg_hash_enums msg, char *s, size_t len)
 {
@@ -793,6 +794,8 @@ void msg_hash_set_uint(enum msg_hash_action type, unsigned val)
    {
       case MSG_HASH_USER_LANGUAGE:
          uint_user_language = val;
+         if (!++msg_hash_generation)
+            msg_hash_generation = 1;
 #if defined(MSG_HASH_HAVE_STRTAB)
          msg_hash_us_index_init();
 #ifdef HAVE_LANGEXTRA
@@ -804,6 +807,11 @@ void msg_hash_set_uint(enum msg_hash_action type, unsigned val)
       case MSG_HASH_NONE:
          break;
    }
+}
+
+unsigned msg_hash_get_generation(void)
+{
+   return msg_hash_generation;
 }
 
 const char *msg_hash_get_wideglyph_str(void)

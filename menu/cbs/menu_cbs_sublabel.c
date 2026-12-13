@@ -4721,14 +4721,22 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       const char* idx_placeholder = "%u";
       for (i = 0; i < ARRAY_SIZE(info_list); i++)
       {
-         int idxpos      = string_find_index_substring_string(msg_hash_to_str((enum msg_hash_enums)info_list[i].label_idx), idx_placeholder);
-         size_t _lbl_len = strlen(msg_hash_to_str((enum msg_hash_enums)info_list[i].label_idx));
+         int idxpos;
+         size_t _lbl_len;
+         const char *pat = msg_hash_to_str(
+               (enum msg_hash_enums)info_list[i].label_idx);
+         /* A match needs a non-empty prefix before the placeholder,
+          * so a differing first character rules the row out. */
+         if (!label || *pat != *label)
+            continue;
+         idxpos   = string_find_index_substring_string(pat, idx_placeholder);
+         _lbl_len = strlen(pat);
          if (   (idxpos > 0)
-              && string_starts_with_size(label, msg_hash_to_str((enum msg_hash_enums)info_list[i].label_idx), idxpos)
+              && string_starts_with_size(label, pat, idxpos)
               && (((size_t)idxpos == _lbl_len - 2)
               || ((size_t)idxpos  <  _lbl_len - 2
               && string_ends_with_size(label,
-                  msg_hash_to_str((enum msg_hash_enums)info_list[i].label_idx) + idxpos + 2,
+                  pat + idxpos + 2,
                   lbl_len,
                   _lbl_len - idxpos - 2))))
          {
