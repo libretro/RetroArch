@@ -922,13 +922,19 @@ struct config_uint_setting
  * VIDEO_POS_PACK's layout and the unsigned pair VIDEO_SCALE_PACK's,
  * so the halves come back out through the same macros the rest of
  * the tree reads them with. */
-static INLINE unsigned cfg_uint_get(const struct config_uint_setting *s)
+static INLINE unsigned cfg_uint_at(const struct config_uint_setting *s,
+      const unsigned *p)
 {
    if (s->half == CFG_HALF_HI)
-      return VIDEO_SCALE_W(*s->ptr);
+      return VIDEO_SCALE_W(*p);
    if (s->half == CFG_HALF_LO)
-      return VIDEO_SCALE_H(*s->ptr);
-   return *s->ptr;
+      return VIDEO_SCALE_H(*p);
+   return *p;
+}
+
+static INLINE unsigned cfg_uint_get(const struct config_uint_setting *s)
+{
+   return cfg_uint_at(s, s->ptr);
 }
 
 static INLINE void cfg_uint_set(const struct config_uint_setting *s,
@@ -942,13 +948,19 @@ static INLINE void cfg_uint_set(const struct config_uint_setting *s,
       *s->ptr = v;
 }
 
-static INLINE int cfg_int_get(const struct config_int_setting *s)
+static INLINE int cfg_int_at(const struct config_int_setting *s,
+      const int *p)
 {
    if (s->half == CFG_HALF_HI)
-      return VIDEO_POS_X(*s->ptr);
+      return VIDEO_POS_X(*p);
    if (s->half == CFG_HALF_LO)
-      return VIDEO_POS_Y(*s->ptr);
-   return *s->ptr;
+      return VIDEO_POS_Y(*p);
+   return *p;
+}
+
+static INLINE int cfg_int_get(const struct config_int_setting *s)
+{
+   return cfg_int_at(s, s->ptr);
 }
 
 static INLINE void cfg_int_set(const struct config_int_setting *s, int v)
@@ -1007,6 +1019,16 @@ static bool config_row_in(const settings_t *s, const void *ptr)
    uintptr_t start = (uintptr_t)s;
    uintptr_t at    = (uintptr_t)ptr;
    return at >= start && at - start < sizeof(*s);
+}
+
+/* The field of @to that a row of @from addresses with @ptr, or NULL
+ * when the row's storage is frontend state. */
+static void *config_row_twin(const settings_t *from, settings_t *to,
+      const void *ptr)
+{
+   if (!to || !config_row_in(from, ptr))
+      return NULL;
+   return (uint8_t*)to + ((uintptr_t)ptr - (uintptr_t)from);
 }
 
 static void config_settings_list_full(const char *key, unsigned cap)
@@ -10539,19 +10561,24 @@ bool config_save_autoconf_profile(const char *device_name, unsigned user)
  * This only affects serialisation: fill_pathname_join() and friends
  * ignore a trailing separator on their directory operand, so runtime
  * path construction is unaffected either way. */
-static void config_path_strip_trailing_slash(char *s)
+static size_t config_path_trimmed_len(const char *s)
 {
    size_t len;
    if (!s || !*s)
-      return;
+      return 0;
    len = strlen(s);
-   if (len < 2)
-      return;
-   if (!PATH_CHAR_IS_SLASH(s[len - 1]))
-      return;
-   if (s[len - 2] == ':')
-      return;
-   s[len - 1] = '\0';
+   if (     len >= 2
+         && PATH_CHAR_IS_SLASH(s[len - 1])
+         && s[len - 2] != ':')
+      return len - 1;
+   return len;
+}
+
+static void config_path_strip_trailing_slash(char *s)
+{
+   size_t len = config_path_trimmed_len(s);
+   if (s && s[len])
+      s[len] = '\0';
 }
 
 static void config_save_cheat_user_path(config_file_t *conf,
@@ -10800,19 +10827,12 @@ bool config_save_file(const char *path)
    bool credentials_saved                            = false;
    settings_t                     *defaults          = NULL;
    struct config_bool_setting     *bool_settings     = NULL;
-   struct config_bool_setting     *bool_defaults     = NULL;
    struct config_int_setting     *int_settings       = NULL;
-   struct config_int_setting     *int_defaults       = NULL;
    struct config_uint_setting     *uint_settings     = NULL;
-   struct config_uint_setting     *uint_defaults     = NULL;
    struct config_size_setting     *size_settings     = NULL;
-   struct config_size_setting     *size_defaults     = NULL;
    struct config_float_setting     *float_settings   = NULL;
-   struct config_float_setting     *float_defaults   = NULL;
    struct config_array_setting     *array_settings   = NULL;
-   struct config_array_setting     *array_defaults   = NULL;
    struct config_path_setting     *path_settings     = NULL;
-   struct config_path_setting     *path_defaults     = NULL;
    uint32_t flags                                    = runloop_get_flags();
    config_file_t                              *conf  = config_file_new_from_path_to_string(path);
    settings_t                              *settings = config_st;
@@ -10848,8 +10868,6 @@ bool config_save_file(const char *path)
    /* If minimal mode, create a defaults struct and populate it */
    if (minimal)
    {
-      int tmp_int;
-
       /* Allocate fresh settings struct for defaults */
       defaults = (settings_t*)calloc(1, sizeof(settings_t));
       if (!defaults)
@@ -10864,35 +10882,11 @@ bool config_save_file(const char *path)
           * and no frontend state is reset for it (see
           * config_set_defaults()). Nothing of the binds, their labels
           * or the controllers' profiles is copied aside and put back:
-          * a bind's default is asked for where it is compared. A row
-          * whose storage is frontend state is compared with its own
-          * default. */
+          * a bind's default is asked for where it is compared. A row's
+          * default is read in place, at the row's offset in defaults;
+          * a row whose storage is frontend state is compared with its
+          * own default. */
          config_set_defaults(defaults);
-
-         /* Populate default setting arrays */
-         if (minimal)
-         {
-            tmp_int = sizeof(defaults->bools) / sizeof(defaults->bools.placeholder);
-            bool_defaults = populate_settings_bool(defaults, &tmp_int);
-
-            tmp_int = sizeof(defaults->ints) / sizeof(defaults->ints.placeholder);
-            int_defaults = populate_settings_int(defaults, &tmp_int);
-
-            tmp_int = sizeof(defaults->uints) / sizeof(defaults->uints.placeholder);
-            uint_defaults = populate_settings_uint(defaults, &tmp_int);
-
-            tmp_int = sizeof(defaults->sizes) / sizeof(defaults->sizes.placeholder);
-            size_defaults = populate_settings_size(defaults, &tmp_int);
-
-            tmp_int = sizeof(defaults->floats) / sizeof(defaults->floats.placeholder);
-            float_defaults = populate_settings_float(defaults, &tmp_int);
-
-            tmp_int = sizeof(defaults->arrays) / sizeof(defaults->arrays.placeholder);
-            array_defaults = populate_settings_array(defaults, &tmp_int);
-
-            tmp_int = sizeof(defaults->paths) / sizeof(defaults->paths.placeholder);
-            path_defaults = populate_settings_path(defaults, &tmp_int);
-         }
       }
    }
 
@@ -10919,13 +10913,14 @@ bool config_save_file(const char *path)
       for (i = 0; i < (unsigned)path_settings_size; i++)
       {
          char value_buf[PATH_MAX_LENGTH];
-         char default_buf[PATH_MAX_LENGTH];
+         size_t value_len;
+         size_t default_len        = 0;
          const char *value         = path_settings[i].ptr;
-         const char *default_value = NULL;
+         const char *default_value = (const char*)config_row_twin(
+               settings, defaults, path_settings[i].ptr);
 
-         if (path_defaults)
-            default_value = config_row_in(defaults, path_defaults[i].ptr)
-                  ? path_defaults[i].ptr : "";
+         if (minimal && !default_value)
+            default_value = "";
 
          /* Sensitive settings live in retroarch-keychain.cfg and
           * were already stripped from conf by key name. */
@@ -10946,24 +10941,25 @@ bool config_save_file(const char *path)
           * sentinels never end in a separator, so they pass through
           * unchanged; both the written value and the default used for
           * the minimal-mode comparison are normalised so the dedup
-          * stays correct. */
-         if (value)
-         {
-            strlcpy(value_buf, value, sizeof(value_buf));
-            config_path_strip_trailing_slash(value_buf);
-            value = value_buf;
-         }
-         if (default_value)
-         {
-            strlcpy(default_buf, default_value, sizeof(default_buf));
-            config_path_strip_trailing_slash(default_buf);
-            default_value = default_buf;
-         }
+          * stays correct. Both are compared in place, and the value
+          * is copied only when it has a separator to lose. */
+         value_len = config_path_trimmed_len(value);
+         if (minimal)
+            default_len = config_path_trimmed_len(default_value);
 
          /* In minimal mode, only save if value differs from default */
          if (   !minimal
-             || !string_is_equal(value, default_value))
+             || value_len != default_len
+             || memcmp(value, default_value, value_len))
+         {
+            if (value[value_len])
+            {
+               strlcpy(value_buf, value, value_len < sizeof(value_buf)
+                     ? value_len + 1 : sizeof(value_buf));
+               value = value_buf;
+            }
             config_set_path(conf, path_settings[i].ident, value);
+         }
          else
             /* Remove key if it matches default */
             config_unset(conf, path_settings[i].ident);
@@ -11027,9 +11023,12 @@ bool config_save_file(const char *path)
          if (   !array_settings[i].override
              || !retroarch_override_setting_is_set(array_settings[i].override, NULL))
          {
+            const char *def = (const char*)config_row_twin(
+                  settings, defaults, array_settings[i].ptr);
             /* In minimal mode, only save if value differs from default */
             if (   !minimal
-                || !string_is_equal(array_settings[i].ptr, array_defaults[i].ptr))
+                || !def
+                || !string_is_equal(array_settings[i].ptr, def))
             {
                config_set_string(conf,
                      array_settings[i].ident,
@@ -11052,9 +11051,12 @@ bool config_save_file(const char *path)
          if (   !float_settings[i].override
              || !retroarch_override_setting_is_set(float_settings[i].override, NULL))
          {
+            const float *def = (const float*)config_row_twin(
+                  settings, defaults, float_settings[i].ptr);
             /* In minimal mode, only save if value differs from default */
             if (   !minimal
-                || *float_settings[i].ptr != *float_defaults[i].ptr)
+                || !def
+                || *float_settings[i].ptr != *def)
             {
                config_set_float(conf,
                      float_settings[i].ident,
@@ -11077,10 +11079,13 @@ bool config_save_file(const char *path)
          if (   !int_settings[i].override
              || !retroarch_override_setting_is_set(int_settings[i].override, NULL))
          {
+            const int *def = (const int*)config_row_twin(
+                  settings, defaults, int_settings[i].ptr);
             /* In minimal mode, only save if value differs from default */
             if (   !minimal
+                || !def
                 || cfg_int_get(&int_settings[i])
-                      != cfg_int_get(&int_defaults[i]))
+                      != cfg_int_at(&int_settings[i], def))
             {
                config_set_int(conf,
                      int_settings[i].ident,
@@ -11107,17 +11112,16 @@ bool config_save_file(const char *path)
 
             if (minimal)
             {
-               if (uint_settings[i].ptr == uint_defaults[i].ptr)
+               const unsigned *def = (const unsigned*)config_row_twin(
+                     settings, defaults, uint_settings[i].ptr);
+               if (def)
                {
-                  if (uint_settings[i].flags & CFG_BOOL_FLG_DEF_ENABLE)
-                  {
-                     default_val = uint_settings[i].def;
-                     has_default = true;
-                  }
+                  default_val = cfg_uint_at(&uint_settings[i], def);
+                  has_default = true;
                }
-               else
+               else if (uint_settings[i].flags & CFG_BOOL_FLG_DEF_ENABLE)
                {
-                  default_val = cfg_uint_get(&uint_defaults[i]);
+                  default_val = uint_settings[i].def;
                   has_default = true;
                }
             }
@@ -11147,9 +11151,12 @@ bool config_save_file(const char *path)
          if (   !size_settings[i].override
              || !retroarch_override_setting_is_set(size_settings[i].override, NULL))
          {
+            const size_t *def = (const size_t*)config_row_twin(
+                  settings, defaults, size_settings[i].ptr);
             /* In minimal mode, only save if value differs from default */
             if (   !minimal
-                || *size_settings[i].ptr != *size_defaults[i].ptr)
+                || !def
+                || *size_settings[i].ptr != *def)
             {
                config_set_int(conf,
                      size_settings[i].ident,
@@ -11484,10 +11491,10 @@ bool config_save_file(const char *path)
              || !retroarch_override_setting_is_set(bool_settings[i].override, NULL))
          {
             /* In minimal mode, only save if value differs from default */
+            const bool *def = (const bool*)config_row_twin(
+                  settings, defaults, bool_settings[i].ptr);
             if (   !minimal
-                || *bool_settings[i].ptr != (config_row_in(defaults, bool_defaults[i].ptr)
-                      ? *bool_defaults[i].ptr
-                      : bool_defaults[i].def))
+                || *bool_settings[i].ptr != (def ? *def : bool_settings[i].def))
             {
                config_set_string(conf, bool_settings[i].ident,
                      *bool_settings[i].ptr
@@ -11674,25 +11681,8 @@ bool config_save_file(const char *path)
        write_userdefaults_config_file();
 #endif
 
-   /* Clean up defaults struct and arrays if allocated */
-   if (defaults)
-   {
-      if (bool_defaults)
-         free(bool_defaults);
-      if (int_defaults)
-         free(int_defaults);
-      if (uint_defaults)
-         free(uint_defaults);
-      if (size_defaults)
-         free(size_defaults);
-      if (float_defaults)
-         free(float_defaults);
-      if (array_defaults)
-         free(array_defaults);
-      if (path_defaults)
-         free(path_defaults);
-      free(defaults);
-   }
+   /* Clean up the defaults struct if allocated */
+   free(defaults);
 
    if (bool_settings)
       free(bool_settings);

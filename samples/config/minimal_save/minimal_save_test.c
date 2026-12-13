@@ -282,6 +282,46 @@ int main(void)
    expect_no_key("recording_output_directory");
    expect_no_key("recording_config_directory");
 
+   /* Each kind of row is read from the defaults in place, at its
+    * offset: only what moved is written, each half of a packed pair
+    * on its own, and a directory loses a trailing separator both when
+    * it is written and when it is compared with its default. */
+   {
+      int dx = VIDEO_POS_X(live->uints.window_position_pos);
+      VIDEO_POS_PUT_X(live->uints.window_position_pos, dx + 7);
+      VIDEO_SCALE_PUT_W(live->uints.window_position_dims,
+            VIDEO_SCALE_W(live->uints.window_position_dims) + 3);
+      live->floats.slowmotion_ratio += 1.0f;
+      live->sizes.rewind_buffer_size += 1;
+      strlcpy(live->arrays.video_driver, "zz_test",
+            sizeof(live->arrays.video_driver));
+      strlcpy(live->paths.directory_screenshot, "/shots/",
+            sizeof(live->paths.directory_screenshot));
+      strlcpy(live->paths.directory_system, "/sys/",
+            sizeof(live->paths.directory_system));
+      strlcpy(g_defaults.dirs[DEFAULT_DIR_SYSTEM], "/sys",
+            sizeof(g_defaults.dirs[DEFAULT_DIR_SYSTEM]));
+
+      expect(config_save_file("minimal.cfg"), "the third save failed");
+
+      {
+         char buf[32];
+         snprintf(buf, sizeof(buf), "%lu", (unsigned long)(dx + 7));
+         expect_key("video_windowed_position_x", buf);
+      }
+      expect_no_key("video_windowed_position_y");
+      expect(key_find("video_windowed_position_width") >= 0,
+            "the moved width half was not saved");
+      expect_no_key("video_windowed_position_height");
+      expect(key_find("slowmotion_ratio") >= 0, "a moved float was not saved");
+      expect(key_find("rewind_buffer_size") >= 0, "a moved size was not saved");
+      expect_key("video_driver", "zz_test");
+      expect_key("screenshot_directory", "/shots");
+      expect_no_key("system_directory");
+      expect(!strcmp(live->paths.directory_screenshot, "/shots/"),
+            "the save rewrote the live path");
+   }
+
    retroarch_config_deinit();
    if (fails)
       return 1;
