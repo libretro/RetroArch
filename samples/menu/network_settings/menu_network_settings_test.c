@@ -37,7 +37,7 @@
 #include "../../../menu/menu_dirwalk.h"
 #include "../../../menu/menu_cbs.h"
 #if defined(HAVE_SMBCLIENT) && defined(HAVE_THREADS) && defined(RETRO_ATOMIC_HAS_PTR)
-#define PREVIEW_FIXTURE_COUNT 4096
+#define PREVIEW_FIXTURE_COUNT 8192
 #include "../dirwalk/preview_fixture.h"
 #endif
 #include "../../../menu/menu_displaylist.h"
@@ -527,7 +527,7 @@ static void smb_progressive_browser(enum menu_action completion_action,
       if (rows_test_inserts > max_inserts)
          max_inserts = rows_test_inserts;
    }
-   CHECK(max_inserts <= MENU_FILEBROWSER_ROW_BATCH + 1 && frames > 1,
+   CHECK(max_inserts <= MENU_FILEBROWSER_ROW_FRAME_MAX + 1 && frames > 1,
          "SMB row construction yields between bounded batches");
    buf = selection_buf();
    CHECK(buf && buf->size == PREVIEW_FIXTURE_COUNT + 1 - (search_rom ? 1 : 0)

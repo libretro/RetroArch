@@ -1180,7 +1180,7 @@ static void menu_filebrowser_rows_step(menu_filebrowser_rows_t *rows)
    unsigned n = 0;
    /* This runs on the main thread even with a threaded task queue. */
    retro_perf_tick_t mark = CPU_FEATURES_MARK();
-   while (rows->index < rows->source.size && n < MENU_FILEBROWSER_ROW_BATCH)
+   while (rows->index < rows->source.size && n < MENU_FILEBROWSER_ROW_FRAME_MAX)
    {
       int appended;
       struct string_list_elem *elem = &rows->source.elems[rows->index];

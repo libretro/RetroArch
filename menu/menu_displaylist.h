@@ -440,8 +440,12 @@ unsigned menu_displaylist_contentless_cores(file_list_t *list,
 
 enum filebrowser_enums filebrowser_get_type(void);
 
-/* Main-thread SMB row construction, while the initial view stays usable. */
+/* Main-thread row construction for large folders, while the initial
+ * view stays usable.  A folder over twice ROW_BATCH builds in steps;
+ * each frame's step runs to its time budget, at most ROW_FRAME_MAX
+ * rows (the bound where the clock is coarse). */
 #define MENU_FILEBROWSER_ROW_BATCH 512
+#define MENU_FILEBROWSER_ROW_FRAME_MAX 2048
 #define MENU_FILEBROWSER_CACHE_WINDOW 256
 #define MENU_FILEBROWSER_CACHE_FOLDERS 4
 void menu_displaylist_filebrowser_poll(void);
