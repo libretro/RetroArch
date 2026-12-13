@@ -75,6 +75,59 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
       fputs("{\"version\":\"1.5\",\"items\":[]}", playlist_file);
       fclose(playlist_file);
       list = pix16_selection_buf();
+      {
+         unsigned kind, row;
+         for (kind = 0; kind < 2; kind++)
+         {
+            size_t depth = pix16_stack_depth(), before;
+            menu_entries_clear(list);
+            for (row = 0; row < 100; row++)
+               menu_entries_append(list, playlist, "",
+                     MENU_ENUM_LABEL_PLAYLIST_COLLECTION_ENTRY,
+                     FILE_TYPE_PLAYLIST_COLLECTION, 0, 0, NULL);
+            menu_st->selection_ptr = 45;
+            menu_st->entries.begin = 40;
+            pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+            for (i = 0; i < 300; i++) render(menu_st);
+            for (i = 0; i < pix->hit_count; i++)
+               if (pix->hits[i].kind == PIX16_HIT_SCROLL) break;
+            CHECK("long list exposes a scrollbar target", i < pix->hit_count);
+            if (i == pix->hit_count) break;
+            hit = &pix->hits[i];
+            x = hit->rect.x + hit->rect.w / 2;
+            y = pix->scroll_thumb_y + pix->scroll_thumb_h / 2;
+            before = menu_st->entries.begin;
+            pointer->type = kind ? MENU_POINTER_TOUCHSCREEN : MENU_POINTER_MOUSE;
+            pointer->flags = MENU_INP_PTR_FLG_PRESSED;
+            pointer->pos = VIDEO_POS_PACK((x - pix->view_x) * 2, (y - pix->view_y) * 2);
+            pix16_pointer_down(pix, x - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
+            render(menu_st);
+            CHECK("grabbing thumb preserves scroll position", pix->scroll_drag && menu_st->entries.begin == before);
+            pointer->flags |= MENU_INP_PTR_FLG_DRAGGED;
+            pointer->pos = VIDEO_POS_PACK(0, (pix->scroll_top + pix->scroll_track + 20 - pix->view_y) * 2);
+            render(menu_st);
+            CHECK("captured drag outside track reaches bottom", menu_st->entries.begin == 100 - pix->scroll_rows);
+            pointer->pos = VIDEO_POS_PACK(0, 0);
+            render(menu_st);
+            CHECK("drag clamps to list top", menu_st->entries.begin == 0);
+            pointer->flags = 0;
+            pix16_pointer_up(pix, x - pix->view_x, pix->scroll_top - pix->view_y, 0,
+                  MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+            CHECK("scroll release does not activate a playlist", !pix->scroll_drag
+                  && pix16_stack_depth() == depth);
+            render(menu_st);
+            y = pix->scroll_top + pix->scroll_track - 1;
+            pix16_pointer_down(pix, x - pix->view_x, y - pix->view_y, 0, NULL, NULL, 0);
+            CHECK("pressing track moves the thumb", menu_st->entries.begin == 100 - pix->scroll_rows);
+            pointer->flags = MENU_INP_PTR_FLG_RESET;
+            render(menu_st);
+            CHECK("pointer reset cancels scrollbar capture", !pix->scroll_drag);
+            pix16_pointer_up(pix, x - pix->view_x, y - pix->view_y, 0,
+                  MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
+            CHECK("cancelled drag release is swallowed", pix16_stack_depth() == depth);
+            pointer->flags = 0;
+         }
+      }
       menu_entries_clear(list);
       CHECK("playlist row has real menu callbacks", menu_entries_append(list,
             playlist, "", MENU_ENUM_LABEL_PLAYLIST_COLLECTION_ENTRY,

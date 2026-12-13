@@ -338,7 +338,7 @@ enum pix16_hit_kind
    PIX16_HIT_ORDER, PIX16_HIT_PAGE, PIX16_HIT_TAB, PIX16_HIT_BACK, PIX16_HIT_ARCADE,
    PIX16_HIT_MANAGE, PIX16_HIT_ORDER_ROW, PIX16_HIT_WIZARD,
    PIX16_HIT_GAME, PIX16_HIT_QUIT, PIX16_HIT_PAUSE, PIX16_HIT_SCREEN,
-   PIX16_HIT_ACTION, PIX16_HIT_OSK
+   PIX16_HIT_ACTION, PIX16_HIT_OSK, PIX16_HIT_SCROLL
 };
 typedef struct pix16_hit
 {
@@ -506,6 +506,10 @@ typedef struct
    pix16_wiz_t wiz;           /* the Add System wizard */
    pix16_hit_t hits[PIX16_MAX_HITS];
    size_t hit_count;
+   size_t scroll_count, scroll_rows, scroll_offset, scroll_depth;
+   uint64_t scroll_bias;
+   int scroll_top, scroll_track, scroll_thumb_y, scroll_thumb_h, scroll_grab;
+   bool scroll_drag, scroll_swallow;
    uint32_t pointer_pos;
    enum menu_pointer_type pointer_type;
    int pointer_x, pointer_y;
@@ -5532,6 +5536,14 @@ static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h)
          th = 4;
       ty = top + (int)((long)(track - th) * (long)begin
             / (long)(count - rows));
+      pix->scroll_count = count;
+      pix->scroll_rows = rows;
+      pix->scroll_top = top;
+      pix->scroll_track = track;
+      pix->scroll_thumb_y = ty;
+      pix->scroll_thumb_h = th;
+      /* A generous hit width makes the thin track usable on touch. */
+      pix16_hit_add(pix, x + w - 10, top, 12, track, PIX16_HIT_SCROLL, 0);
       pix16_fill(pix, x + w - 4, top, 1, track, pix->colors[PIX16_C_J_EDGE]);
       pix16_fill(pix, x + w - 5, ty, 3, th, pix->colors[PIX16_C_J_GOLD]);
    }
@@ -10462,6 +10474,7 @@ static void pix16_populate_entries(void *data, const char *path,
    pix16_t *pix = (pix16_t*)data;
    if (!pix)
       return;
+   pix->scroll_drag = false;
    pix->flags |= PIX16_FLAG_FORCE_REDRAW;
 }
 
@@ -10892,6 +10905,7 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
    if (pix && action != MENU_ACTION_NOOP)
    {
       pix->mouse_cursor = false;
+      pix->scroll_drag = false;
       pix->hit_count = 0;
       pix->flags |= PIX16_FLAG_FORCE_REDRAW;
    }
@@ -11778,6 +11792,33 @@ static void pix16_pointer_focus(pix16_t *pix, const pix16_hit_t *hit)
    pix->flags |= PIX16_FLAG_FORCE_REDRAW;
 }
 
+static void pix16_scroll_drag_to(pix16_t *pix, int y)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   file_list_t *list = pix16_selection_buf();
+   int travel = pix->scroll_track - pix->scroll_thumb_h;
+   int at = y - pix->scroll_top - pix->scroll_grab;
+   size_t begin;
+   if (!list || list->size != pix->scroll_count || travel <= 0
+         || pix16_stack_depth() != pix->scroll_depth
+         || MENU_ENTRIES_NEEDS_REFRESH(menu_st))
+   {
+      pix->scroll_drag = false;
+      return;
+   }
+   if (at < 0) at = 0;
+   if (at > travel) at = travel;
+   begin = (size_t)(((uint64_t)at * (pix->scroll_count - pix->scroll_rows)
+         + pix->scroll_bias + (unsigned)travel / 2) / (unsigned)travel);
+   if (begin > pix->scroll_count - pix->scroll_rows)
+      begin = pix->scroll_count - pix->scroll_rows;
+   menu_st->entries.begin = begin;
+   menu_st->selection_ptr = begin + pix->scroll_offset;
+   menu_st->input_state.ptr = (unsigned)menu_st->selection_ptr;
+   pix->opt_back = false;
+   pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+}
+
 static void pix16_pointer_update(pix16_t *pix)
 {
    menu_input_pointer_t pointer;
@@ -11795,6 +11836,14 @@ static void pix16_pointer_update(pix16_t *pix)
       pix->mouse_cursor = true;
    else if (pointer.type == MENU_POINTER_TOUCHSCREEN)
       pix->mouse_cursor = false;
+   if (pix->scroll_drag)
+   {
+      if (pointer.type == MENU_POINTER_DISABLED || (pointer.flags & MENU_INP_PTR_FLG_RESET))
+         pix->scroll_drag = false;
+      else if (pointer.flags & MENU_INP_PTR_FLG_PRESSED)
+         pix16_scroll_drag_to(pix, pix->pointer_y);
+      return;
+   }
    if (moved || (pointer.flags & MENU_INP_PTR_FLG_PRESSED))
    {
       pix->flags |= PIX16_FLAG_FORCE_REDRAW;
@@ -11821,8 +11870,30 @@ static int pix16_pointer_down(void *data, unsigned x, unsigned y,
    pix16_t *pix = (pix16_t*)data;
    const pix16_hit_t *hit;
    (void)ptr; (void)cbs; (void)entry; (void)action;
-   if (pix && !pix->media_active && (hit = pix16_hit_at(pix, (int)x + pix->view_x, (int)y + pix->view_y)))
-      pix16_pointer_focus(pix, hit);
+   if (pix && !pix->media_active)
+   {
+      pix->scroll_swallow = false;
+      hit = pix16_hit_at(pix, (int)x + pix->view_x, (int)y + pix->view_y);
+      if (hit && hit->kind == PIX16_HIT_SCROLL)
+      {
+         size_t begin = menu_state_get_ptr()->entries.begin;
+         int py = (int)y + pix->view_y;
+         bool grabbed = py >= pix->scroll_thumb_y
+               && py < pix->scroll_thumb_y + pix->scroll_thumb_h;
+         pix->scroll_bias = grabbed
+               ? (uint64_t)begin * (pix->scroll_track - pix->scroll_thumb_h)
+                 - (uint64_t)(pix->scroll_thumb_y - pix->scroll_top)
+                    * (pix->scroll_count - pix->scroll_rows) : 0;
+         pix->scroll_drag = pix->scroll_swallow = true;
+         pix->scroll_depth = pix16_stack_depth();
+         pix->scroll_offset = menu_state_get_ptr()->selection_ptr - begin;
+         if (pix->scroll_offset >= pix->scroll_rows) pix->scroll_offset = 0;
+         pix->scroll_grab = grabbed ? py - pix->scroll_thumb_y : pix->scroll_thumb_h / 2;
+         pix16_scroll_drag_to(pix, py);
+      }
+      else if (hit)
+         pix16_pointer_focus(pix, hit);
+   }
    return 0;
 }
 
@@ -11848,6 +11919,11 @@ static int pix16_pointer_up(void *data, unsigned x, unsigned y, unsigned ptr,
       return -1;
    }
    if (!pix) return -1;
+   if (pix->scroll_swallow)
+   {
+      pix->scroll_drag = pix->scroll_swallow = false;
+      return 0;
+   }
    if (pix->boot_active && !pix->screen_prompt)
    {
       if (gesture == MENU_INPUT_GESTURE_TAP || gesture == MENU_INPUT_GESTURE_SHORT_PRESS)
@@ -11862,6 +11938,7 @@ static int pix16_pointer_up(void *data, unsigned x, unsigned y, unsigned ptr,
       bool mouse = pix->pointer_type == MENU_POINTER_MOUSE;
       if (MENU_ENTRIES_NEEDS_REFRESH(menu_state_get_ptr())
             || !hit || (gesture != MENU_INPUT_GESTURE_TAP && gesture != MENU_INPUT_GESTURE_SHORT_PRESS)) return 0;
+      if (hit->kind == PIX16_HIT_SCROLL) return 0;
       pix16_pointer_focus(pix, hit);
       if (hit->kind == PIX16_HIT_PAGE)
       {
