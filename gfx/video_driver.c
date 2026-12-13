@@ -10329,6 +10329,8 @@ float video_driver_get_refresh_rate(void)
 size_t video_driver_set_gpu_api_version_string(const char *str)
 {
    video_driver_state_t *video_st           = &video_driver_st;
+   if (!str)
+      return 0;
    return strlcpy(video_st->gpu_api_version_string, str,
          sizeof(video_st->gpu_api_version_string));
 }
