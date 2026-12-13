@@ -30,6 +30,8 @@
 
 #if defined(__PSL1GHT__)
 #include <lv2/process.h>
+#include <sys/thread.h>
+#include <sys/systime.h>
 #endif
 #include <sys/process.h>
 
@@ -101,6 +103,41 @@ static void frontend_ps3_shutdown(bool unused)
 #endif
 
 #ifdef HAVE_SYSUTILS
+#if defined(__PSL1GHT__) && !defined(IS_SALAMANDER)
+/* Bumped once per frame by the video driver. */
+volatile unsigned ps3_heartbeat;
+static volatile int ps3_exit_requested;
+
+/* If the main thread hangs (a stuck file operation, a deadlock), nothing
+ * polls the system callbacks and the PS button is dead. This thread
+ * serves them while the heartbeat is silent and ends the process if the
+ * main thread does not react to the exit request. */
+static void ps3_watchdog(void *arg)
+{
+   unsigned last  = ps3_heartbeat;
+   unsigned stale = 0;
+   unsigned asked = 0;
+
+   (void)arg;
+   for (;;)
+   {
+      sysUsleep(250000);
+      if (ps3_heartbeat != last)
+      {
+         last  = ps3_heartbeat;
+         stale = 0;
+         asked = 0;
+         continue;
+      }
+      if (++stale < 8)
+         continue;
+      cellSysutilCheckCallback();
+      if (ps3_exit_requested && ++asked >= 8)
+         sysProcessExit(0);
+   }
+}
+#endif
+
 static void callback_sysutil_exit(uint64_t status,
       uint64_t param, void *userdata)
 {
@@ -114,6 +151,9 @@ static void callback_sysutil_exit(uint64_t status,
    {
       case CELL_SYSUTIL_REQUEST_EXITGAME:
          {
+#ifdef __PSL1GHT__
+            ps3_exit_requested = 1;
+#endif
             frontend_ctx_driver_t *frontend = frontend_get_ptr();
 
             if (frontend)
@@ -312,6 +352,13 @@ static void frontend_ps3_init(void *data)
    (void)data;
 #ifdef HAVE_SYSUTILS
    cellSysutilRegisterCallback(0, callback_sysutil_exit, NULL);
+#if defined(__PSL1GHT__) && !defined(IS_SALAMANDER)
+   {
+      sys_ppu_thread_t tid;
+      sysThreadCreate(&tid, ps3_watchdog, NULL, 1500, 32 * 1024,
+            0, "ra_watchdog");
+   }
+#endif
 #endif
 
 #ifdef HAVE_SYSMODULES
