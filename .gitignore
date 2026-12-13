@@ -288,8 +288,10 @@ gfx/common/wayland/wlr-output-management-unstable-v1.c
 gfx/common/wayland/wlr-output-management-unstable-v1.h
 
 # samples/: built harness executables and objects. Each directory's
-# test is <dir>_test; nothing built there is source.
+# test is <dir>_test (a timing tool, <dir>_bench); nothing built there
+# is source.
 samples/**/*_test
+samples/**/*_bench
 samples/tasks/pl_thumbnail_match/fixture/
 samples/gfx/gfx_thumbnail_anim/lookup-fixture/
 libretro-common/test/formats/rxml_oom_test
