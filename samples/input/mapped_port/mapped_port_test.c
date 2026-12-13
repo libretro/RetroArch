@@ -1502,6 +1502,75 @@ static void test_remap_trigger_no_extra_read(void)
    input_driver_poll();
    CHECK(t_axis_reads[0] == 0,
          "the remap read the pressure of a trigger it does not move");
+
+   /* pressed, too: its pressure would go nowhere */
+   t_buttons[0] = T_BIT(RETRO_DEVICE_ID_JOYPAD_L2);
+   t_axis_reads[0] = 0;
+   input_driver_poll();
+   CHECK(t_axis_reads[0] == 0,
+         "the remap read the pressure of a pressed trigger it does not move");
+   t_reset();
+}
+
+/* User 0's left stick on axis 0 (x) and 1 (y), pushed right by
+ * @pull, with Remap Binds on. */
+static input_driver_t t_stick_drv;
+static void t_left_stick(int16_t pull)
+{
+   unsigned b;
+   input_driver_state_t *st = input_state_get_ptr();
+   /* an input driver to read the sticks through; it keeps no keys */
+   t_stick_drv.ident  = "stick";
+   st->current_driver = &t_stick_drv;
+   st->current_data   = &t_stick_drv;
+   for (b = RARCH_ANALOG_LEFT_X_PLUS; b <= RARCH_ANALOG_RIGHT_Y_MINUS; b++)
+      input_config_binds[0][b].attr =
+         RETRO_KEYBIND_ATTR(RETROK_UNKNOWN, NO_BTN, true);
+   t_auto[RARCH_ANALOG_LEFT_X_PLUS].joyaxis  = AXIS_POS(0);
+   t_auto[RARCH_ANALOG_LEFT_X_MINUS].joyaxis = AXIS_NEG(0);
+   t_auto[RARCH_ANALOG_LEFT_Y_PLUS].joyaxis  = AXIS_POS(1);
+   t_auto[RARCH_ANALOG_LEFT_Y_MINUS].joyaxis = AXIS_NEG(1);
+   settings.bools.input_remap_binds_enable   = true;
+   input_binds_kept_invalidate();
+   t_axis_held[0] = AXIS_POS(0);
+   t_axis_pull[0] = pull;
+}
+
+/* A remap that moves no stick axis does not read the sticks: only a
+ * moved axis is read from them. */
+static void test_remap_sticks_unread(void)
+{
+   t_reset();
+   settings.uints.input_remap_ids[0][RETRO_DEVICE_ID_JOYPAD_A] =
+      RETRO_DEVICE_ID_JOYPAD_B;
+   t_left_stick(0x6000);
+   input_driver_poll();
+   CHECK(input_state_get_ptr()->remap_worked & 1,
+         "the remap had nothing to do");
+   CHECK(t_axis_reads[0] == 0,
+         "the remap read a stick it does not move");
+   input_state_get_ptr()->current_driver = NULL;
+   t_reset();
+}
+
+/* The left stick's x+ remapped onto the right stick's: the right
+ * stick is pushed as the left is. */
+static void test_remap_stick_moved(void)
+{
+   int16_t x;
+   input_driver_state_t *st = input_state_get_ptr();
+   t_reset();
+   settings.uints.input_libretro_device[0] = RETRO_DEVICE_ANALOG;
+   settings.uints.input_remap_ids[0][RARCH_ANALOG_LEFT_X_PLUS] =
+      RARCH_ANALOG_RIGHT_X_PLUS;
+   t_left_stick(0x6000);
+   input_driver_poll();
+   CHECK(t_axis_reads[0] > 0, "the remap did not read a stick it moves");
+   memset(&st->frame_valid, 0, sizeof(st->frame_valid));
+   x = input_driver_state_wrapper(0, RETRO_DEVICE_ANALOG,
+         RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X);
+   CHECK(x > 0x4000, "a stick's remapped axis did not reach the other stick");
+   input_state_get_ptr()->current_driver = NULL;
    t_reset();
 }
 
@@ -6618,6 +6687,8 @@ int main(void)
    test_remap_trigger_partial();
    test_remap_trigger_partial_stick();
    test_remap_trigger_no_extra_read();
+   test_remap_sticks_unread();
+   test_remap_stick_moved();
    test_announce_first_press();
    test_announce_join_ends();
    test_announce_join_netplay();
