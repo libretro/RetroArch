@@ -823,6 +823,9 @@ bool command_state(command_t *cmd, const char *arg);
  * before then. */
 #define COMMAND_CHECKPOINTS_MAX     8
 #define COMMAND_CHECKPOINT_NAME_MAX 16
+/* the two above as text, for the help that quotes them */
+#define COMMAND_STR_(x) #x
+#define COMMAND_STR(x)  COMMAND_STR_(x)
 bool command_checkpoint_save(command_t *cmd, const char *arg);
 bool command_checkpoint_list(command_t *cmd, const char *arg);
 bool command_checkpoint_forget(command_t *cmd, const char *arg);
@@ -1114,11 +1117,13 @@ static const struct cmd_param cmd_params_state[] = {
       NULL, NULL, NULL },
    { "seconds", "For rewind: how far back to go.", CMD_PARAM_INT, false,
       NULL, NULL, NULL },
-   { "name", "For checkpoint, rollback and forget: keeps one of up to 8 apart "
-      "from the unnamed one, \"entry\" before a stretch and \"try\" "
-      "inside it. A letter, then letters, digits, _ - or ., 16 at most. "
-      "A ninth name is refused; taking a name again replaces it, and "
-      "forget frees it.",
+   { "name", "For checkpoint, rollback and forget: keeps one of up to "
+      COMMAND_STR(COMMAND_CHECKPOINTS_MAX) " apart from the unnamed one, "
+      "\"entry\" before a stretch and \"try\" inside it. A letter, then "
+      "letters, digits, _ - or ., "
+      COMMAND_STR(COMMAND_CHECKPOINT_NAME_MAX) " at most, other than none "
+      "and unnamed. A name past those is refused; taking a name again "
+      "replaces it, and forget frees it.",
       CMD_PARAM_STRING, false, NULL, NULL, NULL },
    { NULL }
 };
@@ -1396,13 +1401,13 @@ static const struct cmd_action_map action_map[] = {
    { "WRITE_CORE_RAM",   command_write_ram,        "<address> <byte1> <byte2> ...", "Write bytes to core memory at an achievement address (needs a game with achievements).", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_write },
 #endif
    { "READ_CORE_MEMORY", command_read_memory,      "<address> <number of bytes> [<address> <number of bytes>]...", "Read bytes from core memory at a system address. Answers with the address and the bytes, in hexadecimal; a line for each range asked.", CMD_INFO_READ_ONLY, cmd_params_read_memory, &cmd_rows_read },
-   { "DUMP_CORE_MEMORY", command_dump_memory,      "<address> <number of bytes> file <name>", "Write bytes from core memory to a .bin file in the screenshot directory, raw, for a block too large to read: a level's map, a whole bank. Answers with the file's path and how many bytes it holds.", 0, cmd_params_dump_memory, &cmd_rows_dump },
+   { "DUMP_CORE_MEMORY", command_dump_memory,      "<address> <number of bytes> file <name>", "Write bytes from core memory to a .bin file in the screenshot directory, raw, for a block too large to read: a level's map, a whole bank. Answers with the file's path and how many bytes it holds.", CMD_INFO_DESTRUCTIVE, cmd_params_dump_memory, &cmd_rows_dump },
    { "GET_MEMORY_MAP",   command_get_memory_map,   "No argument", "The core's memory map: start, length, select and disconnect in hexadecimal, as READ_CORE_MEMORY takes them. A core with none lists the RAM it hands over, in space core: system RAM from 0, save RAM after.", CMD_INFO_READ_ONLY, NULL, &cmd_rows_memory },
    { "WRITE_CORE_MEMORY",command_write_memory,     "<address> <byte1> <byte2> ...", "Write bytes to core memory at a system address. Answers with the address and how many bytes were written.", CMD_INFO_DESTRUCTIVE, cmd_params_write },
 
    { "LOAD_STATE_SLOT",command_load_state_slot, "<slot number>", "Load the save state in the given slot, replacing the current game state.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_slot },
    { "SAVE_STATE_SLOT",command_save_state_slot, "<slot number>", "Save a state to the given slot, overwriting what it held.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_slot },
-   { "CHECKPOINT_STATE", command_checkpoint_save, "[name]", "Keep a state in memory, for ROLLBACK_STATE, until the content closes; a name keeps one of 8 apart from the unnamed one.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_checkpoint },
+   { "CHECKPOINT_STATE", command_checkpoint_save, "[name]", "Keep a state in memory, for ROLLBACK_STATE, until the content closes; a name keeps one of " COMMAND_STR(COMMAND_CHECKPOINTS_MAX) " apart from the unnamed one.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_checkpoint },
    { "ROLLBACK_STATE", command_checkpoint_rollback, "[name]", "Restore the state CHECKPOINT_STATE kept, under that name if one is given.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_checkpoint },
    { "FORGET_CHECKPOINT", command_checkpoint_forget, "[name]", "Free the state CHECKPOINT_STATE kept under that name, or the unnamed one.", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_checkpoint },
    { "LIST_CHECKPOINTS", command_checkpoint_list, "No argument", "The names CHECKPOINT_STATE keeps, oldest first, and whether it keeps the unnamed one.", CMD_INFO_READ_ONLY | CMD_INFO_NO_TOOL, NULL },
