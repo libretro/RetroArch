@@ -238,7 +238,6 @@ typedef struct gl1
 
    void *ctx_data;
    const gfx_ctx_driver_t *ctx_driver;
-   struct string_list *extensions;
    struct video_tex_info tex_info;
    void *readback_buffer_screenshot;
    GLuint *overlay_tex;
@@ -1390,6 +1389,24 @@ static void gl1_overlay_tex_geom(void *data,
 static void gl1_views_publish(gl1_t *gl1);
 #endif
 
+/* Exact-token search over the driver-owned GL_EXTENSIONS string,
+ * borrowed for the lookups at init instead of split into a list. */
+static bool gl1_extension_listed(const char *exts, const char *name)
+{
+   size_t name_len = strlen(name);
+   const char *pos = exts;
+   if (!pos)
+      return false;
+   while ((pos = strstr(pos, name)))
+   {
+      if (     (pos == exts || pos[-1] == ' ')
+            && (pos[name_len] == ' ' || pos[name_len] == '\0'))
+         return true;
+      pos += name_len;
+   }
+   return false;
+}
+
 static void *gl1_init(const video_info_t *video)
 {
    unsigned full_x, full_y;
@@ -1565,9 +1582,6 @@ static void *gl1_init(const video_info_t *video)
          video->rgb32 ? "32-bit" : "16-bit",
          gl1->scrgb.active ? "scRGB" : "SDR");
 
-   if (extensions && *extensions)
-      gl1->extensions = string_split(extensions, " ");
-
    RARCH_LOG("[GL1] Vendor: %s, Renderer: %s.\n", vendor, renderer);
    RARCH_LOG("[GL1] Version: %s.\n", version);
    RARCH_LOG("[GL1] Extensions: %s.\n", extensions);
@@ -1582,7 +1596,7 @@ static void *gl1_init(const video_info_t *video)
 
    if (video_smooth)
       gl1->flags     |= GL1_FLAG_SMOOTH;
-   if (string_list_find_elem(gl1->extensions, "GL_EXT_bgra"))
+   if (gl1_extension_listed(extensions, "GL_EXT_bgra"))
       gl1->flags     |= GL1_FLAG_SUPPORTS_BGRA;
 
    /* GL_UNSIGNED_SHORT_4_4_4_4 became core in GL 1.2 (1998); strict
@@ -1593,7 +1607,7 @@ static void *gl1_init(const video_info_t *video)
 #ifndef VITA
    if (     gl1->version_major  >  1
          || (gl1->version_major == 1 && gl1->version_minor >= 2)
-         || string_list_find_elem(gl1->extensions, "GL_EXT_packed_pixels"))
+         || gl1_extension_listed(extensions, "GL_EXT_packed_pixels"))
       gl1->flags     |= GL1_FLAG_SUPPORTS_PACKED_PIXELS;
    if (     gl1->version_major  >  1
          || (gl1->version_major == 1 && gl1->version_minor >= 2))
@@ -1634,8 +1648,6 @@ error:
    video_context_driver_free();
    if (gl1)
    {
-      if (gl1->extensions)
-         string_list_free(gl1->extensions);
       free(gl1);
    }
    return NULL;
@@ -3671,9 +3683,6 @@ static void gl1_free(void *data)
    gl1_free_overlay(gl1);
 #endif
 
-   if (gl1->extensions)
-      string_list_free(gl1->extensions);
-   gl1->extensions = NULL;
 
    if (gl1->ctx_driver && gl1->ctx_driver->destroy)
       gl1->ctx_driver->destroy(gl1->ctx_data);
