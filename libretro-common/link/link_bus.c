@@ -906,6 +906,17 @@ static bool link_bus_quiet(const struct retro_link_port *p)
    return p->anchor >= p->last_stamp && p->anchor - p->last_stamp >= span;
 }
 
+/* The record after q, or the first for NULL, that may bound p: one on p's
+ * bus, or any once p is cut from a port off its bus */
+static const struct retro_link_port *link_bus_next_peer(const struct retro_link_port *p,
+      const struct retro_link_port *q, size_t *i)
+{
+   const link_bus_t *b = p->owner;
+   if (!p->apart)
+      return q ? q->next : p->head;
+   return *i < b->recs_len ? b->recs[(*i)++] : NULL;
+}
+
 /* The highest tick on p's clock its peers allow, and the peer that sets it;
  * RETRO_LINK_UNBOUNDED when no peer bounds p. A peer whose tick at its edge
  * is not known holds p at that edge's instant, or at its promise's if a
@@ -915,13 +926,13 @@ static bool link_bus_quiet(const struct retro_link_port *p)
 static uint64_t link_bus_bound(const struct retro_link_port *p,
       const struct retro_link_port **by)
 {
-   const link_bus_t *b = p->owner;
-   uint64_t bound      = RETRO_LINK_UNBOUNDED;
-   size_t i;
-   for (i = 0; i < b->recs_len; i++)
+   const link_bus_t *b             = p->owner;
+   const struct retro_link_port *q = NULL;
+   uint64_t bound                  = RETRO_LINK_UNBOUNDED;
+   size_t i                        = 0;
+   while ((q = link_bus_next_peer(p, q, &i)))
    {
-      const struct retro_link_port *q = b->recs[i];
-      const struct link_bus_link *k   = link_bus_link(p, q);
+      const struct link_bus_link *k = link_bus_link(p, q);
       uint64_t at, rate = q->rate, t;
       bool early, late;
       if (     q == p || !(k->flags & (LINK_BUS_LINK_TOGETHER | LINK_BUS_LINK_CUT))

@@ -1057,6 +1057,55 @@ static void publish_idempotent(void)
    fx_free();
 }
 
+/* Each member of a bus is bounded by its lowest peer alone, wherever it
+ * stands on the bus: the session's other ports, on buses of their own and
+ * with lower promises, bound none of them. Last, console 2 promises what
+ * console 1 does: the first of the two names console 0's bound. */
+static void bound_walks_only_peers(void)
+{
+   static const uint64_t safe[4][FX_PORTS] = {
+      { 2000, 100 }, { 3000, 200 }, { 4000, 300 }, { 400, 500 }
+   };
+   static const unsigned probes[4] = { 0, 1, 2, 0 };
+   static const uint64_t bound[4]  = { 3000, 2000, 2000, 3000 };
+   static const unsigned peer[4]   = { 1, 0, 0, 1 };
+   struct retro_link_wait w[FX_PORTS];
+   struct retro_link_wait *list = w;
+   struct link_bus_blocker why;
+   unsigned c, p, run;
+
+   for (run = 0; run < 4; run++)
+   {
+      unsigned probe = probes[run];
+      fx_new(4);
+      for (c = 0; c < 4; c++)
+      {
+         fx_port(c, 0, c < 3 ? "test-radio" : "test-cable", 61440, 0,
+               c < 3 ? RETRO_LINK_PORT_SHARED_MEDIUM : 0);
+         fx_port(c, 1, c < 3 ? "test-cable" : "test-radio-b", 61440, 0,
+               c < 3 ? 0 : RETRO_LINK_PORT_SHARED_MEDIUM);
+         fx_attach(c);
+      }
+      CHECK(link_bus_cable(fx_bus, 0, 1, 3, 0));
+      CHECK(link_bus_cable(fx_bus, 1, 1, 2, 1));
+      fx_begin();
+      for (c = 0; c < 4; c++)
+      {
+         for (p = 0; p < FX_PORTS; p++)
+            fx_wait(&w[p], fx_h[c][p], 0,
+                  run == 3 && c == 2 && !p ? safe[1][0] : safe[c][p], 0, false);
+         CHECK(advm(c, w, FX_PORTS));
+      }
+      fx_wait(&w[0], fx_h[probe][0], 0, 10000, 10000, false);
+      CHECK(!advm(probe, w, 1));
+      memset(&why, 0xff, sizeof(why));
+      CHECK(link_bus_blocked_by(fx_bus, probe, &list, 1, &why));
+      CHECK(why.bound == bound[run]);
+      CHECK(why.peer_console == peer[run] && why.peer_port == 0);
+      fx_free();
+   }
+}
+
 static void blocked_by_names_peer(void)
 {
    struct retro_link_wait w;
@@ -3754,6 +3803,46 @@ static void unplug_drops_late_landings(void)
    fx_free();
 }
 
+/* Console 1 pulled at its edge t and cabled at once to console 2:
+ * console 0, at 1001 and still before t, holds it at t until it reaches t,
+ * though no longer on its bus. Console 2, at t and promising it, ties that
+ * bound: console 0, the first record, names it. */
+static void unplug_recabled_held_until_cut(void)
+{
+   struct retro_link_wait w;
+   struct retro_link_wait *list = &w;
+   struct link_bus_blocker why;
+   uint64_t grant = 0;
+   unsigned c;
+
+   fx_new(3);
+   fx_port(0, 0, "test-cable", 60000, 2, 0);
+   fx_port(1, 0, "test-cable", 16777216, 2, 0);
+   fx_port(2, 0, "test-cable", 16777216, 2, 0);
+   for (c = 0; c < 3; c++)
+      fx_attach(c);
+   fx_span[0][0] = 1001;
+   fx_span[1][0] = 280896;
+   fx_span[2][0] = 280896;
+   CHECK(link_bus_cable(fx_bus, 0, 0, 1, 0));
+   fx_own_frame(0, 0);            /* edge 1001 */
+   fx_own_frame(1, 0);            /* edge t = 280896: 1004.56 on console 0 */
+   fx_own_frame(2, 0);            /* edge t */
+   CHECK(link_bus_uncable(fx_bus, 1, 0));
+   CHECK(link_bus_cable(fx_bus, 1, 0, 2, 0));
+   CHECK(fx_peers(0, 0) == 1 * 16 + 2 && fx_peers(1, 0) == 1 * 16 + 2);
+   fx_open(1, 600000);
+   fx_wait(&w, fx_h[1][0], 280896, 600000, 290000, false);
+   CHECK(!advm(1, &w, 1));
+   memset(&why, 0xff, sizeof(why));
+   CHECK(link_bus_blocked_by(fx_bus, 1, &list, 1, &why));
+   CHECK(why.bound == 280896 && why.peer_console == 0);
+   fx_own_frame(0, 0);            /* edge 2002, past t */
+   fx_own_frame(2, FX_FAR);
+   CHECK(adv(1, fx_h[1][0], 280896, 600000, 290000, &grant, NULL) && grant == 290000);
+   fx_free();
+}
+
 static void uncable_refused_past_first_edge(void)
 {
    fx_spans();
@@ -4852,6 +4941,7 @@ static const struct
    { "extreme_ticks",                        extreme_ticks },
    { "publish_idempotent",                   publish_idempotent },
    { "blocked_by_names_peer",                blocked_by_names_peer },
+   { "bound_walks_only_peers",               bound_walks_only_peers },
    { "changes_count_moves",                  changes_count_moves },
    { "send_results",                         send_results },
    { "stamp_raised_to_promise",              stamp_raised_to_promise },
@@ -4907,6 +4997,7 @@ static const struct
    { "unknown_edge_cable_joins_at_step_end", unknown_edge_cable_joins_at_step_end },
    { "unplug_silent_until_own_edge",         unplug_silent_until_own_edge },
    { "unplug_drops_late_landings",           unplug_drops_late_landings },
+   { "unplug_recabled_held_until_cut",       unplug_recabled_held_until_cut },
    { "uncable_refused_past_first_edge",      uncable_refused_past_first_edge },
    { "max_ports_push_out_waits_for_peers",   max_ports_push_out_waits_for_peers },
    { "uncable_held_at_once",                 uncable_held_at_once },
