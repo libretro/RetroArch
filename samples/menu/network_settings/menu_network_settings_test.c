@@ -110,6 +110,30 @@ static menu_file_list_cbs_t *entry_cbs(const char *label)
    return NULL;
 }
 
+#ifdef HAVE_SMBCLIENT
+static void smb_parent_navigation(const char *server_path)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
+   file_list_t *buf = selection_buf();
+   menu_file_list_cbs_t *cbs;
+   const char *parent = msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PARENT_DIRECTORY);
+   menu_entries_append(stack, server_path, MENU_ENUM_LABEL_FAVORITES_STR,
+         MENU_ENUM_LABEL_FAVORITES, FILE_TYPE_DIRECTORY, 0, 0, NULL);
+   menu_entries_clear(buf);
+   menu_entries_append(buf, parent, server_path, MENU_ENUM_LABEL_PARENT_DIRECTORY,
+         FILE_TYPE_PARENT_DIRECTORY, 0, 0, NULL);
+   menu_st->selection_ptr = 0;
+   cbs = (menu_file_list_cbs_t*)buf->list[0].actiondata;
+   CHECK(cbs && cbs->action_ok, "SMB Parent Directory has the real OK callback");
+   if (cbs && cbs->action_ok)
+      cbs->action_ok(parent, server_path, FILE_TYPE_PARENT_DIRECTORY, 0, 0);
+   CHECK(stack->size && string_is_equal(stack->list[stack->size - 1].path, "smb://"),
+         "SMB server Parent Directory returns to discovery, not local drives");
+   menu_dirwalk_cancel();
+}
+#endif
+
 #ifdef HAVE_CLOUDSYNC
 /* Opens Settings > Cloud Sync with @driver as the Cloud Sync driver. */
 static size_t open_cloud_sync(const char *driver)
@@ -507,6 +531,10 @@ int main(int argc, char *argv[])
       CHECK(string_is_equal(root, "smb://192.0.2.1"),
             "discovered SMB server keeps the URL scheme");
    }
+   strlcpy(config_get_ptr()->arrays.smb_client_server_address, "127.0.0.1",
+         sizeof(config_get_ptr()->arrays.smb_client_server_address));
+   smb_parent_navigation("smb://127.0.0.1");
+   smb_parent_navigation("smb://127.0.0.1/");
    CHECK(string_is_equal(msg_hash_to_str(MENU_ENUM_LABEL_DEFERRED_SMB_CLIENT_SETTINGS_LIST),
             MENU_ENUM_LABEL_DEFERRED_SMB_CLIENT_SETTINGS_LIST_STR),
          "deferred SMB settings list label resolves");

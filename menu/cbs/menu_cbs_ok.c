@@ -1758,7 +1758,18 @@ int generic_action_ok_displaylist_push(
 #endif
 #if defined(HAVE_NFSCLIENT) || defined(HAVE_SMBCLIENT)
          if (menu_path && menu_displaylist_is_network_root(menu_path))
+         {
             parent_dir[0] = '\0';
+#ifdef HAVE_SMBCLIENT
+            if (string_starts_with_size(menu_path, "smb://", STRLEN_CONST("smb://")))
+            {
+               const char *host = menu_path + STRLEN_CONST("smb://");
+               const char *slash = strchr(host, '/');
+               if (*host && (!slash || !slash[1]))
+                  strlcpy_lit(parent_dir, "smb://", sizeof(parent_dir));
+            }
+#endif
+         }
 #endif
 
          info.type          = type;
