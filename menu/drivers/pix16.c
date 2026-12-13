@@ -5018,6 +5018,8 @@ static void pix16_draw_messagebox(pix16_t *pix, const char *msg)
       int by = y + h - 14;
       int hover = -1;
       menu_dialog_get_buttons(menu_st, &buttons);
+      if (buttons.classic)
+         buttons.highlight = 1;
       for (k = 0; k < buttons.count; k++)
          bw[k] = (int)strlen(msg_hash_to_str((enum msg_hash_enums)buttons.label[k]))
                * PIX16_GLYPH_W + 8;
@@ -5035,6 +5037,9 @@ static void pix16_draw_messagebox(pix16_t *pix, const char *msg)
                   pix->colors[PIX16_C_J_BG]);
          pix16_text(pix, bx[k] + 4, by + 1,
                msg_hash_to_str((enum msg_hash_enums)buttons.label[k]), text_c, 1, 0);
+         if (pix->theme == PIX16_THEME_JRPG && (int)k == buttons.highlight)
+            pix16_glove_at(pix, bx[k] - 10, by,
+                  pix16_glove_context(pix, 78));
       }
       menu_dialog_set_hover(menu_st, hover);
    }
