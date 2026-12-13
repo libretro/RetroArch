@@ -118,14 +118,44 @@ write_ubuntu_sources() {
       | sudo tee "${APT_SOURCES_DIR:-/etc/apt/sources.list.d}/ubuntu.sources" >/dev/null
 }
 
+# The runner image ships third-party sources (packages.microsoft.com)
+# that no job installs from. One of them refusing a runner (a 403 from
+# its CDN) fails the whole update under Error-Mode=any, on every retry.
+# A source that failed and is not Ubuntu's is set aside instead.
+drop_foreign_sources() {
+   dropped=1
+   for host in $(sed -n -e 's#^Err:[0-9]* \(https\{0,1\}\)://\([^/ ]*\).*#\2#p' \
+         -e 's#^E: Failed to fetch https\{0,1\}://\([^/ ]*\).*#\1#p' "$1" | sort -u); do
+      case $host in
+         *ubuntu.com) continue ;;
+      esac
+      for f in "${APT_SOURCES_DIR:-/etc/apt/sources.list.d}"/*.list \
+               "${APT_SOURCES_DIR:-/etc/apt/sources.list.d}"/*.sources; do
+         [ -f "$f" ] && grep -q "$host" "$f" || continue
+         echo "apt-install.sh: $host failed; setting $(basename "$f") aside."
+         sudo mv "$f" "$f.disabled"
+         dropped=0
+      done
+      f=${APT_SOURCES_LIST:-/etc/apt/sources.list}
+      if [ -f "$f" ] && grep -q "^[^#].*$host" "$f"; then
+         echo "apt-install.sh: $host failed; commenting it out of $(basename "$f")."
+         sudo sed -i "\\#$host#s/^\\([^#]\\)/# \\1/" "$f"
+         dropped=0
+      fi
+   done
+   return $dropped
+}
+
 # A source URI change invalidates the old list filenames. Do not combine
 # partial/stale indexes with a successful InRelease fetch and then report
 # ordinary packages as missing. Keep downloaded archives, rebuild the lists.
 refresh_lists() {
    sudo rm -rf "$cache/lists"
    mkdir -p "$cache/lists/partial"
+   log=$cache/update.log
    for refresh_attempt in 1 2 3; do
-      if sudo timeout -k 10 120 apt-get update -y $dirs $upd; then
+      if sudo timeout -k 10 120 apt-get update -y $dirs $upd >"$log" 2>&1; then
+         cat "$log"
          if ! ubuntu_lists && [ $sources_written = 0 ]; then
             write_ubuntu_sources
             sources_written=1
@@ -137,6 +167,12 @@ refresh_lists() {
             touch "$cache/lists/.main-archive"
          fi
          return 0
+      fi
+      cat "$log"
+      if drop_foreign_sources "$log"; then
+         sudo rm -rf "$cache/lists"
+         mkdir -p "$cache/lists/partial"
+         continue
       fi
       [ $refresh_attempt = 3 ] && return 1
       echo "apt-get update failed (attempt $refresh_attempt); retrying in 10s"
@@ -164,7 +200,7 @@ done
 $apt install -y $dirs $net $opts $pkgs
 # Only what this job installs is kept: the lists, and its own packages
 sudo touch "$cache/lists/.complete-v2"
-sudo rm -rf "$cache/archives/partial" "$cache/lists/partial"
+sudo rm -rf "$cache/archives/partial" "$cache/lists/partial" "$cache/update.log"
 saved
 if [ -n "${GITHUB_ENV:-}" ]; then
    echo "APT_CACHE_SAVE=1" >> "$GITHUB_ENV"
