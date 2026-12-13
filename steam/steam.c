@@ -3,7 +3,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <retro_timers.h>
 #include <compat/strl.h>
 #include <string/stdstring.h>
 #include <retro_miscellaneous.h>
@@ -20,6 +19,9 @@
 
 static bool mist_initialized                = false;
 static bool mist_showing_osk                = false;
+/* The OSK went away; its dialog ends on the next poll, after a frame
+ * has read whatever keys it typed */
+static bool mist_osk_dismiss_pending        = false;
 static steam_core_dlc_list_t *mist_dlc_list = NULL;
 static enum presence last_presence          = PRESENCE_NONE;
 
@@ -44,7 +46,20 @@ void steam_poll(void)
    settings_t* settings                  = config_get_ptr();
    static bool has_poll_errored          = false;
    static bool has_rich_presence_enabled = false;
-   MistResult result                     = mist_poll();
+   MistResult result;
+
+   /* steam_poll runs after runloop_iterate: the frame in between has
+    * polled input, so an Enter the OSK typed before it was dismissed
+    * has confirmed the dialog by now, and only a dismissal without one
+    * leaves it open to end here */
+   if (mist_osk_dismiss_pending)
+   {
+      mist_osk_dismiss_pending = false;
+      if (menu_input_dialog_get_display_kb())
+         menu_input_dialog_end();
+   }
+
+   result = mist_poll();
    if (MIST_IS_ERROR(result))
    {
       if (has_poll_errored)
@@ -74,11 +89,11 @@ void steam_poll(void)
             break;
          /* The Steam OSK is dismissed */
          case MistCallback_FloatingGamepadTextInputDismissed:
-            /* If we do not poll for input the callback might race condition and
-               will dismiss the input even when enter is pressed */
-            retro_sleep(50);
-            runloop_iterate();
-            menu_input_dialog_end();
+            /* The keys it typed can arrive after this does: ending the
+             * dialog now would cancel an Enter still on its way, so it
+             * ends on the next poll, a frame later */
+            mist_showing_osk         = false;
+            mist_osk_dismiss_pending = true;
             break;
       }
 
