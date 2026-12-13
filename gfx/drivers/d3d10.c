@@ -6057,7 +6057,14 @@ static bool d3d10_gfx_frame(
             : &d3d10->chain.history[0], views_blend, views_direct,
             frame, pitch, frame_count, one_subframe);
    else
+   {
+      if (     video_info->shader_active
+            && d3d10->chain.shader_preset
+            && d3d10->chain.shader_preset->backdrop_blend)
+         context->lpVtbl->OMSetBlendState(context, d3d10->blend_enable,
+               NULL, D3D10_DEFAULT_SAMPLE_MASK);
       context->lpVtbl->Draw(context, 4, 0);
+   }
    context->lpVtbl->OMSetBlendState(context, d3d10->blend_enable, NULL,
          D3D10_DEFAULT_SAMPLE_MASK);
 

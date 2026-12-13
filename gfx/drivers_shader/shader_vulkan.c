@@ -4008,6 +4008,18 @@ static bool slang_pass_make_pipeline(struct slang_pass *pass,
 
    /* Blend state */
    blend_attachment.blendEnable                 = VK_FALSE;
+   if (     pass->final_pass
+         && pass->common->shader_preset
+         && pass->common->shader_preset->backdrop_blend)
+   {
+      blend_attachment.blendEnable              = VK_TRUE;
+      blend_attachment.srcColorBlendFactor      = VK_BLEND_FACTOR_SRC_ALPHA;
+      blend_attachment.dstColorBlendFactor      = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+      blend_attachment.colorBlendOp             = VK_BLEND_OP_ADD;
+      blend_attachment.srcAlphaBlendFactor      = VK_BLEND_FACTOR_ONE;
+      blend_attachment.dstAlphaBlendFactor      = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+      blend_attachment.alphaBlendOp             = VK_BLEND_OP_ADD;
+   }
    blend_attachment.colorWriteMask              = 0xf;
    blend.attachmentCount                        = 1;
    blend.pAttachments                           = &blend_attachment;

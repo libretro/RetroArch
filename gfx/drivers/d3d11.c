@@ -12282,6 +12282,16 @@ pick_views:
 #endif
             rtv, views_blend, &views_src);
    }
+   else if (   video_info->shader_active
+            && d3d11->chain.shader_preset
+            && d3d11->chain.shader_preset->backdrop_blend)
+   {
+      context->lpVtbl->OMSetBlendState(context, d3d11->blend_enable,
+            NULL, D3D11_DEFAULT_SAMPLE_MASK);
+      context->lpVtbl->Draw(context, 4, 0);
+      context->lpVtbl->OMSetBlendState(context, d3d11->blend_disable,
+            NULL, D3D11_DEFAULT_SAMPLE_MASK);
+   }
    else
       context->lpVtbl->Draw(context, 4, 0);
 

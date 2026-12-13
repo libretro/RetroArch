@@ -2203,6 +2203,23 @@ static void gl2_set_viewport(gl2_t *gl,
 
 /* Draws the backdrop under the game screen, into the whole target.
  * Leaves the stock blend shader in use and the viewport on gl->vp. */
+/* The game's last draw, blended over the backdrop when the preset asks */
+static void gl2_draw_last_pass(gl2_t *gl,
+      const video_frame_info_t *video_info)
+{
+   const struct video_shader *shader = video_info->shader_active
+      ? gl->shader->get_current_shader(gl->shader_data) : NULL;
+   if (shader && shader->backdrop_blend)
+   {
+      glEnable(GL_BLEND);
+      glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+      glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+      glDisable(GL_BLEND);
+   }
+   else
+      glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
 static void gl2_render_backdrop(gl2_t *gl,
       const video_frame_info_t *video_info,
       unsigned width, unsigned height)
@@ -2449,7 +2466,7 @@ static GL2_NOINLINE void gl2_renderchain_render(
    gl->shader->set_coords(gl->shader_data, &gl->coords);
    gl->shader->set_mvp(gl->shader_data, &gl->mvp);
 
-   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+   gl2_draw_last_pass(gl, video_info);
 
    gl->coords.tex_coord = gl->tex_info.coord;
 }
@@ -9901,7 +9918,10 @@ pick_views:
    gl->shader->set_coords(gl->shader_data, &gl->coords);
    gl->shader->set_mvp(gl->shader_data, &gl->mvp);
 
-   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+   if (gl->flags & GL2_FLAG_FBO_INITED)
+      glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+   else
+      gl2_draw_last_pass(gl, video_info);
 
    if (gl->flags & GL2_FLAG_FBO_INITED)
       gl2_renderchain_render(gl,

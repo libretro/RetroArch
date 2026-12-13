@@ -3257,7 +3257,16 @@ static void gl3_pass_build_commands(struct gl3_pass *pass,
 
    /* Draw quad */
    glDisable(GL_CULL_FACE);
-   glDisable(GL_BLEND);
+   if (     pass->final_pass
+         && pass->common->shader_preset
+         && pass->common->shader_preset->backdrop_blend)
+   {
+      glEnable(GL_BLEND);
+      glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
+            GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+   }
+   else
+      glDisable(GL_BLEND);
    glDisable(GL_DEPTH_TEST);
    glEnableVertexAttribArray(0);
    glEnableVertexAttribArray(1);
@@ -3280,6 +3289,7 @@ static void gl3_pass_build_commands(struct gl3_pass *pass,
 #endif /* GL3_ROLLING_SCANLINE_SIMULATION */
    if (pass->scissor_set)
       glDisable(GL_SCISSOR_TEST);
+   glDisable(GL_BLEND);
 
 #if !defined(HAVE_OPENGLES)
    glDisable(GL_FRAMEBUFFER_SRGB);

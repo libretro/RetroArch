@@ -5130,6 +5130,20 @@ static void d3d12_init_pipeline(
    device->lpVtbl->CreateGraphicsPipelineState(device, desc, uuidof(ID3D12PipelineState), (void**)out);
 }
 
+/* A last pass the preset blends over the backdrop */
+static void d3d12_backdrop_blend_desc(
+      D3D12_GRAPHICS_PIPELINE_STATE_DESC *desc)
+{
+   D3D12_RENDER_TARGET_BLEND_DESC *rt = &desc->BlendState.RenderTarget[0];
+   rt->BlendEnable    = TRUE;
+   rt->SrcBlend       = D3D12_BLEND_SRC_ALPHA;
+   rt->DestBlend      = D3D12_BLEND_INV_SRC_ALPHA;
+   rt->BlendOp        = D3D12_BLEND_OP_ADD;
+   rt->SrcBlendAlpha  = D3D12_BLEND_ONE;
+   rt->DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+   rt->BlendOpAlpha   = D3D12_BLEND_OP_ADD;
+}
+
 /* ---- Deferred (per-frame) shader loading for D3D12 ---- */
 
 typedef struct d3d12_deferred_pass
@@ -5473,6 +5487,9 @@ static void d3d12_deferred_build_pass(D3D12Device device,
    desc.PrimitiveTopologyType          = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
    desc.InputLayout.pInputElementDescs = inputElementDesc;
    desc.InputLayout.NumElements        = countof(inputElementDesc);
+   if (     ds->shader_preset->backdrop_blend
+         && i == ds->shader_preset->passes - 1)
+      d3d12_backdrop_blend_desc(&desc);
 
    d3d12_init_pipeline(device, vs_code, ps_code, NULL, &desc, &p->pipe);
    if (p->last)
@@ -6116,6 +6133,9 @@ static bool d3d12_gfx_set_shader(void* data, enum rarch_shader_type type, const 
          desc.PrimitiveTopologyType          = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
          desc.InputLayout.pInputElementDescs = inputElementDesc;
          desc.InputLayout.NumElements        = countof(inputElementDesc);
+         if (     d3d12->filter.shader_preset->backdrop_blend
+               && i == d3d12->filter.shader_preset->passes - 1)
+            d3d12_backdrop_blend_desc(&desc);
 
          d3d12_init_pipeline(
                d3d12->device, vs_code, ps_code, NULL, &desc, &d3d12->filter.pass[i].pipe);
@@ -9929,6 +9949,14 @@ static d3d12_texture_t *d3d12_chain_render(d3d12_video_t *d3d12,
 
          cmd->lpVtbl->OMSetRenderTargets(cmd, 1,
                &pass->rt.rt_view, FALSE, NULL);
+         /* A blended last pass must not blend over its last frame */
+         if (     c->shader_preset->backdrop_blend
+               && i == c->shader_preset->passes - 1)
+         {
+            static const float clear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+            cmd->lpVtbl->ClearRenderTargetView(
+                  cmd, pass->rt.rt_view, clear, 0, NULL);
+         }
    #if 0
          cmd->lpVtbl->ClearRenderTargetView(
                cmd, pass->rt.rt_view,
@@ -14019,7 +14047,11 @@ recording_resize_deferred:;
 #endif
       {
          cmd->lpVtbl->SetPipelineState(cmd,
-               d3d12->pipes[VIDEO_SHADER_STOCK_NOBLEND]);
+               (     video_info->shader_active
+                  && d3d12->filter.shader_preset
+                  && d3d12->filter.shader_preset->backdrop_blend)
+               ? d3d12->pipes[VIDEO_SHADER_STOCK_BLEND]
+               : d3d12->pipes[VIDEO_SHADER_STOCK_NOBLEND]);
 
          cmd->lpVtbl->SetGraphicsRootConstantBufferView(
                cmd, ROOT_ID_UBO,
