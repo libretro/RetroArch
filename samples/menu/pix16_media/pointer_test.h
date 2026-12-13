@@ -80,10 +80,37 @@ static void pix16_pointer_test(struct menu_state *menu_st, const char *fixture)
       pointer->pos = VIDEO_POS_PACK((x - pix->view_x) * 2, (y - pix->view_y) * 2);
       render(menu_st);
       CHECK("hover selects the drawn settings row", menu_st->selection_ptr == 1);
-      pix16_media_wheel(pix, -1);
-      CHECK("wheel advances the settings list", menu_st->selection_ptr == 2);
+      menu_st->driver_ctx->wheel_scroll(pix, 1);
+      CHECK("wheel down advances the settings list", menu_st->selection_ptr == 2);
+      menu_st->driver_ctx->wheel_scroll(pix, -1);
+      CHECK("wheel up returns to the previous setting", menu_st->selection_ptr == 1);
       CHECK("wheel retains the mouse cursor", pix->mouse_cursor);
    }
+   list = pix16_selection_buf();
+   menu_entries_clear(list);
+   CHECK("System Information action", menu_entries_append(list,
+         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SYSTEM_INFORMATION),
+         MENU_ENUM_LABEL_SYSTEM_INFORMATION_STR, MENU_ENUM_LABEL_SYSTEM_INFORMATION,
+         MENU_SETTING_ACTION, 0, 0, NULL));
+   menu_st->selection_ptr = 0;
+   menu_st->flags &= ~MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   pointer->type = MENU_POINTER_DISABLED;
+   pix16_get_entry(pix, 0, false);
+   pix16_menu_entry_action(pix, &pix->entry, 0, MENU_ACTION_OK);
+   for (i = 0; i < 300; i++)
+   {
+      menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), config_get_ptr(),
+            MENU_ACTION_NOOP, menu_st->current_time_us + 1000);
+      task_queue_check();
+      render(menu_st);
+   }
+   CHECK("real System Information rows", pix16_selection_buf()->size > 8);
+   menu_st->selection_ptr = 5;
+   menu_st->scroll.steps = 1;
+   menu_st->driver_ctx->wheel_scroll(pix, -1);
+   CHECK("System Information wheel up selects previous row", menu_st->selection_ptr == 4);
+   menu_st->driver_ctx->wheel_scroll(pix, 1);
+   CHECK("System Information wheel down selects next row", menu_st->selection_ptr == 5);
    snprintf(playlist, sizeof(playlist), "%s.lpl", fixture);
    playlist_file = fopen(playlist, "wb");
    CHECK("create playlist click fixture", playlist_file != NULL);

@@ -9695,14 +9695,15 @@ static bool pix16_media_wheel(void *data, int notches)
    mouse = pix->mouse_cursor;
    steps = notches < 0 ? (unsigned)(-(notches + 1)) + 1 : (unsigned)notches;
    MENU_ENTRY_INITIALIZE(pix->entry);
+   /* Shared menu wheel callbacks use negative notches for up. */
    while (steps--)
    {
       if (pix->media_active)
          generic_menu_entry_action(pix, &pix->entry, menu_st->selection_ptr,
-               notches > 0 ? MENU_ACTION_UP : MENU_ACTION_DOWN);
+               notches < 0 ? MENU_ACTION_UP : MENU_ACTION_DOWN);
       else
          pix16_menu_entry_action(pix, &pix->entry, menu_st->selection_ptr,
-               notches > 0 ? MENU_ACTION_UP : MENU_ACTION_DOWN);
+               notches < 0 ? MENU_ACTION_UP : MENU_ACTION_DOWN);
    }
    pix->mouse_cursor = mouse;
    return true;
