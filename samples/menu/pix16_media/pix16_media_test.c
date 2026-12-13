@@ -83,7 +83,17 @@ static bool ready(struct menu_state *menu_st)
    }
    return false;
 }
+#if defined(_WIN32) && !defined(__WINRT__)
+int frontend_win32_main(int argc, char *argv[], int (*entry)(int, char *[], void *));
+static int pix16_media_test_main(int argc, char **argv, void *unused);
 int main(int argc, char **argv)
+{
+   return frontend_win32_main(argc, argv, pix16_media_test_main);
+}
+static int pix16_media_test_main(int argc, char **argv, void *unused)
+#else
+int main(int argc, char **argv)
+#endif
 {
    struct menu_state *menu_st;
    pix16_t *pix;
@@ -99,6 +109,7 @@ int main(int argc, char **argv)
    unsigned tick;
    setvbuf(stdout, NULL, _IONBF, 0);
    if (argc != 3) return 2;
+   printf("launch path: %s\n", argv[1]);
    native_gpu = getenv("MEDIA_TEST_GPU") != NULL;
    config_file_set_io_default(config_file_io_filestream());
    rtime_init(); retroarch_config_init();
@@ -161,6 +172,22 @@ int main(int argc, char **argv)
    {
       gfx_surface_t *surface = (gfx_surface_t*)pix->media_image.anim_surface;
       CHECK("hardware frames remain GPU imported", surface && surface->imported);
+   }
+   if (getenv("MEDIA_TEST_EXTERNAL_ARCHIVE"))
+   {
+      size_t selected = menu_st->selection_ptr;
+      uint32_t first = 0, second = 0, again = 0;
+      CHECK("external ZIP first pixels", media_archive_wait(menu_st, render, pix16_archive_picture, 0, 0, &first));
+      CHECK("external launch retains ZIP member", path_contains_compressed_file(argv[1]));
+      CHECK("archive has adjacent images", selected > 0);
+      menu_st->scroll.steps = 1;
+      pix16_menu_entry_action(pix, &entry, selected, MENU_ACTION_DOWN);
+      CHECK("external ZIP next changes pixels", menu_st->selection_ptr == selected + 1
+            && media_archive_wait(menu_st, render, pix16_archive_picture, first, 1, &second));
+      pix16_menu_entry_action(pix, &entry, selected + 1, MENU_ACTION_UP);
+      CHECK("external ZIP previous restores pixels", menu_st->selection_ptr == selected
+            && media_archive_wait(menu_st, render, pix16_archive_picture, first, -1, &again));
+      goto done;
    }
    if (getenv("MEDIA_TEST_AUDIO_TRACKS"))
    {

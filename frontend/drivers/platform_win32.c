@@ -19,9 +19,13 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 #include <retro_miscellaneous.h>
 #include <windows.h>
+#if !defined(_XBOX) && !defined(__WINRT__)
+#include <shellapi.h>
+#endif
 #if defined(_WIN32) && !defined(_XBOX)
 #include <process.h>
 #endif
@@ -36,6 +40,10 @@
 #include <dynamic/dylib.h>
 #include <lists/file_list.h>
 #include <file/file_path.h>
+#ifdef HAVE_COMPRESSION
+#include <file/archive_file.h>
+#include <lists/string_list.h>
+#endif
 #include <string/stdstring.h>
 #include <encodings/utf.h>
 #include <features/features_cpu.h>
@@ -79,6 +87,17 @@
 
 #ifndef SM_SERVERR2
 #define SM_SERVERR2 89
+#endif
+
+#if defined(HAVE_COMPRESSION) && !defined(_XBOX) && !defined(__WINRT__) && !defined(LEGACY_WIN32)
+typedef struct frontend_win32_process_string
+{
+   USHORT length;
+   USHORT capacity;
+   WCHAR *text;
+} frontend_win32_process_string_t;
+typedef LONG (WINAPI *frontend_win32_process_query_t)(HANDLE, ULONG,
+      void *, ULONG, ULONG *);
 #endif
 
 enum platform_win32_flags
@@ -1910,7 +1929,129 @@ frontend_ctx_driver_t frontend_ctx_win32 = {
 };
 
 #if !defined(_XBOX) && !defined(__WINRT__)
-#include <shellapi.h>
+#if defined(HAVE_COMPRESSION) && !defined(LEGACY_WIN32)
+/* The returned string borrows query_buffer until the next process query. */
+static WCHAR *frontend_win32_process_text(frontend_win32_process_query_t query,
+      HANDLE process, ULONG kind, void *query_buffer, ULONG capacity)
+{
+   frontend_win32_process_string_t *value =
+      (frontend_win32_process_string_t*)query_buffer;
+   uintptr_t start = (uintptr_t)query_buffer;
+   uintptr_t end = start + capacity;
+   uintptr_t text;
+   if (query(process, kind, query_buffer, capacity, NULL) < 0)
+      return NULL;
+   text = (uintptr_t)value->text;
+   if (text < start + sizeof(*value) || text > end - sizeof(WCHAR)
+         || value->length % sizeof(WCHAR)
+         || value->length > end - text - sizeof(WCHAR))
+      return NULL;
+   value->text[value->length / sizeof(WCHAR)] = 0;
+   return value->text;
+}
+
+static char *frontend_win32_winrar_member(const char *archive, const char *image)
+{
+   struct string_list *files = file_archive_get_file_list(archive, NULL);
+   const char *member = NULL;
+   char *result = NULL;
+   size_t i;
+   if (!files)
+      return NULL;
+   for (i = 0; i < files->size; i++)
+      if (string_is_equal(path_basename(files->elems[i].data), path_basename(image)))
+      {
+         if (member)
+            goto end;
+         member = files->elems[i].data;
+      }
+   if (member && strlen(archive) + strlen(member) + 2 <= PATH_MAX_LENGTH)
+   {
+      result = (char*)malloc(PATH_MAX_LENGTH);
+      if (result)
+         fill_pathname_join_delim(result, archive, member, '#', PATH_MAX_LENGTH);
+   }
+end:
+   string_list_free(files);
+   return result;
+}
+
+/* WinRAR passes one extracted file. Its temporary directory identifies the
+ * source process; recover the ZIP only during argument conversion at startup. */
+static char *frontend_win32_winrar_image(const char *image)
+{
+   const char *component;
+   char *tail;
+   unsigned long pid;
+   HANDLE process;
+   HMODULE ntdll;
+   frontend_win32_process_query_t query;
+   void *query_buffer;
+   WCHAR *value;
+   LPWSTR *arguments = NULL;
+   char *result = NULL;
+   int count = 0;
+   int i;
+   if (path_is_media_type(image) != RARCH_CONTENT_IMAGE)
+      return NULL;
+   component = strstr(image, "Rar$DIa");
+   if (!component || component == image
+         || (component[-1] != '\\' && component[-1] != '/'))
+      return NULL;
+   if (component[7] < '1' || component[7] > '9')
+      return NULL;
+   pid = strtoul(component + 7, &tail, 10);
+   if (!pid || tail == component + 7 || *tail++ != '.')
+      return NULL;
+   if (*tail < '0' || *tail > '9')
+      return NULL;
+   while (*tail >= '0' && *tail <= '9')
+      tail++;
+   if (strncmp(tail, ".rartemp", 8)
+         || (tail[8] != '\\' && tail[8] != '/'))
+      return NULL;
+   ntdll = GetModuleHandleA("ntdll.dll");
+   query = ntdll ? (frontend_win32_process_query_t)
+      GetProcAddress(ntdll, "NtQueryInformationProcess") : NULL;
+   if (!query)
+      return NULL;
+   process = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, FALSE, (DWORD)pid);
+   if (!process)
+      return NULL;
+   query_buffer = malloc(65536 + sizeof(frontend_win32_process_string_t));
+   if (!query_buffer)
+   {
+      CloseHandle(process);
+      return NULL;
+   }
+   value = frontend_win32_process_text(query, process, 27, query_buffer, 65536);
+   if (value)
+   {
+      WCHAR *name = wcsrchr(value, L'\\');
+      if (name && !lstrcmpiW(name + 1, L"WinRAR.exe"))
+      {
+         value = frontend_win32_process_text(query, process, 60, query_buffer, 65536);
+         if (value)
+            arguments = CommandLineToArgvW(value, &count);
+      }
+   }
+   CloseHandle(process);
+   free(query_buffer);
+   for (i = 1; arguments && i < count; i++)
+   {
+      char *archive = utf16_to_utf8_string_alloc(arguments[i]);
+      if (archive && string_is_equal_noncase(path_get_extension(archive), "zip")
+            && path_is_valid(archive))
+         result = frontend_win32_winrar_member(archive, image);
+      free(archive);
+      if (result)
+         break;
+   }
+   if (arguments)
+      LocalFree(arguments);
+   return result;
+}
+#endif
 
 int frontend_win32_main(int argc, char *argv[],
       int (*entry)(int, char *[], void *))
@@ -1946,6 +2087,17 @@ int frontend_win32_main(int argc, char *argv[],
                : (char*)calloc(1, 1);
          if (!utf8_argv[i])
             break;
+#if defined(HAVE_COMPRESSION) && !defined(LEGACY_WIN32)
+         if (i > 0)
+         {
+            char *member = frontend_win32_winrar_image(utf8_argv[i]);
+            if (member)
+            {
+               free(utf8_argv[i]);
+               utf8_argv[i] = member;
+            }
+         }
+#endif
       }
       if (i == argc)
          result = entry(argc, utf8_argv, NULL);

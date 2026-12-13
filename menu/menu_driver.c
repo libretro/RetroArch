@@ -9617,7 +9617,9 @@ bool menu_driver_media_can_open(const char *path)
 #endif
    type = image_texture_get_type(path);
    return !(type == IMAGE_TYPE_NONE || type == IMAGE_TYPE_DDS
-         || strstr(path, "://") || path_contains_compressed_file(path)
+         || strstr(path, "://")
+         || (path_contains_compressed_file(path)
+            && (type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM))
          || ((type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM)
             ? !settings->bools.multimedia_builtin_mediaplayer_enable
             : !settings->bools.multimedia_builtin_imageviewer_enable)
@@ -9632,10 +9634,19 @@ bool menu_driver_media_can_open(const char *path)
 static bool menu_driver_launch_open(const char *path, bool cover)
 {
    char *copy = (char *)malloc(PATH_MAX_LENGTH);
+   const char *member = path_get_archive_delim(path);
+   size_t length = member ? (size_t)(member - path) : strlen(path);
    if (!copy)
       return false;
-   if (strlcpy(copy, path, PATH_MAX_LENGTH) >= PATH_MAX_LENGTH
-         || !path_resolve_realpath(copy, PATH_MAX_LENGTH, false))
+   if (length >= PATH_MAX_LENGTH)
+   {
+      free(copy);
+      return false;
+   }
+   memcpy(copy, path, length);
+   copy[length] = '\0';
+   if (!path_resolve_realpath(copy, PATH_MAX_LENGTH, false)
+         || (member && strlcat(copy, member, PATH_MAX_LENGTH) >= PATH_MAX_LENGTH))
    {
       free(copy);
       return false;
@@ -9679,6 +9690,7 @@ static enum menu_action menu_driver_media_launch(struct menu_state *menu_st,
 {
    file_list_t *list;
    size_t i;
+   const char *selected;
    if (action != MENU_ACTION_NOOP && menu_driver_media_startup_token())
    {
       menu_driver_media_open(NULL);
@@ -9696,12 +9708,16 @@ static enum menu_action menu_driver_media_launch(struct menu_state *menu_st,
    {
       char *directory = strdup(menu_media_launch_path);
       int result;
+      char *member = directory ? (char*)path_get_archive_delim(directory) : NULL;
       if (!directory)
       {
          menu_driver_media_open(NULL);
          return action;
       }
-      path_basedir(directory);
+      if (member)
+         *member = '\0';
+      else
+         path_basedir(directory);
       menu_st->flags &= ~(MENU_ST_FLAG_PENDING_QUICK_MENU
             | MENU_ST_FLAG_PENDING_STARTUP_PAGE);
       result = generic_action_ok_displaylist_push(NULL, directory,
@@ -9729,8 +9745,10 @@ static enum menu_action menu_driver_media_launch(struct menu_state *menu_st,
       }
    }
    list = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   selected = path_get_archive_delim(menu_media_launch_path);
+   selected = selected ? selected + 1 : path_basename(menu_media_launch_path);
    for (i = 0; list && i < list->size; i++)
-      if (string_is_equal(list->list[i].path, path_basename(menu_media_launch_path)))
+      if (string_is_equal(list->list[i].path, selected))
       {
          menu_st->selection_ptr = i;
          if (menu_st->driver_ctx->navigation_set)
