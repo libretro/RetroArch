@@ -654,6 +654,7 @@ static const struct
    char s_7ca0c97c[34];
    char s_a85293bc[55];
    char s_e05e1cdf[41];
+   char s_44305c9e[62];
    char s_fb4bba8f[53];
    char s_6e8d7d8d[54];
    char s_b3ffd267[58];
@@ -664,6 +665,7 @@ static const struct
    char s_c36b0d98[56];
    char s_cbaa86a1[43];
    char s_00602cda[39];
+   char s_dc5e3286[67];
    char s_ac5d5951[40];
    char s_ce501285[38];
    char s_3d9f9d8c[38];
@@ -1263,8 +1265,12 @@ static const struct
    char s_f03bfa6d[46];
    char s_e371b6a9[22];
    char s_02688604[20];
+   char s_a55f4bdf[16];
+   char s_039e7590[19];
+   char s_8a4b6038[52];
    char s_aa01ad12[8];
    char s_ea06344d[35];
+   char s_34c73e3f[18];
    char s_20999a54[24];
    char s_e22edcd8[8];
    char s_d86adca1[28];
@@ -1277,6 +1283,7 @@ static const struct
 #ifdef _3DS
    char s_fcde5521[30];
 #endif
+   char s_66994761[41];
    char s_136eaaf4[24];
    char s_68d27147[14];
    char s_b5721b90[28];
@@ -1829,6 +1836,7 @@ static const struct
    char s_036acd54[50];
    char s_a0a191ca[49];
    char s_aee9789b[19];
+   char s_845edc2e[38];
    char s_e42992fb[29];
    char s_a1f8401f[31];
    char s_153a031d[52];
@@ -1842,6 +1850,7 @@ static const struct
    char s_43a38c95[43];
    char s_7c9d646a[11];
    char s_5f15f7a7[11];
+   char s_55c84616[43];
    char s_b6761774[18];
    char s_f24476fa[16];
    char s_97d90c67[15];
@@ -1864,6 +1873,7 @@ static const struct
    char s_167928a7[17];
    char s_acce6b35[27];
    char s_e5a649a5[18];
+   char s_a832ce35[21];
    char s_5633a523[43];
    char s_6d0ae29b[9];
 #ifdef HAVE_QT
@@ -2531,14 +2541,20 @@ static const struct
    char s_e9bca139[27];
    char s_59dc5d76[39];
    char s_5003b375[12];
+   char s_0f4d5a82[9];
    char s_8a697175[11];
    char s_3def6a45[4];
+   char s_4a4f1841[11];
    char s_78198818[20];
    char s_a12ce1bf[8];
    char s_bfa23080[13];
    char s_ec326380[9];
    char s_8a86d1de[16];
    char s_8fc1e4da[9];
+   char s_5dc87369[21];
+   char s_1edeb3df[23];
+   char s_e7de97fc[24];
+   char s_bf9a4881[15];
    char s_14ed14d0[4];
    char s_5c87e95b[19];
    char s_fad361a0[22];
@@ -2873,6 +2889,7 @@ static const struct
    char s_727f2bf0[16];
    char s_e73542c8[13];
    char s_b8a131f0[16];
+   char s_d338a2a2[21];
    char s_0701b5b6[15];
    char s_550ef26d[15];
    char s_fd7a891b[15];
@@ -3176,11 +3193,13 @@ static const struct
    char s_5239f728[97];
    char s_7175042a[40];
    char s_a2c852cd[43];
+   char s_c0d1540c[115];
    char s_32ab82b6[60];
    char s_d6370c78[39];
    char s_400c0506[48];
    char s_d733484f[17];
    char s_c9829d48[75];
+   char s_93adaf74[216];
    char s_bc0e4cff[23];
    char s_6f8f2d33[85];
    char s_f4ef1a7a[85];
@@ -3545,8 +3564,12 @@ static const struct
    char s_a78b775b[197];
    char s_9ac13397[81];
    char s_c4d2bbf2[72];
+   char s_ab2eb54d[136];
+   char s_830fb226[202];
    char s_b9b2a0c0[91];
    char s_b328a4bb[59];
+   char s_fde9aead[210];
+   char s_60e78302[159];
    char s_b3c6310f[61];
    char s_b1305e15[87];
    char s_2b2a7762[79];
@@ -3555,6 +3578,7 @@ static const struct
 #ifdef _3DS
    char s_02c2854f[47];
 #endif
+   char s_07d8620f[190];
    char s_193e1462[55];
    char s_6895dfd6[51];
    char s_788364f5[81];
@@ -4256,6 +4280,10 @@ static const struct
    char s_ef13be35[80];
    char s_f2687ca7[71];
    char s_698d5124[97];
+   char s_d86fcaf0[115];
+   char s_9a1a6523[77];
+   char s_7e3d52f3[82];
+   char s_eb8e32ef[172];
    char s_7e43d750[181];
    char s_87ca7bc6[170];
    char s_cfa51e8c[423];
@@ -4266,6 +4294,7 @@ static const struct
    char s_72e21512[200];
    char s_9f6de46b[230];
    char s_2c7f899a[69];
+   char s_26e66ece[242];
    char s_5f131848[103];
    char s_23227a3e[103];
    char s_87e08991[103];
@@ -4475,6 +4504,7 @@ static const struct
    char s_29cea8de[72];
    char s_ed04ac36[60];
    char s_9bb1a0de[179];
+   char s_1856ef50[58];
    char s_d0242624[61];
    char s_9a2d3f1b[86];
    char s_1ba1d249[102];
@@ -5109,6 +5139,20 @@ static const struct
    char s_bff4c02c[22];
    char s_fb888c0b[46];
    char s_11a3a251[17];
+   char s_ed8f4225[47];
+   char s_36049dee[67];
+   char s_a6c1a9ec[49];
+   char s_a58c2845[67];
+   char s_9d0ac080[112];
+   char s_e85ada93[70];
+   char s_e820768b[49];
+   char s_c532ec15[30];
+   char s_cf026a66[59];
+   char s_8626dc64[32];
+   char s_642effc1[58];
+   char s_cf38bfd7[81];
+   char s_1b000dfd[41];
+   char s_a2534f57[51];
    char s_7f693288[29];
    char s_a7cf23bb[19];
    char s_6adfd40f[71];
@@ -6115,6 +6159,7 @@ static const struct
    "Desktop menu (vy\305\276aduje re\305\241tart)",
    "Ponuka pracovnej plochy: Pribl\303\255\305\276enie zobrazenia ikon",
    "Ponuka pracovnej plochy: Posledn\303\241 karta",
+   "Ponuka pracovnej plochy: Prieh\304\276adnos\305\245 okien R\303\275chlej ponuky",
    "Ponuka pracovnej plochy: Pam\303\244ta\305\245 si geometriu okna",
    "Ponuka pracovnej plochy: Pam\303\244ta\305\245 si posledn\303\272 kartu",
    "Ponuka pracovnej plochy: Potvrdi\305\245 dokon\304\215enie skenovania",
@@ -6125,6 +6170,7 @@ static const struct
    "Ponuka pracovnej plochy: Maxim\303\241lna ve\304\276kos\305\245 miniat\303\272r",
    "Ponuka pracovnej plochy: Kvalita miniat\303\272r",
    "Ponuka pracovnej plochy: Typ miniat\303\272r",
+   "Ponuka pracovnej plochy: Kl\303\241vesov\303\241 skratka prep\303\255na okn\303\241 dokola",
    "Ponuka pracovnej plochy: Typ zobrazenia",
    "Ponuka pracovnej plochy: V\303\275\305\241ka okna",
    "Ponuka pracovnej plochy: \305\240\303\255rka okna",
@@ -6729,8 +6775,12 @@ static const struct
    "Prisp\303\264sobi\305\245 obnovovaciu frekvenciu displeja",
    "Krok posunu (sekundy)",
    "Prehr\303\241va\304\215 m\303\251di\303\255",
+   "Stavov\303\251 li\305\241ty",
+   "Automaticky skry\305\245",
+   "Re\305\276im v okne - nikdy nezobrazova\305\245 stavov\303\251 li\305\241ty",
    "Titulky",
    "Oneskorenie titulkov (milisekundy)",
+   "\303\232rove\305\210 detailov",
    "Vn\303\272torn\303\251 rozl\303\255\305\241enie",
    "M\303\251di\303\241",
    "Zobrazi\305\245 vyu\305\276itie pam\303\244te",
@@ -6743,6 +6793,7 @@ static const struct
 #ifdef _3DS
    "Vzh\304\276ad spodnej obrazovky 3DS",
 #endif
+   "Farba zv\303\275raznenia zmenen\303\275ch nastaven\303\255",
    "Zak\303\241za\305\245 re\305\276im kiosku",
    "Re\305\276im kiosku",
    "Zobrazenie pr\303\255pon s\303\272borov",
@@ -7300,6 +7351,7 @@ static const struct
    "\"V\305\241etky zoznamy\" max. po\304\215et polo\305\276iek mrie\305\276ky:",
    "\"V\305\241etky zoznamy\" max. po\304\215et polo\305\276iek zoznamu:",
    "Zv\303\275razni\305\245 farbu:",
+   "Prieh\304\276adnos\305\245 okien R\303\275chlej ponuky:",
    "Zapam\303\244ta\305\245 si polohy dokov:",
    "Zapam\303\244ta\305\245 si geometriu okna:",
    "Zapam\303\244ta\305\245 si posledn\303\272 kartu prehliada\304\215a obsahu:",
@@ -7313,6 +7365,7 @@ static const struct
    "Limit ve\304\276kosti n\303\241h\304\276adu pre drag-n-drop:",
    "Miniat\303\272ra",
    "Nastavenia",
+   "Kl\303\241vesov\303\241 skratka prep\303\255na okn\303\241 dokola:",
    "Parametre shadera",
    "Posun\303\272\305\245 nadol",
    "Posun\303\272\305\245 hore",
@@ -7335,6 +7388,7 @@ static const struct
    "Obnovi\305\245 v\305\241etko",
    "Obnovi\305\245 v\305\241etky priechody",
    "Obnovi\305\245 priechod",
+   "Obnovi\305\245 predvolen\303\251",
    "Pre uplatnenie zmien re\305\241tartujte program.",
    "Ulo\305\276i\305\245",
 #ifdef HAVE_QT
@@ -8016,14 +8070,20 @@ static const struct
    "Pevn\303\241 synchroniz\303\241cia GPU",
    "Sn\303\255mky pre pevn\303\272 synchroniz\303\241ciu GPU",
    "Predvolen\303\251",
+   "Jas menu",
    "Re\305\276im HDR",
    "Jas",
+   "Displej %u",
    "Zv\303\275raznenie farieb",
    "Presn\303\251",
    "Roz\305\241\303\255ren\303\251",
    "\305\240irok\303\251",
    "\305\240pi\304\215kov\303\275 jas",
    "Vypn\303\272\305\245",
+   "displej nie je v HDR",
+   "ponechan\303\251 pre HDR hry",
+   "%s nie je k dispoz\303\255cii",
+   "nepodporovan\303\251",
    "Jas",
    "Vidite\304\276n\303\251 riadky",
    "Posiela\305\245 jas sn\303\255mky",
@@ -8358,6 +8418,7 @@ static const struct
    "Plastov\303\275 efekt",
    "\305\275iara stuhy",
    "Shader pipeline",
+   "Prieh\304\276adnos\305\245 stuhy",
    "\304\214astice stuhy",
    "Efekty tie\305\210ov",
    "Vymeni\305\245 ikony",
@@ -8943,11 +9004,16 @@ static const struct
    "\255 zoznamu; 0 = neobmedzen\303\251.",
    "\303\232rove\305\210 pribl\303\255\305\276enia zobrazenia ikon.",
    "0 = hracie zoznamy, 1 = spr\303\241vca s\303\272borov.",
+   "Neprieh\304\276adnos\305\245 okien Vo\304\276by jadra, Ovl\303\241danie a Shadery, od 0.20 (najp"
+   "rieh\304\276adnej\305\241ie) po 1.00 (neprieh\304\276adn\303\251).",
    "0 = predvolen\303\251 syst\303\251mom, 1 = tmav\303\241, 2 = vlastn\303\275 \305\241t\303\275l.",
    "Po\304\215et miniat\303\272r dr\305\276an\303\275ch v pam\303\244ti.",
    "Najdlh\305\241ia strana v pixeloch; 0 = neobmedzen\303\251.",
    "0 = predvolen\303\251.",
    "0 = obal krabice, 1 = sn\303\255mka obrazovky, 2 = tituln\303\241 obrazovka, 3 = logo.",
+   "Ka\305\276d\303\251 stla\304\215enie kl\303\241vesovej skratky Desktop menu (prep\303\255nanie) "
+   "prejde na \304\217al\305\241ie okno: hlavn\303\251 okno, potom Vo\304\276by jadra, Ovl\303\241da"
+   "nie a Shadery. Video na celej obrazovke ost\303\241va v tomto re\305\276ime na celej obrazovke.",
    "0 = zoznam, 1 = ikony.",
    "Ulo\305\276en\303\241 ve\304\276kos\305\245 okna; pou\305\276ije sa, ke\304\217 je zapnut\303"
    "\251 Pam\303\244ta\305\245 si geometriu okna.",
@@ -9681,9 +9747,22 @@ static const struct
    " alebo dozadu.",
    "Zmeni\305\245 nastavenia vstavan\303\251ho prehr\303\241vania m\303\251di\303\255 na celej obraz"
    "ovke.",
+   "Zobraz\303\255 horn\303\272 a doln\303\272 li\305\241tu pri prezeran\303\255 filmov, obr\303\241"
+   "zkov a hudby. Automaticky skry\305\245 ich skryje po troch sekund\303\241ch bez vstupu.",
+   "V prehliada\304\215och m\303\251di\303\255 v okne nech\303\241 stavov\303\251 li\305\241ty skryt"
+   "\303\251, ke\304\217 s\303\272 Stavov\303\251 li\305\241ty nastaven\303\251 na Automaticky skry"
+   "\305\245. Prehliada\304\215e na celej obrazovke si ponechaj\303\272 be\305\276n\303\251 automati"
+   "ck\303\251 skr\303\275vanie.",
    "Zobrazi\305\245 s\303\272bor titulkov SubRip (.srt) v UTF-8 s rovnak\303\275m n\303\241zvom ako "
    "prehr\303\241van\303\275 film.",
    "Kladn\303\251 hodnoty zobrazia titulky nesk\303\264r, z\303\241porn\303\251 sk\303\264r.",
+   "So vzdialenos\305\245ou zni\305\276uje detail siete a spektra hudobn\303\251ho vizualiz\303\251r"
+   "a. Vypnut\303\255m sa pou\305\276ije pln\303\275 detail siete a spektra. Plat\303\255 po\304\215"
+   "as prehr\303\241vania; vypnutie m\303\264\305\276e zv\303\275\305\241i\305\245 n\303\241ro\304"
+   "\215nos\305\245 vykres\304\276ovania.",
+   "Ve\304\276kos\305\245, v ktorej sa vykres\304\276uje hudobn\303\275 vizualiz\303\251r. 'Auto' vy"
+   "kres\304\276uje vo ve\304\276kosti, v akej sa vykres\304\276uje menu, zmen\305\241enej najviac n"
+   "a 3840x2160 pixelov.",
    "Zobrazi\305\245 pou\305\276it\303\251 a celkov\303\251 mno\305\276stvo pam\303\244te v syst\303"
    "\251me.",
    "Zobrazenie pou\305\276itia pam\303\244te sa bude aktualizova\305\245 v nastavenom intervale v sn"
@@ -9698,6 +9777,9 @@ static const struct
 #ifdef _3DS
    "Zmeni\305\245 nastavenia vzh\304\276adu spodnej obrazovky.",
 #endif
+   "Nastav\303\255 odtie\305\210 hodn\303\264t v menu, ktor\303\251 sa l\303\255\305\241ia od glob"
+   "\303\241lnej konfigur\303\241cie. Vypnut\303\251 pou\305\276ije be\305\276n\303\272 farbu textu."
+   " Auto zvol\303\255 kontrastn\303\272 farbu; inak zadajte farbu vo form\303\241te #RRGGBB.",
    "Zobrazi\305\245 v\305\241etky \303\272pravy s\303\272visiace s konfigur\303\241ciou.",
    "Ak\303\275 ovl\303\241da\304\215 menu pou\305\276i\305\245. (Vy\305\276aduje re\305\241tart)",
    "Chr\303\241ni nastavenie skryt\303\255m v\305\241etk\303\275ch nastaven\303\255 s\303\272visiaci"
@@ -11008,6 +11090,13 @@ static const struct
    "Napevno synchronizova\305\245 CPU a GPU. Zni\305\276uje latenciu na \303\272kor v\303\275konu.",
    "Nastav\303\255, ko\304\276ko sn\303\255mok m\303\264\305\276e CPU be\305\276a\305\245 pred GPU p"
    "ri pou\305\276it\303\255 'Tvrd\303\241 synchroniz\303\241cia GPU'.",
+   "Jas menu na tomto displeji pri HDR v nitoch. Predvolen\303\251 sa riadi nastaven\303\255m U\305"
+   "\276\303\255vate\304\276sk\303\251 rozhranie > Vzh\304\276ad.",
+   "V\303\275stup HDR na tomto displeji. Predvolen\303\251 sa riadi nastaven\303\255m Video > HDR.",
+   "Jas HDR na tomto displeji v nitoch. Predvolen\303\251 sa riadi nastaven\303\255m Video > HDR.",
+   "Re\305\276im HDR a jas pre tento displej. Hodnoty ponechan\303\251 na Predvolen\303\251 sa riadi"
+   "a nastaven\303\255m Video > HDR; Jas menu sa riadi nastaven\303\255m U\305\276\303\255vate\304"
+   "\276sk\303\251 rozhranie > Vzh\304\276ad.",
    "Nastav\303\255 re\305\276im v\303\275stupu HDR, ak ho displej podporuje. Pozn\303\241mka: scRGB "
    "m\303\264\305\276e zjemni\305\245 pr\303\255sne masky CRT shaderov, preto\305\276e OS kompoz\303"
    "\255tor po aplik\303\241cii masky konvertuje na HDR10.",
@@ -11045,6 +11134,10 @@ static const struct
    " to nes\303\272 metad\303\241ta HDR posielan\303\251 do displeja. Vypnut\303\251 pou\305\276ije "
    "\305\240pi\304\215kov\303\275 jas tak, ako je nastaven\303\275.",
    "Zobraz\303\255 obsah v headsete OpenXR a umiestni jeho obrazovky a ponuku.",
+   "Vyberte hardv\303\251rov\303\275 dekod\303\251r podporovan\303\275 akt\303\255vnym video ovl\303"
+   "\241da\304\215om. Auto vyberie automaticky; Vypnut\303\251 pou\305\276ije softv\303\251rov\303"
+   "\251 dek\303\263dovanie. Nepodporovan\303\251 form\303\241ty videa pou\305\276ij\303\272 softv"
+   "\303\251r. Zmena tohto nastavenia znovu inicializuje video.",
    "Ponech\303\241 vo\304\276n\303\251 miesto na dolnom okraji hry a menu ako percento okna v iOS. 0"
    " neprid\303\241 \305\276iadny okraj.",
    "Ponech\303\241 vo\304\276n\303\251 miesto na \304\276avom okraji hry a menu ako percento okna v "
@@ -11559,6 +11652,7 @@ static const struct
    "Vyberte animovan\303\275 efekt pozadia. V z\303\241vislosti od efektu m\303\264\305\276e by\305"
    "\245 n\303\241ro\304\215n\303\275 na GPU. Ak je v\303\275kon nedostato\304\215n\303\275, bu\304"
    "\217 to vypnite, alebo sa vr\303\241\305\245te k jednoduch\305\241iemu efektu.",
+   "Nastav\303\255 prieh\304\276adnos\305\245 stuhy, jej \305\276iary a jej \304\215ast\303\255c.",
    "Kresl\303\255 nad shaderom ponuky Stuha un\303\241\305\241an\303\251 sveteln\303\251 body.",
    "Vykresl\303\255 tiene pre ikony, n\303\241h\304\276ady a p\303\255smen\303\241. Bude to ma\305"
    "\245 mal\303\275 dopad na v\303\275kon.",
@@ -12334,6 +12428,21 @@ static const struct
    "Obnovuje sa na: %dx%d",
    "sdl2 mikrof\303\263n vy\305\276aduje sdl2 audio ovl\303\241da\304\215",
    "Posielam pr\303\255kaz",
+   "Rel\303\241cia ukon\304\215en\303\241: konzola %u sa nespustila.",
+   "Rel\303\241cia odmietnut\303\241: aktualizujte %s (m\303\241 unik\303\241tne symboly GNU).",
+   "Rel\303\241cia ukon\304\215en\303\241: %s vykres\304\276uje pomocou GPU.",
+   "Konzoly s\303\272 prepojen\303\251: stavy ulo\305\276enia a previnutie s\303\272 vypnut\303\251.",
+   "Konzola %u (%s) zastavila prepojenie. Hra pokra\304\215uje bez prepojenia; na op\303\244tovn\303"
+   "\251 prepojenie na\304\215\303\255tajte stav.",
+   "Rel\303\241cia ukon\304\215en\303\241: %s poslalo paket prepojenia mimo svojej sn\303\255mky.",
+   "Online hranie a rel\303\241cia nem\303\264\305\276u be\305\276a\305\245 naraz.",
+   "Konzola %u nie je prepojen\303\241.",
+   "Rel\303\241cia potrebuje %u portov; Maximum u\305\276\303\255vate\304\276ov je %u.",
+   "Rel\303\241cia potrebuje 2 a\305\276 4 ROM.",
+   "Rel\303\241cia ukon\304\215en\303\241: konzoly maj\303\272 viac ako 8 obrazoviek.",
+   "Zvuk konzoly %u je vynechan\303\275: nie je 16-bitov\303\251 stereo s frekvenciou konzoly 1.",
+   "Rel\303\241cia nem\303\264\305\276e na\304\215\303\255ta\305\245 podsyst\303\251m.",
+   "Rel\303\241cie nie s\303\272 v tomto zostaven\303\255 k dispoz\303\255cii.",
    "Vkladanie disku do mechaniky",
    "Jadro nastaven\303\251: ",
    "Nieko\304\276ko patchov je explicitne definovan\303\275ch, ignoruj\303\272 sa v\305\241etky...",
@@ -12431,7 +12540,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_sk_blob_check[
-      (sizeof(msg_hash_sk_blob) == (251939u
+      (sizeof(msg_hash_sk_blob) == (255227u
 #ifdef ANDROID
        + 389u
 #endif
@@ -13664,6 +13773,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DESKTOP_MENU_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DESKTOP_MENU_ICON_VIEW_ZOOM,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DESKTOP_MENU_LAST_TAB,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DESKTOP_MENU_QUICK_MENU_OPACITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DESKTOP_MENU_SAVE_GEOMETRY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DESKTOP_MENU_SAVE_LAST_TAB,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DESKTOP_MENU_SCAN_FINISH_CONFIRM,
@@ -13674,6 +13784,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DESKTOP_MENU_THUMBNAIL_MAX_SIZE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DESKTOP_MENU_THUMBNAIL_QUALITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DESKTOP_MENU_THUMBNAIL_TYPE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DESKTOP_MENU_TOGGLE_CYCLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DESKTOP_MENU_VIEW_TYPE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DESKTOP_MENU_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_DESKTOP_MENU_WINDOW_WIDTH,
@@ -14273,8 +14384,12 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_REFRESH_RATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SEEK_SECONDS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_STATUSBARS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_STATUSBARS_AUTO_HIDE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_STATUSBARS_WINDOWED_HIDE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SUBTITLES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_SUBTITLE_DELAY,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_LOD,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_PLAYER_VISUALIZER_RESOLUTION,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEDIA_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MEMORY_SHOW,
@@ -14287,6 +14402,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
 #ifdef _3DS
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_BOTTOM_SETTINGS,
 #endif
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_CHANGED_SETTING_COLOR,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_DISABLE_KIOSK_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_ENABLE_KIOSK_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_MENU_FILE_BROWSER_EXTENSION_DISPLAY,
@@ -14839,6 +14955,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_ALL_PLAYLISTS_GRID_MAX_COUNT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_ALL_PLAYLISTS_LIST_MAX_COUNT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_HIGHLIGHT_COLOR,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_QUICK_MENU_OPACITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_SAVE_DOCK_POSITIONS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_SAVE_GEOMETRY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_SAVE_LAST_TAB,
@@ -14852,6 +14969,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THUMBNAIL_DROP_SIZE_LIMIT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_THUMBNAIL_TYPE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_TITLE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_OPTIONS_TOGGLE_CYCLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MENU_VIEW_SHADER_PARAMS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MOVE_DOWN,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_MOVE_UP,
@@ -14874,6 +14992,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_ALL_PASSES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_PASS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESET_TO_DEFAULT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_RESTART_TO_TAKE_EFFECT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_QT_SAVE,
 #ifdef HAVE_QT
@@ -15540,14 +15659,20 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HARD_SYNC_FRAMES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_DEFAULT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_MENU_NITS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_MODE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_DISPLAY_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_ACCURATE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_EXPANDED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_EXPAND_GAMUT_WIDE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MAX_NITS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_MODE_OFF,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_DISPLAY_SDR,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_KEPT,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_NOT_AVAILABLE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_OUTPUT_NOT_SUPPORTED,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_PAPER_WHITE_NITS,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_SCANLINES,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_VIDEO_HDR_SEND_LUMINANCE,
@@ -15882,6 +16007,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_PLASTIC_EFFECT_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_RIBBON_BLOOM_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_RIBBON_ENABLE,
+   (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_RIBBON_OPACITY,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_RIBBON_PARTICLES_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_SHADOWS_ENABLE,
    (msg_hash_id_t)MENU_ENUM_LABEL_VALUE_XMB_SWITCH_ICONS,
@@ -16178,11 +16304,13 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DESKTOP_MENU_ALL_PLAYLISTS_LIST_MAX_COUNT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DESKTOP_MENU_ICON_VIEW_ZOOM,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DESKTOP_MENU_LAST_TAB,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_DESKTOP_MENU_QUICK_MENU_OPACITY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DESKTOP_MENU_THEME,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DESKTOP_MENU_THUMBNAIL_CACHE_LIMIT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DESKTOP_MENU_THUMBNAIL_MAX_SIZE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DESKTOP_MENU_THUMBNAIL_QUALITY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DESKTOP_MENU_THUMBNAIL_TYPE,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_DESKTOP_MENU_TOGGLE_CYCLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DESKTOP_MENU_VIEW_TYPE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DESKTOP_MENU_WINDOW_HEIGHT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_DESKTOP_MENU_WINDOW_WIDTH,
@@ -16547,8 +16675,12 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_REFRESH_RATE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SEEK_SECONDS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_STATUSBARS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_STATUSBARS_WINDOWED_HIDE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SUBTITLES,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_SUBTITLE_DELAY,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_VISUALIZER_LOD,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEDIA_PLAYER_VISUALIZER_RESOLUTION,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEMORY_SHOW,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MEMORY_UPDATE_INTERVAL,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_ALLOW_TABS_BACK,
@@ -16557,6 +16689,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
 #ifdef _3DS
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_BOTTOM_SETTINGS,
 #endif
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_CHANGED_SETTING_COLOR,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_DISABLE_KIOSK_MODE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_DRIVER,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_MENU_ENABLE_KIOSK_MODE,
@@ -17257,6 +17390,10 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_GPU_SCREENSHOT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HARD_SYNC,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HARD_SYNC_FRAMES,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_MENU_NITS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_MODE,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_PAPER_WHITE_NITS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_DISPLAY_SETTINGS,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_EXPAND_GAMUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_MAX_NITS,
@@ -17267,6 +17404,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SUBPIXEL_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_USE_DISPLAY_PEAK,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HEADSET_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HW_DECODE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_BOTTOM,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_LEFT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_RIGHT,
@@ -17470,6 +17608,7 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_PLASTIC_EFFECT_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_RIBBON_BLOOM_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_RIBBON_ENABLE,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_RIBBON_OPACITY,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_RIBBON_PARTICLES_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_SHADOWS_ENABLE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_XMB_SWITCH_ICONS,
@@ -18104,6 +18243,20 @@ static const msg_hash_id_t msg_hash_sk_ids[] =
    (msg_hash_id_t)MSG_SCREEN_RESOLUTION_RESETTING_NO_DESC,
    (msg_hash_id_t)MSG_SDL2_MIC_NEEDS_SDL2_AUDIO,
    (msg_hash_id_t)MSG_SENDING_COMMAND,
+   (msg_hash_id_t)MSG_SESSION_CONSOLE_FAILED,
+   (msg_hash_id_t)MSG_SESSION_GNU_UNIQUE,
+   (msg_hash_id_t)MSG_SESSION_HW_RENDER,
+   (msg_hash_id_t)MSG_SESSION_LINKED,
+   (msg_hash_id_t)MSG_SESSION_LINK_RELEASED,
+   (msg_hash_id_t)MSG_SESSION_LINK_THREAD,
+   (msg_hash_id_t)MSG_SESSION_NETPLAY,
+   (msg_hash_id_t)MSG_SESSION_NOT_LINKED,
+   (msg_hash_id_t)MSG_SESSION_PORTS,
+   (msg_hash_id_t)MSG_SESSION_ROM_COUNT,
+   (msg_hash_id_t)MSG_SESSION_SCREENS,
+   (msg_hash_id_t)MSG_SESSION_SOUND,
+   (msg_hash_id_t)MSG_SESSION_SUBSYSTEM,
+   (msg_hash_id_t)MSG_SESSION_UNSUPPORTED,
    (msg_hash_id_t)MSG_SETTING_DISK_IN_TRAY,
    (msg_hash_id_t)MSG_SET_CORE_ASSOCIATION,
    (msg_hash_id_t)MSG_SEVERAL_PATCHES_ARE_EXPLICITLY_DEFINED,

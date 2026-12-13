@@ -4451,6 +4451,7 @@ static const struct
    char s_72e21512[241];
    char s_9f6de46b[364];
    char s_2c7f899a[130];
+   char s_26e66ece[402];
    char s_5f131848[169];
    char s_23227a3e[170];
    char s_87e08991[171];
@@ -5315,6 +5316,7 @@ static const struct
    char s_36049dee[97];
    char s_a6c1a9ec[93];
    char s_a58c2845[109];
+   char s_9d0ac080[174];
    char s_e85ada93[96];
    char s_e820768b[78];
    char s_c532ec15[47];
@@ -14318,6 +14320,17 @@ static const struct
    "Hi\341\273\203n th\341\273\213 n\341\273\231i dung trong k\303\255nh th\341\273\261c t\341\272"
    "\277 \341\272\243o h\341\273\227 tr\341\273\243 OpenXR v\303\240 b\341\273\221 tr\303\255 c\303"
    "\241c m\303\240n h\303\254nh c\303\271ng Menu b\303\252n trong k\303\255nh.",
+   "Ch\341\273\215n b\341\273\231 gi\341\272\243i m\303\243 ph\341\272\247n c\341\273\251ng \304\221"
+   "\306\260\341\273\243c tr\303\254nh \304\221i\341\273\201u khi\341\273\203n h\303\254nh \341\272"
+   "\243nh hi\341\273\207n t\341\272\241i h\341\273\227 tr\341\273\243. T\341\273\261 \304\221\341"
+   "\273\231ng s\341\272\275 t\341\273\261 ch\341\273\215n b\341\273\231 gi\341\272\243i m\303\243 p"
+   "h\303\271 h\341\273\243p; T\341\272\257t s\341\272\275 s\341\273\255 d\341\273\245ng gi\341\272"
+   "\243i m\303\243 b\341\272\261ng ph\341\272\247n m\341\273\201m. C\303\241c \304\221\341\273\213n"
+   "h d\341\272\241ng video kh\303\264ng \304\221\306\260\341\273\243c h\341\273\227 tr\341\273\243 "
+   "s\341\272\275 s\341\273\255 d\341\273\245ng gi\341\272\243i m\303\243 b\341\272\261ng ph\341\272"
+   "\247n m\341\273\201m. Thay \304\221\341\273\225i thi\341\272\277t l\341\272\255p n\303\240y s"
+   "\341\272\275 kh\341\273\237i t\341\272\241o l\341\272\241i h\341\273\207 th\341\273\221ng h\303"
+   "\254nh \341\272\243nh.",
    "Ch\341\273\253a kho\341\272\243ng tr\341\273\221ng \341\273\237 m\303\251p d\306\260\341\273\233"
    "i c\341\273\247a tr\303\262 ch\306\241i v\303\240 Menu, t\303\255nh theo t\341\273\267 l\341\273"
    "\207 ph\341\272\247n tr\304\203m chi\341\273\201u cao c\341\273\255a s\341\273\225 tr\303\252n i"
@@ -16624,6 +16637,11 @@ static const struct
    "M\303\241y ch\306\241i game \304\221\303\243 \304\221\306\260\341\273\243c li\303\252n k\341\272"
    "\277t: ch\341\273\251c n\304\203ng l\306\260u tr\341\272\241ng th\303\241i v\303\240 tua ng\306"
    "\260\341\273\243c \304\221\303\243 b\341\273\213 t\341\272\257t.",
+   "M\303\241y ch\306\241i game %u (%s) \304\221\303\243 ng\341\272\257t k\341\272\277t n\341\273"
+   "\221i li\303\252n k\341\272\277t. Tr\303\262 ch\306\241i v\341\272\253n ti\341\272\277p t\341"
+   "\273\245c m\303\240 kh\303\264ng c\303\263 li\303\252n k\341\272\277t; h\303\243y t\341\272\243i"
+   " tr\341\272\241ng th\303\241i l\306\260u \304\221\341\273\203 li\303\252n k\341\272\277t l\341"
+   "\272\241i.",
    "Phi\303\252n ch\306\241i \304\221\303\243 \304\221\303\263ng: %s g\341\273\255i g\303\263i tin l"
    "i\303\252n k\341\272\277t ra ngo\303\240i khung h\303\254nh c\341\273\247a ch\303\255nh n\303"
    "\263.",
@@ -16792,7 +16810,7 @@ static const struct
  * compiler that pads this struct fails here instead of
  * misindexing at runtime. */
 typedef char msg_hash_vn_blob_check[
-      (sizeof(msg_hash_vn_blob) == (341079u
+      (sizeof(msg_hash_vn_blob) == (341655u
 #ifdef ANDROID
        + 373u
 #endif
@@ -21782,6 +21800,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_SUBPIXEL_LAYOUT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HDR_USE_DISPLAY_PEAK,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HEADSET_SETTINGS,
+   (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_HW_DECODE,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_BOTTOM,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_LEFT,
    (msg_hash_id_t)MENU_ENUM_SUBLABEL_VIDEO_IOS_MARGIN_RIGHT,
@@ -22632,6 +22651,7 @@ static const msg_hash_id_t msg_hash_vn_ids[] =
    (msg_hash_id_t)MSG_SESSION_GNU_UNIQUE,
    (msg_hash_id_t)MSG_SESSION_HW_RENDER,
    (msg_hash_id_t)MSG_SESSION_LINKED,
+   (msg_hash_id_t)MSG_SESSION_LINK_RELEASED,
    (msg_hash_id_t)MSG_SESSION_LINK_THREAD,
    (msg_hash_id_t)MSG_SESSION_NETPLAY,
    (msg_hash_id_t)MSG_SESSION_NOT_LINKED,
