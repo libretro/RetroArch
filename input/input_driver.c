@@ -19482,28 +19482,34 @@ void input_driver_poll(void)
 
                   for (k = 0; k < RARCH_FIRST_CUSTOM_BIND; k++)
                   {
-                     if (ret & (1 << k))
+                     bool pressed = (ret & (1 << k)) != 0;
+                     const struct retro_keybind *bind =
+                        &input_config_binds[i][k];
+
+                     /* A button bound to an axis (a trigger) has a
+                      * pressure before it counts as pressed, which is
+                      * past the axis threshold: a remap carries it
+                      * from 0, as the button's own read does. */
+                     if (     RETRO_KEYBIND_VALID(bind)
+                           && (pressed
+                              || bind->joyaxis != AXIS_NONE
+                              || joypad_info[i].auto_binds[k].joyaxis != AXIS_NONE))
                      {
-                        bool valid_bind  =
-                           RETRO_KEYBIND_VALID(&input_config_binds[i][k]);
-
-                        if (valid_bind)
-                        {
-                           int16_t   val =
-                              input_joypad_analog_button(
-                                    input_st->port_deadzone[i][1],
-                                    input_analog_sensitivity,
-                                    joypad,
-                                    &joypad_info[i],
-                                    k,
-                                    &input_config_binds[i][k]
-                                    );
-                           if (val)
-                              p_new_state->analog_buttons[k] = val;
-                        }
-
-                        BIT256_SET_PTR(p_new_state, k);
+                        int16_t   val =
+                           input_joypad_analog_button(
+                                 input_st->port_deadzone[i][1],
+                                 input_analog_sensitivity,
+                                 joypad,
+                                 &joypad_info[i],
+                                 k,
+                                 bind
+                                 );
+                        if (val)
+                           p_new_state->analog_buttons[k] = val;
                      }
+
+                     if (pressed)
+                        BIT256_SET_PTR(p_new_state, k);
                   }
 
                   /* Process both axes of each analog stick together,
@@ -19643,6 +19649,18 @@ void input_driver_poll(void)
                         (current_button_value == 1)
                      && (j != remap_button)
                      && (remap_button != RARCH_UNMAPPED);
+
+                  /* Not pressed yet, but pressed in part (a trigger
+                   * short of the axis threshold): the button it is
+                   * remapped onto gets the pressure, not the press. */
+                  if (     (current_button_value == 0)
+                        && p_new_state->analog_buttons[j]
+                        && (j != remap_button)
+                        && (remap_button < RARCH_FIRST_CUSTOM_BIND)
+                        && (p_new_state->analog_buttons[j]
+                           > handle->buttons[i].analog_buttons[remap_button]))
+                     handle->buttons[i].analog_buttons[remap_button] =
+                        p_new_state->analog_buttons[j];
 
 #ifdef HAVE_ACCESSIBILITY
                   /* gamepad override */
