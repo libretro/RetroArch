@@ -61,9 +61,12 @@ enum menu_dirwalk_status
    MENU_DIRWALK_PENDING =  0,   /* walk continues in the background:
                                    show a placeholder; the refresh
                                    callback fires on completion */
-   MENU_DIRWALK_DONE    =  1    /* *out_list holds the completed,
+   MENU_DIRWALK_DONE    =  1,   /* *out_list holds the completed,
                                    sorted list; ownership transfers
                                    to the caller (string_list_free) */
+   MENU_DIRWALK_PREVIEW =  2    /* borrowed initial sorted batch; valid
+                                   until cancel or task_queue_check,
+                                   never freed by the caller */
 };
 
 /* Consumer tags: which displaylist a completed walk belongs to.
@@ -76,7 +79,8 @@ enum menu_dirwalk_tag
    MENU_DIRWALK_TAG_ADD_TO_PLAYLIST,
    MENU_DIRWALK_TAG_PLAYLIST_MANAGER,
    MENU_DIRWALK_TAG_PL_THUMBNAILS,
-   MENU_DIRWALK_TAG_CORES
+   MENU_DIRWALK_TAG_CORES,
+   MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE /* accepts one borrowed preview */
 };
 
 enum menu_dirwalk_sort
@@ -98,8 +102,8 @@ enum menu_dirwalk_sort
  * @tag                : caller-chosen consumer tag, passed to the
  *                       refresh callback so the repopulation path can
  *                       tell which list finished.
- * @out_list           : on MENU_DIRWALK_DONE receives the completed
- *                       sorted list; untouched otherwise.
+ * @out_list           : on DONE receives an owned, completed list;
+ *                       on PREVIEW borrows an initial sorted batch.
  *
  * Identity is the full parameter set (@dir, @ext, flags, @sort_mode,
  * @tag).  Re-issuing the identical request while its walk is pending
@@ -107,6 +111,10 @@ enum menu_dirwalk_sort
  * the walk completed returns MENU_DIRWALK_DONE exactly once and
  * consumes the result.  A request with any other identity cancels
  * whatever was pending first.
+ * FILEBROWSER_PROGRESSIVE permits a PREVIEW while a threaded task
+ * continues; the same batch can be borrowed again on refresh.
+ * Its strings belong to that task: consume them before
+ * task_queue_check() or cancel, and do not free the borrowed list.
  **/
 enum menu_dirwalk_status menu_dirwalk_request(
       const char *dir, const char *ext,
@@ -130,6 +138,13 @@ void menu_dirwalk_cancel(void);
  * consumption.  For the displaylist watchdog and tests.
  **/
 bool menu_dirwalk_pending(void);
+
+/* Main-thread pump: announces an available preview through the refresh
+ * callback. No enumeration or allocation. */
+void menu_dirwalk_poll(void);
+
+/* A preview has been consumed and its final listing is still outstanding. */
+bool menu_dirwalk_preview_active(void);
 
 /**
  * menu_dirwalk_set_refresh_cb:

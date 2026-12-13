@@ -20,6 +20,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <retro_timers.h>
+#include <retro_atomic.h>
 #include <file/file_path.h>
 
 #include <boolean.h>
@@ -34,6 +35,10 @@
 #include "../../../menu/menu_driver.h"
 #include "../../../menu/menu_entries.h"
 #include "../../../menu/menu_dirwalk.h"
+#include "../../../menu/menu_cbs.h"
+#if defined(HAVE_SMBCLIENT) && defined(HAVE_THREADS) && defined(RETRO_ATOMIC_HAS_PTR)
+#include "../dirwalk/preview_fixture.h"
+#endif
 #include "../../../menu/menu_displaylist.h"
 #include "../../../configuration.h"
 #include "../../../retroarch.h"
@@ -132,6 +137,95 @@ static void smb_parent_navigation(const char *server_path)
          "SMB server Parent Directory returns to discovery, not local drives");
    menu_dirwalk_cancel();
 }
+#if defined(HAVE_THREADS) && defined(RETRO_ATOMIC_HAS_PTR)
+static void smb_progressive_browser(enum menu_action completion_action)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   settings_t *settings = config_get_ptr();
+   file_list_t *buf;
+   bool threaded = task_queue_is_threaded();
+   bool filter_extensions = settings->bools.menu_navigation_browser_filter_supported_extensions_enable;
+   size_t index, old_index = 0;
+   bool selected = false;
+   menu_dirwalk_cancel();
+   if (!task_queue_wait_timeout(NULL, NULL, 5000000))
+   {
+      CHECK(false, "previous tasks drained before preview fixture");
+      return;
+   }
+   if (!threaded) task_queue_set_threaded();
+   if (!preview_fixture_start())
+   {
+      CHECK(false, "progressive SMB fixture initialized");
+      goto restore;
+   }
+   strlcpy(settings->arrays.smb_client_server_address, "preview.test",
+         sizeof(settings->arrays.smb_client_server_address));
+   settings->arrays.smb_client_share[0] = '\0';
+   retroarch_smb_init();
+   settings->bools.menu_navigation_browser_filter_supported_extensions_enable = false;
+   if (generic_action_ok_displaylist_push(NULL, PREVIEW_FIXTURE_PATH,
+            MENU_ENUM_LABEL_FAVORITES_STR, FILE_TYPE_DIRECTORY, 0, 0,
+            ACTION_OK_DL_CONTENT_LIST) != 0)
+   {
+      CHECK(false, "progressive SMB browser opened");
+      goto finish;
+   }
+   menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,
+         MENU_ACTION_NOOP, cpu_features_get_time_usec());
+   if (!preview_fixture_wait(&preview_fixture_blocked))
+   {
+      CHECK(false, "SMB worker reached the paused directory page");
+      goto finish;
+   }
+   menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,
+         MENU_ACTION_NOOP, cpu_features_get_time_usec());
+   buf = selection_buf();
+   CHECK(buf && buf->size == 258 && menu_dirwalk_preview_active(),
+         "SMB browser displays 256 entries before enumeration finishes");
+   for (index = 0; buf && index < buf->size; index++)
+      if (string_is_equal(buf->list[index].path, "z_0017.rom"))
+      {
+         menu_st->selection_ptr = old_index = index;
+         selected = true;
+         break;
+      }
+   CHECK(selected, "an initial SMB result can be selected");
+   menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH | MENU_ST_FLAG_PREVENT_POPULATE;
+   menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,
+         MENU_ACTION_NOOP, cpu_features_get_time_usec());
+   buf = selection_buf();
+   CHECK(buf && buf->size == 258 && menu_st->selection_ptr < buf->size
+         && string_is_equal(buf->list[menu_st->selection_ptr].path, "z_0017.rom"),
+         "SMB preview stays visible and selected across another refresh");
+   preview_fixture_resume();
+   if (!task_queue_wait_timeout(NULL, NULL, 5000000))
+   {
+      CHECK(false, "SMB directory enumeration finished");
+      goto finish;
+   }
+   menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,
+         completion_action, cpu_features_get_time_usec());
+   buf = selection_buf();
+   CHECK(buf && buf->size == PREVIEW_FIXTURE_COUNT + 1
+         && !menu_dirwalk_pending() && !menu_dirwalk_preview_active(),
+         "SMB preview is replaced by the full listing without a loading row");
+   CHECK(selected && buf && menu_st->selection_ptr < buf->size
+         && menu_st->selection_ptr != old_index
+         && string_is_equal(buf->list[menu_st->selection_ptr].path,
+               completion_action == MENU_ACTION_DOWN ? "z_0018.rom" : "z_0017.rom"),
+         "SMB completion preserves the selected filename after rows move");
+finish:
+   menu_dirwalk_cancel();
+   CHECK(preview_fixture_finish(), "SMB preview fixture closes after completion or Back");
+   settings->arrays.smb_client_server_address[0] = '\0';
+   retroarch_smb_init();
+restore:
+   settings->bools.menu_navigation_browser_filter_supported_extensions_enable = filter_extensions;
+   if (!threaded) task_queue_unset_threaded();
+}
+#endif
+
 #endif
 
 #ifdef HAVE_CLOUDSYNC
@@ -446,7 +540,10 @@ int main(int argc, char *argv[])
       fprintf(cfg, "video_driver = \"null\"\naudio_driver = \"null\"\n"
             "input_driver = \"null\"\ninput_joypad_driver = \"null\"\n"
             "menu_driver = \"%s\"\nvideo_threaded = \"false\"\n"
-            "smb_client_enable = \"true\"\n", menu_driver);
+            "smb_client_enable = \"true\"\n"
+            "menu_pix16_boot_screen = \"false\"\n"
+            "menu_pix16_start_screen = \"false\"\n"
+            "menu_pix16_screen_asked = \"true\"\n", menu_driver);
 #if defined(HAVE_CLOUDSYNC) && defined(HAVE_NFSCLIENT)
       fprintf(cfg, "cloud_sync_nfs_subdir = \"retroarch\"\n");
 #endif
@@ -482,6 +579,16 @@ int main(int argc, char *argv[])
    }
 
    CHECK(string_is_equal(menu_driver_ident(), menu_driver), "requested menu initialized");
+#if defined(HAVE_SMBCLIENT) && defined(HAVE_THREADS) && defined(RETRO_ATOMIC_HAS_PTR)
+   if (getenv("MENU_NETWORK_PREVIEW_ONLY"))
+   {
+      smb_progressive_browser(MENU_ACTION_NOOP);
+      smb_progressive_browser(MENU_ACTION_DOWN);
+      remove(cfg_path);
+      rmdir(fixture_dir);
+      return failures ? 1 : 0;
+   }
+#endif
    media_settings(cfg_path);
    camera_settings();
 
@@ -565,6 +672,10 @@ int main(int argc, char *argv[])
          sizeof(config_get_ptr()->arrays.smb_client_server_address));
    smb_parent_navigation("smb://127.0.0.1");
    smb_parent_navigation("smb://127.0.0.1/");
+#if defined(HAVE_THREADS) && defined(RETRO_ATOMIC_HAS_PTR)
+   smb_progressive_browser(MENU_ACTION_NOOP);
+   smb_progressive_browser(MENU_ACTION_DOWN);
+#endif
    CHECK(string_is_equal(msg_hash_to_str(MENU_ENUM_LABEL_DEFERRED_SMB_CLIENT_SETTINGS_LIST),
             MENU_ENUM_LABEL_DEFERRED_SMB_CLIENT_SETTINGS_LIST_STR),
          "deferred SMB settings list label resolves");

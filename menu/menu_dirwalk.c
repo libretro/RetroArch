@@ -15,6 +15,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <retro_atomic.h>
 
 #include <compat/strl.h>
 #ifdef HAVE_SMBCLIENT
@@ -53,6 +54,9 @@
 #ifndef MENU_DIRWALK_SORT_BATCH
 #define MENU_DIRWALK_SORT_BATCH    1024   /* merged elements between budget checks */
 #endif
+#ifndef MENU_DIRWALK_PREVIEW_ENTRIES
+#define MENU_DIRWALK_PREVIEW_ENTRIES 256
+#endif
 
 enum
 {
@@ -73,10 +77,8 @@ typedef struct
    bool include_compressed;
 } menu_dirwalk_ident_t;
 
-/* State a background walk task owns exclusively while it runs.  The
- * handler (worker thread under a threaded queue) touches only this;
- * hand-off back to the module happens in the completion callback,
- * which the task queue always runs on the main thread. */
+/* The handler owns enumeration. An immutable preview is published
+ * atomically; retirement follows the main-thread completion callback. */
 typedef struct
 {
    dir_list_iter_t *iter;           /* NULL for a sort-only task */
@@ -85,6 +87,9 @@ typedef struct
    char *request_dir, *request_ext;
 #endif
    struct string_list *list;
+#ifdef RETRO_ATOMIC_HAS_PTR
+   retro_atomic_ptr_t preview;
+#endif
    dir_list_sort_cmp_t cmp;         /* NULL when sort_mode is NONE */
    struct string_list_elem *scratch;
    size_t run_pos;                  /* SORT_RUNS: next run start */
@@ -97,6 +102,10 @@ typedef struct
    unsigned sort_mode;
    unsigned tag;
    unsigned generation;
+#ifdef RETRO_ATOMIC_HAS_PTR
+   bool preview_sent;              /* worker only */
+   bool preview_notified;          /* main thread only */
+#endif
 #ifdef HAVE_SMBCLIENT
    bool discover;
    bool open_pending;
@@ -116,6 +125,7 @@ static struct
    unsigned generation;             /* stale-completion guard */
    bool have_ident;
    bool ready;
+   bool preview_active;
 } dirwalk_st;
 
 static void menu_dirwalk_ident_clear(menu_dirwalk_ident_t *ident)
@@ -311,7 +321,37 @@ static bool menu_dirwalk_sort_step(menu_dirwalk_task_state_t *state,
 
 static bool menu_dirwalk_task_alive(void *userdata)
 {
-   return !(task_get_flags((retro_task_t*)userdata) & RETRO_TASK_FLG_CANCELLED);
+   retro_task_t *task = (retro_task_t*)userdata;
+   if (task_get_flags(task) & RETRO_TASK_FLG_CANCELLED)
+      return false;
+#ifdef RETRO_ATOMIC_HAS_PTR
+   {
+      menu_dirwalk_task_state_t *state = (menu_dirwalk_task_state_t*)task->state;
+      if (state->tag == MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE
+            && !state->preview_sent
+            && state->list->size >= MENU_DIRWALK_PREVIEW_ENTRIES)
+      {
+         struct string_list *preview;
+         size_t count = MENU_DIRWALK_PREVIEW_ENTRIES;
+         state->preview_sent = true;
+         preview = (struct string_list*)malloc(sizeof(*preview)
+               + count * sizeof(*preview->elems));
+         if (preview)
+         {
+            preview->elems = (struct string_list_elem*)(preview + 1);
+            preview->size = count;
+            preview->cap = 0;
+            /* Strings belong to the task until its main-thread callback.
+             * Elements need a snapshot: the worker reallocates and sorts. */
+            memcpy(preview->elems, state->list->elems,
+                  count * sizeof(*preview->elems));
+            menu_dirwalk_sort(preview, state->sort_mode);
+            retro_atomic_store_release_ptr(&state->preview, preview);
+         }
+      }
+   }
+#endif
+   return true;
 }
 
 static void menu_dirwalk_task_handler(retro_task_t *task)
@@ -510,6 +550,9 @@ static void menu_dirwalk_task_free(retro_task_t *task)
       string_list_free(state->list);
    if (state->scratch)
       free(state->scratch);
+#ifdef RETRO_ATOMIC_HAS_PTR
+   free(retro_atomic_load_acquire_ptr(&state->preview));
+#endif
    free(state);
 }
 
@@ -600,6 +643,7 @@ void menu_dirwalk_cancel(void)
       dirwalk_st.done_list = NULL;
    }
    dirwalk_st.ready = false;
+   dirwalk_st.preview_active = false;
 
    menu_dirwalk_ident_clear(&dirwalk_st.ident);
    dirwalk_st.have_ident = false;
@@ -608,6 +652,26 @@ void menu_dirwalk_cancel(void)
 bool menu_dirwalk_pending(void)
 {
    return (dirwalk_st.task != NULL) || dirwalk_st.ready;
+}
+
+void menu_dirwalk_poll(void)
+{
+#ifdef RETRO_ATOMIC_HAS_PTR
+   menu_dirwalk_task_state_t *state = dirwalk_st.task
+         ? (menu_dirwalk_task_state_t*)dirwalk_st.task->state : NULL;
+   if (state && !state->preview_notified
+         && retro_atomic_load_acquire_ptr(&state->preview))
+   {
+      state->preview_notified = true;
+      if (dirwalk_st.refresh_cb)
+         dirwalk_st.refresh_cb(state->tag);
+   }
+#endif
+}
+
+bool menu_dirwalk_preview_active(void)
+{
+   return dirwalk_st.preview_active;
 }
 
 void menu_dirwalk_set_refresh_cb(void (*cb)(unsigned tag))
@@ -642,12 +706,28 @@ enum menu_dirwalk_status menu_dirwalk_request(
          *out_list            = dirwalk_st.done_list;
          dirwalk_st.done_list = NULL;
          dirwalk_st.ready     = false;
+         dirwalk_st.preview_active = false;
          menu_dirwalk_ident_clear(&dirwalk_st.ident);
          dirwalk_st.have_ident = false;
          return *out_list ? MENU_DIRWALK_DONE : MENU_DIRWALK_FAILED;
       }
       if (dirwalk_st.task)
+      {
+#ifdef RETRO_ATOMIC_HAS_PTR
+         menu_dirwalk_task_state_t *state =
+               (menu_dirwalk_task_state_t*)dirwalk_st.task->state;
+         struct string_list *preview = (struct string_list*)
+               retro_atomic_load_acquire_ptr(&state->preview);
+         if (preview)
+         {
+            state->preview_notified = true;
+            dirwalk_st.preview_active = true;
+            *out_list = preview;
+            return MENU_DIRWALK_PREVIEW;
+         }
+#endif
          return MENU_DIRWALK_PENDING;
+      }
       /* Identity recorded but neither pending nor ready: the task
        * push failed last time.  Fall through and start over. */
    }

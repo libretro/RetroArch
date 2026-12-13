@@ -616,12 +616,14 @@ static int filebrowser_parse(
    const struct retro_subsystem_info *subsystem = NULL;
    bool ret                                     = false;
    bool walk_deferred                           = false;
+   bool walk_preview                            = false;
    bool list_presorted                          = false;
    struct string_list *walk_list                = NULL;
    enum menu_dirwalk_status walk_status         = MENU_DIRWALK_FAILED;
    struct string_list str_list                  = {0};
    settings_t *settings                         = config_get_ptr();
    unsigned count                               = 0;
+   unsigned walk_tag                            = MENU_DIRWALK_TAG_FILEBROWSER;
    enum menu_displaylist_ctl_state type         = (enum menu_displaylist_ctl_state)type_data;
    enum filebrowser_enums filebrowser_type      = filebrowser_get_type();
    bool allow_parent_directory                  = true;
@@ -685,6 +687,10 @@ static int filebrowser_parse(
          allow_parent_directory = false;
 
       menu_dirwalk_set_refresh_cb(menu_displaylist_dirwalk_refresh);
+#ifdef HAVE_SMBCLIENT
+      if (string_starts_with(full_path, "smb://"))
+         walk_tag = MENU_DIRWALK_TAG_FILEBROWSER_PROGRESSIVE;
+#endif
 
       if (filebrowser_type == FILEBROWSER_SELECT_FILE_SUBSYSTEM)
       {
@@ -699,20 +705,20 @@ static int filebrowser_parse(
                   filter_ext ? subsystem->roms[content_get_subsystem_rom_id()].valid_extensions : NULL,
                   true, show_hidden_files, true,
                   MENU_DIRWALK_SORT_DIR_FIRST,
-                  MENU_DIRWALK_TAG_FILEBROWSER, &walk_list);
+                  walk_tag, &walk_list);
       }
       else if (   type_default == FILE_TYPE_MANUAL_SCAN_DAT
                || type_default == FILE_TYPE_SIDELOAD_CORE)
          walk_status = menu_dirwalk_request(full_path,
                exts, true, show_hidden_files, false,
                MENU_DIRWALK_SORT_DIR_FIRST,
-               MENU_DIRWALK_TAG_FILEBROWSER, &walk_list);
+               walk_tag, &walk_list);
       else
          walk_status = menu_dirwalk_request(full_path,
                filter_ext ? exts : NULL,
                true, show_hidden_files, true,
                MENU_DIRWALK_SORT_DIR_FIRST,
-               MENU_DIRWALK_TAG_FILEBROWSER, &walk_list);
+               walk_tag, &walk_list);
 
       if (walk_status == MENU_DIRWALK_DONE && walk_list)
       {
@@ -722,6 +728,12 @@ static int filebrowser_parse(
          free(walk_list);
          list_presorted = true;
          ret            = true;
+      }
+      else if (walk_status == MENU_DIRWALK_PREVIEW && walk_list)
+      {
+         /* The task owns these immutable strings through this build. */
+         str_list = *walk_list;
+         list_presorted = walk_preview = ret = true;
       }
       else if (walk_status == MENU_DIRWALK_PENDING)
       {
@@ -937,7 +949,14 @@ static int filebrowser_parse(
             enum_idx, file_type, 0, 0, NULL);
    }
 
-   dir_list_deinitialize(&str_list);
+   if (!walk_preview)
+      dir_list_deinitialize(&str_list);
+   else
+   {
+      menu_entries_append(info_list, msg_hash_to_str(MSG_LOADING), "",
+            MSG_UNKNOWN, MENU_SETTING_NO_ITEM, 0, 0, NULL);
+      count++;
+   }
 
    /* Content browsing only.  Settings file pickers (shaders,
     * overlays, configs, fonts, playlists...) keep full names,

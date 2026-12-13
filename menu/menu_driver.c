@@ -9382,6 +9382,7 @@ int generic_menu_entry_action(
          unsigned old_type     = 0;
          uint32_t old_hash     = 0;
          bool keep_cursor      = false;
+         char *preview_path    = NULL;
 
          if (     action == MENU_ACTION_NOOP
                && old_selection < old_size
@@ -9392,6 +9393,14 @@ int generic_menu_entry_action(
                   selection_buf->list[old_selection].path);
             keep_cursor = true;
          }
+         if (menu_dirwalk_preview_active()
+               && old_selection < old_size
+               && selection_buf->list[old_selection].path)
+         {
+            /* The rebuild frees the old list; keep just the chosen name. */
+            preview_path = strdup(selection_buf->list[old_selection].path);
+            old_type = selection_buf->list[old_selection].type;
+         }
 
          menu_driver_displaylist_push(
                menu_st,
@@ -9399,7 +9408,26 @@ int generic_menu_entry_action(
                selection_buf,
                menu_stack);
 
-         if (keep_cursor && menu_st->selection_ptr != old_selection)
+         if (preview_path)
+         {
+            const file_list_t *new_buf = menu_st->entries.list
+                  ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
+            const file_list_t *new_stack = menu_st->entries.list
+                  ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
+            size_t index;
+            if (new_buf && new_stack && new_stack->size == old_depth)
+               for (index = 0; index < new_buf->size; index++)
+                  if (new_buf->list[index].type == old_type
+                        && string_is_equal(new_buf->list[index].path, preview_path))
+                  {
+                     menu_st->selection_ptr = index;
+                     if (menu_st->driver_ctx && menu_st->driver_ctx->navigation_set)
+                        menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
+                     break;
+                  }
+            free(preview_path);
+         }
+         else if (keep_cursor && menu_st->selection_ptr != old_selection)
          {
             const file_list_t *new_buf   = menu_st->entries.list
                ? MENU_LIST_GET_SELECTION(menu_st->entries.list, (unsigned)0)
@@ -9947,6 +9975,7 @@ bool menu_driver_iterate(
 #ifdef HAVE_AUDIOMIXER
    gfx_music_player_reap();
 #endif
+   menu_dirwalk_poll();
    if (menu_st->frame_work)
       menu_driver_frame_work(menu_st, p_disp, settings, current_time);
    action = menu_driver_media_launch(menu_st, action);
