@@ -87,7 +87,6 @@ const char *stub_video_ident = "vulkan";
 const char *video_driver_get_ident(void) { return stub_video_ident; }
 
 void video_driver_set_gpu_api_devices(int api, void *list) { (void)api; (void)list; }
-void video_driver_set_gpu_api_version_string(const char *s) { (void)s; }
 void video_driver_cache_context_ack_set(void) { }
 uint32_t video_driver_get_disp_flags(void) { return 0; }
 /* The emulated mailbox derives its waits from this. */

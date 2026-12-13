@@ -1572,9 +1572,6 @@ static void *gl1_init(const video_info_t *video)
    RARCH_LOG("[GL1] Version: %s.\n", version);
    RARCH_LOG("[GL1] Extensions: %s.\n", extensions);
 
-   if (version && *version)
-      video_driver_set_gpu_api_version_string(version);
-
    if (gl1->ctx_driver->input_driver)
    {
       const char *joypad_name = settings->arrays.input_joypad_driver;

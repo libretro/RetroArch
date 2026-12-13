@@ -10326,20 +10326,6 @@ float video_driver_get_refresh_rate(void)
    return 0.0f;
 }
 
-size_t video_driver_set_gpu_api_version_string(const char *str)
-{
-   video_driver_state_t *video_st           = &video_driver_st;
-   if (!str)
-      return 0;
-   return strlcpy(video_st->gpu_api_version_string, str,
-         sizeof(video_st->gpu_api_version_string));
-}
-
-const char* video_driver_get_gpu_api_version_string(void)
-{
-   video_driver_state_t *video_st           = &video_driver_st;
-   return video_st->gpu_api_version_string;
-}
 
 /* The largest window at 'aspect' (0: any shape) inside an area, kept
  * 'margin' in from each edge; the margin gives way where it would

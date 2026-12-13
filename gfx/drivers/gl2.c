@@ -9424,9 +9424,6 @@ static void *gl2_init(const video_info_t *video)
 
       if (renderer && *renderer)
          strlcpy_append(gl->device_str, sizeof(gl->device_str), &_len, renderer);
-
-      if (version && *version)
-         video_driver_set_gpu_api_version_string(version);
    }
 
 #ifdef _WIN32

@@ -2315,18 +2315,6 @@ static bool vulkan_context_init_device(gfx_ctx_vulkan_data_t *vk)
          (vk->flags & VK_DATA_FLAG_EMULATE_MAILBOX)
          ? ", mailbox emulation available" : "");
 
-   {
-      char version_str[128];
-      size_t _len            = snprintf(version_str      , sizeof(version_str)      , "%u", VK_VERSION_MAJOR(vk->context.gpu_properties.apiVersion));
-      version_str[  _len]    = '.';
-      version_str[++_len]    = '\0';
-      _len                  += snprintf(version_str + _len, sizeof(version_str) - _len, "%u", VK_VERSION_MINOR(vk->context.gpu_properties.apiVersion));
-      version_str[  _len]    = '.';
-      version_str[++_len]    = '\0';
-      snprintf(version_str + _len, sizeof(version_str) - _len, "%u", VK_VERSION_PATCH(vk->context.gpu_properties.apiVersion));
-      video_driver_set_gpu_api_version_string(version_str);
-   }
-
    if (vk->context.device == VK_NULL_HANDLE)
    {
       VkQueueFamilyProperties *queue_properties = NULL;

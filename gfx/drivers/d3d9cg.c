@@ -4227,7 +4227,6 @@ static bool d3d9_cg_init_internal(d3d9_video_t *d3d,
             LOWORD(ident.DriverVersion.LowPart));
       RARCH_LOG("[D3D9 Cg] Using GPU: \"%s\".\n", ident.Description);
       RARCH_LOG("[D3D9 Cg] GPU API Version: %s.\n", version_str);
-      video_driver_set_gpu_api_version_string(version_str);
    }
 
    return true;

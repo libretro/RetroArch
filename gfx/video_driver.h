@@ -2260,7 +2260,6 @@ typedef struct
    char window_title_lent[VIDEO_WINDOW_TITLE_LEN];
 #endif
 #endif
-   char gpu_api_version_string[128];
    char title_buf[64];
    char cached_driver_id[32];
 
@@ -3352,10 +3351,6 @@ bool video_driver_test_all_flags(enum display_flags testflag);
 bool video_driver_supports_10bit_source(void);
 
 bool video_driver_supports_fp16_source(void);
-
-size_t video_driver_set_gpu_api_version_string(const char *str);
-
-const char* video_driver_get_gpu_api_version_string(void);
 
 void video_driver_force_fallback(const char *driver);
 

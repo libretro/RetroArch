@@ -4479,8 +4479,6 @@ static void *gl3_init(const video_info_t *video)
    RARCH_LOG("[GLCore] Views copied by %s.\n", gl->views.copy_image
          ? "glCopyImageSubData" : "framebuffer blits");
 
-   video_driver_set_gpu_api_version_string(version);
-
 #ifdef _WIN32
    if (   string_is_equal(vendor,   "Microsoft Corporation"))
       if (string_is_equal(renderer, "GDI Generic"))
