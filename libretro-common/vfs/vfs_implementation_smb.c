@@ -856,9 +856,7 @@ static void smb_drop(struct smb2_context *ctx, struct smb_slot *slot, bool dead)
    smb_give(ctx, slot);
 }
 
-/* libsmb2 exposes share enumeration through the async API only, so the reply
- * is pumped here off a context of its own.  srvsvc requires IPC$, which is a
- * different tree connect to the one the pool holds. */
+/* Share enumeration borrows an exclusive IPC$ pool slot. */
 #ifndef HAVE_RETROSMB
 /* libsmb2 changed its share enumeration types in place (upstream
  * 48e2461, 2026-10-01): the srvsvc_* structures, SHARE_INFO_1 and
@@ -951,46 +949,41 @@ static void smb_free_share_list(char **shares, unsigned count)
 static bool smb_enum_shares_with(const struct smb_settings *smb_cfg,
       char ***out, unsigned *out_count)
 {
-   struct rsmb_ctx   *ctx;
+   struct smb2_context *ctx;
+   struct smb_slot *slot;
    struct rsmb_share *list;
    char **shares;
    unsigned count = 0;
    int      n, i;
+   bool retried = false;
 
+   (void)smb_cfg;
    *out       = NULL;
    *out_count = 0;
 
-   if (!smb_cfg || !smb_cfg->server_address || !*smb_cfg->server_address)
-   {
-      smb_note_error("no SMB server set", NULL);
+   if (!network_init() || !(ctx = smb_take("IPC$", &slot)))
       return false;
-   }
-   if (!network_init() || !(ctx = rsmb_new()))
-   {
-      smb_note_error("share list: setup failed", NULL);
-      return false;
-   }
-   rsmb_set_credentials(ctx, smb_cfg->username, smb_cfg->password, smb_cfg->workgroup);
-   rsmb_set_timeout(ctx, smb_cfg->timeout ? smb_cfg->timeout : RETRO_SMB2_DEFAULT_CLIENT_TIMEOUT);
-   /* a ticket when a realm is configured and the mode allows it; the
-    * client falls back to NTLMSSP on its own */
-   if (smb_cfg->realm && *smb_cfg->realm && smb_cfg->auth_mode != RETRO_SMB2_SEC_NTLMSSP)
-      rsmb_set_kerberos(ctx, smb_cfg->realm, smb_cfg->kdc, 0);
-   if (rsmb_connect(ctx, smb_cfg->server_address, "IPC$") != 0)
-   {
-      smb_note_error("share list: connect to IPC$", rsmb_get_error(ctx));
-      rsmb_free(ctx);
-      return false;
-   }
    if (!(list = (struct rsmb_share*)calloc(256, sizeof(*list))))
    {
-      rsmb_free(ctx);
+      smb_give(ctx, slot);
       return false;
    }
-   n = rsmb_enum_shares(ctx, list, 256);
+retry:
+   n = rsmb_enum_shares(SMB2_CTX(ctx), list, 256);
    if (n <= 0)
-      smb_note_error("share list", rsmb_get_error(ctx));
-   rsmb_free(ctx);
+   {
+      smb_note_error("share list", smb2_get_error(ctx));
+      smb_drop(ctx, slot, true);
+      if (!retried)
+      {
+         retried = true;
+         if ((ctx = smb_take("IPC$", &slot)))
+            goto retry;
+      }
+      free(list);
+      return false;
+   }
+   smb_give(ctx, slot);
    if (n <= 0 || !(shares = (char**)calloc((size_t)n, sizeof(char*))))
    {
       free(list);
@@ -1030,6 +1023,8 @@ static bool smb_enum_shares_with(const struct smb_settings *smb_cfg,
 {
    struct smb_enum_state state;
    struct smb2_context *ctx;
+   struct smb_slot *slot;
+   bool retried = false;
    const smb_share_info1_t *info1;
    uint32_t entries;
    char **shares;
@@ -1040,70 +1035,26 @@ static bool smb_enum_shares_with(const struct smb_settings *smb_cfg,
    *out       = NULL;
    *out_count = 0;
 
-   if (!smb_cfg || !smb_cfg->server_address || !*smb_cfg->server_address)
-   {
-      smb_note_error("no SMB server set", NULL);
+   if (!network_init() || !(ctx = smb_take("IPC$", &slot)))
       return false;
-   }
-
-   if (!network_init() || !(ctx = smb_ctx_new()))
-   {
-      smb_note_error("share list: setup failed", NULL);
-      return false;
-   }
-
-   if (!(timeout = smb_cfg->timeout))
-      timeout = RETRO_SMB2_DEFAULT_CLIENT_TIMEOUT;
-
-   if (smb_cfg->username && *smb_cfg->username)
-      smb2_set_user(ctx, smb_cfg->username);
-   if (smb_cfg->password && *smb_cfg->password)
-      smb2_set_password(ctx, smb_cfg->password);
-   if (smb_cfg->workgroup && *smb_cfg->workgroup)
-      smb2_set_domain(ctx, smb_cfg->workgroup);
-   smb2_set_timeout(ctx, timeout);
-   {
-      int mode = smb_settled_mode(smb_cfg->server_address,
-            smb_cfg->username, (int)smb_cfg->auth_mode);
-      if (mode == RETRO_SMB2_SEC_UNDEFINED)
-         mode = RETRO_SMB2_SEC_NTLMSSP;
-      smb2_set_security_mode(ctx, mode);
-      smb2_set_authentication(ctx, mode);
-#ifdef HAVE_RETROSMB
-      smb2_set_kerberos(ctx, smb_cfg->realm, smb_cfg->kdc, 0);
-#endif
-   }
-
-   if (smb2_connect_share(ctx, smb_cfg->server_address, "IPC$",
-            smb_cfg->username) < 0)
-   {
-      smb_note_error("share list: connect to IPC$", smb2_get_error(ctx));
-      smb_ctx_free(ctx);
-      return false;
-   }
-
+   timeout = smb_cfg && smb_cfg->timeout
+         ? smb_cfg->timeout : RETRO_SMB2_DEFAULT_CLIENT_TIMEOUT;
+retry:
    memset(&state, 0, sizeof(state));
 
    if (smb2_share_enum_async(ctx, SMB_SHARE_LEVEL_1,
             smb_share_enum_cb, &state) != 0)
    {
       smb_note_error("share list", smb2_get_error(ctx));
-      smb2_disconnect_share(ctx);
-      smb_ctx_free(ctx);
-      return false;
+      goto failed;
    }
 
    if (smb_wait_for_reply(ctx, &state.finished, timeout) < 0
-         || state.status != 0
-         || !state.rep)
+         || state.status != 0 || !state.rep)
    {
       smb_note_error(state.finished ? "share list" : "share list: no reply",
             smb2_get_error(ctx));
-      if (state.rep)
-         smb2_free_data(ctx, state.rep);
-      smb2_disconnect_share(ctx);
-      smb_ctx_free(ctx);
-      return false;
+      goto failed;
    }
 
    info1   = SMB_REP_INFO1(state.rep);
@@ -1112,16 +1063,14 @@ static bool smb_enum_shares_with(const struct smb_settings *smb_cfg,
    if (!info1 || entries == 0)
    {
       smb2_free_data(ctx, state.rep);
-      smb2_disconnect_share(ctx);
-      smb_ctx_free(ctx);
+      smb_give(ctx, slot);
       return false;
    }
 
    if (!(shares = (char**)calloc(entries, sizeof(char*))))
    {
       smb2_free_data(ctx, state.rep);
-      smb2_disconnect_share(ctx);
-      smb_ctx_free(ctx);
+      smb_give(ctx, slot);
       return false;
    }
 
@@ -1150,8 +1099,7 @@ static bool smb_enum_shares_with(const struct smb_settings *smb_cfg,
    }
 
    smb2_free_data(ctx, state.rep);
-   smb2_disconnect_share(ctx);
-   smb_ctx_free(ctx);
+   smb_give(ctx, slot);
 
    if (count == 0)
    {
@@ -1163,6 +1111,19 @@ static bool smb_enum_shares_with(const struct smb_settings *smb_cfg,
    *out       = shares;
    *out_count = count;
    return true;
+
+failed:
+   if (state.rep)
+      smb2_free_data(ctx, state.rep);
+   /* Destroy pending callbacks while their stack-owned state is live. */
+   smb_drop(ctx, slot, true);
+   if (!retried)
+   {
+      retried = true;
+      if ((ctx = smb_take("IPC$", &slot)))
+         goto retry;
+   }
+   return false;
 }
 #endif
 
