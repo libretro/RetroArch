@@ -4625,8 +4625,13 @@ static void materialui_browser_update(materialui_handle_t *mui,
             || type == IMAGE_TYPE_MP4 || type == IMAGE_TYPE_WEBM
             || menu_media_music_supported(item->path))
       {
-         directory = stack->list[stack->size - 1].path;
-         name = item->path;
+         const char *parent = stack->list[stack->size - 1].path;
+         if ((!path_is_compressed_file(parent) && !path_contains_compressed_file(parent))
+               || (type != IMAGE_TYPE_NONE && type != IMAGE_TYPE_MP4 && type != IMAGE_TYPE_WEBM))
+         {
+            directory = parent;
+            name = item->path;
+         }
       }
    }
    /* An image history entry is viewed while the viewer is open */
@@ -4659,7 +4664,10 @@ static void materialui_browser_update(materialui_handle_t *mui,
       mui->browser_suspended = false;
       strlcpy(mui->browser_directory, directory, sizeof(mui->browser_directory));
       strlcpy(mui->browser_name, name, sizeof(mui->browser_name));
-      fill_pathname_join_special(mui->browser_path, directory, name, sizeof(mui->browser_path));
+      if (path_is_compressed_file(directory))
+         fill_pathname_join_delim(mui->browser_path, directory, name, '#', sizeof(mui->browser_path));
+      else
+         fill_pathname_join_special(mui->browser_path, directory, name, sizeof(mui->browser_path));
 #ifdef HAVE_AUDIOMIXER
       if (music_view)
          gfx_thumbnail_request_music_file(mui->browser_path, &mui->browser_thumbnail);
@@ -10848,6 +10856,8 @@ static void materialui_populate_entries(void *data, const char *path,
                || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_MUSIC_LIST_STR)
                || string_is_equal(label, MENU_ENUM_LABEL_LOAD_CONTENT_LIST_STR)
                || string_is_equal(label, MENU_ENUM_LABEL_FAVORITES_STR)
+               || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_STR)
+               || string_is_equal(label, MENU_ENUM_LABEL_DEFERRED_ARCHIVE_OPEN_DETECT_CORE_STR)
                || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_STR)
                || string_is_equal(label, MENU_ENUM_LABEL_VIDEO_SHADER_PASS_STR)
                || string_is_equal(label, MENU_ENUM_LABEL_CHEAT_FILE_LOAD_STR)

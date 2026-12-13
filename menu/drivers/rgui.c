@@ -2771,7 +2771,7 @@ static bool rgui_request_thumbnail(
    if (path && *path)
    {
       strlcpy(thumbnail->path, path, sizeof(thumbnail->path));
-      if (path_is_valid(path))
+      if (path_contains_compressed_file(path) || path_is_valid(path))
       {
          if (image_texture_get_type(path) == IMAGE_TYPE_MP4
                || image_texture_get_type(path) == IMAGE_TYPE_WEBM

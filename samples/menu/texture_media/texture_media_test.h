@@ -68,6 +68,7 @@ static bool test_hdr_import_matches(test_viewer_t *viewer, unsigned cll, unsigne
       &&surface->import.color.matrix==9;
 }
 
+#include "archive_image_test.h"
 static unsigned failures, uploads;
 static uint32_t uploaded_pixels;
 static bool native_gpu;
@@ -82,6 +83,7 @@ static uintptr_t memory_texture(void *video, void *data, bool threaded,
    size_t i;
    (void)video; (void)threaded; (void)filter;
    if (!image || !image->pixels || !image->width || !image->height) return 0;
+   media_archive_upload_hash = media_archive_hash(image->pixels, (size_t)image->width * image->height * 4);
    for (i=0;i<(size_t)image->width*image->height;i++) uploaded_pixels|=image->pixels[i];
    return ++uploads;
 }
@@ -123,6 +125,24 @@ static void render_subtitles(struct menu_state *menu_st)
 }
 
 #include "native_media_capture.h"
+static uint32_t test_archive_picture(struct menu_state *menu_st)
+{
+   test_viewer_t *v = (test_viewer_t*)menu_st->userdata;
+   gfx_thumbnail_t *thumbnail = test_thumbnail(v);
+   uint32_t hash = 0;
+#if !defined(TEST_MATERIALUI)
+   const char *path = menu_st->thumbnail_path_data->content_path;
+   thumbnail = gfx_thumbnail_has_file(&v->thumbnails.left, path)
+      ? &v->thumbnails.left : &v->thumbnails.right;
+   if (!gfx_thumbnail_has_file(thumbnail, path)) return 0;
+#endif
+   if (retro_atomic_load_acquire_int(&thumbnail->status) == GFX_THUMBNAIL_STATUS_MISSING) return UINT32_MAX;
+   if (!test_showing(v) || (native_gpu && !test_fade_ready(v)) || !thumbnail->texture
+         || retro_atomic_load_acquire_int(&thumbnail->status) != GFX_THUMBNAIL_STATUS_AVAILABLE) return 0;
+   if (native_gpu) return media_native_capture(&hash, -1) ? hash : 0;
+   return media_archive_upload_hash;
+}
+
 #include "shader_media_test.h"
 #include "win32_modal_test.h"
 #include "subtitle_media_test.h"
@@ -343,6 +363,14 @@ int main(int argc,char **argv)
    video=video_state_get_ptr();old_poke=video->poke;
    if(!native_gpu)
    { poke.load_texture=memory_texture;poke.unload_texture=memory_unload;video->poke=&poke; }
+   if (getenv("MEDIA_TEST_ARCHIVE_IMAGES"))
+   {
+#if defined(TEST_OZONE)
+      viewer->flags &= ~OZONE_FLAG_CURSOR_IN_SIDEBAR;
+#endif
+      CHECK("ZIP image navigation", media_archive_images(menu_st, argv[1], render, test_archive_picture));
+      goto media_test_done;
+   }
    config_get_ptr()->bools.menu_thumbnail_preview_audio = getenv("MEDIA_TEST_MODAL_MODE") != NULL
       || getenv("MEDIA_TEST_AUDIO_TRACKS") != NULL;
 #ifdef MEDIA_TEST_MUSIC

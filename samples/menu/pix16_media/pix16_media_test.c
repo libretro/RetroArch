@@ -9,6 +9,7 @@
 #include "../../../gfx/gfx_anim_preview.h"
 #include <time/rtime.h>
 #include <retro_timers.h>
+#include "../texture_media/archive_image_test.h"
 static unsigned failures, uploads;
 static bool native_gpu;
 static uint32_t background[320 * 240];
@@ -18,6 +19,7 @@ static uintptr_t memory_load(void *data, void *image, bool threaded, enum textur
 {
    const struct texture_image *img = (const struct texture_image*)image;
    (void)data; (void)threaded; (void)filter;
+   if (img) media_archive_upload_hash = media_archive_hash(img->pixels, (size_t)img->width * img->height * 4);
    return img && img->pixels && img->width && img->height ? ++uploads : 0;
 }
 static void memory_free(void *data, bool threaded, uintptr_t texture)
@@ -59,6 +61,15 @@ static int test_release(test_viewer_t *pix, unsigned x, unsigned y)
          MENU_INPUT_GESTURE_TAP, NULL, NULL, 0);
 }
 #include "../texture_media/external_settings_test.h"
+static uint32_t pix16_archive_picture(struct menu_state *menu_st)
+{
+   uint32_t hash = 0;
+   pix16_t *pix = (pix16_t*)menu_st->userdata;
+   if (retro_atomic_load_acquire_int(&pix->media_image.status) == GFX_THUMBNAIL_STATUS_MISSING) return UINT32_MAX;
+   if (!pix->media_active || !pix->media_image.texture) return 0;
+   if (native_gpu) return media_native_capture(&hash, -1) ? hash : 0;
+   return media_archive_upload_hash;
+}
 static bool ready(struct menu_state *menu_st)
 {
    pix16_t *pix = (pix16_t*)menu_st->userdata;
@@ -103,7 +114,7 @@ int main(int argc, char **argv)
    video = video_state_get_ptr();
    MENU_ENTRY_INITIALIZE(entry);
    CHECK("pix16 initialized", menu_st->driver_ctx && !strcmp(menu_st->driver_ctx->ident, "pix16"));
-   CHECK("external media admission includes pix16", menu_driver_media_can_open(argv[1]));
+   CHECK("external media admission includes pix16", getenv("MEDIA_TEST_ARCHIVE_IMAGES") || menu_driver_media_can_open(argv[1]));
    if (native_gpu) CHECK("requested video driver", media_native_video_driver_ready());
    if (failures) goto done;
    if (!native_gpu)
@@ -111,6 +122,11 @@ int main(int argc, char **argv)
       old_poke = video->poke;
       memset(&poke, 0, sizeof(poke)); if (old_poke) poke = *old_poke;
       poke.load_texture = memory_load; poke.unload_texture = memory_free; video->poke = &poke;
+   }
+   if (getenv("MEDIA_TEST_ARCHIVE_IMAGES"))
+   {
+      CHECK("ZIP image navigation", media_archive_images(menu_st, argv[1], render, pix16_archive_picture));
+      goto done;
    }
    config_get_ptr()->uints.gfx_thumbnails = 0;
    config_get_ptr()->bools.menu_thumbnail_preview_audio = getenv("MEDIA_TEST_AUDIO_TRACKS") != NULL || music;

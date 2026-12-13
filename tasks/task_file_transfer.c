@@ -14,6 +14,8 @@
  */
 
 #include <string.h>
+#include <file/file_path.h>
+#include <file/archive_file.h>
 #include <formats/data_transfer.h>
 #include <streams/data_transfer_file.h>
 #include <features/features_cpu.h>
@@ -174,6 +176,32 @@ static int task_file_transfer_iterate_parse(nbio_handle_t *nbio)
    return 0;
 }
 
+#ifdef HAVE_COMPRESSION
+static int64_t task_image_archive_read(void *user, uint8_t *dst, size_t bytes)
+{
+   return file_archive_entry_source_read((file_archive_entry_source_t*)user,
+         dst, (int64_t)bytes);
+}
+
+static void task_image_archive_close(void *user)
+{
+   file_archive_entry_source_close((file_archive_entry_source_t*)user);
+}
+
+static data_transfer_t *task_image_archive_open(const char *path)
+{
+   int64_t size = 0;
+   file_archive_entry_source_t *source = file_archive_entry_source_open(path, &size);
+   data_transfer_t *transfer = NULL;
+   if (!source) return NULL;
+   if (size > 0 && (uint64_t)size <= (size_t)-1)
+      transfer = data_transfer_open_source((size_t)size, task_image_archive_read, source);
+   if (transfer) data_transfer_set_release(transfer, task_image_archive_close);
+   else file_archive_entry_source_close(source);
+   return transfer;
+}
+#endif
+
 void task_file_load_handler(retro_task_t *task)
 {
    uint8_t flg;
@@ -185,7 +213,7 @@ void task_file_load_handler(retro_task_t *task)
          case NBIO_STATUS_INIT:
             if (nbio->path)
             {
-               /* Every path load travels the data_transfer prefix
+               /* Every path load travels the data_transfer
                 * spine: filestream/VFS routing, 64-bit lengths, the
                 * hardware guard behind avail, honest short reads.
                 *
@@ -220,7 +248,13 @@ void task_file_load_handler(retro_task_t *task)
                {
                   nbio_budget_t b;
                   task_nbio_slice_open(&b);
-                  nbio->xfer = data_transfer_open_prefix(nbio->path, 0);
+#ifdef HAVE_COMPRESSION
+                  if (BIT32_GET(nbio->status_flags, NBIO_FLAG_IMAGE_TASK)
+                        && path_contains_compressed_file(nbio->path))
+                     nbio->xfer = task_image_archive_open(nbio->path);
+                  else
+#endif
+                     nbio->xfer = data_transfer_open_prefix(nbio->path, 0);
                   task_nbio_slice_close(&b);
                }
                if (nbio->xfer)

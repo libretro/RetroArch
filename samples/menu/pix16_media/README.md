@@ -19,3 +19,7 @@ for native GPU import checks. GDI exercises software decode and composition.
 held-direction and previous/next transport checks. `MEDIA_TEST_REINIT=1`
 checks video context reset and pause restoration. Audio-track fixtures use
 `MEDIA_TEST_AUDIO_TRACKS=1` and a functioning audio device.
+
+`MEDIA_TEST_ARCHIVE_IMAGES=1` takes a ZIP fixture instead of a media file and
+checks decoded member pixels through next/previous navigation. The same shared
+regression runs with RGUI, Ozone, XMB and MaterialUI.

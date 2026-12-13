@@ -1961,7 +1961,7 @@ void gfx_thumbnail_request(
          if (gfx_thumbnail_get_path(path_data, thumbnail_id, &thumbnail_path))
          {
             /* Load thumbnail, if required */
-            if (path_is_valid(thumbnail_path))
+            if (path_contains_compressed_file(thumbnail_path) || path_is_valid(thumbnail_path))
             {
                gfx_thumbnail_tag_t *thumbnail_tag;
 
@@ -2102,7 +2102,7 @@ void gfx_thumbnail_request_file(
 
    /* Check if file path is valid */
    if (   (!file_path || !*file_path)
-       || !path_is_valid(file_path))
+       || (!path_contains_compressed_file(file_path) && !path_is_valid(file_path)))
       return;
 
    thumbnail->file_hash = gfx_thumbnail_file_hash(file_path);
@@ -3376,6 +3376,11 @@ bool gfx_thumbnail_set_content_image(
        && (image_texture_get_type(img_name) != IMAGE_TYPE_MP4))
       return false;
 
+   /* Streamed media in archives keeps its content-core load path. */
+   if ((path_is_compressed_file(img_dir) || path_contains_compressed_file(img_dir))
+         && path_is_media_type(img_name) != RARCH_CONTENT_IMAGE)
+      return false;
+
    /* Cache content image name */
    strlcpy(path_data->content_img,
             img_name, sizeof(path_data->content_img));
@@ -3386,8 +3391,12 @@ bool gfx_thumbnail_set_content_image(
          sizeof(path_data->content_label));
 
    /* Set file path */
-   fill_pathname_join_special(path_data->content_path,
-      img_dir, img_name, sizeof(path_data->content_path));
+   if (path_is_compressed_file(img_dir))
+      fill_pathname_join_delim(path_data->content_path,
+            img_dir, img_name, '#', sizeof(path_data->content_path));
+   else
+      fill_pathname_join_special(path_data->content_path,
+            img_dir, img_name, sizeof(path_data->content_path));
 
    /* Set core name to "imageviewer" */
    strlcpy_lit(path_data->content_core_name,

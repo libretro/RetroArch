@@ -257,6 +257,17 @@ static bool media_music_art_ready(struct menu_state *menu_st)
 #endif
 #include "../texture_media/music_media_test.h"
 
+#include "../texture_media/archive_image_test.h"
+static uint32_t media_archive_picture(struct menu_state *menu_st)
+{
+   rgui_t *rgui = (rgui_t*)menu_st->userdata;
+   thumbnail_t *image = &rgui->fs_thumbnail;
+   uint32_t hash = 0;
+   if (!(rgui->flags & RGUI_FLAG_SHOW_FULLSCREEN_THUMBNAIL) || !image->is_valid) return 0;
+   if (native_gpu) return media_native_capture(&hash, -1) ? hash : 0;
+   return media_archive_hash(image->data, (size_t)VIDEO_SCALE_W(image->dims) * VIDEO_SCALE_H(image->dims) * 2);
+}
+
 int main(int argc, char **argv)
 {
    struct menu_state *menu_st;
@@ -339,6 +350,12 @@ int main(int argc, char **argv)
    MENU_ENTRY_INITIALIZE((*entry));
    settings = config_get_ptr();
    settings->bools.menu_rgui_inline_thumbnails = false;
+   if (getenv("MEDIA_TEST_ARCHIVE_IMAGES"))
+   {
+      MEDIA_CHECK("ZIP image navigation", media_archive_images(menu_st, argv[1], media_render, media_archive_picture));
+      goto cleanup;
+   }
+
    settings->bools.menu_thumbnail_preview_audio = getenv("MEDIA_TEST_MODAL_MODE") != NULL
       || getenv("MEDIA_TEST_AUDIO_TRACKS") != NULL;
 #ifdef MEDIA_TEST_MUSIC
