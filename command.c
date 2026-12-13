@@ -2271,15 +2271,33 @@ static size_t command_name_len(const char *s)
    return n;
 }
 
+/* @arg past its leading spaces into @s, its trailing ones dropped: a
+ * name, or "" for none. False where it does not fit. */
+static bool command_arg_name(const char *arg, char *s, size_t len)
+{
+   size_t n;
+   while (arg && *arg == ' ')
+      arg++;
+   if ((n = strlcpy(s, arg ? arg : "", len)) >= len)
+      return false;
+   for (; n && s[n - 1] == ' '; n--)
+      s[n - 1] = '\0';
+   return true;
+}
+
 /* A checkpoint name: a letter, then letters, digits, "_", "-" and "."
- * - nothing a slot number, a STEPS list or a "|" could be read as. */
+ * - nothing a slot number, a STEPS list or a "|" could be read as, nor
+ * "none" or "unnamed", which STATE checkpoints answers with. */
 #define COMMAND_CHECKPOINT_NAME_RULE "a name of up to %u letters, " \
-   "digits, \"_\", \"-\" and \".\", starting with a letter"
+   "digits, \"_\", \"-\" and \".\", starting with a letter, other " \
+   "than none and unnamed"
 static bool command_checkpoint_name_valid(const char *s)
 {
    size_t n = command_name_len(s);
    return n && n <= COMMAND_CHECKPOINT_NAME_MAX
-         && ISALPHA((unsigned char)*s);
+         && ISALPHA((unsigned char)*s)
+         && !string_is_equal(s, "none")
+         && !string_is_equal(s, "unnamed");
 }
 
 /* The checkpoint kept as @name, "" being the unnamed one, or NULL; with
@@ -2424,13 +2442,13 @@ static bool command_checkpoint_state(command_t *cmd, const char *arg,
       bool rollback)
 {
    const char *name = rollback ? "ROLLBACK_STATE" : "CHECKPOINT_STATE";
+   char        cp[COMMAND_CHECKPOINT_NAME_MAX + 2];
    struct command_reply *r;
-   while (arg && *arg == ' ')
-      arg++;
-   if (arg && *arg && !command_checkpoint_name_valid(arg))
+   if (     !command_arg_name(arg, cp, sizeof(cp))
+         || (*cp && !command_checkpoint_name_valid(cp)))
    {
       command_reply_error(cmd, name, COMMAND_CHECKPOINT_NAME_RULE
-            ", or none", (unsigned)COMMAND_CHECKPOINT_NAME_MAX);
+            ", or no name", (unsigned)COMMAND_CHECKPOINT_NAME_MAX);
       return false;
    }
    if (core_session_pending())
@@ -2458,8 +2476,7 @@ static bool command_checkpoint_state(command_t *cmd, const char *arg,
       command_reply_error(cmd, name, "out of memory");
       return false;
    }
-   if (arg)
-      strlcpy(r->path, arg, sizeof(r->path));
+   strlcpy(r->path, cp, sizeof(r->path));
    r->state_loaded = rollback;
    r->start        = command_checkpoint_start;
    return command_reply_push(cmd, r);
@@ -2536,16 +2553,16 @@ static bool command_checkpoint_forget_start(struct command_reply *r)
 }
 
 /* FORGET_CHECKPOINT [name]: for a core whose states are too large to
- * keep nine of until the content closes. */
+ * keep them all until the content closes. */
 bool command_checkpoint_forget(command_t *cmd, const char *arg)
 {
+   char cp[COMMAND_CHECKPOINT_NAME_MAX + 2];
    struct command_reply *r;
-   while (arg && *arg == ' ')
-      arg++;
-   if (arg && *arg && !command_checkpoint_name_valid(arg))
+   if (     !command_arg_name(arg, cp, sizeof(cp))
+         || (*cp && !command_checkpoint_name_valid(cp)))
    {
       command_reply_error(cmd, "FORGET_CHECKPOINT",
-            COMMAND_CHECKPOINT_NAME_RULE ", or none",
+            COMMAND_CHECKPOINT_NAME_RULE ", or no name",
             (unsigned)COMMAND_CHECKPOINT_NAME_MAX);
       return false;
    }
@@ -2554,8 +2571,7 @@ bool command_checkpoint_forget(command_t *cmd, const char *arg)
       command_reply_error(cmd, "FORGET_CHECKPOINT", "out of memory");
       return false;
    }
-   if (arg)
-      strlcpy(r->path, arg, sizeof(r->path));
+   strlcpy(r->path, cp, sizeof(r->path));
    r->start = command_checkpoint_forget_start;
    return command_reply_push(cmd, r);
 }
@@ -7113,6 +7129,7 @@ bool command_dump_memory(command_t *cmd, const char *arg)
    char           path[PATH_MAX_LENGTH];
    char           reply[PATH_MAX_LENGTH + 64];
    char           why[128];
+   char           file[COMMAND_DUMP_NAME_MAX + 2];
    const char    *dir        = config_get_ptr()->paths.directory_screenshot;
    char          *end        = NULL;
    unsigned       address    = 0;
@@ -7134,11 +7151,10 @@ bool command_dump_memory(command_t *cmd, const char *arg)
             "from 1 to %u, and file <name>", COMMAND_DUMP_NBYTES_MAX);
       return false;
    }
-   for (arg = end + 6; *arg == ' '; arg++)
-      ;
    /* a name and nothing more: no directory, so nowhere but this one */
-   name_len = command_name_len(arg);
-   if (!name_len || name_len > COMMAND_DUMP_NAME_MAX || *arg == '.')
+   if (     !command_arg_name(end + 6, file, sizeof(file))
+         || !(name_len = command_name_len(file))
+         || name_len > COMMAND_DUMP_NAME_MAX || *file == '.')
    {
       command_reply_error(cmd, name, "a file name of up to %u letters, "
             "digits, \"_\", \"-\" and \".\", not starting with \".\": it "
@@ -7151,7 +7167,7 @@ bool command_dump_memory(command_t *cmd, const char *arg)
       command_reply_error(cmd, name, "no screenshot directory to write in");
       return false;
    }
-   fill_pathname_join_special(path, dir, arg, sizeof(path));
+   fill_pathname_join_special(path, dir, file, sizeof(path));
    if (!string_ends_with_size(path, ".bin", strlen(path), 4))
       strlcat(path, ".bin", sizeof(path));
 

@@ -744,7 +744,7 @@ the reason:
   Up to 8 names are kept; a ninth is refused, naming those kept, rather
   than one of them dropped for it, and a name taken again replaces its
   state. A name is a letter, then letters, digits, `_`, `-` or `.`, 16
-  at most. A rollback to a name not kept is refused with the names that
+  at most, other than `none` and `unnamed`. A rollback to a name not kept is refused with the names that
   are, and `STATE checkpoints` lists them, oldest first, with
   `, unnamed` after them where the unnamed one is kept too -
   `STATE checkpoints entry try, unnamed` - or `unnamed` alone where it
@@ -816,8 +816,8 @@ Every tool carries hints for the client:
   `LIST_PLAYLISTS`, `GET_PLAYLIST`, `READ_CORE_MEMORY`,
   `GET_MEMORY_MAP`);
 - **destructive**: can lose unsaved progress or data, or loads code
-  (`QUIT`, `RESET`, `STATE`, `REPLAY`, `WRITE_CORE_MEMORY`, `CORE`,
-  `LOAD_CONTENT`, `CLOSE_CONTENT`, `MENU`).
+  (`QUIT`, `RESET`, `STATE`, `REPLAY`, `WRITE_CORE_MEMORY`,
+  `DUMP_CORE_MEMORY`, `CORE`, `LOAD_CONTENT`, `CLOSE_CONTENT`, `MENU`).
 
 A tool that is not read-only states `destructiveHint`, true or false,
 since its default is true; a read-only one leaves it out, as it means
@@ -825,8 +825,8 @@ nothing there. `openWorldHint` is left at its default.
 
 `OPTION`, `INPUT` and `CORE_OPTION` are neither: they write, but only to
 the options and controls they list, and none of them loses progress.
-Nor is `DUMP_CORE_MEMORY`, which writes a file, only in the
-screenshot directory and only over a `.bin` file there.
+`DUMP_CORE_MEMORY` writes only in the screenshot directory and only
+over a `.bin` file there, but that file may be one it did not write.
 
 Most clients ask before running a destructive tool. Keep that on.
 

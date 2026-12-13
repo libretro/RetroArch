@@ -174,14 +174,15 @@ for n in ('RUN_FRAMES', 'INPUT', 'OPTION', 'GET_LOG',
           'REPLAY', 'STEPS', 'CORE'):
     check('tool %s listed' % n, n in names)
 # Reading memory writes nothing, so it stays read-only; the tool that
-# writes a file of it is another, and is not.
-hints = dict((t['name'], t.get('annotations', {}).get('readOnlyHint'))
+# writes a file of it is another, and is destructive, as it replaces a
+# .bin file of that name whatever wrote it.
+hints = dict((t['name'], t.get('annotations', {}))
              for t in msg['result']['tools']) if msg else {}
-check('READ_CORE_MEMORY is read-only and DUMP_CORE_MEMORY is not: %s %s'
-      % (hints.get('READ_CORE_MEMORY'), hints.get('DUMP_CORE_MEMORY')),
-      hints.get('READ_CORE_MEMORY') is True
-      and 'DUMP_CORE_MEMORY' in names
-      and hints.get('DUMP_CORE_MEMORY') is not True)
+check('READ_CORE_MEMORY is read-only and DUMP_CORE_MEMORY destructive: '
+      '%s %s' % (hints.get('READ_CORE_MEMORY'), hints.get('DUMP_CORE_MEMORY')),
+      hints.get('READ_CORE_MEMORY', {}).get('readOnlyHint') is True
+      and hints.get('DUMP_CORE_MEMORY', {}).get('readOnlyHint') is not True
+      and hints.get('DUMP_CORE_MEMORY', {}).get('destructiveHint') is True)
 # A family of hotkeys is one tool with a choice, not a tool apiece.
 for n in ('MENU_UP', 'DISK_NEXT', 'VIDEO_REINIT', 'SAVE_STATE_SLOT',
           'SET_INPUT', 'RELEASE_INPUT', 'GET_INPUT', 'GET_OPTION',
@@ -806,6 +807,15 @@ check('STATE forget with no name frees the unnamed one: '
 msg, t, _ = call(1046, 'STATE', {'action': 'rollback'})
 check('so there is none to roll back to: ' + (t or '').strip(),
       msg and msg['result']['isError'])
+# STATE checkpoints answers with these, so neither can be a name
+for i, bad in enumerate(('none', 'unnamed')):
+    msg, t, _ = call(1055 + i, 'STATE', {'action': 'checkpoint', 'name': bad})
+    check('the name %s is refused: %s' % (bad, (t or '').strip()),
+          msg and msg['result']['isError'])
+msg, t, _ = call(1057, 'STATE', {'action': 'forget', 'name': 'ninth  '})
+check('spaces after a name are dropped: ' + (t or '').strip(),
+      msg and not msg['result']['isError']
+      and (t or '').strip() == 'STATE forget ninth')
 
 # DUMP_CORE_MEMORY: the bytes raw in the screenshot directory as a
 # .bin file, the answer where and how many, and a name used again
@@ -836,6 +846,11 @@ short = os.path.join(shotdir, 'short.bin')
 check('a range memory ends in is written short: %s' % sc,
       sc.get('wrote') == 2 and os.path.getsize(short) == 2)
 os.remove(short)
+msg, t, _ = call(1058, 'DUMP_CORE_MEMORY', {'address': '1000', 'bytes': 2,
+                                             'file': 'ram  '})
+sc = msg and msg['result'].get('structuredContent') or {}
+check('spaces after a file name are dropped: %s' % sc,
+      sc.get('file') == dump)
 for i, bad in enumerate(('../ram', '.ram', 'a/b', 'a b')):
     msg, t, _ = call(1051 + i, 'DUMP_CORE_MEMORY',
                      {'address': '1000', 'bytes': 2, 'file': bad})
