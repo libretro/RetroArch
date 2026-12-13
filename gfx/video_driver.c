@@ -30,9 +30,6 @@
 #include <retro_math.h>
 #include <memalign.h>
 #include <retro_timers.h>
-#ifdef HAVE_THREADS
-#include <rthreads/retro_eventcount.h>
-#endif
 #include <time/rtime.h>
 
 #ifdef HAVE_CONFIG_H
@@ -13835,7 +13832,6 @@ void video_driver_scanline_init(void)
          VIDEO_SCALE_W(dims), VIDEO_SCALE_H(dims));
    video_st->scanline[SCANLINE_TARGET] = 0;
    video_st->scanline[SCANLINE_HOLD]   = 0;
-   video_st->scanline[SCANLINE_BIAS]   = 0;
 }
 
 /* The beam position through the display server; a server without
@@ -13921,117 +13917,77 @@ VIDEO_NOINLINE static void video_driver_scanline_before_frame(video_driver_state
    video_st->scanline[SCANLINE_HOLD]   = scanline_hold;
 }
 
-#if defined(HAVE_THREADS) && !defined(RETRO_DISABLE_HOST_CLOCK)
-/* What the beam wait blocks on. Nothing notifies it: the wait is for a
- * time, the beam's, and a mid-frame line has no event of its own.
- * 1 ready, -1 no precise bounded wait here, 0 not tried. */
-static retro_eventcount_t video_scanline_ec;
-static int8_t video_scanline_ec_state;
-
-static bool video_driver_scanline_wait_ready(void)
-{
-   if (video_scanline_ec_state)
-      return video_scanline_ec_state > 0;
-   video_scanline_ec_state = -1;
-   if (!retro_eventcount_init(&video_scanline_ec))
-      return false;
-   /* A wait that ends on the 15.6 ms tick would land the next frame
-    * anywhere; no wait at all is the same latency as Scanline Sync off */
-   if (!retro_eventcount_timeout_precise())
-   {
-      RARCH_WARN("[Video] Scanline Sync needs a precise timer (Windows 10 1803 or later); it will not wait.\n");
-      retro_eventcount_free(&video_scanline_ec);
-      return false;
-   }
-   video_scanline_ec_state = 1;
-   return true;
-}
-#endif
-
-/* Holds the start of the next frame until the beam reaches the target.
- * Not by polling the beam: it is read once, the time to the target is
- * worked out from the line period, and one bounded wait covers it. The
- * beam is read again on waking, and how far off the wake was feeds a
- * running bias, so the timer's lateness is corrected on average. The
- * core's own run time varies after this anyway, which no per-line
- * accuracy here would reach. */
 VIDEO_NOINLINE static void video_driver_scanline_after_frame(video_driver_state_t *video_st,
       uint16_t frame_time_target,
       uint16_t core_run_time)
 {
-#if defined(HAVE_THREADS) && !defined(RETRO_DISABLE_HOST_CLOCK)
-   int32_t lines_left;
-   int16_t scanline_wake;
-   int16_t scanline_bias    = (int16_t)video_st->scanline[SCANLINE_BIAS];
+   retro_time_t deadline    = 0;
+   retro_perf_tick_t mark;
+   retro_perf_tick_t span;
    uint16_t scanline_target = video_st->scanline[SCANLINE_TARGET];
    uint16_t scanline_active = video_st->scanline[SCANLINE_ACTIVE];
-   uint16_t scanline_total  = video_st->scanline[SCANLINE_TOTAL];
-   int16_t scanline;
-   (void)core_run_time;
+   int16_t scanline_last    = -1;
+   int16_t scanline         = 0;
+   uint8_t wraps            = 0;
+   bool wait                = (scanline_target) ? true : false;
 
    /* Invalid target skips wait */
    if (     !frame_time_target
          || !scanline_target
          || !scanline_active
-         || scanline_total < scanline_active
-         || scanline_target >= scanline_active
-         || !video_driver_scanline_wait_ready())
+         || scanline_target >= scanline_active)
       return;
 
-   /* Disable if unsupported */
-   if ((scanline = video_driver_scanline_get()) < 0)
+   /* Use CPU friendlier sleep as much as possible with a safe headroom,
+    * but at least 1ms is required to push next wait to the next frame */
+   if (wait)
    {
-      video_st->scanline[SCANLINE_TARGET] = 0;
-      return;
+      int8_t sleep = (frame_time_target > core_run_time)
+            ? ((frame_time_target - core_run_time) / 1000) - (frame_time_target / 4000)
+            : 1;
+
+      sleep = (sleep < 1) ? 1 : sleep;
+      retro_sleep(sleep);
    }
 
-   /* Never wait for a missed target */
-   if (scanline >= scanline_target)
-   {
-      video_st->scanline[SCANLINE_TARGET] = scanline;
-      return;
-   }
+   /* Lockup prevention: a frame's time from here, held against marks;
+    * against the clock while a mark's rate is not known */
+   span = CPU_FEATURES_USEC_TO_MARK(frame_time_target);
+   mark = CPU_FEATURES_MARK();
+   if (!span)
+      deadline = cpu_features_get_time_usec() + frame_time_target;
 
-   /* Under a frame's time by construction: fewer lines than the total */
-   lines_left = (int32_t)scanline_target - scanline - scanline_bias;
-   if (lines_left > 0)
+   while (wait)
    {
-      int key = retro_eventcount_prepare_wait(&video_scanline_ec);
-      retro_eventcount_commit_wait_deadline(&video_scanline_ec, key,
-            (int64_t)lines_left * frame_time_target / scanline_total);
-   }
+      scanline = video_driver_scanline_get();
 
-   if ((scanline_wake = video_driver_scanline_get()) < 0)
-   {
-      video_st->scanline[SCANLINE_TARGET] = 0;
-      return;
-   }
+      /* Disable if unsupported */
+      if (scanline < 0)
+      {
+         scanline = 0;
+         break;
+      }
 
-   /* Lines late (negative: early), past a wrap through vblank too, a
-    * quarter of it into the bias each frame, bounded so one stall
-    * cannot throw the next frames far off */
-   {
-      int32_t late = (int32_t)((scanline_wake >= scanline)
-            ? scanline_wake : scanline_wake + scanline_total)
-            - scanline_target;
-      int32_t bias = scanline_bias + late / 4;
-      int32_t cap  = scanline_active / 8;
-      if (bias >  cap)
-         bias =  cap;
-      if (bias < -cap)
-         bias = -cap;
-      video_st->scanline[SCANLINE_BIAS] = (uint16_t)(int16_t)bias;
+      /* Never wait for a missed target */
+      if (scanline >= scanline_target)
+      {
+         wait = false;
+         break;
+      }
+
+      /* The beam wrapped: it went back above the target */
+      if (scanline < scanline_last && ++wraps > 1)
+         break;
+      scanline_last = scanline;
+
+      if (span
+            ? (CPU_FEATURES_MARK() - mark >= span)
+            : (cpu_features_get_time_usec() >= deadline))
+         break;
    }
 
    /* Store effective scanline for averaging */
-   video_st->scanline[SCANLINE_TARGET] = scanline_wake;
-#else
-   /* Without a bounded wait there is nothing to hold the frame on
-    * except a sleep, so Scanline Sync does not wait here */
-   (void)video_st;
-   (void)frame_time_target;
-   (void)core_run_time;
-#endif
+   video_st->scanline[SCANLINE_TARGET] = scanline;
 }
 
 #ifdef HAVE_OPENXR

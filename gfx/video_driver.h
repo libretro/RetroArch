@@ -244,8 +244,6 @@ enum video_driver_scanline
    SCANLINE_OFFSET,
    SCANLINE_TOTAL,
    SCANLINE_HOLD,
-   /* Lines the timed wait wakes late by, on average: an int16_t */
-   SCANLINE_BIAS,
    SCANLINE_LAST
 };
 
