@@ -211,7 +211,7 @@ check('the rows commands declare an outputSchema: %d' % len(schemas),
 # input schema: that is context a client pays for before it does
 # anything, 12462 bytes at 30 tools, held under 15000. Titles,
 # annotations and output schemas are for the client and cost the model
-# nothing, so the whole list has a looser ceiling, 25000 (22387 now),
+# nothing, so the whole list has a looser ceiling, 25000 (24972 now),
 # and the 1800 on each tool catches prose an average would not.
 seen = sum(len(json.dumps({'name': t['name'],
                            'description': t.get('description', ''),
@@ -674,7 +674,13 @@ check('GET_MEMORY_MAP lists its regions',
           .get('rows', [])) == 2)
 msg, t, _ = call(276, 'READ_CORE_MEMORY', {'address': '1000', 'bytes': 4})
 sc = msg and msg['result'].get('structuredContent') or {}
-check('READ_CORE_MEMORY is a record: %s' % sc,
+check('READ_CORE_MEMORY is a record, with the region it read: %s' % sc,
+      sc == {'address': '1000', 'bytes': '00 01 02 03',
+             'region': '1000', 'space': 'ram'})
+msg, t, _ = call(2760, 'READ_CORE_MEMORY', {'address': '1000', 'bytes': 4,
+                                             'region': 'off'})
+sc = msg and msg['result'].get('structuredContent') or {}
+check('region off leaves it out: %s' % sc,
       sc == {'address': '1000', 'bytes': '00 01 02 03'})
 msg, t, _ = call(277, 'READ_CORE_MEMORY', {'address': '101e', 'bytes': 4})
 sc = msg and msg['result'].get('structuredContent') or {}
@@ -690,8 +696,23 @@ msg, t, _ = call(290, 'READ_CORE_MEMORY', {'address': '1000', 'bytes': 2,
 sc = msg and msg['result'].get('structuredContent') or {}
 check('several ranges in one read: %s' % sc,
       sc.get('address') == '1000' and sc.get('ranges') == [
-          {'address': '1000', 'bytes': '00 01'},
-          {'address': '1010', 'bytes': '10'}])
+          {'address': '1000', 'bytes': '00 01', 'region': '1000',
+           'space': 'ram'},
+          {'address': '1010', 'bytes': '10', 'region': '1010',
+           'space': 'ram'}])
+msg, t, _ = call(2900, 'READ_CORE_MEMORY', {'address': '1000', 'bytes': 2,
+                                             'more': '20000 1 1010 1'})
+sc = msg and msg['result'].get('structuredContent') or {}
+rs = sc.get('ranges') or [{}, {}, {}]
+check('a range nothing maps says so, and the rest answer: %s' % sc,
+      not msg['result']['isError'] and len(rs) == 3
+      and rs[0].get('bytes') == '00 01'
+      and rs[1].get('bytes', '').startswith('-1 ')
+      and 'region' not in rs[1] and rs[2].get('bytes') == '10')
+msg, t, _ = call(2901, 'READ_CORE_MEMORY', {'address': '20000', 'bytes': 1,
+                                             'more': '30000 1'})
+check('none that anything maps is an error: ' + (t or '').strip(),
+      msg and msg['result']['isError'] and '30000' not in (t or ''))
 msg, t, _ = call(291, 'RUN_UNTIL', {'address': '1005 - 1006',
                                     'condition': '==', 'value': -1})
 sc = msg and msg['result'].get('structuredContent') or {}
@@ -898,7 +919,8 @@ check('a core with no map lists the RAM it hands over: %s'
 msg, t, _ = call(281, 'READ_CORE_MEMORY', {'address': 'e', 'bytes': 4})
 sc = msg and msg['result'].get('structuredContent') or {}
 check('and reads it, across into save RAM: %s' % sc,
-      sc == {'address': 'e', 'bytes': '0E 0F 10 11'})
+      sc == {'address': 'e', 'bytes': '0E 0F 10 11', 'region': '0',
+             'space': 'core'})
 msg, t, _ = call(282, 'WATCH', {'watches': 'f 7'})
 check('WATCH watches it: ' + (t or '').strip().replace('\n', ' | '),
       msg and not msg['result']['isError'])

@@ -460,10 +460,40 @@ int main(int argc, char **argv)
    CHECK(command_read_memory(&cmd,"101e 4  1000 1 ")
          && !strcmp(reply,"READ_CORE_MEMORY 101e 1E 1F\nTRUNCATED 2\n"
             "READ_CORE_MEMORY 1000 00\n"));
-   /* one nothing maps is the answer, alone */
+   /* one nothing maps says so on its line, and the rest still answer */
    reply[0]=0;
-   CHECK(!command_read_memory(&cmd,"1000 1 20000 1")
-         && !strncmp(reply,"READ_CORE_MEMORY 20000 -1",25));
+   CHECK(command_read_memory(&cmd,"1000 1 20000 1 1010 1")
+         && !strncmp(reply,"READ_CORE_MEMORY 1000 00\n"
+            "READ_CORE_MEMORY 20000 -1",49)
+         && strstr(reply,"\nREAD_CORE_MEMORY 1010 10\n"));
+   /* none that anything maps is the first one's line alone, an error */
+   reply[0]=0;
+   CHECK(!command_read_memory(&cmd,"20000 1 30000 1")
+         && !strncmp(reply,"READ_CORE_MEMORY 20000 -1",25)
+         && !strstr(reply,"30000"));
+   cmd.error=false;
+   /* |on names the region each range's first byte was read from, and
+    * its address space; |off, and nothing, leave the lines as they
+    * were */
+   reply[0]=0;
+   CHECK(command_read_memory(&cmd,"100e 4 1010 1|on")
+         && !strcmp(reply,"READ_CORE_MEMORY 100e 0E 0F 10 11\n"
+            "REGION 1000\nSPACE ram\n"
+            "READ_CORE_MEMORY 1010 10\n"
+            "REGION 1010\nSPACE ram\n"));
+   reply[0]=0;
+   CHECK(command_read_memory(&cmd,"101e 4|on")
+         && !strcmp(reply,"READ_CORE_MEMORY 101e 1E 1F\nTRUNCATED 2\n"
+            "REGION 1010\nSPACE ram\n"));
+   reply[0]=0;
+   CHECK(command_read_memory(&cmd,"1000 1|off")
+         && !strcmp(reply,"READ_CORE_MEMORY 1000 00\n"));
+   reply[0]=0;
+   CHECK(!command_read_memory(&cmd,"1000 1|yes")
+         && strstr(reply,"READ_CORE_MEMORY ERROR"));
+   cmd.error=false; reply[0]=0;
+   CHECK(!command_read_memory(&cmd,"|on")
+         && strstr(reply,"READ_CORE_MEMORY ERROR"));
    cmd.error=false; reply[0]=0;
    CHECK(!command_read_memory(&cmd,"1000 1 zz")
          && strstr(reply,"READ_CORE_MEMORY ERROR"));
@@ -494,8 +524,9 @@ int main(int argc, char **argv)
          && !strcmp(reply,"READ_CORE_MEMORY 1001 0F 10\n"
             "READ_CORE_MEMORY 1010 10 11 12\n"));
    reply[0]=0; lend_in_place=false;
-   CHECK(!command_read_memory(&cmd,"1000 1 20000 1") && lend_in_place
-         && !strncmp(reply,"READ_CORE_MEMORY 20000 -1",25));
+   CHECK(!command_read_memory(&cmd,"20000 1 30000 1") && lend_in_place
+         && !strncmp(reply,"READ_CORE_MEMORY 20000 -1",25)
+         && !strstr(reply,"30000"));
    cmd.error=false; reply[0]=0; lend_in_place=false;
    CHECK(command_get_memory_map(&cmd,"") && lend_in_place
          && !strncmp(reply,"1000\t10\t1ff0\t0\tsystem\t",22));
@@ -796,6 +827,41 @@ int main(int argc, char **argv)
       CHECK(command_run_frames(&cmd,"1"));
       runloop_iterate();
       CHECK(!strcmp(reply,"RUN_FRAMES 1\none\t1003\t51\ntwo\t1002\t34\n"));
+      /* GET_MEMORY_MAP says which regions are not to be trusted as
+       * listed: a mirror whose select leaves the high bits out answers
+       * for the region above it, and a region with no select and a
+       * length that is no power of two is one the frontend cannot
+       * prepare. The masks are cut to 32 bits. */
+      {
+         static uint8_t low[16], high[16], odd[24];
+         struct retro_memory_descriptor bad[3];
+         struct retro_memory_map bmap;
+         memset(bad,0,sizeof(bad));
+         bad[0].ptr=low; bad[0].len=sizeof(low); bad[0].select=0xF0;
+         bad[0].flags=RETRO_MEMDESC_SYSTEM_RAM;
+         bad[1].ptr=high; bad[1].len=sizeof(high);
+         bad[1].start=0x80000000; bad[1].select=~(size_t)0xF;
+         bad[1].flags=RETRO_MEMDESC_VIDEO_RAM; bad[1].addrspace="VRAM";
+         bad[2].ptr=odd; bad[2].len=sizeof(odd); bad[2].start=0x4000;
+         bmap.descriptors=bad; bmap.num_descriptors=3;
+         CHECK(runloop_environment_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS,&bmap));
+         reply[0]=0;
+         CHECK(command_get_memory_map(&cmd,"")
+               && !strncmp(reply,"0\t10\tf0\tffffff00\tsystem\trw\tlittle\t\n"
+                  "80000000\t10\tfffffff0\t0\tvideo\trw\tlittle\tVRAM\t"
+                  "hidden: 80000000 reads region 0\n"
+                  "4000\t18\t0\t0\tother\trw\tlittle\t\tmalformed: ",
+                  strlen("0\t10\tf0\tffffff00\tsystem\trw\tlittle\t\n"
+                  "80000000\t10\tfffffff0\t0\tvideo\trw\tlittle\tVRAM\t"
+                  "hidden: 80000000 reads region 0\n"
+                  "4000\t18\t0\t0\tother\trw\tlittle\t\tmalformed: ")));
+         /* and the read says the same of the bytes it gave */
+         high[0]=0x77; low[0]=0x11;
+         reply[0]=0;
+         CHECK(command_read_memory(&cmd,"80000000 1|on")
+               && !strcmp(reply,"READ_CORE_MEMORY 80000000 11\nREGION 0\n"));
+         CHECK(runloop_environment_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS,&map));
+      }
    }
    reply[0]=0;
    CHECK(command_watch(&cmd,"one off") && !strcmp(reply,"two\t1002\t34\n"));

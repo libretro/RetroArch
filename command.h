@@ -1048,6 +1048,8 @@ static const struct cmd_param cmd_params_read_memory[] = {
    { "more", "Further ranges in the same request, as address and byte "
       "count pairs: \"4a2 18 568 18\". Each answers a line, given as "
       "ranges.", CMD_PARAM_STRING, false, NULL, NULL, NULL },
+   { "region", "off: leave out the region each range was read from.",
+      CMD_PARAM_STRING, false, "|", "on|off", "on" },
    { NULL }
 };
 static const struct cmd_param cmd_params_dump_memory[] = {
@@ -1219,6 +1221,7 @@ static const struct cmd_column cmd_cols_memory[] = {
    { "access", "rw, ro, or none where the core exposes none." },
    { "order", "big or little." },
    { "space", "What the core calls the address space, or empty." },
+   { "problem", "Malformed, or hidden by an earlier region." },
    { NULL }
 };
 
@@ -1295,7 +1298,7 @@ static const struct cmd_rows cmd_rows_playlists = { cmd_cols_playlist, cmd_trail
 /* the values, where given, are last and take whatever is left */
 static const struct cmd_rows cmd_rows_core_option =
    { cmd_cols_core_option, NULL, 3, 3 };
-static const struct cmd_rows cmd_rows_memory    = { cmd_cols_memory, NULL, 7, 0 };
+static const struct cmd_rows cmd_rows_memory    = { cmd_cols_memory, NULL, 7, 8 };
 static const struct cmd_rows cmd_rows_entries   = { cmd_cols_entry, cmd_trailers_page, 1, 0 };
 static const struct cmd_rows cmd_rows_input     = { cmd_cols_input, NULL, 0, 0 };
 static const struct cmd_rows cmd_rows_watch     = { cmd_cols_watch, NULL, 0, 0 };
@@ -1318,11 +1321,15 @@ static const struct cmd_column cmd_cols_status[] = {
 static const struct cmd_rows cmd_rows_status    = { cmd_cols_status, NULL, 0, 1, " ," };
 static const struct cmd_column cmd_cols_read[] = {
    { "address", "Where the bytes were read, in hexadecimal." },
-   { "bytes", "The bytes, in hexadecimal, separated by spaces." },
+   { "bytes", "The bytes, in hexadecimal, separated by spaces; -1 "
+      "and why where nothing maps it." },
    { NULL }
 };
 static const struct cmd_trailer cmd_trailers_read[] = {
    { "TRUNCATED", "truncated", "read", "Bytes read, short of those asked." },
+   { "REGION", NULL, "region", "The region read from, by its "
+      "GET_MEMORY_MAP start.", false, true },
+   { "SPACE", NULL, "space", "Its address space.", false, true },
    { NULL }
 };
 static const struct cmd_rows cmd_rows_read      = { cmd_cols_read, cmd_trailers_read, 0, 0, " ", "ranges" };
@@ -1400,7 +1407,7 @@ static const struct cmd_action_map action_map[] = {
    { "READ_CORE_RAM",    command_read_ram,         "<address> <number of bytes>", "Read bytes from core memory at an achievement address (needs a game with achievements).", CMD_INFO_READ_ONLY | CMD_INFO_NO_TOOL, cmd_params_read },
    { "WRITE_CORE_RAM",   command_write_ram,        "<address> <byte1> <byte2> ...", "Write bytes to core memory at an achievement address (needs a game with achievements).", CMD_INFO_DESTRUCTIVE | CMD_INFO_NO_TOOL, cmd_params_write },
 #endif
-   { "READ_CORE_MEMORY", command_read_memory,      "<address> <number of bytes> [<address> <number of bytes>]...", "Read bytes from core memory at a system address. Answers with the address and the bytes, in hexadecimal; a line for each range asked.", CMD_INFO_READ_ONLY, cmd_params_read_memory, &cmd_rows_read },
+   { "READ_CORE_MEMORY", command_read_memory,      "<address> <number of bytes> [<address> <number of bytes>]...[|on]", "Read bytes from core memory at a system address. Answers with the address and the bytes, in hexadecimal; a line for each range asked.", CMD_INFO_READ_ONLY, cmd_params_read_memory, &cmd_rows_read },
    { "DUMP_CORE_MEMORY", command_dump_memory,      "<address> <number of bytes> file <name>", "Write bytes from core memory to a .bin file in the screenshot directory, raw, for a block too large to read: a level's map, a whole bank. Answers with the file's path and how many bytes it holds.", CMD_INFO_DESTRUCTIVE, cmd_params_dump_memory, &cmd_rows_dump },
    { "GET_MEMORY_MAP",   command_get_memory_map,   "No argument", "The core's memory map: start, length, select and disconnect in hexadecimal, as READ_CORE_MEMORY takes them. A core with none lists the RAM it hands over, in space core: system RAM from 0, save RAM after.", CMD_INFO_READ_ONLY, NULL, &cmd_rows_memory },
    { "WRITE_CORE_MEMORY",command_write_memory,     "<address> <byte1> <byte2> ...", "Write bytes to core memory at a system address. Answers with the address and how many bytes were written.", CMD_INFO_DESTRUCTIVE, cmd_params_write },

@@ -3759,6 +3759,10 @@ struct command_mem
    struct command_ram_block   blocks[2];
    bool                       asked;
    bool                       any;
+   /* The region the last lookup to find one read: its first address,
+    * and its address space, "" where the core names none. */
+   size_t                     start;
+   const char                *space;
 };
 
 #define COMMAND_MEM_INIT(m) \
@@ -6706,6 +6710,8 @@ static uint8_t *command_memory_get_pointer(struct command_mem *m,
          {
             *max_bytes = (unsigned int)(blocks[n].start + blocks[n].size
                   - address);
+            m->start   = blocks[n].start;
+            m->space   = "core";
             return blocks[n].data + (address - blocks[n].start);
          }
       if (m->any)
@@ -6728,6 +6734,8 @@ static uint8_t *command_memory_get_pointer(struct command_mem *m,
       else
       {
          *max_bytes = (unsigned int)(desc->len - offset);
+         m->start   = desc->start;
+         m->space   = desc->addrspace ? desc->addrspace : "";
          return (uint8_t*)desc->ptr + desc->offset + offset;
       }
    }
@@ -6757,7 +6765,51 @@ static void command_hex(char *s, size_t v)
  * the first system address READ_CORE_MEMORY takes in it, its length,
  * its select and disconnect masks (all hexadecimal), what it holds
  * (system, save, video or other), rw, ro, or none when nothing backs
- * it, its byte order, and its address space name. */
+ * it, its byte order, and its address space name. The masks are cut to
+ * the 32 bits an address a command takes can have.
+ *
+ * A ninth field follows on a region a client should not trust as it is
+ * listed: one the frontend could not prepare - "malformed: ..." - or
+ * one whose first or last address an earlier region answers for -
+ * "hidden: 80000000 reads region 0" - which a mirror with too few bits
+ * in its select does to every region above it. */
+static const char *command_memory_map_problem(
+      const rarch_memory_map_t *mmap, unsigned i, char *s, size_t len)
+{
+   const struct retro_memory_descriptor *d = &mmap->descriptors[i];
+   size_t at[2];
+   unsigned k;
+
+   if (!d->select && (!d->len || (d->len & (d->len - 1))))
+      return "malformed: no select, and a length that is not a power "
+         "of two";
+   if (d->select && (d->start & ~d->select))
+      return "malformed: start has bits outside select";
+   if (!d->len)
+      return NULL;
+   /* the last address is start + len - 1 only where no bit between is
+    * left out */
+   at[0] = d->start;
+   at[1] = d->disconnect ? d->start : d->start + d->len - 1;
+   for (k = 0; k < 2; k++)
+   {
+      size_t off;
+      const struct retro_memory_descriptor *f;
+      char a[24], b[24];
+      if ((at[k] >> 16) >> 16)
+         continue;
+      f = memdesc_find(mmap->descriptors, mmap->num_descriptors,
+            at[k], &off);
+      if (!f || f >= d)
+         continue;
+      command_hex(a, at[k]);
+      command_hex(b, f->start);
+      snprintf(s, len, "hidden: %s reads region %s", a, b);
+      return s;
+   }
+   return NULL;
+}
+
 bool command_get_memory_map(command_t *cmd, const char *arg)
 {
    unsigned i;
@@ -6815,17 +6867,20 @@ bool command_get_memory_map(command_t *cmd, const char *arg)
                          : "other";
       const char *access = !d->ptr ? "none"
                          : (d->flags & RETRO_MEMDESC_CONST) ? "ro" : "rw";
-      char start[24], len[24], sel[24], disc[24];
+      char start[24], len[24], sel[24], disc[24], why[80];
+      const char *problem = command_memory_map_problem(mmap, i, why,
+            sizeof(why));
       int n;
       command_hex(start,      d->start);
       command_hex(len,        d->len);
-      command_hex(sel,        d->select);
-      command_hex(disc,       d->disconnect);
+      command_hex(sel,        d->select     & 0xFFFFFFFFUL);
+      command_hex(disc,       d->disconnect & 0xFFFFFFFFUL);
       n = snprintf(reply + _len, COMMAND_LIST_REPLY_MAX + 1 - _len,
-            "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+            "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s%s%s\n",
             start, len, sel, disc, kind, access,
             (d->flags & RETRO_MEMDESC_BIGENDIAN) ? "big" : "little",
-            d->addrspace ? d->addrspace : "");
+            d->addrspace ? d->addrspace : "",
+            problem ? "\t" : "", problem ? problem : "");
       if (n < 0 || (size_t)n >= COMMAND_LIST_REPLY_MAX + 1 - _len)
       {
          if (!lent)
@@ -6915,11 +6970,18 @@ bool command_get_status(command_t *cmd, const char* arg)
    return true;
 }
 
-/* READ_CORE_MEMORY <address> <bytes> [<address> <bytes>]...
+/* READ_CORE_MEMORY <address> <bytes> [<address> <bytes>]...[|on]
  *
  * Each range a line of its own, in the order asked, so the arrays a
  * step needs - positions, health - are one request rather than one
- * apiece. Where nothing maps one, that line alone is the answer. */
+ * apiece. Where nothing maps a range its line says so, as it always
+ * has, and the others still answer; where nothing maps any of them,
+ * the first one's line alone is the answer, and an error.
+ *
+ * With |on, each range that was read is followed by the region its
+ * first byte came from - "REGION 7e0000", and "SPACE OAM" where the
+ * core names its address space - so a read that a mirror answered in
+ * another region's place shows. */
 #define COMMAND_READ_RANGES_MAX 16
 
 bool command_read_memory(command_t *cmd, const char *arg)
@@ -6937,6 +6999,8 @@ bool command_read_memory(command_t *cmd, const char *arg)
    unsigned int address               = -1;
    size_t _len                        = 0;
    unsigned int max_bytes             = 0;
+   unsigned int failed                = 0;
+   bool regions                       = false;
    bool lent;
    struct command_mem mem;
 
@@ -6945,6 +7009,19 @@ bool command_read_memory(command_t *cmd, const char *arg)
    {
       char *end       = NULL;
       unsigned long num;
+      /* the ranges end on whether to name their regions */
+      if (*arg == '|' && nranges)
+      {
+         if (string_is_equal(arg + 1, "on"))
+            regions = true;
+         else if (!string_is_equal(arg + 1, "off"))
+         {
+            command_reply_error(cmd, "READ_CORE_MEMORY",
+                  "on or off after the |");
+            return false;
+         }
+         break;
+      }
       if (nranges >= COMMAND_READ_RANGES_MAX)
       {
          command_reply_error(cmd, "READ_CORE_MEMORY",
@@ -6981,8 +7058,9 @@ bool command_read_memory(command_t *cmd, const char *arg)
       return false;
    }
 
-   /* Ensure large enough to return all requested bytes or an error message */
-   alloc_size = 96 * nranges + total * 3;
+   /* Ensure large enough to return all requested bytes, with the lines
+    * that follow a range, or an error message */
+   alloc_size = 224 * nranges + total * 3;
    reply      = command_reply_alloc(cmd, alloc_size, &lent);
 
    if (!reply)
@@ -7004,8 +7082,11 @@ bool command_read_memory(command_t *cmd, const char *arg)
                   0, reply_at, alloc_size - (size_t)(reply_at - reply))))
       {
          char         why[128];
-         char        *end  = reply_at;
-         unsigned int read = 0;
+         char         start[24];
+         char        *end   = reply_at;
+         unsigned int read  = 0;
+         const char  *space = mem.space;
+         command_hex(start, mem.start);
          /* on into the region that follows, as a core that splits its RAM
           * maps it; where nothing maps the rest, how much was read */
          while (data)
@@ -7025,18 +7106,32 @@ bool command_read_memory(command_t *cmd, const char *arg)
          if (read < nbytes)
             end += snprintf(end, alloc_size - (size_t)(end - reply),
                   "TRUNCATED %u\n", read);
+         if (regions)
+         {
+            end += snprintf(end, alloc_size - (size_t)(end - reply),
+                  "REGION %s\n", start);
+            if (*space)
+               end += snprintf(end, alloc_size - (size_t)(end - reply),
+                     "SPACE %.63s\n", space);
+         }
          _len                 = (size_t)(end - reply);
       }
       else
       {
          /* command_memory_get_pointer() has put the reason in the reply,
-          * in the form line clients have always read: this range's line
-          * alone */
-         _len                 = strlen(line);
-         memmove(reply, line, _len + 1);
-         cmd->error           = true;
-         break;
+          * in the form line clients have always read */
+         _len                += strlen(line);
+         failed++;
       }
+   }
+   /* nothing was read: the first range's line alone, as one range's
+    * has always been */
+   if (failed == nranges)
+   {
+      const char *eol = (const char*)memchr(reply, '\n', _len);
+      if (eol)
+         _len          = (size_t)(eol - reply) + 1;
+      cmd->error       = true;
    }
 
    cmd->replier(cmd, reply, _len);
