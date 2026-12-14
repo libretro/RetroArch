@@ -13209,9 +13209,10 @@ static void general_write_handler(rarch_setting_t *setting)
             ? &reinit_flags : NULL);
 }
 
-/* State Slot's range ends at the last slot Slot Size allows; a
- * selected slot past it moves to that last slot. An auto-indexed slot
- * counts on past the limit by design and is left alone. */
+/* State Slot's range ends at the last slot Limit Slots and Slot Size
+ * allow; a selected slot past it moves to that last slot. An
+ * auto-indexed slot counts on past the limit by design and is left
+ * alone. Both rows call this. */
 static void savestate_slot_size_change_handler(rarch_setting_t *setting)
 {
    settings_t *settings = config_get_ptr();
@@ -13223,7 +13224,7 @@ static void savestate_slot_size_change_handler(rarch_setting_t *setting)
 
    general_write_handler(setting);
 
-   slot_last = (int)settings->uints.savestate_slot_size - 1;
+   slot_last = SETTINGS_SAVESTATE_SLOT_COUNT(settings) - 1;
    if ((slot_setting = menu_setting_find_enum(MENU_ENUM_LABEL_STATE_SLOT)))
       slot_setting->max = (float)slot_last;
 
@@ -16583,7 +16584,7 @@ static void settings_build_main_menu(
          general_read_handler);
       SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
       SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_state_slot)
-      menu_settings_list_current_add_range(list, list_info, -1, settings->uints.savestate_slot_size - 1, 1, true, true);
+      menu_settings_list_current_add_range(list, list_info, -1, SETTINGS_SAVESTATE_SLOT_COUNT(settings) - 1, 1, true, true);
 
 #ifndef HAVE_DYNAMIC
       if (frontend_driver_has_fork())
@@ -17420,12 +17421,10 @@ static void settings_build_saving(
                ADD_DESC(sav_desc_0);
                for (sav_end = list_info->index; sav_row < sav_end; sav_row++)
                {
-                  if ((*list)[sav_row].enum_idx == MENU_ENUM_LABEL_SAVESTATE_SLOT_SIZE)
-                  {
+                  if (     (*list)[sav_row].enum_idx == MENU_ENUM_LABEL_SAVESTATE_SLOT_LIMIT
+                        || (*list)[sav_row].enum_idx == MENU_ENUM_LABEL_SAVESTATE_SLOT_SIZE)
                      SETTINGS_ACTION_SET(change, &(*list)[sav_row],
                            savestate_slot_size_change_handler)
-                     break;
-                  }
                }
             }
             ADD_DESC(saving2_desc_0);

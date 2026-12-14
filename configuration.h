@@ -1233,6 +1233,7 @@ typedef struct settings
       bool block_sram_overwrite;
       bool replay_auto_index;
       bool savestate_auto_index;
+      bool savestate_slot_limit;
       bool savestate_auto_save;
       bool savestate_auto_load;
       bool savestate_thumbnail_enable;
@@ -1642,6 +1643,13 @@ typedef struct settings
    uint8_t flags;
 
 } settings_t;
+
+/* State slots run 0..999 unless 'Save State: Limit Slots' caps them at
+ * Slot Size */
+#define SAVESTATE_SLOT_COUNT_MAX 1000
+#define SETTINGS_SAVESTATE_SLOT_COUNT(s) \
+   ((s)->bools.savestate_slot_limit \
+    ? (int)(s)->uints.savestate_slot_size : SAVESTATE_SLOT_COUNT_MAX)
 
 /**
  * config_get_default_camera:

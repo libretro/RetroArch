@@ -1246,7 +1246,7 @@ static int action_right_state_slot(unsigned type, const char *label,
 
    settings->ints.state_slot++;
    /* Slot count starts from 0 therefore slot size must be -1 */
-   if (settings->ints.state_slot > (int)settings->uints.savestate_slot_size - 1)
+   if (settings->ints.state_slot > SETTINGS_SAVESTATE_SLOT_COUNT(settings) - 1)
       settings->ints.state_slot = -1;
 
    if (menu_st->driver_ctx)
