@@ -124,6 +124,10 @@
 #include "../../../core_session.h"
 #include "../../../core_session_bus.h"
 #include "../../../led/led_driver.h"
+#ifdef HAVE_CHEEVOS
+#include "../../../cheevos/cheevos.h"
+#include "../../../cheevos/cheevos_locals.h"
+#endif
 #include <retro_atomic.h>
 
 #include "harness_core_entries.h"
@@ -9478,6 +9482,134 @@ static void lane_hardcore_slow_fast_forward(void)
 #endif
 }
 
+#ifdef HAVE_CHEEVOS
+static uint32_t RC_CCONV lane_cheevos_read_mem(uint32_t address,
+      uint8_t *buffer, uint32_t num_bytes, rc_client_t *client)
+{
+   (void)address;
+   (void)client;
+   if (buffer && num_bytes)
+      memset(buffer, 0, num_bytes);
+   return num_bytes;
+}
+
+static void RC_CCONV lane_cheevos_server_call(const rc_api_request_t *request,
+      rc_client_server_callback_t callback, void *callback_data,
+      rc_client_t *client)
+{
+   rc_api_server_response_t resp;
+   const char *body   = "{\"Success\":true}";
+   const char *params = (request && request->post_data)
+      ? request->post_data
+      : ((request && request->url) ? request->url : "");
+   (void)client;
+
+   if (strstr(params, "r=login2"))
+      body = "{\"Success\":true,\"User\":\"test\",\"Token\":\"tok\"}";
+
+   memset(&resp, 0, sizeof(resp));
+   resp.http_status_code = 200;
+   resp.body             = body;
+   resp.body_length      = strlen(body);
+   callback(&resp, callback_data);
+}
+#endif
+
+static void lane_single_cheevos_hardcore(void)
+{
+#ifdef HAVE_CHEEVOS
+   static const uint8_t single_rom[16] = { 0 };
+   settings_t *settings                = config_get_ptr();
+   runloop_state_t *runloop_st         = runloop_state_get_ptr();
+   rcheevos_locals_t *locals           = get_rcheevos_locals();
+   msg_queue_t *queue                  = &runloop_st->msg_queue;
+   bool queue_started                  = !queue->size
+         && msg_queue_initialize(queue, 8);
+   rc_client_t *saved_client           = locals->client;
+   bool saved_allowed                  = locals->hardcore_allowed;
+   bool saved_requires_reload          = locals->hardcore_requires_reload;
+   bool saved_being_enabled            = locals->hardcore_being_enabled;
+   bool saved_core_supports            = locals->core_supports;
+   const char *saved_hash_error        = locals->hash_error;
+   bool saved_cheevos_enable           = settings->bools.cheevos_enable;
+   bool saved_hardcore_enable          = settings->bools.cheevos_hardcore_mode_enable;
+   bool saved_rewind_enable            = settings->bools.rewind_enable;
+   char saved_username[32];
+   char saved_token[32];
+   char saved_password[NAME_MAX_LENGTH];
+   struct retro_game_info single_game_info;
+   unsigned had                        = failures;
+
+   strlcpy(saved_username, settings->arrays.cheevos_username,
+         sizeof(saved_username));
+   strlcpy(saved_token, settings->arrays.cheevos_token,
+         sizeof(saved_token));
+   strlcpy(saved_password, settings->arrays.cheevos_password,
+         sizeof(saved_password));
+
+   hardcore_forced                              = -1;
+   settings->bools.cheevos_hardcore_mode_enable = true;
+   settings->bools.rewind_enable                = false;
+   locals->client                               = rc_client_create(
+         lane_cheevos_read_mem, lane_cheevos_server_call);
+   locals->hardcore_allowed                     = true;
+   locals->hardcore_being_enabled               = false;
+   locals->core_supports                        = true;
+   rc_client_set_hardcore_enabled(locals->client, 1);
+
+   locals->hardcore_requires_reload = false;
+   rcheevos_validate_config_settings();
+   CHECK(core_session_pending() == 0, "single cheevos: session pending");
+   CHECK(rcheevos_hardcore_active(),
+         "single cheevos: validate paused single-console hardcore");
+   CHECK(!locals->hardcore_requires_reload,
+         "single cheevos: validate set hardcore_requires_reload");
+
+   memset(&single_game_info, 0, sizeof(single_game_info));
+   single_game_info.path            = "test.bin";
+   single_game_info.data            = single_rom;
+   single_game_info.size            = sizeof(single_rom);
+   locals->hardcore_requires_reload = true;
+   settings->bools.cheevos_enable   = true;
+   strlcpy(settings->arrays.cheevos_username, "test",
+         sizeof(settings->arrays.cheevos_username));
+   strlcpy(settings->arrays.cheevos_token, "tok",
+         sizeof(settings->arrays.cheevos_token));
+   rcheevos_load(&single_game_info);
+   CHECK(!locals->hardcore_requires_reload,
+         "single cheevos: rcheevos_load did not reset hardcore_requires_reload");
+   CHECK(rcheevos_hardcore_active(),
+         "single cheevos: hardcore did not restore on single-console load");
+   rcheevos_unload();
+
+   if (locals->client)
+      rc_client_destroy(locals->client);
+   locals->client                               = saved_client;
+   locals->hardcore_allowed                     = saved_allowed;
+   locals->hardcore_requires_reload             = saved_requires_reload;
+   locals->hardcore_being_enabled               = saved_being_enabled;
+   locals->core_supports                        = saved_core_supports;
+   locals->hash_error                           = saved_hash_error;
+   settings->bools.cheevos_enable               = saved_cheevos_enable;
+   settings->bools.cheevos_hardcore_mode_enable = saved_hardcore_enable;
+   settings->bools.rewind_enable                = saved_rewind_enable;
+   strlcpy(settings->arrays.cheevos_username, saved_username,
+         sizeof(settings->arrays.cheevos_username));
+   strlcpy(settings->arrays.cheevos_token, saved_token,
+         sizeof(settings->arrays.cheevos_token));
+   strlcpy(settings->arrays.cheevos_password, saved_password,
+         sizeof(settings->arrays.cheevos_password));
+   msg_queue_clear(queue);
+   if (queue_started)
+   {
+      msg_queue_deinitialize(queue);
+      runloop_st->msg_queue_size = 0;
+   }
+   if (failures == had)
+      printf("[pass] single cheevos: validate and reload keep hardcore active\n");
+#endif
+}
+
 static void lane_sensor_snapshot_idle(void)
 {
    input_driver_state_t *input_st = input_state_get_ptr();
@@ -13923,6 +14055,84 @@ static void lane_session_link(void)
 #endif
 }
 
+static void lane_session_cheevos(void)
+{
+#if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || !defined(HAVE_CHEEVOS) || defined(_WIN32)
+   printf("[skip] session cheevos: requires sessions and cheevos\n");
+#else
+   settings_t *settings                = config_get_ptr();
+   runloop_state_t *runloop_st         = runloop_state_get_ptr();
+   rcheevos_locals_t *locals           = get_rcheevos_locals();
+   msg_queue_t *queue                  = &runloop_st->msg_queue;
+   bool queue_started                  = !queue->size
+         && msg_queue_initialize(queue, 8);
+   rc_client_t *saved_client           = locals->client;
+   bool saved_allowed                  = locals->hardcore_allowed;
+   bool saved_requires_reload          = locals->hardcore_requires_reload;
+   bool saved_being_enabled            = locals->hardcore_being_enabled;
+   bool saved_core_supports            = locals->core_supports;
+   const char *saved_hash_error        = locals->hash_error;
+   bool saved_cheevos_enable           = settings->bools.cheevos_enable;
+   bool saved_hardcore_enable          = settings->bools.cheevos_hardcore_mode_enable;
+   bool saved_rewind_enable            = settings->bools.rewind_enable;
+   unsigned seen_paused_toast          = 0;
+   unsigned had                        = failures;
+   msg_queue_entry_t entry;
+
+   hardcore_forced                              = -1;
+   settings->bools.cheevos_hardcore_mode_enable = true;
+   settings->bools.rewind_enable                = false;
+   locals->client                               = rc_client_create(
+         lane_cheevos_read_mem, lane_cheevos_server_call);
+   locals->hardcore_allowed                     = true;
+   locals->hardcore_requires_reload             = false;
+   locals->hardcore_being_enabled               = false;
+   locals->core_supports                        = true;
+   rc_client_set_hardcore_enabled(locals->client, 1);
+
+   msg_queue_clear(queue);
+   rcheevos_validate_config_settings();
+   CHECK(!rcheevos_hardcore_active(),
+         "session cheevos: validate did not pause hardcore");
+   CHECK(locals->hardcore_requires_reload,
+         "session cheevos: validate did not set hardcore_requires_reload");
+
+   while (msg_queue_extract(queue, &entry))
+      if (!strcmp(entry.msg,
+               msg_hash_to_str(MSG_CHEEVOS_HARDCORE_PAUSED_SESSION)))
+         seen_paused_toast++;
+   CHECK(seen_paused_toast == 1,
+         "session cheevos: missing MSG_CHEEVOS_HARDCORE_PAUSED_SESSION toast");
+
+   rcheevos_toggle_hardcore_paused();
+   CHECK(!rcheevos_hardcore_active(),
+         "session cheevos: toggle re-enabled hardcore mid-session");
+   CHECK(locals->hardcore_requires_reload,
+         "session cheevos: toggle cleared hardcore_requires_reload");
+
+   if (locals->client)
+      rc_client_destroy(locals->client);
+   locals->client                               = saved_client;
+   locals->hardcore_allowed                     = saved_allowed;
+   locals->hardcore_requires_reload             = saved_requires_reload;
+   locals->hardcore_being_enabled               = saved_being_enabled;
+   locals->core_supports                        = saved_core_supports;
+   locals->hash_error                           = saved_hash_error;
+   settings->bools.cheevos_enable               = saved_cheevos_enable;
+   settings->bools.cheevos_hardcore_mode_enable = saved_hardcore_enable;
+   settings->bools.rewind_enable                = saved_rewind_enable;
+   msg_queue_clear(queue);
+   if (queue_started)
+   {
+      msg_queue_deinitialize(queue);
+      runloop_st->msg_queue_size = 0;
+   }
+   if (failures == had)
+      printf("[pass] session cheevos: hardcore paused in softcore mode and"
+            " mid-session re-enable blocked\n");
+#endif
+}
+
 #if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && !defined(_WIN32)
 static bool lane_session_paused_after(enum event_command cmd)
 {
@@ -17009,6 +17219,7 @@ int main(int argc, char *argv[])
          lane_session_threads();
          lane_session_states();
          lane_session_link();
+         lane_session_cheevos();
          lane_session_states_linked();
          lane_session_features();
          /* after the lanes that read the first cells: it re-packs */
@@ -17112,6 +17323,7 @@ int main(int argc, char *argv[])
       lane_av_info_keeps_audio();
       lane_av_info_frame_limit();
       lane_hardcore_slow_fast_forward();
+      lane_single_cheevos_hardcore();
    }
 
    /* the instance lane has unloaded the core */

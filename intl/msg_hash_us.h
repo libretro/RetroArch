@@ -35435,6 +35435,14 @@ MSG_HASH(
    "Hardcore paused. You cannot earn hardcore achievements for %s using %s"
    )
 MSG_HASH(
+   MSG_CHEEVOS_HARDCORE_PAUSED_SESSION,
+   "Hardcore mode paused: multi-console sessions run in softcore mode."
+   )
+MSG_HASH(
+   MSG_CHEEVOS_SESSION_CONSOLE1_NOTICE,
+   "Achievements track Console 1 only (softcore mode)."
+   )
+MSG_HASH(
    MSG_CHEEVOS_GAME_NOT_IDENTIFIED,
    "RetroAchievements: Game could not be identified."
    )

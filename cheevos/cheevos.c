@@ -78,6 +78,7 @@
 #include "../runloop.h"
 #include "../runtime_file.h"
 #include "../core.h"
+#include "../core_session.h"
 #include "../core_option_manager.h"
 
 #include "../tasks/tasks_internal.h"
@@ -1068,6 +1069,20 @@ void rcheevos_validate_config_settings(void)
 
    if (!rcheevos_hardcore_active())
       return;
+
+   if (core_session_pending())
+   {
+      const char* error = msg_hash_to_str(
+            MSG_CHEEVOS_HARDCORE_PAUSED_SESSION);
+      CHEEVOS_LOG(RCHEEVOS_TAG "%s\n",
+            msg_hash_to_str_us(MSG_CHEEVOS_HARDCORE_PAUSED_SESSION));
+      rcheevos_locals.hardcore_requires_reload = true;
+      rcheevos_pause_hardcore();
+
+      runloop_msg_queue_push(error, strlen(error), 0, 4 * 60, false, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
+      return;
+   }
 
    /* this adds a sleep to every frame. if the value is high enough that a
     * single frame takes more than 1/60th of a second to evaluate, render,
