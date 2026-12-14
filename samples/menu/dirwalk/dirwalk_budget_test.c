@@ -114,8 +114,11 @@ static char fixture_root[256];
 /* ------------------------------------------------------------------ */
 
 #include <time.h>
+#include <retro_atomic.h>
 
-static retro_time_t clock_virtual_now = 1000000;
+/* Atomic: in the threaded lane the main thread and the task worker
+ * both observe the virtual clock */
+static retro_atomic_size_t clock_virtual_now;
 static retro_time_t clock_step        = 0;
 static bool clock_frozen              = false;
 
@@ -130,13 +133,10 @@ static retro_time_t real_clock_usec(void)
 retro_time_t cpu_features_get_time_usec(void)
 {
    if (clock_step)
-   {
-      retro_time_t t     = clock_virtual_now;
-      clock_virtual_now += clock_step;
-      return t;
-   }
+      return (retro_time_t)retro_atomic_fetch_add_size(&clock_virtual_now,
+            (size_t)clock_step);
    if (clock_frozen)
-      return clock_virtual_now;
+      return (retro_time_t)retro_atomic_load_acquire_size(&clock_virtual_now);
    return real_clock_usec();
 }
 
@@ -561,6 +561,7 @@ int main(int argc, char *argv[])
    int rc         = 1;
    retro_time_t blocking_usec = 0;
 
+   retro_atomic_size_init(&clock_virtual_now, 1000000);
    if (argc > 1 && !strcmp(argv[1], "preview"))
    {
       bool ok;
