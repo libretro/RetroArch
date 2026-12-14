@@ -329,6 +329,13 @@ struct smbc_dirent *retro_vfs_readdir_smb(smb_dir_handle *dh)
    return NULL;
 }
 
+int retro_vfs_dirent_stat_smb(smb_dir_handle *dh, int64_t *size,
+      int64_t *mtime)
+{
+   (void)dh; (void)size; (void)mtime;
+   return 0;
+}
+
 int retro_vfs_closedir_smb(smb_dir_handle *dh)
 {
    (void)dh;
@@ -6202,7 +6209,8 @@ static void tz_reader_lane(const char *root)
       for (j = 0; j < 2; j++)
       {
          zip_comment = j ? NULL : TZ_COMMENT;
-         sprintf(p, "%s/tzr%u.zip", dir[j], k);
+         fill_pathname_join_special(p, dir[j], "tzr", sizeof(p));
+         snprintf(p + strlen(p), sizeof(p) - strlen(p), "%u.zip", k);
          if (!write_zip_entries(p, e, 2))
             goto fixture;
       }
@@ -6643,7 +6651,8 @@ static void folder_first_lane(const char *root, const char *pl_dir,
       goto fixture;
    for (j = 0; j < 2; j++)
    {
-      sprintf(p, "%s/Test Cart Gate.rdb", db[j]);
+      fill_pathname_join_special(p, db[j], "Test Cart Gate.rdb",
+            sizeof(p));
       if (!write_db_set(p, &cart, 1))
          goto fixture;
    }
@@ -12949,8 +12958,8 @@ static void refresh_lane(const char *root, const char *pl_dir,
    char                fresh[512], other[512], case_pl[512];
    char                dup_pl[512];
    char                out[1024], err[1024];
-   char                p[1024], stale[1024], want[1536], what[128];
-   char                detail[160];
+   char                p[1024], stale[1024], want[1600], what[128];
+   char                detail[2112];
    const char         *q = threaded ? "(threaded)" : "(regular)";
    task_dbscan_item_t *items;
    bool                ran, off_main = false;
@@ -14349,7 +14358,7 @@ static void refresh_group_lane(const char *root, const char *pl_dir,
    static char         dot_label[640];
    static char         out[1024], err[1024], lpl[4][1024], stale[4][1024];
    static char         p[1024], want[1536];
-   char                what[128], detail[192];
+   char                what[128], detail[1600];
    db_rec_t            rec;
    task_dbscan_item_t *items;
    const char         *q = threaded ? "(threaded)" : "(regular)";
@@ -14875,7 +14884,7 @@ static void smb_down_lane(const char *root, const char *pl_dir,
    static char         pl[512], live_pl[512], two_pl[512], mix_pl[512];
    static char         a[512], log[512];
    static char         out[1024], err[1024], p[1024], stale[1024];
-   static char         want[1536], detail[640];
+   static char         want[1536], detail[2112];
    char                what[128];
    const char         *q = threaded ? "(threaded)" : "(regular)";
    task_dbscan_item_t *items;
@@ -15104,7 +15113,9 @@ int main(int argc, char **argv)
 {
    const char *root = (argc > 1) ? argv[1] : "/tmp";
 #ifndef _WIN32
-   static char root_real[512];
+   /* Half a path: every folder below is root plus a short name, built
+    * into 512 bytes. */
+   static char root_real[256];
 #endif
    char db_dir[512], core_dir[512], info_dir[512];
    char in_dir[512], pl_dir[512], p[1024];
@@ -15130,6 +15141,11 @@ int main(int argc, char **argv)
    const uint32_t sz_g  = 3072;
 
    setvbuf(stdout, NULL, _IONBF, 0);
+   if (strlen(root) >= 256)
+   {
+      fprintf(stderr, "test folder path too long: %s\n", root);
+      return 1;
+   }
 #ifdef HAVE_THREADS
    main_tid = sthread_get_current_thread_id();
 #endif
