@@ -4022,8 +4022,10 @@ bool command_event(enum event_command cmd, void *data)
             return false;
          }
 #endif
+         core_session_netpacket_unwind();
          return event_load_save_files(runloop_st->flags & RUNLOOP_FLAG_IS_SRAM_LOAD_DISABLED);
       case CMD_EVENT_SAVE_FILES:
+         core_session_netpacket_unwind();
          return event_save_files(
                runloop_st->flags & RUNLOOP_FLAG_USE_SRAM,
 #if defined(HAVE_COMPRESSION)
@@ -4510,6 +4512,7 @@ bool command_event(enum event_command cmd, void *data)
              * on the way. See audio_driver_jump_fade_begin(). */
             {
                bool ramped = audio_driver_jump_fade_begin();
+               core_session_netpacket_unwind();
                video_driver_session_retire(0);
                core_reset();
                core_session_reset();
@@ -4745,6 +4748,7 @@ bool command_event(enum event_command cmd, void *data)
             rarch_system_info_t *sys_info   = &runloop_st->system;
             uint8_t flags                   = content_get_flags();
 
+            core_session_netpacket_unwind();
             runloop_st->flags              &= ~RUNLOOP_FLAG_CORE_RUNNING;
 
             /* Persist core options before anything below calls
