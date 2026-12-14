@@ -14639,6 +14639,11 @@ static bool setting_append_list_input_player_options(
                      sizeof(input_description));
                if (i >= RARCH_FIRST_CUSTOM_BIND)
                {
+                  /* strlcpy() returns the description's own length: a
+                   * long one leaves room for the sign only at the
+                   * buffer's end */
+                  if (_len > sizeof(input_description) - 2)
+                     _len = sizeof(input_description) - 2;
                   if ((i % 2) == 0)
                      input_description[  _len] = '+';
                   else
