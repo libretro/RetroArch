@@ -35,6 +35,9 @@ bool gl_glsl_set_media_planar(void *data, const struct gl_planar_sample *sample)
  * through gl_glsl_backend's deinit; NULL, logged, if it can't be made. */
 struct video_shader;
 void *gl_glsl_init_lent(const struct video_shader *lent);
+void *gl_glsl_init_lent_begin(const struct video_shader *lent);
+int gl_glsl_init_lent_step(void *data);
+void gl_glsl_init_lent_cancel(void *data);
 
 /* After set_media_source: OriginalAspect for that source, as a screen
  * declared it, in place of its size's; 0 for its size's. */

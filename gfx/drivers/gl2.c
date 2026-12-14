@@ -6046,8 +6046,8 @@ static void gl2_views_alpha(unsigned alpha)
 
 static void gl2_views_own_unref(gl2_t *gl, void *data);
 static void *gl2_views_own_ref(void *data);
-static void *gl2_views_own_template(gl2_t *gl,
-      const struct video_shader *preset, bool *drawable);
+static int gl2_views_own_step(gl2_t *gl, void *build,
+      void **tpl_out, bool *drawable);
 static void *gl2_views_image_create(gl2_t *gl, unsigned s);
 
 /* The views compositor, with these calls bound in. A view's chain is
@@ -6081,7 +6081,9 @@ static void *gl2_views_image_create(gl2_t *gl, unsigned s);
 #define VV_OWN_FREE(p, c)               gl2_views_own_unref(p, c)
 #define VV_OWN_CLONE(p, t)              gl2_views_own_ref(t)
 #define VV_OWN_HELD(p, t)               gl2_vv_own_named_hold((p)->views.own_named, t)
-#define VV_OWN_MAKE(p, preset, ok)      gl2_views_own_template(p, preset, ok)
+#define VV_OWN_BEGIN(p, preset)         ((void)(p), gl_glsl_init_lent_begin(preset))
+#define VV_OWN_STEP(p, b, tpl, ok)      gl2_views_own_step(p, b, tpl, ok)
+#define VV_OWN_CANCEL(p, b)             ((void)(p), gl_glsl_init_lent_cancel(b))
 #define VV_OWN_REFUSED(p)               ((p)->shader != &gl_glsl_backend)
 #define VV_IMAGE_CREATE(p, s, xr)       gl2_views_image_create(p, s)
 #ifdef HAVE_VIDEO_WINDOWS
@@ -6163,40 +6165,6 @@ static void gl2_views_own_swap(gl2_t *gl, gl2_views_own_t *own)
    own->flags                = f;
 }
 
-/* An instance of @preset, lent, its passes' targets made as the main
- * preset's are; NULL if it can't be made. gl->shader is GLSL. */
-static gl2_views_own_t *gl2_views_own_make(gl2_t *gl,
-      const struct video_shader *preset)
-{
-   bool smooth;
-   gl2_views_own_t *own = (gl2_views_own_t*)calloc(1, sizeof(*own));
-   if (!own)
-      return NULL;
-   if (!(own->shader_data = gl_glsl_init_lent(preset)))
-   {
-      free(own);
-      return NULL;
-   }
-   own->refs        = 1;
-   own->serial      = ++gl->views.own_serial;
-   own->renderchain = &own->chain;
-   own->chain.flags = ((gl2_renderchain_data_t*)gl->renderchain_data)->flags
-      & (GL2_CHAIN_FLAG_HAS_FP_FBO | GL2_CHAIN_FLAG_HAS_SRGB_FBO);
-   own->flags       = gl->flags & GL2_FLAG_FBO_SMOOTH;
-   own->wrap_mode   = gl2_wrap_type_to_enum(
-         gl->shader->wrap_type(own->shader_data, 1));
-   if ((own->first_filtered = gl->shader->filter_type(own->shader_data, 1,
-               &smooth)))
-      own->tex_min_filter = own->tex_mag_filter =
-         smooth ? GL_LINEAR : GL_NEAREST;
-   gl2_views_own_swap(gl, own);
-   gl2_renderchain_init(gl, (gl2_renderchain_data_t*)gl->renderchain_data);
-   gl2_views_own_swap(gl, own);
-   RARCH_LOG("[GL] Screen preset made: %u passes of \"%s\".\n",
-         preset->passes, preset->path);
-   return own;
-}
-
 /* Whether @own's passes can draw each view, as gl2_views_preset_ok asks
  * of the main preset */
 static bool gl2_views_own_ok(const gl2_t *gl, const gl2_views_own_t *own)
@@ -6227,14 +6195,47 @@ static void gl2_views_own_unref(gl2_t *gl, void *data)
    free(own);
 }
 
-/* A slot's instance of lent @preset for own_build (video_views_draw.h):
- * views draw it when its passes can draw each view */
-static void *gl2_views_own_template(gl2_t *gl,
-      const struct video_shader *preset, bool *drawable)
+/* Advance a stepped lent build; on completion wrap it into an instance
+ * of gl2_views_own_t with its passes' targets made as the main preset's
+ * are. Does not free @build on failure (VV_OWN_CANCEL frees it). */
+static int gl2_views_own_step(gl2_t *gl, void *build,
+      void **tpl_out, bool *drawable)
 {
-   gl2_views_own_t *own = gl2_views_own_make(gl, preset);
-   *drawable            = own && gl2_views_own_ok(gl, own);
-   return own;
+   bool smooth;
+   gl2_views_own_t *own;
+   const struct video_shader *preset;
+   int step = gl_glsl_init_lent_step(build);
+
+   if (step != VV_OWN_STEP_DONE)
+      return step;
+
+   own = (gl2_views_own_t*)calloc(1, sizeof(*own));
+   if (!own)
+      return VV_OWN_STEP_FAILED;
+
+   own->shader_data = build;
+   own->refs        = 1;
+   own->serial      = ++gl->views.own_serial;
+   own->renderchain = &own->chain;
+   own->chain.flags = ((gl2_renderchain_data_t*)gl->renderchain_data)->flags
+      & (GL2_CHAIN_FLAG_HAS_FP_FBO | GL2_CHAIN_FLAG_HAS_SRGB_FBO);
+   own->flags       = gl->flags & GL2_FLAG_FBO_SMOOTH;
+   own->wrap_mode   = gl2_wrap_type_to_enum(
+         gl->shader->wrap_type(own->shader_data, 1));
+   if ((own->first_filtered = gl->shader->filter_type(own->shader_data, 1,
+               &smooth)))
+      own->tex_min_filter = own->tex_mag_filter =
+         smooth ? GL_LINEAR : GL_NEAREST;
+   gl2_views_own_swap(gl, own);
+   gl2_renderchain_init(gl, (gl2_renderchain_data_t*)gl->renderchain_data);
+   gl2_views_own_swap(gl, own);
+   preset = gl->shader->get_current_shader(own->shader_data);
+   if (preset)
+      RARCH_LOG("[GL] Screen preset made: %u passes of \"%s\".\n",
+            preset->passes, preset->path);
+   *tpl_out  = own;
+   *drawable = gl2_views_own_ok(gl, own);
+   return VV_OWN_STEP_DONE;
 }
 
 /* View @v drawn through @own next, at @vp_dims, the passes that set no

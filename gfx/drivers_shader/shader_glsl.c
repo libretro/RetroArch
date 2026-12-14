@@ -252,6 +252,7 @@ typedef struct glsl_shader_data
    /* shader is a screen's own preset, lent: only read. Its passes' text
     * is kept in lent_source. */
    bool lent;
+   unsigned build_pass;
    char *lent_source[GFX_MAX_SHADERS];
 } glsl_shader_data_t;
 
@@ -754,62 +755,55 @@ static bool gl_glsl_load_source_path(struct video_shader_pass *pass,
    return pass->source.string.fragment && pass->source.string.vertex;
 }
 
-static bool gl_glsl_compile_programs(
-      glsl_shader_data_t *glsl,
-      struct shader_program_glsl_data *program)
+static bool gl_glsl_compile_pass(glsl_shader_data_t *glsl, unsigned i)
 {
-   unsigned i;
+   struct shader_program_info shader_prog_info;
+   const char *vertex             = NULL;
+   const char *fragment           = NULL;
+   struct video_shader_pass *pass = (struct video_shader_pass*)
+      &glsl->shader->pass[i];
 
-   for (i = 0; i < glsl->shader->passes; i++)
+   if (!pass)
+      return true;
+
+   /* If we load from GLSLP (preset),
+    * load the file here.
+    */
+   if (glsl->lent)
    {
-      struct shader_program_info shader_prog_info;
-      const char *vertex           = NULL;
-      const char *fragment         = NULL;
-      struct video_shader_pass *pass = (struct video_shader_pass*)
-         &glsl->shader->pass[i];
-
-      if (!pass)
-         continue;
-
-      /* If we load from GLSLP (preset),
-       * load the file here.
-       */
-      if (glsl->lent)
-      {
-         int64_t len = 0;
-         if (     !video_shader_source_read(pass->source.path,
-                  &glsl->lent_source[i], &len)
-               || len <= 0)
-         {
-            RARCH_ERR("[GLSL] Failed to load GLSL shader: %s.\n",
-                  pass->source.path);
-            return false;
-         }
-         gl_glsl_strip_parameter_pragmas(glsl->lent_source[i],
-               "#pragma parameter");
-      }
-      else if (     *pass->source.path
-            && !gl_glsl_load_source_path(pass, pass->source.path))
+      int64_t len = 0;
+      if (     !video_shader_source_read(pass->source.path,
+               &glsl->lent_source[i], &len)
+            || len <= 0)
       {
          RARCH_ERR("[GLSL] Failed to load GLSL shader: %s.\n",
                pass->source.path);
          return false;
       }
+      gl_glsl_strip_parameter_pragmas(glsl->lent_source[i],
+            "#pragma parameter");
+   }
+   else if (     *pass->source.path
+         && !gl_glsl_load_source_path(pass, pass->source.path))
+   {
+      RARCH_ERR("[GLSL] Failed to load GLSL shader: %s.\n",
+            pass->source.path);
+      return false;
+   }
 
-      vertex                    = gl_glsl_pass_vertex(glsl, i);
-      fragment                  = gl_glsl_pass_fragment(glsl, i);
+   vertex                    = gl_glsl_pass_vertex(glsl, i);
+   fragment                  = gl_glsl_pass_fragment(glsl, i);
 
-      shader_prog_info.vertex   = vertex;
-      shader_prog_info.fragment = fragment;
-      shader_prog_info.is_file  = false;
+   shader_prog_info.vertex   = vertex;
+   shader_prog_info.fragment = fragment;
+   shader_prog_info.is_file  = false;
 
-      if (!gl_glsl_compile_program(glsl, i,
-            &program[i],
-            &shader_prog_info))
-      {
-         RARCH_ERR("[GLSL] Failed to create GL program #%u.\n", i);
-         return false;
-      }
+   if (!gl_glsl_compile_program(glsl, i,
+         &glsl->prg[i + 1],
+         &shader_prog_info))
+   {
+      RARCH_ERR("[GLSL] Failed to create GL program #%u.\n", i);
+      return false;
    }
 
    return true;
@@ -1188,21 +1182,17 @@ static void gl_glsl_deinit(void *data)
 }
 
 
-/* @glsl's programs, LUTs and buffers from its preset, parsed already:
- * false when they can't be made */
-static bool gl_glsl_build(glsl_shader_data_t *glsl)
+/* Stock program, alias defines, and context compatibility checks */
+static bool gl_glsl_build_begin(glsl_shader_data_t *glsl)
 {
    unsigned i;
    struct shader_program_info shader_prog_info;
-#ifdef GLSL_DEBUG
-   char *err_string           = NULL;
-#endif
    const char *stock_vertex   = NULL;
    const char *stock_fragment = NULL;
 
 #if defined(VITA)
-    stock_vertex = stock_vertex_modern;
-    stock_fragment = stock_fragment_modern;
+   stock_vertex   = stock_vertex_modern;
+   stock_fragment = stock_fragment_modern;
 #else
    stock_vertex = gl_glsl_modern(glsl) ?
       stock_vertex_modern : stock_vertex_legacy;
@@ -1211,7 +1201,7 @@ static bool gl_glsl_build(glsl_shader_data_t *glsl)
 
    if (glsl_core)
    {
-      stock_vertex = stock_vertex_core;
+      stock_vertex   = stock_vertex_core;
       stock_fragment = stock_fragment_core;
    }
 #endif
@@ -1269,8 +1259,18 @@ static bool gl_glsl_build(glsl_shader_data_t *glsl)
       return false;
    }
 
-   if (!gl_glsl_compile_programs(glsl, &glsl->prg[1]))
-      return false;
+   return true;
+}
+
+/* LUTs, uniforms, viewer/planar variants, stock blend, attribs and VBOs
+ * after every pass has been compiled */
+static bool gl_glsl_build_finalize(glsl_shader_data_t *glsl)
+{
+   unsigned i;
+   struct shader_program_info shader_prog_info;
+#ifdef GLSL_DEBUG
+   char *err_string = NULL;
+#endif
 
    if (!gl2_load_luts(glsl->shader, glsl->lut_textures))
    {
@@ -1330,7 +1330,7 @@ static bool gl_glsl_build(glsl_shader_data_t *glsl)
    }
    else
    {
-      glsl->prg[VIDEO_SHADER_STOCK_BLEND] = glsl->prg[0];
+      glsl->prg[VIDEO_SHADER_STOCK_BLEND]      = glsl->prg[0];
       glsl->uniforms[VIDEO_SHADER_STOCK_BLEND] = glsl->uniforms[0];
    }
 
@@ -1343,6 +1343,19 @@ static bool gl_glsl_build(glsl_shader_data_t *glsl)
    }
 
    return true;
+}
+
+/* @glsl's programs, LUTs and buffers from its preset, parsed already:
+ * false when they can't be made */
+static bool gl_glsl_build(glsl_shader_data_t *glsl)
+{
+   unsigned i;
+   if (!gl_glsl_build_begin(glsl))
+      return false;
+   for (i = 0; i < glsl->shader->passes; i++)
+      if (!gl_glsl_compile_pass(glsl, i))
+         return false;
+   return gl_glsl_build_finalize(glsl);
 }
 
 static void *gl_glsl_init(void *data, const char *path)
@@ -1459,19 +1472,57 @@ error:
    return NULL;
 }
 
-void *gl_glsl_init_lent(const struct video_shader *lent)
+void *gl_glsl_init_lent_begin(const struct video_shader *lent)
 {
-   glsl_shader_data_t *glsl = (glsl_shader_data_t*)
-      calloc(1, sizeof(glsl_shader_data_t));
+   glsl_shader_data_t *glsl;
+   if (!lent || lent->passes > GFX_MAX_SHADERS)
+      return NULL;
+   glsl = (glsl_shader_data_t*)calloc(1, sizeof(glsl_shader_data_t));
    if (!glsl)
       return NULL;
    /* Only read, through the field the main preset's instance writes */
    glsl->shader = (struct video_shader*)lent;
    glsl->lent   = true;
-   if (gl_glsl_build(glsl))
+   if (gl_glsl_build_begin(glsl))
       return glsl;
-   gl_glsl_destroy_resources(glsl);
-   free(glsl);
+   gl_glsl_deinit(glsl);
+   return NULL;
+}
+
+int gl_glsl_init_lent_step(void *data)
+{
+   glsl_shader_data_t *glsl = (glsl_shader_data_t*)data;
+   if (!glsl || !glsl->shader || glsl->build_pass > glsl->shader->passes)
+      return -1;
+   if (glsl->build_pass < glsl->shader->passes)
+   {
+      if (!gl_glsl_compile_pass(glsl, glsl->build_pass))
+         return -1;
+      glsl->build_pass++;
+      return 0;
+   }
+   if (!gl_glsl_build_finalize(glsl))
+      return -1;
+   glsl->build_pass++;
+   return 1;
+}
+
+void gl_glsl_init_lent_cancel(void *data)
+{
+   gl_glsl_deinit(data);
+}
+
+void *gl_glsl_init_lent(const struct video_shader *lent)
+{
+   void *data = gl_glsl_init_lent_begin(lent);
+   int step;
+   if (!data)
+      return NULL;
+   while ((step = gl_glsl_init_lent_step(data)) == 0)
+      ;
+   if (step > 0)
+      return data;
+   gl_glsl_init_lent_cancel(data);
    return NULL;
 }
 

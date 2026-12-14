@@ -153,6 +153,12 @@ void gl_glsl_in_place_begin(void *shader_data, bool flipped,
 void gl_glsl_in_place_end(void *shader_data) { (void)shader_data; }
 void *gl_glsl_init_lent(const struct video_shader *lent)
 { (void)lent; return NULL; }
+void *gl_glsl_init_lent_begin(const struct video_shader *lent)
+{ (void)lent; return NULL; }
+int gl_glsl_init_lent_step(void *data)
+{ (void)data; return -1; }
+void gl_glsl_init_lent_cancel(void *data)
+{ (void)data; }
 void gl_glsl_set_media_aspect(void *data, float aspect)
 { (void)data; (void)aspect; }
 void gl_glsl_set_viewer_hdr(bool enabled) { (void)enabled; }
