@@ -1302,17 +1302,11 @@ static bool rsx_font_get_line_metrics(void* data, struct font_line_metrics **met
  * VIDEO DRIVER
  */
 
-static bool rsx_load_texture_data(rsx_t* rsx, rsx_texture_t *texture,
-      const void *frame, unsigned width, unsigned height, unsigned pitch,
-      bool rgb32, bool menu, enum texture_filter_type filter_type)
+/* The buffer is kept from load to load; a frame bigger than it
+ * (a taller frame, a wider pitch, 16 to 32 bits) gets a new one */
+static bool rsx_texture_reserve(rsx_t *rsx, rsx_texture_t *texture,
+      u32 pitch, u32 bytes)
 {
-   u8 *texbuffer;
-   u32 mag_filter, min_filter;
-   const u8 *data         = (u8*)frame;
-   u32 bytes              = height * pitch;
-
-   /* The buffer is kept from load to load; a frame bigger than it
-    * (a taller frame, a wider pitch, 16 to 32 bits) gets a new one */
    if (texture->data && bytes > texture->size)
    {
       /* The RSX may still be reading it: freed once it is past it */
@@ -1331,6 +1325,19 @@ static bool rsx_load_texture_data(rsx_t* rsx, rsx_texture_t *texture,
       texture->size = size;
       rsxAddressToOffset(texture->data, &texture->offset);
    }
+   return true;
+}
+
+static bool rsx_load_texture_data(rsx_t* rsx, rsx_texture_t *texture,
+      const void *frame, unsigned width, unsigned height, unsigned pitch,
+      bool rgb32, bool menu, enum texture_filter_type filter_type)
+{
+   u8 *texbuffer;
+   u32 mag_filter, min_filter;
+   const u8 *data         = (u8*)frame;
+
+   if (!rsx_texture_reserve(rsx, texture, pitch, height * pitch))
+      return false;
 
    texbuffer              = (u8*)texture->data;
    /* A frame the core wrote into this texture, lent, is there already */
@@ -3069,6 +3076,28 @@ static void rsx_free(void* data)
    free (gcm);
 }
 
+/* The menu (RGUI, pix16) draws its frame straight into the menu
+ * texture: set_texture_frame then finds it there and copies nothing.
+ * The texture is written at the same point in the frame as the copy
+ * this replaces, so the RSX is no nearer to reading it mid-write. The
+ * threaded wrapper lends its own menu memory and never asks here. */
+static void *rsx_get_menu_framebuffer(void *data, bool rgb32,
+      unsigned dims, size_t *pitch)
+{
+   rsx_t *gcm = (rsx_t*)data;
+   u32    row;
+
+   if (!gcm || !pitch || !VIDEO_SCALE_W(dims) || !VIDEO_SCALE_H(dims))
+      return NULL;
+   row = VIDEO_SCALE_W(dims) * (rgb32 ? 4 : 2);
+   if (!rsx_texture_reserve(gcm, &gcm->menu_texture, row,
+            row * VIDEO_SCALE_H(dims)))
+      return NULL;
+   /* set_texture_frame takes no pitch: the rows are packed */
+   *pitch = row;
+   return gcm->menu_texture.data;
+}
+
 static void rsx_set_texture_frame(void* data, const void* frame, bool rgb32,
       unsigned dims, float alpha)
 {
@@ -3318,7 +3347,24 @@ static const video_poke_interface_t rsx_poke_interface = {
    NULL, /* hw_ring_context_new */
    NULL, /* hw_ring_context_free */
    NULL, /* hw_ring_framebuffer */
-   rsx_update_texture
+   rsx_update_texture,
+   NULL, /* get_swap_interval_cap */
+   NULL, /* texture_lend */
+   NULL, /* texture_lend_ready */
+   NULL, /* get_last_present_wait */
+   NULL, /* set_view_count */
+   NULL, /* hw_context_destroying */
+   NULL, /* get_headset_refresh */
+   NULL, /* set_frame_format */
+   NULL, /* frame_mem_alloc */
+   NULL, /* frame_mem_ready */
+   NULL, /* frame_mem_free */
+   NULL, /* get_device */
+   NULL, /* import_texture */
+   NULL, /* get_last_present_sync */
+   NULL, /* record_read */
+   NULL, /* import_movie_frame */
+   rsx_get_menu_framebuffer
 };
 
 static void rsx_get_poke_interface(void* data,
