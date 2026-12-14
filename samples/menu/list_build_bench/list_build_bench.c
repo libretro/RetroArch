@@ -2,8 +2,8 @@
  *
  * Links the shipping RetroArch objects (see build.sh) with only main()
  * replaced, brings the menu up headless and opens two large lists the
- * way a user does: a local folder of BENCH_FILES files and a playlist
- * of BENCH_ENTRIES entries.  Each list is driven frame by frame
+ * way a user does: a local folder of BENCH_FILES files, a playlist of
+ * BENCH_ENTRIES entries and a database view of as many records.  Each list is driven frame by frame
  * through menu_driver_iterate() until it is complete; the tool reports
  * the time to the first frame, the longest single frame, the frame
  * count and the total.  Timing lives here, never in shipping code.
@@ -23,6 +23,7 @@
 #include <file/config_file.h>
 #include <features/features_cpu.h>
 #include <queues/task_queue.h>
+#include "../../../tasks/tasks_internal.h"
 
 #include "../../../msg_hash.h"
 #include "../../../msg_hash_lbl_str.h"
@@ -57,7 +58,7 @@ static bool list_loading(void)
    file_list_t *buf = selection_buf();
    size_t i;
    if (menu_dirwalk_pending() || menu_displaylist_filebrowser_pending()
-         || menu_displaylist_playlist_pending()
+         || menu_displaylist_staged_pending() || menu_dbinfo_load_in_progress(NULL)
          || (menu_state_get_ptr()->frame_work & MENU_FRAME_WORK_PLAYLIST))
       return true;
    for (i = 0; buf && i < buf->size; i++)
@@ -140,9 +141,100 @@ static void bench_playlist(const char *lpl)
    back_to_main();
 }
 
+/* A .rdb of BENCH_ENTRIES named records, written as libretrodb does:
+ * msgpack maps, a nil, then the metadata map. */
+typedef struct { unsigned char *d; size_t len, cap; } bench_buf_t;
+static void bench_put(bench_buf_t *b, const void *p, size_t n)
+{
+   if (b->len + n > b->cap)
+   {
+      size_t want = b->cap ? b->cap * 2 : 256;
+      while (want < b->len + n)
+         want *= 2;
+      b->d   = (unsigned char*)realloc(b->d, want);
+      b->cap = want;
+   }
+   memcpy(b->d + b->len, p, n);
+   b->len += n;
+}
+static void bench_byte(bench_buf_t *b, unsigned char v) { bench_put(b, &v, 1); }
+static void bench_str(bench_buf_t *b, const char *s)
+{
+   size_t n = strlen(s);
+   if (n < 32)
+      bench_byte(b, (unsigned char)(0xa0 | n));
+   else
+   {
+      bench_byte(b, 0xd9);
+      bench_byte(b, (unsigned char)n);
+   }
+   bench_put(b, s, n);
+}
+static int bench_write_rdb(const char *path)
+{
+   bench_buf_t body, meta;
+   unsigned char hdr[16];
+   unsigned long long off;
+   unsigned i;
+   FILE *f;
+   memset(&body, 0, sizeof(body));
+   memset(&meta, 0, sizeof(meta));
+   for (i = 0; i < BENCH_ENTRIES; i++)
+   {
+      char name[64];
+      unsigned k = (i * 2654435761u) % BENCH_ENTRIES;
+      snprintf(name, sizeof(name), "Game Title %05u (USA)", k);
+      bench_byte(&body, 0x81);
+      bench_str(&body, "name");
+      bench_str(&body, name);
+   }
+   bench_byte(&body, 0xc0);
+   bench_byte(&meta, 0x81);
+   bench_str(&meta, "count");
+   bench_byte(&meta, 0xcd);
+   bench_byte(&meta, (unsigned char)(BENCH_ENTRIES >> 8));
+   bench_byte(&meta, (unsigned char)BENCH_ENTRIES);
+   off = 16 + (unsigned long long)body.len;
+   memcpy(hdr, "RARCHDB", 7);
+   hdr[7] = 0;
+   for (i = 0; i < 8; i++)
+      hdr[8 + i] = (unsigned char)(off >> (56 - 8 * i));
+   if (!(f = fopen(path, "wb")))
+      return 0;
+   fwrite(hdr, 1, sizeof(hdr), f);
+   fwrite(body.d, 1, body.len, f);
+   fwrite(meta.d, 1, meta.len, f);
+   fclose(f);
+   free(body.d);
+   free(meta.d);
+   return 1;
+}
+
+static void bench_database(const char *rdb_name)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   file_list_t *buf           = selection_buf();
+   retro_time_t t;
+   printf("opening database\n");
+   menu_dbinfo_cache_free();
+   /* The Database Manager row OK is pressed on. */
+   menu_entries_append(buf, rdb_name,
+         MENU_ENUM_LABEL_DATABASE_MANAGER_LIST_STR,
+         MENU_ENUM_LABEL_DATABASE_MANAGER_LIST, FILE_TYPE_RDB, 0, 0, NULL);
+   t = cpu_features_get_time_usec();
+   generic_action_ok_displaylist_push(rdb_name, NULL,
+         MENU_ENUM_LABEL_DATABASE_MANAGER_LIST_STR, 0, 0, 0,
+         ACTION_OK_DL_DATABASE_MANAGER_LIST);
+   menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(),
+         config_get_ptr(), MENU_ACTION_NOOP, cpu_features_get_time_usec());
+   drive("database", cpu_features_get_time_usec() - t);
+   back_to_main();
+}
+
 int main(int argc, char *argv[])
 {
-   static char cfg_path[640], lpl[640];
+   static char cfg_path[640], lpl[640], rdb[640];
    char dir[512], folder[600], name[700];
    char *rarch_argv[4];
    const char *menu_driver = argc > 1 ? argv[1] : "rgui";
@@ -173,6 +265,8 @@ int main(int argc, char *argv[])
       fprintf(f, "  ]\n}\n");
       fclose(f);
    }
+   snprintf(rdb, sizeof(rdb), "%s/Bench.rdb", dir);
+   bench_write_rdb(rdb);
    snprintf(cfg_path, sizeof(cfg_path), "%s/bench.cfg", dir);
    if (!(f = fopen(cfg_path, "wb")))
       return 1;
@@ -183,7 +277,8 @@ int main(int argc, char *argv[])
          "menu_pix16_start_screen = \"false\"\n"
          "menu_pix16_screen_asked = \"true\"\n"
          "menu_navigation_browser_filter_supported_extensions_enable = \"false\"\n"
-         "playlist_directory = \"%s\"\n", menu_driver, dir);
+         "playlist_directory = \"%s\"\n"
+         "content_database_path = \"%s\"\n", menu_driver, dir, dir);
    fclose(f);
 
    rarch_argv[0] = (char*)"retroarch";
@@ -208,6 +303,7 @@ int main(int argc, char *argv[])
    {
       bench_folder(folder);
       bench_playlist(lpl);
+      bench_database("Bench.rdb");
    }
 
    for (i = 0; i < BENCH_FILES; i++)
@@ -217,6 +313,7 @@ int main(int argc, char *argv[])
       remove(name);
    }
    remove(lpl);
+   remove(rdb);
    remove(cfg_path);
    rmdir(folder);
    rmdir(dir);

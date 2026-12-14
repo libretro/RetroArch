@@ -292,6 +292,7 @@ gfx/common/wayland/wlr-output-management-unstable-v1.h
 # is source.
 samples/**/*_test
 samples/**/*_bench
+!samples/**/*_bench/
 samples/tasks/pl_thumbnail_match/fixture/
 samples/gfx/gfx_thumbnail_anim/lookup-fixture/
 libretro-common/test/formats/rxml_oom_test
