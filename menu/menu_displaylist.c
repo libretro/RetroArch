@@ -19365,7 +19365,7 @@ static bool menu_displaylist_ctl_internal(
                      if (i < 0)
                         _len = strlcpy_lit(val, "Auto", sizeof(val));
                      else
-                        _len = snprintf(val, sizeof(val), "#%u", i);
+                        _len = snprintf(val, sizeof(val), "#%d", i);
 
                      runloop_state_slot_append_date(val + _len, sizeof(val) - _len,
                            runloop_st->name.savestate,
@@ -19379,7 +19379,12 @@ static bool menu_displaylist_ctl_internal(
                            0, 0, NULL);
                   }
 
-                  /* Pre-select last slot from the runtime log */
+                  /* Pre-select last slot from the runtime log; a slot
+                   * past Slot Size (an auto-index, a remembered slot
+                   * from before the limit) has no row, so the last
+                   * row is selected */
+                  if (state_slot > i_max - 1)
+                     state_slot = i_max - 1;
                   menu_st->selection_ptr = state_slot + 1;
                }
 
