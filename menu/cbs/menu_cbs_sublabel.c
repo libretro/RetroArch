@@ -1139,7 +1139,7 @@ static int action_bind_sublabel_input_remap_port(
          msg_hash_to_str(MENU_ENUM_SUBLABEL_INPUT_REMAP_PORT),
          display_port);
 
-   /* Remove trailing dot */
+   /* Remove trailing dot and append device display name after port id */
    snprintf(s + _len - 1, len - _len - 1, ": %s",
            input_config_get_device_display_name(user_idx)
          ? input_config_get_device_display_name(user_idx)
