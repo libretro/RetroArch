@@ -13209,6 +13209,29 @@ static void general_write_handler(rarch_setting_t *setting)
             ? &reinit_flags : NULL);
 }
 
+/* State Slot's range ends at the last slot Slot Size allows; a
+ * selected slot past it moves to that last slot. An auto-indexed slot
+ * counts on past the limit by design and is left alone. */
+static void savestate_slot_count_change_handler(rarch_setting_t *setting)
+{
+   settings_t *settings = config_get_ptr();
+   rarch_setting_t *slot_setting;
+   int slot_last;
+
+   if (!setting)
+      return;
+
+   general_write_handler(setting);
+
+   slot_last = SETTINGS_SAVESTATE_SLOT_COUNT(settings) - 1;
+   if ((slot_setting = menu_setting_find_enum(MENU_ENUM_LABEL_STATE_SLOT)))
+      slot_setting->max = (float)slot_last;
+
+   if (     !settings->bools.savestate_auto_index
+         && settings->ints.state_slot > slot_last)
+      configuration_set_int(settings, settings->ints.state_slot, slot_last);
+}
+
 static void frontend_log_level_change_handler(rarch_setting_t *setting)
 {
    if (!setting)
@@ -16544,7 +16567,22 @@ static void settings_build_main_menu(
       MENU_SETTINGS_LIST_CURRENT_ADD_ENUM_IDX_PTR(list, list_info, MENU_ENUM_LABEL_MAIN_MENU);
       START_SUB_GROUP(list, list_info, "State", &group_info, &subgroup_info, parent_group);
 
-            ADD_DESC(mm_desc_0);
+            {
+               /* State Slot's range ends at the last slot Slot Size
+                * allows, as its change handler keeps it */
+               unsigned mm_row = list_info->index;
+               unsigned mm_end;
+               ADD_DESC(mm_desc_0);
+               for (mm_end = list_info->index; mm_row < mm_end; mm_row++)
+               {
+                  if ((*list)[mm_row].enum_idx == MENU_ENUM_LABEL_STATE_SLOT)
+                  {
+                     (*list)[mm_row].max = (float)
+                        (SETTINGS_SAVESTATE_SLOT_COUNT(settings) - 1);
+                     break;
+                  }
+               }
+            }
 
 #ifndef HAVE_DYNAMIC
       if (frontend_driver_has_fork())
@@ -17374,7 +17412,18 @@ static void settings_build_saving(
                   bool_entries[i].flags);
          }
 
-            ADD_DESC(sav_desc_0);
+            {
+               /* The descriptor row carries no change handler */
+               unsigned sav_row = list_info->index;
+               unsigned sav_end;
+               ADD_DESC(sav_desc_0);
+               for (sav_end = list_info->index; sav_row < sav_end; sav_row++)
+               {
+                  if ((*list)[sav_row].enum_idx == MENU_ENUM_LABEL_SAVESTATE_SLOT_COUNT)
+                     SETTINGS_ACTION_SET(change, &(*list)[sav_row],
+                           savestate_slot_count_change_handler)
+               }
+            }
             ADD_DESC(saving2_desc_0);
 
          GROUP_END();

@@ -15662,6 +15662,7 @@ unsigned menu_displaylist_build_list(
                {MENU_ENUM_LABEL_SAVESTATES_IN_CONTENT_DIR_ENABLE,   PARSE_ONLY_BOOL, true},
                {MENU_ENUM_LABEL_SAVESTATE_AUTO_SAVE,                PARSE_ONLY_BOOL, true},
                {MENU_ENUM_LABEL_SAVESTATE_AUTO_LOAD,                PARSE_ONLY_BOOL, true},
+               {MENU_ENUM_LABEL_SAVESTATE_SLOT_COUNT,               PARSE_ONLY_UINT, true},
                {MENU_ENUM_LABEL_SAVESTATE_THUMBNAIL_ENABLE,         PARSE_ONLY_BOOL, true},
 #if defined(HAVE_COMPRESSION)
                {MENU_ENUM_LABEL_SAVESTATE_FILE_COMPRESSION,         PARSE_ONLY_BOOL, true},
@@ -19358,7 +19359,7 @@ static bool menu_displaylist_ctl_internal(
                      && settings->bools.quick_menu_show_save_load_state)
                {
                   int i;
-                  int i_max = count = SAVESTATE_SLOT_COUNT_MAX;
+                  int i_max = count = SETTINGS_SAVESTATE_SLOT_COUNT(settings);
                   /* Every slot's time from one walk of the state
                    * folder, not a stat per slot (up to a thousand
                    * misses); each date is written straight into its
@@ -19391,9 +19392,10 @@ static bool menu_displaylist_ctl_internal(
                            0, 0, NULL);
                   }
 
-                  /* Pre-select last slot from the runtime log; an
-                   * auto-indexed slot past 999 has no row, so the last
-                   * row is selected */
+                  /* Pre-select last slot from the runtime log; a slot
+                   * past Slot Size (an auto-index, a slot picked before
+                   * Slot Size was lowered) has no row, so the last row
+                   * is selected */
                   if (state_slot > i_max - 1)
                      state_slot = i_max - 1;
                   menu_st->selection_ptr = state_slot + 1;
