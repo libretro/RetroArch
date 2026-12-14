@@ -19364,12 +19364,14 @@ static bool menu_displaylist_ctl_internal(
                {
                   int i;
                   int i_max = count = SETTINGS_SAVESTATE_SLOT_COUNT(settings);
-                  /* The state name is written once; each slot writes
-                   * only its suffix after it, and its date straight
-                   * into the row's text */
-                  char path[PATH_MAX_LENGTH];
-                  size_t base_len = runloop_savestate_name_slot_path(path,
-                        sizeof(path), runloop_st->name.savestate, 0);
+                  /* Every slot's time from one walk of the state
+                   * folder, not a stat per slot (up to a thousand
+                   * misses); each date is written straight into its
+                   * row's text */
+                  static int64_t menu_state_slot_mtimes[SAVESTATE_SLOT_COUNT_MAX + 1];
+                  size_t found = command_event_savestate_slot_mtimes(
+                        runloop_st->name.savestate,
+                        menu_state_slot_mtimes, i_max);
 
                   for (i = -1; i < i_max; i++)
                   {
@@ -19377,28 +19379,14 @@ static bool menu_displaylist_ctl_internal(
                      char val[80];
 
                      if (i < 0)
-                     {
                         _len = strlcpy_lit(val, "Auto", sizeof(val));
-                        if (base_len)
-                           strlcpy(path + base_len, ".auto",
-                                 sizeof(path) - base_len);
-                     }
                      else
-                     {
                         _len = snprintf(val, sizeof(val), "#%d", i);
-                        if (base_len)
-                        {
-                           if (i > 0)
-                              snprintf(path + base_len,
-                                    sizeof(path) - base_len, "%d", i);
-                           else
-                              path[base_len] = '\0';
-                        }
-                     }
 
-                     if (base_len)
-                        runloop_state_path_append_date(val + _len,
-                              sizeof(val) - _len, path, settings);
+                     if (found && menu_state_slot_mtimes[i + 1])
+                        runloop_state_mtime_append_date(val + _len,
+                              sizeof(val) - _len,
+                              menu_state_slot_mtimes[i + 1], settings);
 
                      menu_entries_append(info->list,
                            val,

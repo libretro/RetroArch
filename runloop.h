@@ -165,6 +165,11 @@ size_t runloop_state_slot_append_date(
 size_t runloop_state_path_append_date(char *s, size_t len,
       const char *path, const settings_t *settings);
 
+/* The same for a modification time already read, e.g. by
+ * command_event_savestate_slot_mtimes(). */
+size_t runloop_state_mtime_append_date(char *s, size_t len,
+      int64_t mtime, const settings_t *settings);
+
 /* A save state file was written or deleted: the dates
  * runloop_state_slot_append_date() keeps are read again. Any thread. */
 void runloop_savestate_files_changed(void);

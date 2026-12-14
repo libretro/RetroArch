@@ -494,6 +494,12 @@ bool command_event_load_auto_state(void);
 void command_event_set_savestate_auto_index(
       settings_t *settings);
 
+/* Each slot's modification time at @mtimes[slot + 1], slots -1 (Auto)
+ * to @count - 1, 0 for an empty slot; one walk of the state folder.
+ * @mtimes holds @count + 1 entries. */
+size_t command_event_savestate_slot_mtimes(const char *name_savestate,
+      int64_t *mtimes, int count);
+
 /* Scan without changing the selected slot, e.g. for a playlist preview. */
 unsigned command_event_get_savestate_auto_index(settings_t *settings,
       const char *state_path);

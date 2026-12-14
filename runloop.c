@@ -8788,12 +8788,21 @@ static struct runloop_slot_date_cache
 size_t runloop_state_path_append_date(char *s, size_t len,
       const char *path, const settings_t *settings)
 {
-   struct tm tm_;
    int64_t mtime;
+   if (len < 4 || !path_get_mtime(path, &mtime))
+      return 0;
+   return runloop_state_mtime_append_date(s, len, mtime, settings);
+}
+
+/* runloop_state_path_append_date() for a time already read */
+size_t runloop_state_mtime_append_date(char *s, size_t len,
+      int64_t mtime, const settings_t *settings)
+{
+   struct tm tm_;
    time_t t;
    size_t _len;
 
-   if (len < 4 || !path_get_mtime(path, &mtime))
+   if (len < 4)
       return 0;
 
    t = (time_t)mtime;

@@ -10359,7 +10359,7 @@ size_t menu_update_fullscreen_thumbnail_label(
       size_t _len = strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_STATE_SLOT),
             len);
       if (slot < 0)
-         _len += snprintf(s + _len, len - _len, " %s", "Auto");
+         _len += strlcpy(s + _len, " Auto", len - _len);
       else
          _len += snprintf(s + _len, len - _len, " %d", slot);
 
