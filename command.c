@@ -139,6 +139,7 @@ void command_reply_error(command_t *cmd, const char *name,
    cmd->replier(cmd, msg, _len);
 }
 
+#ifdef HAVE_COMMAND
 /* Room for a reply of up to @len bytes: the interface's own where it
  * lends it, so the reply is written where it is sent from (@lent set,
  * nothing to free), else from the heap. */
@@ -149,7 +150,6 @@ static char *command_reply_alloc(command_t *cmd, size_t len, bool *lent)
    return s ? s : (char*)malloc(len);
 }
 
-#ifdef HAVE_COMMAND
 /* a queued STEPS was dropped since the reply now sent began */
 static bool command_queue_ended;
 #endif
