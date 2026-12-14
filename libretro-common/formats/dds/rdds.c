@@ -559,7 +559,19 @@ static float rdds_bcdec__half_to_float_quick(unsigned short half) {
     return o.f;
 }
 
-static void rdds_bcdec_bc6h_half(const void* compressedBlock, void* decompressedBlock, int destinationPitch, int isSigned) {
+/* The BC6H block decoder.  With 'peak' NULL it writes the 16 texels as
+   halves.  With 'peak' set it writes nothing and raises *peak to the
+   largest float channel value of the texels inside cols x rows (the
+   part of an edge block within the image): every texel of a subset lies
+   on its endpoints' line, and interpolate, finish_unquantize and the
+   half-to-float conversion are all monotonic in the weight, so a
+   subset's largest value is at the smallest or the largest index its
+   texels use.  Two candidates per subset instead of 16 decoded texels,
+   and the same answer.  Inlined into both wrappers, so the decode path
+   keeps no test of 'peak'. */
+static INLINE void rdds_bcdec__bc6h_block(const void* compressedBlock,
+      void* decompressedBlock, int destinationPitch, int isSigned,
+      float* peak, int cols, int rows) {
     static char actual_bits_count[4][14] = {
         { 10, 7, 11, 11, 11, 9, 8, 8, 8, 6, 10, 11, 12, 16 },   /*  W */
         {  5, 6,  5,  4,  4, 5, 6, 5, 5, 6, 10,  9,  8,  4 },   /* dR */
@@ -995,6 +1007,8 @@ static void rdds_bcdec_bc6h_half(const void* compressedBlock, void* decompressed
                Do not use these in your encoder. If the hardware is passed blocks
                with one of these modes specified, the resulting decompressed block
                must contain all zeroes in all channels except for the alpha channel. */
+            if (peak)
+                return;     /* zeroes never raise a peak that starts at 0 */
             for (i = 0; i < 4; ++i) {
                 for (j = 0; j < 4; ++j) {
                     decompressed[j * 3 + 0] = 0;
@@ -1042,6 +1056,46 @@ static void rdds_bcdec_bc6h_half(const void* compressedBlock, void* decompressed
     }
 
     weights = (mode >= 10) ? aWeight4 : aWeight3;
+    if (peak) {
+        int lo[2] = { 16, 16 }, hi[2] = { -1, -1 }, s, k;
+        float best = *peak;
+        for (i = 0; i < 4; ++i) {
+            for (j = 0; j < 4; ++j) {
+                partitionSet = (mode >= 10) ? ((i|j) ? 0 : 128) : partition_sets[partition][i][j];
+                indexBits = (mode >= 10) ? 4 : 3;
+                if (partitionSet & 0x80) {
+                    indexBits--;
+                }
+                partitionSet &= 0x01;
+                /* every index is read, in or out of the image, to keep
+                   the bitstream in step */
+                index = rdds_bcdec__bitstream_read_bits(&bstream, indexBits);
+                if (i < rows && j < cols) {
+                    if (index < lo[partitionSet]) lo[partitionSet] = index;
+                    if (index > hi[partitionSet]) hi[partitionSet] = index;
+                }
+            }
+        }
+        for (s = 0; s <= numPartitions; ++s) {
+            if (hi[s] < 0)
+                continue;
+            ep_i = s * 2;
+            for (k = 0; k < 2; ++k) {
+                int   w  = k ? hi[s] : lo[s];
+                float cr = rdds_bcdec__half_to_float_quick(rdds_bcdec__finish_unquantize(
+                              rdds_bcdec__interpolate(r[ep_i], r[ep_i+1], weights, w), isSigned));
+                float cg = rdds_bcdec__half_to_float_quick(rdds_bcdec__finish_unquantize(
+                              rdds_bcdec__interpolate(g[ep_i], g[ep_i+1], weights, w), isSigned));
+                float cb = rdds_bcdec__half_to_float_quick(rdds_bcdec__finish_unquantize(
+                              rdds_bcdec__interpolate(b[ep_i], b[ep_i+1], weights, w), isSigned));
+                if (cr > best) best = cr;
+                if (cg > best) best = cg;
+                if (cb > best) best = cb;
+            }
+        }
+        *peak = best;
+        return;
+    }
     for (i = 0; i < 4; ++i) {
         for (j = 0; j < 4; ++j) {
             partitionSet = (mode >= 10) ? ((i|j) ? 0 : 128) : partition_sets[partition][i][j];
@@ -1067,6 +1121,15 @@ static void rdds_bcdec_bc6h_half(const void* compressedBlock, void* decompressed
 
         decompressed += destinationPitch;
     }
+}
+
+static void rdds_bcdec_bc6h_half(const void* compressedBlock, void* decompressedBlock, int destinationPitch, int isSigned) {
+    rdds_bcdec__bc6h_block(compressedBlock, decompressedBlock, destinationPitch, isSigned, NULL, 4, 4);
+}
+
+static void rdds_bcdec_bc6h_peak(const void* compressedBlock, int isSigned,
+      int cols, int rows, float* peak) {
+    rdds_bcdec__bc6h_block(compressedBlock, NULL, 0, isSigned, peak, cols, rows);
 }
 
 static void rdds_bcdec_bc6h_float(const void* compressedBlock, void* decompressedBlock, int destinationPitch, int isSigned) {
@@ -2543,46 +2606,37 @@ static void rdds_rows_uncompressed(const rdds_info_t *info,
  * if the image exceeds 1.0) and packs to the 8bpp surface.  Both are
  * sliced by block row, so the peak has to be accumulated across calls
  * in the handle rather than held in a local - pass 2 cannot start until
- * pass 1 has seen every block. */
+ * pass 1 has seen every block.
+ *
+ * Pass 1 decodes no texel: rdds_bcdec_bc6h_peak reads a block's indices
+ * and evaluates its endpoint line only at each subset's smallest and
+ * largest index in use, which gives the same peak.  Every decoded
+ * channel is a finite half (at most 65504), so the clamp the texel
+ * decode needs (rdds_sanitize) cannot change a peak that starts at 0. */
 static void rdds_rows_bc6h_scan(const rdds_info_t *info,
       const uint8_t *data, unsigned by0, unsigned by1, float *maxc)
 {
-   float     f[48];
    unsigned  blocks_x  = (info->width + 3u) >> 2;
    int       is_signed = (info->fmt == RDDS_FMT_BC6H_SF16) ? 1 : 0;
-   unsigned  bx, by, ty, tx;
+   unsigned  bx, by;
    /* Accumulate in a local and store once: 'data' is a uint8_t pointer
-    * and may alias *maxc as far as the compiler knows, so updating
-    * through the pointer reloads it across the whole inner loop.  That
-    * measured ~7% of the BC6H path. */
+    * and may alias *maxc as far as the compiler knows. */
    float     peak      = *maxc;
 
    for (by = by0; by < by1; by++)
    {
+      unsigned       py0  = by * 4u;
+      int            rows = (py0 + 4u <= info->height)
+                          ? 4 : (int)(info->height - py0);
+      const uint8_t *row  = data + info->data_offset
+                          + (size_t)by * blocks_x * 16u;
       for (bx = 0; bx < blocks_x; bx++)
       {
-         const uint8_t *src = data + info->data_offset
-                            + ((size_t)by * blocks_x + bx) * 16u;
-         rdds_bcdec_bc6h_float(src, f, 12, is_signed);
-         for (ty = 0; ty < 4; ty++)
-         {
-            unsigned py = by * 4u + ty;
-            if (py >= info->height)
-               break;
-            for (tx = 0; tx < 4; tx++)
-            {
-               unsigned px = bx * 4u + tx;
-               int      k;
-               if (px >= info->width)
-                  continue;
-               for (k = 0; k < 3; k++)
-               {
-                  float c = rdds_sanitize(f[(ty * 4 + tx) * 3 + k]);
-                  if (c > peak)
-                     peak = c;
-               }
-            }
-         }
+         unsigned px0  = bx * 4u;
+         int      cols = (px0 + 4u <= info->width)
+                       ? 4 : (int)(info->width - px0);
+         rdds_bcdec_bc6h_peak(row + (size_t)bx * 16u, is_signed,
+               cols, rows, &peak);
       }
    }
 
