@@ -7973,7 +7973,7 @@ bool menu_driver_ctl(enum rarch_menu_ctl_state state, void *data)
          break;
       case RARCH_MENU_CTL_DEINIT:
          menu_displaylist_filebrowser_deinit();
-         menu_displaylist_playlist_deinit();
+         menu_displaylist_staged_deinit();
          if (menu_media_launch_browsing || (menu_driver_media_startup_token() & 1))
             menu_driver_media_open(NULL);
          if (     menu_st->driver_ctx
@@ -9491,9 +9491,10 @@ int generic_menu_entry_action(
          unsigned old_type     = 0;
          uint32_t old_hash     = 0;
          bool keep_cursor      = false;
-         /* Staged playlist rows keep their places: row i stays entry i
-          * as the list grows, so the cursor holds across the size. */
-         bool rows_in_place    = menu_displaylist_playlist_pending();
+         /* Staged playlist or database rows keep their places: row k
+          * is the same row as the list grows, so the cursor holds
+          * across the size. */
+         bool rows_in_place    = menu_displaylist_staged_pending();
          char *preview_path    = NULL;
 
          if (     action == MENU_ACTION_NOOP
@@ -10091,7 +10092,7 @@ bool menu_driver_iterate(
 #endif
    menu_dirwalk_poll();
    menu_displaylist_filebrowser_poll();
-   menu_displaylist_playlist_poll();
+   menu_displaylist_staged_poll();
    if (menu_st->frame_work)
       menu_driver_frame_work(menu_st, p_disp, settings, current_time);
    action = menu_driver_media_launch(menu_st, action);

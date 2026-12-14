@@ -626,10 +626,10 @@ static void large_playlist_progressive(const char *fixture_dir, bool leave)
       rows_test_inserts = 0;
       menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,
             MENU_ACTION_NOOP, cpu_features_get_time_usec());
-      if (menu_displaylist_playlist_pending() && rows_test_inserts > max_inserts)
+      if (menu_displaylist_staged_pending() && rows_test_inserts > max_inserts)
          max_inserts = rows_test_inserts;
       buf = selection_buf();
-      if (!previewed && menu_displaylist_playlist_pending() && buf)
+      if (!previewed && menu_displaylist_staged_pending() && buf)
       {
          previewed = true;
          CHECK(buf->size == MENU_FILEBROWSER_ROW_BATCH + 1
@@ -641,13 +641,13 @@ static void large_playlist_progressive(const char *fixture_dir, bool leave)
          {
             file_list_t *stack = MENU_LIST_GET(menu_st->entries.list, 0);
             file_list_pop(stack, NULL);
-            menu_displaylist_playlist_poll();
-            CHECK(!menu_displaylist_playlist_pending(),
+            menu_displaylist_staged_poll();
+            CHECK(!menu_displaylist_staged_pending(),
                   "leaving a large playlist cancels its unfinished rows");
             goto finish;
          }
       }
-      if (previewed && !menu_displaylist_playlist_pending()
+      if (previewed && !menu_displaylist_staged_pending()
             && !(menu_st->frame_work & MENU_FRAME_WORK_PLAYLIST)
             && !MENU_ENTRIES_NEEDS_REFRESH(menu_st))
          break;
@@ -672,7 +672,7 @@ static void large_playlist_progressive(const char *fixture_dir, bool leave)
 finish:
    menu_st->driver_ctx = (menu_ctx_driver_t*)rows_test_driver;
    free(driver);
-   menu_displaylist_playlist_deinit();
+   menu_displaylist_staged_deinit();
    remove(lpl);
 }
 

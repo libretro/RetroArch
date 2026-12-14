@@ -449,10 +449,10 @@ enum filebrowser_enums filebrowser_get_type(void);
 #define MENU_FILEBROWSER_CACHE_WINDOW 256
 #define MENU_FILEBROWSER_CACHE_FOLDERS 4
 void menu_displaylist_filebrowser_poll(void);
-/* The same for a large playlist in the live menu. */
-void menu_displaylist_playlist_poll(void);
-bool menu_displaylist_playlist_pending(void);
-void menu_displaylist_playlist_deinit(void);
+/* The same for a large playlist or database query in the live menu. */
+void menu_displaylist_staged_poll(void);
+bool menu_displaylist_staged_pending(void);
+void menu_displaylist_staged_deinit(void);
 bool menu_displaylist_filebrowser_busy(void);
 bool menu_displaylist_filebrowser_pending(void);
 void menu_displaylist_filebrowser_cancel(void);

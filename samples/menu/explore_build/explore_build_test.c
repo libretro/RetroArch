@@ -48,6 +48,13 @@
 #include "../../../tasks/tasks_internal.h"
 #include "../../../gfx/gfx_thumbnail_results.h"
 #include "../../../msg_hash_lbl_str.h"
+#include "../../../menu/menu_cbs.h"
+#include "../../../menu/menu_displaylist.h"
+#include "../../../gfx/gfx_display.h"
+#include "../../../gfx/gfx_animation.h"
+#include <features/features_cpu.h>
+#include <string/stdstring.h>
+#include <compat/posix_string.h>
 
 static unsigned failures = 0;
 
@@ -460,6 +467,147 @@ static void lane_reopen(void)
       fprintf(stderr, "[pass] reopen lane\n");
 }
 
+/* A database view over twice the row batch: the scan sorts records by
+ * name on its task, the view opens on its first batch and a loading
+ * row, the rest fill in steps and are published by moving the built
+ * rows into place, the cursor staying on its row. */
+#define QUERY_GAMES 6000
+static int write_query_db(const char *path)
+{
+   buf_t body, meta;
+   FILE *f;
+   uint8_t hdr[16];
+   uint64_t off;
+   unsigned g;
+   int i;
+
+   memset(&body, 0, sizeof(body));
+   memset(&meta, 0, sizeof(meta));
+   for (g = 0; g < QUERY_GAMES; g++)
+   {
+      /* Database order is not name order, and case varies. */
+      unsigned k = (g * 2654435761u) % QUERY_GAMES;
+      char name[64];
+      snprintf(name, sizeof(name), "%cuery Game %05u", (k & 1) ? 'q' : 'Q', k);
+      bfixmap(&body, 1);
+      bstr(&body, "name");
+      bstr(&body, name);
+   }
+   bbyte(&body, 0xc0);
+   bfixmap(&meta, 1);
+   bstr(&meta, "count");
+   buint(&meta, QUERY_GAMES);
+   off = 16 + (uint64_t)body.len;
+   memcpy(hdr, "RARCHDB", 7);
+   hdr[7] = 0;
+   for (i = 0; i < 8; i++)
+      hdr[8 + i] = (uint8_t)(off >> (56 - 8 * i));
+   if (!(f = fopen(path, "wb")))
+      return 0;
+   fwrite(hdr, 1, sizeof(hdr), f);
+   fwrite(body.d, 1, body.len, f);
+   fwrite(meta.d, 1, meta.len, f);
+   fclose(f);
+   free(body.d);
+   free(meta.d);
+   return 1;
+}
+
+static void lane_database_query(bool leave)
+{
+   settings_t *settings       = config_get_ptr();
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_list_t *menu_list     = menu_st->entries.list;
+   file_list_t *menu_stack    = menu_list ? MENU_LIST_GET(menu_list, 0) : NULL;
+   file_list_t *buf;
+   char database[sizeof(settings->paths.path_content_database)];
+   char path[600], at17[64];
+   size_t depth;
+   unsigned had   = failures;
+   unsigned frames;
+   bool previewed = false, order = true;
+   size_t i;
+
+   CHECK(menu_stack != NULL, "no menu to open the database view in");
+   if (!menu_stack)
+      return;
+   snprintf(path, sizeof(path), "%s/Query Size.rdb", dir_database);
+   CHECK(write_query_db(path), "the query database was not written");
+   strlcpy(database, settings->paths.path_content_database, sizeof(database));
+   strlcpy(settings->paths.path_content_database, dir_database,
+         sizeof(settings->paths.path_content_database));
+   menu_dbinfo_cache_free();
+   depth = menu_stack->size;
+   at17[0] = '\0';
+
+   /* The Database Manager row OK is pressed on: a refresh rebuilds
+    * only a list that has rows. */
+   buf = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   menu_entries_clear(buf);
+   menu_entries_append(buf, "Query Size.rdb",
+         MENU_ENUM_LABEL_DATABASE_MANAGER_LIST_STR,
+         MENU_ENUM_LABEL_DATABASE_MANAGER_LIST, FILE_TYPE_RDB, 0, 0, NULL);
+   generic_action_ok_displaylist_push("Query Size.rdb", NULL,
+         MENU_ENUM_LABEL_DATABASE_MANAGER_LIST_STR, 0, 0, 0,
+         ACTION_OK_DL_DATABASE_MANAGER_LIST);
+   /* As after OK on the database row: the new level is populated. */
+   menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   for (frames = 0; frames < 20000; frames++)
+   {
+      task_queue_check();
+      menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,
+            MENU_ACTION_NOOP, cpu_features_get_time_usec());
+      buf = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+      if (!previewed && menu_displaylist_staged_pending() && buf)
+      {
+         previewed = true;
+         CHECK(buf->size == MENU_FILEBROWSER_ROW_BATCH + 1
+               && string_is_equal(buf->list[buf->size - 1].path,
+                  msg_hash_to_str(MSG_LOADING)),
+               "a large database view opens on its first batch and a "
+               "loading row (%u rows)", (unsigned)buf->size);
+         menu_st->selection_ptr = 17;
+         strlcpy(at17, buf->list[17].path ? buf->list[17].path : "",
+               sizeof(at17));
+         if (leave)
+         {
+            while (menu_stack->size > depth)
+               file_list_pop(menu_stack, NULL);
+            menu_displaylist_staged_poll();
+            CHECK(!menu_displaylist_staged_pending(),
+                  "leaving a large database view cancels its unfinished rows");
+            goto finish;
+         }
+      }
+      if (     previewed && !menu_displaylist_staged_pending()
+            && !MENU_ENTRIES_NEEDS_REFRESH(menu_st))
+         break;
+   }
+   buf = MENU_LIST_GET_SELECTION(menu_st->entries.list, 0);
+   CHECK(previewed, "the large database view never showed a first batch");
+   CHECK(buf && buf->size == QUERY_GAMES,
+         "the database view ends with every record and no loading row "
+         "(%u rows)", buf ? (unsigned)buf->size : 0);
+   for (i = 1; buf && i < buf->size && order; i++)
+      order = strcasecmp(buf->list[i - 1].path, buf->list[i].path) <= 0
+         && buf->list[i].type == FILE_TYPE_RDB_ENTRY;
+   CHECK(order, "the database view rows are in name order");
+   CHECK(menu_st->selection_ptr == 17 && buf && buf->size > 17
+         && string_is_equal(buf->list[17].path, at17),
+         "the database view keeps the cursor on its row when complete");
+finish:
+   while (menu_stack->size > depth)
+      file_list_pop(menu_stack, NULL);
+   menu_displaylist_staged_deinit();
+   menu_dbinfo_cache_free();
+   strlcpy(settings->paths.path_content_database, database,
+         sizeof(settings->paths.path_content_database));
+   remove(path);
+   if (failures == had)
+      fprintf(stderr, "[pass] database query lane (%s)\n",
+            leave ? "leave" : "complete");
+}
+
 /* Explore steps across more systems than the thumbnail store keeps
  * besides held playlists: each playlist's matches load once and stay
  * while Explore shows them. */
@@ -826,6 +974,8 @@ int main(int argc, char *argv[])
    lane_labels();
    lane_reopen();
    lane_thumbnail_holds();
+   lane_database_query(false);
+   lane_database_query(true);
 
    main_exit(NULL);
 

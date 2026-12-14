@@ -4818,60 +4818,71 @@ static int menu_displaylist_playlist_row(file_list_t *info_list,
          ? 1 : -1;
 }
 
-/* A playlist over twice MENU_FILEBROWSER_ROW_BATCH entries shown in the
- * live menu builds its rows in steps, like a large folder: the view
- * shows the first batch at once, the rest is built a time budget per
- * frame into a staged list, which then takes the old one's place by
- * ownership transfer - no row is copied.  Row i is entry i in both, so
- * the cursor stays where it was.  Any other rebuild of the view starts
- * the staging over, so an edit to the playlist is never swapped in
- * stale. */
-typedef struct menu_playlist_rows
+/* A playlist or database query over twice MENU_FILEBROWSER_ROW_BATCH
+ * entries shown in the live menu builds its rows in steps, like a
+ * large folder: the view shows the first batch at once, the rest is
+ * built a time budget per frame into a staged list, which then takes
+ * the old one's place by ownership transfer - no row is copied.  The
+ * staged list is built from the same source in the same order as the
+ * first batch, so row k is the same row in both and the cursor stays
+ * where it was.  Any other rebuild of the view starts the staging
+ * over, so an edited source is never swapped in stale. */
+enum menu_staged_rows_kind
+{
+   MENU_STAGED_ROWS_PLAYLIST = 0,
+   MENU_STAGED_ROWS_DATABASE
+};
+
+typedef struct menu_staged_rows
 {
    file_list_t list;
-   menu_playlist_row_ctx_t ctx;
+   menu_playlist_row_ctx_t ctx;   /* playlist rows */
    menu_search_terms_t search;
-   playlist_t *playlist;
-   char *path_playlist;
+   const void *source;            /* playlist_t, database_info_list_t */
+   char *source_path;             /* playlist: path for rows without content;
+                                   * database: the .rdb, each row's label */
+   char *source_query;            /* database: the cache key's query */
    char *stack_path;
    char *stack_label;
    size_t depth;
    size_t size;
    size_t index;
    unsigned count;
+   uint8_t kind;
    bool ready;
-} menu_playlist_rows_t;
+} menu_staged_rows_t;
 
-static menu_playlist_rows_t *menu_playlist_rows;
-static file_list_t *menu_playlist_rows_retired;
+static menu_staged_rows_t *menu_staged_rows;
+static file_list_t *menu_staged_rows_retired;
 
-static void menu_playlist_rows_retire(void)
+static void menu_staged_rows_retire(void)
 {
-   menu_playlist_rows_t *rows = menu_playlist_rows;
+   menu_staged_rows_t *rows = menu_staged_rows;
    if (!rows)
       return;
-   menu_playlist_rows = NULL;
+   menu_staged_rows = NULL;
    /* A list too large to free in a frame goes back a batch a frame. */
-   if (!menu_playlist_rows_retired && rows->list.size)
+   if (!menu_staged_rows_retired && rows->list.size)
    {
       file_list_t *list = (file_list_t*)malloc(sizeof(*list));
       if (list)
       {
          *list = rows->list;
-         menu_playlist_rows_retired = list;
+         menu_staged_rows_retired = list;
          memset(&rows->list, 0, sizeof(rows->list));
       }
    }
    file_list_deinitialize(&rows->list);
-   free(rows->path_playlist);
+   free(rows->source_path);
+   free(rows->source_query);
    free(rows->stack_path);
    free(rows->stack_label);
    free(rows);
 }
 
-static void menu_playlist_rows_reap(void)
+static void menu_staged_rows_reap(void)
 {
-   file_list_t *list = menu_playlist_rows_retired;
+   file_list_t *list = menu_staged_rows_retired;
    retro_perf_tick_t mark;
    unsigned n = 0;
    if (!list)
@@ -4887,60 +4898,130 @@ static void menu_playlist_rows_reap(void)
    {
       file_list_deinitialize(list);
       free(list);
-      menu_playlist_rows_retired = NULL;
+      menu_staged_rows_retired = NULL;
    }
 }
 
-/* The stack entry the staged rows were started for is still on top. */
-static bool menu_playlist_rows_current(const menu_playlist_rows_t *rows)
+#ifdef HAVE_LIBRETRODB
+/* One database record as a menu row: 1 appended, 0 nameless, -1 when
+ * the append failed. */
+static int menu_displaylist_database_row(file_list_t *list,
+      const database_info_list_t *db_list, size_t i, const char *rdb_path)
+{
+   const char *name = db_list->list[i].name;
+   if (!name || !*name)
+      return 0;
+   return menu_entries_append(list, name, rdb_path,
+         MENU_ENUM_LABEL_RDB_ENTRY, FILE_TYPE_RDB_ENTRY, 0, 0, NULL)
+      ? 1 : -1;
+}
+#endif
+
+static int menu_staged_rows_row(menu_staged_rows_t *rows, file_list_t *list,
+      size_t i)
+{
+#ifdef HAVE_LIBRETRODB
+   if (rows->kind == MENU_STAGED_ROWS_DATABASE)
+      return menu_displaylist_database_row(list,
+            (const database_info_list_t*)rows->source, i, rows->source_path);
+#endif
+   return menu_displaylist_playlist_row(list, (playlist_t*)rows->source, i,
+         &rows->ctx);
+}
+
+/* The stack entry the staged rows were started for is still on top,
+ * and their source is still the one its view would read. */
+static bool menu_staged_rows_current(const menu_staged_rows_t *rows)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    const file_list_t *stack   = menu_st->entries.list
       ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
-   return stack && stack->size && stack->size == rows->depth
-      && string_is_equal(stack->list[stack->size - 1].path, rows->stack_path)
-      && string_is_equal(stack->list[stack->size - 1].label, rows->stack_label)
-      && playlist_get_cached() == rows->playlist
-      && playlist_size(rows->playlist) == rows->size;
+   if (!(   stack && stack->size && stack->size == rows->depth
+         && string_is_equal(stack->list[stack->size - 1].path, rows->stack_path)
+         && string_is_equal(stack->list[stack->size - 1].label, rows->stack_label)))
+      return false;
+#ifdef HAVE_LIBRETRODB
+   if (rows->kind == MENU_STAGED_ROWS_DATABASE)
+   {
+      const database_info_list_t *db_list = menu_dbinfo_cache_get(
+            rows->source_path, rows->source_query);
+      return db_list == rows->source && db_list->count == rows->size;
+   }
+#endif
+   return playlist_get_cached() == rows->source
+      && playlist_size((playlist_t*)rows->source) == rows->size;
 }
 
-static bool menu_playlist_rows_start(playlist_t *playlist, size_t size,
-      const menu_playlist_row_ctx_t *ctx)
+/* Takes completed staged rows of @kind into @info_list, the live list:
+ * returns their count, or -1 when there are none for this view.  Any
+ * other staging is dropped - this view is being rebuilt. */
+static int menu_staged_rows_take(file_list_t *info_list, uint8_t kind)
 {
-   menu_playlist_rows_t *rows;
+   menu_staged_rows_t *rows = menu_staged_rows;
+   if (   rows && rows->ready && rows->kind == kind
+       && menu_staged_rows_current(rows))
+   {
+      int count = (int)rows->count;
+      menu_entries_clear(info_list);
+      file_list_deinitialize(info_list);
+      *info_list = rows->list;
+      memset(&rows->list, 0, sizeof(rows->list));
+      menu_staged_rows_retire();
+      return count;
+   }
+   menu_staged_rows_retire();
+   return -1;
+}
+
+static menu_staged_rows_t *menu_staged_rows_start(uint8_t kind,
+      const void *source, size_t size, const char *source_path,
+      const char *source_query)
+{
+   menu_staged_rows_t *rows;
    struct menu_state *menu_st = menu_state_get_ptr();
    const file_list_t *stack   = menu_st->entries.list
       ? MENU_LIST_GET(menu_st->entries.list, 0) : NULL;
    if (!stack || !stack->size)
-      return false;
-   if (!(rows = (menu_playlist_rows_t*)calloc(1, sizeof(*rows))))
-      return false;
-   menu_playlist_rows   = rows;
-   rows->ctx            = *ctx;
-   rows->playlist       = playlist;
+      return NULL;
+   if (!(rows = (menu_staged_rows_t*)calloc(1, sizeof(*rows))))
+      return NULL;
+   menu_staged_rows     = rows;
+   rows->kind           = kind;
+   rows->source         = source;
    rows->size           = size;
    rows->depth          = stack->size;
-   rows->path_playlist  = strdup(ctx->path_playlist ? ctx->path_playlist : "");
+   rows->source_path    = strdup(source_path ? source_path : "");
+   rows->source_query   = source_query ? strdup(source_query) : NULL;
    rows->stack_path     = strdup(stack->list[stack->size - 1].path
          ? stack->list[stack->size - 1].path : "");
    rows->stack_label    = strdup(stack->list[stack->size - 1].label
          ? stack->list[stack->size - 1].label : "");
-   if (ctx->search_terms)
-   {
-      rows->search           = *ctx->search_terms;
-      rows->ctx.search_terms = &rows->search;
-   }
-   rows->ctx.path_playlist = rows->path_playlist;
-   if (     !rows->path_playlist || !rows->stack_path || !rows->stack_label
+   if (     !rows->source_path || !rows->stack_path || !rows->stack_label
+         || (source_query && !rows->source_query)
          || !file_list_reserve(&rows->list, size))
    {
-      menu_playlist_rows_retire();
-      return false;
+      menu_staged_rows_retire();
+      return NULL;
    }
-   return true;
+   return rows;
 }
 
-static void menu_playlist_rows_step(menu_playlist_rows_t *rows)
+/* The first batch into @info_list with a loading row after it. */
+static unsigned menu_staged_rows_first_batch(menu_staged_rows_t *rows,
+      file_list_t *info_list)
+{
+   size_t i;
+   unsigned count = 0;
+   file_list_reserve(info_list, MENU_FILEBROWSER_ROW_BATCH + 1);
+   for (i = 0; i < MENU_FILEBROWSER_ROW_BATCH; i++)
+      if (menu_staged_rows_row(rows, info_list, i) > 0)
+         count++;
+   menu_entries_append(info_list, msg_hash_to_str(MSG_LOADING), "",
+         MSG_UNKNOWN, MENU_SETTING_NO_ITEM, 0, 0, NULL);
+   return count + 1;
+}
+
+static void menu_staged_rows_step(menu_staged_rows_t *rows)
 {
    unsigned n = 0;
    retro_perf_tick_t mark = CPU_FEATURES_MARK();
@@ -4949,8 +5030,7 @@ static void menu_playlist_rows_step(menu_playlist_rows_t *rows)
       if (!(n & 15)
             && CPU_FEATURES_MARK_TO_USEC(CPU_FEATURES_MARK() - mark) >= 2000)
          break;
-      if (menu_displaylist_playlist_row(&rows->list, rows->playlist,
-               rows->index++, &rows->ctx) > 0)
+      if (menu_staged_rows_row(rows, &rows->list, rows->index++) > 0)
          rows->count++;
    }
    if (rows->index < rows->size)
@@ -4960,31 +5040,31 @@ static void menu_playlist_rows_step(menu_playlist_rows_t *rows)
                                |  MENU_ST_FLAG_PREVENT_POPULATE;
 }
 
-void menu_displaylist_playlist_poll(void)
+void menu_displaylist_staged_poll(void)
 {
-   menu_playlist_rows_t *rows = menu_playlist_rows;
-   menu_playlist_rows_reap();
+   menu_staged_rows_t *rows = menu_staged_rows;
+   menu_staged_rows_reap();
    if (!rows || rows->ready)
       return;
-   if (!menu_playlist_rows_current(rows))
+   if (!menu_staged_rows_current(rows))
    {
-      menu_playlist_rows_retire();
+      menu_staged_rows_retire();
       return;
    }
-   menu_playlist_rows_step(rows);
+   menu_staged_rows_step(rows);
 }
 
 /* Rows are being built, or are built and wait for their swap. */
-bool menu_displaylist_playlist_pending(void)
+bool menu_displaylist_staged_pending(void)
 {
-   return menu_playlist_rows != NULL;
+   return menu_staged_rows != NULL;
 }
 
-void menu_displaylist_playlist_deinit(void)
+void menu_displaylist_staged_deinit(void)
 {
-   menu_playlist_rows_retire();
-   while (menu_playlist_rows_retired)
-      menu_playlist_rows_reap();
+   menu_staged_rows_retire();
+   while (menu_staged_rows_retired)
+      menu_staged_rows_reap();
 }
 
 static int menu_displaylist_parse_playlist(
@@ -5083,7 +5163,7 @@ static int menu_displaylist_parse_playlist(
 
    {
       menu_playlist_row_ctx_t ctx;
-      menu_playlist_rows_t *rows = menu_playlist_rows;
+      menu_staged_rows_t *rows;
       const file_list_t *live    = menu_st->entries.list
          ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
       ctx.label_spacer          = label_spacer;
@@ -5094,32 +5174,26 @@ static int menu_displaylist_parse_playlist(
 
       if (info_list == live)
       {
-         /* The staged rows are complete: they become the list. */
-         if (rows && rows->ready && menu_playlist_rows_current(rows))
-         {
-            count = rows->count;
-            menu_entries_clear(info_list);
-            file_list_deinitialize(info_list);
-            *info_list = rows->list;
-            memset(&rows->list, 0, sizeof(rows->list));
-            menu_playlist_rows_retire();
-            return count;
-         }
-         menu_playlist_rows_retire();
+         int taken = menu_staged_rows_take(info_list,
+               MENU_STAGED_ROWS_PLAYLIST);
+         if (taken >= 0)
+            return (unsigned)taken;
       }
 
       if (     info_list == live
             && list_size > MENU_FILEBROWSER_ROW_BATCH * 2
-            && menu_playlist_rows_start(playlist, list_size, &ctx))
+            && (rows = menu_staged_rows_start(MENU_STAGED_ROWS_PLAYLIST,
+                  playlist, list_size, path_playlist, NULL)))
       {
+         rows->ctx               = ctx;
+         rows->ctx.path_playlist = rows->source_path;
+         if (search_terms)
+         {
+            rows->search           = *search_terms;
+            rows->ctx.search_terms = &rows->search;
+         }
          /* The first batch now, the rest a budget a frame. */
-         file_list_reserve(info_list, MENU_FILEBROWSER_ROW_BATCH + 1);
-         for (i = 0; i < MENU_FILEBROWSER_ROW_BATCH; i++)
-            if (menu_displaylist_playlist_row(info_list, playlist, i, &ctx) > 0)
-               count++;
-         menu_entries_append(info_list, msg_hash_to_str(MSG_LOADING), "",
-               MSG_UNKNOWN, MENU_SETTING_NO_ITEM, 0, 0, NULL);
-         return count + 1;
+         return menu_staged_rows_first_batch(rows, info_list);
       }
 
       file_list_reserve(info_list, list_size);
@@ -5127,7 +5201,6 @@ static int menu_displaylist_parse_playlist(
          if (menu_displaylist_playlist_row(info_list, playlist, i, &ctx) > 0)
             count++;
    }
-
    return count;
 }
 
@@ -18152,16 +18225,32 @@ static bool menu_displaylist_ctl_internal(
                 * refreshed by the task callback. The cache owns the
                 * returned list. */
                database_info_list_t *db_list = menu_dbinfo_cache_get(info->path, query);
+               const file_list_t *live       = menu_st->entries.list
+                  ? MENU_LIST_GET_SELECTION(menu_st->entries.list, 0) : NULL;
+               menu_staged_rows_t *rows      = NULL;
+               int taken                     = -1;
 
-               if (db_list)
+               /* The scan sorts the records by name off the main
+                * thread, so rows go in as they come: no sort here. */
+               if (info->list == live)
+                  taken = menu_staged_rows_take(info->list,
+                        MENU_STAGED_ROWS_DATABASE);
+               if (taken >= 0)
+                  count = (unsigned)taken;
+               else if (db_list
+                     && info->list == live
+                     && db_list->count > MENU_FILEBROWSER_ROW_BATCH * 2
+                     && (rows = menu_staged_rows_start(
+                           MENU_STAGED_ROWS_DATABASE, db_list,
+                           db_list->count, info->path, query)))
+                  count = menu_staged_rows_first_batch(rows, info->list);
+               else if (db_list)
                {
+                  file_list_reserve(info->list, db_list->count);
                   for (i = 0; i < db_list->count; i++)
-                  {
-                     if (db_list->list[i].name && *db_list->list[i].name)
-                        if (menu_entries_append(info->list, db_list->list[i].name,
-                                 info->path, MENU_ENUM_LABEL_RDB_ENTRY, FILE_TYPE_RDB_ENTRY, 0, 0, NULL))
-                           count++;
-                  }
+                     if (menu_displaylist_database_row(info->list, db_list,
+                              i, info->path) > 0)
+                        count++;
                }
                else if (!menu_dbinfo_cache_has(info->path, query))
                {
@@ -18186,8 +18275,7 @@ static bool menu_displaylist_ctl_internal(
 
             menu_displaylist_no_entries_fallback(info->list, count, FILE_TYPE_NONE);
 
-            info->flags       |= MD_FLAG_NEED_SORT
-                               | MD_FLAG_NEED_REFRESH
+            info->flags       |= MD_FLAG_NEED_REFRESH
                                | MD_FLAG_NEED_PUSH;
             break;
          case DISPLAYLIST_OPTIONS_SHADERS:
