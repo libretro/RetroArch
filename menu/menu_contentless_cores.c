@@ -318,6 +318,11 @@ static void contentless_cores_load_icons(contentless_cores_state_t *state)
          size_t _len             = fill_pathname_join_special(
                icon_path, icon_directory,
                icon_name, sizeof(icon_path));
+         /* The join returns the length it wanted, not what fit: a
+          * database name too long for the buffer and ".png" would be
+          * written past its end. No such file can be opened anyway. */
+         if (_len + 5 > sizeof(icon_path))
+            continue;
          icon_path[  _len]       = '.';
          icon_path[++_len]       = 'p';
          icon_path[++_len]       = 'n';
