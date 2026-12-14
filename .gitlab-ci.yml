@@ -776,7 +776,7 @@ build-static-retroarch-libnx-aarch64:
   artifacts:
     paths:
     -  retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 6 hours
   dependencies: []
   needs:
     # Static dummy builds without a core so its a good check if it properly builds
@@ -839,7 +839,7 @@ build-static-retroarch-psp:
   artifacts:
     paths:
     -  retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 6 hours
   dependencies: []
   needs:
     # Dummy build requires no core
@@ -884,7 +884,7 @@ build-static-retroarch-vita:
     paths:
     -  retroarch-precompiled/
     -  retroarch-precompiled-gl/
-    expire_in: 10 min
+    expire_in: 6 hours
   dependencies: []
   needs:
     # Dummy build requires no core
@@ -930,7 +930,7 @@ build-static-retroarch-ps2:
   artifacts:
     paths:
     -  retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 6 hours
   dependencies: []
   needs:
     # Dummy build requires no core
@@ -963,7 +963,7 @@ build-static-retroarch-psl1ght:
   artifacts:
     paths:
     -  retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 6 hours
   dependencies: []
   needs:
     # Dummy build requires no core
@@ -996,7 +996,7 @@ build-static-retroarch-orbis:
   artifacts:
     paths:
     -  retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 6 hours
   dependencies: []
   needs:
     # Dummy build requires no core
@@ -1029,7 +1029,7 @@ build-static-retroarch-djgpp:
   artifacts:
     paths:
     -  retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 6 hours
   dependencies: []
   needs: []
   script:
@@ -1060,7 +1060,7 @@ build-static-retroarch-ctr:
   artifacts:
     paths:
     -  retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 6 hours
   dependencies: []
   needs:
     # Dummy build requires no core
@@ -1080,7 +1080,7 @@ build-static-retroarch-ctr-legacy:
   artifacts:
     paths:
     -  retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 6 hours
   dependencies: []
   needs: []
   script:
@@ -1123,7 +1123,7 @@ build-static-retroarch-wiiu:
   artifacts:
     paths:
     -  retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 6 hours
   dependencies: []
   needs:
     # Dummy build requires no core
@@ -1165,7 +1165,7 @@ build-static-retroarch-wii:
   artifacts:
     paths:
     -  retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 6 hours
   dependencies: []
   needs:
     # Dummy build requires no core
@@ -1209,7 +1209,7 @@ build-static-retroarch-ngc:
   artifacts:
     paths:
     -  retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 6 hours
   dependencies: []
   needs:
     # Dummy build requires no core
@@ -1247,7 +1247,7 @@ build-static-retroarch-emscripten:
   artifacts:
     paths:
     - retroarch-precompiled/
-    expire_in: 10 min
+    expire_in: 6 hours
   dependencies: []
   needs:
     # Dummy build requires no core
