@@ -120,6 +120,9 @@
 #include "../../../input/input_remapping.h"
 #include "../../../tasks/tasks_internal.h"
 #include "../../../menu/menu_driver.h"
+#ifdef HAVE_MENU
+#include "../../../menu/menu_displaylist.h"
+#endif
 #include "../../../core_instance.h"
 #include "../../../core_session.h"
 #include "../../../core_session_bus.h"
@@ -127,6 +130,10 @@
 #ifdef HAVE_CHEEVOS
 #include "../../../cheevos/cheevos.h"
 #include "../../../cheevos/cheevos_locals.h"
+#ifdef HAVE_MENU
+#include "../../../cheevos/cheevos_menu.h"
+#endif
+#include "../../../deps/rcheevos/include/rc_util.h"
 #endif
 #include <retro_atomic.h>
 
@@ -9506,6 +9513,19 @@ static void RC_CCONV lane_cheevos_server_call(const rc_api_request_t *request,
 
    if (strstr(params, "r=login2"))
       body = "{\"Success\":true,\"User\":\"test\",\"Token\":\"tok\"}";
+   else if (strstr(params, "r=gameid"))
+      body = "{\"Success\":true,\"GameID\":1}";
+   else if (strstr(params, "r=patch"))
+      body = "{\"Success\":true,\"PatchData\":{\"ID\":1,\"Title\":\"Test\","
+         "\"ConsoleID\":1,\"ImageIcon\":\"/Images/000001.png\","
+         "\"Achievements\":[],\"Leaderboards\":[]}}";
+   else if (strstr(params, "r=achievementsets")
+         && strstr(params, "m=0123456789abcdef0123456789abcdef"))
+      body = "{\"Success\":true,\"GameId\":1,\"Title\":\"Test\","
+         "\"ConsoleId\":1,\"ImageIconUrl\":\"/Images/000001.png\","
+         "\"Sets\":[{\"AchievementSetId\":1,\"GameId\":1,\"Title\":\"Test\","
+         "\"Type\":\"core\",\"ImageIconUrl\":\"/Images/000001.png\","
+         "\"Achievements\":[],\"Leaderboards\":[]}]}";
 
    memset(&resp, 0, sizeof(resp));
    resp.http_status_code = 200;
@@ -9513,6 +9533,120 @@ static void RC_CCONV lane_cheevos_server_call(const rc_api_request_t *request,
    resp.body_length      = strlen(body);
    callback(&resp, callback_data);
 }
+
+#ifdef HAVE_MENU
+static void RC_CCONV lane_cheevos_noop_cb(int result,
+      const char *error_message, rc_client_t *client, void *userdata)
+{
+   (void)result;
+   (void)error_message;
+   (void)client;
+   (void)userdata;
+}
+
+static void lane_cheevos_touch_badge_stubs(void)
+{
+   settings_t *settings = config_get_ptr();
+   char path[512];
+   char name[32];
+   size_t base_len;
+   FILE *f;
+
+   if (!settings || !settings->paths.directory_thumbnails[0])
+      return;
+
+   base_len = fill_pathname_join_special(path,
+         settings->paths.directory_thumbnails, "cheevos/badges",
+         sizeof(path));
+   if (base_len >= sizeof(path))
+      return;
+   path_mkdir(path);
+
+   snprintf(name, sizeof(name), "/u%u.png", (unsigned)rc_djb2("test"));
+   strlcpy(path + base_len, name, sizeof(path) - base_len);
+   if ((f = fopen(path, "wb")))
+      fclose(f);
+
+   strlcpy(path + base_len, "/i000001.png", sizeof(path) - base_len);
+   if ((f = fopen(path, "wb")))
+      fclose(f);
+}
+
+static void lane_cheevos_load_offline_game(rc_client_t *client)
+{
+   lane_cheevos_touch_badge_stubs();
+   if (!rc_client_get_user_info(client))
+      rc_client_begin_login_with_token(client, "test", "tok",
+            lane_cheevos_noop_cb, NULL);
+   rc_client_begin_load_game(client, "0123456789abcdef0123456789abcdef",
+         lane_cheevos_noop_cb, NULL);
+}
+
+static void lane_cheevos_check_menu(bool expect_notice, bool expect_pause,
+      const char *tag)
+{
+   rcheevos_locals_t *locals = get_rcheevos_locals();
+   bool saved_badges_loaded  = locals->badges_loaded;
+   bool saved_badges_loading = locals->badges_loading;
+   menu_displaylist_info_t info;
+   bool has_notice           = false;
+   bool has_pause            = false;
+   size_t j;
+
+   menu_displaylist_info_init(&info);
+   info.list = (file_list_t*)calloc(1, sizeof(file_list_t));
+   CHECK(info.list != NULL, "cheevos menu: file_list allocation failed");
+   if (!info.list)
+      return;
+
+   locals->badges_loaded = true;
+   rcheevos_menu_populate(&info, true, true);
+
+   for (j = 0; j < info.list->size; j++)
+   {
+      const menu_file_list_cbs_t *cbs =
+         (const menu_file_list_cbs_t*)info.list->list[j].actiondata;
+      if (     cbs
+            && cbs->enum_idx == MSG_CHEEVOS_SESSION_CONSOLE1_NOTICE
+            && info.list->list[j].type == FILE_TYPE_NONE
+            && info.list->list[j].path
+            && !strcmp(info.list->list[j].path,
+               msg_hash_to_str(MSG_CHEEVOS_SESSION_CONSOLE1_NOTICE)))
+         has_notice = true;
+      if (info.list->list[j].type == MENU_SETTING_ACTION_PAUSE_ACHIEVEMENTS)
+         has_pause = true;
+   }
+
+   if (has_notice != expect_notice)
+   {
+      fprintf(stderr, "FAIL: %s: expected Console 1 notice=%d, got %d\n",
+            tag, expect_notice ? 1 : 0, has_notice ? 1 : 0);
+      failures++;
+   }
+   if (has_pause != expect_pause)
+   {
+      fprintf(stderr, "FAIL: %s: expected pause-hardcore entry=%d, got %d\n",
+            tag, expect_pause ? 1 : 0, has_pause ? 1 : 0);
+      failures++;
+   }
+
+   task_queue_wait(NULL, NULL);
+   rcheevos_menu_reset_badges();
+   rcheevos_badge_cache_service();
+   if (locals->menuitems)
+   {
+      free(locals->menuitems);
+      locals->menuitems         = NULL;
+      locals->menuitem_count    = 0;
+      locals->menuitem_capacity = 0;
+   }
+   file_list_free(info.list);
+   info.list = NULL;
+   menu_displaylist_info_free(&info);
+   locals->badges_loaded  = saved_badges_loaded;
+   locals->badges_loading = saved_badges_loading;
+}
+#endif
 #endif
 
 static void lane_single_cheevos_hardcore(void)
@@ -9581,6 +9715,14 @@ static void lane_single_cheevos_hardcore(void)
    CHECK(rcheevos_hardcore_active(),
          "single cheevos: hardcore did not restore on single-console load");
    rcheevos_unload();
+
+#ifdef HAVE_MENU
+   lane_cheevos_load_offline_game(locals->client);
+   CHECK(rc_client_get_game_info(locals->client) != NULL,
+         "single cheevos menu: offline game failed to load");
+   lane_cheevos_check_menu(false, true, "single cheevos menu (game loaded)");
+   rc_client_unload_game(locals->client);
+#endif
 
    if (locals->client)
       rc_client_destroy(locals->client);
@@ -14188,6 +14330,17 @@ static void lane_session_cheevos(void)
    }
 #endif
 
+#ifdef HAVE_MENU
+   CHECK(rc_client_get_game_info(locals->client) == NULL,
+         "session cheevos menu: game already loaded before no-game check");
+   lane_cheevos_check_menu(true, false, "session cheevos menu (no game)");
+   lane_cheevos_load_offline_game(locals->client);
+   CHECK(rc_client_get_game_info(locals->client) != NULL,
+         "session cheevos menu: offline game failed to load");
+   lane_cheevos_check_menu(true, false, "session cheevos menu (game loaded)");
+   rc_client_unload_game(locals->client);
+#endif
+
    if (locals->client)
       rc_client_destroy(locals->client);
    locals->client                               = saved_client;
@@ -17047,6 +17200,7 @@ int main(int argc, char *argv[])
       fprintf(cfg, "input_joypad_driver = \"null\"\n");
 #endif
       fprintf(cfg, "menu_driver = \"rgui\"\n");
+      fprintf(cfg, "thumbnails_directory = \"%s/thumbs\"\n", dir);
       fprintf(cfg, "video_threaded = \"false\"\n");
       fprintf(cfg, "video_vsync = \"false\"\n");
       /* Audio stays on so the batch callback is on the measured path;

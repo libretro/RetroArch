@@ -28,6 +28,7 @@
 #include "../tasks/tasks_internal.h"
 #include "../file_path_special.h"
 #include "../msg_hash.h"
+#include "../core_session.h"
 
 #include "cheevos.h"
 
@@ -380,6 +381,15 @@ static void rcheevos_menu_append_warnings(rcheevos_locals_t* rcheevos_locals, co
          MENU_ENUM_LABEL_VALUE_ACHIEVEMENT_SERVER_UNREACHABLE,
          MENU_ENUM_SUBLABEL_ACHIEVEMENT_SERVER_UNREACHABLE,
          MENU_INFO_ACHIEVEMENTS_SERVER_UNREACHABLE);
+   }
+
+   if (core_session_pending())
+   {
+      rcheevos_menu_append_action(rcheevos_locals,
+         MSG_CHEEVOS_SESSION_CONSOLE1_NOTICE,
+         MSG_CHEEVOS_SESSION_CONSOLE1_NOTICE,
+         MSG_CHEEVOS_SESSION_CONSOLE1_NOTICE,
+         (enum menu_settings_type)FILE_TYPE_NONE);
    }
 }
 
@@ -845,7 +855,7 @@ void rcheevos_menu_populate(void* data, bool cheevos_enable,
       rcheevos_menu_append_subsets(rcheevos_locals);
 
       /* If hardcore is not completed disabled, add a pause hardcore toggle. */
-      if (cheevos_enable && cheevos_hardcore_mode_enable)
+      if (cheevos_enable && cheevos_hardcore_mode_enable && !core_session_pending())
          rcheevos_menu_append_pause_hardcore(rcheevos_locals);
    }
 
