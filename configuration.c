@@ -12399,6 +12399,73 @@ int8_t config_save_overrides(enum override_type type,
    return ret;
 }
 
+bool config_append(bool config_save_on_exit, const char *path)
+{
+   content_ctx_info_t content_info = {0};
+   const char *current = path_get(RARCH_PATH_CONFIG_APPEND);
+   const char *config_path = path_get(RARCH_PATH_CONFIG);
+   const char *core_path = path_get(RARCH_PATH_CORE);
+   size_t current_len = current ? strlen(current) : 0;
+   size_t path_len = path ? strlen(path) : 0;
+   size_t size = current_len + (current_len ? 1 : 0) + path_len + 1;
+   size_t core_len = core_path ? strlen(core_path) : 0;
+   char *paths;
+   char *saved_core;
+   config_file_t *conf;
+   bool result;
+
+   if (!path_len || strchr(path, '|')
+         || size > path_get_realsize(RARCH_PATH_CONFIG_APPEND))
+   {
+      RARCH_ERR("[Config] Cannot append configuration path.\n");
+      return false;
+   }
+   conf = config_file_new_from_path_to_string(path);
+   if (!conf)
+   {
+      RARCH_ERR("[Config] Failed to append config: \"%s\".\n", path);
+      return false;
+   }
+   config_file_free(conf);
+   paths = (char*)malloc(size + core_len + 1);
+   if (!paths)
+   {
+      RARCH_ERR("[Config] Failed to allocate append config path.\n");
+      return false;
+   }
+   if (current_len)
+      memcpy(paths, current, current_len);
+   if (current_len)
+      paths[current_len] = '|';
+   memcpy(paths + current_len + (current_len ? 1 : 0), path, path_len + 1);
+   saved_core = paths + size;
+   if (core_len)
+      memcpy(saved_core, core_path, core_len);
+   saved_core[core_len] = '\0';
+   if (config_save_on_exit && config_path && *config_path)
+   {
+      if (!config_save_file(config_path))
+      {
+         RARCH_ERR("[Config] Failed to save configuration before appending.\n");
+         free(paths);
+         return false;
+      }
+   }
+   path_set(RARCH_PATH_CONFIG_APPEND, paths);
+   retroarch_ctl(RARCH_CTL_UNSET_BLOCK_CONFIG_READ, NULL);
+   path_clear(RARCH_PATH_CORE);
+   result = task_push_start_dummy_core(&content_info);
+   if (!result)
+   {
+      paths[current_len] = '\0';
+      path_set(RARCH_PATH_CONFIG_APPEND, paths);
+      path_set(RARCH_PATH_CORE, saved_core);
+      RARCH_ERR("[Config] Failed to reload appended configuration.\n");
+   }
+   free(paths);
+   return result;
+}
+
 /* Replaces currently loaded configuration file with
  * another one. Will load a dummy core to flush state
  * properly. */

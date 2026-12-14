@@ -643,9 +643,10 @@ struct menu_state
    char pending_selection[PATH_MAX_LENGTH];
    /* Path of a configuration file whose load has been deferred
     * (see MENU_ST_FLAG_PENDING_CONFIG_REPLACE). The actual
-    * config_replace() is performed from runloop_check_state(),
+    * config_replace()/config_append() runs from runloop_check_state(),
     * never from within menu iteration */
    char pending_config_path[PATH_MAX_LENGTH];
+   bool pending_config_append;
 
 #ifdef HAVE_MENU
    char input_dialog_kb_label_setting[256];

@@ -9460,7 +9460,17 @@ static enum runloop_state_enum runloop_check_state(
       {
          bool config_save_on_exit = settings->bools.config_save_on_exit;
          menu_st->flags          &= ~MENU_ST_FLAG_PENDING_CONFIG_REPLACE;
-         config_replace(config_save_on_exit, menu_st->pending_config_path);
+         if (menu_st->pending_config_append)
+         {
+            if (!config_append(config_save_on_exit, menu_st->pending_config_path))
+            {
+               const char *msg = msg_hash_to_str(MSG_FAILED_TO_LOAD);
+               runloop_msg_queue_push(msg, strlen(msg), 1, 180, true, NULL,
+                     MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
+            }
+         }
+         else
+            config_replace(config_save_on_exit, menu_st->pending_config_path);
          return RUNLOOP_STATE_POLLED_AND_CONTINUE;
       }
 #endif

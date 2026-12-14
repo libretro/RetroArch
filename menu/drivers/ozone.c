@@ -2770,6 +2770,7 @@ static uintptr_t ozone_entries_icon_get_texture(
       case MENU_ENUM_LABEL_SHUTDOWN:
             return icons_tex[OZONE_ENTRIES_ICONS_TEXTURE_SHUTDOWN];
       case MENU_ENUM_LABEL_CONFIGURATIONS:
+      case MENU_ENUM_LABEL_APPEND_CONFIG:
       case MENU_ENUM_LABEL_GAME_SPECIFIC_OPTIONS:
       case MENU_ENUM_LABEL_REMAP_FILE_LOAD:
       case MENU_ENUM_LABEL_OVERRIDE_FILE_LOAD:

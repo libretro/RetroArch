@@ -618,6 +618,7 @@ extern const struct msg_hash_us_lbl_blob_s msg_hash_us_lbl_blob;
 #define MENU_ENUM_LABEL_OVERRIDE_FILE_SAVE_AS_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_OVERRIDE_FILE_SAVE_AS)
 #define MENU_ENUM_LABEL_OVERRIDE_UNLOAD_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_OVERRIDE_UNLOAD)
 #define MENU_ENUM_LABEL_SAVE_AS_CONFIG_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_SAVE_AS_CONFIG)
+#define MENU_ENUM_LABEL_APPEND_CONFIG_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_APPEND_CONFIG)
 #define MENU_ENUM_LABEL_SAVE_MAIN_CONFIG_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_SAVE_MAIN_CONFIG)
 #define MENU_ENUM_LABEL_SAVE_STATE_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_SAVE_STATE)
 #define MENU_ENUM_LABEL_RECORD_REPLAY_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_RECORD_REPLAY)
@@ -2475,6 +2476,7 @@ extern const struct msg_hash_us_lbl_blob_s msg_hash_us_lbl_blob;
 #define MENU_ENUM_LABEL_OVERRIDE_FILE_SAVE_AS_STR "override_file_save_as"
 #define MENU_ENUM_LABEL_OVERRIDE_UNLOAD_STR "override_unload"
 #define MENU_ENUM_LABEL_SAVE_AS_CONFIG_STR "save_as_config"
+#define MENU_ENUM_LABEL_APPEND_CONFIG_STR "append_config"
 #define MENU_ENUM_LABEL_SAVE_MAIN_CONFIG_STR "save_main_config"
 #define MENU_ENUM_LABEL_SAVE_STATE_STR "save_state"
 #define MENU_ENUM_LABEL_RECORD_REPLAY_STR "record_replay"

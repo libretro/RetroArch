@@ -5314,6 +5314,7 @@ bool menu_driver_init(bool video_is_threaded)
    gfx_display_t            *p_disp  = disp_get_ptr();
    settings_t             *settings  = config_get_ptr();
    struct menu_state       *menu_st  = &menu_driver_state;
+   bool new_menu                     = !menu_st->driver_data;
 
    command_event(CMD_EVENT_CORE_INFO_INIT, NULL);
    /* With a core up, its system info came from its own handle at
@@ -5337,6 +5338,11 @@ bool menu_driver_init(bool video_is_threaded)
          if (!video_state_get_ptr()->menu_driver_shader)
             menu_shader_manager_init();
 #endif
+         /* A replacement driver has not seen the menu open. */
+         if (     new_menu
+               && (menu_st->flags & MENU_ST_FLAG_ALIVE)
+               && menu_st->driver_ctx->toggle)
+            menu_st->driver_ctx->toggle(menu_st->userdata, true);
          return true;
       }
    }

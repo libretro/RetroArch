@@ -30346,6 +30346,7 @@ enum msg_hash_enums
 
    MENU_LABEL(CORE_UPDATER_SETTINGS),
    MENU_LABEL(SAVE_AS_CONFIG),
+   MENU_LABEL(APPEND_CONFIG),
    MENU_LABEL(SAVE_MAIN_CONFIG),
    /* GENERATED REGION: fourth main menu list actions enum rows (see settings/settings_def_menu_main_lists_4.h). */
 #define SETTINGS_DEF_ENUM_PASS
