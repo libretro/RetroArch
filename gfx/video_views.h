@@ -667,6 +667,11 @@ typedef struct video_views_own_pending
 
 #define VIDEO_VIEWS_OWN_PENDING (RETRO_VIDEO_VIEWS_MAX + RETRO_VIDEO_SCREENS_MAX)
 
+/* Return values for VV_OWN_STEP (video_views_draw.h). */
+#define VV_OWN_STEP_FAILED      (-1)
+#define VV_OWN_STEP_IN_PROGRESS 0
+#define VV_OWN_STEP_DONE        1
+
 /* Screens' own chains: those built and not yet taken; when each view,
  * and each image screen, began to want one, 0 not, from want_clock; per
  * slot the nearest of the oldest want, and whether it is an image
@@ -674,7 +679,8 @@ typedef struct video_views_own_pending
  * report: the last map's. image_failed: the image screens whose chain
  * from the main preset failed, until it changes. tpl: on drivers that
  * clone views' chains from what a slot's load built (VV_OWN_CLONE), that
- * template per slot, of generation tpl_gen. */
+ * template per slot, of generation tpl_gen. build: stepped preset build
+ * in flight, for slot build_slot at generation build_gen. */
 typedef struct video_views_own
 {
    video_views_own_pending_t pending[VIDEO_VIEWS_OWN_PENDING];
@@ -690,6 +696,9 @@ typedef struct video_views_own
    struct video_screen_shaders_report *report;
    void *tpl[RETRO_VIDEO_SCREENS_MAX];
    int tpl_gen[RETRO_VIDEO_SCREENS_MAX];
+   void *build;
+   unsigned build_slot;
+   int build_gen;
 } video_views_own_t;
 
 /* A settle's count per slot: the loads still wanted, the oldest want's
