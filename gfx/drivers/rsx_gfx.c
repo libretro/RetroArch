@@ -2966,7 +2966,9 @@ static bool rsx_get_current_software_framebuffer(void *data,
    fb->pitch        = pitch;
    fb->format       = gcm->rgb32
       ? RETRO_PIXEL_FORMAT_XRGB8888 : RETRO_PIXEL_FORMAT_RGB565;
-   fb->memory_flags = RETRO_MEMORY_TYPE_CACHED;
+   /* rsxMemalign is RSX local memory: slow for the PPU to read back,
+    * so a core that reads its frame keeps its own buffer */
+   fb->memory_flags = 0;
    return true;
 }
 
