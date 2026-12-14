@@ -43,9 +43,9 @@ RETRO_BEGIN_DECLS
  * Same answers as the scan: the first row whose string equals @label. */
 typedef struct menu_label_index
 {
-   uint16_t *slots;       /* @cap entries: row + 1, 0 = empty    */
+   uint16_t *buckets;     /* @cap entries: row + 1, 0 = empty    */
    size_t    cap;         /* power of two, at least twice the rows */
-   unsigned  generation;  /* msg_hash generation slots were built for */
+   unsigned  generation;  /* msg_hash generation buckets were built for */
 } menu_label_index_t;
 
 #define MENU_LABEL_INDEX(slots_array) \

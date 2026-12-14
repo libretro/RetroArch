@@ -2589,29 +2589,29 @@ int menu_label_index_find(menu_label_index_t *ix,
 
    if (ix->generation != generation)
    {
-      memset(ix->slots, 0, ix->cap * sizeof(*ix->slots));
+      memset(ix->buckets, 0, ix->cap * sizeof(*ix->buckets));
       for (i = 0; i < count; i++)
       {
          const char *s = msg_hash_to_str(row_id(rows, i));
          b = menu_label_index_hash(s) & mask;
-         while (ix->slots[b])
+         while (ix->buckets[b])
          {
             /* An equal string already holds the earlier row. */
             if (string_is_equal(s,
-                     msg_hash_to_str(row_id(rows, ix->slots[b] - 1))))
+                     msg_hash_to_str(row_id(rows, ix->buckets[b] - 1))))
                break;
             b = (b + 1) & mask;
          }
-         if (!ix->slots[b])
-            ix->slots[b] = (uint16_t)(i + 1);
+         if (!ix->buckets[b])
+            ix->buckets[b] = (uint16_t)(i + 1);
       }
       ix->generation = generation;
    }
 
    b = menu_label_index_hash(label) & mask;
-   while (ix->slots[b])
+   while (ix->buckets[b])
    {
-      size_t row = ix->slots[b] - 1;
+      size_t row = ix->buckets[b] - 1;
       if (string_is_equal(label, msg_hash_to_str(row_id(rows, row))))
          return (int)row;
       b = (b + 1) & mask;
