@@ -423,10 +423,11 @@ Two consoles go through the title screen to the main menu and choose LINK
 BATTLE, console 1 ninety frames after console 0, as two players do: with
 both choosing on the same frame the two call out on the same cycle and
 neither answers. Console 1 finds console 0 waiting, and both go through
-course, car, delay time, laps and slow car boost together, then race, each
-holding the accelerator. `wait` shows console 0 waiting for a challenger,
-`cars` the car select shared by both, and `racing`, `race` and `late` the
-race from each car. The game sends its packets early in each frame and
+course, car, delay time, laps and slow car boost together, then race: each
+holds the accelerator (B) and taps left through the turns, and both finish
+the first lap, the cable busy every other frame. `wait` shows console 0
+waiting for a challenger, `cars` the car select shared by both, and
+`racing`, `race`, `late` and `lap2` the race from each car. The game sends its packets early in each frame and
 every one lands inside it, so no message is in flight at a frame edge.
 
 ```sh

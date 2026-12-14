@@ -4,7 +4,8 @@
 # do; with both choosing on the same frame the two consoles call out on the
 # same cycle and neither answers. Console 1 finds console 0 waiting, and the
 # two go through course, car, delay time, laps and slow car boost together,
-# then race, each holding the accelerator.
+# then race: each holds the accelerator (B) and taps left through the
+# turns, and both finish the first lap.
 system sys
 console 0 core=saturn rom=daytona
 console 1 core=saturn rom=daytona
@@ -15,6 +16,7 @@ input 1 0 daytona_link_c1.inp
 4100 checkpoint cars
 6500 save mid
 6500 checkpoint racing
-6800 checkpoint race
-7400 checkpoint late
-7401 end
+7400 checkpoint race
+8600 checkpoint late
+9500 checkpoint lap2
+9501 end
