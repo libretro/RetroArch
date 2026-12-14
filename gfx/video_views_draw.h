@@ -108,14 +108,7 @@
  *                                   own_build cancels @build and fails
  *                                   the generation
  *   VV_OWN_CANCEL(drv, build)       frees an unfinished or failed @build
- *   VV_OWN_MAKE(drv, preset, drawable)
- *                                   with VV_OWN_CLONE, where a slot's
- *                                   template is built in the frame from
- *                                   its lent @preset: the template, NULL
- *                                   if it can't be made, *@drawable
- *                                   whether views can draw it; the
- *                                   own_build call below
- *   VV_OWN_REFUSED(drv)             with VV_OWN_BEGIN or VV_OWN_MAKE:
+ *   VV_OWN_REFUSED(drv)             with VV_OWN_BEGIN:
  *                                   true while the driver runs no
  *                                   screen's file, whose slots
  *                                   own_build then refuses. Undefined:
@@ -1154,7 +1147,7 @@ static bool VV_FN(own_finalize)(VV_DRV *drv, video_views_own_t *own,
    return false;
 }
 
-#if defined(VV_OWN_BEGIN) || defined(VV_OWN_MAKE)
+#ifdef VV_OWN_BEGIN
 /* The generations own_build named in @named, held in @tally: for the
  * driver's VV_OWN_HELD */
 static void VV_FN(own_named_hold)(const int *named,
@@ -1165,9 +1158,7 @@ static void VV_FN(own_named_hold)(const int *named,
       if (named[s])
          VV_FN(own_hold)(tally, s, named[s]);
 }
-#endif
 
-#ifdef VV_OWN_BEGIN
 /* Before the frame's take: each slot @map names a file of, of a
  * generation not failed, refused or released, is named in @named (one
  * a slot), for VV_OWN_HELD to hold through the frame's settle, so the
@@ -1269,54 +1260,6 @@ static bool VV_FN(own_build)(VV_DRV *drv, video_views_own_t *own,
       return true;
    }
    return did_work;
-}
-#elif defined(VV_OWN_MAKE)
-/* Before the frame's take: each slot @map names a file of, of a
- * generation not failed, refused or released, is named in @named (one
- * a slot), for VV_OWN_HELD to hold through the frame's settle, so the
- * table frees no preset a frame may build from; refused while
- * VV_OWN_REFUSED says so; and with @views drawn, the first of them
- * without a template that a view wants, or that was never built, is
- * built from its lent preset in this frame, as the main preset is (a
- * known hitch). True when one was built. */
-static bool VV_FN(own_build)(VV_DRV *drv, video_views_own_t *own,
-      const video_views_map_t *map, int *named, bool views)
-{
-   unsigned s;
-   bool built                                 = false;
-   struct video_screen_shaders_report *report = map->own_report;
-   memset(named, 0, RETRO_VIDEO_SCREENS_MAX * sizeof(*named));
-   if (!report)
-      return false;
-   own->report = report;
-   for (s = 0; s < RETRO_VIDEO_SCREENS_MAX; s++)
-   {
-      VV_CHAIN *tpl;
-      bool drawable = false;
-      int gen       = map->own_gen[s];
-      if (     !map->own_preset[s] || gen <= 0
-            || retro_atomic_load_acquire_int(&report->released[s]) >= gen
-            || retro_atomic_load_acquire_int(&report->failed[s])   >= gen
-            || retro_atomic_load_acquire_int(&report->refused[s])  >= gen)
-         continue;
-#ifdef VV_OWN_REFUSED
-      if (VV_OWN_REFUSED(drv))
-      {
-         retro_atomic_store_release_int(&report->refused[s], gen);
-         continue;
-      }
-#endif
-      named[s] = gen;
-      if (     built || !views
-            || (own->tpl[s] && own->tpl_gen[s] == gen)
-            || (   retro_atomic_load_acquire_int(&report->built[s]) >= gen
-                && retro_atomic_load_acquire_int(&report->wanted[s]) <= 0))
-         continue;
-      built = true;
-      tpl   = VV_OWN_MAKE(drv, map->own_preset[s], &drawable);
-      VV_FN(own_finalize)(drv, own, tpl, s, gen, tpl && drawable);
-   }
-   return built;
 }
 #endif
 
@@ -1468,7 +1411,6 @@ static bool VV_FN(image_build)(VV_DRV *drv, video_views_own_t *own,
 #undef VV_OWN_BEGIN
 #undef VV_OWN_STEP
 #undef VV_OWN_CANCEL
-#undef VV_OWN_MAKE
 #undef VV_OWN_REFUSED
 #undef VV_WINDOWS
 #undef VV_IMAGE_CREATE

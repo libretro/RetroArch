@@ -562,9 +562,12 @@ typedef struct metal_view_chain metal_view_chain_t;
  * chain's */
 - (metal_view_chain_t *)makeViewChainOf:(metal_view_chain_t *)tpl;
 /* A template views' chains are cloned from, for a screen's own preset
- * @preset, lent: its passes and LUTs built in this frame as the main
- * preset's are, held once; NULL if it can't be built */
-- (metal_view_chain_t *)makeTemplate:(const struct video_shader *)preset;
+ * @preset, lent: begun once, stepped one pass per frame (0 more, 1
+ * done, -1 failed) then LUTs on the last step, and cancelled if
+ * incomplete or failed */
+- (metal_view_chain_t *)beginTemplate:(const struct video_shader *)preset;
+- (int)stepTemplate:(metal_view_chain_t *)c;
+- (void)cancelTemplate:(metal_view_chain_t *)c;
 - (BOOL)hasViewerShader;
 - (unsigned)viewerOutputMode;
 - (void)freeViewChain:(metal_view_chain_t *)c;
@@ -6385,8 +6388,11 @@ static bool metal_views_retire(metal_views_t *vs, metal_views_texture_t *t);
 static void metal_own_unref(metal_views_t *vs, metal_view_chain_t *c);
 static metal_view_chain_t *metal_own_clone(metal_views_t *vs,
       metal_view_chain_t *tpl);
-static metal_view_chain_t *metal_own_make(metal_views_t *vs,
-      const struct video_shader *preset, bool *drawable);
+static void *metal_own_begin(metal_views_t *vs,
+      const struct video_shader *preset);
+static int metal_own_step(metal_views_t *vs, void *build,
+      metal_view_chain_t **tpl_out, bool *drawable);
+static void metal_own_cancel(metal_views_t *vs, void *build);
 #endif
 
 /* The views compositor, with these calls bound in. The stock chain's
@@ -6415,7 +6421,9 @@ static metal_view_chain_t *metal_own_make(metal_views_t *vs,
 #define VV_OWN_FREE(p, c)               metal_own_unref(p, c)
 #define VV_OWN_CLONE(p, t)              metal_own_clone(p, t)
 #define VV_OWN_HELD(p, t)               metal_vv_own_named_hold((p)->own_named, t)
-#define VV_OWN_MAKE(p, preset, ok)      metal_own_make(p, preset, ok)
+#define VV_OWN_BEGIN(p, preset)         metal_own_begin(p, preset)
+#define VV_OWN_STEP(p, b, tpl, ok)      metal_own_step(p, b, tpl, ok)
+#define VV_OWN_CANCEL(p, b)             metal_own_cancel(p, b)
 #endif
 #include "../video_views_draw.h"
 
@@ -8065,6 +8073,7 @@ struct metal_view_chain
     * its slot and its clones, which read its lent state */
    struct metal_view_chain *tpl;
    unsigned refs;
+   unsigned build_pass;
    /* An own chain's clone's passes reading sensors, counted as readers */
    unsigned sensor_readers;
 };
@@ -8123,14 +8132,32 @@ static bool metal_own_writes_hdr(const metal_view_chain_t *c)
       || format == SLANG_FORMAT_A2B10G10R10_UNORM_PACK32;
 }
 
-/* Slot's template of lent @preset for own_build (video_views_draw.h):
- * views draw it unless its last pass writes HDR */
-static metal_view_chain_t *metal_own_make(metal_views_t *vs,
-      const struct video_shader *preset, bool *drawable)
+/* Begin, step one pass/LUTs per frame, or cancel a slot's template
+ * build of lent @preset for own_build (video_views_draw.h): views
+ * draw a finished template unless its last pass writes HDR */
+static void *metal_own_begin(metal_views_t *vs,
+      const struct video_shader *preset)
 {
-   metal_view_chain_t *tpl = [vs->frameView makeTemplate:preset];
-   *drawable               = tpl && !metal_own_writes_hdr(tpl);
-   return tpl;
+   return vs && vs->frameView ? [vs->frameView beginTemplate:preset] : NULL;
+}
+
+static int metal_own_step(metal_views_t *vs, void *build,
+      metal_view_chain_t **tpl_out, bool *drawable)
+{
+   metal_view_chain_t *c = (metal_view_chain_t *)build;
+   int step              = vs && vs->frameView
+      ? [vs->frameView stepTemplate:c] : VV_OWN_STEP_FAILED;
+   if (step != VV_OWN_STEP_DONE)
+      return step;
+   *tpl_out              = c;
+   *drawable             = !metal_own_writes_hdr(c);
+   return VV_OWN_STEP_DONE;
+}
+
+static void metal_own_cancel(metal_views_t *vs, void *build)
+{
+   if (vs && vs->frameView)
+      [vs->frameView cancelTemplate:(metal_view_chain_t *)build];
 }
 #endif
 
@@ -9853,23 +9880,19 @@ error:
    return levels;
 }
 
-/* @shader's passes and LUTs built into @e, which their semantics point
- * into. A lent preset (@lent) is only read: slang_process_lent keeps
- * what it makes in @lent, and the HDR flags stay as they are. */
-- (BOOL)_buildShader:(const struct video_shader *)shader
-                lent:(slang_lent_t *)lent engine:(engine_t *)e
+/* Pass @i of @shader built into @e; see _buildShader:lent:engine:. */
+- (BOOL)_buildShaderPass:(unsigned)i shader:(const struct video_shader *)shader
+                    lent:(slang_lent_t *)lent engine:(engine_t *)e
 {
-   unsigned i;
-   uint8_t lut_read[GFX_MAX_TEXTURES];
    /* the main preset, which slang_process writes; never a lent one */
    struct video_shader *owned   = lent ? NULL : (struct video_shader *)shader;
-   texture_t *source            = &e->frame.texture[0];
+   texture_t *source            = i ? &e->pass[i - 1].rt : &e->frame.texture[0];
    settings_t        *settings  = config_get_ptr();
    const char *dir_video_shader = settings->paths.directory_video_shader;
-   NSString *shadersPath = [NSString stringWithFormat:@"%s/", dir_video_shader];
 
-   for (i = 0; i < shader->passes; source = &e->pass[i++].rt)
+   @autoreleasepool
    {
+      NSString *shadersPath = [NSString stringWithFormat:@"%s/", dir_video_shader];
       matrix_float4x4 *mvp = (i == shader->passes-1)
          ? &e->mvp_last_pass
          : &e->mvp;
@@ -10151,54 +10174,78 @@ error:
          RARCH_STRUCT_ASSIGN(e->pass[i].buffers[j], buf);
       }
    }
-   
-   id<MTLBlitCommandEncoder> bce = [_context.blitCommandBuffer blitCommandEncoder];
-
-   /* The LUTs some pass samples or takes the size of: one no pass
-    * reads is never decoded */
-   memset(lut_read, 0, sizeof(lut_read));
-   for (i = 0; i < shader->passes; i++)
-      slang_semantics_luts_read(&e->pass[i].semantics,
-            &e->luts[0].view, &e->luts[0].size_data,
-            sizeof(*e->luts), shader->luts, lut_read);
-
-   for (i = 0; i < shader->luts; i++)
-   {
-      struct texture_image image;
-      if (!lut_read[i])
-         continue;
-      memset(&image, 0, sizeof(image));
-      image.supports_rgba        = true;
-
-      if (!image_texture_load(&image, shader->lut[i].path))
-      {
-         [bce endEncoding];
-         return NO;
-      }
-      
-      bool mipmapped = shader->lut[i].mipmap;
-
-      MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-          width:image.width height:image.height mipmapped:(mipmapped ? YES : NO)];
-      
-      td.usage                 = MTLTextureUsageShaderRead;
-      
-      if (mipmapped)
-         td.mipmapLevelCount = [self getMipLevels:image.width height:image.height];
-      
-      [self _initTexture:&e->luts[i] withDescriptor:td];
-
-      [e->luts[i].view replaceRegion:MTLRegionMake2D(0, 0, image.width, image.height)
-                         mipmapLevel:0 withBytes:image.pixels
-                         bytesPerRow:4 * image.width];
-
-      if (mipmapped)
-         [bce generateMipmapsForTexture:e->luts[i].view];
-      
-      image_texture_free(&image);
-   }
-   [bce endEncoding];
    return YES;
+}
+
+/* @shader's read LUTs decoded and uploaded into @e. */
+- (BOOL)_buildShaderLuts:(const struct video_shader *)shader
+                  engine:(engine_t *)e
+{
+   @autoreleasepool
+   {
+      unsigned i;
+      uint8_t lut_read[GFX_MAX_TEXTURES];
+      id<MTLBlitCommandEncoder> bce = [_context.blitCommandBuffer blitCommandEncoder];
+
+      /* The LUTs some pass samples or takes the size of: one no pass
+       * reads is never decoded */
+      memset(lut_read, 0, sizeof(lut_read));
+      for (i = 0; i < shader->passes; i++)
+         slang_semantics_luts_read(&e->pass[i].semantics,
+               &e->luts[0].view, &e->luts[0].size_data,
+               sizeof(*e->luts), shader->luts, lut_read);
+
+      for (i = 0; i < shader->luts; i++)
+      {
+         struct texture_image image;
+         if (!lut_read[i])
+            continue;
+         memset(&image, 0, sizeof(image));
+         image.supports_rgba        = true;
+
+         if (!image_texture_load(&image, shader->lut[i].path))
+         {
+            [bce endEncoding];
+            return NO;
+         }
+
+         bool mipmapped = shader->lut[i].mipmap;
+
+         MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+             width:image.width height:image.height mipmapped:(mipmapped ? YES : NO)];
+
+         td.usage                 = MTLTextureUsageShaderRead;
+
+         if (mipmapped)
+            td.mipmapLevelCount = [self getMipLevels:image.width height:image.height];
+
+         [self _initTexture:&e->luts[i] withDescriptor:td];
+
+         [e->luts[i].view replaceRegion:MTLRegionMake2D(0, 0, image.width, image.height)
+                            mipmapLevel:0 withBytes:image.pixels
+                            bytesPerRow:4 * image.width];
+
+         if (mipmapped)
+            [bce generateMipmapsForTexture:e->luts[i].view];
+
+         image_texture_free(&image);
+      }
+      [bce endEncoding];
+   }
+   return YES;
+}
+
+/* @shader's passes and LUTs built into @e, which their semantics point
+ * into. A lent preset (@lent) is only read: slang_process_lent keeps
+ * what it makes in @lent, and the HDR flags stay as they are. */
+- (BOOL)_buildShader:(const struct video_shader *)shader
+                lent:(slang_lent_t *)lent engine:(engine_t *)e
+{
+   unsigned i;
+   for (i = 0; i < shader->passes; i++)
+      if (![self _buildShaderPass:i shader:shader lent:lent engine:e])
+         return NO;
+   return [self _buildShaderLuts:shader engine:e];
 }
 
 - (BOOL)setShaderFromPath:(NSString *)path
@@ -10258,20 +10305,48 @@ error:
    return YES;
 }
 
-- (metal_view_chain_t *)makeTemplate:(const struct video_shader *)preset
+- (metal_view_chain_t *)beginTemplate:(const struct video_shader *)preset
 {
-   metal_view_chain_t *c = (metal_view_chain_t *)calloc(1, sizeof(*c));
+   metal_view_chain_t *c;
+   if (!preset || !preset->passes || preset->passes > GFX_MAX_SHADERS)
+      return NULL;
+   c = (metal_view_chain_t *)calloc(1, sizeof(*c));
    if (!c)
       return NULL;
    c->refs          = 1;
    c->engine.mvp    = _engine.mvp;
    c->engine.shader = preset;
-   if (     (c->engine.lent = (slang_lent_t *)calloc(1, sizeof(*c->engine.lent)))
-         && [self _buildShader:preset lent:c->engine.lent engine:&c->engine])
+   if ((c->engine.lent = (slang_lent_t *)calloc(1, sizeof(*c->engine.lent))))
       return c;
-   slang_lent_free(c->engine.lent);
    [self freeViewChain:c];
    return NULL;
+}
+
+- (int)stepTemplate:(metal_view_chain_t *)c
+{
+   if (     !c || !c->engine.shader || !c->engine.lent
+         || c->build_pass > c->engine.shader->passes)
+      return VV_OWN_STEP_FAILED;
+   if (c->build_pass < c->engine.shader->passes)
+   {
+      if (![self _buildShaderPass:c->build_pass shader:c->engine.shader
+                             lent:c->engine.lent engine:&c->engine])
+         return VV_OWN_STEP_FAILED;
+      c->build_pass++;
+      return VV_OWN_STEP_IN_PROGRESS;
+   }
+   if (![self _buildShaderLuts:c->engine.shader engine:&c->engine])
+      return VV_OWN_STEP_FAILED;
+   c->build_pass++;
+   return VV_OWN_STEP_DONE;
+}
+
+- (void)cancelTemplate:(metal_view_chain_t *)c
+{
+   if (!c)
+      return;
+   slang_lent_free(c->engine.lent);
+   [self freeViewChain:c];
 }
 
 - (void)clearShader
