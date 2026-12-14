@@ -1022,6 +1022,32 @@ static void lane_header_only(void)
       fprintf(stderr, "[pass] header-only lane\n");
 }
 
+static void lane_database_icons(void)
+{
+   char path[512];
+   playlist_config_t config;
+   unsigned i;
+
+   snprintf(path, sizeof(path), "%s/icons.lpl", fixture_dir);
+   CHECK(write_whole(path, json_full), "database icons: fixture write");
+   config_defaults(&config, path);
+   for (i = 0; i < 3; i++)
+   {
+      playlist_t *pl = playlist_init(&config);
+      CHECK(pl != NULL, "database icons: read %u", i);
+      if (!pl)
+         return;
+      CHECK(playlist_get_use_database_icons(pl) == (i == 1),
+            "database icons: unexpected value on read %u", i);
+      if (i < 2)
+      {
+         playlist_set_use_database_icons(pl, i == 0);
+         playlist_write_file(pl);
+      }
+      playlist_free(pl);
+   }
+}
+
 static void lane_cache_reuse(void)
 {
    char path[512];
@@ -2079,6 +2105,7 @@ int main(int argc, char *argv[])
    lane_budgeted_old_format();
    lane_budgeted_autofix();
    lane_abort_midway();
+   lane_database_icons();
    lane_cache_reuse();
    lane_cache_worker_write();
    lane_header_only();
