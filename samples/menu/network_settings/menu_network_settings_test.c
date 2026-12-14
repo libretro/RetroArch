@@ -25,6 +25,7 @@
 
 #include <boolean.h>
 #include <lists/file_list.h>
+#include <lists/dir_list.h>
 #include <string/stdstring.h>
 #include <time/rtime.h>
 #include <file/config_file.h>
@@ -676,6 +677,216 @@ finish:
    remove(lpl);
 }
 
+/* A stored (uncompressed) zip of @count one-byte members, names out of
+ * order and mixed in case. */
+static void zip_le16(FILE *f, unsigned v)
+{
+   fputc((int)(v & 0xff), f);
+   fputc((int)((v >> 8) & 0xff), f);
+}
+static void zip_le32(FILE *f, unsigned long v)
+{
+   zip_le16(f, (unsigned)(v & 0xffff));
+   zip_le16(f, (unsigned)((v >> 16) & 0xffff));
+}
+static void archive_member_name(char *s, size_t len, unsigned i, unsigned count)
+{
+   unsigned k = (unsigned)(((unsigned long)i * 7919u) % count);
+   snprintf(s, len, "%came %05u.sfc", (k & 1) ? 'g' : 'G', k);
+}
+static bool write_stored_zip(const char *path, unsigned count)
+{
+   /* crc32 of the single byte 'x' */
+   const unsigned long crc = 0x8CDC1683ul;
+   unsigned long *offsets, cd_start, cd_size;
+   unsigned i;
+   FILE *f;
+   if (!(offsets = (unsigned long*)malloc(count * sizeof(*offsets))))
+      return false;
+   if (!(f = fopen(path, "wb")))
+   {
+      free(offsets);
+      return false;
+   }
+   for (i = 0; i < count; i++)
+   {
+      char name[32];
+      size_t n;
+      archive_member_name(name, sizeof(name), i, count);
+      n          = strlen(name);
+      offsets[i] = (unsigned long)ftell(f);
+      zip_le32(f, 0x04034b50ul); zip_le16(f, 10); zip_le16(f, 0); zip_le16(f, 0);
+      zip_le16(f, 0); zip_le16(f, 0); zip_le32(f, crc); zip_le32(f, 1); zip_le32(f, 1);
+      zip_le16(f, (unsigned)n); zip_le16(f, 0);
+      fwrite(name, 1, n, f);
+      fputc('x', f);
+   }
+   cd_start = (unsigned long)ftell(f);
+   for (i = 0; i < count; i++)
+   {
+      char name[32];
+      size_t n;
+      archive_member_name(name, sizeof(name), i, count);
+      n = strlen(name);
+      zip_le32(f, 0x02014b50ul); zip_le16(f, 20); zip_le16(f, 10); zip_le16(f, 0);
+      zip_le16(f, 0); zip_le16(f, 0); zip_le16(f, 0); zip_le32(f, crc); zip_le32(f, 1);
+      zip_le32(f, 1); zip_le16(f, (unsigned)n); zip_le16(f, 0); zip_le16(f, 0);
+      zip_le16(f, 0); zip_le16(f, 0); zip_le32(f, 0); zip_le32(f, offsets[i]);
+      fwrite(name, 1, n, f);
+   }
+   cd_size = (unsigned long)ftell(f) - cd_start;
+   zip_le32(f, 0x06054b50ul); zip_le16(f, 0); zip_le16(f, 0);
+   zip_le16(f, count); zip_le16(f, count); zip_le32(f, cd_size);
+   zip_le32(f, cd_start); zip_le16(f, 0);
+   fclose(f);
+   free(offsets);
+   return true;
+}
+
+/* An archive with many members: its listing is read in place, its sort
+ * goes to the dirwalk task, then it opens on a first batch and fills in
+ * steps like a large folder; one with few members opens complete in
+ * its first frame.  Both task queues. */
+#define LARGE_ARCHIVE_MEMBERS 12000
+static void large_archive_progressive(const char *fixture_dir, bool threaded)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   settings_t *settings       = config_get_ptr();
+   menu_ctx_driver_t *driver  = NULL;
+   file_list_t *stack         = MENU_LIST_GET(menu_st->entries.list, 0);
+   struct string_list oracle  = {0};
+   union string_list_elem_attr attr;
+   file_list_t *buf;
+   char zip[600], small[600], at17[32];
+   size_t depth               = stack ? stack->size : 0;
+   unsigned i, frames, max_inserts = 0;
+   bool was_threaded          = task_queue_is_threaded();
+   bool placeholder = false, previewed = false, order = true;
+   bool filter = settings->bools.menu_navigation_browser_filter_supported_extensions_enable;
+
+   snprintf(zip, sizeof(zip), "%s/Large Set.zip", fixture_dir);
+   snprintf(small, sizeof(small), "%s/Small Set.zip", fixture_dir);
+   /* No core is loaded: every member counts, whatever its extension. */
+   settings->bools.menu_navigation_browser_filter_supported_extensions_enable = false;
+   if (!write_stored_zip(zip, LARGE_ARCHIVE_MEMBERS) || !write_stored_zip(small, 3))
+   {
+      CHECK(false, "archive fixtures written");
+      return;
+   }
+#ifdef HAVE_THREADS
+   if (threaded)
+      task_queue_set_threaded();
+   else
+#endif
+      task_queue_unset_threaded();
+   task_queue_check();   /* the queue changes mode here */
+
+   generic_action_ok_displaylist_push(NULL, small,
+         MENU_ENUM_LABEL_FAVORITES_STR, FILE_TYPE_DIRECTORY, 0, 0,
+         ACTION_OK_DL_CONTENT_LIST);
+   menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,
+         MENU_ACTION_NOOP, cpu_features_get_time_usec());
+   buf = selection_buf();
+   CHECK(buf && buf->size == 3 && !menu_dirwalk_pending()
+         && !menu_displaylist_filebrowser_pending(),
+         threaded ? "a small archive opens complete in its first frame (threaded queue)"
+                  : "a small archive opens complete in its first frame (stepped queue)");
+   while (stack && stack->size > depth)
+      file_list_pop(stack, NULL);
+
+   driver = (menu_ctx_driver_t*)malloc(sizeof(*driver));
+   if (!driver)
+      goto restore;
+   rows_test_driver    = menu_st->driver_ctx;
+   *driver             = *rows_test_driver;
+   driver->list_insert = rows_test_insert;
+   menu_st->driver_ctx = driver;
+   at17[0]             = '\0';
+
+   generic_action_ok_displaylist_push(NULL, zip,
+         MENU_ENUM_LABEL_FAVORITES_STR, FILE_TYPE_DIRECTORY, 0, 0,
+         ACTION_OK_DL_CONTENT_LIST);
+   for (frames = 0; frames < 20000; frames++)
+   {
+      rows_test_inserts = 0;
+      task_queue_check();   /* as the runloop does each frame */
+      menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(), settings,
+            MENU_ACTION_NOOP, cpu_features_get_time_usec());
+      if (menu_displaylist_filebrowser_pending() && rows_test_inserts > max_inserts)
+         max_inserts = rows_test_inserts;
+      buf = selection_buf();
+      if (!buf)
+         continue;
+      if (!previewed && menu_dirwalk_pending() && buf->size == 1
+            && string_is_equal(buf->list[0].path, msg_hash_to_str(MSG_LOADING)))
+         placeholder = true;
+      if (!previewed && menu_displaylist_filebrowser_pending()
+            && buf->size == MENU_FILEBROWSER_ROW_BATCH + 1)
+      {
+         previewed = string_is_equal(buf->list[buf->size - 1].path,
+               msg_hash_to_str(MSG_LOADING));
+         menu_st->selection_ptr = 17;
+         strlcpy(at17, buf->list[17].path ? buf->list[17].path : "",
+               sizeof(at17));
+      }
+      if (previewed && !menu_dirwalk_pending()
+            && !menu_displaylist_filebrowser_pending()
+            && !MENU_ENTRIES_NEEDS_REFRESH(menu_st))
+         break;
+#ifdef HAVE_THREADS
+      if (threaded && menu_dirwalk_pending())
+         task_queue_wait_timeout(NULL, NULL, 1000);
+#endif
+   }
+   buf = selection_buf();
+   CHECK(placeholder,
+         threaded ? "a large archive shows a placeholder while its sort runs (threaded queue)"
+                  : "a large archive shows a placeholder while its sort runs (stepped queue)");
+   CHECK(previewed && frames > 1 && max_inserts <= MENU_FILEBROWSER_ROW_FRAME_MAX + 1,
+         "a large archive opens on its first batch and builds in bounded steps");
+   CHECK(buf && buf->size == LARGE_ARCHIVE_MEMBERS,
+         "a large archive ends with every member and no loading row");
+   /* The order is the folder sort's, applied to the same names. */
+   attr.i = RARCH_COMPRESSED_FILE_IN_ARCHIVE;
+   if (string_list_initialize(&oracle))
+   {
+      for (i = 0; i < LARGE_ARCHIVE_MEMBERS; i++)
+      {
+         char name[32];
+         archive_member_name(name, sizeof(name), i, LARGE_ARCHIVE_MEMBERS);
+         string_list_append(&oracle, name, attr);
+      }
+      dir_list_sort(&oracle, true);
+      for (i = 0; buf && i < buf->size && order && i < oracle.size; i++)
+         order = string_is_equal(buf->list[i].path, oracle.elems[i].data);
+      string_list_deinitialize(&oracle);
+   }
+   CHECK(order, "a large archive's rows are in the folder sort's order");
+   CHECK(buf && buf->list == rows_test_items,
+         "a large archive is published by ownership transfer without copying rows");
+   CHECK(menu_st->selection_ptr == 17 && buf && buf->size > 17
+         && string_is_equal(buf->list[17].path, at17),
+         "a large archive keeps the cursor on its member when complete");
+
+   menu_st->driver_ctx = (menu_ctx_driver_t*)rows_test_driver;
+   free(driver);
+restore:
+   while (stack && stack->size > depth)
+      file_list_pop(stack, NULL);
+   menu_displaylist_filebrowser_deinit();
+   menu_dirwalk_cancel();
+#ifdef HAVE_THREADS
+   if (was_threaded)
+      task_queue_set_threaded();
+   else
+#endif
+      task_queue_unset_threaded();
+   task_queue_check();
+   settings->bools.menu_navigation_browser_filter_supported_extensions_enable = filter;
+   remove(zip);
+   remove(small);
+}
+
 static size_t open_cloud_sync(const char *driver)
 {
    strlcpy(config_get_ptr()->arrays.cloud_sync_driver, driver,
@@ -1049,6 +1260,10 @@ int main(int argc, char *argv[])
    camera_settings();
    large_playlist_progressive(fixture_dir, false);
    large_playlist_progressive(fixture_dir, true);
+   large_archive_progressive(fixture_dir, false);
+#ifdef HAVE_THREADS
+   large_archive_progressive(fixture_dir, true);
+#endif
 
    /* the labels the deferred lists are pushed with must be identifiers */
 #ifdef HAVE_SMBCLIENT

@@ -740,9 +740,6 @@ static int filebrowser_append_row(file_list_t *info_list,
          return 0;
    }
 
-   if (path_is_compressed)
-      adopt = NULL;
-
    if (attr == RARCH_DIRECTORY)
       return filebrowser_append_name(info_list, file_path, adopt,
             MENU_ENUM_LABEL_FILE_BROWSER_DIRECTORY,
@@ -1312,21 +1309,65 @@ static int filebrowser_parse(
       if (filebrowser_type == FILEBROWSER_SELECT_OVERLAY)
          filter_ext = true;
 
-      if (filebrowser_type == FILEBROWSER_SELECT_FILE_SUBSYSTEM)
+      if (     menu_filebrowser_rows
+            && info_list == &menu_filebrowser_rows->list
+            && menu_filebrowser_rows->source.size)
       {
-         runloop_state_t    *runloop_st = runloop_state_get_ptr();
-         rarch_system_info_t *sys_info;
-         RESOLVE_SUBSYSTEM(runloop_st, sys_info);
-
-         if (subsystem && runloop_st->subsystem_current_count > 0)
-            ret = file_archive_get_file_list_noalloc(&str_list,
-                  path,
-                  filter_ext ? subsystem->roms[
-                  content_get_subsystem_rom_id()].valid_extensions : NULL);
+         /* Staging an archive: the listing the view read and sorted
+          * comes back here, rather than the archive being read again. */
+         str_list = menu_filebrowser_rows->source;
+         memset(&menu_filebrowser_rows->source, 0,
+               sizeof(menu_filebrowser_rows->source));
+         list_presorted = ret = true;
       }
       else
-         ret = file_archive_get_file_list_noalloc(&str_list,
-               path, filter_ext ? exts : NULL);
+      {
+         /* The members are read here - a central directory or header,
+          * not a walk - but a long listing's sort goes to the dirwalk
+          * task, and this view shows a placeholder until it lands. */
+         const char *archive_exts = filter_ext ? exts : NULL;
+         struct string_list *members = NULL;
+         bool listed                 = true;
+         if (filebrowser_type == FILEBROWSER_SELECT_FILE_SUBSYSTEM)
+         {
+            runloop_state_t    *runloop_st = runloop_state_get_ptr();
+            rarch_system_info_t *sys_info;
+            RESOLVE_SUBSYSTEM(runloop_st, sys_info);
+            listed = subsystem && runloop_st->subsystem_current_count > 0;
+            if (listed)
+               archive_exts = filter_ext ? subsystem->roms[
+                  content_get_subsystem_rom_id()].valid_extensions : NULL;
+         }
+         if (listed)
+         {
+            menu_dirwalk_set_refresh_cb(menu_displaylist_dirwalk_refresh);
+            walk_status = menu_dirwalk_request_listing(path, archive_exts,
+                  MENU_DIRWALK_SORT_DIR_FIRST, MENU_DIRWALK_TAG_FILEBROWSER,
+                  NULL, &walk_list);
+            if (walk_status == MENU_DIRWALK_FAILED)
+            {
+               if ((members = (struct string_list*)calloc(1, sizeof(*members)))
+                     && file_archive_get_file_list_noalloc(members, path,
+                        archive_exts))
+                  walk_status = menu_dirwalk_request_listing(path,
+                        archive_exts, MENU_DIRWALK_SORT_DIR_FIRST,
+                        MENU_DIRWALK_TAG_FILEBROWSER, members, &walk_list);
+               else if (members)
+               {
+                  string_list_deinitialize(members);
+                  free(members);
+               }
+            }
+            if (walk_status == MENU_DIRWALK_DONE && walk_list)
+            {
+               str_list       = *walk_list;
+               free(walk_list);
+               list_presorted = ret = true;
+            }
+            else if (walk_status == MENU_DIRWALK_PENDING)
+               walk_deferred = ret = true;
+         }
+      }
    }
    else if (path && *path)
    {
@@ -1491,6 +1532,33 @@ static int filebrowser_parse(
 
    list_size = str_list.size;
 
+   /* An archive with many members shows its first batch and builds the
+    * rest in steps, as a large folder does.  The sorted listing goes to
+    * the staged rows, which take its strings over one by one; this
+    * view borrows its first batch. */
+   if (     path_is_compressed && list_size > MENU_FILEBROWSER_ROW_BATCH * 2
+         && (!menu_filebrowser_rows || info_list != &menu_filebrowser_rows->list))
+   {
+      struct menu_state *menu_st = menu_state_get_ptr();
+      if (     menu_st->entries.list
+            && info_list == MENU_LIST_GET_SELECTION(menu_st->entries.list, 0))
+      {
+         menu_filebrowser_rows_remember(path, exts, label, type_default,
+               type_data, show_hidden_files, builtin_mediaplayer_enable,
+               builtin_imageviewer_enable, filter_ext, search_terms);
+         if (     menu_filebrowser_rows && !menu_filebrowser_rows->requested
+               && !menu_filebrowser_rows->source.size)
+         {
+            menu_filebrowser_rows->source    = str_list;
+            menu_filebrowser_rows->requested = true;
+            str_list.cap  = 0;
+            str_list.size = MENU_FILEBROWSER_ROW_BATCH;
+            list_size     = MENU_FILEBROWSER_ROW_BATCH;
+            walk_preview  = true;
+         }
+      }
+   }
+
    if (menu_filebrowser_rows && info_list == &menu_filebrowser_rows->list)
    {
       menu_filebrowser_rows_t *rows = menu_filebrowser_rows;
@@ -1508,7 +1576,7 @@ static int filebrowser_parse(
                   calloc(cap, sizeof(*rows->stems))))
             rows->stem_cap = cap;
       }
-      if (allow_parent_directory)
+      if (!path_is_compressed && allow_parent_directory)
          menu_entries_prepend(info_list,
                msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PARENT_DIRECTORY), path,
                MENU_ENUM_LABEL_PARENT_DIRECTORY, FILE_TYPE_PARENT_DIRECTORY, 0, 0);
@@ -1651,7 +1719,10 @@ void menu_displaylist_filebrowser_poll(void)
       return;
    if (!rows->seeded)
    {
-      if (menu_dirwalk_result_size() <= MENU_FILEBROWSER_ROW_BATCH * 2)
+      /* An archive's listing is staged already; a folder's is the
+       * walk's result. */
+      if (     !rows->source.size
+            && menu_dirwalk_result_size() <= MENU_FILEBROWSER_ROW_BATCH * 2)
       {
          menu_displaylist_filebrowser_cancel();
          return;

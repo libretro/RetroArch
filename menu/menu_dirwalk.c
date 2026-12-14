@@ -596,7 +596,8 @@ static bool menu_dirwalk_task_push(dir_list_iter_t *iter,
    state->iter       = iter;   /* NULL: sort-only task */
 #ifdef HAVE_SMBCLIENT
    state->discover   = string_is_equal(dirwalk_st.ident.dir, "smb://");
-   if (!iter && !state->discover && task_queue_is_threaded()
+   /* A listing handed over to be sorted is not a share to open. */
+   if (!iter && !state->discover && !list->size && task_queue_is_threaded()
          && string_starts_with(dirwalk_st.ident.dir, "smb://"))
    {
       /* Cancellation can free the main-thread identity while opendir is
@@ -834,6 +835,82 @@ defer:
       menu_dirwalk_ident_clear(&dirwalk_st.ident);
       dirwalk_st.have_ident = false;
       return MENU_DIRWALK_FAILED;
+   }
+
+   return MENU_DIRWALK_PENDING;
+}
+
+enum menu_dirwalk_status menu_dirwalk_request_listing(
+      const char *dir, const char *ext,
+      enum menu_dirwalk_sort sort_mode, unsigned tag,
+      struct string_list *list, struct string_list **out_list)
+{
+   if (!dir || !*dir || !out_list)
+   {
+      if (list)
+         string_list_free(list);
+      return MENU_DIRWALK_FAILED;
+   }
+
+   if (   dirwalk_st.have_ident
+       && menu_dirwalk_ident_matches(&dirwalk_st.ident, dir, ext,
+            false, false, false, (unsigned)sort_mode, tag))
+   {
+      if (list)
+         string_list_free(list);
+      if (dirwalk_st.ready)
+      {
+         *out_list            = dirwalk_st.done_list;
+         dirwalk_st.done_list = NULL;
+         dirwalk_st.ready     = false;
+         menu_dirwalk_ident_clear(&dirwalk_st.ident);
+         dirwalk_st.have_ident = false;
+         return *out_list ? MENU_DIRWALK_DONE : MENU_DIRWALK_FAILED;
+      }
+      if (dirwalk_st.task)
+         return MENU_DIRWALK_PENDING;
+      /* The task push failed last time: the caller lists again. */
+      menu_dirwalk_ident_clear(&dirwalk_st.ident);
+      dirwalk_st.have_ident = false;
+      return MENU_DIRWALK_FAILED;
+   }
+
+   /* A probe for a listing nobody handed over: the caller reads it. */
+   if (!list)
+      return MENU_DIRWALK_FAILED;
+
+   menu_dirwalk_cancel();
+
+   /* The same split as a walk that fit its window: sorted on the spot
+    * up to the inline limit, the rest by the budgeted sort. */
+   if (   sort_mode == MENU_DIRWALK_SORT_NONE
+       || list->size <= MENU_DIRWALK_SORT_SYNC_MAX)
+   {
+      menu_dirwalk_sort(list, (unsigned)sort_mode);
+      *out_list = list;
+      return MENU_DIRWALK_DONE;
+   }
+
+   dirwalk_st.ident.dir                = strldup(dir, strlen(dir) + 1);
+   dirwalk_st.ident.ext                = (ext && *ext)
+         ? strldup(ext, strlen(ext) + 1) : NULL;
+   dirwalk_st.ident.include_dirs       = false;
+   dirwalk_st.ident.include_hidden     = false;
+   dirwalk_st.ident.include_compressed = false;
+   dirwalk_st.ident.sort_mode          = (unsigned)sort_mode;
+   dirwalk_st.ident.tag                = tag;
+   dirwalk_st.have_ident               = true;
+
+   if (   !dirwalk_st.ident.dir
+       || ((ext && *ext) && !dirwalk_st.ident.ext)
+       || !menu_dirwalk_task_push(NULL, list, (unsigned)sort_mode, tag))
+   {
+      menu_dirwalk_ident_clear(&dirwalk_st.ident);
+      dirwalk_st.have_ident = false;
+      /* Sorted here after all: a stall beats a lost listing. */
+      menu_dirwalk_sort(list, (unsigned)sort_mode);
+      *out_list = list;
+      return MENU_DIRWALK_DONE;
    }
 
    return MENU_DIRWALK_PENDING;
