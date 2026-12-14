@@ -1803,13 +1803,6 @@
 #define DEFAULT_SAVESTATE_AUTOMATIC_INTERVAL 0
 #endif
 
-/* Limit the state slots to Slot Size; off, every slot up to
- * SAVESTATE_SLOT_COUNT_MAX is reachable */
-#define DEFAULT_SAVESTATE_SLOT_LIMIT false
-
-/* Number of state slots when the limit is on */
-#define DEFAULT_SAVESTATE_SLOT_SIZE 10
-
 /* Take screenshots for save states */
 #if defined(__x86_64__) || defined(_M_X64)
 #define DEFAULT_SAVESTATE_THUMBNAIL_ENABLE true
