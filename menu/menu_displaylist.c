@@ -2722,12 +2722,17 @@ static char *menu_displaylist_lend_room(
 }
 
 /* A row written at menu_displaylist_lend_room() is kept; one written
- * to the fallback leaves the region as it was */
+ * to the fallback leaves the region as it was. @len may be what a
+ * truncated snprintf() wanted: the cursor never passes the region's
+ * end. */
 static void menu_displaylist_lend_commit(
       menu_displaylist_lend_cursor_t *cursor, const char *row, size_t len)
 {
    if (row == cursor->base + cursor->used)
-      cursor->used += len + 1;
+   {
+      size_t left = cursor->size - cursor->used;
+      cursor->used += (len < left) ? len + 1 : left;
+   }
 }
 
 /* @s kept in the region and lent, or @s itself (copied by the list)
