@@ -88,6 +88,35 @@ static void control_set(unsigned control)
    (void)control;
 }
 #endif
+#elif defined(__riscv) && __riscv_xlen == 64
+#if defined(__riscv_flen)
+#define MODE_MASK 0xe0U
+#define CHILD_MODE 0x40U
+#define PARENT_MODE 0x60U
+static unsigned control_get(void)
+{
+   uint32_t value;
+   __asm__ __volatile__("frcsr %0" : "=r"(value));
+   return (unsigned)value;
+}
+static void control_set(unsigned control)
+{
+   uint32_t value = (uint32_t)control;
+   __asm__ __volatile__("fscsr %0" : : "r"(value));
+}
+#else
+#define MODE_MASK 0U
+#define CHILD_MODE 0U
+#define PARENT_MODE 0U
+static unsigned control_get(void)
+{
+   return 0U;
+}
+static void control_set(unsigned control)
+{
+   (void)control;
+}
+#endif
 #else
 #include <xmmintrin.h>
 #define MODE_MASK 0x6000U

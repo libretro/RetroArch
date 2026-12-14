@@ -41,6 +41,8 @@ void genode_free_secondary_stack(void *stack);
     #include "mips.c"
   #elif defined(__ARM_EABI__) || defined(__arm__)
     #include "armeabi.c"
+  #elif defined(__riscv) && __riscv_xlen == 64
+    #include "riscv64.c"
   #else
     #include "sjlj.c"
   #endif
