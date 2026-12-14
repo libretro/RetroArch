@@ -1404,6 +1404,20 @@ jobs:
           make clean && timeout 60 make check
           echo "[pass] vulkan_views_target_test"
 
+      - name: Build and run upscaler_views_test (ASan+UBSan)
+        shell: bash
+        working-directory: samples/gfx/upscaler_views
+        run: |
+          set -eu
+          # Vulkan and D3D12 temporal upscaler (env 103) + video views
+          # (env 95) scaling, copied out of both drivers and driven
+          # against gfx/video_views.c: fresh upscaled frames, repeat
+          # frames without double-scaling, declined/non-HW frames and
+          # out-of-bounds render maps.
+          make clean && timeout 60 make SANITIZER=address,undefined check
+          make clean
+          echo "[pass] upscaler_views_test"
+
       - name: Build and run gl3_xr_draw_test
         shell: bash
         working-directory: samples/gfx/gl3_xr_draw

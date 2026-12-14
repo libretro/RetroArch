@@ -206,6 +206,7 @@ typedef struct
    } desc;
    struct
    {
+      const video_views_map_t *map;
       video_views_chains_t chains;
       d3d12_texture_t canvas;
       d3d12_texture_t ui;

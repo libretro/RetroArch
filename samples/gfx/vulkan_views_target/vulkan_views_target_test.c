@@ -180,6 +180,7 @@ typedef struct
       bool scanlines_logged;
       bool preset_hdr_logged;
       struct vk_target_pass targets[VK_VIEWS_TARGETS];
+      const video_views_map_t *map;
       unsigned passes_freed;
    } views;
    struct { struct vk_effect_template effect_tpl[2]; } display;
