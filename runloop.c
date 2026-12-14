@@ -8791,7 +8791,6 @@ VIDEO_NOINLINE size_t runloop_state_slot_append_date(
 {
    struct runloop_slot_date_cache *cache = &runloop_slot_date_cache;
    char path[PATH_MAX_LENGTH];
-   char date[64];
    struct tm tm_;
    int64_t mtime;
    time_t t;
@@ -8859,20 +8858,20 @@ VIDEO_NOINLINE size_t runloop_state_slot_append_date(
          default:
             break;
       }
-      _len = menu_timedate_format(date, sizeof(date), style,
-            settings->uints.menu_timedate_date_separator, &tm_);
+      /* Formatted where it is kept: no staging buffer */
+      _len = menu_timedate_format(cache->text + 2, sizeof(cache->text) - 2,
+            style, settings->uints.menu_timedate_date_separator, &tm_);
    }
 #else
-   _len = strftime(date, sizeof(date), "%Y-%m-%d %H:%M:%S", &tm_);
+   _len = strftime(cache->text + 2, sizeof(cache->text) - 2,
+         "%Y-%m-%d %H:%M:%S", &tm_);
 #endif
 
    if (!_len || _len + 2 >= sizeof(cache->text))
       return 0;
    cache->text[0] = ':';
    cache->text[1] = ' ';
-   memcpy(cache->text + 2, date, _len);
-   cache->text[_len + 2] = '\0';
-   cache->len            = (uint8_t)(_len + 2);
+   cache->len     = (uint8_t)(_len + 2);
 
    if (len <= cache->len)
       return 0;
