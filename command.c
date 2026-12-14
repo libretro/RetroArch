@@ -7053,43 +7053,30 @@ void command_event_refresh_savestate_thumbnail(void)
 static size_t command_event_delete_state(char *s, size_t len, bool *ret)
 {
    char path[PATH_MAX_LENGTH];
+   size_t _len;
    settings_t *settings = config_get_ptr();
    int state_slot       = settings ? settings->ints.state_slot : 0;
 
-   runloop_get_current_savestate_path(path, sizeof(path));
-
 #ifdef HAVE_MENU
-   /* Current active slot can't be used in dropdown */
+   /* In a slot dropdown the selected row names the slot */
    {
-      menu_entry_t entry;
-      MENU_ENTRY_INITIALIZE(entry);
-      entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
-                   | MENU_ENTRY_FLAG_LABEL_ENABLED;
-      menu_entry_get(&entry, 0, 0, NULL, true);
-
-      if (     string_to_unsigned(entry.label) == MENU_ENUM_LABEL_STATE_SLOT
-            || string_is_equal(entry.label, MENU_ENUM_LABEL_STATE_SLOT_RUN_STR))
-      {
-         state_slot = menu_state_get_ptr()->selection_ptr - 1;
-         runloop_savestate_name_slot_path(path, sizeof(path),
-               runloop_state_get_ptr()->name.savestate,
-               state_slot);
-      }
+      bool slot_dropdown;
+      int row_slot = menu_savestate_row_slot(
+            menu_state_get_ptr()->selection_ptr, state_slot, &slot_dropdown);
+      if (slot_dropdown)
+         state_slot = row_slot;
    }
 #endif
 
-   /* Delete state */
-   if (path_is_valid(path))
+   /* The delete says whether the file was there; the thumbnail's
+    * path is the state's with the extension written on its end */
+   if (     (_len = runloop_savestate_name_slot_path(path, sizeof(path),
+               runloop_state_get_ptr()->name.savestate, state_slot))
+         && !filestream_delete(path))
    {
-      if (!filestream_delete(path))
-      {
-         *ret = true;
-
-         /* Also delete thumbnail */
-         strlcat(path, FILE_PATH_PNG_EXTENSION, sizeof(path));
-         if (path_is_valid(path))
-            filestream_delete(path);
-      }
+      *ret = true;
+      strlcpy(path + _len, FILE_PATH_PNG_EXTENSION, sizeof(path) - _len);
+      filestream_delete(path);
    }
 
    if (*ret)

@@ -1381,7 +1381,7 @@ bool runloop_savestate_exists(int slot);
 
 bool runloop_savestate_name_exists(const char *name_savestate, int slot);
 
-bool runloop_savestate_name_slot_path(char *s, size_t len,
+size_t runloop_savestate_name_slot_path(char *s, size_t len,
       const char *name_savestate, int state_slot);
 
 /* Where @content_path's states would be named, as a load resolves

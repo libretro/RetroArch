@@ -11819,25 +11819,28 @@ bool runloop_get_current_savestate_path(char *s, size_t len)
 bool runloop_get_savestate_path(char *s, size_t len, int state_slot)
 {
    return runloop_savestate_name_slot_path(s, len,
-         runloop_state.name.savestate, state_slot);
+         runloop_state.name.savestate, state_slot) != 0;
 }
 
-bool runloop_savestate_name_slot_path(char *s, size_t len,
+/* Returns the path's length, 0 when there is no state name */
+size_t runloop_savestate_name_slot_path(char *s, size_t len,
       const char *name_savestate, int state_slot)
 {
-   if (!s || !name_savestate || !*name_savestate)
-      return false;
+   size_t _len;
+
+   if (!s || !len || !name_savestate || !*name_savestate)
+      return 0;
 
    if (state_slot < 0)
-      fill_pathname_join_delim(s, name_savestate, "auto", '.', len);
+      _len = fill_pathname_join_delim(s, name_savestate, "auto", '.', len);
    else
    {
-      size_t _len = strlcpy(s, name_savestate, len);
-      if (state_slot > 0)
-         snprintf(s + _len, len - _len, "%d", state_slot);
+      _len = strlcpy(s, name_savestate, len);
+      if (state_slot > 0 && _len < len)
+         _len += snprintf(s + _len, len - _len, "%d", state_slot);
    }
 
-   return true;
+   return (_len < len) ? _len : len - 1;
 }
 
 bool runloop_savestate_exists(int slot)
