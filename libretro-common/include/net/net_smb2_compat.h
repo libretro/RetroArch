@@ -202,8 +202,9 @@ static INLINE uint32_t smb2_get_max_write_size(struct smb2_context *ctx) { retur
 static INLINE int smb2_stat(struct smb2_context *ctx, const char *path, struct smb2_stat_64 *st)
 {
    struct rsmb_stat rs;
-   if (rsmb_stat(SMB2_CTX(ctx), path, &rs) != 0)
-      return -1;
+   int rc = rsmb_stat(SMB2_CTX(ctx), path, &rs);
+   if (rc != 0)
+      return rc;
    st->smb2_type  = rs.is_dir ? SMB2_TYPE_DIRECTORY : SMB2_TYPE_FILE;
    st->smb2_size  = rs.size;
    st->smb2_mtime = rs.mtime;
