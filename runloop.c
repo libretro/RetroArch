@@ -8781,6 +8781,64 @@ static struct runloop_slot_date_cache
    char     text[71];
 } runloop_slot_date_cache;
 
+/* Every slot's modification time from the last walk of the state
+ * folder, kept until a state is written or deleted (files_gen), the
+ * content's state name changes or more slots are wanted than were
+ * walked. Reopening the slot dropdown, or a slot hotkey after it was
+ * open, reads the disk again only when something there changed. */
+static struct runloop_slot_mtime_table
+{
+   int64_t  mtimes[SAVESTATE_SLOT_COUNT_MAX + 1];
+   size_t   found;
+   uint32_t name_hash;
+   int      files_gen;
+   int      count;
+} runloop_slot_mtime_table;
+
+static uint32_t runloop_savestate_name_hash(const char *name_savestate)
+{
+   uint32_t name_hash = 5381;
+   const char *c;
+   for (c = name_savestate; c && *c; c++)
+      name_hash = name_hash * 33 + (uint8_t)*c;
+   return name_hash;
+}
+
+static bool runloop_slot_mtime_table_valid(
+      const struct runloop_slot_mtime_table *table,
+      int files_gen, uint32_t name_hash, int count)
+{
+   return     table->count     >= count
+           && table->count     >  0
+           && table->files_gen == files_gen
+           && table->name_hash == name_hash;
+}
+
+const int64_t *runloop_state_slot_mtimes(const char *name_savestate,
+      int count, size_t *found)
+{
+   struct runloop_slot_mtime_table *table = &runloop_slot_mtime_table;
+   /* Read before the walk: a state finished during it moves the
+    * counter on, and the next call walks again */
+   int files_gen      = retro_atomic_load_acquire_int(
+         &runloop_savestate_files_gen);
+   uint32_t name_hash = runloop_savestate_name_hash(name_savestate);
+
+   if (count > SAVESTATE_SLOT_COUNT_MAX)
+      count = SAVESTATE_SLOT_COUNT_MAX;
+   if (!runloop_slot_mtime_table_valid(table, files_gen, name_hash, count))
+   {
+      table->found     = command_event_savestate_slot_mtimes(
+            name_savestate, table->mtimes, count);
+      table->count     = count;
+      table->files_gen = files_gen;
+      table->name_hash = name_hash;
+   }
+   if (found)
+      *found = table->found;
+   return table->mtimes;
+}
+
 /* Writes ": <date>", @path's modification time in the menu's
  * date/time style, at @s; nothing (and 0) when there is no file or no
  * room. A time-only style still gets the date, which is what tells
@@ -8858,12 +8916,9 @@ VIDEO_NOINLINE size_t runloop_state_slot_append_date(
    char path[PATH_MAX_LENGTH];
    int files_gen      = retro_atomic_load_acquire_int(
          &runloop_savestate_files_gen);
-   uint32_t name_hash = 5381;
+   uint32_t name_hash = runloop_savestate_name_hash(name_savestate);
    uint32_t style_key = 0;
-   const char *c;
 
-   for (c = name_savestate; c && *c; c++)
-      name_hash = name_hash * 33 + (uint8_t)*c;
 #ifdef HAVE_MENU
    style_key = settings->uints.menu_timedate_style
       | (settings->uints.menu_timedate_date_separator << 16);
@@ -8881,11 +8936,24 @@ VIDEO_NOINLINE size_t runloop_state_slot_append_date(
       cache->name_hash = name_hash;
       cache->style_key = style_key;
       cache->text[0]   = '\0';
-      cache->len       = (uint8_t)(runloop_savestate_name_slot_path(
-               path, sizeof(path), name_savestate, state_slot)
-         ? runloop_state_path_append_date(cache->text,
-               sizeof(cache->text), path, settings)
-         : 0);
+      /* A slot the last folder walk covered still has that time: no
+       * path and no stat */
+      if (     state_slot >= -1
+            && runloop_slot_mtime_table_valid(&runloop_slot_mtime_table,
+               files_gen, name_hash, state_slot + 1))
+      {
+         int64_t mtime = runloop_slot_mtime_table.mtimes[state_slot + 1];
+         cache->len    = (uint8_t)(mtime
+            ? runloop_state_mtime_append_date(cache->text,
+               sizeof(cache->text), mtime, settings)
+            : 0);
+      }
+      else
+         cache->len    = (uint8_t)(runloop_savestate_name_slot_path(
+                  path, sizeof(path), name_savestate, state_slot)
+            ? runloop_state_path_append_date(cache->text,
+                  sizeof(cache->text), path, settings)
+            : 0);
    }
 
    if (!cache->len || len <= cache->len)

@@ -19360,14 +19360,13 @@ static bool menu_displaylist_ctl_internal(
                {
                   int i;
                   int i_max = count = SETTINGS_SAVESTATE_SLOT_COUNT(settings);
+                  size_t found;
                   /* Every slot's time from one walk of the state
-                   * folder, not a stat per slot (up to a thousand
-                   * misses); each date is written straight into its
-                   * row's text */
-                  static int64_t menu_state_slot_mtimes[SAVESTATE_SLOT_COUNT_MAX + 1];
-                  size_t found = command_event_savestate_slot_mtimes(
-                        runloop_st->name.savestate,
-                        menu_state_slot_mtimes, i_max);
+                   * folder, kept until a state changes and lent rather
+                   * than copied; each date is written straight into
+                   * its row's text */
+                  const int64_t *slot_mtimes = runloop_state_slot_mtimes(
+                        runloop_st->name.savestate, i_max, &found);
 
                   for (i = -1; i < i_max; i++)
                   {
@@ -19379,10 +19378,10 @@ static bool menu_displaylist_ctl_internal(
                      else
                         _len = snprintf(val, sizeof(val), "#%d", i);
 
-                     if (found && menu_state_slot_mtimes[i + 1])
+                     if (found && slot_mtimes[i + 1])
                         runloop_state_mtime_append_date(val + _len,
                               sizeof(val) - _len,
-                              menu_state_slot_mtimes[i + 1], settings);
+                              slot_mtimes[i + 1], settings);
 
                      menu_entries_append(info->list,
                            val,

@@ -170,6 +170,14 @@ size_t runloop_state_path_append_date(char *s, size_t len,
 size_t runloop_state_mtime_append_date(char *s, size_t len,
       int64_t mtime, const settings_t *settings);
 
+/* Every slot's modification time, -1 (Auto) to @count - 1, at
+ * [slot + 1], 0 for an empty slot; @found is how many have a file.
+ * Lent, not copied: valid until the next call. The state folder is
+ * walked again only after a state was written or deleted, the state
+ * name changed or more slots are asked for. Main thread. */
+const int64_t *runloop_state_slot_mtimes(const char *name_savestate,
+      int count, size_t *found);
+
 /* A save state file was written or deleted: the dates
  * runloop_state_slot_append_date() keeps are read again. Any thread. */
 void runloop_savestate_files_changed(void);
