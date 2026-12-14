@@ -18151,6 +18151,26 @@ void input_driver_hold_over_window_change(void)
    input_held_deadline             = cpu_features_get_time_usec() + 500000;
 }
 
+/* Takes the frame's buttons and hotkeys into the hold and out of the
+ * frame in one pass, the enabler aside. Only the button words are
+ * held: the analog values are not the hold's. */
+static bool input_driver_hold_take(input_driver_state_t *input_st,
+      input_bits_t *bits)
+{
+   unsigned w;
+   uint32_t any = 0;
+   for (w = 0; w < ARRAY_SIZE(bits->data); w++)
+   {
+      uint32_t held = bits->data[w];
+      if (w == (RARCH_ENABLE_HOTKEY >> 5))
+         held &= ~(UINT32_C(1) << (RARCH_ENABLE_HOTKEY & 31));
+      input_st->held_bits.data[w] = held;
+      bits->data[w]              &= ~held;
+      any                        |= held;
+   }
+   return any != 0;
+}
+
 /* The first frame takes what is down; after that each bit drops out of
  * the hold as it is let go. The hotkey-enable button is never held
  * back: holding it is how other hotkeys are reached. */
@@ -18199,19 +18219,15 @@ bool input_driver_hold_bits(input_bits_t *bits)
       /* after a text entry: see input_driver_hold_held_input_late().
        * Held back now, and taken again on the next frame with what has
        * joined it. */
-      input_st->held_bits = *bits;
-      BIT256_CLEAR(input_st->held_bits, RARCH_ENABLE_HOTKEY);
-      for (w = 0; w < ARRAY_SIZE(bits->data); w++)
-         bits->data[w] &= ~input_st->held_bits.data[w];
       input_st->held_bits_phase = (uint8_t)(1 | hotkey);
-      return bits_any_set(input_st->held_bits.data,
-            ARRAY_SIZE(input_st->held_bits.data));
+      return input_driver_hold_take(input_st, bits);
    }
    if (phase == 1)
    {
-      input_st->held_bits = *bits;
-      BIT256_CLEAR(input_st->held_bits, RARCH_ENABLE_HOTKEY);
-      phase = 2;
+      /* taken as it is held back: nothing more to drop this frame */
+      held = input_driver_hold_take(input_st, bits);
+      input_st->held_bits_phase = (uint8_t)((held ? 2 : 0) | hotkey);
+      return held;
    }
    input_st->held_bits_phase = (uint8_t)(phase | hotkey);
    for (w = 0; w < ARRAY_SIZE(bits->data); w++)
@@ -21396,75 +21412,116 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
        * port 0 */
       if (!display_kb && input && input->input_state)
       {
+         /* The menu's own keys, and the hotkeys read here regardless
+          * of 'enable_hotkey'. Swapped OK/Cancel swaps A and B. */
+         static const uint16_t menu_keys[] =
+         {
+            RETROK_RETURN, RETROK_BACKSPACE, RETROK_DELETE, RETROK_SLASH,
+            RETROK_SPACE,  RETROK_RSHIFT,    RETROK_UP,     RETROK_DOWN,
+            RETROK_LEFT,   RETROK_RIGHT,     RETROK_PAGEUP, RETROK_PAGEDOWN,
+            RETROK_HOME,   RETROK_END
+         };
+         static const uint8_t menu_key_ids[] =
+         {
+            RETRO_DEVICE_ID_JOYPAD_A,     RETRO_DEVICE_ID_JOYPAD_B,
+            RETRO_DEVICE_ID_JOYPAD_Y,     RETRO_DEVICE_ID_JOYPAD_X,
+            RETRO_DEVICE_ID_JOYPAD_START, RETRO_DEVICE_ID_JOYPAD_SELECT,
+            RETRO_DEVICE_ID_JOYPAD_UP,    RETRO_DEVICE_ID_JOYPAD_DOWN,
+            RETRO_DEVICE_ID_JOYPAD_LEFT,  RETRO_DEVICE_ID_JOYPAD_RIGHT,
+            RETRO_DEVICE_ID_JOYPAD_L,     RETRO_DEVICE_ID_JOYPAD_R,
+            RETRO_DEVICE_ID_JOYPAD_L3,    RETRO_DEVICE_ID_JOYPAD_R3
+         };
+         static const uint8_t menu_hotkey_ids[] =
+         {
+            RARCH_QUIT_KEY, RARCH_FULLSCREEN_TOGGLE_KEY,
+            RARCH_UI_COMPANION_TOGGLE, RARCH_FPS_TOGGLE,
+            RARCH_NETPLAY_HOST_TOGGLE
+         };
          struct menu_state *menu_st  = menu_state_get_ptr();
          bool swap_ok_cancel_buttons = settings->bools.input_menu_swap_ok_cancel_buttons;
-         unsigned i;
-         unsigned ids[][2] =
-         {
-            {RETROK_RETURN,    RETRO_DEVICE_ID_JOYPAD_A      },
-            {RETROK_BACKSPACE, RETRO_DEVICE_ID_JOYPAD_B      },
-            {RETROK_DELETE,    RETRO_DEVICE_ID_JOYPAD_Y      },
-            {RETROK_SLASH,     RETRO_DEVICE_ID_JOYPAD_X      },
-            {RETROK_SPACE,     RETRO_DEVICE_ID_JOYPAD_START  },
-            {RETROK_RSHIFT,    RETRO_DEVICE_ID_JOYPAD_SELECT },
-            {RETROK_UP,        RETRO_DEVICE_ID_JOYPAD_UP     },
-            {RETROK_DOWN,      RETRO_DEVICE_ID_JOYPAD_DOWN   },
-            {RETROK_LEFT,      RETRO_DEVICE_ID_JOYPAD_LEFT   },
-            {RETROK_RIGHT,     RETRO_DEVICE_ID_JOYPAD_RIGHT  },
-            {RETROK_PAGEUP,    RETRO_DEVICE_ID_JOYPAD_L      },
-            {RETROK_PAGEDOWN,  RETRO_DEVICE_ID_JOYPAD_R      },
-            {RETROK_HOME,      RETRO_DEVICE_ID_JOYPAD_L3     },
-            {RETROK_END,       RETRO_DEVICE_ID_JOYPAD_R3     },
-            /* Extra keys read regardless of 'enable_hotkey' */
-            {0,                RARCH_QUIT_KEY                }, /* 14 */
-            {0,                RARCH_FULLSCREEN_TOGGLE_KEY   },
-            {0,                RARCH_UI_COMPANION_TOGGLE     },
-            {0,                RARCH_FPS_TOGGLE              },
-            {0,                RARCH_NETPLAY_HOST_TOGGLE     },
-            {0,                RARCH_BIND_LIST_END_NULL      },
-         };
-
-         ids[14][0] = RETRO_KEYBIND_KEY(&input_config_binds[0][RARCH_QUIT_KEY]);
-         ids[15][0] = RETRO_KEYBIND_KEY(&input_config_binds[0][RARCH_FULLSCREEN_TOGGLE_KEY]);
-         ids[16][0] = RETRO_KEYBIND_KEY(&input_config_binds[0][RARCH_UI_COMPANION_TOGGLE]);
-         ids[17][0] = RETRO_KEYBIND_KEY(&input_config_binds[0][RARCH_FPS_TOGGLE]);
-         ids[18][0] = RETRO_KEYBIND_KEY(&input_config_binds[0][RARCH_NETPLAY_HOST_TOGGLE]);
-         ids[19][0] = RETROK_ESCAPE;
-
          /* Escape cancels dialogs */
-         if (menu_st && menu_st->driver_data && *MENU_STATE_TEXT(menu_st->driver_data))
-            ids[19][1] = (swap_ok_cancel_buttons)
-                  ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B;
+         bool menu_dialog            = menu_st && menu_st->driver_data
+               && *MENU_STATE_TEXT(menu_st->driver_data);
+         /* Escape is read once, however many of these it is */
+         int menu_escape_down        = -1;
+         unsigned i;
 
-         if (swap_ok_cancel_buttons)
+         for (i = 0; i < ARRAY_SIZE(menu_keys); i++)
          {
-            ids[0][1] = RETRO_DEVICE_ID_JOYPAD_B;
-            ids[1][1] = RETRO_DEVICE_ID_JOYPAD_A;
-         }
-
-         for (i = 0; i < ARRAY_SIZE(ids); i++)
-         {
-            if (ids[i][0] && input->input_state(
+            unsigned id = menu_key_ids[i];
+            if (!input->input_state(
                      input_st->current_data,
                      joypad,
                      &joypad_info,
                      (const retro_keybind_set *)input_config_binds,
                      0,
-                     RETRO_DEVICE_KEYBOARD, 0, ids[i][0]))
+                     RETRO_DEVICE_KEYBOARD, 0, menu_keys[i]))
+               continue;
+            if (swap_ok_cancel_buttons)
             {
+               if (id == RETRO_DEVICE_ID_JOYPAD_A)
+                  id = RETRO_DEVICE_ID_JOYPAD_B;
+               else if (id == RETRO_DEVICE_ID_JOYPAD_B)
+                  id = RETRO_DEVICE_ID_JOYPAD_A;
+            }
+            BIT256_SET_PTR(current_bits, id);
+         }
+
+         for (i = 0; i < ARRAY_SIZE(menu_hotkey_ids); i++)
+         {
+            unsigned id  = menu_hotkey_ids[i];
+            unsigned key = RETRO_KEYBIND_KEY(&input_config_binds[0][id]);
+            bool down;
+            if (!key)
+               continue;
+            if (key == RETROK_ESCAPE)
+            {
+               if (menu_escape_down < 0)
+                  menu_escape_down = input->input_state(
+                        input_st->current_data,
+                        joypad,
+                        &joypad_info,
+                        (const retro_keybind_set *)input_config_binds,
+                        0,
+                        RETRO_DEVICE_KEYBOARD, 0, RETROK_ESCAPE) ? 1 : 0;
+               down = menu_escape_down != 0;
+               /* an Escape that answers a dialog is no quit press */
+               if (menu_dialog && id == RARCH_QUIT_KEY)
+                  continue;
+            }
+            else
+               down = input->input_state(
+                     input_st->current_data,
+                     joypad,
+                     &joypad_info,
+                     (const retro_keybind_set *)input_config_binds,
+                     0,
+                     RETRO_DEVICE_KEYBOARD, 0, key) != 0;
+            if (down)
+               BIT256_SET_PTR(current_bits, id);
+         }
+
+         if (menu_dialog)
+         {
+            if (menu_escape_down < 0)
+               menu_escape_down = input->input_state(
+                     input_st->current_data,
+                     joypad,
+                     &joypad_info,
+                     (const retro_keybind_set *)input_config_binds,
+                     0,
+                     RETRO_DEVICE_KEYBOARD, 0, RETROK_ESCAPE) ? 1 : 0;
+            if (menu_escape_down)
+            {
+               BIT256_SET_PTR(current_bits, (swap_ok_cancel_buttons)
+                     ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B);
                /* Escape answers the dialog and is the dialog's alone:
                 * when it is also the quit key, quit is held back until
                 * Escape is let go, past the frame the dialog closes. */
-               if (ids[i][0] == RETROK_ESCAPE && ids[19][1] != RARCH_BIND_LIST_END_NULL)
-               {
-                  if (ids[14][0] == RETROK_ESCAPE)
-                     input_driver_hold_control(input_st, current_bits,
-                           RARCH_QUIT_KEY);
-                  if (ids[i][1] == RARCH_QUIT_KEY)
-                     continue;
-               }
-
-               BIT256_SET_PTR(current_bits, ids[i][1]);
+               if (RETRO_KEYBIND_KEY(&input_config_binds[0][RARCH_QUIT_KEY])
+                     == RETROK_ESCAPE)
+                  input_driver_hold_control(input_st, current_bits,
+                        RARCH_QUIT_KEY);
             }
          }
       }
@@ -21472,46 +21529,45 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
       {
          /* OSK grid navigation from keyboard / TV remote D-pad, plus
           * page switches and Escape to clear/close. Return and LCTRL/RCTRL
-          * confirm the highlighted OSK character (same as menu OK) */
+          * confirm the highlighted OSK character (same as menu OK);
+          * swapped OK/Cancel makes them B. */
+         static const uint16_t osk_keys[] =
+         {
+            RETROK_RETURN, RETROK_LCTRL,  RETROK_RCTRL,  RETROK_UP,
+            RETROK_DOWN,   RETROK_LEFT,   RETROK_RIGHT,  RETROK_PAGEUP,
+            RETROK_PAGEDOWN, RETROK_ESCAPE
+         };
+         static const uint8_t osk_key_ids[] =
+         {
+            RETRO_DEVICE_ID_JOYPAD_A,    RETRO_DEVICE_ID_JOYPAD_A,
+            RETRO_DEVICE_ID_JOYPAD_A,    RETRO_DEVICE_ID_JOYPAD_UP,
+            RETRO_DEVICE_ID_JOYPAD_DOWN, RETRO_DEVICE_ID_JOYPAD_LEFT,
+            RETRO_DEVICE_ID_JOYPAD_RIGHT, RETRO_DEVICE_ID_JOYPAD_L,
+            RETRO_DEVICE_ID_JOYPAD_R,    RETRO_DEVICE_ID_JOYPAD_SELECT
+         };
          unsigned i;
          bool swap_ok_cancel_buttons = settings->bools.input_menu_swap_ok_cancel_buttons;
-         unsigned ids[][2] =
-         {
-            {RETROK_RETURN,    RETRO_DEVICE_ID_JOYPAD_A      },
-            {RETROK_LCTRL,     RETRO_DEVICE_ID_JOYPAD_A      },
-            {RETROK_RCTRL,     RETRO_DEVICE_ID_JOYPAD_A      },
-            {RETROK_UP,        RETRO_DEVICE_ID_JOYPAD_UP     },
-            {RETROK_DOWN,      RETRO_DEVICE_ID_JOYPAD_DOWN   },
-            {RETROK_LEFT,      RETRO_DEVICE_ID_JOYPAD_LEFT   },
-            {RETROK_RIGHT,     RETRO_DEVICE_ID_JOYPAD_RIGHT  },
-            {RETROK_PAGEUP,    RETRO_DEVICE_ID_JOYPAD_L      },
-            {RETROK_PAGEDOWN,  RETRO_DEVICE_ID_JOYPAD_R      },
-            {RETROK_ESCAPE,    RETRO_DEVICE_ID_JOYPAD_SELECT },
-         };
 
-         if (swap_ok_cancel_buttons)
-            ids[0][1] = RETRO_DEVICE_ID_JOYPAD_B;
-
-         for (i = 0; i < ARRAY_SIZE(ids); i++)
+         for (i = 0; i < ARRAY_SIZE(osk_keys); i++)
          {
-            if (     swap_ok_cancel_buttons
-                  && (ids[i][0] == RETROK_LCTRL || ids[i][0] == RETROK_RCTRL))
-               ids[i][1] = RETRO_DEVICE_ID_JOYPAD_B;
+            unsigned id = osk_key_ids[i];
 
             if (     input_st->osk_textbox_focus
-                  && ids[i][1] != RETRO_DEVICE_ID_JOYPAD_L
-                  && ids[i][1] != RETRO_DEVICE_ID_JOYPAD_R
-                  && ids[i][1] != RETRO_DEVICE_ID_JOYPAD_SELECT)
+                  && id != RETRO_DEVICE_ID_JOYPAD_L
+                  && id != RETRO_DEVICE_ID_JOYPAD_R
+                  && id != RETRO_DEVICE_ID_JOYPAD_SELECT)
                continue;
 
-            if (ids[i][0] && input->input_state(
+            if (input->input_state(
                      input_st->current_data,
                      joypad,
                      &joypad_info,
                      (const retro_keybind_set *)input_config_binds,
                      0,
-                     RETRO_DEVICE_KEYBOARD, 0, ids[i][0]))
-               BIT256_SET_PTR(current_bits, ids[i][1]);
+                     RETRO_DEVICE_KEYBOARD, 0, osk_keys[i]))
+               BIT256_SET_PTR(current_bits,
+                     (swap_ok_cancel_buttons && id == RETRO_DEVICE_ID_JOYPAD_A)
+                     ? RETRO_DEVICE_ID_JOYPAD_B : id);
          }
       }
    }

@@ -24,6 +24,7 @@ parts = [function(name) for name in (
     'input_driver_hold_core_input',
     'input_driver_hold_held_input',
     'input_driver_hold_held_input_late',
+    'input_driver_hold_take',
     'input_driver_hold_bits')]
 (here / 'driver_code.inc').write_text('\n\n'.join(parts) + '\n',
                                       encoding='utf-8')

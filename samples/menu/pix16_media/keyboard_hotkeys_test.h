@@ -1,6 +1,7 @@
 static bool test_escape_down;
 static bool test_escape_r2;
 static bool test_escape_direct;
+static unsigned test_menu_key;
 static void test_escape_keys(void *data, unsigned port,
       const uint16_t *keys, const uint8_t *bind, unsigned count, uint32_t *down)
 {
@@ -17,8 +18,84 @@ static int16_t test_escape_state(void *data, const input_device_driver_t *joy,
       unsigned port, unsigned device, unsigned index, unsigned id)
 {
    (void)data; (void)joy; (void)info; (void)bind; (void)port; (void)index;
+   if (device == RETRO_DEVICE_KEYBOARD && test_menu_key)
+      return id == test_menu_key;
    return device == RETRO_DEVICE_KEYBOARD && id == RETROK_ESCAPE
       && test_escape_direct && test_escape_down;
+}
+/* Each menu and OSK key gives its RetroPad button, swapped OK/Cancel
+ * swapping A and B, and nothing else: the frontend's tables are
+ * checked against these. */
+static void pix16_menu_key_map_test(input_driver_state_t *input)
+{
+   static const unsigned menu_map[][3] =
+   {
+      {RETROK_RETURN,    RETRO_DEVICE_ID_JOYPAD_A,      RETRO_DEVICE_ID_JOYPAD_B},
+      {RETROK_BACKSPACE, RETRO_DEVICE_ID_JOYPAD_B,      RETRO_DEVICE_ID_JOYPAD_A},
+      {RETROK_DELETE,    RETRO_DEVICE_ID_JOYPAD_Y,      RETRO_DEVICE_ID_JOYPAD_Y},
+      {RETROK_SLASH,     RETRO_DEVICE_ID_JOYPAD_X,      RETRO_DEVICE_ID_JOYPAD_X},
+      {RETROK_SPACE,     RETRO_DEVICE_ID_JOYPAD_START,  RETRO_DEVICE_ID_JOYPAD_START},
+      {RETROK_RSHIFT,    RETRO_DEVICE_ID_JOYPAD_SELECT, RETRO_DEVICE_ID_JOYPAD_SELECT},
+      {RETROK_UP,        RETRO_DEVICE_ID_JOYPAD_UP,     RETRO_DEVICE_ID_JOYPAD_UP},
+      {RETROK_DOWN,      RETRO_DEVICE_ID_JOYPAD_DOWN,   RETRO_DEVICE_ID_JOYPAD_DOWN},
+      {RETROK_LEFT,      RETRO_DEVICE_ID_JOYPAD_LEFT,   RETRO_DEVICE_ID_JOYPAD_LEFT},
+      {RETROK_RIGHT,     RETRO_DEVICE_ID_JOYPAD_RIGHT,  RETRO_DEVICE_ID_JOYPAD_RIGHT},
+      {RETROK_PAGEUP,    RETRO_DEVICE_ID_JOYPAD_L,      RETRO_DEVICE_ID_JOYPAD_L},
+      {RETROK_PAGEDOWN,  RETRO_DEVICE_ID_JOYPAD_R,      RETRO_DEVICE_ID_JOYPAD_R},
+      {RETROK_HOME,      RETRO_DEVICE_ID_JOYPAD_L3,     RETRO_DEVICE_ID_JOYPAD_L3},
+      {RETROK_END,       RETRO_DEVICE_ID_JOYPAD_R3,     RETRO_DEVICE_ID_JOYPAD_R3},
+      {RETROK_ESCAPE,    16,                            16}
+   };
+   static const unsigned osk_map[][3] =
+   {
+      {RETROK_RETURN,    RETRO_DEVICE_ID_JOYPAD_A,      RETRO_DEVICE_ID_JOYPAD_B},
+      {RETROK_LCTRL,     RETRO_DEVICE_ID_JOYPAD_A,      RETRO_DEVICE_ID_JOYPAD_B},
+      {RETROK_RCTRL,     RETRO_DEVICE_ID_JOYPAD_A,      RETRO_DEVICE_ID_JOYPAD_B},
+      {RETROK_UP,        RETRO_DEVICE_ID_JOYPAD_UP,     RETRO_DEVICE_ID_JOYPAD_UP},
+      {RETROK_DOWN,      RETRO_DEVICE_ID_JOYPAD_DOWN,   RETRO_DEVICE_ID_JOYPAD_DOWN},
+      {RETROK_LEFT,      RETRO_DEVICE_ID_JOYPAD_LEFT,   RETRO_DEVICE_ID_JOYPAD_LEFT},
+      {RETROK_RIGHT,     RETRO_DEVICE_ID_JOYPAD_RIGHT,  RETRO_DEVICE_ID_JOYPAD_RIGHT},
+      {RETROK_PAGEUP,    RETRO_DEVICE_ID_JOYPAD_L,      RETRO_DEVICE_ID_JOYPAD_L},
+      {RETROK_PAGEDOWN,  RETRO_DEVICE_ID_JOYPAD_R,      RETRO_DEVICE_ID_JOYPAD_R},
+      {RETROK_ESCAPE,    RETRO_DEVICE_ID_JOYPAD_SELECT, RETRO_DEVICE_ID_JOYPAD_SELECT}
+   };
+   struct menu_state *menu_st = menu_state_get_ptr();
+   settings_t *settings       = config_get_ptr();
+   bool saved_swap            = settings->bools.input_menu_swap_ok_cancel_buttons;
+   unsigned osk, swap, i;
+   bool keys_match            = true;
+   input_bits_t bits;
+   for (osk = 0; osk < 2; osk++)
+   {
+      if (osk)
+         menu_st->flags |=  MENU_ST_FLAG_INP_DLG_KB_DISPLAY;
+      for (swap = 0; swap < 2; swap++)
+      {
+         unsigned count = osk ? ARRAY_SIZE(osk_map) : ARRAY_SIZE(menu_map);
+         settings->bools.input_menu_swap_ok_cancel_buttons = swap != 0;
+         for (i = 0; i < count; i++)
+         {
+            const unsigned *row = osk ? osk_map[i] : menu_map[i];
+            uint32_t want       = row[1 + swap] < 16
+               ? (UINT32_C(1) << row[1 + swap]) : 0;
+            test_menu_key       = row[0];
+            input_driver_poll();
+            BIT256_CLEAR_ALL(bits);
+            input_driver_collect_system_input(input, settings, &bits);
+            if ((bits.data[0] & 0xFFFF) != want)
+            {
+               printf("key %u (osk %u swap %u): 0x%04x, want 0x%04x\n",
+                     row[0], osk, swap,
+                     (unsigned)(bits.data[0] & 0xFFFF), (unsigned)want);
+               keys_match = false;
+            }
+         }
+      }
+      menu_st->flags &= ~MENU_ST_FLAG_INP_DLG_KB_DISPLAY;
+   }
+   test_menu_key = 0;
+   settings->bools.input_menu_swap_ok_cancel_buttons = saved_swap;
+   CHECK("menu and OSK keys give their RetroPad buttons", keys_match);
 }
 static void pix16_escape_test(void)
 {
@@ -102,6 +179,8 @@ static void pix16_escape_test(void)
       config_get_ptr()->bools.confirm_quit = false;
       test_escape_direct = false;
    }
+   pix16_menu_key_map_test(input);
+   for (i = 0; i < 3; i++) runloop_iterate();
    test_escape_down = true;
    input_driver_poll();
    BIT256_CLEAR_ALL(bits);
