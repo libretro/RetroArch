@@ -8111,11 +8111,14 @@ static unsigned d3d11_views_windows_images_wanted(const d3d11_video_t *d3d11,
 }
 #endif
 
-/* Views: not without their shaders. Under HDR output they draw into
- * the back buffer, which the HDR pass encodes into the swapchain. */
+/* Views: not without their shaders, nor from an HDR10 or scRGB frame,
+ * which the back buffer would take as SDR. Under HDR output they draw
+ * into the back buffer, which the HDR pass encodes into the swapchain. */
 static bool d3d11_views_allowed(const d3d11_video_t *d3d11)
 {
-   return !d3d11->views.failed;
+   return !d3d11->views.failed
+      && !(d3d11->flags & (D3D11_ST_FLAG_SOURCE_HDR10
+            | D3D11_ST_FLAG_SOURCE_FP16));
 }
 
 /* The UI drawn once per eye: not under HDR output, whose UI goes

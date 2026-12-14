@@ -26,6 +26,12 @@ each driver, with HDR10 and with scRGB out:
   core's image screens under half.slangp, screen 3 a picture on Same as
   Game, which goes through a copy of the preset. Its red and blue
   quarters must show, at screen 1's halved codes.
+- source: the core's frame in HDR10 under HDR10 out, and in scRGB under
+  scRGB out, with the screens laid out side by side. Neither driver
+  draws views from an HDR10 frame, nor d3d11 from an scRGB one: the core
+  must be told no PRESENTS, SCREENS or IMAGES, and its frame must show
+  whole, its screens one above the other. d3d12 draws views from an
+  scRGB frame, as main has them.
 
 Colours are judged by hue, not by value: what Wine shows of an HDR
 swapchain is its codes (PQ for HDR10, clamped linear for scRGB), and
@@ -76,6 +82,12 @@ HALF_CASES = (('none', 'noshader', ('d3d11', 'd3d12')),
 # The share of the main window each of the picture's red and blue
 # quarters must take at least
 IMAGE_SHARE = 0.002
+# The core's frame in an HDR format (video_views_test_format) under the
+# HDR output of its kind: format, mode, the drivers that draw views
+SOURCE_CASES = (('hdr10', '1', ()), ('scrgb', '2', ('d3d12',)))
+# The core's ds frame drawn whole: screen 1 above screen 2, black where
+# the views, side by side, would put screen 1. (x, y, hue or 'black')
+WHOLE_POINTS = ((480, 135, 'green'), (480, 405, 'yellow'), (100, 270, 'black'))
 
 
 def winpath(v):
@@ -91,7 +103,8 @@ def hue(r, g, b):
     return None
 
 
-def write_cfg(d, driver, mode, windows, screens=None, preset=False):
+def write_cfg(d, driver, mode, windows, screens=None, preset=False,
+              fmt=None):
     cfg = {
         'video_driver': driver,
         'video_context_driver': '',
@@ -105,7 +118,9 @@ def write_cfg(d, driver, mode, windows, screens=None, preset=False):
         'video_windowed_fullscreen': 'true',
         'video_font_enable': 'false',
         'video_stereo_mode': '0',
-        'video_screen_layout': '0',
+        # Side by side for a core's HDR frame, so that its views and the
+        # frame drawn whole differ
+        'video_screen_layout': '1' if fmt else '0',
         'video_windows_enable': windows,
         # Screen 2's window in the lower right, clear of most of the main
         # window, at a size the points read on it fit in
@@ -145,6 +160,39 @@ def write_cfg(d, driver, mode, windows, screens=None, preset=False):
                 'video_views_test_hw = "off"\n')
         if screens:
             f.write('video_views_test_screens = "%s"\n' % screens)
+        if fmt:
+            f.write('video_views_test_format = "%s"\n' % fmt)
+
+
+def status_errors(text, views):
+    """The views status the core logged, against whether @views are
+    drawn: PRESENTS and SCREENS once up, or nothing of them ever"""
+    statuses = E2E.STATUS_RE.findall(text)
+    if not statuses:
+        return ['the core logged no views status']
+    for presents, _, _, screens, images in statuses:
+        if not views and '1' in (presents, screens, images):
+            return ['the core was told presents=%s screens=%s images=%s'
+                    % (presents, screens, images)]
+    if views and (statuses[-1][0], statuses[-1][3]) != ('1', '1'):
+        return ['the core was last told presents=%s screens=%s'
+                % (statuses[-1][0], statuses[-1][3])]
+    return []
+
+
+def whole_errors(shot, text):
+    """The frame drawn whole, not as views"""
+    errors = []
+    if 'Views drawn straight from the frame.' in text:
+        errors.append('views drawn from the frame')
+    for x, y, want in WHOLE_POINTS:
+        i = (y * W + x) * 3
+        rgb = tuple(shot[i:i + 3])
+        got = 'black' if max(rgb) < 16 else hue(*rgb)
+        if got != want:
+            errors.append('the frame is not drawn whole: (%d, %d) reads %s, '
+                          'not %s' % (x, y, rgb, want))
+    return errors
 
 
 def grab(display):
@@ -222,11 +270,13 @@ def window_yellow(display, shot):
 
 
 def run_case(exe, out_dir, driver, mode_name, mode, layout, windows,
-             screens=None, preset=None):
-    """A case's errors"""
+             screens=None, preset=None, source=None):
+    """A case's errors. source, (format, whether views are drawn), has
+    the core send its frame in that format."""
     name = '%s-%s-%s' % (driver, mode_name, layout)
     d = tempfile.mkdtemp(prefix='ra-hdr-views-')
-    write_cfg(d, driver, mode, windows, screens, preset is not None)
+    write_cfg(d, driver, mode, windows, screens, preset is not None,
+              source[0] if source else None)
     display = ':%d' % (90 + os.getpid() % 50)
     xvfb = subprocess.Popen(['Xvfb', display, '-screen', '0',
                              '%dx%dx24' % (W, H)],
@@ -281,6 +331,8 @@ def run_case(exe, out_dir, driver, mode_name, mode, layout, windows,
                 text += fh.read()
     shutil.rmtree(d, ignore_errors=True)
     errors += ['"%s" in the log' % line for line in ABSENT if line in text]
+    if source:
+        errors += status_errors(text, source[1])
     if shot is None:
         return errors + ['no settled screen'
                          + (" with screen 2's window" if windows == 'true'
@@ -292,7 +344,12 @@ def run_case(exe, out_dir, driver, mode_name, mode, layout, windows,
     if green < MAIN_SHARE:
         errors.append('screen 1 does not show green in the main window '
                       '(%.1f%% of it)' % (green * 100))
-    if preset and screens == 'image':
+    if source and not source[1]:
+        errors += whole_errors(shot, text)
+        if yellow < MAIN_SHARE:
+            errors.append('screen 2 does not show yellow in the main window '
+                          '(%.1f%% of it)' % (yellow * 100))
+    elif preset and screens == 'image':
         top = brightest(shot)
         red, blue, top_red = picture(shot)
         if red < IMAGE_SHARE or blue < IMAGE_SHARE:
@@ -355,6 +412,16 @@ def main():
                     print('    ' + e)
             else:
                 print('PASS %s hdr10 %s' % (driver, name))
+        for fmt, mode, views in SOURCE_CASES:
+            errors = run_case(exe, out_dir, driver, fmt, mode, 'source',
+                              'false', source=(fmt, driver in views))
+            if errors:
+                fails += 1
+                print('FAIL %s %s source' % (driver, fmt))
+                for e in errors:
+                    print('    ' + e)
+            else:
+                print('PASS %s %s source' % (driver, fmt))
     print('d3d_hdr_views: %s' % ('%d case(s) failed' % fails if fails
                                   else 'all cases passed'))
     return 1 if fails else 0

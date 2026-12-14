@@ -269,7 +269,9 @@ jobs:
           export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
           # The DS map's screens drawn as views under HDR10 and scRGB, in
           # the main window, and screen 2 in a window of its own through
-          # its own HDR pass, each in its own colour
+          # its own HDR pass, each in its own colour; and a core's own
+          # HDR10 or scRGB frame drawn whole where no views are drawn
+          # from it
           python3 samples/gfx/d3d_hdr_views/run.py ./retroarch.exe \
             "$RUNNER_TEMP/d3d-hdr-views"
 

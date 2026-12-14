@@ -53,7 +53,10 @@
  * pixel, for e2e/run.py to check views arrive pixel for pixel. A pattern
  * is drawn in software or its own Vulkan images and, in the GL modes,
  * uploaded and blitted into the core's framebuffer. With
- * video_views_test_format rgb565 a software frame is sent in RGB565.
+ * video_views_test_format rgb565 a software frame is sent in RGB565,
+ * with hdr10 in HDR10_2101010 (each code widened to 10 bits, sent as
+ * PQ) and with scrgb in SCRGB_RGBA16F (each code decoded from sRGB, 1.0
+ * at 80 nits).
  *
  * With video_views_test_vr local or stage it sends its stereo map as
  * TRACKED while the frontend reports HMD, reads the pose calls first,
@@ -143,6 +146,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <math.h>
 
 #include <libretro.h>
 #include <libretro_vulkan.h>
@@ -337,6 +341,12 @@ static bool hw_gles3;
 static enum pattern_kind pattern = PATTERN_SOLID;
 static bool large_max;
 static bool rgb565;
+/* video_views_test_format hdr10 or scrgb: the software frame's format,
+ * converted into frame_hdr as it is sent */
+static enum retro_pixel_format hdr_fmt = RETRO_PIXEL_FORMAT_XRGB8888;
+static void *frame_hdr;
+/* Each 8-bit sRGB code in linear scRGB, as a half */
+static uint16_t srgb_half[256];
 static double core_fps = 60.0;
 static unsigned frames_run;
 static struct retro_hw_render_callback hw_render;
@@ -774,6 +784,48 @@ static void send_rgb565(unsigned fw, unsigned fh)
             | ((c >> 5) & 0x07E0) | ((c >> 3) & 0x001F));
    }
    video_cb(frame_buf16, fw, fh, fw * sizeof(uint16_t));
+}
+
+/* @v, 0 to 1, as an IEEE 754 binary16 */
+static uint16_t half_of(float v)
+{
+   union { float f; uint32_t u; } in;
+   uint32_t e;
+   in.f = v;
+   e    = (in.u >> 23) & 0xff;
+   if (e < 113)
+      return 0;
+   return (uint16_t)(((e - 112) << 10) | ((in.u >> 13) & 0x3ff));
+}
+
+static void send_hdr(unsigned fw, unsigned fh)
+{
+   unsigned i;
+   if (hdr_fmt == RETRO_PIXEL_FORMAT_HDR10_2101010)
+   {
+      uint32_t *out = (uint32_t*)frame_hdr;
+      for (i = 0; i < fw * fh; i++)
+      {
+         uint32_t c = frame_buf[i];
+         uint32_t r = (c >> 16) & 0xff, g = (c >> 8) & 0xff, b = c & 0xff;
+         out[i]     = (((r << 2) | (r >> 6)) << 20)
+            | (((g << 2) | (g >> 6)) << 10) | ((b << 2) | (b >> 6));
+      }
+      video_cb(out, fw, fh, fw * sizeof(uint32_t));
+   }
+   else
+   {
+      uint16_t *out = (uint16_t*)frame_hdr;
+      for (i = 0; i < fw * fh; i++)
+      {
+         uint32_t c     = frame_buf[i];
+         out[i * 4]     = srgb_half[(c >> 16) & 0xff];
+         out[i * 4 + 1] = srgb_half[(c >> 8) & 0xff];
+         out[i * 4 + 2] = srgb_half[c & 0xff];
+         out[i * 4 + 3] = 0x3c00;
+      }
+      video_cb(out, fw, fh, fw * 4 * sizeof(uint16_t));
+   }
 }
 
 /* A top-left rectangle of the frame, cleared to c through the scissor.
@@ -1334,8 +1386,16 @@ static void read_options(void)
 
    var.key   = "video_views_test_format";
    var.value = NULL;
-   rgb565    = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var)
-      && var.value && !strcmp(var.value, "rgb565");
+   rgb565    = false;
+   hdr_fmt   = RETRO_PIXEL_FORMAT_XRGB8888;
+   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+   {
+      rgb565 = !strcmp(var.value, "rgb565");
+      if (!strcmp(var.value, "hdr10"))
+         hdr_fmt = RETRO_PIXEL_FORMAT_HDR10_2101010;
+      else if (!strcmp(var.value, "scrgb"))
+         hdr_fmt = RETRO_PIXEL_FORMAT_SCRGB_RGBA16F;
+   }
 
    var.key   = "video_views_test_fps";
    var.value = NULL;
@@ -1462,7 +1522,7 @@ void retro_set_environment(retro_environment_t cb)
       { "video_views_test_pattern",
         "View fill; solid|checker|noise" },
       { "video_views_test_format",
-        "Software pixel format; xrgb8888|rgb565" },
+        "Software pixel format; xrgb8888|rgb565|hdr10|scrgb" },
       { "video_views_test_vr",
         "Head tracking; off|local|stage|nopair|poses" },
       { "video_views_test_vr_scene",
@@ -1508,7 +1568,11 @@ void retro_set_input_poll(retro_input_poll_t cb) { input_poll_cb = cb; }
 void retro_set_input_state(retro_input_state_t cb) { input_state_cb = cb; }
 
 void retro_init(void) { }
-void retro_deinit(void) { }
+void retro_deinit(void)
+{
+   free(frame_hdr);
+   frame_hdr = NULL;
+}
 unsigned retro_api_version(void) { return RETRO_API_VERSION; }
 
 void retro_get_system_info(struct retro_system_info *info)
@@ -3404,6 +3468,8 @@ void retro_run(void)
    }
    else if (rgb565)
       send_rgb565(fw, fh);
+   else if (frame_hdr)
+      send_hdr(fw, fh);
    else
       video_cb(frame_buf, fw, fh, fw * sizeof(uint32_t));
 }
@@ -3454,8 +3520,26 @@ bool retro_load_game(const struct retro_game_info *game)
       fmt = RETRO_PIXEL_FORMAT_RGB565;
    else
       rgb565 = false;
+   if (hdr_fmt != RETRO_PIXEL_FORMAT_XRGB8888 && hw_kind == HW_OFF)
+      fmt = hdr_fmt;
+   else
+      hdr_fmt = RETRO_PIXEL_FORMAT_XRGB8888;
    if (!environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt))
       return false;
+   free(frame_hdr);
+   frame_hdr = NULL;
+   if (hdr_fmt != RETRO_PIXEL_FORMAT_XRGB8888)
+   {
+      unsigned k;
+      for (k = 0; k < 256; k++)
+      {
+         double v     = k / 255.0;
+         srgb_half[k] = half_of((float)(v <= 0.04045 ? v / 12.92
+                  : pow((v + 0.055) / 1.055, 2.4)));
+      }
+      if (!(frame_hdr = malloc(FRAME_MAX_PIXELS * 4 * sizeof(uint16_t))))
+         return false;
+   }
    if (!environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble))
       memset(&rumble, 0, sizeof(rumble));
    if (HW_IS_VULKAN(hw_kind))
@@ -3569,7 +3653,11 @@ bool retro_load_game_special(unsigned type,
    return false;
 }
 
-void retro_unload_game(void) { }
+void retro_unload_game(void)
+{
+   free(frame_hdr);
+   frame_hdr = NULL;
+}
 unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }
 void *retro_get_memory_data(unsigned id) { (void)id; return NULL; }
 size_t retro_get_memory_size(unsigned id) { (void)id; return 0; }

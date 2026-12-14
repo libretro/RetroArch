@@ -9989,10 +9989,12 @@ static DXGI_FORMAT d3d12_views_format(const d3d12_video_t *d3d12)
 #endif
 }
 
-/* Views: not without their pipes */
+/* Views: not without their pipes, nor from an HDR10 frame, which the
+ * back buffer would take as SDR */
 static bool d3d12_views_allowed(const d3d12_video_t *d3d12)
 {
-   return !d3d12->views.failed;
+   return !d3d12->views.failed
+      && !(d3d12->flags & D3D12_ST_FLAG_SOURCE_HDR10);
 }
 
 /* The UI drawn once per eye: not under HDR output, whose UI goes
