@@ -1512,8 +1512,8 @@ static void lane_replaced(void)
    held.y = 0;
 }
 
-/* An open Cancel/OK confirm is answered first: Cancel and OK with
- * nothing highlighted, Left and Right ignored, then the warning */
+/* An open Cancel/OK confirm is answered first: Cancel and OK with OK
+ * highlighted, Left and Right moving between them, then the warning */
 static void lane_classic(void)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
@@ -1523,10 +1523,10 @@ static void lane_classic(void)
    push_core_settings();
    ok_on(row(MENU_ENUM_LABEL_CORE_SIGNATURE_CHECK));
    b = box();
-   CHECK(   b.classic && b.count == 2 && b.highlight == -1
+   CHECK(   b.classic && b.count == 2 && b.highlight == 1
          && b.label[0] == (unsigned)MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_CANCEL
          && b.label[1] == (unsigned)MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_OK,
-         "classic: the turn-off confirm isn't Cancel and OK, nothing highlighted");
+         "classic: the turn-off confirm isn't Cancel and OK, OK highlighted");
    CHECK(icons(2, MENU_DIALOG_ICON_CANCEL, MENU_DIALOG_ICON_OK, 0),
          "classic: Cancel and OK lack their icons");
    /* A confirm set over another starts with nothing under the pointer */
@@ -1543,8 +1543,12 @@ static void lane_classic(void)
          "classic: the warning took over an open confirm");
    answer(MENU_ACTION_RIGHT);
    CHECK(menu_st->dialog_st.confirm_cmd == CMD_EVENT_CORE_SIGNATURE_CHECK_OFF
-         && menu_st->dialog_st.button_highlight == -1,
-         "classic: Right did something on Cancel and OK");
+         && menu_st->dialog_st.button_highlight == 1,
+         "classic: Right on OK didn't stay on OK");
+   answer(MENU_ACTION_LEFT);
+   CHECK(menu_st->dialog_st.confirm_cmd == CMD_EVENT_CORE_SIGNATURE_CHECK_OFF
+         && menu_st->dialog_st.button_highlight == 0,
+         "classic: Left didn't move to Cancel, or answered the confirm");
    answer(MENU_ACTION_CANCEL);
    CHECK(core_trust_runtime_checks_on(), "classic: Back turned the checks off");
    pump(3);
