@@ -7581,27 +7581,31 @@ bool runloop_event_init_core(
    if (!sys_info->info.library_version)
       sys_info->info.library_version = "v0";
 
-   _len = strlcpy(
-         video_st->title_buf,
-         msg_hash_to_str(MSG_PROGRAM),
-         sizeof(video_st->title_buf));
-
-   if (sys_info->info.library_name && *sys_info->info.library_name)
+   /* "<program> <core name> <core version>", cut at the buffer's end:
+    * strlcpy() returns what it was given, and a core's long name used
+    * as an index wrote past title_buf and then copied the version with
+    * a wrapped, unbounded size */
    {
-      video_st->title_buf[  _len] = ' ';
-      video_st->title_buf[++_len] = '\0';
-      _len += strlcpy(video_st->title_buf + _len,
-            sys_info->info.library_name,
-            sizeof(video_st->title_buf)   - _len);
-   }
+      int part;
+      const char *parts[2];
+      const size_t title_size = sizeof(video_st->title_buf);
 
-   if (sys_info->info.library_version && *sys_info->info.library_version)
-   {
-      video_st->title_buf[  _len] = ' ';
-      video_st->title_buf[++_len] = '\0';
-      strlcpy(video_st->title_buf        + _len,
-            sys_info->info.library_version,
-            sizeof(video_st->title_buf)  - _len);
+      parts[0] = sys_info->info.library_name;
+      parts[1] = sys_info->info.library_version;
+
+      if ((_len = strlcpy(video_st->title_buf,
+                  msg_hash_to_str(MSG_PROGRAM), title_size)) >= title_size)
+         _len = title_size - 1;
+
+      for (part = 0; part < 2; part++)
+      {
+         if (!parts[part] || !*parts[part] || _len + 3 > title_size)
+            continue;
+         video_st->title_buf[_len++] = ' ';
+         if ((_len += strlcpy(video_st->title_buf + _len, parts[part],
+                     title_size - _len)) >= title_size)
+            _len = title_size - 1;
+      }
    }
 
    if (!sys_info->info.valid_extensions)
