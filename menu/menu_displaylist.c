@@ -17423,6 +17423,62 @@ bool menu_displaylist_online_updater_shown(settings_t *settings)
 #endif
 }
 
+/* Static text the menu's long generated lists lend to their rows: a
+ * row written here is borrowed by its file_list entry instead of
+ * strdup()ed, and nothing is freed when the list is cleared. One
+ * struct, registered as one range (file_list keeps four). Each region
+ * belongs to one kind of list; a build clears its list before writing
+ * over its region, and no other list points into it. A row that does
+ * not fit in what is left is written to the caller's buffer and copied
+ * as before. */
+static struct menu_displaylist_lend
+{
+   /* DISPLAYLIST_STATE_SLOT_RUN: "#999: <date>" rows */
+   char slot_rows[(SAVESTATE_SLOT_COUNT_MAX + 1) * 40];
+} menu_displaylist_lend;
+static bool menu_displaylist_lend_registered;
+
+typedef struct menu_displaylist_lend_cursor
+{
+   char  *base;
+   size_t size;
+   size_t used;
+} menu_displaylist_lend_cursor_t;
+
+static menu_displaylist_lend_cursor_t menu_displaylist_slot_lend;
+
+/* Starts a list's rows at the start of its region */
+static void menu_displaylist_lend_begin(
+      menu_displaylist_lend_cursor_t *cursor, char *base, size_t size)
+{
+   if (!menu_displaylist_lend_registered)
+      menu_displaylist_lend_registered = file_list_add_static_strings(
+            (const char*)&menu_displaylist_lend,
+            sizeof(menu_displaylist_lend));
+   cursor->base = base;
+   cursor->size = menu_displaylist_lend_registered ? size : 0;
+   cursor->used = 0;
+}
+
+/* Where a row of up to @want bytes is written: the region if it fits,
+ * else @fallback */
+static char *menu_displaylist_lend_room(
+      const menu_displaylist_lend_cursor_t *cursor,
+      char *fallback, size_t want)
+{
+   return (cursor->size - cursor->used >= want)
+      ? cursor->base + cursor->used : fallback;
+}
+
+/* A row written at menu_displaylist_lend_room() is kept; one written
+ * to the fallback leaves the region as it was */
+static void menu_displaylist_lend_commit(
+      menu_displaylist_lend_cursor_t *cursor, const char *row, size_t len)
+{
+   if (row == cursor->base + cursor->used)
+      cursor->used += len + 1;
+}
+
 /* The State Slot dropdown asks its setting for every row's text, and
  * each row's date is for a different slot: read every slot's time in
  * one walk of the state folder first, so a row's date comes from that
@@ -19383,23 +19439,35 @@ static bool menu_displaylist_ctl_internal(
                   const int64_t *slot_mtimes = runloop_state_slot_mtimes(
                         runloop_st->name.savestate, i_max, &found);
 
+                  /* Row text is lent, not strdup()ed per row */
+                  menu_displaylist_lend_begin(&menu_displaylist_slot_lend,
+                        menu_displaylist_lend.slot_rows,
+                        sizeof(menu_displaylist_lend.slot_rows));
+                  file_list_reserve(info->list,
+                        info->list->size + (size_t)i_max + 1);
+
                   for (i = -1; i < i_max; i++)
                   {
                      size_t _len;
                      char val[80];
+                     char *row = menu_displaylist_lend_room(
+                           &menu_displaylist_slot_lend, val, sizeof(val));
 
                      if (i < 0)
-                        _len = strlcpy_lit(val, "Auto", sizeof(val));
+                        _len = strlcpy_lit(row, "Auto", sizeof(val));
                      else
-                        _len = snprintf(val, sizeof(val), "#%d", i);
+                        _len = snprintf(row, sizeof(val), "#%d", i);
 
                      if (found && slot_mtimes[i + 1])
-                        runloop_state_mtime_append_date(val + _len,
+                        _len += runloop_state_mtime_append_date(row + _len,
                               sizeof(val) - _len,
                               slot_mtimes[i + 1], settings);
 
+                     menu_displaylist_lend_commit(
+                           &menu_displaylist_slot_lend, row, _len);
+
                      menu_entries_append(info->list,
-                           val,
+                           row,
                            MENU_ENUM_LABEL_STATE_SLOT_RUN_STR,
                            MSG_UNKNOWN,
                            MENU_SETTING_ACTION_STATE_SLOT_RUN,
