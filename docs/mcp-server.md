@@ -670,12 +670,15 @@ name. A region with a select mask answers every address that agrees
 with its start in the selected bits, not only start to start plus
 length. The masks are cut to the 32 bits an address can have here.
 
-A ninth field, `problem` over MCP, follows on a region not to trust as
-it is listed. `malformed: ...` is one the frontend could not prepare:
-no select mask and a length that is not a power of two, or a start
-with bits outside its select. `hidden: 80000000 reads region 0` is one
+A ninth field, `problem` over MCP, follows on a region whose own
+addresses do not read from it. `hidden: 80000000 reads region 0` is one
 whose first or last address an earlier region answers for, as a mirror
 whose select leaves out the high bits does to every region above it.
+`malformed: 4027 does not read from it` is one whose address nothing
+answers for, as where the length reaches past the select mask, and
+`malformed: no length` one with nothing to read. A map the frontend
+could not prepare - a start with bits outside its select, as FCEUmm's
+video regions have - is not marked while it still reads.
 
 A core that publishes no memory map - snes9x among them - still hands
 its RAM over through `retro_get_memory_data`, and every memory tool reads
