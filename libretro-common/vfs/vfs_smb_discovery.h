@@ -91,7 +91,8 @@ bool smb_discovery_poll(struct smb_discovery *d, uint64_t now)
       group.sin_family = AF_INET;
       group.sin_port = htons(3702);
       inet_pton(AF_INET, "239.255.255.250", &group.sin_addr);
-#ifdef HAVE_IFINFO
+#if defined(HAVE_IFINFO) && defined(IP_MULTICAST_IF)
+      /* Per interface where the stack can pick one (not libctru) */
       {
          size_t link;
          for (link = 0; link < d->interfaces.size; link++)
