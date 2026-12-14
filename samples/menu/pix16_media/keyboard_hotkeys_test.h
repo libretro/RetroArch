@@ -181,6 +181,35 @@ static void pix16_escape_test(void)
    }
    pix16_menu_key_map_test(input);
    for (i = 0; i < 3; i++) runloop_iterate();
+   {
+      /* A held key is a press on its first frame only: the runloop's
+       * newly-down bits. Let go and pressed again, it is another.
+       * Counted on pix16's first-run question, which takes every
+       * press: Down steps its choice. */
+      pix16_t *pix        = (pix16_t*)menu_state_get_ptr()->userdata;
+      bool prompt_had     = pix->screen_prompt;
+      bool boot_had       = pix->boot_active;
+      bool swirl_had      = pix->swirl_active;
+      unsigned sel_had    = pix->screen_sel;
+      pix->screen_prompt  = true;
+      pix->boot_active    = false;
+      pix->swirl_active   = false;
+      pix->screen_sel     = 0;
+      test_menu_key       = RETROK_DOWN;
+      for (i = 0; i < 4; i++) runloop_iterate();
+      test_menu_key       = 0;
+      for (i = 0; i < 3; i++) runloop_iterate();
+      CHECK("held Down is one press", pix->screen_sel == 1);
+      test_menu_key       = RETROK_DOWN;
+      runloop_iterate();
+      test_menu_key       = 0;
+      for (i = 0; i < 3; i++) runloop_iterate();
+      CHECK("pressed again, Down is another", pix->screen_sel == 2);
+      pix->screen_prompt  = prompt_had;
+      pix->boot_active    = boot_had;
+      pix->swirl_active   = swirl_had;
+      pix->screen_sel     = sel_had;
+   }
    test_escape_down = true;
    input_driver_poll();
    BIT256_CLEAR_ALL(bits);

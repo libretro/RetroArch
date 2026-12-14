@@ -9439,11 +9439,13 @@ static enum runloop_state_enum runloop_check_state(
    if (menu_st->flags & MENU_ST_FLAG_ALIVE)
    {
       enum menu_action action;
-      static input_bits_t old_input = {{0}};
+      /* last frame's buttons and hotkeys: only the words are kept */
+      static uint32_t menu_old_bits[ARRAY_SIZE(current_bits.data)];
       /* the time of the poll whose bits arrive next frame */
       static retro_time_t input_poll_time_us;
       bool focused                  = false;
-      input_bits_t trigger_input    = current_bits;
+      /* only its words are filled: menu_event() reads no more */
+      input_bits_t trigger_input;
       unsigned screensaver_timeout  = settings->uints.menu_screensaver_timeout;
 
       /* Get current time */
@@ -9458,17 +9460,21 @@ static enum runloop_state_enum runloop_check_state(
 
       input_driver_poll_between_frames(cbs->poll_cb);
 
-      bits_clear_bits(trigger_input.data, old_input.data,
-            ARRAY_SIZE(trigger_input.data));
-
-      /* 'trigger_input' is fully derived at this point, so record
-       * the input state now rather than at the end of the block.
-       * Several pending-action paths below (config replace, quick
-       * menu, startup page, close content) return early, which
-       * would otherwise leave 'old_input' holding a stale baseline
-       * and cause a still-held button to be re-reported as a fresh
-       * press on the following frame */
-      old_input                 = current_bits;
+      /* What is newly down, and this frame kept as the next one's
+       * last, in one pass. Recorded here, not at the end of the
+       * block: several pending-action paths below (config replace,
+       * quick menu, startup page, close content) return early, which
+       * would otherwise leave 'menu_old_bits' a stale baseline and a
+       * still-held button re-reported as a fresh press next frame */
+      {
+         unsigned w;
+         for (w = 0; w < ARRAY_SIZE(menu_old_bits); w++)
+         {
+            uint32_t cur              = current_bits.data[w];
+            trigger_input.data[w]     = cur & ~menu_old_bits[w];
+            menu_old_bits[w]          = cur;
+         }
+      }
 
       action                    = (enum menu_action)menu_event(
             settings,
@@ -9897,7 +9903,7 @@ static enum runloop_state_enum runloop_check_state(
             audio_driver_menu_sample(display_rate ? current_time : 0);
       }
 
-      /* Note: 'old_input' is recorded earlier, immediately after
+      /* Note: 'menu_old_bits' is recorded earlier, immediately after
        * 'trigger_input' is derived */
 
       /* Handle dialog confirmed event */
