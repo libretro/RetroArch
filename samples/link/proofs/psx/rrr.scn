@@ -1,0 +1,21 @@
+# Two PlayStations play Ridge Racer Revolution against each other over
+# the link cable. Console 0 presses START at the title, which shows
+# 2P LINK GAME once the other end has answered, and START again on it;
+# console 1 enters, both take the race setup's defaults and race, holding
+# the accelerator, with a turn right and a turn left. The save is taken in
+# the race.
+console 0 core=beetle rom=rrr
+console 1 core=beetle rom=rrr
+system sys
+option 0 beetle_psx_hw_renderer software
+option 1 beetle_psx_hw_renderer software
+input 0 0 rrr_c0.inp
+input 1 0 rrr_c1.inp
+0 cable 0:0 1:0
+3000 checkpoint menu
+3500 checkpoint entry
+4400 checkpoint setup
+6000 save mid
+6000 checkpoint in_flight
+6600 checkpoint race
+6700 end

@@ -383,3 +383,26 @@ env -u DISPLAY -u WAYLAND_DISPLAY LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpip
    --require-renderer llvmpipe --log-info \
    --rewind $proof/first/mid.state --out $proof/rewound
 ```
+
+## PlayStation
+
+The PlayStation proof needs Beetle PSX HW with the serial port and the
+link cable (`mednafen/psx/sio.c`, protocol `psx-sio`), run with the
+software renderer.
+
+`psx/rrr.scn` binds `beetle`, the core; `rrr`, the cue sheet of Ridge
+Racer Revolution (USA), whose Track 01 `.bin` has the SHA-1
+8d13342e1d203075159a2f5cea141c38dafd1b74 and whose `.cue` has the SHA-1
+d2cf2a6d4e281c857d254cf7c21609c1a1633327, with its 20 tracks beside it;
+and `sys`, a folder holding `scph5501.bin`, SHA-1
+0555c6fae8906f3f09baf5988f00e55f88e9f30b, the BIOS the core takes for an
+NTSC-U disc.
+
+The two consoles boot together, through the BIOS and the game played
+while it loads, and talk over the cable from the title on, some 30 bytes
+a frame each way. `menu` shows the title with 2P LINK GAME, which the game offers
+only once the other end has answered; `entry` the entry, console 0
+waiting for the other and console 1 asked to press START, both counting
+down together; `setup` the race setup on both; `race` the race, console 0
+first and console 1 second, each showing the other's car. The save
+is taken in the race, with bytes on the wire.
