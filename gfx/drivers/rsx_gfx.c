@@ -57,6 +57,9 @@
 #include "../video_thread_wrapper.h"
 #endif
 #include "../display_servers/dispserv_ps3.h"
+#if defined(HAVE_SYSUTILS) && defined(__PSL1GHT__)
+#include "../../frontend/drivers/platform_ps3.h"
+#endif
 
 #define RSX_MAX_BUFFERS 2
 #define RSX_MAX_MENU_BUFFERS 2
@@ -2730,12 +2733,10 @@ static void rsx_update_screen(rsx_t* gcm)
    rsxSetSurface(gcm->context, &gcm->surface[gcm->nextBuffer]);
 #ifdef HAVE_SYSUTILS
 #ifdef __PSL1GHT__
-   {
-      extern volatile unsigned ps3_heartbeat;
-      ps3_heartbeat++;
-   }
-#endif
+   frontend_ps3_sysutil_pump();
+#else
    cellSysutilCheckCallback();
+#endif
 #endif
 }
 

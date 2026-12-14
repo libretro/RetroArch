@@ -32,6 +32,10 @@
 #include <lv2/process.h>
 #include <sys/thread.h>
 #include <sys/systime.h>
+#ifndef IS_SALAMANDER
+#include <retro_atomic.h>
+#include "platform_ps3.h"
+#endif
 #endif
 #include <sys/process.h>
 
@@ -104,35 +108,104 @@ static void frontend_ps3_shutdown(bool unused)
 
 #ifdef HAVE_SYSUTILS
 #if defined(__PSL1GHT__) && !defined(IS_SALAMANDER)
-/* Bumped once per frame by the video driver. */
-volatile unsigned ps3_heartbeat;
-static volatile int ps3_exit_requested;
+/* Who is running the system callbacks right now. Only one thread may,
+ * and the callback must know which, since only the frame thread may
+ * touch the runloop. */
+#define PS3_SYSUTIL_PUMP_NONE         0
+#define PS3_SYSUTIL_PUMP_FRAME        1
+#define PS3_SYSUTIL_PUMP_WATCHDOG     2
 
-/* If the main thread hangs (a stuck file operation, a deadlock), nothing
- * polls the system callbacks and the PS button is dead. This thread
- * serves them while the heartbeat is silent and ends the process if the
- * main thread does not react to the exit request. */
-static void ps3_watchdog(void *arg)
+/* The PS button's exit request */
+#define PS3_SYSUTIL_EXIT_NONE         0
+#define PS3_SYSUTIL_EXIT_PENDING      1 /* taken by the watchdog's pump */
+#define PS3_SYSUTIL_EXIT_TAKEN        2 /* acted on by the frame thread */
+
+/* A hang cannot be seen by an event that never comes, so this is the
+ * one timed wait: 4 polls a second, 2 s without a frame counts as a
+ * hang, and a pending exit gets 5 s more before the process ends. */
+#define PS3_WATCHDOG_POLL_USEC        250000
+#define PS3_WATCHDOG_STALE_POLLS      8
+#define PS3_WATCHDOG_EXIT_POLLS       20
+
+static retro_atomic_int_t ps3_sysutil_frame_beat;
+static retro_atomic_int_t ps3_sysutil_pump_owner;
+static retro_atomic_int_t ps3_sysutil_exit_state;
+
+static void frontend_ps3_request_shutdown(void)
 {
-   unsigned last  = ps3_heartbeat;
-   unsigned stale = 0;
-   unsigned asked = 0;
+   frontend_ctx_driver_t *frontend = frontend_get_ptr();
+   if (frontend)
+      frontend->shutdown = frontend_ps3_shutdown;
+   retroarch_ctl(RARCH_CTL_SET_SHUTDOWN, NULL);
+}
+
+/* Called by the video driver once per presented frame, on the thread
+ * that owns the runloop. Never waits: if the watchdog is in the middle
+ * of a pump, this frame skips its own and the next one serves. */
+void frontend_ps3_sysutil_pump(void)
+{
+   static int ps3_sysutil_frame_count = 0;
+
+   /* Only this thread writes the beat, so a plain store will do */
+   ps3_sysutil_frame_count = (ps3_sysutil_frame_count + 1) & 0x7fffffff;
+   retro_atomic_store_relaxed_int(&ps3_sysutil_frame_beat,
+         ps3_sysutil_frame_count);
+
+   if (retro_atomic_cas_int(&ps3_sysutil_pump_owner,
+            PS3_SYSUTIL_PUMP_NONE, PS3_SYSUTIL_PUMP_FRAME))
+   {
+      cellSysutilCheckCallback();
+      retro_atomic_store_release_int(&ps3_sysutil_pump_owner,
+            PS3_SYSUTIL_PUMP_NONE);
+   }
+
+   /* An exit the watchdog took while this thread was away */
+   if (     retro_atomic_load_acquire_int(&ps3_sysutil_exit_state)
+         == PS3_SYSUTIL_EXIT_PENDING
+         && retro_atomic_cas_int(&ps3_sysutil_exit_state,
+            PS3_SYSUTIL_EXIT_PENDING, PS3_SYSUTIL_EXIT_TAKEN))
+      frontend_ps3_request_shutdown();
+}
+
+/* If the frame thread hangs (a stuck file operation, a deadlock),
+ * nothing serves the system callbacks and the PS button is dead. This
+ * thread serves them while no frame is presented, and ends the process
+ * if an exit request is still not followed by a frame or an exit. */
+static void ps3_sysutil_watchdog(void *arg)
+{
+   int      last   = retro_atomic_load_relaxed_int(&ps3_sysutil_frame_beat);
+   unsigned stale  = 0;
+   unsigned waited = 0;
 
    (void)arg;
    for (;;)
    {
-      sysUsleep(250000);
-      if (ps3_heartbeat != last)
+      int beat;
+
+      sysUsleep(PS3_WATCHDOG_POLL_USEC);
+      beat = retro_atomic_load_relaxed_int(&ps3_sysutil_frame_beat);
+      if (beat != last)
       {
-         last  = ps3_heartbeat;
-         stale = 0;
-         asked = 0;
+         last   = beat;
+         stale  = 0;
+         waited = 0;
          continue;
       }
-      if (++stale < 8)
+      if (stale < PS3_WATCHDOG_STALE_POLLS)
+      {
+         stale++;
          continue;
-      cellSysutilCheckCallback();
-      if (ps3_exit_requested && ++asked >= 8)
+      }
+      if (retro_atomic_cas_int(&ps3_sysutil_pump_owner,
+               PS3_SYSUTIL_PUMP_NONE, PS3_SYSUTIL_PUMP_WATCHDOG))
+      {
+         cellSysutilCheckCallback();
+         retro_atomic_store_release_int(&ps3_sysutil_pump_owner,
+               PS3_SYSUTIL_PUMP_NONE);
+      }
+      if (     retro_atomic_load_acquire_int(&ps3_sysutil_exit_state)
+            != PS3_SYSUTIL_EXIT_NONE
+            && ++waited >= PS3_WATCHDOG_EXIT_POLLS)
          sysProcessExit(0);
    }
 }
@@ -150,10 +223,21 @@ static void callback_sysutil_exit(uint64_t status,
    switch (status)
    {
       case CELL_SYSUTIL_REQUEST_EXITGAME:
-         {
 #ifdef __PSL1GHT__
-            ps3_exit_requested = 1;
-#endif
+         /* On the watchdog's thread the runloop is not ours to touch:
+          * record the request, the frame thread acts on it */
+         if (     retro_atomic_load_relaxed_int(&ps3_sysutil_pump_owner)
+               == PS3_SYSUTIL_PUMP_WATCHDOG)
+         {
+            retro_atomic_store_release_int(&ps3_sysutil_exit_state,
+                  PS3_SYSUTIL_EXIT_PENDING);
+            break;
+         }
+         retro_atomic_store_release_int(&ps3_sysutil_exit_state,
+               PS3_SYSUTIL_EXIT_TAKEN);
+         frontend_ps3_request_shutdown();
+#else
+         {
             frontend_ctx_driver_t *frontend = frontend_get_ptr();
 
             if (frontend)
@@ -161,6 +245,7 @@ static void callback_sysutil_exit(uint64_t status,
 
             retroarch_ctl(RARCH_CTL_SET_SHUTDOWN, NULL);
          }
+#endif
          break;
    }
 #endif
@@ -355,8 +440,8 @@ static void frontend_ps3_init(void *data)
 #if defined(__PSL1GHT__) && !defined(IS_SALAMANDER)
    {
       sys_ppu_thread_t tid;
-      sysThreadCreate(&tid, ps3_watchdog, NULL, 1500, 32 * 1024,
-            0, "ra_watchdog");
+      sysThreadCreate(&tid, ps3_sysutil_watchdog, NULL, 1500, 32 * 1024,
+            0, "ra_sysutil_watchdog");
    }
 #endif
 #endif
