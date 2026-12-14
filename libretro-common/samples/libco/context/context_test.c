@@ -21,6 +21,35 @@ static void control_set(unsigned control)
    uint64_t value = control;
    __asm__ __volatile__("msr fpcr, %0" : : "r"(value));
 }
+#elif defined(__arm__) || defined(__ARM_EABI__)
+#if defined(__ARM_FP) || (defined(__VFP_FP__) && !defined(__SOFTFP__))
+#define MODE_MASK 0xc00000U
+#define CHILD_MODE 0x400000U
+#define PARENT_MODE 0x800000U
+static unsigned control_get(void)
+{
+   uint32_t value;
+   __asm__ __volatile__("vmrs %0, fpscr" : "=r"(value));
+   return (unsigned)value;
+}
+static void control_set(unsigned control)
+{
+   uint32_t value = (uint32_t)control;
+   __asm__ __volatile__("vmsr fpscr, %0" : : "r"(value));
+}
+#else
+#define MODE_MASK 0U
+#define CHILD_MODE 0U
+#define PARENT_MODE 0U
+static unsigned control_get(void)
+{
+   return 0U;
+}
+static void control_set(unsigned control)
+{
+   (void)control;
+}
+#endif
 #else
 #include <xmmintrin.h>
 #define MODE_MASK 0x6000U
@@ -34,6 +63,8 @@ static unsigned errors, visits;
 extern unsigned co_probe(cothread_t handle, uint64_t seed);
 static void entry(void)
 {
+   if ((control_get() & MODE_MASK) != PARENT_MODE)
+      ++errors;
    control_set((control_get() & ~MODE_MASK) | CHILD_MODE);
    for (;;)
    {
@@ -48,6 +79,7 @@ static void entry(void)
 int main(void)
 {
    unsigned i, original = control_get();
+   cothread_t bad;
 #ifdef _WIN32
    SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
 #endif
@@ -67,6 +99,18 @@ int main(void)
    }
    co_delete(child);
    control_set(original);
+   bad = co_create(UINT_MAX, entry);
+   if (bad)
+   {
+      ++errors;
+      co_delete(bad);
+   }
+   bad = co_create(UINT_MAX - 32U, entry);
+   if (bad)
+   {
+      ++errors;
+      co_delete(bad);
+   }
    if (visits != 1000)
       ++errors;
    printf("libco context state: %u errors\n", errors);

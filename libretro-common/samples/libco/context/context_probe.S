@@ -127,6 +127,285 @@ add sp,sp,#192
 ret
 .size co_probe,.-co_probe
 .section .note.GNU-stack,"",%progbits
+#elif defined(__arm__) || defined(__ARM_EABI__)
+.text
+.align 2
+.globl co_probe
+.type co_probe,%function
+#if defined(__thumb2__)
+.syntax unified
+.thumb
+.thumb_func
+#else
+.arm
+#endif
+co_probe:
+push {r4,r5,r6,r7,r8,r9,r10,r11,lr}
+sub sp,sp,#4
+#if defined(__ARM_FP) || (defined(__VFP_FP__) && !defined(__SOFTFP__))
+#if defined(__ARM_FP) && !(__ARM_FP & 8)
+vpush {s16-s31}
+#else
+vpush {d8-d15}
+#endif
+#endif
+push {r2,r3}
+add r4,r2,#4
+add r5,r2,#5
+add r6,r2,#6
+add r7,r2,#7
+add r8,r2,#8
+add r9,r2,#9
+add r10,r2,#10
+add r11,r2,#11
+#if defined(__ARM_FP) || (defined(__VFP_FP__) && !defined(__SOFTFP__))
+#if defined(__ARM_FP) && !(__ARM_FP & 8)
+add r1,r2,#0x18
+add r12,r3,#0x28
+vmov s16,r1
+vmov s17,r12
+add r1,r2,#0x19
+add r12,r3,#0x29
+vmov s18,r1
+vmov s19,r12
+add r1,r2,#0x1a
+add r12,r3,#0x2a
+vmov s20,r1
+vmov s21,r12
+add r1,r2,#0x1b
+add r12,r3,#0x2b
+vmov s22,r1
+vmov s23,r12
+add r1,r2,#0x1c
+add r12,r3,#0x2c
+vmov s24,r1
+vmov s25,r12
+add r1,r2,#0x1d
+add r12,r3,#0x2d
+vmov s26,r1
+vmov s27,r12
+add r1,r2,#0x1e
+add r12,r3,#0x2e
+vmov s28,r1
+vmov s29,r12
+add r1,r2,#0x1f
+add r12,r3,#0x2f
+vmov s30,r1
+vmov s31,r12
+#else
+add r1,r2,#0x18
+add r12,r3,#0x28
+vmov d8,r1,r12
+add r1,r2,#0x19
+add r12,r3,#0x29
+vmov d9,r1,r12
+add r1,r2,#0x1a
+add r12,r3,#0x2a
+vmov d10,r1,r12
+add r1,r2,#0x1b
+add r12,r3,#0x2b
+vmov d11,r1,r12
+add r1,r2,#0x1c
+add r12,r3,#0x2c
+vmov d12,r1,r12
+add r1,r2,#0x1d
+add r12,r3,#0x2d
+vmov d13,r1,r12
+add r1,r2,#0x1e
+add r12,r3,#0x2e
+vmov d14,r1,r12
+add r1,r2,#0x1f
+add r12,r3,#0x2f
+vmov d15,r1,r12
+#endif
+#endif
+bl co_switch
+ldr r1,[sp,#0]
+ldr r2,[sp,#4]
+mov r0,#0
+add r3,r1,#4
+cmp r4,r3
+beq 1f
+add r0,r0,#1
+1:
+add r3,r1,#5
+cmp r5,r3
+beq 1f
+add r0,r0,#1
+1:
+add r3,r1,#6
+cmp r6,r3
+beq 1f
+add r0,r0,#1
+1:
+add r3,r1,#7
+cmp r7,r3
+beq 1f
+add r0,r0,#1
+1:
+add r3,r1,#8
+cmp r8,r3
+beq 1f
+add r0,r0,#1
+1:
+add r3,r1,#9
+cmp r9,r3
+beq 1f
+add r0,r0,#1
+1:
+add r3,r1,#10
+cmp r10,r3
+beq 1f
+add r0,r0,#1
+1:
+add r3,r1,#11
+cmp r11,r3
+beq 1f
+add r0,r0,#1
+1:
+#if defined(__ARM_FP) || (defined(__VFP_FP__) && !defined(__SOFTFP__))
+#if defined(__ARM_FP) && !(__ARM_FP & 8)
+vmov r3,s16
+vmov r12,s17
+#else
+vmov r3,r12,d8
+#endif
+add lr,r1,#0x18
+cmp r3,lr
+beq 1f
+add r0,r0,#1
+1:
+add lr,r2,#0x28
+cmp r12,lr
+beq 1f
+add r0,r0,#1
+1:
+#if defined(__ARM_FP) && !(__ARM_FP & 8)
+vmov r3,s18
+vmov r12,s19
+#else
+vmov r3,r12,d9
+#endif
+add lr,r1,#0x19
+cmp r3,lr
+beq 1f
+add r0,r0,#1
+1:
+add lr,r2,#0x29
+cmp r12,lr
+beq 1f
+add r0,r0,#1
+1:
+#if defined(__ARM_FP) && !(__ARM_FP & 8)
+vmov r3,s20
+vmov r12,s21
+#else
+vmov r3,r12,d10
+#endif
+add lr,r1,#0x1a
+cmp r3,lr
+beq 1f
+add r0,r0,#1
+1:
+add lr,r2,#0x2a
+cmp r12,lr
+beq 1f
+add r0,r0,#1
+1:
+#if defined(__ARM_FP) && !(__ARM_FP & 8)
+vmov r3,s22
+vmov r12,s23
+#else
+vmov r3,r12,d11
+#endif
+add lr,r1,#0x1b
+cmp r3,lr
+beq 1f
+add r0,r0,#1
+1:
+add lr,r2,#0x2b
+cmp r12,lr
+beq 1f
+add r0,r0,#1
+1:
+#if defined(__ARM_FP) && !(__ARM_FP & 8)
+vmov r3,s24
+vmov r12,s25
+#else
+vmov r3,r12,d12
+#endif
+add lr,r1,#0x1c
+cmp r3,lr
+beq 1f
+add r0,r0,#1
+1:
+add lr,r2,#0x2c
+cmp r12,lr
+beq 1f
+add r0,r0,#1
+1:
+#if defined(__ARM_FP) && !(__ARM_FP & 8)
+vmov r3,s26
+vmov r12,s27
+#else
+vmov r3,r12,d13
+#endif
+add lr,r1,#0x1d
+cmp r3,lr
+beq 1f
+add r0,r0,#1
+1:
+add lr,r2,#0x2d
+cmp r12,lr
+beq 1f
+add r0,r0,#1
+1:
+#if defined(__ARM_FP) && !(__ARM_FP & 8)
+vmov r3,s28
+vmov r12,s29
+#else
+vmov r3,r12,d14
+#endif
+add lr,r1,#0x1e
+cmp r3,lr
+beq 1f
+add r0,r0,#1
+1:
+add lr,r2,#0x2e
+cmp r12,lr
+beq 1f
+add r0,r0,#1
+1:
+#if defined(__ARM_FP) && !(__ARM_FP & 8)
+vmov r3,s30
+vmov r12,s31
+#else
+vmov r3,r12,d15
+#endif
+add lr,r1,#0x1f
+cmp r3,lr
+beq 1f
+add r0,r0,#1
+1:
+add lr,r2,#0x2f
+cmp r12,lr
+beq 1f
+add r0,r0,#1
+1:
+#endif
+add sp,sp,#8
+#if defined(__ARM_FP) || (defined(__VFP_FP__) && !defined(__SOFTFP__))
+#if defined(__ARM_FP) && !(__ARM_FP & 8)
+vpop {s16-s31}
+#else
+vpop {d8-d15}
+#endif
+#endif
+add sp,sp,#4
+pop {r4,r5,r6,r7,r8,r9,r10,r11,lr}
+bx lr
+.size co_probe,.-co_probe
+.section .note.GNU-stack,"",%progbits
 #elif defined(__x86_64__) && defined(_WIN32)
 .intel_syntax noprefix
 .text

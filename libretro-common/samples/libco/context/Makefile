@@ -8,7 +8,7 @@ TARGET = context_test$(EXE)
 
 .PHONY: all check clean
 all: $(TARGET)
-$(TARGET): context_test.c context_probe.S $(BACKEND) ../../../libco/amd64.c ../../../libco/aarch64.c ../../../include/libco.h
+$(TARGET): context_test.c context_probe.S $(BACKEND) ../../../libco/amd64.c ../../../libco/aarch64.c ../../../libco/armeabi.c ../../../include/libco.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) context_test.c context_probe.S $(BACKEND) $(LDFLAGS) $(LDLIBS) -o $@
 check: $(TARGET)
 	$(RUNNER) ./$(TARGET)
