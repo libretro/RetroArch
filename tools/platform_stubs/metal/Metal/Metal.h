@@ -10,6 +10,8 @@ typedef NS_ENUM(NSUInteger, MTLPixelFormat) {
    MTLPixelFormatBC1_RGBA,
    MTLPixelFormatBC2_RGBA,
    MTLPixelFormatBC3_RGBA,
+   MTLPixelFormatBC4_RUnorm,
+   MTLPixelFormatBC5_RGUnorm,
    MTLPixelFormatBC7_RGBAUnorm,
    MTLPixelFormatBGR10A2Unorm,
    MTLPixelFormatBGRA8Unorm,
