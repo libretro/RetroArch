@@ -181,6 +181,9 @@ bool content_file_override_set(const struct retro_system_content_info_override *
 struct content_file_list;
 /* A session console's list, its temporary files removed. */
 void content_console_list_free(struct content_file_list *list);
+/* Load or clear console 0's deferred RetroAchievements state. */
+void content_session_cheevos_load(void);
+void content_session_cheevos_clear(void);
 
 RETRO_END_DECLS
 

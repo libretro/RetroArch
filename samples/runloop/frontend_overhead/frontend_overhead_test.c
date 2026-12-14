@@ -236,6 +236,43 @@ bool __wrap_rcheevos_hardcore_active(void)
       return __real_rcheevos_hardcore_active();
    return hardcore_forced != 0;
 }
+
+static unsigned cheevos_load_calls;
+static unsigned cheevos_test_calls;
+static unsigned cheevos_idle_calls;
+static bool     cheevos_load_was_up;
+static bool     cheevos_load_has_data;
+static char     cheevos_load_basename[64];
+
+bool __real_rcheevos_load(const void *data);
+bool __wrap_rcheevos_load(const void *data);
+bool __wrap_rcheevos_load(const void *data)
+{
+   const struct retro_game_info *info = (const struct retro_game_info*)data;
+   cheevos_load_calls++;
+   cheevos_load_was_up   = core_session_up();
+   cheevos_load_has_data = (info && info->data != NULL && info->size > 0);
+   strlcpy(cheevos_load_basename,
+         (info && info->path) ? path_basename(info->path) : "",
+         sizeof(cheevos_load_basename));
+   return __real_rcheevos_load(data);
+}
+
+void __real_rcheevos_test(void);
+void __wrap_rcheevos_test(void);
+void __wrap_rcheevos_test(void)
+{
+   cheevos_test_calls++;
+   __real_rcheevos_test();
+}
+
+void __real_rcheevos_idle(void);
+void __wrap_rcheevos_idle(void);
+void __wrap_rcheevos_idle(void)
+{
+   cheevos_idle_calls++;
+   __real_rcheevos_idle();
+}
 #endif
 
 /* Heap counting by glibc interposition, as the threaded-video harness
@@ -9681,6 +9718,11 @@ static void lane_single_cheevos_hardcore(void)
    strlcpy(saved_password, settings->arrays.cheevos_password,
          sizeof(saved_password));
 
+   CHECK(cheevos_load_calls == 0,
+         "single cheevos: unexpected rcheevos_load on contentless launch");
+   CHECK((content_get_flags() & CONTENT_ST_FLAG_SESSION_CHEEVOS_PENDING) == 0,
+         "single cheevos: SESSION_CHEEVOS_PENDING set on single-console launch");
+
    hardcore_forced                              = -1;
    settings->bools.cheevos_hardcore_mode_enable = true;
    settings->bools.rewind_enable                = false;
@@ -9710,6 +9752,8 @@ static void lane_single_cheevos_hardcore(void)
    strlcpy(settings->arrays.cheevos_token, "tok",
          sizeof(settings->arrays.cheevos_token));
    rcheevos_load(&single_game_info);
+   CHECK(cheevos_load_calls == 1,
+         "single cheevos: reload rcheevos_load was not counted");
    CHECK(!locals->hardcore_requires_reload,
          "single cheevos: rcheevos_load did not reset hardcore_requires_reload");
    CHECK(rcheevos_hardcore_active(),
@@ -12947,6 +12991,9 @@ static void lane_session_lifecycle(void)
          runloop_st->lib_handle, "harness_runs");
    unsigned runs0_before_up     = 0;
    bool rewind_pending_until_up = true;
+#ifdef HAVE_CHEEVOS
+   bool cheevos_deferred_until_up = true;
+#endif
    unsigned had                 = failures;
    unsigned i;
    void *lib1;
@@ -12964,15 +13011,32 @@ static void lane_session_lifecycle(void)
       CHECK(0, "session lifecycle: console 0's harness_runs not found");
       return;
    }
+#ifdef HAVE_CHEEVOS
+   CHECK(!core_session_up(),
+         "session lifecycle: session already up before bring-up loop");
+   CHECK(cheevos_load_calls == 0,
+         "session lifecycle: rcheevos_load fired before core_session_up");
+   CHECK((content_get_flags() & CONTENT_ST_FLAG_SESSION_CHEEVOS_PENDING) != 0,
+         "session lifecycle: SESSION_CHEEVOS_PENDING not set before bring-up");
+#endif
    for (i = 0; i < 600 && !core_session_up(); i++)
    {
       runs0_before_up = *runs0;
+#ifdef HAVE_CHEEVOS
+      if (cheevos_load_calls != 0 || cheevos_test_calls != 0)
+         cheevos_deferred_until_up = false;
+#endif
 #ifdef HAVE_REWIND
       if (!(runloop_st->rewind_st.flags
                & STATE_MGR_REWIND_ST_FLAG_INIT_PENDING))
          rewind_pending_until_up = false;
 #endif
       runloop_iterate();
+#ifdef HAVE_CHEEVOS
+      if (     !core_session_up()
+            && (cheevos_load_calls != 0 || cheevos_test_calls != 0))
+         cheevos_deferred_until_up = false;
+#endif
       task_queue_check();
    }
    CHECK(core_session_up(), "session lifecycle: three consoles did not come up");
@@ -12982,6 +13046,20 @@ static void lane_session_lifecycle(void)
          "session lifecycle: console 0 ran before every console was up");
    CHECK(rewind_pending_until_up,
          "session lifecycle: rewind was set up before every console was up");
+#ifdef HAVE_CHEEVOS
+   CHECK(cheevos_deferred_until_up,
+         "session lifecycle: rcheevos_load or rcheevos_test ran before core_session_up");
+   CHECK(cheevos_load_calls == 1,
+         "session lifecycle: deferred rcheevos_load did not fire once on core_session_up");
+   CHECK(cheevos_load_was_up,
+         "session lifecycle: rcheevos_load ran while core_session_up was false");
+   CHECK(!strcmp(cheevos_load_basename, "a.bin"),
+         "session lifecycle: deferred rcheevos_load was not console 0's a.bin");
+   CHECK(cheevos_load_has_data,
+         "session lifecycle: deferred rcheevos_load had no persistent ROM data");
+   CHECK((content_get_flags() & CONTENT_ST_FLAG_SESSION_CHEEVOS_PENDING) == 0,
+         "session lifecycle: SESSION_CHEEVOS_PENDING was not cleared after load");
+#endif
 
    lib1 = runloop_st->consoles[1].lib_handle;
    lib2 = runloop_st->consoles[2].lib_handle;
@@ -14235,6 +14313,12 @@ static void lane_session_cheevos(void)
    bool saved_cheevos_enable           = settings->bools.cheevos_enable;
    bool saved_hardcore_enable          = settings->bools.cheevos_hardcore_mode_enable;
    bool saved_rewind_enable            = settings->bools.rewind_enable;
+   bool saved_work_cheevos             = (runloop_st->frame_work & RUNLOOP_WORK_CHEEVOS) != 0;
+   bool saved_content_closing          = runloop_st->content_closing;
+#ifdef HAVE_MENU
+   bool saved_menu_pause               = settings->bools.menu_pause_libretro;
+   bool was_menu_up                    = menu_is_up();
+#endif
    unsigned seen_paused_toast          = 0;
    unsigned seen_linked_toast          = 0;
    unsigned had                        = failures;
@@ -14339,6 +14423,48 @@ static void lane_session_cheevos(void)
          "session cheevos menu: offline game failed to load");
    lane_cheevos_check_menu(true, false, "session cheevos menu (game loaded)");
    rc_client_unload_game(locals->client);
+#endif
+
+   /* Deterministic frame_advanced tick guard */
+   runloop_frame_work_set(RUNLOOP_WORK_CHEEVOS, true);
+   cheevos_test_calls          = 0;
+   cheevos_idle_calls          = 0;
+   runloop_st->content_closing = true;
+   runloop_iterate();
+   runloop_st->content_closing = saved_content_closing;
+   CHECK(cheevos_test_calls == 0 && cheevos_idle_calls == 1,
+         "session cheevos: rcheevos_test ran or idle skipped when core_run returned false");
+
+   cheevos_test_calls = 0;
+   cheevos_idle_calls = 0;
+   CHECK(core_session_up(),
+         "session cheevos: session not up for frame_advanced tick test");
+   runloop_iterate();
+   CHECK(cheevos_test_calls == 1 && cheevos_idle_calls == 0,
+         "session cheevos: rcheevos_test did not run when frame advanced");
+   runloop_frame_work_set(RUNLOOP_WORK_CHEEVOS, saved_work_cheevos);
+
+#ifdef HAVE_MENU
+   settings->bools.menu_pause_libretro = false;
+   if (!was_menu_up)
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   CHECK(menu_is_up(),
+         "session cheevos: menu did not open for RUNLOOP_STATE_MENU test");
+   runloop_frame_work_set(RUNLOOP_WORK_CHEEVOS, true);
+   cheevos_test_calls          = 0;
+   cheevos_idle_calls          = 0;
+   runloop_st->content_closing = true;
+   runloop_iterate();
+   runloop_st->content_closing = saved_content_closing;
+   runloop_frame_work_set(RUNLOOP_WORK_CHEEVOS, saved_work_cheevos);
+   CHECK(   cheevos_test_calls == 0 && cheevos_idle_calls == 1
+         && runloop_st->menu_core_skipped,
+         "session cheevos: menu path did not idle when core_run returned false");
+   if (!was_menu_up && menu_is_up())
+      command_event(CMD_EVENT_MENU_TOGGLE, NULL);
+   input_driver_hold_clear();
+   input_state_get_ptr()->flags &= ~INP_FLAG_WAIT_INPUT_RELEASE;
+   settings->bools.menu_pause_libretro = saved_menu_pause;
 #endif
 
    if (locals->client)
@@ -15198,6 +15324,12 @@ static void lane_session_fail(unsigned shown)
          "session fail: a console that did not start left the session up");
    CHECK(!(runloop_st->current_core.flags & RETRO_CORE_FLAG_GAME_LOADED),
          "session fail: console 0's game stayed loaded");
+#ifdef HAVE_CHEEVOS
+   CHECK(cheevos_load_calls == 0,
+         "session fail: rcheevos_load fired for a session that never came up");
+   CHECK((content_get_flags() & CONTENT_ST_FLAG_SESSION_CHEEVOS_PENDING) == 0,
+         "session fail: SESSION_CHEEVOS_PENDING leaked after session close");
+#endif
    snprintf(want, sizeof(want),
          msg_hash_to_str(MSG_SESSION_CONSOLE_FAILED), shown);
    while (msg_queue_extract(queue, &entry))
@@ -15228,6 +15360,12 @@ static void lane_session_fail(unsigned shown)
    CHECK(autosave_on, "session fail: console 0 had no autosave");
    CHECK(lane_session_autosave_after(), "session fail: autosave stopped"
          " for the next game after the close");
+#ifdef HAVE_CHEEVOS
+   CHECK(   cheevos_load_calls == 1
+         && !strcmp(cheevos_load_basename, "c.bin")
+         && (content_get_flags() & CONTENT_ST_FLAG_SESSION_CHEEVOS_PENDING) == 0,
+         "session fail: subsequent single-console ROM did not fire rcheevos_load immediately");
+#endif
 #endif
    if (failures == had)
       printf("[pass] session fail: one message named console %u, the"
@@ -15263,6 +15401,12 @@ static void lane_session_early(void)
          "session close: the session or console 1's record was left");
    CHECK(!lane_session_copies_left() && !lane_session_copy_loaded(),
          "session close: a console's copy was left behind");
+#ifdef HAVE_CHEEVOS
+   CHECK(cheevos_load_calls == 0,
+         "session close: rcheevos_load fired for an early-closed session");
+   CHECK((content_get_flags() & CONTENT_ST_FLAG_SESSION_CHEEVOS_PENDING) == 0,
+         "session close: SESSION_CHEEVOS_PENDING leaked after early close");
+#endif
    if (failures == had)
       printf("[pass] session close: closed while console 1 loaded, its"
             " late result discarded, no copy left\n");
@@ -15703,6 +15847,12 @@ static void lane_link_env(void)
       CHECK(   !core_session_bus_get() && ram
             && !(ram[LANE_LINK_RAM_ATTACHED] & 1),
             "link env: a normal launch got the link");
+#ifdef HAVE_CHEEVOS
+      CHECK(   cheevos_load_calls == 1 && !cheevos_load_was_up
+            && !strcmp(cheevos_load_basename, "a.bin")
+            && (content_get_flags() & CONTENT_ST_FLAG_SESSION_CHEEVOS_PENDING) == 0,
+            "link env: single-console ROM launch did not fire rcheevos_load immediately");
+#endif
       if (failures == had)
          printf("[pass] link env: a normal launch got no link\n");
       return;

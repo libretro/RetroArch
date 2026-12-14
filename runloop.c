@@ -8514,7 +8514,8 @@ static bool display_menu_libretro(
 
       video_driver_ff_frameskip_decide(current_time);
       calendar_time_set_held(runloop_calendar_held());
-      core_run();
+      if (!core_run())
+         runloop_st->menu_core_skipped = true;
       runloop_load_deferred_auto_state();
       runloop_st->core_runtime_usec       +=
          runloop_core_runtime_tick(runloop_st, slowmotion_ratio, current_time);
@@ -11190,11 +11191,9 @@ int runloop_iterate(void)
 #ifdef HAVE_CHEEVOS
          if (runloop_st->frame_work & RUNLOOP_WORK_CHEEVOS)
          {
-            if (runloop_is_libretro_running(runloop_st, menu_pause_libretro))
-            {
-               if (!runloop_st->menu_core_skipped)
-                  rcheevos_test();
-            }
+            if (   runloop_is_libretro_running(runloop_st, menu_pause_libretro)
+                && !runloop_st->menu_core_skipped)
+               rcheevos_test();
             else
                rcheevos_idle();
          }
@@ -11360,7 +11359,7 @@ int runloop_iterate(void)
       runloop_frame_work_set(RUNLOOP_WORK_PAUSE_LOADED, false);
       command_event(CMD_EVENT_PAUSE, NULL);
    }
-#else
+#elif !defined(HAVE_CHEEVOS)
    (void)frame_advanced;
 #endif
 
@@ -11371,7 +11370,12 @@ int runloop_iterate(void)
 
 #ifdef HAVE_CHEEVOS
    if (runloop_st->frame_work & RUNLOOP_WORK_CHEEVOS)
-      rcheevos_test();
+   {
+      if (frame_advanced)
+         rcheevos_test();
+      else
+         rcheevos_idle();
+   }
 #endif
 #ifdef HAVE_CHEATS
    if (runloop_st->frame_work & RUNLOOP_WORK_CHEATS)

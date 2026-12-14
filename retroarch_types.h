@@ -155,7 +155,8 @@ enum content_state_flags
    CONTENT_ST_FLAG_PENDING_SUBSYSTEM_INIT     = (1 << 2),
    /* The first content file was soft patched as it was read */
    CONTENT_ST_FLAG_FIRST_PATCHED              = (1 << 3),
-   CONTENT_ST_FLAG_DEFERRED_LOAD_PENDING      = (1 << 4)
+   CONTENT_ST_FLAG_DEFERRED_LOAD_PENDING      = (1 << 4),
+   CONTENT_ST_FLAG_SESSION_CHEEVOS_PENDING    = (1 << 5)
 };
 
 typedef struct rarch_memory_map
