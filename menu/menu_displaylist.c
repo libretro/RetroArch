@@ -17435,6 +17435,9 @@ static struct menu_displaylist_lend
 {
    /* DISPLAYLIST_STATE_SLOT_RUN: "#999: <date>" rows */
    char slot_rows[(SAVESTATE_SLOT_COUNT_MAX + 1) * 40];
+   /* DISPLAYLIST_DROPDOWN_LIST(_SPECIAL): a setting's values and the
+    * one label every row shares */
+   char setting_rows[64 * 1024];
 } menu_displaylist_lend;
 static bool menu_displaylist_lend_registered;
 
@@ -17446,6 +17449,7 @@ typedef struct menu_displaylist_lend_cursor
 } menu_displaylist_lend_cursor_t;
 
 static menu_displaylist_lend_cursor_t menu_displaylist_slot_lend;
+static menu_displaylist_lend_cursor_t menu_displaylist_setting_lend;
 
 /* Starts a list's rows at the start of its region */
 static void menu_displaylist_lend_begin(
@@ -17477,6 +17481,20 @@ static void menu_displaylist_lend_commit(
 {
    if (row == cursor->base + cursor->used)
       cursor->used += len + 1;
+}
+
+/* @s kept in the region and lent, or @s itself (copied by the list)
+ * when it does not fit */
+static const char *menu_displaylist_lend_copy(
+      menu_displaylist_lend_cursor_t *cursor, const char *s)
+{
+   size_t len = strlen(s);
+   char  *row = menu_displaylist_lend_room(cursor, NULL, len + 1);
+   if (!row)
+      return s;
+   memcpy(row, s, len + 1);
+   menu_displaylist_lend_commit(cursor, row, len);
+   return row;
 }
 
 /* The State Slot dropdown asks its setting for every row's text, and
@@ -21045,6 +21063,9 @@ static bool menu_displaylist_ctl_internal(
             break;
          case DISPLAYLIST_DROPDOWN_LIST:
             menu_entries_clear(info->list);
+            menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
+                  menu_displaylist_lend.setting_rows,
+                  sizeof(menu_displaylist_lend.setting_rows));
             {
                if (string_starts_with_size(info->path, "core_option_",
                         STRLEN_CONST("core_option_")))
@@ -21061,6 +21082,7 @@ static bool menu_displaylist_ctl_internal(
                         case ST_STRING_OPTIONS:
                            {
                               char val_d[16];
+                              const char *val_d_row;
                               char val_s[NAME_MAX_LENGTH];
                               char orig_val[NAME_MAX_LENGTH];
                               const char *values        = setting->aux.values;
@@ -21071,6 +21093,7 @@ static bool menu_displaylist_ctl_internal(
                               int has_repr              = (setting->actions->repr != NULL);
 
                               snprintf(val_d, sizeof(val_d), "%d", setting->enum_idx);
+                              val_d_row = menu_displaylist_lend_copy(&menu_displaylist_setting_lend, val_d);
 
                               if (has_repr)
                                  strlcpy(orig_val, setting->value.target.string, sizeof(orig_val));
@@ -21079,6 +21102,7 @@ static bool menu_displaylist_ctl_internal(
                               {
                                  const char *end = p;
                                  size_t len;
+                                 char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, val_s, sizeof(val_s));
 
                                  while (*end && *end != '|')
                                     end++;
@@ -21096,11 +21120,12 @@ static bool menu_displaylist_ctl_internal(
                                        strlcpy(setting->value.target.string, p, setting->size);
 
                                     setting->actions->repr(setting,
-                                          val_s, sizeof(val_s));
+                                          row, sizeof(val_s));
 
+                                    menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, strlen(row));
                                     if (menu_entries_append(info->list,
-                                             val_s,
-                                             val_d,
+                                             row,
+                                             val_d_row,
                                              MENU_ENUM_LABEL_NO_ITEMS,
                                              MENU_SETTING_DROPDOWN_SETTING_STRING_OPTIONS_ITEM,
                                              i, 0, NULL))
@@ -21110,18 +21135,19 @@ static bool menu_displaylist_ctl_internal(
                                  {
                                     if (len < sizeof(val_s))
                                     {
-                                       memcpy(val_s, p, len);
-                                       val_s[len] = '\0';
+                                       memcpy(row, p, len);
+                                       row[len] = '\0';
                                     }
                                     else
                                     {
-                                       memcpy(val_s, p, sizeof(val_s) - 1);
-                                       val_s[sizeof(val_s) - 1] = '\0';
+                                       memcpy(row, p, sizeof(val_s) - 1);
+                                       row[sizeof(val_s) - 1] = '\0';
                                     }
 
+                                    menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, strlen(row));
                                     if (menu_entries_append(info->list,
-                                             val_s,
-                                             val_d,
+                                             row,
+                                             val_d_row,
                                              MENU_ENUM_LABEL_NO_ITEMS,
                                              MENU_SETTING_DROPDOWN_SETTING_STRING_OPTIONS_ITEM,
                                              i, 0, NULL))
@@ -21163,6 +21189,7 @@ static bool menu_displaylist_ctl_internal(
                               int32_t i_max;
                               int32_t i_step;
                               char val_d[16];
+                              const char *val_d_row;
                               int32_t orig_value     = setting_int_get(setting);
                               unsigned setting_type  = MENU_SETTING_DROPDOWN_SETTING_INT_ITEM;
                               float step             = setting->step;
@@ -21173,6 +21200,7 @@ static bool menu_displaylist_ctl_internal(
                               unsigned entry_index   = 0;
 
                               snprintf(val_d, sizeof(val_d), "%d", setting->enum_idx);
+                              val_d_row = menu_displaylist_lend_copy(&menu_displaylist_setting_lend, val_d);
 
                               /* Integer settings iterate with an integer counter: a float
                                * accumulator is exact only while the range and step are
@@ -21193,12 +21221,14 @@ static bool menu_displaylist_ctl_internal(
                                  {
                                     char val_s[NAME_MAX_LENGTH];
                                     int val = i;
+                                    char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, val_s, sizeof(val_s));
                                     setting_int_set(setting, val);
                                     setting->actions->repr(setting,
-                                          val_s, sizeof(val_s));
+                                          row, sizeof(val_s));
+                                    menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, strlen(row));
                                     if (menu_entries_append(info->list,
-                                             val_s,
-                                             val_d,
+                                             row,
+                                             val_d_row,
                                              MENU_ENUM_LABEL_NO_ITEMS,
                                              setting_type, val, 0, NULL))
                                        count++;
@@ -21220,11 +21250,13 @@ static bool menu_displaylist_ctl_internal(
                                  {
                                     char val_s[16];
                                     int val = i;
-                                    snprintf(val_s, sizeof(val_s), "%d", val);
+                                    char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, val_s, sizeof(val_s));
+                                    snprintf(row, sizeof(val_s), "%d", val);
 
+                                    menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, strlen(row));
                                     if (menu_entries_append(info->list,
-                                             val_s,
-                                             val_d,
+                                             row,
+                                             val_d_row,
                                              MENU_ENUM_LABEL_NO_ITEMS,
                                              setting_type, val, 0, NULL))
                                        count++;
@@ -21252,6 +21284,7 @@ static bool menu_displaylist_ctl_internal(
                            {
                               float i;
                               char val_d[16];
+                              const char *val_d_row;
                               float orig_value       = *setting->value.target.fraction;
                               unsigned setting_type  = MENU_SETTING_DROPDOWN_SETTING_FLOAT_ITEM;
                               float step             = setting->step;
@@ -21263,18 +21296,21 @@ static bool menu_displaylist_ctl_internal(
                               unsigned entry_index   = 0;
 
                               snprintf(val_d, sizeof(val_d), "%d", setting->enum_idx);
+                              val_d_row = menu_displaylist_lend_copy(&menu_displaylist_setting_lend, val_d);
 
                               if (setting->actions->repr)
                               {
                                  for (i = min; i <= max + half_step; i += step)
                                  {
                                     char val_s[NAME_MAX_LENGTH];
+                                    char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, val_s, sizeof(val_s));
                                     *setting->value.target.fraction = i;
                                     setting->actions->repr(setting,
-                                          val_s, sizeof(val_s));
+                                          row, sizeof(val_s));
+                                    menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, strlen(row));
                                     if (menu_entries_append(info->list,
-                                             val_s,
-                                             val_d,
+                                             row,
+                                             val_d_row,
                                              MENU_ENUM_LABEL_NO_ITEMS,
                                              setting_type, 0, 0, NULL))
                                        count++;
@@ -21295,11 +21331,13 @@ static bool menu_displaylist_ctl_internal(
                                  for (i = min; i <= max + half_step; i += step)
                                  {
                                     char val_s[16];
-                                    snprintf(val_s, sizeof(val_s), "%.2f", i);
+                                    char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, val_s, sizeof(val_s));
+                                    snprintf(row, sizeof(val_s), "%.2f", i);
 
+                                    menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, strlen(row));
                                     if (menu_entries_append(info->list,
-                                             val_s,
-                                             val_d,
+                                             row,
+                                             val_d_row,
                                              MENU_ENUM_LABEL_NO_ITEMS,
                                              setting_type, 0, 0, NULL))
                                        count++;
@@ -21330,6 +21368,7 @@ static bool menu_displaylist_ctl_internal(
                               int32_t i_max;
                               int32_t i_step;
                               char val_d[16];
+                              const char *val_d_row;
                               unsigned orig_value    = setting_uint_get(setting);
                               unsigned setting_type  = MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM;
                               float step             = setting->step;
@@ -21340,6 +21379,7 @@ static bool menu_displaylist_ctl_internal(
                               unsigned entry_index   = 0;
 
                               snprintf(val_d, sizeof(val_d), "%d", setting->enum_idx);
+                              val_d_row = menu_displaylist_lend_copy(&menu_displaylist_setting_lend, val_d);
 
                               /* Integer settings iterate with an integer counter: a float
                                * accumulator is exact only while the range and step are
@@ -21357,6 +21397,7 @@ static bool menu_displaylist_ctl_internal(
                                  {
                                     char val_s[NAME_MAX_LENGTH];
                                     int val = i;
+                                    char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, val_s, sizeof(val_s));
                                     if (setting->enum_idx == MENU_ENUM_LABEL_STREAMING_MODE
                                           && !recording_driver_streaming_mode_supported(
                                              settings->arrays.record_driver, (unsigned)val))
@@ -21395,16 +21436,17 @@ static bool menu_displaylist_ctl_internal(
                                           continue;
                                        if (val != (int)orig_value)
                                           menu_setting_keyboard_index_name(val,
-                                                val_s, sizeof(val_s));
+                                                row, sizeof(val_s));
                                     }
                                     setting_uint_set(setting, val);
                                     if (     val == (int)orig_value
                                           || !menu_displaylist_keyboard_index(setting))
                                        setting->actions->repr(setting,
-                                             val_s, sizeof(val_s));
+                                             row, sizeof(val_s));
+                                    menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, strlen(row));
                                     if (menu_entries_append(info->list,
-                                             val_s,
-                                             val_d,
+                                             row,
+                                             val_d_row,
                                              MENU_ENUM_LABEL_NO_ITEMS,
                                              setting_type, val, val, NULL))
                                        count++;
@@ -21426,10 +21468,12 @@ static bool menu_displaylist_ctl_internal(
                                  {
                                     char val_s[16];
                                     int val = i;
-                                    snprintf(val_s, sizeof(val_s), "%d", val);
+                                    char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, val_s, sizeof(val_s));
+                                    snprintf(row, sizeof(val_s), "%d", val);
+                                    menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, strlen(row));
                                     if (menu_entries_append(info->list,
-                                             val_s,
-                                             val_d,
+                                             row,
+                                             val_d_row,
                                              MENU_ENUM_LABEL_NO_ITEMS,
                                              setting_type, val, val, NULL))
                                        count++;
@@ -21500,6 +21544,9 @@ static bool menu_displaylist_ctl_internal(
             break;
          case DISPLAYLIST_DROPDOWN_LIST_SPECIAL:
             menu_entries_clear(info->list);
+            menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
+                  menu_displaylist_lend.setting_rows,
+                  sizeof(menu_displaylist_lend.setting_rows));
 
             if (string_starts_with_size(info->path, "core_option_",
                      STRLEN_CONST("core_option_")))
@@ -21516,6 +21563,7 @@ static bool menu_displaylist_ctl_internal(
                      case ST_STRING_OPTIONS:
                         {
                            char val_d[16];
+                           const char *val_d_row;
                            const char *p       = setting->aux.values;
                            unsigned i          = 0;
                            int checked_found   = 0;
@@ -21523,11 +21571,13 @@ static bool menu_displaylist_ctl_internal(
                            size_t tok_len;
 
                            snprintf(val_d, sizeof(val_d), "%d", setting->enum_idx);
+                           val_d_row = menu_displaylist_lend_copy(&menu_displaylist_setting_lend, val_d);
 
                            while (p && *p)
                            {
                               const char *delim = strchr(p, '|');
                               char tmp[256];
+                              char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, tmp, sizeof(tmp));
 
                               if (delim)
                                  tok_len = (size_t)(delim - p);
@@ -21537,12 +21587,13 @@ static bool menu_displaylist_ctl_internal(
                               if (tok_len >= sizeof(tmp))
                                  tok_len = sizeof(tmp) - 1;
 
-                              memcpy(tmp, p, tok_len);
-                              tmp[tok_len] = '\0';
+                              memcpy(row, p, tok_len);
+                              row[tok_len] = '\0';
 
+                              menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, tok_len);
                               if (menu_entries_append(info->list,
-                                       tmp,
-                                       val_d,
+                                       row,
+                                       val_d_row,
                                        MENU_ENUM_LABEL_NO_ITEMS,
                                        MENU_SETTING_DROPDOWN_SETTING_STRING_OPTIONS_ITEM_SPECIAL, i, 0, NULL))
                                  count++;
@@ -21577,6 +21628,7 @@ static bool menu_displaylist_ctl_internal(
                            int32_t i_max;
                            int32_t i_step;
                            char val_d[16];
+                           const char *val_d_row;
                            int32_t orig_value     = setting_int_get(setting);
                            unsigned setting_type  = MENU_SETTING_DROPDOWN_SETTING_INT_ITEM_SPECIAL;
                            float step             = setting->step;
@@ -21587,6 +21639,7 @@ static bool menu_displaylist_ctl_internal(
                            unsigned entry_index   = 0;
 
                            snprintf(val_d, sizeof(val_d), "%d", setting->enum_idx);
+                           val_d_row = menu_displaylist_lend_copy(&menu_displaylist_setting_lend, val_d);
 
                            /* Integer settings iterate with an integer counter: a float
                             * accumulator is exact only while the range and step are
@@ -21607,12 +21660,14 @@ static bool menu_displaylist_ctl_internal(
                               {
                                  char val_s[NAME_MAX_LENGTH];
                                  int val = i;
+                                 char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, val_s, sizeof(val_s));
                                  setting_int_set(setting, val);
                                  setting->actions->repr(setting,
-                                       val_s, sizeof(val_s));
+                                       row, sizeof(val_s));
+                                 menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, strlen(row));
                                  if (menu_entries_append(info->list,
-                                          val_s,
-                                          val_d,
+                                          row,
+                                          val_d_row,
                                           MENU_ENUM_LABEL_NO_ITEMS,
                                           setting_type, val, 0, NULL))
                                     count++;
@@ -21634,10 +21689,12 @@ static bool menu_displaylist_ctl_internal(
                               {
                                  char val_s[16];
                                  int val = i;
-                                 snprintf(val_s, sizeof(val_s), "%d", val);
+                                 char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, val_s, sizeof(val_s));
+                                 snprintf(row, sizeof(val_s), "%d", val);
+                                 menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, strlen(row));
                                  if (menu_entries_append(info->list,
-                                          val_s,
-                                          val_d,
+                                          row,
+                                          val_d_row,
                                           MENU_ENUM_LABEL_NO_ITEMS,
                                           setting_type, val, 0, NULL))
                                     count++;
@@ -21665,6 +21722,7 @@ static bool menu_displaylist_ctl_internal(
                         {
                            float i;
                            char val_d[16];
+                           const char *val_d_row;
                            float orig_value       = *setting->value.target.fraction;
                            unsigned setting_type  = MENU_SETTING_DROPDOWN_SETTING_FLOAT_ITEM_SPECIAL;
                            float step             = setting->step;
@@ -21676,18 +21734,21 @@ static bool menu_displaylist_ctl_internal(
                            unsigned entry_index   = 0;
 
                            snprintf(val_d, sizeof(val_d), "%d", setting->enum_idx);
+                           val_d_row = menu_displaylist_lend_copy(&menu_displaylist_setting_lend, val_d);
 
                            if (setting->actions->repr)
                            {
                               for (i = min; i <= max + half_step; i += step)
                               {
                                  char val_s[NAME_MAX_LENGTH];
+                                 char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, val_s, sizeof(val_s));
                                  *setting->value.target.fraction = i;
                                  setting->actions->repr(setting,
-                                       val_s, sizeof(val_s));
+                                       row, sizeof(val_s));
+                                 menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, strlen(row));
                                  if (menu_entries_append(info->list,
-                                          val_s,
-                                          val_d,
+                                          row,
+                                          val_d_row,
                                           MENU_ENUM_LABEL_NO_ITEMS,
                                           setting_type, 0, 0, NULL))
                                     count++;
@@ -21708,10 +21769,12 @@ static bool menu_displaylist_ctl_internal(
                               for (i = min; i <= max + half_step; i += step)
                               {
                                  char val_s[16];
-                                 snprintf(val_s, sizeof(val_s), "%.2f", i);
+                                 char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, val_s, sizeof(val_s));
+                                 snprintf(row, sizeof(val_s), "%.2f", i);
+                                 menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, strlen(row));
                                  if (menu_entries_append(info->list,
-                                          val_s,
-                                          val_d,
+                                          row,
+                                          val_d_row,
                                           MENU_ENUM_LABEL_NO_ITEMS,
                                           setting_type, 0, 0, NULL))
                                     count++;
@@ -21742,6 +21805,7 @@ static bool menu_displaylist_ctl_internal(
                            int32_t i_max;
                            int32_t i_step;
                            char val_d[16];
+                           const char *val_d_row;
                            unsigned orig_value    = setting_uint_get(setting);
                            unsigned setting_type  = MENU_SETTING_DROPDOWN_SETTING_UINT_ITEM_SPECIAL;
                            float step             = setting->step;
@@ -21752,6 +21816,7 @@ static bool menu_displaylist_ctl_internal(
                            unsigned entry_index   = 0;
 
                            snprintf(val_d, sizeof(val_d), "%d", setting->enum_idx);
+                           val_d_row = menu_displaylist_lend_copy(&menu_displaylist_setting_lend, val_d);
 
                            /* Integer settings iterate with an integer counter: a float
                             * accumulator is exact only while the range and step are
@@ -21769,6 +21834,7 @@ static bool menu_displaylist_ctl_internal(
                               {
                                  char val_s[NAME_MAX_LENGTH];
                                  int val = i;
+                                 char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, val_s, sizeof(val_s));
                                  if (setting->enum_idx == MENU_ENUM_LABEL_VIDEO_HW_DECODE
                                        && !video_driver_hw_decode_offered((unsigned)val))
                                     continue;
@@ -21788,16 +21854,17 @@ static bool menu_displaylist_ctl_internal(
                                        continue;
                                     if (val != (int)orig_value)
                                        menu_setting_keyboard_index_name(val,
-                                             val_s, sizeof(val_s));
+                                             row, sizeof(val_s));
                                  }
                                  setting_uint_set(setting, val);
                                  if (     val == (int)orig_value
                                        || !menu_displaylist_keyboard_index(setting))
                                     setting->actions->repr(setting,
-                                          val_s, sizeof(val_s));
+                                          row, sizeof(val_s));
+                                 menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, strlen(row));
                                  if (menu_entries_append(info->list,
-                                          val_s,
-                                          val_d,
+                                          row,
+                                          val_d_row,
                                           MENU_ENUM_LABEL_NO_ITEMS,
                                           setting_type, val, 0, NULL))
                                     count++;
@@ -21819,10 +21886,12 @@ static bool menu_displaylist_ctl_internal(
                               {
                                  char val_s[16];
                                  int val = i;
-                                 snprintf(val_s, sizeof(val_s), "%d", val);
+                                 char *row = menu_displaylist_lend_room(&menu_displaylist_setting_lend, val_s, sizeof(val_s));
+                                 snprintf(row, sizeof(val_s), "%d", val);
+                                 menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row, strlen(row));
                                  if (menu_entries_append(info->list,
-                                          val_s,
-                                          val_d,
+                                          row,
+                                          val_d_row,
                                           MENU_ENUM_LABEL_NO_ITEMS,
                                           setting_type, val, 0, NULL))
                                     count++;
