@@ -7033,13 +7033,15 @@ void command_event_refresh_savestate_thumbnail(void)
       menu_st->flags |=  MENU_ST_FLAG_ENTRIES_NEED_REFRESH
                       |  MENU_ST_FLAG_PREVENT_POPULATE;
 
-      /* Thumbnail must be refreshed by force when image path is unchanged
-       * > Forced current slot refresh defined by unreachable slot size limit */
+      /* The selected row's path is unchanged while the file under it
+       * is not, so the reload is forced */
       if (menu_st->driver_ctx && settings->bools.savestate_thumbnail_enable)
       {
          if (menu_st->driver_ctx->update_savestate_thumbnail_path)
             menu_st->driver_ctx->update_savestate_thumbnail_path(
-                  menu_st->userdata, settings->uints.savestate_slot_size + 1);
+                  menu_st->userdata,
+                    (unsigned)menu_st->selection_ptr
+                  | MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD);
          if (menu_st->driver_ctx->update_savestate_thumbnail_image)
             menu_st->driver_ctx->update_savestate_thumbnail_image(
                   menu_st->userdata);

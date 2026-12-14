@@ -9005,9 +9005,12 @@ static void rgui_update_savestate_thumbnail_path(void *data, unsigned i)
          || (rgui->flags & RGUI_FLAG_IS_STATE_SLOT)))
       { free(scratch); return; }
 
-   /* Forced current slot refresh defined by unreachable slot size limit */
-   if (i == settings->uints.savestate_slot_size + 1)
-      strlcpy(old_path, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE), sizeof(old_path));
+   /* A forced reload: no old path matches */
+   if (i & MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD)
+   {
+      i          &= ~MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD;
+      old_path[0] = '\0';
+   }
 
    if (savestate_thumbnail)
    {

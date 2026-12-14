@@ -4488,14 +4488,15 @@ static void ozone_update_savestate_thumbnail_path(void *data, unsigned i)
    ozone->flags &= ~OZONE_FLAG_WANT_THUMBNAIL_BAR;
    ozone->flags &= ~OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE;
 
-   /* Forced current slot refresh defined by unreachable slot size limit */
-   if (i == settings->uints.savestate_slot_size + 1)
+   /* A forced reload: no old path matches */
+   if (i & MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD)
    {
       /* Only Ozone needs prevent populate removed because of the thumbnail bar */
       struct menu_state *menu_st = menu_state_get_ptr();
       menu_st->flags &= ~MENU_ST_FLAG_PREVENT_POPULATE;
 
-      strlcpy(old_path, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE), sizeof(old_path));
+      i          &= ~MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD;
+      old_path[0] = '\0';
    }
 
    if (savestate_thumbnail)

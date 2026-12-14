@@ -79,6 +79,12 @@ RETRO_BEGIN_DECLS
 #define MENU_LIST_GET_STACK_SIZE(list, idx) ((list)->menu_stack[(idx)]->size)
 
 #define MENU_ENTRIES_GET_SELECTION_BUF_PTR_INTERNAL(menu_st, idx) ((menu_st->entries.list) ? MENU_LIST_GET_SELECTION(menu_st->entries.list, (unsigned)idx) : NULL)
+/* Or'd into the selection handed to update_savestate_thumbnail_path:
+ * reload the thumbnail even when its path is unchanged, as after the
+ * state under it was saved again or deleted. A list holds nowhere
+ * near this many rows. */
+#define MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD 0x80000000u
+
 #define MENU_ENTRIES_NEEDS_REFRESH(menu_st) (!((menu_st->flags & MENU_ST_FLAG_ENTRIES_NONBLOCKING_REFRESH) || !(menu_st->flags & MENU_ST_FLAG_ENTRIES_NEED_REFRESH)))
 
 /* How long a press marks a controller's rows */
