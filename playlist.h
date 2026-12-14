@@ -147,9 +147,11 @@ struct playlist_entry
    /* Packed, for the same reason as the timestamps above: the slot
     * index is a subsystem content slot, the runtime status has three
     * values and the thumbnail flags are five bits. */
-   uint32_t attr;               /* slot:16  | status:3  | thumbs:5  */
+   uint32_t attr;               /* slot:16  | status:3  | thumbs:5 | complete:1 */
 };
 
+#define PLAYLIST_COMPLETE_BIT          (1u << 24)
+#define PLAYLIST_IS_COMPLETE(e)        (((e)->attr & PLAYLIST_COMPLETE_BIT) != 0)
 #define PLAYLIST_ENTRY_SLOT(e)         ((e)->attr & 0xffffu)
 #define PLAYLIST_RUNTIME_STATUS(e) \
    ((enum playlist_runtime_status)(((e)->attr >> 16) & 0x7u))
@@ -471,6 +473,8 @@ void playlist_dedup_free(playlist_dedup_t *dedup);
 char *playlist_get_conf_path(playlist_t *playlist);
 
 uint32_t playlist_get_size(playlist_t *playlist);
+
+bool playlist_toggle_complete(playlist_t *playlist, size_t idx);
 
 void playlist_write_file(playlist_t *playlist);
 

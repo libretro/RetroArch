@@ -131,6 +131,7 @@ enum json_ctx_flags
 enum playlist_json_packed_val
 {
    PLAYLIST_JSON_PACKED_NONE = 0,
+   PLAYLIST_JSON_PACKED_COMPLETE,
    PLAYLIST_JSON_PACKED_ENTRY_SLOT,
    PLAYLIST_JSON_PACKED_RUNTIME_HOURS,
    PLAYLIST_JSON_PACKED_RUNTIME_MINUTES,
@@ -734,6 +735,22 @@ char *playlist_get_conf_path(playlist_t *playlist)
    return playlist->config.path;
 }
 
+bool playlist_toggle_complete(playlist_t *playlist, size_t idx)
+{
+   if (!playlist || idx >= playlist->entries_len || playlist->config.old_format)
+      return false;
+
+   playlist->entries[idx].attr ^= PLAYLIST_COMPLETE_BIT;
+   playlist->flags |= CNT_PLAYLIST_FLG_MOD;
+   playlist_write_file(playlist);
+   if (playlist->flags & CNT_PLAYLIST_FLG_MOD)
+   {
+      playlist->entries[idx].attr ^= PLAYLIST_COMPLETE_BIT;
+      return false;
+   }
+   return true;
+}
+
 /**
  * playlist_get_index:
  * @playlist            : Playlist handle.
@@ -802,6 +819,7 @@ static void playlist_free_entry(struct playlist_entry *entry)
    entry->last_played_str    = NULL;
    entry->subsystem_roms     = NULL;
    entry->path_id            = NULL;
+   entry->attr &= ~PLAYLIST_COMPLETE_BIT;
    PLAYLIST_SET_ENTRY_SLOT(entry, 0);
    PLAYLIST_SET_RUNTIME_STATUS(entry, PLAYLIST_RUNTIME_UNKNOWN);
    PLAYLIST_SET_RUNTIME_HOURS(entry, 0);
@@ -1862,7 +1880,8 @@ static bool playlist_push_new_entry(playlist_t *playlist,
       playlist->entries[0].runtime            = 0;
       playlist->entries[0].last_played_ymd    = 0;
       playlist->entries[0].last_played_hms    = 0;
-      playlist->entries[0].attr               = PLAYLIST_ENTRY_SLOT(entry);
+      playlist->entries[0].attr               = PLAYLIST_ENTRY_SLOT(entry)
+            | (entry->attr & PLAYLIST_COMPLETE_BIT);
       PLAYLIST_SET_RUNTIME_STATUS(&playlist->entries[0],
             PLAYLIST_RUNTIME_UNKNOWN);
 
@@ -2636,6 +2655,14 @@ void playlist_write_file(playlist_t *playlist)
 
          /* Conditional rows must add "," first */
 
+         if (PLAYLIST_IS_COMPLETE(&playlist->entries[i]))
+         {
+            rjsonwriter_raw(writer, ",\n", 2);
+            rjsonwriter_add_spaces(writer, 6);
+            rjsonwriter_add_string(writer, "completed");
+            rjsonwriter_raw(writer, ": 1", 3);
+         }
+
          /* Typecast required because playlist_entry.entry_slot is unsigned,
           * and 0 and -1 are redundant, but runloop.entry_state_slot is int16_t
           * and must be able to be negative, because 0 is a valid slot */
@@ -3044,6 +3071,10 @@ static bool JSONNumberHandler(void *context, const char *pValue, size_t len)
             unsigned v = (unsigned)strtoul(pValue, NULL, 10);
             switch (pCtx->current_entry_packed_val)
             {
+               case PLAYLIST_JSON_PACKED_COMPLETE:
+                  if (v)
+                     pCtx->current_entry->attr |= PLAYLIST_COMPLETE_BIT;
+                  break;
                case PLAYLIST_JSON_PACKED_ENTRY_SLOT:
                   PLAYLIST_SET_ENTRY_SLOT(pCtx->current_entry, v);
                   break;
@@ -3149,7 +3180,9 @@ static bool JSONObjectMemberHandler(void *context, const char *pValue, size_t le
             switch (pValue[0])
             {
                case 'c':
-                     if (!strcmp(pValue, "core_name"))
+                     if (!strcmp(pValue, "completed"))
+                        pCtx->current_entry_packed_val = PLAYLIST_JSON_PACKED_COMPLETE;
+                     else if (!strcmp(pValue, "core_name"))
                         pCtx->current_string_val = &pCtx->current_entry->core_name;
                      else if (!strcmp(pValue, "core_path"))
                         pCtx->current_string_val = &pCtx->current_entry->core_path;
