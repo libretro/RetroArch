@@ -1310,6 +1310,206 @@ addi sp,sp,208
 ret
 .size co_probe,.-co_probe
 .section .note.GNU-stack,"",@progbits
+#elif defined(__s390x__)
+.text
+.align 8
+.globl co_probe
+.type co_probe,@function
+co_probe:
+stmg %r6,%r15,48(%r15)
+lgr %r1,%r15
+aghi %r15,-240
+stg %r1,0(%r15)
+stg %r3,160(%r15)
+#if !defined(__SOFT_FLOAT)
+std %f8,176(%r15)
+std %f9,184(%r15)
+std %f10,192(%r15)
+std %f11,200(%r15)
+std %f12,208(%r15)
+std %f13,216(%r15)
+std %f14,224(%r15)
+std %f15,232(%r15)
+#endif
+lgr %r6,%r3
+aghi %r6,6
+lgr %r7,%r3
+aghi %r7,7
+lgr %r8,%r3
+aghi %r8,8
+lgr %r9,%r3
+aghi %r9,9
+lgr %r10,%r3
+aghi %r10,10
+lgr %r11,%r3
+aghi %r11,11
+lgr %r12,%r3
+aghi %r12,12
+lgr %r13,%r3
+aghi %r13,13
+#if !defined(__SOFT_FLOAT)
+lgr %r1,%r3
+aghi %r1,0x108
+stg %r1,168(%r15)
+ld %f8,168(%r15)
+lgr %r1,%r3
+aghi %r1,0x109
+stg %r1,168(%r15)
+ld %f9,168(%r15)
+lgr %r1,%r3
+aghi %r1,0x10a
+stg %r1,168(%r15)
+ld %f10,168(%r15)
+lgr %r1,%r3
+aghi %r1,0x10b
+stg %r1,168(%r15)
+ld %f11,168(%r15)
+lgr %r1,%r3
+aghi %r1,0x10c
+stg %r1,168(%r15)
+ld %f12,168(%r15)
+lgr %r1,%r3
+aghi %r1,0x10d
+stg %r1,168(%r15)
+ld %f13,168(%r15)
+lgr %r1,%r3
+aghi %r1,0x10e
+stg %r1,168(%r15)
+ld %f14,168(%r15)
+lgr %r1,%r3
+aghi %r1,0x10f
+stg %r1,168(%r15)
+ld %f15,168(%r15)
+#endif
+brasl %r14,co_switch
+lg %r4,160(%r15)
+lghi %r2,0
+lgr %r1,%r4
+aghi %r1,6
+cgr %r6,%r1
+je 1f
+aghi %r2,1
+1:
+lgr %r1,%r4
+aghi %r1,7
+cgr %r7,%r1
+je 1f
+aghi %r2,1
+1:
+lgr %r1,%r4
+aghi %r1,8
+cgr %r8,%r1
+je 1f
+aghi %r2,1
+1:
+lgr %r1,%r4
+aghi %r1,9
+cgr %r9,%r1
+je 1f
+aghi %r2,1
+1:
+lgr %r1,%r4
+aghi %r1,10
+cgr %r10,%r1
+je 1f
+aghi %r2,1
+1:
+lgr %r1,%r4
+aghi %r1,11
+cgr %r11,%r1
+je 1f
+aghi %r2,1
+1:
+lgr %r1,%r4
+aghi %r1,12
+cgr %r12,%r1
+je 1f
+aghi %r2,1
+1:
+lgr %r1,%r4
+aghi %r1,13
+cgr %r13,%r1
+je 1f
+aghi %r2,1
+1:
+#if !defined(__SOFT_FLOAT)
+std %f8,168(%r15)
+lg %r5,168(%r15)
+lgr %r1,%r4
+aghi %r1,0x108
+cgr %r5,%r1
+je 1f
+aghi %r2,1
+1:
+std %f9,168(%r15)
+lg %r5,168(%r15)
+lgr %r1,%r4
+aghi %r1,0x109
+cgr %r5,%r1
+je 1f
+aghi %r2,1
+1:
+std %f10,168(%r15)
+lg %r5,168(%r15)
+lgr %r1,%r4
+aghi %r1,0x10a
+cgr %r5,%r1
+je 1f
+aghi %r2,1
+1:
+std %f11,168(%r15)
+lg %r5,168(%r15)
+lgr %r1,%r4
+aghi %r1,0x10b
+cgr %r5,%r1
+je 1f
+aghi %r2,1
+1:
+std %f12,168(%r15)
+lg %r5,168(%r15)
+lgr %r1,%r4
+aghi %r1,0x10c
+cgr %r5,%r1
+je 1f
+aghi %r2,1
+1:
+std %f13,168(%r15)
+lg %r5,168(%r15)
+lgr %r1,%r4
+aghi %r1,0x10d
+cgr %r5,%r1
+je 1f
+aghi %r2,1
+1:
+std %f14,168(%r15)
+lg %r5,168(%r15)
+lgr %r1,%r4
+aghi %r1,0x10e
+cgr %r5,%r1
+je 1f
+aghi %r2,1
+1:
+std %f15,168(%r15)
+lg %r5,168(%r15)
+lgr %r1,%r4
+aghi %r1,0x10f
+cgr %r5,%r1
+je 1f
+aghi %r2,1
+1:
+ld %f8,176(%r15)
+ld %f9,184(%r15)
+ld %f10,192(%r15)
+ld %f11,200(%r15)
+ld %f12,208(%r15)
+ld %f13,216(%r15)
+ld %f14,224(%r15)
+ld %f15,232(%r15)
+#endif
+lmg %r6,%r15,288(%r15)
+br %r14
+.size co_probe,.-co_probe
+.section .note.GNU-stack,"",@progbits
 #elif defined(__x86_64__) && defined(_WIN32)
 .intel_syntax noprefix
 .text

@@ -43,6 +43,8 @@ void genode_free_secondary_stack(void *stack);
     #include "armeabi.c"
   #elif defined(__riscv) && __riscv_xlen == 64
     #include "riscv64.c"
+  #elif defined(__s390x__)
+    #include "s390x.c"
   #else
     #include "sjlj.c"
   #endif

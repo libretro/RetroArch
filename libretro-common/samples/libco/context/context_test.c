@@ -117,6 +117,35 @@ static void control_set(unsigned control)
    (void)control;
 }
 #endif
+#elif defined(__s390x__)
+#if !defined(__SOFT_FLOAT)
+#define MODE_MASK 0x3U
+#define CHILD_MODE 0x2U
+#define PARENT_MODE 0x3U
+static unsigned control_get(void)
+{
+   uint32_t value;
+   __asm__ __volatile__("stfpc %0" : "=Q"(value));
+   return (unsigned)value;
+}
+static void control_set(unsigned control)
+{
+   uint32_t value = (uint32_t)control;
+   __asm__ __volatile__("lfpc %0" : : "Q"(value));
+}
+#else
+#define MODE_MASK 0U
+#define CHILD_MODE 0U
+#define PARENT_MODE 0U
+static unsigned control_get(void)
+{
+   return 0U;
+}
+static void control_set(unsigned control)
+{
+   (void)control;
+}
+#endif
 #else
 #include <xmmintrin.h>
 #define MODE_MASK 0x6000U
