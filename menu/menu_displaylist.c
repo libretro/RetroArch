@@ -17076,6 +17076,12 @@ static unsigned menu_displaylist_build_shader_parameter(
    if (!param)
       return 0;
 
+   /* Rows' text and labels are written to the lent region, not
+    * strdup()ed per row; both callers cleared the list first */
+   menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
+         menu_displaylist_lend.setting_rows,
+         sizeof(menu_displaylist_lend.setting_rows));
+
    min                         = param->minimum;
    max                         = param->maximum;
    half_step                   = param->step * 0.5f;
@@ -17085,10 +17091,13 @@ static unsigned menu_displaylist_build_shader_parameter(
    if (half_step <= 0.0) /* safety check */
    {
       char val_s[16], val_d[16];
-      snprintf(val_s, sizeof(val_s), "%.2f", current_value);
+      char *row_s = menu_displaylist_lend_room(
+            &menu_displaylist_setting_lend, val_s, sizeof(val_s));
+      menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row_s,
+            (size_t)snprintf(row_s, sizeof(val_s), "%.2f", current_value));
       snprintf(val_d, sizeof(val_d), "%d", 0);
       menu_entries_append(list,
-               val_s,
+               row_s,
                val_d,
                MENU_ENUM_LABEL_NO_ITEMS,
                setting_type,
@@ -17102,12 +17111,19 @@ static unsigned menu_displaylist_build_shader_parameter(
       for (i = 0; current_value < (max + 0.0001f); i++)
       {
          char val_s[16], val_d[16];
-         snprintf(val_s, sizeof(val_s), "%.2f", current_value);
-         snprintf(val_d, sizeof(val_d), "%d", i);
+         char *row_s, *row_d;
+         row_s = menu_displaylist_lend_room(
+               &menu_displaylist_setting_lend, val_s, sizeof(val_s));
+         menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row_s,
+               (size_t)snprintf(row_s, sizeof(val_s), "%.2f", current_value));
+         row_d = menu_displaylist_lend_room(
+               &menu_displaylist_setting_lend, val_d, sizeof(val_d));
+         menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row_d,
+               (size_t)snprintf(row_d, sizeof(val_d), "%d", i));
 
          if (menu_entries_append(list,
-                  val_s,
-                  val_d,
+                  row_s,
+                  row_d,
                   MENU_ENUM_LABEL_NO_ITEMS,
                   setting_type,
                   i, entry_type, NULL))
