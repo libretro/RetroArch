@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 
 
-def check(source, version, mixer, function_name, following_name):
+def check(source, version, mixer, function_name):
     cc = shlex.split(os.environ.get('CC', 'cc'))
     with tempfile.TemporaryDirectory() as directory:
         unit = Path(directory) / 'dialog.c'
@@ -28,33 +28,34 @@ def check(source, version, mixer, function_name, following_name):
         return
     assert [p.group(1) for p in pragmas] == ['off', 'on'], 'missing VC8 guard'
     function = text.index(function_name)
-    following = text.index(following_name)
-    assert pragmas[0].end() < function < pragmas[1].start() < following
+    assert pragmas[0].end() < function < pragmas[1].start()
     assert text[pragmas[0].end():function].strip() == ''
-    assert text[pragmas[1].end():following].strip() == ''
+    # The guard must close right after the guarded function's body,
+    # whatever function comes next.
+    assert text[:pragmas[1].start()].rstrip().endswith('}')
+    assert text.rfind('\n}', function, pragmas[1].start()) == \
+        text.find('\n}', function)
 
 
 def main():
     root = Path(__file__).resolve().parents[1]
     cases = (
-        ('menu/cbs/menu_cbs_ok.c', 'static int action_ok_dialog_init(',
-         'int action_ok_quit('),
-        ('menu/drivers/xmb.c', 'static void xmb_init_horizontal_list(',
-         'static void xmb_toggle_horizontal_list('),
+        ('menu/cbs/menu_cbs_ok.c', 'static int action_ok_dialog_init('),
+        ('menu/drivers/xmb.c', 'static void xmb_init_horizontal_list('),
     )
-    for path, function_name, following_name in cases:
+    for path, function_name in cases:
         text = (root / path).read_text(encoding='utf-8')
         function = text.index(function_name)
         start = text.rfind('\n}', 0, function) + 2
-        end = text.index('\n{', text.index(following_name, function))
+        end = text.index('\n{', text.index('#pragma optimize("", on)', function))
         source = text[start:end] + ';\n'
         for version in (None, 1200, 1400, 1500, 1940):
             for mixer in (False, True):
-                check(source, version, mixer, function_name, following_name)
+                check(source, version, mixer, function_name)
         for directive in ('off', 'on'):
             broken = source.replace('#pragma optimize("", %s)' % directive, '')
             try:
-                check(broken, 1400, False, function_name, following_name)
+                check(broken, 1400, False, function_name)
             except AssertionError:
                 pass
             else:
