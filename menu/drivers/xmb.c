@@ -16,6 +16,7 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <memory/mempool.h>
 #include <stdlib.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -761,6 +762,29 @@ const char* xmb_theme_ident(void)
    return "monochrome";
 }
 
+/* Nodes come from a pool, not one malloc() per list entry: a list's
+ * nodes are taken and given back as it is built and cleared, and a
+ * large playlist reaches libc a few dozen times instead of once per
+ * row. Every node goes back through xmb_free_node(), the
+ * userdata_free hook of each list holding one. Lists can outlive the
+ * driver, so once it is freed the pool is released by the last node
+ * back. Main thread only. */
+static mempool_t xmb_node_pool;
+static bool      xmb_node_pool_ready;
+static bool      xmb_node_pool_release;
+
+static void xmb_node_pool_release_if_idle(void)
+{
+   if (     xmb_node_pool_ready
+         && xmb_node_pool_release
+         && !xmb_node_pool.live)
+   {
+      mempool_deinit(&xmb_node_pool);
+      xmb_node_pool_ready   = false;
+      xmb_node_pool_release = false;
+   }
+}
+
 /* NOTE: This exists because calloc()ing xmb_node_t is expensive
  * when you can have big lists like MAME and fba playlists.
  *
@@ -774,7 +798,16 @@ const char* xmb_theme_ident(void)
  * xmb_node_icons_get(). */
 static xmb_node_t *xmb_alloc_node(void)
 {
-   xmb_node_t *node = (xmb_node_t*)malloc(sizeof(*node));
+   xmb_node_t *node;
+   if (!xmb_node_pool_ready)
+   {
+      mempool_init(&xmb_node_pool, sizeof(xmb_node_t), 256);
+      xmb_node_pool_ready = true;
+   }
+   xmb_node_pool_release = false;
+   /* Pool blocks keep their previous contents: every field is set
+    * below, as it was after malloc() */
+   node = (xmb_node_t*)mempool_alloc(&xmb_node_pool);
 
    if (!node)
       return NULL;
@@ -861,7 +894,8 @@ static void xmb_free_node(xmb_node_t *node)
    if (node->console_name)
       free(node->console_name);
 
-   free(node);
+   mempool_free(&xmb_node_pool, node);
+   xmb_node_pool_release_if_idle();
 }
 
 /* file_list_t::userdata_free hook.  Installed wherever a node is put
@@ -10489,6 +10523,11 @@ static void xmb_free(void *data)
 
       menu_screensaver_free(xmb->screensaver);
    }
+
+   /* Lists still holding nodes give them back later; the last one
+    * back releases the pool */
+   xmb_node_pool_release = true;
+   xmb_node_pool_release_if_idle();
 }
 
 static void xmb_context_bg_destroy(xmb_handle_t *xmb)

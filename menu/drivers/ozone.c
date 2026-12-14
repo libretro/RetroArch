@@ -18,6 +18,7 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <memory/mempool.h>
 #include <retro_miscellaneous.h>
 #include <retro_inline.h>
 #include <retro_atomic.h>
@@ -5161,6 +5162,29 @@ static void ozone_leave_sidebar(ozone_handle_t *ozone,
 #endif
 }
 
+/* Nodes come from a pool, not one malloc() per list entry: a list's
+ * nodes are taken and given back as it is built and cleared, and a
+ * large playlist reaches libc a few dozen times instead of once per
+ * row. Every node goes back through ozone_free_node(), the
+ * userdata_free hook of each list holding one. Lists can outlive the
+ * driver, so once it is freed the pool is released by the last node
+ * back. Main thread only. */
+static mempool_t ozone_node_pool;
+static bool      ozone_node_pool_ready;
+static bool      ozone_node_pool_release;
+
+static void ozone_node_pool_release_if_idle(void)
+{
+   if (     ozone_node_pool_ready
+         && ozone_node_pool_release
+         && !ozone_node_pool.live)
+   {
+      mempool_deinit(&ozone_node_pool);
+      ozone_node_pool_ready   = false;
+      ozone_node_pool_release = false;
+   }
+}
+
 static void ozone_free_node(ozone_node_t *node)
 {
    if (!node)
@@ -5181,7 +5205,8 @@ static void ozone_free_node(ozone_node_t *node)
 
    node->fullpath = NULL;
 
-   free(node);
+   mempool_free(&ozone_node_pool, node);
+   ozone_node_pool_release_if_idle();
 }
 
 /* file_list_t::userdata_free hook; see the matching comment on
@@ -5747,7 +5772,16 @@ static void ozone_context_destroy_horizontal_list(ozone_handle_t *ozone)
 
 static ozone_node_t *ozone_alloc_node(void)
 {
-   ozone_node_t *node   = (ozone_node_t*)malloc(sizeof(*node));
+   ozone_node_t *node;
+   if (!ozone_node_pool_ready)
+   {
+      mempool_init(&ozone_node_pool, sizeof(ozone_node_t), 256);
+      ozone_node_pool_ready = true;
+   }
+   ozone_node_pool_release = false;
+   /* Pool blocks keep their previous contents: every field is set
+    * below, as it was after malloc() */
+   node = (ozone_node_t*)mempool_alloc(&ozone_node_pool);
    if (!node)
       return NULL;
    node->position_y     = 0;
@@ -5782,6 +5816,7 @@ static void ozone_context_reset_horizontal_list(ozone_handle_t *ozone)
          /* Store the new node in the list, which owns and frees it.
           * Otherwise it is only reachable from playlist_db_node_map,
           * which does not free its values, or from nothing at all. */
+         ozone->horizontal_list.userdata_free    = ozone_free_node_cb;
          ozone->horizontal_list.list[i].userdata = node;
       }
 
@@ -10893,6 +10928,11 @@ static void ozone_free(void *data)
 
    ozone_omarchy_alive = false;
    ozone_omarchy_publish(NULL);
+
+   /* Lists still holding nodes give them back later; the last one
+    * back releases the pool */
+   ozone_node_pool_release = true;
+   ozone_node_pool_release_if_idle();
 }
 
 static void ozone_update_thumbnail_image(void *data)
