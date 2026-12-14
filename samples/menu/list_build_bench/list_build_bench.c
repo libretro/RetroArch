@@ -10,6 +10,7 @@
  *
  *   samples/menu/list_build_bench/build.sh
  *   samples/menu/list_build_bench/list_build_bench [rgui|xmb|ozone|...]
+ *         [rounds] [archive to browse into, e.g. a .zip or .7z]
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -110,19 +111,24 @@ static void back_to_main(void)
    task_queue_wait_timeout(NULL, NULL, 5000000);
 }
 
-static void bench_folder(const char *dir)
+static void bench_folder_as(const char *what, const char *dir)
 {
    struct menu_state *menu_st = menu_state_get_ptr();
    retro_time_t t;
-   printf("opening folder\n");
+   printf("opening %s\n", what);
    t = cpu_features_get_time_usec();
    generic_action_ok_displaylist_push(NULL, dir,
          MENU_ENUM_LABEL_FAVORITES_STR, FILE_TYPE_DIRECTORY, 0, 0,
          ACTION_OK_DL_CONTENT_LIST);
    menu_driver_iterate(menu_st, disp_get_ptr(), anim_get_ptr(),
          config_get_ptr(), MENU_ACTION_NOOP, cpu_features_get_time_usec());
-   drive("folder", cpu_features_get_time_usec() - t);
+   drive(what, cpu_features_get_time_usec() - t);
    back_to_main();
+}
+
+static void bench_folder(const char *dir)
+{
+   bench_folder_as("folder", dir);
 }
 
 static void bench_playlist(const char *lpl)
@@ -304,6 +310,8 @@ int main(int argc, char *argv[])
       bench_folder(folder);
       bench_playlist(lpl);
       bench_database("Bench.rdb");
+      if (argc > 3)
+         bench_folder_as("archive", argv[3]);
    }
 
    for (i = 0; i < BENCH_FILES; i++)
