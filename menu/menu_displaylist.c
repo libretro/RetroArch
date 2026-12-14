@@ -5851,16 +5851,18 @@ static int menu_displaylist_parse_load_content_settings(
                      MENU_SETTING_ACTION_CORE_OPTIONS, 0, 0, NULL))
                count++;
          }
+      }
 
-         if (settings->bools.quick_menu_show_controls)
-         {
-            if (menu_entries_append(list,
-                     msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INPUT_REMAPPING_OPTIONS),
-                     MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS_STR,
-                     MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS,
-                     MENU_SETTING_ACTION, 0, 0, NULL))
-               count++;
-         }
+      if (     settings->bools.quick_menu_show_controls
+            && (   !settings->bools.kiosk_mode_enable
+                || settings->bools.menu_kiosk_mode_from_complexity))
+      {
+         if (menu_entries_append(list,
+                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INPUT_REMAPPING_OPTIONS),
+                  MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS_STR,
+                  MENU_ENUM_LABEL_CORE_INPUT_REMAPPING_OPTIONS,
+                  MENU_SETTING_ACTION, 0, 0, NULL))
+            count++;
       }
 
       if ((!retroarch_ctl(RARCH_CTL_IS_DUMMY_CORE, NULL))
