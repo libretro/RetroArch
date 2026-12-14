@@ -685,6 +685,8 @@ bool command_get_log(command_t *cmd, const char *arg);
 bool command_run_frames(command_t *cmd, const char *arg);
 void command_run_frames_tick(void);
 void command_run_frames_between(void);
+/* the step job running was queued: nothing waits on its answer */
+bool command_run_frames_queued(void);
 
 #ifdef HAVE_MENU
 /* MENU: the runloop hands action the menu's own action for a frame,

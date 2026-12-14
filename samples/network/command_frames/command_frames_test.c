@@ -1487,6 +1487,46 @@ int main(int argc, char **argv)
       reply[0]=0;
       CHECK(command_steps(&cmd,"|on") && !strcmp(reply,"QUEUED 1\n"));
       runloop_iterate();
+      /* slow motion is set while the content is paused, and a queued
+       * list then runs a frame only as often as slow motion would: at a
+       * ratio of 10 and 60fps one each 167ms, however often the loop
+       * turns. A list a request waits on runs a frame a turn as before. */
+      {
+         settings_t  *st   = config_get_ptr();
+         float        was  = st->floats.slowmotion_ratio;
+         double       fps  = video_state_get_ptr()->av_info.timing.fps;
+         retro_time_t per  = (retro_time_t)(1000000.0 / fps * 10.0);
+         retro_time_t t0;
+         unsigned     ran;
+         st->floats.slowmotion_ratio = 10.0f;
+         reply[0]=0;
+         CHECK(command_option(&cmd,"set slow_motion on")
+               && strstr(reply,"slow_motion\ton"));
+         now=ram7(&cmd); reply[0]=0;
+         CHECK(command_steps(&cmd,"run 3"));
+         for (i=0;i<3;i++) runloop_iterate();
+         CHECK(ram7(&cmd) == ((now + 3) & 0xff));
+         for (i=0;i<8 && !reply[0];i++) { runloop_iterate(); task_queue_check(); }
+         now=ram7(&cmd); reply[0]=0;
+         t0=cpu_features_get_time_usec();
+         CHECK(command_steps(&cmd,"run 3|on") && !strcmp(reply,"QUEUED 1\n"));
+         for (i=0;i<8;i++) runloop_iterate();
+         ran=(ram7(&cmd) - now) & 0xff;
+         CHECK(ran >= 1 && ran <= 1
+               + (unsigned)((cpu_features_get_time_usec() - t0) / per));
+         for (i=0;i<200 && (loop->frame_work & RUNLOOP_WORK_RUN_FRAMES);i++)
+         {
+            retro_sleep(5);
+            runloop_iterate();
+         }
+         CHECK(!(loop->frame_work & RUNLOOP_WORK_RUN_FRAMES)
+               && ram7(&cmd) == ((now + 3) & 0xff)
+               && cpu_features_get_time_usec() - t0 >= 2 * per);
+         reply[0]=0;
+         CHECK(command_option(&cmd,"set slow_motion off")
+               && strstr(reply,"slow_motion\toff"));
+         st->floats.slowmotion_ratio = was;
+      }
       /* a stop is kept for the next queued STEPS, whose steps are not
        * played on from it */
       now=ram7(&cmd); reply[0]=0;

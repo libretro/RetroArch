@@ -4605,6 +4605,11 @@ static void command_run_frames_queue(const struct command_step *steps,
          CMD_ANSWER_STEPS, NULL);
 }
 
+bool command_run_frames_queued(void)
+{
+   return command_run_frames_st.queued;
+}
+
 void command_run_frames_between(void)
 {
    if (     command_run_frames_st.cur < command_run_frames_st.count

@@ -617,6 +617,14 @@ stretches sent at once get it ahead again. Nine seconds bound each
 step, not the queue: an `until` that has not held by then ends it
 `WAITING`. It holds 64 steps and stops at most.
 
+**Slow motion slows a queue.** `OPTION set slow_motion on` is taken
+while the content sits paused, as it does between requests, and a queued
+list then runs a frame only as often as slow motion would: at the
+configured ratio of 3, twenty a second of a 60fps game. A client that
+answers in seconds can then keep up with a game that does not wait. A
+list a request waits on is not slowed. Fast-forward is still refused
+while paused.
+
 `RUN_FRAMES <count>` pauses the content, if it is running, and runs it
 that many frames, one per frame advance, answering once the last has
 run; it is left paused. Use it to let the game run on its own - a
