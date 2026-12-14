@@ -20742,6 +20742,7 @@ static bool menu_displaylist_ctl_internal(
          case DISPLAYLIST_SHADER_PASS:
          case DISPLAYLIST_SHADER_PRESET:
             menu_entries_clear(info->list);
+            load_content = false;
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
             {
                char new_exts[128];
@@ -20808,6 +20809,7 @@ static bool menu_displaylist_ctl_internal(
          case DISPLAYLIST_SHADER_PRESET_PREPEND:
          case DISPLAYLIST_SHADER_PRESET_APPEND:
             menu_entries_clear(info->list);
+            load_content = false;
 #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
             {
                char new_exts[128];
