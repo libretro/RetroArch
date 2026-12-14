@@ -1832,33 +1832,32 @@ static INLINE unsigned rdds_scale_to_8(unsigned v, unsigned bits)
 
 /* Decode one 4x4 block of format 'fmt' at 'src' into a tight RGBA8
  * scratch 'rgba' (16 texels * 4 bytes, row-major). */
+/* Signed BC4 channel (BC4S/BC5S, *_SNORM).  The endpoints are two's
+ * complement; -128 is -1.0 like -127 (D3D), so it is clamped first.
+ * Flipping each endpoint's sign bit then gives the same value + 128,
+ * which keeps the endpoints' order (the block's mode) and the ramp
+ * (the +128 offset is a whole multiple of the 5 and 7 divisors), so the
+ * unsigned decoder yields s + 128: -1.0 -> 1, 0.0 -> 128, +1.0 -> 255.
+ * The index bits are untouched.  One difference is left: the 4-value
+ * mode's index 6 is -1.0 (1) where the unsigned ramp has 0; with the
+ * endpoints clamped nothing else can be 0, so the caller's per-texel
+ * loop maps 0 to 1 (RDDS_SNORM_FIX).  Only the signed paths pay for
+ * any of this, the unsigned BC3/BC4/BC5 decoders are unchanged. */
+#define RDDS_SNORM_FIX(v) ((uint8_t)((v) + ((v) == 0)))
+static void rdds_bcdec__smooth_alpha_block_snorm(const uint8_t *src,
+      uint8_t *dst, int pitch, int pixel_size)
+{
+   uint8_t blk[8];
+   memcpy(blk, src, sizeof(blk));
+   blk[0] = (blk[0] == 0x80) ? 0x01 : (uint8_t)(blk[0] ^ 0x80);
+   blk[1] = (blk[1] == 0x80) ? 0x01 : (uint8_t)(blk[1] ^ 0x80);
+   rdds_bcdec__smooth_alpha_block(blk, dst, pitch, pixel_size);
+}
+
 static void rdds_decode_block(enum rdds_fmt fmt, const uint8_t *src,
       uint8_t *rgba)
 {
    int t;
-   uint8_t biased[16];
-   uint8_t zero = 0;   /* value of a channel the format does not store */
-   /* Signed BC4/BC5 store two's-complement endpoints (-127..127).
-    * Flipping each endpoint's sign bit turns them into the same values
-    * offset by +128, which keeps their order (the block's mode) and the
-    * interpolation, so the unsigned decoder then yields s + 128: -1.0
-    * maps to ~0, 0.0 to 128 and +1.0 to 255, the usual way to show a
-    * signed (e.g. normal map) texture.  The index bits are unchanged.
-    * A missing channel is then 0.0 too, which is 128. */
-   if (fmt == RDDS_FMT_BC4S || fmt == RDDS_FMT_BC5S)
-   {
-      memcpy(biased, src, fmt == RDDS_FMT_BC4S ? 8 : 16);
-      biased[0] ^= 0x80;
-      biased[1] ^= 0x80;
-      if (fmt == RDDS_FMT_BC5S)
-      {
-         biased[8] ^= 0x80;
-         biased[9] ^= 0x80;
-      }
-      src  = biased;
-      zero = 128;
-      fmt  = (fmt == RDDS_FMT_BC4S) ? RDDS_FMT_BC4 : RDDS_FMT_BC5;
-   }
    switch (fmt)
    {
       case RDDS_FMT_BC1:
@@ -1879,8 +1878,8 @@ static void rdds_decode_block(enum rdds_fmt fmt, const uint8_t *src,
          for (t = 0; t < 16; t++)
          {
             rgba[t * 4 + 0] = r[t];
-            rgba[t * 4 + 1] = zero;
-            rgba[t * 4 + 2] = zero;
+            rgba[t * 4 + 1] = 0;
+            rgba[t * 4 + 2] = 0;
             rgba[t * 4 + 3] = 255;
          }
          break;
@@ -1893,7 +1892,34 @@ static void rdds_decode_block(enum rdds_fmt fmt, const uint8_t *src,
          {
             rgba[t * 4 + 0] = rg[t * 2 + 0];
             rgba[t * 4 + 1] = rg[t * 2 + 1];
-            rgba[t * 4 + 2] = zero;
+            rgba[t * 4 + 2] = 0;
+            rgba[t * 4 + 3] = 255;
+         }
+         break;
+      }
+      case RDDS_FMT_BC4S:
+      {
+         uint8_t r[16];
+         rdds_bcdec__smooth_alpha_block_snorm(src, r, 4, 1);
+         for (t = 0; t < 16; t++)
+         {
+            rgba[t * 4 + 0] = RDDS_SNORM_FIX(r[t]);
+            rgba[t * 4 + 1] = 128; /* 0.0: channel not stored */
+            rgba[t * 4 + 2] = 128;
+            rgba[t * 4 + 3] = 255;
+         }
+         break;
+      }
+      case RDDS_FMT_BC5S:
+      {
+         uint8_t rg[32];
+         rdds_bcdec__smooth_alpha_block_snorm(src,     rg,     8, 2);
+         rdds_bcdec__smooth_alpha_block_snorm(src + 8, rg + 1, 8, 2);
+         for (t = 0; t < 16; t++)
+         {
+            rgba[t * 4 + 0] = RDDS_SNORM_FIX(rg[t * 2 + 0]);
+            rgba[t * 4 + 1] = RDDS_SNORM_FIX(rg[t * 2 + 1]);
+            rgba[t * 4 + 2] = 128; /* 0.0: channel not stored */
             rgba[t * 4 + 3] = 255;
          }
          break;

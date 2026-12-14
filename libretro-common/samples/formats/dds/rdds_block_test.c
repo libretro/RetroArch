@@ -257,6 +257,12 @@ int main(void)
          { "BC5S", 16, { 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0x7F, 0x00 }, 0xFF80FF80u },
          /* red -127, green -64 (0xC0), all indices 0 */
          { "BC5S", 16, { 0x81, 0x00, 0, 0, 0, 0, 0, 0, 0xC0, 0x00 }, 0xFF804001u },
+         /* red -128 (0x80) is -1.0 like -127, so 1 */
+         { "BC4S",  8, { 0x80, 0x00 }, 0xFF808001u },
+         /* red -128/-127 both -1.0: 4-value mode, index 7 is +1.0 -> 255 */
+         { "BC4S",  8, { 0x80, 0x81, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, 0xFF8080FFu },
+         /* same mode, index 6 (0b110 in every texel) is -1.0 -> 1, not 0 */
+         { "BC4S",  8, { 0x00, 0x7F, 0xB6, 0x6D, 0xDB, 0xB6, 0x6D, 0xDB }, 0xFF808001u },
       };
       int k;
       for (k = 0; k < (int)(sizeof(s) / sizeof(s[0])); k++)
