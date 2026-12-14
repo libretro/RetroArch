@@ -17423,6 +17423,21 @@ bool menu_displaylist_online_updater_shown(settings_t *settings)
 #endif
 }
 
+/* The State Slot dropdown asks its setting for every row's text, and
+ * each row's date is for a different slot: read every slot's time in
+ * one walk of the state folder first, so a row's date comes from that
+ * table instead of a path and a stat per slot (up to a thousand,
+ * nearly all misses). The table is kept until a state changes, so
+ * opening the dropdown again reads nothing. */
+static void menu_displaylist_state_slot_dates_prime(
+      const rarch_setting_t *setting, int32_t i_max)
+{
+   if (     setting->enum_idx == MENU_ENUM_LABEL_STATE_SLOT
+         && i_max >= 0)
+      runloop_state_slot_mtimes(runloop_state_get_ptr()->name.savestate,
+            (int)i_max + 1, NULL);
+}
+
 static bool menu_displaylist_ctl_internal(
       enum menu_displaylist_ctl_state type,
       menu_displaylist_info_t *info,
@@ -21101,6 +21116,9 @@ static bool menu_displaylist_ctl_internal(
                               if (i_step < 1)
                                  i_step              = 1;
 
+                              menu_displaylist_state_slot_dates_prime(
+                                    setting, i_max);
+
                               if (setting->actions->repr)
                               {
                                  for (i = i_min; i <= i_max; i += i_step)
@@ -21511,6 +21529,9 @@ static bool menu_displaylist_ctl_internal(
                            i_step                 = (int32_t)step;
                            if (i_step < 1)
                               i_step              = 1;
+
+                           menu_displaylist_state_slot_dates_prime(
+                                 setting, i_max);
 
                            if (setting->actions->repr)
                            {
