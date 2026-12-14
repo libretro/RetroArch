@@ -784,6 +784,9 @@ struct ozone_handle
    char icons_path_default[PATH_MAX_LENGTH];
    char tab_path[PATH_MAX_LENGTH];
    char savestate_thumbnail_file_path[PATH_MAX_LENGTH];
+   /* Slot and state name the path above was built for: see
+    * menu_savestate_thumbnail_path_update() */
+   uint64_t savestate_thumbnail_key;
 
    char thumbnails_left_status_prev;
    char thumbnails_right_status_prev;
@@ -4441,17 +4444,16 @@ static bool ozone_is_main_menu_explore(void)
 
 static void ozone_update_savestate_thumbnail_path(void *data, unsigned i)
 {
-   /* Off the frame: a path is over this tree's four thousand bytes
-    * of stack. This runs when the selection moves, not every frame.
-    * The row's label is read in place, and the old path is compared
-    * where it is kept, so nothing else is copied. */
+   /* Off the frame and off the heap: the path is built straight into
+    * the one this driver keeps, and only when the slot or the
+    * content's state name changed, not on every selection move.
+    * The row's label is read in place. */
    settings_t *settings     = config_get_ptr();
    ozone_handle_t *ozone    = (ozone_handle_t*)data;
    bool force               = (i & MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD) ? true : false;
    const char *label;
    bool slot_dropdown;
    int state_slot;
-   char *path;
 
    if (!ozone)
       return;
@@ -4473,6 +4475,7 @@ static void ozone_update_savestate_thumbnail_path(void *data, unsigned i)
          || (ozone->flags & OZONE_FLAG_IS_STATE_SLOT)))
    {
       ozone->savestate_thumbnail_file_path[0] = '\0';
+      ozone->savestate_thumbnail_key = 0;
       return;
    }
    ozone->flags &= ~(OZONE_FLAG_WANT_THUMBNAIL_BAR
@@ -4490,27 +4493,24 @@ static void ozone_update_savestate_thumbnail_path(void *data, unsigned i)
          || !label || !*label)
    {
       ozone->savestate_thumbnail_file_path[0] = '\0';
+      ozone->savestate_thumbnail_key = 0;
       return;
    }
 
    if (     (state_slot = menu_savestate_row_slot(i,
                settings->ints.state_slot, &slot_dropdown))
-               != MENU_SAVESTATE_ROW_NONE
-         && (path = (char*)malloc(PATH_MAX_LENGTH)))
+               != MENU_SAVESTATE_ROW_NONE)
    {
       if (slot_dropdown)
          ozone->flags |= OZONE_FLAG_IS_STATE_SLOT;
 
-      gfx_savestate_thumbnail_get_path(path, PATH_MAX_LENGTH,
-            runloop_state_get_ptr()->name.savestate, state_slot);
-
-      if (force || !string_is_equal(path, ozone->savestate_thumbnail_file_path))
+      if (menu_savestate_thumbnail_path_update(
+            ozone->savestate_thumbnail_file_path,
+            sizeof(ozone->savestate_thumbnail_file_path),
+            &ozone->savestate_thumbnail_key, state_slot, force))
       {
-         strlcpy(ozone->savestate_thumbnail_file_path, path,
-               sizeof(ozone->savestate_thumbnail_file_path));
          gfx_thumbnail_reset(&ozone->thumbnails.savestate);
       }
-      free(path);
 
       ozone->flags |= OZONE_FLAG_WANT_THUMBNAIL_BAR
                     | OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE;
@@ -4522,7 +4522,10 @@ static void ozone_update_savestate_thumbnail_path(void *data, unsigned i)
             NULL);
    }
    else
+   {
       ozone->savestate_thumbnail_file_path[0] = '\0';
+      ozone->savestate_thumbnail_key = 0;
+   }
 
    if (     ((ozone->show_thumbnail_bar) != ((ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR) > 0)
          && (!(ozone->flags & OZONE_FLAG_PENDING_HIDE_THUMBNAIL_BAR))))
@@ -10759,6 +10762,7 @@ static void *ozone_init(void **userdata, bool video_is_threaded)
    ozone->fullscreen_thumbnail_selection        = 0;
    ozone->fullscreen_thumbnail_label[0]         = '\0';
    ozone->savestate_thumbnail_file_path[0]      = '\0';
+   ozone->savestate_thumbnail_key = 0;
 
    ozone->thumbnails.pending                    = OZONE_PENDING_THUMBNAIL_NONE;
    ozone->thumbnails.stream_delay               = OZONE_THUMBNAIL_STREAM_DELAY;

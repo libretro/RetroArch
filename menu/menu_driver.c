@@ -10331,6 +10331,34 @@ int menu_savestate_row_slot(size_t i, int current_slot,
    return MENU_SAVESTATE_ROW_NONE;
 }
 
+/* Set in every key menu_savestate_thumbnail_path_update() stores, so
+ * a zeroed key never matches */
+#define MENU_SAVESTATE_THUMBNAIL_KEY_VALID 0x80000000u
+
+bool menu_savestate_thumbnail_path_update(char *s, size_t len,
+      uint64_t *key, int state_slot, bool force)
+{
+   const char *name   = runloop_state_get_ptr()->name.savestate;
+   uint32_t name_hash = 5381;
+   uint64_t next_key;
+   const char *c;
+
+   for (c = name; *c; c++)
+      name_hash = name_hash * 33 + (uint8_t)*c;
+
+   /* Slots run from -1 (Auto): +1 keeps the low word positive */
+   next_key = ((uint64_t)name_hash << 32)
+            | MENU_SAVESTATE_THUMBNAIL_KEY_VALID
+            | (uint32_t)(state_slot + 1);
+
+   if (!force && *key == next_key)
+      return false;
+
+   *key = next_key;
+   gfx_savestate_thumbnail_get_path(s, len, name, state_slot);
+   return true;
+}
+
 size_t menu_update_fullscreen_thumbnail_label(
       char *s, size_t len,
       bool is_quick_menu, const char *title)

@@ -977,6 +977,15 @@ const char *menu_entries_selection_label(size_t i);
 int menu_savestate_row_slot(size_t i, int current_slot,
       bool *slot_dropdown);
 
+/* Builds the thumbnail path of @state_slot of the running content's
+ * states into @s - the path a driver keeps - only when the slot or the
+ * content's state name differs from what *@key says @s holds, or
+ * @force is set; true when it did. Moving between rows of the same
+ * slot then builds and copies nothing. A driver that empties @s sets
+ * *@key to 0. */
+bool menu_savestate_thumbnail_path_update(char *s, size_t len,
+      uint64_t *key, int state_slot, bool force);
+
 size_t menu_update_fullscreen_thumbnail_label(
       char *s, size_t len,
       bool is_quick_menu, const char *title);

@@ -557,6 +557,9 @@ typedef struct xmb_handle
     * deferred rebuild. */
    char last_font_path[PATH_MAX_LENGTH];
    char savestate_thumbnail_file_path[PATH_MAX_LENGTH];
+   /* Slot and state name the path above was built for: see
+    * menu_savestate_thumbnail_path_update() */
+   uint64_t savestate_thumbnail_key;
    char fullscreen_thumbnail_label[NAME_MAX_LENGTH];
 
    char thumbnails_left_status_prev;
@@ -2233,16 +2236,15 @@ static void xmb_update_dynamic_wallpaper(xmb_handle_t *xmb, bool reset)
 
 static void xmb_update_savestate_thumbnail_path(void *data, unsigned i)
 {
-   /* Off the frame: a path is over this tree's four thousand bytes
-    * of stack. This runs when the selection moves, not every frame.
-    * The row's label is read in place, and the old path is compared
-    * where it is kept, so nothing else is copied. */
+   /* Off the frame and off the heap: the path is built straight into
+    * the one this driver keeps, and only when the slot or the
+    * content's state name changed, not on every selection move.
+    * The row's label is read in place. */
    xmb_handle_t *xmb        = (xmb_handle_t*)data;
    settings_t *settings     = config_get_ptr();
    bool force               = (i & MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD) ? true : false;
    bool slot_dropdown;
    int state_slot;
-   char *path;
 
    if (!xmb || xmb->skip_thumbnail_reset)
       return;
@@ -2254,6 +2256,7 @@ static void xmb_update_savestate_thumbnail_path(void *data, unsigned i)
    if (!((xmb->is_quick_menu && menu_is_running_quick_menu()) || xmb->is_state_slot))
    {
       xmb->savestate_thumbnail_file_path[0] = '\0';
+      xmb->savestate_thumbnail_key = 0;
       return;
    }
    xmb->fullscreen_thumbnails_available = false;
@@ -2261,26 +2264,23 @@ static void xmb_update_savestate_thumbnail_path(void *data, unsigned i)
    if (     !settings->bools.savestate_thumbnail_enable
          || (state_slot = menu_savestate_row_slot(i,
                settings->ints.state_slot, &slot_dropdown))
-               == MENU_SAVESTATE_ROW_NONE
-         || !(path = (char*)malloc(PATH_MAX_LENGTH)))
+               == MENU_SAVESTATE_ROW_NONE)
    {
       xmb->savestate_thumbnail_file_path[0] = '\0';
+      xmb->savestate_thumbnail_key = 0;
       return;
    }
 
    if (slot_dropdown)
       xmb->is_state_slot = true;
 
-   gfx_savestate_thumbnail_get_path(path, PATH_MAX_LENGTH,
-         runloop_state_get_ptr()->name.savestate, state_slot);
-
-   if (force || !string_is_equal(path, xmb->savestate_thumbnail_file_path))
+   if (menu_savestate_thumbnail_path_update(
+         xmb->savestate_thumbnail_file_path,
+         sizeof(xmb->savestate_thumbnail_file_path),
+         &xmb->savestate_thumbnail_key, state_slot, force))
    {
-      strlcpy(xmb->savestate_thumbnail_file_path, path,
-            sizeof(xmb->savestate_thumbnail_file_path));
       gfx_thumbnail_reset(&xmb->thumbnails.savestate);
    }
-   free(path);
 
    xmb->fullscreen_thumbnails_available = true;
 
@@ -10428,6 +10428,7 @@ static void *xmb_init(void **userdata, bool video_is_threaded)
    xmb->fullscreen_thumbnail_selection        = 0;
    xmb->fullscreen_thumbnail_label[0]         = '\0';
    xmb->savestate_thumbnail_file_path[0]      = '\0';
+   xmb->savestate_thumbnail_key = 0;
 
    xmb->thumbnails.pending                    = XMB_PENDING_THUMBNAIL_NONE;
    gfx_thumbnail_set_stream_delay(-1.0f);
