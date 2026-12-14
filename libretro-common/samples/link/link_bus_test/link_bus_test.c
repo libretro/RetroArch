@@ -2986,6 +2986,73 @@ static void load_refuses_split_buses(void)
    fx_free();
 }
 
+/* n consoles in pairs, console 2j cabled to 2j + 1, saved to out */
+static size_t fx_pairs(link_bus_t **b, unsigned n, unsigned char *out, size_t cap)
+{
+   unsigned c;
+   size_t len;
+   *b = link_bus_new(n);
+   CHECK(*b != NULL);
+   for (c = 0; c < n; c++)
+      CHECK(link_bus_attach(*b, c, 0, "test-cable", 61440) != NULL);
+   for (c = 0; c + 1 < n; c += 2)
+      CHECK(link_bus_cable(*b, c, 0, c + 1, 0));
+   link_bus_step_end(*b);
+   len = link_bus_save_blob(*b, out, cap);
+   CHECK(len > 0);
+   return len;
+}
+
+/* A hub cabled to four consoles loads with no malloc once its pools are
+ * made. Pairs past the buses a load keeps the first records of, and past
+ * the cables it sorts on the stack, load and are refused as before. */
+static void load_in_place(void)
+{
+   static unsigned char blob[65536], bad[65536];
+   static const unsigned pairs[2] = { 40, 140 };
+   struct link_bus_counts k;
+   link_bus_t *b = link_bus_new(5);
+   uint64_t blocks, hash;
+   size_t n, cables;
+   unsigned c, i;
+
+   CHECK(b != NULL);
+   for (c = 0; c < 4; c++)
+      CHECK(link_bus_attach(b, 0, c, "test-cable", 61440) != NULL);
+   for (c = 1; c < 5; c++)
+   {
+      CHECK(link_bus_attach(b, c, 0, "test-cable", 61440) != NULL);
+      CHECK(link_bus_cable(b, 0, c - 1, c, 0));
+   }
+   link_bus_step_end(b);
+   n = link_bus_save_blob(b, blob, sizeof(blob));
+   CHECK(n > 0 && link_bus_load(b, blob, n));
+   link_bus_get_counts(b, &k);
+   blocks = k.blocks;
+   for (i = 0; i < 4; i++)
+      CHECK(link_bus_load(b, blob, n));
+   link_bus_get_counts(b, &k);
+   CHECK(k.blocks == blocks);
+   link_bus_free(b);
+
+   for (i = 0; i < 2; i++)
+   {
+      n    = fx_pairs(&b, pairs[i], blob, sizeof(blob));
+      hash = link_bus_hash(b);
+      CHECK(link_bus_load(b, blob, n) && link_bus_hash(b) == hash);
+      /* the last pair's first record apart from its peer */
+      memcpy(bad, blob, n);
+      bad[fx_link_at(bad, pairs[i] - 2, 0) + 4] &= ~1;
+      CHECK(!link_bus_load(b, bad, n) && link_bus_hash(b) == hash);
+      /* the last cable made the first again */
+      cables = fx_cables_at(blob);
+      memcpy(bad, blob, n);
+      memcpy(bad + cables + (pairs[i] / 2 - 1) * 8, bad + cables, 8);
+      CHECK(!link_bus_load(b, bad, n) && link_bus_hash(b) == hash);
+      link_bus_free(b);
+   }
+}
+
 /* A state whose cables join more ports than one of them takes, as a
  * re-attach taking fewer leaves them, loads capped */
 static void load_caps_cables(void)
@@ -4978,6 +5045,7 @@ static const struct
    { "load_refuses_bad_input",               load_refuses_bad_input },
    { "load_checks_cables_and_reports",       load_checks_cables_and_reports },
    { "load_refuses_split_buses",             load_refuses_split_buses },
+   { "load_in_place",                        load_in_place },
    { "load_caps_cables",                     load_caps_cables },
    { "load_resets_unlisted_records",         load_resets_unlisted_records },
    { "hash_ignores_numbering",               hash_ignores_numbering },

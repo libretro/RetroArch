@@ -73,6 +73,8 @@
 #define LINK_BUS_LINK_FLIPPED  256 /* off and on again since its view last changed */
 #define LINK_BUS_LINK_BITS     511
 #define LINK_BUS_LINK_RECORD   38  /* a link's bytes: other, flags, join, join_rate, cut, cut_rate */
+#define LINK_BUS_LOAD_CABLES   64  /* cables a load sorts on the stack */
+#define LINK_BUS_LOAD_FIRSTS   16  /* buses whose first record's links a load keeps */
 #define LINK_BUS_FNV_BASIS     ((((uint64_t)0xCBF29CE4UL) << 32) | 0x84222325UL)
 #define LINK_BUS_FNV_PRIME     ((((uint64_t)0x100UL) << 32) | 0x1B3UL)
 
@@ -3115,6 +3117,13 @@ uint64_t link_bus_hash(const link_bus_t *b)
    return o.hash;
 }
 
+struct link_bus_firsts /* the first buses' first records and their links */
+{
+   const unsigned char *links[LINK_BUS_LOAD_FIRSTS];
+   size_t rec[LINK_BUS_LOAD_FIRSTS];
+   size_t n;
+};
+
 struct link_bus_in    /* a blob being read by link_bus_load */
 {
    const unsigned char *at, *end;
@@ -3126,6 +3135,7 @@ struct link_bus_in    /* a blob being read by link_bus_load */
    size_t links, together;      /* how many those are, and how many TOGETHER */
    size_t firsts, others;       /* CHECK: links of first records, records after */
    size_t need[LINK_BUS_POOLS]; /* CHECK: pool items its queues take */
+   struct link_bus_firsts *kept; /* CHECK */
    enum link_bus_pass pass;
    bool bad;                    /* it ended early */
 };
@@ -3213,16 +3223,18 @@ static void link_bus_sort(uint64_t *k, size_t n)
 }
 
 /* Whether no two of the n cables at s join the same two records; sorts
- * them in a block of 8 bytes a cable, freed here */
+ * them on the stack or, past LINK_BUS_LOAD_CABLES, in a block freed here */
 static bool link_bus_distinct(link_bus_t *b, const unsigned char *s, size_t n)
 {
    struct link_bus_in t;
-   uint64_t *keys;
+   uint64_t kept[LINK_BUS_LOAD_CABLES];
+   uint64_t *keys = kept;
    size_t i;
-   bool distinct = true;
+   bool distinct  = true;
    if (n < 2)
       return true;
-   if (!(keys = (uint64_t*)link_bus_alloc(b, NULL, n * sizeof(*keys))))
+   if (     n > LINK_BUS_LOAD_CABLES
+         && !(keys = (uint64_t*)link_bus_alloc(b, NULL, n * sizeof(*keys))))
       return false;
    t.at  = s;
    t.end = s + n * 8;
@@ -3236,7 +3248,8 @@ static bool link_bus_distinct(link_bus_t *b, const unsigned char *s, size_t n)
    link_bus_sort(keys, n);
    for (i = 1; i < n && distinct; i++)
       distinct = keys[i] != keys[i - 1];
-   free(keys);
+   if (keys != kept)
+      free(keys);
    return distinct;
 }
 
@@ -3477,25 +3490,57 @@ static size_t link_bus_together_next(struct link_bus_in *t, size_t skip, size_t 
 static bool link_bus_one_bus(link_bus_t *b, struct link_bus_in *in, size_t k)
 {
    struct link_bus_in mine, first;
-   size_t m, i, x;
+   const unsigned char *at;
+   struct link_bus_firsts *f = in->kept;
+   size_t m, x, links, lo = 0, hi = f->n;
    mine.at  = in->link_at;
    mine.end = mine.at + in->links * LINK_BUS_LINK_RECORD;
    mine.bad = false;
    if ((m = link_bus_together_next(&mine, in->recs, in->recs)) > k)
    {
+      if (in->together && f->n < LINK_BUS_LOAD_FIRSTS)
+      {
+         f->rec[f->n]     = k;
+         f->links[f->n++] = in->link_at;
+      }
       in->firsts += in->together;
       return true;
    }
-   first    = *in;
-   first.at = in->ports;
-   for (i = 0; i <= m; i++)
-      if (!link_bus_read_port(b, &first, i))
-         return false;
-   if (first.together != in->together)
+   while (lo < hi)
+   {
+      size_t mid = lo + (hi - lo) / 2;
+      if (f->rec[mid] < m)
+         lo = mid + 1;
+      else
+         hi = mid;
+   }
+   if (lo < f->n && f->rec[lo] == m)
+   {
+      at        = f->links[lo];
+      first.at  = at - 4;
+      first.end = at;
+      first.bad = false;
+      links     = (size_t)link_bus_get_u(&first, 4);
+   }
+   else
+   {
+      size_t i;
+      first    = *in;
+      first.at = in->ports;
+      for (i = 0; i <= m; i++)
+         if (!link_bus_read_port(b, &first, i))
+            return false;
+      at       = first.link_at;
+      links    = first.links;
+   }
+   first.at  = at;
+   first.end = at + links * LINK_BUS_LINK_RECORD;
+   first.bad = false;
+   for (x = 0; link_bus_together_next(&first, in->recs, in->recs) != in->recs; x++);
+   if (x != in->together)
       return false;
-   mine.at   = in->link_at;
-   first.at  = first.link_at;
-   first.end = first.at + first.links * LINK_BUS_LINK_RECORD;
+   mine.at  = in->link_at;
+   first.at = at;
    do
    {
       x = link_bus_together_next(&first, k, in->recs);
@@ -3640,10 +3685,13 @@ static void link_bus_heads(link_bus_t *b)
 bool link_bus_load(link_bus_t *b, const void *buf, size_t len)
 {
    struct link_bus_in in;
+   struct link_bus_firsts kept;
    size_t i;
    if (!b || !buf || link_bus_any_in_frame(b))
       return false;
    memset(&in, 0, sizeof(in));
+   kept.n  = 0;
+   in.kept = &kept;
    in.pass = LINK_BUS_CHECK;
    if (!link_bus_read(b, &in, buf, len))
       return false;
