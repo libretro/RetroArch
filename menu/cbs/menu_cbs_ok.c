@@ -3833,6 +3833,8 @@ static void menu_input_st_string_cb_disable_kiosk_mode(void *userdata,
          const char *_msg = msg_hash_to_str(MSG_INPUT_KIOSK_MODE_PASSWORD_OK);
 
          settings->bools.kiosk_mode_enable = false;
+         configuration_set_bool(settings,
+               settings->bools.menu_kiosk_mode_from_complexity, false);
 
          /* Refresh menu tabs list and current page */
          {
