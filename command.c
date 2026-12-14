@@ -6780,31 +6780,34 @@ static const char *command_memory_map_problem(
    size_t at[2];
    unsigned k;
 
-   if (!d->select && (!d->len || (d->len & (d->len - 1))))
-      return "malformed: no select, and a length that is not a power "
-         "of two";
-   if (d->select && (d->start & ~d->select))
-      return "malformed: start has bits outside select";
+   /* A map the frontend could not prepare is no problem by itself: a
+    * region is marked only where its own addresses do not read from
+    * it. */
    if (!d->len)
-      return NULL;
+      return "malformed: no length";
    /* the last address is start + len - 1 only where no bit between is
     * left out */
    at[0] = d->start;
    at[1] = d->disconnect ? d->start : d->start + d->len - 1;
    for (k = 0; k < 2; k++)
    {
-      size_t off;
+      size_t off = 0;
       const struct retro_memory_descriptor *f;
       char a[24], b[24];
       if ((at[k] >> 16) >> 16)
          continue;
       f = memdesc_find(mmap->descriptors, mmap->num_descriptors,
             at[k], &off);
-      if (!f || f >= d)
+      if (f == d && off == at[k] - d->start)
          continue;
       command_hex(a, at[k]);
-      command_hex(b, f->start);
-      snprintf(s, len, "hidden: %s reads region %s", a, b);
+      if (f && f != d)
+      {
+         command_hex(b, f->start);
+         snprintf(s, len, "hidden: %s reads region %s", a, b);
+      }
+      else
+         snprintf(s, len, "malformed: %s does not read from it", a);
       return s;
    }
    return NULL;

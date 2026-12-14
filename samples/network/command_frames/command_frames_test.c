@@ -829,32 +829,43 @@ int main(int argc, char **argv)
       CHECK(!strcmp(reply,"RUN_FRAMES 1\none\t1003\t51\ntwo\t1002\t34\n"));
       /* GET_MEMORY_MAP says which regions are not to be trusted as
        * listed: a mirror whose select leaves the high bits out answers
-       * for the region above it, and a region with no select and a
-       * length that is no power of two is one the frontend cannot
-       * prepare. The masks are cut to 32 bits. */
+       * for the region above it, and a region longer than its select
+       * allows cannot be read to its end. One the frontend could not
+       * prepare, with start bits outside its select, is not marked
+       * while its addresses still read from it. The masks are cut to
+       * 32 bits. */
       {
-         static uint8_t low[16], high[16], odd[24];
-         struct retro_memory_descriptor bad[3];
+         static uint8_t low[16], high[16], odd[24], nta[16];
+         struct retro_memory_descriptor bad[4];
          struct retro_memory_map bmap;
+         static const char want[] =
+            "0\t10\tf0\tffffff00\tsystem\trw\tlittle\t\n"
+            "80000000\t10\tfffffff0\t0\tvideo\trw\tlittle\tVRAM\t"
+            "hidden: 80000000 reads region 0\n"
+            "4010\t18\tfffffff8\t0\tother\trw\tlittle\t\t"
+            "malformed: 4027 does not read from it\n"
+            "80002010\t10\t80000000\t80000000\tother\trw\tlittle\t"
+            "NTARAM\n";
          memset(bad,0,sizeof(bad));
          bad[0].ptr=low; bad[0].len=sizeof(low); bad[0].select=0xF0;
          bad[0].flags=RETRO_MEMDESC_SYSTEM_RAM;
          bad[1].ptr=high; bad[1].len=sizeof(high);
          bad[1].start=0x80000000; bad[1].select=~(size_t)0xF;
          bad[1].flags=RETRO_MEMDESC_VIDEO_RAM; bad[1].addrspace="VRAM";
-         bad[2].ptr=odd; bad[2].len=sizeof(odd); bad[2].start=0x4000;
-         bmap.descriptors=bad; bmap.num_descriptors=3;
+         bad[2].ptr=odd; bad[2].len=sizeof(odd); bad[2].start=0x4010;
+         bad[2].select=~(size_t)0x7;
+         bad[3].ptr=nta; bad[3].len=sizeof(nta); bad[3].start=0x80002010;
+         bad[3].select=0x80000000; bad[3].disconnect=0x80000000;
+         bad[3].addrspace="NTARAM";
+         bmap.descriptors=bad; bmap.num_descriptors=4;
          CHECK(runloop_environment_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS,&bmap));
          reply[0]=0;
-         CHECK(command_get_memory_map(&cmd,"")
-               && !strncmp(reply,"0\t10\tf0\tffffff00\tsystem\trw\tlittle\t\n"
-                  "80000000\t10\tfffffff0\t0\tvideo\trw\tlittle\tVRAM\t"
-                  "hidden: 80000000 reads region 0\n"
-                  "4000\t18\t0\t0\tother\trw\tlittle\t\tmalformed: ",
-                  strlen("0\t10\tf0\tffffff00\tsystem\trw\tlittle\t\n"
-                  "80000000\t10\tfffffff0\t0\tvideo\trw\tlittle\tVRAM\t"
-                  "hidden: 80000000 reads region 0\n"
-                  "4000\t18\t0\t0\tother\trw\tlittle\t\tmalformed: ")));
+         CHECK(command_get_memory_map(&cmd,"") && !strcmp(reply,want));
+         nta[3]=0x5a;
+         reply[0]=0;
+         CHECK(command_read_memory(&cmd,"80002013 1|on")
+               && !strcmp(reply,"READ_CORE_MEMORY 80002013 5A\n"
+                  "REGION 80002010\nSPACE NTARAM\n"));
          /* and the read says the same of the bytes it gave */
          high[0]=0x77; low[0]=0x11;
          reply[0]=0;
