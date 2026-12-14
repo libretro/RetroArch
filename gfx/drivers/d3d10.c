@@ -6532,6 +6532,8 @@ static DXGI_FORMAT d3d10_dxgi_from_gpu_format(enum texture_gpu_format fmt)
       case TEXTURE_GPU_FORMAT_BC1: return DXGI_FORMAT_BC1_UNORM;
       case TEXTURE_GPU_FORMAT_BC2: return DXGI_FORMAT_BC2_UNORM;
       case TEXTURE_GPU_FORMAT_BC3: return DXGI_FORMAT_BC3_UNORM;
+      case TEXTURE_GPU_FORMAT_BC4: return DXGI_FORMAT_BC4_UNORM;
+      case TEXTURE_GPU_FORMAT_BC5: return DXGI_FORMAT_BC5_UNORM;
       /* BC7/BPTC is a Direct3D 11 format; 10.1 has no BC7, so it is not
        * advertised here and BC7 assets take the CPU-decode fallback. */
       default:                     break;
@@ -6570,7 +6572,8 @@ static uintptr_t d3d10_gfx_load_texture_compressed(void* video_data,
    dxgi = d3d10_dxgi_from_gpu_format(tc->format);
    if (dxgi == DXGI_FORMAT_UNKNOWN)
       return 0;
-   if (tc->format == TEXTURE_GPU_FORMAT_BC1)
+   if (     tc->format == TEXTURE_GPU_FORMAT_BC1
+         || tc->format == TEXTURE_GPU_FORMAT_BC4)
       block_bytes = 8;
 
    if (!(texture = (d3d10_texture_t*)calloc(1, sizeof(*texture))))

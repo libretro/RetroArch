@@ -20149,6 +20149,8 @@ static bool vulkan_gpu_format_to_vk(enum texture_gpu_format f, VkFormat *out)
       case TEXTURE_GPU_FORMAT_BC2: *out = VK_FORMAT_BC2_UNORM_BLOCK;      return true;
       case TEXTURE_GPU_FORMAT_BC3: *out = VK_FORMAT_BC3_UNORM_BLOCK;      return true;
       case TEXTURE_GPU_FORMAT_BC7: *out = VK_FORMAT_BC7_UNORM_BLOCK;      return true;
+      case TEXTURE_GPU_FORMAT_BC4: *out = VK_FORMAT_BC4_UNORM_BLOCK;      return true;
+      case TEXTURE_GPU_FORMAT_BC5: *out = VK_FORMAT_BC5_UNORM_BLOCK;      return true;
       default: break;
    }
    return false;

@@ -9438,6 +9438,9 @@ static void *gl2_init(const video_info_t *video)
       gl->texture_bc_formats |= 1u << TEXTURE_GPU_FORMAT_BC3;
    if (gl_check_capability(GL_CAPS_TEX_BC7))
       gl->texture_bc_formats |= 1u << TEXTURE_GPU_FORMAT_BC7;
+   if (gl_check_capability(GL_CAPS_TEX_BC4))
+      gl->texture_bc_formats |= (1u << TEXTURE_GPU_FORMAT_BC4)
+                              | (1u << TEXTURE_GPU_FORMAT_BC5);
 
    if (!renderchain_gl2_init_first(&gl->renderchain_data))
    {
@@ -10908,6 +10911,12 @@ static uint32_t gl2_get_flags(void *data)
 #ifndef GL_COMPRESSED_RGBA_BPTC_UNORM
 #define GL_COMPRESSED_RGBA_BPTC_UNORM 0x8E8C
 #endif
+#ifndef GL_COMPRESSED_RED_RGTC1
+#define GL_COMPRESSED_RED_RGTC1 0x8DBB
+#endif
+#ifndef GL_COMPRESSED_RG_RGTC2
+#define GL_COMPRESSED_RG_RGTC2 0x8DBD
+#endif
 
 static GLenum gl2_gpu_format(enum texture_gpu_format fmt)
 {
@@ -10917,6 +10926,8 @@ static GLenum gl2_gpu_format(enum texture_gpu_format fmt)
       case TEXTURE_GPU_FORMAT_BC2: return GL_COMPRESSED_RGBA_S3TC_DXT3_EXT;
       case TEXTURE_GPU_FORMAT_BC3: return GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
       case TEXTURE_GPU_FORMAT_BC7: return GL_COMPRESSED_RGBA_BPTC_UNORM;
+      case TEXTURE_GPU_FORMAT_BC4: return GL_COMPRESSED_RED_RGTC1;
+      case TEXTURE_GPU_FORMAT_BC5: return GL_COMPRESSED_RG_RGTC2;
       default:                     break;
    }
    return 0;
@@ -10962,6 +10973,8 @@ static bool gl2_supports_texture_format(void *data,
       case TEXTURE_GPU_FORMAT_BC2:
       case TEXTURE_GPU_FORMAT_BC3:
       case TEXTURE_GPU_FORMAT_BC7:
+      case TEXTURE_GPU_FORMAT_BC4:
+      case TEXTURE_GPU_FORMAT_BC5:
          return gl && (gl->texture_bc_formats & (1u << fmt));
       default:
          break;

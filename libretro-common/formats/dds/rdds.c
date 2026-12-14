@@ -2841,6 +2841,11 @@ bool rdds_get_gpu_layout(rdds_t *rdds, size_t len, struct image_gpu_layout *out)
       case RDDS_FMT_BC1: gfmt = TEXTURE_GPU_FORMAT_BC1; block_size = 8;  break;
       case RDDS_FMT_BC2: gfmt = TEXTURE_GPU_FORMAT_BC2; block_size = 16; break;
       case RDDS_FMT_BC3: gfmt = TEXTURE_GPU_FORMAT_BC3; block_size = 16; break;
+      /* Sampled as (R,0,0,1) / (R,G,0,1), which is what the CPU decode
+       * shows.  BC4S/BC5S stay on the CPU: a SNORM texture samples
+       * -1..1, not the value + 128 the decoder shows. */
+      case RDDS_FMT_BC4: gfmt = TEXTURE_GPU_FORMAT_BC4; block_size = 8;  break;
+      case RDDS_FMT_BC5: gfmt = TEXTURE_GPU_FORMAT_BC5; block_size = 16; break;
       case RDDS_FMT_BC7: gfmt = TEXTURE_GPU_FORMAT_BC7; block_size = 16; break;
       default:
          return false;

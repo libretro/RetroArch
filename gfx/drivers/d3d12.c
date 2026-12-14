@@ -16052,6 +16052,8 @@ static DXGI_FORMAT d3d12_dxgi_from_gpu_format(enum texture_gpu_format fmt)
       case TEXTURE_GPU_FORMAT_BC1: return DXGI_FORMAT_BC1_UNORM;
       case TEXTURE_GPU_FORMAT_BC2: return DXGI_FORMAT_BC2_UNORM;
       case TEXTURE_GPU_FORMAT_BC3: return DXGI_FORMAT_BC3_UNORM;
+      case TEXTURE_GPU_FORMAT_BC4: return DXGI_FORMAT_BC4_UNORM;
+      case TEXTURE_GPU_FORMAT_BC5: return DXGI_FORMAT_BC5_UNORM;
       case TEXTURE_GPU_FORMAT_BC7: return DXGI_FORMAT_BC7_UNORM;
       default:                     break;
    }
@@ -16123,7 +16125,8 @@ static uintptr_t d3d12_gfx_load_texture_compressed_internal(
    dxgi = d3d12_dxgi_from_gpu_format(tc->format);
    if (dxgi == DXGI_FORMAT_UNKNOWN)
       return 0;
-   if (tc->format == TEXTURE_GPU_FORMAT_BC1)
+   if (     tc->format == TEXTURE_GPU_FORMAT_BC1
+         || tc->format == TEXTURE_GPU_FORMAT_BC4)
       block_bytes = 8;
    device = d3d12->device;
 

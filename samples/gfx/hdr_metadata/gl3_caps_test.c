@@ -65,6 +65,11 @@ int main(void)
    CHECK(!gl3_supports_texture_format(&gl, TEXTURE_GPU_FORMAT_YUV420));
    CHECK(gl3_supports_texture_format(&gl, TEXTURE_GPU_FORMAT_BC1));
    CHECK(!gl3_supports_texture_format(&gl, TEXTURE_GPU_FORMAT_BC7));
+   CHECK(!gl3_supports_texture_format(&gl, TEXTURE_GPU_FORMAT_BC4));
+   gl.texture_bc_formats |= (1u << TEXTURE_GPU_FORMAT_BC4)
+                          | (1u << TEXTURE_GPU_FORMAT_BC5);
+   CHECK(gl3_supports_texture_format(&gl, TEXTURE_GPU_FORMAT_BC4));
+   CHECK(gl3_supports_texture_format(&gl, TEXTURE_GPU_FORMAT_BC5));
    worker = sthread_create(rebuild, &gl);
    CHECK(worker);
    for (i = 0; i < 200000; i++)

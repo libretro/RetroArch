@@ -3308,6 +3308,10 @@ static bool gx2_bc_to_format(enum texture_gpu_format fmt,
          *out = GX2_SURFACE_FORMAT_UNORM_BC2; *block_bytes = 16; return true;
       case TEXTURE_GPU_FORMAT_BC3:
          *out = GX2_SURFACE_FORMAT_UNORM_BC3; *block_bytes = 16; return true;
+      case TEXTURE_GPU_FORMAT_BC4:
+         *out = GX2_SURFACE_FORMAT_UNORM_BC4; *block_bytes = 8;  return true;
+      case TEXTURE_GPU_FORMAT_BC5:
+         *out = GX2_SURFACE_FORMAT_UNORM_BC5; *block_bytes = 16; return true;
       default:
          break;
    }
@@ -3354,7 +3358,13 @@ static uintptr_t gx2_load_texture_compressed(void *video_data,
    texture->surface.tileMode = GX2_TILE_MODE_LINEAR_ALIGNED;
    texture->surface.format   = f;
    texture->viewNumSlices    = 1;
-   texture->compMap          = GX2_COMP_SEL(_R, _G, _B, _A);
+   /* BC4/BC5 store only R / RG: missing channels read 0, alpha 1 */
+   if (tc->format == TEXTURE_GPU_FORMAT_BC4)
+      texture->compMap       = GX2_COMP_SEL(_R, _0, _0, _1);
+   else if (tc->format == TEXTURE_GPU_FORMAT_BC5)
+      texture->compMap       = GX2_COMP_SEL(_R, _G, _0, _1);
+   else
+      texture->compMap       = GX2_COMP_SEL(_R, _G, _B, _A);
 
    GX2CalcSurfaceSizeAndAlignment(&texture->surface);
    GX2InitTextureRegs(texture);

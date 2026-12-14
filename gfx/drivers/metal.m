@@ -3253,6 +3253,8 @@ static void buffer_chain_discard(buffer_chain_t *chain);
       case TEXTURE_GPU_FORMAT_BC2: pf = MTLPixelFormatBC2_RGBA;                     break;
       case TEXTURE_GPU_FORMAT_BC3: pf = MTLPixelFormatBC3_RGBA;                     break;
       case TEXTURE_GPU_FORMAT_BC7: pf = MTLPixelFormatBC7_RGBAUnorm;                break;
+      case TEXTURE_GPU_FORMAT_BC4: pf = MTLPixelFormatBC4_RUnorm;  block_bytes = 8; break;
+      case TEXTURE_GPU_FORMAT_BC5: pf = MTLPixelFormatBC5_RGUnorm;                  break;
       default:                     return nil;
    }
 
@@ -11310,6 +11312,8 @@ static bool metal_supports_texture_format(void *video_data,
       case TEXTURE_GPU_FORMAT_BC2:
       case TEXTURE_GPU_FORMAT_BC3:
       case TEXTURE_GPU_FORMAT_BC7:
+      case TEXTURE_GPU_FORMAT_BC4:
+      case TEXTURE_GPU_FORMAT_BC5:
          break;
       default:
          return false;
