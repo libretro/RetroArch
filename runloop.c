@@ -8781,57 +8781,19 @@ static struct runloop_slot_date_cache
    char     text[71];
 } runloop_slot_date_cache;
 
-/* Appends ": <date>" holding the slot's save state modification time,
- * in the menu's date/time style; appends nothing for an empty slot.
- * A time-only style still gets the date, which is what tells slots
- * apart. */
-VIDEO_NOINLINE size_t runloop_state_slot_append_date(
-      char *s, size_t len, const char *name_savestate, int state_slot,
-      const settings_t *settings)
+/* Writes ": <date>", @path's modification time in the menu's
+ * date/time style, at @s; nothing (and 0) when there is no file or no
+ * room. A time-only style still gets the date, which is what tells
+ * slots apart. */
+size_t runloop_state_path_append_date(char *s, size_t len,
+      const char *path, const settings_t *settings)
 {
-   struct runloop_slot_date_cache *cache = &runloop_slot_date_cache;
-   char path[PATH_MAX_LENGTH];
    struct tm tm_;
    int64_t mtime;
    time_t t;
    size_t _len;
-   int files_gen      = retro_atomic_load_acquire_int(
-         &runloop_savestate_files_gen);
-   uint32_t name_hash = 5381;
-   uint32_t style_key = 0;
-   const char *c;
 
-   for (c = name_savestate; c && *c; c++)
-      name_hash = name_hash * 33 + (uint8_t)*c;
-#ifdef HAVE_MENU
-   style_key = settings->uints.menu_timedate_style
-      | (settings->uints.menu_timedate_date_separator << 16);
-#else
-   (void)settings;
-#endif
-
-   if (     cache->valid
-         && cache->files_gen == files_gen
-         && cache->slot      == state_slot
-         && cache->name_hash == name_hash
-         && cache->style_key == style_key)
-   {
-      if (!cache->len || len <= cache->len)
-         return 0;
-      memcpy(s, cache->text, cache->len + 1);
-      return cache->len;
-   }
-
-   cache->valid     = true;
-   cache->files_gen = files_gen;
-   cache->slot      = state_slot;
-   cache->name_hash = name_hash;
-   cache->style_key = style_key;
-   cache->len       = 0;
-
-   if (     !runloop_savestate_name_slot_path(path, sizeof(path),
-               name_savestate, state_slot)
-         || !path_get_mtime(path, &mtime))
+   if (len < 4 || !path_get_mtime(path, &mtime))
       return 0;
 
    t = (time_t)mtime;
@@ -8858,22 +8820,66 @@ VIDEO_NOINLINE size_t runloop_state_slot_append_date(
          default:
             break;
       }
-      /* Formatted where it is kept: no staging buffer */
-      _len = menu_timedate_format(cache->text + 2, sizeof(cache->text) - 2,
+      /* Formatted where it is wanted: no staging buffer */
+      _len = menu_timedate_format(s + 2, len - 2,
             style, settings->uints.menu_timedate_date_separator, &tm_);
    }
 #else
-   _len = strftime(cache->text + 2, sizeof(cache->text) - 2,
-         "%Y-%m-%d %H:%M:%S", &tm_);
+   (void)settings;
+   _len = strftime(s + 2, len - 2, "%Y-%m-%d %H:%M:%S", &tm_);
 #endif
 
-   if (!_len || _len + 2 >= sizeof(cache->text))
+   if (!_len || _len + 2 >= len)
+   {
+      *s = '\0';
       return 0;
-   cache->text[0] = ':';
-   cache->text[1] = ' ';
-   cache->len     = (uint8_t)(_len + 2);
+   }
+   s[0] = ':';
+   s[1] = ' ';
+   return _len + 2;
+}
 
-   if (len <= cache->len)
+/* Appends ": <date>" holding the slot's save state modification time;
+ * appends nothing for an empty slot. Kept: see the cache above. */
+VIDEO_NOINLINE size_t runloop_state_slot_append_date(
+      char *s, size_t len, const char *name_savestate, int state_slot,
+      const settings_t *settings)
+{
+   struct runloop_slot_date_cache *cache = &runloop_slot_date_cache;
+   char path[PATH_MAX_LENGTH];
+   int files_gen      = retro_atomic_load_acquire_int(
+         &runloop_savestate_files_gen);
+   uint32_t name_hash = 5381;
+   uint32_t style_key = 0;
+   const char *c;
+
+   for (c = name_savestate; c && *c; c++)
+      name_hash = name_hash * 33 + (uint8_t)*c;
+#ifdef HAVE_MENU
+   style_key = settings->uints.menu_timedate_style
+      | (settings->uints.menu_timedate_date_separator << 16);
+#endif
+
+   if (     !cache->valid
+         || cache->files_gen != files_gen
+         || cache->slot      != state_slot
+         || cache->name_hash != name_hash
+         || cache->style_key != style_key)
+   {
+      cache->valid     = true;
+      cache->files_gen = files_gen;
+      cache->slot      = state_slot;
+      cache->name_hash = name_hash;
+      cache->style_key = style_key;
+      cache->text[0]   = '\0';
+      cache->len       = (uint8_t)(runloop_savestate_name_slot_path(
+               path, sizeof(path), name_savestate, state_slot)
+         ? runloop_state_path_append_date(cache->text,
+               sizeof(cache->text), path, settings)
+         : 0);
+   }
+
+   if (!cache->len || len <= cache->len)
       return 0;
    memcpy(s, cache->text, cache->len + 1);
    return cache->len;

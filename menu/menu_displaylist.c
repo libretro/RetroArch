@@ -19360,20 +19360,41 @@ static bool menu_displaylist_ctl_internal(
                {
                   int i;
                   int i_max = count = settings->uints.savestate_slot_size;
+                  /* The state name is written once; each slot writes
+                   * only its suffix after it, and its date straight
+                   * into the row's text */
+                  char path[PATH_MAX_LENGTH];
+                  size_t base_len = runloop_savestate_name_slot_path(path,
+                        sizeof(path), runloop_st->name.savestate, 0);
 
                   for (i = -1; i < i_max; i++)
                   {
                      size_t _len;
-                     char val[32];
+                     char val[80];
 
                      if (i < 0)
+                     {
                         _len = strlcpy_lit(val, "Auto", sizeof(val));
+                        if (base_len)
+                           strlcpy(path + base_len, ".auto",
+                                 sizeof(path) - base_len);
+                     }
                      else
+                     {
                         _len = snprintf(val, sizeof(val), "#%d", i);
+                        if (base_len)
+                        {
+                           if (i > 0)
+                              snprintf(path + base_len,
+                                    sizeof(path) - base_len, "%d", i);
+                           else
+                              path[base_len] = '\0';
+                        }
+                     }
 
-                     runloop_state_slot_append_date(val + _len, sizeof(val) - _len,
-                           runloop_st->name.savestate,
-                           i, settings);
+                     if (base_len)
+                        runloop_state_path_append_date(val + _len,
+                              sizeof(val) - _len, path, settings);
 
                      menu_entries_append(info->list,
                            val,

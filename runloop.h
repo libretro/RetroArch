@@ -160,6 +160,11 @@ size_t runloop_state_slot_append_date(
       char *s, size_t len, const char *name_savestate, int state_slot,
       const settings_t *settings);
 
+/* Writes ": <date>", the modification time of the state at @path, at
+ * @s; nothing and 0 when there is no file. Not kept: for a list. */
+size_t runloop_state_path_append_date(char *s, size_t len,
+      const char *path, const settings_t *settings);
+
 /* A save state file was written or deleted: the dates
  * runloop_state_slot_append_date() keeps are read again. Any thread. */
 void runloop_savestate_files_changed(void);
