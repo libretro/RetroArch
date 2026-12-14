@@ -21160,6 +21160,28 @@ INPUT_NOINLINE static void input_enabler_tap_frame(
    input_core_read_gate_set(input_st);
 }
 
+#ifdef HAVE_MENU
+/* @id is down this frame and is held back, as a control held across a
+ * transition is (input_driver_hold_bits()), until it is let go. It is
+ * marked down in @bits so the hold, whatever its phase, takes it out of
+ * this frame as well. */
+static void input_driver_hold_control(input_driver_state_t *input_st,
+      input_bits_t *bits, unsigned id)
+{
+   unsigned phase = input_st->held_bits_phase & INPUT_HELD_PHASE;
+   BIT256_SET_PTR(bits, id);
+   if (!phase)
+   {
+      BIT256_CLEAR_ALL(input_st->held_bits);
+      phase = 2;
+   }
+   if (phase == 2)
+      BIT256_SET(input_st->held_bits, id);
+   input_st->held_bits_phase = (uint8_t)(phase
+         | (input_st->held_bits_phase & ~INPUT_HELD_PHASE));
+}
+#endif
+
 void input_driver_collect_system_input(input_driver_state_t *input_st,
       settings_t *settings, input_bits_t *current_bits)
 {
@@ -21430,14 +21452,14 @@ void input_driver_collect_system_input(input_driver_state_t *input_st,
                      0,
                      RETRO_DEVICE_KEYBOARD, 0, ids[i][0]))
             {
-               /* Wait for release when closing dialogs with Escape,
-                * otherwise quit hotkey will also get triggered */
+               /* Escape answers the dialog and is the dialog's alone:
+                * when it is also the quit key, quit is held back until
+                * Escape is let go, past the frame the dialog closes. */
                if (ids[i][0] == RETROK_ESCAPE && ids[19][1] != RARCH_BIND_LIST_END_NULL)
                {
-                  input_st->flags |= INP_FLAG_WAIT_INPUT_RELEASE;
-                  /* Escape answers this dialog, even if an unrelated
-                   * controller button keeps the release wait armed. */
-                  BIT256_CLEAR_PTR(current_bits, RARCH_QUIT_KEY);
+                  if (ids[14][0] == RETROK_ESCAPE)
+                     input_driver_hold_control(input_st, current_bits,
+                           RARCH_QUIT_KEY);
                   if (ids[i][1] == RARCH_QUIT_KEY)
                      continue;
                }

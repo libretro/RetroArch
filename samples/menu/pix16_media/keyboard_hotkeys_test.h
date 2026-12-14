@@ -68,10 +68,39 @@ static void pix16_escape_test(void)
       input_driver_poll();
       BIT256_CLEAR_ALL(bits);
       input_driver_collect_system_input(input, config_get_ptr(), &bits);
+      /* as the runloop takes it: through the hold */
+      input_driver_hold_bits(&bits);
       CHECK("dialog Escape does not become Quit", !BIT256_GET(bits, RARCH_QUIT_KEY));
+      CHECK("dialog Escape still cancels the dialog", BIT256_GET(bits,
+            config_get_ptr()->bools.input_menu_swap_ok_cancel_buttons
+            ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B));
       menu->menu_state_text = saved_text;
       test_escape_direct = test_escape_down = false;
       for (i = 0; i < 3; i++) runloop_iterate();
+      /* The Escape that closes a dialog is only the dialog's: held on
+       * after the dialog has gone, it neither quits nor counts as the
+       * first of the two presses confirm_quit asks for. The menu's
+       * iterate clears the text, which is the dialog closing. */
+      test_escape_direct = true;
+      config_get_ptr()->bools.confirm_quit = false;
+      menu->menu_state_text = "Escape closes this dialog";
+      test_escape_down = true;
+      CHECK("dialog Escape closes the dialog", runloop_iterate() != -1);
+      menu->menu_state_text = saved_text;
+      for (i = 0; i < 4; i++)
+         CHECK("dialog Escape held on does not quit", runloop_iterate() != -1);
+      test_escape_down = false;
+      for (i = 0; i < 3; i++) runloop_iterate();
+      config_get_ptr()->bools.confirm_quit = true;
+      menu->menu_state_text = "Escape closes this dialog";
+      test_escape_down = true;
+      runloop_iterate();
+      menu->menu_state_text = saved_text;
+      for (i = 0; i < 4; i++) runloop_iterate();
+      test_escape_down = false;
+      for (i = 0; i < 3; i++) runloop_iterate();
+      config_get_ptr()->bools.confirm_quit = false;
+      test_escape_direct = false;
    }
    test_escape_down = true;
    input_driver_poll();
