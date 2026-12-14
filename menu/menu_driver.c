@@ -10297,6 +10297,40 @@ bool menu_input_dialog_start(menu_input_ctx_line_t *line)
    return true;
 }
 
+const char *menu_entries_selection_label(size_t i)
+{
+   struct menu_state *menu_st = &menu_driver_state;
+   file_list_t *selection_buf = MENU_ENTRIES_GET_SELECTION_BUF_PTR_INTERNAL(menu_st, 0);
+   if (!selection_buf || i >= selection_buf->size)
+      return NULL;
+   return selection_buf->list[i].label;
+}
+
+int menu_savestate_row_slot(size_t i, int current_slot,
+      bool *slot_dropdown)
+{
+   const char *label = menu_entries_selection_label(i);
+
+   *slot_dropdown    = false;
+   if (!label || !*label)
+      return MENU_SAVESTATE_ROW_NONE;
+
+   /* A dropdown lists Auto first, then slot 0 on */
+   if (     string_to_unsigned(label) == MENU_ENUM_LABEL_STATE_SLOT
+         || string_is_equal(label, MENU_ENUM_LABEL_STATE_SLOT_RUN_STR))
+   {
+      *slot_dropdown = true;
+      return (int)i - 1;
+   }
+
+   if (     string_is_equal(label, MENU_ENUM_LABEL_STATE_SLOT_STR)
+         || string_is_equal(label, MENU_ENUM_LABEL_LOAD_STATE_STR)
+         || string_is_equal(label, MENU_ENUM_LABEL_SAVE_STATE_STR))
+      return current_slot;
+
+   return MENU_SAVESTATE_ROW_NONE;
+}
+
 size_t menu_update_fullscreen_thumbnail_label(
       char *s, size_t len,
       bool is_quick_menu, const char *title)

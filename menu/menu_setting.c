@@ -5195,15 +5195,12 @@ static int setting_uint_action_right_video_openxr_refresh_rate(
 static size_t setting_get_string_representation_state_slot(
       rarch_setting_t *setting, char *s, size_t len)
 {
-   menu_entry_t entry;
-
    if (!setting)
       return 0;
 
-   MENU_ENTRY_INITIALIZE(entry);
-   entry.flags |= MENU_ENTRY_FLAG_LABEL_ENABLED;
-   menu_entry_get(&entry, 0, 0, NULL, true);
-   if (!string_is_equal(entry.label, MENU_ENUM_LABEL_STATE_SLOT_STR))
+   /* Drawn every frame: the first row's label is read in place */
+   if (!string_is_equal(menu_entries_selection_label(0),
+            MENU_ENUM_LABEL_STATE_SLOT_STR))
    {
       size_t _len = 0;
       if (*setting->value.target.integer == -1)

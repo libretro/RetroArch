@@ -2539,89 +2539,49 @@ static void materialui_update_fullscreen_thumbnail_label(
 
 static void materialui_update_savestate_thumbnail_path(void *data, unsigned i)
 {
-   /* Off the frame: two paths and a menu_entry_t came to 8008 bytes
-    * where this tree allows four thousand. This runs when the selection
-    * moves, not every frame, so one allocation costs less than the
-    * frame did. */
-   struct savestate_thumb_scratch
-   {
-      menu_entry_t entry;
-      char old_path[PATH_MAX_LENGTH];
-      char path[PATH_MAX_LENGTH];
-   } *scratch;
+   /* Off the frame: a path is over this tree's four thousand bytes
+    * of stack. This runs when the selection moves, not every frame.
+    * The row's label is read in place, and the old path is compared
+    * where it is kept, so nothing else is copied. */
    settings_t *settings     = config_get_ptr();
    materialui_handle_t *mui = (materialui_handle_t*)data;
-   bool savestate_thumbnail;
-   char *old_path;
-
-   if (!(scratch = (struct savestate_thumb_scratch*)malloc(sizeof(*scratch))))
-      return;
-   old_path = scratch->old_path;
+   bool force               = (i & MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD) ? true : false;
+   bool slot_dropdown;
+   int state_slot;
+   char *path;
 
    if (!mui)
-      { free(scratch); return; }
-   savestate_thumbnail      = settings->bools.savestate_thumbnail_enable;
+      return;
 
-   /* Snapshot the current path before clearing it, so we can detect
-    * whether the resolved path actually changed and only then reset
-    * the thumbnail.  A stack buffer is sufficient (the field it
-    * mirrors is itself a fixed-size char array) and avoids the leak
-    * + potential NULL-deref of the previous strdup-before-NULL-check
-    * construction. */
-   strlcpy(old_path, mui->savestate_thumbnail_file_path, PATH_MAX_LENGTH);
+   i &= ~MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD;
 
-   mui->savestate_thumbnail_file_path[0] = '\0';
-
-   /* A forced reload: no old path matches */
-   if (i & MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD)
+   if (     !settings->bools.savestate_thumbnail_enable
+         || (state_slot = menu_savestate_row_slot(i,
+               settings->ints.state_slot, &slot_dropdown))
+               == MENU_SAVESTATE_ROW_NONE
+         || !(path = (char*)malloc(PATH_MAX_LENGTH)))
    {
-      i          &= ~MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD;
-      old_path[0] = '\0';
+      mui->savestate_thumbnail_file_path[0] = '\0';
+      return;
    }
 
-   if (savestate_thumbnail)
+   gfx_savestate_thumbnail_get_path(path, PATH_MAX_LENGTH,
+         runloop_state_get_ptr()->name.savestate, state_slot);
+
+   /* Must let invalid be empty here as opposed to other drivers
+    * in order to see the missing image placeholder in normal list */
+   if (!path_is_valid(path))
+      path[0] = '\0';
+
+   if (force || !string_is_equal(path, mui->savestate_thumbnail_file_path))
    {
-      menu_entry_t *entry = &scratch->entry;
-
-      MENU_ENTRY_INITIALIZE((*entry));
-      entry->flags |= MENU_ENTRY_FLAG_LABEL_ENABLED;
-      menu_entry_get(entry, 0, i, NULL, true);
-
-      if (*entry->label)
-      {
-         unsigned _state_slot = string_to_unsigned(entry->label);
-         if (     _state_slot == MENU_ENUM_LABEL_STATE_SLOT
-               || string_is_equal(entry->label, MENU_ENUM_LABEL_STATE_SLOT_RUN_STR)
-               || string_is_equal(entry->label, MENU_ENUM_LABEL_STATE_SLOT_STR)
-               || string_is_equal(entry->label, MENU_ENUM_LABEL_LOAD_STATE_STR)
-               || string_is_equal(entry->label, MENU_ENUM_LABEL_SAVE_STATE_STR))
-         {
-            char *path                  = scratch->path;
-            runloop_state_t *runloop_st = runloop_state_get_ptr();
-            int state_slot              = settings->ints.state_slot;
-
-            /* State slot dropdown */
-            if (     _state_slot == MENU_ENUM_LABEL_STATE_SLOT
-                  || string_is_equal(entry->label, MENU_ENUM_LABEL_STATE_SLOT_RUN_STR))
-               state_slot    = i - 1;
-
-            gfx_savestate_thumbnail_get_path(path, PATH_MAX_LENGTH,
-                  runloop_st->name.savestate, state_slot);
-
-            /* Must let invalid be empty here as opposed to other drivers
-             * in order to see the missing image placeholder in normal list */
-            if (path_is_valid(path))
-               strlcpy(mui->savestate_thumbnail_file_path, path,
-                     sizeof(mui->savestate_thumbnail_file_path));
-
-            if (!string_is_equal(old_path, mui->savestate_thumbnail_file_path))
-               gfx_thumbnail_reset(&mui->thumbnails.savestate);
-
-            materialui_update_fullscreen_thumbnail_label(mui);
-         }
-      }
+      strlcpy(mui->savestate_thumbnail_file_path, path,
+            sizeof(mui->savestate_thumbnail_file_path));
+      gfx_thumbnail_reset(&mui->thumbnails.savestate);
    }
-   free(scratch);
+   free(path);
+
+   materialui_update_fullscreen_thumbnail_label(mui);
 }
 
 static void materialui_update_savestate_thumbnail_image(void *data)
@@ -6835,31 +6795,23 @@ static void materialui_render_selected_entry_aux_playlist_desktop(
    }
 }
 
-static bool materialui_is_savestate_list(materialui_handle_t *mui)
+/* Whether the selected row shows a save state thumbnail: the State
+ * Slot, Save State and Load State rows, or a slot dropdown's row.
+ * Asked while drawing, so the row's label is read in place. */
+static bool materialui_selection_has_savestate(void)
 {
-   struct menu_state *menu_st         = menu_state_get_ptr();
-   menu_entry_t entry;
-   MENU_ENTRY_INITIALIZE(entry);
-   entry.flags |= MENU_ENTRY_FLAG_LABEL_ENABLED;
-   menu_entry_get(&entry, 0, menu_st->selection_ptr, NULL, true);
-   return
-         (  string_is_equal(entry.label, MENU_ENUM_LABEL_STATE_SLOT_STR)
-         || string_is_equal(entry.label, MENU_ENUM_LABEL_LOAD_STATE_STR)
-         || string_is_equal(entry.label, MENU_ENUM_LABEL_SAVE_STATE_STR)
-         );
+   bool slot_dropdown;
+   return menu_savestate_row_slot(menu_state_get_ptr()->selection_ptr,
+         0, &slot_dropdown) != MENU_SAVESTATE_ROW_NONE;
 }
 
+/* Whether the selected row is a slot dropdown's */
 static bool materialui_is_savestate_slot(materialui_handle_t *mui)
 {
-   struct menu_state *menu_st         = menu_state_get_ptr();
-   menu_entry_t entry;
-   MENU_ENTRY_INITIALIZE(entry);
-   entry.flags |= MENU_ENTRY_FLAG_LABEL_ENABLED;
-   menu_entry_get(&entry, 0, menu_st->selection_ptr, NULL, true);
-   return
-         (  string_to_unsigned(entry.label) == MENU_ENUM_LABEL_STATE_SLOT
-         || string_is_equal(entry.label, MENU_ENUM_LABEL_STATE_SLOT_RUN_STR)
-         );
+   bool slot_dropdown;
+   menu_savestate_row_slot(menu_state_get_ptr()->selection_ptr,
+         0, &slot_dropdown);
+   return slot_dropdown;
 }
 
 /* Used for savestate layout list displays.
@@ -6962,7 +6914,7 @@ static void materialui_render_selected_entry_aux_savestate_list(
    {
       gfx_thumbnail_t *thumbnail = &mui->thumbnails.savestate;
 
-      if (!materialui_is_savestate_slot(mui) && !materialui_is_savestate_list(mui))
+      if (!materialui_selection_has_savestate())
          return;
 
       /* Draw primary */

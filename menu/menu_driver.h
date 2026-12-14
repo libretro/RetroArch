@@ -963,6 +963,20 @@ bool menu_driver_iterate(
 void menu_display_common_image_upload(void *data,
       void *user_data, unsigned type);
 
+/* Row @i's label in the current list, borrowed: valid until the list
+ * changes. NULL past the list's end. */
+const char *menu_entries_selection_label(size_t i);
+
+/* No save state slot belongs to the row */
+#define MENU_SAVESTATE_ROW_NONE (-2)
+
+/* The save state slot whose thumbnail row @i of the current list
+ * shows: @current_slot for the State Slot, Save State and Load State
+ * rows, the row's own slot in a slot dropdown (@slot_dropdown set),
+ * MENU_SAVESTATE_ROW_NONE for any other row. */
+int menu_savestate_row_slot(size_t i, int current_slot,
+      bool *slot_dropdown);
+
 size_t menu_update_fullscreen_thumbnail_label(
       char *s, size_t len,
       bool is_quick_menu, const char *title);

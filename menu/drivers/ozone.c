@@ -4440,35 +4440,22 @@ static bool ozone_is_main_menu_explore(void)
 
 static void ozone_update_savestate_thumbnail_path(void *data, unsigned i)
 {
-   /* Off the frame: two paths and a menu_entry_t came to 8008 bytes
-    * where this tree allows four thousand. This runs when the selection
-    * moves, not every frame, so one allocation costs less than the
-    * frame did. */
-   struct savestate_thumb_scratch
-   {
-      menu_entry_t entry;
-      char old_path[PATH_MAX_LENGTH];
-      char path[PATH_MAX_LENGTH];
-   } *scratch;
+   /* Off the frame: a path is over this tree's four thousand bytes
+    * of stack. This runs when the selection moves, not every frame.
+    * The row's label is read in place, and the old path is compared
+    * where it is kept, so nothing else is copied. */
    settings_t *settings     = config_get_ptr();
    ozone_handle_t *ozone    = (ozone_handle_t*)data;
-   bool savestate_thumbnail;
-   /* Stack-local snapshot of the current path; see materialui (93449d3)
-    * and xmb equivalents for rationale.  Fixes three stacked problems:
-    * null-deref on !data via the strdup-before-guard ordering, leak of
-    * a never-freed heap string assigned to const char *, and needless
-    * heap allocation for a value that lives in a fixed-size
-    * char[PATH_MAX_LENGTH] ivar. */
-   char *old_path;
-
-   if (!(scratch = (struct savestate_thumb_scratch*)malloc(sizeof(*scratch))))
-      return;
-   old_path = scratch->old_path;
+   bool force               = (i & MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD) ? true : false;
+   const char *label;
+   bool slot_dropdown;
+   int state_slot;
+   char *path;
 
    if (!ozone)
-      { free(scratch); return; }
-   savestate_thumbnail = settings->bools.savestate_thumbnail_enable;
-   strlcpy(old_path, ozone->savestate_thumbnail_file_path, PATH_MAX_LENGTH);
+      return;
+
+   i &= ~MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD;
 
    if (ozone->flags2 & OZONE_FLAG2_SELECTION_CORE_IS_VIEWER_REAL)
       ozone->flags2 |=  OZONE_FLAG2_SELECTION_CORE_IS_VIEWER;
@@ -4477,82 +4464,68 @@ static void ozone_update_savestate_thumbnail_path(void *data, unsigned i)
 
    if ((ozone->flags & OZONE_FLAG_SKIP_THUMBNAIL_RESET)
          || menu_media_controls_settings_active(&ozone->media))
-      { free(scratch); return; }
-   ozone->savestate_thumbnail_file_path[0] = '\0';
+      return;
 
    /* Savestate thumbnails are only relevant
     * when viewing the running quick menu or state slots */
    if (!(   ((ozone->flags2 & OZONE_FLAG2_IS_QUICK_MENU) && menu_is_running_quick_menu())
          || (ozone->flags & OZONE_FLAG_IS_STATE_SLOT)))
-      { free(scratch); return; }
-   ozone->flags &= ~OZONE_FLAG_WANT_THUMBNAIL_BAR;
-   ozone->flags &= ~OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE;
+   {
+      ozone->savestate_thumbnail_file_path[0] = '\0';
+      return;
+   }
+   ozone->flags &= ~(OZONE_FLAG_WANT_THUMBNAIL_BAR
+                   | OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE);
 
-   /* A forced reload: no old path matches */
-   if (i & MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD)
+   if (force)
    {
       /* Only Ozone needs prevent populate removed because of the thumbnail bar */
       struct menu_state *menu_st = menu_state_get_ptr();
       menu_st->flags &= ~MENU_ST_FLAG_PREVENT_POPULATE;
-
-      i          &= ~MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD;
-      old_path[0] = '\0';
    }
 
-   if (savestate_thumbnail)
+   label = menu_entries_selection_label(i);
+   if (     !settings->bools.savestate_thumbnail_enable
+         || !label || !*label)
    {
-      menu_entry_t *entry = &scratch->entry;
-
-      MENU_ENTRY_INITIALIZE((*entry));
-      entry->flags |= MENU_ENTRY_FLAG_LABEL_ENABLED;
-      menu_entry_get(entry, 0, i, NULL, true);
-
-      if (*entry->label)
-      {
-         unsigned _state_slot = string_to_unsigned(entry->label);
-         if (     _state_slot == MENU_ENUM_LABEL_STATE_SLOT
-               || string_is_equal(entry->label, MENU_ENUM_LABEL_STATE_SLOT_RUN_STR)
-               || string_is_equal(entry->label, MENU_ENUM_LABEL_STATE_SLOT_STR)
-               || string_is_equal(entry->label, MENU_ENUM_LABEL_LOAD_STATE_STR)
-               || string_is_equal(entry->label, MENU_ENUM_LABEL_SAVE_STATE_STR))
-         {
-            char *path                  = scratch->path;
-            runloop_state_t *runloop_st = runloop_state_get_ptr();
-            int state_slot              = settings->ints.state_slot;
-
-            /* State slot dropdown */
-            if (     _state_slot == MENU_ENUM_LABEL_STATE_SLOT
-                  || string_is_equal(entry->label, MENU_ENUM_LABEL_STATE_SLOT_RUN_STR))
-            {
-               state_slot    = i - 1;
-               ozone->flags |= OZONE_FLAG_IS_STATE_SLOT;
-            }
-
-            gfx_savestate_thumbnail_get_path(path, PATH_MAX_LENGTH,
-                  runloop_st->name.savestate, state_slot);
-
-            strlcpy(ozone->savestate_thumbnail_file_path, path,
-                  sizeof(ozone->savestate_thumbnail_file_path));
-
-            if (!string_is_equal(old_path, ozone->savestate_thumbnail_file_path))
-               gfx_thumbnail_reset(&ozone->thumbnails.savestate);
-
-            ozone->flags |= OZONE_FLAG_WANT_THUMBNAIL_BAR
-                          | OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE;
-
-            menu_update_fullscreen_thumbnail_label(
-                  ozone->fullscreen_thumbnail_label,
-                  sizeof(ozone->fullscreen_thumbnail_label),
-                  (ozone->flags2 & OZONE_FLAG2_IS_QUICK_MENU) ? true : false,
-                  NULL);
-         }
-
-         if (     ((ozone->show_thumbnail_bar) != ((ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR) > 0)
-               && (!(ozone->flags & OZONE_FLAG_PENDING_HIDE_THUMBNAIL_BAR))))
-            ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
-      }
+      ozone->savestate_thumbnail_file_path[0] = '\0';
+      return;
    }
-   free(scratch);
+
+   if (     (state_slot = menu_savestate_row_slot(i,
+               settings->ints.state_slot, &slot_dropdown))
+               != MENU_SAVESTATE_ROW_NONE
+         && (path = (char*)malloc(PATH_MAX_LENGTH)))
+   {
+      if (slot_dropdown)
+         ozone->flags |= OZONE_FLAG_IS_STATE_SLOT;
+
+      gfx_savestate_thumbnail_get_path(path, PATH_MAX_LENGTH,
+            runloop_state_get_ptr()->name.savestate, state_slot);
+
+      if (force || !string_is_equal(path, ozone->savestate_thumbnail_file_path))
+      {
+         strlcpy(ozone->savestate_thumbnail_file_path, path,
+               sizeof(ozone->savestate_thumbnail_file_path));
+         gfx_thumbnail_reset(&ozone->thumbnails.savestate);
+      }
+      free(path);
+
+      ozone->flags |= OZONE_FLAG_WANT_THUMBNAIL_BAR
+                    | OZONE_FLAG_FULLSCREEN_THUMBNAILS_AVAILABLE;
+
+      menu_update_fullscreen_thumbnail_label(
+            ozone->fullscreen_thumbnail_label,
+            sizeof(ozone->fullscreen_thumbnail_label),
+            (ozone->flags2 & OZONE_FLAG2_IS_QUICK_MENU) ? true : false,
+            NULL);
+   }
+   else
+      ozone->savestate_thumbnail_file_path[0] = '\0';
+
+   if (     ((ozone->show_thumbnail_bar) != ((ozone->flags & OZONE_FLAG_WANT_THUMBNAIL_BAR) > 0)
+         && (!(ozone->flags & OZONE_FLAG_PENDING_HIDE_THUMBNAIL_BAR))))
+      ozone->flags |= OZONE_FLAG_NEED_COMPUTE;
 }
 
 static void ozone_update_savestate_thumbnail_image(void *data)

@@ -8974,85 +8974,49 @@ static void rgui_load_current_thumbnails(rgui_t *rgui, struct menu_state *menu_s
 
 static void rgui_update_savestate_thumbnail_path(void *data, unsigned i)
 {
-   /* Off the frame: a path and a menu_entry_t came to 5960 bytes where
-    * this tree allows four thousand. This runs when the selection
-    * moves, not every frame, so one allocation costs less than the
-    * frame did. */
-   struct rgui_savestate_thumb_scratch
-   {
-      menu_entry_t entry;
-      char old_path[PATH_MAX_LENGTH];
-      char path[PATH_MAX_LENGTH];
-   } *scratch;
+   /* Off the frame: a path is over this tree's four thousand bytes
+    * of stack. This runs when the selection moves, not every frame.
+    * The row's label is read in place, and the old path is compared
+    * where it is kept, so nothing else is copied. */
    settings_t *settings     = config_get_ptr();
    rgui_t *rgui             = (rgui_t*)data;
-   bool savestate_thumbnail;
-   char *old_path;
-
-   if (!(scratch = (struct rgui_savestate_thumb_scratch*)malloc(sizeof(*scratch))))
-      return;
-   old_path = scratch->old_path;
+   bool force               = (i & MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD) ? true : false;
+   bool slot_dropdown;
+   int state_slot;
+   char *path;
 
    if (!rgui)
-      { free(scratch); return; }
-   savestate_thumbnail        = settings->bools.savestate_thumbnail_enable;
-   strlcpy(old_path, rgui->savestate_thumbnail_file_path, PATH_MAX_LENGTH);
-   rgui->savestate_thumbnail_file_path[0] = '\0';
+      return;
+
+   i &= ~MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD;
 
    /* Savestate thumbnails are only relevant
     * when viewing the running quick menu or state slots */
-   if (!(   (rgui->flags & RGUI_FLAG_IS_QUICK_MENU && menu_is_running_quick_menu())
-         || (rgui->flags & RGUI_FLAG_IS_STATE_SLOT)))
-      { free(scratch); return; }
-
-   /* A forced reload: no old path matches */
-   if (i & MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD)
+   if (     !(   (rgui->flags & RGUI_FLAG_IS_QUICK_MENU && menu_is_running_quick_menu())
+              || (rgui->flags & RGUI_FLAG_IS_STATE_SLOT))
+         || !settings->bools.savestate_thumbnail_enable
+         || (state_slot = menu_savestate_row_slot(i,
+               settings->ints.state_slot, &slot_dropdown))
+               == MENU_SAVESTATE_ROW_NONE
+         || !(path = (char*)malloc(PATH_MAX_LENGTH)))
    {
-      i          &= ~MENU_SAVESTATE_THUMBNAIL_FORCE_RELOAD;
-      old_path[0] = '\0';
+      rgui->savestate_thumbnail_file_path[0] = '\0';
+      return;
    }
 
-   if (savestate_thumbnail)
+   if (slot_dropdown)
+      rgui->flags |= RGUI_FLAG_IS_STATE_SLOT;
+
+   gfx_savestate_thumbnail_get_path(path, PATH_MAX_LENGTH,
+         runloop_state_get_ptr()->name.savestate, state_slot);
+
+   if (force || !string_is_equal(path, rgui->savestate_thumbnail_file_path))
    {
-      menu_entry_t *entry = &scratch->entry;
-
-      MENU_ENTRY_INITIALIZE((*entry));
-      entry->flags |= MENU_ENTRY_FLAG_LABEL_ENABLED;
-      menu_entry_get(entry, 0, i, NULL, true);
-
-      if (*entry->label)
-      {
-         unsigned _state_slot = string_to_unsigned(entry->label);
-         if (     _state_slot == MENU_ENUM_LABEL_STATE_SLOT
-               || string_is_equal(entry->label, MENU_ENUM_LABEL_STATE_SLOT_RUN_STR)
-               || string_is_equal(entry->label, MENU_ENUM_LABEL_STATE_SLOT_STR)
-               || string_is_equal(entry->label, MENU_ENUM_LABEL_LOAD_STATE_STR)
-               || string_is_equal(entry->label, MENU_ENUM_LABEL_SAVE_STATE_STR))
-         {
-            char *path                  = scratch->path;
-            runloop_state_t *runloop_st = runloop_state_get_ptr();
-            int state_slot              = settings->ints.state_slot;
-
-            /* State slot dropdown */
-            if (     _state_slot == MENU_ENUM_LABEL_STATE_SLOT
-                  || string_is_equal(entry->label, MENU_ENUM_LABEL_STATE_SLOT_RUN_STR))
-            {
-               state_slot          = i - 1;
-               rgui->flags        |= RGUI_FLAG_IS_STATE_SLOT;
-            }
-
-            gfx_savestate_thumbnail_get_path(path, PATH_MAX_LENGTH,
-                  runloop_st->name.savestate, state_slot);
-
-            strlcpy(rgui->savestate_thumbnail_file_path, path,
-                  sizeof(rgui->savestate_thumbnail_file_path));
-
-            if (!string_is_equal(old_path, rgui->savestate_thumbnail_file_path))
-               rgui_reset_savestate_thumbnail(rgui);
-         }
-      }
+      strlcpy(rgui->savestate_thumbnail_file_path, path,
+            sizeof(rgui->savestate_thumbnail_file_path));
+      rgui_reset_savestate_thumbnail(rgui);
    }
-   free(scratch);
+   free(path);
 }
 
 static void rgui_reset_savestate_thumbnail(void *data)
