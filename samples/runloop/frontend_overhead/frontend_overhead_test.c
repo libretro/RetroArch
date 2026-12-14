@@ -13711,6 +13711,13 @@ struct lane_link
    int *reply;
    int *poll_in_run;
    size_t *big_send;
+   int *wait_reply_in_run;
+   unsigned *wait_expect;
+   unsigned *wait_cap;
+   const unsigned *wait_polls;
+   const unsigned *wait_timed_out;
+   unsigned *empty_polls;
+   int *poll_in_recv;
 };
 
 static bool lane_link_find(struct lane_link *l, unsigned k)
@@ -13728,9 +13735,22 @@ static bool lane_link_find(struct lane_link *l, unsigned k)
    l->reply       = (int*)lane_session_sym(k, "harness_reply");
    l->poll_in_run = (int*)lane_session_sym(k, "harness_poll_in_run");
    l->big_send    = (size_t*)lane_session_sym(k, "harness_big_send");
+   l->wait_reply_in_run = (int*)lane_session_sym(k,
+         "harness_wait_reply_in_run");
+   l->wait_expect    = (unsigned*)lane_session_sym(k, "harness_wait_expect");
+   l->wait_cap       = (unsigned*)lane_session_sym(k, "harness_wait_cap");
+   l->wait_polls     = (const unsigned*)lane_session_sym(k,
+         "harness_wait_polls");
+   l->wait_timed_out = (const unsigned*)lane_session_sym(k,
+         "harness_wait_timed_out");
+   l->empty_polls    = (unsigned*)lane_session_sym(k, "harness_empty_polls");
+   l->poll_in_recv   = (int*)lane_session_sym(k, "harness_poll_in_recv");
    return l->client_id && l->recv_count && l->recv_from && l->reentered
       && l->recv_bad && l->recv_big && l->recv_big_len
-      && l->send_to && l->reply && l->poll_in_run && l->big_send;
+      && l->send_to && l->reply && l->poll_in_run && l->big_send
+      && l->wait_reply_in_run && l->wait_expect && l->wait_cap
+      && l->wait_polls && l->wait_timed_out && l->empty_polls
+      && l->poll_in_recv;
 }
 
 #ifdef HARNESS_INSTANCE_LANE
@@ -13914,6 +13934,36 @@ static void lane_session_link(void)
 #else
    printf("[skip] session link: the probe part needs DEBUG\n");
 #endif
+   /* reentrant poll_receive() inside receive() during drain must not promote */
+   c0 = *l[0].recv_count;
+   *l[0].send_to      = 2;
+   *l[2].reply        = 1;
+   *l[0].poll_in_recv = 1;
+   run_session_iterations(1);
+   *l[0].send_to      = -1;
+   *l[2].reply        = 0;
+   run_session_iterations(1);
+   CHECK(*l[0].recv_count == c0 + 1 && *l[0].recv_from == 2
+         && *l[0].recv_bad == 0 && *l[0].reentered == 0,
+         "session link: reentrant poll in next-frame drain failed");
+   c0 = *l[0].recv_count;
+   *l[0].send_to      = 2;
+   *l[2].reply        = 1;
+   *l[0].poll_in_run  = 1;
+   run_session_iterations(1);
+   *l[0].send_to      = -1;
+   *l[2].reply        = 0;
+   *l[0].poll_in_run  = 0;
+   *l[0].poll_in_recv = 0;
+   CHECK(*l[0].recv_count == c0 + 1,
+         "session link: reentrant poll in run-time drain did not receive in-frame");
+   run_session_iterations(1);
+   CHECK(*l[0].recv_count == c0 + 1 && *l[0].recv_from == 2
+         && *l[0].recv_bad == 0 && *l[0].reentered == 0,
+         "session link: reentrant poll in run-time drain failed");
+
+   CHECK(!core_session_netpacket_cothreads_active(),
+         "direct netpacket session stayed off cothreads");
    if (failures == had)
       printf("[pass] session link: client ids 0-2, a packet received at"
             " once and its reply queued for console 0's next run and never"
@@ -15095,6 +15145,542 @@ static void lane_session_guard(void)
 #if defined(CORE_SESSION_BUS) && !defined(_WIN32)
 #define HARNESS_LINK_RUNS 1
 #endif
+
+static void lane_session_npwait(void)
+{
+#ifndef HARNESS_LINK_RUNS
+   printf("[skip] session npwait: no cothread link in this build\n");
+#else
+   struct lane_link l[3];
+   const unsigned *runs[3];
+   const unsigned *resets[3];
+   unsigned had = failures;
+   unsigned i;
+   unsigned k;
+   unsigned prev_recv;
+   unsigned prev_polls;
+   unsigned prev_polls1;
+   unsigned prev_to0;
+   unsigned prev_to1;
+   unsigned prev_runs[3];
+   unsigned prev_resets[3];
+
+   for (i = 0; i < 600 && !core_session_up(); i++)
+      run_session_iterations(1);
+   CHECK(core_session_up(), "session npwait: three consoles did not come up");
+   if (!core_session_up())
+      return;
+   for (k = 0; k < 3; k++)
+   {
+      runs[k]   = (const unsigned*)lane_session_sym(k, "harness_runs");
+      resets[k] = (const unsigned*)lane_session_sym(k, "harness_resets");
+      if (!lane_link_find(&l[k], k) || !runs[k] || !resets[k])
+      {
+         CHECK(0, "session npwait: a console's link globals not found");
+         return;
+      }
+   }
+
+   /* Lazy promotion without premature linked flag */
+   *l[0].empty_polls = 1;
+   run_session_iterations(1);
+   CHECK(!core_session_linked(),
+         "session npwait: empty poll marked session linked");
+   CHECK(!core_session_netpacket_cothreads_active(),
+         "session npwait: promoted mid-frame instead of next frame");
+   *l[0].empty_polls = 0;
+   run_session_iterations(1);
+   CHECK(core_session_netpacket_cothreads_active(),
+         "session npwait: did not promote on frame after empty poll");
+   CHECK(!core_session_linked(),
+         "session npwait: cothread promotion marked session linked");
+
+   /* Unlinked mutual empty polls finish each frame */
+   for (k = 0; k < 3; k++)
+      prev_runs[k] = *runs[k];
+   *l[0].empty_polls = 32;
+   *l[1].empty_polls = 32;
+   run_session_iterations(2);
+   *l[0].empty_polls = 0;
+   *l[1].empty_polls = 0;
+   CHECK(   *runs[0] == prev_runs[0] + 2 && *runs[1] == prev_runs[1] + 2
+         && *runs[2] == prev_runs[2] + 2,
+         "session npwait: mutual empty-poll lockstep did not finish 2 frames");
+   CHECK(!core_session_linked(),
+         "session npwait: empty-poll lockstep marked session linked");
+
+   /* Unlinked unanswered wait finishes in the same frame */
+   prev_polls        = *l[0].wait_polls;
+   prev_to0          = *l[0].wait_timed_out;
+   *l[0].wait_expect = 1;
+   *l[0].wait_cap    = 8;
+   run_session_iterations(1);
+   *l[0].wait_expect = 0;
+   *l[0].wait_cap    = 0;
+   CHECK(*l[0].wait_timed_out == prev_to0 + 1,
+         "session npwait: unlinked unanswered wait did not time out in-frame");
+   CHECK(*l[0].wait_polls == prev_polls + 8,
+         "session npwait: unlinked unanswered wait did not run to poll cap");
+
+   /* 2-console waiting request/reply */
+   prev_polls              = *l[0].wait_polls;
+   prev_to0                = *l[0].wait_timed_out;
+   *l[0].send_to           = 1;
+   *l[0].wait_expect       = 1;
+   *l[0].wait_cap          = 16;
+   *l[1].wait_reply_in_run = 1;
+   run_session_iterations(1);
+   *l[0].send_to           = -1;
+   *l[0].wait_expect       = 0;
+   *l[0].wait_cap          = 0;
+   *l[1].wait_reply_in_run = 0;
+   CHECK(*l[0].wait_timed_out == prev_to0,
+         "session npwait: 2-console request/reply timed out");
+   CHECK(*l[0].recv_count == 1,
+         "session npwait: console 0 missed console 1's reply");
+   CHECK(*l[0].recv_from == 1,
+         "session npwait: reply sender was not console 1");
+   CHECK(*l[0].reentered == 0,
+         "session npwait: console 0 re-entered during 2-console wait");
+   CHECK(*l[0].wait_polls == prev_polls + 1,
+         "session npwait: reply not drained on first poll resume");
+   CHECK(core_session_linked(),
+         "session npwait: not linked after first packet");
+
+   /* 3-console broadcast and multi-reply wait */
+   prev_recv               = *l[0].recv_count;
+   prev_polls              = *l[0].wait_polls;
+   prev_to0                = *l[0].wait_timed_out;
+   *l[0].send_to           = RETRO_NETPACKET_BROADCAST;
+   *l[0].wait_expect       = 2;
+   *l[0].wait_cap          = 16;
+   *l[1].wait_reply_in_run = 1;
+   *l[2].wait_reply_in_run = 1;
+   run_session_iterations(1);
+   *l[0].send_to           = -1;
+   *l[0].wait_expect       = 0;
+   *l[0].wait_cap          = 0;
+   *l[1].wait_reply_in_run = 0;
+   *l[2].wait_reply_in_run = 0;
+   CHECK(*l[0].wait_timed_out == prev_to0,
+         "session npwait: 3-console broadcast wait timed out");
+   CHECK(*l[0].recv_count == prev_recv + 2,
+         "session npwait: console 0 missed a broadcast reply");
+   CHECK(*l[0].reentered == 0,
+         "session npwait: console 0 re-entered during 3-console broadcast");
+   CHECK(*l[0].wait_polls == prev_polls + 2,
+         "session npwait: console 0 did not wake immediately on each reply");
+
+   /* Cross-frame waiting reply once linked: console 1 parks on frame N and
+    * wakes when console 0 replies on frame N+1 */
+   prev_recv               = *l[1].recv_count;
+   prev_polls1             = *l[1].wait_polls;
+   prev_to1                = *l[1].wait_timed_out;
+   for (k = 0; k < 3; k++)
+      prev_runs[k] = *runs[k];
+   *l[0].wait_reply_in_run = 0;
+   *l[1].send_to           = 0;
+   *l[1].wait_expect       = 1;
+   *l[1].wait_cap          = 16;
+   run_session_iterations(1);
+   *l[1].send_to           = -1;
+   *l[1].wait_expect       = 0;
+   *l[1].wait_cap          = 0;
+   CHECK(*l[1].wait_timed_out == prev_to1,
+         "session npwait: cross-frame waiter timed out before peer's next frame");
+   CHECK(*l[1].wait_polls == prev_polls1,
+         "session npwait: cross-frame waiter did not stay parked across frame N");
+   *l[0].wait_reply_in_run = 1;
+   run_session_iterations(1);
+   *l[0].wait_reply_in_run = 0;
+   CHECK(*l[1].wait_timed_out == prev_to1,
+         "session npwait: cross-frame waiting reply timed out");
+   CHECK(*l[1].recv_count == prev_recv + 1 && *l[1].recv_from == 0,
+         "session npwait: cross-frame waiter missed console 0's frame N+1 reply");
+   CHECK(*l[1].wait_polls == prev_polls1 + 1,
+         "session npwait: cross-frame waiter did not wake on first reply");
+   CHECK(*l[1].reentered == 0,
+         "session npwait: cross-frame waiter re-entered");
+   CHECK(   *runs[0] == prev_runs[0] + 2 && *runs[1] == prev_runs[1] + 2
+         && *runs[2] == prev_runs[2] + 2,
+         "session npwait: cross-frame waiter did not catch up after waking");
+
+   /* Unanswered cross-frame wait hits lag cap and recovers */
+   prev_polls1       = *l[1].wait_polls;
+   prev_to1          = *l[1].wait_timed_out;
+   for (k = 0; k < 3; k++)
+      prev_runs[k] = *runs[k];
+   *l[1].wait_expect = 1;
+   *l[1].wait_cap    = 8;
+   run_session_iterations(1);
+   *l[1].wait_expect = 0;
+   *l[1].wait_cap    = 0;
+   CHECK(*l[1].wait_timed_out == prev_to1 && *l[1].wait_polls == prev_polls1,
+         "session npwait: linked unanswered wait did not park across frame N");
+   run_session_iterations(2);
+   CHECK(*l[1].wait_timed_out == prev_to1 + 1,
+         "session npwait: unanswered cross-frame wait did not hit lag cap");
+   CHECK(*l[1].wait_polls == prev_polls1 + 8,
+         "session npwait: unanswered cross-frame wait did not run to poll cap");
+   CHECK(   *runs[0] == prev_runs[0] + 3 && *runs[1] == prev_runs[1] + 3
+         && *runs[2] == prev_runs[2] + 3,
+         "session npwait: consoles misaligned after lag-cap termination");
+   prev_recv               = *l[0].recv_count;
+   prev_polls              = *l[0].wait_polls;
+   prev_to0                = *l[0].wait_timed_out;
+   *l[0].send_to           = 1;
+   *l[0].wait_expect       = 1;
+   *l[0].wait_cap          = 16;
+   *l[1].wait_reply_in_run = 1;
+   run_session_iterations(1);
+   *l[0].send_to           = -1;
+   *l[0].wait_expect       = 0;
+   *l[0].wait_cap          = 0;
+   *l[1].wait_reply_in_run = 0;
+   CHECK(*l[0].wait_timed_out == prev_to0,
+         "session npwait: recovery frame after lag-cap wait timed out");
+   CHECK(*l[0].recv_count == prev_recv + 1 && *l[0].recv_from == 1,
+         "session npwait: recovery frame after lag-cap wait missed reply");
+   CHECK(*l[0].wait_polls == prev_polls + 1,
+         "session npwait: recovery frame after lag-cap wait did not wake on first poll");
+
+   /* Mutual wait while linked terminates cleanly at lag cap and recovers */
+   prev_polls        = *l[0].wait_polls;
+   prev_polls1       = *l[1].wait_polls;
+   prev_to0          = *l[0].wait_timed_out;
+   prev_to1          = *l[1].wait_timed_out;
+   *l[0].wait_expect = 1;
+   *l[0].wait_cap    = 8;
+   *l[1].wait_expect = 1;
+   *l[1].wait_cap    = 8;
+   run_session_iterations(1);
+   *l[0].wait_expect = 0;
+   *l[0].wait_cap    = 0;
+   *l[1].wait_expect = 0;
+   *l[1].wait_cap    = 0;
+   run_session_iterations(2);
+   CHECK(*l[0].wait_timed_out == prev_to0 + 1
+         && *l[1].wait_timed_out == prev_to1 + 1,
+         "session npwait: mutual wait did not time out on both consoles");
+   CHECK(*l[0].wait_polls == prev_polls + 8
+         && *l[1].wait_polls == prev_polls1 + 8,
+         "session npwait: mutual wait did not run to poll cap on both");
+   prev_recv               = *l[0].recv_count;
+   prev_polls              = *l[0].wait_polls;
+   prev_to0                = *l[0].wait_timed_out;
+   *l[0].send_to           = 1;
+   *l[0].wait_expect       = 1;
+   *l[0].wait_cap          = 16;
+   *l[1].wait_reply_in_run = 1;
+   run_session_iterations(1);
+   *l[0].send_to           = -1;
+   *l[0].wait_expect       = 0;
+   *l[0].wait_cap          = 0;
+   *l[1].wait_reply_in_run = 0;
+   CHECK(*l[0].wait_timed_out == prev_to0,
+         "session npwait: recovery frame after mutual wait timed out");
+   CHECK(*l[0].recv_count == prev_recv + 1 && *l[0].recv_from == 1,
+         "session npwait: recovery frame missed console 1's reply");
+   CHECK(*l[0].wait_polls == prev_polls + 1,
+         "session npwait: recovery frame did not wake on first poll");
+
+   /* Unwind parked consoles 0 and 1 on reset */
+   prev_polls        = *l[0].wait_polls;
+   prev_to0          = *l[0].wait_timed_out;
+   prev_polls1       = *l[1].wait_polls;
+   prev_to1          = *l[1].wait_timed_out;
+   for (k = 0; k < 3; k++)
+      prev_resets[k] = *resets[k];
+   *l[0].wait_expect = 1;
+   *l[0].wait_cap    = 8;
+   *l[1].wait_expect = 1;
+   *l[1].wait_cap    = 8;
+   run_session_iterations(1);
+   *l[0].wait_expect = 0;
+   *l[0].wait_cap    = 0;
+   *l[1].wait_expect = 0;
+   *l[1].wait_cap    = 0;
+   CHECK(*l[0].wait_timed_out == prev_to0 && *l[0].wait_polls == prev_polls
+         && *l[1].wait_timed_out == prev_to1 && *l[1].wait_polls == prev_polls1,
+         "session npwait: consoles 0 and 1 did not stay parked before reset");
+   command_event(CMD_EVENT_RESET, NULL);
+   CHECK(*l[0].wait_timed_out == prev_to0 + 1
+         && *l[0].wait_polls == prev_polls + 8
+         && *l[1].wait_timed_out == prev_to1 + 1
+         && *l[1].wait_polls == prev_polls1 + 8,
+         "session npwait: reset did not unwind parked consoles 0 and 1 before reset");
+   CHECK(   *resets[0] == prev_resets[0] + 1
+         && *resets[1] == prev_resets[1] + 1
+         && *resets[2] == prev_resets[2] + 1,
+         "session npwait: reset did not reach every console after unwind");
+   for (k = 0; k < 3; k++)
+      prev_runs[k] = *runs[k];
+   prev_recv               = *l[0].recv_count;
+   prev_polls              = *l[0].wait_polls;
+   prev_to0                = *l[0].wait_timed_out;
+   *l[0].send_to           = 1;
+   *l[0].wait_expect       = 1;
+   *l[0].wait_cap          = 16;
+   *l[1].wait_reply_in_run = 1;
+   run_session_iterations(1);
+   *l[0].send_to           = -1;
+   *l[0].wait_expect       = 0;
+   *l[0].wait_cap          = 0;
+   *l[1].wait_reply_in_run = 0;
+   CHECK(*l[0].wait_timed_out == prev_to0
+         && *l[0].recv_count == prev_recv + 1
+         && *l[0].wait_polls == prev_polls + 1,
+         "session npwait: post-reset waiting exchange failed");
+   CHECK(   *runs[0] == prev_runs[0] + 1 && *runs[1] == prev_runs[1] + 1
+         && *runs[2] == prev_runs[2] + 1,
+         "session npwait: post-reset frame ran wrong frame count");
+
+   /* Unwind parked console 0 on non-run core entry */
+   {
+      retro_ctx_controller_info_t pad;
+      prev_polls        = *l[0].wait_polls;
+      prev_to0          = *l[0].wait_timed_out;
+      *l[0].wait_expect = 1;
+      *l[0].wait_cap    = 8;
+      run_session_iterations(1);
+      *l[0].wait_expect = 0;
+      *l[0].wait_cap    = 0;
+      CHECK(*l[0].wait_timed_out == prev_to0 && *l[0].wait_polls == prev_polls,
+            "session npwait: console 0 did not stay parked before port device");
+      pad.port   = 0;
+      pad.device = RETRO_DEVICE_JOYPAD;
+      core_set_controller_port_device(&pad);
+      CHECK(*l[0].wait_timed_out == prev_to0 + 1
+            && *l[0].wait_polls == prev_polls + 8,
+            "session npwait: core_set_controller_port_device did not unwind parked console");
+      prev_recv               = *l[0].recv_count;
+      prev_polls              = *l[0].wait_polls;
+      prev_to0                = *l[0].wait_timed_out;
+      *l[0].send_to           = 1;
+      *l[0].wait_expect       = 1;
+      *l[0].wait_cap          = 16;
+      *l[1].wait_reply_in_run = 1;
+      run_session_iterations(1);
+      *l[0].send_to           = -1;
+      *l[0].wait_expect       = 0;
+      *l[0].wait_cap          = 0;
+      *l[1].wait_reply_in_run = 0;
+      CHECK(*l[0].wait_timed_out == prev_to0
+            && *l[0].recv_count == prev_recv + 1
+            && *l[0].wait_polls == prev_polls + 1,
+            "session npwait: post-port-device waiting exchange failed");
+   }
+
+   /* Reentrant poll_receive() inside receive() on cothread path */
+   prev_recv               = *l[0].recv_count;
+   prev_polls              = *l[0].wait_polls;
+   prev_to0                = *l[0].wait_timed_out;
+   *l[0].send_to           = 1;
+   *l[0].wait_expect       = 1;
+   *l[0].wait_cap          = 16;
+   *l[0].poll_in_recv      = 1;
+   *l[1].wait_reply_in_run = 1;
+   run_session_iterations(1);
+   *l[0].send_to           = -1;
+   *l[0].wait_expect       = 0;
+   *l[0].wait_cap          = 0;
+   *l[0].poll_in_recv      = 0;
+   *l[1].wait_reply_in_run = 0;
+   CHECK(*l[0].wait_timed_out == prev_to0,
+         "session npwait: reentrant poll in receive timed out");
+   CHECK(*l[0].recv_count == prev_recv + 1 && *l[0].recv_from == 1,
+         "session npwait: reentrant poll in receive missed reply");
+   CHECK(*l[0].reentered == 0,
+         "session npwait: reentrant poll in receive re-entered");
+   CHECK(*l[0].wait_polls == prev_polls + 1,
+         "session npwait: reentrant poll in receive did not drain on wake");
+
+   /* Cross-console receive() calling poll_receive() before console 1 runs
+    * must not park console 0 */
+   prev_recv = *l[1].recv_count;
+   for (k = 0; k < 3; k++)
+      prev_runs[k] = *runs[k];
+   *l[0].send_to      = 1;
+   *l[1].poll_in_recv = 1;
+   run_session_iterations(1);
+   *l[0].send_to      = -1;
+   *l[1].poll_in_recv = 0;
+   CHECK(*l[1].recv_count == prev_recv + 1 && *l[1].recv_from == 0,
+         "session npwait: cross-console synchronous receive missed packet");
+   CHECK(*l[0].reentered == 0 && *l[1].reentered == 0,
+         "session npwait: cross-console synchronous receive re-entered");
+   CHECK(   *runs[0] == prev_runs[0] + 1 && *runs[1] == prev_runs[1] + 1
+         && *runs[2] == prev_runs[2] + 1,
+         "session npwait: cross-console receive stalled a console");
+
+   CHECK(   *l[0].recv_bad == 0 && *l[1].recv_bad == 0
+         && *l[2].recv_bad == 0,
+         "session npwait: bad packet in waiting netpacket exchange");
+
+   /* Unwind parked console 1 on unload */
+   prev_polls1       = *l[1].wait_polls;
+   prev_to1          = *l[1].wait_timed_out;
+   *l[1].wait_expect = 1;
+   *l[1].wait_cap    = 8;
+   run_session_iterations(1);
+   *l[1].wait_expect = 0;
+   *l[1].wait_cap    = 0;
+   CHECK(*l[1].wait_timed_out == prev_to1 && *l[1].wait_polls == prev_polls1,
+         "session npwait: console 1 did not stay parked before unload");
+
+   command_event(CMD_EVENT_UNLOAD_CORE, NULL);
+   if (core_session_pending())
+      CHECK(*l[1].wait_timed_out == prev_to1 + 1
+            && *l[1].wait_polls == prev_polls1 + 8,
+            "session npwait: CMD_EVENT_UNLOAD_CORE did not unwind parked console 1");
+   lane_session_close_out();
+   CHECK(!core_session_netpacket_cothreads_active(),
+         "session npwait: cothreads still active after unload");
+#ifdef HARNESS_LEAK_CHECK
+   CHECK(!__lsan_do_recoverable_leak_check(),
+         "session npwait: unload leaked");
+#endif
+   if (failures == had)
+      printf("[pass] session npwait: lazy promotion without premature linked,"
+            " 2-console waiting reply, 3-console broadcast priority wake,"
+            " cross-frame waiting reply and lag-cap termination, parked reset"
+            " and unload unwind, mutual wait recovery, reentrant and"
+            " cross-console poll_receive, clean teardown\n");
+#endif
+}
+
+static void lane_session_npwait_guard(void)
+{
+#ifndef HARNESS_LINK_RUNS
+   printf("[skip] session npwait guard: no cothread link in this build\n");
+#else
+   runloop_state_t *runloop_st = runloop_state_get_ptr();
+   msg_queue_t *queue          = &runloop_st->msg_queue;
+   bool started                = !queue->size
+         && msg_queue_initialize(queue, 8);
+   struct lane_link l[2];
+   unsigned had                = failures;
+   unsigned seen               = 0;
+   retro_netpacket_send_t *send0;
+   unsigned before;
+   unsigned prev_to1;
+   unsigned prev_polls1;
+   unsigned i                  = 0;
+   unsigned k;
+   char want[256];
+   msg_queue_entry_t entry;
+#ifdef HAVE_THREADS
+   int *thread_send_to0;
+#else
+   static const uint32_t msg[3] = { 0, 0, 0 };
+#endif
+
+   for (i = 0; i < 600 && !core_session_up(); i++)
+      run_session_iterations(1);
+   CHECK(core_session_up(),
+         "session npwait guard: two consoles did not come up");
+   if (!core_session_up())
+      goto done;
+   for (k = 0; k < 2; k++)
+      if (!lane_link_find(&l[k], k))
+      {
+         CHECK(0, "session npwait guard: a console's link globals not found");
+         goto done;
+      }
+   send0 = (retro_netpacket_send_t*)lane_session_sym(0, "harness_send_fn");
+#ifdef HAVE_THREADS
+   thread_send_to0 = (int*)lane_session_sym(0, "harness_thread_send_to");
+   if (!thread_send_to0)
+      send0 = NULL;
+#endif
+   if (!send0 || !*send0)
+   {
+      CHECK(0, "session npwait guard: console 0's link globals not found");
+      goto done;
+   }
+
+   *l[0].empty_polls = 1;
+   run_session_iterations(1);
+   *l[0].empty_polls = 0;
+   run_session_iterations(1);
+   CHECK(core_session_netpacket_cothreads_active(),
+         "session npwait guard: did not promote to cothreads");
+
+   /* Link first so console 1 stays parked across the frame into teardown */
+   *l[0].send_to = 1;
+   run_session_iterations(1);
+   *l[0].send_to = -1;
+   CHECK(core_session_linked(),
+         "session npwait guard: session did not link");
+
+   before      = *l[1].recv_count;
+   prev_to1    = *l[1].wait_timed_out;
+   prev_polls1 = *l[1].wait_polls;
+   msg_queue_clear(queue);
+
+#ifdef HAVE_THREADS
+   /* console 0 is inside its cothread run: worker thread send must drop,
+    * while console 1 parks across this frame boundary into guard teardown */
+   *thread_send_to0  = 1;
+   *l[1].wait_expect = 1;
+   *l[1].wait_cap    = 8;
+   run_session_iterations(1);
+   *l[1].wait_expect = 0;
+   *l[1].wait_cap    = 0;
+#else
+   *l[1].wait_expect = 1;
+   *l[1].wait_cap    = 8;
+   run_session_iterations(1);
+   *l[1].wait_expect = 0;
+   *l[1].wait_cap    = 0;
+   (*send0)(RETRO_NETPACKET_RELIABLE, msg, sizeof(msg), 1);
+#endif
+   CHECK(*l[1].recv_count == before,
+         "session npwait guard: console 1 received a packet sent off-thread");
+   CHECK(*l[1].wait_timed_out == prev_to1 && *l[1].wait_polls == prev_polls1,
+         "session npwait guard: console 1 did not stay parked into guard teardown");
+   run_session_iterations(1);
+   CHECK(core_session_pending() == 0 || *l[1].recv_count == before,
+         "session npwait guard: console 1 received the dropped packet later");
+
+   for (i = 1; i < 600 && core_session_pending(); i++)
+      run_session_iterations(1);
+   runahead_wait_tasks();
+   task_queue_check();
+   CHECK(core_session_pending() == 0,
+         "session npwait guard: off-thread send left the session up");
+   CHECK(i <= 2,
+         "session npwait guard: the close waited past the next iteration");
+   CHECK(!core_session_netpacket_cothreads_active(),
+         "session npwait guard: cothreads still active after close");
+
+   snprintf(want, sizeof(want), msg_hash_to_str(MSG_SESSION_LINK_THREAD),
+         "frontend_overhead_harness");
+   while (msg_queue_extract(queue, &entry))
+      if (!strcmp(entry.msg, want))
+         seen++;
+   CHECK(seen == 1,
+         "session npwait guard: the message naming the core was not shown once");
+
+done:
+   msg_queue_clear(queue);
+   if (started)
+   {
+      msg_queue_deinitialize(queue);
+      runloop_st->msg_queue_size = 0;
+   }
+#ifdef HARNESS_LEAK_CHECK
+   if (core_session_pending() == 0)
+      CHECK(!__lsan_do_recoverable_leak_check(),
+            "session npwait guard: close leaked");
+#endif
+   if (failures == had)
+      printf("[pass] session npwait guard: off-thread send on promoted"
+            " cothread dropped, session closed after %u iterations with"
+            " one message naming the core, parked cothreads unwound and"
+            " torn down cleanly\n", i);
+#endif
+}
 
 #ifdef HARNESS_LINK_RUNS
 /* The link test core's system RAM (link_test_core.c, LT_RAM_*) */
@@ -16562,6 +17148,10 @@ int main(int argc, char *argv[])
          && !strcmp(session_env, "savedir");
    bool        session_saveclash = session_mode
          && !strcmp(session_env, "saveclash");
+   bool        session_npwait = session_mode
+         && !strcmp(session_env, "npwait");
+   bool        session_npwait_guard = session_mode
+         && !strcmp(session_env, "npwait_guard");
    bool        session_link  = session_mode
          && !strcmp(session_env, "link");
    const char *core_name     = "harness_core.so";
@@ -16587,16 +17177,27 @@ int main(int argc, char *argv[])
       if (     !session_run && !session_fail && !session_early
             && !session_gpu && !session_guard && !session_nosave
             && !session_shutdown && !session_savedir && !session_saveclash
-            && !session_link)
+            && !session_npwait && !session_npwait_guard && !session_link)
       {
          fprintf(stderr, "HARNESS_SESSION: run, fail, early, gpu, guard,"
-               " nosave, shutdown, savedir, saveclash or link\n");
+               " nosave, shutdown, savedir, saveclash, npwait, npwait_guard"
+               " or link\n");
          return 1;
       }
 #ifndef HARNESS_LINK_RUNS
       if (session_link)
       {
          printf("[skip] link: no sessions in this build\n");
+         return 0;
+      }
+      if (session_npwait)
+      {
+         printf("[skip] session npwait: no cothread link in this build\n");
+         return 0;
+      }
+      if (session_npwait_guard)
+      {
+         printf("[skip] session npwait guard: no cothread link in this build\n");
          return 0;
       }
 #endif
@@ -16927,7 +17528,7 @@ int main(int argc, char *argv[])
       if (session_fail)
          rarch_argv[rarch_argc++] = rom_path[3];
       else if (   session_run || session_guard || session_shutdown
-               || session_saveclash)
+               || session_saveclash || session_npwait)
          rarch_argv[rarch_argc++] = rom_path[0];
       /* the gpu run's load fails: to the dummy core, not out */
       if (session_gpu)
@@ -17030,6 +17631,10 @@ int main(int argc, char *argv[])
          lane_session_rewind_early();
          lane_session_nosave();
       }
+      else if (session_npwait)
+         lane_session_npwait();
+      else if (session_npwait_guard)
+         lane_session_npwait_guard();
    }
    else if (load_poll_env)
       lane_input_poll_sites(load_poll_name[load_poll]);
