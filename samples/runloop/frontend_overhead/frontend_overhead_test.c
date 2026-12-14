@@ -5724,6 +5724,8 @@ static void lane_restart_hold(void)
     * harness's window has the focus or not */
    for (i = 0; i < 300; i++)
    {
+      /* the frame's clock reading, as the collection leaves it */
+      input_state_get_ptr()->collect_time_us = cpu_features_get_time_usec();
       BIT256_CLEAR_ALL(bits);
       BIT256_SET(bits, RARCH_FULLSCREEN_TOGGLE_KEY);
       input_driver_hold_bits(&bits);

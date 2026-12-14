@@ -780,6 +780,10 @@ typedef struct
    /* When the devices were last read, on cpu_features_get_time_usec()'s
     * clock; 0 while nothing asks for it. See input_driver_poll(). */
    retro_time_t poll_time_us;
+   /* The run loop's clock reading for the iteration, as input was
+    * collected: what is timed in the collection and the hold that
+    * follows it go by this, not a clock read of their own. */
+   retro_time_t collect_time_us;
    /* The input driver left running across a video driver restart, from
     * the video driver's teardown until its start-up hands it back.
     * input_driver_keep_for_video_restart(). */
