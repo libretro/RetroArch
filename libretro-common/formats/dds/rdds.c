@@ -1501,6 +1501,8 @@ enum rdds_fmt
    RDDS_FMT_BC3_PM,     /* DXT4 (premultiplied alpha)    */
    RDDS_FMT_BC4,        /* ATI1 / BC4U (single channel)  */
    RDDS_FMT_BC5,        /* ATI2 / BC5U (two channel)     */
+   RDDS_FMT_BC4S,       /* BC4S / BC4_SNORM (signed)     */
+   RDDS_FMT_BC5S,       /* BC5S / BC5_SNORM (signed)     */
    RDDS_FMT_BC6H_UF16,  /* DX10 unsigned HDR             */
    RDDS_FMT_BC6H_SF16,  /* DX10 signed HDR               */
    RDDS_FMT_BC7,        /* DX10 LDR RGBA                 */
@@ -1596,12 +1598,14 @@ static enum rdds_fmt rdds_from_dxgi(uint32_t dxgi)
          return RDDS_FMT_BC3;
       case 79: /* BC4_TYPELESS   */
       case 80: /* BC4_UNORM      */
-      case 81: /* BC4_SNORM      */
          return RDDS_FMT_BC4;
+      case 81: /* BC4_SNORM      */
+         return RDDS_FMT_BC4S;
       case 82: /* BC5_TYPELESS   */
       case 83: /* BC5_UNORM      */
-      case 84: /* BC5_SNORM      */
          return RDDS_FMT_BC5;
+      case 84: /* BC5_SNORM      */
+         return RDDS_FMT_BC5S;
       case 94: /* BC6H_TYPELESS  */
       case 95: /* BC6H_UF16      */
          return RDDS_FMT_BC6H_UF16;
@@ -1685,13 +1689,15 @@ static bool rdds_parse_header(const uint8_t *data, size_t len,
       else if (fourcc == RDDS_FOURCC('D','X','T','5'))
          out->fmt = RDDS_FMT_BC3;
       else if (   fourcc == RDDS_FOURCC('A','T','I','1')
-               || fourcc == RDDS_FOURCC('B','C','4','U')
-               || fourcc == RDDS_FOURCC('B','C','4','S'))
+               || fourcc == RDDS_FOURCC('B','C','4','U'))
          out->fmt = RDDS_FMT_BC4;
+      else if (fourcc == RDDS_FOURCC('B','C','4','S'))
+         out->fmt = RDDS_FMT_BC4S;
       else if (   fourcc == RDDS_FOURCC('A','T','I','2')
-               || fourcc == RDDS_FOURCC('B','C','5','U')
-               || fourcc == RDDS_FOURCC('B','C','5','S'))
+               || fourcc == RDDS_FOURCC('B','C','5','U'))
          out->fmt = RDDS_FMT_BC5;
+      else if (fourcc == RDDS_FOURCC('B','C','5','S'))
+         out->fmt = RDDS_FMT_BC5S;
       else if (fourcc == RDDS_FOURCC('D','X','1','0'))
       {
          uint32_t dxgi;
@@ -1830,6 +1836,29 @@ static void rdds_decode_block(enum rdds_fmt fmt, const uint8_t *src,
       uint8_t *rgba)
 {
    int t;
+   uint8_t biased[16];
+   uint8_t zero = 0;   /* value of a channel the format does not store */
+   /* Signed BC4/BC5 store two's-complement endpoints (-127..127).
+    * Flipping each endpoint's sign bit turns them into the same values
+    * offset by +128, which keeps their order (the block's mode) and the
+    * interpolation, so the unsigned decoder then yields s + 128: -1.0
+    * maps to ~0, 0.0 to 128 and +1.0 to 255, the usual way to show a
+    * signed (e.g. normal map) texture.  The index bits are unchanged.
+    * A missing channel is then 0.0 too, which is 128. */
+   if (fmt == RDDS_FMT_BC4S || fmt == RDDS_FMT_BC5S)
+   {
+      memcpy(biased, src, fmt == RDDS_FMT_BC4S ? 8 : 16);
+      biased[0] ^= 0x80;
+      biased[1] ^= 0x80;
+      if (fmt == RDDS_FMT_BC5S)
+      {
+         biased[8] ^= 0x80;
+         biased[9] ^= 0x80;
+      }
+      src  = biased;
+      zero = 128;
+      fmt  = (fmt == RDDS_FMT_BC4S) ? RDDS_FMT_BC4 : RDDS_FMT_BC5;
+   }
    switch (fmt)
    {
       case RDDS_FMT_BC1:
@@ -1850,8 +1879,8 @@ static void rdds_decode_block(enum rdds_fmt fmt, const uint8_t *src,
          for (t = 0; t < 16; t++)
          {
             rgba[t * 4 + 0] = r[t];
-            rgba[t * 4 + 1] = 0;
-            rgba[t * 4 + 2] = 0;
+            rgba[t * 4 + 1] = zero;
+            rgba[t * 4 + 2] = zero;
             rgba[t * 4 + 3] = 255;
          }
          break;
@@ -1864,7 +1893,7 @@ static void rdds_decode_block(enum rdds_fmt fmt, const uint8_t *src,
          {
             rgba[t * 4 + 0] = rg[t * 2 + 0];
             rgba[t * 4 + 1] = rg[t * 2 + 1];
-            rgba[t * 4 + 2] = 0;
+            rgba[t * 4 + 2] = zero;
             rgba[t * 4 + 3] = 255;
          }
          break;
@@ -2145,7 +2174,8 @@ static void rdds_rows_compressed(const rdds_info_t *info,
    size_t    base       = info->data_offset;
    unsigned  blocks_x   = (w + 3u) >> 2;
    unsigned  block_size = (info->fmt == RDDS_FMT_BC1
-                        || info->fmt == RDDS_FMT_BC4) ? 8u : 16u;
+                        || info->fmt == RDDS_FMT_BC4
+                        || info->fmt == RDDS_FMT_BC4S) ? 8u : 16u;
    unsigned  bx, by, ty, tx;
    int       premul     = (info->fmt == RDDS_FMT_BC2_PM
                         || info->fmt == RDDS_FMT_BC3_PM) ? 1 : 0;
@@ -2544,7 +2574,8 @@ static size_t rdds_payload_needed(const rdds_info_t *info)
    blocks_x   = (info->width  + 3u) >> 2;
    blocks_y   = (info->height + 3u) >> 2;
    block_size = (info->fmt == RDDS_FMT_BC1
-              || info->fmt == RDDS_FMT_BC4) ? 8u : 16u;
+              || info->fmt == RDDS_FMT_BC4
+              || info->fmt == RDDS_FMT_BC4S) ? 8u : 16u;
    return (size_t)blocks_x * (size_t)blocks_y * (size_t)block_size;
 }
 
