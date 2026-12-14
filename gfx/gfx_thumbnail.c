@@ -2085,6 +2085,16 @@ bool gfx_thumbnail_request_music_file(const char *path, gfx_thumbnail_t *thumbna
 }
 #endif
 
+/* What gfx_thumbnail_request_file() leaves for a file that is not
+ * there, for a caller that already knows: reset, status missing */
+void gfx_thumbnail_set_missing(gfx_thumbnail_t *thumbnail)
+{
+   if (!thumbnail)
+      return;
+   gfx_thumbnail_reset(thumbnail);
+   GFX_THUMB_STATUS_STORE(&thumbnail->status, GFX_THUMBNAIL_STATUS_MISSING);
+}
+
 void gfx_thumbnail_request_file(
       const char *file_path, gfx_thumbnail_t *thumbnail,
       unsigned gfx_thumbnail_upscale_threshold)

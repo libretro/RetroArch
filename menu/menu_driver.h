@@ -986,6 +986,11 @@ int menu_savestate_row_slot(size_t i, int current_slot,
 bool menu_savestate_thumbnail_path_update(char *s, size_t len,
       uint64_t *key, int state_slot, bool force);
 
+/* The path keyed by @key is known to name no file: the state folder's
+ * last walk, still current, saw no thumbnail for its slot. A driver
+ * treats it as a missing file without asking the disk. */
+bool menu_savestate_thumbnail_known_missing(uint64_t key);
+
 size_t menu_update_fullscreen_thumbnail_label(
       char *s, size_t len,
       bool is_quick_menu, const char *title);

@@ -4544,10 +4544,18 @@ static void ozone_update_savestate_thumbnail_image(void *data)
    if (!*ozone->savestate_thumbnail_file_path)
       gfx_thumbnail_reset(&ozone->thumbnails.savestate);
    else if (ozone->thumbnails.savestate.status == GFX_THUMBNAIL_STATUS_UNKNOWN)
-      gfx_thumbnail_request_file(
-            ozone->savestate_thumbnail_file_path,
-            &ozone->thumbnails.savestate,
-            upscale_threshold);
+   {
+      /* A slot the state folder's walk saw without a thumbnail is
+       * missing without a stat */
+      if (menu_savestate_thumbnail_known_missing(
+               ozone->savestate_thumbnail_key))
+         gfx_thumbnail_set_missing(&ozone->thumbnails.savestate);
+      else
+         gfx_thumbnail_request_file(
+               ozone->savestate_thumbnail_file_path,
+               &ozone->thumbnails.savestate,
+               upscale_threshold);
+   }
 
    ozone->thumbnails.savestate.flags |= GFX_THUMB_FLAG_CORE_ASPECT | GFX_THUMB_FLAG_BG_ONLY;
 }

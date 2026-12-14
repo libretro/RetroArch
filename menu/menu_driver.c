@@ -10333,7 +10333,10 @@ int menu_savestate_row_slot(size_t i, int current_slot,
 
 /* Set in every key menu_savestate_thumbnail_path_update() stores, so
  * a zeroed key never matches */
-#define MENU_SAVESTATE_THUMBNAIL_KEY_VALID 0x80000000u
+#define MENU_SAVESTATE_THUMBNAIL_KEY_VALID   0x80000000u
+/* Set when the state folder's last walk saw no thumbnail for the
+ * slot: part of the key, so the thumbnail turning up changes it */
+#define MENU_SAVESTATE_THUMBNAIL_KEY_MISSING 0x40000000u
 
 bool menu_savestate_thumbnail_path_update(char *s, size_t len,
       uint64_t *key, int state_slot, bool force)
@@ -10341,6 +10344,7 @@ bool menu_savestate_thumbnail_path_update(char *s, size_t len,
    const char *name   = runloop_state_get_ptr()->name.savestate;
    uint32_t name_hash = 5381;
    uint64_t next_key;
+   bool present;
    const char *c;
 
    for (c = name; *c; c++)
@@ -10350,6 +10354,9 @@ bool menu_savestate_thumbnail_path_update(char *s, size_t len,
    next_key = ((uint64_t)name_hash << 32)
             | MENU_SAVESTATE_THUMBNAIL_KEY_VALID
             | (uint32_t)(state_slot + 1);
+   if (     runloop_state_slot_thumbnail_known(name, state_slot, &present)
+         && !present)
+      next_key |= MENU_SAVESTATE_THUMBNAIL_KEY_MISSING;
 
    if (!force && *key == next_key)
       return false;
@@ -10357,6 +10364,11 @@ bool menu_savestate_thumbnail_path_update(char *s, size_t len,
    *key = next_key;
    gfx_savestate_thumbnail_get_path(s, len, name, state_slot);
    return true;
+}
+
+bool menu_savestate_thumbnail_known_missing(uint64_t key)
+{
+   return (key & MENU_SAVESTATE_THUMBNAIL_KEY_MISSING) != 0;
 }
 
 size_t menu_update_fullscreen_thumbnail_label(

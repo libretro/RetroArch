@@ -2574,7 +2574,9 @@ static void materialui_update_savestate_thumbnail_path(void *data, unsigned i)
    {
       /* Must let invalid be empty here as opposed to other drivers
        * in order to see the missing image placeholder in normal list */
-      if (!path_is_valid(mui->savestate_thumbnail_file_path))
+      if (     menu_savestate_thumbnail_known_missing(
+                  mui->savestate_thumbnail_key)
+            || !path_is_valid(mui->savestate_thumbnail_file_path))
          mui->savestate_thumbnail_file_path[0] = '\0';
       gfx_thumbnail_reset(&mui->thumbnails.savestate);
    }

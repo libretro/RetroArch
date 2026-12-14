@@ -178,6 +178,13 @@ size_t runloop_state_mtime_append_date(char *s, size_t len,
 const int64_t *runloop_state_slot_mtimes(const char *name_savestate,
       int count, size_t *found);
 
+/* Whether the last folder walk of runloop_state_slot_mtimes() saw
+ * @state_slot's thumbnail, in *@present; false when that walk is no
+ * longer current for this state name or did not cover the slot, so
+ * only the disk can say. No disk access. Main thread. */
+bool runloop_state_slot_thumbnail_known(const char *name_savestate,
+      int state_slot, bool *present);
+
 /* A save state file was written or deleted: the dates
  * runloop_state_slot_append_date() keeps are read again. Any thread. */
 void runloop_savestate_files_changed(void);

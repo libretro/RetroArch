@@ -8793,6 +8793,8 @@ static struct runloop_slot_date_cache
 static struct runloop_slot_mtime_table
 {
    int64_t  mtimes[SAVESTATE_SLOT_COUNT_MAX + 1];
+   /* Bit slot + 1: the slot's thumbnail was there at the walk */
+   uint8_t  png_bits[(SAVESTATE_SLOT_COUNT_MAX + 1 + 7) / 8];
    size_t   found;
    uint32_t name_hash;
    int      files_gen;
@@ -8833,7 +8835,7 @@ const int64_t *runloop_state_slot_mtimes(const char *name_savestate,
    if (!runloop_slot_mtime_table_valid(table, files_gen, name_hash, count))
    {
       table->found     = command_event_savestate_slot_mtimes(
-            name_savestate, table->mtimes, count);
+            name_savestate, table->mtimes, table->png_bits, count);
       table->count     = count;
       table->files_gen = files_gen;
       table->name_hash = name_hash;
@@ -8841,6 +8843,22 @@ const int64_t *runloop_state_slot_mtimes(const char *name_savestate,
    if (found)
       *found = table->found;
    return table->mtimes;
+}
+
+bool runloop_state_slot_thumbnail_known(const char *name_savestate,
+      int state_slot, bool *present)
+{
+   const struct runloop_slot_mtime_table *table = &runloop_slot_mtime_table;
+   int files_gen = retro_atomic_load_acquire_int(
+         &runloop_savestate_files_gen);
+
+   if (     state_slot < -1
+         || !runloop_slot_mtime_table_valid(table, files_gen,
+               runloop_savestate_name_hash(name_savestate), state_slot + 1))
+      return false;
+   *present = (table->png_bits[(state_slot + 1) >> 3]
+         >> ((state_slot + 1) & 7)) & 1;
+   return true;
 }
 
 /* Writes ": <date>", @path's modification time in the menu's

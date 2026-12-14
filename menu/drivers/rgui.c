@@ -9051,8 +9051,11 @@ static void rgui_update_savestate_thumbnail_image(void *data)
    if (!rgui)
       return;
 
-   /* If path is empty, just reset thumbnail */
+   /* If path is empty, or names no file, just reset thumbnail: a slot
+    * the state folder's walk saw without one needs no stat to know */
    if (     !*rgui->savestate_thumbnail_file_path
+         || menu_savestate_thumbnail_known_missing(
+               rgui->savestate_thumbnail_key)
          || !path_is_valid(rgui->savestate_thumbnail_file_path))
       rgui_reset_savestate_thumbnail(rgui);
    else
