@@ -76,7 +76,9 @@ enum screenshot_task_flags
    /* encoded into memory for the callback; no file is written */
    SS_TASK_FLAG_MEMORY              = (1 << 9),
    /* holds screenshot_file_claim until the task finishes */
-   SS_TASK_FLAG_CLAIM               = (1 << 10)
+   SS_TASK_FLAG_CLAIM               = (1 << 10),
+   /* a save state's thumbnail */
+   SS_TASK_FLAG_SAVESTATE           = (1 << 11)
 };
 
 /* One screenshot that writes a file at a time, among screenshots
@@ -542,8 +544,12 @@ static void task_screenshot_callback(retro_task_t *task,
 #endif
 
 #ifdef HAVE_MENU
-   /* Refresh thumbnail when state action does not resume */
-   command_event_refresh_savestate_thumbnail();
+   /* A state's new thumbnail is on disk: reload it under the menu,
+    * which a save from the menu does not leave. Other screenshots
+    * leave the menu alone. */
+   if (     (state->flags & SS_TASK_FLAG_SAVESTATE)
+         && (state->flags & SS_TASK_FLAG_WRITTEN))
+      command_event_refresh_savestate_thumbnail();
 #endif
 
    if (state->cb)
@@ -737,7 +743,8 @@ static bool screenshot_dump(
             || VIDEO_SCALE_H(state->out_dims) > VIDEO_SCALE_H(dims))
          state->out_dims         = dims;
 
-      state->flags              |= SS_TASK_FLAG_SILENCE;
+      state->flags              |= SS_TASK_FLAG_SILENCE
+                                 | SS_TASK_FLAG_SAVESTATE;
    }
    /* The frame, scaled to fit @frame_max and never up, for the callback
     * alone: no file, no notification */
