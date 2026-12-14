@@ -1298,7 +1298,8 @@ libretro_vfs_implementation_dir* retro_vfs_opendir_impl(
     const char* name, bool include_hidden)
 {
     size_t _len;
-    char path_buf[1024];
+    /* Any path RetroArch can hold, plus the "\\*" the search appends */
+    char path_buf[PATH_MAX_LENGTH + 2];
     wchar_t* path_wide = NULL;
     libretro_vfs_implementation_dir* rdir;
 
@@ -1331,6 +1332,15 @@ libretro_vfs_implementation_dir* retro_vfs_opendir_impl(
         return rdir;
     }
 #endif
+
+    /* strlcpy() returns the path's own length: one too long for the
+     * buffer and the "\\*" would be written past its end */
+    if (_len > sizeof(path_buf) - 3)
+    {
+        free(rdir->orig_path);
+        free(rdir);
+        return NULL;
+    }
 
     /* Non-NT platforms don't like extra slashes in the path */
     if (path_buf[_len - 1] != '\\')
