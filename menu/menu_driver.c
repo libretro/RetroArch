@@ -2619,6 +2619,58 @@ int menu_label_index_find(menu_label_index_t *ix,
    return -1;
 }
 
+static size_t menu_enum_index_bucket(enum msg_hash_enums id, size_t mask)
+{
+   /* Fibonacci hashing spreads the consecutive ids of a table. */
+   return (size_t)(((uint32_t)id * 2654435769u) >> 16) & mask;
+}
+
+int menu_enum_index_find(menu_label_index_t *ix,
+      const void *rows, size_t count,
+      enum msg_hash_enums (*row_id)(const void *rows, size_t i),
+      enum msg_hash_enums id)
+{
+   size_t i, b, mask = ix->cap - 1;
+
+   if (count > ix->cap / 2 || count > 0xFFFF)
+   {
+      for (i = 0; i < count; i++)
+         if (row_id(rows, i) == id)
+            return (int)i;
+      return -1;
+   }
+
+   if (!ix->generation)
+   {
+      memset(ix->buckets, 0, ix->cap * sizeof(*ix->buckets));
+      for (i = 0; i < count; i++)
+      {
+         enum msg_hash_enums row = row_id(rows, i);
+         b = menu_enum_index_bucket(row, mask);
+         while (ix->buckets[b])
+         {
+            /* The earlier row of an id keeps it. */
+            if (row_id(rows, ix->buckets[b] - 1) == row)
+               break;
+            b = (b + 1) & mask;
+         }
+         if (!ix->buckets[b])
+            ix->buckets[b] = (uint16_t)(i + 1);
+      }
+      ix->generation = 1;
+   }
+
+   b = menu_enum_index_bucket(id, mask);
+   while (ix->buckets[b])
+   {
+      size_t row = ix->buckets[b] - 1;
+      if (row_id(rows, row) == id)
+         return (int)row;
+      b = (b + 1) & mask;
+   }
+   return -1;
+}
+
 static void menu_cbs_init(
       struct menu_state *menu_st,
       const menu_ctx_driver_t *menu_driver_ctx,

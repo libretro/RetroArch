@@ -58,6 +58,14 @@ int menu_label_index_find(menu_label_index_t *ix,
       enum msg_hash_enums (*row_id)(const void *rows, size_t i),
       const char *label);
 
+/* The same, for tables keyed by the entry's own msg_hash id rather
+ * than its label: the first row naming @id, or -1.  Ids do not change
+ * with the language, so the buckets are filled once. */
+int menu_enum_index_find(menu_label_index_t *ix,
+      const void *rows, size_t count,
+      enum msg_hash_enums (*row_id)(const void *rows, size_t i),
+      enum msg_hash_enums id);
+
 enum
 {
    ACTION_OK_DL_DEFAULT = 0,

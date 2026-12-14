@@ -10457,15 +10457,10 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
 
    if (cbs->enum_idx != MSG_UNKNOWN)
    {
-      unsigned i;
-      typedef struct temp_ok_list
-      {
-         enum msg_hash_enums type;
-         int (*cb)(const char *path, const char *label, unsigned type,
-               size_t idx, size_t entry_idx);
-      } temp_ok_list_t;
-
-      static const temp_ok_list_t ok_list[] = {
+      static uint16_t buckets[512];
+      static menu_label_index_t ix = MENU_LABEL_INDEX(buckets);
+      int row;
+      static const menu_cbs_ok_label_t ok_list[] = {
 #ifdef HAVE_PYROWAVE
          {MENU_ENUM_LABEL_PYROWAVE_SEND, action_ok_pyrowave_send},
          {MENU_ENUM_LABEL_PYROWAVE_ACCEPT, action_ok_pyrowave_accept},
@@ -10776,13 +10771,11 @@ static int menu_cbs_init_bind_ok_compare_label(menu_file_list_cbs_t *cbs,
          }
       }
 
-      for (i = 0; i < ARRAY_SIZE(ok_list); i++)
+      if ((row = menu_enum_index_find(&ix, ok_list, ARRAY_SIZE(ok_list),
+               menu_cbs_ok_label_row, cbs->enum_idx)) >= 0)
       {
-         if (cbs->enum_idx == ok_list[i].type)
-         {
-            BIND_ACTION_OK(cbs, ok_list[i].cb);
-            return 0;
-         }
+         BIND_ACTION_OK(cbs, ok_list[row].cb);
+         return 0;
       }
    }
    else
