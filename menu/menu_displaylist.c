@@ -9213,7 +9213,11 @@ static bool menu_displaylist_refresh(struct menu_state *menu_st, file_list_t *li
    if (list_size)
    {
       size_t          selection    = menu_st->selection_ptr;
-      if (selection >= list_size)
+      /* kept past the end while a Loading row says more rows come */
+      if (     selection >= list_size
+            && menu_entries_restorable_selection(
+               MENU_LIST_GET_SELECTION(menu_st->entries.list, 0),
+               selection) != selection)
       {
          size_t idx                = list_size - 1;
          menu_st->selection_ptr    = idx;

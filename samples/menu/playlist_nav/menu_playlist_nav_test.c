@@ -301,7 +301,11 @@ static void run_frame(void)
 static unsigned run_until_loaded(void)
 {
    unsigned frames = 0;
-   while (playlist_init_cached_pending() && frames < 100000)
+   /* The read, then the rows a large playlist fills in a time budget
+    * a frame: a slow machine is still filling when the read is done */
+   while (   (playlist_init_cached_pending()
+            || menu_displaylist_staged_pending())
+         && frames < 100000)
    {
       run_frame();
       frames++;
@@ -553,7 +557,9 @@ static void lane_restored_selection_clamped(void)
 }
 
 /* A selection restored while the playlist is still being read - the
- * list a "Loading" placeholder - is kept for the full list. */
+ * list a "Loading" placeholder - is kept for the full list.  5000
+ * entries take frames to fill on any machine, so the selection is
+ * also past the first batch while the rest are filled in. */
 static void lane_restored_selection_kept_through_load(void)
 {
    unsigned had               = failures;
@@ -562,13 +568,13 @@ static void lane_restored_selection_kept_through_load(void)
 
    config_get_ptr()->uints.menu_remember_selection = MENU_REMEMBER_SELECTION_ALWAYS;
    snprintf(keep, sizeof(keep), "%s/ac_keep.lpl", fixture_dir);
-   if (!write_playlist(keep, "/games/keep", 1500))
+   if (!write_playlist(keep, "/games/keep", 5000))
       return;
 
    open_playlists_screen();
    CHECK(open_from_playlists("ac_keep.lpl"), "could not open ac_keep");
    run_until_loaded();
-   set_selection(700);
+   set_selection(3000);
    press_back();
 
    /* another playlist in between, so the next open reads again */
@@ -581,9 +587,9 @@ static void lane_restored_selection_kept_through_load(void)
          "the reopen did not read in the background, so this lane does "
          "not reach the placeholder it exists for");
    run_until_loaded();
-   CHECK(selection_buf() && selection_buf()->size > 700, "ac_keep did not load");
-   CHECK(menu_st->selection_ptr == 700,
-         "ac_keep reopened on entry %lu, not 700",
+   CHECK(selection_buf() && selection_buf()->size > 3000, "ac_keep did not load");
+   CHECK(menu_st->selection_ptr == 3000,
+         "ac_keep reopened on entry %lu, not 3000",
          (unsigned long)menu_st->selection_ptr);
    press_back();
 
