@@ -2670,11 +2670,86 @@ error:
 }
 #endif
 
+/* Static text the menu's long generated lists lend to their rows: a
+ * row written here is borrowed by its file_list entry instead of
+ * strdup()ed, and nothing is freed when the list is cleared. One
+ * struct, registered as one range (file_list keeps four). Each region
+ * belongs to one kind of list; a build clears its list before writing
+ * over its region, and no other list points into it. A row that does
+ * not fit in what is left is written to the caller's buffer and copied
+ * as before. */
+static struct menu_displaylist_lend
+{
+   /* DISPLAYLIST_STATE_SLOT_RUN: "#999: <date>" rows */
+   char slot_rows[(SAVESTATE_SLOT_COUNT_MAX + 1) * 40];
+   /* DISPLAYLIST_DROPDOWN_LIST(_SPECIAL): a setting's or a core
+    * option's values and the one label every row shares */
+   char setting_rows[64 * 1024];
+} menu_displaylist_lend;
+static bool menu_displaylist_lend_registered;
+
+typedef struct menu_displaylist_lend_cursor
+{
+   char  *base;
+   size_t size;
+   size_t used;
+} menu_displaylist_lend_cursor_t;
+
+static menu_displaylist_lend_cursor_t menu_displaylist_slot_lend;
+static menu_displaylist_lend_cursor_t menu_displaylist_setting_lend;
+
+/* Starts a list's rows at the start of its region */
+static void menu_displaylist_lend_begin(
+      menu_displaylist_lend_cursor_t *cursor, char *base, size_t size)
+{
+   if (!menu_displaylist_lend_registered)
+      menu_displaylist_lend_registered = file_list_add_static_strings(
+            (const char*)&menu_displaylist_lend,
+            sizeof(menu_displaylist_lend));
+   cursor->base = base;
+   cursor->size = menu_displaylist_lend_registered ? size : 0;
+   cursor->used = 0;
+}
+
+/* Where a row of up to @want bytes is written: the region if it fits,
+ * else @fallback */
+static char *menu_displaylist_lend_room(
+      const menu_displaylist_lend_cursor_t *cursor,
+      char *fallback, size_t want)
+{
+   return (cursor->size - cursor->used >= want)
+      ? cursor->base + cursor->used : fallback;
+}
+
+/* A row written at menu_displaylist_lend_room() is kept; one written
+ * to the fallback leaves the region as it was */
+static void menu_displaylist_lend_commit(
+      menu_displaylist_lend_cursor_t *cursor, const char *row, size_t len)
+{
+   if (row == cursor->base + cursor->used)
+      cursor->used += len + 1;
+}
+
+/* @s kept in the region and lent, or @s itself (copied by the list)
+ * when it does not fit */
+static const char *menu_displaylist_lend_copy(
+      menu_displaylist_lend_cursor_t *cursor, const char *s)
+{
+   size_t len = strlen(s);
+   char  *row = menu_displaylist_lend_room(cursor, NULL, len + 1);
+   if (!row)
+      return s;
+   memcpy(row, s, len + 1);
+   menu_displaylist_lend_commit(cursor, row, len);
+   return row;
+}
+
 static unsigned menu_displaylist_parse_core_option_dropdown_list(
       file_list_t *info_list, const char *info_path)
 {
    int j;
    char val_d[8];
+   const char *val_d_row;
    unsigned count                  = 0;
    unsigned option_index           = 0;
    unsigned checked                = 0;
@@ -2709,6 +2784,9 @@ static unsigned menu_displaylist_parse_core_option_dropdown_list(
 
    val_d[0]     = '\0';
    snprintf(val_d, sizeof(val_d), "%d", option_index);
+   /* One copy of the label every row shares, lent to all of them */
+   val_d_row    = menu_displaylist_lend_copy(
+         &menu_displaylist_setting_lend, val_d);
 
    /* Get option itself + current value */
    option = (struct core_option*)&coreopts->opts[option_index];
@@ -2735,9 +2813,16 @@ static unsigned menu_displaylist_parse_core_option_dropdown_list(
          else if (string_is_equal(val_label_str, lbl_disabled))
             val_label_str = val_off_str;
 
+         /* The On/Off strings are already lent; a core's own label
+          * is copied into the region and lent, not strdup()ed */
+         if (     val_label_str != val_on_str
+               && val_label_str != val_off_str)
+            val_label_str = menu_displaylist_lend_copy(
+                  &menu_displaylist_setting_lend, val_label_str);
+
          if (menu_entries_append(info_list,
                val_label_str,
-               val_d,
+               val_d_row,
                MENU_ENUM_LABEL_NO_ITEMS,
                MENU_SETTING_DROPDOWN_SETTING_CORE_OPTIONS_ITEM, j, 0, NULL))
             count++;
@@ -17421,80 +17506,6 @@ bool menu_displaylist_online_updater_shown(settings_t *settings)
 #else
    return false;
 #endif
-}
-
-/* Static text the menu's long generated lists lend to their rows: a
- * row written here is borrowed by its file_list entry instead of
- * strdup()ed, and nothing is freed when the list is cleared. One
- * struct, registered as one range (file_list keeps four). Each region
- * belongs to one kind of list; a build clears its list before writing
- * over its region, and no other list points into it. A row that does
- * not fit in what is left is written to the caller's buffer and copied
- * as before. */
-static struct menu_displaylist_lend
-{
-   /* DISPLAYLIST_STATE_SLOT_RUN: "#999: <date>" rows */
-   char slot_rows[(SAVESTATE_SLOT_COUNT_MAX + 1) * 40];
-   /* DISPLAYLIST_DROPDOWN_LIST(_SPECIAL): a setting's values and the
-    * one label every row shares */
-   char setting_rows[64 * 1024];
-} menu_displaylist_lend;
-static bool menu_displaylist_lend_registered;
-
-typedef struct menu_displaylist_lend_cursor
-{
-   char  *base;
-   size_t size;
-   size_t used;
-} menu_displaylist_lend_cursor_t;
-
-static menu_displaylist_lend_cursor_t menu_displaylist_slot_lend;
-static menu_displaylist_lend_cursor_t menu_displaylist_setting_lend;
-
-/* Starts a list's rows at the start of its region */
-static void menu_displaylist_lend_begin(
-      menu_displaylist_lend_cursor_t *cursor, char *base, size_t size)
-{
-   if (!menu_displaylist_lend_registered)
-      menu_displaylist_lend_registered = file_list_add_static_strings(
-            (const char*)&menu_displaylist_lend,
-            sizeof(menu_displaylist_lend));
-   cursor->base = base;
-   cursor->size = menu_displaylist_lend_registered ? size : 0;
-   cursor->used = 0;
-}
-
-/* Where a row of up to @want bytes is written: the region if it fits,
- * else @fallback */
-static char *menu_displaylist_lend_room(
-      const menu_displaylist_lend_cursor_t *cursor,
-      char *fallback, size_t want)
-{
-   return (cursor->size - cursor->used >= want)
-      ? cursor->base + cursor->used : fallback;
-}
-
-/* A row written at menu_displaylist_lend_room() is kept; one written
- * to the fallback leaves the region as it was */
-static void menu_displaylist_lend_commit(
-      menu_displaylist_lend_cursor_t *cursor, const char *row, size_t len)
-{
-   if (row == cursor->base + cursor->used)
-      cursor->used += len + 1;
-}
-
-/* @s kept in the region and lent, or @s itself (copied by the list)
- * when it does not fit */
-static const char *menu_displaylist_lend_copy(
-      menu_displaylist_lend_cursor_t *cursor, const char *s)
-{
-   size_t len = strlen(s);
-   char  *row = menu_displaylist_lend_room(cursor, NULL, len + 1);
-   if (!row)
-      return s;
-   memcpy(row, s, len + 1);
-   menu_displaylist_lend_commit(cursor, row, len);
-   return row;
 }
 
 /* The State Slot dropdown asks its setting for every row's text, and
