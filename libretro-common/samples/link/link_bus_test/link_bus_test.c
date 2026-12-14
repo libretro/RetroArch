@@ -1057,6 +1057,55 @@ static void publish_idempotent(void)
    fx_free();
 }
 
+/* Each member of a bus is bounded by its lowest peer alone, wherever it
+ * stands on the bus: the session's other ports, on buses of their own and
+ * with lower promises, bound none of them. Last, console 2 promises what
+ * console 1 does: the first of the two names console 0's bound. */
+static void bound_walks_only_peers(void)
+{
+   static const uint64_t safe[4][FX_PORTS] = {
+      { 2000, 100 }, { 3000, 200 }, { 4000, 300 }, { 400, 500 }
+   };
+   static const unsigned probes[4] = { 0, 1, 2, 0 };
+   static const uint64_t bound[4]  = { 3000, 2000, 2000, 3000 };
+   static const unsigned peer[4]   = { 1, 0, 0, 1 };
+   struct retro_link_wait w[FX_PORTS];
+   struct retro_link_wait *list = w;
+   struct link_bus_blocker why;
+   unsigned c, p, run;
+
+   for (run = 0; run < 4; run++)
+   {
+      unsigned probe = probes[run];
+      fx_new(4);
+      for (c = 0; c < 4; c++)
+      {
+         fx_port(c, 0, c < 3 ? "test-radio" : "test-cable", 61440, 0,
+               c < 3 ? RETRO_LINK_PORT_SHARED_MEDIUM : 0);
+         fx_port(c, 1, c < 3 ? "test-cable" : "test-radio-b", 61440, 0,
+               c < 3 ? 0 : RETRO_LINK_PORT_SHARED_MEDIUM);
+         fx_attach(c);
+      }
+      CHECK(link_bus_cable(fx_bus, 0, 1, 3, 0));
+      CHECK(link_bus_cable(fx_bus, 1, 1, 2, 1));
+      fx_begin();
+      for (c = 0; c < 4; c++)
+      {
+         for (p = 0; p < FX_PORTS; p++)
+            fx_wait(&w[p], fx_h[c][p], 0,
+                  run == 3 && c == 2 && !p ? safe[1][0] : safe[c][p], 0, false);
+         CHECK(advm(c, w, FX_PORTS));
+      }
+      fx_wait(&w[0], fx_h[probe][0], 0, 10000, 10000, false);
+      CHECK(!advm(probe, w, 1));
+      memset(&why, 0xff, sizeof(why));
+      CHECK(link_bus_blocked_by(fx_bus, probe, &list, 1, &why));
+      CHECK(why.bound == bound[run]);
+      CHECK(why.peer_console == peer[run] && why.peer_port == 0);
+      fx_free();
+   }
+}
+
 static void blocked_by_names_peer(void)
 {
    struct retro_link_wait w;
@@ -1200,6 +1249,150 @@ static void landing_rounds_up(void)
    CHECK(snd(0, 0, stamp, 1, "a", 1));
    CHECK(link_bus_journal(fx_bus, &j, 1) == 1 && j.stamp == stamp && j.landing == want);
    fx_free();
+}
+
+/* t * num / den rounded down or, with up, up, saturating at TICK_MAX: a
+ * 128-bit product and a division by one bit at a time */
+static uint64_t ref_scale(uint64_t t, uint64_t num, uint64_t den, bool up)
+{
+   uint64_t a0  = t & 0xFFFFFFFFUL, a1 = t >> 32;
+   uint64_t b0  = num & 0xFFFFFFFFUL, b1 = num >> 32;
+   uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+   uint64_t mid = (p00 >> 32) + (p01 & 0xFFFFFFFFUL) + (p10 & 0xFFFFFFFFUL);
+   uint64_t lo  = (p00 & 0xFFFFFFFFUL) | (mid << 32);
+   uint64_t r   = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+   uint64_t q   = 0;
+   int i;
+   if (r >= den)
+      return TICK_MAX;
+   for (i = 63; i >= 0; i--)
+   {
+      bool carry = (r >> 63) != 0;
+      r  = (r << 1) | ((lo >> i) & 1);
+      q <<= 1;
+      if (carry || r >= den)
+      {
+         r -= den;
+         q |= 1;
+      }
+   }
+   if (up && r && q < TICK_MAX)
+      q++;
+   return q > TICK_MAX ? TICK_MAX : q;
+}
+
+/* Whether the bus moves tick t between rates r0 and r1 as ref_scale does,
+ * at the first edge, where a tick is its instant: console 0's send at t
+ * lands on console 1 rounded up, and console 1's promise of t bounds
+ * console 0 rounded down */
+static bool fx_scales_as_ref(uint64_t t, uint64_t r0, uint64_t r1)
+{
+   struct retro_link_wait w;
+   struct retro_link_wait *list = &w;
+   struct link_bus_blocker why;
+   struct link_bus_sent j;
+   uint64_t bound = TICK_MAX;
+   bool ok;
+
+   fx_two(r0, r1);
+   fx_begin();
+   ok =    adv(1, fx_h[1][0], 0, 0, 0, NULL, NULL)
+        && adv(0, fx_h[0][0], 0, t, 0, NULL, NULL)
+        && snd(0, 0, t, 1, "a", 1)
+        && link_bus_journal(fx_bus, &j, 1) == 1
+        && j.stamp == t && j.landing == ref_scale(t, r1, r0, true)
+        && adv(1, fx_h[1][0], 0, t, 0, NULL, NULL);
+   fx_wait(&w, fx_h[0][0], 0, TICK_MAX, TICK_MAX, false);
+   link_bus_publish(fx_bus, 0, &list, 1);
+   if (link_bus_blocked_by(fx_bus, 0, &list, 1, &why))
+      bound = why.bound;
+   fx_free();
+   return ok && bound == ref_scale(t, r0, r1, false);
+}
+
+static uint64_t fx_rand(uint64_t *s)
+{
+   *s ^= *s << 13;
+   *s ^= *s >> 7;
+   *s ^= *s << 17;
+   return *s;
+}
+
+/* A random number of random low bits */
+static uint64_t fx_rand_bits(uint64_t *s)
+{
+   unsigned bits = (unsigned)(fx_rand(s) % 65);
+   uint64_t x    = fx_rand(s);
+   return bits == 64 ? x : x & (((uint64_t)1 << bits) - 1);
+}
+
+static void scale_matches_bit_loop(void)
+{
+   static const uint64_t rates[] = {
+      1, 2, 3, 60000, 61440, 4194304, 8388608, 16777216, 486000000,
+      1000000007, 0xFFFFFFFFUL, ~(uint64_t)0 - 1, ~(uint64_t)0
+   };
+   uint64_t top  = RETRO_LINK_UNBOUNDED;
+   uint64_t seed = ((uint64_t)0x9E3779B9UL << 32) | 0x7F4A7C15UL;
+   unsigned a, b, k, bad = 0;
+
+   /* Each pair of rates at 0, 1, either rate less one, where t * r
+    * leaves 64 bits, where its high word reaches the other rate less one,
+    * and at the top */
+   for (a = 0; a < sizeof(rates) / sizeof(rates[0]); a++)
+      for (b = 0; b < sizeof(rates) / sizeof(rates[0]); b++)
+      {
+         uint64_t r0 = rates[a], r1 = rates[b], t[16];
+         unsigned n = 0;
+         t[n++] = 0;
+         t[n++] = 1;
+         t[n++] = r0 - 1;
+         t[n++] = r1 - 1;
+         t[n++] = top / r0;
+         t[n++] = top / r0 + 1;
+         t[n++] = top / r1;
+         t[n++] = top / r1 + 1;
+         t[n++] = ref_scale(top, r1 - 1, r0, true);
+         t[n++] = ref_scale(top, r1 - 1, r0, true) + 1;
+         t[n++] = ref_scale(top, r0 - 1, r1, true);
+         t[n++] = ref_scale(top, r0 - 1, r1, true) + 1;
+         t[n++] = TICK_MAX - 1;
+         t[n++] = TICK_MAX;
+         for (k = 0; k < n; k++)
+            if (!fx_scales_as_ref(t[k] > TICK_MAX ? TICK_MAX : t[k], r0, r1))
+               bad++;
+      }
+   CHECK(bad == 0);
+
+   /* Random ticks and rates, one pair in four equal */
+   bad = 0;
+   for (k = 0; k < 4096; k++)
+   {
+      uint64_t t  = fx_rand_bits(&seed);
+      uint64_t r0 = fx_rand_bits(&seed) | 1;
+      uint64_t r1 = (k & 3) ? fx_rand_bits(&seed) | 1 : r0;
+      if (!fx_scales_as_ref(t > TICK_MAX ? TICK_MAX : t, r0, r1))
+         bad++;
+   }
+   CHECK(bad == 0);
+
+   /* Random landings whose product leaves 64 bits without saturating:
+    * t * r1 from 2^64 to r0 * 2^64, r0 of every width, one in eight with
+    * its top bit set */
+   bad = 0;
+   for (k = 0; k < 4096; k++)
+   {
+      uint64_t r0 = fx_rand_bits(&seed) | 2;
+      uint64_t r1 = fx_rand_bits(&seed) | 2;
+      uint64_t lo, hi;
+      if (!(k & 7))
+         r0 |= (uint64_t)1 << 63;
+      lo = top / r1 + 1;
+      hi = ref_scale(top, r0, r1, false);
+      if (hi > lo && !fx_scales_as_ref(lo + fx_rand(&seed) % (hi - lo), r0, r1))
+         bad++;
+   }
+   CHECK(bad == 0);
 }
 
 static void receivable_below_grant(void)
@@ -2541,19 +2734,27 @@ static size_t fx_record_at(const unsigned char *blob, size_t k, size_t *first)
 }
 
 /* blob, n bytes, copied to out with one link more on record 0: to record
- * 255, of flags f (1 on one bus, 2 in view) */
+ * other, of flags f (1 on one bus, 2 in view) */
 static void fx_link_added(unsigned char *out, const unsigned char *blob, size_t n,
-      unsigned f)
+      unsigned other, unsigned f)
 {
    size_t first, at = fx_record_at(blob, 0, &first) + FX_BLOB_PORT, end;
    at += 4 + fx_u32(blob + at);
    end = at + 4 + fx_u32(blob + at) * FX_BLOB_LINK;
    memcpy(out, blob, end);
    memset(out + end, 0, FX_BLOB_LINK);
-   out[end]     = 255;
+   out[end]     = (unsigned char)other;
    out[end + 4] = (unsigned char)f;
    memcpy(out + end + FX_BLOB_LINK, blob + end, n - end);
    out[at]++; /* a link count below 255 */
+}
+
+/* Where link i of record k of blob starts */
+static size_t fx_link_at(const unsigned char *blob, size_t k, size_t i)
+{
+   size_t first, at = fx_record_at(blob, k, &first) + FX_BLOB_PORT;
+   at += 4 + fx_u32(blob + at);
+   return at + 4 + i * FX_BLOB_LINK;
 }
 
 static void load_refuses_bad_input(void)
@@ -2614,10 +2815,10 @@ static void load_refuses_bad_input(void)
    CHECK(blob && more && link_bus_save(fx_wide, blob, n));
    if (blob && more)
    {
-      fx_link_added(more, blob, n, 2);
+      fx_link_added(more, blob, n, 255, 2);
       CHECK(!link_bus_load(fx_wide, more, n + FX_BLOB_LINK));
       CHECK(link_bus_hash(fx_wide) == hash_b);
-      fx_link_added(more, blob, n, 1);
+      fx_link_added(more, blob, n, 255, 1);
       CHECK(!link_bus_load(fx_wide, more, n + FX_BLOB_LINK));
       CHECK(link_bus_hash(fx_wide) == hash_b);
       CHECK(link_bus_load(fx_wide, blob, n));
@@ -2687,6 +2888,101 @@ static void load_checks_cables_and_reports(void)
    fx_blob[cables + 20] = 0;
    CHECK(!link_bus_load(fx_bus, fx_blob, n));
    CHECK(link_bus_hash(fx_bus) == hash_b);
+   fx_free();
+}
+
+/* TOGETHER pairs no session saves, each refused with the bus left as it
+ * was: one way only, either way, or on two pairs at once; a link named
+ * twice, on the bus and off it; two ports on one bus with a third, last or
+ * first, but not with each other; six on a bus, each with only the two
+ * beside it on the ring 0-2-1-3-5-4 */
+static void load_refuses_split_buses(void)
+{
+   /* each record's two on the ring, as bits */
+   static const unsigned char ring[6] = { 0x14, 0x0c, 0x03, 0x22, 0x21, 0x18 };
+   static unsigned char bad[sizeof(fx_blob) + FX_BLOB_LINK];
+   uint64_t hash;
+   size_t n;
+   unsigned c, k, count = 0;
+
+   fx_two(61440, 61440);
+   fx_run_frame();
+   n    = fx_save();
+   hash = link_bus_hash(fx_bus);
+   for (c = 0; c < 2; c++)
+   {
+      memcpy(bad, fx_blob, n);
+      bad[fx_link_at(bad, c, 0) + 4] &= ~1;
+      CHECK(!link_bus_load(fx_bus, bad, n));
+      CHECK(link_bus_hash(fx_bus) == hash);
+   }
+   fx_link_added(bad, fx_blob, n, 1, 2);
+   CHECK(!link_bus_load(fx_bus, bad, n + FX_BLOB_LINK));
+   CHECK(link_bus_hash(fx_bus) == hash);
+   CHECK(link_bus_load(fx_bus, fx_blob, n));
+   CHECK(link_bus_hash(fx_bus) == hash);
+   fx_free();
+
+   fx_new(4);
+   for (c = 0; c < 4; c++)
+   {
+      fx_port(c, 0, "test-cable", 61440, 2, 0);
+      fx_attach(c);
+   }
+   CHECK(link_bus_cable(fx_bus, 0, 0, 1, 0));
+   CHECK(link_bus_cable(fx_bus, 2, 0, 3, 0));
+   fx_run_frame();
+   n    = fx_save();
+   hash = link_bus_hash(fx_bus);
+   memcpy(bad, fx_blob, n);
+   bad[fx_link_at(bad, 0, 0) + 4] &= ~1; /* 1 to 0 and 2 to 3 left */
+   bad[fx_link_at(bad, 3, 0) + 4] &= ~1;
+   CHECK(!link_bus_load(fx_bus, bad, n));
+   CHECK(link_bus_hash(fx_bus) == hash);
+   CHECK(link_bus_load(fx_bus, fx_blob, n));
+   CHECK(link_bus_hash(fx_bus) == hash);
+   fx_free();
+
+   fx_new(3);
+   for (c = 0; c < 3; c++)
+   {
+      fx_port(c, 0, "test-radio", 61440, 0, RETRO_LINK_PORT_SHARED_MEDIUM);
+      fx_attach(c);
+   }
+   fx_run_frame();
+   CHECK(link_bus_peers(fx_bus, 0, fx_h[0][0], &count) == 0 && count == 3);
+   n    = fx_save();
+   hash = link_bus_hash(fx_bus);
+   for (c = 0; c < 2; c++)
+   {
+      memcpy(bad, fx_blob, n);
+      bad[fx_link_at(bad, c, c) + 4]     &= ~1; /* consoles c and c + 1 apart */
+      bad[fx_link_at(bad, c + 1, c) + 4] &= ~1;
+      CHECK(!link_bus_load(fx_bus, bad, n));
+      CHECK(link_bus_hash(fx_bus) == hash);
+   }
+   CHECK(link_bus_load(fx_bus, fx_blob, n));
+   CHECK(link_bus_hash(fx_bus) == hash);
+   fx_free();
+
+   fx_new(3);
+   for (c = 0; c < 6; c++)
+      fx_port(c / 2, c % 2, "test-radio", 61440, 0, RETRO_LINK_PORT_SHARED_MEDIUM);
+   for (c = 0; c < 3; c++)
+      fx_attach(c);
+   fx_run_frame();
+   CHECK(link_bus_peers(fx_bus, 2, fx_h[2][1], &count) == 5 && count == 6);
+   n    = fx_save();
+   hash = link_bus_hash(fx_bus);
+   memcpy(bad, fx_blob, n);
+   for (c = 0; c < 6; c++)
+      for (k = 0; k < 5; k++)
+         if (!((ring[c] >> (k < c ? k : k + 1)) & 1))
+            bad[fx_link_at(bad, c, k) + 4] &= ~1;
+   CHECK(!link_bus_load(fx_bus, bad, n));
+   CHECK(link_bus_hash(fx_bus) == hash);
+   CHECK(link_bus_load(fx_bus, fx_blob, n));
+   CHECK(link_bus_hash(fx_bus) == hash);
    fx_free();
 }
 
@@ -3261,6 +3557,51 @@ static void instants_near_top(void)
    CHECK(!link_bus_instant_before((uint64_t)-1, (uint64_t)-2, 1, 1));
 }
 
+/* The landing of held_message_lands_at_own_instant's message, loaded with
+ * its instant moved to at: console 1, at 61440 as its sender, stands at the
+ * instant 2048 with its tick 1024 there; 0 when it has not landed */
+static uint64_t fx_held_landing(uint64_t at)
+{
+   static char dump[4096];
+   const char *s;
+   uint64_t landing = 0;
+   size_t n, first;
+   unsigned i;
+
+   fx_two(61440, 61440);
+   fx_run_frame();
+   CHECK(link_bus_hold(fx_bus, 1));
+   fx_begin();
+   CHECK(adv(0, fx_h[0][0], 1024, 4096, 1024, NULL, NULL));
+   CHECK(snd(0, 0, 4096, 1, "a", 1));
+   frame();
+   CHECK(link_bus_unhold(fx_bus, 1));
+   n = fx_save();
+   fx_record_at(fx_blob, 1, &first);
+   for (i = 0; i < 8; i++)
+      fx_blob[first + 23 + i] = (unsigned char)(at >> (8 * i));
+   CHECK(link_bus_load(fx_bus, fx_blob, n));
+   fx_begin();
+   CHECK(adv(0, fx_h[0][0], 2048, 2048 + FX_FAR, 2048, NULL, NULL));
+   CHECK(adv(1, fx_h[1][0], 1024, 1024 + FX_FAR, 1024, NULL, NULL));
+   CHECK(link_bus_dump(fx_bus, dump, sizeof(dump)) < sizeof(dump));
+   if ((s = strstr(dump, " landing ")) != NULL)
+      for (s += 9, i = 0; i < 16; i++, s++)
+         landing = (landing << 4) | (uint64_t)(*s <= '9' ? *s - '0' : *s - 'a' + 10);
+   fx_free();
+   return landing;
+}
+
+/* An instant past every tick, which only a blob holds, lands on a clock of
+ * the same rate at the last tick, as TICK_MAX does */
+static void instant_past_top_lands_at_top(void)
+{
+   CHECK(fx_held_landing(4096) == 3072);
+   CHECK(fx_held_landing(TICK_MAX - 1) == TICK_MAX - 1025);
+   CHECK(fx_held_landing(TICK_MAX) == TICK_MAX - 1024);
+   CHECK(fx_held_landing(RETRO_LINK_UNBOUNDED) == TICK_MAX - 1024);
+}
+
 /* A lone port's hash after f frames: only since differs */
 static uint64_t fx_lone_hash(unsigned f)
 {
@@ -3459,6 +3800,46 @@ static void unplug_drops_late_landings(void)
    CHECK(len == 5 && !memcmp(buf, "early", 5) && tick == 280180);
    len = sizeof(buf);
    CHECK(!link_bus_recv(fx_bus, 1, fx_h[1][0], NULL, NULL, buf, &len));
+   fx_free();
+}
+
+/* Console 1 pulled at its edge t and cabled at once to console 2:
+ * console 0, at 1001 and still before t, holds it at t until it reaches t,
+ * though no longer on its bus. Console 2, at t and promising it, ties that
+ * bound: console 0, the first record, names it. */
+static void unplug_recabled_held_until_cut(void)
+{
+   struct retro_link_wait w;
+   struct retro_link_wait *list = &w;
+   struct link_bus_blocker why;
+   uint64_t grant = 0;
+   unsigned c;
+
+   fx_new(3);
+   fx_port(0, 0, "test-cable", 60000, 2, 0);
+   fx_port(1, 0, "test-cable", 16777216, 2, 0);
+   fx_port(2, 0, "test-cable", 16777216, 2, 0);
+   for (c = 0; c < 3; c++)
+      fx_attach(c);
+   fx_span[0][0] = 1001;
+   fx_span[1][0] = 280896;
+   fx_span[2][0] = 280896;
+   CHECK(link_bus_cable(fx_bus, 0, 0, 1, 0));
+   fx_own_frame(0, 0);            /* edge 1001 */
+   fx_own_frame(1, 0);            /* edge t = 280896: 1004.56 on console 0 */
+   fx_own_frame(2, 0);            /* edge t */
+   CHECK(link_bus_uncable(fx_bus, 1, 0));
+   CHECK(link_bus_cable(fx_bus, 1, 0, 2, 0));
+   CHECK(fx_peers(0, 0) == 1 * 16 + 2 && fx_peers(1, 0) == 1 * 16 + 2);
+   fx_open(1, 600000);
+   fx_wait(&w, fx_h[1][0], 280896, 600000, 290000, false);
+   CHECK(!advm(1, &w, 1));
+   memset(&why, 0xff, sizeof(why));
+   CHECK(link_bus_blocked_by(fx_bus, 1, &list, 1, &why));
+   CHECK(why.bound == 280896 && why.peer_console == 0);
+   fx_own_frame(0, 0);            /* edge 2002, past t */
+   fx_own_frame(2, FX_FAR);
+   CHECK(adv(1, fx_h[1][0], 280896, 600000, 290000, &grant, NULL) && grant == 290000);
    fx_free();
 }
 
@@ -4560,10 +4941,12 @@ static const struct
    { "extreme_ticks",                        extreme_ticks },
    { "publish_idempotent",                   publish_idempotent },
    { "blocked_by_names_peer",                blocked_by_names_peer },
+   { "bound_walks_only_peers",               bound_walks_only_peers },
    { "changes_count_moves",                  changes_count_moves },
    { "send_results",                         send_results },
    { "stamp_raised_to_promise",              stamp_raised_to_promise },
    { "landing_rounds_up",                    landing_rounds_up },
+   { "scale_matches_bit_loop",               scale_matches_bit_loop },
    { "receivable_below_grant",               receivable_below_grant },
    { "order_landing_sender_sent",            order_landing_sender_sent },
    { "recv_buffer_rules",                    recv_buffer_rules },
@@ -4594,6 +4977,7 @@ static const struct
    { "save_load_roundtrip",                  save_load_roundtrip },
    { "load_refuses_bad_input",               load_refuses_bad_input },
    { "load_checks_cables_and_reports",       load_checks_cables_and_reports },
+   { "load_refuses_split_buses",             load_refuses_split_buses },
    { "load_caps_cables",                     load_caps_cables },
    { "load_resets_unlisted_records",         load_resets_unlisted_records },
    { "hash_ignores_numbering",               hash_ignores_numbering },
@@ -4607,11 +4991,13 @@ static const struct
    { "skipped_publish_lands_on_edge_before", skipped_publish_lands_on_edge_before },
    { "skipped_twice_keeps_place",            skipped_twice_keeps_place },
    { "instants_near_top",                    instants_near_top },
+   { "instant_past_top_lands_at_top",        instant_past_top_lands_at_top },
    { "blob_v2_since",                        blob_v2_since },
    { "plug_joins_at_later_first_edge",       plug_joins_at_later_first_edge },
    { "unknown_edge_cable_joins_at_step_end", unknown_edge_cable_joins_at_step_end },
    { "unplug_silent_until_own_edge",         unplug_silent_until_own_edge },
    { "unplug_drops_late_landings",           unplug_drops_late_landings },
+   { "unplug_recabled_held_until_cut",       unplug_recabled_held_until_cut },
    { "uncable_refused_past_first_edge",      uncable_refused_past_first_edge },
    { "max_ports_push_out_waits_for_peers",   max_ports_push_out_waits_for_peers },
    { "uncable_held_at_once",                 uncable_held_at_once },

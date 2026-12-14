@@ -378,26 +378,89 @@ static void link_bus_mul(uint64_t a, uint64_t b, uint64_t *hi, uint64_t *lo)
    *hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
 }
 
+/* hi:lo / den and its remainder, for hi < den: a long division in 32-bit
+ * digits by den shifted until its top bit is set, each quotient digit
+ * guessed from den's high digit and corrected by its low one */
+static uint64_t link_bus_div(uint64_t hi, uint64_t lo, uint64_t den, uint64_t *rem)
+{
+   uint64_t d1, d0, l1, l0, q1, q0, rhat, mid;
+   unsigned s = 0;
+   if (!(den >> 32))
+   {
+      den <<= 32;
+      s    += 32;
+   }
+   if (!(den >> 48))
+   {
+      den <<= 16;
+      s    += 16;
+   }
+   if (!(den >> 56))
+   {
+      den <<= 8;
+      s    += 8;
+   }
+   if (!(den >> 60))
+   {
+      den <<= 4;
+      s    += 4;
+   }
+   if (!(den >> 62))
+   {
+      den <<= 2;
+      s    += 2;
+   }
+   if (!(den >> 63))
+   {
+      den <<= 1;
+      s    += 1;
+   }
+   if (s)
+   {
+      hi   = (hi << s) | (lo >> (64 - s));
+      lo <<= s;
+   }
+   d1   = den >> 32;
+   d0   = den & 0xFFFFFFFFUL;
+   l1   = lo >> 32;
+   l0   = lo & 0xFFFFFFFFUL;
+   q1   = hi / d1;
+   rhat = hi - q1 * d1;
+   while ((q1 >> 32) || q1 * d0 > ((rhat << 32) | l1))
+   {
+      q1--;
+      if ((rhat += d1) >> 32)
+         break;
+   }
+   mid  = (hi << 32) + l1 - q1 * den;
+   q0   = mid / d1;
+   rhat = mid - q0 * d1;
+   while ((q0 >> 32) || q0 * d0 > ((rhat << 32) | l0))
+   {
+      q0--;
+      if ((rhat += d1) >> 32)
+         break;
+   }
+   *rem = ((mid << 32) + l0 - q0 * den) >> s;
+   return (q1 << 32) | q0;
+}
+
 /* t * num / den, rounded down or, with up, up; saturates at LINK_BUS_TICK_MAX */
 static uint64_t link_bus_scale(uint64_t t, uint64_t num, uint64_t den, bool up)
 {
-   uint64_t hi, lo, q = 0, r;
-   int i;
+   uint64_t hi, lo, q, r;
+   if (num == den && den)
+      return t > LINK_BUS_TICK_MAX ? LINK_BUS_TICK_MAX : t;
    link_bus_mul(t, num, &hi, &lo);
    if (hi >= den)
       return LINK_BUS_TICK_MAX;
-   r = hi;
-   for (i = 63; i >= 0; i--)
+   if (!hi)
    {
-      bool carry = (r >> 63) != 0;
-      r  = (r << 1) | ((lo >> i) & 1);
-      q <<= 1;
-      if (carry || r >= den)
-      {
-         r -= den;
-         q |= 1;
-      }
+      q = lo / den;
+      r = lo % den;
    }
+   else
+      q = link_bus_div(hi, lo, den, &r);
    if (up && r && q < LINK_BUS_TICK_MAX)
       q++;
    return q > LINK_BUS_TICK_MAX ? LINK_BUS_TICK_MAX : q;
@@ -843,6 +906,17 @@ static bool link_bus_quiet(const struct retro_link_port *p)
    return p->anchor >= p->last_stamp && p->anchor - p->last_stamp >= span;
 }
 
+/* The record after q, or the first for NULL, that may bound p: one on p's
+ * bus, or any once p is cut from a port off its bus */
+static const struct retro_link_port *link_bus_next_peer(const struct retro_link_port *p,
+      const struct retro_link_port *q, size_t *i)
+{
+   const link_bus_t *b = p->owner;
+   if (!p->apart)
+      return q ? q->next : p->head;
+   return *i < b->recs_len ? b->recs[(*i)++] : NULL;
+}
+
 /* The highest tick on p's clock its peers allow, and the peer that sets it;
  * RETRO_LINK_UNBOUNDED when no peer bounds p. A peer whose tick at its edge
  * is not known holds p at that edge's instant, or at its promise's if a
@@ -852,13 +926,13 @@ static bool link_bus_quiet(const struct retro_link_port *p)
 static uint64_t link_bus_bound(const struct retro_link_port *p,
       const struct retro_link_port **by)
 {
-   const link_bus_t *b = p->owner;
-   uint64_t bound      = RETRO_LINK_UNBOUNDED;
-   size_t i;
-   for (i = 0; i < b->recs_len; i++)
+   const link_bus_t *b             = p->owner;
+   const struct retro_link_port *q = NULL;
+   uint64_t bound                  = RETRO_LINK_UNBOUNDED;
+   size_t i                        = 0;
+   while ((q = link_bus_next_peer(p, q, &i)))
    {
-      const struct retro_link_port *q = b->recs[i];
-      const struct link_bus_link *k   = link_bus_link(p, q);
+      const struct link_bus_link *k = link_bus_link(p, q);
       uint64_t at, rate = q->rate, t;
       bool early, late;
       if (     q == p || !(k->flags & (LINK_BUS_LINK_TOGETHER | LINK_BUS_LINK_CUT))
@@ -3046,7 +3120,11 @@ struct link_bus_in    /* a blob being read by link_bus_load */
    const unsigned char *at, *end;
    const unsigned char *table; /* the records' consoles and ports, 8 bytes each */
    const unsigned char *cons;  /* each console's LINK_BUS_CON_ bits */
+   const unsigned char *ports; /* the first record */
+   const unsigned char *link_at; /* the last record read's links */
    size_t recs;
+   size_t links, together;      /* how many those are, and how many TOGETHER */
+   size_t firsts, others;       /* CHECK: links of first records, records after */
    size_t need[LINK_BUS_POOLS]; /* CHECK: pool items its queues take */
    enum link_bus_pass pass;
    bool bad;                    /* it ended early */
@@ -3244,7 +3322,7 @@ static bool link_bus_read_port(link_bus_t *b, struct link_bus_in *in, size_t k)
    uint64_t view_at   = link_bus_get_u(in, 8);
    uint64_t frame[4]  = { 0, 0, 0, 0 }; /* start_local, local, request, target */
    const unsigned char *protocol, *link_at;
-   size_t plen, links, n, i, views = 0, together = 0;
+   size_t plen, links, n, i, views = 0, together = 0, was = 0;
    unsigned console, port;
    link_bus_row(in, k, &console, &port);
    if (bits & LINK_BUS_REC_PUBLISHED)
@@ -3266,9 +3344,11 @@ static bool link_bus_read_port(link_bus_t *b, struct link_bus_in *in, size_t k)
       join_r = link_bus_get_u(in, 8);
       link_bus_get_u(in, 8);
       cut_r  = link_bus_get_u(in, 8);
-      if (     in->bad || other >= in->recs || other == k || !lflags || lflags > LINK_BUS_LINK_BITS
+      if (     in->bad || other >= in->recs || other == k || (i && other <= was)
+            || !lflags || lflags > LINK_BUS_LINK_BITS
             || ((lflags & LINK_BUS_LINK_JOIN) && !join_r) || ((lflags & LINK_BUS_LINK_CUT) && !cut_r))
          return false;
+      was = other;
       if (lflags & LINK_BUS_LINK_VIEW)
          views++;
       if (lflags & LINK_BUS_LINK_TOGETHER)
@@ -3279,6 +3359,9 @@ static bool link_bus_read_port(link_bus_t *b, struct link_bus_in *in, size_t k)
          || memchr(protocol, '\0', plen)
          || views >= LINK_BUS_MAX_BUS_PORTS || together >= LINK_BUS_MAX_BUS_PORTS)
       return false;
+   in->link_at  = link_at;
+   in->links    = links;
+   in->together = together;
    if (in->pass == LINK_BUS_MAKE)
    {
       p = link_bus_find(b, console, port);
@@ -3372,6 +3455,57 @@ static bool link_bus_read_port(link_bus_t *b, struct link_bus_in *in, size_t k)
    return true;
 }
 
+/* The next record the links at t name TOGETHER, passing over skip; none
+ * after the last */
+static size_t link_bus_together_next(struct link_bus_in *t, size_t skip, size_t none)
+{
+   while (t->at < t->end)
+   {
+      size_t other = (size_t)link_bus_get_u(t, 4);
+      unsigned f   = (unsigned)link_bus_get_u(t, 2);
+      link_bus_get_bytes(t, LINK_BUS_LINK_RECORD - 6);
+      if ((f & LINK_BUS_LINK_TOGETHER) && other != skip)
+         return other;
+   }
+   return none;
+}
+
+/* Record k, just read, is the first record on its bus, or on one bus with
+ * the records the first is on one with and no others. With the firsts'
+ * TOGETHER links as many as the records after them, the blob's TOGETHER
+ * pairs are the pairs of the buses link_bus_heads makes from them. */
+static bool link_bus_one_bus(link_bus_t *b, struct link_bus_in *in, size_t k)
+{
+   struct link_bus_in mine, first;
+   size_t m, i, x;
+   mine.at  = in->link_at;
+   mine.end = mine.at + in->links * LINK_BUS_LINK_RECORD;
+   mine.bad = false;
+   if ((m = link_bus_together_next(&mine, in->recs, in->recs)) > k)
+   {
+      in->firsts += in->together;
+      return true;
+   }
+   first    = *in;
+   first.at = in->ports;
+   for (i = 0; i <= m; i++)
+      if (!link_bus_read_port(b, &first, i))
+         return false;
+   if (first.together != in->together)
+      return false;
+   mine.at   = in->link_at;
+   first.at  = first.link_at;
+   first.end = first.at + first.links * LINK_BUS_LINK_RECORD;
+   do
+   {
+      x = link_bus_together_next(&first, k, in->recs);
+      if (x != link_bus_together_next(&mine, m, in->recs))
+         return false;
+   } while (x != in->recs);
+   in->others++;
+   return true;
+}
+
 /* One pass over the blob; see link_bus_pass */
 static bool link_bus_read(link_bus_t *b, struct link_bus_in *in, const void *buf, size_t len)
 {
@@ -3453,10 +3587,13 @@ static bool link_bus_read(link_bus_t *b, struct link_bus_in *in, const void *buf
    }
    if (in->pass == LINK_BUS_CHECK && !link_bus_distinct(b, pairs, cables))
       return false;
+   in->ports = in->at;
    for (i = 0; i < in->recs; i++)
-      if (!link_bus_read_port(b, in, i))
+      if (     !link_bus_read_port(b, in, i)
+            || (in->pass == LINK_BUS_CHECK && !link_bus_one_bus(b, in, i)))
          return false;
-   if (in->bad || in->at != in->end)
+   if (     in->bad || in->at != in->end
+         || (in->pass == LINK_BUS_CHECK && in->firsts != in->others))
       return false;
    if (in->pass == LINK_BUS_APPLY)
    {
