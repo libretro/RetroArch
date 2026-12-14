@@ -10536,44 +10536,50 @@ static enum runloop_state_enum runloop_check_state(
 
       if (check)
       {
-         size_t _len, date_len;
+         size_t _len;
          char msg[128];
+         bool slot_widget = false;
 
          configuration_set_int(settings, settings->ints.state_slot, state_slot);
-         _len  = strlcpy(msg, msg_hash_to_str(MSG_STATE_SLOT), sizeof(msg));
-         _len += snprintf(msg + _len, sizeof(msg) - _len, ": #%d", state_slot);
+
+#if defined(HAVE_GFX_WIDGETS) && defined(HAVE_SCREENSHOTS)
+         slot_widget = dispwidget_get_ptr()->active
+            && settings->bools.savestate_thumbnail_enable;
+#endif
+         /* The slot widget's caption is the slot and its date; a
+          * message names the setting first. Either is written in
+          * place, once. */
+         _len = 0;
+         if (!slot_widget)
+         {
+            _len  = strlcpy(msg, msg_hash_to_str(MSG_STATE_SLOT), sizeof(msg));
+            _len += strlcpy(msg + _len, ": ", sizeof(msg) - _len);
+         }
+         if (_len < sizeof(msg))
+         {
+            if (state_slot < 0)
+               _len += strlcpy(msg + _len, "Auto", sizeof(msg) - _len);
+            else
+               _len += snprintf(msg + _len, sizeof(msg) - _len, "#%d", state_slot);
+         }
          if (_len >= sizeof(msg))
             _len = sizeof(msg) - 1;
-         date_len = runloop_state_slot_append_date(msg + _len,
+         _len += runloop_state_slot_append_date(msg + _len,
                sizeof(msg) - _len,
                runloop_st->name.savestate,
                state_slot, settings);
-         _len    += date_len;
 
-#ifdef HAVE_GFX_WIDGETS
-#ifdef HAVE_SCREENSHOTS
-         if (dispwidget_get_ptr()->active && settings->bools.savestate_thumbnail_enable)
+#if defined(HAVE_GFX_WIDGETS) && defined(HAVE_SCREENSHOTS)
+         if (slot_widget)
          {
             char path[PATH_MAX_LENGTH];
-            char slot[16];
-            size_t slot_len;
-
             gfx_savestate_thumbnail_get_path(path, sizeof(path),
                   runloop_st->name.savestate, state_slot);
-
-            if (state_slot < 0)
-               slot_len = strlcpy(slot, "Auto", sizeof(slot));
-            else
-               slot_len = snprintf(slot, sizeof(slot), "#%d", state_slot);
-
-            /* The caption is the slot followed by the date already in msg */
-            memmove(msg + slot_len, msg + _len - date_len, date_len + 1);
-            memcpy(msg, slot, slot_len);
-
             gfx_widget_state_slot_show(dispwidget_get_ptr(), msg, path);
          }
          else
 #endif
+#ifdef HAVE_GFX_WIDGETS
          if (dispwidget_get_ptr()->active)
             gfx_widget_set_generic_message(msg, 1000);
          else
