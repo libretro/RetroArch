@@ -3335,6 +3335,36 @@ static unsigned menu_displaylist_parse_display_info(file_list_t *list)
          count++;
    }
 
+   /* Orientation */
+   if (video_display_server_can_set_screen_orientation())
+   {
+      enum msg_hash_enums name;
+      switch (video_display_server_get_screen_orientation())
+      {
+         case ORIENTATION_VERTICAL:
+            name = MENU_ENUM_LABEL_VALUE_VIDEO_ORIENTATION_VERTICAL;
+            break;
+         case ORIENTATION_FLIPPED:
+            name = MENU_ENUM_LABEL_VALUE_VIDEO_ORIENTATION_FLIPPED;
+            break;
+         case ORIENTATION_FLIPPED_ROTATED:
+            name = MENU_ENUM_LABEL_VALUE_VIDEO_ORIENTATION_FLIPPED_ROTATED;
+            break;
+         default:
+            name = MENU_ENUM_LABEL_VALUE_VIDEO_ORIENTATION_NORMAL;
+            break;
+      }
+      _len  = strlcpy(entry,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISPLAY_INFO_ORIENTATION),
+            sizeof(entry));
+      _len += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
+      strlcpy(entry + _len, msg_hash_to_str(name), sizeof(entry) - _len);
+      if (menu_entries_append(list, entry, "",
+            MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
+            0, 0, NULL))
+         count++;
+   }
+
    /* Pacing: the same line as the statistics overlay, here because
     * the overlay does not draw over the menu, and what paces the
     * menu is exactly the question this answers. Read at build; the
@@ -3430,35 +3460,6 @@ static unsigned menu_displaylist_parse_display_info(file_list_t *list)
       }
    }
 
-   /* Orientation */
-   if (video_display_server_can_set_screen_orientation())
-   {
-      enum msg_hash_enums name;
-      switch (video_display_server_get_screen_orientation())
-      {
-         case ORIENTATION_VERTICAL:
-            name = MENU_ENUM_LABEL_VALUE_VIDEO_ORIENTATION_VERTICAL;
-            break;
-         case ORIENTATION_FLIPPED:
-            name = MENU_ENUM_LABEL_VALUE_VIDEO_ORIENTATION_FLIPPED;
-            break;
-         case ORIENTATION_FLIPPED_ROTATED:
-            name = MENU_ENUM_LABEL_VALUE_VIDEO_ORIENTATION_FLIPPED_ROTATED;
-            break;
-         default:
-            name = MENU_ENUM_LABEL_VALUE_VIDEO_ORIENTATION_NORMAL;
-            break;
-      }
-      _len  = strlcpy(entry,
-            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DISPLAY_INFO_ORIENTATION),
-            sizeof(entry));
-      _len += strlcpy_lit(entry + _len, ": ", sizeof(entry) - _len);
-      strlcpy(entry + _len, msg_hash_to_str(name), sizeof(entry) - _len);
-      if (menu_entries_append(list, entry, "",
-            MENU_ENUM_LABEL_DISPLAY_INFO_ENTRY, MENU_SETTINGS_CORE_INFO_NONE,
-            0, 0, NULL))
-         count++;
-   }
 
 #ifdef HAVE_MODELINE
    /* EDID submenu */
