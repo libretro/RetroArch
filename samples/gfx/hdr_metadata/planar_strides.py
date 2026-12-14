@@ -39,9 +39,9 @@ typedef struct {
    bool fp16_textures;
    struct { bool fp16_ok; } scrgb;
    struct { unsigned flags; } planar;
+   uint16_t texture_bc_formats;
 } gl2_t;
 static unsigned uploads;
-static bool gl_query_extension(const char *name) { (void)name; return false; }
 static void glPixelStorei(GLenum name, GLint value) { (void)name; (void)value; }
 static void glTexSubImage2D(GLenum target, int level, int x, int y,
       unsigned w, unsigned h, GLenum format, GLenum type, const void *pixels)

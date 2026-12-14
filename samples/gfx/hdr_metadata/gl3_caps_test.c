@@ -18,12 +18,8 @@ typedef struct
       retro_atomic_int_t texture_scrgb_published;
    } scrgb;
    struct { bool source_hdr10; } video_info;
+   uint16_t texture_bc_formats;
 } gl3_t;
-
-static bool gl_query_extension(const char *name)
-{
-   return strcmp(name, "EXT_texture_compression_s3tc") == 0;
-}
 
 #include "gl3.inc"
 
@@ -48,6 +44,8 @@ int main(void)
    sthread_t *worker;
    volatile unsigned observed = 0;
    memset(&gl, 0, sizeof(gl));
+   /* What init finds on a GL with S3TC alone */
+   gl.texture_bc_formats = 1u << TEXTURE_GPU_FORMAT_BC1;
    CHECK(!gl3_supports_texture_format(NULL, TEXTURE_GPU_FORMAT_SCRGB));
    for (i = 0; i < 16; i++)
    {
