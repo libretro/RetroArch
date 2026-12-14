@@ -9572,6 +9572,10 @@ bool config_load_override(void *data)
       {
          char tmp_path[PATH_MAX_LENGTH];
          size_t _len      = strlcpy(tmp_path, a, sizeof(tmp_path) - 2);
+         /* strlcpy() returns the path's own length: cap it where the
+          * copy stopped, so the '|' lands inside the buffer */
+         if (_len > sizeof(tmp_path) - 2)
+            _len = sizeof(tmp_path) - 2;
          tmp_path[  _len] = '|';
          tmp_path[++_len] = '\0';
          strlcpy(tmp_path + _len, core_path, sizeof(tmp_path) - _len);
@@ -9598,6 +9602,10 @@ bool config_load_override(void *data)
          {
             char tmp_path[PATH_MAX_LENGTH];
             size_t _len      = strlcpy(tmp_path, a, sizeof(tmp_path) - 2);
+            /* strlcpy() returns the path's own length: cap it where the
+             * copy stopped, so the '|' lands inside the buffer */
+            if (_len > sizeof(tmp_path) - 2)
+               _len = sizeof(tmp_path) - 2;
             tmp_path[  _len] = '|';
             tmp_path[++_len] = '\0';
             strlcpy(tmp_path + _len, content_path, sizeof(tmp_path) - _len);
@@ -9622,6 +9630,10 @@ bool config_load_override(void *data)
          {
             char tmp_path[PATH_MAX_LENGTH];
             size_t _len      = strlcpy(tmp_path, a, sizeof(tmp_path) - 2);
+            /* strlcpy() returns the path's own length: cap it where the
+             * copy stopped, so the '|' lands inside the buffer */
+            if (_len > sizeof(tmp_path) - 2)
+               _len = sizeof(tmp_path) - 2;
             tmp_path[  _len] = '|';
             tmp_path[++_len] = '\0';
             strlcpy(tmp_path + _len, game_path, sizeof(tmp_path) - _len);

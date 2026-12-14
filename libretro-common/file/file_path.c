@@ -1660,6 +1660,10 @@ size_t fill_pathname_application_path(char *s, size_t len)
             if (realpath(s, resolved_bundle_dir_buf))
             {
                size_t _len = strlcpy(s, resolved_bundle_dir_buf, len - 1);
+               /* strlcpy() returns the path's own length: cap it where
+                * the copy stopped, so the '/' lands inside @s */
+               if (_len > len - 2)
+                  _len = len - 2;
                s[  _len]   = '/';
                s[++_len]   = '\0';
                rv          = _len;

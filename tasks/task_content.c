@@ -1423,6 +1423,10 @@ static void content_file_get_path(
             /* Build 'complete' archive file path */
             size_t _len       = strlcpy(info_path,
                   content_path, sizeof(info_path) - 2);
+            /* strlcpy() returns the path's own length: cap it where
+             * the copy stopped, so the '#' lands inside the buffer */
+            if (_len > sizeof(info_path) - 2)
+               _len = sizeof(info_path) - 2;
             info_path[_len  ] = '#';
             info_path[_len+1] = '\0';
             _len             += 1;
