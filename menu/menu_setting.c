@@ -16546,21 +16546,6 @@ static void settings_build_main_menu(
 
             ADD_DESC(mm_desc_0);
 
-      CONFIG_INT(
-         list, list_info,
-         &settings->ints.state_slot,
-         MENU_ENUM_LABEL_STATE_SLOT,
-         MENU_ENUM_LABEL_VALUE_STATE_SLOT,
-         0,
-         &group_info,
-         &subgroup_info,
-         parent_group,
-         general_write_handler,
-         general_read_handler);
-      SETTINGS_ACTION_SET(ok, &(*list)[list_info->index - 1], &setting_action_ok_uint)
-      SETTINGS_ACTION_SET(repr, &(*list)[list_info->index - 1], &setting_get_string_representation_state_slot)
-      menu_settings_list_current_add_range(list, list_info, -1, SAVESTATE_SLOT_COUNT_MAX - 1, 1, true, true);
-
 #ifndef HAVE_DYNAMIC
       if (frontend_driver_has_fork())
 #endif

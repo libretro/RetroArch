@@ -18768,7 +18768,6 @@ enum msg_hash_enums
 #undef SETTINGS_DEF_STRINGS_PASS
 #undef SETTINGS_DEF_ENUM_PASS
    /* GENERATED REGION: main menu state group enum rows (see settings/settings_def_menu_main_state.h). */
-   MENU_LABEL(STATE_SLOT),
 #define SETTINGS_DEF_ENUM_PASS
 #define SETTINGS_DEF_STRINGS_PASS
 #define S_BOOL(f, T, n, d, sd, df, c, us, sub) MENU_LABEL(T),

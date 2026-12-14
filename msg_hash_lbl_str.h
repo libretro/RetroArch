@@ -150,7 +150,6 @@ extern const struct msg_hash_us_lbl_blob_s msg_hash_us_lbl_blob;
 #define MENU_ENUM_LABEL_CORE_LIST_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_CORE_LIST)
 #define MENU_ENUM_LABEL_SIDELOAD_CORE_LIST_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_SIDELOAD_CORE_LIST)
 #define MENU_ENUM_LABEL_SAVESTATE_LIST_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_SAVESTATE_LIST)
-#define MENU_ENUM_LABEL_STATE_SLOT_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_STATE_SLOT)
 #define MENU_ENUM_LABEL_STATE_SLOT_RUN_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_STATE_SLOT_RUN)
 #define MENU_ENUM_LABEL_CORE_OPTIONS_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_CORE_OPTIONS)
 #define MENU_ENUM_LABEL_CORE_OPTION_ENTRY_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_CORE_OPTION_ENTRY)
@@ -1018,6 +1017,7 @@ extern const struct msg_hash_us_lbl_blob_s msg_hash_us_lbl_blob;
 #define MENU_ENUM_LABEL_NETPLAY_ALLOW_SLAVES_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_NETPLAY_ALLOW_SLAVES)
 #define MENU_ENUM_LABEL_NETPLAY_REQUIRE_SLAVES_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_NETPLAY_REQUIRE_SLAVES)
 #define MENU_ENUM_LABEL_NETPLAY_CHECK_FRAMES_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_NETPLAY_CHECK_FRAMES)
+#define MENU_ENUM_LABEL_STATE_SLOT_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_STATE_SLOT)
 #define MENU_ENUM_LABEL_REPLAY_SLOT_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_REPLAY_SLOT)
 #define MENU_ENUM_LABEL_START_CORE_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_START_CORE)
 #define MENU_ENUM_LABEL_START_VIDEO_PROCESSOR_STR (msg_hash_us_lbl_blob.m_MENU_ENUM_LABEL_START_VIDEO_PROCESSOR)
@@ -2007,7 +2007,6 @@ extern const struct msg_hash_us_lbl_blob_s msg_hash_us_lbl_blob;
 #define MENU_ENUM_LABEL_CORE_LIST_STR "load_core"
 #define MENU_ENUM_LABEL_SIDELOAD_CORE_LIST_STR "sideload_core"
 #define MENU_ENUM_LABEL_SAVESTATE_LIST_STR "savestate_list"
-#define MENU_ENUM_LABEL_STATE_SLOT_STR "state_slot"
 #define MENU_ENUM_LABEL_STATE_SLOT_RUN_STR "state_slot_run"
 #define MENU_ENUM_LABEL_CORE_OPTIONS_STR "core_options"
 #define MENU_ENUM_LABEL_CORE_OPTION_ENTRY_STR "core_option_entry"
@@ -2887,6 +2886,7 @@ extern const struct msg_hash_us_lbl_blob_s msg_hash_us_lbl_blob;
 #define MENU_ENUM_LABEL_NETPLAY_ALLOW_SLAVES_STR "netplay_allow_slaves"
 #define MENU_ENUM_LABEL_NETPLAY_REQUIRE_SLAVES_STR "netplay_require_slaves"
 #define MENU_ENUM_LABEL_NETPLAY_CHECK_FRAMES_STR "netplay_check_frames"
+#define MENU_ENUM_LABEL_STATE_SLOT_STR "state_slot"
 #define MENU_ENUM_LABEL_REPLAY_SLOT_STR "replay_slot"
 #define MENU_ENUM_LABEL_START_CORE_STR "start_core"
 #define MENU_ENUM_LABEL_START_VIDEO_PROCESSOR_STR "menu_start_video_processor"
