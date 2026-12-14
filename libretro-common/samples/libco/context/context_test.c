@@ -50,6 +50,44 @@ static void control_set(unsigned control)
    (void)control;
 }
 #endif
+#elif (defined(__powerpc64__) || defined(_ARCH_PPC64)) && defined(_CALL_ELF) && _CALL_ELF == 2
+#if !defined(_SOFT_FLOAT) && !defined(__NO_FPRS__)
+#define MODE_MASK 0x3U
+#define CHILD_MODE 0x2U
+#define PARENT_MODE 0x3U
+static unsigned control_get(void)
+{
+   union
+   {
+      double d;
+      uint64_t u;
+   } fpscr;
+   __asm__ __volatile__("mffs %0" : "=f"(fpscr.d));
+   return (unsigned)(fpscr.u & UINT64_C(0xffffffff));
+}
+static void control_set(unsigned control)
+{
+   union
+   {
+      double d;
+      uint64_t u;
+   } fpscr;
+   fpscr.u = (uint64_t)control;
+   __asm__ __volatile__("mtfsf 0xff, %0" : : "f"(fpscr.d));
+}
+#else
+#define MODE_MASK 0U
+#define CHILD_MODE 0U
+#define PARENT_MODE 0U
+static unsigned control_get(void)
+{
+   return 0U;
+}
+static void control_set(unsigned control)
+{
+   (void)control;
+}
+#endif
 #else
 #include <xmmintrin.h>
 #define MODE_MASK 0x6000U

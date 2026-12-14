@@ -25,6 +25,8 @@ void genode_free_secondary_stack(void *stack);
     #include "x86.c"
   #elif defined __amd64__
     #include "amd64.c"
+  #elif (defined(__powerpc64__) || defined(_ARCH_PPC64)) && defined(_CALL_ELF) && _CALL_ELF == 2
+    #include "ppc64v2.c"
   #elif defined _ARCH_PPC
     #include "ppc.c"
   #elif defined(__aarch64__)

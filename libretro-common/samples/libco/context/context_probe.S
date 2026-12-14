@@ -406,6 +406,693 @@ pop {r4,r5,r6,r7,r8,r9,r10,r11,lr}
 bx lr
 .size co_probe,.-co_probe
 .section .note.GNU-stack,"",%progbits
+#elif (defined(__powerpc64__) || defined(_ARCH_PPC64)) && defined(_CALL_ELF) && _CALL_ELF == 2
+.text
+.align 4
+.globl co_probe
+.type co_probe,@function
+co_probe:
+0:
+addis 2,12,.TOC.-0b@ha
+addi 2,2,.TOC.-0b@l
+.localentry co_probe,.-co_probe
+mflr 0
+std 0,16(1)
+stdu 1,-544(1)
+std 2,24(1)
+std 4,32(1)
+mfcr 0
+stw 0,40(1)
+std 14,64(1)
+std 15,72(1)
+std 16,80(1)
+std 17,88(1)
+std 18,96(1)
+std 19,104(1)
+std 20,112(1)
+std 21,120(1)
+std 22,128(1)
+std 23,136(1)
+std 24,144(1)
+std 25,152(1)
+std 26,160(1)
+std 27,168(1)
+std 28,176(1)
+std 29,184(1)
+std 30,192(1)
+std 31,200(1)
+#if !defined(_SOFT_FLOAT) && !defined(__NO_FPRS__)
+stfd 14,208(1)
+stfd 15,216(1)
+stfd 16,224(1)
+stfd 17,232(1)
+stfd 18,240(1)
+stfd 19,248(1)
+stfd 20,256(1)
+stfd 21,264(1)
+stfd 22,272(1)
+stfd 23,280(1)
+stfd 24,288(1)
+stfd 25,296(1)
+stfd 26,304(1)
+stfd 27,312(1)
+stfd 28,320(1)
+stfd 29,328(1)
+stfd 30,336(1)
+stfd 31,344(1)
+#endif
+#if defined(__ALTIVEC__) || defined(__VSX__)
+li 5,352
+stvx 20,1,5
+li 5,368
+stvx 21,1,5
+li 5,384
+stvx 22,1,5
+li 5,400
+stvx 23,1,5
+li 5,416
+stvx 24,1,5
+li 5,432
+stvx 25,1,5
+li 5,448
+stvx 26,1,5
+li 5,464
+stvx 27,1,5
+li 5,480
+stvx 28,1,5
+li 5,496
+stvx 29,1,5
+li 5,512
+stvx 30,1,5
+li 5,528
+stvx 31,1,5
+#endif
+addi 14,4,14
+addi 15,4,15
+addi 16,4,16
+addi 17,4,17
+addi 18,4,18
+addi 19,4,19
+addi 20,4,20
+addi 21,4,21
+addi 22,4,22
+addi 23,4,23
+addi 24,4,24
+addi 25,4,25
+addi 26,4,26
+addi 27,4,27
+addi 28,4,28
+addi 29,4,29
+addi 30,4,30
+addi 31,4,31
+#if !defined(_SOFT_FLOAT) && !defined(__NO_FPRS__)
+addi 6,4,0x10e
+std 6,48(1)
+lfd 14,48(1)
+addi 6,4,0x10f
+std 6,48(1)
+lfd 15,48(1)
+addi 6,4,0x110
+std 6,48(1)
+lfd 16,48(1)
+addi 6,4,0x111
+std 6,48(1)
+lfd 17,48(1)
+addi 6,4,0x112
+std 6,48(1)
+lfd 18,48(1)
+addi 6,4,0x113
+std 6,48(1)
+lfd 19,48(1)
+addi 6,4,0x114
+std 6,48(1)
+lfd 20,48(1)
+addi 6,4,0x115
+std 6,48(1)
+lfd 21,48(1)
+addi 6,4,0x116
+std 6,48(1)
+lfd 22,48(1)
+addi 6,4,0x117
+std 6,48(1)
+lfd 23,48(1)
+addi 6,4,0x118
+std 6,48(1)
+lfd 24,48(1)
+addi 6,4,0x119
+std 6,48(1)
+lfd 25,48(1)
+addi 6,4,0x11a
+std 6,48(1)
+lfd 26,48(1)
+addi 6,4,0x11b
+std 6,48(1)
+lfd 27,48(1)
+addi 6,4,0x11c
+std 6,48(1)
+lfd 28,48(1)
+addi 6,4,0x11d
+std 6,48(1)
+lfd 29,48(1)
+addi 6,4,0x11e
+std 6,48(1)
+lfd 30,48(1)
+addi 6,4,0x11f
+std 6,48(1)
+lfd 31,48(1)
+#endif
+#if defined(__ALTIVEC__) || defined(__VSX__)
+li 5,48
+addi 6,4,0x214
+addi 7,4,0x314
+std 6,48(1)
+std 7,56(1)
+lvx 20,1,5
+addi 6,4,0x215
+addi 7,4,0x315
+std 6,48(1)
+std 7,56(1)
+lvx 21,1,5
+addi 6,4,0x216
+addi 7,4,0x316
+std 6,48(1)
+std 7,56(1)
+lvx 22,1,5
+addi 6,4,0x217
+addi 7,4,0x317
+std 6,48(1)
+std 7,56(1)
+lvx 23,1,5
+addi 6,4,0x218
+addi 7,4,0x318
+std 6,48(1)
+std 7,56(1)
+lvx 24,1,5
+addi 6,4,0x219
+addi 7,4,0x319
+std 6,48(1)
+std 7,56(1)
+lvx 25,1,5
+addi 6,4,0x21a
+addi 7,4,0x31a
+std 6,48(1)
+std 7,56(1)
+lvx 26,1,5
+addi 6,4,0x21b
+addi 7,4,0x31b
+std 6,48(1)
+std 7,56(1)
+lvx 27,1,5
+addi 6,4,0x21c
+addi 7,4,0x31c
+std 6,48(1)
+std 7,56(1)
+lvx 28,1,5
+addi 6,4,0x21d
+addi 7,4,0x31d
+std 6,48(1)
+std 7,56(1)
+lvx 29,1,5
+addi 6,4,0x21e
+addi 7,4,0x31e
+std 6,48(1)
+std 7,56(1)
+lvx 30,1,5
+addi 6,4,0x21f
+addi 7,4,0x31f
+std 6,48(1)
+std 7,56(1)
+lvx 31,1,5
+#endif
+mtcrf 0x38,4
+bl co_switch
+nop
+ld 9,32(1)
+li 3,0
+mfcr 6
+lis 7,0x00ff
+ori 7,7,0xf000
+and 6,6,7
+and 8,9,7
+cmpd 6,8
+beq 1f
+addi 3,3,1
+1:
+ld 6,24(1)
+cmpd 2,6
+beq 1f
+addi 3,3,1
+1:
+addi 7,9,14
+cmpd 14,7
+beq 1f
+addi 3,3,1
+1:
+addi 7,9,15
+cmpd 15,7
+beq 1f
+addi 3,3,1
+1:
+addi 7,9,16
+cmpd 16,7
+beq 1f
+addi 3,3,1
+1:
+addi 7,9,17
+cmpd 17,7
+beq 1f
+addi 3,3,1
+1:
+addi 7,9,18
+cmpd 18,7
+beq 1f
+addi 3,3,1
+1:
+addi 7,9,19
+cmpd 19,7
+beq 1f
+addi 3,3,1
+1:
+addi 7,9,20
+cmpd 20,7
+beq 1f
+addi 3,3,1
+1:
+addi 7,9,21
+cmpd 21,7
+beq 1f
+addi 3,3,1
+1:
+addi 7,9,22
+cmpd 22,7
+beq 1f
+addi 3,3,1
+1:
+addi 7,9,23
+cmpd 23,7
+beq 1f
+addi 3,3,1
+1:
+addi 7,9,24
+cmpd 24,7
+beq 1f
+addi 3,3,1
+1:
+addi 7,9,25
+cmpd 25,7
+beq 1f
+addi 3,3,1
+1:
+addi 7,9,26
+cmpd 26,7
+beq 1f
+addi 3,3,1
+1:
+addi 7,9,27
+cmpd 27,7
+beq 1f
+addi 3,3,1
+1:
+addi 7,9,28
+cmpd 28,7
+beq 1f
+addi 3,3,1
+1:
+addi 7,9,29
+cmpd 29,7
+beq 1f
+addi 3,3,1
+1:
+addi 7,9,30
+cmpd 30,7
+beq 1f
+addi 3,3,1
+1:
+addi 7,9,31
+cmpd 31,7
+beq 1f
+addi 3,3,1
+1:
+#if !defined(_SOFT_FLOAT) && !defined(__NO_FPRS__)
+stfd 14,48(1)
+ld 6,48(1)
+addi 7,9,0x10e
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stfd 15,48(1)
+ld 6,48(1)
+addi 7,9,0x10f
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stfd 16,48(1)
+ld 6,48(1)
+addi 7,9,0x110
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stfd 17,48(1)
+ld 6,48(1)
+addi 7,9,0x111
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stfd 18,48(1)
+ld 6,48(1)
+addi 7,9,0x112
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stfd 19,48(1)
+ld 6,48(1)
+addi 7,9,0x113
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stfd 20,48(1)
+ld 6,48(1)
+addi 7,9,0x114
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stfd 21,48(1)
+ld 6,48(1)
+addi 7,9,0x115
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stfd 22,48(1)
+ld 6,48(1)
+addi 7,9,0x116
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stfd 23,48(1)
+ld 6,48(1)
+addi 7,9,0x117
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stfd 24,48(1)
+ld 6,48(1)
+addi 7,9,0x118
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stfd 25,48(1)
+ld 6,48(1)
+addi 7,9,0x119
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stfd 26,48(1)
+ld 6,48(1)
+addi 7,9,0x11a
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stfd 27,48(1)
+ld 6,48(1)
+addi 7,9,0x11b
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stfd 28,48(1)
+ld 6,48(1)
+addi 7,9,0x11c
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stfd 29,48(1)
+ld 6,48(1)
+addi 7,9,0x11d
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stfd 30,48(1)
+ld 6,48(1)
+addi 7,9,0x11e
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stfd 31,48(1)
+ld 6,48(1)
+addi 7,9,0x11f
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+#endif
+#if defined(__ALTIVEC__) || defined(__VSX__)
+li 5,48
+stvx 20,1,5
+ld 6,48(1)
+addi 7,9,0x214
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+ld 6,56(1)
+addi 7,9,0x314
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stvx 21,1,5
+ld 6,48(1)
+addi 7,9,0x215
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+ld 6,56(1)
+addi 7,9,0x315
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stvx 22,1,5
+ld 6,48(1)
+addi 7,9,0x216
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+ld 6,56(1)
+addi 7,9,0x316
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stvx 23,1,5
+ld 6,48(1)
+addi 7,9,0x217
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+ld 6,56(1)
+addi 7,9,0x317
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stvx 24,1,5
+ld 6,48(1)
+addi 7,9,0x218
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+ld 6,56(1)
+addi 7,9,0x318
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stvx 25,1,5
+ld 6,48(1)
+addi 7,9,0x219
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+ld 6,56(1)
+addi 7,9,0x319
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stvx 26,1,5
+ld 6,48(1)
+addi 7,9,0x21a
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+ld 6,56(1)
+addi 7,9,0x31a
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stvx 27,1,5
+ld 6,48(1)
+addi 7,9,0x21b
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+ld 6,56(1)
+addi 7,9,0x31b
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stvx 28,1,5
+ld 6,48(1)
+addi 7,9,0x21c
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+ld 6,56(1)
+addi 7,9,0x31c
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stvx 29,1,5
+ld 6,48(1)
+addi 7,9,0x21d
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+ld 6,56(1)
+addi 7,9,0x31d
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stvx 30,1,5
+ld 6,48(1)
+addi 7,9,0x21e
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+ld 6,56(1)
+addi 7,9,0x31e
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+stvx 31,1,5
+ld 6,48(1)
+addi 7,9,0x21f
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+ld 6,56(1)
+addi 7,9,0x31f
+cmpd 6,7
+beq 1f
+addi 3,3,1
+1:
+#endif
+#if defined(__ALTIVEC__) || defined(__VSX__)
+li 5,352
+lvx 20,1,5
+li 5,368
+lvx 21,1,5
+li 5,384
+lvx 22,1,5
+li 5,400
+lvx 23,1,5
+li 5,416
+lvx 24,1,5
+li 5,432
+lvx 25,1,5
+li 5,448
+lvx 26,1,5
+li 5,464
+lvx 27,1,5
+li 5,480
+lvx 28,1,5
+li 5,496
+lvx 29,1,5
+li 5,512
+lvx 30,1,5
+li 5,528
+lvx 31,1,5
+#endif
+#if !defined(_SOFT_FLOAT) && !defined(__NO_FPRS__)
+lfd 14,208(1)
+lfd 15,216(1)
+lfd 16,224(1)
+lfd 17,232(1)
+lfd 18,240(1)
+lfd 19,248(1)
+lfd 20,256(1)
+lfd 21,264(1)
+lfd 22,272(1)
+lfd 23,280(1)
+lfd 24,288(1)
+lfd 25,296(1)
+lfd 26,304(1)
+lfd 27,312(1)
+lfd 28,320(1)
+lfd 29,328(1)
+lfd 30,336(1)
+lfd 31,344(1)
+#endif
+ld 14,64(1)
+ld 15,72(1)
+ld 16,80(1)
+ld 17,88(1)
+ld 18,96(1)
+ld 19,104(1)
+ld 20,112(1)
+ld 21,120(1)
+ld 22,128(1)
+ld 23,136(1)
+ld 24,144(1)
+ld 25,152(1)
+ld 26,160(1)
+ld 27,168(1)
+ld 28,176(1)
+ld 29,184(1)
+ld 30,192(1)
+ld 31,200(1)
+lwz 0,40(1)
+mtcrf 0x38,0
+ld 2,24(1)
+addi 1,1,544
+ld 0,16(1)
+mtlr 0
+blr
+.size co_probe,.-co_probe
+.section .note.GNU-stack,"",@progbits
 #elif defined(__x86_64__) && defined(_WIN32)
 .intel_syntax noprefix
 .text
