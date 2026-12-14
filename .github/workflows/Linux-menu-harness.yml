@@ -269,6 +269,21 @@ jobs:
           ./samples/menu/playlist_nav/menu_playlist_nav_test
           make -C samples/menu/playlist_nav clean
 
+      - name: Large lists keep the cursor through OK and Back
+        shell: bash
+        run: |
+          set -eu
+          # A large folder, playlist, database view and archive open on
+          # their first batch and fill in over frames. OK on a row past
+          # that batch and Back must land on the same row once the list
+          # is whole again; a refresh mid-fill clamped it to the first
+          # batch. The lists are big enough to fill over frames on any
+          # runner. Shares the non-Qt build made above.
+          samples/menu/list_build_bench/build.sh
+          python3 -c "import zipfile; z = zipfile.ZipFile('$RUNNER_TEMP/big.zip', 'w'); [z.writestr('Game %05d.sfc' % i, b'x') for i in range(5000)]; z.close()"
+          ./samples/menu/list_build_bench/list_build_bench --check "$RUNNER_TEMP/big.zip"
+          rm -f samples/menu/list_build_bench/list_build_bench "$RUNNER_TEMP/big.zip"
+
       - name: Build and run menu_nav_repeat_stall_test
         shell: bash
         run: |

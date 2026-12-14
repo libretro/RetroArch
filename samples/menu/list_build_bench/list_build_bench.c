@@ -11,6 +11,10 @@
  *   samples/menu/list_build_bench/build.sh
  *   samples/menu/list_build_bench/list_build_bench [rgui|xmb|ozone|...]
  *         [rounds] [archive to browse into, e.g. a .zip or .7z]
+ *
+ * --check [archive] instead opens each list, presses OK on a row past
+ * the first batch and Back, and fails unless the cursor comes back to
+ * that row once the list has filled in again.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -238,13 +242,119 @@ static void bench_database(const char *rdb_name)
    back_to_main();
 }
 
+static void check_frame(enum menu_action action)
+{
+   task_queue_check();
+   menu_driver_iterate(menu_state_get_ptr(), disp_get_ptr(), anim_get_ptr(),
+         config_get_ptr(), action, cpu_features_get_time_usec());
+}
+
+static void check_settle(void)
+{
+   unsigned n = 0;
+   check_frame(MENU_ACTION_NOOP);
+   while (list_loading() && n++ < 200000)
+      check_frame(MENU_ACTION_NOOP);
+   task_queue_wait_timeout(NULL, NULL, 200000);
+   for (n = 0; n < 5; n++)
+      check_frame(MENU_ACTION_NOOP);
+}
+
+static const char *check_path(size_t i)
+{
+   file_list_t *buf = selection_buf();
+   if (!buf || i >= buf->size)
+      return "";
+   return buf->list[i].path ? buf->list[i].path : "";
+}
+
+/* OK on row @at of the open list, then Back: the cursor must come back
+ * to the same row once the list has filled in again. */
+static unsigned check_back_keeps_row(const char *what, size_t at)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   file_list_t *stack         = MENU_LIST_GET(menu_st->entries.list, 0);
+   size_t depth;
+   bool kept;
+   char want[512];
+   check_settle();
+   depth = stack->size;
+   if (!selection_buf() || selection_buf()->size <= at)
+   {
+      printf("FAIL %s: %u rows, not past %u\n", what,
+            selection_buf() ? (unsigned)selection_buf()->size : 0,
+            (unsigned)at);
+      back_to_main();
+      return 1;
+   }
+   menu_st->selection_ptr = at;
+   if (menu_st->driver_ctx->navigation_set)
+      menu_st->driver_ctx->navigation_set(menu_st->userdata, true);
+   strlcpy(want, check_path(at), sizeof(want));
+   check_frame(MENU_ACTION_OK);
+   check_settle();
+   if (stack->size != depth + 1)
+   {
+      printf("FAIL %s: OK on row %u opened nothing\n", what, (unsigned)at);
+      back_to_main();
+      return 1;
+   }
+   check_frame(MENU_ACTION_CANCEL);
+   check_settle();
+   kept = menu_st->selection_ptr == at
+      && string_is_equal(check_path(menu_st->selection_ptr), want);
+   printf("%s %s: OK on row %u and Back came to row %u of %u\n",
+         kept ? "pass" : "FAIL", what, (unsigned)at,
+         (unsigned)menu_st->selection_ptr,
+         selection_buf() ? (unsigned)selection_buf()->size : 0);
+   back_to_main();
+   return kept ? 0 : 1;
+}
+
+static unsigned check_lists(const char *folder, const char *lpl,
+      const char *rdb_name, const char *archive)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   unsigned failures          = 0;
+   generic_action_ok_displaylist_push(NULL, folder,
+         MENU_ENUM_LABEL_FAVORITES_STR, FILE_TYPE_DIRECTORY, 0, 0,
+         ACTION_OK_DL_CONTENT_LIST);
+   failures += check_back_keeps_row("folder", 15000);
+   generic_action_ok_displaylist_push(lpl, NULL,
+         MENU_ENUM_LABEL_PLAYLIST_COLLECTION_ENTRY_STR,
+         FILE_TYPE_PLAYLIST_COLLECTION, 0, 0,
+         ACTION_OK_DL_PLAYLIST_COLLECTION);
+   failures += check_back_keeps_row("playlist", 15000);
+   menu_dbinfo_cache_free();
+   menu_entries_append(selection_buf(), rdb_name,
+         MENU_ENUM_LABEL_DATABASE_MANAGER_LIST_STR,
+         MENU_ENUM_LABEL_DATABASE_MANAGER_LIST, FILE_TYPE_RDB, 0, 0, NULL);
+   generic_action_ok_displaylist_push(rdb_name, NULL,
+         MENU_ENUM_LABEL_DATABASE_MANAGER_LIST_STR, 0, 0, 0,
+         ACTION_OK_DL_DATABASE_MANAGER_LIST);
+   menu_st->flags |= MENU_ST_FLAG_ENTRIES_NEED_REFRESH;
+   failures += check_back_keeps_row("database", 15000);
+   if (archive)
+   {
+      generic_action_ok_displaylist_push(NULL, archive,
+            MENU_ENUM_LABEL_FAVORITES_STR, FILE_TYPE_DIRECTORY, 0, 0,
+            ACTION_OK_DL_CONTENT_LIST);
+      failures += check_back_keeps_row("archive", 3000);
+   }
+   return failures;
+}
+
 int main(int argc, char *argv[])
 {
    static char cfg_path[640], lpl[640], rdb[640];
    char dir[512], folder[600], name[700];
    char *rarch_argv[4];
-   const char *menu_driver = argc > 1 ? argv[1] : "rgui";
-   unsigned i, rounds = argc > 2 ? (unsigned)atoi(argv[2]) : 3;
+   bool check              = argc > 1 && string_is_equal(argv[1], "--check");
+   const char *menu_driver = check ? "rgui" : argc > 1 ? argv[1] : "rgui";
+   const char *archive     = check ? (argc > 2 ? argv[2] : NULL)
+                                   : (argc > 3 ? argv[3] : NULL);
+   unsigned i, rounds = !check && argc > 2 ? (unsigned)atoi(argv[2]) : 3;
+   unsigned failures       = 0;
    FILE *f;
 
    snprintf(dir, sizeof(dir), "/tmp/list_bench_%ld", (long)getpid());
@@ -305,13 +415,18 @@ int main(int argc, char *argv[])
          menu_driver_ident(), BENCH_FILES, BENCH_ENTRIES,
          (int)task_queue_is_threaded());
 
+   if (check)
+   {
+      failures = check_lists(folder, lpl, "Bench.rdb", archive);
+      rounds   = 0;
+   }
    for (i = 0; i < rounds; i++)
    {
       bench_folder(folder);
       bench_playlist(lpl);
       bench_database("Bench.rdb");
-      if (argc > 3)
-         bench_folder_as("archive", argv[3]);
+      if (archive)
+         bench_folder_as("archive", archive);
    }
 
    for (i = 0; i < BENCH_FILES; i++)
@@ -325,5 +440,7 @@ int main(int argc, char *argv[])
    remove(cfg_path);
    rmdir(folder);
    rmdir(dir);
-   return 0;
+   if (check && failures)
+      printf("%u failure(s)\n", failures);
+   return failures ? 1 : 0;
 }
