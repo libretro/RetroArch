@@ -146,6 +146,35 @@ static void control_set(unsigned control)
    (void)control;
 }
 #endif
+#elif defined(__loongarch_lp64)
+#if defined(__loongarch_frlen) && __loongarch_frlen > 0
+#define MODE_MASK 0x300U
+#define CHILD_MODE 0x200U
+#define PARENT_MODE 0x300U
+static unsigned control_get(void)
+{
+   uint32_t value;
+   __asm__ __volatile__("movfcsr2gr %0, $fcsr0" : "=r"(value));
+   return (unsigned)value;
+}
+static void control_set(unsigned control)
+{
+   uint32_t value = (uint32_t)control;
+   __asm__ __volatile__("movgr2fcsr $fcsr0, %0" : : "r"(value));
+}
+#else
+#define MODE_MASK 0U
+#define CHILD_MODE 0U
+#define PARENT_MODE 0U
+static unsigned control_get(void)
+{
+   return 0U;
+}
+static void control_set(unsigned control)
+{
+   (void)control;
+}
+#endif
 #else
 #include <xmmintrin.h>
 #define MODE_MASK 0x6000U

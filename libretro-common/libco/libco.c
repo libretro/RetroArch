@@ -45,6 +45,8 @@ void genode_free_secondary_stack(void *stack);
     #include "riscv64.c"
   #elif defined(__s390x__)
     #include "s390x.c"
+  #elif defined(__loongarch_lp64)
+    #include "loongarch64.c"
   #else
     #include "sjlj.c"
   #endif
