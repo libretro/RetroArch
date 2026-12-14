@@ -8758,19 +8758,77 @@ static VIDEO_NOINLINE void runloop_rewind_init_pending(
 }
 #endif
 
-/* Appends " (<date>)" holding the slot's save state modification time,
+static retro_atomic_int_t runloop_savestate_files_gen
+   = RETRO_ATOMIC_INT_INITIALIZER(0);
+
+void runloop_savestate_files_changed(void)
+{
+   retro_atomic_fetch_add_int(&runloop_savestate_files_gen, 1);
+}
+
+/* The last date looked up. The State Slot row asks for its date every
+ * frame the menu draws it, and the answer only changes when a state
+ * file does, so the stat and the formatting are done once per change
+ * of file, slot, content or date style. */
+static struct runloop_slot_date_cache
+{
+   uint32_t name_hash;
+   uint32_t style_key;
+   int      files_gen;
+   int      slot;
+   uint8_t  len;
+   bool     valid;
+   char     text[71];
+} runloop_slot_date_cache;
+
+/* Appends ": <date>" holding the slot's save state modification time,
  * in the menu's date/time style; appends nothing for an empty slot.
  * A time-only style still gets the date, which is what tells slots
  * apart. */
 VIDEO_NOINLINE size_t runloop_state_slot_append_date(
-      char *s, size_t len, const char *name_savestate, int state_slot)
+      char *s, size_t len, const char *name_savestate, int state_slot,
+      const settings_t *settings)
 {
+   struct runloop_slot_date_cache *cache = &runloop_slot_date_cache;
    char path[PATH_MAX_LENGTH];
    char date[64];
    struct tm tm_;
    int64_t mtime;
    time_t t;
    size_t _len;
+   int files_gen      = retro_atomic_load_acquire_int(
+         &runloop_savestate_files_gen);
+   uint32_t name_hash = 5381;
+   uint32_t style_key = 0;
+   const char *c;
+
+   for (c = name_savestate; c && *c; c++)
+      name_hash = name_hash * 33 + (uint8_t)*c;
+#ifdef HAVE_MENU
+   style_key = settings->uints.menu_timedate_style
+      | (settings->uints.menu_timedate_date_separator << 16);
+#else
+   (void)settings;
+#endif
+
+   if (     cache->valid
+         && cache->files_gen == files_gen
+         && cache->slot      == state_slot
+         && cache->name_hash == name_hash
+         && cache->style_key == style_key)
+   {
+      if (!cache->len || len <= cache->len)
+         return 0;
+      memcpy(s, cache->text, cache->len + 1);
+      return cache->len;
+   }
+
+   cache->valid     = true;
+   cache->files_gen = files_gen;
+   cache->slot      = state_slot;
+   cache->name_hash = name_hash;
+   cache->style_key = style_key;
+   cache->len       = 0;
 
    if (     !runloop_savestate_name_slot_path(path, sizeof(path),
                name_savestate, state_slot)
@@ -8783,8 +8841,7 @@ VIDEO_NOINLINE size_t runloop_state_slot_append_date(
 
 #ifdef HAVE_MENU
    {
-      settings_t *settings = config_get_ptr();
-      unsigned style       = settings->uints.menu_timedate_style;
+      unsigned style = settings->uints.menu_timedate_style;
       switch (style)
       {
          case MENU_TIMEDATE_STYLE_HMS:
@@ -8809,13 +8866,18 @@ VIDEO_NOINLINE size_t runloop_state_slot_append_date(
    _len = strftime(date, sizeof(date), "%Y-%m-%d %H:%M:%S", &tm_);
 #endif
 
-   if (!_len || len < _len + 4)
+   if (!_len || _len + 2 >= sizeof(cache->text))
       return 0;
-   s[0]  = ':';
-   s[1]  = ' ';
-   memcpy(s + 2, date, _len);
-   s[_len + 2] = '\0';
-   return _len + 2;
+   cache->text[0] = ':';
+   cache->text[1] = ' ';
+   memcpy(cache->text + 2, date, _len);
+   cache->text[_len + 2] = '\0';
+   cache->len            = (uint8_t)(_len + 2);
+
+   if (len <= cache->len)
+      return 0;
+   memcpy(s, cache->text, cache->len + 1);
+   return cache->len;
 }
 
 static enum runloop_state_enum runloop_check_state(
@@ -10480,7 +10542,7 @@ static enum runloop_state_enum runloop_check_state(
          date_len = runloop_state_slot_append_date(msg + _len,
                sizeof(msg) - _len,
                runloop_st->name.savestate,
-               state_slot);
+               state_slot, settings);
          _len    += date_len;
 
 #ifdef HAVE_GFX_WIDGETS

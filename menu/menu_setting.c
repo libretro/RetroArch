@@ -5211,9 +5211,9 @@ static size_t setting_get_string_representation_state_slot(
       else
          _len = snprintf(s, len, "#%d", *setting->value.target.integer);
 
-      runloop_state_slot_append_date(s + _len, len - _len,
+      _len += runloop_state_slot_append_date(s + _len, len - _len,
             runloop_state_get_ptr()->name.savestate,
-            *setting->value.target.integer);
+            *setting->value.target.integer, config_get_ptr());
       return _len;
    }
    if (*setting->value.target.integer == -1)

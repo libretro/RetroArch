@@ -725,6 +725,10 @@ static void task_save_handler_finished(retro_task_t *task,
                msg_hash_to_str(MSG_FAILED_TO_SAVE_STATE_TO)));
    }
 
+   /* The file is in place, or the old one still is: either way the
+    * dates read before this are read again */
+   runloop_savestate_files_changed();
+
    /* An undo's data was moved out of undo_save_buf at its push, so
     * every save owns what it writes */
    if (state->data)

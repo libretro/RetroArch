@@ -19369,7 +19369,7 @@ static bool menu_displaylist_ctl_internal(
 
                      runloop_state_slot_append_date(val + _len, sizeof(val) - _len,
                            runloop_st->name.savestate,
-                           i);
+                           i, settings);
 
                      menu_entries_append(info->list,
                            val,

@@ -7094,6 +7094,8 @@ static size_t command_event_delete_state(char *s, size_t len, bool *ret)
 
    if (*ret)
    {
+      runloop_savestate_files_changed();
+
       /* Menu must be refreshed because delete does not resume */
       command_event_refresh_savestate_thumbnail();
 
@@ -7588,8 +7590,11 @@ static void command_save_state_cb(retro_task_t *task,
    struct command_save_state *save = (struct command_save_state*)user_data;
    (void)task;
    if (!error && task_data)
+   {
       command_event_set_savestate_garbage_collect((const char*)task_data,
             save->slot, save->max_keep, save->show_hidden_files);
+      runloop_savestate_files_changed();
+   }
    free(save);
 }
 

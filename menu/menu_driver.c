@@ -10329,9 +10329,9 @@ size_t menu_update_fullscreen_thumbnail_label(
       else
          _len += snprintf(s + _len, len - _len, " %d", slot);
 
-      runloop_state_slot_append_date(s + _len, len - _len,
+      _len += runloop_state_slot_append_date(s + _len, len - _len,
             runloop_state_get_ptr()->name.savestate,
-            slot);
+            slot, config_get_ptr());
       return _len;
    }
    else if (string_to_unsigned(selected_entry.label) == MENU_ENUM_LABEL_STATE_SLOT
