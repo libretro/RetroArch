@@ -136,7 +136,6 @@ rcheevos_locals_t* get_rcheevos_locals(void)
 Supporting functions.
 *****************************************************************************/
 
-#define CMD_CHEEVOS_FINALIZE_LOAD -1
 static void rcheevos_finalize_game_load_on_ui_thread(void);
 
 #ifndef CHEEVOS_VERBOSE
@@ -1014,7 +1013,9 @@ static void rcheevos_toggle_hardcore_active(rcheevos_locals_t* locals)
             retro_atomic_store_release_int(&rcheevos_locals.queued_command,
                   CMD_EVENT_REWIND_INIT);
          }
-         else
+         else if (!core_session_linked())
+#else
+         if (!core_session_linked())
 #endif
             command_event(CMD_EVENT_REWIND_INIT, NULL);
       }
@@ -1209,7 +1210,7 @@ void rcheevos_test(void)
    {
       if (cmd == CMD_CHEEVOS_FINALIZE_LOAD)
          rcheevos_finalize_game_load_on_ui_thread();
-      else
+      else if (cmd != CMD_EVENT_REWIND_INIT || !core_session_linked())
          command_event((enum event_command)cmd, NULL);
 
       retro_atomic_store_release_int(&rcheevos_locals.queued_command,
@@ -1887,7 +1888,7 @@ static void rcheevos_finalize_game_load_on_ui_thread(void)
    {
       /* Re-enable rewind. Additional space will be
        * allocated for the achievement state data */
-      if (config_get_ptr()->bools.rewind_enable)
+      if (config_get_ptr()->bools.rewind_enable && !core_session_linked())
          command_event(CMD_EVENT_REWIND_REINIT, NULL);
    }
 #endif

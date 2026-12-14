@@ -45,6 +45,7 @@ RETRO_BEGIN_DECLS
 
 #define RCHEEVOS_TAG "[RCHEEVOS] "
 #define CHEEVOS_FREE(p) do { void* q = (void*)p; if (q) free(q); } while (0)
+#define CMD_CHEEVOS_FINALIZE_LOAD -1
 
 #ifdef CHEEVOS_VERBOSE
  #define CHEEVOS_LOG RARCH_LOG

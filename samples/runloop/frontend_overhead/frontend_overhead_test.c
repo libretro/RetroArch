@@ -14055,6 +14055,20 @@ static void lane_session_link(void)
 #endif
 }
 
+#if defined(CORE_INSTANCE_HAVE_CONSOLES) && defined(HAVE_DYNAMIC) && defined(HAVE_CHEEVOS) && !defined(_WIN32)
+static unsigned lane_cheevos_count_toast(msg_queue_t *queue,
+      const char *needle)
+{
+   msg_queue_entry_t entry;
+   unsigned count = 0;
+
+   while (msg_queue_extract(queue, &entry))
+      if (!strcmp(entry.msg, needle))
+         count++;
+   return count;
+}
+#endif
+
 static void lane_session_cheevos(void)
 {
 #if !defined(CORE_INSTANCE_HAVE_CONSOLES) || !defined(HAVE_DYNAMIC) || !defined(HAVE_CHEEVOS) || defined(_WIN32)
@@ -14072,12 +14086,16 @@ static void lane_session_cheevos(void)
    bool saved_being_enabled            = locals->hardcore_being_enabled;
    bool saved_core_supports            = locals->core_supports;
    const char *saved_hash_error        = locals->hash_error;
+#ifdef HAVE_THREADS
+   int saved_queued_command            = retro_atomic_load_acquire_int(
+         &locals->queued_command);
+#endif
    bool saved_cheevos_enable           = settings->bools.cheevos_enable;
    bool saved_hardcore_enable          = settings->bools.cheevos_hardcore_mode_enable;
    bool saved_rewind_enable            = settings->bools.rewind_enable;
    unsigned seen_paused_toast          = 0;
+   unsigned seen_linked_toast          = 0;
    unsigned had                        = failures;
-   msg_queue_entry_t entry;
 
    hardcore_forced                              = -1;
    settings->bools.cheevos_hardcore_mode_enable = true;
@@ -14097,10 +14115,8 @@ static void lane_session_cheevos(void)
    CHECK(locals->hardcore_requires_reload,
          "session cheevos: validate did not set hardcore_requires_reload");
 
-   while (msg_queue_extract(queue, &entry))
-      if (!strcmp(entry.msg,
-               msg_hash_to_str(MSG_CHEEVOS_HARDCORE_PAUSED_SESSION)))
-         seen_paused_toast++;
+   seen_paused_toast = lane_cheevos_count_toast(queue,
+         msg_hash_to_str(MSG_CHEEVOS_HARDCORE_PAUSED_SESSION));
    CHECK(seen_paused_toast == 1,
          "session cheevos: missing MSG_CHEEVOS_HARDCORE_PAUSED_SESSION toast");
 
@@ -14110,6 +14126,68 @@ static void lane_session_cheevos(void)
    CHECK(locals->hardcore_requires_reload,
          "session cheevos: toggle cleared hardcore_requires_reload");
 
+   /* Direct main-thread hardcore pause while linked with rewind enabled */
+   CHECK(core_session_linked(), "session cheevos rewind: session not linked");
+   settings->bools.rewind_enable = true;
+   rc_client_set_hardcore_enabled(locals->client, 1);
+   msg_queue_clear(queue);
+   rcheevos_pause_hardcore();
+   CHECK(!rcheevos_hardcore_active(),
+         "session cheevos rewind: pause did not disable hardcore");
+   seen_linked_toast = lane_cheevos_count_toast(queue,
+         msg_hash_to_str(MSG_SESSION_LINKED));
+   CHECK(seen_linked_toast == 0,
+         "session cheevos rewind: spurious MSG_SESSION_LINKED on hardcore pause");
+
+#ifdef HAVE_THREADS
+   /* Worker-queued CMD_EVENT_REWIND_INIT drained after link */
+   msg_queue_clear(queue);
+   retro_atomic_store_release_int(&locals->queued_command,
+         CMD_EVENT_REWIND_INIT);
+   rcheevos_test();
+   CHECK(retro_atomic_load_acquire_int(&locals->queued_command) == CMD_EVENT_NONE,
+         "session cheevos rewind: queued_command not cleared");
+   seen_linked_toast = lane_cheevos_count_toast(queue,
+         msg_hash_to_str(MSG_SESSION_LINKED));
+   CHECK(seen_linked_toast == 0,
+         "session cheevos rewind: spurious MSG_SESSION_LINKED on queued rewind init");
+
+   /* Worker-queued CMD_CHEEVOS_FINALIZE_LOAD drained while linked with rewind enabled */
+   {
+#ifdef HAVE_REWIND
+      state_manager_t *saved_rewind_state = runloop_st->rewind_st.state;
+      state_manager_t *stub_rewind_state  = NULL;
+      if (!runloop_st->rewind_st.state)
+      {
+         stub_rewind_state = (state_manager_t*)calloc(1, sizeof(state_manager_t));
+         CHECK(stub_rewind_state != NULL,
+               "session cheevos rewind: stub rewind state alloc failed");
+         runloop_st->rewind_st.state = stub_rewind_state;
+      }
+#endif
+      msg_queue_clear(queue);
+      retro_atomic_store_release_int(&locals->queued_command,
+            CMD_CHEEVOS_FINALIZE_LOAD);
+      rcheevos_test();
+      CHECK(retro_atomic_load_acquire_int(&locals->queued_command) == CMD_EVENT_NONE,
+            "session cheevos rewind: finalize queued_command not cleared");
+      seen_linked_toast = lane_cheevos_count_toast(queue,
+            msg_hash_to_str(MSG_SESSION_LINKED));
+      CHECK(seen_linked_toast == 0,
+            "session cheevos rewind: spurious MSG_SESSION_LINKED on finalize load");
+#ifdef HAVE_REWIND
+      if (stub_rewind_state)
+      {
+         CHECK(runloop_st->rewind_st.state == stub_rewind_state,
+               "session cheevos rewind: finalize load tore down rewind state");
+         if (runloop_st->rewind_st.state == stub_rewind_state)
+            free(stub_rewind_state);
+         runloop_st->rewind_st.state = saved_rewind_state;
+      }
+#endif
+   }
+#endif
+
    if (locals->client)
       rc_client_destroy(locals->client);
    locals->client                               = saved_client;
@@ -14118,6 +14196,10 @@ static void lane_session_cheevos(void)
    locals->hardcore_being_enabled               = saved_being_enabled;
    locals->core_supports                        = saved_core_supports;
    locals->hash_error                           = saved_hash_error;
+#ifdef HAVE_THREADS
+   retro_atomic_store_release_int(&locals->queued_command,
+         saved_queued_command);
+#endif
    settings->bools.cheevos_enable               = saved_cheevos_enable;
    settings->bools.cheevos_hardcore_mode_enable = saved_hardcore_enable;
    settings->bools.rewind_enable                = saved_rewind_enable;
@@ -14128,8 +14210,9 @@ static void lane_session_cheevos(void)
       runloop_st->msg_queue_size = 0;
    }
    if (failures == had)
-      printf("[pass] session cheevos: hardcore paused in softcore mode and"
-            " mid-session re-enable blocked\n");
+      printf("[pass] session cheevos: hardcore paused in softcore mode,"
+            " mid-session re-enable blocked, and linked rewind toast"
+            " suppressed\n");
 #endif
 }
 
