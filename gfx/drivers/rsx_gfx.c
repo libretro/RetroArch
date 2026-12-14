@@ -126,6 +126,15 @@ typedef struct
    u32 height;
    /* RSX_FRAME_LABEL's value once the last draw sampling it is done */
    u32 fence;
+   /* Upload slots lent to a streaming producer (texture_lend): slot 0
+    * is data, slot 1 its own; the texture samples the slot last
+    * updated, and a slot is written again only once the RSX is past
+    * every frame that sampled it */
+   u32 *lend_data[2];
+   u32  lend_offset[2];
+   u32  lend_fence[2];
+   u8   lend_mask;
+   u8   lend_cur;
 } rsx_texture_t;
 
 /* A block of the threaded wrapper's frame or menu memory, which the RSX
@@ -190,6 +199,8 @@ typedef struct
    u8 menu_mem_view_block;
    /* Blocks in use: none without the threaded wrapper */
    u8 frame_mem_count;
+   /* Textures with upload slots lent: each frame then ends on a fence */
+   unsigned lend_textures;
    /* Sampled by a quad drawn with no texture: solid colour */
    rsx_texture_t *white_texture;
    rsx_vertex_t *vertices;
@@ -2070,13 +2081,15 @@ static void rsx_unload_texture_internal(void *data, uintptr_t handle)
    rsx_texture_t *texture = (rsx_texture_t *)handle;
    if (texture)
    {
+      rsx_t *rsx = (rsx_t *)data;
+      if (texture->lend_mask)
+         rsx->lend_textures--;
+      /* The GPU may still be reading them for a frame in flight:
+       * freed once the RSX is past that frame */
+      if (texture->lend_data[1])
+         rsx_release_memory(rsx, texture->lend_data[1]);
       if (texture->data)
-      {
-         rsx_t *rsx = (rsx_t *)data;
-         /* The GPU may still be reading it for a frame in flight:
-          * freed once the RSX is past that frame */
          rsx_release_memory(rsx, texture->data);
-      }
       free(texture);
    }
 }
@@ -2106,16 +2119,117 @@ static uintptr_t rsx_texture_unload_wrap(void *data)
 }
 #endif
 
-/* Written in place like the menu texture */
-static void rsx_update_texture_internal(rsx_texture_t *texture,
-      const struct texture_image *ti)
+static bool rsx_lend_slot_ready(rsx_texture_t *texture, unsigned slot)
 {
-   memcpy(texture->data, ti->pixels, ti->height * ti->width * 4);
+   u32 done;
+   /* The slot sampled now is read every frame */
+   if (slot == texture->lend_cur)
+      return false;
+   done = *(volatile u32*)gcmGetLabelAddress(RSX_FRAME_LABEL);
+   return (int32_t)(done - texture->lend_fence[slot]) >= 0;
+}
+
+/* The texture samples slot @slot from now on; the slot it leaves is
+ * free once the next fence, after every draw that sampled it, passes */
+static void rsx_lend_slot_show(rsx_t *rsx, rsx_texture_t *texture,
+      unsigned slot)
+{
+   unsigned old = texture->lend_cur;
+   if (slot == old)
+      return;
+   texture->lend_fence[old] = rsx->frame_serial + 1;
+   texture->lend_cur        = (u8)slot;
+   texture->offset          = texture->lend_offset[slot];
+   texture->tex.offset      = texture->lend_offset[slot];
+}
+
+/* Without a lend, written in place like the menu texture. With one, a
+ * frame already in a lent slot is only switched to, and one from other
+ * memory goes into the slot not lent, if the RSX is done with it. */
+static enum video_texture_update rsx_update_texture_internal(rsx_t *rsx,
+      rsx_texture_t *texture, const struct texture_image *ti)
+{
+   size_t   bytes = (size_t)ti->height * ti->width * 4;
+   unsigned slot;
+
+   if (!texture->lend_mask)
+   {
+      memcpy(texture->data, ti->pixels, bytes);
+      return VIDEO_TEXTURE_UPDATE_DONE;
+   }
+   for (slot = 0; slot < 2; slot++)
+      if ((const void*)ti->pixels == (const void*)texture->lend_data[slot]
+            && (texture->lend_mask & (1u << slot)))
+      {
+         rsx_lend_slot_show(rsx, texture, slot);
+         return VIDEO_TEXTURE_UPDATE_DONE;
+      }
+   for (slot = 0; slot < 2; slot++)
+      if (     !(texture->lend_mask & (1u << slot))
+            && texture->lend_data[slot]
+            && rsx_lend_slot_ready(texture, slot))
+      {
+         memcpy(texture->lend_data[slot], ti->pixels, bytes);
+         rsx_lend_slot_show(rsx, texture, slot);
+         return VIDEO_TEXTURE_UPDATE_DONE;
+      }
+   return VIDEO_TEXTURE_UPDATE_DROPPED;
+}
+
+/* Slot @slot of a streamed texture, for the producer to write its next
+ * frame into: the copy into the texture goes away. Rows packed. */
+static void *rsx_texture_lend(void *video_data, uintptr_t id,
+      unsigned slot, size_t pitch, size_t *out_pitch)
+{
+   rsx_t         *rsx     = (rsx_t*)video_data;
+   rsx_texture_t *texture = (rsx_texture_t*)id;
+   size_t         row;
+
+   if (     !rsx || !texture || !texture->data || slot > 1
+         || texture->tex.format
+            != (GCM_TEXTURE_FORMAT_A8R8G8B8 | GCM_TEXTURE_FORMAT_LIN))
+      return NULL;
+   row = (size_t)texture->tex.width * 4;
+   if (pitch != row || texture->tex.pitch != row)
+      return NULL;
+   if (!texture->lend_data[0])
+   {
+      texture->lend_data[0]   = texture->data;
+      texture->lend_offset[0] = texture->offset;
+      texture->lend_cur       = 0;
+   }
+   if (!texture->lend_data[1])
+   {
+      u32 *mem = (u32*)rsxMemalign(128, texture->size);
+      if (!mem)
+         return NULL;
+      texture->lend_data[1] = mem;
+      rsxAddressToOffset(mem, &texture->lend_offset[1]);
+      /* Never sampled: free at once */
+      texture->lend_fence[1] =
+         *(volatile u32*)gcmGetLabelAddress(RSX_FRAME_LABEL);
+   }
+   if (!texture->lend_mask)
+      rsx->lend_textures++;
+   texture->lend_mask |= (u8)(1u << slot);
+   if (out_pitch)
+      *out_pitch = row;
+   return texture->lend_data[slot];
+}
+
+static bool rsx_texture_lend_ready(void *video_data, uintptr_t id,
+      unsigned slot)
+{
+   rsx_texture_t *texture = (rsx_texture_t*)id;
+   if (!texture || slot > 1 || !(texture->lend_mask & (1u << slot)))
+      return false;
+   return rsx_lend_slot_ready(texture, slot);
 }
 
 #ifdef HAVE_THREADS
 typedef struct
 {
+   rsx_t *rsx;
    rsx_texture_t *texture;
    const struct texture_image *ti;
 } rsx_update_cmd_t;
@@ -2123,8 +2237,8 @@ typedef struct
 static uintptr_t rsx_texture_update_wrap(void *data)
 {
    rsx_update_cmd_t *cmd = (rsx_update_cmd_t*)data;
-   rsx_update_texture_internal(cmd->texture, cmd->ti);
-   return 1;
+   return (uintptr_t)rsx_update_texture_internal(cmd->rsx, cmd->texture,
+         cmd->ti);
 }
 #endif
 
@@ -2146,15 +2260,15 @@ static enum video_texture_update rsx_update_texture(void *video_data,
    if (threaded)
    {
       rsx_update_cmd_t cmd;
+      cmd.rsx     = (rsx_t*)video_data;
       cmd.texture = texture;
       cmd.ti      = ti;
-      video_thread_texture_handle(&cmd, rsx_texture_update_wrap);
-      return VIDEO_TEXTURE_UPDATE_DONE;
+      return (enum video_texture_update)video_thread_texture_handle(
+            &cmd, rsx_texture_update_wrap);
    }
 #endif
 
-   rsx_update_texture_internal(texture, ti);
-   return VIDEO_TEXTURE_UPDATE_DONE;
+   return rsx_update_texture_internal((rsx_t*)video_data, texture, ti);
 }
 
 static uintptr_t rsx_load_texture(void *video_data, void *data,
@@ -3198,6 +3312,11 @@ static bool rsx_frame(void* data, const void* frame,
 #endif
    if (draw)
    {
+      /* Past every draw of the frame: lent upload slots it left behind
+       * are free once the RSX reaches this */
+      if (gcm->lend_textures)
+         rsxSetWriteBackendLabel(gcm->context, RSX_FRAME_LABEL,
+               ++gcm->frame_serial);
       /* Undrawn frames are not presented: the last image stays up */
       rsx_update_screen(gcm);
       /* Menu and overlay uploads happen between frame calls. */
@@ -3551,8 +3670,8 @@ static const video_poke_interface_t rsx_poke_interface = {
    NULL, /* hw_ring_framebuffer */
    rsx_update_texture,
    NULL, /* get_swap_interval_cap */
-   NULL, /* texture_lend */
-   NULL, /* texture_lend_ready */
+   rsx_texture_lend,
+   rsx_texture_lend_ready,
    NULL, /* get_last_present_wait */
    NULL, /* set_view_count */
    NULL, /* hw_context_destroying */
