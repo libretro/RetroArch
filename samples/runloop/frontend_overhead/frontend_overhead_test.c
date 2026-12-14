@@ -3399,6 +3399,32 @@ static bool combo_opens(unsigned pad, unsigned overlay)
    input_driver_menu_combo_source_gate(&bits);
    return input_driver_button_combo(INPUT_COMBO_L3_R3, 0, &bits);
 }
+
+/* The same through the system input's own pass, with the setting on:
+ * the menu toggle it presses for the frame. */
+static bool combo_frame_opens(unsigned pad, unsigned overlay)
+{
+   input_driver_state_t *input_st = input_state_get_ptr();
+   settings_t *settings           = config_get_ptr();
+   unsigned saved_combo           = settings->uints.input_menu_toggle_gamepad_combo;
+   input_bits_t bits;
+   unsigned i;
+
+   syn_buttons = 0;
+   for (i = 0; i < 16; i++)
+      if (pad & (1u << i))
+         syn_buttons |= 1u << (input_autoconf_binds[0][i].joykey & 31);
+   BIT256_CLEAR_ALL(INPUT_OVERLAY_ST(input_st->overlay_ptr)->buttons);
+   for (i = 0; i < 16; i++)
+      if (overlay & (1u << i))
+         BIT256_SET(INPUT_OVERLAY_ST(input_st->overlay_ptr)->buttons, i);
+   settings->uints.input_menu_toggle_gamepad_combo = INPUT_COMBO_L3_R3;
+   input_driver_poll();
+   BIT256_CLEAR_ALL(bits);
+   input_driver_collect_system_input(input_st, settings, &bits);
+   settings->uints.input_menu_toggle_gamepad_combo = saved_combo;
+   return BIT256_GET(bits, RARCH_MENU_TOGGLE) != 0;
+}
 #endif
 
 /* The menu combination and the overlay: buttons held on the overlay
@@ -3451,6 +3477,11 @@ static void lane_menu_combo_gate(void)
          "menu combination: buttons held on both the controller and the overlay did not count");
    CHECK(!combo_opens(L3, R3),
          "menu combination: one overlay button completed the controller's combination");
+   CHECK(   !combo_frame_opens(0, L3 | R3)
+         &&  combo_frame_opens(L3 | R3, 0)
+         &&  combo_frame_opens(L3 | R3, L3 | R3)
+         && !combo_frame_opens(L3, R3),
+         "menu combination: the frontend's own pass does not agree with the gate");
 
    /* and in the run loop itself: frames with the two overlay buttons
     * held and the combination set leave the menu shut */
@@ -3473,6 +3504,8 @@ static void lane_menu_combo_gate(void)
    layout.size = 1;
    CHECK(combo_opens(0, L3 | R3),
          "menu combination: an overlay with no menu button can no longer open the menu");
+   CHECK(combo_frame_opens(0, L3 | R3),
+         "menu combination: the frontend's own pass ignores an overlay with no menu button");
 
    syn_buttons              = 0;
    input_st->overlay_ptr    = saved;
@@ -5610,6 +5643,39 @@ static void lane_quit_combo(void)
    }
    CHECK(quits == 0, "quit combo: with Confirm Quit on, one press of L2+R2 held for a second quit");
    syn_buttons = 0;
+   run_loop_frames(5);
+
+   /* held across a transition, the two are held back and are no quit
+    * press; let go and pressed again, they are. Collected and held as
+    * the run loop does, without its frames: a hold keeps the pause as
+    * it was, and the lanes after this one want the core running. */
+   syn_buttons = (1u << 12) | (1u << 13);
+   input_driver_hold_held_input();
+   input_driver_poll();
+   BIT256_CLEAR_ALL(bits);
+   input_driver_collect_system_input(input_st, settings, &bits);
+   input_driver_hold_bits(&bits); /* takes the two */
+   input_driver_poll();
+   BIT256_CLEAR_ALL(bits);
+   input_driver_collect_system_input(input_st, settings, &bits);
+   CHECK(!BIT256_GET(bits, RARCH_QUIT_KEY),
+         "quit combo: L2+R2 held back after a transition counts as a quit press");
+   input_driver_hold_bits(&bits);
+   syn_buttons = 0;
+   input_driver_poll();
+   BIT256_CLEAR_ALL(bits);
+   input_driver_collect_system_input(input_st, settings, &bits);
+   input_driver_hold_bits(&bits); /* let go: the hold ends */
+   syn_buttons = (1u << 12) | (1u << 13);
+   input_driver_poll();
+   BIT256_CLEAR_ALL(bits);
+   input_driver_collect_system_input(input_st, settings, &bits);
+   CHECK(BIT256_GET(bits, RARCH_QUIT_KEY),
+         "quit combo: L2+R2 pressed again after the hold is no quit press");
+   syn_buttons = 0;
+   /* the core's half of the hold: nothing here reads it away */
+   input_driver_hold_clear();
+   input_driver_poll();
    run_loop_frames(5);
 
    settings->uints.input_quit_gamepad_combo = saved_combo;

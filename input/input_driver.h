@@ -1801,7 +1801,10 @@ unsigned input_pointer_capture_reasons(void);
  * shown has a menu button of its own. A thumb resting on two overlay
  * buttons otherwise opens the menu by accident, on an overlay that
  * has a button for that anyway (issue #19472). An overlay with no
- * menu button is left alone: the combination is its only way in. */
+ * menu button is left alone: the combination is its only way in.
+ * input_overlay_menu_combo_only() names those buttons, read in place;
+ * the gate takes them out. */
+uint16_t input_overlay_menu_combo_only(const input_bits_t *bits);
 void input_driver_menu_combo_source_gate(input_bits_t *bits);
 
 /* What kind of window a video driver put up, for the input driver that
