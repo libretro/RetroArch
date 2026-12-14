@@ -12732,27 +12732,40 @@ unsigned menu_displaylist_build_list(
 
             if (video_list)
             {
+               /* Rows' text and ids are written to the lent region,
+                * not strdup()ed per row */
+               menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
+                  menu_displaylist_lend.setting_rows,
+                  sizeof(menu_displaylist_lend.setting_rows));
                for (i = 0; i < size; i++)
                {
-                  char val_d[NAME_MAX_LENGTH], str[NAME_MAX_LENGTH];
+                  size_t _len;
+                  char val_d[16], str[NAME_MAX_LENGTH];
+                  char *row_s = menu_displaylist_lend_room(&menu_displaylist_setting_lend,
+                        str, sizeof(str));
+                  char *row_d;
                   /* If there is exact refresh rate available, use it */
                   if (video_list[i].refreshrate_float > 0.0f)
-                     snprintf(str, sizeof(str), "%dx%d (%.3f Hz)%s%s",
+                     _len = snprintf(row_s, sizeof(str), "%dx%d (%.3f Hz)%s%s",
                         VIDEO_SCALE_W(video_list[i].dims),
                         VIDEO_SCALE_H(video_list[i].dims),
                         video_list[i].refreshrate_float,
                         video_list[i].interlaced ? "[i]":"",
                         video_list[i].dblscan    ? "[d]":"");
                   else
-                     snprintf(str, sizeof(str), "%dx%d (%d Hz)%s",
+                     _len = snprintf(row_s, sizeof(str), "%dx%d (%d Hz)%s",
                         VIDEO_SCALE_W(video_list[i].dims),
                         VIDEO_SCALE_H(video_list[i].dims),
                         video_list[i].refreshrate,
                         video_list[i].interlaced ? "[i]":"");
-                  snprintf(val_d, sizeof(val_d), "%d", i);
+                  menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row_s, _len);
+                  row_d = menu_displaylist_lend_room(&menu_displaylist_setting_lend,
+                        val_d, sizeof(val_d));
+                  menu_displaylist_lend_commit(&menu_displaylist_setting_lend, row_d,
+                        (size_t)snprintf(row_d, sizeof(val_d), "%d", i));
                   if (menu_entries_append(list,
-                           str,
-                           val_d,
+                           row_s,
+                           row_d,
                            MENU_ENUM_LABEL_NO_ITEMS,
                            MENU_SETTING_DROPDOWN_ITEM_RESOLUTION,
                            video_list[i].idx, 0, NULL))
@@ -12789,6 +12802,12 @@ unsigned menu_displaylist_build_list(
                /* Sort cores alphabetically */
                core_info_qsort(core_info_list, CORE_INFO_LIST_SORT_DISPLAY_NAME);
 
+               /* Each core's name is copied into the lent region and
+                * borrowed by its row, not strdup()ed */
+               menu_displaylist_lend_begin(&menu_displaylist_setting_lend,
+                  menu_displaylist_lend.setting_rows,
+                  sizeof(menu_displaylist_lend.setting_rows));
+
                /* Add N/A entry */
                if (menu_entries_append(list,
                         msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NOT_AVAILABLE),
@@ -12813,7 +12832,11 @@ unsigned menu_displaylist_build_list(
                   if ((core_info = core_info_get(core_info_list, i)))
                   {
                      if (menu_entries_append(list,
-                              core_info->display_name,
+                              core_info->display_name
+                              ? menu_displaylist_lend_copy(
+                                 &menu_displaylist_setting_lend,
+                                 core_info->display_name)
+                              : NULL,
                               "",
                               MENU_ENUM_LABEL_NO_ITEMS,
                               MENU_SETTING_DROPDOWN_ITEM_PLAYLIST_DEFAULT_CORE,
