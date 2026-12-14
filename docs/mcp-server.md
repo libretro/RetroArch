@@ -153,8 +153,18 @@ bytes in all: a line for each, in the order asked, each with its own
 `TRUNCATED` after it where it was cut short. The record's fields are
 the first range's, and `ranges` gives every one, the first too, as
 `{"address", "bytes"}` with `truncated` and `read` where cut short.
-Where nothing maps one of them, its line alone is the answer, as a
-single range's is.
+Where nothing maps one of them its line says so, as a single range's
+does - `READ_CORE_MEMORY 20000 -1 no descriptor for address`, its
+`bytes` over MCP - and the others still answer. Where nothing maps any
+of them, the first one's line alone is the answer, and an error.
+
+`READ_CORE_MEMORY 80000000 16|on` follows each range that was read with
+the region its first byte came from, `REGION 7e0000`, the start
+`GET_MEMORY_MAP` lists it by, and `SPACE OAM` where the core names its
+address space: `region` and `space` over MCP, which asks for them
+unless `region` is `off`. A region whose select mask leaves bits out
+answers for addresses far from its start, another region's among them,
+and the bytes alone do not show it.
 
 `DUMP_CORE_MEMORY 0 65536 file maze` (`file: "maze"` over MCP)
 writes a range's bytes raw to a file instead of answering with them,
@@ -241,6 +251,8 @@ ending the line, so `PRESS 1 right+a 4` gives `frames: 4`:
 | `STOP 2` | `stop: 2` | which `stop` held, from 1, when `STEPS` stopped |
 | `STEP 3` | `step: 3` | the step it ended on, from 1 |
 | `TRUNCATED 2` | `truncated: true`, `read: 2` | a `READ_CORE_MEMORY` that met unmapped memory |
+| `REGION 7e0000` | `region: "7e0000"` | the region a `READ_CORE_MEMORY ...\|on` read a range from |
+| `SPACE OAM` | `space: "OAM"` | that region's address space, where the core names one |
 | `WROTE 512` | `wrote: 512` | the bytes `DUMP_CORE_MEMORY` wrote to its file |
 | `CLOSED` | `closed: true` | `MENU` with the menu closed |
 | `SELECTED 3` | `selected: 3` | the menu entry selected |
@@ -656,7 +668,14 @@ region holds (`system`, `save`, `video` or `other`), `rw`, `ro`, or
 `none` when nothing backs it, the byte order, and the address space
 name. A region with a select mask answers every address that agrees
 with its start in the selected bits, not only start to start plus
-length.
+length. The masks are cut to the 32 bits an address can have here.
+
+A ninth field, `problem` over MCP, follows on a region not to trust as
+it is listed. `malformed: ...` is one the frontend could not prepare:
+no select mask and a length that is not a power of two, or a start
+with bits outside its select. `hidden: 80000000 reads region 0` is one
+whose first or last address an earlier region answers for, as a mirror
+whose select leaves out the high bits does to every region above it.
 
 A core that publishes no memory map - snes9x among them - still hands
 its RAM over through `retro_get_memory_data`, and every memory tool reads

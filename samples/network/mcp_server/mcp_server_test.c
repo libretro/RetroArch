@@ -317,7 +317,8 @@ static bool act_readt(command_t *cmd, const char *arg)
    return true;
 }
 /* a read of several ranges, the second cut short */
-#define READM_TEXT "READM 1000 AA 0F\nREADM 101e 1E 1F\nTRUNCATED 2\n" \
+#define READM_TEXT "READM 1000 AA 0F\nREGION 1000\n" \
+                   "READM 101e 1E 1F\nTRUNCATED 2\nREGION 1010\nSPACE ram\n" \
                    "READM 1010 10\n"
 static bool act_readm(command_t *cmd, const char *arg)
 {
@@ -1408,13 +1409,16 @@ int main(void)
          && strstr(out, "\"structuredContent\":{\"address\":\"101e\","
                "\"bytes\":\"1E 1F\",\"truncated\":true,\"read\":2}"));
    st = post(cmd, PORT_OPEN, NULL, call("READM", NULL), out, sizeof(out), NULL);
-   check("a read of several ranges is the first, and each in ranges",
+   check("a read of several ranges is the first, and each in ranges, "
+         "with the region it names",
          st == 200 && json_valid(body_of(out))
          && strstr(out, "\"structuredContent\":{\"address\":\"1000\","
-               "\"bytes\":\"AA 0F\",\"ranges\":["
-               "{\"address\":\"1000\",\"bytes\":\"AA 0F\"},"
+               "\"bytes\":\"AA 0F\",\"region\":\"1000\",\"ranges\":["
+               "{\"address\":\"1000\",\"bytes\":\"AA 0F\","
+               "\"region\":\"1000\"},"
                "{\"address\":\"101e\",\"bytes\":\"1E 1F\","
-               "\"truncated\":true,\"read\":2},"
+               "\"truncated\":true,\"read\":2,\"region\":\"1010\","
+               "\"space\":\"ram\"},"
                "{\"address\":\"1010\",\"bytes\":\"10\"}]}"));
    lend_given = false;
    st = post(cmd, PORT_OPEN, NULL, call("READL", NULL), out, sizeof(out), NULL);
