@@ -2474,6 +2474,126 @@ jobs:
           path: ~/.ccache
           key: ccache-${{ github.workflow }}-${{ github.job }}-${{ matrix.arch }}-${{ github.sha }}
 
+  libco-cross:
+    name: Cross-arch libco and link_sched (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    env:
+      APT_PKGS: build-essential ${{ matrix.apt_pkgs }} qemu-user ccache
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            cc: aarch64-linux-gnu-gcc
+            apt_pkgs: gcc-aarch64-linux-gnu
+            qemu: qemu-aarch64
+            sysroot: /usr/aarch64-linux-gnu
+          - arch: armv7-arm
+            cc: arm-linux-gnueabihf-gcc -marm
+            apt_pkgs: gcc-arm-linux-gnueabihf
+            qemu: qemu-arm
+            sysroot: /usr/arm-linux-gnueabihf
+          - arch: armv7-thumb
+            cc: arm-linux-gnueabihf-gcc -mthumb
+            apt_pkgs: gcc-arm-linux-gnueabihf
+            qemu: qemu-arm
+            sysroot: /usr/arm-linux-gnueabihf
+          - arch: ppc64le
+            cc: powerpc64le-linux-gnu-gcc
+            apt_pkgs: gcc-powerpc64le-linux-gnu
+            qemu: qemu-ppc64le
+            sysroot: /usr/powerpc64le-linux-gnu
+          - arch: riscv64
+            cc: riscv64-linux-gnu-gcc
+            apt_pkgs: gcc-riscv64-linux-gnu
+            qemu: qemu-riscv64
+            sysroot: /usr/riscv64-linux-gnu
+          - arch: s390x
+            cc: s390x-linux-gnu-gcc
+            apt_pkgs: gcc-s390x-linux-gnu
+            qemu: qemu-s390x
+            sysroot: /usr/s390x-linux-gnu
+          - arch: loongarch64
+            cc: loongarch64-linux-gnu-gcc
+            apt_pkgs: gcc-loongarch64-linux-gnu
+            qemu: qemu-loongarch64
+            sysroot: /usr/loongarch64-linux-gnu
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Apt cache key
+        id: apt
+        run: sh .github/workflows/scripts/apt-cache-key.sh "$APT_PKGS"
+
+      - name: Restore apt cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.apt-cache
+          key: ${{ steps.apt.outputs.key }}
+          restore-keys: ${{ steps.apt.outputs.prefix }}
+
+      - name: Install dependencies
+        timeout-minutes: 20
+        run: sh .github/workflows/scripts/apt-install.sh $APT_PKGS
+
+      - name: Save apt cache
+        if: env.APT_CACHE_SAVE == '1'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.apt-cache
+          key: ${{ steps.apt.outputs.key }}
+
+      - name: Link with lld
+        run: sh .github/workflows/scripts/use-lld.sh
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ matrix.arch }}-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ github.workflow }}-${{ github.job }}-${{ matrix.arch }}-
+
+      - name: Enable ccache
+        run: |
+          set -eu
+          export CCACHE_DIR="$HOME/.ccache"
+          echo "CCACHE_DIR=$CCACHE_DIR" >> "$GITHUB_ENV"
+          echo "/usr/lib/ccache" >> "$GITHUB_PATH"
+          ccache -M 250M
+          ccache -z
+
+      - name: Build and run libco context_test for ${{ matrix.arch }}
+        shell: bash
+        working-directory: libretro-common/samples/libco/context
+        run: |
+          set -euo pipefail
+          make clean
+          make CC="${{ matrix.cc }}" RUNNER="${{ matrix.qemu }} -L ${{ matrix.sysroot }}" check
+
+      - name: Build and run link_sched_test for ${{ matrix.arch }}
+        shell: bash
+        working-directory: libretro-common/samples/link/link_sched_test
+        run: |
+          set -euo pipefail
+          make clean
+          make CC="${{ matrix.cc }}" RUNNER="${{ matrix.qemu }} -L ${{ matrix.sysroot }}" check
+
+      - name: ccache statistics
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: ccache -sv
+
+      - name: Save ccache
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ matrix.arch }}-${{ github.sha }}
+
   # encoding_crc32() picks a different implementation per target: the
   # ARMv8 CRC32 instructions when the compiler advertises +crc, a
   # PCLMULQDQ fold on x86, and a slicing-by-8 table everywhere else.
