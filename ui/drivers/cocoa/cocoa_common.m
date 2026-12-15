@@ -126,6 +126,13 @@ id<ApplePlatform> apple_platform;
 
 static CocoaView* g_instance;
 
+#if TARGET_OS_IPHONE
+/* The window's screen, published by the main thread: on iPhone Duo
+ * mainScreen stays the outer display. 0 until the first layout. */
+static retro_atomic_int_t cocoa_window_screen_points; /* VIDEO_SCALE_PACK */
+static retro_atomic_int_t cocoa_window_screen_native; /* VIDEO_SCALE_PACK */
+#endif
+
 #ifdef HAVE_COCOATOUCH
 void *glkitview_init(void);
 void cocoa_file_load_with_detect_core(const char *filename);
@@ -877,9 +884,35 @@ retro_time_t cocoa_last_vblank_time(void)
 }
 #endif
 
+- (void)publishWindowScreen
+{
+   CGRect points, native;
+   int native_dims;
+   UIScreen *screen = self.view.window.screen;
+   /* nativeBounds is iOS 8 / tvOS 9; a CGRect is returned in memory
+    * everywhere but arm64 */
+   if (!screen || !apple_runtime_available(0, APPLE_RUNTIME_VER(8, 0, 0),
+            APPLE_RUNTIME_VER(9, 0, 0)))
+      return;
+   points      = [screen bounds];
+   native      = apple_rt_get_large_struct(CGRect, screen,
+         sel_registerName("nativeBounds"));
+   native_dims = (int)VIDEO_SCALE_PACK((unsigned)native.size.width,
+         (unsigned)native.size.height);
+   retro_atomic_store_release_int(&cocoa_window_screen_points,
+         (int)VIDEO_SCALE_PACK((unsigned)points.size.width,
+            (unsigned)points.size.height));
+   if (native_dims != retro_atomic_load_acquire_int(&cocoa_window_screen_native))
+   {
+      retro_atomic_store_release_int(&cocoa_window_screen_native, native_dims);
+      video_driver_window_output_changed();
+   }
+}
+
 - (void)viewDidLayoutSubviews
 {
    [super viewDidLayoutSubviews];
+   [self publishWindowScreen];
    [[RetroArch_iOS get] layoutRenderView];
 #if defined(HAVE_OPENGL)
    /* Runs on the main thread; refresh the published backing size so a
@@ -1623,7 +1656,11 @@ void cocoa_get_video_output_size(unsigned *dims,
 {
 #if TARGET_OS_IPHONE
    UIScreen *screen = [UIScreen mainScreen];
-   if (apple_runtime_available(0, APPLE_RUNTIME_VER(8, 0, 0), APPLE_RUNTIME_VER(9, 0, 0)))
+   unsigned native  = (unsigned)retro_atomic_load_acquire_int(
+         &cocoa_window_screen_native);
+   if (native)
+      *dims = native;
+   else if (apple_runtime_available(0, APPLE_RUNTIME_VER(8, 0, 0), APPLE_RUNTIME_VER(9, 0, 0)))
    {
       /* nativeBounds (iOS 8) is physical pixels, orientation-independent;
        * a CGRect is returned in memory everywhere but arm64. */
@@ -1761,9 +1798,13 @@ bool cocoa_get_metrics(
 {
    RAScreen *screen              = (BRIDGE RAScreen*)cocoa_screen_get_chosen();
    float   scale                 = cocoa_screen_get_native_scale();
+   unsigned points               = (unsigned)retro_atomic_load_acquire_int(
+         &cocoa_window_screen_points);
    CGRect  screen_rect           = [screen bounds];
-   float   physical_width        = screen_rect.size.width  * scale;
-   float   physical_height       = screen_rect.size.height * scale;
+   float   physical_width        = (points ? VIDEO_SCALE_W(points)
+         : screen_rect.size.width)  * scale;
+   float   physical_height       = (points ? VIDEO_SCALE_H(points)
+         : screen_rect.size.height) * scale;
    float   dpi                   = 160                     * scale;
    NSInteger idiom_type          = [[UIDevice currentDevice] userInterfaceIdiom];
 
@@ -1778,8 +1819,10 @@ bool cocoa_get_metrics(
       case UIUserInterfaceIdiomPhone:
          {
             CGFloat maxSize = fmaxf(physical_width, physical_height);
-            /* Larger iPhones: iPhone Plus, X, XR, XS, XS Max, 11, 11 Pro Max */
-            if (maxSize >= 2208.0)
+            CGFloat minSize = fminf(physical_width, physical_height);
+            /* Larger iPhones: iPhone Plus, X, XR, XS, XS Max, 11, 11 Pro Max;
+             * iPhone Duo's outer display is wide rather than tall */
+            if (maxSize >= 2208.0 || minSize >= 1242.0)
                dpi = 81 * scale;
             else
                dpi = 163 * scale;
