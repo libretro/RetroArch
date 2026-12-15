@@ -1413,6 +1413,19 @@ int main(int argc, char **argv)
       }
       else
          check(false, "string-field read", "fixture");
+      /* Records across many of the reader's 64 KiB windows */
+      sprintf(names_path, "%s/names_big.rdb", dir);
+      if (write_db_sizes(names_path, 8000, 7, 19))
+      {
+         char *a = read_names(names_path, true);
+         char *b = read_names(names_path, false);
+         check(a && b && !strcmp(a, b) && strstr(a, "Sized 7999\nend eof"),
+               "string-field read, across windows", "8000 records");
+         free(a);
+         free(b);
+      }
+      else
+         check(false, "string-field read, across windows", "fixture");
    }
 
    database_info_crc_index_free(cia);

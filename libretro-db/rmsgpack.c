@@ -30,6 +30,7 @@
 #include <string.h>
 
 #include <retro_endianness.h>
+#include <retro_inline.h>
 #include <boolean.h>
 #include <streams/file_stream.h>
 
@@ -690,6 +691,238 @@ static int rmsgpack_src_value(struct rmsgpack_src *s,
 
    free(buff);
    return 0;
+}
+
+/* Past @len octets at the position, no more than the stream has */
+static INLINE int rmsgpack_src_skip(struct rmsgpack_src *s, uint64_t len)
+{
+   /* Within the window: within the stream */
+   if (len <= (uint64_t)(s->end - s->p))
+   {
+      s->p   += len;
+      s->pos += len;
+      return 0;
+   }
+   if (len > rmsgpack_src_left(s))
+      return -1;
+   if (!len)
+      return 0;
+   if (rmsgpack_src_window(s, (size_t)len))
+   {
+      s->p   += len;
+      s->pos += len;
+      return 0;
+   }
+   rmsgpack_src_done(s);
+   if (intfstream_seek(s->fd, (int64_t)(s->pos + len),
+            RETRO_VFS_SEEK_POSITION_START) < 0)
+      return -1;
+   s->pos += len;
+   return 0;
+}
+
+static INLINE int rmsgpack_src_byte(struct rmsgpack_src *s, uint8_t *b)
+{
+   if (s->p < s->end)
+   {
+      *b = *s->p++;
+      s->pos++;
+      return 0;
+   }
+   return rmsgpack_src_read(s, b, 1);
+}
+
+/* Whether @type starts a string, and its length */
+static int rmsgpack_src_str_len(struct rmsgpack_src *s, uint8_t type,
+      uint64_t *len)
+{
+   if (type >= _MPF_FIXSTR && type < _MPF_NIL)
+   {
+      *len = type - _MPF_FIXSTR;
+      return 1;
+   }
+   if (type < _MPF_STR8 || type > _MPF_STR32)
+      return 0;
+   if (rmsgpack_src_uint(s, len, (size_t)1 << (type - _MPF_STR8)) == -1)
+      return -1;
+   return 1;
+}
+
+/* rmsgpack_skip_value_depth() over the window, its type read */
+static int rmsgpack_src_skip_typed(struct rmsgpack_src *s, uint8_t type,
+      unsigned depth);
+
+static int rmsgpack_src_skip_value(struct rmsgpack_src *s, unsigned depth)
+{
+   uint8_t type;
+   if (depth >= RMSGPACK_MAX_DEPTH || rmsgpack_src_byte(s, &type) == -1)
+      return -1;
+   return rmsgpack_src_skip_typed(s, type, depth + 1);
+}
+
+static int rmsgpack_src_skip_values(struct rmsgpack_src *s, uint64_t n,
+      unsigned depth)
+{
+   uint64_t i;
+   for (i = 0; i < n; i++)
+      if (rmsgpack_src_skip_value(s, depth) < 0)
+         return -1;
+   return 0;
+}
+
+static int rmsgpack_src_skip_typed(struct rmsgpack_src *s, uint8_t type,
+      unsigned depth)
+{
+   uint64_t len = 0;
+   if (type < _MPF_FIXMAP)
+      return 0;
+   if (type < _MPF_FIXARRAY)
+      return rmsgpack_src_skip_values(s, (uint64_t)(type - _MPF_FIXMAP) * 2,
+            depth);
+   if (type < _MPF_FIXSTR)
+      return rmsgpack_src_skip_values(s, type - _MPF_FIXARRAY, depth);
+   if (type < _MPF_NIL)
+      return rmsgpack_src_skip(s, type - _MPF_FIXSTR);
+   if (type > _MPF_MAP32)
+      return 0;
+   switch (type)
+   {
+      case _MPF_NIL:
+      case _MPF_FALSE:
+      case _MPF_TRUE:
+         return 0;
+      case _MPF_BIN8:  case _MPF_STR8:
+      case _MPF_BIN16: case _MPF_STR16:
+      case _MPF_BIN32: case _MPF_STR32:
+         if (rmsgpack_src_uint(s, &len, (size_t)1 << (type
+                  - (type >= _MPF_STR8 ? _MPF_STR8 : _MPF_BIN8))) == -1)
+            return -1;
+         return rmsgpack_src_skip(s, len);
+      case _MPF_UINT8:  case _MPF_INT8:
+         return rmsgpack_src_skip(s, 1);
+      case _MPF_UINT16: case _MPF_INT16:
+         return rmsgpack_src_skip(s, 2);
+      case _MPF_UINT32: case _MPF_INT32:
+         return rmsgpack_src_skip(s, 4);
+      case _MPF_UINT64: case _MPF_INT64:
+         return rmsgpack_src_skip(s, 8);
+      case _MPF_ARRAY16:
+      case _MPF_ARRAY32:
+         if (rmsgpack_src_uint(s, &len,
+                  (size_t)2 << (type - _MPF_ARRAY16)) == -1)
+            return -1;
+         return rmsgpack_src_skip_values(s, len, depth);
+      case _MPF_MAP16:
+      case _MPF_MAP32:
+         if (rmsgpack_src_uint(s, &len,
+                  (size_t)2 << (type - _MPF_MAP16)) == -1)
+            return -1;
+         return rmsgpack_src_skip_values(s, len * 2, depth);
+   }
+   return -1;
+}
+
+int rmsgpack_read_string_field(intfstream_t *fd, const char *field,
+      size_t field_len, char **out)
+{
+   struct rmsgpack_src s;
+   uint64_t pairs = 0, i;
+   uint8_t  type;
+
+   *out = NULL;
+   rmsgpack_src_init(&s, fd);
+   if (rmsgpack_src_byte(&s, &type) == -1)
+      goto fail;
+   if (type == _MPF_NIL)
+   {
+      rmsgpack_src_done(&s);
+      return 1;
+   }
+   if (type >= _MPF_FIXMAP && type < _MPF_FIXARRAY)
+      pairs = type - _MPF_FIXMAP;
+   else if (type == _MPF_MAP16 || type == _MPF_MAP32)
+   {
+      if (rmsgpack_src_uint(&s, &pairs,
+               (size_t)2 << (type - _MPF_MAP16)) == -1)
+         goto fail;
+   }
+   else
+   {
+      /* Not a map: no fields, stepped over */
+      if (rmsgpack_src_skip_typed(&s, type, 1) < 0)
+         goto fail;
+      rmsgpack_src_done(&s);
+      return 2;
+   }
+
+   for (i = 0; i < pairs; i++)
+   {
+      uint64_t len   = 0;
+      int      str, match = 0;
+
+      /* The key: compared in the window when a string of the field's
+       * length */
+      if (     rmsgpack_src_byte(&s, &type) == -1
+            || (str = rmsgpack_src_str_len(&s, type, &len)) < 0)
+         goto fail;
+      if (!str)
+      {
+         if (rmsgpack_src_skip_typed(&s, type, 1) < 0)
+            goto fail;
+      }
+      else if (len == field_len && len <= rmsgpack_src_left(&s))
+      {
+         if (rmsgpack_src_window(&s, (size_t)len))
+         {
+            match   = !memcmp(s.p, field, field_len);
+            s.p    += len;
+            s.pos  += len;
+         }
+         else
+         {
+            char key[64];
+            if (     field_len > sizeof(key)
+                  || rmsgpack_src_read(&s, key, (size_t)len) == -1)
+               goto fail;
+            match = !memcmp(key, field, field_len);
+         }
+      }
+      else if (rmsgpack_src_skip(&s, len) < 0)
+         goto fail;
+
+      /* The value: the first non-empty string under the field, copied
+       * up to its first NUL */
+      if (match && !*out)
+      {
+         if (     rmsgpack_src_byte(&s, &type) == -1
+               || (str = rmsgpack_src_str_len(&s, type, &len)) < 0)
+            goto fail;
+         if (str)
+         {
+            char *buf = NULL;
+            if (rmsgpack_src_buff(&s, len, &buf) == -1)
+               goto fail;
+            if (*buf)
+               *out = buf;
+            else
+               free(buf);
+            continue;
+         }
+         if (rmsgpack_src_skip_typed(&s, type, 1) < 0)
+            goto fail;
+         continue;
+      }
+      if (rmsgpack_src_skip_value(&s, 0) < 0)
+         goto fail;
+   }
+   rmsgpack_src_done(&s);
+   return 0;
+
+fail:
+   rmsgpack_src_done(&s);
+   free(*out);
+   *out = NULL;
+   return -1;
 }
 
 int rmsgpack_read(intfstream_t *fd,

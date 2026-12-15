@@ -67,4 +67,13 @@ int rmsgpack_read_uint(intfstream_t *fd, uint64_t *s, size_t len);
 
 int rmsgpack_skip_value(intfstream_t *fd);
 
+/* The next value, a map: its first non-empty string under the string
+ * key @field (@field_len octets), malloc()ed in *@out up to its first
+ * NUL, or NULL; every other value is stepped over unread. 0 for a map,
+ * 2 for a value that is not one (stepped over), 1 for a nil, -1 on a
+ * read error (*@out NULL). Values are skipped as rmsgpack_skip_value()
+ * does. */
+int rmsgpack_read_string_field(intfstream_t *fd, const char *field,
+      size_t field_len, char **out);
+
 #endif
