@@ -3923,3 +3923,11 @@ size_t link_bus_journal(const link_bus_t *b, struct link_bus_sent *out, size_t c
       memcpy(out, b->journal, (cap < b->journal_len ? cap : b->journal_len) * sizeof(*out));
    return b->journal_len;
 }
+
+const struct link_bus_sent *link_bus_journal_view(const link_bus_t *b, size_t *count)
+{
+   size_t n = b ? b->journal_len : 0;
+   if (count)
+      *count = n;
+   return n ? b->journal : NULL;
+}

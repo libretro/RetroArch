@@ -171,6 +171,10 @@ uint64_t link_bus_hash(const link_bus_t *b);
 size_t link_bus_dump(const link_bus_t *b, char *s, size_t len);   /* snprintf-like: returns the length needed */
 void link_bus_get_counts(const link_bus_t *b, struct link_bus_counts *out);
 size_t link_bus_journal(const link_bus_t *b, struct link_bus_sent *out, size_t cap); /* returns the total */
+/* Bus-owned, read-only entries; count is optional. NULL when empty.
+ * Borrow only until the next mutating bus call, including reset, load
+ * and free. Read-only inspection calls do not end the borrow. */
+const struct link_bus_sent *link_bus_journal_view(const link_bus_t *b, size_t *count);
 
 RETRO_END_DECLS
 

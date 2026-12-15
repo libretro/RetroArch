@@ -78,14 +78,13 @@ struct link_harness
    link_sched_t *sched;
    RFILE *trace, *messages, *times;
    retro_perf_tick_t *spans; /* --times: each step's, in marks */
-   struct link_bus_sent *journal;
    struct link_harness_sent *sent;
    uint64_t *targets, *retargets; /* a step's run's, one per console */
    char *system_dir;
    size_t binding_count, min_stack;
    size_t setting_count, span_count;
    size_t expect_count, expect_next;
-   size_t input_count, journal_cap;
+   size_t input_count, sent_cap;
    size_t state_event;       /* the line after the save line that wrote the state */
    unsigned long state_frame, frames;
    unsigned long ended_at;   /* the run's last frame, which names a call at the close */
@@ -1200,30 +1199,27 @@ static int link_harness_sent_cmp(const void *a, const void *b)
 static void link_harness_messages(struct link_harness *h, unsigned long frame)
 {
    char line[LINK_HARNESS_LINE];
-   size_t n = link_bus_journal(h->bus, NULL, 0);
+   size_t n;
+   const struct link_bus_sent *journal = link_bus_journal_view(h->bus, &n);
    size_t i;
    if (!n)
       return;
-   if (n > h->journal_cap)
+   if (n > h->sent_cap)
    {
-      struct link_bus_sent *journal = (struct link_bus_sent*)realloc(h->journal,
-            n * sizeof(*journal));
-      struct link_harness_sent *sent;
-      if (journal)
-         h->journal = journal;
-      if (!journal || !(sent = (struct link_harness_sent*)realloc(h->sent, n * sizeof(*sent))))
+      struct link_harness_sent *sent = (struct link_harness_sent*)realloc(h->sent,
+            n * sizeof(*sent));
+      if (!sent)
       {
          fprintf(stderr, "link_harness: out of memory in frame %lu\n", frame);
          h->failed = true;
          return;
       }
       h->sent        = sent;
-      h->journal_cap = n;
+      h->sent_cap    = n;
    }
-   link_bus_journal(h->bus, h->journal, n);
    for (i = 0; i < n; i++)
    {
-      h->sent[i].e     = &h->journal[i];
+      h->sent[i].e     = &journal[i];
       h->sent[i].order = i;
    }
    qsort(h->sent, n, sizeof(*h->sent), link_harness_sent_cmp);
@@ -1546,7 +1542,6 @@ static void link_harness_free(struct link_harness *h)
    free(h->saved_audio_len);
    free(h->targets);
    free(h->spans);
-   free(h->journal);
    free(h->sent);
    free(h->system_dir);
    free(h->inputs);

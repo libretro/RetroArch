@@ -15270,19 +15270,17 @@ static void lane_link_queued(const char *const *want, unsigned n,
             seen[i]++;
 }
 
-static struct link_bus_sent lane_link_journal[64];
-
 /* Console from sent to console to in the last iteration: the session
  * starts the journal over each iteration */
 static bool lane_link_sent(unsigned from, unsigned to)
 {
-   size_t n = link_bus_journal(core_session_bus_get(), lane_link_journal,
-         sizeof(lane_link_journal) / sizeof(lane_link_journal[0]));
+   size_t n;
+   const struct link_bus_sent *journal = link_bus_journal_view(
+         core_session_bus_get(), &n);
    size_t i;
-   for (i = 0; i < n && i < sizeof(lane_link_journal)
-         / sizeof(lane_link_journal[0]); i++)
-      if (     lane_link_journal[i].from_console == from
-            && lane_link_journal[i].to_console == to)
+   for (i = 0; i < n; i++)
+      if (     journal[i].from_console == from
+            && journal[i].to_console == to)
          return true;
    return false;
 }

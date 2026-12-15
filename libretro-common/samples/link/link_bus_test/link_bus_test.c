@@ -1207,6 +1207,39 @@ static void send_results(void)
    fx_free();
 }
 
+static void journal_borrow(void)
+{
+   const struct link_bus_sent *view;
+   struct link_bus_sent copy;
+   size_t n = 99;
+   CHECK(!link_bus_journal_view(NULL, &n) && n == 0);
+   CHECK(!link_bus_journal_view(NULL, NULL));
+   fx_two(61440, 61440);
+   CHECK(!link_bus_journal_view(fx_bus, &n) && n == 0);
+   fx_begin();
+   fx_starts();
+   CHECK(snd(0, 0, 1024, 1, "abc", 3));
+   view = link_bus_journal_view(fx_bus, &n);
+   CHECK(view && n == 1);
+   if (view)
+   {
+      CHECK(view->from_console == 0 && view->to_console == 1);
+      CHECK(view->len == 3 && !memcmp(view->head, "abc", 3));
+      CHECK(link_bus_journal(fx_bus, &copy, 1) == 1);
+      CHECK(copy.stamp == view->stamp && copy.landing == view->landing);
+      CHECK(copy.len == view->len && !memcmp(copy.head, view->head, sizeof(copy.head)));
+      CHECK(link_bus_journal_view(fx_bus, NULL) == view);
+   }
+   link_bus_journal_reset(fx_bus);
+   CHECK(!link_bus_journal_view(fx_bus, &n) && n == 0);
+   CHECK(snd(0, 0, 1024, 1, "def", 3));
+   view = link_bus_journal_view(fx_bus, &n);
+   CHECK(view && n == 1 && !memcmp(view->head, "def", 3));
+   link_bus_set_journal(fx_bus, false);
+   CHECK(!link_bus_journal_view(fx_bus, &n) && n == 0);
+   fx_free();
+}
+
 static void stamp_raised_to_promise(void)
 {
    struct link_bus_sent j[3];
@@ -5011,6 +5044,7 @@ static const struct
    { "bound_walks_only_peers",               bound_walks_only_peers },
    { "changes_count_moves",                  changes_count_moves },
    { "send_results",                         send_results },
+   { "journal_borrow",                      journal_borrow },
    { "stamp_raised_to_promise",              stamp_raised_to_promise },
    { "landing_rounds_up",                    landing_rounds_up },
    { "scale_matches_bit_loop",               scale_matches_bit_loop },
