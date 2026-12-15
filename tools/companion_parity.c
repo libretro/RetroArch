@@ -121,6 +121,9 @@ static const char *const features[][2] = {
    { "controls settings",  "companion_controls_settings" },
    /* Core Options categories open and close, the state shared */
    { "option categories",  "companion_core_option_category_open" },
+   /* the Core Options form's file rows and override files in effect */
+   { "option extras",      "companion_core_option_extras" },
+   { "override files",     "companion_core_override_layer" },
    { "shader title",       "companion_core_shader_title" },
    { "shader reset pass",  "companion_core_shader_param_reset_pass" },
    { "shader param kind",  "companion_core_shader_param_kind" },

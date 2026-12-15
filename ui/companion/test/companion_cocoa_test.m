@@ -240,6 +240,40 @@ extern void companion_test_setup_fixtures(char *root, size_t len);
 extern void companion_test_teardown_fixtures(const char *root);
 
 #include <signal.h>
+/* A form's control by its action and tag; how many have the action
+ * (by name: GNUstep's typed selectors need not be the same pointer) */
+static id form_find(NSView *body, SEL action, NSInteger tag)
+{
+   NSArray *views = [body subviews];
+   NSUInteger i;
+   for (i = 0; i < [views count]; i++)
+   {
+      id v = [views objectAtIndex:i];
+      if (     [v respondsToSelector:@selector(action)] && [v action]
+            && [NSStringFromSelector([v action]) isEqualToString:
+               NSStringFromSelector(action)]
+            && [v tag] == tag)
+         return v;
+   }
+   return nil;
+}
+
+static int form_count(NSView *body, SEL action)
+{
+   NSArray *views = [body subviews];
+   NSUInteger i;
+   int n = 0;
+   for (i = 0; i < [views count]; i++)
+   {
+      id v = [views objectAtIndex:i];
+      if (     [v respondsToSelector:@selector(action)] && [v action]
+            && [NSStringFromSelector([v action]) isEqualToString:
+               NSStringFromSelector(action)])
+         n++;
+   }
+   return n;
+}
+
 static void on_alarm(int sig) { (void)sig; printf("FAIL: harness timed out (hang)\n"); fflush(stdout); _exit(3); }
 
 /* A fault (SIGTRAP is what a libdispatch or runtime assertion raises on
@@ -750,11 +784,15 @@ int main(int argc, char **argv)
    /* --- Core Options and Shader Parameters windows --- */
    {
       static struct retro_core_option_v2_definition defs[3];
+      static struct retro_core_option_v2_category cats[2];
       struct retro_core_options_v2 v2;
       char cfg[600];
-      NSTableView *ot, *st;
+      NSView *ob, *sb;
       NSWindow *ow, *sw;
-      id ds;
+      NSPopUpButton *p;
+      NSButton *b;
+      NSTextField *t;
+      NSSlider *s;
       extern int stub_calls_shader_apply;
       memset(defs, 0, sizeof(defs));
       defs[0].key = "test_speed"; defs[0].desc = "Speed";
@@ -764,66 +802,122 @@ int main(int argc, char **argv)
       defs[1].key = "test_color"; defs[1].desc = "Colour";
       defs[1].values[0].value = "rgb"; defs[1].values[1].value = "mono";
       defs[1].default_value = "rgb";
-      v2.categories = NULL; v2.definitions = defs;
+      defs[1].category_key = "video";
+      memset(cats, 0, sizeof(cats));
+      cats[0].key = "video"; cats[0].desc = "Video";
+      v2.categories = cats; v2.definitions = defs;
       snprintf(cfg, sizeof(cfg), "%s/core.opt", root);
-      test_runloop.core_options = core_option_manager_new(cfg, NULL, &v2, false);
+      test_runloop.core_options = core_option_manager_new(cfg, NULL, &v2, true);
 
       [ctrl performSelector:NSSelectorFromString(@"showCoreOptions:") withObject:nil];
       pump(data, 200);
       ow = [ctrl valueForKey:@"optsWindow"];
-      ot = [ctrl valueForKey:@"optsTable"];
-      CHECK(ow && [ow isVisible] && ot, "Core Options window shown");
-      CHECK([ot numberOfRows] == 2, "2 options listed (%ld)", (long)[ot numberOfRows]);
-      ds = [ot dataSource];
+      ob = [ctrl valueForKey:@"optsBody"];
+      CHECK(ow && [ow isVisible] && ob, "Core Options window shown");
+      /* a category starts closed, as Qt's and Win32's; its button opens it */
+      CHECK(form_count(ob, @selector(optionChosen:)) == 1
+            && form_count(ob, @selector(optionCategory:)) == 1,
+            "the category's options not laid out while it is closed (%d)",
+            form_count(ob, @selector(optionChosen:)));
       {
-         id v = [ds tableView:ot objectValueForTableColumn:[ot tableColumnWithIdentifier:@"val"] row:0];
-         CHECK([[v description] isEqualToString:@"Fast"], "value shows the default label (got %s)", [[v description] UTF8String]);
+         NSArray *views = [ob subviews];
+         NSUInteger i;
+         for (i = 0; i < [views count]; i++)
+         {
+            id v = [views objectAtIndex:i];
+            if (     [v respondsToSelector:@selector(action)] && [v action]
+                  && [NSStringFromSelector([v action]) isEqualToString:@"optionCategory:"])
+            {
+               [v setState:NSOnState];
+               [ctrl performSelector:@selector(optionCategory:) withObject:v];
+            }
+         }
       }
-      [ot selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
-      [ctrl performSelector:NSSelectorFromString(@"optionCycle:") withObject:nil];
+      pump(data, 50);
+      CHECK(form_count(ob, @selector(optionChosen:)) == 2,
+            "opening the category lays out its option (%d)",
+            form_count(ob, @selector(optionChosen:)));
+      p = form_find(ob, @selector(optionChosen:), 0);
+      CHECK(p && [[p titleOfSelectedItem] isEqualToString:@"Fast"],
+            "the drop-down shows the default (got %s)", p ? [[p titleOfSelectedItem] UTF8String] : "none");
+      if (p)
       {
-         id v = [ds tableView:ot objectValueForTableColumn:[ot tableColumnWithIdentifier:@"val"] row:0];
-         CHECK([[v description] isEqualToString:@"Slow"], "double-click cycles the value (got %s)", [[v description] UTF8String]);
+         [p selectItemAtIndex:0];
+         [ctrl performSelector:@selector(optionChosen:) withObject:p];
       }
-      [ctrl performSelector:NSSelectorFromString(@"optionReset:") withObject:nil];
-      CHECK(companion_core_option_current(peek->core, 0) == 1, "Reset restores the default");
+      CHECK(companion_core_option_current(peek->core, 0) == 0, "choosing a value sets the option");
+      b = form_find(ob, @selector(optionResetRow:), 0);
+      if (b)
+         [ctrl performSelector:@selector(optionResetRow:) withObject:b];
+      CHECK(companion_core_option_current(peek->core, 0) == 1
+            && [p indexOfSelectedItem] == 1, "Reset puts the default back, in place");
       [ow orderOut:nil];
 
       [ctrl performSelector:NSSelectorFromString(@"showShaderParams:") withObject:nil];
       pump(data, 200);
       sw = [ctrl valueForKey:@"shpWindow"];
-      st = [ctrl valueForKey:@"shpTable"];
-      CHECK(sw && [sw isVisible] && st, "Shader Parameters window shown");
-      CHECK([st numberOfRows] == 2, "2 parameters listed (%ld)", (long)[st numberOfRows]);
-      ds = [st dataSource];
+      sb = [ctrl valueForKey:@"shpBody"];
+      CHECK(sw && [sw isVisible] && sb, "Shader Parameters window shown");
+      CHECK(form_count(sb, @selector(shpParamSlid:)) + form_count(sb, @selector(shpParamCheck:)) == 2,
+            "a control for each of the 2 parameters");
+      CHECK(form_count(sb, @selector(shpPassChosen:)) == 6,
+            "a filter and a scale for each of the 3 passes (%d)",
+            form_count(sb, @selector(shpPassChosen:)));
+      p = form_find(sb, @selector(shpPassChosen:), 30000);
+      if (p)
       {
-         id v = [ds tableView:st objectValueForTableColumn:[st tableColumnWithIdentifier:@"range"] row:0];
-         CHECK([[v description] isEqualToString:@"0 .. 1 (step 0.05)"], "range column (got %s)", [[v description] UTF8String]);
+         companion_shader_pass_t pass;
+         [p selectItemAtIndex:1];
+         [ctrl performSelector:@selector(shpPassChosen:) withObject:p];
+         CHECK(companion_core_shader_pass(peek->core, 0, &pass) && pass.filter == 1,
+               "the filter drop-down sets the pass's filter");
       }
-      /* edit the Value cell as the table would */
-      [ds tableView:st setObjectValue:@"0.75" forTableColumn:[st tableColumnWithIdentifier:@"pval"] row:0];
-      CHECK(companion_core_shader_param_current(peek->core, 0) == 0.75f, "editing the cell sets the parameter");
+      t = form_find(sb, @selector(shpParamTyped:), 1002);
+      CHECK(t != nil, "a value field for the first");
+      if (t)
+      {
+         [t setStringValue:@"0.75"];
+         [ctrl performSelector:@selector(shpParamTyped:) withObject:t];
+      }
+      CHECK(companion_core_shader_param_current(peek->core, 0) == 0.75f, "a typed value sets the parameter");
       {
          int before = stub_calls_shader_apply;
          [ctrl performSelector:NSSelectorFromString(@"shaderApply:") withObject:nil];
          CHECK(stub_calls_shader_apply == before + 1, "Apply fires the shader-apply command");
       }
-      [st selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
-      [ctrl performSelector:NSSelectorFromString(@"shaderReset:") withObject:nil];
-      CHECK(companion_core_shader_param_current(peek->core, 0) == 0.5f, "Reset restores the initial value");
+      b = form_find(sb, @selector(shpParamReset:), 1001);
+      if (b)
+         [ctrl performSelector:@selector(shpParamReset:) withObject:b];
+      CHECK(companion_core_shader_param_current(peek->core, 0) == 0.5f
+            && t && [[t stringValue] isEqualToString:@"0.50"],
+            "Reset restores the initial value (%s)", t ? [[t stringValue] UTF8String] : "");
+      s = form_find(sb, @selector(shpParamSlid:), 1000);
+      if (s)
       {
-         /* the shared title, and Reset Pass from the row's menu */
+         [s setIntValue:COMPANION_SHADER_SLIDER_MAX];
+         [ctrl performSelector:@selector(shpParamSlid:) withObject:s];
+      }
+      CHECK(companion_core_shader_param_current(peek->core, 0) == 1.0f
+            && t && [[t stringValue] isEqualToString:@"1.00"],
+            "the slider sets the value and its field");
+      {
+         /* the shared title, and Reset Pass from the pass's menu */
          char title[PATH_MAX_LENGTH];
-         NSMenu *m = [st menu];
+         NSMenu *m = nil;
+         NSArray *views = [sb subviews];
+         NSUInteger i;
+         for (i = 0; i < [views count] && !m; i++)
+            if ([[views objectAtIndex:i] isKindOfClass:[NSBox class]])
+               m = [[views objectAtIndex:i] menu];
          companion_core_shader_title(peek->core, title, sizeof(title));
          CHECK([[sw title] isEqualToString:BOXSTRING(title)],
                "the window has the shared title (%s)", [[sw title] UTF8String]);
-         CHECK(m && [m numberOfItems] == 2, "Reset Pass and Reset All Passes on right-click");
+         CHECK(m && [m numberOfItems] == 2, "Reset Pass and Reset All Passes on a pass");
          companion_core_shader_param_set(peek->core, 0, 0.25f);
          if (m)
             [ctrl performSelector:@selector(shaderResetPass:) withObject:[m itemAtIndex:0]];
          CHECK(companion_core_shader_param_current(peek->core, 0) == 0.5f,
-               "Reset Pass restores the row's pass");
+               "Reset Pass restores the pass");
       }
       /* the menu changed the shader while the window is up: it follows */
       [sw setTitle:@""];

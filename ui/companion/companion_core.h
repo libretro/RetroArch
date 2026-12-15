@@ -717,6 +717,9 @@ enum companion_shader_param_kind
 enum companion_shader_param_kind companion_core_shader_param_kind(
       companion_core_t *core, size_t i);
 int         companion_core_shader_param_pass(companion_core_t *core, size_t i);
+/* The value as its controls show it: as many decimals as the step has */
+void        companion_core_shader_param_text(companion_core_t *core, size_t i,
+      char *s, size_t len);
 unsigned    companion_core_shader_param_slider(companion_core_t *core, size_t i);
 void        companion_core_shader_param_set_slider(companion_core_t *core,
       size_t i, unsigned pos);

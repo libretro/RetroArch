@@ -1508,6 +1508,14 @@ static void test_options_and_shader_params(void)
    companion_core_shader_param_reset_pass(c, -1);
    CHECK(companion_core_shader_param_current(c, 1) == 2.0f, "reset all passes");
    {
+      /* the value as every form shows it: the step's decimals */
+      char text[32];
+      companion_core_shader_param_text(c, 0, text, sizeof(text));
+      CHECK(string_is_equal(text, "0.50"), "a 0.05 step shows two decimals (got %s)", text);
+      companion_core_shader_param_text(c, 1, text, sizeof(text));
+      CHECK(string_is_equal(text, "2"), "a whole step shows none (got %s)", text);
+   }
+   {
       char name[64], title[256];
       uint32_t h = companion_core_shader_structure(c);
       companion_core_shader_pass_name(c, 1, name, sizeof(name));

@@ -71,9 +71,19 @@
 #endif
 #if defined(GNUSTEP) || !defined(MAC_OS_X_VERSION_MAX_ALLOWED) || MAC_OS_X_VERSION_MAX_ALLOWED < 101200
 #define COMPANION_COMPOSITE_ATOP    NSCompositeSourceAtop
+#define COMPANION_BUTTON_SWITCH     NSSwitchButton
+#define COMPANION_BUTTON_ONOFF      NSPushOnPushOffButton
 #else
 #define COMPANION_COMPOSITE_ATOP    NSCompositingOperationSourceAtop
+#define COMPANION_BUTTON_SWITCH     NSButtonTypeSwitch
+#define COMPANION_BUTTON_ONOFF      NSButtonTypePushOnPushOff
 #endif
+/* NSImageScaling by value: 0 is 10.4's NSScaleProportionally, renamed
+ * NSImageScaleProportionallyDown in 10.5; 3, up or down, came in 10.5
+ * and 10.4 (AppKit 824) does not know it. */
+#define COMPANION_SCALE_DOWN        ((NSImageScaling)0)
+#define COMPANION_SCALE_UP_DOWN     ((NSImageScaling)3)
+#define COMPANION_APPKIT_10_5       949.0
 /* Views one pane can hold: the Shortcuts buttons are the most. */
 #define CC_PANE_MAX (COMPANION_SHORTCUT_COUNT + 4)
 
@@ -265,6 +275,11 @@ typedef struct ui_companion_cocoa_wimp ui_companion_cocoa_wimp_t;
 }
 @end
 
+/* A form's body in its scroll view: laid out top down, as Qt's and the
+ * Win32 companion's forms are (10.4-safe: frames, no autolayout). */
+@interface RACompanionFormView : NSView
+@end
+
 @interface RACompanionGrid : NSView
 {
    RARCH_UNSAFE_UNRETAINED RACompanionController *owner; /* owner holds us; no ARC cycle */
@@ -364,9 +379,15 @@ typedef struct ui_companion_cocoa_wimp ui_companion_cocoa_wimp_t;
    NSTextField *itemsLabel, *zoomLabel;
    NSTextField *searchField;
    NSButton *clearButton, *infoButton, *runButton, *stopButton;
-   NSWindow *optsWindow;  NSTableView *optsTable;   /* View > Core Options */
+   NSWindow *optsWindow;  RACompanionFormView *optsBody; /* View > Core Options */
+   unsigned optsSerial;   /* the rows and extras the form was laid out for */
+   uint32_t optsExtras;
+   BOOL optsBuilt;
    int actionList;        /* the menu action list a popup shows */
-   NSWindow *shpWindow;   NSTableView *shpTable;    /* View > Shader Parameters */
+   NSWindow *shpWindow;   RACompanionFormView *shpBody;  /* View > Shader Parameters */
+   uint32_t shpStructure; /* the shader the form was laid out for */
+   BOOL shpBuilt, shpSyncing;
+   rarch_setting_t *shpTop[5];
    float quickMenuOpacity; /* as last applied to the two above, 0 none yet */
    NSWindow *setWindow;   NSTableView *setTable;    /* View > Options */
    NSWindow *scWindow;    NSTableView *scTable;     /* View > Controller Shortcuts */
@@ -496,14 +517,31 @@ typedef struct ui_companion_cocoa_wimp ui_companion_cocoa_wimp_t;
 - (void)settingActivate:(id)sender;
 - (void)settingResetToDefault:(id)sender;
 - (void)applyTheme;
-- (void)optionCycle:(id)sender;
-- (void)optionReset:(id)sender;
 - (void)optionManage:(id)sender;
 - (void)optionOverrides:(id)sender;
-- (void)optionRemaps:(id)sender;
-- (size_t)optionAtRow:(NSInteger)row;
-- (BOOL)optsRow:(NSInteger)row into:(companion_option_row_t*)dst;
-- (NSInteger)optsRowCount;
+- (void)optsRefresh;
+- (void)optsRefreshSoon;
+- (void)optionChosen:(id)sender;
+- (void)optionResetRow:(id)sender;
+- (void)optionCategory:(id)sender;
+- (void)optionOpenLayer:(id)sender;
+- (void)shpLoad:(id)sender;
+- (void)shpSave:(id)sender;
+- (void)shpRemove:(id)sender;
+- (void)shpParamSlid:(id)sender;
+- (void)shpParamTyped:(id)sender;
+- (void)shpParamCheck:(id)sender;
+- (void)shpParamReset:(id)sender;
+- (void)shpPassChosen:(id)sender;
+- (void)shpPassMove:(id)sender;
+- (void)shpTopChosen:(id)sender;
+- (void)shpSimReset:(id)sender;
+- (void)shpSimSet:(id)sender;
+- (void)shpRefresh;
+- (void)shpRefreshSoon;
+- (void)shpSyncParam:(size_t)j;
+- (void)shpSyncTop;
+- (NSMenuItem*)addPassItem:(NSMenu*)menu title:(NSString*)title tag:(NSInteger)tag;
 - (NSString*)pickFile:(const char*)title dir:(const char*)dir save:(BOOL)save;
 - (void)actionsPopup:(enum companion_action_list)which sender:(id)sender
       extra:(NSMenu*)extra;
@@ -512,6 +550,7 @@ typedef struct ui_companion_cocoa_wimp ui_companion_cocoa_wimp_t;
 - (void)coreOptionsChanged:(id)unused;
 - (void)shaderChanged:(id)unused;
 - (void)showShaderParams:(id)sender;
+- (void)browserColumns:(BOOL)shown;
 - (void)showControls:(id)sender;
 - (void)ctlRefresh;
 - (void)controlsIterate;
@@ -520,11 +559,7 @@ typedef struct ui_companion_cocoa_wimp ui_companion_cocoa_wimp_t;
 - (void)ctlSetValue:(id)obj row:(NSInteger)row;
 - (BOOL)ctlEditable:(NSInteger)row;
 - (void)shaderApply:(id)sender;
-- (void)shaderReset:(id)sender;
 - (void)shaderResetPass:(id)sender;
-- (void)shaderActivate:(id)sender;
-- (void)shaderPresets:(id)sender;
-- (void)shaderPasses:(id)sender;
 - (void)passChosen:(id)sender;
 - (void)renamePlaylist:(id)sender;
 - (void)rebuildHiddenMenu;
@@ -709,6 +744,10 @@ static const companion_callbacks_t cc_callbacks = {
       return;
    [super sendEvent:e];
 }
+@end
+
+@implementation RACompanionFormView
+- (BOOL)isFlipped { return YES; }
 @end
 
 @implementation RACompanionFloatWindow
@@ -1564,7 +1603,7 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
    {
       NSTableColumn *ic = [[[NSTableColumn alloc] initWithIdentifier:@"icon"] autorelease_compat];
       NSImageCell *cell = [[[NSImageCell alloc] init] autorelease_compat];
-      [cell setImageScaling:NSImageScaleProportionallyDown];
+      [cell setImageScaling:COMPANION_SCALE_DOWN];
       [ic setDataCell:cell];
       [ic setWidth:CC_PL_ICON + 4.0];
       [playlists addTableColumn:ic];
@@ -1651,8 +1690,7 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
       [dt setWidth:140.0];
       [entries addTableColumn:sz];
       [entries addTableColumn:dt];
-      [sz setHidden:YES];
-      [dt setHidden:YES];
+      [self browserColumns:NO];
       [[[entries tableColumns] objectAtIndex:0] setSortDescriptorPrototype:
          COMPANION_SORT(@"name", YES)];
       [[[entries tableColumns] objectAtIndex:1] setSortDescriptorPrototype:
@@ -1710,7 +1748,8 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
          bv->owner = self;
          bv->pane  = t;
          [bv registerForDraggedTypes:[NSArray arrayWithObject:companion_filenames_type()]];
-         [bv setImageScaling:NSImageScaleProportionallyUpOrDown];
+         [bv setImageScaling:NSAppKitVersionNumber >= COMPANION_APPKIT_10_5
+            ? COMPANION_SCALE_UP_DOWN : COMPANION_SCALE_DOWN];
          [bv setImageFrameStyle:NSImageFrameGrayBezel];
          [content addSubview:bv];
          boxart[t]      = bv;
@@ -2585,10 +2624,19 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
       [self dockStore];
       return;
    }
+   /* the forms lay out to the width */
    if (optsWindow && [note object] == optsWindow)
+   {
       [self windowRowStore:optsWindow row:COMPANION_WINDOW_CORE_OPTIONS];
+      optsBuilt = NO;
+      [self optsRefresh];
+   }
    if (shpWindow && [note object] == shpWindow)
+   {
       [self windowRowStore:shpWindow row:COMPANION_WINDOW_SHADER_PARAMS];
+      shpBuilt = NO;
+      [self shpRefresh];
+   }
    if (ctlWindow && [note object] == ctlWindow)
       [self windowRowStore:ctlWindow row:COMPANION_WINDOW_CONTROLS];
    if ([note object] != window)
@@ -2747,7 +2795,7 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
    if (setWindow)  { [setWindow orderOut:nil];  RELEASE(setWindow); }
    if (scWindow)   { [scWindow orderOut:nil];   RELEASE(scWindow); }
    if (ctlWindow)  { [ctlWindow orderOut:nil];  RELEASE(ctlWindow); }
-   RELEASE(optsTable); RELEASE(shpTable); RELEASE(setTable); RELEASE(scTable);
+   RELEASE(optsBody); RELEASE(shpBody); RELEASE(setTable); RELEASE(scTable);
    RELEASE(ctlTable);
    RELEASE(ctlPort); RELEASE(ctlMapped); RELEASE(ctlDevice); RELEASE(ctlAdc);
    RELEASE(ctlMappedLbl); RELEASE(ctlDeviceLbl); RELEASE(ctlAdcLbl);
@@ -2864,12 +2912,6 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
             companion_core_shortcut_is_macro(wimp->core, (size_t)row),
             sc_help, sizeof(sc_help));
    }
-   else if (tv == optsTable)
-   {
-      companion_option_row_t orow;
-      if ([self optsRow:row into:&orow])
-         help = orow.info;
-   }
    return (help && *help) ? [NSString stringWithUTF8String:help] : nil;
 }
 
@@ -2877,10 +2919,6 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
 {
    if (!wimp)
       return 0;
-   if (tv == optsTable)
-      return [self optsRowCount];
-   if (tv == shpTable)
-      return (NSInteger)companion_core_shader_param_count(wimp->core);
    if (tv == setTable)
       return (NSInteger)companion_core_setting_count(wimp->core);
    if (tv == scTable)
@@ -2941,51 +2979,8 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
          return [NSString stringWithFormat:@"%@ %@", BOXSTRING(k), BOXSTRING(v)];
       s = (k && *k) ? k : v;
    }
-   else if (tv == optsTable)
-   {
-      /* a category heads the options under it, which are indented;
-       * those of a closed one are not listed */
-      companion_option_row_t orow;
-      if (![self optsRow:row into:&orow])
-         return @"";
-      if ([[col identifier] isEqualToString:@"val"])
-      {
-         if (orow.kind == COMPANION_OPTION_ROW_CATEGORY)
-            return @"";
-         s = companion_core_option_value_label(wimp->core, orow.option,
-               companion_core_option_current(wimp->core, orow.option));
-      }
-      else if (orow.kind == COMPANION_OPTION_ROW_CATEGORY)
-         return [NSString stringWithFormat:@"%@ %@",
-            companion_core_option_category_open(wimp->core, orow.key)
-               ? @"-" : @"+", BOXSTRING(orow.desc)];
-      else if (orow.heading != (size_t)-1)
-         return [NSString stringWithFormat:@"    %@", BOXSTRING(orow.desc)];
-      else
-         s = orow.desc;
-   }
    else if (tv == ctlTable)
       return [self ctlValueAt:row column:[col identifier]];
-   else if (tv == shpTable)
-   {
-      NSString *cid = [col identifier];
-      float mn = 0, mx = 0, st = 0, ini = 0;
-      companion_core_shader_param_range(wimp->core, (size_t)row, &mn, &mx, &st, &ini);
-      /* an empty range is a heading, with no value */
-      if (mn == mx && ([cid isEqualToString:@"pval"] || [cid isEqualToString:@"range"]))
-         return @"";
-      if ([cid isEqualToString:@"pval"])
-      {
-         float cur = companion_core_shader_param_current(wimp->core, (size_t)row);
-         if (companion_core_shader_param_kind(wimp->core, (size_t)row)
-               == COMPANION_SHADER_PARAM_CHECK)
-            return cur != mn ? @"On" : @"Off";
-         return [NSString stringWithFormat:@"%g", (double)cur];
-      }
-      if ([cid isEqualToString:@"range"])
-         return [NSString stringWithFormat:@"%g .. %g (step %g)", (double)mn, (double)mx, (double)st];
-      s = companion_core_shader_param_desc(wimp->core, (size_t)row);
-   }
    else if (tv == setTable)
    {
       static char sbuf[PATH_MAX_LENGTH];
@@ -3386,11 +3381,36 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
    }
 }
 
+/* The browser's Size and Date columns: hidden by -[NSTableColumn
+ * setHidden:] from 10.5 on, by a zero width on 10.4, which lacks it */
+- (void)browserColumns:(BOOL)shown
+{
+   static const char *const idents[2] = { "size", "date" };
+   static const CGFloat widths[2]     = { 90.0, 140.0 };
+   SEL hide = @selector(setHidden:);
+   int i;
+   for (i = 0; i < 2; i++)
+   {
+      NSTableColumn *c = [entries tableColumnWithIdentifier:BOXSTRING(idents[i])];
+      if (!c)
+         continue;
+      if ([c respondsToSelector:hide])
+      {
+         typedef void (*cc_set_bool_t)(id, SEL, BOOL);
+         ((cc_set_bool_t)[c methodForSelector:hide])(c, hide, !shown);
+      }
+      else
+      {
+         [c setMinWidth:shown ? 40.0 : 0.0];
+         [c setWidth:shown ? widths[i] : 0.0];
+      }
+   }
+}
+
 - (void)browseFiles:(id)sender
 {
    browseMode = YES;
-   [[entries tableColumnWithIdentifier:@"size"] setHidden:NO];
-   [[entries tableColumnWithIdentifier:@"date"] setHidden:NO];
+   [self browserColumns:YES];
    [self setIconView:NO];   /* the browser is a list */
    [self layoutViews];      /* the button row appears */
    if (!companion_core_browse_count(wimp->core) && !companion_core_browse_busy(wimp->core))
@@ -3421,8 +3441,7 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
    else if (browseMode)
    {
       browseMode = NO;
-      [[entries tableColumnWithIdentifier:@"size"] setHidden:YES];
-      [[entries tableColumnWithIdentifier:@"date"] setHidden:YES];
+      [self browserColumns:NO];
       [entries setHighlightedTableColumn:nil];
       {
          NSUInteger k;
@@ -4439,114 +4458,405 @@ static const char *cc_thumb_subdir(int t)
    companion_window_row_format(s, len, &r);
 }
 
+/* --- Forms (Core Options, Shader Parameters) --------------------------
+ * Laid out top down in a flipped view inside a scroll view, as Qt's and
+ * the Win32 companion's: frames only, and only AppKit there is on 10.4,
+ * newer calls behind respondsToSelector:. */
+
+#define CC_FORM_M     8.0
+#define CC_FORM_H     22.0
+#define CC_FORM_PITCH 28.0
+
+/* tags of the form views found again when syncing (Win32's ids) */
+#define CC_OPTS_FILE      900001
+#define CC_OPTS_OVR_FILE  900002
+#define CC_SHP_TOP        900
+#define CC_SHP_SIM_W      910
+#define CC_SHP_SIM_H      911
+#define CC_SHP_SIM_RESET  912
+#define CC_SHP_SIM_SET    913
+#define CC_SHP_PARAM      1000
+#define CC_SHP_PASS       30000
+#define CC_SHP_STEP       4
+#define CC_SHP_TOP_MAX    5
+
+/* The window, its form's body in *@bodyOut (retained, as the tables of
+ * makeTableWindow are) */
+- (NSWindow*)makeFormWindow:(const char*)title body:(RACompanionFormView**)bodyOut
+{
+   NSRect fr = NSMakeRect(0, 0, 640, 480);
+   NSWindow *win = [[RACompanionCycleWindow alloc] initWithContentRect:fr
+      styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable)
+      backing:NSBackingStoreBuffered defer:NO];
+   NSScrollView *sv = [[[NSScrollView alloc] initWithFrame:fr] autorelease_compat];
+   RACompanionFormView *body = [[[RACompanionFormView alloc]
+      initWithFrame:NSMakeRect(0, 0, [sv contentSize].width, 10)] autorelease_compat];
+   ((RACompanionCycleWindow*)win)->owner = self;
+   [win setTitle:BOXSTRING(title)];
+   [win setReleasedWhenClosed:NO];
+   [body setAutoresizingMask:NSViewWidthSizable];
+   [sv setDocumentView:body];
+   [sv setHasVerticalScroller:YES];
+   [sv setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+   [[win contentView] addSubview:sv];
+   [win center];
+   [win setDelegate:(id)self];
+   *bodyOut = RETAIN_COMPAT(body);
+   [self performSelector:@selector(applyTheme) withObject:nil afterDelay:0];
+   return win;
+}
+
+/* The width a form lays out to */
+- (CGFloat)formWidth:(RACompanionFormView*)body
+{
+   NSScrollView *sv = [body enclosingScrollView];
+   CGFloat w        = sv ? [sv contentSize].width : [body bounds].size.width;
+   return w < 420.0 ? 420.0 : w;
+}
+
+- (void)formClear:(RACompanionFormView*)body
+{
+   NSArray *views = [[[body subviews] copy] autorelease_compat];
+   NSUInteger i;
+   for (i = 0; i < [views count]; i++)
+      [[views objectAtIndex:i] removeFromSuperview];
+}
+
+/* The laid out height in place, the scroll position kept */
+- (void)formFinish:(RACompanionFormView*)body height:(CGFloat)h
+{
+   NSScrollView *sv = [body enclosingScrollView];
+   NSPoint at       = sv ? [[sv contentView] bounds].origin : NSZeroPoint;
+   CGFloat least    = sv ? [sv contentSize].height : h;
+   [body setFrame:NSMakeRect(0, 0, [self formWidth:body], h > least ? h : least)];
+   [body scrollPoint:at];
+   [body setNeedsDisplay:YES];
+}
+
+- (void)formTruncate:(NSControl*)c
+{
+   if ([[c cell] respondsToSelector:@selector(setLineBreakMode:)])
+      [[c cell] setLineBreakMode:NSLineBreakByTruncatingTail];
+}
+
+- (NSTextField*)formLabel:(RACompanionFormView*)body text:(const char*)text
+      frame:(NSRect)fr bold:(BOOL)bold
+{
+   NSTextField *l = [self makeLabel:text];
+   [l setFrame:fr];
+   if (bold)
+      [l setFont:[NSFont boldSystemFontOfSize:[NSFont smallSystemFontSize]]];
+   [self formTruncate:l];
+   [body addSubview:l];
+   return l;
+}
+
+- (NSButton*)formButton:(RACompanionFormView*)body title:(const char*)title
+      action:(SEL)sel tag:(NSInteger)tag frame:(NSRect)fr
+{
+   NSButton *b = [self makeButton:title action:sel];
+   [b setFrame:fr];
+   [b setTag:tag];
+   [body addSubview:b];
+   return b;
+}
+
+- (NSButton*)formCheck:(RACompanionFormView*)body title:(const char*)title
+      action:(SEL)sel tag:(NSInteger)tag frame:(NSRect)fr
+{
+   NSButton *b = [self formButton:body title:title action:sel tag:tag frame:fr];
+   [b setButtonType:COMPANION_BUTTON_SWITCH];
+   [self formTruncate:b];
+   return b;
+}
+
+- (NSPopUpButton*)formPopup:(RACompanionFormView*)body action:(SEL)sel
+      tag:(NSInteger)tag frame:(NSRect)fr
+{
+   NSPopUpButton *p = [self makePopup:sel];
+   [p setFrame:fr];
+   [p setTag:tag];
+   [body addSubview:p];
+   return p;
+}
+
+/* An item each, whatever the titles: addItemWithTitle: drops a twin */
+- (void)formPopup:(NSPopUpButton*)p add:(const char*)title tag:(NSInteger)tag
+{
+   [p addItemWithTitle:@""];
+   [[p lastItem] setTitle:BOXSTRING(title ? title : "")];
+   [[p lastItem] setTag:tag];
+}
+
+- (NSTextField*)formField:(RACompanionFormView*)body action:(SEL)sel
+      tag:(NSInteger)tag frame:(NSRect)fr
+{
+   NSTextField *t = [[[NSTextField alloc] initWithFrame:fr] autorelease_compat];
+   [t setFont:[NSFont systemFontOfSize:[NSFont smallSystemFontSize]]];
+   [t setAlignment:NSRightTextAlignment];
+   [t setTarget:self];
+   [t setAction:sel];
+   [t setTag:tag];
+   if ([[t cell] respondsToSelector:@selector(setSendsActionOnEndEditing:)])
+      [[t cell] setSendsActionOnEndEditing:YES];
+   [body addSubview:t];
+   return t;
+}
+
+/* A box: titled, a group; untitled and one high, a separator line */
+- (NSBox*)formBox:(RACompanionFormView*)body title:(const char*)title
+      frame:(NSRect)fr
+{
+   NSBox *b = [[[NSBox alloc] initWithFrame:fr] autorelease_compat];
+   if (title && *title)
+   {
+      [b setTitle:BOXSTRING(title)];
+      [b setTitleFont:[NSFont boldSystemFontOfSize:[NSFont smallSystemFontSize]]];
+   }
+   else
+      [b setTitlePosition:NSNoTitle];
+   [body addSubview:b];
+   return b;
+}
+
+/* --- Core Options form ------------------------------------------------
+ * The options file and Manage Core Options, a button per category that
+ * opens and closes it, a row per option (description, its values, Reset)
+ * and the override files in effect with Overrides, as Qt's and Win32's. */
+
 - (void)showCoreOptions:(id)sender
 {
    if (!optsWindow)
    {
-      NSTableView *tv = nil;
-      optsWindow = [self makeTableWindow:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CORE_OPTIONS)
-         columns:[NSArray arrayWithObjects:@"Option", @"Value", nil]
-         ids:[NSArray arrayWithObjects:@"opt", @"val", nil]
-         widths:[NSArray arrayWithObjects:[NSNumber numberWithDouble:330.0], [NSNumber numberWithDouble:220.0], nil]
-         table:&tv
-         buttons:[NSArray arrayWithObjects:@"Reset",
-            BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_OPTION_OVERRIDE_LIST)),
-            BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QUICK_MENU_OVERRIDE_OPTIONS)),
-            BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMAP_FILE_MANAGER_LIST)), nil]
-         actions:[NSArray arrayWithObjects:@"optionReset:", @"optionManage:",
-            @"optionOverrides:", @"optionRemaps:", nil]];
-      optsTable = tv;
+      RACompanionFormView *body = nil;
+      optsWindow = [self makeFormWindow:msg_hash_to_str(
+            MENU_ENUM_LABEL_VALUE_QT_CORE_OPTIONS) body:&body];
+      optsBody   = body;
       [self windowRowRestore:optsWindow row:COMPANION_WINDOW_CORE_OPTIONS];
-      [optsWindow setDelegate:(id)self];
-      [optsTable setTarget:self];
-      [optsTable setDoubleAction:@selector(optionCycle:)];
    }
-   [optsTable reloadData];
+   optsBuilt = NO;
+   [self optsRefresh];
    [optsWindow setAlphaValue:companion_core_quick_menu_opacity()];
    [optsWindow makeKeyAndOrderFront:nil];
 }
 
-/* Table row @row's shared row: categories start closed, as Qt's and
- * Win32's, and the options of a closed one are not listed */
-- (BOOL)optsRow:(NSInteger)row into:(companion_option_row_t*)dst
+- (void)optsFileRow:(const char*)label file:(const char*)file tag:(NSInteger)tag
+      button:(const char*)title action:(SEL)sel bw:(CGFloat)bw y:(CGFloat)y
 {
-   size_t r, n;
-   bool open = true;
-   if (!wimp || row < 0)
-      return NO;
-   n = companion_core_option_rows(wimp->core, NULL);
-   for (r = 0; r < n; r++)
+   char text[PATH_MAX_LENGTH + NAME_MAX_LENGTH];
+   CGFloat w = [self formWidth:optsBody];
+   if (label && file)
    {
-      if (!companion_core_option_row(wimp->core, r, dst))
-         return NO;
-      if (dst->kind == COMPANION_OPTION_ROW_CATEGORY)
-         open = companion_core_option_category_open(wimp->core, dst->key);
-      else if (dst->heading != (size_t)-1 && !open)
-         continue;
-      if (!row--)
-         return YES;
+      snprintf(text, sizeof(text), "%s: %s", label, file);
+      [[self formLabel:optsBody text:text frame:NSMakeRect(CC_FORM_M, y + 4,
+            w - 3 * CC_FORM_M - bw, 18) bold:NO] setTag:tag];
    }
-   return NO;
+   [self formButton:optsBody title:title action:sel tag:0
+      frame:NSMakeRect(w - CC_FORM_M - bw, y, bw, 24)];
 }
 
-- (NSInteger)optsRowCount
+- (void)optsBuild:(const companion_option_extras_t*)ex extras:(uint32_t)extras
 {
-   companion_option_row_t orow;
-   size_t r, n;
-   NSInteger shown = 0;
-   bool open       = true;
+   companion_option_row_t row;
+   const char *layer;
+   size_t r, n, len, i;
+   bool open   = true;
+   CGFloat w   = [self formWidth:optsBody];
+   CGFloat m   = CC_FORM_M;
+   CGFloat y   = m;
+   CGFloat lw  = (w - 2 * m) * 2 / 5;
+   CGFloat rw  = 60;
+   CGFloat cx  = m + lw + 4;
+
+   [self formClear:optsBody];
+   companion_core_option_take_changed(wimp->core);
+   if (ex->options)
+   {
+      [self optsFileRow:ex->options_label file:ex->options_file
+         tag:CC_OPTS_FILE button:msg_hash_to_str(
+            MENU_ENUM_LABEL_VALUE_CORE_OPTION_OVERRIDE_LIST)
+         action:@selector(optionManage:) bw:170 y:y];
+      y += CC_FORM_PITCH;
+   }
+
+   n = companion_core_option_rows(wimp->core, &optsSerial);
+   for (r = 0; r < n && companion_core_option_row(wimp->core, r, &row); r++)
+   {
+      CGFloat indent;
+      NSPopUpButton *p;
+      NSTextField *l;
+      size_t v, nv;
+      if (row.kind == COMPANION_OPTION_ROW_CATEGORY)
+      {
+         NSButton *b;
+         open = companion_core_option_category_open(wimp->core, row.key);
+         b    = [self formButton:optsBody title:row.desc
+            action:@selector(optionCategory:) tag:(NSInteger)r
+            frame:NSMakeRect(m, y, w - 2 * m, 24)];
+         [b setButtonType:COMPANION_BUTTON_ONOFF];
+         [b setState:open ? NSControlStateValueOn : NSControlStateValueOff];
+         if (*row.info)
+            [b setToolTip:BOXSTRING(row.info)];
+         y += CC_FORM_PITCH;
+         continue;
+      }
+      /* the options of a closed category are not laid out */
+      if (row.heading != (size_t)-1 && !open)
+         continue;
+      indent = row.heading != (size_t)-1 ? 12 : 0;
+      l = [self formLabel:optsBody text:row.desc frame:NSMakeRect(m + indent,
+            y + 4, lw - indent, 18) bold:NO];
+      p = [self formPopup:optsBody action:@selector(optionChosen:)
+         tag:(NSInteger)row.option frame:NSMakeRect(cx, y,
+            w - m - rw - 4 - cx, 24)];
+      nv = companion_core_option_value_count(wimp->core, row.option);
+      for (v = 0; v < nv; v++)
+         [self formPopup:p add:companion_core_option_value_label(wimp->core,
+            row.option, v) tag:(NSInteger)v];
+      [p selectItemAtIndex:(NSInteger)companion_core_option_current(
+            wimp->core, row.option)];
+      if (*row.info)
+      {
+         [l setToolTip:BOXSTRING(row.info)];
+         [p setToolTip:BOXSTRING(row.info)];
+      }
+      [self formButton:optsBody title:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET)
+         action:@selector(optionResetRow:) tag:(NSInteger)row.option
+         frame:NSMakeRect(w - m - rw, y, rw, 24)];
+      y += CC_FORM_PITCH;
+   }
+   if (!n)
+   {
+      [[self formLabel:optsBody text:msg_hash_to_str(
+            MENU_ENUM_LABEL_VALUE_NO_CORE_OPTIONS_AVAILABLE)
+         frame:NSMakeRect(m, y + 4, w - 2 * m, 18) bold:NO]
+         setAlignment:NSCenterTextAlignment];
+      y += CC_FORM_PITCH;
+   }
+
+   if (ex->overrides)
+   {
+      y += m / 2;
+      [self formBox:optsBody title:NULL frame:NSMakeRect(m, y, w - 2 * m, 1)];
+      y += m;
+      [self optsFileRow:ex->overrides_label file:ex->overrides_file
+         tag:CC_OPTS_OVR_FILE button:msg_hash_to_str(
+            MENU_ENUM_LABEL_VALUE_QUICK_MENU_OVERRIDE_OPTIONS)
+         action:@selector(optionOverrides:) bw:110 y:y];
+      y += CC_FORM_PITCH;
+      /* each file in effect, in the order applied: a click opens it */
+      for (i = 0; (len = companion_core_override_layer(wimp->core, i, &layer)); i++)
+      {
+         NSString *path = [[[NSString alloc] initWithBytes:layer length:len
+            encoding:NSUTF8StringEncoding] autorelease_compat];
+         NSButton *b    = [self formButton:optsBody title:""
+            action:@selector(optionOpenLayer:) tag:(NSInteger)i
+            frame:NSMakeRect(m, y, w - 2 * m, 18)];
+         [b setBordered:NO];
+         [b setAlignment:NSLeftTextAlignment];
+         [b setTitle:path ? path : @""];
+         [self formTruncate:b];
+         y += 20;
+      }
+   }
+
+   optsExtras = extras;
+   optsBuilt  = YES;
+   [self formFinish:optsBody height:y + m];
+}
+
+/* The values and file names as they are now, without a layout */
+- (void)optsSync:(const companion_option_extras_t*)ex
+{
+   NSArray *views = [optsBody subviews];
+   NSUInteger i;
+   char text[PATH_MAX_LENGTH + NAME_MAX_LENGTH];
+   id c;
+   companion_core_option_take_changed(wimp->core);
+   for (i = 0; i < [views count]; i++)
+   {
+      NSPopUpButton *p = [views objectAtIndex:i];
+      NSInteger now;
+      if (     ![p isKindOfClass:[NSPopUpButton class]]
+            || [p action] != @selector(optionChosen:))
+         continue;
+      now = (NSInteger)companion_core_option_current(wimp->core, (size_t)[p tag]);
+      if ([p indexOfSelectedItem] != now)
+         [p selectItemAtIndex:now];
+   }
+   if ((c = [optsBody viewWithTag:CC_OPTS_FILE]) && ex->options_label && ex->options_file)
+   {
+      snprintf(text, sizeof(text), "%s: %s", ex->options_label, ex->options_file);
+      [c setStringValue:BOXSTRING(text)];
+   }
+   if ((c = [optsBody viewWithTag:CC_OPTS_OVR_FILE]) && ex->overrides_label && ex->overrides_file)
+   {
+      snprintf(text, sizeof(text), "%s: %s", ex->overrides_label, ex->overrides_file);
+      [c setStringValue:BOXSTRING(text)];
+   }
+}
+
+/* Values move in place; a new layout or other files lay it out again */
+- (void)optsRefresh
+{
+   companion_option_extras_t ex;
+   unsigned serial;
+   uint32_t extras;
+   if (!wimp || !optsBody)
+      return;
+   companion_core_option_rows(wimp->core, &serial);
+   /* the Manage and Overrides lists built once, for either path */
+   extras = companion_core_option_extras(wimp->core, &ex);
+   if (!optsBuilt || serial != optsSerial || extras != optsExtras)
+      [self optsBuild:&ex extras:extras];
+   else
+      [self optsSync:&ex];
+}
+
+/* Laid out again on the next pass: the sender is among what goes */
+- (void)optsRefreshSoon
+{
+   optsBuilt = NO;
+   [self performSelector:@selector(optsRefresh) withObject:nil afterDelay:0];
+}
+
+- (void)optionChosen:(id)sender
+{
+   if (wimp && [sender indexOfSelectedItem] >= 0)
+      companion_core_option_set(wimp->core, (size_t)[sender tag],
+            (size_t)[sender indexOfSelectedItem]);
+}
+
+- (void)optionResetRow:(id)sender
+{
    if (!wimp)
-      return 0;
-   n = companion_core_option_rows(wimp->core, NULL);
-   for (r = 0; r < n && companion_core_option_row(wimp->core, r, &orow); r++)
-   {
-      if (orow.kind == COMPANION_OPTION_ROW_CATEGORY)
-         open = companion_core_option_category_open(wimp->core, orow.key);
-      else if (orow.heading != (size_t)-1 && !open)
-         continue;
-      shown++;
-   }
-   return shown;
-}
-
-/* The option table row @row shows, or (size_t)-1 */
-- (size_t)optionAtRow:(NSInteger)row
-{
-   companion_option_row_t orow;
-   if (     ![self optsRow:row into:&orow]
-         || orow.kind != COMPANION_OPTION_ROW_OPTION)
-      return (size_t)-1;
-   return orow.option;
-}
-
-- (void)optionCycle:(id)sender
-{
-   NSInteger row = [optsTable clickedRow] >= 0 ? [optsTable clickedRow] : [optsTable selectedRow];
-   companion_option_row_t orow;
-   size_t nv, opt;
-   if (     [self optsRow:row into:&orow]
-         && orow.kind == COMPANION_OPTION_ROW_CATEGORY)
-   {
-      companion_core_option_category_set_open(wimp->core, orow.key,
-            !companion_core_option_category_open(wimp->core, orow.key));
-      [optsTable reloadData];
       return;
-   }
-   if ((opt = [self optionAtRow:row]) == (size_t)-1)
-      return;
-   nv = companion_core_option_value_count(wimp->core, opt);
-   if (nv)
-      companion_core_option_set(wimp->core, opt,
-            (companion_core_option_current(wimp->core, opt) + 1) % nv);
-   [optsTable reloadData];
+   companion_core_option_reset(wimp->core, (size_t)[sender tag]);
+   [self optsRefresh];
 }
 
-- (void)optionReset:(id)sender
+- (void)optionCategory:(id)sender
 {
-   size_t opt = [self optionAtRow:[optsTable selectedRow]];
-   if (opt != (size_t)-1)
-      companion_core_option_reset(wimp->core, opt);
-   [optsTable reloadData];
+   companion_option_row_t row;
+   if (     wimp && companion_core_option_row(wimp->core, (size_t)[sender tag], &row)
+         && row.kind == COMPANION_OPTION_ROW_CATEGORY)
+      companion_core_option_category_set_open(wimp->core, row.key,
+            [sender state] == NSControlStateValueOn);
+   [self optsRefreshSoon];
+}
+
+- (void)optionOpenLayer:(id)sender
+{
+   const char *layer;
+   size_t len = wimp ? companion_core_override_layer(wimp->core,
+         (size_t)[sender tag], &layer) : 0;
+   NSString *path;
+   if (!len)
+      return;
+   path = [[[NSString alloc] initWithBytes:layer length:len
+      encoding:NSUTF8StringEncoding] autorelease_compat];
+   if (path)
+      [[NSWorkspace sharedWorkspace] openFile:path];
 }
 
 /* RetroArch says the options changed: one wake for any number */
@@ -4556,17 +4866,13 @@ static const char *cc_thumb_subdir(int t)
       return;
    companion_core_option_take_changed(wimp->core);
    if (optsWindow && [optsWindow isVisible])
-      [optsTable reloadData];
+      [self optsRefresh];
 }
 
 - (void)shaderChanged:(id)unused
 {
-   char title[PATH_MAX_LENGTH];
-   if (!wimp || !shpWindow)
-      return;
-   companion_core_shader_title(wimp->core, title, sizeof(title));
-   [shpWindow setTitle:BOXSTRING(title)];
-   [shpTable reloadData];
+   if (shpWindow && [shpWindow isVisible])
+      [self shpRefresh];
 }
 
 /* An open or save panel in @dir; the chosen path, or nil. The 10.6+
@@ -4676,8 +4982,11 @@ static const char *cc_thumb_subdir(int t)
          arg = [[arg lastPathComponent] stringByDeletingPathExtension];
    }
    companion_core_action_run(wimp->core, i, arg ? [arg UTF8String] : NULL);
-   [optsTable reloadData];
-   [shpTable reloadData];
+   /* what the action changed, on the next pass */
+   if (optsWindow)
+      [self performSelector:@selector(optsRefresh) withObject:nil afterDelay:0];
+   if (shpWindow)
+      [self shpRefreshSoon];
 }
 
 - (void)optionManage:(id)sender
@@ -4688,11 +4997,6 @@ static const char *cc_thumb_subdir(int t)
 - (void)optionOverrides:(id)sender
 {
    [self actionsPopup:COMPANION_ACTIONS_OVERRIDES sender:sender extra:nil];
-}
-
-- (void)optionRemaps:(id)sender
-{
-   [self actionsPopup:COMPANION_ACTIONS_REMAPS sender:sender extra:nil];
 }
 
 - (void)presetLoadChosen:(id)sender
@@ -4706,7 +5010,7 @@ static const char *cc_thumb_subdir(int t)
                MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET) dir:dir save:NO]))
       companion_core_shader_preset_load(wimp->core, [path UTF8String],
             (enum companion_shader_load)[sender tag]);
-   [shpTable reloadData];
+   [self shpRefreshSoon];
 }
 
 /* A pass's edit k as tag n * 16 + k: k < 3 a filter, then 3 + a
@@ -4722,58 +5026,6 @@ static const char *cc_thumb_subdir(int t)
    [item setTarget:self];
    [item setTag:tag];
    return item;
-}
-
-/* Every pass as a submenu of its filter, scale, place and removal,
- * then a pass to add and all to remove; the pick is applied. */
-- (void)shaderPasses:(id)sender
-{
-   size_t i, n;
-   unsigned k;
-   NSMenu *menu = [[[NSMenu alloc] initWithTitle:@""] autorelease_compat];
-   if (!wimp)
-      return;
-   [menu setAutoenablesItems:NO];
-   n = companion_core_shader_pass_count(wimp->core);
-   for (i = 0; i < n; i++)
-   {
-      companion_shader_pass_t pass;
-      NSInteger base = (NSInteger)i * 16;
-      NSMenu *sub;
-      NSMenuItem *item;
-      if (!companion_core_shader_pass(wimp->core, i, &pass))
-         continue;
-      sub = [[[NSMenu alloc] initWithTitle:@""] autorelease_compat];
-      [sub setAutoenablesItems:NO];
-      for (k = 0; companion_core_shader_filter_label(k); k++)
-         [[self addPassItem:sub title:BOXSTRING(companion_core_shader_filter_label(k))
-            tag:base + k] setState:k == pass.filter ? NSControlStateValueOn : NSControlStateValueOff];
-      [sub addItem:[NSMenuItem separatorItem]];
-      for (k = 0; k <= COMPANION_SHADER_SCALE_MAX; k++)
-         [[self addPassItem:sub title:k
-            ? [NSString stringWithFormat:@"%ux", k]
-            : BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DONT_CARE))
-            tag:base + 3 + k] setState:k == pass.scale ? NSControlStateValueOn : NSControlStateValueOff];
-      [sub addItem:[NSMenuItem separatorItem]];
-      [[self addPassItem:sub title:@"Move Up" tag:base + CC_PASS_UP]
-         setEnabled:i > 0];
-      [[self addPassItem:sub title:@"Move Down" tag:base + CC_PASS_DOWN]
-         setEnabled:i + 1 < n];
-      [self addPassItem:sub title:BOXSTRING(msg_hash_to_str(
-               MENU_ENUM_LABEL_VALUE_QT_REMOVE)) tag:base + CC_PASS_REMOVE];
-      item = [menu addItemWithTitle:[NSString stringWithFormat:@"%u: %@",
-            (unsigned)(i + 1), BOXSTRING(path_basename(pass.path))]
-         action:NULL keyEquivalent:@""];
-      [item setSubmenu:sub];
-   }
-   if (n)
-      [menu addItem:[NSMenuItem separatorItem]];
-   [self addPassItem:menu title:BOXSTRING(msg_hash_to_str(
-            MENU_ENUM_LABEL_VALUE_QT_SHADER_ADD_PASS)) tag:-1];
-   [[self addPassItem:menu title:BOXSTRING(msg_hash_to_str(
-            MENU_ENUM_LABEL_VALUE_QT_SHADER_CLEAR_ALL_PASSES)) tag:-2]
-      setEnabled:n > 0];
-   [NSMenu popUpContextMenu:menu withEvent:[NSApp currentEvent] forView:sender];
 }
 
 - (void)passChosen:(id)sender
@@ -4812,68 +5064,522 @@ static const char *cc_thumb_subdir(int t)
             companion_core_shader_pass_remove(wimp->core, i);
       }
    }
-   [shpTable reloadData];
+   [self shpRefreshSoon];
 }
 
-- (void)shaderPresets:(id)sender
-{
-   NSMenu *load = [[[NSMenu alloc] initWithTitle:@""] autorelease_compat];
-   static const enum msg_hash_enums labels[] = {
-      MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET,
-      MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_PREPEND,
-      MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_APPEND
-   };
-   NSInteger i;
-   for (i = 0; i < 3; i++)
-   {
-      NSMenuItem *item = [load addItemWithTitle:BOXSTRING(msg_hash_to_str(labels[i]))
-         action:@selector(presetLoadChosen:) keyEquivalent:@""];
-      [item setTarget:self];
-      /* the order of enum companion_shader_load */
-      [item setTag:i];
-   }
-   [self actionsPopup:COMPANION_ACTIONS_SHADER_PRESETS sender:sender extra:load];
-}
+/* --- Shader Parameters form -------------------------------------------
+ * The shader settings, Load / Save / Remove Passes / Apply, then a box
+ * per pass (filter, scale, order) with its parameters: a check box, or
+ * a slider and its value, and Reset; as Qt's and Win32's. */
 
 - (void)showShaderParams:(id)sender
 {
    if (!shpWindow)
    {
-      NSTableView *tv = nil;
-      shpWindow = [self makeTableWindow:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PARAMETERS)
-         columns:[NSArray arrayWithObjects:@"Parameter", @"Value", @"Range", nil]
-         ids:[NSArray arrayWithObjects:@"param", @"pval", @"range", nil]
-         widths:[NSArray arrayWithObjects:[NSNumber numberWithDouble:280.0], [NSNumber numberWithDouble:90.0], [NSNumber numberWithDouble:200.0], nil]
-         table:&tv
-         buttons:[NSArray arrayWithObjects:@"Apply", @"Reset", @"Presets",
-            @"Passes", nil]
-         actions:[NSArray arrayWithObjects:@"shaderApply:", @"shaderReset:",
-            @"shaderPresets:", @"shaderPasses:", nil]];
-      shpTable = tv;
+      RACompanionFormView *body = nil;
+      shpWindow = [self makeFormWindow:msg_hash_to_str(
+            MENU_ENUM_LABEL_VALUE_SHADER_OPTIONS) body:&body];
+      shpBody   = body;
       [self windowRowRestore:shpWindow row:COMPANION_WINDOW_SHADER_PARAMS];
-      [shpWindow setDelegate:(id)self];
-      [[shpTable tableColumnWithIdentifier:@"pval"] setEditable:YES];
-      [shpTable setTarget:self];
-      [shpTable setDoubleAction:@selector(shaderActivate:)];
-      {
-         /* Qt's right-click on a pass: reset it, or all passes */
-         NSMenu *menu     = [[[NSMenu alloc] initWithTitle:@""] autorelease_compat];
-         NSMenuItem *item = [menu addItemWithTitle:BOXSTRING(msg_hash_to_str(
-                  MENU_ENUM_LABEL_VALUE_QT_RESET_PASS))
-            action:@selector(shaderResetPass:) keyEquivalent:@""];
-         [item setTarget:self];
-         [item setTag:0];
-         item = [menu addItemWithTitle:BOXSTRING(msg_hash_to_str(
-                  MENU_ENUM_LABEL_VALUE_QT_RESET_ALL_PASSES))
-            action:@selector(shaderResetPass:) keyEquivalent:@""];
-         [item setTarget:self];
-         [item setTag:1];
-         [shpTable setMenu:menu];
-      }
    }
-   [self shaderChanged:nil];
+   shpBuilt = NO;
+   [self shpRefresh];
    [shpWindow setAlphaValue:companion_core_quick_menu_opacity()];
    [shpWindow makeKeyAndOrderFront:nil];
+}
+
+- (void)shpSimText:(unsigned)dims
+{
+   char text[16];
+   id c;
+   if ((c = [shpBody viewWithTag:CC_SHP_SIM_W]))
+   {
+      snprintf(text, sizeof(text), "%u", (unsigned)VIDEO_SCALE_W(dims));
+      [c setStringValue:BOXSTRING(text)];
+   }
+   if ((c = [shpBody viewWithTag:CC_SHP_SIM_H]))
+   {
+      snprintf(text, sizeof(text), "%u", (unsigned)VIDEO_SCALE_H(dims));
+      [c setStringValue:BOXSTRING(text)];
+   }
+}
+
+- (CGFloat)shpBuildTop:(CGFloat)y width:(CGFloat)w
+{
+   static const enum msg_hash_enums top[CC_SHP_TOP_MAX] = {
+      MENU_ENUM_LABEL_VIDEO_SHADERS_ENABLE,
+      MENU_ENUM_LABEL_VIDEO_SHADER_PRESET_SAVE_REFERENCE,
+      MENU_ENUM_LABEL_SHADER_WATCH_FOR_CHANGES,
+      MENU_ENUM_LABEL_VIDEO_SHADER_REMEMBER_LAST_DIR,
+      MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES
+   };
+   size_t k;
+   CGFloat m    = CC_FORM_M;
+   CGFloat step = 26;
+   CGFloat colw = (w - 3 * m) / 2;
+   CGFloat gh   = 30 + 3 * step + 6;
+   CGFloat rx   = 2 * m + colw;
+   rarch_setting_t *wset, *hset;
+
+   for (k = 0; k < CC_SHP_TOP_MAX; k++)
+      shpTop[k] = companion_msetting_find(top[k]);
+   wset = companion_msetting_find(MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_WIDTH);
+   hset = companion_msetting_find(MENU_ENUM_LABEL_VIDEO_SHADER_SIMULATED_INPUT_RES_HEIGHT);
+   if (!shpTop[0])
+      return y;
+
+   [self formBox:shpBody title:NULL frame:NSMakeRect(m, y, colw, gh)];
+   for (k = 0; k < CC_SHP_TOP_MAX - 1; k++)
+      if (shpTop[k])
+         [self formCheck:shpBody title:shpTop[k]->short_description
+            action:@selector(shpTopChosen:) tag:CC_SHP_TOP + (NSInteger)k
+            frame:NSMakeRect(m + 8, y + 6 + (k ? 24 + (k - 1) * step : 0),
+               colw - 16, CC_FORM_H)];
+
+   if (shpTop[CC_SHP_TOP_MAX - 1] && wset && hset)
+   {
+      CGFloat lw = 100, bw = 56;
+      CGFloat ex = rx + 8 + lw;
+      CGFloat ew = rx + colw - 8 - bw - 4 - ex;
+      [self formBox:shpBody title:NULL frame:NSMakeRect(rx, y, colw, gh)];
+      [self formCheck:shpBody title:shpTop[CC_SHP_TOP_MAX - 1]->short_description
+         action:@selector(shpTopChosen:) tag:CC_SHP_TOP + CC_SHP_TOP_MAX - 1
+         frame:NSMakeRect(rx + 8, y + 6, colw - 16, CC_FORM_H)];
+      [self formLabel:shpBody text:wset->short_description
+         frame:NSMakeRect(rx + 8, y + 34, lw, 18) bold:NO];
+      [self formField:shpBody action:NULL tag:CC_SHP_SIM_W
+         frame:NSMakeRect(ex, y + 30, ew, CC_FORM_H)];
+      [self formButton:shpBody title:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET)
+         action:@selector(shpSimReset:) tag:CC_SHP_SIM_RESET
+         frame:NSMakeRect(rx + colw - 8 - bw, y + 29, bw, 24)];
+      [self formLabel:shpBody text:hset->short_description
+         frame:NSMakeRect(rx + 8, y + 34 + step, lw, 18) bold:NO];
+      [self formField:shpBody action:NULL tag:CC_SHP_SIM_H
+         frame:NSMakeRect(ex, y + 30 + step, ew, CC_FORM_H)];
+      [self formButton:shpBody title:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_SET)
+         action:@selector(shpSimSet:) tag:CC_SHP_SIM_SET
+         frame:NSMakeRect(rx + colw - 8 - bw, y + 29 + step, bw, 24)];
+      [self shpSimText:companion_core_shader_sim_res(wimp->core,
+            COMPANION_SIM_RES_CURRENT)];
+   }
+   return y + gh + m;
+}
+
+- (CGFloat)shpBuildParam:(size_t)j y:(CGFloat)y x0:(CGFloat)x0 x1:(CGFloat)x1
+{
+   enum companion_shader_param_kind kind =
+      companion_core_shader_param_kind(wimp->core, j);
+   NSInteger tag    = CC_SHP_PARAM + CC_SHP_STEP * (NSInteger)j;
+   CGFloat rw       = 60, ew = 70;
+   CGFloat lw       = (x1 - x0) * 2 / 5;
+   CGFloat cx       = x0 + lw + 8;
+   CGFloat cw       = x1 - rw - 8 - cx;
+   const char *desc = companion_core_shader_param_desc(wimp->core, j);
+
+   if (kind == COMPANION_SHADER_PARAM_NONE || !desc)
+      return y;
+   if (kind == COMPANION_SHADER_PARAM_HEADING)
+   {
+      [self formLabel:shpBody text:desc frame:NSMakeRect(x0, y + 4,
+            x1 - x0, 18) bold:YES];
+      [self formBox:shpBody title:NULL frame:NSMakeRect(x0, y + 24, x1 - x0, 1)];
+      return y + 32;
+   }
+   [self formLabel:shpBody text:desc frame:NSMakeRect(x0, y + 4, lw, 18) bold:NO];
+   if (kind == COMPANION_SHADER_PARAM_CHECK)
+      [self formCheck:shpBody title:"" action:@selector(shpParamCheck:)
+         tag:tag frame:NSMakeRect(cx, y, cw, CC_FORM_H)];
+   else
+   {
+      NSSlider *s = [[[NSSlider alloc] initWithFrame:NSMakeRect(cx, y,
+               cw - ew - 4, CC_FORM_H)] autorelease_compat];
+      [s setMinValue:0];
+      [s setMaxValue:COMPANION_SHADER_SLIDER_MAX];
+      [s setContinuous:YES];
+      [s setTarget:self];
+      [s setAction:@selector(shpParamSlid:)];
+      [s setTag:tag];
+      [shpBody addSubview:s];
+      [self formField:shpBody action:@selector(shpParamTyped:) tag:tag + 2
+         frame:NSMakeRect(cx + cw - ew, y, ew, CC_FORM_H)];
+   }
+   [self formButton:shpBody title:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RESET)
+      action:@selector(shpParamReset:) tag:tag + 1
+      frame:NSMakeRect(x1 - rw, y - 1, rw, 24)];
+   [self shpSyncParam:j];
+   return y + 30;
+}
+
+- (CGFloat)shpBuildPass:(size_t)i passes:(size_t)passes params:(size_t)params
+      y:(CGFloat)y width:(CGFloat)w
+{
+   companion_shader_pass_t pass;
+   char name[NAME_MAX_LENGTH], text[NAME_MAX_LENGTH];
+   unsigned k;
+   size_t j;
+   NSBox *box;
+   NSPopUpButton *p;
+   NSButton *b;
+   NSMenu *menu;
+   NSMenuItem *item;
+   CGFloat m   = CC_FORM_M;
+   CGFloat top = y;
+   CGFloat x0  = m + 10;
+   CGFloat x1  = w - m - 10;
+   CGFloat x   = x1;
+   CGFloat bw  = 50;
+   CGFloat lw  = 50;
+   NSInteger tag = CC_SHP_PASS + CC_SHP_STEP * (NSInteger)i;
+
+   if (!companion_core_shader_pass(wimp->core, i, &pass))
+      return y;
+   companion_core_shader_pass_name(wimp->core, i, name, sizeof(name));
+   if (!name[0] || !pass.path || !pass.path[0])
+      return y;
+
+   box = [self formBox:shpBody title:name frame:NSMakeRect(m, top, w - 2 * m, 40)];
+   /* Qt's right-click on a pass: reset it, or all passes */
+   menu = [[[NSMenu alloc] initWithTitle:@""] autorelease_compat];
+   item = [menu addItemWithTitle:BOXSTRING(msg_hash_to_str(
+            MENU_ENUM_LABEL_VALUE_QT_RESET_PASS))
+      action:@selector(shaderResetPass:) keyEquivalent:@""];
+   [item setTarget:self];
+   [item setTag:(NSInteger)i];
+   item = [menu addItemWithTitle:BOXSTRING(msg_hash_to_str(
+            MENU_ENUM_LABEL_VALUE_QT_RESET_ALL_PASSES))
+      action:@selector(shaderResetPass:) keyEquivalent:@""];
+   [item setTarget:self];
+   [item setTag:-1];
+   [box setMenu:menu];
+   y += 24;
+
+   x -= bw;
+   b  = [self formButton:shpBody title:"Down" action:@selector(shpPassMove:)
+      tag:tag + 3 frame:NSMakeRect(x, y, bw, 24)];
+   [b setEnabled:i + 1 < passes];
+   x -= bw + 4;
+   b  = [self formButton:shpBody title:"Up" action:@selector(shpPassMove:)
+      tag:tag + 2 frame:NSMakeRect(x, y, bw, 24)];
+   [b setEnabled:i > 0];
+   x -= 16 + 90;
+   p  = [self formPopup:shpBody action:@selector(shpPassChosen:) tag:tag + 1
+      frame:NSMakeRect(x, y, 90, 24)];
+   for (k = 0; k <= COMPANION_SHADER_SCALE_MAX; k++)
+   {
+      if (k)
+         snprintf(text, sizeof(text), "%ux", k);
+      else
+         strlcpy(text, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_DONT_CARE), sizeof(text));
+      [self formPopup:p add:text tag:(NSInteger)k];
+   }
+   [p selectItemAtIndex:(NSInteger)pass.scale];
+   x -= lw;
+   snprintf(text, sizeof(text), "%s:", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SCALE));
+   [[self formLabel:shpBody text:text frame:NSMakeRect(x, y + 4, lw - 4, 18) bold:NO]
+      setAlignment:NSRightTextAlignment];
+   x -= 8 + 110;
+   p  = [self formPopup:shpBody action:@selector(shpPassChosen:) tag:tag
+      frame:NSMakeRect(x, y, 110, 24)];
+   for (k = 0; companion_core_shader_filter_label(k); k++)
+      [self formPopup:p add:companion_core_shader_filter_label(k) tag:(NSInteger)k];
+   [p selectItemAtIndex:(NSInteger)pass.filter];
+   x -= lw;
+   snprintf(text, sizeof(text), "%s:", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FILTER));
+   [[self formLabel:shpBody text:text frame:NSMakeRect(x, y + 4, lw - 4, 18) bold:NO]
+      setAlignment:NSRightTextAlignment];
+   y += 32;
+
+   for (j = 0; j < params; j++)
+      if (companion_core_shader_param_pass(wimp->core, j) == (int)i)
+         y = [self shpBuildParam:j y:y x0:x0 x1:x1];
+
+   y += 6;
+   [box setFrame:NSMakeRect(m, top, w - 2 * m, y - top)];
+   return y + m;
+}
+
+- (void)shpBuild
+{
+   char title[PATH_MAX_LENGTH + NAME_MAX_LENGTH];
+   size_t i, passes, params;
+   BOOL any    = NO;
+   CGFloat w   = [self formWidth:shpBody];
+   CGFloat m   = CC_FORM_M;
+   CGFloat bw  = 110;
+   CGFloat y   = m;
+
+   [self formClear:shpBody];
+   companion_core_shader_title(wimp->core, title, sizeof(title));
+   [shpWindow setTitle:BOXSTRING(title)];
+   y = [self shpBuildTop:y width:w];
+   [self formButton:shpBody title:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_LOAD)
+      action:@selector(shpLoad:) tag:0 frame:NSMakeRect(m, y, bw, 26)];
+   [self formButton:shpBody title:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_SAVE)
+      action:@selector(shpSave:) tag:0 frame:NSMakeRect(2 * m + bw, y, bw, 26)];
+   [self formButton:shpBody title:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_REMOVE_PASSES)
+      action:@selector(shpRemove:) tag:0
+      frame:NSMakeRect(3 * m + 2 * bw, y, bw + 20, 26)];
+   [self formButton:shpBody title:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_APPLY)
+      action:@selector(shaderApply:) tag:0
+      frame:NSMakeRect(4 * m + 3 * bw + 20, y, bw, 26)];
+   y += 26 + m;
+
+   passes = companion_core_shader_pass_count(wimp->core);
+   params = companion_core_shader_param_count(wimp->core);
+   for (i = 0; i < passes; i++)
+   {
+      CGFloat before = y;
+      y   = [self shpBuildPass:i passes:passes params:params y:y width:w];
+      any = any || y != before;
+   }
+   if (!any)
+   {
+      [[self formLabel:shpBody text:msg_hash_to_str(
+            MENU_ENUM_LABEL_VALUE_QT_SHADER_NO_PASSES)
+         frame:NSMakeRect(m, y + m, w - 2 * m, 18) bold:NO]
+         setAlignment:NSCenterTextAlignment];
+      y += 26 + 2 * m;
+   }
+   shpStructure = companion_core_shader_structure(wimp->core);
+   shpBuilt     = YES;
+   [self shpSyncTop];
+   [self formFinish:shpBody height:y];
+}
+
+/* A parameter's value in its controls, without a layout */
+- (void)shpSyncParam:(size_t)j
+{
+   char text[64];
+   NSInteger tag = CC_SHP_PARAM + CC_SHP_STEP * (NSInteger)j;
+   enum companion_shader_param_kind kind =
+      companion_core_shader_param_kind(wimp->core, j);
+   id c = [shpBody viewWithTag:tag];
+   if (!c || kind == COMPANION_SHADER_PARAM_HEADING)
+      return;
+   shpSyncing = YES;
+   if (kind == COMPANION_SHADER_PARAM_CHECK)
+   {
+      float min = 0, max = 0, step = 0;
+      companion_core_shader_param_range(wimp->core, j, &min, &max, &step, NULL);
+      [c setState:companion_core_shader_param_current(wimp->core, j) == max
+         ? NSControlStateValueOn : NSControlStateValueOff];
+   }
+   else
+   {
+      [c setIntValue:(int)companion_core_shader_param_slider(wimp->core, j)];
+      if ((c = [shpBody viewWithTag:tag + 2]))
+      {
+         companion_core_shader_param_text(wimp->core, j, text, sizeof(text));
+         [c setStringValue:BOXSTRING(text)];
+      }
+   }
+   shpSyncing = NO;
+}
+
+- (void)shpSyncTop
+{
+   static const NSInteger sim[] = {
+      CC_SHP_SIM_W, CC_SHP_SIM_H, CC_SHP_SIM_RESET, CC_SHP_SIM_SET
+   };
+   size_t k;
+   id c;
+   BOOL on  = shpTop[0] && companion_msetting_get(shpTop[0]) != 0.0;
+   BOOL simOn = shpTop[CC_SHP_TOP_MAX - 1]
+      && companion_msetting_get(shpTop[CC_SHP_TOP_MAX - 1]) != 0.0;
+   shpSyncing = YES;
+   for (k = 0; k < CC_SHP_TOP_MAX; k++)
+   {
+      if (!shpTop[k] || !(c = [shpBody viewWithTag:CC_SHP_TOP + (NSInteger)k]))
+         continue;
+      [c setState:companion_msetting_get(shpTop[k]) != 0.0
+         ? NSControlStateValueOn : NSControlStateValueOff];
+      if (k && k < CC_SHP_TOP_MAX - 1)
+         [c setEnabled:on];
+   }
+   for (k = 0; k < ARRAY_SIZE(sim); k++)
+      if ((c = [shpBody viewWithTag:sim[k]]))
+         [c setEnabled:simOn];
+   shpSyncing = NO;
+}
+
+/* The same layout takes the values in place, another is laid out again */
+- (void)shpRefresh
+{
+   size_t j, n;
+   char title[PATH_MAX_LENGTH + NAME_MAX_LENGTH];
+   if (!wimp || !shpBody)
+      return;
+   if (!shpBuilt || shpStructure != companion_core_shader_structure(wimp->core))
+   {
+      [self shpBuild];
+      return;
+   }
+   companion_core_shader_title(wimp->core, title, sizeof(title));
+   [shpWindow setTitle:BOXSTRING(title)];
+   n = companion_core_shader_param_count(wimp->core);
+   for (j = 0; j < n; j++)
+      [self shpSyncParam:j];
+   [self shpSyncTop];
+}
+
+/* Laid out again on the next pass: the sender is among what goes */
+- (void)shpRefreshSoon
+{
+   [self performSelector:@selector(shpRefresh) withObject:nil afterDelay:0];
+}
+
+- (void)shpParamSlid:(id)sender
+{
+   size_t j = (size_t)(([sender tag] - CC_SHP_PARAM) / CC_SHP_STEP);
+   char text[64];
+   id c;
+   if (!wimp || shpSyncing)
+      return;
+   companion_core_shader_param_set_slider(wimp->core, j, (unsigned)[sender intValue]);
+   if ((c = [shpBody viewWithTag:[sender tag] + 2]))
+   {
+      companion_core_shader_param_text(wimp->core, j, text, sizeof(text));
+      [c setStringValue:BOXSTRING(text)];
+   }
+}
+
+- (void)shpParamTyped:(id)sender
+{
+   size_t j = (size_t)(([sender tag] - 2 - CC_SHP_PARAM) / CC_SHP_STEP);
+   if (!wimp || shpSyncing)
+      return;
+   companion_core_shader_param_set(wimp->core, j, [sender floatValue]);
+   [self shpSyncParam:j];
+}
+
+- (void)shpParamCheck:(id)sender
+{
+   size_t j = (size_t)(([sender tag] - CC_SHP_PARAM) / CC_SHP_STEP);
+   float min = 0, max = 0, step = 0;
+   if (     !wimp || shpSyncing
+         || !companion_core_shader_param_range(wimp->core, j, &min, &max, &step, NULL))
+      return;
+   companion_core_shader_param_set(wimp->core, j,
+         [sender state] == NSControlStateValueOn ? max : min);
+}
+
+- (void)shpParamReset:(id)sender
+{
+   size_t j = (size_t)(([sender tag] - 1 - CC_SHP_PARAM) / CC_SHP_STEP);
+   if (!wimp)
+      return;
+   companion_core_shader_param_reset(wimp->core, j);
+   [self shpSyncParam:j];
+}
+
+- (void)shaderResetPass:(id)sender
+{
+   if (!wimp)
+      return;
+   companion_core_shader_param_reset_pass(wimp->core, (int)[sender tag]);
+   [self shpRefresh];
+}
+
+- (void)shpPassChosen:(id)sender
+{
+   companion_shader_pass_t pass;
+   NSInteger off = [sender tag] - CC_SHP_PASS;
+   size_t i      = (size_t)(off / CC_SHP_STEP);
+   unsigned v    = (unsigned)[[sender selectedItem] tag];
+   if (!wimp || !companion_core_shader_pass(wimp->core, i, &pass))
+      return;
+   if (off % CC_SHP_STEP == 0)
+      companion_core_shader_pass_set(wimp->core, i, v, pass.scale);
+   else
+      companion_core_shader_pass_set(wimp->core, i, pass.filter, v);
+}
+
+- (void)shpPassMove:(id)sender
+{
+   NSInteger off = [sender tag] - CC_SHP_PASS;
+   if (!wimp)
+      return;
+   companion_core_shader_pass_move(wimp->core, (size_t)(off / CC_SHP_STEP),
+         off % CC_SHP_STEP == 2);
+   [self shpRefreshSoon];
+}
+
+- (void)shpTopChosen:(id)sender
+{
+   rarch_setting_t *setting;
+   NSInteger k = [sender tag] - CC_SHP_TOP;
+   if (shpSyncing || k < 0 || k >= CC_SHP_TOP_MAX || !(setting = shpTop[k]))
+      return;
+   companion_msetting_set(setting,
+         [sender state] == NSControlStateValueOn ? 1.0 : 0.0);
+   [self shpSyncTop];
+}
+
+- (void)shpSimReset:(id)sender
+{
+   if (wimp)
+      [self shpSimText:companion_core_shader_sim_res(wimp->core,
+            COMPANION_SIM_RES_DEFAULT)];
+}
+
+- (void)shpSimSet:(id)sender
+{
+   id cw = [shpBody viewWithTag:CC_SHP_SIM_W];
+   id ch = [shpBody viewWithTag:CC_SHP_SIM_H];
+   if (wimp && cw && ch)
+      companion_core_shader_sim_res_set(wimp->core,
+            VIDEO_SCALE_PACK([cw intValue], [ch intValue]));
+}
+
+/* Load: a preset as it is, before or after the passes; or a pass */
+- (void)shpLoad:(id)sender
+{
+   static const enum msg_hash_enums labels[] = {
+      MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET,
+      MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_PREPEND,
+      MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_APPEND
+   };
+   NSMenu *menu = [[[NSMenu alloc] initWithTitle:@""] autorelease_compat];
+   NSInteger i;
+   for (i = 0; i < 3; i++)
+   {
+      NSMenuItem *item = [menu addItemWithTitle:[NSString stringWithFormat:@"%@...",
+            BOXSTRING(msg_hash_to_str(labels[i]))]
+         action:@selector(presetLoadChosen:) keyEquivalent:@""];
+      [item setTarget:self];
+      /* the order of enum companion_shader_load */
+      [item setTag:i];
+   }
+   [self addPassItem:menu title:BOXSTRING(msg_hash_to_str(
+            MENU_ENUM_LABEL_VALUE_QT_SHADER_ADD_PASS)) tag:-1];
+   [NSMenu popUpContextMenu:menu withEvent:[NSApp currentEvent] forView:sender];
+}
+
+- (void)shpSave:(id)sender
+{
+   [self actionsPopup:COMPANION_ACTIONS_SHADER_PRESETS sender:sender extra:nil];
+}
+
+/* Remove Passes: one of them, or all */
+- (void)shpRemove:(id)sender
+{
+   char name[NAME_MAX_LENGTH];
+   size_t i, n;
+   NSMenu *menu = [[[NSMenu alloc] initWithTitle:@""] autorelease_compat];
+   if (!wimp)
+      return;
+   n = companion_core_shader_pass_count(wimp->core);
+   for (i = 0; i < n; i++)
+   {
+      companion_core_shader_pass_name(wimp->core, i, name, sizeof(name));
+      if (!name[0])
+         snprintf(name, sizeof(name), "%u", (unsigned)(i + 1));
+      [self addPassItem:menu title:BOXSTRING(name)
+         tag:(NSInteger)i * 16 + CC_PASS_REMOVE];
+   }
+   [self addPassItem:menu title:BOXSTRING(msg_hash_to_str(
+            MENU_ENUM_LABEL_VALUE_QT_SHADER_CLEAR_ALL_PASSES)) tag:-2];
+   [NSMenu popUpContextMenu:menu withEvent:[NSApp currentEvent] forView:sender];
 }
 
 /* --- Controls window (companion_controls) -----------------------------
@@ -5516,79 +6222,23 @@ static const char *cc_thumb_subdir(int t)
 {
    if (wimp)
       companion_core_shader_apply(wimp->core);
-   [shpTable reloadData];
-}
-
-- (void)shaderResetPass:(id)sender
-{
-   NSInteger row = [self actionRowIn:shpTable];
-   int pass      = -1;
-   if (!wimp)
-      return;
-   if ([sender tag] == 0)
-   {
-      if (row < 0 || (pass = companion_core_shader_param_pass(wimp->core,
-                  (size_t)row)) < 0)
-         return;
-   }
-   companion_core_shader_param_reset_pass(wimp->core, pass);
-   [shpTable reloadData];
-}
-
-/* A check box parameter toggles; the others are edited in place */
-- (void)shaderActivate:(id)sender
-{
-   NSInteger row = [shpTable clickedRow];
-   float mn = 0, mx = 0;
-   (void)sender;
-   if (     !wimp || row < 0
-         || companion_core_shader_param_kind(wimp->core, (size_t)row)
-            != COMPANION_SHADER_PARAM_CHECK
-         || !companion_core_shader_param_range(wimp->core, (size_t)row,
-            &mn, &mx, NULL, NULL))
-      return;
-   companion_core_shader_param_set(wimp->core, (size_t)row,
-         companion_core_shader_param_current(wimp->core, (size_t)row) != mn
-         ? mn : mx);
-   [shpTable reloadData];
 }
 
 - (BOOL)tableView:(NSTableView*)tv shouldEditTableColumn:(NSTableColumn*)col
       row:(NSInteger)row
 {
-   enum companion_shader_param_kind kind;
    (void)col;
    if (tv == ctlTable)
       return [self ctlEditable:row];
-   if (tv != shpTable || !wimp || row < 0)
-      return YES;
-   kind = companion_core_shader_param_kind(wimp->core, (size_t)row);
-   return kind != COMPANION_SHADER_PARAM_HEADING
-      && kind != COMPANION_SHADER_PARAM_CHECK;
+   return YES;
 }
 
-- (void)shaderReset:(id)sender
-{
-   NSInteger row = [shpTable selectedRow];
-   if (wimp && row >= 0)
-      companion_core_shader_param_reset(wimp->core, (size_t)row);
-   [shpTable reloadData];
-}
-
-/* Editing the Value column of the shader table sets the parameter. */
+/* Editing a table's value column */
 - (void)tableView:(NSTableView*)tv setObjectValue:(id)obj forTableColumn:(NSTableColumn*)col row:(NSInteger)row
 {
    if (tv == ctlTable && wimp && [[col identifier] isEqualToString:@"cval"])
       [self ctlSetValue:obj row:row];
-   if (tv == shpTable && wimp && [[col identifier] isEqualToString:@"pval"])
-   {
-      float mn = 0, mx = 0;
-      if (     companion_core_shader_param_range(wimp->core, (size_t)row,
-                  &mn, &mx, NULL, NULL) && mn != mx)
-         companion_core_shader_param_set(wimp->core, (size_t)row,
-               [[obj description] floatValue]);
-   }
-   else if (tv == scTable && wimp && [[col identifier] isEqualToString:@"sctext"])
+   if (tv == scTable && wimp && [[col identifier] isEqualToString:@"sctext"])
    {
       /* the rows follow what there is: the empty row moves on */
       if (!companion_core_shortcut_set(wimp->core, (size_t)row, [[obj description] UTF8String]))

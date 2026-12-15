@@ -6277,35 +6277,6 @@ static void cw_shp_post_refresh(ui_companion_win32_wimp_t *w)
 }
 
 /* The digits after the point a step takes */
-static int cw_shp_decimals(float step)
-{
-   int d;
-   double scaled = step < 0.0f ? -step : step;
-   if (scaled == 0.0)
-      return 2;
-   for (d = 0; d < 6; d++, scaled *= 10.0)
-   {
-      double r = scaled - (double)(long)(scaled + 0.5);
-      if (r < 0.001 && r > -0.001)
-         break;
-   }
-   return d;
-}
-
-static void cw_shp_value_text(ui_companion_win32_wimp_t *w, size_t i,
-      char *s, size_t len)
-{
-   float min, max, step;
-   int decimals = 0;
-   if (     companion_core_shader_param_kind(w->core, i)
-         != COMPANION_SHADER_PARAM_INT
-         && companion_core_shader_param_range(w->core, i, &min, &max, &step,
-            NULL))
-      decimals = cw_shp_decimals(step);
-   snprintf(s, len, "%.*f", decimals,
-         (double)companion_core_shader_param_current(w->core, i));
-}
-
 /* A parameter's value in its controls, without a layout */
 static void cw_shp_sync_param(ui_companion_win32_wimp_t *w, size_t i)
 {
@@ -6330,7 +6301,7 @@ static void cw_shp_sync_param(ui_companion_win32_wimp_t *w, size_t i)
             (LPARAM)companion_core_shader_param_slider(w->core, i));
       if ((c = GetDlgItem(w->shp_body, id + 2)))
       {
-         cw_shp_value_text(w, i, text, sizeof(text));
+         companion_core_shader_param_text(w->core, i, text, sizeof(text));
          cw_set_text(c, text);
       }
    }
@@ -6877,7 +6848,7 @@ static void cw_shp_slide(ui_companion_win32_wimp_t *w, HWND bar)
          (unsigned)SendMessageA(bar, TBM_GETPOS, 0, 0));
    if ((edit = GetDlgItem(w->shp_body, GetDlgCtrlID(bar) + 2)))
    {
-      cw_shp_value_text(w, j, text, sizeof(text));
+      companion_core_shader_param_text(w->core, j, text, sizeof(text));
       w->shp_syncing = true;
       cw_set_text(edit, text);
       w->shp_syncing = false;

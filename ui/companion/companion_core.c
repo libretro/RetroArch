@@ -1478,6 +1478,36 @@ enum companion_shader_param_kind companion_core_shader_param_kind(
    return COMPANION_SHADER_PARAM_FLOAT;
 }
 
+/* The digits after the point a step takes */
+static int companion_core_step_decimals(float step)
+{
+   int d;
+   double scaled = step < 0.0f ? -step : step;
+   if (scaled == 0.0)
+      return 2;
+   for (d = 0; d < 6; d++, scaled *= 10.0)
+   {
+      double r = scaled - (double)(long)(scaled + 0.5);
+      if (r < 0.001 && r > -0.001)
+         break;
+   }
+   return d;
+}
+
+void companion_core_shader_param_text(companion_core_t *core, size_t i,
+      char *s, size_t len)
+{
+   float min, max, step;
+   int decimals = 0;
+   if (     companion_core_shader_param_kind(core, i)
+         != COMPANION_SHADER_PARAM_INT
+         && companion_core_shader_param_range(core, i, &min, &max, &step,
+            NULL))
+      decimals = companion_core_step_decimals(step);
+   snprintf(s, len, "%.*f", decimals,
+         (double)companion_core_shader_param_current(core, i));
+}
+
 int companion_core_shader_param_pass(companion_core_t *core, size_t i)
 {
    struct video_shader *s = companion_core_shader();
