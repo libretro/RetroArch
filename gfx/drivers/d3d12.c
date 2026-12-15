@@ -665,6 +665,13 @@ enum d3d12_window_hdr_flags
 #endif
 #endif
 
+typedef struct d3d12_frame_srv
+{
+   D3D12Resource               resource;
+   D3D12_CPU_DESCRIPTOR_HANDLE cpu;
+   D3D12_GPU_DESCRIPTOR_HANDLE gpu;
+} d3d12_frame_srv_t;
+
 typedef struct
 {
    unsigned    cur_mon_id;
@@ -732,12 +739,11 @@ typedef struct
     * frame arrives another way. */
    struct
    {
-      struct
-      {
-         D3D12Resource               resource;
-         D3D12_CPU_DESCRIPTOR_HANDLE cpu;
-         D3D12_GPU_DESCRIPTOR_HANDLE gpu;
-      } cache[4];
+      d3d12_frame_srv_t           cache[4];
+#ifdef HAVE_TEMPORAL_UPSCALER
+      d3d12_frame_srv_t           output[D3D12_FRAMES];
+      uint64_t                    last_read[D3D12_FRAMES];
+#endif
       unsigned                    next;
       D3D12Resource               current;
       D3D12_GPU_DESCRIPTOR_HANDLE current_gpu;
@@ -7671,24 +7677,25 @@ static void d3d12_set_hw_render_texture(void* data, ID3D12Resource* texture, DXG
 
 /* --- drawing a version 2 core's texture without copying it ------------ */
 
-static void d3d12_hw_direct_slot_free(d3d12_video_t *d3d12, unsigned i)
+static void d3d12_hw_direct_slot_free(d3d12_video_t *d3d12,
+      d3d12_frame_srv_t *entry)
 {
    d3d12_descriptor_heap_t *heap = &d3d12->desc.srv_heap;
-   if (d3d12->hw_direct.cache[i].cpu.ptr)
+   if (entry->cpu.ptr)
    {
-      unsigned slot   = (unsigned)((d3d12->hw_direct.cache[i].cpu.ptr
+      unsigned slot   = (unsigned)((entry->cpu.ptr
                - heap->cpu.ptr) / heap->stride);
       heap->map[slot] = false;
       if (heap->start > (int)slot)
          heap->start  = (int)slot;
    }
-   if (d3d12->hw_direct.current == d3d12->hw_direct.cache[i].resource)
+   if (d3d12->hw_direct.current == entry->resource)
    {
       d3d12->hw_direct.current         = NULL;
       d3d12->hw_direct.current_gpu.ptr = 0;
    }
-   Release(d3d12->hw_direct.cache[i].resource);
-   memset(&d3d12->hw_direct.cache[i], 0, sizeof(d3d12->hw_direct.cache[i]));
+   Release(entry->resource);
+   memset(entry, 0, sizeof(*entry));
 }
 
 /* ID3D12Resource::GetDesc is struct-by-value in the C vtable and
@@ -7703,35 +7710,12 @@ static void d3d12_resource_get_desc(D3D12Resource resource,
    get_desc(resource, desc);
 }
 
-/* The descriptor to draw the core's texture through, in the driver's
- * own heap. False if there is none to be had; the frame is copied then. */
-static bool d3d12_hw_direct_lookup(d3d12_video_t *d3d12,
-      D3D12Resource resource, DXGI_FORMAT format,
-      D3D12_GPU_DESCRIPTOR_HANDLE *gpu)
+static bool d3d12_frame_srv_make(d3d12_video_t *d3d12,
+      D3D12Resource resource, DXGI_FORMAT format, d3d12_frame_srv_t *entry)
 {
-   unsigned i;
    D3D12_SHADER_RESOURCE_VIEW_DESC desc;
    D3D12_CPU_DESCRIPTOR_HANDLE cpu;
    d3d12_descriptor_heap_t *heap = &d3d12->desc.srv_heap;
-
-   for (i = 0; i < countof(d3d12->hw_direct.cache); i++)
-   {
-      if (d3d12->hw_direct.cache[i].resource == resource)
-      {
-         *gpu = d3d12->hw_direct.cache[i].gpu;
-         return true;
-      }
-   }
-
-   i = d3d12->hw_direct.next;
-   if (d3d12->hw_direct.cache[i].resource)
-   {
-      /* The place is taken: a core's textures changed, which is a change
-       * of resolution. Work recorded with the old descriptor may still be
-       * on the queue, and it is about to be written over. */
-      d3d12_queue_drain(d3d12);
-      d3d12_hw_direct_slot_free(d3d12, i);
-   }
 
    cpu = d3d12_descriptor_heap_slot_alloc(heap);
    if (!cpu.ptr)
@@ -7748,10 +7732,97 @@ static bool d3d12_hw_direct_lookup(d3d12_video_t *d3d12,
          resource, &desc, cpu);
 
    resource->lpVtbl->AddRef(resource);
-   d3d12->hw_direct.cache[i].resource = resource;
-   d3d12->hw_direct.cache[i].cpu      = cpu;
-   d3d12->hw_direct.cache[i].gpu.ptr  = cpu.ptr - heap->cpu.ptr + heap->gpu.ptr;
-   d3d12->hw_direct.next              = (i + 1) % countof(d3d12->hw_direct.cache);
+   entry->resource = resource;
+   entry->cpu      = cpu;
+   entry->gpu.ptr  = cpu.ptr - heap->cpu.ptr + heap->gpu.ptr;
+   return true;
+}
+
+#ifdef HAVE_TEMPORAL_UPSCALER
+/* The upscaler owns the output. Each SRV keeps its texture alive through
+ * the last submission that sampled it, including repeats. Never drain
+ * the core's cache to make room for a different output. */
+static bool d3d12_output_lookup(d3d12_video_t *d3d12,
+      D3D12Resource resource, DXGI_FORMAT format,
+      D3D12_GPU_DESCRIPTOR_HANDLE *gpu)
+{
+   unsigned i;
+   unsigned slot = D3D12_FRAMES;
+   for (i = 0; i < D3D12_FRAMES; i++)
+   {
+      d3d12_frame_srv_t *entry = &d3d12->hw_direct.output[i];
+      if (entry->resource == resource)
+      {
+         *gpu = entry->gpu;
+         return true;
+      }
+      if (!entry->resource)
+         slot = i;
+   }
+   if (slot == D3D12_FRAMES && d3d12->queue.fence)
+   {
+      uint64_t done = d3d12->queue.fence->lpVtbl->GetCompletedValue(
+            d3d12->queue.fence);
+      for (i = 0; i < D3D12_FRAMES; i++)
+         if (d3d12->hw_direct.last_read[i] <= done)
+         {
+            slot = i;
+            d3d12_hw_direct_slot_free(d3d12, &d3d12->hw_direct.output[i]);
+            break;
+         }
+   }
+   if (slot == D3D12_FRAMES || !d3d12_frame_srv_make(d3d12, resource,
+            format, &d3d12->hw_direct.output[slot]))
+      return false;
+   *gpu = d3d12->hw_direct.output[slot].gpu;
+   return true;
+}
+
+static void d3d12_output_submitted(d3d12_video_t *d3d12)
+{
+   unsigned i;
+   if (d3d12->hw_direct.current)
+      for (i = 0; i < D3D12_FRAMES; i++)
+         if (d3d12->hw_direct.output[i].resource == d3d12->hw_direct.current)
+            d3d12->hw_direct.last_read[i] = d3d12->queue.frameSignal;
+}
+#endif
+
+/* The descriptor to draw the core's texture through, in the driver's
+ * own heap. False if there is none to be had; the frame is copied then. */
+static bool d3d12_hw_direct_lookup(d3d12_video_t *d3d12,
+      D3D12Resource resource, DXGI_FORMAT format,
+      D3D12_GPU_DESCRIPTOR_HANDLE *gpu)
+{
+   unsigned i;
+
+#ifdef HAVE_TEMPORAL_UPSCALER
+   if (resource == d3d12->ngx_out.texture)
+      return d3d12_output_lookup(d3d12, resource, format, gpu);
+#endif
+   for (i = 0; i < countof(d3d12->hw_direct.cache); i++)
+   {
+      if (d3d12->hw_direct.cache[i].resource == resource)
+      {
+         *gpu = d3d12->hw_direct.cache[i].gpu;
+         return true;
+      }
+   }
+
+   i = d3d12->hw_direct.next;
+   if (d3d12->hw_direct.cache[i].resource)
+   {
+      /* The place is taken: a core's textures changed, which is a change
+       * of resolution. Work recorded with the old descriptor may still be
+       * on the queue, and it is about to be written over. */
+      d3d12_queue_drain(d3d12);
+      d3d12_hw_direct_slot_free(d3d12, &d3d12->hw_direct.cache[i]);
+   }
+
+   if (!d3d12_frame_srv_make(d3d12, resource, format,
+            &d3d12->hw_direct.cache[i]))
+      return false;
+   d3d12->hw_direct.next = (i + 1) % countof(d3d12->hw_direct.cache);
    *gpu = d3d12->hw_direct.cache[i].gpu;
    return true;
 }
@@ -7769,7 +7840,7 @@ void video_d3d12_pyrowave_detach(void *data, void *codec)
          for (k = 0; k < countof(d3d12->hw_direct.cache); k++)
             if (d3d12->hw_direct.cache[k].cpu.ptr == d3d12->pyrowave_views[i].ptr)
             {
-               d3d12_hw_direct_slot_free(d3d12, k);
+               d3d12_hw_direct_slot_free(d3d12, &d3d12->hw_direct.cache[k]);
                break;
             }
          d3d12->pyrowave_views[i].ptr = 0;
@@ -7960,7 +8031,11 @@ static void d3d12_hw_direct_free(d3d12_video_t *d3d12)
 {
    unsigned i;
    for (i = 0; i < countof(d3d12->hw_direct.cache); i++)
-      d3d12_hw_direct_slot_free(d3d12, i);
+      d3d12_hw_direct_slot_free(d3d12, &d3d12->hw_direct.cache[i]);
+#ifdef HAVE_TEMPORAL_UPSCALER
+   for (i = 0; i < D3D12_FRAMES; i++)
+      d3d12_hw_direct_slot_free(d3d12, &d3d12->hw_direct.output[i]);
+#endif
    memset(&d3d12->hw_direct, 0, sizeof(d3d12->hw_direct));
 }
 
@@ -8068,11 +8143,11 @@ static void d3d12_upscale_input(d3d12_video_t *d3d12,
    }
    else if (!d3d12->ngx_out.texture)
       return;
-   /* Copied like any texture the core hands over; the output is not
-    * the core's to keep, so not drawn in place. */
+   /* The direct path also lets a view copy just its rectangle out
+    * of this output. A whole-frame history still takes its own copy. */
    d3d12->hw_render_texture        = d3d12->ngx_out.texture;
    d3d12->hw_render_texture_format = d3d12->ngx_out.format;
-   d3d12->hw_direct.eligible       = false;
+   d3d12->hw_direct.eligible       = true;
    *dims                           = d3d12->ngx_out.dims;
 }
 #endif
@@ -14411,6 +14486,7 @@ recording_resize_deferred:;
 #endif
       d3d12_cmd_execute(d3d12);
 #ifdef HAVE_TEMPORAL_UPSCALER
+   d3d12_output_submitted(d3d12);
    if (d3d12->ngx)
       d3d12_upscaler_frame_done(d3d12->ngx);
 #endif

@@ -592,6 +592,17 @@ struct d3d12_views_src
    bool                        one_subframe;
 };
 
+#define D3D12_FRAMES 2
+typedef struct
+{
+   D3D12Resource resource;
+   D3D12_GPU_DESCRIPTOR_HANDLE gpu;
+} d3d12_frame_srv_t;
+
+struct test_fence;
+struct test_fence_ops { uint64_t (*GetCompletedValue)(struct test_fence*); };
+struct test_fence { struct test_fence_ops *lpVtbl; uint64_t done; };
+
 typedef struct
 {
    D3D12Resource          hw_render_texture;
@@ -599,7 +610,13 @@ typedef struct
    d3d12_upscaler_t      *ngx;
    d3d12_upscaler_image_t ngx_out;
    unsigned               ngx_in_dims;
-   struct { bool eligible; } hw_direct;
+   struct
+   {
+      bool eligible;
+      D3D12Resource current;
+      d3d12_frame_srv_t output[D3D12_FRAMES];
+      uint64_t last_read[D3D12_FRAMES];
+   } hw_direct;
    struct { unsigned dims; } vp;
    math_matrix_4x4        mvp;
    math_matrix_4x4        mvp_no_rot;
@@ -608,6 +625,8 @@ typedef struct
    {
       D3D12GraphicsCommandList cmd;
       unsigned                 slot;
+      struct test_fence *fence;
+      uint64_t frameSignal;
    } queue;
    struct
    {
@@ -868,7 +887,60 @@ static const d3d12_cmd_vtbl_t fake_cmd_vtbl = {
 #define vkCmdSetBlendConstants(cmd, values) ((void)(values))
 #define d3d12_chain_history(c) ((c)->shader_preset->history_size)
 #define d3d12_own_filter(driver, chain, nearest) ((void)0)
+static unsigned srv_made, srv_freed;
+
+static uint64_t test_completed(struct test_fence *f) { return f->done; }
+
+static bool d3d12_frame_srv_make(d3d12_video_t *d, D3D12Resource res,
+      DXGI_FORMAT fmt, d3d12_frame_srv_t *entry)
+{
+   (void)d;
+   (void)fmt;
+   entry->resource = res;
+   entry->gpu.ptr  = ++srv_made;
+   return true;
+}
+
+static void d3d12_hw_direct_slot_free(d3d12_video_t *d, d3d12_frame_srv_t *entry)
+{
+   (void)d;
+   srv_freed++;
+   entry->resource = NULL;
+}
+
 #include "driver_code.inc"
+
+static void test_output_retirement(void)
+{
+   d3d12_video_t d;
+   struct test_fence_ops ops = { test_completed };
+   struct test_fence fence;
+   D3D12_GPU_DESCRIPTOR_HANDLE gpu;
+   int a, b, c;
+   memset(&d, 0, sizeof(d));
+   fence.lpVtbl = &ops;
+   fence.done = 0;
+   d.queue.fence = &fence;
+   CHECK(d3d12_output_lookup(&d, &a, 1, &gpu));
+   d.hw_direct.current = &a;
+   d.queue.frameSignal = 1;
+   d3d12_output_submitted(&d);
+   /* A NULL repeat submits another read without another lookup. */
+   d.queue.frameSignal = 2;
+   d3d12_output_submitted(&d);
+   CHECK(d3d12_output_lookup(&d, &b, 1, &gpu));
+   d.hw_direct.current = &b;
+   d.queue.frameSignal = 3;
+   d3d12_output_submitted(&d);
+   fence.done = 1;
+   CHECK(!d3d12_output_lookup(&d, &c, 1, &gpu));
+   CHECK(!srv_freed && srv_made == 2);
+   CHECK(d3d12_output_lookup(&d, &a, 1, &gpu) && gpu.ptr == 1);
+   fence.done = 2;
+   CHECK(d3d12_output_lookup(&d, &c, 1, &gpu));
+   CHECK(srv_freed == 1 && srv_made == 3);
+   CHECK(d3d12_output_lookup(&d, &b, 1, &gpu) && gpu.ptr == 2);
+}
 
 /* ---- Helpers to build a 2-screen 640x480 test map ---- */
 
@@ -1159,7 +1231,7 @@ static void test_d3d12_upscaled_views(void)
    /* 1. Fresh upscaled HW frame: direct draw */
    d3d12.hw_render_texture        = (D3D12Resource)0x6001;
    d3d12.hw_render_texture_format = DXGI_FORMAT_R8G8B8A8_UNORM;
-   d3d12.hw_direct.eligible       = true;
+   d3d12.hw_direct.eligible       = false;
    up_dims                        = render_dims;
    d3d12_upscale_input(&d3d12, &cmd_obj, RETRO_HW_FRAME_BUFFER_VALID, &up_dims);
    CHECK(up_dims == out_dims);
@@ -1172,7 +1244,8 @@ static void test_d3d12_upscaled_views(void)
    /* Caller's video_info->views stays untouched at render dims */
    CHECK(info.views.views[0].width == 320 && info.views.views[1].x == 320);
 
-   vsrc.res    = (D3D12Resource)0x7002;
+   CHECK(d3d12.hw_direct.eligible);
+   vsrc.res    = d3d12.hw_render_texture;
    vsrc.direct = direct;
    vsrc.fresh  = true;
    d3d12_views_render(&d3d12, &info, &info.views_layout, out_dims,
@@ -1334,6 +1407,7 @@ static void test_d3d12_upscaled_views(void)
 
 int main(void)
 {
+   test_output_retirement();
    test_vulkan_upscaled_views();
    test_d3d12_upscaled_views();
    if (failures)

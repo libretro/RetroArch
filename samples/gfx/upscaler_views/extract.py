@@ -124,7 +124,8 @@ parts.append(
     '   ' + vk_scale_body + '\n'
     '}')
 
-for name in ('d3d12_upscale_input',
+for name in ('d3d12_output_lookup', 'd3d12_output_submitted',
+             'd3d12_upscale_input',
              'd3d12_views_draw_direct',
              'd3d12_views_setup',
              'd3d12_views_render'):
