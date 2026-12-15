@@ -194,6 +194,9 @@ jobs:
           # shows up as a vertically displaced surface rather than as
           # noise.  The 4bpp and 8bpp fixtures put the wall inside the
           # palette as well.
+          # RLE8/RLE4 BMPs wait for the whole file; BI_PNG/BI_JPEG
+          # payloads are decoded by rpng/rjpeg against the same wall,
+          # moved by the payload's offset.
           #
           # Steps of 1, 3 and 7 bytes put the wall inside every field,
           # inside RLE packets and mid-pixel for both 24bpp and 32bpp;
