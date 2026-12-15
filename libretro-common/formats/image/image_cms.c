@@ -34,7 +34,20 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <retro_environment.h>
+#include <retro_inline.h>
 #include <formats/image_cms.h>
+
+/* The matrix four pixels at a time; the tables stay scalar (no
+ * gathers), and every step gives the scalar result to the bit */
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#define CMS_SSE2 1
+#elif (defined(__ARM_NEON) || defined(__ARM_NEON__)) \
+      && !defined(VITA) && !defined(WEBOS) && !defined(HAVE_LIBNX)
+#include <arm_neon.h>
+#define CMS_NEON 1
+#endif
 
 #define CMS_LIN_BITS 14
 #define CMS_LIN_ONE  (1 << CMS_LIN_BITS)
@@ -43,6 +56,7 @@
 struct image_cms
 {
    int32_t  m[9];                   /* Q13, row-major */
+   int16_t  m16[9];                 /* the same, as the SIMD takes it */
    uint16_t in[3][256];             /* code -> linear Q14 */
    uint8_t  out[CMS_LIN_ONE + 1];   /* linear Q14 -> sRGB code */
    uint8_t  direct[3][256];         /* code -> code, without a matrix */
@@ -829,6 +843,8 @@ image_cms_t *image_cms_new(const struct image_cms_space *s, unsigned flags)
    if (!matrix)
       for (i = 0; i < 9; i++)
          cms->m[i] = (i % 4 == 0) ? (1 << CMS_M_BITS) : 0;
+   for (i = 0; i < 9; i++)
+      cms->m16[i] = (int16_t)cms->m[i];
    for (c = 0; c < 3; c++)
       for (v = 0; v < 256; v++)
       {
@@ -884,6 +900,73 @@ static unsigned cms_dot(const int32_t *m, unsigned r, unsigned g,
    return (v > CMS_LIN_ONE) ? CMS_LIN_ONE : (unsigned)v;
 }
 
+#if defined(CMS_SSE2) || defined(CMS_NEON)
+#define CMS_SIMD 1
+/* Four pixels' codes (R0-3, G0-3, B0-3) through the matrix to sRGB
+ * codes, in place */
+static INLINE void cms_mat4(const image_cms_t *cms, uint8_t *c)
+{
+#if defined(CMS_SSE2)
+   const int16_t *k = cms->m16;
+   const __m128i rnd = _mm_set1_epi32(1 << (CMS_M_BITS - 1));
+   const __m128i lo  = _mm_setzero_si128();
+   const __m128i hi  = _mm_set1_epi16(CMS_LIN_ONE);
+   /* R and G paired in each lane for pmaddwd, B beside a zero */
+   __m128i r  = _mm_setr_epi32(cms->in[0][c[0]], cms->in[0][c[1]],
+                               cms->in[0][c[2]], cms->in[0][c[3]]);
+   __m128i g  = _mm_setr_epi32(cms->in[1][c[4]], cms->in[1][c[5]],
+                               cms->in[1][c[6]], cms->in[1][c[7]]);
+   __m128i b  = _mm_setr_epi32(cms->in[2][c[8]], cms->in[2][c[9]],
+                               cms->in[2][c[10]], cms->in[2][c[11]]);
+   __m128i rg = _mm_or_si128(r, _mm_slli_epi32(g, 16));
+   __m128i x, y, z, xy, zz;
+   int16_t o[12];
+   int     i;
+#define CMS_ROW(a) _mm_srai_epi32(_mm_add_epi32(_mm_add_epi32( \
+      _mm_madd_epi16(rg, _mm_set1_epi32((uint16_t)k[a] \
+            | ((uint32_t)(uint16_t)k[a + 1] << 16))), \
+      _mm_madd_epi16(b, _mm_set1_epi32((uint16_t)k[a + 2]))), rnd), \
+      CMS_M_BITS)
+   x  = CMS_ROW(0);
+   y  = CMS_ROW(3);
+   z  = CMS_ROW(6);
+#undef CMS_ROW
+   xy = _mm_min_epi16(_mm_max_epi16(_mm_packs_epi32(x, y), lo), hi);
+   zz = _mm_min_epi16(_mm_max_epi16(_mm_packs_epi32(z, z), lo), hi);
+   _mm_storeu_si128((__m128i*)o, xy);
+   _mm_storel_epi64((__m128i*)(o + 8), zz);
+   for (i = 0; i < 12; i++)
+      c[i] = cms->out[o[i]];
+#elif defined(CMS_NEON)
+   const int16_t *k = cms->m16;
+   int16_t  t[12], o[12];
+   int16x4_t r, g, b, lo = vdup_n_s16(0), hi = vdup_n_s16(CMS_LIN_ONE);
+   int32x4_t x, y, z;
+   int       i;
+   for (i = 0; i < 4; i++)
+   {
+      t[i]     = (int16_t)cms->in[0][c[i]];
+      t[i + 4] = (int16_t)cms->in[1][c[i + 4]];
+      t[i + 8] = (int16_t)cms->in[2][c[i + 8]];
+   }
+   r = vld1_s16(t);
+   g = vld1_s16(t + 4);
+   b = vld1_s16(t + 8);
+   x = vmlal_n_s16(vmlal_n_s16(vmull_n_s16(r, k[0]), g, k[1]), b, k[2]);
+   y = vmlal_n_s16(vmlal_n_s16(vmull_n_s16(r, k[3]), g, k[4]), b, k[5]);
+   z = vmlal_n_s16(vmlal_n_s16(vmull_n_s16(r, k[6]), g, k[7]), b, k[8]);
+   vst1_s16(o,     vmin_s16(vmax_s16(vqmovn_s32(
+               vrshrq_n_s32(x, CMS_M_BITS)), lo), hi));
+   vst1_s16(o + 4, vmin_s16(vmax_s16(vqmovn_s32(
+               vrshrq_n_s32(y, CMS_M_BITS)), lo), hi));
+   vst1_s16(o + 8, vmin_s16(vmax_s16(vqmovn_s32(
+               vrshrq_n_s32(z, CMS_M_BITS)), lo), hi));
+   for (i = 0; i < 12; i++)
+      c[i] = cms->out[o[i]];
+#endif
+}
+#endif
+
 void image_cms_row(const image_cms_t *cms, uint32_t *px, size_t n,
       bool rgba)
 {
@@ -903,7 +986,27 @@ void image_cms_row(const image_cms_t *cms, uint32_t *px, size_t n,
       }
       return;
    }
-   for (i = 0; i < n; i++)
+   i = 0;
+#if defined(CMS_SIMD)
+   for (; i + 4 <= n; i += 4)
+   {
+      uint8_t c[12];
+      int     k;
+      for (k = 0; k < 4; k++)
+      {
+         uint32_t p = px[i + k];
+         c[k]     = (uint8_t)(p >> rs);
+         c[k + 4] = (uint8_t)(p >> 8);
+         c[k + 8] = (uint8_t)(p >> bs);
+      }
+      cms_mat4(cms, c);
+      for (k = 0; k < 4; k++)
+         px[i + k] = (px[i + k] & 0xFF000000u)
+                   | ((uint32_t)c[k] << rs) | ((uint32_t)c[k + 4] << 8)
+                   | ((uint32_t)c[k + 8] << bs);
+   }
+#endif
+   for (; i < n; i++)
    {
       uint32_t p = px[i];
       unsigned r = cms->in[0][(p >> rs) & 0xFF];
@@ -931,7 +1034,28 @@ void image_cms_row_bytes(const image_cms_t *cms, uint8_t *px, size_t n,
       }
       return;
    }
-   for (i = 0; i < n; i++, px += 4)
+   i = 0;
+#if defined(CMS_SIMD)
+   for (; i + 4 <= n; i += 4, px += 16)
+   {
+      uint8_t c[12];
+      int     k;
+      for (k = 0; k < 4; k++)
+      {
+         c[k]     = px[k * 4 + ri];
+         c[k + 4] = px[k * 4 + 1];
+         c[k + 8] = px[k * 4 + bi];
+      }
+      cms_mat4(cms, c);
+      for (k = 0; k < 4; k++)
+      {
+         px[k * 4 + ri] = c[k];
+         px[k * 4 + 1]  = c[k + 4];
+         px[k * 4 + bi] = c[k + 8];
+      }
+   }
+#endif
+   for (; i < n; i++, px += 4)
    {
       unsigned r = cms->in[0][px[ri]];
       unsigned g = cms->in[1][px[1]];
@@ -955,7 +1079,26 @@ void image_cms_row_rgba8(const image_cms_t *cms, uint32_t *dst,
                 |  (uint32_t)cms->direct[0][src[0]];
       return;
    }
-   for (i = 0; i < n; i++, src += 4)
+   i = 0;
+#if defined(CMS_SIMD)
+   for (; i + 4 <= n; i += 4, src += 16)
+   {
+      uint8_t c[12];
+      int     k;
+      for (k = 0; k < 4; k++)
+      {
+         c[k]     = src[k * 4];
+         c[k + 4] = src[k * 4 + 1];
+         c[k + 8] = src[k * 4 + 2];
+      }
+      cms_mat4(cms, c);
+      for (k = 0; k < 4; k++)
+         dst[i + k] = ((uint32_t)src[k * 4 + 3] << 24)
+                    | ((uint32_t)c[k + 8] << 16) | ((uint32_t)c[k + 4] << 8)
+                    | (uint32_t)c[k];
+   }
+#endif
+   for (; i < n; i++, src += 4)
    {
       unsigned r = cms->in[0][src[0]];
       unsigned g = cms->in[1][src[1]];

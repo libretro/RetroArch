@@ -28,9 +28,11 @@
  * and animated WebP (ANMF) is decoded into fully composited canvas
  * frames following the container spec's canvas/blend/dispose model.
  *
- * What it does not implement: encoding, color profiles and EXIF/XMP
- * metadata (the chunks are skipped), and fragments (an abandoned spec
- * draft). */
+ * An ICCP profile (matrix/TRC) takes the output to sRGB, a row at a
+ * time as rows are made, and every frame of an animation before it
+ * is blended.
+ * What it does not implement: encoding, EXIF/XMP metadata (the chunks
+ * are skipped), and fragments (an abandoned spec draft). */
 
 #include <stdio.h>
 #include <stdint.h>
@@ -39,6 +41,7 @@
 #include <string.h>
 #include <retro_inline.h>
 #include <formats/image.h>
+#include <formats/image_cms.h>
 #include <formats/rwebp.h>
 #include <formats/rvp8.h>
 
@@ -58,8 +61,20 @@ typedef struct
    const uint8_t *vp8;  size_t vp8s;
    const uint8_t *vp8l; size_t vp8ls;
    const uint8_t *alph; size_t alphs;
+   const uint8_t *iccp; size_t iccps;
    int lossless;
 } rw_ctr;
+
+/* An ICCP profile, read where it lies, to sRGB; NULL when it changes
+ * nothing or cannot be used (WebP is RGB: a grey one is not) */
+static image_cms_t *rw_cms_new(const uint8_t *icc, size_t len)
+{
+   struct image_cms_space sp;
+   if (     !icc || image_cms_icc_is_gray(icc, len)
+         || !image_cms_space_from_icc(&sp, icc, len))
+      return NULL;
+   return image_cms_new(&sp, 0);
+}
 
 static int rw_parse(const uint8_t *b, size_t l, rw_ctr *c)
 {
@@ -87,6 +102,8 @@ static int rw_parse(const uint8_t *b, size_t l, rw_ctr *c)
       { c->vp8l = d; c->vp8ls = sz; c->lossless = 1; }
       else if (tag == RW_CC('A','L','P','H'))
       { pend_alph = d; pend_alphs = sz; }
+      else if (tag == RW_CC('I','C','C','P') && !c->iccp)
+      { c->iccp = d; c->iccps = sz; }
       else if (tag == RW_CC('A','N','M','F') && sz >= 16)
       {
          /* Scan this frame's local chunks; commit the frame's image
@@ -951,7 +968,8 @@ typedef struct vlbd
    int xrow;        /* row cursor within the current transform */
    uint32_t *xout;  /* CIDX expansion target */
    int swap_rb;     /* emit memory R,G,B,A words instead of ARGB */
-   int swrow;       /* final-buffer rows already channel-swapped */
+   const image_cms_t *cms; /* final rows to sRGB, or NULL */
+   int swrow;       /* final-buffer rows already swapped/converted */
    /* vlbd_stream_row: the row being made and CIDX's expansion target,
     * each predictor stage's previous output row, and the width each
     * stage reads and writes */
@@ -1110,12 +1128,17 @@ static int vlbd_xform_rows(vlbd *s, int nrows)
 
    if (s->xi < 0)
    {
-      if (s->swap_rb && s->swrow < (int)height)
+      if ((s->swap_rb || s->cms) && s->swrow < (int)height)
       {
          int r1s = s->swrow + nrows;
+         uint32_t *fin = s->st.pix + (size_t)s->swrow * width;
+         size_t    n;
          if (r1s > (int)height) r1s = (int)height;
-         vl_swap_px(s->st.pix + (size_t)s->swrow * width,
-               (size_t)(r1s - s->swrow) * width);
+         n = (size_t)(r1s - s->swrow) * width;
+         if (s->swap_rb)
+            vl_swap_px(fin, n);
+         if (s->cms)
+            image_cms_row(s->cms, fin, n, s->swap_rb != 0);
          s->swrow = r1s;
          return (s->swrow < (int)height) ? 1 : 0;
       }
@@ -1281,16 +1304,21 @@ static int vlbd_xform_rows(vlbd *s, int nrows)
     * call (the completion case swaps through height regardless). The
     * final buffer is xout while a last-transform CIDX expansion is in
     * flight, and st.pix otherwise (including just-promoted xout). */
-   if (s->swap_rb && was_last)
+   if ((s->swap_rb || s->cms) && was_last)
    {
       int safe = r1;
       if (ptype == XF_PRED && r1 < (int)height)
          safe = r1 - 1;
       if (safe > s->swrow)
       {
-         uint32_t *fin = s->xout ? s->xout : s->st.pix;
-         vl_swap_px(fin + (size_t)s->swrow * width,
-               (size_t)(safe - s->swrow) * width);
+         uint32_t *fin = (s->xout ? s->xout : s->st.pix)
+                       + (size_t)s->swrow * width;
+         size_t    n   = (size_t)(safe - s->swrow) * width;
+         if (s->swap_rb)
+            vl_swap_px(fin, n);
+         /* To sRGB with the swap, on the same rows */
+         if (s->cms)
+            image_cms_row(s->cms, fin, n, s->swap_rb != 0);
          s->swrow = safe;
       }
    }
@@ -2056,6 +2084,11 @@ struct rwebp_anim_stream
    int       emit_argb;
    int       canvas_lost; /* a lent/transferred frame is no longer a baseline */
    int       lent_frame; /* the last emitted frame belongs to the caller */
+   /* The file's ICCP profile (where it lies) and its transform to
+    * sRGB, made once and used on every frame before it is blended */
+   const uint8_t *iccp;
+   size_t    iccps;
+   image_cms_t *cms;
 };
 
 void rwebp_anim_stream_close(rwebp_anim_stream_t *s)
@@ -2068,6 +2101,7 @@ void rwebp_anim_stream_close(rwebp_anim_stream_t *s)
       rvp8_abort(s->direct);
       free(s->direct);
    }
+   image_cms_free(s->cms);
    free(s);
 }
 
@@ -2234,6 +2268,14 @@ static void rwebp_anim_scan(rwebp_anim_stream_t *s)
                   | ((uint32_t)d[9]<<16)) + 1);
          }
       }
+      else if (tag == RW_CC('I','C','C','P') && !s->iccp)
+      {
+         /* Before ANIM and every frame, so here by the first of them */
+         if (body + sz > s->avail)
+            break;
+         s->iccp  = buf + body;
+         s->iccps = sz;
+      }
       else if (tag == RW_CC('A','N','I','M') && sz >= 6)
       {
          const uint8_t *d = buf + body;
@@ -2328,6 +2370,7 @@ rwebp_anim_stream_t *rwebp_anim_stream_open_avail(const uint8_t *buf,
       goto ofail;
    }
 
+   s->cms = rw_cms_new(s->iccp, s->iccps);
    /* Allocate a private canvas only when a frame actually needs one. */
    return s;
 
@@ -2501,9 +2544,26 @@ const uint32_t *rwebp_anim_stream_next(rwebp_anim_stream_t *s,
          while (rvp8_rows(s->direct, s->direct->mbh) > 0) ;
          rvp8_filter_rows(s->direct, 0, s->direct->mbh);
          s->direct->swap_rb = s->emit_argb ? 0 : 1;
-         if (rvp8_upsample_rows_stride(s->direct, s->out, s->out_stride,
-                  0, fh) != fh)
-            return NULL;
+         if (!s->cms)
+         {
+            if (rvp8_upsample_rows_stride(s->direct, s->out, s->out_stride,
+                     0, fh) != fh)
+               return NULL;
+         }
+         else
+         {
+            /* A few rows at a time, each to sRGB while still warm */
+            int y0 = 0, y1;
+            while (y0 < fh)
+            {
+               if ((y1 = rvp8_upsample_rows_stride(s->direct, s->out,
+                        s->out_stride, y0, 16)) <= y0)
+                  return NULL;
+               for (; y0 < y1; y0++)
+                  image_cms_row(s->cms, s->out + (size_t)y0 * s->out_stride,
+                        (size_t)fw, s->emit_argb ? false : true);
+            }
+         }
          is_key = 1;
          s->lent_frame = 1;
          s->canvas_lost = 1;
@@ -2513,6 +2573,10 @@ const uint32_t *rwebp_anim_stream_next(rwebp_anim_stream_t *s,
             &sub_opaque, s->emit_argb ? 0 : 1);
       if (!sub)
          continue;
+      /* To sRGB before it is blended onto the canvas */
+      if (s->cms)
+         image_cms_row(s->cms, sub, (size_t)sub_w * sub_h,
+               s->emit_argb ? false : true);
       if ((int)sub_w != fw || (int)sub_h != fh)
       { free(sub); continue; }
       if (s->emitted == 0)
@@ -2728,6 +2792,9 @@ struct rwebp
    size_t    rows_buf_w;
    /* A lossy image's ALPH plane, merged into each row as it is made */
    alph_st   alph;
+   /* The ICCP profile to sRGB, for each row as it is finished */
+   image_cms_t *cms;
+   bool      rgba;
 };
 
 /* A row made for rwebp_set_rows's caller, in byte order */
@@ -2738,6 +2805,8 @@ static void rwebp_row_out(void *user, unsigned y, uint32_t *row)
    int x;
 #endif
    alph_row(&rwebp->alph, y, row);
+   if (rwebp->cms)
+      image_cms_row(rwebp->cms, row, (size_t)rwebp->u.d.w, rwebp->rgba);
 #ifdef MSB_FIRST
    for (x = 0; x < rwebp->u.d.w; x++)
    {
@@ -2754,6 +2823,8 @@ static void rwebp_row_out(void *user, unsigned y, uint32_t *row)
 static void rwebp_lrow_out(rwebp_t *rwebp, unsigned y, uint32_t *row,
       unsigned w)
 {
+   if (rwebp->cms)
+      image_cms_row(rwebp->cms, row, w, rwebp->rgba);
 #ifdef MSB_FIRST
    unsigned x;
    for (x = 0; x < w; x++)
@@ -2786,6 +2857,8 @@ static void rwebp_proc_reset(rwebp_t *rwebp)
       rwebp->output_image = NULL;
    }
    alph_end(&rwebp->alph);
+   image_cms_free(rwebp->cms);
+   rwebp->cms    = NULL;
    rwebp->phase  = RWEBP_PHASE_IDLE;
    rwebp->cursor = 0;
 }
@@ -2803,7 +2876,12 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
       case RWEBP_PHASE_IDLE:
       {
          rw_ctr c;
-         if (rw_parse(rwebp->buff_data, len, &c)
+         /* The container once, for the profile and the image both */
+         int    parsed = rw_parse(rwebp->buff_data, len, &c);
+         image_cms_free(rwebp->cms);
+         rwebp->cms  = parsed ? rw_cms_new(c.iccp, c.iccps) : NULL;
+         rwebp->rgba = supports_rgba;
+         if (     parsed
                && c.vp8 && c.vp8s > 0
                && !(c.vp8l && c.vp8ls > 0))
          {
@@ -2880,8 +2958,7 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
             *height = (unsigned)rwebp->u.d.h;
             return IMAGE_PROCESS_NEXT;
          }
-         if (rw_parse(rwebp->buff_data, len, &c)
-               && c.vp8l && c.vp8ls > 0)
+         if (parsed && c.vp8l && c.vp8ls > 0)
          {
             /* Sliced lossless path. The header is parsed here; the
              * bit reader must live in the context because the stream
@@ -2929,6 +3006,7 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
                 * transform pass (or the virtual swap stage for
                 * transform-less streams) inside vlbd_xform_rows. */
                rwebp->u.l.b.swap_rb = supports_rgba ? 1 : 0;
+               rwebp->u.l.b.cms     = rwebp->cms;
                *width  = lw;
                *height = lh;
                return IMAGE_PROCESS_NEXT;
@@ -2939,6 +3017,9 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
          /* Everything else: single-shot decode */
          rwebp->output_image = rwebp_do(rwebp->buff_data, len,
                width, height, supports_rgba);
+         if (rwebp->output_image && rwebp->cms)
+            image_cms_row(rwebp->cms, rwebp->output_image,
+                  (size_t)*width * *height, supports_rgba);
          *buf_data = rwebp->output_image;
          return rwebp->output_image ? IMAGE_PROCESS_END : IMAGE_PROCESS_ERROR;
       }
@@ -3062,10 +3143,16 @@ int rwebp_process_image(rwebp_t *rwebp, void **buf_data,
          rwebp->cursor = rvp8_upsample_rows(&rwebp->u.d,
                rwebp->output_image, rwebp->cursor,
                RWEBP_UPS_ROWS_PER_CALL);
-         /* The rows just made take their alpha while cache-warm */
+         /* The rows just made take their alpha, and go to sRGB, while
+          * cache-warm */
          for (; y < rwebp->cursor; y++)
-            alph_row(&rwebp->alph, (unsigned)y,
-                  rwebp->output_image + (size_t)y * rwebp->u.d.w);
+         {
+            uint32_t *row = rwebp->output_image + (size_t)y * rwebp->u.d.w;
+            alph_row(&rwebp->alph, (unsigned)y, row);
+            if (rwebp->cms)
+               image_cms_row(rwebp->cms, row, (size_t)rwebp->u.d.w,
+                     rwebp->rgba);
+         }
          *width  = (unsigned)rwebp->u.d.w;
          *height = (unsigned)rwebp->u.d.h;
          if (rwebp->cursor >= rwebp->u.d.h)

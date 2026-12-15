@@ -18,6 +18,7 @@
 #include <formats/image_cms.h>
 #include <formats/rpng.h>
 #include <formats/rjpeg.h>
+#include <formats/rwebp.h>
 
 static int failures = 0;
 
@@ -28,6 +29,7 @@ static int failures = 0;
 
 #include "icc_fixtures.h"
 #include "jpeg_fixtures.h"
+#include "webp_fixtures.h"
 
 /* LittleCMS's result for some pixels of each: in R,G,B then out */
 static const int pin_p3[12][6] = { {0,0,0,0,0,0}, {64,64,64,64,64,64}, {200,200,200,200,200,200}, {255,255,255,255,255,255}, {51,219,32,0,223,0}, {52,254,45,0,255,0}, {101,218,226,5,221,228}, {154,226,195,130,228,193}, {234,89,51,253,75,29}, {100,182,163,64,184,162}, {198,25,59,216,0,53}, {190,154,255,197,152,255} };
@@ -896,6 +898,238 @@ static void test_jpeg(void)
          sizeof(jpg_gray_p3), jpg_gray, sizeof(jpg_gray), NULL, 0);
 }
 
+/* ---- WebP: ICCP -------------------------------------------------- */
+
+struct wseen { uint32_t *img; unsigned w, h, told; };
+
+static bool wseen_size(void *u, unsigned w, unsigned h)
+{
+   struct wseen *s = (struct wseen*)u;
+   s->w   = w;
+   s->h   = h;
+   s->img = (uint32_t*)calloc((size_t)w * h, 4);
+   return s->img != NULL;
+}
+
+static void wseen_done(void *u, unsigned y, const uint8_t *px)
+{
+   struct wseen *s = (struct wseen*)u;
+   if (y < s->h)
+   {
+      memcpy(s->img + (size_t)y * s->w, px, (size_t)s->w * 4);
+      s->told++;
+   }
+}
+
+/* A still, whole (@rows 0) or as rows */
+static uint32_t *wdecode(const uint8_t *webp, size_t len, int rows_way,
+      bool rgba, unsigned *w, unsigned *h)
+{
+   rwebp_t *r   = rwebp_alloc();
+   void    *out = NULL;
+   int      ret, guard = 0;
+   uint8_t *copy = (uint8_t*)malloc(len);
+   struct rwebp_rows rows;
+   struct wseen      seen;
+   memcpy(copy, webp, len);
+   memset(&seen, 0, sizeof(seen));
+   rows.size = wseen_size;
+   rows.done = wseen_done;
+   rows.user = &seen;
+   rwebp_set_buf_ptr(r, copy, len);
+   if (rows_way)
+      rwebp_set_rows(r, &rows);
+   while (     (ret = rwebp_process_image(r, &out, len, w, h, rgba))
+            == IMAGE_PROCESS_NEXT && ++guard < 1000000)
+      ;
+   rwebp_free(r);
+   free(copy);
+   if (ret != IMAGE_PROCESS_END)
+   {
+      free(out);
+      free(seen.img);
+      return NULL;
+   }
+   if (rows_way)
+   {
+      free(out);
+      if (seen.told != *h)
+      {
+         free(seen.img);
+         return NULL;
+      }
+#ifdef MSB_FIRST
+      {
+         size_t i;
+         for (i = 0; i < (size_t)*w * *h; i++)
+         {
+            uint32_t v = seen.img[i];
+            seen.img[i] = (v >> 24) | ((v >> 8) & 0xFF00u)
+                        | ((v << 8) & 0xFF0000u) | (v << 24);
+         }
+      }
+#endif
+      return seen.img;
+   }
+   return (uint32_t*)out;
+}
+
+static void webp_still(const char *name, const uint8_t *tagged, size_t tlen,
+      const uint8_t *plain, size_t plen, const uint8_t *icc, size_t icc_len)
+{
+   image_cms_t *cms = icc ? cms_of(icc, icc_len, 0) : NULL;
+   int way, k;
+   for (way = 0; way < 2; way++)
+      for (k = 0; k < 2; k++)
+      {
+         bool      rgba = k == 0;
+         unsigned  w = 0, h = 0, pw = 0, ph = 0;
+         uint32_t *got = wdecode(tagged, tlen, way, rgba, &w, &h);
+         uint32_t *ref = wdecode(plain, plen, way, rgba, &pw, &ph);
+         char      what[160];
+         bool      ok  = got && ref && w == pw && h == ph && (!icc || cms);
+         if (ok && cms)
+            image_cms_row(cms, ref, (size_t)w * h, rgba);
+         ok = ok && !memcmp(got, ref, (size_t)w * h * 4);
+         snprintf(what, sizeof(what), "%s, %s (%s)", name,
+               way ? "rwebp_set_rows" : "whole", rgba ? "RGBA" : "ARGB");
+         CHECK(ok, what);
+         free(got);
+         free(ref);
+      }
+   image_cms_free(cms);
+}
+
+/* Every frame of an animation of opaque full frames, through the
+ * stream (with @lend, into the caller's memory) and rwebp_anim_decode */
+static void webp_anim(const char *name, const uint8_t *tagged, size_t tlen,
+      const uint8_t *plain, size_t plen, int lend)
+{
+   image_cms_t *cms = cms_of(icc_p3, sizeof(icc_p3), 0);
+   rwebp_anim_stream_t *a = rwebp_anim_stream_open(tagged, tlen);
+   rwebp_anim_stream_t *b = rwebp_anim_stream_open(plain, plen);
+   unsigned w = 0, h = 0;
+   int      n = 0, f, ok = a && b && cms, lent = 0;
+   uint32_t *mine = NULL;
+   char     what[160];
+   if (ok)
+   {
+      rwebp_anim_stream_get_info(a, &w, &h, &n, NULL);
+      if (lend && (mine = (uint32_t*)calloc((size_t)w * h, 4)))
+         rwebp_anim_stream_set_output_stride(a, mine, w);
+   }
+   for (f = 0; ok && f < n; f++)
+   {
+      int dur;
+      const uint32_t *pa = rwebp_anim_stream_next(a, &dur);
+      const uint32_t *pb = rwebp_anim_stream_next(b, &dur);
+      uint32_t *want;
+      if (!pa || !pb)
+      {
+         ok = 0;
+         break;
+      }
+      lent |= pa == mine;
+      want = (uint32_t*)malloc((size_t)w * h * 4);
+      memcpy(want, pb, (size_t)w * h * 4);
+      image_cms_row(cms, want, (size_t)w * h, true);
+      if (memcmp(pa, want, (size_t)w * h * 4))
+         ok = 0;
+      free(want);
+   }
+   snprintf(what, sizeof(what), "%s: %d frames through the profile%s",
+         name, n, lend ? (lent ? ", into lent memory" : ", NOT lent")
+                       : "");
+   CHECK(ok && n == 2 && (!lend || lent), what);
+   rwebp_anim_stream_close(a);
+   rwebp_anim_stream_close(b);
+   free(mine);
+
+   if (!lend)
+   {
+      rwebp_anim_t *da = rwebp_anim_decode(tagged, tlen);
+      rwebp_anim_t *db = rwebp_anim_decode(plain, plen);
+      ok = da && db && rwebp_anim_num_frames(da) == 2;
+      for (f = 0; ok && f < 2; f++)
+      {
+         int dur;
+         const uint32_t *pa = rwebp_anim_get_frame(da, f, &dur);
+         const uint32_t *pb = rwebp_anim_get_frame(db, f, &dur);
+         uint32_t *want = (uint32_t*)malloc((size_t)w * h * 4);
+         memcpy(want, pb, (size_t)w * h * 4);
+         image_cms_row(cms, want, (size_t)w * h, true);
+         if (!pa || memcmp(pa, want, (size_t)w * h * 4))
+            ok = 0;
+         free(want);
+      }
+      snprintf(what, sizeof(what), "%s: rwebp_anim_decode through the "
+            "profile", name);
+      CHECK(ok, what);
+      rwebp_anim_free(da);
+      rwebp_anim_free(db);
+   }
+   image_cms_free(cms);
+}
+
+static void test_webp(void)
+{
+   webp_still("WebP lossy P3", webp_lossy_p3, sizeof(webp_lossy_p3),
+         webp_lossy_plain_p3, sizeof(webp_lossy_plain_p3),
+         icc_p3, sizeof(icc_p3));
+   webp_still("WebP lossy + ALPH P3", webp_alpha_p3, sizeof(webp_alpha_p3),
+         webp_alpha_plain_p3, sizeof(webp_alpha_plain_p3),
+         icc_p3, sizeof(icc_p3));
+   webp_still("WebP lossless P3", webp_lossless_p3, sizeof(webp_lossless_p3),
+         webp_lossless_plain_p3, sizeof(webp_lossless_plain_p3),
+         icc_p3, sizeof(icc_p3));
+   webp_still("WebP with a grey profile: left as it is", webp_lossy_gray,
+         sizeof(webp_lossy_gray), webp_lossy_plain_gray,
+         sizeof(webp_lossy_plain_gray), NULL, 0);
+   webp_anim("Animated lossy WebP P3", webp_anim_p3, sizeof(webp_anim_p3),
+         webp_anim_plain_p3, sizeof(webp_anim_plain_p3), 0);
+   webp_anim("Animated lossy WebP P3", webp_anim_p3, sizeof(webp_anim_p3),
+         webp_anim_plain_p3, sizeof(webp_anim_plain_p3), 1);
+   webp_anim("Animated lossless WebP P3", webp_anim_ll_p3,
+         sizeof(webp_anim_ll_p3), webp_anim_ll_plain_p3,
+         sizeof(webp_anim_ll_plain_p3), 0);
+}
+
+/* Each SIMD row function against the scalar formula, every length
+ * 0-37 so the four-wide loop and its tail are both crossed */
+static void test_rows_exact(void)
+{
+   image_cms_t *cms = cms_of(icc_adobe, sizeof(icc_adobe), 0);
+   uint32_t src[37], a[37], b[37], want[37];
+   uint8_t  by[37 * 4];
+   size_t   n, i;
+   int      bad = 0;
+   for (i = 0; i < 37; i++)
+      src[i] = (uint32_t)(i * 2654435761u) | 0x80000000u;
+   for (n = 0; cms && n <= 37; n++)
+   {
+      for (i = 0; i < n; i++)
+      {
+         /* Every pixel alone: the scalar tail */
+         want[i] = src[i];
+         image_cms_row(cms, &want[i], 1, true);
+      }
+      memcpy(a, src, n * 4);
+      image_cms_row(cms, a, n, true);
+      image_cms_row_rgba8(cms, b, (const uint8_t*)src, n);
+      memcpy(by, src, n * 4);
+      image_cms_row_bytes(cms, by, n, true);
+      if (memcmp(a, want, n * 4))
+         bad |= 1;
+#ifndef MSB_FIRST
+      if (memcmp(b, want, n * 4) || memcmp(by, want, n * 4))
+         bad |= 2;
+#endif
+   }
+   CHECK(cms && !bad, "Row transforms, every length 0-37: four at a time "
+         "equals one at a time");
+   image_cms_free(cms);
+}
+
 int main(void)
 {
    test_pins("Display P3 (v4 para)", icc_p3, sizeof(icc_p3), pin_p3);
@@ -909,6 +1143,8 @@ int main(void)
    test_png();
    test_apng();
    test_jpeg();
+   test_webp();
+   test_rows_exact();
 
    if (failures)
    {

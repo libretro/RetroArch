@@ -619,7 +619,8 @@ VIDEO IMAGE
 #ifdef HAVE_RBMP
 #include "../libretro-common/formats/bmp/rbmp.c"
 #endif
-#if defined(HAVE_RPNG) || defined(HAVE_RJPEG) || defined(HAVE_RBMP)
+#if defined(HAVE_RPNG) || defined(HAVE_RJPEG) || defined(HAVE_RBMP) \
+      || defined(HAVE_RWEBP)
 #include "../libretro-common/formats/image/image_cms.c"
 #endif
 #ifdef HAVE_RWEBP
