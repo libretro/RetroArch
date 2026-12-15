@@ -61,7 +61,7 @@ vk_order_ok = (up_pos >= 0 and prep_pos >= 0 and xr_pos >= 0
 # Extract the view-map scaling block right after vulkan_upscale_input()
 # in vulkan_frame() when present, so the test runs the shipping logic.
 vk_map_match = re.search(
-    r'if \(vk->views\.upscaled && video_info->views\.num_views\)\s*\{',
+    r'if \(\s*vk->views\.upscaled && video_info->views\.num_views[^;{]*\{',
     vk_frame_m)
 if vk_map_match:
     vk_scale_body = brace_block(vk_frame, vk_frame_m, vk_map_match.start())

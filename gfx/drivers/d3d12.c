@@ -11642,6 +11642,7 @@ static bool d3d12_views_setup(d3d12_video_t *d3d12,
 #ifdef HAVE_TEMPORAL_UPSCALER
    if (     video_info->views.num_views
          && d3d12->ngx_in_dims
+         && d3d12->ngx_in_dims != d3d12->ngx_out.dims
          && d3d12->ngx_out.texture
          && d3d12->views.frame_dims == d3d12->ngx_out.dims)
    {

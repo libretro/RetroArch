@@ -1183,6 +1183,16 @@ static void test_vulkan_upscaled_views(void)
          && vk.views.map->views[0].height == 480);
    CHECK_NEAR(video_views_aspect(&vk.views.map->views[0]), 4.0 / 3.0);
 
+   /* Equal-size output borrows the caller's map but still rejects a
+    * stale rectangle before the headset and repeat paths see it. */
+   vk.ngx_out.dims = render_dims;
+   vulkan_frame_scale_views(&vk, &info);
+   CHECK(vk.views.map == NULL);
+   info.views.views[0].width = 700;
+   vulkan_frame_scale_views(&vk, &info);
+   CHECK(vk.views.map && !vk.views.map->num_views);
+   vk.ngx_out.dims = vk_rec.upscale_out_dims;
+
    /* Stale map wider than render width (700 > 640) must fail snapshot */
    info.views.views[0].width = 700;
    vulkan_frame_scale_views(&vk, &info);
@@ -1411,6 +1421,17 @@ static void test_d3d12_upscaled_views(void)
    CHECK_NEAR(d3d_rec.cb_rect[0][2], 0.5);
    CHECK_NEAR(d3d_rec.cb_rect[1][0], 0.5);
    CHECK_NEAR(d3d_rec.cb_rect[1][2], 1.0);
+
+   d3d12.ngx_out.dims = render_dims;
+   d3d12.views.frame_dims = render_dims;
+   ok = d3d12_views_setup(&d3d12, &info, NULL, false,
+         &blend, &direct, &in_place, &copies, chains, rects, &picks);
+   CHECK(ok && !d3d12.views.map);
+   info.views.views[0].width = 700;
+   CHECK(!d3d12_views_setup(&d3d12, &info, NULL, false,
+         &blend, &direct, &in_place, &copies, chains, rects, &picks));
+   info.views.views[0].width = 320;
+   d3d12.ngx_out.dims = out_dims;
 
    /* 8. Non-HW frame after upscaled frame clears upscaler state */
    up_dims                   = render_dims;

@@ -17490,7 +17490,9 @@ static bool vulkan_frame(void *data, const void *frame,
       hw_in.layout      = vk->hw.image->image_layout;
       hw_in.format      = vk->hw.image->create_info.format;
       vulkan_upscale_input(vk, frame, &hw_in);
-      if (vk->views.upscaled && video_info->views.num_views)
+      if (     vk->views.upscaled && video_info->views.num_views
+            && (vk->ngx_in_dims != vk->ngx_out.dims
+               || !video_views_fit_frame(&video_info->views, vk->ngx_in_dims)))
       {
          video_views_snapshot(&video_info->views, vk->ngx_in_dims,
                vk->ngx_out.dims, &vk->views.scaled);
