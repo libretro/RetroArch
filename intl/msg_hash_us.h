@@ -35490,6 +35490,14 @@ MSG_HASH(
    "Console %u (%s) stopped the link. Play goes on unlinked; load a state to link again."
    )
 MSG_HASH(
+   MSG_SESSION_INVALID_CONTENT,
+   "Session ROM path is invalid or missing."
+   )
+MSG_HASH(
+   MSG_SESSION_NO_CORE,
+   "Select a core before starting a session."
+   )
+MSG_HASH(
    MSG_SCANNING_OF_FILE_FINISHED,
    "Scanning of file finished."
    )

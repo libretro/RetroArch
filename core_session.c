@@ -117,36 +117,68 @@ static void core_session_keep_name(void)
 }
 #endif
 
-bool core_session_request(const char *const *roms, unsigned count,
+bool core_session_can_start(const char *const *roms, unsigned count,
       bool subsystem, enum msg_hash_enums *refusal)
 {
 #ifdef CORE_SESSION_STARTS
    unsigned i;
    if (subsystem)
-      *refusal = MSG_SESSION_SUBSYSTEM;
-   else if (count < 2 || count > CORE_SESSION_MAX)
-      *refusal = MSG_SESSION_ROM_COUNT;
-#ifdef HAVE_NETWORKING
-   else if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
-      *refusal = MSG_SESSION_NETPLAY;
-#endif
-   else
    {
-      for (i = 0; i < count; i++)
-         strlcpy(core_session_roms[i], roms[i],
-               sizeof(core_session_roms[i]));
-      core_session_count     = count;
-      core_session_hw_render = false;
-      runloop_state_get_ptr()->consoles_wrapped |= RUNLOOP_CONSOLES_SESSION;
-      return true;
+      if (refusal)
+         *refusal = MSG_SESSION_SUBSYSTEM;
+      return false;
    }
+   if (!roms || count < 2 || count > CORE_SESSION_MAX)
+   {
+      if (refusal)
+         *refusal = MSG_SESSION_ROM_COUNT;
+      return false;
+   }
+   for (i = 0; i < count; i++)
+   {
+      if (!roms[i] || !*roms[i] || strlen(roms[i]) >= PATH_MAX_LENGTH)
+      {
+         if (refusal)
+            *refusal = MSG_SESSION_INVALID_CONTENT;
+         return false;
+      }
+   }
+#ifdef HAVE_NETWORKING
+   if (netplay_driver_ctl(RARCH_NETPLAY_CTL_IS_ENABLED, NULL))
+   {
+      if (refusal)
+         *refusal = MSG_SESSION_NETPLAY;
+      return false;
+   }
+#endif
+   return true;
 #else
    (void)roms;
    (void)count;
    (void)subsystem;
-   *refusal = MSG_SESSION_UNSUPPORTED;
-#endif
+   if (refusal)
+      *refusal = MSG_SESSION_UNSUPPORTED;
    return false;
+#endif
+}
+
+bool core_session_request(const char *const *roms, unsigned count,
+      bool subsystem, enum msg_hash_enums *refusal)
+{
+#ifdef CORE_SESSION_STARTS
+   unsigned i;
+   if (!core_session_can_start(roms, count, subsystem, refusal))
+      return false;
+   for (i = 0; i < count; i++)
+      strlcpy(core_session_roms[i], roms[i],
+            sizeof(core_session_roms[i]));
+   core_session_count     = count;
+   core_session_hw_render = false;
+   runloop_state_get_ptr()->consoles_wrapped |= RUNLOOP_CONSOLES_SESSION;
+   return true;
+#else
+   return core_session_can_start(roms, count, subsystem, refusal);
+#endif
 }
 
 void core_session_names(void)

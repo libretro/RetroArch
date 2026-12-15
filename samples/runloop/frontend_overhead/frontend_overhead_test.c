@@ -13540,6 +13540,70 @@ static void lane_session_start(void)
          "session start: a refused request changed the session");
 
    {
+      unsigned saved_count                   = core_session_count;
+      enum msg_hash_enums refusal            = MSG_UNKNOWN;
+      static const char *const valid2[2]     = { "a.gb", "b.gb" };
+      static const char *const valid4[4]     = {
+         "a.gb", "b.gb", "c.gb", "d.gb" };
+      static const char *const empty_slot[2] = { "a.gb", "" };
+      static const char *const null_slot[2]  = { "a.gb", NULL };
+      static char overlong[PATH_MAX_LENGTH + 8];
+      const char *long_slot[2];
+
+      memset(overlong, 'x', sizeof(overlong) - 1);
+      overlong[sizeof(overlong) - 1] = '\0';
+      long_slot[0] = "a.gb";
+      long_slot[1] = overlong;
+
+      CHECK(!core_session_can_start(valid2, 0, false, &refusal)
+            && refusal == MSG_SESSION_ROM_COUNT, "can_start: count 0");
+      refusal = MSG_UNKNOWN;
+      CHECK(!core_session_can_start(valid2, 1, false, &refusal)
+            && refusal == MSG_SESSION_ROM_COUNT, "can_start: count 1");
+      refusal = MSG_UNKNOWN;
+      CHECK(!core_session_can_start(valid4, CORE_SESSION_MAX + 1, false, &refusal)
+            && refusal == MSG_SESSION_ROM_COUNT, "can_start: count > max");
+      refusal = MSG_UNKNOWN;
+      CHECK(!core_session_can_start(NULL, 2, false, &refusal)
+            && refusal == MSG_SESSION_ROM_COUNT, "can_start: NULL roms");
+      refusal = MSG_UNKNOWN;
+      CHECK(!core_session_can_start(valid2, 2, true, &refusal)
+            && refusal == MSG_SESSION_SUBSYSTEM, "can_start: subsystem");
+      refusal = MSG_UNKNOWN;
+      CHECK(!core_session_can_start(empty_slot, 2, false, &refusal)
+            && refusal == MSG_SESSION_INVALID_CONTENT, "can_start: empty rom");
+      refusal = MSG_UNKNOWN;
+      CHECK(!core_session_can_start(null_slot, 2, false, &refusal)
+            && refusal == MSG_SESSION_INVALID_CONTENT, "can_start: NULL rom entry");
+      refusal = MSG_UNKNOWN;
+      CHECK(!core_session_can_start(long_slot, 2, false, &refusal)
+            && refusal == MSG_SESSION_INVALID_CONTENT, "can_start: overlong rom");
+      overlong[PATH_MAX_LENGTH] = '\0';
+      refusal = MSG_UNKNOWN;
+      CHECK(!core_session_can_start(long_slot, 2, false, &refusal)
+            && refusal == MSG_SESSION_INVALID_CONTENT,
+            "can_start: exact PATH_MAX_LENGTH rom");
+      overlong[PATH_MAX_LENGTH - 1] = '\0';
+      CHECK(core_session_can_start(long_slot, 2, false, &refusal),
+            "can_start: PATH_MAX_LENGTH - 1 rom");
+#ifdef HAVE_NETWORKING
+      netplay_driver_ctl(RARCH_NETPLAY_CTL_ENABLE_SERVER, NULL);
+      refusal = MSG_UNKNOWN;
+      CHECK(!core_session_can_start(valid2, 2, false, &refusal)
+            && refusal == MSG_SESSION_NETPLAY, "can_start: netplay");
+      netplay_driver_ctl(RARCH_NETPLAY_CTL_DISABLE, NULL);
+#endif
+      CHECK(!core_session_can_start(valid2, 1, false, NULL),
+            "can_start: NULL refusal pointer");
+      CHECK(core_session_can_start(valid2, 2, false, &refusal),
+            "can_start: valid 2 roms");
+      CHECK(core_session_can_start(valid4, 4, false, &refusal),
+            "can_start: valid 4 roms");
+      CHECK(core_session_count == saved_count,
+            "can_start: mutated core_session_count");
+   }
+
+   {
       struct retro_audio_callback audio_cb;
       struct retro_fastforwarding_override ff;
       struct retro_framebuffer fb;
