@@ -33,6 +33,7 @@ SOURCES := image_loader_test.c \
            $(LIBRETRO_COMM_DIR)/gfx/scaler/scaler_int.c \
            $(LIBRETRO_COMM_DIR)/memmap/memmap.c \
            $(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
+           $(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c \
            $(LIBRETRO_COMM_DIR)/streams/file_stream.c \
            $(LIBRETRO_COMM_DIR)/streams/trans_stream.c \
            $(LIBRETRO_COMM_DIR)/streams/trans_stream_deflate.c \

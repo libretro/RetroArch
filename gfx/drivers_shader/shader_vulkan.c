@@ -465,14 +465,14 @@ static bool slang_static_texture_init(struct slang_static_texture *tex,
       bool mipmap,
       glslang_filter_chain_address address)
 {
+   if (!(tex->id = strdup(id)))
+      return false;
    tex->device            = device;
    tex->image             = image;
    tex->view              = view;
    tex->memory            = memory;
    tex->buffer            = *staging;
    memset(staging, 0, sizeof(*staging));
-   if (!(tex->id = strdup(id)))
-      return false;
 
    tex->texture.filter         = GLSLANG_FILTER_CHAIN_NEAREST;
    tex->texture.mip_filter     = GLSLANG_FILTER_CHAIN_NEAREST;
@@ -1449,6 +1449,59 @@ static void slang_lut_record(VkCommandBuffer cmd, VkImage tex,
          VK_QUEUE_FAMILY_IGNORED);
 }
 
+struct slang_lut_rows
+{
+   const struct vulkan_filter_chain_create_info *info;
+   struct slang_buffer *buffer;
+   unsigned width, height;
+   bool done;
+};
+
+static void *slang_lut_rows_begin(void *user, unsigned w, unsigned h)
+{
+   struct slang_lut_rows *rows = (struct slang_lut_rows*)user;
+   if (!w || !h || !VIDEO_SCALE_FITS(w, h)
+         || (size_t)w > (size_t)-1 / sizeof(uint32_t) / h)
+      return NULL;
+   if (!slang_buffer_init(rows->buffer, rows->info->device,
+            rows->info->memory_properties, (size_t)w * h * sizeof(uint32_t),
+            VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
+         || !slang_buffer_map(rows->buffer))
+   {
+      slang_buffer_free(rows->buffer);
+      return NULL;
+   }
+   rows->width  = w;
+   rows->height = h;
+   return rows;
+}
+
+static void slang_lut_rows_put(void *user, unsigned y, const uint8_t *px)
+{
+   struct slang_lut_rows *rows = (struct slang_lut_rows*)user;
+   size_t pitch = (size_t)rows->width * sizeof(uint32_t);
+   memcpy((uint8_t*)rows->buffer->mapped + y * pitch, px, pitch);
+}
+
+static bool slang_lut_rows_finish(void *user, uint32_t **pixels,
+      unsigned *width, unsigned *height)
+{
+   struct slang_lut_rows *rows = (struct slang_lut_rows*)user;
+   slang_buffer_unmap(rows->buffer);
+   *pixels    = NULL;
+   *width     = rows->width;
+   *height    = rows->height;
+   rows->done = true;
+   return true;
+}
+
+static void slang_lut_rows_release(void *user)
+{
+   struct slang_lut_rows *rows = (struct slang_lut_rows*)user;
+   if (!rows->done)
+      slang_buffer_free(rows->buffer);
+}
+
 /* @cmd VK_NULL_HANDLE: the upload is left staged, to be recorded.
  * @read: the image read already, which stays the caller's; NULL: the
  * file is read here */
@@ -1458,7 +1511,7 @@ static bool vulkan_filter_chain_load_lut(
       const struct vulkan_filter_chain_create_info *info,
       vulkan_filter_chain *chain,
       const struct video_shader_lut *shader,
-      const struct texture_image *read)
+      struct slang_static_texture *read)
 {
    struct texture_image image;
    VkImageCreateInfo image_info;
@@ -1473,7 +1526,7 @@ static bool vulkan_filter_chain_load_lut(
    void *ptr                       = NULL;
 
    if (read)
-      image = *read;
+      image = read->read;
    else
    {
       memset(&image, 0, sizeof(image));
@@ -1549,12 +1602,21 @@ static bool vulkan_filter_chain_load_lut(
       goto error;
    }
 
-   slang_buffer_init(&buffer, info->device, info->memory_properties,
-         image.width * image.height * sizeof(uint32_t),
-         VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
-   ptr                                   = slang_buffer_map(&buffer);
-   memcpy(ptr, image.pixels, image.width * image.height * sizeof(uint32_t));
-   slang_buffer_unmap(&buffer);
+   if (read && read->buffer.buffer)
+   {
+      buffer = read->buffer;
+      memset(&read->buffer, 0, sizeof(read->buffer));
+   }
+   else
+   {
+      size_t bytes = (size_t)image.width * image.height * sizeof(uint32_t);
+      if (!slang_buffer_init(&buffer, info->device, info->memory_properties,
+               bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
+            || !(ptr = slang_buffer_map(&buffer)))
+         goto error;
+      memcpy(ptr, image.pixels, bytes);
+      slang_buffer_unmap(&buffer);
+   }
 
    if (cmd != VK_NULL_HANDLE)
       slang_lut_record(cmd, tex, buffer.buffer, image.width, image.height,
@@ -1629,9 +1691,9 @@ static bool slang_chain_stage_luts(vulkan_filter_chain *chain,
       if (!read[i] || lut->image != VK_NULL_HANDLE)
          continue;
       memset(&image, 0, sizeof(image));
-      if (     !lut->read.pixels
+      if (     (!lut->read.pixels && !lut->buffer.buffer)
             || !vulkan_filter_chain_load_lut(&image, VK_NULL_HANDLE,
-               &chain->lut_info, chain, &shader->lut[i], &lut->read))
+               &chain->lut_info, chain, &shader->lut[i], lut))
       {
          RARCH_ERR("[Vulkan] Failed to load LUT \"%s\".\n",
                shader->lut[i].path);
@@ -6291,12 +6353,23 @@ bool vulkan_filter_chain_read_luts(vulkan_filter_chain_t *chain)
    for (i = 0; i < chain->common.num_luts; i++)
    {
       struct slang_static_texture *lut = &chain->common.luts[i];
+      struct slang_lut_rows rows;
+      struct image_row_sink_context ctx = {
+         { NULL, slang_lut_rows_put, slang_lut_rows_finish,
+           slang_lut_rows_release }, slang_lut_rows_begin, NULL
+      };
+      image_texture_request_t req;
       if (     !read[i] || lut->image != VK_NULL_HANDLE
-            || lut->read.pixels)
+            || lut->read.pixels || lut->buffer.buffer)
          continue;
-      lut->read.supports_rgba = (video_driver_get_disp_flags()
-            & VIDEO_FLAG_USE_RGBA) != 0;
-      if (!image_texture_load(&lut->read, shader->lut[i].path))
+      memset(&rows, 0, sizeof(rows));
+      rows.info   = &chain->lut_info;
+      rows.buffer = &lut->buffer;
+      ctx.user    = &rows;
+      memset(&req, 0, sizeof(req));
+      req.rgba = (video_driver_get_disp_flags() & VIDEO_FLAG_USE_RGBA) != 0;
+      if (!image_texture_load_request_sink(&lut->read, shader->lut[i].path,
+               &req, 1, &ctx.sink))
       {
          RARCH_ERR("[Vulkan] Failed to load LUT \"%s\".\n",
                shader->lut[i].path);

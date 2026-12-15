@@ -254,6 +254,30 @@ static void check_compressed_source(void)
    remove(path);
 }
 
+static void *rows_begin(void *user, unsigned w, unsigned h)
+{
+   return w == W && h == H ? user : NULL;
+}
+
+static void rows_put(void *user, unsigned y, const uint8_t *px)
+{
+   memcpy((uint8_t*)user + y * W * 4, px, W * 4);
+}
+
+static bool rows_finish(void *user, uint32_t **pixels, unsigned *w, unsigned *h)
+{
+   (void)user;
+   *pixels = NULL;
+   *w = W;
+   *h = H;
+   return true;
+}
+
+static void rows_release(void *user)
+{
+   (void)user;
+}
+
 /* Loads capped through image_texture_downscale_sink, from a buffer and
  * from a file, give what the whole load plus image_texture_scale does:
  * caps that box exactly, box then sinc, and sinc alone */
@@ -287,6 +311,20 @@ static void check_capped(const uint8_t *png, size_t len)
                   &image_texture_downscale_sink)
             && image_texture_load_request_sink(&file, path, &req, caps[i],
                   &image_texture_downscale_sink);
+         if (ok && !i)
+         {
+            static uint32_t dst[W * H];
+            struct texture_image result;
+            struct image_row_sink_context ctx = {
+               { NULL, rows_put, rows_finish, rows_release }, rows_begin, dst
+            };
+            memset(&result, 0, sizeof(result));
+            CHECK(image_texture_load_request_sink(&result, path, &req, 1,
+                     &ctx.sink) && !result.pixels && result.width == W
+                  && result.height == H && !memcmp(dst, ref.pixels, sizeof(dst)),
+                  "external rows match the whole decode in either channel order");
+            image_texture_free(&result);
+         }
          image_texture_scale(&ref,  0, caps[i]);
          image_texture_scale(&buf,  0, caps[i]);
          image_texture_scale(&file, 0, caps[i]);

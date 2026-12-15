@@ -189,7 +189,15 @@ struct image_loader
 static bool image_loader_rows_size(void *user, unsigned w, unsigned h)
 {
    image_loader_t *l = (image_loader_t*)user;
-   return (l->sink_state = l->sink->begin(w, h, l->sink_cap)) != NULL;
+   if (l->sink->begin)
+      l->sink_state = l->sink->begin(w, h, l->sink_cap);
+   else
+   {
+      const struct image_row_sink_context *ctx =
+         (const struct image_row_sink_context*)l->sink;
+      l->sink_state = ctx->begin_context(ctx->user, w, h);
+   }
+   return l->sink_state != NULL;
 }
 
 static void image_loader_rows_done(void *user, unsigned y,

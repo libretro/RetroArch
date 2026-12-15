@@ -865,6 +865,25 @@ bool image_texture_load(struct texture_image *img, const char *path)
    return img->pixels != NULL;
 }
 
+bool image_texture_load_request_sink(struct texture_image *img,
+      const char *path, const image_texture_request_t *req,
+      unsigned cap, const struct image_row_sink *sink)
+{
+   const struct image_row_sink_context *ctx =
+      (const struct image_row_sink_context*)sink;
+   uint32_t pixel = 0x12345678;
+   void *state = ctx->begin_context(ctx->user, 1, 1);
+   (void)cap;
+   (void)req;
+   if (!state)
+      return image_texture_load(img, path);
+   lut_reads++;
+   sink->put(state, 0, (const uint8_t*)&pixel);
+   sink->finish(state, &img->pixels, &img->width, &img->height);
+   sink->release(state);
+   return true;
+}
+
 /* As the real one, the size zeroed too */
 void image_texture_free(struct texture_image *img)
 {
@@ -969,6 +988,10 @@ static void test_lent_luts(const struct vulkan_filter_chain_create_info *info)
    CHECK(vulkan_filter_chain_load_luts(info, chain, &lent)
          && vulkan_filter_chain_read_luts(chain) && lut_reads == 1,
          "a lent preset's LUT read before its finalize");
+   CHECK(!chain->common.luts[0].read.pixels &&
+         chain->common.luts[0].buffer.memory &&
+         *(uint32_t*)(uintptr_t)chain->common.luts[0].buffer.memory == 0x12345678,
+         "decoded directly into the staging allocation");
    CHECK(slang_chain_load_luts(chain), "a lent preset's LUT loaded");
    CHECK(lut_reads == 1, "its finalize read %u LUT files", lut_reads - 1);
    CHECK(chain->common.luts[0].texture.texture.dims
