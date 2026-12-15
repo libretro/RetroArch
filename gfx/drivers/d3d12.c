@@ -11604,6 +11604,17 @@ static void d3d12_views_draw_pass(d3d12_video_t *d3d12,
    cmd->lpVtbl->DrawInstanced(cmd, 4, 1, 0, 0);
 }
 
+static bool d3d12_view_reads_in_place(const d3d12_filter_chain_t *c)
+{
+   unsigned k;
+   if (d3d12_chain_history(c))
+      return false;
+   for (k = 0; k < c->shader_preset->passes; k++)
+      if (!c->pass[k].semantics.frame_in_place)
+         return false;
+   return true;
+}
+
 /* Whether this frame draws its views, with each drawn view's chain
  * picked and the rectangle its first placement takes; in *blend whether
  * they draw into the canvas, in *direct the views, a bit a view, drawn
@@ -11690,17 +11701,9 @@ static bool d3d12_views_setup(d3d12_video_t *d3d12,
     * lies read each view there too: no copy. */
    *in_place = chained != 0;
    for (i = 0; *in_place && i < video_info->views.num_views; i++)
-   {
-      unsigned k;
-      const d3d12_filter_chain_t *c = chains[i];
-      if (!(chained & (1u << i)))
-         continue;
-      if (d3d12_chain_history(c))
+      if (     (chained & (1u << i))
+            && !d3d12_view_reads_in_place(chains[i]))
          *in_place = false;
-      for (k = 0; *in_place && k < c->shader_preset->passes; k++)
-         if (!c->pass[k].semantics.frame_in_place)
-            *in_place = false;
-   }
    *copies = chained && !*in_place;
    if (*direct && !d3d12->views.direct_seen)
    {
@@ -11762,7 +11765,12 @@ static void d3d12_views_render(d3d12_video_t *d3d12,
       copies[i] = chains[i] && !(direct & (1u << i))
          && d3d12_views_chain_frame(d3d12, chains[i],
                &map->views[i], rects[i].dims, src_res,
-               d3d12->views.src_dims, src->in_place, src->fresh);
+               d3d12->views.src_dims,
+               /* A borrowed frame remains readable even when another
+                * view needs history. Check this window's actual chain. */
+               d3d12->hw_direct.current
+                  ? d3d12_view_reads_in_place(chains[i]) : src->in_place,
+               src->fresh);
       copy     |= copies[i];
    }
    /* Each view written straight in: the frame is not copied */

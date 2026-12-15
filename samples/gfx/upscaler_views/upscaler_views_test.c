@@ -795,7 +795,7 @@ static bool d3d12_views_chain_frame(d3d12_video_t *d3d12,
    if (d3d_rec.chain_frame_calls < RETRO_VIDEO_VIEWS_MAX)
       d3d_rec.chain_views[d3d_rec.chain_frame_calls] = *v;
    d3d_rec.chain_frame_calls++;
-   return d3d_rec.chain_wants_copy;
+   return !in_place && d3d_rec.chain_wants_copy;
 }
 
 static void d3d12_sw_upload(d3d12_video_t *d3d12, d3d12_texture_t *tex,
@@ -906,6 +906,12 @@ static void d3d12_hw_direct_slot_free(d3d12_video_t *d, d3d12_frame_srv_t *entry
    (void)d;
    srv_freed++;
    entry->resource = NULL;
+}
+
+typedef struct { bool reads; } vulkan_filter_chain_t;
+static bool vulkan_filter_chain_reads_in_place(vulkan_filter_chain_t *c)
+{
+   return c->reads;
 }
 
 #include "driver_code.inc"
@@ -1293,6 +1299,25 @@ static void test_d3d12_upscaled_views(void)
          && d3d_rec.copy_boxes[1].right == 1280
          && d3d_rec.copy_boxes[1].bottom == 960);
 
+   /* Only the second view can borrow. Its neighbour keeps history. */
+   {
+      d3d12_shader_preset_t other = preset;
+      other.history_size = 0;
+      view_chain_objs[1].shader_preset = &other;
+      view_chain_objs[1].pass[0].semantics.frame_in_place = true;
+      d3d12.hw_direct.current = vsrc.res;
+      d3d_rec.copy_calls = 0;
+      ok = d3d12_views_setup(&d3d12, &info, RETRO_HW_FRAME_BUFFER_VALID,
+            false, &blend, &direct, &in_place, &copies, chains, rects, &picks);
+      CHECK(ok && copies && !in_place);
+      vsrc.in_place = in_place;
+      d3d12_views_render(&d3d12, &info, &info.views_layout, out_dims,
+            &d3d12.views.canvas, chains, &picks, rects, rtv, false, &vsrc);
+      CHECK(d3d_rec.copy_calls == 1 && d3d_rec.copy_boxes[0].left == 0);
+      d3d12.hw_direct.current = NULL;
+      view_chain_objs[1].shader_preset = &preset;
+   }
+
    /* 3. Repeat frame (frame == NULL, same video_info) -> still scaled, no double scale */
    info.shader_active = false;
    d3d_rec.cb_calls   = 0;
@@ -1407,6 +1432,14 @@ static void test_d3d12_upscaled_views(void)
 
 int main(void)
 {
+   vulkan_filter_chain_t left = { false };
+   vulkan_filter_chain_t right = { true };
+   vulkan_filter_chain_t *chains[2];
+   chains[0] = &left;
+   chains[1] = &right;
+   CHECK(vulkan_views_borrow_mask(chains, 3, 2, true) == 2);
+   CHECK(vulkan_views_borrow_mask(chains, 3, 2, false) == 0);
+   CHECK(vulkan_views_borrow_mask(chains, 2, 2, false) == 2);
    test_output_retirement();
    test_vulkan_upscaled_views();
    test_d3d12_upscaled_views();

@@ -12425,6 +12425,23 @@ static bool vulkan_views_prepare(vk_t *vk,
    return false;
 }
 
+static unsigned vulkan_views_borrow_mask(vulkan_filter_chain_t **chains,
+      unsigned chained, unsigned count, bool mixed)
+{
+   unsigned i;
+   unsigned mask = 0;
+   for (i = 0; i < count; i++)
+   {
+      if (!(chained & (1u << i)))
+         continue;
+      if (vulkan_filter_chain_reads_in_place(chains[i]))
+         mask |= 1u << i;
+      else if (!mixed)
+         return 0;
+   }
+   return mask;
+}
+
 /* The size of the image this frame's views come out of: a repeat's is
  * the last frame's. */
 static unsigned vulkan_views_src_dims(vk_t *vk, const void *frame,
@@ -16988,6 +17005,7 @@ static bool vulkan_frame(void *data, const void *frame,
    bool views_all_areas                          = false;
    bool views_direct_ok                          = false;
    bool views_stock                              = false;
+   unsigned views_borrowed                       = 0;
    bool views_in_place                           = false;
    /* Views drawn from copies */
    bool views_copy                               = false;
@@ -17631,10 +17649,9 @@ static bool vulkan_frame(void *data, const void *frame,
          if (view_chains[i] && !(views_direct & (1u << i)))
             views_chained |= 1u << i;
    }
-   /* A preset's views are read where they lie when every chain drawing
-    * one can, from a frame of one level, or the top level of a
-    * mipmapped one through a view of its own; not for the headset,
-    * which draws from the copies. */
+   /* Upscaled views share one level. A chain needing a private
+    * image need not force its neighbours through copies. Keep the
+    * all-or-nothing path for uploads, mip views and headset copies. */
    views_in_place = views && views_chained
       && (!(vk->flags & VK_FLAG_HW_ENABLE)
          || (vk->hw.image && vk->hw.image->create_info.image));
@@ -17642,23 +17659,22 @@ static bool vulkan_frame(void *data, const void *frame,
    if (xr_map)
       views_in_place = false;
 #endif
-   {
-      unsigned i;
-      for (i = 0; views_in_place && i < views_map->num_views; i++)
-         if (     (views_chained & (1u << i))
-               && !vulkan_filter_chain_reads_in_place(view_chains[i]))
-            views_in_place = false;
-   }
+   if (views_in_place)
+      views_borrowed = vulkan_views_borrow_mask(view_chains, views_chained,
+            views_map->num_views, vk->views.upscaled);
+   views_in_place = views_borrowed != 0;
    if (     views_in_place && (vk->flags & VK_FLAG_HW_ENABLE)
          && !vk->views.upscaled
          && vk->hw.image->create_info.subresourceRange.levelCount != 1)
       views_in_place = vulkan_hw_level_view(vk, chain);
    /* Copies for the chained views, a window's views with no free image,
     * and the headset's */
-   views_copy = views && !views_in_place && views_chained;
+   if (!views_in_place)
+      views_borrowed = 0;
+   views_copy = views && (views_chained & ~views_borrowed);
 #ifdef HAVE_VIDEO_WINDOWS
    if (vk->windows.copy && !(views_stock && views_direct_ok))
-      views_copy = views && !views_in_place;
+      views_copy = views_copy || (views && !views_in_place);
 #endif
 #ifdef HAVE_OPENXR
    if (xr_map)
@@ -17685,9 +17701,9 @@ static bool vulkan_frame(void *data, const void *frame,
       views = false;
    if (views)
    {
-      copy_views = views_chained;
+      copy_views = views_chained & ~views_borrowed;
 #ifdef HAVE_VIDEO_WINDOWS
-      copy_views |= vk->windows.copy;
+      copy_views |= vk->windows.copy & ~views_borrowed;
 #endif
    }
 #ifdef HAVE_OPENXR
@@ -17742,7 +17758,7 @@ static bool vulkan_frame(void *data, const void *frame,
    {
       unsigned i;
       for (i = 0; i < views_map->num_views; i++)
-         if (     (views_chained & (1u << i))
+         if (     (views_chained & copy_views & (1u << i))
                && (!(vk->views.copied & (1u << i))
                   || !vk->swapchain[vk->views.last_index]
                      .view_images[i].image))
@@ -18134,7 +18150,7 @@ static bool vulkan_frame(void *data, const void *frame,
          {
             const struct retro_video_view *v = &views_map->views[i];
             struct vulkan_filter_chain_texture vin = input;
-            if (!(views_chained & (1u << i)))
+            if (!(views_borrowed & (1u << i)))
                continue;
             vin.dims        = VIDEO_SCALE_PACK(v->width, v->height);
             vin.padded_dims = input.dims;
@@ -18150,7 +18166,7 @@ static bool vulkan_frame(void *data, const void *frame,
                   "lies.\n");
          }
       }
-      else if (views_copy)
+      if (views_copy)
       {
          unsigned i;
          struct vk_per_frame *vf;

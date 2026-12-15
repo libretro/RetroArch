@@ -106,6 +106,7 @@ parts = [
 ]
 
 for name in ('vulkan_upscale_input',
+             'vulkan_views_borrow_mask',
              'vulkan_views_src_dims',
              'vulkan_views_src_format',
              'vulkan_views_images',
@@ -127,6 +128,7 @@ parts.append(
 for name in ('d3d12_output_lookup', 'd3d12_output_submitted',
              'd3d12_upscale_input',
              'd3d12_views_draw_direct',
+             'd3d12_view_reads_in_place',
              'd3d12_views_setup',
              'd3d12_views_render'):
     parts.append(function(d3d_src, d3d_masked, name))
