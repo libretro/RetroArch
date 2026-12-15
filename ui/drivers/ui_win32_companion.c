@@ -174,6 +174,23 @@ static void cw_t_into(cw_tchar *dst, int cap, const char *utf8)
 #endif
 }
 
+/* @utf8 in the native string type: in @buf (@cap characters) when it
+ * fits, which it does for any shorter in UTF-8, else in *@heap, for the
+ * caller to free */
+static const cw_tchar *cw_t_lend(const char *utf8, cw_tchar *buf, int cap,
+      cw_tchar **heap)
+{
+   *heap = NULL;
+   if (!utf8)
+      utf8 = "";
+   if (strlen(utf8) < (size_t)cap)
+   {
+      cw_t_into(buf, cap, utf8);
+      return buf;
+   }
+   return *heap = cw_t(utf8);
+}
+
 /* Native @src into a UTF-8 buffer of @cap bytes */
 static void cw_u8_into(char *dst, size_t cap, const cw_tchar *src)
 {
@@ -186,6 +203,10 @@ static void cw_u8_into(char *dst, size_t cap, const cw_tchar *src)
 #ifdef LEGACY_WIN32
    u8 = local_to_utf8_string_alloc(src);
 #else
+   /* straight into @dst; only one that does not fit goes through a copy */
+   if (WideCharToMultiByte(CP_UTF8, 0, src, -1, dst, (int)cap, NULL, NULL))
+      return;
+   dst[0] = '\0';
    u8 = utf16_to_utf8_string_alloc(src);
 #endif
    if (u8)
@@ -316,6 +337,7 @@ static struct
    uint32_t      rgb[COMPANION_COLOR_COUNT]; /* 0xRRGGBB */
    uint32_t      highlight;                  /* what the system has */
    HBRUSH        brush[COMPANION_COLOR_COUNT];
+   HPEN          text_pen;                   /* the glyphs' strokes */
    bool          loaded;
    cw_set_window_theme_t        set_window_theme;
    cw_dwm_set_attribute_t       dwm_set_attribute;
@@ -469,6 +491,8 @@ static void cw_theme_gradient(HDC hdc, const RECT *rc, COLORREF top,
       COLORREF bottom)
 {
    int y, h = rc->bottom - rc->top;
+   /* each line an opaque empty text run: no brush made per line */
+   COLORREF old = GetBkColor(hdc);
    for (y = 0; y < h; y++)
    {
       RECT     line;
@@ -477,12 +501,12 @@ static void cw_theme_gradient(HDC hdc, const RECT *rc, COLORREF top,
             GetRValue(top) + (GetRValue(bottom) - GetRValue(top)) * t / 256,
             GetGValue(top) + (GetGValue(bottom) - GetGValue(top)) * t / 256,
             GetBValue(top) + (GetBValue(bottom) - GetBValue(top)) * t / 256);
-      HBRUSH   hb = CreateSolidBrush(c);
       line.left = rc->left; line.right = rc->right;
       line.top  = rc->top + y; line.bottom = line.top + 1;
-      FillRect(hdc, &line, hb);
-      DeleteObject(hb);
+      SetBkColor(hdc, c);
+      ExtTextOutA(hdc, 0, 0, ETO_OPAQUE, &line, NULL, 0, NULL);
    }
+   SetBkColor(hdc, old);
 }
 
 static COLORREF cw_theme_shade(COLORREF c, int delta)
@@ -1007,6 +1031,7 @@ static void cw_theme_update(bool force)
    int         i;
    DWORD       c;
    HBRUSH      old[COMPANION_COLOR_COUNT];
+   HPEN        old_pen;
 
    cw_theme_load();
    dark = companion_theme_is_dark(
@@ -1027,6 +1052,9 @@ static void cw_theme_update(bool force)
       cw_theme.rgb[i]   = companion_theme_color((enum companion_color)i, highlight);
       cw_theme.brush[i] = CreateSolidBrush(cw_theme_ref((enum companion_color)i));
    }
+   old_pen           = cw_theme.text_pen;
+   cw_theme.text_pen = CreatePen(PS_SOLID, 1,
+         cw_theme_ref(COMPANION_COLOR_TEXT));
    if (cw_theme.set_app_mode)
       cw_theme.set_app_mode(dark ? 2 : 0); /* ForceDark, Default */
    if (cw_theme.flush_menu_themes)
@@ -1036,6 +1064,8 @@ static void cw_theme_update(bool force)
    for (i = 0; i < COMPANION_COLOR_COUNT; i++)
       if (old[i])
          DeleteObject(old[i]);
+   if (old_pen)
+      DeleteObject(old_pen);
 }
 
 /* Every window and control, as it is made */
@@ -1174,8 +1204,8 @@ static void cw_theme_glyph(HDC hdc, const RECT *r, bool close)
 {
    int  m = (r->right - r->left) / 4;
    RECT g;
-   HPEN pen = CreatePen(PS_SOLID, 1, cw_theme_ref(COMPANION_COLOR_TEXT));
-   HPEN old = (HPEN)SelectObject(hdc, pen);
+   HPEN old = (HPEN)SelectObject(hdc, cw_theme.text_pen
+         ? (HGDIOBJ)cw_theme.text_pen : GetStockObject(WHITE_PEN));
    g.left = r->left + m; g.top = r->top + m;
    g.right = r->right - m; g.bottom = r->bottom - m;
    if (close)
@@ -1191,7 +1221,6 @@ static void cw_theme_glyph(HDC hdc, const RECT *r, bool close)
       Rectangle(hdc, g.left, g.top, g.right, g.bottom);
    }
    SelectObject(hdc, old);
-   DeleteObject(pen);
 }
 
 #else /* LEGACY_WIN32 */
@@ -1227,29 +1256,38 @@ static LRESULT CALLBACK cw_def_window_proc(HWND hwnd, UINT msg,
    return CW_AW(DefWindowProcA, DefWindowProcW)(hwnd, msg, wparam, lparam);
 }
 
+#define CW_TEXT_STACK 256
+
 static void cw_set_text(HWND hwnd, const char *utf8)
 {
-   cw_tchar *t = cw_t(utf8);
-   CW_AW(SetWindowTextA, SetWindowTextW)(hwnd, t);
-   free(t);
+   cw_tchar  buf[CW_TEXT_STACK];
+   cw_tchar *heap;
+   CW_AW(SetWindowTextA, SetWindowTextW)(hwnd,
+         cw_t_lend(utf8, buf, CW_TEXT_STACK, &heap));
+   free(heap);
 }
 
 /* The window's text as UTF-8, into @cap bytes; its length */
 static int cw_get_text(HWND hwnd, char *buf, int cap)
 {
+   cw_tchar  stack[CW_TEXT_STACK];
    int       n = CW_AW(GetWindowTextLengthA, GetWindowTextLengthW)(hwnd);
-   cw_tchar *t = (cw_tchar*)calloc((size_t)n + 1, sizeof(cw_tchar));
+   cw_tchar *t = n < CW_TEXT_STACK ? stack
+      : (cw_tchar*)calloc((size_t)n + 1, sizeof(cw_tchar));
    if (!buf || cap <= 0)
    {
-      free(t);
+      if (t != stack)
+         free(t);
       return 0;
    }
    buf[0] = '\0';
    if (t)
    {
+      t[0] = 0;
       CW_AW(GetWindowTextA, GetWindowTextW)(hwnd, t, n + 1);
       cw_u8_into(buf, (size_t)cap, t);
-      free(t);
+      if (t != stack)
+         free(t);
    }
    return (int)strlen(buf);
 }
@@ -1258,10 +1296,11 @@ static int cw_get_text(HWND hwnd, char *buf, int cap)
 static LRESULT cw_send_text(HWND hwnd, UINT msg, WPARAM wparam,
       const char *utf8)
 {
-   LRESULT   r;
-   cw_tchar *t = cw_t(utf8);
-   r = CwSendMessage(hwnd, cw_msg(msg), wparam, (LPARAM)t);
-   free(t);
+   cw_tchar  buf[CW_TEXT_STACK];
+   cw_tchar *heap;
+   LRESULT   r = CwSendMessage(hwnd, cw_msg(msg), wparam,
+         (LPARAM)cw_t_lend(utf8, buf, CW_TEXT_STACK, &heap));
+   free(heap);
    return r;
 }
 
@@ -5445,16 +5484,15 @@ static void cw_ctl_fill_choices(HWND combo, rarch_setting_t *setting)
    }
 }
 
-/* The text of an input's button */
-static void cw_ctl_bind_text(const ui_companion_win32_wimp_t *w,
-      const companion_controls_row_t *row, char *s, size_t len)
+/* The text of an input's button, borrowed from the row or the messages */
+static const char *cw_ctl_bind_text(const ui_companion_win32_wimp_t *w,
+      const companion_controls_row_t *row)
 {
    if (     w->ctl.detecting
          && w->ctl.detect_descriptor == row->descriptor
          && w->ctl.detect_keyboard   == row->keyboard)
-      strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CONTROLS_DETECT), len);
-   else
-      strlcpy(s, row->mapped, len);
+      return msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CONTROLS_DETECT);
+   return row->mapped;
 }
 
 static void cw_ctl_number_text(const rarch_setting_t *setting, double value,
@@ -5566,8 +5604,7 @@ static void cw_ctl_sync(ui_companion_win32_wimp_t *w)
          break;
       if (!(c = GetDlgItem(w->ctl_body, IDC_CW_CTL_ROW_FIRST + 3 * (int)r)))
          continue;
-      cw_ctl_bind_text(w, &row, text, sizeof(text));
-      cw_set_text(c, text);
+      cw_set_text(c, cw_ctl_bind_text(w, &row));
    }
    if (     (c = GetDlgItem(w->ctl_body, IDC_CW_CTL_FILE))
          && cw_opts_file(w, COMPANION_ACTIONS_REMAPS, text, sizeof(text)))
@@ -5653,7 +5690,6 @@ static void cw_ctl_build_rows(ui_companion_win32_wimp_t *w, int *y, int width)
 {
    size_t r, n;
    char core[NAME_MAX_LENGTH], who[NAME_MAX_LENGTH + 64];
-   char text[COMPANION_CONTROLS_BIND_LEN];
    HWND c;
    int m     = CW_S(w, 8);
    int h     = CW_S(w, 24);
@@ -5696,8 +5732,8 @@ static void cw_ctl_build_rows(ui_companion_win32_wimp_t *w, int *y, int width)
       cw_ctl_ctl(w, "STATIC", row.label, SS_LEFT | SS_CENTERIMAGE
             | SS_NOPREFIX | SS_ENDELLIPSIS, 0, IDC_CW_CTL_LABEL,
             m, *y, lw, h);
-      cw_ctl_bind_text(w, &row, text, sizeof(text));
-      cw_ctl_ctl(w, "BUTTON", text, WS_TABSTOP | BS_PUSHBUTTON, 0, id,
+      cw_ctl_ctl(w, "BUTTON", cw_ctl_bind_text(w, &row),
+            WS_TABSTOP | BS_PUSHBUTTON, 0, id,
             cx, *y, width - cx - m - bw - dw - 2 * m, h);
       cw_ctl_ctl(w, "BUTTON", msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CLEAR_SETTING),
             WS_TABSTOP | BS_PUSHBUTTON, 0, id + 1,

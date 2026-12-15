@@ -234,25 +234,34 @@ enum companion_controls_kind companion_controls_kind(
    return COMPANION_CONTROLS_NONE;
 }
 
-/* the controller input bound to @retro_id, after those in @s */
-static void controls_append_bind(char *s, size_t len, settings_t *settings,
-      unsigned user, unsigned retro_id)
+/* The controller input bound to @retro_id, written at @_len after a
+ * separator; the new length (@_len again when it has none) */
+static size_t controls_append_bind(char *s, size_t _len, size_t len,
+      settings_t *settings, unsigned user, unsigned retro_id)
 {
-   char bind[COMPANION_CONTROLS_BIND_LEN];
-   bind[0] = '\0';
+   size_t n, start = _len;
+   if (_len)
+   {
+      if (_len + 2 >= len)
+         return _len;
+      s[_len++] = ',';
+      s[_len++] = ' ';
+   }
+   s[_len] = '\0';
    /* which controller input, not where its bind came from: a remap
     * leaves an autoconfigured bind autoconfigured */
-   input_config_get_bind_string(settings, bind,
+   n = input_config_get_bind_string(settings, s + _len,
          input_config_bind(user, retro_id),
          input_config_get_bind_auto(user, retro_id),
          input_config_bind_names(user, retro_id),
          input_autoconf_bind_names(user, retro_id),
-         false, sizeof(bind));
-   if (!*bind)
-      return;
-   if (*s)
-      strlcat(s, ", ", len);
-   strlcat(s, bind, len);
+         false, len - _len);
+   if (!n)
+   {
+      s[start] = '\0';
+      return start;
+   }
+   return _len + n;
 }
 
 /* The controller inputs giving core input @d (a keyboard device's key
@@ -261,6 +270,7 @@ void companion_controls_mapped_text(const companion_controls_t *c,
       unsigned d, bool keyboard, char *s, size_t len)
 {
    unsigned retro_id;
+   size_t _len          = 0;
    settings_t *settings = config_get_ptr();
 
    s[0] = '\0';
@@ -268,8 +278,9 @@ void companion_controls_mapped_text(const companion_controls_t *c,
       if ((keyboard
                ? settings->uints.input_keymapper_ids[c->user][retro_id]
                : settings->uints.input_remap_ids[c->user][retro_id]) == d)
-         controls_append_bind(s, len, settings, c->user, retro_id);
-   if (!*s)
+         _len = controls_append_bind(s, _len, len, settings, c->user,
+               retro_id);
+   if (!_len)
       strlcpy(s, RARCH_NO_BIND, len);
 }
 
@@ -294,12 +305,18 @@ static bool controls_joypad_row(const companion_controls_t *c, size_t i,
          continue;
       if (row)
       {
-         size_t _len = strlcpy(row->label, desc, sizeof(row->label));
+         row->label = desc;
          /* the sticks' and the rest past the buttons, by direction */
-         if (d >= RARCH_FIRST_CUSTOM_BIND && _len + 1 < sizeof(row->label))
+         if (d >= RARCH_FIRST_CUSTOM_BIND)
          {
-            row->label[_len++] = (d % 2) == 0 ? '+' : '-';
-            row->label[_len]   = '\0';
+            size_t _len = strlcpy(row->label_buf, desc,
+                  sizeof(row->label_buf));
+            if (_len + 1 < sizeof(row->label_buf))
+            {
+               row->label_buf[_len++] = (d % 2) == 0 ? '+' : '-';
+               row->label_buf[_len]   = '\0';
+            }
+            row->label = row->label_buf;
          }
          row->descriptor  = d;
          row->keyboard    = false;
@@ -331,7 +348,7 @@ static bool controls_keyboard_row(const companion_controls_t *c, size_t i,
          continue;
       if (row)
       {
-         strlcpy(row->label, name, sizeof(row->label));
+         row->label       = name;
          row->descriptor  = key;
          row->keyboard    = true;
          row->has_default = false;
@@ -364,8 +381,34 @@ bool companion_controls_row(const companion_controls_t *c, size_t i,
 size_t companion_controls_row_count(const companion_controls_t *c)
 {
    size_t n = 0;
-   while (companion_controls_row(c, n, NULL))
-      n++;
+   unsigned j;
+   switch (companion_controls_kind(c))
+   {
+      case COMPANION_CONTROLS_JOYPAD:
+         {
+            unsigned port            = companion_controls_mapped_port(c);
+            rarch_system_info_t *sys = &runloop_state_get_ptr()->system;
+            for (j = 0; j < RARCH_CUSTOM_BIND_LIST_END; j++)
+            {
+               const char *desc = sys->input_desc_btn[port][j];
+               if (desc && *desc)
+                  n++;
+            }
+         }
+         break;
+#ifdef HAVE_MENU
+      case COMPANION_CONTROLS_KEYBOARD:
+         for (j = 0; j < RARCH_MAX_KEYS; j++)
+         {
+            const char *name = key_descriptors[j].desc;
+            if (name && *name && key_descriptors[j].key != RETROK_FIRST)
+               n++;
+         }
+         break;
+#endif
+      default:
+         break;
+   }
    return n;
 }
 
@@ -471,17 +514,16 @@ static size_t controls_settings_of(enum menu_displaylist_ctl_state state,
       const enum msg_hash_enums *only, size_t only_count,
       rarch_setting_t **out, size_t max)
 {
-   size_t i, n   = 0;
-   file_list_t *list = (file_list_t*)calloc(1, sizeof(*list));
+   size_t i, n = 0;
+   file_list_t list;
 
-   if (!list)
-      return 0;
-   menu_displaylist_build_list(list, config_get_ptr(), state, true);
-   for (i = 0; i < list->size && n < max; i++)
+   memset(&list, 0, sizeof(list));
+   menu_displaylist_build_list(&list, config_get_ptr(), state, true);
+   for (i = 0; i < list.size && n < max; i++)
    {
       rarch_setting_t *setting;
       const menu_file_list_cbs_t *cbs = (const menu_file_list_cbs_t*)
-         list->list[i].actiondata;
+         list.list[i].actiondata;
 
       if (!cbs || !controls_setting_listed(cbs->enum_idx, only, only_count))
          continue;
@@ -489,7 +531,7 @@ static size_t controls_settings_of(enum menu_displaylist_ctl_state state,
             && companion_msetting_kind(setting) != COMPANION_MSETTING_NONE)
          out[n++] = setting;
    }
-   file_list_free(list);
+   file_list_deinitialize(&list);
    return n;
 }
 #endif

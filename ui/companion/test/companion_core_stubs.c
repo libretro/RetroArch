@@ -645,7 +645,11 @@ size_t input_config_get_bind_string(void *settings_data, char *s,
 {
    (void)settings_data; (void)auto_bind; (void)label; (void)auto_label;
    (void)show_auto;
-   return (size_t)snprintf(s, len, "Btn%u", (unsigned)(bind - stub_user_binds));
+   /* the real one's length: what was written, clamped to @len */
+   int n = snprintf(s, len, "Btn%u", (unsigned)(bind - stub_user_binds));
+   if (n < 0 || !len)
+      return 0;
+   return (size_t)n < len ? (size_t)n : len - 1;
 }
 
 char stub_remap_loaded[PATH_MAX_LENGTH];

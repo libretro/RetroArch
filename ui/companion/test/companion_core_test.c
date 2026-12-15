@@ -2609,6 +2609,28 @@ static void test_controls(void)
    companion_controls_row(&c, 0, &row);
    CHECK(!strcmp(row.mapped, RARCH_NO_BIND), "clear unmaps: %s", row.mapped);
 
+   /* The label is the core's own string, a stick's only composed */
+   CHECK(companion_controls_row(&c, 0, &row)
+         && row.label == sys->input_desc_btn[0][RETRO_DEVICE_ID_JOYPAD_B],
+         "a button's label is borrowed");
+   sys->input_desc_btn[0][RARCH_FIRST_CUSTOM_BIND] = "Steer";
+   CHECK(companion_controls_row_count(&c) == 3, "a stick direction adds a row");
+   CHECK(companion_controls_row(&c, 2, &row) && row.label == row.label_buf
+         && !strcmp(row.label, "Steer+"), "a stick's label: %s", row.label);
+   sys->input_desc_btn[0][RARCH_FIRST_CUSTOM_BIND] = NULL;
+
+   /* Every controller input giving the core's, written in place */
+   test_settings.uints.input_remap_ids[0][RETRO_DEVICE_ID_JOYPAD_B]
+      = RETRO_DEVICE_ID_JOYPAD_B;
+   test_settings.uints.input_remap_ids[0][RETRO_DEVICE_ID_JOYPAD_Y]
+      = RETRO_DEVICE_ID_JOYPAD_B;
+   companion_controls_row(&c, 0, &row);
+   CHECK(!strcmp(row.mapped, "Btn0, Btn1"), "two binds: %s", row.mapped);
+   companion_controls_mapped_text(&c, RETRO_DEVICE_ID_JOYPAD_B, false,
+         text, 7);
+   CHECK(!strcmp(text, "Btn0"), "no separator without its bind: %s", text);
+   companion_controls_clear(&c, RETRO_DEVICE_ID_JOYPAD_B, false);
+
    /* Detect: everything let go, a button held, let go again */
    stub_held = 1U << RETRO_DEVICE_ID_JOYPAD_START;
    companion_controls_detect_start(&c, RETRO_DEVICE_ID_JOYPAD_A, false);

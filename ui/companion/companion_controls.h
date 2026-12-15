@@ -42,9 +42,13 @@ enum companion_controls_kind
    COMPANION_CONTROLS_KEYBOARD
 };
 
+/* label is borrowed from the core's description or the key's name, or
+ * points into label_buf (a stick's direction added): a row is filled in
+ * place, never copied. */
 typedef struct companion_controls_row
 {
-   char     label[NAME_MAX_LENGTH];
+   const char *label;
+   char     label_buf[NAME_MAX_LENGTH];
    char     mapped[COMPANION_CONTROLS_BIND_LEN];
    unsigned descriptor;  /* the core input, or the keyboard device's key */
    bool     keyboard;
