@@ -36,6 +36,7 @@ typedef struct
 {
    bool shader_active;
    unsigned hdr_mode;
+   struct { unsigned num_views; } views;
 } video_frame_info_t;
 
 typedef struct
@@ -131,7 +132,9 @@ enum
    D3D12_ST_FLAG_HDR_ENABLE   = (1 << 0),
    D3D12_ST_FLAG_RESIZE_CHAIN = (1 << 1),
    D3D12_ST_FLAG_SOURCE_HDR10 = (1 << 2),
-   D3D12_ST_FLAG_SOURCE_FP16  = (1 << 3)
+   D3D12_ST_FLAG_SOURCE_FP16  = (1 << 3),
+   D3D12_ST_FLAG_MENU_ENABLE  = (1 << 4),
+   D3D12_ST_FLAG_OVERLAYS_ENABLE = (1 << 5)
 };
 
 typedef struct
@@ -563,6 +566,30 @@ static void run_matrix(void)
 
             /* ---- D3D12 ---- */
             setup_d3d12(&d12, preset, (enum src_kind)s, pc, out_mode);
+            {
+               unsigned ui;
+               bool baseline;
+               info.views.num_views = 0;
+               baseline = run_d3d12_back_buffer(&d12, &info);
+               for (ui = 0; ui < 4; ui++)
+               {
+                  unsigned saved_flags = d12.flags;
+                  if (ui & 1)
+                     d12.flags |= D3D12_ST_FLAG_MENU_ENABLE;
+                  if (ui & 2)
+                     d12.flags |= D3D12_ST_FLAG_OVERLAYS_ENABLE;
+                  check_uint("d3d12", "UI preserves content route",
+                        run_d3d12_back_buffer(&d12, &info), baseline);
+                  info.views.num_views = 1;
+                  check_uint("d3d12", "HDR views keep content target",
+                        run_d3d12_back_buffer(&d12, &info), 1);
+                  info.views.num_views = 0;
+                  d12.flags = saved_flags;
+               }
+               if (!pc->has_preset && s != SRC_FP16)
+                  check_uint("d3d12", "stock content draws directly",
+                        baseline, 0);
+            }
             bb12 = pc->has_preset
                ? glslang_format_to_dxgi(pc->last_fmt)
                : d12.chain.formats[d12.chain.bit_depth];

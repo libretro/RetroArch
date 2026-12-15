@@ -169,6 +169,12 @@ d12_inc = "\n".join([
     source_block(d3d12, "static void d3d12_hdr_content_ubo(", required=False),
     source_block(d3d12, "static void d3d12_hdr_apply_preset(", required=False),
     d12_views_fn,
+    "static bool run_d3d12_back_buffer(d3d12_video_t *d3d12,"
+    " const video_frame_info_t *video_info)\n{\n"
+    + between_in_fn(
+        d3d12, "static bool d3d12_gfx_frame_body(",
+        "#ifdef HAVE_DXGI_HDR", "d3d12->views.hdr_target_format = back_buffer_format;")
+    + "\n   (void)video_hdr_enable;\n   return use_back_buffer;\n}\n",
     "static void run_d3d12_init_ubo(d3d12_video_t *d3d12)\n{\n"
     + between_in_fn(
         d3d12, "static void *d3d12_gfx_init(",
