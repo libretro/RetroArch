@@ -98,6 +98,7 @@ typedef struct
    size_t a_pos;                    /* SORT_MERGE: intra-merge cursors */
    size_t b_pos;
    size_t o_pos;
+   size_t sort_shift;               /* dir_list_sort_shift() while sorting */
    unsigned phase;
    unsigned sort_mode;
    unsigned tag;
@@ -207,6 +208,9 @@ static bool menu_dirwalk_sort_begin(menu_dirwalk_task_state_t *state)
       return true;
    }
 
+   /* The folder path every entry shares is left out of the compares
+    * until the sort ends */
+   state->sort_shift    = dir_list_sort_shift(state->list);
    state->phase         = MENU_DIRWALK_PHASE_SORT_RUNS;
    state->run_pos       = 0;
    state->width         = 0;
@@ -236,7 +240,12 @@ static bool menu_dirwalk_sort_step(menu_dirwalk_task_state_t *state,
             return false;
       }
       if (n <= MENU_DIRWALK_SORT_RUN)
-         return true;   /* single run: already fully ordered */
+      {
+         /* single run: already fully ordered */
+         dir_list_sort_unshift(state->list, state->sort_shift);
+         state->sort_shift = 0;
+         return true;
+      }
       state->phase     = MENU_DIRWALK_PHASE_SORT_MERGE;
       state->width     = MENU_DIRWALK_SORT_RUN;
       state->pair_base = 0;
@@ -307,6 +316,8 @@ static bool menu_dirwalk_sort_step(menu_dirwalk_task_state_t *state,
       {
          if (state->src_is_scratch)
             memcpy(elems, state->scratch, n * sizeof(*elems));
+         dir_list_sort_unshift(state->list, state->sort_shift);
+         state->sort_shift = 0;
          return true;
       }
 
@@ -576,6 +587,9 @@ static void menu_dirwalk_task_free(retro_task_t *task)
             && state->src_is_scratch)
          memcpy(state->list->elems, state->scratch,
                state->list->size * sizeof(*state->list->elems));
+      /* ...and a sort stopped part way, its strings moved past the
+       * folder path */
+      dir_list_sort_unshift(state->list, state->sort_shift);
       string_list_free(state->list);
    }
    if (state->scratch)

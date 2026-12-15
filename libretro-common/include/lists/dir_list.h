@@ -161,6 +161,25 @@ typedef int (*dir_list_sort_cmp_t)(const void *a, const void *b);
 dir_list_sort_cmp_t dir_list_sort_cmp(bool dir_first, bool ignore_ext);
 
 /**
+ * dir_list_sort_shift:
+ * @list : the directory listing.
+ *
+ * Every entry of a folder's listing starts with the folder's path, so
+ * sorting what follows it gives the same order. Moves every entry's
+ * string past the folder path all of them share (up to and including
+ * a separator), for a sort through dir_list_sort_cmp() that then
+ * need not compare it again and again. dir_list_sort() does this
+ * itself.
+ *
+ * Returns: how far the strings were moved, for
+ * dir_list_sort_unshift() to move them back before anything else
+ * reads or frees them. 0 when they share none.
+ **/
+size_t dir_list_sort_shift(struct string_list *list);
+
+void dir_list_sort_unshift(struct string_list *list, size_t shift);
+
+/**
  * dir_list_sort:
  * @list      : pointer to the directory listing.
  * @dir_first : move the directories in the listing to the top?

@@ -4720,6 +4720,11 @@ int menu_cbs_init_bind_sublabel(menu_file_list_cbs_t *cbs,
       };
 
       const char* idx_placeholder = "%u";
+      /* A match needs a non-empty prefix before the placeholder: an
+       * empty label (every file browser row) matches none, and need
+       * not look up all of them */
+      if (!label || !*label)
+         return 0;
       for (i = 0; i < ARRAY_SIZE(info_list); i++)
       {
          int idxpos;

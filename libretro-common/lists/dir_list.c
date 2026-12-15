@@ -51,11 +51,19 @@ static int dir_list_casecmp(const char *s1, const char *s2, size_t n)
 {
    for (; n; n--)
    {
-      int c1 = tolower((unsigned char)*s1);
-      int c2 = tolower((unsigned char)*s2);
+      int c1 = (unsigned char)*s1;
+      int c2 = (unsigned char)*s2;
+      /* Equal bytes fold equal: only a difference needs tolower(), so
+       * the folder path every entry of a listing starts with costs a
+       * byte compare a character, not two library calls */
       if (c1 != c2)
-         return c1 - c2;
-      if (c1 == '\0')
+      {
+         c1 = tolower(c1);
+         c2 = tolower(c2);
+         if (c1 != c2)
+            return c1 - c2;
+      }
+      else if (c1 == '\0')
          return 0;
       s1++;
       s2++;
@@ -159,6 +167,57 @@ dir_list_sort_cmp_t dir_list_sort_cmp(bool dir_first, bool ignore_ext)
    return dir_first ? qstrcmp_dir : qstrcmp_plain;
 }
 
+static bool dir_list_is_separator(char c)
+{
+#ifdef _WIN32
+   return c == '/' || c == '\\';
+#else
+   return c == '/';
+#endif
+}
+
+size_t dir_list_sort_shift(struct string_list *list)
+{
+   size_t i, len = 0;
+   const char *first;
+
+   if (!list || list->size < 2 || !(first = list->elems[0].data))
+      return 0;
+   /* The first entry's folder, up to and including its last
+    * separator (the one find_ext_dot() starts after) */
+   for (i = 0; first[i]; i++)
+      if (dir_list_is_separator(first[i]))
+         len = i + 1;
+   for (i = 1; i < list->size && len; i++)
+   {
+      const char *s = list->elems[i].data;
+      size_t j      = 0;
+      if (!s)
+         return 0;
+      while (j < len && s[j] == first[j])
+         j++;
+      if (j < len)
+      {
+         /* Back to the last separator both share */
+         while (j && !dir_list_is_separator(first[j - 1]))
+            j--;
+         len = j;
+      }
+   }
+   if (len)
+      for (i = 0; i < list->size; i++)
+         list->elems[i].data += len;
+   return len;
+}
+
+void dir_list_sort_unshift(struct string_list *list, size_t shift)
+{
+   size_t i;
+   if (list && shift)
+      for (i = 0; i < list->size; i++)
+         list->elems[i].data -= shift;
+}
+
 /**
  * dir_list_sort:
  * @list      : pointer to the directory listing.
@@ -168,9 +227,13 @@ dir_list_sort_cmp_t dir_list_sort_cmp(bool dir_first, bool ignore_ext)
  **/
 void dir_list_sort(struct string_list *list, bool dir_first)
 {
-   if (list)
-      qsort(list->elems, list->size, sizeof(struct string_list_elem),
-            dir_list_sort_cmp(dir_first, false));
+   size_t shift;
+   if (!list)
+      return;
+   shift = dir_list_sort_shift(list);
+   qsort(list->elems, list->size, sizeof(struct string_list_elem),
+         dir_list_sort_cmp(dir_first, false));
+   dir_list_sort_unshift(list, shift);
 }
 
 /**
@@ -182,9 +245,13 @@ void dir_list_sort(struct string_list *list, bool dir_first)
  **/
 void dir_list_sort_ignore_ext(struct string_list *list, bool dir_first)
 {
-   if (list)
-      qsort(list->elems, list->size, sizeof(struct string_list_elem),
-            dir_list_sort_cmp(dir_first, true));
+   size_t shift;
+   if (!list)
+      return;
+   shift = dir_list_sort_shift(list);
+   qsort(list->elems, list->size, sizeof(struct string_list_elem),
+         dir_list_sort_cmp(dir_first, true));
+   dir_list_sort_unshift(list, shift);
 }
 
 /**
