@@ -21,7 +21,9 @@ with tempfile.TemporaryDirectory(prefix="subtitle-embedded-") as temporary:
                       "2\n00:00:02,000 --> 00:00:03,500\nsecond \U0001f600\n", encoding="utf-8")
     movie = root / "captions.mp4"
     subprocess.run([os.environ.get("FFMPEG", "ffmpeg"), "-v", "error", "-y", "-i", str(source),
-                    "-map", "0:0", "-map", "0:0", "-c:s", "mov_text", str(movie)], check=True)
+                    "-map", "0:0", "-map", "0:0", "-c:s", "mov_text",
+                    # the moov after the samples, whatever ffmpeg's default
+                    "-movflags", "-faststart", str(movie)], check=True)
     source.unlink()
     subprocess.run([str(binary), str(movie)], check=True)
     original = movie.read_bytes()
