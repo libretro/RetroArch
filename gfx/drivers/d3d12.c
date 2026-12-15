@@ -4494,6 +4494,28 @@ static DXGI_FORMAT d3d12_back_buffer_format(const d3d12_video_t *d3d12,
    return d3d12->chain.formats[d3d12->chain.bit_depth];
 }
 
+static void d3d12_hdr_content_target(d3d12_video_t *d3d12,
+      unsigned width, unsigned height, DXGI_FORMAT format)
+{
+   if (     d3d12->chain.back_buffer.handle
+         && d3d12->chain.back_buffer.desc.Width == width
+         && d3d12->chain.back_buffer.desc.Height == height
+         && d3d12->chain.back_buffer.desc.Format == format)
+      return;
+
+   d3d12->chain.back_buffer.desc.Width  = width;
+   d3d12->chain.back_buffer.desc.Height = height;
+   d3d12->chain.back_buffer.desc.Format = format;
+   d3d12->chain.back_buffer.desc.Flags  =
+      D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+   d3d12->chain.back_buffer.srv_heap = &d3d12->desc.srv_heap;
+   d3d12->chain.back_buffer.rt_view.ptr =
+      d3d12->desc.rtv_heap.cpu.ptr
+      + countof(d3d12->chain.renderTargets) * d3d12->desc.rtv_heap.stride;
+   d3d12_release_texture(d3d12, &d3d12->chain.back_buffer);
+   d3d12_init_texture(d3d12->device, &d3d12->chain.back_buffer);
+}
+
 /* The chain owns this texture until the queued HDR draw has read it. */
 static bool d3d12_hdr_borrow_final(const d3d12_video_t *d3d12,
       const d3d12_texture_t *texture, const video_frame_info_t *info)
@@ -6901,27 +6923,6 @@ static bool d3d12_init_swapchain(d3d12_video_t* d3d12,
    d3d12->chain.frame_index = DXGIGetCurrentBackBufferIndex(d3d12->chain.handle);
 
    d3d12_chain_buffers(d3d12);
-
-#ifdef HAVE_DXGI_HDR
-   memset(&d3d12->chain.back_buffer,
-         0, sizeof(d3d12->chain.back_buffer));
-   d3d12->chain.back_buffer.desc.Width             = width;
-   d3d12->chain.back_buffer.desc.Height            = height;
-   d3d12->chain.back_buffer.desc.Format            =
-      (d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE)
-      ? DXGI_FORMAT_R16G16B16A16_FLOAT
-      : DXGI_FORMAT_R8G8B8A8_UNORM;
-   d3d12->chain.back_buffer.desc.Flags             =
-      D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-   d3d12->chain.back_buffer.srv_heap               =
-      &d3d12->desc.srv_heap;
-   d3d12->chain.back_buffer.rt_view.ptr            =
-      d3d12->desc.rtv_heap.cpu.ptr
-      + (countof(d3d12->chain.renderTargets))
-      * d3d12->desc.rtv_heap.stride;
-   d3d12_release_texture(d3d12, &d3d12->chain.back_buffer);
-   d3d12_init_texture(d3d12->device, &d3d12->chain.back_buffer);
-#endif
 
    d3d12->chain.viewport.Width                     = width;
    d3d12->chain.viewport.Height                    = height;
@@ -12490,40 +12491,6 @@ static bool d3d12_gfx_frame_body(
 #endif
 recording_resize_deferred:;
 #ifdef HAVE_DXGI_HDR
-   /* Recreate back_buffer if its format doesn't match the expected
-    * target.  When use_back_buffer is true the shader's last pass
-    * writes to back_buffer, so it must match back_buffer_format.
-    * When use_back_buffer is false but HDR is on, the menu overlay
-    * still draws to back_buffer and the HDR composite copies it to
-    * the swapchain — so it must match the swapchain format.
-    * Without this, d3d12_gfx_init's hardcoded R8G8B8A8 persists
-    * and the menu draws to a mismatched RT, causing a visual freeze. */
-   {
-      /* Content keeps its format; HDR UI has a separate FP16 target. */
-      DXGI_FORMAT needed_bb_fmt = use_back_buffer
-         ? back_buffer_format
-         : DXGI_FORMAT_R16G16B16A16_FLOAT;
-
-      if (     (d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE)
-            && (   !d3d12->chain.back_buffer.handle
-                || d3d12->chain.back_buffer.desc.Width  != video_width
-                || d3d12->chain.back_buffer.desc.Height != video_height
-                || d3d12->chain.back_buffer.desc.Format != needed_bb_fmt))
-      {
-         d3d12->chain.back_buffer.desc.Width  = video_width;
-         d3d12->chain.back_buffer.desc.Height = video_height;
-         d3d12->chain.back_buffer.desc.Format = needed_bb_fmt;
-         d3d12->chain.back_buffer.desc.Flags  =
-            D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-         d3d12->chain.back_buffer.srv_heap    = &d3d12->desc.srv_heap;
-         d3d12->chain.back_buffer.rt_view.ptr =
-            d3d12->desc.rtv_heap.cpu.ptr
-            + countof(d3d12->chain.renderTargets)
-            * d3d12->desc.rtv_heap.stride;
-         d3d12_release_texture(d3d12, &d3d12->chain.back_buffer);
-         d3d12_init_texture(d3d12->device, &d3d12->chain.back_buffer);
-      }
-   }
    if (     (d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE)
          && (   !d3d12->chain.ui_buffer.handle
              || d3d12->chain.ui_buffer.desc.Width != video_width
@@ -12958,6 +12925,12 @@ recording_resize_deferred:;
                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                D3D12_RESOURCE_STATE_COPY_SOURCE);
    }
+
+#ifdef HAVE_DXGI_HDR
+   if ((d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE) && use_back_buffer)
+      d3d12_hdr_content_target(d3d12, video_width, video_height,
+            back_buffer_format);
+#endif
 
    if (texture && !views)
    {

@@ -17,6 +17,10 @@ typedef unsigned DXGI_FORMAT;
 #define DXGI_FORMAT_R16G16B16A16_FLOAT  10
 #define DXGI_FORMAT_R10G10B10A2_UNORM   24
 #define DXGI_FORMAT_R8G8B8A8_UNORM      28
+#define D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET 1
+#ifndef countof
+#define countof(a) (sizeof(a) / sizeof((a)[0]))
+#endif
 
 enum dxgi_swapchain_bit_depth
 {
@@ -45,7 +49,9 @@ typedef struct
 {
    uintptr_t handle, view;
    struct { uintptr_t ptr; } gpu_descriptor[1];
-   struct { unsigned Width, Height; } desc;
+   struct { unsigned Width, Height, Format, Flags; } desc;
+   void *srv_heap;
+   struct { uintptr_t ptr; } rt_view;
 } d3d11_texture_t;
 typedef d3d11_texture_t d3d12_texture_t;
 
@@ -165,7 +171,15 @@ typedef struct
    {
       enum dxgi_swapchain_bit_depth bit_depth;
       DXGI_FORMAT formats[3];
+      d3d12_texture_t back_buffer;
+      uintptr_t renderTargets[3];
    } chain;
+   void *device;
+   struct
+   {
+      unsigned srv_heap;
+      struct { struct { uintptr_t ptr; } cpu; unsigned stride; } rtv_heap;
+   } desc;
    struct
    {
       struct video_shader *shader_preset;
@@ -181,6 +195,23 @@ typedef struct
       DXGI_FORMAT hdr_target_format;
    } views;
 } d3d12_video_t;
+
+static unsigned target_creates, target_retires;
+
+static void d3d12_release_texture(d3d12_video_t *video, d3d12_texture_t *texture)
+{
+   (void)video;
+   if (texture->handle)
+      target_retires++;
+   texture->handle = 0;
+}
+
+static void d3d12_init_texture(void *device, d3d12_texture_t *texture)
+{
+   (void)device;
+   target_creates++;
+   texture->handle = 1;
+}
 
 static DXGI_FORMAT d3d12_views_format(const d3d12_video_t *d3d12)
 {
@@ -859,6 +890,43 @@ static void run_borrow_matrix(void)
    free(preset);
 }
 
+static void run_target_allocations(void)
+{
+   d3d12_video_t video;
+   memset(&video, 0, sizeof(video));
+   video.flags = D3D12_ST_FLAG_HDR_ENABLE;
+   video.desc.rtv_heap.cpu.ptr = 100;
+   video.desc.rtv_heap.stride = 8;
+   target_creates = target_retires = 0;
+   run_d3d12_target(&video, false, 640, 480, DXGI_FORMAT_R8G8B8A8_UNORM);
+   check_uint("d3d12", "direct content allocates no target", target_creates, 0);
+   run_d3d12_target(&video, true, 640, 480, DXGI_FORMAT_R8G8B8A8_UNORM);
+   check_uint("d3d12", "fallback allocates its target", target_creates, 1);
+   check_uint("d3d12", "fallback target format", video.chain.back_buffer.desc.Format,
+         DXGI_FORMAT_R8G8B8A8_UNORM);
+   check_uint("d3d12", "content RTV keeps reserved slot",
+         (unsigned)video.chain.back_buffer.rt_view.ptr, 124);
+   run_d3d12_target(&video, true, 640, 480, DXGI_FORMAT_R8G8B8A8_UNORM);
+   check_uint("d3d12", "matching fallback reuses target", target_creates, 1);
+   run_d3d12_target(&video, false, 1280, 720, DXGI_FORMAT_R16G16B16A16_FLOAT);
+   check_uint("d3d12", "borrowed resize does not allocate", target_creates, 1);
+   check_uint("d3d12", "borrow keeps fallback for reuse", target_retires, 0);
+   run_d3d12_target(&video, true, 1280, 720, DXGI_FORMAT_R16G16B16A16_FLOAT);
+   check_uint("d3d12", "fallback resize allocates once", target_creates, 2);
+   check_uint("d3d12", "fallback resize retires old target", target_retires, 1);
+   run_d3d12_target(&video, true, 1280, 720, DXGI_FORMAT_R8G8B8A8_UNORM);
+   check_uint("d3d12", "fallback format change allocates once", target_creates, 3);
+   video.flags = 0;
+   run_d3d12_target(&video, true, 320, 240, DXGI_FORMAT_R8G8B8A8_UNORM);
+   check_uint("d3d12", "SDR allocates no HDR target", target_creates, 3);
+   check_uint("d3d12", "swapchain does not allocate content target",
+         D3D12_CONTENT_TARGET_INIT_EAGER, 0);
+   check_uint("d3d12", "content allocation follows borrow decision",
+         D3D12_CONTENT_TARGET_AFTER_BORROW, 1);
+   check_uint("d3d12", "content target exists before presentation draw",
+         D3D12_CONTENT_TARGET_BEFORE_DRAW, 1);
+}
+
 int main(void)
 {
    (void)&d3d11_hdr_output_mode;
@@ -866,6 +934,7 @@ int main(void)
    (void)&d3d12_views_format;
    run_matrix();
    run_borrow_matrix();
+   run_target_allocations();
    if (g_failures)
    {
       fprintf(stderr, "FAILED: %u D3D HDR mode check(s) failed\n", g_failures);

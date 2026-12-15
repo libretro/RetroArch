@@ -171,7 +171,33 @@ d11_inc = "\n".join([
     + "\n}\n",
 ])
 
+target_helper = source_block(d3d12, "static void d3d12_hdr_content_target(", required=False)
+frame_body = source_block(d3d12, "static bool d3d12_gfx_frame_body(")
+if target_helper:
+    target_body = if_block_in_fn(d3d12, "static bool d3d12_gfx_frame_body(",
+        "if ((d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE) && use_back_buffer)")
+    target_after_borrow = (frame_body.index("d3d12_hdr_content_target(d3d12, video_width")
+        > frame_body.index("d3d12_hdr_borrow_final(d3d12, texture, video_info)"))
+    target_before_draw = (frame_body.index("d3d12_hdr_content_target(d3d12, video_width")
+        < frame_body.index("if (texture && !views)"))
+else:
+    target_body = between_in_fn(d3d12, "static bool d3d12_gfx_frame_body(",
+        "recording_resize_deferred:;\n#ifdef HAVE_DXGI_HDR",
+        "   if (     (d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE)\n"
+        "         && (   !d3d12->chain.ui_buffer.handle")
+    target_after_borrow = False
+    target_before_draw = False
+swapchain_init = source_block(d3d12, "static bool d3d12_init_swapchain(")
+
 d12_inc = "\n".join([
+    "#define D3D12_CONTENT_TARGET_INIT_EAGER %d" % (
+        "d3d12_init_texture(d3d12->device, &d3d12->chain.back_buffer)" in swapchain_init),
+    "#define D3D12_CONTENT_TARGET_AFTER_BORROW %d" % target_after_borrow,
+    "#define D3D12_CONTENT_TARGET_BEFORE_DRAW %d" % target_before_draw,
+    target_helper,
+    "static void run_d3d12_target(d3d12_video_t *d3d12, bool use_back_buffer,"
+    " unsigned video_width, unsigned video_height, DXGI_FORMAT back_buffer_format)\n{\n"
+    + target_body + "\n}\n",
     borrow_route(d3d12, "d3d12"),
     "#define D3D12_INIT_HDR10_BEFORE_UBO %d" % check_init_order(
         d3d12, "static void *d3d12_gfx_init(",
