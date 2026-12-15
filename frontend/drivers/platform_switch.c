@@ -344,16 +344,13 @@ bool switch_ctx_get_metrics(void *data,
 void libnx_log_boot_clocks(void)
 {
 #ifdef __SWITCH2__
-   RARCH_LOG_OUTPUT(FILE_PATH_LOG_INFO
-         " Clocks at boot: CPU %u Hz, GPU %u Hz, memory %u Hz\n",
+   RARCH_LOG_OUTPUT("Clocks at boot: CPU %u Hz, GPU %u Hz, memory %u Hz\n",
          switch2_boot_cpu_hz, switch2_boot_gpu_hz, switch2_boot_emc_hz);
-   RARCH_LOG_OUTPUT(FILE_PATH_LOG_INFO
-         " CPU clock %s: %u - %u Hz (%d entries)\n",
+   RARCH_LOG_OUTPUT("CPU clock %s: %u - %u Hz (%d entries)\n",
          switch2_cpu_is_range ? "range" : "discrete",
          switch2_cpu_min_hz, switch2_cpu_max_hz, (int)switch2_cpu_rate_count);
    if (switch2_applied_cpu_hz)
-      RARCH_LOG_OUTPUT(FILE_PATH_LOG_INFO
-            " CPU clock requested: %u Hz\n", switch2_applied_cpu_hz);
+      RARCH_LOG_OUTPUT("CPU clock requested: %u Hz\n", switch2_applied_cpu_hz);
 #endif
 }
 
