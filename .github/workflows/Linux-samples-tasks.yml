@@ -38,6 +38,7 @@ on:
       - 'samples/tasks/image_decode_slice/**'
       - 'samples/tasks/input_remap/**'
       - 'samples/tasks/natt_desc/**'
+      - 'samples/tasks/netplay_find/**'
       - 'samples/tasks/netplay_nat/**'
       - 'samples/tasks/ordering/**'
       - 'samples/tasks/overlay/**'
@@ -92,6 +93,7 @@ on:
       - 'samples/tasks/image_decode_slice/**'
       - 'samples/tasks/input_remap/**'
       - 'samples/tasks/natt_desc/**'
+      - 'samples/tasks/netplay_find/**'
       - 'samples/tasks/netplay_nat/**'
       - 'samples/tasks/ordering/**'
       - 'samples/tasks/overlay/**'
@@ -805,6 +807,22 @@ jobs:
           make -j$(nproc) CC=x86_64-w64-mingw32-gcc TARGET=pl_thumbnail_match_test.exe LIBS=-lm
           test -f pl_thumbnail_match_test.exe
           make clean TARGET=pl_thumbnail_match_test.exe
+
+      - name: Build and run netplay_find_test (plain, ASan + UBSan)
+        shell: bash
+        working-directory: samples/tasks/netplay_find
+        run: |
+          set -eu
+          # The netplay content search over the playlists, a step at a
+          # time, against the old CRC-then-name search.
+          make clean && make -j$(nproc) all
+          timeout 120 ./netplay_find_test
+          echo "[pass] netplay_find_test"
+          make clean SANITIZER=address,undefined && make -j$(nproc) all SANITIZER=address,undefined
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
+             timeout 120 ./netplay_find_test
+          echo "[pass] netplay_find_test (ASan + UBSan)"
+          make clean
 
       - name: Build and run core_crc_slice_test (ASan + UBSan, TSan)
         shell: bash
