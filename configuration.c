@@ -7221,8 +7221,6 @@ static bool config_baseline_string_normalize(const char *key,
 
 static int config_baseline_search(const uint32_t *keys, size_t stride,
       uint32_t count, uint32_t key);
-static void input_config_set_mouse_button(struct retro_keybind *bind,
-      const char *value);
 
 /* What the file leaves alone is read from @defaults' own pool, or from
  * @field when the defaults themselves are being taken */
@@ -7281,78 +7279,30 @@ static void config_baseline_add_string(config_baseline_t *baseline,
 }
 
 /* Reads each bind of @conf over the defaults @baseline->binds starts
- * from. A key is the previous one with another ending, and its value is
- * read in place in @conf; the labels are never compared. A user no key
- * of the file names keeps the defaults. */
+ * from. The names are never compared, and a user no key of the file
+ * names keeps the defaults. */
 static void config_baseline_read_binds(config_baseline_t *baseline,
       config_file_t *conf)
 {
    unsigned user;
-   const struct config_entry_list *list;
-   const uint32_t all = (uint32_t)((((uint64_t)1) << MAX_USERS) - 1);
-   /* The first one has the hotkeys too, which carry no number */
-   uint32_t named     = 1;
-
-   for (list = conf->entries; list && named != all; list = list->next)
-   {
-      if (     !list->key
-            || strncmp(list->key, "input_player",
-                  STRLEN_CONST("input_player")))
-         continue;
-      user = (unsigned)atoi(list->key + STRLEN_CONST("input_player"));
-      if (user >= 1 && user <= MAX_USERS)
-         named |= (uint32_t)1 << (user - 1);
-   }
+   uint32_t named = input_config_users_named(conf, NULL);
 
    for (user = 0; user < MAX_USERS; user++)
    {
       unsigned i;
       char key[64];
-      char prefix[2][16];
-      size_t prefix_len[2];
 
       if (!(named & ((uint32_t)1 << user)))
          continue;
 
-      prefix[0][0]  = '\0';
-      prefix[1][0]  = '\0';
-      input_config_get_prefix(prefix[0], sizeof(prefix[0]), user, false);
-      input_config_get_prefix(prefix[1], sizeof(prefix[1]), user, true);
-      prefix_len[0] = strlen(prefix[0]);
-      prefix_len[1] = strlen(prefix[1]);
-
       for (i = 0; i < RARCH_BIND_LIST_END; i++)
       {
          size_t _len;
-         const struct input_bind_map *map;
-         struct config_entry_list *entry;
          struct retro_keybind *bind = &baseline->binds[user][i];
 
-         if (!RETRO_KEYBIND_VALID(bind) || !input_config_bind_map_get_valid(i))
-            continue;
-         map  = (const struct input_bind_map*)INPUT_CONFIG_BIND_MAP_GET(i);
-         if (!map->base || !prefix_len[map->meta ? 1 : 0])
-            continue;
-         _len = prefix_len[map->meta ? 1 : 0];
-         memcpy(key, prefix[map->meta ? 1 : 0], _len);
-         key[_len++] = '_';
-         _len += strlcpy(key + _len, map->base, sizeof(key) - _len);
-         if (_len >= sizeof(key) - STRLEN_CONST("_axis"))
-            continue;
-
-         entry = config_get_entry(conf, key);
-         if (entry && entry->value && *entry->value)
-            RETRO_KEYBIND_SET_KEY(bind, input_config_translate_str_to_rk(
-                  entry->value, strlen(entry->value)));
-         strlcpy_lit(key + _len, "_btn", sizeof(key) - _len);
-         if ((entry = config_get_entry(conf, key)) && entry->value)
-            input_config_parse_joykey(entry->value, &bind->joykey);
-         strlcpy_lit(key + _len, "_axis", sizeof(key) - _len);
-         if ((entry = config_get_entry(conf, key)) && entry->value)
-            input_config_parse_joyaxis(entry->value, &bind->joyaxis);
-         strlcpy_lit(key + _len, "_mbtn", sizeof(key) - _len);
-         if ((entry = config_get_entry(conf, key)) && entry->value)
-            input_config_set_mouse_button(bind, entry->value);
+         if (     RETRO_KEYBIND_VALID(bind)
+               && (_len = input_config_bind_key(key, sizeof(key), user, i)))
+            input_config_read_bind(conf, key, _len, sizeof(key), bind, NULL);
       }
    }
 }
@@ -13597,20 +13547,94 @@ static void input_config_set_mouse_button(struct retro_keybind *bind,
    }
 }
 
-void input_config_parse_mouse_button(char *s,
-      void *conf_data, const char *prefix,
-      const char *btn, void *bind_data)
+uint32_t input_config_users_named(const void *conf_data, bool *names)
 {
-   char tmp[64], key[64];
-   config_file_t *conf        = (config_file_t*)conf_data;
-   struct retro_keybind *bind = (struct retro_keybind*)bind_data;
+   const struct config_entry_list *list;
+   const config_file_t *conf = (const config_file_t*)conf_data;
+   const uint32_t all        = (uint32_t)((((uint64_t)1) << MAX_USERS) - 1);
+   /* The first one has the hotkeys too, which carry no number */
+   uint32_t named            = 1;
 
-   tmp[0] = '\0';
+   if (names)
+      *names = false;
 
-   fill_pathname_join_delim(key, s, "mbtn", '_', sizeof(key));
+   for (list = conf->entries; list; list = list->next)
+   {
+      if (named == all && (!names || *names))
+         break;
+      if (!list->key || strncmp(list->key, "input_", STRLEN_CONST("input_")))
+         continue;
+      if (!strncmp(list->key + STRLEN_CONST("input_"), "player",
+               STRLEN_CONST("player")))
+      {
+         unsigned user = (unsigned)atoi(list->key
+               + STRLEN_CONST("input_player"));
+         if (user >= 1 && user <= MAX_USERS)
+            named |= (uint32_t)1 << (user - 1);
+      }
+      if (     names && !*names
+            && string_ends_with_size(list->key, "_label",
+                  list->key_len ? list->key_len : strlen(list->key),
+                  STRLEN_CONST("_label")))
+         *names = true;
+   }
+   return named;
+}
 
-   if (config_get_array(conf, key, tmp, sizeof(tmp)))
-      input_config_set_mouse_button(bind, tmp);
+size_t input_config_bind_key(char *s, size_t len, unsigned user, unsigned id)
+{
+   size_t _len;
+   const struct input_bind_map *map;
+
+   if (!input_config_bind_map_get_valid(id))
+      return 0;
+   map = (const struct input_bind_map*)INPUT_CONFIG_BIND_MAP_GET(id);
+   if (!map->base || (map->meta && user))
+      return 0;
+   _len = strlcpy_lit(s, "input_", len);
+   if (!map->meta)
+   {
+      _len += strlcpy_lit(s + _len, "player", len - _len);
+      if (user >= 9)
+         s[_len++] = (char)('0' + (user + 1) / 10);
+      s[_len++] = (char)('0' + (user + 1) % 10);
+      s[_len++] = '_';
+   }
+   _len += strlcpy(s + _len, map->base, len - _len);
+   /* Room for the longest ending input_config_read_bind() adds */
+   return (_len + sizeof("_axis_label") <= len) ? _len : 0;
+}
+
+void input_config_read_bind(void *conf_data, char *key, size_t _len,
+      size_t len, struct retro_keybind *bind, struct input_bind_label *names)
+{
+   const struct config_entry_list *entry;
+   config_file_t *conf = (config_file_t*)conf_data;
+
+   if (     (entry = config_get_entry(conf, key))
+         && entry->value && *entry->value)
+      RETRO_KEYBIND_SET_KEY(bind, input_config_translate_str_to_rk(
+               entry->value, strlen(entry->value)));
+   strlcpy_lit(key + _len, "_btn", len - _len);
+   if ((entry = config_get_entry(conf, key)) && entry->value)
+      input_config_parse_joykey(entry->value, &bind->joykey);
+   strlcpy_lit(key + _len, "_axis", len - _len);
+   if ((entry = config_get_entry(conf, key)) && entry->value)
+      input_config_parse_joyaxis(entry->value, &bind->joyaxis);
+   strlcpy_lit(key + _len, "_mbtn", len - _len);
+   if ((entry = config_get_entry(conf, key)) && entry->value)
+      input_config_set_mouse_button(bind, entry->value);
+
+   if (!names)
+      return;
+   strlcpy_lit(key + _len, "_btn_label", len - _len);
+   if (     (entry = config_get_entry(conf, key))
+         && entry->value && *entry->value)
+      names->joykey  = strdup(entry->value);
+   strlcpy_lit(key + _len, "_axis_label", len - _len);
+   if (     (entry = config_get_entry(conf, key))
+         && entry->value && *entry->value)
+      names->joyaxis = strdup(entry->value);
 }
 
 void input_config_parse_joy_axis(char *s,

@@ -1951,10 +1951,22 @@ void input_config_parse_joy_axis(
       const char *axis, void *bind_data,
       void *label_data);
 
-void input_config_parse_mouse_button(
-      char *s,
-      void *conf_data, const char *prefix,
-      const char *btn, void *bind_data);
+struct retro_keybind;
+struct input_bind_label;
+
+/* The users some key of @conf_data (a config_file_t) names, as bits; the
+ * first always counts. @names, if given: whether any bind is named. */
+uint32_t input_config_users_named(const void *conf_data, bool *names);
+
+/* Writes the key @user's bind @id has in a configuration file. Returns
+ * its length, or 0 when the file has none for it. */
+size_t input_config_bind_key(char *s, size_t len, unsigned user, unsigned id);
+
+/* Reads that bind over @bind: the key code under @key, the rest under
+ * @key with an ending written after its @_len. @names, if given, gets
+ * copies of the button's and the axis' name, where the file has them. */
+void input_config_read_bind(void *conf_data, char *key, size_t _len,
+      size_t len, struct retro_keybind *bind, struct input_bind_label *names);
 
 void input_config_get_prefix(char *s, char len, char user, bool meta);
 

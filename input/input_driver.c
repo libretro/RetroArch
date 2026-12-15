@@ -13854,11 +13854,15 @@ void input_keyboard_mapping_bits(unsigned mode, unsigned key)
 void config_read_keybinds_conf(void *data)
 {
    unsigned i;
-   config_file_t            *conf = (config_file_t*)data;
-   bool key_store[RETROK_LAST]    = {0};
+   uint32_t named;
+   bool names                  = false;
+   config_file_t *conf         = (config_file_t*)data;
+   bool key_store[RETROK_LAST] = {0};
 
    if (!conf)
       return;
+
+   named = input_config_users_named(conf, &names);
 
    for (i = 0; i < MAX_USERS; i++)
    {
@@ -13866,60 +13870,36 @@ void config_read_keybinds_conf(void *data)
 
       for (j = 0; input_config_bind_map_get_valid(j); j++)
       {
-         char str[NAME_MAX_LENGTH];
-         char prefix[16];
-         const struct input_bind_map *keybind =
-            (const struct input_bind_map*)INPUT_CONFIG_BIND_MAP_GET(j);
+         char key[64];
+         size_t _len = 0;
+         const struct input_bind_map *map = INPUT_CONFIG_BIND_MAP_GET(j);
          /* worked on aside, and written if the file changes it: a
           * user the file says nothing about keeps the shared row */
-         struct retro_keybind now        = input_config_binds[i][j];
-         struct retro_keybind *bind      = &now;
-         bool meta                       = false;
-         const char *btn                 = NULL;
-         struct config_entry_list *entry = NULL;
+         struct retro_keybind now = input_config_binds[i][j];
 
-         if (!bind || !RETRO_KEYBIND_VALID(bind) || !keybind || !keybind->valid)
+         /* The hotkeys are the first user's */
+         if (!RETRO_KEYBIND_VALID(&now) || !map->base || (map->meta && i))
             continue;
-
-         meta                       = keybind->meta;
-         btn                        = keybind->base;
-
-         prefix[0]                  = '\0';
-         input_config_get_prefix(prefix, sizeof(prefix), i, meta);
-
-         if (!*prefix || !btn)
-            continue;
-
-         fill_pathname_join_delim(str, prefix, btn,  '_', sizeof(str));
 
          /* Clear old mapping bit unless just recently set */
-         if (!key_store[RETRO_KEYBIND_KEY(bind)])
-            input_keyboard_mapping_bits(0, RETRO_KEYBIND_KEY(bind));
+         if (!key_store[RETRO_KEYBIND_KEY(&now)])
+            input_keyboard_mapping_bits(0, RETRO_KEYBIND_KEY(&now));
 
-         entry                      = config_get_entry(conf, str);
-         if (entry && entry->value && *entry->value)
-            RETRO_KEYBIND_SET_KEY(bind,
-                  input_config_translate_str_to_rk(
-                     entry->value, strlen(entry->value)));
+         if (     (named & ((uint32_t)1 << i))
+               && (_len = input_config_bind_key(key, sizeof(key), i, j)))
+         {
+            struct input_bind_label got = { NULL, NULL };
+            input_config_read_bind(conf, key, _len, sizeof(key), &now,
+                  names ? &got : NULL);
+            input_config_bind_names_take(i, j, &got);
+            if (memcmp(&now, &input_config_binds[i][j], sizeof(now)))
+               *input_config_bind_edit(i, j) = now;
+         }
 
          /* Store new mapping bit and remember it for a while
           * so that next clear leaves the new key alone */
-         input_keyboard_mapping_bits(1, RETRO_KEYBIND_KEY(bind));
-         key_store[RETRO_KEYBIND_KEY(bind)]       = true;
-
-         {
-            /* the names the file gives it, if it gives any */
-            struct input_bind_label got = { NULL, NULL };
-            input_config_parse_joy_button  (str, conf, prefix, btn, bind,
-                  &got);
-            input_config_parse_joy_axis    (str, conf, prefix, btn, bind,
-                  &got);
-            input_config_bind_names_take(i, j, &got);
-         }
-         input_config_parse_mouse_button(str, conf, prefix, btn, bind);
-
-         if (memcmp(&now, &input_config_binds[i][j], sizeof(now)))
-            *input_config_bind_edit(i, j) = now;
+         input_keyboard_mapping_bits(1, RETRO_KEYBIND_KEY(&now));
+         key_store[RETRO_KEYBIND_KEY(&now)] = true;
       }
    }
    /* binds read from a file are binds changed */

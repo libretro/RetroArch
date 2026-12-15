@@ -129,6 +129,49 @@ static bool bind_differs(unsigned user, unsigned id)
    return differs_from(&setting, MENU_CHANGED_SETTING_SOURCE_CONFIG);
 }
 
+/* What the loader reads a user's binds with */
+static void bind_keys(void)
+{
+   char key[64];
+   bool names = true;
+   uint32_t named;
+   size_t len;
+   struct retro_keybind bind;
+   struct input_bind_label got = { NULL, NULL };
+   config_file_t *conf         = config_file_new_alloc();
+   if (!conf)
+      exit(2);
+   config_set_string(conf, "input_player10_a_btn", "3");
+   config_set_string(conf, "input_player17_a_btn", "4");
+   config_set_string(conf, "video_label", "x");
+   named = input_config_users_named(conf, &names);
+   expect("users named, the first and the tenth", named != 0x201, false);
+   expect("a bind name in a file without one", names, false);
+   config_set_string(conf, "input_player10_a_btn_label", "Cross");
+   input_config_users_named(conf, &names);
+   expect("a bind name in a file with one", names, true);
+
+   memset(&bind, 0, sizeof(bind));
+   len = input_config_bind_key(key, sizeof(key), 9,
+         RETRO_DEVICE_ID_JOYPAD_A);
+   expect("key of the tenth user's bind",
+         !string_is_equal(key, "input_player10_a"), false);
+   input_config_read_bind(conf, key, len, sizeof(key), &bind, &got);
+   expect("button of the tenth user's bind", bind.joykey != 3, false);
+   expect("name of that button",
+         !got.joykey || !string_is_equal(got.joykey, "Cross"), false);
+   expect("name of its axis", got.joyaxis != NULL, false);
+   free(got.joykey);
+
+   len = input_config_bind_key(key, sizeof(key), 0, RARCH_MENU_TOGGLE);
+   expect("key of a hotkey",
+         !len || !string_is_equal(key, "input_menu_toggle"), false);
+   expect("hotkey of a later user",
+         input_config_bind_key(key, sizeof(key), 1, RARCH_MENU_TOGGLE) != 0,
+         false);
+   config_file_free(conf);
+}
+
 static void path_case(const char *what, char *field, size_t size,
       const char *value, bool want)
 {
@@ -218,6 +261,8 @@ int main(void)
          bind_differs(0, RETRO_DEVICE_ID_JOYPAD_A), false);
    expect("bind of user 16 as saved",
          bind_differs(MAX_USERS - 1, RETRO_DEVICE_ID_JOYPAD_A), false);
+
+   bind_keys();
 
    /* A hand-edited value outside the range tints nothing */
    if (     config_baseline_compare_setting(st, &setting, -1, &differs)
