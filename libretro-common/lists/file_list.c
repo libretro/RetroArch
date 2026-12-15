@@ -29,6 +29,7 @@
 
 #include <retro_common.h>
 #include <retro_inline.h>
+#include <retro_atomic.h>
 #include <lists/file_list.h>
 #include <compat/strcasestr.h>
 
@@ -97,6 +98,8 @@ struct file_list_strings
 {
    file_list_strings_block_t *head;
    size_t block_size;   /* of the next block: doubles up to the max */
+   /* Holders: the owner's one, plus one per file_list_strings_retain() */
+   retro_atomic_int_t refs;
 };
 
 #define FILE_LIST_STRINGS_BLOCK_DEFAULT (16 * 1024)
@@ -158,18 +161,6 @@ static char *file_list_strings_copy(struct file_list_strings *strings,
    return out;
 }
 
-/* One unsigned compare per block, as for the static ranges */
-static bool file_list_strings_has(const struct file_list_strings *strings,
-      const char *s)
-{
-   const file_list_strings_block_t *block;
-   uintptr_t p = (uintptr_t)s;
-   for (block = strings->head; block; block = block->next)
-      if (p - (uintptr_t)FILE_LIST_STRINGS_DATA(block) < block->size)
-         return true;
-   return false;
-}
-
 /* Rewinds the store for the next build: the largest block is kept,
  * empty, and the rest go back */
 static void file_list_strings_rewind(struct file_list_strings *strings)
@@ -195,39 +186,77 @@ static void file_list_strings_rewind(struct file_list_strings *strings)
    }
 }
 
-static void file_list_strings_free(file_list_t *list)
+struct file_list_strings *file_list_strings_new(size_t block_size)
 {
-   file_list_strings_block_t *block;
-   if (!list->strings)
-      return;
-   block = list->strings->head;
-   while (block)
-   {
-      file_list_strings_block_t *next = block->next;
-      free(block);
-      block = next;
-   }
-   free(list->strings);
-   list->strings = NULL;
-}
-
-bool file_list_set_strings(file_list_t *list, size_t block_size)
-{
-   struct file_list_strings *strings;
-   if (!list)
-      return false;
-   if (list->strings)
-      return true;
-   if (!(strings = (struct file_list_strings*)malloc(sizeof(*strings))))
-      return false;
+   struct file_list_strings *strings = (struct file_list_strings*)
+      malloc(sizeof(*strings));
+   if (!strings)
+      return NULL;
    if (!block_size)
       block_size = FILE_LIST_STRINGS_BLOCK_DEFAULT;
    else if (block_size > FILE_LIST_STRINGS_BLOCK_MAX)
       block_size = FILE_LIST_STRINGS_BLOCK_MAX;
    strings->head       = NULL;
    strings->block_size = block_size;
-   list->strings       = strings;
-   return true;
+   retro_atomic_int_init(&strings->refs, 1);
+   return strings;
+}
+
+char *file_list_strings_dup(struct file_list_strings *strings,
+      const char *s)
+{
+   if (!strings || !s)
+      return NULL;
+   return file_list_strings_copy(strings, s, strlen(s));
+}
+
+bool file_list_strings_has(const struct file_list_strings *strings,
+      const char *s)
+{
+   const file_list_strings_block_t *block;
+   uintptr_t p = (uintptr_t)s;
+   if (!strings || !s)
+      return false;
+   for (block = strings->head; block; block = block->next)
+      if (p - (uintptr_t)FILE_LIST_STRINGS_DATA(block) < block->size)
+         return true;
+   return false;
+}
+
+void file_list_strings_retain(struct file_list_strings *strings)
+{
+   if (strings)
+      retro_atomic_fetch_add_int(&strings->refs, 1);
+}
+
+void file_list_strings_release(struct file_list_strings *strings)
+{
+   file_list_strings_block_t *block;
+   if (!strings || retro_atomic_fetch_sub_int(&strings->refs, 1) != 1)
+      return;
+   block = strings->head;
+   while (block)
+   {
+      file_list_strings_block_t *next = block->next;
+      free(block);
+      block = next;
+   }
+   free(strings);
+}
+
+static void file_list_strings_free(file_list_t *list)
+{
+   file_list_strings_release(list->strings);
+   list->strings = NULL;
+}
+
+bool file_list_set_strings(file_list_t *list, size_t block_size)
+{
+   if (!list)
+      return false;
+   if (!list->strings)
+      list->strings = file_list_strings_new(block_size);
+   return list->strings != NULL;
 }
 
 static char *file_list_strdup(const file_list_t *list, const char *s)
@@ -507,8 +536,18 @@ void file_list_clear(file_list_t *list)
    }
 
    list->size = 0;
+   /* Rewound only while no one else holds it: a holder keeps reading
+    * what is in its blocks */
    if (list->strings)
-      file_list_strings_rewind(list->strings);
+   {
+      if (retro_atomic_load_acquire_int(&list->strings->refs) == 1)
+         file_list_strings_rewind(list->strings);
+      else
+      {
+         file_list_strings_release(list->strings);
+         list->strings = file_list_strings_new(0);
+      }
+   }
 }
 
 static void file_list_get_label_at_offset(const file_list_t *list, size_t idx,

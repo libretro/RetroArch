@@ -956,6 +956,62 @@ START_TEST (test_store_deinitialize_then_reuse)
 END_TEST
 
 
+START_TEST (test_strings_public_dup_has_release)
+{
+   char heap_copy[16];
+   struct file_list_strings *st = file_list_strings_new(64);
+   char *a, *b;
+   ck_assert_ptr_nonnull(st);
+   a = file_list_strings_dup(st, "first string");
+   b = file_list_strings_dup(st, "second string");
+   ck_assert_ptr_nonnull(a);
+   ck_assert_ptr_nonnull(b);
+   ck_assert_str_eq(a, "first string");
+   ck_assert_str_eq(b, "second string");
+   ck_assert(file_list_strings_has(st, a));
+   ck_assert(file_list_strings_has(st, b));
+   strcpy(heap_copy, "not in it");
+   ck_assert(!file_list_strings_has(st, heap_copy));
+   ck_assert_ptr_null(file_list_strings_dup(st, NULL));
+   ck_assert(!file_list_strings_has(NULL, a));
+   file_list_strings_release(st);
+   file_list_strings_release(NULL);
+}
+END_TEST
+
+START_TEST (test_strings_retained_outlive_owner)
+{
+   struct file_list_strings *st = file_list_strings_new(0);
+   char *a = file_list_strings_dup(st, "kept by a second holder");
+   file_list_strings_retain(st);
+   file_list_strings_release(st);   /* the owner lets go */
+   ck_assert_str_eq(a, "kept by a second holder");
+   file_list_strings_release(st);   /* the last one out frees it */
+}
+END_TEST
+
+START_TEST (test_strings_held_store_survives_list_clear)
+{
+   file_list_t *list = store_list_new(0);
+   struct file_list_strings *held;
+   const char *row;
+   ck_assert(file_list_append(list, "row held by a task", "", 0, 0, 0));
+   held = list->strings;
+   row  = list->list[0].path;
+   file_list_strings_retain(held);
+   file_list_clear(list);
+   /* The list moved on to a store of its own; the held one is intact */
+   ck_assert_ptr_ne(list->strings, held);
+   ck_assert(file_list_append(list, "a new row", "", 0, 0, 0));
+   ck_assert_str_eq(row, "row held by a task");
+   ck_assert_str_eq(list->list[0].path, "a new row");
+   file_list_free(list);
+   ck_assert_str_eq(row, "row held by a task");
+   file_list_strings_release(held);
+}
+END_TEST
+
+
 Suite *create_suite(void)
 {
    Suite *s       = suite_create(SUITE_NAME);
@@ -1002,6 +1058,9 @@ Suite *create_suite(void)
    tcase_add_test(tc_core, test_store_big_string_own_block);
    tcase_add_test(tc_core, test_store_set_on_a_list_with_rows);
    tcase_add_test(tc_core, test_store_deinitialize_then_reuse);
+   tcase_add_test(tc_core, test_strings_public_dup_has_release);
+   tcase_add_test(tc_core, test_strings_retained_outlive_owner);
+   tcase_add_test(tc_core, test_strings_held_store_survives_list_clear);
 
    suite_add_tcase(s, tc_core);
    return s;

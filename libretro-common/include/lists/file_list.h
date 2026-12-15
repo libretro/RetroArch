@@ -218,6 +218,31 @@ bool file_list_add_static_strings(const char *s, size_t len);
  */
 bool file_list_set_strings(file_list_t *list, size_t block_size);
 
+/*
+ * The store a list gets from file_list_set_strings(), for any owner of
+ * many strings built at once and freed together - a parsed playlist.
+ *
+ * file_list_strings_new() makes one (@block_size 0 for the default),
+ * with its creator holding it; file_list_strings_dup() copies a string
+ * into it (NULL when no block could be had: copy it yourself) and only
+ * its holder adds to it, from one thread; file_list_strings_has() says
+ * whether a pointer is in it, so its owner knows not to free() it.
+ * Its strings are never freed or rewritten one by one: they live as
+ * long as the store.
+ *
+ * file_list_strings_retain() lets another holder, on any thread, keep
+ * reading its strings after their owner lets go;
+ * file_list_strings_release() lets go, and the last one out frees the
+ * blocks. One atomic each, no lock.
+ */
+struct file_list_strings *file_list_strings_new(size_t block_size);
+char *file_list_strings_dup(struct file_list_strings *strings,
+      const char *s);
+bool file_list_strings_has(const struct file_list_strings *strings,
+      const char *s);
+void file_list_strings_retain(struct file_list_strings *strings);
+void file_list_strings_release(struct file_list_strings *strings);
+
 void file_list_sort_on_alt(file_list_t *list);
 
 void file_list_sort_on_type(file_list_t *list);
