@@ -2134,6 +2134,39 @@ static unsigned d3d12_mip_levels(unsigned width, unsigned height,
    return requested < levels ? requested : levels;
 }
 
+static void d3d12_texture_upload_init(D3D12Device device,
+      d3d12_texture_t *texture)
+{
+   D3D12_HEAP_PROPERTIES heap_props;
+   D3D12_RESOURCE_DESC   buffer_desc;
+
+   heap_props.Type                     = D3D12_HEAP_TYPE_UPLOAD;
+   heap_props.CPUPageProperty          = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
+   heap_props.MemoryPoolPreference     = D3D12_MEMORY_POOL_UNKNOWN;
+   heap_props.CreationNodeMask         = 1;
+   heap_props.VisibleNodeMask          = 1;
+
+   device->lpVtbl->GetCopyableFootprints(
+         device, &texture->desc, 0, 1, 0, &texture->layout, &texture->num_rows,
+         &texture->row_size_in_bytes, &texture->total_bytes);
+
+   buffer_desc.Dimension          = D3D12_RESOURCE_DIMENSION_BUFFER;
+   buffer_desc.Alignment          = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+   buffer_desc.Width              = texture->total_bytes;
+   buffer_desc.Height             = 1;
+   buffer_desc.DepthOrArraySize   = 1;
+   buffer_desc.MipLevels          = 1;
+   buffer_desc.Format             = DXGI_FORMAT_UNKNOWN;
+   buffer_desc.SampleDesc.Count   = 1;
+   buffer_desc.SampleDesc.Quality = 0;
+   buffer_desc.Layout             = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+   buffer_desc.Flags              = D3D12_RESOURCE_FLAG_NONE;
+
+   device->lpVtbl->CreateCommittedResource(
+         device, &heap_props, D3D12_HEAP_FLAG_NONE, &buffer_desc,
+         D3D12_RESOURCE_STATE_GENERIC_READ, NULL, uuidof(ID3D12Resource), (void**)&texture->upload_buffer);
+}
+
 static void d3d12_init_texture(D3D12Device device, d3d12_texture_t* texture)
 {
    int i;
@@ -2240,36 +2273,7 @@ static void d3d12_init_texture(D3D12Device device, d3d12_texture_t* texture)
    if (texture->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)
       device->lpVtbl->CreateRenderTargetView(device, (ID3D12Resource*)texture->handle, NULL, texture->rt_view);
    else if (!texture->media_storage_only)
-   {
-      D3D12_HEAP_PROPERTIES heap_props;
-      D3D12_RESOURCE_DESC   buffer_desc;
-
-      heap_props.Type                     = D3D12_HEAP_TYPE_UPLOAD;
-      heap_props.CPUPageProperty          = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
-      heap_props.MemoryPoolPreference     = D3D12_MEMORY_POOL_UNKNOWN;
-      heap_props.CreationNodeMask         = 1;
-      heap_props.VisibleNodeMask          = 1;
-
-      device->lpVtbl->GetCopyableFootprints(
-            device, &texture->desc, 0, 1, 0, &texture->layout, &texture->num_rows,
-            &texture->row_size_in_bytes, &texture->total_bytes);
-
-      buffer_desc.Dimension          = D3D12_RESOURCE_DIMENSION_BUFFER;
-      buffer_desc.Alignment          = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
-      buffer_desc.Width              = texture->total_bytes;
-      buffer_desc.Height             = 1;
-      buffer_desc.DepthOrArraySize   = 1;
-      buffer_desc.MipLevels          = 1;
-      buffer_desc.Format             = DXGI_FORMAT_UNKNOWN;
-      buffer_desc.SampleDesc.Count   = 1;
-      buffer_desc.SampleDesc.Quality = 0;
-      buffer_desc.Layout             = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-      buffer_desc.Flags              = D3D12_RESOURCE_FLAG_NONE;
-
-      device->lpVtbl->CreateCommittedResource(
-            device, &heap_props, D3D12_HEAP_FLAG_NONE, &buffer_desc,
-            D3D12_RESOURCE_STATE_GENERIC_READ, NULL, uuidof(ID3D12Resource), (void**)&texture->upload_buffer);
-   }
+      d3d12_texture_upload_init(device, texture);
 
    texture->size_data.x = texture->desc.Width;
    texture->size_data.y = texture->desc.Height;
@@ -8511,6 +8515,7 @@ static void d3d12_frame_storage(d3d12_video_t *d3d12,
       front->size_data.w = 1.0f / height;
       return;
    }
+   front->media_storage_only = true;
    GFX_INSTR_INC(GFX_INSTR_FRAME_TEX_CREATE);
    d3d12_init_texture(d3d12->device, front);
 }
@@ -8524,13 +8529,17 @@ static void d3d12_chain_init_history(d3d12_video_t *d3d12,
     * and to reduce memory fragmentation */
    for (i = 0; i < (unsigned)d3d12_chain_history(c) + 1; i++)
    {
-      c->history[i].desc.Width     = width;
-      c->history[i].desc.Height    = height;
-      c->history[i].desc.Format    = c->history[0].desc.Format;
-      c->history[i].desc.MipLevels = c->history[0].desc.MipLevels;
-      c->history[i].srv_mapping    = c->history[0].srv_mapping;
-      c->history[i].srv_heap       = &d3d12->desc.srv_heap;
+      DXGI_FORMAT format = c->history[0].desc.Format;
+      UINT mapping       = c->history[0].srv_mapping;
       d3d12_release_texture(d3d12, &c->history[i]);
+      memset(&c->history[i], 0, sizeof(c->history[i]));
+      c->history[i].desc.Width         = width;
+      c->history[i].desc.Height        = height;
+      c->history[i].desc.Format        = format;
+      c->history[i].desc.MipLevels     = 1;
+      c->history[i].srv_mapping        = mapping;
+      c->history[i].srv_heap           = &d3d12->desc.srv_heap;
+      c->history[i].media_storage_only = true;
       d3d12_init_texture(d3d12->device, &c->history[i]);
       /* TODO/FIXME: clear texture ?  */
    }
@@ -11433,7 +11442,17 @@ static void d3d12_sw_upload(d3d12_video_t *d3d12, d3d12_texture_t *texture,
             &src->layout, &box);
       return;
    }
-   if (texture->upload_buffer && d3d12_texture_upload_turn(d3d12, texture, true))
+   /* GPU copies and lent framebuffers supply their own source. Only
+    * a CPU push needs a staging buffer, once per destination slot. */
+   if (!texture->upload_buffer)
+   {
+      d3d12_texture_upload_init(d3d12->device, texture);
+      if (!texture->upload_buffer)
+         return;
+      /* An earlier external buffer's fence does not cover this one. */
+      texture->upload_fence = 0;
+   }
+   if (d3d12_texture_upload_turn(d3d12, texture, true))
       d3d12_update_texture(w, h, src->pitch, d3d12->format,
             (const uint8_t*)src->frame + (size_t)y * src->pitch
             + (size_t)x * d3d12_frame_bpp(d3d12->format), texture);
@@ -11498,6 +11517,7 @@ static bool d3d12_views_chain_frame(d3d12_video_t *d3d12,
                   ? d3d12->media_shader_texture->srv_mapping
                   : d3d12->filter.history[0].srv_mapping;
                c->history[k].srv_heap    = &d3d12->desc.srv_heap;
+               c->history[k].media_storage_only = true;
                d3d12_init_texture(d3d12->device, &c->history[k]);
             }
             if (c->history_shared)

@@ -34,8 +34,8 @@ typedef void *D3D12Resource;
 typedef void *D3D12GraphicsCommandList;
 typedef struct { unsigned left, top, front, right, bottom, back; } D3D12_BOX;
 typedef struct { unsigned Offset; } D3D12_PLACED_SUBRESOURCE_FOOTPRINT;
-typedef struct { void *upload_buffer; } d3d12_texture_t;
-typedef struct { DXGI_FORMAT format; struct { void *cmd; } queue; } d3d12_video_t;
+typedef struct { void *upload_buffer; unsigned upload_fence; } d3d12_texture_t;
+typedef struct { DXGI_FORMAT format; void *device; struct { void *cmd; } queue; } d3d12_video_t;
 #define DXGI_FORMAT_B5G6R5_UNORM 1
 #define DXGI_FORMAT_B8G8R8X8_UNORM 2
 #define DXGI_FORMAT_R10G10B10A2_UNORM 3
@@ -49,7 +49,14 @@ struct d3d12_sw_src
    unsigned pitch;
 };
 BPP
-static unsigned copies, uploads, gpu_copies;
+static unsigned copies, uploads, gpu_copies, allocations;
+static void d3d12_texture_upload_init(void *device, d3d12_texture_t *texture)
+{
+   (void)device;
+   allocations++;
+   if (allocations != 2)
+      texture->upload_buffer = texture;
+}
 static unsigned char output[3 * 2 * 8];
 static D3D12_BOX last_box;
 static void d3d12_update_texture(unsigned w, unsigned h, unsigned pitch,
@@ -161,7 +168,7 @@ int main(void)
    unsigned format, x, y, c, backend;
    memset(&video, 0, sizeof(video));
    memset(&src, 0, sizeof(src));
-   texture.upload_buffer = &texture;
+   texture.upload_buffer = NULL;
    src.frame = frame;
    src.pitch = 128;
    for (backend = 0; backend < 3; backend++)
@@ -210,6 +217,8 @@ int main(void)
       }
    }
    assert(copies == 84 && uploads == 28 && !gpu_copies);
+   assert(allocations == 1 && !texture.upload_fence);
+   texture.upload_buffer = NULL;
    src.buffer = &src;
    src.frame = NULL;
    src.layout.Offset = 512;
@@ -219,6 +228,13 @@ int main(void)
    src.window.back = 1;
    d3d12_sw_upload(&video, &texture, &src, 2, 3, 3, 2);
    assert(copies == 84 && uploads == 28 && gpu_copies == 1);
+   assert(allocations == 1 && !texture.upload_buffer);
+   src.buffer = NULL;
+   src.frame = frame;
+   d3d12_sw_upload(&video, &texture, &src, 2, 2, 3, 2);
+   assert(allocations == 2 && !texture.upload_buffer && uploads == 28);
+   d3d12_sw_upload(&video, &texture, &src, 2, 2, 3, 2);
+   assert(allocations == 3 && texture.upload_buffer && uploads == 29);
    assert(last_box.left == 6 && last_box.top == 10);
    assert(last_box.right == 9 && last_box.bottom == 12);
    assert(last_box.front == 0 && last_box.back == 1);

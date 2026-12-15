@@ -548,6 +548,7 @@ typedef struct
    struct { unsigned Width, Height, MipLevels; DXGI_FORMAT Format; } desc;
    struct { float x, y, z, w; } size_data;
    void *srv_heap;
+   bool media_storage_only;
    D3D12_CPU_DESCRIPTOR_HANDLE rt_view;
    D3D12_GPU_DESCRIPTOR_HANDLE gpu_descriptor[1];
 } d3d12_texture_t;
@@ -957,7 +958,7 @@ static void test_frame_storage(void)
    CHECK(!storage_allocs && storage_drops == 1);
    CHECK(t->desc.Width == 1920 && t->desc.Height == 1080);
    d3d12_frame_storage(&d, 1920, 1080, false);
-   CHECK(t->handle && storage_allocs == 1);
+   CHECK(t->handle && t->media_storage_only && storage_allocs == 1);
    d3d12_frame_storage(&d, 1920, 1080, false);
    CHECK(storage_allocs == 1 && storage_drops == 1);
    d3d12_frame_storage(&d, 640, 480, false);
