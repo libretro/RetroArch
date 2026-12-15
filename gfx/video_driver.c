@@ -7379,27 +7379,33 @@ static VIDEO_NOINLINE void video_driver_views_core_publish(
       video_driver_state_t *video_st)
 {
    video_views_redraw_t *pub = &video_st->views_published;
-   if (     pub->core_gen == video_st->views_core_gen
-         && !memcmp(&pub->core, &video_st->views_core, sizeof(pub->core))
-         && !memcmp(&pub->frame, &video_st->views_frame,
-            sizeof(pub->frame))
-         && !memcmp(pub->resolved, video_st->screens_resolved,
-            sizeof(pub->resolved))
+   bool changed = false;
+   /* Snapshots, arrangement changes and driver teardown all advance
+    * core_gen for both maps. Screen settings can change independently. */
+   if (pub->core_gen != video_st->views_core_gen)
+   {
+      pub->core     = video_st->views_core;
+      pub->frame    = video_st->views_frame;
+      pub->core_gen = video_st->views_core_gen;
+      changed       = true;
+   }
+   if (memcmp(pub->resolved, video_st->screens_resolved, sizeof(pub->resolved)))
+   {
+      memcpy(pub->resolved, video_st->screens_resolved, sizeof(pub->resolved));
+      changed = true;
+   }
 #ifdef HAVE_VIDEO_WINDOWS
-         && !memcmp(pub->routed, video_st->screens_routed,
-            sizeof(pub->routed))
+   if (memcmp(pub->routed, video_st->screens_routed, sizeof(pub->routed)))
+   {
+      memcpy(pub->routed, video_st->screens_routed, sizeof(pub->routed));
+      changed = true;
+   }
 #endif
-         )
+   if (!changed)
       return;
-   memcpy(&pub->core, &video_st->views_core, sizeof(pub->core));
-   pub->core_gen = video_st->views_core_gen;
-   memcpy(&pub->frame, &video_st->views_frame, sizeof(pub->frame));
-   memcpy(pub->resolved, video_st->screens_resolved, sizeof(pub->resolved));
-#ifdef HAVE_VIDEO_WINDOWS
-   memcpy(pub->routed, video_st->screens_routed, sizeof(pub->routed));
-#endif
    retro_seqlatch_publish(&video_st->views_redraw_box.seq,
          video_st->views_redraw_box.words, pub, sizeof(*pub));
+   retro_atomic_store_release_int(&video_st->views_redraw_pending, 1);
 }
 
 /* Video thread: the redraw's copy, which the main thread may be
@@ -7407,6 +7413,11 @@ static VIDEO_NOINLINE void video_driver_views_core_publish(
 static VIDEO_NOINLINE const video_views_redraw_t *video_driver_views_redraw(
       video_driver_state_t *video_st)
 {
+   /* Clear before reading so a concurrent publication stays pending.
+    * Only the video thread consumes this snapshot. */
+   if (!retro_atomic_load_acquire_int(&video_st->views_redraw_pending))
+      return &video_st->views_redraw;
+   retro_atomic_exchange_int(&video_st->views_redraw_pending, 0);
    retro_seqlatch_read(&video_st->views_redraw_box.seq,
          video_st->views_redraw_box.words, &video_st->views_redraw,
          sizeof(video_st->views_redraw));

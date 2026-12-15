@@ -2400,6 +2400,7 @@ typedef struct
     * redraw's copy */
    video_views_redraw_t views_published;
    video_views_redraw_box_t views_redraw_box;
+   retro_atomic_int_t views_redraw_pending;
    video_views_redraw_t views_redraw;
 #endif
    /* The core's screens, main thread, and their names for any thread */
