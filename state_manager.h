@@ -71,6 +71,7 @@ struct state_manager
 
    unsigned entries;
    bool thisblock_valid;
+   bool thisblock_initialized;
 };
 
 typedef struct state_manager state_manager_t;

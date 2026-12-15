@@ -878,6 +878,9 @@ static bool state_manager_pop(state_manager_t *state, const void **data)
 
    *data                        = NULL;
 
+   if (!state->thisblock_initialized)
+      return false;
+
    if (state->thisblock_valid)
    {
       state->thisblock_valid    = false;
@@ -1015,6 +1018,7 @@ recheckcapacity:;
       state->nextblock       = swap;
    }
 
+   state->thisblock_initialized = true;
    state->entries++;
 }
 
@@ -1298,7 +1302,8 @@ bool state_manager_check_rewind(
          }
          else
 #endif
-            content_deserialize_state(buf, rewind_st->size);
+            if (buf)
+               content_deserialize_state(buf, rewind_st->size);
 
 #ifdef HAVE_NETWORKING
          /* Tell netplay we're done */
