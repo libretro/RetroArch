@@ -46,6 +46,8 @@
 #include "../../../configuration.h"
 #include "../../../verbosity.h"
 #include "../../../database_info.h"
+#include "../../../libretro-db/libretrodb.h"
+#include "../../../libretro-db/rmsgpack_dom.h"
 
 /* The scanner objects this links against expect these; lifted from
  * main.c in this directory, which provides the same set. */
@@ -1017,6 +1019,113 @@ static void check_setfp_index(const char *dir)
    database_info_crc_index_free(idx);
 }
 
+/* Odd records for the string-field read: the field missing, empty,
+ * not a string, repeated, under keys that are not strings or are too
+ * long, beside nested values, long, with a NUL in it, and a record that
+ * is not a map at all. */
+static int write_db_names(const char *path)
+{
+   buf_t body;
+   char  longname[301];
+   memset(&body, 0, sizeof(body));
+   memset(longname, 'L', 300);
+   longname[300] = '\0';
+
+   bfixmap(&body, 1); bfixstr(&body, "name"); bfixstr(&body, "Plain");
+   bfixmap(&body, 3); bfixstr(&body, "crc"); bbin(&body, "\1\2\3\4", 4);
+      bfixstr(&body, "name"); bfixstr(&body, "After crc");
+      bfixstr(&body, "size"); buint16(&body, 300);
+   bfixmap(&body, 0);
+   bfixmap(&body, 2); bfixstr(&body, "name"); bfixstr(&body, "");
+      bfixstr(&body, "name"); bfixstr(&body, "Second");
+   bfixmap(&body, 1); bfixstr(&body, "name"); buint8(&body, 5);
+   bfixmap(&body, 2); bfixstr(&body, "name"); buint8(&body, 5);
+      bfixstr(&body, "name"); bfixstr(&body, "Typed later");
+   bfixmap(&body, 2); buint16(&body, 0x1234); bfixstr(&body, "v");
+      bfixstr(&body, "name"); bfixstr(&body, "After int key");
+   bfixmap(&body, 1); bbin(&body, "name", 4); bfixstr(&body, "Bin key");
+   bfixmap(&body, 2); bfixstr(&body, "tags");
+      bfixmap(&body, 1); bfixstr(&body, "a");
+      bbyte(&body, 0x92); bbyte(&body, 1); buint16(&body, 2);
+      bfixstr(&body, "name"); bfixstr(&body, "Nested");
+   bfixmap(&body, 1); bfixstr(&body, "name");
+      bbyte(&body, 0xda); bbyte(&body, 300 >> 8); bbyte(&body, 300 & 0xff);
+      bput(&body, longname, 300);
+   bfixmap(&body, 1); bfixstr(&body, "name"); bbyte(&body, 0xa5);
+      bput(&body, "Ab\0cd", 5);
+   bfixmap(&body, 1); bfixstr(&body, "name"); bbyte(&body, 0xd9);
+      bbyte(&body, 40); bput(&body, "0123456789012345678901234567890123456789", 40);
+   bbyte(&body, 0x92); bbyte(&body, 1); bbyte(&body, 2);
+   bfixmap(&body, 2); bfixstr(&body, "names"); bfixstr(&body, "x");
+      bfixstr(&body, "nam"); bfixstr(&body, "y");
+   bfixmap(&body, 2);
+      bbyte(&body, 0xd9); bbyte(&body, 70); bput(&body, longname, 70);
+      bfixstr(&body, "v");
+      bfixstr(&body, "name"); bfixstr(&body, "After long key");
+   bfixmap(&body, 1); bfixstr(&body, "name"); bfixstr(&body, "Last");
+   return write_rdb(path, &body);
+}
+
+/* Every record's "name" from @path, one per line ("-" for none), with
+ * how the read ended: through the string-field read, or the record
+ * read whole and its first non-empty string name strdup()ed */
+static char *read_names(const char *path, bool by_field)
+{
+   buf_t out;
+   libretrodb_t *db = libretrodb_new();
+   libretrodb_cursor_t *cur = libretrodb_cursor_new();
+   char end[32];
+   int rv = -1;
+   memset(&out, 0, sizeof(out));
+   if (db && cur && !libretrodb_open(path, db, false)
+         && !libretrodb_cursor_open(db, cur, NULL))
+   {
+      for (;;)
+      {
+         char *name = NULL;
+         if (by_field)
+            rv = libretrodb_cursor_read_string_field(cur, "name", &name);
+         else
+         {
+            struct rmsgpack_dom_value item;
+            if ((rv = libretrodb_cursor_read_item(cur, &item)) == 0)
+            {
+               unsigned i;
+               if (item.type == RDT_MAP)
+                  for (i = 0; i < item.val.map.len; i++)
+                  {
+                     struct rmsgpack_dom_value *k = &item.val.map.items[i].key;
+                     struct rmsgpack_dom_value *v = &item.val.map.items[i].value;
+                     if (     k->type == RDT_STRING
+                           && k->val.string.len == 4
+                           && !memcmp(k->val.string.buff, "name", 4)
+                           && v->type == RDT_STRING
+                           && v->val.string.buff
+                           && *v->val.string.buff)
+                     {
+                        name = strdup(v->val.string.buff);
+                        break;
+                     }
+                  }
+               rmsgpack_dom_value_free(&item);
+            }
+         }
+         if (rv != 0)
+            break;
+         bput(&out, name ? name : "-", strlen(name ? name : "-"));
+         bbyte(&out, '\n');
+         free(name);
+      }
+      libretrodb_cursor_close(cur);
+      libretrodb_close(db);
+   }
+   snprintf(end, sizeof(end), "end %s", rv == EOF ? "eof" : rv < 0 ? "error" : "?");
+   bput(&out, end, strlen(end) + 1);
+   if (cur) libretrodb_cursor_free(cur);
+   if (db) libretrodb_free(db);
+   return (char*)out.data;
+}
+
 int main(int argc, char **argv)
 {
    const char *dir = (argc > 1) ? argv[1] : "/tmp";
@@ -1230,6 +1339,80 @@ int main(int argc, char **argv)
                "stepped read stops part way", r ? "yes" : "no read");
          database_info_list_read_abort(r);
       }
+   }
+
+   /* The string-field read gives each record the name the whole
+    * record's read gave, odd records included, and ends the same way:
+    * at the end, and on a database cut short at every byte past its
+    * header */
+   {
+      char names_path[1024], cut_path[1024];
+      sprintf(names_path, "%s/names.rdb", dir);
+      sprintf(cut_path, "%s/names_cut.rdb", dir);
+      if (write_db_names(names_path))
+      {
+         char *a = read_names(names_path, true);
+         char *b = read_names(names_path, false);
+         unsigned cuts = 0, same_cuts = 0;
+         FILE *f;
+         long size = 0;
+         char *whole = NULL;
+         check(a && b && !strcmp(a, b) && strstr(a,
+                  "Plain\nAfter crc\n-\nSecond\n-\nTyped later\n"
+                  "After int key\n-\nNested\nLLLL")
+               && strstr(a, "L\nAb\n0123456789012345678901234567890123456789"
+                  "\n-\n-\nAfter long key\nLast\nend eof"),
+               "string-field read, odd records", a && strstr(a, "Plain")
+               ? "same names" : "differ");
+         free(a);
+         free(b);
+         if ((f = fopen(names_path, "rb")))
+         {
+            fseek(f, 0, SEEK_END);
+            size = ftell(f);
+            fseek(f, 0, SEEK_SET);
+            if (     (whole = (char*)malloc((size_t)size))
+                  && fread(whole, 1, (size_t)size, f) != (size_t)size)
+            {
+               free(whole);
+               whole = NULL;
+            }
+            fclose(f);
+         }
+         /* Cut inside the records (the header still points at the
+          * metadata, which is gone: the reads must stop, not run on) */
+         if (whole)
+         {
+            long c;
+            for (c = 17; c < size - 8; c++)
+            {
+               FILE *g = fopen(cut_path, "wb");
+               if (!g)
+                  break;
+               fwrite(whole, 1, (size_t)c, g);
+               fclose(g);
+               a = read_names(cut_path, true);
+               b = read_names(cut_path, false);
+               cuts++;
+               if (a && b && !strcmp(a, b))
+                  same_cuts++;
+               else if (same_cuts + 1 == cuts)
+                  printf("        cut at %ld:\n%s\n--- whole read:\n%s\n", c,
+                        a ? a : "", b ? b : "");
+               free(a);
+               free(b);
+            }
+            free(whole);
+         }
+         {
+            char detail[64];
+            snprintf(detail, sizeof(detail), "%u of %u cuts", same_cuts, cuts);
+            check(cuts && same_cuts == cuts, "string-field read, cut short",
+                  detail);
+         }
+      }
+      else
+         check(false, "string-field read", "fixture");
    }
 
    database_info_crc_index_free(cia);

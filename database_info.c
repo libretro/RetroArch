@@ -2044,33 +2044,11 @@ int database_info_list_read_step(database_info_list_read_t *r,
 
       if (r->names_only)
       {
-         unsigned i;
+         /* The name alone: the record's other values are stepped over */
          char *found_name = NULL;
-         struct rmsgpack_dom_value item;
-
-         if (libretrodb_cursor_read_item(r->cur, &item) != 0)
+         if (libretrodb_cursor_read_string_field(r->cur, "name",
+                  &found_name) != 0)
             return 1;
-         if (item.type == RDT_MAP)
-         {
-            /* Scan the DOM for the "name" field only */
-            for (i = 0; i < item.val.map.len; i++)
-            {
-               struct rmsgpack_dom_value *k = &item.val.map.items[i].key;
-               struct rmsgpack_dom_value *v = &item.val.map.items[i].value;
-
-               if (  k->type == RDT_STRING
-                  && k->val.string.len == 4
-                  && memcmp(k->val.string.buff, "name", 4) == 0
-                  && v->type == RDT_STRING
-                  && v->val.string.buff
-                  && *v->val.string.buff)
-               {
-                  found_name = strdup(v->val.string.buff);
-                  break;
-               }
-            }
-         }
-         rmsgpack_dom_value_free(&item);
          if (!found_name)
             continue;
          /* Out of memory: the names so far, as the read always gave */

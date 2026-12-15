@@ -1018,6 +1018,146 @@ int libretrodb_read_at(libretrodb_t *db, uint64_t offset,
    return rv;
 }
 
+/* After a type byte: whether it starts a string, and its length */
+static int libretrodb_str_len(intfstream_t *fd, uint8_t type, uint64_t *len)
+{
+   if (type >= _MPF_FIXSTR && type < _MPF_NIL)
+   {
+      *len = type - _MPF_FIXSTR;
+      return 1;
+   }
+   if (type < _MPF_STR8 || type > _MPF_STR32)
+      return 0;
+   if (rmsgpack_read_uint(fd, len, (size_t)1 << (type - _MPF_STR8)) == -1)
+      return -1;
+   return 1;
+}
+
+int libretrodb_cursor_read_string_field(libretrodb_cursor_t *cursor,
+      const char *field, char **out)
+{
+   size_t  field_len = strlen(field);
+   int64_t start;
+   int32_t map_len, i;
+
+   *out = NULL;
+   if (cursor->eof)
+      return EOF;
+
+   /* A query reads the record whole */
+   if (cursor->query)
+   {
+      struct rmsgpack_dom_value item;
+      int rv = libretrodb_cursor_read_item(cursor, &item);
+      if (rv != 0)
+         return rv;
+      if (item.type == RDT_MAP)
+         for (i = 0; i < (int32_t)item.val.map.len; i++)
+         {
+            struct rmsgpack_dom_value *k = &item.val.map.items[i].key;
+            struct rmsgpack_dom_value *v = &item.val.map.items[i].value;
+            if (     k->type == RDT_STRING
+                  && k->val.string.len == field_len
+                  && !memcmp(k->val.string.buff, field, field_len)
+                  && v->type == RDT_STRING
+                  && v->val.string.buff
+                  && *v->val.string.buff)
+            {
+               *out = strdup(v->val.string.buff);
+               break;
+            }
+         }
+      rmsgpack_dom_value_free(&item);
+      return 0;
+   }
+
+   if ((start = intfstream_tell(cursor->fd)) < 0)
+      return -1;
+   if ((map_len = rmsgpack_read_map_header(cursor->fd)) == -2)
+   {
+      cursor->eof = 1;
+      return EOF;
+   }
+   if (map_len < 0)
+   {
+      /* A record that is not a map has no fields: stepped over */
+      if (     intfstream_seek(cursor->fd, start,
+                  RETRO_VFS_SEEK_POSITION_START) < 0
+            || rmsgpack_skip_value(cursor->fd) < 0)
+         return -1;
+      return 0;
+   }
+
+   for (i = 0; i < map_len; i++)
+   {
+      uint8_t  type = 0;
+      uint64_t len  = 0;
+      int      str, match = 0;
+
+      /* The key: compared when a string of the field's length */
+      if (intfstream_read(cursor->fd, &type, 1) != 1)
+         goto fail;
+      if ((str = libretrodb_str_len(cursor->fd, type, &len)) < 0)
+         goto fail;
+      if (!str)
+      {
+         if (     intfstream_seek(cursor->fd, -1,
+                     RETRO_VFS_SEEK_POSITION_CURRENT) < 0
+               || rmsgpack_skip_value(cursor->fd) < 0)
+            goto fail;
+      }
+      else if (len == field_len && field_len < 64)
+      {
+         char key[64];
+         if (intfstream_read(cursor->fd, key, (int64_t)len) != (int64_t)len)
+            goto fail;
+         match = !memcmp(key, field, field_len);
+      }
+      else if (intfstream_seek(cursor->fd, (int64_t)len,
+               RETRO_VFS_SEEK_POSITION_CURRENT) < 0)
+         goto fail;
+
+      /* The value: the first non-empty string under the field is the
+       * one, copied up to its first NUL as the DOM's strdup() did */
+      if (match && !*out)
+      {
+         if (intfstream_read(cursor->fd, &type, 1) != 1)
+            goto fail;
+         if ((str = libretrodb_str_len(cursor->fd, type, &len)) < 0)
+            goto fail;
+         if (str)
+         {
+            char *buf;
+            if (     len > (uint64_t)0x7fffffff
+                  || !(buf = (char*)malloc((size_t)len + 1)))
+               goto fail;
+            if (intfstream_read(cursor->fd, buf, (int64_t)len) != (int64_t)len)
+            {
+               free(buf);
+               goto fail;
+            }
+            buf[len] = '\0';
+            if (*buf)
+               *out = buf;
+            else
+               free(buf);
+            continue;
+         }
+         if (intfstream_seek(cursor->fd, -1,
+                  RETRO_VFS_SEEK_POSITION_CURRENT) < 0)
+            goto fail;
+      }
+      if (rmsgpack_skip_value(cursor->fd) < 0)
+         goto fail;
+   }
+   return 0;
+
+fail:
+   free(*out);
+   *out = NULL;
+   return -1;
+}
+
 int libretrodb_cursor_read_item(libretrodb_cursor_t *cursor,
       struct rmsgpack_dom_value *out)
 {

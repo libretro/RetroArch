@@ -160,6 +160,16 @@ void libretrodb_query_free(void *q);
 int libretrodb_cursor_read_item(libretrodb_cursor_t *cursor,
       struct rmsgpack_dom_value *out);
 
+/* The next record's string @field, as a malloc()ed copy in *@out, or
+ * NULL when the record has none (or only an empty one): what reading
+ * the record with libretrodb_cursor_read_item() and strdup()ing the
+ * field would give, but with no query the record's other values are
+ * stepped over unread rather than built and freed. 0 when a record
+ * was read, EOF at the end, -1 on a read error (*@out NULL); with a
+ * query, LIBRETRODB_CURSOR_YIELD as libretrodb_cursor_read_item(). */
+int libretrodb_cursor_read_string_field(libretrodb_cursor_t *cursor,
+      const char *field, char **out);
+
 /* What libretrodb_cursor_read_item() returns, with no record read,
  * when the budget set below ran out while a query passed over records
  * that do not match: call it again to go on from the next one. */
