@@ -113,7 +113,21 @@ static const char *const features[][2] = {
    { "options dialog",     "companion_core_setting_count" },
    { "file browser",       "companion_core_browse_open" },
    { "pick core on run",   "companion_core_entry_needs_core" },
-   { "window hand-off",    "companion_core_prepare_show_window" }
+   { "window hand-off",    "companion_core_prepare_show_window" },
+   /* the Controls window: the port's inputs, a button pressed to set
+    * one, and its settings page */
+   { "controls window",    "companion_controls_row" },
+   { "controls detect",    "companion_controls_detect_iterate" },
+   { "controls settings",  "companion_controls_settings" },
+   /* Core Options categories open and close, the state shared */
+   { "option categories",  "companion_core_option_category_open" },
+   { "shader title",       "companion_core_shader_title" },
+   { "shader reset pass",  "companion_core_shader_param_reset_pass" },
+   { "shader param kind",  "companion_core_shader_param_kind" },
+   /* a shader loaded or changed elsewhere reaches an open window */
+   { "shader follows menu", "CMD_EVENT_SHADER_PRESET_LOADED" },
+   /* desktop_menu_theme resolved the same way everywhere */
+   { "theme",              "companion_theme_is_dark" }
 };
 
 /* No frontend reads a clock: a per-frame poll on one (the theme and

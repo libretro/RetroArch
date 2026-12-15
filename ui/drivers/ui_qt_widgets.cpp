@@ -4213,13 +4213,6 @@ void ViewOptionsWidget::saveViewOptions()
 void ViewOptionsWidget::onAccepted() { saveViewOptions(); }
 void ViewOptionsWidget::onRejected() { loadViewOptions(); }
 
-#ifdef HAVE_MENU
-static void qt_settings_group_add_displaylist(SettingsGroup *group,
-      enum menu_displaylist_ctl_state state,
-      const enum msg_hash_enums *skip_entries, size_t skip_count,
-      const enum msg_hash_enums *only_entries, size_t only_count);
-#endif
-
 static QString qt_companion_tip(const char *text)
 {
 #ifdef HAVE_MENU
@@ -4590,25 +4583,20 @@ void ControlsDialog::buildSettingsPage(QVBoxLayout *outer)
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_HAPTIC_FEEDBACK_SETTINGS));
    SettingsGroup *analogGroup = new SettingsGroup(
          msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CONTROLS_ANALOG));
-   static const enum msg_hash_enums analogEntries[] = {
-      MENU_ENUM_LABEL_INPUT_BUTTON_AXIS_THRESHOLD,
-      MENU_ENUM_LABEL_INPUT_ANALOG_DEADZONE,
-      MENU_ENUM_LABEL_INPUT_ANALOG_TRIGGER_DEADZONE,
-      MENU_ENUM_LABEL_INPUT_ANALOG_OUTER_DEADZONE,
-      MENU_ENUM_LABEL_INPUT_ANALOG_ANTI_DEADZONE,
-      MENU_ENUM_LABEL_INPUT_ANALOG_RESPONSE_CURVE,
-      MENU_ENUM_LABEL_INPUT_ANALOG_SENSITIVITY
-   };
+   SettingsGroup *groups[3];
+   unsigned g;
 
-   qt_settings_group_add_displaylist(turboGroup,
-         DISPLAYLIST_INPUT_TURBO_FIRE_SETTINGS_LIST,
-         NULL, 0, NULL, 0);
-   qt_settings_group_add_displaylist(hapticGroup,
-         DISPLAYLIST_INPUT_HAPTIC_FEEDBACK_SETTINGS_LIST,
-         NULL, 0, NULL, 0);
-   qt_settings_group_add_displaylist(analogGroup,
-         DISPLAYLIST_INPUT_SETTINGS_LIST,
-         NULL, 0, analogEntries, ARRAY_SIZE(analogEntries));
+   groups[COMPANION_CONTROLS_GROUP_TURBO]  = turboGroup;
+   groups[COMPANION_CONTROLS_GROUP_HAPTIC] = hapticGroup;
+   groups[COMPANION_CONTROLS_GROUP_ANALOG] = analogGroup;
+   for (g = 0; g < 3; g++)
+   {
+      rarch_setting_t *list[COMPANION_CONTROLS_SETTINGS_MAX];
+      size_t i, n = companion_controls_settings(
+            (enum companion_controls_group)g, list, ARRAY_SIZE(list));
+      for (i = 0; i < n; i++)
+         groups[g]->add(list[i]);
+   }
 
    left->addWidget(turboGroup);
    left->addWidget(hapticGroup);
@@ -5770,14 +5758,9 @@ void ShaderParamsDialog::buildLayout()
    clearLayout();
 
    {
-      const char *preset = companion_core_shader_path(ui_companion_qt_core());
-      if (*preset)
-         setWindowTitle(QString(msg_hash_to_str(
-                  MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PRESET_FILE_INFO))
-               + QLatin1String(": ")
-               + QString::fromUtf8(path_basename_nocompression(preset)));
-      else
-         setWindowTitle(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SHADER_OPTIONS));
+      char title[PATH_MAX_LENGTH];
+      companion_core_shader_title(ui_companion_qt_core(), title, sizeof(title));
+      setWindowTitle(QString::fromUtf8(title));
    }
 
    loadButton       = new QPushButton(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_LOAD), this);

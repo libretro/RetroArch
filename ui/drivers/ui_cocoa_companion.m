@@ -163,6 +163,7 @@ static NSImage *companion_folder_icon(void)
 
 #include "../ui_companion_driver.h"
 #include "../companion/companion_core.h"
+#include "../companion/companion_controls.h"
 #include "../companion/companion_dock.h"
 #include "../companion/companion_thumbs.h"
 #include <formats/image.h>
@@ -369,6 +370,15 @@ typedef struct ui_companion_cocoa_wimp ui_companion_cocoa_wimp_t;
    float quickMenuOpacity; /* as last applied to the two above, 0 none yet */
    NSWindow *setWindow;   NSTableView *setTable;    /* View > Options */
    NSWindow *scWindow;    NSTableView *scTable;     /* View > Controller Shortcuts */
+   NSWindow *ctlWindow;   NSTableView *ctlTable;    /* View > Controls */
+   NSPopUpButton *ctlPort, *ctlMapped, *ctlDevice, *ctlAdc;
+   NSTextField *ctlMappedLbl, *ctlDeviceLbl, *ctlAdcLbl, *ctlTitle;
+   NSButton *ctlDetect, *ctlClear, *ctlDefault, *ctlPage, *ctlManage;
+   companion_controls_t ctl;
+   /* the settings page: a setting, or NULL and its group's title */
+   rarch_setting_t *ctlSetting[3 * (COMPANION_CONTROLS_SETTINGS_MAX + 1)];
+   enum msg_hash_enums ctlHeading[3 * (COMPANION_CONTROLS_SETTINGS_MAX + 1)];
+   size_t ctlRows;
    NSTabView *browserTabs;            /* Playlists | File Browser */
    NSButton *brUp, *brStart, *brDownloads; /* Qt's browser toolbar */
    NSScrollView *playlistsScroll;
@@ -489,15 +499,27 @@ typedef struct ui_companion_cocoa_wimp ui_companion_cocoa_wimp_t;
 - (void)optionOverrides:(id)sender;
 - (void)optionRemaps:(id)sender;
 - (size_t)optionAtRow:(NSInteger)row;
+- (BOOL)optsRow:(NSInteger)row into:(companion_option_row_t*)dst;
+- (NSInteger)optsRowCount;
 - (NSString*)pickFile:(const char*)title dir:(const char*)dir save:(BOOL)save;
 - (void)actionsPopup:(enum companion_action_list)which sender:(id)sender
       extra:(NSMenu*)extra;
 - (void)actionChosen:(id)sender;
 - (void)presetLoadChosen:(id)sender;
 - (void)coreOptionsChanged:(id)unused;
+- (void)shaderChanged:(id)unused;
 - (void)showShaderParams:(id)sender;
+- (void)showControls:(id)sender;
+- (void)ctlRefresh;
+- (void)controlsIterate;
+- (NSInteger)ctlRowCount;
+- (id)ctlValueAt:(NSInteger)row column:(NSString*)cid;
+- (void)ctlSetValue:(id)obj row:(NSInteger)row;
+- (BOOL)ctlEditable:(NSInteger)row;
 - (void)shaderApply:(id)sender;
 - (void)shaderReset:(id)sender;
+- (void)shaderResetPass:(id)sender;
+- (void)shaderActivate:(id)sender;
 - (void)shaderPresets:(id)sender;
 - (void)shaderPasses:(id)sender;
 - (void)passChosen:(id)sender;
@@ -1760,6 +1782,9 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
    item = [menu addItemWithTitle:BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CORE_OPTIONS))
       action:@selector(showCoreOptions:) keyEquivalent:@""];
    [item setTarget:self];
+   item = [menu addItemWithTitle:BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CORE_INPUT_REMAPPING_OPTIONS))
+      action:@selector(showControls:) keyEquivalent:@""];
+   [item setTarget:self];
    item = [menu addItemWithTitle:BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_SHADER_PARAMETERS))
       action:@selector(showShaderParams:) keyEquivalent:@""];
    [item setTarget:self];
@@ -2036,6 +2061,7 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
    [fw setReleasedWhenClosed:NO];
    [fw setDelegate:(id)self];
    floats[pane] = fw;
+   [self applyTheme];
    return fw;
 }
 
@@ -2560,6 +2586,8 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
       [self windowRowStore:optsWindow row:COMPANION_WINDOW_CORE_OPTIONS];
    if (shpWindow && [note object] == shpWindow)
       [self windowRowStore:shpWindow row:COMPANION_WINDOW_SHADER_PARAMS];
+   if (ctlWindow && [note object] == ctlWindow)
+      [self windowRowStore:ctlWindow row:COMPANION_WINDOW_CONTROLS];
    if ([note object] != window)
       return;
    [self layoutViews];
@@ -2579,6 +2607,8 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
       [self windowRowStore:optsWindow row:COMPANION_WINDOW_CORE_OPTIONS];
    if (shpWindow && [note object] == shpWindow)
       [self windowRowStore:shpWindow row:COMPANION_WINDOW_SHADER_PARAMS];
+   if (ctlWindow && [note object] == ctlWindow)
+      [self windowRowStore:ctlWindow row:COMPANION_WINDOW_CONTROLS];
    if ([note object] == window)
       [self geometryStore];
 }
@@ -2713,7 +2743,13 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
    if (shpWindow)  { [shpWindow orderOut:nil];  RELEASE(shpWindow); }
    if (setWindow)  { [setWindow orderOut:nil];  RELEASE(setWindow); }
    if (scWindow)   { [scWindow orderOut:nil];   RELEASE(scWindow); }
+   if (ctlWindow)  { [ctlWindow orderOut:nil];  RELEASE(ctlWindow); }
    RELEASE(optsTable); RELEASE(shpTable); RELEASE(setTable); RELEASE(scTable);
+   RELEASE(ctlTable);
+   RELEASE(ctlPort); RELEASE(ctlMapped); RELEASE(ctlDevice); RELEASE(ctlAdc);
+   RELEASE(ctlMappedLbl); RELEASE(ctlDeviceLbl); RELEASE(ctlAdcLbl);
+   RELEASE(ctlTitle); RELEASE(ctlDetect); RELEASE(ctlClear);
+   RELEASE(ctlDefault); RELEASE(ctlPage); RELEASE(ctlManage);
    free(rowMap);
    rowMap = NULL;
    string_list_free(infoKeys);
@@ -2828,7 +2864,7 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
    else if (tv == optsTable)
    {
       companion_option_row_t orow;
-      if (companion_core_option_row(wimp->core, (size_t)row, &orow))
+      if ([self optsRow:row into:&orow])
          help = orow.info;
    }
    return (help && *help) ? [NSString stringWithUTF8String:help] : nil;
@@ -2839,13 +2875,15 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
    if (!wimp)
       return 0;
    if (tv == optsTable)
-      return (NSInteger)companion_core_option_rows(wimp->core, NULL);
+      return [self optsRowCount];
    if (tv == shpTable)
       return (NSInteger)companion_core_shader_param_count(wimp->core);
    if (tv == setTable)
       return (NSInteger)companion_core_setting_count(wimp->core);
    if (tv == scTable)
       return (NSInteger)companion_core_shortcut_count(wimp->core);
+   if (tv == ctlTable)
+      return [self ctlRowCount];
    if (tv == playlists)
       return browseMode
          ? (NSInteger)companion_core_browse_dir_count(wimp->core)
@@ -2902,9 +2940,10 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
    }
    else if (tv == optsTable)
    {
-      /* a category heads the options under it, which are indented */
+      /* a category heads the options under it, which are indented;
+       * those of a closed one are not listed */
       companion_option_row_t orow;
-      if (!companion_core_option_row(wimp->core, (size_t)row, &orow))
+      if (![self optsRow:row into:&orow])
          return @"";
       if ([[col identifier] isEqualToString:@"val"])
       {
@@ -2914,12 +2953,16 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
                companion_core_option_current(wimp->core, orow.option));
       }
       else if (orow.kind == COMPANION_OPTION_ROW_CATEGORY)
-         return [NSString stringWithFormat:@"[%@]", BOXSTRING(orow.desc)];
+         return [NSString stringWithFormat:@"%@ %@",
+            companion_core_option_category_open(wimp->core, orow.key)
+               ? @"-" : @"+", BOXSTRING(orow.desc)];
       else if (orow.heading != (size_t)-1)
          return [NSString stringWithFormat:@"    %@", BOXSTRING(orow.desc)];
       else
          s = orow.desc;
    }
+   else if (tv == ctlTable)
+      return [self ctlValueAt:row column:[col identifier]];
    else if (tv == shpTable)
    {
       NSString *cid = [col identifier];
@@ -2929,7 +2972,13 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
       if (mn == mx && ([cid isEqualToString:@"pval"] || [cid isEqualToString:@"range"]))
          return @"";
       if ([cid isEqualToString:@"pval"])
-         return [NSString stringWithFormat:@"%g", (double)companion_core_shader_param_current(wimp->core, (size_t)row)];
+      {
+         float cur = companion_core_shader_param_current(wimp->core, (size_t)row);
+         if (companion_core_shader_param_kind(wimp->core, (size_t)row)
+               == COMPANION_SHADER_PARAM_CHECK)
+            return cur != mn ? @"On" : @"Off";
+         return [NSString stringWithFormat:@"%g", (double)cur];
+      }
       if ([cid isEqualToString:@"range"])
          return [NSString stringWithFormat:@"%g .. %g (step %g)", (double)mn, (double)mx, (double)st];
       s = companion_core_shader_param_desc(wimp->core, (size_t)row);
@@ -3106,8 +3155,11 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
       [self coresDismiss];
       return;
    }
+   if (ctlWindow && [note object] == ctlWindow)
+      companion_controls_detect_stop(&ctl);
    if (     (optsWindow && [note object] == optsWindow)
-         || (shpWindow && [note object] == shpWindow))
+         || (shpWindow && [note object] == shpWindow)
+         || (ctlWindow && [note object] == ctlWindow))
    {
       [self cycleWindowHidden:(NSWindow*)[note object]];
       return;
@@ -3129,7 +3181,8 @@ static void cc_thumb_done(void *ud, const char *path, unsigned dims,
     * which one AppKit picks is known on the next pass */
    if (     [note object] == window
          || (optsWindow && [note object] == optsWindow)
-         || (shpWindow && [note object] == shpWindow))
+         || (shpWindow && [note object] == shpWindow)
+         || (ctlWindow && [note object] == ctlWindow))
       [self performSelector:@selector(cycleCheckKey:) withObject:nil afterDelay:0];
    if ([note object] != window || [window isVisible])
       return;
@@ -4183,6 +4236,7 @@ static const char *cc_thumb_subdir(int t)
    }
    [win center];
    *tableOut = RETAIN_COMPAT(tv);
+   [self performSelector:@selector(applyTheme) withObject:nil afterDelay:0];
    return win;
 }
 
@@ -4191,8 +4245,7 @@ static const char *cc_thumb_subdir(int t)
  * Qt's Shortcuts dock from the shared table: an icon button per utility
  * window and per dock, a dock's button only while that dock is closed;
  * its right-click menu removes it or adds a removed one back. Order and
- * removals are the shared rows. No Controls window here, so no button
- * for it. */
+ * removals are the shared rows. */
 
 - (BOOL)shortcutVisible:(size_t)i
 {
@@ -4214,8 +4267,6 @@ static const char *cc_thumb_subdir(int t)
       ? [floats[COMPANION_DOCK_SHORTCUTS] contentView]
       : dockView ? (NSView*)dockView : [window contentView];
    if (!sc || scutButton[i])
-      return;
-   if (sc->kind == COMPANION_SHORTCUT_WINDOW && sc->target == COMPANION_WINDOW_CONTROLS)
       return;
    b = [self makeButton:"" action:@selector(shortcutClicked:)];
    [b setTag:(NSInteger)i];
@@ -4265,9 +4316,7 @@ static const char *cc_thumb_subdir(int t)
       for (k = 0; k < COMPANION_SHORTCUT_COUNT; k++)
       {
          const companion_shortcut_t *sc = companion_shortcut_get(k);
-         if (!companion_shortcut_removed(settings, k)
-               || (sc->kind == COMPANION_SHORTCUT_WINDOW
-                  && sc->target == COMPANION_WINDOW_CONTROLS))
+         if (!companion_shortcut_removed(settings, k))
             continue;
          if (!add)
          {
@@ -4296,6 +4345,8 @@ static const char *cc_thumb_subdir(int t)
       [self showCoreOptions:sender];
    else if (sc->target == COMPANION_WINDOW_SHADER_PARAMS)
       [self showShaderParams:sender];
+   else if (sc->target == COMPANION_WINDOW_CONTROLS)
+      [self showControls:sender];
 }
 
 /* The strip's order into the shared row, other companions' tokens
@@ -4412,12 +4463,54 @@ static const char *cc_thumb_subdir(int t)
    [optsWindow makeKeyAndOrderFront:nil];
 }
 
+/* Table row @row's shared row: categories start closed, as Qt's and
+ * Win32's, and the options of a closed one are not listed */
+- (BOOL)optsRow:(NSInteger)row into:(companion_option_row_t*)dst
+{
+   size_t r, n;
+   bool open = true;
+   if (!wimp || row < 0)
+      return NO;
+   n = companion_core_option_rows(wimp->core, NULL);
+   for (r = 0; r < n; r++)
+   {
+      if (!companion_core_option_row(wimp->core, r, dst))
+         return NO;
+      if (dst->kind == COMPANION_OPTION_ROW_CATEGORY)
+         open = companion_core_option_category_open(wimp->core, dst->key);
+      else if (dst->heading != (size_t)-1 && !open)
+         continue;
+      if (!row--)
+         return YES;
+   }
+   return NO;
+}
+
+- (NSInteger)optsRowCount
+{
+   companion_option_row_t orow;
+   size_t r, n;
+   NSInteger shown = 0;
+   bool open       = true;
+   if (!wimp)
+      return 0;
+   n = companion_core_option_rows(wimp->core, NULL);
+   for (r = 0; r < n && companion_core_option_row(wimp->core, r, &orow); r++)
+   {
+      if (orow.kind == COMPANION_OPTION_ROW_CATEGORY)
+         open = companion_core_option_category_open(wimp->core, orow.key);
+      else if (orow.heading != (size_t)-1 && !open)
+         continue;
+      shown++;
+   }
+   return shown;
+}
+
 /* The option table row @row shows, or (size_t)-1 */
 - (size_t)optionAtRow:(NSInteger)row
 {
    companion_option_row_t orow;
-   if (     !wimp || row < 0
-         || !companion_core_option_row(wimp->core, (size_t)row, &orow)
+   if (     ![self optsRow:row into:&orow]
          || orow.kind != COMPANION_OPTION_ROW_OPTION)
       return (size_t)-1;
    return orow.option;
@@ -4426,8 +4519,17 @@ static const char *cc_thumb_subdir(int t)
 - (void)optionCycle:(id)sender
 {
    NSInteger row = [optsTable clickedRow] >= 0 ? [optsTable clickedRow] : [optsTable selectedRow];
-   size_t nv, opt = [self optionAtRow:row];
-   if (opt == (size_t)-1)
+   companion_option_row_t orow;
+   size_t nv, opt;
+   if (     [self optsRow:row into:&orow]
+         && orow.kind == COMPANION_OPTION_ROW_CATEGORY)
+   {
+      companion_core_option_category_set_open(wimp->core, orow.key,
+            !companion_core_option_category_open(wimp->core, orow.key));
+      [optsTable reloadData];
+      return;
+   }
+   if ((opt = [self optionAtRow:row]) == (size_t)-1)
       return;
    nv = companion_core_option_value_count(wimp->core, opt);
    if (nv)
@@ -4452,6 +4554,16 @@ static const char *cc_thumb_subdir(int t)
    companion_core_option_take_changed(wimp->core);
    if (optsWindow && [optsWindow isVisible])
       [optsTable reloadData];
+}
+
+- (void)shaderChanged:(id)unused
+{
+   char title[PATH_MAX_LENGTH];
+   if (!wimp || !shpWindow)
+      return;
+   companion_core_shader_title(wimp->core, title, sizeof(title));
+   [shpWindow setTitle:BOXSTRING(title)];
+   [shpTable reloadData];
 }
 
 /* An open or save panel in @dir; the chosen path, or nil. The 10.6+
@@ -4738,10 +4850,515 @@ static const char *cc_thumb_subdir(int t)
       [self windowRowRestore:shpWindow row:COMPANION_WINDOW_SHADER_PARAMS];
       [shpWindow setDelegate:(id)self];
       [[shpTable tableColumnWithIdentifier:@"pval"] setEditable:YES];
+      [shpTable setTarget:self];
+      [shpTable setDoubleAction:@selector(shaderActivate:)];
+      {
+         /* Qt's right-click on a pass: reset it, or all passes */
+         NSMenu *menu     = [[[NSMenu alloc] initWithTitle:@""] autorelease_compat];
+         NSMenuItem *item = [menu addItemWithTitle:BOXSTRING(msg_hash_to_str(
+                  MENU_ENUM_LABEL_VALUE_QT_RESET_PASS))
+            action:@selector(shaderResetPass:) keyEquivalent:@""];
+         [item setTarget:self];
+         [item setTag:0];
+         item = [menu addItemWithTitle:BOXSTRING(msg_hash_to_str(
+                  MENU_ENUM_LABEL_VALUE_QT_RESET_ALL_PASSES))
+            action:@selector(shaderResetPass:) keyEquivalent:@""];
+         [item setTarget:self];
+         [item setTag:1];
+         [shpTable setMenu:menu];
+      }
    }
-   [shpTable reloadData];
+   [self shaderChanged:nil];
    [shpWindow setAlphaValue:companion_core_quick_menu_opacity()];
    [shpWindow makeKeyAndOrderFront:nil];
+}
+
+/* --- Controls window (companion_controls) -----------------------------
+ * The port, its mapped port, device type and analog to digital type
+ * above a table of the core's inputs and the controller buttons that
+ * give them; double-click (or Detect) sets one by pressing a button.
+ * The settings page lists turbo, haptic and analog settings in the same
+ * table: a check box toggles, a choice cycles, a number is typed. */
+
+#define CC_CTL_ROWS_MAX (3 * (COMPANION_CONTROLS_SETTINGS_MAX + 1))
+
+- (NSPopUpButton*)ctlPopup:(SEL)sel frame:(NSRect)fr
+{
+   NSPopUpButton *pb = [self makePopup:sel];
+   [pb setFrame:fr];
+   [pb setAutoresizingMask:NSViewMinYMargin | NSViewMaxXMargin];
+   [[ctlWindow contentView] addSubview:pb];
+   return RETAIN_COMPAT(pb);
+}
+
+- (NSTextField*)ctlLabel:(const char*)text frame:(NSRect)fr
+{
+   NSTextField *l = [self makeLabel:text];
+   [l setFrame:fr];
+   [l setAutoresizingMask:NSViewMinYMargin | NSViewMaxXMargin];
+   [[ctlWindow contentView] addSubview:l];
+   return RETAIN_COMPAT(l);
+}
+
+- (NSButton*)ctlButton:(const char*)title action:(SEL)sel frame:(NSRect)fr
+      mask:(NSUInteger)mask
+{
+   NSButton *b = [self makeButton:title action:sel];
+   [b setFrame:fr];
+   [b setAutoresizingMask:mask];
+   [[ctlWindow contentView] addSubview:b];
+   return RETAIN_COMPAT(b);
+}
+
+- (void)showControls:(id)sender
+{
+   (void)sender;
+   if (!wimp)
+      return;
+   if (!ctlWindow)
+   {
+      NSTableView *tv = nil;
+      NSView *cv;
+      NSScrollView *sv;
+      CGFloat top;
+      companion_controls_init(&ctl);
+      ctlWindow = [self makeTableWindow:msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_CORE_INPUT_REMAPPING_OPTIONS)
+         columns:[NSArray arrayWithObjects:@"Input", @"Mapped To", nil]
+         ids:[NSArray arrayWithObjects:@"clabel", @"cval", nil]
+         widths:[NSArray arrayWithObjects:[NSNumber numberWithDouble:200.0],
+            [NSNumber numberWithDouble:380.0], nil]
+         table:&tv
+         buttons:[NSArray array] actions:[NSArray array]];
+      ctlTable = tv;
+      [ctlWindow setContentSize:NSMakeSize(640, 480)];
+      cv  = [ctlWindow contentView];
+      sv  = [ctlTable enclosingScrollView];
+      top = [cv bounds].size.height;
+      [sv setFrame:NSMakeRect(0, 40, 640, top - 40 - 96)];
+      ctlPort      = [self ctlPopup:@selector(ctlPortChosen:)
+         frame:NSMakeRect(8, top - 32, 110, 24)];
+      ctlMappedLbl = [self ctlLabel:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_REMAP_PORT)
+         frame:NSMakeRect(126, top - 30, 110, 18)];
+      ctlMapped    = [self ctlPopup:@selector(ctlMappedChosen:)
+         frame:NSMakeRect(240, top - 32, 110, 24)];
+      ctlPage      = [self ctlButton:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SETTINGS_TAB)
+         action:@selector(ctlPageToggle:) frame:NSMakeRect(640 - 128, top - 32, 120, 24)
+         mask:NSViewMinYMargin | NSViewMinXMargin];
+      ctlDeviceLbl = [self ctlLabel:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_DEVICE_TYPE)
+         frame:NSMakeRect(8, top - 62, 110, 18)];
+      ctlDevice    = [self ctlPopup:@selector(ctlDeviceChosen:)
+         frame:NSMakeRect(122, top - 64, 200, 24)];
+      ctlAdcLbl    = [self ctlLabel:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_INPUT_ADC_TYPE)
+         frame:NSMakeRect(330, top - 62, 130, 18)];
+      ctlAdc       = [self ctlPopup:@selector(ctlAdcChosen:)
+         frame:NSMakeRect(464, top - 64, 168, 24)];
+      ctlTitle     = [self ctlLabel:"" frame:NSMakeRect(8, top - 90, 624, 18)];
+      [ctlTitle setAutoresizingMask:NSViewMinYMargin | NSViewWidthSizable];
+      ctlDetect    = [self ctlButton:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CONTROLS_DETECT)
+         action:@selector(ctlDetect:) frame:NSMakeRect(8, 8, 100, 24)
+         mask:NSViewMaxXMargin | NSViewMaxYMargin];
+      ctlClear     = [self ctlButton:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_CLEAR_SETTING)
+         action:@selector(ctlClear:) frame:NSMakeRect(116, 8, 100, 24)
+         mask:NSViewMaxXMargin | NSViewMaxYMargin];
+      ctlDefault   = [self ctlButton:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_BIND_DEFAULT)
+         action:@selector(ctlDefault:) frame:NSMakeRect(224, 8, 100, 24)
+         mask:NSViewMaxXMargin | NSViewMaxYMargin];
+      ctlManage    = [self ctlButton:msg_hash_to_str(MENU_ENUM_LABEL_VALUE_REMAP_FILE_MANAGER_LIST)
+         action:@selector(ctlManage:) frame:NSMakeRect(640 - 208, 8, 200, 24)
+         mask:NSViewMinXMargin | NSViewMaxYMargin];
+      [ctlTable setTarget:self];
+      [ctlTable setDoubleAction:@selector(ctlActivate:)];
+      [[ctlTable tableColumnWithIdentifier:@"cval"] setEditable:YES];
+      [self windowRowRestore:ctlWindow row:COMPANION_WINDOW_CONTROLS];
+      [ctlWindow setDelegate:(id)self];
+   }
+   ctl.built = false;
+   [self ctlRefresh];
+   [ctlWindow setAlphaValue:companion_core_quick_menu_opacity()];
+   [ctlWindow makeKeyAndOrderFront:nil];
+}
+
+- (void)ctlFillPopups
+{
+   char text[NAME_MAX_LENGTH];
+   unsigned i, mapped = companion_controls_mapped_port(&ctl);
+   unsigned remap     = companion_controls_remap_port(&ctl);
+   size_t n, types    = companion_controls_device_count(&ctl);
+   rarch_setting_t *adc;
+
+   [ctlPort removeAllItems];
+   for (i = 0; i < MAX_USERS; i++)
+   {
+      companion_controls_port_label(i, text, sizeof(text));
+      [ctlPort addItemWithTitle:BOXSTRING(text)];
+      [[ctlPort lastItem] setTag:(NSInteger)i];
+   }
+   [ctlPort selectItemAtIndex:(NSInteger)ctl.user];
+
+   [ctlMapped removeAllItems];
+   [ctlMapped addItemWithTitle:BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NONE))];
+   [[ctlMapped lastItem] setTag:MAX_USERS];
+   for (i = 0; i < MAX_USERS; i++)
+   {
+      companion_controls_port_label(i, text, sizeof(text));
+      [ctlMapped addItemWithTitle:BOXSTRING(text)];
+      [[ctlMapped lastItem] setTag:(NSInteger)i];
+   }
+   [ctlMapped selectItemAtIndex:remap >= MAX_USERS ? 0 : (NSInteger)remap + 1];
+
+   [ctlDevice removeAllItems];
+   if (mapped < MAX_USERS)
+   {
+      for (n = 0; n < types; n++)
+      {
+         unsigned device;
+         bool current;
+         if (!companion_controls_device(&ctl, n, &device, text,
+                  sizeof(text), &current))
+            break;
+         /* titles can repeat: an item each regardless */
+         [ctlDevice addItemWithTitle:@""];
+         [[ctlDevice lastItem] setTitle:BOXSTRING(text)];
+         [[ctlDevice lastItem] setTag:(NSInteger)device];
+         if (current)
+            [ctlDevice selectItem:[ctlDevice lastItem]];
+      }
+      [ctlDevice setEnabled:YES];
+   }
+   else
+   {
+      [ctlDevice addItemWithTitle:BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NONE))];
+      [ctlDevice setEnabled:NO];
+   }
+
+   [ctlAdc removeAllItems];
+   adc = companion_controls_adc_setting(&ctl);
+   [ctlAdc setHidden:adc ? NO : YES];
+   [ctlAdcLbl setHidden:adc ? NO : YES];
+   if (adc)
+   {
+      unsigned cur = (unsigned)companion_msetting_get(adc);
+      n = companion_msetting_choice_count(adc);
+      for (i = 0; i < n; i++)
+      {
+         unsigned value;
+         if (!companion_msetting_choice(adc, i, &value, text, sizeof(text)))
+            break;
+         [ctlAdc addItemWithTitle:@""];
+         [[ctlAdc lastItem] setTitle:BOXSTRING(text)];
+         [[ctlAdc lastItem] setTag:(NSInteger)value];
+         if (value == cur)
+            [ctlAdc selectItem:[ctlAdc lastItem]];
+      }
+   }
+}
+
+/* The settings page's rows: a group's title, then its settings */
+- (void)ctlBuildSettings
+{
+   static const enum msg_hash_enums titles[3] = {
+      MENU_ENUM_LABEL_VALUE_INPUT_TURBO_FIRE_SETTINGS,
+      MENU_ENUM_LABEL_VALUE_INPUT_HAPTIC_FEEDBACK_SETTINGS,
+      MENU_ENUM_LABEL_VALUE_QT_CONTROLS_ANALOG
+   };
+   unsigned g;
+   ctlRows = 0;
+   for (g = 0; g < 3; g++)
+   {
+      rarch_setting_t *list[COMPANION_CONTROLS_SETTINGS_MAX];
+      size_t i, n = companion_controls_settings(
+            (enum companion_controls_group)g, list, ARRAY_SIZE(list));
+      if (!n || ctlRows >= CC_CTL_ROWS_MAX)
+         continue;
+      ctlSetting[ctlRows]  = NULL;
+      ctlHeading[ctlRows++] = titles[g];
+      for (i = 0; i < n && ctlRows < CC_CTL_ROWS_MAX; i++)
+      {
+         ctlSetting[ctlRows]  = list[i];
+         ctlHeading[ctlRows++] = (enum msg_hash_enums)0;
+      }
+   }
+}
+
+- (void)ctlRefresh
+{
+   char core[NAME_MAX_LENGTH], who[NAME_MAX_LENGTH + 64];
+   BOOL page = ctl.settings_page ? YES : NO;
+   if (!ctlWindow)
+      return;
+   if (page)
+      [self ctlBuildSettings];
+   else if (companion_controls_stale(&ctl))
+   {
+      [self ctlFillPopups];
+      companion_controls_mark_built(&ctl);
+   }
+   companion_controls_title(&ctl, core, sizeof(core), who, sizeof(who));
+   [ctlTitle setStringValue:page ? @"" : [NSString stringWithFormat:@"%@  %@",
+      BOXSTRING(core), BOXSTRING(who)]];
+   [ctlPort setHidden:page];
+   [ctlMapped setHidden:page];
+   [ctlMappedLbl setHidden:page];
+   [ctlDevice setHidden:page];
+   [ctlDeviceLbl setHidden:page];
+   [ctlAdc setHidden:page || !companion_controls_adc_setting(&ctl)];
+   [ctlAdcLbl setHidden:page || !companion_controls_adc_setting(&ctl)];
+   [ctlDetect setHidden:page];
+   [ctlClear setHidden:page];
+   [ctlManage setHidden:page
+      || !companion_core_actions_build(wimp->core, COMPANION_ACTIONS_REMAPS)];
+   [ctlDefault setTitle:BOXSTRING(msg_hash_to_str(page
+            ? MENU_ENUM_LABEL_VALUE_QT_RESET
+            : MENU_ENUM_LABEL_VALUE_QT_BIND_DEFAULT))];
+   [ctlPage setTitle:BOXSTRING(msg_hash_to_str(page
+            ? MENU_ENUM_LABEL_VALUE_BASIC_MENU_CONTROLS_BACK
+            : MENU_ENUM_LABEL_VALUE_SETTINGS_TAB))];
+   [ctlTable reloadData];
+}
+
+/* Once a frame while a button is being looked for */
+- (void)controlsIterate
+{
+   if (     ctlWindow && ctl.detecting
+         && companion_controls_detect_iterate(&ctl))
+      [ctlTable reloadData];
+}
+
+- (void)ctlPortChosen:(id)sender
+{
+   companion_controls_detect_stop(&ctl);
+   ctl.user  = (unsigned)[[sender selectedItem] tag];
+   ctl.built = false;
+   [self ctlRefresh];
+}
+
+- (void)ctlMappedChosen:(id)sender
+{
+   companion_controls_detect_stop(&ctl);
+   companion_controls_set_remap_port(&ctl, (unsigned)[[sender selectedItem] tag]);
+   ctl.built = false;
+   [self ctlRefresh];
+}
+
+- (void)ctlDeviceChosen:(id)sender
+{
+   companion_controls_detect_stop(&ctl);
+   companion_controls_set_device(&ctl, (unsigned)[[sender selectedItem] tag]);
+   ctl.built = false;
+   [self ctlRefresh];
+}
+
+- (void)ctlAdcChosen:(id)sender
+{
+   rarch_setting_t *adc = companion_controls_adc_setting(&ctl);
+   if (adc)
+      companion_msetting_set(adc, (double)[[sender selectedItem] tag]);
+}
+
+- (void)ctlPageToggle:(id)sender
+{
+   (void)sender;
+   companion_controls_detect_stop(&ctl);
+   ctl.settings_page = !ctl.settings_page;
+   ctl.built         = false;
+   [self ctlRefresh];
+}
+
+- (void)ctlManage:(id)sender
+{
+   [self actionsPopup:COMPANION_ACTIONS_REMAPS sender:sender extra:nil];
+}
+
+- (BOOL)ctlInputRow:(NSInteger)row into:(companion_controls_row_t*)dst
+{
+   return row >= 0 && !ctl.settings_page
+      && companion_controls_row(&ctl, (size_t)row, dst);
+}
+
+- (rarch_setting_t*)ctlSettingRow:(NSInteger)row
+{
+   return (ctl.settings_page && row >= 0 && (size_t)row < ctlRows)
+      ? ctlSetting[row] : NULL;
+}
+
+- (void)ctlDetect:(id)sender
+{
+   companion_controls_row_t r;
+   (void)sender;
+   if ([self ctlInputRow:[self actionRowIn:ctlTable] into:&r])
+   {
+      companion_controls_detect_start(&ctl, r.descriptor, r.keyboard);
+      [ctlTable reloadData];
+   }
+}
+
+- (void)ctlClear:(id)sender
+{
+   companion_controls_row_t r;
+   (void)sender;
+   if ([self ctlInputRow:[self actionRowIn:ctlTable] into:&r])
+   {
+      companion_controls_detect_stop(&ctl);
+      companion_controls_clear(&ctl, r.descriptor, r.keyboard);
+      [ctlTable reloadData];
+   }
+}
+
+/* Default on the inputs page, Reset on the settings page */
+- (void)ctlDefault:(id)sender
+{
+   companion_controls_row_t r;
+   NSInteger row = [self actionRowIn:ctlTable];
+   rarch_setting_t *setting;
+   (void)sender;
+   if ((setting = [self ctlSettingRow:row]))
+      companion_msetting_reset(setting);
+   else if ([self ctlInputRow:row into:&r] && r.has_default)
+   {
+      companion_controls_detect_stop(&ctl);
+      companion_controls_set_default(&ctl, r.descriptor);
+   }
+   [ctlTable reloadData];
+}
+
+- (void)ctlActivate:(id)sender
+{
+   NSInteger row = [ctlTable clickedRow];
+   rarch_setting_t *setting;
+   (void)sender;
+   if (row < 0)
+      return;
+   if (!ctl.settings_page)
+   {
+      [self ctlDetect:nil];
+      return;
+   }
+   if (!(setting = [self ctlSettingRow:row]))
+      return;
+   switch (companion_msetting_kind(setting))
+   {
+      case COMPANION_MSETTING_CHECK:
+         companion_msetting_set(setting,
+               companion_msetting_get(setting) != 0.0 ? 0.0 : 1.0);
+         break;
+      case COMPANION_MSETTING_COMBO:
+         {
+            char text[NAME_MAX_LENGTH];
+            unsigned value = 0, first = 0, cur = (unsigned)companion_msetting_get(setting);
+            size_t i, n = companion_msetting_choice_count(setting);
+            bool take = false;
+            for (i = 0; i < n; i++)
+            {
+               if (!companion_msetting_choice(setting, i, &value, text, sizeof(text)))
+                  break;
+               if (!i)
+                  first = value;
+               if (take)
+                  break;
+               take = value == cur;
+            }
+            companion_msetting_set(setting,
+                  (double)(take && i < n ? value : first));
+         }
+         break;
+      default:
+         [ctlTable editColumn:1 row:row withEvent:nil select:YES];
+         return;
+   }
+   [ctlTable reloadData];
+}
+
+- (NSInteger)ctlRowCount
+{
+   if (ctl.settings_page)
+      return (NSInteger)ctlRows;
+   if (companion_controls_kind(&ctl) == COMPANION_CONTROLS_NONE)
+      return 1;
+   return (NSInteger)companion_controls_row_count(&ctl);
+}
+
+- (id)ctlValueAt:(NSInteger)row column:(NSString*)cid
+{
+   static char text[COMPANION_CONTROLS_BIND_LEN];
+   BOOL value = [cid isEqualToString:@"cval"];
+   if (ctl.settings_page)
+   {
+      rarch_setting_t *setting = [self ctlSettingRow:row];
+      double v, min, max, step;
+      unsigned decimals;
+      if (!setting)
+         return (row >= 0 && (size_t)row < ctlRows && !value)
+            ? BOXSTRING(msg_hash_to_str(ctlHeading[row])) : @"";
+      if (!value)
+         return [NSString stringWithFormat:@"    %@", BOXSTRING(
+               setting->short_description ? setting->short_description : "")];
+      v = companion_msetting_get(setting);
+      switch (companion_msetting_kind(setting))
+      {
+         case COMPANION_MSETTING_CHECK:
+            return v != 0.0 ? @"On" : @"Off";
+         case COMPANION_MSETTING_COMBO:
+            {
+               unsigned c;
+               size_t i, n = companion_msetting_choice_count(setting);
+               for (i = 0; i < n; i++)
+                  if (     companion_msetting_choice(setting, i, &c, text, sizeof(text))
+                        && c == (unsigned)v)
+                     return BOXSTRING(text);
+            }
+            break;
+         default:
+            break;
+      }
+      companion_msetting_range(setting, &min, &max, &step, &decimals);
+      snprintf(text, sizeof(text), "%.*f", (int)decimals, v);
+      return BOXSTRING(text);
+   }
+   if (companion_controls_kind(&ctl) == COMPANION_CONTROLS_NONE)
+      return value ? @"" : BOXSTRING(msg_hash_to_str(
+               MENU_ENUM_LABEL_VALUE_QT_CONTROLS_NO_MAPPING));
+   {
+      companion_controls_row_t r;
+      if (![self ctlInputRow:row into:&r])
+         return @"";
+      if (!value)
+         return BOXSTRING(r.label);
+      if (     ctl.detecting && ctl.detect_descriptor == r.descriptor
+            && ctl.detect_keyboard == r.keyboard)
+         return BOXSTRING(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CONTROLS_DETECT));
+      return BOXSTRING(r.mapped);
+   }
+}
+
+- (void)ctlSetValue:(id)obj row:(NSInteger)row
+{
+   rarch_setting_t *setting = [self ctlSettingRow:row];
+   double v, min, max, step;
+   unsigned decimals;
+   if (!setting)
+      return;
+   companion_msetting_range(setting, &min, &max, &step, &decimals);
+   v = [[obj description] doubleValue];
+   if (v < min) v = min;
+   if (v > max) v = max;
+   companion_msetting_set(setting, v);
+   [ctlTable reloadData];
+}
+
+- (BOOL)ctlEditable:(NSInteger)row
+{
+   rarch_setting_t *setting = [self ctlSettingRow:row];
+   switch (companion_msetting_kind(setting))
+   {
+      case COMPANION_MSETTING_SPIN:
+      case COMPANION_MSETTING_FLOAT:
+      case COMPANION_MSETTING_SLIDER:
+         return YES;
+      default:
+         break;
+   }
+   return NO;
 }
 
 /* --- Window cycle (companion_core_cycle_*) --- */
@@ -4756,6 +5373,8 @@ static const char *cc_thumb_subdir(int t)
       return COMPANION_CYCLE_CORE_OPTIONS;
    if (win == shpWindow)
       return COMPANION_CYCLE_SHADERS;
+   if (win == ctlWindow)
+      return COMPANION_CYCLE_CONTROLS;
    return COMPANION_CYCLE_INACTIVE;
 }
 
@@ -4766,13 +5385,13 @@ static const char *cc_thumb_subdir(int t)
       case COMPANION_CYCLE_MAIN:         return window;
       case COMPANION_CYCLE_CORE_OPTIONS: return optsWindow;
       case COMPANION_CYCLE_SHADERS:      return shpWindow;
+      case COMPANION_CYCLE_CONTROLS:     return ctlWindow;
       default:                           break;
    }
    return nil;
 }
 
-/* A toggle press; NO with the cycle off (the plain toggle then). No
- * Controls window here: the cycle passes over it. */
+/* A toggle press; NO with the cycle off (the plain toggle then) */
 - (BOOL)cycleStep:(BOOL)fromRetroArch
 {
    enum companion_cycle_window show, hide;
@@ -4780,10 +5399,16 @@ static const char *cc_thumb_subdir(int t)
    if (!wimp || !companion_core_cycle_step(wimp->core, fromRetroArch ? true : false,
             COMPANION_CYCLE_MASK(COMPANION_CYCLE_MAIN)
           | COMPANION_CYCLE_MASK(COMPANION_CYCLE_CORE_OPTIONS)
+          | COMPANION_CYCLE_MASK(COMPANION_CYCLE_CONTROLS)
           | COMPANION_CYCLE_MASK(COMPANION_CYCLE_SHADERS), &show, &hide))
       return NO;
    switch (show)
    {
+      case COMPANION_CYCLE_CONTROLS:
+         [self showControls:nil];
+         if ([window isVisible])
+            [window orderBack:nil]; /* orderBack: would show it */
+         break;
       case COMPANION_CYCLE_CORE_OPTIONS:
          [self showCoreOptions:nil];
          if ([window isVisible])
@@ -4863,6 +5488,8 @@ static const char *cc_thumb_subdir(int t)
       [optsWindow setAlphaValue:opacity];
    if (shpWindow)
       [shpWindow setAlphaValue:opacity];
+   if (ctlWindow)
+      [ctlWindow setAlphaValue:opacity];
 }
 
 - (void)shaderApply:(id)sender
@@ -4870,6 +5497,54 @@ static const char *cc_thumb_subdir(int t)
    if (wimp)
       companion_core_shader_apply(wimp->core);
    [shpTable reloadData];
+}
+
+- (void)shaderResetPass:(id)sender
+{
+   NSInteger row = [self actionRowIn:shpTable];
+   int pass      = -1;
+   if (!wimp)
+      return;
+   if ([sender tag] == 0)
+   {
+      if (row < 0 || (pass = companion_core_shader_param_pass(wimp->core,
+                  (size_t)row)) < 0)
+         return;
+   }
+   companion_core_shader_param_reset_pass(wimp->core, pass);
+   [shpTable reloadData];
+}
+
+/* A check box parameter toggles; the others are edited in place */
+- (void)shaderActivate:(id)sender
+{
+   NSInteger row = [shpTable clickedRow];
+   float mn = 0, mx = 0;
+   (void)sender;
+   if (     !wimp || row < 0
+         || companion_core_shader_param_kind(wimp->core, (size_t)row)
+            != COMPANION_SHADER_PARAM_CHECK
+         || !companion_core_shader_param_range(wimp->core, (size_t)row,
+            &mn, &mx, NULL, NULL))
+      return;
+   companion_core_shader_param_set(wimp->core, (size_t)row,
+         companion_core_shader_param_current(wimp->core, (size_t)row) != mn
+         ? mn : mx);
+   [shpTable reloadData];
+}
+
+- (BOOL)tableView:(NSTableView*)tv shouldEditTableColumn:(NSTableColumn*)col
+      row:(NSInteger)row
+{
+   enum companion_shader_param_kind kind;
+   (void)col;
+   if (tv == ctlTable)
+      return [self ctlEditable:row];
+   if (tv != shpTable || !wimp || row < 0)
+      return YES;
+   kind = companion_core_shader_param_kind(wimp->core, (size_t)row);
+   return kind != COMPANION_SHADER_PARAM_HEADING
+      && kind != COMPANION_SHADER_PARAM_CHECK;
 }
 
 - (void)shaderReset:(id)sender
@@ -4883,6 +5558,8 @@ static const char *cc_thumb_subdir(int t)
 /* Editing the Value column of the shader table sets the parameter. */
 - (void)tableView:(NSTableView*)tv setObjectValue:(id)obj forTableColumn:(NSTableColumn*)col row:(NSInteger)row
 {
+   if (tv == ctlTable && wimp && [[col identifier] isEqualToString:@"cval"])
+      [self ctlSetValue:obj row:row];
    if (tv == shpTable && wimp && [[col identifier] isEqualToString:@"pval"])
    {
       float mn = 0, mx = 0;
@@ -4966,7 +5643,10 @@ static const char *cc_thumb_subdir(int t)
    (void)sender;
    if (wimp && row >= 0
          && companion_core_setting_row_reset(wimp->core, (size_t)row))
+   {
       [setTable reloadData];
+      [self applyTheme];
+   }
 }
 
 - (void)settingActivate:(id)sender
@@ -5000,17 +5680,28 @@ static const char *cc_thumb_subdir(int t)
    [setTable reloadData];
 }
 
-/* Qt's dark theme setting, honoured on 10.14+: the companion's windows
- * take the dark appearance; "System default" follows the system. */
+/* The shared theme setting, honoured on 10.14+: every companion window
+ * takes the dark appearance; "System default" (nil) follows the system. */
 - (void)applyTheme
 {
 #if defined(MAC_OS_X_VERSION_MAX_ALLOWED) && MAC_OS_X_VERSION_MAX_ALLOWED >= 101400 && !defined(GNUSTEP)
-   unsigned theme = config_get_ptr()->uints.desktop_menu_theme;
    NSAppearance *ap = nil;
-   if (theme == 1 && [NSAppearance respondsToSelector:@selector(appearanceNamed:)])
+   NSWindow *wins[6 + COMPANION_DOCK_COUNT];
+   size_t i, n = 0;
+   if (     companion_theme_is_dark(config_get_ptr()->uints.desktop_menu_theme, false)
+         && [NSAppearance respondsToSelector:@selector(appearanceNamed:)])
       ap = [NSAppearance appearanceNamed:@"NSAppearanceNameDarkAqua"];
-   if ([window respondsToSelector:@selector(setAppearance:)])
-      [window performSelector:@selector(setAppearance:) withObject:ap];
+   wins[n++] = window;
+   wins[n++] = optsWindow;
+   wins[n++] = shpWindow;
+   wins[n++] = setWindow;
+   wins[n++] = scWindow;
+   wins[n++] = ctlWindow;
+   for (i = 0; i < COMPANION_DOCK_COUNT; i++)
+      wins[n++] = floats[i];
+   for (i = 0; i < n; i++)
+      if (wins[i] && [wins[i] respondsToSelector:@selector(setAppearance:)])
+         [wins[i] performSelector:@selector(setAppearance:) withObject:ap];
 #endif
 }
 
@@ -5429,6 +6120,7 @@ static void ui_companion_cocoa_wimp_iterate(void *data)
    if (w->controller)
    {
       [CC_CTRL(w) iconTick];
+      [CC_CTRL(w) controlsIterate];
       [CC_CTRL(w) infoFollowCore];
       [CC_CTRL(w) updateQuickMenuOpacity];
    }
@@ -5449,6 +6141,13 @@ static void ui_companion_cocoa_wimp_event_command(void *data,
       case CMD_EVENT_MENU_SAVE_CURRENT_CONFIG:
          [CC_CTRL(w) dockStore];
          [CC_CTRL(w) geometryStore];
+         break;
+      /* the shader changed, here or in the menu: as Qt's dialog; on the
+       * next pass, not inside the edit that caused it */
+      case CMD_EVENT_SHADERS_APPLY_CHANGES:
+      case CMD_EVENT_SHADER_PRESET_LOADED:
+         [CC_CTRL(w) performSelector:@selector(shaderChanged:)
+            withObject:nil afterDelay:0];
          break;
       default:
          break;

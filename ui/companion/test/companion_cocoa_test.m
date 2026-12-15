@@ -334,7 +334,8 @@ int main(int argc, char **argv)
    }
 
    /* The toggle hotkey's window cycle (companion_core_cycle_*): main,
-    * Core Options, Shader Parameters (no Controls window here), main.
+    * Core Options, Shader Parameters (Controls only with a core
+    * running, and none is here), main.
     * Each step shows the next window before the last goes out. */
    {
       NSWindow *opts, *shp;
@@ -373,6 +374,62 @@ int main(int argc, char **argv)
       [ctrl performSelector:@selector(settingResetToDefault:) withObject:nil];
       CHECK(!test_settings.bools.desktop_menu_toggle_cycle, "Reset to Default resets the row");
       [[ctrl valueForKey:@"setWindow"] orderOut:nil];
+   }
+
+   /* Controls: the rows of the pad, Default, Clear, a button pressed to
+    * set one (through the iterate), then the settings page */
+   {
+      extern uint32_t stub_held;
+      rarch_system_info_t *sys = &runloop_state_get_ptr()->system;
+      NSTableView *ct;
+      NSTableColumn *vc;
+      NSWindow *cw;
+      NSString *before, *after;
+      unsigned k;
+      for (k = 0; k < RARCH_CUSTOM_BIND_LIST_END; k++)
+         test_settings.uints.input_remap_ids[0][k] = RARCH_UNMAPPED;
+      test_settings.uints.input_libretro_device[0] = RETRO_DEVICE_JOYPAD;
+      test_settings.uints.input_remap_ports[0]     = 0;
+      memset(sys->input_desc_btn, 0, sizeof(sys->input_desc_btn));
+      sys->input_desc_btn[0][RETRO_DEVICE_ID_JOYPAD_B] = "Jump";
+      sys->input_desc_btn[0][RETRO_DEVICE_ID_JOYPAD_A] = "Shoot";
+      [ctrl performSelector:@selector(showControls:) withObject:nil];
+      pump(data, 100);
+      cw = [ctrl valueForKey:@"ctlWindow"];
+      ct = [ctrl valueForKey:@"ctlTable"];
+      vc = [ct tableColumnWithIdentifier:@"cval"];
+      CHECK(cw && [cw isVisible] && ct && [ct numberOfRows] == 2,
+            "Controls: a row for each of the 2 inputs (%ld)", (long)[ct numberOfRows]);
+      [ct selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+      before = [[ct dataSource] tableView:ct objectValueForTableColumn:vc row:0];
+      [ctrl performSelector:@selector(ctlDefault:) withObject:nil];
+      after  = [[ct dataSource] tableView:ct objectValueForTableColumn:vc row:0];
+      CHECK(![before isEqualToString:after] && [after hasPrefix:@"Btn"],
+            "Controls: Default maps the pad's input (%s -> %s)",
+            [before UTF8String], [after UTF8String]);
+      [ctrl performSelector:@selector(ctlClear:) withObject:nil];
+      after  = [[ct dataSource] tableView:ct objectValueForTableColumn:vc row:0];
+      CHECK([before isEqualToString:after], "Controls: Clear unmaps it (%s)", [after UTF8String]);
+      stub_held = 0;
+      [ctrl performSelector:@selector(ctlDetect:) withObject:nil];
+      after  = [[ct dataSource] tableView:ct objectValueForTableColumn:vc row:0];
+      CHECK(![before isEqualToString:after], "Controls: Detect waits for a button (%s)",
+            [after UTF8String]);
+      pump(data, 20);
+      stub_held = 1u << RETRO_DEVICE_ID_JOYPAD_Y;
+      pump(data, 20);
+      stub_held = 0;
+      pump(data, 20);
+      CHECK(test_settings.uints.input_remap_ids[0][RETRO_DEVICE_ID_JOYPAD_Y]
+               == RETRO_DEVICE_ID_JOYPAD_B,
+            "Controls: the button pressed and let go gives the input");
+      [ctrl performSelector:@selector(ctlPageToggle:) withObject:nil];
+      CHECK([ct numberOfRows] > 0
+            && [[[ct dataSource] tableView:ct objectValueForTableColumn:vc row:0] length] == 0,
+            "Controls: the settings page lists a group, then its settings (%ld rows)",
+            (long)[ct numberOfRows]);
+      [ctrl performSelector:@selector(ctlPageToggle:) withObject:nil];
+      [cw orderOut:nil];
    }
 
    /* Playlist lands through iterate */
@@ -754,6 +811,25 @@ int main(int argc, char **argv)
       [st selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
       [ctrl performSelector:NSSelectorFromString(@"shaderReset:") withObject:nil];
       CHECK(companion_core_shader_param_current(peek->core, 0) == 0.5f, "Reset restores the initial value");
+      {
+         /* the shared title, and Reset Pass from the row's menu */
+         char title[PATH_MAX_LENGTH];
+         NSMenu *m = [st menu];
+         companion_core_shader_title(peek->core, title, sizeof(title));
+         CHECK([[sw title] isEqualToString:BOXSTRING(title)],
+               "the window has the shared title (%s)", [[sw title] UTF8String]);
+         CHECK(m && [m numberOfItems] == 2, "Reset Pass and Reset All Passes on right-click");
+         companion_core_shader_param_set(peek->core, 0, 0.25f);
+         if (m)
+            [ctrl performSelector:@selector(shaderResetPass:) withObject:[m itemAtIndex:0]];
+         CHECK(companion_core_shader_param_current(peek->core, 0) == 0.5f,
+               "Reset Pass restores the row's pass");
+      }
+      /* the menu changed the shader while the window is up: it follows */
+      [sw setTitle:@""];
+      ui_companion_wimp_cocoa.event_command(data, CMD_EVENT_SHADER_PRESET_LOADED);
+      pump(data, 20);
+      CHECK([[sw title] length] > 0, "a shader loaded elsewhere refreshes the window");
       [sw orderOut:nil];
       core_option_manager_free(test_runloop.core_options);
       test_runloop.core_options = NULL;
@@ -1231,7 +1307,7 @@ int main(int argc, char **argv)
                      "Closed Docks shows it again (%s)", test_settings.arrays.desktop_menu_dock_title);
             }
             /* Shortcuts (the shared table): a button per window and
-             * dock but Controls, which has no window here; a dock's
+             * dock; a dock's
              * button only while that dock is closed, and it reopens
              * it; Remove and Add to Shortcuts go through the shared
              * rows. */
@@ -1247,8 +1323,8 @@ int main(int argc, char **argv)
                for (j = 0; j < n; j++)
                   if ((size_t)[(NSButton*)sv[j] tag] == ti)
                      tb = (NSButton*)sv[j];
-               CHECK(n == COMPANION_SHORTCUT_COUNT - 1 && tb,
-                     "Shortcuts: %d buttons, no Controls", n);
+               CHECK(n == COMPANION_SHORTCUT_COUNT && tb,
+                     "Shortcuts: %d buttons, Controls among them", n);
                CHECK(tb && [tb isHidden], "Shortcuts: an open dock's button is hidden");
                [c2 showPane:4 shown:NO];
                pump(d2, 20);
