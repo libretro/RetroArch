@@ -690,6 +690,7 @@ typedef struct
 #ifdef HAVE_TEMPORAL_UPSCALER
    d3d12_upscaler_t *ngx;
    d3d12_upscaler_image_t ngx_out;
+   unsigned ngx_in_dims;
 #endif
    /* The threaded wrapper's hardware ring: a copy of the core's texture
     * per slot, captured on the core's thread with this list and
@@ -754,6 +755,9 @@ typedef struct
    struct
    {
       video_views_chains_t      chains;
+      /* Scaled views for an upscaled frame (&views.scaled), or NULL. */
+      const video_views_map_t  *map;
+      video_views_map_t         scaled;
       /* Screens' own chains, and each slot's template, which its load
        * built and the views drawn through its file are cloned from */
       video_views_own_t         own;
@@ -8037,9 +8041,18 @@ static void d3d12_upscale_input(d3d12_video_t *d3d12,
    unsigned out_dims = d3d12->vp.dims;
    video_upscaler_set_output(out_dims);
    if (frame != RETRO_HW_FRAME_BUFFER_VALID)
+   {
+      if (VIDEO_SCALE_W(*dims) && VIDEO_SCALE_H(*dims))
+      {
+         d3d12->ngx_out.texture = NULL;
+         d3d12->ngx_in_dims     = 0;
+      }
       return;
+   }
    if (d3d12->hw_render_texture)
    {
+      if (!VIDEO_SCALE_W(*dims) || !VIDEO_SCALE_H(*dims))
+         return;
       color.texture = d3d12->hw_render_texture;
       color.format  = d3d12->hw_render_texture_format;
       color.state   = D3D12_RESOURCE_STATE_COPY_SOURCE;
@@ -8048,8 +8061,10 @@ static void d3d12_upscale_input(d3d12_video_t *d3d12,
                video_upscaler_mode(out_dims), out_dims, &d3d12->ngx_out))
       {
          d3d12->ngx_out.texture = NULL;
+         d3d12->ngx_in_dims     = 0;
          return;
       }
+      d3d12->ngx_in_dims = color.dims;
    }
    else if (!d3d12->ngx_out.texture)
       return;
@@ -10756,7 +10771,9 @@ static void d3d12_views_draw_direct(d3d12_video_t *d3d12,
    D3D12_GPU_VIRTUAL_ADDRESS cb;
    float rect[4], clamp[4];
    D3D12GraphicsCommandList cmd     = d3d12->queue.cmd;
-   const struct retro_video_view *v = &d->video_info->views.views[view];
+   const video_views_map_t *map     = d3d12->views.map
+      ? d3d12->views.map : &d->video_info->views;
+   const struct retro_video_view *v = &map->views[view];
    float tw = (float)VIDEO_SCALE_W(d->src_dims);
    float th = (float)VIDEO_SCALE_H(d->src_dims);
 
@@ -11528,11 +11545,26 @@ static bool d3d12_views_setup(d3d12_video_t *d3d12,
 {
    unsigned i;
    bool views;
+   const video_views_map_t *map       = &video_info->views;
    unsigned chained                   = 0;
    const video_views_layout_t *layout = &video_info->views_layout;
    bool offscreen = video_info->views.num_views && layout->offscreen;
    bool stock     = !video_info->shader_active
       || !d3d12->filter.shader_preset || !d3d12->filter.shader_preset->passes;
+
+   d3d12->views.map = NULL;
+#ifdef HAVE_TEMPORAL_UPSCALER
+   if (     video_info->views.num_views
+         && d3d12->ngx_in_dims
+         && d3d12->ngx_out.texture
+         && d3d12->views.frame_dims == d3d12->ngx_out.dims)
+   {
+      video_views_snapshot(&video_info->views, d3d12->ngx_in_dims,
+            d3d12->ngx_out.dims, &d3d12->views.scaled);
+      d3d12->views.map = &d3d12->views.scaled;
+      map              = d3d12->views.map;
+   }
+#endif
 
    /* The frame's slot's constants, from its first */
    d3d12->views.cb_next = d3d12->queue.slot * D3D12_VIEWS_CB_SLOTS;
@@ -11548,7 +11580,7 @@ static bool d3d12_views_setup(d3d12_video_t *d3d12,
    }
    /* Without a preset every view is drawn from the frame alike */
    hdr = hdr && !stock;
-   views = video_info->views.num_views
+   views = map->num_views
       && d3d12_views_allowed(d3d12)
       && !(hdr && ((video_info->views.unshaded | video_info->views.own)
             & ~(video_info->views.left_out | video_info->views.blank)))
@@ -11565,13 +11597,13 @@ static bool d3d12_views_setup(d3d12_video_t *d3d12,
    /* A rolling scanline is drawn by the frame's own draw. */
    views = views
       && !(video_info->shader_subframes > 1 && video_info->scan_subframes)
-      && video_views_fit_frame(&video_info->views,
+      && video_views_fit_frame(map,
             d3d12->views.frame_dims);
    if (views && !stock)
       d3d12_views_build_chains(d3d12);
    views = views
       && d3d12_vv_pick_chains(d3d12, &d3d12->views.chains,
-            &video_info->views, layout, stock, *blend || !layout->offscreen,
+            map, layout, stock, *blend || !layout->offscreen,
             *blend ? layout->canvas_dims : video_info->dims, chains, rects,
             picks);
    *blend    = views && *blend;
@@ -11646,13 +11678,15 @@ static void d3d12_views_render(d3d12_video_t *d3d12,
    D3D12GraphicsCommandList cmd       = d3d12->queue.cmd;
    D3D12Resource src_res              = src->res;
    const struct d3d12_sw_src *sw      = src->sw;
+   const video_views_map_t *map       = d3d12->views.map
+      ? d3d12->views.map : &video_info->views;
    unsigned direct                    = src->direct;
 
-   for (i = 0; i < video_info->views.num_views; i++)
+   for (i = 0; i < map->num_views; i++)
    {
       copies[i] = chains[i] && !(direct & (1u << i))
          && d3d12_views_chain_frame(d3d12, chains[i],
-               &video_info->views.views[i], rects[i].dims, src_res,
+               &map->views[i], rects[i].dims, src_res,
                d3d12->views.src_dims, src->in_place, src->fresh);
       copy     |= copies[i];
    }
@@ -11660,9 +11694,9 @@ static void d3d12_views_render(d3d12_video_t *d3d12,
    if (copy && sw)
    {
       copy = false;
-      for (i = 0; i < video_info->views.num_views; i++)
+      for (i = 0; i < map->num_views; i++)
       {
-         const struct retro_video_view *v = &video_info->views.views[i];
+         const struct retro_video_view *v = &map->views[i];
          if (copies[i])
             d3d12_sw_upload(d3d12, &chains[i]->history[0], sw, v->x, v->y,
                   v->width, v->height);
@@ -11674,11 +11708,11 @@ static void d3d12_views_render(d3d12_video_t *d3d12,
       D3D12_RESOURCE_TRANSITION(cmd, src_res,
             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
             D3D12_RESOURCE_STATE_COPY_SOURCE);
-      for (i = 0; i < video_info->views.num_views; i++)
+      for (i = 0; i < map->num_views; i++)
       {
          D3D12_BOX box;
          D3D12_TEXTURE_COPY_LOCATION from, to;
-         const struct retro_video_view *v = &video_info->views.views[i];
+         const struct retro_video_view *v = &map->views[i];
          if (!copies[i])
             continue;
          box.left              = v->x;
@@ -12589,7 +12623,8 @@ static bool d3d12_window_record(d3d12_video_t *d3d12,
    if (!layout->offscreen)
       d3d12_vv_target_drop(d3d12, &win->canvas_target, &win->canvas);
    if (!d3d12_vv_pick_chains(d3d12, &d3d12->views.chains,
-            &video_info->views, layout, src->stock,
+            d3d12->views.map ? d3d12->views.map : &video_info->views,
+            layout, src->stock,
             blend || !layout->offscreen,
             blend ? layout->canvas_dims : dims, chains, rects, &win->picks))
       return false;

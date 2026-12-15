@@ -64,7 +64,8 @@ struct vk_texture { unsigned dims; };
 struct retro_video_view { unsigned x, y, width, height, screen, eye;
    float aspect_ratio; };
 typedef struct { unsigned pos, dims; } video_views_rect_t;
-typedef struct { struct { struct retro_video_view views[1]; } views; }
+typedef struct { struct retro_video_view views[1]; } video_views_map_t;
+typedef struct { video_views_map_t views; }
    video_frame_info_t;
 struct vk_vertex { float x, y; float tex_x, tex_y; uint64_t color; };
 struct vk_buffer_range { uint8_t *data; VkBuffer buffer;
@@ -128,6 +129,7 @@ typedef struct vk
    struct { unsigned hdr_stock, encoded; float hdr_stock_nits;
       VkPipeline stock_pipeline, blend_pipeline, fill_pipeline; bool target;
       unsigned alpha; bool fp16; unsigned image_drawn;
+      const video_views_map_t *map;
       struct vk_target_pass targets[VK_VIEWS_TARGETS]; } views;
    struct { struct vk_texture blank_texture; } display;
    struct { vulkan_hdr_uniform_t ubo_values; } hdr;
