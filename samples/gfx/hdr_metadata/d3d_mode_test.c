@@ -37,7 +37,22 @@ typedef struct
    bool shader_active;
    unsigned hdr_mode;
    struct { unsigned num_views; } views;
+   unsigned dims;
+   unsigned shader_subframes;
 } video_frame_info_t;
+
+typedef struct
+{
+   uintptr_t handle, view;
+   struct { uintptr_t ptr; } gpu_descriptor[1];
+   struct { unsigned Width, Height; } desc;
+} d3d11_texture_t;
+typedef d3d11_texture_t d3d12_texture_t;
+
+typedef struct
+{
+   float TopLeftX, TopLeftY, Width, Height;
+} d3d_viewport_t;
 
 typedef struct
 {
@@ -55,6 +70,8 @@ typedef struct
       enum glslang_format format;
       bool explicit_format;
    } semantics;
+   d3d11_texture_t rt;
+   unsigned rotation;
 } d3d_pass_t;
 
 static DXGI_FORMAT glslang_format_to_dxgi(enum glslang_format fmt)
@@ -89,6 +106,7 @@ typedef struct
    unsigned hdr_mode_latched;
    enum dxgi_swapchain_bit_depth chain_bit_depth;
    uintptr_t movie_texture;
+   struct { d3d_viewport_t viewport; } frame;
    struct
    {
       struct video_shader *shader_preset;
@@ -142,6 +160,7 @@ typedef struct
    unsigned flags;
    unsigned hdr_mode_latched;
    uintptr_t movie_texture;
+   struct { d3d_viewport_t viewport; } frame;
    struct
    {
       enum dxgi_swapchain_bit_depth bit_depth;
@@ -759,12 +778,94 @@ static void run_matrix(void)
    free(preset);
 }
 
+static void run_borrow_matrix(void)
+{
+   struct video_shader *preset = (struct video_shader*)calloc(1, sizeof(*preset));
+   unsigned lane;
+   if (!preset)
+   {
+      g_failures++;
+      return;
+   }
+   for (lane = 0; lane < 25; lane++)
+   {
+      d3d11_video_t d11;
+      d3d12_video_t d12;
+      video_frame_info_t info;
+      d3d11_texture_t other;
+      d3d11_texture_t *t11;
+      d3d12_texture_t *t12;
+      bool use_back_buffer = true;
+      bool expected = lane == 0 || lane == 20 || lane == 21;
+      memset(&d11, 0, sizeof(d11));
+      memset(&d12, 0, sizeof(d12));
+      memset(&info, 0, sizeof(info));
+      memset(&other, 0, sizeof(other));
+      preset->passes = 1;
+      d11.flags = D3D11_ST_FLAG_HDR_ENABLE;
+      d12.flags = D3D12_ST_FLAG_HDR_ENABLE;
+      d11.chain.shader_preset = d12.filter.shader_preset = preset;
+      t11 = &d11.chain.pass[0].rt;
+      t12 = &d12.filter.pass[0].rt;
+      t11->handle = t12->handle = 1;
+      t11->view = t12->gpu_descriptor[0].ptr = 1;
+      t11->desc.Width = t12->desc.Width = 640;
+      t11->desc.Height = t12->desc.Height = 480;
+      d11.frame.viewport.Width = d12.frame.viewport.Width = 640;
+      d11.frame.viewport.Height = d12.frame.viewport.Height = 480;
+      info.shader_active = true;
+      info.shader_subframes = 1;
+      info.dims = (640u << 16) | 480;
+      switch (lane)
+      {
+         case 1: d11.flags = d12.flags = 0; break;
+         case 2: info.shader_active = false; break;
+         case 3: d11.chain.shader_preset = d12.filter.shader_preset = NULL; break;
+         case 4: preset->passes = 0; break;
+         case 5: info.views.num_views = 1; break;
+         case 6: info.shader_subframes = 2; break;
+         case 7: d11.hdr.ubo_values.scanlines = d12.hdr.ubo_values.scanlines = 1; break;
+         case 8: t11 = t12 = NULL; break;
+         case 9: t11 = t12 = &other; break;
+         case 10: t11->handle = t12->handle = 0; break;
+         case 11: t11->view = t12->gpu_descriptor[0].ptr = 0; break;
+         case 12: t11->desc.Width = t12->desc.Width = 639; break;
+         case 13: t11->desc.Height = t12->desc.Height = 479; break;
+         case 14: d11.chain.pass[0].rotation = d12.filter.pass[0].rotation = 1; break;
+         case 15: d11.frame.viewport.TopLeftX = d12.frame.viewport.TopLeftX = 1; break;
+         case 16: d11.frame.viewport.TopLeftY = d12.frame.viewport.TopLeftY = 1; break;
+         case 17: d11.frame.viewport.Width = d12.frame.viewport.Width = 639; break;
+         case 18: d11.frame.viewport.Height = d12.frame.viewport.Height = 479; break;
+         case 19: use_back_buffer = false; break;
+         case 20: info.shader_subframes = 0; break;
+         case 21:
+            t11->desc.Height = t12->desc.Height = 384;
+            d11.frame.viewport.Height = d12.frame.viewport.Height = 384;
+            d11.frame.viewport.TopLeftY = d12.frame.viewport.TopLeftY = 48;
+            break;
+         case 22: d11.frame.viewport.TopLeftX = d12.frame.viewport.TopLeftX = -1; break;
+         case 23: d11.frame.viewport.TopLeftY = d12.frame.viewport.TopLeftY = -1; break;
+         case 24:
+            t11->desc.Width = t12->desc.Width = 639;
+            d11.frame.viewport.Width = d12.frame.viewport.Width = 639;
+            d11.frame.viewport.TopLeftX = d12.frame.viewport.TopLeftX = 0.5f;
+            break;
+      }
+      check_uint("d3d11", "borrow final shader output",
+            run_d3d11_borrow(&d11, t11, &info, use_back_buffer), expected);
+      check_uint("d3d12", "borrow final shader output",
+            run_d3d12_borrow(&d12, t12, &info, use_back_buffer), expected);
+   }
+   free(preset);
+}
+
 int main(void)
 {
    (void)&d3d11_hdr_output_mode;
    (void)&d3d12_hdr_output_mode;
    (void)&d3d12_views_format;
    run_matrix();
+   run_borrow_matrix();
    if (g_failures)
    {
       fprintf(stderr, "FAILED: %u D3D HDR mode check(s) failed\n", g_failures);

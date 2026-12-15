@@ -4494,6 +4494,31 @@ static DXGI_FORMAT d3d12_back_buffer_format(const d3d12_video_t *d3d12,
    return d3d12->chain.formats[d3d12->chain.bit_depth];
 }
 
+/* The chain owns this texture until the queued HDR draw has read it. */
+static bool d3d12_hdr_borrow_final(const d3d12_video_t *d3d12,
+      const d3d12_texture_t *texture, const video_frame_info_t *info)
+{
+   const struct video_shader *preset = d3d12->filter.shader_preset;
+   unsigned width = VIDEO_SCALE_W(info->dims);
+   unsigned height = VIDEO_SCALE_H(info->dims);
+   if (!(d3d12->flags & D3D12_ST_FLAG_HDR_ENABLE)
+         || !info->shader_active || !preset || !preset->passes
+         || info->views.num_views || info->shader_subframes > 1
+         || d3d12->hdr.ubo_values.scanlines != 0.0f)
+      return false;
+   return texture == &d3d12->filter.pass[preset->passes - 1].rt
+      && texture->handle && texture->gpu_descriptor[0].ptr
+      && texture->desc.Width == d3d12->frame.viewport.Width
+      && texture->desc.Height == d3d12->frame.viewport.Height
+      && d3d12->filter.pass[preset->passes - 1].rotation == 0
+      && d3d12->frame.viewport.TopLeftX >= 0.0f
+      && d3d12->frame.viewport.TopLeftY >= 0.0f
+      && d3d12->frame.viewport.TopLeftX + d3d12->frame.viewport.Width <= width
+      && d3d12->frame.viewport.TopLeftY + d3d12->frame.viewport.Height <= height
+      && d3d12->frame.viewport.TopLeftX == (unsigned)d3d12->frame.viewport.TopLeftX
+      && d3d12->frame.viewport.TopLeftY == (unsigned)d3d12->frame.viewport.TopLeftY;
+}
+
 static enum glslang_format d3d12_hdr_content_format(
       const d3d12_video_t *d3d12, bool shader_active, bool *linear_scrgb)
 {
@@ -12233,6 +12258,7 @@ static bool d3d12_gfx_frame_body(
    int shader_hdr_mode = video_info->shader_active
       ? video_shader_get_hdr_mode(d3d12->filter.shader_preset) : -1;
    bool video_hdr_enable          = video_info->hdr_mode > 0;
+   bool hdr_borrowed              = false;
    DXGI_FORMAT back_buffer_format = d3d12_back_buffer_format(
          d3d12, video_info->shader_active);
    /* Only use a back buffer when the shader's final pass format has LOWER
@@ -12917,6 +12943,13 @@ recording_resize_deferred:;
             one_subframe);
       texture = d3d12_chain_render(d3d12, &d3d12->filter,
             d3d12->hw_direct.current, rolling);
+#ifdef HAVE_DXGI_HDR
+      if (use_back_buffer && d3d12_hdr_borrow_final(d3d12, texture, video_info))
+      {
+         hdr_borrowed = true;
+         use_back_buffer = false;
+      }
+#endif
 
       if (d3d12->hw_direct.current)
          D3D12_RESOURCE_TRANSITION(
@@ -12938,8 +12971,8 @@ recording_resize_deferred:;
          cmd->lpVtbl->SetPipelineState(cmd, d3d12->pipes[VIDEO_SHADER_STOCK_NOBLEND_HDR]);
 
          {
-            d3d12->hdr.ubo_values.source_size.width   = width;
-            d3d12->hdr.ubo_values.source_size.height  = height;
+            d3d12->hdr.ubo_values.source_size.width   = hdr_borrowed ? texture->desc.Width : width;
+            d3d12->hdr.ubo_values.source_size.height  = hdr_borrowed ? texture->desc.Height : height;
 
             d3d12->hdr.ubo_values.output_size.width   = d3d12->filter.output_size.x;
             d3d12->hdr.ubo_values.output_size.height  = d3d12->filter.output_size.y;

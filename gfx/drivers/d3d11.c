@@ -1038,6 +1038,31 @@ static DXGI_FORMAT d3d11_back_buffer_format(d3d11_video_t *d3d11,
    return DXGI_FORMAT_R8G8B8A8_UNORM;
 }
 
+/* The chain owns this texture through the frame's final HDR draw. */
+static bool d3d11_hdr_borrow_final(const d3d11_video_t *d3d11,
+      const d3d11_texture_t *texture, const video_frame_info_t *info)
+{
+   const struct video_shader *preset = d3d11->chain.shader_preset;
+   unsigned width = VIDEO_SCALE_W(info->dims);
+   unsigned height = VIDEO_SCALE_H(info->dims);
+   if (!(d3d11->flags & D3D11_ST_FLAG_HDR_ENABLE)
+         || !info->shader_active || !preset || !preset->passes
+         || info->views.num_views || info->shader_subframes > 1
+         || d3d11->hdr.ubo_values.scanlines != 0.0f)
+      return false;
+   return texture == &d3d11->chain.pass[preset->passes - 1].rt
+      && texture->handle && texture->view
+      && texture->desc.Width == d3d11->frame.viewport.Width
+      && texture->desc.Height == d3d11->frame.viewport.Height
+      && d3d11->chain.pass[preset->passes - 1].rotation == 0
+      && d3d11->frame.viewport.TopLeftX >= 0.0f
+      && d3d11->frame.viewport.TopLeftY >= 0.0f
+      && d3d11->frame.viewport.TopLeftX + d3d11->frame.viewport.Width <= width
+      && d3d11->frame.viewport.TopLeftY + d3d11->frame.viewport.Height <= height
+      && d3d11->frame.viewport.TopLeftX == (unsigned)d3d11->frame.viewport.TopLeftX
+      && d3d11->frame.viewport.TopLeftY == (unsigned)d3d11->frame.viewport.TopLeftY;
+}
+
 static enum glslang_format d3d11_hdr_content_format(
       const d3d11_video_t *d3d11, bool shader_active, bool *linear_scrgb)
 {
@@ -9591,6 +9616,7 @@ static bool d3d11_gfx_frame_body(
    int shader_hdr_mode = video_info->shader_active
       ? video_shader_get_hdr_mode(d3d11->chain.shader_preset) : -1;
    bool video_hdr_enable          = video_info->hdr_mode > 0;
+   bool hdr_borrowed              = false;
    DXGI_FORMAT back_buffer_format = (video_info->shader_active
          && d3d11->chain.shader_preset && d3d11->chain.shader_preset->passes)
       ? glslang_format_to_dxgi(d3d11->chain.pass[d3d11->chain.shader_preset->passes - 1].semantics.format)
@@ -10177,6 +10203,13 @@ static bool d3d11_gfx_frame_body(
             one_subframe);
       texture = d3d11_chain_render(d3d11, &d3d11->chain,
             d3d11->hw_direct.view, rolling);
+#ifdef HAVE_DXGI_HDR
+      if (use_back_buffer && d3d11_hdr_borrow_final(d3d11, texture, video_info))
+      {
+         hdr_borrowed = true;
+         use_back_buffer = false;
+      }
+#endif
    }
 
 
@@ -10227,8 +10260,8 @@ static bool d3d11_gfx_frame_body(
          context->lpVtbl->GSSetShader(context, shader->gs, NULL, 0);
 
          {
-            d3d11->hdr.ubo_values.source_size.width   = width;
-            d3d11->hdr.ubo_values.source_size.height  = height;
+            d3d11->hdr.ubo_values.source_size.width   = hdr_borrowed ? texture->desc.Width : width;
+            d3d11->hdr.ubo_values.source_size.height  = hdr_borrowed ? texture->desc.Height : height;
 
             d3d11->hdr.ubo_values.output_size.width   = d3d11->chain.output_size.x;
             d3d11->hdr.ubo_values.output_size.height  = d3d11->chain.output_size.y;

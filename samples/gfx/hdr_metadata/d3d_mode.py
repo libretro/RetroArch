@@ -92,7 +92,23 @@ d12_views_fn = source_block(d3d12, "static unsigned d3d12_views_content(")
 d11_views_uses_active = "bool shader_active" in d11_views_fn[:d11_views_fn.index("{")]
 d12_views_uses_active = "bool shader_active" in d12_views_fn[:d12_views_fn.index("{")]
 
+def borrow_route(source, driver):
+    marker = "static bool " + driver + "_hdr_borrow_final("
+    helper = source_block(source, marker, required=False)
+    body = if_block_in_fn(
+        source, "static bool " + driver + "_gfx_frame_body(",
+        "if (use_back_buffer && " + driver + "_hdr_borrow_final("
+        + driver + ", texture, video_info))") if helper else ""
+    return (helper + "static bool run_" + driver + "_borrow("
+            + driver + "_video_t *" + driver + ", " + driver
+            + "_texture_t *texture, const video_frame_info_t *video_info,"
+            " bool use_back_buffer)\n{\n   bool hdr_borrowed = false;\n"
+            "   (void)" + driver + "; (void)texture; (void)video_info;\n"
+            + body + "\n   return hdr_borrowed && !use_back_buffer;\n}\n")
+
+
 d11_inc = "\n".join([
+    borrow_route(d3d11, "d3d11"),
     "#define D3D11_INIT_HDR10_BEFORE_SWAPCHAIN %d" % check_init_order(
         d3d11, "static void *d3d11_gfx_init(",
         "D3D11_ST_FLAG_SOURCE_HDR10", "d3d11_init_swapchain("),
@@ -156,6 +172,7 @@ d11_inc = "\n".join([
 ])
 
 d12_inc = "\n".join([
+    borrow_route(d3d12, "d3d12"),
     "#define D3D12_INIT_HDR10_BEFORE_UBO %d" % check_init_order(
         d3d12, "static void *d3d12_gfx_init(",
         "D3D12_ST_FLAG_SOURCE_HDR10", "d3d12_cb_write_all(d3d12->hdr.ubo,"),
@@ -174,7 +191,9 @@ d12_inc = "\n".join([
     + between_in_fn(
         d3d12, "static bool d3d12_gfx_frame_body(",
         "#ifdef HAVE_DXGI_HDR", "d3d12->views.hdr_target_format = back_buffer_format;")
-    + "\n   (void)video_hdr_enable;\n   return use_back_buffer;\n}\n",
+    + "\n   (void)video_hdr_enable;\n"
+    + ("   (void)hdr_borrowed;\n" if "bool hdr_borrowed" in d3d12 else "")
+    + "   return use_back_buffer;\n}\n",
     "static void run_d3d12_init_ubo(d3d12_video_t *d3d12)\n{\n"
     + between_in_fn(
         d3d12, "static void *d3d12_gfx_init(",
