@@ -7666,8 +7666,11 @@ bool runloop_event_init_core(
             sys_info->info.library_name,
             sizeof(video_st->screen_prefs.library_name));
 #ifdef HAVE_CONFIGFILE
-      config_load_video_screen_prefs(video_st->screen_prefs.library_name,
-            &video_st->screen_prefs, &video_st->screen_shaders);
+      if (config_load_video_screen_prefs(video_st->screen_prefs.library_name,
+               &video_st->screen_prefs, &video_st->screen_shaders))
+         video_screen_shaders_prepare(&video_st->screen_shaders,
+               video_st->screen_prefs.values, RETRO_VIDEO_SCREENS_MAX,
+               settings->paths.directory_video_shader);
 #endif
    }
 

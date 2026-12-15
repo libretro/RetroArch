@@ -8720,8 +8720,10 @@ static unsigned screens_shaders_frame(const video_screen_values_t *values,
       unsigned num_screens, unsigned types, bool shaders_on,
       video_views_map_t *map)
 {
+   video_screen_shaders_prepare(screens_shaders(), values, num_screens,
+         screens_preset_dir);
    return video_screen_shaders_frame(screens_shaders(), values, num_screens,
-         screens_preset_dir, types, shaders_on, map);
+         types, shaders_on, map);
 }
 
 /* The slot screen @s's file is in, or VIDEO_SCREEN_SHADERS_SLOTS */

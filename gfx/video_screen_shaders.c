@@ -139,33 +139,18 @@ static void video_screen_shaders_reap(video_screen_shaders_t *store)
    }
 }
 
-unsigned video_screen_shaders_frame(video_screen_shaders_t *store,
+void video_screen_shaders_prepare(video_screen_shaders_t *store,
       const video_screen_values_t *resolved, unsigned num_screens,
-      const char *shader_dir, unsigned types, bool shaders_on,
-      video_views_map_t *map)
+      const char *shader_dir)
 {
    unsigned i, s;
-   const video_screen_shaders_retired_t *retired;
    unsigned files = 0;
-   unsigned posts = 0;
 
    if (num_screens > RETRO_VIDEO_SCREENS_MAX)
       num_screens = RETRO_VIDEO_SCREENS_MAX;
-   store->types = types;
-
+   strlcpy(store->directory, shader_dir, sizeof(store->directory));
    for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
-   {
-      video_screen_shaders_slot_t *slot = &store->slot[i];
-      slot->screens = 0;
-      if (!*slot->path)
-         continue;
-      if (retro_atomic_load_acquire_int(&store->report.failed[i])
-            == slot->gen)
-         slot->failed  = true;
-      if (retro_atomic_load_acquire_int(&store->report.refused[i])
-            == slot->gen)
-         slot->refused = true;
-   }
+      store->slot[i].screens = 0;
    for (s = 0; s < num_screens; s++)
    {
       if (     resolved[s].shader != VIDEO_SCREEN_SHADER_FILE
@@ -201,7 +186,33 @@ unsigned video_screen_shaders_frame(video_screen_shaders_t *store,
    /* A screen that left a file posts again when it picks it again */
    for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
       store->slot[i].posted &= store->slot[i].screens;
+}
 
+unsigned video_screen_shaders_frame(video_screen_shaders_t *store,
+      const video_screen_values_t *resolved, unsigned num_screens,
+      unsigned types, bool shaders_on,
+      video_views_map_t *map)
+{
+   unsigned i, s;
+   const video_screen_shaders_retired_t *retired;
+   unsigned posts = 0;
+
+   if (num_screens > RETRO_VIDEO_SCREENS_MAX)
+      num_screens = RETRO_VIDEO_SCREENS_MAX;
+   store->types = types;
+
+   for (i = 0; i < VIDEO_SCREEN_SHADERS_SLOTS; i++)
+   {
+      video_screen_shaders_slot_t *slot = &store->slot[i];
+      if (!*slot->path)
+         continue;
+      if (retro_atomic_load_acquire_int(&store->report.failed[i])
+            == slot->gen)
+         slot->failed  = true;
+      if (retro_atomic_load_acquire_int(&store->report.refused[i])
+            == slot->gen)
+         slot->refused = true;
+   }
    map->unshaded   = 0;
    map->own        = 0;
    map->own_slot   = 0;

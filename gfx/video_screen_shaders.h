@@ -89,14 +89,18 @@ typedef struct video_screen_shaders
    video_screen_shaders_slot_t slot[VIDEO_SCREEN_SHADERS_SLOTS];
    video_screen_shaders_report_t report;
    video_screen_shaders_retired_t *retired;
+   char directory[PATH_MAX_LENGTH];
    char scratch[PATH_MAX_LENGTH];     /* the frame's: a file resolved */
    unsigned types;                    /* the last frame's @types */
    int next_gen;
 } video_screen_shaders_t;
 
-/* Main thread, once a frame. Fills, shares and retires slots from the
- * @num_screens screens' @resolved Shader (File: @store->path[s], a
- * relative one against @shader_dir), parsing a new file here; takes
+/* Resolve and parse configured files when preferences change. */
+void video_screen_shaders_prepare(video_screen_shaders_t *store,
+      const video_screen_values_t *resolved, unsigned num_screens,
+      const char *shader_dir);
+
+/* Main thread, once a frame. Takes
  * the driver's report; frees each retired preset whose generation was
  * never named or is released and that no load reads; sets @map's
  * unshaded (whole: the None screens too), own, own_slot, own_preset,
@@ -108,7 +112,7 @@ typedef struct video_screen_shaders
  * once while it keeps that file. */
 unsigned video_screen_shaders_frame(video_screen_shaders_t *store,
       const video_screen_values_t *resolved, unsigned num_screens,
-      const char *shader_dir, unsigned types, bool shaders_on,
+      unsigned types, bool shaders_on,
       video_views_map_t *map);
 
 /* The main preset changed: each refused slot gets a new generation. */

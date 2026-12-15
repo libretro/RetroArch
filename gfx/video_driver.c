@@ -2679,6 +2679,11 @@ void video_driver_screen_shaders_tick(void)
    video_screen_shaders_retired_t *retired;
    unsigned i;
 
+   const settings_t *settings = config_get_ptr();
+   if (settings && video_st->screen_prefs.in_use
+         && strcmp(store->directory, settings->paths.directory_video_shader))
+      video_screen_shaders_prepare(store, video_st->screen_prefs.values,
+            RETRO_VIDEO_SCREENS_MAX, settings->paths.directory_video_shader);
    if (!vid || !video_st->data)
       return;
 #ifdef HAVE_THREADS
@@ -6067,6 +6072,10 @@ void video_driver_screen_set(unsigned screen, unsigned bits,
          settings->bools.video_screen_xr_visible[screen] = values->xr.visible;
       settings->flags |= SETTINGS_FLG_MODIFIED;
    }
+   if (bits & VIDEO_SCREEN_PREF_BIT(VIDEO_SCREEN_PREF_SHADER))
+      video_screen_shaders_prepare(&video_st->screen_shaders,
+            video_st->screen_prefs.values, RETRO_VIDEO_SCREENS_MAX,
+            settings->paths.directory_video_shader);
    /* A write within a frame, as a bounds take is, reaches its windows */
    video_st->screens_defaults[screen] = video_driver_screen_resolve(
          video_st, settings, screen, &video_st->screens_resolved[screen]);
@@ -7516,7 +7525,7 @@ static VIDEO_NOINLINE void video_driver_views_arrange(
             nearest |= 1u << s;
       failed = video_screen_shaders_frame(&video_st->screen_shaders,
             video_st->screens_resolved, video_st->views_screens.count,
-            settings->paths.directory_video_shader, video_st->screen_presets,
+            video_st->screen_presets,
             settings->bools.video_shader_enable && shader_active,
             core);
       if (failed)
