@@ -2168,6 +2168,93 @@ static void lane_write_steps(void)
       fprintf(stderr, "[pass] write steps lane\n");
 }
 
+/* playlist_qsort() leaves a playlist in name order alone (the menu
+ * sorts it at every open), and still sorts one that is not. */
+static const char *sort_key(const struct playlist_entry *e, char *buf,
+      size_t len)
+{
+   if (e->label && *e->label)
+      return e->label;
+   buf[0] = '\0';
+   if (e->path && *e->path)
+      fill_pathname(buf, path_basename_nocompression(e->path), "", len);
+   return buf;
+}
+
+static void lane_sort(void)
+{
+   static const char *labels[] = { "Alpha", "alpha", "Beta", "", "gamma",
+      "Delta", "beta" };
+   unsigned had = failures;
+   char path[512];
+   char *doc;
+   size_t _len = 0, i, n = 200;
+   unsigned round;
+   playlist_config_t config;
+   uint32_t x = 99;
+
+   snprintf(path, sizeof(path), "%s/sort.lpl", fixture_dir);
+   if (!(doc = (char*)malloc(64 * 1024)))
+      return;
+   for (round = 0; round < 2; round++)
+   {
+      playlist_t *pl;
+      const struct playlist_entry *e;
+      const char **before;
+      _len = (size_t)snprintf(doc, 64 * 1024,
+            "{\n  \"version\": \"1.5\",\n  \"items\": [\n");
+      for (i = 0; i < n; i++)
+      {
+         x = x * 1664525u + 1013904223u;
+         _len += (size_t)snprintf(doc + _len, 64 * 1024 - _len,
+               "    { \"path\": \"/g/%c%03u.bin\", \"label\": \"%s\" }%s\n",
+               'a' + (x >> 28) % 5, (unsigned)i,
+               labels[(x >> 8) % (sizeof(labels) / sizeof(labels[0]))],
+               (i + 1 < n) ? "," : "");
+      }
+      _len += (size_t)snprintf(doc + _len, 64 * 1024 - _len, "  ]\n}\n");
+      CHECK(write_whole(path, doc), "sort: fixture write");
+      config_defaults(&config, path);
+      config.capacity = 1000;
+      if (!(pl = playlist_init(&config)))
+      {
+         CHECK(false, "sort: init failed");
+         break;
+      }
+      playlist_qsort(pl);
+      for (i = 1; i < playlist_size(pl); i++)
+      {
+         char ba[256], bb[256];
+         const struct playlist_entry *a = NULL, *b = NULL;
+         playlist_get_index(pl, i - 1, &a);
+         playlist_get_index(pl, i, &b);
+         CHECK(strcasecmp(sort_key(a, ba, sizeof(ba)),
+                  sort_key(b, bb, sizeof(bb))) <= 0,
+               "sort: entries %u and %u out of order", (unsigned)i - 1,
+               (unsigned)i);
+      }
+      /* Sorted: a second sort moves nothing */
+      before = (const char**)malloc(n * sizeof(*before));
+      for (i = 0; before && i < n; i++)
+      {
+         playlist_get_index(pl, i, &e);
+         before[i] = e->path;
+      }
+      playlist_qsort(pl);
+      for (i = 0; before && i < n; i++)
+      {
+         playlist_get_index(pl, i, &e);
+         CHECK(e->path == before[i], "sort: a sorted playlist moved at %u",
+               (unsigned)i);
+      }
+      free(before);
+      playlist_free(pl);
+   }
+   free(doc);
+   if (failures == had)
+      fprintf(stderr, "[pass] sort lane\n");
+}
+
 int main(int argc, char *argv[])
 {
    char cmd[600];
@@ -2221,6 +2308,7 @@ int main(int argc, char *argv[])
    lane_push_starts_without_thumbnail_flags();
    lane_push_order();
    lane_write_steps();
+   lane_sort();
 
 #ifdef _WIN32
    {

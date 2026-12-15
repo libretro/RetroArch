@@ -4719,11 +4719,24 @@ static int playlist_qsort_func(const void *a_ptr,
 
 void playlist_qsort(playlist_t *playlist)
 {
+   size_t i;
+
    /* Avoid inadvertent sorting if 'sort mode'
     * has been set explicitly to PLAYLIST_SORT_MODE_OFF */
    if (   !playlist
        || !playlist->entries
        || (playlist->sort_mode == PLAYLIST_SORT_MODE_OFF))
+      return;
+
+   /* The menu sorts the playlist each time it opens it, and after the
+    * first time it is in order: one pass says so, and nothing moves.
+    * Entries that compare equal stay as they are, an order qsort()
+    * never promised either way. */
+   for (i = 1; i < playlist->entries_len; i++)
+      if (playlist_qsort_func(&playlist->entries[i - 1],
+               &playlist->entries[i]) > 0)
+         break;
+   if (i >= playlist->entries_len)
       return;
 
    qsort(playlist->entries, playlist->entries_len,
