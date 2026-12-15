@@ -88,6 +88,8 @@ typedef struct
    dir_list_sort_cmp_t cmp;         /* NULL when sort_mode is NONE */
    retro_msort_t *sort;             /* the stepped sort, once the walk ends */
    size_t sort_shift;               /* dir_list_sort_shift() while sorting */
+   dir_list_sort_keys_t *sort_keys; /* folded names while sorting, or NULL */
+   bool sort_keyed;                 /* sort_keys made: the sort may run */
    unsigned sort_mode;
    unsigned tag;
    unsigned generation;
@@ -173,6 +175,13 @@ static dir_list_sort_cmp_t menu_dirwalk_cmp(unsigned sort_mode)
    return NULL;
 }
 
+/* menu_dirwalk_cmp() over folded sort keys */
+static dir_list_sort_cmp_t menu_dirwalk_keys_cmp(unsigned sort_mode)
+{
+   return dir_list_sort_keys_cmp(true,
+         sort_mode == MENU_DIRWALK_SORT_IGNORE_EXT);
+}
+
 static bool menu_dirwalk_within_budget(void *ud)
 {
    return task_nbio_slice_within_budget(ud, 0, 0);
@@ -188,17 +197,25 @@ static bool menu_dirwalk_sort_begin(menu_dirwalk_task_state_t *state)
    if (!state->cmp || n <= 1)
       return true;   /* nothing to do */
 
+   /* The folder path every entry shares is left out of the compares
+    * until the sort ends, and the rest is folded once into keys (made
+    * by the first steps), not at every compare */
+   state->sort_shift = dir_list_sort_shift(state->list);
+   state->sort_keys  = dir_list_sort_keys_new(state->list);
+   state->sort_keyed = !state->sort_keys;
+
    if (!(state->sort = retro_msort_new(state->list->elems, n,
-         sizeof(*state->list->elems), state->cmp,
+         sizeof(*state->list->elems), state->sort_keys
+         ? menu_dirwalk_keys_cmp(state->sort_mode) : state->cmp,
          MENU_DIRWALK_SORT_RUN, MENU_DIRWALK_SORT_BATCH)))
    {
+      dir_list_sort_keys_free(state->list, state->sort_keys);
+      state->sort_keys  = NULL;
+      dir_list_sort_unshift(state->list, state->sort_shift);
+      state->sort_shift = 0;
       menu_dirwalk_sort(state->list, state->sort_mode);
       return true;
    }
-
-   /* The folder path every entry shares is left out of the compares
-    * until the sort ends */
-   state->sort_shift = dir_list_sort_shift(state->list);
    return false;      /* phases remain */
 }
 
@@ -207,10 +224,21 @@ static bool menu_dirwalk_sort_begin(menu_dirwalk_task_state_t *state)
 static bool menu_dirwalk_sort_step(menu_dirwalk_task_state_t *state,
       nbio_budget_t *b)
 {
+   /* The keys first, under the same budget */
+   if (!state->sort_keyed)
+   {
+      if (!dir_list_sort_keys_fill(state->list, state->sort_keys,
+               b ? menu_dirwalk_within_budget : NULL, b))
+         return false;
+      state->sort_keyed = true;
+   }
    if (!retro_msort_step(state->sort, b ? menu_dirwalk_within_budget : NULL, b))
       return false;
    retro_msort_free(state->sort);
    state->sort = NULL;
+   dir_list_sort_keys_free(state->list, state->sort_keys);
+   state->sort_keys  = NULL;
+   state->sort_keyed = false;
    dir_list_sort_unshift(state->list, state->sort_shift);
    state->sort_shift = 0;
    return true;
@@ -467,9 +495,10 @@ static void menu_dirwalk_task_free(retro_task_t *task)
    free(state->request_ext);
 #endif
    /* A sort stopped part way: retro_msort_free() leaves every string
-    * in the listing exactly once, then they move back from past the
-    * folder path */
+    * in the listing exactly once, then they move back from their keys
+    * and from past the folder path */
    retro_msort_free(state->sort);
+   dir_list_sort_keys_free(state->list, state->sort_keys);
    if (state->list)
    {
       dir_list_sort_unshift(state->list, state->sort_shift);

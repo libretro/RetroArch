@@ -180,6 +180,34 @@ size_t dir_list_sort_shift(struct string_list *list);
 void dir_list_sort_unshift(struct string_list *list, size_t shift);
 
 /**
+ * dir_list_sort_keys_new:
+ *
+ * Case-folded copies of the entries' names (folded as
+ * dir_list_sort_cmp() compares, each extension's place noted), so that
+ * a sort through dir_list_sort_keys_cmp() compares bytes with
+ * strcmp()/memcmp() rather than folding both names at every compare.
+ * The same order as dir_list_sort_cmp(). Room for them is had here;
+ * dir_list_sort_keys_fill() makes them, pointing each entry's data at
+ * its key, with @budget_cb asked between batches whether to go on
+ * (NULL: all at once), and is true once every entry is keyed: sort
+ * only then. Folds what data points at, so after dir_list_sort_shift()
+ * if that is used.
+ *
+ * dir_list_sort_keys_free() points each keyed entry back at its name,
+ * in whatever order the sort has left the entries, and frees the
+ * keys; nothing may read or change the entries' data in between but
+ * the sort. dir_list_sort_keys_new() gives NULL (the list untouched)
+ * when the keys could not be had: sort with dir_list_sort_cmp() then.
+ **/
+typedef struct dir_list_sort_keys dir_list_sort_keys_t;
+dir_list_sort_keys_t *dir_list_sort_keys_new(struct string_list *list);
+bool dir_list_sort_keys_fill(struct string_list *list,
+      dir_list_sort_keys_t *keys, bool (*budget_cb)(void *ud), void *ud);
+void dir_list_sort_keys_free(struct string_list *list,
+      dir_list_sort_keys_t *keys);
+dir_list_sort_cmp_t dir_list_sort_keys_cmp(bool dir_first, bool ignore_ext);
+
+/**
  * dir_list_sort:
  * @list      : pointer to the directory listing.
  * @dir_first : move the directories in the listing to the top?
