@@ -566,7 +566,18 @@ static void menu_dirwalk_task_free(retro_task_t *task)
    free(state->request_ext);
 #endif
    if (state->list)
+   {
+      /* A merge pass stopped part way through writing back into the
+       * listing's own array leaves it half overwritten, some strings
+       * in it twice and some not at all; the pass's source, the
+       * scratch array, holds every one exactly once. */
+      if (     state->scratch
+            && state->phase == MENU_DIRWALK_PHASE_SORT_MERGE
+            && state->src_is_scratch)
+         memcpy(state->list->elems, state->scratch,
+               state->list->size * sizeof(*state->list->elems));
       string_list_free(state->list);
+   }
    if (state->scratch)
       free(state->scratch);
 #ifdef RETRO_ATOMIC_HAS_PTR

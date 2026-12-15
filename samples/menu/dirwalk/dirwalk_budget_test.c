@@ -782,6 +782,50 @@ int main(int argc, char *argv[])
       }
    }
    fprintf(stderr, "[pass] cancel lane (virtual clock)\n");
+
+   /* Cancel at every step of a walk: in the walk, in the qsorted runs
+    * and in each merge pass, including those merging back into the
+    * listing's own array. Whatever the listing holds then is freed:
+    * ASan/LSan own the verdict (a merge stopped part way left that
+    * array half overwritten, some strings in it twice). */
+   {
+      unsigned stop, steps_max = 0;
+      for (stop = 1; stop < 5000; stop++)
+      {
+         struct string_list *out = NULL;
+         unsigned spins;
+         unsigned fired = refresh_fired;
+         if (menu_dirwalk_request(small_dir, NULL, true, false, true,
+               MENU_DIRWALK_SORT_DIR_FIRST, 9, &out) != MENU_DIRWALK_PENDING)
+         {
+            fprintf(stderr, "cancel sweep: walk not PENDING\n");
+            goto out_queue;
+         }
+         for (spins = 0; spins < stop && refresh_fired == fired; spins++)
+            task_queue_check();
+         if (refresh_fired != fired)
+         {
+            /* Ran to the end before this stop: every step was covered */
+            steps_max = spins;
+            if (menu_dirwalk_request(small_dir, NULL, true, false, true,
+                  MENU_DIRWALK_SORT_DIR_FIRST, 9, &out) == MENU_DIRWALK_DONE
+                  && out)
+               string_list_free(out);
+            break;
+         }
+         menu_dirwalk_cancel();
+         for (spins = 0; spins < 1000; spins++)
+            task_queue_check();
+         task_queue_wait(NULL, NULL);
+         task_queue_check();
+      }
+      if (!steps_max)
+      {
+         fprintf(stderr, "cancel sweep: the walk never finished\n");
+         goto out_queue;
+      }
+      fprintf(stderr, "[pass] cancel sweep (%u stop points)\n", steps_max);
+   }
    clock_step = 0;
 
    /* Deferred + pacing + bench on the big tree, parity checked on
