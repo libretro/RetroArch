@@ -7952,6 +7952,11 @@ static vulkan_filter_chain_t *vulkan_views_create_stock(vk_t *vk,
    vulkan_filter_chain_t *fc;
    struct vulkan_filter_chain_create_info info;
    vulkan_views_chain_info(vk, &info);
+#ifdef HAVE_TEMPORAL_UPSCALER
+   /* A secondary window may need the stock chain instead of a direct
+    * draw. Let it read a rectangle of the same upscaled image. */
+   info.frame_rect = vk->ngx != NULL;
+#endif
    vulkan_views_chain_target(vk, &info.swapchain, false);
    fc = vulkan_filter_chain_create_default(&info, nearest
          ? GLSLANG_FILTER_CHAIN_NEAREST
@@ -8293,10 +8298,16 @@ static void vulkan_xr_chain_info(vk_t *vk,
    }
 }
 
-static vulkan_filter_chain_t *vulkan_xr_create_stock(vk_t *vk, bool nearest)
+static vulkan_filter_chain_t *vulkan_xr_create_stock(vk_t *vk, bool nearest,
+      bool view)
 {
    struct vulkan_filter_chain_create_info info;
    vulkan_xr_chain_info(vk, &info);
+#ifdef HAVE_TEMPORAL_UPSCALER
+   info.frame_rect = view && vk->ngx;
+#else
+   (void)view;
+#endif
    return vulkan_filter_chain_create_default(&info, nearest
          ? GLSLANG_FILTER_CHAIN_NEAREST
          : GLSLANG_FILTER_CHAIN_LINEAR);
@@ -8393,8 +8404,7 @@ static void vulkan_views_build_chains(vk_t *vk)
                (vulkan_filter_chain_t*)vk->views.chains.preset[i]);
    }
 #ifdef HAVE_OPENXR
-   /* With a headset, its own: one per view and one for the whole frame,
-    * drawn from copies. */
+   /* The headset has a separate chain per view and one for the frame. */
    if (!vk->context->xr)
       return;
    vulkan_xr_chain_info(vk, &info);
@@ -8404,6 +8414,9 @@ static void vulkan_views_build_chains(vk_t *vk)
          ? &vk->xr.chains[i] : &vk->xr.frame_chain;
       if (*chain)
          continue;
+#ifdef HAVE_TEMPORAL_UPSCALER
+      info.frame_rect = i < vk->views.chains.count && vk->ngx;
+#endif
       *chain = vulkan_filter_chain_create_from_preset(&info,
             vk->views.preset, vk->video.smooth
             ? GLSLANG_FILTER_CHAIN_LINEAR
@@ -10602,7 +10615,9 @@ static vulkan_filter_chain_t *vulkan_views_own_create(vk_t *vk,
    {
       *xr = true;
       vulkan_xr_chain_info(vk, &info);
-      info.frame_rect = false;
+#ifdef HAVE_TEMPORAL_UPSCALER
+      info.frame_rect = !*image && vk->ngx;
+#endif
    }
 #endif
    *target         = info.swapchain;
@@ -15829,6 +15844,9 @@ static vulkan_filter_chain_t *vulkan_xr_shrink_chain(vk_t *vk, int view)
    if (*chain || vk->xr.shrink_failed)
       return *chain;
    vulkan_xr_chain_info(vk, &info);
+#ifdef HAVE_TEMPORAL_UPSCALER
+   info.frame_rect = view >= 0 && vk->ngx;
+#endif
    if (!(*chain = vulkan_filter_chain_create_shrink(&info)))
    {
       vk->xr.shrink_failed = true;
@@ -15847,6 +15865,25 @@ static unsigned vulkan_xr_eye_screens(const video_frame_info_t *video_info)
          || l >= (int)map->num_views || r >= (int)map->num_views)
       return 0;
    return (1u << map->views[l].screen) | (1u << map->views[r].screen);
+}
+
+/* A headset chain can reuse any copy already needed by a window or
+ * the projection. Insets may also sample the standalone image directly.
+ * The remaining chains can borrow when every pass understands a rect. */
+static unsigned vulkan_xr_view_inputs(vulkan_filter_chain_t **chains,
+      unsigned count, bool upscaled, unsigned standalone, unsigned *copies)
+{
+   unsigned i;
+   unsigned used = 0;
+   unsigned borrowed = 0;
+   for (i = 0; i < count; i++)
+      if (chains[i])
+         used |= 1u << i;
+   if (upscaled)
+      borrowed = vulkan_views_borrow_mask(chains,
+            used & ~(*copies | standalone), count, true);
+   *copies |= used & ~borrowed;
+   return borrowed;
 }
 
 /* The tracked eyes' views the projection reads: none of a blank
@@ -15974,7 +16011,7 @@ static vulkan_filter_chain_t *vulkan_xr_chain(vk_t *vk,
       *chain = NULL;
    if (!*chain && stock && !vk->views.chains.stock_failed)
    {
-      *chain                        = vulkan_xr_create_stock(vk, nearest);
+      *chain = vulkan_xr_create_stock(vk, nearest, view >= 0);
       vk->views.chains.stock_failed = !*chain;
       vk->xr.stock_nearest         &= ~bit;
       if (nearest)
@@ -17026,6 +17063,8 @@ static bool vulkan_frame(void *data, const void *frame,
    vulkan_filter_chain_t *xr_chains[RETRO_VIDEO_VIEWS_MAX];
    vulkan_filter_chain_t *xr_frame               = NULL;
    vulkan_filter_chain_t *xr_frame_shrink        = NULL;
+   unsigned xr_borrowed                          = 0;
+   unsigned xr_standalone                        = 0;
    unsigned xr_frame_dims                        = 0;
    unsigned xr_src_dims                          = 0;
    unsigned xr_ui_dims                           = 0;
@@ -17554,6 +17593,8 @@ static bool vulkan_frame(void *data, const void *frame,
             const struct retro_video_view *rv;
             if (v < 0)
                continue;
+            /* A translucent inset can sample its view image directly. */
+            xr_standalone |= 1u << v;
             rv = &views_map->views[v];
             if (!(xr_chains[v] = vulkan_xr_chain(vk, video_info, v,
                         video_xr_shrinks(cut.dims,
@@ -17653,12 +17694,12 @@ static bool vulkan_frame(void *data, const void *frame,
    }
    /* Upscaled views share one level. A chain needing a private
     * image need not force its neighbours through copies. Keep the
-    * all-or-nothing path for uploads, mip views and headset copies. */
+    * all-or-nothing path for uploads and mip views. */
    views_in_place = views && views_chained
       && (!(vk->flags & VK_FLAG_HW_ENABLE)
          || (vk->hw.image && vk->hw.image->create_info.image));
 #ifdef HAVE_OPENXR
-   if (xr_map)
+   if (xr_map && !vk->views.upscaled)
       views_in_place = false;
 #endif
    if (views_in_place)
@@ -17709,18 +17750,19 @@ static bool vulkan_frame(void *data, const void *frame,
 #endif
    }
 #ifdef HAVE_OPENXR
-   /* The headset's views and its tracked eyes come from the same
-    * copies. */
-   if (views && xr_map)
-   {
-      unsigned i;
-      for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
-         if (xr_chains[i])
-            copy_views |= 1u << i;
-   }
    xr_eyes = xr_eyes && views;
    if (xr_eyes)
       copy_views |= vulkan_xr_eye_views(video_info);
+   if (views && xr_map)
+   {
+      xr_borrowed = vulkan_xr_view_inputs(xr_chains, views_map->num_views,
+            vk->views.upscaled, xr_standalone, &copy_views);
+      if (vk->views.upscaled)
+      {
+         views_copy     = copy_views != 0;
+         views_in_place = views_in_place || xr_borrowed;
+      }
+   }
 #endif
    /* A view image that can't be made draws this frame whole. */
    if (     views && (frame || movie_frame) && views_copy
@@ -17760,7 +17802,7 @@ static bool vulkan_frame(void *data, const void *frame,
    {
       unsigned i;
       for (i = 0; i < views_map->num_views; i++)
-         if (     (views_chained & copy_views & (1u << i))
+         if (     (views_chained & ~views_borrowed & (1u << i))
                && (!(vk->views.copied & (1u << i))
                   || !vk->swapchain[vk->views.last_index]
                      .view_images[i].image))
@@ -17785,7 +17827,7 @@ static bool vulkan_frame(void *data, const void *frame,
    {
       unsigned i;
       for (i = 0; i < RETRO_VIDEO_VIEWS_MAX; i++)
-         if (     xr_chains[i]
+         if (     xr_chains[i] && !(xr_borrowed & (1u << i))
                && (!(vk->views.copied & (1u << i))
                   || !vk->swapchain[vk->views.last_index]
                      .view_images[i].image))
@@ -18148,18 +18190,27 @@ static bool vulkan_frame(void *data, const void *frame,
       if (views_in_place)
       {
          unsigned i;
+         unsigned readers = views_borrowed;
+#ifdef HAVE_OPENXR
+         readers |= xr_borrowed;
+#endif
          for (i = 0; i < views_map->num_views; i++)
          {
             const struct retro_video_view *v = &views_map->views[i];
             struct vulkan_filter_chain_texture vin = input;
-            if (!(views_borrowed & (1u << i)))
+            if (!(readers & (1u << i)))
                continue;
             vin.dims        = VIDEO_SCALE_PACK(v->width, v->height);
             vin.padded_dims = input.dims;
             vin.origin      = VIDEO_SCALE_PACK(v->x, v->y);
             if (chain->hw_level_view != VK_NULL_HANDLE)
                vin.view     = chain->hw_level_view;
-            vulkan_filter_chain_set_input_texture(view_chains[i], &vin);
+            if (views_borrowed & (1u << i))
+               vulkan_filter_chain_set_input_texture(view_chains[i], &vin);
+#ifdef HAVE_OPENXR
+            if (xr_borrowed & (1u << i))
+               vulkan_filter_chain_set_input_texture(xr_chains[i], &vin);
+#endif
          }
          if (!vk->views.in_place_seen)
          {
@@ -18194,7 +18245,7 @@ static bool vulkan_frame(void *data, const void *frame,
             vin.padded_dims = 0;
             vin.origin      = 0;
             vin.format      = img->format;
-            if (view_chains[i])
+            if (view_chains[i] && !(views_borrowed & (1u << i)))
                vulkan_filter_chain_set_input_texture(view_chains[i], &vin);
 #ifdef HAVE_OPENXR
             if (xr_map && xr_chains[i])

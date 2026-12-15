@@ -107,6 +107,7 @@ parts = [
 
 for name in ('vulkan_upscale_input',
              'vulkan_views_borrow_mask',
+             'vulkan_xr_view_inputs',
              'vulkan_views_src_dims',
              'vulkan_views_src_format',
              'vulkan_views_images',

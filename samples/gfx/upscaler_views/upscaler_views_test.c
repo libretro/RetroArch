@@ -1510,6 +1510,28 @@ int main(void)
    CHECK(vulkan_views_borrow_mask(chains, 3, 2, true) == 2);
    CHECK(vulkan_views_borrow_mask(chains, 3, 2, false) == 0);
    CHECK(vulkan_views_borrow_mask(chains, 2, 2, false) == 2);
+   {
+      unsigned copies = 0;
+      /* Mixed headset chains, then an existing window or eye copy. */
+      CHECK(vulkan_xr_view_inputs(chains, 2, true, 0, &copies) == 2);
+      CHECK(copies == 1);
+      copies = 2;
+      CHECK(!vulkan_xr_view_inputs(chains, 2, true, 0, &copies));
+      CHECK(copies == 3);
+      copies = 0;
+      CHECK(!vulkan_xr_view_inputs(chains, 2, true, 2, &copies));
+      CHECK(copies == 3);
+      left.reads = true;
+      copies = 0;
+      CHECK(vulkan_xr_view_inputs(chains, 2, true, 0, &copies) == 3);
+      CHECK(!copies);
+      CHECK(!vulkan_xr_view_inputs(chains, 2, false, 0, &copies));
+      CHECK(copies == 3);
+      chains[0] = NULL;
+      copies = 1;
+      CHECK(vulkan_xr_view_inputs(chains, 2, true, 0, &copies) == 2);
+      CHECK(copies == 1);
+   }
    test_frame_storage();
    test_output_retirement();
    test_vulkan_upscaled_views();
